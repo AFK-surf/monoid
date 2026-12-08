@@ -1,8 +1,9 @@
 // This phone's adb, 1:1 with `client/core-ts/src/adb.ts` `Adb` and `AdbStationGrants`: this person's chats' grants of
 // their phone as each station says them (read as its stream opens, told by its `adb-grant` and `adb-revoke` events,
-// read again past an authorization boundary), kept on the device, and the `adbShare` and `adbCard` topics. A grant is
-// taken only under the account and the workspace's `authGen` it was read under; what another account kept on the
-// device is written back as it was read.
+// read again past an authorization boundary), kept on the device, and the `adbShare` (its value made of every
+// account's in `cc_adb_slots.pion`) and `adbCard` topics. A grant is taken only under the account and the workspace's
+// `authGen` it was read under; what an account not running here kept on the device is written back as it was read, and
+// where several run, the primary's core writes every account's (`cc_adb_slots.pion`).
 //
 import "base_codec"
 import "effect"
@@ -30,6 +31,8 @@ pub fn ClientCore::set_adb_host(self : ClientCore, host : KeptHost) -> Unit {
 /// An account bound to the database mounted (at start, and as another is switched to, `set_db_account_sub`): what is
 /// kept on the device read again for it.
 fn ClientCore::adb_account_bound(self : ClientCore) -> Unit {
+  // (signed in here again: what it keeps is its own once more)
+  self.adb.left_subs.remove(self.membership.effective_sub())
   if self.adb.host.is_some() {
     self.adb_load_kept()
   }
@@ -62,12 +65,14 @@ fn adb_ws_of(st : String) -> Option[String] {
   Some(st.slice(0, at))
 }
 
-/// The account `st`'s grants are of (`#ownerAt`): the account mounted, where it may read the station's workspace.
+/// The account `st`'s grants are of (`#ownerAt`, `subOf(workspace)`): the account mounted, where it may read the
+/// station's workspace and no other account's core running here owns it (a workspace two are in: its owner's alone).
 fn ClientCore::adb_owner_at(self : ClientCore, st : String) -> Option[String] {
   match adb_ws_of(st) {
     Some(ws) => {
       let sub = self.membership.effective_sub()
-      if sub.length() > 0 && !self.membership.is_unauthenticated() && self.can_read_workspace(ws) && self.adb_account_has(ws) {
+      if sub.length() > 0 && !self.membership.is_unauthenticated() && self.can_read_workspace(ws) && self.adb_account_has(ws) &&
+      self.peer_owns(self, ws) {
         Some(sub)
       } else {
         None
@@ -176,6 +181,11 @@ fn ClientCore::adb_write_kept(
   snapshot : () -> base_codec::Json,
   changed : Bool = true,
 ) -> Unit {
+  // (only the core that writes the device's records writes them, a write of one let go of never taken on after)
+  match self.adb_writer() {
+    Some(w) if physical_equal(w, self) => ()
+    _ => return
+  }
   writes.dirty = writes.dirty || changed
   if writes.writing {
     return
@@ -196,6 +206,9 @@ fn ClientCore::adb_write_kept(
   writes.writing = true
   (host.set_k)(key, bytes, fn(result : Result[Unit, String]) -> Unit {
     writes.writing = false
+    if self.adb.left {
+      return
+    }
     match result {
       Ok(_) => {
         self.adb_write_kept(key, writes, may, snapshot, changed=false)
@@ -256,13 +269,37 @@ fn ClientCore::adb_load_revoked(self : ClientCore) -> Unit {
   })
 }
 
-/// A missing switch can be inferred only from a whole grant and revoke read.
+/// A missing switch can be inferred only from a whole grant and revoke read, by the core that writes the device's
+/// (every account's grants), and taken from it by the others.
 fn ClientCore::adb_infer_on(self : ClientCore) -> Unit {
-  if self.adb.on_missing && !self.adb.switched && self.adb.known && self.adb.revoked_known {
-    self.adb.on_missing = false
-    self.adb.on = self.adb_wanted().length() > 0
-    self.adb_keep_on()
+  if !self.adb.on_missing || self.adb.switched {
+    return
   }
+  match self.adb_writer() {
+    Some(w) if !physical_equal(w, self) => {
+      // (this core's read may be the last the writer waited for)
+      if w.adb.on_missing {
+        w.adb_infer_on()
+      }
+      if self.adb.on_missing && w.adb.on_known && !w.adb.on_missing {
+        self.adb.on_missing = false
+        self.adb.on = w.adb.on
+      }
+      return
+    }
+    None => return
+    _ => ()
+  }
+  // (every account's core running here read what is kept first: one read later may hold the grant that lent)
+  for c in self.adb_all_cores() {
+    if !c.adb.known || !c.adb.revoked_known {
+      return
+    }
+  }
+  self.adb.on_missing = false
+  self.adb.on = self.adb_wanted_of_all().length() > 0 || self.adb_others_lent()
+  self.adb_keep_on()
+  self.adb_tell_switch()
 }
 
 /// Read the switch independently of the grants. A valid switch remains in force if the grants cannot be read.
@@ -323,6 +360,7 @@ fn ClientCore::adb_take_kept_grants(self : ClientCore, kept : Result[Option[base
   let mine = self.membership.effective_sub()
   let mine_rows : Array[(String, Array[base_codec::Json], base_codec::Json)] = []
   let other_rows : Array[(String, base_codec::Json)] = []
+  let mut dropped = false
   for field in fields {
     let (st, raw) = field
     if adb_ws_of(st).is_none() {
@@ -338,7 +376,10 @@ fn ClientCore::adb_take_kept_grants(self : ClientCore, kept : Result[Option[base
               return false
             }
           }
-          if self.membership.is_unauthenticated() || sub != mine {
+          if self.adb.left_subs.contains(sub) {
+            // (an account signed out here since it was written: let go of, the record written again without it)
+            dropped = true
+          } else if self.membership.is_unauthenticated() || sub != mine {
             other_rows.push((st, raw))
           } else {
             mine_rows.push((st, list, raw))
@@ -357,6 +398,9 @@ fn ClientCore::adb_take_kept_grants(self : ClientCore, kept : Result[Option[base
     let (st, list, raw) = row
     self.adb.mine_kept.set(st, raw)
     self.adb_hydrate(st, mine, list, boundaries)
+  }
+  if dropped {
+    self.adb.grants_write.dirty = true
   }
   true
 }
@@ -389,12 +433,58 @@ fn ClientCore::adb_hydrate(self : ClientCore, st : String, sub : String, list : 
 /// The grants as they stand kept on the device (`#keep`): the live ones and the requests waiting, each station's under
 /// its account; another account's as it was read.
 fn ClientCore::adb_keep(self : ClientCore, changed : Bool = true) -> Unit {
+  // (the device's one record, written by one core: every account's rows in it, `adb_grants_snapshot`)
+  match self.adb_writer() {
+    Some(w) if !physical_equal(w, self) => {
+      w.adb_keep(changed=changed)
+      return
+    }
+    None => return
+    _ => ()
+  }
   self.adb_write_kept(ADB_GRANTS_KEY, self.adb.grants_write, fn() -> Bool { self.adb.known }, fn() -> base_codec::Json {
     self.adb_grants_snapshot()
   }, changed=changed)
 }
 
 fn ClientCore::adb_grants_snapshot(self : ClientCore) -> base_codec::Json {
+  let cores = self.adb_all_cores()
+  let out : Array[(String, base_codec::Json)] = []
+  let covered : Map[String, Bool] = Map::new()
+  // (an account whose core runs here and read what is kept says its own rows, those it let go of gone with them)
+  let speaks : Map[String, Bool] = Map::new()
+  for c in cores {
+    for row in c.adb_own_rows() {
+      if !covered.contains(row.0) {
+        covered.set(row.0, true)
+        out.push(row)
+      }
+    }
+    if cores.length() > 1 && c.adb.known && !c.membership.is_unauthenticated() {
+      speaks.set(c.membership.effective_sub(), true)
+    }
+  }
+  let others = self.adb.others.keys()
+  for i in 0..<others.length() {
+    if covered.contains(others[i]) {
+      continue
+    }
+    match self.adb.others.get(others[i]) {
+      Some(raw) => if speaks.contains(adb_str(raw, "sub").unwrap_or("")) {
+        // (no shadow of it kept: once that account signs out, a row it let go of never comes back)
+        self.adb.others.remove(others[i])
+      } else {
+        out.push((others[i], raw))
+      }
+      None => ()
+    }
+  }
+  base_codec::json_obj(out)
+}
+
+/// This core's own account's rows of what is kept (`#keep`'s): the live grants and the requests waiting of each
+/// station whose grants it holds, and as they were kept of one of its stations not held now.
+fn ClientCore::adb_own_rows(self : ClientCore) -> Array[(String, base_codec::Json)] {
   let out : Array[(String, base_codec::Json)] = []
   let order : Array[String] = []
   let lists : Map[String, Array[base_codec::Json]] = Map::new()
@@ -460,19 +550,15 @@ fn ClientCore::adb_grants_snapshot(self : ClientCore) -> base_codec::Json {
   for i in 0..<out.length() {
     self.adb.mine_kept.set(out[i].0, out[i].1)
   }
-  let others = self.adb.others.keys()
-  for i in 0..<others.length() {
-    if !lists.contains(others[i]) {
-      match self.adb.others.get(others[i]) {
-        Some(raw) => out.push((others[i], raw))
-        None => ()
-      }
-    }
-  }
-  base_codec::json_obj(out)
+  out
 }
 
 fn ClientCore::adb_keep_on(self : ClientCore) -> Unit {
+  // (the switch is told to every account's core, `adb.on`; the one that writes the device's writes it)
+  match self.adb_writer() {
+    Some(w) if physical_equal(w, self) => ()
+    _ => return
+  }
   self.adb_write_kept(ADB_ON_KEY, self.adb.on_write, fn() -> Bool { self.adb.on_known }, fn() -> base_codec::Json {
     base_codec::json_bool(self.adb.on)
   })
@@ -480,6 +566,15 @@ fn ClientCore::adb_keep_on(self : ClientCore) -> Unit {
 
 /// What was taken back, those ended let go (`#keepRevoked`).
 fn ClientCore::adb_keep_revoked(self : ClientCore) -> Unit {
+  // (one map of what was taken back for every account's core, `adb_share_device`, written by one)
+  match self.adb_writer() {
+    Some(w) if !physical_equal(w, self) => {
+      w.adb_keep_revoked()
+      return
+    }
+    None => return
+    _ => ()
+  }
   self.adb_write_kept(ADB_REVOKED_KEY, self.adb.revoked_write, fn() -> Bool { self.adb.revoked_known }, fn() -> base_codec::Json {
     self.adb_revokes_snapshot()
   })
@@ -553,7 +648,7 @@ fn ClientCore::adb_heard(self : ClientCore, st : String, d : base_codec::Json, c
   // (a grant of a station the Hub carries asked for or given: a decision the person's own lock makes, whose stations
   // are not read for a stream opening any more, every one of them read now, `#readPersonalWhole`)
   let ws = st.split("/")[0]
-  if (!had_grant && self.adb_grant_live(st) || !was_granted && adb_str(d, "status") == Some("granted")) && self.hub_carried(ws, st) {
+  if (!had_grant && self.adb_grant_live(st) || !was_granted && adb_str(d, "status") == Some("granted")) && self.lock_hub_carried(ws, st) {
     self.adb_read_personal_whole()
   }
   self.adb_keep()
@@ -1214,7 +1309,8 @@ fn ClientCore::adb_workspace_dropped(self : ClientCore, ws : String) -> Unit {
 // ── the topics ──
 
 /// The person's own lock as this device has it, of the account mounted (`personal.view(sub)` with its email; the
-/// `adbShare` topic's `personal`). Another account signed in here is not mounted, so its lock is not read here.
+/// `adbShare` topic's `personal`). Another account signed in here is read by its own core, each said in turn by the
+/// primary's (`adb_value`).
 fn ClientCore::adb_personal(self : ClientCore) -> Array[base_codec::Json] {
   let sub = self.membership.effective_sub()
   if sub.length() == 0 || self.membership.is_unauthenticated() {
@@ -1316,72 +1412,6 @@ fn ClientCore::adb_personal(self : ClientCore) -> Array[base_codec::Json] {
     out.push(("pendingText", base_codec::json_str(i18n::tr(self.lang, "core-misc.lock.pending.header"))))
   }
   [base_codec::json_obj(out)]
-}
-
-/// The `adbShare` topic (`Adb.value`): the switch's lending (none: this core lends nowhere), every grant and lending.
-fn ClientCore::adb_value(self : ClientCore) -> base_codec::Json {
-  let all = self.adb_all_grants()
-  let mut to_confirm = 0
-  for i in 0..<all.length() {
-    if self.adb_to_confirm(all[i]) {
-      to_confirm += 1
-    }
-  }
-  let wanted : Array[base_codec::Json] = []
-  let ws = self.adb_wanted()
-  for i in 0..<ws.length() {
-    wanted.push(base_codec::json_str(ws[i]))
-  }
-  let focus = self.adb_focused_offer()
-  let lending : Array[(String, base_codec::Json)] = match focus {
-    Some(offer) => {
-      let fields = adb_offer_fields(offer)
-      for pair in [("connectPort", "connect"), ("pairPort", "pair")] {
-        let (name, field) = pair
-        match proto_int(offer.ports, field) {
-          Some(port) => fields.push((name, base_codec::json_int(port)))
-          None => ()
-        }
-      }
-      if offer.manual { fields.push(("until", base_codec::json_int64(offer.until))) }
-      fields
-    }
-    None => [("phase", base_codec::json_str("off")), ("tunnels", base_codec::json_int(0))],
-  }
-  let lends : Array[base_codec::Json] = []
-  let screens : Array[base_codec::Json] = []
-  let screen_ids : Array[String] = []
-  let offers : Array[AdbOffer] = []
-  if self.adb.manual_offer is Some(o) && self.adb_offer_valid(o) { offers.push(o) }
-  for st in ws {
-    if self.adb.grant_offers.get(st) is Some(o) && self.adb_offer_valid(o) {
-      lends.push(base_codec::json_obj(adb_offer_fields(o)))
-      offers.push(o)
-    }
-  }
-  for o in offers {
-    if base_codec::json_get(o.state, "screens") is Some(base_codec::Json::Arr(held)) {
-      for v in held {
-        if v is base_codec::Json::Str(id) && !screen_ids.contains(id) {
-          screen_ids.push(id)
-          screens.push(v)
-        }
-      }
-    }
-  }
-  let fields : Array[(String, base_codec::Json)] = [
-    ("sharing", base_codec::json_bool(focus.is_some())),
-    ("on", base_codec::json_bool(self.adb.on)),
-    ("grants", base_codec::json_arr(self.adb_grant_rows())),
-    ("wanted", base_codec::json_arr(wanted)),
-    ("known", base_codec::json_bool(self.adb.known)),
-    ("lends", base_codec::json_arr(lends)),
-    ("screens", base_codec::json_arr(screens)),
-    ("personal", base_codec::json_arr(self.adb_personal())),
-    ("toConfirm", base_codec::json_int(to_confirm)),
-  ]
-  for field in lending { fields.push(field) }
-  base_codec::json_obj(fields)
 }
 
 fn ClientCore::evaluate_adb_share_topic(self : ClientCore, id : Int64, _topic : protocol::Topic) -> Option[protocol::CoreEvent] {

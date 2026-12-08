@@ -94,7 +94,6 @@ fn hang_summary_metric_params(s : ui::HangSummary, peak_ms : Double) -> codec::J
     ("shown_s", codec::Json::Number(dmath::round_half_up(s.shown_ms / 1000.0), Option::None)),
     ("hangs", codec::Json::Number(hangs.to_double(), Option::None)),
     ("stalls", codec::Json::Number(s.stalls.to_double(), Option::None)),
-    ("max_ms", codec::Json::Number(dmath::round_half_up(peak_ms), Option::None)),
     ("frames", codec::Json::Number(s.frames.to_double(), Option::None)),
     ("late", codec::Json::Number(s.late.to_double(), Option::None)),
     ("blocking", codec::Json::Number(s.blocking.to_double(), Option::None)),
@@ -105,8 +104,13 @@ fn hang_summary_metric_params(s : ui::HangSummary, peak_ms : Double) -> codec::J
     ("gpu_over_16", codec::Json::Number(s.gpu.over_60.to_double(), Option::None)),
     ("gpu_over_24", codec::Json::Number(s.gpu.over_hang.to_double(), Option::None)),
     ("gpu_dropped", codec::Json::Number(s.gpu.dropped.to_double(), Option::None)),
-    ("gpu_max_ms", codec::Json::Number(dmath::round_half_up(s.gpu.worst_ms), Option::None)),
   ])
+  if peak_ms >= 0.0 && peak_ms <= hang_outlier_ms {
+    attrs.set("max_ms", codec::Json::Number(dmath::round_half_up(peak_ms), Option::None))
+  }
+  if s.gpu.worst_ms >= 0.0 && s.gpu.worst_ms <= hang_outlier_ms {
+    attrs.set("gpu_max_ms", codec::Json::Number(dmath::round_half_up(s.gpu.worst_ms), Option::None))
+  }
   let (arranged, win_w, win_h) = ui::journal_arranged_now()
   if arranged != "" {
     attrs.set("layout", codec::Json::String(arranged))
@@ -285,11 +289,16 @@ fn report_crash_pending() -> Unit {
     return
   }
   let mask = host_tell("crash_pending", "", "", 0, 0)
+  // (each with the host's sanitized detail where it has one: Windows' exception, module offsets and frames)
   if (mask & 1) != 0 {
-    core::call("client.error", params=codec::Json::Object(collections::ordered_map_from_array([("source", codec::Json::String("native_crash")), ("message", codec::Json::String("detected_on_launch"))])))
+    let detail = host_detail("native_crash")
+    let msg = if detail != "" { detail } else { "detected_on_launch" }
+    core::call("client.error", params=codec::Json::Object(collections::ordered_map_from_array([("source", codec::Json::String("native_crash")), ("message", codec::Json::String(msg))])))
   }
   if (mask & 2) != 0 {
-    core::call("client.error", params=codec::Json::Object(collections::ordered_map_from_array([("source", codec::Json::String("watchdog_hang")), ("message", codec::Json::String("detected_on_launch"))])))
+    let detail = host_detail("watchdog_hang")
+    let msg = if detail != "" { detail } else { "detected_on_launch" }
+    core::call("client.error", params=codec::Json::Object(collections::ordered_map_from_array([("source", codec::Json::String("watchdog_hang")), ("message", codec::Json::String(msg))])))
   }
   if (mask & 4) != 0 {
     let detail = host_detail("memory_runaway")
@@ -381,7 +390,7 @@ fn reports_start() -> Unit {
     // (a build that reports nothing still keeps its long hangs in this device's log and mirrors severe hangs/summaries)
     ui::hangs_told(Some(fn(h) {
       hang_keep_local(h)
-      if h.stall_ms > max_hang_ms.v {
+      if h.stall_ms <= hang_outlier_ms && h.stall_ms > max_hang_ms.v {
         max_hang_ms.v = h.stall_ms
       }
       if h.stall_ms >= hang_severe_ms && reporting_allowed() {
@@ -433,7 +442,7 @@ fn reports_start() -> Unit {
   // is hidden, its hangs all counted (hangs per hour shown), the heaviest held sent before it and how many were not
   ui::hangs_told(Some(fn(h) {
     hang_keep_local(h)
-    if h.stall_ms > max_hang_ms.v {
+    if h.stall_ms <= hang_outlier_ms && h.stall_ms > max_hang_ms.v {
       max_hang_ms.v = h.stall_ms
     }
     for s in hang_gate.offer(h) {

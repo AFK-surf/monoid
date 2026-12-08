@@ -158,9 +158,10 @@ test("blackbox HTTP: GET /terminals & POST /terminals/:id/end enforce RBAC, 404 
     assert.equal((await ask(joinedOwner, "POST", `/terminals/${termId}/end`, {})).status, 404);
 
     // 3e. Owner types BEFORE_ATTACH_MARK before second viewer attaches, so viewer's initial KIND.screen captures it and subsequent KIND.out only replays bytes after the snapshot.
-    await s1.write(encodeFrame(KIND.input, "echo BEFORE_ATTACH_MARK\r"));
+    // Split the literal with empty quotes so the PTY input echo ("echo BEFORE_ATTACH''_MARK") never satisfies the wait before `sh` actually runs `echo` and emits the output line.
+    await s1.write(encodeFrame(KIND.input, "echo BEFORE_ATTACH''_MARK\r"));
     let s1Pre = "";
-    while (!s1Pre.includes("BEFORE_ATTACH_MARK")) {
+    while (!s1Pre.includes("BEFORE_ATTACH_MARK\r\n") && !s1Pre.includes("BEFORE_ATTACH_MARK\n")) {
       const f = await fr1.nextFrame("before-attach-mark", 8000);
       assert.ok(f, `stream ended before BEFORE_ATTACH_MARK; got: ${s1Pre}`);
       if (f.kind === KIND.out || f.kind === KIND.screen) s1Pre += f.payload.toString("utf8");
@@ -191,7 +192,7 @@ test("blackbox HTTP: GET /terminals & POST /terminals/:id/end enforce RBAC, 404 
     assert.ok(screen2Text.includes("BEFORE_ATTACH_MARK"), `initial KIND.screen must contain pre-attach output; got: ${JSON.stringify(screen2Text)}`);
 
     // 3f. Owner types a command via KIND.input and both s1 & s2 receive ONLY post-snapshot output (no duplicate BEFORE_ATTACH_MARK in s2 KIND.out).
-    await s1.write(encodeFrame(KIND.input, "echo BLACKBOX_TERM_OK\r"));
+    await s1.write(encodeFrame(KIND.input, "echo BLACKBOX_TERM''_OK\r"));
     let outAccum = "";
     while (!outAccum.includes("BLACKBOX_TERM_OK")) {
       const f = await fr1.nextFrame("echo-output");

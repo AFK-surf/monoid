@@ -34,8 +34,9 @@ fn chat_move_watch_reset() -> Unit {
 
 ///|
 /// Watches `chatRow` for `(station, session)` after `move.start` succeeds: when a newer `moveFailed` (`at > prev_at`)
-/// arrives, triggers haptic reject + toast with the failure reason and stops watching; stops when the chat leaves.
-pub fn chat_move_watch(src : Source, station : String, session : String, prev_at : Double) -> Unit {
+/// arrives, triggers haptic reject + toast with the failure reason and stops watching; when the row lands on the
+/// requested destination `to`, toasts completion and stops watching; stops silently if the chat disappears (`Null`).
+pub fn chat_move_watch(src : Source, station : String, session : String, to : String, to_name : String, prev_at : Double) -> Unit {
   let key = station + ":" + session
   chat_move_stop_watch(key)
   let scope_ = "chat-move-watch/" + key
@@ -62,25 +63,41 @@ pub fn chat_move_watch(src : Source, station : String, session : String, prev_at
       return
     }
     let read = sub.get()
+    if read.kept() {
+      return
+    }
     match read.value {
       Some(codec::Json::Null) => chat_move_stop_watch(key)
-      v if (match v { Some(codec::Json::Object(_)) => true, _ => false }) => match settings::field(v, "moveFailed") {
-        mf if (match mf { Some(codec::Json::Object(_)) => true, _ => false }) => {
-          let at = settings::number(mf, "at")
-          let err = settings::text(mf, "error")
-          if at > prev_at && err != "" {
-            let to_name = settings::text(mf, "toName")
-            ui::haptic(.Reject)
-            let msg = if to_name != "" {
-              sf::t("web-main.chat.moveFailedToast", args=[("station", to_name), ("error", err)])
-            } else {
-              err
-            }
-            toast_later(msg)
-            chat_move_stop_watch(key)
+      v if (match v { Some(codec::Json::Object(_)) => true, _ => false }) => {
+        let row_station = settings::text(v, "station")
+        let reached = row_station != "" && row_station != station && (to == "" || row_station == to || row_station.ends_with("/" + to))
+        if reached {
+          let landed = settings::text(v, "stationName")
+          let dest = if landed != "" { landed } else { to_name }
+          if dest != "" {
+            toast_later(sf::t("web-main.chat.moveDone", args=[("station", dest)]))
           }
+          chat_move_stop_watch(key)
+          return
         }
-        _ => ()
+        match settings::field(v, "moveFailed") {
+          mf if (match mf { Some(codec::Json::Object(_)) => true, _ => false }) => {
+            let at = settings::number(mf, "at")
+            let err = settings::text(mf, "error")
+            if at > prev_at && err != "" {
+              let to_name_ = settings::text(mf, "toName")
+              ui::haptic(.Reject)
+              let msg = if to_name_ != "" {
+                sf::t("web-main.chat.moveFailedToast", args=[("station", to_name_), ("error", err)])
+              } else {
+                err
+              }
+              toast_later(msg)
+              chat_move_stop_watch(key)
+            }
+          }
+          _ => ()
+        }
       }
       _ => ()
     }

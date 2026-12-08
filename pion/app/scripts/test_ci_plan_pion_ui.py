@@ -61,7 +61,7 @@ class PlanPionUiTest(unittest.TestCase):
         self.assertEqual(res, {k: False for k in ALL_KEYS})
 
     def test_wasm_vm_outside_its_package_runs_nothing_here(self) -> None:
-        # (its spec runner, benches and fixtures are pion-wasm-vm.yml's; the app links packages/wasm_vm alone)
+        # (its spec runner, benches and fixtures are pion-wasm-vm.yml's; the app links pion-packages' wasm_vm)
         res = plan_paths([
             "pion/wasm_vm/packages/wasm_spec/src/spec.pion",
             "pion/wasm_vm/bench/runner/src/main.pion",
@@ -76,7 +76,6 @@ class PlanPionUiTest(unittest.TestCase):
             "pion/sched/packages/sched_core/src/decide.pion",
             "pion/sched/vectors/conformance.json",
             "pion/sched/packages/sched_plugin/src/runtime.pion",
-            "pion/plugin_sdk/packages/plugin_proto/src/hooks.pion",
             "pion/plugin_sdk/examples/sched_vn_affinity/manifest.json",
         ):
             res = plan_paths([p])
@@ -103,6 +102,14 @@ class PlanPionUiTest(unittest.TestCase):
                 msg=p,
             )
 
+    def test_plugin_protocol_and_registry_run_the_app_suites_too(self) -> None:
+        # (settings links them for a plugin ask's card, whatever the core)
+        for p in (
+            "pion/plugin_sdk/packages/plugin_proto/src/hooks.pion",
+            "pion/plugin_registry/packages/plugin_registry/src/registry.pion",
+        ):
+            self.assertEqual(plan_paths([p]), {k: True for k in ALL_KEYS}, msg=p)
+
     def test_pure_ui_app_skips_client_core_jobs(self) -> None:
         for p in (
             "pion/ui/packages/sf/src/button.pion",
@@ -122,12 +129,6 @@ class PlanPionUiTest(unittest.TestCase):
                 },
                 msg=p,
             )
-
-    def test_wasm_vm_package_runs_the_app_and_the_scheduler(self) -> None:
-        # (sfbase's path dependency, the VM mini-programs run on, and pion/sched's sched_plugin's)
-        for p in ("pion/wasm_vm/packages/wasm_vm/src/exec.pion", "pion/wasm_vm/packages/wasm_vm/pion.toml"):
-            res = plan_paths([p])
-            self.assertEqual(res, {k: k != "client_core_contract" for k in ALL_KEYS}, msg=p)
 
     def test_sf_assets_data_also_runs_client_core_test(self) -> None:
         res = plan_paths(["pion/ui/packages/sf_assets_data/src/math_glyphs.pion"])
@@ -152,6 +153,9 @@ class PlanPionUiTest(unittest.TestCase):
             "station/src/read/runtime-view.ts",
             "station/src/agents/runtime.ts",
             "pion/station-host/host_sessions/src/runtime_compat.pion",
+            "pion/station-host/host_sessions/src/plugins_door.pion",
+            "pion/station-host/host_plugins/src/install.pion",
+            "pion/station-host/host_plugins/src/asks.pion",
         ):
             self.assertTrue(workflow_triggers_for(p, patterns), msg=f"outer push.paths missed {p}")
             res = plan_paths([p])
@@ -168,16 +172,10 @@ class PlanPionUiTest(unittest.TestCase):
     def test_direct_and_transitive_core_ts_and_i18n_inputs_run_client_core_test(self) -> None:
         patterns = load_workflow_push_paths()
         core_ts_inputs = (
-            "client/core-ts/src/db/schema.ts",
-            "client/core-ts/src/db/kept-cache.ts",
             "client/core-ts/src/math-font.ts",
             "client/core-ts/src/mermaid-widths.ts",
             "client/core-ts/src/features.ts",
             "client/core-ts/src/picture-relay.ts",
-            "client/core-ts/src/util.ts",
-            "client/core-ts/src/titles.ts",
-            "client/core-ts/src/whitespace.ts",
-            "client/core-ts/src/work.ts",
             "client/core-ts/src/lang.zh.json",
             "client/core-ts/src/lang.en.json",
             "client/i18n/brand.ts",
@@ -188,6 +186,22 @@ class PlanPionUiTest(unittest.TestCase):
             res = plan_paths([p])
             expected = {k: (k == "client_core_test") for k in ALL_KEYS}
             self.assertEqual(res, expected, msg=p)
+
+        # The TypeScript core's database layer the cross-core test writes and reads with (ts-account-db.mjs) runs both.
+        for p in (
+            "client/core-ts/src/db/schema.ts",
+            "client/core-ts/src/db/kept-cache.ts",
+            "client/core-ts/src/util.ts",
+            "client/core-ts/src/titles.ts",
+            "client/core-ts/src/whitespace.ts",
+            "client/core-ts/src/work.ts",
+            "client/core-ts/src/views/plugin-module.ts",
+        ):
+            self.assertTrue(workflow_triggers_for(p, patterns), msg=f"outer push.paths missed {p}")
+            res = plan_paths([p])
+            self.assertTrue(res["client_core_test"], msg=p)
+            self.assertTrue(res["client_core_contract"], msg=p)
+            self.assertFalse(res["ui_suites"], msg=p)
 
         # station/usage-part.ts triggers both client_core_test and client_core_contract (under client/core-ts/src/station/).
         self.assertTrue(workflow_triggers_for("client/core-ts/src/station/usage-part.ts", patterns))
@@ -238,6 +252,20 @@ class PlanPionUiTest(unittest.TestCase):
 
         res_test = plan_paths(["pion/app/scripts/test_check_android_java.py"])
         self.assertEqual(res_test, {k: (k == "ui_check") for k in ALL_KEYS})
+
+    def test_git_pruner_and_motion_weights_scoping(self) -> None:
+        for p in (
+            "pion/app/scripts/prune_pion_git_cache.py",
+            "pion/app/scripts/test_prune_pion_git_cache.py",
+        ):
+            self.assertEqual(plan_paths([p]), {k: (k == "ui_check") for k in ALL_KEYS}, msg=p)
+
+        for p in (
+            "pion/app/scripts/ui-motion-weights.json",
+            "pion/app/scripts/pages-motion-weights.json",
+            "pion/app/scripts/replay-motion-weights.json",
+        ):
+            self.assertEqual(plan_paths([p]), {k: (k in ("ui_check", "ui_suites")) for k in ALL_KEYS}, msg=p)
 
     def test_win_warm_and_ps1(self) -> None:
         res_ps1 = plan_paths(["bin/stillfail.ps1"])
@@ -332,6 +360,60 @@ class PlanPionUiTest(unittest.TestCase):
             self.assertEqual(parsed["ui_check"], "true", f"non-ASCII path missed ui_check: {parsed}")
             self.assertEqual(parsed["ui_suites"], "true", f"non-ASCII path missed ui_suites: {parsed}")
             self.assertEqual(parsed["client_core_test"], "false", f"unexpected client_core_test: {parsed}")
+
+    def test_l4es_linux_runner_routing_guards(self) -> None:
+        """Pure-Pion Linux jobs support optional L4ES runner routing with ubuntu-24.04 fallback;
+        JDK/Android-SDK jobs stay pinned to ubuntu-24.04; every workflow job is explicitly classified."""
+        expected_expr = (
+            "${{ github.repository == 'AFK-surf/monoid' "
+            "&& (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != '' "
+            "&& (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != 'off' "
+            "&& (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) || 'ubuntu-24.04' }}"
+        )
+        with open(WORKFLOW_PATH, encoding="utf-8") as fh:
+            wf_text = fh.read()
+        jobs_match = re.search(r"^jobs:\n([\s\S]*)$", wf_text, re.M)
+        self.assertIsNotNone(jobs_match, "pion-ui.yml missing top-level jobs section")
+        job_blocks = dict(
+            re.findall(r"^  ([a-z0-9_-]+):\n([\s\S]*?)(?=^  [a-z0-9_-]+:|\Z)", jobs_match.group(1), re.M)
+        )
+        routed = {
+            "plan", "pion-app-sfpages", "pion-app-web-build", "pion-app-pages-test",
+            "pion-app-sfapp-smoke", "pion-app-ui-motion", "pion-app-pages-motion",
+            "pion-app-replay-motion", "pion-app-realsize", "pion-app-replay-flows",
+            "pion-client-core-contract",
+        }
+        hosted_linux = {
+            "pion-ui-check", "pion-app-host-build", "pion-client-core-test",
+        }
+        non_linux = {
+            "pion-app-host-windows", "pion-app-host-windows-arm64", "pion-app-ui-windows-arm64",
+        }
+        self.assertEqual(
+            set(job_blocks.keys()),
+            routed | hosted_linux | non_linux,
+            "every job in pion-ui.yml must be classified as routed, hosted_linux, or non_linux",
+        )
+        forbidden_minimal_image_tokens = ("JAVA_HOME", "ANDROID_HOME", "ANDROID_SDK_ROOT", "javac")
+        for name in hosted_linux:
+            m = re.search(r"^    runs-on:\s*(.+?)\s*$", job_blocks[name], re.M)
+            self.assertIsNotNone(m, f"{name} missing runs-on")
+            self.assertEqual(m.group(1), "ubuntu-24.04", f"{name} must stay on ubuntu-24.04")
+        for name in non_linux:
+            m = re.search(r"^    runs-on:\s*(.+?)\s*$", job_blocks[name], re.M)
+            self.assertIsNotNone(m, f"{name} missing runs-on")
+            self.assertEqual(m.group(1), "windows-latest", f"{name} must stay on windows-latest")
+        for name in routed:
+            body = job_blocks[name]
+            m = re.search(r"^    runs-on:\s*(.+?)\s*$", body, re.M)
+            self.assertIsNotNone(m, f"{name} missing runs-on")
+            self.assertEqual(m.group(1), expected_expr, f"{name} missing L4ES runner routing")
+            for tok in forbidden_minimal_image_tokens:
+                self.assertNotIn(
+                    tok,
+                    body,
+                    f"routed minimal-image job {name} must not depend on {tok}",
+                )
 
 
 if __name__ == "__main__":

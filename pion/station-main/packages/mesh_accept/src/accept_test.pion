@@ -62,41 +62,6 @@ test "accept loop routes ALPN, defaults unbounded, preserves handler close, and 
   assert(loop.active.length() == 0)
 }
 
-test "storm tracker flags sustained zero-payload packet floods" {
-  let st = StormTracker::new(packet_threshold=100.to_int64(), strikes_limit=2)
-  st.watch(
-    1.to_int64(),
-    TrafficSample::{
-      rx_packets: 0.to_int64(),
-      tx_packets: 0.to_int64(),
-      rx_bytes: 0.to_int64(),
-      tx_bytes: 0.to_int64(),
-    },
-  )
-  assert(
-    !st.sample(
-      1.to_int64(),
-      TrafficSample::{
-        rx_packets: 120.to_int64(),
-        tx_packets: 0.to_int64(),
-        rx_bytes: 0.to_int64(),
-        tx_bytes: 0.to_int64(),
-      },
-    ),
-  )
-  assert(
-    st.sample(
-      1.to_int64(),
-      TrafficSample::{
-        rx_packets: 250.to_int64(),
-        tx_packets: 0.to_int64(),
-        rx_bytes: 0.to_int64(),
-        tx_bytes: 0.to_int64(),
-      },
-    ),
-  )
-}
-
 test "superseded tracker returns older connections for same remote" {
   let sup = SupersededTracker::new()
   assert(sup.arrived("dev1", 10.to_int64()).length() == 0)

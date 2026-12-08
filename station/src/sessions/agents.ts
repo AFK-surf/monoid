@@ -1222,6 +1222,8 @@ export const AgentsLive = (control: Control) =>
         }
         // Every session of before taken up: a model server none of them is on is kept warm from here, then ended.
         modelServers.settled();
+        // The system cards whose request no longer waits, closed quietly; then each part's deadlines (system-cards.ts).
+        hub.systemCards.start();
         // The launcher's socket; on its own, as the launcher's ports.rs would: the port config.json names; else the one
         // remembered (the agents left running know it), 4750 on the machine's own data directory, any free one.
         const named = config.raw()?.http?.port;

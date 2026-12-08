@@ -39,25 +39,123 @@ fn active_read_cancel() -> host_runtime::CancelToken {
   out
 }
 
+fn header_ci_opt(headers : base_codec::Json, name_lower : String) -> Option[String] {
+  match headers {
+    Obj(fs) => {
+      for f in fs {
+        if http::ascii_lower(f.0) == name_lower {
+          match f.1 {
+            Str(s) => return Some(s)
+            _ => ()
+          }
+        }
+      }
+      None
+    }
+    _ => None
+  }
+}
+
+fn s1a_query_has(pairs : Array[(String, String)], key : String, want : String) -> Bool {
+  for p in pairs {
+    if p.0 == key && p.1 == want { return true }
+  }
+  false
+}
+
+fn s1a_query_scoped(pairs : Array[(String, String)]) -> Bool {
+  for p in pairs {
+    if p.0 == "session" || p.0 == "thread" { return true }
+  }
+  false
+}
+
+fn answer_member_s1a_or_projected(
+  ask : host_mesh::MemberAsk,
+  raw_r : host_http::Reply,
+  shared_etag : Option[String],
+) -> Unit {
+  if raw_r.status != 200 {
+    ask.answer_projected(raw_r.status, "application/json", raw_r.body, once_compat_project)
+    return
+  }
+  let at = ask.path.index_of("?")
+  let path = if at >= 0 { ask.path.slice(0, at) } else { ask.path }
+  let query = if at >= 0 { ask.path.slice(at + 1, ask.path.length()) } else { "" }
+  if ask.method == "GET" && path == "/chats" {
+    let pairs = reader_serve::query_pairs(query)
+    if !s1a_query_scoped(pairs) && !s1a_query_has(pairs, "archived", "1") {
+      let heads = match base_codec::json_parse(ask.headers) { Ok(h) => h; Err(_) => base_codec::json_obj([]) }
+      let inm = header_ci_opt(heads, "if-none-match")
+      if s1a_query_has(pairs, "marks", "1") && s1a_query_has(pairs, "own", "1") {
+        let (ps, _, pb) = once_compat_project(ask.path, ask.headers, ask.body, raw_r.status, "application/json", raw_r.body)
+        if ps == 200 {
+          let tag = readops_core::s1a_etag("marks", viewer_json(ask.viewer), lang_of(ask.headers), pb)
+          if readops_core::if_none_match_hit(inm, tag) {
+            ask.answer_headers(304, [("etag", tag)], "")
+          } else {
+            ask.answer_headers(200, [("content-type", "application/json"), ("etag", tag)], pb)
+          }
+        } else {
+          ask.answer(ps, "application/json", pb)
+        }
+        return
+      }
+      if s1a_query_has(pairs, "shared", "1") {
+        let (ps, _, pb) = once_compat_project(ask.path, ask.headers, ask.body, raw_r.status, "application/json", raw_r.body)
+        if ps == 200 {
+          let rt_csv = readops_core::sorted_runtimes_csv(client_runtimes(heads))
+          let tag = readops_core::s1a_etag("shared", viewer_json(ask.viewer), lang_of(ask.headers) + "\u{0}" + rt_csv, pb)
+          if readops_core::if_none_match_hit(inm, tag) {
+            ask.answer_headers(304, [("etag", tag)], "")
+          } else if s1a_query_has(pairs, "check", "1") {
+            ask.answer_headers(200, [("content-type", "application/json"), ("etag", tag)], "{\"changed\":true}")
+          } else {
+            ask.answer_headers(200, [("content-type", "application/json"), ("etag", tag)], pb)
+          }
+        } else {
+          ask.answer(ps, "application/json", pb)
+        }
+        return
+      }
+    }
+  }
+  if ask.method == "POST" && path == "/changed/shared" {
+    match shared_etag {
+      Some(tag) => {
+        let (ps, _, pb) = once_compat_project(ask.path, ask.headers, ask.body, raw_r.status, "application/json", raw_r.body)
+        if ps == 200 {
+          ask.answer_headers(200, [("content-type", "application/json"), ("etag", tag)], pb)
+        } else {
+          ask.answer(ps, "application/json", pb)
+        }
+        return
+      }
+      None => ()
+    }
+  }
+  ask.answer_projected(raw_r.status, "application/json", raw_r.body, once_compat_project)
+}
+
 // A member's reads over the mesh (mesh/served.ts `SERVED_ROUTES`: chats, sessions, threads, jobs, …), answered as the
 // reader's `--serve` answers them for Node (reader_serve `route_read`, reader_data's readops) on the sessions actor's
 // own connection, in one read snapshot. None: not a read the reader serves.
-fn member_read(w : World, db : sql_db::Db, data : String, names : Map[String, String], ask : host_mesh::MemberAsk, path : String, query : String, cancel : Option[host_runtime::CancelToken] = None) -> Option[host_http::Reply] {
-  // (a list read again as what changed of it, `POST /changed/<list>`: api/routes/changed.ts)
+fn member_read(w : World, db : sql_db::Db, data : String, names : Map[String, String], ask : host_mesh::MemberAsk, path : String, query : String, cancel : Option[host_runtime::CancelToken] = None, etag_out : Option[Array[String]] = None) -> Option[host_http::Reply] {
   let changed = ask.method == "POST" && path.starts_with("/changed/")
   if ask.method != "GET" && !changed { return None }
-  member_read_view(w, db, data, names, ask.viewer, ask.headers, path, query, changed=if changed { Some(ask.body) } else { None }, cancel=cancel)
+  if READ_INDEXES_MADE.load() == 0 { match read_indexes(db) { Err(e) => io_eprintln(w, "the store's read indexes are not made yet: " + e); Ok(_) => () } }
+  member_read_at(db, data, names, ask, path, query, clock_now_ms(w), cancel=cancel, etag_out=etag_out)
 }
 
 // What `GET path` reads for `viewer` (a write answered with what it changed, as Node's `read(r, ...)` does too), or
 // what of a list changed since what the body says (`changed`).
-fn member_read_view(w : World, db : sql_db::Db, data : String, names : Map[String, String], who : host_mesh::Viewer, headers : String, path : String, query : String, changed~ : Option[String] = None, cancel : Option[host_runtime::CancelToken] = None) -> Option[host_http::Reply] {
+fn member_read_view(w : World, db : sql_db::Db, data : String, names : Map[String, String], who : host_mesh::Viewer, headers : String, path : String, query : String, changed~ : Option[String] = None, cancel : Option[host_runtime::CancelToken] = None, etag_out : Option[Array[String]] = None) -> Option[host_http::Reply] {
   // (a store another writer held as it opened has its read indexes made by the first read after, once it can be)
   if READ_INDEXES_MADE.load() == 0 { match read_indexes(db) { Err(e) => io_eprintln(w, "the store's read indexes are not made yet: " + e); Ok(_) => () } }
-  member_read_view_at(db, data, names, who, headers, path, query, clock_now_ms(w), changed=changed, cancel=cancel)
+  member_read_view_at(db, data, names, who, headers, path, query, clock_now_ms(w), changed=changed, cancel=cancel, etag_out=etag_out)
 }
 
-fn member_read_view_at(db : sql_db::Db, data : String, names : Map[String, String], who : host_mesh::Viewer, headers : String, path : String, query : String, now_ms : Int64, changed~ : Option[String] = None, cancel : Option[host_runtime::CancelToken] = None) -> Option[host_http::Reply] {
+fn member_read_view_at(db : sql_db::Db, data : String, names : Map[String, String], who : host_mesh::Viewer, headers : String, path : String, query : String, now_ms : Int64, changed~ : Option[String] = None, cancel : Option[host_runtime::CancelToken] = None, bring_cancel : Option[host_runtime::CancelToken] = None, etag_out : Option[Array[String]] = None) -> Option[host_http::Reply] {
   let viewer = viewer_json(who)
   let heads = match base_codec::json_parse(headers) { Ok(h) => h; Err(_) => base_codec::json_obj([]) }
   let lang = match field(heads, "stillfail-lang") { "" => "en"; l => l }
@@ -71,7 +169,7 @@ fn member_read_view_at(db : sql_db::Db, data : String, names : Map[String, Strin
     _ => return None
   }
   let fields = match args { Obj(fs) => fs; _ => return None }
-  Some(answer_read_at(db, data, names, lang, op, fields, now_ms, cancel=cancel))
+  Some(answer_read_at_with_cancel(db, data, names, lang, op, fields, now_ms, cancel.unwrap_or(active_read_cancel()), bring_cancel=bring_cancel, etag_out=etag_out))
 }
 
 // One of the reader's reads answered on the sessions actor's connection, in one read snapshot (`member_read`'s, and a
@@ -82,9 +180,9 @@ fn answer_read(w : World, db : sql_db::Db, data : String, names : Map[String, St
   answer_read_at(db, data, names, lang, op, fields, clock_now_ms(w), cancel=cancel)
 }
 
-fn answer_read_at(db : sql_db::Db, data : String, names : Map[String, String], lang : String, op : String, fields : Array[(String, base_codec::Json)], now_ms : Int64, cancel : Option[host_runtime::CancelToken] = None) -> host_http::Reply {
+fn answer_read_at(db : sql_db::Db, data : String, names : Map[String, String], lang : String, op : String, fields : Array[(String, base_codec::Json)], now_ms : Int64, cancel : Option[host_runtime::CancelToken] = None, etag_out : Option[Array[String]] = None) -> host_http::Reply {
   let tok = match cancel { Some(c) => c; None => active_read_cancel() }
-  answer_read_at_with_cancel(db, data, names, lang, op, fields, now_ms, tok, bring_cancel=cancel)
+  answer_read_at_with_cancel(db, data, names, lang, op, fields, now_ms, tok, bring_cancel=cancel, etag_out=etag_out)
 }
 
 pub fn answer_read_at_with_cancel(
@@ -97,6 +195,7 @@ pub fn answer_read_at_with_cancel(
   now_ms : Int64,
   cancel : host_runtime::CancelToken,
   bring_cancel : Option[host_runtime::CancelToken] = None,
+  etag_out : Option[Array[String]] = None,
 ) -> host_http::Reply {
   // (every read but a timeline's is asked as of now: read/pool.ts)
   if op != "timeline" { base_codec::json_obj_set(fields, "now", base_codec::json_int64(now_ms)) }
@@ -204,6 +303,10 @@ pub fn answer_read_at_with_cancel(
   }
   if got.is_ok() {
     enqueue_read_signals(signals)
+    match (etag_out, signals.shared_etag) {
+      (Some(arr), Some(tag)) => arr.push(tag)
+      _ => ()
+    }
   }
   match got {
     Ok(reader_data::ReadResult::PreSerialized(text)) => reply(200, text)
@@ -496,6 +599,19 @@ fn bring_on(db : sql_db::Db, refused : String, cancel : Option[host_runtime::Can
       _ => 0L
     }
   }
+  // (a chat or a history held in its cloud archive: brought back by the archive's thread, host_upkeep `cloud_back.pion`;
+  // never on the sessions actor, which is answered 503 and hands the read to the WaitPool, as a said state's)
+  let cloud_threads = listed(readops_core::CLOUD_CHAT_PENDING)
+  let cloud_sessions = listed(readops_core::CLOUD_TRANSCRIPTS_PENDING)
+  if cloud_threads is Some(_) || cloud_sessions is Some(_) {
+    let tok = match cancel { None => return Ok(false); Some(t) => t }
+    let threads : Array[Int64] = []
+    for j in cloud_threads.unwrap_or([]) { threads.push(thread(j)) }
+    let sessions : Array[String] = []
+    for j in cloud_sessions.unwrap_or([]) { match j { Str(k) => sessions.push(k); _ => () } }
+    host_upkeep::cloud_back_ask(threads, sessions, false, tok)?
+    return Ok(true)
+  }
   if refused == readops_core::LEGACY_EDITS_PENDING {
     wait_legacy_edits_ready(db, cancel=cancel)?
     return Ok(true)
@@ -766,32 +882,57 @@ fn remote_runs_done(db : sql_db::Db) -> Bool {
   match db.first("SELECT 1 FROM remote_run_progress WHERE id = 1 AND done = 1", []) { Ok(Some(_)) => true; _ => false }
 }
 
+fn remote_runs_ready(
+  db : sql_db::Db,
+  token : host_runtime::CancelToken,
+  on_busy : () -> Unit,
+) -> Result[Unit, String] {
+  while !legacy_edits_handover_ready() {
+    if host_runtime::cancelled(token) { return Err("station stopping") }
+    on_busy()
+  }
+  if host_runtime::cancelled(token) { return Err("station stopping") }
+  // Idempotent install only when remote_run_progress is absent (never recreate a dropped remote_run_lookup).
+  let has_progress = match db.has_schema("table", "remote_run_progress") {
+    Ok(b) => b
+    Err(e) => return Err("remote summary unavailable: " + e.message)
+  }
+  if !has_progress {
+    while !host_runtime::cancelled(token) {
+      match station_store::install_remote_runs(db) {
+        Ok(_) => break
+        Err(e) => if sql_db::is_busy(e) { on_busy() } else { return Err("remote summary unavailable: " + e.message) }
+      }
+    }
+    if host_runtime::cancelled(token) { return Err("station stopping") }
+  } else {
+    let has_lookup = match db.has_schema("table", "remote_run_lookup") {
+      Ok(b) => b
+      Err(e) => return Err("remote summary unavailable: " + e.message)
+    }
+    if !has_lookup {
+      return Err("remote summary unavailable: missing remote_run_lookup")
+    }
+  }
+  if remote_runs_done(db) {
+    return Ok(())
+  }
+  while !host_runtime::cancelled(token) {
+    match station_store::backfill_remote_runs(db, limit=32) {
+      Ok((true, _)) => return Ok(())
+      Ok((false, _)) => ()
+      Err(e) => if sql_db::is_busy(e) { on_busy() } else { return Err("remote summary unavailable: " + e.message) }
+    }
+  }
+  Err("station stopping")
+}
+
 fn remote_runs_backfill_loop(
   db : sql_db::Db,
   token : host_runtime::CancelToken,
   on_busy : () -> Unit,
-) -> Unit {
-  while !legacy_edits_handover_ready() {
-    if host_runtime::cancelled(token) { return }
-    on_busy()
-  }
-  // Idempotent install before backfill: recovers when startup read_indexes missed install under a write lock.
-  while !host_runtime::cancelled(token) {
-    match station_store::install_remote_runs(db) {
-      Ok(_) => break
-      Err(e) => if sql_db::is_busy(e) { on_busy() } else { return }
-    }
-  }
-  if remote_runs_done(db) {
-    return
-  }
-  while !host_runtime::cancelled(token) {
-    match station_store::backfill_remote_runs(db, limit=32) {
-      Ok((true, _)) => break
-      Ok((false, _)) => ()
-      Err(e) => if sql_db::is_busy(e) { on_busy() } else { break }
-    }
-  }
+) -> Result[Unit, String] {
+  remote_runs_ready(db, token, on_busy)
 }
 
 /// What wakes the cache statistic's steps (`run_usage_cache_fill`): told as calls are counted, once till it is taken.
@@ -876,9 +1017,16 @@ pub fn run_usage_cache_fill(w : World, db_path : String, token : host_runtime::C
 pub fn run_remote_runs_backfill(w : World, db_path : String, token : host_runtime::CancelToken) -> Unit {
   let db = match sql_db::Db::attach(db_path) {
     Ok(d) => d
-    Err(_) => return
+    Err(e) => {
+      io_eprintln(w, "usage: remote runs backfill open failed: " + e.message)
+      return
+    }
   }
-  remote_runs_backfill_loop(db, token, fn() -> Unit { sleep_watch_ms(w, token, 25) })
+  match remote_runs_backfill_loop(db, token, fn() -> Unit { sleep_watch_ms(w, token, 25) }) {
+    Ok(_) => ()
+    Err(e) if e == "station stopping" => ()
+    Err(e) => io_eprintln(w, "usage: remote runs backfill stopped: " + e)
+  }
   db.close()
 }
 

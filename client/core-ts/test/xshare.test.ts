@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Effect } from "effect";
+import { Core } from "../src/core.ts";
 import { CoreError } from "../src/error.ts";
 import type { HttpRequest } from "../src/host.ts";
 import type { StationAddr } from "../src/station/addr.ts";
@@ -48,9 +49,10 @@ class Wire implements StationWire {
 
 /// The viewer is in three workspaces: the chat's (`ws`, W, as `role`), 甲 (`wa`, one station, an emoji its mark) and 丙
 /// (`wc`, two, one of still.fail's icons its mark).
-async function setUp(role = "admin", thread: J = threadView(7, 3), chats?: J[], roleC = "member") {
+async function setUp(role = "admin", thread: J = threadView(7, 3), chats?: J[], roleC = "member", prepare?: (h: FakeHost) => void) {
   let wire: Wire | null = null;
   const s = await started({ ...base(), "GET /threads": [thread], ...(chats ? chatsOf(chats) : {}) }, 0, (host) => (wire = new Wire(host)), ({ host, cloud }) => {
+    prepare?.(host);
     cloud.role = role;
     const fetch = host.fetch.bind(host);
     host.fetch = (req: HttpRequest) => {
@@ -198,6 +200,46 @@ test("a_workspace_with_no_station_answering_is_said_by_name", async () => {
   core.close();
 });
 
+test("a_share_whose_new_workspace_was_not_reached_tells_it_when_asked_again", async () => {
+  const { host, core, wire } = await setUp();
+  const bodies = shareAnswers(host);
+  wire.down.add("wc/c1");
+  wire.down.add("wc/c2");
+  const ui = core.connect();
+  const values = new Map<number, unknown>();
+  call(core, ui, 1, "chat.xshare", { station: "ws/st", session: "k1", thread: 7, to: ["wc"], write: false });
+  await host.settle();
+  assert.equal(answerOf(host, values, 1).error.message, "丙 没有在线的 station");
+  // Its station shares it with 丙 now, but 丙 was not told to trust it: asked again the same, 丙 is told then.
+  wire.down.clear();
+  call(core, ui, 2, "chat.xshare", { station: "ws/st", session: "k1", thread: 7, to: ["wc"], write: false });
+  await host.settle();
+  assert.ok("ok" in answerOf(host, values, 2));
+  assert.equal(bodies.length, 2);
+  const told = { workspace: "ws", name: "W", station: "st", stationName: "studio" };
+  assert.deepEqual(wire.asked.slice(2), [{ station: "wc/c1", method: "PUT", path: "/xshare/hosts", body: told }]);
+  // Told: not again.
+  call(core, ui, 3, "chat.xshare", { station: "ws/st", session: "k1", thread: 7, to: ["wc"], write: true });
+  await host.settle();
+  assert.ok("ok" in answerOf(host, values, 3));
+  assert.equal(wire.asked.length, 3);
+  core.close();
+});
+
+test("a_station_with_no_such_chat_says_so_rather_than_asking_for_an_update", async () => {
+  const { host, core, wire } = await setUp();
+  shareAnswers(host, () => status(404, { error: "no chat goes by k1 on this station: share the chat from its own page" }));
+  const ui = core.connect();
+  const values = new Map<number, unknown>();
+  call(core, ui, 1, "chat.xshare", { station: "ws/st", session: "k1", thread: 7, to: ["wa"], write: false });
+  await host.settle();
+  const answered = answerOf(host, values, 1);
+  assert.notEqual(answered.error.message, "此 station 需要更新");
+  assert.match(answered.error.message, /no chat goes by k1/);
+  assert.deepEqual(wire.asked, []);
+  core.close();
+});
+
 test("a_member_sees_how_it_is_shared_and_its_starter_may_change_it", async () => {
   {
     // Shared by its station with 甲 and with a workspace the viewer is not in: those are named as the station has them.
@@ -336,6 +378,267 @@ test("what_a_message_refers_to_is_shared_by_the_core_those_the_viewer_may_and_no
     call(core, ui, 4, "chat.outsideShare", { station: "ws/st", text: "没有引用" });
     await host.settle();
     assert.deepEqual(answerOf(host, values, 4).ok, { shared: 0 });
+    core.close();
+  }
+});
+
+test("a_referred_chat_shared_already_but_its_workspace_not_told_yet_is_shared_again_from_the_editor", async () => {
+  // 丙's chat says W is shared with already, but W was not told to trust 丙's station yet (kept from before).
+  const { host, core, wire } = await setUp("admin", threadView(7, 3), [row({ xshare: { to: ["ws"], write: false } })], "admin");
+  wire.served.add("wc/c1").add("wc/c2");
+  const trusted: J[] = [];
+  const bodies = shareAnswers(host, undefined, trusted);
+  core.inner.data.put("xshareOwed", "wc", { owed: { "wc/c1\tk1": ["ws"] } });
+  const ui = core.connect();
+  const values = new Map<number, unknown>();
+  subscribe(core, ui, 1, { topic: "chatSearch", scope: "ws", query: "部署", elsewhere: true, limit: 8 });
+  await host.settle();
+  await host.time.pass(2000);
+  await host.settle();
+  apply(host, values);
+  const item = v(values, 1).items.find((i: J) => i.station === "wc/c1");
+  call(core, ui, 2, "chat.ref", { station: item.station, id: item.id, title: item.title, base: ORIGIN, into: "ws" });
+  await host.settle();
+  const mark = answerOf(host, values, 2).ok.mark;
+  call(core, ui, 3, "chat.outsideRefs", { station: "ws/st", text: mark });
+  await host.settle();
+  assert.deepEqual(answerOf(host, values, 3).ok.chats.map((c: J) => c.station), ["wc/c1"], "still to share: W not told yet");
+  call(core, ui, 4, "chat.outsideShare", { station: "ws/st", text: mark });
+  await host.settle();
+  assert.deepEqual(answerOf(host, values, 4).ok, { shared: 1 });
+  assert.deepEqual(bodies.map((b) => b.add?.workspace), ["ws"]);
+  assert.deepEqual(trusted.map((t) => [t.workspace, t.station]), [["wc", "c1"]], "W told to trust 丙's station");
+  assert.equal(core.inner.data.record("xshareOwed", "wc"), undefined, "owed nothing once told");
+  // Told: nothing left to share.
+  call(core, ui, 5, "chat.outsideRefs", { station: "ws/st", text: mark });
+  await host.settle();
+  assert.deepEqual(answerOf(host, values, 5).ok.chats, []);
+  core.close();
+});
+
+test("a_share_whose_new_workspace_was_not_told_is_finished_after_a_restart", async () => {
+  const thread: J = threadView(7, 3);
+  const s = await setUp("admin", thread);
+  shareAnswers(s.host);
+  s.wire.down.add("wc/c1");
+  s.wire.down.add("wc/c2");
+  const ui = s.core.connect();
+  const values = new Map<number, unknown>();
+  call(s.core, ui, 1, "chat.xshare", { station: "ws/st", session: "k1", thread: 7, to: ["wc"], write: false });
+  await s.host.settle();
+  assert.equal(answerOf(s.host, values, 1).error.code, "unreached");
+  // (its station keeps it shared with 丙 now, and says so of its thread as it is read again)
+  thread.xshare = { to: [{ workspace: "wc", name: "丙" }], write: false };
+  // Kept before its station was asked: there after the app starts again.
+  s.core.close();
+  const again = await Core.create(s.host, { clock: s.host.time.clock, sample: 0, wire: () => s.wire });
+  await s.host.time.pass(500);
+  s.wire.down.clear();
+  const ui2 = again.connect();
+  call(again, ui2, 2, "chat.xshare", { station: "ws/st", session: "k1", thread: 7, to: ["wc"], write: false });
+  await s.host.settle();
+  assert.ok("ok" in answerOf(s.host, values, 2));
+  assert.deepEqual(s.wire.asked.slice(2).map((a) => a.station), ["wc/c1"], "丙 told after the restart");
+  again.close();
+});
+
+test("incremental add preserves another recipient still awaiting registration", async () => {
+  const { host, core, wire } = await setUp("admin", threadView(7, 3), [row()], "admin");
+  try {
+    wire.served.add("wc/c1").add("wc/c2");
+    const targets = [{ workspace: "wa", name: "甲" }, { workspace: "ws", name: "W" }];
+    shareAnswers(host, () => ({ xshare: { to: targets, write: false } }));
+    const key = "wc/c1\tk1";
+    core.inner.data.put("xshareOwed", "wc", { owed: { [key]: ["wa"] } });
+    const ui = core.connect();
+    const values = new Map<number, unknown>();
+    subscribe(core, ui, 1, { topic: "chatSearch", scope: "ws", query: "部署", elsewhere: true, limit: 8 });
+    await host.settle();
+    await host.time.pass(2000);
+    await host.settle();
+    apply(host, values);
+    const item = v(values, 1).items.find((i: J) => i.station === "wc/c1");
+    call(core, ui, 2, "chat.xshareAdd", { station: "wc/c1", id: item.id, workspace: "ws", prefer: "ws/st" });
+    await host.settle();
+    assert.ok("ok" in answerOf(host, values, 2));
+    assert.deepEqual(core.inner.data.record("xshareOwed", "wc"), { owed: { [key]: ["wa"] } });
+  } finally {
+    core.close();
+  }
+});
+
+test("a_share_whose_owed_workspaces_cannot_be_written_down_asks_its_station_nothing", async () => {
+  const { host, core, wire } = await setUp();
+  const bodies = shareAnswers(host);
+  const { SqlError } = await import("../src/host.ts");
+  // (every commit refused: the disk full)
+  const restore: (() => void)[] = [];
+  for (const sql of host.sqls.values()) {
+    const exec = sql.exec.bind(sql);
+    sql.exec = (query: string) => {
+      if (query === "COMMIT") throw new SqlError("database or disk is full", "full");
+      return exec(query);
+    };
+    restore.push(() => (sql.exec = exec));
+  }
+  const ui = core.connect();
+  const values = new Map<number, unknown>();
+  call(core, ui, 1, "chat.xshare", { station: "ws/st", session: "k1", thread: 7, to: ["wc"], write: false });
+  await host.settle();
+  for (const r of restore) r();
+  assert.equal(answerOf(host, values, 1).error?.code, "storage");
+  assert.deepEqual(bodies, [], "its station not asked");
+  assert.deepEqual(wire.asked, []);
+  core.close();
+});
+
+test("a_share_whose_owed_workspaces_cannot_begin_to_be_written_asks_its_station_nothing", async () => {
+  const { host, core, wire } = await setUp();
+  const bodies = shareAnswers(host);
+  const { SqlError } = await import("../src/host.ts");
+  // (no write can begin: the disk full)
+  const restore: (() => void)[] = [];
+  for (const sql of host.sqls.values()) {
+    const exec = sql.exec.bind(sql);
+    sql.exec = (query: string) => {
+      if (query === "BEGIN IMMEDIATE") throw new SqlError("database or disk is full", "full");
+      return exec(query);
+    };
+    restore.push(() => (sql.exec = exec));
+  }
+  const ui = core.connect();
+  const values = new Map<number, unknown>();
+  call(core, ui, 1, "chat.xshare", { station: "ws/st", session: "k1", thread: 7, to: ["wc"], write: false });
+  await host.settle();
+  for (const r of restore) r();
+  const reply = answerOf(host, values, 1);
+  assert.deepEqual({ sourcePuts: bodies.length, targetPuts: wire.asked.length, storageError: reply?.error?.code }, { sourcePuts: 0, targetPuts: 0, storageError: "storage" });
+  core.close();
+});
+
+test("overlapping_shares_leave_owed_what_the_later_asked", async () => {
+  const { host, core, wire } = await setUp();
+  try {
+    const bodies = shareAnswers(host);
+    wire.down.add("wc/c1").add("wc/c2");
+    const values = new Map<number, unknown>();
+    const ui = core.connect();
+    const params = { station: "ws/st", session: "k1", thread: 7, write: false };
+    const first = host.hold("/sessions/k1/xshare");
+    call(core, ui, 501, "chat.xshare", { ...params, to: ["wa"] });
+    await host.settle();
+    const second = host.hold("/sessions/k1/xshare");
+    call(core, ui, 502, "chat.xshare", { ...params, to: ["wa", "wc"] });
+    await host.settle();
+    assert.equal(bodies.length, 2);
+    const key = "ws/st\tk1";
+    assert.deepEqual(core.inner.data.record("xshareOwed", "ws"), { owed: { [key]: ["wa", "wc"] } });
+    first();
+    await host.settle();
+    assert.ok("ok" in answerOf(host, values, 501));
+    second();
+    await host.settle();
+    assert.equal(answerOf(host, values, 502).error?.code, "unreached");
+    wire.down.clear();
+    call(core, ui, 503, "chat.xshare", { ...params, to: ["wa", "wc"] });
+    await host.settle();
+    assert.ok("ok" in answerOf(host, values, 503));
+    assert.equal(wire.asked.filter((req) => req.station.startsWith("wc/")).length, 3, "2 failures then 1 successful registration");
+  } finally {
+    core.close();
+  }
+});
+
+test("a_later_sharing_stays_shown_after_an_earlier_answer_comes_last", async () => {
+  const { host, core } = await setUp();
+  try {
+    const accepted = shareAnswers(host);
+    const ui = core.connect();
+    const values = new Map<number, unknown>();
+    subscribe(core, ui, 1, { topic: "chat", station: "ws/st", thread: 7 });
+    await host.settle();
+    const params = { station: "ws/st", session: "k1", thread: 7, write: false };
+    const older = host.hold("/sessions/k1/xshare");
+    call(core, ui, 501, "chat.xshare", { ...params, to: ["wa"] });
+    await host.settle();
+    call(core, ui, 502, "chat.xshare", { ...params, to: ["wa", "wc"] });
+    await host.settle();
+    assert.ok("ok" in answerOf(host, values, 502));
+    const shown = () => v(values, 1).xshare.to.map((w: J) => w.workspace);
+    assert.deepEqual(shown(), ["wa", "wc"]);
+    older();
+    await host.settle();
+    assert.ok("ok" in answerOf(host, values, 501));
+    assert.deepEqual(accepted.at(-1)?.to.map((w: J) => w.workspace), ["wa", "wc"]);
+    assert.deepEqual(shown(), ["wa", "wc"], "the most recently accepted sharing stays visible");
+  } finally {
+    core.close();
+  }
+});
+
+test("a_share_of_an_account_kept_in_memory_alone_asks_its_station_nothing", async () => {
+  const { NodeSql } = await import("../src/hosts/node-sql.ts");
+  const { DatabaseSync } = await import("node:sqlite");
+  const { SqlError } = await import("../src/host.ts");
+  const { host, core, wire } = await setUp(undefined, undefined, undefined, undefined, (h) => {
+    h.memoryDb = () => new NodeSql(new DatabaseSync(":memory:"));
+    const open = h.openDb.bind(h);
+    const busy = () => {
+      throw new SqlError("database is locked", "busy");
+    };
+    h.openDb = (name) => (name.startsWith("account-") ? Effect.succeed({ exec: busy, all: busy, run: busy, close() {} }) : open(name));
+  });
+  try {
+    const owner = core.inner.workspaces.owner("ws")!;
+    assert.equal(core.inner.data.notes.get(owner)?.kind, "busy");
+    const db = core.inner.data.db(owner);
+    assert.ok(db);
+    assert.equal(core.inner.data.isPersistentDb(db), false);
+    const sources = shareAnswers(host);
+    const ui = core.connect();
+    call(core, ui, 701, "chat.xshare", { station: "ws/st", session: "k1", thread: 7, to: ["wa"], write: false });
+    await host.settle();
+    const r = answerOf(host, new Map(), 701);
+    assert.deepEqual([sources.length, wire.asked.length, r?.error?.code], [0, 0, "storage"]);
+  } finally {
+    core.close();
+  }
+});
+
+test("a_successful_share_remains_visible_when_the_later_change_is_refused", async () => {
+  const { host, core } = await setUp();
+  try {
+    const accepted = shareAnswers(host);
+    const { SqlError } = await import("../src/host.ts");
+    const ui = core.connect();
+    const values = new Map<number, unknown>();
+    subscribe(core, ui, 1, { topic: "chat", station: "ws/st", thread: 7 });
+    await host.settle();
+    const params = { station: "ws/st", session: "k1", thread: 7, write: false };
+    const deliverFirst = host.hold("/sessions/k1/xshare");
+    call(core, ui, 501, "chat.xshare", { ...params, to: ["wa"] });
+    await host.settle();
+    const restore: (() => void)[] = [];
+    for (const sql of host.sqls.values()) {
+      const exec = sql.exec.bind(sql);
+      sql.exec = (query: string) => {
+        if (query === "BEGIN IMMEDIATE") throw new SqlError("database or disk is full", "full");
+        return exec(query);
+      };
+      restore.push(() => {
+        sql.exec = exec;
+      });
+    }
+    call(core, ui, 502, "chat.xshare", { ...params, to: ["wa", "wc"] });
+    await host.settle();
+    for (const reset of restore) reset();
+    assert.equal(answerOf(host, values, 502).error.code, "storage");
+    deliverFirst();
+    await host.settle();
+    assert.ok("ok" in answerOf(host, values, 501));
+    assert.deepEqual(accepted.map((body) => body.to.map((w: J) => w.workspace)), [["wa"]]);
+    assert.deepEqual(v(values, 1).xshare.to.map((w: J) => w.workspace), ["wa"]);
+  } finally {
     core.close();
   }
 });

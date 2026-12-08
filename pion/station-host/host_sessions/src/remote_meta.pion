@@ -10,6 +10,7 @@ import "station_common"
 import "station_sys"
 
 let REMOTE_NAME_CACHE_CAP : Int = 2000
+let STARTER_EMAIL_MISS_TTL_MS : Int64 = 300000L
 
 struct RemoteMetaCache {
   user_names : Map[String, String]
@@ -77,6 +78,13 @@ fn remote_meta_invalidate(local : String) -> Unit {
   }
   for k in drop_keys { let _ = s.remove(k) }
   REMOTE_META_SETTLED.unlock()
+  let em = REMOTE_EMAIL_MISS_UNTIL.lock()
+  let drop_em : Array[String] = []
+  for k in em.keys() {
+    if k.starts_with(prefix) { drop_em.push(k) }
+  }
+  for k in drop_em { let _ = em.remove(k) }
+  REMOTE_EMAIL_MISS_UNTIL.unlock()
 }
 
 fn meta_person_key(place : String, user : String) -> String { "u:" + place + ":" + user }
@@ -216,11 +224,9 @@ fn remote_connect_meta_lookup_with(
   let (station, d) = match remote_connect_of(data, local) { Some(r) => r; None => return None }
   let route_ws = field(d, "workspace")
   if route_ws == "" || want_ws == "" || route_ws != want_ws { return None }
-  if op == "userName" {
-    match remote_meta_cache_get_user_name(local, arg) {
-      Some(hit) => return Some(hit)
-      None => ()
-    }
+  match remote_meta_cache_get(local, op, arg) {
+    Some(hit) => return Some(hit)
+    None => ()
   }
   let here = field(remote_connects_here(data), "station")
   let (known_id, known_origin) = connect_known_of(local, here)
@@ -243,16 +249,14 @@ fn remote_connect_meta_lookup_with(
     "channelName" => surface.channel_name(arg)
     _ => None
   }
-  if op == "userName" {
-    match res {
-      Some(name) if name != "" => {
-        match expected_gen {
-          Some(eg) => { let _ = remote_meta_cache_put_user_name_checked(local, eg, arg, name) }
-          None => remote_meta_cache_put_user_name(local, arg, name)
-        }
+  match res {
+    Some(v) if v != "" => {
+      match expected_gen {
+        Some(eg) => { let _ = remote_meta_cache_put_checked(local, eg, op, arg, v) }
+        None => remote_meta_cache_put(local, op, arg, v)
       }
-      _ => ()
     }
+    _ => ()
   }
   res
 }
@@ -271,31 +275,19 @@ fn remote_connect_meta_lookup(
 ) -> Option[String] {
   remote_connect_meta_lookup_with(data, want_ws, local, op, arg, fn(st : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
     match plane {
-      Some(p) =>
-      match p.ask_cancel(stop, Some(want_ws), st, req, None) {
-        Ok(a) => Ok(a.json())
-        Err(e) => Err(e)
+      Some(p) => if st == station_mesh::HUB_PEER {
+        let wire_id = remote_hub_wire_id(data, local)
+        let args = base_codec::json_get(req, "args").unwrap_or(base_codec::json_arr([]))
+        hub_surface_call(stop, p, want_ws, wire_id, op, args)
+      } else {
+        match p.ask_cancel(stop, Some(want_ws), st, req, None) {
+          Ok(a) => Ok(a.json())
+          Err(e) => Err(e)
+        }
       }
       None => Err("PeerGone")
     }
   }, expected_gen=expected_gen)
-}
-
-/// Safe author-name resolution for message delivery and card choices (`formatDelivery`/`handedWithChoices`):
-/// falls back to the raw `author` ID when the lookup returns None or rejects (e.g. PeerGone).
-fn resolve_delivery_author(
-  author : String,
-  lookup : Option[(String) -> Result[Option[String], String]],
-) -> String {
-  if author == "" { return "" }
-  match lookup {
-    Some(f) =>
-    match f(author) {
-      Ok(Some(name)) if name != "" => name
-      _ => author
-    }
-    None => author
-  }
 }
 
 struct RemoteMetaRuntime {
@@ -320,6 +312,29 @@ let REMOTE_META_INFLIGHT : Mutex[Map[String, Bool]] = Mutex::new(Map::new())
 let REMOTE_META_SETTLED : Mutex[Map[String, Bool]] = Mutex::new(Map::new())
 let REMOTE_META_REDELIVER : Mutex[Map[String, Bool]] = Mutex::new(Map::new())
 let REMOTE_META_KNOWN_ROUTES : Mutex[Map[String, Map[String, Bool]]] = Mutex::new(Map::new())
+// Short negative cache (STARTER_EMAIL_MISS_TTL_MS) for `userEmail` `Ok(null)` (e.g. Feishu user with no email),
+// never populated on `PeerGone` / transport errors.
+let REMOTE_EMAIL_MISS_UNTIL : Mutex[Map[String, Int64]] = Mutex::new(Map::new())
+
+fn remote_email_miss_active(connect : String, user : String, now_ms : Int64) -> Bool {
+  let fk = remote_meta_flight_key(connect, "userEmail", user)
+  let m = REMOTE_EMAIL_MISS_UNTIL.lock()
+  let active = match m.get(fk) {
+    Some(until) if now_ms < until => true
+    Some(_) => { let _ = m.remove(fk); false }
+    None => false
+  }
+  REMOTE_EMAIL_MISS_UNTIL.unlock()
+  active
+}
+
+fn remote_email_note_miss(connect : String, user : String, expected_gen : Int64, now_ms : Int64) -> Unit {
+  if remote_meta_generation_of(connect) != expected_gen { return }
+  let fk = remote_meta_flight_key(connect, "userEmail", user)
+  let m = REMOTE_EMAIL_MISS_UNTIL.lock()
+  m.set(fk, now_ms + STARTER_EMAIL_MISS_TTL_MS)
+  REMOTE_EMAIL_MISS_UNTIL.unlock()
+}
 
 fn remote_meta_note_route(data : String, local : String) -> Unit {
   if data == "" || local == "" { return }
@@ -444,27 +459,77 @@ fn remote_meta_finish_inflight(data : String, connect : String, op : String, arg
 fn run_remote_meta_lookup_job_with(
   job : RemoteMetaLookupJob,
   ask : (String, base_codec::Json) -> Result[base_codec::Json, String],
+  now_ms : Int64 = host_shim::wall_ms(),
 ) -> Unit {
-  let got = remote_connect_meta_lookup_with(job.data, job.ws, job.connect, job.op, job.arg, ask, expected_gen=Some(job.gen))
-  remote_meta_finish_inflight(job.data, job.connect, job.op, job.arg, job.gen, got.is_none(), Some(job.box))
+  let mut rpc_ok = false
+  let wrapped_ask = fn(st : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
+    match ask(st, req) {
+      Ok(v) => { rpc_ok = true; Ok(v) }
+      Err(e) => Err(e)
+    }
+  }
+  let got = remote_connect_meta_lookup_with(job.data, job.ws, job.connect, job.op, job.arg, wrapped_ask, expected_gen=Some(job.gen))
+  // Short miss TTL for `userEmail` only when the peer answered Ok(null), never on PeerGone / transport error.
+  if job.op == "userEmail" && got.is_none() && rpc_ok {
+    remote_email_note_miss(job.connect, job.arg, job.gen, now_ms)
+  }
+  let is_user_name = job.op == "userName"
+  let notify_box = if is_user_name { Some(job.box) } else { None }
+  remote_meta_finish_inflight(job.data, job.connect, job.op, job.arg, job.gen, is_user_name && got.is_none(), notify_box)
 }
 
 fn run_remote_meta_lookup_job(job : RemoteMetaLookupJob) -> Unit {
-  let got = remote_connect_meta_lookup(job.stop, job.plane, job.data, job.ws, job.connect, job.op, job.arg, expected_gen=Some(job.gen))
-  remote_meta_finish_inflight(job.data, job.connect, job.op, job.arg, job.gen, got.is_none(), Some(job.box))
+  run_remote_meta_lookup_job_with(job, fn(st : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
+    match job.plane {
+      Some(p) => if st == station_mesh::HUB_PEER {
+        let wire_id = remote_hub_wire_id(job.data, job.connect)
+        let args = base_codec::json_get(req, "args").unwrap_or(base_codec::json_arr([]))
+        hub_surface_call(job.stop, p, job.ws, wire_id, job.op, args)
+      } else {
+        match p.ask_cancel(job.stop, Some(job.ws), st, req, None) {
+          Ok(a) => Ok(a.json())
+          Err(e) => Err(e)
+        }
+      }
+      None => Err("PeerGone")
+    }
+  })
 }
 
-fn remote_meta_cache_get_user_name(local : String, user : String) -> Option[String] {
+fn remote_meta_cache_get(local : String, op : String, arg : String) -> Option[String] {
   let m = REMOTE_META_CACHES.lock()
   let hit = match m.get(local) {
-    Some(c) => c.user_names.get(user)
+    Some(c) =>
+    match op {
+      "userName" => c.user_names.get(arg)
+      "userEmail" => c.user_emails.get(arg)
+      "userOf" => {
+        let key = station_common::ascii_lower(arg.trim())
+        if key == "" { None } else { c.user_by_email.get(key) }
+      }
+      "channelName" => c.channel_names.get(arg)
+      _ => None
+    }
     None => None
   }
   REMOTE_META_CACHES.unlock()
   hit
 }
 
-fn remote_meta_cache_put_user_name(local : String, user : String, name : String) -> Unit {
+fn remote_meta_cache_store_entry(c : RemoteMetaCache, op : String, arg : String, value : String) -> Unit {
+  match op {
+    "userName" => meta_cache_put(c.user_names, c.user_names_order, arg, value)
+    "userEmail" => meta_cache_put(c.user_emails, c.user_emails_order, arg, value)
+    "userOf" => {
+      let key = station_common::ascii_lower(arg.trim())
+      if key != "" { meta_cache_put(c.user_by_email, c.user_by_email_order, key, value) }
+    }
+    "channelName" => meta_cache_put(c.channel_names, c.channel_names_order, arg, value)
+    _ => ()
+  }
+}
+
+fn remote_meta_cache_put(local : String, op : String, arg : String, value : String) -> Unit {
   let m = REMOTE_META_CACHES.lock()
   let c = match m.get(local) {
     Some(existing) => existing
@@ -474,11 +539,11 @@ fn remote_meta_cache_put_user_name(local : String, user : String, name : String)
       created
     }
   }
-  meta_cache_put(c.user_names, c.user_names_order, user, name)
+  remote_meta_cache_store_entry(c, op, arg, value)
   REMOTE_META_CACHES.unlock()
 }
 
-fn remote_meta_cache_put_user_name_checked(local : String, expected_gen : Int64, user : String, name : String) -> Bool {
+fn remote_meta_cache_put_checked(local : String, expected_gen : Int64, op : String, arg : String, value : String) -> Bool {
   let g = REMOTE_META_GENERATIONS.lock()
   let cur_gen = g.get(local).unwrap_or(0L)
   if cur_gen != expected_gen {
@@ -494,10 +559,14 @@ fn remote_meta_cache_put_user_name_checked(local : String, expected_gen : Int64,
       created
     }
   }
-  meta_cache_put(c.user_names, c.user_names_order, user, name)
+  remote_meta_cache_store_entry(c, op, arg, value)
   REMOTE_META_CACHES.unlock()
   REMOTE_META_GENERATIONS.unlock()
   true
+}
+
+fn remote_meta_cache_get_user_name(local : String, user : String) -> Option[String] {
+  remote_meta_cache_get(local, "userName", user)
 }
 
 /// Non-blocking off-actor preparation for remote connect `userName` lookups in `deliver_pending`.
@@ -580,4 +649,79 @@ fn remote_meta_prepare_choices(
     REMOTE_META_SETTLED.unlock()
   }
   deferred
+}
+
+/// Non-blocking off-actor WaitPool enqueue for remote connect `userEmail`, `userOf`, or `channelName` metadata.
+/// Checks in-memory cache and in-flight deduplication without touching disk on the actor thread.
+fn remote_meta_enqueue_lookup(
+  stop : host_runtime::CancelToken,
+  data : String,
+  ws : String,
+  connect : String,
+  op : String,
+  arg : String,
+  box : host_runtime::Mailbox[Request],
+) -> Bool {
+  if data == "" || ws == "" || connect == "" || arg == "" || !remote_meta_is_known_route(data, connect) {
+    return false
+  }
+  if remote_meta_cache_get(connect, op, arg).is_some() { return false }
+  let rt = match remote_meta_runtime_of(data) {
+    Some(r) => r
+    None => return false
+  }
+  if rt.plane.is_none() { return false }
+  let fk = remote_meta_flight_key(connect, op, arg)
+  let im = REMOTE_META_INFLIGHT.lock()
+  let already = im.contains(fk)
+  if !already { im.set(fk, true) }
+  REMOTE_META_INFLIGHT.unlock()
+  if already { return false }
+  let gen = remote_meta_generation_of(connect)
+  let job = RemoteMetaLookupJob::{
+    stop: stop,
+    plane: rt.plane,
+    data: data,
+    ws: ws,
+    connect: connect,
+    op: op,
+    arg: arg,
+    gen: gen,
+    box: box,
+  }
+  if rt.pool.submit(Job::RemoteMetaLookup(job)) {
+    true
+  } else {
+    remote_meta_finish_inflight(data, connect, op, arg, gen, false, None)
+    false
+  }
+}
+
+/// Warms remote `userEmail` off-actor on `WaitPool` when an inbound event arrives on a remote connect
+/// (consumed by `session_person` for `slack:<connect>:<user>` starter resolution; honors `STARTER_EMAIL_MISS_TTL_MS`
+/// on `Ok(null)` while never negatively caching `PeerGone`).
+fn remote_meta_warm_inbound(
+  stop : host_runtime::CancelToken,
+  data : String,
+  ws : String,
+  connect : String,
+  author : String,
+  box : host_runtime::Mailbox[Request],
+  now_ms : Int64 = host_shim::wall_ms(),
+) -> Unit {
+  if data == "" || ws == "" || connect == "" || !remote_meta_is_known_route(data, connect) { return }
+  if author != "" && !author.contains("@") && !remote_email_miss_active(connect, author, now_ms) {
+    let _ = remote_meta_enqueue_lookup(stop, data, ws, connect, "userEmail", author, box)
+  }
+}
+
+/// Reads cached remote `userEmail` for a platform-started session (`slack:<connect>:<user>`). Zero I/O on actor thread.
+fn remote_meta_starter_email_cached(created_by : String) -> Option[String] {
+  if !created_by.starts_with("slack:") { return None }
+  let rest = created_by.slice(6, created_by.length())
+  let sep = rest.index_of(":")
+  if sep <= 0 || sep + 1 >= rest.length() { return None }
+  let connect = rest.slice(0, sep)
+  let user = rest.slice(sep + 1, rest.length())
+  remote_meta_cache_get(connect, "userEmail", user)
 }

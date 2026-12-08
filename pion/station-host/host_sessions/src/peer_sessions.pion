@@ -42,7 +42,7 @@ fn Remoting::peer_session(self : Remoting, w : World, owner : TurnOwner, waits :
   let ws = match peer_workspace(req,request) { Ok(v) => v; Err(e) => { req.answer(Err(e)); return true } }
   if req.raw.is_some() || (method != "session.put" && req.spool.is_some()) { req.answer(Err("unexpected request body")); return true }
   if PEER_CHAT_READS.contains(method) {
-    if !waits.submit(PeerRead(PeerRead::{ask:req,data:self.data,assets:self.assets,stop:owner.stop})) {
+    if !waits.submit(PeerRead(PeerRead::{ask:req,data:self.data,assets:self.assets,stop:owner.stop,plane:self.plane})) {
       req.answer(Err("station is busy; retry shortly"))
     }
     return true
@@ -88,9 +88,10 @@ struct PeerRead {
   data : String
   assets : String
   stop : host_runtime::CancelToken
+  plane : Option[host_mesh::PlaneInbox]
 }
 
-fn PeerRead::run(self : PeerRead, w : World) -> Unit {
+fn PeerRead::run(self : PeerRead, w : World, put_fwd : PeerPutForwardPool) -> Unit {
   if self.ask.is_cancelled() { return }
   let request = match base_codec::json_parse(self.ask.request) { Ok(v) => v; Err(e) => { self.ask.answer(Err(e)); return } }
   let home = home_workspace(w,self.data)
@@ -105,6 +106,26 @@ fn PeerRead::run(self : PeerRead, w : World) -> Unit {
     _ => ()
   }
   let db = match sql_db::Db::attach(self.data+"/stillfail.db",wait_ms=500) { Ok(d) => d; Err(e) => { self.ask.answer(Err(e.message)); return } }
+  if method == "session.put" {
+    let cloud = disk_json(w,self.data+"/mesh/cloud.json").unwrap_or(base_codec::json_null())
+    match peer_put_local(db,self.data,field(cloud,"workspace"),self.ask,request,has_plane=self.plane.is_some()) {
+      PutAnswered(op) => {
+        db.close()
+        reply_peer(self.ask,match op { Ok(v) => Ok(v); Err(e) => Err(e.message) })
+      }
+      PutForward(data,dest_station,forward_ws,from,to,id,req,raw_req) => {
+        db.close()
+        match self.plane {
+          Some(p) => put_fwd.submit(data,dest_station,forward_ws,from,to,id,req,raw_req,p)
+          None => {
+            req.discard_spool()
+            req.answer(Err("no session " + to + " on this station (it may have been deleted)"))
+          }
+        }
+      }
+    }
+    return
+  }
   let result = match method {
     "search.query" => {
       let viewer = host_upkeep::UpkeepViewer::{workspace:ws,home:home==Some(ws),scopes:["write"],email:"",lang:"",manage:false}
@@ -123,7 +144,6 @@ fn PeerRead::run(self : PeerRead, w : World) -> Unit {
           if name == "" { Err(reject("chat is required")) } else { read_peer_thread(db,self.data,cloud,ws,name,field(request,"tool"),args) }
         }
         "session.file" => peer_file(db,self.data,cloud,ws,request)
-        "session.put" => peer_put(db,self.data,field(cloud,"workspace"),self.ask,request)
         "projects.names" => peer_project_names(w,db,self.data,field(cloud,"workspace"),ws,request)
         "session.list" => return finish_peer_list(db,self.ask,cloud,ws,request)
         other => Err(reject("unknown peer read method " + other))
@@ -259,7 +279,7 @@ fn format_peer_list_row(row : base_codec::Json, sessions : Map[String,base_codec
     if prop(thread,"projectLocked") is Bool(true) { meta.push("locked") }
     return "- "+addr+" \""+title+"\" ["+meta.join(" | ")+"]"
   }
-  let place = if field(thread,"surface")=="chat" { "still.fail chat" } else { "Slack thread" }
+  let place = if field(thread,"surface")=="chat" { "still.fail chat" } else if field(thread,"surface").starts_with("plugin:") { "plugin connect thread" } else { "Slack thread" }
   let at = match prop(last,"createdAt") { Num(n,_) => js_json::format_iso_ms(n.to_int64()); _ => match prop(thread,"createdAt") { Num(n,_) => js_json::format_iso_ms(n.to_int64()); _ => "" } }
   let mut line = "- "+addr+" ("+place+(if prop(thread,"hiddenAt") is Null { "" } else { ", archived" })+") \""+title+"\""
   line = line+"\n  agents: "+(if agents.length() == 0 { "none" } else { agents.join(", ") })+"; last message "+at

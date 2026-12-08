@@ -60,20 +60,26 @@ fn is_distinct_external_reader(cand : String, self_argv0 : String) -> Bool {
   }
 }
 
-fn resolve_external_builder_reader(w : World, args : Array[String]) -> Option[String] {
-  let explicit = match env_get(w, "STILLFAIL_PION_READER") {
-    Some(v) if v != "" => v
-    _ => env_get(w, "STILLFAIL_MB_READER").unwrap_or("")
-  }
+fn resolve_external_builder_reader_with(env_pion : String, env_mb : String, app_dir : String, self_argv0 : String, os : String) -> Option[String] {
+  let explicit = if env_pion != "" { env_pion } else { env_mb }
   if explicit != "" {
-    return if is_distinct_external_reader(explicit, args[0]) { Some(explicit) } else { None }
+    return if is_distinct_external_reader(explicit, self_argv0) { Some(explicit) } else { None }
   }
-  let app_dir = opt(args, "--app").unwrap_or(".")
-  let bundled = release_reader(app_dir, station_sys::os_name())
-  if is_distinct_external_reader(bundled, args[0]) {
+  let bundled = release_reader(app_dir, os)
+  if is_distinct_external_reader(bundled, self_argv0) {
     return Some(bundled)
   }
   None
+}
+
+fn resolve_external_builder_reader(w : World, args : Array[String]) -> Option[String] {
+  resolve_external_builder_reader_with(
+    env_get(w, "STILLFAIL_PION_READER").unwrap_or(""),
+    env_get(w, "STILLFAIL_MB_READER").unwrap_or(""),
+    opt(args, "--app").unwrap_or("."),
+    args[0],
+    station_sys::os_name(),
+  )
 }
 
 fn run_builder(w : World, args : Array[String]) -> Int {
@@ -337,6 +343,7 @@ fn ask_file(w : World,poll : host_runtime::Reactor[Int],watch : Int,dir : String
 
 fn answer_requests(w : World,data : String,dir : String) -> Unit {
   heap_request(w,dir)
+  cpu_profile_request(w,dir)
   let path = dir + "/channel-ask"
   let claim = path + "." + getpid().to_string()
   if fs_rename(w,path,claim) {

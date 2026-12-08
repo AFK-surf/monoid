@@ -16,7 +16,9 @@ export type Effect =
   | { kind: "process"; key: string }
   | { kind: "thread"; archived: boolean }
   | { kind: "connect"; id: string | null }
-  | { kind: "overview" }
+  /// `also`: another station of its workspace (an address) whose overview the write changed too, read again beside it
+  /// (an account moved there).
+  | { kind: "overview"; also?: string }
   | { kind: "slack" }
   | { kind: "job" }
   /// The agents' memory (the `memory` topic): read again.
@@ -286,6 +288,8 @@ export const PARAMS: Record<string, string> = {
   "loginSession.revoke": "id:string",
   "account.setPicture": "picture:string",
   "account.removePicture": "",
+  "account.referral": "",
+  "account.claimReferral": "code:string",
   "admin.me": "",
   "admin.createCode": "note?:string days?:number beta?:boolean",
   "admin.revokeCode": "code:string",
@@ -840,8 +844,14 @@ function stationOp(name: string, params: unknown): Request | null {
     // `among`: the stations it was chosen among (a page's, of one workspace): only theirs change on the station.
     case "profile.share":
       return op("POST", () => `/profiles/${p.at("id")}/share`, { on: p.bool("on"), allow: p.has("allow") ? p.v.allow : null, ...(p.has("allowAuto") ? { allowAuto: p.bool("allowAuto") } : {}), ...(p.has("among") ? { among: p.v.among } : {}) }, OVERVIEW);
-    case "profile.move":
-      return op("POST", () => `/profiles/${p.at("id")}/move`, { station: p.word("to") ?? "" }, OVERVIEW);
+    // The station it goes to lists it as the move ends: its overview read again too, not left to its stream.
+    case "profile.move": {
+      const to = p.word("to") ?? "";
+      const station = p.str("station");
+      const at = station.indexOf("/");
+      const ws = at > 0 ? station.slice(0, at) : "";
+      return op("POST", () => `/profiles/${p.at("id")}/move`, { station: to }, to !== "" && ws !== "" ? { kind: "overview", also: `${ws}/${to}` } : OVERVIEW);
+    }
     case "skill.share":
       return op("POST", () => `/skills/${p.at("name")}/share`, { on: p.bool("on"), allow: p.has("allow") ? p.v.allow : null }, { kind: "memory" });
     case "profile.resetQuota":
@@ -1129,6 +1139,12 @@ function cloudOp(name: string, params: unknown): Request | null {
       return op("PUT", () => "/v1/me/picture", p.pick(["picture"]));
     case "account.removePicture":
       return op("DELETE", () => "/v1/me/picture", null);
+    // The account's referral code, its link and what its referrals came to (made on first ask); someone's code claimed
+    // as this account (cloud directory/referrals.ts), its `/v1/me` read again after (sync/cloud.ts `afterWrite`).
+    case "account.referral":
+      return op("GET", () => "/v1/me/referral", null);
+    case "account.claimReferral":
+      return op("POST", () => "/v1/me/referral/claim", p.pick(["code"]));
     case "admin.me":
       return op("GET", () => "/v1/admin/me", null);
     case "admin.createCode":

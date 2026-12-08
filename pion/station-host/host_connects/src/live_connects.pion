@@ -64,52 +64,29 @@ fn sleep_cancellable(w : World, stop : host_runtime::CancelToken, ms : Int64) ->
   }
 }
 
-fn run_slack_worker(
-  w : World,
-  data : String,
-  cfg : LiveConnectConfig,
-  handle : ConnectsHandle,
-  inbound : Channel[ConnectInboundEvent],
-  on_change : Channel[Bool],
-  stop : host_runtime::CancelToken,
-) -> Unit {
+fn run_slack_worker(w : World, s : Scope, data : String, cfg : LiveConnectConfig, handle : ConnectsHandle, inbound : Channel[ConnectInboundEvent], on_change : Channel[Bool], stop : host_runtime::CancelToken) -> Unit {
   let base = slack_base_url(w)
   let mut backoff = 500L
   while !host_runtime::cancelled(stop) {
-    // 1. auth.test with botToken
-    let auth_res = http_request_head_cancel(
-      w,
+    // 1. auth.test with botToken (shares `backoff` with outer `apps.connections.open` / socket reconnect loop)
+    let (team_id, team_name, bot_uid, auth_user, next_backoff) = match slack_auth_test_loop(
+      cfg.id,
+      base,
+      cfg.slack_bot_token,
+      backoff,
       stop,
-      "POST",
-      base + "/auth.test",
-      [
-        ("Authorization", "Bearer " + cfg.slack_bot_token),
-        ("Content-Type", "application/x-www-form-urlencoded"),
-      ],
-      "",
-      15000,
-    )
-    if host_runtime::cancelled(stop) { break }
-    let (team_id, team_name, bot_uid, auth_user) = match auth_res {
-      Ok((st, body, resp_headers)) if st >= 200 && st < 300 => {
-        let _ = slack_record_date_header(cfg.id, resp_headers, clock_now_ms(w))
-        match base_codec::json_parse(body) {
-          Ok(j) if j_bool(j, "ok", false) => (j_str(j, "team_id"), j_str(j, "team"), j_str(j, "user_id"), j_str(j, "user"))
-          _ => {
-            let _ = handle.apply_socket_event(cfg.id, SocketEvent::TransientError("auth.test failed"))
-            sleep_cancellable(w, stop, backoff)
-            backoff = if backoff < 8000L { backoff * 2L } else { 8000L }
-            continue
-          }
-        }
-      }
-      _ => {
-        let _ = handle.apply_socket_event(cfg.id, SocketEvent::TransientError("auth.test unreachable"))
-        sleep_cancellable(w, stop, backoff)
-        backoff = if backoff < 8000L { backoff * 2L } else { 8000L }
-        continue
-      }
+      on_change,
+      fn(ev : SocketEvent) -> Bool { handle.apply_socket_event(cfg.id, ev) },
+      fn(url : String, hdrs : Array[(String, String)], body : String, timeout_ms : Int) -> Result[(Int, String, String), String] {
+        http_request_head_cancel(w, stop, "POST", url, hdrs, body, timeout_ms)
+      },
+      fn() -> Int64 { clock_now_ms(w) },
+      fn(ms : Int64) -> Unit { sleep_cancellable(w, stop, ms) },
+    ) {
+      Some(ids) => ids
+      None => break
     }
+    backoff = next_backoff
     sync_slack_identity(w, stop, data, cfg.id, base, cfg.slack_bot_token, team_id, team_name, bot_uid, auth_user, on_change)
     if host_runtime::cancelled(stop) { break }
     // 2. apps.connections.open with appToken
@@ -151,17 +128,17 @@ fn run_slack_worker(
     }
     backoff = 500L
     let cancel_fd = host_runtime::subscribe(stop)
+    let live = SlackSocketLiveness::new(clock_monotonic_us() / 1000L)
     while !host_runtime::cancelled(stop) {
-      let (op, data) = ws_read_once(ws, cancel_fd, 5000)
-      if op == -1 { continue }
-      if op < 0 || op == 8 { break }
-      if op != 1 { continue }
-      let text = data.to_string()
+      let (op, frame) = slack_ws_read_live(ws, cancel_fd, stop, live)
+      if op != 1 { break }
+      let text = frame.to_string()
       match base_codec::json_parse(text) {
         Ok(msg) => {
           let mtype = j_str(msg, "type")
           if mtype == "hello" {
             let _ = handle.apply_socket_event(cfg.id, SocketEvent::Opened(bot_uid))
+            slack_on_connect_opened(w, s, data, cfg.id, bot_uid, stop)
             let _ = on_change.send(true)
           } else if mtype == "disconnect" {
             break
@@ -646,6 +623,7 @@ pub fn start_live_connects(
       for id in registered(handle) { if !now.contains(id) { handle.unregister_channel(id) } }
       // (Comma and Group connects are not among them: their supervisors alone start/reconcile them)
       run_connects(w, s, data, handle, inbound, on_change, kept, held, None)
+      slack_reconcile_upgrades(w, s, data, handle, stop)
       match group_bridge { Some(gb) => gb.reconcile_connects(); None => () }
       let _ = on_change.send(true)
       all_stopped
@@ -818,7 +796,7 @@ fn run_connects(
         let c = cfg
         spawn(s, fn() -> Unit {
           if slack {
-            run_slack_worker(w, data, move c, move h, inbound, on_change, own)
+            run_slack_worker(w, s, data, move c, move h, inbound, on_change, own)
           } else if weixin {
             run_weixin_worker(w, data, move c, move h, inbound, on_change, own)
           } else {

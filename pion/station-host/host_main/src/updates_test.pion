@@ -196,3 +196,100 @@ test "parity(codex-repair): native ELF vs shell wrapper detection, npm platform 
 test "host_native::lookup_all_timeout rejects expired deadline" {
   debug_assert(host_native::lookup_all_timeout("localhost", 0) is Err(_), "0ms timeout fails immediately")
 }
+
+test "override-replace parity: Updates::to_update_to_state holds override, gates on included PR+fix, and honors overrideBaseBuild" {
+  let u = Updates::{
+    data: "/tmp/nonexistent-ov-test",
+    app: "/tmp/nonexistent-ov-test/app",
+    door: host_upkeep::UpdatesDoor::new(),
+    stop: host_runtime::CancelToken::new(),
+    works: Works::{ done: Mutex::new([]) },
+    trusted: Map::new(),
+    release: Some("beta"),
+    installed: "beta",
+    override_meta: Some(station_cli::OverrideMeta::{
+      base_version: Some("0.1.11120"),
+      base_build: Some(11120L),
+      base_commit: Some("0000000000000000000000000000000000000000"),
+      kind: "overlay",
+      replaced_at: 1700000000000L,
+      note: Some("testing fix"),
+    }),
+    items: Map::new(),
+    kinds: ["station"],
+    checked_at: None,
+    last_check: None,
+    checking: false,
+    again: false,
+    waiters: [],
+    waiters_again: [],
+    planning: None,
+    latest_release: Some(station_cli::SignedRelease::{
+      version: "0.1.11125",
+      build: 11125L,
+      commit: "1111111111111111111111111111111111111111",
+      node: "",
+      builds: Map::new(),
+      included: None,
+    }),
+    latest_included: Some(Included::{
+      prs: [8270L].to_imm(),
+      fixes: [123L].to_imm(),
+      commits: ["111111111111"].to_imm(),
+    }),
+    tried: None,
+    retry_due: None,
+    retried: None,
+    retry_at: -1L,
+    retry_wait: 60000L,
+    next_look: -1L,
+    following: None,
+    follow_at: -1L,
+    done_until: -1L,
+    last_setting: "",
+    running: 0,
+    node_install_lock: Mutex::new(0),
+  }
+  let st = empty_item()
+  st.version = Some("0.1.11120")
+  st.latest = Some("0.1.11125")
+  st.channel = Some("beta")
+  u.items.set("station", st)
+
+  // 1) Overridden without autoUpdateWhen: auto-update is held even when auto=true.
+  debug_assert(u.to_update_to_state("beta", true, None) is None, "overridden without autoUpdateWhen holds auto-update")
+
+  // 2) Overridden with unmet PR condition (#9999): does NOT trigger update.
+  let unmet = Some(station_cli::AutoUpdateWhen::{ wait: [station_cli::WaitCondition::Pr(9999L)], restore_auto: true, for_override: true, set_at: Some(1L) })
+  debug_assert(u.to_update_to_state("beta", false, unmet) is None, "unmet PR condition holds update")
+
+  // 3) Overridden with met PR+fix (#8270 + FB-123): triggers update to 0.1.11125.
+  let met = Some(station_cli::AutoUpdateWhen::{ wait: [station_cli::WaitCondition::Pr(8270L), station_cli::WaitCondition::Fix(123L)], restore_auto: true, for_override: true, set_at: Some(1L) })
+  debug_assert(u.to_update_to_state("beta", false, met) == Some("0.1.11125"), "met PR+fix triggers update")
+
+  // 4) Feed older than overrideBaseBuild (11119 < 11120) on same channel is blocked even when conditions match.
+  u.latest_release = Some(station_cli::SignedRelease::{
+    version: "0.1.11119",
+    build: 11119L,
+    commit: "1111111111111111111111111111111111111111",
+    node: "",
+    builds: Map::new(),
+    included: None,
+  })
+  st.latest = Some("0.1.11119")
+  debug_assert(u.to_update_to_state("beta", false, met) is None, "overrideBaseBuild floor blocks downgrade")
+
+  // 5) read_included_with caches included manifest by sha256 (override-replace.test.ts:243-251).
+  let mut fetches = 0
+  let inc_ref_a = station_cli::ReleaseIncludedRef::{ file: "inc-a.json", sha256: "sha-cache-test-a", size: 64L }
+  let inc_ref_b = station_cli::ReleaseIncludedRef::{ file: "inc-b.json", sha256: "sha-cache-test-b", size: 64L }
+  let got1 = read_included_with(inc_ref_a, fn() -> Result[String, String] { fetches += 1; Ok("{\"prs\":[8270],\"fixes\":[123],\"commits\":[\"111111111111\"]}") })
+  let got2 = read_included_with(inc_ref_a, fn() -> Result[String, String] { fetches += 1; Ok("{\"prs\":[9999],\"fixes\":[],\"commits\":[]}") })
+  debug_assert(fetches == 1, "same sha256 fetched once, got " + fetches.to_string())
+  match (got1, got2) {
+    (Some(a), Some(b)) => debug_assert(a.prs.to_array().contains(8270L) && b.prs.to_array().contains(8270L) && b.fixes.to_array().contains(123L), "cached included manifest returned")
+    _ => panic("expected Some(Included)")
+  }
+  let got3 = read_included_with(inc_ref_b, fn() -> Result[String, String] { fetches += 1; Ok("{\"prs\":[9000],\"fixes\":[],\"commits\":[]}") })
+  debug_assert(fetches == 2 && (match got3 { Some(c) => c.prs.to_array().contains(9000L); None => false }), "distinct sha256 fetched anew")
+}

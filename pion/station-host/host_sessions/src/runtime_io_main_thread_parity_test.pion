@@ -6,7 +6,10 @@
 import "base_codec"
 import "host_http"
 import "host_shim"
+import "host_upkeep"
 import "sql_db"
+import "station_drivers"
+import "station_jobs"
 import "station_store"
 import "station_sys"
 
@@ -34,4 +37,20 @@ test "parity(runtime-io-main-thread): events handover file is written by hand_ov
   db.close()
   let _ = station_sys::rmdir(dir + "/run")
   let _ = station_sys::rmdir(dir)
+}
+
+test "parity(runtime-io-main-thread): overview disk_space reports positive total/free bytes and left_runners_sys discovers live runner" {
+  let dir = ri_tmp("disk-runners")
+  match host_upkeep::disk_space(dir) {
+    Some((free, total)) => debug_assert(total > 0L && free >= 0L, "overview disk_space total>0 and free>=0")
+    None => panic("host_upkeep::disk_space returned None for temp dir")
+  }
+  let runners = station_drivers::runners_dir(dir, "/")
+  debug_assert(station_sys::mkdir_p(runners), "mkdir runners")
+  let id = "claude-runtime-io-live"
+  let meta = "{\"id\":\"" + id + "\",\"runner\":" + host_shim::pid().to_string() + ",\"startedAt\":1000}"
+  debug_assert(station_sys::write_file_atomic(runners + "/" + id + ".json", meta.to_bytes(), 384), "write live runner meta")
+  let found = match left_runners_sys(runners) { Ok(xs) => xs; Err(e) => panic("left_runners_sys: " + e) }
+  debug_assert(found == [id], "left_runners_sys discovers live runner id")
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }

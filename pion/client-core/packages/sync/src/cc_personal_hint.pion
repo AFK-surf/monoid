@@ -11,7 +11,7 @@ import "protocol"
 /// Whether station `addr` of `ws` is carried by its workspace's Hub (`hubCarried`): its way now the Hub's; its way not
 /// known yet, its workspace routed by a Hub. `all`: for a read of every station of the person's, a station of such a
 /// workspace counts whatever its way.
-fn ClientCore::hub_carried(self : ClientCore, ws : String, addr : String, all : Bool = false) -> Bool {
+fn ClientCore::lock_hub_carried(self : ClientCore, ws : String, addr : String, all : Bool = false) -> Bool {
   let routed = self.hub_routes().contains(ws)
   if all && routed {
     return true

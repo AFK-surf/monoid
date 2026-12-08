@@ -197,7 +197,7 @@ fn ClientCore::vault_device_text(self : ClientCore, ws : String, device : String
 
 /// The uses of a vault's items (any station's), the latest first (`usesOf`); for a personal vault of this person's,
 /// those another workspace of theirs made of it beside them.
-fn ClientCore::vault_uses_of(self : ClientCore, ws : String, h : VaultHeldEdit, vault_id : String) -> Array[base_codec::Json] {
+fn ClientCore::vault_uses_of(self : ClientCore, ws : String, h : VaultHeldEdit, vault_id : String) -> Result[Array[base_codec::Json], protocol::CoreError] {
   let rows : Array[(Int64, base_codec::Json)] = []
   let clock = self.vault_clock()
   for f in h.map("uses") {
@@ -232,7 +232,8 @@ fn ClientCore::vault_uses_of(self : ClientCore, ws : String, h : VaultHeldEdit, 
               }
             }
           }
-          Err(_) => ()
+          // (another workspace's record that cannot be read: the uses are not whole, said as `vaultItems` says it)
+          Err(e) => return Err(e)
         }
       }
     }
@@ -252,23 +253,27 @@ fn ClientCore::vault_uses_of(self : ClientCore, ws : String, h : VaultHeldEdit, 
   for r in rows {
     out.push(r.1)
   }
-  out
+  Ok(out)
 }
 
-/// The `vaultUses` topic (`usesView`).
-fn ClientCore::vault_uses_view(self : ClientCore, ws : String, vault_id : String, item : String) -> base_codec::Json {
-  let uses : Array[base_codec::Json] = []
-  match self.vault_held(ws) {
-    Ok(x) => {
-      for u in self.vault_uses_of(ws, VaultHeldEdit::of(x), vault_id) {
-        if vj_field(u, "item") == Some(item) {
-          uses.push(vault_core::vault_use_without_item(u))
-        }
-      }
-    }
-    Err(_) => ()
+/// The `vaultUses` topic (`usesView`). What is kept that cannot be read (the workspace's record, or another's its uses
+/// are read of) is the topic's error, as `vaultItems`', never an empty or partial list.
+fn ClientCore::vault_uses_view(self : ClientCore, ws : String, vault_id : String, item : String) -> Result[base_codec::Json, protocol::CoreError] {
+  let h = match self.vault_held(ws) {
+    Ok(x) => VaultHeldEdit::of(x)
+    Err(e) => return Err(e)
   }
-  base_codec::json_obj([("item", base_codec::json_str(item)), ("uses", base_codec::json_arr(uses))])
+  let uses : Array[base_codec::Json] = []
+  let used = match self.vault_uses_of(ws, h, vault_id) {
+    Ok(xs) => xs
+    Err(e) => return Err(e)
+  }
+  for u in used {
+    if vj_field(u, "item") == Some(item) {
+      uses.push(vault_core::vault_use_without_item(u))
+    }
+  }
+  Ok(base_codec::json_obj([("item", base_codec::json_str(item)), ("uses", base_codec::json_arr(uses))]))
 }
 
 /// The `vaultItems` topic (`itemsView`): a vault's items, their names once it is unlocked here, else the listing's;
@@ -302,7 +307,11 @@ fn ClientCore::vault_items_view(self : ClientCore, ws : String, id : String) -> 
     return Ok(none)
   }
   let last : Array[(String, base_codec::Json)] = []
-  for u in self.vault_uses_of(ws, h, id) {
+  let used = match self.vault_uses_of(ws, h, id) {
+    Ok(xs) => xs
+    Err(e) => return Err(e)
+  }
+  for u in used {
     let item = vj_text(u, "item")
     if !vj_true(u, "denied") && base_codec::json_obj_get(last, item).is_none() {
       last.push((item, vault_core::vault_use_without_item(u)))
@@ -477,16 +486,6 @@ fn ClientCore::vault_no_key(self : ClientCore, here : VaultHere, h : VaultHeldEd
         return false
       }
       if base_codec::json_get(req, "save").is_some() {
-        if !here.set_up {
-          return false
-        }
-        let device = match here.me {
-          Some((d, _)) => Some(d)
-          None => None
-        }
-        if vault_not_here(Some(req), device, here.box_key) {
-          return false
-        }
         let personal = own()
         if here.me.is_none() || personal.length() == 0 {
           return false
@@ -512,7 +511,7 @@ fn ClientCore::vault_no_key(self : ClientCore, here : VaultHere, h : VaultHeldEd
       here.active.length() > 0 && !any_keyed(here.active)
     } else {
       let personal = own()
-      here.set_up && personal.length() > 0 && !any_keyed(personal)
+      personal.length() > 0 && !any_keyed(personal)
     }
   }
 }

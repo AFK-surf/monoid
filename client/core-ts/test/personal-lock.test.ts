@@ -1950,6 +1950,47 @@ test("strict CAS cloud: explicit restart sends replace (retrying once via GET wh
     assert.deepEqual(posts[0], { cas: true, replace: undefined, seq: 0 });
     assert.deepEqual(posts[1], { cas: true, replace: existingRoot, seq: 0 });
     assert.notEqual(entryHash(stored[0]!), existingRoot, "cloud lock replaced by explicit restart");
+    // (the root it replaced, never seen here, is one it left: a station telling it after never takes this device for
+    // one of a lock begun anew elsewhere, `#leave`)
+    const left = await z.runner.run(z.host.storageGet(`personal-lock-left-${Buffer.from(SUB).toString("hex")}`));
+    assert.deepEqual(JSON.parse(new TextDecoder().decode(left!)), [existingRoot]);
+  } finally {
+    z.runner.shutdown();
+  }
+});
+
+test("explicit restart leaves both the root a station told while the person was asked and the one it replaced at the cloud", async () => {
+  const atCloud = await beganBy("old");
+  const told = await beganBy("tld");
+  let stored: Entry[] = [...atCloud];
+  const c = {
+    ...cloud(),
+    call: (_sub: string, method: string, _path: string, b: unknown) => {
+      if (method === "GET") return Effect.succeed({ head: { seq: stored.length - 1, hash: entryHash(stored[stored.length - 1]!), genesis: entryHash(stored[0]!) }, entries: stored });
+      const req = b as { entries: Entry[]; replace?: string };
+      if (req.entries[0]!.seq === 0 && entryHash(stored[0]!) !== entryHash(req.entries[0]!) && req.replace !== entryHash(stored[0]!)) {
+        return Effect.fail(new CoreError("lock_exists", "personal lock already exists", 409));
+      }
+      stored = [...req.entries];
+      return Effect.succeed({ head: { seq: 0, hash: entryHash(stored[0]!), genesis: entryHash(stored[0]!) }, entries: stored });
+    },
+  };
+  const at = stations();
+  const z = device(c, "z", at);
+  // (as the key is made, the person asked: a station tells the lock begun by another device meanwhile)
+  const set = z.host.secureSet!;
+  let toldOnce = false;
+  z.host.secureSet = (key: string, value: Uint8Array, opts: { user: boolean }) => {
+    if (toldOnce) return set(key, value, opts);
+    toldOnce = true;
+    at.kept.set(JSON.stringify(told[0]), told);
+    return Effect.andThen(Effect.ignore(z.lock.refresh(SUB)), set(key, value, opts));
+  };
+  try {
+    await z.runner.run(z.lock.restart(SUB, "why"));
+    assert.equal(z.lock.standing(SUB), "member");
+    const left = await z.runner.run(z.host.storageGet(`personal-lock-left-${Buffer.from(SUB).toString("hex")}`));
+    assert.deepEqual(new Set(JSON.parse(new TextDecoder().decode(left!))), new Set([entryHash(told[0]!), entryHash(atCloud[0]!)]));
   } finally {
     z.runner.shutdown();
   }

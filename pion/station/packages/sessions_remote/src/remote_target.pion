@@ -378,18 +378,28 @@ pub fn RemoteCtx::task_k(
           bind_k(rnex, k, fn(_) {
             self.there_k(sess_file, fn(tex : effect::Exit[Bool]) -> Unit {
               bind_k(tex, k, fn(present) {
-                let after_mirrors = fn(mirrors : Array[MirrorUse]) -> Unit {
+                let after_mirrors = fn(mirrors : Array[MirrorUse], now : Double) -> Unit {
                   let syncing_now : Map[String, Bool] = Map::new()
                   for_each_k(
                     mirrors,
                     fn(_i : Int, m : MirrorUse, mk : (effect::Exit[Unit]) -> Unit) -> Unit {
-                      self.there_k(self.rjoin([room, "sync", m.name]), fn(sex : effect::Exit[Bool]) -> Unit {
+                      let sdir = self.rjoin([room, "sync", m.name])
+                      self.there_k(sdir, fn(sex : effect::Exit[Bool]) -> Unit {
                         match sex {
                           effect::Exit::Failed(e) => mk(effect::Exit::Failed(e))
                           effect::Exit::Interrupted => mk(effect::Exit::Interrupted)
                           effect::Exit::Succeeded(true) => {
-                            syncing_now.set(m.name, true)
-                            mk(effect::Exit::Succeeded(()))
+                            self.syncing_recently_k(sdir, now, fn(rce : effect::Exit[Bool]) -> Unit {
+                              match rce {
+                                effect::Exit::Failed(e) => mk(effect::Exit::Failed(e))
+                                effect::Exit::Interrupted => mk(effect::Exit::Interrupted)
+                                effect::Exit::Succeeded(true) => {
+                                  syncing_now.set(m.name, true)
+                                  mk(effect::Exit::Succeeded(()))
+                                }
+                                effect::Exit::Succeeded(false) => mk(effect::Exit::Succeeded(()))
+                              }
+                            })
                           }
                           effect::Exit::Succeeded(false) => mk(effect::Exit::Succeeded(()))
                         }
@@ -486,12 +496,12 @@ pub fn RemoteCtx::task_k(
                   self.remote_now_k(fn(nex : effect::Exit[Double]) -> Unit {
                     bind_k(nex, k, fn(now) {
                       self.mirrors_of_k(workspace, room_peer, session, now, true, fn(mex : effect::Exit[Array[MirrorUse]]) -> Unit {
-                        bind_k(mex, k, fn(ms) { after_mirrors(ms) })
+                        bind_k(mex, k, fn(ms) { after_mirrors(ms, now) })
                       })
                     })
                   })
                 } else {
-                  after_mirrors([])
+                  after_mirrors([], 0.0)
                 }
               })
             })
@@ -647,6 +657,7 @@ fn RemoteCtx::task_prepare_k(
   let small = match sessions_core::field_of(spec, "small") { base_codec::Json::Bool(true) => true; _ => false }
   let screen = match sessions_core::field_of(spec, "screen") { base_codec::Json::Bool(true) => true; _ => false }
   if small && screen { k(effect::Exit::Failed(refusal("a small task cannot use the screen"))); return }
+  match spec_resources(spec) { Some(why) => { k(effect::Exit::Failed(refusal(why))); return }; None => () }
   let from = sessions_core::field_of(spec, "dir")
   match from {
     base_codec::Json::Null => ()
@@ -827,7 +838,30 @@ fn RemoteCtx::task_existing_k(
           if bad {
             ok(effect::Exit::Failed(refusal("this sync is over or another one began; start again")))
           } else {
-            verify_sync_slot_owner_k(fn(vex) { bind_k(vex, ok, fn(_) { ok(effect::Exit::Succeeded(state)) }) })
+            verify_sync_slot_owner_k(fn(vex) {
+              bind_k(vex, ok, fn(_) {
+                self.remote_now_k(fn(nex) {
+                  match nex {
+                    effect::Exit::Interrupted => ok(effect::Exit::Interrupted)
+                    effect::Exit::Failed(_) => ok(effect::Exit::Succeeded(state))
+                    effect::Exit::Succeeded(now) => {
+                      let upd = (as_i64(sessions_core::field_of(state, "updatedAt"))).unwrap_or(0.0)
+                      if upd <= 0.0 || now - upd >= SYNC_TOUCH_MS {
+                        let next_st = with_field(state, "updatedAt", sessions_core::jnum(now))
+                        self.write_json_k(self.rjoin([syncing, "state.json"]), next_st, fn(wex) {
+                          match wex {
+                            effect::Exit::Interrupted => ok(effect::Exit::Interrupted)
+                            _ => ok(effect::Exit::Succeeded(next_st))
+                          }
+                        })
+                      } else {
+                        ok(effect::Exit::Succeeded(state))
+                      }
+                    }
+                  }
+                })
+              })
+            })
           }
         }
       }
@@ -946,10 +980,7 @@ fn RemoteCtx::task_existing_k(
                     sessions_core::jbool(false),
                     sessions_core::jstr(job_id),
                     sessions_core::jbool(false),
-                    base_codec::json_obj([
-                      ("screen", sessions_core::jbool(spec_screen)),
-                      ("small", sessions_core::jbool(spec_small)),
-                    ]),
+                    task_queue(spec, spec_screen, spec_small),
                     base_codec::json_null(),
                   ]
                 }
@@ -1135,6 +1166,7 @@ fn RemoteCtx::task_existing_k(
                                                 ("key", sessions_core::jstr(key)),
                                                 ("version", sessions_core::jnum(version)),
                                                 ("handoff", sessions_core::jbool(handoff)),
+                                                ("updatedAt", sessions_core::jnum(now)),
                                               ])
                                               self.write_json_k(self.rjoin([syncing, "state.json"]), st_json, fn(wex) {
                                                 bind_k(wex, k, fn(_) {
@@ -1418,6 +1450,32 @@ fn RemoteCtx::task_existing_k(
     return
   }
 
+  if method == "sync.abort" {
+    let req_id = sessions_core::text_of(request, "id")
+    self.read_json_k(self.rjoin([syncing, "state.json"]), fn(sex : effect::Exit[base_codec::Json]) -> Unit {
+      match sex {
+        effect::Exit::Interrupted => k(effect::Exit::Interrupted)
+        effect::Exit::Failed(_) => k(effect::Exit::Succeeded(base_codec::json_obj([("key", sessions_core::jstr(key)), ("aborted", sessions_core::jbool(false))])))
+        effect::Exit::Succeeded(state) => {
+          let matches = match state {
+            base_codec::Json::Null => false
+            _ => sessions_core::text_of(state, "key") == key && (req_id == "" || sessions_core::text_of(state, "id") == req_id)
+          }
+          if !matches {
+            k(effect::Exit::Succeeded(base_codec::json_obj([("key", sessions_core::jstr(key)), ("aborted", sessions_core::jbool(false))])))
+            return
+          }
+          self.remove_k(syncing, true, fn(rem) {
+            bind_k(rem, k, fn(_) {
+              k(effect::Exit::Succeeded(base_codec::json_obj([("key", sessions_core::jstr(key)), ("aborted", sessions_core::jbool(true))])))
+            })
+          })
+        }
+      }
+    })
+    return
+  }
+
   if method == "sync.changes" {
     let not_done = match job {
       base_codec::Json::Null => true
@@ -1580,7 +1638,28 @@ fn RemoteCtx::task_existing_k(
   if method == "task.stop" {
     match job {
       base_codec::Json::Null => {
-        k(effect::Exit::Failed(refusal("task has not started")))
+        match mirror {
+          Some(_) => {
+            self.read_json_k(self.rjoin([syncing, "state.json"]), fn(sex : effect::Exit[base_codec::Json]) -> Unit {
+              match sex {
+                effect::Exit::Interrupted => k(effect::Exit::Interrupted)
+                effect::Exit::Succeeded(state) if sessions_core::text_of(state, "key") == key => {
+                  self.remove_k(syncing, true, fn(rem) {
+                    bind_k(rem, k, fn(_) {
+                      k(effect::Exit::Succeeded(base_codec::json_obj([
+                        ("key", sessions_core::jstr(key)),
+                        ("job", base_codec::json_null()),
+                        ("syncAborted", sessions_core::jbool(true)),
+                      ])))
+                    })
+                  })
+                }
+                _ => k(effect::Exit::Failed(refusal("task has not started")))
+              }
+            })
+          }
+          None => k(effect::Exit::Failed(refusal("task has not started")))
+        }
         return
       }
       _ => ()
@@ -1897,6 +1976,8 @@ pub fn RemoteCtx::queued_k(
                         }
                         Some("person") => "a person is using this machine's screen (its input not idle): no task is given it meanwhile"
                         Some("small") => "another small task is using the station's small-work slot"
+                        Some("cpu_slots") => "the station's task CPU slots are taken, or kept for a task that has waited longer; to run it sooner, run it on another station"
+                        Some("no_cpu_slots") => "this station gives no task CPU slots (its scheduling.taskCpuSlots is 0) and runs only small tasks: run it on another station"
                         _ => "it is waiting for its turn"
                       }
                       let at = if place == 1.0 { "next" } else { "number " + place.to_int().to_string() }
@@ -2265,35 +2346,48 @@ pub fn RemoteCtx::syncing_recently_k(
   now : Double,
   k : (effect::Exit[Bool]) -> Unit,
 ) -> Unit {
-  let mut latest = 0.0
-  self.readdir_names_k(dir, fn(rex : effect::Exit[Array[String]]) -> Unit {
-    bind_k(rex, k, fn(names) {
-      let paths : Array[String] = [dir]
-      for i in 0..<names.length() {
-        paths.push(self.rjoin([dir, names[i]]))
+  self.read_json_k(self.rjoin([dir, "state.json"]), fn(stex : effect::Exit[base_codec::Json]) -> Unit {
+    match stex {
+      effect::Exit::Interrupted => { k(effect::Exit::Interrupted); return }
+      effect::Exit::Succeeded(st) => {
+        let upd = (as_i64(sessions_core::field_of(st, "updatedAt"))).unwrap_or(0.0)
+        if upd > 0.0 {
+          k(effect::Exit::Succeeded(now - upd < SYNC_LEASE_MS))
+          return
+        }
       }
-      for_each_k(
-        paths,
-        fn(_i : Int, p : String, pk : (effect::Exit[Unit]) -> Unit) -> Unit {
-          self.fs_k("fs.lstat", [("path", sessions_core::jstr(p))], None, fn(lex : effect::Exit[base_codec::Json]) -> Unit {
-            match lex {
-              effect::Exit::Failed(e) => pk(effect::Exit::Failed(e))
-              effect::Exit::Interrupted => pk(effect::Exit::Interrupted)
-              effect::Exit::Succeeded(base_codec::Json::Null) => pk(effect::Exit::Succeeded(()))
-              effect::Exit::Succeeded(st) => {
-                let at = match sessions_core::num_of(sessions_core::jget(st, "mtimeMs")) { Some(n) => n; None => 0.0 }
-                if at > latest {
-                  latest = at
+      effect::Exit::Failed(_) => ()
+    }
+    let mut latest = 0.0
+    self.readdir_names_k(dir, fn(rex : effect::Exit[Array[String]]) -> Unit {
+      bind_k(rex, k, fn(names) {
+        let paths : Array[String] = [dir]
+        for i in 0..<names.length() {
+          paths.push(self.rjoin([dir, names[i]]))
+        }
+        for_each_k(
+          paths,
+          fn(_i : Int, p : String, pk : (effect::Exit[Unit]) -> Unit) -> Unit {
+            self.fs_k("fs.lstat", [("path", sessions_core::jstr(p))], None, fn(lex : effect::Exit[base_codec::Json]) -> Unit {
+              match lex {
+                effect::Exit::Failed(e) => pk(effect::Exit::Failed(e))
+                effect::Exit::Interrupted => pk(effect::Exit::Interrupted)
+                effect::Exit::Succeeded(base_codec::Json::Null) => pk(effect::Exit::Succeeded(()))
+                effect::Exit::Succeeded(st) => {
+                  let at = match sessions_core::num_of(sessions_core::jget(st, "mtimeMs")) { Some(n) => n; None => 0.0 }
+                  if at > latest {
+                    latest = at
+                  }
+                  pk(effect::Exit::Succeeded(()))
                 }
-                pk(effect::Exit::Succeeded(()))
               }
-            }
-          })
-        },
-        fn(fex : effect::Exit[Unit]) -> Unit {
-          bind_k(fex, k, fn(_) { k(effect::Exit::Succeeded(now - latest < MIRROR_RECENT_MS)) })
-        },
-      )
+            })
+          },
+          fn(fex : effect::Exit[Unit]) -> Unit {
+            bind_k(fex, k, fn(_) { k(effect::Exit::Succeeded(latest > 0.0 && now - latest < SYNC_LEASE_MS)) })
+          },
+        )
+      })
     })
   })
 }
@@ -3702,4 +3796,63 @@ pub fn RemoteCtx::list_bounded(self : RemoteCtx, listed : Array[(Int, Double, St
     fields.push(("note", sessions_core::jstr(tasks.length().to_string() + " of " + sorted.length().to_string() + " tasks listed (running and queued first, then the latest), long commands and paths clipped (…); action get with a task's key says its job whole")))
   }
   base_codec::json_obj(fields)
+}
+
+/// The most task CPU slots a task may ask (`scheduling.taskCpuSlots` gives at most as many).
+let TASK_CPUS_MOST : Double = 1024.0
+
+/// The least memory ceiling a task may ask for itself: 64 MiB (station_jobs' `JOB_MEMORY_LEAST`).
+let TASK_MEMORY_LEAST : Double = 67108864.0
+
+// What is wrong with what a task's spec asks of the machine (`cpus`: the task CPU slots it takes, as `sched_core`'s
+// `require.cpus`; `memoryMaxBytes`: the ceiling it asks for its memory), none where nothing is.
+pub fn spec_resources(spec : base_codec::Json) -> Option[String] {
+  let small = match sessions_core::field_of(spec, "small") { base_codec::Json::Bool(true) => true; _ => false }
+  match sessions_core::field_of(spec, "cpus") {
+    base_codec::Json::Null => ()
+    base_codec::Json::Num(n, _) if n >= 1.0 && n <= TASK_CPUS_MOST && n.to_int().to_double() == n => if small && n != 1.0 { return Some("a small task takes one CPU") }
+    _ => return Some("cpus must be a whole number from 1 to 1024")
+  }
+  match sessions_core::field_of(spec, "memoryMaxBytes") {
+    base_codec::Json::Null => None
+    base_codec::Json::Num(n, _) if n >= TASK_MEMORY_LEAST && n <= 9007199254740991.0 && n.to_int64().to_double() == n => None
+    _ => Some("memoryMaxBytes must be a whole number of bytes, 64 MiB at least")
+  }
+}
+
+// The queue a task of `spec` waits in here (`node.newJob`'s `queue`): its screen, its small slot, and what it asks
+// of the machine where it asks anything (`spec_resources`).
+pub fn task_queue(spec : base_codec::Json, screen : Bool, small : Bool) -> base_codec::Json {
+  let fields : Array[(String, base_codec::Json)] = [("screen", sessions_core::jbool(screen)), ("small", sessions_core::jbool(small))]
+  for key in ["cpus", "memoryMaxBytes"] {
+    match sessions_core::field_of(spec, key) {
+      base_codec::Json::Num(_, _) => fields.push((key, sessions_core::field_of(spec, key)))
+      _ => ()
+    }
+  }
+  base_codec::json_obj(fields)
+}
+
+test "a task's resource asks are checked, and queued with it" {
+  let spec = fn(fields : Array[(String, base_codec::Json)]) -> base_codec::Json { base_codec::json_obj(fields) }
+  let n = fn(v : Double) -> base_codec::Json { sessions_core::jnum(v) }
+  if spec_resources(spec([])) is Some(_) || spec_resources(spec([("cpus", n(4.0)), ("memoryMaxBytes", n(4294967296.0))])) is Some(_) {
+    panic("asks taken")
+  }
+  if spec_resources(spec([("cpus", n(0.0))])) != Some("cpus must be a whole number from 1 to 1024") || spec_resources(spec([("cpus", n(1.5))])) is None || spec_resources(spec([("cpus", sessions_core::jstr("4"))])) is None {
+    panic("cpus refused")
+  }
+  if spec_resources(spec([("cpus", n(2.0)), ("small", sessions_core::jbool(true))])) != Some("a small task takes one CPU") {
+    panic("a small task takes one")
+  }
+  if spec_resources(spec([("memoryMaxBytes", n(1024.0))])) != Some("memoryMaxBytes must be a whole number of bytes, 64 MiB at least") {
+    panic("memory refused")
+  }
+  let q = task_queue(spec([("cpus", n(4.0)), ("command", sessions_core::jstr("make"))]), false, false)
+  if base_codec::json_stringify(q) != "{\"screen\":false,\"small\":false,\"cpus\":4}" {
+    panic(base_codec::json_stringify(q))
+  }
+  if base_codec::json_stringify(task_queue(spec([]), true, false)) != "{\"screen\":true,\"small\":false}" {
+    panic("as before where nothing is asked")
+  }
 }

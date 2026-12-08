@@ -3,8 +3,11 @@
 //   monoid-plugin verify [--json] <manifest.json> <plugin.wasm>
 //       Manifest validation, SHA-256 of the module against `wasm.sha256`, a structural and
 //       capability pre-audit of imports and exports (full code validation is `pion/wasm_vm`'s, at
-//       load), risk tier and permission summary. Exit 0 accepted, 1 refused,
-//       2 usage or I/O error. `--json` prints one object for agents and CI.
+//       load), risk tier and permission summary. Each surface is judged alone against every host of this
+//       build together (a station's and an app's points, experimental ones as allowed, as where experiments
+//       are on): one no host here runs (another API version, a point it does not know) is a warning
+//       (`apiIssues`), and only a package none of whose surfaces would run is refused. Exit 0 accepted,
+//       1 refused, 2 usage or I/O error. `--json` prints one object for agents and CI.
 //   monoid-plugin stamp <manifest.json> <plugin.wasm>
 //       Writes the module's SHA-256 into the manifest's `wasm.sha256` (in place, nothing else
 //       changed).
@@ -50,10 +53,13 @@ pub fn verify(manifest_text : String, wasm : Bytes) -> Verdict {
     Ok(m) => m
     Err(issues) => return manifest_refused(issues, wasm, sha)
   }
-  // A registry reads a manifest of an old schedule protocol; no host runs it, so it is not a package to install.
-  match proto::sched_protocol_refusal(m) {
-    Some(i) => return manifest_refused([i], wasm, sha)
-    None => ()
+  // Each surface is judged alone, as a host runs it, against every host of this build with experiments allowed (a
+  // station runs `connect` and `provider.*` only with them on): one no host here runs at the API version it says (a
+  // schedule hook of an old protocol, which a registry still reads) or a point this build does not know is a warning,
+  // and the package is refused only where none of its surfaces would run anywhere.
+  let (api, runs) = surface_issues(m)
+  if runs == 0 {
+    return manifest_refused(api, wasm, sha)
   }
   let audit = proto::audit_wasm(m, wasm, sha)
   let tier = proto::classify_tier(m)
@@ -99,6 +105,7 @@ pub fn verify(manifest_text : String, wasm : Bytes) -> Verdict {
     ("tier", proto::js(proto::tier_name(tier))),
     ("permissions", proto::Json::Arr(perm_json)),
     ("issues", issues_json(audit.issues)),
+    ("apiIssues", issues_json(api)),
   ])
   lines.push((if audit.ok { "OK" } else { "REFUSED" }) + "  " + m.id + " " + m.version + "  " + proto::tier_name(tier))
   lines.push("  wasm: " + m.wasm.file + "  " + wasm.length().to_string() + " bytes  sha256 " + sha + (if audit.sha256_match { " (matches)" } else { " (MISMATCH)" }))
@@ -120,7 +127,28 @@ pub fn verify(manifest_text : String, wasm : Bytes) -> Verdict {
   for i in audit.issues {
     lines.push("  issue " + i.path + " [" + i.code + "] " + i.message)
   }
+  for i in api {
+    lines.push("  warning: does not run on any host of this build " + i.path + " [" + i.code + "] " + i.message)
+  }
   Verdict::{ ok: audit.ok, report, lines }
+}
+
+/// Each surface of `m` no host of this build runs (`plugin_api_issues`, experiments allowed, a schedule hook said as
+/// `sched_protocol_refusal` says it), and how many of its surfaces do run.
+pub fn surface_issues(m : proto::Manifest) -> (Array[proto::Issue], Int) {
+  let out : Array[proto::Issue] = []
+  let mut runs = 0
+  for p in proto::api_points_used(m) {
+    let issue = if p == "sched" { proto::sched_protocol_refusal(m) } else { proto::api_compat_issue(proto::check_point_api(m, p, true)) }
+    match issue {
+      Some(i) => out.push(i)
+      None => runs = runs + 1
+    }
+  }
+  for p in m.unknown_points {
+    out.push(proto::unknown_point_issue(p))
+  }
+  (out, runs)
 }
 
 /// The manifest text with `wasm.sha256` replaced by `sha` (only that value changes).

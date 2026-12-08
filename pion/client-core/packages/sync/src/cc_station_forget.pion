@@ -104,6 +104,7 @@ fn ClientCore::drop_station_memory(self : ClientCore, stations : Array[String], 
   self.chat_open_sync.drop_stations(stations)
   self.jobs_kept.drop_stations(stations)
   self.rigs_devices.drop_stations(stations)
+  self.plugins.drop_stations(stations)
   self.machine_logins.drop_stations(stations)
   let owns_st_key = fn(k : String, sep : String) -> Bool {
     let idx = k.index_of(sep)

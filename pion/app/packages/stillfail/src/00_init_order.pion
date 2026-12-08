@@ -220,6 +220,10 @@ let hang_local_ms : Double = 500.0
 // origin: reports.mbt:33:1:31:31
 let hang_severe_ms : Double = 2000.0
 
+/// Upper bound (ms) for a single CPU or GPU frame stall before treating it as an OS sleep / clock-jump outlier
+/// (matches `invar` #656 and `cloud/src/client-metrics.ts`'s 60 s cap).
+let hang_outlier_ms : Double = 60000.0
+
 /// How long after the app starts a chat opened counts as opened cold (client.metric `chat_open`'s `cold_start`).
 let chat_open_cold_ms : Double = 30000.0
 

@@ -288,6 +288,23 @@ fn ClientCore::lock_off_settled(self : ClientCore, ws : String, says : Option[St
   self.hub_routes().contains(ws)
 }
 
+/// Whether the `lock` topic subscribed reads nothing of `ws` (`views/lock.ts` `lockQuiet`): a workspace the Hub routes
+/// where nothing says there is a lock (none held and the cloud's view saying none or not come yet, or the one held
+/// turned off and nothing saying it moved on: `lock_off_settled`). Every frame of the app shows `lock`; what decides of
+/// it reads its stations as its page shows (`lockLive`, `lock_live_shown`).
+fn ClientCore::lock_quiet(self : ClientCore, ws : String) -> Bool {
+  if !self.hub_routes().contains(ws) {
+    return false
+  }
+  if self.lock_was(ws).head.is_some() {
+    return self.lock_off_settled(ws)
+  }
+  match self.lock_view_cloud_says(ws) {
+    Some(h) => h.length() == 0
+    None => true
+  }
+}
+
 /// Whether a station's `lock` event (`{workspace, head}`) only tells again the head of a lock held turned off that
 /// nothing says moved on (`lock_off_settled`): nothing read for it.
 fn ClientCore::lock_event_settled(self : ClientCore, ws : String, payload : base_codec::Json) -> Bool {
@@ -308,7 +325,7 @@ fn ClientCore::lock_event_settled(self : ClientCore, ws : String, payload : base
 /// held is turned off and nothing says it moved on (`lock_off_settled`).
 fn ClientCore::workspace_lock_read_wanted(self : ClientCore, ws : String, station : String) -> Bool {
   if self.lock_was(ws).head.is_some() {
-    return !(self.lock_off_settled(ws) && self.hub_carried(ws, station))
+    return !(self.lock_off_settled(ws) && self.lock_hub_carried(ws, station))
   }
   match self.lock_view_cloud_says(ws) {
     Some(h) => if h.length() > 0 { return true }
@@ -789,11 +806,14 @@ fn ClientCore::lock_read_ask_k(
             Some(es) => es
             None => was.entries
           }
-          let owns = self.device_kind == "app" && self.pair_now_secs() >= HAND_OVER_FROM && check_es.length() > 0 && (match lock::fold(check_es, None, native_lock_crypto()) {
+          let owns = self.device_kind == "app" && self.pair_now_secs() >= HAND_OVER_FROM && check_es.length() > 0 && (match lock::fold(check_es, None, self.verified_lock_crypto()) {
             Ok(st) => match st.members.get(f.sub) { Some(m) => m.role == "owner"; None => false }
             Err(_) => false
           })
-          if owns && (serves.contains("heads") || serves.contains("bodies") || serves.contains("logs")) {
+          // (and of a chain binding members to their own logs: those logs, which its state in force is made of,
+          // `lock.ts` `bindsLogs`, read off the entries as its `fold` reads them, unchecked)
+          let binds = lock_binds_logs(check_es)
+          if (owns || binds) && (serves.contains("heads") || serves.contains("bodies") || serves.contains("logs")) {
             let g_own = match head {
               Some(h) => h.genesis
               None => ""
@@ -836,6 +856,16 @@ fn ClientCore::lock_read_ask_k(
         }
         let mf = self.moved_read_fence(ws, g)
         if !self.moved_read_stands(mf) {
+          // (a chain of the root held moving in this very read: what it is made of read with it, as `readLockOnce`'s
+          // `givenOf` reads it before `hold`, so the chain is never held moved with nothing of its state: `waiting`
+          // meanwhile refused what this device could do, `vault_lock_waiting`)
+          let uf = self.adopt_read_fence(ws, g)
+          if self.moved_read_stands(uf) {
+            self.moved_given_of_k(uf, id, serves.contains("heads"), serves.contains("bodies"), serves.contains("logs"), true, fn(gv : MovedGiven) -> Unit {
+              served(gv, None, true)
+            })
+            return
+          }
           served(nothing, Some(serves), false)
           return
         }
@@ -980,6 +1010,9 @@ fn ClientCore::read_lock_once_k(self : ClientCore, ws : String, stations : Array
         if whole {
           self.lock_reads_stood(ws, served)
         }
+        // (what `hold` forks at every read of the lock, its head the same too: the person's binding tried again,
+        // `bindPerson`, and their devices kept to it)
+        self.bind_and_keep_person_soon(ws)
         self.own_lock_soon(ws)
         self.moved_by_self_soon(ws)
       }
@@ -1101,4 +1134,24 @@ pub fn ClientCore::lock_station_read_stands(self : ClientCore, address : String)
     Some(h) => same_head_said(h, self.lock_was(ws).head)
     None => false
   }
+}
+
+/// `lock.ts` `bindsLogs`: whether a chain that moved nowhere binds any member to a log of their own (`person`), not
+/// turned off, as its entries say them (unchecked, as `lock-moved.ts` `fold` reads them: the stations check them).
+fn lock_binds_logs(entries : Array[form::Json]) -> Bool {
+  let persons : Map[String, Bool] = Map::new()
+  let mut disabled = false
+  for e in entries {
+    let sub = match form::json_field(form::json_field(Some(e), "body"), "sub") {
+      Some(form::Json::Str(x)) => x
+      _ => ""
+    }
+    match form::json_field(Some(e), "kind") {
+      Some(form::Json::Str("person")) => persons.set(sub, true)
+      Some(form::Json::Str("member.remove")) => persons.remove(sub)
+      Some(form::Json::Str("disable")) => disabled = true
+      _ => ()
+    }
+  }
+  !disabled && persons.length() > 0
 }

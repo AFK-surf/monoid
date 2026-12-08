@@ -220,6 +220,29 @@ fn close_sign_out_routes(sess : RuntimeSession, epoch : Int64) -> Unit {
       routes.close()
     }
   }
+  slot_left(sess)
+}
+
+/// A slot let go of whose last withdrawal's routes closed no longer held among those leaving (`retire_slot`): nothing
+/// of it kept past its last answer.
+fn slot_left(sess : RuntimeSession) -> Unit {
+  if !sess.stopped || sess.sign_out_routes.keys().length() > 0 {
+    return
+  }
+  let leaving = sess.slots.leaving
+  if !slots_contain(leaving, sess) {
+    return
+  }
+  let kept : Array[RuntimeSession] = []
+  for s in leaving {
+    if !physical_equal(s, sess) {
+      kept.push(s)
+    }
+  }
+  leaving.clear()
+  for s in kept {
+    leaving.push(s)
+  }
 }
 
 /// A withdrawal captures the mounted transports before its first storage read.

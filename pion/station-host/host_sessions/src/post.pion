@@ -6,7 +6,7 @@ import "station_store"
 import "station_sys"
 
 fn post_state(w : World, db : sql_db::Db, owner : TurnOwner, key : String, args : base_codec::Json, post : Bool) -> base_codec::Json {
-  post_state_at(db, owner, key, args, post, clock_now_ms(w))
+  post_state_at(db, owner, key, args, post, owner.wall_ms(w), now_mono_ms=owner.mono_ms())
 }
 
 fn post_state_at(db : sql_db::Db, owner : TurnOwner, key : String, args : base_codec::Json, post : Bool, now_ms : Int64, now_mono_ms : Int64 = -1L) -> base_codec::Json {
@@ -64,7 +64,11 @@ fn post_state_at(db : sql_db::Db, owner : TurnOwner, key : String, args : base_c
       let mut post_ws = ""
       let mut post_paths : Array[String] = []
       if post {
-        let th = match t.first("SELECT t.id,s.model,s.effort,s.runtime,s.workspace FROM thread_sessions m JOIN sessions s ON s.key=m.session JOIN threads t ON t.id=m.thread WHERE m.session=?1 AND m.left_at IS NULL AND s.archived_at IS NULL AND t.channel||'/'||t.thread_ts=?2 AND t.surface='chat' AND COALESCE(t.hidden_by,'')!='manual' LIMIT 1",[sender,base_codec::json_str(to)])? {
+        let slash = to.index_of("/")
+        if slash <= 0 || slash + 1 >= to.length() { return Err(reject("unknown chat")) }
+        let to_ch = to.slice(0, slash)
+        let to_ts = to.slice(slash + 1, to.length())
+        let th = match t.first("SELECT t.id,s.model,s.effort,s.runtime,s.workspace FROM threads t JOIN thread_sessions m ON m.thread=t.id AND m.session=?1 AND m.left_at IS NULL JOIN sessions s ON s.key=m.session AND s.archived_at IS NULL WHERE t.surface='chat' AND t.channel=?2 AND t.thread_ts=?3 AND COALESCE(t.hidden_by,'')!='manual' LIMIT 1",[sender,base_codec::json_str(to_ch),base_codec::json_str(to_ts)])? {
           Some(row) => row
           None => return Err(reject("unknown chat"))
         }
@@ -82,15 +86,20 @@ fn post_state_at(db : sql_db::Db, owner : TurnOwner, key : String, args : base_c
         let card = match prop(args,"card") {
           Null => None
           value => {
-            let card = match ConversationCard::from_json_value(value) { Ok(c) => c; Err(e) => return Err(reject(e)) }
-            if card.kind == "options" {
-              let opts = card.options.unwrap_or([])
-              if opts.length() < 1 || opts.length() > 6 { return Err(reject("choose between one and six options")) }
-              for opt in opts {
-                if opt.label.trim() == "" || (opt.action.is_some() && opt.action != Some("reply") && opt.action != Some("close")) { return Err(reject("invalid option")) }
-              }
-            } else if card.kind != "text" { return Err(reject("unsupported conversational card")) }
-            Some(card.to_json())
+            if field(value,"type") == "login" {
+              if field(value,"login").trim() == "" { return Err(reject("login card requires login id")) }
+              Some(base_codec::json_stringify(value))
+            } else {
+              let card = match ConversationCard::from_json_value(value) { Ok(c) => c; Err(e) => return Err(reject(e)) }
+              if card.kind == "options" {
+                let opts = card.options.unwrap_or([])
+                if opts.length() < 1 || opts.length() > 6 { return Err(reject("choose between one and six options")) }
+                for opt in opts {
+                  if opt.label.trim() == "" || (opt.action.is_some() && opt.action != Some("reply") && opt.action != Some("close")) { return Err(reject("invalid option")) }
+                }
+              } else if card.kind != "text" { return Err(reject("unsupported conversational card")) }
+              Some(card.to_json())
+            }
           }
         }
         let raw_paths = match letter_paths(args) { Ok(ps) => ps; Err(e) => return Err(reject(e)) }
@@ -123,8 +132,8 @@ fn post_state_at(db : sql_db::Db, owner : TurnOwner, key : String, args : base_c
               if post {
                 tids.push(thread)
               } else {
-                let trows = t.all("SELECT thread FROM thread_sessions WHERE session=?1 AND left_at IS NULL ORDER BY joined_at DESC", [sender])?
-                for tr in trows { tids.push(sql_db::row_val(tr, "thread")) }
+                let (told_threads, _) = threads_told_of(t, key)?
+                for item in told_threads { tids.push(sql_db::int64_to_json(item.0)) }
               }
               let sq_args = base_codec::json_obj([
                 ("key", sender),
@@ -153,7 +162,14 @@ fn post_state_at(db : sql_db::Db, owner : TurnOwner, key : String, args : base_c
                 Err(e) => return Err(reject(readops_core::read_error_message(e)))
               }
             } else {
-              let found = t.first("SELECT e.thread,e.n,e.ts,e.author_kind,e.author,e.proposal FROM thread_sessions m JOIN entries e ON e.thread=m.thread WHERE m.session=?1 AND m.left_at IS NULL AND e.ts=?2 AND e.kind='message' AND (?3 IS NULL OR e.thread=?3) ORDER BY e.at DESC LIMIT 1",[sender,base_codec::json_str(ts),thread])?
+              let found = if post {
+                t.first("SELECT e.thread,e.n,e.ts,e.author_kind,e.author,e.proposal FROM entries e WHERE e.thread=?1 AND e.ts=?2 AND e.kind='message' ORDER BY e.at DESC LIMIT 1",[thread,base_codec::json_str(ts)])?
+              } else {
+                let (told_threads, _) = threads_told_of(t, key)?
+                let id_arr : Array[base_codec::Json] = []
+                for item in told_threads { id_arr.push(sql_db::int64_to_json(item.0)) }
+                t.first("SELECT e.thread,e.n,e.ts,e.author_kind,e.author,e.proposal FROM entries e WHERE e.thread IN (SELECT CAST(value AS INTEGER) FROM json_each(?1)) AND e.ts=?2 AND e.kind='message' ORDER BY e.at DESC LIMIT 1",[base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(id_arr))),base_codec::json_str(ts)])?
+              }
               match found {
                 None => return Err(reject("about must be the ts of a message in your conversation"))
                 Some(r) => Some(r)
@@ -238,7 +254,7 @@ fn post_state_at(db : sql_db::Db, owner : TurnOwner, key : String, args : base_c
             let is_watch = prop(args, "watch") is Bool(true)
             let raw_secs = match prop(args, "seconds") { Num(n, _) if n > 0.0 => clamp_wait_seconds(n); _ => if is_watch { WATCH_WAIT_SECONDS } else { 0L } }
             if raw_secs > 0L {
-              let eff_mono = if now_mono_ms >= 0L { now_mono_ms } else { clock_monotonic_us() / 1000L }
+              let eff_mono = if now_mono_ms >= 0L { now_mono_ms } else { owner.mono_ms() }
               arm_mid_turn_wait(owner, key, run.turn, raw_secs, eff_mono, watch=is_watch)
             }
           }

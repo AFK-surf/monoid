@@ -4,10 +4,10 @@ version = "0.1.0"
 
 [dependencies]
 app_core = { path = "../app_core" }
-cellbuf = { path = "../cellbuf" }
+cellbuf = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "cellbuf-v0.1.0", subdir = "packages/cellbuf" }
 input = { path = "../input" }
-codec = { git = "https://github.com/AFK-surf/invar.git", rev = "c32812095c00d57aafa3fbd8aab09b75b3e837be", subdir = "packages/codec" }
-collections = { git = "https://github.com/AFK-surf/invar.git", rev = "c32812095c00d57aafa3fbd8aab09b75b3e837be", subdir = "packages/collections" }
+codec = { git = "https://github.com/AFK-surf/invar.git", rev = "9910823669b8f05c1e6baa2d6a8bd6dc0a46aac1", subdir = "packages/codec" }
+collections = { git = "https://github.com/AFK-surf/invar.git", rev = "9910823669b8f05c1e6baa2d6a8bd6dc0a46aac1", subdir = "packages/collections" }
 core = { path = "../../../app/packages/core" }
 core_runtime = { path = "../../../client-core/packages/core_runtime" }
 tty = { path = "../tty" }

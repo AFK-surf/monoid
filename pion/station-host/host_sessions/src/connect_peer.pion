@@ -33,7 +33,7 @@ fn connect_effective_ws(entry : host_connects::LiveConnectConfig, home_ws : Opti
 }
 
 fn connect_is_routed(entry : host_connects::LiveConnectConfig) -> Bool {
-  (entry.kind == "slack" || entry.kind == "feishu" || entry.kind == "group") && entry.mode != "single-session"
+  (entry.kind == "slack" || entry.kind == "feishu" || entry.kind == "group" || entry.kind == "plugin") && entry.mode != "single-session"
 }
 
 fn connect_peer_ws(req : host_mesh::PeerRequest, request : base_codec::Json, err_msg : String) -> Result[String, String] {
@@ -167,6 +167,8 @@ fn handle_connect_route_db(
   let known = prop(request, "connect")
   let (id, origin) = (field(known, "id"), field(known, "origin"))
   if id == "" || origin == "" { return Err("no such connect") }
+  // (a connect plugin's threads, handed on with it: plugin_connect_peer.pion)
+  if origin == PLUGIN_ORIGIN { return plugin_routes_kept(db, data, here, peer, workspace, id, prop(request, "threads")) }
   let local = connect_local_of(id, origin, here)
   let entry = match local_connect_entry(data, local) {
     Some(c) => c
@@ -311,6 +313,7 @@ fn execute_connect_call(
   let known = prop(request, "connect")
   let (id, origin) = (field(known, "id"), field(known, "origin"))
   if id == "" || origin == "" { return Err("that connect does not run on this station") }
+  if origin == PLUGIN_ORIGIN { return plugin_connect_call(data, here, workspace, id, request) }
   let local = connect_local_of(id, origin, here)
   let entry = match local_connect_entry(data, local) {
     Some(c) if c.enabled && connect_effective_ws(c, home_ws) == workspace => c

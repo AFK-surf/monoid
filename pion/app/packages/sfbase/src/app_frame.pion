@@ -28,7 +28,7 @@ pub fn language_from_prefs(prefs : Option[codec::Json]) -> Unit {
 }
 
 ///|
-/// Experimental switches on this device (实验性功能: `board`, `selectionIntent`, `cmdQuote`), told their signals as the
+/// Experimental switches on this device (实验性功能: `board`, `selectionIntent`, `cmdQuote`, `plugins`), told their signals as the
 /// kept choices change and as the app's tree is made, before any page of nodes; turning `board` off puts away any
 /// active board state and returns Home to the ordinary chat list.
 pub fn features_from_prefs(prefs : Option[codec::Json]) -> Unit {
@@ -51,6 +51,20 @@ pub fn features_from_prefs(prefs : Option[codec::Json]) -> Unit {
   if cq != cmd_quote_told.v {
     cmd_quote_told.v = cq
     cmd_quote_feature.set(cq)
+  }
+  let ro = settings::feature_from(prefs, "rateOverlay")
+  if ro != rate_overlay_told.v {
+    rate_overlay_told.v = ro
+    rate_overlay_feature.set(ro)
+  }
+  let pl = settings::feature_from(prefs, "plugins")
+  if pl != plugins_told.v {
+    plugins_told.v = pl
+    plugins_feature.set(pl)
+    // (turned off: every view stops, its memory let go of)
+    if !pl {
+      plugin_views_clear()
+    }
   }
 }
 
@@ -711,6 +725,8 @@ fn app_frame_reset() -> Unit {
   test_channel_told.v = Option::None
   selection_intent_told.v = false
   cmd_quote_told.v = false
+  rate_overlay_told.v = false
+  plugins_told.v = false
   attention.told = false
   attention.visible = false
   attention.focused = false

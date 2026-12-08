@@ -213,15 +213,31 @@ let viz_vm_table_hex : String = "0061736d010000000105016000017f02230103656e76195
 // The same with no export, and `(func $boom (unreachable))` as its start function.
 let viz_vm_table_boom_hex : String = "0061736d010000000108026000017f60000002230103656e76195f5f696e6469726563745f66756e6374696f6e5f7461626c6501700002030302000105030100010801010907010041000b01000a0a02040041070b0300000b"
 
+// (module
+//   (type (func (param i32) (result i32)))
+//   (type (func (result i32)))
+//   (import "env" "t" (table 0 funcref))
+//   (func (export "probe") (type 0) (call_indirect (type 1) (local.get 0))))
+let viz_vm_table_probe_hex : String = "0061736d01000000010a0260017f017f6000017f020b0103656e76017401700000030201000709010570726f626500000a0901070020001101000b"
+
+// Whether any of `tables` still has an entry, asked through the VM's API alone: a probe importing the table calls
+// each slot, which traps on a null one. `Table::clear` and an instance's release null its entries and let go of the
+// instances they named together.
 fn viz_vm_holds(tables : Array[wasm_vm::Table]) -> Bool {
+  let cfg = wasm_vm::WasmConfig::sandbox_4mib()
+  let probe = match wasm_vm::compile(viz_vm_module(viz_vm_table_probe_hex), cfg) {
+    Ok(m) => m
+    Err(e) => panic(e)
+  }
   for t in tables {
-    for o in t.owners {
-      if o is Some(_) {
-        return true
-      }
+    let linker = wasm_vm::HostLinker::new()
+    linker.define("env", "t", wasm_vm::Extern::Tbl(t))
+    let p = match wasm_vm::instantiate(probe, linker, cfg) {
+      Ok(i) => i
+      Err(e) => panic(e)
     }
-    for e in t.elems {
-      if e >= 0L {
+    for k in 0..<t.size() {
+      if p.call("probe", [k.to_int64()]) is Ok(_) {
         return true
       }
     }
@@ -275,6 +291,7 @@ test "a mini-program that put its functions in an imported table is let go of as
     icon_sig: signals::signal(""),
     tree_ver: signals::signal(0),
     wasm_error: signals::signal(""),
+    on_event: Option::None,
   })
   viz_mbui_states_clear()
   viz_vm_must(kept.vm.memory_size() == 0L && !viz_vm_holds(kept.given_tables), "cleared with the stores")

@@ -1264,11 +1264,12 @@ fn ClientCore::pair_waits_in(self : ClientCore, ws : String) -> Bool {
   }
 }
 
-/// The workspaces whose lock or vaults a page shows now (`lock`, `vaults`, `vaultItems`, `vaultUses`).
+/// The workspaces where a page deciding of the lock shows now (`lockLive`: 设置 › 安全, the vault, waiting to be let in),
+/// never the `lock` or `vaults` every frame of the app shows (`views/lock.ts` `backgroundRead`'s `shown`).
 fn ClientCore::personal_lock_shown(self : ClientCore) -> Array[String] {
   let out : Array[String] = []
   for t in self.all_active_topics() {
-    if t.name == "lock" || t.name == "vaults" || t.name == "vaultItems" || t.name == "vaultUses" {
+    if t.name == "lockLive" {
       let ws = topic_text(t, "workspace")
       if ws.length() > 0 && !out.contains(ws) {
         out.push(ws)

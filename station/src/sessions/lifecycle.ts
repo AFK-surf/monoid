@@ -131,6 +131,7 @@ export function ensureConversationChat(hub: Hub, session: string, createdBy: str
   const anchorRow = hub.store.getSession(anchor) ?? row;
   const name = title ?? anchorRow.title;
   const thread = hub.store.openThreadOf(STILLFAIL_SURFACE, INTERNAL_CHANNEL, hub.nextTs(), name, createdBy, anchor);
+  hub.store.carryHiddenFromOrigin(thread.id, anchor);
   const active = hub.store.activeConversationMembers(anchor, session);
   const ordered = active.includes(anchor) ? [anchor, ...active.filter((m) => m !== anchor)] : active;
   for (const member of ordered) {
@@ -465,7 +466,7 @@ export async function configure(hub: Hub, key: string, change: SessionChange, la
 }
 
 /// Where an archived session's transcript copy is.
-const transcriptCopy = (hub: Hub, key: string) => join(hub.store.archiveDir(), "transcripts", `${key}.jsonl.zst`);
+export const transcriptCopy = (hub: Hub, key: string) => join(hub.store.archiveDir(), "transcripts", `${key}.jsonl.zst`);
 
 /// Hides a session from lists, or shows it again; `by` is MANUAL or AUTO. Archiving also ends its idle process and
 /// hands its files to cold storage once it is idle; unarchiving shows the session immediately, cancels any in-flight
@@ -482,10 +483,17 @@ export function archiveBy(hub: Hub, key: string, archived: boolean, by: string, 
       })();
   if (!archived) {
     hub.store.setArchived(key, false, by);
+    // What went to its cloud archive comes back first (its chat, transcripts and files sent), as its cold storage does:
+    // a turn waits for both (`openAgent`). Not reached, it stays in the archive and is brought back as it is read.
+    const anchor = hub.store.conversationOf(key);
+    const cloud = hub.cloudArchive;
+    const fromCloud = cloud !== null && cloud.evicted(anchor) ? cloud.bringBack(anchor) : null;
+    fromCloud?.catch((error) => log.warn("hub", "an archived conversation not brought back from its cloud archive", { session: key, error: (error as Error).message }));
     for (const m of members) {
       hub.cold.cancelPack?.(m);
       const work = (async () => {
         try {
+          if (fromCloud !== null) await fromCloud.catch(() => undefined);
           await hub.cold.restore(m, { onlyIfUnarchived: true });
           if (hub.store.getSession(m)?.archivedAt === null) {
             await rm(transcriptCopy(hub, m), { force: true });
@@ -515,7 +523,16 @@ export function archiveBy(hub: Hub, key: string, archived: boolean, by: string, 
 }
 
 /// Hides a session from lists, or shows it again, by hand.
-export const archive = (hub: Hub, key: string, archived: boolean) => archiveBy(hub, key, archived, MANUAL);
+/// Shown again by hand, a conversation let go to its cloud archive is brought back before it is shown: when its archive
+/// cannot be read the person is told why and it stays archived, nothing lost.
+export const archive = (hub: Hub, key: string, archived: boolean): void | Promise<void> => {
+  const cloud = hub.cloudArchive;
+  if (!archived && cloud !== null) {
+    const anchor = hub.store.conversationOf(key);
+    if (cloud.evicted(anchor)) return cloud.bringBack(anchor, () => archiveBy(hub, key, archived, MANUAL));
+  }
+  return archiveBy(hub, key, archived, MANUAL);
+};
 
 /// Archives a chat on the pages, or shows it again: a session's own chat goes with its session; a chat of its own goes
 /// alone, its sessions staying as they are. Lists show a chat through a session that is shown, so one shown again with
@@ -855,6 +872,10 @@ export async function runArchiveUpkeepIfDue(
   } catch (error) {
     log.warn("hub", "cleaning rebuildable files of idle sessions failed", { error: (error as Error).message });
   }
+  // Archived conversations sealed into their cloud archive, and those archived long enough let go of the disk
+  // (replica/cloud-archive.ts), each round bounded.
+  // (started, never waited on: a first upload of gigabytes at the backup's pace holds up no other upkeep)
+  hub.cloudArchive?.kick(now);
   await persistHubUpkeepState(hub, { idleMeasured: true, lastArchiveUpkeepAt: true });
   return true;
 }

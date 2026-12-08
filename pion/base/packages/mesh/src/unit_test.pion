@@ -277,3 +277,53 @@ test "Options.says validation, head_of validation, dial_once & connect invalid p
   debug_assert(f.is_done() && rt.now() - t0 == 650.to_int64(), "backoff total 100+200+250+100=650ms")
   let _ = run_sync(rt, fn(k : (effect::Exit[Unit]) -> Unit) -> Unit { mesh.close_k(k) })
 }
+
+test "mesh bind forwards default backup_timing (5000/15000) and omits when None" {
+  let rt = effect::Runtime::new()
+  let seen_args : Array[base_codec::Json] = []
+  let mut sh_opt : Option[shell::Shell] = None
+  let sh = shell::Shell::stood_in(
+    rt,
+    fn(req_id : Int64, op : String, args : base_codec::Json, _bytes : Option[Bytes]) -> Unit {
+      let s = match sh_opt {
+        Some(v) => v
+        None => return
+      }
+      if op == "iroh.bind" {
+        seen_args.push(args)
+        s.answer(req_id, base_codec::json_obj([("id", base_codec::json_int(1))]))
+      } else {
+        s.answer(req_id, base_codec::json_obj([]))
+      }
+    },
+    fn(op : String, _args : base_codec::Json) -> shell::AskResult {
+      if op == "iroh.endpointId" {
+        shell::AskResult::Ok(base_codec::json_str("1111111111111111111111111111111111111111111111111111111111111111"))
+      } else {
+        shell::AskResult::Ok(base_codec::json_obj([]))
+      }
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  sh_opt = Some(sh)
+  let (store, _) = make_mem_store()
+  let m1 = match run_sync(rt, fn(k : (effect::Exit[Mesh]) -> Unit) -> Unit {
+    Mesh::make_k(sh, store, Options::new("test/1", ["https://r1.test/"]), k)
+  }) {
+    effect::Exit::Succeeded(m) => m
+    _ => panic("m1 failed")
+  }
+  let s1 = base_codec::json_stringify(seen_args[0])
+  debug_assert(s1.contains("\"backupKeepAliveMs\":5000") && s1.contains("\"backupIdleMs\":15000"), s1)
+  let _ = run_sync(rt, fn(k : (effect::Exit[Unit]) -> Unit) -> Unit { m1.close_k(k) })
+
+  let m2 = match run_sync(rt, fn(k : (effect::Exit[Mesh]) -> Unit) -> Unit {
+    Mesh::make_k(sh, store, Options::new("test/1", ["https://r1.test/"], backup_timing=None), k)
+  }) {
+    effect::Exit::Succeeded(m) => m
+    _ => panic("m2 failed")
+  }
+  let s2 = base_codec::json_stringify(seen_args[1])
+  debug_assert(!s2.contains("backupKeepAliveMs") && !s2.contains("backupIdleMs"), s2)
+  let _ = run_sync(rt, fn(k : (effect::Exit[Unit]) -> Unit) -> Unit { m2.close_k(k) })
+}

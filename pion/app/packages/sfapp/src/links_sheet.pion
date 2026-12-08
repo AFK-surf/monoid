@@ -352,7 +352,7 @@ fn login_node(v : view::View, src : sfbase::Source, w : sfbase::Workspace) -> Un
         0 => sf::wait_line_node(b, fn() { sfbase::tr("common.reading") }, loc="src/sfapp/links_sheet.pion@stillfail") |> ignore
         1 => sf::words_node(b, fn() { collections::opt_map_or(topic().error, "", sfbase::error_words) }, fn() { invite_error }, loc="src/sfapp/links_sheet.pion@stillfail") |> ignore
         2 => sfpages::login_card_node(b, core, station, id, place="sheet")
-        _ => sf::words_node(b, fn() { sfbase::tr("web-main.logins.ended") }, fn() { invite_lead }, loc="src/sfapp/links_sheet.pion@stillfail") |> ignore
+        _ => sf::words_node(b, fn() { sfbase::tr("web-main.logins.gone") }, fn() { invite_lead }, loc="src/sfapp/links_sheet.pion@stillfail") |> ignore
       }
     }, loc="src/sfapp/links_sheet.pion@stillfail")
   }, loc="src/sfapp/links_sheet.pion@stillfail")

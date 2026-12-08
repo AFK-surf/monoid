@@ -170,6 +170,13 @@ fn pages_shell(src : sfbase::Source, wide : Bool, window_width : Double, now : (
       }
     },
     beside_room: fn() { wide && sfbase::app.nav.top() is .Chat(_) },
+    // (a page of the open web tapped in the chat in view: its side panel's tab, sfdesk's web_page_beside)
+    web_beside: fn(url, owner, epoch) {
+      match sfbase::app.nav.top() {
+        .Chat(r) if wide => sfdesk::web_page_beside(src, r, url, owner, epoch)
+        _ => false
+      }
+    },
     back: fn() { back_where(src, wide, now) },
     show: fn() {
       if wide {
@@ -243,7 +250,9 @@ fn open_where(src : sfbase::Source, wide : Bool, p : sfbase::Page) -> Unit {
     .Settings => sfdesk::settings_beside(sfdesk::settings_landing)
     // (on the tape from the page in use: over it, as a phone's is, back coming to it again)
     // (on the tape from the page in use: over it, as a phone's is, back coming to it again)
-    _ => if sfdesk::goes_over(p) { sfbase::app.nav.push_over(p) } else { sfbase::app.nav.push(p) }
+    _ => if sfbase::app.nav.top() != p {
+      if sfdesk::goes_over(p) { sfbase::app.nav.push_over(p) } else { sfbase::app.nav.push(p) }
+    }
   }
   if sfdesk::shown_in_page(p) {
     sfdesk::show_page()
@@ -700,6 +709,8 @@ fn app_looks_told(root : view::View, src : sfbase::Source, words_set? : Bool, ho
     guard a is Some(a) else { return }
     sfbase::appearance_from_prefs(a.0, a.1) |> ignore
     sf::set_shortcuts(sfdesk::tip_keys(src))
+    // (links tapped before the prefs came, opened now: sfbase's open_web_link)
+    sfbase::web_prefs_came(a.0)
   })
   guard words_set else { return }
   // (how text is set as chosen before the core has it too: what the faces are told of it, as of the press)
@@ -857,8 +868,10 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
   // is made and in the frame a switch is pressed: what is chosen here before the core answers is read with the prefs)
   host_reacts(root, wid, fn() {
     let p = src.topic("prefs", collections::ordered_map_new()).get().value
-    (p, settings::feature_from(p, "board"))
+    (p, settings::feature_from(p, "board"), settings::feature_from(p, "plugins"))
   }, fn(t) { sfbase::features_from_prefs(t.0) })
+  // (the plugins' switch turned off: their pages left in each window's own stack)
+  root.reacts(fn() { sfbase::plugins_feature.get() }, fn(on) { if !on { sfbase::plugin_pages_left() } })
   // (the window's keys as the core's prefs keep them on this device, changed as they are: settings' keymap.mbt;
   // capture this window's id at tree build time so recording in another window never blanks this window's keymap)
   let tree_wid = ui::current_window_id()

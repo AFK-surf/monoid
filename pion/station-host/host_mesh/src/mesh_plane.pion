@@ -113,9 +113,10 @@ struct MeshOps {
   calls : Map[Int64, Reply]
   held : Array[(String, base_codec::Json, Reply)]
   enroll : EnrollState
+  tools_alpn : ToolsAlpnState
 }
 
-fn MeshOps::new() -> MeshOps { MeshOps::{ calls: Map::new(), held: [], enroll: EnrollState::new() } }
+fn MeshOps::new() -> MeshOps { MeshOps::{ calls: Map::new(), held: [], enroll: EnrollState::new(), tools_alpn: ToolsAlpnState::new() } }
 
 fn Plane::mesh_op(self : Plane, op : String, args : base_codec::Json, to : Reply) -> Unit {
   if op != "iroh.meshConfigure" && op != "iroh.meshRemove" { to.tell(Err("not a mesh operation")); return }

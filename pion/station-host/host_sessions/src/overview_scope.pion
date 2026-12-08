@@ -1,8 +1,10 @@
 import "base_codec"
 import "builders_core"
 import "host_connects"
+import "host_http"
 import "host_mesh"
 import "host_runtime"
+import "readops_core"
 import "sql_db"
 import "station_store"
 
@@ -33,6 +35,8 @@ enum PendingOverviewKind {
   WithField(String, String)
   WithIntField(String, Int)
   MergeField(String, String)
+  // The overview with a field of its own beside its fields (`POST /profiles/:id/move`'s `movedId`).
+  WithTop(String, String)
 }
 
 pub let MAX_PENDING_OVERVIEWS : Int = 32
@@ -217,6 +221,20 @@ fn format_overview_body(kind : PendingOverviewKind, ov : base_codec::Json) -> St
     Direct => base_codec::json_stringify(ov)
     WithField(k, v) => base_codec::json_stringify(base_codec::json_obj([(k, base_codec::json_str(v)), ("overview", ov)]))
     WithIntField(k, n) => base_codec::json_stringify(base_codec::json_obj([(k, base_codec::json_int(n)), ("overview", ov)]))
+    WithTop(k, v) => {
+      // (a copy: the overview built may be another answer's too)
+      let fs : Array[(String, base_codec::Json)] = []
+      match ov {
+        Obj(f) => {
+          for x in f {
+            fs.push(x)
+          }
+        }
+        _ => ()
+      }
+      base_codec::json_obj_set(fs, k, base_codec::json_str(v))
+      base_codec::json_stringify(base_codec::json_obj(fs))
+    }
     MergeField(body, field) => {
       let fs = match base_codec::json_parse(body) { Ok(Obj(f)) => f; _ => [] }
       base_codec::json_obj_set(fs, field, ov)
@@ -226,7 +244,26 @@ fn format_overview_body(kind : PendingOverviewKind, ov : base_codec::Json) -> St
 }
 
 fn answer_overview_compat(ask : host_mesh::MemberAsk, kind : PendingOverviewKind, ov : base_codec::Json) -> Unit {
-  ask.answer_projected(200, "application/json", format_overview_body(kind, ov), once_compat_project)
+  let body = format_overview_body(kind, ov)
+  if ask.method == "GET" && kind is Direct && ask.path.split("?")[0] == "/overview" {
+    let (ps, _, pb) = once_compat_project(ask.path, ask.headers, ask.body, 200, "application/json", body)
+    if ps == 200 {
+      let heads = match base_codec::json_parse(ask.headers) { Ok(h) => h; Err(_) => base_codec::json_obj([]) }
+      let rt_csv = readops_core::sorted_runtimes_csv(client_runtimes(heads))
+      let svc = if client_profile_services(heads) { "1" } else { "0" }
+      let tag = readops_core::s1a_etag("overview", viewer_json(ask.viewer), rt_csv + "|" + svc, pb)
+      let inm = match header_ci_opt(heads, "if-none-match") { Some(v) => Some(v); None => None }
+      if readops_core::if_none_match_hit(inm, tag) {
+        ask.answer_headers(304, [("etag", tag)], "")
+      } else {
+        ask.answer_headers(200, [("content-type", "application/json"), ("etag", tag)], pb)
+      }
+    } else {
+      ask.answer(ps, "application/json", pb)
+    }
+    return
+  }
+  ask.answer_projected(200, "application/json", body, once_compat_project)
 }
 
 /// Unified member overview responder for both reads (`GET /overview`) and writes (`PUT /auto-chats`, `POST /profiles`, `POST /comma/connects`, etc.).

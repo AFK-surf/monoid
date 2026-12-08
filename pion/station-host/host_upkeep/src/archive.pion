@@ -12,6 +12,24 @@ extern "C" fn upkeep_rename_status(old : Ptr, new : Ptr) -> Int
 
 let WORKSPACE_RENAME_BACKOFF : Array[Int] = [50, 100, 200, 400, 800]
 
+fn rename_retrying_status(
+  from : String,
+  to : String,
+  backoff : Array[Int],
+  do_rename : (String, String) -> Int,
+  do_wait : (Int) -> Bool,
+) -> Int {
+  let mut attempt = 0
+  while true {
+    let rc = do_rename(from, to)
+    if rc == 0 { return 0 }
+    if rc != 1 || attempt >= backoff.length() { return rc }
+    if !do_wait(backoff[attempt]) { return -1 }
+    attempt += 1
+  }
+  -1
+}
+
 fn rename_retrying_with(
   from : String,
   to : String,
@@ -19,19 +37,11 @@ fn rename_retrying_with(
   do_rename : (String, String) -> Int,
   do_wait : (Int) -> Bool,
 ) -> Bool {
-  let mut attempt = 0
-  while true {
-    let rc = do_rename(from, to)
-    if rc == 0 { return true }
-    if rc != 1 || attempt >= backoff.length() { return false }
-    if !do_wait(backoff[attempt]) { return false }
-    attempt += 1
-  }
-  false
+  rename_retrying_status(from, to, backoff, do_rename, do_wait) == 0
 }
 
-fn rename_workspace_retrying(w : World, t : host_runtime::CancelToken, from : String, to : String) -> Bool {
-  rename_retrying_with(
+fn rename_workspace_retrying_status(w : World, t : host_runtime::CancelToken, from : String, to : String) -> Int {
+  rename_retrying_status(
     from,
     to,
     WORKSPACE_RENAME_BACKOFF,
@@ -54,6 +64,10 @@ fn rename_workspace_retrying(w : World, t : host_runtime::CancelToken, from : St
       }
     },
   )
+}
+
+fn rename_workspace_retrying(w : World, t : host_runtime::CancelToken, from : String, to : String) -> Bool {
+  rename_workspace_retrying_status(w, t, from, to) == 0
 }
 
 // Hard link `from` to `to`, failing if `to` already exists (POSIX link / Win32 CreateHardLinkW).
@@ -192,10 +206,28 @@ fn write_archive(w : World,t : host_runtime::CancelToken,data : String,ws : Stri
   if before != workspace_manifest(w,t,ws,60000)? || !ready() || host_runtime::cancelled(t) { return Err("workspace changed during archive") }
   if upkeep_sync(temp.as_cstr()) != 0 || upkeep_link(temp.as_cstr(),archive.as_cstr()) != 0 { return Err("cannot publish verified workspace archive") }
   if upkeep_sync(room.as_cstr()) != 0 { return Err("cannot sync workspace archive") }
-  if !rename_workspace_retrying(w, t, ws, retiring) { let _ = fs_remove(w,archive); return Err("cannot retire the workspace") }
+  let retire_rc = rename_workspace_retrying_status(w, t, ws, retiring)
+  if retire_rc != 0 {
+    let _ = fs_remove(w, archive)
+    if host_runtime::cancelled(t) { return Err("archive cancelled") }
+    if retire_rc == 1 { return Err("busy: cannot retire the workspace") }
+    return Err("cannot retire the workspace")
+  }
   if !fs_mkdir_p(w,ws) { return Err("restore the workspace from workspace.retiring") }
   if upkeep_copy_mode(retiring.as_cstr(),ws.as_cstr()) != 0 { return Err("cannot copy workspace mode") }
   if upkeep_sync(room.as_cstr()) != 0 { return Err("cannot sync the new workspace") }
-  remove_tree_under_root_cancellable(w,t,trusted_root,retiring,600000)?
-  Ok(())
+  match remove_tree_under_root_cancellable(w,t,trusted_root,retiring,600000) {
+    Ok(_) => Ok(())
+    Err(e) => {
+      if host_runtime::cancelled(t) { return Err(e) }
+      if stat(retiring).kind != 0 && is_busy_fs_error(e) { return Err("busy: cannot remove workspace.retiring: " + e) }
+      Err(e)
+    }
+  }
+}
+
+fn is_busy_fs_error(e : String) -> Bool {
+  e.contains("EBUSY") || e.contains("EPERM") || e.contains("EACCES") ||
+  e.contains("busy:") || e.contains("Device or resource busy") ||
+  e.contains("Permission denied") || e.contains("Operation not permitted")
 }

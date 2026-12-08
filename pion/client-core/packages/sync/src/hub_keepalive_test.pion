@@ -111,3 +111,17 @@ test "hub keepalive: no probe before the welcome; the handshake alone is bounded
   hub_must(l.pings() == 0 && l.h.closed == 1, "the handshake given up at its deadline")
   l.h.stop()
 }
+
+test "hub keepalive: the Hub is alive for a stream it carries (`hub_alive`) while heard or a probe is out, not once a probe went unanswered a whole wake; any frame heard brings it back" {
+  let l = LateHub::new()
+  hub_must(!l.h.station.hub_alive(), "no socket yet")
+  l.connected()
+  hub_must(l.h.station.hub_alive(), "welcomed, the station on its roster")
+  l.pass(HUB_PING_MS)
+  hub_must(l.pings() == 1 && l.h.station.hub_alive(), "a probe out is no suspicion yet")
+  l.pass(HUB_PING_MS)
+  hub_must(l.h.closed == 0 && !l.h.station.hub_alive(), "under suspicion: what a stream it carries may have missed is read")
+  l.h.control("{\"type\":\"client.life\",\"workspace\":\"a\",\"station\":\"station\",\"status\":\"online\",\"at\":1}")
+  hub_must(l.h.station.hub_alive(), "heard again")
+  l.h.stop()
+}

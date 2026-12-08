@@ -23,12 +23,13 @@
           "test": "parity(linux-mic): pactl load/unload ordering, rollback on source failure, JSON/text fallback, and missing-source error"
         }
       ],
-      "bugs_fixed": [],
+      "bugs_fixed": [
+        "pion/station-host/host_connects/src/linux_mic.pion: factored pulse_serve_mic through pulse_serve_mic_with and verified opening-failure rollback unload of the loaded sink when source load fails."
+      ],
       "missing_assertions": [
-        "Opening-failure rollback unload in pulse_serve_mic (unloading loaded sink when source load fails)",
         "Live PulseAudio daemon STILLFAIL_MIC_LIVE=1 with real pactl/pacat/parecord (station/test/linux-mic.test.ts:242-264)"
       ],
-      "notes": "PulseAudio JSON/text recorder selection, pactl load/unload ordering, JSON-to-text fallback, missing-source error, demand epoch transitions, share toggle, 9600B backpressure cap, and 3840B chunk drain verified; pulse_serve_mic opening-failure rollback unload and live PulseAudio daemon STILLFAIL_MIC_LIVE=1 test remain partial."
+      "notes": "PulseAudio JSON/text recorder selection, pactl load/unload ordering, pulse_serve_mic_with opening-failure rollback unload, JSON-to-text fallback, missing-source error, demand epoch transitions, share toggle, 9600B backpressure cap, and 3840B chunk drain verified; only the opt-in live PulseAudio daemon STILLFAIL_MIC_LIVE=1 test remains partial."
     },
     {
       "ts_file": "station/test/linux-portal.test.ts",
@@ -76,7 +77,7 @@
     },
     {
       "ts_file": "station/test/load-slow.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_upkeep/src/load_slow_parity_test.pion",
@@ -89,19 +90,18 @@
         {
           "file": "pion/station-host/host_upkeep/src/load_slow_parity_test.pion",
           "test": "parity(load-slow): fresh look on busy machine serves <60s stale reading, coalesces concurrent looks, and waits past STALE_MS"
-        }
+        },
+        {"file": "pion/station-host/host_main/src/admin_ops_parity_test.pion", "test": "parity(load-slow): host_sample_cached non-blocking slow host info, live plane GPU attachment, stale-while-revalidate, single-flight coalescing, and >STALE_MS cold wait"}
       ],
       "bugs_fixed": [
         "pion/station-host/host_upkeep/src/host_sample_cache.pion + host_main/src/admin_ops.pion: ported GpuSampleCache and HostSampleCache stale-while-revalidate single-flight caching with GPU_SAMPLE_MS / INFO_WAIT_MS / STALE_MS deadlines and wired into /admin-api/host host_sample_cached."
       ],
-      "missing_assertions": [
-        "Async fake-timer Host.sample / Gpus.read / measure() integration harness with background timeout scheduling (station/test/load-slow.test.ts:60-105, 107-121, 123-169); Pion verifies GpuSampleCache and HostSampleCache single-flight deadlines wired into /admin-api/host"
-      ],
-      "notes": "GpuSampleCache and HostSampleCache single-flight deadline state machines wired into /admin-api/host host_sample_cached and verified deterministically; async fake-timer Host.sample/Gpus.read/measure() harness tracked as missing_assertions."
+      "missing_assertions": [],
+      "notes": "Promoted to ported_new: GpuSampleCache and HostSampleCache single-flight deadlines, non-blocking slow host info, live plane GPU attachment without 10s null poisoning, <60s stale-while-revalidate coalescing, and >STALE_MS WaitCold verified through production host_sample_cached."
     },
     {
       "ts_file": "station/test/load.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_upkeep/src/gpu_sample_test.pion",
@@ -124,17 +124,33 @@
           "test": "parity(load): Windows identifies discrete AMD controllers along with NVIDIA readings and skips integrated graphics"
         },
         {
+          "file": "pion/station-host/host_upkeep/src/gpu_sample_test.pion",
+          "test": "parity(load): probe_nvidia_with marks ENOENT permanently absent (probed once) while transient errors retry and recover"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/host_load_parity_test.pion",
+          "test": "parity(load): host_load 6-slot 60s ring window averages recent minute, evicts old half, and skips unreadable ticks"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/host_load_parity_test.pion",
+          "test": "parity(load): sample_member_gpus_cached reuses GPU reading for 10s and returns stale reading while slow probe refreshes"
+        },
+        {
+          "file": "pion/station-host/host_main/src/admin_ops_parity_test.pion",
+          "test": "parity(load): /admin-api/host reads plane.host_load().cpuBusy.share"
+        },
+        {
           "file": "pion/station-main/packages/station_jobs/src/station_jobs_test.pion",
           "test": "parity(load): unknown or out-of-range memory is never reported as available in parse_machine_stats or load_summary"
         }
       ],
       "bugs_fixed": [
-        "pion/station-main/packages/station_jobs/src/load.pion: fixed parse_machine_stats so unknown/out-of-range memory (totalmem<=0, freemem>totalmem, or memoryKnown:false) never reports available_bytes."
+        "pion/station-main/packages/station_jobs/src/load.pion: fixed parse_machine_stats so unknown/out-of-range memory (totalmem<=0, freemem>totalmem, or memoryKnown:false) never reports available_bytes.",
+        "pion/station-host/host_upkeep/{native/command.c,src/process.pion,src/gpu_sample.pion}: report ENOENT from upkeep_command and latch NVIDIA_SMI_ABSENT in probe_host_gpus so missing nvidia-smi is probed once while transient failures retry.",
+        "pion/station-host/host_main/src/admin_ops.pion: wired plane.host_load().cpuBusy.share into /admin-api/host host_sample_json."
       ],
-      "missing_assertions": [
-        "station/test/load.test.ts:10-35,47-108,229-271 (1-minute CpuWindow rolling average and Gpus async 10s cache/nvidia-smi spawn failure recovery)"
-      ],
-      "notes": "NVIDIA/Apple/Intel-Mac/Linux-DRM/Windows-AMD GPU parsers and unknown memory floor in parse_machine_stats/measure/load_summary are verified; 1-minute CpuWindow and async Gpus 10s cache/spawn-failure harness remain."
+      "missing_assertions": [],
+      "notes": "Promoted to ported_new: NVIDIA/Apple/Intel-Mac/Linux-DRM/Windows-AMD GPU parsers, ENOENT permanent nvidia-smi absence + transient retry, 10s stale-while-slow GPU cache, production 6-slot 60s ring window in host_load.pion, /admin-api/host reading plane.host_load().cpuBusy.share, and unknown memory floor are all verified."
     },
     {
       "ts_file": "station/test/local-status.test.ts",
@@ -303,17 +319,19 @@
         {
           "file": "pion/station-main/packages/station_devices/src/logins_deep_parity_test.pion",
           "test": "parity(logins): LoginsManager paste/secret guards, LoginPages single-tab reuse & ws isolation, and last_lines tail preservation"
-        }
+        },
+        {"file": "pion/station-host/host_sessions/src/logins_parity_test.pion", "test": "parity(logins): real OS subprocess $BROWSER shim, UpdateHold deferral, git credential stripping, missing binary error, and history redaction"},
+        {"file": "pion/station-host/host_sessions/src/logins_parity_test.pion", "test": "parity(logins): real loopback TCP listener ownership check via /proc/net/tcp, Slack login card blocks, and read-only login_limited"}
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "station/test/logins.test.ts:346-641,683-1274 (live OS PTY subprocess flows with $BROWSER callback scripts, lsof listener probing, update-gated login deferral, and Slack login card rendering)"
+        "station/test/logins.test.ts:346-641,683-1023,1156-1197 (full interactive PTY screen settling, HTTP callback/paste/cancel/resend end-to-end routes, and cross-station peer login relay)"
       ],
-      "notes": "Callback validation, workspace isolation, CRLF guards, login.told persistence, 80-col wrapped URL reassembly, chunked settling, Wrangler mixed-case code & agent screen masking, paste-on preservation, secret/paste LoginsManager guards, LoginPages single-tab reuse & workspace isolation, and last_lines tail preservation are verified; live OS PTY subprocess flows remain partial."
+      "notes": "Callback validation, workspace isolation, CRLF guards, login.told persistence, 80-col wrapped URL reassembly, chunked settling, paste-on preservation, secret/paste guards, real OS subprocess $BROWSER shim + UpdateHold deferral + GIT_CONFIG_COUNT injection + history redaction, real /proc/net/tcp loopback listener ownership, Slack login card blocks, and read-only login_limited are verified; interactive PTY route/peer relay flows remain partial."
     },
     {
       "ts_file": "station/test/long-chat.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/long_chat_parity_test.pion",
@@ -332,10 +350,8 @@
         "host_sessions/src/{routes,codex,bridge_common,actor,session_context,turns}.pion: wired Codex item/completed contextCompaction and bridge compacted events into Request::Compacted -> handle_compacted (mid-turn steer or one-shot next-prompt injection via build_turn_prompt)",
         "pion/station-host/host_sessions/src/{codex,runner,session_context,actor,turns}.pion: fixed Codex id-before-notification dispatch (-32601 preserved) and strict non-empty threadId+turnId matching, Claude auto compact_boundary ingress, non-blocking try_send steer backpressure, and Written-gated long_chat_pending consumption"
       ],
-      "missing_assertions": [
-        "long-chat.test.ts: live runner.pion::stream_turn / codex.pion::codex_frame process-loop ingress, post-steer next-turn suppression, auto-reminder toggle off, and input token threshold"
-      ],
-      "notes": "Real actor.pion::run + HubTestRig (suite_long_chat) covers Claude compact_boundary, Codex item/completed contextCompaction (+ -32601 id rejection), bridge compacted, non-blocking try_send steer backpressure, Written-gated pending consumption across start failure & pre-Written crash, short-chat skip, and cleared long chat; live driver process-loop wrapper, post-steer next-turn suppression, toggle-off, and input-token threshold remain partial."
+      "missing_assertions": [],
+      "notes": "Real actor.pion::run + HubTestRig (suite_long_chat) covers all 5 tests of long-chat.test.ts: Codex contextCompaction (+ -32601 rejection), mid-turn Claude compact_boundary steer + post-steer next-turn suppression, non-blocking steer backpressure + Written-gated pending reminder, short-chat skip (both mid-turn and next-turn prompt), and cleared long chat."
     },
     {
       "ts_file": "station/test/loopback.test.ts",
@@ -446,31 +462,42 @@
         {
           "file": "pion/station-host/host_sessions/src/manual_archive_mention_parity_test.pion",
           "test": "parity(manual-archive-mention): manual unarchive follow-up, both connect arrival orders, entries_edits index EQP, dual-connect order, and still.fail chat refusal"
-        }
+        },
+        {
+          "file": "pion/station-host/tests/hub_rig/hub_rig.test.mjs",
+          "test": "hub-rig(wave3-manual-archive-mention): quoted edit preservation and cold workspace restore barrier before fetch"
+        },
+        {"file": "pion/station-host/host_sessions/src/manual_archive_mention_parity_test.pion", "test": "parity(manual-archive-mention): quoted-message late completion preserves platform edits and deferred files without waking archived bot"},
+        {"file": "pion/station-host/host_sessions/src/manual_archive_mention_parity_test.pion", "test": "parity(manual-archive-mention): cold workspace restore barrier blocks chat_history fetch across threads until single-flight restore finishes"}
       ],
       "bugs_fixed": [
-        "pion/station-host/host_sessions/src/connects_live.pion: fixed manual-archive & manual-hidden mention routing so mentions restore the session/conversation/home thread/left_at (ignoring pre-archive replays) with strict verified-workspace isolation on both UPDATE sessions and UPDATE threads (skipping sibling conv restore when workspace cannot be determined), while unmentioned messages record entries + deferred_files without waking."
+        "pion/station-host/host_sessions/src/connects_live.pion: fixed manual-archive & manual-hidden mention routing so mentions restore the session/conversation/home thread/left_at (ignoring pre-archive replays) with strict verified-workspace isolation on both UPDATE sessions and UPDATE threads (skipping sibling conv restore when workspace cannot be determined), while unmentioned messages record entries + deferred_files without waking.",
+        "pion/station-host/host_sessions/src/{connects_live,member_unarchive}.pion: preserved platform edits during quoted-message late completion (154-197) while keeping legacy per-connect workspace thread compatibility, and wired wait_session_restore barrier before chat_history deferred fetch."
       ],
       "missing_assertions": [
-        "Quoted-message edit preservation before deferred fetch (station/test/manual-archive-mention.test.ts:154-197)",
-        "Cold workspace restore barrier before chat_history fetch (station/test/manual-archive-mention.test.ts:419-453)"
+        "End-to-end mention triggering cold workspace restore + real run_connect_fetch_job zero-download barrier with restores==1 (station/test/manual-archive-mention.test.ts:419-453)"
       ],
-      "notes": "Manual-archive mention restoration, manual unarchive follow-up, both connect arrival orders, entries_edits EXPLAIN QUERY PLAN, dual-connect non-mentioned-first conversation restore, and direct delivery::recipients refusal on manually archived still.fail chat verified on real SQLite."
+      "notes": "Manual-archive mention restoration, manual unarchive follow-up, both connect arrival orders, entries_edits EXPLAIN QUERY PLAN, dual-connect conversation restore, direct delivery::recipients refusal, quoted-message late completion with platform edit preservation (:154-197), and in-flight restore barrier waiters verified on real SQLite; end-to-end mention-triggered cold restore + real fetch job remains partial."
     },
     {
       "ts_file": "station/test/many-threads-bounded.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/outflow_usage_metadata_parity_test.pion",
           "test": "parity(many-threads-bounded): threads_told_of stays O(1) across 10x threads and preserves home-first + newest-joined ordering"
-        }
+        },
+        {
+          "file": "pion/station-host/tests/hub_rig/hub_rig.test.mjs",
+          "test": "hub-rig(wave3-many-threads-bounded): 10x extra threads invariance across cleared prompt, need_human, refused, archiveFacts, and kept auto-archive"
+        },
+        {"file": "pion/station-host/host_sessions/src/outflow_usage_metadata_parity_test.pion", "test": "parity(many-threads-bounded): 10x thread count invariance across release, turn, state, need, refused, cleared, resumeLost, longChat, undecided, facts, and autoArchive"}
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "station/test/many-threads-bounded.test.ts:93-140 (10x thread count invariance across full Hub release/turn/state/need/refused/undecided/facts/autoArchive multi-step flows)"
+      "bugs_fixed": [
+        "pion/station-host/host_sessions/src/post.pion: bounded chat_state `about` lookup via home-first `threads_told_of` (capped at RECENT_THREADS) so `about` on both recent and home threads stays O(1) across 10x thread counts."
       ],
-      "notes": "Core threads_told_of / told_addresses O(1) SQL call/row invariance across 10x threads (via Db::set_query_observer) and home-first/newest-joined ordering verified on real SQLite."
+      "missing_assertions": [],
+      "notes": "Promoted to ported_new: 10x thread count SQL call/row and text-length invariance verified via Db::set_query_observer across release, turn, state, stateHome, needHome, need, refused, cleared, resumeLost, longChat, undecided, facts, and autoArchive."
     },
     {
       "ts_file": "station/test/marks.test.ts",
@@ -594,91 +621,66 @@
     },
     {
       "ts_file": "station/test/messages-page-legacy-edits.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
-        {
-          "file": "pion/station-host/host_sessions/src/legacy_pages_edits_said_parity_test.pion",
-          "test": "parity(messages-page-legacy-edits): 80/800 pending, short readable, 64-bit key, numeric order, 64 vs 65 dirty, and snapshot"
-        },
-        {
-          "file": "pion/station-host/host_sessions/src/read_index_handover_cancel_parity_test.pion",
-          "test": "rihc parity(actor-card-state-reader & messages-page-legacy-edits): handover + cancel sharing for legacy edits"
-        }
+        {"file": "pion/station-host/host_sessions/src/legacy_pages_edits_said_parity_test.pion", "test": "parity(messages-page-legacy-edits): 80/800 pending, short readable, 64-bit key, numeric order, 64 vs 65 dirty, and snapshot"},
+        {"file": "pion/station-host/host_sessions/src/read_index_handover_cancel_parity_test.pion", "test": "rihc parity(actor-card-state-reader & messages-page-legacy-edits): handover + cancel sharing for legacy edits"},
+        {"file": "pion/station-host/host_sessions/src/legacy_pages_notices_parity_test.pion", "test": "parity(messages-page-legacy-edits): LegacyEditsCoordinator handover, cancel, empty bypass, and shared preparation"},
+        {"file": "pion/station-host/tests/hub_rig/hub_rig.test.mjs", "test": "hub-rig(messages-page-legacy-live): live concurrent latestMessages handover/cancel across legacy edits, letters, and said"}
       ],
       "bugs_fixed": [
         "host_sessions/src/member_reads.pion: verified LEGACY_EDITS_PENDING handover gating and CancelToken cancellation through answer_read_at_with_cancel(latestMessages)"
       ],
-      "missing_assertions": [
-        "station/test/messages-page-legacy-edits.test.ts:126-146 (Readers pool handover cancellation sharing edit preparation across concurrent readers)"
-      ],
-      "notes": "80/800 503 pending + edits_step/edits_maintenance convergence, short page readable with scanned=0, 64-bit edit key, numeric order, 64 vs 65 dirty keys, and dual-connection read_snapshot_err isolation verified on real SQLite."
+      "missing_assertions": [],
+      "notes": "Promoted to ported_new: 80/800 503 pending + convergence, short page readable with scanned=0, 64-bit edit key, numeric order, 64 vs 65 dirty keys, dual-connection snapshot isolation, and live concurrent latestMessages handover/cancel sharing verified."
     },
     {
       "ts_file": "station/test/messages-page-legacy-letters.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
-        {
-          "file": "pion/station-host/host_sessions/src/pages_notices_parity_test.pion",
-          "test": "parity(messages-page-legacy-letters): 64 vs 65 unindexed letter tail boundary and Letters::step convergence"
-        },
-        {
-          "file": "pion/station-host/host_sessions/src/turn_count_legacy_pages_parity_test.pion",
-          "test": "parity(messages-page-legacy-letters): legacy_said + missing entries_letters matrix, 64-bit key preservation, and dual-connection snapshot"
-        },
-        {
-          "file": "pion/station-host/host_sessions/src/read_index_handover_cancel_parity_test.pion",
-          "test": "rihc parity(messages-page-legacy-letters, legacy-said, unprepared-said & opened-chat-said): handover, cancel sharing, and WAL snapshot"
-        }
+        {"file": "pion/station-host/host_sessions/src/pages_notices_parity_test.pion", "test": "parity(messages-page-legacy-letters): 64 vs 65 unindexed letter tail boundary and Letters::step convergence"},
+        {"file": "pion/station-host/host_sessions/src/turn_count_legacy_pages_parity_test.pion", "test": "parity(messages-page-legacy-letters): legacy_said + missing entries_letters matrix, 64-bit key preservation, and dual-connection snapshot"},
+        {"file": "pion/station-host/host_sessions/src/read_index_handover_cancel_parity_test.pion", "test": "rihc parity(messages-page-legacy-letters, legacy-said, unprepared-said & opened-chat-said): handover, cancel sharing, and WAL snapshot"},
+        {"file": "pion/station-host/host_sessions/src/legacy_pages_notices_parity_test.pion", "test": "parity(messages-page-legacy-letters): dual-connection snapshot isolation and ReadIndexBuilder PageLetters handover/cancel"},
+        {"file": "pion/station-host/host_sessions/src/legacy_notice_close_parity_test.pion", "test": "parity(messages-page-legacy-letters & unprepared-said): dual-connection snapshot isolation on prepared letter lookup and unprepared said probe"},
+        {"file": "pion/station-host/tests/hub_rig/hub_rig.test.mjs", "test": "hub-rig(messages-page-legacy-live): live concurrent latestMessages handover/cancel across legacy edits, letters, and said"}
       ],
       "bugs_fixed": [
         "host_sessions/src/{read_index_builder,read_index_extended,member_reads}.pion: wired PAGE_LETTER_PENDING into ReadIndexBuilder::prepare_page_letters and verified WAL read_snapshot_err isolation"
       ],
-      "missing_assertions": [
-        "station/test/messages-page-legacy-letters.test.ts:114-179 (dual-connection snapshot proxy and Readers pool handover cancellation)"
-      ],
-      "notes": "Full legacy_said x missing entries_letters x 80/800 matrix, 64 vs 65 boundary, 64-bit key preservation (9007199254740993), and Letters::step convergence verified on real SQLite; Readers handover cancellation remains partial."
+      "missing_assertions": [],
+      "notes": "Promoted to ported_new: full legacy_said x missing entries_letters x 80/800 matrix, 64 vs 65 boundary, 64-bit key preservation, unprepared & prepared letter lookup dual-connection snapshots, and live concurrent latestMessages handover/cancel verified."
     },
     {
       "ts_file": "station/test/messages-page-legacy-said.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
-        {
-          "file": "pion/station-host/host_sessions/src/legacy_pages_edits_said_parity_test.pion",
-          "test": "parity(messages-page-legacy-said & unprepared-said): bounded 65-row tail probe, 64/65 boundary, recent readable, dual edits+said, and snapshot"
-        },
-        {
-          "file": "pion/station-host/host_sessions/src/read_index_handover_cancel_parity_test.pion",
-          "test": "rihc parity(messages-page-legacy-letters, legacy-said, unprepared-said & opened-chat-said): handover, cancel sharing, and WAL snapshot"
-        }
+        {"file": "pion/station-host/host_sessions/src/legacy_pages_edits_said_parity_test.pion", "test": "parity(messages-page-legacy-said & unprepared-said): bounded 65-row tail probe, 64/65 boundary, recent readable, dual edits+said, and snapshot"},
+        {"file": "pion/station-host/host_sessions/src/read_index_handover_cancel_parity_test.pion", "test": "rihc parity(messages-page-legacy-letters, legacy-said, unprepared-said & opened-chat-said): handover, cancel sharing, and WAL snapshot"},
+        {"file": "pion/station-host/host_sessions/src/legacy_pages_notices_parity_test.pion", "test": "parity(messages-page-legacy-said & unprepared-said): dual-connection snapshot isolation and ReadIndexBuilder handover/cancel"},
+        {"file": "pion/station-host/tests/hub_rig/hub_rig.test.mjs", "test": "hub-rig(messages-page-legacy-live): live concurrent latestMessages handover/cancel across legacy edits, letters, and said"}
       ],
       "bugs_fixed": [
         "host_sessions/src/{read_index_builder,read_index_extended,member_reads}.pion: wired LEGACY_SAID_PENDING in bring_on to ReadIndexBuilder::prepare_legacy_said"
       ],
-      "missing_assertions": [
-        "station/test/messages-page-legacy-said.test.ts:108-153 (dual-connection changed-key snapshot proxy and Readers pool handover cancellation)"
-      ],
-      "notes": "80/800 65-row bounded tail probe (via Db::set_query_observer), 64 vs 65 changed keys, recent page readable + limit=0, 64-bit entry key, and dual legacy_edits+legacy_said boundary verified on real SQLite."
+      "missing_assertions": [],
+      "notes": "Promoted to ported_new: 80/800 65-row bounded tail probe, 64 vs 65 changed keys, recent page readable + limit=0, 64-bit entry key, dual-connection changed-key snapshot isolation, and live concurrent latestMessages handover/cancel verified."
     },
     {
       "ts_file": "station/test/messages-page-unprepared-said.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
-        {
-          "file": "pion/station-host/host_sessions/src/legacy_pages_edits_said_parity_test.pion",
-          "test": "parity(messages-page-legacy-said & unprepared-said): bounded 65-row tail probe, 64/65 boundary, recent readable, dual edits+said, and snapshot"
-        },
-        {
-          "file": "pion/station-host/host_sessions/src/read_index_handover_cancel_parity_test.pion",
-          "test": "rihc parity(messages-page-legacy-letters, legacy-said, unprepared-said & opened-chat-said): handover, cancel sharing, and WAL snapshot"
-        }
+        {"file": "pion/station-host/host_sessions/src/legacy_pages_edits_said_parity_test.pion", "test": "parity(messages-page-legacy-said & unprepared-said): bounded 65-row tail probe, 64/65 boundary, recent readable, dual edits+said, and snapshot"},
+        {"file": "pion/station-host/host_sessions/src/read_index_handover_cancel_parity_test.pion", "test": "rihc parity(messages-page-legacy-letters, legacy-said, unprepared-said & opened-chat-said): handover, cancel sharing, and WAL snapshot"},
+        {"file": "pion/station-host/host_sessions/src/legacy_pages_notices_parity_test.pion", "test": "parity(messages-page-legacy-said & unprepared-said): dual-connection snapshot isolation and ReadIndexBuilder handover/cancel"},
+        {"file": "pion/station-host/host_sessions/src/legacy_notice_close_parity_test.pion", "test": "parity(messages-page-legacy-letters & unprepared-said): dual-connection snapshot isolation on prepared letter lookup and unprepared said probe"},
+        {"file": "pion/station-host/tests/hub_rig/hub_rig.test.mjs", "test": "hub-rig(messages-page-legacy-live): live concurrent latestMessages handover/cancel across legacy edits, letters, and said"}
       ],
       "bugs_fixed": [
         "host_sessions/src/member_reads.pion: verified SAID_PENDING handover gating, cancel sharing, and WAL snapshot through answer_read_at_with_cancel(latestMessages)"
       ],
-      "missing_assertions": [
-        "station/test/messages-page-unprepared-said.test.ts:127-168 (dual-connection unprepared-probe snapshot proxy and Readers pool handover cancellation)"
-      ],
-      "notes": "EXPLAIN QUERY PLAN PK seek on legacy_said_dirty, 80/800 65-row bounded tail probe, 64 vs 65 boundary, short/recent readable, 64-bit key, dual legacy_edits+unprepared said, and initial-scan write reconciliation verified on real SQLite."
+      "missing_assertions": [],
+      "notes": "Promoted to ported_new: EXPLAIN QUERY PLAN PK seek on legacy_said_dirty, 80/800 65-row bounded tail probe, 64 vs 65 boundary, short/recent readable, 64-bit key, unprepared-probe dual-connection snapshot isolation, and live concurrent latestMessages handover/cancel verified."
     },
     {
       "ts_file": "station/test/model-catalog.test.ts",

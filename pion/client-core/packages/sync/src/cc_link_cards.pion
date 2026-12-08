@@ -8,12 +8,18 @@
 // `client/core-ts/src/peek-pictures.ts` (`linkShown`, `peekShown`, `linkPicture`, `peekPicture`): `link.preview.picture`
 // and `file.peek.picture` answer a picture's bytes beside `{type}` out of what the topic's read brought, no request
 // made (`client/core-ts/src/station/calls.ts` `handlers.linkPicture` / `peekPicture`). Held in memory as the station
-// said it last in its workspace's authorization; a link preview also shows its last observation after restart.
+// said it last in its workspace's authorization, and kept in the account's database as the TypeScript core keeps the
+// link's memory (`station/memory.ts`, `memory\n<key>` documents: a link's preview, a file's or a message's peek, the
+// latest `*_KEPT` of each; a station move by its topic's key) or `data.ts` `slackApp` (`slack_app`): what was read last
+// shows after a restart, read once from the disk while nothing is held and the workspace's authorization is not being
+// confirmed again (`kept_observation`'s fences), each kept within the same bounds as in memory.
 
 import "base_codec"
 import "i18n"
 import "present"
 import "protocol"
+import "sql"
+import "store"
 
 /// How many of each kind a station's link keeps (`link.ts` `LINK_PREVIEWS_KEPT`, `FILE_PEEKS_KEPT`,
 /// `MESSAGE_PEEKS_KEPT`).
@@ -47,11 +53,13 @@ struct LinkCards {
   errors : Map[String, (protocol::CoreError, Int)]
   in_flight : Map[String, (Int64, Int)]
   seqs : Map[String, Int64]
+  /// The cards kept in a table of their own (a Slack app's) read of the account's database this run, found or not.
+  looked : Map[String, Bool]
   mut next : Int64
 }
 
 fn LinkCards::new() -> LinkCards {
-  LinkCards::{ held: Map::new(), order: Map::new(), errors: Map::new(), in_flight: Map::new(), seqs: Map::new(), next: 0L }
+  LinkCards::{ held: Map::new(), order: Map::new(), errors: Map::new(), in_flight: Map::new(), seqs: Map::new(), looked: Map::new(), next: 0L }
 }
 
 fn LinkCards::clear(self : LinkCards) -> Unit {
@@ -60,6 +68,7 @@ fn LinkCards::clear(self : LinkCards) -> Unit {
   self.errors.clear()
   self.in_flight.clear()
   self.seqs.clear()
+  self.looked.clear()
 }
 
 fn LinkCards::clear_shown(self : LinkCards) -> Unit {
@@ -86,6 +95,11 @@ fn LinkCards::drop_stations(self : LinkCards, stations : Array[String]) -> Unit 
   for k in self.order.keys() {
     if of(k) {
       self.order.remove(k)
+    }
+  }
+  for k in self.looked.keys() {
+    if of(k) {
+      self.looked.remove(k)
     }
   }
   let of_topic = fn(k : String) -> Bool {
@@ -196,13 +210,23 @@ fn LinkCards::trim(self : LinkCards, order_key : String, order : Array[String], 
   self.order.set(order_key, kept_order)
 }
 
-fn ClientCore::trim_link_previews(self : ClientCore, station : String) -> Unit {
-  let order_key = station + "\nlinkPreview"
+/// Station `station`'s cards of the kind of `kept` held within their bound again, once those waiting to be written were
+/// (`drain_station_observations`).
+fn ClientCore::trim_cards(self : ClientCore, station : String, kept : String) -> Unit {
+  let kind = card_kind(kept)
+  let order_key = station + "\n" + kind
+  let most = if kind == "linkPreview" { LINK_PREVIEWS_KEPT } else if kind == "messagePeek" { MESSAGE_PEEKS_KEPT } else { FILE_PEEKS_KEPT }
   let observations = self.station_observations
+  let disk = fn(key : String) -> String {
+    match card_disk_name(key.slice(station.length() + 1, key.length())) {
+      Some(name) => station + "\n" + name
+      None => key
+    }
+  }
   let order = self.link_cards.order.get(order_key).unwrap_or([])
-  self.link_cards.trim(order_key, order, LINK_PREVIEWS_KEPT, fn(key : String) -> Bool {
-    match observations.get(key) { Some(rec) => rec.pending; None => false }
-  }, fn(key : String) -> Unit { observations.remove(key) })
+  self.link_cards.trim(order_key, order, most, fn(key : String) -> Bool {
+    match observations.get(disk(key)) { Some(rec) => rec.pending; None => false }
+  }, fn(key : String) -> Unit { observations.remove(disk(key)) })
 }
 
 /// Station `st`'s card `kept` let go of (`memory.delete`), its place in its kind's order with it.
@@ -224,12 +248,110 @@ fn LinkCards::forget(self : LinkCards, st : String, kept : String) -> Unit {
   }
 }
 
-/// Keep the same preview bound for memory and for observations waiting to be written.
-fn ClientCore::hold_link_preview(self : ClientCore, st : String, name : String, said : base_codec::Json) -> Unit {
+/// The name a card is kept by among its station's memory documents (`memory\n<name>`, as `link.ts` keys the link's
+/// memory): a link's preview, a file's or a message's peek by its own key, a station move by its topic's key; none of
+/// a Slack app (its own table, `slack_app`).
+fn card_disk_name(kept : String) -> Option[String] {
+  if kept.starts_with("stationMove\n") {
+    return Some(kept.slice(12, kept.length()))
+  }
+  if kept.starts_with("slackApp\n") {
+    return None
+  }
+  Some(kept)
+}
+
+/// The card a station memory document `name` is kept for (`card_disk_name` the other way); none of another kind.
+fn card_of_disk_name(name : String) -> Option[String] {
+  for k in ["linkPreview\n", "filePeek\n", "messagePeek\n"] {
+    if name.starts_with(k) {
+      return Some(name)
+    }
+  }
+  if name.starts_with("{") && name.contains("\"topic\":\"stationMove\"") {
+    return Some("stationMove\n" + name)
+  }
+  None
+}
+
+/// Station `st`'s card `kept` held as it said it (`LinkCards::put`), its kind's bound the same for memory and for the
+/// documents waiting to be written: one waiting is spared, one let go of is no more waited on.
+fn ClientCore::hold_card(self : ClientCore, st : String, kept : String, said : base_codec::Json) -> Unit {
   let observations = self.station_observations
-  self.link_cards.put(st, name, said, self.station_gen(st), pending=fn(key : String) -> Bool {
-    match observations.get(key) { Some(rec) => rec.pending; None => false }
-  }, evicted=fn(key : String) -> Unit { observations.remove(key) })
+  let disk = fn(key : String) -> Option[String] {
+    if !key.starts_with(st + "\n") {
+      return None
+    }
+    match card_disk_name(key.slice(st.length() + 1, key.length())) {
+      Some(name) => Some(st + "\n" + name)
+      None => None
+    }
+  }
+  self.link_cards.put(st, kept, said, self.station_gen(st), pending=fn(key : String) -> Bool {
+    match disk(key) {
+      Some(at) => match observations.get(at) { Some(rec) => rec.pending; None => false }
+      None => false
+    }
+  }, evicted=fn(key : String) -> Unit {
+    match disk(key) {
+      Some(at) => observations.remove(at)
+      None => ()
+    }
+  })
+}
+
+/// Station `st`'s card `kept` as it said it now: held, and kept in the account's database (`memory.set`; a Slack app's
+/// in `slack_app` at once, `data.set`).
+fn ClientCore::keep_card(self : ClientCore, st : String, kept : String, said : base_codec::Json) -> Unit {
+  match card_disk_name(kept) {
+    Some(name) => self.keep_observation(st, name, said)
+    None =>
+    if kept.starts_with("slackApp\n") && self.station_read_open(st) {
+      let _ = store::put_slack_app(self.db, st, kept.slice(9, kept.length()), base_codec::json_stringify(said), self.choose_now())
+    }
+  }
+  self.hold_card(st, kept, said)
+}
+
+/// Station `st`'s card `kept` let go of, and of the account's database (`memory.delete`).
+fn ClientCore::forget_card(self : ClientCore, st : String, kept : String) -> Unit {
+  self.link_cards.forget(st, kept)
+  match card_disk_name(kept) {
+    Some(name) => self.forget_observation(st, name)
+    None => ()
+  }
+}
+
+/// What the account's database keeps of station `st`'s card `kept`, read once while nothing is held of it; nothing
+/// while its workspace's authorization is being confirmed again.
+fn ClientCore::card_from_disk(self : ClientCore, st : String, kept : String) -> base_codec::Json {
+  match card_disk_name(kept) {
+    Some(name) => {
+      let key = st + "\n" + name
+      let had = self.station_observations.get(key).is_some()
+      let value = self.kept_observation(st, name)
+      if present::cj_none(value) && !had {
+        self.station_observations.remove(key)
+      }
+      value
+    }
+    None => {
+      let connect = kept.slice(9, kept.length())
+      let at = st + "\n" + kept
+      if self.link_cards.looked.contains(at) || self.observations_fenced(st) {
+        return base_codec::json_null()
+      }
+      self.link_cards.looked.set(at, true)
+      match store::get_slack_app(self.db, st, connect) {
+        sql::SqlResult::Ok(Some(raw)) =>
+        match base_codec::json_parse(raw) {
+          base_codec::JsonParseResult::Ok(v) => v
+          base_codec::JsonParseResult::Err(_) => base_codec::json_null()
+        }
+        _ => base_codec::json_null()
+      }
+    }
+  }
 }
 
 /// Station `st`'s card `kept` as said in its workspace's current authorization; else none.
@@ -239,18 +361,13 @@ fn ClientCore::card_held(self : ClientCore, st : String, kept : String) -> Optio
   }
   match self.link_cards.held.get(st + "\n" + kept) {
     Some(c) if c.gen == self.station_gen(st) => Some(c)
-    None if kept.starts_with(LINK_PREVIEW_PREFIX) && self.station_read_open(st) => {
-      let key = st + "\n" + kept
-      let had = self.station_observations.get(key).is_some()
-      let value = self.kept_observation(st, kept)
+    None if self.station_read_open(st) => {
+      let value = self.card_from_disk(st, kept)
       if present::cj_none(value) {
-        if !had {
-          self.station_observations.remove(key)
-        }
         return None
       }
-      self.hold_link_preview(st, kept, value)
-      self.link_cards.held.get(key)
+      self.hold_card(st, kept, value)
+      self.link_cards.held.get(st + "\n" + kept)
     }
     _ => None
   }
@@ -362,17 +479,12 @@ fn ClientCore::card_shown(self : ClientCore, topic : protocol::Topic) -> Unit {
       StationGot::Answered(status, said) =>
       if status >= 200 && status < 300 {
         self.link_cards.errors.remove(key)
-        if topic.name == "linkPreview" {
-          self.keep_observation(st, kept, said)
-          self.hold_link_preview(st, kept, said)
-        } else {
-          self.link_cards.put(st, kept, said, gen)
-        }
+        self.keep_card(st, kept, said)
       } else if topic.name == "filePeek" || self.card_now(st, kept).is_none() {
         self.chat_page_reads.forget_card_key(key)
         // (a path may no longer be there, or readable: what it said before must not hide what it says now)
         if topic.name == "filePeek" {
-          self.link_cards.forget(st, kept)
+          self.forget_card(st, kept)
         }
         self.link_cards.errors.set(key, (self.station_refusal(status, said), gen))
       } else {

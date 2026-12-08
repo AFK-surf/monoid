@@ -73,10 +73,18 @@ pub fn frame_actions(v : view::View, src : sfbase::Source) -> Unit {
     ui::go_back() |> ignore
     true
   })
+  // (a page of the open web drawn last in this window that can go forward in its own history: there first)
   act("nav.forward", fn(_) {
-    sfbase::go_forward(src) |> ignore
+    if !sfpages::web_act("nav.forward") {
+      sfbase::go_forward(src) |> ignore
+    }
     true
   })
+  // ⌘L its address picked to be written over, ⌘R loaded again: the page of the open web drawn last in this window
+  // (sfpages' web_act; where the keyboard's focus is in one, that one's own: web_page_node's `Web` keys)
+  for action in ["web.address", "web.reload", "web.find", "web.close"] {
+    v.on_action(action, fn(_) { if action == "web.close" { web_close(src) } else { sfpages::web_act(action) } }) |> ignore
+  }
   // ⌥↑ / ⌥↓ the chat before or after, in the list beside
   for way in [-1, 1] {
     act(if way < 0 { "chat.prev" } else { "chat.next" }, fn(w) {
@@ -105,6 +113,10 @@ pub fn frame_actions(v : view::View, src : sfbase::Source) -> Unit {
   })
   // The Mac's ⌘W is offered here before the system closes the window. Only a visible side panel takes it.
   act("window.close_panel", fn(w) {
+    // (a page of the open web in view: it alone, never the window: web_close)
+    if web_close(src) {
+      return true
+    }
     guard framed() && (!wide.tape.get() || wide.tape_at.get() != Side) else { return false }
     match sfbase::app.nav.top() {
       .Chat(r) if side_now(src, r).0.length() > 0 => {
@@ -213,4 +225,23 @@ pub fn neighbour(src : sfbase::Source, w : sfbase::Workspace, way : Int) -> Unit
 /// An action's keys as the core's prefs keep them (settings' keymap), "" none: what a tip says after its words.
 pub fn tip_keys(src : sfbase::Source) -> (String) -> String {
   fn(action) { settings::keys_text(src.topic("prefs", collections::ordered_map_new()).get().value, action) }
+}
+
+///|
+/// ⌘W (Ctrl+W elsewhere) where a page of the open web is in view: over the whole window, back in its panel; over the
+/// wide frame, its page closed; in front in the chat's side panel, its tab closed (panel.tab.close's). Never the window
+/// itself. Whether one took it.
+fn web_close(src : sfbase::Source) -> Bool {
+  match sfbase::tab_full.untracked() {
+    Some(f) if web_tab(f.tab) is Some(_) => {
+      sfbase::tab_full_close()
+      return true
+    }
+    _ => ()
+  }
+  match sfbase::app.nav.top() {
+    .WebPage(at) => sfbase::close_page(.WebPage(at))
+    .Chat(r) if web_tab(side_now(src, r).1) is Some(_) => side_close_front(src, r)
+    _ => false
+  }
 }

@@ -25,6 +25,8 @@ fn w7b_mk_ins(w : World, data : String, here : String) -> host_upkeep::HandIns {
     release: fn(_ : String) -> Unit { () },
     machines: fn() -> Map[String, Bool] { MACHINE.snapshot(w) },
     update_holds: Mutex::new(Map::new()),
+    in_index: Mutex::new(host_upkeep::HandInIndex::new()),
+    stop: host_runtime::CancelToken::new(),
   }
 }
 
@@ -218,47 +220,56 @@ fn w7b_handover_conversation_case(w : World, root : String) -> Result[Unit, Stri
 }
 
 fn w7b_handover_flush_case(w : World, root : String) -> Result[Unit, String] {
-  // 1. 30 files: each placing writes `flushed` marker before handover.place answers, and all files arrive on B.
-  let a1 = root + "/flush-a1"
-  let b1 = root + "/flush-b1"
-  station_dir(w, a1, true)?
-  station_dir(w, b1, false)?
-  let ws_a1 = a1 + "/sessions/chat/c-1/workspace"
-  let ws_b1 = b1 + "/sessions/chat/c-1/workspace"
-  for i in 0..<30 {
-    fs_write(w, ws_a1 + "/f" + i.to_string() + ".md", "file " + i.to_string())?
-  }
-  let ins1 = w7b_mk_ins(w, b1, "B")
-  let mut place_count = 0
-  let o1 = host_upkeep::HandOut::{
-    data: a1, here: "A", home: "w1", id: "h-flush-ok", to: "B", to_name: "beta",
-    ws: "w1", keys: [KEY], lang: host_upkeep::config_lang(w, a1), stopped_for: "", no_history: false,
-  }
-  let r1 = host_upkeep::hand_over(
-    w, o1, w7b_mk_hooks(),
-    fn(req : base_codec::Json, bytes : Option[String]) -> Result[base_codec::Json, String] {
-      let m = match base_codec::json_get(req, "method") { Some(Str(x)) => x; _ => "" }
-      let ans = ins1.answer_from(w, "A", "w1", base_codec::json_stringify(req), bytes)?
-      if m == "handover.place" {
-        place_count = place_count + 1
-        let flushed_path = b1 + "/replica/handover/in/h-flush-ok/flushed"
-        debug_assert(w7b_file_exists(flushed_path), "flushed marker exists right after place #" + place_count.to_string())
-        debug_assert(w7b_file_exists(ws_b1 + "/f29.md"), "placed files present before flush returns")
-        // Remove marker after first placing so the second placing MUST execute a real second flush_once.
-        if place_count == 1 {
-          let _ = fs_remove(w, flushed_path)
-          debug_assert(!w7b_file_exists(flushed_path), "flushed marker cleared before second placing")
+  // 1. 30 and 60 files: packed puts (puts >= 1 && puts < n / 5), each placing writes `flushed` marker after files are placed and before handover.place returns.
+  for n in [30, 60] {
+    let tag = n.to_string()
+    let a1 = root + "/flush-a-" + tag
+    let b1 = root + "/flush-b-" + tag
+    station_dir(w, a1, true)?
+    station_dir(w, b1, false)?
+    let ws_a1 = a1 + "/sessions/chat/c-1/workspace"
+    let ws_b1 = b1 + "/sessions/chat/c-1/workspace"
+    for i in 0..<n {
+      fs_write(w, ws_a1 + "/f" + i.to_string() + ".md", "file " + i.to_string() + " of " + tag)?
+    }
+    let ins1 = w7b_mk_ins(w, b1, "B")
+    let mut place_count = 0
+    let mut put_count = 0
+    let hid = "h-flush-ok-" + tag
+    let o1 = host_upkeep::HandOut::{
+      data: a1, here: "A", home: "w1", id: hid, to: "B", to_name: "beta",
+      ws: "w1", keys: [KEY], lang: host_upkeep::config_lang(w, a1), stopped_for: "", no_history: false,
+    }
+    let r1 = host_upkeep::hand_over(
+      w, o1, w7b_mk_hooks(),
+      fn(req : base_codec::Json, bytes : Option[String]) -> Result[base_codec::Json, String] {
+        let m = match base_codec::json_get(req, "method") { Some(Str(x)) => x; _ => "" }
+        if m == "handover.put" { put_count = put_count + 1 }
+        let ans = ins1.answer_from(w, "A", "w1", base_codec::json_stringify(req), bytes)?
+        if m == "handover.place" {
+          place_count = place_count + 1
+          let flushed_path = b1 + "/replica/handover/in/" + hid + "/flushed"
+          debug_assert(w7b_file_exists(flushed_path), "flushed marker exists right after place #" + place_count.to_string())
+          debug_assert(w7b_file_exists(ws_b1 + "/f" + (n - 1).to_string() + ".md"), "placed files present before flush returns")
+          // Remove marker after first placing so the second placing MUST execute a real second flush_once.
+          if place_count == 1 {
+            let _ = fs_remove(w, flushed_path)
+            debug_assert(!w7b_file_exists(flushed_path), "flushed marker cleared before second placing")
+          }
         }
-      }
-      Ok(ans)
-    },
-    fn(req : base_codec::Json, f : station_sys::ReadOnlyFile) -> Result[base_codec::Json, String] {
-      ins1.answer_from(w, "A", "w1", base_codec::json_stringify(req), None, spool=spooled(b1, f))
-    },
-  )
-  ins1.release_all_update_holds()
-  r1?
-  debug_assert(place_count == 2, "two placings (first + held), got " + place_count.to_string())
+        Ok(ans)
+      },
+      fn(req : base_codec::Json, f : station_sys::ReadOnlyFile) -> Result[base_codec::Json, String] {
+        let m = match base_codec::json_get(req, "method") { Some(Str(x)) => x; _ => "" }
+        if m == "handover.put" { put_count = put_count + 1 }
+        ins1.answer_from(w, "A", "w1", base_codec::json_stringify(req), None, spool=spooled(b1, f))
+      },
+    )
+    ins1.release_all_update_holds()
+    r1?
+    debug_assert(place_count == 2, "two placings (first + held) for n=" + tag + ", got " + place_count.to_string())
+    debug_assert(put_count >= 1 && put_count < n / 5, "packed puts for n=" + tag + ": got " + put_count.to_string())
+  }
 
   // 2. Flush failure fails the handover: chat stays on A (can still take messages), nothing on B, meta=dropped.
   let a2 = root + "/flush-a2"

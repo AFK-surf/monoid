@@ -209,6 +209,7 @@ fn ClientCore::purge_workspace_memory(self : ClientCore, ws : String, stations :
   self.rows_memo = views::RowsMemo::new()
   self.pending_dirty_rows.clear()
   self.downloads_drop_workspace(stations)
+  self.plugin_modules_drop_workspace(ws)
   self.fill_drop_stations(stations)
   self.memberships.drop_workspace(ws, stations)
   let lks = self.station_links.keys()

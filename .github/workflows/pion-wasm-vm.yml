@@ -2,7 +2,7 @@ name: pion-wasm-vm
 
 on:
   push:
-    branches: ["**"]
+    branches: [main]
     paths:
       - "pion/wasm_vm/**"
       - "pion/station/TOOLCHAIN"
@@ -82,18 +82,20 @@ jobs:
           "$T/wasm-opt" --version
           echo "PION_WASM_OPT=$T/wasm-opt" >> "$GITHUB_ENV"
 
-      - name: Format, check, test, and plugin freshness
+      - name: Format, check, test, plugin freshness, and benchmark gate
         run: |
           set -euo pipefail
           eval "$(sh pion/station/scripts/ensure-pionc.sh --print-env)"
           "$PIONC" fmt --check pion/wasm_vm
           "$PIONC" check --json pion/wasm_vm
           "$PIONC" test --release --json pion/wasm_vm
-          # The committed plugin binaries are what their sources build to.
+          # Verify bench/compare.py's exit-code-2 speed gate on synthetic runners (incl. 100x regression)
+          # and the real runner's checksums (1 sample, fuel on/off) against wasmi 2.0.5's expected.txt.
+          "$PIONC" build --release -p wasm_vm_bench -o "$RUNNER_TEMP/vmbench" pion/wasm_vm
+          python3 pion/wasm_vm/bench/compare_test.py "$RUNNER_TEMP/vmbench" pion/wasm_vm/bench/bench.wasm
+          # The committed plugin binary is what its source builds to.
           "$PIONC" build --release --target wasm32 --wasm-plugin pion/wasm_vm/bench/plugin -o "$RUNNER_TEMP/bench.wasm"
-          "$PIONC" build --release --target wasm32 --wasm-plugin pion/wasm_vm/tests/e2e/plugin -o "$RUNNER_TEMP/plugin.wasm"
           cmp "$RUNNER_TEMP/bench.wasm" pion/wasm_vm/bench/bench.wasm
-          cmp "$RUNNER_TEMP/plugin.wasm" pion/wasm_vm/tests/e2e/plugin.wasm
 
       - name: Save Pion CAS
         if: always() && !cancelled() && github.ref == 'refs/heads/main' && steps.cas.outputs.cache-hit != 'true'

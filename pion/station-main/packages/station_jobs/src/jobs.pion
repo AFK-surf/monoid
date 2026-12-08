@@ -14,6 +14,7 @@ pub let JOB_NOTIFY_BODY_LIMIT : Int = 64 * 1024
 pub let JOB_STOP_GRACE_MS : Int64 = 5000.to_int64()
 pub let STILL_OURS_TOLERANCE_MS : Int64 = 5000.to_int64()
 pub let JOB_COMMAND_NAME : String = "stillfail-job"
+let WIN_RUNNER_DLL : String = "ghostty-vt.dll"
 let TAIL_INIT_CHUNK : Int64 = (64 * 1024).to_int64()
 let TAIL_MAX_SCAN : Int64 = (4 * 1024 * 1024).to_int64()
 
@@ -312,6 +313,13 @@ pub struct JobManager {
   /// How this machine's jobs are fenced in memory-capped cgroup scopes (job_fence.pion, what the host's probe found);
   /// none: they run unfenced.
   pub mut fence : Option[JobFence]
+  /// Optional lazy resolver called once on the first local job spawn when `fence_resolved` is false.
+  pub mut resolve_fence : Option[() -> Option[JobFence]]
+  pub mut fence_resolved : Bool
+  pub mut fence_pending : Bool
+  /// What each queued task asked of the machine (`job_asks`), kept from its `node.newJob` until it ends: a task's
+  /// asks are not in the store, so one queued over a restart of the station runs as it would have asked nothing.
+  pub asks : Map[String, JobResourceLimits]
   pub jobs : Map[String, JobRecord]
   pub job_ids : Array[String]
   pub token_to_job : Map[String, String]
@@ -355,6 +363,10 @@ pub fn JobManager::new(
     on_job_changed: fn(_j : JobRecord) -> Unit {},
     env_for: fn(_s : String, env : Array[String]) -> Array[String] { env },
     fence: None,
+    resolve_fence: None,
+    fence_resolved: false,
+    fence_pending: false,
+    asks: Map::new(),
     jobs: Map::new(),
     job_ids: [],
     token_to_job: Map::new(),
@@ -368,6 +380,87 @@ pub fn JobManager::new(
     next_seq: 1.to_int64(),
     next_event_id: 4294967296L,
   }
+}
+
+/// Replaces `dst` with `src_bytes` when different, tolerating a running executable or DLL on Windows by renaming the
+/// live file aside (`*.old`) before moving the staged `.tmp` copy into place.
+fn install_locked_bytes(fs : FsPort, src_bytes : Bytes, dst : String, tag : String) -> Bool {
+  match (fs.read_bytes)(dst) {
+    Some(cur) => if cur == src_bytes { return true }
+    None => ()
+  }
+  let tmp = dst + "." + tag + ".tmp"
+  if !(fs.write_bytes)(tmp, src_bytes) {
+    let _ = (fs.remove_file)(tmp)
+    return false
+  }
+  if (fs.rename)(tmp, dst) {
+    return true
+  }
+  let old = dst + "." + tag + ".old"
+  if (fs.rename)(dst, old) {
+    if (fs.rename)(tmp, dst) {
+      let _ = (fs.remove_file)(old)
+      return true
+    }
+    let _ = (fs.rename)(old, dst)
+  }
+  let _ = (fs.remove_file)(tmp)
+  false
+}
+
+let win_install_seq : Array[Int] = [0]
+
+/// Installs the native multi-call `stillfail-job.exe` (and `ghostty-vt.dll` beside it when present, e.g. Windows
+/// ARM64) into `<jobs_dir>/bin` from `stillfail-runner.exe`, removing the legacy `stillfail-job.cmd` wrapper while
+/// keeping the extensionless POSIX `stillfail-job` script for Git Bash (avoiding MSYS2 path rewriting).
+pub fn install_win_job_command(jobs_dir : String, fs : FsPort, runner_path : String) -> Bool {
+  let runner_bytes = match (fs.read_bytes)(runner_path) {
+    Some(b) => b
+    None => return false
+  }
+  let bin_dir = nodepath::join(fs.sep, [jobs_dir, "bin"])
+  let _ = (fs.mkdir_p)(bin_dir)
+  match (fs.read_dir)(bin_dir) {
+    Some(names) => {
+      for i in 0..<names.length() {
+        let name = names[i]
+        if station_common::str_has_suffix(name, ".old") || station_common::str_has_suffix(name, ".tmp") {
+          let _ = (fs.remove_file)(nodepath::join(fs.sep, [bin_dir, name]))
+        }
+      }
+    }
+    None => ()
+  }
+  let seq = win_install_seq[0] + 1
+  win_install_seq[0] = seq
+  let tag = ((fs.now_ms)()).to_string() + "." + seq.to_string()
+  let src_dll = nodepath::join(fs.sep, [nodepath::dirname(fs.sep, runner_path), WIN_RUNNER_DLL])
+  let dst_dll = nodepath::join(fs.sep, [bin_dir, WIN_RUNNER_DLL])
+  let dll_bytes = (fs.read_bytes)(src_dll)
+  // Stage the companion DLL before replacing the exe so a concurrent spawn never sees a new exe without its DLL.
+  match dll_bytes {
+    Some(bytes) => {
+      if !install_locked_bytes(fs, bytes, dst_dll, tag) {
+        return false
+      }
+    }
+    None => ()
+  }
+  let dst_exe = nodepath::join(fs.sep, [bin_dir, JOB_COMMAND_NAME + ".exe"])
+  if !install_locked_bytes(fs, runner_bytes, dst_exe, tag) {
+    return false
+  }
+  if dll_bytes is None && (fs.exists)(dst_dll) {
+    let _ = (fs.remove_file)(dst_dll)
+  }
+  // Remove only `.cmd`: keep extensionless POSIX `stillfail-job` for Git Bash (avoids MSYS2 path rewriting on args).
+  let _ = (fs.remove_file)(nodepath::join(fs.sep, [bin_dir, JOB_COMMAND_NAME + ".cmd"]))
+  true
+}
+
+pub fn JobManager::install_win_command(self : JobManager, runner_path : String) -> Bool {
+  install_win_job_command(self.jobs_dir, self.fs, runner_path)
 }
 
 fn default_job_name(name : String, command : String) -> String {
@@ -474,6 +567,24 @@ pub fn lasting_job_args(command : String, exit_path : String, log_path : String)
   ["-c", "exec >>\"$3\" 2>&1; " + JOB_WRAPPER, JOB_COMMAND_NAME, command, exit_path, log_path]
 }
 
+pub fn JobManager::set_fence(self : JobManager, fence : Option[JobFence]) -> Unit {
+  self.fence = fence
+  self.fence_resolved = true
+  self.fence_pending = false
+}
+
+pub fn JobManager::ensure_fence(self : JobManager) -> Option[JobFence] {
+  if !self.fence_resolved {
+    self.fence_resolved = true
+    self.fence_pending = false
+    match self.resolve_fence {
+      Some(f) => self.fence = f()
+      None => ()
+    }
+  }
+  self.fence
+}
+
 pub fn JobManager::prepare_job_files(self : JobManager, job : JobRecord) -> String {
   let _ = (self.fs.mkdir_p)(nodepath::dirname(self.fs.sep, job.log_path))
   if !(self.fs.exists)(job.log_path) {
@@ -503,7 +614,7 @@ fn JobManager::spawn_job_record(
   let args = if pipe_stdio {
     ["-c", job.command]
   } else {
-    lasting_job_args_under(self.fence, job.command, exit_p, job.log_path)
+    lasting_job_args_under(self.ensure_fence(), job.command, exit_p, job.log_path)
   }
   let opts = station_sys::SpawnOptions::{
     program: "/bin/sh",

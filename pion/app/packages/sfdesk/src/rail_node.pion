@@ -218,7 +218,8 @@ fn rail_node(n : view::View, src : sfbase::Source, tips : sf::TipLayer, at : () 
           // (its places put in another order by the hand, kept as the rail: rail_keep)
           let order = fn() {
             match ws() {
-              Some(w) => rail_items(src, w.id)
+              // (the plugins' applets stand after them, not moved)
+              Some(w) => rail_own(rail_items(src, w.id))
               Option::None => []
             }
           }
@@ -226,7 +227,7 @@ fn rail_node(n : view::View, src : sfbase::Source, tips : sf::TipLayer, at : () 
           let scope_ = fn() { collections::opt_map(ws(), fn(w) { w.id }).unwrap_or("") }
           let moved = RailReorder::new(col, cap, places, order, pitch=rail_pitch, side=rail_item_side, scope_=scope_, save=fn(place, to, done) {
             guard signals::untracked(ws) is Some(w) else { return done(false) }
-            let next = collections::arr_filter(rail_items(src, w.id), fn(x) { x != place })
+            let next = collections::arr_filter(rail_own(rail_items(src, w.id)), fn(x) { x != place })
             collections::arr_insert(next, to, place)
             rail_keep_told(src, w.id, next, fn(r) {
               sfbase::answer_unread(r)
@@ -570,7 +571,9 @@ fn rail_place_node(item : view::View, src : sfbase::Source, tips : sf::TipLayer,
       Option::None => false
     }
   }
-  let cover = if added { None } else { Some(fn(c : view::View) { moved.cover(place, c) }) }
+  // (a plugin's applet stands as long as its plugin may run: neither moved nor taken out)
+  let applet = place.starts_with("plugin:")
+  let cover = if added || applet { None } else { Some(fn(c : view::View) { moved.cover(place, c) }) }
   let key = rail_key_node(item, tips, at, on, label, press, rest=fn() { moved.lifted(place) }, cover?=cover, cover_on=fn() {
     wide.editing.get()
   }, solid_under=fn() {
@@ -606,7 +609,7 @@ fn rail_place_node(item : view::View, src : sfbase::Source, tips : sf::TipLayer,
   // finger while the rail is changed (at once, or once a long press lifted it; else a finger's long press is the
   // tree's, its menu): to another place in the rail (not the one in view added at their foot: not the rail's, not
   // moved)
-  if !added {
+  if !added && !applet {
     moved.row(place, item, key, item, fn() { wide.editing.untracked() || cmd_down.v }, at_once=fn() {
       wide.editing.untracked()
     })
@@ -620,7 +623,7 @@ fn rail_place_node(item : view::View, src : sfbase::Source, tips : sf::TipLayer,
     }
   })
   // while the rail is changed: outlined, dashed, its − at its top left corner (taking it out, while another is left)
-  item.show(fn() { wide.editing.get() }, fn(e) {
+  item.show(fn() { !applet && wide.editing.get() }, fn(e) {
     e.over(.Is(true), loc="src/sfdesk/rail_node.pion@stillfail") |> ignore
     e.box(fn(d) {
       d
@@ -636,7 +639,7 @@ fn rail_place_node(item : view::View, src : sfbase::Source, tips : sf::TipLayer,
     sf::action_box_node(e, fn() { sf::t("web-main.rail.remove", args=[("name", rail_label(src, place))]) }, fn(_) {
       guard ws() is Some(w) else { return }
       let items = rail_items(src, w.id)
-      if items.length() > 1 {
+      if rail_own(items).length() > 1 {
         rail_keep(src, w.id, collections::arr_filter(items, fn(i) { i != place }))
       }
     }, fn(rm) {

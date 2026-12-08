@@ -63,10 +63,11 @@ pub struct StationBusy {
   hub_sleep_enabled : AtomicInt
   // The terminals' own count (host_connects `ConnectsHandle.open_terminals`), once told where it is.
   terminals : Mutex[Option[AtomicInt]]
+  memory : HubMemoryBridge
 }
 
 pub fn StationBusy::new() -> StationBusy {
-  StationBusy::{ turns: AtomicInt::new(0), jobs: AtomicInt::new(0), working: AtomicInt::new(1), hub_sleep_enabled: AtomicInt::new(0), terminals: Mutex::new(None) }
+  StationBusy::{ turns: AtomicInt::new(0), jobs: AtomicInt::new(0), working: AtomicInt::new(1), hub_sleep_enabled: AtomicInt::new(0), terminals: Mutex::new(None), memory: HubMemoryBridge::new() }
 }
 
 pub fn StationBusy::any(self : StationBusy) -> Bool {
@@ -175,14 +176,16 @@ fn Plane::hub_finish_put(
   current_seq : Option[Int64],
   unreached : Bool,
   log_err : Bool,
+  current_value~ : Option[base_codec::Json] = None,
 ) -> Unit {
   let h = self.hub
   let p = match h.puts.get(id) { Some(p) => p; None => return }
   let _ = h.puts.remove(id)
   if ok {
     match h.state.get(p.key) { Some(was) if was >= seq => (); _ => h.state.set(p.key, seq) }
+    self.hub_sched_put_done(p.key)
     match p.confirm {
-      Some((map_key, signed, field)) => {
+      DirConfirm(map_key, signed, field) => {
         let new_v = match hub_dir_version(signed, field) { Some((_, v)) => v; None => 0L }
         let kept_v = match h.dir_state.get(map_key) {
           Some(old) => match hub_dir_version(old, field) { Some((_, ov)) => ov; None => 0L }
@@ -192,7 +195,10 @@ fn Plane::hub_finish_put(
           h.dir_state.set(map_key, signed)
         }
       }
-      None => ()
+      MemConfirm(map_key, entry) => {
+        h.memory_state.set(map_key, entry)
+      }
+      NoConfirm => ()
     }
     if p.ex_id != 0L {
       match h.dir_exchanges.get(p.ex_id) {
@@ -205,6 +211,16 @@ fn Plane::hub_finish_put(
         }
         None => ()
       }
+      match h.memory_puts.get(p.ex_id) {
+        Some(mp) => {
+          mp.pending -= 1
+          if mp.pending <= 0 {
+            let _ = h.memory_puts.remove(p.ex_id)
+            mp.answer.tell(Ok(PeerAnswer::of(base_codec::json_obj([("taken", base_codec::json_bool(true))]), None)))
+          }
+        }
+        None => ()
+      }
     }
     return
   }
@@ -212,14 +228,33 @@ fn Plane::hub_finish_put(
     self.said.push("the hub refused a state put (" + p.key.split("\n").join("/") + "): " + err_msg)
   }
   match current_seq {
-    Some(n) if code == "cas_mismatch" => h.state.set(p.key, n)
+    Some(n) if code == "cas_mismatch" => {
+      h.state.set(p.key, n)
+      if p.key.contains("\nmemory\n") {
+        match current_value {
+          Some(Null) => { let _ = h.memory_state.remove(p.key) }
+          Some(cv) => h.memory_state.set(p.key, cv)
+          None => ()
+        }
+      }
+    }
     _ => { let _ = h.state.remove(p.key) }
   }
+  self.hub_sched_put_failed(p.key, code)
   if p.ex_id != 0L {
     match h.dir_exchanges.get(p.ex_id) {
       Some(ex) => {
         let _ = h.dir_exchanges.remove(p.ex_id)
         if unreached { ex.answer.tell_unreached(err_msg) } else { ex.answer.tell(Err(err_msg)) }
+      }
+      None => ()
+    }
+    match h.memory_puts.get(p.ex_id) {
+      Some(mp) => {
+        let _ = h.memory_puts.remove(p.ex_id)
+        let msg = if code == "cas_mismatch" { "cas_mismatch: " + err_msg } else { err_msg }
+        if unreached { mp.answer.tell_unreached(msg) } else { mp.answer.tell(Err(msg)) }
+        if code == "cas_mismatch" { self.hub_notify_memory(mp.ws) }
       }
       None => ()
     }
@@ -236,7 +271,8 @@ fn Plane::hub_state_put_answered(self : Plane, frame : base_codec::Json, kind : 
   let code = hub_text(frame, "code")
   let err_msg = station_common::json_str_field(frame, "error").unwrap_or(if code != "" { code } else { "hub state.put rejected" })
   let current_seq = match base_codec::json_get(frame, "currentSeq") { Some(Num(n, _)) => Some(n.to_int64()); _ => None }
-  self.hub_finish_put(id, false, 0L, code, err_msg, current_seq, false, true)
+  let current_value = base_codec::json_get(frame, "currentValue")
+  self.hub_finish_put(id, false, 0L, code, err_msg, current_seq, false, true, current_value=current_value)
 }
 
 fn Plane::hub_answers_tick(self : Plane, now : Int64, secs : Int64) -> Unit {
@@ -345,6 +381,11 @@ fn Plane::hub_answers_lost(self : Plane, why : String) -> Unit {
     let ex = h.dir_exchanges[eid]
     let _ = h.dir_exchanges.remove(eid)
     ex.answer.tell_unreached("the hub connection closed (" + why + ")")
+  }
+  for eid in h.memory_puts.keys() {
+    let mp = h.memory_puts[eid]
+    let _ = h.memory_puts.remove(eid)
+    mp.answer.tell_unreached("the hub connection closed (" + why + ")")
   }
   for id in h.fanouts.keys() {
     let f = h.fanouts[id]

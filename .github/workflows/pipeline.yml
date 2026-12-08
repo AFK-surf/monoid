@@ -1657,6 +1657,9 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }} # read-only API fallback if the public release download fails
       STILLFAIL_CHECK_PART: ts
+      # Pin Node test concurrency to all 4 vCPUs (Node's `concurrency: true` defaults to `availableParallelism() - 1` = 3,
+      # leaving 25% of the runner idle during `tests: cloud` on `range=all` / catch-up `main` runs).
+      STILLFAIL_NODE_TEST_JOBS: 4
     steps:
       # (a SYN lost to github.com waits 135 s on Linux's 6 retries, most of a job's 5 minutes; 3 retries give up in 15 s and connect again)
       - if: runner.os == 'Linux' && runner.environment != 'self-hosted'
@@ -1902,8 +1905,9 @@ jobs:
       - uses: actions/cache/restore@v4
         with:
           path: ~/.cache/pion/git
-          key: pion-ui-git-v6-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+          key: pion-ui-git-v7-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
           restore-keys: |
+            pion-ui-git-v7-
             pion-ui-git-v6-
       - uses: actions/cache/restore@v4
         with:
@@ -2198,9 +2202,28 @@ jobs:
           export PATH="$(dirname "$compiler"):$PATH"
           binary="$RUNNER_TEMP/stillfail-station-host-darwin-arm64"
           upkeep_bin="$RUNNER_TEMP/host-upkeep-contract-darwin-arm64"
+          hub_rig_bin="$RUNNER_TEMP/hub-rig-darwin-arm64"
           pionc run pion/station-host/tests/runtime & p_rt=$!
           pionc run pion/station-host/tests/streams & p_st=$!
-          pionc run pion/station-host/tests/hub_rig & p_hr=$!
+          (
+            set -o pipefail
+            rm -f "$hub_rig_bin"
+            rc_hr=0
+            if pionc build pion/station-host/tests/hub_rig -o "$hub_rig_bin"; then
+              ( set -o pipefail; "$hub_rig_bin" --shard 0/4 2>&1 | awk '{ print "[hub-rig-0] " $0; fflush() }' ) & p_hr0=$!
+              ( set -o pipefail; "$hub_rig_bin" --shard 1/4 2>&1 | awk '{ print "[hub-rig-1] " $0; fflush() }' ) & p_hr1=$!
+              ( set -o pipefail; "$hub_rig_bin" --shard 2/4 2>&1 | awk '{ print "[hub-rig-2] " $0; fflush() }' ) & p_hr2=$!
+              ( set -o pipefail; "$hub_rig_bin" --shard 3/4 2>&1 | awk '{ print "[hub-rig-3] " $0; fflush() }' ) & p_hr3=$!
+              wait "$p_hr0" || rc_hr=1
+              wait "$p_hr1" || rc_hr=1
+              wait "$p_hr2" || rc_hr=1
+              wait "$p_hr3" || rc_hr=1
+            else
+              rc_hr=1
+            fi
+            rm -f "$hub_rig_bin"
+            exit "$rc_hr"
+          ) & p_hr=$!
           pionc run pion/station-host/host_connects/tests -- --terminal-hub & p_hc=$!
           pionc run pion/station-host/host_mesh/integration -- --presence-tools & p_pt=$!
           # (the release build, which refuses a binary linking anything but Apple's own: otool -L)
@@ -2331,8 +2354,9 @@ jobs:
             client/pdf-wasm
             pion/ui
             pion/app
-            pion/wasm_vm/packages/wasm_vm
             pion/client-core
+            pion/plugin_registry/packages/plugin_registry
+            pion/plugin_sdk/packages/plugin_proto
             pion/base
             pion/rules
       - uses: ./.github/actions/node
@@ -2430,8 +2454,9 @@ jobs:
       - uses: actions/cache/restore@v4
         with:
           path: ~/.cache/pion/git
-          key: pion-ui-git-v6-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+          key: pion-ui-git-v7-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
           restore-keys: |
+            pion-ui-git-v7-
             pion-ui-git-v6-
       - uses: actions/cache/restore@v4
         with:
@@ -3118,7 +3143,7 @@ jobs:
           cc=$(xcrun --sdk macosx clang++ --version)
           cc=${cc%%$'\n'*}
           shell_key=$(node scripts/native.ts key shell-apple darwin-arm64)
-          sources=$(shasum -a 256 client/hermes-host/apple_core.mm client/hermes-host/engine/ready_queue.h \
+          sources=$(shasum -a 256 client/hermes-host/apple_core.mm client/hermes-host/engine/ready_queue.h client/hermes-host/engine/fatal.h \
             client/hermes-host/apple_collate.h pion/app/native/electron_sealed.h client/hermes-host/core_api.h \
             client/hermes-host/listen_api.h pion/app/scripts/core.sh)
           [ -n "$cc" ] && [ -n "$shell_key" ]

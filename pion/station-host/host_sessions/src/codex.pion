@@ -44,7 +44,7 @@ struct CodexState {
   sessions : host_runtime::Mailbox[Request]
   pending : Map[Int,Answer]
   turns : Map[String,ThreadTurn]
-  loaded : Map[String,String]
+  loaded : Map[String,(String,String)]
   refused : Map[String,Int]
   mut next_id : Int
   mut ready : Bool
@@ -60,12 +60,18 @@ fn codex_send(w : World, child : proc::Child, state : CodexState, method : Strin
 fn codex_open(w : World, child : proc::Child, state : CodexState, turn : ThreadTurn) -> Result[Unit,String] {
   if turn.fresh { turn.thread_id = "" }
   let params = match base_codec::json_parse(turn.request.options) { Ok(Obj(fields)) => fields; _ => return Err("invalid Codex thread settings") }
-  let method = if turn.thread_id != "" { params.push(("threadId",base_codec::json_str(turn.thread_id))); "thread/resume" } else { "thread/start" }
+  let method = if turn.thread_id != "" { base_codec::json_obj_set(params,"threadId",base_codec::json_str(turn.thread_id)); "thread/resume" } else { "thread/start" }
   codex_send(w,child,state,method,base_codec::json_obj(params),Answer::Open(turn))
 }
 
 fn codex_prompt(w : World, child : proc::Child, state : CodexState, turn : ThreadTurn) -> Result[Unit,String] {
   let input = turn.request.input
+  if input.compact {
+    let params = base_codec::json_obj([("threadId",base_codec::json_str(turn.thread_id))])
+    codex_send(w,child,state,"thread/compact/start",params,Answer::Started(turn))?
+    if !input.report(Request::Written(input.key,input.turn)) { return Err("station stopped") }
+    return Ok(())
+  }
   let original = UserInput::from_json(turn.request.prompt)?
   let preface = if turn.fresh { "This is a new conversation. Read session_history with chat "+input.key+" for its earlier context.\n" } else { "" }
   let text = base_codec::json_obj([("type",base_codec::json_str("text")),("text",base_codec::json_str(preface+prompt_text(original.message)))])
@@ -104,7 +110,8 @@ fn codex_turn_completed(state : CodexState, params : base_codec::Json) -> Unit {
       let why = if reason == "model_unsupported" {
         if message.trim() != "" { "model_unsupported: " + message.trim() } else { reason }
       } else if bare { "{\"detail\":\"Bad Request\"}" } else { "Codex turn failed" }
-      let kind = if reason == "model" && !bare { TurnFailKind::Model } else { TurnFailKind::Other }
+      // (what the generic words do not say of a limit or a 5xx: its account's, failover.pion and circuit_breaker.pion)
+      let kind = if bare || reason == "model_unsupported" { TurnFailKind::Other } else if reason == "rate_limit" { TurnFailKind::RateLimit } else if reason == "overloaded" || ((reason == "model" || reason == "network" || reason == "other") && upstream_failed(TurnFailKind::Other,message + " " + base_codec::json_stringify(prop(prop(final_turn,"error"),"codexErrorInfo")))) { TurnFailKind::Overloaded } else if reason == "model" { TurnFailKind::Model } else { TurnFailKind::Other }
       codex_finish(state,turn,Some(why),fail_kind=kind)
     }
     break
@@ -127,7 +134,7 @@ fn codex_handle_notification_for_turn(
   if codex_is_compaction_item(method, params) {
     let tid = field(params, "threadId")
     let p_turn_id = field(params, "turnId")
-    if tid != "" && thread_id != "" && thread_id == tid && p_turn_id != "" && turn_id != "" && turn_id == p_turn_id {
+    if tid != "" && thread_id != "" && thread_id == tid && p_turn_id != "" && (turn_id == "" || turn_id == p_turn_id) {
       if sessions.send(Request::Compacted(key, turn)) { wake() }
       return true
     }
@@ -140,6 +147,21 @@ fn codex_handle_notification(state : CodexState, frame : base_codec::Json) -> Bo
     return false
   }
   let method = field(frame, "method")
+  if method == "turn/started" {
+    let params = prop(frame, "params")
+    let tid = field(params, "threadId")
+    let turn_id = field(prop(params, "turn"), "id")
+    if tid != "" && turn_id != "" {
+      for key in state.turns.keys() {
+        let turn = state.turns[key]
+        if turn.thread_id == tid {
+          turn.turn_id = turn_id
+          break
+        }
+      }
+    }
+    return true
+  }
   if method == "turn/completed" {
     codex_turn_completed(state, prop(frame, "params"))
     return true
@@ -226,12 +248,13 @@ fn codex_frame(w : World, child : proc::Child, state : CodexState, frame : base_
       let input = turn.request.input
       if turn.fresh { let _ = input.report(Request::Notice(input.key,input.turn,"Codex still refused the conversation (Bad Request), so the context started afresh")) }
       codex_prompt(w,child,state,turn)?
-      state.loaded.set(input.key,tid)
+      state.loaded.set(input.key,(tid,turn.request.options))
       let _ = input.report(Request::RuntimeId(input.key,input.turn,tid))
       Ok(())
     }
     Started(turn) => {
-      turn.turn_id=field(prop(prop(frame,"result"),"turn"),"id")
+      let tid = field(prop(prop(frame,"result"),"turn"),"id")
+      if tid != "" { turn.turn_id = tid }
       if !matches_null(prop(frame,"error")) {
         let err_msg = field(prop(frame,"error"),"message")
         let reason = parse_codex::classify_error(None,err_msg)
@@ -271,8 +294,13 @@ fn codex_actor(w : World, account : AccountRunner, spec : station_drivers::Drive
             state.turns.set(key,turn)
             if host_runtime::cancelled(t.stop) { codex_finish(state,turn,Some("agent stopped")) }
             else if strikes>0 && state.loaded.contains(key) { codex_send(w,child,state,"thread/unsubscribe",base_codec::json_obj([("threadId",base_codec::json_str(turn.thread_id))]),Answer::Release(turn))? }
-            else if state.loaded.get(key) == Some(turn.thread_id) { codex_prompt(w,child,state,turn)? }
-            else { codex_open(w,child,state,turn)? }
+            else {
+              match state.loaded.get(key) {
+                Some((loaded_tid, loaded_opts)) if loaded_tid == turn.thread_id && loaded_opts == t.options => codex_prompt(w,child,state,turn)?
+                Some((loaded_tid, _)) if loaded_tid != "" => codex_send(w,child,state,"thread/unsubscribe",base_codec::json_obj([("threadId",base_codec::json_str(loaded_tid))]),Answer::Release(turn))?
+                _ => codex_open(w,child,state,turn)?
+              }
+            }
           }
           None => ()
         }

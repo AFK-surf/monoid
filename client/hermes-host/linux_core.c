@@ -37,6 +37,8 @@
 // this file names mbui where the module's checkout has it, which linux.sh's copy of the module does not
 #include <listen_api.h>
 #include "engine.h"
+// (the slot a key is kept under, read as the Pion core reads it: one the Pion build kept is read here too)
+#include "../../pion/client-core/packages/core_runtime/native/core_secure_slot.h"
 
 static struct {
   sf_engine *engine;  // under `gate`: answers from other threads look at it there
@@ -193,6 +195,18 @@ static const SecretSchema *schema(void) {
   return &s;
 }
 
+// The Pion core's (core_secure_posix.c): a key kept for one data directory, {dir: its real path, key, user}, where its
+// marker says "dir\n" (core_secure_slot.h)
+static const SecretSchema *dir_schema(void) {
+  static const SecretSchema s = {"fail.still.mbui.core.dir",
+                                 SECRET_SCHEMA_NONE,
+                                 {{"dir", SECRET_SCHEMA_ATTRIBUTE_STRING},
+                                  {"key", SECRET_SCHEMA_ATTRIBUTE_STRING},
+                                  {"user", SECRET_SCHEMA_ATTRIBUTE_BOOLEAN},
+                                  {NULL, 0}}};
+  return &s;
+}
+
 // Whether the Secret Service answers (once: a session without one keeps files)
 static int keyring(void) {
   static int there = -1;
@@ -219,8 +233,20 @@ static char *secure_path(const char *key, int user) {
 static int secure_get(const char *key, int user, uint8_t **out, size_t *len, char *why, size_t wl) {
   int use_keyring = keyring();
   if (use_keyring) {
+    // (where its marker puts it: the Pion build's slot for this directory, else the shared items)
+    char *slot = NULL, *at = secure_path(key, user), *kr = g_strdup_printf("%s.kr", at);
+    int marked = core_secure_hermes_slot(W.secure_dir, kr, &slot);
+    int marker_errno = errno;
+    g_free(kr);
+    g_free(at);
+    if (marked < 0) {
+      snprintf(why, wl, "secure.get: marker not read (%s)", strerror(marker_errno));
+      return -1;
+    }
     GError *e = NULL;
-    SecretValue *v = secret_password_lookup_binary_sync(schema(), NULL, &e, "key", key, "user", user ? TRUE : FALSE, NULL);
+    SecretValue *v = slot ? secret_password_lookup_binary_sync(dir_schema(), NULL, &e, "dir", slot, "key", key, "user", user ? TRUE : FALSE, NULL)
+                          : secret_password_lookup_binary_sync(schema(), NULL, &e, "key", key, "user", user ? TRUE : FALSE, NULL);
+    free(slot);
     if (e) {
       snprintf(why, wl, "secure.get: %s", e->message);
       g_error_free(e);
@@ -302,9 +328,17 @@ static int secure_set(const char *key, int user, const uint8_t *bytes, size_t bl
     }
     char *path = secure_path(key, user);
     char *kr = g_strdup_printf("%s.kr", path);
+    // (one the Pion build kept for this directory stays in its slot, its marker as it is)
+    char *slot = NULL;
+    if (core_secure_hermes_slot(W.secure_dir, kr, &slot) < 0) {
+      snprintf(why, wl, "secure.set: marker not read (%s)", strerror(errno));
+      g_free(kr);
+      g_free(path);
+      return 0;
+    }
     int kr_existed = access(kr, F_OK) == 0;
-    int fd = open(kr, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
-    int mark_ok = fd >= 0;
+    int fd = slot ? -1 : open(kr, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    int mark_ok = slot || fd >= 0;
     if (fd >= 0) {
       int sync_ok = fsync(fd) == 0;
       int close_ok = close(fd) == 0;
@@ -315,6 +349,7 @@ static int secure_set(const char *key, int user, const uint8_t *bytes, size_t bl
       snprintf(why, wl, "secure.set: marker (%s)", strerror(errno));
       g_free(kr);
       g_free(path);
+      free(slot);
       return 0;
     }
     int dir_fd = open(W.secure_dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
@@ -329,6 +364,7 @@ static int secure_set(const char *key, int user, const uint8_t *bytes, size_t bl
       snprintf(why, wl, "secure.set: marker dir sync (%s)", strerror(errno));
       g_free(kr);
       g_free(path);
+      free(slot);
       return 0;
     }
     GError *e = NULL;
@@ -336,8 +372,11 @@ static int secure_set(const char *key, int user, const uint8_t *bytes, size_t bl
     // (its product's name: MBUI_PRODUCT, monoid's apps; else still.fail)
     const char *product = getenv("MBUI_PRODUCT");
     char *label = g_strdup_printf("%s: %s", product && *product ? product : "still.fail", key);
-    int ok = secret_password_store_binary_sync(schema(), SECRET_COLLECTION_DEFAULT, label, v, NULL, &e, "key", key,
-                                               "user", user ? TRUE : FALSE, NULL);
+    int ok = slot ? secret_password_store_binary_sync(dir_schema(), SECRET_COLLECTION_DEFAULT, label, v, NULL, &e, "dir", slot,
+                                                      "key", key, "user", user ? TRUE : FALSE, NULL)
+                  : secret_password_store_binary_sync(schema(), SECRET_COLLECTION_DEFAULT, label, v, NULL, &e, "key", key,
+                                                      "user", user ? TRUE : FALSE, NULL);
+    free(slot);
     g_free(label);
     secret_value_unref(v);
     if (!ok) {
@@ -368,6 +407,18 @@ static int secure_set(const char *key, int user, const uint8_t *bytes, size_t bl
   return ok;
 }
 
+// A key cleared from its slot (core_secure_hermes_clear): the Pion build's for this directory, else the shared items.
+struct hermes_clear {
+  const char *key;
+  int user;
+  GError **err;
+};
+static int hermes_clear_at(const char *slot, void *ctx) {
+  struct hermes_clear *c = ctx;
+  if (slot) return secret_password_clear_sync(dir_schema(), NULL, c->err, "dir", slot, "key", c->key, "user", c->user ? TRUE : FALSE, NULL);
+  return secret_password_clear_sync(schema(), NULL, c->err, "key", c->key, "user", c->user ? TRUE : FALSE, NULL);
+}
+
 // Both values under `key`, whichever there is. Missing entries are idempotent; real deletion failures or an
 // unavailable Secret Service when a `.kr` marker records a keyring-stored value propagate as errors.
 static int secure_delete(const char *key, char *why, size_t wl) {
@@ -381,7 +432,15 @@ static int secure_delete(const char *key, char *why, size_t wl) {
     }
     if (keyring()) {
       GError *err = NULL;
-      secret_password_clear_sync(schema(), NULL, &err, "key", key, "user", user ? TRUE : FALSE, NULL);
+      // (where its marker says the key is: the Pion build's item for this directory, else the shared one, never both)
+      struct hermes_clear c = {key, user, &err};
+      if (core_secure_hermes_clear(W.secure_dir, kr, hermes_clear_at, &c) < 0) {
+        if (ok && why && wl) snprintf(why, wl, "secure.delete: marker not read (%s)", strerror(errno));
+        g_free(kr);
+        g_free(path);
+        ok = 0;
+        continue;
+      }
       if (err) {
         if (ok && why && wl) snprintf(why, wl, "secure.delete: %s", err->message ? err->message : "keyring error");
         g_error_free(err);

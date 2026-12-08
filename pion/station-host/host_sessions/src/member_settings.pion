@@ -73,7 +73,10 @@ fn fields_of(j : Option[base_codec::Json]) -> Array[(String,base_codec::Json)] {
 fn config_now(w : World, data : String) -> base_codec::Json { disk_json(w,data + "/config.json").unwrap_or(base_codec::json_obj([])) }
 
 // config.json changed: the overview told again (`events.overviewChanged`).
-fn overview_changed(owner : TurnOwner) -> Unit { if owner.box.try_send(Request::PublishOverview) { wake() } }
+fn overview_changed(owner : TurnOwner) -> Unit {
+  account_summary_due()
+  if owner.box.try_send(Request::PublishOverview) { wake() }
+}
 
 fn Remoting::settings_route(self : Remoting, w : World, owner : TurnOwner, pool : WaitPool, ask : host_mesh::MemberAsk, path : String) -> SettingsRouted {
   let a = settings_ask(ask)
@@ -139,14 +142,19 @@ fn progress_of(j : base_codec::Json) -> Result[station_replica::ProgressPrefs,St
   if !js_object(j) { return Err("progress: {minutes, strength, rev, at}") }
   let minutes = match safe_count(base_codec::json_get(j,"minutes"),5L) { Some(n) if n <= 1440L => n.to_int(); _ => return Err("progress: minutes is 5 to 1440") }
   let strength = match base_codec::json_get(j,"strength") { Some(Str("require")) => "require"; Some(Str("remind")) => "remind"; _ => return Err("progress: strength is require or remind") }
+  let during_turn = match base_codec::json_get(j,"duringTurn") { None => false; Some(Bool(b)) => b; Some(_) => return Err("progress: duringTurn is a boolean") }
   match (safe_count(base_codec::json_get(j,"rev"),1L),safe_count(base_codec::json_get(j,"at"),0L)) {
-    (Some(rev),Some(at)) => Ok(station_replica::ProgressPrefs::{minutes:minutes,strength:strength,rev:rev,at:at})
+    (Some(rev),Some(at)) => Ok(station_replica::ProgressPrefs::{minutes:minutes,strength:strength,during_turn:during_turn,rev:rev,at:at})
     _ => Err("progress: rev and at are whole numbers")
   }
 }
 
 fn progress_json(p : station_replica::ProgressPrefs) -> base_codec::Json {
-  base_codec::json_obj([("minutes",base_codec::json_int(p.minutes)),("strength",base_codec::json_str(p.strength)),("rev",base_codec::json_int64(p.rev)),("at",base_codec::json_int64(p.at))])
+  let fields : Array[(String,base_codec::Json)] = [("minutes",base_codec::json_int(p.minutes)),("strength",base_codec::json_str(p.strength))]
+  if p.during_turn { fields.push(("duringTurn",base_codec::json_bool(true))) }
+  fields.push(("rev",base_codec::json_int64(p.rev)))
+  fields.push(("at",base_codec::json_int64(p.at)))
+  base_codec::json_obj(fields)
 }
 
 fn progress_prefs(db : sql_db::Db, events : MemberEvents, ask : SettingsAsk) -> host_http::Reply {
@@ -371,7 +379,7 @@ fn every_changed(owner : TurnOwner) -> Unit {
   }
   // (and those left running by the process before, idle by then: never taken up with what they started with)
   let runners = station_drivers::runners_dir(owner.data,"/")
-  let now = clock_monotonic_us() / 1000L
+  let now = owner.mono_ms()
   for id in owner.left.keys() {
     if end_left_runner_hard(runners,id).is_ok() { let _ = owner.left.remove(id) } else { owner.keep_left(id,now) }
   }

@@ -236,3 +236,84 @@ test "profiles_side_node keeps 批量管理 on sanitized kept wake when workspac
   if collections::arr_iter(t.words()).any(fn(w) { w.0 == manage_label }) { panic("assertion failed at place_profiles_kept_wbtest.mbt:323: cleared workspace role must hide \{manage_label} while kept") }
   ui::run_let_go()
 }
+
+///|
+/// A workspace's list of accounts as the core sends it (RowProfile: no share), a row each of `rows`: its station, its
+/// profile's id there and its key (`share:<id>` for a share, `sub:…` for a subscription, `<station>/<id>` else).
+fn profiles_moving(rows : Array[(String, String, String)]) -> codec::Json {
+  codec::Json::Object(collections::ordered_map_from_array([("items", codec::Json::Array(collections::arr_map(rows, fn(r) {
+    codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(r.0)), ("key", codec::Json::String(r.2)), ("profile", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String(r.1))])))]))
+  })))]))
+}
+
+///|
+test "an account moved to another station keeps its page in the profiles' place whichever station's overview comes first, never the overview, and lets go once settled" {
+  sfbase::reset()
+  let ws = "ws-mv"
+  let w : sfbase::Workspace = sfbase::Workspace::{ id: ws, name: "W", emoji: "", icon: "", email: "" }
+  let k = sfbase::place_key(ws, "profiles")
+  let other = ("ws-mv/st1", "k9", "ws-mv/st1/k9")
+  // (Maple has an account of its own under cx: never taken for the one moving)
+  let squatter = ("ws-mv/st2", "cx", "ws-mv/st2/cx")
+  // not shared: Willow drops it before Maple lists it, the answer last (its id taken there: cx-2)
+  let list : signals::Signal[codec::Json] = signals::signal(profiles_moving([("ws-mv/st1", "cx", "sub:codex:a@example.com"), squatter, other]))
+  let src = sfbase::made_source(topic=fn(name, _) { if name == "profiles" { Some(list.get()) } else { Option::None } })
+  let shown : signals::Ref[Option[settings::Route]] = signals::ref_new(Option::None)
+  let stop = signals::effect(fn() { shown.v = place_route(src, w, "profiles") }, loc="src/sfdesk/place_profiles_kept_wbtest.pion:1@stillfail")
+  sfbase::place_pick.put(k, settings::Route::Profile("ws-mv/st1", "cx"))
+  let seq = sfbase::profile_move_start(ws, "ws-mv/st1", "cx", "ws-mv/st2", account_key="sub:codex:a@example.com")
+  list.set(profiles_moving([squatter, other]))
+  if !(shown.v == Some(settings::Route::Profile("ws-mv/st1", "cx"))) { panic("not shared, Willow first: not its page held") }
+  list.set(profiles_moving([squatter, ("ws-mv/st2", "cx-2", "sub:codex:a@example.com"), other]))
+  if !(shown.v == Some(settings::Route::Profile("ws-mv/st1", "cx"))) { panic("not shared, Maple listed before the answer: moved on before it said where") }
+  // (answered: the pick turned to where it went at once, as accounts.pion profile_moved does)
+  sfbase::profile_move_land(seq, "cx-2")
+  sfbase::place_pick.put(k, settings::Route::Profile("ws-mv/st2", "cx-2"))
+  if !(shown.v == Some(settings::Route::Profile("ws-mv/st2", "cx-2"))) { panic("not shared, answered: its row there") }
+  sfbase::profile_move_finish_at("ws-mv/st2", "cx-2")
+  if !(sfbase::profile_moves.get() == []) { panic("held once its page is drawn") }
+  // (deleted after: the first, as ever)
+  list.set(profiles_moving([squatter, other]))
+  if !(shown.v == Some(settings::Route::ProfilesOverview)) { panic("deleted after the move: not the overview") }
+  // answered before Maple lists it (and Willow's drop): the new id held till it is
+  list.set(profiles_moving([("ws-mv/st1", "kx", "ws-mv/st1/kx"), other]))
+  sfbase::place_pick.put(k, settings::Route::Profile("ws-mv/st1", "kx"))
+  let seq = sfbase::profile_move_start(ws, "ws-mv/st1", "kx", "ws-mv/st2", account_key="ws-mv/st1/kx")
+  sfbase::profile_move_land(seq, "kx")
+  sfbase::place_pick.put(k, settings::Route::Profile("ws-mv/st2", "kx"))
+  list.set(profiles_moving([other]))
+  if !(shown.v == Some(settings::Route::Profile("ws-mv/st2", "kx"))) { panic("answered first: its page where it went, held") }
+  list.set(profiles_moving([("ws-mv/st2", "kx", "ws-mv/st2/kx"), other]))
+  if !(shown.v == Some(settings::Route::Profile("ws-mv/st2", "kx"))) { panic("answered first, then listed") }
+  sfbase::profile_move_clear(seq)
+  // shared: Willow keeps a copy (one row, the host's now, keyed by its share), found once answered
+  list.set(profiles_moving([("ws-mv/st1", "cc", "share:sh1"), other]))
+  sfbase::place_pick.put(k, settings::Route::Profile("ws-mv/st1", "cc"))
+  let seq = sfbase::profile_move_start(ws, "ws-mv/st1", "cc", "ws-mv/st2", account_key="share:sh1")
+  list.set(profiles_moving([("ws-mv/st2", "cc-2", "share:sh1"), other]))
+  if !(shown.v == Some(settings::Route::Profile("ws-mv/st1", "cc"))) { panic("shared, before the answer: moved on") }
+  sfbase::profile_move_land(seq, "")
+  if !(shown.v == Some(settings::Route::Profile("ws-mv/st2", "cc-2"))) { panic("shared, a station from before: by its share") }
+  sfbase::profile_move_clear(seq)
+  // a station from before (no id said), its id taken there by another account, a key's (no key of its own): held
+  list.set(profiles_moving([("ws-mv/st1", "k1", "ws-mv/st1/k1"), ("ws-mv/st2", "k1", "ws-mv/st2/k1"), other]))
+  sfbase::place_pick.put(k, settings::Route::Profile("ws-mv/st1", "k1"))
+  let seq = sfbase::profile_move_start(ws, "ws-mv/st1", "k1", "ws-mv/st2", account_key="ws-mv/st1/k1")
+  list.set(profiles_moving([("ws-mv/st2", "k1", "ws-mv/st2/k1"), other]))
+  if !(shown.v == Some(settings::Route::Profile("ws-mv/st1", "k1"))) { panic("before the answer: another account of the same id taken for it") }
+  sfbase::profile_move_clear(seq)
+  // refused: let go, Willow still has it
+  list.set(profiles_moving([("ws-mv/st1", "cx", "sub:codex:a@example.com"), other]))
+  sfbase::place_pick.put(k, settings::Route::Profile("ws-mv/st1", "cx"))
+  let seq = sfbase::profile_move_start(ws, "ws-mv/st1", "cx", "ws-mv/st2")
+  sfbase::profile_move_clear(seq)
+  if !(shown.v == Some(settings::Route::Profile("ws-mv/st1", "cx"))) { panic("refused: its page") }
+  // another page picked while it moves: the move holds nothing of it
+  let seq = sfbase::profile_move_start(ws, "ws-mv/st1", "cx", "ws-mv/st2", account_key="sub:codex:a@example.com")
+  sfbase::place_pick.put(k, settings::Route::ProfilesOverview)
+  list.set(profiles_moving([("ws-mv/st2", "cx", "sub:codex:a@example.com"), other]))
+  if !(shown.v == Some(settings::Route::ProfilesOverview)) { panic("another page picked: taken from it") }
+  sfbase::profile_move_clear(seq)
+  sfbase::place_pick.remove(k, loc="src/sfdesk/place_profiles_kept_wbtest.pion:2@stillfail")
+  stop()
+}

@@ -369,6 +369,8 @@ pub async fn bind_endpoint(
         .secret_key(cfg.secret_key)
         .alpns(vec![RESCUE_ALPN.to_vec()])
         .relay_mode(relay_mode)
+        .home_on_every_relay()
+        .net_report_config(iroh::NetReportConfig::minimal())
         .transport_config(rescue_transport_config());
     if let Some(addr) = cfg.bind_addr {
         builder = builder

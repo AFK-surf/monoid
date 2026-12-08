@@ -77,51 +77,73 @@ test "parity(search-history-bounded): 16 MiB growing file budget stop, 3 MiB lon
   let client = builders_core::ShellClient::new()
   let finder = locate::Finder::new(client, "/")
 
-  // 1. 16 MiB growing file stops after first chunk read when budget expires -> hits:[], left:1, more:true.
+  // 1. 16 MiB growing file stops after first chunk read when budget expires -> hits:[], left:1, more:true, reads==1.
   let chunk1m = sphl_repeat("a", 1048576)
   let sb16 = StringBuilder::new()
   for _ in 0..<16 { sb16.write_string(chunk1m) }
   sph_write(file, sb16.to_string())
 
+  let t0 = Some(fn() -> Int64 { 0L })
+  let t2 = Some(fn() -> Int64 { 2L })
+  let mut reads1 = 0
+  let count1 = Some(fn() -> Unit { reads1 += 1 })
   let st1 = builders_search::HistoriesStepper::new(dir, "/", ["needle"], asker, 5, 0, 0L, until_ms=Some(1L))
   // Step 1: P12 session pause; Step 2: P11 first chunk read of 16 MiB file.
-  match builders_search::hist_step_prod(st1, db, client, finder, false, now_override=Some(0L)) {
+  match builders_search::hist_step_prod(st1, db, client, finder, false, now_override=t0, on_text_read=count1) {
     builders_search::HistStepResult::Yielded => ()
     _ => panic("expected P12 yield")
   }
-  match builders_search::hist_step_prod(st1, db, client, finder, false, now_override=Some(0L)) {
+  match builders_search::hist_step_prod(st1, db, client, finder, false, now_override=t0, on_text_read=count1) {
     builders_search::HistStepResult::Yielded => ()
     _ => panic("expected P11 yield after first chunk")
   }
   // Expire budget right after first chunk -> stops immediately without reading rest of 16 MiB file.
-  match builders_search::hist_step_prod(st1, db, client, finder, false, now_override=Some(2L)) {
+  match builders_search::hist_step_prod(st1, db, client, finder, false, now_override=t2, on_text_read=count1) {
     builders_search::HistStepResult::Finished(Some(grp)) => {
       debug_assert(grp.contains("\"hits\":[]") && grp.contains("\"more\":true") && grp.contains("\"left\":1"), "16 MiB budget stop: " + grp)
     }
     _ => panic("expected partial Finished(Some) on 16 MiB budget stop")
   }
+  debug_assert(reads1 == 1, "16 MiB budget stop must perform exactly 1 text.next read, got " + reads1.to_string())
 
-  // 2. Cancelled history search stops in current 16 MiB file with 'the search took too long'.
+  // Negative control: without budget expiry, a second P11 step performs a 2nd text.next read.
+  let mut reads_neg = 0
+  let count_neg = Some(fn() -> Unit { reads_neg += 1 })
+  let st_neg = builders_search::HistoriesStepper::new(dir, "/", ["needle"], asker, 5, 0, 0L, until_ms=Some(10000L))
+  match builders_search::hist_step_prod(st_neg, db, client, finder, false, now_override=t0, on_text_read=count_neg) { builders_search::HistStepResult::Yielded => (); _ => panic("neg p12") }
+  match builders_search::hist_step_prod(st_neg, db, client, finder, false, now_override=t0, on_text_read=count_neg) { builders_search::HistStepResult::Yielded => (); _ => panic("neg p11-1") }
+  match builders_search::hist_step_prod(st_neg, db, client, finder, false, now_override=t0, on_text_read=count_neg) { builders_search::HistStepResult::Yielded => (); _ => panic("neg p11-2") }
+  debug_assert(reads_neg == 2, "negative control without expiry must perform 2 reads, got " + reads_neg.to_string())
+  let _ = builders_search::hist_step_prod(st_neg, db, client, finder, true, now_override=t0, on_text_read=count_neg)
+
+  // 2. Cancelled history search stops in current 16 MiB file with 'the search took too long', reads==1.
+  let mut reads2 = 0
+  let count2 = Some(fn() -> Unit { reads2 += 1 })
   let st2 = builders_search::HistoriesStepper::new(dir, "/", ["needle"], asker, 5, 0, 0L, until_ms=Some(10000L))
-  match builders_search::hist_step_prod(st2, db, client, finder, false, now_override=Some(0L)) { builders_search::HistStepResult::Yielded => (); _ => panic("c p12") }
-  match builders_search::hist_step_prod(st2, db, client, finder, false, now_override=Some(0L)) { builders_search::HistStepResult::Yielded => (); _ => panic("c p11") }
-  match builders_search::hist_step_prod(st2, db, client, finder, true, now_override=Some(0L)) {
+  match builders_search::hist_step_prod(st2, db, client, finder, false, now_override=t0, on_text_read=count2) { builders_search::HistStepResult::Yielded => (); _ => panic("c p12") }
+  match builders_search::hist_step_prod(st2, db, client, finder, false, now_override=t0, on_text_read=count2) { builders_search::HistStepResult::Yielded => (); _ => panic("c p11") }
+  match builders_search::hist_step_prod(st2, db, client, finder, true, now_override=t0, on_text_read=count2) {
     builders_search::HistStepResult::Failed(e) => debug_assert(e.contains("the search took too long"), "cancel err: " + e)
     _ => panic("expected cancel error in 16 MiB file")
   }
+  debug_assert(reads2 == 1, "mid-file cancel must perform exactly 1 text.next read, got " + reads2.to_string())
 
-  // 3. 3 MiB long line with 'needle' stops before parse when budget expires -> hits:[], left:1, more:true.
+  // 3. 3 MiB long line with 'needle' stops before parse when budget expires -> hits:[], left:1, more:true, reads==1.
   let long_text = "needle " + chunk1m + chunk1m + chunk1m
   sph_write(file, "{\"type\":\"assistant\",\"timestamp\":\"2026-10-18T08:00:00Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"" + long_text + "\"}]}}\n")
+  let mut reads3 = 0
+  let count3 = Some(fn() -> Unit { reads3 += 1 })
+  let clock3 = Some(fn() -> Int64 { if reads3 > 0 { 2L } else { 0L } })
   let st3 = builders_search::HistoriesStepper::new(dir, "/", ["needle"], asker, 5, 0, 0L, until_ms=Some(1L))
-  match builders_search::hist_step_prod(st3, db, client, finder, false, now_override=Some(0L)) { builders_search::HistStepResult::Yielded => (); _ => panic("l p12") }
-  // Advance clock to 2L so budget expires as soon as mentions/parse checks keep_with.
-  match builders_search::hist_step_prod(st3, db, client, finder, false, now_override=Some(2L)) {
+  match builders_search::hist_step_prod(st3, db, client, finder, false, now_override=clock3, on_text_read=count3) { builders_search::HistStepResult::Yielded => (); _ => panic("l p12") }
+  // Step 2 reads the first chunk (reads3 becomes 1 -> clock3 immediately returns 2L > 1L) and stops before parsing the 3 MiB line.
+  match builders_search::hist_step_prod(st3, db, client, finder, false, now_override=clock3, on_text_read=count3) {
     builders_search::HistStepResult::Finished(Some(grp)) => {
       debug_assert(grp.contains("\"hits\":[]") && grp.contains("\"more\":true") && grp.contains("\"left\":1"), "3 MiB long line stop: " + grp)
     }
     _ => panic("expected partial Finished(Some) on 3 MiB long line")
   }
+  debug_assert(reads3 == 1, "3 MiB long line stop must perform exactly 1 text.next read, got " + reads3.to_string())
 
   // 4. 12-step history pagination offset=3 limit=2 returns original step numbers [8, 7], more:true, left:0.
   let sb12 = StringBuilder::new()

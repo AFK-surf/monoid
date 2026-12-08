@@ -9,8 +9,8 @@ import "ui"
 ///|
 /// A run of its own: a window with nothing in it.
 fn ker_run() -> ui::Tester {
-  set_words(fn(key, _) { key })
   let t = ui::Tester::new(fn(_c) { }, w=400.0, h=300.0, platform=0, loc="src/controls/kept_each_run_wbtest.mbt:11:11-11:69@ui")
+  set_words(fn(key, _) { key })
   t.check_looks(false)
   t.draw()
   t

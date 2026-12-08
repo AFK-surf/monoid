@@ -374,3 +374,134 @@ test "rihc parity(messages-page-legacy-letters, legacy-said, unprepared-said & o
   db.close()
   rihc_rm(dir)
 }
+
+test "rihc parity(chat-share-index): empty DB zero write tx, XShares::shares() drains 65 post-startup dirty shares without wait_key, and fg_writes yields ChatShare" {
+  // 1) P1-1 + P1-2: empty DB startup writes nothing; post-startup XShares::shares() re-schedules KEY_CHAT_SHARE.
+  let (dir, x, _, _) = xs_harness("share-idx-drain")
+  let path = dir + "/stillfail.db"
+  debug_assert(read_indexes(x.db).is_ok(), "read_indexes before startup pre-enqueue")
+  let obs = match sql_db::Db::attach(path, wait_ms=2000) { Ok(d) => d; Err(e) => panic("attach obs: " + e.message) }
+  let dv0 = match obs.first("PRAGMA data_version", []) {
+    Ok(Some(r)) => int_column(r, "data_version")
+    _ => -1L
+  }
+  let parent = host_runtime::CancelToken::new()
+  let b = ReadIndexBuilder::new(path, parent, handover_open=true)
+  set_active_read_index_builder(Some(b))
+  b.enqueue_keys(startup_preenqueue_keys())
+  let _ = rihc_drain(b, x.db)
+  let dv1 = match obs.first("PRAGMA data_version", []) {
+    Ok(Some(r)) => int_column(r, "data_version")
+    _ => -2L
+  }
+  debug_assert(dv0 > 0L && dv0 == dv1, "empty DB startup ChatShare pre-enqueue must perform 0 write tx")
+  debug_assert(match x.db.has_schema("table", "chat_share_index_meta") { Ok(false) => true; _ => false }, "chat_share_index_meta must not be created on empty DB")
+
+  // Add 65 shares after startup, then call normal XShares::shares() (no wait_key).
+  let now = x.now()
+  for i in 0..<65 {
+    let key = "sh-a-" + i.to_string()
+    xs_session(x.db, key, None, "lin@example.com")
+    debug_assert(station_store::set_chat_share(x.db, key, [("w2", "W2")], false, "lin@example.com", None, now).is_ok(), "set share a")
+  }
+  let got1 = x.shares()
+  debug_assert(got1.length() == 65, "XShares::shares() returns 65 live shares")
+  debug_assert(rihc_drain(b, x.db) >= 1, "normal XShares::shares() must schedule KEY_CHAT_SHARE")
+  debug_assert(match x.db.first("SELECT phase FROM chat_share_index_meta WHERE id=1", []) { Ok(Some(r)) => int_column(r, "phase") == 1L; _ => false }, "chat_share_index_meta phase=1")
+  debug_assert(match x.db.first("SELECT COUNT(*) AS c FROM chat_share_dirty", []) { Ok(Some(r)) => int_column(r, "c") == 0L; _ => false }, "all dirty drained after first 65")
+  debug_assert(match x.db.first("SELECT COUNT(*) AS c FROM chat_share_targets", []) { Ok(Some(r)) => int_column(r, "c") == 65L; _ => false }, "65 indexed targets")
+
+  // Add 65 MORE shares after phase=1 (creating 65 dirty rows), then call normal XShares::shares() (no wait_key).
+  for i in 0..<65 {
+    let key = "sh-b-" + i.to_string()
+    xs_session(x.db, key, None, "lin@example.com")
+    debug_assert(station_store::set_chat_share(x.db, key, [("w2", "W2")], false, "lin@example.com", None, now).is_ok(), "set share b")
+  }
+  debug_assert(match x.db.first("SELECT COUNT(*) AS c FROM chat_share_dirty", []) { Ok(Some(r)) => int_column(r, "c") == 65L; _ => false }, "65 dirty keys before XShares::shares()")
+  let got2 = x.shares()
+  debug_assert(got2.length() == 130, "XShares::shares() returns 130 live shares")
+  debug_assert(rihc_drain(b, x.db) >= 2, "normal XShares::shares() must re-schedule KEY_CHAT_SHARE to drain 65 dirty keys in >=2 batches")
+  debug_assert(match x.db.first("SELECT COUNT(*) AS c FROM chat_share_dirty", []) { Ok(Some(r)) => int_column(r, "c") == 0L; _ => false }, "all 65 post-startup dirty keys drained automatically")
+  debug_assert(match x.db.first("SELECT COUNT(*) AS c FROM chat_share_targets", []) { Ok(Some(r)) => int_column(r, "c") == 130L; _ => false }, "130 indexed targets")
+
+  clear_active_read_index_builder(path)
+  b.stop()
+  obs.close()
+  x.db.close()
+  rihc_rm(dir)
+
+  // 2) P1-3 + P2 threshold: <= 32 rows does NOT create chat_share_index_meta; 33rd row triggers install;
+  //    fg_writes > 0 yields ChatShare without creating/writing chat_share_index_meta.
+  let dir2 = rihc_dir("share-fg-yield")
+  let path2 = dir2 + "/stillfail.db"
+  let db2 = rihc_open_db(path2)
+  for i in 0..<32 {
+    let key = "small-" + i.to_string()
+    debug_assert(db2.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES(?1,'ember',?1,'claude','cc','/w',?1,1,1,'w1')", [base_codec::json_str(key)]).is_ok(), "small session")
+    debug_assert(station_store::set_chat_share(db2, key, [("w2", "W2")], false, "lin@example.com", None, 1000L).is_ok(), "seed small share")
+  }
+  let b2 = ReadIndexBuilder::new(path2, parent, handover_open=true)
+  let cc = builders_requested::Cc::new()
+  match b2.run_work_with(db2, ReadIndexWork::ChatShare, cc) {
+    Ok(true) => ()
+    _ => panic("expected Ok(true) for <= 32 shares")
+  }
+  debug_assert(match db2.has_schema("table", "chat_share_index_meta") { Ok(false) => true; _ => false }, "<= 32 shares must not create chat_share_index_meta")
+  // Add 33rd share -> exceeds threshold (LIMIT 1 OFFSET 32), but fg_writes=1 must yield without creating meta.
+  debug_assert(db2.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('small-32','ember','small-32','claude','cc','/w','small-32',1,1,'w1')", []).is_ok(), "33rd session")
+  debug_assert(station_store::set_chat_share(db2, "small-32", [("w2", "W2")], false, "lin@example.com", None, 1000L).is_ok(), "seed 33rd share")
+  b2.fg_writes.store(1)
+  match b2.run_work_with(db2, ReadIndexWork::ChatShare, cc) {
+    Ok(false) => ()
+    _ => panic("expected Ok(false) when fg_writes=1")
+  }
+  debug_assert(match db2.has_schema("table", "chat_share_index_meta") { Ok(false) => true; _ => false }, "fg_writes=1 must prevent ChatShare from creating chat_share_index_meta")
+  b2.fg_writes.store(0)
+  match b2.run_work_with(db2, ReadIndexWork::ChatShare, cc) {
+    Ok(true) => ()
+    _ => panic("expected Ok(true) when fg_writes=0")
+  }
+  debug_assert(match db2.has_schema("table", "chat_share_index_meta") { Ok(true) => true; _ => false }, "33 shares with fg_writes=0 allows ChatShare to create chat_share_index_meta")
+  b2.stop()
+  db2.close()
+  rihc_rm(dir2)
+}
+
+test "r2-overlap share read after worker final clean probe must survive acknowledgement" {
+  let (dir, x, _, _) = xs_harness("r2-overlap")
+  let path = dir + "/stillfail.db"
+  let db = match sql_db::Db::attach(path, wait_ms=2000) { Ok(d) => d; Err(e) => panic(e.message) }
+  let b = ReadIndexBuilder::new(path, host_runtime::CancelToken::new(), handover_open=true)
+  set_active_read_index_builder(Some(b))
+  let now = x.now()
+  for i in 0..<33 {
+    let k = "before-" + i.to_string()
+    xs_session(x.db, k, None, "lin@example.com")
+    debug_assert(station_store::set_chat_share(x.db, k, [("w2", "W2")], false, "lin@example.com", None, now).is_ok(), "seed")
+  }
+  let _ = x.shares()
+  let _ = rihc_drain(b, db)
+  let hits = AtomicInt::new(0)
+  db.set_query_observer(Some(fn(sql : String, _params : Array[base_codec::Json], rows : Int, _cost : Int) -> Unit {
+    if sql == "SELECT 1 FROM chat_share_dirty LIMIT 1" && rows == 0 && hits.fetch_add(1) == 0 {
+      for i in 0..<65 {
+        let k = "after-" + i.to_string()
+        xs_session(x.db, k, None, "lin@example.com")
+        debug_assert(station_store::set_chat_share(x.db, k, [("w2", "W2")], false, "lin@example.com", None, now).is_ok(), "add")
+      }
+      debug_assert(x.shares().length() == 98, "normal read sees all 98")
+    }
+  }))
+  let _ = x.shares()
+  let _ = rihc_drain(b, db)
+  db.set_query_observer(None)
+  let _ = rihc_drain(b, db)
+  let dirty = ap_count(db, "SELECT COUNT(*) AS n FROM chat_share_dirty", [])
+  debug_assert(hits.load() > 0, "clean check observed")
+  clear_active_read_index_builder(path)
+  b.stop()
+  db.close()
+  x.db.close()
+  rihc_rm(dir)
+  debug_assert(dirty == 0L, "dirty keys after second normal read and drain: " + dirty.to_string())
+}

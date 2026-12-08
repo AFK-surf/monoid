@@ -6,6 +6,7 @@
 
 import "base_codec"
 import "host_connects"
+import "host_runtime"
 import "host_shim"
 import "sql_db"
 import "station_store"
@@ -300,6 +301,194 @@ test "parity(manual-archive-mention): manual unarchive follow-up, both connect a
     Ok(ks) => mam_assert(ks.length() == 1 && ks[0] == k500, "restored chat accepts person message")
     Err(e) => panic("restored chat refused: " + e.message)
   }
+
+  store.close()
+}
+
+fn mam_merged_text(db : sql_db::Db, thread_ts : String, msg_ts : String) -> String {
+  let tid = match db.first("SELECT id FROM threads WHERE thread_ts=?1 LIMIT 1", [base_codec::json_str(thread_ts)]) {
+    Ok(Some(r)) => station_store::json_i64(sql_db::row_val(r, "id")).unwrap_or(0L)
+    _ => panic("missing thread " + thread_ts)
+  }
+  let orig = match db.first("SELECT n, text FROM entries WHERE thread=?1 AND ts=?2 AND kind='message' LIMIT 1", [sql_db::int64_to_json(tid), base_codec::json_str(msg_ts)]) {
+    Ok(Some(r)) => r
+    _ => panic("missing message " + msg_ts)
+  }
+  let n = station_store::json_i64(sql_db::row_val(orig, "n")).unwrap_or(0L)
+  match db.first("SELECT text FROM entries WHERE thread=?1 AND target=?2 AND n>?2 AND kind='edit' ORDER BY n DESC LIMIT 1", [sql_db::int64_to_json(tid), sql_db::int64_to_json(n)]) {
+    Ok(Some(r)) => text_column(r, "text")
+    _ => text_column(orig, "text")
+  }
+}
+
+test "parity(manual-archive-mention): quoted-message late completion preserves platform edits and deferred files without waking archived bot" {
+  let dir = station_sys::tmpdir() + "/mam5-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()
+  mam_assert(station_sys::mkdir_p(dir), "mkdir tmp")
+  let store = match station_store::Store::open(":memory:") { Ok(s) => s; Err(e) => panic(e.message) }
+  let db = store.db
+
+  // Case A (154-175): archived cl sees mention of gpt first without quote/files; gpt sees it second with quote + files (twice -> idempotent).
+  mam_assert(handle_connect_inbound_in_db(db, dir, Some("ws1"), 1000L, mam_ev("cl", "800.1", "800.1", "<@UBOT> start", true)) == Ok(true), "cl start")
+  let k_cl = "cl:C1:800.1"
+  let _ = db.run("UPDATE sessions SET archived_at=1500, archived_by='manual' WHERE key=?1", [base_codec::json_str(k_cl)])
+  let fjson = "[{\"id\":\"F1\",\"name\":\"F1.txt\",\"size\":7,\"url\":\"https://files.slack.com/F1\"}]"
+  let qfjson = "[{\"id\":\"QF1\",\"name\":\"Q1.txt\",\"size\":4,\"url\":\"https://files.slack.com/QF1\"}]"
+  mam_assert(
+    handle_connect_inbound_in_db(db, dir, Some("ws1"), 2000L, mam_ev("cl", "800.1", "800.2", "<@UGPT> look at this", false, files_json=fjson), quoted="5.5", quoted_text="the quoted words") == Ok(false),
+    "cl record_only",
+  )
+  mam_assert(mam_merged_text(db, "800.1", "800.2") == "<@UGPT> look at this", "record_only stores unquoted text")
+  mam_assert(
+    handle_connect_inbound_in_db(db, dir, Some("ws1"), 2001L, mam_ev("gpt", "800.1", "800.2", "<@UGPT> look at this", true, files_json=fjson), quoted="5.5", quoted_text="the quoted words", quoted_files_json=qfjson) == Ok(true),
+    "gpt brings quote + files",
+  )
+  // Duplicate delivery from gpt stays idempotent.
+  mam_assert(
+    handle_connect_inbound_in_db(db, dir, Some("ws1"), 2002L, mam_ev("gpt", "800.1", "800.2", "<@UGPT> look at this", true, files_json=fjson), quoted="5.5", quoted_text="the quoted words", quoted_files_json=qfjson) == Ok(true),
+    "gpt duplicate idempotent",
+  )
+  mam_assert(mam_merged_text(db, "800.1", "800.2") == "> the quoted words\n\n<@UGPT> look at this", "quote prepended once")
+  mam_assert(mam_is_archived(db, k_cl) && mam_archived_by(db, k_cl) == "manual", "cl stays manually archived")
+  let df_a = match db.first("SELECT COUNT(*) AS n FROM deferred_files WHERE file_id IN ('F1','QF1')", []) {
+    Ok(Some(r)) => station_store::json_i64(sql_db::row_val(r, "n")).unwrap_or(0L)
+    _ => 0L
+  }
+  mam_assert(df_a == 2L, "both message and quoted deferred files preserved")
+
+  // Case B (177-197): message recorded while archived, edited on platform before gpt arrives, keeps edit + quote + deferred files.
+  for with_quote in [false, true] {
+    let ts_root = if with_quote { "810.1" } else { "811.1" }
+    let ts_msg = if with_quote { "810.2" } else { "811.2" }
+    let fid = if with_quote { "F_WQ" } else { "F_NQ" }
+    let fj = "[{\"id\":\"" + fid + "\",\"name\":\"" + fid + ".txt\",\"size\":7,\"url\":\"https://files.slack.com/" + fid + "\"}]"
+    mam_assert(handle_connect_inbound_in_db(db, dir, Some("ws1"), 1000L, mam_ev("cl", ts_root, ts_root, "<@UBOT> start", true)) == Ok(true), "cl start B")
+    let _ = db.run("UPDATE sessions SET archived_at=1500, archived_by='manual' WHERE key=?1", [base_codec::json_str("cl:C1:" + ts_root)])
+    mam_assert(handle_connect_inbound_in_db(db, dir, Some("ws1"), 2000L, mam_ev("cl", ts_root, ts_msg, "<@UGPT> look at this", false, files_json=fj)) == Ok(false), "cl record_only B")
+    // Platform edit arrives before gpt's connect sees the mention.
+    let edit_ev = host_connects::ConnectInboundEvent::{
+      connect_id: "cl", kind: "slack-edit", surface: "slack:T1", workspace: "ws1",
+      channel: "C1", thread_ts: ts_root, message_ts: ts_msg, author: "U1",
+      text: "<@UGPT> look at THAT instead", is_mention: false, bind_runtime: "claude", bind_profile: "cc",
+      attachments: None, ack: None, files_json: "", explicit_runtime: "", explicit_model: "", quoted: "",
+    }
+    mam_assert(handle_connect_inbound_in_db(db, dir, Some("ws1"), 2100L, edit_ev).is_ok(), "platform edit applied")
+    let qid = if with_quote { "5.5" } else { "" }
+    let qtxt = if with_quote { "the quoted words" } else { "" }
+    mam_assert(
+      handle_connect_inbound_in_db(db, dir, Some("ws1"), 2200L, mam_ev("gpt", ts_root, ts_msg, "<@UGPT> look at this", true, files_json=fj), quoted=qid, quoted_text=qtxt) == Ok(true),
+      "gpt mention completes B",
+    )
+    let expected = if with_quote { "> the quoted words\n\n<@UGPT> look at THAT instead" } else { "<@UGPT> look at THAT instead" }
+    let got = mam_merged_text(db, ts_root, ts_msg)
+    mam_assert(got == expected, "edit preserved (with_quote=" + with_quote.to_string() + "): got=" + got)
+    let df_b = match db.first("SELECT COUNT(*) AS n FROM deferred_files WHERE file_id=?1", [base_codec::json_str(fid)]) {
+      Ok(Some(r)) => station_store::json_i64(sql_db::row_val(r, "n")).unwrap_or(0L)
+      _ => 0L
+    }
+    mam_assert(df_b == 1L, "deferred file kept after edit+quote")
+  }
+
+  store.close()
+}
+
+test "parity(manual-archive-mention): cold workspace restore barrier blocks chat_history fetch across threads until single-flight restore finishes" {
+  let stop = host_runtime::CancelToken::new()
+  let dir = station_sys::tmpdir() + "/mam6-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()
+  mam_assert(station_sys::mkdir_p(dir), "mkdir tmp")
+  let store = match station_store::Store::open(dir + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
+  let db = store.db
+
+  // Single-session connect across two channels C1 and C2, archived by hand, then restored by mentions.
+  let single_desc = base_codec::json_obj([("mode", base_codec::json_str("single-session"))])
+  mam_assert(handle_connect_inbound_in_db(db, dir, Some("ws1"), 1000L, mam_ev("team", "900.1", "900.1", "<@UTEAM> build A", true, channel="C1"), hub_description=single_desc) == Ok(true), "team start")
+  let team_key = match db.first("SELECT session_key FROM bindings WHERE connect='team'", []) {
+    Ok(Some(r)) => text_column(r, "session_key")
+    _ => panic("missing team binding")
+  }
+  let _ = db.run("UPDATE sessions SET archived_at=1500, archived_by='manual' WHERE key=?1", [base_codec::json_str(team_key)])
+  let f1 = "[{\"id\":\"F1\",\"name\":\"F1.txt\",\"size\":7,\"url\":\"https://files.slack.com/F1\"}]"
+  let f2 = "[{\"id\":\"F2\",\"name\":\"F2.txt\",\"size\":7,\"url\":\"https://files.slack.com/F2\"}]"
+  mam_assert(handle_connect_inbound_in_db(db, dir, Some("ws1"), 2000L, mam_ev("team", "900.1", "900.2", "<@UTEAM> first", true, channel="C1", files_json=f1), hub_description=single_desc) == Ok(true), "C1 mention restores")
+  mam_assert(handle_connect_inbound_in_db(db, dir, Some("ws1"), 2001L, mam_ev("team", "901.1", "901.1", "<@UTEAM> second", true, channel="C2", files_json=f2), hub_description=single_desc) == Ok(true), "C2 mention")
+  mam_assert(!mam_is_archived(db, team_key), "shown at once before restore finishes")
+
+  // 1) An in-flight restore (started by begin_restore) blocks fetches from both C1 and C2 until settle_restore_state releases them.
+  let held = RESTORES.lock()
+  held.set(team_key, "")
+  RESTORES.unlock()
+  let ch_c1 = match try_enter_restore_barrier(team_key) {
+    RestoreBarrier::Wait(ch) => ch
+    RestoreBarrier::Ready => panic("C1 fetch must wait while restore is in flight")
+  }
+  let ch_c2 = match try_enter_restore_barrier(team_key) {
+    RestoreBarrier::Wait(ch) => ch
+    RestoreBarrier::Ready => panic("C2 fetch must wait while restore is in flight")
+  }
+  mam_assert(ch_c1.recv_timeout(0L) is Err(_), "C1 blocked before restore finishes")
+  mam_assert(ch_c2.recv_timeout(0L) is Err(_), "C2 blocked before restore finishes")
+
+  // Release restore: both threads' fetches unblock immediately with Ok(()).
+  let _ = settle_restore_state(team_key, Ok(()))
+  mam_assert(ch_c1.recv_timeout(0L) == Ok(Some(Ok(()))), "C1 unblocked on restore completion")
+  mam_assert(ch_c2.recv_timeout(0L) == Ok(Some(Ok(()))), "C2 unblocked on restore completion")
+
+  // 2) With no restore in flight, wait_session_restore returns Ok(()) immediately.
+  mam_assert(wait_session_restore(stop, team_key) == Ok(()), "no in-flight restore passes immediately")
+
+  // 3) Failed restore propagates its error to waiting fetches.
+  let err_key = team_key + ":err"
+  let held2 = RESTORES.lock()
+  held2.set(err_key, "")
+  RESTORES.unlock()
+  let ch_err = match try_enter_restore_barrier(err_key) {
+    RestoreBarrier::Wait(ch) => ch
+    RestoreBarrier::Ready => panic("err_key fetch must wait while restore is in flight")
+  }
+  let _ = settle_restore_state(err_key, Err("disk full"))
+  mam_assert(ch_err.recv_timeout(0L) == Ok(Some(Err("disk full"))), "restore error propagated to waiters")
+  let held3 = RESTORES.lock()
+  let _ = held3.remove(err_key)
+  RESTORES.unlock()
+
+  // 4) Backward-compatibility for legacy per-connect workspace-suffixed surface (`slack:T1@ws1:cl`)
+  // alongside shared `slack:T1` for same-workspace connects and isolation for another workspace (`ws2`).
+  let legacy_db = match station_store::Store::open(":memory:") { Ok(s) => s; Err(e) => panic(e.message) }
+  let ldb = legacy_db.db
+  let leg_tid = match ldb.first("INSERT INTO threads(surface,channel,thread_ts,created_by,created_at) VALUES('slack:T1@ws1:cl','C1','950.1','u1',1000) RETURNING id", []) {
+    Ok(Some(r)) => station_store::json_i64(sql_db::row_val(r, "id")).unwrap_or(0L)
+    _ => panic("insert legacy thread")
+  }
+  let _ = ldb.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('cl:C1:950.1','cl','cl:C1:950.1','claude','cc','/w','tok',1000,1000,'ws1')", [])
+  let _ = station_store::join_thread(ldb, leg_tid, "cl:C1:950.1", "cl", 1000L)
+  let (leg_hit, _) = match find_workspace_thread_in_tx(ldb, "slack:T1", "C1", "950.1", "ws1", "ws1", "cl") {
+    Ok(v) => v
+    Err(e) => panic("legacy lookup failed: " + e.message)
+  }
+  mam_assert(leg_hit == Some((leg_tid, "")), "legacy slack:T1@ws1:cl thread still found")
+  // Different workspace ws2 does NOT match ws1's legacy thread.
+  let (ws2_hit, _) = match find_workspace_thread_in_tx(ldb, "slack:T1", "C1", "950.1", "ws2", "ws1", "cl") {
+    Ok(v) => v
+    Err(e) => panic("ws2 lookup failed: " + e.message)
+  }
+  mam_assert(ws2_hit.is_none(), "ws2 isolated from ws1 legacy thread")
+  // Shared `slack:T1` thread: same-workspace gpt finds it; ws2 is isolated onto its own scoped surface.
+  let sh_tid = match ldb.first("INSERT INTO threads(surface,channel,thread_ts,created_by,created_at) VALUES('slack:T1','C1','951.1','u1',1000) RETURNING id", []) {
+    Ok(Some(r)) => station_store::json_i64(sql_db::row_val(r, "id")).unwrap_or(0L)
+    _ => panic("insert shared thread")
+  }
+  let _ = ldb.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('cl:C1:951.1','cl','cl:C1:951.1','claude','cc','/w','tok2',1000,1000,'ws1')", [])
+  let _ = station_store::join_thread(ldb, sh_tid, "cl:C1:951.1", "cl", 1000L)
+  let (gpt_hit, _) = match find_workspace_thread_in_tx(ldb, "slack:T1", "C1", "951.1", "ws1", "ws1", "gpt") {
+    Ok(v) => v
+    Err(e) => panic("gpt lookup failed: " + e.message)
+  }
+  mam_assert(gpt_hit == Some((sh_tid, "")), "same-workspace gpt shares slack:T1")
+  let (ws2_sh_hit, ws2_sh_surf) = match find_workspace_thread_in_tx(ldb, "slack:T1", "C1", "951.1", "ws2", "ws1", "cl") {
+    Ok(v) => v
+    Err(e) => panic("ws2 shared lookup failed: " + e.message)
+  }
+  mam_assert(ws2_sh_hit.is_none() && ws2_sh_surf.starts_with("slack:T1@ws2"), "ws2 isolated from ws1 slack:T1: " + ws2_sh_surf)
+  legacy_db.close()
 
   store.close()
 }

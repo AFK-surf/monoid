@@ -65,6 +65,12 @@ fn cloud_error_key(code : String) -> Option[String] {
     "too_many_rigs" => Some("core-misc.cloud.too_many_rigs")
     "invalid_session" => Some("core-misc.cloud.invalid_session")
     "rate_limited" => Some("core-misc.cloud.rate_limited")
+    "owner_invitation_needs_email" => Some("core-misc.cloud.owner_invitation_needs_email")
+    "referral_invalid" => Some("core-misc.cloud.referral_invalid")
+    "referral_self" => Some("core-misc.cloud.referral_self")
+    "referral_already_claimed" => Some("core-misc.cloud.referral_already_claimed")
+    "referral_cycle" => Some("core-misc.cloud.referral_cycle")
+    "referral_ineligible" => Some("core-misc.cloud.referral_ineligible")
     "not_beta" => Some("core-misc.cloud.not_beta")
     _ => None
   }
@@ -83,8 +89,16 @@ pub fn cloud_error(lang : String, origin : String, code : String) -> protocol::C
   protocol::CoreError::{ code: code, message: message }
 }
 
-/// A failure under the core (the network's, the host's) as people read it (`error.ts` `CoreError.plainly`).
+/// A failure under the core (the network's, the host's) as people read it (`error.ts` `CoreError.plainly`). The Hub's
+/// word that a station sleeps, or could not be woken, keeps its own code and words (`hub-wire.ts` `sleepingError`,
+/// `wakeFailed`): never a failure of the host's.
 pub fn host_failure(lang : String, said : String) -> protocol::CoreError {
+  if said == "station_sleeping" {
+    return protocol::CoreError::{ code: "station_sleeping", message: i18n::tr(lang, "station.core.sleeping") }
+  }
+  if said == "station_wake_failed" {
+    return protocol::CoreError::{ code: "station_wake_failed", message: i18n::tr(lang, "station.core.wakeFailed") }
+  }
   let low = ascii_lower(said)
   let words = [
     "network", "connect", "dns", "resolve", "timed out", "timeout", "socket", "reset", "refused", "unreachable", "tls",

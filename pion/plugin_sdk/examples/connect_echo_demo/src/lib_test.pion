@@ -10,6 +10,7 @@ let MANIFEST : String =
 #|  "name": "Echo connect",
 #|  "summary": "Bridges a chat to an external WebSocket chat service, outbound only.",
 #|  "abi": "monoid-plugin-v1",
+#|  "apiVersions": { "connect": "v1alpha1" },
 #|  "wasm": { "file": "plugin.wasm", "sha256": "0000000000000000000000000000000000000000000000000000000000000000", "profile": "core1+bulk+signext" },
 #|  "contributes": { "connect": { "kind": "echo", "identityMode": "external" } },
 #|  "capabilities": {

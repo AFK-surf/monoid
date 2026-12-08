@@ -399,6 +399,29 @@ test("F2a: endSeq clamps end-based read advancement across catchup, tall message
   assert.deepEqual(attend.chat("ws/st", null, { ...chat(10, false, msgs(25)), thread: { id: 8, read: 10 } }).due, [{ read: { thread: 8, seq: 25 } }]);
 });
 
+test("its_end_laid_out_reads_past_entries_never_shown_but_never_past_a_message_not_laid_out", async () => {
+  const host = new FakeHost();
+  const attend = await run(Attend.load(host));
+  const msgs = (n: number) => Array.from({ length: n }, (_, i) => [i + 1, 0, false] as [number, number, boolean]);
+  // Messages 1-5 shown; entries 6-8 follow that are never shown (a letter, a notice folded away): the page at its end.
+  const view = (read: number, n: number, last: number, newer = false): J => ({ ...chat(read, false, msgs(n)), lastEntry: last, newer });
+  // 1. The newest shown (5) not laid out yet (`endSeq` 4): read to 4 alone, never past a message not seen.
+  attend.focus(1, focus({ visible: true, focused: true, chat: { station: "ws/st", thread: 7, end: true, endSeq: 4 } }));
+  assert.deepEqual(attend.chat("ws/st", null, view(0, 5, 8)).due, [{ read: { thread: 7, seq: 4 } }]);
+  // 2. Laid out to its newest (`endSeq` 5): read to the last entry, 8, or its station keeps it unread for good.
+  attend.focus(1, focus({ chat: { station: "ws/st", thread: 7, end: true, endSeq: 5 } }));
+  assert.deepEqual(attend.chat("ws/st", null, view(4, 5, 8)).due, [{ read: { thread: 7, seq: 8 } }]);
+  // 3. A window short of its end (`newer`): its end is not the chat's, so nothing is read by it, the tail least of all.
+  attend.focus(2, focus({ visible: true, focused: true, chat: { station: "ws/st", thread: 9, end: true, endSeq: 5 } }));
+  assert.deepEqual(attend.chat("ws/st", null, { ...view(0, 5, 8, true), thread: { id: 9, read: 0 } }).due, []);
+  // 4. A client from before `endSeq`: its end shown is all laid out, as before, and the tail with it.
+  attend.focus(3, focus({ visible: true, focused: true, chat: { station: "ws/st", thread: 10, end: true } }));
+  assert.deepEqual(attend.chat("ws/st", null, { ...view(0, 5, 8), thread: { id: 10, read: 0 } }).due, [{ read: { thread: 10, seq: 8 } }]);
+  // 5. Only a message seen whole (`seen`, end not shown): never the tail.
+  attend.focus(4, focus({ visible: true, focused: true, chat: { station: "ws/st", thread: 11, end: false, seen: 5 } }));
+  assert.deepEqual(attend.chat("ws/st", null, { ...view(0, 5, 8), thread: { id: 11, read: 0 } }).due, [{ read: { thread: 11, seq: 5 } }]);
+});
+
 test("queued_agent_marks_started_immediately_and_keeps_it_into_running", async () => {
   const host = new FakeHost();
   const attend = await run(Attend.load(host));

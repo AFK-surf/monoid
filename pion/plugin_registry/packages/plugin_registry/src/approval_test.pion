@@ -47,19 +47,19 @@ test "approval: grants are a canonical, in-order subset of what the manifest ask
     Ok(m) => m
     Err(_) => panic("manifest")
   }
-  let all = full_grants(m)
+  let all = proto::full_grants(m)
   ck(all.starts_with("[{\"key\":\"tool\"") && all.contains("net.http") && all.contains("secret.inject"), "full: " + all)
-  ck(grants_within(m, all) is Ok(_), "all")
-  ck(grants_within(m, "[]") is Ok(_), "none")
+  ck(proto::grants_within(m, all) is Ok(_), "all")
+  ck(proto::grants_within(m, "[]") is Ok(_), "none")
   let ps = proto::permissions(m)
-  let some = grants_text([ps[0], ps[2]])
-  ck(grants_within(m, some) is Ok(_), "a subset in order")
-  refused(grants_within(m, grants_text([ps[2], ps[0]])), "order", "out of order")
-  refused(grants_within(m, grants_text([ps[0], ps[0]])), "manifest does not ask", "twice")
+  let some = proto::grants_text([ps[0], ps[2]])
+  ck(proto::grants_within(m, some) is Ok(_), "a subset in order")
+  refused(proto::grants_within(m, proto::grants_text([ps[2], ps[0]])), "order", "out of order")
+  refused(proto::grants_within(m, proto::grants_text([ps[0], ps[0]])), "manifest does not ask", "twice")
   let wider = all.replace("https://api.linear.app/*", "https://*/*")
-  refused(grants_within(m, wider), "manifest does not ask", "widened host")
-  refused(grants_within(m, all.replace("[{", "[ {")), "canonical", "spaced")
-  refused(grants_within(m, "{}"), "array", "object")
+  refused(proto::grants_within(m, wider), "manifest does not ask", "widened host")
+  refused(proto::grants_within(m, all.replace("[{", "[ {")), "canonical", "spaced")
+  refused(proto::grants_within(m, "{}"), "array", "object")
   let r = ok_or_panic(build_approval_request(WS, mtext, w, granted_caps=some), "subset card")
   ck(r.granted_caps == some && proto::tier_rank(r.tier) == 2, "a subset grant keeps the manifest's tier")
   refused(build_approval_request(WS, mtext, w, granted_caps=wider), "manifest does not ask", "card with a wider grant")
@@ -202,4 +202,68 @@ test "approval: a registry's head is taken in safe mode only under a current own
   // the head payload's fields cannot run into each other
   ck(crypto::sha256_hex(registry_head_payload(PluginRegistry::{ ..reg, workspace: "ws1" , epoch: 23L })) !=
     crypto::sha256_hex(registry_head_payload(PluginRegistry::{ ..reg, workspace: "ws12", epoch: 3L })), "NUL separated")
+}
+
+/// A plugin of one tool beside a view of a slot and a point this build does not know, module `sha`.
+fn mixed_manifest(sha : String) -> String {
+  "{\"schema\":1,\"id\":\"acme.mixed\",\"version\":\"1.0.0\",\"name\":\"Mixed\",\"abi\":\"monoid-plugin-v1\"," +
+  "\"wasm\":{\"file\":\"p.wasm\",\"sha256\":\"" + sha + "\"},\"apiVersions\":{\"tools\":\"v1.0\"}," +
+  "\"contributes\":{\"tools\":[{\"name\":\"ping\",\"description\":\"Pings.\"}],\"views\":[{\"slot\":\"future_slot\",\"title\":\"F\"}],\"future_panel\":{\"x\":1}}}"
+}
+
+test "approval: an entry a newer host approved of a mixed plugin loads here for what this build knows, granting nothing else" {
+  let w = plugin_module("mixed", 64)
+  let card = ok_or_panic(build_approval_request(WS, mixed_manifest(crypto::sha256_hex(w)), w), "card")
+  ck(card.granted_caps == "[{\"key\":\"tool\",\"params\":[\"ping\"]}]" && card.permissions.length() == 1, "this build's card asks for the tool alone: " + card.granted_caps)
+  // (as a host knowing both points approves it: their grants beside the tool's, the tier it reads for them)
+  let newer = "[{\"key\":\"ui.view\",\"params\":[\"future_slot\",\"F\"]},{\"key\":\"tool\",\"params\":[\"ping\"]},{\"key\":\"panel\",\"params\":[\"x\"]}]"
+  let e0 = entry_of_request(ApprovalRequest::{ ..card, granted_caps: newer, tier: proto::Tier::Tier3Privileged }, "sub_member", None)
+  let e = resigned(WS, e0, OWNER)
+  match verify_install(WS, e, w, locked()) {
+    Ok(m) => {
+      let eff = ok_or_panic(proto::effective_of_grants(m, e.granted_caps), "keys")
+      ck(eff.contributes.tools.length() == 1 && eff.contributes.views.length() == 0, "its tool alone")
+      ck(eff.unknown_points == ["future_panel", "views.future_slot"], "the points it does not know, said")
+    }
+    Err(why) => panic(why)
+  }
+  ck(entry_state_name(entry_state(WS, e, locked())) == "ready", "ready")
+  // (a tier said lower than what this build reads is refused; a plugin with no such point keeps its tier exactly)
+  let low = resigned(WS, InstalledPlugin::{ ..e, tier: proto::Tier::Tier1PureWorkspace }, OWNER)
+  refused(verify_install(WS, low, w, locked()), "tier", "a lower tier")
+  let wv = vn_wasm()
+  let plain = vn_entry(OWNER)
+  refused(verify_install(WS, resigned(WS, InstalledPlugin::{ ..plain, tier: proto::Tier::Tier3Privileged }, OWNER), wv, locked()), "tier", "a higher tier with no unknown point")
+  // (a known grant the manifest never asked for is still refused beside them)
+  let wider = resigned(WS, InstalledPlugin::{ ..e, granted_caps: newer.replace("{\"key\":\"panel\"", "{\"key\":\"net.http\"") }, OWNER)
+  refused(verify_install(WS, wider, w, locked()), "does not ask", "a known grant not asked for")
+}
+
+test "approval: a provider of a kind this build does not know beside a tool: the tool approved and loaded, the kind granted nothing" {
+  let w = plugin_module("calendar", 64)
+  let text = mixed_manifest(crypto::sha256_hex(w)).replace(
+    ",\"views\":[{\"slot\":\"future_slot\",\"title\":\"F\"}],\"future_panel\":{\"x\":1}",
+    ",\"provider\":{\"kind\":\"calendar\"}",
+  )
+  let card = ok_or_panic(build_approval_request(WS, text, w), "card")
+  ck(card.granted_caps == "[{\"key\":\"tool\",\"params\":[\"ping\"]}]" && card.permissions.length() == 1, "the card asks for the tool alone: " + card.granted_caps)
+  // (approved here: the tool alone)
+  let mine = resigned(WS, entry_of_request(card, "sub_member", None), OWNER)
+  ck(entry_state_name(entry_state(WS, mine, locked())) == "ready", "ready as approved here")
+  // (approved by a newer host knowing the kind: its provider grant passed over, nothing of it granted here)
+  let newer = "[{\"key\":\"tool\",\"params\":[\"ping\"]},{\"key\":\"provider\",\"params\":[\"calendar\"]}]"
+  let e = resigned(WS, entry_of_request(ApprovalRequest::{ ..card, granted_caps: newer, tier: proto::Tier::Tier3Privileged }, "sub_member", None), OWNER)
+  match verify_install(WS, e, w, locked()) {
+    Ok(m) => {
+      let eff = ok_or_panic(proto::effective_of_grants(m, e.granted_caps), "keys")
+      ck(eff.contributes.tools.length() == 1 && eff.contributes.provider.is_none(), "its tool alone")
+      ck(eff.unknown_points == ["provider.calendar"], "the kind it does not know, said")
+      ck(proto::plugin_api_issues(eff, [], false).length() == 1, "said as one issue")
+    }
+    Err(why) => panic(why)
+  }
+  ck(entry_state_name(entry_state(WS, e, locked())) == "ready", "ready")
+  // (a provider grant of a known kind it never asked for is still refused)
+  let wider = resigned(WS, InstalledPlugin::{ ..e, granted_caps: newer.replace("calendar", "credentials") }, OWNER)
+  refused(verify_install(WS, wider, w, locked()), "does not ask", "a known kind not asked for")
 }

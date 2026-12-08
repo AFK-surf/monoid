@@ -303,3 +303,207 @@ test "parity(jobs-main-thread): read_log_file spans rotated .log.1 and clear_end
   st.close()
   jno_rm_dir(dir)
 }
+
+test "parity(jobs-main-thread): job_log, admin_job_log_async, and clear_ended_jobs offload FS I/O to WaitPool without blocking actor" {
+  let dir = scratch("jobs-main-thread-offactor")
+  let st = jno_open_mem()
+  let db = st.db
+  jp_add_session(db, "s1", None)
+  let jobs = station_jobs::JobManager::new(
+    dir,
+    station_jobs::sys_fs(),
+    station_jobs::real_proc_backend(),
+    "http://127.0.0.1:0/jobs/notify",
+    fn(_ : String, _ : String) -> Unit {},
+    fn(_ : station_jobs::JobRecord) -> Unit {},
+  )
+  let log1 = jobs.jobs_dir + "/logs/j1.log"
+  let _ = station_sys::mkdir_p(jobs.jobs_dir + "/logs")
+  let _ = station_sys::mkdir_p(jobs.jobs_dir + "/exit")
+  debug_assert(station_sys::write_file_atomic(log1, "one\ntwo\nthree\n".to_bytes()), "write log1")
+  debug_assert(station_sys::write_file_atomic(log1 + ".1", "zero\n".to_bytes()), "write log1.1")
+  debug_assert(station_sys::write_file_atomic(jobs.exit_file("j1"), "0\n".to_bytes()), "write exit1")
+  jno_must_run(
+    db,
+    "INSERT INTO jobs(id,session_key,name,command,cwd,port,token,state,pgid,exit_code,started_at,ended_at,restarts,log,watch) VALUES('j1','s1','j1','true',?1,NULL,'j1','exited',NULL,0,1,2,0,?2,0)",
+    [base_codec::json_str(dir), base_codec::json_str(log1)],
+  )
+  jobs.jobs.set("j1", station_jobs::JobRecord::{
+    id: "j1",
+    session: "s1",
+    name: "j1",
+    command: "true",
+    cwd: dir,
+    port: None,
+    token: "j1",
+    state: station_jobs::JobState::Exited,
+    pgid: None,
+    exit_code: Some(0),
+    started_at: 1L,
+    ended_at: Some(2L),
+    restarts: 0,
+    log_path: log1,
+    watch: false,
+    start_time_ms: None,
+    queued: false,
+    screen: false,
+    small: false,
+    ran_at: None,
+    notices: [],
+    next_restart_at: None,
+    stop_deadline_at: None,
+  })
+
+  let wp = WaitPool::new(1, 8)
+  let schedule = JobSchedule::{ adopted: Map::new(), stop_waiters: Map::new(), pending_starts: [], next_check: 0L, through: -1L, hooks: None }
+  let rooms = RoomUses::new()
+  let done1 : Channel[host_http::Reply] = Channel::new(1)
+  let args1 = match base_codec::json_parse("{\"id\":\"j1\",\"lines\":4}") { Ok(v) => v; Err(e) => panic(e) }
+  // 1) MCP job_log offloads to WaitPool (returns None on actor thread) and read_job_log_tail_ro never touches jobs/bin/stillfail-job.
+  let mcp_res = mcp_dispatch_job_tool(10L, fn(_ : Int) -> Bool { false }, db, jobs, schedule, rooms, "s1", "job_log", args1, base_codec::json_int(7), host_http::Pending::waiting(done1), waits=Some(wp))
+  debug_assert(mcp_res.is_none(), "MCP job_log must offload to WaitPool")
+  match wp.queue.try_recv() {
+    Ok(Some(Job::JobLogRead(lp, lines, rid, _))) => {
+      debug_assert(lp == log1 && lines == 4 && rid == "7", "queued JobLogRead matches")
+      let ro_dir = scratch("jobs-log-ro-nowrite")
+      let ro_log = ro_dir + "/only.log"
+      debug_assert(station_sys::write_file_atomic(ro_log, "a\nb\n".to_bytes()), "write ro_log")
+      debug_assert(read_job_log_tail_ro(ro_log, 2) == Ok("a\nb"), "pure tail reader reads log")
+      debug_assert(station_sys::stat_raw(ro_dir + "/jobs/bin/stillfail-job").is_none(), "pure tail reader must NEVER create jobs/bin/stillfail-job")
+      jno_rm_dir(ro_dir)
+    }
+    _ => panic("expected queued Job::JobLogRead for MCP job_log")
+  }
+
+  // 2) Admin job_log offloads to WaitPool; 404 with quotes produces valid JSON (P2-admin-404).
+  let done2 : Channel[host_http::Reply] = Channel::new(1)
+  let adm_res = admin_job_log_async(jobs, wp, "j1", 4, host_http::Pending::waiting(done2))
+  debug_assert(adm_res.is_none(), "admin_job_log_async must offload to WaitPool")
+  match wp.queue.try_recv() {
+    Ok(Some(Job::JobLogRead(lp, lines, rid, _))) => {
+      debug_assert(lp == log1 && lines == 4 && rid == "", "queued admin JobLogRead matches")
+    }
+    _ => panic("expected queued Job::JobLogRead for admin_job_log_async")
+  }
+  let done_404 : Channel[host_http::Reply] = Channel::new(1)
+  match admin_job_log_async(jobs, wp, "bad\"id", 4, host_http::Pending::waiting(done_404)) {
+    Some(rep) => {
+      debug_assert(rep.status == 404, "unknown job with quotes returns 404")
+      debug_assert(match base_codec::json_parse(rep.body) { Ok(_) => true; Err(_) => false }, "404 body must be valid JSON: " + rep.body)
+    }
+    None => panic("expected immediate 404 for unknown job")
+  }
+
+  // 3) P1-6: clear_ended_jobs_async under saturated WaitPool returns retryable 503 WITHOUT deleting DB rows or unlinking files.
+  let events = MemberEvents::{ data: dir, db: db, log: host_http::EventLog::new("run-1"), clients: Map::new(), local_clients: Map::new(), next_local: 1L, last_overview: None, overview_seq: 0L, live_now: Map::new(), handed: Map::new(), listened: 0L, local_listened: false, next_ping: 0L, samples: EventSamples::new(), told_overviews: Map::new(), status_sink: None, status_procs: None, last_rows_made_with: None }
+  let wp_full = WaitPool::new(1, 0)
+  match clear_ended_jobs_async(db, jobs, events, "s1", wp_full, fn(_ : Int, _ : String) -> Unit { panic("saturated pool must not invoke async reply_fn") }) {
+    Some(rep) => debug_assert(rep.status == 503, "saturated WaitPool returns 503 retryable error")
+    None => panic("expected immediate 503 when WaitPool is saturated")
+  }
+  debug_assert((station_jobs::sys_fs().lstat)(log1).is_some(), "saturated WaitPool must NOT unlink log synchronously")
+  match db.first("SELECT COUNT(*) AS c FROM jobs WHERE id='j1'", []) {
+    Ok(Some(r)) => debug_assert(int_column(r, "c") == 1L, "saturated WaitPool must keep DB row intact for retry")
+    _ => panic("missing jobs count")
+  }
+  wp_full.stop()
+
+  // 4) P1-6: clear_ended_jobs_async with available WaitPool waits for worker unlink BEFORE replying 200.
+  let mut got_status = 0
+  let mut got_body = ""
+  let clear_res = clear_ended_jobs_async(db, jobs, events, "s1", wp, fn(st : Int, body : String) -> Unit {
+    debug_assert((station_jobs::sys_fs().lstat)(log1).is_none(), "log MUST already be unlinked when reply_fn fires")
+    got_status = st
+    got_body = body
+  })
+  debug_assert(clear_res.is_none(), "clear_ended_jobs_async defers HTTP reply to WaitPool worker")
+  debug_assert(got_status == 0, "reply_fn must NOT fire before worker runs")
+  debug_assert((station_jobs::sys_fs().lstat)(log1).is_some(), "j1.log was NOT unlinked synchronously on actor thread")
+  match wp.queue.try_recv() {
+    Ok(Some(Job::ClearEndedUnlink(job))) => {
+      debug_assert(job.paths.contains(log1) && job.paths.contains(jobs.exit_file("j1")), "ClearEndedUnlink contains log and exit file")
+      job.run()
+    }
+    _ => panic("expected queued Job::ClearEndedUnlink")
+  }
+  debug_assert(got_status == 200 && got_body.contains("\"j1\""), "worker replied 200 with removed id after unlink: " + got_body)
+  debug_assert((station_jobs::sys_fs().lstat)(log1).is_none(), "j1.log removed once WaitPool runs")
+  debug_assert((station_jobs::sys_fs().lstat)(log1 + ".1").is_some(), "rotated .log.1 preserved")
+
+  // 5) admin_get_job_async (shown/outputAt) and admin_list_chats_async (watch.at) offload job_log_output_at to WaitPool.
+  let log2 = jobs.jobs_dir + "/logs/j2.log"
+  debug_assert(station_sys::write_file_atomic(log2, "watch-line\n".to_bytes()), "write log2")
+  jobs.jobs.set("j2", station_jobs::JobRecord::{
+    id: "j2",
+    session: "s1",
+    name: "watch-ci",
+    command: "true",
+    cwd: dir,
+    port: None,
+    token: "j2",
+    state: station_jobs::JobState::Running,
+    pgid: Some(12345),
+    exit_code: None,
+    started_at: 1L,
+    ended_at: None,
+    restarts: 0,
+    log_path: log2,
+    watch: true,
+    start_time_ms: Some(1L),
+    queued: false,
+    screen: false,
+    small: false,
+    ran_at: Some(1L),
+    notices: [],
+    next_restart_at: None,
+    stop_deadline_at: None,
+  })
+  jobs.job_ids.push("j2")
+  jno_must_run(db, "INSERT INTO threads(id,surface,channel,thread_ts,title,created_by,created_at,home) VALUES(10,'chat','c1','t1','Watch chat','lin@example.com',1,'s1')", [])
+  jno_must_run(db, "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(10,'s1','chat',1)", [])
+
+  let done_get : Channel[host_http::Reply] = Channel::new(1)
+  let get_res = admin_get_job_async_at(1000L, db, jobs, wp, "j2", host_http::Pending::waiting(done_get))
+  debug_assert(get_res.is_none(), "admin_get_job_async must offload outputAt stat to WaitPool")
+  match wp.queue.try_recv() {
+    Ok(Some(Job::AdminJobStat(job))) => {
+      job.run_with(fn(_ : Int) -> Bool { false })
+      let rep = match done_get.try_recv() { Ok(Some(r)) => r; _ => panic("expected AdminJobStat reply") }
+      debug_assert(rep.status == 200, "AdminJobStat status 200")
+      let parsed = match base_codec::json_parse(rep.body) { Ok(v) => v; Err(e) => panic(e) }
+      match base_codec::json_get(parsed, "outputAt") {
+        Some(Num(n, _)) if n.to_int64() > 0L => ()
+        _ => panic("expected numeric outputAt in AdminJobStat reply: " + rep.body)
+      }
+    }
+    _ => panic("expected queued Job::AdminJobStat")
+  }
+
+  let done_chats : Channel[host_http::Reply] = Channel::new(1)
+  let chats_res = admin_list_chats_async(db, jobs, wp, host_http::Pending::waiting(done_chats))
+  debug_assert(chats_res.is_none(), "admin_list_chats_async with active watch job must offload stat to WaitPool")
+  match wp.queue.try_recv() {
+    Ok(Some(Job::AdminListChatsStat(job))) => {
+      job.run()
+      let rep = match done_chats.try_recv() { Ok(Some(r)) => r; _ => panic("expected AdminListChatsStat reply") }
+      debug_assert(rep.status == 200, "AdminListChatsStat status 200")
+      let parsed = match base_codec::json_parse(rep.body) { Ok(Arr(xs)) => xs; _ => panic("expected array: " + rep.body) }
+      debug_assert(parsed.length() == 1, "expected 1 chat")
+      match base_codec::json_get(parsed[0], "agents") {
+        Some(Arr(ags)) if ags.length() == 1 => match base_codec::json_get(ags[0], "watch") {
+          Some(wobj) => match base_codec::json_get(wobj, "at") {
+            Some(Num(n, _)) if n.to_int64() > 1L => ()
+            _ => panic("expected updated watch.at > started_at(1): " + rep.body)
+          }
+          _ => panic("expected watch object: " + rep.body)
+        }
+        _ => panic("expected 1 agent: " + rep.body)
+      }
+    }
+    _ => panic("expected queued Job::AdminListChatsStat")
+  }
+
+  wp.stop()
+  st.close()
+  jno_rm_dir(dir)
+}

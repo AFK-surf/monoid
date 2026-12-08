@@ -24,6 +24,14 @@ let ENDED_PLAIN : Int = 0
 let ENDED_IDLE : Int = 1
 let ENDED_IDLE_FROZEN : Int = 2
 let ENDED_REPLACED : Int = 3
+let ENDED_AUTH_ROTATED : Int = 4
+
+/// Maximum consecutive brief (< STREAM_HELD_MS) `authGen` rotations allowed to reopen immediately at 0 ms
+/// without `reconnecting` flicker before falling back to normal reconnect backoff (1:1 with `link.ts`).
+pub let AUTH_ROTATE_FAST_MAX : Int = 8
+/// Maximum consecutive brief full-snapshot (`afresh`) `authGen` rotations allowed to reopen immediately at 0 ms
+/// before entering `costly_streak` exponential backoff (1:1 with `link.ts`).
+pub let AUTH_ROTATE_COSTLY_MAX : Int = 2
 
 /// Telemetry span recorded for a station `/events` stream open (`stream-span.test.ts`).
 pub struct StreamSpanRecord {
@@ -84,6 +92,11 @@ struct StreamWoke {
   mut staged_delta_gone : Array[String]
   mut staged_delta_fence : String
   mut staged_delta_reading : Int
+  mut staged_delta_tag : Option[(String, String)]
+  mut staged_shared_tag : Option[(String, String)]
+  mut overview_dirty_gen : Int
+  mut marks_dirty_gen : Int
+  mut shared_dirty_gen : Int
   mut shared_delta_projected : Int
   mut shared_delta_written : Int
   // burst slicing for real async yield-boundary cursor flush + stale check (`event-burst.test.ts`)
@@ -107,6 +120,7 @@ struct StreamWoke {
   mut on_live_entries : Option[(Int, Array[Int]) -> Unit]
   mut brief_streak : Int
   mut costly_streak : Int
+  mut auth_rotate_streak : Int
   mut may_hurry : Bool
   mut answered_at : Option[Int64]
   mut cloud_offline : Bool
@@ -127,12 +141,30 @@ struct StreamWoke {
 let g_streams_opened : Array[Int] = [0]
 
 fn StreamWoke::new() -> StreamWoke {
-  StreamWoke::{ last: -1, gen: 0, at: None, wall_at: None, hurried: 0, wall_now: None, waiting: None, wait_gen: 0, idle: None, health_watch: None, mesh_health_k: None, reports: None, on_stream_span: None, span_collector: StreamSpanCollector::new(), station_build: "", shared_no_route_build: None, shared_changes_refused_at: None, staged_delta_changed: None, staged_delta_gone: [], staged_delta_fence: "", staged_delta_reading: 0, shared_delta_projected: 0, shared_delta_written: 0, burst_slice_limit: DEFAULT_EVENTS_BURST_SLICE, burst_max_queue_len: 0, is_page_waiting: None, on_burst_yield: None, stream: 0, behind_in_view: None, told_head: None, again_now: false, on_chats_changed: None, on_burst_committed: None, on_burst_rolled_back: None, on_live_entries: None, brief_streak: 0, costly_streak: 0, may_hurry: true, answered_at: None, cloud_offline: false, mesh_lock_retry_at: None, back_waiting: None, hub_watched_last: false, missed_in_stream: false, sql_failed_in_stream: false, sql_replay_wait_ms: 0, on_sql_replay: None, recorder_on: None, recorder_line: None, cloud_down_getter: None }
+  StreamWoke::{ last: -1, gen: 0, at: None, wall_at: None, hurried: 0, wall_now: None, waiting: None, wait_gen: 0, idle: None, health_watch: None, mesh_health_k: None, reports: None, on_stream_span: None, span_collector: StreamSpanCollector::new(), station_build: "", shared_no_route_build: None, shared_changes_refused_at: None, staged_delta_changed: None, staged_delta_gone: [], staged_delta_fence: "", staged_delta_reading: 0, staged_delta_tag: None, staged_shared_tag: None, overview_dirty_gen: 0, marks_dirty_gen: 0, shared_dirty_gen: 0, shared_delta_projected: 0, shared_delta_written: 0, burst_slice_limit: DEFAULT_EVENTS_BURST_SLICE, burst_max_queue_len: 0, is_page_waiting: None, on_burst_yield: None, stream: 0, behind_in_view: None, told_head: None, again_now: false, on_chats_changed: None, on_burst_committed: None, on_burst_rolled_back: None, on_live_entries: None, brief_streak: 0, costly_streak: 0, auth_rotate_streak: 0, may_hurry: true, answered_at: None, cloud_offline: false, mesh_lock_retry_at: None, back_waiting: None, hub_watched_last: false, missed_in_stream: false, sql_failed_in_stream: false, sql_replay_wait_ms: 0, on_sql_replay: None, recorder_on: None, recorder_line: None, cloud_down_getter: None }
 }
 
 /// High-water mark of the SSE burst queue backing array length (for bounded-memory verification).
 pub fn StationEvents::burst_max_queue_len(self : StationEvents) -> Int {
   self.woke.burst_max_queue_len
+}
+
+/// Whether an SSE event carries valid JSON belonging to this station's workspace.
+/// Single source of truth shared by `prepare_sse_chunk` and `apply_sse_batch`:
+/// a `session` summary names its working directory in `workspace`, never a workspace ID.
+fn StationEvents::sse_event_valid_for_ws(self : StationEvents, ev : wire::Event) -> Bool {
+  if ev.name == "workload" { return true }
+  if ev.data.length() == 0 { return false }
+  match base_codec::json_parse(ev.data) {
+    base_codec::JsonParseResult::Err(_) => false
+    base_codec::JsonParseResult::Ok(j) => {
+      if ev.name == "session" { return true }
+      match j_opt_str(j, "workspace") {
+        Some(ws) => ws.length() == 0 || ws == self.workspace
+        None => true
+      }
+    }
+  }
 }
 
 /// Validate JSON & workspace before coalescing each non-`lock` run of an incoming SSE chunk (`link.ts:1132-1155`).
@@ -141,23 +173,12 @@ pub fn StationEvents::burst_max_queue_len(self : StationEvents) -> Int {
 fn StationEvents::prepare_sse_chunk(self : StationEvents, raw_evs : Array[wire::Event]) -> Array[wire::Event] {
   let evs : Array[wire::Event] = []
   let seg : Array[wire::Event] = []
-  let is_valid_for_ws = fn(ev : wire::Event) -> Bool {
-    if ev.name == "workload" { return true }
-    if ev.data.length() == 0 { return false }
-    match base_codec::json_parse(ev.data) {
-      base_codec::JsonParseResult::Err(_) => false
-      base_codec::JsonParseResult::Ok(j) => match j_opt_str(j, "workspace") {
-        Some(ws) => ws.length() == 0 || ws == self.workspace
-        None => true
-      }
-    }
-  }
   let flush_seg = fn() -> Unit {
     if seg.length() == 0 { return }
     let valid_seg : Array[wire::Event] = []
     let valid_idx : Array[Int] = []
     for ci in 0..<seg.length() {
-      if is_valid_for_ws(seg[ci]) {
+      if self.sse_event_valid_for_ws(seg[ci]) {
         valid_seg.push(seg[ci])
         valid_idx.push(ci)
       }
@@ -242,6 +263,7 @@ fn StationEvents::clear_staged_delta(self : StationEvents) -> Unit {
   self.woke.staged_delta_gone = []
   self.woke.staged_delta_fence = ""
   self.woke.staged_delta_reading = 0
+  self.woke.staged_delta_tag = None
 }
 
 /// Whether either a whole shared snapshot or a `POST /changed/shared` delta is currently staged waiting for marks.
@@ -400,6 +422,7 @@ pub fn StationEvents::note_wake(self : StationEvents, rt : effect::Runtime, id :
   }
   self.woke.brief_streak = 0
   self.woke.costly_streak = 0
+  self.woke.auth_rotate_streak = 0
   match self.woke.waiting {
     Some(d) => {
       self.woke.waiting = None
@@ -826,6 +849,7 @@ pub fn StationEvents::reset_state(self : StationEvents) -> Unit {
   self.clear_overview_baselines()
   self.clear_handover()
   self.heard_at = -1L
+  self.hub_live = false
   self.heard_wall_at = -1L
   self.drop_wait()
   self.last_event_id = None
@@ -836,6 +860,7 @@ pub fn StationEvents::reset_state(self : StationEvents) -> Unit {
   self.attempts = 0
   self.woke.brief_streak = 0
   self.woke.costly_streak = 0
+  self.woke.auth_rotate_streak = 0
   self.woke.may_hurry = true
   self.woke.answered_at = None
   self.woke.hub_watched_last = false

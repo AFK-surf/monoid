@@ -17,8 +17,8 @@ import "view"
 /// carded by words_links_node where `links` (else the words alone, nothing made for links), each link's card its words
 /// and 的卡; what was tapped pushed to `tapped`, the words' node put in `node`.
 fn wl_rig(runs : signals::Signal[Array[text::Run]], links : Bool, tapped : Array[String], node : signals::Ref[Option[view::View]]) -> ui::Tester {
-  set_words(fn(key, _) { key })
   let t = ui::Tester::new(fn(_c) { }, w=800.0, h=500.0, platform=0, loc="src/controls/words_links_node_wbtest.mbt:17:11-17:69@ui")
+  set_words(fn(key, _) { key })
   t.check_looks(false)
   ui::set_view_app(fn(root) {
     ui::set_tree_theme(ui_theme_now)
@@ -142,8 +142,8 @@ fn wl_markdown_counts(linked : Bool, cards : Bool) -> (Int, Int) {
   }
   let tree = codec::Json::Array([first, p([s("第二段，没有链接。")]), codec::Json::Array([s("list"), codec::Json::Array([li([s("第一项")]), li([s("第二项")])]), codec::Json::Object(collections::ordered_map_new())])])
   let text = if linked { "先看 [说明](https://example.com/notes)\n\n第二段" } else { "先看说明。\n\n第二段" }
-  set_words(fn(key, _) { key })
   let t = ui::Tester::new(fn(_c) { }, w=800.0, h=500.0, platform=0, loc="src/controls/words_links_node_wbtest.mbt:144:11-144:69@ui")
+  set_words(fn(key, _) { key })
   t.check_looks(false)
   ui::set_view_app(fn(root) {
     ui::set_tree_theme(ui_theme_now)

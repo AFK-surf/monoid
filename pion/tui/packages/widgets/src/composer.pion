@@ -1,6 +1,7 @@
 import "cellbuf"
 import "input"
 import "unicode_segment"
+import "unicode_width"
 
 struct PasteSpan {
   start : Int
@@ -228,7 +229,7 @@ fn Composer::vertical(self : Composer, width : Int, delta : Int) -> Bool {
   let mut at = start
   let mut used = 0
   for glyph in unicode_segment::graphemes(slice(text, start, end)) {
-    used = used + cellbuf::width(glyph)
+    used = used + unicode_width::grapheme_width(glyph)
     if used > col { break }
     at = at + glyph.length()
   }

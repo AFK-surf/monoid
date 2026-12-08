@@ -196,7 +196,7 @@ test "parity(api-key-priority): overage subscription stays usable ahead of API k
   fo_set_status(db2, "cx-over", ok_chk, over_q_fresh)
   let box_res : Result[host_runtime::Mailbox[String], String] = host_runtime::Mailbox::new(2)
   let dummy_box = match box_res { Ok(b) => b; Err(e) => panic(e) }
-  owner2.active.set("s-over", Running::{ progress_post: false, pending: None, tried: [], profile: "cx-over", prompt: "", steerable: false, input: dummy_box, unread: false, held: Map::new(), next_held: 0, stop: host_runtime::CancelToken::new(), turn: "t5", thread_id: 1L, trigger_ts: "" })
+  owner2.active.set("s-over", Running::{ progress_post: false, pending: None, tried: [], profile: "cx-over", prompt: "", steerable: false, input: dummy_box, unread: false, held: Map::new(), next_held: 0, stop: host_runtime::CancelToken::new(), turn: "t5", thread_id: 1L, trigger_ts: "", opening: false})
   on_quota_updated_at(None, db2, owner2, "cx-over", now)
   let notices2 = fo_notices(db2, "s-over")
   debug_assert(notices2.length() == 4, "re-posted overage notice after reset + mid-turn cross, got " + notices2.length().to_string())
@@ -219,7 +219,9 @@ test "parity(codex-model-failover): switch_unsupported_plan negative cache by ac
   "{\"id\":\"p-a1\",\"name\":\"Account A (1)\",\"runtime\":\"codex\",\"home\":\"homes/a1\",\"models\":[\"gpt-6.2-astra\",\"gpt-5.4\"]}," +
   "{\"id\":\"p-a2\",\"name\":\"Account A (2)\",\"runtime\":\"codex\",\"home\":\"homes/a2\",\"models\":[\"gpt-6.2-astra\",\"gpt-5.4\"]}," +
   "{\"id\":\"p-free\",\"name\":\"Free Filtered\",\"runtime\":\"codex\",\"home\":\"homes/free\",\"models\":[\"gpt-5.4\"]}," +
-  "{\"id\":\"p-pro\",\"name\":\"Pro Account\",\"runtime\":\"codex\",\"home\":\"homes/pro\",\"models\":[\"gpt-6.2-astra\",\"gpt-5.4\"]}" +
+  "{\"id\":\"p-pro\",\"name\":\"Pro Account\",\"runtime\":\"codex\",\"home\":\"homes/pro\",\"models\":[\"gpt-6.2-astra\",\"gpt-5.4\"]}," +
+  "{\"id\":\"p-agy1\",\"name\":\"Agy 1\",\"runtime\":\"agy\",\"home\":\"homes/agy1\",\"models\":[\"gemini-4-neon\"]}," +
+  "{\"id\":\"p-agy2\",\"name\":\"Agy 2\",\"runtime\":\"agy\",\"home\":\"homes/agy2\",\"models\":[\"gemini-4-neon\"]}" +
   "]}"
   debug_assert(station_sys::write_file_atomic(dir + "/config.json", cfg.to_bytes(), 384), "write config")
   let q_ok = "{\"state\":\"ok\",\"windows\":[{\"usedPercent\":10}],\"checkedAt\":100}"
@@ -268,6 +270,24 @@ test "parity(codex-model-failover): switch_unsupported_plan negative cache by ac
   debug_assert(auth_notice.contains("登录"), "auth notice uses catalog words: " + auth_notice)
   debug_assert(field(auth_code, "key") == "station.notice.auth" && prop(auth_code, "failed") is Bool(true), "noticeCode key == station.notice.auth")
   debug_assert(station_ops::valid_code(auth_code), "auth noticeCode valid")
+
+  // 6) FB-121: bare "model_unsupported" (e.g. agy catalog omission) formats as cannotStartWhy + station.failure.modelUnsupported,
+  //    and switch_unsupported_plan fails fast when remaining accounts already have live check.models omitting the model.
+  let (unsup_text, unsup_entry) = failed_turn_notice_payload("model_unsupported", words=Some(words))
+  let unsup_raw = match unsup_entry.notice { Some(s) => s; None => panic("expected notice code") }
+  let unsup_code = match base_codec::json_parse(unsup_raw) { Ok(v) => v; Err(_) => panic("bad notice json: " + unsup_raw) }
+  debug_assert(unsup_text.contains("当前账号均不支持该模型"), "zh actionable modelUnsupported notice: " + unsup_text)
+  debug_assert(field(unsup_code, "key") == "station.notice.cannotStartWhy", "cannotStartWhy key")
+  debug_assert(field(prop(prop(unsup_code, "args"), "why"), "key") == "station.failure.modelUnsupported", "nested modelUnsupported key")
+  debug_assert(station_ops::valid_code(unsup_code), "modelUnsupported noticeCode valid")
+  // Seed live check.models on p-agy1 & p-agy2 omitting "gemini-4-argon" -> switch_unsupported_plan must fail fast (None).
+  fo_set_status(db, "p-agy1", "{\"state\":\"ok\",\"account\":\"acct-agy1\",\"models\":[\"gemini-4-neon\"],\"checkedAt\":" + now.to_string() + "}", q_ok)
+  fo_set_status(db, "p-agy2", "{\"state\":\"ok\",\"account\":\"acct-agy2\",\"models\":[\"gemini-4-neon\"],\"checkedAt\":" + now.to_string() + "}", q_ok)
+  fo_seed_session(db, "s-known-missing", "agy", "p-agy1", 0, "NULL", "gemini-4-argon")
+  debug_assert(
+    switch_unsupported_plan(None, db, owner, "s-known-missing", "p-agy1", [], now).is_none(),
+    "switch_unsupported_plan fails fast when agy candidate live check.models omits model",
+  )
 
   store.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)

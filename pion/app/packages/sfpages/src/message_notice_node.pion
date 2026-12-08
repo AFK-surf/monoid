@@ -394,10 +394,14 @@ fn notice_copy_node(v : view::View, m : () -> sfbase::Message, ink : () -> ui::C
   let words = fn() { sf::t(if said.get() { "common.copied" } else { "common.copy" }) }
   sf::action_box_node(v, words, fn(b) {
     let now = signals::untracked(m)
-    ui::clipboard_set(now.notice_detail)
-    let at = b.cause_at()
-    copied.put(now.ts, at)
-    said_from(at)
+    sfbase::copy_then(now.notice_detail, fn() {
+      let at = b.cause_at()
+      copied.put(now.ts, at)
+      // (said here only while this row is of the message copied still)
+      if signals::untracked(m).ts == now.ts {
+        said_from(at)
+      }
+    })
   }, fn(b) {
     sf::style_node(b, fn() { notice_copy_room() }, loc="src/sfpages/message_notice_node.pion@stillfail")
     let look = fn() { if ink() == .Danger { notice_act_failed } else { notice_act } }

@@ -98,6 +98,28 @@ test "GET /host cpuBusy reuses plane load, computes delta within 60s, polls on f
     Some(t) => debug_assert(t.total_ms > 0L, "live OS ticks total_ms > 0")
     None => debug_assert(false, "expected live OS CPU ticks")
   }
+
+  // 1f. Unavailable OS ticks (None) returns cpuBusy=None without sleeping, preserves prev_seen, and recovers on next beat.
+  let sleeps_before_unavail = sleeps
+  let (b5, seen5) = sample_host_cpu_busy(
+    None,
+    Some(prev),
+    None,
+    fn() -> Int64 { 20000L },
+    fn() -> Option[station_jobs::CpuSample] { None },
+    fn(_ms : Int) -> Bool { sleeps += 1; true },
+  )
+  debug_assert(b5 is None, "unavailable ticks yields cpuBusy=None")
+  debug_assert(sleeps == sleeps_before_unavail, "unavailable counter is not retried")
+  let (b6, _) = sample_host_cpu_busy(
+    None,
+    seen5,
+    Some(curr),
+    fn() -> Int64 { 25000L },
+    fn() -> Option[station_jobs::CpuSample] { None },
+    fn(_ms : Int) -> Bool { sleeps += 1; true },
+  )
+  debug_assert(b6 == Some(0.75), "recovers on next beat once ticks are readable again")
 }
 
 // ── 2. hub.openings fold + Slack channels:join + 429 Retry-After ───────────────────────────────────────────────
@@ -217,10 +239,11 @@ test "outbound connect.event routing handles gone stations, away dedupe, may_hav
   debug_assert(decide_existing_route_action(station_mesh::HUB_PEER, "st-a", ["st-a"], true, false) is Forward(_), "hub peer never treated as gone")
 
   // 4b. Away notice dedupe
-  let k = away_key_of("c1", "C1", "1.1")
+  let k = away_key_of("w1", "c1", "C1", "1.1")
   away_told_clear(k)
   debug_assert(away_told_should_post(k, false), "first away posts")
   debug_assert(!away_told_should_post(k, false), "second non-mention suppressed")
+  debug_assert(away_told_should_post(away_key_of("w2", "c1", "C1", "1.1"), false), "the same connect, channel and thread of another workspace posts")
   debug_assert(away_told_should_post(k, true), "mention always re-posts")
   away_told_clear(k)
   debug_assert(away_told_should_post(k, false), "re-arms after clear")
@@ -380,7 +403,7 @@ test "R3: actor route settlement replays queued Slack card callback and Group ed
   settle_connect_route_core(
     db, rkey, "grp-1", "sp-1", "top-1", "st-b", false,
     fn(e : String) -> Unit { panic("unexpected settle error: " + e) },
-    fn(_item : PendingInboundItem) -> Unit {},
+    fn(_item : PendingInboundItem) -> Bool { false },
     fn(item : PendingInboundItem) -> Unit {
       match item {
         PendingInboundItem::Direct(_, Some(_)) => replayed_card_with_cb = replayed_card_with_cb + 1
@@ -426,7 +449,7 @@ test "R3: actor route settlement replays queued Slack card callback and Group ed
   settle_connect_route_core(
     db, rkey2, "grp-1", "sp-1", "top-2", "st-b", false,
     fn(_e : String) -> Unit { err_logged = err_logged + 1 },
-    fn(_item : PendingInboundItem) -> Unit { replayed_on_err = replayed_on_err + 1 },
+    fn(_item : PendingInboundItem) -> Bool { replayed_on_err = replayed_on_err + 1; false },
     fn(_item : PendingInboundItem) -> Unit { replayed_on_err = replayed_on_err + 1 },
     fn(item : PendingInboundItem) -> Unit {
       match item {
@@ -548,7 +571,7 @@ test "R4: queued slack-login-code replays via handle_slack_login_code and actor 
   settle_connect_route_core(
     db, rkey, "sl-1", "C1", "1.1", "", false,
     fn(e : String) -> Unit { panic("unexpected error: " + e) },
-    fn(_item : PendingInboundItem) -> Unit {},
+    fn(_item : PendingInboundItem) -> Bool { false },
     fn(item : PendingInboundItem) -> Unit {
       match item {
         PendingInboundItem::SlackLoginCode(s) => {
@@ -578,7 +601,7 @@ test "R4: queued slack-login-code replays via handle_slack_login_code and actor 
   settle_connect_route_core(
     db, rkey2, "sl-1", "C1", "1.2", "st-b", false,
     fn(_e : String) -> Unit {},
-    fn(_item : PendingInboundItem) -> Unit { debug_assert(false, "must not run local on pin failure") },
+    fn(_item : PendingInboundItem) -> Bool { debug_assert(false, "must not run local on pin failure"); false },
     fn(_item : PendingInboundItem) -> Unit { debug_assert(false, "must not replay on pin failure") },
     fn(item : PendingInboundItem) -> Unit {
       match item {

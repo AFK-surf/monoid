@@ -161,14 +161,15 @@ fn profile_view_with(
   } else {
     base_codec::json_null()
   }
+  let svc = { let s = field(access,"service").trim(); if s != "" { s } else { field(p,"service").trim() } }
   let serves = profile_serves_ws(p,joined,home)
   let out : Array[(String,base_codec::Json)] = [
-    ("id",base_codec::json_str(id)),("name",base_codec::json_str(station_drivers::strip_machine_profile_name(field(p,"name"),machine))),("runtime",str_or_null(runtime)),("service",str_or_null(field(p,"service"))),
+    ("id",base_codec::json_str(id)),("name",base_codec::json_str(station_drivers::strip_machine_profile_name(field(p,"name"),machine))),("runtime",str_or_null(runtime)),("service",str_or_null(svc)),
     ("runtimes",runtimes),("email",email),
     ("access",base_codec::json_obj([
       ("kind",base_codec::json_str(if kind == "api-provider" { "env" } else { kind })),("key",base_codec::json_str(station_tools::mask_value(field(access,"key").trim()))),
       ("provider",str_or_null(field(access,"provider"))),("endpoint",str_or_null(field(access,"endpoint"))),("protocol",str_or_null(field(access,"protocol"))),
-      ("service",str_or_null(field(p,"service"))),("login",base_codec::json_bool(prop(access,"login") is Bool(true))),
+      ("service",str_or_null(svc)),("login",base_codec::json_bool(prop(access,"login") is Bool(true))),
     ])),
     ("home",base_codec::json_str(dir)),("homeExists",base_codec::json_bool(exists_fn(dir))),("model",str_or_null(field(p,"model"))),
     ("models",base_codec::json_arr(models)),("named",base_codec::json_arr(named)),

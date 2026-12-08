@@ -16,6 +16,8 @@
 //   - the web's own files a page of the app's carries (packages/sfbase/src/00_init_order.pion, each as `#|` lines):
 //     viz_css web/src/viz/viz.css, viz_bridge web/src/viz/bridge.js, viz_components web/src/viz/components.js,
 //     page_js pion/app/assets/preview/page.js, viz_icons design/icons/*.svg (each one's inside by its name, as JSON).
+//   - the iOS share extension's words (ios/share/<its language>.lproj/Share.strings, ios/ios_share.m): the catalog's
+//     `android-misc.shareIn.ext*`, each by what follows `ext`'s start (`extTaken`), in each of its five languages.
 //
 //   node pion/app/scripts/gen-carried.mjs          writes what differs (a key a catalog or the tables lack: fails, nothing written)
 //   node pion/app/scripts/gen-carried.mjs --check  fails, saying what differs (scripts/check.sh)
@@ -119,6 +121,13 @@ const split = (text, sep) => (text === "" ? [] : text.split(sep));
 const byBytes = (a, b) => Buffer.compare(Buffer.from(a, "utf8"), Buffer.from(b, "utf8"));
 
 const cats = new Map(LANGS.map(([, dir]) => [dir, catalog(dir)]));
+// the catalog's parts (its files' names): a string under one (`<part>.` then more) that no catalog has words for is a key
+// the app would show as it is, the words never written. Not the station's (`station.*`: the calls the core takes are
+// named so too, and the app says none of its words), nor a count's of one (`<key>.one`, its key's).
+const parts = fs.readdirSync(path.join(ROOT, "client/i18n/catalog/zh")).filter((n) => n.endsWith(".json")).map((n) => n.slice(0, -".json".length))
+  .filter((part) => part !== "station" && !part.startsWith("station."));
+const underPart = (k) => !k.endsWith(".") && parts.some((part) => k.startsWith(part + ".") && k.length > part.length + 1)
+  && !(k.endsWith(".one") && LANGS.some(([, dir]) => cats.get(dir).has(k.slice(0, -".one".length))));
 const files = new Map();
 const lines = (rel) => {
   if (!files.has(rel)) files.set(rel, fs.readFileSync(path.join(A, rel), "utf8").split("\n"));
@@ -239,7 +248,13 @@ if (tableKeys.size === PACKAGES.length) {
       if (!fs.existsSync(path.join(ROOT, src))) continue;
       for (const f of fs.readdirSync(path.join(ROOT, src)).filter((n) => n.endsWith(".pion") && !n.endsWith("_test.pion")).sort()) {
         for (const [k, line, call] of strings(fs.readFileSync(path.join(ROOT, src, f), "utf8"))) {
-          if (!LANGS.some(([, dir]) => cats.get(dir).has(k))) continue;
+          if (!LANGS.some(([, dir]) => cats.get(dir).has(k))) {
+            if (underPart(k) && !named.has(`missing ${k}`)) {
+              named.add(`missing ${k}`);
+              fatal.push(`${src}/${f}:${line} says ${k}, which client/i18n/catalog has no words for: put them in its five languages, or say a key it has`);
+            }
+            continue;
+          }
           const own = src === "pion/app/packages/settings/src" && OWN.has(call);
           if (settings.has(k) || (!own && sfbase.has(k))) continue;
           const table = `packages/${own ? "settings" : "sfbase"}/src/00_init_order.pion`;
@@ -277,6 +292,32 @@ if (tableKeys.size === PACKAGES.length) {
   block("viz_icons", JSON.stringify(icons).replace(/</g, "\\u003c"));
 }
 
+// the share extension's words (ios/ios_share.m reads its Share.strings in the person's language)
+{
+  const LPROJ = { zh: "zh-Hans", "zh-TW": "zh-Hant", en: "en", ja: "ja", ko: "ko" };
+  const PREFIX = "android-misc.shareIn.";
+  const quoted = (t) => `"${t.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\n/g, "\\n")}"`;
+  for (const [, dir] of LANGS) {
+    const cat = cats.get(dir);
+    const keys = [...cat.keys()].filter((k) => k.startsWith(PREFIX + "ext")).sort(byBytes);
+    if (keys.length === 0) { fatal.push(`client/i18n/catalog/${dir} has no ${PREFIX}ext* words for the share extension`); continue; }
+    const want = ["/* Written by pion/app/scripts/gen-carried.mjs from client/i18n/catalog: change the catalog, never this. */"];
+    for (const k of keys) {
+      const w = wordsOf(cat, k);
+      if (w === undefined) { fatal.push(`client/i18n/catalog/${dir}: ${k} is not words`); continue; }
+      want.push(`${quoted(k.slice(PREFIX.length))} = ${quoted(w)};`);
+    }
+    want.push("");
+    const rel = `ios/share/${LPROJ[dir]}.lproj/Share.strings`;
+    const at = path.join(A, rel);
+    const now = fs.existsSync(at) ? fs.readFileSync(at, "utf8") : undefined;
+    if (now !== want.join("\n")) {
+      problems.push(`${rel} is not what client/i18n/catalog/${dir} says`);
+      files.set(rel, want);
+    }
+  }
+}
+
 if (fatal.length) {
   for (const p of fatal) console.error(`gen-carried: ${p}`);
   console.error("gen-carried: nothing written");
@@ -287,7 +328,10 @@ if (fatal.length) {
     console.error("gen-carried: change the catalog or the web's file, then node pion/app/scripts/gen-carried.mjs");
     process.exitCode = 1;
   } else {
-    for (const [rel, ls] of files) fs.writeFileSync(path.join(A, rel), ls.join("\n"));
+    for (const [rel, ls] of files) {
+      fs.mkdirSync(path.dirname(path.join(A, rel)), { recursive: true });
+      fs.writeFileSync(path.join(A, rel), ls.join("\n"));
+    }
     console.log("gen-carried: written");
   }
 } else console.log("gen-carried: current");

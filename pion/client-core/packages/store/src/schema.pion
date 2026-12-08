@@ -157,6 +157,11 @@ pub fn sql_ensure_moved() -> String {
   "CREATE TABLE IF NOT EXISTS moved (station TEXT NOT NULL, session TEXT NOT NULL, there_station TEXT NOT NULL, thread INTEGER, there INTEGER, at INTEGER, came INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (station, session)) WITHOUT ROWID"
 }
 
+/// DDL for `sync_tag` table (schema.ts `ensureSyncTag`).
+pub fn sql_ensure_sync_tag() -> String {
+  "CREATE TABLE IF NOT EXISTS sync_tag (station TEXT NOT NULL, kind TEXT NOT NULL, etag TEXT NOT NULL, scope TEXT NOT NULL, PRIMARY KEY (station, kind)) WITHOUT ROWID"
+}
+
 /// DDL for `shared_sidecar`, `shared_mark`, and `shared_meta` tables (1:1 with `schema.ts:570-596` `ensureSharedSidecar`).
 pub fn sql_ensure_shared_sidecar() -> String {
   "CREATE TABLE IF NOT EXISTS shared_sidecar (\n" +
@@ -207,7 +212,20 @@ pub fn ensure_moved(db : sql::Sql) -> sql::SqlResult[Unit] {
 }
 
 pub fn ensure_shared_sidecar(db : sql::Sql) -> sql::SqlResult[Unit] {
-  db.exec(sql_ensure_shared_sidecar())
+  match db.exec(sql_ensure_shared_sidecar()) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => ensure_sync_tag(db)
+  }
+}
+
+pub fn ensure_sync_tag(db : sql::Sql) -> sql::SqlResult[Unit] {
+  match db.exec(sql_ensure_sync_tag()) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => {
+      db.verified_tables.set("sync_tag", true)
+      sql::SqlResult::Ok(())
+    }
+  }
 }
 
 fn drop_said_index(db : sql::Sql) -> Unit {

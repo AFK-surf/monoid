@@ -270,15 +270,32 @@ fn vault_asked_for(h : VaultHeldEdit, vid : String) -> Bool {
 /// The `lockPrompts` topic's `asks` (`vaultAsks`): in every workspace of the person's, the members' devices that asked
 /// for a vault's key this device manages and holds, not put away; the latest asking first, bounded.
 fn ClientCore::vault_asks_rows(self : ClientCore) -> Array[base_codec::Json] {
-  let rows : Array[(Int64, String, String, base_codec::Json)] = []
+  vault_asks_shown(self.vault_asks_found(None))
+}
+
+/// One ask found (`vaultAsks`' row): its order (the latest asking first, by device and vault then), the row.
+struct VaultAskFound {
+  at : Int64
+  device : String
+  vault : String
+  row : base_codec::Json
+}
+
+/// The asks of this core's workspaces, in no order, of those `takes` takes alone (none: every one).
+fn ClientCore::vault_asks_found(self : ClientCore, takes : Option[(String) -> Bool]) -> Array[VaultAskFound] {
+  let rows : Array[VaultAskFound] = []
   if !self.vault_able() {
-    return []
+    return rows
   }
   let now_s = self.rt.now() / 1000L
   let skew = now_s + VAULT_ASK_SKEW_S
   for ws in self.membership.known_workspaces() {
     if !self.vault_ws_shown(ws) {
       continue
+    }
+    match takes {
+      Some(f) => if !f(ws) { continue }
+      None => ()
     }
     let h = match self.vault_held(ws) {
       Ok(x) => VaultHeldEdit::of(x)
@@ -378,14 +395,20 @@ fn ClientCore::vault_asks_rows(self : ClientCore) -> Array[base_codec::Json] {
         fs.push(("safeMode", base_codec::json_bool(safe)))
         fs.push(("at", base_codec::json_int64(at)))
         fs.push(("atText", base_codec::json_str(self.vault_ago(if future { now_s } else { at }))))
-        rows.push((if future { 0L } else { at }, device, f.0, base_codec::json_obj(fs)))
+        rows.push(VaultAskFound::{ at: if future { 0L } else { at }, device, vault: f.0, row: base_codec::json_obj(fs) })
       }
     }
   }
+  rows
+}
+
+/// The asks found, the latest asking first, bounded (`VAULT_ASKS_SHOWN`, `VAULT_ASKS_BYTES`).
+fn vault_asks_shown(found : Array[VaultAskFound]) -> Array[base_codec::Json] {
+  let rows = found.copy()
   for i in 1..<rows.length() {
     let cur = rows[i]
     let mut j = i - 1
-    while j >= 0 && (rows[j].0 < cur.0 || (rows[j].0 == cur.0 && (rows[j].1 > cur.1 || (rows[j].1 == cur.1 && rows[j].2 > cur.2)))) {
+    while j >= 0 && (rows[j].at < cur.at || (rows[j].at == cur.at && (rows[j].device > cur.device || (rows[j].device == cur.device && rows[j].vault > cur.vault)))) {
       rows[j + 1] = rows[j]
       j -= 1
     }
@@ -397,12 +420,12 @@ fn ClientCore::vault_asks_rows(self : ClientCore) -> Array[base_codec::Json] {
     if out.length() >= VAULT_ASKS_SHOWN {
       break
     }
-    let cost = base_codec::json_stringify(r.3).to_bytes().length() + (if out.length() > 0 { 1 } else { 0 })
+    let cost = base_codec::json_stringify(r.row).to_bytes().length() + (if out.length() > 0 { 1 } else { 0 })
     if out.length() > 0 && bytes + cost > VAULT_ASKS_BYTES {
       break
     }
     bytes += cost
-    out.push(r.3)
+    out.push(r.row)
   }
   out
 }
@@ -508,7 +531,7 @@ fn ClientCore::vault_ask_answer(self : ClientCore, ws : String, request : String
       return ans(if self.vault_no_key(here, h, r, true) { "noKey" } else if !here.set_up { "setUp" } else { "approve" }, [])
     }
     let device = match here.me { Some((d, _)) => Some(d); None => None }
-    let a = if !here.set_up { "setUp" } else if vault_not_here(r, device, here.box_key) { "notHere" } else if self.vault_no_key(here, h, r, true) { "noKey" } else { "approve" }
+    let a = if self.vault_no_key(here, h, r, true) { "noKey" } else if !here.set_up { "setUp" } else if vault_not_here(r, device, here.box_key) { "notHere" } else { "approve" }
     let extra : Array[(String, base_codec::Json)] = []
     if a == "approve" {
       match vault_save_targets(here) {

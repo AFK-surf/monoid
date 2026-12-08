@@ -19,7 +19,7 @@
         "station/test/accept.test.ts:118-126 AcceptLoop custom failed callback on served connection error",
         "station/test/accept.test.ts:128-137 AcceptLoop stops on non-recoverable accept error and closes active served connections"
       ],
-      "notes": "mesh_accept::accept_test covers ALPN routing, unbounded default, handler close preservation, and normal on_served close directives."
+      "notes": "mesh_accept::accept_test covers ALPN routing, unbounded default, handler close preservation, and normal on_served close directives; kept partial because station-host does not route mesh accept through mesh_accept::AcceptLoop."
     },
     {
       "ts_file": "station/test/actions-run.test.ts",
@@ -53,20 +53,23 @@
         {
           "file": "pion/station-host/host_sessions/src/actor_afresh_source_parity_test.pion",
           "test": "parity(actor-afresh-source): top-level failover switches profile/runtime_session_id with <=2 runtime_sessions rows across 513 rows"
+        },
+        {
+          "file": "pion/station-host/tests/hub_rig/hub_rig.test.mjs",
+          "test": "hub-rig(actor-afresh-source): live account-switch failover across 513 runtime_sessions rows clears resume and switches profile"
         }
       ],
       "bugs_fixed": [
         "host_sessions/src/{runner,actor,failover}.pion: wired rate_limit classification in result_failure -> actor.pion Ended (after owner.stopping check) -> failover.pion::switch_on_failure/apply_account_switch (same SQLite write tx for runtime_sessions + sessions update with rollback on abort, O(1) runtime_session_source lookup)"
       ],
       "missing_assertions": [
-        "actor.pion::run Ended -> switch_on_failure live World/Scope dispatch (pionc test has no World/Scope)",
-        "Claude subagent transcript file carrying across accounts on RuntimeId (deferred to follow-up PR)"
+        "Non-blocking WaitPool Claude subagent transcript carrying across accounts (reusing locate::Finder, carrying only background subagents stopped with the old process, and reporting backgroundStopped in the new prompt)"
       ],
-      "notes": "Verified account-switch failover SQLite transaction atomicity/rollback (BEFORE INSERT abort probe), profile cc->cc2 transition, <=2 runtime_sessions rows across 513 rows via Db::set_query_observer, and owner.stopping precedence over rate_limit failover."
+      "notes": "Live World/Scope actor.pion::run Ended -> switch_on_failure across 513 runtime_sessions rows verified in hub-rig(actor-afresh-source), alongside SQLite transaction atomicity/rollback and <=2 row observer bounds; non-blocking WaitPool Claude subagent transcript carrying remains partial."
     },
     {
       "ts_file": "station/test/actor-card-state-reader.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/actor_card_state_parity_test.pion",
@@ -79,15 +82,17 @@
         {
           "file": "pion/station-host/host_sessions/src/read_index_handover_cancel_parity_test.pion",
           "test": "rihc parity(actor-card-state-reader & messages-page-legacy-edits): handover + cancel sharing for legacy edits"
+        },
+        {
+          "file": "pion/station-host/tests/hub_rig/hub_rig.test.mjs",
+          "test": "hub-rig(wave3-actor-card-state-reader): concurrent deliveryCardState readers share handover preparation when one cancels"
         }
       ],
       "bugs_fixed": [
         "host_sessions/src/{read_index_builder,read_index_extended,member_reads}.pion: wired handover-gated coalesced index preparation with per-reader CancelToken pruning into answer_read_at_with_cancel"
       ],
-      "missing_assertions": [
-        "station/test/actor-card-state-reader.test.ts:183 Handover reader cancellation sharing across concurrent readers"
-      ],
-      "notes": "Ended/pending/closed/legacy-options/invalid card state, zero merged-edit SQL via Db::set_query_observer, NULL ts preservation, real Reader deliveryCardState dispatch, and concurrent-writer single-snapshot isolation verified; handover reader cancellation sharing (line 183) remains partial."
+      "missing_assertions": [],
+      "notes": "Ended/pending/closed/legacy-options/invalid card state, zero merged-edit SQL via Db::set_query_observer, NULL ts preservation, real Reader deliveryCardState dispatch, concurrent-writer single-snapshot isolation, and concurrent handover reader cancellation sharing (hub-rig wave3-actor-card-state-reader) all verified."
     },
     {
       "ts_file": "station/test/admin-cli.test.ts",
@@ -106,7 +111,7 @@
     },
     {
       "ts_file": "station/test/admit.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station/packages/admit/src/admit_test.pion",
@@ -127,17 +132,21 @@
         {
           "file": "pion/station/packages/admit/src/admit_test.pion",
           "test": "admit: screen task waits for command holding or asked earlier"
+        },
+        {
+          "file": "pion/station-main/packages/station_jobs/src/admit_restart_parity_test.pion",
+          "test": "parity(admit): JobManager persists waiting tasks and screen.json across restart, adopts Node format, keeps EPERM alive, releases ESRCH"
         }
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "Store-backed JobManager persistence across station restart for waiting tasks and screen claims"
+      "bugs_fixed": [
+        "pion/station-main/packages/station_jobs/src/{jobs_screen_persist,jobs_endpoints,jobs_lifecycle}.pion: atomically persisted held screen claims to <jobs_dir>/screen.json (Node-compatible default held=true), probed PIDs with EPERM-alive/ESRCH-dead semantics on relaunch and take, and aligned handle_screen waiting `who` string to `<name> (<id>) of chat <session>, for <N> min`"
       ],
-      "notes": "Pure admission queue semantics (small slots, memory pressure, screen claims, overstaying) are thoroughly tested in pion/station/packages/admit/src/admit_test.pion."
+      "missing_assertions": [],
+      "notes": "Pure admission queue semantics in admit_test.pion plus store-backed JobManager restart persistence for queued waiting tasks and Node-compatible <jobs_dir>/screen.json held claims, EPERM-alive vs ESRCH-dead release, waiting `who` formatting, and unknown token refusal in admit_restart_parity_test.pion all verified."
     },
     {
       "ts_file": "station/test/agent-env.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/agent_env_parity_test.pion",
@@ -158,13 +167,19 @@
         {
           "file": "pion/station-host/tests/e2e/blackbox-http-settings.test.ts",
           "test": "blackbox HTTP: agent-env (PUT /agent-env RBAC, masking, null delete, validation)"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/agent_env_parity_test.pion",
+          "test": "parity(agent-env): https_url_host_port and no_proxy_matches enforce loopback and NO_PROXY rules"
+        },
+        {
+          "file": "pion/station-host/tests/hub_rig/hub_rig.test.mjs",
+          "test": "hub-rig(wave8-agent-env-tls-tunnel): end-to-end config.json -> profile_http_request TLS tunnel POST 201 + header/body and GET 204"
         }
       ],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "station/test/agent-env.test.ts:132-186: HTTP CONNECT proxy routing for profile requests"
-      ],
-      "notes": "Live PUT /agent-env RBAC/validation, keep_local NO_PROXY loopback exclusion, and STILLFAIL_MESH_FRONT + runtime secret scrubbing verified; HTTP CONNECT proxy routing remains partial."
+      "missing_assertions": [],
+      "notes": "Live PUT /agent-env RBAC/validation, keep_local NO_PROXY loopback exclusion, STILLFAIL_MESH_FRONT + runtime secret scrubbing, https_url_host_port/no_proxy_matches, live loopback CONNECT proxy with Basic auth and ExplicitDirect bypass (host_connects/tests), and end-to-end config.json -> profile_http_request TLS tunnel POST 201 + header/body & GET 204 (hub-rig wave8-agent-env-tls-tunnel) all verified."
     },
     {
       "ts_file": "station/test/agent-home-presets-main-thread.test.ts",
@@ -176,7 +191,7 @@
     },
     {
       "ts_file": "station/test/agent-start-errors.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/agent_start_errors_parity_test.pion",
@@ -185,28 +200,42 @@
         {
           "file": "pion/station-host/host_sessions/src/context_start_errors_parity_test.pion",
           "test": "parity(context): recheck_cold_context_in_tx triggers auto-afresh above USD threshold, skips when running or below, and cleared_note appends long-chat warning"
+        },
+        {
+          "file": "pion/station-host/tests/hub_rig/hub_rig.test.mjs",
+          "test": "hub-rig(agent-start-errors): launch failure posts station notice and Command::Retry recovers cleanly"
+        },
+        {
+          "file": "pion/station-host/tests/hub_rig/hub_rig.test.mjs",
+          "test": "hub-rig(agent-start-errors-restart): cut-off undeclared vs declared turns settle cleanly on restart without auto-spawn"
+        },
+        {
+          "file": "pion/station-host/tests/hub_rig/hub_rig.test.mjs",
+          "test": "hub-rig(wave6-agent-start-errors-steer): launch failure persists failed turn & notice and follow-up steers into active turn"
         }
       ],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "Full sessions actor launch-failure retry notice formatting, steering into self-started turn, and store failure persistence (turn_afresh_plan conversation preservation on unchanged profile/runtime is now covered)"
-      ],
-      "notes": "Transient failure classification (network/auth/rate_limit/overloaded), missing-session model error classification, and refusal detection verified against station_drivers and parse_claude."
+      "missing_assertions": [],
+      "notes": "Transient failure classification, missing-session vs network/auth conversation preservation, live launch-failure turn/notice persistence, steering follow-up messages into active turns, Command::Retry recovery, and non-update restart cut-off recovery all verified."
     },
     {
       "ts_file": "station/test/agents-door.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/tests/e2e/blackbox-http-agents-door.test.ts",
           "test": "blackbox HTTP: AgentsDoor serves /health, /mcp auth & JSON-RPC, /jobs/notify validation & delivery, and closes on stop"
+        },
+        {
+          "file": "pion/station-host/tests/hub_rig/hub_rig.test.mjs",
+          "test": "hub-rig(agents-door): MCP Bearer auth 401/200, JobNotify token rejection, tools/list declaration"
         }
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "Client disconnect AbortSignal cancellation of an in-flight tool call and graceful 503 + Connection: close drain of wedged/keep-alive requests on door.close"
+      "bugs_fixed": [
+        "pion/station-host/host_runtime/src/cancel.pion + host_http/src/{body,server}.pion + host_main/src/main.pion + host_sessions/src/{mcp,peer_chat_tools,pool}.pion: wired Pending::cancel_token on held Later requests (cancelled on client TCP FIN/disconnect in Server::client_ready/drop_client) combined with owner.stop via CancelToken::any in mcp_request_stop -> StationTool.stop -> PlaneInbox::ask_cancel, and drained Door::Agents with a dedicated agents_token BEFORE cancelling session_stop (rejecting post-close/half-sent requests with 503 + Connection: close, exiting once has_held/has_flushing reach 0, and aborting wedged calls with 503 on grace expiry)"
       ],
-      "notes": "Live AgentsDoor /health, 404, /mcp 401 auth & JSON-RPC initialize/tools/list/tools/call, /jobs/notify unknown-token/oversized/valid delivery, and clean shutdown verified in blackbox-http-agents-door.test.ts; disconnect cancellation and drain 503 remain partial."
+      "missing_assertions": [],
+      "notes": "Full agents-door.test.ts parity verified across blackbox-http-agents-door.test.ts, hub-rig(agents-door), and live loopback TCP/HTTP tests in pion/station-host/tests/runtime/src/agents_door_parity.pion (mid-wait CancelToken::any wakeup on client TCP disconnect and on owner_stop shutdown, 503 + Connection: close on half-sent requests during drain, wedged call 503 abort on grace expiry, and immediate idle socket close)."
     },
     {
       "ts_file": "station/test/android-screen.test.ts",
@@ -276,7 +305,7 @@
     },
     {
       "ts_file": "station/test/api-key-priority.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-main/packages/station_drivers/src/station_drivers_test.pion",
@@ -309,16 +338,18 @@
         {
           "file": "pion/station-host/host_sessions/src/r2_top_level_parity_test.pion",
           "test": "R2 top-level: overage notice dedupes per (session, account, window) across two sessions, account switch, and restart"
+        },
+        {
+          "file": "pion/station-host/tests/hub_rig/hub_rig.test.mjs",
+          "test": "hub-rig(api-key-priority): 402 15s->30s->failover + 15m cooldown recovery and overage notice ordering/dedup across restart"
         }
       ],
       "bugs_fixed": [
         "Promoted is_credit_failure(text) from station_drivers_test.pion into production pion/station-main/packages/station_drivers/src/types.pion and wired it into failure_of",
         "pion/station-host/host_sessions/src/{failover_state,failover,actor,profiles_member}.pion + station_drivers/src/accounts.pion: wired FailoverState (402 15s->30s retrying wait via owner.waiting -> strike-3 failover + 15m cooldown, spent_cleared_by_quota, QuotaResetDone 2xx-only reset_allowance, per-(session,account,window) entries-persisted overageCredits notice strictly after accountSwitched, and overage-credit eligibility) into actor_handle_ended_with and ProfileDoor::apply_quota_reset_done."
       ],
-      "missing_assertions": [
-        "Live multi-station/live-process Accounts.spend concurrency and end-to-end actor loop 402 timer fire verification (402 15s->30s->failover via actor_handle_ended_with, QuotaResetDone alreadyRedeemed+100% guard, and per-(session,account_key,window) overage notice dedup are covered in unit/top-level tests)"
-      ],
-      "notes": "402/credit classification, subscription-first + API-key priority 0>1>2>unset, actor_handle_ended_with 402 15s->30s->failover retrying waits, QuotaResetDone alreadyRedeemed+100%/409/502/200 reset_allowance, and per-(session,account_key,window) overage notice dedup verified; full live-process actor loop E2E remains partial."
+      "missing_assertions": [],
+      "notes": "Real actor.pion::run + HubTestRig (suite_api_key_priority) plus existing unit suites cover all 5 tests of api-key-priority.test.ts: 402/credit classification, subscription-first + API-key priority, live virtual-clock 402 15s->30s->recovery->strike-3 failover + 15m cooldown recovery, overage subscription priority, and overage notice ordering/restart-dedup/new-window 98%->100% mid-turn cross with updated balance."
     },
     {
       "ts_file": "station/test/backfill-priority.test.ts",
@@ -438,7 +469,7 @@
     },
     {
       "ts_file": "station/test/bus.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_mesh/src/bus_parity_test.pion",
@@ -447,15 +478,22 @@
         {
           "file": "pion/station-host/host_mesh/src/bus_parity_test.pion",
           "test": "parity(bus): ask waits for transport answer and times out cleanly when transport is absent"
+        },
+        {
+          "file": "pion/station-host/host_mesh/src/bus_parity_test.pion",
+          "test": "parity(bus): ask before transport attach waits for attach and times out with not ready"
+        },
+        {
+          "file": "pion/station-host/host_mesh/src/bus_parity_test.pion",
+          "test": "parity(bus): detach releases only its own transport identity and re-queues asks"
         }
       ],
       "bugs_fixed": [
-        "Added empty-string fallback sink score (0, below exact and prefix matches) in Sink::match_score in pion/station-host/host_mesh/src/peer_rpc.pion"
+        "Added empty-string fallback sink score (0, below exact and prefix matches) in Sink::match_score in pion/station-host/host_mesh/src/peer_rpc.pion",
+        "pion/station-host/host_mesh/src/{peer_bus,peer_rpc,peer_rpc_serve,presence}.pion: implemented PeerBus pre-attach ask queuing + deadline timeout ('station mesh is not ready') and identity-checked detach_transport wired into Plane using PeerTransport.endpoint as single source of truth"
       ],
-      "missing_assertions": [
-        "station/test/bus.test.ts:23-31 PeerBus.ask pre-attach queuing until PeerBus.attach() and whenAttached() callback"
-      ],
-      "notes": "Verified exact-method vs prefix vs fallback sink dispatch, outside_admits refusal before handler registration, and wait_peer_reply queued delivery vs timeout."
+      "missing_assertions": [],
+      "notes": "Full bus.test.ts parity verified on host_mesh Plane + PeerBus: exact/prefix/fallback sink dispatch, outside refusal before registration, pre-attach ask queuing until attach or 'not ready' timeout (after resolve_ask_target target validation and mesh_bind_eligible() gating so offline/unpaired stations fail fast), and identity-checked detach leaving newer transports intact (no standalone when_attached callback needed in Pion's actor-driven mesh startup)."
     },
     {
       "ts_file": "station/test/carry-walk-bounded.test.ts",
@@ -508,7 +546,7 @@
     },
     {
       "ts_file": "station/test/claude-setup-token.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/profiles_test.pion",
@@ -529,13 +567,15 @@
         {
           "file": "pion/station-host/tests/e2e/blackbox-http-claude-setup-token.test.ts",
           "test": "blackbox HTTP: POST /profiles/claude-token & /login-token validate, check Anthropic, persist credentials, and enforce RBAC"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/claude_codex_batch4_live_parity_test.pion",
+          "test": "parity(claude-setup-token): isolated empty-dir Haiku subprocess probe, rate_limit_event parsing, and claude_models_with/recheck"
         }
       ],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "Live one-turn Haiku subprocess quota probe in isolated empty directory and borrowed-station allowance recheck"
-      ],
-      "notes": "Setup-token validation, rate_limit_event parsing, #probeDue scheduling, sign-in generation isolation, and real-binary HTTP POST /profiles/claude-token, /login-token, and 409 claudeTokenNoReset on /reset-quota (with idempotency-key) verified; live Haiku subprocess probe remains partial."
+      "missing_assertions": [],
+      "notes": "Setup-token validation, isolated 0700 empty-dir Haiku subprocess probe with claude_probe_args() and env hygiene, rate_limit_event parsing (probe_line_told), claude_models_with 200/401, #probeDue scheduling, sign-in generation isolation, and real-binary HTTP POST /profiles/claude-token, /login-token, and 409 claudeTokenNoReset on /reset-quota verified."
     },
     {
       "ts_file": "station/test/claude.test.ts",
@@ -552,13 +592,24 @@
         {
           "file": "pion/station-host/host_sessions/src/claude_launch_test.pion",
           "test": "a terminal session gets fresh station instructions after its runtime context is cleared"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/claude_codex_live_parity_test.pion",
+          "test": "parity(claude): live subprocess stream_turn_with handles init, status, rate_limit, live redaction, compact, result, oauth refresh, and stderr rate_limit_error"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/claude_codex_batch4_live_parity_test.pion",
+          "test": "parity(claude): live stream_turn_with real OAuth refresh success, two-step abort interrupt, mid-turn steer, warm follow, and claudeArtifacts:false"
         }
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "35+ Claude driver lifecycle tests: background task frames, Portato model server routing, claudeArtifacts: false settings/env, text-only MCP disable, and runner warm/handover adoption"
+      "bugs_fixed": [
+        "host_sessions/src/runner.pion: extracted World-optional stream_turn_with from stream_turn for live subprocess testing.",
+        "host_sessions/src/{launch,runner}.pion: extracted setup_token_at/setup_access_at over station_sys::read_file_strict so stream_turn_with exercises real .credentials.json OAuth token refresh without requiring World."
       ],
-      "notes": "Core launch instructions, runtime ID fallback, and cleared terminal context covered in claude_launch_test.pion; parse_claude covers stream-json parsing."
+      "missing_assertions": [
+        "station/test/claude.test.ts:750-803: Portato model server process manager routing (Pion station-host does not yet implement the model-server process manager)"
+      ],
+      "notes": "Core launch instructions, UUID fallback, cleared terminal context, parse_claude, live subprocess stream_turn_with (init, status, rate_limit_event hash, OAuth redaction, compact_boundary, real OAuth refresh success & refusal, two-step interrupt abort, mid-turn inbox steer, warm follow, stderr rate_limit_error, is_error), and claudeArtifacts:false verified; Portato model server process manager remains partial."
     },
     {
       "ts_file": "station/test/cli-lock-code.test.ts",
@@ -617,7 +668,7 @@
     },
     {
       "ts_file": "station/test/clone.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_upkeep/src/clone_parity_test.pion",
@@ -626,13 +677,15 @@
         {
           "file": "pion/station-host/host_upkeep/src/clone_concurrent_test.pion",
           "test": "parity(clone): clone_file and clone_tree share physical extent offset on cloneable volumes"
+        },
+        {
+          "file": "pion/station-host/tests/hub_rig/hub_rig.test.mjs",
+          "test": "hub-rig(wave6-clone-excl-race): 8-way concurrent OS-thread clone_file excl=true race yields 1 winner, 7 EEXIST, 0 .clone-* leftovers"
         }
       ],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "station/test/clone.test.ts:113-130: 8-way concurrent OS-thread excl: true race (Pion unit test blocks lack World capability for OS thread spawn; sequential 8x excl EEXIST + zero .clone-* leftovers verified)"
-      ],
-      "notes": "station_sys::clone_file (128 KiB distinct inode/mtime/mutation independence, excl EEXIST -7 with zero .clone-* leftovers, small <64 KiB excl), clone_tree, and FIEMAP/F_LOG2PHYS physical extent offset sharing verified."
+      "missing_assertions": [],
+      "notes": "station_sys::clone_file (128 KiB independence, small excl, FIEMAP/F_LOG2PHYS extent sharing), clone_tree, and live 8-way concurrent OS-thread excl=true race (1 winner, 7 EEXIST -7, 0 .clone-* leftovers) in hub-rig(wave6-clone-excl-race) all verified."
     },
     {
       "ts_file": "station/test/clones.test.ts",

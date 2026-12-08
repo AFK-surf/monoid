@@ -151,8 +151,9 @@ fn route_call(dev : RuntimeSession, name : String, params : base_codec::Json) ->
     Some(a) => if a.length() > 0 { return route_account(dev, a) }
     None => ()
   }
+  // (an account's own lock, of this phone's adb's page: `adb.personal*`'s `sub`)
   match opt_str_param(params, "sub") {
-    Some(a) => if a.length() > 0 && name.starts_with("auth.") { return route_account(dev, a) }
+    Some(a) => if a.length() > 0 && (name.starts_with("auth.") || name.starts_with("adb.personal")) { return route_account(dev, a) }
     None => ()
   }
   match dev.core.holds_call_view(name, params) {
@@ -176,11 +177,13 @@ fn route_call(dev : RuntimeSession, name : String, params : base_codec::Json) ->
   }
 }
 
-/// The calls of the device that every slot's core is told (its preferences, attention, keys, notices of a wake),
-/// answered by the primary's.
+/// The calls of the device that every slot's core is told (its preferences, attention, keys, notices of a wake, what
+/// it notifies, the files kept stopped, its adb's switch, ports and the lending the switch made stopped, its one try to
+/// join a lock face to face given up: `cc_adb_slots.pion`), answered by the primary's.
 fn is_device_call(name : String) -> Bool {
   name == "client.focus" || name == "client.attend" || name == "prefs.set" || name == "client.device" ||
-  name == "client.reports" || name == "keys.set"
+  name == "client.reports" || name == "keys.set" || name == "notify.set" || name == "notify.permission" ||
+  name == "fill.stopAll" || name == "adb.on" || name == "adb.ports" || name == "adb.stop" || name == "adb.personalCancel"
 }
 
 /// One message from the app, handed to the slot that answers it.
@@ -193,6 +196,10 @@ fn route_request(dev : RuntimeSession, raw : base_codec::Json, req : protocol::C
         SlotRoute::To(s) => {
           note_held(dev, id, s, topic, keyed)
           deliver_request(s, raw, protocol::CoreRequest::Subscribe(id, topic, keyed, from_id, have, gen))
+          // (one of every account's held: each other slot holds it too, `slot_peers.pion`)
+          if aggregate_index(topic).is_some() && slots_multi(dev) {
+            sync_shadow_subs(dev)
+          }
         }
         SlotRoute::Wait => {
           let gen_ok = dev.core.sub_gen_ok(topic, gen)
@@ -216,8 +223,15 @@ fn route_request(dev : RuntimeSession, raw : base_codec::Json, req : protocol::C
         return
       }
       let s = held_slot(dev, id)
+      let aggregate = match dev.slots.held.get(id) {
+        Some(h) => aggregate_index(h.topic).is_some()
+        None => false
+      }
       dev.slots.held.remove(id)
       deliver_request(s, raw, req)
+      if aggregate {
+        sync_shadow_subs(dev)
+      }
     }
     protocol::CoreRequest::Cancel(id, _) => {
       let s = match dev.slots.calls.get(id) {
@@ -234,13 +248,23 @@ fn route_request(dev : RuntimeSession, raw : base_codec::Json, req : protocol::C
       if !physical_equal(s, dev) {
         note_call(dev, id, slot_sub(s))
       }
+      // (a device call told to the other slots first: what the primary answers, and the topics it says again, made of
+      // every slot as it stands after it)
+      let told_first = physical_equal(s, dev) && slots_multi(dev) && is_device_call(name)
+      if told_first {
+        shadow_hold()
+        tell_other_slots(dev, name, params, req)
+      }
       deliver_request(s, raw, req)
+      if told_first {
+        shadow_release(dev)
+      }
       if is_told_call(name) {
         // (said again to a slot opened after it: `replay_device_calls`)
         let window = match opt_str_param(params, "window") { Some(w) => w; None => "" }
         dev.slots.told.set(name + "\u{0}" + window, (name, params))
       }
-      if physical_equal(s, dev) && slots_multi(dev) {
+      if physical_equal(s, dev) && slots_multi(dev) && !told_first {
         tell_other_slots(dev, name, params, req)
       }
     }
@@ -353,9 +377,14 @@ fn tell_other_slots(dev : RuntimeSession, name : String, params : base_codec::Js
   }
 }
 
-/// The device calls said again to a slot opened after them (`replay_device_calls`), the last of each by name and window.
+/// The device calls said again to a slot opened after them (`replay_device_calls`), the last of each by name and window,
+/// in this order: what the device is first (`adb.on` lends only on a phone that said it is one).
+let TOLD_CALLS : Array[String] = [
+  "client.device", "client.reports", "client.attend", "client.focus", "notify.permission", "adb.on", "adb.ports",
+]
+
 fn is_told_call(name : String) -> Bool {
-  name == "client.device" || name == "client.reports" || name == "client.focus" || name == "client.attend"
+  TOLD_CALLS.contains(name)
 }
 
 /// The id a device call is told to the other slots' cores under: what they answer to it is never said.
@@ -376,11 +405,12 @@ fn slots_changed(sess : RuntimeSession) -> Unit {
   let (owners, _) = compute_runtime_workspace_owners(dev)
   // (a workspace whose owner was known and is another now, or none: moved)
   let moved : Array[String] = []
+  let mut found = false
   for ws in owners.keys() {
     let now = owners.get(ws).unwrap_or("")
     match dev.slots.owners_seen.get(ws) {
       Some(was) => if was != now { moved.push(ws) }
-      None => ()
+      None => found = true
     }
     dev.slots.owners_seen.set(ws, now)
   }
@@ -420,7 +450,22 @@ fn slots_changed(sess : RuntimeSession) -> Unit {
     }
   }
   dev.slots.reowning = false
+  // (each station's grants of this phone its workspace owner's alone: who lends to it as the owners are known now)
+  if found || moved.length() > 0 {
+    for s in all_slots(dev) {
+      if !s.stopped && s.core.db_account_sub.is_some() {
+        s.core.adb_owners_moved()
+      }
+    }
+  }
+  sync_shadow_subs(dev)
   emit_topic_refresh(dev, "workspaces")
+  // (what every account's says again as a slot opened or went, or a workspace's owner moved: one let go of with no
+  // workspace of its own takes its calls, waits and prompts with it; one unchanged says nothing, its value the same)
+  for name in AGGREGATE_TOPICS {
+    emit_topic_refresh(dev, name)
+  }
+  emit_topic_refresh(dev, "adbShare")
 }
 
 /// The workspace a held subscription is of (`""`: none).

@@ -219,6 +219,14 @@ pub fn ClientCore::call_auth_target(self : ClientCore, name : String, params : b
     let read_only = name == "lock.state" || name == "lock.prompts"
     return call_target(!read_only, ca_str(params, "workspace"))
   }
+  // (a workspace's plugins: every `plugin.*` call but an ask read and a module read writes, held to the workspace it names:
+  // `views/plugins.ts`)
+  if name == "plugin.setEnabled" || name == "plugin.uninstall" || name == "plugin.resignHead" || name == "plugin.clearQuarantine" || name == "plugin.approveInstall" || name == "plugin.rejectInstall" {
+    return call_target(true, Some(ca_str(params, "workspace").unwrap_or("")))
+  }
+  if name == "plugin.inspectAsk" || name == "plugin.module" {
+    return call_target(false, Some(ca_str(params, "workspace").unwrap_or("")))
+  }
   if name == "auth.signOut" || name == "auth.deleteAccount" {
     // (one naming no account is refused for it as it is read, before what it says it was asked under: `parseCall`)
     return match base_codec::json_get(params, "account") {
@@ -245,6 +253,8 @@ pub fn ClientCore::call_auth_target(self : ClientCore, name : String, params : b
     "station.join" | "feedback.dismiss" => return call_target(true, Some(ca_str(params, "workspace").unwrap_or("")))
     "shareIn.open" => return call_target(true, Some(ca_str(params, "scope").unwrap_or("")))
     "screen.view" | "terminal.view" | "farview.view" => return call_target(false, ca_station_ws(params))
+    // (read-only: what the workspace's stations say of its policy, asked under its permissions: scheduling.ts)
+    "scheduling.policy" | "scheduling.explain" => return call_target(false, ca_stations_ws(params))
     "screen.ack" | "screen.keyframe" | "screen.sound" | "screen.bounds" | "screen.look" => return self.ca_bound_target(false, "screen", params)
     "screen.input" | "screen.clipboard" | "screen.control" | "screen.micOn" | "screen.mic" => return self.ca_bound_target(true, "screen", params)
     "terminal.input" | "terminal.resize" | "terminal.take" => return self.ca_bound_target(true, "terminal", params)
@@ -371,4 +381,15 @@ fn ClientCore::verify_call_auth_for(self : ClientCore, t : CallAuthTarget) -> Op
     }
   }
   None
+}
+
+/// The workspace of the first of a call's `stations` (`scheduling.*`), none where it names none.
+fn ca_stations_ws(params : base_codec::Json) -> Option[String] {
+  match base_codec::json_get(params, "stations") {
+    Some(base_codec::Json::Arr(xs)) if xs.length() > 0 => match xs[0] {
+      base_codec::Json::Str(st) => if st.length() > 0 { Some(ca_of_address(st)) } else { None }
+      _ => None
+    }
+    _ => None
+  }
 }

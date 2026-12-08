@@ -12,9 +12,13 @@ on:
       - "pion/station/TOOLCHAIN"
       - "pion/station/scripts/ensure-pionc.sh"
       - "pion/rules/packages/**"
+      - "pion/sched/packages/sched_core/**"
       - "pion/base/packages/base_codec/**"
       - "pion/plugin_registry/packages/plugin_registry/**"
       - "pion/plugin_sdk/packages/plugin_proto/**"
+      - "pion/sched/packages/sched_core/**"
+      - "pion/sched/packages/sched_plugin/**"
+      - "pion/plugin_sdk/examples/tool_linear_demo/manifest.json"
       - "client/shell/**"
       - "client/Cargo.toml"
       - "client/Cargo.lock"
@@ -52,6 +56,7 @@ on:
       - "scripts/pion-station-e2e-gate.mjs"
       - ".github/workflows/pion-station-main.yml"
       - ".github/actions/pion-cas/**"
+      - ".github/actions/ensure-sqlite-dev/**"
   schedule:
     - cron: "17 4 * * *"
   workflow_dispatch:
@@ -68,7 +73,9 @@ jobs:
   station-host:
     needs: [pion-main-unit, wait-shell]
     if: ${{ always() && !cancelled() && needs.pion-main-unit.outputs.host_unit == 'true' && contains(fromJSON('["success","skipped"]'), needs.wait-shell.result) }}
-    runs-on: ubuntu-24.04
+    # Optional L4ES routing (see .github/AGENTS.md for >=4 vCPU pool, org Runner Group
+    # selected-workflows restriction, and TSan canary prerequisites; this expression is not a fork boundary).
+    runs-on: ${{ github.repository == 'AFK-surf/monoid' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) != '' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) != 'off' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) || 'ubuntu-24.04' }}
     timeout-minutes: 3
     steps:
       - name: Record job start time
@@ -78,6 +85,8 @@ jobs:
           echo "JOB_END=$(( now + 3 * 60 - 5 ))" >> "$GITHUB_ENV"
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v5
+      - name: Ensure libsqlite3-dev (minimal Linux runners)
+        uses: ./.github/actions/ensure-sqlite-dev
       - uses: ./.github/actions/setup
       - id: pion-cas
         uses: ./.github/actions/pion-cas
@@ -125,8 +134,15 @@ jobs:
           fi
           export PATH="$(dirname "$compiler"):$PATH"
           set -euo pipefail
-          # Phase 1: fmt + codecgen checks in parallel with non-host_sessions workspace unit tests
-          # (Linux host_sessions unit tests run in pipeline.yml's gate-blocking station-host-sessions shard).
+          at() { echo "$1 at $(( $(date +%s) - JOB_START_EPOCH ))s"; }
+          p_pnpm=""
+          trap 'kill ${p_pnpm:-} 2>/dev/null || true' EXIT
+          # Phase 1: fmt + codecgen checks + station pnpm install in parallel with workspace unit tests
+          # (Linux host_sessions unit tests run in pipeline.yml's gate-blocking station-host-sessions shard;
+          # host_mesh/host_upkeep/host_connects unit tests and standalone pionc integration contract suites run in
+          # parallel in station-host-upkeep so both jobs stay comfortably below the 3m cap).
+          env -u PION_TOKEN -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 \
+            pnpm --dir station install --frozen-lockfile --prefer-offline > "$RUNNER_TEMP/pnpm.log" 2>&1 & p_pnpm=$!
           export CODECGEN="$RUNNER_TEMP/host-codecgen"
           (
             PIONC="$compiler" python3 pion/station-host/host_sessions/codecs.py check
@@ -136,19 +152,16 @@ jobs:
             sh pion/station-host/host_upkeep/codecs.sh check
           ) & p_codec=$!
           pionc fmt --check pion/station-host & p_fmt=$!
-          pionc test --json --exclude host_sessions pion/station-host & p_test=$!
+          pionc test --json --exclude host_sessions --exclude host_mesh --exclude host_upkeep --exclude host_connects pion/station-host & p_test=$!
           rc=0
           wait "$p_codec" || rc=1
           wait "$p_fmt" || rc=1
           wait "$p_test" || rc=1
+          at "phase 1 done"
           if [ "$rc" -ne 0 ]; then exit "$rc"; fi
-          # Phase 2: runtime/streams/slab contract tests + host_main ELF build + station pnpm install in parallel
-          # (reusing warmed CAS). Phase 3 starts as soon as host_main and pnpm install finish, overlapping with
-          # remaining Phase 2 suites. (The heavier host_connects/host_devices/host_mesh/host_vault integration
-          # contract suites run in parallel with host_upkeep in station-host-upkeep.)
+          # Phase 2: slab RSS C test + host_main ELF build in parallel (reusing warmed CAS; pnpm install already ran
+          # during Phase 1). Phase 3 starts as soon as host_main and pnpm install finish.
           binary="$RUNNER_TEMP/stillfail-station-host-linux-x64"
-          pnpm --dir station install --frozen-lockfile --prefer-offline > "$RUNNER_TEMP/pnpm.log" 2>&1 & p_pnpm=$!
-          pionc run pion/station-host/tests/runtime & p_rt=$!
           (
             prefix="$(dirname "$(dirname "$compiler")")"
             cc -std=c11 -O2 -Wall -Wextra -Werror -I "$prefix/share/pion/runtime" \
@@ -156,19 +169,19 @@ jobs:
               -pthread -lm -o "$RUNNER_TEMP/station-slab-rss"
             "$RUNNER_TEMP/station-slab-rss"
           ) & p_rss=$!
-          pionc run pion/station-host/tests/streams & p_st=$!
-          pionc run pion/station-host/tests/hub_rig & p_hr=$!
           pionc build pion/station-host/host_main -o "$binary" & p_bin=$!
           rc=0
           bin_ok=1
           wait "$p_bin" || { rc=1; bin_ok=0; }
           wait "$p_pnpm" || { cat "$RUNNER_TEMP/pnpm.log"; rc=1; bin_ok=0; }
+          p_pnpm=""
+          at "host_main built"
           # Phase 3: host_main ELF smoke tests, CLI/lifecycle tests, live-handover/r2-regressions, and rig_tunnel/peers
           # in parallel with remaining Phase 2 suites. (The two-station fault/move/copy and blackbox E2E suites run in
           # parallel in station-host-e2e's shards.)
           # Provide a self-contained replica-export protocol stub (places, an empty pass, close) instead of downloading the
           # reader from pipeline.yml.
-          p_ev="" p_cd="" p_up="" p_lc="" p_sc="" p_cli="" p_live="" p_rig="" p_peers=""
+          p_ev="" p_cd="" p_up="" p_lc="" p_sc="" p_pm="" p_cli="" p_live="" p_rig="" p_peers=""
           if [ "$bin_ok" -eq 1 ]; then
             exporter="$RUNNER_TEMP/replica-export-stub"
             {
@@ -198,12 +211,10 @@ jobs:
             node pion/station-host/tests/uploads.mjs "$binary" & p_up=$!
             timeout 20 node pion/station-host/tests/lifecycle.mjs "$binary" & p_lc=$!
             timeout 30 node pion/station-host/tests/slack_cards.mjs "$binary" & p_sc=$!
-            # Run all host CLI/lifecycle tests that exercise STILLFAIL_MB_STATION_BIN directly
-            # (the combined lifecycle case needs additional MCP tools).
-            # Using --test-skip-pattern ensures any new host test runs by default rather than being skipped.
+            timeout 60 node pion/station-host/tests/plugin_mcp.mjs "$binary" & p_pm=$!
+            # Run all host CLI/lifecycle tests that exercise STILLFAIL_MB_STATION_BIN directly.
             env -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 \
               STILLFAIL_MB_STATION_BIN="$binary" STILLFAIL_MB_READER="$exporter" node --test --test-reporter=tap \
-              --test-skip-pattern='^run: ready, serving' \
               station/test/mb-admin-cli.test.ts station/test/mb-station-e2e.test.ts \
               pion/station-host/tests/e2e/live-hooks-parity.test.ts > "$RUNNER_TEMP/host.tap" 2>&1 & p_cli=$!
             env -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 \
@@ -220,16 +231,14 @@ jobs:
               STILLFAIL_MB_READER="$exporter" \
               node pion/station-host/tests/peers.mjs "$binary" > "$RUNNER_TEMP/peers.log" 2>&1 & p_peers=$!
           fi
-          wait "$p_rt" || rc=1
           wait "$p_rss" || rc=1
-          wait "$p_st" || rc=1
-          wait "$p_hr" || rc=1
           if [ "$bin_ok" -eq 1 ]; then
             wait "$p_ev" || rc=1
             wait "$p_cd" || rc=1
             wait "$p_up" || rc=1
             wait "$p_lc" || rc=1
             wait "$p_sc" || rc=1
+            wait "$p_pm" || rc=1
             wait "$p_cli" || rc=1
             cat "$RUNNER_TEMP/host.tap"
             if ! wait "$p_live"; then cat "$RUNNER_TEMP/live-peers.tap"; rc=1; fi
@@ -239,11 +248,11 @@ jobs:
             cat "$RUNNER_TEMP/rig_tunnel.log"
           fi
           if [ "$rc" -ne 0 ]; then exit "$rc"; fi
-          grep -Fx '# pass 10' "$RUNNER_TEMP/host.tap"
+          grep -Fx '# pass 11' "$RUNNER_TEMP/host.tap"
           grep -Fx '# skipped 0' "$RUNNER_TEMP/host.tap"
           grep -Fx '# fail 0' "$RUNNER_TEMP/host.tap"
           grep -Fx '# fail 0' "$RUNNER_TEMP/live-peers.tap"
-          grep -Fx '# pass 25' "$RUNNER_TEMP/live-peers.tap"
+          grep -Fx '# pass 26' "$RUNNER_TEMP/live-peers.tap"
           grep -Fx '# skipped 1' "$RUNNER_TEMP/live-peers.tap"
           echo "STILLFAIL_MB_STATION_BIN=$binary" >> "$GITHUB_ENV"
       - if: always() && !cancelled()
@@ -256,12 +265,12 @@ jobs:
           elapsed=$(( $(date +%s) - JOB_START_EPOCH ))
           if [ "$elapsed" -gt 60 ]; then echo "::warning title=CI duration > 60s::station-host took ${elapsed}s"; fi
 
-  # Linux host_sessions unit tests for schedule/workflow_dispatch runs of this workflow (push runs execute in
-  # pipeline.yml's gate-blocking station-host-sessions job without duplication).
+  # Linux hub_rig integration suites (on every host_upkeep run) and host_sessions unit tests (on
+  # schedule/workflow_dispatch; push runs execute host_sessions unit tests in pipeline.yml without duplication).
   station-host-sessions:
     needs: [pion-main-unit, wait-shell]
-    if: ${{ always() && !cancelled() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && needs.pion-main-unit.outputs.host_unit == 'true' && contains(fromJSON('["success","skipped"]'), needs.wait-shell.result) }}
-    runs-on: ubuntu-24.04
+    if: ${{ always() && !cancelled() && (needs.pion-main-unit.outputs.host_upkeep == 'true' || ((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && needs.pion-main-unit.outputs.host_unit == 'true')) && contains(fromJSON('["success","skipped"]'), needs.wait-shell.result) }}
+    runs-on: ${{ github.repository == 'AFK-surf/monoid' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) != '' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) != 'off' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) || 'ubuntu-24.04' }}
     timeout-minutes: 3
     steps:
       - name: Record job start time
@@ -271,6 +280,8 @@ jobs:
           echo "JOB_END=$(( now + 3 * 60 - 5 ))" >> "$GITHUB_ENV"
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v5
+      - name: Ensure libsqlite3-dev (minimal Linux runners)
+        uses: ./.github/actions/ensure-sqlite-dev
       - uses: ./.github/actions/node
       - id: pion-cas
         uses: ./.github/actions/pion-cas
@@ -302,9 +313,11 @@ jobs:
           RUNNER_DIR="$(node scripts/native.ts path runner linux-x64)"
           echo "LIBRARY_PATH=$SHELL_DIR" >> "$GITHUB_ENV"
           echo "STILLFAIL_RUNNER=$RUNNER_DIR/stillfail-runner" >> "$GITHUB_ENV"
-      - name: Run host_sessions unit tests
+      - name: Run hub_rig and host_sessions checks
         env:
           PION_TOKEN: ${{ secrets.PION_TOKEN }}
+          RUN_HOST_SESSIONS: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && needs.pion-main-unit.outputs.host_unit == 'true' }}
+          RUN_HUB_RIG: ${{ needs.pion-main-unit.outputs.host_upkeep == 'true' }}
         run: |
           export PION_TOOLCHAIN_FILE="$RUNNER_TEMP/host-toolchain"
           python3 -c 'import tomllib; print(next(p["rev"] for p in tomllib.load(open("pion/station-host/pion.lock","rb"))["package"] if p["name"] == "net"))' > "$PION_TOOLCHAIN_FILE"
@@ -316,7 +329,74 @@ jobs:
           fi
           export PATH="$(dirname "$compiler"):$PATH"
           set -euo pipefail
-          pionc test --json --package host_sessions pion/station-host
+          at() { echo "$1 at $(( $(date +%s) - JOB_START_EPOCH ))s"; }
+          deadline="@$((JOB_END - 15))"
+          rc=0
+          p_hs=""
+          p_hr=""
+          p_u2=""
+          if [ "$RUN_HOST_SESSIONS" = "true" ]; then
+            ( set -o pipefail; bash scripts/with-timeout.sh "$deadline" pionc test --json --package host_sessions pion/station-host 2>&1 | sed -u 's/^/[host-sessions] /' ) & p_hs=$!
+          fi
+          if [ "$RUN_HUB_RIG" = "true" ]; then
+            shards=2
+            (
+              set -o pipefail
+              hub_rig_bin="$RUNNER_TEMP/hub-rig-linux-x64"
+              rm -f "$hub_rig_bin"
+              rc_hr=0
+              if bash scripts/with-timeout.sh "$deadline" pionc build pion/station-host/tests/hub_rig -o "$hub_rig_bin" 2>&1 | sed -u 's/^/[hub-rig] /'; then
+                at "hub_rig built"
+                pids=()
+                for ((i = 0; i < shards; i++)); do
+                  ( set -o pipefail; bash scripts/with-timeout.sh "$deadline" "$hub_rig_bin" --shard "${i}/${shards}" 2>&1 | sed -u "s/^/[hub-rig-${i}] /" ) &
+                  pids+=("$!")
+                done
+                for pid in "${pids[@]}"; do
+                  wait "$pid" || rc_hr=1
+                done
+              else
+                rc_hr=1
+              fi
+              rm -f "$hub_rig_bin"
+              exit "$rc_hr"
+            ) & p_hr=$!
+            (
+              set -o pipefail
+              rc_u2=0
+              bash scripts/with-timeout.sh "$deadline" \
+                pionc test --json --package host_mesh --package host_connects pion/station-host \
+                > "$RUNNER_TEMP/sessions-unit.out" 2>&1 || rc_u2=$?
+              python3 - "$RUNNER_TEMP/sessions-unit.out" "$rc_u2" <<'PY'
+          import json, sys
+          path, rc = sys.argv[1], int(sys.argv[2])
+          lines = open(path, encoding="utf-8", errors="replace").read().splitlines()
+          parsed = None
+          for line in reversed(lines):
+              if line.startswith('{"ok":'):
+                  try:
+                      parsed = json.loads(line)
+                      break
+                  except Exception:
+                      pass
+          if parsed is not None:
+              fails = [t for t in parsed.get("tests", []) if not t.get("ok")]
+              print(f"[unit-mesh-connects] ok={parsed.get('ok')} passed={parsed.get('passed')}/{parsed.get('total')} failed={parsed.get('failed')} packages={parsed.get('packages')}")
+              for t in fails[:20]:
+                  print(f"[unit-mesh-connects] FAIL [{t.get('pkg')}] {t.get('name')}: {t.get('error', '')}")
+          if rc != 0:
+              for line in lines[-60:]:
+                  if not line.startswith('{"ok":'):
+                      print(f"[unit-mesh-connects] {line}")
+          PY
+              exit "$rc_u2"
+            ) & p_u2=$!
+          fi
+          if [ -n "$p_hs" ]; then wait "$p_hs" || rc=1; fi
+          if [ -n "$p_hr" ]; then wait "$p_hr" || rc=1; fi
+          if [ -n "$p_u2" ]; then wait "$p_u2" || rc=1; fi
+          at "hub_rig and host_sessions ended"
+          exit "$rc"
       - if: always() && !cancelled()
         uses: ./.github/actions/pion-cas
         timeout-minutes: 1
@@ -332,7 +412,7 @@ jobs:
   station-host-portable:
     needs: [pion-main-unit, wait-shell]
     if: ${{ always() && !cancelled() && needs.pion-main-unit.outputs.portable_targets != '' && needs.pion-main-unit.outputs.portable_targets != '[]' && contains(fromJSON('["success","skipped"]'), needs.wait-shell.result) }}
-    runs-on: ubuntu-24.04
+    runs-on: ${{ github.repository == 'AFK-surf/monoid' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) != '' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) != 'off' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) || 'ubuntu-24.04' }}
     timeout-minutes: 3
     strategy:
       fail-fast: false
@@ -396,8 +476,7 @@ jobs:
           set -euo pipefail
           p_pnpm=""
           p_e2e_nat=""
-          p_launcher=""
-          trap 'kill ${p_pnpm:-} ${p_e2e_nat:-} ${p_launcher:-} 2>/dev/null || true' EXIT
+          trap 'kill ${p_pnpm:-} ${p_e2e_nat:-} 2>/dev/null || true' EXIT
           if [ "${{ matrix.target }}" = "linux-x64" ]; then
             env -u PION_TOKEN -u GH_TOKEN -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 bash -euo pipefail -c '
               pnpm --dir station install --frozen-lockfile --prefer-offline
@@ -405,9 +484,7 @@ jobs:
               pnpm --dir client/core-ts install --frozen-lockfile --prefer-offline
             ' > "$RUNNER_TEMP/pnpm.log" 2>&1 & p_pnpm=$!
             env -u PION_TOKEN -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 \
-              bash scripts/acquire-pipeline-natives.sh linux-x64 85 "$RUNNER_TEMP/natives-e2e" mesh runner > "$RUNNER_TEMP/acq-e2e.log" 2>&1 & p_e2e_nat=$!
-            env -u PION_TOKEN -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 \
-              node scripts/native.ts fetch launcher > "$RUNNER_TEMP/launcher-fetch.log" 2>&1 & p_launcher=$!
+              bash scripts/acquire-pipeline-natives.sh linux-x64 85 "$RUNNER_TEMP/natives-e2e" mesh runner launcher > "$RUNNER_TEMP/acq-e2e.log" 2>&1 & p_e2e_nat=$!
           fi
           bin="$RUNNER_TEMP/stillfail-station-host-${{ matrix.target }}"
           (
@@ -426,12 +503,13 @@ jobs:
             p_pnpm=""
             wait "$p_e2e_nat" || { cat "$RUNNER_TEMP/acq-e2e.log"; exit 1; }
             p_e2e_nat=""
-            if wait "$p_launcher"; then
+            if env -u PION_TOKEN -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 \
+              STILLFAIL_NATIVE_INBOX="$RUNNER_TEMP/natives-e2e" \
+              node scripts/native.ts fetch launcher > "$RUNNER_TEMP/launcher-fetch.log" 2>&1; then
               echo "launcher_fetched=true" >> "$GITHUB_OUTPUT"
             else
               echo "launcher_fetched=false" >> "$GITHUB_OUTPUT"
             fi
-            p_launcher=""
           fi
       - name: Run real-binary Pion station E2E gate (linux-x64)
         if: matrix.target == 'linux-x64'
@@ -462,67 +540,62 @@ jobs:
 
   # Two stations moving chats between them (pion/station-host/tests/e2e) and black-box HTTP/member-door suites
   # (run-node-http-blackbox.mjs), apart from station-host's unit/CLI/live-peers suites and station-host-upkeep's
-  # integration contracts. Split in eight shards (faults-0/1, moves-0/1, copy handoffs, and blackbox-0/1/2), each
+  # integration contracts. Split in six shards (faults-0/1, moves-0/1, and blackbox-0/1), each
   # building the host on its own CAS slot (seeded from station-host-engines', which builds the same host, until main
   # has saved it). What the host does not do yet is named and skipped: Comma's and Feishu's sockets.
   station-host-e2e:
     needs: [pion-main-unit, wait-shell]
     if: ${{ always() && !cancelled() && needs.pion-main-unit.outputs.host_e2e == 'true' && contains(fromJSON('["success","skipped"]'), needs.wait-shell.result) }}
-    runs-on: ubuntu-24.04
+    runs-on: ${{ github.repository == 'AFK-surf/monoid' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) != '' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) != 'off' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) || 'ubuntu-24.04' }}
     timeout-minutes: 3
     strategy:
       fail-fast: false
       matrix:
         include:
+          # Non-blackbox E2E shards: 34 files (76 passes) balanced across 4 shards for Node's alphabetical
+          # `--test-concurrency=3` scheduler (4-vCPU runner) so no shard sits near the 3m cap.
           - shard: faults-0
-            pass: 11
+            pass: 25
             files: >-
-              pion/station-host/tests/e2e/fault-replica-retire-faults.test.ts pion/station-host/tests/e2e/xshare-workspaces.test.ts
-              pion/station-host/tests/e2e/comma-worker.test.ts pion/station-host/tests/e2e/managed-mcp.test.ts
-              pion/station-host/tests/e2e/copies-named-data.test.ts pion/station-host/tests/e2e/cmft-auto-tiers.test.ts
-              pion/station-host/tests/e2e/ways-told.test.ts pion/station-host/tests/e2e/hub-streams.test.ts
-              pion/station-host/tests/e2e/cmft-dispatch.test.ts pion/station-host/tests/e2e/vault-plain.test.ts
+              pion/station-host/tests/e2e/comma-relay.test.ts pion/station-host/tests/e2e/scheduling-policy-stations.test.ts
+              pion/station-host/tests/e2e/whole-move.test.ts pion/station-host/tests/e2e/xshare-workspaces.test.ts
           - shard: faults-1
-            pass: 16
+            pass: 19
             files: >-
-              station/test/mb-fault-lock-and-mesh.test.ts station/test/mb-fault-net-and-backpressure.test.ts
-              pion/station-host/tests/e2e/mesh-directory.test.ts pion/station-host/tests/e2e/memory-sync.test.ts
-              pion/station-host/tests/e2e/fault-replica-retire.test.ts pion/station-host/tests/e2e/hub-fanout-sleep.test.ts
-              pion/station-host/tests/e2e/drive-transfers-stations.test.ts pion/station-host/tests/e2e/rescue.test.ts
+              pion/station-host/tests/e2e/copies-named-data.test.ts pion/station-host/tests/e2e/fault-replica-retire.test.ts
+              pion/station-host/tests/e2e/fault-runtimes-and-lend.test.ts pion/station-host/tests/e2e/group-worker.test.ts
+              pion/station-host/tests/e2e/hub-fanout-sleep.test.ts pion/station-host/tests/e2e/managed-mcp.test.ts
+              pion/station-host/tests/e2e/memory-sync.test.ts pion/station-host/tests/e2e/mesh-directory.test.ts
+              pion/station-host/tests/e2e/plugins-hub-sync.test.ts pion/station-host/tests/e2e/rescue.test.ts
+              pion/station-host/tests/e2e/vault-plain.test.ts
           - shard: moves-0
-            pass: 20
+            pass: 21
             files: >-
-              pion/station-host/tests/e2e/whole-move.test.ts pion/station-host/tests/e2e/connect-peer-rpcs.test.ts
-              pion/station-host/tests/e2e/connects-routes.test.ts pion/station-host/tests/e2e/connects-relay.test.ts
-              pion/station-host/tests/e2e/comma-relay.test.ts pion/station-host/tests/e2e/connect-directory.test.ts
-              pion/station-host/tests/e2e/connect-peer-platform.test.ts
+              pion/station-host/tests/e2e/cmft-auto-tiers.test.ts pion/station-host/tests/e2e/connect-directory.test.ts
+              pion/station-host/tests/e2e/connect-peer-rpcs.test.ts pion/station-host/tests/e2e/connects-relay.test.ts
+              pion/station-host/tests/e2e/connects-routes.test.ts pion/station-host/tests/e2e/drive-transfers-stations.test.ts
+              pion/station-host/tests/e2e/fault-move-and-connects.test.ts pion/station-host/tests/e2e/fault-replica-retire-move.test.ts
+              pion/station-host/tests/e2e/hub-streams.test.ts station/test/mb-fault-lock-and-mesh.test.ts
+              station/test/mb-fault-net-and-backpressure.test.ts
           - shard: moves-1
-            pass: 13
+            pass: 17
             files: >-
-              pion/station-host/tests/e2e/fault-runtimes-and-lend.test.ts pion/station-host/tests/e2e/fault-move-and-connects.test.ts
-              pion/station-host/tests/e2e/group-worker.test.ts pion/station-host/tests/e2e/fault-replica-retire-move.test.ts
-          - shard: copies
-            pass: 6
-            files: >-
-              pion/station-host/tests/e2e/copies-handoff.test.ts pion/station-host/tests/e2e/member-parity-final.test.ts
-              pion/station-host/tests/e2e/plugins-hub-sync.test.ts
-          # Black-box HTTP shards: sorted lexicographically (C order), split by idx % 3.
+              pion/station-host/tests/e2e/chat-handover-live.test.ts pion/station-host/tests/e2e/cmft-dispatch.test.ts pion/station-host/tests/e2e/cmft-v2-lifecycle.test.ts pion/station-host/tests/e2e/comma-control-plane.test.ts pion/station-host/tests/e2e/comma-worker.test.ts
+              pion/station-host/tests/e2e/connect-peer-platform.test.ts pion/station-host/tests/e2e/copies-handoff.test.ts
+              pion/station-host/tests/e2e/fault-replica-retire-faults.test.ts pion/station-host/tests/e2e/member-parity-final.test.ts
+              pion/station-host/tests/e2e/plugins-install-sched.test.ts pion/station-host/tests/e2e/ways-told.test.ts
+          # Black-box HTTP shards: sorted lexicographically (C order), split by idx % 2.
           # Recompute suites/pass by counting top-level test() per file or running all shards locally.
           - shard: blackbox-0
             mode: blackbox
-            blackbox_shard: "0/3"
-            suites: 42
-            pass: 64
+            blackbox_shard: "0/2"
+            suites: 63
+            pass: 81
           - shard: blackbox-1
             mode: blackbox
-            blackbox_shard: "1/3"
-            suites: 42
-            pass: 48
-          - shard: blackbox-2
-            mode: blackbox
-            blackbox_shard: "2/3"
-            suites: 42
-            pass: 50
+            blackbox_shard: "1/2"
+            suites: 63
+            pass: 82
     name: station-host-e2e (${{ matrix.shard }})
     steps:
       - name: Record job start time
@@ -532,6 +605,8 @@ jobs:
           echo "JOB_END=$(( now + 3 * 60 - 5 ))" >> "$GITHUB_ENV"
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v5
+      - name: Ensure libsqlite3-dev (minimal Linux runners)
+        uses: ./.github/actions/ensure-sqlite-dev
       - uses: ./.github/actions/setup
       - id: pion-cas
         uses: ./.github/actions/pion-cas
@@ -556,12 +631,17 @@ jobs:
           BLACKBOX_SHARD: ${{ matrix.blackbox_shard }}
         run: |
           set -euo pipefail
-          pnpm --dir station install --frozen-lockfile --prefer-offline > "$RUNNER_TEMP/pnpm.log" 2>&1 & p_pnpm=$!
+          NEED_RESCUE=false
+          case " ${FILES:-} " in *" rescue.test.ts "*|*"/rescue.test.ts "*) NEED_RESCUE=true ;; esac
+          p_pnpm=""
+          trap 'kill ${p_pnpm:-} 2>/dev/null || true' EXIT
+          env -u PION_TOKEN -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 \
+            pnpm --dir station install --frozen-lockfile --prefer-offline > "$RUNNER_TEMP/pnpm.log" 2>&1 & p_pnpm=$!
           bash scripts/acquire-shell-station.sh linux-x64 70 > "$RUNNER_TEMP/acq-shell.log" 2>&1 & p_shell=$!
-          if [ "${MODE:-}" = "blackbox" ]; then
-            bash scripts/acquire-pipeline-natives.sh linux-x64 70 "$RUNNER_TEMP/natives-other" runner mesh > "$RUNNER_TEMP/acq-other.log" 2>&1 & p_other=$!
-          else
+          if [ "$NEED_RESCUE" = "true" ]; then
             bash scripts/acquire-pipeline-natives.sh linux-x64 70 "$RUNNER_TEMP/natives-other" runner mesh rescue > "$RUNNER_TEMP/acq-other.log" 2>&1 & p_other=$!
+          else
+            bash scripts/acquire-pipeline-natives.sh linux-x64 70 "$RUNNER_TEMP/natives-other" runner mesh > "$RUNNER_TEMP/acq-other.log" 2>&1 & p_other=$!
           fi
           export PION_TOOLCHAIN_FILE="$RUNNER_TEMP/host-toolchain"
           python3 -c 'import tomllib; print(next(p["rev"] for p in tomllib.load(open("pion/station-host/pion.lock","rb"))["package"] if p["name"] == "net"))' > "$PION_TOOLCHAIN_FILE"
@@ -580,10 +660,10 @@ jobs:
           for f in "$RUNNER_TEMP/natives-other"/*.tar.gz; do
             [ -e "$f" ] && cp -n "$f" "$STILLFAIL_NATIVE_INBOX/" || true
           done
-          if [ "${MODE:-}" = "blackbox" ]; then
-            node scripts/native.ts ensure shell-station:linux-x64 runner:linux-x64 mesh:linux-x64 > "$RUNNER_TEMP/natives.log" 2>&1 || { cat "$RUNNER_TEMP/natives.log"; exit 1; }
-          else
+          if [ "$NEED_RESCUE" = "true" ]; then
             node scripts/native.ts ensure shell-station:linux-x64 runner:linux-x64 mesh:linux-x64 rescue:linux-x64 > "$RUNNER_TEMP/natives.log" 2>&1 || { cat "$RUNNER_TEMP/natives.log"; exit 1; }
+          else
+            node scripts/native.ts ensure shell-station:linux-x64 runner:linux-x64 mesh:linux-x64 > "$RUNNER_TEMP/natives.log" 2>&1 || { cat "$RUNNER_TEMP/natives.log"; exit 1; }
           fi
           at "natives ready"
           SHELL_DIR="$(node scripts/native.ts path shell-station linux-x64)"
@@ -592,6 +672,7 @@ jobs:
           pionc build pion/station-host/host_main -o "$host_bin"
           at "host built"
           wait "$p_pnpm" || { cat "$RUNNER_TEMP/pnpm.log"; exit 1; }
+          p_pnpm=""
           rc=0
           if [ "${MODE:-}" = "blackbox" ]; then
             if ! STILLFAIL_MB_STATION_BIN="$host_bin" \
@@ -604,12 +685,16 @@ jobs:
               rc=1
             fi
           elif [ -n "${FILES:-}" ]; then
+            rescue_bin=""
+            if [ "$NEED_RESCUE" = "true" ]; then
+              rescue_bin="$(node scripts/native.ts path rescue linux-x64)/stillfail-rescue"
+            fi
             # shellcheck disable=SC2086 # (the shard's files, one word each)
             if ! STILLFAIL_MB_STATION_BIN="$host_bin" \
               STILLFAIL_RUNNER="$(node scripts/native.ts path runner linux-x64)/stillfail-runner" \
               STILLFAIL_MESH_NATIVE="$(node scripts/native.ts path mesh linux-x64)/mesh.node" \
-              STILLFAIL_RESCUE_BIN="$(node scripts/native.ts path rescue linux-x64)/stillfail-rescue" \
-              node --import ./station/test/setup-env.mjs --test --test-reporter=tap --test-concurrency=2 \
+              STILLFAIL_RESCUE_BIN="$rescue_bin" \
+              node --import ./station/test/setup-env.mjs --test --test-reporter=tap --test-concurrency=3 \
               --test-skip-pattern='Comma.s socket refused' $FILES > "$RUNNER_TEMP/e2e.tap" 2>&1; then
               cat "$RUNNER_TEMP/e2e.tap"
               rc=1
@@ -649,7 +734,7 @@ jobs:
   station-host-token:
     needs: [pion-main-unit, wait-shell]
     if: ${{ always() && !cancelled() && needs.pion-main-unit.outputs.host_token == 'true' && contains(fromJSON('["success","skipped"]'), needs.wait-shell.result) }}
-    runs-on: ubuntu-24.04
+    runs-on: ${{ github.repository == 'AFK-surf/monoid' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) != '' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) != 'off' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) || 'ubuntu-24.04' }}
     timeout-minutes: 3
     steps:
       - name: Record job start time
@@ -659,6 +744,8 @@ jobs:
           echo "JOB_END=$(( now + 3 * 60 - 5 ))" >> "$GITHUB_ENV"
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v5
+      - name: Ensure libsqlite3-dev (minimal Linux runners)
+        uses: ./.github/actions/ensure-sqlite-dev
       - uses: ./.github/actions/setup
       - id: pion-cas
         uses: ./.github/actions/pion-cas
@@ -698,21 +785,27 @@ jobs:
           for f in "$RUNNER_TEMP/natives-other"/*.tar.gz; do
             [ -e "$f" ] && cp -n "$f" "$STILLFAIL_NATIVE_INBOX/" || true
           done
-          node scripts/native.ts ensure shell-station:linux-x64 runner:linux-x64 mesh:linux-x64 launcher:linux-x64 pion-reader:linux-x64 iroh-relay:linux-x64 > "$RUNNER_TEMP/natives.log" 2>&1 || { cat "$RUNNER_TEMP/natives.log"; exit 1; }
+          node scripts/native.ts ensure shell-station:linux-x64 runner:linux-x64 mesh:linux-x64 launcher:linux-x64 iroh-relay:linux-x64 > "$RUNNER_TEMP/natives.log" 2>&1 || { cat "$RUNNER_TEMP/natives.log"; exit 1; }
           "$(node scripts/native.ts path iroh-relay linux-x64)/iroh-relay" --dev > "$RUNNER_TEMP/relay.log" 2>&1 &
           at "natives ready"
           export LIBRARY_PATH="$(node scripts/native.ts path shell-station linux-x64)"
           host_bin="$RUNNER_TEMP/stillfail-station-host-linux-x64"
           pionc build pion/station-host/host_main -o "$host_bin"
+          # Match production multi-call layout (`scripts/station-bundle.sh`: `stillfail-pion -> stillfail-station-pion`)
+          # instead of rebuilding standalone `pion-reader:linux-x64` inside this 3-minute job whenever `client/shell`
+          # or reader sources change.
+          reader_bin="$RUNNER_TEMP/stillfail-pion"
+          ln -sf "$host_bin" "$reader_bin"
           at "host built"
           wait "$p_pnpm" || { cat "$RUNNER_TEMP/pnpm.log"; exit 1; }
           # (a short WORK: a runner's socket path is at most 108 bytes)
-          STILLFAIL_MB_STATION_BIN="$host_bin" WORK=/tmp/ct node station/side/claude-token-e2e.ts > "$RUNNER_TEMP/token.log" 2>&1 || { cat "$RUNNER_TEMP/token.log"; tail -n 40 /tmp/ct/token-a/station.log /tmp/ct/token-b/station.log || true; exit 1; }
+          STILLFAIL_MB_STATION_BIN="$host_bin" STILLFAIL_MB_READER="$reader_bin" WORK=/tmp/ct node station/side/claude-token-e2e.ts > "$RUNNER_TEMP/token.log" 2>&1 || { cat "$RUNNER_TEMP/token.log"; tail -n 40 /tmp/ct/token-a/station.log /tmp/ct/token-b/station.log || true; exit 1; }
           at "checks ended"
           grep -c '^PASS ' "$RUNNER_TEMP/token.log" | grep -Fx 24
           ! grep -q '^FAIL ' "$RUNNER_TEMP/token.log"
           # (each member's overview of their own workspace alone, through the real core's shape: the same host)
           STILLFAIL_MB_STATION_BIN="$host_bin" \
+            STILLFAIL_PION_READER="$reader_bin" \
             STILLFAIL_RUNNER="$(node scripts/native.ts path runner linux-x64)/stillfail-runner" \
             STILLFAIL_MESH_NATIVE="$(node scripts/native.ts path mesh linux-x64)/mesh.node" \
             node --import ./station/test/setup-env.mjs --test --test-reporter=tap pion/station-host/tests/e2e/overview-workspaces.test.ts pion/station-host/tests/e2e/drive-members.test.ts pion/station-host/tests/e2e/members-copies-move-drive.test.ts pion/station-host/tests/e2e/member-reads.test.ts pion/station-host/tests/e2e/passwords.test.ts pion/station-host/tests/e2e/settings-members.test.ts pion/station-host/tests/e2e/member-workspaces.test.ts pion/station-host/tests/e2e/member-archive-infer.test.ts pion/station-host/tests/e2e/hub-actions.test.ts pion/station-host/tests/e2e/projects-members.test.ts pion/station-host/tests/e2e/ops-members.test.ts pion/station-host/tests/e2e/machine-sessions.test.ts > "$RUNNER_TEMP/workspaces.tap" 2>&1 || { cat "$RUNNER_TEMP/workspaces.tap"; exit 1; }
@@ -733,7 +826,7 @@ jobs:
   station-host-upkeep:
     needs: [pion-main-unit, wait-shell]
     if: ${{ always() && !cancelled() && needs.pion-main-unit.outputs.host_upkeep == 'true' && contains(fromJSON('["success","skipped"]'), needs.wait-shell.result) }}
-    runs-on: ubuntu-24.04
+    runs-on: ${{ github.repository == 'AFK-surf/monoid' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) != '' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) != 'off' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) || 'ubuntu-24.04' }}
     timeout-minutes: 3
     steps:
       - name: Record job start time
@@ -743,6 +836,8 @@ jobs:
           echo "JOB_END=$(( now + 3 * 60 - 5 ))" >> "$GITHUB_ENV"
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v5
+      - name: Ensure libsqlite3-dev (minimal Linux runners)
+        uses: ./.github/actions/ensure-sqlite-dev
       - uses: ./.github/actions/node
       - id: pion-cas
         uses: ./.github/actions/pion-cas
@@ -811,12 +906,49 @@ jobs:
             rm -rf "$f6_dir"
             exit "$rc_vr"
           ) & p_vr=$!
+          ( set -o pipefail; bash scripts/with-timeout.sh "$deadline" pionc run pion/station-host/tests/runtime 2>&1 | sed -u 's/^/[runtime] /' ) & p_rt=$!
+          ( set -o pipefail; bash scripts/with-timeout.sh "$deadline" pionc run pion/station-host/tests/streams 2>&1 | sed -u 's/^/[streams] /' ) & p_st=$!
+          ( set -o pipefail; bash scripts/with-timeout.sh "$deadline" pionc run pion/station-host/host_plugins/tests 2>&1 | sed -u 's/^/[plugins] /' ) & p_pl=$!
+          (
+            set -o pipefail
+            rc_u=0
+            bash scripts/with-timeout.sh "$deadline" \
+              pionc test --json --package host_upkeep pion/station-host \
+              > "$RUNNER_TEMP/upkeep-unit.out" 2>&1 || rc_u=$?
+            python3 - "$RUNNER_TEMP/upkeep-unit.out" "$rc_u" <<'PY'
+          import json, sys
+          path, rc = sys.argv[1], int(sys.argv[2])
+          lines = open(path, encoding="utf-8", errors="replace").read().splitlines()
+          parsed = None
+          for line in reversed(lines):
+              if line.startswith('{"ok":'):
+                  try:
+                      parsed = json.loads(line)
+                      break
+                  except Exception:
+                      pass
+          if parsed is not None:
+              fails = [t for t in parsed.get("tests", []) if not t.get("ok")]
+              print(f"[unit] ok={parsed.get('ok')} passed={parsed.get('passed')}/{parsed.get('total')} failed={parsed.get('failed')} packages={parsed.get('packages')}")
+              for t in fails[:20]:
+                  print(f"[unit] FAIL [{t.get('pkg')}] {t.get('name')}: {t.get('error', '')}")
+          if rc != 0:
+              for line in lines[-60:]:
+                  if not line.startswith('{"ok":'):
+                      print(f"[unit] {line}")
+          PY
+            exit "$rc_u"
+          ) & p_unit=$!
           rc=0
           wait "$p_up" || rc=1
           wait "$p_hc" || rc=1
           wait "$p_hd" || rc=1
           wait "$p_pt" || rc=1
           wait "$p_vr" || rc=1
+          wait "$p_rt" || rc=1
+          wait "$p_st" || rc=1
+          wait "$p_pl" || rc=1
+          wait "$p_unit" || rc=1
           at "upkeep and contracts ended"
           exit "$rc"
       - if: always() && !cancelled()
@@ -835,7 +967,7 @@ jobs:
   station-host-engines:
     needs: [pion-main-unit, wait-shell]
     if: ${{ always() && !cancelled() && needs.pion-main-unit.outputs.host_engines == 'true' && contains(fromJSON('["success","skipped"]'), needs.wait-shell.result) }}
-    runs-on: ubuntu-24.04
+    runs-on: ${{ github.repository == 'AFK-surf/monoid' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) != '' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) != 'off' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) || 'ubuntu-24.04' }}
     timeout-minutes: 3
     steps:
       - name: Record job start time
@@ -845,6 +977,8 @@ jobs:
           echo "JOB_END=$(( now + 3 * 60 - 5 ))" >> "$GITHUB_ENV"
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v5
+      - name: Ensure libsqlite3-dev (minimal Linux runners)
+        uses: ./.github/actions/ensure-sqlite-dev
       - uses: ./.github/actions/setup
       - id: pion-cas
         uses: ./.github/actions/pion-cas
@@ -889,19 +1023,24 @@ jobs:
               [ -e "$f" ] && cp -n "$f" "$STILLFAIL_NATIVE_INBOX/" || true
             done
           fi
-          node scripts/native.ts ensure shell-station:linux-x64 launcher:linux-x64 mesh:linux-x64 pion-reader:linux-x64 runner:linux-x64 > "$RUNNER_TEMP/natives.log" 2>&1 || { cat "$RUNNER_TEMP/natives.log"; exit 1; }
+          node scripts/native.ts ensure shell-station:linux-x64 launcher:linux-x64 mesh:linux-x64 runner:linux-x64 > "$RUNNER_TEMP/natives.log" 2>&1 || { cat "$RUNNER_TEMP/natives.log"; exit 1; }
           at "natives ready"
           at "headers installed"
           export LIBRARY_PATH="$(node scripts/native.ts path shell-station linux-x64)"
           host_bin="$RUNNER_TEMP/stillfail-station-host-linux-x64"
           pionc build pion/station-host/host_main -o "$host_bin"
+          # Match production multi-call layout (`scripts/station-bundle.sh`: `stillfail-pion -> stillfail-station-pion`)
+          # so Node's reader/builders and the launcher's mesh-front `--version` probe reuse `$host_bin` without
+          # rebuilding standalone `pion-reader:linux-x64` inside this 3-minute job.
+          reader_bin="$RUNNER_TEMP/stillfail-pion"
+          ln -sf "$host_bin" "$reader_bin"
           at "host built"
           wait "$p_pnpm" || { cat "$RUNNER_TEMP/pnpm.log"; exit 1; }
           at "packages installed"
           export STILLFAIL_MB_STATION_BIN="$host_bin"
           export STILLFAIL_LAUNCHER="$(node scripts/native.ts file launcher linux-x64)"
           export STILLFAIL_MESH_NATIVE="$(node scripts/native.ts file mesh linux-x64)"
-          export STILLFAIL_PION_READER="$(node scripts/native.ts file pion-reader linux-x64)"
+          export STILLFAIL_PION_READER="$reader_bin"
           export STILLFAIL_RUNNER="$(node scripts/native.ts file runner linux-x64)"
           engines() { node --import ./station/test/setup-env.mjs --test --test-reporter=tap "$@"; }
           engines --test-name-pattern='Node → Pion|a mesh bind' pion/station-host/tests/e2e/cross-engine-handover.test.ts > "$RUNNER_TEMP/hops.tap" 2>&1 & p_hops=$!
@@ -960,7 +1099,7 @@ jobs:
           if [ "$elapsed" -gt 60 ]; then echo "::warning title=CI duration > 60s::station-host-engines took ${elapsed}s"; fi
 
   pion-main-unit:
-    runs-on: ubuntu-24.04
+    runs-on: ${{ github.repository == 'AFK-surf/monoid' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) != '' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) != 'off' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) || 'ubuntu-24.04' }}
     timeout-minutes: 3
     outputs:
       shell_missing: ${{ steps.shell-check.outputs.missing }}
@@ -1230,7 +1369,7 @@ jobs:
   wait-shell:
     needs: [pion-main-unit]
     if: ${{ always() && !cancelled() && needs.pion-main-unit.outputs.shell_missing == 'true' }}
-    runs-on: ubuntu-24.04
+    runs-on: ${{ github.repository == 'AFK-surf/monoid' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) != '' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) != 'off' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) || 'ubuntu-24.04' }}
     timeout-minutes: 3
     steps:
       - name: Record job start time
@@ -1273,7 +1412,7 @@ jobs:
   station-test-harness:
     needs: [pion-main-unit, wait-shell]
     if: ${{ always() && !cancelled() && needs.pion-main-unit.outputs.test_harness == 'true' && contains(fromJSON('["success","skipped"]'), needs.wait-shell.result) }}
-    runs-on: ubuntu-24.04
+    runs-on: ${{ github.repository == 'AFK-surf/monoid' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) != '' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) != 'off' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) || 'ubuntu-24.04' }}
     timeout-minutes: 3
     steps:
       - name: Record job start time
@@ -1362,7 +1501,7 @@ jobs:
           fi
 
   launcher-and-guards:
-    runs-on: ubuntu-24.04
+    runs-on: ${{ github.repository == 'AFK-surf/monoid' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) != '' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) != 'off' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) || 'ubuntu-24.04' }}
     timeout-minutes: 3
     steps:
       - name: Record job start time

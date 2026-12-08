@@ -109,6 +109,14 @@ pub fn spec_config() -> wasm_vm::WasmConfig {
   }
 }
 
+///| An immutable `spectest` global holding `bits` (a valid value type, so `new` cannot refuse it).
+fn spectest_global(ty : Int, bits : Int64) -> wasm_vm::Extern {
+  match wasm_vm::GlobalRef::new(ty, false, bits) {
+    Ok(g) => wasm_vm::Extern::Glob(g)
+    Err(e) => panic("spectest global: \{e}")
+  }
+}
+
 fn spectest(linker : wasm_vm::HostLinker) -> Unit {
   let none = fn(_i : wasm_vm::WasmInstance, _a : Array[Int64]) -> Result[Array[Int64], wasm_vm::WasmTrap] { Ok([]) }
   let i32 = wasm_vm::T_I32
@@ -122,16 +130,10 @@ fn spectest(linker : wasm_vm::HostLinker) -> Unit {
   linker.define_func("spectest", "print_f64", [f64], [], none)
   linker.define_func("spectest", "print_i32_f32", [i32, f32], [], none)
   linker.define_func("spectest", "print_f64_f64", [f64, f64], [], none)
-  let gb = Bytes::new(32)
-  let gp = bytes_data_ptr(gb)
-  ptr_write_i64(gp, 0L, 666L)
-  ptr_write_i64(gp, 8L, 666L)
-  ptr_write_i64(gp, 16L, 666.6f.to_bits().to_int64())
-  ptr_write_i64(gp, 24L, 666.6.to_bits())
-  linker.define("spectest", "global_i32", wasm_vm::Extern::Glob(wasm_vm::GlobalRef::{ buf: gb, idx: 0, ty: i32, mutable: false }))
-  linker.define("spectest", "global_i64", wasm_vm::Extern::Glob(wasm_vm::GlobalRef::{ buf: gb, idx: 1, ty: i64, mutable: false }))
-  linker.define("spectest", "global_f32", wasm_vm::Extern::Glob(wasm_vm::GlobalRef::{ buf: gb, idx: 2, ty: f32, mutable: false }))
-  linker.define("spectest", "global_f64", wasm_vm::Extern::Glob(wasm_vm::GlobalRef::{ buf: gb, idx: 3, ty: f64, mutable: false }))
+  linker.define("spectest", "global_i32", spectest_global(i32, 666L))
+  linker.define("spectest", "global_i64", spectest_global(i64, 666L))
+  linker.define("spectest", "global_f32", spectest_global(f32, 666.6f.to_bits().to_int64()))
+  linker.define("spectest", "global_f64", spectest_global(f64, 666.6.to_bits()))
   linker.define("spectest", "table", wasm_vm::Extern::Tbl(wasm_vm::Table::new(10L, 20L)))
   linker.define("spectest", "memory", wasm_vm::Extern::Mem(wasm_vm::Memory::new(1L, 2L)))
 }

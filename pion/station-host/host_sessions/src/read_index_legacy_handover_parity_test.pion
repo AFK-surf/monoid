@@ -370,6 +370,7 @@ test "rihc parity(legacy-decision-session-dropped, legacy-decision-session-store
   // startup pre-enqueue (`startup_preenqueue_keys()`) MUST drive both to complete=1 after handover.
   debug_assert(
     db.exec(
+      "DROP INDEX IF EXISTS decision_checks_session;" +
       "CREATE TABLE legacy_decision_time_meta(id INTEGER PRIMARY KEY, version INTEGER NOT NULL, complete INTEGER NOT NULL, cursor INTEGER, end_id INTEGER);" +
       "INSERT INTO legacy_decision_time_meta(id,version,complete,cursor,end_id) VALUES(1,1,0,NULL,2);" +
       "CREATE TABLE legacy_decision_time(id INTEGER PRIMARY KEY, created_at INTEGER NOT NULL, session TEXT NOT NULL);" +

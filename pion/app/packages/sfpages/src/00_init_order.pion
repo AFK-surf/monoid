@@ -998,6 +998,15 @@ let state_rest_cut : ui::TextStyle = ui::text_style(w=.Cut)
 // origin: chat_mark_node.mbt:57:1:30:30
 let chat_mark_dot : Double = 8.0
 
+// origin: chat_mark_node.pion chat_mark_ring
+/// How wide the ring of an unread chat's mark (`done`, chat_mark_node) is drawn, inside its dot: a ring, where what
+/// waits on the viewer (`wait`) is filled, the one told from the other at a glance.
+let chat_mark_ring : Double = 1.5
+
+// origin: sidebar_node.pion proj_mark_ring
+/// A collapsed project's head's ring (its 6 across mark, only unread in it): chat_mark_ring as much of its dot.
+let proj_mark_ring : Double = 1.25
+
 // origin: chat_page_node.mbt:394:1:51:51
 let sample_messages : Array[(Bool, Array[Int])] = [(true, [14]), (false, [70, 36]), (true, [22]), (false, [110, 48, 24]), (true, [9]), (false, [56])]
 
@@ -2138,7 +2147,7 @@ fn fpane_box() -> ui::Style {
 
 // origin: drive_pane_node.mbt:478:1:33:33
 fn fpane_none_at() -> ui::Style {
-  css_kept(160, "w=Full py=S6")
+  css_kept(160, "w=Full h=Full py=S6 justify=JCenter")
 }
 
 // origin: drive_pane_node.mbt:482:1:34:34
@@ -5815,7 +5824,7 @@ let triple_mark_room : Double = 14.0 + ui::Space::S1_5.px()
 pub let new_chat_drafts : String = "new:"
 
 // origin: new_chat.mbt:35:1:36:36
-let new_chat_state : NewChatPage = NewChatPage::{ asked: "", send_seq: 0 }
+let new_chat_state : NewChatPage = NewChatPage::{ asked: "", send_seq: 0, placing: false, place_seq: 0, made_key: "", made_at: "", made_name: "" }
 
 // origin: new_chat.mbt:47:1:49:49
 let new_chat_asked_seq : signals::Signal[Int] = signals::signal(0)
@@ -6369,6 +6378,7 @@ let init_pages : Unit = {
   sfbase::on_account_revoked(screen_revoke_account)
   sfbase::on_workspace_owner_change(screen_revoke_workspace_owner)
   sfbase::on_workspace_switched.v = screen_workspace_switched
+  ui::on_reset(screen_leases_reset)
 }
 
 // origin: peeks.mbt:58:1:28:28
@@ -8696,6 +8706,325 @@ let keys_tray_keys_words : ui::TextStyle = ui::text_style(size=.Caption, color=.
 // origin: screen_keys_tray_node.pion
 let keys_tray_key_words : ui::TextStyle = ui::text_style(size=.Meta, color=.Fg, weight=.Semibold, wrap=false)
 
+// origin: screen_input_deck_node.pion
+let deck_wide_at : Double = 540.0
+
+// origin: screen_input_deck_node.pion
+let deck_head_h : Double = 44.0
+
+// origin: screen_input_deck_node.pion
+let deck_pad_x : Double = 8.0
+
+// origin: screen_input_deck_node.pion
+let deck_pad_top : Double = 2.0
+
+// origin: screen_input_deck_node.pion
+let deck_pad_bottom : Double = 8.0
+
+// origin: screen_input_deck_node.pion
+let deck_gap_wide : Double = 5.0
+
+// origin: screen_input_deck_node.pion
+let deck_gap_x_narrow : Double = 2.0
+
+// origin: screen_input_deck_node.pion
+let deck_gap_y_narrow : Double = 4.0
+
+// origin: screen_input_deck_node.pion: the first row (Esc, F1–F12, Del) as high as this share of the others
+let deck_first_row : Double = 0.72
+
+// origin: screen_input_deck_node.pion: how much of the stage's height the deck may take, upright and across
+let deck_narrow_share : Double = 0.46
+
+// origin: screen_input_deck_node.pion
+let deck_wide_share : Double = 0.62
+
+// origin: screen_input_deck_node.pion
+let deck_key_least_narrow : Double = 38.0
+
+// origin: screen_input_deck_node.pion
+let deck_key_most_narrow : Double = 46.0
+
+// origin: screen_input_deck_node.pion
+let deck_key_least_wide : Double = 28.0
+
+// origin: screen_input_deck_node.pion
+let deck_key_most_wide : Double = 50.0
+
+// origin: screen_input_deck_node.pion
+let deck_max_w : Double = 980.0
+
+// origin: screen_input_deck_node.pion: how far a finger on a key goes before it is a trackpad's, no key sent
+let deck_slop : Double = 14.0
+
+// origin: screen_input_deck_node.pion: how long a slide's trackpad waits for a finger again before its keys come back
+let deck_linger_ms : Double = 220.0
+
+// origin: screen_input_deck_node.pion
+let deck_morph_in_ms : Double = 160.0
+
+// origin: screen_input_deck_node.pion
+let deck_morph_out_ms : Double = 220.0
+
+// origin: screen_input_deck_node.pion: how much of the keys shows while the deck is a trackpad
+let deck_pad_alpha : Double = 0.14
+
+// origin: screen_input_deck_node.pion
+let deck_key_radius : Double = 7.0
+
+// origin: screen_input_deck_node.pion: a corner key's corner in the deck's, concentric with it (26, deck_pad_x in)
+let deck_key_outer_radius : Double = 18.0
+
+// origin: screen_input_deck_node.pion: the room over the head, its pills as far in from the top as from the side
+let deck_head_top : Double = 4.0
+
+// origin: screen_input_deck_node.pion
+let deck_lock_bar_w : Double = 10.0
+
+// origin: screen_input_deck_node.pion
+let deck_lock_bar_under : Double = 5.0
+
+// origin: screen_input_deck_node.pion
+let deck_lock_bar_h : Double = 2.0
+
+// origin: screen_input_deck_node.pion
+let deck_keys_mode : Int = 0
+
+// origin: screen_input_deck_node.pion
+let deck_pad_mode : Int = 1
+
+// origin: screen_input_deck_node.pion
+let deck_two_mode : Int = 2
+
+// origin: screen_input_deck_node.pion
+let deck_done_mode : Int = 3
+
+// origin: screen_input_deck_node.pion: the arrows' inverted T, ↑ over ↓ (DeckKey's `half`)
+let deck_half_up : Int = 1
+
+// origin: screen_input_deck_node.pion
+let deck_half_down : Int = 2
+
+// origin: screen_input_deck_node.pion: between ↑ and ↓
+let deck_split_gap : Double = 2.0
+
+// origin: screen_input_deck_node.pion
+fn deck_box(h : Double) -> ui::Style {
+  ui::style(w=ui::Len::Full, max_w=.Fixed(deck_max_w), h=.Fixed(h), pt=.S1, radius=.Xl3)
+}
+
+// origin: screen_input_deck_node.pion
+fn deck_key_look() -> ui::Style {
+  css_kept(1595, "bg=Tint align=ACenter justify=JCenter")
+}
+
+// origin: screen_input_deck_node.pion
+fn deck_key_box(w : Double, h : Double) -> ui::Style {
+  ui::style(w=.Fixed(w), h=.Fixed(h)).then(deck_key_look())
+}
+
+// origin: screen_input_deck_node.pion
+fn deck_key_locked() -> ui::Style {
+  css_kept(1596, "bg=Accent")
+}
+
+// origin: screen_input_deck_node.pion
+fn deck_system_pill() -> ui::Style {
+  css_kept(1597, "row h=S8 min_w=S11 px=S2_5 gap=S1 radius=Full align=ACenter justify=JCenter")
+}
+
+// origin: scheduling_page.pion
+fn sc_title_line() -> ui::Style {
+  css_kept(1598, "row w=Full gap=S2 align=ACenter")
+}
+
+// origin: scheduling_page.pion
+fn sc_state() -> ui::Style {
+  css_kept(1599, "w=Full gap=S1_5")
+}
+
+// origin: scheduling_page.pion
+fn sc_state_head() -> ui::Style {
+  css_kept(1600, "row w=Full gap=S2 align=AStart")
+}
+
+// origin: scheduling_flow.pion
+fn sc_station() -> ui::Style {
+  css_kept(1601, "row h=S6 pl=S2 pr=S2_5 gap=S1_5 radius=Full bg=Tint align=ACenter")
+}
+
+// origin: scheduling_flow.pion
+fn sc_station_on_tint() -> ui::Style {
+  css_kept(1602, "row h=S6 pl=S2 pr=S2_5 gap=S1_5 radius=Full bg=Card align=ACenter")
+}
+
+// origin: scheduling_page.pion
+fn sc_explain_act() -> ui::Style {
+  css_kept(1603, "row w=Full")
+}
+
+// origin: scheduling_page.pion
+fn sc_explain_body() -> ui::Style {
+  css_kept(1604, "w=Full gap=S4")
+}
+
+// origin: scheduling_page.pion
+fn sc_chips() -> ui::Style {
+  css_kept(1605, "row w=Full gap=S1_5 align=ACenter")
+}
+
+// origin: scheduling_flow.pion
+fn sc_expr() -> ui::Style {
+  css_kept(1606, "row px=S2 py=S1 gap=S1_5 radius=Base bg=Tint")
+}
+
+// origin: scheduling_flow.pion
+fn sc_expr_on_tint() -> ui::Style {
+  css_kept(1607, "row px=S2 py=S1 gap=S1_5 radius=Base bg=Card")
+}
+
+// origin: scheduling_page.pion
+fn sc_part() -> ui::Style {
+  css_kept(1608, "w=Full gap=S2")
+}
+
+// origin: scheduling_page.pion
+fn sc_raw() -> ui::Style {
+  css_kept(1609, "w=Full")
+}
+
+// origin: scheduling_flow.pion
+fn sc_pool_chips() -> ui::Style {
+  css_kept(1610, "row w=Full gap=S1_5 pt=S1 pb=S2 align=ACenter")
+}
+
+// origin: scheduling_page.pion
+fn sc_steps_line() -> ui::Style {
+  css_kept(1611, "row w=Full gap=S2 px=S0_5 py=S1_5 align=ACenter")
+}
+
+// origin: scheduling_page.pion
+fn sc_step() -> ui::Style {
+  css_kept(1612, "row gap=S2 align=ACenter")
+}
+
+// origin: scheduling_page.pion
+fn sc_score() -> ui::Style {
+  css_kept(1613, "w=Full gap=S2 pt=S1 pb=S1")
+}
+
+// origin: scheduling_page.pion
+fn sc_shadow() -> ui::Style {
+  css_kept(1614, "w=Full gap=S1_5")
+}
+
+// origin: scheduling_page.pion
+fn sc_versus() -> ui::Style {
+  css_kept(1615, "row w=Full gap=S2")
+}
+
+// origin: scheduling_flow.pion
+fn sc_named() -> ui::Style {
+  css_kept(1616, "row gap=S1_5")
+}
+
+// origin: scheduling_page.pion
+fn sc_recent() -> ui::Style {
+  css_kept(1617, "w=Full gap=S2 pt=S1")
+}
+
+// origin: scheduling_page.pion
+fn sc_now() -> ui::Style {
+  css_kept(1618, "row w=Full gap=S3")
+}
+
+// origin: scheduling_page.pion
+fn sc_now_end() -> ui::Style {
+  css_kept(1619, "gap=S0_5 align=AEnd")
+}
+
+// origin: scheduling_page.pion
+fn sc_rule_line() -> ui::Style {
+  css_kept(1620, "w=Full h=SPx my=S2 bg=Line")
+}
+
+// origin: scheduling_page.pion
+fn sc_col() -> ui::Style {
+  css_kept(1621, "row")
+}
+
+// origin: scheduling_page.pion
+fn sc_col_grow() -> ui::Style {
+  style_kept(1622, fn() { ui::style(w=sf::grow, gap=.S0_5) })
+}
+
+// origin: scheduling_page.pion
+fn sc_shadow_line() -> ui::Style {
+  css_kept(1623, "row w=Full gap=S2 align=ACenter")
+}
+
+// origin: scheduling_page.pion
+fn sc_shadow_bar() -> ui::Style {
+  css_kept(1624, "w=S24")
+}
+
+// origin: scheduling_chart.pion
+fn sc_canvas() -> ui::Style {
+  css_kept(1625, "w=Full mt=S2")
+}
+
+// origin: scheduling_chart.pion
+fn sc_chart_label() -> ui::Style {
+  css_kept(1626, "px=S2 radius=Full align=ACenter justify=JCenter")
+}
+
+// origin: scheduling_chart.pion
+fn sc_chart_entry() -> ui::Style {
+  css_kept(1627, "row px=S3 gap=S1_5 radius=Full bg=Card align=ACenter justify=JCenter")
+}
+
+// origin: scheduling_chart.pion
+fn sc_chart_box() -> ui::Style {
+  css_kept(1628, "px=S4 py=S3_5 gap=S1 justify=JCenter")
+}
+
+// origin: scheduling_chart.pion
+fn sc_chart_line() -> ui::Style {
+  css_kept(1629, "row w=Full gap=S2 align=AStart")
+}
+
+// origin: scheduling_chart.pion
+fn sc_chart_station() -> ui::Style {
+  css_kept(1630, "row w=Full gap=S2 py=S1 align=ACenter")
+}
+
+// origin: scheduling_chart.pion
+fn sc_chart_note_box() -> ui::Style {
+  css_kept(1631, "w=Full gap=S1_5")
+}
+
+// origin: scheduling_chart.pion
+fn sc_chart_chips() -> ui::Style {
+  css_kept(1632, "row w=Full gap=S1_5 pt=S0_5 pb=S1 align=ACenter")
+}
+
+// origin: scheduling_page.pion
+fn sc_scenes() -> ui::Style {
+  css_kept(1633, "row w=Full gap=S1_5 mt=S1 align=ACenter")
+}
+
+// origin: screen_input_deck_node.pion
+let deck_char_words : ui::TextStyle = ui::text_style(size=.Ui, color=.Fg, weight=ui::Weight::Medium, wrap=false)
+
+// origin: screen_input_deck_node.pion: set closer, fourteen across a phone
+let deck_close_words : ui::TextStyle = ui::text_style(size=.Meta, color=.Fg, weight=ui::Weight::Medium, wrap=false)
+
+// origin: screen_input_deck_node.pion
+let deck_tight_words : ui::TextStyle = ui::text_style(size=.Xs3, color=.Fg, weight=ui::Weight::Medium, wrap=false)
+
+// origin: screen_input_deck_node.pion
+let deck_named_words : ui::TextStyle = ui::text_style(size=.Caption, color=.Fg, weight=ui::Weight::Medium, wrap=false)
+
 // origin: screen_styles.mbt
 let key_tile_words : ui::TextStyle = ui::text_style(size=.Caption, color=.Fg, weight=.Semibold, wrap=false)
 
@@ -9349,7 +9678,7 @@ let settings_words_decisions : String = "自动审批 自动决定 完结判断 
 let settings_words_memory : String = "技能 提示词 规则 知识库 memory skill MEMORY.md AGENTS.md prompt"
 
 // origin: settings_list.mbt:842:1:40:40
-let settings_words_progress : String = "进度 汇报 提醒 间隔 强度 等待 progress report remind interval"
+let settings_words_progress : String = "进度 汇报 提醒 间隔 强度 等待 运行中 progress report remind interval working"
 
 // origin: settings_list.mbt:845:1:41:41
 let settings_words_archiving : String = "自动归档 归档会话 闲置 archive idle"
@@ -18020,6 +18349,7 @@ let usage_pick : UsagePick = UsagePick::{
   day: signals::signal("", same=fn(a, b) { a == b }),
   all: signals::signal(false, same=fn(a, b) { a == b }),
   only: signals::signal(("", ""), same=fn(a, b) { a == b }),
+  auto_to_owner: signals::signal(false, same=fn(a, b) { a == b }),
   station: signals::signal("", same=fn(a, b) { a == b }),
   scrub: signals::signal(-1.0, same=fn(a, b) { a == b }),
 }
@@ -18536,3 +18866,119 @@ let init_chat_window_moved : Unit = {
   sfbase::chat_window_moved.v = chat_read_moved
   sfbase::chat_window_closed_left.v = chat_read_closed_left
 }
+
+// origin: scheduling_page.pion
+// (what each window's shell holds of the workspace's policy: scheduling_page.pion's SchedState, kept apart by shell)
+let sched : signals::Ref[SchedState] = signals::ref_new(sched_state_new())
+
+let init_sched_shells : Unit = {
+  sfbase::shell_kept_ref(sched, sched_state_new)
+}
+
+// origin: scheduling_page.pion
+let sc_col_head : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, color=.Subtle, wrap=false)
+
+// origin: scheduling_page.pion
+let sc_why : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, color=.Muted, w=ui::Len::Full)
+
+// origin: scheduling_page.pion
+let sc_col_w : Double = 112.0
+
+// origin: scheduling_chart.pion
+let sc_chart_label_words : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, color=.Muted, wrap=false)
+
+// origin: scheduling_chart.pion
+let sc_chart_title : ui::TextStyle = ui::text_style(size=.Ui, leading=.L6, weight=.Medium, color=.Fg)
+
+// origin: scheduling_chart.pion
+let sc_chart_sub : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, color=.Muted, w=ui::Len::Full)
+
+// origin: scheduling_chart.pion
+let sc_chart_note : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, color=.Subtle, w=ui::Len::Full)
+
+// origin: scheduling_page.pion
+let sc_state_mode : ui::TextStyle = ui::text_style(size=.Ui, leading=.L6, weight=.Semibold, color=.Fg, wrap=false)
+
+// origin: scheduling_page.pion
+let sc_state_note : ui::TextStyle = ui::text_style(size=.Ui, leading=.L6, color=.Muted)
+
+// origin: scheduling_page.pion
+let sc_state_link : ui::TextStyle = ui::text_style(size=.Ui, leading=.L6, weight=.Medium, color=.Link, wrap=false)
+
+// origin: scheduling_chart.pion
+let chart_wide_least : Double = 600.0
+
+// origin: scheduling_flow.pion
+// (what a rule asks of a request besides its kind, in the order it is said: pion/sched's `request_field`)
+let sched_cond_keys : Array[String] = ["connectId", "runtime", "model", "project", "channel", "requester", "presetId", "source"]
+
+// origin: scheduling_chart.pion
+let sc_chart_net : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, color=.Muted, wrap=false, tabular=true)
+
+// origin: scheduling_chart.pion
+let sc_chart_why : ui::TextStyle = ui::text_style(size=.Ui, leading=.L6, weight=.Medium, color=.Fg)
+
+// origin: scheduling_chart.pion
+let sc_chart_hit : ui::TextStyle = ui::text_style(size=.Ui, leading=.L6, weight=.Medium, color=.Positive)
+
+// origin: scheduling_chart.pion
+let sc_chart_miss : ui::TextStyle = ui::text_style(size=.Ui, leading=.L6, weight=.Medium, color=.Danger)
+
+// origin: scheduling_chart.pion
+let sc_chart_wait : ui::TextStyle = ui::text_style(size=.Ui, leading=.L6, weight=.Medium, color=.Warn)
+
+let sc_title : ui::TextStyle = ui::text_style(size=.Ui, leading=.L6, weight=.Medium, color=.Fg, w=.Cut, wrap=false)
+
+// origin: scheduling_page.pion
+let sc_value : ui::TextStyle = ui::text_style(size=.Ui, leading=.L6, color=.Muted, wrap=false, tabular=true)
+
+// origin: scheduling_page.pion
+let sc_value_fg : ui::TextStyle = ui::text_style(size=.Ui, leading=.L6, color=.Fg, wrap=false, tabular=true)
+
+// origin: scheduling_page.pion
+let sc_value_wraps : ui::TextStyle = ui::text_style(size=.Ui, leading=.L6, color=.Fg, tabular=true)
+
+// origin: scheduling_page.pion
+let sc_mode_words : ui::TextStyle = ui::text_style(size=.Title, weight=.Semibold, color=.Fg, wrap=false)
+
+// origin: scheduling_page.pion
+let sc_from : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, color=.Subtle, w=ui::Len::Full, tabular=true)
+
+// origin: scheduling_page.pion
+let sc_lines_words : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, color=.Fg, w=ui::Len::Full)
+
+// origin: scheduling_page.pion
+let sc_expr_words : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, color=.Fg)
+
+// origin: scheduling_page.pion
+let sc_link : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, weight=.Medium, color=.Muted, wrap=false)
+
+// origin: scheduling_flow.pion
+let sc_chip_words : ui::TextStyle = ui::text_style(size=.Meta, weight=.Medium, color=.Fg, wrap=false)
+
+// origin: scheduling_flow.pion
+let sc_sub : ui::TextStyle = ui::text_style(size=.Ui, leading=.L6, color=.Muted, wrap=false)
+
+// origin: scheduling_page.pion
+let sc_now_label : ui::TextStyle = ui::text_style(size=.Ui, leading=.L6, weight=.Medium, color=.Fg, wrap=false)
+
+// origin: scheduling_page.pion
+let sc_now_value : ui::TextStyle = ui::text_style(size=.Ui, leading=.L6, weight=.Medium, color=.Fg, wrap=false)
+
+// origin: scheduling_page.pion
+let sc_now_sub : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, color=.Muted, wrap=false)
+
+// origin: scheduling_page.pion
+let sc_now_failed : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, color=.Danger)
+
+// origin: scheduling_flow.pion
+let sc_mark_side : Double = 14.0
+
+// origin: scheduling_flow.pion
+let sc_arrow_side : Double = 16.0
+
+// origin: scheduling_page.pion
+let sc_bar_h : Double = 6.0
+
+// origin: scheduling_page.pion
+let sc_shadow_bar_h : Double = 4.0

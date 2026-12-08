@@ -236,7 +236,17 @@ fn ClientCore::choose_with_workspace(self : ClientCore, station : String, own : 
   let stations = self.choose_stations_for_models(choose_scope_of(station))
   let overview = self.choose_model_overview_or_null(station)
   let out = present::sourced_options(own, overview, stations, self.lang)
-  let more = present::borrowable_options(stations, station, own, runtime, self.choose_now(), self.lang)
+  let more = present::borrowable_options(
+    stations,
+    station,
+    own,
+    runtime,
+    self.choose_now(),
+    self.lang,
+    make_lent=Some(fn(st : String, ov : base_codec::Json, p : base_codec::Json, fr : Array[String]) -> Array[base_codec::Json] {
+      self.choose_lent_models(st, ov, p, fr)
+    }),
+  )
   for i in 0..<more.length() {
     out.push(more[i])
   }
@@ -407,22 +417,37 @@ fn starred_keys_of(stars : Array[(String, Bool, Double, Double)]) -> Array[Strin
 }
 
 /// `#liked`: the models starred in `scope`, by key, the first starred first; none ever starred: the defaults.
-fn ClientCore::choose_liked(self : ClientCore, scope_ws : String, station : Option[String]) -> Array[String] {
+fn ClientCore::choose_liked(
+  self : ClientCore,
+  scope_ws : String,
+  station : Option[String],
+  stations : Option[Array[present::ChooseStation]] = None,
+) -> Array[String] {
   match stars_held(self.choose_record("ws:" + scope_ws + ":liked")) {
     Some(kept) => starred_keys_of(kept)
-    None => self.choose_liked_first(scope_ws, station)
+    None => self.choose_liked_first(scope_ws, station, stations=stations)
   }
 }
 
 /// `#likedFirst`: what a device that never starred shows starred: those the workspace's profiles name.
-fn ClientCore::choose_liked_first(self : ClientCore, scope_ws : String, station : Option[String]) -> Array[String] {
+fn ClientCore::choose_liked_first(
+  self : ClientCore,
+  scope_ws : String,
+  station : Option[String],
+  stations : Option[Array[present::ChooseStation]] = None,
+) -> Array[String] {
   let out : Array[String] = []
+  let seen_raw : Map[String, Bool] = Map::new()
+  let seen_key : Map[String, Bool] = Map::new()
   let overviews : Array[base_codec::Json] = []
   match station {
     Some(st) => overviews.push(self.overview_profiled_or_null(st))
     None => overviews.push(base_codec::Json::Null)
   }
-  let others = self.choose_stations_for_models(scope_ws)
+  let others = match stations {
+    Some(xs) => xs
+    None => self.choose_stations_for_models(scope_ws)
+  }
   for i in 0..<others.length() {
     overviews.push(others[i].overview)
   }
@@ -436,8 +461,13 @@ fn ClientCore::choose_liked_first(self : ClientCore, scope_ws : String, station 
       for k in 0..<named.length() {
         match named[k] {
           base_codec::Json::Str(m) => {
+            if seen_raw.contains(m) {
+              continue
+            }
+            seen_raw.set(m, true)
             let key = present::model_key(m)
-            if !present::ch_has(out, key) {
+            if !seen_key.contains(key) {
+              seen_key.set(key, true)
               out.push(key)
             }
           }
@@ -449,56 +479,108 @@ fn ClientCore::choose_liked_first(self : ClientCore, scope_ws : String, station 
   out
 }
 
+/// Build a single-pass map from model id to newest history entry (with legacy tier effort filled), matching `choose_usual`.
+fn build_history_newest(history : Array[base_codec::Json]) -> Map[String, base_codec::Json] {
+  let out : Map[String, base_codec::Json] = Map::new()
+  let last_of = fn(v : base_codec::Json) -> Double {
+    match present::cj_num(v, "last") {
+      Some(l) => l
+      None => 0.0
+    }
+  }
+  let put = fn(key : String, candidate : base_codec::Json) -> Unit {
+    match out.get(key) {
+      None => out.set(key, candidate)
+      Some(prev) => if last_of(candidate) > last_of(prev) { out.set(key, candidate) }
+    }
+  }
+  for i in 0..<history.length() {
+    let h = history[i]
+    let hm = match cj_string(h, "model") {
+      Some(x) => x
+      None => continue
+    }
+    put(hm, h)
+    let hrt = cj_string(h, "runtime")
+    if hrt == Some("agy") {
+      match present::split_agy_tier(hm) {
+        Some((b, e)) if b != hm =>
+        put(b, if present::cj_text(h, "effort").is_none() { present::cj_with(h, "effort", base_codec::json_str(e)) } else { h })
+        _ => ()
+      }
+    } else if hrt == Some("devin") {
+      match present::split_devin_fusion_whole(hm) {
+        Some((fm, _, _, Some(le))) if fm != hm =>
+        put(fm, if present::cj_text(h, "effort").is_none() { present::cj_with(h, "effort", base_codec::json_str(le)) } else { h })
+        _ => ()
+      }
+    }
+  }
+  out
+}
+
 /// `#usual`: what model `m` last ran with here, else as the newest new chat on it started; `None`, never used here.
-fn ClientCore::choose_usual(self : ClientCore, scope_ws : String, m : String, history : Array[base_codec::Json]) -> Option[base_codec::Json] {
+fn ClientCore::choose_usual(
+  self : ClientCore,
+  scope_ws : String,
+  m : String,
+  history : Array[base_codec::Json],
+  history_newest : Option[Map[String, base_codec::Json]] = None,
+) -> Option[base_codec::Json] {
   match self.choose_record("ws:" + scope_ws + ":usual:" + m) {
     Some(k) => if present::cj_is_obj(k) { return Some(k) }
     None => ()
   }
-  let mut newest : Option[base_codec::Json] = None
-  for i in 0..<history.length() {
-    let h = history[i]
-    let hm = cj_string(h, "model")
-    let hrt = cj_string(h, "runtime")
-    let other = match hm {
-      Some(x) => x != m
-      None => false
-    }
-    let agy = if hrt == Some("agy") && other { present::split_agy_tier(match hm { Some(x) => x; None => "" }) } else { None }
-    let fusion = if hrt == Some("devin") && other { present::split_devin_fusion_whole(match hm { Some(x) => x; None => "" }) } else { None }
-    let split_model = match agy {
-      Some((b, _)) => Some(b)
-      None =>
-      match fusion {
-        Some((fm, _, _, Some(_))) => Some(fm)
-        _ => None
+  let newest : Option[base_codec::Json] = match history_newest {
+    Some(idx) => idx.get(m)
+    None => {
+      let mut best : Option[base_codec::Json] = None
+      for i in 0..<history.length() {
+        let h = history[i]
+        let hm = cj_string(h, "model")
+        let hrt = cj_string(h, "runtime")
+        let other = match hm {
+          Some(x) => x != m
+          None => false
+        }
+        let agy = if hrt == Some("agy") && other { present::split_agy_tier(match hm { Some(x) => x; None => "" }) } else { None }
+        let fusion = if hrt == Some("devin") && other { present::split_devin_fusion_whole(match hm { Some(x) => x; None => "" }) } else { None }
+        let split_model = match agy {
+          Some((b, _)) => Some(b)
+          None =>
+          match fusion {
+            Some((fm, _, _, Some(_))) => Some(fm)
+            _ => None
+          }
+        }
+        let split_effort = match agy {
+          Some((_, e)) => Some(e)
+          None =>
+          match fusion {
+            Some((_, _, _, le)) => le
+            None => None
+          }
+        }
+        let last_of = fn(v : base_codec::Json) -> Double {
+          match present::cj_num(v, "last") {
+            Some(l) => l
+            None => 0.0
+          }
+        }
+        if hm == Some(m) || split_model == Some(m) {
+          let newer = match best {
+            None => true
+            Some(n) => last_of(h) > last_of(n)
+          }
+          if newer {
+            best = Some(match split_effort {
+              Some(e) => if present::cj_text(h, "effort").is_none() { present::cj_with(h, "effort", base_codec::json_str(e)) } else { h }
+              None => h
+            })
+          }
+        }
       }
-    }
-    let split_effort = match agy {
-      Some((_, e)) => Some(e)
-      None =>
-      match fusion {
-        Some((_, _, _, le)) => le
-        None => None
-      }
-    }
-    let last_of = fn(v : base_codec::Json) -> Double {
-      match present::cj_num(v, "last") {
-        Some(l) => l
-        None => 0.0
-      }
-    }
-    if hm == Some(m) || split_model == Some(m) {
-      let newer = match newest {
-        None => true
-        Some(n) => last_of(h) > last_of(n)
-      }
-      if newer {
-        newest = Some(match split_effort {
-          Some(e) => if present::cj_text(h, "effort").is_none() { present::cj_with(h, "effort", base_codec::json_str(e)) } else { h }
-          None => h
-        })
-      }
+      best
     }
   }
   match newest {

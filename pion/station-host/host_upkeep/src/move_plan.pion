@@ -1,607 +1,259 @@
 import "base_codec"
 import "sql_db"
-import "station_store"
-import "station_sys"
 import "upkeep_move_page"
 
-// What moving toward a station would do (station/src/move/routes.ts `moveView`, chats.ts `plan`, repos.ts `plan`,
-// jobs.ts `plan`, settings.ts `plan`): all 7 modules (`accounts`, `chats`, `connects`, `repos`, `jobs`, `vault`,
-// `settings`) from one unified snapshot shared by `GET /move`, `station_move plan`, `status`, `move`, and `back`.
+// What moving toward a station would do (station/src/move/routes.ts `moveView`, station.ts `modules`,
+// tools/move.ts `summaryOf`): orchestrates all 7 modules (`accounts`, `chats`, `jobs`, `connects`, `repos`,
+// `vault`, `settings`) from one unified snapshot shared by `GET /move`, `station_move plan`, `status`,
+// `move`, and `back`. Per-module planners live in `move_plan_chats.pion` and `move_plan_modules.pion`.
 
-let PLAN_PAGE : Int = 200
 let SUMMARY_EXAMPLES : Int = 3
 let SUMMARY_GROUPS : Int = 20
 let SUMMARY_LABEL_MOST : Int = 80
 
 fn short_label(s : String) -> String {
-  if s.length() > SUMMARY_LABEL_MOST { s.slice(0,SUMMARY_LABEL_MOST - 1) + "…" } else { s }
+  if s.length() > SUMMARY_LABEL_MOST { s.slice(0, SUMMARY_LABEL_MOST - 1) + "…" } else { s }
 }
 
-fn path_parent(p : String) -> String {
-  let trimmed = if p.length() > 1 && p.ends_with("/") { p.slice(0,p.length() - 1) } else { p }
-  let mut idx = -1
-  for i in 0..<trimmed.length() { if trimmed.code_unit_at(i) == 47 { idx = i } }
-  if idx <= 0 { "/" } else { trimmed.slice(0,idx) }
-}
-
-fn path_base(p : String) -> String {
-  let trimmed = if p.length() > 1 && p.ends_with("/") { p.slice(0,p.length() - 1) } else { p }
-  let mut idx = -1
-  for i in 0..<trimmed.length() { if trimmed.code_unit_at(i) == 47 { idx = i } }
-  if idx < 0 { trimmed } else { trimmed.slice(idx + 1,trimmed.length()) }
-}
-
-// Parses `[remote "origin"] ... url = ...` from a git config file (Node `repos.ts:79-81`).
-fn parse_origin_url(config : String) -> String {
-  let mut in_origin = false
-  for raw in config.split("\n") {
-    let line = raw.trim()
-    if line.starts_with("[") {
-      in_origin = line == "[remote \"origin\"]"
-      continue
-    }
-    if in_origin {
-      let eq = line.index_of("=")
-      if eq > 0 && line.slice(0,eq).trim() == "url" {
-        return line.slice(eq + 1,line.length()).trim()
-      }
-    }
-  }
-  ""
-}
-
-// The remote of the canonical clone a linked worktree at `dir` hangs on (its `.git` a file naming `gitdir: ...`,
-// Node `repos.ts:72-82`). Returns `Some((canonical_repo_dir, url))` or `None`.
-fn worktree_remote(dir : String) -> Option[(String,String)] {
-  let git_file = dir + "/.git"
-  match station_sys::lstat_raw(git_file) {
-    Some(st) if !st.starts_with("dir|") => ()
-    _ => return None
-  }
-  let said = match station_sys::read_file_strict(git_file) { Ok(b) => b.to_string(); Err(_) => return None }
-  if !said.starts_with("gitdir:") { return None }
-  let gitdir = said.slice(7,said.length()).trim()
-  if gitdir == "" || (!gitdir.starts_with("/") && !(gitdir.length() >= 3 && gitdir.code_unit_at(1) == 58)) { return None }
-  match station_sys::lstat_raw(gitdir) {
-    Some(st) if st.starts_with("dir|") => ()
-    _ => return None
-  }
-  let common = path_parent(path_parent(gitdir))
-  let config = match station_sys::read_file_strict(common + "/config") { Ok(b) => b.to_string(); Err(_) => "" }
-  let url = parse_origin_url(config)
-  if url == "" { return None }
-  let repo = if path_base(common) == ".git" { path_parent(common) } else { common }
-  Some((repo,url))
-}
-
-fn workspace_repo_needs(wd : String) -> Array[String] {
-  let out : Array[String] = []
-  if wd == "" { return out }
-  match station_sys::lstat_raw(wd) {
-    Some(st) if st.starts_with("dir|") => ()
-    _ => return out
-  }
-  let add = fn(dir : String) -> Unit {
-    match worktree_remote(dir) {
-      Some((_, url)) => {
-        let id = "repo:" + url
-        if !out.contains(id) { out.push(id) }
-      }
-      None => ()
-    }
-  }
-  add(wd)
-  for e in station_sys::read_dir(wd).unwrap_or([]) {
-    if e == "" || e.starts_with(".") { continue }
-    let sub = wd + "/" + e
-    match station_sys::lstat_raw(sub) {
-      Some(st) if st.starts_with("dir|") => add(sub)
-      _ => ()
-    }
+fn connects_in_cfg(cfg : base_codec::Json, home : String, ws : String) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  let entries = match jget(cfg, "connects") { Arr(a) => a; _ => [] }
+  for c in entries {
+    let id = jstr(c, "id")
+    if id == "" || connect_ws(c, home) != ws { continue }
+    let kind = if jstr(c, "kind") != "" { jstr(c, "kind") } else { "slack" }
+    let routed = (kind == "slack" || kind == "feishu") && jstr(c, "mode") != "single-session"
+    out.push(base_codec::json_obj([
+      ("id", base_codec::json_str(id)),
+      ("name", base_codec::json_str(if jstr(c, "name") != "" { jstr(c, "name") } else { id })),
+      ("kind", base_codec::json_str(kind)),
+      ("routed", base_codec::json_bool(routed)),
+    ]))
   }
   out
 }
 
-// All linked worktrees hanging off non-archived, non-handed sessions in workspace `ws` (Node `repos.ts:85-94,172-183`).
-// Returns `(item_id, canonical_repo_dir, label)` deduplicated by `item_id` (`repo:<url>`).
-pub fn repo_worktree_map(w : World, db : sql_db::Db, home : String, ws : String) -> Result[Array[(String,String,String)],String] {
-  let out : Array[(String,String,String)] = []
-  let seen : Array[String] = []
-  let add_wt = fn(dir : String) -> Unit {
-    match worktree_remote(dir) {
-      Some((repo,url)) => {
-        let id = "repo:" + url
-        if !seen.contains(id) {
-          seen.push(id)
-          out.push((id,repo,path_base(repo)))
-        }
-      }
-      None => ()
-    }
-  }
-  let mut after = ""
-  while true {
-    let rows = match station_store::live_sessions_page_of_ws(db,home,ws,after,200,include_workspace=true) { Ok(r) => r; Err(e) => return Err(e.message) }
-    for r in rows {
-      let key = match sql_db::row_val(r,"key") { Str(k) => k; _ => continue }
-      after = key
-      let wd = match sql_db::row_val(r,"workspace") { Str(s) => s; _ => "" }
-      if wd == "" || !fs_is_dir(w,wd) { continue }
-      add_wt(wd)
-      for e in fs_list_dir(w,wd) {
-        if e == "" || e.starts_with(".") { continue }
-        let sub = wd + "/" + e
-        if fs_is_dir(w,sub) { add_wt(sub) }
-      }
-    }
-    if rows.length() < 200 { break }
-  }
-  Ok(out)
-}
-
-fn chat_needs_batch(db : sql_db::Db, ws : String, keys : Array[String]) -> Result[Map[String,Array[String]],String] {
-  let out : Map[String,Array[String]] = Map::new()
-  if keys.length() == 0 { return Ok(out) }
-  let keys_arr : Array[base_codec::Json] = []
-  for k in keys { keys_arr.push(base_codec::json_str(k)) }
-  let rows = match db.all(
-    "SELECT session, body FROM vault_grants WHERE ws=?1 AND session IN (SELECT value FROM json_each(?2))",
-    [base_codec::json_str(ws),base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(keys_arr)))],
-  ) { Ok(r) => r; Err(e) => return Err(e.message) }
-  for r in rows {
-    let sk = match sql_db::row_val(r,"session") { Str(s) if s != "" => s; _ => continue }
-    let owner = match sql_db::row_val(r,"body") { Str(b) => match base_codec::json_parse(b) { Ok(j) => jstr(jget(j,"request"),"owner"); Err(_) => "" }; _ => "" }
-    if owner == "" { continue }
-    let need = "vault:" + owner + "@" + ws
-    let list = out.get(sk).unwrap_or([])
-    if !list.contains(need) { list.push(need); out.set(sk,list) }
-  }
-  Ok(out)
-}
-
-fn chat_items(db : sql_db::Db, home : String, ws : String, to : String, moving : String, failed : (String,String), stopped_map : Map[String,base_codec::Json], chats_by_profile : Map[String,Array[String]], accounts : (String) -> String, failed_err : (String) -> String, sizes : Option[MoveSizes] = None) -> Result[Array[base_codec::Json],String] {
-  let out : Array[base_codec::Json] = []
-  let (failed_key,_) = failed
-  let mut after = ""
-  while true {
-    let rows = match station_store::chat_sessions_page_of_ws(db,home,ws,after,PLAN_PAGE) { Ok(r) => r; Err(e) => return Err(e.message) }
-    let page_keys : Array[String] = []
-    for r in rows {
-      match sql_db::row_val(r,"key") {
-        Str(k) => page_keys.push(k)
-        _ => ()
-      }
-    }
-    let page_needs = chat_needs_batch(db,ws,page_keys)?
-    match sizes {
-      Some(sz) => { let _ = seen_live_chat_page(db,rows,sz)? }
-      None => ()
-    }
-    for r in rows {
-      let key = match sql_db::row_val(r,"key") { Str(k) => k; _ => continue }
-      after = key
-      let station = match sql_db::row_val(r,"station") { Str(s) => s; _ => "" }
-      let title = match sql_db::row_val(r,"title") { Str(t) if t != "" => t; _ => key }
-      let fields : Array[(String,base_codec::Json)] = [("id",base_codec::json_str(key)),("label",base_codec::json_str(title))]
-      if key == moving {
-        fields.push(("state",base_codec::json_str("moving")))
-      } else if station != "" {
-        fields.push(("state",base_codec::json_str("there")))
-        if station != to { fields.push(("at",base_codec::json_str(station))) }
-      } else if stopped_map.get(key).is_some() {
-        fields.push(("state",base_codec::json_str("stopped")))
-        match stopped_map.get(key) { Some(s) => fields.push(("waitsFor",jget(s,"waitsFor"))); None => () }
-      } else if key == failed_key {
-        fields.push(("state",base_codec::json_str("failed")))
-        fields.push(("error",base_codec::json_str(failed_err(key))))
-      } else {
-        fields.push(("state",base_codec::json_str("here")))
-      }
-      let needs : Array[base_codec::Json] = []
-      match sql_db::row_val(r,"profile") {
-        Str(p) if p != "" => {
-          let a = accounts(p)
-          if station == "" {
-            needs.push(base_codec::json_str(a))
-            let list = chats_by_profile.get(p).unwrap_or([])
-            if !list.contains(key) { list.push(key); chats_by_profile.set(p,list) }
-          }
-        }
-        _ => ()
-      }
-      for n in page_needs.get(key).unwrap_or([]) { needs.push(base_codec::json_str(n)) }
-      if station == "" {
-        match sql_db::row_val(r,"workspace") {
-          Str(wd) if wd != "" => {
-            for rn in workspace_repo_needs(wd) { needs.push(base_codec::json_str(rn)) }
-          }
-          _ => ()
-        }
-      }
-      fields.push(("needs",base_codec::json_arr(needs)))
-      out.push(base_codec::json_obj(fields))
-    }
-    if rows.length() < PLAN_PAGE { break }
-  }
-  Ok(out)
-}
-
-pub fn chat_needs(db : sql_db::Db, ws : String, key : String) -> Result[Array[String],String] {
-  let out : Array[String] = []
-  let rows = match db.all("SELECT body FROM vault_grants WHERE ws=?1 AND session=?2 LIMIT 500",[base_codec::json_str(ws),base_codec::json_str(key)]) { Ok(r) => r; Err(e) => return Err(e.message) }
-  for r in rows {
-    let owner = match sql_db::row_val(r,"body") { Str(b) => match base_codec::json_parse(b) { Ok(j) => jstr(jget(j,"request"),"owner"); Err(_) => "" }; _ => "" }
-    let need = "vault:" + owner + "@" + ws
-    if owner != "" && !out.contains(need) { out.push(need) }
-  }
-  Ok(out)
-}
-
-pub fn needs_refusal(lang : Words, needs : Array[String]) -> String {
-  lang.tr("station.move.sched.needCannot",[("need",needs.join(", ")),("why","secrets do not move between stations yet")])
-}
-
-fn vault_items(data : String, db : sql_db::Db, ws : String) -> Result[Array[base_codec::Json],String] {
-  let out : Array[base_codec::Json] = []
-  let moved = move_vault_moved_load(data)
-  let mut after = ""
-  while true {
-    let rows = match db.all("SELECT DISTINCT o AS owner FROM (SELECT owner AS o FROM vault_plain WHERE ws=?1 UNION SELECT json_extract(body,'$.owner') AS o FROM vaults WHERE ws=?1) WHERE o>?2 ORDER BY o LIMIT 200",[base_codec::json_str(ws),base_codec::json_str(after)]) { Ok(r) => r; Err(e) => return Err(e.message) }
-    for r in rows {
-      match sql_db::row_val(r,"owner") {
-        Str(o) if o != "" => {
-          after = o
-          let id = "vault:" + o + "@" + ws
-          let st = if moved.contains(id) { "there" } else { "here" }
-          out.push(base_codec::json_obj([("id",base_codec::json_str(id)),("label",base_codec::json_str(o + "'s secrets")),("state",base_codec::json_str(st)),("needs",base_codec::json_arr([]))]))
-        }
-        _ => ()
-      }
-    }
-    if rows.length() < 200 { break }
-  }
-  Ok(out)
-}
-
-fn connect_chat_needs(db : sql_db::Db, home : String, ws : String, connect_id : String) -> Result[Array[base_codec::Json],String] {
-  let out : Array[base_codec::Json] = []
-  let seen : Map[String,Bool] = Map::new()
-  let home_too = if ws == home && ws != "" { 1 } else { 0 }
-  let handed_ws = "handed:" + ws
-  let mut after = ""
-  while true {
-    let keys = match station_store::sessions_of_connect(db, connect_id, PLAN_PAGE, after=after) { Ok(ks) => ks; Err(e) => return Err(e.message) }
-    if keys.length() == 0 { break }
-    after = keys[keys.length() - 1]
-    let keys_json : Array[base_codec::Json] = []
-    for k in keys { keys_json.push(base_codec::json_str(k)) }
-    let keys_str = base_codec::json_stringify(base_codec::json_arr(keys_json))
-    // Keep only sessions belonging to the current workspace (ws, handed:ws, or NULL/'' when ws is home).
-    let ws_rows = match db.all(
-      "SELECT key FROM sessions WHERE key IN (SELECT value FROM json_each(?1)) AND (COALESCE(ws,'')=?2 OR ws=?3 OR (?4=1 AND COALESCE(ws,'')=''))",
-      [base_codec::json_str(keys_str), base_codec::json_str(ws), base_codec::json_str(handed_ws), base_codec::json_int(home_too)],
-    ) { Ok(r) => r; Err(e) => return Err(e.message) }
-    if ws_rows.length() > 0 {
-      let in_ws : Array[String] = []
-      let in_ws_json : Array[base_codec::Json] = []
-      for r in ws_rows {
-        match sql_db::row_val(r, "key") {
-          Str(k) if k != "" => { in_ws.push(k); in_ws_json.push(base_codec::json_str(k)) }
-          _ => ()
-        }
-      }
-      // Align 1:1 with Node `store.ts` `stillfailHomes` + `handover.ts` `together`:
-      // resolve first home thread (`t.home = COALESCE(NULLIF(s.conv,''), s.key)`) requiring `surface = 'chat'`,
-      // plus `sessions.conv` group peers, strictly filtering every candidate member to the current workspace.
-      let ws_member_cond = "(COALESCE(ms.ws,'')=?3 OR ms.ws=?4 OR (?5=1 AND COALESCE(ms.ws,'')=''))"
-      let ws_p_cond = "(COALESCE(p.ws,'')=?3 OR p.ws=?4 OR (?5=1 AND COALESCE(p.ws,'')=''))"
-      let owned_p = "(p.ws IS NULL OR (p.ws NOT LIKE 'handed:%' AND p.ws NOT LIKE 'coming:%'))"
-      let homes_sql =
-      "SELECT kind, id, k, surface, member, in_ws FROM (" +
-      "SELECT 0 AS kind, t.id AS id, j.value AS k, t.surface AS surface, m.session AS member, " +
-      "CASE WHEN ms.key IS NOT NULL AND " + ws_member_cond + " THEN 1 ELSE 0 END AS in_ws, " +
-      "m.joined_at AS j, m.rowid AS r " +
-      "FROM json_each(?1) j " +
-      "JOIN sessions s ON s.key = j.value " +
-      "JOIN threads t ON t.home = COALESCE(NULLIF(s.conv, ''), s.key) " +
-      "LEFT JOIN thread_sessions m ON m.thread = t.id " +
-      "LEFT JOIN sessions ms ON ms.key = m.session " +
-      "UNION ALL " +
-      "SELECT 1 AS kind, 0 AS id, j.value AS k, 'chat' AS surface, p.key AS member, " +
-      "CASE WHEN " + ws_p_cond + " THEN 1 ELSE 0 END AS in_ws, " +
-      "0 AS j, 0 AS r " +
-      "FROM json_each(?1) j " +
-      "JOIN sessions s ON s.key = j.value " +
-      "JOIN sessions p ON p.conv IS NOT NULL AND p.conv != p.key " +
-      "AND p.conv = COALESCE(NULLIF(s.conv, ''), s.key) AND " + owned_p + " " +
-      "UNION ALL " +
-      "SELECT 1 AS kind, 0 AS id, s.key AS k, 'chat' AS surface, s.conv AS member, " +
-      "CASE WHEN ms.key IS NOT NULL AND " + ws_member_cond + " THEN 1 ELSE 0 END AS in_ws, " +
-      "0 AS j, 0 AS r " +
-      "FROM sessions s " +
-      "LEFT JOIN sessions ms ON ms.key = s.conv " +
-      "WHERE s.key IN (SELECT value FROM json_each(?1)) " +
-      "AND s.conv IS NOT NULL AND s.conv != '' AND s.conv != s.key" +
-      ") ORDER BY kind, id, j, r LIMIT ?2"
-      let member_rows = match db.all(
-        homes_sql,
-        [
-          base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(in_ws_json))),
-          base_codec::json_int(in_ws.length() * 64),
-          base_codec::json_str(ws),
-          base_codec::json_str(handed_ws),
-          base_codec::json_int(home_too),
-        ],
-      ) { Ok(r) => r; Err(e) => return Err(e.message) }
-      let first_thread : Map[String,Int64] = Map::new()
-      let primary_by_key : Map[String,String] = Map::new()
-      for r in member_rows {
-        let k = match sql_db::row_val(r, "k") { Str(s) => s; _ => "" }
-        if k == "" { continue }
-        let kind = match sql_db::row_val(r, "kind") { Num(n, _) => n.to_int(); _ => -1 }
-        if kind == 0 {
-          let tid = match sql_db::row_val(r, "id") { Num(n, _) => n.to_int64(); _ => -1L }
-          let first_id = match first_thread.get(k) {
-            Some(fid) => fid
-            None => { first_thread.set(k, tid); tid }
-          }
-          let surf = match sql_db::row_val(r, "surface") { Str(s) => s; _ => "" }
-          if tid != first_id || surf != "chat" { continue }
-        }
-        let ok_ws = match sql_db::row_val(r, "in_ws") { Num(n, _) => n.to_int() == 1; _ => false }
-        if !ok_ws { continue }
-        let mem = match sql_db::row_val(r, "member") { Str(s) => s; _ => "" }
-        if mem != "" {
-          let cur = primary_by_key.get(k).unwrap_or(k)
-          if mem < cur { primary_by_key.set(k, mem) } else if !primary_by_key.contains(k) { primary_by_key.set(k, cur) }
-        }
-      }
-      for k in in_ws {
-        let primary = primary_by_key.get(k).unwrap_or(k)
-        if !seen.contains(primary) {
-          seen.set(primary, true)
-          out.push(base_codec::json_str("chats " + primary))
-        }
-      }
-    }
-    if keys.length() < PLAN_PAGE { break }
-  }
-  Ok(out)
-}
-
-fn connect_items_of(db : sql_db::Db, here : String, home : String, ws : String, to : String, last : base_codec::Json, connects : Array[base_codec::Json]) -> Result[Array[base_codec::Json],String] {
-  let out : Array[base_codec::Json] = []
-  let seen : Array[String] = []
-  for c in connects {
-    let id = jstr(c,"id")
-    let item = if id.contains("@") { id } else { id + "@" + here }
-    seen.push(item)
-    // Only routed connects (Slack/Feishu non-single-session) depend on their chats; non-routed connects go first.
-    let routed = match jget(c,"routed") { Bool(b) => b; _ => false }
-    let needs = if routed { connect_chat_needs(db, home, ws, id)? } else { [] }
-    out.push(base_codec::json_obj([("id",base_codec::json_str(item)),("label",base_codec::json_str(jstr(c,"name"))),("state",base_codec::json_str("here")),("needs",base_codec::json_arr(needs))]))
-  }
-  if jstr(last,"station") == to && jstr(last,"ws") == ws {
-    match jget(last,"done") {
-      Arr(xs) => {
-        for x in xs {
-          match x {
-            Str(d) if d.starts_with("connects ") && !seen.contains(d.slice(9,d.length())) => {
-              let item = d.slice(9,d.length())
-              seen.push(item)
-              out.push(base_codec::json_obj([("id",base_codec::json_str(item)),("label",base_codec::json_str(item)),("state",base_codec::json_str("there")),("needs",base_codec::json_arr([]))]))
-            }
-            _ => ()
-          }
-        }
-      }
-      _ => ()
-    }
-  }
-  Ok(out)
-}
-
-fn connect_items(w : World, data : String, db : sql_db::Db, here : String, home : String, ws : String, to : String, last : base_codec::Json) -> Result[Array[base_codec::Json],String] {
-  connect_items_of(db, here, home, ws, to, last, connects_in(w, data, home, ws)?)
-}
-
-fn repo_items(w : World, data : String, db : sql_db::Db, home : String, ws : String, to : String) -> Result[Array[base_codec::Json],String] {
-  let out : Array[base_codec::Json] = []
-  let moved = move_repos_moved_load(data)
-  let prefix = ws + "\n" + to + "\n"
-  for entry in repo_worktree_map(w,db,home,ws)? {
-    let (id,_,label) = entry
-    let is_there = to != "" && moved.contains(prefix + id)
-    out.push(base_codec::json_obj([("id",base_codec::json_str(id)),("label",base_codec::json_str(label)),("state",base_codec::json_str(if is_there { "there" } else { "here" })),("needs",base_codec::json_arr([]))]))
-  }
-  Ok(out)
-}
-
-// The jobs module's items of `ws` (station/src/move/jobs.ts `plan`): all running/starting jobs of sessions in `ws`
-// (unbounded cursor pagination) plus kept/moved jobs in `move/jobs.log`, identified by `<session>#<name>`.
-fn job_items(data : String, db : sql_db::Db, home : String, ws : String, to : String) -> Result[Array[base_codec::Json],String] {
-  let out : Array[base_codec::Json] = []
-  let seen : Array[String] = []
-  let mut after = ""
-  while true {
-    let rows = match db.all("SELECT j.id, j.session_key, j.name, j.command FROM jobs j JOIN sessions s ON s.key=j.session_key WHERE j.id>?1 AND j.state IN ('running','starting') AND s.archived_at IS NULL AND (s.ws=?2 OR (?2=?3 AND s.ws IS NULL)) ORDER BY j.id LIMIT 200",[base_codec::json_str(after),base_codec::json_str(ws),base_codec::json_str(home)]) {
-      Ok(r) => r
-      Err(_) => break
-    }
-    for r in rows {
-      let jid = match sql_db::row_val(r,"id") { Str(s) => s; _ => continue }
-      after = jid
-      let skey = match sql_db::row_val(r,"session_key") { Str(s) => s; _ => "" }
-      let nm = match sql_db::row_val(r,"name") { Str(s) if s != "" => s; _ => jid }
-      let cmd = match sql_db::row_val(r,"command") { Str(s) => s; _ => "" }
-      let item_id = skey + "#" + nm
-      if skey == "" || seen.contains(item_id) { continue }
-      seen.push(item_id)
-      let label = if cmd != "" { nm + " (" + cmd + ")" } else { nm }
-      out.push(base_codec::json_obj([("id",base_codec::json_str(item_id)),("label",base_codec::json_str(label)),("state",base_codec::json_str("here")),("needs",base_codec::json_arr([base_codec::json_str("chats " + skey)]))]))
-    }
-    if rows.length() < 200 { break }
-  }
-  let loaded_jobs = move_jobs_load(data)
-  let job_ws_map : Map[String,String] = Map::new()
-  let job_keys : Array[base_codec::Json] = []
-  let job_key_seen : Map[String,Bool] = Map::new()
-  for kv in loaded_jobs {
-    let (_,entry) = kv
-    let j = match jget(entry,"moved") { Obj(_) => jget(entry,"moved"); _ => jget(entry,"kept") }
-    let skey = jstr(j,"session")
-    if skey != "" && !job_key_seen.contains(skey) {
-      job_key_seen.set(skey,true)
-      job_keys.push(base_codec::json_str(skey))
-    }
-  }
-  if job_keys.length() > 0 {
-    match db.all("SELECT key, ws FROM sessions WHERE key IN (SELECT value FROM json_each(?1))",[base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(job_keys)))]) {
-      Ok(rows) => {
-        for r in rows {
-          let k = match sql_db::row_val(r,"key") { Str(s) => s; _ => continue }
-          let rws = match sql_db::row_val(r,"ws") { Str(s) => s; _ => home }
-          let shown = if rws.starts_with("handed:") { rws.slice(7,rws.length()) } else { rws }
-          job_ws_map.set(k,shown)
-        }
-      }
-      Err(_) => ()
-    }
-  }
-  for kv in loaded_jobs {
-    let (item_id,entry) = kv
-    if seen.contains(item_id) { continue }
-    let (j,state,at) = match jget(entry,"moved") {
-      Obj(_) => (jget(entry,"moved"),"there",jstr(entry,"to"))
-      _ => match jget(entry,"kept") { Obj(_) => (jget(entry,"kept"),"stopped",""); _ => continue }
-    }
-    let skey = jstr(j,"session")
-    if skey == "" || job_ws_map.get(skey) != Some(ws) { continue }
-    seen.push(item_id)
-    let nm = jstr(j,"name")
-    let cmd = jstr(j,"command")
-    let label = if cmd != "" { nm + " (" + cmd + ")" } else { nm }
-    let fs : Array[(String,base_codec::Json)] = [("id",base_codec::json_str(item_id)),("label",base_codec::json_str(label)),("state",base_codec::json_str(state)),("needs",base_codec::json_arr([base_codec::json_str("chats " + skey)]))]
-    if state == "there" && at != "" && to != "" && at != to { fs.push(("at",base_codec::json_str(at))) }
-    out.push(base_codec::json_obj(fs))
-  }
-  Ok(out)
-}
-
-fn setting_items(data : String, lang : Words, cfg : base_codec::Json, peer_settings : Map[String,base_codec::Json], peer_settings_err : String) -> Array[base_codec::Json] {
-  let out : Array[base_codec::Json] = []
-  let moved = move_settings_moved_load(data)
-  for k in MOVED_SETTINGS {
-    let mine = jget(cfg,k)
-    match mine {
-      Null => ()
-      _ => {
-        let id = "setting:" + k
-        let is_moved = moved.contains(id)
-        let state = if is_moved { "there" } else { "here" }
-        let fs : Array[(String,base_codec::Json)] = [("id",base_codec::json_str(id)),("label",base_codec::json_str(k)),("state",base_codec::json_str(state)),("needs",base_codec::json_arr([]))]
-        if !is_moved {
-          if peer_settings_err != "" {
-            fs.push(("cannot",base_codec::json_str("the other station did not answer (" + short_label(peer_settings_err) + "): try again")))
-            fs.push(("again",base_codec::json_bool(true)))
-          } else {
-            match peer_settings.get(k) {
-              Some(theirs) => {
-                let both_maps = (mine is Obj(_)) && (theirs is Obj(_))
-                if !(theirs is Null) && !both_maps && base_codec::json_stringify(theirs) != base_codec::json_stringify(mine) {
-                  fs.push(("cannot",base_codec::json_str(lang.tr("station.move.sched.settingThere",[("key",k),("value",short_label(base_codec::json_stringify(theirs)))]))))
-                }
-              }
-              None => ()
-            }
-          }
-        }
-        out.push(base_codec::json_obj(fs))
-      }
-    }
-  }
-  out
-}
-
-fn build_snapshot(w : World, data : String, db : sql_db::Db, lang : Words, here : String, home : String, to : String, ws : String, moving : base_codec::Json, last : base_codec::Json, name : (String) -> String, peer_settings : Map[String,base_codec::Json], peer_settings_err : String, sizes : Option[MoveSizes] = None) -> Result[MoveSnapshot,String] {
-  let moving_key = match moving { Obj(_) => jstr(moving,"id"); _ => "" }
-  let item = jstr(jget(last,"failed"),"item")
-  let failed = if item.starts_with("chats ") { (item.slice(6,item.length()),jstr(jget(last,"failed"),"error")) } else { ("","") }
-  let failed_here = if jstr(last,"station") == to { failed } else { ("","") }
-  let cfg = read_json(w,data + "/config.json")?
-  let profiles = match jget(cfg,"profiles") { Arr(a) => a; _ => [] }
-  let stopped_map : Map[String,base_codec::Json] = Map::new()
+fn build_snapshot_core(
+  data : String,
+  db : sql_db::Db,
+  lang : Words,
+  here : String,
+  home : String,
+  to : String,
+  ws : String,
+  moving : base_codec::Json,
+  last : base_codec::Json,
+  name : (String) -> String,
+  cfg : base_codec::Json,
+  raw_connects : Array[base_codec::Json],
+  lent : LentLog,
+  mapped : Map[String, String],
+  pending_accounts : Array[String],
+  peer_settings : Map[String, base_codec::Json],
+  peer_settings_err : String,
+  sizes : Option[MoveSizes] = None,
+  peer_accounts : Option[base_codec::Json] = None,
+  peer_accounts_err : String = "",
+  share_moves : Bool = true,
+) -> Result[MoveSnapshot, String] {
+  let moving_key = match moving { Obj(_) => jstr(moving, "id"); _ => "" }
+  let item = jstr(jget(last, "failed"), "item")
+  let failed = if item.starts_with("chats ") { (item.slice(6, item.length()), jstr(jget(last, "failed"), "error")) } else { ("", "") }
+  let failed_here = if jstr(last, "station") == to { failed } else { ("", "") }
+  let profiles = match jget(cfg, "profiles") { Arr(a) => a; _ => [] }
+  let stopped_map : Map[String, base_codec::Json] = Map::new()
   let stopped_list : Array[base_codec::Json] = []
   for pair in arrived_stopped(data) {
-    let (ck,entry) = pair
-    if jstr(entry,"ws") == ws {
-      stopped_map.set(ck,entry)
+    let (ck, entry) = pair
+    if jstr(entry, "ws") == ws {
+      stopped_map.set(ck, entry)
       stopped_list.push(entry)
     }
   }
   let used : Array[String] = []
-  let chats_by_profile : Map[String,Array[String]] = Map::new()
-  let accounts = fn(pid : String) -> String {
+  let chats_by_profile : Map[String, Array[String]] = Map::new()
+  let chats_by_connect : Map[String, Array[String]] = Map::new()
+  let primary_by_session : Map[String, String] = Map::new()
+  let discovered_repos : Array[(String, String, String)] = []
+  let (_, failed_why_here) = failed_here
+  let failed_outs = LazyFailedOuts::new(data, to)
+  let chats = chat_items(
+    data,
+    db,
+    lang,
+    here,
+    home,
+    ws,
+    to,
+    moving_key,
+    failed_here,
+    stopped_map,
+    profiles,
+    raw_connects,
+    used,
+    chats_by_profile,
+    chats_by_connect,
+    primary_by_session,
+    discovered_repos,
+    fn(k : String) -> String { failed_outs.get(k).unwrap_or(failed_why_here) },
+    name=name,
+    sizes=sizes,
+  )?
+  // Include connect-bound, service, and pending-host-move profiles via shared `whole_account_entries`.
+  for entry in whole_account_entries(cfg, here, home, ws, used, pending_accounts) {
+    let (pid, _, _) = entry
     if !used.contains(pid) { used.push(pid) }
-    match profile_in(profiles,pid) { Some(p) => account_item_of(p,pid,here); None => "own:" + pid + "@" + here }
   }
-  let (_,failed_why_here) = failed_here
-  let failed_outs = LazyFailedOuts::new(data,to)
-  let chats = chat_items(db,home,ws,to,moving_key,failed_here,stopped_map,chats_by_profile,accounts,fn(k : String) -> String { failed_outs.get(k).unwrap_or(failed_why_here) },sizes=sizes)?
-  for p in whole_accounts(w,data,here,home,ws,to,used)? { let (id,_,_) = p; if !used.contains(id) { used.push(id) } }
-  let mapped = if to != "" { mapped_of(w,data,ws,to).unwrap_or(Map::new()) } else { Map::new() }
   for pid in mapped.keys() { if !used.contains(pid) { used.push(pid) } }
-  let logins = account_items(lang,here,to,profiles,used,lent_load(w,data)?,mapped,chats_by_profile,name)
-  let connects = connect_items(w,data,db,here,home,ws,to,last)?
-  let repos = repo_items(w,data,db,home,ws,to)?
-  let jobs = job_items(data,db,home,ws,to)?
-  let vaults = vault_items(data,db,ws)?
-  let settings = setting_items(data,lang,cfg,peer_settings,peer_settings_err)
+  let logins = account_items(
+    lang,
+    here,
+    to,
+    profiles,
+    used,
+    lent,
+    mapped,
+    chats_by_profile,
+    name,
+    peer_accounts=peer_accounts,
+    peer_accounts_err=peer_accounts_err,
+    share_moves=share_moves,
+  )
+  let omitted_accounts = omitted_third_station_account_needs(here, to, profiles, peer_accounts, peer_accounts_err)
+  let chats = prune_dangling_account_needs(chats, omitted_accounts)
+  let jobs = job_items(data, db, home, ws, to, primary_by_session=primary_by_session)?
+  let connects = connect_items_of(db, here, home, ws, to, last, raw_connects, chats_by_connect=chats_by_connect)?
+  let repos = repo_items_from(data, ws, to, discovered_repos)
+  let vaults = vault_items(data, db, ws)?
+  let settings = setting_items(data, lang, cfg, peer_settings, peer_settings_err)
   Ok(MoveSnapshot::{
-    to:to,
-    modules:[
-      MoveModule::{id:"accounts",needs:[],items:logins},
-      MoveModule::{id:"chats",needs:["accounts","connects","repos","vault"],items:chats},
-      MoveModule::{id:"connects",needs:["chats"],items:connects},
-      MoveModule::{id:"repos",needs:[],items:repos},
-      MoveModule::{id:"jobs",needs:["chats"],items:jobs},
-      MoveModule::{id:"vault",needs:[],items:vaults},
-      MoveModule::{id:"settings",needs:[],items:settings},
+    to: to,
+    modules: [
+      MoveModule::{ id: "accounts", needs: [], items: logins },
+      MoveModule::{ id: "chats", needs: ["accounts", "connects", "repos", "vault"], items: chats },
+      MoveModule::{ id: "jobs", needs: ["chats"], items: jobs },
+      MoveModule::{ id: "connects", needs: ["chats"], items: connects },
+      MoveModule::{ id: "repos", needs: [], items: repos },
+      MoveModule::{ id: "vault", needs: [], items: vaults },
+      MoveModule::{ id: "settings", needs: [], items: settings },
     ],
-    moving:moving,
-    stopped:stopped_list,
-    last:last,
+    moving: moving,
+    stopped: stopped_list,
+    last: last,
   })
 }
 
-pub fn build_move_snapshot(w : World, data : String, db : sql_db::Db, lang : Words, here : String, home : String, to : String, ws : String, moving : base_codec::Json, last : base_codec::Json, name : (String) -> String, peer_settings : Map[String,base_codec::Json] = Map::new(), peer_settings_err : String = "", sizes : Option[MoveSizes] = None) -> Result[MoveSnapshot,String] {
-  build_snapshot(w,data,db,lang,here,home,to,ws,moving,last,name,peer_settings,peer_settings_err,sizes=sizes)
+fn build_snapshot(
+  w : World,
+  data : String,
+  db : sql_db::Db,
+  lang : Words,
+  here : String,
+  home : String,
+  to : String,
+  ws : String,
+  moving : base_codec::Json,
+  last : base_codec::Json,
+  name : (String) -> String,
+  peer_settings : Map[String, base_codec::Json],
+  peer_settings_err : String,
+  sizes : Option[MoveSizes] = None,
+  peer_accounts : Option[base_codec::Json] = None,
+  peer_accounts_err : String = "",
+  share_moves : Bool = true,
+) -> Result[MoveSnapshot, String] {
+  let cfg = read_json(w, data + "/config.json")?
+  let raw_connects = connects_in_cfg(cfg, home, ws)
+  let lent = lent_load(w, data)?
+  let mapped = if to != "" { mapped_of(w, data, ws, to).unwrap_or(Map::new()) } else { Map::new() }
+  let pending = hosts_pending(w, data, to, ws)?
+  build_snapshot_core(
+    data,
+    db,
+    lang,
+    here,
+    home,
+    to,
+    ws,
+    moving,
+    last,
+    name,
+    cfg,
+    raw_connects,
+    lent,
+    mapped,
+    pending,
+    peer_settings,
+    peer_settings_err,
+    sizes=sizes,
+    peer_accounts=peer_accounts,
+    peer_accounts_err=peer_accounts_err,
+    share_moves=share_moves,
+  )
+}
+
+pub fn build_move_snapshot(
+  w : World,
+  data : String,
+  db : sql_db::Db,
+  lang : Words,
+  here : String,
+  home : String,
+  to : String,
+  ws : String,
+  moving : base_codec::Json,
+  last : base_codec::Json,
+  name : (String) -> String,
+  peer_settings : Map[String, base_codec::Json] = Map::new(),
+  peer_settings_err : String = "",
+  sizes : Option[MoveSizes] = None,
+  peer_accounts : Option[base_codec::Json] = None,
+  peer_accounts_err : String = "",
+) -> Result[MoveSnapshot, String] {
+  build_snapshot(w, data, db, lang, here, home, to, ws, moving, last, name, peer_settings, peer_settings_err, sizes=sizes, peer_accounts=peer_accounts, peer_accounts_err=peer_accounts_err)
 }
 
 // GET /move's page for `ws` toward `to` (routes.ts `moveView`), its items paged by `read`.
-pub fn move_page(w : World, data : String, db : sql_db::Db, lang : Words, here : String, home : String, read : MoveRead, ws : String, moving : base_codec::Json, last : base_codec::Json, name : (String) -> String, peer_settings : Map[String,base_codec::Json] = Map::new(), peer_settings_err : String = "", sizes : Option[MoveSizes] = None) -> Result[upkeep_move_page::MovePage,String] {
-  let plan = build_snapshot(w,data,db,lang,here,home,read.to,ws,moving,last,name,peer_settings,peer_settings_err,sizes=sizes)?
-  Ok(move_view(ws,read,plan))
+pub fn move_page(
+  w : World,
+  data : String,
+  db : sql_db::Db,
+  lang : Words,
+  here : String,
+  home : String,
+  read : MoveRead,
+  ws : String,
+  moving : base_codec::Json,
+  last : base_codec::Json,
+  name : (String) -> String,
+  peer_settings : Map[String, base_codec::Json] = Map::new(),
+  peer_settings_err : String = "",
+  sizes : Option[MoveSizes] = None,
+  peer_accounts : Option[base_codec::Json] = None,
+  peer_accounts_err : String = "",
+) -> Result[upkeep_move_page::MovePage, String] {
+  let plan = build_snapshot(w, data, db, lang, here, home, read.to, ws, moving, last, name, peer_settings, peer_settings_err, sizes=sizes, peer_accounts=peer_accounts, peer_accounts_err=peer_accounts_err)?
+  Ok(move_view(ws, read, plan))
 }
 
 fn bound_last(last : base_codec::Json) -> base_codec::Json {
   match last {
     Obj(fs) => {
-      let out : Array[(String,base_codec::Json)] = []
-      let capped = ["done","refused","stopped","resumed","failures","returned","lent"]
+      let out : Array[(String, base_codec::Json)] = []
+      let capped = ["done", "refused", "stopped", "resumed", "failures", "returned", "lent"]
       for kv in fs {
-        let (k,v) = kv
+        let (k, v) = kv
         if capped.contains(k) {
           match v {
             Arr(xs) if xs.length() > 50 => {
               let cut : Array[base_codec::Json] = []
               for i in 0..<50 { cut.push(xs[i]) }
-              out.push((k,base_codec::json_arr(cut)))
+              out.push((k, base_codec::json_arr(cut)))
             }
-            _ => out.push((k,v))
+            _ => out.push((k, v))
           }
         } else {
-          out.push((k,v))
+          out.push((k, v))
         }
       }
       base_codec::json_obj(out)
@@ -610,16 +262,16 @@ fn bound_last(last : base_codec::Json) -> base_codec::Json {
   }
 }
 
-fn group_reasons(pairs : Array[(String,String)]) -> Array[base_codec::Json] {
+fn group_reasons(pairs : Array[(String, String)]) -> Array[base_codec::Json] {
   let keys : Array[String] = []
-  let counts : Map[String,Int] = Map::new()
-  let examples : Map[String,Array[String]] = Map::new()
+  let counts : Map[String, Int] = Map::new()
+  let examples : Map[String, Array[String]] = Map::new()
   for pair in pairs {
-    let (why,ex) = pair
-    if counts.get(why).is_none() { keys.push(why); counts.set(why,0); examples.set(why,[]) }
-    counts.set(why,counts.get(why).unwrap_or(0) + 1)
+    let (why, ex) = pair
+    if counts.get(why).is_none() { keys.push(why); counts.set(why, 0); examples.set(why, []) }
+    counts.set(why, counts.get(why).unwrap_or(0) + 1)
     let exs = examples.get(why).unwrap_or([])
-    if exs.length() < SUMMARY_EXAMPLES { exs.push(short_label(ex)); examples.set(why,exs) }
+    if exs.length() < SUMMARY_EXAMPLES { exs.push(short_label(ex)); examples.set(why, exs) }
   }
   // Stable descending sort by count (top 20 most frequent full-reason groups, Node `tools/move.ts` `grouped`).
   for i in 1..<keys.length() {
@@ -637,14 +289,38 @@ fn group_reasons(pairs : Array[(String,String)]) -> Array[base_codec::Json] {
     if out.length() >= SUMMARY_GROUPS { break }
     let ex_arr : Array[base_codec::Json] = []
     for e in examples.get(k).unwrap_or([]) { ex_arr.push(base_codec::json_str(e)) }
-    out.push(base_codec::json_obj([("why",base_codec::json_str(short_label(k))),("count",base_codec::json_int(counts.get(k).unwrap_or(0))),("examples",base_codec::json_arr(ex_arr))]))
+    out.push(base_codec::json_obj([
+      ("why", base_codec::json_str(short_label(k))),
+      ("count", base_codec::json_int(counts.get(k).unwrap_or(0))),
+      ("examples", base_codec::json_arr(ex_arr)),
+    ]))
   }
   out
 }
 
 // Full Node-aligned `summaryOf(plan, stopped)` + `say` (station/src/tools/move.ts:340-370) over the full snapshot.
-pub fn move_summary(w : World, data : String, db : sql_db::Db, lang : Words, here : String, home : String, to : String, to_name : String, status : Bool, ws : String, moving : base_codec::Json, last : base_codec::Json, name : (String) -> String, peer_settings : Map[String,base_codec::Json] = Map::new(), peer_settings_err : String = "", sizes : Option[MoveSizes] = None, there_disk : Option[(Double, Option[Double])] = None) -> Result[base_codec::Json,String] {
-  let plan = build_snapshot(w,data,db,lang,here,home,to,ws,moving,last,name,peer_settings,peer_settings_err,sizes=sizes)?
+pub fn move_summary(
+  w : World,
+  data : String,
+  db : sql_db::Db,
+  lang : Words,
+  here : String,
+  home : String,
+  to : String,
+  to_name : String,
+  status : Bool,
+  ws : String,
+  moving : base_codec::Json,
+  last : base_codec::Json,
+  name : (String) -> String,
+  peer_settings : Map[String, base_codec::Json] = Map::new(),
+  peer_settings_err : String = "",
+  sizes : Option[MoveSizes] = None,
+  there_disk : Option[(Double, Option[Double])] = None,
+  peer_accounts : Option[base_codec::Json] = None,
+  peer_accounts_err : String = "",
+) -> Result[base_codec::Json, String] {
+  let plan = build_snapshot(w, data, db, lang, here, home, to, ws, moving, last, name, peer_settings, peer_settings_err, sizes=sizes, peer_accounts=peer_accounts, peer_accounts_err=peer_accounts_err)?
   let mod_list : Array[(String, Array[base_codec::Json])] = []
   let going_chats : Array[String] = []
   for m in plan.modules {
@@ -665,18 +341,27 @@ pub fn move_summary(w : World, data : String, db : sql_db::Db, lang : Words, her
   Ok(summarize_move_modules(mod_list, plan.stopped, to, to_name, status, moving, last, room=room))
 }
 
-pub fn summarize_move_modules(mod_list : Array[(String, Array[base_codec::Json])], stopped : Array[base_codec::Json], to : String, to_name : String, status : Bool, moving : base_codec::Json, last : base_codec::Json, room : Option[base_codec::Json] = None) -> base_codec::Json {
-  let modules : Array[(String,base_codec::Json)] = []
+pub fn summarize_move_modules(
+  mod_list : Array[(String, Array[base_codec::Json])],
+  stopped : Array[base_codec::Json],
+  to : String,
+  to_name : String,
+  status : Bool,
+  moving : base_codec::Json,
+  last : base_codec::Json,
+  room : Option[base_codec::Json] = None,
+) -> base_codec::Json {
+  let modules : Array[(String, base_codec::Json)] = []
   let mut total_items = 0
   let mut sum_here = 0
   let mut sum_there = 0
   let mut sum_moving = 0
   let mut sum_stopped = 0
   let mut sum_failed = 0
-  let cannot_pairs : Array[(String,String)] = []
-  let would_stop_pairs : Array[(String,String)] = []
-  let lent_pairs : Array[(String,String)] = []
-  let stopped_pairs : Array[(String,String)] = []
+  let cannot_pairs : Array[(String, String)] = []
+  let would_stop_pairs : Array[(String, String)] = []
+  let lent_pairs : Array[(String, String)] = []
+  let stopped_pairs : Array[(String, String)] = []
   for entry in mod_list {
     let (mid, m_items) = entry
     let mut c_here = 0
@@ -687,43 +372,43 @@ pub fn summarize_move_modules(mod_list : Array[(String, Array[base_codec::Json])
     let mut c_cannot = 0
     for x in m_items {
       total_items += 1
-      let st = jstr(x,"state")
+      let st = jstr(x, "state")
       if st == "there" { c_there += 1; sum_there += 1 }
       else if st == "moving" { c_moving += 1; sum_moving += 1 }
       else if st == "stopped" { c_stopped += 1; sum_stopped += 1 }
       else if st == "failed" { c_failed += 1; sum_failed += 1 }
       else { c_here += 1; sum_here += 1 }
-      let why = jstr(x,"cannot")
+      let why = jstr(x, "cannot")
       if why != "" && st != "there" {
         c_cannot += 1
-        cannot_pairs.push((mid + ": " + why,jstr(x,"label")))
+        cannot_pairs.push((mid + ": " + why, jstr(x, "label")))
       }
       if st != "there" {
-        match jget(x,"wouldStop") {
+        match jget(x, "wouldStop") {
           Arr(ws_arr) if ws_arr.length() > 0 => {
             let exs : Array[String] = []
             for e in ws_arr { if exs.length() < SUMMARY_EXAMPLES { match e { Str(s) => exs.push(s); _ => () } } }
-            would_stop_pairs.push(("moving " + mid + " " + jstr(x,"id") + " alone stops " + ws_arr.length().to_string() + " here",exs.join(", ")))
+            would_stop_pairs.push(("moving " + mid + " " + jstr(x, "id") + " alone stops " + ws_arr.length().to_string() + " here", exs.join(", ")))
           }
           _ => ()
         }
       }
-      let lt = jstr(x,"lentTo")
-      if lt != "" { lent_pairs.push((mid + " lent to " + lt,jstr(x,"label"))) }
+      let lt = jstr(x, "lentTo")
+      if lt != "" { lent_pairs.push((mid + " lent to " + lt, jstr(x, "label"))) }
     }
-    modules.push((mid,base_codec::json_obj([
-      ("here",base_codec::json_int(c_here)),
-      ("there",base_codec::json_int(c_there)),
-      ("moving",base_codec::json_int(c_moving)),
-      ("stopped",base_codec::json_int(c_stopped)),
-      ("failed",base_codec::json_int(c_failed)),
-      ("cannot",base_codec::json_int(c_cannot)),
+    modules.push((mid, base_codec::json_obj([
+      ("here", base_codec::json_int(c_here)),
+      ("there", base_codec::json_int(c_there)),
+      ("moving", base_codec::json_int(c_moving)),
+      ("stopped", base_codec::json_int(c_stopped)),
+      ("failed", base_codec::json_int(c_failed)),
+      ("cannot", base_codec::json_int(c_cannot)),
     ])))
   }
   for s in stopped {
-    let wf = jget(s,"waitsFor")
-    let it = jget(s,"item")
-    stopped_pairs.push(("waits for " + jstr(wf,"module") + " " + jstr(wf,"id"),jstr(it,"module") + " " + jstr(it,"id")))
+    let wf = jget(s, "waitsFor")
+    let it = jget(s, "item")
+    stopped_pairs.push(("waits for " + jstr(wf, "module") + " " + jstr(wf, "id"), jstr(it, "module") + " " + jstr(it, "id")))
   }
   let cannot_g = group_reasons(cannot_pairs)
   let would_stop_g = group_reasons(would_stop_pairs)
@@ -736,23 +421,23 @@ pub fn summarize_move_modules(mod_list : Array[(String, Array[base_codec::Json])
   if !status && cannot_g.length() > 0 { parts.push("Cannot move: " + cannot_g.length().to_string() + " reason(s).") }
   if !status && would_stop_g.length() > 0 { parts.push(would_stop_g.length().to_string() + " items would stop what needs them here if moved alone.") }
   if total_items > 0 { parts.push("plan with module (and after, limit) lists a module's items; with item, one.") }
-  let sum_fields : Array[(String,base_codec::Json)] = [
-    ("items",base_codec::json_int(total_items)),
-    ("modules",base_codec::json_obj(modules)),
-    ("cannot",base_codec::json_arr(cannot_g)),
-    ("wouldStop",base_codec::json_arr(would_stop_g)),
-    ("lent",base_codec::json_arr(lent_g)),
-    ("stopped",base_codec::json_arr(stopped_g)),
-    ("moving",moving),
-    ("last",bound_last(last)),
+  let sum_fields : Array[(String, base_codec::Json)] = [
+    ("items", base_codec::json_int(total_items)),
+    ("modules", base_codec::json_obj(modules)),
+    ("cannot", base_codec::json_arr(cannot_g)),
+    ("wouldStop", base_codec::json_arr(would_stop_g)),
+    ("lent", base_codec::json_arr(lent_g)),
+    ("stopped", base_codec::json_arr(stopped_g)),
+    ("moving", moving),
+    ("last", bound_last(last)),
   ]
   match room {
     Some(r) => {
-      sum_fields.push(("room",r))
+      sum_fields.push(("room", r))
       parts.push(move_room_words(r))
     }
     None => ()
   }
   let summary = base_codec::json_obj(sum_fields)
-  base_codec::json_obj([("summary",summary),("say",base_codec::json_str(parts.join(" ")))])
+  base_codec::json_obj([("summary", summary), ("say", base_codec::json_str(parts.join(" ")))])
 }

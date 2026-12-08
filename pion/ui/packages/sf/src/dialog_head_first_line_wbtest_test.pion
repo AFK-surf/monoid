@@ -47,7 +47,7 @@ fn head_button_off(open : (Anchor) -> Unit, title : String, button : String, w? 
 
 ///|
 test "a dialog's close button stands on its title's first line, the title of one line or of two" {
-  let close = t("common.close")
+  let close = default_words("common.close", [])
   let dialog = fn(title : String) {
     fn(_ : Anchor) {
       panel_nodes(title, from=.Unanchored, description="此设备已在你的受信任设备中。", fn(v, _) {
@@ -63,7 +63,7 @@ test "a dialog's close button stands on its title's first line, the title of one
 
 ///|
 test "a step's back key in a dialog and on a sheet stands on its title's first line, the title of one line or of two" {
-  let back = t("common.back")
+  let back = default_words("common.back", [])
   let stepped = fn(title : String) {
     fn(_ : Anchor) {
       panel_nodes("第一步", from=.Unanchored, steps=true, fn(v, _) {
@@ -100,7 +100,7 @@ test "a sheet's step's back key stands concentric with the sheet's top corner an
         })
       }
       presenters_reset()
-      let back = t("common.back")
+      let back = default_words("common.back", [])
       let tt = ui::Tester::new(fn(c) { c.with_theme(ui_theme(), fn() { ui::old_views_here(c) }) }, tree=presented_tree(presenting_view(open)), w=390.0, h=800.0, platform=0, loc="src/controls/dialog_head_first_line_wbtest.mbt:103:16-109:8@ui")
       tt.check_looks(false)
       tt.set_font_scale(scale)
@@ -158,7 +158,7 @@ test "a sheet's step's back key stays concentric and unclipped in capped/full-bl
     })
   }
   presenters_reset()
-  let back = t("common.back")
+  let back = default_words("common.back", [])
   let tc = ui::Tester::new(fn(c) { c.with_theme(ui_theme(), fn() { ui::old_views_here(c) }) }, tree=presented_tree(presenting_view(open_capped)), w=390.0, h=800.0, platform=0, loc="src/controls/dialog_head_first_line_wbtest.mbt:163:12-169:4@ui")
   tc.check_looks(false)
   tc.draw()
@@ -254,8 +254,6 @@ test "a sheet's step's back key stays concentric and unclipped in capped/full-bl
 
 ///|
 test "a stepped centred dialog's back key matches its close button's 36pt Liquid Glass disc, concentricity, and first-line alignment" {
-  let back = t("common.back")
-  let close = t("common.close")
   for scale in [0.85, 1.0, 1.3, 1.8, 2.0] {
     let mut one_off : Double = 0.0
     for idx, title in ["申请钥匙", head_long_title] {
@@ -274,6 +272,8 @@ test "a stepped centred dialog's back key matches its close button's 36pt Liquid
       }
       presenters_reset()
       let tt = ui::Tester::new(fn(c) { c.with_theme(ui_theme(), fn() { ui::old_views_here(c) }) }, tree=presented_tree(presenting_view(open)), w=1200.0, h=800.0, platform=0, corners_held=scale <= 1.3, loc="src/controls/dialog_head_first_line_wbtest.mbt:289:16-299:8@ui")
+      let back = t("common.back")
+      let close = t("common.close")
       tt.check_looks(false)
       tt.set_font_scale(scale)
       tt.draw()
@@ -473,8 +473,8 @@ test "small sheet grabber and modal titles match real iOS 27 geometry and contra
 
   if !(sheet_grabber_style(false, true).base.bg == sheet_grabber_more().base.bg) { panic("assertion failed at dialog_head_first_line_wbtest.mbt:550: expected true") }
   if !(sheet_grabber_style(true, true).base.bg == sheet_grabber_dark_more().base.bg) { panic("assertion failed at dialog_head_first_line_wbtest.mbt:551: expected true") }
-  let close_lbl = t("common.close")
-  let back_lbl = t("common.back")
+  let close_lbl = default_words("common.close", [])
+  let back_lbl = default_words("common.back", [])
   for dark in [false, true] {
     presenters_reset()
     let t = ui::Tester::new(fn(c) { c.with_theme(ui_theme(), fn() { ui::old_views_here(c) }) }, tree=fn(root) {

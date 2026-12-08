@@ -62,7 +62,8 @@ async function inputs(p: Part): Promise<string[]> {
 
 const files = new Map<string, Part[]>();
 for (const p of parts) for (const f of await inputs(p)) files.set(f, [...(files.get(f) ?? []), p]);
-// Native inputs of `station-pion` (pion/station-main, pion/rules/packages, shared pion/station packages, i18n):
+// Native inputs of `station-pion` (pion/station-main, pion/rules/packages, pion/sched's sched_core, shared
+// pion/station packages, i18n):
 // every non-test, non-doc input must trigger `station=true` in scripts/plan.sh.
 const stationPionPart: Part = { name: "station-pion", entries: [], keys: ["station"] };
 const stationPionFiles = inputsIn(tree(root), inputsOf("station-pion"));

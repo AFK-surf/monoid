@@ -7,15 +7,11 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { createServer } from "node:http";
-import { createRequire } from "node:module";
-import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { test } from "node:test";
-import type { WebSocket } from "ws";
-import { binOf, closers, fresh, given, launch, readJson, setupRetireHarness, skip, stationDir } from "./fault-replica-retire-harness.ts";
+import { binOf, fresh, given, launch, readJson, setupRetireHarness, skip, stationDir } from "./fault-replica-retire-harness.ts";
+import { hubPlane } from "./plugins-hub-harness.ts";
 
-const { WebSocketServer } = createRequire(new URL("../../../../station/package.json", import.meta.url))("ws") as typeof import("ws");
 setupRetireHarness();
 
 const sha = (b: Buffer | string) => createHash("sha256").update(b).digest("hex");
@@ -101,77 +97,14 @@ test("plugins kept level between three stations with the hub on: head by the hub
   const [pa, pb, pc] = [peer(a, "a"), peer(b, "b"), peer(c, "c")];
   // (C never reaches A, nor A C: what C has of A's comes through B)
   const peersOf = (id: string) => (id === a.id ? [pa, pb] : id === c.id ? [pb, pc] : [pa, pb, pc]);
-  const presence = new Map<string, WebSocket>();
-  const hubs = new Map<string, WebSocket>();
-  const viaHub: string[] = [];
-  const server = createServer();
-  await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
-  const authority = `127.0.0.1:${(server.address() as AddressInfo).port}`;
-  const stateOf = (id: string) => ({
-    type: "state", workspace: WS, workspace_name: "Team", name: id.slice(0, 4), relay_url: "", relay_urls: [], revocations: [],
-    peers: peersOf(id), hub: { url: `ws://${authority}/hub`, workspaces: [WS] },
-  });
-  server.on("request", (req, res) => {
-    req.resume();
-    req.on("end", () => {
-      if (req.method === "POST" && req.url === "/v1/stations/hub/token") {
-        res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({
-          hub_url: `ws://${authority}/hub`, token: "test-hub-token", expires_at: Math.floor(Date.now() / 1000) + 1200, workspaces: [WS],
-        }));
-      } else res.writeHead(200, { "content-type": "application/json" }).end("{}");
-    });
-  });
-  // (the hub: welcomes each station and carries its asks to the other, as the real one does)
-  const relayed = new Map<string, { from: WebSocket; id: string }>();
-  let next = 0;
-  const wss = new WebSocketServer({ noServer: true });
-  server.on("upgrade", (req, socket, head) => {
-    wss.handleUpgrade(req, socket, head, (ws) => {
-      if (req.url?.startsWith("/v1/stations/connect")) {
-        const id = String(req.headers["x-stillfail-station"] ?? "");
-        presence.set(id, ws);
-        ws.on("message", (m) => { if (String(m) === "ping") ws.send("pong"); });
-        ws.send(JSON.stringify(stateOf(id)));
-        return;
-      }
-      let station = "";
-      ws.on("message", (m, bin) => {
-        if (bin) return;
-        const f = JSON.parse(String(m));
-        if (f.type === "hello") {
-          station = f.station;
-          hubs.set(station, ws);
-          ws.send(JSON.stringify({ type: "welcome", protocol: 1, hubId: "test", station, epoch: f.epoch, caps: ["streams-v1"] }));
-        } else if (f.type === "ping") ws.send(JSON.stringify({ type: "pong", id: f.id }));
-        else if (f.type === "ask") {
-          viaHub.push(String(f.request?.method ?? ""));
-          const to = hubs.get(f.to);
-          if (!to) return void ws.send(JSON.stringify({ type: "ask.err", id: f.id, code: "offline", error: "not connected" }));
-          const fid = `r${next++}`;
-          relayed.set(fid, { from: ws, id: f.id });
-          to.send(JSON.stringify({ type: "ask.in", id: fid, workspace: f.workspace, from: station, request: f.request }));
-        } else if (f.type === "reply") {
-          const back = relayed.get(f.id);
-          if (!back) return;
-          relayed.delete(f.id);
-          back.from.send(JSON.stringify(f.error === undefined
-            ? { type: "ask.ok", id: back.id, result: f.result }
-            : { type: "ask.err", id: back.id, code: f.refused ? "refused" : "failed", error: f.error }));
-        }
-      });
-      ws.send(JSON.stringify({ type: "challenge", nonce: `n-${Math.random()}` }));
-    });
-  });
-  closers.push(() => {
-    for (const ws of wss.clients) ws.terminate();
-    wss.close();
-    server.closeAllConnections();
-    server.close();
-  });
+  const hub = await hubPlane(WS, (id, hubUrl) => ({
+    workspace: WS, workspace_name: "Team", name: id.slice(0, 4), relay_url: "", relay_urls: [], revocations: [],
+    peers: peersOf(id), hub: { url: hubUrl, workspaces: [WS] },
+  }));
+  const { hubs, viaHub, push } = hub;
   for (const s of [a, b, c]) {
     mkdirSync(join(s.data, "mesh"), { recursive: true });
-    const { type: _, ...state } = stateOf(s.id);
-    writeFileSync(join(s.data, "mesh", "cloud.json"), JSON.stringify({ origin: `http://${authority}`, station: s.id, ...state }));
+    writeFileSync(join(s.data, "mesh", "cloud.json"), hub.cloud(s.id));
   }
   const w1 = pluginModule("vn", 700_000);
   install(a.data, 1, w1, "0.1.0");
@@ -182,7 +115,6 @@ test("plugins kept level between three stations with the hub on: head by the hub
     const ports = [await given("A's mesh", () => sa.meshPort(), detail), await given("B's mesh", () => sb.meshPort(), detail), await given("C's mesh", () => sc.meshPort(), detail)];
     [pa, pb, pc].forEach((p, i) => (p.ips = [`127.0.0.1:${ports[i]}`]));
     await given("the hub welcomed all three", () => hubs.size === 3, detail);
-    const push = (...ids: string[]) => { for (const id of ids) presence.get(id)?.send(JSON.stringify(stateOf(id))); };
     push(a.id, b.id, c.id);
     for (const s of [a, b, c]) await given("its peers' addresses", () => readJson(join(s.data, "mesh", "cloud.json"))?.peers?.every((x: any) => x.ips.length === 1), detail);
 

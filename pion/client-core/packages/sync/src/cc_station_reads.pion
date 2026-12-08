@@ -72,6 +72,7 @@ fn ClientCore::station_get_k(
   bounded : Bool = false,
   on_request : Option[(RequestHandle) -> Unit] = None,
   wake : Bool = false,
+  dial : Bool = false,
 ) -> Bool {
   if !self.station_read_open(st) {
     return false
@@ -87,6 +88,7 @@ fn ClientCore::station_get_k(
   let waiting = self.status_begin(st, "GET", path)
   let base_headers = [("accept", "application/json")]
   if wake { base_headers.push((WAKE_HEADER, "1")) }
+  if dial { base_headers.push((P2P_DIAL_HEADER, "1")) }
   let headers = self.trace_call_headers(base_headers)
   let _ = self.rt.fork_quiet_named(label + ":" + st, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
     // (looked at again as its task runs: what moved on before it went asks nothing, `on_drop` told)
@@ -232,6 +234,8 @@ fn ClientCore::topic_shown(self : ClientCore, topic : protocol::Topic) -> Unit {
     self.drive_transfers_shown(topic)
   } else if topic.name == "rigs" || topic.name == "devices" {
     self.rigs_devices_shown(topic)
+  } else if is_plugin_topic(topic) {
+    self.plugins_shown(topic)
   } else if views::owed_read_of(topic.name) == Some("machineLogins") {
     self.machine_logins_shown(topic)
   } else if views::owed_read_of(topic.name).is_some() {
@@ -263,8 +267,10 @@ fn ClientCore::topic_shown(self : ClientCore, topic : protocol::Topic) -> Unit {
     // (its stations' use followed while it is shown: `resourcesWatch`, a fiber of the topic's)
     self.resources_tune()
   } else if topic.name == "stationMove" {
-    // (read as its page shows it: `moveShown`)
-    self.move_read(topic)
+    // (read as its page shows it: `moveShown`; `targetsOnly` reads local workspace stations without GET /move)
+    if !move_targets_only(topic) {
+      self.move_read(topic)
+    }
   } else if topic.name == "memberships" {
     self.memberships_shown(topic)
   } else if topic.name == "workspaceWays" {
@@ -277,10 +283,18 @@ fn ClientCore::topic_shown(self : ClientCore, topic : protocol::Topic) -> Unit {
     for s in list_workspace_stations(self.db, ws) {
       self.vault_read_station(ws + "/" + s.id, false)
     }
-  } else if topic.name == "lock" {
-    // (the devices that came to its stations, each one's last use shown there: `readSeen`)
+  } else if topic.name == "lockLive" {
+    // (a page deciding of the lock shown: read of its stations always, `views/lock.ts` `readShown`)
     let ws = topic_text(topic, "workspace")
-    self.read_seen_k(if ws.length() > 0 { ws } else { self.workspace }, fn(_ : Option[Array[base_codec::Json]]) -> Unit { () })
+    self.lock_live_shown(if ws.length() > 0 { ws } else { self.workspace })
+  } else if topic.name == "lock" {
+    // (as every frame of the app shows it: behind a Hub with nothing saying there is a lock, nothing read, `lockQuiet`;
+    // else the devices that came to its stations, each one's last use shown there: `readSeen`)
+    let w = topic_text(topic, "workspace")
+    let ws = if w.length() > 0 { w } else { self.workspace }
+    if !self.lock_quiet(ws) {
+      self.read_seen_k(ws, fn(_ : Option[Array[base_codec::Json]]) -> Unit { () })
+    }
   } else if topic.name == "job" {
     // (a job's card none of which is held: read now, `jobUnheld`)
     self.job_topic_shown(topic)
@@ -327,6 +341,7 @@ fn ClientCore::station_stream_opened(
   // (its logins likewise, once read on its link; its rigs and devices only while its workspace's are shown)
   self.machine_logins_stream_opened(st)
   self.rigs_devices_stream_opened(st)
+  self.plugins_stream_opened(st)
   self.station_choices_opened(st)
   // (each Slack connect's app, behind everything else: `#slackConnects`)
   self.slack_apps_again(st)
@@ -374,14 +389,22 @@ fn ClientCore::station_stream_opened(
       }
     }
   }
+  // (a vault whose keying anew no station took while it was away keyed anew now, whatever the read came to: `vault.ts`
+  // `rekeyOn`)
   if resumed && (store::get_workspace_pref(self.db, ws, "vault") is sql::SqlResult::Ok(Some(_))) {
     self.vault_backfill_asks(st, [])
     self.vault_backfill_joins(st, None)
     self.vault.opening_read.set(st, open_seq)
+    self.vault_rekey_gone_soon(ws)
     read_personal()
   } else {
     self.vault.opening_read.set(st, open_seq)
-    self.vault_read_station_k(st, false, read_personal)
+    self.vault_read_station_k(st, false, fn() -> Unit {
+      if self.account_epoch == open_epoch {
+        self.vault_rekey_gone_soon(ws)
+      }
+      read_personal()
+    })
   }
   self.passwords_station_opened(st, resumed=resumed)
   self.ws_settings_opened(st)
@@ -543,6 +566,9 @@ pub fn ClientCore::topic_hidden(self : ClientCore, topic : protocol::Topic) -> U
     self.search_hidden(topic)
   } else if topic.name == "search" || topic.name == "chatSearch" {
     self.search_prune()
+  } else if topic.name == "archive" && !self.topic_held_now(protocol::topic_key(topic)) {
+    // (its stations' searches let go with it: `archive_hits`)
+    self.subchats_watch(topic, [])
   } else if topic.name == "chatSubchats" && !self.topic_held_now(protocol::topic_key(topic)) {
     self.subchats_watch(topic, [])
     self.subchats_deps.remove(protocol::topic_key(topic))

@@ -589,6 +589,12 @@ pub fn main(w : World) -> Int {
       Err(e) => return fail(w, e)
     }
   }
+  if args.length() >= 2 && args[1] == "--group-parity" {
+    match test_group_connect_parity_e2e(w, base) {
+      Ok(_) => { io_println(w, "PASS: group_connect_parity_e2e"); return 0 }
+      Err(e) => return fail(w, e)
+    }
+  }
   if args.length() >= 2 && args[1] == "--comma-ws" {
     match test_comma_ws_inflight_and_surface_scope(w, base) {
       Ok(_) => { io_println(w, "PASS: comma_ws_inflight_and_surface_scope"); return 0 }
@@ -598,6 +604,28 @@ pub fn main(w : World) -> Int {
   if args.length() >= 2 && args[1] == "--search-job-bg" {
     match test_search_job_bg_start_with_gate(w, base) {
       Ok(_) => { io_println(w, "PASS: search_job_bg_start_with_gate"); return 0 }
+      Err(e) => return fail(w, e)
+    }
+  }
+  if args.length() >= 2 && args[1] == "--wave8-track3" {
+    match test_win_native_screen_frames_exit_release_coords(w, base) {
+      Ok(_) => { io_println(w, "PASS: win_native_screen_frames_exit_release_coords"); return 0 }
+      Err(e) => return fail(w, e)
+    }
+  }
+  if args.length() >= 2 && args[1] == "--wave11-vault" {
+    match test_wave11_signin_interleaved_waitpool_e2e(w, base) {
+      Ok(_) => io_println(w, "PASS: wave11_signin_interleaved_waitpool_e2e")
+      Err(e) => return fail(w, e)
+    }
+    match test_wave11_signin_slack_external_http_e2e(w, base) {
+      Ok(_) => { io_println(w, "PASS: wave11_signin_slack_external_http_e2e"); return 0 }
+      Err(e) => return fail(w, e)
+    }
+  }
+  if args.length() >= 2 && args[1] == "--colab-closed-key" {
+    match test_colab_closed_key_e2e(w, base) {
+      Ok(_) => { io_println(w, "PASS: colab_closed_key_e2e"); return 0 }
       Err(e) => return fail(w, e)
     }
   }
@@ -628,11 +656,22 @@ pub fn main(w : World) -> Int {
     }
   }
   if args.length() >= 2 && args[1] == "--r2-parity" {
+    match test_group_connect_parity_e2e(w, base) {
+      Ok(_) => io_println(w, "PASS: group_connect_parity_e2e")
+      Err(e) => return fail(w, e)
+    }
     match test_r2_parity_e2e_all(w, base) {
       Ok(_) => { io_println(w, "PASS: r2_parity_e2e_all"); return 0 }
       Err(e) => return fail(w, e)
     }
   }
+  if args.length() >= 2 && args[1] == "--wave10b" {
+    match test_wave10b_r_all(w, base) {
+      Ok(_) => { io_println(w, "PASS: wave10b_r_all"); return 0 }
+      Err(e) => return fail(w, e)
+    }
+  }
+  if args.length() >= 2 && args[1] == "--wave15" { match test_wave15_slack_e2e_all(w, base) { Ok(_) => { io_println(w, "PASS: wave15_slack_e2e_all"); return 0 }; Err(e) => return fail(w, e) } }
   let hub_only = args.length() >= 2 && args[1] == "--terminal-hub"
   let shares_only = args.length() >= 2 && args[1] == "--shares"
   if !hub_only {
@@ -748,9 +787,38 @@ pub fn main(w : World) -> Int {
     Ok(_) => io_println(w, "PASS: wave7b_cc_feishu_failover_e2e")
     Err(e) => return fail(w, e)
   }
+  match test_group_connect_parity_e2e(w, base) {
+    Ok(_) => io_println(w, "PASS: group_connect_parity_e2e")
+    Err(e) => return fail(w, e)
+  }
   match test_r2_parity_e2e_all(w, base) {
     Ok(_) => io_println(w, "PASS: r2_parity_e2e_all")
     Err(e) => return fail(w, e)
   }
+  match test_agent_env_connect_proxy_e2e(w) {
+    Ok(_) => io_println(w, "PASS: agent_env_connect_proxy_e2e")
+    Err(e) => return fail(w, e)
+  }
+  match test_win_native_screen_frames_exit_release_coords(w, base) {
+    Ok(_) => io_println(w, "PASS: win_native_screen_frames_exit_release_coords")
+    Err(e) => return fail(w, e)
+  }
+  match test_wave11_signin_interleaved_waitpool_e2e(w, base) {
+    Ok(_) => io_println(w, "PASS: wave11_signin_interleaved_waitpool_e2e")
+    Err(e) => return fail(w, e)
+  }
+  match test_wave11_signin_slack_external_http_e2e(w, base) {
+    Ok(_) => io_println(w, "PASS: wave11_signin_slack_external_http_e2e")
+    Err(e) => return fail(w, e)
+  }
+  match test_colab_closed_key_e2e(w, base) {
+    Ok(_) => io_println(w, "PASS: colab_closed_key_e2e")
+    Err(e) => return fail(w, e)
+  }
+  match test_wave10b_r_all(w, base) {
+    Ok(_) => io_println(w, "PASS: wave10b_r_all")
+    Err(e) => return fail(w, e)
+  }
+  match test_wave15_slack_e2e_all(w, base) { Ok(_) => io_println(w, "PASS: wave15_slack_e2e_all"); Err(e) => return fail(w, e) }
   0
 }

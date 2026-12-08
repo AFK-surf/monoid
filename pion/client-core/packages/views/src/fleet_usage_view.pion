@@ -752,15 +752,21 @@ pub fn project_agent_rates(
     ""
   }
   let _ = ws_scope
-  sql::SqlResult::Ok(base_codec::json_obj([
+  let none_present = present_n == 0 && briefs.length() > 0
+  let fields : Array[(String, base_codec::Json)] = [
     ("title", base_codec::json_str(i18n::tr(lang, "core-views.rates.title"))),
-    ("total", base_codec::json_str(if present_n == 0 && briefs.length() > 0 { "—" } else { i18n::tr(lang, "core-views.rates.value", [("n", count_in_fuv(total_rate, lang))]) })),
-    ("status", base_codec::json_str(status)),
-    ("basis", base_codec::json_str(i18n::tr(lang, "core-views.rates.basis"))),
-    ("rows", base_codec::json_arr(rows_out)),
-    ("more", base_codec::json_str(more)),
-    ("notes", base_codec::json_arr(notes)),
-  ]))
+    ("total", base_codec::json_str(if none_present { "—" } else { i18n::tr(lang, "core-views.rates.value", [("n", count_in_fuv(total_rate, lang))]) })),
+  ]
+  if !none_present {
+    fields.push(("totalRate", base_codec::json_num(total_rate)))
+  }
+  fields.push(("status", base_codec::json_str(status)))
+  fields.push(("basis", base_codec::json_str(i18n::tr(lang, "core-views.rates.basis"))))
+  fields.push(("rows", base_codec::json_arr(rows_out)))
+  fields.push(("activeCount", base_codec::json_num(rows_all.length().to_double())))
+  fields.push(("more", base_codec::json_str(more)))
+  fields.push(("notes", base_codec::json_arr(notes)))
+  sql::SqlResult::Ok(base_codec::json_obj(fields))
 }
 
 fn job_tone_fuv(job : base_codec::Json) -> String {

@@ -91,6 +91,10 @@ pub enum Request {
   TellFixed
   // A station-generated notice (e.g. kernel OOM kill) for a remote task, persisted on the sessions single writer.
   RemoteJobNotice(String,String)
+  // Stop a job immediately under critical memory pressure (`host_upkeep` -> sessions actor `admin_stop_job`).
+  StopJobNow(String)
+  // Effective memory pressure update from `host_upkeep` (`Some("high")` while commands are paused, `Some("normal")` once resumed).
+  MemoryPressure(Option[String])
   // Live in-memory running session keys on the actor (\n-joined, used by workspace disk-limit sweep).
   RunningSessions(Channel[String])
   // Evict all idle warm session runners on the actor under memory pressure, returning evicted count.
@@ -105,6 +109,8 @@ pub enum Request {
   LetterFiled(LetterFiled)
   // A new session's tier asked of a decision model (model_tiers.pion): put on it, and let go.
   TierDecided(TierDecided)
+  // Where the scheduler placed a station_task with no station named (scheduling_task.pion): sent there, or refused.
+  TaskPlaced(TaskPlaced)
   // Asynchronous cc forwarding results from `connect_pool` (cc.pion).
   CcDone(CcDone)
   // Quoted Feishu parent message fetched off-actor on `connect_pool` (connect_peer_forward.pion):
@@ -130,6 +136,8 @@ pub enum Request {
   ReleaseStopped(String)
   // Chats handed away, shown here or back (\n-joined keys): their turns and devices told.
   Moved(String)
+  // The workspaces' stations may have changed: login cards waiting on one gone closed (logins_cards.pion).
+  RostersChanged
   // Chats whose share with other workspaces changed or lapsed (xshare.pion, comma-joined thread ids): their views told.
   SharesChanged(String)
   // config.json's connects changed (one moved here or away): run as it says now.
@@ -145,6 +153,10 @@ pub enum Request {
   ConnectsResume
   // The connect directory exchanged as the station starts (connect_claims.pion `fence`): its connects start now.
   ConnectsFenced
+  // Which plugins may claim members' identities may have changed (plugin_identity_door.pion).
+  PluginClaimsChanged
+  // The station's Linux cgroup job fence probe finished off the actor thread (`job_fence_probe.pion`).
+  JobFenceReady
   // This one paused to run again as config.json says, the others staying paused (a connect's own move ended).
   ConnectsResumeOne(String)
   // Local-admin HTTP SSE stream opened/closed on `/admin-api/events`.

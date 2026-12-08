@@ -26,5 +26,8 @@ answers the same header for `STILLFAIL_CORE=pion`.
   where no prebuilt one is used, and runs the programs in `core/` (`smoke`, `listen`, `exit`, `collate`, `chat-open`,
   `ws-switch`, `mermaid-smoke`, …); `pion/app/scripts/win.sh` runs Windows' (`collate`, `sealed`, `hello`,
   `engine-sync`), as `preview.yml`'s `windows` job does.
+- No C++ exception leaves a core into C, Rust or the UI: every C entry and callback runs its body under `sf_guard`
+  (`engine/fatal.h`), and a fatal said where memory ran out is `fatalNoThrow`'s fixed buffer, never a `std::string`
+  built inside a `catch` (a second `std::bad_alloc` there is `std::terminate`, a crash with nothing reported).
 - Nothing here is MoonBit or Pion: C, C++ and Objective-C on the system's headers, `core_api.h` and `engine.h`, and the
   headers the UI's native code shares (`pion/app/native`).

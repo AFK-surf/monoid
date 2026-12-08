@@ -314,6 +314,23 @@ function runSuite(suite, childEnv, activeChildren) {
   });
 }
 
+export function buildBlackboxChildEnv(baseEnv, { stationBin, meshNative, runnerBin }) {
+  // Production bundles ship `stillfail-station-pion` as a multi-call binary (scripts/station-bundle.sh symlinks
+  // `stillfail-pion -> stillfail-station-pion` on Unix and mb-reader.ts resolves `stillfail-station-pion.exe` on
+  // Windows). Defaulting STILLFAIL_PION_READER to `stationBin` matches production (`commands.pion` runs embedded
+  // `reader_cli` when realpath(STILLFAIL_PION_READER) == realpath(argv[0]), while Node-side test helpers such as
+  // `blackbox-http-cold-files.test.ts` invoke `stationBin --builder packed`) and eliminates the 24-47 s serial
+  // `native.ts path pion-reader` fallback build on the CI critical path whenever reader sources change.
+  const pionReaderBin = baseEnv.STILLFAIL_PION_READER?.trim() || stationBin;
+  return {
+    ...baseEnv,
+    STILLFAIL_MB_STATION_BIN: stationBin,
+    STILLFAIL_MESH_NATIVE: meshNative,
+    STILLFAIL_RUNNER: runnerBin,
+    STILLFAIL_PION_READER: pionReaderBin,
+  };
+}
+
 async function main() {
   const { bin, filter, shard, concurrency, jsonOut } = parseArgs(process.argv.slice(2));
   const stationBin = resolve(bin || join(repoRoot, "../stillfail-station-pion"));
@@ -324,13 +341,6 @@ async function main() {
 
   const meshNative = process.env.STILLFAIL_MESH_NATIVE || resolveNativePath("mesh", "mesh.node");
   const runnerBin = process.env.STILLFAIL_RUNNER || resolveNativePath("runner", "stillfail-runner");
-  let pionReaderBin = process.env.STILLFAIL_PION_READER || "";
-  if (!pionReaderBin) {
-    try {
-      const candidate = resolveNativePath("pion-reader", process.platform === "win32" ? "stillfail-pion.exe" : "stillfail-pion");
-      if (existsSync(candidate)) pionReaderBin = candidate;
-    } catch {}
-  }
 
   const allSuites = readdirSync(e2eDir)
     .filter((f) => f.startsWith("blackbox-http-") && f.endsWith(".test.ts"))
@@ -349,13 +359,7 @@ async function main() {
     process.exit(2);
   }
 
-  const childEnv = {
-    ...process.env,
-    STILLFAIL_MB_STATION_BIN: stationBin,
-    STILLFAIL_MESH_NATIVE: meshNative,
-    STILLFAIL_RUNNER: runnerBin,
-    ...(pionReaderBin ? { STILLFAIL_PION_READER: pionReaderBin } : {}),
-  };
+  const childEnv = buildBlackboxChildEnv(process.env, { stationBin, meshNative, runnerBin });
 
   const wallStart = Date.now();
   const results = new Array(suites.length);

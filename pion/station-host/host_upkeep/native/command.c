@@ -362,6 +362,7 @@ static DWORD WINAPI win_pipe_reader_thread(LPVOID arg) {
 
 char *upkeep_command(const char *packed, int len, int argc, int cancel,
                      int timeout, int *size) {
+    if (size) *size = 0;
     if (argc < 1 || len < argc || cancel < 0 || !packed || !size) return NULL;
     char **argv = (char **)calloc((size_t)argc + 1, sizeof(*argv));
     char *out = NULL;
@@ -459,6 +460,7 @@ char *upkeep_command(const char *packed, int len, int argc, int cancel,
     DWORD flags = CREATE_NO_WINDOW | CREATE_SUSPENDED | (attr_ok ? EXTENDED_STARTUPINFO_PRESENT : 0);
     if (launch.env) flags |= CREATE_UNICODE_ENVIRONMENT;
     BOOL created = CreateProcessW(launch.app, launch.line, NULL, NULL, TRUE, flags, launch.env, NULL, &si.StartupInfo, &pi);
+    DWORD spawn_err = created ? 0 : GetLastError();
 
     if (attr_ok) DeleteProcThreadAttributeList(attr_list);
     free(attr_list);
@@ -468,6 +470,7 @@ char *upkeep_command(const char *packed, int len, int argc, int cancel,
     CloseHandle(out_write);
 
     if (!created) {
+        if (spawn_err == ERROR_FILE_NOT_FOUND || spawn_err == ERROR_PATH_NOT_FOUND) *size = -2;
         CloseHandle(out_read);
         CloseHandle(job);
         goto done;
@@ -639,7 +642,8 @@ static int open_exit_watch(pid_t pid) {
 // argv entries are NUL-terminated inside a length-delimited buffer.
 char *upkeep_command(const char *packed, int len, int argc, int cancel,
                      int timeout, int *size) {
-    if (argc < 1 || len < argc || cancel < 0) return NULL;
+    if (size) *size = 0;
+    if (argc < 1 || len < argc || cancel < 0 || !size) return NULL;
     char **argv = calloc((size_t)argc + 1, sizeof(*argv));
     char *out = NULL;
     if (!argv) return NULL;
@@ -675,11 +679,16 @@ char *upkeep_command(const char *packed, int len, int argc, int cancel,
     if (posix_spawn_file_actions_adddup2(&fa, pipes[1], 1) ||
         posix_spawn_file_actions_addopen(&fa, 2, "/dev/null", O_WRONLY, 0) ||
         posix_spawn_file_actions_addopen(&fa, 0, "/dev/null", O_RDONLY, 0) ||
-        posix_spawnattr_setflags(&attr, spawn_flags) ||
+        posix_spawnattr_setflags(&attr, spawn_flags)
 #ifndef POSIX_SPAWN_SETSID
-        posix_spawnattr_setpgroup(&attr, 0) ||
+        || posix_spawnattr_setpgroup(&attr, 0)
 #endif
-        posix_spawnp(&pid, argv[0], &fa, &attr, argv, environ)) goto attr_done;
+    ) goto attr_done;
+    int spawn_rc = posix_spawnp(&pid, argv[0], &fa, &attr, argv, environ);
+    if (spawn_rc != 0) {
+        if (spawn_rc == ENOENT) *size = -2;
+        goto attr_done;
+    }
     close(pipes[1]); pipes[1] = -1;
     int exitfd = open_exit_watch(pid);
     if (exitfd == -1) goto reap;

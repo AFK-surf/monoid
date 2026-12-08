@@ -80,6 +80,9 @@ pub fn main(w : World) -> Int {
     kept_copies(w,args[2])
     return 0
   }
+  if args.length() == 3 && args[1] == "copies-live" {
+    match copies_live_all(w,args[2]) { Ok(_) => return 0; Err(e) => { io_eprintln(w,e); return 1 } }
+  }
   if args.length() == 4 && args[1] == "retire" {
     match retirement(w,args[2],args[3]) { Ok(text) => { io_println(w,text); return 0 }; Err(e) => { io_eprintln(w,e); return 1 } }
   }
@@ -185,6 +188,12 @@ pub fn main(w : World) -> Int {
   }
   if args.length() == 3 && args[1] == "archive-upkeep-left-segments" {
     match archive_upkeep_left_segments_case(w,args[2]) { Ok(_) => return 0; Err(e) => { io_eprintln(w,e); return 1 } }
+  }
+  if args.length() == 3 && args[1] == "w7-handover-usage" {
+    match w7_handover_usage_case(w,args[2]) { Ok(_) => return 0; Err(e) => { io_eprintln(w,e); return 1 } }
+  }
+  if args.length() == 3 && args[1] == "w7-handover-bounded" {
+    match w7_handover_bounded_case(w,args[2]) { Ok(_) => return 0; Err(e) => { io_eprintln(w,e); return 1 } }
   }
   if args.length() == 3 && args[1] == "repos" {
     match host_upkeep::prune_repositories(w,host_runtime::CancelToken::new(),args[2],clock_now_ms(w)+1209600001L) {

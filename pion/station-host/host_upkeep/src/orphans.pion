@@ -151,7 +151,12 @@ pub fn live_runner_info(_id : String, pid : Int, started_at : Int64) -> Bool {
 // removes files of dead or PID-reused runners, and orphan `.out`/`.err`/`.sock`/`.tmp` files
 // older than `RUNNER_LEFT_MS` that have no `.json`. Never deletes untrusted `info.socket` targets:
 // only unlinks the deterministically derived `S_IFSOCK` short socket in `/tmp/sf-r-<euid>`.
-pub fn sweep_runners(data : String, now_ms : Int64, stop : Option[host_runtime::CancelToken] = None) -> Array[String] {
+pub fn sweep_runners(
+  data : String,
+  now_ms : Int64,
+  stop : Option[host_runtime::CancelToken] = None,
+  end_live_orphan : Option[(String, String, Int64, Int64) -> Bool] = None,
+) -> Array[String] {
   let cancelled_now = fn() -> Bool {
     match stop {
       Some(t) => host_runtime::cancelled(t)
@@ -208,6 +213,10 @@ pub fn sweep_runners(data : String, now_ms : Int64, stop : Option[host_runtime::
       let _ = station_sys::unlink(info_path)
       let _ = station_sys::unlink(dir + "/" + id + ".who")
       gone.push(id)
+    } else if let Some(end_orphan) = end_live_orphan {
+      if end_orphan(dir, id, started_at, now_ms) {
+        gone.push(id)
+      }
     }
   }
   for base in orphan_keys {
@@ -231,6 +240,11 @@ pub fn sweep_runners(data : String, now_ms : Int64, stop : Option[host_runtime::
 }
 
 // Upkeep patrol entrypoint for periodic runner cleanup (cancellable, off-foreground).
-pub fn patrol_runner_sweep(data : String, now_ms : Int64, t : host_runtime::CancelToken) -> Array[String] {
-  sweep_runners(data, now_ms, stop=Some(t))
+pub fn patrol_runner_sweep(
+  data : String,
+  now_ms : Int64,
+  t : host_runtime::CancelToken,
+  end_live_orphan : Option[(String, String, Int64, Int64) -> Bool] = None,
+) -> Array[String] {
+  sweep_runners(data, now_ms, stop=Some(t), end_live_orphan=end_live_orphan)
 }

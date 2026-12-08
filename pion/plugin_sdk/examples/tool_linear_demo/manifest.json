@@ -5,12 +5,13 @@
   "name": "Issue tracker tools",
   "summary": "Lets agents read and comment on tracker issues; the API key is injected by the host.",
   "abi": "monoid-plugin-v1",
-  "wasm": { "file": "plugin.wasm", "sha256": "e4649f6d34cbfd34376f24309822d386c5beb36690183e74eead69e9bc27baf3", "profile": "core1+bulk+signext" },
+  "apiVersions": { "tools": "v1.0" },
+  "wasm": { "file": "plugin.wasm", "sha256": "26f85e7ab071e2739763a6a30789eeaa7230f069cdec2c1bfd471b81ed1bca83", "profile": "core1+bulk+signext" },
   "contributes": {
     "tools": [
       {
         "name": "linear_get_issue",
-        "description": "Read one issue by key (cached for a minute).",
+        "description": "Read one issue by key.",
         "inputSchema": { "type": "object", "required": ["id"], "properties": { "id": { "type": "string" } } }
       },
       {
@@ -26,7 +27,6 @@
   },
   "capabilities": {
     "http": { "outbound": ["https://api.linear.app/v1/*"], "allowPrivateIp": false },
-    "kv": { "scope": "workspace", "maxBytes": 65536 },
     "secrets": [
       {
         "key": "api_token",

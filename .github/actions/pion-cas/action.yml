@@ -84,7 +84,7 @@ runs:
         SEED: ${{ inputs.seed }}
         TOOLCHAIN: ${{ hashFiles('pion/station/TOOLCHAIN') }}
         SOURCES: ${{ hashFiles('pion/station/**', 'pion/station-main/**', 'pion/rules/**', 'pion/base/**') }}
-        HOST_SOURCES: ${{ hashFiles('pion/station/**', 'pion/station-main/**', 'pion/station-host/**', 'pion/rules/**', 'pion/base/**') }}
+        HOST_SOURCES: ${{ hashFiles('pion/station/**', 'pion/station-main/**', 'pion/station-host/**', 'pion/sched/packages/sched_core/**', 'pion/rules/**', 'pion/base/**') }}
         GIT_LOCKS: ${{ hashFiles('pion/station/pion.lock', 'pion/station/**/pion.lock', 'pion/station-main/pion.lock', 'pion/station-main/**/pion.lock', 'pion/station-test-harness/pion.lock', 'pion/station-test-harness/**/pion.lock') }}
         HOST_GIT_LOCKS: ${{ hashFiles('pion/station-host/pion.lock', 'pion/station-host/**/pion.lock') }}
       run: |

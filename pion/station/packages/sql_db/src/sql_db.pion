@@ -35,6 +35,68 @@ pub struct Db {
   mut changed : Int
   mut closed : Bool
   mut observer : Option[(String, Array[base_codec::Json], Int, Int) -> Unit]
+  mut snapshot_depth : Int
+  mut schema_cache : Option[Map[String, Option[String]]]
+}
+
+fn is_tx_control_sql(sql : String) -> Bool {
+  if sql.contains(";") {
+    return false
+  }
+  sql == "BEGIN" ||
+  sql == "BEGIN DEFERRED" ||
+  sql == "BEGIN IMMEDIATE" ||
+  sql == "COMMIT" ||
+  sql.starts_with("SAVEPOINT ") ||
+  sql.starts_with("RELEASE ")
+}
+
+fn Db::enter_schema_snapshot(self : Db) -> Unit {
+  if self.snapshot_depth == 0 {
+    self.schema_cache = Some(Map::new())
+  }
+  self.snapshot_depth = self.snapshot_depth + 1
+}
+
+fn Db::leave_schema_snapshot(self : Db) -> Unit {
+  if self.snapshot_depth > 0 {
+    self.snapshot_depth = self.snapshot_depth - 1
+  }
+  if self.snapshot_depth == 0 {
+    self.schema_cache = None
+  }
+}
+
+fn is_pure_read_sql(sql : String) -> Bool {
+  if sql.contains(";") {
+    return false
+  }
+  if sql.starts_with("SELECT ") || sql.starts_with("WITH ") {
+    return true
+  }
+  let head = sql.trim()
+  head.starts_with("SELECT ") ||
+  head.starts_with("SELECT\n") ||
+  head.starts_with("SELECT\t") ||
+  head.starts_with("select ") ||
+  head.starts_with("WITH ") ||
+  head.starts_with("WITH\n") ||
+  head.starts_with("with ") ||
+  head.starts_with("VALUES ") ||
+  head.starts_with("VALUES(") ||
+  head.starts_with("EXPLAIN ")
+}
+
+fn Db::invalidate_schema_cache_for_prepared(self : Db, sql : String, reads_only : Bool) -> Unit {
+  if self.schema_cache is Some(_) && (!reads_only || !is_pure_read_sql(sql)) {
+    self.schema_cache = Some(Map::new())
+  }
+}
+
+fn Db::invalidate_schema_cache_if_needed(self : Db, sql : String) -> Unit {
+  if self.schema_cache is Some(_) && !is_tx_control_sql(sql) {
+    self.schema_cache = Some(Map::new())
+  }
 }
 
 pub fn Db::set_query_observer(
@@ -290,6 +352,53 @@ fn write_json_string(sb : StringBuilder, s : String) -> Unit {
   sb.write_byte(34 as Byte)
 }
 
+fn write_u64_digits(sb : StringBuilder, v : Int64) -> Unit {
+  if v < 10L {
+    sb.write_byte((48 + v.to_int()) as Byte)
+    return
+  }
+  if v < 100L {
+    let n = v.to_int()
+    sb.write_byte((48 + n / 10) as Byte)
+    sb.write_byte((48 + n % 10) as Byte)
+    return
+  }
+  let mut p : Int64 = 100L
+  while p <= v / 10L {
+    p = p * 10L
+  }
+  let mut rem = v
+  while p > 0L {
+    let d = (rem / p).to_int()
+    sb.write_byte((48 + d) as Byte)
+    rem = rem % p
+    p = p / 10L
+  }
+}
+
+/// Write a signed 64-bit decimal integer directly to `sb` with zero heap allocation.
+pub fn write_i64(sb : StringBuilder, v : Int64) -> Unit {
+  if v == 0L {
+    sb.write_byte(48 as Byte)
+    return
+  }
+  if v > 0L {
+    write_u64_digits(sb, v)
+    return
+  }
+  if v == -v {
+    sb.write_string("-9223372036854775808")
+    return
+  }
+  sb.write_byte(45 as Byte)
+  write_u64_digits(sb, -v)
+}
+
+/// Single-pass JSON string escaping matching `base_codec::json_stringify` byte-for-byte.
+pub fn write_json_str(sb : StringBuilder, s : String) -> Unit {
+  write_json_string(sb, s)
+}
+
 fn write_json_value(sb : StringBuilder, j : base_codec::Json, fmt_num : (Double) -> String) -> Unit {
   match j {
     base_codec::Json::Null => sb.write_string("null")
@@ -302,7 +411,7 @@ fn write_json_value(sb : StringBuilder, j : base_codec::Json, fmt_num : (Double)
       } else if d >= -9007199254740991.0 && d <= 9007199254740991.0 {
         let iv = d.to_int64()
         if iv.to_double() == d {
-          sb.write_string(iv.to_string())
+          write_i64(sb, iv)
         } else {
           sb.write_string(fmt_num(d))
         }
@@ -337,6 +446,11 @@ fn write_json_value(sb : StringBuilder, j : base_codec::Json, fmt_num : (Double)
       sb.write_byte(125 as Byte) // '}'
     }
   }
+}
+
+/// Write a `base_codec::Json` value directly to `sb` matching `stringify_json` byte-for-byte.
+pub fn write_json_val(sb : StringBuilder, j : base_codec::Json) -> Unit {
+  write_json_value(sb, j, sqlite_ffi::format_js_double)
 }
 
 /// Single-pass JSON stringifier with caller-supplied non-integer double formatter
@@ -400,7 +514,16 @@ fn open_db(path : String, extra_flags : Int, wait_ms : Int) -> Result[Db, SqlErr
       return Err(SqlError::{ code: e.code, message: msg })
     }
   }
-  let db = Db::{ raw: raw, kept: Map::new(), kept_list: [], changed: 0, closed: false, observer: None }
+  let db = Db::{
+    raw: raw,
+    kept: Map::new(),
+    kept_list: [],
+    changed: 0,
+    closed: false,
+    observer: None,
+    snapshot_depth: 0,
+    schema_cache: None,
+  }
   match db.exec("PRAGMA synchronous = NORMAL;") {
     Ok(_) => Ok(db)
     Err(e) => {
@@ -423,7 +546,16 @@ pub fn Db::create(path : String, wait_ms : Int = 250) -> Result[Db, SqlError] {
 /// Pure-Pion sentinel `Db` handle for unit tests that inject a custom `close_db` transport
 /// without linking `sqlite_ffi` C FFI symbols.
 pub fn Db::mock_for_test(handle : Int64) -> Db {
-  Db::{ raw: sqlite_ffi::Db::{ handle: handle }, kept: Map::new(), kept_list: [], changed: 0, closed: false, observer: None }
+  Db::{
+    raw: sqlite_ffi::Db::{ handle: handle },
+    kept: Map::new(),
+    kept_list: [],
+    changed: 0,
+    closed: false,
+    observer: None,
+    snapshot_depth: 0,
+    schema_cache: None,
+  }
 }
 
 pub fn Db::is_closed(self : Db) -> Bool {
@@ -440,6 +572,8 @@ pub fn Db::close(self : Db) -> Unit {
   }
   self.kept = Map::new()
   self.kept_list = []
+  self.snapshot_depth = 0
+  self.schema_cache = None
   let _ = self.raw.close()
 }
 
@@ -451,8 +585,13 @@ pub fn Db::autocommit(self : Db) -> Bool {
   self.raw.autocommit()
 }
 
+pub fn Db::total_changes(self : Db) -> Int64 {
+  self.raw.total_changes()
+}
+
 pub fn Db::exec(self : Db, sql : String) -> Result[Unit, SqlError] {
   self.changed = self.changed + 1
+  self.invalidate_schema_cache_if_needed(sql)
   match self.observer {
     Some(cb) => cb(sql, [], 0, 0)
     None => ()
@@ -573,6 +712,7 @@ fn read_column_value(stmt : sqlite_ffi::Stmt, index : Int, len_buf : Ptr) -> bas
 /// Execute a non-query statement with parameters; returns number of changed rows.
 pub fn Db::run(self : Db, sql : String, params : Array[base_codec::Json]) -> Result[Int, SqlError] {
   self.changed = self.changed + 1
+  self.invalidate_schema_cache_if_needed(sql)
   let kept = match self.prepared(sql, params) {
     Ok(k) => k
     Err(e) => {
@@ -631,6 +771,7 @@ pub fn Db::all(
   if !kept.reads_only {
     self.changed = self.changed + 1
   }
+  self.invalidate_schema_cache_for_prepared(sql, kept.reads_only)
   if self.observer.is_some() {
     let _ = kept.stmt.status(sqlite_ffi::SQLITE_STMTSTATUS_VM_STEP, true)
   }
@@ -699,16 +840,113 @@ pub fn RowCursor::str(self : RowCursor, index : Int) -> String {
   if self.stmt.column_type(index) == sqlite_ffi::COL_TEXT { decode_utf8_lossy_bytes(self.stmt.column_text_bytes_with(index, self.len_buf)) } else { "" }
 }
 
+pub fn RowCursor::opt_str(self : RowCursor, index : Int) -> Option[String] {
+  if self.stmt.column_type(index) == sqlite_ffi::COL_TEXT {
+    Some(decode_utf8_lossy_bytes(self.stmt.column_text_bytes_with(index, self.len_buf)))
+  } else {
+    None
+  }
+}
+
+pub fn RowCursor::is_one(self : RowCursor, index : Int) -> Bool {
+  let ty = self.stmt.column_type(index)
+  if ty == sqlite_ffi::COL_INTEGER {
+    self.stmt.column_int64(index) == 1L
+  } else if ty == sqlite_ffi::COL_FLOAT {
+    self.stmt.column_double(index) == 1.0
+  } else {
+    false
+  }
+}
+
+pub fn RowCursor::write_json_nonempty_or_null(self : RowCursor, sb : StringBuilder, index : Int) -> Unit {
+  let ty = self.stmt.column_type(index)
+  if ty == sqlite_ffi::COL_NULL {
+    sb.write_string("null")
+  } else if ty == sqlite_ffi::COL_TEXT {
+    let s = decode_utf8_lossy_bytes(self.stmt.column_text_bytes_with(index, self.len_buf))
+    if s.length() == 0 {
+      sb.write_string("null")
+    } else {
+      write_json_string(sb, s)
+    }
+  } else {
+    self.write_json(sb, index)
+  }
+}
+
+pub fn RowCursor::json(self : RowCursor, index : Int) -> base_codec::Json {
+  read_column_value(self.stmt, index, self.len_buf)
+}
+
+/// Write column `index` directly as JSON matching `stringify_json(cur.json(index))` byte-for-byte
+/// with zero intermediate `base_codec::Json` allocation.
+pub fn RowCursor::write_json(self : RowCursor, sb : StringBuilder, index : Int) -> Unit {
+  let ty = self.stmt.column_type(index)
+  if ty == sqlite_ffi::COL_INTEGER {
+    write_i64(sb, self.stmt.column_int64(index))
+  } else if ty == sqlite_ffi::COL_TEXT {
+    write_json_string(sb, decode_utf8_lossy_bytes(self.stmt.column_text_bytes_with(index, self.len_buf)))
+  } else if ty == sqlite_ffi::COL_NULL {
+    sb.write_string("null")
+  } else if ty == sqlite_ffi::COL_FLOAT {
+    let d = self.stmt.column_double(index)
+    if is_nan_or_inf(d) {
+      sb.write_string("null")
+    } else if d == 0.0 {
+      sb.write_byte(48 as Byte)
+    } else if d >= -9007199254740991.0 && d <= 9007199254740991.0 {
+      let iv = d.to_int64()
+      if iv.to_double() == d {
+        write_i64(sb, iv)
+      } else {
+        sb.write_string(sqlite_ffi::format_js_double(d))
+      }
+    } else {
+      sb.write_string(sqlite_ffi::format_js_double(d))
+    }
+  } else if ty == sqlite_ffi::COL_BLOB {
+    let b = self.stmt.column_blob_with(index, self.len_buf)
+    sb.write_byte(91 as Byte)
+    for j in 0..<b.length() {
+      if j > 0 {
+        sb.write_byte(44 as Byte)
+      }
+      write_i64(sb, (b[j].to_int() & 0xFF).to_int64())
+    }
+    sb.write_byte(93 as Byte)
+  } else {
+    sb.write_string("null")
+  }
+}
+
 /// Stream every row directly from SQLite without allocating per-row `Json`/`Array`/`Map` containers.
 /// The callback must not re-execute the same `sql` string on `self` while iterating.
 pub fn Db::each_row(self : Db, sql : String, params : Array[base_codec::Json], on_row : (RowCursor) -> Unit) -> Result[Unit, SqlError] {
-  let kept = match self.prepared(sql, params) { Ok(k) => k; Err(e) => return Err(e) }
-  if !kept.reads_only { self.changed = self.changed + 1 }
+  let kept = match self.prepared(sql, params) {
+    Ok(k) => k
+    Err(e) => {
+      match self.observer {
+        Some(obs) => obs(sql, params, -1, 0)
+        None => ()
+      }
+      return Err(e)
+    }
+  }
+  if !kept.reads_only {
+    self.changed = self.changed + 1
+  }
+  self.invalidate_schema_cache_for_prepared(sql, kept.reads_only)
+  if self.observer.is_some() {
+    let _ = kept.stmt.status(sqlite_ffi::SQLITE_STMTSTATUS_VM_STEP, true)
+  }
   let len_buf = sqlite_ffi::alloc_len_buf()
   let cur = RowCursor::{ stmt: kept.stmt, len_buf: len_buf }
+  let mut count = 0
   while true {
     let rc = kept.stmt.step()
     if rc == sqlite_ffi::SQLITE_ROW {
+      count = count + 1
       on_row(cur)
     } else if rc == sqlite_ffi::SQLITE_DONE {
       break
@@ -720,7 +958,16 @@ pub fn Db::each_row(self : Db, sql : String, params : Array[base_codec::Json], o
     }
   }
   sqlite_ffi::free_ptr(len_buf)
+  let obs_vm = if self.observer.is_some() {
+    kept.stmt.status(sqlite_ffi::SQLITE_STMTSTATUS_VM_STEP, true)
+  } else {
+    0
+  }
   reset_stmt(kept.stmt)
+  match self.observer {
+    Some(obs) => obs(sql, params, count, obs_vm)
+    None => ()
+  }
   Ok(())
 }
 
@@ -744,6 +991,7 @@ pub fn Db::all_rows(
   if !kept.reads_only {
     self.changed = self.changed + 1
   }
+  self.invalidate_schema_cache_for_prepared(sql, kept.reads_only)
   if self.observer.is_some() {
     let _ = kept.stmt.status(sqlite_ffi::SQLITE_STMTSTATUS_VM_STEP, true)
   }
@@ -801,6 +1049,7 @@ pub fn Db::all_ordered(
   if !kept.reads_only {
     self.changed = self.changed + 1
   }
+  self.invalidate_schema_cache_for_prepared(sql, kept.reads_only)
   if self.observer.is_some() {
     let _ = kept.stmt.status(sqlite_ffi::SQLITE_STMTSTATUS_VM_STEP, true)
   }
@@ -912,7 +1161,10 @@ pub fn Db::deferred_tx_err[T, E](
     Ok(_) => ()
     Err(e) => return Err(map_sql(e))
   }
-  match f() {
+  self.enter_schema_snapshot()
+  let res = f()
+  self.leave_schema_snapshot()
+  match res {
     Ok(v) => {
       match self.exec("COMMIT") {
         Ok(_) => Ok(v)
@@ -962,7 +1214,9 @@ pub fn Db::read_snapshot_err[T, E](
     Ok(_) => ()
     Err(e) => return Err(map_sql(e))
   }
+  self.enter_schema_snapshot()
   let res = f()
+  self.leave_schema_snapshot()
   match self.exec("COMMIT") {
     Ok(_) => ()
     Err(_) => {
@@ -1111,10 +1365,7 @@ pub fn Db::schema_version(self : Db) -> Result[base_codec::Json, SqlError] {
 }
 
 pub fn Db::has_schema(self : Db, kind : String, name : String) -> Result[Bool, SqlError] {
-  match self.first(
-    "SELECT 1 FROM sqlite_master WHERE type=? AND name=?",
-    [base_codec::json_str(kind), base_codec::json_str(name)],
-  ) {
+  match self.sqlite_master_sql(kind, name) {
     Ok(Some(_)) => Ok(true)
     Ok(None) => Ok(false)
     Err(e) => Err(e)
@@ -1122,19 +1373,34 @@ pub fn Db::has_schema(self : Db, kind : String, name : String) -> Result[Bool, S
 }
 
 pub fn Db::sqlite_master_sql(self : Db, kind : String, name : String) -> Result[Option[String], SqlError] {
-  match self.first(
+  let cache_key = kind + ":" + name
+  match self.schema_cache {
+    Some(cache) => {
+      match cache.get(cache_key) {
+        Some(cached) => return Ok(cached)
+        None => ()
+      }
+    }
+    None => ()
+  }
+  let res = match self.first(
     "SELECT sql FROM sqlite_master WHERE type=? AND name=?",
     [base_codec::json_str(kind), base_codec::json_str(name)],
   ) {
     Ok(Some(r)) => {
       match r.get("sql") {
-        Some(base_codec::Json::Str(s)) => Ok(Some(s))
-        _ => Ok(Some(""))
+        Some(base_codec::Json::Str(s)) => Some(s)
+        _ => Some("")
       }
     }
-    Ok(None) => Ok(None)
-    Err(e) => Err(e)
+    Ok(None) => None
+    Err(e) => return Err(e)
   }
+  match self.schema_cache {
+    Some(cache) => cache.set(cache_key, res)
+    None => ()
+  }
+  Ok(res)
 }
 
 /// Whether `entries_target` is a valid BINARY `(thread, target)` index usable with `INDEXED BY entries_target`.

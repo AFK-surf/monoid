@@ -598,6 +598,7 @@ test("routes: the plain library (no security mode) is each person's own, version
   assert.equal((await ask("PUT", "/vault/plain", "alice", { ...item, version: 3 })).body.code, "vault_conflict");
   assert.match((await ask("PUT", "/vault/plain", "alice", { ...item, version: 1, fields: { password: "x" } })).body.error, /fields are value/);
   assert.match((await ask("PUT", "/vault/plain", "alice", { ...item, version: 1, listing: { ...item.listing, hosts: [] } })).body.error, /names its hosts/);
+  assert.equal((await ask("PUT", "/vault/plain", "alice", { ...item, version: 1, listing: { ...item.listing, scope: "workspace" } })).body.code, "vault_not_admin", "a member opens no item to the workspace");
   assert.equal((await ask("PUT", "/vault/plain", "alice", { ...item, version: 1, name: "GitHub 2" })).status, 200);
   // Decided by its owner (the secrets' check), not signed.
   assert.equal((await ask("POST", "/vault/plain/grants", "alice", { request: "r_1", scope: "once" })).status, 200);

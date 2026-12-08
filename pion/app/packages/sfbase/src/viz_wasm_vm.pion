@@ -410,11 +410,7 @@ fn viz_wasm_instantiate_given(bytes : Bytes, init_state : collections::OrderedMa
 // Empties tables the sandbox made for a module's imports: the entries, and the instances they name.
 fn viz_tables_let_go(tables : Array[wasm_vm::Table]) -> Unit {
   for t in tables {
-    for k in 0..<t.elems.length() {
-      t.elems[k] = -1L
-    }
-    t.owners.clear()
-    t.home = None
+    t.clear()
   }
 }
 
@@ -462,48 +458,64 @@ fn viz_wasm_open(bytes : Bytes, init_state : collections::OrderedMap[String, cod
     follow_up_draft: Option::None,
   }
   let linker = wasm_vm::HostLinker::new()
-  for imp in module.imports {
-    if imp.kind == wasm_vm::EXTERN_FUNC {
-      let kind = match resolve_host_import(imp.module, imp.name) {
-        Ok(k) => k
-        Err(e) => return Err(e)
-      }
-      let t = module.types[imp.type_idx]
-      let results = t.results.length()
-      linker.define_func(imp.module, imp.name, t.params, t.results, fn(vm : wasm_vm::WasmInstance, args : Array[Int64]) -> Result[Array[Int64], wasm_vm::WasmTrap] {
-        match viz_host_call(host, kind, vm, args) {
-          Ok(vals) => Ok(viz_fit(vals, results))
-          Err(e) => Err(wasm_vm::WasmTrap::host(e))
+  for imp in module.imports() {
+    match imp.ty {
+      wasm_vm::ImportType::FuncImport(t) => {
+        let kind = match resolve_host_import(imp.module, imp.name) {
+          Ok(k) => k
+          Err(e) => return Err(e)
         }
-      })
-    } else if imp.kind == wasm_vm::EXTERN_TABLE {
+        let results = t.result_count()
+        linker.define_func(imp.module, imp.name, t.params(), t.results(), fn(vm : wasm_vm::WasmInstance, args : Array[Int64]) -> Result[Array[Int64], wasm_vm::WasmTrap] {
+          match viz_host_call(host, kind, vm, args) {
+            Ok(vals) => Ok(viz_fit(vals, results))
+            Err(e) => Err(wasm_vm::WasmTrap::host(e))
+          }
+        })
+      }
       // (a linker's table, memory and globals, whatever module it names them in: the
       // sandbox's own and empty, they carry nothing in)
-      if imp.limits.min > cfg.max_table_elems {
-        return Err("wasm table (\{imp.limits.min} elements) exceeds sandbox limit (\{cfg.max_table_elems} elements)")
+      wasm_vm::ImportType::TableImport(lim) => {
+        if lim.min > cfg.max_table_elems {
+          return Err("wasm table (\{lim.min} elements) exceeds sandbox limit (\{cfg.max_table_elems} elements)")
+        }
+        let table = wasm_vm::Table::new(lim.min, lim.max)
+        given.push(table)
+        linker.define(imp.module, imp.name, wasm_vm::Extern::Tbl(table))
       }
-      let table = wasm_vm::Table::new(imp.limits.min, imp.limits.max)
-      given.push(table)
-      linker.define(imp.module, imp.name, wasm_vm::Extern::Tbl(table))
-    } else if imp.kind == wasm_vm::EXTERN_MEMORY {
-      if imp.limits.min > max_pages.to_int64() {
-        return Err("wasm initial memory (\{imp.limits.min} pages) exceeds sandbox limit (\{max_pages} pages)")
+      wasm_vm::ImportType::MemoryImport(lim) => {
+        if lim.min > max_pages.to_int64() {
+          return Err("wasm initial memory (\{lim.min} pages) exceeds sandbox limit (\{max_pages} pages)")
+        }
+        let most = if lim.max >= 0L && lim.max < max_pages.to_int64() { lim.max } else { max_pages.to_int64() }
+        linker.define(imp.module, imp.name, wasm_vm::Extern::Mem(wasm_vm::Memory::new(lim.min, most)))
       }
-      let most = if imp.limits.max >= 0L && imp.limits.max < max_pages.to_int64() { imp.limits.max } else { max_pages.to_int64() }
-      linker.define(imp.module, imp.name, wasm_vm::Extern::Mem(wasm_vm::Memory::new(imp.limits.min, most)))
-    } else {
-      linker.define(imp.module, imp.name, wasm_vm::Extern::Glob(wasm_vm::GlobalRef::{ buf: Bytes::new(8), idx: 0, ty: imp.gtype, mutable: imp.gmut }))
+      wasm_vm::ImportType::GlobalImport(ty, mutable) => {
+        match wasm_vm::GlobalRef::new(ty, mutable, 0L) {
+          Ok(g) => linker.define(imp.module, imp.name, wasm_vm::Extern::Glob(g))
+          Err(e) => return Err(e)
+        }
+      }
     }
   }
-  for i in module.num_imported_mems..<module.mems.length() {
-    if module.mems[i].min > max_pages.to_int64() {
-      return Err("wasm initial memory (\{module.mems[i].min} pages) exceeds sandbox limit (\{max_pages} pages)")
-    }
-  }
+  // (a memory of the module's own past `max_pages` is refused by `instantiate` before anything runs, in its
+  // words: told here in the sandbox's, as an imported one's)
   match wasm_vm::instantiate(module, linker, cfg) {
     Ok(vm) => Ok(VizWasmInstance::{ vm: vm, given_tables: given, host: host })
-    Err(e) => Err(e)
+    Err(e) => Err(viz_own_memory_refusal(e))
   }
+}
+
+///|
+// `instantiate`'s refusal of a module's own memory (`unlinkable: initial memory (<n> pages) exceeds the sandbox
+// limit (<m> pages)`) in the sandbox's words; any other error as it came.
+fn viz_own_memory_refusal(e : String) -> String {
+  let vm_head = "unlinkable: initial memory ("
+  let vm_limit = " exceeds the sandbox limit ("
+  if !e.starts_with(vm_head) {
+    return e
+  }
+  "wasm initial memory (" + e.slice(vm_head.length(), e.length()).replace(vm_limit, " exceeds sandbox limit (")
 }
 
 ///|
@@ -519,11 +531,11 @@ pub fn viz_wasm_get_global_i64(inst : VizWasmInstance, name : String) -> Option[
 ///|
 pub fn viz_wasm_set_global_i64(inst : VizWasmInstance, name : String, val_ : Int64) -> Bool {
   // (asked of a global alone: an exported table handed out would hold its instance)
-  if inst.vm.module.export_idx(name, wasm_vm::EXTERN_GLOBAL) < 0 {
+  if inst.vm.module().export_idx(name, wasm_vm::EXTERN_GLOBAL) < 0 {
     return false
   }
   match inst.vm.export_extern(name) {
-    Some(wasm_vm::Extern::Glob(g)) if g.mutable => {
+    Some(wasm_vm::Extern::Glob(g)) if g.is_mutable() => {
       g.set(val_)
       true
     }
@@ -568,7 +580,7 @@ pub fn viz_wasm_write_bytes(inst : VizWasmInstance, ptr : Int, data : Bytes) -> 
 ///|
 // Runs function `func_idx` on `gas_limit` of fuel; arguments are fitted to its parameters.
 pub fn viz_wasm_call_index(inst : VizWasmInstance, func_idx : Int, args : Array[Int64], gas_limit : Int) -> Result[Array[Int64], String] {
-  let module = inst.vm.module
+  let module = inst.vm.module()
   if func_idx < 0 {
     return Err("invalid wasm function index")
   }
@@ -576,7 +588,7 @@ pub fn viz_wasm_call_index(inst : VizWasmInstance, func_idx : Int, args : Array[
     return Err("wasm function index out of bounds")
   }
   inst.vm.set_fuel(gas_limit.to_int64())
-  match inst.vm.invoke_index(func_idx, viz_fit(args, module.func_type(func_idx).params.length())) {
+  match inst.vm.invoke_index(func_idx, viz_fit(args, module.func_type(func_idx).param_count())) {
     Ok(vals) => Ok(vals)
     Err(t) => Err(viz_trap_text(t))
   }
@@ -586,7 +598,7 @@ pub fn viz_wasm_call_index(inst : VizWasmInstance, func_idx : Int, args : Array[
 pub fn viz_wasm_call(inst : VizWasmInstance, name : String, args : Array[Int64], gas_limit? : Int) -> Result[Array[Int64], String] {
   let gas_limit = match gas_limit { Some(v) => v, None => viz_wasm_default_gas }
 
-  let idx = inst.vm.module.export_idx(name, wasm_vm::EXTERN_FUNC)
+  let idx = inst.vm.module().export_idx(name, wasm_vm::EXTERN_FUNC)
   if idx < 0 {
     return Err("wasm export not found: \{name}")
   }
@@ -595,12 +607,12 @@ pub fn viz_wasm_call(inst : VizWasmInstance, name : String, args : Array[Int64],
 
 ///|
 pub fn viz_wasm_func_param_count(inst : VizWasmInstance, name : String) -> Int {
-  let module = inst.vm.module
+  let module = inst.vm.module()
   let idx = module.export_idx(name, wasm_vm::EXTERN_FUNC)
   if idx < 0 {
     -1
   } else {
-    module.func_type(idx).params.length()
+    module.func_type(idx).param_count()
   }
 }
 

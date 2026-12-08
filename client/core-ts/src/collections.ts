@@ -48,6 +48,8 @@ const SPECS: Record<string, Spec> = {
   changelog: { fields: { tabs: { key: ["part"], item: { fields: { days: { key: ["day"], item: { fields: { entries: items("version") } } } } } } } },
   vaults: { fields: { vaults: items("id"), requests: items("id") } },
   vaultItems: { fields: { items: items("id") } },
+  // (a page of a station's plugins by id: one turned on or off is that row's patch)
+  plugins: { fields: { plugins: items("id") } },
   driveTransfers: { fields: { transfers: { key: ["station", "id"] } } },
   downloads: { fields: { downloads: items("id") } },
   // (a job's log's lines by their numbers, log-lines.ts: a line more put, the first gone dropped, the last rewritten patched)

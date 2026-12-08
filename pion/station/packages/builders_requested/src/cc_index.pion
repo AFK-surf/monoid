@@ -398,6 +398,139 @@ pub fn cc_ready(db : sql_db::Db, session : base_codec::Json) -> Result[Bool, bui
   }
 }
 
+/// Batch version of `cc_ready`: returns the ordered subset of `sessions` whose copy-destination
+/// index is not ready, using constant SQL queries when `cc_order_dispatch` has at most 64 rows
+/// (the steady-state path) and falling back to per-session `cc_ready` otherwise.
+pub fn cc_missing_sessions(
+  db : sql_db::Db,
+  sessions : Array[base_codec::Json],
+) -> Result[Array[base_codec::Json], builders_core::StepError] {
+  if sessions.length() == 0 {
+    return Ok([])
+  }
+  if sessions.length() <= 8 {
+    let missing : Array[base_codec::Json] = []
+    for i in 0..<sessions.length() {
+      let s = sessions[i]
+      let rdy = match cc_ready(db, s) {
+        Ok(b) => b
+        Err(e) => return Err(e)
+      }
+      if !rdy {
+        missing.push(s)
+      }
+    }
+    return Ok(missing)
+  }
+  match cc_check(db) {
+    Ok(_) => ()
+    Err(e) => return Err(e)
+  }
+  let dispatch_rows = match db.all("SELECT CAST(thread AS TEXT) AS thread FROM cc_order_dispatch ORDER BY cc_order_dispatch.thread LIMIT 65", []) {
+    Ok(rs) => rs
+    Err(e) => return Err(builders_core::StepError::Sql(e))
+  }
+  if dispatch_rows.length() > 64 {
+    let missing : Array[base_codec::Json] = []
+    for i in 0..<sessions.length() {
+      let s = sessions[i]
+      let rdy = match cc_ready(db, s) {
+        Ok(b) => b
+        Err(e) => return Err(e)
+      }
+      if !rdy {
+        missing.push(s)
+      }
+    }
+    return Ok(missing)
+  }
+  let str_sessions : Array[base_codec::Json] = []
+  let seen_s : Map[String, Bool] = Map::new()
+  for i in 0..<sessions.length() {
+    match sessions[i] {
+      base_codec::Json::Str(k) => {
+        if !seen_s.contains(k) {
+          seen_s.set(k, true)
+          str_sessions.push(sessions[i])
+        }
+      }
+      _ => ()
+    }
+  }
+  let complete : Map[String, Bool] = Map::new()
+  let dirty : Map[String, Bool] = Map::new()
+  let affected : Map[String, Bool] = Map::new()
+  if str_sessions.length() > 0 {
+    let s_param = base_codec::json_str(sql_db::stringify_json(base_codec::json_arr(str_sessions)))
+    match db.each_row(
+      "SELECT j.value AS session FROM json_each(?1) j JOIN cc_sessions c ON c.session = j.value WHERE c.complete = 1",
+      [s_param],
+      fn(cur : sql_db::RowCursor) -> Unit {
+        match cur.opt_str(0) {
+          Some(k) => complete.set(k, true)
+          None => ()
+        }
+      },
+    ) {
+      Ok(_) => ()
+      Err(e) => return Err(builders_core::StepError::Sql(e))
+    }
+    match db.each_row(
+      "SELECT j.value AS session FROM json_each(?1) j WHERE EXISTS (SELECT 1 FROM cc_session_dirty d WHERE d.session = j.value)",
+      [s_param],
+      fn(cur : sql_db::RowCursor) -> Unit {
+        match cur.opt_str(0) {
+          Some(k) => dirty.set(k, true)
+          None => ()
+        }
+      },
+    ) {
+      Ok(_) => ()
+      Err(e) => return Err(builders_core::StepError::Sql(e))
+    }
+    if dispatch_rows.length() > 0 {
+      let tids : Array[base_codec::Json] = []
+      for i in 0..<dispatch_rows.length() {
+        tids.push(sql_db::row_val(dispatch_rows[i], "thread"))
+      }
+      match db.each_row(
+        "SELECT j.value AS session FROM json_each(?1) j WHERE EXISTS (SELECT 1 FROM json_each(?2) d CROSS JOIN cc_session_rows r ON r.session = j.value AND r.thread = CAST(d.value AS INTEGER))",
+        [s_param, base_codec::json_str(sql_db::stringify_json(base_codec::json_arr(tids)))],
+        fn(cur : sql_db::RowCursor) -> Unit {
+          match cur.opt_str(0) {
+            Some(k) => affected.set(k, true)
+            None => ()
+          }
+        },
+      ) {
+        Ok(_) => ()
+        Err(e) => return Err(builders_core::StepError::Sql(e))
+      }
+    }
+  }
+  let missing : Array[base_codec::Json] = []
+  for i in 0..<sessions.length() {
+    let s = sessions[i]
+    match s {
+      base_codec::Json::Str(key) => {
+        if !complete.contains(key) || dirty.contains(key) || affected.contains(key) {
+          missing.push(s)
+        }
+      }
+      _ => {
+        let rdy = match cc_ready(db, s) {
+          Ok(b) => b
+          Err(e) => return Err(e)
+        }
+        if !rdy {
+          missing.push(s)
+        }
+      }
+    }
+  }
+  Ok(missing)
+}
+
 pub struct Cc {
   turns : Map[String, Int]
 }

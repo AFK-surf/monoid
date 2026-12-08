@@ -1,0 +1,568 @@
+// Archive view projection (`client/core-ts/src/views/archive.ts`):
+// per-station `chat_station_archive` reads, SQL LIKE prefiltering, per-station search memoization,
+// and lazy formatting of only the `<= limit` displayed rows.
+
+import "base_codec"
+import "i18n"
+import "sql"
+
+/// `db/chat-reads.ts` `archived`: one station's archived chats, newest first by when each was archived, then by their
+/// place and id (the `limit` newest alone, `-1` all), walked down its own index (`chat_station_archive`); the stations'
+/// windows merged as `archived` orders them across stations (by when, then the stations' order, place and id), so the
+/// same chats come in the same order, a station's window read of its own rows alone.
+fn sql_archived_ssv() -> String {
+  "SELECT id, thread, archived_at, session, title, " +
+  "CASE json_type(json, '$.last.text') WHEN 'text' THEN json_extract(json, '$.last.text') END, " +
+  "CASE json_type(json, '$.archived.by') WHEN 'text' THEN json_extract(json, '$.archived.by') END, " +
+  "json_type(json, '$.archived.alone') IS 'true', ord " +
+  "FROM chat WHERE station = ? AND archived = 1 AND archived_mark = 1 ORDER BY coalesce(archived_at, 0) DESC, ord, id LIMIT ?"
+}
+
+/// Per-station archived search prefiltered in SQL by up to 3 longest LIKE-safe words (walking `chat_station_archive`
+/// in archive order with zero temp B-tree): `json_extract` runs only on candidate rows rather than every archived chat.
+fn sql_archived_search_ssv() -> String {
+  "SELECT id, thread, archived_at, session, title, " +
+  "CASE json_type(json, '$.last.text') WHEN 'text' THEN json_extract(json, '$.last.text') END, " +
+  "CASE json_type(json, '$.archived.by') WHEN 'text' THEN json_extract(json, '$.archived.by') END, " +
+  "json_type(json, '$.archived.alone') IS 'true', ord " +
+  "FROM chat WHERE station = ?1 AND archived = 1 AND archived_mark = 1 " +
+  "AND (?2 = '' OR title LIKE ?2 ESCAPE '\\' OR json LIKE ?2 ESCAPE '\\') " +
+  "AND (?3 = '' OR title LIKE ?3 ESCAPE '\\' OR json LIKE ?3 ESCAPE '\\') " +
+  "AND (?4 = '' OR title LIKE ?4 ESCAPE '\\' OR json LIKE ?4 ESCAPE '\\') " +
+  "ORDER BY coalesce(archived_at, 0) DESC, ord, id LIMIT ?5"
+}
+
+fn utf16_len_ssv(w : String) -> Int {
+  let n = w.length()
+  let mut i = 0
+  let mut units = 0
+  while i < n {
+    let b0 = w.code_unit_at(i)
+    if b0 < 0x80 {
+      units += 1
+      i += 1
+    } else if b0 >= 0xC0 && b0 < 0xE0 {
+      units += 1
+      i += 2
+    } else if b0 >= 0xE0 && b0 < 0xF0 {
+      units += 1
+      i += 3
+    } else {
+      units += 2
+      i += 4
+    }
+  }
+  units
+}
+
+fn is_like_safe_word_ssv(w : String) -> Bool {
+  let n = w.length()
+  if n == 0 {
+    return false
+  }
+  let mut i = 0
+  let mut units = 0
+  while i < n {
+    if units >= 256 {
+      return false
+    }
+    let b0 = w.code_unit_at(i)
+    if b0 < 0x80 {
+      if b0 < 0x20 || b0 == 0x22 || b0 == 0x5C {
+        return false
+      }
+      units += 1
+      i += 1
+    } else if b0 >= 0xE0 && b0 <= 0xEF && i + 2 < n {
+      let b1 = w.code_unit_at(i + 1)
+      let b2 = w.code_unit_at(i + 2)
+      if (b1 & 0xC0) != 0x80 || (b2 & 0xC0) != 0x80 {
+        return false
+      }
+      let cp = ((b0 & 0x0F) << 12) | ((b1 & 0x3F) << 6) | (b2 & 0x3F)
+      let caseless_cjk = (cp >= 0x3000 && cp <= 0x9FFF) ||
+      (cp >= 0xAC00 && cp <= 0xD7AF) ||
+      (cp >= 0xF900 && cp <= 0xFAFF) ||
+      (cp >= 0xFF00 && cp <= 0xFF20) ||
+      (cp >= 0xFF5B && cp <= 0xFFEF)
+      if !caseless_cjk {
+        return false
+      }
+      units += 1
+      i += 3
+    } else {
+      return false
+    }
+  }
+  true
+}
+
+fn like_escape_ssv(w : String) -> String {
+  let sb = StringBuilder::new()
+  sb.write_byte(37 as Byte) // '%'
+  for i in 0..<w.length() {
+    let c = w.code_unit_at(i)
+    if c == 37 || c == 95 { // '%' or '_'
+      sb.write_byte(92 as Byte) // '\'
+    }
+    sb.write_byte(c as Byte)
+  }
+  sb.write_byte(37 as Byte) // '%'
+  sb.to_string()
+}
+
+fn archive_like_patterns_ssv(words : Array[String]) -> (String, String, String) {
+  let safe : Array[String] = []
+  for w in words {
+    if is_like_safe_word_ssv(w) && !safe.contains(w) {
+      safe.push(w)
+    }
+  }
+  // Insertion sort by descending UTF-16 length (matching JS `String.length`, then lexicographical).
+  for i in 1..<safe.length() {
+    let cur = safe[i]
+    let cur_len = utf16_len_ssv(cur)
+    let mut j = i - 1
+    while j >= 0 && (utf16_len_ssv(safe[j]) < cur_len || (utf16_len_ssv(safe[j]) == cur_len && safe[j] > cur)) {
+      safe[j + 1] = safe[j]
+      j -= 1
+    }
+    safe[j + 1] = cur
+  }
+  let p1 = if safe.length() > 0 { like_escape_ssv(safe[0]) } else { "" }
+  let p2 = if safe.length() > 1 { like_escape_ssv(safe[1]) } else { "" }
+  let p3 = if safe.length() > 2 { like_escape_ssv(safe[2]) } else { "" }
+  (p1, p2, p3)
+}
+
+/// `archive.ts` `dayLabel`: the chat list's day headings, with the year before this one's.
+fn archive_day_label_ssv(at : Int64, now : Int64, offset : Int, lang : String) -> String {
+  let label = format_day_label(at, now, offset, lang)
+  let (year, _, _, _, _, _) = local_parts(at, offset)
+  let (now_year, _, _, _, _, _) = local_parts(now, offset)
+  let dated = local_day(now, offset) - local_day(at, offset) >= 7L
+  if dated && year != now_year {
+    i18n::tr(lang, "core-views.archive.day_with_year", [("year", base_codec::json_stringify(base_codec::json_int(year))), ("day", label)])
+  } else {
+    label
+  }
+}
+
+/// Project `archive` topic (`archive.ts` `archive`): the archived chats of the scope's stations online in one list,
+/// newest first by the day they were archived; only those whose title or last line has `query` in it or that their
+/// station's search found (`hits_of`: by `c:<id>` and `t:<thread>`, what a message said or "" for a chat found by its
+/// name; none while its station has not answered), and only the newest `limit` of them; none on its way out of the
+/// archive from here (`restoring_of`: its threads and sessions, `local.ts` `restoring`), in its list or its count.
+/// `offset_at`: the device's offset from UTC at a moment, in minutes; `excerpt_of`: `refs.ts` `excerpt`'s text.
+pub fn project_archive(
+  db : sql::Sql,
+  ws_scope : String,
+  briefs : Array[StationBrief],
+  now_ms : Int64,
+  counts : Map[String, Int] = Map::new(),
+  search_cache : Option[Map[String, (String, Array[Array[base_codec::Json]])]] = None,
+  query : String = "",
+  limit : Int = 50,
+  offset_at : (Int64) -> Int = fn(_) { 0 },
+  lang : String = "zh",
+  archive_reading : (String) -> Bool = fn(_st) { false },
+  errors : Array[base_codec::Json] = [],
+  may_read : (String) -> Bool = fn(_st) { true },
+  hits_of : (String) -> Option[Map[String, String]] = fn(_st) { Some(Map::new()) },
+  search_failed : (String) -> Option[String] = fn(_st) { None },
+  excerpt_of : (String, Array[String]) -> String = fn(t, _w) { t },
+  restoring_of : (String) -> (Array[Int], Array[String]) = fn(_st) { ([], []) },
+) -> sql::SqlResult[base_codec::Json] {
+  // (`needle.split(/\s+/)`: JavaScript's white space, the full-width space among it)
+  let words = split_words_ssv(query)
+  // (the stations whose archive is not read yet, or whose pages still come where words are looked for)
+  let waiting : Array[String] = []
+  // (a station whose search of its archive failed, but for one from before search: `failing`)
+  let failing : Array[(String, String, String)] = []
+  let mut loading = false
+  let online : Array[StationBrief] = []
+  for b in briefs {
+    if b.online {
+      online.push(b)
+    }
+  }
+  let named = online.length() > 1
+  let read : Array[StationBrief] = []
+  let mut available = 0
+  for b in online {
+    if words.length() > 0 && archive_reading(b.address) {
+      loading = true
+      if !waiting.contains(b.name) {
+        waiting.push(b.name)
+      }
+    }
+    if words.length() > 0 && hits_of(b.address).is_none() {
+      loading = true
+      if !waiting.contains(b.name) {
+        waiting.push(b.name)
+      }
+    }
+    if !may_read(b.address) {
+      loading = true
+      if !waiting.contains(b.name) {
+        waiting.push(b.name)
+      }
+      continue
+    }
+    read.push(b)
+    if words.length() > 0 {
+      match search_failed(b.address) {
+        Some(message) => failing.push((b.address, b.name, message))
+        None => ()
+      }
+    }
+    if words.length() == 0 {
+      let count = match counts.get(b.address) {
+        Some(n) => n
+        None => match db.all("SELECT count(*) FROM chat WHERE station = ? AND archived = 1 AND archived_mark = 1", params=[base_codec::json_str(b.address)]) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          sql::SqlResult::Ok(rs) => {
+            let n = if rs.length() > 0 { sql::col_int(rs[0], 0) } else { 0 }
+            counts.set(b.address, n)
+            n
+          }
+        }
+      }
+      let going = match archive_restoring_count(db, b.address, restoring_of(b.address)) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(n) => n
+      }
+      available += if count > going { count - going } else { 0 }
+    }
+  }
+  let items : Array[base_codec::Json] = []
+  let mut matched_total = 0
+  if read.length() > 0 {
+    let searching = words.length() > 0
+    let cap = if searching || limit <= 0 { -1 } else { limit }
+    // (each station's window, then merged: newest first, then the stations' order, place and id)
+    let windows : Array[Array[Array[base_codec::Json]]] = []
+    if searching {
+      let (p1, p2, p3) = archive_like_patterns_ssv(words)
+      let ckey = p1 + "\u{1}" + p2 + "\u{1}" + p3
+      let use_sql_filter = p1.length() > 0
+      for b in read {
+        let cached : Option[Array[Array[base_codec::Json]]] = match search_cache {
+          Some(sc) => match sc.get(b.address) {
+            Some((k, rs)) if k == ckey => Some(rs)
+            _ => None
+          }
+          None => None
+        }
+        match cached {
+          Some(rs) => windows.push(rs)
+          None => {
+            let res = if use_sql_filter {
+              db.all(
+                sql_archived_search_ssv(),
+                params=[base_codec::json_str(b.address), base_codec::json_str(p1), base_codec::json_str(p2), base_codec::json_str(p3), base_codec::json_int(cap)],
+              )
+            } else {
+              db.all(sql_archived_ssv(), params=[base_codec::json_str(b.address), base_codec::json_int(cap)])
+            }
+            match res {
+              sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+              sql::SqlResult::Ok(rs) => {
+                match search_cache {
+                  Some(sc) => sc.set(b.address, (ckey, rs))
+                  None => ()
+                }
+                windows.push(rs)
+              }
+            }
+          }
+        }
+        // (what its station found in a message the rows here do not say: read by its id or thread, `stationArchivedByIds`
+        // / `ByThreads`; a window read whole has them already)
+        if use_sql_filter {
+          let last = windows.length() - 1
+          match archive_found_rows(db, b.address, windows[last], hits_of(b.address).unwrap_or(Map::new())) {
+            sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+            sql::SqlResult::Ok(rs) => windows[last] = rs
+          }
+        }
+      }
+    } else {
+      match search_cache {
+        Some(sc) => sc.clear()
+        None => ()
+      }
+      for b in read {
+        // (as many more as are on their way out of it here, left out below)
+        let (rt, rs) = restoring_of(b.address)
+        let wide = if cap < 0 { cap } else { cap + rt.length() + rs.length() }
+        match db.all(sql_archived_ssv(), params=[base_codec::json_str(b.address), base_codec::json_int(wide)]) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          sql::SqlResult::Ok(rs) => windows.push(rs)
+        }
+      }
+    }
+    let heads : Array[Int] = []
+    for _ in windows {
+      heads.push(0)
+    }
+    while cap < 0 || items.length() < cap {
+      let mut best = -1
+      for w in 0..<windows.length() {
+        if heads[w] >= windows[w].length() {
+          continue
+        }
+        if best < 0 {
+          best = w
+          continue
+        }
+        let x = windows[w][heads[w]]
+        let y = windows[best][heads[best]]
+        let (ax, ay) = (sql::col_opt_int64(x, 2).unwrap_or(0L), sql::col_opt_int64(y, 2).unwrap_or(0L))
+        // (newer first; alike, the station earlier in order wins, `pos`: `best` is the earlier one already)
+        if ax > ay {
+          best = w
+        }
+      }
+      if best < 0 {
+        break
+      }
+      let row = windows[best][heads[best]]
+      heads[best] = heads[best] + 1
+      let s = read[best]
+      let station = s.address
+      let id = sql::col_text(row, 0)
+      let thread_n = sql::col_opt_int64(row, 1)
+      if archive_restoring(restoring_of(station), id, thread_n, sql::col_opt_text(row, 3)) {
+        continue
+      }
+      let title = sql::col_opt_text(row, 4).unwrap_or("")
+      let last_text = sql::col_opt_text(row, 5).unwrap_or("")
+      let found = if searching { archive_found(hits_of(station), id, thread_n) } else { None }
+      if searching && !contains_all_words_ssv(title, words) && !contains_all_words_ssv(last_text, words) && found.is_none() {
+        continue
+      }
+      matched_total += 1
+      if limit > 0 && items.length() >= limit {
+        continue
+      }
+      // (found by a message of it: that message, where the words are, not its last line that has none of them)
+      let last_shown = match found {
+        Some(said) if said.length() > 0 && !contains_all_words_ssv(last_text, words) => excerpt_of(said, words)
+        _ => last_text
+      }
+      let at = sql::col_opt_int64(row, 2).unwrap_or(0L)
+      let af : Array[(String, base_codec::Json)] = [
+        ("station", base_codec::json_str(station)),
+        ("id", base_codec::json_str(id)),
+        ("session", base_codec::json_str(sql::col_opt_text(row, 3).unwrap_or(""))),
+        ("thread", match sql::col_opt_int64(row, 1) {
+          Some(v) => base_codec::json_int64(v)
+          None => base_codec::Json::Null
+        }),
+        ("title", base_codec::json_str(title)),
+        ("last", base_codec::json_str(last_shown)),
+        ("at", base_codec::json_int64(at)),
+        ("clock", base_codec::json_str(format_clock(at, offset_at(at)))),
+        ("how", base_codec::json_str(if sql::col_opt_text(row, 6) == Some("auto") { i18n::tr(lang, "core-views.archive.auto") } else { i18n::tr(lang, "core-views.archive.manual") })),
+        ("deletable", base_codec::json_bool(sql::col_int(row, 7) != 1)),
+        ("place", if named { base_codec::json_str(s.name) } else { base_codec::Json::Null }),
+      ]
+      if named {
+        push_opt_str(af, "stationEmoji", s.emoji)
+        push_opt_str(af, "stationIcon", s.icon)
+      }
+      items.push(base_codec::json_obj(af))
+    }
+  }
+  let total = if words.length() == 0 { available } else { matched_total }
+  let shown_n = items.length()
+  let offset = offset_at(now_ms)
+  let day_labels : Array[String] = []
+  let day_items : Array[Array[base_codec::Json]] = []
+  for i in 0..<shown_n {
+    let item = items[i]
+    let label = archive_day_label_ssv(j_opt_int64(item, "at").unwrap_or(0L), now_ms, offset, lang)
+    if day_labels.length() > 0 && day_labels[day_labels.length() - 1] == label {
+      day_items[day_items.length() - 1].push(item)
+    } else {
+      day_labels.push(label)
+      day_items.push([item])
+    }
+  }
+  let days_out : Array[base_codec::Json] = []
+  for i in 0..<day_labels.length() {
+    days_out.push(base_codec::json_obj([("label", base_codec::json_str(day_labels[i])), ("items", base_codec::json_arr(day_items[i]))]))
+  }
+  let note : Option[String] = if online.length() == 0 {
+    Some(i18n::tr(lang, "core-views.archive.none_online"))
+  } else if days_out.length() == 0 && loading {
+    Some(i18n::tr(lang, "core-views.archive.reading"))
+  } else if days_out.length() == 0 && errors.length() == 0 {
+    Some(if words.length() > 0 { i18n::tr(lang, "core-views.archive.no_match") } else { i18n::tr(lang, "core-views.archive.empty") })
+  } else {
+    None
+  }
+  let _ = ws_scope
+  // (`looks.ts` `waitNote`)
+  let wait_text = if waiting.length() == 0 {
+    base_codec::Json::Null
+  } else if waiting.length() == 1 {
+    base_codec::json_str(i18n::tr(lang, "core-logic.looks.wait.from", [("name", waiting[0])]))
+  } else {
+    base_codec::json_str(i18n::tr(lang, "core-logic.looks.wait.from_many", [("n", waiting.length().to_string())]))
+  }
+  let failing_json : Array[base_codec::Json] = []
+  for f in failing {
+    failing_json.push(base_codec::json_obj([
+      ("station", base_codec::json_str(f.0)),
+      ("text", base_codec::json_str(i18n::tr(lang, "core-logic.looks.wait.failing", [("name", f.1)]))),
+      ("message", base_codec::json_str(f.2)),
+    ]))
+  }
+  let wait_obj = base_codec::json_obj([
+    ("reading", base_codec::json_bool(waiting.length() > 0)),
+    ("text", wait_text),
+    ("failing", base_codec::json_arr(failing_json)),
+    ("empty", base_codec::json_bool(waiting.length() == 0 && failing.length() == 0 && total == 0)),
+  ])
+  let out : Array[(String, base_codec::Json)] = [
+    ("days", base_codec::json_arr(days_out)),
+    ("errors", base_codec::json_arr(errors)),
+    ("wait", wait_obj),
+    ("total", base_codec::json_int(total)),
+    ("more", base_codec::json_bool(shown_n < total)),
+  ]
+  push_opt_str(out, "note", note)
+  sql::SqlResult::Ok(base_codec::json_obj(out))
+}
+
+/// What its station's search found of a chat (`hits.get(id) ?? hits.get(thread)`): none where it found nothing of it.
+fn archive_found(hits : Option[Map[String, String]], id : String, thread : Option[Int64]) -> Option[String] {
+  let h = match hits { Some(h) => h; None => return None }
+  match h.get("c:" + id) {
+    Some(said) => Some(said)
+    None => match thread {
+      Some(t) => h.get("t:" + t.to_string())
+      None => None
+    }
+  }
+}
+
+/// Whether a row is on its way out of the archive from here (`local.ts` `restoring`): its thread, or its id or session.
+fn archive_restoring(keys : (Array[Int], Array[String]), id : String, thread : Option[Int64], session : Option[String]) -> Bool {
+  let (threads, sessions) = keys
+  match thread {
+    Some(t) => if threads.contains(t.to_int()) { return true }
+    None => ()
+  }
+  if sessions.contains(id) {
+    return true
+  }
+  match session {
+    Some(k) => sessions.contains(k)
+    None => false
+  }
+}
+
+/// How many of a station's archived rows here are on their way out of it from here: read by their keys (the primary
+/// key, `chat_thread`, `chat_session`), each counted once.
+fn archive_restoring_count(db : sql::Sql, station : String, keys : (Array[Int], Array[String])) -> sql::SqlResult[Int] {
+  let (threads, sessions) = keys
+  let reads : Array[(String, base_codec::Json)] = []
+  for t in threads {
+    reads.push(("SELECT id FROM chat INDEXED BY chat_thread WHERE station = ? AND thread = ? AND archived = 1 AND archived_mark = 1", base_codec::json_int(t)))
+  }
+  for k in sessions {
+    reads.push(("SELECT id FROM chat WHERE station = ? AND archived = 1 AND id = ? AND archived_mark = 1", base_codec::json_str(k)))
+    reads.push(("SELECT id FROM chat WHERE station = ? AND session = ? AND archived = 1 AND archived_mark = 1", base_codec::json_str(k)))
+  }
+  let seen : Array[String] = []
+  for read in reads {
+    match db.all(read.0, params=[base_codec::json_str(station), read.1]) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(rs) => {
+        for r in rs {
+          let id = sql::col_text(r, 0)
+          if !seen.contains(id) { seen.push(id) }
+        }
+      }
+    }
+  }
+  sql::SqlResult::Ok(seen.length())
+}
+
+/// The archived rows of a station its search found that its window does not have (`stationArchivedByIds`,
+/// `stationArchivedByThreads`), put in the window in its order: newest first by when archived, then place and id.
+fn archive_found_rows(db : sql::Sql, station : String, window : Array[Array[base_codec::Json]], hits : Map[String, String]) -> sql::SqlResult[Array[Array[base_codec::Json]]] {
+  if hits.length() == 0 {
+    return sql::SqlResult::Ok(window)
+  }
+  let ids : Array[String] = []
+  let threads : Array[Int64] = []
+  for r in window {
+    ids.push(sql::col_text(r, 0))
+    match sql::col_opt_int64(r, 1) { Some(t) => threads.push(t); None => () }
+  }
+  let miss_ids : Array[base_codec::Json] = []
+  let miss_threads : Array[base_codec::Json] = []
+  for k in hits.keys() {
+    if k.starts_with("c:") {
+      let id = k.slice(2, k.length())
+      if !ids.contains(id) { miss_ids.push(base_codec::json_str(id)) }
+    } else if k.starts_with("t:") {
+      match base_codec::parse_int64_str(k.slice(2, k.length())) {
+        Some(t) => if !threads.contains(t) { miss_threads.push(base_codec::json_int64(t)) }
+        None => ()
+      }
+    }
+  }
+  let out = window.copy()
+  let cols = "SELECT c.id, c.thread, c.archived_at, c.session, c.title, " +
+  "CASE json_type(c.json, '$.last.text') WHEN 'text' THEN json_extract(c.json, '$.last.text') END, " +
+  "CASE json_type(c.json, '$.archived.by') WHEN 'text' THEN json_extract(c.json, '$.archived.by') END, " +
+  "json_type(c.json, '$.archived.alone') IS 'true', c.ord FROM json_each(?2) AS k CROSS JOIN chat AS c "
+  let reads : Array[(String, Array[base_codec::Json])] = [
+    (cols + "WHERE c.station = ?1 AND c.archived = 1 AND c.id = k.value AND c.archived_mark = 1", miss_ids),
+    (cols + "INDEXED BY chat_thread WHERE c.station = ?1 AND c.thread = k.value AND c.archived = 1 AND c.archived_mark = 1", miss_threads),
+  ]
+  for read in reads {
+    if read.1.length() == 0 {
+      continue
+    }
+    match db.all(read.0, params=[base_codec::json_str(station), base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(read.1)))]) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(rs) => {
+        for r in rs {
+          let id = sql::col_text(r, 0)
+          if ids.contains(id) {
+            continue
+          }
+          ids.push(id)
+          out.push(r)
+          let mut at = out.length() - 1
+          while at > 0 && archive_row_before(out[at], out[at - 1]) {
+            let prev = out[at - 1]
+            out[at - 1] = out[at]
+            out[at] = prev
+            at -= 1
+          }
+        }
+      }
+    }
+  }
+  sql::SqlResult::Ok(out)
+}
+
+/// `archived`'s order: newer first by when archived (none as 0), then place and id.
+fn archive_row_before(a : Array[base_codec::Json], b : Array[base_codec::Json]) -> Bool {
+  let (aa, ba) = (sql::col_opt_int64(a, 2).unwrap_or(0L), sql::col_opt_int64(b, 2).unwrap_or(0L))
+  if aa != ba {
+    return aa > ba
+  }
+  let (ao, bo) = (sql::col_double(a, 8), sql::col_double(b, 8))
+  if ao != bo {
+    return ao < bo
+  }
+  sql::col_text(a, 0) < sql::col_text(b, 0)
+}

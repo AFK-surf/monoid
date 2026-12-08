@@ -40,6 +40,7 @@ struct Batch3FakeDb {
   said : Array[Batch3SaidRow]
   /// The sessions' held details' `jobs`, by `<station>:<key>`.
   detail_jobs : Map[String, String]
+  archive_queries : Array[String]
 }
 
 fn Batch3FakeDb::new() -> Batch3FakeDb {
@@ -61,6 +62,7 @@ fn Batch3FakeDb::new() -> Batch3FakeDb {
     chats: [],
     said: [],
     detail_jobs: Map::new(),
+    archive_queries: [],
   }
   holder.push(db)
   db
@@ -235,9 +237,10 @@ fn Batch3FakeDb::answer(self : Batch3FakeDb, op : String, args : base_codec::Jso
     for c in self.chats { if c.station == b3_p_str(p, 0) && c.archived == 1 { n += 1 } }
     rows.push(base_codec::json_arr([base_codec::json_int(n)]))
   } else if stmt.contains("archived = 1") {
-    // (`db/chat-reads.ts` `archived`: one station's, `?1`, `?2` the most)
+    // (`db/chat-reads.ts` `archived` / `stationArchivedSearch`: one station's, `?1`, last param is limit)
     let st = b3_p_str(p, 0)
-    let lim = b3_p_int(p, 1)
+    self.archive_queries.push(st)
+    let lim = b3_p_int(p, p.length() - 1)
     let found : Array[(Int64, base_codec::Json)] = []
     for i in 0..<self.chats.length() {
       let c = self.chats[i]
@@ -456,6 +459,106 @@ test "Batch 3: search, chatSearch, settings, stationUpdates, archive (archived=1
   assert_eq(j_str(arch_items[0], "id"), "c-arch-new")
   assert_eq(j_str(arch_items[1], "id"), "c-arch-old")
   assert(!base_codec::json_stringify(arch_j).contains("c-live"))
+}
+
+test "Batch 3: archive LIKE patterns, per-station search_cache reuse, and lazy limit formatting" {
+  // Verify LIKE-safe word detection, UTF-16 length sorting (matching JS), escaping, and >256-unit rejection.
+  let (p1, p2, p3) = archive_like_patterns_ssv(["a", "warp", "100%_test", "性能排查", "café"])
+  assert_eq(p1, "%100\\%\\_test%")
+  assert_eq(p2, "%warp%")
+  assert_eq(p3, "%性能排查%")
+  let (u1, u2, u3) = archive_like_patterns_ssv(["café"])
+  assert_eq(u1, "")
+  assert_eq(u2, "")
+  assert_eq(u3, "")
+  let long_sb = StringBuilder::new()
+  for _ in 0..<300 {
+    long_sb.write_string("a")
+  }
+  let (l1, _, _) = archive_like_patterns_ssv([long_sb.to_string()])
+  assert_eq(l1, "")
+
+  let fake = Batch3FakeDb::new()
+  let now_ms = 10000000.to_int64()
+  fake.chats.push(Batch3ChatRow::{
+    station: "ws-1/st-1",
+    archived: 1,
+    id: "a1",
+    thread: Some(11),
+    last_active: now_ms - 1000L,
+    json: "{\"title\":\"WARP alpha\",\"archived\":{\"at\":9999000}}",
+  })
+  fake.chats.push(Batch3ChatRow::{
+    station: "ws-1/st-1",
+    archived: 1,
+    id: "a2",
+    thread: Some(12),
+    last_active: now_ms - 2000L,
+    json: "{\"title\":\"WARP beta\",\"archived\":{\"at\":9998000}}",
+  })
+  fake.chats.push(Batch3ChatRow::{
+    station: "ws-1/st-2",
+    archived: 1,
+    id: "b1",
+    thread: Some(21),
+    last_active: now_ms - 1500L,
+    json: "{\"title\":\"WARP gamma\",\"archived\":{\"at\":9998500}}",
+  })
+  let db = match sql::Sql::open(fake.shell, "b3-arch-search") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(_) => panic("open failed")
+  }
+  let briefs = [
+    StationBrief::{ address: "ws-1/st-1", id: "st-1", name: "S1", emoji: None, icon: None, online: true, updating: false, offline_text: None, reconnecting_text: None, running: 0 },
+    StationBrief::{ address: "ws-1/st-2", id: "st-2", name: "S2", emoji: None, icon: None, online: true, updating: false, offline_text: None, reconnecting_text: None, running: 0 },
+  ]
+  let sc : Map[String, (String, Array[Array[base_codec::Json]])] = Map::new()
+  let mut offset_calls = 0
+  let r1 = match project_archive(db, "ws-1", briefs, now_ms, search_cache=Some(sc), query="warp", limit=1, offset_at=fn(_) { offset_calls += 1; 0 }) {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(_) => panic("archive search 1 failed")
+  }
+  assert_opt_eq(j_opt_int(r1, "total"), Some(3))
+  assert(j_bool(r1, "more"))
+  let d1 = j_arr(r1, "days")
+  assert_eq(d1.length(), 1)
+  assert_eq(j_arr(d1[0], "items").length(), 1)
+  assert_eq(j_str(j_arr(d1[0], "items")[0], "id"), "a1")
+  // offset_at is called once for the 1 shown item and once for now_ms (not for the 2 truncated rows).
+  assert_eq(offset_calls, 2)
+  assert(sc.get("ws-1/st-1").is_some() && sc.get("ws-1/st-2").is_some())
+  assert_eq(fake.archive_queries.length(), 2)
+
+  // Warm repeat with the same query runs zero SQL queries for cached stations.
+  fake.archive_queries.clear()
+  let _ = match project_archive(db, "ws-1", briefs, now_ms, search_cache=Some(sc), query="warp", limit=1) {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(_) => panic("archive search warm failed")
+  }
+  assert_eq(fake.archive_queries.length(), 0)
+
+  // Invalidating st-1 alone re-queries ONLY st-1 while st-2 stays cached.
+  sc.remove("ws-1/st-1")
+  let r2 = match project_archive(db, "ws-1", briefs, now_ms, search_cache=Some(sc), query="warp", limit=5) {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(_) => panic("archive search 2 failed")
+  }
+  assert_eq(fake.archive_queries.length(), 1)
+  assert_eq(fake.archive_queries[0], "ws-1/st-1")
+  assert_opt_eq(j_opt_int(r2, "total"), Some(3))
+  assert(!j_bool(r2, "more"))
+  let items2 = j_arr(j_arr(r2, "days")[0], "items")
+  assert_eq(items2.length(), 3)
+  assert_eq(j_str(items2[0], "id"), "a1")
+  assert_eq(j_str(items2[1], "id"), "b1")
+  assert_eq(j_str(items2[2], "id"), "a2")
+
+  // Clearing the query releases retained search_cache entries.
+  let _ = match project_archive(db, "ws-1", briefs, now_ms, search_cache=Some(sc), query="", limit=5) {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(_) => panic("archive clear failed")
+  }
+  assert_eq(sc.length(), 0)
 }
 
 test "Batch 3: fleet, usage, agentRates, chatJobs, longJobs" {

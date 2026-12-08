@@ -2,7 +2,6 @@
 // they take part in, those that want them and those with something unread; the chat last open in it. Only how many
 // and how urgent goes past a workspace.
 import { decodeComponent } from "../accounts.ts";
-import { failedForViewer } from "../chat-stage.ts";
 import * as decisions from "../decisions.ts";
 import * as format from "../format.ts";
 import { tr, current, type Lang } from "../i18n.ts";
@@ -19,22 +18,29 @@ type J = any;
 const arr = (v: unknown): J[] => arrU(v) ?? [];
 const get = (v: unknown, k: string): J => getU(v, k);
 
-/// The workspaces' ids, as the accounts' `/v1/me` list them.
+/// The workspaces' ids, as the accounts' `/v1/me` list them: each once, where the first account to list it lists it (a
+/// workspace two accounts signed in here share is its owner's alone, `recomputeOwners`, and counted once in the badge).
 export function workspaceIds(workspaces: J): string[] {
+  const seen = new Set<string>();
   return arr(workspaces)
     .flatMap((a) => arr(get(a, "workspaces")))
-    .flatMap((w) => (typeof get(w, "id") === "string" ? [w.id as string] : []));
+    .flatMap((w) => {
+      const id = get(w, "id");
+      if (typeof id !== "string" || seen.has(id)) return [];
+      seen.add(id);
+      return [id];
+    });
 }
 
-/// What a chat's row asks of its person: alert when an agent of a chat they started (or, a row that does not say who
-/// started it, take part in) went wrong, done when it is unread with nobody at work. A row waiting for someone is
-/// counted by whom it waits for (`decisions.forViewer`), not here: an agent needing whoever started a chat of someone
-/// else's waits for them.
+/// What a chat's row asks of its person besides a card or need of theirs (decisions.attention with what it asks left
+/// out, as though let go): alert when an agent of a chat they started (or, a row that does not say who started it, take
+/// part in) went wrong, done when it is unread with nobody at work. A row waiting for someone is counted by whom it
+/// waits for (`decisions.forViewer`), not here: an agent needing whoever started a chat of someone else's waits for
+/// them. With no viewer (`me` null: the `chat.tone` column, db/account.ts), what any viewer's could be, so the rows
+/// found by it hold every one the bell counts.
 export function rowTone(row: J, me: J = null): string | null {
-  if (get(row, "mine") !== true) return null;
-  const state = present.rowState(arr(get(row, "agents")));
-  if (state === "failed") return failedForViewer(row, me) ? "alert" : null;
-  return get(row, "unread") === true && state !== "run" && state !== "block" ? "done" : null;
+  const a = decisions.attention(row, me, present.rowState(arr(get(row, "agents"))), false);
+  return a === "alert" || a === "done" ? a : null;
 }
 
 /// A failure of a chat's (its row's tone alert), as 待处理 names it to be let go (`failsGone`): the chat, and when its
@@ -188,8 +194,10 @@ function rowMade(station: string, row: J, me: J): RowMade {
   const kept = isObject(row) ? rowsMade.get(row) : undefined;
   if (kept !== undefined && kept.station === station && kept.id === id && kept.email === email && kept.lang === lang) return kept;
   work.marked++;
-  const d = decisions.forViewer(row, me);
-  const tone = rowTone(row, me);
+  // (one rule with the sidebar's mark: decisions.attention; what it is once answered from here, rowTone)
+  const shown = decisions.attention(row, me);
+  const d = shown === "wait" ? decisions.forViewer(row, me) : null;
+  const tone = shown === "alert" || shown === "done" ? shown : d !== null ? rowTone(row, me) : null;
   const agents = arr(get(row, "agents"));
   const made: RowMade = {
     station,
@@ -252,7 +260,11 @@ export function workspaceMark(views: Views, local: Local, id: string, prefs: J):
     const waits = made.asks && !(typeof thread === "number" && local.answered(address, thread, typeof made.seq === "number" ? made.seq : 0));
     const unsent = typeof thread === "number" ? unsentIn.get(address)?.get(thread) : undefined;
     if (unsent !== undefined) unsentSaid.add(`${address} ${thread}`);
-    const asked = unsent !== undefined ? "alert" : waits ? "wait" : made.tone;
+    // A chat they silenced (`chat.mute`) wants them only for what asks them by name: a card or need of theirs, a
+    // message of theirs that did not go. Its unread and its failures are not counted, on the badge or in 待处理 (its
+    // own row still says them); notices.ts tells none of it.
+    const muted = get(row, "muted") === true;
+    const asked = unsent !== undefined ? "alert" : waits ? "wait" : muted ? null : made.tone;
     // a failure let go (忽略) wants them no more, here or in 待处理, until the chat fails again
     const failure = asked === "alert" && unsent === undefined ? made.failure : null;
     const tone = failure !== null && gone.has(failure) ? null : asked;
@@ -269,7 +281,7 @@ export function workspaceMark(views: Views, local: Local, id: string, prefs: J):
     if (tone === "alert" || tone === "wait" || (!seen && tone === "done")) fresh[tone === "done" ? "unread" : tone]++;
     const byPerson = !seen && tone === "done" && made.byPerson;
     if (byPerson) said++;
-    else if (made.block) elsewhere++;
+    else if (made.block && !muted) elsewhere++;
     // 待处理 (`items`), of what the badge counts: its failures until they run again, are archived or let go, read or
     // not (a chat read is still broken: pengxiao, 2026-10-28), as the workspace's mark counts them; its cards and needs
     // until answered or let go, looked at or not (2026-11-16: one looked at and not answered left the list while the

@@ -957,10 +957,20 @@ export class Accounts {
     if (!runtime) return null;
     const workspaceAll = config.profiles.filter((p) => p.runtimes.includes(runtime) && this.allows(key, p));
     const [all, keptProfiles] = this.poolFor(row, workspaceAll);
+    const liveCheckOmitsModel = (p: Profile): boolean => {
+      // Closed-catalog runtimes (Antigravity ACP) strictly resolve models against each account's live availableModels;
+      // skipping accounts whose last ok check already omits the model avoids spawning doomed processes while preserving
+      // P2-2 unlisted custom-model failover on open-catalog runtimes like Codex.
+      if (runtime !== "agy" || !row.model) return false;
+      const chk = this.health(p.id).check;
+      if (chk?.state !== "ok" || !Array.isArray(chk.models) || chk.models.length === 0) return false;
+      return !runs({ ...p, models: chk.models }, row.model);
+    };
     const candidates = all.filter(
       (p) =>
         !excluded.has(p.id) &&
         fitsModel(all, p, row.model) &&
+        !liveCheckOmitsModel(p) &&
         !this.isModelUnsupported(p.id, row.model) &&
         this.can(p.id, row.model) &&
         !this.toolsOutOf(p.id, runtime),

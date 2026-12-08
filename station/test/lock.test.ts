@@ -185,6 +185,24 @@ test("a person's own devices: an admin puts in only their first; one put in unde
   assert.equal(s.devices.get(again.hex)?.own, true);
 });
 
+test("a device moved to another person's name is not kept theirs: own is kept only for the same person with the same key", () => {
+  const w = workspace();
+  let s = w.state;
+  const step = (kind: string, body: unknown, by: Key) => (s = apply(s, signed(after(s, kind, body), by), 2000));
+  // bob (an admin) relabels alice's own device, its key unchanged: still hers.
+  step("device", { id: w.alice.base.hex, sub: "alice", kind: "app", label: "alice's phone", sign_key: w.alice.signer.id }, w.bob.signer);
+  assert.equal(s.devices.get(w.alice.base.hex)?.own, true);
+  // bob moves his own device, its id and key unchanged, to alice's name (the owner): in the lock, not hers.
+  step("device", { id: w.bob.base.hex, sub: "alice", kind: "app", label: "alice?", sign_key: w.bob.signer.id }, w.bob.signer);
+  assert.equal(s.devices.get(w.bob.base.hex)?.sub, "alice");
+  assert.equal(s.devices.get(w.bob.base.hex)?.own, false);
+  // What it signs changes nothing an owner's own device would: no owner made, the lock not turned off.
+  step("member", { sub: "bob", email: "b@x", role: "owner" }, w.bob.signer);
+  assert.equal(s.members.get("bob")?.role, "admin");
+  step("disable", {}, w.bob.signer);
+  assert.equal(s.disabled, false);
+});
+
 test("an entry follows the head it names, signed as it is", () => {
   const w = workspace();
   const e = signed(after(w.state, "station", { key: ed().hex, name: "new" }), w.alice.signer);
@@ -978,7 +996,7 @@ test("a hello bringing its person's own lock is let in on it where its member bo
   assert.throws(() => inLockBringing(cloud, admitted(phone.base), "member", endpoint, { lock: { person: before } }), LockRefusal);
   // The station says what it knows, for a device to ask before it writes such an entry.
   const viewer = admitted(first.base).viewer;
-  assert.deepEqual((lockRoute(cloud, "GET", [], Buffer.alloc(0), viewer)[1] as { takes: string[] }).takes, ["person"]);
+  assert.deepEqual((lockRoute(cloud, "GET", [], Buffer.alloc(0), viewer)[1] as { takes: string[] }).takes, ["person", "settings"]);
   // Told a device was taken off before anyone brings the chain, and after a restart it remembers.
   const next = [...chain];
   entry(next, "device", { key: phone.key.id, id: phone.base.hex, label: "phone" }, first.key);

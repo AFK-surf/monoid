@@ -126,6 +126,7 @@ export type ClientMetricsView = {
   empty: boolean;
   numbers: Relay["numbers"];
   ticks: Relay["ticks"];
+  sync?: MetricsSection;
   local: MetricsSection;
   network: MetricsSection;
 };

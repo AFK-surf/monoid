@@ -347,6 +347,8 @@ fn runtime_make_refresh_host(
         persist_accounts_doc(sess.db, sess.core)
         emit_account_switch_refresh(sess)
       } else if invalidated {
+        // (what this phone's adb kept of it let go of: `adb_account_left`)
+        slot_dev(sess).core.adb_account_left(inv_sub)
         persist_accounts_doc(sess.db, sess.core)
         emit_topic_refresh(sess, "accounts")
         // (its sign-ins' page told it is signed out, `routing.ts`)
@@ -367,7 +369,8 @@ fn runtime_make_refresh_host(
 /// Shared production OAuth token refresh path aligned 1:1 with TS `accounts.ts:299, 398-419, 581-606, 641-681`:
 /// - Uses `sess.refresh_coord` (`AccountRefreshCoordinator`) serialized in-process under exclusive `<dir>/.core.lock`.
 /// - Pre-request `#adoptStored` reads disk BEFORE sending `POST /v1/auth/refresh`.
-/// - 200 write-back persists rotated tokens BEFORE advancing memory; 401 CAS removes only the matching
+/// - 200 write-back writes rotated tokens down, then advances memory, which keeps them for this run where the write
+///   failed (written again on the next refresh); 401 CAS removes only the matching
 ///   session tuple (preserving siblings) and switches active runtime to unauthenticated `:memory:`.
 /// - Preserves all sibling accounts; NEVER installs a sibling account's token into active `sess.cloud`!
 /// - NEVER bumps station `cred_epoch`.
@@ -484,12 +487,15 @@ fn handle_cloud_sync_call(sess : RuntimeSession, id : Int64, params : base_codec
   let mounted_sid = session_now(sess, mounted_sub)
   let req_session_gen = sess.session_gen
   let captured_bearer_gen = sess.bearer_gen
+  // (waited on where the status page shows what the device waits on, as `cloud.ts` `#status.begin(CLOUD, ...)`)
+  let waiting = sess.core.status_cloud_begin("GET", "/v1/me")
   let _ = sess.core.rt.fork_quiet_named("runtime:cloud.sync", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
     sync::fetch_me_structured_k(
       sess.sh,
       req_origin,
       eff_token,
       fn(ex : effect::Exit[Result[sync::CloudMe, sync::CloudHttpError]]) -> Unit {
+        sess.core.status_cloud_end(waiting, 0L)
         if sess.session_gen != req_session_gen || sess.core.membership.is_session_invalidated() {
           emit_call_err(id, "session_invalidated", "session invalidated during cloud.sync")
           fk(effect::Exit::Succeeded(()))

@@ -459,6 +459,12 @@ pub(crate) fn relay_config(url: &RelayUrl, entries: impl IntoIterator<Item = Rel
     }
 }
 
+/// Milliseconds said in `a[key]`; none where it is not said (or null).
+fn ms_of(a: &Value, key: &str) -> Result<Option<u32>, String> {
+    let Some(ms) = a.get(key).filter(|v| !v.is_null()) else { return Ok(None) };
+    ms.as_u64().and_then(|ms| u32::try_from(ms).ok()).map(Some).ok_or_else(|| format!("{key}: expected milliseconds, not {ms}"))
+}
+
 /// A relay token said in `a[key]`: a non-empty string, else none.
 fn token_of(a: &Value, key: &str) -> Option<String> {
     a.get(key).and_then(Value::as_str).filter(|t| !t.is_empty()).map(str::to_string)
@@ -692,6 +698,8 @@ impl Inner {
         // (its mesh scopes' endpoints carry it too, handed on to their own keys)
         kept.mesh.set_relay_token(&key, relay_token.clone()).await;
         let congestion = a.get("congestion").and_then(Value::as_str).unwrap_or("bbr");
+        // Off unless said: every path keeps `transport`'s timing.
+        let backup_timing = mesh_transport::backup_timing::backup_timing(ms_of(a, "backupKeepAliveMs")?, ms_of(a, "backupIdleMs")?)?;
         // (made again for each try: a bind consumes it)
         let builder = || -> Result<iroh::endpoint::Builder, String> {
             let key = key.clone();
@@ -705,9 +713,14 @@ impl Inner {
                 .relay_mode(if relays.is_empty() { RelayMode::Disabled } else { RelayMode::Custom(relay_map.clone()) })
                 // Home on every relay at once, each path kept alive each second and given up after 3 s of silence: one
                 // connection to a station goes through every relay it is on, and on through another as one goes (the
-                // station's mesh addon: PATH_KEEP_ALIVE, PATH_IDLE).
+                // station's mesh addon: PATH_KEEP_ALIVE, PATH_IDLE). Every relay has its own home transport, so
+                // net_report's HTTPS `/ping` and captive-portal probes are redundant (matching `client/iroh-wasm`).
                 .home_on_every_relay()
+                .net_report_config(iroh::NetReportConfig::minimal())
                 .transport_config(transport(congestion)?);
+            if let Some((keep_alive, idle)) = backup_timing {
+                builder = builder.backup_path_timing(keep_alive, idle);
+            }
             if should_disable_portmapper(std::env::consts::OS) {
                 builder = builder.portmapper_config(iroh::endpoint::PortmapperConfig::Disabled);
             }

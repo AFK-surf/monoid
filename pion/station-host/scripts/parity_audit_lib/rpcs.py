@@ -17,6 +17,7 @@ on that variant (`parsed_not_consumed` lists those that none does)."""
 from __future__ import annotations
 
 import collections
+import functools
 import re
 from pathlib import Path
 from typing import Any, Iterable
@@ -38,6 +39,8 @@ _HUB_OUT_CONNECTOR = re.compile(r'\b(?:hub_)?connector_ask\s*\([^;\n]*"([a-z][a-
 _TS_TYPE_FIELD = re.compile(r'(?:\btype|["\']type["\'])\s*:\s*["\']([a-z][a-z.]*)["\']')
 _DOTTED = re.compile(r'"[a-z][A-Za-z0-9_-]*\.[A-Za-z0-9_.-]*"')
 _SERVE = re.compile(r"\.serve\(\s*(\[[^\]]*\]|[A-Za-z_]\w*(?:\(\))?)")
+_LET_ARR = re.compile(r"\blet\s+([A-Za-z_]\w*)(?:\s*:\s*[^=;\n]+)?\s*=\s*(\[[^\]]*\])")
+_FN_ARR = re.compile(r"\bfn\s+([A-Za-z_]\w*)\s*\(\s*\)\s*->\s*Array\[String\]\s*\{([^{}]*)\}")
 
 # Verified non-station Hub protocol frames (`role: "waker"` / `"client"` only; never sent or received by a station).
 # Any other frame in hub-protocol.ts is audited fail-closed and never silently exempted as `other_role`.
@@ -81,16 +84,26 @@ def _kind_of(source: str, name: str) -> str:
     return "peer_rpc"
 
 
+@functools.lru_cache(maxsize=2048)
+def _scan_node_served_file(source: str, raw: str) -> tuple[str, ...]:
+    if PLATFORM_FILES.search(source):
+        return ()
+    text = blank_comments(raw, ts=True)
+    names: list[str] = []
+    seen: set[str] = set()
+    for m in _TS_SERVED.finditer(text):
+        name = m.group(1) or m.group(2)
+        if NOT_METHOD.search(name) or name in seen:
+            continue
+        seen.add(name)
+        names.append(name)
+    return tuple(names)
+
+
 def node_served(files: Iterable[tuple[str, str]]) -> dict[str, dict[str, Any]]:
     out: dict[str, dict[str, Any]] = {}
     for source, raw in files:
-        if PLATFORM_FILES.search(source):
-            continue
-        text = blank_comments(raw, ts=True)
-        for m in _TS_SERVED.finditer(text):
-            name = m.group(1) or m.group(2)
-            if NOT_METHOD.search(name):
-                continue
+        for name in _scan_node_served_file(source, raw):
             row = out.setdefault(name, {"method": name, "kind": _kind_of(source, name), "sources": []})
             if source not in row["sources"]:
                 row["sources"].append(source)
@@ -128,6 +141,72 @@ def _taken(exact: dict[str, list[str]], parsed: list[tuple[str, str, str]], meth
         parsed.append((method, f, vm.group(2)))
 
 
+@functools.lru_cache(maxsize=2048)
+def _scan_pion_served_file(
+    f: str, raw: str
+) -> tuple[
+    tuple[str, ...],
+    tuple[tuple[str, str], ...],
+    tuple[str, ...],
+    tuple[str, ...],
+    tuple[str, ...],
+    tuple[str, ...],
+    tuple[str, ...],
+]:
+    if not _DOTTED.search(raw) and not _HUB_FILE.search(f):
+        return ((), (), (), (), (), (), ())
+    clean = blank_comments(raw, ts=False)
+    exact_d: dict[str, list[str]] = collections.defaultdict(list)
+    parsed_l: list[tuple[str, str, str]] = []
+    for m in _PION_ARM.finditer(clean):
+        _taken(exact_d, parsed_l, m.group(1) or m.group(2), f, clean, m.end())
+    for m in _PION_EQ.finditer(clean):
+        _taken(exact_d, parsed_l, m.group(1), f, clean, m.end())
+    serve_local: list[str] = []
+    serve_unresolved: list[str] = []
+    for m in _SERVE.finditer(clean):
+        ref = m.group(1)
+        names = _array_names(clean, ref)
+        if names:
+            serve_local.extend(names)
+        else:
+            serve_unresolved.append(ref)
+    hl: list[str] = []
+    hd: list[str] = []
+    hhd: list[str] = []
+    if _HUB_FILE.search(f):
+        for m in _HUB_OUT_TYPE.finditer(clean):
+            hl.append(m.group(1))
+        for m in _HUB_OUT_CONNECTOR.finditer(clean):
+            hl.append(m.group(1))
+        for m in _HUB_ARM.finditer(clean):
+            hd.append(m.group(1) or m.group(2) or m.group(3))
+        if f.startswith("pion/station-host/"):
+            for m in _HUB_MATCH_ARM.finditer(clean):
+                hhd.append(m.group(1) or m.group(2))
+    return (
+        tuple(exact_d.keys()),
+        tuple((method, variant) for method, _f, variant in parsed_l),
+        tuple(serve_local),
+        tuple(serve_unresolved),
+        tuple(hl),
+        tuple(hd),
+        tuple(hhd),
+    )
+
+
+@functools.lru_cache(maxsize=2048)
+def _scan_pkg_arrays(raw: str) -> tuple[tuple[tuple[str, tuple[str, ...]], ...], tuple[tuple[str, tuple[str, ...]], ...]]:
+    clean = blank_comments(raw, ts=False)
+    lets: dict[str, tuple[str, ...]] = {}
+    for m in _LET_ARR.finditer(clean):
+        lets.setdefault(m.group(1), tuple(re.findall(r'"([^"]+)"', m.group(2))))
+    fns: dict[str, tuple[str, ...]] = {}
+    for m in _FN_ARR.finditer(clean):
+        fns.setdefault(m.group(1), tuple(re.findall(r'"([^"]+)"', m.group(2))))
+    return (tuple(lets.items()), tuple(fns.items()))
+
+
 def pion_served(files: Iterable[tuple[str, str]]) -> dict[str, Any]:
     exact: dict[str, list[str]] = collections.defaultdict(list)
     listed: dict[str, list[str]] = collections.defaultdict(list)
@@ -137,21 +216,38 @@ def pion_served(files: Iterable[tuple[str, str]]) -> dict[str, Any]:
     hub_host_dispatch: dict[str, list[str]] = collections.defaultdict(list)
     parsed: list[tuple[str, str, str]] = []  # (method, file, enum variant it is only turned into)
     texts = list(files)
-    by_pkg_parts: dict[str, list[str]] = collections.defaultdict(list)
+    by_pkg_let: dict[str, dict[str, tuple[str, ...]]] = collections.defaultdict(dict)
+    by_pkg_fn: dict[str, dict[str, tuple[str, ...]]] = collections.defaultdict(dict)
     for f, raw in texts:
         if ": Array[String]" in raw:
-            by_pkg_parts[f.split("/src/")[0]].append(raw)
-    by_pkg = {k: blank_comments("\n".join(v), ts=False) for k, v in by_pkg_parts.items()}
+            pkg = f.split("/src/")[0]
+            f_lets, f_fns = _scan_pkg_arrays(raw)
+            pkg_let = by_pkg_let[pkg]
+            for name, vals in f_lets:
+                pkg_let.setdefault(name, vals)
+            pkg_fn = by_pkg_fn[pkg]
+            for name, vals in f_fns:
+                pkg_fn.setdefault(name, vals)
     for f, raw in texts:
-        if not _DOTTED.search(raw) and not _HUB_FILE.search(f):
-            continue
-        clean = blank_comments(raw, ts=False)
-        for m in _PION_ARM.finditer(clean):
-            _taken(exact, parsed, m.group(1) or m.group(2), f, clean, m.end())
-        for m in _PION_EQ.finditer(clean):
-            _taken(exact, parsed, m.group(1), f, clean, m.end())
-        for m in _SERVE.finditer(clean):
-            names = _array_names(clean, m.group(1)) or _array_names(by_pkg.get(f.split("/src/")[0], ""), m.group(1))
+        f_exact, f_parsed, serve_local, serve_unresolved, f_hl, f_hd, f_hhd = _scan_pion_served_file(f, raw)
+        for method in f_exact:
+            exact[method].append(f)
+        for method, variant in f_parsed:
+            parsed.append((method, f, variant))
+        for n in serve_local:
+            if n.endswith("."):
+                prefixes.append((n, f))
+            else:
+                listed[n].append(f)
+        for ref in serve_unresolved:
+            if ref.startswith("["):
+                names: tuple[str, ...] | list[str] | None = re.findall(r'"([^"]+)"', ref)
+            else:
+                pkg = f.split("/src/")[0]
+                key = ref.rstrip("()")
+                names = by_pkg_let.get(pkg, {}).get(key)
+                if names is None:
+                    names = by_pkg_fn.get(pkg, {}).get(key)
             if names is None:
                 continue
             for n in names:
@@ -159,16 +255,12 @@ def pion_served(files: Iterable[tuple[str, str]]) -> dict[str, Any]:
                     prefixes.append((n, f))
                 else:
                     listed[n].append(f)
-        if _HUB_FILE.search(f):
-            for m in _HUB_OUT_TYPE.finditer(clean):
-                hub_literals[m.group(1)].append(f)
-            for m in _HUB_OUT_CONNECTOR.finditer(clean):
-                hub_literals[m.group(1)].append(f)
-            for m in _HUB_ARM.finditer(clean):
-                hub_dispatch[m.group(1) or m.group(2) or m.group(3)].append(f)
-            if f.startswith("pion/station-host/"):
-                for m in _HUB_MATCH_ARM.finditer(clean):
-                    hub_host_dispatch[m.group(1) or m.group(2)].append(f)
+        for name in f_hl:
+            hub_literals[name].append(f)
+        for name in f_hd:
+            hub_dispatch[name].append(f)
+        for name in f_hhd:
+            hub_host_dispatch[name].append(f)
     # A method a library only turns into an enum variant (`if method == "cmft.dispatch" { return
     # CommaStep::CmftDispatch(…) }`) is served only where something matches on that variant.
     unconsumed: dict[str, list[str]] = collections.defaultdict(list)

@@ -107,8 +107,8 @@ fn build_send_http_body(msg : OutboxMessage) -> Bytes {
 }
 
 /// The entry's words gone up as its file, then the entry sent with that file among its own (`then`, the request as
-/// `dispatch_message` sends it). A refusal (4xx but a station from before parts) takes the entry back as a refused
-/// send does; no answer, or a 5xx, holds it failed to be sent again as its station is reached again.
+/// `dispatch_message` sends it). A refusal (4xx but a station from before parts) keeps the entry failed as a refused
+/// send does (`keep_refused_send`), as does a 5xx; no answer holds it failed to be sent again as its station is reached again.
 fn LocalOutbox::dispatch_inline_upload(
   self : LocalOutbox,
   rt : effect::Runtime,
@@ -134,12 +134,7 @@ fn LocalOutbox::dispatch_inline_upload(
       return
     }
     self.send_failed(msg.station, msg.client_key)
-    let (code, recovery) = parse_station_error(body, status, self.lang, self.origin)
-    let _ = self.remove_queued_message_in_thread(msg.station, msg.thread, msg.client_key)
-    let burst = sql::Burst::new(self.db)
-    let _ = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] { self.write_thread_outbox_in_burst(b, msg.station, msg.thread) })
-    self.outbox.tell(CoreEvent::OverlayRolledBack(msg.station, msg.client_key, "chat.send", code, recovery))
-    self.pump_thread(rt, msg.station, msg.thread)
+    self.keep_refused_send(rt, msg, status, body)
   }
   // (up: the file among the entry's own, its uploads done, kept so; the words kept by the file's path; then sent)
   let uploaded = fn(file : base_codec::Json) -> Unit {
@@ -203,8 +198,8 @@ fn LocalOutbox::dispatch_inline_upload(
       UploadOut::Refused(status, body) => refused(status, body)
       UploadOut::Failed(status, body) =>
       if status > 0 {
-        let (code, hint) = parse_station_error(body, status, self.lang, self.origin)
-        failed(code, hint, station_error_code(body))
+        // (answered: failed as the station said, sent again by the person alone)
+        refused(status, body)
       } else {
         failed("upload", network_error_hint(msg.station), None)
       }
@@ -575,6 +570,7 @@ fn LocalOutbox::dispatch_uploads(self : LocalOutbox, rt : effect::Runtime, msg :
           let burst = sql::Burst::new(self.db)
           let _ = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] { self.write_thread_outbox_in_burst(b, msg.station, msg.thread) })
           self.outbox.tell(CoreEvent::OverlayRolledBack(msg.station, msg.client_key, "chat.send", e.code, e.message))
+          self.pump_thread(rt, msg.station, msg.thread)
         }
       }
     }

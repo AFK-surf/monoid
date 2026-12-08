@@ -147,11 +147,11 @@ test "remote-username-resilience parity: card choices and author helper fall bac
     Err("PeerGone")
   })
   debug_assert(
-    resolve_delivery_author("ou_lin", failing_lookup) == "ou_lin",
-    "resolve_delivery_author falls back to raw author id on PeerGone",
+    resolve_choice_author("ou_lin", failing_lookup) == "ou_lin",
+    "resolve_choice_author falls back to raw author id on PeerGone",
   )
 
-  match choices(db, base_codec::json_str(session_key), resolve_author=failing_lookup) {
+  match choices(db, base_codec::json_str(session_key), 1796000001000L, resolve_author=failing_lookup) {
     Ok((prefix, rows)) => {
       debug_assert(rows.length() == 1, "one untold card choice")
       debug_assert(prefix.contains("ou_lin"), "choice fallback author id preserved: " + prefix)
@@ -256,7 +256,7 @@ test "remote-username-resilience parity: live WaitPool async userName plane look
   let lookup_cached = Some(fn(u : String) -> Result[Option[String], String] {
     Ok(remote_meta_cache_get_user_name(connect_id, u))
   })
-  match choices(db, keyarg, resolve_author=lookup_cached) {
+  match choices(db, keyarg, 1796000001000L, resolve_author=lookup_cached) {
     Ok((prefix, _)) => debug_assert(prefix.contains("ou_lin") && prefix.contains("Ship it"), "falls back to raw viewer id: " + prefix)
     Err(e) => panic("choices failed: " + e)
   }
@@ -280,7 +280,7 @@ test "remote-username-resilience parity: live WaitPool async userName plane look
   debug_assert(rpc_count[0] == 2, "second plane RPC succeeded after recovery")
   debug_assert(!remote_meta_prepare_choices(db, keyarg, stop, dir, "ws1", connect_id, box), "cache hit does not defer")
   debug_assert(rpc_count[0] == 2, "cache hit issues 0 extra RPCs")
-  match choices(db, keyarg, resolve_author=lookup_cached) {
+  match choices(db, keyarg, 1796000001000L, resolve_author=lookup_cached) {
     Ok((prefix, _)) => debug_assert(prefix.contains("Remote Lin") && prefix.contains("Ship it"), "resolved name from WaitPool cache: " + prefix)
     Err(e) => panic("choices after recovery failed: " + e)
   }
@@ -343,7 +343,7 @@ test "remote-username-resilience parity: pending_turns batch with two untold cho
   let keyarg = base_codec::json_str(session_key)
 
   // 1. Peer offline: first prepare_and_format_choices defers once (1 job for deduplicated viewer).
-  match prepare_and_format_choices(db, owner, keyarg, connect_id, "ws1") {
+  match prepare_and_format_choices(db, owner, keyarg, connect_id, "ws1", 1796000005000L) {
     Ok(None) => ()
     _ => panic("expected first batch call to defer to WaitPool")
   }
@@ -359,10 +359,10 @@ test "remote-username-resilience parity: pending_turns batch with two untold cho
   }
 
   // Second call MUST NOT loop: both choices proceed with raw viewer fallback and can be marked told.
-  match prepare_and_format_choices(db, owner, keyarg, connect_id, "ws1") {
+  match prepare_and_format_choices(db, owner, keyarg, connect_id, "ws1", 1796000005000L) {
     Ok(Some((prefix, told))) => {
       debug_assert(told.length() == 2, "both choices returned in batch, got " + told.length().to_string())
-      debug_assert(prefix.contains("ou_lin chose Option A") && prefix.contains("ou_lin chose Option B"), "both choices fall back to ou_lin: " + prefix)
+      debug_assert(prefix.contains("by=\"ou_lin\"") && prefix.contains("Chosen: Option A") && prefix.contains("Chosen: Option B"), "both choices fall back to ou_lin: " + prefix)
     }
     Ok(None) => panic("regression: two choices by same viewer caused infinite defer loop on PeerGone")
     Err(e) => panic("prepare_and_format_choices failed: " + e)
@@ -377,7 +377,7 @@ test "remote-username-resilience parity: pending_turns batch with two untold cho
     ).is_ok(),
     "seed batch 2 choice",
   )
-  match prepare_and_format_choices(db, owner, keyarg, connect_id, "ws1") {
+  match prepare_and_format_choices(db, owner, keyarg, connect_id, "ws1", 1796000005000L) {
     Ok(None) => ()
     _ => panic("expected batch 2 to defer to WaitPool (PeerGone not negatively cached)")
   }
@@ -392,10 +392,10 @@ test "remote-username-resilience parity: pending_turns batch with two untold cho
     Ok(Some(_)) => ()
     _ => panic("expected batch 2 wake")
   }
-  match prepare_and_format_choices(db, owner, keyarg, connect_id, "ws1") {
+  match prepare_and_format_choices(db, owner, keyarg, connect_id, "ws1", 1796000005000L) {
     Ok(Some((prefix, told))) => {
       debug_assert(told.length() == 1, "1 choice in batch 2")
-      debug_assert(prefix.contains("Remote Lin chose Option C"), "resolved Remote Lin in pending_turns path: " + prefix)
+      debug_assert(prefix.contains("by=\"Remote Lin (ou_lin)\"") && prefix.contains("Chosen: Option C"), "resolved Remote Lin in pending_turns path: " + prefix)
     }
     _ => panic("expected batch 2 to resolve Remote Lin")
   }
@@ -403,7 +403,7 @@ test "remote-username-resilience parity: pending_turns batch with two untold cho
   // 3. Real route change via remote_connect_moved -> remote_connect_moved_locked invalidates cache & drops stale inflight writeback.
   debug_assert(remote_connect_moved(dir, connect_id, "ws1", "st-origin-2", "st-here").is_ok(), "real remote_connect_moved updates route")
   debug_assert(remote_meta_cache_get_user_name(connect_id, "ou_lin") is None, "remote_connect_moved invalidated existing cache")
-  match prepare_and_format_choices(db, owner, keyarg, connect_id, "ws1") {
+  match prepare_and_format_choices(db, owner, keyarg, connect_id, "ws1", 1796000005000L) {
     Ok(None) => ()
     _ => panic("expected defer after remote_connect_moved")
   }
@@ -442,8 +442,8 @@ test "remote-username-resilience parity: pending_turns batch with two untold cho
   }
   debug_assert(redelivered[0], "take_actor_request must auto-trigger deliver on full-mailbox Lease")
   debug_assert(!remote_meta_take_redeliver(dir), "redeliver flag cleared after take_actor_request")
-  match prepare_and_format_choices(db, owner, keyarg, connect_id, "ws1") {
-    Ok(Some((prefix, _))) => debug_assert(prefix.contains("NonBlocking Name chose Option C"), "auto-redelivered after Lease drain: " + prefix)
+  match prepare_and_format_choices(db, owner, keyarg, connect_id, "ws1", 1796000005000L) {
+    Ok(Some((prefix, _))) => debug_assert(prefix.contains("by=\"NonBlocking Name (ou_lin)\"") && prefix.contains("Chosen: Option C"), "auto-redelivered after Lease drain: " + prefix)
     _ => panic("expected batch delivery after Lease drain")
   }
 
@@ -518,7 +518,7 @@ test "remote-username-resilience parity: live deliver_pending_with resolves migr
   owner.active.set(session_key, Running::{
     progress_post: false, pending: None, tried: [], profile: "cc", prompt: "",
     steerable: true, input: input_box, unread: false, held: Map::new(), next_held: 0,
-    stop: host_runtime::CancelToken::new(), turn: "t-1", thread_id: 9L, trigger_ts: "om_9",
+    stop: host_runtime::CancelToken::new(), turn: "t-1", thread_id: 9L, trigger_ts: "om_9", opening: false,
   })
   remote_meta_bind_runtime(dir, pool, Some(plane))
 
@@ -531,6 +531,7 @@ test "remote-username-resilience parity: live deliver_pending_with resolves migr
       fn(_r : Map[String, base_codec::Json], _k : String, _rt : String, _p : String, _pin : Bool) -> Bool { true },
       fn(_tids : Array[Int64]) -> Unit { () },
       fn(_b : InputBatch, _r : Map[String, base_codec::Json], _k : String, _ka : base_codec::Json, _th : Option[String], _pr : String, _pi : PendingInput, _nw : String) -> Result[Bool, String] { Ok(true) },
+      1796000005000L,
     )
   }
 
@@ -545,11 +546,11 @@ test "remote-username-resilience parity: live deliver_pending_with resolves migr
     Ok(base_codec::json_obj([("result", base_codec::json_str("Remote Lin"))]))
   })
 
-  // Pass 2 through real deliver_pending loop: delivers prompt containing "Remote Lin chose Option D" into running.input.
+  // Pass 2 through real deliver_pending loop: delivers prompt containing "Remote Lin (ou_lin)" and "Chosen: Option D" into running.input.
   debug_assert(run_deliver().is_ok(), "deliver_pending pass 2")
   match input_box.try_recv() {
     Ok(Some(prompt)) => {
-      debug_assert(prompt.contains("Remote Lin chose Option D"), "deliver_pending prompt must resolve Remote Lin: " + prompt)
+      debug_assert(prompt.contains("Remote Lin (ou_lin)") && prompt.contains("Chosen: Option D"), "deliver_pending prompt must resolve Remote Lin: " + prompt)
       debug_assert(prompt.contains("run check"), "deliver_pending prompt preserves message: " + prompt)
     }
     _ => panic("expected delivered prompt in running.input on pass 2")
@@ -594,6 +595,7 @@ test "remote-username-resilience parity: live deliver_pending_with resolves migr
       fn(_r : Map[String, base_codec::Json], _k : String, _rt : String, _p : String, _pin : Bool) -> Bool { true },
       fn(_tids : Array[Int64]) -> Unit { () },
       fn(_b : InputBatch, _r : Map[String, base_codec::Json], _k : String, _ka : base_codec::Json, _th : Option[String], _pr : String, _pi : PendingInput, _nw : String) -> Result[Bool, String] { Ok(true) },
+      1796000005000L,
     )
   }
   debug_assert(run_deliver_tiny1().is_ok(), "defer lease batch")
@@ -614,7 +616,7 @@ test "remote-username-resilience parity: live deliver_pending_with resolves migr
   }
   match input_box.try_recv() {
     Ok(Some(prompt)) => {
-      debug_assert(prompt.contains("Lease Redeliver Lin chose Option E"), "Lease drain auto-delivered batch: " + prompt)
+      debug_assert(prompt.contains("Lease Redeliver Lin (ou_lin)") && prompt.contains("Chosen: Option E"), "Lease drain auto-delivered batch: " + prompt)
       debug_assert(prompt.contains("lease check"), "Lease drain preserves message: " + prompt)
     }
     _ => panic("expected automatic delivery after consuming single Lease without third message")
@@ -659,6 +661,7 @@ test "remote-username-resilience parity: live deliver_pending_with resolves migr
       fn(_r : Map[String, base_codec::Json], _k : String, _rt : String, _p : String, _pin : Bool) -> Bool { true },
       fn(_tids : Array[Int64]) -> Unit { () },
       fn(_b : InputBatch, _r : Map[String, base_codec::Json], _k : String, _ka : base_codec::Json, _th : Option[String], _pr : String, _pi : PendingInput, _nw : String) -> Result[Bool, String] { Ok(true) },
+      1796000005000L,
     )
   }
   debug_assert(run_deliver_tiny2().is_ok(), "defer connects batch")
@@ -683,7 +686,7 @@ test "remote-username-resilience parity: live deliver_pending_with resolves migr
   }
   match input_box.try_recv() {
     Ok(Some(prompt)) => {
-      debug_assert(prompt.contains("Connects Redeliver Lin chose Option F"), "Http(Connects) drain auto-delivered batch: " + prompt)
+      debug_assert(prompt.contains("Connects Redeliver Lin (ou_lin)") && prompt.contains("Chosen: Option F"), "Http(Connects) drain auto-delivered batch: " + prompt)
       debug_assert(prompt.contains("connects check"), "Http(Connects) drain preserves message: " + prompt)
     }
     _ => panic("expected automatic delivery after consuming single Http(Connects) without third message")
@@ -694,4 +697,81 @@ test "remote-username-resilience parity: live deliver_pending_with resolves migr
   plane.input.close()
   remote_meta_invalidate(connect_id)
   db.close()
+}
+
+test "remote-username-resilience parity: cross-call REMOTE_META_CACHES and RemoteMetaLookupJob cover userEmail, userOf, and channelName" {
+  let dir = scratch("remote-meta-all-ops")
+  let connect_id = "feishu-allops@st-origin"
+  remote_meta_invalidate(connect_id)
+  let described = base_codec::json_obj([
+    ("kind", base_codec::json_str("feishu")),
+    ("workspace", base_codec::json_str("ws1")),
+    ("team", base_codec::json_str("")),
+  ])
+  debug_assert(remote_connect_learn(dir, connect_id, "st-origin", described).is_ok(), "learn remote connect")
+
+  let fail_flag : Array[Bool] = [true]
+  let flaky_n : Array[Int] = [0]
+  let calls : Array[String] = []
+  let ask = fn(_st : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
+    let op = field(req, "op")
+    let arg0 = match prop(req, "args") {
+      Arr(xs) if xs.length() > 0 => match xs[0] { Str(s) => s; _ => "" }
+      _ => ""
+    }
+    calls.push(op + ":" + arg0)
+    if fail_flag[0] { return Err("PeerGone") }
+    if op == "userEmail" { return Ok(base_codec::json_obj([("result", base_codec::json_str("lin@example.com"))])) }
+    if op == "userOf" { return Ok(base_codec::json_obj([("result", base_codec::json_str("ou_lin"))])) }
+    if op == "channelName" {
+      if arg0 == "oc_flaky" {
+        flaky_n[0] = flaky_n[0] + 1
+        if flaky_n[0] == 1 { return Ok(base_codec::json_obj([("result", base_codec::json_null())])) }
+      }
+      return Ok(base_codec::json_obj([("result", base_codec::json_str("eng-ops"))]))
+    }
+    Ok(base_codec::json_obj([("result", base_codec::json_null())]))
+  }
+
+  // PeerGone degrades to None across all 3 ops without negative caching.
+  debug_assert(remote_connect_meta_lookup_with(dir, "ws1", connect_id, "userEmail", "ou_lin", ask) is None, "PeerGone userEmail")
+  debug_assert(remote_connect_meta_lookup_with(dir, "ws1", connect_id, "userOf", "lin@example.com", ask) is None, "PeerGone userOf")
+  debug_assert(remote_connect_meta_lookup_with(dir, "ws1", connect_id, "channelName", "oc_ops", ask) is None, "PeerGone channelName")
+  debug_assert(calls.length() == 3, "3 RPCs attempted while down")
+
+  // Recovery via production RemoteMetaLookupJob populates cross-call REMOTE_META_CACHES for all 3 ops.
+  fail_flag[0] = false
+  let gen = remote_meta_generation_of(connect_id)
+  let box_res : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(8)
+  let box = match box_res { Ok(b) => b; Err(e) => panic("mailbox: " + e) }
+  let stop = host_runtime::CancelToken::new()
+  for pair in [("userEmail", "ou_lin"), ("userOf", "LIN@example.com"), ("channelName", "oc_ops")] {
+    let (op, arg) = pair
+    let job = RemoteMetaLookupJob::{
+      stop: stop, plane: None, data: dir, ws: "ws1", connect: connect_id,
+      op: op, arg: arg, gen: gen, box: box,
+    }
+    run_remote_meta_lookup_job_with(job, ask)
+  }
+  let after_warm = calls.length()
+  debug_assert(after_warm == 6, "3 recovery RPCs via RemoteMetaLookupJob")
+
+  // Cross-call hits on remote_connect_meta_lookup_with must issue 0 extra RPCs (incl. case-insensitive userOf).
+  debug_assert(remote_connect_meta_lookup_with(dir, "ws1", connect_id, "userEmail", "ou_lin", ask) == Some("lin@example.com"), "cached userEmail")
+  debug_assert(remote_connect_meta_lookup_with(dir, "ws1", connect_id, "userOf", "lin@example.com", ask) == Some("ou_lin"), "cached userOf lowercase")
+  debug_assert(remote_connect_meta_lookup_with(dir, "ws1", connect_id, "channelName", "oc_ops", ask) == Some("eng-ops"), "cached channelName")
+  debug_assert(calls.length() == after_warm, "cross-call cache hits must issue 0 extra RPCs")
+
+  // Transient null channelName is never negatively cached; recovery hit is cached across calls.
+  debug_assert(remote_connect_meta_lookup_with(dir, "ws1", connect_id, "channelName", "oc_flaky", ask) is None, "flaky channelName 1 -> None")
+  debug_assert(remote_connect_meta_lookup_with(dir, "ws1", connect_id, "channelName", "oc_flaky", ask) == Some("eng-ops"), "flaky channelName 2 -> eng-ops")
+  let after_flaky = calls.length()
+  debug_assert(remote_connect_meta_lookup_with(dir, "ws1", connect_id, "channelName", "oc_flaky", ask) == Some("eng-ops"), "flaky channelName cached")
+  debug_assert(calls.length() == after_flaky, "cached flaky channelName issues 0 extra RPCs")
+
+  // Invalidation clears all 4 op caches.
+  remote_meta_invalidate(connect_id)
+  debug_assert(remote_meta_cache_get(connect_id, "userEmail", "ou_lin") is None, "invalidated userEmail")
+  debug_assert(remote_meta_cache_get(connect_id, "userOf", "lin@example.com") is None, "invalidated userOf")
+  debug_assert(remote_meta_cache_get(connect_id, "channelName", "oc_ops") is None, "invalidated channelName")
 }

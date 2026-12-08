@@ -1,29 +1,22 @@
 # Working in `pion/wasm_vm` (for agents)
 
-Pure-Pion WebAssembly interpreter (Core 1.0 + sign-ext + sat-ftoi + bulk-memory): decode and validate, lower to a register IR, run it with fuel. It runs where JIT is not allowed (iOS), so it never maps executable memory.
+The repository's side of its WebAssembly interpreter: the VM itself is `AFK-surf/pion-packages`' `wasm_vm` (Core 1.0 + sign-ext + sat-ftoi + bulk-memory, pure Pion, no JIT, so it runs on iOS), taken at one exact release tag; this workspace holds its spec runner (`packages/wasm_spec`), the benchmark against `wasmi` (`bench`) and the example plugins run on it (`tests/plugin_examples`).
 
 ## Boundaries
 
-- Production code (`packages/wasm_vm`) is pure Pion: no `extern "C"`, no Node/JS, no Rust, no JIT or `PROT_EXEC`. `wasmi` lives only in `bench/wasmi_ref` as a same-machine reference and never becomes a dependency.
-- It is the one Wasm interpreter of the repository: the app runs mini-programs on it (`pion/app/packages/sfbase/src/viz_wasm_vm.pion`, a host over `packages/wasm_vm`'s API and nothing more), and no other decoder, validator or executor of Wasm is written beside it. `packages/wasm_vm` builds with the app's pionc (`pion/app/TOOLCHAIN`) as with this workspace's (`pion/station/TOOLCHAIN`), natively and for `wasm32`, and depends on nothing (no CI job runs its tests under the app's pionc: after a change to it or a bump of `pion/app/TOOLCHAIN`, run `pionc test --release --target wasm32 pion/wasm_vm/packages/wasm_vm` with that pionc); a change to it runs `pion-ui.yml` too and goes out with every app.
-- Do not change `pion/station-host/` or `cloud/` from here.
+- The VM's code is never copied into this repository: a fix or a missing API goes upstream into `pion-packages` and comes back as a new tag. Every user (`pion/app`, `pion/sched`'s `sched_plugin`, `pion/station-host`'s `host_plugins`, this workspace and `tests/plugin_examples`) names the same `wasm_vm-v*` tag, and a bump updates every one of their `pion.lock`s in one change. `wasmi` lives only in `bench/wasmi_ref` as a same-machine reference and never becomes a dependency.
+- It is the one Wasm interpreter of the repository: the app runs mini-programs and workspace plugins' views on it (`pion/app/packages/sfbase/src/viz_wasm_vm.pion` and `plugin_view_host.pion`, hosts over its public API and nothing more), and no other decoder, validator or executor of Wasm is written beside it. A tag is taken only once its own tests pass with the app's pionc (`pion/app/TOOLCHAIN`) as with this workspace's (`pion/station/TOOLCHAIN`), natively and for `wasm32` (run from a `pion-packages` checkout at that tag: `pionc test --release [--target wasm32] packages/wasm_vm`); no CI job here runs them.
+- Do not change `pion/station-host/` or `cloud/` from here, but for a tag bump's `pion.toml` and `pion.lock` lines.
 - `tests/plugin_examples` (a package of its own, outside the workspace: it depends on `pion/plugin_sdk`'s harness, which depends on no engine) runs `pion/plugin_sdk`'s example plugins as their real modules on this VM; `pion-plugin-sdk.yml` runs it for a change to either side.
 
-## Rules the code relies on
+## The spec runner
 
-- The hot `match` in `exec.pion` must stay a QBE jump table: its scrutinee is a plain `Int` local, every arm a single integer literal (no `|`, no named constants) followed by a `// OP_NAME` comment that `ir_test.pion` holds equal to `ir.pion`. Ops that need large constants or rarely run (bit counts, floats, bulk memory, tables) go through `exec_cold`, so the loop keeps `pc`, `fp`, `mem`, `mem_len` and `fuel` in registers.
-- Registers are 8-byte slots read and written through `ld`/`st` at absolute addresses (`ptr_read_f64` on a null base, which QBE inlines; `ptr_read_i64` is a runtime call). An i32/f32 register keeps its value in the low 32 bits with the upper bits unspecified: every i32 reader looks at 32 bits only, and `i64.extend_i32_s` must emit `EXT32_S`.
-- A callee's frame starts at the caller's argument temps; its two link slots (return pc, caller fp) sit right after its parameters, and `RET_V` reads them before writing the result over register 0.
-- Lazy operands (`local.get`, constants) never cross control flow: entering a block, loop or `if` materializes pending local reads.
-- Compile paths allocate nothing per instruction: operands are stack indices, errors go to `FnState.err`/`Reader.err`, and one `FnState` is reused for every function of a module.
-- Every malformed or invalid module ends in `Err` from `compile`, never a panic (`fuzz_test.pion`).
-- Errors keep the spec's stages: `malformed:` from decoding (it wins over a validation error found earlier: `skip_rest`), `invalid:` from validation, `unlinkable:` / `uninstantiable:` from `instantiate`; the spec runner checks the stage and the trap kind.
-- Fuel bounds all work, not just instructions: bulk memory/table ops and `memory.grow` charge before they act, `ENTER` charges the locals it zeroes, a call into another instance runs on the caller's fuel and depth (`cross_call`) and a metered caller never enters unmetered code. `max_call_depth` counts Wasm frames and host re-entries alike, and nested host entries stop at 64 along a whole cross-instance chain (`reentry_left`, native stack). Every preset config starts with finite fuel.
+- The VM's errors keep the spec's stages (`malformed:` from decoding, `invalid:` from validation, `unlinkable:` / `uninstantiable:` from `instantiate`), and `packages/wasm_spec` checks every command's stage and trap kind: a bump whose runner fails is refused, never answered by loosening the runner.
 
 ## Fixtures
 
 - `tests/spec/*.bin` come only from `tests/gen/wast2bundle.py` over the upstream commits in `tests/spec/SOURCES.md`; never edit them by hand.
-- `bench/bench.wasm` and `tests/e2e/plugin.wasm` are the builds of their plugin sources through binaryen `version_125`'s `wasm-opt` (`PION_WASM_OPT`, commands in each source's head); CI fails when they differ, so a bump of `pion/station/TOOLCHAIN` rebuilds them in the same change. `tests/e2e/expected.txt` is `wasmi`'s transcript (`bench/wasmi_ref e2e`) and changes only with the plugin.
+- `bench/bench.wasm` is the build of its plugin source through binaryen `version_125`'s `wasm-opt` (`PION_WASM_OPT`, the command in the source's head); CI fails when they differ, so a bump of `pion/station/TOOLCHAIN` rebuilds it in the same change.
 - Performance claims come from `bench/compare.py` (interleaved runs, every checksum equal to `wasmi`'s) on an idle machine, never from a loaded one.
 
 ## Verify

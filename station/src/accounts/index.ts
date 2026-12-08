@@ -20,7 +20,8 @@ import { CONTEXT_RUNTIMES, contextAsked, contextDefaultOf } from "../sessions/co
 import { noModelsKey } from "../agents/model-servers.ts";
 import { shareRefusal } from "../share/index.ts";
 import { HERMES_MODEL_LIMIT } from "../agents/hermes.ts";
-import { agyAccountFile, agyCompany, agyEmailIn, agyToken, classifyFailure as agyClassifyFailure, type AgyCatalog } from "../agents/agy.ts";
+import { AgyNoCatalog, agyAccountFile, agyCompany, agyEmailIn, agyToken, classifyFailure as agyClassifyFailure, type AgyCatalog } from "../agents/agy.ts";
+import { agyVerify } from "./agy-quota.ts";
 import { expandDevinFusion } from "../agents/devin.ts";
 import { type KiroMethod, kiroAccountFile, kiroMacSessionHome, kiroMethodNoted, noteKiroAccount } from "../agents/kiro.ts";
 import { accountRestricted, RUNTIME_KINDS, runtimeKind, runtimeLabel } from "../agents/runtime.ts";
@@ -2306,6 +2307,8 @@ export class Accounts {
         log.warn("accounts", "could not list Copilot models", { profile: id, error: (e as Error).message });
       }
     }
+    // (an allowance the agy check below read on its way, kept once the check is: `checkStale`)
+    let probedQuota: ProfileQuota | null = null;
     if (profile.runtime === "agy" && (check.state === "ok" || check.state === "unknown") && this.deps.agy?.()) {
       try {
         const agy = this.deps.agy()!;
@@ -2326,9 +2329,33 @@ export class Accounts {
       } catch (e) {
         const error = (e as Error).message;
         check.models = null;
-        if (kind === "subscription" && agyClassifyFailure(error) === "auth") {
+        const verify = kind === "subscription" ? agyVerify(error) : null;
+        if (verify !== null) {
+          const detail = verify !== "" ? tr(lang, "station.quota.agyVerifyAt", { url: verify }) : tr(lang, "station.quota.agyVerify");
+          if (!borrowed(profile)) probedQuota = { state: "blocked", windows: [], detail, checkedAt: this.background.now() };
+          check.state = "failed";
+          check.detail = detail;
+        } else if (kind === "subscription" && agyClassifyFailure(error) === "auth") {
           check.state = "login";
           check.detail = tr(lang, "station.profile.signedOut");
+        } else if (kind === "subscription" && !borrowed(profile) && e instanceof AgyNoCatalog && this.quotaFn) {
+          const generation = this.loginGeneration.get(id) ?? 0;
+          const probed = await this.quotaFn(profile).catch(() => null);
+          if ((this.loginGeneration.get(id) ?? 0) !== generation) throw new Refusal(409, tr(lang, "station.profile.changedRecheck"));
+          if (probed?.signedOut === true) {
+            const { signedOut: _, unanswered: __, recheck: ___, ...asked } = probed;
+            probedQuota = { ...asked, checkedAt: this.background.now() };
+            check.state = "login";
+            check.detail = tr(lang, "station.profile.signedOut");
+          } else if (probed?.state === "blocked") {
+            const { signedOut: _, unanswered: __, recheck: ___, ...asked } = probed;
+            probedQuota = { ...asked, checkedAt: this.background.now() };
+            check.state = "failed";
+            check.detail = probed.detail || tr(lang, "station.profile.agyFailed", { error });
+          } else {
+            check.state = "failed";
+            check.detail = tr(lang, "station.profile.agyFailed", { error });
+          }
         } else {
           check.state = "failed";
           check.detail = tr(lang, "station.profile.agyFailed", { error });
@@ -2395,6 +2422,12 @@ export class Accounts {
     if (this.checkStale(id, order)) return this.checks.get(id) ?? check;
     this.checkKept(id, order);
     this.keepCheck(id, check, false, !stands);
+    // The allowance the agy check read on its way (a verification asked, a login refused), kept with the check it came
+    // with: never one a newer check replaced.
+    if (probedQuota !== null) {
+      this.quotas.set(id, probedQuota);
+      this.#keepQuota(id, probedQuota);
+    }
     // Checks for Kiro, Devin and Agy note `<home>/<runtime>/account.json`: refresh the cached home email now
     // (and upgrade an untouched default placeholder name to that email) instead of waiting for HOMES_EVERY_MS.
     if (kind === "subscription" && !borrowed(profile) && (profile.runtime === "kiro" || profile.runtime === "devin" || profile.runtime === "agy")) {
@@ -2805,9 +2838,21 @@ export class Accounts {
     } else if (planChanged && !signedOut) {
       this.checkTier(profile);
     } else if (signedOut && this.checks.get(id)?.state !== "login") {
-      // Checked before this answers (asked again with its login renewed), so a host lending it says it signed out with
-      // the allowance that found it so, never `ok` from before (share/index.ts `share.status`).
-      await this.check(id, stationLang(), true).catch(() => undefined);
+      if (profile.runtime === "agy" && accessKind(profile) === "subscription") {
+        // `agy -p /usage` already asked Google with its refreshed token and was refused; `agy acp` cannot renew it
+        // further and reports an empty model catalog (`AgyNoCatalog`), so mark the login expired directly while
+        // preserving known models for the pool.
+        const before = this.checks.get(id);
+        this.keepCheck(id, {
+          ...(before ?? { models: null, checkedAt: 0 }),
+          state: "login",
+          detail: read.detail ?? tr(stationLang(), "station.quota.signInExpired"),
+        });
+      } else {
+        // Checked before this answers (asked again with its login renewed), so a host lending it says it signed out with
+        // the allowance that found it so, never `ok` from before (share/index.ts `share.status`).
+        await this.check(id, stationLang(), true).catch(() => undefined);
+      }
     } else if (recheck && this.checks.get(id)?.state === "ok") {
       this.background.spawn(() => this.check(id).catch(() => undefined));
     } else if (

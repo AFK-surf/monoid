@@ -10,6 +10,9 @@
 // (`Host.savedRead`, the host's `kept.read`): a host without it (the web, iOS, this core's runtime as yet) keeps what
 // was fetched, as the TypeScript core does there.
 // The shared `part_bytes` table keeps each file's count. See `drive_kept_counts.pion`.
+// A workspace plugin's module the app runs is kept here too (`plugin`, `cc_plugin_module.pion`): by the account, its
+// workspace and the module's hash, one part whole, the least lately read let go past PLUGINS_MAX, and let go with the
+// account, the workspace or the last registry naming it.
 
 import "base_codec"
 import "sql"
@@ -20,6 +23,8 @@ pub let FILES_MAX : Int64 = 536870912L
 pub let PLAYED_MAX : Int64 = 1610612736L
 /// Files sent up from here.
 pub let SENT_MAX : Int64 = 1073741824L
+/// Workspace plugins' modules (`plugin.module`, `cc_plugin_module.pion`): the least lately read go past this.
+pub let PLUGINS_MAX : Int64 = 67108864L
 /// How seldom a file's last reading is written down.
 let USED_EVERY_MS : Int64 = 60000L
 
@@ -105,6 +110,20 @@ pub fn chat_kept_id(station : String, key : String, name : String) -> String {
 /// A file sent up from here, among those kept (`sentKeptId`).
 pub fn sent_kept_id(station : String, name : String) -> String {
   "sent\n" + station + "\n" + name
+}
+
+/// A workspace plugin's module among those kept (`pluginKeptId`): the account it was read for, its workspace, its
+/// SHA-256. One account's or workspace's are never another's, the same module or not.
+pub fn plugin_kept_id(sub : String, ws : String, sha : String) -> String {
+  "plugin\n" + sub + "\n" + ws + "\n" + sha
+}
+
+/// What every plugin module kept of account `sub` starts with (`pluginKeptFrom`), of its workspace `ws` where given.
+pub fn plugin_kept_from(sub : String, ws : Option[String]) -> String {
+  match ws {
+    Some(w) => "plugin\n" + sub + "\n" + w + "\n"
+    None => "plugin\n" + sub + "\n"
+  }
 }
 
 /// A file going up with a message, kept whole on the device while it waits or goes (`outboxKeptId`).
@@ -197,7 +216,7 @@ fn DriveKept::row(self : DriveKept, db : sql::Sql, id : String) -> Option[KeptRo
   }
   let r = rows[0]
   let k = sql::col_text(r, 0)
-  let kind = if k == "played" || k == "chat" || k == "sent" || k == "outbox" { k } else { "file" }
+  let kind = if k == "played" || k == "chat" || k == "sent" || k == "outbox" || k == "plugin" { k } else { "file" }
   Some(KeptRow::{
     kind: kind,
     mtime: sql::col_int64(r, 1),
@@ -478,6 +497,8 @@ fn kept_most(kind : String) -> Option[Int64] {
     Some(PLAYED_MAX)
   } else if kind == "sent" {
     Some(SENT_MAX)
+  } else if kind == "plugin" {
+    Some(PLUGINS_MAX)
   } else {
     None
   }
@@ -863,6 +884,72 @@ pub fn DriveKept::drop_download(self : DriveKept, id : String) -> Unit {
     Some(db) => kept_run(db, KEPT_DOWNLOAD_DROP, [kj_str(id)])
     None => ()
   }
+}
+
+/// The key of the one part holding the whole of the file `id`, `size` long (kept so: `keep_k` of it whole at 0), its
+/// bytes not read (`partKey`); None where it is not kept so, or its bytes are still being written (a reader then would
+/// find them missing and let go of what the writer is about to answer with).
+pub fn DriveKept::part_key(self : DriveKept, id : String, size : Int64) -> Option[String] {
+  let db = match self.sql {
+    Some(d) => d
+    None => return None
+  }
+  match self.row(db, id) {
+    Some(r) => if r.size != size { return None }
+    None => return None
+  }
+  let rows = kept_rows(db, KEPT_PARTS_IN, [kj_str(id), kj_int(size), kj_int(0L)])
+  for i in 0..<rows.length() {
+    if sql::col_int64(rows[i], 0) == 0L && sql::col_int64(rows[i], 1) == size {
+      let key = sql::col_text(rows[i], 2)
+      return if self.putting.get(key).is_some() { None } else { Some(key) }
+    }
+  }
+  None
+}
+
+/// The file `id` written down as read now (`touch`, at most once in USED_EVERY_MS): the least lately read go first.
+pub fn DriveKept::touch(self : DriveKept, id : String) -> Unit {
+  match self.sql {
+    Some(db) =>
+    match self.row(db, id) {
+      Some(r) => {
+        let now = (self.now)()
+        if now - r.used >= USED_EVERY_MS {
+          kept_run(db, KEPT_USED, [kj_int(now), kj_str(id)])
+        }
+      }
+      None => ()
+    }
+    None => ()
+  }
+}
+
+/// The files kept whose names start with `from` (which ends with "\n") let go, but those `stays` keeps and what is
+/// being written (`forgetFrom`).
+pub fn DriveKept::forget_from_k(self : DriveKept, from : String, stays : (String) -> Bool, k : () -> Unit) -> Unit {
+  let db = match self.sql {
+    Some(d) => d
+    None => {
+      k()
+      return
+    }
+  }
+  if !from.ends_with("\n") {
+    k()
+    return
+  }
+  // (every name that starts so: up to the start with its last character, "\n", one more)
+  let to = from.slice(0, from.length() - 1) + "\u{0b}"
+  let ids : Array[String] = []
+  let rows = kept_rows(db, KEPT_IDS_BETWEEN, [kj_str(from), kj_str(to)])
+  for i in 0..<rows.length() {
+    let id = sql::col_text(rows[i], 0)
+    if !stays(id) && !self.is_writing(id) {
+      ids.push(id)
+    }
+  }
+  self.drop_all_k(db, ids, 0, k)
 }
 
 /// What is kept of the files of station `st` let go (its workspace left: none of it is read again here), but what is

@@ -16,6 +16,10 @@ fn default_station_feature_registry() -> Array[StationFeatureSpec] {
     StationFeatureSpec::{ id: "board", stage: "experimental", station: false },
     StationFeatureSpec::{ id: "selectionIntent", stage: "experimental", station: false },
     StationFeatureSpec::{ id: "cmdQuote", stage: "experimental", station: false },
+    StationFeatureSpec::{ id: "plugins", stage: "experimental", station: false },
+    StationFeatureSpec::{ id: "rateOverlay", stage: "experimental", station: false },
+    StationFeatureSpec::{ id: "backupSlowTiming", stage: "beta", station: false },
+    StationFeatureSpec::{ id: "stationBackupSlowTiming", stage: "beta", station: true },
   ]
 }
 

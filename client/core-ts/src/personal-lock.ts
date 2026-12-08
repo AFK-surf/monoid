@@ -602,7 +602,7 @@ export class PersonalLock {
   readonly #beginning = new Map<string, string | null>();
   /// The root of the chain seen (one this device was outside of) as a genesis of its landed, by person: `#landed` clears
   /// `#seen` as it pins, and a `restart` (`#beginWith`) leaves it too.
-  readonly #seenAsLanded = new Map<string, string>();
+  readonly #seenAsLanded = new Map<string, Set<string>>();
   /// Of each person, a genesis of this device's not known taken nor refused (`#beginHere`): the number of the read of
   /// them all begun last as it failed.
   readonly #doubted = new Map<string, number>();
@@ -2906,7 +2906,10 @@ export class PersonalLock {
                 ? rootOf(cur.entries)
                 : null;
             if (genesis === null) return Effect.fail(err);
+            // (the root replaced at the cloud is one the restart leaves, as one seen as it landed: told by a station
+            // after, it is never taken for this lock begun anew elsewhere, `#leave`)
             return postCloud(genesis).pipe(
+              Effect.tap(() => Effect.sync(() => this.#landedOver(sub, genesis))),
               Effect.catch((e2) => (e2.code === "lock_exists" ? rejectGenesis() : Effect.fail(e2))),
             );
           });
@@ -2981,7 +2984,7 @@ export class PersonalLock {
         if (!this.#beginning.has(sub) || this.root(sub) !== this.#beginning.get(sub)) return yield* Effect.fail(this.#begunMeanwhile());
         yield* this.#pin(sub, [e]);
         const seenThen = this.#seen.get(sub);
-        if (seenThen !== undefined) this.#seenAsLanded.set(sub, rootOf(seenThen));
+        if (seenThen !== undefined) this.#landedOver(sub, rootOf(seenThen));
         this.#putSeen(sub, null);
         this.#env.changed();
         return Effect.succeed(null);
@@ -3223,15 +3226,22 @@ export class PersonalLock {
       }
       // (and what was seen as it landed: a `restart` leaves every lock it knew of, a station's last word changing as the
       // person was asked; a begin decided on a read was refused where one was heard then, `#beginHere`)
-      const landedOver = this.#seenAsLanded.get(sub);
+      const landedOver = [...(this.#seenAsLanded.get(sub) ?? [])];
       this.#seenAsLanded.delete(sub);
-      yield* this.#leave(sub, landedOver === undefined || decidedOn !== null || leaving.includes(landedOver) ? leaving : [...leaving, landedOver]);
+      yield* this.#leave(sub, decidedOn !== null ? leaving : [...new Set([...leaving, ...landedOver])]);
       // (the chain seen where it stood outside is one it left: no lock begun elsewhere to this device, which began this
       // one. A device still on the one left goes on hearing it was replaced, `#heard`.)
       this.#putSeen(sub, null);
       this.#env.changed();
       return { seed, extra };
     });
+  }
+
+  /// A root this device's begin went over as it landed (seen then, or replaced at the cloud): left with the others.
+  #landedOver(sub: string, root: string): void {
+    const roots = this.#seenAsLanded.get(sub) ?? new Set<string>();
+    roots.add(root);
+    this.#seenAsLanded.set(sub, roots);
   }
 
   /// Done once what this device signs of `sub`'s lock now (a genesis begun by another ask of its, `#beginHere`) is done:

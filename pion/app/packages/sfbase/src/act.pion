@@ -1,6 +1,5 @@
 import "codec"
 import "collections"
-import "hostapi"
 import "settings"
 import "sf"
 import "signals"
@@ -31,16 +30,39 @@ pub fn acting_reset() -> Unit {
 }
 
 ///|
-/// `text` put on the system's clipboard, felt as a copy is (a key's light tap), and `said` in the toast where it is
-/// given: for an event's handler (a menu's item chosen, a press's confirm), outside a build, as Ctx::copy_text has it
-/// there.
+/// `text` put on the system's clipboard, `done` run once the system says it took it (ui::clipboard_set_then: as the
+/// next frame of the window that asked begins, never before this returns). Where it refused it (a page not allowed to
+/// write it, another program holding the clipboard), nothing says it was copied: the toast says it could not be, to try
+/// again. Either done in the shell that asked, nobody's once it closed (shell_answer). For what shows the copy done (a
+/// toast, a button's 已复制), so it shows only a copy made.
+pub fn copy_then(text : String, done : () -> Unit) -> Unit {
+  ui::clipboard_set_then(text, shell_answer(fn(ok : Bool) {
+    if ok {
+      done()
+    } else {
+      copy_failed_said()
+    }
+  }))
+}
+
+///|
+/// A copy the system refused, said in the toast (copy_then's; the library's copy keys', sf::set_copy_failed).
+pub fn copy_failed_said() -> Unit {
+  toast_later(sf::t("common.copyFailed"))
+}
+
+///|
+/// `text` put on the system's clipboard and, once the system took it (copy_then), felt as a copy is (a key's light
+/// tap) and `said` in the toast where it is given: for an event's handler (a menu's item chosen, a press's confirm),
+/// outside a build, as Ctx::copy_text has it there.
 pub fn copy_out(text : String, said? : String) -> Unit {
-  hostapi::clipboard_set(text)
-  ui::haptic(.KeyboardTap)
-  match said {
-    Some(words) => toast_later(words)
-    Option::None => ()
-  }
+  copy_then(text, fn() {
+    ui::haptic(.KeyboardTap)
+    match said {
+      Some(words) => toast_later(words)
+      Option::None => ()
+    }
+  })
 }
 
 ///|

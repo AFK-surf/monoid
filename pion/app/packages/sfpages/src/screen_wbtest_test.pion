@@ -4241,3 +4241,27 @@ test "screen Control Center 退出全屏 exits u.full even without soft_keyboard
   if !(!u.full.get()) { panic("assertion failed at screen_wbtest.mbt:5150: Control Center 退出全屏 must exit u.full on non-soft-keyboard windows") }
   if !(!u.fulled) { panic("assertion failed at screen_wbtest.mbt:5151: exiting u.full must not toggle host fullscreen on") }
 }
+
+///|
+test "ui::on_reset clears screen_lease_settle_queued stranded by previous Tester teardown" {
+  let src = sfbase::made_source()
+  let at : sfbase::ScreenAt = sfbase::ScreenAt::{ station: "ws-1/st-1", screen: "browser:reset-1", title: "Reset", until_gone: false }
+  let t1 = ui::Tester::tree(fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    screen_node(root, src, at, fn() { sf::no_frame }, in_tab=true)
+  }, w=800.0, h=500.0, platform=0)
+  t1.draw()
+  // Starting a fresh Tester tears down t1's screen_node via run_let_go (which schedules settle)
+  // and drops drawn_frame_afters; ui::on_reset must clear screen_lease_settle_queued.
+  let t2 = ui::Tester::tree(fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    ignore(root)
+  }, w=800.0, h=500.0, platform=0)
+  t2.draw()
+  if screen_lease_settle_queued.v {
+    panic("screen_lease_settle_queued must be false after fresh Tester reset")
+  }
+  if !(screen_leases.is_empty()) {
+    panic("screen_leases must be empty after fresh Tester reset")
+  }
+}

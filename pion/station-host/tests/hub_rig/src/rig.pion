@@ -1,11 +1,15 @@
 import "base_codec"
+import "host_devices"
 import "host_http"
+import "host_mesh"
 import "host_runtime"
 import "host_sessions"
 import "sql_db"
 import "station_jobs"
 import "station_store"
 import "station_sys"
+
+extern "C" fn sth_push_sys(id : Int64, bytes : Ptr, length : Int64) -> Unit
 
 // Shared real-Actor test rig (`HubTestRig`) for `host_sessions`.
 // Runs the production `host_sessions::run` (`actor.pion::run`) main loop over a real
@@ -21,10 +25,36 @@ fn rig_assert(cond : Bool, msg : String) -> Unit {
   }
 }
 
+fn rig_usage_schema(db : sql_db::Db) -> Unit {
+  let r = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    for col in [("counter_cutoff", "INTEGER"), ("counter_anchor", "TEXT"), ("speed", "TEXT")] {
+      let (name, kind) = col
+      let _ = station_store::add_column_if_missing(t, "usage_files", name, kind)?
+    }
+    Ok(())
+  })
+  match r {
+    Ok(_) => ()
+    Err(e) => panic("usage schema: " + e.message)
+  }
+}
+
+fn profile_id_from_home(path : String) -> String {
+  let mut last = -1
+  let mut i = 0
+  while i < path.length() {
+    if path.slice(i, i + 1) == "/" { last = i }
+    i += 1
+  }
+  if last >= 0 && last + 1 < path.length() { path.slice(last + 1, path.length()) } else { path }
+}
+
 struct FakeTurn {
   key : String
   turn : String
   runtime : String
+  compact : Bool
+  profile : String
   prompt : String
   resume : String
   credential : String
@@ -153,6 +183,10 @@ struct HubTestRig {
   turns_ch : Channel[FakeTurn]
   turns_log : Mutex[Array[FakeTurn]]
   next_start_err : Mutex[Array[String]]
+  plane : host_mesh::PlaneInbox
+  member_q : Mutex[Option[(host_mesh::MemberQueue, Int64)]]
+  member_waiters : Mutex[Map[Int64, Channel[(Int, String)]]]
+  member_seq : AtomicInt
   mut closed : Bool
 }
 
@@ -186,6 +220,10 @@ fn HubTestRig::start_in_dir(
   auto_serving~ : Bool = true,
   initial_wall_ms~ : Int64 = 1700000000000L,
   initial_mono_ms~ : Int64 = 100000L,
+  launcher_handed_over~ : Bool = false,
+  ops~ : host_sessions::MemberOps = host_sessions::MemberOps::none(),
+  real_runners~ : Bool = false,
+  with_devices~ : Bool = false,
 ) -> HubTestRig {
   let admin_res : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(256)
   let admin = match admin_res {
@@ -210,6 +248,46 @@ fn HubTestRig::start_in_dir(
   let turns_ch : Channel[FakeTurn] = Channel::new(64)
   let turns_log : Mutex[Array[FakeTurn]] = Mutex::new([])
   let next_start_err : Mutex[Array[String]] = Mutex::new([])
+  let plane = host_mesh::PlaneInbox::new()
+  let member_q : Mutex[Option[(host_mesh::MemberQueue, Int64)]] = Mutex::new(None)
+  let member_waiters : Mutex[Map[Int64, Channel[(Int, String)]]] = Mutex::new(Map::new())
+  let member_seq = AtomicInt::new(1)
+
+  spawn(s, fn() -> Unit {
+    while true {
+      match plane.input.recv() {
+        None => break
+        Some(host_mesh::PlaneMessage::Members(mq, wake_id)) => {
+          let _ = member_q.lock()
+          member_q.set(Some((mq, wake_id)))
+          member_q.unlock()
+        }
+        Some(host_mesh::PlaneMessage::Told(tok, status, _kind, body)) => {
+          let ws = member_waiters.lock()
+          let ch = ws.get(tok)
+          let _ = ws.remove(tok)
+          member_waiters.unlock()
+          match ch {
+            Some(c) => { let _ = c.send((status, body)) }
+            None => ()
+          }
+        }
+        Some(host_mesh::PlaneMessage::Rosters(reply)) => {
+          reply.tell(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([
+            ("station", base_codec::json_str("st")),
+            ("home", base_codec::json_str("ws")),
+            ("workspaces", base_codec::json_arr([])),
+          ]), None)))
+        }
+        Some(host_mesh::PlaneMessage::Roster(_, reply)) => {
+          reply.tell(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([
+            ("stations", base_codec::json_arr([])),
+          ]), None)))
+        }
+        Some(_) => ()
+      }
+    }
+  })
 
   spawn(s, fn() -> Unit {
     while true {
@@ -229,6 +307,8 @@ fn HubTestRig::start_in_dir(
                 key: launch.key,
                 turn: launch.turn,
                 runtime: launch.runtime,
+                compact: launch.compact,
+                profile: profile_id_from_home(launch.profile_home),
                 prompt: launch.prompt,
                 resume: launch.resume,
                 credential: launch.credential,
@@ -240,8 +320,8 @@ fn HubTestRig::start_in_dir(
               let log = turns_log.lock()
               log.push(ft)
               turns_log.unlock()
-              let _ = turns_ch.send(ft)
               let _ = req.reply.send(Ok(()))
+              let _ = turns_ch.send(ft)
             }
           }
         }
@@ -251,11 +331,25 @@ fn HubTestRig::start_in_dir(
 
   let hooks = host_sessions::ActorHooks::{
     clock: Some(clock),
-    runner_launches: Some(launch_ch),
+    runner_launches: if real_runners { None } else { Some(launch_ch) },
   }
 
+  let devices_opt : Option[host_devices::DevicesService] = if with_devices {
+    let dev_cfg = host_devices::DevicesConfig::{
+      db_path: data + "/stillfail.db",
+      home_workspace: "ws",
+      self_pid: 0,
+    }
+    match host_devices::DevicesService::start(w, s, dev_cfg, stop) {
+      Ok(svc) => Some(svc)
+      Err(e) => panic("DevicesService::start: " + e)
+    }
+  } else {
+    None
+  }
+  let ho_flag : Option[AtomicInt] = if launcher_handed_over { Some(AtomicInt::new(1)) } else { None }
   spawn(s, fn() -> Unit {
-    let res = host_sessions::run(w, data, "", 1, admin, events, box, ready, stop, hooks=Some(hooks))
+    let res = host_sessions::run(w, data, "", 1, admin, events, box, ready, stop, plane=Some(plane), devices=move devices_opt, ops=ops, hooks=Some(hooks), launcher_handed_over=ho_flag)
     let _ = actor_done.send(res)
   })
   let is_ready = match ready.recv_timeout(10000L) {
@@ -277,6 +371,10 @@ fn HubTestRig::start_in_dir(
     turns_ch: turns_ch,
     turns_log: turns_log,
     next_start_err: next_start_err,
+    plane: plane,
+    member_q: member_q,
+    member_waiters: member_waiters,
+    member_seq: member_seq,
     closed: false,
   }
   if auto_serving {
@@ -296,6 +394,7 @@ fn HubTestRig::stop_keep_dir(self : HubTestRig) -> Unit {
     _ => panic("timeout waiting for actor shutdown in stop_keep_dir")
   }
   self.launch_ch.close()
+  self.plane.input.close()
   self.admin.release(self.w)
   self.events.release(self.w)
   self.box.release(self.w)
@@ -308,6 +407,9 @@ fn HubTestRig::start(
   auto_serving~ : Bool = true,
   initial_wall_ms~ : Int64 = 1700000000000L,
   initial_mono_ms~ : Int64 = 100000L,
+  ops~ : host_sessions::MemberOps = host_sessions::MemberOps::none(),
+  real_runners~ : Bool = false,
+  with_devices~ : Bool = false,
 ) -> HubTestRig {
   let seq = HUB_RIG_SEQ.fetch_add(1)
   let data = station_sys::tmpdir() + "/sf-hub-rig-" + station_sys::random_hex(6).unwrap_or("0") + "-" + seq.to_string()
@@ -343,6 +445,9 @@ fn HubTestRig::start(
     auto_serving=auto_serving,
     initial_wall_ms=initial_wall_ms,
     initial_mono_ms=initial_mono_ms,
+    ops=ops,
+    real_runners=real_runners,
+    with_devices=with_devices,
   )
 }
 
@@ -374,6 +479,8 @@ fn HubTestRig::open_chat(
   self : HubTestRig,
   runtime~ : String = "claude",
   profile~ : String = "",
+  profiles~ : Array[String] = [],
+  model~ : String = "",
   title~ : String = "",
   text~ : String = "",
   ws~ : String = "ws",
@@ -383,11 +490,23 @@ fn HubTestRig::open_chat(
     ("workspace", base_codec::json_str(ws)),
   ]
   if profile != "" { fields.push(("profile", base_codec::json_str(profile))) }
+  if profiles.length() > 0 {
+    let arr : Array[base_codec::Json] = []
+    for p in profiles { arr.push(base_codec::json_str(p)) }
+    fields.push(("profiles", base_codec::json_arr(arr)))
+  }
+  if model != "" { fields.push(("model", base_codec::json_str(model))) }
   if title != "" { fields.push(("title", base_codec::json_str(title))) }
   if text != "" { fields.push(("text", base_codec::json_str(text))) }
-  let rep = self.http(host_sessions::Command::Open(base_codec::json_stringify(base_codec::json_obj(fields))))
-  rig_assert(rep.status == 200, "open_chat status=" + rep.status.to_string() + " body=" + rep.body)
-  let doc = match base_codec::json_parse(rep.body) {
+  let body_str = base_codec::json_stringify(base_codec::json_obj(fields))
+  let (rep_status, rep_body) = if ws != "ws" {
+    self.member_post("/sessions", body_str, ws=ws)
+  } else {
+    let rep = self.http(host_sessions::Command::Open(body_str))
+    (rep.status, rep.body)
+  }
+  rig_assert(rep_status == 200, "open_chat status=" + rep_status.to_string() + " body=" + rep_body)
+  let doc = match base_codec::json_parse(rep_body) {
     Ok(v) => v
     Err(e) => panic("open_chat json: " + e)
   }
@@ -406,8 +525,8 @@ fn HubTestRig::open_chat(
       _ => ""
     }
   }
-  rig_assert(key != "", "open_chat returned empty key: " + rep.body)
-  rig_assert(tid != "", "open_chat returned empty threadId: " + rep.body)
+  rig_assert(key != "", "open_chat returned empty key: " + rep_body)
+  rig_assert(tid != "", "open_chat returned empty threadId: " + rep_body)
   (key, tid)
 }
 
@@ -550,6 +669,101 @@ fn HubTestRig::db(self : HubTestRig) -> sql_db::Db {
   }
 }
 
+fn HubTestRig::set_profile_status(self : HubTestRig, id : String, check_json : String, quota_json : String) -> Unit {
+  let db = self.db()
+  let now = sql_db::int64_to_json(self.clock.now_wall())
+  let res = db.run(
+    "INSERT INTO profile_status(profile, check_json, checked_at, quota_json, quota_at) VALUES(?1, ?2, ?3, ?4, ?3) ON CONFLICT(profile) DO UPDATE SET check_json=excluded.check_json, checked_at=excluded.checked_at, quota_json=excluded.quota_json, quota_at=excluded.quota_at",
+    [
+      base_codec::json_str(id),
+      base_codec::json_str(check_json),
+      now,
+      base_codec::json_str(quota_json),
+    ],
+  )
+  db.close()
+  rig_assert(res.is_ok(), "set_profile_status SQL failed for " + id)
+}
+
+fn HubTestRig::session_field(self : HubTestRig, key : String, col : String) -> String {
+  let db = self.db()
+  let res = match db.first("SELECT " + col + " AS v FROM sessions WHERE key=?1", [base_codec::json_str(key)]) {
+    Ok(Some(r)) => match sql_db::row_val(r, "v") { Str(s) => s; Num(n, _) => n.to_int64().to_string(); _ => "" }
+    _ => ""
+  }
+  db.close()
+  res
+}
+
+fn HubTestRig::entries_texts(self : HubTestRig, tid : String) -> Array[String] {
+  let db = self.db()
+  let out : Array[String] = []
+  match db.all("SELECT text FROM entries WHERE thread=?1 ORDER BY n ASC", [base_codec::json_str(tid)]) {
+    Ok(rows) => {
+      for r in rows {
+        match sql_db::row_val(r, "text") { Str(s) => out.push(s); _ => () }
+      }
+    }
+    Err(_) => ()
+  }
+  db.close()
+  out
+}
+
+fn HubTestRig::turn_count(self : HubTestRig) -> Int {
+  let log = self.turns_log.lock()
+  let n = log.length()
+  self.turns_log.unlock()
+  n
+}
+
+fn HubTestRig::write_config(self : HubTestRig, cfg_json : String) -> Unit {
+  rig_assert(station_sys::write_file_atomic(self.data + "/config.json", cfg_json.to_bytes()), "write rig config.json")
+}
+
+fn HubTestRig::member_req(self : HubTestRig, method : String, path : String, body : String, ws~ : String = "ws", role~ : String = "admin") -> (Int, String) {
+  let mq_opt = self.member_q.lock()
+  let (mq, wake_id) = match mq_opt {
+    Some(pair) => pair
+    None => {
+      self.member_q.unlock()
+      panic("member_q not registered by actor")
+    }
+  }
+  self.member_q.unlock()
+  let tok = self.member_seq.fetch_add(1).to_int64()
+  let ch : Channel[(Int, String)] = Channel::new(1)
+  let wmap = self.member_waiters.lock()
+  wmap.set(tok, ch)
+  self.member_waiters.unlock()
+  let viewer = host_mesh::Viewer::{
+    sub: "u-rig",
+    email: "alice@example.com",
+    name: "Alice",
+    role: role,
+    workspace: ws,
+    home: true,
+    device: "dev-rig",
+    lock_base: None,
+    lock_proof: None,
+  }
+  let ask = host_mesh::MemberAsk::new(viewer, method, path, "{}", body, tok, self.plane)
+  rig_assert(mq.put(host_mesh::MemberNote::Asked(ask)), "member_req put: " + method + " " + path)
+  if wake_id != 0L { sth_push_sys(wake_id, ptr_null(), 0L) } else { host_sessions::wake() }
+  match ch.recv_timeout(5000L) {
+    Ok(Some(res)) => res
+    _ => panic("timeout waiting for member_req reply: " + method + " " + path)
+  }
+}
+
+fn HubTestRig::member_post(self : HubTestRig, path : String, body : String, ws~ : String = "ws", role~ : String = "admin") -> (Int, String) {
+  self.member_req("POST", path, body, ws=ws, role=role)
+}
+
+fn HubTestRig::member_delete(self : HubTestRig, path : String) -> (Int, String) {
+  self.member_req("DELETE", path, "")
+}
+
 fn HubTestRig::close(self : HubTestRig) -> Unit {
   if self.closed { return }
   self.closed = true
@@ -561,6 +775,7 @@ fn HubTestRig::close(self : HubTestRig) -> Unit {
     _ => panic("timeout waiting for actor shutdown in close")
   }
   self.launch_ch.close()
+  self.plane.input.close()
   self.admin.release(self.w)
   self.events.release(self.w)
   self.box.release(self.w)

@@ -368,29 +368,72 @@ fn ClientCore::station_outdated_for_lock(self : ClientCore, ws : String, id : St
   }
 }
 
+/// When each device of the lock held of `ws` was put on it (`Folded.added`), for the devices said recent.
+fn ClientCore::lock_device_added(self : ClientCore, ws : String, effective : Option[views::EffectiveLockState]) -> Map[String, Double] {
+  let st = match effective {
+    Some(e) => e.state
+    None => return Map::new()
+  }
+  let chain = match self.held_lock_of(ws) {
+    Some((_, _, entries, _)) => entries
+    None => []
+  }
+  let logs = if st.moved.is_some() {
+    match self.moved_logs_of(ws, true) {
+      Ok(l) => l
+      Err(_) => []
+    }
+  } else {
+    []
+  }
+  views::lock_device_added(st, chain, logs)
+}
+
 fn ClientCore::project_lock_with_refusals(
   self : ClientCore,
   ws : String,
   effective : Option[views::EffectiveLockState],
   inp : views::SafeModeInput,
   corrupt : Bool,
+  marks : Map[String, (Option[String], Option[String])] = Map::new(),
 ) -> views::SafeModeView {
   let ws = if ws.length() == 0 { self.workspace } else { ws }
   let left = match effective {
     Some(e) => e.moved && self.lock_left_approvers(ws).is_some()
     None => false
   }
+  // The workspace's stations as its view lists them now (`lock.ts` `stations` of `v`): the page's rows, each named, up
+  // and marked as the workspace's summary of it says where it says (`marks`, `inp`), its version what says it too old.
   let versions : Map[String, String] = Map::new()
-  let moved = match effective {
-    Some(e) if e.safe_mode => {
-      for station in list_workspace_stations(self.db, ws) {
-        match station.version {
-          Some(v) => versions.set(station.id, v)
-          None => ()
-        }
-      }
-      e.moved
+  let rows : Array[views::LockStationOf] = []
+  // (a workspace not to be read here lists none)
+  let listed = if self.can_read_workspace(ws) { list_workspace_stations(self.db, ws) } else { [] }
+  for station in listed {
+    match station.version {
+      Some(v) => versions.set(station.id, v)
+      None => ()
     }
+    let (emoji, icon) = match marks.get(station.id) {
+      Some(m) => m
+      None => (station.emoji, station.icon)
+    }
+    rows.push(views::LockStationOf::{
+      id: station.id,
+      name: match inp.station_names.get(station.id) {
+        Some(n) => n
+        None => if station.name.length() > 0 { station.name } else { station.id }
+      },
+      online: match marks.get(station.id) {
+        Some(_) => inp.online_stations.get(station.id).is_some()
+        None => station.online
+      },
+      version: station.version,
+      emoji,
+      icon,
+    })
+  }
+  let moved = match effective {
+    Some(e) if e.safe_mode => e.moved
     _ => false
   }
   let too_old = fn(id : String) -> Bool { self.station_outdated_for_lock(ws, id, versions.get(id), moved) }
@@ -402,10 +445,19 @@ fn ClientCore::project_lock_with_refusals(
   } else {
     None
   }
+  // (`keeps`: of the chain held's genesis, as its stations say their heads; never the state in force's, whose genesis
+  // is the moved root where the chain moved)
+  let held_genesis = match self.held_lock_of(ws) {
+    Some((g, _, _, _)) => Some(g)
+    None => None
+  }
   let station_keeps = fn(id : String) -> Bool {
     match (effective, self.lock_writes.reads.get(ws)) {
-      (Some(lock), Some(reads)) => match reads.heads.get(id) {
-        Some(Some(head)) => head.genesis == lock.state.genesis
+      (Some(_), Some(reads)) => match reads.heads.get(id) {
+        Some(Some(head)) => match held_genesis {
+          Some(g) => head.genesis == g
+          None => true
+        }
         Some(None) => false
         None => true
       }
@@ -415,6 +467,8 @@ fn ClientCore::project_lock_with_refusals(
   let view = views::project_safe_mode(effective, inp, lock_corrupt=corrupt, lang=self.lang, cloud_origin=self.cloud_origin,
     station_waiting=self.lock_station_waiting(ws) && !left, station_left=left, station_needs_app=left && self.lock_left_needs_app(ws),
     removed_out_text=self.lock_out_text(ws), now_secs=self.pair_now_secs(), metadata=metadata, station_too_old=too_old, station_keeps=station_keeps,
+    stations=Some(rows),
+    device_added=self.lock_device_added(ws, effective),
     people=self.lock_people(ws))
   if !corrupt && view.locked && view.me.confirmed && !view.signs && inp.device_kind == "app" {
     self.recover_held_lock_signer(ws, effective)

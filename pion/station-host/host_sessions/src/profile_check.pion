@@ -171,29 +171,77 @@ fn parse_model_ids(body : String, drop_batch : Bool, sort_ids : Bool = true) -> 
   out
 }
 
-fn run_status_cmd(w : World, stop : host_runtime::CancelToken, argv : Array[String], env_set : Map[String, String], env_unset : Array[String], cwd : String) -> Option[(Int, String, String)] {
+// One read of a status command's stream: what it said, nothing yet, or its end.
+enum StatusRead {
+  Chunk(String)
+  Quiet
+  Ended
+}
+
+// The read loop of `run_status_cmd`, its streams, clock and stop given: stderr then stdout (which waits), until the
+// deadline, a stop, stdout's end, or `stop_when` says what was read is enough (an agy sign-in prompt, which never ends).
+fn status_read_loop(
+  read_err : () -> StatusRead,
+  read_out : () -> StatusRead,
+  now_ms : () -> Int64,
+  deadline : Int64,
+  stopped : () -> Bool,
+  stop_when : (String, String) -> Bool,
+) -> (String, String) {
+  let out_sb = StringBuilder::new()
+  let err_sb = StringBuilder::new()
+  while now_ms() < deadline && !stopped() {
+    match read_err() {
+      StatusRead::Chunk(s) => err_sb.write_string(s)
+      _ => ()
+    }
+    match read_out() {
+      StatusRead::Chunk(s) => out_sb.write_string(s)
+      StatusRead::Quiet => ()
+      StatusRead::Ended => break
+    }
+    if stop_when(out_sb.to_string(), err_sb.to_string()) { break }
+  }
+  (out_sb.to_string(), err_sb.to_string())
+}
+
+fn run_status_cmd(
+  w : World,
+  stop : host_runtime::CancelToken,
+  argv : Array[String],
+  env_set : Map[String, String],
+  env_unset : Array[String],
+  cwd : String,
+  stop_when~ : Option[(String, String) -> Bool] = None,
+  deadline_ms~ : Int64 = 20000L,
+) -> Option[(Int, String, String)] {
   let options = proc::SpawnOptions::{ ..proc::spawn_options(), cwd: cwd, env_set: env_set, env_unset: env_unset }
   let child = match proc::child_spawn(w, argv, options) { Ok(c) => c; Err(_) => return None }
   proc::child_close_stdin(w, child)
-  let out_sb = StringBuilder::new()
-  let err_sb = StringBuilder::new()
-  let deadline = clock_monotonic_us() / 1000L + 20000L
-  while clock_monotonic_us() / 1000L < deadline && !host_runtime::cancelled(stop) {
-    match proc::child_read_stderr_timeout(w, child, 65536, 0) {
-      Ok(Data(b)) => err_sb.write_string(b.to_string())
-      _ => ()
-    }
-    match proc::child_read_stdout_timeout(w, child, 65536, 100) {
-      Ok(Data(b)) => out_sb.write_string(b.to_string())
-      Ok(Timeout) => ()
-      _ => break
-    }
-  }
+  let (out, err) = status_read_loop(
+    fn() -> StatusRead {
+      match proc::child_read_stderr_timeout(w, child, 65536, 0) {
+        Ok(Data(b)) => StatusRead::Chunk(b.to_string())
+        _ => StatusRead::Quiet
+      }
+    },
+    fn() -> StatusRead {
+      match proc::child_read_stdout_timeout(w, child, 65536, 100) {
+        Ok(Data(b)) => StatusRead::Chunk(b.to_string())
+        Ok(Timeout) => StatusRead::Quiet
+        _ => StatusRead::Ended
+      }
+    },
+    fn() -> Int64 { clock_monotonic_us() / 1000L },
+    clock_monotonic_us() / 1000L + deadline_ms,
+    fn() -> Bool { host_runtime::cancelled(stop) },
+    match stop_when { Some(f) => f; None => fn(_o : String, _e : String) -> Bool { false } },
+  )
   let _ = proc::child_kill_tree(w, child)
   let status = proc::child_wait(w, child)
   proc::child_close(w, child)
   let code = match status { Ok(Exited(c)) => c; _ => -1 }
-  Some((code, out_sb.to_string(), err_sb.to_string()))
+  Some((code, out, err))
 }
 
 fn opencode_origin(w : World) -> String {
@@ -217,6 +265,7 @@ fn check_api_provider_core(
   command_code_override : Option[String],
   openrouter_override : Option[String],
   http_fn : (String, String, Array[(String, String)], String, Int) -> Result[(Int, String), String],
+  kimi_api_override : Option[String] = None,
 ) -> base_codec::Json {
   let at = match station_drivers::resolve_endpoints(source, endpoint, protocol) {
     Some(e) => e
@@ -258,6 +307,8 @@ fn check_api_provider_core(
     command_code_override.unwrap_or(base)
   } else if source.id == "openrouter" {
     openrouter_override.unwrap_or(base)
+  } else if source.id == "kimi-code" {
+    kimi_api_override.unwrap_or(base)
   } else {
     base
   }
@@ -377,11 +428,23 @@ fn check_api_provider(w : World, stop : host_runtime::CancelToken, data : String
     let (st, body, _) = profile_http_request(w, stop, data, m, u, h, b, t)?
     Ok((st, body))
   }
-  check_api_provider_core(clock_now_ms(w), source, endpoint, protocol, key, is_login, words, env_get(w, "STILLFAIL_COMMAND_CODE_API"), env_get(w, "STILLFAIL_OPENROUTER_API"), http_fn)
+  // Test endpoint override for kimi-code (corresponds to Node `urls` injection in accounts-kimi.test.ts).
+  check_api_provider_core(clock_now_ms(w), source, endpoint, protocol, key, is_login, words, env_get(w, "STILLFAIL_COMMAND_CODE_API"), env_get(w, "STILLFAIL_OPENROUTER_API"), http_fn, kimi_api_override=env_get(w, "STILLFAIL_KIMI_API"))
 }
 
 /// Checks any profile across all runtimes and access kinds (`station/src/accounts/profiles.ts` `checkProfile`).
 pub fn check_profile_full(w : World, stop : host_runtime::CancelToken, data : String, profile : base_codec::Json, recheck : Bool) -> base_codec::Json {
+  check_profile_into(w, stop, data, profile, recheck, [])
+}
+
+// A check and the allowance it read on its way that is kept with it (`agy_check_quota`), if any.
+fn check_profile_with_quota(w : World, stop : host_runtime::CancelToken, data : String, profile : base_codec::Json, recheck : Bool) -> (base_codec::Json, Option[base_codec::Json]) {
+  let quota : Array[base_codec::Json] = []
+  let check = check_profile_into(w, stop, data, profile, recheck, quota)
+  (check, if quota.length() > 0 { Some(quota[0]) } else { None })
+}
+
+fn check_profile_into(w : World, stop : host_runtime::CancelToken, data : String, profile : base_codec::Json, recheck : Bool, quota_out : Array[base_codec::Json]) -> base_codec::Json {
   let words = host_upkeep::config_lang(w, data)
   let access = prop(profile, "access")
   let kind = { let k = field(access, "kind"); if k == "" { "env" } else { k } }
@@ -406,7 +469,13 @@ pub fn check_profile_full(w : World, stop : host_runtime::CancelToken, data : St
 
   if kind == "opencode-go" {
     let base = opencode_origin(w)
-    let use_key = if is_login { maybe_renew_console_before_check(w, stop, data, field(profile, "id"), home, raw_key) } else { raw_key }
+    let use_key = if is_login {
+      match maybe_renew_console_before_check(w, stop, data, field(profile, "id"), home, raw_key) {
+        Ok(k) => k
+        Err(ConsoleRenewErr::Refused(_, _, code)) => return check_result(w, "login", station_ops::notice_words(words.lang, code), None, None)
+        Err(ConsoleRenewErr::Transient(_)) => raw_key
+      }
+    } else { raw_key }
     return check_opencode_go_core(clock_now_ms(w), base, use_key, is_login, words, live_http)
   }
 
@@ -543,6 +612,14 @@ pub fn check_profile_full(w : World, stop : host_runtime::CancelToken, data : St
         }
         let plan_str = field(j, "tier")
         let plan = if plan_str != "" { Some(plan_str) } else { None }
+        let probed = agy_quota_probe(w, stop, home, false, words, clock_now_ms(w))
+        match agy_check_quota(probed) { Some(q) => quota_out.push(q); None => () }
+        if prop(probed, "signedOut") is Bool(true) {
+          return check_result(w, "login", words.tr("station.profile.signedOut", []), None, None)
+        }
+        if field(probed, "state") == "blocked" {
+          return check_result(w, "failed", field(probed, "detail"), None, plan)
+        }
         let detail = if email != "" { words.tr("station.profile.signedIn", []) + words.tr("station.list.comma", []) + email } else { words.tr("station.profile.signedIn", []) }
         return check_result(w, "ok", detail, None, plan)
       }

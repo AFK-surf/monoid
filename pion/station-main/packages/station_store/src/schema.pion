@@ -22,6 +22,7 @@
 
 import "base_codec"
 import "sql_db"
+import "station_common"
 
 pub let SCHEMA_VERSION : Int = 13
 pub let MIN_SUPPORTED_VERSION : Int = 13
@@ -68,7 +69,9 @@ pub fn system_card_sql(col : String) -> String {
   col +
   ", '$.signin') = 'object' OR json_type(" +
   col +
-  ", '$.password') = 'object', 0) END)"
+  ", '$.password') = 'object' OR json_type(" +
+  col +
+  ", '$.plugin') = 'object', 0) END)"
 }
 
 pub fn headed_from(text : String) -> (String, Option[String]) {
@@ -768,6 +771,26 @@ fn add_said_state(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
   install_said_state_sql(db)
 }
 
+/// The system cards waiting in pending_cards taken into pending_system_cards, and the two triggers that tell a card's
+/// kind as it is posted, made of `system_card_sql` (schema.ts SYSTEM_CARD_KINDS_NOW).
+fn system_card_kinds_now_sql() -> String {
+  let kind = system_card_sql("NEW.card")
+  "INSERT OR IGNORE INTO pending_system_cards SELECT p.thread, p.n FROM pending_cards p JOIN entries e ON e.thread = p.thread AND e.n = p.n WHERE e.kind = 'message' AND " +
+  system_card_sql("e.card") +
+  ";" +
+  "DELETE FROM pending_cards WHERE EXISTS (SELECT 1 FROM pending_system_cards s WHERE s.thread = pending_cards.thread AND s.n = pending_cards.n);" +
+  "DROP TRIGGER IF EXISTS pending_system_cards_post;" +
+  "CREATE TRIGGER pending_system_cards_post AFTER INSERT ON entries WHEN NEW.kind = 'message' AND {kind} BEGIN INSERT OR IGNORE INTO pending_system_cards VALUES (NEW.thread, NEW.n); END;".replace(
+    "{kind}",
+    kind,
+  ) +
+  "DROP TRIGGER IF EXISTS pending_cards_post;" +
+  "CREATE TRIGGER pending_cards_post AFTER INSERT ON entries WHEN NEW.kind = 'message' AND (NEW.card IS NOT NULL OR NEW.options IS NOT NULL) AND NOT {kind} BEGIN INSERT INTO pending_cards VALUES (NEW.thread, NEW.n) ON CONFLICT (thread) DO UPDATE SET n = excluded.n WHERE excluded.n > pending_cards.n; END;".replace(
+    "{kind}",
+    kind,
+  )
+}
+
 fn add_derived_state_tables(db : sql_db::Db, now_ms : Int64) -> Result[Unit, sql_db::SqlError] {
   // pending_cards + pending_system_cards
   let has_pending = match db.has_schema("table", "pending_cards_from") {
@@ -795,30 +818,51 @@ fn add_derived_state_tables(db : sql_db::Db, now_ms : Int64) -> Result[Unit, sql
       Err(e) => return Err(e)
     }
   }
-  let has_sys_pending = match db.has_schema("table", "pending_system_cards") {
+  // pending_system_cards; a database whose kind triggers tell no plugin install card has them made again, its plugin
+  // cards waiting as conversational ones taken apart (schema.ts `addPendingSystemCards`; no user_version)
+  let sys_current = fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
+    let made = match t.has_schema("table", "pending_system_cards") {
+      Ok(v) => v
+      Err(e) => return Err(e)
+    }
+    if !made {
+      return Ok(false)
+    }
+    for name in ["pending_system_cards_post", "pending_cards_post"] {
+      match t.sqlite_master_sql("trigger", name) {
+        Ok(Some(sql)) =>
+        if !station_common::str_contains(sql, "'$.plugin'") {
+          return Ok(false)
+        }
+        Ok(None) => return Ok(false)
+        Err(e) => return Err(e)
+      }
+    }
+    Ok(true)
+  }
+  let sys_ok = match sys_current(db) {
     Ok(v) => v
     Err(e) => return Err(e)
   }
-  if !has_sys_pending {
+  if !sys_ok {
     match with_write_tx(db, "st_schema_mig", fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-      let already = match t.has_schema("table", "pending_system_cards") {
+      let made = match t.has_schema("table", "pending_system_cards") {
         Ok(v) => v
         Err(e) => return Err(e)
       }
-      if already {
-        return Ok(())
+      if made {
+        match sys_current(t) {
+          Ok(true) => return Ok(())
+          Ok(false) => ()
+          Err(e) => return Err(e)
+        }
+        return t.exec(system_card_kinds_now_sql())
       }
       t.exec(
         "CREATE TABLE pending_system_cards (thread INTEGER NOT NULL, n INTEGER NOT NULL, PRIMARY KEY (thread, n)) WITHOUT ROWID;" +
-        "INSERT OR IGNORE INTO pending_system_cards SELECT p.thread, p.n FROM pending_cards p JOIN entries e ON e.thread = p.thread AND e.n = p.n WHERE e.kind = 'message' AND " +
-        system_card_sql("e.card") +
-        ";" +
-        "DELETE FROM pending_cards WHERE EXISTS (SELECT 1 FROM pending_system_cards s WHERE s.thread = pending_cards.thread AND s.n = pending_cards.n);" +
-        "CREATE TRIGGER pending_system_cards_post AFTER INSERT ON entries WHEN NEW.kind = 'message' AND (CASE WHEN NEW.card IS NULL OR NOT json_valid(NEW.card) THEN 0 ELSE COALESCE(json_extract(NEW.card, '$.type') = 'login' OR json_type(NEW.card, '$.vault') = 'object' OR json_type(NEW.card, '$.adb') = 'object' OR json_type(NEW.card, '$.rig') = 'object' OR json_type(NEW.card, '$.signin') = 'object' OR json_type(NEW.card, '$.password') = 'object', 0) END) BEGIN INSERT OR IGNORE INTO pending_system_cards VALUES (NEW.thread, NEW.n); END;" +
+        system_card_kinds_now_sql() +
         "CREATE TRIGGER pending_system_cards_closed AFTER INSERT ON closed_cards BEGIN DELETE FROM pending_system_cards WHERE thread = NEW.thread AND n = NEW.n; END;" +
         "CREATE TRIGGER pending_system_cards_gone AFTER DELETE ON threads BEGIN DELETE FROM pending_system_cards WHERE thread = OLD.id; END;" +
-        "DROP TRIGGER IF EXISTS pending_cards_post;" +
-        "CREATE TRIGGER pending_cards_post AFTER INSERT ON entries WHEN NEW.kind = 'message' AND (NEW.card IS NOT NULL OR NEW.options IS NOT NULL) AND NOT (CASE WHEN NEW.card IS NULL OR NOT json_valid(NEW.card) THEN 0 ELSE COALESCE(json_extract(NEW.card, '$.type') = 'login' OR json_type(NEW.card, '$.vault') = 'object' OR json_type(NEW.card, '$.adb') = 'object' OR json_type(NEW.card, '$.rig') = 'object' OR json_type(NEW.card, '$.signin') = 'object' OR json_type(NEW.card, '$.password') = 'object', 0) END) BEGIN INSERT INTO pending_cards VALUES (NEW.thread, NEW.n) ON CONFLICT (thread) DO UPDATE SET n = excluded.n WHERE excluded.n > pending_cards.n; END;" +
         "DROP TRIGGER IF EXISTS pending_cards_answered;" +
         "CREATE TRIGGER pending_cards_answered AFTER INSERT ON entries WHEN NEW.kind = 'message' AND NEW.author_kind = 'person' AND (SELECT surface FROM threads WHERE id = NEW.thread) = 'chat' BEGIN DELETE FROM pending_cards WHERE thread = NEW.thread AND n < NEW.n; END;" +
         "CREATE TRIGGER pending_cards_delivered AFTER INSERT ON deliveries WHEN EXISTS (SELECT 1 FROM entries e WHERE e.thread = NEW.thread AND e.n = NEW.n AND e.kind = 'message' AND e.author_kind = 'person') BEGIN DELETE FROM pending_cards WHERE thread = NEW.thread AND n < NEW.n; END;",
@@ -983,6 +1027,7 @@ fn run_v13_migrations(db : sql_db::Db, now_ms : Int64) -> Result[Unit, sql_db::S
   match add_letter_column(db) { Ok(_) => (), Err(e) => return Err(e) }
   match add_client_columns_and_merged(db) { Ok(_) => (), Err(e) => return Err(e) }
   match add_remaining_columns_and_indexes(db) { Ok(_) => (), Err(e) => return Err(e) }
+  add_cloud_archive(db)?
   match add_letters_table(db) { Ok(_) => (), Err(e) => return Err(e) }
   match add_list_state(db) { Ok(_) => (), Err(e) => return Err(e) }
   match add_said_index(db) { Ok(_) => (), Err(e) => return Err(e) }

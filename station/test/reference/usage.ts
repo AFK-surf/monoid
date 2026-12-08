@@ -116,12 +116,38 @@ export function usage(s: Store, lang: Lang, from: bigint, to: bigint, utcOffsetM
   const rows = summary(s, from, to, utcOffsetMin, viewer);
   const wanted = includeMetadata ? [...new Set(rows.map((r) => r.thread).filter((t): t is number => t !== null))] : [];
   const threads: Record<string, Json> = {};
+  const threadCreators = new Map<number, string>();
   for (const [t, first] of usageThreads(s, wanted)) {
     // A Slack channel's name, as far as known (`known_channel`).
     const title = shownTitleOf(t, first, t.surface === STILLFAIL_SURFACE ? null : knownChannel(s, threadConnect(s, t.id), t.channel));
     threads[String(t.id)] = { title, surface: t.surface, home: t.home, archived: t.hiddenAt !== null };
+    if (typeof t.createdBy === "string" && t.createdBy !== "" && t.createdBy !== AUTOMATED_PERSON) {
+      threadCreators.set(t.id, t.createdBy);
+    }
   }
-  const refs = includeMetadata ? [...new Set(rows.map((r) => r.person).filter((p): p is string => p !== null))].sort(byBytes) : [];
+  // Session owners for automated (`system:auto`) rows, so the usage view can attribute automated work to each
+  // session's owner when toggled on (sessions.created_by, falling back to threads.created_by for deleted sessions).
+  const owners: Record<string, string> = {};
+  if (includeMetadata) {
+    const ownerMap = new Map<string, string>();
+    const sessionCreators = new Map<string, string | null>();
+    let sessionCreatorStmt: ReturnType<typeof s.db.prepare> | null = null;
+    for (const r of rows) {
+      if (r.person !== AUTOMATED_PERSON || !r.session || ownerMap.has(r.session)) continue;
+      let owner: string | null | undefined = sessionCreators.get(r.session);
+      if (owner === undefined) {
+        sessionCreatorStmt ??= s.db.prepare("SELECT created_by FROM sessions WHERE key = ?");
+        const hit = sessionCreatorStmt.get(r.session) as { created_by: string | null } | undefined;
+        const cb = typeof hit?.created_by === "string" && hit.created_by !== "" && hit.created_by !== AUTOMATED_PERSON ? hit.created_by : null;
+        sessionCreators.set(r.session, cb);
+        owner = cb;
+      }
+      if (owner === null && r.thread !== null) owner = threadCreators.get(r.thread) ?? null;
+      if (owner !== null) ownerMap.set(r.session, owner);
+    }
+    for (const k of [...ownerMap.keys()].sort(byBytes)) owners[k] = ownerMap.get(k)!;
+  }
+  const refs = includeMetadata ? [...new Set([...rows.map((r) => r.person).filter((p): p is string => p !== null), ...Object.values(owners)])].sort(byBytes) : [];
   const people: Record<string, Json> = {};
   for (const r of refs) people[r] = creator(s, lang, r);
   const i64 = (n: bigint) => (JSON as any).rawJSON(String(n));
@@ -148,7 +174,7 @@ export function usage(s: Store, lang: Lang, from: bigint, to: bigint, utcOffsetM
     reading,
     ...(includeMetadata ? { prices } : {}),
     rows,
-    ...(includeMetadata ? { threads, people, profiles } : {}),
+    ...(includeMetadata ? { threads, people, profiles, ...(Object.keys(owners).length > 0 ? { owners } : {}) } : {}),
     // the tasks the viewer's workspace's chats on other stations ran here (the card's 跨设备执行), a day and chat a
     // row: the workspace their key names (`remote:<workspace>:…`)
     ...(remoteRuns !== undefined ? { remoteRuns } : {}),

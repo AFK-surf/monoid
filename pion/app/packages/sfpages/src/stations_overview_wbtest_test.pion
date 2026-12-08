@@ -45,6 +45,11 @@ test "stations overview page lists every station with its workspaces and workspa
     if !(t.find("概览") is Some(_)) { panic("assertion failed at stations_overview_wbtest.mbt:39: " + at) }
     if !(t.find("查看当前 workspace 中每台 station 的在线状态、所属 workspace 以及各 workspace 的 owner。") is Some(_)) { panic("assertion failed at stations_overview_wbtest.mbt:40: " + at) }
     if !(t.find("Willow") is Some(_)) { panic("assertion failed at stations_overview_wbtest.mbt:41: " + at) }
+    if !(t.find("Apple M1 Pro") is Some(_)) { panic("assertion failed: expected station hardware identity on overview: " + at) }
+    let cpu_chips = collections::arr_filter(t.words(), fn(wd) { wd.0 == "CPU" && wd.5 > 0.0 })
+    if !(cpu_chips.length() == 1) { panic("assertion failed: expected exactly 1 CPU chip (online Willow only, not offline Maple): " + at) }
+    if !(t.find("内存") is Some(_)) { panic("assertion failed: expected compact memory chip on overview: " + at) }
+    if !(t.find("磁盘") is Some(_)) { panic("assertion failed: expected compact disk chip on overview: " + at) }
     if !(t.find("星火工作室") is Some(_)) { panic("assertion failed at stations_overview_wbtest.mbt:42: " + at) }
     if !(t.find("主 workspace · 当前 · Owner: 林深 (lin@spark.test)") is Some(_)) { panic("assertion failed at stations_overview_wbtest.mbt:43: " + at) }
     if !(t.find("个人") is Some(_)) { panic("assertion failed at stations_overview_wbtest.mbt:44: " + at) }

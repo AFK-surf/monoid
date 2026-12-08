@@ -2654,3 +2654,127 @@ test "personal lock approval screen with nobody to ask offers to begin anew at o
     if !(faults.is_empty()) { panic("assertion failed at vault_wbtest.mbt:3146: \{with_approvers} 320x640 @1.3: " + faults.join(" | ")) }
   }
 }
+
+///|
+/// Vault page with an unkeyed Personal vault, setUp=false, and a pending secret_save request: the pending card shows
+/// the unauthorized note with 打开对话 (never 开启密钥库 or 前往授权), and opening Route::Vault again never stacks a
+/// duplicate Vault page.
+test "vault page unkeyed personal vault with pending save shows noKey note without recursive Vault push" {
+  let req = settings::obj([
+    ("id", settings::str("r-save-1")),
+    ("vault", settings::str("")),
+    ("vaultName", settings::str("Personal")),
+    ("item", settings::str("i-router-1")),
+    ("itemName", settings::str("Router OpenWrt root 登录")),
+    ("session", settings::str("k-1")),
+    ("chat", settings::str("路由器配置")),
+    ("station", settings::str("st1")),
+    ("mode", settings::str("ssh")),
+    ("reason", settings::str("把刚设置好的路由器 root 密码存进密钥库")),
+    ("at", codec::Json::Number(1796600000.0, Option::None)),
+    ("save", settings::obj([
+      ("kind", settings::str("login")),
+      ("username", settings::str("root")),
+    ])),
+    ("noKey", codec::Json::True),
+  ])
+  let personal = settings::obj([
+    ("id", settings::str("v1")),
+    ("name", settings::str("Personal")),
+    ("scope", settings::str("personal")),
+    ("mine", codec::Json::True),
+    ("keyed", codec::Json::False),
+    ("recoverable", codec::Json::True),
+    ("items", codec::Json::Number(0.0, Option::None)),
+    ("devices", codec::Json::Number(1.0, Option::None)),
+  ])
+  let vaults_json = settings::obj([
+    ("available", codec::Json::True),
+    ("locked", codec::Json::False),
+    ("canSign", codec::Json::True),
+    ("setUp", codec::Json::False),
+    ("thisDeviceCode", settings::str("F6N-VCL")),
+    ("thisDeviceText", settings::str("Lin 的手机")),
+    ("vaults", codec::Json::Array([personal])),
+    ("requests", codec::Json::Array([req])),
+    ("refused", codec::Json::Array([])),
+  ])
+  for screen in [(390.0, 2, 1.0), (390.0, 2, 1.3), (1280.0, 0, 1.0)] {
+    let (w, plat, scale) = screen
+    let t = setting_tester(settings::Route::Vault, w, platform=plat, over=fn(base) {
+      sfbase::Source::{ ..base, topic_read: fn(name, params) {
+        if name == "vaults" {
+          sfbase::Topic::{ value: Some(vaults_json), error: Option::None, version: 1 }
+        } else {
+          (base.topic_read)(name, params)
+        }
+      } }
+    })
+    t.set_font_scale(scale)
+    t.frame()
+    t.run_for(ui::move_most_ms)
+    if !(t.find("这台设备未获授权") is Some(_)) { panic("vault page pending save must show noKey note") }
+    if !(t.find("打开对话") is Some(_)) { panic("vault page pending save must keep 打开对话") }
+    if !(t.find("开启密钥库") is Option::None) { panic("vault page pending save must not show 开启密钥库") }
+    if !(t.find("前往授权") is Option::None) { panic("vault page pending save must not show 前往授权") }
+    if !(t.find("申请授权") is Some(_)) { panic("vault page must still show Personal 申请授权 below") }
+    let faults = t.audit()
+    if !(faults.is_empty()) { panic("vault page unkeyed save audit: " + faults.join(" | ")) }
+    // Defense-in-depth: re-opening Route::Vault when already on Route::Vault must not grow the stack.
+    let depth_before = sfbase::app.nav.depth()
+    sfbase::open_page(.Setting(settings::Route::Vault))
+    t.run_for(ui::move_most_ms)
+    if !(sfbase::app.nav.depth() == depth_before) { panic("re-opening Route::Vault must not push duplicate stack frame") }
+  }
+
+  // Workspace-vault-only edge case (no personal vault yet, setUp=false): tapping 开启密钥库 on Vault page
+  // opens the setup confirmation dialog in place instead of pushing another Route::Vault.
+  let ws_only_vault = settings::obj([
+    ("id", settings::str("v-ws")),
+    ("name", settings::str("团队密钥库")),
+    ("scope", settings::str("workspace")),
+    ("mine", codec::Json::False),
+    ("keyed", codec::Json::False),
+    ("items", codec::Json::Number(0.0, Option::None)),
+    ("devices", codec::Json::Number(1.0, Option::None)),
+  ])
+  let ws_only_req = settings::obj([
+    ("id", settings::str("r-save-ws")),
+    ("vault", settings::str("")),
+    ("vaultName", settings::str("个人")),
+    ("item", settings::str("i-tok-1")),
+    ("itemName", settings::str("Deploy token")),
+    ("session", settings::str("k-2")),
+    ("chat", settings::str("发布")),
+    ("station", settings::str("st1")),
+    ("mode", settings::str("env")),
+    ("reason", settings::str("保存发布令牌")),
+    ("at", codec::Json::Number(1796600001.0, Option::None)),
+    ("save", settings::obj([("kind", settings::str("token"))])),
+  ])
+  let ws_only_json = settings::obj([
+    ("available", codec::Json::True),
+    ("locked", codec::Json::True),
+    ("canSign", codec::Json::True),
+    ("setUp", codec::Json::False),
+    ("thisDeviceText", settings::str("Lin 的手机")),
+    ("vaults", codec::Json::Array([ws_only_vault])),
+    ("requests", codec::Json::Array([ws_only_req])),
+    ("refused", codec::Json::Array([])),
+  ])
+  let t_ws = setting_tester(settings::Route::Vault, 390.0, platform=2, over=fn(base) {
+    sfbase::Source::{ ..base, topic_read: fn(name, params) {
+      if name == "vaults" {
+        sfbase::Topic::{ value: Some(ws_only_json), error: Option::None, version: 1 }
+      } else {
+        (base.topic_read)(name, params)
+      }
+    } }
+  })
+  t_ws.run_for(ui::move_most_ms)
+  let ws_depth = sfbase::app.nav.depth()
+  t_ws.click(.Button, label="开启密钥库")
+  t_ws.run_for(ui::move_most_ms)
+  if !(sfbase::app.nav.depth() == ws_depth) { panic("tapping 开启密钥库 on Vault page must not push Route::Vault") }
+  if !(t_ws.find("确认开启") is Some(_)) { panic("tapping 开启密钥库 on Vault page must open setup confirmation dialog") }
+}

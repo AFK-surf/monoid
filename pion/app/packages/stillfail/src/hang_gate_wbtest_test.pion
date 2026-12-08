@@ -228,4 +228,21 @@ test "hang_summary_metric_params reports scroll bands, gpu counters, and worst_p
   if safe_hang_summary(med_hang) != "page=Chat layout=medium stall_ms=172 passes=0 cause=stall" {
     panic("unexpected safe_hang_summary: " + safe_hang_summary(med_hang))
   }
+  // Sleep / clock-jump outliers (> 60s) must be omitted from max_ms and gpu_max_ms.
+  let outlier_summary = ui::HangSummary::{
+    ..summary,
+    gpu: ui::GpuFrames::{ timed: 3_600, over_120: 30, over_60: 15, over_hang: 5, dropped: 14, worst_ms: 4_440_000.0 },
+  }
+  guard hang_summary_metric_params(outlier_summary, 120_000.0) is codec::Json::Object(otop) else {
+    panic("expected outlier object payload")
+  }
+  guard collections::ordered_map_get_mapkey(otop, "attrs") is Some(codec::Json::Object(oattrs)) else {
+    panic("expected outlier attrs object")
+  }
+  if collections::ordered_map_get_mapkey(oattrs, "max_ms") is Some(_) {
+    panic("max_ms > 60s outlier must be omitted")
+  }
+  if collections::ordered_map_get_mapkey(oattrs, "gpu_max_ms") is Some(_) {
+    panic("gpu_max_ms > 60s outlier must be omitted")
+  }
 }

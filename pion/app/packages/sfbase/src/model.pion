@@ -73,6 +73,12 @@ pub struct ChatItem {
   pub unsent : Bool
   pub decision_text : Option[String]
   pub last : Option[String]
+  /// Its last message's seq (`last.seq`): what its row's 标为已读 reads up to (`chat.read`).
+  pub last_seq : Option[Double]
+  /// What it waits on the viewer for, not let go (its whole row's `askSeq`, a card's or an agent's need alike, `chatRow`
+  /// alone; from a core before it, its card's `decision.seq`): what its row's 忽略待处理 lets go (`decision.dismiss`).
+  /// None on a list's lean row.
+  pub decision_seq : Option[Double]
   pub wrote : Option[Double]
   pub offline : Option[String]
   pub updating : Bool
@@ -80,6 +86,7 @@ pub struct ChatItem {
   pub connect : Bool
   pub origin_text : String
   pub origin_kind : String
+  pub origin_thread : Option[Double]
   pub people_text : String
   pub pending : Bool
   pub settled : Bool
@@ -373,6 +380,17 @@ pub fn chat_item(v : codec::Json) -> ChatItem {
     unsent: settings::flag(s, "unsent"),
     decision_text: settings::opt_text(settings::field(s, "decision"), "text"),
     last: settings::opt_text(settings::field(s, "last"), "preview"),
+    last_seq: match settings::field(settings::field(s, "last"), "seq") {
+      Some(codec::Json::Number(n, _)) => Some(n)
+      _ => Option::None
+    },
+    // (what waits on the viewer: the row's `askSeq` where its core says it, a card's or what an agent needs alike;
+    // else, from a core before it, its card's)
+    decision_seq: match (settings::field(s, "askSeq"), settings::field(settings::field(s, "decision"), "seq"), settings::flag(settings::field(s, "decision"), "dismissed")) {
+      (Some(codec::Json::Number(n, _)), _, _) => Some(n)
+      (_, Some(codec::Json::Number(n, _)), false) => Some(n)
+      _ => Option::None
+    },
     wrote: match (settings::field(s, "last"), settings::flag(settings::field(settings::field(s, "last"), "by"), "mine")) {
       (l, true) if (match l { Some(_) => true, _ => false }) => match settings::field(l, "seq") {
         Some(codec::Json::Number(n, _)) => Some(n)
@@ -386,6 +404,10 @@ pub fn chat_item(v : codec::Json) -> ChatItem {
     connect: settings::field(s, "connect") is Some(codec::Json::String(_)),
     origin_text: settings::text(s, "originText"),
     origin_kind: settings::text(s, "originKind"),
+    origin_thread: match settings::field(s, "originThread") {
+      Some(codec::Json::Number(n, _)) => Some(n)
+      _ => Option::None
+    },
     people_text: settings::text(s, "peopleText"),
     pending: settings::flag(s, "pending"),
     settled: settings::flag(s, "settled"),

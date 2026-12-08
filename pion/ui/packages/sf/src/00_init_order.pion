@@ -1797,7 +1797,7 @@ let row_keys_gap : Double = 2.0
 let side_more : ui::Style = ui::css("w=Full pb=S0_5")
 
 // origin: list_row_node.mbt:209:1:61:80
-let list_looks_kept : signals::Ref[Option[(ChatList, Double, ListLooks)]] = signals::ref_new(Option::None)
+let list_looks_kept : signals::Ref[Option[(ChatList, ui::Theme, Double, ListLooks)]] = signals::ref_new(Option::None)
 
 // origin: loupe_node.mbt:31:1:27:27
 let loupe_zoom : Double = 1.25
@@ -4006,6 +4006,9 @@ let ring_hole : Double = 1.0
 
 // origin: picture.mbt:300:1:27:27
 let ring_apart : Double = 0.2
+
+// copy_failed.pion: what the app says of a copy the system refused (set_copy_failed), nothing till it says
+let copy_failed_by : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
 
 // origin: picture_out.mbt:27:5:60:79
 pub let picture_out_now_by : signals::Ref[(Option[Bytes], Bool) -> Bool] = signals::ref_new(fn(png, _) {
@@ -8124,7 +8127,8 @@ let init_icons : Unit = {
     made.clear()
     parts_made.clear()
     tiles_made.clear()
-    dark_set.set(Option::None)
+    list_looks_kept.v = Option::None
+    set_dark(Option::None)
     accent_set.set("")
     grounds_plain.set(false)
     rainbow_hue.set(default_rainbow_hue)

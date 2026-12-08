@@ -4,7 +4,7 @@ import "base_codec"
 import "sql"
 
 /// Version of the compact Pion chat row cached beside its record.
-pub let LISTED_CHAT_KEY_PREFIX : String = "pion/2/"
+pub let LISTED_CHAT_KEY_PREFIX : String = "pion/3/"
 
 struct KeptDecl {
   table : String
@@ -17,7 +17,7 @@ struct KeptDecl {
 
 fn kept_declarations() -> Array[KeptDecl] {
   [
-    KeptDecl::{table: "chat_row", columns: "(station TEXT NOT NULL, id TEXT NOT NULL, key TEXT NOT NULL, state TEXT, whole TEXT NOT NULL, sent TEXT NOT NULL, PRIMARY KEY (station, id))", source: "chat", owner: "station", changed: "", version: "4"},
+    KeptDecl::{table: "chat_row", columns: "(station TEXT NOT NULL, id TEXT NOT NULL, key TEXT NOT NULL, state TEXT, whole TEXT NOT NULL, sent TEXT NOT NULL, PRIMARY KEY (station, id))", source: "chat", owner: "station", changed: "", version: "6"},
     KeptDecl::{table: "station_fit", columns: "(address TEXT NOT NULL, shapes TEXT NOT NULL, readable INTEGER NOT NULL, PRIMARY KEY (address, shapes)) WITHOUT ROWID", source: "station", owner: "address", changed: "json", version: "1"},
     KeptDecl::{table: "profile_row", columns: "(address TEXT NOT NULL, key TEXT NOT NULL, rows TEXT NOT NULL, profiled TEXT, PRIMARY KEY (address))", source: "station_part_profiles", owner: "address", changed: "profiled", version: "9"},
   ]

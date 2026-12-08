@@ -866,7 +866,7 @@ acquire_install_lock() {
         continue
       fi
       if [ "$waited" -ge 900 ]; then
-        echo "stillfail install: another installer (pid $holder) is still running after 900 s" >&2
+        echo "${say("cloud.install.busy", { product: "\${product}", pid: "\${holder}" })}" >&2
         return 1
       fi
     else
@@ -1118,13 +1118,13 @@ had_prev_service=""
 had_prev_nohup=""
 if use_launchd && [ -f "$plist" ]; then
   if ! cp "$plist" "$tmp/service.old"; then
-    echo "stillfail install: failed to back up \${plist}; aborting before stopping station" >&2
+    echo "${say("cloud.install.backupFailed", { product: "\${product}", file: "\${plist}" })}" >&2
     exit 1
   fi
   had_prev_service=yes
 elif user_systemd && [ -f "$unit_dir/$unit" ]; then
   if ! cp "$unit_dir/$unit" "$tmp/service.old"; then
-    echo "stillfail install: failed to back up \${unit_dir}/\${unit}; aborting before stopping station" >&2
+    echo "${say("cloud.install.backupFailed", { product: "\${product}", file: "\${unit_dir}/\${unit}" })}" >&2
     exit 1
   fi
   had_prev_service=yes
@@ -1243,7 +1243,7 @@ rollback_restart() {
         fi
       fi
       if [ -z "$rb_restored" ]; then
-        echo "stillfail install: \${rb_why}; rollback could not restore previous release (kept at \${app}.old)" >&2
+        echo "${say("cloud.install.rollback.kept", { product: "\${product}", why: "\${rb_why}", path: "\${app}.old" })}" >&2
         exit 1
       fi
       [ -e "$app/bin/stillfail" ] && ln -sf "$app/bin/stillfail" "$HOME/.local/bin/$product" 2>/dev/null || true
@@ -1307,10 +1307,10 @@ rollback_restart() {
     if [ -n "$rb_start_ok" ]; then
       echo "${say("cloud.install.restart.rolledBack", { why: "\${rb_why}" })}" >&2
     else
-      echo "stillfail install: \${rb_why}; restored previous release at \${app} but restarting it failed" >&2
+      echo "${say("cloud.install.rollback.restartFailed", { product: "\${product}", why: "\${rb_why}", path: "\${app}" })}" >&2
     fi
   else
-    echo "stillfail install: \${rb_why}" >&2
+    echo "${say("cloud.install.failed", { product: "\${product}", why: "\${rb_why}" })}" >&2
   fi
   exit 1
 }
@@ -1500,6 +1500,18 @@ else
   echo "${say("cloud.install.installed")}"
 fi
 echo "  ${say("cloud.install.where.app", { app: "${app}" })}"
+# Joining from a shell whose PATH lacks ~/.local/bin (a fresh Linux user, a macOS one before any tool put it there):
+# the command just linked would be "not found". Said how to run it now and how to have it in new terminals.
+if [ -n "$token" ] || [ -n "$token_file" ]; then
+  case ":$PATH:" in
+    *":$HOME/.local/bin:"*|*":$HOME/.local/bin/:"*) ;;
+    *)
+      case "\${SHELL:-}" in */zsh) rc='~/.zshrc' ;; */bash) if [ "$os" = Darwin ]; then rc='~/.bash_profile'; else rc='~/.bashrc'; fi ;; *) rc='~/.profile' ;; esac
+      echo "  ${say("cloud.install.where.path", { command: "\${product}", dir: "\${HOME}/.local/bin", rc: "\${rc}" })}"
+      echo "    echo 'export PATH=\\"\\$HOME/.local/bin:\\$PATH\\"' >> \${rc}"
+      ;;
+  esac
+fi
 echo "  ${say("cloud.install.where.data", { data: "$data" })}"
 echo "  ${say("cloud.install.where.status")}"
 [ "$os" = Linux ] && [ -z "\${no_service:-}" ] && [ -z "\${in_container:-}" ] && echo "  ${say("cloud.install.where.service", { unit: "$unit" })}"

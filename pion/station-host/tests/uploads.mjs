@@ -41,7 +41,7 @@ await writeFile(join(data, "config.json"), JSON.stringify({ language: "en", prof
 const child = spawn(binary, ["run", "--app", data, "--data", data, "--launcher-fds", "3,4,5"], {
   stdio: ["ignore", "ignore", "inherit", ...listeners.map((s) => s._handle.fd), "pipe"],
   // (no agent's runtime on its PATH: a message's turn ends at once)
-  env: { ...process.env, PATH: "/usr/bin:/bin", STILLFAIL_LOCAL_ADMIN: "1" },
+  env: { ...process.env, PATH: "/usr/bin:/bin", STILLFAIL_LOCAL_ADMIN: "1", STILLFAIL_JOB_CGROUP: "0" },
 });
 for (const s of listeners) s.close();
 const ended = once(child, "exit");

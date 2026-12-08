@@ -15,7 +15,7 @@ fn live_ask(s : base_codec::Json) -> Option[String] {
     Some(v) => return Some("vault " + v)
     None => ()
   }
-  for pair in [("passwordAsk", "request", "password "), ("signinAsk", "id", "signin "), ("phoneAsk", "request", "phone "), ("rigAsk", "request", "rig ")] {
+  for pair in [("passwordAsk", "request", "password "), ("signinAsk", "id", "signin "), ("phoneAsk", "request", "phone "), ("rigAsk", "request", "rig "), ("pluginAsk", "request", "plugin ")] {
     match base_codec::json_get(s, pair.0) {
       Some(base_codec::Json::Obj(_)) => {
         let ask = base_codec::json_get(s, pair.0).unwrap_or(base_codec::Json::Null)
@@ -27,7 +27,7 @@ fn live_ask(s : base_codec::Json) -> Option[String] {
   None
 }
 
-let LIVE_ASK_FIELDS : Array[String] = ["login", "station", "vault", "vaultAsk", "passwordAsk", "signinAsk", "phoneAsk", "rigAsk"]
+let LIVE_ASK_FIELDS : Array[String] = ["login", "station", "vault", "vaultAsk", "passwordAsk", "signinAsk", "phoneAsk", "rigAsk", "pluginAsk"]
 
 /// `inMessages`: each message's card (`card`, as shown) and how it stands (`decision`). `pending`: the card the chat's
 /// row waits on and whether it was let go, `None` where the row is not known, `Some(None)` where none waits. `sending`:

@@ -376,6 +376,10 @@ export async function chatPost(hub: Hub, key: string, args: Args, held: Held = {
   const wait = args.kind === "waiting" ? waitingArg(hub, key, args) : null;
   const given: ReturnType<typeof stateArg> = wait ? [wait.kind, "now"] : stateArg(args.kind);
   const card = cardArg(args.card, args.options);
+  // A login card waits on its login: one this station does not run (unknown, or ended) would wait for ever.
+  if (card !== null && card.type === "login" && hub.logins?.live && !hub.logins.live(card.login, card.station ?? null)) {
+    throw new Error(`login ${card.login} is not under way on ${card.station ? "that station" : "this station"} (unknown, or ended): start it with login, then post its card`);
+  }
   if (wait && card !== null) throw new Error('a card waits on a person: end with kind "need_human"');
   // need_decision, as said before cards: a post with a card that ends the turn need_help.
   if (given?.[1] === "decision" && card === null) {

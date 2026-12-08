@@ -75,6 +75,15 @@ test "the same vault ask asked again lives on the later card alone (liveAsk)" {
   cd_must(base_codec::json_get(first, "vault").is_none() && j_str(later, "vault") == "vr-1", "one card on screen for one ask")
 }
 
+test "the same plugin ask asked again lives on the later card alone (liveAsk)" {
+  let ask = ",\"pluginAsk\":{\"request\":\"pa_1\",\"ws\":\"w\",\"kind\":\"install\",\"pluginId\":\"p.q\",\"version\":\"1.0.0\",\"name\":\"\",\"wasmSize\":1}"
+  let again = [cd_card(1, extra=ask), cd_card(2, extra=ask)]
+  cards_in_messages(again, None, [], "zh")
+  let first = base_codec::json_get(again[0], "card").unwrap_or(base_codec::Json::Null)
+  let later = base_codec::json_get(again[1], "card").unwrap_or(base_codec::Json::Null)
+  cd_must(base_codec::json_get(first, "pluginAsk").is_none() && base_codec::json_get(later, "pluginAsk").is_some(), "one card on screen for one ask")
+}
+
 test "what a chat asks is its row's: the viewer decides by email in any case, its agent's need said first (askOf)" {
   let row = cd_json("{\"creator\":{\"email\":\"lin@example.com\"},\"agents\":[{\"lastTurn\":{\"need\":\"  批准推送  \"}}],\"card\":{\"seq\":7,\"card\":{\"type\":\"options\",\"assignee\":\"Lin@Example.com\",\"options\":[{\"label\":\"好\"}]},\"message\":{\"text\":\"**要推送吗？**\\n细节\"}}}")
   let me = cd_json("{\"id\":\"lin@example.com\",\"email\":\"lin@example.com\"}")

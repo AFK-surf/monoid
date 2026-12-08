@@ -262,11 +262,18 @@ fn ClientCore::download_shown(self : ClientCore, d : Download) -> base_codec::Js
   views::download_shown(download_row(d), lang=self.lang)
 }
 
-/// The `downloads` topic: this account's downloads, newest first; none of a station it may not read.
+/// The `downloads` topic: the downloads, newest first, every account's where more than one runs here
+/// (`downloads_of_all`); none of a station the account may not read.
 fn ClientCore::evaluate_downloads_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
   let _ = topic
+  let (rows, keeping) = self.downloads_of_all()
+  Some(protocol::CoreEvent::Value(id, views::project_downloads(rows, keeping, lang=self.lang), None))
+}
+
+/// This core's own account's downloads and files kept (none while signed out).
+fn ClientCore::own_downloads(self : ClientCore) -> (Array[views::DownloadRow], Array[base_codec::Json]) {
   if self.membership.is_unauthenticated() || self.membership.is_session_invalidated() {
-    return Some(protocol::CoreEvent::Value(id, views::project_downloads([], [], lang=self.lang), None))
+    return ([], [])
   }
   let rows : Array[views::DownloadRow] = []
   let all = self.downloads.list()
@@ -275,7 +282,7 @@ fn ClientCore::evaluate_downloads_topic(self : ClientCore, id : Int64, topic : p
       rows.push(download_row(all[i]))
     }
   }
-  Some(protocol::CoreEvent::Value(id, views::project_downloads(rows, self.fill_shown(), lang=self.lang), None))
+  (rows, self.fill_shown())
 }
 
 /// The list told again where it is shown, by key (`#invalidate`: a keyed change of what changed).

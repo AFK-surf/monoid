@@ -2,6 +2,7 @@ import "lock"
 import "base_codec"
 import "jscase"
 import "sql_db"
+import "station_store"
 import "station_vault"
 
 let PLATFORM_STARTER_UNKNOWN : String = "Whoever started this chat wrote from Slack, Feishu or a group, and their still.fail account is not known here yet: nothing was asked of them. Try again in a moment, or pass person (their email) once they have written in this chat from the still.fail app."
@@ -21,6 +22,10 @@ fn listing_owner(db : sql_db::Db,session : String,named : String) -> Result[Stri
       Ok(None) => ()
       Err(_) => return Err(Storage)
     }
+  }
+  // (an external user's chat through a plugin's connect is nobody's here)
+  if starter.starts_with("plugin:") || station_store::external_plugin_session(db, session) {
+    return Err(Refused(403, EXTERNAL_REFUSED))
   }
   if starter.starts_with("slack:") {
     match db.first("SELECT email_lower FROM session_creators WHERE session_key=?1 LIMIT 1", args) {

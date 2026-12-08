@@ -22,7 +22,7 @@ test "parity(waiting-progress): mid-turn waiting timer steers open turn after ch
   owner.active.set(key, Running::{
     progress_post: false, pending: None, tried: [], profile: "cc", prompt: "", steerable: true,
     input: steer, unread: false, held: Map::new(), next_held: 0,
-    stop: host_runtime::CancelToken::new(), turn: "turn-wp", thread_id: 1L, trigger_ts: "",
+    stop: host_runtime::CancelToken::new(), turn: "turn-wp", thread_id: 1L, trigger_ts: "", opening: false,
   })
 
   // 1. Call top-level `post_state_at` with wall-clock now_ms=1700000000000 and monotonic now_mono_ms=10000ms.

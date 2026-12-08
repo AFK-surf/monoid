@@ -197,7 +197,8 @@ fn rail_menu_items(src : sfbase::Source, w : sfbase::Workspace, place : String, 
     }
     items.push((Option::None, Option::None))
   }
-  if place != "" && kept.contains(place) && kept.length() > 1 {
+  // (a plugin's applet stands as long as its plugin may run: the rail's 移除 is not for it)
+  if place != "" && !place.starts_with("plugin:") && kept.contains(place) && rail_own(kept).length() > 1 {
     item(sf::menu_item_of(sf::t("web-main.rail.remove", args=[("name", rail_label(src, place))]), fn() {
       rail_keep(src, w.id, collections::arr_filter(kept, fn(i) { i != place }))
     }, icon="minus"))

@@ -162,6 +162,18 @@ fn ReadIndexBuilder::prepare_archive_marks(self : ReadIndexBuilder, cancel : hos
   self.wait_key(KEY_ARCHIVE_MARKS, cancel)
 }
 
+fn ReadIndexBuilder::prepare_latest_thread(self : ReadIndexBuilder, session : String, cancel : host_runtime::CancelToken) -> Result[Unit, String] {
+  if session == "" { return Ok(()) }
+  self.wait_key(KEY_LATEST_THREAD_PREFIX + session, cancel)
+}
+
+pub fn ReadIndexBuilder::waiter_count(self : ReadIndexBuilder, key : String) -> Int {
+  let ws_map = self.waiters.lock()
+  let n = match ws_map.get(key) { Some(xs) => xs.length(); None => 0 }
+  self.waiters.unlock()
+  n
+}
+
 pub fn ReadIndexBuilder::prepare_session_bindings(self : ReadIndexBuilder, cancel : host_runtime::CancelToken) -> Result[Unit, String] {
   self.wait_key(KEY_SESSION_BINDINGS, cancel)
 }
@@ -193,6 +205,13 @@ pub fn ReadIndexBuilder::prepare_session_chat(self : ReadIndexBuilder, sessions 
 pub fn enqueue_session_directory() -> Unit {
   match active_read_index_builder() {
     Some(b) => b.enqueue_keys([KEY_SESSION_DIR])
+    None => ()
+  }
+}
+
+pub fn enqueue_process_jobs() -> Unit {
+  match active_read_index_builder() {
+    Some(b) => b.enqueue_keys([KEY_PROCESS_JOBS])
     None => ()
   }
 }

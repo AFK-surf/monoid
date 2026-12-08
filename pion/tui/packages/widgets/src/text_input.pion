@@ -1,6 +1,7 @@
 import "cellbuf"
 import "input"
 import "unicode_segment"
+import "unicode_width"
 
 pub struct TextInput {
   pub mut text : String
@@ -33,7 +34,7 @@ pub fn TextInput::draw(self : TextInput, screen : cellbuf::ScreenBuf, area : cel
   let mut start = glyphs.length()
   let mut w = 0
   while start > 0 {
-    let next = cellbuf::width(glyphs[start - 1])
+    let next = unicode_width::grapheme_width(glyphs[start - 1])
     if w + next >= area.w { break }
     start = start - 1
     w = w + next

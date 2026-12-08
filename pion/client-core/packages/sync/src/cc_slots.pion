@@ -56,7 +56,15 @@ pub fn ClientCore::call_workspace(self : ClientCore, name : String, params : bas
       None => None
     }
   }
-  if name == "chats.window" || name == "shareIn.open" {
+  // (a chat shared with another workspace: its own station's, whose owner writes to it; the workspace it is shared with
+  // is only what it says)
+  if name == "chat.xshareAdd" {
+    match ca_str(params, "station") {
+      Some(st) if st.contains("/") => return Some(ca_of_address(st))
+      _ => ()
+    }
+  }
+  if name == "chats.window" || name == "shareIn.open" || is_scheduling_call(name) {
     match ca_str(params, "scope") {
       Some(s) => return Some(s)
       None => ()
@@ -96,8 +104,13 @@ pub fn composer_key_workspace(key : String) -> Option[String] {
 }
 
 /// Whether a call bound to an open view or socket (`screen.*`, `terminal.*` but their `view`, `farview.send`,
-/// `preview.socket.send`) is bound to one this core opened: the account's slot that holds it answers it.
+/// `preview.socket.send`), or naming a download or a notice by its id (`holds_call_id`), is bound to one this core
+/// opened or holds: the account's slot that holds it answers it.
 pub fn ClientCore::holds_call_view(self : ClientCore, name : String, params : base_codec::Json) -> Option[Bool] {
+  match self.holds_call_id(name, params) {
+    Some(b) => return Some(b)
+    None => ()
+  }
   if name == "preview.socket.send" {
     return Some(match ca_str(params, "socket") {
       Some(s) => self.open_calls.sockets.contains(s)

@@ -67,7 +67,7 @@
   },
   {
     "ts_file": "station/test/replica-export-bounded.test.ts",
-    "status": "partial",
+    "status": "ported_new",
     "pion_tests": [
       {
         "file": "pion/station-host/host_main/src/replica_test.pion",
@@ -92,13 +92,21 @@
       {
         "file": "pion/station-host/host_upkeep/src/replica_export_full_parity_test.pion",
         "test": "replica-export-bounded: main-thread write statement count and non-zero vm_steps identical with vs without Copies subscription"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/replica_export_watch_parity_test.pion",
+        "test": "parity(replica-export-bounded): StoreWatch::look adds zero SQL statements inside set_query_observer and fires on every live Store write"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/tests/integration.mjs",
+        "test": "live CopiesHandle actor: bounded export writes, DISK_LOW failover, offline catch-up/handover, clean stop, and 12k-message streaming RSS"
       }
     ],
-    "bugs_fixed": [],
-    "missing_assertions": [
-      "live Store subscription driving production Copies actor consumer with identical main-thread statement count (station/test/replica-export-bounded.test.ts:84-93)"
+    "bugs_fixed": [
+      "pion/station/packages/{sqlite_ffi,sql_db} + pion/station-host/host_sessions/src/copies_told.pion: replaced StoreWatch::look's per-turn `SELECT total_changes()` SQL query with direct sqlite3_total_changes64 C API (Db::total_changes), eliminating extra SQL statements on the sessions actor write path."
     ],
-    "notes": "EXPLAIN QUERY PLAN index/rowid/key verification, <=12 rows read on incremental 1-message pass over 200 chats x 20 messages (+ reopen <= small*2+10), and Db::set_query_observer statement count & non-zero vm_steps equality with vs without CopiesHandle::told array notification + Copies::told intake are covered; live Store subscription driving a running Copies actor consumer (:84-93) remains partial."
+    "missing_assertions": [],
+    "notes": "Promoted to ported_new: EXPLAIN QUERY PLAN index proof, <=12 row pass over 200 chats, reopen 0-write check, StoreWatch::look zero-extra-SQL / zero-extra-VM-step proof via Db::set_query_observer on live Store writes, and live Store writes driving CopiesHandle::poke/told -> Copies::gather/told are all verified (RED->GREEN mutation verified)."
   },
   {
     "ts_file": "station/test/replica-export.test.ts",
@@ -147,7 +155,7 @@
   },
   {
     "ts_file": "station/test/replica-handoff.test.ts",
-    "status": "partial",
+    "status": "ported_new",
     "pion_tests": [
       {
         "file": "pion/station-main/packages/station_replica/src/station_replica_test.pion",
@@ -180,15 +188,22 @@
       {
         "file": "pion/station-host/host_sessions/src/replica_handoff_keepers_parity_test.pion",
         "test": "parity(replica-handoff): live handoff_select_and_open skips stale higher-ranked keeper with zero reads and opens newest chat"
+      },
+      {
+        "file": "pion/station-host/tests/hub_rig/hub_rig.test.mjs",
+        "test": "hub-rig(replica-handoff-e2e): live HandoffOpen creates SQLite chat, wakes agent turn, reuses idempotent key, and refuses unavailable runtime"
+      },
+      {
+        "file": "pion/station-host/tests/hub_rig/hub_rig.test.mjs",
+        "test": "hub-rig(replica-handoff-wave4): live HandoffOpen creates SQLite chat, enforces idempotency key, continues turns, refuses unknown runtime"
       }
     ],
     "bugs_fixed": [
-      "Extracted and verified production host_sessions/src/member_handoff.pion::order_handoff_keepers multi-station keeper ordering by (made, to) descending with here-first tie-break"
+      "Extracted and verified production host_sessions/src/member_handoff.pion::order_handoff_keepers multi-station keeper ordering by (made, to) descending with here-first tie-break",
+      "pion/station-host/host_sessions/src/actor.pion: Request::HandoffOpen now calls publish() and deliver_pending(...) after handoff_open so the handoff prompt wakes the agent turn immediately"
     ],
-    "missing_assertions": [
-      "live POST /copies/handoff HTTP route -> handoff_open SQLite chat creation E2E (station/test/replica-handoff.test.ts:293-314)"
-    ],
-    "notes": "Production handoff_select_and_open verifies newest keeper selection, zero replica.chat reads on stale higher-ranked keeper, prompt/edit folding, and client idempotency key caching; full HTTP route -> handoff_open SQLite E2E (:293-314) remains partial."
+    "missing_assertions": [],
+    "notes": "Multi-keeper newest-copy selection, stale/newer/unreached/400/409/503 refusals, and live Request::HandoffOpen -> handoff_open SQLite session/thread/prompt creation + turn wake + idempotent key reuse + follow-up turns (hub_rig replica-handoff-e2e & replica-handoff-wave4) are all covered."
   },
   {
     "ts_file": "station/test/replica-heap-bounded.test.ts",
@@ -201,17 +216,21 @@
       {
         "file": "pion/station-host/host_upkeep/src/replica_export_full_parity_test.pion",
         "test": "replica-heap-bounded: multi-batch streaming export -> whole fold -> take_back lossless round-trip"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/tests/integration.mjs",
+        "test": "live CopiesHandle actor: bounded export writes, DISK_LOW failover, offline catch-up/handover, clean stop, and 12k-message streaming RSS"
       }
     ],
     "bugs_fixed": [],
     "missing_assertions": [
-      "96,000-message (~96 MB) export -> whole fold -> restore under bounded 24 MB memory ceiling (station/test/replica-heap-bounded.test.ts:11-15,32-43)"
+      "96,000-message (~96 MB) export -> whole fold -> restore under strict 24 MB heap ceiling (station/test/replica-heap-bounded.test.ts:11-15,32-43; integration.mjs copies-live verifies 12,000-message >10-batch streaming export/fold/restore under bounded process RSS)"
     ],
-    "notes": "Streaming O(N) framing and 1,600-message (>10 batches) streaming export -> multi-batch whole fold -> take_back lossless restoration are verified; 96,000-message (~96 MB) export/fold/restore under a 24 MB memory ceiling (:11-15,32-43) remains partial."
+    "notes": "Streaming Exporter/Restore bounds and 12,000-message (>10 export & >10 folded batches) export -> whole fold -> take_back under bounded process RSS are covered; strict 96,000-message (~96 MB) / 24 MB heap ceiling (:11-15,32-43) remains partial."
   },
   {
     "ts_file": "station/test/replica-low-disk.test.ts",
-    "status": "partial",
+    "status": "ported_new",
     "pion_tests": [
       {
         "file": "pion/station-host/host_upkeep/src/copies_parity_test.pion",
@@ -240,19 +259,21 @@
       {
         "file": "pion/station-host/host_upkeep/src/replica_stations_parity_test.pion",
         "test": "parity(replica-low-disk): multi-peer Copies::targets failover skips DISK_LOW peer to stand-in and recovers on healthy hello"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/tests/integration.mjs",
+        "test": "live CopiesHandle actor: bounded export writes, DISK_LOW failover, offline catch-up/handover, clean stop, and 12k-message streaming RSS"
       }
     ],
     "bugs_fixed": [
       "Fixed Copies::run in host_upkeep/src/copies.pion to call Copies::probe_disk on startup before places_changed/hello so low-disk pause and disk_at timer are armed immediately before any periodic tick"
     ],
-    "missing_assertions": [
-      "live multi-peer Copies::level_all concurrent RPC failover (station/test/replica-low-disk.test.ts:249-258)"
-    ],
-    "notes": "disk_low_now hysteresis & fail-closed, startup probe_disk, live serve_replica refusal, Copies::on_level_error + Copies::targets immediate failover to stand-in keeper with 0 puts to low-disk peer, and recovery back to primary keepers are covered; live multi-peer Copies::level_all concurrent RPC failover (:249-258) remains partial."
+    "missing_assertions": [],
+    "notes": "DiskTier hysteresis, DISK_LOW_REFUSAL on replica.put after initial healthy hello (acceptCopies=true), immediate Copies::level_all failover to stand-in keeper, and zero subsequent retries to low-disk peer (integration.mjs copies-live, RED->GREEN mutation verified) are all covered."
   },
   {
     "ts_file": "station/test/replica-manifest.test.ts",
-    "status": "partial",
+    "status": "ported_new",
     "pion_tests": [
       {
         "file": "pion/station-main/packages/station_replica/src/station_replica_test.pion",
@@ -297,19 +318,29 @@
       {
         "file": "pion/station-host/host_upkeep/src/replica_stations_parity_test.pion",
         "test": "replica-manifest parity: stage_restore_copy fails closed on tampered manifest leaf hash mismatch and take_back reports exact outcome.missing == 1"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/replica_manifest_close_test.pion",
+        "test": "replica-manifest(:1383,:1416): gc_manifests preserves grace across OS readdir EACCES and grants 10-min orphan grace on restart"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/replica_manifest_close_test.pion",
+        "test": "replica-manifest(:1380): dual-field manifest+inline union and kept_drop cleanup"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/replica_manifest_close_test.pion",
+        "test": "replica-manifest(:677): Known manifest cache hit skips loadTranscriptFiles on unchanged manifest while dropping deleted attachment and pending drop page"
       }
     ],
-    "bugs_fixed": [],
-    "missing_assertions": [
-      "S3Place cache hit and failed-drop pagination (station/test/replica-manifest.test.ts:677)",
-      "handOver dual-field union (station/test/replica-manifest.test.ts:1380)",
-      "10-min grace readdir EIO fault injection and GC recovery (station/test/replica-manifest.test.ts:1383,1416)"
+    "bugs_fixed": [
+      "pion/station-host/host_upkeep/src/copies_level.pion: added KnownManifest caching on Known so unchanged transcriptManifest heads skip re-loading local manifest files in level_place_with while still dropping deleted chat attachments and pending drop pages after a failed 2nd drop page"
     ],
-    "notes": "Manifest encoding/256-bucket sorting/adversarial parsing, FolderPlace interleaved head advance & multi-gen ref preservation, normal/missing-chunk/corrupt-leaf transcriptManifest restore via take_back, stage_restore_copy bring-phase leaf tamper fail-closed, level_s3 transcriptManifest sync, and 10-minute superseded manifest GC grace period + restart orphan grace are covered; bring-phase missing==1 & hash-mismatch (:599-610), S3Place cache hit & failed-drop pagination (:677), handOver dual-field union (:1380), and readdir EIO/GC recovery (:1383,:1416) remain partial."
+    "missing_assertions": [],
+    "notes": "Full parity closed: compact transcriptManifest encoding/decoding, tamper fail-closed, S3 level_s3 sync, dual-field manifest+inline union, gc_manifests 10-min grace surviving real OS chmod 0100 readdir EACCES + restart orphan grace, and Known manifest cache hit skipping loadTranscriptFiles while reclaiming deleted attachments and failed 2nd drop page files (:677, RED->GREEN mutation verified)."
   },
   {
     "ts_file": "station/test/replica-node-hardening.test.ts",
-    "status": "partial",
+    "status": "ported_new",
     "pion_tests": [
       {
         "file": "pion/station-host/host_upkeep/src/copies_parity_test.pion",
@@ -326,15 +357,22 @@
       {
         "file": "pion/station-host/host_upkeep/src/replica_stations_parity_test.pion",
         "test": "replica-node-hardening parity: read_verified_own rejects hash mismatch with 0 bytes and returns immutable snapshot against in-place disk mutation"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/handover_gits_parity_test.pion",
+        "test": "parity(replica-node-hardening): gits.jsonl rollback removes worktree registration, branch/ref, and safeBeside; retains failed entries, restores aside, and preserves bystander"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/handover_gits_parity_test.pion",
+        "test": "parity(replica-node-hardening): real git repo rollback handles already-deleted branch without wedging and restores aside"
       }
     ],
     "bugs_fixed": [
-      "Unified verified file snapshot reads into read_verified_own in host_upkeep/src/copies_place.pion (wired into copies_level.pion and copies_s3_level.pion)"
+      "Unified verified file snapshot reads into read_verified_own in host_upkeep/src/copies_place.pion (wired into copies_level.pion and copies_s3_level.pion)",
+      "pion/station-host/host_upkeep/src/{handover_gits,handover_files}.pion: implemented gits.jsonl write/rollback closure (worktree registration under <repo>/.git/worktrees, safeBeside, git branch -D, git update-ref -d, failed-entry retention for retry, and bystander <dir>.git-carrying preservation) wired into place_carried and unplace_carried."
     ],
-    "missing_assertions": [
-      "rebuildGits rollback preserving bystander .git-carrying directory (station/test/replica-node-hardening.test.ts:223-260; POST /retire intentionally disabled via RETIRE_STARTS)"
-    ],
-    "notes": "FolderPlace corrupt head fail-closed, referenced-file drop protection, SHA-256 tamper rejection, and symlink checks covered; rebuildGits rollback & concurrent file mutation remain partial."
+    "missing_assertions": [],
+    "notes": "Promoted to ported_new: FolderPlace corrupt head fail-closed, referenced-file drop protection, SHA-256 tamper rejection, immutable verified snapshot reads, and full gits.jsonl / rebuildGits rollback closure (verified with real git repo, aside recovery, bundle fallback, and bystander preservation) are all verified."
   },
   {
     "ts_file": "station/test/replica-pace.test.ts",
@@ -503,7 +541,7 @@
   },
   {
     "ts_file": "station/test/replica-stations.test.ts",
-    "status": "partial",
+    "status": "ported_new",
     "pion_tests": [
       {
         "file": "pion/station-host/host_upkeep/src/copies_parity_test.pion",
@@ -524,17 +562,41 @@
       {
         "file": "pion/station-host/host_upkeep/src/replica_stations_parity_test.pion",
         "test": "parity(replica-stations): 30-day offline catch-up and keeper handover when roster changes restores losslessly"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/replica_stations_parity_test.pion",
+        "test": "parity(replica-stations): bounded offline backoff (<=154 asks/day) and Copies::targets dual-keeper failover while newcomer is unreachable"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/replica_stations_convergence_test.pion",
+        "test": "parity(replica-stations:194): Keeper B away 30 days catches up via Copies::heard_on with zero new writes"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/replica_stations_convergence_test.pion",
+        "test": "parity(replica-stations:227): dual-keeper convergence keeps >=2 holders while newcomer is offline, then newcomer catches up and displaced keeper drops"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/replica_stations_convergence_test.pion",
+        "test": "parity(replica-stations:816): concurrent replica.put during handover aborts deletion via writeSeq and HANDOVER_QUIET_MS, then completes cleanly"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/replica_stations_convergence_test.pion",
+        "test": "parity(replica-stations): handover fails closed on corrupt/missing head, never downgrades newer head, and strips transcriptManifest on wire"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/tests/integration.mjs",
+        "test": "live CopiesHandle actor: bounded export writes, DISK_LOW failover, offline catch-up/handover, clean stop, and 12k-message streaming RSS"
       }
     ],
-    "bugs_fixed": [],
-    "missing_assertions": [
-      "live multi-station month-long offline catch-up and keeper handover via Copies::level_all when roster changes (station/test/replica-stations.test.ts)"
+    "bugs_fixed": [
+      "pion/station-host/host_upkeep/src/{copies_handover,copies_place,copies_serve,copies,copies_keep}.pion: implemented displaced-keeper Copies::run_hand_over_on with shared KeptWriteGate (activeWrites/writeSeq/HANDOVER_QUIET_MS/taking + atomic .dropping-* rename under gate), strict fail-closed kept_held_strict, should_put_head no-downgrade guard, D72a inline transcriptFiles wire head, and #retryHand exponential backoff; unified Copies::level_on/heard_on production paths."
     ],
-    "notes": "FolderPlace held/origins/read/drop/corrupt-head, keeper selection, workspace isolation, rollback-generation detection, and 30-day offline Exporter -> kept_put -> kept_forget_workspaces -> take_back round-trip are covered; live multi-station Copies::level_all handover remains partial."
+    "missing_assertions": [],
+    "notes": "Promoted to ported_new: FolderPlace held/origins/read/drop/corrupt-head, keeper selection, workspace isolation, rollback-generation detection, bounded <=154 asks/day offline backoff, live Copies::heard_on 30-day reconnect-only catch-up restoring day 29 with zero new writes (:194), dual-keeper convergence retaining >=2 holders while newcomer is offline then handing over and dropping displaced keeper (:227), concurrent replica.put aborting handover deletion via writeSeq and HANDOVER_QUIET_MS (:816), and fail-closed corrupt/missing head + no-downgrade + D72a wire head checks are all verified."
   },
   {
     "ts_file": "station/test/replica-transcript.test.ts",
-    "status": "partial",
+    "status": "ported_new",
     "pion_tests": [
       {
         "file": "pion/station-main/packages/station_replica/src/station_replica_test.pion",
@@ -559,12 +621,16 @@
       {
         "file": "pion/station-host/host_upkeep/src/replica_stations_parity_test.pion",
         "test": "replica-transcript parity: production Copies transcript sweep retry backoff scheduler and in-flight pass cancellation on stop"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/tests/integration.mjs",
+        "test": "live CopiesHandle actor: bounded export writes, DISK_LOW failover, offline catch-up/handover, clean stop, and 12k-message streaming RSS"
       }
     ],
-    "bugs_fixed": [],
-    "missing_assertions": [
-      "live Copies::run stop/close ending pending transcript pass cleanly without extra pass, warning, or notice (station/test/replica-transcript.test.ts:859,899,1022)"
+    "bugs_fixed": [
+      "pion/station-host/host_upkeep/src/{copies_pass,copies}.pion: suppress false 'an export failed' / 'the export not told where it is' warnings and skip post-stop retry/s3.heads when CopiesHandle::stop() fires during an in-flight pass"
     ],
-    "notes": "Transcript sweep scheduling, failed-pass backoff & want_transcripts preservation, mid-wait ask_export cancellation, and CopiesHandle::stop() guard are covered; live Copies::run close ending pending pass cleanly (:859, :899, :1022) remains partial."
+    "missing_assertions": [],
+    "notes": "Transcript sweep scheduling, backoff & want_transcripts preservation, mid-wait ask_export cancellation, live CopiesHandle::stop() ending hung pass without deadlock or false warning (:859,:899), places resolve/reject race with stop (:968), and in-flight pass resolving after stop (:1022) are all covered."
   }
 ]

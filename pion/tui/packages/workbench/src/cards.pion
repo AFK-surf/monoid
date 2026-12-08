@@ -23,7 +23,7 @@ fn card_waits(message : codec::Json, viewer : String) -> Bool {
 }
 
 fn special_card(card : codec::Json) -> String {
-  for name in ["vaultAsk", "passwordAsk", "rigAsk", "signinAsk", "phoneAsk"] {
+  for name in ["vaultAsk", "passwordAsk", "rigAsk", "signinAsk", "phoneAsk", "pluginAsk"] {
     if !(field(card, name) is codec::Json::Null) { return name }
   }
   ""
@@ -69,7 +69,8 @@ fn Workbench::open_card(self : Workbench, message : codec::Json) -> Array[Action
   match special_card(card) {
     "vaultAsk" | "passwordAsk" => return [Action::OpenSurface("Route:Vault")]
     "rigAsk" => return [Action::OpenSurface("Route:Stations")]
-    "signinAsk" | "phoneAsk" => return [Action::OpenCardInWeb(number(message, "seq"))]
+    // (a plugin ask is answered where its manifest is read and its grants shown whole: the app's card)
+    "signinAsk" | "phoneAsk" | "pluginAsk" => return [Action::OpenCardInWeb(number(message, "seq"))]
     _ => ()
   }
   self.overlay = Overlay::Card(number(message, "seq"))

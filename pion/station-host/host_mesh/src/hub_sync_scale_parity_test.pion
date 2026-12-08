@@ -34,6 +34,7 @@ fn hss_plane(id : String, ws : String, peers_json : String) -> Plane {
   store.reached = true
   let fl = FrontLink::new(root + "/front.sock", 99)
   let net = PeerTransport::{
+    ..PeerTransport::new(),
     endpoint: -1L,
     binding: 0L, bind_asked: 0L, bind_late: [],
     accepting: 0L,
@@ -47,6 +48,7 @@ fn hss_plane(id : String, ws : String, peers_json : String) -> Plane {
     rig_ips: Map::new(),
     relay_sample: RelaySample::new(),
     outside: None,
+    bus: PeerBus::new(),
   }
   let p = Plane::{
     hub: HubRuntime::new("", "", "", store.fs, 0L, dscp_env=None),
@@ -320,7 +322,7 @@ test "parity(hub-sync-scale): 100 stations through one hub cost O(N) frames per 
   let latest_seq = stations[9].hub.state.get(mem_key).unwrap_or(0L)
   debug_assert(latest_seq > stale_seq, "station 9 advanced memory seq")
   let mem_val3 = base_codec::json_obj([("head", base_codec::json_str("h3")), ("updatedAt", base_codec::json_int(3000))])
-  let cas_id = stations[10].hub_state_put_tracked(ws, "memory", "shared", mem_val3, now + 30000L, 0L, None, expected_seq=Some(stale_seq))
+  let cas_id = stations[10].hub_state_put_tracked(ws, "memory", "shared", mem_val3, now + 30000L, 0L, HubPutConfirm::NoConfirm, expected_seq=Some(stale_seq))
   debug_assert(cas_id.is_some(), "station 10 emitted CAS state.put")
   hub.reset_counts()
   hub.pump(stations, now, secs)

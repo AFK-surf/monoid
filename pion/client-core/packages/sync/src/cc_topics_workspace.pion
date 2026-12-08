@@ -228,8 +228,10 @@ fn ClientCore::evaluate_board_drafts_topic(self : ClientCore, id : Int64, topic 
     Some(base_codec::Json::Str(s)) => s
     _ => ""
   }
-  return Some(protocol::CoreEvent::Value(id, self.board_drafts_value(ws), None))
-  None
+  match self.board_drafts_value(ws) {
+    Ok(v) => Some(protocol::CoreEvent::Value(id, v, None))
+    Err(e) => Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e }))
+  }
 }
 
 fn ClientCore::profiles_scope(self : ClientCore, t : protocol::Topic) -> String {
@@ -483,8 +485,8 @@ fn ClientCore::evaluate_settings_topic(self : ClientCore, id : Int64, topic : pr
     sql::SqlResult::Ok(j) => {
       // (how the person's agents are asked for progress: theirs, the newest of every workspace of theirs, and this
       // run's publication of it, `views.ts` `progressOf`)
-      let (minutes, strength, seq) = self.progress_shown(if scope_ok { ws_scope } else { "" })
-      let shown = present::cj_with(present::cj_with(present::cj_with(j, "progressMinutes", base_codec::json_int64(minutes)), "progressStrength", base_codec::json_str(strength)), "progressSeq", base_codec::json_int64(seq))
+      let (minutes, strength, during_turn, seq) = self.progress_shown(if scope_ok { ws_scope } else { "" })
+      let shown = present::cj_with(present::cj_with(present::cj_with(present::cj_with(j, "progressMinutes", base_codec::json_int64(minutes)), "progressStrength", base_codec::json_str(strength)), "progressDuringTurn", base_codec::json_bool(during_turn)), "progressSeq", base_codec::json_int64(seq))
       return Some(protocol::CoreEvent::Value(id, shown, None))
     }
     sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))

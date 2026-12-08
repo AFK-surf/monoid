@@ -39,7 +39,7 @@ import { CLOSED_CARDS_PENDING } from "../store/legacy-closed-cards.ts";
 import { PEOPLE_TIME_PENDING } from "../store/legacy-people-since.ts";
 import { SESSION_BINDINGS_PENDING } from "../store/session-bindings-index.ts";
 import { OUTFLOW_CHATS_PENDING } from "./outflow.ts";
-import { LAST_MESSAGE_PENDING, LEGACY_EDITS_PENDING, LEGACY_SAID_PENDING, PAGE_LETTER_PENDING, REMOTE_RUNS_PENDING, SAID_PENDING, TURN_COUNT_PENDING, USAGE_CHATS_PENDING } from "./store.ts";
+import { CLOUD_CHAT_PENDING, CLOUD_TRANSCRIPTS_PENDING, LAST_MESSAGE_PENDING, LEGACY_EDITS_PENDING, LEGACY_SAID_PENDING, PAGE_LETTER_PENDING, REMOTE_RUNS_PENDING, SAID_PENDING, TURN_COUNT_PENDING, USAGE_CHATS_PENDING } from "./store.ts";
 import { HttpError } from "./views.ts";
 import { code, validCode } from "../ops/notice-code.ts";
 import { genericRefusal } from "../api/request.ts";
@@ -58,7 +58,14 @@ const IDLE_MS = 60_000;
 export const READS_PENDING = [LEGACY_EDITS_PENDING, LEGACY_SAID_PENDING, PAGE_LETTER_PENDING, LAST_MESSAGE_PENDING, SESSION_BINDINGS_PENDING,
   CC_SESSIONS_PENDING, JOB_NAME_FIRST_PENDING, CARD_POSTS_PENDING, CLOSED_CARDS_PENDING, PEOPLE_TIME_PENDING, TURN_COUNT_PENDING,
   SAID_PENDING, USAGE_CHATS_PENDING, REMOTE_RUNS_PENDING, OUTFLOW_CHATS_PENDING, RECENT_CHAT_PENDING,
-  SESSION_LIST_PENDING, JOB_ENDED_TIME_PENDING];
+  SESSION_LIST_PENDING, JOB_ENDED_TIME_PENDING, CLOUD_CHAT_PENDING, CLOUD_TRANSCRIPTS_PENDING];
+
+/// What brings back what a cloud archive holds before a read refused for it is asked again (replica/cloud-archive.ts):
+/// chats by thread id, histories by session key. Unset: such a read is refused as it came.
+export type CloudBack = {
+  chats: (threads: number[], signal?: AbortSignal) => Promise<void>;
+  transcripts: (sessions: string[], signal?: AbortSignal) => Promise<void>;
+};
 
 /// A read that waited or took longer than this is logged, with what it was.
 const SLOW_MS = 2_000;
@@ -76,6 +83,7 @@ type Asked = {
   background: boolean;
   at: number;
   took: number;
+  onTag?: (tag: string) => void;
   resolve: (text: Text) => void;
   reject: (error: Error) => void;
 };
@@ -255,6 +263,8 @@ export class Readers {
   private inFlightSessionPlace = new Map<string, InFlightRead>();
   /// The station's data directory, whose database they read.
   readonly data: string;
+  /// What a cloud archive brings back (`CloudBack`), set by the copies' part as it starts.
+  cloudBack: CloudBack | null = null;
   /// What answers in a program's place: a test's reference (test/reference.ts).
   private readonly reference: ((data: string) => ReaderLike) | undefined;
   private readonly backfill: BackfillOptions;
@@ -389,6 +399,7 @@ export class Readers {
               if (!this.closed) log.warn("readers", "preparing workspace up jobs failed", { error: (error as Error).message });
             }).finally(() => { this.preparingWorkspaceUpJobs = false; });
           }
+          if (answer.etag !== undefined) asked.onTag?.(answer.etag);
           asked.resolve(text);
         }
         // (with the reader's code of it, when one a client takes; none otherwise, as before codes: passed on as `errorCode`,
@@ -473,16 +484,16 @@ export class Readers {
   /// page): after every other read waiting, and one at a time. In line with the rest, a sweep's pages (1 to 4 s each on
   /// a station, 2 to 7 MB of a Codex transcript read: 2026-11-03) held the sidebar, a session opened and the rest 10 s and
   /// more behind them, four at once from each device.
-  read(op: string, args: unknown, lang: Ask["lang"], options: { told?: boolean; background?: boolean; signal?: AbortSignal } = {}): Promise<string> {
+  read(op: string, args: unknown, lang: Ask["lang"], options: { told?: boolean; background?: boolean; signal?: AbortSignal; onTag?: (tag: string) => void } = {}): Promise<string> {
     return this.answer(op, args, lang, options).then((text) => typeof text === "string" ? text : text.toString());
   }
 
   /// A read's answer as bytes, for what only passes it on (a device's request): the reader's as it gave them.
-  readBytes(op: string, args: unknown, lang: Ask["lang"], options: { told?: boolean; background?: boolean; signal?: AbortSignal } = {}): Promise<Buffer> {
+  readBytes(op: string, args: unknown, lang: Ask["lang"], options: { told?: boolean; background?: boolean; signal?: AbortSignal; onTag?: (tag: string) => void } = {}): Promise<Buffer> {
     return this.answer(op, args, lang, options).then((text) => typeof text === "string" ? Buffer.from(text) : text);
   }
 
-  private answer(op: string, args: unknown, lang: Ask["lang"], { told = false, background = false, signal }: { told?: boolean; background?: boolean; signal?: AbortSignal } = {}): Promise<Text> {
+  private answer(op: string, args: unknown, lang: Ask["lang"], { told = false, background = false, signal, onTag }: { told?: boolean; background?: boolean; signal?: AbortSignal; onTag?: (tag: string) => void } = {}): Promise<Text> {
     if (op === "usage") return this.usageRead(args, lang, told, signal);
     if (op === "outflowUsage") return this.outflowUsageRead(args, lang, told, background, signal);
     if (op === "outflowChats") return this.outflowChatsRead(args, lang, told, background, signal);
@@ -492,7 +503,7 @@ export class Readers {
     const bg = background || filling(op, args);
     if (op === "timeline" && !told) return this.timelineRead(args, lang, bg, signal);
     if (op === "sessionPlace" && !told && !bg) return this.sessionPlaceRead(args, lang, signal);
-    return this.saidRead(op, args, lang, told, bg, signal);
+    return this.saidRead(op, args, lang, told, bg, signal, onTag);
   }
 
   private coalesce(inFlight: Map<string, InFlightRead>, key: string, run: (signal: AbortSignal) => Promise<Text>, signal?: AbortSignal): Promise<Text> {
@@ -796,9 +807,9 @@ export class Readers {
     return this.covered(this.ccIndex.readyLatest(sessions, signal), signal);
   }
 
-  private async saidRead(op: string, args: unknown, lang: Ask["lang"], told: boolean, background: boolean, signal?: AbortSignal): Promise<Text> {
+  private async saidRead(op: string, args: unknown, lang: Ask["lang"], told: boolean, background: boolean, signal?: AbortSignal, onTag?: (tag: string) => void): Promise<Text> {
     while (!this.closed) {
-      try { return await this.enqueue(op, args, lang, told, op === CHECKPOINT, background, signal); }
+      try { return await this.enqueue(op, args, lang, told, op === CHECKPOINT, background, signal, onTag); }
       catch (error) {
         if (!(error instanceof HttpError)) throw error;
         if (error.message === LEGACY_EDITS_PENDING) {
@@ -811,6 +822,20 @@ export class Readers {
         }
         if (error.message === JOB_ENDED_TIME_PENDING) {
           await this.prepareJobEndedTime(signal);
+          continue;
+        }
+        if (error.message.startsWith(CLOUD_CHAT_PENDING) && this.cloudBack !== null) {
+          let threads: unknown;
+          try { threads = JSON.parse(error.message.slice(CLOUD_CHAT_PENDING.length)); } catch { throw error; }
+          if (!Array.isArray(threads) || threads.length === 0 || !threads.every((t) => Number.isSafeInteger(t))) throw error;
+          await this.cloudBack.chats(threads as number[], signal);
+          continue;
+        }
+        if (error.message.startsWith(CLOUD_TRANSCRIPTS_PENDING) && this.cloudBack !== null) {
+          let sessions: unknown;
+          try { sessions = JSON.parse(error.message.slice(CLOUD_TRANSCRIPTS_PENDING.length)); } catch { throw error; }
+          if (!Array.isArray(sessions) || sessions.length === 0 || !sessions.every((key) => typeof key === "string")) throw error;
+          await this.cloudBack.transcripts(sessions as string[], signal);
           continue;
         }
         if (error.message.startsWith(PAGE_LETTER_PENDING)) {
@@ -970,7 +995,7 @@ export class Readers {
   }
 
   /// `first`: before the reads waiting (CHECKPOINT).
-  private enqueue(op: string, args: unknown, lang: Ask["lang"], told: boolean, first = false, background = false, signal?: AbortSignal): Promise<Text> {
+  private enqueue(op: string, args: unknown, lang: Ask["lang"], told: boolean, first = false, background = false, signal?: AbortSignal, onTag?: (tag: string) => void): Promise<Text> {
     if (this.closed) return Promise.reject(stopping());
     if (signal?.aborted) return Promise.reject(cancelled());
     const tail = op === TAIL_READ;
@@ -997,6 +1022,7 @@ export class Readers {
       const done = () => { finished = true; signal?.removeEventListener("abort", abort); };
       const asked: Asked = {
         ask, session, home: home !== undefined && line.slots.includes(home) ? home : null, background, at: wall.now(), took: 0,
+        ...(onTag ? { onTag } : {}),
         resolve: (text) => { if (!finished) { done(); resolve(text); } },
         reject: (error) => { if (!finished) { done(); reject(error); } },
       };

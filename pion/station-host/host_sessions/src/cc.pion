@@ -5,6 +5,7 @@
 import "base_codec"
 import "builders_requested"
 import "host_connects"
+import "host_mesh"
 import "host_runtime"
 import "host_upkeep"
 import "js_json"
@@ -32,6 +33,9 @@ pub struct CcDone {
 }
 
 struct CcSendJob {
+  stop : host_runtime::CancelToken
+  plane : Option[host_mesh::PlaneInbox]
+  session : String
   data : String
   home_ws : String
   want_ws : String
@@ -79,10 +83,10 @@ fn cc_failed_notice(words : host_upkeep::Words, place : String, error : String) 
   } else {
     base_codec::json_str(place)
   }
-  let notice = base_codec::json_obj([
-    ("key", base_codec::json_str("station.cc.failed")),
-    ("args", base_codec::json_obj([("place", place_arg), ("error", base_codec::json_str(error))])),
-  ])
+  let notice = station_ops::notice_code(
+    "station.cc.failed",
+    args=[("place", place_arg), ("error", station_ops::notice_reason_of(error, None))],
+  )
   (note, notice)
 }
 
@@ -270,51 +274,76 @@ fn cc_prepare_sessions_in_db(db : sql_db::Db, sessions : Array[String]) -> Resul
   Ok(())
 }
 
-fn cc_send_one(
-  w : World,
+fn cc_send_one_via(
+  w : Option[World],
   job : CcSendJob,
   words : host_upkeep::Words,
   dest : CcDestination,
+  remote_user_of : (String, String) -> Option[String],
+  remote_post : (String, String, String, String, Array[String]) -> Option[Result[String, String]],
 ) -> CcTargetOutcome {
   let is_feishu = dest.surface.starts_with("feishu:") || dest.surface == "feishu"
   let place = cc_place_of_surface(dest.surface)
+  if host_runtime::cancelled(job.stop) {
+    return CcTargetOutcome::Failed(place, "station stopping")
+  }
+  let is_remote = dest.connect != "" && remote_connect_of(job.data, dest.connect).is_some()
   let mention = if job.email == "" {
     None
-  } else if is_feishu {
-    host_connects::feishu_user_of(w, job.data, dest.connect, job.want_ws, job.home_ws, job.email)
+  } else if is_remote {
+    remote_user_of(dest.connect, job.email)
   } else {
-    host_connects::slack_user_of(w, job.data, dest.connect, job.want_ws, job.home_ws, job.email)
+    match w {
+      Some(world) => if is_feishu {
+        host_connects::feishu_user_of(world, job.data, dest.connect, job.want_ws, job.home_ws, job.email)
+      } else {
+        host_connects::slack_user_of(world, job.data, dest.connect, job.want_ws, job.home_ws, job.email)
+      }
+      None => None
+    }
   }
   let who_display = cc_who_display(mention, dest.surface, job.who, job.email)
   let (body_text, notice_json) = cc_coded(words, who_display, job.text)
-  let post_res = if is_feishu {
+  let post_res = if is_remote {
     let paths : Array[String] = []
     for f in job.files { paths.push(f.0) }
-    let reply_ts = if dest.thread_ts != "" { Some(dest.thread_ts) } else { None }
-    host_connects::feishu_post_message(w, job.data, dest.connect, job.want_ws, job.home_ws, dest.channel, reply_ts, body_text, paths, None)
-  } else {
-    let file_arr : Array[(String, String, Int64)] = []
-    for f in job.files { file_arr.push(f) }
-    let uploaded = if file_arr.length() > 0 {
-      match host_connects::slack_upload_external(w, job.data, dest.connect, job.want_ws, job.home_ws, file_arr) {
-        Ok(u) => u
-        Err(e) => return CcTargetOutcome::Failed(place, e)
-      }
-    } else {
-      []
+    match remote_post(dest.connect, dest.channel, dest.thread_ts, body_text, paths) {
+      Some(r) => r
+      None => Err("remote connect unavailable")
     }
-    match host_connects::slack_post_message(w, job.data, dest.connect, job.want_ws, job.home_ws, dest.channel, dest.thread_ts, body_text) {
-      Ok(ts) => {
-        if uploaded.length() > 0 {
-          match host_connects::slack_complete_external(w, job.data, dest.connect, job.want_ws, job.home_ws, dest.channel, dest.thread_ts, uploaded) {
-            Ok(_) => Ok(ts)
-            Err(e) => Err(e)
+  } else {
+    match w {
+      None => Err("world unavailable")
+      Some(world) => if is_feishu {
+        let paths : Array[String] = []
+        for f in job.files { paths.push(f.0) }
+        let reply_ts = if dest.thread_ts != "" { Some(dest.thread_ts) } else { None }
+        host_connects::feishu_post_message(world, job.data, dest.connect, job.want_ws, job.home_ws, dest.channel, reply_ts, body_text, paths, None)
+      } else {
+        let file_arr : Array[(String, String, Int64)] = []
+        for f in job.files { file_arr.push(f) }
+        let uploaded = if file_arr.length() > 0 {
+          match host_connects::slack_upload_external(world, job.data, dest.connect, job.want_ws, job.home_ws, file_arr) {
+            Ok(u) => u
+            Err(e) => return CcTargetOutcome::Failed(place, e)
           }
         } else {
-          Ok(ts)
+          []
+        }
+        match host_connects::slack_post_message(world, job.data, dest.connect, job.want_ws, job.home_ws, dest.channel, dest.thread_ts, body_text) {
+          Ok(ts) => {
+            if uploaded.length() > 0 {
+              match host_connects::slack_complete_external(world, job.data, dest.connect, job.want_ws, job.home_ws, dest.channel, dest.thread_ts, uploaded) {
+                Ok(_) => Ok(ts)
+                Err(e) => Err(e)
+              }
+            } else {
+              Ok(ts)
+            }
+          }
+          Err(e) => Err(e)
         }
       }
-      Err(e) => Err(e)
     }
   }
   match post_res {
@@ -323,8 +352,31 @@ fn cc_send_one(
   }
 }
 
-fn CcSendJob::run(self : CcSendJob, w : World) -> Unit {
-  let base_words = host_upkeep::config_lang(w, self.data)
+fn cc_send_one(
+  w : Option[World],
+  job : CcSendJob,
+  words : host_upkeep::Words,
+  dest : CcDestination,
+) -> CcTargetOutcome {
+  cc_send_one_via(
+    w,
+    job,
+    words,
+    dest,
+    fn(connect : String, email : String) -> Option[String] {
+      remote_connect_meta_lookup(job.stop, job.plane, job.data, job.want_ws, connect, "userOf", email)
+    },
+    fn(connect : String, channel : String, thread_ts : String, body_text : String, paths : Array[String]) -> Option[Result[String, String]] {
+      remote_connect_post(job.stop, job.plane, job.data, job.want_ws, connect, channel, thread_ts, body_text, None, paths, session=job.session)
+    },
+  )
+}
+
+fn CcSendJob::run_with(self : CcSendJob, w : Option[World]) -> Unit {
+  let base_words = match w {
+    Some(world) => host_upkeep::config_lang(world, self.data)
+    None => host_upkeep::Words::{ lang: station_ops::lang_of(Some("en")), product: station_ops::stillfail_product() }
+  }
   let words = if self.lang_code != "" { base_words.in_lang(self.lang_code) } else { base_words }
   let to_ids : Array[Int64] = []
   for id in self.to_ids { to_ids.push(id) }
@@ -348,6 +400,10 @@ fn CcSendJob::run(self : CcSendJob, w : World) -> Unit {
   if outcomes.length() == 0 { return }
   let done = CcDone::{ origin_thread: self.origin_thread, lang_code: self.lang_code, outcomes: outcomes.to_imm() }
   if self.box.send(Request::CcDone(done)) { wake() }
+}
+
+fn CcSendJob::run(self : CcSendJob, w : World) -> Unit {
+  self.run_with(Some(w))
 }
 
 fn insert_station_notice_with_code(
@@ -433,7 +489,18 @@ fn dispatch_cc_for_message(
   let to_ids = cc_parse_ids(body)
   if to_ids.length() == 0 { return }
   let text = match IncomingMessage::from_json(body) { Ok(v) => v.text.trim(); _ => "" }
+  let plane = match remote_meta_runtime_of(owner.data) { Some(rt) => rt.plane; None => None }
+  let session = match db.first(
+    "SELECT session FROM thread_sessions WHERE thread=?1 AND left_at IS NULL ORDER BY session LIMIT 1",
+    [sql_db::int64_to_json(thread_id)],
+  ) {
+    Ok(Some(r)) => text_column(r, "session")
+    _ => ""
+  }
   let job = CcSendJob::{
+    stop: owner.stop,
+    plane: plane,
+    session: session,
     data: owner.data,
     home_ws: home_workspace(w, owner.data).unwrap_or(""),
     want_ws: want_ws,

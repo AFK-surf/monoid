@@ -202,6 +202,39 @@ pub fn kept_held(root : String, ws : String, origin : String) -> station_replica
   station_replica::Held::{gens:sorted_gens(gens),files:files,has_unverified_head:false,unverified_gens:[]}
 }
 
+// Strict read of kept copies (`places.ts` `heldStrict`): any corrupted or unreadable head.json
+// sets `has_unverified_head = true` and records `unverified_gens` so handover fails closed and
+// never approves deleting the local copy.
+fn kept_held_strict(root : String, ws : String, origin : String) -> Result[station_replica::Held, String] {
+  copy_named(ws, origin)?
+  let base = ws + "/" + origin
+  let gens : Array[station_replica::Holding] = []
+  let unverified_gens : Array[String] = []
+  for gen in names_under(root, base) {
+    if !station_replica::is_gen(gen) { continue }
+    let batches : Array[String] = []
+    for b in station_replica::sort_strings(names_under(root, base + "/" + gen + "/log")) {
+      if station_replica::is_batch(b) { batches.push(b) }
+    }
+    let head = match strict_head(root, ws, origin, gen) {
+      Ok(h) => h
+      Err(_) => {
+        unverified_gens.push(gen)
+        None
+      }
+    }
+    gens.push(station_replica::Holding::{gen:gen,head:head,batches:batches})
+  }
+  let files : Array[String] = []
+  for f in names_under(root, base + "/files") { if station_replica::is_hash(f) { files.push(f) } }
+  Ok(station_replica::Held::{
+    gens: sorted_gens(gens),
+    files: files,
+    has_unverified_head: unverified_gens.length() > 0,
+    unverified_gens: unverified_gens,
+  })
+}
+
 pub fn held_json(held : station_replica::Held) -> base_codec::Json {
   let gens : Array[base_codec::Json] = []
   for g in held.gens {

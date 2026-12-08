@@ -397,24 +397,31 @@ test "PR-B3c r3/r4 P1-2 & P2-1/2/3: root shelf allowlist, sync swap_out eviction
   })
   // 1. Dispatch real Workspace("ws-other") auth boundary through Client::receive:
   //    must emit exactly 1 targeted ("ws-other", "acct-1", "") revocation, move ws-other to pending,
-  //    prune ws-other from both workspaces & ownedWorkspaces, and keep ws-active intact.
+  //    strip ws-other from ownedWorkspaces & mark acct-1 loaded=false while keeping ws-other in workspaces
+  //    until Core's authoritative post-boundary snapshot arrives, and keep ws-active intact.
   c.receive("{\"auth\":{\"conn\":1,\"global\":1,\"workspace\":\"ws-other\",\"authGen\":2}}") |> ignore
   if !(collections::arr_iter(seen_scopes).any(fn(s) { s is core::AuthScope::Workspace("ws-other") })) { panic("assertion failed at keeps_left_allowlist_wbtest.mbt:494: real Core Client must dispatch Workspace(ws-other) auth boundary") }
   if !(owner_events == [("ws-other", "acct-1", "")]) { panic("assert_eq failed at keeps_left_allowlist_wbtest.mbt:498: Workspace(ws-other) boundary must emit exactly 1 targeted revocation (ws-other, acct-1, \"\")") }
   if !(sfbase::workspace_explicit_owner_of("ws-other") is Option::None) { panic("assertion failed at keeps_left_allowlist_wbtest.mbt:503: Workspace(ws-other) boundary must synchronously invalidate ws-other explicit owner") }
   if !(sfbase::workspace_owner_of("ws-other") == "\u{3}pending") { panic("assert_eq failed at keeps_left_allowlist_wbtest.mbt:507: Workspace(ws-other) boundary must mark ws-other pending explicit loss") }
   if !(sfbase::workspace_explicit_owner_of("ws-active") == Some("acct-1")) { panic("assert_eq failed at keeps_left_allowlist_wbtest.mbt:512: Workspace(ws-other) boundary must preserve ws-active explicit owner") }
-  let (remaining, _, _) = sfbase::workspaces_of(sub.value)
-  if !(remaining.length() == 1) { panic("assert_eq failed at keeps_left_allowlist_wbtest.mbt:518: Workspace(ws-other) invalidation must prune only ws-other and keep ws-active live") }
-  if !(remaining[0].id == "ws-active") { panic("assert_eq failed at keeps_left_allowlist_wbtest.mbt:519: ws-active must remain in workspaces snapshot without flashing None") }
-  let raw_str = collections::opt_unwrap(sub.value).stringify()
-  if raw_str.contains("ws-other") { panic("assertion failed at keeps_left_allowlist_wbtest.mbt:521: pruned workspaces snapshot must not retain ws-other in workspaces or ownedWorkspaces") }
-  // Production intermediate sync of the pruned `workspaces` snapshot transitions ws-other from pending -> revoked
-  // while preserving ws-active as Some("acct-1").
+  let (remaining, answered_mid, _) = sfbase::workspaces_of(sub.value)
+  if !(remaining.length() == 2) { panic("assert_eq failed: Workspace(ws-other) boundary must retain ws-other in workspaces until authoritative snapshot arrives") }
+  if !(remaining[0].id == "ws-active" && remaining[1].id == "ws-other") { panic("assert_eq failed: both workspaces must remain listed during pending auth boundary") }
+  if answered_mid { panic("assertion failed: affected account must become loaded=false (answered=false) during pending auth boundary") }
+  if !(sfbase::workspaces_settled(sub.value) is Option::None) { panic("assertion failed: workspaces_settled must be None during pending auth boundary") }
+  // Intermediate sync of the demoted `workspaces` snapshot keeps ws-other pending (explicit owner None)
+  // without falsely marking it revoked, while preserving ws-active as Some("acct-1").
   sfbase::workspace_owners_sync_json(sub.value)
-  if !(sfbase::workspace_explicit_owner_of("ws-other") is Option::None) { panic("assertion failed at keeps_left_allowlist_wbtest.mbt:525: intermediate pruned snapshot sync must keep ws-other explicit owner None") }
-  if !(sfbase::workspace_owner_of("ws-other") == "\u{3}revoked") { panic("assert_eq failed at keeps_left_allowlist_wbtest.mbt:529: intermediate pruned snapshot sync must transition ws-other to revoked") }
-  if !(sfbase::workspace_explicit_owner_of("ws-active") == Some("acct-1")) { panic("assert_eq failed at keeps_left_allowlist_wbtest.mbt:534: intermediate pruned snapshot sync must preserve ws-active explicit owner") }
+  if !(sfbase::workspace_explicit_owner_of("ws-other") is Option::None) { panic("assertion failed: intermediate demoted snapshot sync must keep ws-other explicit owner None") }
+  if !(sfbase::workspace_owner_of("ws-other") == "\u{3}pending") { panic("assert_eq failed: intermediate demoted snapshot sync must keep ws-other pending until authoritative snapshot arrives") }
+  if !(sfbase::workspace_explicit_owner_of("ws-active") == Some("acct-1")) { panic("assert_eq failed: intermediate demoted snapshot sync must preserve ws-active explicit owner") }
+  // Authoritative post-boundary snapshot from Core with loaded=true and ws-other removed transitions ws-other to revoked.
+  let revoked_after_boundary : codec::Json = codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("account", codec::Json::Object(collections::ordered_map_from_array([("sub", codec::Json::String("acct-1")), ("email", codec::Json::String("a@example.com"))]))), ("loaded", codec::Json::True), ("workspaces", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("ws-active")), ("name", codec::Json::String("Active"))]))])), ("ownedWorkspaces", codec::Json::Array([codec::Json::String("ws-active")]))]))])
+  sfbase::workspace_owners_sync_json(Some(revoked_after_boundary))
+  if !(sfbase::workspace_explicit_owner_of("ws-other") is Option::None) { panic("assertion failed at keeps_left_allowlist_wbtest.mbt:525: authoritative revoked snapshot must keep ws-other explicit owner None") }
+  if !(sfbase::workspace_owner_of("ws-other") == "\u{3}revoked") { panic("assert_eq failed at keeps_left_allowlist_wbtest.mbt:529: authoritative revoked snapshot must transition ws-other to revoked") }
+  if !(sfbase::workspace_explicit_owner_of("ws-active") == Some("acct-1")) { panic("assert_eq failed at keeps_left_allowlist_wbtest.mbt:534: authoritative revoked snapshot must preserve ws-active explicit owner") }
   // 2. Follow-up snapshot where old owner acct-1 (loaded=true) lost ws-other and candidate acct-2 (loaded=false)
   //    lists ws-other: even after intermediate revoked state, ws-other MUST enter pending (never prematurely confirmed)!
   let unloaded_candidate : codec::Json = codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("account", codec::Json::Object(collections::ordered_map_from_array([("sub", codec::Json::String("acct-1")), ("email", codec::Json::String("a@example.com"))]))), ("loaded", codec::Json::True), ("workspaces", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("ws-active")), ("name", codec::Json::String("Active"))]))])), ("ownedWorkspaces", codec::Json::Array([codec::Json::String("ws-active")]))])), codec::Json::Object(collections::ordered_map_from_array([("account", codec::Json::Object(collections::ordered_map_from_array([("sub", codec::Json::String("acct-2")), ("email", codec::Json::String("b@example.com"))]))), ("loaded", codec::Json::False), ("workspaces", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("ws-other")), ("name", codec::Json::String("Other"))]))])), ("ownedWorkspaces", codec::Json::Array([codec::Json::String("ws-other")]))]))])
@@ -431,7 +438,7 @@ test "PR-B3c r3/r4 P1-2 & P2-1/2/3: root shelf allowlist, sync swap_out eviction
   if !(owner_events == [("ws-other", "acct-1", "")]) { panic("assert_eq failed at keeps_left_allowlist_wbtest.mbt:597: recovering ws-other to acct-2 after explicit boundary loss must not emit spurious revocations for acct-1 or ws-active") }
   // 4. P2: invalidating an already-revoked workspace (no cached owner) must still bump workspace_owners_version,
   //    transition workspace_owner_of from revoked -> pending, and NOT emit any spurious owner_change callback.
-  sfbase::workspace_owners_sync_json(sub.value)
+  sfbase::workspace_owners_sync_json(Some(revoked_after_boundary))
   if !(sfbase::workspace_owner_of("ws-other") == "\u{3}revoked") { panic("assert_eq failed at keeps_left_allowlist_wbtest.mbt:605: ws-other revoked before P2 invalidate") }
   let ver_before_p2 = sfbase::workspace_owners_version.untracked()
   let events_before_p2 = owner_events.length()
@@ -479,5 +486,83 @@ test "PR-B3c r7 P2: legacy earlier_unloaded_empty preserves explicit_loss across
   if !(sfbase::workspace_explicit_owner_of("ws-legacy") == Some("acct-2")) { panic("assert_eq failed at keeps_left_allowlist_wbtest.mbt:717: loaded=true confirms acct-2") }
   if !(owner_events == [("ws-legacy", "acct-1", "")]) { panic("assert_eq failed at keeps_left_allowlist_wbtest.mbt:718: preserved explicit_loss must avoid spurious fallback revocation (ws-legacy, acct-1, acct-2)") }
   listen_active.v = false
+  ui::run_let_go()
+}
+
+///|
+test "active workspace auth boundary does not eject workspace_in_view or falsely revoke while awaiting authoritative workspaces snapshot" {
+  reset()
+  let c = core::Client::new(fn(_) { })
+  let _ = c.on_auth_boundary(fn(scope_) {
+    if scope_ is core::AuthScope::Workspace(w) {
+      sfbase::kept_left_invalidate_workspace(w)
+    }
+  })
+  c.receive("{\"auth\":{\"conn\":1,\"global\":1}}") |> ignore
+  let sub = c.subscribe("workspaces")
+  let snap : codec::Json = codec::Json::Array([
+    codec::Json::Object(collections::ordered_map_from_array([
+      ("account", codec::Json::Object(collections::ordered_map_from_array([("sub", codec::Json::String("acct-1")), ("email", codec::Json::String("a@example.com"))]))),
+      ("loaded", codec::Json::True),
+      ("workspaces", codec::Json::Array([
+        codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("ws-personal")), ("name", codec::Json::String("Personal"))])),
+        codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("ws-company")), ("name", codec::Json::String("Company"))])),
+      ])),
+      ("ownedWorkspaces", codec::Json::Array([codec::Json::String("ws-personal"), codec::Json::String("ws-company")])),
+    ])),
+  ])
+  c.receive(codec::Json::Object(collections::ordered_map_from_array([
+    ("id", codec::Json::Number(sub.id.to_double(), Option::None)),
+    ("value", snap),
+    ("conn", codec::Json::Number(1.0, Option::None)),
+    ("authGen", codec::Json::Number(1.0, Option::None)),
+  ])).stringify()) |> ignore
+  sfbase::account_principal_sig.set("acct-1")
+  sfbase::workspace_owners_sync_json(sub.value)
+  sfbase::app.picked.set("ws-company")
+  let src = sfbase::Source::{ ..sfbase::made_source(), topic_read: fn(name, _params) {
+    if name == "workspaces" {
+      sfbase::Topic::{ value: sub.value, error: sub.error, version: sub.version }
+    } else if name == "prefs" {
+      sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String("ws-company"))]))), error: Option::None, version: 1 }
+    } else {
+      sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
+    }
+  } }
+  let (cur0, all0, ans0, _) = sfbase::workspace_in_view(src)
+  if !(collections::opt_map(cur0, fn(w) { w.id }) == Some("ws-company") && all0.length() == 2 && ans0) {
+    panic("expected ws-company active before boundary")
+  }
+  // Auth boundary on active ws-company (e.g. lock/safe-mode/role refresh): must NOT eject to ws-personal!
+  c.receive("{\"auth\":{\"conn\":1,\"global\":1,\"aggregate\":2,\"workspace\":\"ws-company\",\"authGen\":2}}") |> ignore
+  sfbase::workspace_owners_sync_json(sub.value)
+  let (cur1, all1, ans1, _) = sfbase::workspace_in_view(src)
+  if !(collections::opt_map(cur1, fn(w) { w.id }) == Some("ws-company")) {
+    panic("active ws-company must NOT vanish or eject to ws-personal during auth boundary")
+  }
+  if !(all1.length() == 2 && !ans1) {
+    panic("workspaces list must stay intact with answered=false during pending boundary")
+  }
+  if !(sfbase::workspaces_settled(sub.value) is Option::None) {
+    panic("workspaces_settled must be None during pending boundary")
+  }
+  if !(sfbase::workspace_explicit_owner_of("ws-company") is Option::None && sfbase::workspace_owner_of("ws-company") == "\u{3}pending") {
+    panic("ws-company must stay fail-closed pending (never revoked) during pending boundary")
+  }
+  // Authoritative post-boundary snapshot restores loaded=true and ws-company ownership seamlessly.
+  c.receive(codec::Json::Object(collections::ordered_map_from_array([
+    ("id", codec::Json::Number(sub.id.to_double(), Option::None)),
+    ("value", snap),
+    ("conn", codec::Json::Number(1.0, Option::None)),
+    ("authGen", codec::Json::Number(2.0, Option::None)),
+  ])).stringify()) |> ignore
+  sfbase::workspace_owners_sync_json(sub.value)
+  let (cur2, all2, ans2, _) = sfbase::workspace_in_view(src)
+  if !(collections::opt_map(cur2, fn(w) { w.id }) == Some("ws-company") && all2.length() == 2 && ans2) {
+    panic("ws-company must remain active after post-boundary workspaces snapshot")
+  }
+  if !(sfbase::workspace_explicit_owner_of("ws-company") == Some("acct-1")) {
+    panic("ws-company must regain confirmed ownership after post-boundary workspaces snapshot")
+  }
   ui::run_let_go()
 }

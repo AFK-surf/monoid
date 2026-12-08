@@ -1,17 +1,14 @@
 // Signing in on the web without the core: this page goes to still.fail cloud's sign-in itself
 // (PKCE: GET /v1/auth/google/start, then POST /v1/auth/token with the code it brings back) and leaves the account
-// it got for the page that comes next, whose core takes it in as its own (`take`, the core's `migrate`), as a page
+// it got for the page that comes next, whose core takes it in as its own (handed.ts, the core's `migrate`), as a page
 // before the core handed over the accounts it kept. The cloud is this page's own origin (its /v1 routes).
 import { base64url } from "../../../client/core-ts/src/util.ts";
+import { hand } from "./handed.ts";
 
 /** What a sign-in begun here keeps until it comes back (this tab's alone). */
 const PENDING = "stillfail.login";
-/** The accounts signed in here, for the next page's core to take. */
-const HANDED = "stillfail.signedIn";
 
 type Pending = { verifier: string; state: string; returnTo: string; redirectUri: string };
-/** An account as the core's `migrate` takes it. */
-export type Handed = { sub: string; email: string; name: string; picture: string; access: string; refresh: string; accessExpires: number };
 
 /** Why a sign-in did not finish: its words' key (web-login.*), or what the cloud said. */
 export class SignInError extends Error {
@@ -81,28 +78,4 @@ function handTokens(tokens: unknown): boolean {
   if (typeof access_token !== "string" || typeof refresh_token !== "string" || typeof subject !== "string" || typeof email !== "string" || typeof expires_at !== "number") return false;
   hand({ sub: subject, email, name: typeof name === "string" ? name : "", picture: "", access: access_token, refresh: refresh_token, accessExpires: expires_at });
   return true;
-}
-
-function hand(account: Handed): void {
-  const was = taken(localStorage.getItem(HANDED)).filter((a) => a.sub !== account.sub);
-  localStorage.setItem(HANDED, JSON.stringify([...was, account]));
-}
-
-function taken(raw: string | null): Handed[] {
-  try {
-    const list = raw ? JSON.parse(raw) as unknown : [];
-    return Array.isArray(list) ? list as Handed[] : [];
-  } catch { return []; }
-}
-
-/** The accounts signed in here since the core last took them, taken (gone from here): for its `migrate`. */
-export function take(): Handed[] {
-  const list = taken(localStorage.getItem(HANDED));
-  localStorage.removeItem(HANDED);
-  return list;
-}
-
-/** Puts back accounts taken that the core did not keep (it failed): the next page's core takes them. */
-export function putBack(list: Handed[]): void {
-  for (const a of list) hand(a);
 }

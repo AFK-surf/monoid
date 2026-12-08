@@ -525,9 +525,9 @@ test "process_watch: periodic oom_sample reschedule (N9), production hooks (N3/N
   lp.oom_due_now(OOM_WATCH_MS * 2L, sample)
   debug_assert(ticks == 3 && lp.oom_due == OOM_WATCH_MS * 3L, "cycle 3 rescheduled +10s")
 
-  // 2. N3: production_oom_sample_option enables periodic OOM sampling on linux and disables on non-linux.
-  debug_assert(production_oom_sample_option("linux", fn() -> Unit { () }).is_some(), "linux enables periodic oom_sample")
-  debug_assert(production_oom_sample_option("darwin", fn() -> Unit { () }).is_none(), "darwin disables periodic oom_sample")
+  // 2. N3 + P1-5: production_oom_sample_option enables periodic memory-pressure & OOM sampling on all platforms.
+  debug_assert(production_oom_sample_option("linux", fn() -> Unit { () }).is_some(), "linux enables periodic sample")
+  debug_assert(production_oom_sample_option("darwin", fn() -> Unit { () }).is_some(), "darwin enables periodic memory-pressure sample")
 
   // 3. N5: production_on_start resumes persisted paused commands via SIGCONT and removes paused-commands.json.
   let (parent, root) = cp3_tmp_dir("prod-on-start")

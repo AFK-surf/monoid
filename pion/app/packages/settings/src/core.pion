@@ -114,6 +114,8 @@ pub enum Route {
   StationsOverview
   // the workspace's Monoid Hub on a page of its own (sfpages' hub_page.pion)
   Hub
+  // the workspace's scheduling policy, read-only (sfpages' scheduling_page.pion)
+  Scheduling
   Station(String)
   Profiles(String)
   ProfilesOverview
@@ -130,6 +132,9 @@ pub enum Route {
   AdbShare(String)
   Plugins
   Plugin(String)
+  /// A workspace plugin's sidebar applet as a page of its own (a narrow screen's): its plugin as `.Plugin` names it
+  /// (`<station>#<id>`) and the view's id.
+  WorkspacePluginView(String, String)
   NewProfile(String)
   ProfileAccount(String)
   VaultItems
@@ -145,6 +150,7 @@ pub enum Route {
   About
   Shortcuts
   LocalStation
+  General
   Network
   Notifications
   Permissions
@@ -581,6 +587,7 @@ pub fn reset() -> Unit {
   machine_sessions_asked.clear()
   adding.existing.set(false)
   adding.made.set(Option::None)
+  adding.run_tab.set("")
   adding.error.set("")
   adding.known.set([])
   adding.took.clear(loc="src/sfapp/settings/core.pion@stillfail")
@@ -617,7 +624,7 @@ pub fn reset() -> Unit {
 /// Whether every frame makes `r`'s page once as nodes of the window's tree (narrow_made, pane_made, tape_made), as a page
 /// of the stack and as a place: its old view gone.
 pub fn made_once(r : Route) -> Bool {
-  (match r { .About | .Changelog | .Memories | .McpServers | .Memory(_) | .MemoryDoc(_, _, _) | .Archive | .Archiving | .StationArchiving(_) | .Backup | .StationBackup(_) | .StationMove(_) | .AutoDecisions | .Progress | .Usage | .UsagePrices(_) | .Shortcuts | Route::Network | .Notifications | .AutoCompletion | .Permissions | .AutoPolicy(_) | .Appearance | .Experimental | .Projects | .Project(_) | .LocalStation | .Security | .SecurityOpen | .Workspace | .Vault | .VaultItems | .VaultItem(_, _) | .AdbShare(_) | .Plugins | .Plugin(_) | .KeptFiles | .KeptChat(_, _) | .Connects(_) | .Connect(_, _) | .Profile(_, _) | .NewProfile(_) | .Station(_) | .Me | .Fonts | .BarSettings | .Home | .Stations | .StationsOverview | .Hub | .Profiles(_) | .ProfilesOverview | .ProfilesManage(_) | .ProfileAccount(_) => true, _ => false })
+  (match r { .About | .Changelog | .Memories | .McpServers | .Memory(_) | .MemoryDoc(_, _, _) | .Archive | .Archiving | .StationArchiving(_) | .Backup | .StationBackup(_) | .StationMove(_) | .AutoDecisions | .Progress | .Usage | .UsagePrices(_) | .Shortcuts | .General | Route::Network | .Notifications | .AutoCompletion | .Permissions | .AutoPolicy(_) | .Appearance | .Experimental | .Projects | .Project(_) | .LocalStation | .Security | .SecurityOpen | .Workspace | .Vault | .VaultItems | .VaultItem(_, _) | .AdbShare(_) | .Plugins | .Plugin(_) | .WorkspacePluginView(_, _) | .KeptFiles | .KeptChat(_, _) | .Connects(_) | .Connect(_, _) | .Profile(_, _) | .NewProfile(_) | .Station(_) | .Me | .Fonts | .BarSettings | .Home | .Stations | .StationsOverview | .Hub | .Scheduling | .Profiles(_) | .ProfilesOverview | .ProfilesManage(_) | .ProfileAccount(_) => true, _ => false })
 }
 
 ///|
@@ -642,6 +649,7 @@ pub fn route_of(name : String) -> Option[Route] {
     "stations" => Some(.Stations)
     "stations-overview" => Some(.StationsOverview)
     "hub" => Some(.Hub)
+    "scheduling" => Some(.Scheduling)
     "profiles" => Some(.Profiles(""))
     "profiles-overview" => Some(.ProfilesOverview)
     "profiles-manage" => Some(.ProfilesManage(""))
@@ -658,6 +666,7 @@ pub fn route_of(name : String) -> Option[Route] {
     "changelog" => Some(.Changelog)
     "about" => Some(.About)
     "shortcuts" => Some(.Shortcuts)
+    "general" => Some(.General)
     "network" => Some(Route::Network)
     // (版本, a page of the desktop's once: this build and a newer one are 关于's on every screen)
     // (版本, a page of the desktop's once: this build and a newer one are 关于's on every screen)
@@ -682,6 +691,12 @@ pub fn route_of(name : String) -> Option[Route] {
           "station" => Some(.Station(arg))
           "adb" => Some(.AdbShare(arg))
           "plugin" => Some(.Plugin(arg))
+          // (a workspace plugin's view: `<station>#<id>/<view>`)
+          "plugin-view" =>
+          match utf16::find(arg, "/") {
+            Some(k) if k > 0 => Some(.WorkspacePluginView(utf16::substr(arg, start=0, end=k), utf16::substr(arg, start=k + 1, end=utf16::len(arg))))
+            _ => Option::None
+          }
           // (the person's own lock's page of before: the devices that approve phone debugging are 共享调试's now,
           // the user, 2026-11-10; its links keep working)
           // (the person's own lock's page of before: the devices that approve phone debugging are 共享调试's now,
@@ -717,7 +732,7 @@ pub fn route_of(name : String) -> Option[Route] {
 
 ///|
 /// The number `s` writes (digits only), else `or_else`.
-fn int_of(s : String, or_else : Int) -> Int {
+pub fn int_of(s : String, or_else : Int) -> Int {
   if s == "" {
     return or_else
   }

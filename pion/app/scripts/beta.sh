@@ -89,7 +89,8 @@ build_number() {
 APP_SRC=(pion/app/packages pion/app/native pion/app/android pion/app/ios pion/app/windows pion/app/linux pion/app/macos
   pion/app/mbui.json pion/app/pion.toml pion/app/pion.lock pion/app/TOOLCHAIN pion/app/TOOLCHAIN_SEED
   pion/client-core pion/base pion/rules pion/sched
-  pion/ui/packages pion/ui/pion.toml pion/ui/pion.lock pion/wasm_vm/packages/wasm_vm client libs/mesh-transport media vendor
+  pion/ui/packages pion/ui/pion.toml pion/ui/pion.lock
+  pion/plugin_registry/packages/plugin_registry pion/plugin_sdk/packages/plugin_proto client libs/mesh-transport media vendor
   pion/updater/packages pion/updater/scripts/build.sh pion/updater/pion.toml pion/updater/pion.lock pion/base/packages/base_codec pion/station/TOOLCHAIN
   rules/js shared/release-keys.ts shared/moved-from.ts shared/station-busy.ts shared/tofu-form.ts shared/bitwarden-match.ts
   shared/hub-stream-frame.ts shared/hub-stream-routes.ts shared/hub-stream-zstd.ts web/public/avatars/index.json

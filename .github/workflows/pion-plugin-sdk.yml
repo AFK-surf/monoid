@@ -5,8 +5,9 @@ on:
     branches: ["**"]
     paths:
       - "pion/plugin_sdk/**"
+      # (the app's copy of the view example, held to the one built here: check-app-fixture.py)
+      - "pion/app/packages/sfplugin_fixture/**"
       # (the example plugins also run as their real modules on the VM: pion/wasm_vm/tests/plugin_examples)
-      - "pion/wasm_vm/packages/wasm_vm/**"
       - "pion/wasm_vm/tests/plugin_examples/**"
       - "pion/station/TOOLCHAIN"
       - "pion/station/scripts/ensure-pionc.sh"
@@ -37,7 +38,7 @@ jobs:
           sparse-checkout: |
             .github
             pion/plugin_sdk
-            pion/wasm_vm/packages/wasm_vm
+            pion/app/packages/sfplugin_fixture
             pion/wasm_vm/tests/plugin_examples
             pion/station/TOOLCHAIN
             pion/station/scripts/ensure-pionc.sh

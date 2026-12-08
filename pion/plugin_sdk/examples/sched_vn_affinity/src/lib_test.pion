@@ -8,7 +8,7 @@ fn ck(cond : Bool, msg : String) -> Unit {
 }
 
 fn h() -> harness::Harness {
-  let text = "{\"schema\":1,\"id\":\"monoid.example.sched-vn-affinity\",\"version\":\"0.1.0\",\"name\":\"VN\",\"abi\":\"monoid-plugin-v1\"," +
+  let text = "{\"schema\":1,\"id\":\"monoid.example.sched-vn-affinity\",\"version\":\"0.1.0\",\"name\":\"VN\",\"abi\":\"monoid-plugin-v1\",\"apiVersions\":{\"sched\":\"v2.0\"}," +
   "\"wasm\":{\"file\":\"plugin.wasm\",\"sha256\":\"0000000000000000000000000000000000000000000000000000000000000000\"}," +
   "\"contributes\":{\"sched\":{\"hooks\":[\"filter\",\"score\"],\"protocol\":2}}}"
   harness::Harness::of_text(text, fn(op : Int, req : String) -> String { plugin().handle(op, req) })

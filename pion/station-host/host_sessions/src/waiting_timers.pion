@@ -26,6 +26,7 @@ struct MidTurnWait {
   due_mono_ms : Int64
   seconds : Int64
   watch : Bool
+  clock : Option[ActorClock]
 }
 
 let MID_TURN_WAITS : Mutex[Map[String, MidTurnWait]] = Mutex::new(Map::new())
@@ -33,18 +34,24 @@ let MID_TURN_WAITS : Mutex[Map[String, MidTurnWait]] = Mutex::new(Map::new())
 fn arm_mid_turn_wait(owner : TurnOwner, key : String, turn : String, seconds : Int64, now_mono_ms : Int64, watch : Bool = false) -> Unit {
   if seconds <= 0L || turn == "" { return }
   let sk = carry_slot_key(owner.data, key)
+  let clk = match owner.hooks { Some(h) => h.clock; None => None }
   MID_TURN_WAITS.with_lock(fn(m : Map[String, MidTurnWait]) -> Unit {
-    m.set(sk, MidTurnWait::{ turn: turn, due_mono_ms: now_mono_ms + seconds * 1000L, seconds: seconds, watch: watch })
+    m.set(sk, MidTurnWait::{ turn: turn, due_mono_ms: now_mono_ms + seconds * 1000L, seconds: seconds, watch: watch, clock: clk })
   })
 }
 
-fn slide_mid_turn_wait_by_data(data : String, key : String, now_mono_ms : Int64) -> Bool {
+fn slide_mid_turn_wait_by_data(data : String, key : String, now_mono_ms : Int64 = -1L) -> Bool {
   let sk = carry_slot_key(data, key)
   let mut slid = false
   MID_TURN_WAITS.with_lock(fn(m : Map[String, MidTurnWait]) -> Unit {
     match m.get(sk) {
       Some(w) => {
-        m.set(sk, MidTurnWait::{ turn: w.turn, due_mono_ms: now_mono_ms + w.seconds * 1000L, seconds: w.seconds, watch: w.watch })
+        let eff_now = if now_mono_ms >= 0L {
+          now_mono_ms
+        } else {
+          match w.clock { Some(c) => c.now_mono(); None => clock_monotonic_us() / 1000L }
+        }
+        m.set(sk, MidTurnWait::{ turn: w.turn, due_mono_ms: eff_now + w.seconds * 1000L, seconds: w.seconds, watch: w.watch, clock: w.clock })
         slid = true
       }
       None => ()
@@ -88,7 +95,7 @@ fn poll_mid_turn_waits(db : sql_db::Db, owner : TurnOwner, now_mono_ms : Int64) 
     let (sk, key, mw) = item
     if mw.watch && station_store::has_session_active_watch(db, key).unwrap_or(false) {
       // Watch job is still running: re-arm without steering so it wakes once the watch job ends.
-      rearm.push((sk, MidTurnWait::{ turn: mw.turn, due_mono_ms: now_mono_ms + mw.seconds * 1000L, seconds: mw.seconds, watch: true }))
+      rearm.push((sk, MidTurnWait::{ turn: mw.turn, due_mono_ms: now_mono_ms + mw.seconds * 1000L, seconds: mw.seconds, watch: true, clock: mw.clock }))
       continue
     }
     match owner.active.get(key) {
@@ -185,6 +192,7 @@ fn stop_wait_in_db(db : sql_db::Db, key : String) -> Bool {
 
 fn stop_waiting_session(db : sql_db::Db, owner : TurnOwner, key : String) -> Bool {
   cancel_waiting(owner, key)
+  let _ = owner.failover.cap_queue.remove(key)
   stop_wait_in_db(db, key)
 }
 
@@ -216,7 +224,7 @@ fn cancel_waiting_for_downgrade(db : sql_db::Db, owner : TurnOwner, due_ws : Arr
 // (including `watch: true`, which defaults to `WATCH_WAIT_SECONDS` when `wait_seconds` is omitted).
 fn arm_waiting_after_turn(db : sql_db::Db, owner : TurnOwner, key : String, turn : String, now_mono_ms : Int64) -> Unit {
   cancel_waiting(owner, key)
-  if owner.active.contains(key) { return }
+  if owner.active.contains(key) || has_auth_recheck_waiter(owner, key) { return }
   let k = base_codec::json_str(key)
   match db.first("SELECT 1 FROM sessions WHERE key=?1 AND archived_at IS NULL AND (ws IS NULL OR (ws NOT LIKE 'handed:%' AND ws NOT LIKE 'coming:%')) AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session=?1)", [k]) {
     Ok(Some(_)) => ()
@@ -240,7 +248,7 @@ fn arm_waiting_after_turn(db : sql_db::Db, owner : TurnOwner, key : String, turn
 //    snapshot), clamping already-elapsed waits to 0 ms so they fire immediately rather than being dropped.
 fn restore_waiting_timers(db : sql_db::Db, owner : TurnOwner, handed_waiting : Map[String, (Int64, Int64)], now_wall_ms : Int64, now_mono_ms : Int64) -> Unit {
   for key in handed_waiting.keys() {
-    if owner.active.contains(key) { continue }
+    if owner.active.contains(key) || has_auth_recheck_waiter(owner, key) { continue }
     let (ms, secs) = handed_waiting[key]
     let k = base_codec::json_str(key)
     match db.first("SELECT 1 FROM sessions WHERE key=?1 AND archived_at IS NULL AND (ws IS NULL OR (ws NOT LIKE 'handed:%' AND ws NOT LIKE 'coming:%')) AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session=?1)", [k]) {
@@ -283,7 +291,7 @@ fn restore_waiting_timers(db : sql_db::Db, owner : TurnOwner, handed_waiting : M
   }
   for row in rows {
     let key = text_column(row, "key")
-    if key == "" || owner.waiting.contains(key) || owner.active.contains(key) { continue }
+    if key == "" || owner.waiting.contains(key) || owner.active.contains(key) || has_auth_recheck_waiter(owner, key) { continue }
     if !wait_outcome_eligible(row) { continue }
     if is_rate_limit_refill(row) {
       let secs = wait_seconds_of(row)
@@ -451,7 +459,7 @@ fn fire_due_waiting(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
     if owner.rooms.held(key) { continue }
     // Fire-once: clear before starting the follow-up turn so it can never repeat.
     let _ = owner.waiting.remove(key)
-    if owner.active.contains(key) { continue }
+    if owner.active.contains(key) || has_auth_recheck_waiter(owner, key) { continue }
     let k = base_codec::json_str(key)
     let srow = match db.first("SELECT * FROM sessions WHERE key=?1 AND archived_at IS NULL AND (ws IS NULL OR (ws NOT LIKE 'handed:%' AND ws NOT LIKE 'coming:%')) AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session=?1)", [k]) {
       Ok(Some(r)) => r
@@ -479,6 +487,8 @@ fn fire_due_waiting(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
         None => continue
       }
     } else if !retrying && defer_if_active_watch(db, owner, key, last, secs, now_mono_ms) { continue }
+    let held = if refill || retrying { circuit_resume_wait(Some(w), db, owner, text_column(srow, "profile"), text_column(srow, "runtime"), owner.wall_ms(w), refill) } else { 0L }
+    if held > 0L { owner.waiting.set(key, WaitingTimer::{ due_mono_ms: now_mono_ms + held, seconds: if secs > 0L { secs } else { 1L } }); continue }
     let rt = text_column(srow, "runtime")
     if rt != "claude" && rt != "codex" && !is_acp_runtime(rt) && !is_bridge_wire_runtime(rt) { continue }
     if defer_due_waiting_if_blocked(owner, key, secs, now_mono_ms, owner.borrow.waits(w, owner, text_column(srow, "profile"), rt, text_column(srow, "ws"))) {

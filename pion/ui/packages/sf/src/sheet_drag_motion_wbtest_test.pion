@@ -288,9 +288,9 @@ fn foot_obs_alpha(t : ui::Tester) -> Double {
 /// A phone tester with a bottom chrome box driven by `sheet_foot_alpha(obs)` and a button to open a sheet.
 fn foot_alpha_tester(open : (Anchor) -> Unit) -> ui::Tester {
   presenters_reset()
-  set_words(fn(key, _) { key })
   let (platform, w, h) = phone
   let t = ui::Tester::new(fn(c) { begin(c) |> ignore }, w=w, h=h, platform=platform, loc="src/controls/sheet_drag_motion_wbtest.mbt:294:11-294:75@ui")
+  set_words(fn(key, _) { key })
   t.check_looks(false)
   ui::set_view_app(fn(root) {
     ui::set_tree_theme(ui_theme_now)

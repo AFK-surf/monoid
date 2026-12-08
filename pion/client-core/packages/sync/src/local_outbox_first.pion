@@ -11,7 +11,18 @@ struct FirstChatSends {
   queue : Array[base_codec::Json]
   making : Bool
   failed : Option[String]
+  // That refusal as its station's code (`failedCode`, `views/local.ts` `First.failedCode`), kept beside the words on it
+  // and on each of its messages (`errorCode`) to say them in the language then; none for no answer or no valid code.
+  failed_code : Option[base_codec::Json]
   thread : Option[Int]
+}
+
+/// A kept `failedCode` (a TypeScript core's kept as it wrote it), none where it is null or absent.
+fn first_code_of(raw : base_codec::Json) -> Option[base_codec::Json] {
+  match base_codec::json_get(raw, "failedCode") {
+    Some(base_codec::Json::Null) | None => None
+    other => other
+  }
 }
 
 fn first_sends_key(station : String, session : String) -> String {
@@ -22,7 +33,7 @@ fn LocalOutbox::read_first_sends(self : LocalOutbox, station : String, session :
   match base_codec::json_parse(saved) {
     base_codec::JsonParseResult::Ok(raw) => match base_codec::json_get(raw, "queue") {
       Some(base_codec::Json::Arr(queue)) if queue.length() > 0 => {
-        let first = FirstChatSends::{ station, session, queue, making: j_bool(raw, "making"), failed: proto_str(raw, "failed"), thread: proto_int(raw, "thread") }
+        let first = FirstChatSends::{ station, session, queue, making: j_bool(raw, "making"), failed: proto_str(raw, "failed"), failed_code: first_code_of(raw), thread: proto_int(raw, "thread") }
         self.first_sends.set(first_sends_key(station, session), first)
       }
       _ => ()
@@ -47,6 +58,7 @@ fn first_sends_json(first : FirstChatSends) -> String {
     ("making", base_codec::json_bool(first.making)),
     ("failed", match first.failed { Some(why) => base_codec::json_str(why); None => base_codec::json_null() }),
   ]
+  match first.failed_code { Some(c) => fields.push(("failedCode", c)); None => () }
   match first.thread { Some(th) => fields.push(("thread", base_codec::json_int(th))); None => () }
   base_codec::json_stringify(base_codec::json_obj(fields))
 }
@@ -98,7 +110,7 @@ fn LocalOutbox::queue_first_send(self : LocalOutbox, rt : effect::Runtime, stati
   let now = base_codec::json_int64(rt.now())
   let item = j_set_field(j_set_field(j_set_field(message, "id", base_codec::json_str(id)), "createdAt", now), "state", base_codec::json_str("sending"))
   queue.push(item)
-  let first = FirstChatSends::{ station, session, queue, making: true, failed: None, thread }
+  let first = FirstChatSends::{ station, session, queue, making: true, failed: None, failed_code: None, thread }
   match self.keep_first_sends(first) {
     sql::SqlResult::Ok(_) => {
       on_kept()
@@ -206,10 +218,10 @@ fn LocalOutbox::flush_first_sends(self : LocalOutbox, rt : effect::Runtime, stat
   }
 }
 
-fn LocalOutbox::first_sends_failed(self : LocalOutbox, first : FirstChatSends, reason : String) -> Unit {
+fn LocalOutbox::first_sends_failed(self : LocalOutbox, first : FirstChatSends, reason : String, code~ : Option[base_codec::Json] = None) -> Unit {
   for m in first.queue { self.send_failed(first.station, j_str(m, "id")) }
-  let queue = queue_marked(first.queue, "failed", Some(reason), false)
-  let failed = FirstChatSends::{ ..first, queue, making: false, failed: Some(reason) }
+  let queue = queue_marked(first.queue, "failed", Some(reason), false, code=code)
+  let failed = FirstChatSends::{ ..first, queue, making: false, failed: Some(reason), failed_code: code }
   match self.keep_first_sends(failed) {
     sql::SqlResult::Ok(_) => ()
     sql::SqlResult::Err(_) => self.publish_first_sends(failed)
@@ -255,7 +267,7 @@ fn LocalOutbox::dispatch_first_sends(self : LocalOutbox, rt : effect::Runtime, f
           (Some(current), effect::Exit::Succeeded(reply)) => {
             if !self.follow_moved_reply(rt, st, reply, first_session=Some(sk)) {
               let (_, why) = parse_station_error(reply.body, reply.status, self.lang, self.origin)
-              self.first_sends_failed(current, why)
+              self.first_sends_failed(current, why, code=station_error_code(reply.body))
             }
           }
           (Some(current), effect::Exit::Failed(_)) | (Some(current), effect::Exit::Interrupted) =>
@@ -287,7 +299,7 @@ fn LocalOutbox::move_first_in_burst(self : LocalOutbox, b : sql::Burst, from : F
     }
   }
   let next = if retry {
-    FirstChatSends::{ ..there, queue: queue_marked(queue, "sending", None, false), making: true, failed: None }
+    FirstChatSends::{ ..there, queue: queue_marked(queue, "sending", None, false), making: true, failed: None, failed_code: None }
   } else {
     FirstChatSends::{ ..there, queue }
   }
@@ -358,7 +370,7 @@ fn LocalOutbox::promote_first_sends(self : LocalOutbox, rt : effect::Runtime, fi
       self.first_sends_failed(first, e.to_string())
     }
     sql::SqlResult::Ok(_) => {
-      self.publish_first_sends(FirstChatSends::{ ..first, queue: [], making: false, failed: None })
+      self.publish_first_sends(FirstChatSends::{ ..first, queue: [], making: false, failed: None, failed_code: None })
       for i in old_size..<self.queued_messages.length() {
         let msg = self.queued_messages[i]
         let target = store::ChatLocation::{ station, session: first.session, thread: Some(thread) }
@@ -377,7 +389,7 @@ fn LocalOutbox::edit_first_send(self : LocalOutbox, rt : effect::Runtime, statio
   }
   let dropped : Array[base_codec::Json] = []
   let next = if retry {
-    FirstChatSends::{ ..first, queue: queue_marked(first.queue, "sending", None, false), making: true, failed: None }
+    FirstChatSends::{ ..first, queue: queue_marked(first.queue, "sending", None, false), making: true, failed: None, failed_code: None }
   } else {
     let queue : Array[base_codec::Json] = []
     for message in first.queue {

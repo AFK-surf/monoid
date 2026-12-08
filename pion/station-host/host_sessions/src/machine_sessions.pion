@@ -308,11 +308,16 @@ fn MemberMachine::sought(self : MemberMachine, w : World, db : sql_db::Db, runti
   let named = match text("title") { Some(t) => Some(t); None => text("first") }
   let found = MachineFound::{ runtime: runtime, id: field(s, "id"), cwd: field(s, "cwd"), title: match named { Some(t) => Some(head_chars(t, 80)); None => None }, model: text("model"), path: field(s, "path") }
   // (Antigravity uses the chat's own workspace directory rather than found.cwd: lifecycle.ts:1663)
+  let argv = world_args(w)
+  let unreadable_dir_reply = fn(dir : String) -> (Int, String) {
+    let c = station_ops::unreadable_dir_code(dir, station_sys::os_name() == "darwin", argv)
+    (400, said(400, station_ops::notice_words(words.lang, c)).body)
+  }
   let refused = if runtime == "agy" { None } else {
     match station_sys::stat_raw_err(found.cwd) {
-      Ok(raw) if raw.starts_with("dir|") => if station_sys::read_dir(found.cwd).is_none() { Some((400, said(400, words.tr("station.session.cwdDenied", [("cwd", found.cwd)])).body)) } else { None }
+      Ok(raw) if raw.starts_with("dir|") => if station_sys::read_dir(found.cwd).is_none() { Some(unreadable_dir_reply(found.cwd)) } else { None }
       Ok(_) | Err(-2) => Some((400, said_coded(words, 400, "station.session.cwdGone", args=[("cwd", found.cwd)]).body))
-      Err(-3) => Some((400, said(400, words.tr("station.session.cwdDenied", [("cwd", found.cwd)])).body))
+      Err(-3) => Some(unreadable_dir_reply(found.cwd))
       Err(code) => Some((400, said(400, "cannot look at " + found.cwd + " (" + code.to_string() + ")").body))
     }
   }
@@ -691,6 +696,7 @@ fn MachineDoor::going_on(self : MachineDoor, w : World, s : Scope, db : sql_db::
       Ok((key, thread, n)) => {
         match staged { Some(st) => { let _ = self.schedule_agy_cleanup(w, s, owner, ticket, st, false, false) }; None => () }
         told_session(owner, key)
+        chat_made(owner, key, clock_now_ms(w))
         events.changed([base_codec::json_obj([("type", base_codec::json_str("thread")), ("id", sql_db::int64_to_json(thread))]), base_codec::json_obj([("type", base_codec::json_str("read")), ("viewer", base_codec::json_str(viewer.email)), ("thread", sql_db::int64_to_json(thread)), ("n", sql_db::int64_to_json(n))])])
         finish(session_made(w, db, owner.data, ask, key, thread), false)
       }

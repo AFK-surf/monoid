@@ -106,6 +106,16 @@ pub fn Viewer::flowing(self : Viewer) -> Bool {
 }
 
 ///|
+/// Reading on tried again after it failed (重试 beside why): the failure let go of, its next part asked as read_on
+/// asks it. Nothing while it has not failed.
+pub fn Viewer::read_again(self : Viewer, src : Source) -> Unit {
+  guard self.flow is Some(f) && f.failed.get() is Some(_) && !f.reading else { return }
+  f.failed.set(Option::None)
+  self.error.set(Option::None)
+  self.read_on(src)
+}
+
+///|
 /// Its next part asked of the core, unless one is on its way, all of it has come or reading failed. The first part
 /// that brings all of it makes it a file read whole (its bytes).
 pub fn Viewer::read_on(self : Viewer, src : Source) -> Unit {

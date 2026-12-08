@@ -126,7 +126,7 @@ export const TOPICS = {
   profilePace: { station: S },
   // What of a station moves to another (`to`, its id; "" none chosen yet), the items of `module` open, `limit` of them
   // (move.ts: a page at a time as its list is scrolled, MOVE_SHOWN_MOST at most).
-  stationMove: { station: S, to: ["string", "def"], module: ["string", "def"], limit: ["u32", "skip"] },
+  stationMove: { station: S, to: ["string", "def"], module: ["string", "def"], limit: ["u32", "skip"], targetsOnly: ["bool", "skipFalse"] },
   net: { station: S },
   way: { station: S },
   // A workspace's Hub link as it is sampled while its row shows (station/hub-shown.ts): the `hub` view's.
@@ -232,7 +232,7 @@ export const TOPICS = {
   stationUsage: { station: S },
   stationWorkload: { station: S, from: ["u64", "req"], to: ["u64", "req"], stepMs: ["u32", "req"] },
   stationRates: { station: S },
-  usage: { scope: S, days: ["u32", "skip"], split: ["string", "skip"], only: ["object", "skip"], day: ["string", "skip"], all: ["bool", "skip"], prices: ["bool", "skip"] },
+  usage: { scope: S, days: ["u32", "skip"], split: ["string", "skip"], only: ["object", "skip"], day: ["string", "skip"], all: ["bool", "skip"], prices: ["bool", "skip"], autoToOwner: ["bool", "skip"] },
   usageWorkload: { scope: S, days: ["u32", "skip"], day: ["string", "skip"], station: ["string", "skip"] },
   agentRates: { scope: S },
   fleet: { scope: S },
@@ -270,9 +270,14 @@ export const TOPICS = {
   screenCard: { station: S, screen: S },
   terminalCard: { station: S, terminal: S },
   lockDraft: { workspace: S },
+  lockLive: { workspace: S },
   lockPrompts: {},
   vaults: { workspace: S },
   passwords: { workspace: S },
+  /// A workspace's plugins installed on one of its stations (its id), a page of rows at a time (views/plugins.ts).
+  plugins: { workspace: S, station: S, page: ["u32", "skip"] },
+  /// One plugin installed on a station, whole (views/plugins.ts).
+  plugin: { workspace: S, station: S, id: S },
   vaultItems: { workspace: S, vault: S },
   driveTransfers: { workspace: S },
   driveBrowse: { owner: S, place: S, view: S, station: S, root: S, path: ["string", "def"], write: ["bool", "skipFalse"] },

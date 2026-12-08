@@ -469,7 +469,9 @@ export function registerCoreTests(openDb, getPion, putChat, writes) {
         ],
       });
       const own = failed("own-failure", 2, email, 17);
-      await pion.call(sql, "budget.snapshot", { chats: [decision, own, failed("peer-failure", 3, "other@example.com", 19)] });
+      // (a failure of a chat someone else started is no alert of theirs: read, it is listed nowhere; unread, it would be
+      // listed as any unread chat of theirs, decisions.ts attention)
+      await pion.call(sql, "budget.snapshot", { chats: [decision, own, { ...failed("peer-failure", 3, "other@example.com", 19), unread: false }] });
       const wire = msg => pion.call(sql, "core.wire", { msg });
       const subscribe = { topic: "workspaceMarks" };
       const first = (await wire({ id: 21, subscribe })).value;

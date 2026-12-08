@@ -20,7 +20,7 @@ fn runtime_connection_recorder() -> mesh::Recorder {
 }
 
 fn record_route(path : String) -> String {
-  let collections = ["sessions", "threads", "connects", "profiles", "logins", "workspaces", "stations", "members", "enrollments", "accounts"]
+  let collections = ["sessions", "threads", "connects", "profiles", "logins", "workspaces", "stations", "members", "enrollments", "accounts", "asks"]
   let route = path.split("?")[0].split("#")[0]
   let canonical = if route.starts_with("/admin/api/") { route.slice(10, route.length()) } else { route }
   let parts : Array[String] = []

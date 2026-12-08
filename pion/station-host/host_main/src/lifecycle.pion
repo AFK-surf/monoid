@@ -1,6 +1,7 @@
 import "base_codec"
 import "host_passwords"
 import "host_upkeep"
+import "station_ops"
 import "station_sys"
 import "host_http"
 import "net"
@@ -10,14 +11,39 @@ import "host_mesh"
 
 enum Control { Signal; ChannelReady; Directory; Previous }
 
-fn supervise(w : World, data : String, dir : String, ver : String, mcp : Int, api : Int, control : Launcher, signals : Int, watch : Int, token : host_runtime::CancelToken, events : host_runtime::Mailbox[host_http::Publication], plane : Option[host_mesh::PlaneInbox] = None) -> Result[Unit, String] {
+fn supervise(w : World, data : String, dir : String, ver : String, mcp : Int, api : Int, control : Launcher, signals : Int, watch : Int, token : host_runtime::CancelToken, events : host_runtime::Mailbox[host_http::Publication], plane : Option[host_mesh::PlaneInbox] = None, carried_wait_ms : Int64 = 5000L) -> Result[Unit, String] {
   let r : host_runtime::Reactor[Control] = host_runtime::Reactor::open(w, token)?
-  let res = supervise_with(w, data, dir, ver, mcp, api, control, signals, watch, r, token, events, plane=plane)
+  let res = supervise_with(w, data, dir, ver, mcp, api, control, signals, watch, r, token, events, plane=plane, carried_wait_ms=carried_wait_ms)
   r.close(w)
   res
 }
 
-fn supervise_with(w : World, data : String, dir : String, ver : String, mcp : Int, api : Int, control : Launcher, signals : Int, watch : Int, r : host_runtime::Reactor[Control], token : host_runtime::CancelToken, events : host_runtime::Mailbox[host_http::Publication], plane : Option[host_mesh::PlaneInbox] = None) -> Result[Unit, String] {
+/// Writes `health.json` with transient rename-lock retry, logs write errors without aborting
+/// `supervise_with`, and publishes the periodic `"health"` event when `events` is `Some`.
+fn supervise_write_health_with(
+  dir : String,
+  update : String,
+  pid : Int,
+  seq : Int,
+  events : Option[host_runtime::Mailbox[host_http::Publication]],
+  token : host_runtime::CancelToken,
+  write_fn : (String, String, Int, Int) -> Result[Unit, String],
+  on_err : (String) -> Unit,
+) -> Result[Unit, String] {
+  match write_fn(dir + "/health.json", update, pid, seq) {
+    Ok(_) => ()
+    Err(e) => on_err("health write failed: " + e)
+  }
+  match events {
+    Some(ev) => if !ev.send(host_http::Publication::{ name: "health", data: update }) {
+      return if host_runtime::cancelled(token) { Ok(()) } else { Err("events actor exited") }
+    }
+    None => ()
+  }
+  Ok(())
+}
+
+fn supervise_with(w : World, data : String, dir : String, ver : String, mcp : Int, api : Int, control : Launcher, signals : Int, watch : Int, r : host_runtime::Reactor[Control], token : host_runtime::CancelToken, events : host_runtime::Mailbox[host_http::Publication], plane : Option[host_mesh::PlaneInbox] = None, carried_wait_ms : Int64 = 5000L) -> Result[Unit, String] {
   if !r.add(w,watch,Directory,net::EV_READ) || !r.add(w, signals, Signal, net::EV_READ) || (control.fd >= 0 && !r.add(w, control.fd, ChannelReady, net::EV_READ)) { return Err("cannot watch launcher") }
   let pid = getpid().to_string()
   let (admin_port, mcp_port) = (tcp_local_port(w, api), tcp_local_port(w, mcp))
@@ -26,10 +52,11 @@ fn supervise_with(w : World, data : String, dir : String, ver : String, mcp : In
   fs_write_atomic_bytes(dir + "/ports.json", ("{\"admin\":" + a + "}").to_bytes())?
   control.ports_id = file_id(dir + "/ports.json")
   fs_write_atomic_bytes(dir + "/hub.json", ("{\"pid\":" + pid + "}").to_bytes())?
-  match host_upkeep::write_private_retrying(w, dir + "/health.json", health(w, pid, ver, plane=plane), getpid(), 0) {
-    Ok(_) => ()
-    Err(e) => io_eprintln(w, "health write failed: " + e)
+  let write_health = fn(p : String, body : String, p_id : Int, seq : Int) -> Result[Unit, String] {
+    host_upkeep::write_private_retrying(w, p, body, p_id, seq)
   }
+  let log_health_err = fn(msg : String) -> Unit { io_eprintln(w, msg) }
+  let _ = supervise_write_health_with(dir, health(w, pid, ver, plane=plane), getpid(), 0, None, token, write_health, log_health_err)
   fs_write_atomic_bytes(dir + "/mcp.json", ("{\"port\":" + m + "}").to_bytes())?
   control.mcp_id = file_id(dir + "/mcp.json")
   host_clear_watch(watch)
@@ -37,35 +64,43 @@ fn supervise_with(w : World, data : String, dir : String, ver : String, mcp : In
   // (as the Node station says it: what its agents and the side tests find the door by)
   io_eprintln(w, "agents' door open url=http://127.0.0.1:" + m + "/mcp")
   if control.fd >= 0 {
-    if control.announce(w,ver).is_err() || control.serving(w, admin_port, mcp_port).is_err() { return Ok(()) }
+    if control.announce(w,ver).is_err() || control.serving(w, admin_port, mcp_port).is_err() {
+      control.finish_pending_vault()
+      return Ok(())
+    }
   }
   if !events.send(host_http::Publication::{name: "ready", data: "{\"pid\":" + pid + "}"}) { return if host_runtime::cancelled(token) { Ok(()) } else { Err("events actor exited") } }
   let mut next_heartbeat = clock_monotonic_us() + 1000000L
+  // timer: bound waiting for a late `"carried"` frame after `wait_for_owner` observed the previous station exit
+  // (if the previous station crashed or was killed without handing over, release `previous_gone` at the deadline).
+  let carried_deadline = if control.expecting_carried() { clock_monotonic_us() + carried_wait_ms * 1000L } else { -1L }
   let mut health_seq = 1
   while true {
-    let left = next_heartbeat - clock_monotonic_us()
+    let now_us = clock_monotonic_us()
+    let carried_left = control.poll_carried_deadline(now_us, carried_deadline)
+    let left = next_heartbeat - now_us
     if left <= 0L {
       let update = health(w, pid, ver, plane=plane)
-      match host_upkeep::write_private_retrying(w, dir + "/health.json", update, getpid(), health_seq) {
-        Ok(_) => ()
-        Err(e) => io_eprintln(w, "health write failed: " + e)
-      }
+      supervise_write_health_with(dir, update, getpid(), health_seq, Some(events), token, write_health, log_health_err)?
       health_seq += 1
       host_clear_watch(watch)
       answer_requests(w,data,dir)
-      if !events.send(host_http::Publication::{name: "health", data: update}) { return if host_runtime::cancelled(token) { Ok(()) } else { Err("events actor exited") } }
       match control.heartbeat_line() {
-        Some(ping) => if tcp_write(w,control.fd,ping) != ping.length() { return Ok(()) }
+        Some(ping) => if tcp_write(w,control.fd,ping) != ping.length() {
+          control.finish_pending_vault()
+          return Ok(())
+        }
         None => ()
       }
       next_heartbeat = clock_monotonic_us() + 1000000L
       continue
     }
-    for event in r.wait(w, ((left + 999L) / 1000L).to_int())? {
+    let wait_us = if carried_left > 0L && carried_left < left { carried_left } else { left }
+    for event in r.wait(w, ((wait_us + 999L) / 1000L).to_int())? {
       match event {
-        Cancelled => return Ok(())
-        Source(Signal, _) => return Ok(())
-        Source(ChannelReady, _) => if !control.read(w, data, dir)? { return Ok(()) }
+        Cancelled => { g_cpu_profile.mark_stopping(); return Ok(()) }
+        Source(Signal, _) => { g_cpu_profile.mark_stopping(); return Ok(()) }
+        Source(ChannelReady, _) => if !control.read(w, data, dir)? { g_cpu_profile.mark_stopping(); return Ok(()) }
         Source(Directory, _) => { host_clear_watch(watch); answer_requests(w,data,dir) }
         Source(Previous, _) => ()
         Timeout => ()
@@ -97,6 +132,8 @@ struct Launcher {
   carried : Mutex[json::JsonValue]
   handover : AtomicInt
   handed_over : AtomicInt
+  took_over : AtomicInt
+  vault_finished : AtomicInt
   // (which files ports.json and mcp.json were as this process wrote them, -1 before: leave_run's)
   mut ports_id : Int64
   mut mcp_id : Int64
@@ -179,20 +216,50 @@ fn apply_carried_vault_with(carried : json::JsonValue, apply : (base_codec::Json
   }
 }
 
+fn Launcher::expecting_carried(self : Launcher) -> Bool {
+  self.carries && self.took_over.load() == 1 && self.handed_over.load() == 0 && self.vault_finished.load() == 0
+}
+
+fn Launcher::finish_pending_vault(self : Launcher) -> Unit {
+  match self.vault {
+    Some(v) => if self.vault_finished.fetch_add(1) == 0 { (v.finish)() }
+    None => ()
+  }
+}
+
+/// Returns remaining microseconds until the handover `"carried"` wait deadline expires (-1 if not waiting or already finished).
+/// When `now_us >= deadline_us`, releases the vault handover barrier once via `finish_pending_vault()` and returns -1.
+fn Launcher::poll_carried_deadline(self : Launcher, now_us : Int64, deadline_us : Int64) -> Int64 {
+  if deadline_us < 0L || !self.expecting_carried() {
+    return -1L
+  }
+  let rem = deadline_us - now_us
+  if rem <= 0L {
+    self.finish_pending_vault()
+    return -1L
+  }
+  rem
+}
+
 fn Launcher::attach_vault_hooks(self : Launcher, hooks : VaultHandoverHooks) -> Unit {
   self.vault = Some(hooks)
   let cur = self.carried.lock()
   apply_carried_vault_with(cur, hooks.import_carried)
   self.carried.set(strip_carried_field(cur, "vault"))
   self.carried.unlock()
-  (hooks.finish)()
+  if !self.expecting_carried() {
+    self.finish_pending_vault()
+  }
 }
 
-fn Launcher::attach_vault(self : Launcher, w : World, door : host_vault::VaultDoor) -> Unit {
+fn Launcher::attach_vault(self : Launcher, w : World, door : host_vault::VaultDoor, on_finish : () -> Unit = fn() -> Unit { () }) -> Unit {
   self.attach_vault_hooks(VaultHandoverHooks::{
     export_carried: fn() -> Option[base_codec::Json] { door.actor.carried_json() },
     import_carried: fn(bj : base_codec::Json) -> Unit { door.carry_handover(w, bj) },
-    finish: fn() -> Unit { door.finish_handover(w) },
+    finish: fn() -> Unit {
+      door.finish_handover(w)
+      on_finish()
+    },
   })
 }
 
@@ -237,6 +304,7 @@ fn Launcher::handle_control_line(
   on_hup : () -> Unit,
   on_freeze_passwords : () -> Option[json::JsonValue],
   on_apply_passwords : (json::JsonValue) -> Unit,
+  on_warn : (String) -> Unit = fn(_ : String) -> Unit {},
 ) -> Result[Bool, String] {
   let m = json::parse(line)?
   match string_field(m, "op") {
@@ -257,14 +325,17 @@ fn Launcher::handle_control_line(
               Some(pv) => merged.push(json::field("passwords", pv))
               None => ()
             }
-            // Export live vault boxes, attributed grants, and unsaved secrets; omit `"vault"` when empty.
+            // Export live vault boxes, attributed grants, and unsaved secrets; keep empty `"vault": {}` for handover parity.
             match self.vault {
               Some(v) => match (v.export_carried)() {
                 Some(vj) => match json::parse(base_codec::json_stringify(vj)) {
                   Ok(vv) => merged.push(json::field("vault", vv))
-                  Err(_) => ()
+                  Err(_) => {
+                    on_warn("vault handover export parse failed; falling back to empty vault")
+                    merged.push(json::field("vault", obj([])))
+                  }
                 }
-                None => ()
+                None => merged.push(json::field("vault", obj([])))
               }
               None => ()
             }
@@ -296,6 +367,7 @@ fn Launcher::handle_control_line(
         self.carried.set(next_carried)
         self.carried.unlock()
         self.handed_over.store(1)
+        self.finish_pending_vault()
       }
       _ => return Err("invalid handover data")
     }
@@ -306,7 +378,10 @@ fn Launcher::handle_control_line(
 
 fn Launcher::read(self : Launcher, w : World, data : String, dir : String) -> Result[Bool,String] {
   let chunk = tcp_read(w,self.fd,8192)
-  if chunk == "" { return Ok(false) }
+  if chunk == "" {
+    self.finish_pending_vault()
+    return Ok(false)
+  }
   let lines = (self.pending + chunk).split("\n")
   self.pending = lines[lines.length()-1]
   if self.pending.length() > 8388608 { return Err("oversized launcher message") }
@@ -317,7 +392,7 @@ fn Launcher::read(self : Launcher, w : World, data : String, dir : String) -> Re
       fn(text : String) -> Result[Unit, String] { self.say(w, text) },
       fn() -> Unit {
         if data != "" && dir != "" {
-          match self.updates { Some(u) => { heap_request(w, dir); u.hup() }; None => answer_requests(w, data, dir) }
+          match self.updates { Some(u) => { heap_request(w, dir); cpu_profile_request(w, dir); u.hup() }; None => answer_requests(w, data, dir) }
         }
       },
       fn() -> Option[json::JsonValue] {
@@ -331,6 +406,9 @@ fn Launcher::read(self : Launcher, w : World, data : String, dir : String) -> Re
       },
       fn(carried_obj : json::JsonValue) -> Unit {
         match self.passwords { Some(pw) => apply_carried_passwords(w, pw, carried_obj); None => () }
+      },
+      on_warn=fn(msg : String) -> Unit {
+        host_upkeep::station_log_warn(w, "vault", msg, [])
       },
     )?
     if !keep { return Ok(false) }
@@ -365,6 +443,7 @@ fn acquire(w : World, dir : String, ver : String, control : Launcher, signals : 
 
 fn wait_for_owner(w : World, dir : String, control : Launcher, signals : Int, watch : Int, r : host_runtime::Reactor[Control]) -> Result[Int,String] {
   if !r.add(w,signals,Signal,net::EV_READ) || !r.add(w,watch,Directory,net::EV_READ) || !r.add(w,control.fd,ChannelReady,net::EV_READ) { return Err("cannot watch previous station") }
+  control.took_over.store(1)
   control.say(w,"{\"taking\":true}")?
   let mut next_taking = clock_monotonic_us() + 5000000L
   while true {

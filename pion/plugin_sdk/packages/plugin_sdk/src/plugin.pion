@@ -120,6 +120,11 @@ pub struct SchedPlugin {
   pub score : Option[(SchedRequest) -> Array[ScoreDelta]]
 }
 
+/// A view (`contributes.views[]`). Its tree (`UiSetTree`) is an `.mbui` widget's `root` (`{"type": "col", "children":
+/// [...]}`: `text`, `stat`, `row`, `button`, ... with `{key}` read from its state), its state patched with `UiPatchState`
+/// (an object of state values). A node with an `id` pressed is `OP_UI_EVENT` with `event` `{id, type, label, state}`;
+/// `OP_UI_INIT`'s request carries `state` too. Both are the whole state as the host holds it: a host may let the
+/// instance go between calls and begin it again (`monoid_plugin_init` alone), so a view keeps nothing of its own.
 pub struct UiPlugin {
   pub init : (Ctx) -> proto::InvokeResult
   pub event : (Ctx, proto::Json) -> proto::InvokeResult

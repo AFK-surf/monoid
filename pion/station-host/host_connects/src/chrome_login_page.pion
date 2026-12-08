@@ -34,6 +34,20 @@ fn LoginPageLife::notify_url(self : LoginPageLife, url : String) -> Unit {
   if wake != 0 { sth_push_sys(wake.to_int64(),ptr_null(),0L) }
 }
 
+pub fn LoginPageLife::mark_closed(self : LoginPageLife, save_home : String) -> Unit {
+  let ended = self.home_at_end.lock()
+  if ended.is_none() { self.home_at_end.set(Some(save_home)) }
+  self.home_at_end.unlock()
+  self.url_wake.store(0)
+  host_runtime::cancel(self.stop)
+}
+
+pub fn LoginPageLife::closed_home(self : LoginPageLife) -> Option[String] {
+  let ended = self.home_at_end.lock()
+  self.home_at_end.unlock()
+  ended
+}
+
 pub fn LoginPageLife::visible(self : LoginPageLife, screen : String) -> Bool {
   let target = self.shown.lock()
   self.shown.unlock()
@@ -79,19 +93,21 @@ pub fn ConnectsHandle::open_login_page(self : ConnectsHandle, ask : LoginPageAsk
 }
 
 pub fn ConnectsHandle::close_login_page(self : ConnectsHandle, life : LoginPageLife, save_home : String) -> Unit {
-  let ended = life.home_at_end.lock()
-  if ended.is_none() { life.home_at_end.set(Some(save_home)) }
-  life.home_at_end.unlock()
-  host_runtime::cancel(life.stop)
+  life.mark_closed(save_home)
   // A full mailbox already has work to wake the browser and sweep cancelled pages.
   let _ = self.browser.try_send(BrowserCmd::SweepLoginPages)
 }
 
-fn ChromeHost::drop_login_tab(self : ChromeHost, w : World, key : String, home : String) -> Unit {
-  let tab = match self.login_tabs.get(key) { Some(tab) => tab; None => return }
+fn ChromeHost::take_closed_login_tab(self : ChromeHost, key : String) -> Option[ChromeLoginTab] {
+  let tab = match self.login_tabs.get(key) { Some(tab) => tab; None => return None }
   let _ = self.login_tabs.remove(key)
   clear_login_target(tab.life.shown,tab.target)
   host_runtime::cancel(tab.stop)
+  Some(tab)
+}
+
+fn ChromeHost::drop_login_tab(self : ChromeHost, w : World, key : String, home : String) -> Unit {
+  let tab = match self.take_closed_login_tab(key) { Some(tab) => tab; None => return }
   if let Some(chrome) = self.running() {
     let params = base_codec::json_obj([input_word("browserContextId",tab.context)])
     if home != "" {

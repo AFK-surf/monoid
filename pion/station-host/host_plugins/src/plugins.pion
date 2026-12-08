@@ -17,6 +17,11 @@
 // bootstrap's, an outsider's) is refused here too. `plugin.registry.get` and `plugin.blob.get` answer with bytes, so
 // they go by iroh even where the hub carries the rest (`station_mesh::HUB_STREAM_ONLY_METHODS`). Nothing of this
 // reaches the cloud.
+//
+// Members' requests (`GET /plugins`, `POST /plugins/install`, `POST /plugins/clear-quarantine`) and this station's
+// traps go into the box as `Local`s and are taken by the syncing thread holding the workspace (`install.pion`), so
+// the directory keeps its one writer; an install committed there is offered on to the workspace's stations. An
+// agent's asks to install wait apart from that directory (`asks.pion`).
 
 import "base_codec"
 import "host_mesh"
@@ -29,9 +34,11 @@ import "station_cloud"
 let REFUSED_NOT_FULL : String = "plugin requests are answered for the workspace's full stations only"
 
 pub struct PluginsHandle {
+  pub tools : PluginTools
   peers : host_mesh::PeerQueue
   box : SyncBox
   latch : host_mesh::RosterLatch
+  authority : host_mesh::RosterLatch
   stop : host_runtime::CancelToken
 }
 
@@ -73,7 +80,8 @@ fn peer_ids(store : station_cloud::CloudStore, ws : String) -> Array[String] {
 }
 
 pub fn PluginsHandle::start(w : World, s : Scope, data : String, plane : host_mesh::PlaneInbox) -> PluginsHandle {
-  let h = PluginsHandle::{ peers: host_mesh::PeerQueue::new(), box: SyncBox::new(), latch: host_mesh::RosterLatch::new(), stop: host_runtime::CancelToken::new() }
+  let box = SyncBox::new()
+  let h = PluginsHandle::{ tools: PluginTools::new(data, box), peers: host_mesh::PeerQueue::new(), box, latch: host_mesh::RosterLatch::new(), authority: host_mesh::RosterLatch::new(), stop: host_runtime::CancelToken::new() }
   spawn(s, fn() -> Unit {
     let cache = BlobCache::new()
     while true {
@@ -89,19 +97,34 @@ pub fn PluginsHandle::start(w : World, s : Scope, data : String, plane : host_me
     }
   })
   for _ in 0..<WORKERS {
-    spawn(s, fn() -> Unit { run_sync(w, data, plane, h.box, h.stop) })
+    spawn(s, fn() -> Unit { run_sync(w, data, plane, h.box, h.tools.signals, h.stop) })
   }
   let _ = plane.serve(["plugin."], base_codec::json_obj([("plugins", base_codec::json_int(1))]), h.peers, 0L)
   let _ = plane.watch_rosters_latch(h.latch)
+  // (a lock changed, a member taken off it or made read-only, safe mode on or off: the plane says so apart from the
+  // rosters, and what a plugin or a claimed user may do is judged again at once, on the mesh or off it)
+  spawn(s, fn() -> Unit {
+    while h.authority.wait() {
+      settle_all_gates(w, data, h.tools.signals)
+    }
+  })
+  let _ = plane.watch_member_authority(h.authority)
   // (the stations listed already: looked at as it starts, once it is on the mesh)
   h.box.rosters()
   h
+}
+
+/// The asks settled on this station since last asked (approved, rejected, let go at their time), for the sessions
+/// actor to tell their chats' devices and agents, and how many were let go past the box's bound; None once stopped.
+pub fn PluginsHandle::settled_told(self : PluginsHandle) -> Option[(Array[SettledAsk], Int)] {
+  self.box.next_settled()
 }
 
 pub fn PluginsHandle::stop(self : PluginsHandle) -> Unit {
   host_runtime::cancel(self.stop)
   self.box.close()
   self.latch.close()
+  self.authority.close()
   self.peers.close()
 }
 
@@ -166,31 +189,48 @@ fn failed(w : World, box : SyncBox, ws : String, peer : String, why : String) ->
   }
 }
 
-fn run_sync(w : World, data : String, plane : host_mesh::PlaneInbox, box : SyncBox, stop : host_runtime::CancelToken) -> Unit {
+fn run_sync(w : World, data : String, plane : host_mesh::PlaneInbox, box : SyncBox, signals : SignalStore, stop : host_runtime::CancelToken) -> Unit {
   let cache = BlobCache::new()
   while !host_runtime::cancelled(stop) {
-    // (off the mesh nothing is due: waited for until the plane tells the rosters changed, never spun)
+    // (off the mesh nothing but a `Local` is due: waited for until the plane tells the rosters changed, never spun)
     if !box.wait(box.wait_ms(plane.on_mesh(), host_shim::wall_ms())) {
       break
     }
-    if !plane.on_mesh() {
-      continue
+    // (what a plugin's calls saw is kept on or off the mesh)
+    while true {
+      match box.claim_traps(now_ms=host_shim::wall_ms()) {
+        Some(ws) => {
+          // (one that could not be written now is taken again after a backoff, never dropped nor spun on)
+          if !flush_traps(data, ws) {
+            box.traps_retry(ws, host_shim::wall_ms())
+          }
+          // (a plugin quarantined lets its schedule signals go at once)
+          settle_gates(w, data, signals, ws)
+          box.release(ws)
+        }
+        None => break
+      }
     }
-    if box.take_rosters() {
+    let on_mesh = plane.on_mesh()
+    if on_mesh && box.take_rosters() {
       // (the rosters read after the word was taken, never a look from before it)
       let store = store_of(w, data)
       let wss : Array[String] = []
       for m in store.full_memberships(now_secs()) {
         wss.push(m.workspace)
       }
+      // (a workspace this station left lets its plugins' schedule signals go at once: no job of it is due again)
+      settle_all_gates(w, data, signals)
       box.mark_dirty(wss)
     }
     while !host_runtime::cancelled(stop) {
-      match box.claim(host_shim::wall_ms()) {
+      match box.claim_on(host_shim::wall_ms(), on_mesh) {
         None => break
         Some(job) => {
           box.nudge()
           run_job(w, data, plane, box, cache, job)
+          // (a plugin removed, disabled or no longer approved lets its schedule signals go at once)
+          settle_gates(w, data, signals, job.ws)
           box.release(job.ws)
         }
       }
@@ -207,12 +247,18 @@ fn run_job(w : World, data : String, plane : host_mesh::PlaneInbox, box : SyncBo
   }
   if !is_full_here(store, ws) {
     // (a workspace this station left: nothing of it is due again)
+    for l in job.locals {
+      refuse_local(l, 403, "this station is not a full station of the workspace")
+    }
     box.forget_workspace(ws)
     return
   }
   match job.offer {
     Some(p) => take_offer(w, data, plane, store, cache, box, ws, p)
     None => ()
+  }
+  for l in job.locals {
+    take_local(w, data, plane, store, cache, box, ws, l)
   }
   let peers : Array[String] = []
   if job.all {

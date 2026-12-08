@@ -66,6 +66,7 @@ import {
 } from "../passwords/bitwarden.ts";
 import { openForExternalSave } from "./vault.ts";
 import {
+  PASSWORD_LASTS,
   PASSWORD_TAG,
   type PasswordDeny,
   type PasswordGrant,
@@ -73,7 +74,9 @@ import {
   type PasswordKind,
   type PasswordMode,
   type PasswordRequest,
+  type PasswordScope,
   type PasswordSecret,
+  type PasswordTimeout,
   passwordGrantContext,
   sealPasswordSecret,
   signPasswordObject,
@@ -162,7 +165,17 @@ type MemState = {
   /// Recent use history per workspace: `ws -> { id -> PasswordHistoryEntry }`.
   history: Map<string, Map<string, PasswordHistoryEntry>>;
   /// Settled request ids in this run (prevents stale station reads from resurrecting them).
-  settled: Map<string, { status: string; provider?: string; matchedName?: string }>;
+  settled: Map<
+    string,
+    {
+      status: string;
+      provider?: string;
+      matchedName?: string;
+      scope?: PasswordScope;
+      approvedTimeoutKind?: "idle" | "fixed";
+      approvedTimeoutSeconds?: number;
+    }
+  >;
   /// What each sign-in card was shown, by `(signinId, station)`: each item's full username, so a confirmation binds the
   /// item and account shown (not a 256-byte prefix) and only those. Kept by card, not by item, so a manual pick's whole
   /// list never pushes another card's out.
@@ -785,11 +798,16 @@ function stationsOf(inner: Inner, ws: string): string[] {
   return out;
 }
 
+function settledKey(ws: string, requestId: string): string {
+  return `${ws}\0${requestId}`;
+}
+
 function settleEnded(inner: Inner, ws: string, requestId: string): void {
   const m = mem(inner);
+  const key = settledKey(ws, requestId);
   m.requests.get(ws)?.delete(requestId);
-  if (!m.settled.has(requestId)) {
-    m.settled.set(requestId, { status: "ended" });
+  if (!m.settled.has(key)) {
+    m.settled.set(key, { status: "ended" });
   }
   notifyChanged(inner, ws);
 }
@@ -815,7 +833,7 @@ function readStation(inner: Inner, address: string): Effect.Effect<boolean> {
     }
     for (const r of res.requests) {
       if (!isObject(r) || typeof r.id !== "string" || r.status !== "pending") continue;
-      if (m.settled.has(r.id)) continue;
+      if (m.settled.has(settledKey(ws, r.id))) continue;
       map.set(r.id, { request: r as PasswordRequest, station });
     }
     if (Array.isArray(res.history)) {
@@ -829,12 +847,13 @@ function readStation(inner: Inner, address: string): Effect.Effect<boolean> {
         hmap.set(h.id, h as PasswordHistoryEntry);
         if (typeof h.status === "string" && h.status !== "" && h.status !== "pending") {
           map.delete(h.id);
-          const prev = m.settled.get(h.id);
+          const key = settledKey(ws, h.id);
+          const prev = m.settled.get(key);
           if (!prev || prev.status === "ended") {
             const matched = isObject(h.matched) ? h.matched : null;
             const provider = typeof matched?.provider === "string" ? matched.provider : typeof h.provider === "string" ? h.provider : undefined;
             const matchedName = typeof matched?.name === "string" ? matched.name : typeof h.matchedName === "string" ? h.matchedName : undefined;
-            m.settled.set(h.id, {
+            m.settled.set(key, {
               status: h.status,
               ...(provider ? { provider } : {}),
               ...(matchedName ? { matchedName } : {}),
@@ -851,11 +870,12 @@ function readStation(inner: Inner, address: string): Effect.Effect<boolean> {
 function refreshStations(inner: Inner, ws: string, stations: string[], requestId: string): Effect.Effect<boolean> {
   if (stations.length === 0) return Effect.succeed(false);
   const m = mem(inner);
+  const key = settledKey(ws, requestId);
   return Effect.map(
     answersOf(
       inner,
       stations.map((s) => readStation(inner, `${ws}/${s}`)),
-      () => (m.requests.get(ws)?.has(requestId) || m.settled.has(requestId) ? 0 : OTHERS_MS),
+      () => (m.requests.get(ws)?.has(requestId) || m.settled.has(key) ? 0 : OTHERS_MS),
     ),
     (answers) => answers.length === stations.length && answers.every((r) => r._tag === "Success" && r.success),
   );
@@ -874,16 +894,21 @@ function heardEvent(inner: Inner, address: string, name: string, data: unknown):
   const matched = isObject(data.matched) ? data.matched : null;
   const matchedProvider = typeof matched?.provider === "string" ? matched.provider : typeof data.provider === "string" ? data.provider : undefined;
   const matchedName = typeof matched?.name === "string" ? matched.name : typeof data.matchedName === "string" ? data.matchedName : undefined;
+  const key = settledKey(ws, data.id);
   if (data.status === "pending") {
-    if (!m.settled.has(data.id)) {
+    if (!m.settled.has(key)) {
       map.set(data.id, { request: data as PasswordRequest, station });
     }
   } else {
     map.delete(data.id);
-    m.settled.set(data.id, {
+    const prev = m.settled.get(key);
+    m.settled.set(key, {
       status: String(data.status ?? "ended"),
-      ...(matchedProvider ? { provider: matchedProvider } : {}),
-      ...(matchedName ? { matchedName } : {}),
+      ...(matchedProvider ? { provider: matchedProvider } : prev?.provider ? { provider: prev.provider } : {}),
+      ...(matchedName ? { matchedName } : prev?.matchedName ? { matchedName: prev.matchedName } : {}),
+      ...(prev?.scope ? { scope: prev.scope } : {}),
+      ...(prev?.approvedTimeoutKind ? { approvedTimeoutKind: prev.approvedTimeoutKind } : {}),
+      ...(prev?.approvedTimeoutSeconds !== undefined ? { approvedTimeoutSeconds: prev.approvedTimeoutSeconds } : {}),
     });
   }
   let hmap = m.history.get(ws);
@@ -998,15 +1023,21 @@ export function passwordCardAnswer(
   matches?: PasswordCardMatch[];
   status?: string;
   matchedName?: string;
+  scope?: PasswordScope;
+  approvedTimeoutKind?: "idle" | "fixed";
+  approvedTimeoutSeconds?: number;
 } {
   const m = mem(inner);
-  const settled = m.settled.get(ask.request);
+  const settled = m.settled.get(settledKey(ws, ask.request));
   if (settled) {
     return {
       answer: "decided",
       status: settled.status,
       ...(settled.provider ? { provider: settled.provider } : {}),
       ...(settled.matchedName ? { matchedName: settled.matchedName } : {}),
+      ...(settled.scope ? { scope: settled.scope } : {}),
+      ...(settled.approvedTimeoutKind ? { approvedTimeoutKind: settled.approvedTimeoutKind } : {}),
+      ...(settled.approvedTimeoutSeconds !== undefined ? { approvedTimeoutSeconds: settled.approvedTimeoutSeconds } : {}),
     };
   }
   if (!nativeAvailable(inner)) {
@@ -1132,7 +1163,11 @@ function samePendingRequest(a: PasswordRequest, b: PasswordRequest): boolean {
     a.query === b.query &&
     a.uri === b.uri &&
     a.kind === b.kind &&
-    sameStringList(a.hosts ?? [], b.hosts ?? [])
+    (a.command ?? "") === (b.command ?? "") &&
+    (a.reason ?? "") === (b.reason ?? "") &&
+    sameStringList(a.hosts ?? [], b.hosts ?? []) &&
+    (a.timeout?.kind ?? "") === (b.timeout?.kind ?? "") &&
+    (a.timeout?.seconds ?? 0) === (b.timeout?.seconds ?? 0)
   );
 }
 
@@ -1489,6 +1524,9 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext, outerEntry?: CallEntr
               if (pin === null) {
                 return yield* fail("password_pin_required", t("core-views.passwords.pinRequired"));
               }
+              if (mem(inner).pinLockedOut) {
+                return yield* fail("password_unlock_password", t("core-views.passwords.pinUnavailable"));
+              }
               const blob = yield* loadPinBlob(inner);
               if (!blob) {
                 mem(inner).pinLockedOut = true;
@@ -1749,7 +1787,8 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext, outerEntry?: CallEntr
         const requestId = typeof p.request === "string" ? p.request.trim() : "";
         if (requestId === "") return yield* fail("password_invalid", t("core-views.passwords.missingRequest"));
         const m = mem(inner);
-        if (m.settled.has(requestId)) {
+        const key = settledKey(ws, requestId);
+        if (m.settled.has(key)) {
           return yield* fail("password_not_found", t("core-views.passwords.requestNotFound"));
         }
         let entry = m.requests.get(ws)?.get(requestId);
@@ -1757,13 +1796,39 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext, outerEntry?: CallEntr
           const allOk = yield* refreshStations(inner, ws, stationsOf(inner, ws), requestId);
           entry = m.requests.get(ws)?.get(requestId);
           if (!entry) {
-            if (allOk && !m.settled.has(requestId)) {
+            if (allOk && !m.settled.has(key)) {
               settleEnded(inner, ws, requestId);
             }
             return yield* fail("password_not_found", t("core-views.passwords.requestNotFound"));
           }
         }
         const { request: r, station } = entry;
+
+        const rawScope = p.scope === undefined || p.scope === null ? "once" : p.scope;
+        if (rawScope !== "once" && rawScope !== "hour" && rawScope !== "chat") {
+          return yield* fail("password_invalid", "scope: once, hour or chat");
+        }
+        const grantScope: PasswordScope = rawScope;
+        let grantTimeout: PasswordTimeout | undefined;
+        if (p.timeout !== undefined && p.timeout !== null) {
+          if (!isObject(p.timeout)) return yield* fail("password_invalid", "invalid timeout");
+          const tKind = p.timeout.kind;
+          const tSecs = p.timeout.seconds;
+          if (
+            grantScope === "once" ||
+            (tKind !== "idle" && tKind !== "fixed") ||
+            typeof tSecs !== "number" ||
+            !Number.isSafeInteger(tSecs) ||
+            tSecs < 1 ||
+            tSecs > PASSWORD_LASTS[grantScope]
+          ) {
+            return yield* fail("password_invalid", "invalid timeout");
+          }
+          grantTimeout = { kind: tKind, seconds: tSecs };
+        }
+        if (r.timeout && grantScope !== "once" && !grantTimeout) {
+          return yield* fail("password_invalid", "this request needs an approval with its timeout; update the app");
+        }
 
         const reqProvider = p.provider === "typed" || p.provider === "1password" ? p.provider : "bitwarden";
         let providerId: PasswordProviderId = reqProvider;
@@ -1876,6 +1941,11 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext, outerEntry?: CallEntr
         const eph = new Uint8Array(32);
         inner.host.randomBytes(eph);
         const now = nowS(inner);
+        const exp = grantTimeout
+          ? now + grantTimeout.seconds
+          : grantScope === "once"
+            ? now + GRANT_TTL_SECS
+            : now + PASSWORD_LASTS[grantScope];
         const grant: PasswordGrant = signPasswordObject(
           {
             v: 1 as const,
@@ -1885,8 +1955,9 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext, outerEntry?: CallEntr
             matchedName,
             mode: r.mode,
             hosts: r.hosts,
-            scope: "once" as const,
-            exp: now + GRANT_TTL_SECS,
+            scope: grantScope,
+            exp,
+            ...(grantTimeout ? { timeout: grantTimeout } : {}),
             secret: sealPasswordSecret(r.box, utf8(JSON.stringify(secret)), passwordGrantContext(ws, r.id), eph),
             at: now,
           },
@@ -1902,7 +1973,13 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext, outerEntry?: CallEntr
           return yield* Effect.fail(sent.failure);
         }
         m.requests.get(ws)?.delete(r.id);
-        m.settled.set(r.id, { status: "granted", provider: providerId, matchedName });
+        m.settled.set(settledKey(ws, r.id), {
+          status: "granted",
+          provider: providerId,
+          matchedName,
+          scope: grantScope,
+          ...(grantTimeout ? { approvedTimeoutKind: grantTimeout.kind, approvedTimeoutSeconds: grantTimeout.seconds } : {}),
+        });
         if (m.unlocked) armLockTimer(inner);
         notifyChanged(inner, ws);
         return { request: r.id, provider: providerId, matchedName, exp: grant.exp };
@@ -2061,14 +2138,15 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext, outerEntry?: CallEntr
         const requestId = typeof p.request === "string" ? p.request.trim() : "";
         if (requestId === "") return yield* fail("password_invalid", t("core-views.passwords.missingRequest"));
         const m = mem(inner);
-        const alreadySettled = m.settled.get(requestId);
+        const key = settledKey(ws, requestId);
+        const alreadySettled = m.settled.get(key);
         if (alreadySettled) {
           return { request: requestId, status: alreadySettled.status };
         }
         let entry = m.requests.get(ws)?.get(requestId);
         if (!entry) {
           const allOk = yield* refreshStations(inner, ws, stationsOf(inner, ws), requestId);
-          const refreshedSettled = m.settled.get(requestId);
+          const refreshedSettled = m.settled.get(key);
           if (refreshedSettled) {
             return { request: requestId, status: refreshedSettled.status };
           }
@@ -2097,7 +2175,7 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext, outerEntry?: CallEntr
         if (sent._tag === "Failure") {
           if (sent.failure.status === 409) {
             const ok = yield* readStation(inner, `${ws}/${station}`);
-            const conflictSettled = m.settled.get(requestId);
+            const conflictSettled = m.settled.get(key);
             if (conflictSettled) {
               return { request: r.id, status: conflictSettled.status };
             }
@@ -2109,7 +2187,7 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext, outerEntry?: CallEntr
           return yield* Effect.fail(sent.failure);
         }
         m.requests.get(ws)?.delete(r.id);
-        m.settled.set(r.id, { status: "denied" });
+        m.settled.set(settledKey(ws, r.id), { status: "denied" });
         notifyChanged(inner, ws);
         return { request: r.id, status: "denied" };
       }

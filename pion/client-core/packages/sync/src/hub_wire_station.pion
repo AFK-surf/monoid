@@ -138,6 +138,16 @@ fn HubWrappedStation::active_hub_link(self : HubWrappedStation) -> Option[Shared
   }
 }
 
+/// Whether the Hub carrying the station is heard now (`hub-wire.ts` `hubAlive`): welcomed, open, the station on its
+/// roster, and not under suspicion (`SharedHubLink::is_suspect`). A stream it carries asks `noping=1`, so this, not when
+/// the stream last spoke, says whether that stream is alive (`StationEvents::wants_moved`).
+pub fn HubWrappedStation::hub_alive(self : HubWrappedStation) -> Bool {
+  match self.active_hub_link() {
+    Some(link) => !link.is_suspect()
+    None => false
+  }
+}
+
 pub fn HubWrappedStation::way(self : HubWrappedStation) -> Option[(Option[String], Option[String])] {
   match self.active_hub_link() {
     Some(link) => Some((Some("hub"), if link.host != "" { Some(link.host) } else { None }))
@@ -262,6 +272,32 @@ fn hub_iroh_only(path : String, headers : Array[(String, String)]) -> Bool {
   false
 }
 
+/// Whether a request that goes on P2P alone may dial a P2P link to a station the Hub carries (`hub-wire.ts`
+/// `mayDialP2p`): what writes, a bulk transfer, what is asked to wake the station (`WAKE_HEADER`) and what a person or a
+/// decision waits on (`P2P_DIAL_HEADER`). Any other read goes only on a link already up (`p2p_not_dialed`), so a read
+/// no one waits on never dials one.
+fn hub_may_dial_p2p(method_name : String, headers : Array[(String, String)]) -> Bool {
+  let m = se_ascii_lower(method_name)
+  if m != "get" && m != "head" {
+    return true
+  }
+  for pair in headers {
+    let name = se_ascii_lower(pair.0)
+    if name == P2P_DIAL_HEADER || name == WAKE_HEADER || name == BULK_HEADER || name == BULK_LANE_HEADER {
+      return true
+    }
+  }
+  false
+}
+
+/// Whether the station's own P2P link is up now (`hub-wire.ts` `#inner.net`): none read is none up.
+fn HubWrappedStation::p2p_up(self : HubWrappedStation) -> Bool {
+  match self.mesh_net {
+    Some(net) => net().is_some()
+    None => false
+  }
+}
+
 fn hub_query_has(path : String, name : String) -> Bool {
   let at = path.index_of("?")
   if at < 0 {
@@ -326,6 +362,7 @@ fn hub_fallback_code(ex : effect::Exit[Unit]) -> String {
     effect::Exit::Failed(effect::EffectError::Custom("hub_rst:1")) => HUB_FALLBACK_OFFLINE
     effect::Exit::Failed(effect::EffectError::Custom("hub_rst:4")) => "workspace_locked"
     effect::Exit::Failed(effect::EffectError::Custom("hub_rst:6")) => "unsupported"
+    effect::Exit::Failed(effect::EffectError::Custom(why)) if why == HUB_TIMEOUT => HUB_TIMEOUT
     _ => HUB_FALLBACK_DOWN
   }
 }
@@ -348,7 +385,8 @@ fn hub_can_fallback(ex : effect::Exit[Unit], started : Bool, exposed : Bool, req
   if error == "hub_rst:4" || error == "hub_rst:6" {
     return true
   }
-  if error != HUB_UNAVAILABLE && error != "hub_rst:1" {
+  // (no head by its deadline, `hub_timeout`: as the socket lost, carried again only where nothing may have been done)
+  if error != HUB_UNAVAILABLE && error != "hub_rst:1" && error != HUB_TIMEOUT {
     return false
   }
   // A disconnection with a write in flight can hide a committed response.
@@ -416,9 +454,21 @@ fn HubWrappedStation::route_k(
   let fallback = fn(code : String) -> Unit { fallback_to_mesh(hub_fell_back(req.headers_now(), code)) }
   let key = req.workspace + "/" + req.station
   let direct = hub_iroh_only(req.path, req.headers)
+  // (a route on P2P alone handed to it: a read no one waits on goes only on a link already up, `hub-wire.ts` `request`)
+  let on_direct = fn() -> Unit {
+    if hub_may_dial_p2p(req.method_name, req.headers) || self.p2p_up() {
+      on_p2p()
+    } else {
+      k(effect::Exit::Failed(mesh::MeshError::new("p2p_not_dialed", "no P2P link is up to the station and nothing waits on this read").to_effect_error()))
+    }
+  }
   let known = self.pool.station_sleeping(req.workspace, req.station)
-  if !self.eligible() || (direct && !known) {
+  if !self.eligible() {
     on_p2p()
+    return
+  }
+  if direct && !known {
+    on_direct()
     return
   }
   let link = match self.pool.link(req.workspace) {
@@ -447,7 +497,7 @@ fn HubWrappedStation::route_k(
           link.wake_k(req.workspace, req.station, self.eligible, fn(woke : effect::Exit[Unit]) -> Unit {
             match woke {
               effect::Exit::Succeeded(_) if !self.eligible() => k(effect::Exit::Interrupted)
-              effect::Exit::Succeeded(_) if direct => on_p2p()
+              effect::Exit::Succeeded(_) if direct => on_direct()
               effect::Exit::Succeeded(_) => self.routed_k(link, req, on_head, on_piece, fallback, k, None, may_fallback=false)
               effect::Exit::Failed(effect::EffectError::Custom("station_wake_forbidden")) => {
                 let why = i18n::tr(self.lang(), "station.core.wakeForbidden")
@@ -459,7 +509,7 @@ fn HubWrappedStation::route_k(
           return
         }
         if direct {
-          on_p2p()
+          on_direct()
           return
         }
         if link.closed || !link.is_online(key) {

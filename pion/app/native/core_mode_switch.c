@@ -315,6 +315,12 @@ static struct {
   int pending_on;  /* this process's `pending=1` is kept */
   int armed;
   int64_t armed_at;
+  /* the time in front counted toward a hang since armed: what `front` said at `front_seen`, and that sum */
+  int front_was;
+  int64_t front_seen;
+  int64_t front_ms;
+  /* healthy (10 s after `boot_ready`): a later `fatal` falls back no more, whether or not it is kept yet */
+  int healthy;
   int ready;
   int64_t ready_at;
   int done;  /* healthy, or fallen back: nothing more watched */
@@ -349,18 +355,22 @@ static void core_mode_rt_fall(core_reason why) {
   (void)core_mode_store(R.dir, &s);
 }
 
-/* (under R.lock) Healthy: `pending` and any fallback of an older run cleared. */
-static void core_mode_rt_commit(void) {
+/* (under R.lock) Healthy: `pending` and any fallback of an older run cleared, 0; -1 where that could not be kept, the
+ * process's own state left as it was (still `pending_on`, so a clean stop clears it, and the watchdog tries again):
+ * a write that failed for a moment is never the next start's crash. */
+static int core_mode_rt_commit(void) {
   core_mode_state s;
+  R.healthy = 1;
+  if (core_mode_rt_load(&s) != 0) return -1;
+  core_mode_unpend(&s);
+  s.fallback_ver[0] = '\0';
+  s.fallback_reason = CORE_REASON_NONE;
+  if (core_mode_store(R.dir, &s) != 0) return -1;
   R.done = 1;
   if (R.thread_up) pthread_cond_signal(&R.wake);
   R.armed = 0;
   R.pending_on = 0;
-  if (core_mode_rt_load(&s) != 0) return;
-  core_mode_unpend(&s);
-  s.fallback_ver[0] = '\0';
-  s.fallback_reason = CORE_REASON_NONE;
-  (void)core_mode_store(R.dir, &s);
+  return 0;
 }
 
 /* (under R.lock) Whether what happens to the Pion core is kept: chosen by what is kept, not by the environment. */
@@ -369,20 +379,32 @@ static int core_mode_rt_tracked(void) { return R.chosen == CORE_ENGINE_PION && !
 static int64_t core_mode_rt_tick_locked(int64_t now) {
   if (!core_mode_rt_tracked() || R.done || !R.armed) return -1;
   if (!R.ready) {
-    int64_t due = R.armed_at + CORE_MODE_HANG_MS;
-    if (now < due) return due;
-    if (R.front && !R.front()) {
-      /* (behind, nothing is drawn and nothing says `boot_ready`: counted again from now) */
-      R.armed_at = now;
-      return now + CORE_MODE_HANG_MS;
+    if (!R.front) {
+      int64_t due = R.armed_at + CORE_MODE_HANG_MS;
+      if (now < due) return due;
+      core_mode_rt_fall(CORE_REASON_HANG);
+      return -1;
     }
-    core_mode_rt_fall(CORE_REASON_HANG);
-    return -1;
+    /* (only the time in front is counted: behind, nothing is drawn and nothing says `boot_ready`. A stretch counts
+     * where it was in front at both ends, so time behind is never counted, a little in front at most left out) */
+    int front = R.front();
+    if (front && R.front_was && now > R.front_seen) R.front_ms += now - R.front_seen;
+    R.front_was = front;
+    R.front_seen = now;
+    if (R.front_ms >= CORE_MODE_HANG_MS) {
+      core_mode_rt_fall(CORE_REASON_HANG);
+      return -1;
+    }
+    /* (behind, its time not counted: looked at again at its own pace, however little is left) */
+    if (!front) return now + CORE_MODE_BEHIND_LOOK_MS;
+    int64_t left = CORE_MODE_HANG_MS - R.front_ms;
+    return now + (left < CORE_MODE_FRONT_LOOK_MS ? left : CORE_MODE_FRONT_LOOK_MS);
   }
   int64_t due = R.ready_at + CORE_MODE_HEALTHY_MS;
   if (now < due) return due;
-  core_mode_rt_commit();
-  return -1;
+  if (core_mode_rt_commit() == 0) return -1;
+  /* (not kept: tried again a moment later) */
+  return now + CORE_MODE_COMMIT_AGAIN_MS;
 }
 
 int64_t core_mode_rt_tick(int64_t now) {
@@ -501,6 +523,9 @@ void core_mode_rt_pion_started(int foreground) {
     if (foreground && !R.done && !R.armed) {
       R.armed = 1;
       R.armed_at = core_mode_now();
+      R.front_was = 1;
+      R.front_seen = R.armed_at;
+      R.front_ms = 0;
       if (R.ready) R.ready_at = R.armed_at;
       core_mode_rt_wake();
     }
@@ -520,7 +545,7 @@ void core_mode_rt_boot_ready(void) {
 
 void core_mode_rt_fatal(void) {
   pthread_mutex_lock(&R.lock);
-  if (core_mode_rt_tracked() && !R.done) core_mode_rt_fall(CORE_REASON_FATAL);
+  if (core_mode_rt_tracked() && !R.done && !R.healthy) core_mode_rt_fall(CORE_REASON_FATAL);
   pthread_mutex_unlock(&R.lock);
 }
 
@@ -637,6 +662,10 @@ void core_mode_rt_reset(void) {
   R.armed_at = 0;
   R.ready = 0;
   R.ready_at = 0;
+  R.front_was = 0;
+  R.front_seen = 0;
+  R.front_ms = 0;
+  R.healthy = 0;
   R.done = 0;
   R.front = NULL;
   pthread_mutex_unlock(&R.lock);

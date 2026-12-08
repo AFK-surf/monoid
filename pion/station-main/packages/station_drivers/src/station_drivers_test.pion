@@ -115,6 +115,7 @@ fn make_opts(
     mcp_url: mcp_url,
     route: "route-1",
     text_only: false,
+    no_local_tools: false,
     probe: false,
     is_root: is_root,
     has_keychain: false,
@@ -781,7 +782,7 @@ test "review P1: station_tag and person_tag Unicode parity with TS" {
 
 test "review P1: migrations 121-203 verbatim and session_instructions full template" {
   let notes = migration_notes()
-  expect(notes.length() == 87, "all 87 notes 121..207 present")
+  expect(notes.length() == 88, "all 88 notes 121..208 present")
   expect(station_common::str_contains(notes[10].1, "station_use {station, reason, timeout?}"), "note 131 verbatim station_use")
   expect(station_common::str_contains(notes[12].1, "device_use {device, reason, timeout?}"), "note 133 verbatim device_use")
   expect(station_common::str_contains(notes[14].1, "relays {action: list|add|remove, url?}"), "note 135 verbatim relays")
@@ -797,7 +798,8 @@ test "review P1: migrations 121-203 verbatim and session_instructions full templ
   expect(notes[81].0 == 202 && station_common::str_contains(notes[81].1, "small-task slot for at most 10 minutes"), "note 202 present")
   expect(notes[82].0 == 203 && station_common::str_contains(notes[82].1, "station_task has action run"), "note 203 present")
   expect(notes[86].0 == 207 && station_common::str_contains(notes[86].1, "via=\"weixin\""), "note 207 present")
-  expect(latest_told(true) == 207, "latest_told(true) == 207")
+  expect(notes[87].0 == 208 && station_common::str_contains(notes[87].1, "STILLFAIL_JOB_NOTIFY"), "note 208 present")
+  expect(latest_told(true) == 208, "latest_told(true) == 208")
 
   let inst = session_instructions("/ws/1", None, "/repos", "/mem/MEMORY.md", "", "", "gt1", true, true, "alice@example.com")
   expect(station_common::str_contains(inst, "End every turn with one state, given as kind on your last chat_post or with chat_state:"), "turn-ending section present")
@@ -3776,4 +3778,36 @@ test "agy upstream proxy launch wraps consumer subscriptions and respects effect
   expect(env_get(diag_spec.env, "NODE_DEBUG") is None, "NODE_DEBUG scrubbed")
   expect(env_get(diag_spec.env, "NODE_OPTIONS") is None, "NODE_OPTIONS scrubbed")
   expect(env_get(diag_spec.env, "NODE_EXTRA_CA_CERTS") == Some("/etc/ssl/corp-ca.pem"), "NODE_EXTRA_CA_CERTS preserved")
+}
+
+test "no_local_tools: an external user's chat runs Claude Code with no shell or file tool and only its threads' MCP tools; other runtimes refuse" {
+  let p_cl = make_profile("p-cl", Some(RuntimeKind::Claude), "/homes/cl", true, false, None, AccessKind::Subscription, "", None, None, [], None)
+  let opts = OpenOptions::{ ..test_opts("plugin:acme:room:room", p_cl, "/ws/1", "http://127.0.0.1:9000/mcp", "tok-1"), instructions: "answer", tui: true, is_root: true, no_local_tools: true }
+  let s = match build_driver_launch(RuntimeKind::Claude, opts) { Ok(s) => s; Err(e) => panic(e) }
+  let at = fn(flag : String) -> Int {
+    for i in 0..<s.args.length() {
+      if s.args[i] == flag { return i }
+    }
+    -1
+  }
+  expect(at("--dangerously-skip-permissions") < 0, "no permission skipped")
+  expect(at("--tools") >= 0 && s.args[at("--tools") + 1] == "", "no built-in tool")
+  expect(at("--setting-sources") >= 0 && s.args[at("--setting-sources") + 1] == "", "no settings read")
+  expect(at("--strict-mcp-config") >= 0 && at("--disable-slash-commands") >= 0 && at("--no-chrome") >= 0, "strict MCP, no commands, no browser")
+  expect(at("--allowedTools") >= 0 && s.args[at("--allowedTools") + 1] == "mcp__stillfail__chat_post,mcp__stillfail__chat_state,mcp__stillfail__chat_history,mcp__stillfail__chat_leave", "its threads' tools alone allowed")
+  expect(at("--no-session-persistence") < 0, "kept, so it resumes")
+  expect(at("--mcp-config") >= 0 && station_common::str_contains(s.args[at("--mcp-config") + 1], "\"stillfail\""), "the station's MCP server kept")
+  expect(!s.pty_mode && !s.silent_subagents_enabled, "no TUI, no subagents")
+  let settings = match s.settings_json { Some(x) => x; None => "" }
+  expect(!station_common::str_contains(settings, "repo-rules-hook") && !station_common::str_contains(settings, "\"disableAllHooks\":false"), "no hooks")
+  expect(env_get(s.env, "IS_SANDBOX").is_none(), "not told it is sandboxed as root")
+  for k in [RuntimeKind::Codex, RuntimeKind::Agy, RuntimeKind::Cursor, RuntimeKind::Copilot, RuntimeKind::Pi, RuntimeKind::Dsh, RuntimeKind::Devin, RuntimeKind::Grok, RuntimeKind::Hermes, RuntimeKind::Kiro] {
+    match build_driver_launch(k, opts) {
+      Err(e) => expect(e == NO_LOCAL_TOOLS_REFUSAL, "refused: " + e)
+      Ok(_) => panic("a runtime other than Claude Code started an external user's chat")
+    }
+  }
+  // (a member's chat as before)
+  let member = match build_driver_launch(RuntimeKind::Claude, OpenOptions::{ ..opts, no_local_tools: false }) { Ok(s) => s; Err(e) => panic(e) }
+  expect(station_common::str_array_contains(member.args, "--dangerously-skip-permissions") && !station_common::str_array_contains(member.args, "--allowedTools"), "a member's chat unchanged")
 }

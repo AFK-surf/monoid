@@ -98,6 +98,29 @@ fn LocalOutbox::archived_changing_state(self : LocalOutbox, st : String, res_th 
   None
 }
 
+/// A station's chats on their way out of the archive from here (`views/local.ts` `restoring`): those whose latest
+/// archive change kept here brings them back, by thread and by session (and the id it was asked by).
+pub fn LocalOutbox::restoring_keys(self : LocalOutbox, st : String) -> (Array[Int], Array[String]) {
+  let threads : Array[Int] = []
+  let sessions : Array[String] = []
+  for ov in self.queued_overlays {
+    if ov.station != st || ov.restore_guard || !(ov.op_kind == "chat.archive" || ov.op_kind == "chat.unarchive" || ov.op_kind == "archive") {
+      continue
+    }
+    if self.archived_changing_state(st, ov.resolved_thread, ov.resolved_session, ov.chat_id) != Some(false) {
+      continue
+    }
+    match ov.resolved_thread {
+      Some(th) => if !threads.contains(th) { threads.push(th) }
+      None => ()
+    }
+    for k in [ov.resolved_session.unwrap_or(""), ov.chat_id] {
+      if k.length() > 0 && !sessions.contains(k) { sessions.push(k) }
+    }
+  }
+  (threads, sessions)
+}
+
 fn LocalOutbox::release_overlay_lane(self : LocalOutbox, lane_key : String, epoch : Int64, op_id : Int) -> Bool {
   match self.in_flight_overlays.get(lane_key) {
     Some((held_ep, held_id)) => if held_ep == epoch && held_id == op_id {
@@ -652,6 +675,8 @@ pub fn LocalOutbox::apply_op(
     restore_guard: false,
     raw_json: raw,
     done_rev: None,
+    held: false,
+    releasing: false,
   }
   self.queued_overlays.push(ov)
   let burst = sql::Burst::new(self.db)
@@ -669,6 +694,10 @@ pub fn LocalOutbox::apply_op(
   }
   self.outbox.tell(CoreEvent::OverlayApplied(st, chat_id, op_kind))
   (self.on_overlay_changed)(st)
+  // (archived while its station is not reached: held for it, asked as its link comes up: local_outbox_held.pion)
+  if overlay_archives(ov) && (!self.online || (self.station_down)(st)) {
+    self.hold_overlay(ov)
+  }
   if self.online {
     self.pump_overlay_lane(rt, lane)
   }
@@ -677,6 +706,10 @@ pub fn LocalOutbox::apply_op(
 
 fn LocalOutbox::rollback_overlay(self : LocalOutbox, rt : effect::Runtime, ov : ChangingOverlay, code : String, recovery : String, refused : Bool = false) -> Unit {
   let _ = self.remove_queued_overlay(ov.station, ov.op_id)
+  // (one held for its station, refused as it was reached: why told as a failed call is, `#archiveAgain`'s doing)
+  if ov.held {
+    (self.on_held_refused)(ov.station, ov.resolved_session.unwrap_or(ov.chat_id), if recovery.length() > 0 { recovery } else { code })
+  }
   // Undo may be tried again after the station has removed its row.
   let burst = sql::Burst::new(self.db)
   let _ = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
@@ -704,13 +737,15 @@ fn LocalOutbox::settle_overlay_reply(self : LocalOutbox, rt : effect::Runtime, o
     }
     if is_chat_row_changing_op(ov.op_kind) {
       let rev = self.rows_rev_of(ov.station)
+      ov.held = false
+      ov.releasing = false
       ov.done = true
       ov.done_rev = Some(rev)
       let done_json = match base_codec::json_parse(ov.raw_json) {
         base_codec::JsonParseResult::Ok(base_codec::Json::Obj(fs)) => {
           let next_fs : Array[(String, base_codec::Json)] = []
           for i in 0..<fs.length() {
-            if fs[i].0 != "done" {
+            if fs[i].0 != "done" && fs[i].0 != "held" {
               next_fs.push(fs[i])
             }
           }
@@ -768,6 +803,9 @@ fn LocalOutbox::finish_overlay_network_error(self : LocalOutbox, rt : effect::Ru
   let current = self.current_overlay(sent)
   if current.station != sent.station && restore_message_key(current).is_some() {
     self.dispatch_overlay(rt, current)
+  } else if overlay_archives(sent) {
+    // (an archive its station was not reached for: held for it, asked again as its link comes up)
+    self.hold_overlay(sent)
   } else {
     self.rollback_overlay(rt, sent, "network_error", network_error_hint(sent.station))
   }
@@ -780,7 +818,7 @@ fn LocalOutbox::pump_overlay_lane(self : LocalOutbox, rt : effect::Runtime, lane
   let mut next_opt : Option[ChangingOverlay] = None
   for i in 0..<self.queued_overlays.length() {
     let cand = self.queued_overlays[i]
-    if cand.lane_key == lane_key && !cand.done && cand.done_rev.is_none() {
+    if cand.lane_key == lane_key && !cand.done && cand.done_rev.is_none() && (!cand.held || cand.releasing) {
       next_opt = Some(cand)
       break
     }
@@ -792,7 +830,11 @@ fn LocalOutbox::pump_overlay_lane(self : LocalOutbox, rt : effect::Runtime, lane
   let transport = match self.transport_for(ov.station) {
     Some(t) => t
     None => {
-      self.rollback_overlay(rt, ov, "station_unregistered", station_unregistered_hint(ov.station))
+      if overlay_archives(ov) {
+        self.hold_overlay(ov)
+      } else {
+        self.rollback_overlay(rt, ov, "station_unregistered", station_unregistered_hint(ov.station))
+      }
       return
     }
   }

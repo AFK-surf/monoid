@@ -65,7 +65,7 @@ class TestCiPlanPionStationMain(unittest.TestCase):
             self.assertTrue(res_shim[k], k)
 
     def test_host_unit_test_only_skips_heavy_suites(self) -> None:
-        res = planner.plan_paths(["pion/station-host/host_upkeep/src/resources_shell_share_parity_test.pion"])
+        res = planner.plan_paths(["pion/station-host/host_vault/src/vault_test.pion"])
         self.assertTrue(res["host_unit"])
         self.assertFalse(res["c_shims"])
         self.assertFalse(res["main_unit"])
@@ -77,6 +77,17 @@ class TestCiPlanPionStationMain(unittest.TestCase):
         self.assertFalse(res["host_token"])
         self.assertFalse(res["host_engines"])
         self.assertEqual(planner.portable_targets_of(res), [])
+
+        for path in (
+            "pion/station-host/host_mesh/src/peer_test.pion",
+            "pion/station-host/host_upkeep/src/resources_shell_share_parity_test.pion",
+            "pion/station-host/host_connects/src/slack_test.pion",
+        ):
+            r_up = planner.plan_paths([path])
+            self.assertTrue(r_up["host_upkeep"], path)
+            self.assertTrue(r_up["host_unit"], path)
+            self.assertFalse(r_up["host_e2e"], path)
+            self.assertFalse(r_up["host_portable_x64"], path)
 
     def test_host_production_source_skips_main_unit_and_harness(self) -> None:
         res = planner.plan_paths(["pion/station-host/host_sessions/src/app.pion"])
@@ -91,6 +102,8 @@ class TestCiPlanPionStationMain(unittest.TestCase):
         for path in [
             "pion/plugin_registry/packages/plugin_registry/src/sync.pion",
             "pion/plugin_sdk/packages/plugin_proto/src/manifest.pion",
+            "pion/sched/packages/sched_plugin/src/runtime.pion",
+            "pion/sched/packages/sched_plugin/pion.toml",
         ]:
             res = planner.plan_paths([path])
             self.assertFalse(res["main_unit"], path)
@@ -156,6 +169,10 @@ class TestCiPlanPionStationMain(unittest.TestCase):
             "pion/station-host/host_devices/tests/integration/src/main.pion",
             "pion/station-host/host_mesh/integration/src/main.pion",
             "pion/station-host/host_vault/tests/src/main.pion",
+            "pion/station-host/host_plugins/tests/src/main.pion",
+            "pion/station-host/tests/runtime/src/main.pion",
+            "pion/station-host/tests/streams/src/main.pion",
+            "pion/station-host/tests/hub_rig/src/main.pion",
         ):
             res = planner.plan_paths([path])
             self.assertTrue(res["host_upkeep"], path)
@@ -164,6 +181,11 @@ class TestCiPlanPionStationMain(unittest.TestCase):
             self.assertFalse(res["host_token"], path)
             self.assertFalse(res["host_engines"], path)
             self.assertFalse(res["host_portable_x64"], path)
+
+        r_hr_js = planner.plan_paths(["pion/station-host/tests/hub_rig/hub_rig.test.mjs"])
+        self.assertTrue(r_hr_js["host_upkeep"])
+        self.assertFalse(r_hr_js["host_unit"])
+        self.assertFalse(r_hr_js["host_e2e"])
 
         r_nat = planner.plan_paths(["scripts/acquire-pipeline-natives.sh"])
         self.assertTrue(r_nat["host_upkeep"])
@@ -225,6 +247,19 @@ class TestCiPlanPionStationMain(unittest.TestCase):
         for k in planner.ALL_WORK_KEYS:
             self.assertTrue(res[k], k)
         self.assertFalse(res["c_shims"])
+
+    def test_sched_core_runs_what_links_it(self) -> None:
+        # The station host links pion/sched's sched_core: a change to it runs the host's checks as one to a package
+        # of its own does, its tests alone only this workspace's unit job; the CLI beside it is not the station's.
+        res = planner.plan_paths(["pion/sched/packages/sched_core/src/decide.pion"])
+        for k in planner.ALL_WORK_KEYS:
+            self.assertTrue(res[k], k)
+        res = planner.plan_paths(["pion/sched/packages/sched_core/sched_test.pion"])
+        self.assertTrue(res["main_unit"])
+        self.assertFalse(res["host_unit"])
+        self.assertFalse(res["host_e2e"])
+        res = planner.plan_paths(["pion/sched/packages/sched_cli/src/main.pion"])
+        self.assertFalse(any(res.values()))
 
     def test_guards_only_files_enable_zero_heavy_jobs(self) -> None:
         # launcher-and-guards runs independently in ~18s using prebuilt launcher.
@@ -381,11 +416,26 @@ class TestCiPlanPionStationMain(unittest.TestCase):
         sh_block = m.group(1)
         self.assertIn("needs.pion-main-unit.outputs.host_unit == 'true'", sh_block)
         self.assertNotIn("needs.pion-main-unit.outputs.host_engines == 'true'", sh_block)
-        self.assertIn("pionc test --json --exclude host_sessions pion/station-host", sh_block)
+        self.assertIn(
+            "pionc test --json --exclude host_sessions --exclude host_mesh --exclude host_upkeep --exclude host_connects pion/station-host",
+            sh_block,
+        )
+
+        m_upkeep = re.search(r"^  station-host-upkeep:\n([\s\S]*?)(?=^  [a-zA-Z0-9_-]+:|\Z)", wf_text, re.M)
+        self.assertIsNotNone(m_upkeep, "pion-station-main.yml must define station-host-upkeep")
+        upkeep_block = m_upkeep.group(1)
+        self.assertIn("needs.pion-main-unit.outputs.host_upkeep == 'true'", upkeep_block)
+        self.assertIn(
+            "pionc test --json --package host_upkeep pion/station-host",
+            upkeep_block,
+        )
 
         m_sched = re.search(r"^  station-host-sessions:\n([\s\S]*?)(?=^  [a-zA-Z0-9_-]+:|\Z)", wf_text, re.M)
-        self.assertIsNotNone(m_sched, "pion-station-main.yml must define schedule/workflow_dispatch station-host-sessions")
+        self.assertIsNotNone(m_sched, "pion-station-main.yml must define station-host-sessions")
         sched_block = m_sched.group(1)
+        self.assertIn("needs.pion-main-unit.outputs.host_upkeep == 'true'", sched_block)
+        self.assertIn("pionc test --json --package host_mesh --package host_connects pion/station-host", sched_block)
+        self.assertIn("pion/station-host/tests/hub_rig", sched_block)
         self.assertIn("github.event_name == 'schedule'", sched_block)
         self.assertIn("github.event_name == 'workflow_dispatch'", sched_block)
         self.assertIn("needs.pion-main-unit.outputs.host_unit == 'true'", sched_block)
@@ -403,6 +453,67 @@ class TestCiPlanPionStationMain(unittest.TestCase):
         gate_block = m_gate.group(1)
         self.assertIn("station-host-sessions", gate_block)
         self.assertIn("STATION_HOST_SESSIONS_REQUIRED", gate_block)
+
+    def test_l4es_linux_runner_routing_and_sqlite_guard(self) -> None:
+        """All Linux jobs in pion-station-main.yml support optional L4ES runner routing with
+        ubuntu-24.04 fallback, every job is explicitly classified, no routed job depends on JDK/Android SDK,
+        and all station-host building jobs invoke ./.github/actions/ensure-sqlite-dev."""
+        expected_expr = (
+            "${{ github.repository == 'AFK-surf/monoid' "
+            "&& (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) != '' "
+            "&& (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) != 'off' "
+            "&& (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) || 'ubuntu-24.04' }}"
+        )
+        wf_text = WORKFLOW_PATH.read_text(encoding="utf-8")
+        jobs_match = re.search(r"^jobs:\n([\s\S]*)$", wf_text, re.M)
+        self.assertIsNotNone(jobs_match, "pion-station-main.yml missing top-level jobs section")
+        job_blocks = dict(
+            re.findall(r"^  ([a-z0-9_-]+):\n([\s\S]*?)(?=^  [a-z0-9_-]+:|\Z)", jobs_match.group(1), re.M)
+        )
+        routed_linux = {
+            "station-host", "station-host-sessions", "station-host-portable",
+            "station-host-e2e", "station-host-token", "station-host-upkeep",
+            "station-host-engines", "pion-main-unit", "wait-shell",
+            "station-test-harness", "launcher-and-guards",
+        }
+        non_linux = {
+            "c-sys-shims-macos": "macos-26",
+            "c-sys-shims-windows": "windows-latest",
+        }
+        self.assertEqual(
+            set(job_blocks.keys()),
+            routed_linux | set(non_linux.keys()),
+            "every job in pion-station-main.yml must be classified as routed_linux or non_linux",
+        )
+        sqlite_jobs = {
+            "station-host", "station-host-sessions", "station-host-e2e",
+            "station-host-token", "station-host-upkeep", "station-host-engines",
+        }
+        forbidden_minimal_image_tokens = ("JAVA_HOME", "ANDROID_HOME", "ANDROID_SDK_ROOT", "javac")
+        for name, expected_runner in non_linux.items():
+            m = re.search(r"^    runs-on:\s*(.+?)\s*$", job_blocks[name], re.M)
+            self.assertIsNotNone(m, f"{name} missing runs-on")
+            self.assertEqual(m.group(1), expected_runner, f"{name} must stay on {expected_runner}")
+        for name in routed_linux:
+            body = job_blocks[name]
+            m = re.search(r"^    runs-on:\s*(.+?)\s*$", body, re.M)
+            self.assertIsNotNone(m, f"{name} missing runs-on")
+            self.assertEqual(m.group(1), expected_expr, f"{name} missing L4ES runner routing")
+            for tok in forbidden_minimal_image_tokens:
+                self.assertNotIn(
+                    tok,
+                    body,
+                    f"routed minimal-image job {name} must not depend on {tok}",
+                )
+            if name in sqlite_jobs:
+                self.assertIn(
+                    "uses: ./.github/actions/ensure-sqlite-dev",
+                    body,
+                    f"{name} missing minimal-runner ensure-sqlite-dev action",
+                )
+        sqlite_action = (REPO_ROOT / ".github/actions/ensure-sqlite-dev/action.yml").read_text(encoding="utf-8")
+        self.assertIn("/usr/include/sqlite3.h", sqlite_action)
+        self.assertIn("libsqlite3-dev", sqlite_action)
 
 
 if __name__ == "__main__":

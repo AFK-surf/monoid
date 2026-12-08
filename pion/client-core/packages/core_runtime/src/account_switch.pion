@@ -387,7 +387,8 @@ fn sign_out_found(sess : RuntimeSession, id : Int64, acct : AccountInfo) -> Unit
       }
       match next {
         None => {
-          // (another account signed out: the one mounted stays)
+          // (another account signed out: the one mounted stays, what this phone's adb kept of it let go of)
+          slot_dev(sess).core.adb_account_left(sub)
           forget_db()
           persist_accounts_doc(sess.db, sess.core)
           answered()

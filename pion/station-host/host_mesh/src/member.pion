@@ -118,6 +118,9 @@ fn told_headers(kind : String) -> Array[(String,base_codec::Json)] {
   [("content-type",base_codec::json_str(kind))]
 }
 
+/// The ask without its path, body and headers, to be kept until it is answered (its token, once-slot and cancel kept).
+pub fn MemberAsk::bare(self : MemberAsk) -> MemberAsk { MemberAsk::{ ..self, path: "", body: "", headers: "" } }
+
 pub fn MemberAsk::json(self : MemberAsk) -> base_codec::Json {
   match base_codec::json_parse(self.body) { Ok(v) => v; Err(_) => base_codec::json_null() }
 }
@@ -316,7 +319,8 @@ struct Members {
   mut sink : Option[(MemberQueue,Int64)]
   // A person's own lock was kept anew: every door is checked again as the call that kept it is done.
   mut recheck : Bool
-  mut authority : Option[RosterLatch]
+  // (each part told as a lock or the cloud's word on members changes)
+  authority : Array[RosterLatch]
   // The people whose own lock could not be kept on disk (member_person.pion `PersonKept`).
   quarantined : Map[String,Array[form::Json]]
   // Per-device release builds and moved-workspace floor cache (member_builds.pion).
@@ -334,11 +338,10 @@ struct Members {
   // Refused/ending doors waiting for control-stream transport completion (`istream.stopped`).
   refusal_watching : Map[Int64,Bool]
   refusal_stopped : Map[Int64,Bool]
-  // Per-connection (trace_id, connected_at_ms) for connect/disconnect log lines.
   door_meta : Map[Int64,(String,Int64)]
 }
 
-fn Members::new() -> Members { Members::{doors:Map::new(),calls:Map::new(),frames:Map::new(),frame_conns:Map::new(),discarding:Map::new(),buffered:0,asked:Map::new(),tool_asks:Map::new(),joins:Map::new(),streams:Map::new(),duplex:Map::new(),duplex_sink:None,reverse_reqs:Channel::new(64),reverse_pending:Map::new(),sink:None,recheck:false,authority:None,quarantined:Map::new(),builds:DeviceBuilds::new(),once:MemberOnce::new(),seen:SeenDevices::new(),device_keys:DeviceKeysHolder::new(),leaves:MemberLeaves::new(),lock_events:LockEvents::new(),refusal_watching:Map::new(),refusal_stopped:Map::new(),door_meta:Map::new()} }
+fn Members::new() -> Members { Members::{doors:Map::new(),calls:Map::new(),frames:Map::new(),frame_conns:Map::new(),discarding:Map::new(),buffered:0,asked:Map::new(),tool_asks:Map::new(),joins:Map::new(),streams:Map::new(),duplex:Map::new(),duplex_sink:None,reverse_reqs:Channel::new(64),reverse_pending:Map::new(),sink:None,recheck:false,authority:[],quarantined:Map::new(),builds:DeviceBuilds::new(),once:MemberOnce::new(),seen:SeenDevices::new(),device_keys:DeviceKeysHolder::new(),leaves:MemberLeaves::new(),lock_events:LockEvents::new(),refusal_watching:Map::new(),refusal_stopped:Map::new(),door_meta:Map::new()} }
 
 fn Plane::conn_via(self : Plane, conn : Int64) -> String {
   let raw = self.conn_value(conn,"via")
@@ -545,7 +548,7 @@ fn Plane::member_line(self : Plane, door : Door, line : base_codec::Json, first 
         let trace = hello_trace_id(asked)
         let via = self.conn_via(door.conn)
         self.members.door_meta.set(door.conn,(trace,clock_now_ms_host()))
-        self.said.push("client connected device=" + short_device_id(door.device) + (if trace != "" { " trace=" + trace } else { "" }) + " via=" + via)
+        self.log_member_connected(viewer.email,door.device,trace,via)
         if self.leaf_available() {
           fields.push(("meshLeaf",base_codec::json_bool(true)))
         }
@@ -619,9 +622,9 @@ fn Plane::member_close(self : Plane, door : Door, code : Int, reason : String) -
     let (trace, since_ms) = match meta { Some(m) => m; None => ("", 0L) }
     let now_ms = clock_now_ms_host()
     let lasted_ms = if since_ms > 0L && now_ms >= since_ms { now_ms - since_ms } else { 0L }
-    self.said.push("a device's connection ended device=" + short_device_id(door.device) + (if trace != "" { " trace=" + trace } else { "" }) + " why=" + reason + " lasted=" + lasted_ms.to_string() + "ms")
+    self.log_member_ended(door.device,trace,reason,lasted_ms,None,None)
   } else {
-    self.said.push("connection ended reason=" + reason)
+    self.log_connection_ended(reason)
   }
   for token in self.members.asked.keys() {
     if self.members.asked[token].conn == door.conn {

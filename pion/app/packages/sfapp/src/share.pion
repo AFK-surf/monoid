@@ -126,6 +126,41 @@ fn over_view(c : ui::Ctx, src : sfbase::Source) -> Unit {
 // moved to 00_init_order.pion: searched_from
 
 ///|
+/// What the host's share says of its files (`files`, each read by `read` at its place), read: each file with its bytes,
+/// and the names of what did not come. A file is one when it says its `size` and that is its bytes' (an empty file
+/// too), or, saying none (a host from before), when it has bytes; what the share says was not kept (`missing`, the
+/// iOS extension's) is named first.
+fn shared_files_read(v : Option[codec::Json], read : (Int) -> Bytes) -> (Array[(codec::Json, Bytes)], Array[String]) {
+  let got : Array[(codec::Json, Bytes)] = []
+  let missing : Array[String] = []
+  for m in settings::items(v, "missing") {
+    if m is codec::Json::String(name) && name != "" {
+      missing.push(name)
+    }
+  }
+  for i, f in settings::items(v, "files") {
+    let bytes = read(i)
+    let size = match settings::field(Some(f), "size") {
+      Some(codec::Json::Number(n, _)) => Some(n)
+      _ => Option::None
+    }
+    let came = match size {
+      Some(n) => bytes.length().to_double() == n
+      Option::None => bytes.length() > 0
+    }
+    if came {
+      got.push((f, bytes))
+    } else {
+      let name = settings::text(Some(f), "name")
+      if name != "" {
+        missing.push(name)
+      }
+    }
+  }
+  (got, missing)
+}
+
+///|
 /// Each frame once signed in: what another app shared since, its sheet raised; let go once its sheet closed.
 fn share_in_frame(c : ui::Ctx) -> Unit {
   // (what the host says was shared, taken once: the same whichever build takes it)
@@ -133,15 +168,15 @@ fn share_in_frame(c : ui::Ctx) -> Unit {
     let said = ui::shared_in()
     let mut got : Option[(String, Option[String])] = Option::None
     let files : Array[SharedFile] = []
+    let mut missing : Array[String] = []
     if said != "" {
       let v = match codec::parse_json(said) { Ok(x) => Some(x), Err(_) => None }
       let title = settings::text(v, "title")
       got = Some((settings::text(v, "text"), if title == "" { Option::None } else { Some(title) }))
-      for i, f in settings::items(v, "files") {
-        let bytes = ui::shared_in_file(i)
-        if bytes.length() == 0 {
-          continue
-        }
+      let read = shared_files_read(v, ui::shared_in_file)
+      missing = read.1
+      for pair in read.0 {
+        let (f, bytes) = pair
         let name = settings::text(Some(f), "name")
         let image = match pixels::image_size(bytes) {
           Some(_) => {
@@ -166,7 +201,8 @@ fn share_in_frame(c : ui::Ctx) -> Unit {
       }
     }
     match got {
-      Some((words, title)) if words.trim() != "" || files.length() > 0 => {
+      // (nothing come of it but what did not: put up all the same, naming it, never let go of without a word)
+      Some((words, title)) if words.trim() != "" || files.length() > 0 || !missing.is_empty() => {
         hostapi::log("share in: \{utf16::len(words)} characters, \{files.length()} files")
         share_in.shared.set(Some((words, title)))
         share_in.files.set(files)
@@ -174,7 +210,8 @@ fn share_in_frame(c : ui::Ctx) -> Unit {
         share_in.searching.set(false)
         share_in.choosing.set(false)
         share_in.opening.set(Option::None)
-        share_in.error.set("")
+        // (what the host could not bring, named: the rest sent, or shared again)
+        share_in.error.set(if missing.is_empty() { "" } else { sh("android-misc.shareIn.missing", args=[("names", missing.join(", "))]) })
         c.blur()
       }
       _ => ()

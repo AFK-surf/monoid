@@ -14,6 +14,8 @@ import "protocol"
 /// to raise by `client.focus`'s own `thread`, else none.
 pub struct FocusWindow {
   mut visible : Bool
+  /// It said outright it is out of view (`visible: false`), as against never saying (`attend.ts` `Focus.hid`).
+  mut hid : Bool
   mut focused : Bool
   mut thread : Option[Int]
   mut chat : Option[present::AttendChat]
@@ -29,6 +31,7 @@ pub struct FocusWindow {
 fn FocusWindow::new() -> FocusWindow {
   FocusWindow::{
     visible: false,
+    hid: false,
     focused: false,
     thread: None,
     chat: None,
@@ -225,7 +228,10 @@ pub fn ClientCore::focus_window_said(self : ClientCore, params : base_codec::Jso
   }
   push_attend_chat_target(touched_targets, f.chat)
   match base_codec::json_get(params, "visible") {
-    Some(base_codec::Json::Bool(b)) => f.visible = b
+    Some(base_codec::Json::Bool(b)) => {
+      f.visible = b
+      f.hid = !b
+    }
     _ => ()
   }
   match base_codec::json_get(params, "focused") {
@@ -388,6 +394,22 @@ pub fn ClientCore::focus_front_chats(self : ClientCore) -> Array[present::Attend
     }
   }
   out
+}
+
+/// `attend.ts` `shownNow`: whether any page may be in view, for the mesh's idle read alone. False only once some window
+/// said where it is and every window said outright it is hidden (`visible: false`, not merely out of focus); a window
+/// that never said whether it is in view counts as looking.
+pub fn ClientCore::attend_shown_now(self : ClientCore) -> Bool {
+  let windows = self.focus_windows_all()
+  if windows.length() == 0 {
+    return true
+  }
+  for f in windows {
+    if !f.hid {
+      return true
+    }
+  }
+  false
 }
 
 /// Whether a window in view shows a chat of station `addr` (`focusedStations`).

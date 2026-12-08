@@ -856,6 +856,8 @@ fn ClientCore::call_station_preview(self : ClientCore, id : Int64, params : base
     self.preview_load_end(load, Some(i18n::tr(self.lang, "core-misc.call.cancelled")))
   }
   let body = match bytes { Some(b) => b; None => Bytes::new(0) }
+  // (a person opened it: it may dial, `requests.ts` `preview`)
+  headers.push((P2P_DIAL_HEADER, "1"))
   let headers = self.trace_call_headers(headers)
   let fiber = self.rt.fork_quiet_named("preview:" + st, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
     read_within_k(

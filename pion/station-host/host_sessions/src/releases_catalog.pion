@@ -199,12 +199,24 @@ fn parse_wait_spec_json(spec : String) -> Result[base_codec::Json, String] {
   Err("invalid wait condition: " + s + " (expected pr:N, fix:FB-N, commit:SHA, version:0.x.y, or after:0.x.y)")
 }
 
-fn read_auto_update_when(w : World, data : String) -> Option[base_codec::Json] {
-  match fs_read(w, data + "/config.json") {
-    Ok(text) => match base_codec::json_parse(text) {
-      Ok(cfg) => match base_codec::json_get(cfg, "autoUpdateWhen") {
-        Some(Obj(fs)) => Some(base_codec::json_obj(fs))
-        _ => None
+fn format_auto_when_labels(aw : base_codec::Json) -> Option[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  match base_codec::json_get(aw, "wait") {
+    Some(Arr(ws)) => { for w in ws { let (k, v) = (field(w, "kind"), match base_codec::json_get(w, "value") { Some(Str(s)) => s; Some(Num(n, _)) => n.to_int64().to_string(); _ => "" }); if v != "" { out.push(base_codec::json_str(if k == "pr" { "#" + v } else if k == "fix" { "FB-" + v } else if k == "commit" { "commit " + (if v.length() > 12 { v.slice(0, 12) } else { v }) } else if k == "version" { ">= " + v } else if k == "after" { "> " + v } else { v })) } } }
+    _ => ()
+  }
+  if out.length() > 0 { Some(base_codec::json_arr(out)) } else { None }
+}
+fn read_auto_update_when(w : World, data : String) -> Option[base_codec::Json] { match fs_read(w, data + "/config.json") { Ok(t) => match base_codec::json_parse(t) { Ok(c) => match base_codec::json_get(c, "autoUpdateWhen") { Some(aw) => format_auto_when_labels(aw); _ => None }; _ => None }; _ => None } }
+
+// P1-6: Read the real `OVERRIDE` file written in the app directory (station/src/updates/override.ts:79, update.pion:773).
+fn read_release_override_json(app_dir : String) -> Option[base_codec::Json] {
+  if app_dir == "" { return None }
+  match station_sys::read_file_strict(app_dir + "/OVERRIDE") {
+    Ok(raw) => match base_codec::json_parse(raw.to_string()) {
+      Ok(doc) => {
+        let k = field(doc, "kind")
+        if k == "bundle" || k == "overlay" { Some(doc) } else { None }
       }
       Err(_) => None
     }
@@ -212,19 +224,8 @@ fn read_auto_update_when(w : World, data : String) -> Option[base_codec::Json] {
   }
 }
 
-// P1-6: Read the real `OVERRIDE` file written in the app directory (station/src/updates/override.ts:79, update.pion:773).
 fn has_release_override(app_dir : String) -> Bool {
-  if app_dir == "" { return false }
-  match station_sys::read_file_strict(app_dir + "/OVERRIDE") {
-    Ok(raw) => match base_codec::json_parse(raw.to_string()) {
-      Ok(doc) => {
-        let k = field(doc, "kind")
-        k == "bundle" || k == "overlay"
-      }
-      Err(_) => false
-    }
-    Err(_) => false
-  }
+  read_release_override_json(app_dir).is_some()
 }
 
 fn read_auto_update_enabled(w : World, data : String) -> Bool {
@@ -355,7 +356,22 @@ fn handle_station_version_mcp(w : World, data : String, app_dir : String, args :
     _ => false
   }
   let auto_on = read_auto_update_enabled(w, data)
-  // Key order matters: ["version", "latest", "newer", "channel", "auto", "autoAfter", "earlier", "state"]
+  let obj = format_station_version_list(ver, latest_v, newer, ch, auto_on, read_auto_update_when(w, data), read_release_override_json(app_dir))
+  text_result(base_codec::json_stringify(obj), false)
+}
+
+/// Formats `station_version` `list` payload with exact 8 core keys first
+/// (`["version", "latest", "newer", "channel", "auto", "autoAfter", "earlier", "state"]`),
+/// followed by optional `autoWhen` and `OVERRIDE` metadata (`overridden`, `overrideBase`, `overrideKind`, `overrideNote`, `autoHeld`).
+fn format_station_version_list(
+  ver : String,
+  latest_v : base_codec::Json,
+  newer : Bool,
+  ch : String,
+  auto_on : Bool,
+  auto_when : Option[base_codec::Json],
+  override_doc : Option[base_codec::Json],
+) -> base_codec::Json {
   let fields : Array[(String, base_codec::Json)] = [
     ("version", base_codec::json_str(ver)),
     ("latest", latest_v),
@@ -366,11 +382,24 @@ fn handle_station_version_mcp(w : World, data : String, app_dir : String, args :
     ("earlier", base_codec::json_arr([])),
     ("state", base_codec::json_str("idle")),
   ]
-  match read_auto_update_when(w, data) {
+  match auto_when {
     Some(aw) => fields.push(("autoWhen", aw))
     None => ()
   }
-  text_result(base_codec::json_stringify(base_codec::json_obj(fields)), false)
+  match override_doc {
+    Some(ov) => {
+      fields.push(("overridden", base_codec::json_bool(true)))
+      let base_v = field(ov, "baseVersion")
+      if base_v != "" { fields.push(("overrideBase", base_codec::json_str(base_v))) }
+      let kind_v = field(ov, "kind")
+      if kind_v != "" { fields.push(("overrideKind", base_codec::json_str(kind_v))) }
+      let note_v = field(ov, "note")
+      if note_v != "" { fields.push(("overrideNote", base_codec::json_str(note_v))) }
+      if auto_when.is_none() { fields.push(("autoHeld", base_codec::json_bool(true))) }
+    }
+    None => ()
+  }
+  base_codec::json_obj(fields)
 }
 
 /// A model's price (input, output, cache read) of the data directory's catalog, else the built-in list

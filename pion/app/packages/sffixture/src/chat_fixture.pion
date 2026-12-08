@@ -323,6 +323,9 @@ pub fn fixture_chat_topic(f : Fixture, name : String, params : collections::Orde
           with_cache_cold(with_message(rich_chat(f.older), screens_answer))
         } else if f.mode == "chat-archived" {
           with_flag(rich_chat(f.older), "archived")
+        } else if f.mode == "chat-muted" {
+          // silenced by the viewer: its page says so beside its title
+          with_flag(rich_chat(f.older), "muted")
         } else if f.mode == "chat-held" || f.mode.starts_with("chat-handoff") {
           // its station not reached: what is sent is held till it is (looks.ts offlineNote); chat-handoff…: so gone
           // on with on Maple (chat_handoff.mbt)
@@ -1564,8 +1567,9 @@ pub fn seeded_outbox(mode : String) -> Array[codec::Json] {
 ///|
 /// chat-vault's last post: an agent asking to keep a password (`typed`: a token the person types in; `file`: a file
 /// they pick), or `use_secret` for an already answered request to use a token; its card as the core says it.
-pub fn vault_post(typed : Bool, file? : Bool, use_secret? : Bool, timed? : Bool, describe? : Bool, remove? : Bool, oauth? : Bool, off? : Bool, no_key? : Bool) -> codec::Json {
+pub fn vault_post(typed : Bool, file? : Bool, use_secret? : Bool, timed? : Bool, describe? : Bool, remove? : Bool, oauth? : Bool, off? : Bool, no_key? : Bool, not_here? : Bool) -> codec::Json {
   let file = match file { Some(x) => x, None => false }
+  let not_here = match not_here { Some(x) => x, None => false }
   let use_secret = match use_secret { Some(x) => x, None => false }
   let timed = match timed { Some(x) => x, None => false }
   let describe = match describe { Some(x) => x, None => false }
@@ -1596,6 +1600,11 @@ pub fn vault_post(typed : Bool, file? : Bool, use_secret? : Bool, timed? : Bool,
   if no_key {
     ask.set("answer", codec::Json::String("noKey"))
   }
+  // (chat-vault-file-nothere: sealed before this device's vault was on, nothing here approves it, while the core still
+  // asks it of the viewer: its × and 忽略 under it the ways out)
+  if not_here {
+    ask.set("answer", codec::Json::String("notHere"))
+  }
   if timed {
     ask.set("timeoutKind", codec::Json::String("idle"))
     ask.set("timeoutSeconds", codec::Json::Number(Double::from_bits(0x40FFA40000000000UL.reinterpret_as_int64()), Option::None))
@@ -1603,7 +1612,7 @@ pub fn vault_post(typed : Bool, file? : Bool, use_secret? : Bool, timed? : Bool,
   if fix_vault.v != "" {
     ask.set("status", codec::Json::String(fix_vault.v))
   }
-  msg(60, "agent", by_agent("Anthropic", "claude", "s-c1"), if remove { "申请删除密钥「办公室 Mac 主机管理员登录」" } else if describe { "申请修改密钥「127.0.0.1 登录态」的名称与说明" } else if use_secret { "申请使用 Axiom 查询 token 查询日志" } else if oauth { "请用 Slack 授权，把你的 Slack 账号存入密钥库" } else if file { "请选择生产集群的 kubeconfig" } else if typed { "请填入 OpenCode Go 的 API key" } else { "要存入 测试服务登录 的密码" }, "刚刚", ({ let pairs : Array[(String, codec::Json)] = [("card", codec::Json::Object(collections::ordered_map_from_array([("type", codec::Json::String("options")), ("vault", codec::Json::String("r-demo")), ("vaultAsk", codec::Json::Object(ask))]))), ("createdAt", codec::Json::Number(1.0e9, Option::None))]; collections::ordered_map_from_array(pairs) }))
+  msg(60, "agent", by_agent("Anthropic", "claude", "s-c1"), if remove { "申请删除密钥「办公室 Mac 主机管理员登录」" } else if describe { "申请修改密钥「127.0.0.1 登录态」的名称与说明" } else if use_secret { "申请使用 Axiom 查询 token 查询日志" } else if oauth { "请用 Slack 授权，把你的 Slack 账号存入密钥库" } else if file { "请选择生产集群的 kubeconfig" } else if typed { "请填入 OpenCode Go 的 API key" } else { "要存入 测试服务登录 的密码" }, "刚刚", ({ let pairs : Array[(String, codec::Json)] = [("card", codec::Json::Object(collections::ordered_map_from_array([("type", codec::Json::String("options")), ("vault", codec::Json::String("r-demo")), ("vaultAsk", codec::Json::Object(ask))]))), ("createdAt", codec::Json::Number(1.0e9, Option::None))]; let m = collections::ordered_map_from_array(pairs); if not_here && fix_vault.v == "" { m.set("asked", codec::Json::True) }; m }))
 }
 
 ///|
@@ -1652,8 +1661,9 @@ pub fn phone_post() -> codec::Json {
 /// chat-rig's last post: an agent asking for the rig build-box (a station that only runs tasks), its card as the core says it, answered here
 /// by its person; decided, how it went. `mine`: whether the rig is the viewer's (chat-rig-other: 陈's, who is asked).
 /// `device`: for one of its devices alone (chat-rig-device: 开发板).
-pub fn rig_post(mine : Bool, device? : Bool) -> codec::Json {
+pub fn rig_post(mine : Bool, device? : Bool, asked? : Bool) -> codec::Json {
   let device = match device { Some(x) => x, None => false }
+  let asked = match asked { Some(x) => x, None => false }
 
   let ask : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("request", codec::Json::String("r-1")), ("rig", codec::Json::String("aa11")), ("name", codec::Json::String("build-box")), ("owner", if mine { codec::Json::String("s") } else { codec::Json::String("u-chen") }), ("reason", codec::Json::String("在 Linux 上跑一遍完整的 station 测试")), ("timeoutKind", codec::Json::String("idle")), ("timeoutSeconds", codec::Json::Number(Double::from_bits(0x40AC200000000000UL.reinterpret_as_int64()), Option::None)), ("session", codec::Json::String("s-c1")), ("chat", codec::Json::String("CHAT/1")), ("title", codec::Json::String("修 CI")), ("by", codec::Json::String("lin@example.com"))])
   if device {
@@ -1679,7 +1689,7 @@ pub fn rig_post(mine : Bool, device? : Bool) -> codec::Json {
   if !mine {
     card.set("assigneeText", codec::Json::String("等 陈 决定"))
   }
-  msg(63, "agent", by_agent("Anthropic", "claude", "s-c1"), "申请使用 station「build-box」：在 Linux 上跑一遍完整的 station 测试", "刚刚", ({ let pairs : Array[(String, codec::Json)] = [("card", codec::Json::Object(card)), ("createdAt", codec::Json::Number(1.0e9, Option::None))]; collections::ordered_map_from_array(pairs) }))
+  msg(63, "agent", by_agent("Anthropic", "claude", "s-c1"), "申请使用 station「build-box」：在 Linux 上跑一遍完整的 station 测试", "刚刚", ({ let pairs : Array[(String, codec::Json)] = [("card", codec::Json::Object(card)), ("createdAt", codec::Json::Number(1.0e9, Option::None))]; let m = collections::ordered_map_from_array(pairs); if asked { m.set("asked", codec::Json::True) }; m }))
 }
 
 ///|
@@ -1735,7 +1745,7 @@ pub fn with_cards(f : Fixture, v : codec::Json, session : String) -> codec::Json
   let notice_many = f.mode == "chat-notice-many"
   // (chat-file-alone: its last message a file of its agent's, no words with it)
   let file_alone = f.mode == "chat-file-alone"
-  let vault = f.mode == "chat-vault" || f.mode == "chat-vault-off" || f.mode == "chat-vault-typed" || f.mode == "chat-vault-oauth" || f.mode == "chat-vault-file" || f.mode == "chat-vault-use" || f.mode == "chat-vault-timeout" || f.mode == "chat-vault-before" || f.mode == "chat-vault-no-key" || f.mode == "chat-vault-save-no-key" || f.mode == "chat-vault-describe" || f.mode == "chat-vault-remove"
+  let vault = f.mode == "chat-vault" || f.mode == "chat-vault-off" || f.mode == "chat-vault-typed" || f.mode == "chat-vault-oauth" || f.mode == "chat-vault-file" || f.mode == "chat-vault-file-nothere" || f.mode == "chat-vault-use" || f.mode == "chat-vault-timeout" || f.mode == "chat-vault-before" || f.mode == "chat-vault-no-key" || f.mode == "chat-vault-save-no-key" || f.mode == "chat-vault-describe" || f.mode == "chat-vault-remove"
   let vault_browse = f.mode == "chat-vault-browse"
   let linked = f.mode.starts_with("chat-phone-linked-")
   let signin = f.mode.starts_with("chat-signin")
@@ -1744,6 +1754,11 @@ pub fn with_cards(f : Fixture, v : codec::Json, session : String) -> codec::Json
   let rig = f.mode.starts_with("chat-rig")
   if fix_rig.v == "" && (f.mode == "chat-rig-granted" || f.mode == "chat-rig-away" || f.mode == "chat-rig-ended") {
     fix_rig.v = utf16::substr(f.mode, start=utf16::len("chat-rig-"), end=utf16::len(f.mode))
+  }
+  // (chat-rig-ended-asked: its card ended, nothing on it to press, while the core still asks it of the viewer: 忽略
+  // under it the way out)
+  if fix_rig.v == "" && f.mode == "chat-rig-ended-asked" {
+    fix_rig.v = "ended"
   }
   let stepped = f.mode.starts_with("chat-phone-step-")
   let phone = f.mode == "chat-phone" || f.mode == "chat-phone-outside" || f.mode == "chat-phone-multi" || f.mode == "chat-phone-none" || f.mode == "chat-phone-granted" || f.mode == "chat-phone-lacks" || f.mode == "chat-phone-off" || linked || stepped
@@ -1772,7 +1787,9 @@ pub fn with_cards(f : Fixture, v : codec::Json, session : String) -> codec::Json
     }) }
   }
   let bitwarden = f.mode == "chat-bitwarden-approve" || f.mode == "chat-bitwarden-disabled"
-  if session != "s-c1" || (fix_decided.is_empty() && !seeded && !vault && !vault_browse && !phone && !signin && !ask_end && !ask_text && !notice_many && !file_alone && !rig && !bitwarden) {
+  // (chat-plugin…: an agent's ask to install a plugin, plugin_fixture.pion)
+  let plugin = plugin_mode(f.mode)
+  if session != "s-c1" || (fix_decided.is_empty() && !seeded && !vault && !vault_browse && !phone && !signin && !ask_end && !ask_text && !notice_many && !file_alone && !rig && !bitwarden && !plugin) {
     return v
   }
   match v {
@@ -1828,7 +1845,7 @@ pub fn with_cards(f : Fixture, v : codec::Json, session : String) -> codec::Json
       }
       // chat-vault's request to keep a password, last
       if vault {
-        all.push(vault_post(f.mode == "chat-vault-typed", file=f.mode == "chat-vault-file", use_secret=f.mode == "chat-vault-use" || f.mode == "chat-vault-timeout" || f.mode == "chat-vault-before" || f.mode == "chat-vault-no-key", timed=f.mode == "chat-vault-timeout", describe=f.mode == "chat-vault-describe", remove=f.mode == "chat-vault-remove", oauth=f.mode == "chat-vault-oauth", off=f.mode == "chat-vault-off", no_key=f.mode == "chat-vault-no-key" || f.mode == "chat-vault-save-no-key"))
+        all.push(vault_post(f.mode == "chat-vault-typed", file=f.mode == "chat-vault-file" || f.mode == "chat-vault-file-nothere", not_here=f.mode == "chat-vault-file-nothere", use_secret=f.mode == "chat-vault-use" || f.mode == "chat-vault-timeout" || f.mode == "chat-vault-before" || f.mode == "chat-vault-no-key", timed=f.mode == "chat-vault-timeout", describe=f.mode == "chat-vault-describe", remove=f.mode == "chat-vault-remove", oauth=f.mode == "chat-vault-oauth", off=f.mode == "chat-vault-off", no_key=f.mode == "chat-vault-no-key" || f.mode == "chat-vault-save-no-key"))
       }
       // chat-vault-browse: settled browse outcome + cross-workspace secret_use card + pending browse card
       if vault_browse {
@@ -1850,7 +1867,11 @@ pub fn with_cards(f : Fixture, v : codec::Json, session : String) -> codec::Json
       }
       // chat-rig's request for a rig, last
       if rig {
-        all.push(rig_post(f.mode != "chat-rig-other", device=f.mode == "chat-rig-device"))
+        all.push(rig_post(f.mode != "chat-rig-other", device=f.mode == "chat-rig-device", asked=f.mode == "chat-rig-ended-asked" && !fix_decided.contains(63)))
+      }
+      // chat-plugin's ask to install a plugin, last
+      if plugin {
+        all.push(plugin_post(f.mode))
       }
       if f.mode == "chat-bitwarden-approve" || f.mode == "chat-bitwarden-disabled" {
         let ans = if f.mode == "chat-bitwarden-approve" { "approve" } else { "disabled" }

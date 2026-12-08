@@ -21,6 +21,7 @@ fn ClientCore::vault_get(
   k : (Int, base_codec::Json) -> Unit,
   on_drop : () -> Unit = fn() -> Unit { () },
   may : () -> Bool = fn() -> Bool { true },
+  dial : Bool = false,
 ) -> Bool {
   self.station_get_k(
     address,
@@ -38,6 +39,7 @@ fn ClientCore::vault_get(
     },
     on_drop~,
     may~,
+    dial~,
   )
 }
 
@@ -85,9 +87,16 @@ fn ClientCore::vault_station_of(self : ClientCore, address : String) -> (String,
   (ws, station)
 }
 
-/// A station's stream opened (`also.read`): what it holds of the vault read again.
+/// A station's stream opened (`also.read`): what it holds of the vault read again, then a vault whose keying anew no
+/// station took while it was away keyed anew (`rekeyOn`).
 fn ClientCore::vault_station_opened(self : ClientCore, address : String) -> Unit {
-  self.vault_read_station(address, false)
+  let (ws, _) = self.vault_station_of(address)
+  let epoch = self.account_epoch
+  self.vault_read_station_k(address, false, fn() -> Unit {
+    if self.account_epoch == epoch {
+      self.vault_rekey_gone_soon(ws)
+    }
+  })
 }
 
 /// What a station holds of the vault, read again (`readStation`): its plain library, its requests, its vaults and
@@ -654,11 +663,23 @@ fn ClientCore::vault_read_uses(self : ClientCore, address : String, vault_id : S
   })
 }
 
-/// The uses of this person's own vaults' items another workspace's agents made on a station (`readCrossUses`).
+/// The uses of this person's own vaults' items another workspace's agents made on a station (`readCrossUses`): none
+/// where it is from before them (404); one that could not be read (a 5xx, not reached) or answered no list leaves what was last read of it
+/// as it was, never taken as none.
 fn ClientCore::vault_read_cross_uses(self : ClientCore, address : String) -> Unit {
   let (ws, station) = self.vault_station_of(address)
   let _ = self.vault_get(address, "/vault/cross-uses", fn(st : Int, said : base_codec::Json) -> Unit {
-    let uses = if vault_ok_status(st) { vj_arr(base_codec::json_get(said, "uses")) } else { [] }
+    let uses = if vault_ok_status(st) {
+      // (an answer not of the shape asked is not none either)
+      match base_codec::json_get(said, "uses") {
+        Some(base_codec::Json::Arr(xs)) => xs
+        _ => return
+      }
+    } else if st == 404 {
+      []
+    } else {
+      return
+    }
     let _ = self.vault_change(ws, fn(h : VaultHeldEdit) -> Unit { h.set_in("crossUses", station, Some(base_codec::json_arr(uses))) })
   })
 }

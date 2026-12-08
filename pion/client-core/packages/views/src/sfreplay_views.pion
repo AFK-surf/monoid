@@ -313,6 +313,26 @@ pub fn project_chat_row_of_record(
     }
     None => ()
   }
+  // What waits on the viewer, card or need, by its post (`views.ts` `#chatRow` whole's `askSeq`, `forViewer`): its
+  // menu's 忽略待处理 (a need has no `decision` to say it); what the viewer let go of from here laid over it first.
+  let mut asked_of = raw
+  for key in ["card", "decision", "need"] {
+    match base_codec::json_get(raw, key) {
+      Some(c) => match j_opt_int(c, "seq") {
+        Some(n) if overlay.dismissed.contains(n) => asked_of = nv_set(asked_of, key, nv_set(c, "dismissed", base_codec::json_bool(true)))
+        _ => ()
+      }
+      None => ()
+    }
+  }
+  let me_json = base_codec::json_obj([("id", base_codec::json_str(marks.me)), ("email", base_codec::json_str(marks.me))])
+  match decision_for_viewer(asked_of, me_json) {
+    Some(d) => match base_codec::json_get(d, "seq") {
+      Some(base_codec::Json::Num(n, repr)) => extra.push(("askSeq", base_codec::Json::Num(n, repr)))
+      _ => ()
+    }
+    None => ()
+  }
   let shown_watch = match watch { Some(w) => Some(w); None => base_codec::json_get(raw, "watch") }
   match shown_watch {
     Some(w) => extra.push(("watch", w))

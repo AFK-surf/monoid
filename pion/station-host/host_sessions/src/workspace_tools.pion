@@ -253,7 +253,7 @@ fn handle_workspace_back(
     },
     check_online,
     fn(key : String) -> Unit {
-      if owner.active.contains(key) || owner.rooms.held(key) { return }
+      if owner.active.contains(key) || owner.rooms.held(key) || has_auth_recheck_waiter(owner, key) { return }
       match settle_cut_off_open_turn_in_db(db, key, now_ms) {
         Ok(Some(_)) => { let _ = engine.store("setRunning", [base_codec::json_str(key), base_codec::json_bool(false)]) }
         Ok(None) => ()

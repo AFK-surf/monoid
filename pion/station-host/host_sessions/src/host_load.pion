@@ -169,7 +169,7 @@ pub fn run_host_load(w : World, data : String, plane : host_mesh::PlaneInbox, st
     }
     let accepts = prop(cfg,"acceptAutoChats") is Bool(true)
     let boxes = colab_advertisements(data,cfg,cloud)
-    let scheduling = station_scheduling_of(cfg)
+    let scheduling = host_upkeep::station_scheduling_of(cfg)
     let models = if plane.has_hub_connectors() {
       let statuses = match db { Some(d) => statuses_kept(d); None => Map::new() }
       connector_models(cfg, cloud, statuses)
@@ -180,7 +180,7 @@ pub fn run_host_load(w : World, data : String, plane : host_mesh::PlaneInbox, st
     // (read again after the probe, which takes its time; one said meanwhile by PUT /scheduling/station is never said over,
     // `read_at`)
     let read_at = plane.scheduling_read_at()
-    let scheduling = station_scheduling_of(disk_json(w,data+"/config.json").unwrap_or(base_codec::json_null()))
+    let scheduling = host_upkeep::station_scheduling_of(disk_json(w,data+"/config.json").unwrap_or(base_codec::json_null()))
     plane.set_host_description(info,disk_low,accepts,boxes,pressure,connector_models=models,scheduling=scheduling,read_at=read_at)
     // timer: sample changes to the local machine at the same cadence as the Node host.
     match poll.wait(w,sample_ms) { Ok(_) => (); Err(_) => break }
@@ -212,6 +212,32 @@ fn Remoting::disk_low(self : Remoting) -> Bool {
   match self.plane { Some(p) => p.host_disk_low(); None => false }
 }
 
+fn merge_host_pressure(plane_pressure : Option[String], watch_pressure : Option[String]) -> Option[String] {
+  match watch_pressure {
+    Some("critical") => Some("critical")
+    Some("high") => match plane_pressure {
+      Some("critical") => Some("critical")
+      _ => Some("high")
+    }
+    Some("normal") => match plane_pressure {
+      Some("high") | Some("critical") => plane_pressure
+      _ => Some("normal")
+    }
+    _ => plane_pressure
+  }
+}
+
 fn Remoting::host_pressure(self : Remoting) -> Option[String] {
-  match self.plane { Some(p) => p.host_pressure(); None => None }
+  let base = match self.plane { Some(p) => p.host_pressure(); None => None }
+  merge_host_pressure(base, self.memory_watch_pressure)
+}
+
+fn Remoting::set_memory_pressure(self : Remoting, pressure : Option[String]) -> Unit {
+  self.memory_watch_pressure = pressure
+  match self.hosts {
+    Some(hosts) => {
+      let _ = hosts.jobs.memory_seen(self.host_pressure(), fn(_ : Result[base_codec::Json, String]) -> Unit { () })
+    }
+    None => ()
+  }
 }

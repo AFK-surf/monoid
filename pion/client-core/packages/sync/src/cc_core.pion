@@ -100,6 +100,8 @@ pub struct ClientCore {
   screens : ScreensStore
   // what each station said of its workspace's rigs and of its devices (`rigs`, `devices`, cc_rigs_devices.pion)
   rigs_devices : RigsDevicesStore
+  // what each station said of its workspace's plugins (`plugins`, `plugin`, cc_plugins.pion)
+  plugins : PluginsStore
   /// the third-party password manager (`cc_passwords.pion`)
   passwords : PasswordsState
   // what each station said of its logins and their terminals (`machineLogins`, cc_machine_logins.pion)
@@ -377,6 +379,8 @@ pub struct ClientCore {
   // (the other accounts signed in here beside this one, each with its own core: their `workspaces` entries put in
   // with this one's, `cc_slots.pion`)
   mut workspaces_merge : Option[(base_codec::Json) -> base_codec::Json]
+  // (the other accounts' cores signed in here, for what is said of all of them together: `cc_slot_peers.pion`)
+  mut slot_peers : Option[SlotPeers]
   // (its own listener on `auth`, let go of as it leaves a tracker it shares, `leave_shared_auth`)
   mut auth_listener : Int
   mut auth_seq : Int
@@ -504,6 +508,7 @@ pub fn ClientCore::new(
     drive_transfers: DriveTransfersStore::new(),
     screens: ScreensStore::new(),
     rigs_devices: RigsDevicesStore::new(),
+    plugins: PluginsStore::new(),
     passwords: passwords_state_new(),
     machine_logins: MachineLoginsStore::new(),
     cap_revs: CapRevs::new(),
@@ -684,6 +689,7 @@ pub fn ClientCore::new(
     station_usage: StationUsageState::new(),
     on_prefs_saved: None,
     workspaces_merge: None,
+    slot_peers: None,
     auth_listener: -1,
     auth_seq: 0,
     lock_state: None,
@@ -789,6 +795,9 @@ fn ClientCore::arm_pending_made_hook(self : ClientCore) -> Unit {
   self.composers.sizes_of = fn(fid : String) -> Option[(Int, Int)] {
     self.composer_uploads.sizes.get(fid)
   }
+  self.composers.retryable_of = fn(fid : String) -> Bool {
+    self.composer_retryable(fid)
+  }
   self.local_outbox.on_pending_made = fn(st : String, ckey : String) -> Unit {
     let want_sess = if ckey.starts_with("new:") { ckey } else { "new:" + ckey }
     match self.local_outbox.pending_of(want_sess) {
@@ -805,6 +814,21 @@ fn ClientCore::arm_pending_made_hook(self : ClientCore) -> Unit {
       (t.name == "chat" || t.name == "chatRow" || t.name == "chatWatch" || t.name == "chatPeek" || t.name == "chatFeedback" || t.name == "chatJobs" || t.name == "chatSubchats" || t.name == "imageNear") &&
       topic_text(t, "station") == st &&
       topic_text(t, "session") == want_sess
+    })
+  }
+  // (an archive held for its station, refused as it was reached: told as a failed call is, `#archiveAgain`'s doing)
+  self.local_outbox.on_held_refused = fn(st : String, session : String, why : String) -> Unit {
+    let epoch = self.account_epoch
+    let params = base_codec::json_obj([("station", base_codec::json_str(st)), ("session", base_codec::json_str(session)), ("archived", base_codec::json_bool(true))])
+    let entry = self.doing.start("chat.archive", params, self.choose_now())
+    self.doing.fail(entry, why)
+    self.push_topic_changes("doing")
+    // timer: a failed archive stays on the doing topic for FAILED_SHOWN_MS, as a call's.
+    self.rt.after(doing_failed_shown_ms(), fn() -> Unit {
+      if self.account_epoch == epoch && self.doing.get(entry).is_some() {
+        self.doing.end(entry)
+        self.push_topic_changes("doing")
+      }
     })
   }
   self.local_outbox.on_overlay_changed = fn(_st : String) -> Unit {

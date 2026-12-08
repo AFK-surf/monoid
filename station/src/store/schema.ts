@@ -1517,8 +1517,28 @@ WHEN NEW.kind = 'message' AND NEW.author_kind = 'person' AND (SELECT surface FRO
   DELETE FROM pending_cards WHERE thread = NEW.thread AND n < NEW.n;
 END;`;
 
-/// The system cards each chat waits on (store/card-kinds.ts: a login, a vault's secret, a phone, a rig, a sign-in),
-/// several at once, kept apart from PENDING_CARDS, which from here on keeps the conversational card each chat waits on:
+/// The system cards waiting in PENDING_CARDS taken into pending_system_cards, and the two triggers that tell a card's
+/// kind as it is posted: what a new kind of system card (a plugin install, 2026-12-07) changes in a database made
+/// before it, the table itself made already (`addPendingSystemCards`).
+const SYSTEM_CARD_KINDS_NOW = `
+INSERT OR IGNORE INTO pending_system_cards
+  SELECT p.thread, p.n FROM pending_cards p JOIN entries e ON e.thread = p.thread AND e.n = p.n
+  WHERE e.kind = 'message' AND ${systemCardSql("e.card")};
+DELETE FROM pending_cards WHERE EXISTS (SELECT 1 FROM pending_system_cards s WHERE s.thread = pending_cards.thread AND s.n = pending_cards.n);
+DROP TRIGGER IF EXISTS pending_system_cards_post;
+CREATE TRIGGER pending_system_cards_post AFTER INSERT ON entries
+WHEN NEW.kind = 'message' AND ${systemCardSql("NEW.card")} BEGIN
+  INSERT OR IGNORE INTO pending_system_cards VALUES (NEW.thread, NEW.n);
+END;
+DROP TRIGGER IF EXISTS pending_cards_post;
+CREATE TRIGGER pending_cards_post AFTER INSERT ON entries
+WHEN NEW.kind = 'message' AND (NEW.card IS NOT NULL OR NEW.options IS NOT NULL) AND NOT ${systemCardSql("NEW.card")} BEGIN
+  INSERT INTO pending_cards VALUES (NEW.thread, NEW.n) ON CONFLICT (thread) DO UPDATE SET n = excluded.n WHERE excluded.n > pending_cards.n;
+END;
+`;
+
+/// The system cards each chat waits on (store/card-kinds.ts: a login, a vault's secret, a phone, a rig, a sign-in, a
+/// plugin install), several at once, kept apart from PENDING_CARDS, which from here on keeps the conversational card each chat waits on:
 /// a system card is let go only as it is closed (its outcome, its withdrawal), a conversational one as a person's
 /// message reaches its agent (in a still.fail chat as it is written; in a platform's thread as it is handed to a
 /// session, `pending_cards_delivered`), and neither replaces the other. Those waiting as it is made are taken from
@@ -1529,24 +1549,12 @@ CREATE TABLE pending_system_cards (
   n INTEGER NOT NULL,
   PRIMARY KEY (thread, n)
 ) WITHOUT ROWID;
-INSERT OR IGNORE INTO pending_system_cards
-  SELECT p.thread, p.n FROM pending_cards p JOIN entries e ON e.thread = p.thread AND e.n = p.n
-  WHERE e.kind = 'message' AND ${systemCardSql("e.card")};
-DELETE FROM pending_cards WHERE EXISTS (SELECT 1 FROM pending_system_cards s WHERE s.thread = pending_cards.thread AND s.n = pending_cards.n);
-CREATE TRIGGER pending_system_cards_post AFTER INSERT ON entries
-WHEN NEW.kind = 'message' AND ${systemCardSql("NEW.card")} BEGIN
-  INSERT OR IGNORE INTO pending_system_cards VALUES (NEW.thread, NEW.n);
-END;
+${SYSTEM_CARD_KINDS_NOW}
 CREATE TRIGGER pending_system_cards_closed AFTER INSERT ON closed_cards BEGIN
   DELETE FROM pending_system_cards WHERE thread = NEW.thread AND n = NEW.n;
 END;
 CREATE TRIGGER pending_system_cards_gone AFTER DELETE ON threads BEGIN
   DELETE FROM pending_system_cards WHERE thread = OLD.id;
-END;
-DROP TRIGGER IF EXISTS pending_cards_post;
-CREATE TRIGGER pending_cards_post AFTER INSERT ON entries
-WHEN NEW.kind = 'message' AND (NEW.card IS NOT NULL OR NEW.options IS NOT NULL) AND NOT ${systemCardSql("NEW.card")} BEGIN
-  INSERT INTO pending_cards VALUES (NEW.thread, NEW.n) ON CONFLICT (thread) DO UPDATE SET n = excluded.n WHERE excluded.n > pending_cards.n;
 END;
 DROP TRIGGER IF EXISTS pending_cards_answered;
 ${PENDING_CARDS_ANSWERED}
@@ -1557,12 +1565,19 @@ END;
 `;
 
 /// The system cards kept apart (PENDING_SYSTEM_CARDS), from now on.
+/// A database whose triggers tell no plugin install card (`'$.plugin'`) has them made again, and its plugin cards waiting
+/// as conversational ones taken apart, in the same step (no `user_version`: a station from before reads it the same).
 export function addPendingSystemCards(db: DatabaseSync): void {
   const made = () => db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'pending_system_cards'").get() !== undefined;
-  if (made()) return;
+  const current = () => {
+    const sql = (name: string) => (db.prepare("SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = ?").get(name) as { sql: string } | undefined)?.sql ?? "";
+    return sql("pending_system_cards_post").includes("'$.plugin'") && sql("pending_cards_post").includes("'$.plugin'");
+  };
+  if (made() && current()) return;
   db.exec("BEGIN IMMEDIATE");
   try {
     if (!made()) db.exec(PENDING_SYSTEM_CARDS);
+    else if (!current()) db.exec(SYSTEM_CARD_KINDS_NOW);
     db.exec("COMMIT");
   } catch (e) {
     db.exec("ROLLBACK");

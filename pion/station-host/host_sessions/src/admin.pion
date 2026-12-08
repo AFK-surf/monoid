@@ -1,10 +1,97 @@
 import "base_codec"
 import "crypto"
 import "host_http"
+import "host_mesh"
 import "sql_db"
 
-// A chat opened (POST /sessions) by `creator` in workspace `ws` (None: the local admin, none named).
-fn open_local(w : World, db : sql_db::Db, owner : TurnOwner, body : String, creator : String, ws : Option[String], lang : String = "") -> host_http::Reply {
+// Resolves the initial unlocked project for a new session (station/src/sessions/lifecycle.ts `resolveInitialProject`):
+// explicit `project` wins (validated via normalize_project before creating any session/clientKey), else looks up
+// the creator's carried `preset_projects` preference migrated across `project_rename_events`.
+fn resolve_initial_project(
+  db : sql_db::Db,
+  home_ws : Option[String],
+  ws : Option[String],
+  asked : base_codec::Json,
+  preset_id : String,
+  creator_sub : String,
+) -> Result[Option[String], String] {
+  match base_codec::json_get(asked, "project") {
+    Some(Null) => return Ok(None)
+    Some(Str(s)) => match station_store::normalize_project(s) {
+      Ok(p) => return Ok(Some(p))
+      Err(e) => return Err(e)
+    }
+    Some(_) => return Err("project must be a string or null")
+    None => ()
+  }
+  let pid = preset_id.trim()
+  let sub = creator_sub.trim()
+  if pid == "" || sub == "" { return Ok(None) }
+  let ws_key = match ws { Some(v) if v != "" => v; _ => home_ws.unwrap_or("") }
+  let row_opt = match db.first("SELECT json, meta FROM preset_projects WHERE workspace = ?1 AND sub = ?2", [base_codec::json_str(ws_key), base_codec::json_str(sub)]) {
+    Ok(Some(r)) => Some(r)
+    _ => if ws.is_none() && ws_key != "" {
+      match db.first("SELECT json, meta FROM preset_projects WHERE workspace = '' AND sub = ?1", [base_codec::json_str(sub)]) { Ok(Some(r)) => Some(r); _ => None }
+    } else { None }
+  }
+  let row = match row_opt { Some(r) => r; None => return Ok(None) }
+  let parsed = match base_codec::json_parse(text_column(row, "json")) {
+    Ok(j) => match preset_projects_of(j) { Ok(m) => m; Err(_) => return Ok(None) }
+    Err(_) => return Ok(None)
+  }
+  let meta = preset_projects_meta(text_column(row, "meta"))
+  let renames = rename_events(db, ws_key).unwrap_or([])
+  let (migrated, _, _) = migrate_preset_projects(parsed, renames, Some(meta), fn(name : String) -> Bool { has_local_project(db, ws_key, name, home_ws).unwrap_or(false) })
+  for item in migrated {
+    if item.0 == pid {
+      return Ok(item.1.project)
+    }
+  }
+  Ok(None)
+}
+
+// Registers a new session's non-empty initial project in PROJECTS.jsonl and notifies workspace listeners on change
+// (station/src/sessions/lifecycle.ts `registerInitialProjectSoon`).
+fn register_initial_project(
+  db : sql_db::Db,
+  events : Option[MemberEvents],
+  home_dir : String,
+  ws_key : String,
+  project : Option[String],
+  now_ms : Int64,
+) -> Unit {
+  match project {
+    Some(p) if p != "" && home_dir != "" => {
+      let keep = match pending_rename_op_ids(db, ws_key) { Ok(k) => Some(k); Err(_) => None }
+      match ensure_project_registered(home_dir, p, now_ms.to_double(), keep) {
+        Ok((_, true)) => match events { Some(ev) => tell_projects(ev, ws_key); None => () }
+        _ => ()
+      }
+    }
+    _ => ()
+  }
+}
+
+// Handles an idempotent `clientKey` hit on an existing thread: never mutates the already-created thread's
+// classification (even if NULL), and only ensures PROJECTS.jsonl registration for its existing non-empty project.
+fn client_key_retry_register_project(
+  db : sql_db::Db,
+  events : Option[MemberEvents],
+  home_dir : String,
+  ws_key : String,
+  tid : Int64,
+  now_ms : Int64,
+) -> Unit {
+  let existing_proj = match db.first("SELECT project FROM threads WHERE id=?1", [sql_db::int64_to_json(tid)]) {
+    Ok(Some(r)) => match sql_db::row_val(r, "project") { Str(p) if p != "" => Some(p); _ => None }
+    _ => None
+  }
+  register_initial_project(db, events, home_dir, ws_key, existing_proj, now_ms)
+}
+
+// A chat opened (POST /sessions) by `creator` in workspace `ws` (None: the local admin, none named). `plane`: what
+// this station says of itself, for the workspace's policy to judge it by.
+fn open_local(w : World, db : sql_db::Db, owner : TurnOwner, body : String, creator : String, ws : Option[String], lang : String = "", plane~ : Option[host_mesh::PlaneInbox] = None, creator_sub~ : String = "", events~ : Option[MemberEvents] = None) -> host_http::Reply {
   let req = match SessionOpen::from_json(body) { Ok(v) => v; Err(e) => return reply(400,e) }
   let wanted = req.profiles.unwrap_or([])
   match req.profile { Some(id) if wanted.length()==0 => wanted.push(id); _ => () }
@@ -21,10 +108,16 @@ fn open_local(w : World, db : sql_db::Db, owner : TurnOwner, body : String, crea
     }
     _ => return bad_rt()
   }
-  let client_key = match base_codec::json_parse(body) {
-    Ok(j) => match base_codec::json_get(j, "clientKey") { Some(Str(s)) if s.trim() != "" => Some(s.trim()); _ => None }
-    Err(_) => None
+  let asked = match base_codec::json_parse(body) { Ok(j) => j; Err(_) => base_codec::json_null() }
+  let preset_id = field(asked, "preset").trim()
+  let home_ws = home_workspace(w, owner.data)
+  let ws_key = match ws { Some(v) if v != "" => v; _ => home_ws.unwrap_or("") }
+  let home_dir = match presets_at(w, owner.data, ws) { Ok(at) => at.home; Err(_) => "" }
+  let initial_project = match resolve_initial_project(db, home_ws, ws, asked, preset_id, creator_sub) {
+    Ok(p) => p
+    Err(e) => return said(400, e)
   }
+  let client_key = match base_codec::json_get(asked, "clientKey") { Some(Str(s)) if s.trim() != "" => Some(s.trim()); _ => None }
   let fixed_id : Option[String] = match client_key {
     Some(ck) => {
       let ws_j = match ws { Some(v) if v != "" => base_codec::json_str(v); _ => base_codec::json_null() }
@@ -42,6 +135,7 @@ fn open_local(w : World, db : sql_db::Db, owner : TurnOwner, body : String, crea
           _ => 0L
         }
         if tid > 0L {
+          client_key_retry_register_project(db, events, home_dir, ws_key, tid, owner.wall_ms(w))
           return reply(200, OpenedSession::{key: existing_key, thread: ThreadId::{id: tid}}.to_json())
         }
       }
@@ -49,20 +143,42 @@ fn open_local(w : World, db : sql_db::Db, owner : TurnOwner, body : String, crea
     }
     None => None
   }
-  let profile = match select_profile(w,db,owner,mode,req.model,ws,wanted,[],false,allow_unhealthy_fallback=true) { Ok(p) => p; Err(e) => return reply(400,e) }
+  // (one account asked for is run on as asked; any other pick is this station's, which the policy's placement narrows)
+  let admit = if wanted.length() == 1 { None } else { match session_admit(w,db,owner,plane,ws,creator,mode,req.model,asked) { Ok(a) => a; Err(e) => return said(500,e) } }
+  let profile = match select_profile(w,db,owner,mode,req.model,ws,wanted,[],false,allow_unhealthy_fallback=false,admit=admit) {
+    Ok(p) => p
+    // (an account out of quota is none a placement counts on, and its first turn would move to another)
+    Err(e) if admit.is_some() => return said(400,e)
+    Err(_) => match select_profile(w,db,owner,mode,req.model,ws,wanted,[],false,allow_unhealthy_fallback=true) { Ok(p) => p; Err(e) => return reply(400,e) }
+  }
   let model = match req.model { Some(m) => base_codec::json_str(m); None => match profile.model { Some(m) => base_codec::json_str(m); None => base_codec::json_null() } }
   let effort = match req.effort { Some(s) => base_codec::json_str(s); None => base_codec::json_null() }
   let opened = db.tx(fn(t : sql_db::Db) -> Result[(String,Int64),sql_db::SqlError] {
-    let pair = new_chat(w,t,owner.data,req.title.unwrap_or(""),base_codec::json_str(creator),base_codec::json_str(mode),base_codec::json_str(profile.id),model,effort,match ws { Some(v) => base_codec::json_str(v); None => base_codec::json_null() },clock_now_ms(w),fixed_id=fixed_id)?
+    let pair = new_chat(w,t,owner.data,req.title.unwrap_or(""),base_codec::json_str(creator),base_codec::json_str(mode),base_codec::json_str(profile.id),model,effort,match ws { Some(v) => base_codec::json_str(v); None => base_codec::json_null() },owner.wall_ms(w),fixed_id=fixed_id)?
+    let (key,tid) = pair
     if wanted.length()>0 {
       let ids : Array[base_codec::Json] = []
       for id in wanted { ids.push(base_codec::json_str(id)) }
-      let (key,_) = pair
       let _ = t.run("UPDATE sessions SET profile_pinned=?,profiles=? WHERE key=?",[base_codec::json_int(if wanted.length()==1 { 1 } else { 0 }),base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(ids))),base_codec::json_str(key)])?
+    }
+    match initial_project {
+      Some(p) => {
+        let _ = t.run("UPDATE threads SET project=?1, project_locked=0 WHERE id=?2",[base_codec::json_str(p),sql_db::int64_to_json(tid)])?
+      }
+      None => ()
     }
     Ok(pair)
   })
-  match opened { Ok(pair) => { let (key,tid) = pair; told_session(owner,key); reply(200,OpenedSession::{key:key,thread:ThreadId::{id:tid}}.to_json()) }; Err(e) => reply(500,e.message) }
+  match opened {
+    Ok(pair) => {
+      let (key,tid) = pair
+      register_initial_project(db, events, home_dir, ws_key, initial_project, owner.wall_ms(w))
+      told_session(owner,key)
+      chat_made(owner,key,owner.wall_ms(w))
+      reply(200,OpenedSession::{key:key,thread:ThreadId::{id:tid}}.to_json())
+    }
+    Err(e) => reply(500,e.message)
+  }
 }
 
 fn entries(db : sql_db::Db, thread : String) -> host_http::Reply {

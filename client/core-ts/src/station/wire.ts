@@ -99,6 +99,11 @@ export interface StationWire {
   /// The workspace's Hub link as its own row shows it (hub-wire.ts); null where the workspace has none.
   hubStatus?(workspace: string): HubStatus | null;
   hubRouted?(station: StationAddr): boolean;
+  /// Whether the Hub carrying the station is heard now: its WebSocket welcomed and open, the station on its roster, and
+  /// no probe gone unanswered a whole keepalive wake (hub-wire.ts `#suspect`). A stream it carries asks `noping=1` (the
+  /// Hub's pings keep it), so this, not when the stream last spoke, says whether that stream is alive (link.ts
+  /// `openEvents`).
+  hubAlive?(station: StationAddr): boolean;
   hubOnline?(station: StationAddr): Effect.Effect<boolean>;
   /// A preview page's WebSocket. Only the mesh carries one.
   socket?(station: StationAddr, head: RequestHead): Effect.Effect<WireSocket, CoreError, Scope.Scope>;

@@ -39,7 +39,7 @@ fn r2_test_engine(data : String, admin : host_runtime::Mailbox[host_http::Public
   let app = tr.app
   app.heard_json(base_codec::json_obj([("db", base_codec::json_str(data + "/stillfail.db"))]))
   tr.drain()
-  let engine = SessionEngine::{ app: app, tr: tr }
+  let engine = SessionEngine::{ app: app, tr: tr, hooks: HookFeed::new() }
   debug_assert(app.gen().resources.db.is_some(), "r2_test_engine attached db")
   engine
 }
@@ -61,7 +61,7 @@ fn r2_make_run(profile : String, turn : String, tried : Array[String]) -> Runnin
     stop: host_runtime::CancelToken::new(),
     turn: turn,
     thread_id: 1L,
-    trigger_ts: "1000.001",
+    trigger_ts: "1000.001", opening: false,
   }
 }
 
@@ -212,7 +212,7 @@ test "R2 top-level: actor_handle_ended_with 402 15s->30s->failover, auth recheck
   }
   let cx_input = RunnerInput::{
     compact: false, data: dir, profile_home: dir + "/homes/cx1", mcp_url: "http://127.0.0.1:0/mcp",
-    credential: "tok", model: "gpt-6.2-astra", effort: "", instructions: "", resume: "",
+    credential: "tok", model: "gpt-6.2-astra", effort: "", instructions: "", skills_dir: None, resume: "",
     sessions: owner.box, inbox: cx_inbox, events: owner.events, key: "s-cx", turn: "tcx-1",
     stop: host_runtime::CancelToken::new(),
   }
@@ -289,8 +289,7 @@ test "R2 top-level: deliver_pending_with + preturn_prepare_turn fails over exhau
     fn(_b, row, _k, _ka, _th, _pr, _pe, _nw) {
       started_prof.push(text_column(row, "profile"))
       Ok(true)
-    },
-  )
+    }, now)
   debug_assert(res.is_ok(), "deliver_pending_with succeeds")
   debug_assert(started_prof.length() == 1 && started_prof[0] == "cc2", "deliver_pending must failover cc1 -> cc2 before turn start, len=" + started_prof.length().to_string() + " db_prof=" + fo_session_profile(db, "s-del"))
   debug_assert(fo_session_profile(db, "s-del") == "cc2", "sessions.profile updated to cc2")

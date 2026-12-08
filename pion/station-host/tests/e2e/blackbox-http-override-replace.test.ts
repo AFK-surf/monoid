@@ -3,10 +3,12 @@
 // restoreAuto clearing on disable, and POST /updates/wait set/clear with forOverride persistence)
 // against `stillfail-station-pion`.
 import assert from "node:assert/strict";
+import { execFileSync, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 import { loadAddon } from "../../../../station/src/mesh/endpoint.ts";
 import { adminRaw, makeGrantKeysAndSigner, openAdminConn } from "./member-door.ts";
 import { stationDir, fresh, plane, launch, given, readJson, binOf, setupRetireHarness, skip } from "./fault-replica-retire-harness.ts";
@@ -124,6 +126,119 @@ test("blackbox HTTP: OVERRIDE exposes metadata in GET /overview, refuses POST /u
     assert.equal(clearWait.status, 200, clearWait.text);
     const cfgAfterClear = JSON.parse(readFileSync(join(a.data, "config.json"), "utf8"));
     assert.equal(cfgAfterClear.autoUpdateWhen, undefined);
+
+    // Phase 3 (override-replace.test.ts:258-266): removing OVERRIDE and relaunching reconciles forOverride wait -> clears autoUpdateWhen & restores autoUpdate=true.
+    await Promise.all(eps.map((e) => e.close()));
+    eps = [];
+    await station.stop();
+    rmSync(join(appDir, "OVERRIDE"), { force: true });
+    writeFileSync(join(appDir, "BUILD"), "1205\n");
+    const cfgPreRec = JSON.parse(readFileSync(join(a.data, "config.json"), "utf8"));
+    cfgPreRec.autoUpdate = false;
+    cfgPreRec.autoUpdateWhen = { wait: [{ kind: "pr", value: 8270 }], restoreAuto: true, forOverride: true, setAt: Date.now() };
+    writeFileSync(join(a.data, "config.json"), JSON.stringify(cfgPreRec));
+    station = await launch(a.data, appDir, env);
+    eps = [await bound()];
+    const port3 = await given("mesh listening (phase 3)", () => station.meshPort(), station.err);
+    await given("reconciled autoUpdate=true", () => {
+      const c = readJson(join(a.data, "config.json"));
+      return c?.autoUpdate === true && c?.autoUpdateWhen === undefined;
+    }, station.err);
+    const owner3 = await openAdminConn(eps[0]!, a.id, `127.0.0.1:${port3}`, signMemberJwt("w1", eps[0]!.id(), "owner", { sub: "u-own", email: "owner@example.com" }));
+    const ov3 = await ask(owner3, "GET", "/overview");
+    assert.equal(ov3.status, 200, ov3.text);
+    const st3 = (ov3.json.updates as any[]).find((u) => u.id === "station");
+    assert.equal(st3?.overridden, undefined, "overridden cleared after returning to official");
+
+    // Phase 4 (override-replace.test.ts:273-424): POSIX bin/stillfail shell wrapper consecutive replace, SIGUSR2 handoff rollback, --wait exit 2, and --revert against real stillfail-station-pion.
+    if (process.platform !== "win32") {
+      const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../../../..");
+      const binSrc = join(repoRoot, "bin", "stillfail");
+      const shDir = fresh("replace-cli");
+      const shData = join(shDir, "data");
+      const shApp = join(shData, "app");
+      mkdirSync(join(shApp, "bin"), { recursive: true });
+      mkdirSync(join(shApp, "station"), { recursive: true });
+      mkdirSync(join(shData, "run"), { recursive: true });
+      writeFileSync(join(shApp, "bin", "stillfail"), readFileSync(binSrc));
+      chmodSync(join(shApp, "bin", "stillfail"), 0o755);
+      writeFileSync(join(shApp, "BUILD"), "11120\n");
+      writeFileSync(join(shApp, "VERSION"), "origcommit123456\n");
+      writeFileSync(join(shApp, "CHANNEL"), "beta\n");
+      writeFileSync(join(shApp, "station", "main.js"), "// original\n");
+      writeFileSync(join(shData, "config.json"), JSON.stringify({ autoUpdate: true, language: "en" }));
+      const shEnv = { ...process.env, STILLFAIL_DATA: shData, STILLFAIL_STATION_BIN: process.env.STILLFAIL_MB_STATION_BIN! };
+
+      // 4a. Overlay replace #1 with --main & --until-pr.
+      const patch1 = join(shDir, "patch1.js");
+      writeFileSync(patch1, "// patch1\n");
+      execFileSync("sh", [join(shApp, "bin", "stillfail"), "replace", "--main", patch1, "--until-pr", "8270", "--note", "hotfix 1"], { env: shEnv });
+      assert.equal(readFileSync(join(shApp, "station", "main.js"), "utf8"), "// patch1\n");
+      assert.ok(existsSync(join(shData, "app.before-replace")), "official backup saved");
+      const ov1 = JSON.parse(readFileSync(join(shApp, "OVERRIDE"), "utf8"));
+      assert.equal(ov1.baseVersion, "0.1.11120");
+      assert.equal(ov1.kind, "overlay");
+      const cfg1 = JSON.parse(readFileSync(join(shData, "config.json"), "utf8"));
+      assert.equal(cfg1.autoUpdate, false);
+      assert.equal(cfg1.autoUpdateWhen.restoreAuto, true);
+      assert.equal(cfg1.autoUpdateWhen.forOverride, true);
+      assert.deepEqual(cfg1.autoUpdateWhen.wait, [{ kind: "pr", value: 8270 }]);
+
+      // 4b. Consecutive bundle replace #2 preserves first official baseline & app.before-replace.
+      const bundle2 = join(shDir, "bundle2");
+      mkdirSync(join(bundle2, "bin"), { recursive: true });
+      mkdirSync(join(bundle2, "station"), { recursive: true });
+      writeFileSync(join(bundle2, "bin", "stillfail"), readFileSync(binSrc));
+      chmodSync(join(bundle2, "bin", "stillfail"), 0o755);
+      writeFileSync(join(bundle2, "BUILD"), "11121\n");
+      writeFileSync(join(bundle2, "station", "main.js"), "// bundle2\n");
+      execFileSync("sh", [join(shApp, "bin", "stillfail"), "replace", bundle2, "--note", "bundle 2"], { env: shEnv });
+      assert.equal(readFileSync(join(shApp, "station", "main.js"), "utf8"), "// bundle2\n");
+      const ov2 = JSON.parse(readFileSync(join(shApp, "OVERRIDE"), "utf8"));
+      assert.equal(ov2.baseVersion, "0.1.11120");
+      assert.equal(ov2.kind, "bundle");
+      assert.equal(readFileSync(join(shData, "app.before-replace", "station", "main.js"), "utf8"), "// original\n");
+
+      // 4c. SIGUSR2 handoff failure rolls back to bundle2.
+      const sleeper = spawn(process.execPath, ["-e", "process.on('SIGUSR2', () => { require('fs').writeFileSync(process.argv[1], 'crash'); }); setInterval(() => {}, 1000);", join(shData, "run", "handoff-failed")], { stdio: "ignore" });
+      try {
+        writeFileSync(join(shData, "run", "station.json"), JSON.stringify({ pid: sleeper.pid, startedAt: 1000, handoff: 1 }));
+        const patch3 = join(shDir, "patch3.js");
+        writeFileSync(patch3, "// broken\n");
+        let failed = false;
+        try {
+          execFileSync("sh", [join(shApp, "bin", "stillfail"), "replace", "--main", patch3], {
+            env: { ...shEnv, STILLFAIL_REPLACE_ALLOW_PID: "1", STILLFAIL_REPLACE_WAIT: "5", STILLFAIL_REPLACE_POLL: "0.1" },
+            stdio: "pipe",
+          });
+        } catch { failed = true; }
+        assert.equal(failed, true, "replace must fail on SIGUSR2 handoff-failed");
+        assert.equal(readFileSync(join(shApp, "station", "main.js"), "utf8"), "// bundle2\n", "rolled back to bundle2");
+      } finally {
+        sleeper.kill("SIGKILL");
+        rmSync(join(shData, "run", "station.json"), { force: true });
+        rmSync(join(shData, "run", "handoff-failed"), { force: true });
+      }
+
+      // 4d. --wait updates conditions, --hold clears wait array, bare --wait exits 2.
+      execFileSync("sh", [join(shApp, "bin", "stillfail"), "replace", "--wait", "--until-fix", "FB-555"], { env: shEnv });
+      assert.deepEqual(JSON.parse(readFileSync(join(shData, "config.json"), "utf8")).autoUpdateWhen.wait, [{ kind: "fix", value: 555 }]);
+      execFileSync("sh", [join(shApp, "bin", "stillfail"), "replace", "--wait", "--hold"], { env: shEnv });
+      assert.deepEqual(JSON.parse(readFileSync(join(shData, "config.json"), "utf8")).autoUpdateWhen.wait, []);
+      let bareCode: number | null = null;
+      try { execFileSync("sh", [join(shApp, "bin", "stillfail"), "replace", "--wait"], { env: shEnv, stdio: "pipe" }); }
+      catch (e: any) { bareCode = e?.status ?? null; }
+      assert.equal(bareCode, 2, "bare --wait exits 2");
+
+      // 4e. --revert restores official backup and reconciles config.json.
+      execFileSync("sh", [join(shApp, "bin", "stillfail"), "replace", "--revert"], { env: shEnv });
+      assert.equal(readFileSync(join(shApp, "station", "main.js"), "utf8"), "// original\n");
+      assert.equal(existsSync(join(shApp, "OVERRIDE")), false);
+      assert.equal(existsSync(join(shData, "app.before-replace")), false);
+      const cfgRev = JSON.parse(readFileSync(join(shData, "config.json"), "utf8"));
+      assert.equal(cfgRev.autoUpdateWhen, undefined);
+      assert.equal(cfgRev.autoUpdate, true);
+    }
   } finally {
     await Promise.all(eps.map((e) => e.close()));
     await station.stop();

@@ -1,0 +1,94 @@
+import "codec"
+import "utf16"
+
+// The made-up workspace's scheduling policy as its stations answer `scheduling.policy` and `scheduling.explain`
+// (sfpages' scheduling_page.pion): in shadow with what it would have done (settings-scheduling), in force
+// (settings-scheduling-enforce), none kept (settings-scheduling-none), stations from before it
+// (settings-scheduling-old), its live check answered with no rule (settings-scheduling-refused) or by no station up
+// that serves it now (settings-scheduling-explain-old). Its first rule takes new chats from the connect 星火助手 (k1)
+// and places them on Claude 主账号 (cc), the fixture's own. Made-up stations and accounts.
+
+fn fx_sched_json(text : String) -> codec::Json {
+  match codec::parse_json(text) {
+    Ok(j) => j
+    Err(_) => codec::Json::Null
+  }
+}
+
+///|
+/// The policy the made-up workspace keeps, in `mode`, as pion/sched normalizes it (`stillfail-sched validate`), the
+/// form a station keeps and answers.
+fn fx_sched_policy(mode : String) -> String {
+  if mode == "enforce" { FX_SCHED_POLICY_ENFORCE } else { FX_SCHED_POLICY_SHADOW }
+}
+
+let FX_SCHED_POLICY_SHADOW : String = "{\"version\":1,\"mode\":\"shadow\",\"pools\":[{\"name\":\"edge\",\"members\":[\"st1\",\"st2\"],\"labels\":{},\"expr\":\"\"},{\"name\":\"gpu\",\"labels\":{\"gpu\":\"rtx-6000\",\"region\":\"tokyo\"},\"expr\":\"\"},{\"name\":\"general\",\"labels\":{},\"expr\":\"target.kind == \\\"station\\\"\"}],\"rules\":[{\"id\":\"edge-connect\",\"match\":{\"kind\":[\"chat_placement\"],\"connectId\":[\"k1\"]},\"tolerations\":[],\"tiers\":[{\"name\":\"primary\",\"pool\":\"edge\",\"split\":[],\"allowSleeping\":false,\"allowMeteredAccounts\":true,\"allowBackfill\":false,\"constraints\":[]},{\"name\":\"general\",\"pool\":\"general\",\"split\":[],\"allowSleeping\":false,\"allowMeteredAccounts\":true,\"allowBackfill\":false,\"constraints\":[]}],\"scorers\":[],\"spilloverOn\":[\"offline\",\"capacity\"],\"strictMeteredPriority\":false},{\"id\":\"gpu-tasks\",\"match\":{\"kind\":[\"compute_task\"]},\"tolerations\":[],\"tiers\":[{\"name\":\"gpu\",\"pool\":\"gpu\",\"split\":[],\"allowSleeping\":false,\"allowMeteredAccounts\":true,\"allowBackfill\":false,\"constraints\":[]},{\"name\":\"any\",\"pool\":\"\",\"split\":[{\"pool\":\"general\",\"weight\":70},{\"pool\":\"edge\",\"weight\":30}],\"allowSleeping\":true,\"allowMeteredAccounts\":true,\"allowBackfill\":false,\"constraints\":[]}],\"scorers\":[],\"spilloverOn\":[\"any\"],\"strictMeteredPriority\":false},{\"id\":\"general-chat\",\"match\":{\"kind\":[\"chat_placement\",\"turn_account_route\"]},\"tolerations\":[],\"tiers\":[{\"name\":\"main\",\"pool\":\"general\",\"split\":[],\"allowSleeping\":false,\"allowMeteredAccounts\":true,\"allowBackfill\":false,\"constraints\":[]},{\"name\":\"wake\",\"pool\":\"general\",\"split\":[],\"allowSleeping\":true,\"allowMeteredAccounts\":true,\"allowBackfill\":false,\"constraints\":[]}],\"scorers\":[],\"spilloverOn\":[\"any\"],\"strictMeteredPriority\":false}],\"accountResilience\":{\"neverMoveOnQuotaUnavailable\":true,\"neverMoveOnCrowdedShortWindow\":true,\"hostDisconnectGraceMs\":600000,\"stickyMinMs\":0,\"circuitOpenAfterFailures\":3,\"circuitHalfOpenAfterMs\":60000,\"circuitCloseAfterSuccesses\":2},\"fairShare\":{\"perRequesterMaxShare\":0.4,\"action\":\"penalize\",\"penalty\":20},\"accountPolicies\":[]}"
+
+let FX_SCHED_POLICY_ENFORCE : String = "{\"version\":1,\"mode\":\"enforce\",\"pools\":[{\"name\":\"edge\",\"members\":[\"st1\",\"st2\"],\"labels\":{},\"expr\":\"\"},{\"name\":\"gpu\",\"labels\":{\"gpu\":\"rtx-6000\",\"region\":\"tokyo\"},\"expr\":\"\"},{\"name\":\"general\",\"labels\":{},\"expr\":\"target.kind == \\\"station\\\"\"}],\"rules\":[{\"id\":\"edge-connect\",\"match\":{\"kind\":[\"chat_placement\"],\"connectId\":[\"k1\"]},\"tolerations\":[],\"tiers\":[{\"name\":\"primary\",\"pool\":\"edge\",\"split\":[],\"allowSleeping\":false,\"allowMeteredAccounts\":true,\"allowBackfill\":false,\"constraints\":[]},{\"name\":\"general\",\"pool\":\"general\",\"split\":[],\"allowSleeping\":false,\"allowMeteredAccounts\":true,\"allowBackfill\":false,\"constraints\":[]}],\"scorers\":[],\"spilloverOn\":[\"offline\",\"capacity\"],\"strictMeteredPriority\":false},{\"id\":\"gpu-tasks\",\"match\":{\"kind\":[\"compute_task\"]},\"tolerations\":[],\"tiers\":[{\"name\":\"gpu\",\"pool\":\"gpu\",\"split\":[],\"allowSleeping\":false,\"allowMeteredAccounts\":true,\"allowBackfill\":false,\"constraints\":[]},{\"name\":\"any\",\"pool\":\"\",\"split\":[{\"pool\":\"general\",\"weight\":70},{\"pool\":\"edge\",\"weight\":30}],\"allowSleeping\":true,\"allowMeteredAccounts\":true,\"allowBackfill\":false,\"constraints\":[]}],\"scorers\":[],\"spilloverOn\":[\"any\"],\"strictMeteredPriority\":false},{\"id\":\"general-chat\",\"match\":{\"kind\":[\"chat_placement\",\"turn_account_route\"]},\"tolerations\":[],\"tiers\":[{\"name\":\"main\",\"pool\":\"general\",\"split\":[],\"allowSleeping\":false,\"allowMeteredAccounts\":true,\"allowBackfill\":false,\"constraints\":[]},{\"name\":\"wake\",\"pool\":\"general\",\"split\":[],\"allowSleeping\":true,\"allowMeteredAccounts\":true,\"allowBackfill\":false,\"constraints\":[]}],\"scorers\":[],\"spilloverOn\":[\"any\"],\"strictMeteredPriority\":false}],\"accountResilience\":{\"neverMoveOnQuotaUnavailable\":true,\"neverMoveOnCrowdedShortWindow\":true,\"hostDisconnectGraceMs\":600000,\"stickyMinMs\":0,\"circuitOpenAfterFailures\":3,\"circuitHalfOpenAfterMs\":60000,\"circuitCloseAfterSuccesses\":2},\"fairShare\":{\"perRequesterMaxShare\":0.4,\"action\":\"penalize\",\"penalty\":20},\"accountPolicies\":[]}"
+
+let FX_SCHED_STATS : String = "{\"evaluated\":128,\"diverged\":9,\"lastDivergences\":[" +
+"{\"kind\":\"task\",\"atMs\":1796600000000,\"actualStation\":\"st1\",\"shadowStation\":\"\",\"reason\":\"reject:no_hardware\"}," +
+"{\"kind\":\"chat\",\"atMs\":1796610000000,\"actualStation\":\"st1\",\"shadowStation\":\"st2\",\"reason\":\"admit_now\"}," +
+"{\"kind\":\"chat\",\"atMs\":1796620000000,\"actualStation\":\"st2\",\"shadowStation\":\"st1\",\"reason\":\"admit_now\"}]}"
+
+// (what pion/sched answers over the made-up workspace, as `stillfail-sched explain` says it: Willow up with two accounts,
+// Maple offline, a new chat from anywhere and one from 星火助手 each placed; then Willow full too, each refused; a
+// compute task queued on Willow for its CPU slots, one needing a GPU refused for its hardware)
+let FX_SCHED_PLACED : String = "{\"ok\":true,\"lines\":[\"rule general-chat (mode shadow)\",\"tier main: matched\",\"tier wake: skipped\",\"refused st2 in main: TARGET_OFFLINE (st2 is offline)\",\"score st1/cc = 230.3333 [account_locality 100 + prefer_prepaid_over_metered 60 + quota_urgency_pace 32 + prefer_hot_over_sleeping 30 + least_turns_per_core 8.3333]\",\"score st1/k2 = 172.3333 [account_locality 100 + prefer_prepaid_over_metered 6 + quota_urgency_pace 28 + prefer_hot_over_sleeping 30 + least_turns_per_core 8.3333]\",\"→ admit_now st1/cc\"],\"decision\":{\"action\":\"admit_now\",\"selected\":{\"targetId\":\"st1\",\"accountId\":\"cc\",\"tier\":\"main\",\"keptCurrent\":false,\"needsWakeup\":false,\"assignedCpus\":0},\"candidates\":[{\"targetId\":\"st1\",\"accountId\":\"cc\",\"tier\":\"main\",\"score\":230.3333},{\"targetId\":\"st1\",\"accountId\":\"k2\",\"tier\":\"main\",\"score\":172.3333}],\"why\":null},\"trace\":{\"matchedRuleId\":\"general-chat\",\"mode\":\"shadow\",\"evaluatedTiers\":[{\"name\":\"main\",\"outcome\":\"matched\"},{\"name\":\"wake\",\"outcome\":\"skipped\"}],\"filteredOut\":[{\"targetId\":\"st2\",\"accountId\":null,\"tier\":\"main\",\"code\":\"TARGET_OFFLINE\",\"detail\":\"st2 is offline\"}],\"filteredOutTruncated\":false,\"scored\":[{\"targetId\":\"st1\",\"accountId\":\"cc\",\"tier\":\"main\",\"totalScore\":230.3333,\"breakdown\":{\"account_locality\":100,\"prefer_prepaid_over_metered\":60,\"quota_urgency_pace\":32,\"prefer_hot_over_sleeping\":30,\"least_turns_per_core\":8.3333}},{\"targetId\":\"st1\",\"accountId\":\"k2\",\"tier\":\"main\",\"totalScore\":172.3333,\"breakdown\":{\"account_locality\":100,\"prefer_prepaid_over_metered\":6,\"quota_urgency_pace\":28,\"prefer_hot_over_sleeping\":30,\"least_turns_per_core\":8.3333}}],\"fairShare\":null}}"
+
+let FX_SCHED_REFUSED : String = "{\"ok\":true,\"lines\":[\"rule edge-connect (mode shadow)\",\"tier primary: spilled (capacity)\",\"tier general: spilled (capacity)\",\"refused st1 in primary: CAPACITY_FULL (2/2 sessions)\",\"refused st2 in primary: TARGET_OFFLINE (st2 is offline)\",\"refused st1 in general: CAPACITY_FULL (2/2 sessions)\",\"refused st2 in general: TARGET_OFFLINE (st2 is offline)\",\"→ reject because capacity\"],\"decision\":{\"action\":\"reject\",\"selected\":null,\"candidates\":[],\"why\":\"capacity\"},\"trace\":{\"matchedRuleId\":\"edge-connect\",\"mode\":\"shadow\",\"evaluatedTiers\":[{\"name\":\"primary\",\"outcome\":\"spilled\",\"spilloverReason\":\"capacity\"},{\"name\":\"general\",\"outcome\":\"spilled\",\"spilloverReason\":\"capacity\"}],\"filteredOut\":[{\"targetId\":\"st1\",\"accountId\":null,\"tier\":\"primary\",\"code\":\"CAPACITY_FULL\",\"detail\":\"2/2 sessions\"},{\"targetId\":\"st2\",\"accountId\":null,\"tier\":\"primary\",\"code\":\"TARGET_OFFLINE\",\"detail\":\"st2 is offline\"},{\"targetId\":\"st1\",\"accountId\":null,\"tier\":\"general\",\"code\":\"CAPACITY_FULL\",\"detail\":\"2/2 sessions\"},{\"targetId\":\"st2\",\"accountId\":null,\"tier\":\"general\",\"code\":\"TARGET_OFFLINE\",\"detail\":\"st2 is offline\"}],\"filteredOutTruncated\":false,\"scored\":[],\"fairShare\":null}}"
+
+// (a compute task asking for a GPU over the same workspace, as `stillfail-sched explain` says it: no station with one, so
+// the split tier, where Willow's CPU slots are full and Maple offline: queued on Willow)
+let FX_SCHED_CONNECT : String = "{\"ok\":true,\"lines\":[\"rule edge-connect (mode shadow)\",\"tier primary: matched\",\"tier general: skipped\",\"refused st2 in primary: TARGET_OFFLINE (st2 is offline)\",\"score st1/cc = 230.3333 [account_locality 100 + prefer_prepaid_over_metered 60 + quota_urgency_pace 32 + prefer_hot_over_sleeping 30 + least_turns_per_core 8.3333]\",\"score st1/k2 = 172.3333 [account_locality 100 + prefer_prepaid_over_metered 6 + quota_urgency_pace 28 + prefer_hot_over_sleeping 30 + least_turns_per_core 8.3333]\",\"→ admit_now st1/cc\"],\"decision\":{\"action\":\"admit_now\",\"selected\":{\"targetId\":\"st1\",\"accountId\":\"cc\",\"tier\":\"primary\",\"keptCurrent\":false,\"needsWakeup\":false,\"assignedCpus\":0},\"candidates\":[{\"targetId\":\"st1\",\"accountId\":\"cc\",\"tier\":\"primary\",\"score\":230.3333},{\"targetId\":\"st1\",\"accountId\":\"k2\",\"tier\":\"primary\",\"score\":172.3333}],\"why\":null},\"trace\":{\"matchedRuleId\":\"edge-connect\",\"mode\":\"shadow\",\"evaluatedTiers\":[{\"name\":\"primary\",\"outcome\":\"matched\"},{\"name\":\"general\",\"outcome\":\"skipped\"}],\"filteredOut\":[{\"targetId\":\"st2\",\"accountId\":null,\"tier\":\"primary\",\"code\":\"TARGET_OFFLINE\",\"detail\":\"st2 is offline\"}],\"filteredOutTruncated\":false,\"scored\":[{\"targetId\":\"st1\",\"accountId\":\"cc\",\"tier\":\"primary\",\"totalScore\":230.3333,\"breakdown\":{\"account_locality\":100,\"prefer_prepaid_over_metered\":60,\"quota_urgency_pace\":32,\"prefer_hot_over_sleeping\":30,\"least_turns_per_core\":8.3333}},{\"targetId\":\"st1\",\"accountId\":\"k2\",\"tier\":\"primary\",\"totalScore\":172.3333,\"breakdown\":{\"account_locality\":100,\"prefer_prepaid_over_metered\":6,\"quota_urgency_pace\":28,\"prefer_hot_over_sleeping\":30,\"least_turns_per_core\":8.3333}}],\"fairShare\":null}}"
+
+let FX_SCHED_REFUSED_REST : String = "{\"ok\":true,\"lines\":[\"rule general-chat (mode shadow)\",\"tier main: spilled (capacity)\",\"tier wake: spilled (capacity)\",\"refused st1 in main: CAPACITY_FULL (2/2 sessions)\",\"refused st2 in main: TARGET_OFFLINE (st2 is offline)\",\"refused st1 in wake: CAPACITY_FULL (2/2 sessions)\",\"refused st2 in wake: TARGET_OFFLINE (st2 is offline)\",\"→ reject because capacity\"],\"decision\":{\"action\":\"reject\",\"selected\":null,\"candidates\":[],\"why\":\"capacity\"},\"trace\":{\"matchedRuleId\":\"general-chat\",\"mode\":\"shadow\",\"evaluatedTiers\":[{\"name\":\"main\",\"outcome\":\"spilled\",\"spilloverReason\":\"capacity\"},{\"name\":\"wake\",\"outcome\":\"spilled\",\"spilloverReason\":\"capacity\"}],\"filteredOut\":[{\"targetId\":\"st1\",\"accountId\":null,\"tier\":\"main\",\"code\":\"CAPACITY_FULL\",\"detail\":\"2/2 sessions\"},{\"targetId\":\"st2\",\"accountId\":null,\"tier\":\"main\",\"code\":\"TARGET_OFFLINE\",\"detail\":\"st2 is offline\"},{\"targetId\":\"st1\",\"accountId\":null,\"tier\":\"wake\",\"code\":\"CAPACITY_FULL\",\"detail\":\"2/2 sessions\"},{\"targetId\":\"st2\",\"accountId\":null,\"tier\":\"wake\",\"code\":\"TARGET_OFFLINE\",\"detail\":\"st2 is offline\"}],\"filteredOutTruncated\":false,\"scored\":[],\"fairShare\":null}}"
+
+let FX_SCHED_GPU : String = "{\"ok\":true,\"lines\":[\"rule gpu-tasks (mode shadow)\",\"tier gpu: spilled (no_candidate)\",\"tier any → pool general: spilled (no_candidate)\",\"tier any → pool edge: spilled (no_candidate)\",\"refused st1 in any: REQUIRE_GPU (st1 has no GPU)\",\"refused st2 in any: TARGET_OFFLINE (st2 is offline)\",\"refused st1 in any: REQUIRE_GPU (st1 has no GPU)\",\"refused st2 in any: TARGET_OFFLINE (st2 is offline)\",\"→ reject because no_hardware\"],\"decision\":{\"action\":\"reject\",\"selected\":null,\"candidates\":[],\"why\":\"no_hardware\"},\"trace\":{\"matchedRuleId\":\"gpu-tasks\",\"mode\":\"shadow\",\"evaluatedTiers\":[{\"name\":\"gpu\",\"outcome\":\"spilled\",\"spilloverReason\":\"no_candidate\"},{\"name\":\"any\",\"branch\":\"general\",\"outcome\":\"spilled\",\"spilloverReason\":\"no_candidate\"},{\"name\":\"any\",\"branch\":\"edge\",\"outcome\":\"spilled\",\"spilloverReason\":\"no_candidate\"}],\"filteredOut\":[{\"targetId\":\"st1\",\"accountId\":null,\"tier\":\"any\",\"code\":\"REQUIRE_GPU\",\"detail\":\"st1 has no GPU\"},{\"targetId\":\"st2\",\"accountId\":null,\"tier\":\"any\",\"code\":\"TARGET_OFFLINE\",\"detail\":\"st2 is offline\"},{\"targetId\":\"st1\",\"accountId\":null,\"tier\":\"any\",\"code\":\"REQUIRE_GPU\",\"detail\":\"st1 has no GPU\"},{\"targetId\":\"st2\",\"accountId\":null,\"tier\":\"any\",\"code\":\"TARGET_OFFLINE\",\"detail\":\"st2 is offline\"}],\"filteredOutTruncated\":false,\"scored\":[],\"fairShare\":null}}"
+
+let FX_SCHED_TASK : String = "{\"ok\":true,\"lines\":[\"rule gpu-tasks (mode shadow)\",\"tier gpu: spilled (no_candidate)\",\"tier any → pool general: spilled (capacity)\",\"tier any → pool edge: spilled (offline)\",\"refused st1 in any: CPU_SLOTS_FULL (cpu_slots)\",\"refused st2 in any: TARGET_OFFLINE (st2 is offline)\",\"refused st2 in any: TARGET_OFFLINE (st2 is offline)\",\"score st1 = 50 [cache_affinity 0 + sticky_station 0 + prefer_hot_over_sleeping 30 + least_cpu_slot_ratio 0 + least_load5m_per_core 20]\",\"→ queue st1 because cpu_slots\"],\"decision\":{\"action\":\"queue\",\"selected\":{\"targetId\":\"st1\",\"accountId\":null,\"tier\":\"any\",\"keptCurrent\":false,\"needsWakeup\":false,\"assignedCpus\":0},\"candidates\":[{\"targetId\":\"st1\",\"accountId\":null,\"tier\":\"any\",\"score\":50}],\"why\":\"cpu_slots\"},\"trace\":{\"matchedRuleId\":\"gpu-tasks\",\"mode\":\"shadow\",\"evaluatedTiers\":[{\"name\":\"gpu\",\"outcome\":\"spilled\",\"spilloverReason\":\"no_candidate\"},{\"name\":\"any\",\"branch\":\"general\",\"outcome\":\"spilled\",\"spilloverReason\":\"capacity\"},{\"name\":\"any\",\"branch\":\"edge\",\"outcome\":\"spilled\",\"spilloverReason\":\"offline\"}],\"filteredOut\":[{\"targetId\":\"st1\",\"accountId\":null,\"tier\":\"any\",\"code\":\"CPU_SLOTS_FULL\",\"detail\":\"cpu_slots\"},{\"targetId\":\"st2\",\"accountId\":null,\"tier\":\"any\",\"code\":\"TARGET_OFFLINE\",\"detail\":\"st2 is offline\"},{\"targetId\":\"st2\",\"accountId\":null,\"tier\":\"any\",\"code\":\"TARGET_OFFLINE\",\"detail\":\"st2 is offline\"}],\"filteredOutTruncated\":false,\"scored\":[{\"targetId\":\"st1\",\"accountId\":null,\"tier\":\"any\",\"totalScore\":50,\"breakdown\":{\"cache_affinity\":0,\"sticky_station\":0,\"prefer_hot_over_sleeping\":30,\"least_cpu_slot_ratio\":0,\"least_load5m_per_core\":20}}],\"fairShare\":null}}"
+
+///|
+/// A station's answer to `scheduling.explain` as the core gives it on: what station `at` said, after whether it serves it.
+fn fx_sched_answer(at : String, said : String) -> codec::Json {
+  fx_sched_json("{\"supported\":true,\"station\":\"" + at + "\"," + utf16::substr(said, start=1, end=utf16::len(said)))
+}
+
+let FX_SCHED_HASH : String = "3f9a2c71e4b8d05c6a1f7e29b03d8c4512e6f0a9d7b3c58e1f24a6098c7d3e51"
+
+///|
+/// `scheduling.policy` and `scheduling.explain` as the made-up workspace's stations answer them (`fx_sched`: which).
+fn fx_scheduling_call(name : String, params : codec::Json) -> Option[Result[codec::Json, codec::Json]] {
+  let at = match params {
+    codec::Json::Object(_) =>
+    match field(Some(params), "stations") {
+      Some(codec::Json::Array(a)) if a.length() > 0 => match a[0] { codec::Json::String(s) => s; _ => "" }
+      _ => ""
+    }
+    _ => ""
+  }
+  match name {
+    "scheduling.policy" =>
+    Some(Ok(match fx_sched.v {
+      "old" => obj([("supported", codec::Json::False)])
+      "none" => fx_sched_json("{\"supported\":true,\"station\":\"" + at + "\",\"epoch\":0,\"policyHash\":\"\",\"policy\":null,\"shadowStats\":{\"evaluated\":0,\"diverged\":0,\"lastDivergences\":[]}}")
+      "enforce" => fx_sched_json("{\"supported\":true,\"station\":\"" + at + "\",\"epoch\":8,\"policyHash\":\"" + FX_SCHED_HASH + "\",\"policy\":" + fx_sched_policy("enforce") + ",\"shadowStats\":{\"evaluated\":0,\"diverged\":0,\"lastDivergences\":[]}}")
+      _ => fx_sched_json("{\"supported\":true,\"station\":\"" + at + "\",\"epoch\":7,\"policyHash\":\"" + FX_SCHED_HASH + "\",\"policy\":" + fx_sched_policy("shadow") + ",\"shadowStats\":" + FX_SCHED_STATS + "}")
+    }))
+    "scheduling.explain" => {
+      // (as the request asks: a new chat from the connect the first rule names, a compute task needing a GPU, or the
+      // plain one of its kind)
+      let request = field(Some(params), "request")
+      let task = text(request, "kind") == "compute_task"
+      let from_connect = text(request, "connectId") == "k1"
+      Some(Ok(match fx_sched.v {
+        "old" | "explain-old" => obj([("supported", codec::Json::False)])
+        _ if task && flag(field(request, "require"), "gpu") => fx_sched_answer(at, FX_SCHED_GPU)
+        _ if task => fx_sched_answer(at, FX_SCHED_TASK)
+        "refused" => fx_sched_answer(at, if from_connect { FX_SCHED_REFUSED } else { FX_SCHED_REFUSED_REST })
+        _ => fx_sched_answer(at, if from_connect { FX_SCHED_CONNECT } else { FX_SCHED_PLACED })
+      }))
+    }
+    _ => Option::None
+  }
+}

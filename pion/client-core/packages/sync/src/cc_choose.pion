@@ -44,13 +44,18 @@ struct ChooseState {
   next : Map[String, ChooseNext]
   auto_recent : Map[String, String]
   auto_shown : Map[String, String]
+  /// Where `newChat.place` put a new chat (cc_choose_place.pion), by the key it is to be made under; taken by
+  /// `newChat.create` of that key on that station alone.
+  placements : Map[String, ChoosePlacement]
   /// The profiles asked to be checked this run (`profile.check`), by `<station>\u{1}<id>` (`choose-calls.ts` `checked`).
   checked : Map[String, Bool]
   /// The models each station runs for a workspace's chats as last made (`models.ts` `servingIn` / `stationModels`), by
   /// `<station>\u{1}<workspace>\u{1}<joined>`: made again only where the overview it was made of, the minute or the
   /// language moved, never once a page and again for each station's filter.
   models_made : Map[String, ChooseModelsMade]
-  /// How many times a station's models were made (`choose_models_of` not answered of `models_made`).
+  /// Borrowable profile models cached by `<station>\u{1}<profile_id>\u{1}<fresh_sig>` (`models.ts` `lentMade`).
+  lent_made : Map[String, ChooseLentMade]
+  /// How many times a station's models were made (`choose_models_of` / `choose_lent_models` cache misses).
   mut models_runs : Int
   mut touched : Bool
   mut record_reads : Option[Map[String, Bool]]
@@ -82,6 +87,13 @@ struct ChooseModelsMade {
   list : Array[base_codec::Json]
 }
 
+struct ChooseLentMade {
+  profile_json : String
+  minute : Int64
+  lang : String
+  list : Array[base_codec::Json]
+}
+
 fn ChooseState::new() -> ChooseState {
   ChooseState::{
     drafts: Map::new(),
@@ -96,8 +108,10 @@ fn ChooseState::new() -> ChooseState {
     next: Map::new(),
     auto_recent: Map::new(),
     auto_shown: Map::new(),
+    placements: Map::new(),
     checked: Map::new(),
     models_made: Map::new(),
+    lent_made: Map::new(),
     models_runs: 0,
     touched: false,
     record_reads: None,
@@ -129,8 +143,10 @@ fn ChooseState::clear(self : ChooseState) -> Unit {
   self.next.clear()
   self.auto_recent.clear()
   self.auto_shown.clear()
+  self.placements.clear()
   self.checked.clear()
   self.models_made.clear()
+  self.lent_made.clear()
   self.touched = true
 }
 
@@ -178,9 +194,11 @@ fn ChooseState::drop_workspace(self : ChooseState, ws : String, stations : Array
   }
   maps_drop(choose_keys_where(self.adding, fn(k : String) -> Bool { of_ws(present::mn_split(k, 1)[0]) }), fn(k : String) -> Unit { self.adding.remove(k) })
   maps_drop(choose_keys_where(self.checked, fn(k : String) -> Bool { of_ws(present::mn_split(k, 1)[0]) }), fn(k : String) -> Unit { self.checked.remove(k) })
+  maps_drop(choose_keys_where(self.lent_made, fn(k : String) -> Bool { of_ws(present::mn_split(k, 1)[0]) }), fn(k : String) -> Unit { self.lent_made.remove(k) })
   self.next.remove(ws)
   self.auto_recent.remove(ws)
   self.auto_shown.remove(ws)
+  maps_drop(choose_keys_where(self.placements, fn(k : String) -> Bool { match self.placements.get(k) { Some(p) => of_ws(p.station); None => false } }), fn(k : String) -> Unit { self.placements.remove(k) })
   self.touched = true
 }
 
@@ -1261,20 +1279,7 @@ fn ClientCore::choose_stations_for_models(self : ClientCore, scope_ws : String) 
       base_codec::Json::Null
     } else {
       match self.overview_profiled(station) {
-        Some(prof) =>
-        match present::cj_get(prof, "profiles") {
-          Some(base_codec::Json::Arr(ps)) => {
-            let shown : Array[base_codec::Json] = []
-            for j in 0..<ps.length() {
-              shown.push(choose_profile_shown(ps[j], self.lang))
-            }
-            base_codec::json_obj([
-              ("sharing", base_codec::json_bool(present::cj_true(prof, "sharing"))),
-              ("profiles", base_codec::json_arr(shown)),
-            ])
-          }
-          _ => base_codec::Json::Null
-        }
+        Some(prof) => project_borrow_overview(prof)
         None => base_codec::Json::Null
       }
     }
@@ -1324,5 +1329,42 @@ fn ClientCore::choose_models_of(self : ClientCore, addr : String, raw : base_cod
   }
   let list = present::station_models(served, now, self.lang)
   self.choose.models_made.set(key, ChooseModelsMade::{ raw, of, minute, lang: self.lang, list })
+  list
+}
+
+/// Cached single-profile lent models for `borrowable_options` (`models.ts` `lentModels`), keyed by
+/// `(station, profile id, fresh model signature)` and validated by `(minute, lang, projected profile JSON)`.
+fn ClientCore::choose_lent_models(
+  self : ClientCore,
+  station : String,
+  overview : base_codec::Json,
+  profile : base_codec::Json,
+  fresh : Array[String],
+) -> Array[base_codec::Json] {
+  let now = self.choose_now()
+  let minute = now / 60000L
+  let pid = match cj_string(profile, "id") {
+    Some(s) => s
+    None => ""
+  }
+  let key = station + "\u{1}" + pid + "\u{1}" + present::mn_join(fresh, "\u{2}")
+  let profile_json = base_codec::json_stringify(profile)
+  match self.choose.lent_made.get(key) {
+    Some(m) => if m.minute == minute && m.lang == self.lang && m.profile_json == profile_json {
+      return m.list
+    }
+    None => ()
+  }
+  self.choose.models_runs += 1
+  let list = present::station_models(
+    present::cj_with(overview, "profiles", base_codec::json_arr([present::cj_with(profile, "models", present::ch_str_arr(fresh))])),
+    now,
+    self.lang,
+    include_accounts=false,
+  )
+  if self.choose.lent_made.length() >= 1024 {
+    self.choose.lent_made.clear()
+  }
+  self.choose.lent_made.set(key, ChooseLentMade::{ profile_json, minute, lang: self.lang, list })
   list
 }

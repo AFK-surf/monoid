@@ -3,6 +3,7 @@ import "cellbuf"
 import "input"
 import "unicode_linebreak"
 import "unicode_segment"
+import "unicode_width"
 
 pub struct Document {
   pub mut title : String
@@ -47,7 +48,7 @@ fn doc_windows(line : String, width : Int) -> Array[(Int, Int)] {
       }
       opportunity = opportunity + 1
     }
-    let size = cellbuf::width(g)
+    let size = unicode_width::grapheme_width(g)
     if at > line_start && col_at + size - col_start > width {
       let usable = recent > line_start && col_at + size - col_break <= width
       let end = if usable { recent } else { at }
@@ -153,7 +154,7 @@ pub fn Document::render(self : Document, buf : cellbuf::ScreenBuf, area : cellbu
           let style = if hit >= 0 && byte >= hit && byte < hit + self.query.length() { selected }
           else if tone_at < ranges.length() { ranges[tone_at].style } else { cellbuf::Style::plain() }
           let next = buf.draw(x, content.y + y, content.right(), clean_display(g), surface_style(style, light))
-          if next == x && cellbuf::width(g) > 0 { break }
+          if next == x && unicode_width::grapheme_width(g) > 0 { break }
           x = next
           absolute = absolute + utf16_units(g)
           byte = byte + g.length()

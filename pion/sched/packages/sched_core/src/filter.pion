@@ -206,7 +206,24 @@ pub fn Ctx::chat_target_ok(self : Ctx, t : Target, tier : Tier, tols : Array[Tol
   true
 }
 
-///| What keeps an account from any target, whatever its runtime: excluded by the request, its model not served, an
+///| Whether an account does not serve `model`. Names compare exactly as given: the driver's `model_key` folding and
+///| its Antigravity and Devin variants are not repeated here. Turned off (`disabledModels`) by its name or, for a
+///| context variant (`claude-opus-5-5[1m]`), by its base before the first `[` (the driver's
+///| `profile_model_disabled_for`); else, where it lists `models`, not listed by its own name (a listed base never
+///| serves its variant). Turned off wins over listed.
+fn model_refused(a : Account, model : String) -> Bool {
+  if has_str(a.disabled_models, model) {
+    return true
+  }
+  let bracket = model.index_of("[")
+  if bracket >= 0 && has_str(a.disabled_models, model.slice(0, bracket)) {
+    return true
+  }
+  a.models.length() > 0 && !has_str(a.models, model)
+}
+
+///| What keeps an account from any target, whatever its runtime: excluded by the request, its model not served
+///| (`model_refused`), an
 ///| untolerated `NoSchedule` taint of its own, its circuit open, its quota spent, its global session cap reached
 ///| (`at_cap_blocks`: at the cap for a new session; otherwise only past it, for a session already counted), or
 ///| metered where the tier takes none.
@@ -214,7 +231,7 @@ pub fn Ctx::account_blocker(self : Ctx, a : Account, tier : Tier, tols : Array[T
   if has_str(self.req.excluded, a.profile_id) || has_str(self.req.excluded, a.id) {
     return ("EXCLUDED_PROFILE", a.profile_id + " is excluded by the request")
   }
-  if self.req.model != "" && a.models.length() > 0 && !has_str(a.models, self.req.model) {
+  if self.req.model != "" && model_refused(a, self.req.model) {
     return ("MODEL_UNSUPPORTED", a.id + " does not serve " + self.req.model)
   }
   match untolerated(a.taints, tols, self.now) {
@@ -361,10 +378,16 @@ pub fn Ctx::constraints_blocker(self : Ctx, t : Target, a : Option[Account], cs 
   pass()
 }
 
-///| Hardware and placement filters of a compute task: a station or rig, awake (or sleeping where the tier wakes),
-///| taints tolerated, and what `require` asks of its OS, architecture, GPU, memory, disk, cores (its CPUs and its
-///| slots both), screen and labels.
-pub fn Ctx::task_hardware_ok(self : Ctx, t : Target, tier : Tier, tols : Array[Toleration], cs : Array[(String, Program)]) -> Bool {
+///| Hardware and placement filters of a compute task: a station, rig or sandbox, awake (or sleeping where the tier
+///| wakes), taints tolerated, and what `require` asks of its OS and architecture (by `canon_os` and `canon_arch`,
+///| whichever word each side says), GPU, memory, disk, cores (its CPUs and its slots both), screen and labels.
+///| A sandbox takes only a task that asks for one (`sandbox_asked`, in the branch's `pool`); one it was not asked for
+///| is no place the task may run at all, said in the trace (`note`) and never counted in the spillover reason.
+pub fn Ctx::task_hardware_ok(self : Ctx, t : Target, tier : Tier, pool : String, tols : Array[Toleration], cs : Array[(String, Program)]) -> Bool {
+  if t.kind == "sandbox" && !self.sandbox_asked(t, pool) {
+    self.note(t.id, "", tier.name, "TARGET_KIND", t.id + " is a sandbox: no GPU, label, pool or name asks for it")
+    return false
+  }
   let (code, detail) = self.task_hardware_blocker(t, tier, tols, cs)
   if code != "" {
     self.refuse(t.id, "", tier.name, code, detail)
@@ -373,8 +396,35 @@ pub fn Ctx::task_hardware_ok(self : Ctx, t : Target, tier : Tier, tols : Array[T
   true
 }
 
+///| Whether a task asks for a sandbox `t` may be (a Colab VM woken for it costs its accounts' quota, another holds
+///| none of the station's checkouts): it names it, requires a GPU or labels, or the branch's pool names its sandboxes
+///| (by `members`, which hold `t`, by `labels`, or by an `expr` that says "sandbox"). A pool of every target, or of
+///| every Linux one, asks for none.
+fn Ctx::sandbox_asked(self : Ctx, t : Target, pool : String) -> Bool {
+  let labels = match jget(self.req.require, "labels") {
+    Some(form::Json::Obj(e)) => e.length() > 0
+    _ => false
+  }
+  if t.id == self.req.explicit_station || jbool(self.req.require, "gpu", false) || labels {
+    return true
+  }
+  let mut i = 0
+  while pool != "" && i < self.policy.pools.length() {
+    let p = self.policy.pools[i]
+    if p.name == pool {
+      let named = match p.labels {
+        form::Json::Obj(e) => e.length() > 0
+        _ => false
+      }
+      return p.has_members || named || p.expr.contains("sandbox")
+    }
+    i = i + 1
+  }
+  false
+}
+
 fn Ctx::task_hardware_blocker(self : Ctx, t : Target, tier : Tier, tols : Array[Toleration], cs : Array[(String, Program)]) -> (String, String) {
-  if t.kind != "station" && t.kind != "rig" {
+  if t.kind != "station" && t.kind != "rig" && t.kind != "sandbox" {
     return ("TARGET_KIND", t.id + " is a " + t.kind)
   }
   if t.wake == "offline" {
@@ -389,11 +439,11 @@ fn Ctx::task_hardware_blocker(self : Ctx, t : Target, tier : Tier, tols : Array[
   }
   let r = self.req.require
   let os = jstr(r, "os", "")
-  if os != "" && t.os != os {
+  if os != "" && canon_os(t.os) != canon_os(os) {
     return ("REQUIRE_OS", "needs " + os + ", " + t.id + " runs " + t.os)
   }
   let arch = jstr(r, "arch", "")
-  if arch != "" && t.arch != arch {
+  if arch != "" && canon_arch(t.arch) != canon_arch(arch) {
     return ("REQUIRE_ARCH", "needs " + arch + ", " + t.id + " is " + t.arch)
   }
   if jbool(r, "gpu", false) && !t.gpu {
@@ -439,7 +489,8 @@ fn Ctx::task_hardware_blocker(self : Ctx, t : Target, tier : Tier, tols : Array[
 ///| Why a task that fits a target's hardware cannot start there now: "person" or "screen" (its screen is held),
 ///| "memory" (critical pressure), "cpu_slots" (fewer free slots than it needs), "queue_head" (the slots are free but
 ///| promised to tasks queued before it: `queuedTasks`, or free less `reservedCpuSlots` short of it), or "" (it can
-///| start now). A sleeping target's slots are all free.
+///| start now). A sleeping target's slots are all free, and a sandbox that says none keeps its own (a Colab account's
+///| leases, a VM's own queue).
 pub fn Ctx::task_blocker(self : Ctx, t : Target) -> String {
   if jbool(self.req.require, "screen", false) && t.screen_held_by != "" {
     return if t.screen_held_by == "person" { "person" } else { "screen" }
@@ -447,7 +498,7 @@ pub fn Ctx::task_blocker(self : Ctx, t : Target) -> String {
   if t.mem_pressure == "critical" {
     return "memory"
   }
-  if t.wake == "sleeping" {
+  if t.wake == "sleeping" || (t.kind == "sandbox" && !t.has_cpu_slots && t.cpu_slots <= 0.0) {
     return ""
   }
   if t.free_cpu_slots < self.req.cpus {

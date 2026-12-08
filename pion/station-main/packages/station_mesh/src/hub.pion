@@ -29,8 +29,10 @@ pub let HUB_PING_MS : Int64 = 25000L
 /// A serverless station idle this long asks to sleep.
 pub let HUB_IDLE_MS : Int64 = 300000L
 
+/// (`scheduling_policy`: each full station's record of the workspace policy it keeps, station-host hub_sched.pion.
+/// A frame whose item is of a kind not named here is dropped whole, a sync's answer with it.)
 pub let HUB_STATE_KINDS : Array[String] = [
-  "lock", "person", "bodies", "ways", "marks", "scope", "relays", "memory", "describe", "life",
+  "lock", "person", "bodies", "ways", "marks", "scope", "relays", "memory", "describe", "life", "scheduling_policy",
 ]
 
 pub fn hub_is_state_kind(k : String) -> Bool {
@@ -143,7 +145,12 @@ pub enum HubFailure {
   Other
 }
 
-pub fn hub_failure_route(code : String, method : String, fallback : Bool) -> HubFailure {
+/// Whether an `ask.err` error string reports a peer reply that exceeded the hub's frame cap.
+pub fn hub_is_reply_too_large(why : String) -> Bool {
+  station_common::str_has_prefix(why, "a reply of ") && station_common::str_contains(why, " bytes is past the hub's ")
+}
+
+pub fn hub_failure_route(code : String, method : String, fallback : Bool, why~ : String = "") -> HubFailure {
   if code == "refused" {
     return HubFailure::Refused
   }
@@ -153,7 +160,7 @@ pub fn hub_failure_route(code : String, method : String, fallback : Bool) -> Hub
   if code == "no_link" || code == "sleeping" {
     return if hub_is_tell(method) { HubFailure::Tell } else { HubFailure::NoLink }
   }
-  if code == "too_large" || code == "hub_down" {
+  if code == "too_large" || code == "hub_down" || (code == "error" && hub_is_reply_too_large(why)) {
     return if fallback { HubFailure::Iroh } else { HubFailure::NoLink }
   }
   HubFailure::Other

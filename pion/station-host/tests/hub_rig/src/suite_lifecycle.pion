@@ -152,7 +152,9 @@ fn suite_actor_card_state(w : World) -> Unit {
 // watch: true with active watch job re-arms without waking agent until watch job stops.
 fn suite_waiting_progress(w : World) -> Unit {
   scope(w, fn(s : Scope) -> Unit {
-    let rig = HubTestRig::start(w, s)
+    // Keep virtual monotonic time far above real OS uptime so any raw `clock_monotonic_us()` leak
+    // in waiting-timer arming/polling fails deterministically instead of only on fresh CI VMs.
+    let rig = HubTestRig::start(w, s, initial_mono_ms=1000000000000L)
     let (key, tid) = rig.open_chat(runtime="claude", title="wait-prog")
     rig_assert(rig.send_message(tid, "kick off").status == 200, "send kick off")
     let t1 = rig.wait_turn()

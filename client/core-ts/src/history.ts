@@ -577,6 +577,13 @@ function body(text: string, openEnd: number, closeTag: string): [string, number]
   return [inner.endsWith("\n") ? inner.slice(0, -1) : inner, at + closeTag.length];
 }
 
+/// The station's `<workspace-projects>` header (station/src/sessions/projects.ts `formatWorkspaceProjectsDelta`, put
+/// first by actor.ts `handedWithChoices`): tags on lines of their own around `JSON.stringify`'d names, so a closing tag
+/// inside a name is never one. It runs to the end unclosed only where the station clipped the prompt (`CLIPPED`); prose
+/// naming the tag stays.
+const WORKSPACE_PROJECTS =
+  /(?:^|\n)<workspace-projects>(?:(?:\n[\s\S]*?)?\n<\/workspace-projects>|[^\n]*<\/workspace-projects>|\n[\s\S]*\n… \(\d+ more characters\)$)(\n|$)/g;
+
 /// Splits a prompt still.fail built into the chat messages it carried and still.fail's own words around them.
 export function parsePrompt(text: string): [Sourced[], string] {
   const messages: Sourced[] = [];
@@ -643,6 +650,7 @@ export function parsePrompt(text: string): [Sourced[], string] {
   rest += second.slice(at);
   const note = rest
     .replace(/<card-state\b[^>]*>[\s\S]*?(?:<\/card-state>|$)/g, "")
+    .replace(WORKSPACE_PROJECTS, "$1")
     .replace(/^\[Delivered at [^\n]+\]\n?/gm, "")
     .split("\n")
     .filter((l) => !(l.startsWith("(Thread ") && l.endsWith(")") && l.includes(" had messages before you were brought in;")))

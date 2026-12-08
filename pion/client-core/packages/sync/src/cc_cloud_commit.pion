@@ -766,7 +766,11 @@ pub fn ClientCore::commit_cloud_workspace(
   } else if exit_safe_cloud {
     let next_ag = (self.auth.workspace_auth_gen(ws.id) + 1).to_int64()
     let keep_pending = self.membership.exit_safe_mode_pending_auth(ws.id, next_ag)
+    let gen_from = self.auth.workspace_auth_gen(ws.id)
     let _ = self.auth.bump_workspace(ws.id, dependent_workspaces=self.vault_dependents(ws.id))
+    // (the cloud's word that safe mode is off, a lock held here off already: no trust taken, as a lock's own `disable`
+    // held moved it, so a write committed before goes on across it, `note_calm_gen_move`)
+    self.note_calm_gen_move(ws.id, gen_from, self.auth.workspace_auth_gen(ws.id))
     if keep_pending {
       re_fetch_ws_after = true
     } else {

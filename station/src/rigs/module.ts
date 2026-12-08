@@ -402,6 +402,7 @@ export const RigsLive = Layer.effectDiscard(
       });
       tellTimers.set(ws, cancel);
     };
+    yield* Effect.addFinalizer(() => Effect.promise(() => requests.close()));
     yield* Effect.addFinalizer(() => Effect.sync(() => {
       for (const cancel of tellTimers.values()) cancel();
       tellTimers.clear();

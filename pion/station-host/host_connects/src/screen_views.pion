@@ -86,12 +86,12 @@ pub fn ScreenViews::join(self : ScreenViews, screen : String, viewer : ScreenRea
   for key in held.keys() { if held[key] <= now { let _ = held.remove(key) } }
   let own = screen_hold_key(screen,viewer.device)
   if taken { let _ = held.remove(own) }
-  let mut control = asked && !held.contains(own)
-  if control {
+  let mut control = asked && (agent || !held.contains(own))
+  if control && !agent {
     for old in views.keys() {
       let active = views[old]
-      if active.screen == screen && active.view.ended.load() == 0 && active.view.control.load() == 1 && active.viewer.device != viewer.device && (agent || !active.agent) {
-        if taken && !agent { let _ = yield_screen_view(views,held,active,viewer.name) }
+      if active.screen == screen && active.view.ended.load() == 0 && active.view.control.load() == 1 && active.viewer.device != viewer.device && !active.agent {
+        if taken { let _ = yield_screen_view(views,held,active,viewer.name) }
         else { control = false }
       }
     }

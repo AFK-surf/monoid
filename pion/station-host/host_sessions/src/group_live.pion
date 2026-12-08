@@ -290,6 +290,33 @@ fn apply_connect_stop_in_db(
   }
 }
 
+// A group connect's new session kept: its run with its model and effort (its connect's where it binds them) and the
+// accounts it keeps to and whether to one (what a later change of account stays within; none and unpinned with no
+// scheduling policy in force, as before).
+fn group_session_made(t : sql_db::Db, key : String, connect_id : String, of_scope : String, channel : String, author : String, run : InboundRun, workspace : String, token : String, now : Int64, ws : base_codec::Json) -> Result[Unit, sql_db::SqlError] {
+  let _ = t.run(
+    "INSERT INTO sessions(key,connect,scope,title,created_by,runtime,profile,model,effort,workspace,token,created_at,last_active_at,ws,profiles,profile_pinned) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?15,?9,?10,?11,?11,?12,?13,?14)",
+    [
+      base_codec::json_str(key),
+      base_codec::json_str(connect_id),
+      base_codec::json_str(of_scope),
+      base_codec::json_str(channel),
+      base_codec::json_str(author),
+      base_codec::json_str(run.runtime),
+      base_codec::json_str(run.profile),
+      match run.model { Some(m) => base_codec::json_str(m); None => base_codec::json_null() },
+      base_codec::json_str(workspace),
+      base_codec::json_str(token),
+      sql_db::int64_to_json(now),
+      ws,
+      run.profiles,
+      base_codec::json_int(if run.pinned { 1 } else { 0 }),
+      run.effort,
+    ],
+  )?
+  Ok(())
+}
+
 fn handle_group_inbound_message(
   w : World,
   db : sql_db::Db,
@@ -310,6 +337,11 @@ fn handle_group_inbound_message(
   quoted_files_json : String,
   bind_runtime : String,
   bind_profile : String,
+  // (a new chat's run where the workspace's scheduling policy is in force, kept to the accounts its connect binds, or
+  // why none may run it here: connect_account_sched.pion `connect_account_of`; none given, as with no policy)
+  account : Option[(String, Option[String], String, String, Option[String]) -> Result[InboundRun, String]] = None,
+  // (the chat it made, where it made one)
+  made~ : Array[String] = [],
 ) -> Result[Bool, String] {
   let (target_ws, live_mode, live_require_mention) = verify_group_connect_scope(w, data, connect_id, connect_ws, server, key_hex)?
   let (channel, thread_ts) = host_connects::group_thread_of(space, topic)
@@ -468,31 +500,17 @@ fn handle_group_inbound_message(
       }
     }
     if wanted && !exists {
-      let (rt, prof, model_opt) = resolve_connect_profile(data, bind_runtime, bind_profile)
+      let usual = resolve_connect_profile(data, bind_runtime, bind_profile)
+      let run = match account {
+        Some(pick) => match pick(connect_id, target_ws, usual.0, usual.1, usual.2) { Ok(run) => run; Err(e) => return Err(reject(CONNECT_REFUSED + e)) }
+        None => InboundRun::{ runtime: usual.0, profile: usual.1, profiles: base_codec::json_null(), pinned: false, model: usual.2, effort: base_codec::json_null() }
+      }
       let token = match station_sys::random_hex(32) { Ok(s) => s; Err(e) => return Err(reject(e)) }
       let wd = data + "/sessions/" + sanitize_path_segment(connect_id) + "/" + sanitize_path_segment(target_key) + "/workspace"
       if !station_sys::mkdir_p(wd) { return Err(reject("could not create group workspace")) }
-      let mval = match model_opt { Some(m) => base_codec::json_str(m); None => base_codec::json_null() }
-      let at = sql_db::int64_to_json(now)
       // P2-1: normal thread sessions use scope='thread'; single-session uses scope='all' (hub.ts:1758).
-      let scope_val = if single { "all" } else { "thread" }
-      let _ = t.run(
-        "INSERT INTO sessions(key,connect,scope,title,created_by,runtime,profile,model,effort,workspace,token,created_at,last_active_at,ws) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,NULL,?9,?10,?11,?11,?12)",
-        [
-          base_codec::json_str(target_key),
-          base_codec::json_str(connect_id),
-          base_codec::json_str(scope_val),
-          base_codec::json_str(channel),
-          base_codec::json_str(author),
-          base_codec::json_str(rt),
-          base_codec::json_str(prof),
-          mval,
-          base_codec::json_str(wd),
-          base_codec::json_str(token),
-          at,
-          ws_json,
-        ],
-      )?
+      group_session_made(t, target_key, connect_id, if single { "all" } else { "thread" }, channel, author, run, wd, token, now, ws_json)?
+      made.push(target_key)
       if single {
         let _ = t.run(
           "INSERT OR REPLACE INTO bindings(connect,session_key) VALUES(?1,?2)",
@@ -571,6 +589,7 @@ fn dispatch_group_local_inbound_cb(
   on_delivered : Option[(World) -> Unit] = None,
 ) -> Result[String, String] {
   let (ch, tts) = host_connects::group_thread_of(gl.space, gl.topic)
+  let made : Array[String] = []
   let fwd_ev = host_connects::ConnectInboundEvent::{
     kind: "group", connect_id: gl.connect_id, workspace: gl.cws, surface: "group:" + gl.connect_id,
     channel: ch, thread_ts: tts, message_ts: gl.ts, author: gl.author, text: gl.text, attachments: None,
@@ -580,14 +599,15 @@ fn dispatch_group_local_inbound_cb(
   match maybe_forward_connect_inbound(w, db, data, remoting, connects, plane, connect_pool, waits, stop, fwd_ev, quoted=gl.quoted, quoted_text=gl.q_text, quoted_files_json=gl.q_files_j, owner_box=Some(owner.box), groups=Some(owner.group_bridge), local_override=Some(PendingInboundItem::Group(gl))) {
     Handled => Ok("ok")
     ForwardFailed => Err("routed group forward failed")
-    Local => match handle_group_inbound_message(w, db, data, gl.connect_id, gl.cws, gl.server, gl.key_hex, gl.space, gl.topic, gl.ts, gl.author, gl.text, gl.addressed, gl.files_j, gl.quoted, gl.q_text, gl.q_files_j, gl.brt, gl.bprof) {
+    Local => match handle_group_inbound_message(w, db, data, gl.connect_id, gl.cws, gl.server, gl.key_hex, gl.space, gl.topic, gl.ts, gl.author, gl.text, gl.addressed, gl.files_j, gl.quoted, gl.q_text, gl.q_files_j, gl.brt, gl.bprof, account=Some(connect_account_of(w, db, owner)), made~) {
       Ok(delivered) => {
+        for k in made { chat_made(owner, k, clock_now_ms(w)) }
         if delivered {
           match on_delivered { Some(f) => f(w); None => () }
         }
         Ok("ok")
       }
-      Err(e) => Err(e)
+      Err(e) => { connect_refused_told(owner, home_workspace(w, data), fwd_ev, e); Err(e) }
     }
   }
 }

@@ -276,7 +276,7 @@ test "parity(cold-shutdown): worker release_room routes through actor Request::R
   let done_run : Channel[host_http::Reply] = Channel::new(1)
   let ask = RunAsk::{
     caller: host_vault::Caller::{ token: "t", workspace: "ws" },
-    home: "ws", session: key, grant: "g1", command: "echo hi", cwd: "/tmp", under: "", station: "", env: "", seconds: 10L,
+    home: "ws", session: key, grant: "g1", command: "echo hi", cwd: "/tmp", under: "", station: "", env: "", seconds: 10L, req_stop: None, stop_id: 0L,
   }
   let job = GrantJob::Run(ask, box, rooms, "1", host_http::Pending::waiting(done_run))
   job.refuse("mutated")
@@ -286,4 +286,65 @@ test "parity(cold-shutdown): worker release_room routes through actor Request::R
   }
   rooms.end(key)
   box.stop()
+}
+
+test "parity(vault-once-handover): real vault_command pre-enqueue registration cancels queued run on VaultRuns::archived without cancelling other session or door.stop" {
+  let dir = scratch("vault-cmd-pre-enqueue")
+  let db = match sql_db::Db::attach(":memory:") { Ok(d) => d; Err(e) => panic("db: " + e.message) }
+  debug_assert(
+    db.exec(
+      "CREATE TABLE sessions (key TEXT PRIMARY KEY, workspace TEXT NOT NULL, archived_at INTEGER);" +
+      "INSERT INTO sessions(key, workspace, archived_at) VALUES('s-a', '" + dir + "', NULL);" +
+      "INSERT INTO sessions(key, workspace, archived_at) VALUES('s-b', '" + dir + "', NULL);",
+    ).is_ok(),
+    "seed sessions table",
+  )
+  let door_stop = host_runtime::CancelToken::new()
+  let box_res : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(8)
+  let box = match box_res { Ok(b) => b; Err(e) => panic("box: " + e) }
+  let rooms = RoomUses::new()
+  let stops = VaultStopBook::new()
+  let waits = WaitPool::new(1, 8)
+  let pool = WaitPool::new(1, 8)
+  let args = match base_codec::json_parse("{\"grant\":\"g-once\",\"command\":\"echo hi\"}") { Ok(j) => j; Err(e) => panic(e) }
+  let done_a : Channel[host_http::Reply] = Channel::new(1)
+  let done_b : Channel[host_http::Reply] = Channel::new(1)
+
+  // Submit both requests through production vault_command(..., stops=Some(stops)) while pool has no worker yet (stays queued).
+  match vault_command(None, waits, pool, box, rooms, "secret_run", db, "", "s-a", "tok-a", Some("ws"), args, base_codec::json_int(1), host_http::Pending::waiting(done_a), stops=Some(stops), home_override="ws") {
+    Ok(_) => ()
+    Err(e) => panic("vault_command s-a failed: " + e)
+  }
+  match vault_command(None, waits, pool, box, rooms, "secret_run", db, "", "s-b", "tok-b", Some("ws"), args, base_codec::json_int(2), host_http::Pending::waiting(done_b), stops=Some(stops), home_override="ws") {
+    Ok(_) => ()
+    Err(e) => panic("vault_command s-b failed: " + e)
+  }
+
+  // Cancel s-a via VaultStopBook::cancel_session (called by VaultRuns::archived) while BOTH requests are still queued in pool.
+  let _ = stops.cancel_session("s-a")
+
+  // Inspect both queued jobs from pool.queue: s-a's per-request token MUST already be cancelled, s-b & door_stop MUST stay active.
+  let job_a = match pool.queue.try_recv() { Ok(Some(Grant(Run(a, _, _, _, _)))) => a; _ => panic("expected queued Grant::Run for s-a") }
+  let job_b = match pool.queue.try_recv() { Ok(Some(Grant(Run(b, _, _, _, _)))) => b; _ => panic("expected queued Grant::Run for s-b") }
+  debug_assert(job_a.session == "s-a" && job_b.session == "s-b", "queued sessions match")
+  let tok_a = match job_a.req_stop { Some(t) => t; None => panic("missing req_stop on s-a") }
+  let tok_b = match job_b.req_stop { Some(t) => t; None => panic("missing req_stop on s-b") }
+  debug_assert(host_runtime::cancelled(tok_a), "queued s-a token cancelled by VaultStopBook::cancel_session before worker start")
+  debug_assert(!host_runtime::cancelled(tok_b), "other session s-b token remains active")
+  debug_assert(!host_runtime::cancelled(door_stop), "station door_stop remains active")
+
+  // Cancelling s-b cancels s-b's token too, still leaving door_stop untouched.
+  let _ = stops.cancel_session("s-b")
+  debug_assert(host_runtime::cancelled(tok_b), "s-b token cancelled by VaultStopBook::cancel_session")
+  debug_assert(!host_runtime::cancelled(door_stop), "door_stop still active after all session archives")
+
+  stops.end("s-a", job_a.stop_id)
+  stops.end("s-b", job_b.stop_id)
+  rooms.end("s-a")
+  rooms.end("s-b")
+  waits.stop()
+  pool.stop()
+  box.stop()
+  db.close()
+  let _ = host_upkeep::remove_tree_under_root(station_sys::tmpdir(), dir)
 }

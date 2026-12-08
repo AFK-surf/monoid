@@ -136,49 +136,60 @@ fn outbox_uploads_node(v : view::View, here : MessageNodeHere, out : () -> Optio
 /// or, refused as it is, 编辑 (its words back in the composer, the entry dropped); then 删除, not where it may be the
 /// station's already (`unsure`). Each turning while the
 /// core does it, red a moment where that failed (the core's doing, as it says it now), none pressed while one is done,
-/// 重试 and 编辑 not while the chat's station is not reached.
+/// 重试 not while the chat's station is not reached; 编辑 either way, and for one that failed otherwise too.
 fn outbox_unsent_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, o : () -> sfbase::Outgoing) -> Unit {
   let on = fn() { [("station", here.station), ("id", o().id)] }
   let retrying = fn() { sfbase::core_doing(src, ["chat.retry"], on()) }
   let dropping = fn() { sfbase::core_doing(src, ["chat.discard"], on()) }
   let busy = fn() { retrying() || dropping() }
   let locked = fn() { (here.view)().offline }
+  // (why it did not go, in its row's own words where the core says why: read on a touch screen too, where no pointer
+  // brings a tip)
   let why = fn() {
     let now = o()
-    if now.error != "" {
+    if now.error == "" {
+      sf::t("web-main.chat.unsent")
+    } else if now.refused {
       sf::t("web-main.draft.notSent", args=[("error", now.error)])
     } else {
-      sf::t("web-main.chat.notSent")
+      // (未发送 still its first word, as with no reason known: then why)
+      sf::t("web-main.chat.unsentWhy", args=[("error", now.error)])
     }
+  }
+  // (taken back to be written again: whatever way it did not go, reached or not, its words, quotes and the files the
+  // station has back in the composer)
+  let edit_node = fn(p : view::View) {
+    unsent_button_node(p, here.tips, "edit", sf::t("common.edit"), fn() { !busy() }, fn() { false }, fn() { Option::None }, fn() {
+      let now = signals::untracked(o)
+      outbox_edit(src, here.station + ":" + here.session, now, fn() {
+        outbox_node_call(p, src, here, "chat.discard", now.id)
+      })
+    })
   }
   v.box(fn(row) {
     sf::style_node(row, fn() { unsent_row() }, loc="src/sfpages/message_outbox_node.pion@stillfail")
+    // (its words leave the row's end to its buttons where the row is short of room, on lines of their own)
+    row.wraps(.Is(Some(ui::Space::S1.px())), loc="src/sfpages/message_outbox_node.pion@stillfail") |> ignore
     row.box(fn(note) {
       sf::style_node(note, fn() { unsent_note() }, loc="src/sfpages/message_outbox_node.pion@stillfail")
+      note.shrink(.Is(1.0), loc="src/sfpages/message_outbox_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/message_outbox_node.pion@stillfail") |> ignore
       sf::icon_node(note, "info", unsent_icon, .By(fn() { sf::theme().p.red }), loc="src/sfpages/message_outbox_node.pion@stillfail") |> ignore
-      sf::words_node(note, fn() {
-        let now = o()
-        if now.refused && now.error != "" {
-          sf::t("web-main.draft.notSent", args=[("error", now.error)])
-        } else {
-          sf::t("web-main.chat.unsent")
-        }
-      }, fn() { unsent_words }, loc="src/sfpages/message_outbox_node.pion@stillfail")
-      |> ignore
+      sf::words_node(note, why, fn() { unsent_words }, loc="src/sfpages/message_outbox_node.pion@stillfail") |> ignore
       sf::tip_node(here.tips, note, why) |> ignore
     }, loc="src/sfpages/message_outbox_node.pion@stillfail")
     |> ignore
-    row.pick(fn() { o().refused }, fn(p, refused) {
+    // (refused as it is, a file this station does not have: only taken back; else sent again or taken back, but one
+    // that may be the station's already, which taken back would then be said twice)
+    row.pick(fn() { (o().refused, o().unsure) }, fn(p, how) {
+      let (refused, unsure) = how
       if refused {
-        // refused as it is (a file this station does not have): its words back in the composer, to be sent anew
-        unsent_button_node(p, here.tips, "edit", sf::t("common.edit"), fn() { !locked() && !busy() }, fn() { false }, fn() { Option::None }, fn() {
-          let now = signals::untracked(o)
-          outbox_edit(src, here.station + ":" + here.session, now, fn() {
-            outbox_node_call(p, src, here, "chat.discard", now.id)
-          })
-        })
+        edit_node(p)
       } else {
+        p.row(.Is(true), loc="src/sfpages/message_outbox_node.pion@stillfail").gap(.Is(ui::Space::SPx.px()), loc="src/sfpages/message_outbox_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/message_outbox_node.pion@stillfail") |> ignore
         unsent_button_node(p, here.tips, "retry", sf::t("common.retry"), fn() { !locked() && !busy() }, retrying, fn() { sfbase::core_failed(src, ["chat.retry"], on()) }, fn() { outbox_node_call(p, src, here, "chat.retry", signals::untracked(o).id) })
+        if !unsure {
+          edit_node(p)
+        }
       }
     }, loc="src/sfpages/message_outbox_node.pion@stillfail")
     // (one that may be the station's already is only sent again: deleted here it would not be unsaid there)

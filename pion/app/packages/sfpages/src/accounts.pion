@@ -169,6 +169,7 @@ pub fn profile_node(v : view::View, core : settings::Core, here : () -> settings
 
   let s = fn() { settings::station_of(core, here(), address) }
   let o = fn() { settings::field(s(), "overview") }
+  let ws = settings::workspace_of(address)
   // (shown in a pane by a press that asked what it reads (sfbase's show_answered): what it asked let go once this first
   // build has read it)
   sfbase::shown_read(sfbase::profile_shown_at(address, id))
@@ -183,14 +184,53 @@ pub fn profile_node(v : view::View, core : settings::Core, here : () -> settings
       0
     } else if collections::arr_iter(settings::items(o(), "profiles")).any(fn(p) { settings::text(Some(p), "id") == id }) {
       1
+    } else if sfbase::profile_move_holding(ws, .Profile(address, id)) is Some(_) {
+      // (moved: gone from where it was, or not yet listed where it went, as the two stations' overviews come)
+      0
     } else {
       2
     }
   }
+  // (a move answered whose account the workspace's list has where it went under an id this page is not: that page in
+  // its place, its move told the id; read only while a move holds it)
+  let follow = fn() -> Option[(Int, settings::Route)] {
+    match sfbase::profile_move_holding(ws, .Profile(address, id)) {
+      Some(m) if m.landed => {
+        let items = settings::items((core.topic)("profiles", collections::ordered_map_from_array([("scope", codec::Json::String(ws))])).get().value, "items")
+        match sfbase::profile_move_find_in_list(items, m) {
+          Some(r) if r != settings::Route::Profile(address, id) => Some((m.seq, r))
+          _ => Option::None
+        }
+      }
+      _ => Option::None
+    }
+  }
+  v.reacts(follow, fn(found_at) {
+    match found_at {
+      Some((seq, .Profile(to, next_id))) => ui::after_drawn_frame(fn() {
+        if !v.alive() {
+          return
+        }
+        sfbase::profile_move_land(seq, next_id)
+        if !profile_moved_to(ws, .Profile(address, id), .Profile(to, next_id)) {
+          sfbase::profile_move_clear(seq)
+        }
+      })
+      _ => ()
+    }
+  })
   v.grow(.Is(1.0), loc="src/sfpages/accounts.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/accounts.pion@stillfail") |> ignore
   v.pick(at_once=true, found, fn(p, what) {
     match what {
-      1 => profile_found_node(p, core, here, s, address, id, on_back, frame, said, width, tips, stint)
+      1 => {
+        // (drawn where a move went: what held it there let go)
+        ui::after_drawn_frame(fn() {
+          if v.alive() {
+            sfbase::profile_move_finish_at(address, id)
+          }
+        })
+        profile_found_node(p, core, here, s, address, id, on_back, frame, said, width, tips, stint)
+      }
       2 =>
       sf::page_node(p, fn() { "Profile" }, on_back=on_back, frame=frame, said?=said, width?=width, tips?=tips, fn() { ["none"] }, fn(b, _) {
         sf::page_note_node(b, fn() { sf::t("web-pages.profiles.notFound", args=[("id", id)]) }, loc="src/sfpages/accounts.pion@stillfail")
@@ -1636,8 +1676,12 @@ pub fn login_steps_node(v : view::View, core : settings::Core, job : () -> Optio
               let filled = signals::untracked(filled)
               settings::confirm_claude_auth(signals::untracked(sign_in) == "claude", fn() {
                 if !filled {
-                  ui::clipboard_set(words)
-                  copied.set(true)
+                  // (said only while the code copied is the one shown still)
+                  sfbase::copy_then(words, fn() {
+                    if signals::untracked(code) == words {
+                      copied.set(true)
+                    }
+                  })
                 }
                 (core.open_link)(link)
               })
@@ -2063,7 +2107,7 @@ fn profile_station_rows_node(g : view::View, core : settings::Core, address : St
   let can_move_c = signals::computed(fn(_) { movable_c.get() && !moving() && targets().length() > 0 }, loc="src/sfpages/accounts.pion@stillfail")
   g.show(at_once=true, fn() { has_station_row_c.get() }, fn(x) {
     x.pick(at_once=true, fn() { can_move_c.get() }, fn(r, goes) {
-      sf::link_row_node(r, fn() { sf::t("web-pages.profiles.share.where") }, fn() { move_dialog(core, signals::untracked(s), signals::untracked(p), signals::untracked(targets)) }, note=fn() { if goes { sf::t("web-pages.profiles.share.whereNote") } else { "" } }, value=fn() { station_name_c.get() }, value_cut=true, goes=goes, tail=fn(t) { doing_mark_node(t, moving, fn() { settings::failed_of(core, ["profile.move"], on) }) }, tail_shown=fn() { moving() || settings::failed_of(core, ["profile.move"], on) is Some(_) }, loc="src/sfpages/accounts.pion@stillfail")
+      sf::link_row_node(r, fn() { sf::t("web-pages.profiles.share.where") }, fn() { move_dialog(core, signals::untracked(s), signals::untracked(p), signals::untracked(entry), signals::untracked(targets)) }, note=fn() { if goes { sf::t("web-pages.profiles.share.whereNote") } else { "" } }, value=fn() { station_name_c.get() }, value_cut=true, goes=goes, tail=fn(t) { doing_mark_node(t, moving, fn() { settings::failed_of(core, ["profile.move"], on) }) }, tail_shown=fn() { moving() || settings::failed_of(core, ["profile.move"], on) is Some(_) }, loc="src/sfpages/accounts.pion@stillfail")
     }, loc="src/sfpages/accounts.pion@stillfail")
   }, loc="src/sfpages/accounts.pion@stillfail")
   // A kind of login that cannot be lent yet (the station's `shareable`, absent on one from before) says so in place of
@@ -2150,11 +2194,15 @@ fn profile_station_node(b : view::View, core : settings::Core, address : String,
 ///|
 /// The station an account is on, moved to another (`profile.move`): the others, a row each, picked in a panel (one
 /// away, said so and not picked). A shared one leaves this station a borrowed copy; one not shared is on the other
-/// alone after, its page here gone: back to the list at once, as a deleted one's is, its answer said there.
-fn move_dialog(core : settings::Core, s : Option[codec::Json], p : Option[codec::Json], targets : Array[codec::Json]) -> Unit {
+/// alone after. Either way its page stays where the person reads it, its row there marked moving (or failed, the page
+/// left as it was), and becomes the account's page on the station it went to as that answers (sfbase's
+/// profile_move.pion: held while the two stations' overviews come in either order), never back along the history
+/// nor to the profiles' overview. `entry`: the account whole (its key, its share, the stations it has an id on).
+fn move_dialog(core : settings::Core, s : Option[codec::Json], p : Option[codec::Json], entry : Option[codec::Json], targets : Array[codec::Json]) -> Unit {
   let address = settings::text(s, "station")
   let id = settings::text(p, "id")
   let shared = settings::field(p, "share") is Some(codec::Json::Object(_))
+  let ws = settings::workspace_of(address)
   open_dialog_bare_nodes(sf::t("web-pages.profiles.share.moveTo"), description=sf::t(if shared { "web-pages.profiles.share.moveShared" } else { "web-pages.profiles.share.moveOwn" }, args=[("station", settings::text(s, "name"))]), fn(v, shut) {
     v.box(fn(block) {
       sf::style_node(block, fn() { sf::panel_card_last_node(block) }, loc="src/sfpages/accounts.pion@stillfail")
@@ -2164,16 +2212,56 @@ fn move_dialog(core : settings::Core, s : Option[codec::Json], p : Option[codec:
           let online = settings::flag(xv, "online")
           sf::link_row_node(row, fn() { settings::text(xv, "name") }, fn() {
             shut()
-            if !shared {
-              (core.pop)()
+            let to = settings::text(xv, "id")
+            let to_station = ws + "/" + to
+            // (the id it has there already, where the account is on that station: a shared one's copy)
+            let known = match collections::arr_iter(settings::items(entry, "members")).find_first(fn(m) { settings::text(Some(m), "stationId") == to && settings::text(Some(m), "profileId") != "" }) {
+              Some(m) => settings::text(Some(m), "profileId")
+              None => ""
             }
-            settings::act(core, sf::t("web-pages.profiles.share.move"), "profile.move", settings::obj([("station", settings::str(address)), ("id", settings::str(id)), ("to", settings::str(settings::text(xv, "id")))]), done=sf::t("web-pages.profiles.share.moved", args=[("station", settings::text(xv, "name"))]))
+            let seq = sfbase::profile_move_start(ws, address, id, to_station, account_key=settings::text(entry, "key"), target_id=known)
+            settings::act(core, sf::t("web-pages.profiles.share.move"), "profile.move", settings::obj([("station", settings::str(address)), ("id", settings::str(id)), ("to", settings::str(to))]), done=sf::t("web-pages.profiles.share.moved", args=[("station", settings::text(xv, "name"))]), then=fn(v) {
+              profile_moved(ws, address, id, to_station, seq, settings::text(Some(v), "movedId"), known)
+            }, failed=fn() { sfbase::profile_move_clear(seq) })
           }, value=fn() { if online { "" } else { sf::t("web-pages.stations.offline") } }, chevron=false, goes=online, lead=.LeadLine(fn(l) { sf::state_dot_node(l, fn() { if online { "online" } else { "offline" } }, loc="src/sfpages/accounts.pion@stillfail") }), loc="src/sfpages/accounts.pion@stillfail")
         }, loc="src/sfpages/accounts.pion@stillfail")
       }, loc="src/sfpages/accounts.pion@stillfail")
     }, loc="src/sfpages/accounts.pion@stillfail")
     |> ignore
   })
+}
+
+///|
+/// Move `seq` of the account `id` on `address` answered done: where it went (`to_station`) it is `moved_id`, or what is
+/// known of it where a station from before says none. Its page, still the one read where it was (the profiles' place's
+/// pick, the page on top of the stack), becomes that one in place; one the person has left is left as it is.
+fn profile_moved(ws : String, address : String, id : String, to_station : String, seq : Int, moved_id : String, known : String) -> Unit {
+  // (a station from before says none: the id it was known to have there; none known, its page waits where it is
+  // until the workspace's list has it there, found by its share or key: profile_node's)
+  let next_id = if moved_id != "" { moved_id } else { known }
+  let old_route = settings::Route::Profile(address, id)
+  sfbase::profile_move_land(seq, next_id)
+  // (a page the person has left holds nothing: what is held of it let go now, nothing else would)
+  if next_id != "" {
+    if !profile_moved_to(ws, old_route, settings::Route::Profile(to_station, next_id)) {
+      sfbase::profile_move_clear(seq)
+    }
+  } else if !(sfbase::place_pick.get(sfbase::place_key(ws, "profiles")) == Some(old_route) || sfbase::app.nav.top() == sfbase::Page::Setting(old_route)) {
+    sfbase::profile_move_clear(seq)
+  }
+}
+
+///|
+/// The page of an account moved, read where it was (`old_route`: the profiles' place's pick, the page on top of the
+/// stack), become its page where it went (`next_route`) in place. Whether it was read in either.
+fn profile_moved_to(ws : String, old_route : settings::Route, next_route : settings::Route) -> Bool {
+  let key = sfbase::place_key(ws, "profiles")
+  let picked = sfbase::place_pick.get(key) == Some(old_route)
+  if picked {
+    sfbase::place_pick.put(key, next_route)
+  }
+  let topped = sfbase::replace_page(.Setting(old_route), .Setting(next_route))
+  picked || topped
 }
 
 // ── settings (models, how it runs, key, variables) ──────────────────────

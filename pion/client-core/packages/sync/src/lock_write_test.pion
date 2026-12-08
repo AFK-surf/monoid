@@ -4,6 +4,7 @@
 // the test in debug and release builds alike (`lw_must`, never `debug_assert`).
 
 import "base_codec"
+import "crypto"
 import "effect"
 import "form"
 import "lock"
@@ -34,8 +35,10 @@ fn lw_seed(b : Int) -> Bytes {
 }
 
 fn lw_pub_hex(seed : Bytes) -> String {
-  let (pk, _) = mesh::ed25519_sign(seed, Bytes::new(0))
-  base_codec::hex_encode(pk)
+  match crypto::ed25519_public_key(seed) {
+    Ok(pk) => base_codec::hex_encode(pk)
+    Err(_) => ""
+  }
 }
 
 fn lw_hash(e : form::Json) -> String {
@@ -273,6 +276,104 @@ test "R2 parity: an unprotected station below the lock build floor shows tooOld"
   lw_must(base_codec::json_get(row(LW_ST2), "tooOld").is_none(), "station at the floor can join")
   core.lock_draft_of(LW_WS).probes.set(LW_ST2, "old")
   lw_must(base_codec::json_get(row(LW_ST2), "tooOld") is Some(base_codec::Json::Bool(true)), "an explicit old probe wins over the roster")
+  core.stop()
+}
+
+test "security page rows: the workspace's stations now, a reset one too old told to update, each with its mark" {
+  let rt = effect::Runtime::new()
+  let k = lw_keys()
+  let core = lw_core(rt, "lw-station-rows", k, Some(k.a1_sign), LwStation::new(rt))
+  let workspace = fn(stations : String) -> Unit {
+    let raw = "{\"id\":\"" + LW_WS + "\",\"stations\":" + stations + "}"
+    lw_must(core.db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str(raw), base_codec::json_int64(1L)]) is sql::SqlResult::Ok(_), "workspace roster stored")
+  }
+  let rows = fn() -> Array[base_codec::Json] { core.safe_mode_view_for(LW_WS).stations_json }
+  let row = fn(id : String) -> Option[base_codec::Json] {
+    for station in rows() {
+      if proto_str(station, "id") == Some(id) { return Some(station) }
+    }
+    None
+  }
+  // both listed with their marks; the one the lock names protected, its version as listed
+  workspace("[{\"id\":\"" + LW_ST + "\",\"name\":\"Maple\",\"emoji\":\"🍁\",\"version\":\"0.1.7142\"},{\"id\":\"" + LW_ST2 + "\",\"name\":\"Elm\",\"icon\":\"glyph:leaf\",\"version\":\"0.1.7200\"}]")
+  match row(LW_ST) {
+    Some(r) => lw_must(base_codec::json_stringify(r) == "{\"id\":\"" + LW_ST + "\",\"name\":\"Maple\",\"version\":\"0.1.7142\",\"online\":true,\"protected\":true,\"emoji\":\"🍁\"}", "protected row: " + base_codec::json_stringify(r))
+    None => lw_must(false, "the station the lock names listed")
+  }
+  match row(LW_ST2) {
+    Some(r) => lw_must(proto_str(r, "icon") == Some("glyph:leaf") && base_codec::json_get(r, "tooOld").is_none(), "its icon: " + base_codec::json_stringify(r))
+    None => lw_must(false, "the station the lock does not name listed")
+  }
+  // the station the lock names reset (it keeps no lock now) on a build too old: not protected, told to update first
+  core.lock_read_part(LW_WS).heads.set(LW_ST, None)
+  match row(LW_ST) {
+    Some(r) => lw_must(base_codec::json_get(r, "protected") is Some(base_codec::Json::Bool(false)) && base_codec::json_get(r, "tooOld") is Some(base_codec::Json::Bool(true)), "reset and old: " + base_codec::json_stringify(r))
+    None => lw_must(false, "listed")
+  }
+  lw_must(core.safe_mode_view_for(LW_WS).protected_stations == 0, "none protected")
+  // gone from the workspace: no row, whatever the lock still names
+  workspace("[{\"id\":\"" + LW_ST2 + "\",\"name\":\"Elm\"}]")
+  lw_must(row(LW_ST).is_none() && rows().length() == 1, "only the workspace's stations now")
+  core.stop()
+}
+
+test "security page: a device of the viewer's own put on in the last 7 days is said recent on their other devices" {
+  let rt = effect::Runtime::new()
+  // (twenty days on, so a device can be put on eight days ago and one yesterday)
+  rt.advance(20 * 86400 * 1000)
+  let k = lw_keys()
+  let core = lw_core(rt, "lw-recent", k, Some(k.a1_sign), LwStation::new(rt))
+  let now = (rt.now() / 1000L).to_double()
+  let g = lw_genesis(k, LW_WS)
+  let dev = fn(id : String, label : String) -> form::Json {
+    form::Json::Obj([("id", lw_s(id)), ("sub", lw_s("u-alice")), ("kind", lw_s("web")), ("label", lw_s(label)), ("exp", form::Json::Num(now + 86400.0 * 20.0))])
+  }
+  let old_id = lw_pub_hex(lw_seed(71))
+  let new_id = lw_pub_hex(lw_seed(72))
+  let e1 = lw_entry(k.a1_sign, LW_WS, 1, Some(lw_hash(g)), now - 8.0 * 86400.0, "device", dev(old_id, "Old Web"))
+  let e2 = lw_entry(k.a1_sign, LW_WS, 2, Some(lw_hash(e1)), now - 86400.0, "device", dev(new_id, "New Web"))
+  match core.apply_lock_chain([g, e1, e2], lw_hash(g)) {
+    Ok(_) => ()
+    Err(e) => panic("chain: " + e)
+  }
+  let recent : Map[String, Bool] = Map::new()
+  let meta : Map[String, String] = Map::new()
+  for m in core.safe_mode_view_for(LW_WS).members_json {
+    for grp in vj_arr(base_codec::json_get(m, "groups")) {
+      for d in vj_arr(base_codec::json_get(grp, "devices")) {
+        recent.set(vj_text(d, "id"), vj_true(d, "recent"))
+        meta.set(vj_text(d, "id"), vj_text(d, "metaText"))
+      }
+    }
+  }
+  let said = i18n::tr("zh", "web-pages.security.recent")
+  lw_must(meta.get(new_id).unwrap_or("").contains(said), "said new in its line: " + meta.get(new_id).unwrap_or(""))
+  lw_must(!meta.get(old_id).unwrap_or("").contains(said), "not said of the old one: " + meta.get(old_id).unwrap_or(""))
+  lw_must(recent.get(new_id) == Some(true), "put on yesterday: recent")
+  lw_must(recent.get(old_id) == Some(false), "put on eight days ago: not")
+  lw_must(recent.get(lw_pub_hex(k.a1_base)) == Some(false), "this device: never")
+  lw_must(recent.get(lw_pub_hex(lw_seed(29))) == Some(false), "one of the genesis: not")
+  lw_must(recent.get(lw_pub_hex(lw_seed(59))) == Some(false), "another person's: never")
+  core.stop()
+}
+
+test "security page rows: a workspace with no safe mode lists its stations, none protected" {
+  let rt = effect::Runtime::new()
+  LW_NOW.clear()
+  let sim_db = SimAccountDb::new(rt)
+  let db = match sql::Sql::open(sim_db.sh, "lw-rows-off") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(e) => panic("open: " + e.to_string())
+  }
+  let core = ClientCore::new(LW_WS, LW_WS + "/" + LW_ST, rt, db, LwStation::new(rt).transport(), fn() -> Unit {})
+  let _ = core.set_db_account_sub("u-alice")
+  core.set_viewer("alice@example.com", sub="u-alice", role="owner")
+  core.membership.set_role(LW_WS, "owner")
+  let raw = "{\"id\":\"" + LW_WS + "\",\"stations\":[{\"id\":\"" + LW_ST + "\",\"name\":\"Maple\",\"emoji\":\"🍁\",\"version\":\"0.1.7142\"}]}"
+  let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str(raw), base_codec::json_int64(1L)])
+  let view = core.safe_mode_view_for(LW_WS)
+  lw_must(!view.locked && view.stations_json.length() == 1, "listed: " + view.stations_json.length().to_string())
+  lw_must(base_codec::json_stringify(view.stations_json[0]) == "{\"id\":\"" + LW_ST + "\",\"name\":\"Maple\",\"version\":\"0.1.7142\",\"online\":true,\"protected\":false,\"emoji\":\"🍁\"}", "row: " + base_codec::json_stringify(view.stations_json[0]))
   core.stop()
 }
 
@@ -1479,4 +1580,45 @@ test "lock R5: a shorter branch the rules choose (a device.remove) is what is pi
   let _ = core.load_person_lock_json(lw_codec([pg, a1, a2, a3]), "u-alice")
   lw_must(head_of(core.person_lock_kept_entries()) == lw_hash(r2), "the removal stays pinned over the disk's longer branch")
   lw_must(head_of(written[written.length() - 1]) == lw_hash(r2), "and is what was written last")
+}
+
+test "station.join into a workspace in safe mode: the station taken into its lock, which moves its authGen, answered joined and kept" {
+  let rt = effect::Runtime::new()
+  let k = lw_keys()
+  let st = LwStation::new(rt)
+  let core = lw_core(rt, "lw-join-locked", k, Some(k.a1_sign), st)
+  let cloud = LwCloud::new(rt)
+  cloud.wire(core)
+  // the station joining: of another workspace of alice's
+  let other = "01ARZ3NDEKTSV4RRFFQ69G5FB0"
+  core.membership.set_role(other, "owner")
+  let sid = lw_pub_hex(lw_seed(82))
+  let view = "{\"id\":\"" + other + "\",\"name\":\"Other\",\"stations\":[{\"id\":\"" + sid + "\",\"name\":\"Spruce\"}]}"
+  let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(other), base_codec::json_str(view), base_codec::json_int64(1L)])
+  let sx = LwStation::new(rt)
+  core.attach_station_transport(other + "/" + sid, sx.transport(), workspace=other)
+  core.set_cloud_op_executor(fn(_sub : String, _m : String, _path : String, _body : Option[base_codec::Json], _after : Bool, _may : () -> Bool, k2 : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
+    k2(Ok(base_codec::json_obj([("token", base_codec::json_str("t-1"))])))
+  })
+  let gen = core.auth.workspace_auth_gen(LW_WS)
+  lw_must(lw_call(core, 1, "station.join", "{\"workspace\":\"" + LW_WS + "\",\"station\":\"" + other + "/" + sid + "\"}").is_none(), "later")
+  let _ = rt.run_ready()
+  // the station told to join with the lock's head; it answers joined
+  let line = rg_answer(sx, "POST /workspaces/join", 200, "{\"workspaces\":[{\"workspace\":\"" + LW_WS + "\"}],\"canJoin\":true,\"joined\":{\"workspace\":\"" + LW_WS + "\"}}")
+  lw_must(line.contains("\"lock\":"), "told with the lock's head: " + line)
+  // taken into the lock: the cloud's CAS first, then held and brought to the lock's station
+  lw_must(cloud.waiting() == 1, "the station's entry put to the cloud: " + cloud.waiting().to_string() + " " + base_codec::json_stringify(lw_frame(lw_frames(core), 1).unwrap_or(base_codec::json_null())) + " " + st.seen.join(" | "))
+  cloud.reply(200, base_codec::json_obj([]))
+  if st.posts() > 0 {
+    st.reply(200, "{}")
+  }
+  rt.advance(5000)
+  let _ = rt.run_ready()
+  lw_must(core.auth.workspace_auth_gen(LW_WS) != gen, "the taking in moved the workspace's authGen")
+  let fr = lw_frames(core)
+  lw_must(lw_ok(lw_frame(fr, 1)), "answered joined: " + base_codec::json_stringify(lw_frame(fr, 1).unwrap_or(base_codec::json_null())))
+  match store::get_workspace_pref(core.db, other, "memberships:" + other + "/" + sid) {
+    sql::SqlResult::Ok(Some(t)) => lw_must(t.contains(LW_WS), "kept: " + t)
+    _ => lw_must(false, "what it says of its workspaces kept")
+  }
 }

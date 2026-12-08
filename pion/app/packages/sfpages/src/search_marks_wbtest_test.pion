@@ -1,3 +1,4 @@
+import "glass"
 import "collections"
 import "dmath"
 import "sf"
@@ -33,15 +34,29 @@ test "multiple matches on one search result line are each stroked under their ow
 
 ///|
 test "chat find marker ink keeps text, links, and code legible in light and dark themes" {
+  ui::set_tree_theme(sf::ui_theme_now)
   for dark in [false, true] {
     sf::set_dark(Some(dark))
     let theme = sf::theme()
-    let ink = sf::find_marker_bg(dark)
-    let page = sf::over(theme.p.bg, ink)
-    let code = sf::over(theme.p.code_ground, ink)
-    if !(ui::contrast_ratio(theme.p.text, page) >= 4.5) { panic("assertion failed at search_marks_wbtest.mbt:37: message text stays legible") }
-    if !(ui::contrast_ratio(theme.p.accent_text, page) >= 4.5) { panic("assertion failed at search_marks_wbtest.mbt:38: links stay legible") }
-    if !(ui::contrast_ratio(theme.p.code_ink, code) >= 4.5) { panic("assertion failed at search_marks_wbtest.mbt:39: code stays legible") }
+    let passive = sf::find_marker_bg(dark)
+    let active = sf::find_active_marker_bg(dark)
+    if passive == active {
+      panic("active and passive find highlights must be distinct for dark=\{dark}")
+    }
+    let bubble_bg = glass::neutral_bubble_glass(outgoing=true).solid
+    for ink in [passive, active] {
+      let page = sf::over(theme.p.bg, ink)
+      let code = sf::over(theme.p.code_ground, ink)
+      let bubble = sf::over(bubble_bg, ink)
+      if !(ui::contrast_ratio(theme.p.text, page) >= 4.5) { panic("assertion failed at search_marks_wbtest.mbt:37: message text stays legible") }
+      if !(ui::contrast_ratio(theme.p.accent_text, page) >= 4.5) { panic("assertion failed at search_marks_wbtest.mbt:38: links stay legible") }
+      if !(ui::contrast_ratio(theme.p.blue, page) >= 4.5) { panic("blue links stay legible on page ground for dark=\{dark}") }
+      if !(ui::contrast_ratio(theme.p.code_ink, code) >= 4.5) { panic("assertion failed at search_marks_wbtest.mbt:39: code stays legible") }
+      if !(ui::contrast_ratio(theme.p.text, bubble) >= 4.5) { panic("bubble text stays legible for dark=\{dark}") }
+      if !(ui::contrast_ratio(theme.p.accent_text, bubble) >= 4.5) { panic("bubble accent links stay legible for dark=\{dark}") }
+      if !(ui::contrast_ratio(theme.p.blue, bubble) >= 4.5) { panic("bubble blue links stay legible for dark=\{dark}") }
+      if !(ui::contrast_ratio(theme.p.code_ink, bubble) >= 4.5) { panic("bubble inline code stays legible for dark=\{dark}") }
+    }
   }
   sf::set_dark(Option::None)
 }

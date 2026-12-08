@@ -31,7 +31,7 @@ pub fn sql_chat_set_unread() -> String {
 }
 
 pub fn sql_chat_set_unread_legacy_json() -> String {
-  "UPDATE chat SET unread = 0, tone = CASE WHEN tone = 'done' THEN NULL ELSE tone END, made = CASE WHEN made = 3 THEN -3 ELSE 3 END, json = json_remove(json, '$.unread') WHERE station = ?2 AND archived = 0 AND thread = ?3 AND unread = 1 AND json_type(json, '$.unread') IS NOT NULL AND (json_extract(json, '$.last.seq') IS NULL OR json_extract(json, '$.last.seq') <= ?1)"
+  "UPDATE chat SET unread = 0, tone = CASE WHEN tone = 'done' THEN NULL ELSE tone END, made = CASE WHEN made = 4 THEN -4 ELSE 4 END, json = json_remove(json, '$.unread') WHERE station = ?2 AND archived = 0 AND thread = ?3 AND unread = 1 AND json_type(json, '$.unread') IS NOT NULL AND (json_extract(json, '$.last.seq') IS NULL OR json_extract(json, '$.last.seq') <= ?1)"
 }
 
 /// Clear projected unread on the live rows the confirmed cursor covers.
@@ -169,7 +169,12 @@ pub fn confirm_thread_read_mark(b : sql::Burst, station : String, thread : Int, 
     base_codec::json_str(n.to_string()),
   ]) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(n)
+    sql::SqlResult::Ok(_) => {
+      if b.db.verified_tables.contains("sync_tag") {
+        let _ = b.run("DELETE FROM sync_tag WHERE station = ? AND kind = 'marks'", params=[base_codec::json_str(station)])
+      }
+      sql::SqlResult::Ok(n)
+    }
   }
 }
 

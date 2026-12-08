@@ -78,15 +78,19 @@ struct HubRuntime {
   heads : Map[String, Int64]
   state : Map[String, Int64]
   dir_state : Map[String, base_codec::Json]
+  memory_state : Map[String, base_codec::Json]
   describes : Map[String, base_codec::Json]
   marks : Map[String, base_codec::Json]
   marks_sync : MarksSyncState
+  // The workspaces' scheduling policies as they stand here and on the hub (hub_sched.pion).
+  sched : HubSched
   fanouts : Map[String, HubFanout]
   connector_asks : Map[String, HubConnectorAsk]
   connector_streams : Map[Int64, HubConnectorTransfer]
   mut connector_next : Int64
   puts : Map[String, HubPendingPut]
   dir_exchanges : Map[Int64, HubDirExchangeWait]
+  memory_puts : Map[Int64, HubMemoryPutWait]
   mut sleep : Option[HubSleeping]
   idle_ms : Int64
   clock_ms : Option[() -> Int64]
@@ -107,8 +111,8 @@ fn HubRuntime::new(data : String, path : String, env_url : String, fs : station_
     outbox: [], out_at: 0, out_bytes: 0, streams: Map::new(), members: Map::new(), unpacking: Map::new(), connector_asks: Map::new(),
     connector_streams: Map::new(), connector_next: station_mesh::HUB_CONNECTOR_STREAM_START,
     packing: 0L, packed: None, output: [], output_at: 0, output_bytes: 0,
-    asks: Map::new(), inbound: Map::new(), heads: Map::new(), state: Map::new(), dir_state: Map::new(), describes: Map::new(), marks: load_hub_marks(fs, data), marks_sync: MarksSyncState::new(),
-    fanouts: Map::new(), puts: Map::new(), dir_exchanges: Map::new(), sleep: None, idle_ms, clock_ms,
+    asks: Map::new(), inbound: Map::new(), heads: Map::new(), state: Map::new(), dir_state: Map::new(), memory_state: Map::new(), describes: Map::new(), marks: load_hub_marks(fs, data), marks_sync: MarksSyncState::new(), sched: HubSched::new(),
+    fanouts: Map::new(), puts: Map::new(), dir_exchanges: Map::new(), memory_puts: Map::new(), sleep: None, idle_ms, clock_ms,
   }
 }
 
@@ -169,19 +173,25 @@ fn Plane::hub_on_change(self : Plane, now : Int64, secs : Int64) -> Unit {
     Some((cfg, managed)) => cfg.url + "\n" + cfg.token.unwrap_or("") + "\n" + managed.to_string() + cfg.mode + cfg.fallback.to_string() + workspaces.join(",")
     None => ""
   }
-  if h.word == word { h.reconfigure_by = 0L; return }
+  if h.word == word {
+    h.reconfigure_by = 0L
+    if self.hub_sync_carried(secs) { self.rosters_changed() }
+    return
+  }
   let at = h.now_ms(now)
   if h.sending != 0L || h.out_at < h.outbox.length() {
     // Finish sending the resets from hub_recheck before closing the socket.
     // Sample monotonic time right when arming the drain deadline so slow
     // lock-reload/config-read work beforehand cannot eat into the drain window.
     if h.reconfigure_by == 0L { h.reconfigure_by = at + HUB_RECONFIGURE_DRAIN_MS }
+    if self.hub_sync_carried(secs) { self.rosters_changed() }
     if at < h.reconfigure_by { return }
   }
   self.hub_disconnect(at, secs, "Hub configuration changed")
   h.word = word
   h.workspaces = workspaces
   h.settings = match info { Some((cfg, _)) => Some(cfg); None => None }
+  let _ = self.hub_sync_carried(secs)
   h.sleep = match h.settings {
     Some(cfg) if h.on_sleep.is_some() => hub_sleeping_of(cfg.mode, h.idle_ms)
     _ => None
@@ -206,6 +216,7 @@ fn Plane::hub_on_change(self : Plane, now : Int64, secs : Int64) -> Unit {
         h.heads.clear()
         h.state.clear()
         h.dir_state.clear()
+        h.memory_state.clear()
         h.describes.clear()
       }
     }
@@ -242,6 +253,7 @@ fn Plane::hub_disconnect(self : Plane, now : Int64, secs : Int64, why : String) 
   h.output_at = 0
   h.output_bytes = 0
   h.machine.lost()
+  let _ = self.hub_sync_carried(secs)
   self.rosters_changed()
   self.reset_marks_sync_on_hub_change()
   self.hub_answers_lost(why)
@@ -255,10 +267,12 @@ fn Plane::hub_disconnect(self : Plane, now : Int64, secs : Int64, why : String) 
 fn Plane::hub_tick(self : Plane, now : Int64, secs : Int64) -> Unit {
   self.sync_marks_tick(now, secs)
   self.hub_peer_tick(now, secs)
+  self.hub_sched_tick(now, secs)
   self.hub_connector_asks_tick(now)
   self.hub_connector_streams_tick(now, secs)
   self.hub_answers_tick(now, secs)
   self.hub_expire_members(secs)
+  if self.hub_sync_carried(secs) { self.rosters_changed() }
   let h = self.hub
   if h.reconfigure_by != 0L { self.hub_on_change(now, secs) }
   let cfg = match h.settings { Some(s) => s; None => return }
@@ -476,7 +490,7 @@ fn Plane::hub_completed(self : Plane, d : host_shim::ShellDone, now : Int64, sec
 fn Plane::hub_input(self : Plane, input : station_mesh::HubInput, now : Int64, secs : Int64) -> Unit {
   match input {
     Challenge(nonce) => self.hub_challenge(nonce, now, secs)
-    Welcome => { self.inbox.hub_connectors_available.store(if self.hub.machine.connectors { 1 } else { 0 }); self.hub.backoff = 0L; self.rosters_changed(); self.reset_marks_sync_on_hub_change(); self.hub_answers_welcome(now); self.hub_peer_welcome(secs) }
+    Welcome => { self.inbox.hub_connectors_available.store(if self.hub.machine.connectors { 1 } else { 0 }); self.hub.backoff = 0L; let _ = self.hub_sync_carried(secs); self.rosters_changed(); self.reset_marks_sync_on_hub_change(); self.hub_answers_welcome(now); self.hub_peer_welcome(secs) }
     Send(json) => self.hub_send_text(json)
     Control(json) => self.hub_peer_frame(json, now, secs)
     Stream(frame) if frame.id >= station_mesh::HUB_CONNECTOR_STREAM_START => self.hub_connector_frame(frame, now, secs)

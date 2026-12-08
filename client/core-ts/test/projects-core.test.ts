@@ -255,6 +255,57 @@ test("chats topic filters by project/unclassified/tag and groups by project in 4
     ]);
     await t.read(uUnread, 8);
     assert.deepEqual(uUnread.value.days, []);
+    assert.equal(uUnread.value.note.empty, true);
+  } finally {
+    t.store.runner.shutdown();
+  }
+});
+
+test("filtered empty chats list stays empty instead of failing when another station is unreachable", async () => {
+  const t = setup({ all: true });
+  try {
+    const stUp = "ws/s1";
+    const stDown = "ws/s2";
+    const now = 1_790_000_000_000;
+    t.set(workspace(), {
+      id: "ws",
+      name: "W",
+      stations: [
+        { id: "s1", name: "S1", online: true },
+        { id: "s2", name: "S2", online: false },
+      ],
+      members: [],
+    });
+    t.set(overview(stUp), { viewer: { email: "a@x.com" }, counts: { running: 0 }, connects: [], slackUsers: [] });
+    t.set({ topic: "chatRows", station: stUp }, [
+      { id: "c1", session: "c1", title: "c1", lastActiveAt: now - 100, mine: false, unread: false, agents: [], project: "alpha", tags: ["bug"] },
+    ]);
+
+    const uUnread = ui();
+    const uMine = ui();
+    const uTag = ui();
+    t.subscribe(1, { topic: "chats", scope: "ws", mine: false, unread: true });
+    t.subscribe(2, { topic: "chats", scope: "ws", mine: true });
+    t.subscribe(3, { topic: "chats", scope: "ws", mine: false, tag: "missing" });
+    await t.readAll([[uUnread, 1], [uMine, 2], [uTag, 3]]);
+
+    t.set({ topic: "link", station: stUp }, { state: "online" });
+    t.set({ topic: "link", station: stDown }, { state: "offline", cause: "unreached" });
+    await t.readAll([[uUnread, 1], [uMine, 2], [uTag, 3]]);
+
+    assert.deepEqual(uUnread.value.days, []);
+    assert.equal(uUnread.value.note.empty, true);
+    assert.equal(uUnread.value.note.reading, false);
+    assert.deepEqual(uUnread.value.note.failing, []);
+    assert.equal(uUnread.value.trouble.text, "无法连接 S2");
+
+    assert.deepEqual(uMine.value.days, []);
+    assert.equal(uMine.value.note.empty, true);
+    assert.deepEqual(uMine.value.note.failing, []);
+
+    assert.deepEqual(uTag.value.days, []);
+    assert.equal(uTag.value.note.empty, true);
+    assert.deepEqual(uTag.value.note.failing, []);
   } finally {
     t.store.runner.shutdown();
   }
@@ -1765,6 +1816,8 @@ test("R1 Core-TS regressions: protocol q search finds page-2+ projects/tags, uni
 });
 
 test("R3 status counts parity: mine=false failed chat matches across groupSummary, groupSummaryTag, overlay rowGroupFlags, and projectSummary", async () => {
+  // (another's failure lights no row red, so neither its group nor its project: `chat.tone IS 'alert'`, decisions.ts
+  // attention; each of the four ways counts it alike, none)
   const t = setup();
   t.router.all = true;
   try {
@@ -1815,7 +1868,7 @@ test("R3 status counts parity: mine=false failed chat matches across groupSummar
     await t.read(u1, 991);
     const g1 = u1.value.groups.find((g: any) => g.key === "project:monoid");
     assert.equal(g1.runningCount, 1);
-    assert.equal(g1.alertCount, 1, "mine=false failed chat must count in groupSummary.alertCount");
+    assert.equal(g1.alertCount, 0, "mine=false failed chat counts in no groupSummary.alertCount");
     assert.equal(g1.unreadCount, 1);
 
     // 2. Grouped + tag SQL (`groupSummaryTag`)
@@ -1824,7 +1877,7 @@ test("R3 status counts parity: mine=false failed chat matches across groupSummar
     await t.read(u2, 992);
     const g2 = u2.value.groups.find((g: any) => g.key === "project:monoid");
     assert.equal(g2.runningCount, 1);
-    assert.equal(g2.alertCount, 1, "mine=false failed chat must count in groupSummaryTag.alertCount");
+    assert.equal(g2.alertCount, 0, "mine=false failed chat counts in no groupSummaryTag.alertCount");
     assert.equal(g2.unreadCount, 1);
 
     // 3. Settings `projects` topic (`projectSummary`)
@@ -1833,7 +1886,7 @@ test("R3 status counts parity: mine=false failed chat matches across groupSummar
     await t.read(u3, 993);
     const p3 = u3.value.items.find((p: any) => p.name === "monoid");
     assert.equal(p3.runningCount, 1);
-    assert.equal(p3.alertCount, 1, "mine=false failed chat must count in projects.alertCount");
+    assert.equal(p3.alertCount ?? 0, 0, "mine=false failed chat counts in no projects.alertCount");
     assert.equal(p3.unreadCount, 1);
 
     // 4. Local overlay on `c-fail-other` (pin toggle) -> `rowGroupFlags` must match SQL counts identically!
@@ -1841,7 +1894,7 @@ test("R3 status counts parity: mine=false failed chat matches across groupSummar
     await t.read(u1, 991);
     const g1Overlay = u1.value.groups.find((g: any) => g.key === "project:monoid");
     assert.equal(g1Overlay.runningCount, 1);
-    assert.equal(g1Overlay.alertCount, 1, "overlaid mine=false failed chat must keep identical alertCount");
+    assert.equal(g1Overlay.alertCount, 0, "overlaid mine=false failed chat keeps the identical alertCount");
     assert.equal(g1Overlay.unreadCount, 1);
   } finally {
     t.store.runner.shutdown();
@@ -1907,5 +1960,102 @@ test("R4 Astra P1-2: colleague-assigned pending card keeps askingCount 1->1->1 b
     } finally {
       t.store.runner.shutdown();
     }
+  }
+});
+
+test("a_blue_mark_is_one_rule_for_the_row_its_group_its_project_and_the_bell", async () => {
+  // The sidebar's rows, their groups' and projects' counts (a folded group's blue dot: `unreadCount`) and the bell's
+  // 待处理 say one thing: unread lights only a chat the viewer takes part in, and an agent asking with nothing its
+  // station names for anyone to answer (an orphan `block`) shows neither waiting nor running.
+  const t = setup({ all: true });
+  try {
+    const st = "ws/s1";
+    const now = 1_790_000_000_000;
+    t.set(workspace(), { id: "ws", name: "W", stations: [{ id: "s1", name: "S1", online: true }], members: [] });
+    t.set(overview(st), { viewer: { email: "lin@example.com" }, counts: { running: 0 }, connects: [], slackUsers: [] });
+    t.set({ topic: "link", station: st }, { state: "online" });
+    const mkRow = (id: string, thread: number, extra: Record<string, unknown>) => ({
+      id, session: id, thread, title: `Chat ${id}`, lastActiveAt: now - thread, project: "alpha", unread: true,
+      agents: [{ key: id, runtime: "claude", process: "cold", lastTurn: { endedAt: now - thread, outcome: "ok", ending: "final" } }],
+      ...extra,
+    });
+    t.set({ topic: "chatRows", station: st }, [
+      mkRow("mine", 1, { mine: true, last: { seq: 10, authorKind: "agent" } }),
+      mkRow("theirs", 2, { mine: false, creator: { id: "ana@example.com", email: "ana@example.com" }, last: { seq: 20, authorKind: "agent" } }),
+      mkRow("orphan", 3, { mine: true, agents: [{ key: "orphan", runtime: "claude", process: "cold", lastTurn: { endedAt: now, outcome: "ok", ending: "need_help" } }] }),
+      // (a colleague's chat gone wrong, the viewer in no part of it: red nowhere, its group and project neither)
+      mkRow("broke", 4, { mine: false, unread: false, creator: { id: "ana@example.com", email: "ana@example.com" }, agents: [{ key: "broke", runtime: "claude", process: "cold", lastTurn: { endedAt: now, outcome: "failed" } }] }),
+    ]);
+    const list = ui();
+    t.subscribe(1, { topic: "chats", scope: "ws", mine: false, groupBy: "project" });
+    await t.read(list, 1);
+    const group = (list.value.groups as J[]).find((g) => g.key === "project:alpha");
+    const tones = Object.fromEntries((group.items as J[]).map((r) => [r.id, r.tone ?? null]));
+    assert.deepEqual(tones, { mine: "done", theirs: null, orphan: null, broke: null });
+    assert.equal(group.unreadCount, 1, "only the chat of theirs lights the folded group");
+    assert.equal(group.alertCount, 0, "another's failure lights no folded group red");
+    assert.equal(group.askingCount ?? 0, 0);
+    const projects = ui();
+    t.subscribe(2, { topic: "projects", scope: "ws" });
+    await t.read(projects, 2);
+    const alpha = (projects.value.items as J[]).find((p) => p.name === "alpha");
+    assert.deepEqual([alpha.unreadCount, alpha.alertCount ?? 0], [1, 0]);
+    const marks = ui();
+    t.subscribe(3, parseTopic({ topic: "workspaceMarks", workspace: "ws" })!);
+    await t.read(marks, 3);
+    // (the workspaces the bell puts together, as the accounts list them)
+    t.set({ topic: "workspaces" }, [{ workspaces: [{ id: "ws", name: "W" }] }]);
+    t.set({ topic: "workspace", workspace: "ws" }, { id: "ws", stations: [{ id: "s1", name: "S1", last_seen: null, version: null }] });
+    await t.read(marks, 3);
+    const mark = marks.value.workspaces.ws;
+    assert.deepEqual(mark.items.map((i: J) => [i.kind, i.session]), [["done", "mine"]]);
+    assert.deepEqual([mark.unread, mark.wait ?? 0, mark.alert], [1, 0, 0]);
+  } finally {
+    t.store.runner.shutdown();
+  }
+});
+
+test("a_chats_whole_row_names_the_post_waiting_on_the_viewer_card_or_need_and_its_list_row_does_not", async () => {
+  // `askSeq` (ChatItem alone): what its menu's 忽略待处理 lets go. A need waits with no `decision` to say its post.
+  const t = setup({ all: true });
+  try {
+    const st = "ws/s1";
+    const now = 1_790_000_000_000;
+    t.set(workspace(), { id: "ws", name: "W", stations: [{ id: "s1", name: "S1", online: true }], members: [] });
+    // (the viewer: the rig's account, me@x.com)
+    t.set(overview(st), { counts: { running: 0 }, connects: [], slackUsers: [] });
+    t.set({ topic: "link", station: st }, { state: "online" });
+    const asking = (id: string, thread: number) => ({ key: id, runtime: "claude", process: "cold", lastTurn: { endedAt: now - thread, outcome: "ok", ending: "need_help" } });
+    const row = (id: string, thread: number, extra: Record<string, unknown>) => ({
+      id, session: id, thread, title: `Chat ${id}`, lastActiveAt: now - thread, mine: true, unread: false,
+      creator: { id: "me@x.com", email: "me@x.com" }, agents: [asking(id, thread)], ...extra,
+    });
+    const card = (seq: number, assignee: string, dismissed = false) => ({
+      seq, card: { type: "text", assignee }, message: { seq, authorKind: "agent", text: "key?" }, ...(dismissed ? { dismissed: true } : {}),
+    });
+    t.set({ topic: "chatRows", station: st }, [
+      row("card", 1, { card: card(5, "me@x.com") }),
+      row("need", 2, { need: { seq: 7, message: { seq: 7, authorKind: "agent", text: "要 key" } } }),
+      row("gone", 3, { card: card(9, "me@x.com", true) }),
+      row("colleague", 4, { card: card(11, "ana@example.com") }),
+      row("orphan", 5, {}),
+    ]);
+    const list = ui();
+    t.subscribe(1, { topic: "chats", scope: "ws" });
+    await t.read(list, 1);
+    const listed = list.value.days.flatMap((d: J) => d.items) as J[];
+    assert.equal(listed.length, 5);
+    assert.ok(listed.every((r) => r.askSeq === undefined), "a list's row says no askSeq");
+    const seqs: Record<string, unknown> = {};
+    let id = 10;
+    for (const session of ["card", "need", "gone", "colleague", "orphan"]) {
+      const whole = ui();
+      t.subscribe(id, { topic: "chatRow", station: st, session });
+      await t.read(whole, id++);
+      seqs[session] = whole.value.askSeq ?? null;
+    }
+    assert.deepEqual(seqs, { card: 5, need: 7, gone: null, colleague: null, orphan: null });
+  } finally {
+    t.store.runner.shutdown();
   }
 });

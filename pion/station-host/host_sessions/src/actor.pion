@@ -48,7 +48,7 @@ fn run_member_fg_guarded[T](db_path : String, method : String, run : () -> T) ->
   res
 }
 
-pub fn run(w : World, data : String, assets : String, port : Int, admin : host_runtime::Mailbox[host_http::Publication], events : host_runtime::Mailbox[host_http::Publication], box : host_runtime::Mailbox[Request], ready : Channel[Bool], stop : host_runtime::CancelToken, plane : Option[host_mesh::PlaneInbox] = None, upkeep : Option[host_upkeep::UpkeepHandle] = None, vault : Option[host_vault::VaultDoor] = None, passwords : Option[host_passwords::PasswordsService] = None, devices : Option[host_devices::DevicesService] = None, connects : Option[host_connects::ConnectsHandle] = None, share : Option[host_upkeep::ShareHandle] = None, moves : Option[MoveHandle] = None, copies : Option[host_upkeep::CopiesHandle] = None, on_rig_yield : Option[host_runtime::CancelToken] = None, shutdown_started : Option[host_runtime::CancelToken] = None, mcp : Option[host_upkeep::ManagedMcp] = None, memory : Option[host_upkeep::MemoryHandle] = None, app : String = "", xshare : Option[XshareHandle] = None, ops : MemberOps = MemberOps::none(), control_fd : Int = -1, status_events : Option[host_runtime::Mailbox[host_http::Publication]] = None, status_procs : Option[StatusProcesses] = None, hooks : Option[ActorHooks] = None) -> Result[Unit,String] {
+pub fn run(w : World, data : String, assets : String, port : Int, admin : host_runtime::Mailbox[host_http::Publication], events : host_runtime::Mailbox[host_http::Publication], box : host_runtime::Mailbox[Request], ready : Channel[Bool], stop : host_runtime::CancelToken, plane : Option[host_mesh::PlaneInbox] = None, upkeep : Option[host_upkeep::UpkeepHandle] = None, vault : Option[host_vault::VaultDoor] = None, passwords : Option[host_passwords::PasswordsService] = None, devices : Option[host_devices::DevicesService] = None, connects : Option[host_connects::ConnectsHandle] = None, share : Option[host_upkeep::ShareHandle] = None, moves : Option[MoveHandle] = None, copies : Option[host_upkeep::CopiesHandle] = None, on_rig_yield : Option[host_runtime::CancelToken] = None, shutdown_started : Option[host_runtime::CancelToken] = None, mcp : Option[host_upkeep::ManagedMcp] = None, memory : Option[host_upkeep::MemoryHandle] = None, app : String = "", xshare : Option[XshareHandle] = None, ops : MemberOps = MemberOps::none(), control_fd : Int = -1, status_events : Option[host_runtime::Mailbox[host_http::Publication]] = None, status_procs : Option[StatusProcesses] = None, hooks : Option[ActorHooks] = None, plugins : Option[host_plugins::PluginTools] = None, launcher_handed_over : Option[AtomicInt] = None) -> Result[Unit,String] {
   keep_updates_door(ops.updates)
   set_active_read_cancel(Some(stop))
   host_connects::register_slack_status_upgrade_hook(upgrade_slack_connect_manifest)
@@ -57,12 +57,20 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     Err(e) => { let _ = ready.send(false); return Err(e) }
   }
   let db = match engine.app.gen().resources.db { Some(db) => db; None => { engine.close(); let _ = ready.send(false); return Err("sessions database closed") } }
-  let schedule = JobSchedule::{adopted:Map::new(),stop_waiters:Map::new(),next_check:0L,through:-1L}
+  let schedule = JobSchedule::{adopted:Map::new(),stop_waiters:Map::new(),pending_starts:[],next_check:0L,through:-1L,hooks:Some(engine.hooks)}
   let notices = InboxNotices::new()
-  let jobs = open_jobs(w,data,port,db,schedule,notices,fence=probed_job_fence(w,stop))
+  let fence_probe = JobFenceProbeTask::new()
+  let jobs = open_jobs(w,data,port,db,schedule,notices,resolve_fence=Some(fn() -> Option[station_jobs::JobFence] { fence_probe.resolve(w,stop) }))
   let comma_bridge = host_connects::CommaBridge::new()
   let remoting = open_remoting(w,engine,data,assets,port,db,jobs,notices,plane,box,admin,copies,comma_bridge,devices=match devices { Some(d) => Some(d.clone()); None => None },feedback=feedback_offered(w,data,app),connects=connects)
+  jobs.fence_pending = !jobs.fence_resolved
   remoting.xshare = xshare
+  remoting.plugins = plugins
+  match sched_policy_ensure(db) { Ok(_) => (); Err(e) => io_eprintln(w,"scheduling: " + e) }
+  // (the store is ready here: the asks' table made and what no pending ask stages swept, before any agent can ask)
+  match host_plugins::ensure_asks_schema(db) { Ok(_) => host_plugins::sweep_asks(db,data,clock_now_ms(w)); Err(e) => io_eprintln(w,"plugins: " + e) }
+  match station_store::ensure_plugin_identity_schema(db) { Ok(_) => (); Err(e) => io_eprintln(w,"plugins: " + e.message) }
+  remoting.sched_stands_all()
   remoting.events.status_sink = status_events
   remoting.events.status_procs = status_procs
   let store_watch = StoreWatch::new(db)
@@ -88,15 +96,17 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     }
     spawn(outer, fn() -> Unit { watch.run(w, data, stop, shutdown_started=shutdown_started) })
     let (count,grace) = warm_policy(w,data)
-    let rooms = RoomUses::new()
+    let rooms = RoomUses::new(pack_control=match upkeep { Some(u) => Some(u.pack_control); None => None })
     let group_bridge = host_connects::GroupBridge::new()
     let group_shell = host_connects::GroupShellTransport::new()
     let group_router = GroupShellRouter::new()
-    let owner = TurnOwner::{signin_values:Map::new(),memory:memory,moves:moves,mcp:match mcp { Some(m) => Some(McpServers::new(m)); None => None },rooms:rooms,inbox_changed:false,assets:assets,site_instructions:site_instructions,failed_input:Map::new(),notices:remoting.notices,quota_generation:Map::new(),warm:Map::new(),left:Map::new(),warm_count:count,warm_grace:grace,accounts:Map::new(),events:events,active:Map::new(),box:box,data:data,port:port,nudging:Map::new(),stopping:Map::new(),progress_reminded:Map::new(),interrupted:Map::new(),read_back:Map::new(),long_chat_pending:Map::new(),hooks:hooks,waiting:Map::new(),archived:[],borrow:Borrowing::new(share),comma_bridge:comma_bridge.clone(),group_bridge:group_bridge.clone(),owner_active:OwnerActivity::new(),tar_waiters:Map::new(),tar_lock_waiters:Map::new(),next_tar_id:usage_shell_id+1L,stop:stop,copies:copies,once:host_mesh::OnceBook::new(data=data),names:Map::new(),opener:Some(fn(turn : String, child : String, state : String, words : String) -> Unit { remoting.tell_opener(turn,child,state,words) }),remote_live:None,cmft:CmftState::new(),tiers:TierWaits::new(),told:Some(fn(rows : Array[base_codec::Json]) -> Unit { remoting.events.changed(rows) }),connect_bots:Map::new(),projects_told:Map::new(),failover:FailoverState::new()}
+    let owner = TurnOwner::{signin_values:Map::new(),memory:memory,moves:moves,mcp:match mcp { Some(m) => Some(McpServers::new(m, plugins=plugins)); None => None },rooms:rooms,inbox_changed:false,assets:assets,site_instructions:site_instructions,failed_input:Map::new(),notices:remoting.notices,quota_generation:Map::new(),warm:Map::new(),left:Map::new(),warm_count:count,warm_grace:grace,accounts:Map::new(),events:events,active:Map::new(),box:box,data:data,port:port,nudging:Map::new(),stopping:Map::new(),progress_reminded:Map::new(),active_progress:Map::new(),interrupted:Map::new(),read_back:Map::new(),long_chat_pending:Map::new(),hooks:hooks,waiting:Map::new(),archived:[],borrow:Borrowing::new(share),comma_bridge:comma_bridge.clone(),group_bridge:group_bridge.clone(),owner_active:OwnerActivity::new(),tar_waiters:Map::new(),tar_lock_waiters:Map::new(),next_tar_id:usage_shell_id+1L,stop:stop,copies:copies,once:host_mesh::OnceBook::new(data=data),names:Map::new(),opener:Some(fn(turn : String, child : String, state : String, words : String) -> Unit { remoting.tell_opener(turn,child,state,words) }),remote_live:None,cmft:CmftState::new(),tiers:TierWaits::new(),told:Some(fn(rows : Array[base_codec::Json]) -> Unit { remoting.events.changed(rows) }),connect_bots:Map::new(),projects_told:Map::new(),failover:FailoverState::new(),chat_made:Some(fn(key : String, at : Int64) -> Unit { engine.hooks.made(key,at) })}
+    // (the plugins' schedule signals, read by the account pick on this actor from memory alone)
+    owner.failover.sched_signals = match plugins { Some(p) => Some(p.signals); None => None }
     refresh_connect_bots(owner, data, connects)
     match owner.once.take_up() { Some(e) => io_eprintln(w,e); None => () }
     match take_up_left(w,db,owner,grace,handed.agents) {
-      Ok(_) => ()
+      Ok(_) => match status_procs { Some(sp) => { sp.sync_runners(owner.active, owner.warm, owner.left); sp.mark_taken_up() }; None => () }
       Err(e) => {
         io_eprintln(w, "take_up_left failed: " + e)
         startup_err = Some("take_up_left failed: " + e)
@@ -107,6 +117,12 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       }
     }
     let _ = ready.send(true)
+    if jobs.fence_pending {
+      spawn(outer, fn() -> Unit {
+        let _ = fence_probe.resolve(w, stop)
+        if box.send(Request::JobFenceReady) { wake() }
+      })
+    }
     let startup_stall = test_startup_stall_ms(w)
     if startup_stall > 0L { sleep_ms(w, startup_stall.to_int()) }
     // (each home's transcripts in the one shared place, before a turn writes any: agenthome/module.ts)
@@ -131,7 +147,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     if traces.enabled {
       traces.export_to(fn(batch : Array[base_codec::Json]) -> Result[Unit, String] {
         let spans_json = base_codec::json_stringify(base_codec::json_arr(batch))
-        if trace_tx.try_push(spans_json, clock_now_ms(w)) { Ok(()) } else { Err("trace export queue full") }
+        if trace_tx.try_push(spans_json, batch.length(), clock_now_ms(w)) { Ok(()) } else { Err("trace export queue full") }
       })
     }
     let mcp_trace_done = host_http::TraceObserver::new(cap=256)
@@ -142,10 +158,12 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     let grants = WaitPool::new(8,8)
     // Bounded pool for outbound Slack/Feishu API & chat_post calls (never raw per-call spawn).
     let connect_pool = WaitPool::new(8,32)
+    // (the plugins' event hooks: their own pool, so a hook never waits behind a tool's call or a grant, nor they behind it)
+    let hooks_pool = WaitPool::new(host_plugins::HOOK_THREADS,host_plugins::HOOK_QUEUE_MOST)
     owner.tiers.pool = Some(waits)
     owner.cmft.pool = Some(connect_pool); owner.cmft.counter = Some(counter); owner.cmft.station_stop = stop
     owner.remote_live = Some(fn(cid : String, ws : String, space : String, tts : String, st : String, mts : Option[String], page : Option[String]) -> Unit { submit_remote_group_live(plane,connect_pool,waits,stop,data,cid,ws,space,tts,st,mts,page_url=page,stands=Some(remoting.connect_stands)) })
-    let runs = match vault { Some(door) => Some(VaultRuns::{door:door,plane:plane,box:box,rooms:rooms,away:Mutex::new(Map::new()),sent:Mutex::new(Map::new()),stopped:AtomicInt::new(0)}); None => None }
+    let runs = match vault { Some(door) => Some(VaultRuns::{door:door,plane:plane,box:box,rooms:rooms,away:Mutex::new(Map::new()),sent:Mutex::new(Map::new()),stops:VaultStopBook::new(),stopped:AtomicInt::new(0)}); None => None }
     remoting.vault = match runs { Some(r) => Some((r,grants)); None => None }
     remoting.jobs_ends.waits = Some(waits)
     let awake = AwakeHolder::new()
@@ -153,8 +171,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     let machine_logins : Option[host_upkeep::MachineLogins] = match moves { Some(m) => Some(m.logins); None => None }
     let machine = MachineDoor::new()
     let screens = ScreenUpdates::new(connects)
-    let profiles = ProfileDoor::{data:data,stop:stop,box:box,pool:waits,share:share,logins:profile_logins,machine:remoting.logins,tokens:TokenQuotas::new(),login_cooldown:ProfileLoginCooldown::new(),asks:Map::new(),pending_overviews:PendingOverviews::new(),next:0L,next_round:0L,next_kimi_renew:0L,kimi_scan_in_flight:false,kimi_backoff:Map::new()}
-    wire_failover_profile_hooks(db, owner, profiles)
+    let profiles = ProfileDoor::{data:data,stop:stop,box:box,pool:waits,share:share,logins:profile_logins,machine:remoting.logins,tokens:TokenQuotas::new(suppress_bg_io=match hooks { Some(h) => h.runner_launches.is_some(); None => false }),login_cooldown:ProfileLoginCooldown::new(),asks:Map::new(),pending_overviews:PendingOverviews::new(),next:0L,next_round:0L,next_kimi_renew:0L,kimi_scan_in_flight:false,kimi_backoff:Map::new()}
+    wire_failover_profile_hooks(db, owner, profiles, w_opt=Some(w), now_fn=fn() -> Int64 { owner.wall_ms(w) })
     register_session_counts_sink(data + "/stillfail.db", box)
     register_workspace_activity_sink(data + "/stillfail.db", box)
     let awaiting_workspace_activity : Map[String, Bool] = Map::new()
@@ -186,38 +204,27 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
           sleep_ms(w, join_stall.to_int())
         })
       }
-      adopt_left_turns(w,s,engine,db,owner,handed.turns)
+      restore_arrived_holds(db,jobs,owner,data,fn(m : String) -> Unit { io_eprintln(w,m) })
+      let auto_resume_cut_off = handed.found || match launcher_handed_over { Some(flag) => flag.load() != 0; None => false }
+      adopt_left_turns(w,s,engine,db,owner,handed.turns,auto_resume_cut_off=auto_resume_cut_off)
       handed.settle()
       restore_handed(db,owner,handed,owner.wall_ms(w),owner.mono_ms())
-      restore_arrived_holds(db,jobs,owner,data,fn(m : String) -> Unit { io_eprintln(w,m) })
       if let Some(h) = connects { h.follow_permissions(w,s,remoting.desktop_helper,stop,overview_dirty) }
-      waits.start(w,s,runs,devices=devices)
+      waits.start(w,s,runs,devices=devices,with_put_fwd=true)
       remote_meta_bind_runtime(data,waits,plane)
       grants.start(w,s,runs)
       connect_pool.start(w,s,runs)
+      match plugins {
+        Some(t) => {
+          hooks_pool.start(w,s,None)
+          let feed = engine.hooks
+          feed.arm(fn(key : String) -> Bool { hooks_pool.submit(Job::PluginHook(PluginHookJob::{feed:feed,tools:t,data:data,key:key})) }, home_workspace(w,data).unwrap_or(""))
+        }
+        None => ()
+      }
       connects_door.start_registrar(w,s)
       if traces.enabled {
-        spawn(s, fn() -> Unit {
-          while true {
-            match trace_tx.recv() {
-              None => break
-              Some((spans_json, ts_ms)) => {
-                if host_runtime::cancelled(stop) { continue }
-                match host_mesh::post_cloud_traces_json(data, spans_json, "", ts_ms) {
-                  Ok(_) => ()
-                  Err(e) => {
-                    if !e.contains("answered 4") && !host_runtime::cancelled(stop) {
-                      match host_mesh::post_cloud_traces_json(data, spans_json, "", clock_now_ms(w)) {
-                        Ok(_) => ()
-                        Err(e2) => io_eprintln(w, "WARN telemetry: traces export failed: " + e2)
-                      }
-                    }
-                  }
-                }
-              }
-            }
-          }
-        })
+        spawn(s, fn() -> Unit { run_trace_export_loop(w, data, trace_tx, stop) })
       }
       spawn(s,fn() -> Unit { counter.serve(w,data,started,stop) })
       spawn(s,fn() -> Unit { run_usage_cache_fill(w,data + "/stillfail.db",stop,counter.cache_wake) })
@@ -226,6 +233,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       spawn(s,fn() -> Unit { run_comma_relayed(w,s,comma_bridge,plane,stop) })
       counter.changed("")
       match upkeep { Some(h) => spawn(s,fn() -> Unit { patrol_rooms(w,data,box,rooms,h.limits,stop) }); None => () }
+      let cards_roster = watch_rosters_for_cards(s,plane,box)
       let plane_said : Option[host_mesh::PlaneSaidLatch] = match plane {
         Some(p) => {
           let latch = host_mesh::PlaneSaidLatch::new()
@@ -263,7 +271,10 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
             while true {
               match dev_ev.wait() {
                 None => break
-                Some(_) => wake()
+                Some(_) => {
+                  let _ = box.try_send(Request::ReplaySiteSignins)
+                  wake()
+                }
               }
             }
           })
@@ -276,7 +287,10 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
             while true {
               match pw.events.wait() {
                 None => break
-                Some(_) => wake()
+                Some(_) => {
+                  let _ = box.try_send(Request::ReplaySiteSignins)
+                  wake()
+                }
               }
             }
           })
@@ -340,8 +354,15 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       // (a station with none fences all the same, off the actor: its directory brought in line and had from the others,
       // so what it shows of the workspace's connects is theirs from the start)
       let fenced_first = host_upkeep::has_connects(w, data)
+      // (the workspaces' connect plugins, plugin_connects.pion, on that thread once fenced: no claim is made before the
+      // directory was had from the others, so a station starting never claims one held elsewhere)
       match (moves, plane) {
-        (Some(m), Some(p)) => spawn(s, fn() -> Unit { m.fence(w, s, data, p, box); if fenced_first && box.send(Request::ConnectsFenced) { wake() } })
+        (Some(m), Some(p)) => spawn(s, fn() -> Unit {
+          m.fence(w, s, data, p, box)
+          if fenced_first && box.send(Request::ConnectsFenced) { wake() }
+          match plugins { Some(t) => serve_plugin_connects(w, data, t, p, connect_inbound, box, vault=vault, moves=Some(m)); None => () }
+        })
+        (None, Some(p)) => match plugins { Some(t) => spawn(s, fn() -> Unit { serve_plugin_connects(w, data, t, p, connect_inbound, box, vault=vault) }); None => () }
         _ => ()
       }
       if !fenced_first || moves is None || plane is None { start_connects() }
@@ -362,6 +383,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       let mut card_outcomes_ready = false
       let mut expire_next_at = -1L
       let expire_cursor = ExpireArchivedCursor::new()
+      let system_cards = SystemCardsClock::new()
+      let mut seen_recheck_seq = SYSTEM_CARDS_RECHECK_SEQ.load()
       while !host_runtime::cancelled(stop) && !engine.app.host.exited && !engine.app.host.flags.failed {
         watch.at(STEP_ROUND)
         if stall_ms > 0L { sleep_ms(w, stall_ms.to_int()); stall_ms = 0L }
@@ -377,6 +400,17 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         let tick_changed = profile_logins.tick(remote_now())
         if url_changed || tick_changed {
           publish_overview(w, db, data, connects, owner, admin, events, member_events=Some(remoting.events), profile_logins=Some(profile_logins), machine_logins=machine_logins)
+        }
+        // (the system cards whose request no longer waits closed, the requests whose day ended let go: system_cards.pion)
+        let recheck_seq = SYSTEM_CARDS_RECHECK_SEQ.load()
+        if recheck_seq != seen_recheck_seq {
+          seen_recheck_seq = recheck_seq
+          system_cards.recheck()
+          card_worker.wake(owner.wall_ms(w))
+        }
+        if serving && system_cards.delay(owner.wall_ms(w)) == 0L {
+          let settled = system_cards.tick(remoting.system_cards(passwords, vault, quiet=system_cards.first()), owner.wall_ms(w))
+          if settled.expired > 0 || settled.closed > 0 { card_worker.wake(owner.wall_ms(w)) }
         }
         if remoting.notified {
           remoting.notified = false
@@ -401,6 +435,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         profiles.kimi_renew_round(w,now_tick)
         awake.sync(w, data, jobs, owner)
         if let Some(sp) = status_procs {
+          sp.sync_runners(owner.active, owner.warm, owner.left)
           if sp.sync(owner.active, owner.warm) {
             remoting.events.notify_status()
           }
@@ -456,6 +491,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
           remoting.reconcile_rig_revocations(w)
         }
         screens.publish(data,remoting.events,connect_pool)
+        remoting.account_summary_tick(w,owner)
         let warm = trim_warm(w,owner)
         let due = remoting.delay(remote_now())
         let login_due = profile_logins.delay(remote_now())
@@ -485,12 +521,15 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         if signin_due >= 0L && (wait_ms < 0L || signin_due < wait_ms) { wait_ms = signin_due }
         let round_ms = profiles.round_delay(owner.wall_ms(w))
         if wait_ms < 0L || round_ms < wait_ms { wait_ms = round_ms }
+        let circuit_ms = owner.failover.circuits_delay(owner.wall_ms(w)); let notify_ms = owner.failover.cloud_notifier.next_delay_ms(owner.wall_ms(w))
+        if circuit_ms >= 0L && (wait_ms < 0L || circuit_ms < wait_ms) { wait_ms = circuit_ms }; if notify_ms >= 0L && (wait_ms < 0L || notify_ms < wait_ms) { wait_ms = notify_ms }
         let local_ov_ms = profiles.pending_overviews.local_delay_ms(owner.mono_ms())
         if local_ov_ms >= 0L && (wait_ms < 0L || local_ov_ms < wait_ms) { wait_ms = local_ov_ms }
         if serving {
           let wait_timer_ms = waiting_delay_ms(owner,owner.mono_ms())
           if wait_timer_ms >= 0L && (wait_ms < 0L || wait_timer_ms < wait_ms) { wait_ms = wait_timer_ms }
         }
+        if serving && (wait_ms < 0L || system_cards.delay(now_tick) < wait_ms) { wait_ms = system_cards.delay(now_tick) }
         let trace_ms = traces.next_flush_delay_ms()
         if trace_ms >= 0L && (wait_ms < 0L || trace_ms < wait_ms) { wait_ms = trace_ms }
         watch.at(STEP_WAITING)
@@ -507,7 +546,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
           Some(Sys(id, _)) if id == MESH_WAKE => {
             remoting.drain(w, s, engine, owner, waits, connect_pool)
             drain_archived(w,db,owner,remoting,passwords,connects,devices=devices)
-            owner.borrow.renew(owner)
+            owner.borrow.renew(w,s,data,owner)
             owner.borrow.homes_made(w,data)
             // (a copy placed anew: shown as it is now, and what its host knows of its account asked again)
             let placed = owner.borrow.placed()
@@ -589,14 +628,15 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               let ask = match owner.once.take(ask, path_of(ask), project=Some(once_compat_project)) { Some(a) => a; None => continue }
               let view = fn() -> OverviewBuild { overview_for(Some(ask.viewer)) }
               run_member_fg_guarded(data + "/stillfail.db", ask.method, fn() -> Unit {
-                if answered_now(ask,profiles.route(w,db,owner,ask,view,publish=publish,pool=Some(waits),machine_logins=machine_logins,connects=connects)) { return }
+                if answered_now(ask,profiles.route(w,db,owner,ask,view,publish=publish,pool=Some(waits),machine_logins=machine_logins,connects=connects)) { if owner.inbox_changed { owner.inbox_changed = false; let _ = deliver_pending(w,s,engine,db,owner) }; return }
                 if answered_now(ask,ops_route(w,s,db,owner,waits,remoting.plane,ops,ask,view,publish,profiles.pending_overviews)) { return }
                 if answered_now(ask,connects_door.route(w,db,owner,ask,profiles.pending_overviews)) { return }
                 if answered_now(ask,machine.route(w,owner,waits,ask)) { return }
-                let raw_r = match member_request(w,s,engine,db,jobs,owner,waits,remoting,devices,connects,moves,ask,passwords=passwords,control_fd=control_fd,app=app,updates=ops.updates,previews=Some(previews)) { Some(x) => x; None => return }
+                let shared_etags : Array[String] = []
+                let raw_r = match member_request(w,s,engine,db,jobs,owner,waits,remoting,devices,connects,moves,ask,passwords=passwords,control_fd=control_fd,app=app,updates=ops.updates,previews=Some(previews),etag_out=Some(shared_etags)) { Some(x) => x; None => return }
                 // (what an archived session forwarded closed before it is answered: told the plane first, in order)
                 drain_archived(w,db,owner,remoting,passwords,connects,devices=devices)
-                ask.answer_projected(raw_r.status, "application/json", raw_r.body, once_compat_project)
+                answer_member_s1a_or_projected(ask, raw_r, if shared_etags.length() > 0 { Some(shared_etags[0]) } else { None })
                 if raw_r.status == 200 && ask.method == "POST" && ask.path.contains("/messages") { match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () } }
               })
             }
@@ -621,9 +661,12 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               Some(HoldStopped(key,ch)) => handle_hold_stopped(db,jobs,owner,key,ch)
               Some(Moved(keys)) => {
                 for key in keys.split("\n") { if key != "" { cancel_waiting(owner,key); detach_warm_for_retry(owner,key) } }
+                // (a chat come here: its system cards whose request stayed where it was closed before it wakes)
+                settle_moved_cards(db, remoting.system_cards(passwords, vault), keys, owner.wall_ms(w))
                 publish_overview(w, db, data, connects, owner, admin, events, member_events=Some(remoting.events), profile_logins=Some(profile_logins), machine_logins=machine_logins)
                 match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () }
               }
+              Some(RostersChanged) => if serving { remoting.login_cards_gone() }
               Some(SharesChanged(raw)) => {
                 let rows = match base_codec::json_parse(raw) { Ok(Arr(xs)) => xs; _ => [] }
                 if rows.length() > 0 {
@@ -638,6 +681,15 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               Some(ConnectsPause(ids,reply)) => pause_connects(w,pausing,connects_reload,ids,reply)
               Some(ConnectsResume) => { let _ = connects_reload.send(host_connects::ConnectsCtl::Resume) }
               Some(ConnectsFenced) => start_connects()
+              Some(PluginClaimsChanged) => end_reverted_claims(w,db,owner,jobs)
+              Some(JobFenceReady) => match fence_probe.ready_result() {
+                Ready(f) => {
+                  remoting.set_job_fence(f)
+                  schedule.drain_pending_starts(w, db, jobs, owner)
+                  let _ = jobs.tick_restarts(clock_now_ms(w))
+                }
+                Cancelled | Pending => ()
+              }
               Some(ConnectsResumeOne(id)) => { let _ = connects_reload.send(host_connects::ConnectsCtl::ResumeOne(id)) }
               Some(LocalEventsOpen(query, last_id, out, ch)) => {
                 let token = remoting.events.open_local(query, last_id, out)
@@ -647,8 +699,10 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 remoting.events.gone_local(token)
               }
               Some(LiveEvent(session, payload)) => {
+                let now_wall = clock_now_ms(w)
                 remoting.events.tell_live(session, payload)
-                owner.cmft.live(owner, session, payload, clock_now_ms(w))
+                owner.cmft.live(owner, session, payload, now_wall)
+                active_progress_live(db, owner, session, fn() -> String { home_workspace(w, owner.data).unwrap_or("") }, payload, now_wall)
               }
               Some(Notified(_)) => {
                 owner.inbox_changed = true
@@ -734,7 +788,11 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               Some(PostProgress(key, is_prog)) => {
                 match owner.active.get(key) { Some(run) => run.progress_post = is_prog; None => () }
               }
-              Some(PublishOverview) => if serving { publish(); owner.comma_bridge.push_metadata_all() }
+              Some(PublishOverview) => {
+                // (config.json's profiles may have changed)
+                account_summary_due()
+                if serving { publish(); owner.comma_bridge.push_metadata_all() }
+              }
               Some(CatalogRepriced(keys_raw)) => {
                 let rows : Array[base_codec::Json] = []
                 for k in keys_raw.split("\n") {
@@ -778,10 +836,10 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 owner.inbox_changed = match command { Message(_,_) | JobNotify(_,_) => true; _ => false }
                 let r = match command {
                   Connects(method,path,query,lang,body) => { connects_door.route_local(w,db,owner,remoting.events.local_viewer(),method,path,query,body,lang,done,profiles.pending_overviews); continue }
-                  Mcp(auth,body) => match mcp(w,s,stop,db,jobs,schedule,owner,auth,body,plane,upkeep,vault,remoting,waits,grants,connect_pool,devices,connects,moves,done,passwords=passwords,app=app,traces=Some(traces),mcp_trace_done=Some(mcp_trace_done)) { Some(r) => r; None => continue }
+                  Mcp(auth,body) => match mcp(w,s,stop,db,jobs,schedule,owner,auth,body,plane,upkeep,vault,remoting,waits,grants,connect_pool,devices,connects,moves,done,passwords=passwords,app=app,traces=Some(traces),mcp_trace_done=Some(mcp_trace_done),runs=runs,on_compact=Some(fn(k : String) -> Unit { let _ = try_compact_to_cap(w,s,engine,db,owner,k) })) { Some(r) => r; None => continue }
                   JobUpkeep => match upkeep_gate.request(waits, box, data, jobs, clock_now_ms(w), done) { Some(r) => r; None => continue }
                   StopJob(id) => admin_stop_job(w,db,jobs,id)
-                  StartJobRaw(sess, name, cmd, cwd, port, watch) => admin_start_job(w,db,jobs,owner,sess,name,cmd,cwd,port,watch)
+                  StartJobRaw(sess, name, cmd, cwd, port, watch) => match admin_start_job(w,db,jobs,schedule,owner,sess,name,cmd,cwd,port,watch,done) { Some(r) => r; None => continue }
                   ListSessionJobs(sess) => {
                     let arr : Array[base_codec::Json] = []
                     for j in jobs.list(Some(sess)) { arr.push(job_view(w, db, jobs.data_dir, j)) }
@@ -819,15 +877,15 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                     }
                   }
                   ListJobs => admin_list_jobs(w,db,jobs)
-                  GetJob(id) => admin_get_job(w,db,jobs,id)
-                  JobLog(id,lines) => admin_job_log(jobs,id,lines)
+                  GetJob(id) => match admin_get_job_async(w,db,jobs,waits,id,done) { Some(r) => r; None => continue }
+                  JobLog(id,lines) => match admin_job_log_async(jobs,waits,id,lines,done) { Some(r) => r; None => continue }
                   ListChats => {
                     record_owner_active(owner, "local", clock_now_ms(w))
-                    admin_list_chats(w,db,jobs)
+                    match admin_list_chats_async(db,jobs,waits,done) { Some(r) => r; None => continue }
                   }
                   PutArchiving(body) => admin_put_archiving(w,data,body)
                   PutDecisionPolicy(ws, body) => admin_put_decision_policy(w,db,data,ws,body)
-                  GetOverview(_) => match admin_get_overview_or_park(w,data,overview_for,profiles.pending_overviews,done,clock_monotonic_us()/1000L) {
+                  GetOverview(_) => match admin_get_overview_or_park(w,data,overview_for,profiles.pending_overviews,done,owner.mono_ms()) {
                     Some(rep) => rep
                     None => continue
                   }
@@ -907,18 +965,24 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                     cancel_waiting(owner,key)
                     match archive_chat(w,db,jobs,owner,None,key) { Ok(_) => reply(200,"{}"); Err(e) => reply(409,e.message) }
                   }
-                  Open(body) => open_local(w,db,owner,body,"local",None)
+                  Open(body) => open_local(w,db,owner,body,"local",None,plane=remoting.plane)
                   Entries(id) => {
                     record_owner_active(owner, "local", clock_now_ms(w))
                     entries(db,id)
                   }
-                  CloseCard(id,body) => close_card(w,db,id,body,"local",owner=Some(owner))
+                  CloseCard(id,body) => close_card(w,db,id,body,"local",owner=Some(owner),hooks=Some(engine.hooks))
                   SetTitle(id,body) => set_thread_title(db,remoting,id,body)
                   Settings(key,body) => match base_codec::json_parse(body) {
-                    Ok(args) => match configure_settings(w,db,owner,key,args) { Ok(v) => reply(200,base_codec::json_stringify(v)); Err(e) => reply(400,e.message) }
+                    Ok(args) => match configure_settings(w,db,owner,key,args) {
+                      Ok(v) => {
+                        let _ = try_compact_to_cap(w,s,engine,db,owner,key)
+                        reply(200,base_codec::json_stringify(v))
+                      }
+                      Err(e) => reply(400,e.message)
+                    }
                     _ => reply(400,"invalid settings")
                   }
-                  Message(id,body) => message(w,db,data,id,body,"local",events=Some(remoting.events))
+                  Message(id,body) => message(w,db,data,id,body,"local",events=Some(remoting.events),owner=Some(owner))
                   SignInAction(sid,act,viewer_email,raw) => {
                     let ws = home_workspace(w,data).unwrap_or("")
                     site_signin_member_action(
@@ -976,21 +1040,26 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 Ok(Some((id,moved))) => { if moved { profiles.status_moved(id) }; publish() }
                 Ok(None) => ()
               }
-              Some(Profiled(done)) => { if profiles.done(w,db,owner,done,overview_for) { publish() } }
+              Some(Profiled(done)) => { let ok = profiles.done(w,db,owner,done,overview_for,deadline_fn=fn(id : String) -> Option[Int64] { remoting.logins.deadline_of(id) }); settle_auth_recheck_waiters(w,s,engine,db,owner,profiles.tokens,done,ok); if ok { publish() } }
               Some(Decisions(done)) => { if apply_decisions_done(w,db,data,done,overview_for,profiles.pending_overviews) { publish() } }
               Some(SiteSigninFilled(result)) => site_signin_filled(w,db,owner,result)
               Some(SiteSigninFound(value)) => site_signin_found(w,db,owner,value,stop,connect_pool,plane)
-              Some(ReplaySiteSignins) => { signins.at = 0L; card_worker.wake(clock_now_ms(w)) }
+              Some(ReplaySiteSignins) => { signins.at = 0L; card_worker.wake(owner.wall_ms(w)) }
               Some(SiteSigninPostFailed(id)) => signin_external_post_failed(w,db,owner,id)
               Some(Titled(done)) => keep_title(w,db,owner,remoting.events,done)
               Some(LoginRelayed(id,by)) => { remoting.logins.mark_relayed(id,by); remoting.logins_said() }
               Some(ProfileCreated(id,ask,reserved)) => { let live = if reserved { profiles.pending_overviews.finish_reserved(ask.token()) } else { true }; if id != "" { profiles.pending_overviews.answer_or_detach(ask, WithField("id", id), overview_for(Some(ask.viewer)), live); publish() } }
-              Some(HandoffOpen(raw,back)) => { let _ = back.send(handoff_open(w,db,owner,remoting.events,raw)) }
+              Some(HandoffOpen(raw,back)) => {
+                let _ = back.send(handoff_open(w,db,owner,remoting.events,raw))
+                publish()
+                match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () }
+              }
               Some(GoingOn(ticket,going)) => machine.going_on(w,s,db,owner,waits,remoting.events,ticket,going)
               Some(Answer(key,turn,text)) => heard_answer(owner,key,turn,text)
               Some(Notice(key,turn,text)) => { let _ = turn_notice(w,db,key,turn,text,hooks=owner.hooks) }
               Some(Compacted(key,turn)) => {
-                let _ = turn_notice(w,db,key,turn,"会话上下文已压缩",bind_retry=false,hooks=owner.hooks)
+                let _ = db.run("UPDATE sessions SET compactions = COALESCE(compactions, 0) + 1 WHERE key = ?1", [base_codec::json_str(key)])
+                told_session(owner, key)
                 let _ = handle_compacted(db,owner,key,turn)
               }
               Some(StationNotice(key,text)) => remoting.notify(key,text)
@@ -999,6 +1068,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 Ok(_) => ()
                 Err(e) => io_eprintln(w,"memory: remote job OOM notice not written: " + e.message)
               }
+              Some(StopJobNow(job_id)) => stop_job_under_pressure(w, db, jobs, remoting, job_id)
+              Some(MemoryPressure(p)) => remoting.set_memory_pressure(p)
               Some(RunningSessions(ch)) => {
                 let keys : Array[String] = []
                 for k in owner.active.keys() { keys.push(k) }
@@ -1014,6 +1085,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 for ws in waiting_ws { handle_workspace_back(w, s, engine, db, owner, connects, awaiting_workspace_activity, ws) }
               }
               Some(TierDecided(d)) => { tier_decided(w,db,owner,d); match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () } }
+              Some(TaskPlaced(p)) => remoting.task_placed(p)
               Some(CcDone(done)) => apply_cc_done(w, db, data, Some(remoting.events), done)
               Some(FeishuQuotedDone(ikey, ev, parent_id, q_text, q_files)) => {
                 let mut woke = finish_connect_inbound_with_quoted(w, db, owner, remoting, connects, plane, connect_pool, waits, stop, ev, parent_id, q_text, q_files)
@@ -1053,6 +1125,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                   cmft_turn_ended(w,db,owner,key,turn,usage_gen)
                   group_notify_live(owner.group_bridge,db,home_workspace(w,data).unwrap_or(""),key,run.thread_id,"",data=data,remote_live=owner.remote_live)
                   remoting.events.end_live(key)
+                  let _ = try_compact_to_cap(w,s,engine,db,owner,key)
                   match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () }
                 },on_finished=fn() -> Unit {
                   let usage_gen = counter.changed_seq(key)
@@ -1060,6 +1133,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                   cmft_turn_ended(w,db,owner,key,turn,usage_gen)
                   // (followers told the turn is over once the store says so: one that reads it on `clear` finds it ended)
                   remoting.events.end_live(key)
+                  let _ = try_compact_to_cap(w,s,engine,db,owner,key)
                   match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () }
                 },on_suspended=fn() -> Unit {
                   remoting.events.end_live(key)
@@ -1083,10 +1157,17 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       // (what is under way settled while the store and the sessions' transport still take it, then named for the next
       // process: the runners left running and the turns under way on them)
       watch.at(STEP_STOPPING)
+      // (what waits for the hooks is dropped and a hook under way woken: the stop waits on none of them)
+      engine.hooks.close()
+      hooks_pool.stop()
       owner.cmft.stop_all()
+      match status_procs { Some(sp) => sp.mark_handing_over(); None => () }
+      // (no frame taken from a connect plugin after this: each drained, its sockets closed, before the turns are settled)
+      drain_plugin_connects(w)
       let (left_turns, told) = settle_for_handover(w,engine,db,owner,box)
       hand_over(w,data,db,owner,left_turns,told)
       profile_logins.close()
+      match cards_roster { Some(l) => l.close(); None => () }
       remoting.close()
       match runs { Some(r) => r.stop(); None => () }
       previews.stop()
@@ -1121,7 +1202,6 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       awake.release(w)
       jobs.detach_all_for_handover()
       drain_mcp_traces(traces, mcp_trace_done)
-      traces.flush()
       traces.close()
       trace_tx.close()
       owner.once.stopping(); schedule.stop_pending_replies(); unregister_session_counts_sink(data + "/stillfail.db"); unregister_workspace_activity_sink(data + "/stillfail.db"); profiles.pending_overviews.drain(overview_for, "station stopping")
@@ -1146,7 +1226,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       box.stop()
       while true { match box.receive() { Some(req) => refuse_stopping(req); None => break } }
       // (each was ended before the handover was written but those handed over; one begun since is ended now)
-      for key in owner.active.keys() { match owner.active.get(key) { Some(run) if left_turns.get(key) != Some(run.turn) => { host_runtime::cancel(run.stop); let _ = finish(w,engine,db,key,run.turn,Some("station stopped")) }; _ => () } }
+      finish_remaining_active_stopping(w,engine,db,owner,left_turns)
     })
     for key in owner.active.keys() { match owner.active.get(key) { Some(r) => r.input.release(w); None => () } }
     for id in owner.accounts.keys() { owner.accounts[id].box.release(w) }
@@ -1168,23 +1248,6 @@ fn take_actor_request(owner : TurnOwner, box : host_runtime::Mailbox[Request], d
     deliver()
   }
   req
-}
-
-fn wire_failover_profile_hooks(db : sql_db::Db, owner : TurnOwner, profiles : ProfileDoor) -> Unit {
-  owner.failover.on_refresh_models = Some(fn(id : String) -> Unit {
-    let (ticket, before) = profiles.tokens.begin_check(id)
-    if !profiles.submit(CheckAny(id, "", false, ticket, ""), None) {
-      profiles.tokens.undo_check(id, before)
-    }
-  })
-  owner.failover.on_recheck_profile = Some(fn(id : String, force : Bool, _reason : String) -> String {
-    let (ticket, before) = profiles.tokens.begin_check(id)
-    if !profiles.submit(CheckAny(id, "", force, ticket, ""), None) {
-      profiles.tokens.undo_check(id, before)
-    }
-    let h = candidate_health_at(db, id, Some(owner), 0L)
-    match h.check { Some(c) => c.state; None => "ok" }
-  })
 }
 
 fn actor_handle_ended_with(
@@ -1209,11 +1272,20 @@ fn actor_handle_ended_with(
   cancel_mid_turn_wait(owner, key)
   match owner.warm.get(key) { Some(r) => r.idle_at = now_mono_ms; None => () }
   let run = owner.active[key]
+  let is_compact = match db.first("SELECT kind FROM turns WHERE id=?1 AND session_key=?2", [base_codec::json_str(turn), base_codec::json_str(key)]) {
+    Ok(Some(r)) => text_column(r, "kind") == "compact"
+    _ => false
+  }
   match w_opt { Some(w) => run.input.release(w); None => () }
   let _ = owner.active.remove(key)
+  let _ = owner.active_progress.remove(key)
+  circuit_turn_ended(w_opt, db, owner, key, run.profile, error, fail_kind, owner.stopping.get(key) == Some(turn), now_ms)
   // (a turn the person stopped ends as stopped: nothing kept to retry, nudged or waited on: session_actions.pion)
   // Check stopping BEFORE automatic failover / 402 grace / FB-66 backoff so a late error on a stopped turn never schedules retries.
   if owner.stopping.get(key) == Some(turn) {
+    if is_compact {
+      let _ = db.run("UPDATE sessions SET context_before=NULL WHERE key=?1 AND context_before IS NOT NULL", [base_codec::json_str(key)])
+    }
     let _ = owner.stopping.remove(key)
     let _ = owner.nudging.remove(key)
     on_stopping(run)
@@ -1221,7 +1293,7 @@ fn actor_handle_ended_with(
   }
   if error.is_none() {
     owner.failover.note_turn_succeeded(run.profile)
-  } else if handle_turn_ended_failover_with(w_opt, s_opt, engine, db, owner, key, run, error.unwrap_or(""), now_ms, now_mono_ms, on_start=on_start, fail_kind=fail_kind) {
+  } else if !is_compact && handle_turn_ended_failover_with(w_opt, s_opt, engine, db, owner, key, run, error.unwrap_or(""), now_ms, now_mono_ms, on_start=on_start, fail_kind=fail_kind) {
     if owner.active.contains(key) {
       owner.active[key].pending = run.pending
       owner.active[key].thread_id = run.thread_id
@@ -1231,10 +1303,12 @@ fn actor_handle_ended_with(
     }
     return true
   }
-  match run.pending { Some(p) if error.is_some() => owner.failed_input.set(key, p.newest); _ => () }
+  if !is_compact {
+    match run.pending { Some(p) if error.is_some() => owner.failed_input.set(key, p.newest); _ => () }
+  }
   if error.is_some() {
     let _ = owner.nudging.remove(key)
-  } else {
+  } else if !is_compact {
     match (w_opt, s_opt) {
       (Some(w), Some(s)) => if nudge_undeclared(w, s, engine, db, owner, key, run) { return true }
       _ => ()
@@ -1244,7 +1318,7 @@ fn actor_handle_ended_with(
     Err(e) => match w_opt { Some(w) => io_eprintln(w, e); None => () }
     _ => ()
   }
-  surface_asked(db, owner, key)
+  surface_asked(db, owner, key); cloud_notify_turn_ended(w_opt, db, data, owner, key, now_ms)
   if error.is_none() { arm_waiting_after_turn(db, owner, key, turn, now_mono_ms) }
   on_finished()
   false

@@ -76,7 +76,7 @@ fn fail_group_cmd(cmd : GroupOutboundCmd, reason : String) -> Unit {
   match cmd {
     Post(_, _, _, _, _, _, _, _, _, reply) => { let _ = reply.send(Err(reason)) }
     Edit(_, _, _, _, _, _, _, _, reply) => { let _ = reply.send(Err(reason)) }
-    DownloadFile(_, _, _, _, _, reply) => { let _ = reply.send(Err(reason)) }
+    DownloadFile(_, _, _, _, _, _, reply) => { let _ = reply.send(Err(reason)) }
     DownloadRaw(_, _, _, reply) => { let _ = reply.send(Err(reason)) }
     History(_, _, _, _, _, _, reply) => { let _ = reply.send(Err(reason)) }
     LookupName(_, _, reply) => { let _ = reply.send(Err(reason)) }

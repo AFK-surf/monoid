@@ -27,6 +27,7 @@ fn connect_local_of(id : String, origin : String, here : String) -> String { if 
 
 /// remote.ts `knownOf`: the connect an id here names (its id where it was added, and that station).
 fn connect_known_of(local : String, here : String) -> (String, String) {
+  match plugin_of_connect(local) { Some(id) => return (id, PLUGIN_ORIGIN); None => () }
   let mut at = -1
   for i in 0..<local.length() { if local.code_unit_at(i) == 64 { at = i } }
   if at > 0 && at < local.length() - 1 { (local.slice(0, at), local.slice(at + 1, local.length())) } else { (local, here) }
@@ -272,7 +273,10 @@ fn decode_remote_post_ts(v : base_codec::Json) -> Result[String, String] {
 
 /// Validates and persists a `connect.event` request (Node `connects/workspace.ts:382-417`).
 /// Returns whether a deliverable message was persisted, or why it could not be handled.
-fn handle_connect_event_db(db : sql_db::Db, data : String, here : String, home_ws : Option[String], now : Int64, peer : String, workspace : String, request : base_codec::Json, imported : Option[String] = None) -> Result[Bool, String] {
+/// `account`: a new chat's run and why it is refused where the workspace's scheduling policy is in force
+/// (connect_account_sched.pion `connect_run`, of the event and the connect's bind as its station said it: the hub's
+/// description's, else the one the forwarding station sent), none given: as with no policy.
+fn handle_connect_event_db(db : sql_db::Db, data : String, here : String, home_ws : Option[String], now : Int64, peer : String, workspace : String, request : base_codec::Json, imported : Option[String] = None, account : Option[(host_connects::ConnectInboundEvent, base_codec::Json) -> (Option[InboundRun], String)] = None, made~ : Array[String] = []) -> Result[Bool, String] {
   let known = prop(request, "connect")
   let (id, origin) = if peer == station_mesh::HUB_PEER {
     let wire = field(request, "connect")
@@ -299,7 +303,12 @@ fn handle_connect_event_db(db : sql_db::Db, data : String, here : String, home_w
   } else {
     connect_local_of(id, origin, here)
   }
-  let ev_opt = if imported.is_some() {
+  let ev_opt = if !from_hub && origin == PLUGIN_ORIGIN {
+    // (a connect plugin's, of the station holding it: plugin_connect_peer.pion; where it is held is the directory's word,
+    // so nothing of it is kept in `remote-connects.json`)
+    if host_upkeep::plugin_connect_holder(data, workspace, id) == here { return Err("that connect runs on this station") }
+    Some(plugin_remote_event(workspace, id, request)?)
+  } else if imported.is_some() {
     let c = match local_connect_entry(data,local) { Some(c) => c; None => return Err("Imported connector is not available yet") }
     let event = prop(request,"event")
     let team = field(prop(request,"described"),"team")
@@ -357,7 +366,9 @@ fn handle_connect_event_db(db : sql_db::Db, data : String, here : String, home_w
       let desc = if from_hub {
         match remote_connect_of(data,local) { Some((_,known)) => known; None => prop(request,"described") }
       } else { base_codec::json_null() }
-      handle_connect_inbound_in_db(db,data,home_ws,now,ev,hub_description=desc,quoted=quoted,quoted_text=quoted_text,quoted_files_json=quoted_files_json)
+      let bind = prop(if from_hub { desc } else { prop(request,"described") },"bind")
+      let (picked, refused) = match account { Some(f) => f(ev, bind); None => (None, "") }
+      handle_connect_inbound_in_db(db,data,home_ws,now,ev,hub_description=desc,picked=picked,refused=refused,quoted=quoted,quoted_text=quoted_text,quoted_files_json=quoted_files_json,made=made)
     }
   }
 }
@@ -519,8 +530,19 @@ fn Remoting::connect_event(self : Remoting, w : World, s : Scope, engine : Sessi
     }
   }
   let author = if relayed { station_mesh::HUB_PEER } else { req.peer }
-  match handle_connect_event_db(self.db, self.data, here, home_workspace(w, self.data), clock_now_ms(w), author, req.workspace, request, imported=imported) {
+  // (a chat this event begins runs on the account the workspace's scheduling policy picks where one is in force, and is
+  // refused where it lets none: the station that placed it here then asks the policy again without this one)
+  let home = home_workspace(w, self.data)
+  // (kept to the runtime, model and accounts its connect binds, as the connect's station said them)
+  let account = fn(ev : host_connects::ConnectInboundEvent, bind : base_codec::Json) -> (Option[InboundRun], String) {
+    connect_run(Some(w), self.db, owner, if ev.workspace != "" { Some(ev.workspace) } else { home }, None, fn() -> InboundRun { inbound_run(self.data, ev, bind, None) }, owner.wall_ms(w), bound=connect_bound(ev, bind))
+  }
+  let made : Array[String] = []
+  let now = clock_now_ms(w)
+  match handle_connect_event_db(self.db, self.data, here, home, now, author, req.workspace, request, imported=imported, account=Some(account), made~) {
     Ok(deliver) => {
+      // (each chat this event began, its rows committed: the plugins' `chat.created`)
+      for k in made { chat_made(owner, k, now) }
       if deliver {
         match deliver_pending(w, s, engine, self.db, owner) { Err(e) => io_eprintln(w, e); _ => () }
       }
@@ -530,7 +552,11 @@ fn Remoting::connect_event(self : Remoting, w : World, s : Scope, engine : Sessi
       if from_hub && (e == "the remote connect was not kept" || sql_db::is_busy(sql_db::sql_error(0, e))) {
         req.retry_hub_event(e)
       } else {
-        if !from_hub { io_eprintln(w, "connect inbound error: " + e) }
+        // (the Hub hears no refusal of what it gave this station's mailbox: a chat not begun here is said in its
+        // thread, never dropped without a word; one the pool cannot tell now is given again by the Hub)
+        if from_hub {
+          if hub_refused_told(owner, self.plane, home, req.workspace, request, e) is Some(false) { req.retry_hub_event(e); return }
+        } else { io_eprintln(w, "connect inbound error: " + e) }
         req.answer(Err(e))
       }
     }
@@ -539,8 +565,9 @@ fn Remoting::connect_event(self : Remoting, w : World, s : Scope, engine : Sessi
 
 /// remote.ts `RemoteSurface.post`/`edit`: a chat's post or edit in a thread of another station's connect, made by that
 /// station (`connect.call` `post` or `edit` with Node's arguments). Refuses before sending any RPC if workspace mismatches.
-fn remote_connect_post(stop : host_runtime::CancelToken, plane : Option[host_mesh::PlaneInbox], data : String, want_ws : String, local : String, channel : String, thread_ts : String, text : String, card_raw : Option[String], files : Array[String], edit_ts : Option[String] = None, session : String = "", reply_to : Option[String] = None) -> Option[Result[String, String]] {
-  let (station, d) = match remote_connect_of(data, local) { Some(r) => r; None => return None }
+fn remote_connect_post(stop : host_runtime::CancelToken, plane : Option[host_mesh::PlaneInbox], data : String, want_ws : String, local : String, channel : String, thread_ts : String, text : String, card_raw : Option[String], files : Array[String], edit_ts : Option[String] = None, session : String = "", reply_to : Option[String] = None, held_by : String = "") -> Option[Result[String, String]] {
+  // (`held_by`: a connect plugin's holder, as the directory says)
+  let (station, d) = if held_by != "" { (held_by, base_codec::json_obj([("workspace", base_codec::json_str(want_ws))])) } else { match remote_connect_of(data, local) { Some(r) => r; None => return None } }
   let route_ws = field(d, "workspace")
   if route_ws == "" || want_ws == "" || route_ws != want_ws { return Some(Err("remote connect workspace mismatch")) }
   let p = match plane { Some(p) => p; None => return Some(Err("station mesh unavailable")) }
@@ -630,6 +657,8 @@ fn remote_connect_post(stop : host_runtime::CancelToken, plane : Option[host_mes
     ("args", base_codec::json_arr([thread, base_codec::json_str(text), base_codec::json_arr(staged), card])),
   ])
   Some(match p.ask_cancel(stop, Some(route_ws), station, request, None) {
+    // (a plugin's connect gives its posts no id)
+    Ok(a) if held_by != "" => match prop(a.json(), "result") { Str(ts) => Ok(ts); _ => Err("the station holding the connect did not say it was sent") }
     Ok(a) => decode_remote_post_ts(a.json())
     Err(e) => Err(e)
   })

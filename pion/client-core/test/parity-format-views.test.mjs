@@ -1630,8 +1630,8 @@ for (const readMode of ["PUT alone", "SSE before PUT", "authoritative GET"]) tes
           const { op, args } = msg.sql_rpc;
           try {
             if (op === "seed_legacy_and_check_initial_7") {
-              // Pin c-partial to TS-written `made = 3` (no `$.unread` in json) to test exact `made = 3` preservation!
-              db.prepare("UPDATE chat SET made = 3 WHERE station = ? AND id = 'c-partial'").run(stAddr);
+              // Pin c-partial to TS-written `made = 4` (no `$.unread` in json) to test exact `made = 4` preservation!
+              db.prepare("UPDATE chat SET made = 4 WHERE station = ? AND id = 'c-partial'").run(stAddr);
               const legacyJson = JSON.stringify({
                 id: "c-legacy",
                 session: "c-legacy",
@@ -1646,7 +1646,7 @@ for (const readMode of ["PUT alone", "SSE before PUT", "authoritative GET"]) tes
                 creator: { id: "u-alice", email: "alice@example.com" },
               });
               db.prepare(
-                "INSERT INTO chat (station, id, archived, ord, thread, session, last_active, unread, mine, running, tone, asks, desk, hidden, led, watched, json, made) VALUES (?, 'c-legacy', 0, 2.0, 7, 'c-legacy', ?, 1, 1, 0, 'done', 0, 0, 0, 0, 0, ?, 3)"
+                "INSERT INTO chat (station, id, archived, ord, thread, session, last_active, unread, mine, running, tone, asks, desk, hidden, led, watched, json, made) VALUES (?, 'c-legacy', 0, 2.0, 7, 'c-legacy', ?, 1, 1, 0, 'done', 0, 0, 0, 0, 0, ?, 4)"
               ).run(stAddr, now - 1500, legacyJson);
               snapInitial7 = {
                 chat7: db.prepare(`SELECT unread, tone, made, json_type(json, '$.unread') AS jsonUnreadType FROM chat WHERE station = '${stAddr}' AND id = 'c-partial'`).get(),
@@ -1765,9 +1765,9 @@ for (const readMode of ["PUT alone", "SSE before PUT", "authoritative GET"]) tes
   const out = result.ok;
 
   // 1. R5 P1-1 + R6 P2-1 + R6 P2-3 on real SQLite (`chat_unread` + `chat_tag_unread` indexes + `chat_tag_set` & `chat_made_set` triggers):
-  assert.equal(snapInitial7.chat7.made, 3, "TS-formatted row c-partial starts with made === 3");
+  assert.equal(snapInitial7.chat7.made, 4, "TS-formatted row c-partial starts with made === 4");
   assert.equal(snapInitial7.chat7.jsonUnreadType, null, "TS-formatted row c-partial starts with no $.unread in json");
-  assert.equal(snapInitial7.legacy7.made, 3, "legacy row c-legacy starts with made === 3");
+  assert.equal(snapInitial7.legacy7.made, 4, "legacy row c-legacy starts with made === 4");
   assert.equal(snapInitial7.legacy7.jsonUnreadType, "true", "legacy row c-legacy starts with $.unread === true in json");
   assert.ok(out.subUnread0.includes('"c-partial"') && out.subUnread0.includes('"c-legacy"'), "initial chats(unread:true) contains c-partial and c-legacy");
   assert.ok(out.subTag0.includes('"c-partial"') && out.subTag0.includes('"c-legacy"'), "initial chats(unread:true, tag:'ops') contains c-partial and c-legacy");
@@ -1775,7 +1775,7 @@ for (const readMode of ["PUT alone", "SSE before PUT", "authoritative GET"]) tes
   assert.equal(snapAfterPartial7.th7.unread, 1, "R6 P2-1: partial read(5) on last=10, unread=1 preserves thread.unread === 1 (never inflated to 5!)");
   assert.equal(snapAfterPartial7.chat7.unread, 1, "partial read(5) keeps boolean chat.unread === 1");
   assert.equal(snapAfterPartial7.chat7.tone, "done", "partial read(5) keeps tone === 'done'");
-  assert.equal(snapAfterPartial7.chat7.made, 3, "partial read(5) keeps c-partial made === 3");
+  assert.equal(snapAfterPartial7.chat7.made, 4, "partial read(5) keeps c-partial made === 4");
   assert.equal(snapAfterPartial7.tag7.unread, 1, "partial read(5) keeps chat_tag.unread === 1");
   assert.equal(snapAfterPartial7.legacyTag7.unread, 1, "partial read(5) keeps legacy chat_tag.unread === 1");
   assert.equal(snapAfterPartial7.sm7?.v, "5", "partial read(5) writes shared_mark = '5'");
@@ -1789,8 +1789,8 @@ for (const readMode of ["PUT alone", "SSE before PUT", "authoritative GET"]) tes
   const legacyTag7Final = db.prepare(`SELECT unread FROM chat_tag WHERE station = '${stAddr}' AND id = 'c-legacy' AND tag = 'ops'`).get();
   if (readEventFirst) {
     assert.deepEqual(afterReadEvent.map((row) => ({ ...row })), [
-      { id: "c-legacy", unread: 0, tone: null, made: -3 },
-      { id: "c-partial", unread: 0, tone: null, made: 3 },
+      { id: "c-legacy", unread: 0, tone: null, made: -4 },
+      { id: "c-partial", unread: 0, tone: null, made: 4 },
     ]);
   }
   if (summaryFirst) {
@@ -1805,12 +1805,12 @@ for (const readMode of ["PUT alone", "SSE before PUT", "authoritative GET"]) tes
   assert.equal(chat7Final.unread, 0, "full read(10) clears chat.unread to 0");
   assert.equal(chat7Final.tone, null, "full read(10) clears tone='done' to NULL");
   assert.equal(chat7Final.jsonUnreadType, null, "c-partial json still has no $.unread");
-  assert.equal(chat7Final.made, summaryFirst ? -3 : 3, "authoritative reconciliation keeps the normal row in the derived format");
+  assert.equal(chat7Final.made, summaryFirst ? -4 : 4, "authoritative reconciliation keeps the normal row in the derived format");
   assert.equal(tag7Final.unread, 0, "chat_tag_set trigger clears chat_tag.unread to 0 on full read(10)");
   assert.equal(legacy7Final.unread, 0, "full read(10) clears legacy row unread to 0");
   assert.equal(legacy7Final.tone, null, "full read(10) clears legacy row tone='done' to NULL");
   assert.equal(legacy7Final.jsonUnreadType, null, "R6 P2-3: full read(10) strips $.unread from legacy row json");
-  assert.equal(legacy7Final.made, -3, "R6 P2-3: legacy row flips made 3 -> -3 (never null)");
+  assert.equal(legacy7Final.made, -4, "R6 P2-3: legacy row flips made 4 -> -4 (never null)");
   assert.equal(legacyTag7Final.unread, 0, "chat_tag_set trigger clears legacy chat_tag.unread to 0");
   assert.ok(!out.subUnreadAfter10.includes('"c-partial"') && !out.subUnreadAfter10.includes('"c-legacy"'), "chats(unread:true) removes both rows after full read(10)");
   assert.ok(!out.subTagAfter10.includes('"c-partial"') && !out.subTagAfter10.includes('"c-legacy"'), "chats(unread:true, tag:'ops') removes both rows after full read(10)");

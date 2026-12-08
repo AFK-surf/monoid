@@ -46,6 +46,46 @@ fn ClientCore::vault_ws_view(self : ClientCore, ws : String) -> Option[base_code
   }
 }
 
+/// Whether the workspace's cloud view says `locked: true`, cached per workspace-table write generation
+/// so hot Hub frame guards (`hub_workspace_allowed`) avoid re-parsing the full workspace document.
+fn ClientCore::vault_ws_locked(self : ClientCore, ws : String) -> Bool {
+  let cache = self.overview_cache
+  let ro = self.db.is_read_only()
+  let gen = self.db.table_generation("workspace")
+  if !ro {
+    if cache.ws_locked_db != self.db.id || cache.ws_locked_gen != gen {
+      cache.ws_locked.clear()
+      cache.ws_locked_db = self.db.id
+      cache.ws_locked_gen = gen
+    } else {
+      match cache.ws_locked.get(ws) {
+        Some(v) => return v
+        None => ()
+      }
+    }
+  }
+  let (locked, cacheable) = match self.db.all(
+    "SELECT CASE WHEN json_valid(json) AND json_type(json, '$.locked') = 'true' THEN 1 ELSE 0 END FROM workspace WHERE id = ?",
+    params=[base_codec::json_str(ws)],
+  ) {
+    sql::SqlResult::Ok(rows) => (rows.length() > 0 && sql::col_int(rows[0], 0) != 0, true)
+    sql::SqlResult::Err(_) =>
+    match store::get_workspace(self.db, ws) {
+      sql::SqlResult::Ok(Some(row)) =>
+      match base_codec::json_parse(row.json) {
+        base_codec::JsonParseResult::Ok(j) => (vj_is_obj(Some(j)) && vj_true(j, "locked"), true)
+        base_codec::JsonParseResult::Err(_) => (false, true)
+      }
+      sql::SqlResult::Ok(None) => (false, true)
+      sql::SqlResult::Err(_) => (false, false)
+    }
+  }
+  if !ro && cacheable {
+    cache.ws_locked.set(ws, locked)
+  }
+  locked
+}
+
 /// Whether the workspace is in safe mode as the vault goes by it (`safeMode`): its lock held on and checking out (a
 /// moved one by its state in force); none held, as its view says (`locked`). A lock that could not be read is safe
 /// mode (never taken for one turned off).
@@ -55,11 +95,7 @@ fn ClientCore::vault_safe(self : ClientCore, ws : String) -> Bool {
   }
   match self.vault_lock_slot(ws) {
     Err(_) => true
-    Ok((None, None)) =>
-    match self.vault_ws_view(ws) {
-      Some(v) => vj_true(v, "locked")
-      None => false
-    }
+    Ok((None, None)) => self.vault_ws_locked(ws)
     Ok((st, eff)) => lock_safe_in(st, eff)
   }
 }

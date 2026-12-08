@@ -8,6 +8,8 @@ import "mesh_wire"
 
 pub let REFUSED_CLOSE_MS : Int64 = 200.to_int64()
 pub let MAX_MESH_SCOPES : Int = 32
+pub let BACKUP_KEEP_ALIVE_MS : Int = 5000
+pub let BACKUP_IDLE_MS : Int = 15000
 
 pub struct Refusal {
   pub line : base_codec::Json
@@ -442,6 +444,7 @@ pub fn direct_iroh_bind(
   bind_addr : Option[String] = None,
   relay_only : Bool = false,
   relay_token : String = "",
+  backup_slow : Bool = true,
 ) -> ShellEnvelope {
   let fields : Array[(String, base_codec::Json)] = [
     ("alpns", alpns_hex_json(alpns)),
@@ -458,6 +461,10 @@ pub fn direct_iroh_bind(
   // (the relay token the endpoint gives every relay from its first connect; none when empty)
   if relay_token.length() > 0 {
     fields.push(("relayToken", base_codec::json_str(relay_token)))
+  }
+  if backup_slow {
+    fields.push(("backupKeepAliveMs", base_codec::json_int(BACKUP_KEEP_ALIVE_MS)))
+    fields.push(("backupIdleMs", base_codec::json_int(BACKUP_IDLE_MS)))
   }
   ShellEnvelope::{
     op: "iroh.bind",

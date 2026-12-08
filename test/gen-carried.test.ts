@@ -14,7 +14,7 @@ const TABLES: string[] = ["pion/app/packages/sfbase/src/00_init_order.pion", "pi
 const SOURCE = "pion/app/packages/sfpages/src/connect.pion";
 const SETTINGS_SOURCE = "pion/app/packages/settings/src/adb_node.pion";
 const UI_SOURCE = "pion/ui/packages/sf/src/button_node.pion";
-const READ = ["client/i18n/catalog", "web/src/viz", "design/icons", "pion/app/assets/preview/page.js", SOURCE, SETTINGS_SOURCE, UI_SOURCE, ...TABLES];
+const READ = ["client/i18n/catalog", "web/src/viz", "design/icons", "pion/app/assets/preview/page.js", "pion/app/ios/share", SOURCE, SETTINGS_SOURCE, UI_SOURCE, ...TABLES];
 const KEY = "android-misc.invite.otherLink";
 
 function copy(): string {
@@ -273,6 +273,52 @@ test("keys out of their bytes' order: --check fails, writing puts them and every
     assert.equal(run(dir).status, 0);
     assert.equal(run(dir, "--check").status, 0);
     assert.equal(readFileSync(f, "utf8"), before);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a key under a catalog's part that no catalog has fails (the app would show the key); a station call's name or a count's .one does not", () => {
+  const dir = copy();
+  try {
+    const f = join(dir, SOURCE);
+    const src = readFileSync(f, "utf8");
+    writeFileSync(f, src + '\nfn zz_missing() -> String { sf::t("web-pages.chat.noSuchWords") }\n');
+    const before = tables(dir);
+    for (const args of [[], ["--check"]]) {
+      const r = run(dir, ...args);
+      assert.equal(r.status, 1, `${args.join(" ") || "write"}: ${r.stdout}`);
+      assert.match(r.stderr, /says web-pages\.chat\.noSuchWords, which client\/i18n\/catalog has no words for/);
+      tables(dir).forEach((t, i) => assert.ok(t.equals(before[i]!), `${TABLES[i]} changed`));
+    }
+    writeFileSync(f, src + '\nfn zz_named() -> Array[String] { ["station.restart", "station.file.part", "web-pages.drive.deleteMany.one", "web-pages.vault.addKind."] }\n');
+    const r = run(dir, "--check");
+    assert.equal(r.status, 0, r.stderr);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("the iOS share extension's words: the catalog's, --check fails where they differ or are gone, writing puts them back", () => {
+  const dir = copy();
+  try {
+    const strings = join(dir, "pion/app/ios/share/ja.lproj/Share.strings");
+    assert.match(readFileSync(strings, "utf8"), /^"extTaken" = ".+";$/m);
+    const f = join(dir, "client/i18n/catalog/ja/android-misc.json");
+    const words = JSON.parse(readFileSync(f, "utf8"));
+    words["android-misc.shareIn.extTaken"] = "受け取りました（改）";
+    writeFileSync(f, JSON.stringify(words, null, 2) + "\n");
+    let r = run(dir, "--check");
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /ios\/share\/ja\.lproj\/Share\.strings is not what client\/i18n\/catalog\/ja says/);
+    assert.equal(run(dir).status, 0);
+    assert.match(readFileSync(strings, "utf8"), /^"extTaken" = "受け取りました（改）";$/m);
+    rmSync(join(dir, "pion/app/ios/share/ko.lproj"), { recursive: true });
+    r = run(dir, "--check");
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /ko\.lproj\/Share\.strings/);
+    assert.equal(run(dir).status, 0);
+    assert.equal(run(dir, "--check").status, 0);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

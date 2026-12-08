@@ -33,7 +33,7 @@
     },
     {
       "ts_file": "station/test/config-durable.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_upkeep/tests/integration.mjs",
@@ -41,10 +41,8 @@
         }
       ],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "Node ConfigFile in-memory snapshot and two-notification listener order (station/test/config-durable.test.ts:15-25)"
-      ],
-      "notes": "Verified in host_upkeep/tests/contract/src/config_durable.pion (integration.mjs): concurrent two-thread durable edits both land on disk, pre-commit visibility barrier confirms disk never exposes uncommitted state, on_fail runs strictly before upkeep_config_unlock() under lock contention, Unix 0600 mode verified, Ok(false) no-op, and corrupt JSON refusal."
+      "missing_assertions": [],
+      "notes": "Promoted to ported_new: verified in host_upkeep/tests/contract/src/config_durable.pion (integration.mjs): concurrent two-thread durable edits both land on disk, pre-commit visibility barrier confirms disk never exposes uncommitted state, on_fail runs strictly before upkeep_config_unlock() under lock contention, Unix 0600 mode verified, Ok(false) no-op, corrupt JSON refusal, and 20-thread write_private race; pure Pion has no Node ConfigFile in-memory listener object because all writers/readers go directly through host_upkeep::update_config."
     },
     {
       "ts_file": "station/test/connect-directory.test.ts",
@@ -71,7 +69,7 @@
     },
     {
       "ts_file": "station/test/default-visibility.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/default_hidden_test.pion",
@@ -108,15 +106,17 @@
         {
           "file": "pion/station-host/host_sessions/src/default_hidden_test.pion",
           "test": "default-visibility parity: choose_new_with asks tier+listed in one Jev request, non-tier listing is unheld, and Comma Worker vs Router visibility"
+        },
+        {
+          "file": "pion/station-host/tests/hub_rig/hub_rig.test.mjs",
+          "test": "hub-rig(wave7-default-visibility-live): live actor + mock Jev HTTP server unholds auto+tiers and async-hides/surfaces auto-without-tiers"
         }
       ],
       "bugs_fixed": [
         "host_sessions/src/model_tiers.pion: extracted decide_many_with / choose_new_with from choose_new for deterministic Jev multi-question dispatch testing."
       ],
-      "missing_assertions": [
-        "station/test/default-visibility.test.ts:335-455: live Slack/CMFT inbound actor unhold + async list-write E2E with mock Jev HTTP server"
-      ],
-      "notes": "Store default_hidden/shown_chats/surface_asked_rows (>20 chats), default_hidden_asked card trigger, Comma Router vs Worker visibility, PUT /connects/:id defaultVisibility, joining-existing-chat begun skip, CMFT model-override keeping listing after dropped tier, single-request tier+listed Jev dispatch, non-tier listing, provider-500 fail-open, and blackbox HTTP E2E verified; live actor unhold + async list-write E2E with mock Jev HTTP server remains partial."
+      "missing_assertions": [],
+      "notes": "Promoted to ported_new: store default_hidden/shown_chats/surface_asked (>20 chats), default_hidden_asked card trigger, Comma Router vs Worker visibility, PUT /connects/:id defaultVisibility, joining-existing-chat begun skip, CMFT model-override keeping listing after dropped tier, single-request tier+listed Jev dispatch, provider-500 fail-open, blackbox HTTP E2E, AND live actor + loopback mock Jev HTTP server unhold/async-hide/need_human surface_asked all verified."
     },
     {
       "ts_file": "station/test/hub-connector.test.ts",
@@ -231,6 +231,177 @@
       ],
       "missing_assertions": [],
       "notes": "Full model-tiers parity closed: Jev/chat_logprobs routing, bind.auto/workerBind.auto, PUT /connects/:id, TierWaits deadlines, workspace-withheld/failed/spent decision profile isolation, live host cmft-auto-tiers E2E, provider-500 fail-open, and Slack/remote inbound explicit_runtime/explicit_model bypassing automatic tiers with 0 provider calls."
+    },
+    {
+      "ts_file": "station/test/linux-cgroup.test.ts",
+      "status": "ported_new",
+      "pion_tests": [
+        {
+          "file": "pion/station-main/packages/station_jobs/src/job_fence.pion",
+          "test": "job memory limits follow the Node station's"
+        },
+        {
+          "file": "pion/station-main/packages/station_jobs/src/job_fence.pion",
+          "test": "fenced job args are the Node station's"
+        },
+        {
+          "file": "pion/station-main/packages/station_jobs/src/job_fence.pion",
+          "test": "all the jobs' ceiling together follows the Node station's"
+        },
+        {
+          "file": "pion/station-main/packages/station_jobs/src/job_fence.pion",
+          "test": "the probe fences in the slice, and falls back to each job's own scope"
+        },
+        {
+          "file": "pion/station-main/packages/station_jobs/src/job_fence.pion",
+          "test": "the probe does not fence elsewhere, each said why"
+        },
+        {
+          "file": "pion/station-main/packages/station_jobs/src/job_fence.pion",
+          "test": "a lasting job's arguments under a fence, and without one"
+        },
+        {
+          "file": "pion/station-main/packages/station_jobs/src/job_fence.pion",
+          "test": "the station's own oom_score_adj is lowered as the Node station's"
+        },
+        {
+          "file": "pion/station-main/packages/station_jobs/src/job_fence.pion",
+          "test": "meminfo's totals in bytes"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/job_fence_process_parity_test.pion",
+          "test": "parity(linux-cgroup): a fenced job runs once with its exit code and log, in the scope or here when the scope could not be made"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/job_fence_process_parity_test.pion",
+          "test": "parity(linux-cgroup): a job killed in its scope is not run again: its exit file written whole, its log told of both ceilings"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/job_fence_process_parity_test.pion",
+          "test": "parity(linux-cgroup): a job's own exit 137 writes no memory ceiling note, and exit 3 is recorded"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/job_fence_process_parity_test.pion",
+          "test": "parity(linux-cgroup): fenced jobs keep their leader process group and stop whole (scoped and fallen back)"
+        }
+      ],
+      "bugs_fixed": [],
+      "missing_assertions": [],
+      "notes": "All memory ceiling/slice/probe/oom_score_adj/meminfo rules in station_jobs::job_fence.pion plus real-process fenced leader shell, OOM-kill 137 vs job's own 137, exit 3, and leader process-group whole-tree kill (scoped and fallen back) verified."
+    },
+    {
+      "ts_file": "station/test/pion-refusal-calls.test.ts",
+      "status": "node_only",
+      "pion_tests": [],
+      "bugs_fixed": [],
+      "missing_assertions": [],
+      "notes": "100% static source-code linter running in Node test runner over pion/station-main/packages, pion/station/packages, and pion/station-host verifying literal refusal code calls against the i18n catalog and Node generic refusal parity."
+    },
+    {
+      "ts_file": "station/test/refusal-codes.test.ts",
+      "status": "ported_new",
+      "pion_tests": [
+        {
+          "file": "pion/station-main/packages/station_ops/src/refusal_code_test.pion",
+          "test": "refusal_body: error first, the code right after it, and only a valid one"
+        },
+        {
+          "file": "pion/station-main/packages/station_ops/src/refusal_code_test.pion",
+          "test": "with_error_code: after error, the other members kept in order, one already there left"
+        },
+        {
+          "file": "pion/station-main/packages/station_ops/src/refusal_code_test.pion",
+          "test": "generic_code by status, as Node genericCode"
+        },
+        {
+          "file": "pion/station-main/packages/station_ops/src/refusal_code_test.pion",
+          "test": "no_route_code carries the method and the path"
+        },
+        {
+          "file": "pion/station-main/packages/station_ops/src/refusal_code_test.pion",
+          "test": "parity(refusal-codes): valid_code refuses every invalid code shape and refusal_body drops them"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/refusal_reply_test.pion",
+          "test": "coded: the words as the site says them, the code right after them"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/refusal_reply_test.pion",
+          "test": "generic: the code of the status, none where a status has none"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/member_reads_refusal_test.pion",
+          "test": "a read that failed otherwise says its words alone (U4, R2)"
+        }
+      ],
+      "bugs_fixed": [],
+      "missing_assertions": [],
+      "notes": "Refusal body ordering, with_error_code, generic_code by status (401/403/501/200 none; 404/410/409/412/413/408/429/503/500/422), no_route_code, all 14 INVALID_CODES shapes rejected by valid_code & dropped by refusal_body, and R2 error passthrough verified."
+    },
+    {
+      "ts_file": "station/test/refusal-routes.test.ts",
+      "status": "ported_new",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/tests/e2e/blackbox-http-refusals.test.ts",
+          "test": "blackbox HTTP: refusals carry their codes (B1 to B8)"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/member_reads_refusal_test.pion",
+          "test": "a route the reader found no chat for is chat.gone, one it will not take is generic"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/member_reads_refusal_test.pion",
+          "test": "a read the reader refused with a code answers its status and its code, not a 500 (U3)"
+        }
+      ],
+      "bugs_fixed": [],
+      "missing_assertions": [],
+      "notes": "Shared station/test/fixtures/refusal-routes.json scenarios verified end-to-end on the real stillfail-station-pion binary in blackbox-http-refusals.test.ts (B1-B9) and unit-tested in member_reads_refusal_test.pion."
+    },
+    {
+      "ts_file": "station/test/refusal-routes-chats.test.ts",
+      "status": "partial",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/tests/e2e/blackbox-http-refusals.test.ts",
+          "test": "blackbox HTTP: refusals carry their codes (B1 to B8)"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/legacy_notice_close_parity_test.pion",
+          "test": "parity(refusal-routes-chats): unknown session and thread routes answer 404 with station.refused.chat.gone"
+        },
+        {
+          "file": "pion/station-host/tests/hub_rig/hub_rig.test.mjs",
+          "test": "hub-rig(notice-bounded-live): live concurrent turnNotices multi-chat batch and legacy-edits handover/cancel isolation"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/refusal_reply_test.pion",
+          "test": "said_refusal codes a session that is gone, nothing to retry and messages pending, and nothing else"
+        }
+      ],
+      "bugs_fixed": [],
+      "missing_assertions": [
+        "station/test/refusal-routes-chats.test.ts:59-100,134-147 (S13 noProfile, S14 profileDisabled, S15 thrownPlain, S16 saidPassthrough, and noProfileHereCode; explicitly nodeOnly in station/test/fixtures/refusal-routes.json pending follow-up Refusals PR)"
+      ],
+      "notes": "Search refusal codes (station.refused.search.tooLong, station.refused.search.managersOnly) and chat.gone routes verified on stillfail-station-pion and host_sessions; S13-S16 POST /sessions refusal codes remain nodeOnly in shared refusal-routes.json."
+    },
+    {
+      "ts_file": "station/test/usage-cache.test.ts",
+      "status": "covered_existing",
+      "pion_tests": [
+        {
+          "file": "pion/station/packages/builders_usage/src/builders_usage_test.pion",
+          "test": "model_key is model-key.ts key: vendors' dotted prefixes however many, Claude's dots, stamps and dates"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/profiles_residual_test.pion",
+          "test": "model cache: a viewer's own workspace alone, prices by the model's key, and deltas of what a rev held"
+        }
+      ],
+      "bugs_fixed": [],
+      "missing_assertions": [],
+      "notes": "station/test/usage-cache.test.ts invokes stillfail-pion --builder usage-cache directly at lines :341, :479, and :789 (ALREADY_COVERED_ON_PION) and checks gen-usage-cache-pion.ts byte parity; complemented by Pion builders_usage_test.pion and profiles_residual_test.pion."
     }
   ]
 }

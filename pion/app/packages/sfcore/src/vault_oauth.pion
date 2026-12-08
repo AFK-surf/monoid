@@ -45,7 +45,7 @@ pub fn vault_oauth(ws : String, vault : String, provider : String, request : Str
       }
     })
   }
-  if core::has_browser_session() {
+  if core::has_service_session() {
     begin(core::app_scheme(), fn(url) {
       let opened = core::browser_session(url, fn(back) {
         match back {
@@ -76,7 +76,6 @@ pub fn vault_oauth(ws : String, vault : String, provider : String, request : Str
         oauth_login.v = Some((l, complete, done))
       }, fn() { l.end() })
     }
-    // (the web: its own page finishes it, in the tab the service's page was opened in)
     // (the web: its own page finishes it, in the tab the service's page was opened in)
     Option::None =>
     begin("web", fn(url) {

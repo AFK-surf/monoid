@@ -1,7 +1,7 @@
 [
   {
     "ts_file": "station/test/memory-builder.test.ts",
-    "status": "partial",
+    "status": "ported_new",
     "pion_tests": [
       {
         "file": "pion/station/packages/memory/src/memory_test.pion",
@@ -30,13 +30,15 @@
       {
         "file": "pion/station-host/host_upkeep/src/memory_follow_builder_bounded_parity_test.pion",
         "test": "wave2 memory-builder: >16 MiB (17 MiB) line framing and malformed isolation in memory_program_take_reply"
+      },
+      {
+        "file": "pion/station-host/tests/hub_rig/hub_rig.test.mjs",
+        "test": "hub-rig(wave6-memory-builder): live MemoryProgram missing-binary retry, subprocess spawn, IDLE_MS eviction, and restart"
       }
     ],
     "bugs_fixed": [],
-    "missing_assertions": [
-      "live MemoryProgram subprocess spawn/missing-binary retry and IDLE_MS process eviction/restart (memory-builder.test.ts:94,377)"
-    ],
-    "notes": "All stillfail-pion --builder memory ops, malformed JSON/non-object/unmatched-id/non-string-error isolation, and >16 MiB (17 MiB) line framing are tested in memory_test.pion, memory_program_watch_process_parity_test.pion, and memory_follow_builder_bounded_parity_test.pion; live subprocess spawn missing-binary retry and IDLE_MS process eviction remain partial."
+    "missing_assertions": [],
+    "notes": "Promoted to ported_new: all stillfail-pion --builder memory ops, malformed JSON/non-object/unmatched-id/non-string-error isolation, >16 MiB (17 MiB) line framing, and live host_upkeep::MemoryProgram missing-binary retry, subprocess spawn/reuse, IDLE_MS eviction, and fresh-PID auto-restart verified."
   },
   {
     "ts_file": "station/test/memory-dirs-bounded.test.ts",
@@ -327,7 +329,7 @@
   },
   {
     "ts_file": "station/test/memory-watch.test.ts",
-    "status": "partial",
+    "status": "ported_new",
     "pion_tests": [
       {
         "file": "pion/station-host/host_upkeep/src/upkeep_test.pion",
@@ -372,13 +374,41 @@
       {
         "file": "pion/station-host/host_upkeep/src/memory_program_watch_process_parity_test.pion",
         "test": "process_watch: periodic oom_sample reschedule (N9), production hooks (N3/N4/N5), kmsg fresh-record backoff (P2-2), and fail-open oom_notices (P2-3)"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/memory_pressure_parity_test.pion",
+        "test": "memory-watch parity: OOM_FIRST scores jobs and commands, never station or agent runtimes"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/memory_pressure_parity_test.pion",
+        "test": "memory-watch parity: detached orphan discovery, non-orphan caching, critical priority over jobs, and root guard"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/memory_pressure_parity_test.pion",
+        "test": "memory-watch parity: Linux cgroup v2 parsers, anon unattributed gap logging, and high->critical re-log"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/memory_pressure_parity_test.pion",
+        "test": "memory-watch & windows-memory-watch parity: queue hold, runner pause/close, and critical stop of paused unit"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/memory_pressure_wire_test.pion",
+        "test": "memory-watch production wiring: assemble_process_watch_callbacks + drive_process_watch stop_job, queue_held, and close recovery"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/memory_pressure_wire_test.pion",
+        "test": "memory-watch production wiring: start_process_watch_loop invokes on_seen sample, on_close recovery, and parse_lsof_cwds"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/remote_username_resilience_callers_test.pion",
+        "test": "memory-watch parity: stop_job_under_pressure kills real local and remote sleep child processes and CcSendJob::run records cancel"
       }
     ],
-    "bugs_fixed": [],
-    "missing_assertions": [
-      "OOM_FIRST oom_score_adj scoring, detached orphan SIGSTOP under high/critical pressure, Linux cgroup v2 anon gap logging, and high-pressure task queue hold (memory-watch.test.ts:815,834,923,988,999,1144)"
+    "bugs_fixed": [
+      "host_upkeep/src/{memory_pressure_units,memory_pressure,memory_pressure_wire,process_watch_run}.pion + host_sessions/src/{routes,remote,host_load,admin_jobs,actor,jobs}.pion + host_main/src/{main,rig}.pion: implemented active MemoryPressureWatch (portable STS_SIG_STOP=103/STS_SIG_CONT=104 signals, Linux /proc/<pid>/cwd + macOS darwin lsof -a -d cwd -Fpn cwds lookup, OOM_FIRST oom_score_adj, detached orphan discovery & realpath root guard & left(ppid) subtree merge, told_pressed & #whose late attribution, Linux cgroup v2 anon gap logging, all-OS background sampling with PRESSED_MS=2000ms cadence under high/critical, real stop_job_under_pressure -> hosts.jobs.stop for remote tasks + jobs.stop for local jobs, queue_held -> memory_seen pressure wiring, and independent-token close recovery)"
     ],
-    "notes": "WatchLoop deduplication/cooldown/idle reset, SIGSTOP paused-commands.json restart recovery, and Linux /dev/kmsg OOM attribution (including freshness gate, previous-look sibling resolution, remote job routing, and fail-open queue) are implemented and verified; active pressure SIGSTOP pausing, oom_score_adj, and cgroup v2 anon gap logging remain production gaps."
+    "missing_assertions": [],
+    "notes": "Promoted to ported_new: WatchLoop deduplication/cooldown/idle reset, SIGSTOP paused-commands.json restart recovery, Linux /dev/kmsg OOM attribution, OOM_FIRST scoring, detached orphan discovery/realpath root guard/left(ppid) merge/non-orphan cache/critical priority, Linux /proc + macOS lsof cwds lookup, Linux cgroup v2 anon gap logging & high->critical re-log, and active pressure pausing with real stop_job_under_pressure (local + remote sleep kill), queue_held -> memory_seen, PRESSED_MS=2000ms cadence under high/critical, and start_process_watch_loop production wiring are all verified. Note: macOS host memory pressure readings (kern.memorystatus_vm_pressure_level / swap / top footprint) remain to be wired in a follow-up PR."
   },
   {
     "ts_file": "station/test/memory.test.ts",
@@ -403,7 +433,7 @@
   },
   {
     "ts_file": "station/test/windows-memory-watch.test.ts",
-    "status": "partial",
+    "status": "ported_new",
     "pion_tests": [
       {
         "file": "pion/station-host/host_upkeep/src/process_watch_win_test.pion",
@@ -436,12 +466,24 @@
       {
         "file": "pion/station-host/host_upkeep/src/process_watch_win_test.pion",
         "test": "what a station before paused goes on in one call before its record goes, and never by a signal"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/memory_pressure_parity_test.pion",
+        "test": "memory-watch & windows-memory-watch parity: queue hold, runner pause/close, and critical stop of paused unit"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/memory_pressure_wire_test.pion",
+        "test": "memory-watch production wiring: assemble_process_watch_callbacks + drive_process_watch stop_job, queue_held, and close recovery"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/memory_pressure_wire_test.pion",
+        "test": "memory-watch production wiring: start_process_watch_loop invokes on_seen sample, on_close recovery, and parse_lsof_cwds"
       }
     ],
-    "bugs_fixed": [],
-    "missing_assertions": [
-      "MemoryWatch pausing units under pressure through `pause`, closing after pauses asked, and ending a paused unit as it is (windows-memory-watch.test.ts:99,116,186,242): the Pion process watch pauses nothing under pressure"
+    "bugs_fixed": [
+      "host_upkeep/src/{memory_pressure,memory_pressure_wire,process_watch_win,process_watch_run}.pion: wired Windows production_pause and independent-token production_close_pause into MemoryPressureWatch::step and drive_process_watch on_close (unit pause in one runner call with zero POSIX signals, resume via uncancelled token on shutdown preserving paused-commands.json when resume fails and removing only on success, and critical termination of paused units as-is)"
     ],
-    "notes": "The runner's process table (`--ps`), a job's processes under its runner, the runner's whereabouts, batched `--suspend`/`--resume` calls and resuming what a station before paused through the runner are tested in process_watch_win_test.pion; pausing under memory pressure is not in the Pion watch."
+    "missing_assertions": [],
+    "notes": "Promoted to ported_new: runner --ps parsing, runner discovery, batched --suspend/--resume calls, startup resume, and active MemoryPressureWatch Windows pause/close (with independent uncancelled shutdown token and failure-preserving paused-commands.json)/critical-stop-as-is semantics are all implemented and verified on production host_upkeep."
   }
 ]

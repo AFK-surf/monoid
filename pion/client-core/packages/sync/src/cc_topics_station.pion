@@ -132,7 +132,7 @@ fn ClientCore::station_home_name(self : ClientCore, ws : String, id : String) ->
     if p.id == ws {
       continue
     }
-    let stations = self.choose_ws_stations(p.id)
+    let stations = self.core_of_workspace(p.id).choose_ws_stations(p.id)
     for j in 0..<stations.length() {
       if cj_string(stations[j], "id") == Some(id) && !present::cj_true(stations[j], "joined") {
         return Some(p.name)

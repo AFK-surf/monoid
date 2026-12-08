@@ -138,7 +138,7 @@ export type SessionStore = {
   stopWait(key: string, refill?: boolean): void;
   forgetWait(key: string): void;
   hasSessionActiveWatch(session: string): boolean;
-  progressOf(session: string, home: string | null, email?: string | null): { minutes: number; strength: "require" | "remind" };
+  progressOf(session: string, home: string | null, email?: string | null): { minutes: number; strength: "require" | "remind"; duringTurn?: boolean };
   latestThread(key: string): any | null;
   entriesBefore(thread: number, n: number | null, limit: number): any[];
   insertMessage(message: any): [number, boolean];
@@ -983,6 +983,10 @@ export function cannotStartWords(error: unknown): string {
 /// `cannotStartWords`, with its code: a `Said`'s own nested as its reason (its words as it said them in the text).
 export function cannotStartWordsCoded(error: unknown): Coded {
   if (error instanceof Said) return { text: t("station.notice.cannotStartWhy", { why: error.message }), code: code("station.notice.cannotStartWhy", { why: reasonOf(error) }) };
+  if (error instanceof ModelUnsupportedError) {
+    const c = code("station.notice.cannotStartWhy", { why: code("station.failure.modelUnsupported") });
+    return { text: withSaid(render(c), error.message), code: c };
+  }
   const reason = failureOf((error as Error)?.message ?? "");
   const c = reason === "auth" || reason === "refused" || reason === "blocked" || reason === "network" ? code("station.notice.cannotStartWhy", { why: failureCode(reason) }) : code("station.notice.cannotStart");
   return { text: withSaid(render(c), (error as Error)?.message ?? ""), code: c };

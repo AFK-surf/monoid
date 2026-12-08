@@ -362,7 +362,9 @@ pub fn project_workspace_marks(
           None => None
         }
         let is_watch = row.watch
-        let asked_opt = if unsent_opt.is_some() { Some("alert") } else { row.tone }
+        // (a chat they silenced wants them only for a card or need of theirs and a message of theirs that did not
+        // go: its unread and its failures are not counted, `marks.ts` `muted`)
+        let asked_opt = if unsent_opt.is_some() { Some("alert") } else if row.muted && row.tone != Some("wait") { None } else { row.tone }
         let failure_opt = if unsent_opt.is_none() && asked_opt == Some("alert") { row.failure } else { None }
         let tone_opt : Option[String] = match failure_opt {
           Some(fk) => if fails_gone.get(fk).is_some() { None } else { asked_opt }
@@ -370,7 +372,7 @@ pub fn project_workspace_marks(
         }
 
         // (its agent asking someone, of theirs, said by none but an agent: counted as elsewhere, `rowMade`'s `block`)
-        if !(row.by_person && tone_opt == Some("done")) && row.block {
+        if !(row.by_person && tone_opt == Some("done")) && row.block && !row.muted {
           elsewhere_n += 1
         }
         match tone_opt {
@@ -592,6 +594,66 @@ pub fn project_workspace_marks(
     ("badge", base_codec::json_int(total_badge)),
     ("badgeKinds", marks_badge_kinds_json(bk)),
   ]))
+}
+
+/// Every account's workspaces' marks put together (`marks.ts` `marks` over the accounts' `workspaces`), each
+/// workspace's mark as its owner's `project_workspace_marks` made it (`parts`, in the accounts' order, each workspace
+/// once): what the others have waiting said again of all of them, the badge their sum.
+pub fn merge_workspace_marks(parts : Array[(String, base_codec::Json)], badge_kinds : base_codec::Json, lang : String = "zh") -> base_codec::Json {
+  let count = fn(m : base_codec::Json, k : String) -> Int {
+    match base_codec::json_get(m, k) {
+      Some(base_codec::Json::Num(n, _)) => n.to_int()
+      _ => 0
+    }
+  }
+  let mut alerts = 0
+  let mut waits = 0
+  let mut unread = 0
+  let mut total_badge = 0
+  for p in parts {
+    alerts += count(p.1, "alert")
+    waits += count(p.1, "wait")
+    unread += count(p.1, "unread")
+    total_badge += count(p.1, "badge")
+  }
+  let ws_entries : Array[(String, base_codec::Json)] = []
+  for p in parts {
+    let (ws_id, m) = p
+    let fs = match m {
+      base_codec::Json::Obj(xs) => xs
+      _ => continue
+    }
+    let mf : Array[(String, base_codec::Json)] = []
+    let mut chat : Option[base_codec::Json] = None
+    for f in fs {
+      if f.0 == "chat" {
+        chat = Some(f.1)
+      } else if f.0 != "others" && f.0 != "othersLabel" {
+        mf.push(f)
+      }
+    }
+    let o_alert = alerts - count(m, "alert")
+    let o_wait = waits - count(m, "wait")
+    let o_unread = unread - count(m, "unread")
+    match marks_counts_tone(o_alert, o_wait, o_unread) {
+      Some(ot) => {
+        let ol = marks_counts_label(o_alert, o_wait, o_unread, lang)
+        mf.push(("others", base_codec::json_str(ot)))
+        mf.push(("othersLabel", base_codec::json_str(i18n::tr(lang, "core-views.marks.others", args=[("label", ol)]))))
+      }
+      None => ()
+    }
+    match chat {
+      Some(c) => mf.push(("chat", c))
+      None => ()
+    }
+    ws_entries.push((ws_id, base_codec::json_obj(mf)))
+  }
+  base_codec::json_obj([
+    ("workspaces", base_codec::json_obj(ws_entries)),
+    ("badge", base_codec::json_int(total_badge)),
+    ("badgeKinds", badge_kinds),
+  ])
 }
 
 fn marks_badge_kinds_json(bk : MarksBadgeKinds) -> base_codec::Json {

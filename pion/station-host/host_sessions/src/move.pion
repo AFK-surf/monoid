@@ -82,8 +82,12 @@ pub struct MoveHandle {
   // Incremental per-chat size ledger (`move/sizes.log`, `move_sizes.pion`) and its coalesced non-blocking wakeup.
   sizes : host_upkeep::MoveSizes
   sizes_wake : host_mesh::RosterLatch
+  usage_wake : host_mesh::RosterLatch
+  usage_stop : AtomicInt
+  usage_pending : Mutex[Array[String]]
   // Snapshot held while a turn is under way (`ws + "\n" + to` -> JSON) so in-turn `GET /move` pages reuse it with 0 peer RPCs and 0 SQL scans.
   held_plan : host_upkeep::HeldMovePlans
+  stop_token : host_runtime::CancelToken
 }
 
 fn move_reply(status : Int, body : base_codec::Json) -> host_http::Reply { host_http::Reply::{status:status,body:base_codec::json_stringify(body)} }
@@ -184,8 +188,11 @@ pub fn MoveHandle::moved_later(self : MoveHandle, ws : String, q : String, done 
 }
 
 pub fn MoveHandle::stop(self : MoveHandle) -> Unit {
+  host_runtime::cancel(self.stop_token)
   self.sizes.set_quiet(true)
   self.sizes_wake.close()
+  self.usage_stop.store(1)
+  self.usage_wake.close()
   self.rosters.close()
   self.logins.stop()
   self.asks.close()
@@ -201,10 +208,11 @@ fn MoveHandle::wake_sizes(self : MoveHandle) -> Unit {
 let MOVE_SERVED : Array[String] = ["handover.", "retire.", "move.open", "move.arrived", "move.accounts", "move.uses", "move.setting.values", "move.chats.live", "move.back", "move.told", "move.tool", "move.unused", "session.message", "connect.take", "connect.holds", "connect.moved", "connect.list", "connect.claim", "connect.directory", "connect.threadsOwned"]
 
 pub fn MoveHandle::start(w : World, s : Scope, data : String, plane : host_mesh::PlaneInbox, box : host_runtime::Mailbox[Request], share : Option[host_upkeep::ShareHandle] = None) -> MoveHandle {
-  let h = MoveHandle::{asks:Channel::new(64),peers:host_mesh::PeerQueue::new(),turns:Channel::new(64),state:Mutex::new(Map::new()),share:share,waiting:Mutex::new(Map::new()),pending:Mutex::new(Map::new()),logins:host_upkeep::MachineLogins::start(w,s),rosters:host_mesh::RosterLatch::new(),exchanging:Mutex::new(Map::new()),unanswered:Mutex::new(Map::new()),sizes:host_upkeep::MoveSizes::open(data),sizes_wake:host_mesh::RosterLatch::new(),held_plan:host_upkeep::HeldMovePlans::new()}
+  let h = MoveHandle::{asks:Channel::new(64),peers:host_mesh::PeerQueue::new(),turns:Channel::new(64),state:Mutex::new(Map::new()),share:share,waiting:Mutex::new(Map::new()),pending:Mutex::new(Map::new()),logins:host_upkeep::MachineLogins::start(w,s),rosters:host_mesh::RosterLatch::new(),exchanging:Mutex::new(Map::new()),unanswered:Mutex::new(Map::new()),sizes:host_upkeep::MoveSizes::open(data),sizes_wake:host_mesh::RosterLatch::new(),usage_wake:host_mesh::RosterLatch::new(),usage_stop:AtomicInt::new(0),usage_pending:Mutex::new([]),held_plan:host_upkeep::HeldMovePlans::new(),stop_token:host_runtime::CancelToken::new()}
   for kv in turns_at_start(data,clock_now_ms(w),move_words(host_upkeep::config_lang(w,data),"station.move.restarted",[])) { let (ws,l) = kv; let m = h.state.lock(); m.set("last:" + ws,base_codec::json_stringify(l)); h.state.unlock() }
   spawn(s,fn() -> Unit { h.front(w,s,data,plane,box) })
   spawn(s,fn() -> Unit { h.turn_loop(w,data,plane,box) })
+  h.start_usage_sync(w,s,data,plane)
   // Dedicated background sizing worker (sizes.ts `#start`): wakes non-blockingly from plan reads and settle_all,
   // yields immediately when `sizes.set_quiet(true)` marks a move turn active, and exits when `sizes_wake` closes.
   spawn(s,fn() -> Unit {
@@ -229,9 +237,10 @@ pub fn MoveHandle::start(w : World, s : Scope, data : String, plane : host_mesh:
       for k in keys { h.note("home:" + k,"") }
     }
     let hooks = hooks_for(data,box)
-    let ins = host_upkeep::HandIns::{data:data,here:"",home:"",lang:host_upkeep::config_lang(w,data),shown:shown,hold:hold_stopped_for(box),release:release_stopped_for(box),machines:fn() -> Map[String,Bool] { h.logins.snapshot(w) },update_holds:Mutex::new(Map::new())}
+    let ins = host_upkeep::HandIns::{data:data,here:"",home:"",lang:host_upkeep::config_lang(w,data),shown:shown,hold:hold_stopped_for(box),release:release_stopped_for(box),machines:fn() -> Map[String,Bool] { h.logins.snapshot(w) },update_holds:Mutex::new(Map::new()),in_index:Mutex::new(host_upkeep::HandInIndex::new()),stop:h.stop_token}
     ins.settle(w)
-    gate.reset(host_upkeep::hand_ins_taking(w,data))
+    gate.reset(ins.taking_snapshot())
+    let fwd_pool = PeerForwardPool::start(s,plane)
     while true {
       let req = match h.peers.recv() { Some(r) => r; None => break }
       if req.is_cancelled() { req.discard_spool(); continue }
@@ -268,11 +277,7 @@ pub fn MoveHandle::start(w : World, s : Scope, data : String, plane : host_mesh:
           } else { ins.answer(w,req) }
           // (the gate as the hand-over now stands, before its asker hears: a begin's files come only after its answer, and
           // a begin lets go of older ones of its chats)
-          let id = match base_codec::json_parse(req.request) { Ok(j) => field(j,"id"); Err(_) => "" }
-          if method == "handover.begin" { gate.reset(host_upkeep::hand_ins_taking(w,data)) }
-          else if host_upkeep::valid_handover_id(id) {
-            match host_upkeep::hand_in_taking(w,data,id) { Some((o,ws,t)) => gate.set(o,ws,id,t); None => gate.set(req.peer,req.workspace,id,false) }
-          }
+          for u in ins.drain_gate_updates() { let (o,ws,uid,t) = u; gate.set(o,ws,uid,t) }
           match r { Ok(v) => req.answer(Ok(host_mesh::PeerAnswer::of(v,None))); Err(e) => req.answer(Err(e)) }
         } else if method.starts_with("retire.") {
           // (a preview asks the station picked how it stands: on a thread of its own, the peers' never waiting on it)
@@ -316,7 +321,7 @@ pub fn MoveHandle::start(w : World, s : Scope, data : String, plane : host_mesh:
           match connect_answer(w,data,plane,box,req,method) { Ok(v) => req.answer(Ok(host_mesh::PeerAnswer::of(v,None))); Err(e) => req.answer(Err(e)) }
         } else if method == "session.message" {
           let (_,home) = here_of(plane)
-          match letter_from_peer(w,data,home,req) { Ok(v) => { req.answer(Ok(host_mesh::PeerAnswer::of(v,None))); changed([]) }; Err(e) => req.answer(Err(e)) }
+          deliver_peer_letter_in_move(w,data,home,req,box,fwd_pool)
         } else {
           req.answer(Err("unknown move request " + method))
         }
@@ -324,6 +329,7 @@ pub fn MoveHandle::start(w : World, s : Scope, data : String, plane : host_mesh:
       handle_peer()
       peer_hold.release()
     }
+    fwd_pool.close()
     ins.release_all_update_holds()
   })
   // (a hand-over's files written as they come, never held in memory whole: host_mesh peer_stream.pion)
@@ -516,8 +522,9 @@ fn MoveHandle::tool_in(self : MoveHandle, w : World, lang : host_upkeep::Words, 
   let sname = fn(id : String) -> String { match station_of(plane,eff_ws,id) { Some(p) => p.1; None => id.slice(0,12) } }
   let moving = match mine(self.get("moving")) { Obj(fs) if self.stopping() => { let out : Array[(String,base_codec::Json)] = []; for kv in fs { out.push(kv) }; out.push(("stopping",base_codec::json_bool(true))); base_codec::json_obj(out) }; j => j }
   let (peer_settings,peer_settings_err) = fetch_peer_settings(w,data,plane,eff_ws,to_id)
+  let (peer_accounts,peer_accounts_err) = fetch_peer_accounts(w,data,plane,here,eff_ws,to_id)
   let there_disk = room_there(lang,plane,eff_ws,to_id)
-  let sum = host_upkeep::move_summary(w,data,db,lang,here,home,to_id,to_name,action == "status",eff_ws,moving,mine(self.get("last:" + eff_ws)),sname,peer_settings=peer_settings,peer_settings_err=peer_settings_err,sizes=Some(self.sizes),there_disk=there_disk)
+  let sum = host_upkeep::move_summary(w,data,db,lang,here,home,to_id,to_name,action == "status",eff_ws,moving,mine(self.get("last:" + eff_ws)),sname,peer_settings=peer_settings,peer_settings_err=peer_settings_err,sizes=Some(self.sizes),there_disk=there_disk,peer_accounts=peer_accounts,peer_accounts_err=peer_accounts_err)
   db.close()
   self.wake_sizes()
   match sum { Ok(j) => Ok(base_codec::json_stringify(j)); Err(e) => Err(e) }
@@ -552,7 +559,8 @@ fn MoveHandle::page_of(self : MoveHandle, w : World, lang : host_upkeep::Words, 
   let db = match sql_db::Db::attach(data + "/stillfail.db",wait_ms=5000) { Ok(d) => d; Err(e) => return move_error(500,e.message) }
   let name = fn(id : String) -> String { match station_of(plane,ws,id) { Some(p) => { let (_,n) = p; n }; None => id.slice(0,12) } }
   let (peer_settings,peer_settings_err) = if to != "" && (module == "" || module == "settings") { fetch_peer_settings(w,data,plane,ws,to) } else { (Map::new(),"") }
-  let page = host_upkeep::move_page(w,data,db,lang,here,home,read,ws,moving,mine(self.get("last:" + ws)),name,peer_settings=peer_settings,peer_settings_err=peer_settings_err,sizes=Some(self.sizes))
+  let (peer_accounts,peer_accounts_err) = if to != "" && (module == "" || module == "accounts") { fetch_peer_accounts(w,data,plane,here,ws,to) } else { (None,"") }
+  let page = host_upkeep::move_page(w,data,db,lang,here,home,read,ws,moving,mine(self.get("last:" + ws)),name,peer_settings=peer_settings,peer_settings_err=peer_settings_err,sizes=Some(self.sizes),peer_accounts=peer_accounts,peer_accounts_err=peer_accounts_err)
   db.close()
   self.wake_sizes()
   match page { Ok(p) => host_http::Reply::{status:200,body:p.to_json()}; Err(e) => move_error(500,e) }
@@ -764,18 +772,9 @@ fn MoveHandle::hand_with(
   }
 }
 
-// What hand-overs from here still owe the other stations (host_upkeep `settle_outs`), at start and before each turn.
-fn settle(w : World, data : String, plane : host_mesh::PlaneInbox, box : host_runtime::Mailbox[Request], only : String) -> Unit {
-  let (here,_) = here_of(plane)
-  if here == "" { return }
-  let lang = host_upkeep::config_lang(w,data)
-  host_upkeep::settle_outs(w,data,here,only,hooks_for(data,box),fn(to : String, ws : String) -> ((base_codec::Json,Option[String]) -> Result[base_codec::Json,String]) {
-    fn(req : base_codec::Json, bytes : Option[String]) -> Result[base_codec::Json,String] { ask_station(lang,plane,ws,to,req,bytes) }
-  },routes=Some(hub_handover_routes(plane)))
-}
-
 fn MoveHandle::settle_all(self : MoveHandle, w : World, data : String, plane : host_mesh::PlaneInbox, box : host_runtime::Mailbox[Request], only : String) -> Unit {
   settle(w,data,plane,box,only)
+  self.wake_usage_sync(only)
   // (the connect directory in line with config.json, and with the station settled with: before a move of its kept is
   // taken for one that never went (move/connects.ts: H→S lost, S→T, H must not run it again))
   self.refresh_directory(w,data,plane,box)
@@ -887,8 +886,9 @@ fn MoveHandle::turn_loop(self : MoveHandle, w : World, data : String, plane : ho
           Ok(pdb) => {
             let sname = fn(id : String) -> String { match station_of(plane,ws,id) { Some(p) => p.1; None => id.slice(0,12) } }
             let (peer_settings, peer_settings_err) = fetch_peer_settings(w,data,plane,ws,to)
+            let (peer_accounts, peer_accounts_err) = fetch_peer_accounts(w,data,plane,here_id,ws,to)
             self.publish_held_plan_with(ws, to, fn() -> Result[host_upkeep::MoveSnapshot,String] {
-              host_upkeep::build_move_snapshot(w,data,pdb,lang,here_id,home_ws,to,ws,base_codec::json_null(),self.get("last:" + ws),sname,peer_settings=peer_settings,peer_settings_err=peer_settings_err,sizes=Some(self.sizes))
+              host_upkeep::build_move_snapshot(w,data,pdb,lang,here_id,home_ws,to,ws,base_codec::json_null(),self.get("last:" + ws),sname,peer_settings=peer_settings,peer_settings_err=peer_settings_err,sizes=Some(self.sizes),peer_accounts=peer_accounts,peer_accounts_err=peer_accounts_err)
             })
             pdb.close()
           }

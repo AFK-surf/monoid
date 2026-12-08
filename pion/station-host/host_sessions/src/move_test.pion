@@ -103,7 +103,11 @@ test "MoveHandle peer_tool holds UpdateHold while executing both told and direct
     unanswered: Mutex::new(Map::new()),
     sizes: host_upkeep::MoveSizes::open(station_sys::tmpdir() + "/move-test"),
     sizes_wake: host_mesh::RosterLatch::new(),
+    usage_wake: host_mesh::RosterLatch::new(),
+    usage_stop: AtomicInt::new(0),
+    usage_pending: Mutex::new([]),
     held_plan: host_upkeep::HeldMovePlans::new(),
+    stop_token: host_runtime::CancelToken::new(),
   }
   let plane = host_mesh::PlaneInbox::new()
   let base = host_runtime::update_holds_count()
@@ -213,7 +217,11 @@ test "MoveHandle page_from_held serves active-turn held_plan with 0 SQLite/RPC c
     unanswered: Mutex::new(Map::new()),
     sizes: host_upkeep::MoveSizes::open(data),
     sizes_wake: host_mesh::RosterLatch::new(),
+    usage_wake: host_mesh::RosterLatch::new(),
+    usage_stop: AtomicInt::new(0),
+    usage_pending: Mutex::new([]),
     held_plan: host_upkeep::HeldMovePlans::new(),
+    stop_token: host_runtime::CancelToken::new(),
   }
   h.held_plan.set("w1\nst-peer", snap)
   let moving = base_codec::json_obj([
@@ -298,7 +306,11 @@ test "MoveHandle turn_loop publishes held_plan on Go before run_scheduled_go and
     unanswered: Mutex::new(Map::new()),
     sizes: host_upkeep::MoveSizes::open(station_sys::tmpdir() + "/move-turn-held"),
     sizes_wake: host_mesh::RosterLatch::new(),
+    usage_wake: host_mesh::RosterLatch::new(),
+    usage_stop: AtomicInt::new(0),
+    usage_pending: Mutex::new([]),
     held_plan: host_upkeep::HeldMovePlans::new(),
+    stop_token: host_runtime::CancelToken::new(),
   }
   let snap = host_upkeep::MoveSnapshot::{
     to: "st-b",
@@ -325,4 +337,30 @@ test "MoveHandle turn_loop publishes held_plan on Go before run_scheduled_go and
     h.page_from_held("w1", "st-b", read, base_codec::json_null(), base_codec::json_null()).is_none(),
     "held_plan cleared after Go turn ends",
   )
+}
+
+test "fetch_peer_accounts_with sends move.accounts RPC and fails closed on peer error" {
+  let a_cfg = base_codec::json_obj([
+    ("profiles", base_codec::json_arr([
+      base_codec::json_obj([("id", base_codec::json_str("cx")), ("runtime", base_codec::json_str("codex")), ("env", base_codec::json_obj([("OPENAI_API_KEY", base_codec::json_str("k"))]))]),
+    ])),
+  ])
+  let b_profiles : Array[base_codec::Json] = [
+    base_codec::json_obj([("id", base_codec::json_str("cxb")), ("runtime", base_codec::json_str("codex")), ("env", base_codec::json_obj([("OPENAI_API_KEY", base_codec::json_str("k"))]))]),
+  ]
+  let mut saw_method = ""
+  let (ans_opt, err_ok) = fetch_peer_accounts_with("", a_cfg, "st-a", "st-b", fn(req : base_codec::Json) -> Result[base_codec::Json, String] {
+    saw_method = field(req, "method")
+    Ok(host_upkeep::move_accounts_answer_of(b_profiles, req, fn() -> Map[String, Bool] { Map::new() }))
+  })
+  debug_assert(saw_method == "move.accounts", "must send move.accounts RPC: " + saw_method)
+  debug_assert(err_ok == "", "ok path must have empty err: " + err_ok)
+  match ans_opt {
+    Some(ans) => debug_assert(field(prop(ans, "here"), "key:f663c3465c5f0b8b63e89ebd3a687043") == "cxb", "peer answer must resolve key account: " + base_codec::json_stringify(ans))
+    None => panic("expected peer accounts answer")
+  }
+  let (none_opt, err_fail) = fetch_peer_accounts_with("", a_cfg, "st-a", "st-b", fn(_req : base_codec::Json) -> Result[base_codec::Json, String] {
+    Err("unreached")
+  })
+  debug_assert(none_opt.is_none() && err_fail == "unreached", "peer failure must return (None, err): " + err_fail)
 }

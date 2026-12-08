@@ -35,6 +35,7 @@ pub fn security_node(v : view::View, core : settings::Core, here : () -> setting
   let others = sec_keyed_at(fn() { sec_others(lock()) }, fn(m) { settings::text(Some(m), "sub") })
   let stations = sec_keyed_at(fn() { settings::items(lock(), "stations") }, fn(s) { settings::text(Some(s), "id") })
   sf::page_node(v, fn() { sf::t("web-pages.security.title") }, on_back=on_back, frame=frame, said?=said, width?=width, lead=fn() { sf::t("web-pages.security.lead") }, fn() {
+    lock_live(core, ws())
     let out : Array[String] = []
     let l = lock()
     match l {
@@ -946,7 +947,10 @@ pub fn security_open_node(v : view::View, core : settings::Core, here : () -> se
   let topic = fn() { (core.topic)("lockDraft", ({ let pairs : Array[(String, codec::Json)] = [("workspace", settings::str(ws()))]; collections::ordered_map_from_array(pairs) })).get() }
   let draft = fn() { topic().value }
   let read = fn() { !(draft() is None || settings::flag(draft(), "loading")) }
-  sf::page_node(v, fn() { sf::t("web-pages.security.openTitle") }, on_back=on_back, frame=frame, said?=said, width?=width, lead=fn() { sf::t("web-pages.security.openLead") }, fn() { if read() { ["members", "devices", "stations", "foot"] } else { ["waiting"] } }, fn(b, key) {
+  sf::page_node(v, fn() { sf::t("web-pages.security.openTitle") }, on_back=on_back, frame=frame, said?=said, width?=width, lead=fn() { sf::t("web-pages.security.openLead") }, fn() {
+    lock_live(core, ws())
+    if read() { ["members", "devices", "stations", "foot"] } else { ["waiting"] }
+  }, fn(b, key) {
     if key == "waiting" {
       sf::waiting_node(b, fn(s) {
         for k in ["members", "devices", "stations", "foot"] {

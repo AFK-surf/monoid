@@ -4,6 +4,27 @@ import "jscase"
 import "sql_db"
 import "station_sys"
 
+// What stands here for `ws` now, said to the plane (never read by it from the store, which this actor alone writes),
+// which puts it on the hub under this station's key and lets go what the hub says no newer (host_mesh
+// hub_sched.pion). Said as it changes and once as the station starts (`sched_stands_all`), never asked for.
+fn Remoting::sched_stands(self : Remoting, ws : String, p : SchedPolicy) -> Unit {
+  if ws == "" || p.epoch < 1L { return }
+  // (its account policies are folded into what the station says of its accounts: account_summary.pion)
+  account_summary_due()
+  // (members' overviews say whether it is in force: overview_admin.pion `schedulingEnforced`)
+  if self.box.try_send(Request::PublishOverview) { wake() }
+  match self.plane { Some(plane) => { let _ = plane.set_sched_policy(ws,p.epoch,p.hash,p.record()) }; None => () }
+}
+
+// Every workspace's kept policy said so (the table holds one row a workspace).
+fn Remoting::sched_stands_all(self : Remoting) -> Unit {
+  let rows = match self.db.all("SELECT ws, epoch, policy_hash, json FROM scheduling_policy",[]) { Ok(rs) => rs; Err(_) => return }
+  for r in rows {
+    let epoch = match sql_db::row_val(r,"epoch") { Num(n,_) => n.to_int64(); _ => 0L }
+    self.sched_stands(text_column(r,"ws"),SchedPolicy::{epoch:epoch,hash:text_column(r,"policy_hash"),text:text_column(r,"json")})
+  }
+}
+
 // `sched.policy` between the full stations of a workspace, on the sessions actor (the store's one writer), every
 // exchange through the plane answered back here (`Remoting::pending`), never waited on. A station tells each other full
 // station its policy, or asks for theirs when it keeps none, and takes what the answer says where it stands
@@ -23,9 +44,13 @@ struct SchedSync {
   retry : Map[String,(Int64,Int64)]
   // Stations from before `sched.policy` (they said so): never asked again until one asks this station itself.
   unsupported : Map[String,Bool]
+  // Tasks this station placed that their stations' word does not count yet, and what a policy in shadow would have
+  // done (scheduling_observe.pion).
+  mut holds : Array[TaskHold]
+  shadow : SchedShadow
 }
 
-fn SchedSync::new() -> SchedSync { SchedSync::{shown:Map::new(),flying:Map::new(),retry:Map::new(),unsupported:Map::new()} }
+fn SchedSync::new() -> SchedSync { SchedSync::{shown:Map::new(),flying:Map::new(),retry:Map::new(),unsupported:Map::new(),holds:[],shadow:SchedShadow::new()} }
 
 // Whether a refusal says the station does not serve `sched.policy` at all (host_mesh peer_rpc_serve.pion and
 // hub_peer.pion's "unsupported peer request"; Node's, scope-sync.ts `OLD_PEER`): not a failure to try again.
@@ -180,7 +205,7 @@ fn Remoting::sched_sync(self : Remoting, only : Option[String]) -> Unit {
           match sched_take_answer(self.db,self.sched,ws,key,local,said,remote_now()) {
             Err(e) => io_eprintln(self.w,"scheduling: " + peer + ": " + e)
             Ok((now,changed,again)) => {
-              if changed { sched_policy_told(self.events,ws,now) }
+              if changed { sched_policy_told(self.events,ws,now); self.sched_stands(ws,now) }
               if changed || again { self.sched_sync(Some(ws)) }
             }
           }
@@ -232,6 +257,7 @@ fn Remoting::sched_policy_heard(self : Remoting, req : host_mesh::PeerRequest, r
         req.answer(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj(now.fields()),None)))
         if changed {
           sched_policy_told(self.events,ws,now)
+          self.sched_stands(ws,now)
           self.sched_sync(Some(ws))
         }
       }

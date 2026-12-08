@@ -21,6 +21,7 @@ fn suite_notice_code_e2e(w : World) -> Unit {
     let (key, tid) = rig.open_chat(runtime="claude", title="notice-e2e")
     rig_assert(rig.send_message(tid, "trigger claude model error").status == 200, "send_message 200")
     let t1 = rig.wait_turn()
+    t1.set_runtime_id("prev-1")
     t1.mark_written()
     let why = "Upstream gateway 502"
     let claude_err_frame = base_codec::json_stringify(base_codec::json_obj([
@@ -190,8 +191,10 @@ fn suite_notice_code_e2e(w : World) -> Unit {
     fo2.complete()
     rig_fo.wait_idle(fo_key)
 
-    // Verify DSH/bridge `429` (`reason="rate_limit"`) with non-rate-limit body `"Request timed out"`
+    // Advance virtual clock past the 10m model_unsupported TTL so `cc1` is eligible again,
+    // then verify DSH/bridge `429` (`reason="rate_limit"`) with non-rate-limit body `"Request timed out"`
     // preserves `TurnFailKind::RateLimit` through unified `Request::Ended` and switches to backup profile `cc2`!
+    rig_fo.advance_ms(11L * 60000L)
     let (rl_key, rl_tid) = rig_fo.open_chat(runtime="claude", title="dsh-429-failover")
     rig_assert(rig_fo.send_message(rl_tid, "trigger dsh 429 request timed out").status == 200, "send rl msg 200")
     let rl1 = rig_fo.wait_turn()
@@ -245,6 +248,7 @@ fn suite_long_chat(w : World) -> Unit {
 
     rig_assert(rig.send_message(tid, "go on").status == 200, "send go on")
     let t1 = rig.wait_turn()
+    t1.set_runtime_id("prev-1")
     t1.mark_written()
     t1.feed_claude_frame("{\"type\":\"system\",\"subtype\":\"compact_boundary\"}")
     let steer_opt = t1.take_steer(w, timeout_ms=2000L)
@@ -254,6 +258,39 @@ fn suite_long_chat(w : World) -> Unit {
     rig_assert(steer.contains("read back what people said in it"), "steer tells read back: " + steer)
     rig_assert(steer.contains("chat_history for CHAT/"), "steer names chat_history: " + steer)
     t1.mark_read()
+
+    // (a1) Post-steer next-turn suppression: after a clean mid-turn steer, the next turn must NOT repeat the reminder!
+    let (s_key, s_tid) = rig.open_chat(runtime="claude", title="long-steer-once")
+    let db_s = rig.db()
+    for i in 0..<22 {
+      let _ = db_s.run(
+        "INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at) VALUES(?1,?2,?3,'message','person','lin@example.com',?4,?5)",
+        [
+          base_codec::json_str(s_tid),
+          base_codec::json_int(i + 1),
+          base_codec::json_str("150" + i.to_string() + ".000100"),
+          base_codec::json_str("sm " + i.to_string()),
+          base_codec::json_int(1700000050 + i),
+        ],
+      )
+    }
+    db_s.close()
+    rig_assert(rig.send_message(s_tid, "steer once").status == 200, "send steer once")
+    let st1 = rig.wait_turn()
+    st1.mark_written()
+    st1.feed_claude_frame("{\"type\":\"system\",\"subtype\":\"compact_boundary\"}")
+    let st_steer = match st1.take_steer(w, timeout_ms=2000L) { Some(v) => v; None => panic("expected clean mid-turn steer") }
+    rig_assert(st_steer.contains("read back what people said in it"), "clean steer tells read back")
+    let _ = rig.mcp_ok(st1.credential, "chat_state", base_codec::json_obj([("kind", base_codec::json_str("all_done")), ("done", base_codec::json_str("ok"))]))
+    st1.complete()
+    rig.wait_idle(s_key)
+    rig_assert(rig.send_message(s_tid, "next after steer").status == 200, "send next after steer")
+    let st2 = rig.wait_turn()
+    rig_assert(!st2.prompt.contains("read back what people said in it"), "post-steer next turn must NOT repeat reminder: " + st2.prompt)
+    st2.mark_written()
+    let _ = rig.mcp_ok(st2.credential, "chat_state", base_codec::json_obj([("kind", base_codec::json_str("all_done")), ("done", base_codec::json_str("ok"))]))
+    st2.complete()
+    rig.wait_idle(s_key)
 
     // (a2) Non-blocking `try_send` backpressure: fill steer mailbox (cap 4), then send bridge `compacted`.
     // Actor must NOT deadlock (ListChats returns immediately) and must preserve reminder in `long_chat_pending`!
@@ -342,7 +379,7 @@ fn suite_long_chat(w : World) -> Unit {
     cx3.complete()
     rig.wait_idle(cx_key)
 
-    // (c) Short chat (<=20 messages): Claude compact_boundary sends NO steer.
+    // (c) Short chat (<=20 messages): Claude compact_boundary sends NO steer AND next turn has NO read-back prompt.
     let (sh_key, sh_tid) = rig.open_chat(runtime="claude", title="short-chat")
     rig_assert(rig.send_message(sh_tid, "short 1").status == 200, "send short 1")
     let sh1 = rig.wait_turn()
@@ -352,12 +389,19 @@ fn suite_long_chat(w : World) -> Unit {
     let _ = rig.mcp_ok(sh1.credential, "chat_state", base_codec::json_obj([("kind", base_codec::json_str("all_done")), ("done", base_codec::json_str("ok"))]))
     sh1.complete()
     rig.wait_idle(sh_key)
+    rig_assert(rig.send_message(sh_tid, "short 2").status == 200, "send short 2")
+    let sh2 = rig.wait_turn()
+    rig_assert(!sh2.prompt.contains("read back what people said in it"), "short chat next turn must not tell read back: " + sh2.prompt)
+    sh2.mark_written()
+    let _ = rig.mcp_ok(sh2.credential, "chat_state", base_codec::json_obj([("kind", base_codec::json_str("all_done")), ("done", base_codec::json_str("ok"))]))
+    sh2.complete()
+    rig.wait_idle(sh_key)
 
-    // (d) Cleared context in a long chat: next prompt carries both cleared note and long-chat note.
-    let db3 = rig.db()
-    let _ = db3.run("INSERT OR REPLACE INTO runtime_sessions(session_key,id,profile,at,runtime) VALUES(?1,'prev-1','cc',100,'claude')", [base_codec::json_str(key)])
-    let _ = db3.run("UPDATE sessions SET runtime_session_id=NULL WHERE key=?1", [base_codec::json_str(key)])
-    db3.close()
+    // (d) Cleared context in a long chat via real `POST /sessions/<key>/clear` (`session_context.pion:189`):
+    // next prompt carries both cleared note and long-chat note.
+    let (clr_st, clr_body) = rig.member_post("/sessions/" + key + "/clear", "{}")
+    rig_assert(clr_st == 200, "POST /sessions/<key>/clear 200, got " + clr_st.to_string() + ": " + clr_body)
+    rig_assert(rig.session_field(key, "runtime_session_id") == "", "real clear emptied runtime_session_id")
     rig_assert(rig.send_message(tid, "fresh after clear").status == 200, "send fresh after clear")
     let t3 = rig.wait_turn()
     rig_assert(t3.prompt.contains("People cleared your context") && t3.prompt.contains("This chat is long") && t3.prompt.contains("read back what people said in it"), "cleared long chat prompt: " + t3.prompt)

@@ -1,6 +1,8 @@
 import "base_codec"
 import "host_http"
+import "host_plugins"
 import "sql_db"
+import "station_drivers"
 import "station_store"
 
 fn guarded_post(w : World, db : sql_db::Db, owner : TurnOwner, session : String, args : base_codec::Json) -> base_codec::Json {
@@ -60,10 +62,10 @@ pub let CLOSED_CARD_AFTER_SQL : String =
 " OR EXISTS(SELECT 1 FROM entries WHERE thread = ?1 AND n > ?2 AND kind = 'message' AND options IS NOT NULL) AS ended"
 
 pub let UNTOLD_CARD_CHOICES_SQL : String =
-"SELECT thread, n, viewer, option FROM card_choices INDEXED BY card_choices_untold WHERE session = ?1 AND told_at IS NULL ORDER BY at LIMIT 20"
+"SELECT thread, n, ts, viewer, option, at FROM card_choices INDEXED BY card_choices_untold WHERE session = ?1 AND told_at IS NULL ORDER BY at LIMIT 20"
 
 let UNTOLD_CARD_CHOICES_FALLBACK_SQL : String =
-"SELECT thread, n, viewer, option FROM card_choices WHERE session = ?1 AND told_at IS NULL ORDER BY at LIMIT 20"
+"SELECT thread, n, ts, viewer, option, at FROM card_choices WHERE session = ?1 AND told_at IS NULL ORDER BY at LIMIT 20"
 
 fn card_posts_ready_in_tx(t : sql_db::Db, thread_j : base_codec::Json) -> Result[Bool, sql_db::SqlError] {
   if !t.has_schema("table", "card_post_meta")? || !t.has_schema("table", "card_post_scopes")? {
@@ -167,10 +169,12 @@ fn close_card_in_tx_db(db : sql_db::Db, tid_i64 : Int64, n_i64 : Int64, option :
   }
 }
 
-fn close_card_in_tx_db_matched(db : sql_db::Db, tid_i64 : Int64, n_i64 : Int64, option : String, viewer : String, now_ms : Int64, option_id : Option[String]) -> Result[(String, String, Option[String]), sql_db::SqlError] {
+// A card closed with a choice, the choice kept for its session (`card_choices`) and, once committed, told to the plugins'
+// hooks (`hooks`) when this closed it.
+fn close_card_in_tx_db_matched(db : sql_db::Db, tid_i64 : Int64, n_i64 : Int64, option : String, viewer : String, now_ms : Int64, option_id : Option[String], hooks : Option[HookFeed] = None) -> Result[(String, String, Option[String]), sql_db::SqlError] {
   let id = sql_db::int64_to_json(tid_i64)
   let n = sql_db::int64_to_json(n_i64)
-  db.tx(fn(t : sql_db::Db) -> Result[(String, String, Option[String]), sql_db::SqlError] {
+  let r = db.tx(fn(t : sql_db::Db) -> Result[(String, String, Option[String]), sql_db::SqlError] {
     let row = match t.first("SELECT e.author,e.ts,e.card FROM entries e WHERE e.thread=?1 AND e.n=?2 AND e.kind='message' AND e.author_kind='agent'", [id, n])? {
       Some(row) => row
       None => return Err(reject("card does not offer that choice"))
@@ -192,9 +196,15 @@ fn close_card_in_tx_db_matched(db : sql_db::Db, tid_i64 : Int64, n_i64 : Int64, 
     let _ = t.run("UPDATE turns SET declared=CASE WHEN ended_at IS NULL THEN declared ELSE 'final' END,need=?1,wait_seconds=NULL WHERE id=(SELECT id FROM turns WHERE session_key=?2 ORDER BY started_at DESC LIMIT 1) AND about_thread=?3 AND about_n=?4 AND declared IN ('need_human','block','need_help','need_decision')", [chosen, author, id, n])?
     Ok((card_ts, matched_label, matched_id))
   })
+  match (r, hooks) {
+    (Ok((card_ts, label, _)), Some(h)) if card_ts != "" =>
+    h.emit(host_plugins::HookEvent::{ ..host_plugins::hook_event("card.answered", now_ms), card_thread: tid_i64, card_n: n_i64, option: label })
+    _ => ()
+  }
+  r
 }
 
-fn close_card(w : World, db : sql_db::Db, thread : String, body : String, viewer : String, owner : Option[TurnOwner] = None, role : String = "owner", ws : Option[String] = None) -> host_http::Reply {
+fn close_card(w : World, db : sql_db::Db, thread : String, body : String, viewer : String, owner : Option[TurnOwner] = None, role : String = "owner", ws : Option[String] = None, hooks : Option[HookFeed] = None) -> host_http::Reply {
   let tid_i64 = match sql_db::parse_int64_strict(thread) { Some(n) if n>0L => n; _ => return reply(400,"invalid thread") }
   let id = sql_db::int64_to_json(tid_i64)
   let parsed = match base_codec::json_parse(body) { Ok(j) => j; Err(_) => return reply(400,"invalid JSON") }
@@ -238,7 +248,7 @@ fn close_card(w : World, db : sql_db::Db, thread : String, body : String, viewer
     (Some((c, ts)), Some(o)) => match move_card_may(o.data, c, role, ws, tid_i64, ts) { Some(why) => return reply(403, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(why))]))); None => () }
     _ => ()
   }
-  let r = close_card_in_tx_db_matched(db, tid_i64, n_i64, label, viewer, clock_now_ms(w), option_id)
+  let r = close_card_in_tx_db_matched(db, tid_i64, n_i64, label, viewer, clock_now_ms(w), option_id, hooks=hooks)
   match r {
     Ok((card_ts, kept_label, matched_id)) => {
       match (mcp_card, owner) {
@@ -267,6 +277,8 @@ fn close_card(w : World, db : sql_db::Db, thread : String, body : String, viewer
         _ => ()
       }
       if card_ts != "" {
+        // (in a connect plugin's thread its plugin is told the choice: plugin_connect_peer.pion)
+        match owner { Some(o) => plugin_card_answered(db, home_workspace(w, o.data).unwrap_or(""), tid_i64, n_i64, kept_label); None => () }
         match owner {
           Some(o) => group_notify_card_ended(o.group_bridge, db, home_workspace(w, o.data).unwrap_or(""), tid_i64, card_ts)
           None => ()
@@ -278,18 +290,80 @@ fn close_card(w : World, db : sql_db::Db, thread : String, body : String, viewer
   }
 }
 
+fn resolve_choice_author(
+  viewer : String,
+  resolve_author : Option[(String) -> Result[Option[String], String]],
+) -> String {
+  if viewer == "" { return "" }
+  match resolve_author {
+    Some(f) => match f(viewer) {
+      Ok(Some(name)) if name != "" => name + " (" + viewer + ")"
+      _ => viewer
+    }
+    None => viewer
+  }
+}
+
 fn choices(
   db : sql_db::Db,
   key : base_codec::Json,
+  now_ms : Int64,
   resolve_author : Option[(String) -> Result[Option[String], String]] = None,
-) -> Result[(String,Array[Map[String,base_codec::Json]]),String] {
+) -> Result[(String, Array[Map[String, base_codec::Json]]), String] {
   let has_idx = match db.has_schema("index", "card_choices_untold") { Ok(b) => b; Err(_) => false }
   let sql = if has_idx { UNTOLD_CARD_CHOICES_SQL } else { UNTOLD_CARD_CHOICES_FALLBACK_SQL }
-  let rows = match db.all(sql,[key]) { Ok(xs) => xs; Err(e) => return Err(e.message) }
-  let text = StringBuilder()
-  for row in rows {
-    let who = resolve_delivery_author(text_column(row, "viewer"), resolve_author)
-    text.write_string("<card-choice>"+who+" chose "+text_column(row,"option")+"</card-choice>\n")
+  let rows = match db.all(sql, [key]) { Ok(xs) => xs; Err(e) => return Err(e.message) }
+  if rows.length() == 0 {
+    return Ok(("", rows))
   }
-  Ok((text.to_string(),rows))
+  let items : Array[station_drivers::CardChoiceInput] = []
+  for row in rows {
+    let tid = sql_db::row_val(row, "thread")
+    let n_val = sql_db::row_val(row, "n")
+    let where_opt : Option[(String, String)] = match db.first("SELECT channel, thread_ts FROM threads WHERE id = ?1", [tid]) {
+      Ok(Some(tr)) => Some((text_column(tr, "channel"), text_column(tr, "thread_ts")))
+      _ => None
+    }
+    let question_opt : Option[String] = match db.first("SELECT text FROM entries WHERE thread = ?1 AND n = ?2 AND kind = 'message'", [tid, n_val]) {
+      Ok(Some(pr)) => match sql_db::row_val(pr, "text") { Str(s) => Some(s); _ => None }
+      _ => None
+    }
+    let ts_opt : Option[String] = match sql_db::row_val(row, "ts") { Str(s) => Some(s); _ => None }
+    let at_ms = int_column(row, "at")
+    let by = resolve_choice_author(text_column(row, "viewer"), resolve_author)
+    items.push(station_drivers::CardChoiceInput::{
+      where: where_opt,
+      ts: ts_opt,
+      question: question_opt,
+      by: by,
+      option: text_column(row, "option"),
+      at: at_ms,
+    })
+  }
+  Ok((station_drivers::format_card_choices(items, now_ms), rows))
+}
+
+fn prepare_and_format_choices(
+  db : sql_db::Db,
+  owner : TurnOwner,
+  keyarg : base_codec::Json,
+  row_connect : String,
+  row_ws : String,
+  now_ms : Int64,
+) -> Result[Option[(String, Array[Map[String, base_codec::Json]])], String] {
+  if owner.data != "" && row_connect != "" {
+    if remote_meta_prepare_choices(db, keyarg, owner.stop, owner.data, row_ws, row_connect, owner.box) {
+      return Ok(None)
+    }
+  }
+  // Pure in-memory cache lookup on the sessions actor (zero disk or network I/O).
+  let choice_lookup : Option[(String) -> Result[Option[String], String]] = if owner.data != "" && row_connect != "" {
+    Some(fn(u : String) -> Result[Option[String], String] {
+      Ok(remote_meta_cache_get_user_name(row_connect, u))
+    })
+  } else {
+    None
+  }
+  let res = choices(db, keyarg, now_ms, resolve_author=choice_lookup)?
+  Ok(Some(res))
 }

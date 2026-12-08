@@ -73,7 +73,7 @@ test "phase3 replica-low-disk: disk_low_now fail-closed hysteresis on unreadable
     stop: AtomicInt::new(0), stop_token: host_runtime::CancelToken::new(), disk_low: AtomicInt::new(0),
     peers: host_mesh::PeerQueue::new(), answers: host_mesh::ReplyQueue::new(16),
     roster_latch: host_mesh::RosterLatch::new(), roster_dirty: AtomicInt::new(0),
-    chats: ChatReads::new(), history: history, restarts: Channel::new(1),
+    chats: ChatReads::new(), history: history, restarts: Channel::new(1), writes: kept_write_gate_new(),
   }
 
   // 1. Unpaused initially -> disk_low_now returns false on unreadable path (keeps prior state).

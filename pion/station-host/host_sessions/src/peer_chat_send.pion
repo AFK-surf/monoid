@@ -79,6 +79,7 @@ fn peer_sender_book(row : Map[String,base_codec::Json], key : String, cloud : ba
 fn send_a_peer_letter(call : StationTool, plane : host_mesh::PlaneInbox, cloud : base_codec::Json, ws : String, args : base_codec::Json) -> Result[String,String] {
   let to = field(args,"to").trim()
   let db = match sql_db::Db::attach(call.data+"/stillfail.db",wait_ms=500) { Ok(d) => d; Err(e) => return Err(e.message) }
+  if is_external_plugin_session(db,call.session) { db.close(); return Err(PLUGIN_EXTERNAL_REFUSAL) }
   let sender = peer_sender(db,call.session,cloud,ws)
   let target = match peer_chat_location(to) {
     Some((where,station,key)) if where==ws => Ok(PeerChatTarget::{workspace:ws,station:station,key:key,as_ws:ws,xshare:call.xshare})
@@ -131,6 +132,7 @@ fn create_peer_chat_with(
   if key=="" || key.length()>120 { return Err("give a key of at most 120 characters for the chat") }
   if field(args,"text").trim()=="" { return Err("give the new chat an opening message") }
   let db = match sql_db::Db::attach(call.data+"/stillfail.db",wait_ms=500) { Ok(d) => d; Err(e) => return Err(e.message) }
+  if is_external_plugin_session(db,call.session) { db.close(); return Err(PLUGIN_EXTERNAL_REFUSAL) }
   let source = peer_sender(db,call.session,cloud,ws)
   let lead = db.first("SELECT 1 FROM opened_chats WHERE child_station='' AND child=?1 AND (led IS NULL OR led!=0)",[base_codec::json_str(call.session)])
   let resolved_opener = match source {

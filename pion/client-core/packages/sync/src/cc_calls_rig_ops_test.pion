@@ -411,7 +411,7 @@ test "4H-25 rig.setMode tasks: the station told her own lock's root, then the cl
   let _ = lw_call(core, 3, "rig.setMode", p)
   let _ = rt.run_ready()
   let n = rg_held(st, "POST /mode")
-  core.lock_writes.personal.seen_as_landed = None
+  core.lock_writes.personal.seen_as_landed.clear()
   let _ = rg_person_reads(st, [other])
   let _ = rt.run_ready()
   let f3 = rg_frame(core, 3)
@@ -959,6 +959,7 @@ test "4H-25 R3 rig.vouch: where the workspace binds her to her own lock, signed 
     root_in: true,
     root_sub: None,
     state: held,
+    chain: None,
   })
   rg_must(core.rig_signs_as(LW_WS) == (true, Some("person")), "signs as her person")
   let signed = [0]

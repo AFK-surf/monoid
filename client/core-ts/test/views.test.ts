@@ -603,6 +603,44 @@ test("待处理_lists_the_unread_the_badge_counts_last_of_all_with_how_far_to_re
   assert.deepEqual([listed(), marks.value.badge], [[["wait", "k1", 5], ["done", "person", 30]], 2]);
 });
 
+test("a_chat_silenced_counts_only_what_asks_its_person_by_name", async () => {
+  const t = setup();
+  const marks = ui();
+  t.subscribe(1, { topic: "workspaceMarks" });
+  await t.readAll([[marks, 1]]);
+  t.set({ topic: "workspaces" }, [{ workspaces: [{ id: "ws" }] }]);
+  t.set(workspace(), oneStation());
+  t.set(prefs(), {});
+  t.set(link("ws/st"), { state: "online" });
+  const now = t.host.nowMs();
+  const unread = (id: string, at: number, muted: boolean) => {
+    const r = row(id, at);
+    r.mine = true;
+    r.unread = true;
+    r.thread = 20;
+    r.last = { seq: 30, authorKind: "agent" };
+    if (muted) r.muted = true;
+    return r;
+  };
+  const failed = row("broke", now - 1500);
+  failed.mine = true;
+  failed.muted = true;
+  failed.agents[0].lastTurn = { kind: "message", outcome: "failed", detail: "auth: 401", startedAt: 1, endedAt: 1 };
+  const waits = deciding("k1", 7, 5, now - 3000, false);
+  waits.muted = true;
+  t.set(rows("ws/st"), [unread("quiet", now - 2000, true), unread("heard", now - 1000, false), failed, waits]);
+  await t.readAll([[marks, 1]]);
+  const ws = () => marks.value.workspaces.ws;
+  const listed = () => ws().items.map((i: J) => [i.kind, i.session]);
+  // its unread and its failure are off the badge, the workspace's mark and 待处理; the card that names them stays
+  assert.deepEqual(listed(), [["wait", "k1"], ["done", "heard"]]);
+  assert.deepEqual([ws().alert, ws().wait, ws().unread, ws().badge, marks.value.badge], [0, 1, 1, 2, 2]);
+  // heard again: all of it counts
+  t.set(rows("ws/st"), [unread("quiet", now - 2000, false), unread("heard", now - 1000, false), { ...failed, muted: false }, waits]);
+  await t.readAll([[marks, 1]]);
+  assert.deepEqual([ws().alert, ws().wait, ws().unread, marks.value.badge], [1, 1, 2, 4]);
+});
+
 test("待处理_is_what_went_wrong_till_let_go_and_what_waits_till_answered_of_what_the_badge_counts", async () => {
   const t = setup();
   const marks = ui();
@@ -744,7 +782,9 @@ test("a_text_card_is_on_its_row_whatever_its_agent_does", async () => {
   assert.deepEqual([k1.stateText, k1.stateAbout, k1.tone], ["待处理 · Stripe 的测试 key 是多少？", undefined, "wait"]);
   assert.deepEqual([(await wholeOf(t, v)).k1.decision.card.type, k1.decision, k1.card], ["text", undefined, undefined]);
   const k2 = of("k2");
-  assert.deepEqual([k2.stateText, k2.stateAbout, k2.tone], ["需要你处理：要 key", undefined, "wait"]);
+  // (its agent asks, but its row names nothing to answer (no `need`): not running and nothing the viewer could find to
+  // clear, so neither wait nor busy: decisions.ts attention)
+  assert.deepEqual([k2.stateText, k2.stateAbout, k2.tone], ["需要你处理：要 key", undefined, undefined]);
 });
 
 test("what_is_worth_a_look_about_a_session_is_its_account_its_quota_running_out_and_the_disk_filling_up", () => {
@@ -1444,6 +1484,18 @@ test("mine_keeps_the_rows_the_station_says_are_the_viewers", async () => {
   assert.deepEqual(ids(all.value), ["1", "k", "1", "j"]);
   assert.deepEqual(ids(mine.value), ["1", "j"]);
   assert.equal(mine.value.days[0].items[1].station, "ws/b");
+});
+
+test("a_chat_silenced_says_so_on_its_lists_row_and_one_heard_carries_nothing_for_it", async () => {
+  const t = setup();
+  const all = ui();
+  t.subscribe(1, { topic: "chats", scope: "ws" });
+  t.set(workspace(), oneStation());
+  const now = t.host.nowMs();
+  t.set(rows("ws/st"), [{ ...row("7", now), muted: true }, { ...row("8", now - 1), muted: false }, row("9", now - 2)]);
+  await t.readAll([[all, 1]]);
+  const items = all.value.days.flatMap((d: J) => d.items);
+  assert.deepEqual(items.map((i: J) => [i.id, i.muted, "muted" in i]), [["7", true, true], ["8", undefined, false], ["9", undefined, false]]);
 });
 
 test("a_hidden_chat_stays_out_of_normal_lists_but_is_findable_and_can_be_restored", async () => {

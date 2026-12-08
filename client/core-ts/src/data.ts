@@ -9,7 +9,8 @@ import { Deferred, Effect, Fiber, Queue, Semaphore } from "effect";
 import { OVERVIEW_CHAT, OVERVIEW_PROFILED, OVERVIEW_SETTINGS, ROOM_BACK_PAGES } from "./db/schema.ts";
 import { CLOSED_JOBS_KEPT } from "./db/jobs.ts";
 import { AccountDb, LIST_OF, MD_SHOWN_EVERY, foundOf, type ChatFound, type Changes, type Derive, type HeadRow, type ListKind, type LogTable, type MdPut, type MovedTo, type RowChange, frozen } from "./db/account.ts";
-import type { SharedMarkKind, SharedMarksSnapshot, SharedMeta } from "./db/chats.ts";
+import type { SharedMarkKind, SharedMarksSnapshot, SharedMeta, SharedSyncTags } from "./db/chats.ts";
+import type { SyncTagRecord } from "./db/docs.ts";
 import { KEPT as BESIDE, type AnyKept, type Kept, type Maker, type Owner } from "./db/kept.ts";
 import { CHAT_READS, chatKeys, type ChatRead, type ReadKey } from "./db/chat-reads.ts";
 import type { Host, Sql, SqlRow, SqlValue } from "./host.ts";
@@ -21,7 +22,7 @@ import type { Runner } from "./runtime.ts";
 import { equal, get, isObject, parseJson, toJsonBytes, u64 } from "./util.ts";
 import * as model from "./shapes/model.ts";
 import { worded, type SharedSidecar, type Words } from "./chat-row.ts";
-import { rowWords } from "./station/rows-made.ts";
+import { rowWords, type Marks as StationMarks } from "./station/rows-made.ts";
 import { ofAddress } from "./workspace.ts";
 import { glanced } from "./work.ts";
 
@@ -609,6 +610,8 @@ export class Data {
   onNote: () => void = () => {};
   /// Told of an account signed out, with its last `/v1/me`, before its database goes.
   onSignedOut: (sub: string, me: unknown) => void = () => {};
+  /// What is held of workspace `ws` of account `sub` went (the workspace gone, or the account left it).
+  onWorkspaceDropped: (sub: string, ws: string) => void = () => {};
   /// A database is within its room again after it was past it with nothing left to let go (`transcriptOverBudget`):
   /// told whether a station is kept in it, so the transcripts left as they were are read again (station/sync.ts).
   onRoomAgain: (kept: (station: string) => boolean) => void = () => {};
@@ -617,6 +620,8 @@ export class Data {
   onOpened: (db: AccountDb) => Effect.Effect<void> = () => Effect.void;
   /// Told once an opened database is published in `#dbs` and readable by views.
   onPublished: (db: AccountDb) => void = () => {};
+  /// Told once what was held of a station is gone (`retain`), so what is kept of it in memory goes too.
+  onForgotten: (station: string) => void = () => {};
   /// Told when a deferred account clears without publishing a DB (unrecoverable open failure) so callers can re-verify owners.
   onDeferredCleared: (sub: string) => void = () => {};
   /// Told after an account database settles a commit without being full (used to retry unpersisted `#liveMe`).
@@ -1394,6 +1399,8 @@ export class Data {
     return Effect.suspend(() => {
       const db = this.#ofWorkspace(ws);
       if (db === undefined) return Effect.fail(new SqlError("workspace account database unavailable", "other"));
+      // (one kept in memory alone, its file not opened: nothing written to it outlives the app)
+      if (!this.isPersistentDb(db)) return Effect.fail(new SqlError("workspace account database is not on disk", "other"));
       return db.writtenDurable;
     });
   }
@@ -1681,8 +1688,8 @@ export class Data {
       }
       return;
     }
-    if (topic.topic === "loginSessions") return this.#dbs.get(s("account"))?.putAccountDoc("login_sessions", value, at, topic);
-    if (topic.topic === "admin") return this.#dbs.get(s("account"))?.putAccountDoc(`admin/${s("list")}`, value, at, topic);
+    if (topic.topic === "loginSessions") return void this.#dbs.get(s("account"))?.putAccountDoc("login_sessions", value, at, topic);
+    if (topic.topic === "admin") return void this.#dbs.get(s("account"))?.putAccountDoc(`admin/${s("list")}`, value, at, topic);
     if (topic.topic === "workspace") return this.#ofWorkspace(s("workspace"))?.putWorkspace(s("workspace"), value, at);
     const station = typeof topic.station === "string" ? topic.station : null;
     if (station === null) return;
@@ -1871,7 +1878,7 @@ export class Data {
     if (db === "device") return void this.device.put(table, key, value);
     if (db === null) return;
     const topic = this.#recordTopic(table, key, db, k);
-    if (table === "me") return db.putAccountDoc("me", value, confirmed ? this.#host.nowMs() : null, topic);
+    if (table === "me") return void db.putAccountDoc("me", value, confirmed ? this.#host.nowMs() : null, topic);
     // (where the device is in a station's events: in the write of what they changed, never one of its own)
     if (table === "heard" && value !== undefined) return db.putCursor(HEARD_FLUSH_MS, key, k[0], k[1], value, topic);
     db.putWorkspacePref(k[0], k[1], value, topic);
@@ -1917,6 +1924,9 @@ export class Data {
     // lock held says it is in safe mode, a few bytes (`lockSafe`); which of its stations last said to this device that
     // they serve what a moved chain is made of (`lockServes`).
     if (table === "lockLogs" || table === "lockBodies" || table === "lockAdded" || table === "lockSafe" || table === "lockServes") return [this.#ofWorkspace(key) ?? null, [key, table]];
+    // The workspaces its chats' sharing has yet to tell to trust their stations (views/xshare.ts `owe`): in the
+    // workspace's, by its id.
+    if (table === "xshareOwed") return [this.#ofWorkspace(key) ?? null, [key, "xshareOwed"]];
     // A workspace's ways as its stations keep them (views/ways-stations.ts): in the workspace's, by its id.
     if (table === "ways") return [this.#ofWorkspace(key) ?? null, [key, "ways"]];
     // Its stations' names and marks as they keep them (views/station-marks.ts): in the workspace's, by its id.
@@ -1956,7 +1966,11 @@ export class Data {
 
   /// What is held of a workspace goes (it is gone, or the account left it).
   dropWorkspace(id: string): void {
-    for (const db of this.#dbs.values()) if (db.workspace(id) !== undefined) db.dropWorkspace(id);
+    for (const db of this.#dbs.values()) {
+      if (db.workspace(id) === undefined) continue;
+      db.dropWorkspace(id);
+      this.onWorkspaceDropped(db.sub, id);
+    }
   }
 
   /// Every account's `me`, by account (in signed-in order).
@@ -1972,10 +1986,18 @@ export class Data {
   retain(keep: (station: string) => boolean, workspaces: Set<string> | null): void {
     for (const [sub, db] of this.#dbs) {
       if (db.readOnly) continue;
-      for (const id of db.workspaceIds()) if ((workspaces !== null && !workspaces.has(id)) || (this.#owner(id) !== null && this.#owner(id) !== sub)) db.dropWorkspace(id);
+      for (const id of db.workspaceIds()) {
+        if ((workspaces !== null && !workspaces.has(id)) || (this.#owner(id) !== null && this.#owner(id) !== sub)) {
+          db.dropWorkspace(id);
+          this.onWorkspaceDropped(sub, id);
+        }
+      }
       for (const station of db.stations()) {
         const owner = this.#owner(workspaceOf(station));
-        if (!keep(station) || (owner !== null && owner !== sub)) db.forgetStation(station);
+        if (!keep(station) || (owner !== null && owner !== sub)) {
+          db.forgetStation(station);
+          this.onForgotten(station);
+        }
       }
     }
   }
@@ -2035,6 +2057,41 @@ export class Data {
     this.of(station)?.dropChat(station, id);
   }
 
+  syncTag(station: string, kind: "overview" | "marks" | "shared"): SyncTagRecord | null {
+    return this.of(station)?.syncTag(station, kind) ?? null;
+  }
+
+  hasOverviewDoc(station: string): boolean {
+    return this.of(station)?.overviewHeld(station) === true;
+  }
+
+  putOverviewWithTag(station: string, value: unknown, confirmed = true, tag?: SyncTagRecord | null): void {
+    const db = this.of(station);
+    if (!db) return;
+    const at = confirmed ? this.#host.nowMs() : null;
+    this.#loginsMoved(station, value);
+    db.putStationDoc(station, "overview", value, at, { topic: "overview", station }, true, tag);
+  }
+
+  sharedMarksSnapshot(station: string): { me: string; marks: StationMarks } | null {
+    const db = this.of(station);
+    const meta = db?.sharedMeta(station);
+    if (!db || !meta) return null;
+    const raw = db.sharedMarksSnapshot(station);
+    return {
+      me: meta.me,
+      marks: {
+        selves: [...meta.selves],
+        reads: Object.fromEntries([...raw.reads].map(([k, v]) => [String(k), v])),
+        pins: Object.fromEntries(raw.pins),
+        kept: [...raw.kept],
+        ...(meta.hiddenKnown ? { hidden: [...raw.hidden] } : {}),
+        ...(meta.mutedKnown ? { muted: [...raw.muted] } : {}),
+        dismissed: [...raw.dismissed],
+      },
+    };
+  }
+
   sharedMeta(station: string): SharedMeta | null {
     return this.of(station)?.sharedMeta(station) ?? null;
   }
@@ -2055,9 +2112,9 @@ export class Data {
     this.of(station)?.clearSharedBaseline(station);
   }
 
-  setSharedChats(station: string, rows: readonly unknown[], places: readonly number[], sidecars: ReadonlyMap<string, SharedSidecar>, marks: SharedMarksSnapshot, meta: SharedMeta): void {
+  setSharedChats(station: string, rows: readonly unknown[], places: readonly number[], sidecars: ReadonlyMap<string, SharedSidecar>, marks: SharedMarksSnapshot, meta: SharedMeta, tags?: SharedSyncTags): void {
     glanced.chatRowsWorded += rows.length;
-    this.of(station)?.setSharedChats(station, rows.map(inWords) as Record<string, any>[], this.#host.nowMs(), places, sidecars, marks, meta);
+    this.of(station)?.setSharedChats(station, rows.map(inWords) as Record<string, any>[], this.#host.nowMs(), places, sidecars, marks, meta, tags);
   }
 
   putSharedChat(station: string, row: unknown, place: number, sidecar: SharedSidecar | null): void {
@@ -2089,6 +2146,7 @@ export class Data {
     newMarks: SharedMarksSnapshot,
     meta: SharedMeta,
     extraReproject?: { ids?: Iterable<string>; threads?: Iterable<number> },
+    tags?: SharedSyncTags,
   ): void {
     glanced.chatRowsWorded += changed.length;
     this.of(station)?.applySharedChanged(
@@ -2101,6 +2159,7 @@ export class Data {
       this.#host.nowMs(),
       meta,
       extraReproject,
+      tags,
     );
   }
 
@@ -2372,6 +2431,11 @@ export class Data {
     void this.listed(station, "chats");
     this.#readQuery(readTopic(CHAT_READS.thread.name, [station, thread]));
     return this.of(station)?.chatOfThread(station, thread);
+  }
+
+  chatsOfOriginThread(station: string, thread: number): unknown[] {
+    if (!Number.isInteger(thread)) return [];
+    return this.of(station)?.chatsOfOriginThread(station, thread) ?? [];
   }
 
   /// The sidebar rows a thread's or a session's changes touch (account.ts `chatsOf`), for what the station's stream tells.

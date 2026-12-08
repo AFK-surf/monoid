@@ -58,6 +58,11 @@ const ASKED: J = {
   project: "monoid",
   projectMode: 2,
   tag: "bug",
+  p1: "%chat%",
+  p2: "",
+  p3: "",
+  ids: ["k-maple-1"],
+  threadIds: [7],
 };
 
 type Step = { id: number; parent: number; detail: string };

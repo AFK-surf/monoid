@@ -88,6 +88,12 @@ pub fn new_chat_node(v : view::View, src : sfbase::Source, w : sfbase::Workspace
     sfbase::draft_given(draft)
     true
   })
+  // (⌘U as on a chat's page: the system's file picker for its draft, as its ＋ does, not while it is being sent)
+  .on_action("composer.file", fn(_) {
+    guard !signals::untracked(going) && !signals::untracked(fn() { wr.starting.get() }) else { return false }
+    pick_files(wr)
+    true
+  })
   |> ignore
   let topic = fn() { src.topic("newChat", new_chat_asked(w.id)).get() }
   // (as it was sent while it leaves: what the core says of it since is the chat's)
@@ -137,12 +143,18 @@ pub fn new_chat_node(v : view::View, src : sfbase::Source, w : sfbase::Workspace
         .Blocked => new_blocked_node(p, src, w, frame, tips, view)
         .AutoEmpty => new_auto_empty_node(p, src, w, frame, view)
         NewKind::First =>
+        // (each with the one thing to do next, pressed here: the stations' page adds the first by who may, and says
+        // why each of those there is not reached)
         new_alone_node(p, "illus_no_station", fn() { sf::t("android-settings.station.first") }, fn() {
           sf::t("android-settings.station.firstNote")
+        }, fn(a) {
+          sf::button_node(a, fn() { sf::t("web-pages.settings.stations.add") }, fn() { sfbase::open_page(.Place("stations")) }, tone=.Primary, icon="plus", loc="src/sfpages/new_chat_node.pion@stillfail") |> ignore
         })
         .NoneUp =>
         new_alone_node(p, "illus_station_offline", fn() { sf::t("android-chat.new.offline.title") }, fn() {
           sf::t("android-chat.new.offline.text", args=[("app", sf::product())])
+        }, fn(a) {
+          sf::button_node(a, fn() { sf::t("web-main.newChat.seeStations") }, fn() { sfbase::open_page(.Place("stations")) }, tone=.Primary, loc="src/sfpages/new_chat_node.pion@stillfail") |> ignore
         })
       }
     }, loc="src/sfpages/new_chat_node.pion@stillfail")
@@ -813,7 +825,20 @@ fn new_head_node(c : view::View, on : NewOn, wide : () -> Bool) -> Unit {
           |> ignore
         }, error=on.error, note=fn() { sf::WaitNote::{ reading: (on.error)() == "", text: "", failing: [] } }, loc="src/sfpages/new_chat_node.pion@stillfail")
       } else {
-        sf::words_node(b, fn() { sf::t("android-chat.new.sub", args=[("station", new_station_words((on.station)()))]) }, fn() {
+        // (a workspace of several: every member reads every chat of it, said here once, on a line of its own under
+        // where it starts, before the first words are written, with where a secret belongs instead. How many they
+        // are is the chat list's own word (`members`), the list the app holds from its start: nothing more is asked
+        // of the core for it, and no node more made)
+        sf::words_node(b, fn() {
+          let sub = sf::t("android-chat.new.sub", args=[("station", new_station_words((on.station)()))])
+          // (read as these words are made, not followed: a workspace's members change seldom, and a line that ran
+          // again with every change of the list would cost each of them a binding)
+          if signals::untracked(fn() { settings::number(on.src.topic("chats", sfbase::chats_asked(on.w.id, "all")).get().value, "members") }) > 1.0 {
+            sub + "\n" + sf::t("web-main.newChat.visibleToAll")
+          } else {
+            sub
+          }
+        }, fn() {
           new_sub
         }, loc="src/sfpages/new_chat_node.pion@stillfail")
         .words_centered(.Is(true), loc="src/sfpages/new_chat_node.pion@stillfail")
@@ -826,14 +851,19 @@ fn new_head_node(c : view::View, on : NewOn, wide : () -> Bool) -> Unit {
 
 ///|
 /// A page of a picture (`art`, its dark one `art` + "_dark"), a title and what it means, in the middle of the page
-/// (new_alone's).
-fn new_alone_node(v : view::View, art : String, title : () -> String, note : () -> String) -> Unit {
+/// (new_alone's), then what to do about it (`acts`: its one button, under the words).
+fn new_alone_node(v : view::View, art : String, title : () -> String, note : () -> String, acts : (view::View) -> Unit) -> Unit {
   v.lines_up(.Is(Some(.Middle)), loc="src/sfpages/new_chat_node.pion@stillfail").lies_along(.Is(.Middle), loc="src/sfpages/new_chat_node.pion@stillfail") |> ignore
   v.box(fn(b) {
     sf::style_node(b, fn() { new_alone_box() }, loc="src/sfpages/new_chat_node.pion@stillfail")
     b.pick(fn() { sf::theme().dark }, fn(a, dark) { sf::drawable_node(a, if dark { art + "_dark" } else { art }, new_scene_narrow_w, loc="src/sfpages/new_chat_node.pion@stillfail") |> ignore }, loc="src/sfpages/new_chat_node.pion@stillfail")
     sf::words_node(b, title, fn() { new_alone_title }, loc="src/sfpages/new_chat_node.pion@stillfail").words_centered(.Is(true), loc="src/sfpages/new_chat_node.pion@stillfail") |> ignore
     sf::words_node(b, note, fn() { new_sub }, loc="src/sfpages/new_chat_node.pion@stillfail").words_centered(.Is(true), loc="src/sfpages/new_chat_node.pion@stillfail") |> ignore
+    b.box(fn(a) {
+      a.padding(.Is((0.0, ui::Space::px(.S2), 0.0, 0.0)), loc="src/sfpages/new_chat_node.pion@stillfail") |> ignore
+      acts(a)
+    }, loc="src/sfpages/new_chat_node.pion@stillfail")
+    |> ignore
   }, loc="src/sfpages/new_chat_node.pion@stillfail")
   |> ignore
 }
@@ -909,12 +939,13 @@ fn new_blocked_node(v : view::View, src : sfbase::Source, w : sfbase::Workspace,
             sfbase::open_page(.Setting(settings::Route::NewProfile(address())))
           }, tone=.Primary, icon="plus", loc="src/sfpages/new_chat_node.pion@stillfail")
           |> ignore
-          "shared" => if settings::flag(view(), "profileScopeMissing") {
-            sf::button_node(b, fn() { sf::t("web-main.newChat.goPickModels") }, fn() {
-              sfbase::open_page(.Setting(settings::Route::Profiles(address())))
-            }, tone=.Primary, loc="src/sfpages/new_chat_node.pion@stillfail")
-            |> ignore
-          }
+          // (its profiles are opened to this workspace on their page, by whoever may: there whichever way it is not
+          // shared, so the page never ends in words alone)
+          "shared" =>
+          sf::button_node(b, fn() { sf::t("web-main.newChat.goPickModels") }, fn() {
+            sfbase::open_page(.Setting(settings::Route::Profiles(address())))
+          }, tone=.Primary, loc="src/sfpages/new_chat_node.pion@stillfail")
+          |> ignore
           _ =>
           sf::button_node(b, fn() { sf::t("web-main.newChat.goPickModels") }, fn() {
             sfbase::open_page(.Setting(settings::Route::Profiles(address())))
@@ -959,6 +990,65 @@ fn new_send_node(on : NewOn, station : String, name : String, d : sfbase::Writin
     sfbase::toast_later(sfbase::read_only_words)
     return
   }
+  if signals::untracked(fn() { fresh.starting.get() }) || new_chat_state.placing {
+    return
+  }
+  let v = signals::untracked(on.view)
+  // (its chat made already, its words not gone: they go again to the station it was made on, whichever the page shows)
+  let made = signals::untracked(fn() { fresh.made.get() })
+  if made != "" && new_chat_state.made_key == made && new_chat_state.made_at != "" {
+    new_send_at(on, new_chat_state.made_at, if new_chat_state.made_name == "" { name } else { new_chat_state.made_name }, d)
+    return
+  }
+  // (by automatic assignment, a chat not made yet: where the workspace's scheduler puts it asked first, before anything
+  // of it goes anywhere, so its files, the chat and its first words all go to the one station it answers
+  // (`newChat.place`); its composer held meanwhile; refused, nothing went and the words stay where they are; answered
+  // after the page was let go of, nothing)
+  let key = settings::text(v, "next")
+  if settings::flag(v, "autoStation") && made == "" && key != "" {
+    new_chat_state.placing = true
+    new_chat_state.place_seq += 1
+    let seq = new_chat_state.place_seq
+    fresh.starting.set(true)
+    sfbase::writing_starting(src, d, true)
+    let let_go = fn() {
+      fresh.starting.set(false)
+      sfbase::writing_starting(src, d, false)
+    }
+    let asked : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("scope", codec::Json::String(on.w.id)), ("station", codec::Json::String(station)), ("key", codec::Json::String(key))])
+    (src.call)("newChat.place", codec::Json::Object(asked), fn(res) {
+      // (asked for a page let go of since: its composer's hold let go of, never what a newer send holds)
+      if new_chat_state.place_seq != seq {
+        sfbase::writing_starting(src, d, false)
+        return
+      }
+      new_chat_state.placing = false
+      let_go()
+      if !on.page.alive() || signals::untracked(fn() { (on.going)() }) {
+        return
+      }
+      match res {
+        Ok(at) => {
+          let there = settings::text(Some(at), "station")
+          let there_name = settings::text(Some(at), "name")
+          new_send_at(on, if there == "" { station } else { there }, if there == "" || there == station || there_name == "" { name } else { there_name }, d)
+        }
+        Err(e) => {
+          ui::haptic(.Reject)
+          sfbase::toast_later(sf::t("web-main.draft.notSent", args=[("error", settings::text(Some(e), "message"))]))
+        }
+      }
+    })
+    return
+  }
+  new_send_at(on, station, name, d)
+}
+
+///|
+/// `new_send_node`'s, once where the chat goes is known: to `station` (its name `name`).
+fn new_send_at(on : NewOn, station : String, name : String, d : sfbase::Writing) -> Unit {
+  let src = on.src
+  let fresh = sfbase::fresh
   if signals::untracked(fn() { fresh.starting.get() }) {
     return
   }

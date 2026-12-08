@@ -26,6 +26,7 @@ pub fn StationEvents::apply_marks_to_db(
   scoped_threads : Array[Int] = [],
   journal : Map[String, SharedMarkChange] = Map::new(),
   shared_fence : String = "",
+  marks_tag : Option[(String, String)] = None,
 ) -> sql::SqlResult[Array[String]] {
   if !valid_station_marks(answer) {
     return sql::SqlResult::Err(shell::ShellError::{ message: "malformed_chat_marks" })
@@ -253,6 +254,10 @@ pub fn StationEvents::apply_marks_to_db(
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
           sql::SqlResult::Ok(_) => ()
         }
+        match write_sync_tag_in_burst(b, self.station, "shared", self.woke.staged_shared_tag) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          sql::SqlResult::Ok(_) => ()
+        }
       }
       None => {
         // Reproject marks only under the identity that made the on-disk rows. A new identity or discarded stale staged
@@ -263,6 +268,10 @@ pub fn StationEvents::apply_marks_to_db(
         match ready_delta {
           Some(delta_rows) => {
             match self.apply_shared_delta_in_burst(b, delta_rows, self.woke.staged_delta_gone, viewer, staged_ids) {
+              sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+              sql::SqlResult::Ok(_) => ()
+            }
+            match write_sync_tag_in_burst(b, self.station, "shared", self.woke.staged_delta_tag) {
               sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
               sql::SqlResult::Ok(_) => ()
             }
@@ -283,6 +292,10 @@ pub fn StationEvents::apply_marks_to_db(
         }
       }
     }
+    match write_sync_tag_in_burst(b, self.station, "marks", if is_whole { marks_tag } else { None }) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => ()
+    }
     match self.put_shared_meta(b, viewer) {
       sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
       sql::SqlResult::Ok(_) => sql::SqlResult::Ok((viewer, false))
@@ -301,6 +314,7 @@ pub fn StationEvents::apply_marks_to_db(
       if is_whole {
         self.marks_pending = false
         self.staged_shared = None
+        self.woke.staged_shared_tag = None
         self.clear_staged_delta()
       }
       for id in staged_ids { push_unique_str(affected, seen, id) }
@@ -337,6 +351,7 @@ pub fn StationEvents::apply_sse_batch(self : StationEvents, events : Array[wire:
   let missed_flag : Array[Bool] = [false]
   let marks_dirty : Array[(String, base_codec::Json)] = []
   let newly_dirty : Array[Int] = []
+  self.partial_reads.clear()
   let lock_payloads : Array[base_codec::Json] = []
   let staged_job_ops : Array[StagedJobOp] = []
   let workload_flag : Array[Bool] = [false]
@@ -369,25 +384,8 @@ pub fn StationEvents::apply_sse_batch(self : StationEvents, events : Array[wire:
       }
       None => ()
     }
-    if ev.name == "workload" {
-      valid_events.push(ev)
+    if !self.sse_event_valid_for_ws(ev) {
       continue
-    }
-    if ev.data.length() == 0 {
-      continue
-    }
-    let payload = match base_codec::json_parse(ev.data) {
-      base_codec::JsonParseResult::Ok(j) => j
-      base_codec::JsonParseResult::Err(_) => continue
-    }
-    // (a session's summary names where it works, its `workspace` a directory, not the workspace it is of)
-    match j_opt_str(payload, "workspace") {
-      Some(ws) => {
-        if ws.length() > 0 && ws != self.workspace && ev.name != "session" {
-          continue
-        }
-      }
-      None => ()
     }
     valid_events.push(ev)
   }
@@ -452,6 +450,7 @@ pub fn StationEvents::apply_sse_batch(self : StationEvents, events : Array[wire:
       }
       match station_mark_change(ev_name, payload) {
         Some(mark) => {
+          self.woke.marks_dirty_gen += 1
           match write_station_mark(b, self.station, mark) {
             sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
             sql::SqlResult::Ok(current) => if self.marks_reads.length() > 0 { retold_marks.push(current) }
@@ -556,6 +555,7 @@ pub fn StationEvents::apply_sse_batch(self : StationEvents, events : Array[wire:
   match res {
     sql::SqlResult::Err(e) => {
       self.burst_rolled_back()
+      self.partial_reads.clear()
       self.clear_overview_baselines()
       self.cursor.put_back(cursor_was)
       self.rows_told_clear()
@@ -640,6 +640,12 @@ pub fn StationEvents::apply_sse_batch(self : StationEvents, events : Array[wire:
       for i in 0..<newly_dirty.length() {
         let cb = self.on_thread_dirty
         cb(newly_dirty[i])
+      }
+      let partial = self.partial_reads.copy()
+      self.partial_reads.clear()
+      for th in partial {
+        let cb = self.on_read_partial
+        cb(th)
       }
       if missed_flag[0] {
         self.woke.missed_in_stream = true
@@ -764,6 +770,7 @@ fn StationEvents::schedule_reconnect_k(
         if ui_woken {
           self.woke.brief_streak = 0
           self.woke.costly_streak = 0
+          self.woke.auth_rotate_streak = 0
           // (woken with the others: of a workspace not in view, behind those of the one in view, `link.ts`)
           self.behind_in_view_k(rt, k)
           return
@@ -935,6 +942,7 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
   let headers : Array[(String, String)] = [("accept", "text/event-stream")]
   let opening = match self.woke.reports {
     Some(r) if r.enabled => {
+      r.fresh.on_try(self.station)
       let t = r.begin_station_trace(self.station, self.stream_no() > 0)
       headers.push(t.header())
       Some((r, t))
@@ -1044,14 +1052,20 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
       if opened_at[0] < 0L {
         opened_at[0] = rt.now()
       }
+      stream_resumed[0] = sent_since && header_said(resp_headers, "stillfail-resumed") == Some("1")
+      match opening {
+        Some((_, t)) => t.put("stillfail.resumed", base_codec::json_bool(stream_resumed[0]))
+        None => ()
+      }
       emit_open_span(1, false)
       match header_said(resp_headers, BUILD_HEADER) {
         Some(b) => self.note_station_build(b)
         None => ()
       }
       rates_supported[0] = header_said(resp_headers, "stillfail-live-rates") == Some("1")
-      stream_resumed[0] = sent_since && header_said(resp_headers, "stillfail-resumed") == Some("1")
       self.woke.told_head = if stream_resumed[0] { header_said(resp_headers, "stillfail-head") } else { None }
+      // (by the Hub or not, as it opened: `link.ts` `link.viaHub`)
+      self.hub_live = hub_watched[0]
       self.back_opened(rt.now(), stream_resumed[0], hub_watched[0])
     }
     let on_chunk = fn(chunk : Bytes) -> Unit {
@@ -1069,6 +1083,15 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
       }
       self.heard_at = rt.now()
       self.back_heard(self.heard_at)
+      match self.woke.reports {
+        Some(r) if r.fresh.is_verifying() => {
+          r.fresh.on_heard(self.station, self.heard_at, r.trace_now())
+          for ev in r.fresh.take_emitted() {
+            r.record(ev.name, ev.attrs)
+          }
+        }
+        _ => ()
+      }
       self.heard_wall_at = self.wall(rt)
       let contact = self.on_contact
       contact()
@@ -1106,10 +1129,15 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
         } else {
           snapshotted[0] = !stream_resumed[0]
           self.last_stream_resumed = stream_resumed[0]
+          let was_online = self.link.state == "online"
+          if !was_online {
+            match self.woke.reports { Some(r) => r.fresh.opening.set(self.station, true); None => () }
+          }
           self.link.opened()
           self.set_state(ConnectionState::Connected)
           let on_conn = self.on_connected
           on_conn()
+          match self.woke.reports { Some(r) => r.fresh.opening.remove(self.station); None => () }
         }
         let memory = self.on_memory_event
         memory("live-rates-opened", base_codec::Json::Null)
@@ -1146,13 +1174,20 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
           let evs = self.prepare_sse_chunk(raw_evs)
           let expected_uid = if hub_watched[0] { 0 } else { stream_link_uid_box[0] }
           let abort_stream = fn() -> Unit {
-            aborted[0] = true
-            self.cancel_active_stream()
+            let link_swapped = !hub_watched[0] && stream_link_uid_box[0] != 0 && self.current_serving_link_uid() != stream_link_uid_box[0]
             if !self.is_admitted_for_current_auth() {
               self.paused_for_admission = true
               self.clear_handover()
+              aborted[0] = true
+              self.cancel_active_stream()
               let _ = done_sig.succeed(false)
             } else {
+              // Set `ended[0]` BEFORE `cancel_active_stream()` (same order as `on_chunk` link swap).
+              if !self.woke.sql_failed_in_stream {
+                ended[0] = if link_swapped { ENDED_REPLACED } else { ENDED_AUTH_ROTATED }
+              }
+              aborted[0] = true
+              self.cancel_active_stream()
               let _ = done_sig.succeed(true)
             }
           }
@@ -1289,6 +1324,8 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
     stop_local_health()
     self.active_stream_fiber = None
     self.active_cancel = None
+    // (none open now: `link.ts` `link.viaHub = false` as it ends)
+    self.hub_live = false
     if self.stopped || effect::is_interrupted() {
       if !opened_box[0] {
         emit_open_span(2, true)
@@ -1324,10 +1361,21 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
         if should_reconnect || (!self.paused_for_admission && self.is_admitted_for_current_auth()) {
           self.woke.hub_watched_last = hub_watched[0]
           let replaced = ended[0] == ENDED_REPLACED
+          let auth_rotated = ended[0] == ENDED_AUTH_ROTATED
           let post_freeze_idle = ended[0] == ENDED_IDLE_FROZEN
-          let again = self.again_at_once(rt, start_wake_gen, ended[0], ended_err[0])
-          let post_wake_hurry = again && !replaced && !post_freeze_idle
           let lasted = if opened_at[0] >= 0L { rt.now() - opened_at[0] } else { 0L }
+          let mut auth_fast = false
+          if opened_box[0] && auth_rotated {
+            let paid_snapshot = snapshotted[0] || self.woke.missed_in_stream
+            let afresh = paid_snapshot && self.cursor.since() == since_before
+            self.woke.auth_rotate_streak = if lasted < STREAM_HELD_MS { self.woke.auth_rotate_streak + 1 } else { 1 }
+            self.woke.costly_streak = if lasted < STREAM_HELD_MS && afresh { self.woke.costly_streak + 1 } else { 0 }
+            auth_fast = self.woke.auth_rotate_streak <= AUTH_ROTATE_FAST_MAX && self.woke.costly_streak <= AUTH_ROTATE_COSTLY_MAX
+          } else if opened_box[0] {
+            self.woke.auth_rotate_streak = 0
+          }
+          let again = auth_fast || self.again_at_once(rt, start_wake_gen, ended[0], ended_err[0])
+          let post_wake_hurry = !auth_fast && again && !replaced && !post_freeze_idle
           if !opened_box[0] {
             if !again {
               self.attempts += 1
@@ -1336,24 +1384,30 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
               Some(e) if link_lock_refusal(e) => self.woke.may_hurry = true
               _ => ()
             }
-          } else {
+          } else if post_wake_hurry {
+            self.woke.brief_streak = 0
+            self.woke.costly_streak = 0
+            self.woke.auth_rotate_streak = 0
+          } else if auth_rotated {
+            if !auth_fast {
+              self.woke.brief_streak = if lasted < STREAM_HELD_MS { self.woke.brief_streak + 1 } else { 0 }
+            } else if lasted >= STREAM_HELD_MS {
+              self.woke.brief_streak = 0
+            }
+          } else if !replaced && !post_freeze_idle {
             let paid_snapshot = snapshotted[0] || self.woke.missed_in_stream
             let afresh = paid_snapshot && self.cursor.since() == since_before
-            if post_wake_hurry {
-              self.woke.brief_streak = 0
-              self.woke.costly_streak = 0
-            } else if !replaced && !post_freeze_idle {
-              self.woke.brief_streak = if lasted < STREAM_HELD_MS { self.woke.brief_streak + 1 } else { 0 }
-              self.woke.costly_streak = if lasted < STREAM_HELD_MS && afresh { self.woke.costly_streak + 1 } else { 0 }
-            }
+            self.woke.brief_streak = if lasted < STREAM_HELD_MS { self.woke.brief_streak + 1 } else { 0 }
+            self.woke.costly_streak = if lasted < STREAM_HELD_MS && afresh { self.woke.costly_streak + 1 } else { 0 }
           }
           let lock_ended = opened_box[0] && !again && lasted >= reconnect_ms().to_int64() && (match ended_err[0] {
             Some(e) => is_lock_ended_error(e)
             None => false
           })
           // (how it ended says what the link is now: `link.ts`'s `setLink` as a stream ends, or fails to open but
-          // where it is opened again at once after a wake, `{ again: true }` before `misses++` and `setLink`)
-          if opened_box[0] || !again {
+          // where it is opened again at once after a wake, `{ again: true }` before `misses++` and `setLink`;
+          // a fast `authGen` rotation reopens immediately without flickering `reconnecting`)
+          if (opened_box[0] && !auth_fast) || (!opened_box[0] && !again) {
             self.link.ended(opened_box[0], ended[0] == ENDED_IDLE || post_freeze_idle, replaced, ended_err[0])
             if !opened_box[0] && self.is_recording() {
               let misses = self.attempts
@@ -1372,7 +1426,10 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
             // (`link.ts` `again`: opened again now, its backoff neither waited nor counted; dropped by a wake, one of a
             // workspace not in view behind those of the one in view, as it was first dialed, not with them all at once)
             self.clear_handover()
-            if !replaced && !post_freeze_idle {
+            if auth_fast && opened_box[0] {
+              self.reopening = true
+            }
+            if !replaced && !post_freeze_idle && !auth_fast {
               self.behind_in_view_k(rt, k)
             } else {
               self.stream_loop_k(rt, k)

@@ -24,7 +24,10 @@ import {
 } from "./collection.ts";
 import type { SharedSidecar } from "../chat-row.ts";
 import { KEPT } from "./kept.ts";
-import { type SchemaSnapshot, ensureMoved, ensureSharedSidecar } from "./schema.ts";
+import { type SchemaSnapshot, ensureMoved, ensureSharedSidecar, ensureSyncTag } from "./schema.ts";
+import type { SyncTagRecord } from "./docs.ts";
+
+export type SharedSyncTags = { shared?: SyncTagRecord | null; marks?: SyncTagRecord | null };
 
 /// Per-station identity, language, mark-capability, and verified build no-route metadata paired with `shared_sidecar`.
 export type SharedMeta = { me: string; selves: string[]; lang: string; hiddenKnown: boolean; mutedKnown: boolean; noRouteBuild: string | null };
@@ -83,6 +86,7 @@ export class ChatsStore {
   openSharedSidecar(snapshot?: SchemaSnapshot): void {
     try {
       ensureSharedSidecar(this.#env.sql, snapshot);
+      ensureSyncTag(this.#env.sql, snapshot);
       this.#sharedSidecarMade = true;
     } catch {
       // No room to make it: shared chats fall back to whole reads.
@@ -99,6 +103,7 @@ export class ChatsStore {
       this.#env.run("DELETE FROM shared_sidecar WHERE station = ?", [station]);
       this.#env.run("DELETE FROM shared_meta WHERE station = ?", [station]);
       this.#env.run("DELETE FROM shared_mark WHERE station = ?", [station]);
+      this.#env.run("DELETE FROM sync_tag WHERE station = ?", [station]);
     }
   }
 
@@ -485,6 +490,7 @@ export class ChatsStore {
     this.#env.run("DELETE FROM chat WHERE station = ? AND archived = ? AND id = ?", [station, archived, id]);
     if (archived === 0 && this.#sharedSidecarMade) {
       this.#env.run("DELETE FROM shared_sidecar WHERE station = ? AND id = ?", [station, id]);
+      this.#env.run("DELETE FROM sync_tag WHERE station = ? AND kind = 'shared'", [station]);
     }
     this.#chatsHeld.get(K(archived ? "archived" : "chats", station))?.delete(id);
     this.#env.cache.delete(K("chat", station, archived, id));
@@ -713,6 +719,11 @@ export class ChatsStore {
     return this.chatFound(CHAT_READS.thread, { station, thread })[0]?.record;
   }
 
+  /// The sidebar rows of an external connect's thread (before it has a still.fail chat thread).
+  chatsOfOriginThread(station: string, thread: number): J[] {
+    return this.chatFound(CHAT_READS.originThread, { station, thread }).map((r) => r.record);
+  }
+
   /// The sidebar rows a thread's or an agent's session's changes touch: the thread's chat's; the rows the session is
   /// among the agents of (its own, and the chats it takes part in).
   chatsOf(station: string, of: { thread: number } | { session: string }): J[] {
@@ -865,6 +876,28 @@ export class ChatsStore {
     });
   }
 
+  sharedMarksSnapshot(station: string): {
+    reads: Map<number, number>;
+    pins: Map<string, number>;
+    kept: Set<number>;
+    hidden: Set<number>;
+    muted: Set<number>;
+    dismissed: Set<string>;
+  } {
+    return this.#readSharedMarks(station);
+  }
+
+  #writeSyncTagsInTx(station: string, tags?: SharedSyncTags): void {
+    if (!this.#sharedSidecarMade || !tags) return;
+    const putOrDel = (kind: "shared" | "marks", rec: SyncTagRecord | null | undefined) => {
+      if (rec === undefined) return;
+      if (rec === null) this.#env.run("DELETE FROM sync_tag WHERE station = ? AND kind = ?", [station, kind]);
+      else this.#env.run("INSERT OR REPLACE INTO sync_tag (station, kind, etag, scope) VALUES (?, ?, ?, ?)", [station, kind, rec.etag, rec.scope]);
+    };
+    putOrDel("shared", tags.shared);
+    putOrDel("marks", tags.marks);
+  }
+
   #readSharedMarks(station: string): {
     reads: Map<number, number>;
     pins: Map<string, number>;
@@ -987,7 +1020,10 @@ export class ChatsStore {
   sharedDigests(station: string): Map<string, string> {
     const out = new Map<string, string>();
     if (!this.#sharedSidecarMade) return out;
-    for (const r of this.#env.sql.all("SELECT id, digest FROM shared_sidecar WHERE station = ?", [station])) {
+    for (const r of this.#env.sql.all(
+      "SELECT s.id, s.digest FROM shared_sidecar AS s WHERE s.station = ? AND EXISTS (SELECT 1 FROM chat AS c WHERE c.station = s.station AND c.archived = 0 AND c.id = s.id)",
+      [station],
+    )) {
       out.set(String(r[0]), String(r[1]));
     }
     return out;
@@ -1002,7 +1038,10 @@ export class ChatsStore {
   sharedSidecars(station: string): Map<string, SharedSidecar> {
     const out = new Map<string, SharedSidecar>();
     if (!this.#sharedSidecarMade) return out;
-    for (const r of this.#env.sql.all("SELECT id, digest, said, named, quoted_only, local_admin FROM shared_sidecar WHERE station = ?", [station])) {
+    for (const r of this.#env.sql.all(
+      "SELECT s.id, s.digest, s.said, s.named, s.quoted_only, s.local_admin FROM shared_sidecar AS s WHERE s.station = ? AND EXISTS (SELECT 1 FROM chat AS c WHERE c.station = s.station AND c.archived = 0 AND c.id = s.id)",
+      [station],
+    )) {
       out.set(String(r[0]), this.#parseSidecar(r.slice(1)));
     }
     return out;
@@ -1014,12 +1053,13 @@ export class ChatsStore {
       this.#env.run("DELETE FROM shared_sidecar WHERE station = ?", [station]);
       this.#env.run("DELETE FROM shared_meta WHERE station = ?", [station]);
       this.#env.run("DELETE FROM shared_mark WHERE station = ?", [station]);
+      this.#env.run("DELETE FROM sync_tag WHERE station = ? AND kind IN ('shared', 'marks')", [station]);
     });
   }
 
   /// Atomically writes the whole shared chat list along with its minimal sidecars, keyed viewer marks, and viewer/lang
   /// metadata in one transaction.
-  setSharedChats(station: string, rows: J[], confirmed: number | null, places: readonly number[], sidecars: ReadonlyMap<string, SharedSidecar>, marks: SharedMarksSnapshot, meta: SharedMeta): void {
+  setSharedChats(station: string, rows: J[], confirmed: number | null, places: readonly number[], sidecars: ReadonlyMap<string, SharedSidecar>, marks: SharedMarksSnapshot, meta: SharedMeta, tags?: SharedSyncTags): void {
     this.#env.write(() => {
       this.setChats(station, false, rows, confirmed, places);
       if (!this.#sharedSidecarMade) return;
@@ -1037,6 +1077,7 @@ export class ChatsStore {
       }
       this.#replaceSharedMarks(station, marks);
       this.#putSharedMeta(station, meta);
+      this.#writeSyncTagsInTx(station, tags);
     });
   }
 
@@ -1051,6 +1092,7 @@ export class ChatsStore {
       }
       this.putChat(station, row, place);
       if (sidecar !== null) this.#putSidecarRow(station, id, sidecar);
+      if (this.#sharedSidecarMade) this.#env.run("DELETE FROM sync_tag WHERE station = ? AND kind = 'shared'", [station]);
     });
   }
 
@@ -1114,6 +1156,8 @@ export class ChatsStore {
           }
         }
       }
+      if (updates.length > 0 || drops.length > 0) this.#env.run("DELETE FROM sync_tag WHERE station = ? AND kind = 'shared'", [station]);
+      if (markUpdates.length > 0 || scopedMarks !== null) this.#env.run("DELETE FROM sync_tag WHERE station = ? AND kind = 'marks'", [station]);
     });
   }
 
@@ -1132,6 +1176,7 @@ export class ChatsStore {
     confirmed: number | null,
     meta: SharedMeta,
     extraReproject?: { ids?: Iterable<string>; threads?: Iterable<number> },
+    tags?: SharedSyncTags,
   ): void {
     this.#env.write(() => {
       let anyChanged = false;
@@ -1200,9 +1245,10 @@ export class ChatsStore {
           const picked = new Set<string>();
           for (const id of diff.ids) if (!touched.has(id)) picked.add(id);
           if (diff.threads.size > 0) {
+            const threadList = JSON.stringify([...diff.threads]);
             for (const r of this.#env.sql.all(
-              "SELECT c.id FROM json_each(?) AS k CROSS JOIN chat AS c WHERE c.station = ? AND c.archived = 0 AND c.thread = k.value",
-              [JSON.stringify([...diff.threads]), station],
+              "SELECT c.id FROM json_each(?) AS k CROSS JOIN chat AS c WHERE c.station = ? AND c.archived = 0 AND c.thread = k.value UNION SELECT c.id FROM json_each(?) AS k CROSS JOIN chat AS c INDEXED BY chat_origin_thread WHERE c.station = ? AND c.archived = 0 AND c.thread IS NULL AND c.origin_thread = k.value",
+              [threadList, station, threadList, station],
             )) {
               const id = String(r[0]);
               if (!touched.has(id)) picked.add(id);
@@ -1240,6 +1286,7 @@ export class ChatsStore {
         }
       }
       this.#putSharedMeta(station, meta);
+      this.#writeSyncTagsInTx(station, tags);
       this.#env.markListed(station, "chats", confirmed, anyChanged);
     });
   }

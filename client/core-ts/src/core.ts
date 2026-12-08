@@ -48,6 +48,7 @@ import { install as installStationCalls } from "./station/calls.ts";
 import { install as installScreens, screenViewAuthOf } from "./screens.ts";
 import { install as installTerminals, terminalViewAuthOf } from "./terminals.ts";
 import { install as installFarview, farviewViewAuthOf } from "./farview.ts";
+import { install as installScheduling } from "./scheduling.ts";
 import { Composers, install as installComposer } from "./composer.ts";
 import { StationsSync } from "./station/sync.ts";
 import { SendTrace } from "./station/send-trace.ts";
@@ -87,6 +88,8 @@ import * as lockCalls from "./views/lock.ts";
 import * as pairing from "./views/pair.ts";
 import * as vaultCalls from "./views/vault.ts";
 import * as passwordCalls from "./views/passwords.ts";
+import * as pluginCalls from "./views/plugins.ts";
+import * as pluginModules from "./views/plugin-module.ts";
 import * as waysCalls from "./views/ways-stations.ts";
 import * as stationMarkCalls from "./views/station-marks.ts";
 import * as presetCalls from "./views/presets.ts";
@@ -407,7 +410,13 @@ export class Core {
         importFormer(inner.host, inner.runner, inner.data, inner.accounts.list().map((a) => a.sub), db);
       // What was done here and kept in it goes on once the database is published (opened after the start: deferred or signed in).
       inner.data.onPublished = (db) => inner.views?.local.opened(db);
-      inner.data.onSignedOut = (sub, me) => inner.cloudSync?.signedOut(sub, me);
+      // (an archive held for a station that left its workspace is never sent: local.ts `held`)
+      inner.data.onForgotten = (station) => inner.views?.local.forgetStation(station);
+      inner.data.onSignedOut = (sub, me) => {
+        inner.cloudSync?.signedOut(sub, me);
+        pluginModules.forgetAccount(inner, sub);
+      };
+      inner.data.onWorkspaceDropped = (sub, ws) => pluginModules.forgetWorkspace(inner, sub, ws);
       inner.data.onNote = () => inner.status.setDb(inner.data.notes);
       inner.data.onRoomAgain = (kept) => inner.stations?.roomAgain(kept);
       inner.data.onReplay = (affected) => inner.stations?.replayWrites(affected);
@@ -484,9 +493,11 @@ export class Core {
       prefs.followApp(inner.data);
       // What goes out is what the clients' types say (client/core-ts/src/shapes/schema.ts).
       store.setShaped((path, error) => console.warn(`[shape] dropped ${path}: ${error}`));
-      store.setHeld((topic, forUi) => topic.topic === "draft"
-        ? inner.composers.readDraft(String(topic.station), String(topic.chat))
-        : forUi ? inner.data.held(topic) : inner.data.shared(topic), (topic) => inner.data.release(topic));
+      store.setHeld((topic, forUi) => {
+        if (topic.topic === "draft") return inner.composers.readDraft(String(topic.station), String(topic.chat));
+        if (topic.topic === "admin" && inner.cloudSync.adminDenial(String(topic.account))) return undefined;
+        return forUi ? inner.data.held(topic) : inner.data.shared(topic);
+      }, (topic) => inner.data.release(topic));
       inner.data.onChange((topic) => {
         if (topic.topic === "*") {
           for (const [ws] of inner.workspaces.owned()) syncWorkspaceAuth(inner, ws);
@@ -517,6 +528,7 @@ export class Core {
       installScreens();
       installTerminals();
       installFarview();
+      installScheduling();
       inner.composers = new Composers(inner);
       installComposer();
       inner.views = new Views(envOf(inner));
@@ -539,6 +551,7 @@ export class Core {
       pairing.install(inner);
       vaultCalls.install(inner);
       passwordCalls.install(inner);
+      pluginCalls.install(inner);
       waysCalls.install(inner);
       stationMarkCalls.install(inner);
       inner.presets = presetCalls.install(inner);
@@ -1431,7 +1444,7 @@ export function entryTargetsOf(me: unknown): Record<string, string> {
 
 /// Resolves the authoritative authorization target (`account`, `workspace`, `vault`) and whether a parsed
 /// `Call` is a protected write RPC that must carry matching `CallAuth` on a handshaked connection.
-function callAuthTarget(
+export function callAuthTarget(
   inner: Inner,
   client: ClientId,
   call: Call,
@@ -1450,6 +1463,9 @@ function callAuthTarget(
         ...(v !== undefined ? { vault: v } : {}),
       };
     }
+    case "plugin":
+      // (every `plugin.*` call but an ask read and a module read writes, held to the workspace it names: views/plugins.ts)
+      return { protectedWrite: call.call.kind !== "inspectAsk" && call.call.kind !== "module", workspace: call.call.workspace };
     case "lock": {
       const action = call.name;
       const readOnly = action === "state" || action === "prompts";
@@ -1485,6 +1501,9 @@ function callAuthTarget(
         ...(bound ? { workspace: bound.workspace, viewAuthGen: bound.authGen } : {}),
       };
     }
+    case "scheduling":
+      // (read-only: what the workspace's stations say of its policy, asked under its permissions)
+      return { protectedWrite: false, workspace: ofAddress(call.call.stations[0]!) };
     case "farview": {
       if (call.call.kind === "view") {
         return { protectedWrite: false, workspace: ofAddress(call.call.station) };
@@ -1495,6 +1514,13 @@ function callAuthTarget(
         ...(bound ? { workspace: bound.workspace, viewAuthGen: bound.authGen } : {}),
       };
     }
+    case "choose":
+      // (where a new chat goes, asked of a station: a write of the workspace's, as the Pion core gates it,
+      // cc_calls_choose_pick.pion `newChat.place`)
+      if (call.name === "newChat.place" && typeof call.params.scope === "string" && call.params.scope !== "") {
+        return { protectedWrite: true, workspace: call.params.scope };
+      }
+      return { protectedWrite: false };
     case "signOut":
     case "deleteAccount":
       return { protectedWrite: true, account: call.account };

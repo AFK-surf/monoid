@@ -19,7 +19,7 @@ fn is_allowed_pref_field(f : String) -> Bool {
   f == "glass" || f == "glassFrost" || f == "haptics" || f == "dht" || f == "otherWorkspaces" || f == "appUpdate" ||
   f == "rowPicture" || f == "absoluteTime" || f == "language" || f == "keys" ||
   f == "workspace" || f == "lastChat" || f == "chatTabs" || f == "dropFiles" ||
-  f == "dropAs" || f == "archiveHint" || f == "screenTouch" || f == "screenQuality" ||
+  f == "dropAs" || f == "openLinks" || f == "archiveHint" || f == "screenTouch" || f == "screenQuality" ||
   f == "screenBitrate" || f == "screenChroma444" || f == "screenGamepadMouse" || f == "screenHoldMenu" || f == "screenAutoFit" ||
   f == "screenFps" || f == "screenCodec" || f == "screenMouse" || f == "screenKeyMap" || f == "screenKeepCtrl" || f == "driveViews" ||
   f == "filesTabs" || f == "remoteTabs" || f == "driveFavorites" ||
@@ -28,7 +28,7 @@ fn is_allowed_pref_field(f : String) -> Bool {
   f == "rails" || f == "bars" || f == "barsBy" || f == "fonts" || f == "typography" ||
   f == "previewSizes" || f == "sidebars" || f == "trouble" || f == "jobsSeen" ||
   f == "failsGone" || f == "fillOff" || f == "fillMax" || f == "shareLook" ||
-  f == "profileProviderGroups" || f == "cpuDial" || f == "sendKey" || f == "moveTo" || f == "saveTo" || f == "experimental" ||
+  f == "profileProviderGroups" || f == "cpuDial" || f == "rateOverlay" || f == "sendKey" || f == "moveTo" || f == "saveTo" || f == "webPartitions" || f == "experimental" ||
   f == "reports"
 }
 
@@ -39,7 +39,7 @@ fn is_map_pref_field(f : String) -> Bool {
   f == "driveFavorites" || f == "driveFavoritesHidden" || f == "hiddenWorkspaces" || f == "resume" ||
   f == "lockNotice" || f == "rails" || f == "barsBy" || f == "previewSizes" ||
   f == "sidebars" || f == "trouble" || f == "jobsSeen" || f == "failsGone" ||
-  f == "moveTo" || f == "saveTo" || f == "experimental"
+  f == "moveTo" || f == "saveTo" || f == "webPartitions" || f == "experimental"
 }
 
 fn is_list_filter_value(s : String) -> Bool {
@@ -114,6 +114,23 @@ fn is_valid_terminal_zoom(s : String) -> Bool {
     v = v * 10 + (c - 48)
   }
   v >= 60 && v <= 200
+}
+
+fn is_valid_rate_overlay(s : String) -> Bool {
+  let mut comma = -1
+  let bs = s.to_bytes()
+  for i in 0..<bs.length() {
+    if bs[i].to_int() == 44 {
+      if comma >= 0 { return false }
+      comma = i
+    }
+  }
+  if comma <= 0 || comma + 1 >= bs.length() { return false }
+  let size = s.slice(0, comma)
+  let corner = s.slice(comma + 1, bs.length())
+  let size_ok = size == "mini" || size == "compact" || size == "expanded"
+  let corner_ok = corner == "tl" || corner == "tr" || corner == "bl" || corner == "br"
+  size_ok && corner_ok
 }
 
 fn is_valid_share_look(s : String) -> Bool {
@@ -897,6 +914,12 @@ pub fn apply_prefs_patch(
     Some(_) => return Err("invalid:dropAs")
     None => ()
   }
+  match prefs.get("openLinks") {
+    Some(base_codec::Json::Str(s)) =>
+    if s != "app" && s != "system" { return Err("invalid:openLinks") }
+    Some(_) => return Err("invalid:openLinks")
+    None => ()
+  }
   match prefs.get("profileProviderGroups") {
     Some(base_codec::Json::Str("off")) => ()
     Some(_) => return Err("invalid:profileProviderGroups")
@@ -929,6 +952,12 @@ pub fn apply_prefs_patch(
   match prefs.get("cpuDial") {
     Some(base_codec::Json::Str("busy")) => ()
     Some(_) => return Err("invalid:cpuDial")
+    None => ()
+  }
+  match prefs.get("rateOverlay") {
+    Some(base_codec::Json::Str(s)) =>
+    if !is_valid_rate_overlay(s) { return Err("invalid:rateOverlay") }
+    Some(_) => return Err("invalid:rateOverlay")
     None => ()
   }
   match prefs.get("shareLook") {

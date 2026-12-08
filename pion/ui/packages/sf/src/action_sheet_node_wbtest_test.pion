@@ -16,8 +16,8 @@ import "view"
 ///|
 fn action_sheet_tester(open : signals::Signal[Bool], in_pill : Bool, dark : Bool, solid : Bool, picked : signals::Ref[String]) -> ui::Tester {
   presenters_reset()
-  set_words(fn(key, _) { key })
   let t = ui::Tester::new(fn(_c) { }, w=600.0, h=480.0, dark=dark, platform=0, loc="src/controls/action_sheet_node_wbtest.mbt:21:11-21:76@ui")
+  set_words(fn(key, _) { key })
   set_dark(Some(dark))
   ui::set_glass_solid(if solid { Some(true) } else { Option::None })
   let anchor_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)

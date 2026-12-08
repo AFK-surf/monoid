@@ -79,8 +79,7 @@ fn debug_lines_node(t : view::View, s : ScreenSess, d : DebugLogs, copy? : Bool)
 fn debug_logs_copy_node(k : view::View, d : DebugLogs) -> Unit {
   let (copied_now, copied) = k.holds_for(diag_said_ms, later=true)
   sf::panel_button_node(k, fn() { sf::t(if copied() { "web-pages.screen.stat.copied" } else { "web-pages.screen.debug.logsCopy" }) }, fn() {
-    ui::clipboard_set(d.copied_text(), label=sf::product())
-    copied_now()
+    sfbase::copy_then(d.copied_text(), copied_now)
   }, tone=sf::PanelTone::Quiet, loc="src/sfpages/screen_debug_node.pion@stillfail")
   |> ignore
 }

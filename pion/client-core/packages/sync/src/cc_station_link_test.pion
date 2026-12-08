@@ -161,13 +161,18 @@ test "chats: a row whose chat's move failed says so till let be, on the list as 
   // (the chat's page by its session: its keys, as `compute`'s `moveKeys`)
   let by_session = "{\"topic\":\"chat\",\"station\":\"" + DL_ST + "\",\"session\":\"k-1\"}"
   lt_must(lt_page(core, 2, by_session).contains(failed), "the page too: " + lt_page(core, 2, by_session))
+  // (`chatRow` carries `moveFailed` too so `chat_move_watch` fires the failure toast)
+  let row_topic = "{\"topic\":\"chatRow\",\"station\":\"" + DL_ST + "\",\"session\":\"k-1\"}"
+  lt_must(lt_page(core, 12, row_topic).contains(failed), "chatRow too: " + lt_page(core, 12, row_topic))
   // moving again now: not said
   let moving = "{\"id\":\"st1\",\"name\":\"Tokyo\",\"move\":{\"chats\":[{\"sessions\":[\"k-1\"],\"to\":\"st2\"}],\"failed\":[{\"sessions\":[\"k-1\"],\"to\":\"st2\",\"error\":\"refused\",\"at\":5000}]}}"
   let _ = store::upsert_station_doc(core.db, DL_ST, "overview", moving, confirmed=Some(1000L))
   lt_must(!lt_chats(core, 3).contains("\"moveFailed\""), "moving again: not said")
+  lt_must(!lt_page(core, 13, row_topic).contains("\"moveFailed\""), "chatRow moving again: not said")
   let _ = store::upsert_station_doc(core.db, DL_ST, "overview", overview, confirmed=Some(1000L))
-  // the list shown, the failure let be: told again without it
+  // the list and `chatRow` shown, the failure let be: told again without it
   let _ = core.handle_wire("{\"id\":4,\"subscribe\":{\"topic\":\"chats\",\"scope\":\"" + OPS_WS + "\"}}")
+  let _ = core.handle_wire("{\"id\":14,\"subscribe\":" + row_topic + "}")
   let _ = core.drain_pending_wire_events()
   let _ = core.take_device_touched()
   let answered = dl_call(core, 5, "chat.dismissMoveFailed", "{\"station\":\"" + DL_ST + "\",\"session\":\"k-1\",\"at\":5000}")
@@ -176,18 +181,25 @@ test "chats: a row whose chat's move failed says so till let be, on the list as 
   lt_must(kept == "[[\"" + DL_ST + "\",\"k-1\",5000]]", "kept: " + kept)
   let told = core.drain_pending_wire_events()
   let mut list_told = false
+  let mut row_told = false
   for e in told {
     if e.0.starts_with("{\"id\":4,") {
       list_told = true
       lt_must(!e.0.contains("\"moveFailed\""), "told without it: " + e.0)
     }
+    if e.0.starts_with("{\"id\":14,") {
+      row_told = true
+      lt_must(!e.0.contains("\"moveFailed\""), "chatRow told without it: " + e.0)
+    }
   }
   lt_must(list_told, "the list shown told again")
-  lt_must(!lt_chats(core, 6).contains("\"moveFailed\"") && !lt_page(core, 7, by_session).contains("\"moveFailed\""), "let be on both")
+  lt_must(row_told, "chatRow shown told again")
+  lt_must(!lt_chats(core, 6).contains("\"moveFailed\"") && !lt_page(core, 7, by_session).contains("\"moveFailed\"") && !lt_page(core, 16, row_topic).contains("\"moveFailed\""), "let be on all")
   // a newer failure: said again
   let newer = overview.replace("\"at\":5000", "\"at\":6000")
   let _ = store::upsert_station_doc(core.db, DL_ST, "overview", newer, confirmed=Some(1000L))
   lt_must(lt_chats(core, 8).contains("\"error\":\"refused\",\"at\":6000}"), "a newer failure said again")
+  lt_must(lt_page(core, 18, row_topic).contains("\"error\":\"refused\",\"at\":6000}"), "chatRow newer failure said again")
 }
 
 test "chats grouped by project: each group's row whose chat's move failed says so, as the days' rows do" {

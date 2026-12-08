@@ -1299,6 +1299,8 @@ pub struct PresenceClient {
   pub backoff : BackoffState
   pub mut asked_pending : Map[String, Bool]
   pub mut last_presence_json : String
+  pub mut roster_grace_until : Int64
+  pub mut roster_grace_said : Int
 }
 
 pub fn PresenceClient::new(store : CloudStore, key : StationKey) -> PresenceClient {
@@ -1313,6 +1315,8 @@ pub fn PresenceClient::new(store : CloudStore, key : StationKey) -> PresenceClie
     backoff: BackoffState::new(),
     asked_pending: Map::new(),
     last_presence_json: "",
+    roster_grace_until: 0.to_int64(),
+    roster_grace_said: 0,
   }
 }
 

@@ -20,7 +20,7 @@ pub fn AccountRefreshCoordinator::update_profile_k(
         HostStorageRead::Found(value) if current() => value
         _ => { done(effect::Exit::Succeeded(None)); return }
       }
-      let accounts = match parse_stored_accounts_strict(doc) {
+      let accounts = match self.disk_accounts(doc) {
         Some(list) => list
         None => { done(effect::Exit::Succeeded(None)); return }
       }
@@ -41,7 +41,7 @@ pub fn AccountRefreshCoordinator::update_profile_k(
       let next = views::StoredAccount::{ ..before, picture: next_picture, name: next_name }
       accounts[index] = next
       let encoded = serialize_stored_accounts(accounts, sessions=Some(sessions))
-      (host.write_accounts_k)(encoded, fn(wrote : Result[Unit, String]) -> Unit {
+      self.write_disk_k(host.write_accounts_k, encoded, fn(wrote : Result[Unit, String]) -> Unit {
         done(effect::Exit::Succeeded(if wrote.is_ok() { Some(next) } else { None }))
       })
     })

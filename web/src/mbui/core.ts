@@ -8,10 +8,15 @@ import { BETA } from "../channel.ts";
 import { PREVIEW_ORIGIN } from "../previewOrigin.ts";
 import { takeShare } from "./share.ts";
 import { ErrorGate, isNoise, thrownText } from "./client-error.ts";
+import { planLinkHandoff, STAY_IN_WEB_KEY } from "./link-handoff.ts";
 import { installWebReports } from "./reports.ts";
-import { putBack, take } from "../login/signin.ts";
+import { CoreWorker } from "./core-worker.ts";
+import { PushSubscriber } from "./push.ts";
+import { pageLife } from "./page-life.ts";
 import { bootGoesWithFirstFrame, bootMarkOut, fetchedAhead } from "./boot.ts";
 import { ScreenPeripherals } from "./screen-peripherals.ts";
+import { type KeptIn, ReferralClaimer, taken } from "./referral.ts";
+import { handedOn } from "../login/handed.ts";
 // the app's words' face in a browser: the web's own Inter (its Latin, as the web's pages have it), not the whole face
 // the native hosts carry (apps/mbui src/sfbase/inter_face_js.mbt)
 import interLatin from "@fontsource-variable/inter/files/inter-latin-wght-normal.woff2?url";
@@ -25,9 +30,8 @@ interface MbHost {
 
 const host = (): MbHost | undefined => (globalThis as { __mbhost?: MbHost }).__mbhost;
 
-/// The id of the call that hands the core the accounts signed in on the sign-in page (handOver): past any of the app's.
-const HANDOVER = 2 ** 31;
-let handed: (() => void) | null = null;
+/// The core's worker, one at a time, each handed the accounts signed in on the sign-in page since (core-worker.ts).
+const cores = new CoreWorker<Worker>();
 
 /// The ids of this page's own `client.error` calls (reportClientError): past the app's and HANDOVER's, their answers
 /// not the app's.
@@ -36,9 +40,32 @@ let nextReport = REPORT_FIRST;
 
 const gate = new ErrorGate();
 
+/// This browser's storage, where it has one (a private window's may refuse).
+function kept(): KeptIn | null {
+  try {
+    return localStorage;
+  } catch {
+    return null;
+  }
+}
+
+// Someone's referral code the page was opened with, taken off its address and kept before anything reads it (the
+// sign-in it may go to, the link the app is told): claimed as the account that signs in (referral.ts).
+{
+  const ref = taken(location, kept(), Date.now());
+  if (ref.replaceUrl !== null) {
+    try {
+      history.replaceState(history.state, "", ref.replaceUrl);
+    } catch {
+      // Address replacement refused: the code is kept all the same.
+    }
+  }
+}
+
 /// An error of the page's or of its core's worker, sent to the core as the app's are (its `client.error` span, mbui's
 /// reports.mbt), only while the worker runs.
 function reportClientError(source: string, message: string): void {
+  const worker = cores.current;
   if (!worker) return;
   const summary = gate.pass(source, message, Date.now());
   if (summary === null) return;
@@ -63,14 +90,13 @@ function hearErrors(): void {
   });
 }
 
-/// What the worker says, to the app: its JSON without the bytes, and those beside it.
-function toApp(data: unknown): void {
+/// What worker `from` says, to the app: its JSON without the bytes, and those beside it.
+function toApp(data: unknown, from: Worker): void {
   if (typeof data !== "object" || data === null) return;
-  if ((data as { id?: unknown }).id === HANDOVER) {
-    if ((data as { error?: unknown }).error !== undefined) putBack(signedIn);
-    handed?.();
-    return;
-  }
+  // (the handover's answer; a `fatal` ends the worker, a `rejoin` hands the accounts again: then the app's, as all)
+  if (cores.heard(data, from)) return;
+  // (the referral's claim, this page's own, which hears the core's authorization as the app does: referral.ts)
+  if (referral.heard(data)) return;
   const id = (data as { id?: unknown }).id;
   // (the reports' and the screens' devices' own calls, screen-peripherals.ts: past REPORT_FIRST too)
   if (typeof id === "number" && id >= REPORT_FIRST) return;
@@ -94,25 +120,30 @@ function toApp(data: unknown): void {
   } else host()?.post("core", JSON.stringify(message));
 }
 
-let worker: Worker | null = null;
-
 /// What a screen's view takes of this browser's devices while the app drives it (its microphone, controllers, the
 /// pointer held, the keys in full screen), following what the app and the core say of the views.
 const peripherals = new ScreenPeripherals({
-  post: (message) => worker?.postMessage(message),
+  post: (message) => cores.current?.postMessage(message),
   canvas: () => document.getElementById("c") as HTMLCanvasElement | null,
 });
 
 /// The core's worker, started as the page loads: its databases and the station links come up while the app's script is
 /// still on its way (the app's `start` takes the one there is).
 function startWorker(): void {
-  if (worker) return;
-  void navigator.storage?.persist?.().catch(() => false);
-  // Spelled out: Vite bundles a worker only from a literal `new Worker(new URL(…, import.meta.url))`.
-  worker = new Worker(new URL("../core/worker.ts", import.meta.url), { type: "module", name: workerName });
-  worker.onmessage = (event: MessageEvent) => toApp(event.data);
-  worker.onerror = (event) => host()?.post("core", JSON.stringify({ fatal: event.message || "the core's worker failed" }));
-  hearErrors();
+  cores.start(() => {
+    void navigator.storage?.persist?.().catch(() => false);
+    // Spelled out: Vite bundles a worker only from a literal `new Worker(new URL(…, import.meta.url))`.
+    const started = new Worker(new URL("../core/worker.ts", import.meta.url), { type: "module", name: workerName });
+    // (a core another than before: its authorization heard anew)
+    referral.reset();
+    started.onmessage = (event: MessageEvent) => toApp(event.data, started);
+    started.onerror = (event) => {
+      cores.ended(started);
+      host()?.post("core", JSON.stringify({ fatal: event.message || "the core's worker failed" }));
+    };
+    hearErrors();
+    return started;
+  });
 }
 
 function start(): boolean {
@@ -121,6 +152,7 @@ function start(): boolean {
 }
 
 function send(json: string, bytes: Uint8Array | null): void {
+  const worker = cores.current;
   if (!worker) return;
   let message: unknown;
   try {
@@ -165,9 +197,7 @@ function withFiles(message: unknown, bytes: Uint8Array | null): unknown {
 
 function stop(): void {
   peripherals.stop();
-  worker?.postMessage({ bye: true });
-  worker?.terminate();
-  worker = null;
+  cores.stop();
 }
 
 installWebReports(String(BUILT_AT));
@@ -183,9 +213,21 @@ installWebReports(String(BUILT_AT));
     return true;
   },
 };
-addEventListener("pagehide", () => {
-  peripherals.stop();
-  worker?.postMessage({ bye: true });
+// Hidden, the page lets go of what it asked of the core; shown again from the browser's back/forward cache, it asks
+// again (`rejoin`, as when another tab's worker takes the core over) what the core let go of then (page-life.ts).
+pageLife(globalThis, {
+  bye: () => {
+    peripherals.stop();
+    const worker = cores.current;
+    if (!worker) return false;
+    worker.postMessage({ bye: true });
+    return true;
+  },
+  rejoin: () => {
+    // (the accounts still waiting handed again: the core let go of the page's asks as it was hidden)
+    cores.rejoined();
+    host()?.post("core", JSON.stringify({ rejoin: true }));
+  },
 });
 
 /// The host, then the app: each a classic script, in order (the app runs as it loads, and finds both).
@@ -199,15 +241,13 @@ function load(src: string): Promise<void> {
   });
 }
 
+/// The referral kept, claimed as the newest of the accounts the sign-in page handed on, as the worker is handed them
+/// (handover.ts), once the accounts are handed (below).
+const referral = new ReferralClaimer(kept, handedOn(), (message) => cores.current?.postMessage(message), () => Date.now());
 startWorker();
 
-/// The accounts signed in on the sign-in page since, handed to the core (its `migrate`) before the app asks who is
-/// signed in; put back for the next page should the core not keep them.
-const signedIn = take();
-const handOver = signedIn.length === 0 ? Promise.resolve() : new Promise<void>((done) => {
-  handed = done;
-  worker!.postMessage({ id: HANDOVER, call: "migrate", params: { accounts: signedIn } });
-});
+/// The accounts signed in on the sign-in page since are handed to the core (startWorker) before the app asks who is
+/// signed in: the app waits for that (`handOver`, below).
 
 /// The files the app carries (fonts, the formulas' outlines: apps/mbui's tools/assets), fetched beside its script and
 /// given to it as `globalThis.__mbassets`: the face its words start in before it runs, the rest once it runs (read as
@@ -235,7 +275,8 @@ takeShare((channel, json) => host()?.post(channel, json), (open) => {
   if (h) h.openUrl = open;
 });
 await starting;
-await handOver;
+await cores.handOver;
+referral.want();
 await appFetched;
 await bootMarkOut();
 await load(appScript);
@@ -253,60 +294,99 @@ interface MbHostPush {
 /// Pushes while no page of the app is open, through the service worker (/sw.js) as the web's
 /// pages had them (src/notify.ts syncPush): once the browser lets the page notify, this browser's subscription to the
 /// cloud's key, given to the app as its push token (`web`), which registers it with the accounts as its `notify` says
-/// (apps/mbui sfbase/notices.mbt push_sync). A push's notification clicked opens its chat in the app.
-async function subscribePush(): Promise<void> {
-  const h = host() as (MbHost & MbHostPush) | undefined;
-  if (!h || !("serviceWorker" in navigator) || !("PushManager" in window) || !("Notification" in window) || Notification.permission !== "granted") return;
-  try {
-    const registration = await navigator.serviceWorker.register("/sw.js");
+/// (apps/mbui sfbase/notices.mbt push_sync); one that failed on the way is tried again online (push.ts). A push's
+/// notification clicked opens its chat in the app.
+const pushes = new PushSubscriber({
+  allowed: () => "serviceWorker" in navigator && "PushManager" in window && "Notification" in window && Notification.permission === "granted" && host() !== undefined,
+  key: async () => {
+    // (the worker registered first, as it serves the drive too: whatever comes of the key)
+    await navigator.serviceWorker.register("/sw.js");
     const answer = await fetch("/v1/push/key");
-    if (!answer.ok) return;
-    const { vapid } = await answer.json() as { vapid: string };
-    const key = Uint8Array.from(atob(vapid.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
+    if (!answer.ok) return null;
+    return (await answer.json() as { vapid: string }).vapid;
+  },
+  subscribe: async (key) => {
+    const registration = await navigator.serviceWorker.register("/sw.js");
     const current = await registration.pushManager.getSubscription();
     const same = current && new Uint8Array(current.options.applicationServerKey ?? new ArrayBuffer(0)).join() === key.join();
     if (current && !same) await current.unsubscribe();
     const subscription = same ? current : await registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
+    return subscription.toJSON();
+  },
+  give: (token) => {
+    const h = host() as (MbHost & MbHostPush) | undefined;
+    if (!h) return;
     h.pushService = "web";
-    h.pushToken = JSON.stringify(subscription.toJSON());
+    h.pushToken = token;
     h.requestFrame?.();
-  } catch {
-    // Not now: the page shows them alone while it is open.
-  }
-}
+  },
+  onOnline: (listener) => addEventListener("online", listener),
+});
+const subscribePush = () => pushes.subscribe();
 void subscribePush();
 // allowed later (asked from the app): subscribed then
 void navigator.permissions?.query({ name: "notifications" }).then((status) => {
   status.addEventListener("change", () => void subscribePush());
 }, () => undefined);
+// The service worker's asks of a notice (public/sw.js), answered once the app runs (a page that has not answered is
+// not taken for the app's): whether this page shows them itself (any answer: its app runs), and a notice tapped opened
+// here.
 navigator.serviceWorker?.addEventListener("message", (event: MessageEvent) => {
-  const opens = (event.data as { stillfailNavigate?: unknown } | null)?.stillfailNavigate;
-  if (typeof opens === "string") (host() as (MbHost & MbHostPush) | undefined)?.noticeTapped(opens);
+  const data = event.data as { stillfailNavigate?: unknown; stillfailShowing?: unknown } | null;
+  if (data?.stillfailShowing) {
+    event.ports[0]?.postMessage({ showing: document.visibilityState === "visible" });
+    return;
+  }
+  const opens = data?.stillfailNavigate;
+  if (typeof opens !== "string") return;
+  const h = host() as (MbHost & MbHostPush) | undefined;
+  if (!h) return;
+  h.noticeTapped(opens);
 });
-
-/// The desktop app's URL scheme for this page's host (mac-app.sh, win.sh): `stillfail-beta` on `app.youdid.wtf`,
-/// `monoid-beta` on `app.monoid.zone`, `monoid` on `app.monoid.build`, `stillfail` on `app.still.fail`.
-function appScheme(): string {
-  const monoid = location.hostname.includes("monoid.");
-  return `${monoid ? "monoid" : "stillfail"}${BETA ? "-beta" : ""}`;
-}
 
 /// The page's address as a link the app was opened with (mbui's system channel, `{"link": url}`: a chat's
 /// /w/…/chats/… or /o/… page, or /w/…/login/…, as the app takes one the system opens it with), as it loads and as the
 /// browser goes back or forward to another; the app's own page names nothing. On initial load in a desktop browser,
 /// also hands the link to the desktop app via its URL scheme (`stillfail://…`, `stillfail-beta://…`) so a link clicked
-/// in Slack or another app opens the matching desktop app channel (`still.fail` vs `youdid.wtf`).
+/// in Slack or another app opens the matching desktop app channel (`still.fail` vs `youdid.wtf`), unless the link was
+/// explicitly opened in the browser from the app (`web=1`).
 function tellLink(initial = false): void {
-  const p = location.pathname;
-  if (p === "/" || p === "/mbui.html" || p === "/mbui" || p === "/share") return;
-  host()?.post("system", JSON.stringify({ link: location.href }));
-  if (
-    initial &&
-    !navigator.webdriver &&
-    !/Android|iPhone|iPad/i.test(navigator.userAgent) &&
-    (p.startsWith("/o/") || p.startsWith("/w/") || p === "/invite")
-  ) {
-    location.assign(`${appScheme()}://${p.slice(1)}${location.search}${location.hash}`);
+  let storedStay: string | null = null;
+  try {
+    storedStay = sessionStorage.getItem(STAY_IN_WEB_KEY);
+  } catch {
+    storedStay = null;
+  }
+  const plan = planLinkHandoff({
+    href: location.href,
+    hostname: location.hostname,
+    pathname: location.pathname,
+    search: location.search,
+    hash: location.hash,
+    beta: BETA,
+    initial,
+    webdriver: Boolean(navigator.webdriver),
+    userAgent: navigator.userAgent,
+    storedStay,
+  });
+  if (plan.appLink === null) return;
+  if (plan.saveStay !== null) {
+    try {
+      sessionStorage.setItem(STAY_IN_WEB_KEY, plan.saveStay);
+    } catch {
+      // Storage refused: keep staying in the browser for this load.
+    }
+  }
+  if (plan.replaceUrl !== null) {
+    try {
+      history.replaceState(history.state, "", plan.replaceUrl);
+    } catch {
+      // Address replacement refused: continue with the normalized link.
+    }
+  }
+  host()?.post("system", JSON.stringify({ link: plan.appLink }));
+  if (plan.desktopUrl !== null) {
+    location.assign(plan.desktopUrl);
   }
 }
 tellLink(true);

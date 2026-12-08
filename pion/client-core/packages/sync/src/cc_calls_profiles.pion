@@ -88,18 +88,12 @@ fn ClientCore::call_profiles_reorder(self : ClientCore, id : Int64, params : bas
   None
 }
 
-/// `profilesWhole`'s items of `scope`, as the `profilesOverview` topic reads them.
+/// `profilesWhole`'s items of `scope`, as the `profilesOverview` topic reads them (`profile_items`): each member's
+/// `online` its station's link as it is now (`views.ts` `#profilesView`'s `online`), so a station down is never told
+/// a rank.
 fn ClientCore::profiles_whole_items(self : ClientCore, sc : String) -> Array[base_codec::Json] {
   let ok = !self.membership.is_unauthenticated() && !self.membership.is_session_invalidated() && (sc.length() == 0 || self.can_read_workspace(sc))
-  match views::profiles_overview_items(
-    self.db,
-    sc,
-    present::fm_served,
-    allow_station=Some(fn(st : String) -> Bool { ok && self.can_read_station_key(st, "chats:" + st) }),
-    lang=self.lang,
-    decorate=Some(self.profile_decorator()),
-    shown=Some(fn(st : String, p : base_codec::Json) -> base_codec::Json { self.profile_shown(st, p) }),
-  ) {
+  match self.profile_items(sc, ok) {
     sql::SqlResult::Ok(items) => items
     sql::SqlResult::Err(_) => []
   }

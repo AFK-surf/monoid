@@ -4,16 +4,18 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { after, before, test } from "node:test";
-import { buildPion } from "./parity-b6d2-budgets-support.mjs";
+import { Pion, buildPion } from "./parity-b6d2-budgets-support.mjs";
 import { SECURE_CAUSES, SECURE_FIELDS, SECURE_FIELDS_OF, SECURE_NAMES, compared, loadRealSize, replayed } from "./real-size-replay.mjs";
 import { loadSecure, replayedSecure } from "./real-size-secure-replay.mjs";
 
 let dir;
 let pion;
+let parityBin;
 
 before(() => {
   dir = fs.mkdtempSync(path.join(os.tmpdir(), "pion-real-size-"));
   pion = buildPion(dir);
+  parityBin = process.env.PION_PARITY_BIN || path.join(dir, "parity_cli");
 });
 
 after(() => {
@@ -28,7 +30,7 @@ test("the real-size workspace's every page, change and kept page is what the Typ
   assert.equal(corpus.causes.length, 48);
   // (the fields of pages held to the secure corpus, and nothing else of them)
   assert.deepEqual(corpus.secureFields, SECURE_FIELDS_OF);
-  const faults = await replayed(pion, corpus);
+  const faults = await replayed(pion, corpus, undefined, null, { makePion: () => new Pion(parityBin) });
   assert.deepEqual(faults.map(({ at, diff }) => `${at}: ${diff.slice(0, 3).map(([path, [want, got]]) => `${path} ${JSON.stringify(want)} → ${JSON.stringify(got)}`).join("; ")}`), []);
 });
 

@@ -1,11 +1,13 @@
 // Sessions-actor failover state (`station/src/sessions/accounts.ts`):
 // - transient 402/credit strike debounce (10s window, 15s -> 30s -> failover + 15m cooldown)
 // - post-rate-limit `spent_at` cooldown tracking (overage subscriptions do not prematurely clear spent)
+// - each account's circuit (circuit_breaker.pion): opened by a limit that spends it, closed by a quota that has room
 // - `model_unsupported` negative cache keyed by accountKey (10m TTL, auto-cleared when newer check drops model)
 // - overage-credits notice persistence (`kv` table `overage_notice:<profile>`) surviving restarts
 // - optional actor hooks (`on_refresh_models`, `on_recheck_profile`) wired to WaitPool in production
 
 import "base_codec"
+import "host_plugins"
 import "host_upkeep"
 import "sql_db"
 import "station_drivers"
@@ -36,14 +38,31 @@ struct FailoverState {
   spent_at : Map[String, Int64]
   // account_key (or profile_id fallback) -> whether spent_at belongs to an API key (uses 15m fixed cooldown)
   spent_api : Map[String, Bool]
+  // account_key (or profile_id fallback) -> its circuit
+  breaker : CircuitBreaker
+  // When an open circuit next lets a turn through by itself, as last asked (`circuits_turned`; 0: none is open)
+  mut circuits_at : Int64
   // (account_key + "\0" + model) -> marked_at_ms
   model_unsupported : Map[String, Int64]
   // (session_key + "\0" + account_key) -> overage window epoch already notified
   overage_notified : Map[String, String]
   // Production/test callback to trigger async model refresh for a profile
   mut on_refresh_models : Option[(String) -> Unit]
-  // Production/test callback to recheck a profile on auth failure (id, force, reason) -> check state ("ok"|"login"|"failed"|"blocked")
+  // Production/test callback to recheck a profile on auth failure (id, force, reason) -> check state ("ok"|"login"|"failed"|"blocked"|"checking")
   mut on_recheck_profile : Option[(String, Bool, String) -> String]
+  // Production/test callback when a borrowed profile's host cannot lend (`ShareNotLent` -> `mark_borrow_unavailable`)
+  mut on_mark_borrow_unavailable : Option[(String) -> Unit]
+  // profile_id -> turns suspended on 1st auth refusal awaiting CheckAny completion
+  auth_recheck_waiters : Map[String, Array[SuspendedAuthTurn]]
+  // profile_id -> logical login_generation recorded when submitting CheckAny
+  last_recheck_gen : Map[String, Int64]
+  // What the workspace's plugins signalled to the scheduler (host_plugins signals.pion), read from memory by the pick
+  // (`pick_among`) on the sessions actor, never a plugin run there. None: the station runs no plugins.
+  mut sched_signals : Option[host_plugins::SignalStore]
+  // Per-TurnOwner FIFO queue for sessions paused by per-account `maxConcurrentSessions` caps.
+  cap_queue : CapQueue
+  // Per-TurnOwner 1s batching cloud push notifier + 4h billed-fallback cooldown.
+  cloud_notifier : CloudNotifier
 }
 
 fn FailoverState::new() -> FailoverState {
@@ -51,10 +70,18 @@ fn FailoverState::new() -> FailoverState {
     credit_strikes: Map::new(),
     spent_at: Map::new(),
     spent_api: Map::new(),
+    breaker: CircuitBreaker::new(),
+    circuits_at: 0L,
     model_unsupported: Map::new(),
     overage_notified: Map::new(),
     on_refresh_models: None,
     on_recheck_profile: None,
+    on_mark_borrow_unavailable: None,
+    auth_recheck_waiters: Map::new(),
+    last_recheck_gen: Map::new(),
+    sched_signals: None,
+    cap_queue: CapQueue::new(),
+    cloud_notifier: CloudNotifier::new(host_shim::wall_ms()),
   }
 }
 
@@ -65,6 +92,7 @@ fn FailoverState::note_turn_succeeded(self : FailoverState, profile_id : String)
 fn FailoverState::mark_spent(self : FailoverState, account_key : String, is_api : Bool, now_ms : Int64) -> Unit {
   self.spent_at.set(account_key, now_ms)
   self.spent_api.set(account_key, is_api)
+  self.breaker.trip(account_key, now_ms, least=SUB_SPENT_COOLDOWN_MS + 1L)
 }
 
 fn FailoverState::reset_allowance(self : FailoverState, _db : sql_db::Db, profile_id : String, account_key~ : String = "") -> Unit {
@@ -75,6 +103,7 @@ fn FailoverState::reset_allowance(self : FailoverState, _db : sql_db::Db, profil
     let _ = self.spent_api.remove(account_key)
   }
   let _ = self.credit_strikes.remove(profile_id)
+  for key in circuit_keys(profile_id, account_key) { self.breaker.close(key) }
   let suf_id = "\u{0000}" + profile_id
   let suf_acc = if account_key != "" { "\u{0000}" + account_key } else { "" }
   let drop : Array[String] = []
@@ -103,6 +132,8 @@ fn FailoverState::is_spent_key(self : FailoverState, key : String, quota : Optio
   // Subscription: cleared only by cooldown expiry or newer ok quota with real headroom
   // (100% window + positive overage credits does NOT clear spent, preventing flapping).
   if station_drivers::spent_cleared_by_quota(at, quota, now_ms, SUB_SPENT_COOLDOWN_MS) {
+    // (the provider says it has room: nothing to try. The cooldown over with no word of it: one turn tries it first)
+    if now_ms - at <= SUB_SPENT_COOLDOWN_MS { self.breaker.close(key) }
     let _ = self.spent_at.remove(key)
     let _ = self.spent_api.remove(key)
     return false
@@ -223,6 +254,29 @@ fn failover_home_ws(w : Option[World], data : String) -> Option[String] {
 // checked against persisted SQLite `entries` since `since_ms` (scoped by profile label in notice JSON)
 // so two sessions sharing an overage account each get 1 notice, switching accounts posts the new account's
 // notice, restarts dedupe via SQLite, and a new overage window after `reset_allowance` re-posts.
+fn overage_credits_notice(
+  lang : host_upkeep::Words,
+  profile_label : String,
+  unlimited : Bool,
+  balance : Option[String],
+) -> (base_codec::Json, String) {
+  if unlimited {
+    let text = lang.tr("station.notice.overageCreditsUnlimited", [("profile", profile_label)])
+    let c = station_ops::notice_code("station.notice.overageCreditsUnlimited", args=[("profile", base_codec::json_str(profile_label))])
+    (c, text)
+  } else {
+    let bal = station_drivers::format_credits_decimal(balance.unwrap_or(""))
+    let bal_text = lang.tr("station.notice.creditsBalance", [("balance", bal)])
+    let bal_code = station_ops::notice_code("station.notice.creditsBalance", args=[("balance", base_codec::json_str(bal))])
+    let text = lang.tr("station.notice.overageCredits", [("profile", profile_label), ("credits", bal_text)])
+    let c = station_ops::notice_code(
+      "station.notice.overageCredits",
+      args=[("profile", base_codec::json_str(profile_label)), ("credits", bal_code)],
+    )
+    (c, text)
+  }
+}
+
 fn maybe_post_overage_notice(
   w : Option[World],
   db : sql_db::Db,
@@ -244,21 +298,7 @@ fn maybe_post_overage_notice(
     return false
   }
   let lang = failover_words(w, owner.data)
-  let (code, said) = if credits.unlimited {
-    let text = lang.tr("station.notice.overageCreditsUnlimited", [("profile", profile_label)])
-    let c = station_ops::notice_code("station.notice.overageCreditsUnlimited", args=[("profile", base_codec::json_str(profile_label))])
-    (c, text)
-  } else {
-    let bal = station_drivers::format_credits_decimal(credits.balance.unwrap_or(""))
-    let bal_text = lang.tr("station.notice.creditsBalance", [("balance", bal)])
-    let bal_code = station_ops::notice_code("station.notice.creditsBalance", args=[("balance", base_codec::json_str(bal))])
-    let text = lang.tr("station.notice.overageCredits", [("profile", profile_label), ("credits", bal_text)])
-    let c = station_ops::notice_code(
-      "station.notice.overageCredits",
-      args=[("profile", base_codec::json_str(profile_label)), ("credits", bal_code)],
-    )
-    (c, text)
-  }
+  let (code, said) = overage_credits_notice(lang, profile_label, credits.unlimited, credits.balance)
   let posted = db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
     let thread = match session_notice_thread(t, session_key)? { Some(id) => id; None => return Ok(false) }
     match t.first(

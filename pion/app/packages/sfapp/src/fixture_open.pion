@@ -526,6 +526,12 @@ pub fn open_fixture_src(mode : String, src : sfbase::Source) -> Unit {
   if mode == "chat-station-files" {
     fixture_station_files(src)
   }
+  // a page of the open web tapped in the chat (its workspace's owner acct-a): beside it in its side panel
+  // (chat-web-side), that tab over the whole window (chat-web-full), in a window of its own (chat-web-window); on a
+  // phone a page of the stack (chat-web-page)
+  if mode.starts_with("chat-web-") {
+    fixture_web(src, mode)
+  }
   // the sessions Willow's machine kept, their list open over the new chat
   if mode == "newchat-machine" {
     settings::fixture_machine_sessions(sfbase::settings_core(src, sfbase::Workspace::{ id: "ws1", name: "星火工作室", emoji: "", icon: "", email: "lin@example.com" }))
@@ -564,6 +570,34 @@ pub fn open_fixture_src(mode : String, src : sfbase::Source) -> Unit {
     sfbase::remote_tab_open(src, "ws1", .Screen(sfbase::ScreenAt::{ station: "ws1/st1", screen: "desktop", title: "Willow 的桌面", until_gone: false })) |> ignore
     sfbase::remote_tab_open(src, "ws1", .Screen(sfbase::ScreenAt::{ station: "ws1/st1", screen: "browser:T1", title: "发布清单 - localhost:5173", until_gone: false })) |> ignore
     sfbase::remote_tab_open(src, "ws1", .Terminal(sfbase::TerminalAt::{ station: "ws1/st1", terminal: "term-2", watch: false, cwd: "~/still.fail" })) |> ignore
+  }
+}
+
+///|
+/// The address the chat-web-… modes open.
+let fixture_web_url : String = "https://developer.apple.com/documentation/webkit/wkwebview"
+
+///|
+/// A page of the open web tapped in the first row's chat, as `mode` puts it (open_fixture_src's chat-web-…).
+fn fixture_web(src : sfbase::Source, mode : String) -> Unit {
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let owner = sfbase::workspace_owner_of("ws1")
+  sfbase::workspace_owner_set("ws1", owner)
+  let at = sfbase::web_page_new_at(fixture_web_url, owner)
+  let tab = sfbase::web_tab_key(at)
+  match mode {
+    "chat-web-page" => sfbase::open_web_page(fixture_web_url, owner) |> ignore
+    "chat-web-window" => {
+      sfbase::web_tab_adopt(at)
+      sfbase::web_session(at) |> ignore
+      sfbase::lone_page.v = Some(.SideTab(sfbase::TabFull::{ chat: r, tab: tab }))
+    }
+    _ => {
+      sfdesk::web_page_beside(src, r, fixture_web_url, owner, at.epoch) |> ignore
+      if mode == "chat-web-full" {
+        sfbase::tab_full_open(r, sfdesk::side_now(src, r).1)
+      }
+    }
   }
 }
 
@@ -719,9 +753,18 @@ pub fn open_mode(mode : String) -> Unit {
     // 已归档: on the wide frame the sidebar's list of them, the newest beside it (lists.mbt archive_pane); laid out
     // Small its page
     sfbase::app.nav.push(.Archived)
+  } else if mode.starts_with("plugin-view-side") {
+    // (a workspace plugin's sidebar applet as its rail's place: the counter's, 实验性功能's `plugins` on)
+    sfbase::app.nav.replace(.Place("plugin:monoid.example.view-counter/counter"))
   } else if mode == "place-stations-overview" {
     sfbase::app.nav.replace(.Place("stations"))
     sfbase::place_pick.put(sfbase::place_key("ws1", "stations"), settings::Route::StationsOverview)
+  } else if mode.starts_with("place-stations-scheduling") {
+    // the stations' place with the workspace's scheduling policy picked: its page beside the list (settings' fixture
+    // says which policy, as settings-scheduling-<which> does)
+    settings::fixture_page("settings-scheduling" + utf16::substr(mode, start=25, end=utf16::len(mode))) |> ignore
+    sfbase::app.nav.replace(.Place("stations"))
+    sfbase::place_pick.put(sfbase::place_key("ws1", "stations"), settings::Route::Scheduling)
   } else if mode == "place-stations-hub" {
     // the stations' place with the workspace's Monoid Hub picked: its page beside the list
     sfbase::app.nav.replace(.Place("stations"))
@@ -990,7 +1033,7 @@ pub fn fixture_corner_modes() -> Array[String] {
     "screen-agent-paused", "screen-clipboard-driving", "screen-clipboard-old-station", "screen-connecting",
     "screen-denied", "screen-ended", "screen-failed", "screen-files-done", "screen-files-going", "screen-full",
     "screen-full-tools", "screen-gone", "screen-keys", "screen-live", "screen-login-fill", "screen-login-pick", "screen-not-drivable", "screen-outdated", "screen-pages", "screen-read-only",
-    "screen-reconnecting", "screen-trackpad", "screen-trackpad-command", "screen-user-pages", "screen-user-tabs", "screen-windows", "screen-window", "settings-home", "settings-appearance", "settings-experimental", "settings-experimental-core",
+    "screen-reconnecting", "screen-trackpad", "screen-trackpad-command", "screen-user-pages", "screen-user-tabs", "screen-windows", "screen-window", "settings-home", "settings-general", "settings-appearance", "settings-experimental", "settings-experimental-core",
     "settings-experimental-core-saved", "settings-experimental-core-fallback",
     "settings-me", "settings-me-reading", "settings-workspace", "settings-security", "settings-vault",
     "settings-vault-items", "settings-vault-item", "settings-stations", "settings-stations-unprotected", "settings-station", "settings-station-unprotected", "settings-station-unprotected-blocked", "settings-station-terminals", "settings-station-offline", "settings-station-env", "settings-station-processes",

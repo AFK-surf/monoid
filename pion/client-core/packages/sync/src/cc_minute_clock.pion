@@ -76,10 +76,12 @@ pub fn ClientCore::set_minute_own(self : ClientCore, shows : () -> Bool, remake 
   self.minute_clock.own = Some(MinuteOwn::{ shows, remake })
 }
 
-/// Whether a subscription whose words of time move with the minute is held (`store.ts` `#tick`'s `ticks`).
+/// Whether a subscription whose words of time move with the minute is held (`store.ts` `#tick`'s `ticks`): the app's,
+/// never one another account's core holds this one to (`core_runtime`'s shadows, of ids below 0: that core's own
+/// clock makes the whole of it again, of what this one holds as it is then).
 fn ClientCore::minute_clock_shows(self : ClientCore) -> Bool {
   for pair in self.router.active_subs_snapshot() {
-    if minute_moves(pair.1.name) {
+    if pair.0 >= 0L && minute_moves(pair.1.name) {
       return true
     }
   }
@@ -163,7 +165,7 @@ fn ClientCore::minute_clock_remake(self : ClientCore) -> Unit {
   self.minute_clock.remaking = true
   for pair in self.router.active_subs_snapshot() {
     let (id, topic) = pair
-    if !topic_ticks(topic.name) {
+    if id < 0L || !topic_ticks(topic.name) {
       continue
     }
     match self.router.refresh_sub(id) {

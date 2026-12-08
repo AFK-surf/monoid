@@ -26,6 +26,7 @@ fn ssl_mk_running(turn : String, thread_id : Int64, trigger_ts : String) -> Runn
     turn,
     thread_id,
     trigger_ts,
+    opening: false,
   }
 }
 
@@ -182,7 +183,10 @@ test "parity(slack-stop): startup queued stop interrupts starting turn immediate
   ).is_ok(), "seed startup session + clock-ahead turn")
 
   let owner = wt_test_owner("")
-  let jobs = station_jobs::JobManager::new("", station_jobs::sys_fs(), station_jobs::real_proc_backend(), "http://127.0.0.1:0/jobs/notify", fn(_ : String, _ : String) -> Unit {}, fn(_ : station_jobs::JobRecord) -> Unit {})
+  // A data directory of its own: "" would put jobs/ in whatever directory the tests run from.
+  let jobs_data = station_sys::tmpdir() + "/slack-stop-jobs-" + station_sys::random_hex(6).unwrap_or("000000")
+  if !station_sys::mkdir_p(jobs_data) { panic("mkdir " + jobs_data) }
+  let jobs = station_jobs::JobManager::new(jobs_data, station_jobs::sys_fs(), station_jobs::real_proc_backend(), "http://127.0.0.1:0/jobs/notify", fn(_ : String, _ : String) -> Unit {}, fn(_ : station_jobs::JobRecord) -> Unit {})
   let run = ssl_mk_running("turn-start-1", 1L, "1700000000.000100")
   owner.active.set("cl-s:C1:1700000000.000100", run)
 
@@ -195,17 +199,25 @@ test "parity(slack-stop): startup queued stop interrupts starting turn immediate
   debug_assert(owner.stopping.get("cl-s:C1:1700000000.000100") == Some("turn-start-1"), "owner.stopping latched during startup")
   debug_assert(host_runtime::cancelled(run.stop), "run.stop CancelToken cancelled immediately during runtime startup")
 
-  // 2) Same-second older stop (at < trigger_ts) MUST NOT stop a newer turn even when local_at >= turn.started_at.
+  // 2) Same-second older stop (at < trigger_ts) MUST NOT stop a newer turn even when local_at >= turn.started_at,
+  //    while a same-second newer stop (at >= trigger_ts) with local_at >= turn.started_at DOES stop it via local apply_slack_stop_in_db.
   let _ = owner.stopping.remove("cl-s:C1:1700000000.000100")
-  debug_assert(db.exec("INSERT INTO turns(id, session_key, kind, started_at) VALUES('turn-start-2', 'cl-s:C1:1700000000.000100', 'message', 1700000002000);").is_ok(), "seed turn-start-2")
-  let run2 = ssl_mk_running("turn-start-2", 1L, "1700000002.500000")
+  debug_assert(db.exec("INSERT INTO turns(id, session_key, kind, started_at) VALUES('turn-start-2', 'cl-s:C1:1700000000.000100', 'message', 1700000002200);").is_ok(), "seed turn-start-2")
+  let run2 = ssl_mk_running("turn-start-2", 1L, "1700000002.200000")
   owner.active.set("cl-s:C1:1700000000.000100", run2)
-  let mut killed_newer = false
-  let ok_old = apply_slack_stop_in_db(db, owner, ssl_mk_stop_ev("cl-s", "1700000002.100000"), "ws1", fn(_sk : String) -> Bool {
-    killed_newer = true
+  let mut killed_newer = 0
+  let ev_same_sec_old = host_connects::ConnectInboundEvent::{ ..ssl_mk_stop_ev("cl-s", "1700000002.100000"), text: "1700000003000" }
+  let ok_old = apply_slack_stop_in_db(db, owner, ev_same_sec_old, "ws1", fn(_sk : String) -> Bool {
+    killed_newer += 1
     true
   })
-  debug_assert(ok_old && !killed_newer && !host_runtime::cancelled(run2.stop), "same-second stop older than trigger_ts must not kill newer turn")
+  debug_assert(ok_old && killed_newer == 0 && !host_runtime::cancelled(run2.stop), "same-second stop older than trigger_ts must not kill newer turn even with later localAt")
+  let ev_same_sec_new = host_connects::ConnectInboundEvent::{ ..ssl_mk_stop_ev("cl-s", "1700000002.300000"), text: "1700000002300" }
+  let ok_new = apply_slack_stop_in_db(db, owner, ev_same_sec_new, "ws1", fn(sk : String) -> Bool {
+    killed_newer += 1
+    stop_session_at(db, owner, sk, jobs, 1700000002300L, fn() -> Result[Unit, (Int, String)] { Ok(()) }).is_ok()
+  })
+  debug_assert(ok_new && killed_newer == 1 && host_runtime::cancelled(run2.stop), "same-second newer localAt stop aborts turn via local apply_slack_stop_in_db")
 
   // 3) Cross-station `handle_remote_slack_stop_reply(..., local_at_override=...)` flows through
   //    `slack_stop_live.pion:116` (`local_at_opt`): when `at >= trigger_ts` is true but
@@ -231,4 +243,126 @@ test "parity(slack-stop): startup queued stop interrupts starting turn immediate
   }, local_at_override=Some(later_start + 1000L))
   debug_assert(r_after.is_ok() && remote_calls == 1, "remote localAt >= turn.started_at stops turn")
   db.close()
+  let _ = host_upkeep::remove_tree_under_root(station_sys::tmpdir(), jobs_data)
+}
+
+fn ssl_mk_runner_input(key : String, turn : String, inbox : host_runtime::Mailbox[String], stop : host_runtime::CancelToken) -> RunnerInput {
+  let sess_r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(16)
+  let sess = match sess_r { Ok(m) => m; Err(e) => panic(e) }
+  let ev_r : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(16)
+  let ev = match ev_r { Ok(m) => m; Err(e) => panic(e) }
+  RunnerInput::{
+    compact: false,
+    resume: "",
+    mcp_url: "",
+    credential: "",
+    profile_home: "",
+    model: "",
+    effort: "",
+    instructions: "", skills_dir: None,
+    data: "",
+    key,
+    turn,
+    inbox,
+    sessions: sess,
+    events: ev,
+    stop,
+  }
+}
+
+test "parity(slack-stop): runner stream_turn_with delivers interrupt_request before queued steer and propagates write failure" {
+  // 1) Stop already cancelled at startup + queued steer in inbox:
+  //    runner.pion:173-180 MUST write interrupt_request strictly BEFORE the steer line, and only ONCE.
+  let inbox1_r : Result[host_runtime::Mailbox[String], String] = host_runtime::Mailbox::new(4)
+  let inbox1 = match inbox1_r { Ok(m) => m; Err(e) => panic(e) }
+  let stop1 = host_runtime::CancelToken::new()
+  host_runtime::cancel(stop1)
+  debug_assert(inbox1.send("{\"type\":\"user\",\"steer\":1}\n"), "queue steer before loop")
+  let inp1 = ssl_mk_runner_input("cl:C1:1.1", "turn-stop-first", inbox1, stop1)
+  let written1 : Array[String] = []
+  let mut reads1 = 0
+  let res1 = stream_turn_with(
+    None,
+    "{\"type\":\"user\",\"prompt\":1}\n",
+    inp1,
+    ActiveCredential::{ token: None, known: false },
+    "",
+    fn(line : String) -> Result[Unit, String] {
+      written1.push(line)
+      Ok(())
+    },
+    fn() -> Result[AgentOutput, String] {
+      reads1 += 1
+      if reads1 == 1 {
+        Ok(AgentOutput::Out("{\"type\":\"system\",\"subtype\":\"init\"}\n".to_bytes()))
+      } else {
+        Ok(AgentOutput::Out("{\"type\":\"result\",\"subtype\":\"error_during_execution\",\"is_error\":false}\n".to_bytes()))
+      }
+    },
+    pieces::Pieces::new(),
+    fn(_n : Int64) -> Unit {},
+  )
+  debug_assert(res1.is_ok(), "stream_turn_with completes cleanly after interrupt")
+  debug_assert(written1.length() == 3, "expected prompt + single interrupt + steer, got " + written1.length().to_string())
+  debug_assert(written1[0].contains("\"prompt\":1"), "first write is initial prompt")
+  debug_assert(written1[1].contains("\"subtype\":\"interrupt\""), "second write MUST be interrupt_request before steer: " + written1[1])
+  debug_assert(written1[2].contains("\"steer\":1"), "third write is queued steer after interrupt: " + written1[2])
+
+  // 2) Steer delivered mid-turn first, then stop cancelled -> interrupt_request still delivered once.
+  let inbox2_r : Result[host_runtime::Mailbox[String], String] = host_runtime::Mailbox::new(4)
+  let inbox2 = match inbox2_r { Ok(m) => m; Err(e) => panic(e) }
+  let stop2 = host_runtime::CancelToken::new()
+  debug_assert(inbox2.send("{\"type\":\"user\",\"steer\":\"mid\"}\n"), "queue mid-turn steer")
+  let inp2 = ssl_mk_runner_input("cl:C1:1.2", "turn-steer-then-stop", inbox2, stop2)
+  let written2 : Array[String] = []
+  let mut reads2 = 0
+  let res2 = stream_turn_with(
+    None,
+    "{\"type\":\"user\",\"prompt\":2}\n",
+    inp2,
+    ActiveCredential::{ token: None, known: false },
+    "",
+    fn(line : String) -> Result[Unit, String] {
+      written2.push(line)
+      Ok(())
+    },
+    fn() -> Result[AgentOutput, String] {
+      reads2 += 1
+      if reads2 == 1 {
+        host_runtime::cancel(stop2)
+        Ok(AgentOutput::Out("{\"type\":\"system\",\"subtype\":\"init\"}\n".to_bytes()))
+      } else if reads2 == 2 {
+        Ok(AgentOutput::Out("{\"type\":\"system\",\"subtype\":\"tick\"}\n".to_bytes()))
+      } else {
+        Ok(AgentOutput::Out("{\"type\":\"result\",\"subtype\":\"success\"}\n".to_bytes()))
+      }
+    },
+    pieces::Pieces::new(),
+    fn(_n : Int64) -> Unit {},
+  )
+  debug_assert(res2.is_ok(), "mid-turn steer then stop completes")
+  debug_assert(written2.length() == 3, "prompt + mid-steer + single interrupt across ticks, got " + written2.length().to_string())
+  debug_assert(written2[1].contains("\"steer\":\"mid\""), "mid-turn steer written before cancel")
+  debug_assert(written2[2].contains("\"subtype\":\"interrupt\""), "interrupt written once after mid-turn cancel")
+
+  // 3) Failed interrupt write propagates Err instead of silently continuing.
+  let inbox3_r : Result[host_runtime::Mailbox[String], String] = host_runtime::Mailbox::new(4)
+  let inbox3 = match inbox3_r { Ok(m) => m; Err(e) => panic(e) }
+  let stop3 = host_runtime::CancelToken::new()
+  host_runtime::cancel(stop3)
+  let inp3 = ssl_mk_runner_input("cl:C1:1.3", "turn-fail-int", inbox3, stop3)
+  let res3 = stream_turn_with(
+    None,
+    "",
+    inp3,
+    ActiveCredential::{ token: None, known: false },
+    "",
+    fn(line : String) -> Result[Unit, String] {
+      if line.contains("\"subtype\":\"interrupt\"") { Err("interrupt pipe broken") } else { Ok(()) }
+    },
+    fn() -> Result[AgentOutput, String] { Ok(AgentOutput::Out("".to_bytes())) },
+    pieces::Pieces::new(),
+    fn(_n : Int64) -> Unit {},
+  )
+  debug_assert(res3 == Err("interrupt pipe broken"), "failed interrupt write propagates Err")
 }

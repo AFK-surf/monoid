@@ -1,12 +1,11 @@
 import { ulid } from "ulid";
-import { RIGS_PER_WORKSPACE, STATIONS_PER_WORKSPACE } from "../../../client/limits.ts";
 import { b64url, digest, nowSeconds, pastedSecret } from "../auth";
 import { publicOrigins } from "../compat";
 import { langOf, type Lang } from "../i18n.ts";
 import { showsOf, type Shows } from "../noticeText";
 import type { ProvisionKeyView, Role, WorkspaceView } from "../types";
 import type { DirectoryDb, DirectoryHost } from "./db";
-import { ENROLLMENT_TTL_SEC, LIMITS, MANAGERS, REVOCATION_DAYS, cleanEmoji, cleanIcon, cleanName, fail, type PushDevice, type PushRegistration, type Row } from "./types";
+import { ENROLLMENT_TTL_SEC, LIMITS, LIST, MANAGERS, REVOCATION_DAYS, cleanEmoji, cleanIcon, cleanName, fail, type PushDevice, type PushRegistration, type Row } from "./types";
 
 /** A provisioning key's beginning, which only `/v1/provision/*` takes (api.ts). */
 export const PROVISION_KEY_PREFIX = "sfpk_";
@@ -143,12 +142,12 @@ export class DirectoryStations {
 
   #stationsFull(workspace: string): boolean {
     const stations = this.#db.one("SELECT COUNT(*) AS n FROM station_members WHERE workspace = ? AND rig IS NULL", workspace)!.n as number;
-    return stations >= STATIONS_PER_WORKSPACE;
+    return stations >= this.#host.stationCap(workspace);
   }
 
   #rigsFull(workspace: string): boolean {
     const rigs = this.#db.one("SELECT COUNT(*) AS n FROM station_members WHERE workspace = ? AND rig = 1", workspace)!.n as number;
-    return rigs >= RIGS_PER_WORKSPACE;
+    return rigs >= this.#host.rigCap(workspace);
   }
 
   /**
@@ -184,7 +183,13 @@ export class DirectoryStations {
     const sameKind = member && (existing?.rig === 1) === rig;
     if (!sameKind && (rig ? this.#rigsFull(workspace) : this.#stationsFull(workspace))) fail(429, rig ? "too_many_rigs" : "too_many_stations");
     const left = join ? [] : was.filter((w) => w !== workspace);
+    // A whole station whose identity this cloud never enrolled before, enrolled by one who claimed a referral: the
+    // claim counts (referrals.ts). Each identity is noted as enrolled for good, and the account as having begun.
+    let raised: string[] = [];
     this.#db.ctx.storage.transactionSync(() => {
+      const known = Boolean(this.#db.one("SELECT 1 AS x FROM enrolled_stations WHERE station = ?", station));
+      if (!known) this.#db.run("INSERT INTO enrolled_stations (station, at) VALUES (?, ?)", station, nowSeconds());
+      if (!rig) this.#db.run("UPDATE users SET first_station_at = COALESCE(first_station_at, ?) WHERE sub = ?", nowSeconds(), row!.created_by);
       this.#db.run("DELETE FROM enrollments WHERE token_hash = ?", hash);
       this.#db.run("INSERT INTO stations (id, last_seen, version) VALUES (?, ?, ?) ON CONFLICT (id) DO UPDATE SET last_seen = excluded.last_seen, version = excluded.version", station, nowSeconds(), version);
       for (const other of left) this.#db.run("DELETE FROM station_members WHERE workspace = ? AND station = ?", other, station);
@@ -195,7 +200,12 @@ export class DirectoryStations {
           ON CONFLICT (workspace, station) DO UPDATE SET name = excluded.name, enrolled_at = excluded.enrolled_at, enrolled_by = excluded.enrolled_by, rig = excluded.rig`,
           workspace, station, row!.name, nowSeconds(), row!.created_by, rig ? 1 : null);
       }
+      if (!rig && was.length === 0 && !known) raised = this.#host.activateReferral(row!.created_by as string, station);
     });
+    if (raised.length > 0) {
+      this.#host.tell(raised, LIST);
+      this.#host.adminChanged("users", "workspaces");
+    }
     const w = this.#db.one("SELECT name FROM workspaces WHERE id = ?", workspace)!;
     const now = this.#db.memberships(station);
     const home = now[0]!;

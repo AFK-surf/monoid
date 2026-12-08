@@ -80,9 +80,7 @@ fn cleared_note(db : sql_db::Db, owner : TurnOwner, key : String) -> Option[Stri
   }
 }
 
-fn told_long_chat(db : sql_db::Db, key : String) -> Option[String] {
-  let none : Array[(Int64,String)] = []
-  let told = match threads_told_of(db,key) { Ok(t) => t; Err(_) => (none,false) }
+fn told_long_chat_of(db : sql_db::Db, told : (Array[(Int64,String)],Bool)) -> Option[String] {
   let threads = told_addresses(told)
   let list = threads.join(", ")
   let mut count = 0L
@@ -94,6 +92,40 @@ fn told_long_chat(db : sql_db::Db, key : String) -> Option[String] {
   }
   if count <= LONG_CHAT { return None }
   Some("This chat is long (" + count.to_string() + " messages), and most of it is no longer in front of you. Before you go on, read back what people said in it" + (if threads.length() == 0 { "" } else { " (chat_history for " + list + ", older pages with before)" }) + ": their requests, decisions and corrections from the start. Check that what you are doing still follows them, so that you do not drift from what they asked.")
+}
+
+fn told_resume_lost(db : sql_db::Db, key : String, already_has_long~ : Bool = false, terminal~ : Option[String] = None) -> String {
+  let none : Array[(Int64, String)] = []
+  let told = match threads_told_of(db, key) { Ok(t) => t; Err(_) => (none, false) }
+  let lost = station_drivers::resume_lost(key, told_addresses(told), terminal=terminal)
+  if already_has_long { return lost }
+  match told_long_chat_of(db, told) {
+    Some(long) => long + "\n\n" + lost
+    None => lost
+  }
+}
+
+fn acp_resume_lost_from_disk(data : String, key : String, already_has_long~ : Bool = false) -> String {
+  if data != "" {
+    let path = data + "/stillfail.db"
+    if station_sys::lstat_raw(path).is_some() {
+      match sql_db::Db::attach(path, wait_ms=250) {
+        Ok(rdb) => {
+          let note = told_resume_lost(rdb, key, already_has_long=already_has_long)
+          rdb.close()
+          return note
+        }
+        Err(_) => ()
+      }
+    }
+  }
+  station_drivers::resume_lost(key, [])
+}
+
+fn told_long_chat(db : sql_db::Db, key : String) -> Option[String] {
+  let none : Array[(Int64,String)] = []
+  let told = match threads_told_of(db,key) { Ok(t) => t; Err(_) => (none,false) }
+  told_long_chat_of(db, told)
 }
 
 // `long-chat.test.ts`: when context compacts in a long chat (> LONG_CHAT messages), steer the active
@@ -179,7 +211,7 @@ fn clear_session(w : World, db : sql_db::Db, owner : TurnOwner, key : String, bo
     Ok(None) => return Err((404,"unknown session " + key))
     Err(e) => return Err((500,e.message))
   }
-  if owner.active.contains(key) || owner.rooms.held(key) { return Err((409,words.tr("station.context.busy",[]))) }
+  if owner.active.contains(key) || owner.rooms.held(key) || has_auth_recheck_waiter(owner, key) { return Err((409,words.tr("station.context.busy",[]))) }
   let left = text_column(row,"runtime_session_id")
   if left == "" { return Err((409,words.tr("station.context.empty",[]))) }
   let read_back = match base_codec::json_parse(if body == "" { "{}" } else { body }) { Ok(j) => prop(j,"readBack") is Bool(true); Err(_) => false }
@@ -284,7 +316,7 @@ fn context_cleared(db : sql_db::Db, owner : TurnOwner, key : String, read_back :
 fn warm_now(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, key : String) -> Result[Unit,String] {
   // (none kept warm here: one started would only be ended again, `trim_warm_runners`)
   if owner.warm_count <= 0 { return Ok(()) }
-  if owner.active.contains(key) || owner.warm.contains(key) || owner.rooms.held(key) { return Ok(()) }
+  if owner.active.contains(key) || owner.warm.contains(key) || owner.rooms.held(key) || has_auth_recheck_waiter(owner, key) { return Ok(()) }
   let row = match db.first("SELECT * FROM sessions WHERE key=?1 AND archived_at IS NULL AND running=0",[base_codec::json_str(key)]) {
     Ok(Some(r)) => r
     Ok(None) => return Ok(())
@@ -296,11 +328,12 @@ fn warm_now(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, key : Stri
   let lent = owner.borrow.take(w,owner,text_column(row,"profile"),text_column(row,"runtime"),text_column(row,"ws"))?
   let (spec,home,instructions) = plan(w,db,owner.data,owner.assets,owner.port,owner.site_instructions,row,lent)?
   let inbox : host_runtime::Mailbox[String] = host_runtime::Mailbox::new(4)?
-  let input = RunnerInput::{compact:false,data:owner.data,profile_home:home,mcp_url:"http://127.0.0.1:"+owner.port.to_string()+"/mcp",credential:text_column(row,"token"),model:asked_model(w,owner.data,row),effort:text_column(row,"effort"),instructions:instructions,resume:text_column(row,"runtime_session_id"),sessions:owner.box,inbox:inbox,events:owner.events,key:key,turn:"",stop:host_runtime::CancelToken::new()}
+  let skills_dir = if is_external_plugin_session(db, key) { None } else { launch_workspace_skills(owner.data, row, home_workspace(w, owner.data)).unwrap_or(None) }
+  let input = RunnerInput::{compact:false,data:owner.data,profile_home:home,mcp_url:"http://127.0.0.1:"+owner.port.to_string()+"/mcp",credential:text_column(row,"token"),model:asked_model(w,owner.data,row),effort:text_column(row,"effort"),instructions:instructions,skills_dir:skills_dir,resume:text_column(row,"runtime_session_id"),sessions:owner.box,inbox:inbox,events:owner.events,key:key,turn:"",stop:host_runtime::CancelToken::new()}
   match warm_start(w,s,owner,row,bin,spec,owner.read_back.contains(key),WarmTurn::{input:input,prompt:"",warm_only:true}) {
     Err(e) => { inbox.release(w); Err(e) }
     Ok(_) => {
-      match owner.warm.get(key) { Some(r) => r.idle_at = clock_monotonic_us() / 1000L; None => () }
+      match owner.warm.get(key) { Some(r) => r.idle_at = owner.mono_ms(); None => () }
       Ok(())
     }
   }

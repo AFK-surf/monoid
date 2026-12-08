@@ -21,6 +21,7 @@
 // A failure before A said it went: B takes out what it put in, the chat goes on here, its jobs started again. After,
 // nothing is undone: A tells B again until it answers (on start, on failure with a backoff; never polled).
 // Nothing is posted in its threads nor said in the chat; its agent is told once as its next turn starts (moved_notes).
+import type { SystemCardKind } from "../sessions/system-cards.ts";
 import { createHash, randomBytes } from "node:crypto";
 import { createReadStream, readFileSync, readdirSync } from "node:fs";
 import { appendFile, link, lstat, mkdir, open, readFile, readdir, realpath, rename, rm, rmdir, stat, statfs, writeFile } from "node:fs/promises";
@@ -207,11 +208,16 @@ export type HandoverDeps = {
     holdChat(key: string, why: string, notice?: () => NoticeCode): Promise<void>;
     releaseChat(key: string): boolean;
     wakeChat(key: string): void;
+    /// The system cards its parts hold requests for (sessions/system-cards.ts): a chat handed here has those it holds none of closed.
+    systemCards?: { settle(kinds?: readonly SystemCardKind[], thread?: number | null): number };
     busy(key: string): boolean;
     /// Once its turn ended (at once where none runs).
     turnEnded(key: string): Promise<void>;
     drained(connect: string, channel: string, threadTs: string): Promise<void>;
     wsOf(key: string | SessionRow): string | null;
+    /// What its cloud archive holds brought back first (sessions/hub.ts `cloudHere`): the other station has neither
+    /// the archive's receipts nor its key, so a chat goes whole or not at all. Throws its reason.
+    cloudHere?(key: string): Promise<void>;
   };
   /// The workspace's connects (connects/workspace.ts): a thread re-pointed where its connect runs, what one says of
   /// itself and where it runs, learnt from another station, and how one goes (null: not known here).
@@ -960,6 +966,11 @@ export class Handover {
   async handOver(key: string, to: string, opts: { wait?: boolean; ignoreFiles?: boolean; progress?: (p: { done: number; total: number; unit: string }) => void; stoppedFor?: Need; noHistory?: boolean } = {}): Promise<Out> {
     // (begun only once the process before is gone: never two processes of this station on one chat's hand-over)
     await this.loadedWithin();
+    try {
+      await this.#d.hub.cloudHere?.(key);
+    } catch (error) {
+      throw new Refused(tr(stationLang(), "station.move.cloudArchived", { reason: (error as Error).message }));
+    }
     const linked = await this.linkedRooms(this.together(key));
     const refused = this.check(key, to, { ...opts, stoppedFor: opts.stoppedFor ?? null, linked });
     if (refused !== null) throw new Refused(refused);
@@ -2102,6 +2113,16 @@ export class Handover {
     const gone = join(dir(this.#d.data), "in", `.gone-${i.id}`);
     await rename(join(dir(this.#d.data), "in", i.id), gone).catch(() => {});
     void rm(gone, { recursive: true, force: true }).catch(() => {});
+    // (the requests its system cards wait on stayed where it was: those this station holds none of are closed, their
+    // agents told, before they wake: sessions/system-cards.ts)
+    const threads = new Set(i.keys.flatMap((k) => this.#d.store.sessionThreads(k).map((t) => t.thread.id)));
+    for (const t of threads) {
+      try {
+        this.#d.hub.systemCards?.settle(undefined, t);
+      } catch (error) {
+        log.warn("handover", "the cards of a chat handed here were not settled", { id: i.id, thread: t, error: (error as Error).message });
+      }
+    }
     for (const k of i.keys) this.#d.hub.wakeChat(k);
     await this.#d.shown?.(i.keys, i.origin);
     this.#spent(i, "show", t0);

@@ -109,21 +109,26 @@ pub fn topic_matches_scope(topic : codec::Json, scope_ : AuthScope) -> Bool {
 }
 
 ///|
-/// Prune only `ws` out of a cached `workspaces` snapshot (`Array[AccountWorkspaces]`) so invalidating an unrelated
-/// workspace never wipes the currently active workspace out of `workspace_in_view` (preventing `shell_is` from
-/// flashing to `Reading` and tearing down the nav renderer / parked pools). Returns `None` if no workspaces remain.
+/// Demote `ws` in a cached `workspaces` snapshot (`Array[AccountWorkspaces]`) on a `Workspace(ws)` auth boundary:
+/// strips `ws` from `ownedWorkspaces` (fail-closed ownership) and marks each account that listed or owned `ws` as
+/// `loaded: false` (clearing any stale `error`) while keeping `ws` in `workspaces` until Core emits its
+/// authoritative post-boundary `workspaces` snapshot. That way:
+/// - `workspace_owners_sync_json` moves `ws` to `pending` (explicit owner `None`) without falsely marking it `revoked`;
+/// - `workspaces_read` reports `answered = false` and `workspaces_settled` returns `None`, so an ordinary lock/role
+///   refresh never drops the active workspace, overwrites the saved workspace pref, wipes navigation, or closes a
+///   standalone workspace window;
+/// - unrelated workspaces keep their confirmed ownership and never flash `None`.
 fn prune_workspace_from_workspaces_json(v : Option[codec::Json], ws : String) -> Option[codec::Json] {
   match v {
     Some(codec::Json::Array(accounts)) => {
       let out : Array[codec::Json] = []
-      let mut remaining = 0
       for a in accounts {
         match a {
           codec::Json::Object(m) => {
             let next_m = m.copy()
+            let mut touched = false
             match collections::ordered_map_get_mapkey(m, "workspaces") {
               Some(codec::Json::Array(list)) => {
-                let kept : Array[codec::Json] = []
                 for w in list {
                   let id = match w {
                     codec::Json::Object(wm) =>
@@ -133,12 +138,11 @@ fn prune_workspace_from_workspaces_json(v : Option[codec::Json], ws : String) ->
                     }
                     _ => ""
                   }
-                  if id != ws {
-                    kept.push(w)
-                    remaining += 1
+                  if id == ws {
+                    touched = true
+                    break
                   }
                 }
-                next_m.set("workspaces", codec::Json::Array(kept))
               }
               _ => ()
             }
@@ -147,7 +151,7 @@ fn prune_workspace_from_workspaces_json(v : Option[codec::Json], ws : String) ->
                 let kept_owned : Array[codec::Json] = []
                 for item in owned {
                   match item {
-                    codec::Json::String(id) if id == ws => ()
+                    codec::Json::String(id) if id == ws => touched = true
                     _ => kept_owned.push(item)
                   }
                 }
@@ -155,15 +159,22 @@ fn prune_workspace_from_workspaces_json(v : Option[codec::Json], ws : String) ->
               }
               _ => ()
             }
+            if touched {
+              // Transiently clear `error` alongside `loaded: false` so `workspaces_read` reports `answered = false`
+              // (showing loading rather than a stale error) for the brief window until Core's immediate post-boundary
+              // full `workspaces` snapshot arrives and restores the authoritative loaded/error state.
+              next_m.set("loaded", codec::Json::False)
+              next_m.remove("error")
+            }
             out.push(codec::Json::Object(next_m))
           }
           other => out.push(other)
         }
       }
-      if remaining > 0 {
-        Some(codec::Json::Array(out))
-      } else {
+      if out.is_empty() {
         Option::None
+      } else {
+        Some(codec::Json::Array(out))
       }
     }
     _ => Option::None

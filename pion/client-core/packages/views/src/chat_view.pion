@@ -777,7 +777,9 @@ pub fn project_chat(
   }
   let waiting_seqs : Map[Int, Bool] = Map::new()
   let mut waiting_count = 0
-  for a in agy_agents {
+  // Match `views.ts:5786`: read `pending` from the live session summaries (`chat_agents_raw`),
+  // updated immediately by `session-pending`/`session`, rather than waiting for delayed `chat-shared`.
+  for a in chat_agents_raw {
     let waiting = j_opt_int(a, "pending").unwrap_or(0)
     if waiting > waiting_count { waiting_count = waiting }
   }
@@ -1209,6 +1211,11 @@ pub fn project_chat(
       Some(_) => out.push(("pinned", base_codec::json_bool(false)))
       None => ()
     }
+  }
+  // (silenced by the viewer, as its row says it: `views.ts` `#chat`'s `row.muted === true`)
+  match base_codec::json_get(chat_doc, "muted") {
+    Some(base_codec::Json::Bool(true)) => out.push(("muted", base_codec::json_bool(true)))
+    _ => ()
   }
   if !eff_archived_bool && archivable_row(chat_doc, unread=Some(false), pinned=chat_row_ov.pin_override) {
     out.push(("archivable", base_codec::json_bool(true)))

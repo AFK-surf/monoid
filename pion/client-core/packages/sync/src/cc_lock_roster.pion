@@ -251,34 +251,95 @@ fn ClientCore::call_cloud_op_signed(
   match signed {
     None => write()
     Some((kind, body)) => {
-      let append = fn() -> Unit {
-        self.lock_append_k(fence, kind, fn(_s : lock::LockState) -> Result[form::Json, protocol::CoreError] { Ok(body) }, [], fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
-          match r {
-            Err(e) => reply(Err(e))
-            Ok(_) => write()
+      // (the person asked first, as where the chain moved: an unlocked stolen phone changes no roster, `askLinear`)
+      self.ask_linear_k(ws, kind, body, fn(asked : Result[Unit, protocol::CoreError]) -> Unit {
+        match asked {
+          Err(e) => {
+            reply(Err(e))
+            return
           }
-        })
-      }
-      match form::json_field(Some(body), "sub") {
-        Some(form::Json::Str(m)) => if kind == "member.remove" && !m.starts_with("pending:") {
-          self.vault_level_k(ws, None, fn() -> Bool { self.fence_broken(fence).is_none() }, fn() -> Unit {
-            // (the account or the workspace's access gone while the vaults were read: nothing taken out, nothing signed)
-            match self.fence_broken(fence) {
-              Some(e) => {
-                reply(Err(e))
-                return
-              }
-              None => ()
-            }
-            self.vault_took_out(ws, ("", m))
-            append()
-          })
-        } else {
-          append()
+          Ok(_) => ()
         }
-        _ => append()
+        match self.fence_broken(fence) {
+          Some(e) => {
+            reply(Err(e))
+            return
+          }
+          None => ()
+        }
+        self.roster_signed_k(fence, ws, kind, body, write, reply)
+      })
+    }
+  }
+}
+
+/// The person asked before this device signs a roster change of a linear lock they asked for (`askLinear`), in the
+/// words of its pending row (`actText` of `whatOf`; a role given someone the lock has as `setRole`, else `addMember`):
+/// never for what the core does by itself, which prompts nobody.
+fn ClientCore::ask_linear_k(self : ClientCore, ws : String, kind : String, body : form::Json, k : (Result[Unit, protocol::CoreError]) -> Unit) -> Unit {
+  self.ask_person_k(self.linear_ask_reason(ws, kind, body), k)
+}
+
+fn ClientCore::linear_ask_reason(self : ClientCore, ws : String, kind : String, body : form::Json) -> String {
+  let name = self.lock_what_of(ws, form::Json::Obj([("kind", form::Json::Str(kind)), ("body", body)]))
+  match kind {
+    "station.remove" => self.moved_act_text("removeStation", name, "")
+    "member.remove" => self.moved_act_text("removeMember", name, "")
+    "station" => self.moved_act_text("protectStation", name, "")
+    _ => {
+      let (sub, role) = match (form::json_field(Some(body), "sub"), form::json_field(Some(body), "role")) {
+        (Some(form::Json::Str(s)), Some(form::Json::Str(r))) => (s, r)
+        _ => ("", "")
+      }
+      let has = match self.held_lock_state(ws) {
+        Some(st) => st.members.get(sub).is_some()
+        None => false
+      }
+      if has {
+        self.moved_act_text("setRole", name, views::role_text(role, self.lang))
+      } else {
+        self.moved_act_text("addMember", name, "")
       }
     }
+  }
+}
+
+/// A roster change of a linear lock signed once the person said yes (`roster`'s `lock.append`), the cloud's write after.
+fn ClientCore::roster_signed_k(
+  self : ClientCore,
+  fence : LockFence,
+  ws : String,
+  kind : String,
+  body : form::Json,
+  write : () -> Unit,
+  reply : (Result[base_codec::Json, protocol::CoreError]) -> Unit,
+) -> Unit {
+  let append = fn() -> Unit {
+    self.lock_append_k(fence, kind, fn(_s : lock::LockState) -> Result[form::Json, protocol::CoreError] { Ok(body) }, [], fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+      match r {
+        Err(e) => reply(Err(e))
+        Ok(_) => write()
+      }
+    })
+  }
+  match form::json_field(Some(body), "sub") {
+    Some(form::Json::Str(m)) => if kind == "member.remove" && !m.starts_with("pending:") {
+      self.vault_level_k(ws, None, fn() -> Bool { self.fence_broken(fence).is_none() }, fn() -> Unit {
+        // (the account or the workspace's access gone while the vaults were read: nothing taken out, nothing signed)
+        match self.fence_broken(fence) {
+          Some(e) => {
+            reply(Err(e))
+            return
+          }
+          None => ()
+        }
+        self.vault_took_out(ws, ("", m))
+        append()
+      })
+    } else {
+      append()
+    }
+    _ => append()
   }
 }
 
@@ -641,6 +702,39 @@ fn ClientCore::roster_added_k(
       Ok(_) => ()
     }
   }
+  // (the person asked once for all of them, before the first is signed: none where nobody is to be signed, `added`)
+  let names : Array[String] = []
+  for i in 0..<targets.length() {
+    match check_added_binding(st0, targets[i], self.lang) {
+      Ok(true) => names.push(self.lock_what_of(fence.ws, form::Json::Obj([("kind", form::Json::Str("member")), ("body", member_body(added_sub(targets[i]), added_email(targets[i]), role))])))
+      _ => ()
+    }
+  }
+  if names.length() == 0 {
+    self.roster_added_steps_k(fence, role, targets, k)
+    return
+  }
+  self.ask_person_k(self.moved_act_text("addMember", names.join(", "), ""), fn(asked : Result[Unit, protocol::CoreError]) -> Unit {
+    match asked {
+      Err(e) => {
+        k(Err(e))
+        return
+      }
+      Ok(_) => ()
+    }
+    match self.fence_broken(fence) {
+      Some(e) => {
+        k(Err(e))
+        return
+      }
+      None => ()
+    }
+    self.roster_added_steps_k(fence, role, targets, k)
+  })
+}
+
+/// Each of `targets` signed in turn (`added`'s loop), once the person said yes.
+fn ClientCore::roster_added_steps_k(self : ClientCore, fence : LockFence, role : String, targets : Array[AddedTarget], k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
   let lang = self.lang
   let first : Array[base_codec::Json] = [base_codec::json_null()]
   let step = fn(i : Int, again : (Int) -> Unit) -> Unit {

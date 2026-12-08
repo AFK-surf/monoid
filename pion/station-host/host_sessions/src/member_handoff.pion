@@ -352,13 +352,13 @@ fn handoff_open(w : World, db : sql_db::Db, owner : TurnOwner, events : MemberEv
       let made = db.tx(fn(t : sql_db::Db) -> Result[(String, Int64), sql_db::SqlError] {
         new_chat(w, t, owner.data, field(o, "title"), base_codec::json_str(by), base_codec::json_str(pick.0), base_codec::json_str(prof.id), model_j, base_codec::json_null(), match ws { Some(x) => base_codec::json_str(x); None => base_codec::json_null() }, clock_now_ms(w), fixed_id=id)
       })
-      match made { Ok(p) => { told_session(owner, p.0); p }; Err(e) => return fail(0, e.message) }
+      match made { Ok(p) => { told_session(owner, p.0); chat_made(owner, p.0, owner.wall_ms(w)); p }; Err(e) => return fail(0, e.message) }
     }
   }
   // (said by the member only into a chat with nothing said yet: a retry says it once)
   let said_any = match db.first("SELECT 1 FROM entries WHERE thread=?1 LIMIT 1", [sql_db::int64_to_json(thread)]) { Ok(Some(_)) => true; _ => false }
   if !said_any {
-    let sent = message(w, db, owner.data, thread.to_string(), base_codec::json_stringify(base_codec::json_obj([("text", base_codec::json_str(field(o, "text")))])), by, events=Some(events))
+    let sent = message(w, db, owner.data, thread.to_string(), base_codec::json_stringify(base_codec::json_obj([("text", base_codec::json_str(field(o, "text")))])), by, events=Some(events), owner=Some(owner))
     if sent.status < 200 || sent.status >= 300 {
       let why = match base_codec::json_parse(sent.body) { Ok(j) if field(j, "error") != "" => field(j, "error"); _ => sent.body }
       return fail(sent.status, if why != "" { why } else { "failed to post handoff prompt" })

@@ -190,6 +190,33 @@ test "turn route keeps a session under its cap but not over it" {
   sched_must(path_str(over, "decision.selected.accountId") == "alt", "over the cap it moves")
 }
 
+test "context variants follow the driver's rule for their base" {
+  let a = fn(models : String, off : String) -> Account {
+    account_of(parse("{\"id\":\"a\",\"models\":" + models + ",\"disabledModels\":" + off + "}"))
+  }
+  let off_base = a("[]", "[\"x\"]")
+  sched_must(model_refused(off_base, "x") && model_refused(off_base, "x[1m]"), "a turned-off base takes its variants")
+  sched_must(model_refused(off_base, "x[1m") && model_refused(off_base, "x[1m][2]"), "the base ends at the first [")
+  sched_must(!model_refused(off_base, "xy[1m]") && !model_refused(off_base, "[1m]"), "only that base")
+  sched_must(model_refused(a("[]", "[\"\"]"), "[1m]"), "an empty base before the [ is a base too")
+  sched_must(!model_refused(a("[]", "[\"x[1m]\"]"), "x"), "a turned-off variant leaves its base")
+  sched_must(model_refused(a("[\"x\"]", "[]"), "x[1m]"), "a listed base never serves its variant")
+  sched_must(!model_refused(a("[\"x[1m]\"]", "[]"), "x[1m]"), "a listed variant serves itself")
+  sched_must(model_refused(a("[\"x[1m]\"]", "[\"x\"]"), "x[1m]"), "turned off wins over listed")
+}
+
+test "a running context variant moves off an account that turned its base off" {
+  let route = decide_json(
+    parse(
+      "{\"policy\":{\"version\":1},\"world\":{\"targets\":[{\"id\":\"s\"}],\"accounts\":[{\"id\":\"cur\",\"runtime\":\"claude\",\"hostStationId\":\"s\",\"disabledModels\":[\"claude-opus-5-5\"]},{\"id\":\"alt\",\"runtime\":\"claude\",\"hostStationId\":\"s\"}]},\"request\":{\"kind\":\"turn_account_route\",\"stationId\":\"s\",\"runtime\":\"claude\",\"currentAccountId\":\"cur\",\"model\":\"claude-opus-5-5[1m]\"},\"nowMs\":1}",
+    ),
+  )
+  sched_must(path_str(route, "decision.selected.accountId") == "alt", "it moves to an account that serves it")
+  sched_must(path_str(route, "decision.selected.keptCurrent") == "false", "its own account is not kept")
+  sched_must(path_str(route, "trace.filteredOut.0.accountId") == "cur", "its own account is filtered out")
+  sched_must(path_str(route, "trace.filteredOut.0.code") == "MODEL_UNSUPPORTED", "for its model")
+}
+
 test "stable sort orders ties by target then profile" {
   let xs = ["b", "a", "c", "a"]
   stable_sort(xs, str_cmp)

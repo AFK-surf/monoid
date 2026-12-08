@@ -58,6 +58,7 @@ test "parity(multi-account): configure persists profile subset, preserves subset
       if !cc2_spent { return Ok(ma_prof("cc2", "claude", ["opus", "sonnet"])) }
       Ok(ma_prof("cc3", "claude", ["opus", "sonnet"]))
     },
+    repick_in: fn(_rt : String, _model : Option[String], _pool : Array[String]) -> Result[station_drivers::Profile, sql_db::SqlError] { Err(reject("fallback")) },
     runtimes: fn(_model : String) -> Array[String] { ["claude"] },
   }
 

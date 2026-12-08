@@ -30,6 +30,12 @@ pub struct ProcessWatchHandle {
   oom_notices : Channel[(Option[String], String, String)]
   // Counting semaphore (capacity 64) so `deliver_oom_attribution` never blocks when `oom_notices` is full or closed.
   oom_notice_slots : Channel[Int]
+  // Jobs requested to stop under critical memory pressure (forwarded by host_main -> host_sessions::Request::StopJobNow).
+  stop_jobs : Channel[String]
+  stop_job_slots : Channel[Int]
+  // Effective memory pressure updates (including queue-held `"high"` while commands are paused) -> host_sessions.
+  pressure_updates : Channel[Option[String]]
+  pressure_slots : Channel[Int]
   // Active SSE followers (`GET /resources` with `accept: text/event-stream`), keyed by stream token.
   followers : Mutex[Map[Int64, Channel[String]]]
   stopped : AtomicInt
@@ -37,6 +43,8 @@ pub struct ProcessWatchHandle {
   wake : Channel[Bool]
   need_dir_woken : AtomicInt
   need_dir : Channel[Bool]
+  need_pj_woken : AtomicInt
+  need_pj : Channel[Bool]
   most : Int
 }
 
@@ -44,8 +52,60 @@ let ASKS_MOST : Int = 64
 
 pub fn ProcessWatchHandle::new(most : Int) -> ProcessWatchHandle {
   let oom_notice_slots : Channel[Int] = Channel::new(64)
-  for _ in 0..<64 { let _ = oom_notice_slots.send(0) }
-  ProcessWatchHandle::{queue:Mutex::new([]),ends:Mutex::new([]),oom_kills:Mutex::new([]),oom_notices:Channel::new(64),oom_notice_slots:oom_notice_slots,followers:Mutex::new(Map::new()),stopped:AtomicInt::new(0),woken:AtomicInt::new(0),wake:Channel::new(1),need_dir_woken:AtomicInt::new(0),need_dir:Channel::new(1),most:most}
+  let stop_job_slots : Channel[Int] = Channel::new(64)
+  let pressure_slots : Channel[Int] = Channel::new(64)
+  for _ in 0..<64 {
+    let _ = oom_notice_slots.send(0)
+    let _ = stop_job_slots.send(0)
+    let _ = pressure_slots.send(0)
+  }
+  ProcessWatchHandle::{queue:Mutex::new([]),ends:Mutex::new([]),oom_kills:Mutex::new([]),oom_notices:Channel::new(64),oom_notice_slots:oom_notice_slots,stop_jobs:Channel::new(64),stop_job_slots:stop_job_slots,pressure_updates:Channel::new(64),pressure_slots:pressure_slots,followers:Mutex::new(Map::new()),stopped:AtomicInt::new(0),woken:AtomicInt::new(0),wake:Channel::new(1),need_dir_woken:AtomicInt::new(0),need_dir:Channel::new(1),need_pj_woken:AtomicInt::new(0),need_pj:Channel::new(1),most:most}
+}
+
+fn deliver_stop_job(h : ProcessWatchHandle, job_id : String, on_warn : (String) -> Unit = fn(_ : String) -> Unit { () }) -> Unit {
+  if job_id == "" { return }
+  match h.stop_job_slots.try_recv() {
+    Ok(Some(_)) => {
+      if !h.stop_jobs.send(job_id) {
+        on_warn("memory: stop_job queue full or closed; dropped for " + job_id)
+      }
+    }
+    _ => on_warn("memory: stop_job queue full or closed; dropped for " + job_id)
+  }
+}
+
+fn deliver_pressure_update(h : ProcessWatchHandle, pressure : Option[String]) -> Bool {
+  match h.pressure_slots.try_recv() {
+    Ok(Some(_)) => {
+      if h.pressure_updates.send(pressure) {
+        true
+      } else {
+        let _ = h.pressure_slots.send(0)
+        false
+      }
+    }
+    _ => false
+  }
+}
+
+pub fn ProcessWatchHandle::next_stop_job(self : ProcessWatchHandle) -> Option[String] {
+  match self.stop_jobs.recv() {
+    Some(jid) => {
+      let _ = self.stop_job_slots.send(0)
+      Some(jid)
+    }
+    None => None
+  }
+}
+
+pub fn ProcessWatchHandle::next_pressure(self : ProcessWatchHandle) -> Option[Option[String]] {
+  match self.pressure_updates.recv() {
+    Some(p) => {
+      let _ = self.pressure_slots.send(0)
+      Some(p)
+    }
+    None => None
+  }
 }
 
 // Fail-open OOM notice enqueue: never blocks the upkeep thread if the consumer exited or the channel is full.
@@ -106,9 +166,10 @@ fn production_chores(
   process_oom_kills(h, watch, now, resolve_session, read_mem, on_warn=on_warn)
 }
 
-// Named production OOM periodic-sampling toggle: enabled on Linux where `/dev/kmsg` OOM kills occur.
-fn production_oom_sample_option(os_name : String, sample : () -> Unit) -> Option[() -> Unit] {
-  if os_name == "linux" { Some(sample) } else { None }
+// Background memory-pressure & OOM sampling is enabled on ALL platforms (Linux, macOS, Windows) so paused
+// commands resume and pressure monitoring stays active even when no `/resources` page is open.
+fn production_oom_sample_option(_os_name : String, sample : () -> Unit) -> Option[() -> Unit] {
+  Some(sample)
 }
 
 pub fn ProcessWatchHandle::start(w : World, s : Scope, data : String, token : host_runtime::CancelToken) -> ProcessWatchHandle {
@@ -121,34 +182,33 @@ pub fn ProcessWatchHandle::start(w : World, s : Scope, data : String, token : ho
     let lp = WatchLoop::new()
     let paused_file = data + "/run/paused-commands.json"
     let warn = fn(msg : String) -> Unit { io_eprintln(w, msg) }
-    let pause = production_pause(w, token, warn)
-    let on_start = fn() -> Unit {
-      production_on_start(paused_file, fn(pid : Int, sig : Int) -> Unit { let _ = station_sys::proc_kill(pid, sig, false) }, warn, pause=pause)
-    }
-    let chores = fn() -> Unit {
-      let now = clock_now_ms(w)
-      kills_due(w, data, token, lp, now)
-      for e in h.take_ends() { let _ = e.2.send(end_now(w, data, token, lp, e.0, e.1)) }
-      production_chores(
-        h,
-        lp.watch,
-        now,
-        fn(alive : Array[Int]) -> Option[String] { resolve_session_by_proc_cwd(data, alive) },
-        fn() -> (Option[Int64], Int64) { read_mem_free_total() },
-        warn,
-      )
-    }
-    let oom_sample = production_oom_sample_option(os_name, fn() -> Unit {
-      oom_sample_once(w, data, token, lp.watch, on_need_dir=fn() -> Unit { h.signal_need_session_dir() })
-    })
-    drive_process_watch(
+    let ports = production_pressure_ports(w, data, token, paused_file, warn)
+    start_process_watch_loop(
       h,
       lp,
+      os_name,
+      data,
+      paused_file,
+      ports,
       fn() -> Int64 { clock_now_ms(w) },
-      fn() -> Unit { look_once(w, data, token, lp.watch, on_need_dir=fn() -> Unit { h.signal_need_session_dir() }) },
-      chores=chores,
-      on_start=on_start,
-      oom_sample=oom_sample,
+      fn(on_seen : (Seen) -> Unit) -> Unit {
+        look_once(w, data, token, lp.watch, app_bundles=Some(lp.app_bundles), io_scope=Some(s), on_need_dir=fn() -> Unit { h.signal_need_session_dir() }, on_need_process_jobs=fn() -> Unit { h.signal_need_process_jobs() }, on_seen=on_seen)
+      },
+      fn(on_seen : (Seen) -> Unit) -> Unit {
+        oom_sample_once(w, data, token, lp.watch, on_need_dir=fn() -> Unit { h.signal_need_session_dir() }, on_need_process_jobs=fn() -> Unit { h.signal_need_process_jobs() }, on_seen=on_seen)
+      },
+      fn(now : Int64) -> Unit {
+        kills_due(w, data, token, lp, now)
+        for e in h.take_ends() { let _ = e.2.send(end_now(w, data, token, lp, e.0, e.1)) }
+        production_chores(
+          h,
+          lp.watch,
+          now,
+          fn(alive : Array[Int]) -> Option[String] { resolve_session_by_proc_cwd(data, alive) },
+          fn() -> (Option[Int64], Int64) { read_mem_free_total() },
+          warn,
+        )
+      },
     )
   })
   h
@@ -191,6 +251,22 @@ pub fn ProcessWatchHandle::next_need_session_dir(self : ProcessWatchHandle) -> B
   match self.need_dir.recv() {
     Some(_) => {
       self.need_dir_woken.store(0)
+      true
+    }
+    None => false
+  }
+}
+
+fn ProcessWatchHandle::signal_need_process_jobs(self : ProcessWatchHandle) -> Unit {
+  if self.stopped.load() == 0 && self.need_pj_woken.fetch_add(1) == 0 {
+    let _ = self.need_pj.send(true)
+  }
+}
+
+pub fn ProcessWatchHandle::next_need_process_jobs(self : ProcessWatchHandle) -> Bool {
+  match self.need_pj.recv() {
+    Some(_) => {
+      self.need_pj_woken.store(0)
       true
     }
     None => false
@@ -256,7 +332,12 @@ pub fn ProcessWatchHandle::stop(self : ProcessWatchHandle) -> Unit {
   self.followers.unlock()
   self.oom_notice_slots.close()
   self.oom_notices.close()
+  self.stop_job_slots.close()
+  self.stop_jobs.close()
+  self.pressure_slots.close()
+  self.pressure_updates.close()
   self.need_dir.close()
+  self.need_pj.close()
   self.wake.close()
 }
 
@@ -298,23 +379,29 @@ fn ProcessWatchHandle::notify_followers(self : ProcessWatchHandle, watch : Proce
 // The looks' timing (watch.ts `want`): `due` the next look (-1: none going); those waiting are answered after it.
 struct PendingKill { pid : Int; command : String; start_id : String; session : String; due : Int64 }
 
-struct WatchLoop { watch : ProcessWatch; waiting : Array[host_http::Pending]; mut wanted_at : Int64; mut due : Int64; mut oom_due : Int64; kills : Array[PendingKill] }
+struct WatchLoop { watch : ProcessWatch; app_bundles : AppBundles; pressure : MemoryPressureWatch; waiting : Array[host_http::Pending]; mut wanted_at : Int64; mut due : Int64; mut oom_due : Int64; kills : Array[PendingKill] }
 
-fn WatchLoop::new() -> WatchLoop { WatchLoop::{watch:ProcessWatch::new(),waiting:[],wanted_at:-1L,due:-1L,oom_due:-1L,kills:[]} }
+fn WatchLoop::new() -> WatchLoop { WatchLoop::{watch:ProcessWatch::new(),app_bundles:AppBundles::new(),pressure:MemoryPressureWatch::new(),waiting:[],wanted_at:-1L,due:-1L,oom_due:-1L,kills:[]} }
 
 // When the thread is next due by itself: the next look, periodic OOM sample, or an end's SIGKILL (-1: none).
 fn WatchLoop::next_due(self : WatchLoop) -> Int64 {
   let mut at = self.due
   if self.oom_due >= 0L && (at < 0L || self.oom_due < at) { at = self.oom_due }
   for k in self.kills { if at < 0L || k.due < at { at = k.due } }
+  let pk = self.pressure.next_kill_due()
+  if pk >= 0L && (at < 0L || pk < at) { at = pk }
   at
+}
+
+fn WatchLoop::sample_cadence_ms(self : WatchLoop) -> Int64 {
+  if self.pressure.is_pressed() { PRESSED_MS } else { OOM_WATCH_MS }
 }
 
 // A look due by `now` made first, before any ask is taken: asks coming faster than LOOK_MS never keep it back.
 fn WatchLoop::due_now(self : WatchLoop, now : Int64, look : () -> Unit, has_followers : Bool = false, notify : () -> Unit = fn() -> Unit { () }) -> Unit {
   if self.due < 0L || now < self.due { return }
   look()
-  if self.oom_due >= 0L { self.oom_due = now + OOM_WATCH_MS }
+  if self.oom_due >= 0L { self.oom_due = now + self.sample_cadence_ms() }
   answer(self.waiting, self.watch)
   notify()
   self.due = if has_followers || now - self.wanted_at < WANTED_MS { now + LOOK_MS } else { -1L }
@@ -324,7 +411,7 @@ fn WatchLoop::oom_due_now(self : WatchLoop, now : Int64, oom_sample : Option[() 
   match oom_sample {
     Some(sample) if self.oom_due >= 0L && now >= self.oom_due => {
       sample()
-      self.oom_due = now + OOM_WATCH_MS
+      self.oom_due = now + self.sample_cadence_ms()
     }
     _ => ()
   }
@@ -338,7 +425,7 @@ fn WatchLoop::asked(self : WatchLoop, done : host_http::Pending, now : Int64, lo
   // (woken: looked at now, then again FIRST_MS later; a recent last look counts from at once)
   let fresh = self.watch.fresh(now)
   look()
-  if self.oom_due >= 0L { self.oom_due = now + OOM_WATCH_MS }
+  if self.oom_due >= 0L { self.oom_due = now + self.sample_cadence_ms() }
   if fresh { answer(self.waiting, self.watch); notify(); self.due = now + LOOK_MS } else { self.due = now + FIRST_MS }
 }
 
@@ -347,12 +434,12 @@ fn WatchLoop::wake_followers(self : WatchLoop, now : Int64, look : () -> Unit, n
   if self.due >= 0L { return }
   let fresh = self.watch.fresh(now)
   look()
-  if self.oom_due >= 0L { self.oom_due = now + OOM_WATCH_MS }
+  if self.oom_due >= 0L { self.oom_due = now + self.sample_cadence_ms() }
   notify()
   self.due = if fresh { now + LOOK_MS } else { now + FIRST_MS }
 }
 
-fn drive_process_watch(h : ProcessWatchHandle, lp : WatchLoop, now : () -> Int64, look : () -> Unit, chores : () -> Unit = fn() -> Unit { () }, on_start : () -> Unit = fn() -> Unit { () }, oom_sample : Option[() -> Unit] = None) -> Unit {
+fn drive_process_watch(h : ProcessWatchHandle, lp : WatchLoop, now : () -> Int64, look : () -> Unit, chores : () -> Unit = fn() -> Unit { () }, on_start : () -> Unit = fn() -> Unit { () }, oom_sample : Option[() -> Unit] = None, on_close : () -> Unit = fn() -> Unit { () }) -> Unit {
   let notify = fn() -> Unit { h.notify_followers(lp.watch) }
   on_start()
   if oom_sample.is_some() { lp.oom_due = now() }
@@ -370,6 +457,7 @@ fn drive_process_watch(h : ProcessWatchHandle, lp : WatchLoop, now : () -> Int64
     for done in h.take(false) { lp.asked(done, now(), look, notify) }
     if h.has_followers() { lp.wake_followers(now(), look, notify) }
   }
+  on_close()
   for e in h.take_ends() { let _ = e.2.send(Err("the station is stopping or busy: ask again")) }
   for done in h.take(true) { watch_refused(done) }
   for done in lp.waiting { watch_refused(done) }
@@ -815,34 +903,9 @@ fn run_kmsg_follower(w : World, h : ProcessWatchHandle, token : host_runtime::Ca
   r.close(w)
 }
 
-// Loads running jobs with pgids and their formatted labels (`jobs.ts` `named`: Service vs Job).
-fn load_running_jobs(db : sql_db::Db) -> Result[(Array[(String, Int)], Map[Int, (String, String)]), sql_db::SqlError] {
-  let jobs : Array[(String, Int)] = []
-  let jobs_info : Map[Int, (String, String)] = Map::new()
-  let rows = db.all("SELECT id, session_key, pgid, name, port FROM jobs WHERE state = 'running' AND pgid IS NOT NULL", [])?
-  for r in rows {
-    match sql_db::row_val(r, "session_key") {
-      Str(s) => {
-        let pgid = sql_db::row_int(r, "pgid")
-        let jid = match sql_db::row_val(r, "id") { Str(v) => v; _ => "" }
-        let jname = match sql_db::row_val(r, "name") { Str(v) => v; _ => "" }
-        let port : Option[Int] = match sql_db::row_val(r, "port") {
-          Num(d, _) => Some(d.to_int())
-          _ => None
-        }
-        let label = format_job_label(jid, jname, port)
-        jobs.push((s, pgid))
-        jobs_info.set(pgid, (jid, label))
-      }
-      _ => ()
-    }
-  }
-  Ok((jobs, jobs_info))
-}
-
 // What the machine runs now and whose each process is (watch.ts `whoseOf` over `table`, the runners and the store's
 // running jobs and live chats); None where there is no table (no ps, or on Windows no runner to list it).
-struct Seen { at : Int64; table : Array[WatchedProc]; whose : Map[Int, Whose]; own : Map[Int, Bool]; jobs_info : Map[Int, (String, String)] }
+struct Seen { at : Int64; table : Array[WatchedProc]; whose : Map[Int, Whose]; own : Map[Int, Bool]; jobs_info : Map[Int, (String, String)]; runners : Array[RunnerSeen]; jobs : Array[(String, String, Int, String)] }
 
 fn ps_table(w : World, token : host_runtime::CancelToken) -> Option[Array[WatchedProc]] {
   if station_sys::os_name() == "win32" { return win_ps_table(w, token) }
@@ -865,7 +928,15 @@ pub fn resolve_session_dir_arguments(
   }
 }
 
-fn seen_now(w : World, data : String, token : host_runtime::CancelToken, on_need_dir : () -> Unit = fn() -> Unit { () }) -> Option[Seen] {
+fn seen_now(
+  w : World,
+  data : String,
+  token : host_runtime::CancelToken,
+  app_bundles : Option[AppBundles] = None,
+  io_scope : Option[Scope] = None,
+  on_need_dir : () -> Unit = fn() -> Unit { () },
+  on_need_process_jobs : () -> Unit = fn() -> Unit { () },
+) -> Option[Seen] {
   let table = ps_table(w, token)?
   let at = clock_now_ms(w)
   let mut jobs : Array[(String, Int)] = []
@@ -881,7 +952,7 @@ fn seen_now(w : World, data : String, token : host_runtime::CancelToken, on_need
   let mut args = none
   match sql_db::Db::attach(data + "/stillfail.db") {
     Ok(db) => {
-      match load_running_jobs(db) {
+      match load_running_jobs_with(db, on_need_process_jobs) {
         Ok((js, ji)) => { jobs = js; jobs_info = ji }
         Err(e) => io_eprintln(w, "process_watch: running jobs query failed: " + e.message)
       }
@@ -926,21 +997,40 @@ fn seen_now(w : World, data : String, token : host_runtime::CancelToken, on_need
   let station = [getpid()]
   let ppid = station_sys::proc_ppid()
   for p in table { if p.pid == ppid && ppid > 1 && program_of(p.command).starts_with("stillfail") { station.push(ppid) } }
-  let whose = whose_of(table, jobs, runners, station, places, args, arg_owners=arg_owners)
+  let is_app = match (app_bundles, io_scope) {
+    (Some(bundles), Some(io_s)) if station_sys::os_name() == "darwin" => fn(cmd : String) -> Bool {
+      bundles.check_deferred(cmd, fn(path : String, on_ready : (String) -> Unit) -> Unit {
+        spawn(io_s, fn() -> Unit {
+          let cb = move on_ready
+          if let Ok(b) = station_sys::read_file_strict(path) {
+            cb(b.to_string())
+          }
+        })
+      })
+    }
+    _ => fn(_ : String) -> Bool { false }
+  }
+  let whose = whose_of(table, jobs, runners, station, places, args, arg_owners=arg_owners, is_app=is_app)
   let own : Map[Int, Bool] = Map::new()
   for r in runners { own.set(r.runner, true); own.set(r.pid, true) }
-  Some(Seen::{ at: at, table: table, whose: whose, own: own, jobs_info: jobs_info })
+  let jobs_full : Array[(String, String, Int, String)] = []
+  for j in jobs {
+    let (jid, label) = match jobs_info.get(j.1) { Some(pair) => pair; None => ("", "job") }
+    if jid != "" { jobs_full.push((jid, j.0, j.1, label)) }
+  }
+  Some(Seen::{ at: at, table: table, whose: whose, own: own, jobs_info: jobs_info, runners: runners, jobs: jobs_full })
 }
 
 // Lightweight background OOM unit snapshot (WATCH_MS = 10s on Linux, independent of `/resources` page opens).
-fn oom_sample_once(w : World, data : String, token : host_runtime::CancelToken, watch : ProcessWatch, on_need_dir : () -> Unit = fn() -> Unit { () }) -> Unit {
-  let seen = match seen_now(w, data, token, on_need_dir=on_need_dir) { Some(s) => s; None => return }
+fn oom_sample_once(w : World, data : String, token : host_runtime::CancelToken, watch : ProcessWatch, on_need_dir : () -> Unit = fn() -> Unit { () }, on_need_process_jobs : () -> Unit = fn() -> Unit { () }, on_seen : (Seen) -> Unit = fn(_ : Seen) -> Unit { () }) -> Unit {
+  let seen = match seen_now(w, data, token, on_need_dir=on_need_dir, on_need_process_jobs=on_need_process_jobs) { Some(s) => s; None => return }
   watch.record_oom_snapshot(seen.at, seen.table, seen.whose, seen.own, seen.jobs_info)
+  on_seen(seen)
 }
 
 // One look: the machine's table, the store's running jobs and live chats, the runners, what each used.
-fn look_once(w : World, data : String, token : host_runtime::CancelToken, watch : ProcessWatch, on_need_dir : () -> Unit = fn() -> Unit { () }) -> Unit {
-  let seen = match seen_now(w, data, token, on_need_dir=on_need_dir) { Some(s) => s; None => return }
+fn look_once(w : World, data : String, token : host_runtime::CancelToken, watch : ProcessWatch, app_bundles : Option[AppBundles] = None, io_scope : Option[Scope] = None, on_need_dir : () -> Unit = fn() -> Unit { () }, on_need_process_jobs : () -> Unit = fn() -> Unit { () }, on_seen : (Seen) -> Unit = fn(_ : Seen) -> Unit { () }) -> Unit {
+  let seen = match seen_now(w, data, token, app_bundles=app_bundles, io_scope=io_scope, on_need_dir=on_need_dir, on_need_process_jobs=on_need_process_jobs) { Some(s) => s; None => return }
   let mine : Array[WatchedProc] = []
   let pids : Array[Int] = []
   for p in seen.table { if seen.whose.contains(p.pid) { mine.push(p); pids.push(p.pid) } }
@@ -956,7 +1046,19 @@ fn look_once(w : World, data : String, token : host_runtime::CancelToken, watch 
     }
     out
   }
-  watch.look(seen.at, seen.table, seen.whose, seen.own, mine, used, net_bytes(), jobs_info=seen.jobs_info)
+  let is_darwin = station_sys::os_name() == "darwin"
+  let traffic = if is_darwin {
+    match command(w, token, ["nettop", "-P", "-L", "1", "-x", "-J", "bytes_in,bytes_out", "-n"], 5000) {
+      Ok(out) => Some(parse_nettop(out))
+      Err(_) => None
+    }
+  } else {
+    None
+  }
+  // On macOS, per-PID nettop is authoritative; if nettop fails, do not fall back to machine-wide net_bytes().
+  let machine_net = if is_darwin { None } else { net_bytes() }
+  watch.look(seen.at, seen.table, seen.whose, seen.own, mine, used, machine_net, jobs_info=seen.jobs_info, traffic=traffic)
+  on_seen(seen)
 }
 
 /// How long after SIGTERM one still there (the same) is sent SIGKILL.

@@ -79,7 +79,70 @@ fn browser_view_fit(doc : base_codec::Json, controls : Bool) -> Option[BrowserVi
   Some(BrowserViewFit::{width:(width+0.5).to_int(),height:(height+0.5).to_int(),scale})
 }
 
-fn chrome_capture(w : World, source : BrowserViewOpen, id : String, doc : base_codec::Json, fit : Option[BrowserViewFit], use : (ScreenCapture) -> Result[Unit,String]) -> Result[Unit,String] {
+let H264_SOURCE_QUALITY : Int = 88
+let JPEG_BASE_QUALITY : Int = 82
+let JPEG_MIN_QUALITY : Int = 72
+let H264_AUTO_MAX_WIDTH : Int = 2560
+let H264_AUTO_MAX_HEIGHT : Int = 1600
+let JPEG_AUTO_MAX_WIDTH : Int = 1280
+let JPEG_AUTO_MAX_HEIGHT : Int = 900
+let JPEG_SUSTAINED_CONGESTION_MS : Int64 = 5000L
+let JPEG_RECAST_COOLDOWN_MS : Int64 = 8000L
+
+struct ScreencastBase { max_width : Int; max_height : Int; quality : Int }
+
+fn browser_screencast_base(max_width : Int, max_height : Int, h264 : Bool) -> ScreencastBase {
+  let cap_w = if h264 { H264_AUTO_MAX_WIDTH } else { JPEG_AUTO_MAX_WIDTH }
+  let cap_h = if h264 { H264_AUTO_MAX_HEIGHT } else { JPEG_AUTO_MAX_HEIGHT }
+  let w = if max_width < cap_w { max_width } else { cap_w }
+  let h = if max_height < cap_h { max_height } else { cap_h }
+  ScreencastBase::{ max_width: w, max_height: h, quality: if h264 { H264_SOURCE_QUALITY } else { JPEG_BASE_QUALITY } }
+}
+
+// Gentle JPEG quality adaptation for browser fallback mode (`station/src/browser/view.ts` `TabView.rate`):
+// avoids quality=45/960x675 storms by stepping down only once to `JPEG_MIN_QUALITY` (72) after
+// `>= JPEG_SUSTAINED_CONGESTION_MS` (5s) of severe congestion (< 600 kbps), and waits at least
+// `JPEG_RECAST_COOLDOWN_MS` (8s) before restoring `base_quality`.
+struct BrowserJpegQuality {
+  base_quality : Int
+  mut quality : Int
+  mut congested_since : Int64
+  mut last_change_at : Int64
+  mut min_interval_ms : Int64
+}
+
+fn BrowserJpegQuality::new(base_quality : Int = JPEG_BASE_QUALITY) -> BrowserJpegQuality {
+  BrowserJpegQuality::{ base_quality, quality: base_quality, congested_since: -1L, last_change_at: -1L, min_interval_ms: 0L }
+}
+
+let JPEG_RECOVER_BPS : Int = 1200000
+
+fn BrowserJpegQuality::rate(self : BrowserJpegQuality, bps : Int, now_ms : Int64) -> Bool {
+  self.min_interval_ms = if bps < 300000 { 200L } else if bps < 600000 { 125L } else if bps < 1000000 { 67L } else { 0L }
+  let severe = bps < 600000
+  if severe {
+    if self.congested_since < 0L { self.congested_since = now_ms }
+    let cooled = self.last_change_at < 0L || now_ms - self.last_change_at >= JPEG_RECAST_COOLDOWN_MS
+    if self.quality > JPEG_MIN_QUALITY && cooled && now_ms - self.congested_since >= JPEG_SUSTAINED_CONGESTION_MS {
+      self.quality = JPEG_MIN_QUALITY
+      self.last_change_at = now_ms
+      return true
+    }
+    return false
+  }
+  if bps >= JPEG_RECOVER_BPS {
+    self.congested_since = -1L
+    let cooled = self.last_change_at < 0L || now_ms - self.last_change_at >= JPEG_RECAST_COOLDOWN_MS
+    if self.quality < self.base_quality && cooled {
+      self.quality = self.base_quality
+      self.last_change_at = now_ms
+      return true
+    }
+  }
+  false
+}
+
+fn chrome_capture(w : World, source : BrowserViewOpen, id : String, doc : base_codec::Json, fit : Option[BrowserViewFit], use : (ScreenCapture) -> Result[Unit,String], h264 : Bool = false) -> Result[Unit,String] {
   with_chrome_tab(w,source.ws,source.stop,source.target,fn(conn : Int64,wake : Int,sid : String) -> Result[Unit,String] {
     let mut call = 1
     let clipboard = BrowserClipboard::new()
@@ -107,19 +170,21 @@ fn chrome_capture(w : World, source : BrowserViewOpen, id : String, doc : base_c
       false
     }
     let signer = chrome_screen_passkeys(passkeys,device,owns,request)
-    let result = chrome_capture_frames(request,source,id,doc,fit,chrome_clipboard(clipboard,request),chrome_mic_port(mic,request,enqueue),chrome_screen_login(login,request),signer,use)
+    let result = chrome_capture_frames(request,source,id,doc,fit,h264,chrome_clipboard(clipboard,request),chrome_mic_port(mic,request,enqueue),chrome_screen_login(login,request),signer,use)
     if fit.is_some() { let _ = request("Emulation.clearDeviceMetricsOverride",[]) }
     result
   })
 }
 
-fn chrome_capture_frames(request : (String,Array[(String,base_codec::Json)]) -> Result[base_codec::Json,String], source : BrowserViewOpen, id : String, doc : base_codec::Json, fit : Option[BrowserViewFit], clipboard : BrowserClipboardPort, mic : ChromeScreenMicPort, login : ChromeScreenLoginPort, passkeys : BrowserScreenPasskeys, use : (ScreenCapture) -> Result[Unit,String]) -> Result[Unit,String] {
+fn chrome_capture_frames(request : (String,Array[(String,base_codec::Json)]) -> Result[base_codec::Json,String], source : BrowserViewOpen, id : String, doc : base_codec::Json, fit : Option[BrowserViewFit], h264 : Bool, clipboard : BrowserClipboardPort, mic : ChromeScreenMicPort, login : ChromeScreenLoginPort, passkeys : BrowserScreenPasskeys, use : (ScreenCapture) -> Result[Unit,String]) -> Result[Unit,String] {
   let metrics = request("Page.getLayoutMetrics",[])?
   let viewport = base_codec::json_get(metrics,"cssVisualViewport").unwrap_or(base_codec::json_null())
   let width = match fit { Some(size) => size.width; None => screen_view_bound(viewport,"clientWidth",1280) }
   let height = match fit { Some(size) => size.height; None => screen_view_bound(viewport,"clientHeight",900) }
-  let max_width = screen_view_bound(doc,"maxWidth",1920).to_double()
-  let max_height = screen_view_bound(doc,"maxHeight",1080).to_double()
+  let base = browser_screencast_base(screen_view_bound(doc,"maxWidth",1920),screen_view_bound(doc,"maxHeight",1080),h264)
+  let jpeg_q = BrowserJpegQuality::new(base.quality)
+  let max_width = base.max_width.to_double()
+  let max_height = base.max_height.to_double()
   let x_scale = max_width/width.to_double()
   let y_scale = max_height/height.to_double()
   let reduced = if x_scale < y_scale { x_scale } else { y_scale }
@@ -127,15 +192,27 @@ fn chrome_capture_frames(request : (String,Array[(String,base_codec::Json)]) -> 
   let ratio = member_num(base_codec::json_get(evaluate,"result").unwrap_or(base_codec::json_null()),"value").unwrap_or(1.0)
   let dpr = if ratio > 0.0 { ratio } else { 1.0 }
   let scale = if fit.is_some() { 1.0 } else { (if reduced < 1.0 { reduced } else { 1.0 })/dpr }
-  let next = fn(_ : Bool, _force : Bool) -> Result[Option[ScreenVideo],String] {
+  let peek = station_common::json_bool_field(doc,"peek").unwrap_or(false)
+  let original = tab_string(doc,"quality") == "original"
+  let mut last_capture_ms = 0L
+  let next = fn(_ : Bool, force : Bool) -> Result[Option[ScreenVideo],String] {
+    if !h264 && !peek && !original && !force && jpeg_q.min_interval_ms > 0L && last_capture_ms > 0L {
+      let elapsed = clock_monotonic_us()/1000L - last_capture_ms
+      if elapsed < jpeg_q.min_interval_ms {
+        let wait_ch : Channel[Bool] = Channel::new(1)
+        // timer: pace congested JPEG captures by BrowserJpegQuality.min_interval_ms
+        let _ = wait_ch.recv_timeout(jpeg_q.min_interval_ms - elapsed)
+      }
+    }
     let metrics = request("Page.getLayoutMetrics",[])?
     let viewport = base_codec::json_get(metrics,"cssVisualViewport").unwrap_or(base_codec::json_null())
     let x = member_num(viewport,"pageX").unwrap_or(0.0)
     let y = member_num(viewport,"pageY").unwrap_or(0.0)
     let clip = base_codec::json_obj([input_num("x",x),input_num("y",y),input_int("width",width),input_int("height",height),input_num("scale",scale)])
-    let reply = request("Page.captureScreenshot",[input_word("format","jpeg"),input_int("quality",80),("captureBeyondViewport",base_codec::json_bool(false)),("clip",clip)])?
+    let reply = request("Page.captureScreenshot",[input_word("format","jpeg"),input_int("quality",jpeg_q.quality),("captureBeyondViewport",base_codec::json_bool(false)),("clip",clip)])?
     let raw = match base_codec::base64_decode(tab_string(reply,"data")) { Some(bytes) => bytes; None => return Err("Chrome did not return a JPEG picture") }
     let dims = match base_codec::media_facts_bytes(raw) { Some(dimensions) => dimensions; None => return Err("Chrome did not return a picture size") }
+    last_capture_ms = clock_monotonic_us()/1000L
     Ok(Some(jpeg_screen_video(dims.width,dims.height,raw)))
   }
   let mut pad_installed = false
@@ -149,7 +226,8 @@ fn chrome_capture_frames(request : (String,Array[(String,base_codec::Json)]) -> 
     }
     chrome_screen_input(request,input,width,height)
   }
-  use(ScreenCapture::{next,input,volume:None,desktop:None,browser_clip:Some(clipboard),browser_mic:Some(mic),browser_login:Some(login),browser_passkeys:Some(passkeys),rate:None,screen:id,title:source.title,address:source.url,owner:source.owner,farview:false})
+  let rate : Option[(Int) -> Unit] = if h264 || peek || original { None } else { Some(fn(bps : Int) -> Unit { let _ = jpeg_q.rate(bps,clock_monotonic_us()/1000L) }) }
+  use(ScreenCapture::{next,input,volume:None,desktop:None,browser_clip:Some(clipboard),browser_mic:Some(mic),browser_login:Some(login),browser_passkeys:Some(passkeys),rate,screen:id,title:source.title,address:source.url,owner:source.owner,farview:false})
 }
 
 fn chrome_screen_input(request : (String,Array[(String,base_codec::Json)]) -> Result[base_codec::Json,String], doc : base_codec::Json, width : Int, height : Int) -> Result[Unit,String] {
@@ -241,7 +319,7 @@ fn browser_screen_link(w : World, link : SocketStream, data : String, assets : S
     serve(capture)
   }
   let fit = browser_view_fit(doc,screen_control(viewer))
-  let result = if source.frame_port == 0 { chrome_capture(w,source,id,doc,fit,use) } else { farview_capture(w,source,id,doc,fit,use) }
+  let result = if source.frame_port == 0 { chrome_capture(w,source,id,doc,fit,use,h264=h264) } else { farview_capture(w,source,id,doc,fit,use,h264=h264) }
   if let Some(view) = viewer {
     views.leave(view.id)
     if valid_user_screen(key) { let _ = connects.browser.try_send(BrowserUserViewClosed(key)) }

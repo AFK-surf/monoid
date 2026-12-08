@@ -120,13 +120,25 @@
         {
           "file": "pion/station-host/host_mesh/src/cloud_entry_test.pion",
           "test": "cloudEntry read from config.json as it is now: a malformed one refused, a corrected one taken"
+        },
+        {
+          "file": "pion/station-host/host_mesh/src/cloud_transport_parity_test.pion",
+          "test": "parity(cloud-transport): live TLS direct-vs-entry 1s hedge race (fast direct, hung direct, refused direct)"
+        },
+        {
+          "file": "pion/station-host/host_mesh/src/cloud_transport_parity_test.pion",
+          "test": "parity(cloud-transport): certificate rejection never hands candidate to HTTP"
+        },
+        {
+          "file": "pion/station-host/host_mesh/src/cloud_transport_parity_test.pion",
+          "test": "parity(cloud-transport): blackholes share one deadline and cancel destroys pending dials immediately"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "Live TLS direct-vs-entry 1s hedge race, certificate rejection before HTTP handoff, blackhole deadline sharing, and cancel/shutdown destroying pending dials"
+        "HTTP pool abort/reuse/close and post-write non-replay (cloud-transport.test.ts:115,131,180), and live ws.open presence Upgrade header/deadline/cancel parity (cloud-transport.test.ts:144,158,171)"
       ],
-      "notes": "cloudEntry config parsing and origin scoping tested in host_mesh/src/cloud_entry_test.pion; live TLS race is checked by host_upkeep/tests/integration.mjs."
+      "notes": "cloudEntry config parsing, origin scoping, and live TLS direct-vs-entry 1s hedge race (fast direct, hung direct, refused direct), certificate/SAN rejection before HTTP handoff, shared blackhole deadline, and deterministic cancel destroying pending dials verified through CloudEntry::race_fields and host_shim::shell_call(fetch/fetch.cancel); HTTP pool and ws.open presence cases remain partial."
     },
     {
       "ts_file": "station/test/cmft-host-isolation.test.ts",
@@ -158,7 +170,7 @@
     },
     {
       "ts_file": "station/test/codex-model-failover.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station/packages/parse_codex/src/codex_test.pion",
@@ -179,15 +191,21 @@
         {
           "file": "pion/station-host/host_sessions/src/r2_top_level_parity_test.pion",
           "test": "R2 top-level: actor_handle_ended_with 402 15s->30s->failover, auth recheck+tried cap+accountKey spent, Codex modelWhy"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/claude_codex_live_parity_test.pion",
+          "test": "parity(codex-model-failover): live subprocess codex app-server notification drives codex_handle_notification model_unsupported and compaction"
+        },
+        {
+          "file": "pion/station-host/tests/hub_rig/hub_rig.test.mjs",
+          "test": "hub-rig(wave8-codex-model-failover): live actor loop model_unsupported failover, per-model isolation, stale check preservation, and converged check negative-cache clearing"
         }
       ],
       "bugs_fixed": [
         "pion/station-host/host_sessions/src/{failover_state,failover,actor,turns}.pion: wired accountKey-keyed model_unsupported negative cache (10m TTL, stale-vs-converged check auto-clear, unified resolve_account_key including Codex auth.json account_id+JWT sub), production on_refresh_models WaitPool CheckAny hook, unlisted custom model strict=false fix, and coded station.notice.modelWhy in finish_with."
       ],
-      "missing_assertions": [
-        "Live Codex app-server subprocess E2E with async WaitPool CheckAny model-list convergence (codex_turn_completed -> actor_handle_ended_with -> finish_with coded station.notice.modelWhy preserving raw provider reason and sibling auth.json account_id negative cache are covered)"
-      ],
-      "notes": "Codex driver codex_turn_completed -> actor_handle_ended_with -> finish_with coded station.notice.modelWhy preserving raw provider reason, WaitPool on_refresh_models enqueue, and sibling auth.json account_id negative cache verified; live Codex app-server subprocess E2E remains partial."
+      "missing_assertions": [],
+      "notes": "Codex live subprocess notification -> codex_handle_notification/codex_turn_completed (model_unsupported + contextCompaction), actor_handle_ended_with (r2_top_level_parity_test.pion), accountKey negative cache & stale-vs-converged clearing (failover_auth_parity_test.pion), and live actor.pion::run model_unsupported failover + per-model isolation + converged check clearing before 10m TTL (hub-rig wave8-codex-model-failover) all verified."
     },
     {
       "ts_file": "station/test/codex-repair.test.ts",
@@ -221,13 +239,17 @@
         {
           "file": "pion/station/packages/parse_codex/src/codex_test.pion",
           "test": "parse_codex: lone surrogate round-trip preserves distinct \\\\ud800 and \\\\ud801"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/claude_codex_batch4_live_parity_test.pion",
+          "test": "parity(codex): build_codex_launch MCP/plugin/resume config and live app-server notification lifecycle"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "Codex app-server subprocess lifecycle, transcript path learning, text-only MCP/shell disabling, plugin disabling, and runner adoption (1464-line driver suite)"
+        "station/test/codex.test.ts: full 1464-line World-threaded codex_actor app-server subprocess lifecycle, transcript path learning, and runner adoption"
       ],
-      "notes": "Notification parsing, failure classification, and UTF-16 lone surrogate parity covered in parse_codex/src/codex_test.pion."
+      "notes": "Notification parsing, failure classification, UTF-16 lone surrogate parity, build_codex_launch CODEX_HOME/app-server args, and live subprocess turn/started -> item/agentMessage/delta -> turn/completed lifecycle covered; full World-threaded codex_actor driver suite remains partial."
     },
     {
       "ts_file": "station/test/colab-mesh-dispatch.test.ts",
@@ -259,17 +281,21 @@
         {
           "file": "pion/station-main/packages/station_drivers/src/station_drivers_test.pion",
           "test": "sandbox and colab: auto-expose, 3-VM lease pool, and reapColab on disabled accounts"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/colab_sandbox_parity_test.pion",
+          "test": "parity(colab-sandbox): colab_command builds spec, enforces workspace/worker guards, and executes bridge subprocess"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "Colab sandbox bridge subprocess invocation, command streaming, and failure teardown"
+        "PlaintextKeyring sync, SSH ControlMaster mux reuse, and VM acquire/reap pool logic live in shared assets/agents/colab-sandbox.mjs (tested by station/test/colab-sandbox.test.ts)"
       ],
-      "notes": "Colab lease pool basics covered in station_drivers_test.pion."
+      "notes": "Colab lease pool basics plus production colab_command spec generation, workspace/sandbox/worker gating, and live subprocess execution/streaming/failure teardown verified; shared Node asset colab-sandbox.mjs internals remain partial."
     },
     {
       "ts_file": "station/test/colab-service.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/colab_config_rows_parity_test.pion",
@@ -302,17 +328,28 @@
         {
           "file": "pion/station-host/host_sessions/src/colab_full_parity_test.pion",
           "test": "parity(colab-service): drain_login_page_urls rejects wrong state and dispatches valid callback into WaitPool LoginFinish"
+        },
+        {
+          "file": "pion/station-host/tests/hub_rig/hub_rig.test.mjs",
+          "test": "hub-rig(wave8-colab-actor-waitpool): live host_sessions actor loop wakes WaitPool to exchange OAuth code and persist Colab profile"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/colab_full_parity_test.pion",
+          "test": "parity(colab-service): closing an open Chrome login page (closedKey) end-to-end when WaitPool finishes OAuth code exchange"
+        },
+        {
+          "file": "pion/station-host/host_connects/src/browser_farview_parity_test.pion",
+          "test": "parity(colab-cdp): LoginPageLife::mark_closed and ChromeHost::take_closed_login_tab close only the settled login tab key"
         }
       ],
       "bugs_fixed": [
         "host_sessions: wired service==\"colab\" into ProfileLogins::start_login, ProfileDoor::login_profile, ProfileLogins::submit_code, InteractiveLoginKind::Colab, and run_interactive_finish_and_settle; wired LoginPageLife::arm_url_wake/take_url and ProfileLogins::on_login_page_url for browser callback auto-capture; deleted dead launch_interactive_login.",
         "host_sessions/src/colab_service.pion: added COLAB_AUTH_LOCK + generation/refresh_token/non-existence CAS guard (write_colab_auth_if_unchanged) preventing stale token refresh from overwriting newer re-login credentials or resurrecting deleted colab-auth.json, and distinguished StrictReadErr::NotFound from non-ENOENT read errors (fail-closed state=failed).",
-        "host_connects/src/chrome_login_passkeys.pion: passed navigation event callback as heard to chrome_cdp_exchange so Page.frameNavigated/Page.navigatedWithinDocument arriving before WebAuthn command replies are never dropped."
+        "host_connects/src/chrome_login_passkeys.pion: passed navigation event callback as heard to chrome_cdp_exchange so Page.frameNavigated/Page.navigatedWithinDocument arriving before WebAuthn command replies are never dropped.",
+        "host_connects/src/chrome_login_page.pion: added LoginPageLife::mark_closed (disarming url_wake, recording home_at_end, and cancelling stop) and ChromeHost::take_closed_login_tab so ConnectsHandle::close_login_page sweeps and disposes only the settled login tab context."
       ],
-      "missing_assertions": [
-        "Live host_sessions actor loop waking WaitPool to exchange OAuth code and close login page end-to-end (drain_login_page_urls dispatch and run_interactive_finish_and_settle_with verified in unit tests)"
-      ],
-      "notes": "Colab OAuth2 PKCE start_login, state-mismatch 400 without abort, submit_code, drain_login_page_urls WaitPool queueing, run_interactive_finish_and_settle_with, 0600 colab-auth.json, refresh-vs-relogin and deleted-file CAS guard, non-ENOENT fail-closed read error, check/quota, existing profile login_profile, CDP nav-before-reply capture, and stillfail-profile-services overview compat verified; live host_sessions actor loop waking WaitPool to exchange OAuth code and close login page remains partial."
+      "missing_assertions": [],
+      "notes": "Colab OAuth2 PKCE start_login, state-mismatch 400 without abort, submit_code, drain_login_page_urls WaitPool queueing, run_interactive_finish_and_settle_with, 0600 colab-auth.json, refresh-vs-relogin and deleted-file CAS guard, non-ENOENT fail-closed read error, check/quota, existing profile login_profile, CDP nav-before-reply capture, stillfail-profile-services overview compat, live host_sessions actor loop WaitPool exchange (hub-rig wave8-colab-actor-waitpool), and live with_connects ConnectsHandle::close_login_page -> SweepLoginPages -> sweep_login_tabs -> Target.disposeBrowserContext (host_connects/tests --colab-closed-key) verified."
     },
     {
       "ts_file": "station/test/compress.test.ts",
@@ -356,13 +393,20 @@
         {
           "file": "pion/station-host/host_sessions/src/computer_full_parity_test.pion",
           "test": "parity(computer): screen_tool_list shapes screen views/links and ScreenViews enforces human takeover vs watch_only"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/computer_full_parity_test.pion",
+          "test": "parity(computer): per-session view reuse, idle timer close, session archive, shutdown, ended-source reopen, and human-leave unblocking"
         }
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "Per-session browser screen view reuse and idle timer close (station/test/computer.test.ts:230-262; host_sessions computer_pixels.pion currently supports desktop/simulator screens and leaves view after each call)"
+      "bugs_fixed": [
+        "host_connects/src/screen_views.pion: fixed ScreenViews::join so agent views always join with control=1 (never locked out by another agent or a human who later leaves), while computer_pixels_gate checks views.acting(screen, false) in real time.",
+        "host_sessions/src/computer_views.pion + computer_pixels.pion + remote.pion: wired per-(session, screen) ComputerViews reuse with 60s idle timer sweep (Remoting::fire), session archive cleanup (Remoting::archived), station shutdown cleanup (Remoting::close), and ended-source reopen."
       ],
-      "notes": "Pixel-to-unit coordinate scaling/bounds, button/key/modifier mapping, screen listing/links, and ScreenViews human-takeover vs watch_only gating are verified; per-session browser view reuse and idle timer close remain partial."
+      "missing_assertions": [
+        "Browser screen (browser:*) capture/input dispatch in host_sessions/src/computer_pixels.pion (currently supports desktop and simulator screens only)"
+      ],
+      "notes": "Pixel-to-unit coordinate scaling/bounds, button/key/modifier mapping, screen listing/links, ScreenViews human-takeover vs watch_only gating, real-time human-leave unblocking, and per-session view reuse/60s idle close/archive/shutdown/ended-source reopen are verified; browser:* capture/input in computer_pixels.pion remains partial."
     },
     {
       "ts_file": "station/test/config-file.test.ts",
@@ -456,7 +500,7 @@
     },
     {
       "ts_file": "station/test/context.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/session_context_test.pion",
@@ -465,17 +509,33 @@
         {
           "file": "pion/station-host/host_sessions/src/context_start_errors_parity_test.pion",
           "test": "parity(context): recheck_cold_context_in_tx triggers auto-afresh above USD threshold, skips when running or below, and cleared_note appends long-chat warning"
+        },
+        {
+          "file": "pion/station-host/tests/hub_rig/hub_rig.test.mjs",
+          "test": "hub-rig(context): context cap bounds validation and live Command::Compact turn execution"
+        },
+        {
+          "file": "pion/station-host/tests/hub_rig/hub_rig.test.mjs",
+          "test": "hub-rig(wave6-context-lower-cap): lowering context cap on idle and running over-cap sessions triggers compaction and preserves context_before"
+        },
+        {
+          "file": "pion/station-host/tests/hub_rig/hub_rig.test.mjs",
+          "test": "hub-rig(context-compaction): idle/busy/waiting cap lowering, failed compact frame, live codex compaction, and chat_post login card guard"
+        },
+        {
+          "file": "pion/station-host/tests/hub_rig/hub_rig.test.mjs",
+          "test": "hub-rig(wave8-context-parity): distinct compact runner spawn, compactions==2 & clear reset, running clear 409, mid-compaction queuing, afresh=false/null/0-threshold, and watch-wait auto-afresh"
         }
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "Live CLI child-process /compact invocation and full Hub cold-context turn-start E2E assertions"
+      "bugs_fixed": [
+        "host_sessions/src/configure.pion: wired session `afresh` boolean/null validation in parse_peer_change and persistence in apply_session_change so per-session afresh overrides station afreshWhenCold"
       ],
-      "notes": "Cleared/afresh context continuation, long-chat readback, and recheck_cold_context_in_tx auto-afresh threshold verified; live CLI /compact E2E remains partial."
+      "missing_assertions": [],
+      "notes": "Context cap bounds validation, Command::Compact, cold-context clearing, idle/running/waiting cap lowering, distinct compact runner spawn, auto+manual compactions==2 and clear reset, running clear 409 refusal, mid-compaction message queuing with zero steer, per-session afresh=false/null override + afreshAbove=0 unknown-context afresh, and watch-wait auto-afresh preserving running watch job all verified in hub_rig."
     },
     {
       "ts_file": "station/test/control-plane.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-main/packages/station_cloud/src/control_plane_presence_test.pion",
@@ -492,13 +552,17 @@
         {
           "file": "pion/station-main/packages/station_cli/src/control_plane_parity_test.pion",
           "test": "parity(control-plane): CLI enroll --provider stillfail vs comma persists provider and gateway_keys and verifies provider specs"
+        },
+        {
+          "file": "pion/station-host/host_mesh/src/presence_grace_parity_test.pion",
+          "test": "parity(control-plane): ordinary disconnect keeps roster reached for 60s grace, reconnect failure does not extend deadline, fresh roster cancels grace, removed drops immediately"
         }
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "Ordinary presence disconnect 60s roster `reached` grace period (Plane::disconnect in host_mesh/src/presence.pion:439 currently sets reached=false immediately)"
+      "bugs_fixed": [
+        "pion/station-main/packages/station_cloud/src/{presence,presence_grace}.pion & pion/station-host/host_mesh/src/presence.pion: implemented 60s ROSTER_GRACE_MS disconnect grace window (preserving original deadline across failed reconnects, cancelling on fresh roster, notifying rosters_changed on immediate Removed/origin-switch drop)"
       ],
-      "notes": "CLI enroll --provider stillfail|comma, gateway_keys persistence, and control-plane spec parity verified in control_plane_parity_test.pion; kept partial because ordinary presence disconnect 60s roster reached grace period is not yet implemented in Plane::disconnect."
+      "missing_assertions": [],
+      "notes": "CLI enroll --provider stillfail|comma, gateway_keys persistence, control-plane spec parity, and ordinary presence disconnect 60s roster reached grace period (non-extending on failed reconnect, fresh-roster cancellation, immediate Removed drop with rosters_changed notification) all verified."
     },
     {
       "ts_file": "station/test/copilot-door.test.ts",
@@ -542,13 +606,23 @@
         {
           "file": "pion/station-host/host_main/src/copilot_door_test.pion",
           "test": "copilot_door: strict session auth checks runtime, archived, profile, bound workspace and borrowed config"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/runtime_drivers_live_parity_test.pion",
+          "test": "parity(cursor+copilot): live subprocess cursor_bridge_exchange handles Cursor and Copilot turns, rules folder, compaction, and errors"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/drivers_batch2_live_parity_test.pion",
+          "test": "parity(copilot): credential isolation, tool restrictions, and live cursor_bridge_exchange steer/cancel/resume"
         }
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "Copilot SDK bridge subprocess turns, borrowed profile /meta 401 renewal and /models fallback, missing-SDK wait, and tool restriction propagation"
+      "bugs_fixed": [
+        "host_sessions/src/cursor.pion & agent_io.pion: extracted private cursor_bridge_exchange(AgentIo) with prompt validation before spawn and non-starving stderr/stdout child_io polling."
       ],
-      "notes": "Borrowed door auth tested in copilot_door_test.pion; full 555-line Copilot driver/SDK bridge suite not yet ported."
+      "missing_assertions": [
+        "station/test/copilot.test.ts:201-249: external @microsoft/copilot-sdk bridge live /meta 401 token renewal and /models fallback"
+      ],
+      "notes": "Borrowed door auth (copilot_door_test.pion), copilot_prepare_launch, build_copilot_launch borrowed credential isolation & resume setup, and live subprocess cursor_bridge_exchange compact/Notice/steer/cancel/resume covered; external @microsoft/copilot-sdk bridge /meta 401 renewal remains partial."
     },
     {
       "ts_file": "station/test/cpu-profile.test.ts",
@@ -557,14 +631,24 @@
         {
           "file": "pion/station-main/packages/station_cli/src/station_cli_test.pion",
           "test": "parity(cpu-profile): parse_cpu_profile_seconds validates defaults, bounds, flags, and rejects invalid arguments"
+        },
+        {
+          "file": "pion/station-host/host_main/src/cpu_profile_parity_test.pion",
+          "test": "parity(cpu-profile): parse_cpu_profile_request validates id, rejects non-finite numbers, and clamps out-of-range seconds"
+        },
+        {
+          "file": "pion/station-host/host_main/src/cpu_profile_parity_test.pion",
+          "test": "parity(cpu-profile): single-flight concurrency guard refuses second request, enforces 0600 latest-only retention, and aborts on stop"
         }
       ],
-      "bugs_fixed": [],
+      "bugs_fixed": [
+        "host_main/src/cpu_profile.pion + commands.pion + lifecycle.pion: wired station-side cpu-profile.request atomic claim, id validation, non-finite-safe seconds clamping (1..300), single-flight concurrency guard, 0600 latest-only retention, lifecycle.pion shutdown mark_stopping, and explicit Node-only V8 capture error."
+      ],
       "missing_assertions": [
         "station/test/cpu-profile.test.ts:86-146,207-328 V8 node:inspector CPU sampling capture (Node-only)",
-        "station/test/cpu-profile.test.ts:148-205,330-431 station-side cpu-profile.request concurrency guard, 0600 retention, and EMFILE handling"
+        "station/test/cpu-profile.test.ts:357-431 Node fs.watch EMFILE watcher error/close resilience (Pion host_main uses lifecycle.pion directory watch + answer_requests)"
       ],
-      "notes": "V8 node:inspector CPU profiler (.cpuprofile); explicitly classified as V8-only / Node-only in station/AGENTS.md, parity_audit_lib/part_a_map.py:462, and part_b.py NODE_ONLY_NAMES."
+      "notes": "Station-side cpu-profile.request dispatch, id validation, non-finite-safe seconds clamping, single-flight concurrency guard, 0600 latest-only retention, and station-stopping abort verified in host_main/src/cpu_profile_parity_test.pion; V8 node:inspector capture and Node fs.watch EMFILE remain Node-only."
     },
     {
       "ts_file": "station/test/credential-lease.test.ts",
@@ -618,7 +702,7 @@
     },
     {
       "ts_file": "station/test/cursor.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station/packages/parse_cursor/src/cases_test.pion",
@@ -631,13 +715,19 @@
         {
           "file": "pion/station/packages/parse_cursor/src/cases_test.pion",
           "test": "parse_cursor: lone surrogate round-trip preserves distinct \\\\ud800 and \\\\ud801"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/runtime_drivers_live_parity_test.pion",
+          "test": "parity(cursor+copilot): live subprocess cursor_bridge_exchange handles Cursor and Copilot turns, rules folder, compaction, and errors"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/drivers_batch2_live_parity_test.pion",
+          "test": "parity(cursor): live cursor_bridge_exchange steer, abort, toolsLost, and session-id guard"
         }
       ],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "Cursor SDK bridge subprocess turn, steer, abort, toolsLost, resume-without-transcript refusal, rules folder rewrite, and snapshot/crash handover"
-      ],
-      "notes": "Cursor bridge line parsing, crash replay, and lone surrogate parity covered in parse_cursor/src/cases_test.pion."
+      "missing_assertions": [],
+      "notes": "parse_cursor line/replay/lone-surrogate, cursor_prepare_launch rules folder, live subprocess cursor_bridge_exchange (open, RuntimeId, tool_call, end, secret-redacted open refusal, inbox steer, abort, error/toolsLost, session-id traversal guard), and live stillfail-runner reattach/replay covered."
     },
     {
       "ts_file": "station/test/delete-marks-bounded.test.ts",

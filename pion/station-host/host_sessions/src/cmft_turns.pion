@@ -222,7 +222,7 @@ fn cmft_turn_started_on(db : sql_db::Db, state : CmftState, bridge : host_connec
 
 /// `onTurnStarted`: session `key` began running (its turn of `kind`).
 fn cmft_turn_started(w : World, db : sql_db::Db, owner : TurnOwner, key : String, row : Map[String, base_codec::Json], prepared : Option[CmftPrepared]) -> Unit {
-  cmft_turn_started_on(db, owner.cmft, owner.comma_bridge, key, row, prepared, clock_now_ms(w), clock_monotonic_us() / 1000L)
+  cmft_turn_started_on(db, owner.cmft, owner.comma_bridge, key, row, prepared, owner.wall_ms(w), owner.mono_ms())
 }
 
 /// `onLiveMessage`: a step of session `key`'s turn (`{type:"step",event}`).
@@ -297,7 +297,7 @@ fn cmft_turn_ended_at(db : sql_db::Db, owner : TurnOwner, key : String, turn_id 
 /// back-to-back next turn gets its own draft/idle/usage and `source_message_ids` watermark, and queues usage emission
 /// until `UsageCounter` flushes `flush_gen` for `key`.
 fn cmft_turn_ended(w : World, db : sql_db::Db, owner : TurnOwner, key : String, turn_id : String, flush_gen : Int64) -> Unit {
-  cmft_turn_ended_at(db, owner, key, turn_id, flush_gen, clock_now_ms(w), clock_monotonic_us() / 1000L)
+  cmft_turn_ended_at(db, owner, key, turn_id, flush_gen, owner.wall_ms(w), owner.mono_ms())
 }
 
 fn cmft_emit_settled_usage_on(db : sql_db::Db, state : CmftState, bridge : host_connects::CommaBridge, st : CmftSettling) -> Result[Unit, String] {

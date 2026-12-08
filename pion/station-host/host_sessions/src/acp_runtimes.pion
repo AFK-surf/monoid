@@ -21,6 +21,15 @@ struct AcpAsk {
 let AGY_NO_CATALOG_ERR : String = "Antigravity CLI could not load its model catalog: connection failed"
 let AGY_NO_EXPERIMENTS_ERR : String = "Antigravity CLI could not load its experiments: connection failed"
 
+// What a refused agy login's words are as a turn's failure: a sign-in's (the notice and failover say so) where the
+// station's failure words say auth, as agy.ts `failureOf` classifies the error `AgyDriver.begin` throws.
+fn agy_open_fail_kind(said : String) -> TurnFailKind {
+  match station_drivers::failure_of(said, station_drivers::FailureWords::empty()) {
+    station_drivers::FailureReason::Auth => TurnFailKind::Auth
+    _ => TurnFailKind::Other
+  }
+}
+
 // Extracts the `--log-file <path>` argument from an Antigravity CLI launch (direct or wrapped by a proxy).
 fn agy_log_file_from_args(args : Array[String]) -> Option[String] {
   let mut i = 0
@@ -47,10 +56,10 @@ struct AcpRun {
   // The chat's model and thinking level ("": the runtime's own), the station's instructions.
   asked : String
   effort : String
-  instructions : String
-  // The `_meta` of initialize, session/new and session/load (Grok Build's rules), and what the opening carries besides
+  mut instructions : String
+  // The `_meta` of initialize, session/new and session/load (Grok Build's rules, Antigravity CLI's systemPrompt), and what the opening carries besides
   // (Devin's folder of the station's rules).
-  meta : Option[base_codec::Json]
+  mut meta : Option[base_codec::Json]
   opening : Array[(String,base_codec::Json)]
   // What a new session's kept opening says besides (Hermes Agent's home, which a resumed one is opened in again).
   header : Array[(String,base_codec::Json)]
@@ -81,8 +90,25 @@ struct AcpRun {
 fn AcpRun::of(spec : station_drivers::DriverLaunchSpec, input : RunnerInput) -> AcpRun {
   let runtime = station_drivers::runtime_kind_to_str(spec.runtime)
   let caps = station_drivers::driver_capabilities(spec.runtime)
-  let meta = if caps.opening_meta && spec.runtime is Grok {
-    match spec.opening_meta_json { Some(m) => match base_codec::json_parse(m) { Ok(j) => Some(j); Err(_) => None }; None => None }
+  let meta = if caps.opening_meta && (spec.runtime is Grok || spec.runtime is Agy) {
+    match spec.opening_meta_json {
+      Some(m) => match base_codec::json_parse(m) {
+        Ok(j) => if spec.runtime is Agy {
+          let inner = prop(j, "_meta")
+          match inner {
+            Obj(_) => Some(inner)
+            _ => match j {
+              Obj(fs) if fs.length() > 0 => Some(j)
+              _ => None
+            }
+          }
+        } else {
+          Some(j)
+        }
+        Err(_) => None
+      }
+      None => None
+    }
   } else {
     None
   }
@@ -191,11 +217,11 @@ fn AcpRun::session_valid(self : AcpRun, sid : String) -> Bool {
 
 // Whether the session asked for may be loaded (each driver's `starting`): the station keeps its transcript, and Antigravity
 // CLI still has its conversation; Grok Build has its directory. Else it goes on in a new one.
-fn AcpRun::resumable(self : AcpRun, w : World, input : RunnerInput, sid : String) -> Bool {
+fn AcpRun::resumable(self : AcpRun, input : RunnerInput, sid : String) -> Bool {
   if !self.session_valid(sid) { return false }
   match self.runtime {
     "grok" => grok_session_dir(self.home,sid).is_some()
-    "agy" => kept_exists(self.home,"agy",sid) && fs_exists(w,station_drivers::agy_gemini_dir(input.profile_home,"/")+"/antigravity-cli/conversations/"+sid+".db")
+    "agy" => kept_exists(self.home,"agy",sid) && station_sys::stat_raw_err(station_drivers::agy_gemini_dir(input.profile_home,"/")+"/antigravity-cli/conversations/"+sid+".db").is_ok()
     _ => kept_exists(self.home,self.runtime,sid)
   }
 }

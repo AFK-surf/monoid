@@ -298,7 +298,7 @@ fn ClientCore::evaluate_fleet_topic(self : ClientCore, id : Int64, topic : proto
     offset,
     me,
     members,
-    pick=present::UsagePick::{ split: None, only: None, day: None, all: true, prices: false },
+    pick=present::UsagePick::{ split: None, only: None, day: None, all: true, prices: false, auto_to_owner: false },
     accounts=[],
     lang=self.lang,
   )
@@ -430,6 +430,10 @@ fn ClientCore::usage_topic_value(self : ClientCore, topic : protocol::Topic, wan
     Some(base_codec::Json::Bool(b)) => b
     _ => false
   }
+  let auto_to_owner = match topic.param("autoToOwner") {
+    Some(base_codec::Json::Bool(b)) => b
+    _ => false
+  }
   let scope_ok = !self.membership.is_unauthenticated() && !self.membership.is_session_invalidated() && (ws_scope.length() == 0 || self.can_read_confirmed_key(ws_scope, "workspace:" + ws_scope))
   let ws_doc_ok = ws_scope.length() > 0 && self.can_read_confirmed_key(ws_scope, "workspace:" + ws_scope)
   let briefs = self.briefs_or_overview_fallback(ws_scope, scope_ok)
@@ -467,11 +471,11 @@ fn ClientCore::usage_topic_value(self : ClientCore, topic : protocol::Topic, wan
     offset,
     self.viewer_me_json(),
     members,
-    pick=present::UsagePick::{ split, only, day, all: show_all, prices: false },
+    pick=present::UsagePick::{ split, only, day, all: show_all, prices: false, auto_to_owner },
     accounts=accounts,
     lang=self.lang,
   )
-  let summary_opt = present::usage_summary(sources, now_ms, offset, ws_name, lang=self.lang, brand_origin=self.cloud_origin)
+  let summary_opt = present::usage_summary(sources, now_ms, offset, ws_name, lang=self.lang, brand=self.brand_name_now())
   match summary_opt {
     Some(sum_j) => present::cj_with(base_view, "summary", sum_j)
     None => base_view
@@ -510,7 +514,7 @@ fn ClientCore::evaluate_usage_workload_topic(self : ClientCore, id : Int64, topi
   let scope_ok = !self.membership.is_unauthenticated() && !self.membership.is_session_invalidated() && (ws_scope.length() == 0 || self.can_read_confirmed_key(ws_scope, "workspace:" + ws_scope))
   let briefs = self.briefs_or_overview_fallback(ws_scope, scope_ok)
   let now_ms = self.rt.now()
-  let win = views::workload_window(days, day_opt, now_ms, self.utc_offset_min)
+  let win = views::workload_window(days, day_opt, now_ms, self.utc_offset_min, offset_at=self.utc_offset_at)
   if self.live && scope_ok {
     for i in 0..<briefs.length() {
       let b = briefs[i]
@@ -527,6 +531,7 @@ fn ClientCore::evaluate_usage_workload_topic(self : ClientCore, id : Int64, topi
     briefs,
     now_ms,
     utc_offset_min=self.utc_offset_min,
+    offset_at=self.utc_offset_at,
     lang=self.lang,
     days_asked=days,
     day_opt=day_opt,

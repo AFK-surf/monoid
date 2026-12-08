@@ -212,13 +212,18 @@ fn settings_parts_of(core : settings::Core, here : settings::Here, bars~ : Bool,
     Option::None => notify is None || settings::flag(notify, "on")
   }
   let refused = settings::text(notify, "permission") == "denied"
-  let device : Array[SettingsRow] = [settings_row(.Appearance, "appearance", "sliders", sf::t("android-settings.appearance.title"), value=theme, words=settings_words_appearance), settings_row(.Notifications, "notifications", "bell", sf::t("web-pages.settings.nav.notifications"), value=if refused {
+  let device : Array[SettingsRow] = []
+  if sfbase::web_browser_here() {
+    device.push(settings_row(.General, "general", "settings", sf::t("web-pages.settings.nav.general"), words="通用 常规 浏览器 内置浏览器 系统浏览器 打开链接 网页 外部浏览器 general browser link web external"))
+  }
+  device.push(settings_row(.Appearance, "appearance", "sliders", sf::t("android-settings.appearance.title"), value=theme, words=settings_words_appearance))
+  device.push(settings_row(.Notifications, "notifications", "bell", sf::t("web-pages.settings.nav.notifications"), value=if refused {
     sf::t("web-pages.permissions.state.denied")
   } else if on {
     sf::t("web-pages.notifications.on")
   } else {
     sf::t("web-pages.notifications.off")
-  }, bad=refused, words=settings_words_notifications)]
+  }, bad=refused, words=settings_words_notifications))
   if bars {
     device.push(settings_row(.BarSettings, "bars", "view-columns", sf::t("android-misc.bar.title"), value=settings::bars_value(core), words=settings_words_bars))
   }
@@ -275,8 +280,8 @@ pub fn settings_row_of(r : settings::Route) -> settings::Route {
     .SecurityOpen => .Security
     .VaultItems | .VaultItem(_, _) => settings::Route::Vault
     .AdbShare(_) => .AdbShare("")
-    .Plugin(_) => .Plugins
-    .Station(_) | .StationMove(_) | .StationsOverview | .Hub => .Stations
+    .Plugin(_) | .WorkspacePluginView(_, _) => .Plugins
+    .Station(_) | .StationMove(_) | .StationsOverview | .Hub | .Scheduling => .Stations
     .Profile(_, _) | .NewProfile(_) | .ProfileAccount(_) | .ProfilesOverview | .ProfilesManage(_) => .Profiles("")
     .Connects(_) | .Connect(_, _) => .Connects("")
     .Memory(_) | .MemoryDoc(_, _, _) => .Memories
@@ -511,8 +516,15 @@ fn settings_children_of(row : SettingsRow, core : settings::Core, here : setting
     "archiving" =>
     [("suggest", sf::t("web-pages.appearance.archive.title"), .Archiving, "提示归档 做完就提示 按模型判断 archive hint suggest"), ("automatic", sf::t("web-pages.archiving.auto.title"), .Archiving, "自动归档 空闲天数 Slack 归档 idle days auto archive")]
     "backup" =>
-    [("unified", sf::t("web-pages.backup.unified.title"), .Backup, "统一备份设置 批量应用 自动互备 备份方式 unified backup mode"), ("s3", sf::t("web-pages.stations.copies.s3Heading"), .Backup, "R2 S3 Cloudflare 对象存储 加密密钥 恢复密钥 object storage")]
+    [("batch", sf::t("web-pages.backup.batch.title"), .Backup, "统一备份设置 批量应用 自动互备 备份方式 unified backup mode"), ("s3", sf::t("web-pages.stations.copies.s3Heading"), .Backup, "R2 S3 Cloudflare 对象存储 加密密钥 恢复密钥 object storage")]
     "usage" => [("prices", sf::t("android-misc.usage.prices"), .UsagePrices(7), "价目表 模型单价 价格 计费 Token price rate model cost")]
+    "general" => {
+      let a : Array[(String, String, settings::Route, String)] = []
+      if sfbase::web_browser_here() {
+        a.push(("openLinks", sf::t("web-pages.general.openLinks.title"), .General, "浏览器 内置浏览器 系统浏览器 打开链接 网页 外部浏览器 browser link web external"))
+      }
+      a
+    }
     "appearance" => {
       let a : Array[(String, String, settings::Route, String)] = [("theme", sf::t("web-pages.appearance.theme.title"), .Appearance, "深色 浅色 跟随系统 暗黑 亮色 夜间 theme dark light system"), ("accent", sf::t("web-pages.appearance.accent.title"), .Appearance, "强调色 主题色 颜色 配色 橙 蓝 绿 紫 粉 五彩 随机 accent color hue rainbow multicolor"), ("tint", sf::t("web-pages.appearance.tint.title"), .Appearance, "背景色 底色 纯白 白色 灰色 中性 无色相 不着色 background tint neutral white grey gray plain"), ("fonts", sf::t("web-pages.appearance.fonts.title"), .Fonts, "正文字体 代码字体 等宽 字号 字体大小 font typeface monospace size"), ("glass", sf::t("web-pages.appearance.glass.title"), .Appearance, "界面材质 液态玻璃 磨砂玻璃 实色 玻璃 磨砂 毛玻璃 透明 清晰度 surfaces material liquid glass frosted solid"), ("motion", sf::t("web-pages.appearance.motion.title"), .Appearance, "动效 动画 减弱动态效果 过渡 animation motion reduce"), ("haptics", sf::t("web-pages.appearance.haptics.title"), .Appearance, "触感 震动 振动 反馈 haptic vibration"), ("language", sf::t("common.language"), .Appearance, "中文 简体 繁体 繁體中文 英文 日语 日本語 韩语 한국어 English 多语言 界面语言 language locale zh zh-tw en ja ko")]
       if ui::window_zoom_supported() {

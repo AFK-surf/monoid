@@ -57,14 +57,17 @@ const TOLD_SAME: Record<string, number> = {
   countsTagUnread: 20,
   projectSummary: 8,
   tagSummary: 0,
-  groupSummary: 89,
-  groupSummaryTag: 29,
+  groupSummary: 83,
+  groupSummaryTag: 27,
   groupSummaryUnread: 45,
   groupSummaryTagUnread: 23,
   atWork: 16,
   marked: 2,
   archived: 82,
   archivedCount: 10,
+  stationArchivedSearch: 82,
+  stationArchivedByIds: 10,
+  stationArchivedByThreads: 12,
 };
 
 /// A write: what it is, the row it writes as it is before it (what each read is asked by), and the write itself.
@@ -92,6 +95,11 @@ function asked(row: J, station: string, archived: boolean): J[] {
     projectMode: 2 as const,
     tag: Array.isArray(row.tags) && typeof row.tags[0] === "string" ? row.tags[0] : "bug",
     pairs: [[station, String(row.id)]],
+    p1: "%chat%",
+    p2: "",
+    p3: "",
+    ids: [String(row.id)],
+    threadIds: typeof row.thread === "number" ? [row.thread] : [],
   };
   return [
     { ...keyed, mine: false, hidden: 0, watching: false, threads: [], sessions: [] },

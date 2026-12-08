@@ -278,7 +278,8 @@ export class StationTopics implements Owner {
     // The accounts' last hours: read each time the Profile overview shows them, and as the station tells they changed.
     if (topic.topic === "profilePace") this.#sync.paceShown(station);
     // What moves to another station: read each time shown, and as its station says it changed.
-    if (topic.topic === "stationMove") this.#sync.moveShown(topic);
+    // `targetsOnly` reads the workspace's other stations locally without triggering GET /move.
+    if (topic.topic === "stationMove" && topic.targetsOnly !== true) this.#sync.moveShown(topic);
     // Windowed concurrency and machine resource curves: read while shown, and as the station tells `workload`.
     if (topic.topic === "stationWorkload") this.#sync.workloadShown(topic);
     // What a web link in a message is: read each time its card shows (a pull request's state moves), what was read
@@ -493,7 +494,12 @@ export class StationTopics implements Owner {
       }
       case "stationMove": {
         // As the station said it last (move.ts shapes it), with the stations it may go to as the workspace has them now;
-        // nothing read yet, as `memory`.
+        // nothing read yet, as `memory`. With `targetsOnly`, only the workspace's other stations are needed (computed
+        // locally from overviews without triggering GET /move).
+        if (topic.targetsOnly === true) {
+          if (link && down(link.state)) return { err: new CoreError("offline", downWords(link.state, this.#core.views.stationName(station))) };
+          return { ok: this.#moveShown(topic, {}) };
+        }
         const v = link?.memory.get(topicKey(topic));
         if (v !== undefined) return { ok: this.#moveShown(topic, v) };
         if (link && down(link.state)) return { err: new CoreError("offline", downWords(link.state, this.#core.views.stationName(station))) };

@@ -68,7 +68,7 @@ fn find_workspace_thread_in_tx(
   let scoped_surf = base_surface + "@" + ws_scope
   let legacy_surf = if target_ws_str != "" { base_surface + "@" + target_ws_str } else { scoped_surf }
   let owned = t.first(
-    "SELECT t.id, t.hidden_by FROM threads t WHERE t.channel=?1 AND t.thread_ts=?2 AND (t.surface=?3 OR t.surface=?4 OR t.surface=?8) AND EXISTS (SELECT 1 FROM thread_sessions m JOIN sessions s ON s.key=m.session WHERE m.thread=t.id AND (?5='' OR COALESCE(s.ws,?6)=?5) AND (?7='' OR m.connect=?7)) AND NOT EXISTS (SELECT 1 FROM thread_sessions m JOIN sessions s ON s.key=m.session WHERE m.thread=t.id AND ((?5<>'' AND COALESCE(s.ws,?6)<>?5) OR (?7<>'' AND m.connect<>?7))) ORDER BY t.id DESC LIMIT 1",
+    "SELECT t.id, t.hidden_by FROM threads t WHERE t.channel=?1 AND t.thread_ts=?2 AND (t.surface=?3 OR t.surface=?4 OR t.surface=?8) AND EXISTS (SELECT 1 FROM thread_sessions m JOIN sessions s ON s.key=m.session WHERE m.thread=t.id AND ((?5<>'' AND COALESCE(s.ws,?6)=?5) OR (?5='' AND (?7='' OR m.connect=?7)))) AND NOT EXISTS (SELECT 1 FROM thread_sessions m JOIN sessions s ON s.key=m.session WHERE m.thread=t.id AND ((?5<>'' AND COALESCE(s.ws,?6)<>?5) OR (?5='' AND ?7<>'' AND m.connect<>?7))) ORDER BY t.id DESC LIMIT 1",
     [
       base_codec::json_str(channel),
       base_codec::json_str(thread_ts),
@@ -170,6 +170,9 @@ fn handle_connect_inbound_in_db(
   picked : Option[InboundRun] = None,
   // (the chat this message began, where it began one: a new session's listing is of it alone)
   begun : Array[Int64] = [],
+  // (why the workspace's scheduling policy lets no account run a new chat of it here, "" where it does or none is in
+  // force: a message that would begin one is refused, one of a chat already here goes on: connect_account_sched.pion)
+  refused : String = "",
 ) -> Result[Bool, String] {
   if ev.channel == "" || ev.thread_ts == "" { return Ok(false) }
   if ev.kind == "weixin" && station_sys::lstat_raw(data + "/config.json").is_some() {
@@ -184,6 +187,8 @@ fn handle_connect_inbound_in_db(
       return Ok(false)
     }
   }
+  // (a connect plugin's external user a member claimed as themselves: that member, in a thread of their own)
+  let ev = if ev.kind == "plugin" { plugin_claimed_event(db, ev, ev.workspace) } else { ev }
   let single = field(hub_description,"mode") == "single-session"
   let hub_bind = prop(hub_description,"bind")
   let target_ws = if ev.workspace != "" { Some(ev.workspace) } else { home_ws }
@@ -191,6 +196,7 @@ fn handle_connect_inbound_in_db(
   let target_ws_str = target_ws.unwrap_or("")
   let ws_json = match target_ws { Some(s) => base_codec::json_str(s); None => base_codec::json_null() }
   if ev.kind == "slack-edit" { return edit_inbound_in_db(db, now, ev, target_ws_str, home_ws_str) }
+  let fresh : Array[Int64] = []
   let res = db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
     let default_key = ev.connect_id + ":" + ev.channel + ":" + ev.thread_ts
     let key = if single {
@@ -235,6 +241,7 @@ fn handle_connect_inbound_in_db(
           Ok(true)
         }
         None => {
+          if refused != "" { return Err(reject(CONNECT_REFUSED + refused)) }
           let run = inbound_run(data, ev, hub_bind, auto, picked=picked)
           let token = match station_sys::random_hex(32) { Ok(s) => s; Err(e) => return Err(reject(e)) }
           let wd = data + "/sessions/" + sanitize_path_segment(ev.connect_id) + "/" + sanitize_path_segment(key) + "/workspace"
@@ -272,9 +279,10 @@ fn handle_connect_inbound_in_db(
       Some((found_tid, hidden_by)) => {
         tid = found_tid
         // Strictly scope existing session lookup to BOTH (m.connect, session workspace)
-        // so inbound messages never cross connects or workspaces.
+        // so inbound messages never cross connects or workspaces, and prefer an active
+        // (left_at IS NULL) session over a departed one (aligned with hub.ts:1776).
         let joined = t.first(
-          "SELECT m.session, m.left_at, s.archived_by, s.archived_at FROM thread_sessions m JOIN sessions s ON s.key=m.session WHERE m.thread=?1 AND m.connect=?2 AND (?3='' OR COALESCE(s.ws,?4)=?3) ORDER BY m.joined_at DESC LIMIT 1",
+          "SELECT m.session, m.left_at, s.archived_by, s.archived_at FROM thread_sessions m JOIN sessions s ON s.key=m.session WHERE m.thread=?1 AND m.connect=?2 AND (?3='' OR COALESCE(s.ws,?4)=?3) ORDER BY CASE WHEN m.left_at IS NULL THEN 0 ELSE 1 END, m.joined_at DESC, m.rowid DESC LIMIT 1",
           [
             sql_db::int64_to_json(tid),
             base_codec::json_str(ev.connect_id),
@@ -383,7 +391,11 @@ fn handle_connect_inbound_in_db(
     } else {
       None
     }
-    let (final_text, final_files_json) = apply_quoted_context_in_tx(t, tid, ev.text, ev.files_json, quoted, quoted_text, quoted_files_json)?
+    let (final_text, final_files_json) = if record_only {
+      (ev.text, ev.files_json)
+    } else {
+      apply_quoted_context_in_tx(t, tid, ev.text, ev.files_json, quoted, quoted_text, quoted_files_json)?
+    }
     let msg = station_store::NewMessage::{
       thread: tid,
       ts: optional(ev.message_ts),
@@ -392,7 +404,7 @@ fn handle_connect_inbound_in_db(
       agent_identity: None,
       text: Some(final_text),
       attachments: final_attachments,
-      quotes: optional(quoted),
+      quotes: if record_only { None } else { optional(quoted) },
       declared: None,
       client: None,
       card: None,
@@ -401,46 +413,32 @@ fn handle_connect_inbound_in_db(
       at: now,
     }
     let deliver_targets : Array[String] = if record_only { [] } else { [target_key] }
-    let (entry_n, _) = match existing_entry_ts_in_tx(t, tid, ev.message_ts)? {
+    let (entry_n, late_files_json) = match existing_entry_ts_in_tx(t, tid, ev.message_ts)? {
       Some((existing_n, _)) => {
+        let mut extra_files = ""
         if !record_only {
           let _ = t.run(
             "INSERT OR IGNORE INTO deliveries(thread,n,session) VALUES(?1,?2,?3)",
             [sql_db::int64_to_json(tid), sql_db::int64_to_json(existing_n), base_codec::json_str(target_key)],
           )?
+          extra_files = complete_existing_entry_in_tx(t, tid, existing_n, quoted, quoted_text, quoted_files_json, now)?
         }
-        (existing_n, false)
+        (existing_n, extra_files)
       }
-      None => station_store::insert_message_in_tx(t, msg, deliver_to=deliver_targets)?
+      None => { fresh.push(tid); let (n, _) = station_store::insert_message_in_tx(t, msg, deliver_to=deliver_targets)?; (n, final_files_json) }
     }
     if deferred_items.length() > 0 {
       let binding_id = station_connects::weixin_thread_binding_id(ev.channel, ev.thread_ts).unwrap_or("legacy")
       insert_weixin_deferred_files_in_tx(t, tid, entry_n, ev.connect_id, binding_id, deferred_items)?
     }
-    if final_files_json != "" {
-      match base_codec::json_parse(final_files_json) {
-        Ok(Arr(fs)) => {
-          for i in 0..<fs.length() {
-            let f = fs[i]
-            let fid = field(f, "id")
-            let url = field(f, "url")
-            if fid == "" && url == "" { continue }
-            let name = optional(field(f, "name")).unwrap_or("file")
-            let size : Int64 = match prop(f, "size") { Num(n, _) => n.to_int64(); _ => 0L }
-            let thumb_url = optional(field(f, "thumbUrl")).unwrap_or(field(f, "thumb_url"))
-            let _ = t.run(
-              "INSERT OR REPLACE INTO deferred_files(thread,n,file_id,name,size,url,ord,thumb_url) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
-              [sql_db::int64_to_json(tid), sql_db::int64_to_json(entry_n), base_codec::json_str(fid), base_codec::json_str(name), sql_db::int64_to_json(size), base_codec::json_str(url), base_codec::json_int(i), nullable_text(thumb_url)],
-            )?
-          }
-        }
-        _ => ()
-      }
-    }
+    record_deferred_files_in_tx(t, tid, entry_n, late_files_json)?
     Ok(!record_only)
   })
   match res {
-    Ok(v) => Ok(v)
+    Ok(v) => {
+      if ev.kind == "plugin" && fresh.length() > 0 { plugin_card_replied(db, home_ws_str, fresh[0]) }
+      Ok(v)
+    }
     Err(e) => Err(e.message)
   }
 }
@@ -450,33 +448,13 @@ fn resolve_inbound_auto(cfg : base_codec::Json, ev : host_connects::ConnectInbou
   if ev.kind == "slack-edit" || has_explicit { None } else { connect_auto(cfg, ev.connect_id, false) }
 }
 
-// (a session it makes for a connect's automatic run held for its tier, asked of the message: model_tiers.pion)
-fn handle_connect_inbound(w : Option[World], db : sql_db::Db, owner : TurnOwner, ev : host_connects::ConnectInboundEvent, quoted : String = "", quoted_text : String = "", quoted_files_json : String = "") -> Bool {
+// The run the actor picks for a new session of `ev`, none where it is made on its connect's usual one (`inbound_run`):
+// an automatic run's on `medium` as the actor picks it among its accounts (model_tiers.pion); a message naming a
+// runtime or model passes the tiers and picks an account serving it; a connect bound to accounts, among them.
+fn connect_picked(w : Option[World], db : sql_db::Db, owner : TurnOwner, cfg : base_codec::Json, ws : Option[String], home : Option[String], ev : host_connects::ConnectInboundEvent, auto : Option[AutoRun]) -> Option[InboundRun] {
   let data = owner.data
-  let ack = ev.ack
-  let cfg = match w {
-    Some(world) => disk_json(world, data + "/config.json").unwrap_or(base_codec::json_null())
-    None => match station_sys::read_file_strict(data + "/config.json") {
-      Ok(raw) => match base_codec::json_parse(raw.to_string()) { Ok(j) => j; Err(_) => base_codec::json_null() }
-      Err(_) => base_codec::json_null()
-    }
-  }
   let has_explicit = ev.explicit_runtime != "" || ev.explicit_model != ""
-  let auto = resolve_inbound_auto(cfg, ev)
-  let home = match w {
-    Some(world) => home_workspace(world, data)
-    None => match station_sys::read_file_strict(data + "/mesh/cloud.json") {
-      Ok(raw) => match base_codec::json_parse(raw.to_string()) {
-        Ok(cloud) if matches_null(prop(cloud, "removed_at")) => optional(field(cloud, "workspace"))
-        _ => None
-      }
-      Err(_) => None
-    }
-  }
-  let ws = if ev.workspace != "" { Some(ev.workspace) } else { home }
-  // (an automatic run's new session made on `medium` as the actor picks it among its accounts: model_tiers.pion;
-  // an inbound message explicitly naming a runtime/model bypasses automatic tiers and picks an account serving it)
-  let picked = if has_explicit {
+  if has_explicit {
     let rt = if ev.explicit_runtime != "" { ev.explicit_runtime } else { ev.bind_runtime }
     let explicit_bind = base_codec::json_obj([
       ("runtime", base_codec::json_str(rt)),
@@ -501,13 +479,49 @@ fn handle_connect_inbound(w : Option[World], db : sql_db::Db, owner : TurnOwner,
       }
     }
   }
-  let now = match w { Some(world) => clock_now_ms(world); None => host_shim::wall_ms() }
+}
+
+// (a session it makes for a connect's automatic run held for its tier, asked of the message: model_tiers.pion)
+// (`refusal`: where given, why a new chat was not begun here for the scheduling policy is handed back to the caller,
+// which has it placed again, in place of telling its thread: connect_peer_sched.pion)
+fn handle_connect_inbound(w : Option[World], db : sql_db::Db, owner : TurnOwner, ev : host_connects::ConnectInboundEvent, quoted : String = "", quoted_text : String = "", quoted_files_json : String = "", refusal : Option[Array[String]] = None) -> Bool {
+  let data = owner.data
+  let ack = ev.ack
+  let cfg = match w {
+    Some(world) => disk_json(world, data + "/config.json").unwrap_or(base_codec::json_null())
+    None => match station_sys::read_file_strict(data + "/config.json") {
+      Ok(raw) => match base_codec::json_parse(raw.to_string()) { Ok(j) => j; Err(_) => base_codec::json_null() }
+      Err(_) => base_codec::json_null()
+    }
+  }
+  let auto = resolve_inbound_auto(cfg, ev)
+  let home = match w {
+    Some(world) => home_workspace(world, data)
+    None => match station_sys::read_file_strict(data + "/mesh/cloud.json") {
+      Ok(raw) => match base_codec::json_parse(raw.to_string()) {
+        Ok(cloud) if matches_null(prop(cloud, "removed_at")) => optional(field(cloud, "workspace"))
+        _ => None
+      }
+      Err(_) => None
+    }
+  }
+  let ws = if ev.workspace != "" { Some(ev.workspace) } else { home }
+  let picked = connect_picked(w, db, owner, cfg, ws, home, ev, auto)
+  let now = owner.wall_ms_opt(w)
+  // (where the workspace's scheduling policy is in force a new chat's account is its pick, and a chat it lets no
+  // account run is not begun here: connect_account_sched.pion)
+  // (its usual run read of the connect's own bind, so one that binds a model alone keeps it: as a chat handed to
+  // another station reads the bind its station sends)
+  let bind = if auto.is_some() { base_codec::json_null() } else { local_connect_bind(cfg, ev.connect_id).unwrap_or(base_codec::json_null()) }
+  let (picked, refused) = connect_run(w, db, owner, ws, picked, fn() -> InboundRun { inbound_run(data, ev, bind, auto) }, now, bound=connect_local_bound(cfg, ev, auto))
   let made : Array[String] = []
   let begun : Array[Int64] = []
   let eff_quoted = if quoted != "" { quoted } else { ev.quoted }
-  match handle_connect_inbound_in_db(db, data, home, now, ev, auto=auto, made=made, picked=picked, begun=begun, quoted=eff_quoted, quoted_text=quoted_text, quoted_files_json=quoted_files_json) {
+  match handle_connect_inbound_in_db(db, data, home, now, ev, auto=auto, made=made, picked=picked, begun=begun, refused=refused, quoted=eff_quoted, quoted_text=quoted_text, quoted_files_json=quoted_files_json) {
     Ok(v) => {
       match ack { Some(ch) => { let _ = ch.send(true) }; None => () }
+      for key in made { chat_made(owner, key, now) }
+      remote_meta_warm_inbound(owner.stop, data, ws.unwrap_or(""), ev.connect_id, ev.author, owner.box)
       // (each new session asked of its first message: its tier, its listing: model_tiers.pion `ask_new`)
       let visibility = if ev.kind == "slack-edit" { "show" } else { connect_visibility(cfg, ev.connect_id, false) }
       // (a chat already there that a new session joined keeps its listing: only one this message began is asked of)
@@ -521,6 +535,10 @@ fn handle_connect_inbound(w : Option[World], db : sql_db::Db, owner : TurnOwner,
     Err(e) => {
       match ack { Some(ch) => { let _ = ch.send(false) }; None => () }
       match w { Some(world) => io_eprintln(world, "connect inbound error: " + e); None => () }
+      match refusal {
+        Some(out) if e.starts_with(CONNECT_REFUSED) => out.push(e)
+        _ => connect_refused_told(owner, home, ev, e)
+      }
       false
     }
   }
@@ -970,8 +988,11 @@ fn run_connect_post_job(w : World, job : ConnectPostJob) -> Unit {
       Some(Err(e)) => text_result(e, true)
       None => {
         let mut posted_attachments : Option[String] = None
-        let remote = remote_connect_post(job.stop, job.plane, job.data, job.want_ws, job.connect_id, job.channel, job.reply_ts_opt.unwrap_or(""), job.text, job.card_raw, job.files.to_array(), edit_ts=job.edit_ts_opt, session=job.session, reply_to=job.explicit_reply_to)
-        let post_res : Result[String, String] = if remote is Some(_) { remote.unwrap_or(Err("")) } else if job.is_group {
+        let remote = if job.is_plugin { None } else { remote_connect_post(job.stop, job.plane, job.data, job.want_ws, job.connect_id, job.channel, job.reply_ts_opt.unwrap_or(""), job.text, job.card_raw, job.files.to_array(), edit_ts=job.edit_ts_opt, session=job.session, reply_to=job.explicit_reply_to) }
+        let post_res : Result[String, String] = if remote is Some(_) { remote.unwrap_or(Err("")) } else if job.is_plugin {
+          // (through the driver holding it, on this station or another: plugin_connect_peer.pion)
+          if job.files.length() > 0 || job.edit_ts_opt.is_some() { Err("a plugin's connect takes text and cards alone") } else { plugin_post_out(job) }
+        } else if job.is_group {
           group_post_message(w, job.group_bridge, job.data, job.session, job.identity, job.state, job.connect_id, job.want_ws, job.channel, job.reply_ts_opt.unwrap_or(""), job.text, job.card_raw, job.files.to_array(), edit_ts=job.edit_ts_opt)
         } else if job.is_comma {
           let card_opt = match job.card_raw {
@@ -1233,6 +1254,7 @@ fn try_post_connect_async(
   let rid = base_codec::json_stringify(id)
   let home_ws = home_workspace(w, owner.data).unwrap_or("")
   let want_ws = workspace.unwrap_or(home_ws)
+  let is_plugin = match existing { Some(row) => text_column(row, "surface").starts_with("plugin:"); None => false }
   let (is_slack, is_comma, is_group, is_weixin, connect_id, channel, reply_ts_opt, existing_tid) = match existing {
     Some(row) => {
       let surf = text_column(row, "surface")
@@ -1275,6 +1297,7 @@ fn try_post_connect_async(
     is_comma: is_comma,
     is_group: is_group,
     is_weixin: is_weixin,
+    is_plugin: is_plugin,
     session_workspace: session_workspace,
     channel: channel,
     reply_ts_opt: reply_ts_opt,
@@ -1307,18 +1330,23 @@ fn run_connect_fetch_job(w : World, job : ConnectFetchJob) -> Unit {
   let body = if host_runtime::cancelled(job.stop) {
     text_result("station stopping", true)
   } else {
-    let dl = if job.surface.starts_with("group:") && !is_remote_thread_connect(job.data, job.session, job.to_thread) {
-      group_download_inbound_files(w, job.group_bridge, job.data, job.session, job.to_thread, job.file_ids.to_array())
-    } else if job.surface.starts_with("weixin:") {
-      weixin_download_inbound_files(w, job.data, job.session, job.to_thread, job.file_ids.to_array())
-    } else if job.surface.starts_with("comma:") {
-      comma_download_inbound_files(w, job.comma_bridge, job.data, job.session, job.to_thread, job.file_ids.to_array())
-    } else {
-      remote_or_local_download_inbound_files(w, job.stop, job.plane, job.data, job.session, job.to_thread, job.file_ids.to_array())
-    }
-    match dl {
-      Ok(paths) => text_result("Fetched files:\n" + paths.join("\n"), false)
-      Err(e) => text_result(e, true)
+    match wait_session_restore(job.stop, job.session) {
+      Err(e) => text_result("restoring the archived workspace: " + e, true)
+      Ok(_) => {
+        let dl = if job.surface.starts_with("group:") && !is_remote_thread_connect(job.data, job.session, job.to_thread) {
+          group_download_inbound_files(w, job.group_bridge, job.data, job.session, job.to_thread, job.file_ids.to_array())
+        } else if job.surface.starts_with("weixin:") {
+          weixin_download_inbound_files(w, job.data, job.session, job.to_thread, job.file_ids.to_array())
+        } else if job.surface.starts_with("comma:") {
+          comma_download_inbound_files(w, job.comma_bridge, job.data, job.session, job.to_thread, job.file_ids.to_array())
+        } else {
+          remote_or_local_download_inbound_files(w, job.stop, job.plane, job.data, job.session, job.to_thread, job.file_ids.to_array())
+        }
+        match dl {
+          Ok(paths) => text_result("Fetched files:\n" + paths.join("\n"), false)
+          Err(e) => text_result(e, true)
+        }
+      }
     }
   }
   let rpc = RpcResult::{

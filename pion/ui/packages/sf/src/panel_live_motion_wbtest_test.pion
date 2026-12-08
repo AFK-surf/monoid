@@ -71,7 +71,6 @@ fn assert_smooth_monotonic(samples : Array[Double], name : String) -> Unit {
 ///|
 test "panel_centred_node live header: smooth height, step-x glide, unclipped close key, and 428pt title wrapping parity" {
   let step_ms = ui::move_most_ms / 24.0
-  let close_lbl = t("common.close")
   for transitions_only in [false, true] {
     let title = signals::signal("")
     let step = signals::signal("")
@@ -81,6 +80,7 @@ test "panel_centred_node live header: smooth height, step-x glide, unclipped clo
         words_node(v, fn() { "面板里的话" }, fn() { paragraph }, loc="src/controls/panel_live_motion_wbtest.mbt:100:11-100:62@ui") |> ignore
       }, from=.Unanchored, live=fn() { (title.get(), step.get(), says.get()) })
     })
+    let close_lbl = default_words("common.close", [])
     t.tap_text("打开")
     t.run_for(ui::move_most_ms)
     let dialog_h = fn() {

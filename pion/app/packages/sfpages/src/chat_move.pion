@@ -19,7 +19,7 @@ import "ui"
 /// (`from`), the one picked moved to.
 fn open_chat_move(src : sfbase::Source, item : sfbase::ChatItem, from~ : sf::Beside) -> Unit {
   let scope_ = "chat-move/" + item.station
-  let sub = sfbase::hold(src, scope_, "stationMove", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(item.station)), ("to", codec::Json::String("")), ("module", codec::Json::String(""))]; collections::ordered_map_from_array(pairs) }))
+  let sub = sfbase::hold(src, scope_, "stationMove", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(item.station)), ("to", codec::Json::String("")), ("module", codec::Json::String("")), ("targetsOnly", codec::Json::True)]; collections::ordered_map_from_array(pairs) }))
   sfbase::press_wait(fn() { sfbase::opens_answered(sub.get()) }, fn() {
     let read = signals::untracked(fn() { sub.get() })
     sfbase::let_go(src, scope_)
@@ -57,7 +57,7 @@ fn open_chat_move(src : sfbase::Source, item : sfbase::ChatItem, from~ : sf::Bes
 ///|
 /// Retries moving `(station, session)` to `to` (`name`) from the inline failure card, replacing any prior watcher.
 fn chat_move_retry(src : sfbase::Source, station : String, session : String, to : String, name : String, prev_at : Double) -> Unit {
-  sfbase::act(src, sf::t("web-pages.stations.move.menu"), "", "move.start", codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(station)), ("to", codec::Json::String(to)), ("module", codec::Json::String("chats")), ("item", codec::Json::String(session)), ("withNeeds", codec::Json::True)]; collections::ordered_map_from_array(pairs) })), done=sf::t("web-main.chat.moveStarted", args=[("station", name)]), ok=fn(_) { sfbase::chat_move_watch(src, station, session, prev_at) })
+  sfbase::act(src, sf::t("web-pages.stations.move.menu"), "", "move.start", codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(station)), ("to", codec::Json::String(to)), ("module", codec::Json::String("chats")), ("item", codec::Json::String(session)), ("withNeeds", codec::Json::True)]; collections::ordered_map_from_array(pairs) })), done=sf::t("web-main.chat.moveStarted", args=[("station", name)]), ok=fn(_) { sfbase::chat_move_watch(src, station, session, to, name, prev_at) })
 }
 
 ///|
@@ -68,5 +68,5 @@ fn chat_move_to(src : sfbase::Source, item : sfbase::ChatItem, to : String, name
     Some((_, _, _, at)) => at
     Option::None => 0.0
   }
-  sfbase::act(src, sf::t("web-pages.stations.move.menu"), "", "move.start", codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(item.station)), ("to", codec::Json::String(to)), ("module", codec::Json::String("chats")), ("item", codec::Json::String(item.session)), ("withNeeds", codec::Json::True)]; collections::ordered_map_from_array(pairs) })), done=sf::t("web-main.chat.moveStarted", args=[("station", name)]), ok=fn(_) { sfbase::chat_move_watch(src, item.station, item.session, prev_at) })
+  sfbase::act(src, sf::t("web-pages.stations.move.menu"), "", "move.start", codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(item.station)), ("to", codec::Json::String(to)), ("module", codec::Json::String("chats")), ("item", codec::Json::String(item.session)), ("withNeeds", codec::Json::True)]; collections::ordered_map_from_array(pairs) })), done=sf::t("web-main.chat.moveStarted", args=[("station", name)]), ok=fn(_) { sfbase::chat_move_watch(src, item.station, item.session, to, name, prev_at) })
 }

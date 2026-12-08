@@ -288,3 +288,69 @@ test "w7-said: ReadIndexBuilder schedules multi-thread said_step under handover/
   store.close()
   w7_ri_cleanup(dir)
 }
+
+test "w7-enqueue-keys-rr: enqueue_keys(tc:s) then try_register_waiter(tc:s) resolves Ok without hanging" {
+  let (dir, db_path) = w7_ri_tmp_db("enq-rr")
+  let store = match station_store::Store::open(db_path) {
+    Ok(s) => s
+    Err(e) => panic("open store: " + e.message)
+  }
+  let db = store.db
+  debug_assert(
+    db.tx(fn(d : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      debug_assert(
+        d.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at) VALUES('s','ember','thread','claude','cc','/w/s','s',1,1)", []).is_ok(),
+        "insert session s",
+      )
+      for n in 0..<5 {
+        debug_assert(
+          d.run("INSERT INTO turns(rowid,id,session_key,kind,started_at) VALUES(?1,?2,'s','input',?3)", [sql_db::int64_to_json((n + 10).to_int64()), base_codec::json_str("t-" + n.to_string()), base_codec::json_int(n)]).is_ok(),
+          "insert turn",
+        )
+      }
+      Ok(())
+    }).is_ok(),
+    "seed session s turns",
+  )
+  debug_assert(
+    db.exec(
+      "DROP TRIGGER IF EXISTS session_turns_add; DROP TRIGGER IF EXISTS session_turns_drop; DROP TRIGGER IF EXISTS session_turns_before_insert; DROP TRIGGER IF EXISTS session_turns_move; DROP TABLE IF EXISTS session_turns_guard; DROP TABLE IF EXISTS session_turns;",
+    ).is_ok(),
+    "drop session_turns",
+  )
+  debug_assert(station_store::init_schema(db).is_ok(), "reinstall session_turns")
+
+  let parent_stop = host_runtime::CancelToken::new()
+  let builder = ReadIndexBuilder::new(db_path, parent_stop, handover_open=true)
+  // 1. Background enqueue_keys BEFORE any waiter is registered: must push "tc:s" into session_up_queue via is_rr_prefix_key.
+  builder.enqueue_keys([turn_counts_key("s")])
+  // 2. Subsequent waiter registration for the same key hits the already-pending branch and attaches to the waiter list.
+  let cancel = host_runtime::CancelToken::new()
+  let waiter = match builder.try_register_waiter(turn_counts_key("s"), cancel) {
+    Some(ch) => ch
+    None => panic("register tc:s waiter")
+  }
+  let cc = builders_requested::Cc::new()
+  let turn_scans : Map[String, builders_requested::TurnScan] = Map::new()
+  let mut steps = 0
+  while steps < 16 {
+    steps = steps + 1
+    match builder.next_work() {
+      ReadIndexWork::NoneWork => break
+      work => {
+        match builder.run_work_with(db, work, cc, turn_scans=Some(turn_scans)) {
+          Ok(_) => ()
+          Err(_) => panic("unexpected step error")
+        }
+      }
+    }
+  }
+  match waiter.recv_timeout(0L) {
+    Ok(Some(Ok(_))) => ()
+    _ => panic("tc:s waiter must resolve Ok (would hang forever if enqueue_keys omitted tc: from session_up_queue)")
+  }
+  debug_assert(w7_ri_count(db, "SELECT n FROM session_turns WHERE session='s'") == 5L, "session_turns[s] == 5")
+  builder.stop()
+  store.close()
+  w7_ri_cleanup(dir)
+}

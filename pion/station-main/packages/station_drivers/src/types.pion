@@ -277,6 +277,9 @@ pub struct OpenOptions {
   pub mcp_url : String
   pub route : String
   pub text_only : Bool
+  /// An external user's chat through a plugin's connect: no shell or file tool, no permission skipped, the station's
+  /// MCP tools named in `NO_LOCAL_TOOLS_ALLOWED` alone. Only Claude Code runs so; every other runtime refuses to start.
+  pub no_local_tools : Bool
   pub probe : Bool
   pub is_root : Bool
   pub has_keychain : Bool
@@ -389,6 +392,7 @@ pub fn OpenOptions::new(
     mcp_url: mcp_url,
     route: "route-1",
     text_only: false,
+    no_local_tools: false,
     probe: false,
     is_root: false,
     has_keychain: false,
@@ -434,6 +438,8 @@ pub struct DriverLaunchSpec {
   pub rules_dir : Option[String]
   pub silent_subagents_enabled : Bool
   pub pty_mode : Bool
+  /// Started with no shell or file tool (`OpenOptions.no_local_tools`).
+  pub no_local_tools : Bool
 }
 
 // ---------------------------------------------------------------------------
@@ -826,6 +832,7 @@ pub fn failure_of(text : String, extra : FailureWords) -> FailureReason {
     "invalid credential",
     "bearer token",
     "invalid_token",
+    "invalid_grant",
     "token expired",
     "expired token",
     "expiredtoken",

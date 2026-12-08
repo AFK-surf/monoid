@@ -99,6 +99,8 @@ pub struct ComposerManager {
   pub mut kept_station_of : (String) -> String
   pub mut on_tell : (Array[String]) -> Unit
   pub mut sizes_of : (String) -> Option[(Int, Int)]
+  /// A failed file can be sent up again (`composer.ts` `#retryable`): the core's, which holds the uploads.
+  pub mut retryable_of : (String) -> Bool
 }
 
 pub fn ComposerManager::new(db : sql::Sql) -> ComposerManager {
@@ -116,6 +118,7 @@ pub fn ComposerManager::new(db : sql::Sql) -> ComposerManager {
     kept_station_of: fn(_ws : String) -> String { "" },
     on_tell: fn(_keys : Array[String]) -> Unit {},
     sizes_of: fn(_id : String) -> Option[(Int, Int)] { None },
+    retryable_of: fn(_id : String) -> Bool { false },
   }
 }
 
@@ -502,6 +505,9 @@ fn ComposerManager::save_in_burst(self : ComposerManager, b : sql::Burst, key : 
   }
 }
 
+/// A draft written down (`composer.ts` `#save`, kept as the account's local writes are, `db/account.ts`): its save let go
+/// of only once written; one whose write or delete failed stays to be saved again (`flush_draft_saves`, the next edit,
+/// the core stopping), unless a newer edit took its place meanwhile.
 fn ComposerManager::save(self : ComposerManager, key : String, s : ComposerState, deferred : Bool = false) -> Unit {
   self.draft_saves.remove(key)
   let location = if deferred { draft_at_key(key) } else { self.resolve_at(key) }
@@ -509,17 +515,21 @@ fn ComposerManager::save(self : ComposerManager, key : String, s : ComposerState
     None => ()
     Some((st, ch)) => {
       let blank = trim_ws_cm(s.text).length() == 0 && s.quotes.length() == 0 && s.files.length() == 0 && s.recall.length() == 0
-      if blank {
+      let written = if blank {
         if deferred {
           match store::get_draft(self.db, st, ch) {
             sql::SqlResult::Ok(None) => return ()
             _ => ()
           }
         }
-        let _ = store::delete_draft(self.db, st, ch)
+        store::delete_draft(self.db, st, ch)
       } else {
         let d = self.draft_json(s)
-        let _ = store::put_draft(self.db, st, ch, base_codec::json_stringify(d))
+        store::put_draft(self.db, st, ch, base_codec::json_stringify(d))
+      }
+      match written {
+        sql::SqlResult::Ok(_) => ()
+        sql::SqlResult::Err(_) => if self.draft_saves.get(key).is_none() { self.draft_saves.set(key, s) }
       }
     }
   }
@@ -557,25 +567,22 @@ fn ComposerManager::changed(
 pub fn ComposerManager::value(self : ComposerManager, key : String) -> base_codec::Json {
   let s = self.state_for(key)
   let mut uploading = false
-  let mut has_ok_file = false
-  let mut has_pasted_err = false
+  let mut has_failed = false
   let shown_files : Array[base_codec::Json] = []
   for i in 0..<s.files.length() {
     let f = s.files[i]
     if f.done.is_none() && f.error.is_none() && !f.waits && !is_named_file(f) {
       uploading = true
     }
-    if f.error.is_none() {
-      has_ok_file = true
-    }
-    if f.pasted.is_some() && f.error.is_some() {
-      has_pasted_err = true
+    if f.error.is_some() {
+      has_failed = true
     }
     if f.quote.is_none() {
-      shown_files.push(shown_file_json(f))
+      shown_files.push(shown_file_json(f, retryable=f.error.is_some() && (self.retryable_of)(f.id)))
     }
   }
-  let ready = (trim_ws_cm(s.text).length() > 0 || has_ok_file || s.quotes.length() > 0) && !s.starting && !has_pasted_err
+  // (not while a file of it failed: sent so, the message went without it and nothing said so)
+  let ready = (trim_ws_cm(s.text).length() > 0 || s.files.length() > 0 || s.quotes.length() > 0) && !s.starting && !has_failed
   let quotes_out : Array[base_codec::Json] = []
   for i in 0..<s.quotes.length() {
     let q = s.quotes[i]
@@ -591,7 +598,7 @@ pub fn ComposerManager::value(self : ComposerManager, key : String) -> base_code
     for fi in 0..<s.files.length() {
       match s.files[fi].quote {
         Some(qid) => if qid == q.id {
-          qf.push(("own", shown_file_json(s.files[fi])))
+          qf.push(("own", shown_file_json(s.files[fi], retryable=s.files[fi].error.is_some() && (self.retryable_of)(s.files[fi].id))))
           break
         }
         None => ()

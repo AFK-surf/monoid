@@ -707,9 +707,22 @@ fn ClientCore::call_chat_dismiss_move_failed(self : ClientCore, id : Int64, para
     sql::SqlResult::Ok(_) => ()
   }
   self.chat_told_again()
-  // (and the list, whose row of it said the move failed: `local.ts` `dismissMoveFailed`'s `rowsChanged`)
+  // (and the list and `chatRow`, whose row of it said the move failed: `local.ts` `dismissMoveFailed`'s `rowsChanged`)
   self.device_touch("chats")
-  self.push_subs_where(fn(t : protocol::Topic) -> Bool { t.name == "chats" })
+  self.push_subs_where(fn(t : protocol::Topic) -> Bool {
+    if t.name == "chats" { return true }
+    if t.name == "chatRow" {
+      let address = topic_text(t, "station")
+      let source = self.membership.canonicalize(if address.length() > 0 { address } else { self.station }, fallback_ws=self.workspace)
+      if source == station { return true }
+      match store::resolve_chat_now(self.db, source, topic_text(t, "session")) {
+        sql::SqlResult::Ok(Some(to)) => to.station == station
+        _ => false
+      }
+    } else {
+      false
+    }
+  })
   Some(protocol::CoreEvent::Ok(id, base_codec::Json::Null, None))
 }
 
@@ -745,7 +758,7 @@ fn sort_newest_first(xs : Array[(String, String, Double)]) -> Unit {
 // ── the chats' list ──
 
 /// The station's link and the part of its overview that the `chats` topic reads (`views.ts` `#chatsOf`).
-fn ClientCore::with_chats_station(self : ClientCore, v : base_codec::Json, ws : String, briefs : Array[views::StationBrief], parts : Map[String, base_codec::Json], host : TopicHost, unknown_runtimes : Array[String], working : Array[String]) -> base_codec::Json {
+fn ClientCore::with_chats_station(self : ClientCore, v : base_codec::Json, ws : String, briefs : Array[views::StationBrief], parts : Map[String, base_codec::Json], host : TopicHost, unknown_runtimes : Array[String], working : Array[String], filtered : Bool = false) -> base_codec::Json {
   let rigs : Array[String] = []
   for s in self.choose_ws_stations(ws) {
     let mode = cj_string(s, "mode")
@@ -816,8 +829,8 @@ fn ClientCore::with_chats_station(self : ClientCore, v : base_codec::Json, ws : 
     out = present::cj_with(out, "interrupted", base_codec::json_arr(interrupted))
   }
   out = present::cj_with(out, "stations", base_codec::json_arr(states))
-  let any = present::cj_arr(v, "days").length() > 0 || present::cj_num(v, "more").unwrap_or(0.0) > 0.0
-  let (glyph, note) = views::chats_header_status(ins, briefs, working, any, host.lang)
+  let any = present::cj_arr(v, "days").length() > 0 || present::cj_arr(v, "groups").length() > 0 || present::cj_num(v, "more").unwrap_or(0.0) > 0.0
+  let (glyph, note) = views::chats_header_status(ins, briefs, working, any, host.lang, filtered=filtered)
   out = present::cj_with(present::cj_with(out, "glyph", glyph), "note", present::as_shaped("ListNote", note))
   let app_keys = self.device_kind == "app" && self.device_app != "web"
   match views::chats_trouble(ins, host.lang, app_keys=app_keys, unknown_runtimes=unknown_runtimes, web=self.device_app == "web") {
@@ -912,6 +925,9 @@ fn ClientCore::settle_chat_outbox(self : ClientCore, station : String, th : Int,
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     _ => ()
   }
+  // (what is kept, as the view settled it (`after` moved on), held as written: a later write of the thread's outbox
+  // writes it, never what was held before)
+  self.local_outbox.adopt_kept(station, th, settled.kept)
   for ack in settled.arrived {
     let (ck, n) = ack
     let _ = self.local_outbox.remove_queued_message_in_thread(station, th, ck)

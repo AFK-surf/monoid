@@ -517,3 +517,42 @@ test "a vault item's request on a chat card when this device has no key: 前往�
   if !(collections::arr_map(calls, fn(c) { c.0 + " " + c.1.stringify() }) == ["vault.deny {\"workspace\":\"ws1\",\"request\":\"r1\"}"]) { panic("assert_eq failed at message_vault_node_wbtest.mbt:581") }
   (match card_audit(t, "noKey deny", 0) { Ok(v) => v, Err(e) => panic((e).to_string()) })
 }
+
+///|
+test "a vault item to keep sealed before this device's vault was on (notHere): refused at its × (vault.deny), and let go under it while asked" {
+  sf::presenters_reset()
+  let calls : Array[(String, codec::Json)] = []
+  let src = vault_src(Option::None, calls=calls)
+  let post = fn(asked : Bool) {
+    let j = sffixture::msg(9, "agent", sffixture::by_agent("Anthropic", "claude", "s-c1"), "要存入发布用的证书文件", "", ({ let pairs : Array[(String, codec::Json)] = [("card", codec::Json::Object(collections::ordered_map_from_array([("type", codec::Json::String("options")), ("vault", codec::Json::String("r1")), ("vaultAsk", codec::Json::Object(vault_keep("file", typed=true, more=collections::ordered_map_from_array([("answer", codec::Json::String("notHere"))]))))])))]; collections::ordered_map_from_array(pairs) }))
+    match j {
+      codec::Json::Object(o) => if asked { o.set("asked", codec::Json::True) }
+      _ => ()
+    }
+    card_said_then(j)
+  }
+  let m = signals::signal(post(true))
+  let t = card_new(390.0, src, fn() { m.get() }, body=Some(fn(b, here, core) {
+    message_card_node(b, here, core, fn() { m.get() })
+    message_decision_node(b, src, here, fn() { m.get() }, core=core)
+  }))
+  t.run_for(ui::move_most_ms)
+  // (its foot says why it is not approved here, and nothing on it approves it)
+  if !(t.query(.Button, label="存入") is Option::None) { panic("notHere: nothing approves it here") }
+  let deny = sf::t("android-settings.vault.act.dontSave")
+  match t.query(.Button, label=deny) {
+    Some(b) => if b.disabled { panic("notHere: its × refuses it") }
+    Option::None => panic("notHere: its × is there")
+  }
+  let dismiss = sf::t("web-main.chat.asks.dismiss")
+  if t.query(.Button, label=dismiss) is Option::None { panic("asked: 忽略 under it") }
+  t.click(.Button, label=deny)
+  t.run_for(ui::move_most_ms)
+  if !(collections::arr_map(calls, fn(c) { c.0 + " " + c.1.stringify() }) == ["vault.deny {\"workspace\":\"ws1\",\"request\":\"r1\"}"]) {
+    panic("×: vault.deny, got \{collections::arr_map(calls, fn(c) { c.0 + " " + c.1.stringify() }).join(", ")}")
+  }
+  // (not asked of them: its × alone, nothing under it)
+  m.set(post(false))
+  t.run_for(ui::move_most_ms)
+  if !(t.query(.Button, label=dismiss) is Option::None) { panic("not asked: nothing under it") }
+}

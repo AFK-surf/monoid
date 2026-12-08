@@ -46,8 +46,8 @@ fn reads_posted(path : String) -> Bool {
   match parts.length() {
     1 => parts[0] == "batch"
     2 => parts[0] == "changed" && (parts[1] == "chats" || parts[1] == "threads" || parts[1] == "sessions" || parts[1] == "shared") ||
-    // (what the scheduler would decide, changing nothing: scheduling_door.pion)
-    (parts[0] == "scheduling" && (parts[1] == "explain" || parts[1] == "simulate"))
+    // (what the scheduler would decide, changing nothing: scheduling_door.pion, scheduling_place.pion)
+    (parts[0] == "scheduling" && (parts[1] == "explain" || parts[1] == "simulate" || parts[1] == "place"))
     _ => false
   }
 }
@@ -59,7 +59,7 @@ fn path_of(ask : host_mesh::MemberAsk) -> String {
 
 // None: answered later, by `pool` (the short waits', never the grants' commands'). A keyed write's answer is kept by
 // `member_once.pion` as it is given, whichever.
-fn member_request(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner, pool : WaitPool, remoting : Remoting, devices : Option[host_devices::DevicesService], connects : Option[host_connects::ConnectsHandle], moves : Option[MoveHandle], ask : host_mesh::MemberAsk, passwords : Option[host_passwords::PasswordsService] = None, control_fd : Int = -1, app : String = "", updates : Option[host_upkeep::UpdatesDoor] = None, previews : Option[PreviewPool] = None) -> Option[host_http::Reply] {
+fn member_request(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner, pool : WaitPool, remoting : Remoting, devices : Option[host_devices::DevicesService], connects : Option[host_connects::ConnectsHandle], moves : Option[MoveHandle], ask : host_mesh::MemberAsk, passwords : Option[host_passwords::PasswordsService] = None, control_fd : Int = -1, app : String = "", updates : Option[host_upkeep::UpdatesDoor] = None, previews : Option[PreviewPool] = None, etag_out : Option[Array[String]] = None) -> Option[host_http::Reply] {
   let at = ask.path.index_of("?")
   let path = path_of(ask)
   let query = if at >= 0 { ask.path.slice(at+1,ask.path.length()) } else { "" }
@@ -118,6 +118,8 @@ fn member_request(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db,
   match chat_mark(w,db,remoting.events,owner.data,owner.names,ask.viewer,ask.method,path.split("/"),ask.body,ask.headers) { Some(r) => return Some(r); None => () }
   match remoting.settings_route(w,owner,pool,ask,path) { SettingsAnswered(r) => return Some(r); SettingsLater => return None; SettingsNot => () }
   match remoting.scheduling_route(w,owner,pool,ask,path) { SettingsAnswered(r) => return Some(r); SettingsLater => return None; SettingsNot => () }
+  match plugin_identity_route(w,db,owner,jobs,ask,path) { Some(r) => return Some(r); None => () }
+  match remoting.plugins_route(ask,path) { SettingsAnswered(r) => return Some(r); SettingsLater => return None; SettingsNot => () }
   if (path == "/board/files" && (ask.method == "GET" || ask.method == "POST")) || (path == "/board/stage" && ask.method == "POST") { return remoting.board_route(pool,ask,path,query) }
   // (moving, for the viewer's own workspace: its owners and admins move, every member reads; move/routes.ts)
   if path == "/move" || path == "/move/back" || path == "/move/stop" || path == "/moved" || path == "/retire" || path == "/retire/preview" || path == "/retire/again" {
@@ -227,11 +229,19 @@ fn member_request(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db,
       }
     }
   }
-  let rep = member_route(w,s,engine,db,jobs,owner,connects,remoting.events,ask,path,query,passwords=passwords)
+  if ask.method == "DELETE" && parts.length() == 4 && parts[1] == "sessions" && parts[3] == "jobs" {
+    let key = http::url_decode(parts[2].replace("+","%2B"))
+    if key != "" {
+      return clear_ended_jobs_async(db, jobs, remoting.events, key, pool, fn(status : Int, body : String) -> Unit {
+        ask.answer(status, "application/json", body)
+      })
+    }
+  }
+  let rep = member_route(w,s,engine,db,jobs,owner,connects,remoting.events,ask,path,query,passwords=passwords,plane=remoting.plane,etag_out=etag_out)
   defer_said_pending_reply(owner.data, owner.names, owner.stop, pool, ask, path, query, rep)
 }
 
-fn member_route(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner, connects : Option[host_connects::ConnectsHandle], events : MemberEvents, ask : host_mesh::MemberAsk, path : String, query : String, passwords : Option[host_passwords::PasswordsService] = None) -> host_http::Reply {
+fn member_route(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner, connects : Option[host_connects::ConnectsHandle], events : MemberEvents, ask : host_mesh::MemberAsk, path : String, query : String, passwords : Option[host_passwords::PasswordsService] = None, plane : Option[host_mesh::PlaneInbox] = None, etag_out : Option[Array[String]] = None) -> host_http::Reply {
   let viewer = ask.viewer
   let parts = path.split("/")
   let n = parts.length()
@@ -251,7 +261,7 @@ fn member_route(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, j
   }
   let author = if viewer.email != "" { viewer.email } else { viewer.sub }
   match (ask.method,n) {
-    ("POST",2) if parts[1] == "sessions" => open_local(w,db,owner,ask.body,author,Some(viewer.workspace),lang=ask_lang(ask))
+    ("POST",2) if parts[1] == "sessions" => open_local(w,db,owner,ask.body,author,Some(viewer.workspace),lang=ask_lang(ask),plane=plane,creator_sub=viewer.sub,events=Some(events))
     ("GET",4) if key != "" && parts[3] == "transcript" => answer_read(w,db,owner.data,owner.names,ask_lang(ask),"transcriptFile",[("key",base_codec::json_str(key)),("lang",base_codec::json_str(ask_lang(ask)))])
     ("GET",4) if key != "" && parts[3] == "widget-state" => {
       let fs : Array[(String,base_codec::Json)] = [("key",base_codec::json_str(key)),("lang",base_codec::json_str(ask_lang(ask)))]
@@ -273,10 +283,6 @@ fn member_route(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, j
     ("POST",4) if key != "" && parts[3] == "stop" => match stop_session(w,db,owner,key,jobs) { Ok(_) => reply(200,"{\"ok\":true}"); Err((code,e)) => said_refusal(code,e) }
     ("POST",4) if key != "" && parts[3] == "cancel-retry" => match cancel_retry(w,db,owner,key,ask.body) { Ok(_) => reply(200,"{\"ok\":true}"); Err((code,e)) => said_refusal(code,e) }
     ("POST",4) if key != "" && parts[3] == "reassign" => match reassign_session(w,s,engine,db,owner,key,ask.body) { Ok(_) => reply(200,"{\"ok\":true}"); Err((code,e)) => said_refusal(code,e) }
-    ("DELETE",4) if key != "" && parts[3] == "jobs" => match clear_ended_jobs(db,jobs,events,key) {
-      Ok(ids) => { let out : Array[base_codec::Json] = []; for id in ids { out.push(base_codec::json_str(id)) }; reply(200,base_codec::json_stringify(base_codec::json_obj([("removed",base_codec::json_arr(out))]))) }
-      Err((code,e)) => said_refusal(code,e)
-    }
     ("POST",3) if parts[1] == "sessions" && parts[2] == "resume-interrupted" => {
       let resumed = resume_interrupted(w,s,engine,db,owner,ask.body,viewer.workspace,viewer.home)
       reply(200,"{\"ok\":true,\"resumed\":" + resumed.to_string() + "}")
@@ -306,16 +312,22 @@ fn member_route(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, j
     ("POST",4) if key != "" && parts[3] == "evict" => { evict_idle(owner,key); reply(200,"{\"ok\":true}") }
     ("POST",4) if key != "" && parts[3] == "compact" => match compact_chat(w,s,engine,db,owner,key) { Ok(_) => reply(200,"{}"); Err(e) => said(409,e) }
     ("POST",4) if key != "" && parts[3] == "retry" => match retry_failed(w,s,engine,db,owner,key,ask.body) { Ok(_) => reply(200,"{\"ok\":true}"); Err((code,e)) => said_refusal(code,e) }
-    ("POST",4) if key != "" && parts[3] == "settings" => match configure_settings(w,db,owner,key,ask.json()) { Ok(v) => reply(200,base_codec::json_stringify(v)); Err(e) => said(400,e.message) }
+    ("POST",4) if key != "" && parts[3] == "settings" => match configure_settings(w,db,owner,key,ask.json()) {
+      Ok(v) => {
+        let _ = try_compact_to_cap(w,s,engine,db,owner,key)
+        reply(200,base_codec::json_stringify(v))
+      }
+      Err(e) => said(400,e.message)
+    }
     // (read by the reader's own readops, its window as asked: `member_read`)
-    ("GET",4) if thread != "" && parts[3] == "entries" => { record_owner_active(owner,author,clock_now_ms(w),ws=viewer.workspace); match member_read(w,db,owner.data,owner.names,ask,path,query) { Some(r) => r; None => no_route("GET",path,"this station does not serve GET /admin/api" + path + " yet") } }
+    ("GET",4) if thread != "" && parts[3] == "entries" => { record_owner_active(owner,author,clock_now_ms(w),ws=viewer.workspace); match member_read(w,db,owner.data,owner.names,ask,path,query,cancel=Some(host_runtime::CancelToken::any(ask.cancel, active_read_cancel()))) { Some(r) => r; None => no_route("GET",path,"this station does not serve GET /admin/api" + path + " yet") } }
     ("POST",4) if thread != "" && parts[3] == "messages" => {
       record_owner_active(owner,author,clock_now_ms(w),ws=viewer.workspace)
       post_member_message_with_cc(w, db, owner, events, ask, thread, author)
     }
-    ("PUT",4) if thread != "" && parts[3] == "closed-card" => close_card(w,db,thread,ask.body,author,owner=Some(owner),role=viewer.role,ws=Some(viewer.workspace))
+    ("PUT",4) if thread != "" && parts[3] == "closed-card" => close_card(w,db,thread,ask.body,author,owner=Some(owner),role=viewer.role,ws=Some(viewer.workspace),hooks=Some(engine.hooks))
     ("GET",2) if parts[1] == "status" => member_status(w,db,owner.data,viewer,owner,connects,!engine.app.host.exited && !engine.app.host.flags.failed)
-    _ => match member_read(w,db,owner.data,owner.names,ask,path,query) {
+    _ => match member_read(w,db,owner.data,owner.names,ask,path,query,cancel=Some(host_runtime::CancelToken::any(ask.cancel, active_read_cancel())),etag_out=etag_out) {
       Some(r) => r
       None => no_route(ask.method,path,"this station does not serve " + ask.method + " /admin/api" + path + " yet")
     }
@@ -331,10 +343,11 @@ fn post_member_message_with_cc(
   thread : String,
   author : String,
 ) -> host_http::Reply {
-  let resp = message(w, db, owner.data, thread, ask.body, author, events=Some(events))
+  let resp = message(w, db, owner.data, thread, ask.body, author, events=Some(events), owner=Some(owner))
   if resp.status == 200 {
     match sql_db::parse_int64_strict(thread) {
       Some(tid) if tid > 0L => {
+        plugin_card_replied(db, home_workspace(w, owner.data).unwrap_or(""), tid)
         let files_json : Option[String] = match base_codec::json_parse(resp.body) {
           Ok(rj) => match prop(rj, "n") {
             Num(nv, _) => match db.first("SELECT attachments FROM entries WHERE thread=?1 AND n=?2 LIMIT 1", [sql_db::int64_to_json(tid), sql_db::int64_to_json(nv.to_int64())]) {

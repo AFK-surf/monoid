@@ -102,7 +102,7 @@ fn clock_now_ms_host() -> Int64 { host_shim::wall_ms() }
 
 // The cloud's state or a lock changed: each door's member as they are now, the gone ones closed (serve.ts `gone`).
 fn Plane::members_changed(self : Plane, secs : Int64) -> Unit {
-  if let Some(authority) = self.members.authority { authority.notify() }
+  for authority in self.members.authority { authority.notify() }
   self.hub_recheck(secs)
   self.rescue_trust_changed(clock_monotonic_us() / 1000L)
   for conn in self.members.doors.keys() {
@@ -118,6 +118,7 @@ fn Plane::members_changed(self : Plane, secs : Int64) -> Unit {
   self.look_lock_events(secs)
 }
 
+/// `to` is notified each time a lock or the cloud's word on the members changes, beside every other part that watches.
 pub fn PlaneInbox::watch_member_authority(self : PlaneInbox, to : RosterLatch) -> Bool {
   self.input.send(WatchMemberAuthority(to))
 }

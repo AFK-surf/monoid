@@ -254,7 +254,7 @@ fn home_top_bar_node(v : view::View, src : sfbase::Source, tips : sf::TipLayer, 
           m.over(.Is(true), loc="src/sfapp/home_node.pion@stillfail").row(.Is(true), loc="src/sfapp/home_node.pion@stillfail").lies_along(.Is(.End), loc="src/sfapp/home_node.pion@stillfail").lines_up(.Is(Some(.Start)), loc="src/sfapp/home_node.pion@stillfail") |> ignore
           m.box(fn(at) {
             at.offset(.Is((-home_bell_dot_at, home_bell_dot_at)), loc="src/sfapp/home_node.pion@stillfail") |> ignore
-            sfpages::chat_mark_node(at, fn() { "done" })
+            sfpages::chat_mark_node(at, fn() { "done" }, filled_done=true)
           }, loc="src/sfapp/home_node.pion@stillfail")
           |> ignore
         }, loc="src/sfapp/home_node.pion@stillfail")

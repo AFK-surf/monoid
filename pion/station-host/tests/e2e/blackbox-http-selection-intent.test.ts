@@ -230,6 +230,17 @@ done
     station2 = await launch(a2.data, a2.app, env2);
     const port2 = await given("mesh listening 2", () => station2!.meshPort(), station2!.err);
     await given("online 2", () => readJson(join(a2.data, "run", "presence.json"))?.online === true, station2!.err);
+    // Wait for `a2` to complete its initial share sync (`share.version` + `share.get`) against live `b2`
+    // so `b2` is marked reachable with zero outstanding startup RPCs before we stop `b2` for `r1`.
+    await given(
+      "a2 completed initial share sync against live b2",
+      () => {
+        const b2Ver = readJson(join(b2.data, "share", "state.json"))?.hosted?.["remote-p1"]?.version;
+        const a2Ver = readJson(join(a2.data, "share", "state.json"))?.borrowed?.["remote-p1"]?.version;
+        return typeof b2Ver === "number" && b2Ver >= 2 && a2Ver === b2Ver;
+      },
+      () => `${station2!.err()}\n--- b2 ---\n${hostStation.err()}`,
+    );
     // Stop b2 so it becomes unreachable only when `r1` actively tries `c-borrowed`.
     await hostStation.stop();
     hostStopped = true;

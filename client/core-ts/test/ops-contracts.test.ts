@@ -58,6 +58,23 @@ test("an_accounts_own_picture_is_put_up_and_taken_away_on_still_fail_cloud_as_th
   assert.deepEqual([remove?.target, remove?.method, remove?.path, remove?.body], [{ cloud: "a" }, "DELETE", "/v1/me/picture", null]);
 });
 
+test("an_accounts_referral_is_read_and_someones_code_claimed_on_still_fail_cloud_as_that_account", () => {
+  const read = request("account.referral", { account: "a" });
+  assert.deepEqual([read?.target, read?.method, read?.path, read?.body], [{ cloud: "a" }, "GET", "/v1/me/referral", null]);
+  const claim = request("account.claimReferral", { account: "a", code: "ABCD2345" });
+  assert.deepEqual([claim?.target, claim?.method, claim?.path, claim?.body], [{ cloud: "a" }, "POST", "/v1/me/referral/claim", { code: "ABCD2345" }]);
+});
+
+test("an_invitation_is_made_with_no_email_as_an_open_link_whether_the_email_is_left_out_null_or_empty", () => {
+  const invite = (params: Record<string, unknown>) => request("workspace.invite", { account: "a", workspace: "w", role: "member", ...params });
+  const left = invite({});
+  assert.deepEqual([left?.target, left?.method, left?.path, left?.body], [{ cloud: "a" }, "POST", "/v1/workspaces/w/invitations", { role: "member" }]);
+  // (the cloud takes a null or empty email as none: api.ts `text("email").trim() || null`)
+  assert.deepEqual(invite({ email: null })?.body, { role: "member", email: null });
+  assert.deepEqual(invite({ email: "" })?.body, { role: "member", email: "" });
+  assert.deepEqual(invite({ email: "lin@example.com" })?.body, { role: "member", email: "lin@example.com" });
+});
+
 test("a_card_is_closed_with_its_options_id_only_when_one_is_given", () => {
   const close = (params: Record<string, unknown>) => request("decision.close", { station: "w/s", thread: 3, seq: 4, option: "批准并应用", ...params })?.body;
   assert.deepEqual(close({ optionId: "confirm" }), { n: 4, option: "批准并应用", optionId: "confirm" });

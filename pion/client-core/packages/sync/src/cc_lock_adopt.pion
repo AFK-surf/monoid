@@ -297,7 +297,7 @@ fn ClientCore::adopt_cloud_k(self : ClientCore, ws : String, expected : String, 
       None => []
     }
     let now = self.pair_now_secs()
-    let off = match lock::fold(entries, None, native_lock_crypto()) {
+    let off = match lock::fold(entries, None, self.verified_lock_crypto()) {
       Ok(st) => st.disabled
       Err(_) => true
     }
@@ -366,7 +366,7 @@ fn ClientCore::adopt_new_root_k(self : ClientCore, ws : String, expected : Strin
             return
           }
         }
-        let st = match lock::fold(entries, None, native_lock_crypto()) {
+        let st = match lock::fold(entries, None, self.verified_lock_crypto()) {
           Ok(s) => s
           Err(_) => {
             k(Err(self.adopt_mismatch()))
@@ -772,7 +772,7 @@ fn ClientCore::adopt_commit_k(
           return
         }
       }
-      let c = native_lock_crypto()
+      let c = self.verified_lock_crypto()
       let now = self.pair_now_secs()
       let mut best_head = cloud_head
       let mut best = cloud_entries

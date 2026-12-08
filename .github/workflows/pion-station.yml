@@ -261,7 +261,14 @@ on:
       - "client/Cargo.lock"
       - "station/test/setup-env.mjs"
       - "station/test/pion-pinned.ts"
+      - "pion/station-host/host_connects/src/chrome_screen_passkey_hook.pion"
       - "pion/station-host/tests/e2e/builders-readers-subprocess.test.ts"
+      - "pion/station-host/tests/e2e/conversation-backfill-subprocess.test.ts"
+      - "pion/station-host/tests/e2e/builders-readers-parity.test.ts"
+      - "pion/station-host/tests/e2e/browser-passkey-hook-parity.test.ts"
+      - "pion/station-host/tests/e2e/builders-reader-cold-parity.test.ts"
+      - "pion/station-host/tests/e2e/mb-runtime-timeline-golden-parity.test.ts"
+      - "pion/station-host/tests/e2e/mb-dirsync-parity.test.ts"
       - ".github/workflows/pion-station.yml"
   workflow_dispatch:
 
@@ -991,7 +998,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     needs: [pion-unit, build-linux]
-    if: ${{ !cancelled() && needs.pion-unit.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.build-linux.result) && needs.pion-unit.outputs.gate_data_2 == 'true' }}
+    if: ${{ !cancelled() && needs.pion-unit.result == 'success' && (needs.build-linux.result == 'success' || (needs.build-linux.result == 'skipped' && needs.pion-unit.outputs.run_build_linux != 'true')) && needs.pion-unit.outputs.gate_data_2 == 'true' }}
     steps:
       - name: Record job start time
         run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
@@ -1117,7 +1124,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     needs: [pion-unit, build-linux]
-    if: ${{ !cancelled() && needs.pion-unit.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.build-linux.result) && needs.pion-unit.outputs.gate_data_1_replica == 'true' }}
+    if: ${{ !cancelled() && needs.pion-unit.result == 'success' && (needs.build-linux.result == 'success' || (needs.build-linux.result == 'skipped' && needs.pion-unit.outputs.run_build_linux != 'true')) && needs.pion-unit.outputs.gate_data_1_replica == 'true' }}
     steps:
       - name: Record job start time
         run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
@@ -1183,11 +1190,32 @@ jobs:
           check_tap_strict "reader-contract-stdio.test.ts" "$STDIO_OUT"
 
           if ! SUBPROC_OUT="$(STILLFAIL_PION_READER="$BIN_PION" \
-            node --test --test-reporter=tap pion/station-host/tests/e2e/builders-readers-subprocess.test.ts 2>&1)"; then
+            node --test --test-reporter=tap pion/station-host/tests/e2e/builders-readers-subprocess.test.ts pion/station-host/tests/e2e/conversation-backfill-subprocess.test.ts 2>&1)"; then
             printf '%s\n' "$SUBPROC_OUT"
             exit 1
           fi
           check_tap_strict "builders-readers-subprocess.test.ts" "$SUBPROC_OUT"
+
+          if ! PARITY_SUBPROC_OUT="$(STILLFAIL_PION_READER="$BIN_PION" \
+            node --test --test-reporter=tap pion/station-host/tests/e2e/builders-readers-parity.test.ts 2>&1)"; then
+            printf '%s\n' "$PARITY_SUBPROC_OUT"
+            exit 1
+          fi
+          check_tap_strict "builders-readers-parity.test.ts" "$PARITY_SUBPROC_OUT"
+
+          if ! PASSKEY_HOOK_OUT="$(node --test --test-reporter=tap \
+            pion/station-host/tests/e2e/browser-passkey-hook-parity.test.ts 2>&1)"; then
+            printf '%s\n' "$PASSKEY_HOOK_OUT"
+            exit 1
+          fi
+          check_tap_strict "browser-passkey-hook-parity.test.ts" "$PASSKEY_HOOK_OUT"
+
+          if ! COLD_BUILDERS_OUT="$(STILLFAIL_PION_READER="$BIN_PION" \
+            node --test --test-reporter=tap pion/station-host/tests/e2e/builders-reader-cold-parity.test.ts 2>&1)"; then
+            printf '%s\n' "$COLD_BUILDERS_OUT"
+            exit 1
+          fi
+          check_tap_strict "builders-reader-cold-parity.test.ts" "$COLD_BUILDERS_OUT"
 
           if ! DATA1_OUT="$(STILLFAIL_PION_READER="$BIN_PION" node --test --test-reporter=tap \
             station/test/mb-reader.test.ts \
@@ -1367,7 +1395,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     needs: [pion-unit, build-linux]
-    if: ${{ !cancelled() && needs.pion-unit.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.build-linux.result) && needs.pion-unit.outputs.gate_workers_sqlite == 'true' }}
+    if: ${{ !cancelled() && needs.pion-unit.result == 'success' && (needs.build-linux.result == 'success' || (needs.build-linux.result == 'skipped' && needs.pion-unit.outputs.run_build_linux != 'true')) && needs.pion-unit.outputs.gate_workers_sqlite == 'true' }}
     steps:
       - name: Record job start time
         run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
@@ -1552,7 +1580,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     needs: [pion-unit, build-linux, gate-natives]
-    if: ${{ !cancelled() && needs.pion-unit.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.build-linux.result) && contains(fromJSON('["success","skipped"]'), needs.gate-natives.result) && needs.pion-unit.outputs.gate_w8_sessions_1 == 'true' }}
+    if: ${{ !cancelled() && needs.pion-unit.result == 'success' && (needs.build-linux.result == 'success' || (needs.build-linux.result == 'skipped' && needs.pion-unit.outputs.run_build_linux != 'true')) && contains(fromJSON('["success","skipped"]'), needs.gate-natives.result) && needs.pion-unit.outputs.gate_w8_sessions_1 == 'true' }}
     steps:
       - name: Record job start time
         run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
@@ -1662,7 +1690,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     needs: [pion-unit, build-linux, gate-natives]
-    if: ${{ !cancelled() && needs.pion-unit.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.build-linux.result) && contains(fromJSON('["success","skipped"]'), needs.gate-natives.result) && needs.pion-unit.outputs.gate_w7_w8_sessions == 'true' }}
+    if: ${{ !cancelled() && needs.pion-unit.result == 'success' && (needs.build-linux.result == 'success' || (needs.build-linux.result == 'skipped' && needs.pion-unit.outputs.run_build_linux != 'true')) && contains(fromJSON('["success","skipped"]'), needs.gate-natives.result) && needs.pion-unit.outputs.gate_w7_w8_sessions == 'true' }}
     steps:
       - name: Record job start time
         run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
@@ -1793,7 +1821,8 @@ jobs:
             station/test/live-locate-hints.test.ts \
             station/test/remote-run-bounded.test.ts \
             station/test/remote-task-workspace.test.ts \
-            station/test/remote-run-index.test.ts 2>&1)"; then
+            station/test/remote-run-index.test.ts \
+            pion/station-host/tests/e2e/mb-runtime-timeline-golden-parity.test.ts 2>&1)"; then
             printf '%s\n' "$OUT"
             exit 1
           fi
@@ -1839,7 +1868,8 @@ jobs:
             station/test/jobs.test.ts \
             station/test/jobs-logs.test.ts \
             station/test/jobs-main-thread.test.ts \
-            station/test/jobs-tools.test.ts 2>&1)"; then
+            station/test/jobs-tools.test.ts \
+            pion/station-host/tests/e2e/mb-dirsync-parity.test.ts 2>&1)"; then
             printf '%s\n' "$OUT"
             exit 1
           fi

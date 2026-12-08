@@ -1290,8 +1290,8 @@ pub fn open_device(core : Core, here : Here, station : String, id : String, from
         }
       }, loc="src/sfapp/settings/devices.pion@stillfail")
       sf::panel_row_node(g, fn() { sf::t("web-pages.devices.label.target") }, fn() {
-        ui::clipboard_set(text(signals::untracked(d), "target"))
-        (core.say)(sf::t("common.copied"))
+        // (said copied only where the system took it, else that it could not be)
+        ui::clipboard_set_then(text(signals::untracked(d), "target"), fn(ok : Bool) { (core.say)(sf::t(if ok { "common.copied" } else { "common.copyFailed" })) })
       }, note=fn() {
         text(d(), "target") +
         (match field(d(), "baud") {

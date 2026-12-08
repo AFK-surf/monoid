@@ -171,9 +171,12 @@ fn topic_policy_known(name : String, _params : codec::Json) -> Bool {
     "screenCard" => true
     "terminalCard" => true
     "lockDraft" => true
+    "lockLive" => true
     "lockPrompts" => true
     "vaults" => true
     "passwords" => true
+    "plugins" => true
+    "plugin" => true
     "vaultItems" => true
     "driveTransfers" => true
     "driveBrowse" => true
@@ -197,7 +200,7 @@ pub fn topic_policy_device_global(name : String) -> Bool {
 /// Whether `(name, params)` is an unconditional `sensitive` topic (never kept, shown stale, or reused across auth boundaries).
 pub fn topic_policy_sensitive(name : String, params : codec::Json) -> Bool {
   match name {
-    "accounts" | "machineLogins" | "machineLogin" | "machineLoginScreen" | "loginSessions" | "admin" | "adminList" | "adminItem" | "adminOverview" | "adminRelays" | "adminHubLoad" | "adminClientMetrics" | "rigs" | "devices" | "slackTokens" | "lock" | "joinable" | "memberships" | "lockDraft" | "lockPrompts" | "vaults" | "passwords" | "vaultItems" | "vaultUses" => true
+    "accounts" | "machineLogins" | "machineLogin" | "machineLoginScreen" | "loginSessions" | "admin" | "adminList" | "adminItem" | "adminOverview" | "adminRelays" | "adminHubLoad" | "adminClientMetrics" | "rigs" | "devices" | "slackTokens" | "lock" | "joinable" | "memberships" | "lockDraft" | "lockPrompts" | "vaults" | "passwords" | "plugins" | "plugin" | "vaultItems" | "vaultUses" => true
     "stationPart" =>
     match topic_policy_param_str(params, "part") {
       Some("machineLogins") | Some("logins") => true

@@ -73,7 +73,7 @@ fn spooled(root : String, f : station_sys::ReadOnlyFile) -> Option[host_mesh::Sp
 fn hand(w : World, a : String, b : String, cut : String, again : Bool) -> Result[Unit,String] {
   let base_holds = host_runtime::update_holds_count()
   let mut saw_active_hold = false
-  let ins = host_upkeep::HandIns::{data:b,here:"B",home:"w1",lang:host_upkeep::config_lang(w,b),shown:fn(_ : Array[String]) -> Unit { () },hold:fn(_ : String) -> Bool { true },release:fn(_ : String) -> Unit { () },machines:fn() -> Map[String,Bool] { MACHINE.snapshot(w) },update_holds:Mutex::new(Map::new())}
+  let ins = host_upkeep::HandIns::{data:b,here:"B",home:"w1",lang:host_upkeep::config_lang(w,b),shown:fn(_ : Array[String]) -> Unit { () },hold:fn(_ : String) -> Bool { true },release:fn(_ : String) -> Unit { () },machines:fn() -> Map[String,Bool] { MACHINE.snapshot(w) },update_holds:Mutex::new(Map::new()),in_index:Mutex::new(host_upkeep::HandInIndex::new()),stop:host_runtime::CancelToken::new()}
   let hooks = host_upkeep::HandoverHooks::{hold:fn(_ : String) -> Bool { true },release:fn(_ : String) -> Unit { () },release_stopped:fn(_ : String) -> Unit { () },changed:fn(_ : Array[String]) -> Unit { () }}
   let o = host_upkeep::HandOut::{data:a,here:"A",home:"w1",id:"h-contract",to:"B",to_name:"beta",ws:"w1",keys:[KEY],lang:host_upkeep::config_lang(w,a),stopped_for:"",no_history:false}
   let r = host_upkeep::hand_over(w,o,hooks,fn(req : base_codec::Json, bytes : Option[String]) -> Result[base_codec::Json,String] {
@@ -104,6 +104,7 @@ pub fn handover_case(w : World, root : String, case : String) -> Result[Unit,Str
   if case == "w7b-handover-history" { return w7b_handover_history_case(w,root) }
   if case == "w7b-handover-conversation" { return w7b_handover_conversation_case(w,root) }
   if case == "w7b-handover-flush" { return w7b_handover_flush_case(w,root) }
+  if case == "w5-handover-parity" { return w5_handover_parity_case(w,a,b,root) }
   if case == "move-accounts-machines" {
     // (a plan asking after this machine's Claude Code and Codex logins at once: one reading of both, both mapped)
     fs_write(w,b + "/config.json","{\"language\":\"en\",\"profiles\":[{\"id\":\"mc\",\"runtime\":\"claude\",\"machine\":true},{\"id\":\"mx\",\"runtime\":\"codex\",\"machine\":true}]}")?
@@ -254,7 +255,7 @@ pub fn handover_case(w : World, root : String, case : String) -> Result[Unit,Str
     return nothing_there()
   }
   if case == "forged" {
-    let ins = host_upkeep::HandIns::{data:b,here:"B",home:"w1",lang:host_upkeep::config_lang(w,b),shown:fn(_ : Array[String]) -> Unit { () },hold:fn(_ : String) -> Bool { true },release:fn(_ : String) -> Unit { () },machines:fn() -> Map[String,Bool] { MACHINE.snapshot(w) },update_holds:Mutex::new(Map::new())}
+    let ins = host_upkeep::HandIns::{data:b,here:"B",home:"w1",lang:host_upkeep::config_lang(w,b),shown:fn(_ : Array[String]) -> Unit { () },hold:fn(_ : String) -> Bool { true },release:fn(_ : String) -> Unit { () },machines:fn() -> Map[String,Bool] { MACHINE.snapshot(w) },update_holds:Mutex::new(Map::new()),in_index:Mutex::new(host_upkeep::HandInIndex::new()),stop:host_runtime::CancelToken::new()}
     let begin = "{\"method\":\"handover.begin\",\"workspace\":\"w1\",\"origin\":\"A\",\"id\":\"h-x\",\"keys\":[\"" + KEY + "\"],\"accounts\":{}}"
     debug_assert(ins.answer_from(w,"A","w2",begin,None).is_err(),"a workspace the mesh did not admit it in")
     debug_assert(ins.answer_from(w,"C","w1",begin,None).is_err(),"another station's name in its body")
@@ -297,7 +298,7 @@ pub fn handover_case(w : World, root : String, case : String) -> Result[Unit,Str
     debug_assert(ins.answer_from(w,"C","w1",other,None).is_err(),"another station's hand-over")
     return Ok(())
   }
-  let ins = host_upkeep::HandIns::{data:b,here:"B",home:"w1",lang:host_upkeep::config_lang(w,b),shown:fn(_ : Array[String]) -> Unit { () },hold:fn(_ : String) -> Bool { true },release:fn(_ : String) -> Unit { () },machines:fn() -> Map[String,Bool] { MACHINE.snapshot(w) },update_holds:Mutex::new(Map::new())}
+  let ins = host_upkeep::HandIns::{data:b,here:"B",home:"w1",lang:host_upkeep::config_lang(w,b),shown:fn(_ : Array[String]) -> Unit { () },hold:fn(_ : String) -> Bool { true },release:fn(_ : String) -> Unit { () },machines:fn() -> Map[String,Bool] { MACHINE.snapshot(w) },update_holds:Mutex::new(Map::new()),in_index:Mutex::new(host_upkeep::HandInIndex::new()),stop:host_runtime::CancelToken::new()}
   let ask_b = fn(id : String, rest : String) -> String { "{\"workspace\":\"w1\",\"origin\":\"A\",\"id\":\"" + id + "\"," + rest + "}" }
   let begin_of = fn(id : String) -> String { ask_b(id,"\"method\":\"handover.begin\",\"keys\":[\"" + KEY + "\"],\"accounts\":{}") }
   if case == "exclusive" {
@@ -392,6 +393,33 @@ pub fn handover_case(w : World, root : String, case : String) -> Result[Unit,Str
     debug_assert(ins.answer_from(w,"A","w1",ask_b("h-contract","\"method\":\"handover.held\""),None).is_err(),"a record of no shape is an error")
     return Ok(())
   }
+  if case == "cloud-archived" {
+    // (its conversation in its cloud archive, no archive this station reads now: not handed over, nor started)
+    match sql_db::Db::attach(a + "/stillfail.db") {
+      Ok(db) => {
+        let _ = db.exec("UPDATE sessions SET cloud_evicted_at = 5 WHERE key = '" + KEY + "'; UPDATE threads SET cloud_evicted_at = 5")
+        db.close()
+      }
+      Err(e) => return Err(e.message)
+    }
+    debug_assert(host_upkeep::cloud_away(a,[KEY]),"its conversation is away")
+    debug_assert(!host_upkeep::cloud_away(b,[KEY]),"none there")
+    let hooks = host_upkeep::HandoverHooks::{hold:fn(_ : String) -> Bool { true },release:fn(_ : String) -> Unit { () },release_stopped:fn(_ : String) -> Unit { () },changed:fn(_ : Array[String]) -> Unit { () }}
+    let o = host_upkeep::HandOut::{data:a,here:"A",home:"w1",id:"h-cloud",to:"B",to_name:"beta",ws:"w1",keys:[KEY],lang:host_upkeep::config_lang(w,a),stopped_for:"",no_history:false}
+    let asked : Array[String] = []
+    let r = host_upkeep::hand_over(w,o,hooks,fn(req : base_codec::Json, _bytes : Option[String]) -> Result[base_codec::Json,String] {
+      asked.push(base_codec::json_stringify(req))
+      Err("not asked")
+    },fn(_req : base_codec::Json, _f : station_sys::ReadOnlyFile) -> Result[base_codec::Json,String] { Err("not asked") })
+    match r { Ok(_) => return Err("handed over from a cloud archive this station does not read"); Err(e) => debug_assert(e.contains("cloud archive"),e) }
+    debug_assert(asked.length() == 0,"nothing asked of the other station")
+    debug_assert(said(one(a,"SELECT cloud_evicted_at v FROM sessions WHERE key=?1")) == "5","here as it was")
+    match host_upkeep::restore_session(w,host_runtime::CancelToken::new(),a,KEY) {
+      Ok(_) => return Err("started without what it ran by")
+      Err(e) => debug_assert(e.contains("cloud archive"),e)
+    }
+    return Ok(())
+  }
   if case == "letter-race" {
     // (the other takes no letters; one comes as it goes, after its rows were sent: it stays here, nothing of it there)
     let hooks = host_upkeep::HandoverHooks::{hold:fn(_ : String) -> Bool { true },release:fn(_ : String) -> Unit { () },release_stopped:fn(_ : String) -> Unit { () },changed:fn(_ : Array[String]) -> Unit { () }}
@@ -475,7 +503,7 @@ pub fn handover_case(w : World, root : String, case : String) -> Result[Unit,Str
     // (removed where it went; moved back, it does not come back from what was left here)
     let _ = fs_remove(w,b + "/sessions/chat/c-1/workspace/notes.md")
     fs_write(w,b + "/sessions/chat/c-1/workspace/new.md","made there\n")?
-    let ins_a = host_upkeep::HandIns::{data:a,here:"A",home:"w1",lang:host_upkeep::config_lang(w,a),shown:fn(_ : Array[String]) -> Unit { () },hold:fn(_ : String) -> Bool { true },release:fn(_ : String) -> Unit { () },machines:fn() -> Map[String,Bool] { MACHINE.snapshot(w) },update_holds:Mutex::new(Map::new())}
+    let ins_a = host_upkeep::HandIns::{data:a,here:"A",home:"w1",lang:host_upkeep::config_lang(w,a),shown:fn(_ : Array[String]) -> Unit { () },hold:fn(_ : String) -> Bool { true },release:fn(_ : String) -> Unit { () },machines:fn() -> Map[String,Bool] { MACHINE.snapshot(w) },update_holds:Mutex::new(Map::new()),in_index:Mutex::new(host_upkeep::HandInIndex::new()),stop:host_runtime::CancelToken::new()}
     let hooks = host_upkeep::HandoverHooks::{hold:fn(_ : String) -> Bool { true },release:fn(_ : String) -> Unit { () },release_stopped:fn(_ : String) -> Unit { () },changed:fn(_ : Array[String]) -> Unit { () }}
     let o = host_upkeep::HandOut::{data:b,here:"B",home:"w1",id:"h-back",to:"A",to_name:"alpha",ws:"w1",keys:[KEY],lang:host_upkeep::config_lang(w,b),stopped_for:"",no_history:false}
     host_upkeep::hand_over(w,o,hooks,fn(req : base_codec::Json, bytes : Option[String]) -> Result[base_codec::Json,String] { ins_a.answer_from(w,"B","w1",base_codec::json_stringify(req),bytes) },fn(req : base_codec::Json, f : station_sys::ReadOnlyFile) -> Result[base_codec::Json,String] {
@@ -607,6 +635,8 @@ pub fn handover_case(w : World, root : String, case : String) -> Result[Unit,Str
       release:fn(_ : String) -> Unit { releases = releases + 1; held = false },
       machines:fn() -> Map[String,Bool] { MACHINE.snapshot(w) },
       update_holds:Mutex::new(Map::new()),
+      in_index:Mutex::new(host_upkeep::HandInIndex::new()),
+      stop:host_runtime::CancelToken::new(),
     }
     // First show acquires HoldStopped BEFORE writing stopped.log, commits DB, writes meta=shown.
     debug_assert(ins_idem.answer_from(w,"A","w1",ask_b(id,"\"method\":\"handover.show\",\"sends\":[]"),None).is_ok(),"first show ok")
@@ -622,6 +652,8 @@ pub fn handover_case(w : World, root : String, case : String) -> Result[Unit,Str
       release:fn(_ : String) -> Unit { releases = releases + 1 },
       machines:fn() -> Map[String,Bool] { MACHINE.snapshot(w) },
       update_holds:Mutex::new(Map::new()),
+      in_index:Mutex::new(host_upkeep::HandInIndex::new()),
+      stop:host_runtime::CancelToken::new(),
     }
     debug_assert(ins_fail.answer_from(w,"A","w1",ask_b(id,"\"method\":\"handover.show\",\"sends\":[]"),None).is_err(),"non-reentrant hold fails")
     debug_assert(releases == 0 && host_upkeep::arrived_stopped(b).length() == 1,"stopped.log and hold preserved after DB commit")

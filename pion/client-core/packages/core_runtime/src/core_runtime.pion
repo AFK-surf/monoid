@@ -42,6 +42,15 @@ fn ptr_to_string(p : Ptr, n : Int64) -> String {
 }
 
 fn emit_wire(json_text : String, payload : Option[Bytes] = None) -> Unit {
+  // (what another account's slot says to its shadow of a topic of every account's is never the app's: the primary's
+  // subscriptions to it said again whole, `slot_peers.pion`)
+  match shadow_frame(json_text) {
+    Some(name) => {
+      shadow_said(name)
+      return
+    }
+    None => ()
+  }
   let jb = json_text.to_bytes()
   let jptr = bytes_data_ptr(jb)
   let jlen = jb.length().to_int64()
@@ -170,10 +179,13 @@ pub extern "C" fn pion_core_runtime_send(
     }
   }
   let json_text = ptr_to_string(json, len)
-  let payload = if !ptr_is_null(bytes) && blen > 0.to_int64() {
+  // (bytes beside it, none of them too: an empty file's, `hostBytes: [0, 0]`; NULL alone is none)
+  let payload = if ptr_is_null(bytes) {
+    None
+  } else if blen > 0.to_int64() {
     Some(bytes_from_ptr(bytes, blen.to_int()))
   } else {
-    None
+    Some(Bytes::new(0))
   }
   let raw = match base_codec::json_parse(json_text) {
     base_codec::JsonParseResult::Err(_) => return

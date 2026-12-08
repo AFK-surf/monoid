@@ -1,5 +1,6 @@
 // Agent tool example: reads and comments on issue-tracker items over HTTPS, with the API key
-// injected by the host (`secretRef: "api_token"`; the plugin never holds it) and a KV cache.
+// injected by the host (`secretRef: "api_token"`; the plugin never holds it). What a member's key
+// reads is never kept in the workspace's KV, which every member's calls share.
 // The endpoint is illustrative. Every step is Sans-IO: each handler returns effects and is
 // resumed with their results, so it runs the same under a real host and the test harness.
 
@@ -7,7 +8,6 @@ import "plugin_proto" as proto
 import "plugin_sdk" as sdk
 
 pub let API : String = "https://api.linear.app/v1/issues/"
-pub let CACHE_MS : Int64 = 60000L
 
 /// Issue keys look like `ENG-123`.
 pub fn is_issue_key(s : String) -> Bool {
@@ -46,8 +46,8 @@ fn call(ctx : sdk::Ctx, tool : String, args : proto::Json) -> proto::InvokeResul
   }
   let fx = sdk::effects()
   if tool == "linear_get_issue" {
-    let _ = fx.kv_get("issue:" + key)
-    return fx.then("lookup:" + key)
+    let _ = fx.get(API + key, "api_token")
+    return fx.then("fetch:" + key)
   }
   if tool == "linear_comment" {
     let body = proto::jstr_or(args, "body", "")
@@ -68,22 +68,6 @@ fn resume(ctx : sdk::Ctx, state : String, results : Array[proto::AsyncResult]) -
   }
   let step = state.slice(0, colon)
   let key = state.slice(colon + 1, state.length())
-  if step == "lookup" {
-    match sdk::kv_result(results, 1L) {
-      Some(Some(cached)) =>
-      match proto::parse_json(cached) {
-        Ok(c) =>
-        if ctx.now_ms - proto::jint_or(c, "at", 0L) < CACHE_MS {
-          return sdk::done(proto::obj([("issue", proto::jget(c, "issue").unwrap_or(proto::Json::Null)), ("cached", proto::Json::Bool(true))]))
-        }
-        Err(_) => ()
-      }
-      _ => ()
-    }
-    let fx = sdk::effects()
-    let _ = fx.get(API + key, "api_token")
-    return fx.then("fetch:" + key)
-  }
   if step == "fetch" {
     match sdk::failure(results, 1L) {
       Some((code, msg)) => return sdk::fail(code, msg)
@@ -92,23 +76,11 @@ fn resume(ctx : sdk::Ctx, state : String, results : Array[proto::AsyncResult]) -
     match sdk::http_result(results, 1L) {
       Some((200, body)) =>
       match proto::parse_json(body) {
-        Ok(raw) => {
-          let view = issue_view(raw, key)
-          let fx = sdk::effects()
-          let entry = proto::obj([("at", proto::Json::Int(ctx.now_ms)), ("issue", view)])
-          let _ = fx.kv_put("issue:" + key, proto::json_text(entry))
-          return fx.then("stored:" + proto::json_text(view))
-        }
+        Ok(raw) => return sdk::done(proto::obj([("issue", issue_view(raw, key))]))
         Err(e) => return sdk::fail("upstream", "unreadable response: " + e)
       }
       Some((status, _)) => return sdk::fail("upstream", "the tracker answered HTTP " + status.to_string())
       None => return sdk::fail("upstream", "no response")
-    }
-  }
-  if step == "stored" {
-    return match proto::parse_json(key) {
-      Ok(view) => sdk::done(proto::obj([("issue", view), ("cached", proto::Json::Bool(false))]))
-      Err(e) => sdk::fail("bad_state", e)
     }
   }
   if step == "comment" {

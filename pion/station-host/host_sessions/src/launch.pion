@@ -109,15 +109,28 @@ fn claude_token(w : World, profile : station_drivers::Profile) -> Result[Option[
   match optional(field(login,"accessToken")) { Some(token) => Ok(Some(token)); None => Err("missing session credential") }
 }
 
-fn setup_token(w : World, home : String) -> Result[Option[String],String] {
+fn setup_token_at(home : String, now_ms : Int64) -> Result[Option[String],String] {
   let path = home + "/.credentials.json"
-  if !fs_exists(w,path) { return Ok(None) }
-  let login = prop(disk_json(w,path)?,"claudeAiOauth")
+  let raw = match station_sys::read_file_strict(path) {
+    Ok(b) => b.to_string()
+    Err(NotFound) => return Ok(None)
+    Err(_) => return Err("cannot read " + path)
+  }
+  let doc = match base_codec::json_parse(raw) { Ok(j) => j; Err(e) => return Err(e) }
+  let login = prop(doc,"claudeAiOauth")
   if field(login,"refreshToken") != "" { return Ok(None) }
-  setup_access(w,login)
+  setup_access_at(now_ms,login)
 }
 
-fn setup_access(w : World,login : base_codec::Json) -> Result[Option[String],String] {
+fn setup_token(w : World, home : String) -> Result[Option[String],String] {
+  setup_token_at(home, clock_now_ms(w))
+}
+
+fn setup_access(w : World, login : base_codec::Json) -> Result[Option[String],String] {
+  setup_access_at(clock_now_ms(w), login)
+}
+
+fn setup_access_at(now_ms : Int64, login : base_codec::Json) -> Result[Option[String],String] {
   match prop(login,"scopes") {
     Arr(scopes) => {
       let mut inference = false
@@ -126,7 +139,7 @@ fn setup_access(w : World,login : base_codec::Json) -> Result[Option[String],Str
     }
     _ => return Ok(None)
   }
-  match prop(login,"expiresAt") { Num(n,_) if n > clock_now_ms(w).to_double() => (); _ => return Err("session credential expired") }
+  match prop(login,"expiresAt") { Num(n,_) if n > now_ms.to_double() => (); _ => return Err("session credential expired") }
   match optional(field(login,"accessToken")) { Some(token) => Ok(Some(token)); None => Err("missing session credential") }
 }
 
@@ -134,9 +147,20 @@ fn program_on_path(w : World, prog : String) -> Bool {
   host_upkeep::program_on_path_for_os(env_get(w, "PATH").unwrap_or(""), prog, station_sys::os_name())
 }
 
-/// Checks `spec.program` against `base_path` plus any installed station-owned Node bins (`<data>/node/node-v*`)
-/// behind system PATH, and appends those bins to `spec.env`'s `PATH` so the spawned runtime process finds both
-/// its command and its Node (`station/src/updates/updates.ts` `putOwnNodes` / `putOwnNodesSoon`).
+fn spec_env_path(env : Array[(String, String)], base_path : String, os : String) -> String {
+  let mut found = base_path
+  for entry in env {
+    let is_path = if os == "win32" { station_common::ascii_lower(entry.0) == "path" } else { entry.0 == "PATH" }
+    if is_path {
+      found = entry.1
+    }
+  }
+  found
+}
+
+/// Checks `spec.program` against `spec.env`'s `PATH` (or `base_path`) plus any installed station-owned Node bins
+/// (`<data>/node/node-v*`) behind system PATH, and appends those bins to `spec.env`'s `PATH` so the spawned runtime
+/// process finds both its command and its Node (`station/src/updates/updates.ts` `putOwnNodes` / `putOwnNodesSoon`).
 fn apply_own_node_path_to_launch(
   spec : station_drivers::DriverLaunchSpec,
   runtime : String,
@@ -145,7 +169,8 @@ fn apply_own_node_path_to_launch(
   os : String,
   arch : String,
 ) -> Result[Unit, String] {
-  let effective_path = host_upkeep::path_with_own_nodes_for(base_path, data, os, arch)
+  let path_for_check = spec_env_path(spec.env, base_path, os)
+  let effective_path = host_upkeep::path_with_own_nodes_for(path_for_check, data, os, arch)
   if !host_upkeep::program_on_path_for_os(effective_path, spec.program, os) {
     return Err(missing_runtime_error(runtime, spec.program))
   }
@@ -318,12 +343,15 @@ fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, 
   let external = if lent.is_some() { lent } else if runtime == "claude" { claude_token(w,profile)? } else { None }
   let cwd = resolve_session_cwd(db,data,row,home)?
   let skey = text_column(row,"key")
-  let opts = station_drivers::OpenOptions::new(skey,profile,cwd,"http://127.0.0.1:"+port.to_string()+"/mcp",text_column(row,"token"),env_get(w,"HOME").unwrap_or(""),fn(p : String) -> Bool { fs_exists(w,p) },fn() -> String { new_id(w) })
+  // (an external user's chat through a plugin's connect runs with no shell or file tool, on Claude Code alone, and is
+  // given no skills: plugin_external.pion)
+  let no_local = is_external_plugin_session(db, skey)
+  let opts = station_drivers::OpenOptions::{ ..station_drivers::OpenOptions::new(skey,profile,cwd,"http://127.0.0.1:"+port.to_string()+"/mcp",text_column(row,"token"),env_get(w,"HOME").unwrap_or(""),fn(p : String) -> Bool { fs_exists(w,p) },fn() -> String { new_id(w) }), no_local_tools: no_local }
   let instructions = launch_instructions(db, data, row, cwd, home, site)?
   let fast = match row.get("fast") { Some(Num(n,_)) => Some(n != 0.0); _ => None }
   // (its workspace's skills, linked where the runtime reads them: none for a session opened in a folder of its own,
   // actor.ts `openOptions`)
-  let skills = launch_workspace_skills(data, row, home)?
+  let skills = if no_local { None } else { launch_workspace_skills(data, row, home)? }
   if instructions != "" && runtime == "claude" {
     let inst_path = station_drivers::claude_instructions_file_path(profile.home, skey, "/")
     let _ = station_sys::mkdir_p(profile.home + "/stillfail")
@@ -333,7 +361,7 @@ fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, 
   }
   let node_exec = match env_get(w, "STILLFAIL_NODE") { Some(p) if p.trim() != "" => p.trim(); _ => "node" }
   let agent_env = agent_env_of(disk_json(w, data + "/config.json").unwrap_or(base_codec::json_null()))
-  let agy_proxy_bin = agy_proxy_eligible(w, data, assets, opts.sep, profile, agent_env, opts.text_only, opts.probe)
+  let agy_proxy_bin = agy_proxy_eligible(w, data, assets, opts.sep, profile, agent_env, opts.text_only || opts.no_local_tools, opts.probe)
   let agy_proxy = agy_proxy_bin.is_some()
   let sdk_dir = match runtime {
     "cursor" => find_cursor_sdk(w, data)
@@ -378,7 +406,7 @@ fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, 
     apply_own_node_path_to_launch(spec, runtime, base_path, data, os, arch)?
   }
   if (kind is station_drivers::RuntimeKind::Agy) && spec.program != "agy" {
-    let effective_path = host_upkeep::path_with_own_nodes_for(base_path, data, os, arch)
+    let effective_path = host_upkeep::path_with_own_nodes_for(spec_env_path(spec.env, base_path, os), data, os, arch)
     if !host_upkeep::program_on_path_for_os(effective_path, "agy", os) {
       return Err(missing_runtime_error(runtime, "agy"))
     }
@@ -425,6 +453,10 @@ fn build_planned_launch_spec(
     Some(m) => catalog_sees_images_for(data, m)
     None => None
   }
+  let context_cap : Option[Int] = match row.get("context") {
+    Some(Num(n, _)) if n > 0.0 => Some(n.to_int())
+    _ => None
+  }
   station_drivers::build_driver_launch(
     kind,
     station_drivers::OpenOptions::{
@@ -444,6 +476,7 @@ fn build_planned_launch_spec(
       effort: optional(text_column(row, "effort")),
       fast: fast,
       speed: optional(text_column(row, "speed")),
+      context: context_cap,
       resume: resume_opt,
       hermes_header_line: hermes_header(profile.home, text_column(row, "runtime"), resume_opt),
       external_token: external,
@@ -460,7 +493,8 @@ fn launch_workspace_skills(data : String, row : Map[String, base_codec::Json], h
 }
 
 // A session continued from a terminal keeps its original prompt until its context is cleared (actor.ts).
-fn launch_instructions(db : sql_db::Db, data : String, row : Map[String, base_codec::Json], cwd : String, home : Option[String], site : String) -> Result[String, String] {
+// When `for_continued` is true, builds the full station instructions wrapped in `continued_here(...)` on its first turn.
+fn launch_instructions(db : sql_db::Db, data : String, row : Map[String, base_codec::Json], cwd : String, home : Option[String], site : String, for_continued~ : Bool = false) -> Result[String, String] {
   let key = text_column(row, "key")
   let channel = if key.starts_with("channel:") {
     db.first("SELECT outbound_mode, system_instructions FROM cloud_channel_sessions WHERE chat_key=? LIMIT 1", [base_codec::json_str(key)]).unwrap_or(None)
@@ -468,7 +502,7 @@ fn launch_instructions(db : sql_db::Db, data : String, row : Map[String, base_co
   let extra = match channel { Some(r) => text_column(r, "system_instructions").trim(); None => "" }
   let isolated = match channel { Some(r) => text_column(r, "outbound_mode") == "mcp_only"; None => false }
   let project = optional(text_column(row, "cwd"))
-  if !isolated && project.is_some() && !terminal_context_cleared(db, row) { return Ok(extra) }
+  if !for_continued && !isolated && project.is_some() && !terminal_context_cleared(db, row) { return Ok(extra) }
   let own_name = match station_sys::read_file_strict(data + "/mesh/cloud.json") {
     Ok(b) => match base_codec::json_parse(b.to_string()) {
       Ok(c) => { let n = field(c, "name").trim(); if n != "" { n } else { station_sys::hostname() } }
@@ -487,7 +521,8 @@ fn launch_instructions(db : sql_db::Db, data : String, row : Map[String, base_co
   let person = if comma.is_some() { "" } else { session_person(db, row) }
   // When a session specifies an explicit workspace but the station's home workspace is unknown (`home` is `None`),
   // never fall back to the station's default agent home or leak its MEMORY/machine/person instructions.
-  let (mem_path, memory) = if workspace.is_some() && home.is_none() {
+  // (nor the workspace's memory, a station's or a person's, to an external user's chat: plugin_external.pion)
+  let (mem_path, memory) = if (workspace.is_some() && home.is_none()) || is_external_plugin_session(db, key) {
     ("", "")
   } else {
     let agent = station_sessions::workspace_agent_home_path(agent_root(data)?, workspace, home)?
@@ -508,11 +543,22 @@ fn launch_instructions(db : sql_db::Db, data : String, row : Map[String, base_co
 // Whom a session works for (actor.ts `personOf`): its starter's email, a platform starter's as the station knows it.
 fn session_person(db : sql_db::Db, row : Map[String, base_codec::Json]) -> String {
   let creator = text_column(row, "created_by").trim()
-  if !creator.starts_with("slack:") { return creator }
-  match db.first("SELECT email_lower FROM session_creators WHERE session_key=? LIMIT 1", [sql_db::row_val(row, "key")]) {
-    Ok(Some(r)) => text_column(r, "email_lower")
-    _ => ""
+  // (an external user's chat through a plugin's connect works for no member: plugin_external.pion)
+  if jscase::lower(creator).starts_with("plugin:") || is_external_plugin_session(db, text_column(row, "key")) {
+    return ""
   }
+  let candidate = if !creator.starts_with("slack:") {
+    creator
+  } else {
+    match db.first("SELECT email_lower FROM session_creators WHERE session_key=? LIMIT 1", [sql_db::row_val(row, "key")]) {
+      Ok(Some(r)) => {
+        let from_db = text_column(r, "email_lower").trim()
+        if from_db != "" { from_db } else { remote_meta_starter_email_cached(creator).unwrap_or("") }
+      }
+      _ => remote_meta_starter_email_cached(creator).unwrap_or("")
+    }
+  }
+  if station_drivers::person_tag(candidate) == "" { "" } else { jscase::lower(candidate) }
 }
 
 // The Git commit identity the session's member set for its workspace (ops/git-identity.ts

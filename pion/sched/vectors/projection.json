@@ -13465,6 +13465,2811 @@
           "fairShare": null
         }
       }
+    },
+    {
+      "id": "open-models-bucket-that-disabled-the-model-never-spills-capacity",
+      "description": "The edge station's one bucket lists no models and says disabledModels (given out of order, one twice): the world says them in order, once each. Full at 8 of 8, it is refused for the model asked (MODEL_UNSUPPORTED), never for its sessions, so a rule that spills over on capacity alone refuses the chat.",
+      "input": {
+        "stations": [
+          {
+            "id": "station-edge-1",
+            "here": false,
+            "online": true,
+            "offline": null,
+            "unanswered": null,
+            "mode": "full",
+            "rig": null,
+            "acceptAutoChats": true,
+            "os": "linux",
+            "arch": "x64",
+            "pressure": "normal",
+            "inflight": 0,
+            "load": {
+              "cpus": 8,
+              "loadAvg": [
+                0.5,
+                0.75,
+                1
+              ],
+              "memory": {
+                "totalBytes": 17179869184,
+                "availableBytes": 8589934592
+              },
+              "disk": {
+                "freeBytes": 214748364800
+              },
+              "running": {
+                "remoteTasks": 0,
+                "jobs": 0,
+                "services": 0,
+                "turns": 1
+              }
+            },
+            "scheduling": {
+              "labels": {
+                "pool": "edge"
+              },
+              "egressGroup": "edge-a",
+              "taskCpuSlots": 8,
+              "taints": [
+                {
+                  "key": "egress",
+                  "value": "edge-only",
+                  "effect": "NoSchedule"
+                }
+              ],
+              "accountSummary": [
+                {
+                  "runtime": "codex",
+                  "billing": "prepaid",
+                  "egressGroup": "edge-a",
+                  "usableCount": 1,
+                  "maxConcurrent": 8,
+                  "activeSessions": 8,
+                  "disabledModels": [
+                    "gpt-6.2-astra",
+                    "gpt-6.1-mini",
+                    "gpt-6.2-astra"
+                  ]
+                }
+              ]
+            }
+          },
+          {
+            "id": "station-gen-1",
+            "here": false,
+            "online": true,
+            "offline": null,
+            "unanswered": null,
+            "mode": "full",
+            "rig": null,
+            "acceptAutoChats": true,
+            "os": "linux",
+            "arch": "x64",
+            "pressure": "normal",
+            "inflight": 0,
+            "load": {
+              "cpus": 8,
+              "loadAvg": [
+                0.5,
+                0.75,
+                1
+              ],
+              "memory": {
+                "totalBytes": 17179869184,
+                "availableBytes": 8589934592
+              },
+              "disk": {
+                "freeBytes": 214748364800
+              },
+              "running": {
+                "remoteTasks": 0,
+                "jobs": 0,
+                "services": 0,
+                "turns": 2
+              }
+            },
+            "scheduling": {
+              "labels": {
+                "pool": "general"
+              },
+              "egressGroup": "general",
+              "taskCpuSlots": 8,
+              "accountSummary": [
+                {
+                  "runtime": "codex",
+                  "billing": "prepaid",
+                  "egressGroup": "general",
+                  "usableCount": 1,
+                  "maxConcurrent": 8,
+                  "activeSessions": 0,
+                  "models": [
+                    "gpt-6.2-astra"
+                  ],
+                  "labels": {
+                    "pool": "general"
+                  },
+                  "taints": [],
+                  "priority": 100
+                }
+              ]
+            }
+          }
+        ],
+        "accounts": [],
+        "requestRuntime": "codex",
+        "allowLegacyFallback": true
+      },
+      "policy": {
+        "version": 1,
+        "pools": [
+          {
+            "name": "edge",
+            "labels": {
+              "pool": "edge"
+            }
+          },
+          {
+            "name": "general",
+            "labels": {
+              "pool": "general"
+            }
+          }
+        ],
+        "rules": [
+          {
+            "id": "edge-connect",
+            "match": {
+              "kind": "chat_placement",
+              "connectId": "edge-connect"
+            },
+            "tolerations": [
+              "egress=edge-only"
+            ],
+            "tiers": [
+              {
+                "name": "primary",
+                "pool": "edge"
+              },
+              {
+                "name": "general",
+                "pool": "general"
+              }
+            ],
+            "spilloverOn": [
+              "capacity"
+            ]
+          }
+        ]
+      },
+      "request": {
+        "kind": "chat_placement",
+        "source": "connect",
+        "connectId": "edge-connect",
+        "key": "thread-1",
+        "channel": "room-1",
+        "runtime": "codex",
+        "model": "gpt-6.2-astra"
+      },
+      "nowMs": 1796600000000,
+      "assert": [
+        {
+          "path": "world.accounts.0.disabledModels.0",
+          "eq": "gpt-6.1-mini"
+        },
+        {
+          "path": "world.accounts.0.disabledModels.1",
+          "eq": "gpt-6.2-astra"
+        },
+        {
+          "path": "world.accounts.0.disabledModels.*",
+          "count": 2
+        },
+        {
+          "path": "world.accounts.1.disabledModels",
+          "count": 0
+        },
+        {
+          "path": "result.trace.filteredOut.*.code",
+          "has": "MODEL_UNSUPPORTED"
+        },
+        {
+          "path": "result.trace.filteredOut.*.code",
+          "lacks": "GLOBAL_CAP_REACHED"
+        },
+        {
+          "path": "result.decision.action",
+          "eq": "reject"
+        },
+        {
+          "path": "result.decision.why",
+          "eq": "no_candidate"
+        }
+      ],
+      "expectedWorld": {
+        "targets": [
+          {
+            "id": "station-edge-1",
+            "kind": "station",
+            "wakeState": "hot",
+            "acceptAutoChats": true,
+            "os": "linux",
+            "arch": "x64",
+            "cpus": 8,
+            "memGiB": 16,
+            "diskGiB": 200,
+            "labels": {
+              "pool": "edge"
+            },
+            "taints": [
+              {
+                "key": "egress",
+                "value": "edge-only",
+                "effect": "NoSchedule"
+              }
+            ],
+            "egressGroup": "edge-a",
+            "capacity": {
+              "cpuSlots": 8
+            },
+            "usage": {
+              "cores": 8,
+              "load5m": 0.75,
+              "turns": 1,
+              "memPressure": "ok"
+            }
+          },
+          {
+            "id": "station-gen-1",
+            "kind": "station",
+            "wakeState": "hot",
+            "acceptAutoChats": true,
+            "os": "linux",
+            "arch": "x64",
+            "cpus": 8,
+            "memGiB": 16,
+            "diskGiB": 200,
+            "labels": {
+              "pool": "general"
+            },
+            "egressGroup": "general",
+            "capacity": {
+              "cpuSlots": 8
+            },
+            "usage": {
+              "cores": 8,
+              "load5m": 0.75,
+              "turns": 2,
+              "memPressure": "ok"
+            }
+          }
+        ],
+        "accounts": [
+          {
+            "id": "summary:station-edge-1:0",
+            "profileId": "summary:station-edge-1:0",
+            "runtime": "codex",
+            "billing": "prepaid",
+            "hostStationId": "station-edge-1",
+            "shareScope": "host",
+            "summary": true,
+            "egressGroup": "edge-a",
+            "disabledModels": [
+              "gpt-6.1-mini",
+              "gpt-6.2-astra"
+            ],
+            "health": {
+              "globalActiveSessions": 8,
+              "maxConcurrentSessions": 8
+            }
+          },
+          {
+            "id": "summary:station-gen-1:0",
+            "profileId": "summary:station-gen-1:0",
+            "runtime": "codex",
+            "billing": "prepaid",
+            "hostStationId": "station-gen-1",
+            "shareScope": "host",
+            "summary": true,
+            "egressGroup": "general",
+            "models": [
+              "gpt-6.2-astra"
+            ],
+            "labels": {
+              "pool": "general"
+            },
+            "taints": [],
+            "priority": 100,
+            "health": {
+              "globalActiveSessions": 0,
+              "maxConcurrentSessions": 8
+            }
+          }
+        ]
+      },
+      "expectedDecision": {
+        "ok": true,
+        "decision": {
+          "action": "reject",
+          "selected": null,
+          "candidates": [],
+          "why": "no_candidate"
+        },
+        "trace": {
+          "matchedRuleId": "edge-connect",
+          "mode": "enforce",
+          "evaluatedTiers": [
+            {
+              "name": "primary",
+              "outcome": "spilled",
+              "spilloverReason": "no_candidate"
+            },
+            {
+              "name": "general",
+              "outcome": "skipped"
+            }
+          ],
+          "filteredOut": [
+            {
+              "targetId": "*",
+              "accountId": "summary:station-edge-1:0",
+              "tier": "primary",
+              "code": "MODEL_UNSUPPORTED",
+              "detail": "summary:station-edge-1:0 does not serve gpt-6.2-astra"
+            },
+            {
+              "targetId": "*",
+              "accountId": null,
+              "tier": "primary",
+              "code": "NO_ACCOUNT",
+              "detail": "no usable account runs codex"
+            }
+          ],
+          "filteredOutTruncated": false,
+          "scored": [],
+          "fairShare": null
+        }
+      }
+    },
+    {
+      "id": "os-arch-words-meet-across-stations",
+      "description": "A Node station says macos/aarch64 and x86_64, a Pion station darwin/arm64, another WINDOWS/AMD64 in its own case: the world says darwin/win32/linux and x64/arm64 alone, so a task asking for macos on aarch64 fits both Macs and refuses the rest for their OS.",
+      "input": {
+        "stations": [
+          {
+            "id": "node-mac-a",
+            "here": false,
+            "online": true,
+            "offline": null,
+            "unanswered": null,
+            "mode": "full",
+            "rig": null,
+            "acceptAutoChats": true,
+            "os": "macos",
+            "arch": "aarch64",
+            "inflight": 0,
+            "load": {
+              "cpus": 8,
+              "loadAvg": [
+                0.5,
+                0.75,
+                1
+              ],
+              "memory": {
+                "totalBytes": 17179869184,
+                "availableBytes": 8589934592
+              },
+              "disk": {
+                "freeBytes": 214748364800
+              },
+              "running": {
+                "remoteTasks": 0,
+                "jobs": 0,
+                "services": 0,
+                "turns": 0
+              }
+            },
+            "scheduling": {
+              "taskCpuSlots": 8,
+              "accountSummary": []
+            }
+          },
+          {
+            "id": "node-mac-b",
+            "here": false,
+            "online": true,
+            "offline": null,
+            "unanswered": null,
+            "mode": "full",
+            "rig": null,
+            "acceptAutoChats": true,
+            "os": "darwin",
+            "arch": "arm64",
+            "inflight": 0,
+            "load": {
+              "cpus": 8,
+              "loadAvg": [
+                0.5,
+                0.75,
+                1
+              ],
+              "memory": {
+                "totalBytes": 17179869184,
+                "availableBytes": 8589934592
+              },
+              "disk": {
+                "freeBytes": 214748364800
+              },
+              "running": {
+                "remoteTasks": 0,
+                "jobs": 0,
+                "services": 0,
+                "turns": 0
+              }
+            },
+            "scheduling": {
+              "taskCpuSlots": 8,
+              "accountSummary": []
+            }
+          },
+          {
+            "id": "node-linux-a",
+            "here": false,
+            "online": true,
+            "offline": null,
+            "unanswered": null,
+            "mode": "full",
+            "rig": null,
+            "acceptAutoChats": true,
+            "os": "linux",
+            "arch": "x86_64",
+            "inflight": 0,
+            "load": {
+              "cpus": 8,
+              "loadAvg": [
+                0.5,
+                0.75,
+                1
+              ],
+              "memory": {
+                "totalBytes": 17179869184,
+                "availableBytes": 8589934592
+              },
+              "disk": {
+                "freeBytes": 214748364800
+              },
+              "running": {
+                "remoteTasks": 0,
+                "jobs": 0,
+                "services": 0,
+                "turns": 0
+              }
+            },
+            "scheduling": {
+              "taskCpuSlots": 8,
+              "accountSummary": []
+            }
+          },
+          {
+            "id": "node-win-a",
+            "here": false,
+            "online": true,
+            "offline": null,
+            "unanswered": null,
+            "mode": "full",
+            "rig": null,
+            "acceptAutoChats": true,
+            "os": "WINDOWS",
+            "arch": "AMD64",
+            "inflight": 0,
+            "load": {
+              "cpus": 8,
+              "loadAvg": [
+                0.5,
+                0.75,
+                1
+              ],
+              "memory": {
+                "totalBytes": 17179869184,
+                "availableBytes": 8589934592
+              },
+              "disk": {
+                "freeBytes": 214748364800
+              },
+              "running": {
+                "remoteTasks": 0,
+                "jobs": 0,
+                "services": 0,
+                "turns": 0
+              }
+            },
+            "scheduling": {
+              "taskCpuSlots": 8,
+              "accountSummary": []
+            }
+          }
+        ],
+        "accounts": [],
+        "allowLegacyFallback": false
+      },
+      "policy": {
+        "version": 1
+      },
+      "request": {
+        "kind": "compute_task",
+        "requester": "lin@example.com",
+        "taskClass": "heavy",
+        "require": {
+          "os": "macos",
+          "arch": "aarch64",
+          "cpus": 2
+        }
+      },
+      "nowMs": 1796600000000,
+      "assert": [
+        {
+          "path": "world.targets.0.os",
+          "eq": "darwin"
+        },
+        {
+          "path": "world.targets.0.arch",
+          "eq": "arm64"
+        },
+        {
+          "path": "world.targets.1.os",
+          "eq": "darwin"
+        },
+        {
+          "path": "world.targets.1.arch",
+          "eq": "arm64"
+        },
+        {
+          "path": "world.targets.2.arch",
+          "eq": "x64"
+        },
+        {
+          "path": "world.targets.3.os",
+          "eq": "win32"
+        },
+        {
+          "path": "world.targets.3.arch",
+          "eq": "x64"
+        },
+        {
+          "path": "result.decision.candidates.*.targetId",
+          "has": "node-mac-a"
+        },
+        {
+          "path": "result.decision.candidates.*.targetId",
+          "has": "node-mac-b"
+        },
+        {
+          "path": "result.decision.candidates.*",
+          "count": 2
+        },
+        {
+          "path": "result.trace.filteredOut.*.code",
+          "has": "REQUIRE_OS"
+        },
+        {
+          "path": "result.trace.filteredOut.*.code",
+          "lacks": "REQUIRE_ARCH"
+        }
+      ],
+      "expectedWorld": {
+        "targets": [
+          {
+            "id": "node-mac-a",
+            "kind": "station",
+            "wakeState": "hot",
+            "acceptAutoChats": true,
+            "os": "darwin",
+            "arch": "arm64",
+            "cpus": 8,
+            "memGiB": 16,
+            "diskGiB": 200,
+            "capacity": {
+              "cpuSlots": 8
+            },
+            "usage": {
+              "cores": 8,
+              "load5m": 0.75,
+              "turns": 0,
+              "memPressure": "ok"
+            }
+          },
+          {
+            "id": "node-mac-b",
+            "kind": "station",
+            "wakeState": "hot",
+            "acceptAutoChats": true,
+            "os": "darwin",
+            "arch": "arm64",
+            "cpus": 8,
+            "memGiB": 16,
+            "diskGiB": 200,
+            "capacity": {
+              "cpuSlots": 8
+            },
+            "usage": {
+              "cores": 8,
+              "load5m": 0.75,
+              "turns": 0,
+              "memPressure": "ok"
+            }
+          },
+          {
+            "id": "node-linux-a",
+            "kind": "station",
+            "wakeState": "hot",
+            "acceptAutoChats": true,
+            "os": "linux",
+            "arch": "x64",
+            "cpus": 8,
+            "memGiB": 16,
+            "diskGiB": 200,
+            "capacity": {
+              "cpuSlots": 8
+            },
+            "usage": {
+              "cores": 8,
+              "load5m": 0.75,
+              "turns": 0,
+              "memPressure": "ok"
+            }
+          },
+          {
+            "id": "node-win-a",
+            "kind": "station",
+            "wakeState": "hot",
+            "acceptAutoChats": true,
+            "os": "win32",
+            "arch": "x64",
+            "cpus": 8,
+            "memGiB": 16,
+            "diskGiB": 200,
+            "capacity": {
+              "cpuSlots": 8
+            },
+            "usage": {
+              "cores": 8,
+              "load5m": 0.75,
+              "turns": 0,
+              "memPressure": "ok"
+            }
+          }
+        ],
+        "accounts": []
+      },
+      "expectedDecision": {
+        "ok": true,
+        "decision": {
+          "action": "admit_now",
+          "selected": {
+            "targetId": "node-mac-a",
+            "accountId": null,
+            "tier": "default",
+            "keptCurrent": false,
+            "needsWakeup": false,
+            "assignedCpus": 2
+          },
+          "candidates": [
+            {
+              "targetId": "node-mac-a",
+              "accountId": null,
+              "tier": "default",
+              "score": 68.2857
+            },
+            {
+              "targetId": "node-mac-b",
+              "accountId": null,
+              "tier": "default",
+              "score": 68.2857
+            }
+          ],
+          "why": null
+        },
+        "trace": {
+          "matchedRuleId": "builtin:compute_task",
+          "mode": "enforce",
+          "evaluatedTiers": [
+            {
+              "name": "default",
+              "outcome": "matched"
+            },
+            {
+              "name": "default-wake",
+              "outcome": "skipped"
+            }
+          ],
+          "filteredOut": [
+            {
+              "targetId": "node-linux-a",
+              "accountId": null,
+              "tier": "default",
+              "code": "REQUIRE_OS",
+              "detail": "needs macos, node-linux-a runs linux"
+            },
+            {
+              "targetId": "node-win-a",
+              "accountId": null,
+              "tier": "default",
+              "code": "REQUIRE_OS",
+              "detail": "needs macos, node-win-a runs win32"
+            }
+          ],
+          "filteredOutTruncated": false,
+          "scored": [
+            {
+              "targetId": "node-mac-a",
+              "accountId": null,
+              "tier": "default",
+              "totalScore": 68.2857,
+              "breakdown": {
+                "cache_affinity": 0,
+                "sticky_station": 0,
+                "prefer_hot_over_sleeping": 30,
+                "least_cpu_slot_ratio": 20,
+                "least_load5m_per_core": 18.2857
+              }
+            },
+            {
+              "targetId": "node-mac-b",
+              "accountId": null,
+              "tier": "default",
+              "totalScore": 68.2857,
+              "breakdown": {
+                "cache_affinity": 0,
+                "sticky_station": 0,
+                "prefer_hot_over_sleeping": 30,
+                "least_cpu_slot_ratio": 20,
+                "least_load5m_per_core": 18.2857
+              }
+            }
+          ],
+          "fairShare": null
+        }
+      }
+    },
+    {
+      "id": "live-task-slots-and-optimistic-holds",
+      "description": "Free task slots as stations say them now: a free count less this placer's own holds (6 - 4), a busy count (8 - 2), a busy count over its slots (none free) with 2.7 tasks queued (3, rounded up), a free count over the CPUs that are its slots (held to 4) with a queue below 0 (0), and holds alone on slots no live count says (4 - 3). A task of 4 slots is refused where fewer are free (a, c, e) and goes where the largest share of slots is free (d, 4 of 4, before b, 6 of 8).",
+      "input": {
+        "stations": [
+          {
+            "id": "node-linux-a",
+            "here": false,
+            "online": true,
+            "offline": null,
+            "unanswered": null,
+            "mode": "full",
+            "rig": null,
+            "acceptAutoChats": true,
+            "os": "linux",
+            "arch": "x64",
+            "inflight": 0,
+            "load": {
+              "cpus": 8,
+              "loadAvg": [
+                0.5,
+                0.75,
+                1
+              ],
+              "memory": {
+                "totalBytes": 17179869184,
+                "availableBytes": 8589934592
+              },
+              "disk": {
+                "freeBytes": 214748364800
+              },
+              "running": {
+                "remoteTasks": 0,
+                "jobs": 0,
+                "services": 0,
+                "turns": 0
+              }
+            },
+            "scheduling": {
+              "taskCpuSlots": 8,
+              "accountSummary": [],
+              "freeCpuSlots": 6
+            },
+            "reservedCpuSlots": 4
+          },
+          {
+            "id": "node-linux-b",
+            "here": false,
+            "online": true,
+            "offline": null,
+            "unanswered": null,
+            "mode": "full",
+            "rig": null,
+            "acceptAutoChats": true,
+            "os": "linux",
+            "arch": "x64",
+            "inflight": 0,
+            "load": {
+              "cpus": 8,
+              "loadAvg": [
+                0.5,
+                0.75,
+                1
+              ],
+              "memory": {
+                "totalBytes": 17179869184,
+                "availableBytes": 8589934592
+              },
+              "disk": {
+                "freeBytes": 214748364800
+              },
+              "running": {
+                "remoteTasks": 0,
+                "jobs": 0,
+                "services": 0,
+                "turns": 0
+              }
+            },
+            "scheduling": {
+              "taskCpuSlots": 8,
+              "accountSummary": [],
+              "busyCpuSlots": 2,
+              "queuedTasks": 0
+            }
+          },
+          {
+            "id": "node-linux-c",
+            "here": false,
+            "online": true,
+            "offline": null,
+            "unanswered": null,
+            "mode": "full",
+            "rig": null,
+            "acceptAutoChats": true,
+            "os": "linux",
+            "arch": "x64",
+            "inflight": 0,
+            "load": {
+              "cpus": 8,
+              "loadAvg": [
+                0.5,
+                0.75,
+                1
+              ],
+              "memory": {
+                "totalBytes": 17179869184,
+                "availableBytes": 8589934592
+              },
+              "disk": {
+                "freeBytes": 214748364800
+              },
+              "running": {
+                "remoteTasks": 0,
+                "jobs": 0,
+                "services": 0,
+                "turns": 0
+              }
+            },
+            "scheduling": {
+              "taskCpuSlots": 8,
+              "accountSummary": [],
+              "busyCpuSlots": 10,
+              "queuedTasks": 2.7
+            }
+          },
+          {
+            "id": "node-linux-d",
+            "here": false,
+            "online": true,
+            "offline": null,
+            "unanswered": null,
+            "mode": "full",
+            "rig": null,
+            "acceptAutoChats": true,
+            "os": "linux",
+            "arch": "x64",
+            "inflight": 0,
+            "load": {
+              "cpus": 4,
+              "loadAvg": [
+                0.5,
+                0.75,
+                1
+              ],
+              "memory": {
+                "totalBytes": 17179869184,
+                "availableBytes": 8589934592
+              },
+              "disk": {
+                "freeBytes": 214748364800
+              },
+              "running": {
+                "remoteTasks": 0,
+                "jobs": 0,
+                "services": 0,
+                "turns": 0
+              }
+            },
+            "scheduling": {
+              "freeCpuSlots": 9,
+              "queuedTasks": -1,
+              "accountSummary": []
+            }
+          },
+          {
+            "id": "node-linux-e",
+            "here": false,
+            "online": true,
+            "offline": null,
+            "unanswered": null,
+            "mode": "full",
+            "rig": null,
+            "acceptAutoChats": true,
+            "os": "linux",
+            "arch": "x64",
+            "inflight": 0,
+            "load": {
+              "cpus": 4,
+              "loadAvg": [
+                0.5,
+                0.75,
+                1
+              ],
+              "memory": {
+                "totalBytes": 17179869184,
+                "availableBytes": 8589934592
+              },
+              "disk": {
+                "freeBytes": 214748364800
+              },
+              "running": {
+                "remoteTasks": 0,
+                "jobs": 0,
+                "services": 0,
+                "turns": 0
+              }
+            },
+            "scheduling": {
+              "taskCpuSlots": 4,
+              "accountSummary": []
+            },
+            "reservedCpuSlots": 3
+          }
+        ],
+        "accounts": [],
+        "allowLegacyFallback": false
+      },
+      "policy": {
+        "version": 1
+      },
+      "request": {
+        "kind": "compute_task",
+        "requester": "lin@example.com",
+        "taskClass": "heavy",
+        "require": {
+          "cpus": 4
+        }
+      },
+      "nowMs": 1796600000000,
+      "assert": [
+        {
+          "path": "world.targets.0.usage.freeCpuSlots",
+          "eq": 2
+        },
+        {
+          "path": "world.targets.0.usage.reservedCpuSlots",
+          "count": 0
+        },
+        {
+          "path": "world.targets.1.usage.freeCpuSlots",
+          "eq": 6
+        },
+        {
+          "path": "world.targets.1.usage.queuedTasks",
+          "eq": 0
+        },
+        {
+          "path": "world.targets.2.usage.freeCpuSlots",
+          "eq": 0
+        },
+        {
+          "path": "world.targets.2.usage.queuedTasks",
+          "eq": 3
+        },
+        {
+          "path": "world.targets.3.usage.freeCpuSlots",
+          "eq": 4
+        },
+        {
+          "path": "world.targets.3.usage.queuedTasks",
+          "eq": 0
+        },
+        {
+          "path": "world.targets.4.usage.freeCpuSlots",
+          "eq": 1
+        },
+        {
+          "path": "result.decision.selected.targetId",
+          "eq": "node-linux-d"
+        },
+        {
+          "path": "result.decision.candidates.1.targetId",
+          "eq": "node-linux-b"
+        },
+        {
+          "path": "result.decision.candidates.*",
+          "count": 2
+        },
+        {
+          "path": "result.trace.filteredOut.*.code",
+          "has": "CPU_SLOTS_FULL"
+        }
+      ],
+      "expectedWorld": {
+        "targets": [
+          {
+            "id": "node-linux-a",
+            "kind": "station",
+            "wakeState": "hot",
+            "acceptAutoChats": true,
+            "os": "linux",
+            "arch": "x64",
+            "cpus": 8,
+            "memGiB": 16,
+            "diskGiB": 200,
+            "capacity": {
+              "cpuSlots": 8
+            },
+            "usage": {
+              "cores": 8,
+              "load5m": 0.75,
+              "turns": 0,
+              "memPressure": "ok",
+              "freeCpuSlots": 2
+            }
+          },
+          {
+            "id": "node-linux-b",
+            "kind": "station",
+            "wakeState": "hot",
+            "acceptAutoChats": true,
+            "os": "linux",
+            "arch": "x64",
+            "cpus": 8,
+            "memGiB": 16,
+            "diskGiB": 200,
+            "capacity": {
+              "cpuSlots": 8
+            },
+            "usage": {
+              "cores": 8,
+              "load5m": 0.75,
+              "turns": 0,
+              "memPressure": "ok",
+              "freeCpuSlots": 6,
+              "queuedTasks": 0
+            }
+          },
+          {
+            "id": "node-linux-c",
+            "kind": "station",
+            "wakeState": "hot",
+            "acceptAutoChats": true,
+            "os": "linux",
+            "arch": "x64",
+            "cpus": 8,
+            "memGiB": 16,
+            "diskGiB": 200,
+            "capacity": {
+              "cpuSlots": 8
+            },
+            "usage": {
+              "cores": 8,
+              "load5m": 0.75,
+              "turns": 0,
+              "memPressure": "ok",
+              "freeCpuSlots": 0,
+              "queuedTasks": 3
+            }
+          },
+          {
+            "id": "node-linux-d",
+            "kind": "station",
+            "wakeState": "hot",
+            "acceptAutoChats": true,
+            "os": "linux",
+            "arch": "x64",
+            "cpus": 4,
+            "memGiB": 16,
+            "diskGiB": 200,
+            "usage": {
+              "cores": 4,
+              "load5m": 0.75,
+              "turns": 0,
+              "memPressure": "ok",
+              "freeCpuSlots": 4,
+              "queuedTasks": 0
+            }
+          },
+          {
+            "id": "node-linux-e",
+            "kind": "station",
+            "wakeState": "hot",
+            "acceptAutoChats": true,
+            "os": "linux",
+            "arch": "x64",
+            "cpus": 4,
+            "memGiB": 16,
+            "diskGiB": 200,
+            "capacity": {
+              "cpuSlots": 4
+            },
+            "usage": {
+              "cores": 4,
+              "load5m": 0.75,
+              "turns": 0,
+              "memPressure": "ok",
+              "freeCpuSlots": 1
+            }
+          }
+        ],
+        "accounts": []
+      },
+      "expectedDecision": {
+        "ok": true,
+        "decision": {
+          "action": "admit_now",
+          "selected": {
+            "targetId": "node-linux-d",
+            "accountId": null,
+            "tier": "default",
+            "keptCurrent": false,
+            "needsWakeup": false,
+            "assignedCpus": 4
+          },
+          "candidates": [
+            {
+              "targetId": "node-linux-d",
+              "accountId": null,
+              "tier": "default",
+              "score": 66.8421
+            },
+            {
+              "targetId": "node-linux-b",
+              "accountId": null,
+              "tier": "default",
+              "score": 63.2857
+            }
+          ],
+          "why": null
+        },
+        "trace": {
+          "matchedRuleId": "builtin:compute_task",
+          "mode": "enforce",
+          "evaluatedTiers": [
+            {
+              "name": "default",
+              "outcome": "matched"
+            },
+            {
+              "name": "default-wake",
+              "outcome": "skipped"
+            }
+          ],
+          "filteredOut": [
+            {
+              "targetId": "node-linux-a",
+              "accountId": null,
+              "tier": "default",
+              "code": "CPU_SLOTS_FULL",
+              "detail": "cpu_slots"
+            },
+            {
+              "targetId": "node-linux-c",
+              "accountId": null,
+              "tier": "default",
+              "code": "CPU_SLOTS_FULL",
+              "detail": "cpu_slots"
+            },
+            {
+              "targetId": "node-linux-e",
+              "accountId": null,
+              "tier": "default",
+              "code": "CPU_SLOTS_FULL",
+              "detail": "cpu_slots"
+            }
+          ],
+          "filteredOutTruncated": false,
+          "scored": [
+            {
+              "targetId": "node-linux-d",
+              "accountId": null,
+              "tier": "default",
+              "totalScore": 66.8421,
+              "breakdown": {
+                "cache_affinity": 0,
+                "sticky_station": 0,
+                "prefer_hot_over_sleeping": 30,
+                "least_cpu_slot_ratio": 20,
+                "least_load5m_per_core": 16.8421
+              }
+            },
+            {
+              "targetId": "node-linux-b",
+              "accountId": null,
+              "tier": "default",
+              "totalScore": 63.2857,
+              "breakdown": {
+                "cache_affinity": 0,
+                "sticky_station": 0,
+                "prefer_hot_over_sleeping": 30,
+                "least_cpu_slot_ratio": 15,
+                "least_load5m_per_core": 18.2857
+              }
+            }
+          ],
+          "fairShare": null
+        }
+      }
+    },
+    {
+      "id": "screen-only-where-the-station-says-it",
+      "description": "Only the station that says hasScreen true has a screen; one that says false and one that says nothing have none, so a task needing a screen goes to the first and is refused on both others.",
+      "input": {
+        "stations": [
+          {
+            "id": "node-mac-b",
+            "here": false,
+            "online": true,
+            "offline": null,
+            "unanswered": null,
+            "mode": "full",
+            "rig": null,
+            "acceptAutoChats": true,
+            "os": "darwin",
+            "arch": "arm64",
+            "inflight": 0,
+            "load": {
+              "cpus": 8,
+              "loadAvg": [
+                0.5,
+                0.75,
+                1
+              ],
+              "memory": {
+                "totalBytes": 17179869184,
+                "availableBytes": 8589934592
+              },
+              "disk": {
+                "freeBytes": 214748364800
+              },
+              "running": {
+                "remoteTasks": 0,
+                "jobs": 0,
+                "services": 0,
+                "turns": 0
+              }
+            },
+            "scheduling": {
+              "taskCpuSlots": 8,
+              "accountSummary": [],
+              "hasScreen": true
+            }
+          },
+          {
+            "id": "node-linux-a",
+            "here": false,
+            "online": true,
+            "offline": null,
+            "unanswered": null,
+            "mode": "full",
+            "rig": null,
+            "acceptAutoChats": true,
+            "os": "linux",
+            "arch": "x64",
+            "inflight": 0,
+            "load": {
+              "cpus": 8,
+              "loadAvg": [
+                0.5,
+                0.75,
+                1
+              ],
+              "memory": {
+                "totalBytes": 17179869184,
+                "availableBytes": 8589934592
+              },
+              "disk": {
+                "freeBytes": 214748364800
+              },
+              "running": {
+                "remoteTasks": 0,
+                "jobs": 0,
+                "services": 0,
+                "turns": 0
+              }
+            },
+            "scheduling": {
+              "taskCpuSlots": 8,
+              "accountSummary": [],
+              "hasScreen": false
+            }
+          },
+          {
+            "id": "node-linux-c",
+            "here": false,
+            "online": true,
+            "offline": null,
+            "unanswered": null,
+            "mode": "full",
+            "rig": null,
+            "acceptAutoChats": true,
+            "os": "linux",
+            "arch": "x64",
+            "inflight": 0,
+            "load": {
+              "cpus": 8,
+              "loadAvg": [
+                0.5,
+                0.75,
+                1
+              ],
+              "memory": {
+                "totalBytes": 17179869184,
+                "availableBytes": 8589934592
+              },
+              "disk": {
+                "freeBytes": 214748364800
+              },
+              "running": {
+                "remoteTasks": 0,
+                "jobs": 0,
+                "services": 0,
+                "turns": 0
+              }
+            },
+            "scheduling": {
+              "taskCpuSlots": 8,
+              "accountSummary": []
+            }
+          }
+        ],
+        "accounts": [],
+        "allowLegacyFallback": false
+      },
+      "policy": {
+        "version": 1
+      },
+      "request": {
+        "kind": "compute_task",
+        "requester": "lin@example.com",
+        "taskClass": "heavy",
+        "require": {
+          "screen": true,
+          "cpus": 1
+        }
+      },
+      "nowMs": 1796600000000,
+      "assert": [
+        {
+          "path": "world.targets.0.screen",
+          "eq": true
+        },
+        {
+          "path": "world.targets.1.screen",
+          "eq": false
+        },
+        {
+          "path": "world.targets.2.screen",
+          "count": 0
+        },
+        {
+          "path": "result.decision.selected.targetId",
+          "eq": "node-mac-b"
+        },
+        {
+          "path": "result.decision.candidates.*",
+          "count": 1
+        },
+        {
+          "path": "result.trace.filteredOut.*.code",
+          "has": "REQUIRE_SCREEN"
+        }
+      ],
+      "expectedWorld": {
+        "targets": [
+          {
+            "id": "node-mac-b",
+            "kind": "station",
+            "wakeState": "hot",
+            "acceptAutoChats": true,
+            "os": "darwin",
+            "arch": "arm64",
+            "cpus": 8,
+            "memGiB": 16,
+            "diskGiB": 200,
+            "screen": true,
+            "capacity": {
+              "cpuSlots": 8
+            },
+            "usage": {
+              "cores": 8,
+              "load5m": 0.75,
+              "turns": 0,
+              "memPressure": "ok"
+            }
+          },
+          {
+            "id": "node-linux-a",
+            "kind": "station",
+            "wakeState": "hot",
+            "acceptAutoChats": true,
+            "os": "linux",
+            "arch": "x64",
+            "cpus": 8,
+            "memGiB": 16,
+            "diskGiB": 200,
+            "screen": false,
+            "capacity": {
+              "cpuSlots": 8
+            },
+            "usage": {
+              "cores": 8,
+              "load5m": 0.75,
+              "turns": 0,
+              "memPressure": "ok"
+            }
+          },
+          {
+            "id": "node-linux-c",
+            "kind": "station",
+            "wakeState": "hot",
+            "acceptAutoChats": true,
+            "os": "linux",
+            "arch": "x64",
+            "cpus": 8,
+            "memGiB": 16,
+            "diskGiB": 200,
+            "capacity": {
+              "cpuSlots": 8
+            },
+            "usage": {
+              "cores": 8,
+              "load5m": 0.75,
+              "turns": 0,
+              "memPressure": "ok"
+            }
+          }
+        ],
+        "accounts": []
+      },
+      "expectedDecision": {
+        "ok": true,
+        "decision": {
+          "action": "admit_now",
+          "selected": {
+            "targetId": "node-mac-b",
+            "accountId": null,
+            "tier": "default",
+            "keptCurrent": false,
+            "needsWakeup": false,
+            "assignedCpus": 1
+          },
+          "candidates": [
+            {
+              "targetId": "node-mac-b",
+              "accountId": null,
+              "tier": "default",
+              "score": 68.2857
+            }
+          ],
+          "why": null
+        },
+        "trace": {
+          "matchedRuleId": "builtin:compute_task",
+          "mode": "enforce",
+          "evaluatedTiers": [
+            {
+              "name": "default",
+              "outcome": "matched"
+            },
+            {
+              "name": "default-wake",
+              "outcome": "skipped"
+            }
+          ],
+          "filteredOut": [
+            {
+              "targetId": "node-linux-a",
+              "accountId": null,
+              "tier": "default",
+              "code": "REQUIRE_SCREEN",
+              "detail": "node-linux-a has no screen"
+            },
+            {
+              "targetId": "node-linux-c",
+              "accountId": null,
+              "tier": "default",
+              "code": "REQUIRE_SCREEN",
+              "detail": "node-linux-c has no screen"
+            }
+          ],
+          "filteredOutTruncated": false,
+          "scored": [
+            {
+              "targetId": "node-mac-b",
+              "accountId": null,
+              "tier": "default",
+              "totalScore": 68.2857,
+              "breakdown": {
+                "cache_affinity": 0,
+                "sticky_station": 0,
+                "prefer_hot_over_sleeping": 30,
+                "least_cpu_slot_ratio": 20,
+                "least_load5m_per_core": 18.2857
+              }
+            }
+          ],
+          "fairShare": null
+        }
+      }
+    },
+    {
+      "id": "balloon-memory-held-within-total",
+      "description": "A ballooned guest says 40 GiB available of 16: held to 16, its pressure is ok as before, but with 15 GiB this placer just gave work there it is warn (1 of 16 left), over the station's own word normal; a word worse than what is left stands; available memory below 0 is none (critical), so a task is refused there.",
+      "input": {
+        "stations": [
+          {
+            "id": "node-linux-a",
+            "here": false,
+            "online": true,
+            "offline": null,
+            "unanswered": null,
+            "mode": "full",
+            "rig": null,
+            "acceptAutoChats": true,
+            "os": "linux",
+            "arch": "x64",
+            "inflight": 0,
+            "load": {
+              "cpus": 8,
+              "loadAvg": [
+                0.5,
+                0.75,
+                1
+              ],
+              "memory": {
+                "totalBytes": 17179869184,
+                "availableBytes": 42949672960
+              },
+              "disk": {
+                "freeBytes": 214748364800
+              },
+              "running": {
+                "remoteTasks": 0,
+                "jobs": 0,
+                "services": 0,
+                "turns": 0
+              }
+            },
+            "scheduling": {
+              "taskCpuSlots": 8,
+              "accountSummary": []
+            }
+          },
+          {
+            "id": "node-linux-b",
+            "here": false,
+            "online": true,
+            "offline": null,
+            "unanswered": null,
+            "mode": "full",
+            "rig": null,
+            "acceptAutoChats": true,
+            "os": "linux",
+            "arch": "x64",
+            "inflight": 0,
+            "load": {
+              "cpus": 8,
+              "loadAvg": [
+                0.5,
+                0.75,
+                1
+              ],
+              "memory": {
+                "totalBytes": 17179869184,
+                "availableBytes": 42949672960
+              },
+              "disk": {
+                "freeBytes": 214748364800
+              },
+              "running": {
+                "remoteTasks": 0,
+                "jobs": 0,
+                "services": 0,
+                "turns": 0
+              }
+            },
+            "scheduling": {
+              "taskCpuSlots": 8,
+              "accountSummary": []
+            },
+            "reservedMemGiB": 15
+          },
+          {
+            "id": "node-linux-c",
+            "here": false,
+            "online": true,
+            "offline": null,
+            "unanswered": null,
+            "mode": "full",
+            "rig": null,
+            "acceptAutoChats": true,
+            "os": "linux",
+            "arch": "x64",
+            "inflight": 0,
+            "load": {
+              "cpus": 8,
+              "loadAvg": [
+                0.5,
+                0.75,
+                1
+              ],
+              "memory": {
+                "totalBytes": 17179869184,
+                "availableBytes": 42949672960
+              },
+              "disk": {
+                "freeBytes": 214748364800
+              },
+              "running": {
+                "remoteTasks": 0,
+                "jobs": 0,
+                "services": 0,
+                "turns": 0
+              }
+            },
+            "scheduling": {
+              "taskCpuSlots": 8,
+              "accountSummary": []
+            },
+            "reservedMemGiB": 15,
+            "pressure": "normal"
+          },
+          {
+            "id": "node-linux-d",
+            "here": false,
+            "online": true,
+            "offline": null,
+            "unanswered": null,
+            "mode": "full",
+            "rig": null,
+            "acceptAutoChats": true,
+            "os": "linux",
+            "arch": "x64",
+            "inflight": 0,
+            "load": {
+              "cpus": 8,
+              "loadAvg": [
+                0.5,
+                0.75,
+                1
+              ],
+              "memory": {
+                "totalBytes": 17179869184,
+                "availableBytes": 42949672960
+              },
+              "disk": {
+                "freeBytes": 214748364800
+              },
+              "running": {
+                "remoteTasks": 0,
+                "jobs": 0,
+                "services": 0,
+                "turns": 0
+              }
+            },
+            "scheduling": {
+              "taskCpuSlots": 8,
+              "accountSummary": []
+            },
+            "reservedMemGiB": 1,
+            "pressure": "critical"
+          },
+          {
+            "id": "node-linux-e",
+            "here": false,
+            "online": true,
+            "offline": null,
+            "unanswered": null,
+            "mode": "full",
+            "rig": null,
+            "acceptAutoChats": true,
+            "os": "linux",
+            "arch": "x64",
+            "inflight": 0,
+            "load": {
+              "cpus": 8,
+              "loadAvg": [
+                0.5,
+                0.75,
+                1
+              ],
+              "memory": {
+                "totalBytes": 17179869184,
+                "availableBytes": -5368709120
+              },
+              "disk": {
+                "freeBytes": 214748364800
+              },
+              "running": {
+                "remoteTasks": 0,
+                "jobs": 0,
+                "services": 0,
+                "turns": 0
+              }
+            },
+            "scheduling": {
+              "taskCpuSlots": 8,
+              "accountSummary": []
+            }
+          }
+        ],
+        "accounts": [],
+        "allowLegacyFallback": false
+      },
+      "policy": {
+        "version": 1
+      },
+      "request": {
+        "kind": "compute_task",
+        "requester": "lin@example.com",
+        "taskClass": "heavy",
+        "require": {
+          "cpus": 1
+        }
+      },
+      "nowMs": 1796600000000,
+      "assert": [
+        {
+          "path": "world.targets.0.usage.memPressure",
+          "eq": "ok"
+        },
+        {
+          "path": "world.targets.1.usage.memPressure",
+          "eq": "warn"
+        },
+        {
+          "path": "world.targets.2.usage.memPressure",
+          "eq": "warn"
+        },
+        {
+          "path": "world.targets.3.usage.memPressure",
+          "eq": "critical"
+        },
+        {
+          "path": "world.targets.4.usage.memPressure",
+          "eq": "critical"
+        },
+        {
+          "path": "world.targets.0.memGiB",
+          "eq": 16
+        },
+        {
+          "path": "result.trace.filteredOut.*.code",
+          "has": "MEMORY_CRITICAL"
+        },
+        {
+          "path": "result.decision.selected.targetId",
+          "eq": "node-linux-a"
+        }
+      ],
+      "expectedWorld": {
+        "targets": [
+          {
+            "id": "node-linux-a",
+            "kind": "station",
+            "wakeState": "hot",
+            "acceptAutoChats": true,
+            "os": "linux",
+            "arch": "x64",
+            "cpus": 8,
+            "memGiB": 16,
+            "diskGiB": 200,
+            "capacity": {
+              "cpuSlots": 8
+            },
+            "usage": {
+              "cores": 8,
+              "load5m": 0.75,
+              "turns": 0,
+              "memPressure": "ok"
+            }
+          },
+          {
+            "id": "node-linux-b",
+            "kind": "station",
+            "wakeState": "hot",
+            "acceptAutoChats": true,
+            "os": "linux",
+            "arch": "x64",
+            "cpus": 8,
+            "memGiB": 16,
+            "diskGiB": 200,
+            "capacity": {
+              "cpuSlots": 8
+            },
+            "usage": {
+              "cores": 8,
+              "load5m": 0.75,
+              "turns": 0,
+              "memPressure": "warn"
+            }
+          },
+          {
+            "id": "node-linux-c",
+            "kind": "station",
+            "wakeState": "hot",
+            "acceptAutoChats": true,
+            "os": "linux",
+            "arch": "x64",
+            "cpus": 8,
+            "memGiB": 16,
+            "diskGiB": 200,
+            "capacity": {
+              "cpuSlots": 8
+            },
+            "usage": {
+              "cores": 8,
+              "load5m": 0.75,
+              "turns": 0,
+              "memPressure": "warn"
+            }
+          },
+          {
+            "id": "node-linux-d",
+            "kind": "station",
+            "wakeState": "hot",
+            "acceptAutoChats": true,
+            "os": "linux",
+            "arch": "x64",
+            "cpus": 8,
+            "memGiB": 16,
+            "diskGiB": 200,
+            "capacity": {
+              "cpuSlots": 8
+            },
+            "usage": {
+              "cores": 8,
+              "load5m": 0.75,
+              "turns": 0,
+              "memPressure": "critical"
+            }
+          },
+          {
+            "id": "node-linux-e",
+            "kind": "station",
+            "wakeState": "hot",
+            "acceptAutoChats": true,
+            "os": "linux",
+            "arch": "x64",
+            "cpus": 8,
+            "memGiB": 16,
+            "diskGiB": 200,
+            "capacity": {
+              "cpuSlots": 8
+            },
+            "usage": {
+              "cores": 8,
+              "load5m": 0.75,
+              "turns": 0,
+              "memPressure": "critical"
+            }
+          }
+        ],
+        "accounts": []
+      },
+      "expectedDecision": {
+        "ok": true,
+        "decision": {
+          "action": "admit_now",
+          "selected": {
+            "targetId": "node-linux-a",
+            "accountId": null,
+            "tier": "default",
+            "keptCurrent": false,
+            "needsWakeup": false,
+            "assignedCpus": 1
+          },
+          "candidates": [
+            {
+              "targetId": "node-linux-a",
+              "accountId": null,
+              "tier": "default",
+              "score": 68.2857
+            },
+            {
+              "targetId": "node-linux-b",
+              "accountId": null,
+              "tier": "default",
+              "score": 68.2857
+            },
+            {
+              "targetId": "node-linux-c",
+              "accountId": null,
+              "tier": "default",
+              "score": 68.2857
+            }
+          ],
+          "why": null
+        },
+        "trace": {
+          "matchedRuleId": "builtin:compute_task",
+          "mode": "enforce",
+          "evaluatedTiers": [
+            {
+              "name": "default",
+              "outcome": "matched"
+            },
+            {
+              "name": "default-wake",
+              "outcome": "skipped"
+            }
+          ],
+          "filteredOut": [
+            {
+              "targetId": "node-linux-d",
+              "accountId": null,
+              "tier": "default",
+              "code": "MEMORY_CRITICAL",
+              "detail": "memory"
+            },
+            {
+              "targetId": "node-linux-e",
+              "accountId": null,
+              "tier": "default",
+              "code": "MEMORY_CRITICAL",
+              "detail": "memory"
+            }
+          ],
+          "filteredOutTruncated": false,
+          "scored": [
+            {
+              "targetId": "node-linux-a",
+              "accountId": null,
+              "tier": "default",
+              "totalScore": 68.2857,
+              "breakdown": {
+                "cache_affinity": 0,
+                "sticky_station": 0,
+                "prefer_hot_over_sleeping": 30,
+                "least_cpu_slot_ratio": 20,
+                "least_load5m_per_core": 18.2857
+              }
+            },
+            {
+              "targetId": "node-linux-b",
+              "accountId": null,
+              "tier": "default",
+              "totalScore": 68.2857,
+              "breakdown": {
+                "cache_affinity": 0,
+                "sticky_station": 0,
+                "prefer_hot_over_sleeping": 30,
+                "least_cpu_slot_ratio": 20,
+                "least_load5m_per_core": 18.2857
+              }
+            },
+            {
+              "targetId": "node-linux-c",
+              "accountId": null,
+              "tier": "default",
+              "totalScore": 68.2857,
+              "breakdown": {
+                "cache_affinity": 0,
+                "sticky_station": 0,
+                "prefer_hot_over_sleeping": 30,
+                "least_cpu_slot_ratio": 20,
+                "least_load5m_per_core": 18.2857
+              }
+            }
+          ],
+          "fairShare": null
+        }
+      }
+    },
+    {
+      "id": "a-station-from-before-says-no-live-slots",
+      "description": "A station that says its slots but no live count, queue, screen or holds: the world says none of them (no free slots made up, no screen), as before.",
+      "input": {
+        "stations": [
+          {
+            "id": "node-linux-a",
+            "here": false,
+            "online": true,
+            "offline": null,
+            "unanswered": null,
+            "mode": "full",
+            "rig": null,
+            "acceptAutoChats": true,
+            "os": "linux",
+            "arch": "x64",
+            "inflight": 0,
+            "load": {
+              "cpus": 8,
+              "loadAvg": [
+                0.5,
+                0.75,
+                1
+              ],
+              "memory": {
+                "totalBytes": 17179869184,
+                "availableBytes": 8589934592
+              },
+              "disk": {
+                "freeBytes": 214748364800
+              },
+              "running": {
+                "remoteTasks": 0,
+                "jobs": 0,
+                "services": 0,
+                "turns": 0
+              }
+            },
+            "scheduling": {
+              "taskCpuSlots": 8,
+              "accountSummary": []
+            }
+          }
+        ],
+        "accounts": [],
+        "allowLegacyFallback": false
+      },
+      "assert": [
+        {
+          "path": "world.targets.0.capacity.cpuSlots",
+          "eq": 8
+        },
+        {
+          "path": "world.targets.0.usage.freeCpuSlots",
+          "count": 0
+        },
+        {
+          "path": "world.targets.0.usage.queuedTasks",
+          "count": 0
+        },
+        {
+          "path": "world.targets.0.screen",
+          "count": 0
+        },
+        {
+          "path": "world.targets.0.usage.memPressure",
+          "eq": "ok"
+        }
+      ],
+      "expectedWorld": {
+        "targets": [
+          {
+            "id": "node-linux-a",
+            "kind": "station",
+            "wakeState": "hot",
+            "acceptAutoChats": true,
+            "os": "linux",
+            "arch": "x64",
+            "cpus": 8,
+            "memGiB": 16,
+            "diskGiB": 200,
+            "capacity": {
+              "cpuSlots": 8
+            },
+            "usage": {
+              "cores": 8,
+              "load5m": 0.75,
+              "turns": 0,
+              "memPressure": "ok"
+            }
+          }
+        ],
+        "accounts": []
+      }
+    },
+    {
+      "id": "a-hold-moves-a-word-no-further-than-the-bytes",
+      "description": "A Mac says normal while 3% of its memory is available (macOS keeps purgeable memory out of it): a small hold leaves the bytes critical as they were, so the word stands (ok) and a task still goes there; where a hold moves the bytes up a step (ok to warn, of 16 GiB available 15 held), the word moves up that step too, never past it: a station said normal whose bytes go from warn to critical by a hold (2 of 16 GiB, 1.5 held) is warn, one step up, not critical.",
+      "input": {
+        "stations": [
+          {
+            "id": "node-mac-a",
+            "here": false,
+            "online": true,
+            "offline": null,
+            "unanswered": null,
+            "mode": "full",
+            "rig": null,
+            "acceptAutoChats": true,
+            "os": "darwin",
+            "arch": "arm64",
+            "inflight": 0,
+            "load": {
+              "cpus": 8,
+              "loadAvg": [
+                0.5,
+                0.75,
+                1
+              ],
+              "memory": {
+                "totalBytes": 68719476736,
+                "availableBytes": 2061584302.08
+              },
+              "disk": {
+                "freeBytes": 214748364800
+              },
+              "running": {
+                "remoteTasks": 0,
+                "jobs": 0,
+                "services": 0,
+                "turns": 0
+              }
+            },
+            "scheduling": {
+              "taskCpuSlots": 8,
+              "accountSummary": []
+            },
+            "pressure": "normal",
+            "reservedMemGiB": 0.5
+          },
+          {
+            "id": "node-mac-b",
+            "here": false,
+            "online": true,
+            "offline": null,
+            "unanswered": null,
+            "mode": "full",
+            "rig": null,
+            "acceptAutoChats": true,
+            "os": "darwin",
+            "arch": "arm64",
+            "inflight": 0,
+            "load": {
+              "cpus": 8,
+              "loadAvg": [
+                0.5,
+                0.75,
+                1
+              ],
+              "memory": {
+                "totalBytes": 68719476736,
+                "availableBytes": 2061584302.08
+              },
+              "disk": {
+                "freeBytes": 214748364800
+              },
+              "running": {
+                "remoteTasks": 0,
+                "jobs": 0,
+                "services": 0,
+                "turns": 0
+              }
+            },
+            "scheduling": {
+              "taskCpuSlots": 8,
+              "accountSummary": []
+            },
+            "pressure": "normal",
+            "reservedMemGiB": 1e-06
+          },
+          {
+            "id": "node-linux-a",
+            "here": false,
+            "online": true,
+            "offline": null,
+            "unanswered": null,
+            "mode": "full",
+            "rig": null,
+            "acceptAutoChats": true,
+            "os": "linux",
+            "arch": "x64",
+            "inflight": 0,
+            "load": {
+              "cpus": 8,
+              "loadAvg": [
+                0.5,
+                0.75,
+                1
+              ],
+              "memory": {
+                "totalBytes": 17179869184,
+                "availableBytes": 42949672960
+              },
+              "disk": {
+                "freeBytes": 214748364800
+              },
+              "running": {
+                "remoteTasks": 0,
+                "jobs": 0,
+                "services": 0,
+                "turns": 0
+              }
+            },
+            "scheduling": {
+              "taskCpuSlots": 8,
+              "accountSummary": []
+            },
+            "reservedMemGiB": 15,
+            "pressure": "normal"
+          },
+          {
+            "id": "node-linux-b",
+            "here": false,
+            "online": true,
+            "offline": null,
+            "unanswered": null,
+            "mode": "full",
+            "rig": null,
+            "acceptAutoChats": true,
+            "os": "linux",
+            "arch": "x64",
+            "inflight": 0,
+            "load": {
+              "cpus": 8,
+              "loadAvg": [
+                0.5,
+                0.75,
+                1
+              ],
+              "memory": {
+                "totalBytes": 17179869184,
+                "availableBytes": 8589934592
+              },
+              "disk": {
+                "freeBytes": 214748364800
+              },
+              "running": {
+                "remoteTasks": 0,
+                "jobs": 0,
+                "services": 0,
+                "turns": 0
+              }
+            },
+            "scheduling": {
+              "taskCpuSlots": 8,
+              "accountSummary": []
+            },
+            "reservedMemGiB": 7.5,
+            "pressure": "normal"
+          },
+          {
+            "id": "node-linux-c",
+            "here": false,
+            "online": true,
+            "offline": null,
+            "unanswered": null,
+            "mode": "full",
+            "rig": null,
+            "acceptAutoChats": true,
+            "os": "linux",
+            "arch": "x64",
+            "inflight": 0,
+            "load": {
+              "cpus": 8,
+              "loadAvg": [
+                0.5,
+                0.75,
+                1
+              ],
+              "memory": {
+                "totalBytes": 17179869184,
+                "availableBytes": 2147483648
+              },
+              "disk": {
+                "freeBytes": 214748364800
+              },
+              "running": {
+                "remoteTasks": 0,
+                "jobs": 0,
+                "services": 0,
+                "turns": 0
+              }
+            },
+            "scheduling": {
+              "taskCpuSlots": 8,
+              "accountSummary": []
+            },
+            "reservedMemGiB": 1.5,
+            "pressure": "normal"
+          }
+        ],
+        "accounts": [],
+        "allowLegacyFallback": false
+      },
+      "policy": {
+        "version": 1
+      },
+      "request": {
+        "kind": "compute_task",
+        "requester": "lin@example.com",
+        "taskClass": "heavy",
+        "require": {
+          "cpus": 1
+        }
+      },
+      "nowMs": 1796600000000,
+      "assert": [
+        {
+          "path": "world.targets.0.usage.memPressure",
+          "eq": "ok"
+        },
+        {
+          "path": "world.targets.1.usage.memPressure",
+          "eq": "ok"
+        },
+        {
+          "path": "world.targets.2.usage.memPressure",
+          "eq": "warn"
+        },
+        {
+          "path": "world.targets.3.usage.memPressure",
+          "eq": "critical"
+        },
+        {
+          "path": "result.decision.candidates.*.targetId",
+          "has": "node-mac-a"
+        },
+        {
+          "path": "result.trace.filteredOut.*.code",
+          "has": "MEMORY_CRITICAL"
+        },
+        {
+          "path": "world.targets.4.usage.memPressure",
+          "eq": "warn"
+        }
+      ],
+      "expectedWorld": {
+        "targets": [
+          {
+            "id": "node-mac-a",
+            "kind": "station",
+            "wakeState": "hot",
+            "acceptAutoChats": true,
+            "os": "darwin",
+            "arch": "arm64",
+            "cpus": 8,
+            "memGiB": 64,
+            "diskGiB": 200,
+            "capacity": {
+              "cpuSlots": 8
+            },
+            "usage": {
+              "cores": 8,
+              "load5m": 0.75,
+              "turns": 0,
+              "memPressure": "ok"
+            }
+          },
+          {
+            "id": "node-mac-b",
+            "kind": "station",
+            "wakeState": "hot",
+            "acceptAutoChats": true,
+            "os": "darwin",
+            "arch": "arm64",
+            "cpus": 8,
+            "memGiB": 64,
+            "diskGiB": 200,
+            "capacity": {
+              "cpuSlots": 8
+            },
+            "usage": {
+              "cores": 8,
+              "load5m": 0.75,
+              "turns": 0,
+              "memPressure": "ok"
+            }
+          },
+          {
+            "id": "node-linux-a",
+            "kind": "station",
+            "wakeState": "hot",
+            "acceptAutoChats": true,
+            "os": "linux",
+            "arch": "x64",
+            "cpus": 8,
+            "memGiB": 16,
+            "diskGiB": 200,
+            "capacity": {
+              "cpuSlots": 8
+            },
+            "usage": {
+              "cores": 8,
+              "load5m": 0.75,
+              "turns": 0,
+              "memPressure": "warn"
+            }
+          },
+          {
+            "id": "node-linux-b",
+            "kind": "station",
+            "wakeState": "hot",
+            "acceptAutoChats": true,
+            "os": "linux",
+            "arch": "x64",
+            "cpus": 8,
+            "memGiB": 16,
+            "diskGiB": 200,
+            "capacity": {
+              "cpuSlots": 8
+            },
+            "usage": {
+              "cores": 8,
+              "load5m": 0.75,
+              "turns": 0,
+              "memPressure": "critical"
+            }
+          },
+          {
+            "id": "node-linux-c",
+            "kind": "station",
+            "wakeState": "hot",
+            "acceptAutoChats": true,
+            "os": "linux",
+            "arch": "x64",
+            "cpus": 8,
+            "memGiB": 16,
+            "diskGiB": 200,
+            "capacity": {
+              "cpuSlots": 8
+            },
+            "usage": {
+              "cores": 8,
+              "load5m": 0.75,
+              "turns": 0,
+              "memPressure": "warn"
+            }
+          }
+        ],
+        "accounts": []
+      },
+      "expectedDecision": {
+        "ok": true,
+        "decision": {
+          "action": "admit_now",
+          "selected": {
+            "targetId": "node-linux-a",
+            "accountId": null,
+            "tier": "default",
+            "keptCurrent": false,
+            "needsWakeup": false,
+            "assignedCpus": 1
+          },
+          "candidates": [
+            {
+              "targetId": "node-linux-a",
+              "accountId": null,
+              "tier": "default",
+              "score": 68.2857
+            },
+            {
+              "targetId": "node-linux-c",
+              "accountId": null,
+              "tier": "default",
+              "score": 68.2857
+            },
+            {
+              "targetId": "node-mac-a",
+              "accountId": null,
+              "tier": "default",
+              "score": 68.2857
+            },
+            {
+              "targetId": "node-mac-b",
+              "accountId": null,
+              "tier": "default",
+              "score": 68.2857
+            }
+          ],
+          "why": null
+        },
+        "trace": {
+          "matchedRuleId": "builtin:compute_task",
+          "mode": "enforce",
+          "evaluatedTiers": [
+            {
+              "name": "default",
+              "outcome": "matched"
+            },
+            {
+              "name": "default-wake",
+              "outcome": "skipped"
+            }
+          ],
+          "filteredOut": [
+            {
+              "targetId": "node-linux-b",
+              "accountId": null,
+              "tier": "default",
+              "code": "MEMORY_CRITICAL",
+              "detail": "memory"
+            }
+          ],
+          "filteredOutTruncated": false,
+          "scored": [
+            {
+              "targetId": "node-linux-a",
+              "accountId": null,
+              "tier": "default",
+              "totalScore": 68.2857,
+              "breakdown": {
+                "cache_affinity": 0,
+                "sticky_station": 0,
+                "prefer_hot_over_sleeping": 30,
+                "least_cpu_slot_ratio": 20,
+                "least_load5m_per_core": 18.2857
+              }
+            },
+            {
+              "targetId": "node-linux-c",
+              "accountId": null,
+              "tier": "default",
+              "totalScore": 68.2857,
+              "breakdown": {
+                "cache_affinity": 0,
+                "sticky_station": 0,
+                "prefer_hot_over_sleeping": 30,
+                "least_cpu_slot_ratio": 20,
+                "least_load5m_per_core": 18.2857
+              }
+            },
+            {
+              "targetId": "node-mac-a",
+              "accountId": null,
+              "tier": "default",
+              "totalScore": 68.2857,
+              "breakdown": {
+                "cache_affinity": 0,
+                "sticky_station": 0,
+                "prefer_hot_over_sleeping": 30,
+                "least_cpu_slot_ratio": 20,
+                "least_load5m_per_core": 18.2857
+              }
+            },
+            {
+              "targetId": "node-mac-b",
+              "accountId": null,
+              "tier": "default",
+              "totalScore": 68.2857,
+              "breakdown": {
+                "cache_affinity": 0,
+                "sticky_station": 0,
+                "prefer_hot_over_sleeping": 30,
+                "least_cpu_slot_ratio": 20,
+                "least_load5m_per_core": 18.2857
+              }
+            }
+          ],
+          "fairShare": null
+        }
+      }
+    },
+    {
+      "id": "live-slot-edges",
+      "description": "Edges of what a station says of its slots: 0 slots hold no free one whatever its count says; a free count over its slots is held to them before the caller's holds are taken (12 of 8, 2 held: 6); a free count and a busy count both said go by the free one; a hasScreen that is not a bool says no screen; 0.4 tasks queued are 1 (rounded up, so a queue is never read as empty).",
+      "input": {
+        "stations": [
+          {
+            "id": "node-linux-a",
+            "here": false,
+            "online": true,
+            "offline": null,
+            "unanswered": null,
+            "mode": "full",
+            "rig": null,
+            "acceptAutoChats": true,
+            "os": "linux",
+            "arch": "x64",
+            "inflight": 0,
+            "load": {
+              "cpus": 8,
+              "loadAvg": [
+                0.5,
+                0.75,
+                1
+              ],
+              "memory": {
+                "totalBytes": 17179869184,
+                "availableBytes": 8589934592
+              },
+              "disk": {
+                "freeBytes": 214748364800
+              },
+              "running": {
+                "remoteTasks": 0,
+                "jobs": 0,
+                "services": 0,
+                "turns": 0
+              }
+            },
+            "scheduling": {
+              "taskCpuSlots": 0,
+              "accountSummary": [],
+              "freeCpuSlots": 4
+            }
+          },
+          {
+            "id": "node-linux-b",
+            "here": false,
+            "online": true,
+            "offline": null,
+            "unanswered": null,
+            "mode": "full",
+            "rig": null,
+            "acceptAutoChats": true,
+            "os": "linux",
+            "arch": "x64",
+            "inflight": 0,
+            "load": {
+              "cpus": 8,
+              "loadAvg": [
+                0.5,
+                0.75,
+                1
+              ],
+              "memory": {
+                "totalBytes": 17179869184,
+                "availableBytes": 8589934592
+              },
+              "disk": {
+                "freeBytes": 214748364800
+              },
+              "running": {
+                "remoteTasks": 0,
+                "jobs": 0,
+                "services": 0,
+                "turns": 0
+              }
+            },
+            "scheduling": {
+              "taskCpuSlots": 8,
+              "accountSummary": [],
+              "freeCpuSlots": 12
+            },
+            "reservedCpuSlots": 2
+          },
+          {
+            "id": "node-linux-c",
+            "here": false,
+            "online": true,
+            "offline": null,
+            "unanswered": null,
+            "mode": "full",
+            "rig": null,
+            "acceptAutoChats": true,
+            "os": "linux",
+            "arch": "x64",
+            "inflight": 0,
+            "load": {
+              "cpus": 8,
+              "loadAvg": [
+                0.5,
+                0.75,
+                1
+              ],
+              "memory": {
+                "totalBytes": 17179869184,
+                "availableBytes": 8589934592
+              },
+              "disk": {
+                "freeBytes": 214748364800
+              },
+              "running": {
+                "remoteTasks": 0,
+                "jobs": 0,
+                "services": 0,
+                "turns": 0
+              }
+            },
+            "scheduling": {
+              "taskCpuSlots": 8,
+              "accountSummary": [],
+              "freeCpuSlots": 3,
+              "busyCpuSlots": 1,
+              "hasScreen": "true",
+              "queuedTasks": 0.4
+            }
+          }
+        ],
+        "accounts": [],
+        "allowLegacyFallback": false
+      },
+      "assert": [
+        {
+          "path": "world.targets.0.usage.freeCpuSlots",
+          "eq": 0
+        },
+        {
+          "path": "world.targets.1.usage.freeCpuSlots",
+          "eq": 6
+        },
+        {
+          "path": "world.targets.2.usage.freeCpuSlots",
+          "eq": 3
+        },
+        {
+          "path": "world.targets.2.screen",
+          "count": 0
+        },
+        {
+          "path": "world.targets.2.usage.queuedTasks",
+          "eq": 1
+        }
+      ],
+      "expectedWorld": {
+        "targets": [
+          {
+            "id": "node-linux-a",
+            "kind": "station",
+            "wakeState": "hot",
+            "acceptAutoChats": true,
+            "os": "linux",
+            "arch": "x64",
+            "cpus": 8,
+            "memGiB": 16,
+            "diskGiB": 200,
+            "capacity": {
+              "cpuSlots": 0
+            },
+            "usage": {
+              "cores": 8,
+              "load5m": 0.75,
+              "turns": 0,
+              "memPressure": "ok",
+              "freeCpuSlots": 0
+            }
+          },
+          {
+            "id": "node-linux-b",
+            "kind": "station",
+            "wakeState": "hot",
+            "acceptAutoChats": true,
+            "os": "linux",
+            "arch": "x64",
+            "cpus": 8,
+            "memGiB": 16,
+            "diskGiB": 200,
+            "capacity": {
+              "cpuSlots": 8
+            },
+            "usage": {
+              "cores": 8,
+              "load5m": 0.75,
+              "turns": 0,
+              "memPressure": "ok",
+              "freeCpuSlots": 6
+            }
+          },
+          {
+            "id": "node-linux-c",
+            "kind": "station",
+            "wakeState": "hot",
+            "acceptAutoChats": true,
+            "os": "linux",
+            "arch": "x64",
+            "cpus": 8,
+            "memGiB": 16,
+            "diskGiB": 200,
+            "capacity": {
+              "cpuSlots": 8
+            },
+            "usage": {
+              "cores": 8,
+              "load5m": 0.75,
+              "turns": 0,
+              "memPressure": "ok",
+              "freeCpuSlots": 3,
+              "queuedTasks": 1
+            }
+          }
+        ],
+        "accounts": []
+      }
     }
   ]
 }

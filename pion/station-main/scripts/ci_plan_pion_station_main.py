@@ -7,11 +7,11 @@ Given newline-separated (or `--nul`) changed repo-relative paths on stdin, emits
   c_shims             Linux C11 tests (in pion-main-unit) + c-sys-shims-{macos,windows} (also diff-scoped on `main`)
   main_unit           gen-i18n, codecgen, pion/station-main fmt/check/test
   test_harness        pion/station-test-harness --all (linux-x64)
-  host_unit           station-host (codecgen check, pion/station-host fmt/test, runtime/streams/slab contracts, CLI/lifecycle, live-peers)
-  host_upkeep         station-host-upkeep (host_upkeep/tests/contract + integration.mjs + host_connects/devices/mesh/vault integration contracts)
+  host_unit           station-host (codecgen check, pion/station-host fmt + non-sessions/upkeep unit tests, slab RSS, CLI/lifecycle, live-peers)
+  host_upkeep         station-host-upkeep (host_mesh/host_upkeep/host_connects unit tests + host_upkeep/connects/devices/mesh/vault/plugins/runtime/streams/hub_rig contracts)
   host_portable_x64   station-host-portable (linux-x64, incl. real-binary E2E gate)
   host_portable_arm64 station-host-portable (linux-arm64)
-  host_e2e            station-host-e2e shards (faults-0, faults-1, moves-0, moves-1, copies, blackbox-0, blackbox-1, blackbox-2)
+  host_e2e            station-host-e2e shards (faults-0, faults-1, moves-0, moves-1, blackbox-0, blackbox-1)
   host_token          station-host-token (claude-token-e2e + 12 workspace member suites)
   host_engines        station-host-engines (cross-engine handover/move/stall suites)
   portable_targets    JSON array of targets for station-host-portable matrix
@@ -82,14 +82,18 @@ WORKFLOW_WIDE_EXACT = frozenset({
 SHARED_STATION_PREFIXES = (
     "pion/station/packages/",
     "pion/rules/packages/",
+    "pion/sched/packages/sched_core/",
     "pion/base/packages/base_codec/",
 )
 
-# Packages only the station host links (host_plugins): a change runs the host's jobs, as its own source does; their
-# tests run in their own workspace's workflow.
+# Packages only the station host links (host_plugins, the example its tests run, host_sessions' scheduler): a change
+# runs the host's jobs, as its own source does; their tests run in their own workspace's workflow.
 HOST_ONLY_SHARED_PREFIXES = (
     "pion/plugin_registry/packages/plugin_registry/",
     "pion/plugin_sdk/packages/plugin_proto/",
+    "pion/plugin_sdk/examples/tool_linear_demo/manifest.json",
+    "pion/sched/packages/sched_core/",
+    "pion/sched/packages/sched_plugin/",
 )
 
 SHELL_NATIVE_PREFIXES = (
@@ -218,7 +222,11 @@ def plan_paths(paths: list[str], force_all: bool = False, main_mode: bool = Fals
         if p in C_SHIM_EXACT or p.startswith(C_SHIM_PREFIXES):
             out["c_shims"] = True
 
-        if p in WORKFLOW_WIDE_EXACT or p.startswith(".github/actions/pion-cas/"):
+        if (
+            p in WORKFLOW_WIDE_EXACT
+            or p.startswith(".github/actions/pion-cas/")
+            or p.startswith(".github/actions/ensure-sqlite-dev/")
+        ):
             for k in ALL_WORK_KEYS:
                 out[k] = True
             continue
@@ -283,19 +291,22 @@ def plan_paths(paths: list[str], force_all: bool = False, main_mode: bool = Fals
                 "pion/station-host/host_devices/tests/",
                 "pion/station-host/host_mesh/integration/",
                 "pion/station-host/host_vault/tests/",
+                "pion/station-host/host_plugins/tests/",
+                "pion/station-host/tests/runtime/",
+                "pion/station-host/tests/streams/",
+                "pion/station-host/tests/hub_rig/",
             )):
                 out["host_upkeep"] = True
                 if p.endswith(".pion"):
                     out["host_unit"] = True
-            elif (
-                is_test_source(p)
-                or p in HOST_UNIT_TESTS_EXACT
-                or p.startswith((
-                    "pion/station-host/tests/runtime/",
-                    "pion/station-host/tests/streams/",
-                ))
-            ):
+            elif is_test_source(p) or p in HOST_UNIT_TESTS_EXACT:
                 out["host_unit"] = True
+                if p.startswith((
+                    "pion/station-host/host_mesh/",
+                    "pion/station-host/host_upkeep/",
+                    "pion/station-host/host_connects/",
+                )):
+                    out["host_upkeep"] = True
             elif p in HOST_ENGINES_TESTS_EXACT:
                 out["host_engines"] = True
             elif p in HOST_TOKEN_TESTS_EXACT:

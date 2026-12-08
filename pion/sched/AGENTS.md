@@ -61,7 +61,13 @@ matches; `packages/sched_plugin` runs Monoid's schedule plugins (`pion/plugin_sd
   is a turn and only `inflightNewSessions` a session, and an account is never made up wider than its own station: a
   missing `accountSummary` gets a host-only `legacy:` account only where the caller allows it, `[]` gets none. Which
   stations' accounts are all given is said (`fullAccountStations`), never guessed from a lent copy's host. A lent copy
-  says `borrowedCopy: true` on itself and never runs on its host, whose own word says what it has.
+  says `borrowedCopy: true` on itself and never runs on its host, whose own word says what it has. An OS or
+  architecture is one word whichever a station says (`canon_os`, `canon_arch`: Node's `macos`/`aarch64` are the
+  Pion station's `darwin`/`arm64`), in the projection and in `require` alike, so a constraint compares
+  `target.os` with `darwin`, `win32` or `linux` and `target.arch` with `x64` or `arm64`. A row's `reservedCpuSlots` and
+  `reservedMemGiB` are the caller's own holds the station's word does not count yet, taken from what it says is free;
+  never `usage.reservedCpuSlots`, the slots a station promised its own queue (`QUEUE_HEAD`). `usage.queuedTasks` is
+  the tasks waiting there for CPU slots.
 - An `accountSummary` carries no profile id, so `accountPolicies` cannot reach its buckets here: the station folds
   the workspace's policy into each account (`apply_account_policy`) before it sums them, and the projection marks its
   buckets and `legacy:` accounts `summary: true`, which a decision never matches against `accountPolicies`.
@@ -70,6 +76,12 @@ matches; `packages/sched_plugin` runs Monoid's schedule plugins (`pion/plugin_sd
   that lends itself nowhere (no share scope) is judged only in a branch where its host is a live target and paired
   with that host alone, so pairing stays linear in the stations; a route moves a current account that may no longer
   run on its station for that, before its health.
+- An account that lists no `models` runs any model but its `disabledModels`: a request for one of them, or for a
+  context variant of one (`x[1m]` of `x`), is refused for its model (`MODEL_UNSUPPORTED`), before its sessions are
+  read, so a full account never spills such a chat as capacity. A listed `x` never serves `x[1m]`. Names compare
+  exactly as given; only this context rule follows the station's driver (`station_drivers`
+  `profile_model_disabled_for`, `profile_serves_model`), not its `model_key` folding or Antigravity and Devin variants.
+  The projection says a bucket's `disabledModels` in bytewise order, each once, and leaves out an empty list.
 - Selectors fail closed and run as validation reads them: a share selector that names no label, expression or egress
   group, has a key validation does not know, an unknown operator or a value not a string selects no station.
 - A policy record's canonical bytes, SHA-256, size bound and which of two stands are
@@ -90,7 +102,8 @@ matches; `packages/sched_plugin` runs Monoid's schedule plugins (`pion/plugin_sd
   `/tmp/stillfail-sched projection pion/sched/vectors/projection.json`,
   `/tmp/stillfail-sched embed-vectors pion/sched/vectors/projection.json --check pion/sched/packages/sched_core/projection_vectors_test.pion`,
   `/tmp/stillfail-sched plugin-conformance pion/sched/vectors/plugin_conformance.json`,
-  `python3 pion/sched/scripts/plugin_cli_parity.py /tmp/stillfail-sched` and
+  `python3 pion/sched/scripts/plugin_cli_parity.py /tmp/stillfail-sched`,
+  `python3 pion/sched/packages/sched_cli/replay_cli_test.py /tmp/stillfail-sched` and
   `python3 pion/sched/packages/sched_plugin/testdata/gen_plugins.py --check`
 - `ZIG=<zig 0.16> QEMU=<qemu-aarch64> bash pion/sched/scripts/arm64-parity.sh <dir> /tmp/stillfail-sched` (the arm64 leg
   of `pion-ui.yml`'s `pion-client-core-test`)

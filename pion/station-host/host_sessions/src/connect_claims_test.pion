@@ -17,7 +17,11 @@ test "connect-directory parity: MoveHandle::exchanged_at enforces 1s/2s/4s/... e
     unanswered: Mutex::new(Map::new()),
     sizes: host_upkeep::MoveSizes::open(""),
     sizes_wake: host_mesh::RosterLatch::new(),
+    usage_wake: host_mesh::RosterLatch::new(),
+    usage_stop: AtomicInt::new(0),
+    usage_pending: Mutex::new([]),
     held_plan: host_upkeep::HeldMovePlans::new(),
+    stop_token: host_runtime::CancelToken::new(),
   }
   let wait_of = fn() -> Int64 {
     match prop(mh.get("retry:peer-b"), "wait") { Num(n, _) => n.to_int64(); _ => -1L }

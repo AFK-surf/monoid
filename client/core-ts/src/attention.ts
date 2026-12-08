@@ -144,8 +144,12 @@ export class Attention implements Owner {
     attend.inView = (shown) => {
       store.inView(shown);
       core.meshNow()?.setBackground(!shown);
+      core.stations.onShown(shown);
       if (shown) core.views.checkMoments();
-      else core.data.shrinkMemory();
+      else {
+        core.tracer.flush();
+        core.data.shrinkMemory();
+      }
     };
     attend.onFocus = () => core.stations.focusMoved();
     core.stations.also.push({

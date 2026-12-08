@@ -554,6 +554,7 @@ test "multi-account R3: a slot signed out while its devices' withdrawal is on it
   entry.pending = 0
   close_sign_out_routes(bs, epoch)
   sl_must(!bs.sign_out_routes.contains(epoch), "closed as its last answer came")
+  sl_must(sess.slots.leaving.length() == 0, "no longer held among the slots leaving once its last routes closed")
   match sess.slots.station_mesh {
     Some(m) => sl_must(!m.is_closed(), "a's mesh untouched")
     None => ()
@@ -590,4 +591,53 @@ test "multi-account R3: a page held from before any account was mounted, a share
   open_startup_slots(s2, true)
   send(h2, s2, "{\"id\":143,\"call\":\"auth.signOut\",\"params\":{\"account\":\"" + b.sub + "\"}}")
   sl_must(s2.slots.deferred.length() == 0 && s2.slots.opening.keys().length() == 0 && slot_of(s2, b.sub).is_none() && s2.slots.others.length() == 0, "no slot made for it")
+}
+
+test "multi-account R3: an account whose sign-in the cloud refused for good lets go of the plugin modules the device keeps of it alone" {
+  let h = Harness::new()
+  let p = sl_account("personal")
+  let c = sl_account("company")
+  let sess = sl_session(h, p, [p, c])
+  let cs = sl_open(h, sess, c.sub)
+  sl_me_came(h, sess, p, [SL_WP], [SL_STP])
+  sl_me_came(h, cs, c, [SL_WC], [SL_STC])
+  wire_drive_kept(sess.core, h.sh)
+  wire_drive_kept(cs.core, h.sh)
+  // (the device keeps a module of each account: `plugin_kept_id`)
+  let asked : Array[String] = []
+  h.extra_sql.push(fn(stmt : String, ps : Array[base_codec::Json]) -> Option[Array[base_codec::Json]] {
+    if stmt != sync::KEPT_IDS_BETWEEN {
+      return None
+    }
+    let from = match ps[0] {
+      base_codec::Json::Str(s) => s
+      _ => ""
+    }
+    asked.push(from)
+    let rows : Array[base_codec::Json] = []
+    for sub in [p.sub, c.sub] {
+      let id = sync::plugin_kept_id(sub, SL_WC, "ab")
+      if id.starts_with(from) {
+        rows.push(base_codec::json_arr([base_codec::json_str(id)]))
+      }
+    }
+    Some(rows)
+  })
+  h.ran.clear()
+  send(h, cs, "{\"id\":141,\"call\":\"auth.refresh\",\"params\":{\"sub\":\"" + c.sub + "\"}}")
+  match h.take_fetch(IT_ORIGIN + "/v1/auth/refresh") {
+    Some(f) => h.reply(f, 401, "{\"error\":\"invalid_session\"}")
+    None => panic("no refresh asked")
+  }
+  let _ = h.rt.run_ready()
+  let _ = drain_and_emit(sess)
+  sl_must(asked.contains(sync::plugin_kept_from(c.sub, None)), "the refused account's modules looked for: " + asked.join(" | "))
+  sl_must(!asked.contains(sync::plugin_kept_from(p.sub, None)), "the other account's not")
+  let mut dropped = 0
+  for s in h.ran {
+    if s == "DELETE FROM kept WHERE id = ?" {
+      dropped += 1
+    }
+  }
+  sl_must(dropped == 1, "its one module let go: " + dropped.to_string())
 }

@@ -2121,6 +2121,11 @@ export interface PrefsView {
 	/** The station each station's things were last chosen to move to on this device (its page of 迁移), by its address: that one's id. */
 	moveTo?: Record<string, string>;
 	/**
+	 * The built-in browser's store each account's pages keep their sign-ins in on this device, by account: a random
+	 * name of it (16 bytes in hex), made anew as the account signs out or its browser data is cleared. Never an address.
+	 */
+	webPartitions?: Record<string, string>;
+	/**
 	 * Where a secret an agent asks to keep was last chosen to go on this device (its card's Save to choice), by workspace:
 	 * a vault's id, or `bitwarden:` for the person's Bitwarden.
 	 */
@@ -2178,8 +2183,12 @@ export interface PrefsView {
 	 * of it is used; or (none) how much is idle.
 	 */
 	cpuDial?: string;
+	/** Live rate overlay layout on this device (`<mini|compact|expanded>,<tl|tr|bl|br>`); none defaults to `mini,br`. */
+	rateOverlay?: string;
 	/** How files dragged into a chat go unless the chat says otherwise (`dropFiles`): file, or (none) path. */
 	dropAs?: string;
+	/** Where external http(s) links open on this device when an in-app browser is available: `system` for the system browser, or `app` / (none) for the built-in browser. */
+	openLinks?: string;
 	/**
 	 * How the composer sends on this device (快捷键): `mod`, ⌘Enter (Ctrl+Enter elsewhere), Enter and ⇧Enter a new
 	 * line; or (none) Enter, ⇧Enter a new line. A screen's keyboard's Enter is a new line whatever this says.
@@ -2554,6 +2563,24 @@ export interface PhoneAsk {
 	lasts?: string;
 }
 
+/** An agent's ask to install a plugin, as its card in the chat says it. */
+export interface PluginAsk {
+	/** The ask's id (`pa_…`): what `plugin.inspectAsk`, `plugin.approveInstall` and `plugin.rejectInstall` name as `ask`. */
+	request: string;
+	/** The workspace it asks to install in. */
+	ws: string;
+	/** install (a new plugin or another version) | reapprove (one installed, approved again). */
+	kind: string;
+	pluginId: string;
+	version: string;
+	/** Its name as the card says it; empty where it does not fit 64 bytes. What it may do is never here: `plugin.inspectAsk` reads its manifest. */
+	name: string;
+	/** Its module's bytes (4 MiB at most). */
+	wasmSize: number;
+	/** Ended: approved | rejected | expired | withdrawn. Absent while it waits. */
+	status?: string;
+}
+
 /** An agent's request for a rig, or for one of its devices, as its card in the chat says it. */
 export interface RigAsk {
 	/** Its id (`rig.decide`, `rig.revoke`). */
@@ -2748,8 +2775,18 @@ export interface PasswordAsk {
 	hosts?: string[];
 	howText?: string;
 	command?: string;
+	/** Requested timeout kind: idle | fixed. */
+	timeoutKind?: string;
+	/** Requested timeout duration in seconds. */
+	timeoutSeconds?: number;
 	/** Decided: granted | denied | expired | withdrawn. Absent while waiting. */
 	status?: string;
+	/** Granted: once | hour | chat. */
+	scope?: string;
+	/** Granted timeout kind: idle | fixed. */
+	approvedTimeoutKind?: string;
+	/** Granted timeout duration in seconds. */
+	approvedTimeoutSeconds?: number;
 	/** Password manager provider name (e.g. bitwarden). */
 	provider?: string;
 	/** Matched item name once granted. */
@@ -2817,6 +2854,8 @@ export interface MessageCard {
 	vault?: string;
 	/** An agent's request for its person's phone (station/src/adb/grants.ts): drawn in place of the post's words, answered with `adb.decide` (the chat's station). */
 	phoneAsk?: PhoneAsk;
+	/** An agent's ask to install a plugin in the workspace, or to have one approved again (pion/station-host host_plugins `asks.pion`): drawn in place of the post's words, read with `plugin.inspectAsk` and answered with `plugin.approveInstall` / `plugin.rejectInstall` (any station of the workspace keeping it: the chat's). */
+	pluginAsk?: PluginAsk;
 	/** An agent's request for a rig of the workspace (station/src/rigs/requests.ts): drawn in place of the post's words, answered by the rig's person with `rig.decide` (the chat's station). */
 	rigAsk?: RigAsk;
 	/**

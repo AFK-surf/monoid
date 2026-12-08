@@ -29,7 +29,7 @@ test "parity(long-chat): Codex contextCompaction item/completed dispatches Reque
   let events = match events_r { Ok(m) => m; Err(e) => panic(e) }
   let input = RunnerInput::{
     compact: false, data: "/tmp/lc-codex", profile_home: "", mcp_url: "", credential: "",
-    model: "", effort: "", instructions: "", resume: "",
+    model: "", effort: "", instructions: "", skills_dir: None, resume: "",
     sessions: sessions, inbox: inbox, events: events,
     key: "chat:cx", turn: "turn-cx", stop: host_runtime::CancelToken::new(),
   }
@@ -128,7 +128,7 @@ test "parity(long-chat): compacted mid-turn in long chat steers once; unsteerabl
   owner.active.set("chat:lc", Running::{
     progress_post: false, pending: None, tried: [], profile: "p", prompt: "", steerable: true,
     input: steer, unread: false, held: Map::new(), next_held: 0,
-    stop: host_runtime::CancelToken::new(), turn: "t1", thread_id: 5L, trigger_ts: "",
+    stop: host_runtime::CancelToken::new(), turn: "t1", thread_id: 5L, trigger_ts: "", opening: false,
   })
   debug_assert(handle_compacted(db, owner, "chat:lc", "t1"), "compacted returns true on long chat")
   let got = steer.try_recv()
@@ -153,7 +153,7 @@ test "parity(long-chat): compacted mid-turn in long chat steers once; unsteerabl
   owner.active.set("chat:lc", Running::{
     progress_post: false, pending: None, tried: [], profile: "p", prompt: "", steerable: false,
     input: steer2, unread: false, held: Map::new(), next_held: 0,
-    stop: host_runtime::CancelToken::new(), turn: "t2", thread_id: 5L, trigger_ts: "",
+    stop: host_runtime::CancelToken::new(), turn: "t2", thread_id: 5L, trigger_ts: "", opening: false,
   })
   debug_assert(handle_compacted(db, owner, "chat:lc", "t2"), "compacted queues one-shot note when unsteerable")
   debug_assert(!(steer2.try_recv() is Ok(Some(_))), "unsteerable turn must not receive steer")
@@ -176,7 +176,7 @@ test "parity(long-chat): compacted mid-turn in long chat steers once; unsteerabl
   sowner.active.set("chat:lc", Running::{
     progress_post: false, pending: None, tried: [], profile: "p", prompt: "", steerable: true,
     input: ssteer, unread: false, held: Map::new(), next_held: 0,
-    stop: host_runtime::CancelToken::new(), turn: "t3", thread_id: 5L, trigger_ts: "",
+    stop: host_runtime::CancelToken::new(), turn: "t3", thread_id: 5L, trigger_ts: "", opening: false,
   })
   debug_assert(!handle_compacted(sdb, sowner, "chat:lc", "t3"), "short chat does not trigger long-chat read-back")
   debug_assert(!(ssteer.try_recv() is Ok(Some(_))), "short chat sends no steer")

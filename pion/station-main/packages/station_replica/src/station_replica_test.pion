@@ -424,7 +424,7 @@ test "share_records presets goneKept stars drafts and progress" {
   }
 
   // Progress validation.
-  match validate_progress(ProgressPrefs::{ minutes: 3, strength: "require", rev: 1L, at: 100.to_int64() }) {
+  match validate_progress(ProgressPrefs::{ minutes: 3, strength: "require", during_turn: false, rev: 1L, at: 100.to_int64() }) {
     Ok(_) => assert(false)
     Err(_) => assert(true)
   }
@@ -1225,10 +1225,13 @@ test "head_to_bytes nothing_held and newer_progress" {
   let h = make_head("lz0abc12-deadbeef", 10L, 1000L, [], files, None, false)
   let raw = head_to_bytes(h)
   assert(raw.length() > 0)
-  let p1 = ProgressPrefs::{ minutes: 5, strength: "remind", rev: 1L, at: 100L }
-  let p2 = ProgressPrefs::{ minutes: 10, strength: "require", rev: 2L, at: 200L }
+  let p1 = ProgressPrefs::{ minutes: 5, strength: "remind", during_turn: false, rev: 1L, at: 100L }
+  let p2 = ProgressPrefs::{ minutes: 10, strength: "require", during_turn: false, rev: 2L, at: 200L }
   let best = newer_progress(p1, p2)
   assert(best.rev == 2L && best.minutes == 10)
+  // Same rev/at: during_turn=true wins over during_turn=false (protects against older stations stripping the field).
+  let p_on = ProgressPrefs::{ minutes: 10, strength: "require", during_turn: true, rev: 2L, at: 200L }
+  assert(newer_progress(p2, p_on).during_turn && newer_progress(p_on, p2).during_turn)
 }
 
 test "copies restore sha256 verification rejects tampered batch, single file, transcript, and S3 stream" {
@@ -2068,4 +2071,34 @@ test "s3 pace enforces per-64KiB slice waits, LEDBAT RTT backoff, and cancel abo
     _ => panic("expected Offline on cancelled pace sleep")
   }
   debug_assert(http_calls == 0, "cancelled pace sleep sends zero HTTP requests")
+}
+
+test "evictArchivedAfterDays: 15 by default, a whole number of days 0..3650, said in the view, refused otherwise" {
+  let none = read_backup_config(base_codec::json_obj([]))
+  assert(none.evict_archived_after_days == 15)
+  let at = fn(v : base_codec::Json) -> Int {
+    read_backup_config(base_codec::json_obj([("backup", base_codec::json_obj([("evictArchivedAfterDays", v)]))])).evict_archived_after_days
+  }
+  assert(at(base_codec::json_num(0.0)) == 0)
+  assert(at(base_codec::json_num(30.0)) == 30)
+  assert(at(base_codec::json_num(3650.0)) == 3650)
+  // (a persisted value out of range or not whole is read as the default, never crashing reads)
+  assert(at(base_codec::json_num(3651.0)) == 15)
+  assert(at(base_codec::json_num(1.5)) == 15)
+  assert(at(base_codec::json_num(-1.0)) == 15)
+  assert(at(base_codec::json_str("7")) == 15)
+  let view = build_backup_view(none, [], fn(_id) { S3TargetStatus::{ to: 0.to_int64(), at: None, error: None, reason: None } })
+  assert(base_codec::json_stringify(backup_view_to_json(view)).contains("\"evictArchivedAfterDays\":15"))
+  match apply_backup_update(base_codec::json_obj([]), base_codec::json_obj([("evictArchivedAfterDays", base_codec::json_num(0.0))]), fn(_n) { "" }) {
+    Ok(r) => assert(r.backup.evict_archived_after_days == 0)
+    Err(_) => assert(false)
+  }
+  match apply_backup_update(base_codec::json_obj([]), base_codec::json_obj([("evictArchivedAfterDays", base_codec::json_num(2.5))]), fn(_n) { "" }) {
+    Ok(_) => assert(false)
+    Err(e) => assert(e.contains("evictArchivedAfterDays"))
+  }
+  match apply_backup_update(base_codec::json_obj([]), base_codec::json_obj([("evictArchivedAfterDays", base_codec::json_num(4000.0))]), fn(_n) { "" }) {
+    Ok(_) => assert(false)
+    Err(e) => assert(e.contains("evictArchivedAfterDays"))
+  }
 }

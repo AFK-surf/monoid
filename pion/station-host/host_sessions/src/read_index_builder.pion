@@ -28,6 +28,7 @@ let KEY_ARCHIVE_MARKS : String = "\u{0}archive_marks"
 let KEY_SESSION_BINDINGS : String = "\u{0}session_bindings"
 let KEY_SESSION_LIST : String = "\u{0}session_list"
 let KEY_SESSION_DIR : String = "\u{0}session_dir"
+let KEY_PROCESS_JOBS : String = "\u{0}process_jobs"
 let KEY_SESSION_PREFIX : String = "s:"
 let KEY_CHAT_PREFIX : String = "c:"
 let KEY_ARCHIVE_LAST_PREFIX : String = "al:"
@@ -47,6 +48,7 @@ pub struct ReadIndexBuilder {
   session_up_queue : Mutex[Array[String]]
   said_queue : Mutex[Array[String]]
   said_cancelled : Mutex[Array[Int64]]
+  busy_retry_count : AtomicInt
   said_token_seq : AtomicInt
   search_scope_turn : AtomicInt
   legacy_lookup_turn : AtomicInt
@@ -150,7 +152,7 @@ pub fn ReadIndexBuilder::new(
 ) -> ReadIndexBuilder {
   let init : Map[String, Bool] = Map::new()
   let bg : Map[String, Bool] = Map::new()
-  init.set(KEY_JOB_ENDS, true)
+  init.set(KEY_JOB_ENDS, false)
   bg.set(KEY_JOB_ENDS, true)
   ReadIndexBuilder::{
     instance_id: NEXT_READ_INDEX_BUILDER_ID.fetch_add(1),
@@ -161,6 +163,7 @@ pub fn ReadIndexBuilder::new(
     session_up_queue: Mutex::new([]),
     said_queue: Mutex::new([]),
     said_cancelled: Mutex::new([]),
+    busy_retry_count: AtomicInt::new(0),
     said_token_seq: AtomicInt::new(0),
     search_scope_turn: AtomicInt::new(0),
     legacy_lookup_turn: AtomicInt::new(0),
@@ -191,12 +194,14 @@ fn ReadIndexBuilder::enqueue_keys(self : ReadIndexBuilder, keys : Array[String])
   let sc = self.said_cancelled.lock()
   for k in keys {
     if !p.contains(k) {
-      p.set(k, true)
-      if k.starts_with(KEY_SESSION_PREFIX) || k.starts_with(KEY_CHAT_PREFIX) || k.starts_with(KEY_LATEST_THREAD_PREFIX) || k.starts_with(KEY_CARD_POSTS_PREFIX) || k.starts_with(KEY_ARCHIVE_LAST_PREFIX) {
+      p.set(k, false)
+      if is_rr_prefix_key(k) {
         if !q.contains(k) { q.push(k) }
       } else if k.starts_with(KEY_SAID_PREFIX) {
         if !sq.contains(k) { sq.push(k) }
       }
+    } else {
+      p.set(k, true)
     }
     if k.starts_with(KEY_SAID_PREFIX) {
       match sql_db::parse_int64_strict(k.slice(KEY_SAID_PREFIX.length(), k.length())) {
@@ -220,6 +225,11 @@ pub fn ReadIndexBuilder::release_handover(self : ReadIndexBuilder) -> Unit {
   self.wake_now()
 }
 
+/// Total SQLITE_BUSY retries recorded by this builder.
+pub fn ReadIndexBuilder::busy_retries(self : ReadIndexBuilder) -> Int {
+  self.busy_retry_count.load()
+}
+
 pub fn ReadIndexBuilder::start(
   w : World,
   owners : Scope,
@@ -230,7 +240,7 @@ pub fn ReadIndexBuilder::start(
 }
 
 fn startup_preenqueue_keys() -> Array[String] {
-  [KEY_JOB_ENDS, KEY_JOB_ENDED_TIME, KEY_WORKSPACE_ACTIVITY, KEY_AWAKE_WAITS, KEY_ARCHIVE_POLICY, KEY_LEGACY_SAID, KEY_LEGACY_AGENT, KEY_LEGACY_LOGIN, KEY_LEGACY_EDITS, KEY_DECISION_TIME, KEY_DECISION_SESSION]
+  [KEY_JOB_ENDS, KEY_JOB_ENDED_TIME, KEY_WORKSPACE_ACTIVITY, KEY_AWAKE_WAITS, KEY_ARCHIVE_POLICY, KEY_LEGACY_SAID, KEY_LEGACY_AGENT, KEY_LEGACY_LOGIN, KEY_LEGACY_EDITS, KEY_DECISION_TIME, KEY_DECISION_SESSION, KEY_CHAT_SHARE]
 }
 
 fn ReadIndexBuilder::activate(self : ReadIndexBuilder) -> Unit {
@@ -312,12 +322,14 @@ pub fn ReadIndexBuilder::try_register_waiter(
   }
   let ch : Channel[Result[Unit, String]] = Channel::new(1)
   if !p.contains(key) {
-    p.set(key, true)
+    p.set(key, false)
     if is_rr_prefix_key(key) {
       if !q.contains(key) { q.push(key) }
     } else if key.starts_with(KEY_SAID_PREFIX) {
       if !sq.contains(key) { sq.push(key) }
     }
+  } else {
+    p.set(key, true)
   }
   if key.starts_with(KEY_SAID_PREFIX) {
     match sql_db::parse_int64_strict(key.slice(KEY_SAID_PREFIX.length(), key.length())) {
@@ -440,6 +452,7 @@ enum ReadIndexWork {
   SessionChat(String)
   LatestThread(String)
   SessionDir
+  ProcessJobs
   JobEnds
   JobEndedTime
   WorkspaceActivity
@@ -459,42 +472,7 @@ enum ReadIndexWork {
   OutflowChats(String)
   DecisionTime
   DecisionSession
-}
-
-fn work_key(work : ReadIndexWork) -> String {
-  match work {
-    SessionList => KEY_SESSION_LIST
-    ArchiveMarks => KEY_ARCHIVE_MARKS
-    SessionBindings => KEY_SESSION_BINDINGS
-    WorkspaceUp => KEY_WORKSPACE_UP
-    SessionUp(s) => KEY_SESSION_PREFIX + s
-    ArchiveLast(tid) => KEY_ARCHIVE_LAST_PREFIX + tid.to_string()
-    Said(tid) => said_key(tid)
-    CardPosts(tid) => card_posts_key(tid)
-    SessionChat(s) => KEY_CHAT_PREFIX + s
-    LatestThread(s) => KEY_LATEST_THREAD_PREFIX + s
-    SessionDir => KEY_SESSION_DIR
-    JobEnds => KEY_JOB_ENDS
-    JobEndedTime => KEY_JOB_ENDED_TIME
-    WorkspaceActivity => KEY_WORKSPACE_ACTIVITY
-    AwakeWaits => KEY_AWAKE_WAITS
-    ArchivePolicy => KEY_ARCHIVE_POLICY
-    LegacySaid => KEY_LEGACY_SAID
-    LegacyAgent => KEY_LEGACY_AGENT
-    LegacyLogin => KEY_LEGACY_LOGIN
-    LegacyEdits => KEY_LEGACY_EDITS
-    SearchScope => KEY_SEARCH_SCOPE
-    SessionListAudit => KEY_SESSION_LIST_AUDIT
-    PageLetters(tid) => page_letters_key(tid)
-    ClosedCards(tid) => closed_cards_key(tid)
-    PeopleSince(tid) => people_since_key(tid)
-    RecentChat(raw) => KEY_RECENT_CHAT_PREFIX + raw
-    TurnCounts(s) => turn_counts_key(s)
-    OutflowChats(sc) => outflow_chats_key(sc)
-    DecisionTime => KEY_DECISION_TIME
-    DecisionSession => KEY_DECISION_SESSION
-    NoneWork => ""
-  }
+  ChatShare
 }
 
 fn pick_rr_key(p : Map[String, Bool], q : Array[String], prefix : String) -> Option[String] {
@@ -613,10 +591,14 @@ fn ReadIndexBuilder::next_work(self : ReadIndexBuilder) -> ReadIndexWork {
                               ReadIndexWork::DecisionTime
                             } else if p.contains(KEY_DECISION_SESSION) && ws_map.contains(KEY_DECISION_SESSION) {
                               ReadIndexWork::DecisionSession
+                            } else if p.contains(KEY_CHAT_SHARE) && ws_map.contains(KEY_CHAT_SHARE) {
+                              ReadIndexWork::ChatShare
                             } else if p.contains(KEY_LEGACY_SAID) && ws_map.contains(KEY_LEGACY_SAID) {
                               ReadIndexWork::LegacySaid
                             } else if p.contains(KEY_SESSION_DIR) {
                               ReadIndexWork::SessionDir
+                            } else if p.contains(KEY_PROCESS_JOBS) {
+                              ReadIndexWork::ProcessJobs
                             } else if self.fg_writes.load() > 0 {
                               ReadIndexWork::NoneWork
                             } else if p.contains(KEY_JOB_ENDS) {
@@ -631,7 +613,9 @@ fn ReadIndexBuilder::next_work(self : ReadIndexBuilder) -> ReadIndexWork {
                               ReadIndexWork::ArchivePolicy
                             } else {
                               match pick_legacy_lookup_work(p, self.legacy_lookup_turn) {
-                                ReadIndexWork::NoneWork => if p.contains(KEY_SEARCH_SCOPE) {
+                                ReadIndexWork::NoneWork => if p.contains(KEY_CHAT_SHARE) {
+                                  ReadIndexWork::ChatShare
+                                } else if p.contains(KEY_SEARCH_SCOPE) {
                                   ReadIndexWork::SearchScope
                                 } else if p.contains(KEY_SESSION_LIST_AUDIT) {
                                   ReadIndexWork::SessionListAudit
@@ -672,13 +656,19 @@ fn ReadIndexBuilder::finish_work_with(self : ReadIndexBuilder, work : ReadIndexW
   let p = self.pending.lock()
   let bg = self.bg_keys.lock()
   let ws_map = self.waiters.lock()
-  let _ = p.remove(k)
-  let _ = bg.remove(k)
+  let rerun = result.is_ok() && p.get(k).unwrap_or(false)
+  if rerun {
+    p.set(k, false)
+  } else {
+    let _ = p.remove(k)
+    let _ = bg.remove(k)
+  }
   let ws = ws_map.get(k).unwrap_or([])
   let _ = ws_map.remove(k)
   self.waiters.unlock()
   self.bg_keys.unlock()
   self.pending.unlock()
+  if rerun { self.wake_now() }
   for waiter in ws {
     let _ = waiter.done.send(result)
   }
@@ -733,7 +723,7 @@ fn ReadIndexBuilder::run_work_with(
     _ => ()
   }
   let is_bg_lane = match work {
-    JobEnds | WorkspaceActivity | AwakeWaits | ArchivePolicy | LegacySaid | LegacyAgent | LegacyLogin | LegacyEdits | DecisionTime | DecisionSession | SearchScope | SessionListAudit => true
+    JobEnds | WorkspaceActivity | AwakeWaits | ArchivePolicy | LegacySaid | LegacyAgent | LegacyLogin | LegacyEdits | DecisionTime | DecisionSession | ChatShare | SearchScope | SessionListAudit => true
     _ => false
   }
   if is_bg_lane {
@@ -743,6 +733,7 @@ fn ReadIndexBuilder::run_work_with(
       return Ok(false)
     }
   }
+  self.begin_work_key(work_key(work))
   let stepped = match work {
     SessionList => builders_index::session_list_step(db, limit=64)
     ArchiveMarks => {
@@ -771,6 +762,10 @@ fn ReadIndexBuilder::run_work_with(
     LatestThread(s) => step_latest_thread(db, s)
     SessionDir => match builders_legacy::directory_install(db) {
       Ok(_) => builders_legacy::directory_step(db, limit=64)
+      Err(e) => Err(e)
+    }
+    ProcessJobs => match builders_legacy::process_jobs_install(db) {
+      Ok(_) => builders_legacy::process_jobs_step(db, limit=64)
       Err(e) => Err(e)
     }
     JobEnds => builders_legacy::job_ends_step(db)
@@ -811,6 +806,7 @@ fn ReadIndexBuilder::run_work_with(
     OutflowChats(sc) => step_outflow_chats(db, sc)
     DecisionTime => step_decision_time(db)
     DecisionSession => step_decision_session(db)
+    ChatShare => step_chat_share(db)
     NoneWork => Ok(true)
   }
   if is_bg_lane {
@@ -824,6 +820,7 @@ fn ReadIndexBuilder::run_work_with(
     Ok(false) => Ok(true)
     Err(e) => {
       if is_step_busy(e) {
+        let _ = self.busy_retry_count.fetch_add(1)
         Err(e)
       } else {
         let msg = step_error_text(e)

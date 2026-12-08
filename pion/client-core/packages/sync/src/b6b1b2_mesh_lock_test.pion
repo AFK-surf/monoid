@@ -190,6 +190,9 @@ test "b6b1b2 lock-prompts: a station refusing with another root stays parked and
     Ok(_) => ()
     Err(e) => panic(e)
   }
+  // (the station in the workspace's roster: the page's rows are the workspace's stations now)
+  let roster = "{\"id\":\"" + DA_WS1 + "\",\"stations\":[{\"id\":\"" + id + "\",\"name\":\"Fixture studio\"}]}"
+  let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(DA_WS1), base_codec::json_str(roster), base_codec::json_int64(1L)])
   let before = core.safe_mode_view_for(DA_WS1)
   b6b1b2_cloud_must(before.protected_stations == 1, "the station must be protected before reporting the different root")
   let other = lw_hash(b6b1b2_mesh_genesis(LwKeys::{ a1_base: keys.a1_base, a1_sign: lw_seed(298), a2_sign: keys.a2_sign, b_sign: keys.b_sign, web_id: keys.web_id }))

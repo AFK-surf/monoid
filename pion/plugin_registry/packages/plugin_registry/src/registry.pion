@@ -47,7 +47,7 @@ pub struct InstalledPlugin {
   pub wasm_sha256 : String
   pub wasm_size : Int64
   pub tier : proto::Tier
-  /// Canonical JSON array of the grants given (`grants_text`), a subset of the manifest's in its order.
+  /// Canonical JSON array of the grants given (`plugin_proto`'s `grants_text`), a subset of the manifest's in its order.
   pub granted_caps : String
   pub installed_by : String
   pub installed_epoch : Int64

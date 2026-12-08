@@ -186,16 +186,10 @@ fn post_profile_login_notices(
   data : String,
   batches : Array[(Option[String], base_codec::Json)],
 ) -> Result[Int, String] {
-  let spec = station_cloud::stillfail_spec()
   let mut sent = 0
   for item in batches {
     let (ws_opt, notice) = item
-    let fields : Array[(String, base_codec::Json)] = [("notices", base_codec::json_arr([notice]))]
-    match ws_opt {
-      Some(ws) => fields.push(("workspace", base_codec::json_str(ws)))
-      None => ()
-    }
-    let _ = signed_cloud_post(w, stop, data, spec.notify_path, spec.notify_tag, base_codec::json_obj(fields))?
+    post_cloud_notify_batch(w, stop, data, ws_opt, [notice])?
     sent += 1
   }
   Ok(sent)

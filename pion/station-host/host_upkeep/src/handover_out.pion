@@ -321,6 +321,14 @@ pub fn hand_over(w : World, o : HandOut, hooks : HandoverHooks, ask0 : (base_cod
         Ok(Some(_)) => (); _ => return undo(why_in(o.lang,"notInWorkspaceNow",[]),false)
       }
     }
+    // (one in its cloud archive is brought back whole first: the other station has neither its receipts nor its key,
+    // handover.ts `cloudHere`)
+    if cloud_away(o.data,o.keys) {
+      match cloud_back_ask([],o.keys,true,host_runtime::CancelToken::new()) {
+        Ok(_) => ()
+        Err(e) => return undo(o.lang.tr("station.move.cloudArchived",[("reason",e)]),false)
+      }
+    }
     let (accounts,nowhere,machines) = accounts_of(w,o.data,o.here,db,o.keys)
     match note_out(w,o,"files",[]) { Err(e) => return undo(e,false); Ok(_) => () }
     let begun = match ask(base_codec::json_obj([
@@ -389,6 +397,7 @@ pub fn hand_over(w : World, o : HandOut, hooks : HandoverHooks, ask0 : (base_cod
     })
     match gone { Err(e) => return undo(e.message,true); Ok(_) => () }
     let _ = note_out(w,o,"gone",sent_fields(sent,usage,letters))
+    if !usage { usage_again_for(w, o.data, o.to) }
     let shown = after_gone(w,o,hooks,db,usage,letters,sent,ask,routes)
     for k in held { (hooks.release)(k) }
     drop_scratch(o.data,o.id)
@@ -432,7 +441,8 @@ fn after_gone(w : World, o : HandOut, hooks : HandoverHooks, db : sql_db::Db, us
   let _ = ask(base_codec::json_obj([("method",base_codec::json_str("handover.show")),("sends",base_codec::json_arr([])),("done",base_codec::json_bool(true))]),None)?
   given_there(w,o,db,sent)?
   match routes { Some(route) => route(o,db)?; None => () }
-  note_out(w,o,"done",[])
+  if !usage { usage_again_for(w, o.data, o.to) }
+  note_out(w,o,"done",[("usage",base_codec::json_bool(usage))])
 }
 
 fn json_map_obj(m : Map[String,base_codec::Json]) -> base_codec::Json {
@@ -506,9 +516,11 @@ pub fn settle_outs(w : World, data : String, here : String, only : String, hooks
           db.close()
           match r {
             Ok(_) => {
+              let meta_usage = station_common::json_bool_field(meta,"usage").unwrap_or(false)
               forget_arrived(o.data,o.keys)
               for k in o.keys { (hooks.release_stopped)(k) }
-              let _ = note_out(w,o,"done",[])
+              if !meta_usage { usage_again_for(w, o.data, o.to) }
+              let _ = note_out(w,o,"done",[("usage",base_codec::json_bool(meta_usage))])
             }
             Err(e) => io_eprintln(w,"handover: " + id + " not marked given: " + e)
           }

@@ -280,7 +280,28 @@ fn profile(ask : host_mesh::MemberAsk, path : String) -> Option[host_http::Reply
     _check(not ml_str, f"Pion #| multiline string literal is not a stub: {ml_str}", failures)
     raw_ref = stubs.scan_stubs_of([("x.pion", 'fn f() -> Result[Unit, String] {\n  Err(\n    #|not implemented\n  )\n}\n')])["findings"]
     _check(len(raw_ref) == 1 and raw_ref[0]["kind"] == "not_implemented", f"Err(#|not implemented) is still caught as stub: {raw_ref}", failures)
-    n += 14
+    # 501 equality/inequality checks (inspecting upstream status codes) are not stubs; real 501 responses still are.
+    cmp_501 = stubs.scan_stubs_of([
+        ("x.pion",
+         'fn classify(status : Int) -> Bool {\n'
+         '  if status < 400 || status == 401 || status == 501 { return false }\n'
+         '  if status != 501 && 501 == status && 501 != status { return true }\n'
+         '  true\n'
+         '}\n'),
+    ])["findings"]
+    _check(not cmp_501, f"status == 501 / != 501 comparisons are not stubs: {cmp_501}", failures)
+    for src_501 in (
+        'fn f() -> Reply { said(501, "nope") }\n',
+        'fn f() -> Reply { reply(501, "{}") }\n',
+        'fn f() -> Reply { host_http::Reply::{ status: 501, body: "" } }\n',
+        'fn f() -> Unit { finish_plain(501, "nope") }\n',
+        'fn f() -> Result[Unit, (Int, String)] { Err((501, "nope")) }\n',
+        'fn f(s : Int) -> Reply { if s == 501 { return reply(501, "{}") }; reply(200, "{}") }\n',
+    ):
+        hit_501 = stubs.scan_stubs_of([("x.pion", src_501)])["findings"]
+        _check(len(hit_501) == 1 and hit_501[0]["kind"] == "http_501" and hit_501[0]["tier"] == "stub",
+               f"real 501 response is caught as stub: {src_501!r} -> {hit_501}", failures)
+    n += 21
 
     # Part B: ledger validation catches duplicates, missing node_test, ghost/docstring/regex/markdown pion_ref, bad rows, nested dirs, and >800 lines.
     with tempfile.TemporaryDirectory() as td:

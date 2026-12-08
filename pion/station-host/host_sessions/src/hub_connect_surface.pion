@@ -3,9 +3,14 @@ import "host_mesh"
 import "host_runtime"
 import "station_sys"
 
+// What the Hub's connector is asked to do (`connect.call`): `method` of connect `connect` (its id as the Hub names
+// it, with no `@hub`) with `args`.
+fn hub_surface_request(connect : String, method : String, args : base_codec::Json) -> base_codec::Json {
+  base_codec::json_obj([("connectId", base_codec::json_str(connect)), ("method", base_codec::json_str(method)), ("params", args)])
+}
+
 fn hub_surface_call(stop : host_runtime::CancelToken, plane : host_mesh::PlaneInbox, ws : String, connect : String, method : String, args : base_codec::Json) -> Result[base_codec::Json, String] {
-  let request = base_codec::json_obj([("connectId", base_codec::json_str(connect)), ("method", base_codec::json_str(method)), ("params", args)])
-  plane.connector_ask(stop, ws, "connect.call", request)
+  plane.connector_ask(stop, ws, "connect.call", hub_surface_request(connect, method, args))
 }
 
 fn hub_connect_post(stop : host_runtime::CancelToken, plane : host_mesh::PlaneInbox, data : String, ws : String, local : String, channel : String, thread_ts : String, text : String, card : base_codec::Json, root_dir : String, files : Array[(String, String)]) -> Result[String, String] {

@@ -689,6 +689,8 @@ fn table_key_node(beside : view::View, key : String, table : () -> Option[MdTabl
   let copied = signals::signal(false)
   // (what says it copied no more, a moment of the key's)
   let copied_off : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
+  // (which table the key is of: raised as its block is taken for another's, so a copy answered after says nothing of it)
+  let copy_gen : signals::Ref[Int] = signals::ref_new(0)
   let menu_open = signals::signal(false)
   beside.box(made_for=loc, fn(k) {
     k.transitions_only().owns(fn() { (copied_off.v)() }) |> ignore
@@ -711,6 +713,7 @@ fn table_key_node(beside : view::View, key : String, table : () -> Option[MdTabl
     // (its block of a list taken for another message's table: copied said of none of it, the moment that would have
     // said so no more, its menu not open on it, and shown as it is for that one at once, no fade of the one before's)
     k.on_reused(fn() {
+      copy_gen.v += 1
       (copied_off.v)()
       copied_off.v = fn() { }
       copied.set(false)
@@ -722,7 +725,7 @@ fn table_key_node(beside : view::View, key : String, table : () -> Option[MdTabl
     // (the key itself at once: what it is is there as it fades in, all of it, nothing of its place making its way in a
     // room kept as tall as it)
     k.show(fn() { shown_open.get() }, leave=dur_ms, at_once=true, fn(slot) {
-      table_copy_button_node(slot, k, key, table, widths_for, copied, copied_off, menu_open, cell_runs=cell_runs)
+      table_copy_button_node(slot, k, key, table, widths_for, copied, copied_off, copy_gen, menu_open, cell_runs=cell_runs)
     }, loc="src/controls/table_node.pion@ui")
   }, loc="src/controls/table_node.pion@ui")
   |> ignore
@@ -733,8 +736,9 @@ fn table_key_node(beside : view::View, key : String, table : () -> Option[MdTabl
 /// core wrote them; as a picture: the table whole, its columns `widths_for` it as they are then, its frame as drawn
 /// here (table_frame_node) on the page's ground, taken once: take_picture), `menu_open` while it is; once one is
 /// copied a check, `copied` for copied_ms (said on the timeline of `keeps`, the key's room: there however long a
-/// picture takes to be handed out, the key faded out meanwhile or not; `copied_off` calls it off, the key's own).
-fn table_copy_button_node(slot : view::View, keeps : view::View, key : String, table : () -> Option[MdTable], widths_for : (MdTable) -> (Array[Double], Double), copied : signals::Signal[Bool], copied_off : signals::Ref[() -> Unit], menu_open : signals::Signal[Bool], cell_runs? : (Array[MdInline], Bool) -> Array[text::Run]) -> Unit {
+/// picture takes to be handed out, the key faded out meanwhile or not; `copied_off` calls it off, the key's own; `copy_gen`
+/// raised as the key is taken for another table's, a copy answered after it saying nothing).
+fn table_copy_button_node(slot : view::View, keeps : view::View, key : String, table : () -> Option[MdTable], widths_for : (MdTable) -> (Array[Double], Double), copied : signals::Signal[Bool], copied_off : signals::Ref[() -> Unit], copy_gen : signals::Ref[Int], menu_open : signals::Signal[Bool], cell_runs? : (Array[MdInline], Bool) -> Array[text::Run]) -> Unit {
   let cell_runs = match cell_runs { Some(v2) => v2, None => table_cell_runs }
 
   let button : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
@@ -751,8 +755,15 @@ fn table_copy_button_node(slot : view::View, keeps : view::View, key : String, t
         let closed = fn() { menu_open.set(false) }
         let words = fn(s : String) {
           closed()
-          ui::clipboard_set(s)
-          said()
+          // (said copied only where the system took it and the key is of that table still; refused, said so)
+          let gen = copy_gen.v
+          ui::clipboard_set_then(s, fn(ok : Bool) {
+            if !ok {
+              copy_failed()
+            } else if copy_gen.v == gen {
+              said()
+            }
+          })
         }
         let items : Array[Option[MenuItem]] = []
         if tb.md != "" {

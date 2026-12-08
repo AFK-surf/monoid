@@ -183,6 +183,21 @@ fn RigRequests::live(self : RigRequests, r : RigRequest) -> Bool {
   }
 }
 
+///| A pending request let go as its day ends (refused, `unattended`, its card closed and its agent told), as `live`
+///| lets it go as it is read: asked by the host's deadline (station/src/rigs/requests.ts `#letGo`). Whether it was.
+/// `quiet`: as the station starts (host_sessions system_cards_clock.pion), its agent not told.
+pub fn RigRequests::expire_due(self : RigRequests, id : String, quiet~ : Bool = false) -> Bool {
+  match self.get(id) {
+    Some(r) if r.status is RequestStatus::Pending && quiet => {
+      if self.secs() - r.at < rig_request_pending_secs { return false }
+      self.end_req(r, rig_ended("unattended"), false, false, None)
+      true
+    }
+    Some(r) if r.status is RequestStatus::Pending => !self.live(r)
+    _ => false
+  }
+}
+
 ///| A chat's open requests for `rig` (or a specific `device` on it).
 pub fn RigRequests::of(
   self : RigRequests,

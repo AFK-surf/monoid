@@ -399,6 +399,17 @@ fn tape_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
     // under its own kind)
     // (a place of the rail's whose page is one of those: that page as the settings open it, at the stack's root, made
     // under its own kind)
+    // (a plugin's sidebar applet: its plugin's page beside it, of the station its views are read of)
+    sfbase::Page::Place(name) if name.starts_with("plugin:") && !sfbase::plugins_feature.get() => Option::None
+    sfbase::Page::Place(name) if name.starts_with("plugin:") =>
+    match (sfbase::plugin_place_of(name), signals::untracked(fn() { sfbase::workspace_in_view(src).0 })) {
+      (Some((id, _)), Some(w)) =>
+      match signals::untracked(fn() { sfbase::plugin_views_station(src, w.id) }) {
+        "" => Option::None
+        st => collections::opt_map(tape_made(src, .Setting(.Plugin(sfbase::plugin_route(st, id))), tips), fn(m) { ("place/" + m.0, m.1) })
+      }
+      _ => Option::None
+    }
     sfbase::Page::Place(name) =>
     match settings::route_of(name) {
       // (those whose old view is gone: every frame makes them once, as a page or a place)
@@ -424,6 +435,11 @@ fn tape_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
       sfpages::shortcuts_node(p, core, on_back=core.pop, frame=fn() { tape_made_frame }, active=fn() {
         wide.tape_at.get() == Page && sfbase::app.nav.top_stay().1 == stint()
       }, said=told, width=width)
+    })
+    .Setting(.General) =>
+    made("general", fn(p, core, _here, _stint, told, _acts) {
+      context_node(p)
+      sfpages::general_node(p, core, on_back=core.pop, frame=fn() { tape_made_frame }, said=told, width=width)
     })
     .Setting(settings::Route::Network) =>
     made("network", fn(p, core, _here, _stint, told, _acts) {
@@ -482,6 +498,11 @@ fn tape_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
     made("hub", fn(p, core, here, _stint, told, _acts) {
       context_node(p)
       sfpages::hub_page_node(p, core, here, on_back=core.pop, frame=fn() { tape_made_frame }, said=told, width=width)
+    })
+    .Setting(.Scheduling) =>
+    made("scheduling", fn(p, core, here, _stint, told, _acts) {
+      context_node(p)
+      sfpages::scheduling_page_node(p, core, here, on_back=core.pop, frame=fn() { tape_made_frame }, said=told, width=width)
     })
     .Setting(.Profiles("")) =>
     made("profiles/", fn(p, core, here, _stint, told, acts) {
@@ -616,6 +637,11 @@ fn tape_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
     made("plugin/" + id, fn(p, core, here, _stint, told, _acts) {
       context_node(p)
       sfpages::plugin_detail_node(p, core, here, id, on_back=core.pop, frame=fn() { tape_made_frame }, said=told, width=width, tips=tips)
+    })
+    .Setting(.WorkspacePluginView(plugin, view)) =>
+    made("plugin-view/" + plugin + "/" + view, fn(p, core, here, _stint, told, _acts) {
+      context_node(p)
+      sfpages::plugin_view_page_node(p, src, core, here, plugin, view, on_back=core.pop, frame=fn() { tape_made_frame }, said=told, width=width, tips=tips)
     })
     .Setting(.Vault) =>
     made("vault", fn(p, core, here, _stint, told, _acts) {

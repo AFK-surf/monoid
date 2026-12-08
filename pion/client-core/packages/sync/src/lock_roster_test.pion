@@ -129,6 +129,42 @@ test "roster: a station or a member taken out is signed and committed before the
   LW_NOW.clear()
 }
 
+test "roster: a change the person asks for asks them first, in its words; a refusal signs nothing and asks the cloud nothing" {
+  LW_NOW.clear()
+  let rt = effect::Runtime::new()
+  let k = lw_keys()
+  let st = LwStation::new(rt)
+  let core = lr_core(rt, "lr-ask", k, st)
+  let cloud = LwCloud::new(rt)
+  cloud.wire(core)
+  let ops = LrOps::new(rt)
+  ops.wire(core)
+  let reasons : Array[String] = []
+  let say_no = [true]
+  core.set_lock_ask_person(fn(reason : String, k : (Result[Unit, String]) -> Unit) -> Unit {
+    reasons.push(reason)
+    k(if say_no[0] { Err("user_cancelled") } else { Ok(()) })
+  })
+  let _ = lr_op(core, 1, "workspace.removeStation", ",\"station\":\"" + LW_ST + "\"")
+  let _ = lr_op(core, 2, "workspace.removeMember", ",\"member\":\"u-bob\"")
+  let _ = lr_op(core, 3, "workspace.setRole", ",\"member\":\"u-bob\",\"role\":\"admin\"")
+  let _ = rt.run_ready()
+  let frames = lw_frames(core)
+  for id in [1, 2, 3] {
+    lw_must(lw_err(lw_frame(frames, id)) != "", "refused: " + id.to_string())
+  }
+  lw_must(cloud.asked.length() == 0 && ops.asked.length() == 0, "fail-closed: nothing signed, the cloud asked nothing")
+  lw_must(lw_seq(core) == 0, "the lock as it was")
+  lw_must(reasons.length() == 3 && reasons[0].contains("Station One") && reasons[1].contains("bob@example.com") && reasons[2].contains("bob@example.com"), "asked in the words of each: " + reasons.join(" | "))
+  // yes: signed, the cloud's roster after it
+  say_no[0] = false
+  let _ = lr_op(core, 4, "workspace.removeStation", ",\"station\":\"" + LW_ST + "\"")
+  let _ = rt.run_ready()
+  lw_must(reasons.length() == 4, "asked once")
+  lw_must(cloud.asked.length() == 1 && lr_entry_kind(cloud, 0) == "station.remove", "station.remove signed once they said yes")
+  LW_NOW.clear()
+}
+
 test "roster: a role is signed as a member entry; a station taken out; nothing signed where the lock says it already" {
   LW_NOW.clear()
   let rt = effect::Runtime::new()

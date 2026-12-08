@@ -342,15 +342,33 @@ fn ClientCore::vault_rekey_gone(self : ClientCore, ws : String) -> Unit {
 }
 
 /// Each of `ids` keyed anew in turn (`rekeyGone`'s loop), a failure stopping none of the rest.
-/// None run under another account than `epoch`'s.
+/// None run under another account than `epoch`'s. A key a lock's commit carried for one (`VaultRemovalKey`, kept
+/// where no station took its keying anew) keys it anew too, and is let go of once a station answered.
 fn ClientCore::vault_rekey_each(self : ClientCore, ws : String, ids : Array[(String, Int64, VaultCapability)], i : Int, epoch : Int64) -> Unit {
   if i >= ids.length() || self.account_epoch != epoch {
     return
   }
   let (id, seq, cap) = ids[i]
-  self.vault_rekey_k(ws, id, seq, cap, fn(_r : Result[Unit, protocol::CoreError]) -> Unit {
+  let carried = match self.vault.removal_keys.get(ws + "/" + id) {
+    Some(k) if self.vault_removal_key_live(k) => Some(k)
+    _ => None
+  }
+  self.vault_rekey_k(ws, id, seq, cap, fn(r : Result[Unit, protocol::CoreError]) -> Unit {
+    match carried {
+      Some(k) => self.vault_removal_key_done(k, r)
+      None => ()
+    }
     self.vault_rekey_each(ws, ids, i + 1, epoch)
-  })
+  }, carried~)
+}
+
+/// A removal key let go of as the keying anew it was carried for ends, unless no station took that keying anew
+/// (`vault_station_offline`): kept then, till its own time ends, for the keying anew as a station's stream opens again.
+fn ClientCore::vault_removal_key_done(self : ClientCore, key : VaultRemovalKey, r : Result[Unit, protocol::CoreError]) -> Unit {
+  match r {
+    Err(e) if e.code == "vault_station_offline" => ()
+    _ => self.vault_drop_removal_key(key)
+  }
 }
 
 /// An already unsealed current-epoch key, available only to rekey the exact signed version.
@@ -525,8 +543,8 @@ fn ClientCore::vault_roster_handoff(
       // timer: expires even if a pending turn or a station never answers.
       self.rt.after_with(remaining.to_int(), fn() -> Unit { self.vault_drop_removal_key(key) }, true, "vault:removal-key-end")
       let _ = self.rt.fork_quiet_named("vault:rekey-removed:" + ws, fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
-        self.vault_rekey_k(ws, id, vj_num(v, "seq"), cap, fn(_r : Result[Unit, protocol::CoreError]) -> Unit {
-          self.vault_drop_removal_key(key)
+        self.vault_rekey_k(ws, id, vj_num(v, "seq"), cap, fn(r : Result[Unit, protocol::CoreError]) -> Unit {
+          self.vault_removal_key_done(key, r)
           done(effect::Exit::Succeeded(()))
         }, carried=Some(key))
       })
@@ -770,7 +788,14 @@ fn ClientCore::vault_rekey_write_k(self : ClientCore, a : RekeyAt, local : Array
       Some(p) => p
       None => { done(Err(self.vault_stale())); return }
     }
-    self.vault_put_vault_k(ws, next, host, cap, true, fn(p : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+    // (only a station's receipt of this very version makes the new key, never kept here alone but where the workspace
+    // surely has no station, `vault_stationless`: two devices with the key in hand would each make one under the same
+    // epoch and write the items again under it, a station back taking one's version and the other's items; refused
+    // here, it is keyed anew as a station's stream opens again, `station_stream_opened`, a conflict read again of the
+    // station that refused it, `refused`)
+    let alone = self.vault_stationless(ws, id)
+    let refused_at = [host]
+    self.vault_put_vault_k(ws, next, host, cap, alone, fn(p : Result[base_codec::Json, protocol::CoreError]) -> Unit {
       match p {
         Err(e) => {
           if e.code == "auth_stale" && self.vault_read_rekey_commit(pending) {
@@ -784,7 +809,7 @@ fn ClientCore::vault_rekey_write_k(self : ClientCore, a : RekeyAt, local : Array
           }
           // Another version there: read again; one that came meanwhile, or one the device just taken out wrote checked
           // by the state just before that removal (`takeBefore`), keyed anew from as the lock comes. Else it waits.
-          self.vault_read_station_k(ws + "/" + host, true, fn() -> Unit {
+          self.vault_read_station_k(ws + "/" + refused_at[0], true, fn() -> Unit {
             if !self.vault_cap_ok(cap, epoch) {
               done(Err(self.vault_stale()))
               return
@@ -846,9 +871,37 @@ fn ClientCore::vault_rekey_write_k(self : ClientCore, a : RekeyAt, local : Array
       }
     }, attempted=fn(s : String) -> Unit {
       if !pending.attempted.contains(s) { pending.attempted.push(s) }
-    }, fence=fn() -> Option[protocol::CoreError] {
+    }, refused=fn(s : String) -> Unit { refused_at[0] = s }, fence=fn() -> Option[protocol::CoreError] {
       if pending.active && pending.until > self.rt.now() && old_live() { None } else { Some(self.vault_stale()) }
     })
+  }
+}
+
+/// Whether a new key of vault `id` may be kept here alone, no station taking it (`stationless`): only where the
+/// workspace's view is kept, says it is this workspace's (`id`) and lists no station, and the vault is held on none
+/// here. A view not kept, not naming this workspace or not of its shape is no workspace without stations: two devices
+/// would each make a key under the same epoch.
+fn ClientCore::vault_stationless(self : ClientCore, ws : String, id : String) -> Bool {
+  let view = match store::get_workspace(self.db, ws) {
+    sql::SqlResult::Ok(Some(row)) => match base_codec::json_parse(row.json) {
+      base_codec::JsonParseResult::Ok(j) => j
+      base_codec::JsonParseResult::Err(_) => return false
+    }
+    _ => return false
+  }
+  if ws.length() == 0 || vj_field(view, "id") != Some(ws) {
+    return false
+  }
+  match base_codec::json_get(view, "stations") {
+    Some(base_codec::Json::Arr(xs)) => if xs.length() > 0 { return false }
+    _ => return false
+  }
+  match self.vault_held(ws) {
+    Ok(x) => {
+      let h = VaultHeldEdit::of(x)
+      vj_fields(h.get_in("on", id)).length() == 0 && (match vj_str(h.get_in("at", id)) { Some(at) => at.length() == 0; None => true })
+    }
+    Err(_) => false
   }
 }
 

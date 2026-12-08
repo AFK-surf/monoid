@@ -11,6 +11,7 @@ import "station_drivers"
 pub enum TurnFailKind {
   Model
   RateLimit
+  Overloaded
   Auth
   ModelUnsupported
   Other
@@ -22,6 +23,7 @@ pub struct ActorRunnerLaunch {
   pub key : String
   pub turn : String
   pub runtime : String
+  pub compact : Bool
   pub prompt : String
   pub resume : String
   pub credential : String
@@ -94,6 +96,19 @@ fn TurnOwner::wall_ms(self : TurnOwner, w : World) -> Int64 {
   hooks_wall_ms(w, self.hooks)
 }
 
+fn TurnOwner::wall_ms_opt(self : TurnOwner, w : Option[World]) -> Int64 {
+  match w {
+    Some(world) => self.wall_ms(world)
+    None => match self.hooks {
+      Some(h) => match h.clock {
+        Some(c) => c.now_wall()
+        None => host_shim::wall_ms()
+      }
+      None => host_shim::wall_ms()
+    }
+  }
+}
+
 fn TurnOwner::mono_ms(self : TurnOwner) -> Int64 {
   hooks_mono_ms(self.hooks)
 }
@@ -130,7 +145,7 @@ pub fn drive_claude_stream_result(
     credential: "",
     model: "",
     effort: "",
-    instructions: "",
+    instructions: "", skills_dir: None,
     resume: "",
     sessions: sessions,
     inbox: dummy_inbox,
@@ -231,7 +246,7 @@ pub fn drive_bridge_events_json(
     credential: "",
     model: "",
     effort: "",
-    instructions: "",
+    instructions: "", skills_dir: None,
     resume: "",
     sessions: sessions,
     inbox: dummy_inbox,

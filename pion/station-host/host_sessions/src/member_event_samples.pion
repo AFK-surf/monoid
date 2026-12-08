@@ -67,6 +67,35 @@ fn MemberEvents::samples_delay(self : MemberEvents, now : Int64) -> Int64 {
   delay
 }
 
+// A `host=1` stream's sample as it is sent: the load just measured, with what only the host sampler finds (host_load.pion:
+// the machine's GPUs, which take a probe of their own, how short of memory it is by PSI, and what runs here, turns
+// among it, counted from the store, where this actor's job manager counts no turn) as it last said them in `kept`, the
+// plane's snapshot of it. One source for both: a member reads the GPUs, the pressure and the turns the workspace's
+// stations are told in `describe`. `pressure` is left out until the sampler knows it, and so are the turns: before its
+// first snapshot the stream says what it measured itself (the jobs among it) with no count of turns, never a 0 nobody
+// counted.
+fn host_event_body(load : base_codec::Json, kept : base_codec::Json, pressure : Option[String]) -> String {
+  match load {
+    Obj(fields) => {
+      base_codec::json_obj_set(fields, "gpus", prop(kept, "gpus"))
+      match prop(kept, "running") {
+        Obj(running) => base_codec::json_obj_set(fields, "running", base_codec::json_obj(running))
+        _ => match prop(load, "running") {
+          Obj(measured) => {
+            let known : Array[(String, base_codec::Json)] = []
+            for kv in measured { if kv.0 != "turns" { known.push(kv) } }
+            base_codec::json_obj_set(fields, "running", base_codec::json_obj(known))
+          }
+          _ => ()
+        }
+      }
+      match pressure { Some(p) => base_codec::json_obj_set(fields, "pressure", base_codec::json_str(p)); None => () }
+    }
+    _ => ()
+  }
+  "event: host\ndata: " + base_codec::json_stringify(load) + "\n\n"
+}
+
 fn Remoting::event_samples_opened(self : Remoting, token : Int64) -> Unit {
   let ev = self.events
   let c = match ev.clients.get(token) { Some(c) => c; None => return }
@@ -92,7 +121,7 @@ fn Remoting::event_samples_tick(self : Remoting, now : Int64) -> Unit {
       let (load, cpu) = station_jobs::measure(probe, self.data, prev_cpu=previous)
       ev.samples.cpu = cpu
       ev.samples.host_at = now + HOST_SAMPLE_MS
-      ev.samples.host_body = "event: host\ndata: " + base_codec::json_stringify(load.to_json()) + "\n\n"
+      ev.samples.host_body = host_event_body(load.to_json(), self.host_load(), self.host_pressure())
       ev.to_members(targets, ev.samples.host_body)
     }
   }

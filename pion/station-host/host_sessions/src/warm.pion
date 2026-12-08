@@ -30,6 +30,8 @@ struct WarmRunner {
   // What is said of its process as it is left running for the next station (Node's agent snapshot), before `joined`.
   told : Channel[String]
   mut idle_at : Int64
+  // Started with no shell or file tool (plugin_external.pion); one taken up from the process before is not known to be.
+  no_local_tools : Bool
 }
 
 fn warm_policy(w : World, data : String) -> (Int,Int64) {
@@ -58,7 +60,7 @@ fn trim_left_runners(owner : TurnOwner, now : Int64) -> Int64 {
 }
 
 fn trim_warm(w : World, owner : TurnOwner) -> Int64 {
-  let now = clock_monotonic_us()/1000L
+  let now = owner.mono_ms()
   let soonest = trim_left_runners(owner, now)
   let warm = trim_warm_runners(w,owner,now)
   if soonest >= 0L && (warm < 0L || soonest < warm) { soonest } else { warm }
@@ -175,7 +177,9 @@ fn agy_wait_retry(w : World, stop : host_runtime::CancelToken, leave : host_runt
 // Pure retry loop for fresh Antigravity CLI opens (cold or pre-warmed): carries the active `WarmTurn` out of
 // `RetryOpen` so a pre-warmed `warm_only` turn never drops the real turn received from `box`, allocates a fresh
 // `STILLFAIL_AGY_STATE_DIR` and `--log-file` per retry attempt, and cleans up the previous attempt's state dir
-// after the process has been reaped.
+// after the process has been reaped. A first opening that offered no models asks `probe_no_catalog` (agy.ts
+// `AgyDriver.begin`): a login it says was refused ends the opening with its words at once, never retried as the
+// network's failure.
 fn run_agy_spawn_retries(
   spec : station_drivers::DriverLaunchSpec,
   data : String,
@@ -187,6 +191,7 @@ fn run_agy_spawn_retries(
   wait_retry : (Int) -> Bool,
   on_retry : (Int, String, Int, station_drivers::DriverLaunchSpec, Bool) -> Unit,
   run_attempt : (Int, WarmTurn, station_drivers::DriverLaunchSpec, Bool) -> (WarmSessionResult, Bool),
+  probe_no_catalog : () -> Option[String],
   sep~ : String = "",
 ) -> (Result[Unit,String], Bool, WarmTurn) {
   let max_attempts = if spec.runtime is Agy { AGY_CATALOG_RETRY_MS.length() + 1 } else { 1 }
@@ -198,19 +203,28 @@ fn run_agy_spawn_retries(
     let attempt_spec = agy_spec_for_attempt(spec,data,key,attempt,next_id,sep=sep)
     let (r, ex) = run_attempt(attempt,active_turn,attempt_spec,can_retry)
     match r {
-      RetryOpen(e, retry_turn) if can_retry && agy_retryable_open_error(e) && !is_stopped() && !is_leaving() => {
-        active_turn = retry_turn
-        let wait_ms = AGY_CATALOG_RETRY_MS[attempt]
-        on_retry(attempt,e,wait_ms,attempt_spec,ex)
-        if !wait_retry(wait_ms) || is_stopped() || is_leaving() {
-          final_res = (Err(if is_leaving() { "station stopped" } else { "agent stopped" }), ex, active_turn)
+      RetryOpen(e, retry_turn) => {
+        let refused = if spec.runtime is Agy && attempt == 0 && e == AGY_NO_CATALOG_ERR && !is_stopped() && !is_leaving() { probe_no_catalog() } else { None }
+        match refused {
+          Some(said) => {
+            final_res = (Err(said), ex, retry_turn)
+            break
+          }
+          None => ()
+        }
+        if can_retry && agy_retryable_open_error(e) && !is_stopped() && !is_leaving() {
+          active_turn = retry_turn
+          let wait_ms = AGY_CATALOG_RETRY_MS[attempt]
+          on_retry(attempt,e,wait_ms,attempt_spec,ex)
+          if !wait_retry(wait_ms) || is_stopped() || is_leaving() {
+            final_res = (Err(if is_leaving() { "station stopped" } else { "agent stopped" }), ex, active_turn)
+            break
+          }
+          attempt = attempt + 1
+        } else {
+          final_res = (Err(e), ex, retry_turn)
           break
         }
-        attempt = attempt + 1
-      }
-      RetryOpen(e, retry_turn) => {
-        final_res = (Err(e), ex, retry_turn)
-        break
       }
       Done(done) => {
         final_res = (done, ex, active_turn)
@@ -295,7 +309,7 @@ fn handle_warm_closed(owner : TurnOwner, key : String, stamp : String, retry_lef
   match owner.warm.get(key) {
     Some(r) if r.stamp == stamp => {
       let _ = owner.warm.remove(key)
-      if retry_left { owner.leave_runner(r.id, key, clock_monotonic_us() / 1000L) }
+      if retry_left { owner.leave_runner(r.id, key, owner.mono_ms()) }
     }
     _ => ()
   }
@@ -307,7 +321,7 @@ fn end_left_of(owner : TurnOwner, key : String) -> Unit {
   let ids : Array[String] = []
   for id in owner.left.keys() { if owner.left[id].key == key { ids.push(id) } }
   let runners = station_drivers::runners_dir(owner.data,"/")
-  let now = clock_monotonic_us() / 1000L
+  let now = owner.mono_ms()
   for id in ids {
     if end_left_runner_hard(runners,id).is_ok() { let _ = owner.left.remove(id) } else { owner.keep_left(id,now) }
   }
@@ -318,7 +332,7 @@ fn detach_warm_for_retry(owner : TurnOwner, key : String) -> Unit {
     Some(r) => {
       host_runtime::cancel(r.stop)
       let _ = owner.warm.remove(key)
-      owner.leave_runner(r.id, key, clock_monotonic_us() / 1000L)
+      owner.leave_runner(r.id, key, owner.mono_ms())
     }
     None => ()
   }
@@ -553,7 +567,7 @@ fn take_up_left_from(db : sql_db::Db, owner : TurnOwner, keep : Int64, now : Int
 // The runners left running as the process before stopped: a session's kept for it as an idle one is kept, one whose
 // session is gone (archived, deleted, moved away) ended at once.
 fn take_up_left(_w : World, db : sql_db::Db, owner : TurnOwner, keep : Int64, agents : Map[String,String]) -> Result[Unit, String] {
-  take_up_left_from(db,owner,keep,clock_monotonic_us()/1000L,agents=agents)
+  take_up_left_from(db,owner,keep,owner.mono_ms(),agents=agents)
 }
 
 // A runner left by the process before that nothing took up: ended with its agent.
@@ -649,7 +663,7 @@ fn resolve_left_runner_from[T](owner : TurnOwner, runners : String, id : String,
 // CLI's model and thinking level are set in its running process (agy.ts `retune`): not its own.
 // The station's variables for its agents (config.json `agentEnv`, `agent_env`) are part of it: a process started with
 // others is not taken up here or after a hand-over (hub.ts `everyChanged`).
-fn warm_signature(kind : station_drivers::RuntimeKind, row : Map[String,base_codec::Json], claude_artifacts~ : Bool = true, agy_proxied~ : Bool = false, agent_env~ : Array[(String,String)] = [], git~ : String = "") -> String {
+fn warm_signature(kind : station_drivers::RuntimeKind, row : Map[String,base_codec::Json], claude_artifacts~ : Bool = true, agy_proxied~ : Bool = false, agent_env~ : Array[(String,String)] = [], git~ : String = "", no_local~ : Bool = false) -> String {
   let fields : Array[base_codec::Json] = []
   let own = if kind is Agy { ["profile","runtime","speed","fast","cwd","token"] } else { ["profile","runtime","model","effort","speed","fast","cwd","token"] }
   for k in own { fields.push(sql_db::row_val(row,k)) }
@@ -659,6 +673,9 @@ fn warm_signature(kind : station_drivers::RuntimeKind, row : Map[String,base_cod
   // (the member's Git commit identity it was given: one set or changed since is a process anew, hub.ts
   // `refreshMemberGitIdentity`)
   if git != "" { fields.push(base_codec::json_str(git)) }
+  // (one started with no shell or file tool, or with them: an external user's chat never takes up the other's process,
+  // plugin_external.pion)
+  if no_local { fields.push(base_codec::json_str("no-local-tools")) }
   base_codec::json_stringify(base_codec::json_arr(fields))
 }
 
@@ -674,7 +691,7 @@ fn warm_start(w : World, s : Scope, owner : TurnOwner, row : Map[String,base_cod
     }
     None => ""
   }
-  let signature = warm_signature(spec.runtime,row,claude_artifacts=claude_artifacts,agy_proxied=agy_proxied,agent_env=agent_env_of(disk_json(w,owner.data + "/config.json").unwrap_or(base_codec::json_null())),git=git)
+  let signature = warm_signature(spec.runtime,row,claude_artifacts=claude_artifacts,agy_proxied=agy_proxied,agent_env=agent_env_of(disk_json(w,owner.data + "/config.json").unwrap_or(base_codec::json_null())),git=git,no_local=spec.no_local_tools)
   let previous = owner.warm.get(key)
   match previous {
     Some(old) => {
@@ -686,14 +703,14 @@ fn warm_start(w : World, s : Scope, owner : TurnOwner, row : Map[String,base_cod
   let box : host_runtime::Mailbox[WarmTurn] = host_runtime::Mailbox::new(1)?
   let runners = station_drivers::runners_dir(owner.data,"/")
   let id = station_drivers::runner_id(spec.runtime,key)
-  let slot = WarmRunner::{id:id,stamp:first.input.turn,signature:signature,box:box,stop:host_runtime::CancelToken::new(),leave:host_runtime::CancelToken::new(),joined:Channel::new(1),told:Channel::new(1),idle_at:-1L}
+  let slot = WarmRunner::{id:id,stamp:first.input.turn,signature:signature,box:box,stop:host_runtime::CancelToken::new(),leave:host_runtime::CancelToken::new(),joined:Channel::new(1),told:Channel::new(1),idle_at:-1L,no_local_tools:spec.no_local_tools}
   // (what the process before said of its process, read before it is taken up)
   let said = match owner.left.get(id) { Some(l) if previous.is_none() => l.agent; _ => "" }
   let adopted = match resolve_left_runner_from(
     owner,
     runners,
     id,
-    clock_monotonic_us()/1000L,
+    owner.mono_ms(),
     previous.is_none(),
     fn() -> Bool { !fresh && runs_as(runners,id,spec,signature) && still_open(w,spec.runtime,first.input.profile_home,first.input.resume) },
     fn(socket : String, pid : Int) -> Result[RunnerSocket,String] { runner_link(w,socket,pid,slot.stop) },
@@ -703,6 +720,7 @@ fn warm_start(w : World, s : Scope, owner : TurnOwner, row : Map[String,base_cod
   }
   owner.warm.set(key,slot)
   let data = owner.data
+  let profile_id = text_column(row,"profile")
   let stop = slot.stop
   let leave = slot.leave
   let stamp = slot.stamp
@@ -725,6 +743,8 @@ fn warm_start(w : World, s : Scope, owner : TurnOwner, row : Map[String,base_cod
       let _ = first.input.report(Request::WarmClosed(key,stamp,true))
       return
     }
+    // (whether the opening ended on its login's refusal, said as Node says its words: `agy_open_fail_kind`)
+    let refused : Array[Bool] = [false]
     let (result, exited, active_turn) = match move adopted {
       Adopted(link) => {
         let env = match left_agent_env(runners,id) { Some((_,e)) => e; None => [] }
@@ -761,12 +781,17 @@ fn warm_start(w : World, s : Scope, owner : TurnOwner, row : Map[String,base_cod
             warm_agent(w,attempt_spec,id,link,turn,stop,leave,false,"",[],true,retry_open=can_retry)
           },retry_open=can_retry)
         },
+        fn() -> Option[String] {
+          let said = agy_subscription_no_catalog_probe(w,stop,data,profile_id,first.input.profile_home)
+          if said is Some(_) { refused[0] = true }
+          said
+        },
       )
     }
     if exited { forget_who(runners,id) }
     host_runtime::cancel(stop)
     box.stop()
-    match result { Err(e) => { let _ = active_turn.input.report(Request::Ended(key,active_turn.input.turn,Some(e),TurnFailKind::Other)) }; Ok(_) => () }
+    match result { Err(e) => { let _ = active_turn.input.report(Request::Ended(key,active_turn.input.turn,Some(e),if refused[0] { agy_open_fail_kind(e) } else { TurnFailKind::Other })) }; Ok(_) => () }
     match box.receive() { Some(left) => { let _ = left.input.report(Request::Ended(key,left.input.turn,Some("runner closed"),TurnFailKind::Other)) }; None => () }
     box.release(w)
     let retry_left = !exited && !host_runtime::cancelled(leave)

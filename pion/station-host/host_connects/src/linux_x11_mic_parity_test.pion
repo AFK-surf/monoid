@@ -167,6 +167,36 @@ test "parity(linux-mic): pactl load/unload ordering, rollback on source failure,
     Err("unexpected")
   }, "4242", "31")
   debug_assert(rec_gone is Err("the virtual microphone is gone"), "unloaded source reports gone error")
+
+  // 5. pulse_serve_mic_with: opening failure after sink load marks flow unavailable, skips on_ready, and rolls back loaded sink.
+  let flow = Mutex::new(empty_linux_mic())
+  let rollback_unloaded : Array[String] = []
+  let mut ready_called = false
+  let serve_stop = host_runtime::CancelToken::new()
+  pulse_serve_mic_with(
+    serve_stop,
+    flow,
+    fn(args : Array[String]) -> Result[String, String] {
+      let j = args.join(" ")
+      if j == "list short modules" { return Ok("") }
+      if args.length() >= 2 && args[0] == "load-module" && args[1] == "module-null-sink" { return Ok("55\n") }
+      if args.length() >= 2 && args[0] == "load-module" && args[1] == "module-remap-source" { return Err("source load failed") }
+      if args.length() >= 2 && args[0] == "unload-module" {
+        rollback_unloaded.push(args[1])
+        return Ok("")
+      }
+      Err("unexpected: " + j)
+    },
+    fn(_remap : String) -> Unit { ready_called = true },
+  )
+  let after_fail = flow.lock()
+  let avail = after_fail.available
+  let ep = after_fail.epoch
+  let chg = after_fail.changed
+  flow.unlock()
+  debug_assert(!ready_called, "on_ready must not run when source load fails")
+  debug_assert(!avail && ep == 0L && chg, "opening failure reports unavailable epoch 0")
+  debug_assert(rollback_unloaded.length() == 1 && rollback_unloaded[0] == "55", "pulse_serve_mic_with must roll back loaded sink 55 on source failure")
 }
 
 test "parity(linux-portal): resolve_linux_display_env strips stale XAUTHORITY on DISPLAY change and isolates Wayland vs X11" {
@@ -244,4 +274,66 @@ test "parity(x11-desktop-lifecycle): DesktopFrames close/EOF idempotency suppres
   inp.release(cap)
   inp.release(cap)
   debug_assert(written.length() == 0, "double release after close writes nothing to closed pipe")
+
+  // Double-close idempotency on the production DesktopFrames view object owning capture cleanup.
+  let mut read_calls = 0
+  let mut close_calls = 0
+  let owned_view = desktop_pipe(
+    stop,
+    LinuxNative,
+    opts,
+    "jpeg",
+    fn(_wait : Int) -> Result[Option[Bytes], String] {
+      read_calls = read_calls + 1
+      Ok(None)
+    },
+    fn(text : String) -> Result[Unit, String] {
+      written.push(text)
+      Ok(())
+    },
+  )
+  owned_view.on_close = Some(fn() -> Unit { close_calls = close_calls + 1 })
+  owned_view.close()
+  debug_assert(owned_view.closed && close_calls == 1, "first close runs capture cleanup once")
+  // Calling close() a second time is strictly idempotent (no duplicate cleanup, no panic).
+  owned_view.close()
+  debug_assert(owned_view.closed && close_calls == 1, "second close is an idempotent no-op")
+  // Reads after close fail immediately without invoking underlying reader.
+  debug_assert(owned_view.record(clock_monotonic_us() + 100000L).is_err() && read_calls == 0, "record after close returns Err without reading")
+
+  // Regression: a prior read EOF sets `closed = true`, yet subsequent `close()` MUST still run `on_close` once (and a second `close()` stays a no-op).
+  let mut eof_close_calls = 0
+  let eof_view = desktop_pipe(
+    stop,
+    LinuxNative,
+    opts,
+    "jpeg",
+    fn(_wait : Int) -> Result[Option[Bytes], String] { Err("the desktop helper closed before sending a picture") },
+    fn(_text : String) -> Result[Unit, String] { Ok(()) },
+  )
+  eof_view.on_close = Some(fn() -> Unit { eof_close_calls = eof_close_calls + 1 })
+  debug_assert(eof_view.record(clock_monotonic_us() + 100000L).is_err() && eof_view.closed, "EOF marks view closed")
+  eof_view.close()
+  debug_assert(eof_close_calls == 1, "close() after EOF still runs capture cleanup once")
+  eof_view.close()
+  debug_assert(eof_close_calls == 1, "second close() after EOF is an idempotent no-op")
+
+  // Double-close idempotency on the production ScreenViews view registry (leave & leave_with_curtain).
+  let views = ScreenViews::new()
+  let reader = ScreenReader::{ name: "Alice", device: "dev-1", client: "c-1", app: "web", self_id: "u-1" }
+  let v = views.join("desktop", reader, true, false, 100L)
+  let ver_after_join = views.version()
+  debug_assert(views.acting("desktop", false) == Some("Alice"), "joined view is active driver")
+  views.leave(v.id)
+  let ver_after_first_leave = views.version()
+  debug_assert(ver_after_first_leave == ver_after_join + 1, "first leave removes view and bumps version")
+  debug_assert(views.acting("desktop", false).is_none(), "no active driver after first leave")
+  views.leave(v.id)
+  debug_assert(views.version() == ver_after_first_leave, "second leave on same view is an idempotent no-op")
+  let v2 = views.join("desktop", reader, true, false, 200L)
+  let ver_after_join2 = views.version()
+  let c1 = views.leave_with_curtain(v2.id, 0)
+  let ver_after_c1 = views.version()
+  let c2 = views.leave_with_curtain(v2.id, 0)
+  debug_assert(c1 == 0 && c2 == 0 && ver_after_c1 == ver_after_join2 + 1 && views.version() == ver_after_c1, "double leave_with_curtain is idempotent")
 }

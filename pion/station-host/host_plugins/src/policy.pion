@@ -1,9 +1,11 @@
 // Whether a workspace is in safe mode here, and which keys approve in it: the signing keys of the workspace's owners'
-// app devices that the lock in force on this station holds now, each with the member the lock says it is
+// own app devices that the lock in force on this station holds now, each with the member the lock says it is
 // (`lock::signer`, the rule the lock itself signs by, so a removed or expired device, or a member no longer an
-// owner, approves nothing). A workspace the control plane says is locked but whose lock this station has not got
-// yet, a lock it cannot read, or a moved one waiting for its bodies, approves nothing either (as `peer_admit.pion`
-// admits no one then): never taken for open.
+// owner, approves nothing). Only a device that is the owner's own (`s.own`, as the lock, the vault and the
+// clients require) approves: one an admin added under an owner's name, its key the admin's, approves nothing. A
+// workspace the control plane says is locked but whose lock this station has not got yet, a lock it cannot read, or
+// a moved one waiting for its bodies, approves nothing either (as `peer_admit.pion` admits no one then): never taken
+// for open.
 
 import "lock"
 import "plugin_registry" as reg
@@ -16,7 +18,7 @@ pub fn owner_keys(st : lock::LockState, now_secs : Double) -> Array[reg::OwnerKe
     match k {
       Some(key) if reg::is_ed25519_key_id(key) && !seen.contains(key) =>
       match lock::signer(st, key, Some(now_secs)) {
-        Some(s) if s.role == "owner" => {
+        Some(s) if s.role == "owner" && s.own => {
           seen.set(key, true)
           out.push(reg::OwnerKey::{ key_id: key, sub: s.sub })
         }

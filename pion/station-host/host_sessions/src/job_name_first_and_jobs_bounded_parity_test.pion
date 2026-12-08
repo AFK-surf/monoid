@@ -164,8 +164,10 @@ test "parity(job-name-first-bounded): answer_read_at auto-prepares JOB_NAME_FIRS
 
 test "parity(jobs): handle_screen FIFO queuing, bounded port/running-limit vm_steps, and 90-day remote_runs retention" {
   // 1. JobManager::handle_screen FIFO queuing + auth + validation
+  let scr_dir = station_sys::tmpdir() + "/jnf-scr-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string()
+  let _ = station_sys::mkdir_p(scr_dir)
   let jm = station_jobs::JobManager::new(
-    "/data",
+    scr_dir,
     station_jobs::sys_fs(),
     station_jobs::real_proc_backend(),
     "",
@@ -178,7 +180,7 @@ test "parity(jobs): handle_screen FIFO queuing, bounded port/running-limit vm_st
       session: "s1",
       name: id,
       command: "true",
-      cwd: "/data",
+      cwd: scr_dir,
       port: None,
       token: tok,
       state: station_jobs::JobState::Running,
@@ -189,7 +191,7 @@ test "parity(jobs): handle_screen FIFO queuing, bounded port/running-limit vm_st
       ran_at: None,
       ended_at: None,
       restarts: 0,
-      log_path: "/data/jobs/logs/" + id + ".log",
+      log_path: scr_dir + "/jobs/logs/" + id + ".log",
       watch: false,
       screen: false,
       queued: false,
@@ -205,22 +207,25 @@ test "parity(jobs): handle_screen FIFO queuing, bounded port/running-limit vm_st
   add_job("j1", "tok1")
   add_job("j2", "tok2")
 
+  let p1 = host_shim::pid().to_string()
+  let p2 = "1"
   // Unknown token -> 400; malformed body -> 400
-  let unauth = jm.handle_screen("Bearer wrong", "take 101", 1000L)
+  let unauth = jm.handle_screen("Bearer wrong", "take " + p1, 1000L)
   jnf_must(unauth.status == 400 && field(unauth.body, "error") == "unknown job token", "unknown token must return 400 unknown job token")
   let bad = jm.handle_screen("Bearer tok1", "bogus", 1000L)
   jnf_must(bad.status == 400, "invalid verb must return 400")
 
   // First job takes screen -> granted; second job waits at place 1; after first gives back -> second granted
-  let r1 = jm.handle_screen("Bearer tok1", "take 101", 1000L)
+  let r1 = jm.handle_screen("Bearer tok1", "take " + p1, 1000L)
   jnf_must(r1.status == 200 && field(r1.body, "screen") == "yours", "first take granted: " + sql_db::stringify_json(r1.body))
-  let r2 = jm.handle_screen("Bearer tok2", "take 202", 1010L)
-  let p2 = match prop(r2.body, "place") { Num(v, _) => v.to_int(); _ => -1 }
-  jnf_must(r2.status == 200 && field(r2.body, "screen") == "waiting" && p2 == 1, "second take waits at place 1: " + sql_db::stringify_json(r2.body))
-  let g1 = jm.handle_screen("Bearer tok1", "give 101", 1020L)
+  let r2 = jm.handle_screen("Bearer tok2", "take " + p2, 1010L)
+  let p2_place = match prop(r2.body, "place") { Num(v, _) => v.to_int(); _ => -1 }
+  jnf_must(r2.status == 200 && field(r2.body, "screen") == "waiting" && p2_place == 1, "second take waits at place 1: " + sql_db::stringify_json(r2.body))
+  let g1 = jm.handle_screen("Bearer tok1", "give " + p1, 1020L)
   jnf_must(g1.status == 200 && field(g1.body, "screen") == "given", "first give succeeds")
-  let r2b = jm.handle_screen("Bearer tok2", "take 202", 1030L)
+  let r2b = jm.handle_screen("Bearer tok2", "take " + p2, 1030L)
   jnf_must(r2b.status == 200 && field(r2b.body, "screen") == "yours", "second take granted after give")
+  let _ = (station_jobs::sys_fs().remove_dir_all)(scr_dir)
 
   // 2. Bounded vm_steps for service port lookup & running-limit checks across 40 vs 400 jobs + full-scan counterexample
   let port_vms : Array[Int] = []

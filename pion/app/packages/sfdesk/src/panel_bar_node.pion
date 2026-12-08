@@ -57,6 +57,9 @@ fn side_mark_of(src : sfbase::Source, r : sfbase::ChatRef, v : Option[sfbase::Ch
     Some(job) => return SideMark::Dot(job)
     Option::None => ()
   }
+  if web_tab(tab) is Some(_) {
+    return SideMark::Icon("web")
+  }
   SideMark::Icon(if sfbase::view_tab_file(tab) is Some(f) {
     if sfbase::is_mbui_viz(f.file.name) {
       sfbase::tab_mbui_meta(src, tabs_key(r), tab, f, r.station).1

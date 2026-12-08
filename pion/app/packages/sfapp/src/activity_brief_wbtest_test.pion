@@ -116,3 +116,27 @@ test "activity: an important step that comes during a change is not lost" {
   t.run_for(later_step_shown_ms)
   if !(t.find(sffixture::working_step) is Some(_)) { panic("assertion failed at activity_brief_wbtest.mbt:112: the line catches up with the latest step") }
 }
+
+///|
+test "send's place stops the chat's agents while one is at work and nothing is written; a word written, it sends; not for a moment after something went from it" {
+  let src = fixture_app("chat-working")
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=360.0, h=740.0, platform=2, loc="src/sfapp/activity_brief_wbtest.mbt:60:11-60:100@stillfail")
+  t.run_for(squeeze_opening)
+  let stop = sf::t("web-pages.chat.stop")
+  let asked = fn() { collections::arr_iter(t.words()).any(fn(w) { w.0 == sf::t("web-pages.chat.stopAsked") }) }
+  // nothing written, its agent at work: one press where send is asks it to stop
+  if t.get(.Button, label=stop).disabled { panic("nothing written, an agent at work: send's place is not its stop") }
+  // a word written: it is send again, and goes
+  t.tap_text(sf::t("web-main.composer.placeholderRunning"))
+  t.type_text("再看一下")
+  if !(t.query(.Button, label=stop) is Option::None) { panic("a word written: still its stop") }
+  t.click(.Button, label=sf::t("web-main.composer.send"))
+  // (the field empty again at once: a second press of the same place, as of a hand pressing twice, stops nothing)
+  t.click(.Button, label=stop)
+  t.run_for(100.0)
+  if asked() { panic("pressed again as its words went: its agent asked to stop") }
+  t.run_for(600.0)
+  t.click(.Button, label=stop)
+  t.run_for(ui::move_most_ms)
+  if !(asked()) { panic("pressed a moment later: its agent not asked to stop") }
+}

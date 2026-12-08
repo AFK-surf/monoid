@@ -55,7 +55,7 @@ function roleLabel(role: string): string {
 }
 
 function admissionLabel(admission: string): string {
-  return ["admin", "code", "granted", "invitation", "early", "free"].includes(admission) ? t(`core-views.admin.admission.${admission}`) : t("core-views.admin.not_in");
+  return ["admin", "code", "granted", "invitation", "early", "free", "referral"].includes(admission) ? t(`core-views.admin.admission.${admission}`) : t("core-views.admin.not_in");
 }
 
 const mark = (label: string, tone: string) => ({ label, tone });

@@ -208,13 +208,16 @@ fn ops_preset_profile_request(op : String, params : base_codec::Json) -> OpResul
     let station = match op_str(params, "station") { Ok(s) => s; Err(e) => return OpResult::Invalid(e) }
     let id_enc = match p_at(params, "id") { Ok(s) => s; Err(e) => return OpResult::Invalid(e) }
     let to = match p_word(params, "to") { Some(s) => s; None => "" }
+    // (the station it goes to lists it as the move ends: its overview read again too, ops.ts)
+    let at = station.index_of("/")
+    let ws = if at > 0 { station.slice(0, at) } else { "" }
     return OpResult::Ok(OpRequest::{
       target: OpTarget::Station(station),
       method: "POST",
       path: "/profiles/" + id_enc + "/move",
       body: Some(base_codec::json_obj([("station", base_codec::json_str(to))])),
       fallback: None,
-      effect: OpEffect::Overview,
+      effect: if to != "" && ws != "" { OpEffect::OverviewAlso(ws + "/" + to) } else { OpEffect::Overview },
     })
   }
   if op == "skill.share" {

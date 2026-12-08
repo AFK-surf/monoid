@@ -1,9 +1,10 @@
 # Working on still.fail cloud (for agents)
 
-- It keeps only what is about people: accounts and sign-in, workspaces, members and roles, invitations, the list of a
-  workspace's stations, each whole or one that only runs tasks (a rig, listed with the member whose it is; who may
-  use it is that member's signature, checked by the machine, never the cloud's to say; listing it as the other kind
-  changes nothing on the machine by itself, `station/AGENTS.md`), members' credentials and their revocation, the
+- It keeps only what is about people: accounts and sign-in (with their plans: a referral counts by a station identity,
+  its public key, once and only as this cloud first enrolls it, `src/directory/referrals.ts`), workspaces, members and
+  roles, invitations, the list of a workspace's stations, each whole or one that only runs tasks (a rig, listed with
+  the member whose it is; who may use it is that member's signature, checked by the machine, never the cloud's to say;
+  listing it as the other kind changes nothing on the machine by itself, `station/AGENTS.md`), members' credentials and their revocation, the
   provisioning keys a workspace's managers give a console to enroll whole stations with (`src/directory/stations.ts`:
   each works only while its maker manages the workspace, and opens `/v1/provision/*` alone),
   still.fail's relays: its own (`RELAY_URL`) and a list its operator keeps as it runs, never a deploy's config (the
@@ -65,8 +66,15 @@
   `person_lock.get`; when an Account DO stays unreachable past inline retries, Cloud replies with
   `{ type: "person_lock_retry", sub, root }` instead of closing the socket so stations back off per root). Workspace locks latch into strict linear CAS (`workspaces.lock_strict = 1`) on their first
   `cas: true` write (rejecting `keep: true` forks with 409 `{ head, entries }`), and a new root only restarts an
-  already-persisted `disable` chain (never in the same unverified batch). Conditional `DELETE /v1/workspaces/:id/lock?genesis=...&head=...`
-  on a moved lock (`kind === "moved"`) acts as defense-in-depth against stale/buggy clients (distinct from
+  already-persisted `disable` chain (never in the same unverified batch). A device's lock write (`appendLock`) that
+  leaves the chain holding, by the rules' own state, a station it did not hold past `stationCap(workspace)` is refused
+  with 429 `too_many_stations` before anything is written (a restart counts from nothing); past a lowered cap, writes
+  that add no station still go on, so a plan going down never strands a lock. It is defense in depth: the hard cap is
+  enrollment's and joining's; a station's presence `lock.put` is never refused by it (refused, a chain the stations
+  took would part from the cloud's, put again on every state frame), and a station reached directly or a moved lock
+  is not held to it until stations stop passing locks to each other. Conditional `DELETE /v1/workspaces/:id/lock?genesis=...&head=...`
+  on a moved lock (`kind === "moved"`), and on a linear one whenever the body carries `resets` (without it, clients
+  from before receipts still clear by genesis and head), acts as defense-in-depth against stale/buggy clients (distinct from
   unconditional owner `DELETE`, with zero new Cloud state and zero hot-path coupling to personal-lock writes): it
   requires 1..64 Ed25519-verified station reset receipts (`stillfail-lock-reset-v1:<ws>:<station>:<genesis>:<at>`)
   from allowed workspace stations (`fullStationsIn` or pre-move lock stations — non-member or rig receipts fail 409)

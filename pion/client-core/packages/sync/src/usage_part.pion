@@ -478,6 +478,10 @@ pub fn usage_with_part(
   let profiles_opt = up_coalesce(up_get_opt(part, "profiles"), up_get_opt(held, "profiles"))
   let threads_obj = up_merge_objs(up_get_opt(held, "threads"), up_get_opt(part, "threads"))
   let people_obj = up_merge_objs(up_get_opt(held, "people"), up_get_opt(part, "people"))
+  let held_owners = up_get_opt(held, "owners")
+  let part_owners = up_get_opt(part, "owners")
+  let has_owners = (match held_owners { Some(v) => up_is_obj(v); None => false }) || (match part_owners { Some(v) => up_is_obj(v); None => false })
+  let owners_obj = if has_owners { up_merge_objs(held_owners, part_owners) } else { base_codec::Json::Null }
 
   let out_keys : Array[String] = []
   let out_map : Map[String, base_codec::Json] = Map::new()
@@ -515,6 +519,9 @@ pub fn usage_with_part(
   match profiles_opt {
     Some(pv) => set_out("profiles", pv)
     None => ()
+  }
+  if has_owners {
+    set_out("owners", owners_obj)
   }
   match remote_runs_opt {
     Some(rr) => set_out("remoteRuns", rr)

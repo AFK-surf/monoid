@@ -74,6 +74,11 @@ fn ffi_has_web_auth() -> Int {
   c_mbc_has_web_auth().to_int()
 }
 
+/// (a native browser session opens any page and comes back on the app's scheme: the account's sign-in and a service's alike)
+fn ffi_has_service_auth() -> Int {
+  ffi_has_web_auth()
+}
+
 fn ffi_web_auth(token : Int, url : String, scheme : String) -> Int {
   c_mbc_web_auth(
     token.to_int64(),
@@ -102,6 +107,10 @@ fn ffi_screen_input(call : Double, input : String) -> Int {
 
 fn ffi_auth_scheme() -> String {
   let p = c_mbc_auth_scheme()
+  // (none allocated: the app's own scheme)
+  if ptr_is_null(p) {
+    return "stillfail"
+  }
   let s = cstr_to_str(p)
   ptr_free(p)
   s

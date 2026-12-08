@@ -9,7 +9,7 @@ fn acp_run_for(runtime : String, home : String, asked : String, effort : String,
 }
 
 fn launch_of(kind : station_drivers::RuntimeKind, env : Array[(String,String)]) -> station_drivers::DriverLaunchSpec {
-  station_drivers::DriverLaunchSpec::{runtime:kind,program:"x",args:[],env:env,cwd:"/w",bridge_script:None,mcp_config_json:None,settings_json:None,setup_json:None,patch_yaml:None,opening_meta_json:None,rules_dir:None,silent_subagents_enabled:false,pty_mode:false}
+  station_drivers::DriverLaunchSpec::{runtime:kind,program:"x",args:[],env:env,cwd:"/w",bridge_script:None,mcp_config_json:None,settings_json:None,setup_json:None,patch_yaml:None,opening_meta_json:None,rules_dir:None,silent_subagents_enabled:false,pty_mode:false,no_local_tools:false}
 }
 
 fn usage_of(update : String) -> base_codec::Json { json_of("{\"sessionId\":\"devin-sid-1\",\"update\":" + update + "}") }
@@ -333,7 +333,7 @@ fn warm_turn_for_test(data : String, key : String, turn : String, warm_only : Bo
     profile_home: "/h",
     model: "gemini-4-neon",
     effort: "",
-    instructions: "",
+    instructions: "", skills_dir: None,
     data: data,
     key: key,
     turn: turn,
@@ -396,6 +396,7 @@ test "Antigravity warm retry loop handles cold retries, pre-warmed warm_only tur
         (WarmSessionResult::Done(Ok(())), true)
       }
     },
+    fn() -> Option[String] { None },
     sep="/",
   )
   debug_assert(res1 is Ok(()) && ex1 && active1.input.turn == "turn-cold", "cold retry succeeded")
@@ -439,6 +440,7 @@ test "Antigravity warm retry loop handles cold retries, pre-warmed warm_only tur
         (WarmSessionResult::Done(Ok(())), true)
       }
     },
+    fn() -> Option[String] { None },
     sep="/",
   )
   debug_assert(res2 is Ok(()), "warm_only retry succeeded on attempt 1")
@@ -463,6 +465,7 @@ test "Antigravity warm retry loop handles cold retries, pre-warmed warm_only tur
     fn(_attempt : Int, _turn : WarmTurn, _s : station_drivers::DriverLaunchSpec, _can_retry : Bool) -> (WarmSessionResult, Bool) {
       (WarmSessionResult::RetryOpen(AGY_NO_EXPERIMENTS_ERR, real_req3), true)
     },
+    fn() -> Option[String] { None },
     sep="/",
   )
   match res3 {
@@ -470,4 +473,73 @@ test "Antigravity warm retry loop handles cold retries, pre-warmed warm_only tur
     Ok(_) => debug_assert(false, "leave cancel must fail retry")
   }
   debug_assert(active3.input.turn == "turn-leaving", "cancelled retry reports Ended on real req, never stale warm_only first")
+}
+
+// A first opening of a subscription whose `agy acp` offered no models asks `agy -p /usage` (agy.ts `AgyDriver.begin`):
+// a refused login ends the opening with its words at once, never waited on or retried as the network's failure.
+test "Antigravity retry loop ends a no-catalog opening at once when the probe says the login was refused" {
+  let data = scratch("acp-agy-no-catalog")
+  let key = "chat:no-catalog"
+  let dir0 = station_drivers::agy_state_dir(data, key, "00000000-0000-4000-8000-000000000000", "/")
+  let spec0 = station_drivers::DriverLaunchSpec::{
+    ..launch_of(station_drivers::RuntimeKind::Agy, [("STILLFAIL_AGY_STATE_DIR", dir0)]),
+    args: ["acp", "--log-file", station_drivers::agy_log_file(dir0, "/")],
+  }
+  let ids = ["55555555-5555-4555-8555-555555555555", "66666666-6666-4666-8666-666666666666", "77777777-7777-4777-8777-777777777777"]
+  let revoked = "error: Eligibility check failed: oauth2: \"invalid_grant\" \"Bad Request\""
+  let run = fn(errs : Array[String], probe_says : Option[String], probes : Array[Int], waits : Array[Int], attempts : Array[Int]) -> Result[Unit, String] {
+    let (res, _, _) = run_agy_spawn_retries(
+      spec0,
+      data,
+      key,
+      warm_turn_for_test(data, key, "turn-nc", false),
+      fn() -> Bool { false },
+      fn() -> Bool { false },
+      fn() -> String { ids[attempts.length() % ids.length()] },
+      fn(ms : Int) -> Bool { waits.push(ms); true },
+      fn(_a : Int, _e : String, _w : Int, _s : station_drivers::DriverLaunchSpec, _ex : Bool) -> Unit {},
+      fn(attempt : Int, turn : WarmTurn, _s : station_drivers::DriverLaunchSpec, _can_retry : Bool) -> (WarmSessionResult, Bool) {
+        attempts.push(attempt)
+        if attempt < errs.length() { (WarmSessionResult::RetryOpen(errs[attempt], turn), true) } else { (WarmSessionResult::Done(Ok(())), true) }
+      },
+      fn() -> Option[String] { probes.push(attempts.length()); probe_says },
+      sep="/",
+    )
+    res
+  }
+
+  // Refused: the probe's words end it after the first attempt, with no wait.
+  let probes1 : Array[Int] = []
+  let waits1 : Array[Int] = []
+  let attempts1 : Array[Int] = []
+  let res1 = run([AGY_NO_CATALOG_ERR, AGY_NO_CATALOG_ERR, AGY_NO_CATALOG_ERR], Some(revoked), probes1, waits1, attempts1)
+  match res1 {
+    Err(e) => debug_assert(e == revoked, "refused login ends with the probe's words: " + e)
+    Ok(_) => debug_assert(false, "refused login must not open")
+  }
+  debug_assert(attempts1.length() == 1, "refused login runs one attempt: " + attempts1.length().to_string())
+  debug_assert(waits1.length() == 0, "refused login waits for no retry")
+  debug_assert(probes1.length() == 1, "probe asked once")
+  // Its words end the turn as a sign-in failure, as Node's `failureOf` says them.
+  debug_assert(agy_open_fail_kind(revoked) is TurnFailKind::Auth, "invalid_grant ends the turn as auth")
+  debug_assert(agy_open_fail_kind("Authentication required") is TurnFailKind::Auth, "auth prompt ends the turn as auth")
+  debug_assert(agy_open_fail_kind(AGY_NO_CATALOG_ERR) is TurnFailKind::Other, "the network's words stay other")
+
+  // Not refused: retried as the network's failure, the probe asked on the first attempt alone.
+  let probes2 : Array[Int] = []
+  let waits2 : Array[Int] = []
+  let attempts2 : Array[Int] = []
+  let res2 = run([AGY_NO_CATALOG_ERR, AGY_NO_CATALOG_ERR], None, probes2, waits2, attempts2)
+  debug_assert(res2 is Ok(()), "unrefused no-catalog opening retried until it opens")
+  debug_assert(attempts2.length() == 3 && waits2.length() == 2, "unrefused no-catalog opening retried twice")
+  debug_assert(probes2.length() == 1 && probes2[0] == 1, "probe asked after attempt 0 alone")
+
+  // An experiments failure is never probed, nor a no-catalog failure after the first attempt.
+  let probes3 : Array[Int] = []
+  let waits3 : Array[Int] = []
+  let attempts3 : Array[Int] = []
+  let res3 = run([AGY_NO_EXPERIMENTS_ERR, AGY_NO_CATALOG_ERR], Some(revoked), probes3, waits3, attempts3)
+  debug_assert(res3 is Ok(()), "experiments failure retried")
+  debug_assert(probes3.length() == 0, "probe never asked for experiments or a later attempt: " + probes3.length().to_string())
+  debug_assert(waits3.length() == 2, "both failures waited and retried")
 }

@@ -31,6 +31,7 @@ let KEY_TURN_COUNTS_PREFIX : String = "tc:"
 let KEY_OUTFLOW_CHATS_PREFIX : String = "oc:"
 let KEY_DECISION_TIME : String = "\u{0}decision_time"
 let KEY_DECISION_SESSION : String = "\u{0}decision_session"
+let KEY_CHAT_SHARE : String = "\u{0}chat_share"
 
 fn outflow_chats_key(sc : String) -> String { KEY_OUTFLOW_CHATS_PREFIX + sc }
 
@@ -265,11 +266,119 @@ fn step_decision_time(db : sql_db::Db) -> Result[Bool, builders_core::StepError]
 }
 
 fn step_decision_session(db : sql_db::Db) -> Result[Bool, builders_core::StepError] {
+  match db.has_schema("index", "decision_checks_session") {
+    Ok(true) => return Ok(true)
+    Ok(false) => ()
+    Err(e) => return Err(builders_core::StepError::Sql(e))
+  }
   match builders_legacy::decision_session_repair_step(db) {
     Ok(true) => builders_legacy::decision_session_step(db)
     Ok(false) => Ok(false)
     Err(e) => Err(e)
   }
+}
+
+fn work_key(work : ReadIndexWork) -> String {
+  match work {
+    SessionList => KEY_SESSION_LIST
+    ArchiveMarks => KEY_ARCHIVE_MARKS
+    SessionBindings => KEY_SESSION_BINDINGS
+    WorkspaceUp => KEY_WORKSPACE_UP
+    SessionUp(s) => KEY_SESSION_PREFIX + s
+    ArchiveLast(tid) => KEY_ARCHIVE_LAST_PREFIX + tid.to_string()
+    Said(tid) => said_key(tid)
+    CardPosts(tid) => card_posts_key(tid)
+    SessionChat(s) => KEY_CHAT_PREFIX + s
+    LatestThread(s) => KEY_LATEST_THREAD_PREFIX + s
+    SessionDir => KEY_SESSION_DIR
+    ProcessJobs => KEY_PROCESS_JOBS
+    JobEnds => KEY_JOB_ENDS
+    JobEndedTime => KEY_JOB_ENDED_TIME
+    WorkspaceActivity => KEY_WORKSPACE_ACTIVITY
+    AwakeWaits => KEY_AWAKE_WAITS
+    ArchivePolicy => KEY_ARCHIVE_POLICY
+    LegacySaid => KEY_LEGACY_SAID
+    LegacyAgent => KEY_LEGACY_AGENT
+    LegacyLogin => KEY_LEGACY_LOGIN
+    LegacyEdits => KEY_LEGACY_EDITS
+    SearchScope => KEY_SEARCH_SCOPE
+    SessionListAudit => KEY_SESSION_LIST_AUDIT
+    PageLetters(tid) => page_letters_key(tid)
+    ClosedCards(tid) => closed_cards_key(tid)
+    PeopleSince(tid) => people_since_key(tid)
+    RecentChat(raw) => KEY_RECENT_CHAT_PREFIX + raw
+    TurnCounts(s) => turn_counts_key(s)
+    OutflowChats(sc) => outflow_chats_key(sc)
+    DecisionTime => KEY_DECISION_TIME
+    DecisionSession => KEY_DECISION_SESSION
+    ChatShare => KEY_CHAT_SHARE
+    NoneWork => ""
+  }
+}
+
+fn ReadIndexBuilder::begin_work_key(self : ReadIndexBuilder, k : String) -> Unit {
+  if k == "" { return }
+  let p = self.pending.lock()
+  if p.contains(k) {
+    p.set(k, false)
+  }
+  self.pending.unlock()
+}
+
+fn prepare_chat_share_index(data : String) -> Unit {
+  if data == "" { return }
+  match active_read_index_builder_for(data + "/stillfail.db") {
+    Some(b) => b.enqueue_keys([KEY_CHAT_SHARE])
+    None => ()
+  }
+}
+
+fn chat_share_needs_work_ro(db : sql_db::Db) -> Result[Bool, builders_core::StepError] {
+  let has_meta = match db.first("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'chat_share_index_meta'", []) {
+    Ok(Some(_)) => true
+    Ok(None) => false
+    Err(e) => return Err(builders_core::StepError::Sql(e))
+  }
+  if !has_meta {
+    let has_table = match db.first("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'chat_shares'", []) {
+      Ok(Some(_)) => true
+      Ok(None) => false
+      Err(e) => return Err(builders_core::StepError::Sql(e))
+    }
+    if !has_table { return Ok(false) }
+    return match db.first("SELECT 1 FROM chat_shares LIMIT 1 OFFSET 32", []) {
+      Ok(Some(_)) => Ok(true)
+      Ok(None) => Ok(false)
+      Err(e) => Err(builders_core::StepError::Sql(e))
+    }
+  }
+  let meta = match db.first("SELECT version, phase FROM chat_share_index_meta WHERE id = 1", []) {
+    Ok(Some(r)) => r
+    Ok(None) => return Ok(true)
+    Err(e) => return Err(builders_core::StepError::Sql(e))
+  }
+  let version_ok = match sql_db::row_val(meta, "version") {
+    base_codec::Json::Num(v, _) => v.to_int() == 1
+    _ => false
+  }
+  let phase_done = match sql_db::row_val(meta, "phase") {
+    base_codec::Json::Num(p, _) => p.to_int() == 1
+    _ => false
+  }
+  if !version_ok || !phase_done { return Ok(true) }
+  match db.first("SELECT 1 FROM chat_share_dirty LIMIT 1", []) {
+    Ok(Some(_)) => Ok(true)
+    Ok(None) => Ok(false)
+    Err(e) => Err(builders_core::StepError::Sql(e))
+  }
+}
+
+fn step_chat_share(db : sql_db::Db) -> Result[Bool, builders_core::StepError] {
+  if !chat_share_needs_work_ro(db)? {
+    return Ok(true)
+  }
+  builders_legacy::share_install(db)?
+  builders_legacy::share_step(db, limit=64)
 }
 
 fn ReadIndexBuilder::step_turn_counts(

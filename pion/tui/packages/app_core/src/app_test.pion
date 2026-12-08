@@ -162,7 +162,7 @@ test "message anchor requests a missing page and paints the selected message" {
   app.render(screen)
   let mut shown = false
   for y in 0..<screen.rows {
-    if screen.cell(2, y).0 == "A" && screen.cell(2, y).2.bg == app.workbench.theme.selection_bg { shown = true }
+    if screen.cell(2, y).glyph == "A" && screen.cell(2, y).style.bg == app.workbench.theme.selection_bg { shown = true }
   }
   if !shown { panic("anchored message was not selected and visible") }
 }
@@ -177,7 +177,7 @@ test "light theme propagates to professional surface cells" {
       let _ = app.open(name, app.context_params())
       let screen = cellbuf::ScreenBuf::new(80, 24)
       app.render(screen)
-      let (_, _, heading) = screen.cell(0, 0)
+      let heading = screen.cell(0, 0).style
       if heading.bg != 0xf8faff || heading.fg != 0x304bb5 { panic("surface did not use the light palette " + name + " fg=" + heading.fg.to_string() + " bg=" + heading.bg.to_string() + " theme=" + app.workbench.theme.background.to_string()) }
       let _ = app.back()
     }
@@ -214,7 +214,7 @@ test "a busy local download shows the reason on the active Downloads page" {
   let screen = cellbuf::ScreenBuf::new(80, 24)
   app.render(screen)
   let footer = StringBuilder::new()
-  for x in 0..<screen.cols { footer.write_string(screen.cell(x, screen.rows - 1).0) }
+  for x in 0..<screen.cols { footer.write_string(screen.cell(x, screen.rows - 1).glyph) }
   if !footer.to_string().contains("Another download is already in progress.") { panic("busy notice was hidden by the surface") }
 }
 
@@ -228,9 +228,9 @@ test "download without total stops at the first short part" {
   }
 }
 
-test "all five request cards have a visible destination" {
+test "all six request cards have a visible destination" {
   for item in [
-    ("vaultAsk", "vaults"), ("passwordAsk", "vaults"), ("rigAsk", "stations"), ("signinAsk", ""), ("phoneAsk", ""),
+    ("vaultAsk", "vaults"), ("passwordAsk", "vaults"), ("rigAsk", "stations"), ("signinAsk", ""), ("phoneAsk", ""), ("pluginAsk", ""),
   ] {
     let app = demo_app()
     let _ = app.topic(0, "chat", json("{\"station\":\"team/maple\",\"thread\":42}"), json(
@@ -272,7 +272,7 @@ test "resize after passthrough drops the raw view and paints the retained remote
   if !detached || app.raw_input("x".to_bytes()) is Some(_) { panic("resume kept forwarding raw bytes") }
   let screen = cellbuf::ScreenBuf::new(80, 24)
   app.render(screen)
-  if screen.cell(0, 3).0 != "r" { panic("resume lost the retained VT screen") }
+  if screen.cell(0, 3).glyph != "r" { panic("resume lost the retained VT screen") }
 }
 
 test "workbench calls, topics and Core answers pass their codec::Json on unchanged" {
@@ -309,20 +309,26 @@ test "embedded history inspector aligns with sidebar header, uses panel ground, 
     panic("embedded inspector rect misaligned: x=" + area.x.to_string() + " y=" + area.y.to_string())
   }
   // Row 2 (y=area.y) holds both the sidebar header and the inspector header "执行历史" on panel ground.
-  let (glyph, _, header_style) = screen.cell(area.x, area.y)
+  let header = screen.cell(area.x, area.y)
+  let glyph = header.glyph
+  let header_style = header.style
   if glyph != "执" || header_style.bg != app.workbench.theme.panel {
     panic("inspector header misaligned or wrong bg: glyph=" + glyph + " bg=" + header_style.bg.to_string())
   }
   // Divider column and left padding cell stay intact with panel background.
-  let (div_glyph, _, _) = screen.cell(insp.x, area.y)
-  let (pad_glyph, _, pad_style) = screen.cell(insp.x + 1, area.y)
+  let div_glyph = screen.cell(insp.x, area.y).glyph
+  let pad = screen.cell(insp.x + 1, area.y)
+  let pad_glyph = pad.glyph
+  let pad_style = pad.style
   if div_glyph != "│" || pad_glyph != " " || pad_style.bg != app.workbench.theme.panel {
     panic("inspector divider or padding clobbered")
   }
   // Selected history row fills the full inspector inner width with selection_bg and ends with ellipsis.
   let sel_y = area.y + 2
-  let (_, _, sel_start) = screen.cell(area.x, sel_y)
-  let (sel_end_glyph, _, sel_end) = screen.cell(area.right() - 1, sel_y)
+  let sel_start = screen.cell(area.x, sel_y).style
+  let sel_end_cell = screen.cell(area.right() - 1, sel_y)
+  let sel_end_glyph = sel_end_cell.glyph
+  let sel_end = sel_end_cell.style
   if sel_start.bg != app.workbench.theme.selection_bg || sel_end.bg != app.workbench.theme.selection_bg || sel_end_glyph != "…" {
     panic("selected history row did not fill width or truncate with ellipsis: end=" + sel_end_glyph)
   }

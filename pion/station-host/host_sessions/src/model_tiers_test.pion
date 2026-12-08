@@ -199,7 +199,7 @@ test "a held session goes on medium at its deadline by the actor's timed wake: f
   let at = 1000L
   for i in 0..<5 {
     let key = "k" + i.to_string()
-    let job = TierJob::{ key, kind: "connect", text: "x", tier: true, listed: false, held: true, config: None, targets: "{}", thread: 0L, due_mono_ms: at + TIER_DECISION_MS.to_int64(), stop: owner.stop, box: owner.box }
+    let job = TierJob::{ key, kind: "connect", text: "x", tier: true, listed: false, held: true, config: None, targets: "{}", thread: 0L, due_mono_ms: at + TIER_DECISION_MS.to_int64(), clock: None, stop: owner.stop, box: owner.box }
     mt_check(pool.submit(Job::Tier(job)), "queued behind the four")
     mt_check(owner.tiers.hold(key, at) == 5000L, "held from being queued, 4 s")
   }

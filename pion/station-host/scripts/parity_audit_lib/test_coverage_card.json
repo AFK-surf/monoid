@@ -281,15 +281,44 @@
         {
           "file": "pion/station-host/host_sessions/src/card_posts_builder_parity_test.pion",
           "test": "parity(card-posts-builder): chats and chatMarks batch old card threads in one request and route through ReadIndexBuilder"
+        },
+        {
+          "file": "pion/station-host/tests/hub_rig/hub_rig.test.mjs",
+          "test": "hub-rig(wave6-card-posts-live): live multi-threaded ReadIndexBuilder batches chats and chatMarks without manual stepping"
         }
       ],
       "bugs_fixed": [
         "host_sessions/src/read_index_builder.pion, read_index_search_cards.pion, member_reads.pion: wired CARD_POSTS_PENDING into ReadIndexBuilder with exact 64-bit Int64 thread-ID parsing, handover gating, short-before-long round-robin scheduling, per-waiter cancellation, and SQLITE_BUSY recovery."
       ],
       "missing_assertions": [
-        "station/test/card-posts-builder.test.ts:71-83,106-135: Node worker_threads crash/respawn (endsOnce) and live multi-threaded ReadIndexBuilder chats/chatMarks batching"
+        "station/test/card-posts-builder.test.ts:71-83: Node worker_threads crash/respawn (endsOnce; Pion runs ReadIndexBuilder as an in-process actor thread with no JS worker subprocess)"
       ],
-      "notes": "Verified answers_since 503 pending, multi-thread card_posts_step, single-snapshot isolation, exact 64-bit thread ID parsing (>2^53), ReadIndexBuilder handover gating, short-before-long scheduling, per-waiter cancel, SQLITE_BUSY retry recovery, cardless zero card_post_* lookup count, and active ReadIndexBuilder routing/stepping for chats & chatMarks; Node worker respawn and live background-thread chats/chatMarks batching remain partial."
+      "notes": "Verified answers_since 503 pending, multi-thread card_posts_step, single-snapshot isolation, exact 64-bit thread ID parsing (>2^53), ReadIndexBuilder handover gating, short-before-long scheduling, per-waiter cancel, SQLITE_BUSY retry recovery, cardless zero card_post_* lookup count, and live multi-threaded ReadIndexBuilder::start_with_gate chats & chatMarks batching; kept partial solely for Node worker_threads crash/respawn (endsOnce)."
+    },
+    {
+      "ts_file": "station/test/plugin-cards.test.ts",
+      "status": "ported_new",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_sessions/src/system_cards_plugin_test.pion",
+          "test": "plugin cards: a person's message closes none, two wait in one chat beside a conversational card, each closed alone"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/system_cards_plugin_test.pion",
+          "test": "plugin cards: a store from before the kind, its card waiting as a conversational one and its outbox's CHECK narrow, is taken apart as it opens"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/system_cards_plugin_test.pion",
+          "test": "plugin cards: the pass closes one whose ask is not here (a hand-over) or not pending, lets go one whose day ended, keeps one until its day"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/system_cards_plugin_test.pion",
+          "test": "plugin cards: an ask let go at its day's end closes its card on the devices, wakes the outbox worker and its agent; quiet as the station starts; withdrawn tells no agent"
+        }
+      ],
+      "bugs_fixed": [],
+      "missing_assertions": [],
+      "notes": "All plugin-cards.test.ts assertions verified in system_cards_plugin_test.pion: card_request parsing (including empty-id plugin object), multi-card waiting beside conversational cards unaffected by person messages, per-card withdrawal, pre-plugin store upgrade keeping user_version=13 while migrating pending_system_cards and widening card_outbox CHECK for 'plugin' without dropping queued password outcomes, and handed-in/approved/expired ask settlement."
     }
   ]
 }

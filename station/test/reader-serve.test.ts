@@ -514,6 +514,22 @@ test("`--serve` as its golden answers: framing, viewer gating, local reads, batc
       }))!;
       assert.equal(moved426.head.status, 426);
 
+      // A chain that did not move with a floor of its own (serve.ts `movedFloor`: SETTINGS_FROM_BUILD) -> the floor alone
+      srv.tell({ viewer: { conn: 13, viewer: BASE_VIEWER, moved: false, floor: 9300 } });
+      const unmoved426 = (await srv.request(13, {
+        method: "GET",
+        path: "/admin/api/sessions",
+        headers: { ...BASE_HEADERS, "stillfail-build": "0.1.9299" },
+      }))!;
+      assert.equal(unmoved426.head.status, 426, "an unmoved chain's floor is held without `moved`");
+      const unmovedOk = (await srv.request(13, {
+        method: "GET",
+        path: "/admin/api/sessions",
+        headers: { ...BASE_HEADERS, "stillfail-build": "0.1.9300" },
+      }))!;
+      assert.equal(unmovedOk.head.status, 200);
+      assert.deepEqual((await srv.nextMessage((m) => m.build !== undefined && m.build.conn === 13)).build, { conn: 13, build: 9300 });
+
       // 4. Local reads, zstd <512 uncompressed vs >=512 compressed, changed, batch, and unseen 404/409
       srv.tell({ viewer: { conn: 20, viewer: BASE_VIEWER, moved: false, floor: null }, wall: 1750000005000 });
       await flushStdin();

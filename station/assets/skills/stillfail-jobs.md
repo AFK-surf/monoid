@@ -22,7 +22,8 @@ available to workspace members through its returned link.
 - Never wait with `sleep` in a shell command (Claude Code blocks it): wait on a condition with `Monitor` or a
   background job, and for a notice or a job's completion end the turn `waiting`.
 - Inside long jobs, `stillfail-job notify "<words>"` reports meaningful milestones or trouble, not every line.
-  Notices arrive via="station"; relay only what matters and act on failures.
+  Scripts in Node, Python, Go, etc. can invoke `stillfail-job` directly or `POST` plain text to `$STILLFAIL_JOB_NOTIFY`
+  with `Authorization: Bearer $STILLFAIL_JOB_TOKEN`. Notices arrive via="station"; relay only what matters and act on failures.
 - Completion includes the exit code and log tail. `job_log` reads more (up to 1000 lines); `job_list` shows your
   jobs; `job_stop` stops one. A completed step needs no separate user post unless it is useful news.
 

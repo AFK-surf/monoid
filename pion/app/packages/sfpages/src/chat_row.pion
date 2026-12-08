@@ -247,14 +247,16 @@ pub fn kind_mark_of(icon : String) -> Double {
 // moved to 00_init_order.pion: row_icon
 
 ///|
-/// Whether a row offers its menu (right clicked, held, its 归档 key): a chat its station has, while that station is
-/// there; one asked for here that did not go (its first message unsent, nobody making it now), whatever its station:
-/// archived here alone (chat_menu_items), its station never having had it. One still being made offers none.
+/// Whether a row offers its menu (right clicked, held, its 归档 key): a chat its station has (that station not there:
+/// only what goes without it, chat_menu_items, its 归档 held for the station as the core keeps it; none where it has no
+/// session to be archived by); one asked for here that did not go (its first message unsent, nobody making it now),
+/// whatever its station: archived here alone (chat_menu_items), its station never having had it. One still being made
+/// offers none.
 fn row_menu_offered(item : sfbase::ChatItem) -> Bool {
   if item.pending {
     item.unsent
   } else {
-    item.offline is Option::None
+    item.offline is Option::None || item.session != ""
   }
 }
 
@@ -267,7 +269,8 @@ fn row_menu_offered(item : sfbase::ChatItem) -> Bool {
 /// `here`: a row's of a list made once, its 归档 said where the row was (archive_row's `here`). `asks_rename`: 重命名
 /// asked over the page on every input, where its chat shows no title of a row's to be its field (a board's card);
 /// `archived` done as it is archived from here, before it is (a board's card's: its chat no more beside the board). `goes_on`:
-/// 在其他 station 接着做, with where it moves (chat_handoff_item: the page's, its station not answering).
+/// 在其他 station 接着做, with where it moves (chat_handoff_item: the page's, its station not answering). Its station not
+/// there (`offline`): only what goes without it, that and 归档, which the core holds for the station till it is reached.
 fn chat_menu_items(src : sfbase::Source, item : sfbase::ChatItem, share_from~ : () -> sf::Beside, page? : Array[Option[sf::MenuItem]], here? : Bool, asks_rename? : Bool, archived? : () -> Unit, along? : view::Along, goes_on? : sf::MenuItem) -> Array[Option[sf::MenuItem]] {
   let here = match here { Some(v) => v, None => false }
   let asks_rename = match asks_rename { Some(v) => v, None => false }
@@ -289,6 +292,41 @@ fn chat_menu_items(src : sfbase::Source, item : sfbase::ChatItem, share_from~ : 
       archive_row(src, item, here=here)
     }),))
     return items
+  }
+  // its station not there: what asks it nothing now (gone on with elsewhere, its page's; archived, of it once it is
+  // back: the core holds it till then, its row out of the lists meanwhile; where it has a session to be archived by)
+  if item.offline is Some(_) {
+    if goes_on is Some(g) {
+      items.push(Some(g))
+    }
+    if item.session != "" {
+      items.push(Some(sf::menu_item_of(sf::t("web-main.chat.archive"), icon="archive", fn() {
+        archived()
+        archive_row(src, item, here=here)
+      }),))
+    }
+    return items
+  }
+  // what its dot says, let go from its row without opening it, a row's own (its page reads it, its cards under their
+  // posts): 标为已读 while something is unread (read up to its last message, `chat.read`), 忽略待处理 while a card waits
+  // on the viewer (that card let go, `decision.dismiss`, as 忽略 under it does); each alone, neither doing the other's
+  if page is None {
+    match (item.thread, item.last_seq) {
+      (Some(th), Some(seq)) if item.unread =>
+      items.push(Some(sf::menu_item_of(sf::t("web-main.chat.markRead"), icon="check", fn() {
+        sfbase::act(src, sf::t("web-main.chat.markRead"), "", "chat.read", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(item.station)), ("thread", codec::Json::Number(th, Option::None)), ("seq", codec::Json::Number(seq, Option::None))])), at_once=true)
+      }),))
+      _ => ()
+    }
+    match (item.thread, item.decision_seq) {
+      (Some(th), Some(seq)) if sfbase::row_tone(item) == "wait" =>
+      items.push(Some(sf::menu_item_of(sf::t("web-main.chat.dismissAsk"), icon="bell", fn() {
+        ui::haptic(.Confirm)
+        sfbase::act(src, sf::t("web-main.decisions.dismissWhat"), "", "decision.dismiss", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(item.station)), ("thread", codec::Json::Number(th, Option::None)), ("seq", codec::Json::Number(seq, Option::None))])))
+      }),))
+      _ => ()
+    }
+    rule_after(items)
   }
   match item.pinned {
     Some(p) =>
@@ -326,7 +364,7 @@ fn chat_menu_items(src : sfbase::Source, item : sfbase::ChatItem, share_from~ : 
     }),))
     _ => ()
   }
-  match (item.thread, item.hidden) {
+  match (hide_thread_of(item), item.hidden) {
     (Some(_), Some(hidden)) =>
     items.push(Some(sf::menu_item_of(sf::t(if hidden { "web-main.chat.unhide" } else { "web-main.chat.hide" }), icon=if hidden { "eye" } else { "eye-off" }, fn() {
       hide_row(src, item, !hidden)
@@ -335,7 +373,7 @@ fn chat_menu_items(src : sfbase::Source, item : sfbase::ChatItem, share_from~ : 
   }
   match (item.thread, item.muted) {
     (Some(thread), Some(muted)) =>
-    items.push(Some(sf::menu_item_of(sf::t(if muted { "web-main.chat.unmute" } else { "web-main.chat.mute" }), icon="bell", fn() {
+    items.push(Some(sf::menu_item_of(sf::t(if muted { "web-main.chat.unmute" } else { "web-main.chat.mute" }), icon=if muted { "bell" } else { "bell-off" }, fn() {
       sfbase::act(src, sf::t(if muted { "web-main.chat.unmute" } else { "web-main.chat.mute" }), "", "chat.mute", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(item.station)), ("thread", codec::Json::Number(thread, Option::None)), ("muted", (if (!muted) { codec::Json::True } else { codec::Json::False }))])), done=sf::t(if muted { "web-main.chat.unmutedNotice" } else { "web-main.chat.mutedNotice" }), at_once=true)
     })))
     _ => ()
@@ -402,9 +440,17 @@ fn chat_menu_items(src : sfbase::Source, item : sfbase::ChatItem, share_from~ : 
   items
 }
 
+/// Thread id used for personal hide/unhide: the still.fail chat thread if present, else the external connect's origin thread.
+fn hide_thread_of(item : sfbase::ChatItem) -> Option[Double] {
+  match item.thread {
+    Some(th) => Some(th)
+    None => item.origin_thread
+  }
+}
+
 /// Hide only from this person's lists, or put the chat back; undo uses the same personal mark.
 fn hide_row(src : sfbase::Source, item : sfbase::ChatItem, hidden : Bool) -> Unit {
-  guard item.thread is Some(thread) else { return }
+  guard hide_thread_of(item) is Some(thread) else { return }
   let words = sf::t(if hidden { "web-main.chat.hide" } else { "web-main.chat.unhide" })
   sfbase::act(src, words, "", "chat.hide", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(item.station)), ("thread", codec::Json::Number(thread, Option::None)), ("hidden", (if hidden { codec::Json::True } else { codec::Json::False }))])), done=sf::t(if hidden { "web-main.chat.hiddenNotice" } else { "web-main.chat.unhiddenNotice" }), done_action=if hidden { sf::t("android-chat.archived.undo") } else { "" }, done_run=fn() { hide_row(src, item, false) }, at_once=true)
 }

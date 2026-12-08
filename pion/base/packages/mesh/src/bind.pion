@@ -80,6 +80,7 @@ fn bind_k(
   relay_allowlist : Option[Array[String]] = None,
   allow_public_relays : Bool = false,
   dht : Bool = true,
+  backup_timing : Option[BackupTiming] = Some(BackupTiming::default()),
 ) -> Unit {
   let fields : Array[(String, base_codec::Json)] = [
     ("relayUrls", json_strings(relays)),
@@ -88,6 +89,13 @@ fn bind_k(
   ]
   if !dht {
     fields.push(("dht", base_codec::json_bool(false)))
+  }
+  match backup_timing {
+    Some(bt) => {
+      fields.push(("backupKeepAliveMs", base_codec::json_int(bt.keep_alive_ms)))
+      fields.push(("backupIdleMs", base_codec::json_int(bt.idle_ms)))
+    }
+    None => ()
   }
   if binding.takes.length() > 0 {
     let alpns : Array[base_codec::Json] = []

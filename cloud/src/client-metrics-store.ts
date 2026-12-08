@@ -20,8 +20,15 @@ export function pruneClientMetrics(sql: SqlStorage, now: number): void {
   sql.exec("DELETE FROM client_metrics_dims WHERE bucket <= ?", now - CLIENT_KEEP);
 }
 
+/** Normalize unlisted custom relay hostnames to "custom" before persisting dimensions. */
+function sanitizeVia(dim: string, officialRelays?: ReadonlySet<string>): string {
+  if (!officialRelays || officialRelays.size === 0) return dim;
+  if (dim === "direct" || dim === "hub" || dim === "unknown" || dim === "custom" || dim === "other") return dim;
+  return officialRelays.has(dim) ? dim : "custom";
+}
+
 /** All the counters and dimensions of a batch advance in one transaction. */
-export function putClientMetrics(sql: SqlStorage, delta: ClientMetricsDelta, now: number): void {
+export function putClientMetrics(sql: SqlStorage, delta: ClientMetricsDelta, now: number, officialRelays?: ReadonlySet<string>): void {
   const slot = slotOf(now, CLIENT_SLOT), bucket = slotOf(now, DIM_SLOT);
   const previous = sql.exec<SlotRow>("SELECT data FROM client_metrics_slots WHERE slot = ?", slot).toArray()[0];
   const metrics = previous ? JSON.parse(previous.data) as Metrics : emptyMetrics();
@@ -30,7 +37,7 @@ export function putClientMetrics(sql: SqlStorage, delta: ClientMetricsDelta, now
 
   const sizes = new Map<Dimension, number>();
   for (const { kind, dim, ...added } of delta.dims) {
-    let name = dim;
+    let name = kind === "via" ? sanitizeVia(dim, officialRelays) : dim;
     const read = (key: string) => sql.exec<Pick<DimRow, "data">>(
       "SELECT data FROM client_metrics_dims WHERE bucket = ? AND kind = ? AND dim = ?", bucket, kind, key,
     ).toArray()[0];
@@ -52,12 +59,14 @@ export function putClientMetrics(sql: SqlStorage, delta: ClientMetricsDelta, now
   }
 }
 
-export function readClientMetrics(sql: SqlStorage, now: number): ClientMetricsView {
+export function readClientMetrics(sql: SqlStorage, now: number, officialRelays?: ReadonlySet<string>): ClientMetricsView {
   const slots = sql.exec<SlotRow>("SELECT slot, data FROM client_metrics_slots WHERE slot >= ?", windowOf(now, "week").start).toArray();
   const dims = sql.exec<DimRow>("SELECT bucket, kind, dim, data FROM client_metrics_dims WHERE bucket >= ?", dimsStart(now, "week")).toArray();
   return clientMetricsView(now,
     slots.map(({ slot, data }) => ({ slot, metrics: JSON.parse(data) as Metrics })),
-    dims.map(({ bucket, kind, dim, data }) => ({ bucket, kind, dim, metrics: JSON.parse(data) as DimMetrics })),
+    dims.map(({ bucket, kind, dim, data }) => ({
+      bucket, kind, dim: kind === "via" ? sanitizeVia(dim, officialRelays) : dim, metrics: JSON.parse(data) as DimMetrics,
+    })),
   );
 }
 

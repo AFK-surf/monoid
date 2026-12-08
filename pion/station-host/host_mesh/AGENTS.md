@@ -72,12 +72,7 @@ between stations, forwarded ports, and the PeerAuth, Joined-Lock and `stationFil
   that fails is said in the log and tried again with a backoff, never left silent; a bind unanswered for 45 s too
   (`BIND_ANSWER_MS`; a late answer taken only while none other is bound or asked, else let go, and closed only
   for an endpoint of its own here, never with the front's `close`, which ends its client whole).
-- `src/bind_options.pion` binds the endpoint with Node's options exactly (front.ts `FrontEndpoint.bind`: Node's six
-  ALPNs in its order, `dht` only when false, no `relayOnly`, `bindAddr`/`dscp` only when set, a DSCP not 1 to 63 refusing the bind as Node's, config.json's congestion
-  controller). The front keeps one endpoint for both engines by those options (front `identity_of`): any other word
-  of them makes it bind the station anew at each handover, cutting every connection. The ALPNs only Node serves
-  (`stillfail/station/1`, Comma's tools) are closed as they come (`unserved_alpn`); `stillfail/mesh-enrollment/1`
-  is served by `src/mesh_enroll.pion` and `MeshDir::enroll`.
+- `src/bind_options.pion` matches `front.ts` `FrontEndpoint.bind`: six ALPNs in order, `dht` only if false, no `relayOnly`, optional `bindAddr`/`dscp` (1–63), `network.congestion`, `relayToken`, and `beta`-only `backupKeepAliveMs`/`backupIdleMs` (`mesh_door::BACKUP_KEEP_ALIVE_MS`/`BACKUP_IDLE_MS`, `network.backupSlowTiming`, `STILLFAIL_NO_BACKUP_SLOW_TIMING`). Keep front `identity_of` identical or handovers rebind. `stillfail/station/1` closes (unserved_alpn); `comma/tools/1` -> `mesh_tools.pion` and `stillfail/mesh-enrollment/1` -> `mesh_enroll.pion`.
 - `src/member.pion` is the member door (`stillfail/admin/1`, station/src/mesh/serve.ts): `mesh_door::DoorConn` runs the
   hello, renewals and one request a stream; `credential_member` checks the credential as credential.ts `verifyMember`
   does, `lock::admit` the device where the workspace's lock is pinned; an app device of a member the lock binds by a

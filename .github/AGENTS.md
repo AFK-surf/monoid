@@ -15,11 +15,9 @@
   step's 3.8 at 3): a step that
   must end some seconds before its job, for the caches saved after it, runs under `scripts/with-timeout.sh`
   `@$((JOB_END - 35))` (by what follows it), JOB_END written by the
-  job's first step, less its 5 s of setting up (preview's ios and windows 8). The units' stores of GitHub's Linux and iOS (`xcode-27`)
-  images are keyed by their compiler (`IMG`, `cc` and 12 hex digits of clang, its `--version` and the C standard headers it
-  preprocesses — plus the SDK build version on iOS — not `linux-libc-dev`'s version or `ImageVersion`): two compilers in
-  turn kept only the last run's units in one, while multiple runner images carrying the same clang and headers tore main's
-  store apart and left a push's image's units hours behind main's.
+  job's first step, less its 5 s of setting up (preview's ios and windows 8). Linux and iOS (`xcode-27`) unit stores
+  key on compiler (`IMG`: `cc`, 12 hex of clang `--version`, preprocessed C standard headers, plus iOS SDK build — not
+  `linux-libc-dev` or `ImageVersion`) to avoid mixed-compiler overwrites and same-compiler store splits.
 - Jobs that build or test the Pion station keep pionc's CAS (`~/.cache/pion/cas`) per job slot (`pion-cas-v2-*`) and
   share `pion.lock` checkouts (`~/.cache/pion/git`, bare `repos/` mirrors pruned before save because pionc never reads
   `repos/` on checkout hits; lockfile bumps re-clone once on main) once per scope across slots
@@ -30,16 +28,24 @@
   self-hosted runners, whose disk keeps it. The full Pion station's real-process closed loop
   (`station/side/pion-station-sessions-host-e2e.test.ts`) is a step of `check-base` (`scripts/check.sh` part station,
   `g3_paths`; `test/g3-gate-plan.test.ts`), not a job of its own.
-- Use GitHub's standard `ubuntu-24.04` runners for Linux CI; do not use paid runners. The pipeline plans only
+- Use GitHub's standard `ubuntu-24.04` runners for Linux CI; do not use paid runners. Exception: `workflows/pion-ui.yml`
+  (Linux jobs except JDK/Android-SDK `pion-ui-check`, `pion-app-host-build`, `pion-client-core-test`) and
+  `workflows/pion-station-main.yml` (Linux jobs; `actions/ensure-sqlite-dev` installs `libsqlite3-dev` when absent)
+  route via `vars.L4ES_PION_UI_RUNNER` / `vars.L4ES_PION_STATION_RUNNER` / `vars.L4ES_LINUX_RUNNER` (empty or `off`
+  falls back to `ubuntu-24.04` for new runs only; cancel queued runs to roll back; stalled pools do not auto-failover).
+  Before enabling any `L4ES_*` var: provision a `>=4 vCPU` high-CPU/low-RAM `runner-ubuntu24` pool (`max_runners >= 30`),
+  restrict its org Runner Group to `AFK-surf/monoid` and only those two workflows + require external fork PR approval
+  (workflow expressions are not a fork boundary), and pass a `workflow_dispatch` canary (incl. `pion-main-unit` TSan).
+  The pipeline plans only
   missing native parts. `natives-build-linux` (`linux-x64`, `wasm32`) and `natives-build` (cross targets) split
   heavy Rust builds (`shell-station`, `mesh`) onto separate VMs with per-target Cargo/Zig caches (warmed on main by
-  `workflows/native-cargo-cache.yml`), and defer readers to `natives-readers-linux` / `natives-linux-readers` when
-  `shell-station` rebuilds so cold builds stay under 5m. Linux check/bundle/web jobs depend directly on
-  `natives-build-linux` (and `natives-readers-linux`), bypassing cross-builds and the `natives` aggregator (kept for
+  `workflows/native-cargo-cache.yml`), deferring readers to `natives-readers-linux` / `natives-linux-readers` when
+  `shell-station` rebuilds so cold builds stay under 5m. Linux check/bundle/web jobs depend on
+  `natives-build-linux` (+ `natives-readers-linux`), bypassing cross-builds and `natives` (kept for
   `station`, `natives-store`, `done`, Windows preview); branches scope `win32-*` to `station`/`station_windows_test`,
-  `pdf-wasm` to `release_smoke`, and skip `android-arm64`. On main, `workflows/main-natives-linux.yml` publishes all
-  missing `--linux` and `--mac` archives behind a blocked `pipeline.yml` (skipping if its `plan` is active). Main
-  publishes by source key; branches stage in R2 with per-slot receipt artifacts.
+  `pdf-wasm` to `release_smoke`, and skip `android-arm64`. On main, `workflows/main-natives-linux.yml` publishes
+  missing `--linux`/`--mac` archives behind blocked `pipeline.yml` (push + 15m schedule, <=2 fails/SHA; skips active
+  `plan`). Main publishes by source key; branches stage in R2 with per-slot receipt artifacts.
   `natives-readers-linux`, `natives-linux-readers`, `natives-win-reader`, and `natives-harness` take their static shell
   from stage 1 when rebuilt, keeping pionc's CAS via `actions/pion-cas`. Each Rust check shard uses its own runner
   and Cargo target; `plan.sh` selects Rust checks when inputs change.
@@ -52,30 +58,26 @@
   env), never `--publish` (Shanghai `gh release upload` timed out at 5m); `macos-26` or runs without the token use
   `--publish`. Android release builds and `station-update` use Mini1; Mac app and station signing use `macos-26`.
 - A job that needs another job's output says that job's result in its `if:` (`contains(fromJSON('["success","skipped"]'),
-  needs.natives.result)`): one cut at its `timeout-minutes` is `cancelled`, not `failure`, and the run is not
-  cancelled, so `!cancelled() && !failure()` alone ran nine jobs without the readers (main 44466921858).
+  needs.natives.result)`): one cut at its `timeout-minutes` is `cancelled`, not `failure`, so `!cancelled() && !failure()`
+  alone runs downstream jobs without the readers. A `skipped` upstream with `needs:` of its own may be skipped by their
+  failure: distinguish planned vs cascading skips via the planner output (`pion-station.yml`'s gates).
 - A check that failed and passed on the same commit is never rerun green (the root AGENTS.md): a branch's `gate`, in a
   run attempted again, fails unless every job that failed or was cancelled before failed for GitHub's or the network's
   sake (`scripts/gate-rerun-check.mjs`). The gate also allows a job stopped only by `native.ts`'s exact missing-prebuild
   diagnostic, with no other failure: its build or test never started. Supplying the artifact lets that work start.
   Do not rerun an old commit's main pipeline: it deploys that commit's beta over
   the newer one.
-- An artifact uploaded for people to look at (pictures, logs, what moved) says `continue-on-error: true`: a runner's
-  connection to GitHub's artifact service reset fails a check that had passed (main acb00686, 2026-11-01; #5157's
-  `offscreen`, 2026-11-10). One a later job downloads does not: there the upload's failure is the job's, unless that
-  job is skipped without it (monoid's betas, `monoid-upload`'s outcome in the job's outputs). `.github/actions/natives`
-  downloads branch native receipts by `scripts/download-artifact.sh --merge --allow-empty`, avoiding
-  actions/download-artifact, which once ended 0 with half a zip on the disk (43955196994, 2026-11-16) and can hang
-  180 s after completing on Node 24's retried `@actions/http-client` socket (46631707989, 46726962650, 2026-12-01): each zip is
-  checked by its size and digest, a cut one taken on by Range, and the directory is there only when all matched zips came whole.
-- A release's deltas (`scripts/release-deltas.ts`: the `deltas-<part>` jobs, each waiting for its own part's build
-  alone, `put_feed` in `scripts/release.sh`) never fail or hold back a release: what goes wrong is a warning and that
-  delta is left out, the feed whole without it. Their time is bounded by `--deadline` inside the job's own 5 minutes;
-  a part that needs more is made faster, split (the station's, three balanced platform shards: `--platform`, put's `--merge`) or gets
-  fewer bases, not longer (10 bases: the owner, 2026-11-11). All `deltas-*` jobs (`deltas-android`, its `javac`
-  `ubuntu-24.04`'s JDK, `deltas-desktop`, `deltas-desktop-win`, `deltas-desktop-win-arm64`, and the station's three platform shards) run on `ubuntu-24.04`:
-  fast R2 transfers keep them around 53–116 s, whereas running `deltas-station` on `ci-1` stalled 200–304 s downloading
-  staged archives over Shanghai international egress.
+- An artifact uploaded for people to look at (pictures, logs, what moved) says `continue-on-error: true` so a transient
+  upload reset does not fail a passed check. One a later job downloads does not, unless that job is skipped without it
+  (monoid's betas, `monoid-upload`'s outcome in the job's outputs). `.github/actions/natives` downloads branch native
+  receipts via `scripts/download-artifact.sh --merge --allow-empty` instead of actions/download-artifact (which can
+  leave truncated zips or hang 180 s on retried sockets): each zip is verified by size and digest, resumed by Range,
+  and exposed only when every matched zip completes.
+- A release's deltas (`scripts/release-deltas.ts`: `deltas-<part>`, `put_feed` in `scripts/release.sh`) never fail or
+  hold back a release: errors warn and omit that delta, keeping the feed whole. Bound them with `--deadline` inside 5m;
+  speed up, split (station: 3 platform shards via `--platform` + put's `--merge`), or trim bases (max 10), never lengthen.
+  All `deltas-*` jobs (`deltas-android` using `ubuntu-24.04`'s JDK `javac`, desktop, and station shards) run on
+  `ubuntu-24.04` for fast R2 transfers (avoid `ci-1` Shanghai egress).
 - Stable (`workflows/stable.yml`) runs from main's head against the release's older checkout: a step that needs newer
   scripts takes them from `$GITHUB_SHA` (`git show`, a sparse checkout). Its station is built into a directory and
   staged; only `station-put` puts it, packages then `station.json` seconds apart, so a run cut before leaves the channel
@@ -115,12 +117,10 @@
   alone (`.github/actions/node`), no pnpm: `release-put.sh` and `changelog-put.sh` go through Cloudflare's API with the
   token (wrangler only without it). `release-prune` deletes old files after `put` and `tui-put` in a job of its own, which neither
   `done` nor `station-update` waits for.
-- The Mac's beta never holds back the others' (`put` runs whatever `desktop` and its build, `desktop-build`, came to): its signing waits on Apple's
-  notary service, which can take a job's five minutes (2026-11-12, four runs in a row). Nor does Windows' (`desktop-win`, `desktop-win-arm64`): a new MoonBit's cold
-  build was cut at its five minutes run after run and held every part's beta back (the user, 2026-11-17). Nor do the
-  station's and Android's (`station`, `android`): each hands `put` only what it finished, and one cut at its upload held
-  the signed Mac and Windows betas back (main 44147606865, 2026-11-17). A failed or cancelled part leaves its feed as
-  it was; it is main's red, and `done` waits for it, so the next run plans it again.
+- No platform's beta holds back the others' (`put` publishes whatever `desktop`/`desktop-build`, `desktop-win`,
+  `desktop-win-arm64`, `station`, and `android` finished): Apple notary, cold Windows builds, or cut uploads must not
+  block sibling feeds. A failed or cancelled part leaves its feed unchanged, stays red on main, and `done` waits for it
+  so the next run plans it again.
 - The Monoid TUI publishes three content-addressed archives to the shared releases bucket before `tui-put` publishes
   either signed feed. Its beta jobs wait only for their native inputs, and the stable jobs build the revision selected
   in `plan`. The deploy marker waits for a requested TUI feed. Keep each of these jobs within five minutes.

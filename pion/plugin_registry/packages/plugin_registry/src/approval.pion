@@ -66,66 +66,6 @@ pub struct ApprovalRequest {
   pub digest_hex : String
 }
 
-// ---- grants ----
-
-fn grant_json(p : proto::Permission) -> proto::Json {
-  proto::obj([("key", proto::js(p.key)), ("params", proto::str_list_json(p.params))])
-}
-
-/// The canonical text of a list of grants.
-pub fn grants_text(ps : Array[proto::Permission]) -> String {
-  let out : Array[proto::Json] = []
-  for p in ps {
-    out.push(grant_json(p))
-  }
-  proto::json_text(proto::Json::Arr(out))
-}
-
-/// Every grant the manifest asks for.
-pub fn full_grants(m : proto::Manifest) -> String {
-  grants_text(proto::permissions(m))
-}
-
-/// Checks that `granted` is canonical and grants nothing the manifest did not ask for: each item one of the
-/// manifest's grants exactly (key and parameters), in the manifest's order, none twice.
-pub fn grants_within(m : proto::Manifest, granted : String) -> Result[Unit, String] {
-  let j = match proto::parse_json_limited(granted, proto::JSON_MAX_NODES) {
-    Ok(j) => j
-    Err(e) => return Err("granted_caps is not JSON: " + e)
-  }
-  let items = match j {
-    proto::Json::Arr(xs) => xs
-    _ => return Err("granted_caps must be an array")
-  }
-  let asked = proto::permissions(m)
-  let kept : Array[proto::Permission] = []
-  let mut at = 0
-  for it in items {
-    let key = proto::jstr(it, "key").unwrap_or("")
-    let params = match proto::jget(it, "params") {
-      Some(p) => proto::str_list(p).unwrap_or([])
-      None => []
-    }
-    let mut found = false
-    while at < asked.length() {
-      let p = asked[at]
-      at = at + 1
-      if p.key == key && p.params == params {
-        kept.push(p)
-        found = true
-        break
-      }
-    }
-    if !found {
-      return Err("granted_caps grants `" + key + "`, which the manifest does not ask for (or not in its order)")
-    }
-  }
-  if grants_text(kept) != granted {
-    return Err("granted_caps is not in its canonical form")
-  }
-  Ok(())
-}
-
 // ---- the payload ----
 
 fn push_str(out : Array[Byte], s : String) -> Unit {
@@ -200,8 +140,8 @@ pub fn build_approval_request(ws : String, manifest_text : String, wasm : Bytes,
   if !audit.ok {
     return Err("the module is refused: " + issues_text(audit.issues))
   }
-  let granted = if granted_caps == "" { full_grants(m) } else { granted_caps }
-  grants_within(m, granted)?
+  let granted = if granted_caps == "" { proto::full_grants(m) } else { granted_caps }
+  proto::grants_within(m, granted)?
   let r = ApprovalRequest::{
     workspace: ws,
     plugin_id: m.id,
@@ -344,7 +284,9 @@ fn approved(policy : SafeModePolicy, sig : Option[OwnerApprovalSig], payload : B
   }
 }
 
-/// What an entry says against its own manifest: its hash and content, its tier and its grants.
+/// What an entry says against its own manifest: its hash and content, its tier and its grants. An entry a newer host
+/// approved of a plugin contributing points this build does not know is read for what this build knows: those points'
+/// grants are passed over (`grants_within`) and grant nothing here, the surfaces beside them load and run as any other.
 pub fn entry_static(ws : String, e : InstalledPlugin) -> Result[proto::Manifest, String] {
   if !is_workspace_id(ws) {
     return Err("not a workspace id")
@@ -359,10 +301,13 @@ pub fn entry_static(ws : String, e : InstalledPlugin) -> Result[proto::Manifest,
   if m.id != e.id || m.version != e.version || m.wasm.sha256 != e.wasm_sha256 {
     return Err(e.id + ": the entry disagrees with its manifest (id, version or module hash)")
   }
-  if proto::tier_rank(proto::classify_tier(m)) != proto::tier_rank(e.tier) {
+  // (a newer host that knows a point this build does not (`unknown_points`) may say a higher tier for what that point
+  // asks; never a lower one than what this build reads)
+  let (mine, said) = (proto::tier_rank(proto::classify_tier(m)), proto::tier_rank(e.tier))
+  if said != mine && !(m.unknown_points.length() > 0 && said > mine) {
     return Err(e.id + ": the entry's tier is not the manifest's")
   }
-  match grants_within(m, e.granted_caps) {
+  match proto::grants_within(m, e.granted_caps) {
     Ok(_) => ()
     Err(why) => return Err(e.id + ": " + why)
   }

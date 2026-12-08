@@ -11,8 +11,10 @@ fn Plane::accepted(self : Plane,handle : Int64,now : Int64,secs : Int64) -> Unit
   let n=self.net
   let id=self.conn_value(handle,"remoteId")
   let alpn=self.conn_value(handle,"alpn")
-  if alpn==hex_of(station_mesh::ALPN) || alpn==station_mesh::ALPN { self.member_accepted(handle,id); return }
-  if alpn==hex_of(station_mesh::ENROLLMENT_ALPN) || alpn==station_mesh::ENROLLMENT_ALPN { self.enroll_accepted(handle,id,now); return }
+  if self.conn_value(handle,"via") == "relay" { self.note_relay_reach(now) }
+  if alpn==hex_of(station_mesh::ALPN) || alpn==station_mesh::ALPN { self.storms_watch(handle,id,now); self.member_accepted(handle,id); return }
+  if alpn==hex_of(station_mesh::ENROLLMENT_ALPN) || alpn==station_mesh::ENROLLMENT_ALPN { self.storms_watch(handle,id,now); self.enroll_accepted(handle,id,now); return }
+  if alpn==hex_of(station_mesh::TOOLS_ALPN) || alpn==station_mesh::TOOLS_ALPN { self.storms_watch(handle,id,now); self.tools_alpn_accepted(handle,id,now); return }
   // (bound as Node binds, so the launcher's front keeps one endpoint for both engines: what Node alone serves is closed)
   if unserved_alpn(alpn) { let _=self.issue(mesh_door::direct_conn_close(handle,1,"not served by this station")); return }
   let is_peer_http=alpn==hex_of(station_mesh::PEER_HTTP_ALPN) || alpn==station_mesh::PEER_HTTP_ALPN
@@ -37,6 +39,7 @@ fn Plane::accepted(self : Plane,handle : Int64,now : Int64,secs : Int64) -> Unit
     let _=self.issue(mesh_door::direct_conn_close(handle,1,"peer unavailable"))
     return
   }
+  self.storms_watch(handle,id,now)
   if allowed { self.peer_relays_arrived(id,secs) }
   if is_peer_http { self.serve_forwarded(handle,id,now); return }
   let q=exchange_for(id,"",Bytes::new(0),None,None,None,handle,AcceptStream,now+ANSWER_MS)
@@ -53,7 +56,7 @@ fn hex_of(s : String) -> String {
 }
 
 fn Plane::mesh_completed(self : Plane,w : World,d : host_shim::ShellDone,now : Int64,secs : Int64) -> Bool {
-  self.peer_completed(d,now,secs) || self.relay_sample_done(d,now) || self.relay_completed(d,now) || self.peer_relays_completed(d,secs) || self.member_completed(w,d,now,secs) || self.gate_completed(d,now,secs) || self.forward_completed(d,now,secs)
+  self.peer_completed(d,now,secs) || self.relay_sample_done(d,now,w_opt=Some(w)) || self.relay_completed(d,now) || self.peer_relays_completed(d,secs) || self.member_completed(w,d,now,secs) || self.gate_completed(d,now,secs) || self.forward_completed(d,now,secs)
 }
 
 fn Plane::peer_completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs : Int64) -> Bool {
@@ -85,7 +88,7 @@ fn Plane::peer_completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs 
       // (the ways changed while it was bound: the relays they want now kept, ways_relays.pion)
       self.sync_bound_relays(secs)
       // (what waited for the mesh asks now: the parts watching the rosters look again, the locks are brought level)
-      self.inbox.listening.store(1)
+      self.attach_transport(handle, now, secs)
       self.rosters_changed()
       self.mark_lock_sync_dirty()
       self.mark_ways_sync_dirty()
@@ -96,10 +99,14 @@ fn Plane::peer_completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs 
   if n.accepting!=0L && d.id==n.accepting {
     n.accepting=0L
     if handle<0L {
-      if n.endpoint>=0L { self.said.push("mesh endpoint ended ("+(if d.error!="" { d.error } else { "no connection" })+"); binding again") }
-      if n.endpoint>=0L { let _=self.issue(mesh_door::direct_iroh_close(n.endpoint)) }
-      n.endpoint=-1L
-      self.inbox.listening.store(0)
+      let old = n.endpoint
+      if old>=0L {
+        self.said.push("mesh endpoint ended ("+(if d.error!="" { d.error } else { "no connection" })+"); binding again")
+        let _=self.issue(mesh_door::direct_iroh_close(old))
+        let _=self.detach_transport(old)
+      } else {
+        self.inbox.listening.store(0)
+      }
       n.retry=now+1000L
       return true
     }

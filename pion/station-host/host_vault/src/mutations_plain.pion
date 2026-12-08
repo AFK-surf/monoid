@@ -185,6 +185,8 @@ pub fn approve_plain_describe(
     }
     let prev = from_row(cur_row, "body")?
     if base_codec::json_get(prev, "deleted") is Some(Bool(true)) { return Err(Refused(409, "the item is gone, or not one agents may ask for")) }
+    // (asked by an agent and approved by its owner, whoever they are now: one open to the workspace is changed in the app)
+    if open_to_workspace(prev) { return Err(Refused(403, OPEN_REFUSED)) }
     let new_name = field(desc, "name")
     let new_about = field(desc, "about")
     // (`{...prev, version + 1, name, notes: about, listing: {...listing without about, name, about?}, at}`)
@@ -249,6 +251,7 @@ pub fn approve_plain_delete(
       _ => return Err(Refused(400, "request is not a secret_delete"))
     }
     let item_id = field(r, "item")
+    match plain_row(tx, ws, item_id) { Some(i) if open_to_workspace(i) => return Err(Refused(403, OPEN_REFUSED)); _ => () }
     match write_request(
       tx,
       "UPDATE vault_requests SET status='granted',body=json_set(body,'$.status','granted') WHERE ws=? AND id=? AND status='pending'",

@@ -23,7 +23,8 @@ fn paint(screen : cellbuf::ScreenBuf, seed : Int, link : Int) -> Unit {
 fn check_cells(screen : cellbuf::ScreenBuf, terminal : Terminal, seed : Int) -> Unit {
   for y in 0..<screen.rows {
     for x in 0..<screen.cols {
-      let (a, aw, s) = screen.cell(x, y)
+      let cell = screen.cell(x, y)
+      let (a, aw, s) = (cell.glyph, cell.width, cell.style)
       let (b, bw, t) = terminal.cell(x, y)
       if a != b || aw != bw || s.fg != t.fg || s.bg != t.bg || s.attrs != t.attrs || s.link_id != t.link_id {
         panic("Cell mismatch in frame " + seed.to_string() + " at " + x.to_string() + "," + y.to_string())

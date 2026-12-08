@@ -260,7 +260,7 @@ fn profile_proxy_mode_for_url(w : World, data : String, url : String) -> host_co
   host_connects::HttpProxyMode::Proxy(proxy_url)
 }
 
-fn profile_http_request(
+pub fn profile_http_request(
   w : World,
   stop : host_runtime::CancelToken,
   data : String,

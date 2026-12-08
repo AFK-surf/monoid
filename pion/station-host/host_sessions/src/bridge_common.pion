@@ -93,7 +93,7 @@ fn bridge_redact_str(s : String, tokens : Array[String]) -> String {
 }
 
 fn bridge_emit_live(input : RunnerInput, event_json : String, redact_tokens : Array[String]) -> Result[Unit, String] {
-  let _ = slide_mid_turn_wait_by_data(input.data, input.key, clock_monotonic_us() / 1000L)
+  let _ = slide_mid_turn_wait_by_data(input.data, input.key)
   let event = bridge_redact_str(event_json, redact_tokens)
   let key_json = base_codec::json_stringify(base_codec::json_str(input.key))
   let payload = "{\"session\":" + key_json + ",\"event\":" + event + "}"
@@ -169,6 +169,8 @@ fn bridge_outcome_to_typed(
         Err((TurnFailKind::ModelUnsupported, "model_unsupported"))
       } else if reason == "rate_limit" {
         Err((TurnFailKind::RateLimit, if clean_msg != "" { clean_msg } else { "rate_limit" }))
+      } else if reason == "overloaded" {
+        Err((TurnFailKind::Overloaded, if clean_msg != "" { clean_msg } else { "overloaded" }))
       } else if reason == "auth" {
         Err((TurnFailKind::Auth, if clean_msg != "" { clean_msg } else { "auth" }))
       } else if reason == "model" && clean_msg != "" {

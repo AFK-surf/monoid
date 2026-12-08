@@ -490,11 +490,16 @@ test "wide: where this machine is a station, files from the Finder let go on the
 ///|
 /// Where the chat's find colours its matches in, in the window (x, y, w, h): the highlighter's bands (a shape, the old
 /// page's) or a mark's ground under the words (View::runs_marks: a rect), in its colour on the light theme.
-fn find_coloured_in(t : ui::Tester) -> Array[(Double, Double, Double, Double)] {
-  let ink = sf::theme().find_bg()
+fn find_coloured_with(t : ui::Tester, ink : Int64) -> Array[(Double, Double, Double, Double)] {
   let out = collections::arr_map(collections::arr_filter(t.drawn_shapes(), fn(r) { r.5 == ink }), fn(r) { (r.0, r.1, r.2, r.3) })
   out.extend(collections::arr_map(collections::arr_filter(t.drawn_rects(), fn(r) { r.4 == ink }), fn(r) { (r.0, r.1, r.2, r.3) }))
+  out
+}
 
+///|
+fn find_coloured_in(t : ui::Tester) -> Array[(Double, Double, Double, Double)] {
+  let out = find_coloured_with(t, sf::theme().find_bg())
+  out.extend(find_coloured_with(t, sf::theme().find_active_bg()))
   out
 }
 
@@ -601,7 +606,13 @@ test "wide: next and previous move the stroke between occurrences in one message
       l.0 >= rect.0 - 3.0 && l.0 <= rect.0 + rect.2 + 3.0 && l.1 >= rect.1 && l.1 <= rect.1 + rect.3 + 8.0
     })
   }
+  let coloured_by = fn(ink : Int64, rect : (Double, Double, Double, Double)) {
+    collections::arr_iter(find_coloured_with(t, ink)).any(fn(r) { r.0 < rect.0 + rect.2 && r.0 + r.2 > rect.0 && r.1 < rect.1 + rect.3 && r.1 + r.3 > rect.1 })
+  }
   if !(coloured(first) && coloured(second)) { panic("assertion failed at wide_wbtest.mbt:593: both occurrences coloured in") }
+  if !(coloured_by(sf::theme().find_active_bg(), first) && coloured_by(sf::theme().find_bg(), second)) {
+    panic("expected first occurrence active ground and second occurrence passive ground")
+  }
   if !(strong_under(first) && !strong_under(second)) { panic("assertion failed at wide_wbtest.mbt:594: expected true") }
   t.enter()
   t.frame()
@@ -610,6 +621,9 @@ test "wide: next and previous move the stroke between occurrences in one message
   if !(sfbase::reading_of("ws1/st1\u{1}s-c1").found_drawn.get(t.ctx()) < sf::stroke_ms) { panic("assertion failed at wide_wbtest.mbt:599: the stroke draws in again for the next occurrence") }
   if !(coloured(first) && coloured(second)) { panic("assertion failed at wide_wbtest.mbt:600: the colouring in is still, as the reader moves") }
   t.run_for(sf::stroke_ms)
+  if !(coloured_by(sf::theme().find_bg(), first) && coloured_by(sf::theme().find_active_bg(), second)) {
+    panic("expected active ground to move from first to second occurrence")
+  }
   if !(!strong_under(first) && strong_under(second)) { panic("assertion failed at wide_wbtest.mbt:602: the second occurrence is current") }
   t.key(ui::key_code_enter, mods=ui::mod_shift_key)
   t.frame()
@@ -1124,6 +1138,38 @@ test "wide: a right click in a chat as the desktop app's: a link's 打开链接,
   t.tap_text("复制")
   t.frame()
   if !(t.clipboard() == "第二屏的插画") { panic("assert_eq failed at wide_wbtest.mbt:1138") }
+}
+
+///|
+test "wide: right clicking a web link when openLinks=system offers 在系统浏览器中打开 and 在内置浏览器中打开" {
+  let calls : Array[Made] = []
+  let t = wide_tester(calls, mode="chat")
+  sfbase::link_src.v |> ignore
+  match sfbase::link_src.v {
+    Some(src) => (src.call)(
+      "prefs.set",
+      codec::Json::Object(collections::ordered_map_from_array([("openLinks", codec::Json::String("system"))])),
+      fn(_) { },
+    )
+    Option::None => panic("missing link_src")
+  }
+  t.run_for(ui::move_most_ms)
+  for _ in 0..<12 {
+    match t.run_rects("example.com/review/42") {
+      rs if rs.length() >= 1 => {
+        let (_, y, _, _) = rs[0]
+        if y > 100.0 && y < 600.0 { break }
+        t.wheel(900.0, 400.0, -200.0)
+      }
+      _ => t.wheel(900.0, 400.0, -200.0)
+    }
+  }
+  let (x, y, w, h) = words_rect(t, "example.com/review/42")
+  t.right_click(x + w / 2.0, y + h / 2.0)
+  t.frame()
+  if t.find("在系统浏览器中打开") is Option::None { panic("expected 在系统浏览器中打开") }
+  if t.find("在内置浏览器中打开") is Option::None { panic("expected 在内置浏览器中打开") }
+  if t.find("打开链接") is Some(_) { panic("unexpected 打开链接 when openLinks=system") }
 }
 
 ///|
@@ -2653,7 +2699,7 @@ test "wide: a working agent's card has its stop at the end of where it stands, u
   let label = collections::arr_filter(shown, fn(w) { w.0 == "Claude · Opus 5.5" })
   let stands = collections::arr_filter(shown, fn(w) { w.0 == "做完了" })
   // (the card's stop: right of the chat's column, where the activity's are)
-  let stop = collections::arr_filter(t.locate("icon:stop"), fn(p) { label.length() == 1 && p.0 > label[0].1 })
+  let stop = collections::arr_filter(t.locate("icon:stop"), fn(p) { label.length() == 1 && p.0 > label[0].1 && p.1 < 640.0 })
   if !(stop.length() == 1 && label.length() == 1 && stands.length() == 1) { panic("assertion failed at wide_wbtest.mbt:2707: \{{ let tup = (stop, label, stands); repr_tuple([repr_array(collections::arr_map(tup.0, fn(e) { repr_tuple([dmath::format_double_shortest(e.0), dmath::format_double_shortest(e.1)]) })), repr_array(collections::arr_map(tup.1, fn(el) { repr_tuple([utf16::debug_quote(el.0), dmath::format_double_shortest(el.1), dmath::format_double_shortest(el.2), dmath::format_double_shortest(el.3), dmath::format_double_shortest(el.4), dmath::format_double_shortest(el.5)]) })), repr_array(collections::arr_map(tup.2, fn(it) { repr_tuple([utf16::debug_quote(it.0), dmath::format_double_shortest(it.1), dmath::format_double_shortest(it.2), dmath::format_double_shortest(it.3), dmath::format_double_shortest(it.4), dmath::format_double_shortest(it.5)]) }))]) }}") }
   // its stop under its label (the label's line its own), on the line of where it stands, at its end; nothing in the
   // card's corners (nor anywhere) breaks the rule
@@ -2670,7 +2716,7 @@ test "wide: a working agent's card whose standing is long (what it waits for) ha
   let shown = collections::arr_filter(t.words(), fn(w) { w.5 > 0.5 && w.2 < 640.0 })
   let stands = collections::arr_filter(shown, fn(w) { w.0.starts_with("等待：") })
   let label = collections::arr_filter(shown, fn(w) { w.0 == "Claude · Opus 5.5" })
-  let stop = collections::arr_filter(t.locate("icon:stop"), fn(p) { label.length() == 1 && p.0 > label[0].1 })
+  let stop = collections::arr_filter(t.locate("icon:stop"), fn(p) { label.length() == 1 && p.0 > label[0].1 && p.1 < 640.0 })
   if !(stop.length() == 1 && stands.length() == 1 && label.length() == 1) { panic("assertion failed at wide_wbtest.mbt:2724: \{{ let tup = (stop, stands, label); repr_tuple([repr_array(collections::arr_map(tup.0, fn(e) { repr_tuple([dmath::format_double_shortest(e.0), dmath::format_double_shortest(e.1)]) })), repr_array(collections::arr_map(tup.1, fn(el) { repr_tuple([utf16::debug_quote(el.0), dmath::format_double_shortest(el.1), dmath::format_double_shortest(el.2), dmath::format_double_shortest(el.3), dmath::format_double_shortest(el.4), dmath::format_double_shortest(el.5)]) })), repr_array(collections::arr_map(tup.2, fn(it) { repr_tuple([utf16::debug_quote(it.0), dmath::format_double_shortest(it.1), dmath::format_double_shortest(it.2), dmath::format_double_shortest(it.3), dmath::format_double_shortest(it.4), dmath::format_double_shortest(it.5)]) }))]) }}") }
   // its words on two lines (not squeezed into three by what is beside them), the stop at the first one's end
   let (s, a) = (stands[0], stop[0]); let (x, y) = a

@@ -11,7 +11,7 @@ import { connect as tcpConnect, createServer as tcpServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
-import test from "node:test";
+import test, { describe } from "node:test";
 
 const exec = promisify(execFile);
 const binary = resolve(process.argv[2]);
@@ -25,9 +25,22 @@ const exists = (path) => access(path).then(() => true, () => false);
 const zsh = ["/bin/zsh","/usr/bin/zsh"].find((p) => existsSync(p)) ?? "";
 const run = (root, ...args) => exec(binary, args, { env: { ...process.env, TMPDIR: root }, timeout: 20000 });
 
+describe("host_upkeep integration", { concurrency: 3 }, () => {
+
 test("the copies kept of other stations: heads only over what is here, files by hash, a corrupt head keeps every file", async (t) => {
   const root = await sandbox(t);
   await run(root, "copies", root);
+});
+
+test("live CopiesHandle actor: bounded export writes, DISK_LOW failover, offline catch-up/handover, clean stop, and 12k-message streaming RSS", async (t) => {
+  const root = await sandbox(t);
+  const { stderr } = await exec(binary, ["copies-live", root], { env: { ...process.env, TMPDIR: root }, timeout: 90000 });
+  assert.doesNotMatch(stderr, /an export failed|the export not told/, "CopiesHandle::stop must suppress false export failure warnings");
+});
+
+test("handover: share.borrow failure rollback, lent_undo reclaim, and 3-hop borrowed-profile guard", async (t) => {
+  const root = await sandbox(t);
+  await run(root, "handover", root, "lend-rollback-3hop");
 });
 
 test("a move's repositories, settings and sizes as the station taking them answers: what it lacks taken, its own kept, back as it was", async (t) => {
@@ -193,6 +206,7 @@ for (const [name, what] of [
   ["stopped-show-retry", "handover.show retry after DB commit and save_meta failure stays re-entrant and preserves stopped.log"],
   ["foreign-retired", "a retired chat of the same key is not merged into"],
   ["letter-race", "a letter that comes as a chat goes to a station taking none keeps it here, nothing of it there"],
+  ["cloud-archived", "a chat in its cloud archive that this station cannot read is neither handed over nor started, nothing asked of the other"],
   ["tail-late", "a hand-over's last pages still go a day on, its record let go only once its sender says all came"],
   ["machine-login", "a chat on this machine's own login goes on that station's own login of the same tool, signed in as its CLI says"],
   ["env-key", "a login of an environment of its own is known by Node's key of it on both stations"],
@@ -207,6 +221,8 @@ for (const [name, what] of [
   ["connect-refused", "a connect whose move is refused there stays here, nothing of the move kept"],
   ["connect-unanswered", "a connect's move whose answer was lost is settled by asking whether the other holds it"],
   ["connect-directory", "the connect directory: Node's claim vectors; each add, edit, delete and add again a term past all seen; a move answered lost and moved on is not run again where it began; a takeover refused while its holder holds it, for another bot unless confirmed and where the directory changed meanwhile, a config.json not written leaving the directory as it was, its old holder yielding; nothing a task-only station holds or another pushes as its own merged; threads said of the workspace asked alone; directory and threads a page at a time"],
+  ["connect-plugin-claim", "a connect plugin's claim: the first station to claim it holds it, one told of it yields; two that see each other claim it once before they exchange, one whose leader left claims it, two cut off from each other hold one between them once they exchanged"],
+  ["connect-plugin-hand", "a connect plugin's connect given to another station or taken over: one station holds it at most at every step, and a holder that answers keeps it"],
   ["connect-feishu-threads", "a Feishu connect moved takes where its chats' words go with it, gone here once taken there, one term on each move; an unreadable file on either side or a login it lacks refuses it, never written over; one from before (or proving the hand-over without saying it takes the part) leaves it here"],
   ["lend-recover", "a lend begun as the station stopped is put right by what it changed; a chat's line taken off where the chat is here"],
   ["machine-login-shell", "a chat on this machine's own login goes on where its CLI is only on the PATH its user's shell sets"],
@@ -300,6 +316,11 @@ test("handover: two-agent conversation moves together A -> B -> A preserving con
 test("handover: placings flush before returning, flush failure rolls back cleanly, and mid-handover receiver reboot drops and retries whole", async (t) => {
   const data = await realpath(await sandbox(t));
   await run(data, "handover", data, "w7b-handover-flush");
+});
+
+test("handover: A->B->A file diffing, NULL-ts edits, live-key collision refusal, usage replay, and O(1) jobs.log append", async (t) => {
+  const data = await realpath(await sandbox(t));
+  await run(data, "handover", data, "w5-handover-parity");
 });
 
 test("disk quota reminders persist and recovery keeps remote station limits", async (t) => {
@@ -588,7 +609,8 @@ test("a cloud entry dialed a second after the direct route, or at once when it f
   await new Promise((ok) => slow.listen(0, "127.0.0.1", ok));
   port.slow = slow.address().port;
   t.after(() => slow.close());
-  const closed = await new Promise((ok) => { const s = tcpServer().listen(0, "127.0.0.1", () => { const p = s.address().port; s.close(() => ok(p)); }); });
+  // Reserved privileged port 1 on 127.0.0.1 always refuses without TOCTOU ephemeral-port reuse under concurrent tests.
+  const closed = 1;
   const fetch = async (direct, entry, ms = 5000) => {
     heard.length = 0;
     const url = `https://localhost:${direct}/releases/station.json`;
@@ -771,4 +793,10 @@ test("start_forewarn_patrol periodically emits relay conflict warnings and sweep
 test("run_archive_upkeep_if_due sweeps superseded runtime_sessions segments via runtime_sessions_page", async (t) => {
   const root = await sandbox(t);
   await run(root, "archive-upkeep-left-segments", root);
+});
+
+test("handover-wave7: usage-synced.json checkpoint/paged sync/forwarding and 30 vs 300 bounded A->B->A", async (t) => {
+  await run(await sandbox(t), "w7-handover-usage", await sandbox(t));
+  await run(await sandbox(t), "w7-handover-bounded", await sandbox(t));
+});
 });

@@ -6,7 +6,8 @@
 // are made once a profile and a minute, not again as each draft is changed in the panel.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { Choose } from "../src/choose.ts";
+import { Choose, projectBorrowOverview } from "../src/choose.ts";
+import { conformTy } from "../src/conform.ts";
 import { holdLanguage } from "../src/i18n.ts";
 import type { Topic } from "../src/protocol.ts";
 import { spent, spentClock } from "../src/spent.ts";
@@ -89,12 +90,23 @@ test("drafts_changed_in_an_open_panel_make_no_lent_model_again", async () => {
   assert.ok((made.get("newChat") ?? 0) - pages > 0, "the page made again");
   assert.equal(workSince(from).models, 0, "no models made again");
   const after = t.store.get(PICK) as J;
-  assert.deepEqual(after.options.filter((o: J) => o.availability === "borrowable").map((o: J) => [o.model, o.borrow]), lendable.map((o: J) => [o.model, o.borrow]));
+  assert.deepEqual(
+    after.options.filter((o: J) => o.availability === "borrowable").map((o: J) => [o.model, o.fromText, o.fromStation]),
+    lendable.map((o: J) => [o.model, o.fromText, o.fromStation]),
+  );
+  // Stripped ModelOption projection: no internal accounts/efforts/contexts/borrow leaked onto PickView.options or valueOption.
+  for (const o of after.options as J[]) {
+    assert.equal("accounts" in o, false, "pick.options strips accounts");
+    assert.equal("efforts" in o, false, "pick.options strips efforts");
+    assert.equal("contexts" in o, false, "pick.options strips contexts");
+    assert.equal("borrow" in o, false, "pick.options strips borrow");
+  }
+  assert.equal("accounts" in after.valueOption, false, "pick.valueOption strips accounts");
 });
 
 test("the_panels_models_are_those_every_stations_page_with_its_models_would_give", async () => {
   // What the panel offered as it read `stationsWhole` (views.ts, kept for its own tests): its station's own models
-  // said where their accounts are, then those the others up could lend, each the same.
+  // said where their accounts are, then those the others up could lend, each the same (projected to ModelOption).
   const { t, choose } = await opened();
   choose.set(CHAT.station, "new", { otherStations: true });
   t.store.subscribe(1, 3, { topic: "stationsWhole", scope: "ws" }, true);
@@ -105,9 +117,14 @@ test("the_panels_models_are_those_every_stations_page_with_its_models_would_give
   const own = models(overview, now);
   const was = [...sourced(own, overview, whole), ...borrowable(whole, CHAT.station, own, null, now)];
   const pick = t.store.get(PICK) as J;
-  const options = pick.options.map(({ usual: _u, usualText: _t, usualMost: _m, liked: _l, ...o }: J) => o);
+  const shapeOption = (o: J) => {
+    const r = conformTy("ModelOption", o);
+    assert.ok("ok" in r, "option conforms to ModelOption");
+    const { usual: _u, usualText: _t, usualMost: _m, liked: _l, ...rest } = r.ok as J;
+    return rest;
+  };
   assert.ok(was.some((o) => o.availability === "borrowable"));
-  assert.deepEqual(JSON.parse(JSON.stringify(options)), JSON.parse(JSON.stringify(was)));
+  assert.deepEqual(JSON.parse(JSON.stringify(pick.options.map(shapeOption))), JSON.parse(JSON.stringify(was.map(shapeOption))));
 });
 
 test("volatile_overview_ticks_do_not_remake_pick_newChat_or_profiled_stationParts", async () => {
@@ -265,4 +282,173 @@ test("session_and_connect_pick_isolate_volatile_overviews_cache_models_and_recor
   } finally {
     spentClock(() => 0);
   }
+});
+
+test("other_station_quota_ticks_do_not_wake_pick_and_cold_open_skips_lent_models", async () => {
+  // Cold open with otherStations=false makes only the local station's models (0 lent models()).
+  let coldChoose: Choose | undefined;
+  const cold = setup({ all: true, owners: ({ host, store, data, views }) => [(coldChoose = new Choose({ store, data, now: () => host.nowMs(), agent: (s, k) => views.agent(s, k) }))] });
+  const base = cold.host.nowMs();
+  for (const [table, k, value] of records(base)) cold.data.put(table, k, value);
+  for (const [topic, value] of [...fixture(base, OPENS), ...more(base)]) cold.set(topic, value);
+  await cold.host.time.pass(100);
+  const coldFrom = { ...work };
+  cold.store.subscribe(1, 1, PICK, true);
+  await cold.host.time.pass(100);
+  const coldPick = cold.store.get(PICK) as J;
+  assert.equal(coldPick.otherStations, false, "cold pick still detects borrowable models without building lent options");
+  assert.equal(workSince(coldFrom).models, 1, "cold pick with otherStations=false runs models() only once (local station)");
+  assert.ok(coldPick.options.every((o: J) => o.availability !== "borrowable"), "cold pick lists only local options");
+
+  // Track recomputes on the opened workspace.
+  const made = new Map<string, number>();
+  const origCompute = cold.router.compute.bind(cold.router);
+  cold.router.compute = (topic) => {
+    made.set(topic.topic, (made.get(topic.topic) ?? 0) + 1);
+    return origCompute(topic);
+  };
+
+  // Normal quota ticks (<100%, checkedAt, resetsAt) on other stations must NOT wake pick or run models().
+  const otherStations = UP.filter((at) => at !== CHAT.station);
+  assert.ok(otherStations.length > 0);
+  const tickFrom = { ...work };
+  for (let i = 1; i <= 15; i++) {
+    for (const at of otherStations) {
+      const ov = cold.data.shared({ topic: "overview", station: at }) as J;
+      const nextProfiles = (ov.profiles ?? []).map((p: J) => {
+        if (!p.quota || p.quota.state !== "ok" || !Array.isArray(p.quota.windows) || p.quota.windows.length === 0) return p;
+        // Skip already-exhausted windows so we test strictly non-exhausted (<100%) quota ticks while keeping plan intact.
+        if (p.quota.windows.some((w: J) => typeof w.usedPercent === "number" && w.usedPercent >= 100)) return p;
+        return {
+          ...p,
+          quota: {
+            ...p.quota,
+            checkedAt: base + i * 1000,
+            windows: p.quota.windows.map((w: J, wi: number) => ({
+              ...w,
+              usedPercent: 10 + ((i * 5 + wi * 7) % 85),
+              resetsAt: base + 3600_000 + i * 1000,
+            })),
+          },
+        };
+      });
+      cold.set({ topic: "overview", station: at }, { ...ov, profiles: nextProfiles });
+    }
+    await cold.host.time.pass(100);
+  }
+  assert.equal(made.get("pick") ?? 0, 0, "other-station non-exhausted quota ticks must not wake pick");
+  assert.equal(workSince(tickFrom).models, 0, "other-station non-exhausted quota ticks must not call models()");
+
+  // Open otherStations=true, find a borrowable model, and verify crossing 100% exhaustion + overageCredits + plan change DO wake pick.
+  coldChoose!.set(CHAT.station, "new", { otherStations: true });
+  await cold.host.time.pass(100);
+  const expanded = cold.store.get(PICK) as J;
+  const borrowed = (expanded.options as J[]).find((o) => o.availability === "borrowable");
+  assert.ok(borrowed, "expanded panel lists borrowable models");
+  // Find which other station lends `borrowed.model`.
+  const lender = otherStations.find((at) => {
+    const ov = cold.data.shared({ topic: "overview", station: at }) as J;
+    return ov.sharing === true && (ov.profiles ?? []).some((p: J) => p.enabled !== false && (p.models ?? []).includes(borrowed.model));
+  })!;
+  assert.ok(lender, "found lender station");
+
+  // 1) Exhausting lender profile (usedPercent -> 100) wakes pick and marks borrowed option spent.
+  made.clear();
+  const lenderOv = cold.data.shared({ topic: "overview", station: lender }) as J;
+  cold.set({ topic: "overview", station: lender }, {
+    ...lenderOv,
+    profiles: lenderOv.profiles.map((p: J) => ({
+      ...p,
+      quota: { state: "ok", checkedAt: base + 99_000, windows: [{ label: "5 小时", usedPercent: 100, resetsAt: base + 7200_000 }] },
+    })),
+  });
+  await cold.host.time.pass(100);
+  assert.ok((made.get("pick") ?? 0) >= 1, "crossing usedPercent >= 100 on lender wakes pick");
+  const afterExhaust = (cold.store.get(PICK) as J).options.find((o: J) => o.model === borrowed.model);
+  assert.ok(afterExhaust?.spent, "exhausted borrowable model reports spent");
+
+  // 2) Adding overageCredits clears exhaustion and wakes pick.
+  made.clear();
+  const lenderOv2 = cold.data.shared({ topic: "overview", station: lender }) as J;
+  cold.set({ topic: "overview", station: lender }, {
+    ...lenderOv2,
+    profiles: lenderOv2.profiles.map((p: J) => ({
+      ...p,
+      quota: {
+        state: "ok",
+        checkedAt: base + 100_000,
+        credits: { hasCredits: true, unlimited: true },
+        windows: [{ label: "5 小时", usedPercent: 100, resetsAt: base + 7200_000 }],
+      },
+    })),
+  });
+  await cold.host.time.pass(100);
+  assert.ok((made.get("pick") ?? 0) >= 1, "overageCredits change on lender wakes pick");
+  const afterCredits = (cold.store.get(PICK) as J).options.find((o: J) => o.model === borrowed.model);
+  assert.equal(afterCredits?.spent ?? null, null, "overageCredits clears spent on borrowable model");
+
+  // 3) Drafting a borrowable model then hiding otherStations still allows choose.borrow() via preserved borrowOption.
+  coldChoose!.set(CHAT.station, "new", { model: borrowed.model });
+  coldChoose!.set(CHAT.station, "new", { otherStations: false });
+  await cold.host.time.pass(100);
+  const borrowReq = coldChoose!.borrow(CHAT.station, "new");
+  assert.ok(borrowReq && borrowReq.op, "choose.borrow() succeeds via preserved borrowOption even with stripped PickView.options");
+
+  // 4) Additional must-wake mutations on lender: check.plan (planText), share.allow, scoped 100% exhaustion, models change, enabled toggle.
+  const mutateLender = async (label: string, edit: (ov: J) => J) => {
+    made.clear();
+    const cur = cold.data.shared({ topic: "overview", station: lender }) as J;
+    cold.set({ topic: "overview", station: lender }, edit(cur));
+    await cold.host.time.pass(100);
+    assert.ok((made.get("pick") ?? 0) >= 1, `${label} on lender must wake pick`);
+  };
+  await mutateLender("check.plan change", (ov) => ({
+    ...ov,
+    profiles: ov.profiles.map((p: J) => ({ ...p, check: { ...(p.check ?? {}), state: "ok", plan: "ultra", checkedAt: base + 200_000 } })),
+  }));
+  const lenderId = lender.split("/")[1]!;
+  const chatStationId = CHAT.station.split("/")[1]!;
+  await mutateLender("share.allow change", (ov) => ({
+    ...ov,
+    profiles: ov.profiles.map((p: J) => ({
+      ...p,
+      share: { ...(p.share ?? { id: "sh-test", role: "host", host: lenderId }), allow: [chatStationId, "st-extra"] },
+    })),
+  }));
+  await mutateLender("scoped 100% exhaustion", (ov) => ({
+    ...ov,
+    profiles: ov.profiles.map((p: J) => ({
+      ...p,
+      quota: {
+        state: "ok",
+        checkedAt: base + 210_000,
+        windows: [{ scope: "gemini", usedPercent: 20, resetsAt: base + 7200_000 }],
+        scoped: [{ scope: borrowed.model, usedPercent: 100, resetsAt: base + 7200_000 }],
+      },
+    })),
+  }));
+  await mutateLender("models change", (ov) => ({
+    ...ov,
+    profiles: ov.profiles.map((p: J) => ({ ...p, models: [...(p.models ?? []), "zz-extra-borrow-model"] })),
+  }));
+  await mutateLender("enabled toggle", (ov) => ({
+    ...ov,
+    profiles: ov.profiles.map((p: J, idx: number) => (idx === 0 ? { ...p, enabled: false } : p)),
+  }));
+
+  // 5) Invariant: borrowable() over full station overviews deepEquals borrowable() over projectBorrowOverview() (including borrow + spent).
+  cold.store.subscribe(99, 1, { topic: "stationsWhole", scope: "ws" }, true);
+  await cold.host.time.pass(100);
+  const whole = cold.store.get({ topic: "stationsWhole", scope: "ws" }) as J[];
+  const ownOv = cold.store.get({ topic: "overview", station: CHAT.station });
+  const now = cold.host.nowMs();
+  const own = models(ownOv, now);
+  const fullBorrowed = borrowable(whole, CHAT.station, own, null, now);
+  const projectedStations = whole.map((s) => ({
+    ...s,
+    overview: s.overview ? projectBorrowOverview(s.overview.sharing === true, s.overview.profiles) : null,
+  }));
+  const projectedBorrowed = borrowable(projectedStations, CHAT.station, own, null, now);
+  assert.ok(fullBorrowed.length > 0, "fixture has borrowable models for projection invariant");
+  assert.deepEqual(JSON.parse(JSON.stringify(projectedBorrowed)), JSON.parse(JSON.stringify(fullBorrowed)), "projectBorrowOverview preserves full borrowable() output (including borrow and spent)");
 });

@@ -482,7 +482,7 @@ pub fn listed_row_stood(
   match thread { Some(th) => read.push(("thread", base_codec::json_int(th))); None => () }
   read.push(("unread", base_codec::json_bool(unread)))
   if pinned { read.push(("pinned", base_codec::json_bool(true))) }
-  for k in ["need", "creator", "opener", "archiveReminderDismissed", "archiveReviewed", "archiveRecommended"] {
+  for k in ["mine", "need", "creator", "opener", "archiveReminderDismissed", "archiveReviewed", "archiveRecommended"] {
     match base_codec::json_get(cards, k) { Some(v) => read.push((k, v)); None => () }
   }
   read.push(("agents", base_codec::json_arr(stated)))
@@ -499,17 +499,8 @@ pub fn listed_row_stood(
     None => ()
   }
   let toned = base_codec::json_obj(with_cards)
-  let tone : Option[String] = if stood_state == Some("failed") {
-    Some("alert")
-  } else if decision_for_viewer(toned, me).is_some() || (stood_state == Some("block") && asked_of_row(toned).is_none() && !is_led_subchat(toned)) {
-    Some("wait")
-  } else if stood_state == Some("run") || undecided_of_row(toned).length() > 0 {
-    Some("busy")
-  } else if unread {
-    Some("done")
-  } else {
-    None
-  }
+  // (its mark of its agents' state as it was: one let go asks nothing, nor is it unread under an agent still asking)
+  let tone = attention(toned, me, state, true)
   // (`presentRow`'s row: its card shown as its `decision`, `decisions.ts` `shown`)
   let stood = read
   match stood_state {
@@ -597,7 +588,7 @@ pub fn row_station_on(row : base_codec::Json, brief : StationBrief) -> base_code
 }
 
 /// `views.ts` `WHOLE_ONLY`: what a chat's own row says that its list's row does not (`wholeFor`).
-let WHOLE_ONLY : Array[String] = ["watch", "swipeAsk", "decision", "mayShare", "mayPublish", "mayMove", "slackUrl", "slackApp", "feishuUrl", "commaUrl", "commaApp"]
+let WHOLE_ONLY : Array[String] = ["watch", "swipeAsk", "decision", "askSeq", "muted", "mayShare", "mayPublish", "mayMove", "slackUrl", "slackApp", "feishuUrl", "commaUrl", "commaApp"]
 
 /// `views.ts` `wholeFor`: a list's row with what its chat's whole row says besides (its `swipeAsk` only where the row
 /// is swiped away).

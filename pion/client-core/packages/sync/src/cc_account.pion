@@ -135,6 +135,7 @@ pub fn ClientCore::clear_account_scoped_runtime_state(self : ClientCore) -> Unit
   self.drive_transfers.clear()
   self.screens.clear()
   self.rigs_devices.clear()
+  self.plugins.clear()
   self.machine_logins.clear()
   // (a relay sends what it takes to the account's station: let go of with it)
   self.relays_close()
@@ -756,8 +757,9 @@ pub fn ClientCore::absorb_mesh_admission_lock(
   }
   let mut moved_changed = false
   // A web page has no personal pin. Its person's signed log still supplies the effective
-  // workspace state, including `web.remove` (TypeScript `heardOwnOnPage`).
-  if self.device_kind == "web" && self.vault_moved_here(ws) {
+  // workspace state, including `web.remove` (TypeScript `heardOwnOnPage`): where the chain moved, or moved nowhere and
+  // binds its members to their own logs (`bindsLogs`).
+  if self.device_kind == "web" && (self.vault_moved_here(ws) || self.lock_binds_held(ws)) {
     match person_opt {
       Some(base_codec::Json::Arr(chains)) => {
         moved_changed = self.keep_moved_logs(ws, chains) is Ok(true)

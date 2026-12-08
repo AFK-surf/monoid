@@ -8,14 +8,17 @@
 //
 // The rig says when a grant ends (its time up, idle, taken back); this station says it in the chat and to the agent.
 import type { DatabaseSync } from "node:sqlite";
+import type { Clock } from "effect";
 import { type GrantBody, type RevokeBody, type Signed, type Timeout, TIMEOUT_DEFAULT, latest, timeoutRefusal, wellFormed } from "../../../client/core-ts/src/rig-form.ts";
 import { UNDECIDED, threadAddress } from "../agents/instructions.ts";
+import { Fibers } from "../ops/fibers.ts";
 import { stationLang, tr } from "../ops/i18n.ts";
 import { CARD_OCCUPIED, cardPlace, postCard } from "../sessions/card-place.ts";
 import type { Hub } from "../sessions/hub.ts";
 import { INTERNAL_CONNECT } from "../sessions/internal.ts";
 import { ensureConversationChat } from "../sessions/lifecycle.ts";
 import { starterOf } from "../sessions/starter.ts";
+import type { PartCards } from "../sessions/system-cards.ts";
 import type { CardOutcomeSaver } from "../store/card-outbox.ts";
 import { STILLFAIL_SURFACE, type SessionThread } from "../store/store.ts";
 
@@ -56,12 +59,17 @@ const SCHEMA = `CREATE TABLE IF NOT EXISTS rig_requests (
 );
 CREATE INDEX IF NOT EXISTS rig_requests_by_session ON rig_requests (session, status);
 CREATE INDEX IF NOT EXISTS rig_requests_by_rig ON rig_requests (rig, status);
-CREATE INDEX IF NOT EXISTS rig_requests_by_owner ON rig_requests (owner, status);`;
+CREATE INDEX IF NOT EXISTS rig_requests_by_owner ON rig_requests (owner, status);
+CREATE INDEX IF NOT EXISTS rig_requests_by_status_at ON rig_requests (status, json_extract(body, '$.at'));`;
 
 /// The most a statement with its person's lock takes (bytes of JSON): a lock is a chain of a person's devices.
 const SIGNED_MAX = 512 * 1024;
 /// A request no one decided is let go after a day, as a vault's.
 const PENDING_SECS = 86400;
+/// How many requests past their day are let go a step (one read of `rig_requests_by_status_at` each).
+const DUE_PAGE = 64;
+/// A sweep one of whose requests could not be let go (its card's outcome not saved) is tried again after this.
+const DUE_RETRY_MS = 60_000;
 
 export class Refused extends Error {}
 
@@ -95,6 +103,10 @@ export type RequestsDeps = {
     notify(session: string, text: string): void;
     /// The email a platform said of a session's starter (hub.ts `memberEmailOf`, sessions/starter.ts).
     memberEmailOf?(session: string): string | null;
+    /// The hub's clock: a pending request's day is waited on it (none: let go only as it is read).
+    clock?: Clock.Clock;
+    /// Told which rig cards still wait on a request here (sessions/system-cards.ts).
+    systemCards?: PartCards;
   };
   /// The station's home workspace (sessions from before workspace membership was recorded), and its own id.
   home(): string | null;
@@ -123,6 +135,11 @@ export class RigRequests {
   readonly #d: RequestsDeps;
   /// The grants being brought to their rigs now, by request: one brought again meanwhile waits for the same.
   readonly #bringing = new Map<string, Promise<boolean>>();
+  readonly #fibers: Fibers | null;
+  /// The day of the request pending longest, waited on: when it ends (ms) and how it is called off.
+  #due: { at: number; cancel: () => void } | null = null;
+  /// Letting go those past their day (each settled re-arms after, not as it goes).
+  #sweeping = false;
 
   constructor(d: RequestsDeps) {
     this.#d = d;
@@ -132,6 +149,71 @@ export class RigRequests {
         for (const r of this.#bySession(c.key)) this.#end(r, endedWhy("archived"), true, false);
       }
     });
+    this.#fibers = d.hub.clock === undefined ? null : new Fibers("rig requests", d.hub.clock);
+    // (a card waits while its request is asked, or approved and not yet settled: `decide` before `deliver` settles it)
+    d.hub.systemCards?.holds("rig", (card) => {
+      const r = this.get(card.request.id);
+      return r !== null && (r.status === "pending" || (r.status === "granted" && r.delivered !== true && r.toldAway !== true));
+    });
+    // (once the station has taken up what the process before left: those past their day let go quietly, then armed)
+    if (d.hub.systemCards) d.hub.systemCards.onStart(() => this.#letGo());
+    else this.#arm();
+  }
+
+  /// The day of the request pending longest waited on, so one nobody reads is let go as it ends (its card closed,
+  /// its agent told), not left waiting for ever. (Its first sweep runs after the constructor: what `told` reaches may
+  /// not be there before.)
+  #arm(retry = 0): void {
+    if (this.#fibers === null || this.#sweeping || this.#d.hub.systemCards?.started === false) return;
+    const row = this.#d.db.prepare("SELECT json_extract(body, '$.at') AS at FROM rig_requests WHERE status = 'pending' ORDER BY json_extract(body, '$.at') LIMIT 1").get() as { at: unknown } | undefined;
+    // (an `at` that is no number: let go at once, as #live does)
+    const at = row === undefined ? null : Math.max(((typeof row.at === "number" && Number.isFinite(row.at) ? row.at : 0) + PENDING_SECS) * 1000, this.#d.now() + retry);
+    if (this.#due !== null && this.#due.at === at) return;
+    this.#due?.cancel();
+    this.#due = null;
+    if (at === null) return;
+    // timer: a deadline (a pending request's 24 h)
+    const cancel = this.#fibers.after(at - this.#d.now(), () => {
+      this.#due = null;
+      this.#letGo();
+    });
+    this.#due = { at, cancel };
+  }
+
+  /// The requests past their day let go (`#live`), a page at a time; then the next day waited on.
+  #letGo(): void {
+    let failed = false;
+    this.#sweeping = true;
+    try {
+      this.#sweep(() => (failed = true));
+    } finally {
+      this.#sweeping = false;
+    }
+    this.#arm(failed ? DUE_RETRY_MS : 0);
+  }
+
+  #sweep(failed: () => void): void {
+    for (;;) {
+      const rows = this.#load(
+        "SELECT body FROM rig_requests WHERE status = 'pending' AND json_extract(body, '$.at') <= ? ORDER BY json_extract(body, '$.at') LIMIT ?",
+        this.#secs() - PENDING_SECS, DUE_PAGE,
+      );
+      let gone = 0;
+      for (const r of rows) {
+        try {
+          if (!this.#live(r)) gone++;
+        } catch {
+          failed();
+        }
+      }
+      if (rows.length < DUE_PAGE || gone === 0) break;
+    }
+  }
+
+  /// Stops waiting on the requests' days.
+  async close(): Promise<void> {
+    this.#due = null;
+    await this.#fibers?.close();
   }
 
   #secs(): number {
@@ -161,7 +243,8 @@ export class RigRequests {
     return this.#load("SELECT body FROM rig_requests WHERE session = ? AND status IN ('pending', 'granted')", session);
   }
 
-  /// A pending request nobody decided within a day is let go as it is read; a granted one past its last second ended.
+  /// A pending request nobody decided within a day is let go as it is read or its day ends (`#arm`); a granted one past
+  /// its last second ended.
   #live(r: RigRequest): boolean {
     const now = this.#secs();
     if (r.status === "pending" && now - r.at >= PENDING_SECS) {
@@ -230,6 +313,7 @@ export class RigRequests {
       ...(device !== undefined ? { device: device.id, deviceName: device.name } : {}),
     };
     this.#save(r);
+    this.#arm();
     const posted = await this.#post(session, thread, r, signal);
     if (posted.ts !== null) {
       const current = this.get(r.id);
@@ -465,7 +549,7 @@ export class RigRequests {
       delete r.chain;
     }
     this.#saveAndRestate(r, true);
-    if (notify) {
+    if (notify && !this.#d.hub.systemCards?.quiet) {
       try {
         this.#d.hub.notify(r.session, said(r));
       } catch {
@@ -473,6 +557,7 @@ export class RigRequests {
       }
     }
     this.#d.told?.(r);
+    this.#arm();
   }
 }
 

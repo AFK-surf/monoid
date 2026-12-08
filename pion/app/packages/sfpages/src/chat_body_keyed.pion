@@ -189,7 +189,7 @@ fn chat_said_slices_raw(j : codec::Json) -> Int {
   let s = Some(j)
   let author_kind = settings::text(s, "authorKind")
   let in_place = match settings::field(s, "card") {
-    c if (match c { Some(codec::Json::Object(_)) => true, _ => false }) => collections::arr_iter(["vaultAsk", "phoneAsk", "signinAsk", "rigAsk"]).any(fn(n) { settings::field(c, n) is Some(codec::Json::Object(_)) })
+    c if (match c { Some(codec::Json::Object(_)) => true, _ => false }) => collections::arr_iter(["vaultAsk", "phoneAsk", "signinAsk", "rigAsk", "passwordAsk", "pluginAsk"]).any(fn(n) { (n != "pluginAsk" || sfbase::plugins_feature.get()) && settings::field(c, n) is Some(codec::Json::Object(_)) })
     _ => false
   }
   guard !settings::flag(s, "mine") && !settings::flag(s, "system") && author_kind != "person" && !in_place else { return 1 }
@@ -289,6 +289,9 @@ fn chat_body_ends(kept : ChatBodyKept, v : sfbase::ChatView, empty : Bool, still
     }
     if v.archived {
       put_tail(sfbase::Entry::Archived)
+    }
+    if sfbase::chat_away(v) {
+      put_tail(sfbase::Entry::Away)
     }
   }
   for a in answered {

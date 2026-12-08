@@ -202,6 +202,10 @@ fn sync_mem_accounts_from_list(
     core.auth_store.accounts.clear()
     core.account_sessions.clear()
   }
+  let before : Array[String] = []
+  for a in sess.accounts {
+    before.push(a.sub)
+  }
   sess.accounts.clear()
   for i in 0..<list_copy.length() {
     let a = list_copy[i]
@@ -227,6 +231,19 @@ fn sync_mem_accounts_from_list(
   sess.core.asks_accounts_said(runtime_account_pictures(sess))
   // (the database of an account no longer signed in here closed, with what this run read of its sign-ins)
   pool_reconcile(sess)
+  // (someone signed in: this device's push registration given to them too, `cloud.ts` `accountsChanged`, by the core
+  // that answers the device, the primary slot's, whichever slot the accounts were said in; a provider that delivers
+  // pushes its own way, Comma's, is given none)
+  let mut added = false
+  for a in sess.accounts {
+    if !before.contains(a.sub) {
+      added = true
+    }
+  }
+  let dev = slot_dev(sess)
+  if added && dev.comma.is_none() {
+    dev.core.push_accounts_changed()
+  }
 }
 
 /// Each account signed in here and its picture, as `asks.ts` `follow` reads them.

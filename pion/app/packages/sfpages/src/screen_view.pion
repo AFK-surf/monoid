@@ -35,7 +35,7 @@ import "view"
 ///|
 /// What the viewer keeps of a view beside the session: the frame's zoom, the trackpad's pointer, the modifiers held,
 /// 全屏 and its folded tools, the press under way. What its nodes read of it is a signal, told as it changes.
-// (address_field, stage_node, drops_card, tray_node and mouse_pair: its tests alone read them, what the address bar holds and where
+// (address_field, stage_node, drops_card, tray_node, deck_node and mouse_pair: its tests alone read them, what the address bar holds and where
 // the stage, the files' panel and the mouse's buttons are)
 // mbt-attr: #warnings("-unused_field")
 
@@ -110,6 +110,13 @@ struct ScreenUi {
   map_reach : signals::Signal[(Int, Double)]
   mut keys_cap : Option[view::View]
   mut zoom_box : (Double, Double)
+  input_deck : signals::Signal[Bool]
+  deck_h : signals::Signal[Double]
+  deck_pad_lock : signals::Signal[Bool]
+  deck_morph : signals::Signal[(Bool, Double, Double)]
+  deck_down : signals::Signal[Int]
+  deck : DeckTouch
+  mut deck_node : Option[view::View]
 }
 
 ///|
@@ -191,6 +198,13 @@ fn screen_ui(key : String) -> ScreenUi {
         map_reach: signals::signal((0, 0.0), same=fn(a, b) { a == b }),
         keys_cap: Option::None,
         zoom_box: (0.0, 0.0),
+        input_deck: signals::signal(false, same=fn(a, b) { a == b }),
+        deck_h: signals::signal(0.0, same=fn(a, b) { a == b }),
+        deck_pad_lock: signals::signal(false, same=fn(a, b) { a == b }),
+        deck_morph: signals::signal((false, -1.0e9, 0.0), same=fn(a, b) { a == b }),
+        deck_down: signals::signal(-1, same=fn(a, b) { a == b }),
+        deck: deck_touch_new(),
+        deck_node: Option::None,
       }
       screen_uis.set(key, u)
       u
@@ -940,6 +954,7 @@ fn screen_panel_on_now(u : ScreenUi, id : String) -> Bool {
 /// was opened at is no longer: screen_native_acts).
 fn screen_panels_close(u : ScreenUi) -> Unit {
   u.keys_tray.set(false)
+  u.input_deck.set(false)
   center_wait_give_up()
   match u.native_panel {
     Some((_, root, _)) => {
@@ -1605,12 +1620,13 @@ fn screen_copies(s : ScreenSess) -> Unit {
           sfbase::toast_later(sf::t("android-misc.screen.copied"))
         }
       }
-      .CopiedText(t, _) => {
-        ui::clipboard_set(t, label=label)
+      .CopiedText(t, _) =>
+      // (said copied only where the system took it: clipboard_set_then puts it as clipboard_set does, without a label)
+      sfbase::copy_then(t, fn() {
         if !ui::copy_shown() {
           sfbase::toast_later(sf::t("android-misc.screen.copied"))
         }
-      }
+      })
       // only from a screen that says it carries pictures (a station from before them sends none)
       // only from a screen that says it carries pictures (a station from before them sends none)
       .CopiedPng(b) =>

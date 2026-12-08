@@ -48,7 +48,7 @@ fn ss_make_sharing() -> (Sharing, ShareHandle) {
     slots_view,
     slot_freed,
     skill_watch: None,
-    watched: Map::new(),
+    watched: Map::new(),sel:ShareSelectors::new(),
   }
   let h = ShareHandle::{
     input: Channel::new(1),

@@ -133,6 +133,8 @@ fn moved_overlay(ov : ChangingOverlay, session : String, source : Option[Int], d
     restore_guard: ov.restore_guard,
     raw_json: ov.raw_json,
     done_rev: if restore_message_key(ov).is_some() { None } else { ov.done_rev },
+    held: ov.held,
+    releasing: false,
   })
 }
 
@@ -247,7 +249,7 @@ fn LocalOutbox::move_chat_work(self : LocalOutbox, rt : effect::Runtime, station
     self.in_flight_pending.remove(first_sends_key(station, session))
     let target = store::ChatLocation::{ ..dest, thread: next.thread }
     for m in from.queue { self.retarget_send(self.send_trace_id(station, j_str(m, "id")), target) }
-    self.publish_first_sends(FirstChatSends::{ ..from, queue: [], making: false, failed: None })
+    self.publish_first_sends(FirstChatSends::{ ..from, queue: [], making: false, failed: None, failed_code: None })
     self.publish_first_sends(next)
     self.dispatch_first_sends(rt, next)
   }

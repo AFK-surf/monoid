@@ -124,6 +124,10 @@ pub struct Options {
     /// The relay token still.fail's relays ask of this endpoint (cloud/src/grants.ts `signRelayToken`), on every relay
     /// from the first connect; none: relays that ask for one refuse it once they enforce it.
     pub relay_token: Option<String>,
+    /// A slower keep-alive and idle timeout for `Backup` paths, in milliseconds: both or neither (the default, every
+    /// path keeping PATH_KEEP_ALIVE and PATH_IDLE).
+    pub backup_keep_alive_ms: Option<u32>,
+    pub backup_idle_ms: Option<u32>,
 }
 
 #[napi(object)]
@@ -318,6 +322,7 @@ async fn bind_with(options: Options, #[allow(unused_variables)] insecure: bool) 
         relay_config(relay, entries.iter().filter(|(_, target)| target == relay).map(|(entry, _)| entry.clone()), relay_token.as_deref())
     }));
     let transport = transport(options.congestion.as_deref().unwrap_or("bbr"))?;
+    let backup_timing = mesh_transport::backup_timing::backup_timing(options.backup_keep_alive_ms, options.backup_idle_ms).map_err(failed)?;
     let mesh = mesh::Scopes::default();
     // (its mesh scopes' endpoints carry its relay token too, handed on to their own keys)
     mesh.set_relay_token(&key, relay_token.clone()).await;
@@ -328,7 +333,11 @@ async fn bind_with(options: Options, #[allow(unused_variables)] insecure: bool) 
         .alpns(options.alpns.iter().map(|a| a.to_vec()).collect())
         .relay_mode(if relays.is_empty() { RelayMode::Disabled } else { RelayMode::Custom(relay_map) })
         .home_on_every_relay()
+        .net_report_config(iroh::NetReportConfig::minimal())
         .transport_config(transport);
+    if let Some((keep_alive, idle)) = backup_timing {
+        builder = builder.backup_path_timing(keep_alive, idle);
+    }
     if !lookup_active {
         if let Some(allowlist) = allowlist {
             builder = builder.relay_allowlist(allowlist);
@@ -1486,6 +1495,8 @@ mod tests {
                 congestion: None,
                 dscp: None,
                 relay_token: None,
+                backup_keep_alive_ms: None,
+                backup_idle_ms: None,
             };
             let station = bind_with(options, true).await.unwrap();
             let peer = IrohEndpoint::builder(Minimal)
@@ -1675,6 +1686,8 @@ mod tests {
                 congestion: None,
                 dscp: None,
                 relay_token: None,
+                backup_keep_alive_ms: None,
+                backup_idle_ms: None,
             },
             true,
         )
@@ -1705,6 +1718,8 @@ mod tests {
                 congestion: None,
                 dscp: None,
                 relay_token: None,
+                backup_keep_alive_ms: None,
+                backup_idle_ms: None,
             },
             true,
         )
@@ -1736,6 +1751,8 @@ mod tests {
                 congestion: None,
                 dscp: None,
                 relay_token: None,
+                backup_keep_alive_ms: None,
+                backup_idle_ms: None,
             },
             true,
         )
@@ -1771,6 +1788,8 @@ mod tests {
             congestion: None,
             dscp: None,
             relay_token,
+            backup_keep_alive_ms: None,
+            backup_idle_ms: None,
         };
         let station = bind_with(options(Some("t-bound".into())), true).await.unwrap();
         // Bound with it: on every relay from its first connect.

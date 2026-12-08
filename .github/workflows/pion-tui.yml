@@ -2,7 +2,7 @@ name: pion-tui
 
 on:
   push:
-    branches: ["**"]
+    branches: [main]
     paths:
       - "pion/tui/**"
       - "pion/app/TOOLCHAIN"
@@ -64,6 +64,8 @@ jobs:
             /pion/base/
             /pion/rules/
             /pion/client-core/
+            /pion/plugin_registry/packages/plugin_registry/
+            /pion/plugin_sdk/packages/plugin_proto/
             /pion/tui/
 
       - id: pion-ui
@@ -75,7 +77,6 @@ jobs:
           set -euo pipefail
           sh pion/app/scripts/check-invar-pin.sh
           sh pion/app/scripts/check-hygiene.sh --retired
-          python3 pion/tui/scripts/gen-width.py --check
           node pion/tui/scripts/check-tui-parity.mjs --check
           "$PIONC" fmt --check pion/tui
           "$PIONC" fmt --check pion/tui/packages/tui_host

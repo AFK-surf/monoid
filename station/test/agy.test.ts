@@ -677,7 +677,10 @@ test("backgrounded agy tool calls do not disarm the stall watchdog (during turn,
   assert.deepEqual(ended(steered.events), [], "foreground call holds off stall before steering");
   const askedBeforeSteer = time.asked();
   assert.equal(await s4.steer("deaf-silent"), true);
-  await time.begun(askedBeforeSteer + 1);
+  // Wait for both heardHosted()'s synchronous #armStall (acp.ts:375) and its post-settled() .then #armStall
+  // (acp.ts:376, after ending() writes usage to transcript / syncs holding state); injectPrompt() does not arm
+  // while call:bg1 is still in #calls.
+  await time.begun(askedBeforeSteer + 2);
   await time.adjust(AGY_STALL_MS - 1);
   await settle(20);
   assert.deepEqual(ended(steered.events), [], "not stalled before AGY_STALL_MS after steering");
@@ -915,7 +918,12 @@ test("agyFastReset passive wait after assistant text on a backgrounded call is b
   assert.deepEqual(ended(onSteer.events), [], "alive during passive wait before steer");
   const askedBeforeSteer = time.asked();
   assert.equal(await sSteer.steer("deaf-silent"), true);
-  await time.begun(askedBeforeSteer + 1);
+  // Wait for all three #armStall calls triggered by steer("deaf-silent"): (1) injectPrompt() (acp.ts:662, since
+  // call:bg1 is already backgrounded), (2) heardHosted()'s synchronous re-arm on fake/agy.mjs's superseded prompt
+  // reply (acp.ts:375), and (3) heardHosted()'s post-settled() .then re-arm (acp.ts:376) after ending() flushes the
+  // superseded prompt's usage line to the transcript. Without waiting for (3), slow disk I/O lets .then() re-arm
+  // during settle(20) after time.adjust(AGY_STALL_MS - 1) and reset the 4m watchdog.
+  await time.begun(askedBeforeSteer + 3);
   await time.adjust(AGY_STALL_MS - 1);
   await settle(20);
   assert.deepEqual(ended(onSteer.events), [], "not stalled 1 ms before AGY_STALL_MS after steer");
@@ -3958,6 +3966,179 @@ test("Antigravity open() throws ModelUnsupportedError (not AgyNoCatalog) when no
   assert.match((setErr as Error).message, /Unknown model ID: gemini-3\.1-pro/);
   assert.equal(rpc(rejected.dump).filter((m) => m.method === "session/set_model").length, 1);
   assert.equal(isNonSessionOpenError(setErr), true);
+});
+
+test("Antigravity subscription empty catalog surfaces invalid_grant or verification refusal at once without 7s connection-failed retries", async () => {
+  const mkSub = (env: Record<string, string>) => {
+    const built = setup(env);
+    const home = built.options.profile.home;
+    mkdirSync(join(geminiDir(home), "antigravity-cli"), { recursive: true });
+    writeFileSync(
+      agyToken(home),
+      JSON.stringify({ token: { access_token: "ya29.revoked", token_type: "Bearer", refresh_token: "1//revoked" }, auth_method: "consumer", id_token_email: "user@example.test" }),
+    );
+    const subProfile = { ...built.options.profile, access: { kind: "subscription" as const } };
+    return { ...built, options: { ...built.options, profile: subProfile } };
+  };
+
+  // 1. Revoked OAuth token (`invalid_grant`): fails immediately as auth, never retries AGY_CATALOG_RETRY_MS.
+  const revoked = mkSub({
+    FAKE_AGY_OFFLINE: "100",
+    FAKE_AGY_USAGE_ERROR: 'Eligibility check failed: Post "https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist": oauth2: "invalid_grant" "Bad Request"',
+  });
+  const time1 = testClock();
+  const driver1 = new AgyDriver({ data, clock: time1.clock });
+  drivers.push(driver1);
+  let err1: unknown = null;
+  await driver1.open({ ...revoked.options, model: "gemini-3.1-pro" }, (e) => revoked.events.push(e)).then(
+    () => assert.fail("expected auth failure"),
+    (e) => (err1 = e),
+  );
+  assert.ok(!(err1 instanceof AgyNoCatalog), `revoked token must not surface as AgyNoCatalog: ${String(err1)}`);
+  assert.equal(time1.asked(), 0, "must not wait on AGY_CATALOG_RETRY_MS once /usage proves invalid_grant");
+  assert.equal(readFileSync(revoked.dump + ".offline", "utf8"), "1", "single acp attempt before immediate auth failure");
+  assert.equal(classifyFailure((err1 as Error).message), "auth");
+  assert.equal(failureOf((err1 as Error).message), "auth");
+  assert.equal(isNonSessionOpenError(err1), true);
+
+  // 2. Account verification gate (`Verify your account`): fails immediately with verification link, no retries.
+  const verifyUrl = "https://accounts.google.com/v3/signin/continue?plt=test-token";
+  const blocked = mkSub({
+    FAKE_AGY_OFFLINE: "100",
+    FAKE_AGY_USAGE_ERROR: `Eligibility check failed: Your current account is not eligible for Antigravity. Verify your account to continue: ${verifyUrl}`,
+  });
+  const time2 = testClock();
+  const driver2 = new AgyDriver({ data, clock: time2.clock });
+  drivers.push(driver2);
+  let err2: unknown = null;
+  await driver2.open({ ...blocked.options, model: "gemini-3.1-pro" }, (e) => blocked.events.push(e)).then(
+    () => assert.fail("expected verification failure"),
+    (e) => (err2 = e),
+  );
+  assert.ok(!(err2 instanceof AgyNoCatalog), `verification block must not surface as AgyNoCatalog: ${String(err2)}`);
+  assert.equal(time2.asked(), 0, "must not retry AGY_CATALOG_RETRY_MS on verification gate");
+  assert.match((err2 as Error).message, /Verify your account/);
+  assert.ok((err2 as Error).message.includes(verifyUrl));
+});
+
+test("Accounts maps Antigravity signedOut quota and AgyNoCatalog auth/blocked probes to login or blocked instead of failed connection error", async () => {
+  const dir = join(data, "agy-accounts-revoked");
+  const home = join(dir, "homes", "ag-sub");
+  mkdirSync(join(geminiDir(home), "antigravity-cli"), { recursive: true });
+  writeFileSync(
+    agyToken(home),
+    JSON.stringify({ token: { access_token: "ya29.tok", token_type: "Bearer", refresh_token: "1//ref" }, auth_method: "consumer", id_token_email: "user@example.test" }),
+  );
+  writeFileSync(
+    join(dir, "config.json"),
+    JSON.stringify({ profiles: [{ id: "ag-sub", name: "user@example.test", runtime: "agy", home: "homes/ag-sub", access: { kind: "subscription" } }], connects: [] }),
+  );
+  const config = new ConfigFile(dir);
+  const store = Store.open(":memory:", null);
+  let catalogCalls = 0;
+  let catalogMode: "ok" | "no-catalog" | "verify" = "ok";
+  let gated: (() => Promise<never>) | null = null;
+  let quotaResult: any = { state: "ok", windows: [{ label: "5 小时 · Gemini", usedPercent: 10, resetsAt: null }], detail: null, checkedAt: 0 };
+  const lost: string[] = [];
+  const accounts = new Accounts({
+    data: dir,
+    store,
+    config,
+    machine: null,
+    checkOnStart: false,
+    check: async () => ({ state: "ok", detail: "Signed in", models: null, checkedAt: 0 }),
+    quota: async () => quotaResult,
+    resetQuota: null,
+    discover: async () => ({ state: "unsupported", detail: "", model: null, provider: null, models: [], fingerprint: "" }) as any,
+    agy: () => ({
+      catalog: async () => {
+        catalogCalls++;
+        if (gated !== null) return gated();
+        if (catalogMode === "ok") return { models: ["gemini-4-neon"], efforts: { "gemini-4-neon": ["low", "high"] }, defaults: { "gemini-4-neon": "high" } };
+        if (catalogMode === "verify") throw new Error("Eligibility check failed: Verify your account to continue: https://accounts.google.com/v3/signin/continue?plt=xyz");
+        throw new AgyNoCatalog();
+      },
+      models: async () => ["gemini-4-neon"],
+    }),
+    loginLost: (l) => lost.push(l.id),
+  });
+  accounts.start();
+  try {
+    // Initial check succeeds and caches models; let its background initial quota read settle before simulating revocation.
+    const first = await accounts.check("ag-sub", "en");
+    assert.equal(first.state, "ok");
+    assert.deepEqual(first.models, ["gemini-4-neon"]);
+    await settle();
+    const callsAfterFirst = catalogCalls;
+
+    // 1. Quota probe reports signedOut: transitions check directly to `login` without calling agy.catalog and without clobbering to `failed`.
+    catalogMode = "no-catalog";
+    quotaResult = { state: "unavailable", windows: [], detail: tr("zh", "station.quota.signInExpired"), checkedAt: 0, signedOut: true };
+    await accounts.refreshQuota("ag-sub");
+    const afterQuota = accounts.health("ag-sub");
+    assert.equal(afterQuota.check?.state, "login");
+    assert.deepEqual(afterQuota.check?.models, ["gemini-4-neon"], "preserves known models");
+    assert.equal(catalogCalls, callsAfterFirst, "signedOut agy quota does not spawn agy acp catalog retries");
+    assert.deepEqual(lost, ["ag-sub"]);
+
+    // 2. Manual re-check (`check`) hitting AgyNoCatalog confirms signedOut via quotaFn -> stays `login` (not `failed: connection failed`).
+    const rechecked = await accounts.check("ag-sub", "en");
+    assert.equal(rechecked.state, "login");
+    assert.equal(rechecked.detail, tr("en", "station.profile.signedOut"));
+    assert.deepEqual(rechecked.models, ["gemini-4-neon"]);
+
+    // 3. AgyNoCatalog with blocked verification quota -> persists blocked quota with verification link.
+    const verifyUrl = "https://accounts.google.com/v3/signin/continue?plt=abc";
+    quotaResult = { state: "blocked", windows: [], detail: tr("en", "station.quota.agyVerifyAt", { url: verifyUrl }), checkedAt: 0 };
+    const blockedCheck = await accounts.check("ag-sub", "en");
+    assert.equal(accounts.health("ag-sub").quota?.state, "blocked");
+    assert.ok(accounts.health("ag-sub").quota?.detail?.includes(verifyUrl));
+    assert.ok(blockedCheck.detail.includes(verifyUrl));
+    assert.doesNotMatch(blockedCheck.detail, /connection failed/);
+
+    // 4. Direct verification error from driver -> persists blocked quota with verification link.
+    catalogMode = "verify";
+    quotaResult = { state: "ok", windows: [], detail: null, checkedAt: 0 };
+    const directVerify = await accounts.check("ag-sub", "en");
+    assert.equal(accounts.health("ag-sub").quota?.state, "blocked");
+    assert.ok(accounts.health("ag-sub").quota?.detail?.includes("https://accounts.google.com/v3/signin/continue?plt=xyz"));
+    assert.ok(directVerify.detail.includes("https://accounts.google.com/v3/signin/continue?plt=xyz"));
+
+    // 5. AgyNoCatalog with transient/network quota failure stays `failed` with agyFailed.
+    catalogMode = "no-catalog";
+    quotaResult = { state: "unavailable", windows: [], detail: "unreachable", checkedAt: 0, unanswered: true };
+    const netFailed = await accounts.check("ag-sub", "en");
+    assert.equal(netFailed.state, "failed");
+    assert.match(netFailed.detail, /connection failed/);
+
+    // 6. A check answering after a newer one was kept is older news (`checkStale`): the verification block it read is
+    //    not kept over the newer check's allowance either.
+    catalogMode = "ok";
+    quotaResult = { state: "ok", windows: [{ label: "5 小时 · Gemini", usedPercent: 20, resetsAt: null }], detail: null, checkedAt: 0 };
+    await accounts.refreshQuota("ag-sub");
+    assert.equal(accounts.health("ag-sub").quota?.state, "ok");
+    let reached!: () => void;
+    const atCatalog = new Promise<void>((resolve) => (reached = resolve));
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    gated = async () => {
+      reached();
+      await gate;
+      throw new Error("Eligibility check failed: Verify your account to continue: https://accounts.google.com/v3/signin/continue?plt=old");
+    };
+    const older = accounts.check("ag-sub", "en");
+    await atCatalog;
+    gated = null;
+    const newer = await accounts.check("ag-sub", "en");
+    assert.equal(newer.state, "ok");
+    release();
+    await older;
+    assert.equal(accounts.health("ag-sub").check?.state, "ok", "the newer check stands");
+    assert.equal(accounts.health("ag-sub").quota?.state, "ok", "a stale check's verification block is not kept");
+  } finally {
+    await accounts.close();
+    store.close();
+  }
 });
 
 test("agyIsConsumerToken, agyHasCustomUpstreamEnv, agyVersionSupportsProxy, and AgyDriver upstreamProxy launch scoping", async () => {

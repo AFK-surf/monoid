@@ -313,8 +313,8 @@ test "a button across a column narrower than its words and their ends: its ends 
 /// Photos), 复制 (Copy) between them where `copy`, the system's size of words `fs`. The Tester, drawn.
 fn viewer_foot_case(fs : Double, copy : Bool) -> ui::Tester {
   set_viewer_host(viewer_host_default())
-  set_words(fn(key, _) { if key == "common.cancel" { "Cancel" } else { key } })
   let t = ui::Tester::new(fn(_c) { }, w=360.0, h=800.0, platform=1, loc="src/controls/button_node_wbtest.mbt:331:11-331:69@ui")
+  set_words(fn(key, _) { if key == "common.cancel" { "Cancel" } else { key } })
   t.check_looks(false)
   set_dark(Some(false))
   ui::set_tree_theme(ui_theme_now)

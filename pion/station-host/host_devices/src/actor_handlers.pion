@@ -50,8 +50,9 @@ fn handle_command(
   event_subs : Array[DeviceEventsQueue],
   seq : Int64,
   cmd : DeviceCommand,
+  now_ms_override : Option[Int64] = None,
 ) -> Unit {
-  let now_ms = clock_now_ms(w)
+  let now_ms = now_ms_override.unwrap_or(clock_now_ms(w))
   let now_secs = now_ms / 1000L
   match cmd {
     DeviceCommand::SharePhone(conn_fd, phone_key, owner_email, owner_name, workspace, transport_host, transport_port, reply) => {
@@ -82,6 +83,7 @@ fn handle_command(
       end_session_phone_grants_on_archive(store, doors, phones, Some(phone_displays), Some(grant_servers), event_subs, session, now_ms, workspace=ws_opt)
       handle_session_archived_with(store, rig_reqs, session, spawn_rig_outbox_dispatch(s, actor_mailbox))
     }
+    DeviceCommand::ExpirePending(kind, id, quiet) => handle_expire_pending(store, rig_reqs, event_subs, kind, id, now_ms, quiet=quiet)
     DeviceCommand::ReleaseDoorTunnel(gid, tok) => {
       host_runtime::cancel(tok)
       match doors.get(gid) {
@@ -155,6 +157,7 @@ fn handle_command(
                 ph.alive.store(0)
                 host_runtime::cancel(ph.token)
                 ph.state_wake.stop()
+                match ph.reverse_handoff { Some(ch) => ch.close(); None => () }
                 ph.state_wake.release(w)
                 let _ = phones.remove(phone_key)
               }
@@ -438,14 +441,16 @@ fn handle_share_phone(
   let serial = "127.0.0.1:" + listen_port.to_string()
   let initial_state = adb_proto::AdbStateEvent::{ serial: serial, adb: "connected", message: "", screens: None }
   let initial_json = initial_state.to_json()
+  let clean_dev = sanitize_phone_text(ask.device.unwrap_or(""), 80)
+  let clean_android = sanitize_phone_text(ask.android.unwrap_or(""), 20)
   let entry = ActivePhone::{
     key: phone_key,
     offer_id: offer_id,
     workspace: workspace,
     owner_email: owner_email,
     owner_name: owner_name,
-    device_name: ask.device.unwrap_or("android"),
-    android: ask.android.unwrap_or(""),
+    device_name: if clean_dev != "" { clean_dev } else { "android" },
+    android: clean_android,
     package_name: ask.package_name.unwrap_or(""),
     pair_open: ask.pair.unwrap_or(false),
     serial: serial,

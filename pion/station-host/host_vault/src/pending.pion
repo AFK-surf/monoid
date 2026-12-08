@@ -233,18 +233,127 @@ fn pending_request_live(db : sql_db::Db, has_sessions : Bool, r : js_json::JValu
   }
 }
 
-fn settle_pending_expired(db : sql_db::Db, ws : String, id : String) -> Bool {
+// A request let go (`#settle(r, "expired")`): its status, its card closed and its outcome queued in one write, so
+// the card never waits on a request that no longer does (`session`: whose it is). `now_ms` 0: the store's clock.
+fn settle_pending_expired(db : sql_db::Db, ws : String, id : String, session : String, now_ms : Int64) -> Bool {
   if id == "" { return false }
   let sql = "UPDATE vault_requests SET status='expired', body=json_set(body,'$.status','expired') WHERE ws=? AND id=? AND status='pending'"
-  let res = if db.autocommit() {
-    db.tx(fn(tx : sql_db::Db) -> Result[Int, sql_db::SqlError] { write_request(tx, sql, [text(ws), text(id)]) })
-  } else {
-    write_request(db, sql, [text(ws), text(id)])
+  let settle = fn(tx : sql_db::Db) -> Result[Bool, GrantError] {
+    match write_request(tx, sql, [text(ws), text(id)]) {
+      Ok(1) => ()
+      Ok(_) => return Ok(false)
+      Err(_) => return Err(Storage)
+    }
+    let at = if now_ms > 0L { now_ms } else { store_now_ms(tx) }
+    enqueue_vault_outcome_in_tx(tx, at, ws, id, session, base_codec::json_obj([("status", text("expired"))]))?
+    Ok(true)
   }
+  let res = if db.autocommit() { db.tx_err(settle, storage) } else { db.savepoint_err("vault_expire", settle, storage) }
   match res {
-    Ok(n) => n == 1
+    Ok(b) => b
     Err(_) => false
   }
+}
+
+// The store's clock (ms), for a write asked with no time of its own.
+fn store_now_ms(db : sql_db::Db) -> Int64 {
+  match db.first("SELECT CAST((julianday('now') - 2440587.5) * 86400000.0 AS INTEGER) AS now", []) {
+    Ok(Some(r)) => match r.get("now") { Some(Num(n, _)) => n.to_int64(); _ => 0L }
+    _ => 0L
+  }
+}
+
+// Whether a pending vault request relies on an in-memory secret staged in `unsaved`
+// (`station/src/vault/secrets.ts` `#needsHeld`).
+fn save_request_needs_held(r : base_codec::Json) -> Bool {
+  match base_codec::json_get(r, "save") {
+    Some(save) => match save {
+      Obj(_) => {
+        if base_codec::json_get(save, "typed") is Some(Bool(true)) { return false }
+        let is_sealed_encrypted = field(r, "vault") != "plain" && match base_codec::json_get(r, "sealed") {
+          Some(Arr(xs)) => xs.length() > 0
+          _ => false
+        }
+        !is_sealed_encrypted
+      }
+      _ => false
+    }
+    None => false
+  }
+}
+
+/// Whether a pending vault save request's in-memory secret was lost across a station restart
+/// (`station/src/vault/secrets.ts` `#requestLive` / `#recoverable`).
+/// Returns `false` while a handover is still incoming (`previous_gone == 0`), for `save.typed == true`,
+/// for encrypted saves already sealed to device boxes, or when the secret is still staged in `unsaved`.
+pub fn VaultDoor::is_save_lost(self : VaultDoor, ws : String, id : String, body : base_codec::Json) -> Bool {
+  if !save_request_needs_held(body) { return false }
+  if self.actor.handover.previous_gone.load() == 0 { return false }
+  let staged = self.actor.unsaved.lock()
+  let held = staged.contains(unsaved_key(ws, id)) || staged.contains(unsaved_key("", id))
+  self.actor.unsaved.unlock()
+  !held
+}
+
+fn expire_pending_request_core(db : sql_db::Db, ws : String, id : String, now_ms : Int64, lost_save : Bool) -> Option[(String, Bool)] {
+  let row = match db.first("SELECT body, session FROM vault_requests WHERE ws=? AND id=? AND status='pending'", [text(ws), text(id)]) {
+    Ok(Some(r)) => r
+    _ => return None
+  }
+  let raw_body = row_text(row, "body")
+  let has_sessions = has_schema_table(db, "sessions").unwrap_or(false)
+  let now_sec = now_ms / 1000L
+  let mut within_day = false
+  let mut sess_ended = false
+  match js_json::parse(raw_body) {
+    Ok(jv) => {
+      let sess = js_json::text(jval_str_units(jv.get("session")))
+      sess_ended = pending_session_ended(db, has_sessions, sess)
+      within_day = match jv.get("at") {
+        Some(Num(at_f)) => at_f.to_int64() + PENDING_SECS > now_sec
+        _ => false
+      }
+      if !lost_save && !sess_ended && within_day { return None }
+    }
+    Err(_) => ()
+  }
+  let r = match base_codec::json_parse(raw_body) { Ok(v) => v; Err(_) => base_codec::json_obj([]) }
+  if !settle_pending_expired(db, ws, id, row_text(row, "session"), now_ms) { return None }
+  let named = fn(k : String) -> String { field(base_codec::json_get(r, k).unwrap_or(base_codec::json_null()), "name") }
+  let said = fn(k : String) -> Bool { match base_codec::json_get(r, k) { None | Some(Null) | Some(Bool(false)) => false; _ => true } }
+  let what = if said("save") {
+    "The request to keep 「" + named("save") + "」 (" + id + ") was let go."
+  } else if said("browse") {
+    "The request to browse personal secrets from other workspaces (" + id + ") was let go."
+  } else if said("describe") {
+    "The request to change 「" + field(base_codec::json_get(base_codec::json_get(r, "describe").unwrap_or(base_codec::json_null()), "was").unwrap_or(base_codec::json_null()), "name") + "」 (" + id + ") was let go."
+  } else if said("remove") {
+    "The request to delete 「" + named("remove") + "」 (" + id + ") was let go."
+  } else {
+    let name = match field(listing_of(db, ws, field(r, "vault"), field(r, "item")), "name") { "" => field(r, "item"); n => n }
+    "The request for 「" + name + "」 (" + id + ") was let go."
+  }
+  let is_lost = lost_save && within_day
+  let why = if is_lost {
+    "What it asked to keep was lost as the station restarted; ask again only if it is still needed."
+  } else {
+    "Nobody decided it within a day; ask again only if it is still needed."
+  }
+  Some((what + " " + why, is_lost && !sess_ended))
+}
+
+/// A pending request let go as its day ended or because its in-memory save secret was lost on restart
+/// (`secrets.ts` `#expireDue` / `#cardWaits`). Returns `(notice_text, always_notify)` where `always_notify`
+/// is `true` for a `<24h` `LOST_SAVE` whose agent must be told even during the quiet startup pass.
+pub fn VaultDoor::expire_pending_request(self : VaultDoor, db : sql_db::Db, ws : String, id : String, now_ms : Int64) -> Option[(String, Bool)] {
+  let lost = match db.first("SELECT body FROM vault_requests WHERE ws=? AND id=? AND status='pending'", [text(ws), text(id)]) {
+    Ok(Some(r)) => match base_codec::json_parse(row_text(r, "body")) {
+      Ok(body) => self.is_save_lost(ws, id, body)
+      Err(_) => false
+    }
+    _ => false
+  }
+  expire_pending_request_core(db, ws, id, now_ms, lost)
 }
 
 fn vault_contains_member_u16(
@@ -336,7 +445,7 @@ fn pending_requests_u16_checked(
       Some(r)
     } else {
       let id = js_json::text(jval_str_units(r.get("id")))
-      if settle_pending_expired(db, ws, id) {
+      if settle_pending_expired(db, ws, id, js_json::text(jval_str_units(r.get("session"))), now_sec * 1000L) {
         None
       } else {
         // Another connection may have updated the request before expiration was written.
@@ -410,7 +519,7 @@ fn expire_session_pending(db : sql_db::Db, session : String) -> Result[Int, sql_
   let rows = db.all(sql, [text(session)])?
   let mut expired = 0
   for r in rows {
-    if settle_pending_expired(db, row_text(r, "ws"), row_text(r, "id")) {
+    if settle_pending_expired(db, row_text(r, "ws"), row_text(r, "id"), session, 0L) {
       expired += 1
     }
   }

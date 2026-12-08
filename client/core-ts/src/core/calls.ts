@@ -1,12 +1,14 @@
 // Named calls and their input validation; execution stays in the core (execute.ts).
 import { parseAdb, type AdbCall } from "../adb-parse.ts";
 import { parseRig, type RigCall } from "../rigs.ts";
+import { parsePlugin, type PluginCall } from "../plugin-parse.ts";
 import { parseDevice, type DeviceCall } from "../devices.ts";
 import { parseAsk, type Ask } from "../asks-parse.ts";
 import { parseAttend, type AttendCall } from "../attend-parse.ts";
 import { parseScreen, type ScreenCall } from "../screens.ts";
 import { parseTerminal, type TerminalCall } from "../terminals.ts";
 import { parseFarview, type FarviewCall } from "../farview.ts";
+import { parseScheduling, type SchedulingCall } from "../scheduling.ts";
 import type { FontsCall } from "../font-files.ts";
 import { parseComposer, type ComposerAct } from "../composer.ts";
 import { conform } from "../conform.ts";
@@ -190,6 +192,8 @@ export type Call =
   | { kind: "adb"; call: AdbCall }
   /// A workspace's rigs (rigs.ts): `rig.<name>`.
   | { kind: "rig"; call: RigCall }
+  /// A workspace's plugins on one station (views/plugins.ts): `plugin.<name>`.
+  | { kind: "plugin"; call: PluginCall }
   /// A workspace's devices (devices.ts): `device.<name>`.
   | { kind: "device"; call: DeviceCall }
   /// A station's screen seen and driven (screens.ts): `screen.view` and what goes on it.
@@ -198,6 +202,8 @@ export type Call =
   | { kind: "terminal"; call: TerminalCall }
   /// A chat's Farview tab in its own protocol (farview.ts): `farview.view` and what the app says on it.
   | { kind: "farview"; call: FarviewCall }
+  /// The workspace's scheduling policy read, and what it would decide asked, of its stations up (scheduling.ts).
+  | { kind: "scheduling"; call: SchedulingCall }
   /// The workspace lock (views/lock.ts): `lock.<name>` on a workspace, with what it takes.
   | { kind: "lock"; name: string; workspace: string; params: Record<string, unknown> }
   | { kind: "lockPrompt"; name: string; params: Record<string, unknown> }
@@ -272,6 +278,8 @@ export function callStation(call: Call): string | null {
     }
     case "adb":
       return call.call.kind === "share" ? call.call.offer.station : null;
+    case "plugin":
+      return `${call.call.workspace}/${call.call.station}`;
     case "rig":
       return call.call.kind === "setMode" ? `${call.call.workspace}/${call.call.station}` : call.call.kind === "decide" ? call.call.station : null;
     case "screen":
@@ -279,6 +287,8 @@ export function callStation(call: Call): string | null {
     case "terminal":
     case "farview":
       return call.call.kind === "view" ? call.call.station : null;
+    case "scheduling":
+      return call.call.stations[0] ?? null;
     case "decisionForm":
     case "policyForm":
     case "agentEnvForm":
@@ -345,6 +355,8 @@ export function counts(call: Call, name: string): boolean {
       return call.call.kind === "pair" || call.call.kind === "grant";
     case "rig":
       return call.call.kind !== "log";
+    case "plugin":
+      return true;
     case "lock":
       return call.name !== "state" && call.name !== "toggle" && call.name !== "dismiss" && call.name !== "pair" && call.name !== "pairCode" && call.name !== "pairCancel";
     case "lockPrompt":
@@ -974,6 +986,7 @@ export function parseCall(name: string, params: unknown, bytes?: Uint8Array): Ca
       return { kind: "choose", name, params: read(params, [["tui", "bool", "req"]]) };
     case "newChat.pick":
     case "newChat.create":
+    case "newChat.place":
     case "newChat.migrate":
     case "pick.set":
     case "pick.like":
@@ -982,7 +995,7 @@ export function parseCall(name: string, params: unknown, bytes?: Uint8Array): Ca
     case "pick.repick":
     case "pick.borrow": {
       const p = orEmpty(params);
-      const needs = name === "newChat.pick" ? ["scope"] : name === "newChat.create" ? ["station"] : name.startsWith("pick.") ? ["station", "of"] : [];
+      const needs = name === "newChat.pick" ? ["scope"] : name === "newChat.create" ? ["station"] : name === "newChat.place" ? ["scope", "key"] : name.startsWith("pick.") ? ["station", "of"] : [];
       const missing = needs.find((f) => {
         const v = get(p, f);
         return typeof v !== "string" || v === "";
@@ -1566,6 +1579,8 @@ export function parseCall(name: string, params: unknown, bytes?: Uint8Array): Ca
   if (adb) return { kind: "adb", call: adb };
   const rig = parseRig(name, p);
   if (rig) return { kind: "rig", call: rig };
+  const plugin = parsePlugin(name, p);
+  if (plugin) return { kind: "plugin", call: plugin };
   const device = parseDevice(name, p);
   if (device) return { kind: "device", call: device };
   const screen = parseScreen(name, p, bytes);
@@ -1574,6 +1589,8 @@ export function parseCall(name: string, params: unknown, bytes?: Uint8Array): Ca
   if (terminal) return { kind: "terminal", call: terminal };
   const farview = parseFarview(name, p, bytes);
   if (farview) return { kind: "farview", call: farview };
+  const scheduling = parseScheduling(name, p);
+  if (scheduling) return { kind: "scheduling", call: scheduling };
   const ask = parseAsk(name, p);
   if (ask) return { kind: "ask", ask };
   const op = ops.request(name, p);

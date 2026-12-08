@@ -9,6 +9,10 @@ let HUB_UNAVAILABLE : String = "hub_unavailable"
 let HUB_REMOTE_EOF : String = "hub_remote_eof"
 let HUB_HANDSHAKE_MS : Int = 10000
 let HUB_CONNECTOR_MS : Int = 30000
+/// How long one stream waits for its response head before it is given up (`hub-wire.ts` `HUB_REQ_TIMEOUT_MS`).
+let HUB_REQ_TIMEOUT_MS : Int = 30000
+/// Why a stream was given up with no head by its deadline (`hub-wire.ts` `hub_timeout`, one of `HUB_FALLBACK`).
+let HUB_TIMEOUT : String = "hub_timeout"
 // each wake after the welcome sends a probe `ping` (`hub-wire.ts` `HUB_PING_MS`)
 let HUB_PING_MS : Int = 25000
 // how long a probe sent as the socket fell under suspicion waits for anything heard (`hub-wire.ts` `HUB_PROBE_GRACE_MS`)
@@ -690,6 +694,12 @@ fn SharedHubLink::heartbeat_k(self : SharedHubLink, k : (effect::Exit[Unit]) -> 
   })
 }
 
+/// Whether the socket is under suspicion (`hub-wire.ts` `suspect`): a probe went unanswered a whole keepalive wake
+/// (`heartbeat_k`), the next one's grace running.
+fn SharedHubLink::is_suspect(self : SharedHubLink) -> Bool {
+  self.suspect
+}
+
 /// A probe `ping` sent (its id kept for the round trip `pong` answers); none while the last one is still being sent.
 fn SharedHubLink::send_probe(self : SharedHubLink, now : Int64) -> Unit {
   if self.ping.is_some() {
@@ -849,7 +859,7 @@ fn SharedHubLink::connector_send_k(
     self.connector_calls.remove(id)
     match ex {
       effect::Exit::Succeeded(Some(frame)) => k(effect::Exit::Succeeded(frame))
-      effect::Exit::Succeeded(None) => k(effect::Exit::Failed(hub_error("hub_timeout")))
+      effect::Exit::Succeeded(None) => k(effect::Exit::Failed(hub_error(HUB_TIMEOUT)))
       effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
       effect::Exit::Interrupted => k(effect::Exit::Interrupted)
     }

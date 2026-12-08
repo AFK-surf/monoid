@@ -272,6 +272,17 @@ fn pane_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
     // made under its own kind)
     // (a place of the rail's whose page is one of those: that page, at the stack's root (no back over it, place_page's),
     // made under its own kind)
+    // (a plugin's sidebar applet: its plugin's page beside it, of the station its views are read of)
+    sfbase::Page::Place(name) if name.starts_with("plugin:") && !sfbase::plugins_feature.get() => Option::None
+    sfbase::Page::Place(name) if name.starts_with("plugin:") =>
+    match (sfbase::plugin_place_of(name), signals::untracked(fn() { sfbase::workspace_in_view(src).0 })) {
+      (Some((id, _)), Some(w)) =>
+      match signals::untracked(fn() { sfbase::plugin_views_station(src, w.id) }) {
+        "" => Option::None
+        st => collections::opt_map(pane_made(src, .Setting(.Plugin(sfbase::plugin_route(st, id))), tips), fn(m) { ("place/" + m.0, m.1) })
+      }
+      _ => Option::None
+    }
     sfbase::Page::Place(name) =>
     match settings::route_of(name) {
       // (those whose old view is gone: every frame makes them once, as a page or a place)
@@ -366,6 +377,8 @@ fn pane_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
     made("shortcuts", fn(a, core, _here, stint, frame, width) {
       sfpages::shortcuts_node(a, core, on_back=core.pop, frame=frame, active=fn() { sfbase::app.nav.top_stay().1 == stint() }, width=width)
     })
+    .Setting(.General) =>
+    made("general", fn(a, core, _here, _stint, frame, width) { sfpages::general_node(a, core, on_back=core.pop, frame=frame, width=width) })
     .Setting(settings::Route::Network) =>
     made("network", fn(a, core, _here, _stint, frame, width) { sfpages::network_node(a, core, on_back=core.pop, frame=frame, width=width) })
     .Setting(.Notifications) =>
@@ -406,6 +419,10 @@ fn pane_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
     .Setting(.Hub) =>
     made("hub", fn(a, core, here, _stint, frame, width) {
       sfpages::hub_page_node(a, core, here, on_back=core.pop, frame=frame, width=width)
+    })
+    .Setting(.Scheduling) =>
+    made("scheduling", fn(a, core, here, _stint, frame, width) {
+      sfpages::scheduling_page_node(a, core, here, on_back=core.pop, frame=frame, width=width)
     })
     .Setting(.Profiles("")) =>
     made("profiles/", fn(a, core, here, _stint, frame, width) {
@@ -500,6 +517,10 @@ fn pane_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
     .Setting(.VaultItem(vault, item)) =>
     made("vault-item/" + vault + "/" + item, fn(a, core, here, stint, frame, width) {
       sfpages::vault_item_node(a, core, here, vault, item, on_back=core.pop, frame=frame, width=width, tips=tips, active=fn() { sfbase::app.nav.top_stay().1 == stint() }, stay=fn() { sfbase::app.nav.top_stay().1 })
+    })
+    .Setting(.WorkspacePluginView(plugin, view)) =>
+    made("plugin-view/" + plugin + "/" + view, fn(a, core, here, _stint, frame, width) {
+      sfpages::plugin_view_page_node(a, src, core, here, plugin, view, on_back=core.pop, frame=frame, width=width, tips=tips)
     })
     // (by its station and id: another's another page)
     // (by its station and id: another's another page)

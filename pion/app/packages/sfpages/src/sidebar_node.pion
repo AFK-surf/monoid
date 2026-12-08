@@ -1247,7 +1247,13 @@ fn list_empty_node(v : view::View, read : () -> (Option[sfbase::ChatsView], Opti
         sf::style_node(b, fn() { empty_first() }, loc="src/sfpages/sidebar_node.mbt:1456:11-1456:50@stillfail")
         sf::drawable_node(b, if sf::theme().dark { "illus_no_station_dark" } else { "illus_no_station" }, illustration_w, loc="src/sfpages/sidebar_node.mbt:1457:11-1457:124@stillfail") |> ignore
         sf::words_node(b, fn() { sf::t("android-settings.station.first") }, fn() { empty_title }, loc="src/sfpages/sidebar_node.mbt:1458:11-1458:100@stillfail") |> ignore
-        sf::words_node(b, fn() { sf::t("android-settings.station.firstNote") }, fn() { empty_note }, loc="src/sfpages/sidebar_node.mbt:1459:11-1459:103@stillfail") |> ignore
+        sf::words_node(b, fn() { sf::t("android-settings.station.firstNote") }, fn() { empty_note }, loc="src/sfpages/sidebar_node.mbt:1459:11-1459:103@stillfail").words_centered(.Is(true), loc="src/sfpages/sidebar_node.mbt:1459:11-1459:104@stillfail") |> ignore
+        // (the one thing to do about it, pressed here: the stations' page adds the first by who may)
+        b.box(fn(a) {
+          a.padding(.Is((0.0, ui::Space::px(.S2), 0.0, 0.0)), loc="src/sfpages/sidebar_node.mbt:1460:11-1460:40@stillfail") |> ignore
+          sf::button_node(a, fn() { sf::t("web-pages.settings.stations.add") }, fn() { sfbase::open_page(.Place("stations")) }, tone=.Primary, icon="plus", loc="src/sfpages/sidebar_node.mbt:1460:41-1460:90@stillfail") |> ignore
+        }, loc="src/sfpages/sidebar_node.mbt:1460:91-1460:99@stillfail")
+        |> ignore
       }, loc="src/sfpages/sidebar_node.mbt:1455:9-1460:11@stillfail")
       |> ignore
       3 =>
@@ -1731,7 +1737,8 @@ fn list_day_or_group_heading_node(line : view::View, src : sfbase::Source, ws : 
         .cuts(.Is(true), loc="src/sfpages/sidebar_node.mbt:1994:11-1999:26@stillfail")
         .allow_ellipsis(.Is(true), loc="src/sfpages/sidebar_node.mbt:1994:11-2000:36@stillfail")
         |> ignore
-        // Collapsed status marks matching chat_mark_node: busy = yellow spokes, alert = red dot, wait/unread = blue dot.
+        // Collapsed status marks matching chat_mark_node: busy = yellow spokes, alert = red dot, wait = blue dot, only
+        // unread = blue ring.
         row.show(fn() { collapsed() && collections::opt_map_or(day_of(), false, fn(d) { d.running_count > 0 }) }, along_row=true, fn(dot) {
           dot.shrink(.Is(0.0), loc="src/sfpages/sidebar_node.mbt:2004:13-2004:32@stillfail") |> ignore
           sf::spokes_node(dot, 10.0, sf::mark_yellow, loc="src/sfpages/sidebar_node.mbt:2005:13-2005:56@stillfail") |> ignore
@@ -1742,7 +1749,8 @@ fn list_day_or_group_heading_node(line : view::View, src : sfbase::Source, ws : 
           sf::tip_node(tips, dot, fn() { collections::opt_map_or(day_of(), "", fn(d) { d.alert_count.to_string() }) }, within=true) |> ignore
         }, loc="src/sfpages/sidebar_node.mbt:2008:11-2011:13@stillfail")
         row.show(fn() { collapsed() && collections::opt_map_or(day_of(), false, fn(d) { d.asking_count > 0 || d.unread_count > 0 }) }, along_row=true, fn(dot) {
-          dot.width(.Is(Some(6.0)), loc="src/sfpages/sidebar_node.mbt:2013:13-2013:37@stillfail").height(.Is(Some(6.0)), loc="src/sfpages/sidebar_node.mbt:2013:13-2013:59@stillfail").radius(.Is(3.0), loc="src/sfpages/sidebar_node.mbt:2013:13-2013:75@stillfail").ground(.By(fn() { ui::tree_theme().color(sf::mark_blue) }), loc="src/sfpages/sidebar_node.mbt:2013:13-2013:134@stillfail").shrink(.Is(0.0), loc="src/sfpages/sidebar_node.mbt:2013:13-2013:150@stillfail") |> ignore
+          let asking = fn() { collections::opt_map_or(day_of(), false, fn(d) { d.asking_count > 0 }) }
+          dot.width(.Is(Some(6.0)), loc="src/sfpages/sidebar_node.mbt:2013:13-2013:37@stillfail").height(.Is(Some(6.0)), loc="src/sfpages/sidebar_node.mbt:2013:13-2013:59@stillfail").radius(.Is(3.0), loc="src/sfpages/sidebar_node.mbt:2013:13-2013:75@stillfail").ground(.By(fn() { if asking() { ui::tree_theme().color(sf::mark_blue) } else { 0L } }), loc="src/sfpages/sidebar_node.mbt:2013:13-2013:134@stillfail").edge(.By(fn() { if asking() { (0.0, 0L) } else { (proj_mark_ring, ui::tree_theme().color(sf::mark_blue)) } }), loc="src/sfpages/sidebar_node.mbt:2013:13-2013:134@stillfail").shrink(.Is(0.0), loc="src/sfpages/sidebar_node.mbt:2013:13-2013:150@stillfail") |> ignore
         }, loc="src/sfpages/sidebar_node.mbt:2012:11-2014:13@stillfail")
         sf::words_node(row, count_text, fn() { proj_row_count }, loc="src/sfpages/sidebar_node.mbt:2015:11-2015:67@stillfail").shrink(.Is(0.0), loc="src/sfpages/sidebar_node.mbt:2015:11-2015:83@stillfail") |> ignore
         // Single chevron-down rotated -90 deg when collapsed; snaps on reuse/group-change/wake/answering/reduced_motion.

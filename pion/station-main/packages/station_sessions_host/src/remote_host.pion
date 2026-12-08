@@ -61,6 +61,7 @@ fn is_remote_sandbox_read_or_cleanup(method : String) -> Bool {
   method == "task.list" ||
   method == "task.mirrors" ||
   method == "task.clean" ||
+  method == "sync.abort" ||
   method == "sync.changes" ||
   method == "file.get" ||
   method == "session.close" ||

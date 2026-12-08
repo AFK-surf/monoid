@@ -55,12 +55,15 @@ fn strings(xs : Array[String]) -> base_codec::Json {
   base_codec::json_arr(out)
 }
 
+let EXTERNAL_REFUSED : String = "a chat begun outside the workspace through a plugin's connect uses no secret"
+
 pub fn authenticate(db : sql_db::Db, caller : Caller, home : String) -> Result[String, GrantError] {
   if !valid_workspace(caller.workspace) { return Err(Refused(400, "invalid workspace")) }
   if caller.token == "" || caller.token.starts_with("revoked:") {
     return Err(Refused(401, "session token required"))
   }
   match db.first("SELECT key FROM sessions WHERE token=? AND COALESCE(ws,?)=? AND archived_at IS NULL", [text(caller.token), text(home), text(caller.workspace)]) {
+    Ok(Some(row)) if station_store::external_plugin_session(db, row_text(row, "key")) => Err(Refused(403, EXTERNAL_REFUSED))
     Ok(Some(row)) => Ok(row_text(row, "key"))
     Ok(None) => Err(Refused(401, "session token is no longer valid"))
     Err(_) => Err(Storage)

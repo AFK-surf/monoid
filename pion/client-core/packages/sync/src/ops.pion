@@ -16,6 +16,9 @@ pub enum OpEffect {
   Thread(Bool)
   Connect(Option[String])
   Overview
+  // `overview` with another station of its workspace (an address) read again beside (an account moved there):
+  // `ops.ts` `{ kind: "overview", also }`.
+  OverviewAlso(String)
   Slack
   Job
   Memory
@@ -163,6 +166,7 @@ pub fn OpEffect::to_json(self : OpEffect) -> base_codec::Json {
       base_codec::json_obj([("kind", base_codec::json_str("connect")), ("id", ij)])
     }
     OpEffect::Overview => base_codec::json_obj([("kind", base_codec::json_str("overview"))])
+    OpEffect::OverviewAlso(also) => base_codec::json_obj([("kind", base_codec::json_str("overview")), ("also", base_codec::json_str(also))])
     OpEffect::Slack => base_codec::json_obj([("kind", base_codec::json_str("slack"))])
     OpEffect::Job => base_codec::json_obj([("kind", base_codec::json_str("job"))])
     OpEffect::Memory => base_codec::json_obj([("kind", base_codec::json_str("memory"))])

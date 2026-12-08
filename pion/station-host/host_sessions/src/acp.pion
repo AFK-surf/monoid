@@ -101,15 +101,31 @@ fn AcpOpening::send(self : AcpOpening, io : AgentIo, ask : AcpAsk) -> Result[Uni
 }
 
 // The next of the opening's requests, else (stage 1) the session opened or (stage 3) the prompt given.
-fn AcpOpening::next(self : AcpOpening, w : Option[World], p : AcpProcess, spec : station_drivers::DriverLaunchSpec, run : AcpRun, input : RunnerInput, said : String) -> Result[Unit,String] {
+fn AcpOpening::next(self : AcpOpening, w : Option[World], p : AcpProcess, spec : station_drivers::DriverLaunchSpec, run : AcpRun, input : RunnerInput, said : String, skills_dir~ : Option[String] = None) -> Result[Unit,String] {
   if self.sent < self.asks.length() { self.sent = self.sent + 1; return self.send(p.io,self.asks[self.sent-1]) }
   if self.stage == 1 {
     if (p.proxied || p.transport_unknown) && (spec.bridge_script.is_none() || !spec.mcp_config_json.unwrap_or("").contains("unix://")) {
       return Err("proxied Antigravity process cannot fall back to HTTP MCP")
     }
+    if spec.runtime is Agy {
+      match skills_dir {
+        Some(sd) => {
+          let (_, agy_left) = agy_skills(spec.cwd, Some(sd))
+          if agy_left.length() > 0 && run.instructions != "" {
+            run.instructions = agy_with_omitted_skills(run.instructions, agy_left.length())
+            run.meta = Some(agy_opening_meta_with_omitted(run.meta, run.instructions))
+          }
+        }
+        None => ()
+      }
+    }
     self.stage = 2
-    let can_resume = match w { Some(world) => run.resumable(world,input,self.session); None => false }
-    if !can_resume { self.session = "" }
+    let had_resume = self.session != ""
+    let can_resume = run.resumable(input,self.session)
+    if !can_resume {
+      if had_resume { self.retried = true }
+      self.session = ""
+    }
     self.loading = self.session != ""
     return self.send(p.io,acp_ask("open",if self.loading { "session/load" } else { "session/new" },acp_opening(spec,run,self.session,self.loading)))
   }
@@ -117,11 +133,23 @@ fn AcpOpening::next(self : AcpOpening, w : Option[World], p : AcpProcess, spec :
   // (open now: its next turns are prompted on it at once, unless the station's tools are told elsewhere by then)
   p.session = self.session
   p.tools = input.mcp_url
-  let blocks = base_codec::json_arr([base_codec::json_obj([("type",base_codec::json_str("text")),("text",base_codec::json_str(run.prompt_text(said)))])])
+  if spec.runtime is Agy {
+    match skills_dir {
+      Some(sd) => refresh_agy_skill_links(spec.cwd, Some(sd))
+      None => ()
+    }
+  }
+  let effective_said = if self.retried && said != "" {
+    let note = acp_resume_lost_from_disk(input.data, input.key, already_has_long=said.contains("This chat is long"))
+    note + "\n\n" + said
+  } else {
+    said
+  }
+  let blocks = base_codec::json_arr([base_codec::json_obj([("type",base_codec::json_str("text")),("text",base_codec::json_str(run.prompt_text(effective_said)))])])
   // (the prompt goes by its own id, `prompt:` and a fresh UUID, as acp.ts names it)
   self.prompt_id = "prompt:" + match w { Some(world) => new_id(world); None => fresh_id() }
   p.owner = self.prompt_id
-  p.kept.prompted(self.prompt_id,said,on_live=acp_emit_live(input,run.secrets))
+  p.kept.prompted(self.prompt_id,effective_said,on_live=acp_emit_live(input,run.secrets))
   self.send(p.io,acp_ask(self.prompt_id,"session/prompt",base_codec::json_obj([("sessionId",base_codec::json_str(self.session)),("prompt",blocks)])))?
   p.opening = false
   if self.publish_id && !input.report(Request::RuntimeId(input.key,input.turn,self.session)) { return Err("station stopped") }
@@ -131,14 +159,20 @@ fn AcpOpening::next(self : AcpOpening, w : Option[World], p : AcpProcess, spec :
 
 // A turn on `p`: its session opened first where none is open on it, then the prompt given (`prompt` "" for a turn already
 // under way on a process taken up, adopt_turn.pion: nothing written, its answer read as whatever prompt's it is).
-fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::DriverLaunchSpec, prompt : String, input : RunnerInput, stop : host_runtime::CancelToken, retry_open~ : Bool = false) -> Result[Unit,String] {
+fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::DriverLaunchSpec, prompt : String, input : RunnerInput, stop : host_runtime::CancelToken, retry_open~ : Bool = false, skills_dir~ : Option[String] = None) -> Result[Unit,String] {
+  let eff_skills : Option[String] = match skills_dir {
+    Some(_) => skills_dir
+    None => input.skills_dir
+  }
   let run = AcpRun::of(spec,input)
   run.agy_retry_experiments = retry_open && p.session == ""
   let said = if prompt == "" { "" } else { prompt_text(UserInput::from_json(prompt)?.message) }
   let state = p.state
   let kept = p.kept
   let init = [("protocolVersion",base_codec::json_int(1)),("clientCapabilities",base_codec::json_obj([])),("clientInfo",base_codec::json_obj([("name",base_codec::json_str("still.fail")),("version",base_codec::json_str("1"))]))]
-  match run.meta { Some(m) => init.push(("_meta",m)); None => () }
+  if spec.runtime is Grok {
+    match run.meta { Some(m) => init.push(("_meta",m)); None => () }
+  }
   let o = AcpOpening::{stage:0,waiting:acp_ask("init","initialize",base_codec::json_obj(init)),asks:[],sent:0,session:input.resume,loading:false,publish_id:false,retried:false,prompt_id:""}
   if prompt != "" { p.opening = true }
   if p.session == "" {
@@ -152,13 +186,13 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
     }
     o.stage = 1
     o.session = p.session
-    o.next(w,p,spec,run,input,said)?
+    o.next(w,p,spec,run,input,said,skills_dir=eff_skills)?
   } else if prompt != "" {
     o.stage = 3
     o.session = p.session
     // (another model or thinking level asked since: set in the running process first, agy.ts `retune`)
     match acp_retune(run,p)? { Some(ask) => o.asks.push(ask); None => () }
-    o.next(w,p,spec,run,input,said)?
+    o.next(w,p,spec,run,input,said,skills_dir=eff_skills)?
   } else {
     // (followed: the answer of the request the turn under way is owned by, acp.ts `handed`, else of whichever prompt)
     o.stage = 4
@@ -194,7 +228,41 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
   stall.stop.busy = true
   if p.proxied { state.seed_proxy_reset() }
   let _ = stall.arm_stall(clock_monotonic_us()/1000L)
-  while true {
+  let pending_interjects : Map[String, Bool] = Map::new()
+  while !host_runtime::cancelled(stop) {
+    if o.stage == 4 && o.session != "" && (spec.runtime is Devin || spec.runtime is Agy || spec.runtime is Grok) {
+      match input.inbox.receive() {
+        Some(raw_steer) => {
+          let steer_text = match bridge_prompt_text(raw_steer) { Ok(t) => t; Err(_) => raw_steer }
+          let sid = acp_new_id("steer")
+          if spec.runtime is Grok {
+            acp_call(p.io,sid,"_x.ai/interject",base_codec::json_obj([("sessionId",base_codec::json_str(o.session)),("text",base_codec::json_str(steer_text))]))?
+            pending_interjects.set(sid,true)
+          } else {
+            let take_over = spec.runtime is Agy
+            if take_over {
+              match eff_skills {
+                Some(sd) => refresh_agy_skill_links(spec.cwd, Some(sd))
+                None => ()
+              }
+            }
+            kept.write_events(
+              kept.session.injected(js_json::utf16_units(sid),take_over,js_json::utf16_units(steer_text)),
+              on_live=acp_emit_live(input,run.secrets),
+            )
+            acp_call(p.io,sid,"session/prompt",base_codec::json_obj([("sessionId",base_codec::json_str(o.session)),("prompt",base_codec::json_arr([base_codec::json_obj([("type",base_codec::json_str("text")),("text",base_codec::json_str(run.prompt_text(steer_text)))])]))]))?
+            if take_over {
+              o.waiting = acp_ask(sid,"session/prompt",base_codec::json_null())
+              o.prompt_id = sid
+              p.owner = sid
+            }
+            if !input.report(Request::Written(input.key,input.turn)) { return Err("station stopped") }
+            let _ = input.report(Request::Read(input.key,input.turn))
+          }
+        }
+        None => ()
+      }
+    }
     if state.fd>=0 && host_agy_changed(state.fd)>0 {
       state.sync(match w { Some(world) => clock_now_ms(world); None => 0L })
       if p.proxied {
@@ -231,6 +299,14 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
             continue
           }
           match prop(frame,"id") {
+            Str(id) if pending_interjects.contains(id) => {
+              let _ = pending_interjects.remove(id)
+              if matches_null(prop(frame,"error")) && !matches_null(prop(frame,"result")) {
+                if !input.report(Request::Written(input.key,input.turn)) { return Err("station stopped") }
+                let _ = input.report(Request::Read(input.key,input.turn))
+              }
+              continue
+            }
             Str(id) if id == o.waiting.id || (o.waiting.id == "" && o.stage == 4 && (id.starts_with("prompt:") || id.starts_with("steer:"))) => ()
             _ => continue
           }
@@ -249,7 +325,7 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
               return Err("model_unsupported")
             }
             if !o.waiting.optional { return Err(refused) }
-            o.next(w,p,spec,run,input,said)?
+            o.next(w,p,spec,run,input,said,skills_dir=eff_skills)?
             continue
           }
           if o.stage == 0 {
@@ -261,7 +337,12 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
             // (what it runs on checked before the session id is kept anywhere: agy.ts `ready` AgyNoCatalog)
             for ask in run.opened(o.session,res)? { o.asks.push(ask) }
             p.opened_on(res)
-            if run.keeps { kept.named(o.session,spec.cwd,!o.loading,header=run.header) }
+            if run.keeps {
+              kept.named(o.session,spec.cwd,!o.loading,header=run.header)
+            } else {
+              kept.session.session = js_json::utf16_units(o.session)
+              kept.session.opened(resumed=o.loading)
+            }
             state.tracker.session_id = o.session
             state.sync(match w { Some(world) => clock_now_ms(world); None => 0L })
             o.publish_id = !o.loading
@@ -280,7 +361,7 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
               _ => return Err("agent interrupted the ACP turn")
             }
           }
-          o.next(w,p,spec,run,input,said)?
+          o.next(w,p,spec,run,input,said,skills_dir=eff_skills)?
         }
         (p.io.consumed)(taken)
         if p.parts.size>1048576 { return Err("oversized ACP frame") }

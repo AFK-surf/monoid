@@ -24,7 +24,7 @@ import { timed } from "../spent.ts";
 import { work } from "../work.ts";
 import type { ChatRead } from "./chat-reads.ts";
 import type { SharedSidecar } from "../chat-row.ts";
-import { ChatsStore, type SharedMarkKind, type SharedMarksSnapshot, type SharedMeta } from "./chats.ts";
+import { ChatsStore, type SharedMarkKind, type SharedMarksSnapshot, type SharedMeta, type SharedSyncTags } from "./chats.ts";
 import {
   Cache,
   type Changes,
@@ -52,7 +52,7 @@ import {
   parse,
   placesFor,
 } from "./collection.ts";
-import { DocsStore } from "./docs.ts";
+import { DocsStore, type SyncTagRecord } from "./docs.ts";
 import { JobsStore } from "./jobs.ts";
 import { KEPT_ALL, KeptValues } from "./kept.ts";
 import { KeptCacheStore } from "./kept-cache.ts";
@@ -117,6 +117,9 @@ export class AccountDb {
   readonly #waitEnds = new Set<number>();
   /// What failed in this burst: it is rolled back.
   #failed: SqlError | null = null;
+  /// A write that could not begin its transaction (`BEGIN IMMEDIATE` refused), not made: what the next `writtenDurable`
+  /// says, let go of as one begins.
+  #beginFailed: SqlError | null = null;
   #changes: Changes = { topics: new Map(), chats: new Map(), readChats: new Map(), logs: new Map(), firstChats: new Set(), freed: [], came: [] };
   /// The statements of this burst that are what the device did itself, to be written again if the burst fails.
   #precious: [string, readonly SqlValue[]][] = [];
@@ -267,6 +270,7 @@ export class AccountDb {
         // made, as ever, and the next one tries again)
         this.sql.exec("BEGIN IMMEDIATE");
         this.#inTx = true;
+        this.#beginFailed = null;
         if (soon === null) Queue.offerUnsafe(this.#bursts, undefined);
         else {
           this.#waits = true;
@@ -286,7 +290,11 @@ export class AccountDb {
       if (!(e instanceof SqlError)) throw e;
       this.#lost.add(this.#fromStation);
       this.#missed(this.#participants);
-      if (!this.#inTx) return this.#said(e);
+      if (!this.#inTx) {
+        // (a write that could not begin was not made: the next `writtenDurable` says so, never that it is on disk)
+        this.#beginFailed = e;
+        return this.#said(e);
+      }
       // SQLite could not write (no room, the file gone): the burst is rolled back as it is committed, and said.
       this.#failed ??= e;
       // SQLite may have ended the transaction itself (a full disk does): what the burst still runs is run in one
@@ -523,6 +531,11 @@ export class AccountDb {
   /// rolled back and could not be persisted (e.g. disk full).
   get writtenDurable(): Effect.Effect<void, SqlError> {
     return Effect.suspend(() => {
+      if (!this.#inTx && this.#beginFailed !== null) {
+        const e = this.#beginFailed;
+        this.#beginFailed = null;
+        return Effect.fail(e);
+      }
       if (!this.#inTx) {
         return this.#unwritten.length > 0 ? Effect.fail(new SqlError("database has uncommitted writes", "other")) : Effect.void;
       }
@@ -647,15 +660,24 @@ export class AccountDb {
   // ── documents: one JSON value by key ──
 
   accountDoc(name: string): J { return this.#docs.accountDoc(name); }
-  putAccountDoc(name: string, value: J, confirmed: number | null, topic: Topic | null): void { this.#docs.putAccountDoc(name, value, confirmed, topic); }
+  /// True when the document was accepted by SQLite. The burst can still roll back.
+  putAccountDoc(name: string, value: J, confirmed: number | null, topic: Topic | null): boolean { return this.#docs.putAccountDoc(name, value, confirmed, topic); }
   dropAccountDoc(name: string, topic: Topic | null): void { this.#docs.dropAccountDoc(name, topic); }
+  dropAdminDocs(): void {
+    if (this.readOnly || this.#closed) return;
+    for (const [name] of this.sql.all("SELECT name FROM account_doc WHERE name GLOB 'admin/*'")) {
+      const list = String(name).slice("admin/".length);
+      this.dropAccountDoc(String(name), { topic: "admin", account: this.sub, list });
+    }
+  }
   workspace(id: string): J { return this.#docs.workspace(id); }
   workspaceMemberships(id: string): J { return this.#docs.workspaceMemberships(id); }
   putWorkspace(id: string, value: J, confirmed: number | null): void { this.#docs.putWorkspace(id, value, confirmed); }
   dropWorkspace(id: string): void { this.#docs.dropWorkspace(id); }
   workspaceIds(): string[] { return this.#docs.workspaceIds(); }
   stationDoc(station: string, kind: string): J { return this.#docs.stationDoc(station, kind); }
-  putStationDoc(station: string, kind: string, value: J, confirmed: number | null, topic: Topic | null, cache = true): void { this.#docs.putStationDoc(station, kind, value, confirmed, topic, cache); }
+  putStationDoc(station: string, kind: string, value: J, confirmed: number | null, topic: Topic | null, cache = true, tag?: SyncTagRecord | null): void { this.#docs.putStationDoc(station, kind, value, confirmed, topic, cache, tag); }
+  syncTag(station: string, kind: string): SyncTagRecord | null { return this.#docs.syncTag(station, kind); }
   dropStationDoc(station: string, kind: string, topic: Topic | null): void { this.#docs.dropStationDoc(station, kind, topic); }
   overviewPart(station: string): J { return this.#docs.overviewPart(station); }
   overviewRow(station: string): J { return this.#docs.overviewRow(station); }
@@ -846,10 +868,11 @@ export class AccountDb {
   sharedSidecar(station: string, id: string): SharedSidecar | null { return this.#chats.sharedSidecar(station, id); }
   sharedSidecars(station: string): Map<string, SharedSidecar> { return this.#chats.sharedSidecars(station); }
   clearSharedBaseline(station: string): void { this.#chats.clearSharedBaseline(station); }
-  setSharedChats(station: string, rows: J[], confirmed: number | null, places: readonly number[], sidecars: ReadonlyMap<string, SharedSidecar>, marks: SharedMarksSnapshot, meta: SharedMeta): void { this.#chats.setSharedChats(station, rows, confirmed, places, sidecars, marks, meta); }
+  sharedMarksSnapshot(station: string) { return this.#chats.sharedMarksSnapshot(station); }
+  setSharedChats(station: string, rows: J[], confirmed: number | null, places: readonly number[], sidecars: ReadonlyMap<string, SharedSidecar>, marks: SharedMarksSnapshot, meta: SharedMeta, tags?: SharedSyncTags): void { this.#chats.setSharedChats(station, rows, confirmed, places, sidecars, marks, meta, tags); }
   putSharedChat(station: string, row: J, place: number, sidecar: SharedSidecar | null): void { this.#chats.putSharedChat(station, row, place, sidecar); }
   putSharedBatch(station: string, updates: readonly { row: J; place: number; sidecar: SharedSidecar | null }[], drops: readonly string[], markUpdates: readonly { kind: SharedMarkKind; k: string; v: string | null }[], scopedMarks: { scope: { sessions: readonly string[]; threads: readonly number[] }; marks: SharedMarksSnapshot } | null): void { this.#chats.putSharedBatch(station, updates, drops, markUpdates, scopedMarks); }
-  applySharedChanged(station: string, changed: readonly { row: J; place: number; sidecar: SharedSidecar }[], gone: readonly string[], reprojectAll: boolean, reproject: (row: J, sidecar: SharedSidecar) => { row: J; place: number }, newMarks: SharedMarksSnapshot, confirmed: number | null, meta: SharedMeta, extraReproject?: { ids?: Iterable<string>; threads?: Iterable<number> }): void { this.#chats.applySharedChanged(station, changed, gone, reprojectAll, reproject, newMarks, confirmed, meta, extraReproject); }
+  applySharedChanged(station: string, changed: readonly { row: J; place: number; sidecar: SharedSidecar }[], gone: readonly string[], reprojectAll: boolean, reproject: (row: J, sidecar: SharedSidecar) => { row: J; place: number }, newMarks: SharedMarksSnapshot, confirmed: number | null, meta: SharedMeta, extraReproject?: { ids?: Iterable<string>; threads?: Iterable<number> }, tags?: SharedSyncTags): void { this.#chats.applySharedChanged(station, changed, gone, reprojectAll, reproject, newMarks, confirmed, meta, extraReproject, tags); }
   moved(station: string, session: string): MovedTo | undefined { return this.#chats.moved(station, session); }
   movedThread(station: string, thread: number): string | undefined { return this.#chats.movedThread(station, thread); }
   movedFrom(station: string): string[] { return this.#chats.movedFrom(station); }
@@ -861,6 +884,7 @@ export class AccountDb {
   heldChat(station: string, id: string): J { return this.#chats.heldChat(station, id); }
   chat(station: string, id: string): J { return this.#chats.chat(station, id); }
   chatOfThread(station: string, thread: number): J { return this.#chats.chatOfThread(station, thread); }
+  chatsOfOriginThread(station: string, thread: number): J[] { return this.#chats.chatsOfOriginThread(station, thread); }
   chatsOf(station: string, of: { thread: number } | { session: string }): J[] { return this.#chats.chatsOf(station, of); }
   chatOfSession(station: string, session: string): J { return this.#chats.chatOfSession(station, session); }
   chatOfAgent(station: string, session: string): J { return this.#chats.chatOfAgent(station, session); }
@@ -990,6 +1014,7 @@ export class AccountDb {
         this.sql.run(`DELETE FROM ${table} WHERE ${column} = ?`, [station]);
       }
       if (this.sql.all("SELECT 1 FROM sqlite_master WHERE name = 'log_use'").length > 0) this.sql.run("DELETE FROM log_use WHERE station = ?", [station]);
+      if (this.sql.all("SELECT 1 FROM sqlite_master WHERE name = 'sync_tag'").length > 0) this.sql.run("DELETE FROM sync_tag WHERE station = ?", [station]);
       this.#slack.forgetStation(station, (session) => this.#logs.tellLog("slack", station, session));
       this.#sessions.forgetStation(station);
       this.#keptCache.forgetStation(station);

@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
+import { createRequire } from "node:module";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -11,6 +12,39 @@ import { RUNTIME_KINDS } from "../../../../station/src/agents/runtime.ts";
 import { loadAddon } from "../../../../station/src/mesh/endpoint.ts";
 import { adminRaw, LineReader, makeGrantKeysAndSigner, openAdminConn, writeLine } from "./member-door.ts";
 import { stationDir, fresh, plane, launch, given, readJson, binOf, setupRetireHarness, skip } from "./fault-replica-retire-harness.ts";
+
+const { WebSocketServer } = createRequire(new URL("../../../../station/package.json", import.meta.url))("ws") as typeof import("ws");
+
+const WS_FRAME_TEXT = 1;
+const WS_FRAME_BINARY = 2;
+const WS_FRAME_CLOSE = 8;
+function encodeWsFrame(kind: number, payload: Buffer): Buffer {
+  const out = Buffer.alloc(5 + payload.length);
+  out[0] = kind;
+  out.writeUInt32BE(payload.length, 1);
+  payload.copy(out, 5);
+  return out;
+}
+async function readWsFrame(lr: LineReader, state: { buf: Buffer }): Promise<[number, Buffer] | null> {
+  while (state.buf.length < 5) {
+    const chunk = await lr.chunk();
+    if (chunk === null) {
+      if (state.buf.length === 0) return null;
+      throw new Error("truncated frame header");
+    }
+    state.buf = Buffer.concat([state.buf, chunk]);
+  }
+  const kind = state.buf[0]!;
+  const len = state.buf.readUInt32BE(1);
+  while (state.buf.length < 5 + len) {
+    const chunk = await lr.chunk();
+    if (chunk === null) throw new Error("truncated frame body");
+    state.buf = Buffer.concat([state.buf, chunk]);
+  }
+  const payload = Buffer.from(state.buf.subarray(5, 5 + len));
+  state.buf = state.buf.subarray(5 + len);
+  return [kind, payload];
+}
 
 setupRetireHarness();
 
@@ -148,6 +182,93 @@ test("blackbox HTTP: preview-route member door (POST/GET /preview/:port/..., que
     service.close();
     const dead = await s.ask(s.member, "GET", `/preview/${svcPort}/api/x`);
     assert.equal(dead.status, 502, dead.text);
+
+    // Live WebSocket upgrade/framing proxy over member door (`socket: true`, station/test/preview.test.ts:87-249).
+    const upstreamCloses: number[] = [];
+    const wss = new WebSocketServer({
+      host: "127.0.0.1",
+      port: 0,
+      handleProtocols: (protocols) => [...protocols][0] ?? false,
+    });
+    await new Promise<void>((r) => wss.once("listening", r));
+    wss.on("connection", (ws, request) => {
+      const h = (n: string) => (request.headers[n] as string | undefined) ?? "-";
+      const seen = `${request.url} ${h("origin")} ${h("sec-websocket-protocol")} ${h("x-stillfail-mesh")}`;
+      ws.on("close", (code) => upstreamCloses.push(code));
+      ws.on("message", (data, isBinary) => {
+        if (isBinary) return ws.send(data, { binary: true });
+        const t = data.toString();
+        if (t === "bye") return ws.close(4001, "done");
+        ws.send(`${seen} | ${t}`);
+      });
+    });
+    const wsPort = (wss.address() as AddressInfo).port;
+    const openPreviewWs = async (c: typeof s.member, path: string, headers: Record<string, string> = {}) => {
+      const stream = await c.conn.openBi();
+      await writeLine(stream, { method: "GET", path, socket: true, headers });
+      const lr = new LineReader(stream);
+      const reply = (await lr.line()) as { status: number; headers?: Record<string, string> };
+      return { stream, lr, reply };
+    };
+    try {
+      // 1) Bidirectional text + binary + sub-protocol + Origin + strip x-stillfail-mesh + server close (4001, "done").
+      const c1 = await openPreviewWs(s.member, `/admin/api/preview/${wsPort}/hmr?token=1`, {
+        "sec-websocket-protocol": "vite-hmr",
+        "x-stillfail-mesh": "secret",
+      });
+      assert.equal(c1.reply.status, 101);
+      assert.equal(c1.reply.headers?.["sec-websocket-protocol"], "vite-hmr");
+      const st1 = { buf: Buffer.alloc(0) };
+      await c1.stream.write(encodeWsFrame(WS_FRAME_TEXT, Buffer.from("hi")));
+      await c1.stream.write(encodeWsFrame(WS_FRAME_BINARY, Buffer.from([0, 1, 2])));
+      const got1 = (await readWsFrame(c1.lr, st1))!;
+      assert.deepEqual([got1[0], got1[1].toString()], [WS_FRAME_TEXT, `/hmr?token=1 http://localhost:${wsPort} vite-hmr - | hi`]);
+      assert.deepEqual(await readWsFrame(c1.lr, st1), [WS_FRAME_BINARY, Buffer.from([0, 1, 2])]);
+      await c1.stream.write(encodeWsFrame(WS_FRAME_TEXT, Buffer.from("bye")));
+      const cls1 = (await readWsFrame(c1.lr, st1))!;
+      assert.deepEqual([cls1[0], cls1[1].readUInt16BE(0), cls1[1].subarray(2).toString()], [WS_FRAME_CLOSE, 4001, "done"]);
+      assert.equal(await readWsFrame(c1.lr, st1), null);
+      await c1.stream.finish();
+      await given("upstream close 4001 after server close", () => upstreamCloses.length === 1, s.station.err);
+      assert.equal(upstreamCloses[0], 4001);
+
+      // 2) Client close (4002, "leaving") answered by service's own close 4002.
+      const c2 = await openPreviewWs(s.member, `/admin/api/preview/${wsPort}/`);
+      assert.equal(c2.reply.status, 101);
+      const st2 = { buf: Buffer.alloc(0) };
+      await c2.stream.write(encodeWsFrame(WS_FRAME_CLOSE, Buffer.concat([Buffer.from([0x0f, 0xa2]), Buffer.from("leaving")])));
+      const cls2 = (await readWsFrame(c2.lr, st2))!;
+      assert.deepEqual([cls2[0], cls2[1].readUInt16BE(0)], [WS_FRAME_CLOSE, 4002]);
+      await c2.stream.finish();
+      await given("upstream close 4002 after client close", () => upstreamCloses.length === 2, s.station.err);
+      assert.equal(upstreamCloses[1], 4002);
+
+      // 3) Client EOF propagates close (1001) to upstream service.
+      const closesBefore = upstreamCloses.length;
+      const c3 = await openPreviewWs(s.member, `/admin/api/preview/${wsPort}/`);
+      assert.equal(c3.reply.status, 101);
+      await c3.stream.finish();
+      await given("upstream close 1001 after client EOF", () => upstreamCloses.length > closesBefore, s.station.err);
+      assert.equal(upstreamCloses[upstreamCloses.length - 1], 1001);
+
+      // 4) RBAC (viewer -> 403), non-preview path (-> 404), and closed port (-> 502).
+      const roWs = await openPreviewWs(s.viewer, `/admin/api/preview/${wsPort}/`);
+      assert.equal(roWs.reply.status, 403);
+      await roWs.stream.finish();
+      const nonPreview = await openPreviewWs(s.member, "/admin/api/other");
+      assert.equal(nonPreview.reply.status, 404);
+      await nonPreview.stream.finish();
+      for (const client of wss.clients) client.terminate();
+      await new Promise<void>((r) => wss.close(() => r()));
+      const deadWs = await openPreviewWs(s.member, `/admin/api/preview/${wsPort}/`, { "stillfail-lang": "zh" });
+      assert.equal(deadWs.reply.status, 502);
+      const deadBody = (await deadWs.lr.rest()).toString("utf8");
+      assert.ok(deadBody.includes(`localhost:${wsPort}`), deadBody);
+      await deadWs.stream.finish();
+    } finally {
+      for (const client of wss.clients) client.terminate();
+      await new Promise<void>((r) => wss.close(() => r()));
+    }
   } finally {
     service.close();
     await s.close();

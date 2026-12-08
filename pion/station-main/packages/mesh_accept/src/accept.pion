@@ -124,62 +124,103 @@ pub fn AcceptLoop::on_served(self : AcceptLoop, conn_id : Int64) -> Option[Close
   }
 }
 
-// ── Zero-payload packet storm detector (mirrors `station/src/mesh/storms.ts`) ──
+// ── A minute of connection looks summed (mirrors `station/src/mesh/storms.ts` `KeepaliveMinute`) ──
+//
+// Observation only: the packets of each kind on every connection looked at (in `KEEPALIVE_KINDS` order), the
+// connections looked at, those that closed in the minute, and of those that lived to its end, the ones that carried no
+// data packet in it (`idle`) and the ones that carried no more than `KEEPALIVE_PING_ONLY_DATA` (`ping_only`: kept up by
+// the app's own pings, which are stream data).
 
-pub struct TrafficSample {
-  pub rx_packets : Int64
-  pub tx_packets : Int64
-  pub rx_bytes : Int64
-  pub tx_bytes : Int64
+/// How often the looks are summed into a line.
+pub let KEEPALIVE_MINUTE_MS : Int64 = 60000L
+
+/// The most data packets a connection kept up by the app's own pings alone carries in a minute.
+pub let KEEPALIVE_PING_ONLY_DATA : Int64 = 30L
+
+/// How many kinds are counted, in the order `KeepaliveMinute::add` takes and `KeepaliveLine::counts` gives them:
+/// rxPackets, txPackets, rxPings, txPings, rxAckRequests, txAckRequests, rxAcks, txAcks, rxData, txData.
+pub let KEEPALIVE_KINDS : Int = 10
+
+pub struct KeepaliveLine {
+  pub secs : Int64
+  pub conns : Int64
+  pub idle : Int64
+  pub ping_only : Int64
+  pub closed : Int64
+  pub counts : Array[Int64]
 }
 
-struct StormEntry {
-  mut last : TrafficSample
-  mut strikes : Int
+pub struct KeepaliveMinute {
+  mut counts : Array[Int64]
+  mut conns : Int64
+  mut idle : Int64
+  mut ping_only : Int64
+  mut closed : Int64
+  mut from_ms : Int64
 }
 
-pub struct StormTracker {
-  pub packet_threshold : Int64
-  pub strikes_limit : Int
-  mut entries : Map[Int64, StormEntry]
-}
-
-pub fn StormTracker::new(
-  packet_threshold : Int64 = 2000.to_int64(),
-  strikes_limit : Int = 2,
-) -> StormTracker {
-  StormTracker::{
-    packet_threshold: packet_threshold,
-    strikes_limit: strikes_limit,
-    entries: Map::new(),
+fn keepalive_zero() -> Array[Int64] {
+  let out : Array[Int64] = []
+  for _ in 0..<KEEPALIVE_KINDS {
+    out.push(0L)
   }
+  out
 }
 
-pub fn StormTracker::watch(self : StormTracker, conn_id : Int64, initial : TrafficSample) -> Unit {
-  self.entries.set(conn_id, StormEntry::{ last: initial, strikes: 0 })
+pub fn KeepaliveMinute::new(now_ms : Int64) -> KeepaliveMinute {
+  KeepaliveMinute::{ counts: keepalive_zero(), conns: 0L, idle: 0L, ping_only: 0L, closed: 0L, from_ms: now_ms }
 }
 
-pub fn StormTracker::forget(self : StormTracker, conn_id : Int64) -> Unit {
-  self.entries.remove(conn_id)
-}
-
-/// Record a new sample for `conn_id`. Returns `true` if the connection should be closed as a storm.
-pub fn StormTracker::sample(self : StormTracker, conn_id : Int64, now : TrafficSample) -> Bool {
-  match self.entries.get(conn_id) {
-    None => false
-    Some(e) => {
-      let dp = (now.rx_packets - e.last.rx_packets) + (now.tx_packets - e.last.tx_packets)
-      let db = (now.rx_bytes - e.last.rx_bytes) + (now.tx_bytes - e.last.tx_bytes)
-      e.last = now
-      if dp >= self.packet_threshold && db == 0.to_int64() {
-        e.strikes = e.strikes + 1
-        e.strikes >= self.strikes_limit
-      } else {
-        e.strikes = 0
-        false
-      }
+/// What one connection did since its last look, in `KEEPALIVE_KINDS` order.
+pub fn KeepaliveMinute::add(self : KeepaliveMinute, grew : Array[Int64]) -> Unit {
+  for i in 0..<KEEPALIVE_KINDS {
+    if i < grew.length() {
+      self.counts[i] = self.counts[i] + grew[i]
     }
   }
+}
+
+/// A connection that ended its minute (`closed`: closed in it instead), and how many data packets it carried in it.
+pub fn KeepaliveMinute::ended(self : KeepaliveMinute, data : Int64, closed~ : Bool = false) -> Unit {
+  self.conns = self.conns + 1L
+  if closed {
+    self.closed = self.closed + 1L
+  } else if data == 0L {
+    self.idle = self.idle + 1L
+  } else if data <= KEEPALIVE_PING_ONLY_DATA {
+    self.ping_only = self.ping_only + 1L
+  }
+}
+
+/// Whether a minute has passed since it began.
+pub fn KeepaliveMinute::due(self : KeepaliveMinute, now_ms : Int64) -> Bool {
+  now_ms - self.from_ms >= KEEPALIVE_MINUTE_MS
+}
+
+/// The minute's line once it has passed, and a new minute begun; None before then, or when nothing was looked at.
+pub fn KeepaliveMinute::take(self : KeepaliveMinute, now_ms : Int64) -> Option[KeepaliveLine] {
+  if !self.due(now_ms) {
+    return None
+  }
+  let line = if self.conns == 0L {
+    None
+  } else {
+    Some(KeepaliveLine::{
+      secs: (now_ms - self.from_ms + 500L) / 1000L,
+      conns: self.conns,
+      idle: self.idle,
+      ping_only: self.ping_only,
+      closed: self.closed,
+      counts: self.counts,
+    })
+  }
+  self.counts = keepalive_zero()
+  self.conns = 0L
+  self.idle = 0L
+  self.ping_only = 0L
+  self.closed = 0L
+  self.from_ms = now_ms
+  line
 }
 
 // ── Superseded connection tracker (mirrors `station/src/mesh/superseded.ts`) ──

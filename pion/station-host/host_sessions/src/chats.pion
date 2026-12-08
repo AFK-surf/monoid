@@ -2,6 +2,7 @@ import "base_codec"
 import "host_upkeep"
 import "readops_core"
 import "sql_db"
+import "station_drivers"
 import "station_jobs"
 import "station_store"
 import "station_sys"
@@ -54,7 +55,7 @@ fn resolve_chat_opener(db : sql_db::Db, session : String, fallback_created_by : 
   }
 }
 
-fn create_chat(w : World, db : sql_db::Db, data : String, session : String, args : base_codec::Json) -> Result[String,sql_db::SqlError] {
+fn create_chat(w : World, db : sql_db::Db, data : String, session : String, args : base_codec::Json, made~ : Array[String] = []) -> Result[String,sql_db::SqlError] {
   let now = clock_now_ms(w)
   let lang = host_upkeep::config_lang(w,data)
   let cloud = disk_json(w,data+"/mesh/cloud.json").unwrap_or(base_codec::json_null())
@@ -66,6 +67,7 @@ fn create_chat(w : World, db : sql_db::Db, data : String, session : String, args
     fn(wd : String) -> Bool { fs_mkdir_p(w,wd) },
     cfg=cfg,
     statuses=statuses,
+    made~,
   )
 }
 
@@ -82,7 +84,10 @@ fn create_chat_in_db(
   mkdir_fn : (String) -> Bool,
   cfg : base_codec::Json = base_codec::json_null(),
   statuses : Map[String, (base_codec::Json, base_codec::Json)] = Map::new(),
+  // (the chat it made, where it made one)
+  made~ : Array[String] = [],
 ) -> Result[String,sql_db::SqlError] {
+  if is_external_plugin_session(db,session) { return Err(reject(PLUGIN_EXTERNAL_REFUSAL)) }
   let text = field(args,"text").trim()
   let mode = field(args,"for")
   if text == "" || (mode != "me" && mode != "person") { return Err(reject("give an opening message and who the chat is for")) }
@@ -190,6 +195,7 @@ fn create_chat_in_db(
     let msg = station_store::NewMessage::{thread:thread,ts:None,author_kind:"agent",author:session,agent_identity:None,text:Some(first),attachments:None,quotes:None,declared:None,client:None,card:None,options:None,proposal:None,at:now}
     let _ = station_store::insert_message_in_tx(t,msg,deliver_to=[key])?
 
+    made.push(key)
     Ok("Opened " + key + "; its agent is " + key + ".")
   })
 }
@@ -268,7 +274,7 @@ fn chat_query(db : sql_db::Db, session : String, tool : String, args : base_code
       }
       None => return Err(reject("unknown chat"))
     }
-    lines.write_string(thread_lines(db,th,field(args,"before"),raw_name,count)?)
+    lines.write_string(thread_lines(db,th,field(args,"before"),raw_name,count,self_key=session)?)
   }
   Ok(lines.to_string())
 }
@@ -330,18 +336,36 @@ fn format_card_labels(card_raw : String, options_raw : String) -> String {
   labels.join(", ")
 }
 
-fn thread_lines_in_tx(db : sql_db::Db, th : base_codec::Json, before : String, reference : String, count : base_codec::Json) -> Result[String,sql_db::SqlError] {
+fn history_via(surface : String) -> String {
+  if surface == "chat" {
+    "web"
+  } else if surface.starts_with("feishu:") {
+    "feishu"
+  } else if surface.starts_with("comma:") {
+    "comma"
+  } else if surface.starts_with("group:") {
+    "group"
+  } else if surface.starts_with("weixin:") {
+    "weixin"
+  } else {
+    "slack"
+  }
+}
+
+fn thread_lines_in_tx(db : sql_db::Db, th : base_codec::Json, before : String, reference : String, count : base_codec::Json, self_key~ : String = "") -> Result[String,sql_db::SqlError] {
   let lines = StringBuilder()
   let from = thread_before(db,th,before,reference)?
-  let address = match db.first("SELECT channel, thread_ts FROM threads WHERE id=?1", [th])? {
+  let (surface, address) = match db.first("SELECT surface, channel, thread_ts FROM threads WHERE id=?1", [th])? {
     Some(tr) => {
+      let surf = text_column(tr, "surface")
       let ch = text_column(tr, "channel")
       let tts = text_column(tr, "thread_ts")
-      if ch != "" && tts != "" { ch + "/" + tts } else { reference }
+      let addr = if ch != "" && tts != "" { ch + "/" + tts } else { reference }
+      (surf, addr)
     }
-    None => reference
+    None => ("", reference)
   }
-  let rows = db.all("SELECT n,ts,author,text,card,options FROM (SELECT n,ts,author,text,card,options FROM entries WHERE thread=?1 AND kind='message' AND (?2 IS NULL OR n<?2) ORDER BY n DESC LIMIT ?3) ORDER BY n",[th,from,count])?
+  let rows = db.all("SELECT n,ts,author,author_kind,text,card,options,at,client FROM (SELECT n,ts,author,author_kind,text,card,options,at,client FROM entries WHERE thread=?1 AND kind='message' AND (?2 IS NULL OR n<?2) ORDER BY n DESC LIMIT ?3) ORDER BY n",[th,from,count])?
   let mut has_card = false
   for r in rows {
     if text_column(r, "card") != "" || text_column(r, "options") != "" { has_card = true; break }
@@ -352,6 +376,7 @@ fn thread_lines_in_tx(db : sql_db::Db, th : base_codec::Json, before : String, r
       _ => None
     }
   } else { None }
+  let via = history_via(surface)
   for r in rows {
     let body = text_column(r,"text")
     let unfetched = format_unfetched_files_for_entry(db, th, sql_db::row_val(r, "n"), address)
@@ -365,18 +390,37 @@ fn thread_lines_in_tx(db : sql_db::Db, th : base_codec::Json, before : String, r
     } else { "" }
     let mut full = if unfetched == "" { body } else if body == "" { unfetched } else { body + "\n\n" + unfetched }
     if card_note != "" { full = if full == "" { card_note } else { full + "\n" + card_note } }
-    lines.write_string(text_column(r,"ts")+" "+text_column(r,"author")+" "+full+"\n")
+    let ts = text_column(r, "ts")
+    let at_ms = int_column(r, "at")
+    let time_attr = message_time_attr(surface, ts, at_ms)
+    let author = text_column(r, "author")
+    let author_kind = text_column(r, "author_kind")
+    let is_station = author_kind == "station" || author_kind == "ember" || author_kind == "stillfail"
+    let is_agent = author_kind == "agent"
+    let from_name = if is_agent && self_key != "" && author == self_key {
+      "you"
+    } else if is_station {
+      "station"
+    } else {
+      author
+    }
+    let bot_attr = if (is_station || is_agent) && from_name != "you" { " bot" } else { "" }
+    let client = text_column(r, "client")
+    let client_attr = if client != "" { " client=\"" + station_drivers::escape_attr(client) + "\"" } else { "" }
+    lines.write_string(
+      "<message via=\"" + via + "\" thread=\"" + address + "\"" + time_attr + " from=\"" + station_drivers::escape_attr(from_name) + "\"" + bot_attr + client_attr + " ts=\"" + ts + "\">\n" + full + "\n</message>\n",
+    )
   }
   Ok(lines.to_string())
 }
 
-fn thread_lines(db : sql_db::Db, th : base_codec::Json, before : String, reference : String, count : base_codec::Json) -> Result[String,sql_db::SqlError] {
+fn thread_lines(db : sql_db::Db, th : base_codec::Json, before : String, reference : String, count : base_codec::Json, self_key~ : String = "") -> Result[String,sql_db::SqlError] {
   if db.autocommit() {
     db.read_snapshot_err(fn(e : sql_db::SqlError) -> sql_db::SqlError { e }, fn() -> Result[String, sql_db::SqlError] {
-      thread_lines_in_tx(db, th, before, reference, count)
+      thread_lines_in_tx(db, th, before, reference, count, self_key=self_key)
     })
   } else {
-    thread_lines_in_tx(db, th, before, reference, count)
+    thread_lines_in_tx(db, th, before, reference, count, self_key=self_key)
   }
 }
 
@@ -493,6 +537,7 @@ fn archive_chat_at(db : sql_db::Db, jobs : station_jobs::JobManager, owner : Tur
     owner.archived.push(archived)
     match owner.warm.get(archived) { Some(run) => host_runtime::cancel(run.stop); None => () }
     match owner.active.get(archived) { Some(run) => host_runtime::cancel(run.stop); None => () }
+    abort_auth_recheck_for_session(db, owner, archived, "other: archived", now)
     end_left_of(owner,archived)
     stop_archived_session_jobs(db, jobs, archived, now)?
   }

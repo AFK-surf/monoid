@@ -282,6 +282,7 @@ fn StationEvents::replay_reset_from_sqlite(self : StationEvents) -> Unit {
   self.attempts = 0
   self.woke.brief_streak = 0
   self.woke.costly_streak = 0
+  self.woke.auth_rotate_streak = 0
   self.woke.may_hurry = true
   self.woke.missed_in_stream = false
   self.link.forget()
@@ -510,15 +511,25 @@ pub fn StationEvents::wants_open(self : StationEvents) -> Option[Array[String]] 
   self.wants_open
 }
 
-/// What the stream is opened for changed: one running is taken over by a new one (quietly where it was heard within
-/// `STREAM_QUIET_MS`), one not running asks so as it opens.
+/// What the stream is opened for changed: one running is taken over by a new one (quietly where it is alive: heard
+/// within `STREAM_QUIET_MS`, or by the Hub the Hub's socket heard), one not running asks so as it opens.
 fn StationEvents::wants_moved(self : StationEvents, rt : effect::Runtime) -> Unit {
   if self.stopped || self.paused_for_admission || self.stream_fiber.is_none() {
     return
   }
-  // (taken over quietly only from a stream heard within `STREAM_QUIET_MS`: one quiet longer may have died unnoticed,
-  // and what it missed is read as a stream opened anew reads it)
-  let heard = self.heard_at >= 0L && rt.now() - self.heard_at < STREAM_QUIET_MS
+  // (taken over quietly only from a stream alive: one quiet longer than `STREAM_QUIET_MS` may have died unnoticed, and
+  // what it missed is read as a stream opened anew reads it; one the Hub carries asks no pings of the station
+  // (`noping=1`) and is quiet as long as nothing changes, the Hub's socket heard and not under suspicion saying it
+  // lives, `link.ts` `openEvents`. The new one goes on from the last event, `last_event_id`; a station that cannot tell
+  // all after it says `missed`, and is read afresh)
+  let heard = self.heard_at >= 0L && (if self.hub_live {
+    match self.hub_alive {
+      Some(alive) => alive()
+      None => false
+    }
+  } else {
+    rt.now() - self.heard_at < STREAM_QUIET_MS
+  })
   let handover = match self.state {
     ConnectionState::Connected => heard
     ConnectionState::Connecting => false

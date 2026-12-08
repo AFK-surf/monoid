@@ -71,12 +71,18 @@ fn hub_dir_version(signed : base_codec::Json, field : String) -> Option[(String,
   }
 }
 
+enum HubPutConfirm {
+  NoConfirm
+  DirConfirm(String, base_codec::Json, String)
+  MemConfirm(String, base_codec::Json)
+}
+
 struct HubPendingPut {
   key : String
   deadline : Int64
   ex_id : Int64
-  // Confirmed-only write into `h.dir_state` upon `state.put.ok`: (map_key, signed, version_field).
-  confirm : Option[(String, base_codec::Json, String)]
+  // Confirmed-only write into `h.dir_state` or `h.memory_state` upon `state.put.ok`.
+  confirm : HubPutConfirm
 }
 
 struct HubDirExchangeWait {
@@ -159,7 +165,7 @@ fn Plane::hub_dir_exchange(self : Plane, ws : String, method : String, request :
   for item in to_put {
     if !h.dir_exchanges.contains(ex_id) { break }
     let (node, map_key, signed) = item
-    match self.hub_state_put_tracked(ws, kind, node, signed, deadline, ex_id, Some((map_key, signed, field))) {
+    match self.hub_state_put_tracked(ws, kind, node, signed, deadline, ex_id, HubPutConfirm::DirConfirm(map_key, signed, field)) {
       Some(_) => ()
       None => {
         if h.dir_exchanges.contains(ex_id) {
@@ -181,6 +187,9 @@ fn Plane::hub_ask(self : Plane, wanted : Option[String], peer : String, request 
   let method = hub_text(request, "method")
   if peer == station_mesh::HUB_PEER && (method == "meshScopes.exchange" || method == "meshRelays.exchange") {
     return self.hub_dir_exchange(ws, method, request, answer, now, secs)
+  }
+  if peer == station_mesh::HUB_PEER && (method == "memory.get" || method == "memory.blobs" || method == "memory.put") {
+    return self.hub_memory_call(ws, method, request, answer, now, secs)
   }
   let cfg = match h.settings { Some(s) => s; None => return false }
   if !h.workspaces.contains(ws) || self.hub_locked(ws, secs) || eligible(self.client.store, ws, peer, secs).is_none() { return false }
@@ -283,16 +292,18 @@ fn Plane::hub_peer_lost(self : Plane, now : Int64, secs : Int64, why : String) -
 }
 
 fn Plane::hub_peer_welcome(self : Plane, secs : Int64) -> Unit {
+  if self.hub_sync_carried(secs) { self.rosters_changed() }
   self.hub.description_generation = self.inbox.description_generation.load()
   for ws in self.hub.announced {
     self.serial -= 1L
     let after = self.hub.heads.get(ws).unwrap_or(0L)
-    self.hub_send_text(station_mesh::hub_state_sync("s" + self.serial.to_string(), ws, after, ["ways", "marks", "describe", "scope", "relays"], after == 0L))
+    self.hub_send_text(station_mesh::hub_state_sync("s" + self.serial.to_string(), ws, after, ["ways", "marks", "describe", "scope", "relays", "memory", HUB_SCHED_KIND], after == 0L))
     let desc = self.hub_described(ws)
     self.hub.describes.set(ws + "\ndescribe\n" + self.client.key.id, desc)
     self.hub_state_put(ws, "describe", self.client.key.id, desc)
     self.hub_publish_ways(ws)
     self.hub_publish_marks(ws, secs)
+    self.hub_sched_welcome(ws, secs)
     self.hub_notify_dir(ws)
   }
 }
@@ -311,7 +322,7 @@ fn Plane::hub_state_put_tracked(
   value : base_codec::Json,
   deadline : Int64,
   ex_id : Int64,
-  confirm : Option[(String, base_codec::Json, String)],
+  confirm : HubPutConfirm,
   expected_seq~ : Option[Int64] = None,
 ) -> Option[String] {
   if !self.hub.machine.welcomed || !self.hub.announced.contains(ws) || self.hub.puts.length() >= 4096 { return None }
@@ -327,7 +338,7 @@ fn Plane::hub_state_put_tracked(
 }
 
 fn Plane::hub_state_put(self : Plane, ws : String, kind : String, key : String, value : base_codec::Json) -> Unit {
-  let _ = self.hub_state_put_tracked(ws, kind, key, value, clock_monotonic_us() / 1000L + HUB_REQUEST_MS, 0L, None)
+  let _ = self.hub_state_put_tracked(ws, kind, key, value, clock_monotonic_us() / 1000L + HUB_REQUEST_MS, 0L, HubPutConfirm::NoConfirm)
 }
 
 fn Plane::hub_publish_ways(self : Plane, ws : String) -> Unit {
@@ -343,15 +354,21 @@ fn Plane::hub_peer_frame(self : Plane, frame : base_codec::Json, now : Int64, se
     "ask.in" | "inbox.msg" => self.hub_peer_in(frame, kind == "inbox.msg", now, secs)
     "state.event" => {
       let ws = hub_text(frame, "workspace")
-      self.hub_take_state(ws, frame, now, secs)
+      let _ = self.hub_take_state(ws, frame, now, secs)
     }
     "state.sync.ok" => {
       let ws = hub_text(frame, "workspace")
       if !self.hub.announced.contains(ws) { return }
+      let mut mem_changed = false
       match base_codec::json_get(frame, "items") {
-        Some(Arr(items)) => { for item in items { self.hub_take_state(ws, item, now, secs) } }
+        Some(Arr(items)) => {
+          for item in items {
+            if self.hub_take_state(ws, item, now, secs, notify_memory=false) { mem_changed = true }
+          }
+        }
         _ => ()
       }
+      if mem_changed { self.hub_notify_memory(ws) }
       let seq = hub_number(frame, "headSeq")
       if seq > self.hub.heads.get(ws).unwrap_or(0L) { self.hub.heads.set(ws, seq) }
     }
@@ -367,40 +384,51 @@ fn Plane::hub_peer_frame(self : Plane, frame : base_codec::Json, now : Int64, se
   }
 }
 
-fn Plane::hub_take_state(self : Plane, ws : String, item : base_codec::Json, now : Int64, secs : Int64) -> Unit {
+fn Plane::hub_take_state(self : Plane, ws : String, item : base_codec::Json, now : Int64, secs : Int64, notify_memory~ : Bool = true) -> Bool {
   let h = self.hub
-  if !h.announced.contains(ws) || self.hub_locked(ws, secs) { return }
+  if !h.announced.contains(ws) || self.hub_locked(ws, secs) { return false }
   let kind = hub_text(item, "kind")
   let key = hub_text(item, "key")
   let from = hub_text(item, "from")
-  if from != self.client.key.id && eligible(self.client.store, ws, from, secs).is_none() { return }
+  if from != self.client.key.id && eligible(self.client.store, ws, from, secs).is_none() { return false }
   let map_key = ws + "\n" + kind + "\n" + key
   let seq = hub_number(item, "seq")
   match h.state.get(map_key) {
-    Some(was) if was >= seq => return
+    Some(was) if was >= seq => return false
     _ => ()
   }
-  if h.state.length() < 4096 || h.state.contains(map_key) { h.state.set(map_key, seq) }
+  if kind == "memory" || h.state.length() < 4096 || h.state.contains(map_key) { h.state.set(map_key, seq) }
   let deleted = station_common::json_bool_field(item, "deleted") == Some(true)
   let value = base_codec::json_get(item, "value").unwrap_or(base_codec::json_null())
   if kind == "describe" {
     if deleted { let _ = h.describes.remove(map_key) }
     else if h.describes.length() < 4096 || h.describes.contains(map_key) { h.describes.set(map_key, value) }
-    return
+    return false
   }
   if kind == "scope" || kind == "relays" {
     if deleted { let _ = h.dir_state.remove(map_key) }
     else if h.dir_state.length() < 4096 || h.dir_state.contains(map_key) { h.dir_state.set(map_key, value) }
     if from != self.client.key.id { self.hub_notify_dir(ws) }
-    return
+    return false
   }
-  if from == self.client.key.id || deleted { return }
+  if kind == "memory" {
+    if deleted { let _ = h.memory_state.remove(map_key) }
+    else { h.memory_state.set(map_key, value) }
+    let remote = from != self.client.key.id
+    if remote && notify_memory { self.hub_notify_memory(ws) }
+    return remote
+  }
+  if from == self.client.key.id || deleted { return false }
   if kind == "ways" {
     let req = base_codec::json_obj([("method", base_codec::json_str("ways.put")), ("record", value)])
     let _ = self.handle_peer_ways_rpc(ws, req, now, secs)
   } else if kind == "marks" && key == from {
     self.hub_take_mark(key, value, ws)
+  } else if kind == HUB_SCHED_KIND && key == from {
+    // (a station speaks of the policy it keeps only under its own key: the hub lets no other write it)
+    self.hub_take_sched(ws, from, value, now)
   }
+  false
 }
 
 fn Plane::hub_peer_result(self : Plane, frame : base_codec::Json, kind : String, now : Int64, secs : Int64) -> Unit {
@@ -423,15 +451,18 @@ fn Plane::hub_peer_result(self : Plane, frame : base_codec::Json, kind : String,
     return
   }
   if kind == "tell.ok" {
+    let waking = match base_codec::json_get(frame, "waking") { Some(Bool(b)) => b; _ => false }
     ask.answer.tell(Ok(PeerAnswer::of(base_codec::json_obj([
-      ("queued", base_codec::json_bool(true)), ("seq", base_codec::json_int64(hub_number(frame, "seq"))),
+      ("queued", base_codec::json_bool(true)),
+      ("seq", base_codec::json_int64(hub_number(frame, "seq"))),
+      ("waking", base_codec::json_bool(waking)),
     ]), None)))
     return
   }
   let code = hub_text(frame, "code")
   let why = station_common::json_str_field(frame, "error").unwrap_or(code)
   if ask.telling { ask.answer.tell(Err(why)); return }
-  match station_mesh::hub_failure_route(code, hub_text(ask.request, "method"), ask.fallback) {
+  match station_mesh::hub_failure_route(code, hub_text(ask.request, "method"), ask.fallback, why=why) {
     Iroh => self.hub_fallback(ask, now, secs, why, false)
     IrohThenTell => self.hub_fallback(ask, now, secs, why, true)
     Tell => self.hub_peer_tell(ask, now)
@@ -589,7 +620,16 @@ fn Plane::hub_peer_reply(self : Plane, work : HubPeerWork, result : Result[PeerA
       Err(why) => Err((why, true))
     }
   }
-  self.hub_send_text(station_mesh::hub_reply(work.id, r))
+  let reply_frame = station_mesh::hub_reply(work.id, r)
+  match station_mesh::hub_encode(reply_frame) {
+    Ok(text) => { let _ = self.hub_enqueue(HubText(text), text.length()) }
+    Err((bytes, most)) => {
+      // Never drop an oversized reply silently (which would hang the caller until timeout):
+      // report the exact size error so callers with fallback retry over direct iroh (matches hub-client.ts).
+      let err_msg = "a reply of " + bytes.to_string() + " bytes is past the hub's " + most.to_string()
+      self.hub_send_text(station_mesh::hub_reply(work.id, Err((err_msg, false))))
+    }
+  }
 }
 
 fn Plane::hub_ack(self : Plane, seq : Option[Int64]) -> Unit {

@@ -106,13 +106,23 @@ pub struct PlaneInbox {
   description_generation : AtomicInt
   // Raised each time the station's scheduling is said apart from a sample (`set_host_scheduling`).
   scheduling_generation : AtomicInt
+  // What the sessions actor says of the station's accounts and sessions (`set_host_account_summary`): its JSON text,
+  // "" until it has said any. Kept apart from the sampler's snapshot, which is written whole at each sample.
+  account_summary : Mutex[String]
+  // The task CPU slots the station's queue holds and the tasks waiting there for slots (`set_host_task_slots`), as
+  // the sessions actor last read its queue: none until it has.
+  task_slots : Mutex[Array[Int]]
+  // What the sessions actor says stands for each workspace's scheduling policy (`set_sched_policy`, hub_sched.pion:
+  // `<epoch>\n<hash>\n<record>` by workspace), and how many times it said another: the plane reads it at its next round.
+  sched_said : Mutex[Map[String,String]]
+  sched_generation : AtomicInt
   hub_connectors_available : AtomicInt
   relay_load : Mutex[String]
   // Whether the endpoint is bound and listening now (1): what asks other stations by itself waits for it, never asking
   // into a mesh not there yet (a station just started or taking over).
   listening : AtomicInt
-  // Whether the presence socket / relay currently reports another endpoint with this station key (1).
-  relay_conflict : AtomicInt
+  // Whether another endpoint with this station key is reported (1), and launcher control fd for restartFront (-1: none).
+  relay_conflict : AtomicInt; restart_front_fd : AtomicInt
   // The stations of other workspaces this one reaches (outside.pion), as the part keeping the shares says.
   reach : Reaches
   // What keeps a serverless station awake (hub_fanout.pion), said by the parts that run it.
@@ -168,7 +178,7 @@ pub fn PlaneInbox::stop(self : PlaneInbox, ms : Int64) -> Unit {
   }
 }
 
-pub fn PlaneInbox::new() -> PlaneInbox { PlaneInbox::{input:Channel::new(256),gate:AtomicInt::new(0),stop_ch:Channel::new(1),stopping:AtomicInt::new(0),reservations:Mutex::new(ReservedPorts::new()),host_description:Mutex::new(""),description_generation:AtomicInt::new(0),scheduling_generation:AtomicInt::new(0),hub_connectors_available:AtomicInt::new(0),relay_load:Mutex::new("null"),listening:AtomicInt::new(0),relay_conflict:AtomicInt::new(0),reach:Reaches::new(),busy:StationBusy::new(),mesh_dir:Mutex::new(None)} }
+pub fn PlaneInbox::new() -> PlaneInbox { PlaneInbox::{input:Channel::new(256),gate:AtomicInt::new(0),stop_ch:Channel::new(1),stopping:AtomicInt::new(0),reservations:Mutex::new(ReservedPorts::new()),host_description:Mutex::new(""),description_generation:AtomicInt::new(0),scheduling_generation:AtomicInt::new(0),account_summary:Mutex::new(""),task_slots:Mutex::new([]),sched_said:Mutex::new(Map::new()),sched_generation:AtomicInt::new(0),hub_connectors_available:AtomicInt::new(0),relay_load:Mutex::new("null"),listening:AtomicInt::new(0),relay_conflict:AtomicInt::new(0),restart_front_fd:AtomicInt::new(-1),reach:Reaches::new(),busy:StationBusy::new(),mesh_dir:Mutex::new(None)} }
 
 // Applies rig downgrade delta for `due_ws` through the live Plane CloudStore writer so concurrent
 // presence updates (revocations, memberships, locks) are never clobbered.
@@ -396,6 +406,8 @@ fn Plane::handle_switch_origin(self : Plane, origin : String, now : Int64, secs 
       if self.opening != 0L { self.stale_open = true }
       if self.client.ws_handle.is_some() { self.disconnect(None, "cloud origin changed", now, secs) }
       store.reached = false
+      self.client.clear_roster_grace()
+      self.rosters_changed()
       self.next = now
     }
     _ => ()
@@ -442,10 +454,22 @@ fn Plane::disconnect(self : Plane,code : Option[Int],why : String,now : Int64,se
   self.tools.ws_gen = self.tools.ws_gen + 1L
   self.synced_person_roots=Map::new()
   self.person_lock_retries.clear()
-  self.client.store.reached=false
   self.next=match phase { BackingOff(delay) => now+delay; _ => now+station_cloud::BACKOFF_MAX_MS }
-  if phase is station_cloud::PresencePhase::Removed { self.members_changed(secs) }
-  self.rosters_changed()
+  if phase is station_cloud::PresencePhase::Removed {
+    self.client.clear_roster_grace()
+    self.client.store.peers_current = false
+    self.client.store.reached = false
+    self.members_changed(secs)
+    self.rosters_changed()
+  } else if self.client.arm_roster_grace(now) {
+    self.rosters_changed()
+  }
+}
+
+fn Plane::roster_grace_tick(self : Plane, now : Int64) -> Unit {
+  if self.client.tick_roster_grace(now) {
+    self.rosters_changed()
+  }
 }
 
 fn Plane::send_next(self : Plane,id : Int) -> Unit {
@@ -631,23 +655,23 @@ fn Plane::take_tool_result(self : Plane, call_id : String, req_ws_gen : Int64, r
 
 fn Plane::dispatch_endpoint_done(self : Plane, d : host_shim::ShellDone, now : Int64, secs : Int64) -> Bool {
   self.mesh_op_completed(d) || self.leaf_attach_completed(d, secs) || self.enroll_completed(d, now) || self.rescue_completed(d, now) || self.peer_completed(d, now, secs) ||
-  self.relay_sample_done(d, now) || self.relay_completed(d, now) || self.peer_relays_completed(d, secs) || self.gate_completed(d, now, secs) ||
+  self.relay_sample_done(d, now) || self.relay_completed(d, now) || self.peer_relays_completed(d, secs) || self.storms_completed(d, now) || self.gate_completed(d, now, secs) ||
   self.forward_completed(d, now, secs)
 }
 
 fn Plane::dispatch_shell_done(self : Plane, w : World, d : host_shim::ShellDone, now : Int64, secs : Int64) -> Unit {
-  if !self.dispatch_endpoint_done(d, now, secs) && !self.member_completed(w, d, now, secs) {
+  if !self.tools_alpn_completed(Some(w), d, now) && !self.dispatch_endpoint_done(d, now, secs) && !self.member_completed(w, d, now, secs) {
     self.completed(Some(w), d, now, secs)
   }
 }
 
-pub fn run_presence(w : World,data : String,version : String,fs : station_cloud::CloudFs,key : station_cloud::StationKey,inbox : PlaneInbox,sleep_host : Option[HubSleepHost] = None) -> Unit {
+pub fn run_presence(w : World,data : String,version : String,fs : station_cloud::CloudFs,key : station_cloud::StationKey,inbox : PlaneInbox,sleep_host : Option[HubSleepHost] = None,app : String = "") -> Unit {
   scope(w, fn(proc_scope : Scope) -> Unit {
-    run_presence_in(w,proc_scope,data,version,fs,move key,inbox,sleep_host)
+    run_presence_in(w,proc_scope,data,version,fs,move key,inbox,sleep_host,app)
   })
 }
 
-fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,fs : station_cloud::CloudFs,key : station_cloud::StationKey,inbox : PlaneInbox,sleep_host : Option[HubSleepHost]) -> Unit {
+fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,fs : station_cloud::CloudFs,key : station_cloud::StationKey,inbox : PlaneInbox,sleep_host : Option[HubSleepHost],app : String) -> Unit {
   let store=station_cloud::CloudStore::open(data,fs)
   let ways=load_ways_store(data,key.id,store,clock_now_ms(w)/1000L,fs)
   let hub = HubRuntime::new(data,config_path(w,data),env_get(w,"STILLFAIL_HUB_URL").unwrap_or(""),fs,clock_now_ms(w),
@@ -659,7 +683,7 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
     sbx_sandbox=env_get(w,"SBX_SANDBOX_ID").unwrap_or(""),
     on_sleep=match sleep_host { Some(host) => Some(fn() -> Bool { host.sleep(w) }); None => None },
     clock_ms=Some(fn() -> Int64 { clock_monotonic_us() / 1000L }))
-  let p=Plane::{net:PeerTransport::new(),front:match env_get(w,"STILLFAIL_MESH_FRONT") { Some(path) if path!="" => Some(FrontLink::new(path,host_shim::pid())); _ => None },forwards:Forwards::new(),members:Members::new(),gate:Gate::new(),inbox:inbox,client:station_cloud::PresenceClient::new(store,key),version:version,serial:0L,stale_open:false,opening:0L,reading:0L,sending:0L,queued:[],next:0L,last:"",said:[],watchers:[],roster_latches:[],said_watchers:[],synced_person_roots:Map::new(),person_lock_retries:station_cloud::PersonLockRetries::new(),lock_sync:LockSyncState::new(),ways:ways,ways_sync:WaysSyncState::new(),tools:PresenceTools::new(data,proc_scope=Some(proc_scope)),cloud_entry:CloudEntryWatch::new(config_path(w,data)),hub:hub,mesh_ops:MeshOps::new(),mesh_watch:None,rescue:RescueSide::new()}
+  let p=Plane::{net:PeerTransport::new(),front:match env_get(w,"STILLFAIL_MESH_FRONT") { Some(path) if path!="" => Some(FrontLink::new(path,host_shim::pid())); _ => None },forwards:Forwards::new(),members:Members::new(),gate:Gate::new(),inbox:inbox,client:station_cloud::PresenceClient::new(store,key),version:version,serial:0L,stale_open:false,opening:0L,reading:0L,sending:0L,queued:[],next:0L,last:"",said:[],watchers:[],roster_latches:[],said_watchers:[],synced_person_roots:Map::new(),person_lock_retries:station_cloud::PersonLockRetries::new(),lock_sync:LockSyncState::new(),ways:ways,ways_sync:WaysSyncState::new(),tools:PresenceTools::new(data,proc_scope=Some(proc_scope)),cloud_entry:CloudEntryWatch::new(config_path(w,data),app=app),hub:hub,mesh_ops:MeshOps::new(),mesh_watch:None,rescue:RescueSide::new()}
   match (fs.read_text)(data + "/mesh/cloud.json") { Ok(Some(s)) => update_rig_ips_from_json(p.net.rig_ips, decoded(s)); _ => () }
   p.net.data=spool_root(data)
   p.ways_sync.relay.load(data,clock_now_ms(w))
@@ -688,6 +712,7 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
       if p.client.ws_handle.is_some() { p.disconnect(None,"membership changed",now,secs) }
       store.reached=false
       store.peers_current=false
+      p.client.clear_roster_grace()
       p.next=now
     }
     let relocked=store.reload_lock_if_changed(secs.to_double())
@@ -700,7 +725,9 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
     p.sync_ways_tick(now,secs)
     p.mesh_tick(w,now)
     p.enroll_tick(now)
-    p.relay_look(now)
+    p.tools_alpn_tick(now)
+    p.relay_look(now); p.storms_tick(now)
+    p.roster_grace_tick(now)
     p.tick(w,now,secs)
     p.hub_tick(clock_monotonic_us()/1000L,secs)
     p.rescue_tick(now,secs)
@@ -709,8 +736,7 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
       match (fs.write_private_text)(path,status) { Ok(_) => p.last=status; Err(e) => io_eprintln(w,e) }
     }
     p.front_drain(w)
-    for line in p.said { io_eprintln(w,line) }
-    p.said.clear()
+    p.drain_mesh_logs(w)
     let delay=if p.opening!=0L { station_cloud::CONNECT_TIMEOUT_MS.to_int64() } else { p.next-now }
     match inbox.input.recv_timeout(if delay<=0L { 1L } else if delay>200L { 200L } else { delay }) {
       Ok(None) => break
@@ -734,7 +760,7 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
       Ok(Some(Roster(ws,to))) => to.tell(Ok(PeerAnswer::of(p.roster(ws,clock_now_ms(w)/1000L),None)))
       Ok(Some(Watch(to))) => p.watchers.push(to)
       Ok(Some(WatchRostersLatch(l))) => p.roster_latches.push(l)
-      Ok(Some(WatchMemberAuthority(l))) => p.members.authority = Some(l)
+      Ok(Some(WatchMemberAuthority(l))) => p.members.authority.push(l)
       Ok(Some(WatchSaid(ch))) => p.said_watchers.push(ch)
       Ok(Some(Rosters(to))) => to.tell(Ok(PeerAnswer::of(p.rosters(clock_now_ms(w)/1000L),None)))
       Ok(Some(Members(queue,wake))) => p.install_members(queue,wake)
@@ -797,24 +823,8 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
         let res = p.handle_switch_origin(origin, now, secs)
         let _ = reply.send(res)
       }
-      Ok(Some(ToolResult(call_id, req_ws_gen, resp_json))) => {
-        let _ = p.take_tool_result(call_id, req_ws_gen, resp_json, now, secs)
-      }
-      Ok(Some(ToolProcessStarted(call_id, req_ws_gen, tok, err_json))) => {
-        let kept_opt = p.tools.take_pending_proc(tok)
-        if req_ws_gen != p.tools.ws_gen || p.client.ws_handle.is_none() {
-          match kept_opt {
-            Some(kept) => stop_kept_proc(kept)
-            None => ()
-          }
-        } else {
-          let resp_json = match kept_opt {
-            Some(kept) => base_codec::json_stringify(p.tools.register_started_proc(kept))
-            None => if err_json.length() > 0 { err_json } else { base_codec::json_stringify(station_devices::dt_err("failed", "process failed to start")) }
-          }
-          let _ = p.take_tool_result(call_id, req_ws_gen, resp_json, now, secs)
-        }
-      }
+      Ok(Some(ToolResult(call_id, req_ws_gen, resp_json))) => p.handle_tool_result_msg(call_id, req_ws_gen, resp_json, now, secs)
+      Ok(Some(ToolProcessStarted(call_id, req_ws_gen, tok, err_json))) => p.handle_tool_proc_started_msg(call_id, req_ws_gen, tok, err_json, now, secs)
       Ok(Some(ToolMemberAsk(viewer, method, path, body, reply))) => {
         match p.members.sink {
           None => { let _ = reply.send((0, "")) }
@@ -851,7 +861,7 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
           p.members_changed(secs); p.hub_on_change(clock_monotonic_us()/1000L,secs); p.rosters_changed(); p.mark_lock_sync_dirty(); p.ways_cloud_changed(now, secs)
           if p.opening != 0L { p.stale_open = true }
           if p.client.ws_handle.is_some() { p.disconnect(None, "membership changed", now, secs) }
-          store.reached = false; p.next = now
+          store.reached = false; p.client.clear_roster_grace(); p.next = now
         }
         let _ = reply.send(())
       }
@@ -890,6 +900,7 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
   p.rescue_stop_all(clock_now_ms(w)/1000L)
   for line in p.said { io_eprintln(w,line) }
   p.said.clear()
+  p.tools_alpn_close_all()
   p.tools.stop_all(w)
   for token in p.members.tool_asks.keys() {
     match p.members.tool_asks.get(token) {
@@ -898,7 +909,7 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
     }
   }
   p.members.tool_asks.clear()
-  for local in p.forwards.by_local.keys() { p.shut(local) }
+  p.net.bus.fail_all_pending("station mesh stopped"); for local in p.forwards.by_local.keys() { p.shut(local) }
   let closing=if p.net.endpoint>=0L { p.issue(mesh_door::direct_iroh_close(p.net.endpoint)) } else { 0L }
   match p.client.ws_handle { Some(id) => { let _=p.call("ws.close",socket_arg(id)) }; None => () }
   let _=(fs.remove_file)(path)

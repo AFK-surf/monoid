@@ -49,7 +49,12 @@ fn page_switch_to(top : sfbase::Page) -> Unit {
     }
   }
   if top == .NewChat && was != Some(.NewChat) {
-    sfbase::fresh_reset()
+    // (come back to after its words did not go: the chat made for it kept, sent again there)
+    let kept = sfbase::fresh_kept_back.v
+    sfbase::fresh_kept_back.v = ""
+    if kept == "" || signals::untracked(fn() { sfbase::fresh.made.get() }) != kept {
+      sfbase::fresh_reset()
+    }
   }
   // (a page that draws no composer: the composer built after it is laid out where it is, not flown from the page
   // before it, a new chat's left for 设置 and then a chat)

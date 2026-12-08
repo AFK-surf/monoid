@@ -16,6 +16,8 @@ fn lch_launcher(fd : Int, carries : Bool, heartbeats : Bool) -> Launcher {
     carried: Mutex::new(default_carried()),
     handover: AtomicInt::new(0),
     handed_over: AtomicInt::new(0),
+    took_over: AtomicInt::new(0),
+    vault_finished: AtomicInt::new(0),
     ports_id: -1L,
     mcp_id: -1L,
     shown_mcp: -1,

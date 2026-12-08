@@ -4,7 +4,7 @@
   "files": [
     {
       "ts_file": "station/test/search-bounded.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/search_parity_match_test.pion",
@@ -15,15 +15,21 @@
           "test": "parity(search-bounded): Pages excerpt retention, ActiveQuery mid-stream cancel, SEARCH_NEXT_MESSAGES EXPLAIN, and cross-workspace merged body skip"
         },
         {
+          "file": "pion/station-host/host_upkeep/src/search_parity_bounded_handed_test.pion",
+          "test": "parity(search-bounded): 2,003-document Pages top-K pagination and 1,000-body eager excerpt retention"
+        },
+        {
+          "file": "pion/station/packages/builders_search/src/builders_search_test.pion",
+          "test": "Pages bounds heap retention to offset + limit across 2,003 matching docs (search-bounded)"
+        },
+        {
           "file": "pion/station-host/host_sessions/src/store_bounded_guardrails_parity_test.pion",
           "test": "parity(search-bounded): builders_search Pages priority/ties/offset and SQLite covering index skipping other workspaces"
         }
       ],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "2,003-document date-read budget and 1,000-body lazy iteration-only read count assertions"
-      ],
-      "notes": "Verified builders_search::Pages top-k pagination & excerpt retention, ActiveQuery mid-stream cancellation (<=257 rows), SEARCH_NEXT_MESSAGES EXPLAIN QUERY PLAN (incl. SEARCH m USING INDEX), and real SQLite observer cross-workspace merged body skip & in-flight snapshot bound; JS getter datesRead/body timing remains partial."
+      "missing_assertions": [],
+      "notes": "Promoted to ported_new: verified builders_search::Pages 2,003-document top-K heap pagination with internal bounded retention (bucket.heap.length() <= offset + limit == 15 across 2,003 adds in builders_search_test.pion; Pion Doc stores values directly so JS getter counting is N/A and bounded memory retention is proven directly on the Pages heap), 1,000-body eager excerpt retention, ActiveQuery mid-stream cancellation (<=257 rows), SEARCH_NEXT_MESSAGES EXPLAIN QUERY PLAN (incl. SEARCH m USING INDEX), and real SQLite observer cross-workspace merged body skip & in-flight snapshot bound."
     },
     {
       "ts_file": "station/test/search-chat-only.test.ts",
@@ -57,7 +63,7 @@
     },
     {
       "ts_file": "station/test/search-history-bounded.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station/packages/builders_search/src/builders_search_test.pion",
@@ -73,10 +79,8 @@
         }
       ],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "station/test/search-history-bounded.test.ts:43-59,61-77,79-91: exact fs.FileHandle.read() single-read count (reads.count() === 1) for 16 MiB growing file, 3 MiB long line, and mid-file cancel"
-      ],
-      "notes": "Verified 16 MiB growing file P11 budget stop (left:1, more:true), 3 MiB long-line budget stop, mid-file cancellation, and 12-step offset=3 limit=2 pagination returning original step numbers [8, 7] with exact left===0; exact OS read() syscall count remains partial."
+      "missing_assertions": [],
+      "notes": "Promoted to ported_new: verified exact single-read count (reads == 1 via on_text_read/now_override on production hist_step_prod over real ShellClient text.next, plus reads == 2 negative control) for 16 MiB growing file P11 budget stop, 3 MiB long-line pre-parse budget stop, and mid-file cancellation, plus 12-step offset=3 limit=2 pagination returning original step numbers [8, 7] with left===0."
     },
     {
       "ts_file": "station/test/search-history-candidates.test.ts",

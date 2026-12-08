@@ -447,6 +447,49 @@ test "mb-reader-session-place full: git worktrees, bare/stale origin/main repos,
     debug_assert(r.contains("ext-late") && r.contains("late_untracked.ts"), "post-warm newly touched ext3 visible immediately: " + r)
   }
 
+  // Phase 3: Fresh Reader verifies `latest=true` descending-`at` early exit skips older repo `tree_listed`
+  // scans once a newer shared repo matches, and single-subprocess `for-each-ref` handles non-`main`
+  // `origin/HEAD -> origin/develop` repos.
+  let up_dev = away + "/upstream-dev.git"
+  let work_dev = away + "/upstream-dev-work"
+  mb_p2_git(client, ["init", "-q", "--bare", "-b", "develop", up_dev])
+  mb_p2_git(client, ["clone", "-q", up_dev, work_dev])
+  mb_p2_put(work_dev + "/src/dev_only.ts", "export const v = 1;\n")
+  mb_p2_git(client, ["-C", work_dev, "add", "-A"])
+  mb_p2_git(client, ["-C", work_dev, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "d1"])
+  mb_p2_git(client, ["-C", work_dev, "push", "-q", "origin", "HEAD:develop"])
+  let dev_repo = data + "/repos/zzz-dev-newest"
+  mb_p2_git(client, ["clone", "-q", up_dev, dev_repo])
+  mb_p2_put(work_dev + "/src/dev_only.ts", "export const v = 2;\n")
+  mb_p2_put(work_dev + "/src/shared_doc.ts", "from newest develop\n")
+  mb_p2_git(client, ["-C", work_dev, "add", "-A"])
+  mb_p2_git(client, ["-C", work_dev, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "d2"])
+  mb_p2_git(client, ["-C", work_dev, "push", "-q", "origin", "HEAD:develop"])
+  mb_p2_git(client, ["-C", dev_repo, "fetch", "-q", "origin"])
+  // Set deterministic mtime far ahead of older shared repos so zzz-dev-newest (alphabetically last!) sorts first.
+  mb_p2_git(client, ["-C", dev_repo, "remote", "set-head", "origin", "develop"])
+  let _ = builders_replica::c_utimes(dev_repo + "/.git/FETCH_HEAD", 1893456000.0)
+  let reader2 = reader_data::Reader::new(client, data, "/")
+  let req_dev = base_codec::json_obj([
+    ("op", base_codec::json_str("sessionPlace")),
+    ("args", base_codec::json_obj([("key", base_codec::json_str("empty")), ("path", base_codec::json_str("src/shared_doc.ts")), ("lang", base_codec::json_str("en"))])),
+    ("lang", base_codec::json_str("en")),
+  ])
+  match reader2.answer_in_result(db, "sessionPlace", req_dev, readops_core::ReadSignals::new()) {
+    Ok(reader_data::ReadResult::JsonVal(j)) => {
+      let s = sql_db::stringify_json(j)
+      debug_assert(s.contains("zzz-dev-newest") && s.contains("\"git\":{"), "newest develop repo wins via single for-each-ref: " + s)
+    }
+    Ok(reader_data::ReadResult::PreSerialized(s)) => {
+      debug_assert(s.contains("zzz-dev-newest") && s.contains("\"git\":{"), "newest develop repo wins via single for-each-ref: " + s)
+    }
+    Err(e) => panic("expected zzz-dev-newest match: " + readops_core::read_error_message(e))
+  }
+  // Because zzz-dev-newest sorted first by descending `at` and matched, older shared repos (stale, bare-proj)
+  // must NOT have been tree-listed on this lookup.
+  debug_assert(reader2.state.place_cache.tree_listed.get(dev_repo) is Some(_), "winning newest repo was tree-listed")
+  debug_assert(reader2.state.place_cache.tree_listed.get(stale_repo) is None, "older repo tree-list skipped by descending-at early exit")
+
   db.close()
   host_native::release_shell()
   let _ = (station_jobs::sys_fs().remove_dir_all)(data)

@@ -34,7 +34,8 @@ fn roundtrip(ui : Workbench, screen : cellbuf::ScreenBuf, terminal : tuitest::Te
   ui.render(screen)
   for y in 0..<screen.rows {
     for x in 0..<screen.cols {
-      let (a, aw, style) = screen.cell(x, y)
+      let cell = screen.cell(x, y)
+      let (a, aw, style) = (cell.glyph, cell.width, cell.style)
       let (b, bw, echoed) = terminal.cell(x, y)
       need(a == b && aw == bw && style.fg == echoed.fg && style.bg == echoed.bg && style.attrs == echoed.attrs && style.link_id == echoed.link_id, "cell mismatch at " + x.to_string() + "," + y.to_string())
     }
@@ -79,7 +80,7 @@ test "board, commands, and new-chat screens roundtrip" {
     if entry.id.starts_with("Page:") { page = page + 1 }
     if entry.id.starts_with("Route:") { route = route + 1 }
   }
-  need(page == 18 && route == 50, "catalog offers all implemented pages and routes")
+  need(page == 18 && route == 51, "catalog offers all implemented pages and routes")
   let _ = key(ui, 27)
   let _ = lead(ui, 110)
   let _ = ui.topic("newChat", test_json("{\"scope\":\"team\"}"), demo_new_chat())

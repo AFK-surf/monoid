@@ -325,10 +325,15 @@ export class Jobs {
     this.homeWorkspace = options.homeWorkspace ?? (() => null);
     this.fence = options.fence ?? jobFence;
     for (const sub of ["logs", "bin", "exit"]) mkdirSync(join(dir, sub), { recursive: true }); // sync: once, as Jobs is made, before the station serves
-    // Runnable by name from any shell (on Windows from cmd or PowerShell, Codex's shell there, too).
-    const script = join(dir, "bin", JOB_COMMAND_NAME);
+    // Runnable by name from any shell or runtime. On Windows, `platform.installJobCommand` keeps the POSIX script for
+    // Git Bash while installing the native multi-call `stillfail-job.exe` (falling back to `.cmd` when no runner is
+    // present).
+    const bin = join(dir, "bin");
+    const script = join(bin, JOB_COMMAND_NAME);
     try {
-      platform.makeCommand(script, JOB_COMMAND);
+      platform.installJobCommand(bin, JOB_COMMAND_NAME, JOB_COMMAND, (error) => {
+        log.warn("jobs", "failed to install native stillfail-job.exe, falling back to script wrapper", { error: String(error) });
+      });
     } catch (error) {
       // The script is there for a POSIX shell; only another shell's way to it (no Git's sh on Windows) is missing.
       if (!existsSync(script)) throw error; // sync: once, as Jobs is made, before the station serves

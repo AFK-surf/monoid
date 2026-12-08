@@ -408,5 +408,12 @@ fn ops_cloud_request(op : String, params : base_codec::Json) -> OpResult {
   if op == "account.removePicture" {
     return make_cloud_op(params, "DELETE", "/v1/me/picture", None)
   }
+  // The account's referral code and what its referrals came to; someone's code claimed as this account.
+  if op == "account.referral" {
+    return make_cloud_op(params, "GET", "/v1/me/referral", None)
+  }
+  if op == "account.claimReferral" {
+    return make_cloud_op(params, "POST", "/v1/me/referral/claim", Some(p_pick(params, ["code"])))
+  }
   OpResult::Unknown
 }

@@ -246,12 +246,26 @@ test "active-jobs-upgrade parity: >64 running jobs and NULL id defer install; pr
   debug_assert(got.length() == 3 && got[0].id == "remote_watch" && got[1].id == "remote_one" && got[2].id == "remote_sentinel", "prepared branch must be used when complete=1")
 
   // Also test the real production host_sessions remoteQueueJobs encoder (`remote_queue_jobs_json`) directly!
-  match remote_queue_jobs_json(db3) {
+  match remote_queue_jobs_json(db3, Map::new(), -1, Map::new()) {
     Ok(Arr(items)) => {
       debug_assert(items.length() == 3, "production remoteQueueJobs returns 3 items, got " + items.length().to_string())
       debug_assert(field(items[0], "id") == "remote_watch" && field(items[1], "id") == "remote_one" && field(items[2], "id") == "remote_sentinel", "production remoteQueueJobs order & prepared path")
     }
     _ => panic("production remoteQueueJobs failed")
+  }
+  // (with task CPU slots: the line beside them, each job with the slots its task asked, 1 where it asked none)
+  let asks : Map[String, station_jobs::JobResourceLimits] = Map::new()
+  asks.set("remote_one", station_jobs::JobResourceLimits::{ cpu_quota_percent: Some(400), memory_max_bytes: None })
+  let num = fn(j : base_codec::Json) -> Double { match j { Num(n, _) => n; _ => -1.0 } }
+  match remote_queue_jobs_json(db3, asks, 8, Map::new()) {
+    Ok(said) => {
+      debug_assert(num(prop(said, "cpuSlots")) == 8.0, "cpuSlots beside the line")
+      match prop(said, "jobs") {
+        Arr(items) => debug_assert(items.length() == 3 && num(prop(items[1], "cpus")) == 4.0 && num(prop(items[0], "cpus")) == 1.0, "each job's slots")
+        _ => panic("the line beside the slots")
+      }
+    }
+    Err(_) => panic("production remoteQueueJobs with slots failed")
   }
 
   // EXPLAIN QUERY PLAN on production REMOTE_QUEUE_PREPARED_SQL: both w and a MUST use PRIMARY KEY SEARCH, zero SCAN

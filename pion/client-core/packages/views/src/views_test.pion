@@ -415,15 +415,57 @@ fn ViewsFakeDb::answer(self : ViewsFakeDb, op : String, args : base_codec::Json)
     for i in 0..<self.chats.length() {
       let c = self.chats[i]
       if c.station == st && c.archived == arch && c.id == cid {
+        let unread_j = match c.unread { Some(u) => base_codec::json_int(u); None => base_codec::json_null() }
         rows.push(base_codec::json_arr([
           base_codec::json_str(c.station),
           base_codec::json_int(c.archived),
           base_codec::json_str(c.id),
           base_codec::json_str(c.json),
+          unread_j,
         ]))
         break
       }
     }
+  } else if stmt == store::sql_chat_by_session() || stmt == store::sql_chat_by_session_any() {
+    let st = vt_param_str(p, 0)
+    let sess = vt_param_str(p, 1)
+    let active_only = stmt == store::sql_chat_by_session()
+    for i in 0..<self.chats.length() {
+      let c = self.chats[i]
+      if c.station == st && (!active_only || c.archived == 0) && c.session == Some(sess) {
+        let unread_j = match c.unread { Some(u) => base_codec::json_int(u); None => base_codec::json_null() }
+        rows.push(base_codec::json_arr([
+          base_codec::json_str(c.station),
+          base_codec::json_int(c.archived),
+          base_codec::json_str(c.id),
+          base_codec::json_str(c.json),
+          unread_j,
+        ]))
+        break
+      }
+    }
+  } else if stmt == store::sql_chat_by_client_key() || stmt == store::sql_chat_by_client_key_any() {
+    let st = vt_param_str(p, 0)
+    let ck = vt_param_str(p, 1)
+    let active_only = stmt == store::sql_chat_by_client_key()
+    for i in 0..<self.chats.length() {
+      let c = self.chats[i]
+      if c.station == st && (!active_only || c.archived == 0) && j_opt_str(parse_json_or_null(c.json), "clientKey") == Some(ck) {
+        let unread_j = match c.unread { Some(u) => base_codec::json_int(u); None => base_codec::json_null() }
+        rows.push(base_codec::json_arr([
+          base_codec::json_str(c.station),
+          base_codec::json_int(c.archived),
+          base_codec::json_str(c.id),
+          base_codec::json_str(c.json),
+          unread_j,
+        ]))
+        break
+      }
+    }
+  } else if stmt == "SELECT c.station, c.archived, c.id, c.json, c.unread FROM chat_agent AS a JOIN chat AS c ON c.station = a.station AND c.archived = a.archived AND c.id = a.id WHERE a.station = ? AND a.session = ? AND a.archived = ? ORDER BY c.ord, c.id LIMIT 1" {
+    ()
+  } else if stmt == "SELECT summary FROM session WHERE station = ? AND key = ?" || stmt == "SELECT detail FROM session WHERE station = ? AND key = ?" {
+    ()
   } else if stmt == store::sql_moved_get() {
     let k = vt_param_str(p, 0) + "\u{01}" + vt_param_str(p, 1)
     match self.moved.get(k) {
@@ -897,7 +939,8 @@ test "project_chats: day bucketing, pinned sorting, pending, changing (rename/pi
     sql::SqlResult::Err(e) => panic(e.message)
   }
   let day = 86400000.to_int64()
-  let now = 1700000000000.to_int64()
+  // (an Int64 literal: `1700000000000` as an Int wraps, and put "now" ten days before 1970)
+  let now = 1700000000000L
   add_fake_chat(fake, "ws/st-1", "c-today", 1, "Today Chat", now - 1000.to_int64(), None, true)
   add_fake_chat(fake, "ws/st-1", "c-yest", 2, "Yesterday Chat", now - day, None, false)
   add_fake_chat(fake, "ws/st-1", "c-pin", 3, "Pinned Chat", now - day * 2.to_int64(), Some(now), false)
@@ -955,6 +998,93 @@ test "project_chats: day bucketing, pinned sorting, pending, changing (rename/pi
   }
   assert(saw_pending)
   assert(saw_renamed)
+}
+
+test "project_chats: skips Hermes listed:true, archived/below-window made rows, and empty chat.create drafts" {
+  let fake = ViewsFakeDb::new()
+  let db = match sql::Sql::open(fake.shell, "acct") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  let now = 1700000000000.to_int64()
+  // 2 active chats; with window_limit = 1, c-below sits below the window and has no clientKey (post-restart).
+  add_fake_chat(fake, "ws/st-1", "c-top", 1, "Top Chat", now - 100L, None, false)
+  add_fake_chat(fake, "ws/st-1", "c-below", 2, "Below Window", now - 5000L, None, false)
+  // Archived chat row (archived = 1) with no active row.
+  fake.chats.push(FakeChatEntry::{
+    station: "ws/st-1",
+    archived: 1,
+    id: "c-arch-made",
+    ord: 3.0,
+    thread: Some(3),
+    session: Some("c-arch-made"),
+    pinned_at: None,
+    last_active: now - 10000L,
+    unread: Some(0),
+    mine: 1,
+    hidden: 0,
+    led: 0,
+    watched: 0,
+    json: "{\"id\":\"c-arch-made\",\"session\":\"c-arch-made\",\"thread\":3,\"title\":\"Archived Made\",\"archived\":true}",
+  })
+  // 1) Hermes-created chat already listed & later archived (absent from chat table, listed: true) -> MUST NOT appear!
+  fake.pending.push(("new:hermes-gone", "ws/st-1", "{\"station\":\"ws/st-1\",\"ask\":{\"runtime\":\"agy\"},\"createdAt\":1699900000000,\"queue\":[],\"failed\":null,\"made\":[\"c-hermes-gone\",9],\"listed\":true,\"making\":false}"))
+  // 2) Made chat already archived in chat table (listed: false) -> MUST NOT appear!
+  fake.pending.push(("new:arch-made", "ws/st-1", "{\"station\":\"ws/st-1\",\"ask\":{\"runtime\":\"agy\"},\"createdAt\":1699900000000,\"queue\":[],\"failed\":null,\"made\":[\"c-arch-made\",3],\"listed\":false,\"making\":false}"))
+  // 3) Made chat active below window_limit without clientKey -> MUST NOT appear!
+  fake.pending.push(("new:below-win", "ws/st-1", "{\"station\":\"ws/st-1\",\"ask\":{\"runtime\":\"agy\"},\"createdAt\":1699900000000,\"queue\":[],\"failed\":null,\"made\":[\"c-below\",2],\"listed\":false,\"making\":false}"))
+  // 4) Un-sent empty chat.create draft (ask present, made null, queue empty) -> MUST NOT appear!
+  fake.pending.push(("new:empty-draft", "ws/st-1", "{\"station\":\"ws/st-1\",\"ask\":{\"runtime\":\"agy\"},\"createdAt\":1700000000000,\"queue\":[],\"failed\":null,\"made\":null,\"listed\":false,\"making\":true}"))
+  // 5) Active queued chat.create with project -> MUST appear with pending: true and project!
+  fake.pending.push(("new:queued-proj", "ws/st-1", "{\"station\":\"ws/st-1\",\"ask\":{\"runtime\":\"agy\",\"project\":\"Alpha\"},\"createdAt\":1700000000000,\"queue\":[{\"id\":\"m1\",\"text\":\"hello\"}],\"failed\":null,\"made\":null,\"listed\":false,\"making\":true}"))
+  // 6) Newly made chat not yet in chat table -> MUST appear under made session/thread without pending:true!
+  fake.pending.push(("new:fresh-made", "ws/st-1", "{\"station\":\"ws/st-1\",\"ask\":{\"runtime\":\"agy\",\"project\":\"Beta\"},\"createdAt\":1699999999500,\"queue\":[],\"failed\":null,\"made\":[\"c-fresh\",12],\"listed\":false,\"making\":false}"))
+
+  let marks = ViewerMarks::new("lin@example.com")
+  let view = match project_chats(db, "ws", [make_station("ws/st-1", "st-1", "Studio")], now, RowsMemo::new(), marks, window_limit=10) {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  let ids : Array[String] = []
+  let mut saw_queued = false
+  let mut saw_fresh = false
+  for day in j_arr(view, "days") {
+    for it in j_arr(day, "items") {
+      let id = j_str(it, "id")
+      ids.push(id)
+      if id == "new:queued-proj" {
+        saw_queued = j_bool(it, "pending") && j_opt_str(it, "project") == Some("Alpha")
+      }
+      if id == "c-fresh" {
+        saw_fresh = !j_bool(it, "pending") && j_opt_int(it, "thread") == Some(12) && j_bool(it, "swipeArchive") && j_opt_str(it, "project") == Some("Beta")
+      }
+    }
+  }
+  assert(!ids.contains("new:hermes-gone"))
+  assert(!ids.contains("c-hermes-gone"))
+  assert(!ids.contains("new:arch-made"))
+  assert(!ids.contains("c-arch-made"))
+  assert(!ids.contains("new:below-win"))
+  assert(!ids.contains("new:empty-draft"))
+  assert(saw_queued)
+  assert(saw_fresh)
+  // Window limit 1: c-below is excluded from window, and new:below-win must still NOT resurrect!
+  let view_win1 = match project_chats(db, "ws", [make_station("ws/st-1", "st-1", "Studio")], now, RowsMemo::new(), marks, window_limit=1) {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  for day in j_arr(view_win1, "days") {
+    for it in j_arr(day, "items") {
+      let id = j_str(it, "id")
+      assert(id != "new:below-win" && id != "c-below")
+    }
+  }
+  // Watching filter excludes pending placeholders.
+  let view_watch = match project_chats(db, "ws", [make_station("ws/st-1", "st-1", "Studio")], now, RowsMemo::new(), marks, watching_only=true) {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  assert_eq(j_arr(view_watch, "days").length(), 0)
 }
 
 test "project_chat: messages, tool folding, cards, image tokens without bytes, outbox dedup, unreadLine, 0 SQL writes" {
@@ -1201,6 +1331,66 @@ test "RowsMemo::row_told skips invalidating lists for led sub-chats and non-watc
   let ord_w = parse_json_or_null("{\"id\":\"c-1\",\"title\":\"new\",\"lastActiveAt\":200,\"agents\":[{\"key\":\"a\",\"watch\":{\"names\":[\"w\"]}}]}")
   memo.row_told("ws/st", "c-1", Some(ord_b), Some(ord_w))
   assert(l_watch.body.is_none() && l_watch.window.is_none() && !l_watch.counts.contains("ws/st"))
+}
+
+test "external-connect listed chat exposes originThread and matches changing hide overlay by origin.thread" {
+  let fake = ViewsFakeDb::new()
+  let db = match sql::Sql::open(fake.shell, "acct") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  let now = 1700000000000.to_int64()
+  let ext = base_codec::json_obj([
+    ("id", base_codec::json_str("wx-1")),
+    ("session", base_codec::json_str("wx-1")),
+    ("title", base_codec::json_str("WeChat")),
+    ("connect", base_codec::json_str("weixin")),
+    ("origin", base_codec::json_obj([("surface", base_codec::json_str("weixin:bot1")), ("thread", base_codec::json_int(77))])),
+    ("lastActiveAt", base_codec::json_int64(now)),
+    ("mine", base_codec::json_bool(true)),
+    ("hidden", base_codec::json_bool(false)),
+    ("agents", base_codec::json_arr([])),
+  ])
+  fake.chats.push(FakeChatEntry::{
+    station: "ws/st-1",
+    archived: 0,
+    id: "wx-1",
+    ord: 0.0,
+    thread: None,
+    session: Some("wx-1"),
+    pinned_at: None,
+    last_active: now,
+    unread: Some(0),
+    mine: 1,
+    hidden: 0,
+    led: 0,
+    watched: 0,
+    json: base_codec::json_stringify(ext),
+  })
+  let marks = ViewerMarks::new("alice@example.com")
+  let stations = [make_station("ws/st-1", "st-1", "Studio")]
+  let before = match project_chats(db, "ws", stations, now, RowsMemo::new(), marks, hidden_mode=2) {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  let before_days = j_arr(before, "days")
+  assert(before_days.length() == 1)
+  let before_items = j_arr(before_days[0], "items")
+  assert(before_items.length() == 1)
+  assert(j_opt_int(before_items[0], "originThread") == Some(77))
+  assert(j_opt_bool(before_items[0], "hidden") == Some(false))
+
+  fake.changing.push(("ws/st-1", 1, "{\"kind\":\"hide\",\"thread\":77,\"hidden\":true}"))
+  let after = match project_chats(db, "ws", stations, now, RowsMemo::new(), marks, hidden_mode=2) {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  let days = j_arr(after, "days")
+  assert(days.length() == 1)
+  let items = j_arr(days[0], "items")
+  assert(items.length() == 1)
+  assert(j_opt_int(items[0], "originThread") == Some(77))
+  assert(j_opt_bool(items[0], "hidden") == Some(true))
 }
 
 fn vt_stations(p : Array[base_codec::Json]) -> Array[String] {

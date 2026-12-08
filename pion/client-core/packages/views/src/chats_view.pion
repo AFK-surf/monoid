@@ -96,10 +96,13 @@ fn local_day_index(ms : Int64, tz_offset_ms : Int64) -> Int64 {
   local_day(ms, offset_min)
 }
 
+/// The pinned rows' bucket: before every day, a day ahead of today too (`daysAgo: -1` as it goes out).
+let PINNED_BUCKET : Int64 = -4611686018427387904L
+
 fn day_bucket_label_at(days_ago : Int64, bucket_at : Int64, now_ms : Int64, utc_offset_min : Int, lang : String) -> String {
-  if days_ago == -1L {
+  if days_ago == PINNED_BUCKET {
     i18n::tr(lang, "core-views.pinned")
-  } else if days_ago <= 0L {
+  } else if days_ago == 0L {
     i18n::tr(lang, "core-logic.format.day.today")
   } else if days_ago == 1L {
     i18n::tr(lang, "core-logic.format.day.yesterday")
@@ -143,6 +146,7 @@ struct MemoEntry {
 /// and preserving independent workspace slots across workspace switches.
 pub struct RowsMemo {
   pub archive_counts : Map[String, Int]
+  pub archive_search : Map[String, (String, Array[Array[base_codec::Json]])]
   lists : Map[String, ListReads]
   list_keys : Array[String]
   mut next_list : Int
@@ -161,7 +165,7 @@ let memo_max_entries : Int = 512
 
 pub fn RowsMemo::new() -> RowsMemo {
   RowsMemo::{
-    lists: Map::new(), list_keys: [], next_list: 0, archive_counts: Map::new(),
+    lists: Map::new(), list_keys: [], next_list: 0, archive_counts: Map::new(), archive_search: Map::new(),
     whole: "",
     scope_wholes: Map::new(),
     rows: Map::new(),
@@ -552,6 +556,10 @@ fn build_listed_chat(
     push_opt_str(out, "stationIcon", station_brief.icon)
   }
   push_opt_bool(out, "hidden", hidden)
+  // (silenced by the viewer: said on its row only where it is, `views.ts` `#listRow`)
+  if j_bool(raw, "muted") {
+    out.push(("muted", base_codec::json_bool(true)))
+  }
   if stood.settled {
     out.push(("settled", base_codec::json_bool(true)))
   }
@@ -561,6 +569,11 @@ fn build_listed_chat(
   let (origin_kind, origin_text) = listed_chat_origin(raw, lang)
   push_opt_str(out, "originKind", origin_kind)
   push_opt_str(out, "originText", origin_text)
+  let origin_thread = match base_codec::json_get(raw, "origin") {
+    Some(o) => j_opt_int(o, "thread")
+    None => None
+  }
+  push_opt_int(out, "originThread", origin_thread)
   push_opt_json(out, "opener", base_codec::json_get(raw, "opener"))
   push_opt_bool(out, "unsent", j_opt_bool(raw, "unsent"))
   push_opt_json(out, "last", last_out)
@@ -587,8 +600,13 @@ struct ProjectedItem {
   pinned_at : Option[Int64]
   last_active : Int64
   row : base_codec::Json
+  /// Its station's place in the workspace's order and its own place there (`ord`): what orders rows alike in time.
+  place : Int
+  ord : Double
 }
 
+/// The list's order (`views.ts` `#window`'s sort): the pinned first, latest pinned first; then the latest active;
+/// alike, the station earlier in the workspace's order, then the row's place there (`ord`), then its id.
 fn item_before(a : ProjectedItem, b : ProjectedItem) -> Bool {
   match (a.pinned_at, b.pinned_at) {
     (Some(ap), Some(bp)) => {
@@ -603,10 +621,23 @@ fn item_before(a : ProjectedItem, b : ProjectedItem) -> Bool {
   if a.last_active != b.last_active {
     return a.last_active > b.last_active
   }
-  if a.station != b.station {
-    return a.station < b.station
+  if a.place != b.place {
+    return a.place < b.place
+  }
+  if a.ord != b.ord {
+    return a.ord < b.ord
   }
   a.id < b.id
+}
+
+/// A station's place in the workspace's order (`addresses`' index), -1 for one not in it.
+fn station_place(stations : Array[StationBrief], address : String) -> Int {
+  for i in 0..<stations.length() {
+    if stations[i].address == address {
+      return i
+    }
+  }
+  -1
 }
 
 fn sort_projected_items(items : Array[ProjectedItem]) -> Unit {
@@ -681,7 +712,7 @@ pub fn project_chats(
     match (changed_keys,list.body) {
       (Some(ks),Some(body)) if ks.length() == 0 => {
         for runtime in list.unknown_runtimes { out_unknown_runtimes.push(runtime) }
-        return sql::SqlResult::Ok(list_with_header(body,stations,list,lang,syncing,out_working))
+        return sql::SqlResult::Ok(list_with_header(body,stations,list,lang,syncing,out_working,members=marks.members.length()))
       }
       _ => ()
     }
@@ -971,7 +1002,14 @@ pub fn project_chats(
           }
           None => ()
         }
-        match (thread_opt, changing_th_map.get(wr.station)) {
+        let changing_thread = match thread_opt {
+          Some(th) => Some(th)
+          None => match base_codec::json_get(raw, "origin") {
+            Some(o) => j_opt_int(o, "thread")
+            None => None
+          }
+        }
+        match (changing_thread, changing_th_map.get(wr.station)) {
           (Some(th), Some(m)) => {
             match m.get(th) {
               Some(x) => {
@@ -1077,7 +1115,8 @@ pub fn project_chats(
       if apart {
         total += 1
         if filter.group_by_project {
-          group_totals_add_row(totals, entry.row, entry.last_active, Some(chat_asks(db, wr)))
+          let (asks, toned) = chat_asks(db, wr)
+          group_totals_add_row(totals, entry.row, entry.last_active, Some(asks), toned=Some(toned))
         }
       }
       projected.push(ProjectedItem::{
@@ -1086,6 +1125,8 @@ pub fn project_chats(
         pinned_at: entry.pinned_at,
         last_active: entry.last_active,
         row: chat_row_made_here(entry, going_firsts.get(wr.station), made_here.get(wr.station)),
+        place: station_place(stations, wr.station),
+        ord: wr.ord,
       })
     }
   }
@@ -1158,13 +1199,16 @@ pub fn project_chats(
           pinned_at: eff_pin,
           last_active: eff_last,
           row: row_json,
+          place: station_place(stations, st_brief.address),
+          ord: 0.0,
         })
       }
     }
   }
 
-  // Merge pending local new-chat placeholders (deduplicated against confirmed station rows by clientKey), those the
-  // filter keeps (`#chatsMade`'s `asked`, made as any row: of no project, no tag and read), counted as they show.
+  // Merge pending local new-chat placeholders (1:1 with `local.ts` `pendingRows`), skipping rows already listed
+  // (`listed: true`), already present in `chat` (active below the window or archived, by `clientKey` or `made`),
+  // or un-sent empty `chat.create` drafts (`ask` present, `made` null, empty `queue`).
   for st_brief in stations {
     let pends = pending_by_station.get(st_brief.address).unwrap_or([])
     for j in 0..<pends.length() {
@@ -1173,32 +1217,82 @@ pub fn project_chats(
         continue
       }
       let pj = parse_json_or_null(pr.json)
+      if j_bool(pj, "listed") {
+        continue
+      }
+      let made : Option[(String, Int)] = match base_codec::json_get(pj, "made") {
+        Some(base_codec::Json::Arr(xs)) if xs.length() == 2 =>
+        match (xs[0], xs[1]) {
+          (base_codec::Json::Str(s), base_codec::Json::Num(n, _)) if s.length() > 0 => Some((s, n.to_int()))
+          _ => None
+        }
+        _ => None
+      }
+      let ask_opt : Option[base_codec::Json] = match base_codec::json_get(pj, "ask") {
+        Some(base_codec::Json::Obj(fs)) => Some(base_codec::Json::Obj(fs))
+        _ => None
+      }
+      if ask_opt.is_some() && made.is_none() && j_arr(pj, "queue").length() == 0 {
+        continue
+      }
+      match made {
+        Some((ms, _)) => {
+          if seen_rows.get(memo_key(st_brief.address, ms)).is_some() || chat_record_for_session_any(db, st_brief.address, ms).is_some() {
+            continue
+          }
+        }
+        None => ()
+      }
+      match store::get_chat_by_client_key(db, st_brief.address, pr.key, active_only=false) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(Some(_)) => continue
+        sql::SqlResult::Ok(None) => ()
+      }
       let p_title = match j_opt_str_any(pj, "title") {
         Some(t) => if t.length() > 0 { t } else { i18n::tr(lang, "core-views.new_chat") }
         None => i18n::tr(lang, "core-views.new_chat")
       }
       let p_at = match j_opt_int64(pj, "createdAt") {
         Some(v) => v
-        None => now_ms
+        None => match j_opt_int64(pj, "at") {
+          Some(v) => v
+          None => now_ms
+        }
+      }
+      let (row_id, row_thread, is_pending) = match made {
+        Some((ms, mth)) => (ms, Some(mth), false)
+        None => (pr.key, None, true)
       }
       let fields : Array[(String, base_codec::Json)] = [
-        ("id", base_codec::json_str(pr.key)),
-        ("session", base_codec::json_str(pr.key)),
+        ("id", base_codec::json_str(row_id)),
+        ("session", base_codec::json_str(row_id)),
         ("clientKey", base_codec::json_str(pr.key)),
         ("station", base_codec::json_str(st_brief.address)),
         ("stationName", base_codec::json_str(st_brief.name)),
         ("title", base_codec::json_str(p_title)),
         ("unread", base_codec::json_bool(false)),
-        ("pending", base_codec::json_bool(true)),
         ("agents", base_codec::json_arr([])),
       ]
+      push_opt_int(fields, "thread", row_thread)
+      if is_pending {
+        fields.push(("pending", base_codec::json_bool(true)))
+      } else {
+        fields.push(("swipeArchive", base_codec::json_bool(true)))
+      }
+      match ask_opt {
+        Some(ask) => match j_opt_str(ask, "project") {
+          Some(proj) if proj.length() > 0 => fields.push(("project", base_codec::json_str(proj)))
+          _ => ()
+        }
+        None => ()
+      }
       if multi_station {
         push_opt_str(fields, "stationEmoji", st_brief.emoji)
         push_opt_str(fields, "stationIcon", st_brief.icon)
       }
       let row = base_codec::json_obj(fields)
-      // (none of the hidden: a chat asked for here is not hidden, `#chatsMade`'s `make`)
-      if hidden_mode == 1 || !chat_row_matches(row, filter) {
+      // (none of the hidden or watched: a chat asked for here is neither, `#chatsMade`'s `make`)
+      if hidden_mode == 1 || watching_only || !chat_row_matches(row, filter) {
         continue
       }
       total += 1
@@ -1207,10 +1301,12 @@ pub fn project_chats(
       }
       projected.push(ProjectedItem::{
         station: st_brief.address,
-        id: pr.key,
+        id: row_id,
         pinned_at: None,
         last_active: p_at,
         row,
+        place: station_place(stations, st_brief.address),
+        ord: 0.0,
       })
     }
   }
@@ -1245,15 +1341,15 @@ pub fn project_chats(
   let bucket_items : Map[Int64, Array[ProjectedItem]] = Map::new()
   for i in 0..<projected.length() {
     let it = projected[i]
+    // (by its own local day: a day ahead of today, its station's clock ahead, is a day of its own, `#days`)
     let d_ago = match it.pinned_at {
-      Some(_) => -1.to_int64()
+      Some(_) => PINNED_BUCKET
       None => {
         let offset_ms = match utc_offset_at {
           Some(offset_at) => offset_at(it.last_active).to_int64() * 60000L
           None => tz_offset_ms
         }
-        let diff = today - local_day_index(it.last_active, offset_ms)
-        if diff < 0.to_int64() { 0.to_int64() } else { diff }
+        today - local_day_index(it.last_active, offset_ms)
       }
     }
     match bucket_items.get(d_ago) {
@@ -1264,7 +1360,7 @@ pub fn project_chats(
       }
     }
   }
-  // Sort bucket keys ascending (-1 pinned first, then 0 today, 1 yesterday, ...).
+  // Sort bucket keys ascending (the pinned first, then a day ahead, 0 today, 1 yesterday, ...).
   for i in 1..<bucket_keys.length() {
     let cur = bucket_keys[i]
     let mut j = i - 1
@@ -1283,17 +1379,23 @@ pub fn project_chats(
       None => []
     }
     // Use the civil days already computed above. The label never needs a second time-zone lookup.
-    let label = day_bucket_label_at(k, (today - k) * 86400000L, today * 86400000L, 0, lang)
+    let label = if k == PINNED_BUCKET {
+      i18n::tr(lang, "core-views.pinned")
+    } else {
+      day_bucket_label_at(k, (today - k) * 86400000L, today * 86400000L, 0, lang)
+    }
     let rows : Array[base_codec::Json] = []
     for j in 0..<xs.length() {
       rows.push(xs[j].row)
       day_rows.push(DayRow::{ label, row: xs[j].row, last_active: xs[j].last_active })
     }
-    days_json.push(base_codec::json_obj([
-      ("daysAgo", base_codec::json_int64(k)),
+    let day_fields : Array[(String, base_codec::Json)] = [
+      ("daysAgo", base_codec::json_int64(if k == PINNED_BUCKET { -1L } else { k })),
       ("label", base_codec::json_str(label)),
-      ("items", base_codec::json_arr(rows)),
-    ]))
+    ]
+    // (`#days`' `pinned` and `at` are the core's own: `ChatDay` sends neither, `shapes/chat.ts`)
+    day_fields.push(("items", base_codec::json_arr(rows)))
+    days_json.push(base_codec::json_obj(day_fields))
   }
 
   // (grouped by project: no days, its window's rows in their groups, `#chatsMade`)
@@ -1317,5 +1419,5 @@ pub fn project_chats(
     let expiry = row.last_active + 86400000L
     if expiry > now_ms && (list.expires == 0L || expiry < list.expires) { list.expires = expiry }
   }
-  sql::SqlResult::Ok(list_with_header(body,stations,list,lang,syncing,out_working))
+  sql::SqlResult::Ok(list_with_header(body,stations,list,lang,syncing,out_working,members=marks.members.length()))
 }

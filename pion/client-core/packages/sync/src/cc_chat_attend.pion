@@ -102,7 +102,10 @@ fn chat_msg_end_seq(msg : base_codec::Json) -> Int {
   }
 }
 
-fn chat_view_shown_newest_and_short(view : base_codec::Json) -> (Int, Bool) {
+/// The newest message a view shows (its end seq), whether it is short of its end (`newer`), and what its end laid out
+/// reads to (`attend.ts` `tail`): its last entry loaded where its page is at its end and that is past the newest shown
+/// (letters, notices folded away, edits: never shown, counted unread by its station), else the newest shown.
+fn chat_view_shown_newest_and_short(view : base_codec::Json) -> (Int, Bool, Int) {
   let msgs = present::cj_arr(view, "messages")
   let mut newest = 0
   for i in 0..<msgs.length() {
@@ -112,7 +115,12 @@ fn chat_view_shown_newest_and_short(view : base_codec::Json) -> (Int, Bool) {
     }
   }
   let short = present::cj_bool(view, "newer").unwrap_or(false)
-  (newest, short)
+  let last = match base_codec::json_get(view, "lastEntry") {
+    Some(base_codec::Json::Num(n, _)) => n.to_int()
+    _ => 0
+  }
+  let tail = if !short && last > newest { last } else { newest }
+  (newest, short, tail)
 }
 
 fn ClientCore::focus_window_matches_chat(
@@ -178,8 +186,10 @@ pub fn ClientCore::focus_showing_chat(
   (any_showing, any_visible)
 }
 
-/// Compute `upTo` across visible & focused windows showing `(station, thread, session)`, 1:1 with `attend.ts:448-457`:
-/// - `!short && f.chat_end` -> `min(f.chat_end_seq ?? shown_newest, shown_newest)`
+/// Compute `upTo` across visible & focused windows showing `(station, thread, session)`, 1:1 with `attend.ts` `chat`:
+/// - `!short && f.chat_end` -> `end_at = min(f.chat_end_seq ?? shown_newest, shown_newest)`, and once every message
+///   shown is laid out (`end_at >= shown_newest`) on to `shown_tail` (the entries after it never shown); never past a
+///   message shown not laid out yet (`P1-3`)
 /// - `f.chat_seen == Some(s)` -> `min(s, shown_newest)`
 pub fn ClientCore::focus_due_read_up_to(
   self : ClientCore,
@@ -188,8 +198,9 @@ pub fn ClientCore::focus_due_read_up_to(
   session : Option[String],
   shown_newest : Int,
   short : Bool,
+  shown_tail : Int,
 ) -> Int {
-  if shown_newest <= 0 {
+  if shown_newest <= 0 && shown_tail <= 0 {
     return 0
   }
   let canon = self.membership.canonicalize(station, fallback_ws=self.workspace)
@@ -206,8 +217,9 @@ pub fn ClientCore::focus_due_read_up_to(
         Some(es) => if es < shown_newest { es } else { shown_newest }
         None => shown_newest
       }
-      if end_at > up_to {
-        up_to = end_at
+      let reach = if end_at >= shown_newest { shown_tail } else { end_at }
+      if reach > up_to {
+        up_to = reach
       }
     }
     match f.chat_seen {
@@ -341,7 +353,7 @@ pub fn ClientCore::chat_open_note_focus(self : ClientCore, params : base_codec::
         }
         match self.chat_open_sync.slots.get(cos_slot_key(st_c, th)) {
           Some(slot) if slot.view_rendered => {
-            self.attend_check_due_read(st_c, th, ac.session, slot.view_shown_newest, slot.view_short)
+            self.attend_check_due_read(st_c, th, ac.session, slot.view_shown_newest, slot.view_short, slot.view_tail)
           }
           _ => ()
         }
@@ -481,11 +493,12 @@ pub fn ClientCore::attend_chat_view(
   sess : Option[String],
   view : base_codec::Json,
 ) -> base_codec::Json {
-  let (shown_newest, short) = chat_view_shown_newest_and_short(view)
+  let (shown_newest, short, shown_tail) = chat_view_shown_newest_and_short(view)
   let slot = self.chat_open_slot_for(st, th)
   slot.view_rendered = true
   slot.view_shown_newest = shown_newest
   slot.view_short = short
+  slot.view_tail = shown_tail
   slot.view_initial_unread_candidate = match base_codec::json_get(view, "unreadLine") {
     Some(base_codec::Json::Num(n, _)) => Some(n.to_int())
     _ => None
@@ -526,7 +539,7 @@ pub fn ClientCore::attend_chat_view(
     slot.visit_top = shown_newest
     slot.initial_unread_line = slot.view_initial_unread_candidate
     let out0 = self.apply_slot_agent_started(slot, st, view, false)
-    self.attend_check_due_read(st, th, sess, shown_newest, short)
+    self.attend_check_due_read(st, th, sess, shown_newest, short, shown_tail)
     return out0
   }
   if slot.visit_again {
@@ -601,6 +614,6 @@ pub fn ClientCore::attend_chat_view(
     }
     _ => ()
   }
-  self.attend_check_due_read(st, th, sess, shown_newest, short)
+  self.attend_check_due_read(st, th, sess, shown_newest, short, shown_tail)
   out
 }

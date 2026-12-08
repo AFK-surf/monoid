@@ -92,11 +92,11 @@ test "parity(traces): observer overflow and stalled trace exporter deliver every
 
   // 2. Stalled/full background TraceExportQueue (capacity 1): flush() never blocks and concurrent MCP spans still record.
   let stalled_tx = TraceExportQueue::new(1)
-  debug_assert(stalled_tx.try_push("[]", 0L), "fill trace export queue")
+  debug_assert(stalled_tx.try_push("[]", 0, 0L), "fill trace export queue")
   tr.spans.clear()
   tr.export_to(fn(batch : Array[base_codec::Json]) -> Result[Unit, String] {
     let spans_json = base_codec::json_stringify(base_codec::json_arr(batch))
-    if stalled_tx.try_push(spans_json, 1000L) { Ok(()) } else { Err("trace export queue full") }
+    if stalled_tx.try_push(spans_json, batch.length(), 1000L) { Ok(()) } else { Err("trace export queue full") }
   })
   let sp1 = match tr.start_root() { Some(s) => s; None => panic("sp1") }
   host_mesh::record_mcp_tool_span(Some(tr), Some(sp1), "chat_post", "claude", true)

@@ -480,7 +480,10 @@ fn ClientCore::call_notify_set(self : ClientCore, req : protocol::CoreRequest, i
   match self.save_device_notify {
     Some(save) => {
       self.device_notify = Some(persist_j)
-      save(persist_j)
+      // (the device's record written once, by the core that answers the device: the others told the same call hold it)
+      if self.answers_device() {
+        save(persist_j)
+      }
     }
     None => ()
   }
@@ -493,7 +496,9 @@ fn ClientCore::call_notify_set(self : ClientCore, req : protocol::CoreRequest, i
     Some(base_codec::Json::Bool(false)) => true
     _ => false
   }
-  if off && self.asks.host.is_some() {
+  // (the device's push registration is the device's: let go of and given again by the core that answers the device,
+  // once for every account, `push_registered_k`)
+  if off && self.asks.host.is_some() && self.answers_device() {
     self.push_unregister_k(fn() -> Unit { self.reply_later(self.notify_set_answer(id)) })
     return None
   }
@@ -504,13 +509,13 @@ fn ClientCore::call_notify_set(self : ClientCore, req : protocol::CoreRequest, i
       _ => shows_moved = true
     }
   }
-  if shows_moved && self.notify_on {
+  if shows_moved && self.notify_on && self.answers_device() {
     self.push_registered_k(fn(_r : Result[Unit, protocol::CoreError]) -> Unit { () })
   }
   Some(self.notify_set_answer(id))
 }
 
-/// What `notify.set` answers: the `notify` topic's value as given.
+/// What `notify.set` answers: the `notify` topic's value as given, every account's (`notify_of_all`).
 fn ClientCore::notify_set_answer(self : ClientCore, id : Int64) -> protocol::CoreEvent {
   match views::project_notify(
     self.db,
@@ -520,7 +525,7 @@ fn ClientCore::notify_set_answer(self : ClientCore, id : Int64) -> protocol::Cor
     allow_workspace=Some(fn(w : String) -> Bool { self.can_read_workspace(w) }),
     as_given=true,
   ) {
-    sql::SqlResult::Ok(j) => protocol::CoreEvent::Ok(id, j, None)
+    sql::SqlResult::Ok(j) => protocol::CoreEvent::Ok(id, self.notify_of_all(j), None)
     sql::SqlResult::Err(e) => protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() })
   }
 }

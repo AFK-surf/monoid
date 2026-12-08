@@ -177,3 +177,97 @@ test "core-flows: phone lending uses the station mesh offer and carries reverse 
   let _ = phone_shell_take(h, "istream.reset", 7109)
   runtime_integration_must(emitted("\"id\":406,\"error\":{") == 1, "the stopped grant call settles once")
 }
+
+fn phone_pending(h : Harness) -> String {
+  let out : Array[String] = []
+  for c in h.held {
+    if !c.taken {
+      out.push(c.op + base_codec::json_stringify(c.args))
+    }
+  }
+  out.join(" | ")
+}
+
+test "core-flows: the same station offered anew on another port keeps its tunnels, says no old port refused, and an earlier offer's end leaves it offered" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  read_me(h, sess)
+  answer_me(h, [IT_WS1])
+  answer_workspace(h, IT_WS1, [IT_ST1])
+  let st = IT_WS1 + "/" + IT_ST1
+  let config = sync::MeshStationConfig::new(IT_WS1, IT_ST1, ["https://relay.example"], fn(_ws : String, _again : Bool, _proof : sync::EndpointClaim, ready : (effect::Exit[String]) -> Unit) -> Unit {
+    ready(effect::Exit::Succeeded("credential-for-example"))
+  }, link_scope=IT_WS1)
+  let (transport, _) = sync::shell_mesh_transport(h.sh, config)
+  sess.mesh_transports.set(st, transport)
+  wire_adb_lending(sess)
+  send(h, sess, #|{"id":501,"call":"client.device","params":{"app":"android","build":"1"}}
+  )
+  send(h, sess, "{\"id\":502,\"call\":\"adb.share\",\"params\":{\"station\":\"" + st + "\",\"connect\":41234}}")
+  pr_answer_store_and_binds(h)
+  let connection = adb_pair_host_request(h, "iroh.connect")
+  phone_shell_handle(h, connection, 7001)
+  phone_shell_handle(h, phone_shell_take(h, "conn.openBi", 7001), 7101)
+  phone_shell_reply(h, phone_shell_take(h, "istream.write", 7101), base_codec::json_obj([]))
+  phone_shell_reply(h, phone_shell_take(h, "istream.read", 7101), base_codec::json_obj([]), bytes=Some("{\"ok\":true}\n".to_bytes()))
+  phone_shell_handle(h, phone_shell_take(h, "conn.openBi", 7001), 7102)
+  phone_shell_reply(h, phone_shell_take(h, "istream.write", 7102), base_codec::json_obj([]))
+  phone_shell_reply(h, phone_shell_take(h, "istream.finish", 7102), base_codec::json_obj([]))
+  phone_shell_reply(h, phone_shell_take(h, "istream.read", 7102), base_codec::json_obj([]), bytes=Some("{\"status\":200,\"headers\":{}}\n{\"adb\":\"connected\"}\n".to_bytes()))
+  send(h, sess, #|{"id":503,"subscribe":{"topic":"adbShare"}}
+  )
+  // a tunnel to 41234 finds nothing listening: that port said refused
+  phone_shell_handle(h, phone_shell_take(h, "conn.acceptBi", 7001), 7104)
+  phone_shell_reply(h, phone_shell_take(h, "istream.read", 7104), base_codec::json_obj([]), bytes=Some("{\"tunnel\":\"connect\"}\n".to_bytes()))
+  let hold = adb_pair_host_request(h, "adb.hold")
+  h.sh.refuse(hold.id, "connection refused")
+  let _ = h.rt.run_ready()
+  let _ = drain_and_emit(sess)
+  let refused = emitted_view(503L)
+  runtime_integration_must(base_codec::json_get(refused, "refusedPort") is Some(base_codec::Json::Num(_, _)), "41234 refused: " + base_codec::json_stringify(refused) + " pending " + phone_pending(h))
+  // offered anew on another port: the same lending, its refusal of the old port not said of the new one
+  send(h, sess, "{\"id\":504,\"call\":\"adb.share\",\"params\":{\"station\":\"" + st + "\",\"connect\":41299}}")
+  let _ = drain_and_emit(sess)
+  phone_shell_handle(h, phone_shell_take(h, "conn.openBi", 7001), 7110)
+  let offer = phone_shell_take(h, "istream.write", 7110)
+  runtime_integration_must(phone_shell_bytes(offer).contains("\"connect\":41299"), "offered on the new port")
+  phone_shell_reply(h, offer, base_codec::json_obj([]))
+  phone_shell_reply(h, phone_shell_take(h, "istream.finish", 7110), base_codec::json_obj([]))
+  phone_shell_reply(h, phone_shell_take(h, "istream.read", 7110), base_codec::json_obj([]), bytes=Some("{\"status\":200,\"headers\":{}}\n{\"adb\":\"connected\"}\n".to_bytes()))
+  // (the earlier offer's stream saying something late, then ending: none of it said of the new offer)
+  for c in h.held {
+    if !c.taken && c.op == "istream.read" && base_codec::json_stringify(c.args).contains("\"id\":7102") {
+      c.taken = true
+      phone_shell_reply(h, c, base_codec::json_obj([]), bytes=Some("{\"adb\":\"unpaired\"}\n".to_bytes()))
+    }
+  }
+  for c in h.held {
+    if !c.taken && c.op == "istream.read" && base_codec::json_stringify(c.args).contains("\"id\":7102") {
+      c.taken = true
+      phone_shell_reply(h, c, base_codec::json_obj([]))
+    }
+  }
+  let _ = drain_and_emit(sess)
+  let now = emitted_view(503L)
+  runtime_integration_must(base_codec::json_get(now, "refusedPort").is_none(), "no old port said refused: " + base_codec::json_stringify(now))
+  runtime_integration_must(base_codec::json_get(now, "phase") is Some(base_codec::Json::Str("offered")), "still offered: " + base_codec::json_stringify(now))
+  runtime_integration_must(base_codec::json_get(now, "adb") is Some(base_codec::Json::Str("connected")), "the new offer's state: " + base_codec::json_stringify(now))
+  runtime_integration_must(proto_int_rt(now, "connectPort") == Some(41299), "its new port: " + base_codec::json_stringify(now))
+  // back to the first port: its old refusal not said again, it is tried anew
+  send(h, sess, "{\"id\":505,\"call\":\"adb.share\",\"params\":{\"station\":\"" + st + "\",\"connect\":41234}}")
+  let _ = drain_and_emit(sess)
+  phone_shell_handle(h, phone_shell_take(h, "conn.openBi", 7001), 7111)
+  phone_shell_reply(h, phone_shell_take(h, "istream.write", 7111), base_codec::json_obj([]))
+  phone_shell_reply(h, phone_shell_take(h, "istream.finish", 7111), base_codec::json_obj([]))
+  phone_shell_reply(h, phone_shell_take(h, "istream.read", 7111), base_codec::json_obj([]), bytes=Some("{\"status\":200,\"headers\":{}}\n{\"adb\":\"connected\"}\n".to_bytes()))
+  let _ = drain_and_emit(sess)
+  let back = emitted_view(503L)
+  runtime_integration_must(proto_int_rt(back, "connectPort") == Some(41234) && base_codec::json_get(back, "refusedPort").is_none(), "A again, not said refused: " + base_codec::json_stringify(back))
+}
+
+fn proto_int_rt(j : base_codec::Json, k : String) -> Option[Int] {
+  match base_codec::json_get(j, k) {
+    Some(base_codec::Json::Num(n, _)) => Some(n.to_int())
+    _ => None
+  }
+}

@@ -5,7 +5,7 @@ import "sqlite_ffi"
 pub fn card_outbox_ddl() -> String {
   "CREATE TABLE IF NOT EXISTS card_outbox_meta(id INTEGER PRIMARY KEY CHECK(id=1),version INTEGER NOT NULL,next_id INTEGER NOT NULL) WITHOUT ROWID;" +
   "INSERT OR IGNORE INTO card_outbox_meta VALUES(1,1,0);" +
-  "CREATE TABLE IF NOT EXISTS card_outbox(thread INTEGER NOT NULL,ts TEXT NOT NULL,id INTEGER NOT NULL,agent TEXT NOT NULL,field TEXT NOT NULL CHECK(field IN ('adb','password','rig','signin','vault')),close_card INTEGER NOT NULL CHECK(close_card IN (0,1)),outcome TEXT NOT NULL,PRIMARY KEY(thread,ts,id)) WITHOUT ROWID;" +
+  "CREATE TABLE IF NOT EXISTS card_outbox(thread INTEGER NOT NULL,ts TEXT NOT NULL,id INTEGER NOT NULL,agent TEXT NOT NULL,field TEXT NOT NULL CHECK(field IN ('adb','password','plugin','rig','signin','vault')),close_card INTEGER NOT NULL CHECK(close_card IN (0,1)),outcome TEXT NOT NULL,PRIMARY KEY(thread,ts,id)) WITHOUT ROWID;" +
   "CREATE TABLE IF NOT EXISTS card_outbox_head(id INTEGER PRIMARY KEY,thread INTEGER NOT NULL,ts TEXT NOT NULL);"
 }
 
@@ -511,6 +511,7 @@ fn select_latest_session_thread(db : sqlite_ffi::Db, session_key : String) -> Op
     ]
   }
   for sql in candidates {
+    if sql.contains("ORDER BY (SELECT d.rowid FROM deliveries") { adb_record_slow_latest_read() }
     match db.prepare(sql) {
       Ok(stmt) => {
         let _ = stmt.bind_text(1, session_key)

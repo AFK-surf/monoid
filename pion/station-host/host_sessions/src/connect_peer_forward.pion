@@ -380,17 +380,20 @@ fn maybe_forward_connect_inbound(
   groups : Option[host_connects::GroupBridge] = None,
   local_override : Option[PendingInboundItem] = None,
 ) -> ConnectInboundRoute {
-  if ev.kind != "slack" && ev.kind != "feishu" && ev.kind != "group" && ev.kind != "slack-edit" && ev.kind != "slack-login-code" && ev.kind != "group-stop" && ev.kind != "slack-stop" { return ConnectInboundRoute::Local }
+  if ev.kind != "slack" && ev.kind != "feishu" && ev.kind != "group" && ev.kind != "slack-edit" && ev.kind != "slack-login-code" && ev.kind != "group-stop" && ev.kind != "slack-stop" && ev.kind != "plugin" { return ConnectInboundRoute::Local }
   let home_ws = home_workspace(w, data)
   let home_str = home_ws.unwrap_or("")
   let here = field(remoting.cloud_state(), "station")
   let ws = if ev.workspace != "" { ev.workspace } else { home_str }
   maybe_broadcast_connect_bots(data, here, home_ws, remoting, connects, plane, connect_pool, stop, ws)
-  let is_message = ev.kind == "slack" || ev.kind == "feishu" || ev.kind == "group"
+  // (a connect plugin's thread on another station: plugin_connect_peer.pion)
+  let plugin = if ev.kind == "plugin" { plugin_of_connect(ev.connect_id) } else { None }
+  let route_id = match plugin { Some(id) => host_upkeep::plugin_route_id(ws, id); None => ev.connect_id }
+  let is_message = ev.kind == "slack" || ev.kind == "feishu" || ev.kind == "group" || ev.kind == "plugin"
   if is_message && is_told_bot_notice(remoting.told_bots, ev.author, ev.text) {
     return ConnectInboundRoute::Handled
   }
-  let entry = match local_connect_entry(data, ev.connect_id) {
+  let entry = match (match plugin { Some(id) => Some(plugin_route_entry(ws, id)); None => local_connect_entry(data, ev.connect_id) }) {
     Some(c) if connect_is_routed(c) => c
     _ => return ConnectInboundRoute::Local
   }
@@ -399,7 +402,7 @@ fn maybe_forward_connect_inbound(
     Some(item) => item
     None => PendingInboundItem::Direct(ev, on_done)
   }
-  let rkey = thread_route_key(ev.connect_id, ev.channel, ev.thread_ts)
+  let rkey = thread_route_key(route_id, ev.channel, ev.thread_ts)
   // Fast check: if another route/pin for this exact (connect, channel, thread) is already in flight,
   // queue this event in FIFO order until it settles (Node workspace.ts:1053 inTurn).
   let mut queued_behind = false
@@ -414,16 +417,17 @@ fn maybe_forward_connect_inbound(
   })
   if queued_behind { return ConnectInboundRoute::Handled }
 
-  let target = match db.first(
+  let (target, routed_ts) = match (plugin, db.first(
     "SELECT station FROM connect_threads WHERE connect=?1 AND channel=?2 AND thread_ts=?3 LIMIT 1",
     [
       base_codec::json_str(ev.connect_id),
       base_codec::json_str(ev.channel),
       base_codec::json_str(ev.thread_ts),
     ],
-  ) {
-    Ok(Some(r)) => text_column(r, "station")
-    _ => ""
+  )) {
+    (Some(id), _) => plugin_thread_station(db, ws, id, ev)
+    (None, Ok(Some(r))) => (text_column(r, "station"), ev.thread_ts)
+    _ => ("", ev.thread_ts)
   }
   let raw_allow = connect_allowlist_of(entry)
   let needs_existing_route = target != "" && target != here
@@ -455,6 +459,19 @@ fn maybe_forward_connect_inbound(
   let req = build_forward_connect_event(here, ws, entry, bot_id, ev, quoted=quoted, quoted_text=quoted_text, quoted_files_json=quoted_files_json)
   match owner_box {
     Some(box) => {
+      // (read only where a fresh chat may be placed: a brand-new thread, or one whose station left. A store that cannot
+      // be read never places a chat as though no policy stood: the policy last read stands, and with none read the
+      // message is not routed)
+      let places = needs_fresh_route || (needs_existing_route && is_message && ev.is_mention)
+      let policy = if places {
+        match sched_policy_standing(db, ws) {
+          Ok(p) => p
+          Err(e) => {
+            io_eprintln(w, "connect.event route dropped for connect " + ev.connect_id + ": " + e)
+            return ConnectInboundRoute::ForwardFailed
+          }
+        }
+      } else { SchedPolicy::none() }
       if !thread_route_try_enter(rkey, local_item) {
         return ConnectInboundRoute::Handled
       }
@@ -466,7 +483,7 @@ fn maybe_forward_connect_inbound(
         home_ws: home_str,
         here,
         ws,
-        connect_id: ev.connect_id,
+        connect_id: route_id,
         kind: entry.kind,
         existing_target: if needs_existing_route { target } else { "" },
         is_message,
@@ -474,11 +491,18 @@ fn maybe_forward_connect_inbound(
         auto_mode: entry.starts_on_auto,
         raw_allow,
         route_key: rkey,
+        routed_ts,
         request: req,
         local_item,
         ev,
         on_done,
         groups,
+        policy,
+        // (a connect that binds no runtime runs Claude Code, as its chats are made: model_tiers.pion `inbound_run`)
+        runtime: if ev.explicit_runtime != "" { ev.explicit_runtime } else if entry.bind_runtime != "" { entry.bind_runtime } else { "claude" },
+        model: if ev.explicit_model != "" { ev.explicit_model } else { field(entry.bind_json, "model") },
+        here_refused: "",
+        plugins: remoting.plugins,
       }))
       if route is ForwardFailed {
         let _ = thread_route_finish(rkey)
@@ -721,7 +745,8 @@ fn fail_pending_item_callback(w : World, pool : WaitPool, item : PendingInboundI
 
 /// Core settlement state machine shared by `settle_connect_route_in_actor` and unit tests:
 /// persists or clears `connect_threads`, fails closed without replaying locally if the pin write fails,
-/// otherwise delivers the settled local item and replays queued same-thread events in FIFO order.
+/// otherwise delivers the settled local item and replays queued same-thread events in FIFO order, unless the item
+/// is routed again (a chat the scheduling policy placed here that this station then has no account for).
 fn settle_connect_route_core(
   db : sql_db::Db,
   route_key : String,
@@ -731,7 +756,8 @@ fn settle_connect_route_core(
   pin_st : String,
   drop_old : Bool,
   on_err : (String) -> Unit,
-  on_local : (PendingInboundItem) -> Unit,
+  // (true: the item is being routed again, so the thread's turn is not over and what waits behind it keeps waiting)
+  on_local : (PendingInboundItem) -> Bool,
   on_replay : (PendingInboundItem) -> Unit,
   on_fail : (PendingInboundItem) -> Unit,
 ) -> Unit {
@@ -763,7 +789,7 @@ fn settle_connect_route_core(
     }
   }
   match take_settled_local_item(route_key) {
-    Some(item) => on_local(item)
+    Some(item) => if on_local(item) { return }
     None => ()
   }
   let queued = thread_route_finish(route_key)
@@ -795,6 +821,8 @@ fn settle_connect_route_in_actor(
   let notify_delivered = fn() -> Unit {
     match on_delivered { Some(f) => f(w); None => () }
   }
+  // (the job that placed the chat here by the scheduling policy, where one did: connect_peer_sched.pion)
+  let placed = take_settled_local_job(route_key)
   settle_connect_route_core(
     db,
     route_key,
@@ -804,12 +832,20 @@ fn settle_connect_route_in_actor(
     pin_st,
     drop_old,
     fn(msg : String) -> Unit { io_eprintln(w, msg) },
-    fn(item : PendingInboundItem) -> Unit {
+    fn(item : PendingInboundItem) -> Bool {
       match item {
         PendingInboundItem::Direct(ev, cb) => {
           let is_feishu_card = ev.kind == "feishu" && ev.message_ts.starts_with("card-")
           let card_ts = ev.message_ts
-          let delivered = handle_connect_inbound(Some(w), db, owner, ev)
+          let refused : Array[String] = []
+          let delivered = handle_connect_inbound(Some(w), db, owner, ev, refusal=Some(refused))
+          if refused.length() > 0 {
+            if connect_placed_again(connect_pool, waits, placed, refused[0]) {
+              io_eprintln(w, "connect.event: this station, where the scheduling policy placed connect " + ev.connect_id + "'s fresh chat, has no account for it; asking the policy again: " + refused[0])
+              return true
+            }
+            connect_refused_told(owner, home_workspace(w, data), ev, refused[0])
+          }
           match cb {
             Some(f) => f(w, delivered)
             None => if is_feishu_card { host_connects::feishu_card_delivery_done(card_ts, delivered) }
@@ -820,10 +856,18 @@ fn settle_connect_route_in_actor(
           handle_slack_login_code_local(db, remoting, connect_pool, slc)
         }
         PendingInboundItem::Group(gl) => {
-          match handle_group_inbound_message(w, db, data, gl.connect_id, gl.cws, gl.server, gl.key_hex, gl.space, gl.topic, gl.ts, gl.author, gl.text, gl.addressed, gl.files_j, gl.quoted, gl.q_text, gl.q_files_j, gl.brt, gl.bprof) {
-            Ok(true) => notify_delivered()
-            Ok(false) => ()
-            Err(e) => io_eprintln(w, e)
+          let made : Array[String] = []
+          match handle_group_inbound_message(w, db, data, gl.connect_id, gl.cws, gl.server, gl.key_hex, gl.space, gl.topic, gl.ts, gl.author, gl.text, gl.addressed, gl.files_j, gl.quoted, gl.q_text, gl.q_files_j, gl.brt, gl.bprof, account=Some(connect_account_of(w, db, owner)), made~) {
+            Ok(true) => {
+              for k in made { chat_made(owner, k, clock_now_ms(w)) }
+              notify_delivered()
+            }
+            Ok(false) => { for k in made { chat_made(owner, k, clock_now_ms(w)) } }
+            Err(e) => {
+              if e.starts_with(CONNECT_REFUSED) && connect_placed_again(connect_pool, waits, placed, e) { return true }
+              io_eprintln(w, e)
+              group_refused_told(owner, home_workspace(w, data), gl, e)
+            }
           }
         }
         PendingInboundItem::GroupEdit(ge) => {
@@ -839,6 +883,7 @@ fn settle_connect_route_in_actor(
           }
         }
       }
+      false
     },
     fn(item : PendingInboundItem) -> Unit {
       match item {

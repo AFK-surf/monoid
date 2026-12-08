@@ -12,6 +12,7 @@ is `params_ignored`."""
 
 from __future__ import annotations
 
+import functools
 import re
 from pathlib import Path
 from typing import Any
@@ -82,33 +83,42 @@ def schema_params(schema: str) -> list[str] | None:
     return None
 
 
+@functools.lru_cache(maxsize=2048)
+def _parse_node_tools_file(source: str, raw: str) -> tuple[tuple[str, str, tuple[str, ...], bool], ...]:
+    if "inputSchema" not in raw:
+        return ()
+    text = blank_comments(raw, ts=True)
+    consts = {m.group(1): m.end() - 1 for m in re.finditer(r"\bconst\s+([A-Za-z_]\w*)\s*(?::[^=]+)?=\s*\{", text)}
+    out: list[tuple[str, str, tuple[str, ...], bool]] = []
+    for m in _TOOL_NAME.finditer(text):
+        name = m.group(1)
+        span = _object_at(text, m.start(1))
+        if span is None:
+            continue
+        obj = text[span[0]:span[1]]
+        sm = re.search(r"\binputSchema\s*:\s*", obj)
+        if not sm:
+            continue
+        at = sm.end()
+        if obj[at:at + 1] == "{":
+            schema = obj[at:match_close(obj, at, ts=True)]
+        else:
+            im = re.match(r"([A-Za-z_]\w*)", obj[at:])
+            if not im or im.group(1) not in consts:
+                continue
+            b = consts[im.group(1)]
+            schema = text[b:match_close(text, b, ts=True)]
+        params = schema_params(schema)
+        out.append((name, source, tuple(params) if params is not None else (), params is not None))
+    return tuple(out)
+
+
 def node_tools_of(files: list[tuple[str, str]]) -> list[dict[str, Any]]:
     tools: dict[str, dict[str, Any]] = {}
     for source, raw in files:
-        if "inputSchema" not in raw:
-            continue
-        text = blank_comments(raw, ts=True)
-        consts = {m.group(1): m.end() - 1 for m in re.finditer(r"\bconst\s+([A-Za-z_]\w*)\s*(?::[^=]+)?=\s*\{", text)}
-        for m in _TOOL_NAME.finditer(text):
-            name = m.group(1)
-            span = _object_at(text, m.start(1))
-            if span is None:
-                continue
-            obj = text[span[0]:span[1]]
-            sm = re.search(r"\binputSchema\s*:\s*", obj)
-            if not sm or name in tools:
-                continue
-            at = sm.end()
-            if obj[at:at + 1] == "{":
-                schema = obj[at:match_close(obj, at, ts=True)]
-            else:
-                im = re.match(r"([A-Za-z_]\w*)", obj[at:])
-                if not im or im.group(1) not in consts:
-                    continue
-                b = consts[im.group(1)]
-                schema = text[b:match_close(text, b, ts=True)]
-            params = schema_params(schema)
-            tools[name] = {"name": name, "source": source, "params": params or [], "schema_has_properties": params is not None}
+        for name, src, params, has_props in _parse_node_tools_file(source, raw):
+            if name not in tools:
+                tools[name] = {"name": name, "source": src, "params": list(params), "schema_has_properties": has_props}
     return sorted(tools.values(), key=lambda t: t["name"])
 
 
@@ -248,6 +258,67 @@ def _fn_typed_params(sig: str) -> list[tuple[str, str]]:
     return out
 
 
+@functools.lru_cache(maxsize=2048)
+def _parse_handler_file(
+    relp: str, raw: str
+) -> tuple[
+    tuple[tuple[str, str, str], ...],
+    tuple[tuple[str, tuple[str, ...]], ...],
+    tuple[tuple[str, str], ...],
+    tuple[tuple[str, str, str, str, tuple[tuple[str, str], ...]], ...],
+    tuple[tuple[str, str, str], ...],
+    tuple[tuple[str, str, str, str], ...],
+]:
+    sf: list[tuple[str, str, str]] = []
+    for sm in re.finditer(r"(?m)^(?:pub(?:\([^)]*\))?\s+)?struct\s+([A-Z]\w*)\s*\{", raw):
+        sname = sm.group(1)
+        sb = sm.end() - 1
+        sbody = raw[sb + 1:match_close(raw, sb) - 1]
+        for fm in re.finditer(r"(?m)^\s*(?:pub\s+)?(?:mut\s+)?([a-z_]\w*)\s*:\s*(?:Option\[)?(?:[a-z_]\w*::)?([A-Z]\w*)", sbody):
+            sf.append((sname, fm.group(1), fm.group(2)))
+    ev: list[tuple[str, tuple[str, ...]]] = []
+    for em in re.finditer(r"(?m)^(?:pub(?:\([^)]*\))?\s+)?enum\s+[A-Z]\w*\s*\{", raw):
+        eb = em.end() - 1
+        ebody = raw[eb + 1:match_close(raw, eb) - 1]
+        for vm in re.finditer(r"(?m)^\s*([A-Z]\w*)\(([^)\n]+)\)", ebody):
+            vtypes = tuple(part.strip().split("::")[-1].split("[", 1)[0] for part in vm.group(2).split(","))
+            ev.append((vm.group(1), vtypes))
+    ca: list[tuple[str, str]] = []
+    for cm in re.finditer(r"(?m)^(?:pub\s+)?let\s+([A-Z_][A-Z0-9_]*)\s*(?::[^=\n]+)?=\s*\[", raw):
+        cb = cm.end() - 1
+        ca.append((cm.group(1), raw[cb:match_close(raw, cb)]))
+    fns: list[tuple[str, str, str, str, tuple[tuple[str, str], ...]]] = []
+    for fn in pion_functions(relp, raw):
+        owner = fn.name.split("::", 1)[0] if "::" in fn.name else ""
+        tparams = tuple(_fn_typed_params(fn.sig))
+        fns.append((owner, fn.name, fn.short, fn.body, tparams))
+    pa: list[tuple[str, str, str]] = []
+    if Path(relp).name == "pool.pion":
+        for m in re.finditer(r"(?m)^\s*Some\((\w+)\(([^)]*)\)\)\s*=>\s*(.+)$", raw):
+            pa.append((m.group(1), m.group(2).strip(), m.group(3)))
+    aa: list[tuple[str, str, str, str]] = []
+    for m in re.finditer(r"\bmatch\s+([^{]+)\{", raw):
+        b = m.end() - 1
+        end = match_close(raw, b)
+        for pat, _guard, body, _off in _arms(raw[b + 1:end - 1]):
+            for vm in re.finditer(r"(?:(\w+)::)?([A-Z]\w*)\s*\(", pat):
+                enum_n, var_n = vm.group(1) or "", vm.group(2)
+                if var_n in ("Some", "Ok", "Err"):
+                    continue
+                aa.append((enum_n, var_n, pat, body))
+    return (tuple(sf), tuple(ev), tuple(ca), tuple(fns), tuple(pa), tuple(aa))
+
+
+@functools.lru_cache(maxsize=256)
+def _parse_codec_fields_file(relp: str, raw: str) -> tuple[tuple[str, frozenset[str]], ...]:
+    out: list[tuple[str, frozenset[str]]] = []
+    for fn in pion_functions(relp, raw):
+        if fn.name.endswith("::_from_json_at"):
+            tname = fn.name.split("::", 1)[0]
+            out.append((tname, frozenset(re.findall(r'json_(?:obj_)?get\(\s*\w+\s*,\s*"([A-Za-z0-9_]+)"\s*\)', fn.body))))
+    return tuple(out)
+
+
 def _handler_index(repo: Path, overrides: dict[str, str] | None = None) -> dict[str, Any]:
     dirs = [
         "pion/station-host/host_sessions/src", "pion/station-host/host_vault/src", "pion/station-host/host_passwords/src",
@@ -266,7 +337,7 @@ def _handler_index(repo: Path, overrides: dict[str, str] | None = None) -> dict[
     enum_variants: dict[str, list[str]] = {}
     const_arrays: dict[str, str] = {}
     pool_arms: dict[str, tuple[str, str]] = {}
-    actor_arms: dict[tuple[str, str], list[tuple[str, str]]] = {}
+    actor_arms: dict[tuple[str, str], list[tuple[str, str, str]]] = {}
     all_bodies: list[str] = []
     for d in dirs:
         for p in walk_files(repo / d, (".pion",)):
@@ -275,47 +346,30 @@ def _handler_index(repo: Path, overrides: dict[str, str] | None = None) -> dict[
             relp = rel(repo, p)
             raw = overrides.get(relp, read_text(p))
             pkg = _pkg_of(relp)
-            for sm in re.finditer(r"(?m)^(?:pub(?:\([^)]*\))?\s+)?struct\s+([A-Z]\w*)\s*\{", raw):
-                sname = sm.group(1)
-                sb = sm.end() - 1
-                sbody = raw[sb + 1:match_close(raw, sb) - 1]
-                for fm in re.finditer(r"(?m)^\s*(?:pub\s+)?(?:mut\s+)?([a-z_]\w*)\s*:\s*(?:Option\[)?(?:[a-z_]\w*::)?([A-Z]\w*)", sbody):
-                    struct_fields[(sname, fm.group(1))] = fm.group(2)
-            for em in re.finditer(r"(?m)^(?:pub(?:\([^)]*\))?\s+)?enum\s+[A-Z]\w*\s*\{", raw):
-                eb = em.end() - 1
-                ebody = raw[eb + 1:match_close(raw, eb) - 1]
-                for vm in re.finditer(r"(?m)^\s*([A-Z]\w*)\(([^)\n]+)\)", ebody):
-                    vtypes = [part.strip().split("::")[-1].split("[", 1)[0] for part in vm.group(2).split(",")]
-                    enum_variants[vm.group(1)] = vtypes
-            for cm in re.finditer(r"(?m)^(?:pub\s+)?let\s+([A-Z_][A-Z0-9_]*)\s*(?::[^=\n]+)?=\s*\[", raw):
-                cb = cm.end() - 1
-                const_arrays[cm.group(1)] = raw[cb:match_close(raw, cb)]
-            for fn in pion_functions(relp, raw):
-                owner = fn.name.split("::", 1)[0] if "::" in fn.name else ""
-                tparams = _fn_typed_params(fn.sig)
-                entry = (pkg, owner, fn.name, fn.body, tparams)
-                qidx[fn.name] = (pkg, owner, fn.body, tparams)
-                all_bodies.append(fn.body)
-                if fn.short not in _NOISE_CALLS:
+            sf, ev, ca, fns, pa, aa = _parse_handler_file(relp, raw)
+            for sname, fname, ftype in sf:
+                struct_fields[(sname, fname)] = ftype
+            for vname, vtypes in ev:
+                enum_variants[vname] = list(vtypes)
+            for cname, cbody in ca:
+                const_arrays[cname] = cbody
+            for owner, fname, fshort, fbody, tparams_t in fns:
+                tparams = list(tparams_t)
+                entry = (pkg, owner, fname, fbody, tparams)
+                qidx[fname] = (pkg, owner, fbody, tparams)
+                all_bodies.append(fbody)
+                if fshort not in _NOISE_CALLS:
                     if owner:
-                        meth_by_pkg.setdefault((pkg, fn.short), []).append(entry)
-                        meth_global.setdefault(fn.short, []).append(entry)
+                        meth_by_pkg.setdefault((pkg, fshort), []).append(entry)
+                        meth_global.setdefault(fshort, []).append(entry)
                     else:
-                        free_by_pkg.setdefault((pkg, fn.short), []).append(entry)
-            if p.name == "pool.pion":
-                for m in re.finditer(r"(?m)^\s*Some\((\w+)\(([^)]*)\)\)\s*=>\s*(.+)$", raw):
-                    pool_arms[m.group(1)] = (m.group(2).strip(), m.group(3))
-            for m in re.finditer(r"\bmatch\s+([^{]+)\{", raw):
-                b = m.end() - 1
-                end = match_close(raw, b)
-                for pat, _guard, body, _off in _arms(raw[b + 1:end - 1]):
-                    for vm in re.finditer(r"(?:(\w+)::)?([A-Z]\w*)\s*\(", pat):
-                        enum_n, var_n = vm.group(1) or "", vm.group(2)
-                        if var_n in ("Some", "Ok", "Err"):
-                            continue
-                        actor_arms.setdefault((enum_n, var_n), []).append((pkg, pat, body))
-                        if enum_n:
-                            actor_arms.setdefault(("", var_n), []).append((pkg, pat, body))
+                        free_by_pkg.setdefault((pkg, fshort), []).append(entry)
+            for arm_name, bind, rhs in pa:
+                pool_arms[arm_name] = (bind, rhs)
+            for enum_n, var_n, pat, body in aa:
+                actor_arms.setdefault((enum_n, var_n), []).append((pkg, pat, body))
+                if enum_n:
+                    actor_arms.setdefault(("", var_n), []).append((pkg, pat, body))
     codec_fields: dict[str, set[str]] = {}
     for d in ("pion/station-host/host_connects/proto", "pion/station-host/host_devices/proto", "pion/station-host/host_sessions/src"):
         base = repo / d
@@ -324,10 +378,8 @@ def _handler_index(repo: Path, overrides: dict[str, str] | None = None) -> dict[
         for p in walk_files(base, (".pion",)):
             if not p.name.endswith("_codec_gen.pion"):
                 continue
-            for fn in pion_functions(rel(repo, p), read_text(p)):
-                if fn.name.endswith("::_from_json_at"):
-                    tname = fn.name.split("::", 1)[0]
-                    codec_fields[tname] = set(re.findall(r'json_(?:obj_)?get\(\s*\w+\s*,\s*"([A-Za-z0-9_]+)"\s*\)', fn.body))
+            for tname, fset in _parse_codec_fields_file(rel(repo, p), read_text(p)):
+                codec_fields[tname] = set(fset)
     return {
         "free_by_pkg": free_by_pkg, "meth_by_pkg": meth_by_pkg, "meth_global": meth_global,
         "qidx": qidx, "struct_fields": struct_fields, "enum_variants": enum_variants,

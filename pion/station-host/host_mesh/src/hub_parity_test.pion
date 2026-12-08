@@ -41,6 +41,7 @@ fn hp_make_plane(
   store.reached = true
   let fl = FrontLink::new(root + "/front.sock", 99)
   let net = PeerTransport::{
+    ..PeerTransport::new(),
     endpoint: -1L,
     binding: 0L, bind_asked: 0L, bind_late: [],
     accepting: 0L,
@@ -54,6 +55,7 @@ fn hp_make_plane(
     rig_ips: Map::new(),
     relay_sample: RelaySample::new(),
     outside: None,
+    bus: PeerBus::new(),
   }
   let p = Plane::{
     hub: HubRuntime::new(root, root + "/config.json", env_url, store.fs, 0L, dscp_env=None, idle_ms=1000L, on_sleep=on_sleep),
@@ -138,15 +140,26 @@ test "parity(hub-serverless-sleep): wake-on-mailbox-tell spawns later epoch deli
   let fs_a = MemFs::{ files: Map::new() }
   let fs_b = MemFs::{ files: Map::new() }
   let root_b = "/hub-sleep-b"
-  let cursor_path = root_b + "/mesh/hub-cursor.json"
 
   let slept = AtomicInt::new(0)
+  let hub_cfg_json = "{\"url\":\"ws://127.0.0.1/v1/hub/ws\",\"mode\":\"serverless\",\"workspaces\":[\"" + ws + "\"]}"
   let a = hp_make_plane(id_a, ws, peers_json, fs_a, "/hub-sleep-a", "serverless", false, true)
-  let b1 = hp_make_plane(id_b, ws, peers_json, fs_b, root_b, "serverless", false, true, on_sleep=Some(fn() -> Bool { slept.store(42); true }))
-  b1.hub.cursor_path = cursor_path
+  let b1 = hp_make_plane(id_b, ws, peers_json, fs_b, root_b, "serverless", false, true, cloud_hub_json=hub_cfg_json, on_sleep=Some(fn() -> Bool { slept.store(42); true }))
+  b1.hub.handle = None
+  b1.hub.sending = 0L
+  b1.hub.word = ""
+  b1.hub.cursor_path = ""
+  b1.hub.settings = None
+  b1.hub_on_change(1000L, 1000L)
   b1.hub.sleep = hub_sleeping_of("serverless", 1000L)
+  b1.hub.handle = Some(1)
+  b1.hub.sending = 1L
+  b1.hub.announced = [ws]
+  b1.hub.machine.welcomed = true
   b1.inbox.busy_sessions(0, 0, false)
   let old_epoch = b1.hub.machine.cursor.epoch
+  let real_cursor_path = b1.hub.cursor_path
+  hp_must(real_cursor_path != "" && fs_b.files.contains(real_cursor_path), "B1 persisted cursor via production hub_on_change")
 
   // 1) Idle past idle_ms -> B1 sends sleep.req; Hub replies sleep.ok -> B1 persists cursor, disconnects, commits sleep
   b1.hub_answers_tick(1000L, 1000L)
@@ -166,7 +179,7 @@ test "parity(hub-serverless-sleep): wake-on-mailbox-tell spawns later epoch deli
   hp_must(b1.hub.handle.is_none(), "B1 closed connection on sleep.ok")
   hp_must(b1.hub.save_cursor(), "B1 persisted cursor")
 
-  // 2) A tells asleep B -> mailbox queues seq 1, wakes B2 reading persisted cursor with epoch = old + 1
+  // 2) A tells asleep B -> mailbox queues seq 1, replies tell.ok with waking=true; B2 wakes via production hub_on_change cursor load & epoch bump
   let rq_a = ReplyQueue::new(4)
   let msg_req = base_codec::json_obj([
     ("method", base_codec::json_str("session.message")),
@@ -195,16 +208,23 @@ test "parity(hub-serverless-sleep): wake-on-mailbox-tell spawns later epoch deli
     ("waking", base_codec::json_bool(true)),
   ]), 2210L, 1002L)
   let a_ans = match hp_reply_pop(rq_a) { Some(r) => r; None => panic("expected tell.ok reply") }
-  hp_must(match a_ans.result { Ok(pa) => hub_number(decoded(pa.result), "seq") == 1L; Err(_) => false }, "A received queued seq=1")
+  hp_must(match a_ans.result { Ok(pa) => hub_number(decoded(pa.result), "seq") == 1L && (match base_codec::json_get(decoded(pa.result), "waking") { Some(Bool(true)) => true; _ => false }); Err(_) => false }, "A received queued seq=1 and waking=true")
 
-  // Woken B2 loads cursor from disk -> epoch = old_epoch + 1
-  let saved_cursor_text = match fs_b.files.get(cursor_path) { Some(t) => t; None => panic("cursor file missing") }
-  let mut cursor2 = station_mesh::hub_cursor_parse(saved_cursor_text)
-  cursor2.epoch = station_mesh::hub_cursor_next_epoch(cursor2, 0L)
-  hp_must(cursor2.epoch == old_epoch + 1L, "woken B2 epoch == old + 1")
-  let b2 = hp_make_plane(id_b, ws, peers_json, fs_b, root_b, "serverless", false, true)
-  b2.hub.cursor_path = cursor_path
-  b2.hub.machine = station_mesh::HubLinkMachine::new(cursor2)
+  // Woken B2 loads persisted cursor and bumps epoch through production Plane::hub_on_change (hub_link.pion:196-222)
+  let b2 = hp_make_plane(id_b, ws, peers_json, fs_b, root_b, "serverless", false, true, cloud_hub_json=hub_cfg_json)
+  b2.hub.handle = None
+  b2.hub.sending = 0L
+  b2.hub.word = ""
+  b2.hub.cursor_path = ""
+  b2.hub.settings = None
+  b2.hub_on_change(2250L, 1000L)
+  hp_must(b2.hub.cursor_path == real_cursor_path, "B2 resolved same persisted cursor path")
+  hp_must(b2.hub.machine.cursor.epoch == old_epoch + 1L, "woken B2 epoch == old + 1 via production hub_on_change")
+  let persisted_b2 = match fs_b.files.get(real_cursor_path) { Some(t) => station_mesh::hub_cursor_parse(t); None => panic("B2 cursor not persisted") }
+  hp_must(persisted_b2.epoch == old_epoch + 1L, "B2 persisted incremented epoch back to disk")
+  b2.hub.handle = Some(1)
+  b2.hub.sending = 1L
+  b2.hub.announced = [ws]
   b2.hub.machine.welcomed = true
   let b2_srv = hp_add_sink(b2, "session.message")
   b2.hub_peer_frame(base_codec::json_obj([
@@ -464,15 +484,15 @@ test "parity(hub-sync): roster-becomes-current re-announce, two-station CAS memo
   let hub = HssHub::new()
   let mem_a = base_codec::json_obj([("body", base_codec::json_str("- /tmp shared.\n- ccvm small.\n"))])
   let mem_b = base_codec::json_obj([("body", base_codec::json_str("- /tmp shared.\n- UI screenshot.\n"))])
-  let _ = a.hub_state_put_tracked(ws, "memory", "MEMORY.md", mem_a, 2000L, 0L, None, expected_seq=Some(0L))
-  let _ = b.hub_state_put_tracked(ws, "memory", "MEMORY.md", mem_b, 2000L, 0L, None, expected_seq=Some(0L))
+  let _ = a.hub_state_put_tracked(ws, "memory", "MEMORY.md", mem_a, 2000L, 0L, HubPutConfirm::NoConfirm, expected_seq=Some(0L))
+  let _ = b.hub_state_put_tracked(ws, "memory", "MEMORY.md", mem_b, 2000L, 0L, HubPutConfirm::NoConfirm, expected_seq=Some(0L))
   hub.pump([a, b], 2000L, 2000L)
   let mem_key = ws + "\nmemory\nMEMORY.md"
   hp_must(a.hub.state.get(mem_key) == Some(1L), "A won CAS at seq 1")
   hp_must(b.hub.state.get(mem_key) == Some(1L), "B learned currentSeq=1 from state.put.err cas_mismatch")
   // B merges and retries with expectedSeq=1 -> succeeds at seq 2
   let merged = base_codec::json_obj([("body", base_codec::json_str("- /tmp shared.\n- ccvm small.\n- UI screenshot.\n"))])
-  let _ = b.hub_state_put_tracked(ws, "memory", "MEMORY.md", merged, 2010L, 0L, None, expected_seq=Some(1L))
+  let _ = b.hub_state_put_tracked(ws, "memory", "MEMORY.md", merged, 2010L, 0L, HubPutConfirm::NoConfirm, expected_seq=Some(1L))
   hub.pump([a, b], 2010L, 2010L)
   hp_must(a.hub.state.get(mem_key) == Some(2L) && b.hub.state.get(mem_key) == Some(2L), "both converged at seq 2 after CAS retry")
 
@@ -622,4 +642,48 @@ test "parity(hub-configuration): Hub welcome/disconnect bidirectionally switches
   hp_must(p2p_fresh.length() == 1 && p2p_fresh[0] == ws + ":" + id_peer + ":stationMarks.get", "fresh P2P GET dispatched after stale in-flight reply dropped")
 
   st_dir.dir.db.close()
+}
+
+test "parity(hub-transport): oversized hub reply emits explicit size error instead of silent drop and triggers iroh fallback" {
+  let ws = "01HZZZZZZZZZZZZZZZZZZZZZZZ"
+  let id_a = hss_hex_id(31)
+  let id_b = hss_hex_id(32)
+  let peers_json = "[{\"id\":\"" + id_a + "\",\"name\":\"a\"},{\"id\":\"" + id_b + "\",\"name\":\"b\"}]"
+  let fs_a = MemFs::{ files: Map::new() }
+  let fs_b = MemFs::{ files: Map::new() }
+  let a = hp_make_plane(id_a, ws, peers_json, fs_a, "/hub-ov-a", "resident", true, true)
+  let b = hp_make_plane(id_b, ws, peers_json, fs_b, "/hub-ov-b", "resident", true, true)
+  a.net.endpoint = 1L
+  let b_srv = hp_add_sink(b, "sync.manifest")
+  let rq = ReplyQueue::new(4)
+  let req = base_codec::json_obj([("method", base_codec::json_str("sync.manifest")), ("workspace", base_codec::json_str(ws)), ("key", base_codec::json_str("k1"))])
+  a.ask(Some(ws), id_b, req, None, None, Reply::{ queue: rq, token: 77L, wake: 0L }, 100L, 100L)
+  let a_frames = hp_drain_outbox(a)
+  hp_must(a_frames.length() == 1 && hub_text(a_frames[0], "type") == "ask", "A sent Hub ask")
+  let aid = hub_text(a_frames[0], "id")
+  b.hub_peer_frame(base_codec::json_obj([
+    ("type", base_codec::json_str("ask.in")), ("id", base_codec::json_str(aid)),
+    ("workspace", base_codec::json_str(ws)), ("from", base_codec::json_str(id_a)),
+    ("request", req),
+  ]), 105L, 100L)
+  let got = match b_srv.try_take() { Some(r) => r; None => panic("B missed ask.in") }
+  let sb = StringBuilder::new()
+  for _ in 0..<300000 { sb.write_string("x") }
+  hp_must(b.hub_peer_answer(got.token, Ok(PeerAnswer::of(base_codec::json_obj([("blob", base_codec::json_str(sb.to_string()))]), None)), 100L), "B handled oversized answer")
+  let b_frames = hp_drain_outbox(b)
+  hp_must(b_frames.length() == 1 && hub_text(b_frames[0], "type") == "reply", "B emitted explicit error reply instead of dropping silently")
+  let err_msg = hub_text(b_frames[0], "error")
+  hp_must(station_mesh::hub_is_reply_too_large(err_msg), "B error message reports hub size cap: " + err_msg)
+  hp_must(station_common::json_bool_field(b_frames[0], "refused") != Some(true), "oversized reply is not marked refused")
+  // Hub forwards reply.error as ask.err { code: "error", error: err_msg } -> A with fallback=true retries over iroh!
+  a.hub_peer_frame(base_codec::json_obj([
+    ("type", base_codec::json_str("ask.err")), ("id", base_codec::json_str(aid)),
+    ("code", base_codec::json_str("error")), ("error", base_codec::json_str(err_msg)),
+  ]), 110L, 100L)
+  let mut iroh_retry = false
+  for k in a.net.active.keys() {
+    let ex = a.net.active[k]
+    if ex.peer == id_b && ex.method == "sync.manifest" { iroh_retry = true }
+  }
+  hp_must(iroh_retry && hp_reply_pop(rq).is_none(), "A retried sync.manifest over direct iroh on oversized hub reply")
 }

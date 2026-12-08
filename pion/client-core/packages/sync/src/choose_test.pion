@@ -14,16 +14,19 @@ import "store"
 struct ChStation {
   asked : Array[(String, String, String, (effect::Exit[HttpReply]) -> Unit)]
   answered : Array[Bool]
+  /// What each request said in its head, in the order asked.
+  heads : Array[Array[(String, String)]]
 }
 
 fn ChStation::new() -> ChStation {
-  ChStation::{ asked: [], answered: [] }
+  ChStation::{ asked: [], answered: [], heads: [] }
 }
 
 fn ChStation::transport(self : ChStation) -> StationTransport {
   StationTransport::{
-    request_k: fn(m : String, p : String, _h : Array[(String, String)], b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+    request_k: fn(m : String, p : String, h : Array[(String, String)], b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
       self.asked.push((m, p, bytes_to_str(b), k))
+      self.heads.push(h)
       self.answered.push(false)
     },
     stream_k: fn(_p : String, _h : Array[(String, String)], _c : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
@@ -275,8 +278,11 @@ test "newChat: automatic assignment takes the least busy allowlisted station, ne
   ch_must(st1.count("POST", "/sessions") == 0, "nothing asked of Maple")
   // Elm idle too, Oak just used: they alternate rather than pile onto one
   ch_overview(core, "st2", idle)
-  let made = ch_ok(core, 3, "newChat.create", "{\"station\":\"" + ch_st("st3") + "\"}")
-  ch_must(ch_s(made, "station") == ch_st("st3"), "made on Oak")
+  // (made where the workspace's scheduler, asked first, leaves it: cc_choose_place_test.pion)
+  let oak = ChStation::new()
+  core.attach_station_transport(ch_st("st3"), oak.transport(), workspace=CH_WS)
+  let made = cp_create(rt, core, oak, 3, "st3", 200, "{\"ok\":true,\"mode\":\"off\",\"epoch\":0,\"policyHash\":\"\"}")
+  ch_must(ch_text(made, ["ok", "station"]) == ch_st("st3"), "made on Oak")
   ch_must(ch_text(ch_new_chat(core, 4), ["station", "id"]) == "st2", "Elm next, Oak just used")
   // asked for, then the allowlist empty: no station, said so; never Maple in its place
   let _ = ch_ok(core, 6, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"autoStation\":true}")

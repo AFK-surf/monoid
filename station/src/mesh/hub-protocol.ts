@@ -103,6 +103,12 @@ export type WakeFail = { type: "wake.fail"; taskId: string; error: string };
 /// A generic refusal of a frame (a malformed or too large one, `code: "too_large"`).
 export type FrameErr = { type: "error"; id?: string; code: string; error?: string };
 
+/// Whether an `ask.err` message reports that the peer's `reply` exceeded the hub's frame cap
+/// (peers send `{ type: "reply", id, error: "a reply of <N> bytes is past the hub's <M>" }` when their reply
+/// cannot fit on the hub, which older hubs forward with `code: "error"`).
+export const isReplyTooLarge = (error: string | undefined): boolean =>
+  typeof error === "string" && error.startsWith("a reply of ") && error.includes(" bytes is past the hub's ");
+
 // ── client gateway frames (role: "client" <-> Hub <-> station) ──
 
 export type ClientWake = { type: "client.wake"; id: string; workspace: string; station: string; timeoutMs: number };

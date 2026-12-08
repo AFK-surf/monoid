@@ -69,6 +69,7 @@ enum DeviceCommand {
   TouchPhoneGrant(String)
   ThreadChanged(Int64)
   SessionArchived(String, Option[String])
+  ExpirePending(String, String, Bool)
   ReleasePhoneGrants(String, Option[String], Int64, Channel[Result[Int, String]])
   ReaskPhoneGrant(String, String, String, Int64, Channel[Result[String, String]])
   ReleaseDoorTunnel(String, host_runtime::CancelToken)
@@ -128,12 +129,6 @@ enum DeviceCommand {
   RigOutboxEnqueue(String, String, String, String, Channel[Result[Bool, String]])
   RigOutboxAsyncDone(String, String, ImmArray[Int64], ImmArray[RigGrantDeliveryOutcome], Bool)
   RigWorkspaceSnapshot(String, String, Channel[Result[String, String]])
-}
-
-fn own_str(s : String) -> String {
-  let sb = StringBuilder()
-  sb.write_string(s)
-  sb.to_string()
 }
 
 pub fn DevicesService::share_phone(
@@ -603,6 +598,7 @@ fn reject_command(w : World, cmd : DeviceCommand, reason : String) -> Unit {
     DeviceCommand::TouchPhoneGrant(_) => ()
     DeviceCommand::ThreadChanged(_) => ()
     DeviceCommand::SessionArchived(_, _) => ()
+    DeviceCommand::ExpirePending(_, _, _) => ()
     DeviceCommand::ReleasePhoneGrants(_, _, _, reply) => { let _ = reply.send(Err(reason)) }
     DeviceCommand::ReaskPhoneGrant(_, _, _, _, reply) => { let _ = reply.send(Err(reason)) }
     DeviceCommand::ReleaseDoorTunnel(_, _) => ()
@@ -674,6 +670,7 @@ fn run_devices_actor(
   mailbox : host_runtime::Mailbox[DeviceCommand],
   token : host_runtime::CancelToken,
   ready : Channel[Result[Unit, String]],
+  clock : Option[DevicesClock] = None,
 ) -> Unit {
   let store = match DevicesStore::open(cfg.db_path, cfg.home_workspace) {
     Ok(st) => st
@@ -711,17 +708,18 @@ fn run_devices_actor(
   let sends : Map[String, ActiveSend] = Map::new()
   let rigs : Map[String, RigState] = Map::new()
   let rig_tunnels : Map[Int64, ActiveRigTunnel] = Map::new()
-  let rig_mod = make_station_rig_module(w, cfg, rigs, event_subs)
-  let rig_reqs = build_host_rig_requests(store, fn() -> Int64 { clock_now_ms(w) }, [1L])
+  let now_ms_fn = fn() -> Int64 { match clock { Some(c) => c.now(); None => clock_now_ms(w) } }
+  let rig_mod = make_station_rig_module(w, cfg, rigs, event_subs, now_ms_fn=Some(now_ms_fn))
+  let rig_reqs = build_host_rig_requests(store, now_ms_fn, [1L])
   let mut next_id : Int64 = 1L
 
-  if store.card_outcome_heads_count().unwrap_or(0) > 0 { let _ = store.replay_card_outcomes(clock_now_ms(w)) }
+  if store.card_outcome_heads_count().unwrap_or(0) > 0 { let _ = store.replay_card_outcomes(now_ms_fn()) }
   let _ = ready.send(Ok(()))
   scope(w, fn(s : Scope) -> Unit {
     let phone_displays = make_actor_phone_displays(w, s, cfg, store, event_subs, mailbox, token)
     let mut has_active_tunnels = false
     while !host_runtime::cancelled(token) {
-      let wall = clock_now_ms(w)
+      let wall = now_ms_fn()
       let rig_wait = next_rig_expiry_wait_ms(rigs, rig_tunnels, wall)
       let phone_wait = if has_active_tunnels { 250 } else { 1000 }
       let cap = if rig_wait < phone_wait { rig_wait } else { phone_wait }
@@ -743,7 +741,7 @@ fn run_devices_actor(
                 None => break
                 Some(cmd) => {
                   next_id = next_id + 1L
-                  handle_command(w, s, cfg, store, mailbox, token, phones, retired_phones, doors, grant_server_pids, grant_servers, phone_displays, sends, rigs, rig_tunnels, rig_mod, rig_reqs, event_subs, next_id, cmd)
+                  handle_command(w, s, cfg, store, mailbox, token, phones, retired_phones, doors, grant_server_pids, grant_servers, phone_displays, sends, rigs, rig_tunnels, rig_mod, rig_reqs, event_subs, next_id, cmd, now_ms_override=Some(now_ms_fn()))
                 }
               }
             }
@@ -752,7 +750,7 @@ fn run_devices_actor(
         if stop { break }
       }
       if stop { break }
-      let t_ms = clock_now_ms(w)
+      let t_ms = now_ms_fn()
       match rig_mod.grants.deadline() { Some(at) if at <= t_ms => rig_mod.grants.tick(); _ => () }
       if rig_tunnels.length() > 0 {
         let _ = sweep_expired_rig_tunnels(rigs, rig_tunnels, t_ms / 1000L)

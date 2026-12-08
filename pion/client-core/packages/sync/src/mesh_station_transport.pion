@@ -32,6 +32,7 @@ pub struct MeshStationConfig {
   pub get_mesh_k : Option[((effect::Exit[mesh::Mesh]) -> Unit) -> Unit]
   // what keeps the station active by the wire (`StationMesh::activity`): each foreground request and open stream noted
   pub activity : Option[StationActivity]
+  pub backup_timing : Option[mesh::BackupTiming]
 }
 
 pub fn MeshStationConfig::new(
@@ -53,6 +54,7 @@ pub fn MeshStationConfig::new(
   store : Option[mesh::Store] = None,
   get_mesh_k : Option[((effect::Exit[mesh::Mesh]) -> Unit) -> Unit] = None,
   activity : Option[StationActivity] = None,
+  backup_timing : Option[mesh::BackupTiming] = Some(mesh::BackupTiming::default()),
 ) -> MeshStationConfig {
   MeshStationConfig::{
     workspace: workspace,
@@ -73,6 +75,7 @@ pub fn MeshStationConfig::new(
     store: store,
     get_mesh_k: get_mesh_k,
     activity: activity,
+    backup_timing: backup_timing,
   }
 }
 
@@ -100,6 +103,23 @@ pub fn MeshStationTransport::hold_socket(self : MeshStationTransport) -> () -> U
   match self.config.activity {
     Some(a) => a.hold_socket(self.config.address())
     None => fn() -> Unit { () }
+  }
+}
+
+/// A request in flight that keeps its station active, held as a stream both ways is (`mesh-wire.ts` `request`'s
+/// `transfer`): what it gives back lets it go, once (a no-op for any other request).
+fn MeshStationTransport::hold_transfer(self : MeshStationTransport, method_name : String, headers : Array[(String, String)]) -> () -> Unit {
+  if !request_is_transfer(method_name, headers) {
+    return fn() -> Unit { () }
+  }
+  self.hold_socket()
+}
+
+/// `k` letting `release` go first, as the reply is read to its end, failed or interrupted.
+fn released_k[T](release : () -> Unit, k : (effect::Exit[T]) -> Unit) -> (effect::Exit[T]) -> Unit {
+  fn(ex : effect::Exit[T]) -> Unit {
+    release()
+    k(ex)
   }
 }
 
@@ -909,6 +929,7 @@ fn MeshStationTransport::ensure_mesh_k(
     relay_hand_on=relay_hand_on_context(),
     // (the station's word as the link's error, read by `record_failed_admission`)
     refusal=Some(fn(ans : base_codec::Json, reason : String) -> Option[effect::EffectError] { station_mesh_refusal(ans, reason) }),
+    backup_timing=self.config.backup_timing,
   )
   let store = match self.config.store {
     Some(s) => s
@@ -1265,9 +1286,11 @@ pub fn MeshStationTransport::transport(self : MeshStationTransport, may : () -> 
       path : String,
       headers : Array[(String, String)],
       body : Bytes,
-      k : (effect::Exit[HttpReply]) -> Unit,
+      k0 : (effect::Exit[HttpReply]) -> Unit,
     ) -> Unit {
       self.note_request(method_name, headers)
+      // (a whole reply: its head is read with its end, so a transfer goes as it does)
+      let k = released_k(self.hold_transfer(method_name, headers), k0)
       let trace = self.trace_fence(headers)
       self.connect_k(fn(cex : effect::Exit[mesh::Link]) -> Unit {
         match cex {

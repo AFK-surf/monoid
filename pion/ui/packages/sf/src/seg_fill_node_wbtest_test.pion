@@ -842,10 +842,11 @@ test "seg_fill_node: mouse drag continuously interpolates label ink before and a
 ///|
 test "seg_fill_node: side-by-side and narrow menu track colors match identically in light and dark modes" {
   for dark in [false, true] {
-    set_dark(Some(dark))
-    let expected = glass::ctrl_seg_embedded_track_ink()
     let rig = seg_rig(390.0, seg_three)
     let t = rig.t
+    set_dark(Some(dark))
+    t.draw()
+    let expected = glass::ctrl_seg_embedded_track_ink()
     let wide_tracks = collections::arr_filter(t.drawn_rects(), fn(r) { (r.3 - segmented_narrow_h).abs() < 0.5 && r.4 == expected })
     if !(wide_tracks.length() == 1) { panic("assert_eq failed at seg_fill_node_wbtest.mbt:901: dark=\{dark}: side-by-side track must use ctrl_seg_embedded_track_ink") }
     t.resize_next(90.0, 200.0)

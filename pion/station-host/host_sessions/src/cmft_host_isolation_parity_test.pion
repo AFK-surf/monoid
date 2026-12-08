@@ -1,4 +1,5 @@
 import "base_codec"
+import "host_connects"
 import "host_runtime"
 import "sql_db"
 import "station_connects"
@@ -63,6 +64,7 @@ test "parity(cmft-host-isolation): deliver_pending_with enforces told_notes, .st
     fn(_batch : InputBatch, _row : Map[String, base_codec::Json], _key : String, _keyarg : base_codec::Json, _thaw : Option[String], _prompt : String, _pending : PendingInput, _newest : String) -> Result[Bool, String] {
       Ok(false)
     },
+    1700000000000L,
   )
   debug_assert(fail_res.is_ok(), "deferred/failed delivery returns Ok")
   let still_one = match db.first("SELECT told_notes FROM sessions WHERE key=?1", [base_codec::json_str(norm_key)]) {
@@ -87,6 +89,7 @@ test "parity(cmft-host-isolation): deliver_pending_with enforces told_notes, .st
       captured.set(key, prompt)
       Ok(true)
     },
+    1700000000000L,
   )
   debug_assert(res.is_ok(), "deliver_pending_with must succeed")
 
@@ -148,6 +151,7 @@ test "parity(cmft-host-isolation): deliver_pending_with enforces told_notes, .st
       captured.set(key, prompt)
       Ok(true)
     },
+    1700000000000L,
   )
   debug_assert(res2.is_ok(), "second deliver_pending_with must succeed")
   let norm_prompt2 = captured.get(norm_key).unwrap_or("")
@@ -188,6 +192,7 @@ test "parity(cmft-host-isolation): deliver_pending_with enforces told_notes, .st
     fn(_b : InputBatch, _r : Map[String, base_codec::Json], _k : String, _ka : base_codec::Json, _th : Option[String], _p : String, _pe : PendingInput, _nw : String) -> Result[Bool, String] {
       Ok(false)
     },
+    1700000000000L,
   )
   debug_assert(term_defer.is_ok(), "deferred terminal delivery returns Ok")
   let term_told_deferred = match db.first("SELECT told_notes FROM sessions WHERE key=?1", [base_codec::json_str(term_key)]) {
@@ -207,6 +212,7 @@ test "parity(cmft-host-isolation): deliver_pending_with enforces told_notes, .st
       captured.set(key, prompt)
       Ok(true)
     },
+    1700000000000L,
   )
   debug_assert(term_ok.is_ok(), "terminal cwd delivery succeeds")
   debug_assert(captured.get(term_key).unwrap_or("").contains("hello terminal cwd"), "terminal cwd session receives user message")
@@ -249,6 +255,7 @@ test "parity(cmft-host-isolation): deliver_pending_with enforces told_notes, .st
       captured.set(key, prompt)
       Ok(true)
     },
+    1700000000000L,
   )
   debug_assert(exp_res.is_ok(), "explicit-ws delivery succeeds with missing cloud.json")
   debug_assert(captured.get(exp_key).unwrap_or("").contains("hello explicit ws"), "explicit-ws session receives message")
@@ -312,7 +319,7 @@ test "parity(comma-cmft-v2): cmft_pick/cmft_converge account pool fallback, re-p
   let saved_rs = db.first("SELECT id, profile, runtime FROM runtime_sessions WHERE session_key=?1 AND id='rs-old-1'", [base_codec::json_str(key)]).unwrap_or(None)
   debug_assert(saved_rs.is_some(), "previous runtime_session_id preserved in runtime_sessions on runtime switch")
 
-  // 4. Handover session_mcp hydration: fail-closed when connect server missing or config.json corrupt,
+  // 4. Restart session_mcp hydration: fail-closed when connect server missing or config.json corrupt,
   // and top-level deliver_pending_with gates delivery on cmft_ready!
   let hydro_key = "channel:c:comma-1:cmft:worker:p1:hydro"
   let hydro_ws = dir + "/hydro-ws"
@@ -343,6 +350,7 @@ test "parity(comma-cmft-v2): cmft_pick/cmft_converge account pool fallback, re-p
       started_corrupt = true
       Ok(true)
     },
+    1700000000000L,
   )
   debug_assert(!started_corrupt && !owner.cmft.mounted(hydro_key), "corrupt config.json fails closed in cmft_ready and blocks delivery")
 
@@ -366,8 +374,145 @@ test "parity(comma-cmft-v2): cmft_pick/cmft_converge account pool fallback, re-p
       started_ok = true
       Ok(true)
     },
+    1700000000000L,
   )
   debug_assert(started_ok && owner.cmft.mounted(hydro_key), "valid config.json hydrates persisted session_mcp_json and delivers")
+
+  db.close()
+}
+
+fn drain_comma_notices(ch : Channel[host_connects::CommaOutboundCmd]) -> Array[(String, base_codec::Json)] {
+  let out : Array[(String, base_codec::Json)] = []
+  while true {
+    match ch.try_recv() {
+      Ok(Some(host_connects::CommaOutboundCmd::Notify(method, raw))) => {
+        let j = match base_codec::json_parse(raw) { Ok(v) => v; Err(_) => base_codec::json_null() }
+        out.push((method, j))
+      }
+      Ok(Some(_)) => ()
+      _ => break
+    }
+  }
+  out
+}
+
+test "parity(comma-cmft-v2): CmftState::live draft isolation filtering and CMFT_DRAFT_HEARTBEAT_MS 2-minute heartbeat" {
+  let dir = lrm_tmp_dir("sf-cmft-draft-hb")
+  let db = cmft_iso_seed_db()
+  let owner = wt_test_owner(dir)
+  let out_ch : Channel[host_connects::CommaOutboundCmd] = Channel::new(64)
+  owner.comma_bridge.register_worker("comma-1", out_ch)
+
+  let key = "channel:c:comma-1:cmft:worker:proj-1:agent-1"
+  let meta = "{\"project_id\":\"proj-1\",\"agent_id\":\"agent-1\",\"cft_session_id\":\"cft-sess-1\",\"role\":\"router\"}"
+  debug_assert(db.run(
+    "INSERT INTO sessions(key,connect,scope,title,created_by,runtime,profile,workspace,token,running,created_at,last_active_at,ws,told_notes) VALUES(?1,'channel','all','Worker 1','lin@example.com','claude','p1',?2,'tok-w1',1,100,100,'ws-1',207)",
+    [base_codec::json_str(key), base_codec::json_str(dir)],
+  ).is_ok(), "seed session")
+  debug_assert(db.run(
+    "INSERT INTO cloud_channel_sessions(chat_key,thread_key,outbound_mode,context_rev,system_instructions,session_mcp_json,meta_json,transport,connect_id,updated_at) VALUES(?1,'cmft:worker:proj-1:agent-1','mcp_only',1,'','{}',?2,'connect','comma-1',100)",
+    [base_codec::json_str(key), base_codec::json_str(meta)],
+  ).is_ok(), "seed cloud_channel_sessions")
+  debug_assert(db.run(
+    "INSERT INTO turns(id,session_key,kind,started_at,outcome) VALUES('turn-1',?1,'message',1000,NULL)",
+    [base_codec::json_str(key)],
+  ).is_ok(), "seed turn")
+
+  // Mount a session Comma MCP server named "cft" via production CmftState::mount so CmftState::live suppresses its tools from turn steps.
+  owner.cmft.mount(key, [CmftMcpSpec::{ name: "cft", kind: "http", url: "https://comma.example/mcp", headers: [] }], 0L)
+
+  let srow = match db.first("SELECT * FROM sessions WHERE key=?1", [base_codec::json_str(key)]) {
+    Ok(Some(r)) => r
+    _ => panic("missing seeded session")
+  }
+  let prep = match cmft_prepare_turn(db, owner.cmft, key) {
+    Ok(Some(p)) => p
+    Ok(None) => panic("expected Some(CmftPrepared)")
+    Err(e) => panic("cmft_prepare_turn: " + e)
+  }
+  let t0_mono = 10000L
+  cmft_turn_started_on(db, owner.cmft, owner.comma_bridge, key, srow, Some(prep), 1000L, t0_mono)
+  let init_notices = drain_comma_notices(out_ch)
+  debug_assert(init_notices.length() == 1 && init_notices[0].0 == "cmft.draft", "initial working draft sent")
+  debug_assert(field(init_notices[0].1, "status") == "working" && field(init_notices[0].1, "preview") == "", "initial draft is working with empty preview")
+  debug_assert(cmft_turns_delay(owner, t0_mono) == CMFT_DRAFT_HEARTBEAT_MS, "delay equals CMFT_DRAFT_HEARTBEAT_MS (120000ms)")
+
+  // 1. Session Comma MCP tool and subagent tool MUST NOT emit turn step drafts; main-agent Bash tool MUST.
+  owner.cmft.live(owner, key, "{\"type\":\"step\",\"event\":{\"kind\":\"start\",\"id\":\"tool-cft\",\"step\":\"tool\",\"tool\":\"mcp__stillfail__cft__reply_to_user\"}}", 1100L)
+  owner.cmft.live(owner, key, "{\"type\":\"step\",\"event\":{\"kind\":\"end\",\"id\":\"tool-cft\"}}", 1110L)
+  owner.cmft.live(owner, key, "{\"type\":\"step\",\"event\":{\"kind\":\"start\",\"id\":\"tool-sub\",\"step\":\"tool\",\"tool\":\"Read\",\"subagent\":true}}", 1120L)
+  owner.cmft.live(owner, key, "{\"type\":\"step\",\"event\":{\"kind\":\"end\",\"id\":\"tool-sub\"}}", 1130L)
+  debug_assert(drain_comma_notices(out_ch).length() == 0, "Comma MCP tool and subagent tool emit 0 step drafts")
+
+  owner.cmft.live(owner, key, "{\"type\":\"step\",\"event\":{\"kind\":\"start\",\"id\":\"tool-1\",\"step\":\"tool\",\"tool\":\"Bash\"}}", 1200L)
+  // Before 2 minutes elapse, tick must NOT fire an early heartbeat.
+  let _ = cmft_turns_tick_at(db, owner, 1200L + CMFT_DRAFT_HEARTBEAT_MS - 1L, t0_mono + CMFT_DRAFT_HEARTBEAT_MS - 1L)
+  // Two 2-minute heartbeats while Bash is running, then Bash ends, then one more 2-minute heartbeat with step=null.
+  let _ = cmft_turns_tick_at(db, owner, 1200L + CMFT_DRAFT_HEARTBEAT_MS, t0_mono + CMFT_DRAFT_HEARTBEAT_MS)
+  let _ = cmft_turns_tick_at(db, owner, 1200L + CMFT_DRAFT_HEARTBEAT_MS * 2L, t0_mono + CMFT_DRAFT_HEARTBEAT_MS * 2L)
+  owner.cmft.live(owner, key, "{\"type\":\"step\",\"event\":{\"kind\":\"end\",\"id\":\"tool-1\"}}", 1200L + CMFT_DRAFT_HEARTBEAT_MS * 2L + 50L)
+  let _ = cmft_turns_tick_at(db, owner, 1200L + CMFT_DRAFT_HEARTBEAT_MS * 3L, t0_mono + CMFT_DRAFT_HEARTBEAT_MS * 3L)
+
+  let step_notices = drain_comma_notices(out_ch)
+  debug_assert(step_notices.length() == 5, "expected 5 step/heartbeat drafts (start + 2 hb + end + 1 hb), got " + step_notices.length().to_string())
+  for i in 0..<3 {
+    debug_assert(step_notices[i].0 == "cmft.draft", "notice is cmft.draft")
+    debug_assert(field(step_notices[i].1, "status") == "working" && field(step_notices[i].1, "preview") == "", "running tool draft status/preview")
+    let st = prop(step_notices[i].1, "step")
+    debug_assert(field(st, "name") == "Bash" && field(st, "id") == "tool-1", "running tool step carries Bash/tool-1")
+  }
+  for i in 3..<5 {
+    debug_assert(step_notices[i].0 == "cmft.draft", "post-tool notice is cmft.draft")
+    debug_assert(field(step_notices[i].1, "status") == "working" && field(step_notices[i].1, "preview") == "", "post-tool status/preview")
+    debug_assert(prop(step_notices[i].1, "step") is Null, "post-tool step is cleared")
+  }
+
+  // 2. Thinking and subagent text deltas MUST NEVER leak into draft preview; main-agent text deltas DO.
+  let t_text = 400000L
+  owner.cmft.live(owner, key, "{\"type\":\"step\",\"event\":{\"kind\":\"start\",\"id\":\"think-1\",\"step\":\"thinking\"}}", t_text)
+  owner.cmft.live(owner, key, "{\"type\":\"step\",\"event\":{\"kind\":\"delta\",\"id\":\"think-1\",\"field\":\"text\",\"text\":\"PRIVATE_THOUGHT\"}}", t_text + 10L)
+  owner.cmft.live(owner, key, "{\"type\":\"step\",\"event\":{\"kind\":\"end\",\"id\":\"think-1\"}}", t_text + 20L)
+  owner.cmft.live(owner, key, "{\"type\":\"step\",\"event\":{\"kind\":\"start\",\"id\":\"sub-1\",\"step\":\"text\",\"subagent\":true}}", t_text + 30L)
+  owner.cmft.live(owner, key, "{\"type\":\"step\",\"event\":{\"kind\":\"delta\",\"id\":\"sub-1\",\"field\":\"text\",\"text\":\"SUBAGENT_TEXT\"}}", t_text + 40L)
+  owner.cmft.live(owner, key, "{\"type\":\"step\",\"event\":{\"kind\":\"end\",\"id\":\"sub-1\"}}", t_text + 50L)
+  owner.cmft.live(owner, key, "{\"type\":\"step\",\"event\":{\"kind\":\"start\",\"id\":\"s1\",\"step\":\"text\"}}", t_text + 60L)
+  owner.cmft.live(owner, key, "{\"type\":\"step\",\"event\":{\"kind\":\"delta\",\"id\":\"s1\",\"field\":\"text\",\"text\":\"Checking build...\"}}", t_text + 70L)
+  owner.cmft.live(owner, key, "{\"type\":\"step\",\"event\":{\"kind\":\"delta\",\"id\":\"s1\",\"field\":\"text\",\"text\":\" All green!\"}}", t_text + 80L)
+  owner.cmft.live(owner, key, "{\"type\":\"step\",\"event\":{\"kind\":\"end\",\"id\":\"s1\"}}", t_text + 90L)
+
+  let _ = db.run("UPDATE sessions SET running=0 WHERE key=?1", [base_codec::json_str(key)])
+  cmft_turn_ended_at(db, owner, key, "turn-1", 0L, t_text + 100L, t0_mono + CMFT_DRAFT_HEARTBEAT_MS * 3L + 500L)
+
+  let end_notices = drain_comma_notices(out_ch)
+  let mut last_working_preview = ""
+  let mut saw_idle = false
+  let mut saw_usage = false
+  for it in end_notices {
+    let (method, body) = it
+    if method == "cmft.draft" {
+      let st = field(body, "status")
+      let pv = field(body, "preview")
+      debug_assert(st == "working" || st == "idle", "draft status is working or idle, never streaming")
+      debug_assert(!pv.contains("PRIVATE_THOUGHT"), "thinking text must never leak into draft preview")
+      debug_assert(!pv.contains("SUBAGENT_TEXT"), "subagent text must never leak into draft preview")
+      if st == "working" && pv != "" { last_working_preview = pv }
+      if st == "idle" { saw_idle = true }
+    } else if method == "cmft.usage" {
+      saw_usage = true
+      debug_assert(field(body, "thread_key") == "cmft:worker:proj-1:agent-1", "usage thread_key")
+      debug_assert(field(body, "project_id") == "proj-1", "usage project_id")
+      debug_assert(field(body, "agent_id") == "agent-1", "usage agent_id")
+      debug_assert(field(body, "cft_session_id") == "cft-sess-1", "usage cft_session_id")
+    }
+  }
+  debug_assert(last_working_preview == "Checking build... All green!", "final working draft preview matches main-agent text: " + last_working_preview)
+  debug_assert(saw_idle, "idle draft emitted at turn end")
+  debug_assert(saw_usage, "cmft.usage emitted at turn end")
+
+  // 3. After turn ends, heartbeat is stopped: delay == -1 and advancing clock by 2+ minutes emits 0 drafts.
+  debug_assert(cmft_turns_delay(owner, t0_mono + CMFT_DRAFT_HEARTBEAT_MS * 4L) == -1L, "no heartbeat scheduled after turn end")
+  let _ = cmft_turns_tick_at(db, owner, t_text + CMFT_DRAFT_HEARTBEAT_MS * 2L, t0_mono + CMFT_DRAFT_HEARTBEAT_MS * 5L)
+  debug_assert(drain_comma_notices(out_ch).length() == 0, "heartbeat stopped after turn end")
 
   db.close()
 }

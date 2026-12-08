@@ -94,6 +94,20 @@ class TestCiPlanPionStation(unittest.TestCase):
         gates_seen = set().union(*self.gate_tests.values())
         self.assertEqual(gates_seen, set(planner.ALL_GATE_KEYS))
         self.assertGreaterEqual(len(self.gate_tests), 100)
+        self.assertIn("pion/station-host/tests/e2e/builders-readers-parity.test.ts", self.gate_tests)
+        self.assertIn("gate_data_1_replica", self.gate_tests["pion/station-host/tests/e2e/builders-readers-parity.test.ts"])
+
+    def test_builders_readers_parity_paired_with_mb_packed_runs_gate_data_1_replica(self) -> None:
+        res = planner.plan(
+            [
+                "pion/station-host/tests/e2e/builders-readers-parity.test.ts",
+                "station/test/mb-packed.test.ts",
+            ],
+            self.gate_tests,
+        )
+        self.assertTrue(res["gate_data_1_replica"])
+        self.assertTrue(res["gate_workers_sqlite"])
+        self.assertTrue(res["any_gate"])
 
     def test_every_workflow_test_routes_only_to_owning_gates(self) -> None:
         for test_path, expected_gates in self.gate_tests.items():

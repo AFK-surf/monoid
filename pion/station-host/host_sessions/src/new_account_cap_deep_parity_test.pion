@@ -287,3 +287,136 @@ test "parity(new-account-cap): stop_waiting_session aborts session_cap turn and 
   store.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
+
+fn nac_fake_running(prof : String, key : String, tid : Int64) -> Running {
+  let steer_r : Result[host_runtime::Mailbox[String], String] = host_runtime::Mailbox::new(8)
+  let steer = match steer_r { Ok(m) => m; Err(e) => panic(e) }
+  Running::{
+    progress_post: false, pending: None, tried: [], profile: prof, prompt: "", steerable: false,
+    input: steer, unread: false, held: Map::new(), next_held: 0,
+    stop: host_runtime::CancelToken::new(), turn: "t-" + key, thread_id: tid, trigger_ts: "",
+    opening: false,
+  }
+}
+
+fn nac_run_deliver(db : sql_db::Db, owner : TurnOwner, now_ms : Int64) -> Array[String] {
+  let started : Array[String] = []
+  let res = deliver_pending_with(
+    db,
+    owner,
+    None,
+    fn(_p : String, _s : host_runtime::CancelToken, _b : host_runtime::Mailbox[Request]) -> Unit { () },
+    fn(_k : String) -> Bool { true },
+    fn(_r : Map[String, base_codec::Json]) -> Option[String] { None },
+    fn(row : Map[String, base_codec::Json], key : String, rt : String, prof : String, pinned : Bool) -> Bool {
+      preturn_prepare_turn(None, db, owner, row, key, rt, prof, pinned, now_ms)
+    },
+    fn(_tids : Array[Int64]) -> Unit { () },
+    fn(_b : InputBatch, row : Map[String, base_codec::Json], key : String, _ka : base_codec::Json, _th : Option[String], _pr : String, _pend : PendingInput, _nw : String) -> Result[Bool, String] {
+      started.push(key)
+      let p = text_column(row, "profile")
+      owner.active.set(key, nac_fake_running(p, key, 1L))
+      let _ = db.run("DELETE FROM deliveries WHERE session=?1", [base_codec::json_str(key)])
+      Ok(true)
+    },
+    now_ms,
+  )
+  debug_assert(res.is_ok(), "deliver_pending_with ok")
+  started
+}
+
+test "parity(new-account-cap): real TurnOwner deliver_pending_with FIFO queue, slot-release drain, retryFailed/direct-reply jump, and no billed-per-use spill" {
+  let dir = station_sys::tmpdir() + "/sf-nac-fifo-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string()
+  debug_assert(station_sys::mkdir_p(dir), "mkdir")
+  let cfg_cap2 = "{\"language\":\"zh\",\"profiles\":[" +
+  "{\"id\":\"cc\",\"name\":\"新订阅号A\",\"runtime\":\"claude\",\"home\":\"" + dir + "/cc\",\"enabled\":true,\"maxConcurrentSessions\":2,\"access\":{\"kind\":\"subscription\"}}," +
+  "{\"id\":\"api\",\"name\":\"按量API\",\"runtime\":\"claude\",\"home\":\"" + dir + "/api\",\"enabled\":true,\"access\":{\"kind\":\"apiKey\"}}" +
+  "]}"
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", cfg_cap2.to_bytes()), "write config.json")
+  let store = match station_store::Store::open(dir + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
+  let db = store.db
+  for i in 1..<6 {
+    let k = "s" + i.to_string()
+    let tid = i.to_int64()
+    debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES(?1,'ember',?1,'claude','cc',?2,?3,1,1,'W1')", [base_codec::json_str(k), base_codec::json_str(dir), base_codec::json_str("tok-" + k)]).is_ok(), "sess")
+    debug_assert(db.run("INSERT INTO threads(id,surface,channel,thread_ts,home,created_at) VALUES(?1,'chat','C1',?2,?3,1)", [sql_db::int64_to_json(tid), base_codec::json_str(i.to_string() + "000.1"), base_codec::json_str(k)]).is_ok(), "thread")
+    debug_assert(db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(?1,?2,'ember',1)", [sql_db::int64_to_json(tid), base_codec::json_str(k)]).is_ok(), "ts")
+  }
+  let owner = wt_test_owner(dir)
+  // s1 and s2 occupy both slots (2/2) on profile "cc".
+  owner.active.set("s1", nac_fake_running("cc", "s1", 1L))
+  owner.active.set("s2", nac_fake_running("cc", "s2", 2L))
+
+  // Enqueue inbox deliveries for s3, s4, s5 while 2/2 active.
+  for i in 3..<6 {
+    let k = "s" + i.to_string()
+    let tid = i.to_int64()
+    let ts = "100" + i.to_string() + ".1"
+    debug_assert(db.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(?1,1,'message',?2,'person','lin@example.com','go',?3)", [sql_db::int64_to_json(tid), base_codec::json_str(ts), sql_db::int64_to_json(1000L + tid)]).is_ok(), "entry")
+    debug_assert(db.run("INSERT INTO deliveries(thread,n,session) VALUES(?1,1,?2)", [sql_db::int64_to_json(tid), base_codec::json_str(k)]).is_ok(), "deliv")
+  }
+
+  // 1) Top-level deliver_pending_with at 2/2: none start, none spill to billed-per-use `api`, all 3 queued with 1 notice each.
+  let started0 = nac_run_deliver(db, owner, 2000L)
+  debug_assert(started0.length() == 0, "at 2/2 no session may start or spill to billed-per-use api")
+  debug_assert(owner.failover.cap_queue.is_queued("s3") && owner.failover.cap_queue.is_queued("s4") && owner.failover.cap_queue.is_queued("s5"), "s3/s4/s5 queued on TurnOwner")
+  let prof_s3 = ma_row(db, "SELECT profile FROM sessions WHERE key='s3'")
+  debug_assert(text_column(prof_s3, "profile") == "cc", "s3 stayed on cc (never spilled to billed api)")
+  // Re-kick while still 2/2 must NOT emit duplicate notices.
+  let started0_dup = nac_run_deliver(db, owner, 2050L)
+  debug_assert(started0_dup.length() == 0, "re-kick at 2/2 still holds")
+  let n3 = match db.first("SELECT COUNT(*) AS c FROM entries WHERE thread=3 AND author_kind='station'", []) { Ok(Some(r)) => int_column(r, "c"); _ => 0L }
+  let n4 = match db.first("SELECT COUNT(*) AS c FROM entries WHERE thread=4 AND author_kind='station'", []) { Ok(Some(r)) => int_column(r, "c"); _ => 0L }
+  debug_assert(n3 == 1L && n4 == 1L, "exactly 1 cap notice per queued thread (deduped)")
+  let e3 = ma_row(db, "SELECT text, notice FROM entries WHERE thread=3 AND author_kind='station' LIMIT 1")
+  debug_assert(text_column(e3, "text").contains("新订阅号A") && text_column(e3, "text").contains("2/2"), "notice text has profile & 2/2: " + text_column(e3, "text"))
+  let nc3 = match base_codec::json_parse(text_column(e3, "notice")) { Ok(j) => j; Err(e) => panic(e) }
+  debug_assert(field(nc3, "key") == "station.notice.accountCapPaused" && station_ops::valid_code(nc3), "valid accountCapPaused noticeCode")
+  let t3 = ma_row(db, "SELECT outcome, detail, about_thread, about_n FROM turns WHERE session_key='s3' LIMIT 1")
+  debug_assert(text_column(t3, "outcome") == "failed" && text_column(t3, "detail") == "other: session_cap" && int_column(t3, "about_thread") == 3L && int_column(t3, "about_n") == 2L, "session_cap turn bound to about")
+
+  // 2) Slot release (s1 finishes -> 1/2 active): deliver_pending_with calls cap_order_batches -> wakes ONLY FIFO head s3!
+  owner.active.remove("s1")
+  let started1 = nac_run_deliver(db, owner, 2100L)
+  debug_assert(started1.length() == 1 && started1[0] == "s3", "FIFO drain wakes ONLY s3")
+  debug_assert(!owner.failover.cap_queue.is_queued("s3") && owner.failover.cap_queue.is_queued("s4") && owner.failover.cap_queue.is_queued("s5"), "s4 and s5 stay queued")
+  let n4_after = match db.first("SELECT COUNT(*) AS c FROM entries WHERE thread=4 AND author_kind='station'", []) { Ok(Some(r)) => int_column(r, "c"); _ => 0L }
+  debug_assert(n4_after == 1L, "s4 receives zero duplicate notices")
+
+  // 3) Manual jump-the-queue via retryFailed (`owner.failover.cap_queue.force_jump("s4")`) while 2/2 active: s4 starts!
+  owner.failover.cap_queue.force_jump("s4")
+  let started2 = nac_run_deliver(db, owner, 2200L)
+  debug_assert(started2.length() == 1 && started2[0] == "s4", "retryFailed force_jump starts s4 while capped")
+  debug_assert(owner.failover.cap_queue.is_queued("s5"), "s5 still queued")
+
+  // 4) Second station notice or agent message on queued s5 MUST NOT jump the cap queue (`new-account-cap.test.ts:355`).
+  debug_assert(db.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(5,3,'message','1055.3','station','station','system ping',2220),(5,4,'message','1055.4','agent','other','peer note',2230)", []).is_ok(), "s5 non-person entries")
+  debug_assert(db.run("INSERT INTO deliveries(thread,n,session) VALUES(5,3,'s5'),(5,4,'s5')", []).is_ok(), "s5 non-person deliv")
+  let started_no_jump = nac_run_deliver(db, owner, 2240L)
+  debug_assert(started_no_jump.length() == 0 && owner.failover.cap_queue.is_queued("s5"), "station notice / agent letter must NOT jump s5 past cap")
+
+  // 5) Direct user reply (`author_kind='person'`) on queued s5 advances `cap_latest_person_msg` -> auto-jumps s5!
+  debug_assert(db.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(5,5,'message','1055.5','person','lin@example.com','run now',2250)", []).is_ok(), "s5 direct reply")
+  debug_assert(db.run("INSERT INTO deliveries(thread,n,session) VALUES(5,5,'s5')", []).is_ok(), "s5 direct reply deliv")
+  let started3 = nac_run_deliver(db, owner, 2300L)
+  debug_assert(started3.length() == 1 && started3[0] == "s5", "direct person reply auto-jumps s5 past cap")
+  debug_assert(owner.failover.cap_queue.len() == 0, "cap_queue empty after all drained")
+
+  // 6) Multi-profile shared accountKey cap aggregation (`cap_account_state`): cc1 (cap 2) + cc2 (cap 3) share the same account -> min_cap=2, active summed across both!
+  let cfg_shared = "{\"language\":\"zh\",\"profiles\":[" +
+  "{\"id\":\"cc1\",\"name\":\"共用A1\",\"runtime\":\"claude\",\"home\":\"" + dir + "/cc1\",\"enabled\":true,\"maxConcurrentSessions\":2,\"access\":{\"kind\":\"subscription\"}}," +
+  "{\"id\":\"cc2\",\"name\":\"共用A2\",\"runtime\":\"claude\",\"home\":\"" + dir + "/cc2\",\"enabled\":true,\"maxConcurrentSessions\":3,\"access\":{\"kind\":\"subscription\"}}" +
+  "]}"
+  let cfg_shared_j = match base_codec::json_parse(cfg_shared) { Ok(j) => j; Err(e) => panic(e) }
+  debug_assert(db.run("INSERT OR REPLACE INTO profile_status(profile, check_json, checked_at) VALUES('cc1', '{\"state\":\"ok\",\"account\":\"acct-shared\"}', 1),('cc2', '{\"state\":\"ok\",\"account\":\"acct-shared\"}', 1)", []).is_ok(), "shared acct status")
+  owner.active.clear()
+  owner.active.set("s1", nac_fake_running("cc1", "s1", 1L))
+  owner.active.set("s2", nac_fake_running("cc2", "s2", 2L))
+  match cap_account_state(None, db, owner, cfg_shared_j, "cc2", "s3") {
+    Some((_, _, cap_o, act, _, acc_k)) => debug_assert(cap_o == Some(2) && act == 2 && acc_k.contains("acct-shared"), "shared accountKey aggregates min_cap=2 and active=2 across cc1+cc2")
+    None => panic("expected shared account state")
+  }
+
+  store.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}

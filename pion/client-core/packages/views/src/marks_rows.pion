@@ -20,6 +20,8 @@ struct MarkedRow {
   what : String
   /// Theirs, its agent asking someone (`rowMade`'s `block`): what `elsewhere` counts.
   block : Bool
+  /// They silenced it (`chat.mute`): only what asks them by name counts (`marks.ts` `muted`).
+  muted : Bool
 }
 
 fn read_marked_row(station : String, r : Array[base_codec::Json], me : base_codec::Json,
@@ -33,10 +35,15 @@ fn read_marked_row(station : String, r : Array[base_codec::Json], me : base_code
     None => j_bool(raw, "unread")
   }
   let state = row_state(agents)
-  let decision = decision_for_viewer(raw, me)
-  let failed = mine && state == Some("failed") && started_by(raw, me)
-  let done = mine && unread && state != Some("run") && state != Some("block") && state != Some("failed")
-  let tone = if decision.is_some() { Some("wait") } else if failed { Some("alert") } else if done { Some("done") } else { None }
+  // (one rule with the sidebar's mark: `attention`, of its record with its unread as kept; what it is with what it
+  // asks left out, `marks.ts` `rowTone`, says its failure while a card of theirs waits too)
+  let held = nv_set(raw, "unread", base_codec::json_bool(unread))
+  let tone = match attention(held, me, state, true) {
+    Some("busy") => None
+    other => other
+  }
+  let decision = if tone == Some("wait") { decision_for_viewer(raw, me) } else { None }
+  let failed = if tone == Some("wait") { attention(held, me, state, false) == Some("alert") } else { tone == Some("alert") }
   let last = base_codec::json_get(raw, "last").unwrap_or(base_codec::Json::Null)
   // (its state line as its list says it, its agents presented as the chats view has them: `marks.ts` `stateText`)
   let stated : Array[base_codec::Json] = []
@@ -58,7 +65,7 @@ fn read_marked_row(station : String, r : Array[base_codec::Json], me : base_code
     login, waits: decision.is_some(), mine, watch: has_active_watch(agents), unread,
     by_person: unread && marks_said_by_person(raw), tone,
     failure: if failed { Some(failure_key_of(station, raw)) } else { None }, text: marked_text, what,
-    block: mine && state == Some("block"),
+    block: mine && state == Some("block"), muted: j_bool(raw, "muted"),
   })
 }
 

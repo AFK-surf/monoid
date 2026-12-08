@@ -756,7 +756,7 @@ fn ClientCore::lock_join_station_k(self : ClientCore, fence : LockFence, station
                 }
                 None => ()
               }
-              self.lock_append_k(fence, "station", body_of, [], k)
+              self.lock_ask_then_k(fence, body, k, fn() -> Unit { self.lock_append_k(fence, "station", body_of, [], k) })
               return
             }
             // it takes none of them for another reason: why, as it said
@@ -794,7 +794,7 @@ fn ClientCore::lock_join_station_k(self : ClientCore, fence : LockFence, station
             }
             None => ()
           }
-          self.lock_append_k(fence, "station", body_of, [station], fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+          self.lock_ask_then_k(fence, body, k, fn() -> Unit { self.lock_append_k(fence, "station", body_of, [station], fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
             match r {
               Err(e) => k(Err(e))
               Ok(done) => {
@@ -815,10 +815,28 @@ fn ClientCore::lock_join_station_k(self : ClientCore, fence : LockFence, station
                 k(Ok(done))
               }
             }
-          })
+          }) })
         }
       }
     })
+  })
+}
+
+/// A station protected by a person's press (`joinStation`, `addStation`, `takeInJoined`): they are asked first
+/// (`askLinear`), and `then` signs it only once they said yes and what it was asked under stands.
+fn ClientCore::lock_ask_then_k(self : ClientCore, fence : LockFence, body : form::Json, k : (Result[base_codec::Json, protocol::CoreError]) -> Unit, then : () -> Unit) -> Unit {
+  self.ask_linear_k(fence.ws, "station", body, fn(asked : Result[Unit, protocol::CoreError]) -> Unit {
+    match asked {
+      Err(e) => {
+        k(Err(e))
+        return
+      }
+      Ok(_) => ()
+    }
+    match self.fence_broken(fence) {
+      Some(e) => k(Err(e))
+      None => then()
+    }
   })
 }
 

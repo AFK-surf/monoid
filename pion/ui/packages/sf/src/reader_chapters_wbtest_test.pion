@@ -61,10 +61,10 @@ fn chapter_now(r : Reading, book : Book) -> Int {
 
 ///|
 test "on 小屏 a chapter gone to from the contents is the one read, and 下一章 goes on from it to the last" {
-  let next = t("web-pages.drive.reader.nextChapter")
-  let prev = t("web-pages.drive.reader.prevChapter")
-  let search = t("web-pages.drive.reader.findPlaceholder")
   let (t, r, book) = chapters_tester("chapters-small", 390.0, 844.0)
+  let next = default_words("web-pages.drive.reader.nextChapter", [])
+  let prev = default_words("web-pages.drive.reader.prevChapter", [])
+  let search = default_words("web-pages.drive.reader.findPlaceholder", [])
   if !(book.chapters.length() == 5 && book.chapters[3].2 > 0) { panic("assertion failed at reader_chapters_wbtest.mbt:63: the fourth chapter's heading inside a block") }
   collections::opt_unwrap(ui::view_tree()).event(t.time(), fn() { reader_open_panel(r, ReaderPanel::Contents) })
   t.run_for(2.0 * ui::move_most_ms)
@@ -134,9 +134,9 @@ test "a place found is brought a little under the top, the chapter it is in read
 
 ///|
 test "a desktop's window made narrow to 小屏 and wide again keeps its reader's bars as they were made" {
-  let find = t("web-pages.drive.reader.find")
-  let next = t("web-pages.drive.reader.nextChapter")
   let (t, _, _) = chapters_tester("chapters-resized", 1280.0, 800.0)
+  let find = default_words("web-pages.drive.reader.find", [])
+  let next = default_words("web-pages.drive.reader.nextChapter", [])
   let desk = t.get(.Button, label=find).id
   t.resize(390.0, 844.0)
   t.run_for(ui::move_most_ms)

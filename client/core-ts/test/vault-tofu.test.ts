@@ -13,6 +13,7 @@ import { ed25519 } from "@noble/curves/ed25519.js";
 import { Duration, Effect } from "effect";
 import { Core } from "../src/core.ts";
 import { CoreError, HostError } from "../src/error.ts";
+import { t } from "../src/i18n.ts";
 import { type Entry, Signer, entryHash, signedBytes } from "../src/lock.ts";
 import { DEVICE_KEY } from "../src/mesh.ts";
 import { PersonalLock, checkChain, grantHolds } from "../src/personal-lock.ts";
@@ -1076,7 +1077,10 @@ test("Full Vaults E2E: B pre-registers -> A setupPreview -> A setup (exactRecipi
     assert.equal(viewAAfterConfirm.setupPending, undefined, "confirmRecovery must clear setupPending");
     assert.equal(devA.core.inner.adb.personal().tofuRecoveryKeep("s1", "ws"), null, "confirmRecovery must clear recovery keep");
     assert.equal(devA.host.secure.has(recStorageKey), false, "confirmRecovery must permanently delete sealed recovery entropy");
-    await assert.rejects(devA.ask("vault.revealPendingRecovery", {}), (e: unknown) => e instanceof Error && (e as { code?: string }).code === "vault_not_found");
+    await assert.rejects(
+      devA.ask("vault.revealPendingRecovery", {}),
+      (e: unknown) => e instanceof Error && (e as { code?: string }).code === "vault_not_found" && e.message === t("core-misc.vault.recoveryChanged") && !e.message.includes("core-misc."),
+    );
 
     // 9. Sign-out barrier: Device C races an in-flight PUT with clearAccountPreReg -> non-blocking & station ends clean.
     personChains.clear();

@@ -39,8 +39,21 @@ fn machine_proxy(name : String) -> Bool {
 }
 
 // A profile as another station gets it: what it is, its key when it has one, never where its files are or a login,
-// nor this machine's proxy (index.ts `portable`).
+// nor this machine's proxy (index.ts `portable`), with what a scheduling policy judges an account by (its egress
+// group, labels and taints), which go with the account wherever it runs.
 pub fn share_portable(p : base_codec::Json) -> base_codec::Json { portable_of(p,false) }
+
+// `share_portable` as its host lends it: an account with no egress group says so (`egressGroup` ""), so the station
+// that takes the copy can tell it from one lent by a station from before, which said nothing of it (host_sessions
+// scheduling_world.pion keeps such a copy off every station while a scheduling policy is in force); and the id the
+// profile has on its host (`sourceProfileId`), which a workspace's `accountPolicies` name it by wherever it runs (a
+// copy's own id is its share's).
+pub fn share_lent(p : base_codec::Json) -> base_codec::Json {
+  let fields = obj_fields(share_portable(p))
+  match base_codec::json_obj_get(fields,"egressGroup") { Some(Str(_)) => (); _ => base_codec::json_obj_set(fields,"egressGroup",base_codec::json_str("")) }
+  base_codec::json_obj_set(fields,"sourceProfileId",base_codec::json_str(jstr(p,"id")))
+  base_codec::json_obj(fields)
+}
 
 // A profile as the station it moves to takes it (index.ts `portable(p, true)`): a Copilot profile's own login in its
 // variables goes with it, as it does not when it is only lent.
@@ -48,7 +61,7 @@ fn portable_moving(p : base_codec::Json) -> base_codec::Json { portable_of(p,tru
 
 fn portable_of(p : base_codec::Json, moving : Bool) -> base_codec::Json {
   let out : Array[(String,base_codec::Json)] = []
-  for k in ["name","runtime","access","env","model","models","disabledModels","backgroundOnMessage","claudeArtifacts","fast","enabled","maxConcurrentSessions","newAccountProtection","directQuota","agyFastReset","priority","contextDefault"] {
+  for k in ["name","runtime","access","env","model","models","disabledModels","backgroundOnMessage","claudeArtifacts","fast","enabled","maxConcurrentSessions","newAccountProtection","directQuota","agyFastReset","priority","contextDefault","egressGroup","labels","taints","sourceProfileId"] {
     match base_codec::json_get(p,k) {
       None => ()
       Some(v) => {
@@ -240,6 +253,17 @@ fn config_profiles_disk(data : String) -> Array[base_codec::Json] {
 fn profile_by_id_disk(data : String, id : String) -> Option[base_codec::Json] {
   for p in config_profiles_disk(data) { if jstr(p,"id") == id { return Some(p) } }
   None
+}
+
+// Profile `id` as config.json has it now (none: its list of profiles has none such); a config.json that is missing,
+// cannot be read or lists no profiles is said, never taken for one without the profile.
+fn profile_by_id_read(w : Option[World], data : String, id : String) -> Result[Option[base_codec::Json],String] {
+  let path = data + "/config.json"
+  if !sh_exists(w,path) { return Err("no " + path) }
+  match jget(sh_read_json(w,path)?,"profiles") {
+    Arr(ps) => { for p in ps { if jstr(p,"id") == id { return Ok(Some(p)) } }; Ok(None) }
+    _ => Err("no list of profiles in " + path)
+  }
 }
 
 fn hosted_shares_disk(data : String) -> Map[String,base_codec::Json] {

@@ -12,8 +12,9 @@ import "view"
 /// it goes up now, `part()` how far (None till that is said); `failed()`: whether it failed going up, `again` what a
 /// press on ↻ does; `video`: a video's still. The node.
 
-pub fn waiting_tile_node(parent : view::View, picture : (view::View) -> Unit, going : () -> Bool, part : () -> Option[Double], failed : () -> Bool, again : () -> Unit, again_label : () -> String, video? : () -> Bool, loc~ : String = "") -> view::View {
+pub fn waiting_tile_node(parent : view::View, picture : (view::View) -> Unit, going : () -> Bool, part : () -> Option[Double], failed : () -> Bool, again : () -> Unit, again_label : () -> String, video? : () -> Bool, retries? : () -> Bool, loc~ : String = "") -> view::View {
   let video = match video { Some(v) => v, None => fn() { false } }
+  let retries = match retries { Some(v) => v, None => fn() { true } }
 
   parent.box(made_for=loc, fn(tile) {
     tile
@@ -42,10 +43,16 @@ pub fn waiting_tile_node(parent : view::View, picture : (view::View) -> Unit, go
       progress_spinner_node(veil, part, size=theme().round.glyph, loc="src/controls/waiting_tile_node.pion@ui") |> ignore
     }, loc="src/controls/waiting_tile_node.pion@ui")
     // failed: ↻ on the veil, a press there trying again
-    tile.show(failed, at_once=true, fn(veil) {
+    tile.show(fn() { failed() && retries() }, at_once=true, fn(veil) {
       waiting_veil(veil)
       icon_button_node(veil, "refresh", again_label, again, icon_size=waiting_retry_icon, ink=fn() { waiting_on_veil }, grounded=false, loc="src/controls/waiting_tile_node.pion@ui")
       |> ignore
+    }, loc="src/controls/waiting_tile_node.pion@ui")
+    // failed for good (`retries` false: too big, what it was read of gone): its mark alone, no ↻ that would do
+    // nothing; it is only taken out, by its ✕
+    tile.show(fn() { failed() && !retries() }, at_once=true, fn(veil) {
+      waiting_veil(veil)
+      icon_node(veil, "info", waiting_retry_icon, .Is(waiting_on_veil), loc="src/controls/waiting_tile_node.pion@ui") |> ignore
     }, loc="src/controls/waiting_tile_node.pion@ui")
     // a video's still: its play mark, while it neither goes up nor failed
     tile.show(fn() { video() && !going() && !failed() }, at_once=true, fn(mark) {

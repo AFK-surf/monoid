@@ -1,22 +1,34 @@
 ///| `project_world_json`: the one projection of what stations say of themselves into the world `decide_json` takes.
 ///|
-///| Input `{stations, accounts?, fullAccountStations?, requestRuntime?, allowLegacyFallback?}`. Each station is one row
-///| as the Pion station's directory, Monoid Hub (its `describe` with `online` and `inflight`) or the client core (a
-///| `host` event's load) holds it: `{id, here?, online?, offline?, unanswered?, wakeState?, mode?, rig?,
-///| acceptAutoChats?, os?, arch?, pressure?, inflight?, inflightNewSessions?, load?, scheduling?}`, `load` and
-///| `scheduling` as `describe` says them. The output `{targets, accounts}` is the same bytes
+///| Input `{stations, accounts?, fullAccountStations?, requestRuntime?, allowLegacyFallback?, includeSandboxes?}`.
+///| Each station is one row as the Pion station's directory, Monoid Hub (its `describe` with `online` and
+///| `inflight`) or the client core (a `host` event's load) holds it: `{id, here?, online?, offline?, unanswered?,
+///| wakeState?, mode?, rig?, acceptAutoChats?, os?, arch?, pressure?, inflight?, inflightNewSessions?, load?,
+///| scheduling?}`, `load` and `scheduling` as `describe` says them. The output `{targets, accounts}` is the same bytes
 ///| whoever projects, so a station, the Hub and an app explaining a placement decide over the same world:
 ///|
-///| - `os`, `arch` and the pressure word are the row's, else its load's.
+///| - `os`, `arch` and the pressure word are the row's, else its load's; `os` and `arch` in one word each, whichever
+///|   the station says (`canon_os`, `canon_arch`: `darwin`/`win32`/`linux`, `x64`/`arm64`).
 ///| - `wakeState`: "offline" when the row says `offline` or `unanswered`, `online: false` (or "sleeping" where it
 ///|   also says `wakeState: "sleeping"`: asleep and wakeable), or, for another station, no `load` and no `online:
 ///|   true`; else "hot".
 ///| - `usage.memPressure` from `pressure`, else `load.memoryPressure` ("normal"/"ok", "high"/"warn", "critical"),
-///|   else from `load.memory` (under 5% available "critical", under 15% "warn"), else left out.
+///|   else from `load.memory` (under 5% available "critical", under 15% "warn"), else left out. Available memory is
+///|   held within `0..totalBytes` (a balloon's guest may say more than it has); `reservedMemGiB`, memory the caller
+///|   has just given work there that the station's word does not count yet, is taken from it: a word moves up as many
+///|   steps as the holds move the bytes' own, never more (a Mac at 3% of purgeable memory said "normal" stays "ok").
 ///| - `usage.turns` is `load.running.turns` plus the `inflight` deliveries; left out when neither says any (an
 ///|   unknown count is never 0). `usage.activeSessions` is `scheduling.activeSessions` (else `load.running.sessions`)
 ///|   plus `inflightNewSessions` alone: a delivery in flight may be a thread's next message, never a session of its
 ///|   own. `capacity.maxSessions` and `capacity.cpuSlots` from `scheduling`.
+///| - Tasks: `usage.freeCpuSlots` from `scheduling.freeCpuSlots`, else its slots (`taskCpuSlots`, else `load.cpus`)
+///|   less `scheduling.busyCpuSlots`, less the row's `reservedCpuSlots` (slots the caller has just given tasks there,
+///|   which the station's count does not say yet), held within `0..slots`; left out when nothing says any.
+///|   The station's free count is held within `0..slots` before the holds are taken. `usage.queuedTasks` from
+///|   `scheduling.queuedTasks`, the tasks waiting there for CPU slots (rounded up, never below 0). `screen` only as
+///|   `scheduling.hasScreen` says it (a bool): a station that says nothing has none for a task that needs one.
+///|   On the projected world, constraints (CEL `target.os`, `target.arch`) and plugins read the words `canon_os` and
+///|   `canon_arch` give; a world given to `decide_json` unprojected is read as it says them.
 ///| - `usage.cpu` from `load.cpuBusy` (a share, or `{share}`), `gpu` where `load.gpus` lists one; taints as given,
 ///|   but an `expiresAtMs` of 0 (in force for good) said as none.
 ///| - Accounts: those given (`accounts`: a station's own profiles and copies lent to it) are kept as they are, and the
@@ -50,26 +62,75 @@ fn pressure_word(v : form::Json) -> Option[String] {
   }
 }
 
+fn pressure_rank(p : String) -> Int {
+  if p == "critical" {
+    2
+  } else if p == "warn" {
+    1
+  } else {
+    0
+  }
+}
+
+fn pressure_of_rank(r : Int) -> String {
+  if r >= 2 {
+    "critical"
+  } else if r == 1 {
+    "warn"
+  } else {
+    "ok"
+  }
+}
+
+///| The pressure rank of `free` of `total` bytes (under 5% available "critical", under 15% "warn").
+fn share_rank(free : Double, total : Double) -> Int {
+  let share = free / total
+  if share < 0.05 {
+    2
+  } else if share < 0.15 {
+    1
+  } else {
+    0
+  }
+}
+
 fn mem_pressure_of(row : form::Json, load : form::Json) -> Option[String] {
   let words = [jfield(row, "pressure"), jfield(load, "pressure"), jfield(load, "memoryPressure")]
+  let mut word : Option[String] = None
   let mut i = 0
-  while i < words.length() {
-    match pressure_word(words[i]) {
-      Some(p) => return Some(p)
-      None => ()
-    }
+  while i < words.length() && word is None {
+    word = pressure_word(words[i])
     i = i + 1
   }
+  let held = nonneg_of(jfield(row, "reservedMemGiB")) * gib
   let memory = jfield(load, "memory")
-  match (num_of(jfield(memory, "availableBytes")), num_of(jfield(memory, "totalBytes"))) {
+  // (the ranks of the bytes before and after the caller's holds)
+  let ranks = match (num_of(jfield(memory, "availableBytes")), num_of(jfield(memory, "totalBytes"))) {
     (Some(free), Some(total)) =>
     if total > 0.0 {
-      let share = free / total
-      Some(if share < 0.05 { "critical" } else if share < 0.15 { "warn" } else { "ok" })
+      let kept = clamp_within(free, total)
+      Some((share_rank(kept, total), share_rank(kept - held, total)))
     } else {
       None
     }
     _ => None
+  }
+  match (word, ranks) {
+    (Some(w), Some((before, after))) => Some(pressure_of_rank(pressure_rank(w) + after - before))
+    (Some(w), None) => Some(w)
+    (None, Some((_, after))) => Some(pressure_of_rank(after))
+    (None, None) => None
+  }
+}
+
+///| `n` held within `0..most`.
+fn clamp_within(n : Double, most : Double) -> Double {
+  if n < 0.0 {
+    0.0
+  } else if n > most {
+    most
+  } else {
+    n
   }
 }
 
@@ -125,6 +186,29 @@ fn wake_of(row : form::Json, load : form::Json) -> String {
   "hot"
 }
 
+///| The task slots free on a station now (the head comment's Tasks), or none where nothing says any.
+fn free_slots_of(row : form::Json, load : form::Json, sched : form::Json) -> Option[Double] {
+  let slots = match num_of(jfield(sched, "taskCpuSlots")) {
+    Some(n) => Some(n)
+    None => num_of(jfield(load, "cpus"))
+  }
+  let held = nonneg_of(jfield(row, "reservedCpuSlots"))
+  let live = match (num_of(jfield(sched, "freeCpuSlots")), num_of(jfield(sched, "busyCpuSlots")), slots) {
+    (Some(free), _, _) => Some(free)
+    (None, Some(busy), Some(most)) => Some(most - busy)
+    (None, _, Some(most)) => if held > 0.0 { Some(most) } else { None }
+    _ => None
+  }
+  match (live, slots) {
+    (Some(n), Some(most)) => {
+      let cap = if most > 0.0 { most } else { 0.0 }
+      Some(clamp_within(clamp_within(n, cap) - held, cap))
+    }
+    (Some(n), None) => Some(if n - held > 0.0 { n - held } else { 0.0 })
+    _ => None
+  }
+}
+
 ///| One station row as a target.
 pub fn project_target(row : form::Json) -> form::Json {
   let load = jfield(row, "load")
@@ -145,12 +229,16 @@ pub fn project_target(row : form::Json) -> form::Json {
   let mut k = 0
   while k < 2 {
     let key = if k == 0 { "os" } else { "arch" }
-    match jget(row, key) {
-      Some(form::Json::Str(s)) => fields.push((key, form::Json::Str(s)))
+    let said = match jget(row, key) {
+      Some(form::Json::Str(s)) => Some(s)
       _ => match jget(load, key) {
-        Some(form::Json::Str(s)) => fields.push((key, form::Json::Str(s)))
-        _ => ()
+        Some(form::Json::Str(s)) => Some(s)
+        _ => None
       }
+    }
+    match said {
+      Some(s) => fields.push((key, form::Json::Str(if k == 0 { canon_os(s) } else { canon_arch(s) })))
+      None => ()
     }
     k = k + 1
   }
@@ -172,6 +260,10 @@ pub fn project_target(row : form::Json) -> form::Json {
   }
   if jarr(load, "gpus").length() > 0 {
     fields.push(("gpu", form::Json::Bool(true)))
+  }
+  match jget(sched, "hasScreen") {
+    Some(form::Json::Bool(b)) => fields.push(("screen", form::Json::Bool(b)))
+    _ => ()
   }
   let busy = match jfield(load, "cpuBusy") {
     form::Json::Obj(_) => num_of(jfield(jfield(load, "cpuBusy"), "share"))
@@ -205,6 +297,14 @@ pub fn project_target(row : form::Json) -> form::Json {
     Some(p) => usage.push(("memPressure", form::Json::Str(p)))
     None => ()
   }
+  match free_slots_of(row, load, sched) {
+    Some(n) => usage.push(("freeCpuSlots", form::Json::Num(n)))
+    None => ()
+  }
+  match num_of(jfield(sched, "queuedTasks")) {
+    Some(n) => usage.push(("queuedTasks", form::Json::Num(if n > 0.0 { n.ceil() } else { 0.0 })))
+    None => ()
+  }
   match jget(sched, "labels") {
     Some(form::Json::Obj(e)) => fields.push(("labels", form::Json::Obj(e)))
     _ => ()
@@ -235,6 +335,26 @@ pub fn project_target(row : form::Json) -> form::Json {
   form::Json::Obj(fields)
 }
 
+///| Strings in bytewise order, each once.
+fn sorted_once(xs : Array[String]) -> Array[String] {
+  let sorted : Array[String] = []
+  let mut i = 0
+  while i < xs.length() {
+    sorted.push(xs[i])
+    i = i + 1
+  }
+  stable_sort(sorted, fn(a : String, b : String) -> Int { str_cmp(a, b) })
+  let out : Array[String] = []
+  let mut j = 0
+  while j < sorted.length() {
+    if j == 0 || sorted[j] != sorted[j - 1] {
+      out.push(sorted[j])
+    }
+    j = j + 1
+  }
+  out
+}
+
 ///| One `accountSummary` bucket of a station as an account of that station alone.
 pub fn project_summary_account(station : String, index : Int, b : form::Json) -> form::Json {
   let id = "summary:" + station + ":" + index.to_string()
@@ -255,6 +375,11 @@ pub fn project_summary_account(station : String, index : Int, b : form::Json) ->
   match jget(b, "models") {
     Some(form::Json::Arr(xs)) => fields.push(("models", form::Json::Arr(xs)))
     _ => ()
+  }
+  // (the models a bucket with no `models` list runs none of: in order and once each, left out where it names none)
+  let disabled = sorted_once(jstrs(b, "disabledModels"))
+  if disabled.length() > 0 {
+    fields.push(("disabledModels", str_list_json(disabled)))
   }
   match jget(b, "labels") {
     Some(form::Json::Obj(e)) => fields.push(("labels", form::Json::Obj(e)))
@@ -306,9 +431,68 @@ pub fn project_legacy_account(station : String, runtime : String) -> form::Json 
   form::Json::Obj(fields)
 }
 
-///| The world `{targets, accounts}` of the stations' rows (a row with no id, or a sandbox's, is left out).
+///| A sandbox's row (`sandbox:<name>` here, `sandbox:<host>:<name>` on another station) as a task's target: no account
+///| and no screen. A Colab one is a VM started as a task asks for it: "offline" with no account to start it on
+///| (`accounts` 0 or less) or `online: false`, else "hot", "warm" or "offline" where its row says so, else
+///| "sleeping"; another runs where it is: "hot" unless its row says otherwise. `gpu` where it names its card (also `labels.gpu`) or says
+///| `true`; `labels` its own (`scheduling.labels`, else the row's), then `sandboxKind`, `gpu` and `hostId` where they say none.
+pub fn project_sandbox(row : form::Json) -> form::Json {
+  let said = jstr(row, "wakeState", "")
+  let online = jfield(row, "online")
+  let colab = jstr(row, "sandboxKind", "") == "colab"
+  let wake = if !(jfield(row, "offline") is form::Json::Null) || !(jfield(row, "unanswered") is form::Json::Null) {
+    "offline"
+  } else if colab {
+    let none = match num_of(jfield(row, "accounts")) {
+      Some(n) => n <= 0.0
+      None => false
+    }
+    if none || online is form::Json::Bool(false) {
+      "offline"
+    } else if said == "hot" || said == "warm" || said == "offline" {
+      said
+    } else {
+      "sleeping"
+    }
+  } else if online is form::Json::Bool(false) {
+    if said == "sleeping" { "sleeping" } else { "offline" }
+  } else if said == "warm" || said == "sleeping" || said == "offline" {
+    said
+  } else {
+    "hot"
+  }
+  let card = jstr(row, "gpu", "")
+  let fields : Array[(String, form::Json)] = [
+    ("kind", form::Json::Str("sandbox")),
+    ("wakeState", form::Json::Str(wake)),
+    ("screen", form::Json::Bool(false)),
+  ]
+  if card != "" || jfield(row, "gpu") is form::Json::Bool(true) {
+    fields.push(("gpu", form::Json::Bool(true)))
+  }
+  let labels : Array[(String, form::Json)] = match (jget(jfield(row, "scheduling"), "labels"), jget(row, "labels")) {
+    (Some(form::Json::Obj(e)), _) | (_, Some(form::Json::Obj(e))) => e.copy()
+    _ => []
+  }
+  let more = [("sandboxKind", jstr(row, "sandboxKind", "")), ("gpu", card), ("hostId", jstr(row, "hostId", ""))]
+  let mut i = 0
+  while i < more.length() {
+    if more[i].1 != "" && jget(form::Json::Obj(labels), more[i].0) is None {
+      labels.push((more[i].0, form::Json::Str(more[i].1)))
+    }
+    i = i + 1
+  }
+  if labels.length() > 0 {
+    fields.push(("labels", form::Json::Obj(labels)))
+  }
+  with_fields(project_target(row), fields)
+}
+
+///| The world `{targets, accounts}` of the stations' rows (a row with no id is left out, a sandbox's too unless the
+///| input says `includeSandboxes`: then `project_sandbox`'s, never a chat's place nor an account's host).
 pub fn project_world_json(input : form::Json) -> form::Json {
   let rows = jarr(input, "stations")
+  let sandboxes = jbool(input, "includeSandboxes", false)
   let given = jarr(input, "accounts")
   let full = jstrs(input, "fullAccountStations")
   let runtime = jstr(input, "requestRuntime", "")
@@ -331,7 +515,13 @@ pub fn project_world_json(input : form::Json) -> form::Json {
     let row = rows[i]
     let id = jstr(row, "id", "")
     i = i + 1
-    if id == "" || id.starts_with("sandbox:") {
+    if id == "" {
+      continue
+    }
+    if id.starts_with("sandbox:") || (sandboxes && jstr(row, "kind", "") == "sandbox") {
+      if sandboxes {
+        targets.push(project_sandbox(row))
+      }
       continue
     }
     targets.push(project_target(row))

@@ -119,7 +119,7 @@ fn chat_of(session : String) -> Whose { Whose::{key:"chat:" + session,kind:"chat
 // the runners, the station (`station`: this process and its launcher), each with all under it; then what is left that
 // names a chat's directory (`places`: each live chat's own directory, `args`: each process's command line), the
 // longest it names, from the top: a script and all it runs.
-pub fn whose_of(table : Array[WatchedProc], jobs : Array[(String, Int)], runners : Array[RunnerSeen], station : Array[Int], places : Array[(String, String)], args : Map[Int, String], arg_owners : Option[Map[String, String]] = None) -> Map[Int, Whose] {
+pub fn whose_of(table : Array[WatchedProc], jobs : Array[(String, Int)], runners : Array[RunnerSeen], station : Array[Int], places : Array[(String, String)], args : Map[Int, String], arg_owners : Option[Map[String, String]] = None, is_app : (String) -> Bool = fn(_ : String) -> Bool { false }) -> Map[Int, Whose] {
   let by_pid : Map[Int, WatchedProc] = Map::new()
   let children : Map[Int, Array[Int]] = Map::new()
   for p in table {
@@ -136,6 +136,19 @@ pub fn whose_of(table : Array[WatchedProc], jobs : Array[(String, Int)], runners
   for r in runners {
     let w = match r.session { Some(s) => chat_of(s); None => Whose::{key:"agents",kind:"agents",session:None} }
     give(out, by_pid, children, [r.runner, r.pid], w)
+  }
+  // Match Node watch.ts:89-91: attribute top-level desktop app bundles (parent is not an app) before station.
+  let app_roots : Array[Int] = []
+  for p in table {
+    if out.contains(p.pid) || !is_app(p.command) { continue }
+    let parent_is_app = match by_pid.get(p.ppid) {
+      Some(par) => is_app(par.command)
+      None => false
+    }
+    if !parent_is_app { app_roots.push(p.pid) }
+  }
+  if app_roots.length() > 0 {
+    give(out, by_pid, children, app_roots, Whose::{key:"app",kind:"app",session:None})
   }
   give(out, by_pid, children, station, Whose::{key:"station",kind:"station",session:None})
   match arg_owners {
@@ -188,10 +201,11 @@ pub struct ProcessWatch {
   mut net_read : Bool
   mut net_last : Option[(Double, Double)]
   mut net_now : (Double, Double)
+  mut traffic_last : Map[Int, (NetTraffic, String)]
 }
 
 pub fn ProcessWatch::new() -> ProcessWatch {
-  ProcessWatch::{last:Map::new(),last_at:None,seen:Map::new(),oom_seen:Map::new(),oom_seen_at:None,oom_seen_before:Map::new(),oom_seen_before_at:None,now:None,history:[],counted:false,disk:false,net_read:false,net_last:None,net_now:(0.0, 0.0)}
+  ProcessWatch::{last:Map::new(),last_at:None,seen:Map::new(),oom_seen:Map::new(),oom_seen_at:None,oom_seen_before:Map::new(),oom_seen_before_at:None,now:None,history:[],counted:false,disk:false,net_read:false,net_last:None,net_now:(0.0, 0.0),traffic_last:Map::new()}
 }
 
 // Whether the last look is recent enough to count from: else what was used since is a long while's average.
@@ -218,19 +232,48 @@ fn by_cpu[T](items : Array[T], cpu : (T) -> Double) -> Array[T] {
 // One look (watch.ts `look`) at `at`: the table, whose each of its processes is (`whose`), the agents' own processes
 // (`own`: never the page's to end), what each of `mine` (those someone's, in the table's order) has used so far (None
 // where not read) and the machine's network bytes so far (None where not read).
-pub fn ProcessWatch::look(self : ProcessWatch, at : Int64, table : Array[WatchedProc], whose : Map[Int, Whose], own : Map[Int, Bool], mine : Array[WatchedProc], used : Array[Option[ProcUse]], net : Option[(Double, Double)], jobs_info : Map[Int, (String, String)] = Map::new()) -> Unit {
+pub fn ProcessWatch::look(self : ProcessWatch, at : Int64, table : Array[WatchedProc], whose : Map[Int, Whose], own : Map[Int, Bool], mine : Array[WatchedProc], used : Array[Option[ProcUse]], net : Option[(Double, Double)], jobs_info : Map[Int, (String, String)] = Map::new(), traffic : Option[Map[Int, NetTraffic]] = None) -> Unit {
   self.record_oom_snapshot(at, table, whose, own, jobs_info)
   let since = if self.fresh(at) { self.last_at } else { None }
   let seconds = match since { Some(s) => (at - s).to_double() / 1000.0; None => 0.0 }
   let groups : Map[String, Group] = Map::new()
   let order : Array[String] = []
   let last : Map[Int, (ProcUse, String)] = Map::new()
+  let next_traffic_last : Map[Int, (NetTraffic, String)] = Map::new()
+  let has_traffic = traffic is Some(_)
   for i in 0..<mine.length() {
     let p = mine[i]
     let u = match (if i < used.length() { used[i] } else { None }) { Some(u) => u; None => continue }
     self.counted = true
     if u.disk_read is Some(_) { self.disk = true }
     last.set(p.pid, (u, p.command))
+    let prev_traffic = match self.traffic_last.get(p.pid) {
+      Some((b, c)) if c == p.command => Some(b)
+      _ => None
+    }
+    let (p_net_in, p_net_out) = match traffic {
+      Some(t) => match t.get(p.pid) {
+        Some(cur) => {
+          next_traffic_last.set(p.pid, (cur, p.command))
+          if since is Some(_) && seconds > 0.0 {
+            match prev_traffic {
+              Some(b) => (rate(cur.bytes_in, b.bytes_in, seconds), rate(cur.bytes_out, b.bytes_out, seconds))
+              None => (rate(cur.bytes_in, 0.0, seconds), rate(cur.bytes_out, 0.0, seconds))
+            }
+          } else {
+            (0.0, 0.0)
+          }
+        }
+        None => {
+          if let Some(b) = prev_traffic { next_traffic_last.set(p.pid, (b, p.command)) }
+          (0.0, 0.0)
+        }
+      }
+      None => {
+        if let Some(b) = prev_traffic { next_traffic_last.set(p.pid, (b, p.command)) }
+        (0.0, 0.0)
+      }
+    }
     if since is None || seconds <= 0.0 { continue }
     let w = match whose.get(p.pid) { Some(w) => w; None => continue }
     let before = match self.last.get(p.pid) { Some((b, c)) if c == p.command && b.cpu_ns <= u.cpu_ns => Some(b); _ => None }
@@ -239,8 +282,8 @@ pub fn ProcessWatch::look(self : ProcessWatch, at : Int64, table : Array[Watched
     let use_ = Use::{
       cpu: rate(u.cpu_ns, match before { Some(b) => b.cpu_ns; None => 0.0 }, seconds) / 1.0e9 * 100.0,
       memory: u.footprint,
-      net_in: 0.0,
-      net_out: 0.0,
+      net_in: p_net_in,
+      net_out: p_net_out,
       disk_read: rate(u.disk_read.unwrap_or(0.0), match before { Some(b) => b.disk_read.unwrap_or(0.0); None => 0.0 }, seconds),
       disk_write: rate(u.disk_written.unwrap_or(0.0), match before { Some(b) => b.disk_written.unwrap_or(0.0); None => 0.0 }, seconds),
     }
@@ -252,26 +295,35 @@ pub fn ProcessWatch::look(self : ProcessWatch, at : Int64, table : Array[Watched
     g.processes.push((use_, Base::{pid:p.pid,name:program_of(p.command),endable:w.kind == "chat" && !own.contains(p.pid)}))
   }
   self.last = last
+  self.traffic_last = next_traffic_last
   self.last_at = Some(at)
   let seen : Map[Int, String] = Map::new()
   for p in table { seen.set(p.pid, p.command) }
   self.seen = seen
   // (the machine's bytes so far kept each look, the first's too: what went a second is told from the next on)
-  match net {
-    Some((i, o)) => {
-      self.net_read = true
-      match self.net_last {
-        Some((li, lo)) if since is Some(_) && seconds > 0.0 => self.net_now = (rate(i, li, seconds), rate(o, lo, seconds))
-        _ => ()
+  if has_traffic {
+    self.net_read = true
+    self.net_last = None
+    self.net_now = (0.0, 0.0)
+  } else {
+    match net {
+      Some((i, o)) => {
+        self.net_read = true
+        match self.net_last {
+          Some((li, lo)) if since is Some(_) && seconds > 0.0 => self.net_now = (rate(i, li, seconds), rate(o, lo, seconds))
+          _ => ()
+        }
+        self.net_last = Some((i, o))
       }
-      self.net_last = Some((i, o))
+      None => { self.net_read = false; self.net_last = None; self.net_now = (0.0, 0.0) }
     }
-    None => { self.net_read = false; self.net_last = None; self.net_now = (0.0, 0.0) }
   }
   if since is None { return }
   let total = no_use()
-  total.net_in = self.net_now.0
-  total.net_out = self.net_now.1
+  if !has_traffic {
+    total.net_in = self.net_now.0
+    total.net_out = self.net_now.1
+  }
   let list : Array[Group] = []
   for k in order {
     match groups.get(k) {

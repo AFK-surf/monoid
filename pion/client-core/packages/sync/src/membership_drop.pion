@@ -38,6 +38,7 @@ pub fn drop_workspace_optional_tables() -> Array[String] {
     "shared_sidecar",
     "shared_meta",
     "shared_mark",
+    "sync_tag",
     "letter",
   ]
 }
@@ -72,7 +73,7 @@ pub fn drop_workspace_sql_plan(
       has_moved = true
     } else if ot == "file_kept" || ot == "md_kept" || ot == "log_use" ||
     ot == "slack_said" || ot == "slack_who" || ot == "shared_sidecar" ||
-    ot == "shared_meta" || ot == "shared_mark" || ot == "letter" {
+    ot == "shared_meta" || ot == "shared_mark" || ot == "sync_tag" || ot == "letter" {
       push_unique_str_ma(opt_station_tables, ot)
     }
   }

@@ -151,7 +151,7 @@ test("parity stdout preserves a UTF-8 character split across reads", async (t) =
 const num = (v) => (typeof v === "bigint" ? Number(v) : v);
 const spaced = (s) => s.replace(/\s+/g, " ").trim();
 const NAMES = [
-  "chat_tag", "chat_tag_window", "chat_tag_unread", "chat_tag_station", "chat_tag_row", "chat_project", "chat_unread", "chat_watched", "chat_hidden", "chat_archive", "chat_archived_at", "chat_listed", "chat_tag_put", "chat_tag_set", "chat_tag_drop", "chat_made_set",
+  "chat_tag", "chat_tag_window", "chat_tag_unread", "chat_tag_station", "chat_tag_row", "chat_project", "chat_unread", "chat_watched", "chat_hidden", "chat_archive", "chat_station_archive", "chat_archived_at", "chat_listed", "chat_tag_put", "chat_tag_set", "chat_tag_drop", "chat_made_set",
   "chat_agent", "chat_agent_row", "chat_agent_put", "chat_agent_set", "chat_agent_drop",
 ];
 const madeOf = (sql) =>
@@ -196,15 +196,14 @@ test("chat_tag, its indexes and triggers, and chat_project are the same whicheve
   for (const c of ["state", "watched", "made", "hidden", "led", "title", "archived_mark", "archived_at", "project"]) assert.ok(columns(pn, "chat").includes(c), `chat.${c}`);
   assert.deepEqual(columns(pn, "chat_tag"), columns(ts, "chat_tag"));
 
-  // Pion adds its per-station archive index once, alongside the shared indexes.
+  // Both TS and Pion create the identical per-station archive index, so opening a TS DB in Pion writes nothing.
   const archiveIndex = db => db.all("SELECT sql FROM sqlite_master WHERE name = 'chat_station_archive'");
-  assert.deepEqual(archiveIndex(ts), []);
-  const ranOnTs = await pion.open(ts);
   assert.deepEqual(archiveIndex(ts), archiveIndex(pn));
   assert.equal(archiveIndex(ts).length, 1);
+  const ranOnTs = await pion.open(ts);
   const chatWrites = writes(ranOnTs).flatMap(q => q.split(";")).map(q => q.trim())
     .filter(q => /chat_tag|chat_agent|chat_made_set|ALTER TABLE chat/.test(q));
-  assert.ok(chatWrites.every(q => /^CREATE (TABLE|INDEX) IF NOT EXISTS /.test(q)), JSON.stringify(chatWrites));
+  assert.deepEqual(chatWrites, [], JSON.stringify(chatWrites));
   assert.deepEqual(writes(await pion.open(ts)), [], "next Pion open writes nothing");
   assert.deepEqual(madeOf(ts), tsMade);
   ensureChatColumns(pn, derive);
@@ -254,13 +253,13 @@ test("an old Pion database migrates once: columns added, rows derived, chat_tag 
   await pion.open(sql);
   assert.deepEqual(agents(sql), [["s-a", "c3"], ["s-b", "c3"]], "chat_agent of every agent's text key, once");
   const cols = columns(sql, "chat");
-  for (const c of ["state", "watched", "made", "hidden", "led", "title", "archived_mark", "archived_at", "project"]) assert.ok(cols.includes(c), `chat.${c}`);
+  for (const c of ["state", "watched", "made", "hidden", "led", "title", "archived_mark", "archived_at", "project", "origin_thread"]) assert.ok(cols.includes(c), `chat.${c}`);
   assert.equal(cols.filter((c) => c === "hidden").length, 1, "hidden kept, not added twice");
   const rows = sql.all("SELECT id, project, hidden, title, archived_mark, archived_at, made FROM chat ORDER BY id").map((r) => r.map(num));
   assert.deepEqual(rows, [
-    ["c1", "Alpha", 1, null, 0, null, 3],
-    ["c2", null, 0, null, 0, null, 3],
-    ["c3", null, 0, "T", 1, 9, 3],
+    ["c1", "Alpha", 1, null, 0, null, 4],
+    ["c2", null, 0, null, 0, null, 4],
+    ["c3", null, 0, "T", 1, 9, 4],
   ], "derived and marked current as schema.ts does");
   assert.deepEqual(tags(sql), [
     ["blue", "ws/st", "c1", "Alpha", 1],
@@ -304,7 +303,7 @@ test("the triggers keep chat_tag, chat_agent and the columns made of the JSON as
   const before = madeOf(sql);
   ensureChatColumns(sql, derive);
   assert.deepEqual(madeOf(sql), before);
-  assert.deepEqual(sql.all("SELECT project, made FROM chat WHERE id = 'c2'").map((r) => r.map(num)), [["R", 3]]);
+  assert.deepEqual(sql.all("SELECT project, made FROM chat WHERE id = 'c2'").map((r) => r.map(num)), [["R", 4]]);
   sql.close();
 });
 
@@ -1203,7 +1202,7 @@ test("cold topics reuse every kept declaration and an older writer invalidates o
       assert.ok(!cells.has(source), d.name + " returned its original record from SQLite");
     }
     const currentKey = db.all("SELECT key FROM chat_row")[0][0];
-    const oldKey = currentKey.replace(/^pion\/2\//, "pion/1/");
+    const oldKey = currentKey.replace(/^pion\/\d+\//, "pion/1/");
     assert.notEqual(oldKey, currentKey);
     db.run("UPDATE chat_row SET key=?, sent='{}'", [oldKey]);
     await pion.open(db);

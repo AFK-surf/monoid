@@ -197,6 +197,12 @@ function message(code: string): string | null {
     too_many_rigs: "core-misc.cloud.too_many_rigs",
     invalid_session: "core-misc.cloud.invalid_session",
     rate_limited: "core-misc.cloud.rate_limited",
+    owner_invitation_needs_email: "core-misc.cloud.owner_invitation_needs_email",
+    referral_invalid: "core-misc.cloud.referral_invalid",
+    referral_self: "core-misc.cloud.referral_self",
+    referral_already_claimed: "core-misc.cloud.referral_already_claimed",
+    referral_cycle: "core-misc.cloud.referral_cycle",
+    referral_ineligible: "core-misc.cloud.referral_ineligible",
     [NOT_BETA]: "core-misc.cloud.not_beta",
   };
   return Object.prototype.hasOwnProperty.call(known, code) ? known[code] : null;

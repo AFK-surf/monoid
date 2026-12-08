@@ -31,7 +31,8 @@ import {
   LAST_MESSAGE, LEGACY_LAST_MESSAGE, LEGACY_MESSAGES_BEFORE, MESSAGES_BEFORE, MESSAGE_PAGE_ENTRIES, isLetter, liveShare, shareLive, toChatShare, toMessage, toOpened, toSession, toSessionThread, toThread, toTurnSummary, JOBS_RUNNING, JOBS_UP, JOB_AT_PORT, LAST_JOBS_OF, LIVE_ON_PROFILE, LIVE_PROFILE_OF_SESSION, LIVE_WITNESSES_ON_PROFILES, SESSION_JOBS, CARD_BEFORE, OPTIONS_BEFORE, SESSION_OF_RUNTIME, PEOPLE_AT,
 } from "./rows.ts";
 import { SCHEMA, SCHEMA_VERSION, safeUploadName, addArchiveColumns, addConvColumn, addProjectColumns, addDeferredFileColumns, addEditIndex, repairMergedEditLookup, addRuntimeSessionRuntime, hasRuntimeOrderIndex, addCardOutcomes, addListState, addLetters, addPendingCards, addPendingSystemCards, addSessionTurns, addSessionWork, addTellIndexes, addThreadIndexes, addUsageCompactions, addAutoTitleColumns, addThreadLinksColumn, addDefaultHidden, addClientColumn, addLetterColumn, addQueueColumns, addSizeColumn, addSmallJobColumn, addJobRanAtColumn, addUsageColumns, addUsageTotals, addWaitWatchColumn, addWatchColumn, addWorkspaceColumns, addOpenerTitle, addLedColumn, addLeftColumn, addShareThreadColumn, renameOwnChats } from "./schema.ts";
-import { OWNED_WS_SQL, activeConversationMembers, birthThreadsOf, conversationOf, membersOf, reanchorOnDeleteInTx, repairConversations, settleConversationInTx } from "./conversations.ts";
+import { type CloudConversation, type CloudEvictPlan, type CloudReceipt, type CloudRow, addCloudArchive, cloudConversation, cloudEvictInTx, cloudEvictedSession, cloudEvictedThreads, cloudObjectHeld, cloudObjectPut, cloudReceipts, cloudRestoreInTx, putCloudReceipt, transcriptReferencedOutside } from "./cloud-archive.ts";
+import { OWNED_WS_SQL, activeConversationMembers, birthExternalThreadOf, birthThreadsOf, conversationOf, membersOf, reanchorOnDeleteInTx, repairConversations, settleConversationInTx } from "./conversations.ts";
 import { installUsageCompactions, usageCompactionsReady } from "./usage-compactions.ts";
 import { installPeopleSinceIndex } from "./legacy-people-since.ts";
 import { ARCHIVE_POLICY, LEGACY_ARCHIVE_POLICY, hasLegacyArchivePolicy, installArchivePolicyIndex } from "./archive-policy-index.ts";
@@ -809,6 +810,10 @@ const optFlag = (b: boolean | null | undefined): number | null => (b === null ||
 /// A guarded message could not start its transaction because another connection is writing. Nothing was written.
 export class MessageWriteBusy extends Error {}
 
+/// The system cards waiting (pending_system_cards, by its key), with their post (store `waitingSystemCards`).
+export const WAITING_SYSTEM_CARDS = `SELECT s.thread, s.n, e.ts, e.author, e.at, e.card FROM pending_system_cards s
+  JOIN entries e ON e.thread = s.thread AND e.n = s.n AND e.kind = 'message' AND e.author_kind = 'agent'`;
+
 export class Store {
   readonly db: DatabaseSync;
   readonly backfillPriority: SharedArrayBuffer;
@@ -936,6 +941,7 @@ export class Store {
       addShareThreadColumn(db);
       addProjectColumns(db);
       addDeferredFileColumns(db);
+      addCloudArchive(db);
       addUsageColumns(db);
       installUsageSpan(db);
       addUsageTotals(db);
@@ -2650,6 +2656,120 @@ export class Store {
   /// A transcript is left unpacked while another shown or running session can still write it.
   transcriptInUse(runtime: string, id: string, except: string): boolean {
     return this.#one(TRANSCRIPT_IN_USE, id, runtime, except) !== undefined;
+  }
+
+  /// Whether a session other than those of `keys` goes on with this transcript (a whole conversation let go together:
+  /// cloud-archive.ts `transcriptReferencedOutside`).
+  transcriptReferencedOutside(runtime: string, id: string, keys: ReadonlySet<string>): boolean {
+    return transcriptReferencedOutside(this.db, runtime, id, keys);
+  }
+
+  /// A conversation as its cloud archive sees it (store/cloud-archive.ts).
+  cloudConversation(anchor: string): CloudConversation {
+    return cloudConversation(this.db, anchor);
+  }
+
+  cloudReceipts(anchor: string): CloudReceipt[] {
+    return cloudReceipts(this.db, anchor);
+  }
+
+  /// A receipt written if conversation `receipt.conversationKey`, read again in the same transaction, passes `still`.
+  putCloudReceiptIf(receipt: CloudReceipt, still: (now: CloudConversation) => boolean): boolean {
+    return this.#tx(() => {
+      if (!still(cloudConversation(this.db, receipt.conversationKey))) return false;
+      putCloudReceipt(this.db, receipt);
+      return true;
+    });
+  }
+
+  /// A receipt that no longer holds what is on the disk (a transcript packed since): sealed again next round.
+  cloudReceiptStale(anchor: string, target: string): void {
+    this.db.prepare("UPDATE cloud_archives SET has_transcripts = 0 WHERE conversation_key = ? AND target_id = ? AND evicted_at IS NULL").run(anchor, target);
+  }
+
+  /// A conversation's receipts marked as read again (brought back for a while: its eviction waits).
+  touchCloudArchive(anchor: string, at: number): void {
+    this.db.prepare("UPDATE cloud_archives SET touched_at = ?2 WHERE conversation_key = ?1").run(anchor, at);
+  }
+
+  /// A conversation wholly brought back: its receipts say it is on the disk again (each kept for a later eviction), read
+  /// at `at` (its eviction waits a while from then).
+  cloudBack(anchor: string, at: number): void {
+    this.db.prepare("UPDATE cloud_archives SET evicted_at = NULL, touched_at = ?2 WHERE conversation_key = ?1").run(anchor, at);
+  }
+
+  /// Objects of a target the station took to be there that are not: never counted as uploaded again.
+  cloudObjectsGone(target: string, keys: readonly string[]): void {
+    const drop = this.db.prepare("DELETE FROM cloud_archive_objects WHERE target_id = ? AND key = ?");
+    for (const k of keys) drop.run(target, k);
+  }
+
+  /// How many conversations let go to the cloud would have no archive left to read them back from without the targets
+  /// `gone` (removed, or pointed elsewhere).
+  cloudStranded(gone: readonly string[]): number {
+    if (gone.length === 0) return 0;
+    const r = this.#one(`SELECT COUNT(DISTINCT c.conversation_key) AS n FROM cloud_archives c INDEXED BY cloud_archives_evicted
+      WHERE c.evicted_at IS NOT NULL AND c.target_id IN (SELECT value FROM json_each(?1))
+        AND NOT EXISTS (SELECT 1 FROM cloud_archives o WHERE o.conversation_key = c.conversation_key AND o.evicted_at IS NOT NULL
+          AND o.target_id NOT IN (SELECT value FROM json_each(?1)))`, JSON.stringify(gone));
+    return Number(r?.n ?? 0);
+  }
+
+  /// The workspaces of conversations let go to the cloud with no receipt here (a station restored from a copy): where
+  /// their archives are looked for, "" for the home one (bounded by the workspaces a station is in).
+  cloudUnreceiptedWs(): string[] {
+    return this.#all(`SELECT DISTINCT COALESCE(s.ws, '') AS ws FROM sessions s INDEXED BY sessions_cloud_evicted WHERE s.cloud_evicted_at IS NOT NULL
+      AND NOT EXISTS (SELECT 1 FROM cloud_archives c WHERE c.conversation_key = COALESCE(NULLIF(s.conv, ''), s.key)) LIMIT 64`)
+      .map((r) => String(r.ws));
+  }
+
+  cloudObjectHeld(target: string, key: string): number | null {
+    return cloudObjectHeld(this.db, target, key);
+  }
+
+  cloudObjectPut(target: string, key: string, sha256: string, size: number): void {
+    cloudObjectPut(this.db, target, key, sha256, size, this.now());
+  }
+
+  cloudEvictedThreads(ids: readonly number[]): number[] {
+    return cloudEvictedThreads(this.db, ids);
+  }
+
+  cloudEvictedSession(key: string): boolean {
+    return cloudEvictedSession(this.db, key);
+  }
+
+  /// A conversation's chat and turns let go for its cloud archive, as `plan` checked it (false: it changed).
+  cloudEvict(plan: CloudEvictPlan): boolean {
+    return this.#with((changes) => {
+      const done = this.#tx(() => cloudEvictInTx(this.db, plan, this.now()));
+      if (done) {
+        for (const id of plan.threads) changes.push({ type: "thread", id, entries: [] });
+        for (const key of plan.members) changes.push({ type: "session", key });
+      }
+      return done;
+    });
+  }
+
+  /// Rows of a cloud archive put back (store/cloud-archive.ts `cloudRestoreInTx`), a batch in one transaction.
+  cloudRestoreRows(threads: readonly number[], rows: readonly CloudRow[]): number {
+    return this.#tx(() => cloudRestoreInTx(this.db, threads, rows));
+  }
+
+  /// The chat of `threads` is on the disk again.
+  cloudChatBack(threads: readonly number[]): void {
+    this.#with((changes) => {
+      this.#tx(() => this.db.prepare("UPDATE threads SET cloud_evicted_at = NULL WHERE id IN (SELECT value FROM json_each(?1))").run(JSON.stringify(threads)));
+      for (const id of threads) changes.push({ type: "thread", id, entries: [] });
+    });
+  }
+
+  /// The transcripts of `keys` are on the disk again.
+  cloudTranscriptsBack(keys: readonly string[]): void {
+    this.#with((changes) => {
+      this.#tx(() => this.db.prepare("UPDATE sessions SET cloud_evicted_at = NULL WHERE key IN (SELECT value FROM json_each(?1))").run(JSON.stringify(keys)));
+      for (const key of keys) changes.push({ type: "session", key });
+    });
   }
 
   /// Whether any other session row (including archived ones) still references this transcript.
@@ -4696,6 +4816,19 @@ export class Store {
     });
   }
 
+  /// Copies default_hidden, hidden_chats and shown_chats from a conversation's immutable external birth thread onto its new home chat thread.
+  carryHiddenFromOrigin(targetThread: number, anchor: string): void {
+    const origin = birthExternalThreadOf(this.db, anchor);
+    if (origin === null) return;
+    this.#with(() => {
+      if (origin.defaultHidden !== 0) {
+        this.#run("UPDATE threads SET default_hidden = 1 WHERE id = ?", targetThread);
+      }
+      this.#run("INSERT OR IGNORE INTO hidden_chats (viewer, thread) SELECT viewer, ? FROM hidden_chats WHERE thread = ?", targetThread, origin.id);
+      this.#run("INSERT OR IGNORE INTO shown_chats (viewer, thread) SELECT viewer, ? FROM shown_chats WHERE thread = ?", targetThread, origin.id);
+    });
+  }
+
   /// Whether a chat is out of `viewer`'s list: hidden by them, or hidden by its connect and not shown by them.
   chatHiddenFor(viewer: string, thread: number): boolean {
     return (
@@ -5047,6 +5180,29 @@ export class Store {
     this.#with((changes) => {
       this.#run("INSERT OR IGNORE INTO dismissed (viewer, thread, n, at) VALUES (?, ?, ?, ?)", viewer, thread, n, this.now());
       changes.push({ type: "dismissed", viewer, card: { thread, n } });
+    });
+  }
+
+  /// The system cards still waiting (pending_system_cards), a page at a time after (thread, n), of one chat or all:
+  /// their post's author, ts and card (sessions/system-cards.ts).
+  waitingSystemCards(after: [number, number], limit: number, thread: number | null = null): { thread: number; n: number; ts: string | null; author: string; at: number; card: unknown }[] {
+    const rows = thread === null
+      ? this.#all(`${WAITING_SYSTEM_CARDS} WHERE s.thread > ?1 OR (s.thread = ?1 AND s.n > ?2) ORDER BY s.thread, s.n LIMIT ?3`, after[0], after[1], limit)
+      : this.#all(`${WAITING_SYSTEM_CARDS} WHERE s.thread = ?1 AND s.n > ?2 ORDER BY s.n LIMIT ?3`, thread, thread === after[0] ? after[1] : -1, limit);
+    return rows.map((r) => {
+      let card: unknown = null;
+      try { card = typeof r.card === "string" ? JSON.parse(r.card) : null; } catch {}
+      return { thread: r.thread, n: r.n, ts: r.ts ?? null, author: r.author, at: Number(r.at) || 0, card };
+    });
+  }
+
+  /// Closes a system card whose request no longer waits on this station, as its agent would withdraw it: whether it
+  /// was still waiting (sessions/system-cards.ts).
+  closeStrandedCard(thread: number, n: number, agent: string): boolean {
+    return this.#with((changes) => {
+      const closed = this.#run("INSERT OR IGNORE INTO closed_cards (thread, n, viewer, at) VALUES (?, ?, ?, ?)", thread, n, agent, this.now()) > 0;
+      if (closed) changes.push({ type: "thread", id: thread, entries: [], closed: n });
+      return closed;
     });
   }
 

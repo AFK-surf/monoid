@@ -49,11 +49,11 @@ fn warm_input(prompt_of : String) -> RunnerInput {
   let inbox = match made_inbox { Ok(m) => m; Err(e) => panic(e) }
   let sessions = match made_sessions { Ok(m) => m; Err(e) => panic(e) }
   let events = match made_events { Ok(m) => m; Err(e) => panic(e) }
-  RunnerInput::{ compact: false, resume: prompt_of, mcp_url: "http://127.0.0.1:1/mcp", credential: "", profile_home: "", model: "", effort: "", instructions: "", data: "", key: "chat:k", turn: "t-1", inbox: inbox, sessions: sessions, events: events, stop: host_runtime::CancelToken::new() }
+  RunnerInput::{ compact: false, resume: prompt_of, mcp_url: "http://127.0.0.1:1/mcp", credential: "", profile_home: "", model: "", effort: "", instructions: "", skills_dir: None, data: "", key: "chat:k", turn: "t-1", inbox: inbox, sessions: sessions, events: events, stop: host_runtime::CancelToken::new() }
 }
 
 fn warm_spec(kind : station_drivers::RuntimeKind) -> station_drivers::DriverLaunchSpec {
-  station_drivers::DriverLaunchSpec::{ runtime: kind, program: "x", args: [], env: [], cwd: "/w", bridge_script: None, mcp_config_json: None, settings_json: None, setup_json: None, patch_yaml: None, opening_meta_json: None, rules_dir: None, silent_subagents_enabled: false, pty_mode: false }
+  station_drivers::DriverLaunchSpec::{ runtime: kind, program: "x", args: [], env: [], cwd: "/w", bridge_script: None, mcp_config_json: None, settings_json: None, setup_json: None, patch_yaml: None, opening_meta_json: None, rules_dir: None, silent_subagents_enabled: false, pty_mode:false,no_local_tools:false }
 }
 
 test "the runtimes kept warm, known by their runners' ids" {
@@ -384,7 +384,7 @@ test "evict_idle_runner cancels idle warm runner without dropping pending notice
     notices: InboxNotices::new(), failed_input: Map::new(), quota_generation: Map::new(),
     warm: Map::new(), left: Map::new(), warm_count: 0, warm_grace: 0L, accounts: Map::new(),
     events: ev_box, active: Map::new(), box: req_box, data: dir, port: 0,
-    nudging: Map::new(), stopping: Map::new(), progress_reminded: Map::new(),
+    nudging: Map::new(), stopping: Map::new(), progress_reminded: Map::new(), active_progress: Map::new(),
     interrupted: Map::new(), read_back: Map::new(), long_chat_pending: Map::new(), hooks: None, waiting: Map::new(), archived: [],
     borrow: Borrowing::new(None), comma_bridge: host_connects::CommaBridge::new(),
     group_bridge: host_connects::GroupBridge::new(), owner_active: OwnerActivity::new(),
@@ -393,7 +393,7 @@ test "evict_idle_runner cancels idle warm runner without dropping pending notice
     names: Map::new(),
     connect_bots: Map::new(),
     projects_told: Map::new(),
-    failover: FailoverState::new(),
+    failover: FailoverState::new(), chat_made: None,
   }
   debug_assert(owner.notices.push(db, skey, "pending job notice", 1000L) is Ok(true), "queue notice")
   let wbox_r : Result[host_runtime::Mailbox[WarmTurn], String] = host_runtime::Mailbox::new(2)
@@ -403,7 +403,7 @@ test "evict_idle_runner cancels idle warm runner without dropping pending notice
     id: station_drivers::runner_id(station_drivers::RuntimeKind::Agy, skey),
     stamp: "st-1", signature: "sig", box: wbox, stop: wstop,
     leave: host_runtime::CancelToken::new(), joined: Channel::new(1), told: Channel::new(1),
-    idle_at: 1000L,
+    idle_at: 1000L, no_local_tools: false,
   })
   evict_idle_runner(owner, skey)
   debug_assert(host_runtime::cancelled(wstop), "evict_idle_runner must cancel idle warm runner")

@@ -57,13 +57,15 @@ let BITWARDEN_TARGET : String = "bitwarden:"
 /// last on its card, in the card's foot corners (@sf.foot_reach), its words where the card's are. Pressed, the one
 /// pressed turns and neither takes a press till the core has it; what was typed goes with 允许 and is let go once it
 /// went, the keyboard with it.
-pub fn vault_foot_node(v : view::View, core : Core, ws : () -> String, request : () -> String, answer : () -> Option[Answer], save : () -> Bool, typed : () -> Option[Typed], timeout : () -> (String, Int), foot~ : Bool, describe? : () -> Bool, remove? : () -> Bool, browse? : () -> Bool, targets? : () -> Array[(String, String, Bool)], extra? : (view::View) -> Unit, bitwarden_save? : () -> Option[(String, String, String, String)], default_vault? : () -> String) -> Unit {
+pub fn vault_foot_node(v : view::View, core : Core, ws : () -> String, request : () -> String, answer : () -> Option[Answer], save : () -> Bool, typed : () -> Option[Typed], timeout : () -> (String, Int), foot~ : Bool, describe? : () -> Bool, remove? : () -> Bool, browse? : () -> Bool, targets? : () -> Array[(String, String, Bool)], extra? : (view::View) -> Unit, extra_shown? : () -> Bool, bitwarden_save? : () -> Option[(String, String, String, String)], default_vault? : () -> String, on_vault? : Bool, on_set_up? : () -> Unit) -> Unit {
   let describe = match describe { Some(v2) => v2, None => fn() { false } }
   let remove = match remove { Some(v2) => v2, None => fn() { false } }
   let browse = match browse { Some(v2) => v2, None => fn() { false } }
   let targets = match targets { Some(v2) => v2, None => fn() { [] } }
+  let extra_shown = match extra_shown { Some(v2) => v2, None => fn() { extra is Some(_) } }
   let bitwarden_save = match bitwarden_save { Some(v2) => v2, None => fn() { Option::None } }
   let default_vault = match default_vault { Some(v2) => v2, None => fn() { "" } }
+  let on_vault = match on_vault { Some(v2) => v2, None => false }
 
   let lasts = fn() {
     match answer() {
@@ -353,9 +355,26 @@ pub fn vault_foot_node(v : view::View, core : Core, ws : () -> String, request :
     })
   }
   let ready = fn() { !under() && !empty() && valid_time() }
+  let has_acts = fn() {
+    match answer() {
+      Option::Some(.Approve(_)) | Option::Some(.SetUp) | Option::Some(.Empty) => true
+      Option::Some(.NoKey) => !on_vault && foot
+      _ => false
+    }
+  }
+  let has_foot_row = fn() {
+    has_acts() || (extra is Some(_) && extra_shown() && (match answer() {
+      Option::Some(.NoKey) | Option::Some(.NotHere) => true
+      _ => false
+    }))
+  }
   // where there is no answer to give here: a line saying so
   v.show(fn() { vault_line_words(answer()) != "" }, fn(s) {
-    sf::words_node(s, fn() { vault_line_words(answer()) }, fn() { sf::ask_note }, loc="src/sfapp/settings/vault_ask_node.pion@stillfail") |> ignore
+    if foot {
+      ask_tray_note_node(s, fn() { vault_line_words(answer()) }, standalone=fn() { !has_foot_row() })
+    } else {
+      sf::words_node(s, fn() { vault_line_words(answer()) }, fn() { sf::ask_note }, loc="src/sfapp/settings/vault_ask_node.pion@stillfail") |> ignore
+    }
   }, loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
   // a secret the person types in: its fields over the buttons (a login's account first, where the agent named none),
   // its ends where theirs are on a card (out in its foot corners)
@@ -493,8 +512,12 @@ pub fn vault_foot_node(v : view::View, core : Core, ws : () -> String, request :
   // on to a line over the first, the first kept in the foot's start corner
   let primary = fn(p : view::View, kind : Int) {
     if kind == 1 {
-      // (kept only in a vault that is on here: the way to turn it on first)
-      sf::button_node(p, fn() { tr("android-settings.vault.turnOn") }, fn() { (core.push)(Route::Vault) }, tone=.Primary, card_words=foot, loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
+      // (kept only in a vault that is on here: run setup directly on Vault, or navigate to Vault from a chat)
+      let open_setup = match on_set_up {
+        Some(f) => f
+        Option::None => fn() { (core.push)(Route::Vault) }
+      }
+      sf::button_node(p, fn() { tr("android-settings.vault.turnOn") }, open_setup, tone=.Primary, card_words=foot, loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
       |> ignore
     } else if kind == 2 {
       // (this device does not hold a key to this vault yet: open Vault to request access or recover)
@@ -525,10 +548,10 @@ pub fn vault_foot_node(v : view::View, core : Core, ws : () -> String, request :
   let acts = fn(at : view::View, grouped : Bool) {
     at.pick(fn() {
       match answer() {
+        Some(.Approve(_)) => 0
         Some(.SetUp) => 1
-        Some(.NoKey) => 2
-        Some(.Empty) => 3
-        _ => 0
+        Some(.NoKey) => if !on_vault && foot { 2 } else { 3 }
+        _ => 3
       }
     }, fn(p, kind) {
       if grouped {
@@ -575,12 +598,23 @@ pub fn vault_foot_node(v : view::View, core : Core, ws : () -> String, request :
     }, loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
     |> ignore
   }
-  v.show(fn() { (match answer() { Option::Some(.Approve(_)) | Option::Some(.SetUp) | Option::Some(.Empty) => true, _ => false }) || (foot && answer() is Some(.NoKey)) }, fn(s) {
+  v.show(has_foot_row, fn(s) {
     s.width_share(.Is(1.0), loc="src/sfapp/settings/vault_ask_node.pion@stillfail") |> ignore
-    s.pick(picks, fn(r, two) {
+    s.pick(fn() { (has_acts(), picks()) }, fn(r, state) {
+      let (shows_acts, two) = state
       // (across what holds it: ask_room's)
       r.width_share(.Is(1.0), loc="src/sfapp/settings/vault_ask_node.pion@stillfail") |> ignore
-      if !two {
+      if !shows_acts {
+        r.box(fn(f) {
+          sf::style_node(f, fn() { sf::ask_foot.then(ui::css("w=Full")) }, loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
+          f.wraps(.By(fn() { Some(sf::ask_foot_lines()) }), reverse=true, loc="src/sfapp/settings/vault_ask_node.pion@stillfail") |> ignore
+          match extra {
+            Some(x) => x(f)
+            Option::None => ()
+          }
+        }, loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
+        |> ignore
+      } else if !two {
         foot_row(r, false)
       } else {
         // (the first that has the room whole: how long beside the buttons, else on its own line over them)
@@ -1059,8 +1093,10 @@ pub fn ask_tray_node(parent : view::View, body : (view::View) -> Unit) -> Unit {
 /// `ended()` says how it went (status, scope).
 pub fn vault_card_node(v : view::View, core : Core, ws : () -> String, request : () -> String, ask : () -> Asked, answer : () -> Answer, ended : () -> Option[(String, String)], bitwarden_enabled? : () -> Bool) -> Unit {
   let bitwarden_enabled = match bitwarden_enabled { Some(x) => x, None => fn() { false } }
+  // (one sealed before this device's vault was on (NotHere) is refused as one with no key here is: `vault.deny` signs
+  // with the device alone, never opening it, and says what to do where that is not this device's to sign)
   let can_deny = fn() {
-    ended() is Option::None && ((match answer() { .Approve(_) | .SetUp | .Empty | .NoKey => true, _ => false }))
+    ended() is Option::None && ((match answer() { .Approve(_) | .SetUp | .Empty | .NoKey | .NotHere => true, _ => false }))
   }
   let bw_save_meta = fn() -> Option[(String, String, String, String)] {
     if !bitwarden_enabled() {
@@ -1111,15 +1147,19 @@ pub fn vault_outcome_node(v : view::View, ask : () -> Asked, status : () -> Stri
 /// Request `request()` in workspace `ws()` as a card in `v`, as the vaults topic lists it (the
 /// vault page's waiting requests, the viewer's to answer): what is asked (`ask()`), and its answer at its foot as that
 /// topic says it, `extra` after its buttons (its chat's way there).
-pub fn vault_request_node(v : view::View, core : Core, ws : () -> String, request : () -> String, ask : () -> Asked, extra? : (view::View) -> Unit, bitwarden_enabled? : () -> Bool) -> Unit {
+pub fn vault_request_node(v : view::View, core : Core, ws : () -> String, request : () -> String, ask : () -> Asked, extra? : (view::View) -> Unit, extra_shown? : () -> Bool, bitwarden_enabled? : () -> Bool, on_set_up? : () -> Unit) -> Unit {
   let bitwarden_enabled = match bitwarden_enabled { Some(x) => x, None => fn() { false } }
   // (how it is answered here, worked out once for each change of the vaults' view: what its foot shows reads that alone,
   // not the view whole as another request or a vault's count changes)
   let said_now = signals::computed(fn(_) { topic_answer(core, ws(), request(), true, Option::None) }, loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
   let said = fn() { said_now.get() }
-  // (in its card's foot corners where it is answered here: vault_card's `foot`)
-  let foot = (match signals::untracked(said) { Some((Approve(_), _, _)) | Some((SetUp, _, _)) | Some((Empty, _, _)) => true, _ => false })
-  let can_deny = fn() { foot && (match said() { Option::Some((Approve(_), _, _)) | Option::Some((SetUp, _, _)) | Option::Some((Empty, _, _)) => true, _ => false }) }
+  // (NoKey and NotHere are refused at the card's × too: matches vault_card_node)
+  let can_deny = fn() {
+    match said() {
+      Option::Some((Approve(_), _, _)) | Option::Some((SetUp, _, _)) | Option::Some((Empty, _, _)) | Option::Some((NoKey, _, _)) | Option::Some((NotHere, _, _)) => true
+      _ => false
+    }
+  }
   let bw_save_meta = fn() -> Option[(String, String, String, String)] {
     if !bitwarden_enabled() {
       return Option::None
@@ -1135,7 +1175,7 @@ pub fn vault_request_node(v : view::View, core : Core, ws : () -> String, reques
   vault_pass_card_node(v, fn(k) {
     vault_asked_node(k, ask, false, request=request, dismiss=fn(h) { vault_top_deny_node(h, core, ws, request, ask, can_deny) }, chosen=fn() { vault_save_chosen(core, ws(), request(), vault_save_targets(core, ws())) })
     ask_tray_node(k, fn(tray) {
-      vault_foot_node(tray, core, ws, request, fn() { collections::opt_map(said(), fn(s) { s.0 }) }, fn() { collections::opt_map(said(), fn(s) { s.1 }).unwrap_or(false) }, fn() { collections::opt_bind(said(), fn(s) { s.2 }) }, fn() { (ask().timeout_kind, ask().timeout_seconds) }, foot=foot, describe=fn() { ask().describe }, remove=fn() { ask().remove }, browse=fn() { ask().browse }, targets=fn() { vault_save_targets(core, ws()) }, extra?=extra, bitwarden_save=bw_save_meta, default_vault=fn() { ask().save_vault_name })
+      vault_foot_node(tray, core, ws, request, fn() { collections::opt_map(said(), fn(s) { s.0 }) }, fn() { collections::opt_map(said(), fn(s) { s.1 }).unwrap_or(false) }, fn() { collections::opt_bind(said(), fn(s) { s.2 }) }, fn() { (ask().timeout_kind, ask().timeout_seconds) }, foot=true, describe=fn() { ask().describe }, remove=fn() { ask().remove }, browse=fn() { ask().browse }, targets=fn() { vault_save_targets(core, ws()) }, extra?=extra, extra_shown?=extra_shown, bitwarden_save=bw_save_meta, default_vault=fn() { ask().save_vault_name }, on_vault=true, on_set_up?=on_set_up)
     })
   })
 }

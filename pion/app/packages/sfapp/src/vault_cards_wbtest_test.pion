@@ -1063,4 +1063,52 @@ test "topic_answer maps explicit canSign=false to NoKey across save/browse/cross
   let t_setup = vault_ask(make_src(true, false, ({ let pairs : Array[(String, codec::Json)] = [("id", codec::Json::String("r1")), ("vault", codec::Json::String("")), ("save", codec::Json::Object(({ let entries : Array[(String, codec::Json)] = [("kind", codec::Json::String("token"))]; collections::ordered_map_from_array(entries) })))]; collections::ordered_map_from_array(pairs) })))
   if !(t_setup.find("开启密钥库") is Some(_)) { panic("assertion failed at vault_cards_wbtest.mbt:1135: expected true") }
   if !(t_setup.find("未获") is Option::None) { panic("assertion failed at vault_cards_wbtest.mbt:1136: expected true") }
+
+  // 6. canSign=true, setUp=false, core-reported noKey=true on save -> NoKey (never SetUp / self-push loop)
+  new_run()
+  let calls_unkeyed : Array[String] = []
+  let base_u = sffixture::fixture("settings")
+  let src_unkeyed = sfbase::Source::{ ..base_u, topic_read: fn(name, params) {
+    if name == "vaults" {
+      let req_u = collections::ordered_map_from_array([
+        ("id", codec::Json::String("r1")),
+        ("vault", codec::Json::String("")),
+        ("noKey", codec::Json::True),
+        ("save", codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("login")), ("username", codec::Json::String("root"))]))),
+      ])
+      let personal_v = collections::ordered_map_from_array([
+        ("id", codec::Json::String("v1")),
+        ("name", codec::Json::String("Personal")),
+        ("mine", codec::Json::True),
+        ("keyed", codec::Json::False),
+      ])
+      sfbase::Topic::{
+        value: Some(codec::Json::Object(collections::ordered_map_from_array([
+          ("available", codec::Json::True),
+          ("locked", codec::Json::False),
+          ("canSign", codec::Json::True),
+          ("setUp", codec::Json::False),
+          ("vaults", codec::Json::Array([codec::Json::Object(personal_v)])),
+          ("requests", codec::Json::Array([codec::Json::Object(req_u)])),
+        ]))),
+        error: Option::None,
+        version: 1,
+      }
+    } else {
+      base_u.topic(name, params).get().snapshot()
+    }
+  }, call: fn(name, params, done) {
+    calls_unkeyed.push(name + " " + params.stringify())
+    done(Ok(codec::Json::Null))
+  } }
+  let t_unkeyed = vault_ask(src_unkeyed)
+  if !(t_unkeyed.find("这台设备未获授权") is Some(_)) { panic("unkeyed personal vault with setUp=false must show noKey note") }
+  if !(t_unkeyed.find("开启密钥库") is Option::None) { panic("unkeyed personal vault must never offer 开启密钥库") }
+  if !(t_unkeyed.find("前往授权") is Option::None) { panic("vault page card must never offer 前往授权 self-push button") }
+  if !(t_unkeyed.query(.Button, label="拒绝") is Some(_)) { panic("vault page noKey card keeps top-right dismiss button") }
+  let u_faults = collections::arr_filter(t_unkeyed.audit(), fn(f) { !f.contains("edge_node.mbt") })
+  if !(u_faults.is_empty()) { panic("vault page noKey card audit: " + u_faults.join(" | ")) }
+  t_unkeyed.click(.Button, label="拒绝")
+  t_unkeyed.draw()
+  if !(calls_unkeyed == ["vault.deny {\"workspace\":\"ws1\",\"request\":\"r1\"}"]) { panic("top-right dismiss on vault page noKey card must call vault.deny") }
 }

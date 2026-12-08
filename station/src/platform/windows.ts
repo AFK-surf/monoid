@@ -9,7 +9,7 @@ import { createConnection } from "node:net";
 import { access, copyFile, link as hardLink, lstat, readFile, readlink, realpath, rename, rm, stat, symlink, unlink, writeFile } from "node:fs/promises";
 import { randomBytes, randomUUID } from "node:crypto";
 import { promisify } from "node:util";
-import { holder, osCpuTicks, pidAlive, runnerBinary } from "./processes.ts";
+import { holder, installWinJobCommand, osCpuTicks, pidAlive, runnerBinary, runnerBinarySoon } from "./processes.ts";
 import { loadMesh } from "../mesh/native.ts";
 import type { Env, Found, Host, Platform, ProcessInfo } from "./index.ts";
 import { cmdlineUsesProfile, pressureOfAvailable, trim } from "./text.ts";
@@ -676,6 +676,20 @@ export const windows: Platform = {
     writeFileSync(`${path}.cmd`, noop ? "@exit /b 0\r\n" : `@"${cmdPath(posixShell())}" "%~dp0${name}" %*\r\n`);
     return `${path}.cmd`;
   },
+  installJobCommand(binDir, name, script, onNativeError) {
+    const path = join(binDir, name);
+    // Keep extensionless POSIX `stillfail-job` for Git Bash (avoids MSYS2 path rewriting when invoking a native `.exe`),
+    // while installing native `stillfail-job.exe` (and removing `.cmd`) for CreateProcess, cmd.exe, and PowerShell.
+    writeFileSync(path, script); // sync: once, as Jobs is made, before the station serves
+    if (name === "stillfail-job") {
+      try {
+        if (installWinJobCommand(binDir)) return `${path}.exe`;
+      } catch (error) {
+        onNativeError?.(error);
+      }
+    }
+    return windows.makeCommand(path, script);
+  },
   async makeCommandSoon(path, script, noop) {
     const name = path.slice(Math.max(path.lastIndexOf("\\"), path.lastIndexOf("/")) + 1);
     const beside = async (to: string, text: string) => {
@@ -923,7 +937,7 @@ export const windows: Platform = {
   // No `script`: a command that reads only from a terminal (Devin's and the Antigravity CLI's sign-ins) runs on a ConPTY
   // the runner keeps, its input and output relayed on the runner's pipes (`--relay-pty`). No process tree is read: only
   // the command itself is taken to listen.
-  terminalSoon: async (program, args, cols, rows) => [runnerBinary(), ["--relay-pty", "--size", `${cols}x${rows}`, program, ...args]],
+  terminalSoon: async (program, args, cols, rows) => [await runnerBinarySoon(), ["--relay-pty", "--size", `${cols}x${rows}`, program, ...args]],
   descendants: async () => [],
   // What is left of the memory says its pressure.
   memoryPressure: async () => pressureOfAvailable(freemem(), totalmem()),
@@ -933,7 +947,7 @@ export const windows: Platform = {
   // on Windows.
   async processTable() {
     try {
-      const { stdout } = await run(runnerBinary(), ["--ps"], { windowsHide: true, timeout: 5000, maxBuffer: 64 << 20 });
+      const { stdout } = await run(await runnerBinarySoon(), ["--ps"], { windowsHide: true, timeout: 5000, maxBuffer: 64 << 20 });
       return runnerProcessTable(stdout);
     } catch {
       return null;

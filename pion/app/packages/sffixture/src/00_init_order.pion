@@ -10,6 +10,9 @@ import "utf16"
 ///| Topologically ordered top-level initializers (`let` and `fn init`).
 ///| Emitted in deterministic dependency order to guarantee initialization safety.
 
+/// How many sessions the made-up `agentRates` says are writing (its three rows unless a test asks for more).
+pub let rate_sessions : signals::Ref[Int] = signals::ref_new(3)
+
 // origin: board_fixture.mbt:21:5:44:59
 pub let board_started_rows : Array[codec::Json] = []
 
@@ -198,6 +201,14 @@ pub let fix_rig : signals::Ref[String] = signals::ref_new("")
 
 // origin: chat_fixture.mbt:2164:5:39:54
 pub let fix_rig_asked : Array[codec::Json] = []
+
+// plugin_fixture.pion: how chat-plugin's ask was answered here ("" while it waits), and each call answering it
+pub let fix_plugin : signals::Ref[String] = signals::ref_new("")
+
+pub let fix_plugin_asked : Array[(String, codec::Json)] = []
+
+// plugin_fixture.pion: how many times chat-plugin's ask was read (`plugin.inspectAsk`)
+pub let fix_plugin_reads : signals::Ref[Int] = signals::ref_new(0)
 
 // origin: chat_fixture.mbt:2706:5:1:1
 pub let md_answer : String =
@@ -730,10 +741,10 @@ let init_fixture : Unit = {
 }
 
 // origin: fixture.mbt:3165:1:61:61
-let fixture_experimental_features : Array[(String, Bool)] = [("board", false), ("selectionIntent", false), ("cmdQuote", false)]
+let fixture_experimental_features : Array[(String, Bool)] = [("board", false), ("selectionIntent", false), ("cmdQuote", false), ("plugins", false), ("rateOverlay", false)]
 
 // origin: fixture.mbt:3174:1:45:45
-let fixture_beta_features : Array[String] = []
+let fixture_beta_features : Array[String] = ["backupSlowTiming"]
 
 // origin: fixture.mbt:3229:1:22:31
 let fixture_id_key : String = "\u{0}fixture_id"

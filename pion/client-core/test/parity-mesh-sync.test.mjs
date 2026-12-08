@@ -738,7 +738,7 @@ edition = "2026"
 [workspace.dependencies]
 base64 = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "base64-v0.1.0", subdir = "packages/base64" }
 effect = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "effect-v0.1.0", subdir = "packages/effect" }
-crypto = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "crypto-v0.4.1", subdir = "packages/crypto" }
+crypto = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "crypto-v0.7.1", subdir = "packages/crypto" }
 flate = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "flate-v0.1.0", subdir = "packages/flate" }
 url = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "url-v0.1.0", subdir = "packages/url" }
 time = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "time-v0.1.0", subdir = "packages/time" }
@@ -965,6 +965,11 @@ const OP_VECTORS = [
   ["loginSession.revoke", { account: "acc-1", id: "ls-1" }],
   ["account.setPicture", { account: "acc-1", picture: "data:image/png;base64,AA==" }],
   ["account.removePicture", { account: "acc-1" }],
+  ["account.referral", { account: "acc-1" }],
+  ["account.claimReferral", { account: "acc-1", code: "ABCD2345" }],
+  ["workspace.invite", { account: "acc-1", workspace: "ws-1", role: "member" }],
+  ["workspace.invite", { account: "acc-1", workspace: "ws-1", role: "member", email: null }],
+  ["workspace.invite", { account: "acc-1", workspace: "ws-1", role: "admin", email: "" }],
 ];
 
 test("W27d Ops Parity: 100% 1:1 diff against real client/core-ts/src/ops.ts across all expanded ops (0 diffs)", async () => {

@@ -108,43 +108,56 @@ fn pulse_mic_next_epoch(previous : String, current : String, epoch : Int64) -> I
   epoch + if current != "" && previous != "" { 2L } else { 1L }
 }
 
-fn pulse_serve_mic(w : World, stop : host_runtime::CancelToken, state : Mutex[LinuxMicFlow]) -> Unit {
+fn pulse_serve_mic_with(
+  stop : host_runtime::CancelToken,
+  state : Mutex[LinuxMicFlow],
+  run : (Array[String]) -> Result[String, String],
+  on_ready : (String) -> Unit,
+) -> Unit {
   let ids : Array[String] = []
   // Let each load return its module id so cleanup can undo it even if the view closes during the command.
-  let opening = pulse_load_mic(w,host_runtime::CancelToken::new(),ids)
+  let opening = pulse_load_mic_with(run, fn() -> Bool { false }, ids)
   if opening.is_err() {
-    pulse_mic_tell(state,false,0L,None)
-  } else if !host_runtime::cancelled(stop) {
-    let reactor : Result[host_runtime::Reactor[Int],String] = host_runtime::Reactor::open(w,stop)
+    pulse_mic_tell(state, false, 0L, None)
+  } else if !host_runtime::cancelled(stop) && ids.length() >= 2 {
+    on_ready(ids[1])
+  }
+  pulse_unload_mic_with(run, ids)
+}
+
+fn pulse_serve_mic(w : World, stop : host_runtime::CancelToken, state : Mutex[LinuxMicFlow]) -> Unit {
+  let cleanup = host_runtime::CancelToken::new()
+  let run = fn(args : Array[String]) -> Result[String, String] { pactl(w, cleanup, args) }
+  pulse_serve_mic_with(stop, state, run, fn(remap : String) -> Unit {
+    let reactor : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, stop)
     if let Ok(wait) = reactor {
-      scope(w,fn(writers : Scope) -> Unit {
+      scope(w, fn(writers : Scope) -> Unit {
         let mut previous = ""
         let mut feed : Option[LinuxMicFeed] = None
         let mut epoch = 0L
         let mut available = true
-        pulse_mic_tell(state,true,0L,None)
+        pulse_mic_tell(state, true, 0L, None)
         while !host_runtime::cancelled(stop) {
           // The remap module itself reads its monitor. Only applications are demand.
-          let recording = linux_mic_recorders(w,stop,ids[1])
+          let recording = linux_mic_recorders(w, stop, remap)
           if host_runtime::cancelled(stop) { break }
           let current = recording.unwrap_or("")
           if current != previous || recording.is_ok() != available {
             pulse_stop_feed(feed)
-            epoch = pulse_mic_next_epoch(previous,current,epoch)
+            epoch = pulse_mic_next_epoch(previous, current, epoch)
             available = recording.is_ok()
             previous = current
-            feed = if current == "" { None } else { pulse_new_feed(w,writers,state,epoch) }
-            pulse_mic_tell(state,available,epoch,feed)
+            feed = if current == "" { None } else { pulse_new_feed(w, writers, state, epoch) }
+            pulse_mic_tell(state, available, epoch, feed)
           }
           // timer: sample the local audio server for applications recording the virtual source.
-          if wait.wait(w,250).is_err() { break }
+          if wait.wait(w, 250).is_err() { break }
         }
         pulse_stop_feed(feed)
       })
       wait.close(w)
     }
-  }
-  pulse_unload_mic(w,ids)
+  })
 }
 
 fn pulse_mic_apply_packet(state : LinuxMicFlow, kind : Int, payload : String) -> (LinuxMicFlow, Bool) {

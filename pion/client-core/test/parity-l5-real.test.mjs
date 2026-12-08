@@ -25,7 +25,7 @@ import { AccountDb } from "../../../client/core-ts/src/db/account.ts";
 import { ensureSharedSidecar } from "../../../client/core-ts/src/db/schema.ts";
 import { Runner } from "../../../client/core-ts/src/runtime.ts";
 import { TestTime } from "../../../client/core-ts/src/testing.ts";
-import { sentAs as tsSentAs } from "../../../client/core-ts/src/views/local.ts";
+import { Local as TsLocal, sentAs as tsSentAs } from "../../../client/core-ts/src/views/local.ts";
 import { bodiesOf as tsBodiesOf, byHash as tsByHash, plan as tsPlan } from "../../../client/core-ts/src/lock-statements.ts";
 
 holdLanguage();
@@ -1139,6 +1139,150 @@ test("W25b-v3 P0-1: dual-order DB open (Pion->TS and TS->Pion) with real TS Acco
   }
 });
 
+test("Gate #7d: an archive asked while its station is not reached is held (`changing`'s `held`), kept across a restart, sent once as its link comes up, its refusal told, and taken back with nothing sent; the TypeScript core keeps the same record held", async () => {
+  const stA = "ws-1/st-a";
+  const stB = "ws-1/st-b";
+  const run = async (status, undo) => {
+    const time = new TestTime();
+    const sqlObj = makeNodeSql(":memory:");
+    const acct = new AccountDb("sub-1", "p7d", sqlObj, new Runner(time.clock), makeDummyDerive());
+    acct.commitNow();
+    const res = await rpc.call("l5real.archiveHeld", { stationA: stA, stationB: stB, status, undo }, { sql: sqlObj });
+    return { res, acct };
+  };
+
+  // Held: its record says so, as the TypeScript core's Change does (station, thread, session, archived, held).
+  const done = await run(200, false);
+  assert.equal(done.res.heldAfterCall.length, 1, "one record for the archive");
+  const held = done.res.heldAfterCall[0];
+  assert.deepEqual(
+    { station: held.station, thread: held.thread, session: held.session, archived: held.archived, held: held.held },
+    { station: stB, thread: 7, session: "s-1", archived: true, held: true },
+  );
+  assert.equal(done.res.heldAfterRestart, 1, "held still once started again");
+  assert.deepEqual(done.res.requests.map((r) => [r.method, r.path]), [["POST", "/threads/7/archive"]], "sent once as its link came up");
+  assert.ok(done.res.rowsAfter.every((r) => r.held !== true), "held no more once its station archived it");
+  assert.deepEqual(done.res.failed, []);
+  done.acct.close();
+
+  // Refused as its link came up: let go of (its row back) and why told as a failed call is.
+  const refused = await run(403, false);
+  assert.deepEqual(refused.res.requests.map((r) => [r.method, r.path]), [["POST", "/threads/7/archive"]]);
+  assert.deepEqual(refused.res.rowsAfter, [], "its record gone: the row back");
+  assert.equal(refused.res.failed.length, 1, "the refusal told");
+  refused.acct.close();
+
+  // Taken back before it went: gone here alone, nothing sent as its link came up.
+  const undone = await run(200, true);
+  assert.match(String(undone.res.undoAnswer), /"ok":null/, "taken back at once");
+  assert.deepEqual(undone.res.requests, [], "nothing sent");
+  assert.deepEqual(undone.res.rowsAfter, [], "nothing held");
+  undone.acct.close();
+
+  // The TypeScript core reading the record Pion held as Pion wrote it (no `id` put in): held across its restart, and
+  // let go of by the key Pion kept it under, whether its station archives it (`stationBack`) or it is taken back.
+  const changingRows = (sqlObj) => sqlObj.all("SELECT station, id, json FROM changing ORDER BY station, id").map((r) => [r[0], r[1], JSON.parse(r[2])]);
+  const pionHeld = async () => {
+    const time = new TestTime();
+    const sqlObj = makeNodeSql(":memory:");
+    const acct = new AccountDb("sub-1", "p7d-ts", sqlObj, new Runner(time.clock), makeDummyDerive());
+    acct.commitNow();
+    const res = await rpc.call("l5real.archiveHeld", { stationA: stA, stationB: stB, status: 200, undo: false, stop: true }, { sql: sqlObj });
+    const rows = changingRows(sqlObj);
+    assert.equal(rows.length, 1, "Pion left its held record");
+    const [rowStation, rowKey, record] = rows[0];
+    assert.equal(rowStation, stB);
+    assert.equal("id" in record, false, "Pion's record names no `id`");
+    assert.equal(record.opId, rowKey, "Pion keeps it under its opId");
+    assert.deepEqual(res.heldAfterCall, [record]);
+    const data = { dbs: () => [acct], of: () => acct, putLocal: (table, station, key, value) => acct.putLocal(table, station, key, value), chatOfThread: () => undefined, chatForSession: () => undefined, conversationOf: (_station, session) => session };
+    const local = new TsLocal(data, () => 0);
+    local.opened(acct);
+    local.forgetUnansweredFor(acct);
+    acct.commitNow();
+    return { sqlObj, acct, local, rowKey };
+  };
+
+  // Its station reached (`stationBack` -> `#archiveAgain`): asked by its own thread and session, done, then settled once
+  // the station's rows change; nothing kept under any other key, the original row gone.
+  {
+    const { sqlObj, acct, local, rowKey } = await pionHeld();
+    const held = local.held(stB);
+    assert.deepEqual(held.map((c) => [c.id, c.station, c.thread, c.session, c.archived, c.held]), [[rowKey, stB, 7, "s-1", true, true]], "the TypeScript core holds it by Pion's key");
+    assert.equal(local.archivedChanging(stB, 7, "s-1"), true, "its row out of the lists meanwhile");
+    local.changed(held[0].id, true, 1);
+    acct.commitNow();
+    assert.deepEqual(changingRows(sqlObj).map(([st, id, j]) => [st, id, j.done, j.held]), [[stB, rowKey, { rev: 1 }, undefined]], "done, kept under the same key");
+    local.settle(stB, 2);
+    acct.commitNow();
+    assert.deepEqual(changingRows(sqlObj), [], "settled: Pion's row gone, nothing left under another key");
+    assert.deepEqual(local.held(stB), []);
+    acct.close();
+  }
+
+  // Taken back before it went (`unhold`): Pion's row gone at once, nothing sent.
+  {
+    const { sqlObj, acct, local } = await pionHeld();
+    assert.equal(local.unhold(stB, 7, "s-1", () => false), true, "taken back here alone");
+    acct.commitNow();
+    assert.deepEqual(changingRows(sqlObj), [], "Pion's row gone");
+    assert.deepEqual(local.held(stB), []);
+    assert.equal(local.archivedChanging(stB, 7, "s-1"), null, "its row back");
+    acct.close();
+  }
+
+  // Refused as its station is reached: let go of by Pion's key too.
+  {
+    const { sqlObj, acct, local } = await pionHeld();
+    local.changed(local.held(stB)[0].id, false, 1);
+    acct.commitNow();
+    assert.deepEqual(changingRows(sqlObj), [], "refused: Pion's row gone");
+    acct.close();
+  }
+});
+
+test("Gate #7e: an archive the TypeScript core held (its record with no `method` or `path`) is held by Pion as it starts, sent once as its station's link comes up and let go of; taken back before it went, gone with nothing sent", async () => {
+  const stA = "ws-1/st-a";
+  const stB = "ws-1/st-b";
+  const run = async (status, undo) => {
+    const time = new TestTime();
+    const sqlObj = makeNodeSql(":memory:");
+    const acct = new AccountDb("sub-1", "p7e", sqlObj, new Runner(time.clock), makeDummyDerive());
+    acct.commitNow();
+    // The TypeScript core archives s-1 (thread 7) while st-b is not reached: held (local.ts `changing`, `hold`).
+    const data = { dbs: () => [acct], of: () => acct, putLocal: (table, station, key, value) => acct.putLocal(table, station, key, value), chatOfThread: () => undefined, chatForSession: () => undefined, conversationOf: (_station, session) => session };
+    const local = new TsLocal(data, () => 0);
+    local.opened(acct);
+    const id = local.changing(stB, 7, "s-1", {}, true);
+    local.hold(id);
+    acct.commitNow();
+    const kept = sqlObj.all("SELECT id, json FROM changing WHERE station = ?", [stB]).map((r) => [r[0], JSON.parse(r[1])]);
+    assert.equal(kept.length, 1);
+    assert.equal(kept[0][1].held, true);
+    assert.equal("method" in kept[0][1] || "path" in kept[0][1], false, "the TypeScript core's record names no request");
+    const res = await rpc.call("l5real.archiveHeld", { stationA: stA, stationB: stB, status, undo, tsHeld: true }, { sql: sqlObj });
+    acct.close();
+    return { res, id };
+  };
+
+  const done = await run(200, false);
+  assert.equal(done.res.heldAfterRestart, 1, "Pion holds it as it starts (its row kept out of the lists)");
+  assert.deepEqual(done.res.heldOverlays, [{ kind: "chat.archive", method: "POST", path: "/threads/7/archive", session: "s-1", thread: 7 }]);
+  assert.deepEqual(done.res.requests.map((r) => [r.method, r.path]), [["POST", "/threads/7/archive"]], "sent once as its link came up");
+  assert.ok(done.res.rowsAfter.every((r) => r.held !== true), "held no more once its station archived it");
+  assert.deepEqual(done.res.failed, []);
+
+  const refused = await run(403, false);
+  assert.deepEqual(refused.res.requests.map((r) => [r.method, r.path]), [["POST", "/threads/7/archive"]]);
+  assert.deepEqual(refused.res.rowsAfter, [], "refused: its record gone, the row back");
+  assert.equal(refused.res.failed.length, 1, "the refusal told");
+
+  const undone = await run(200, true);
+  assert.match(String(undone.res.undoAnswer), /"ok":null/, "taken back at once");
+  assert.deepEqual(undone.res.requests, [], "nothing sent");
+  assert.deepEqual(undone.res.rowsAfter, [], "the TypeScript core's row gone");
+});
+
 test("W25b-v3 P0-2: unregistered Station B NEVER leaks HTTP to default Station A, queues in B outbox, and flushes to B once registered", async () => {
   const stA = "ws-1/st-a";
   const stB = "ws-1/st-b";
@@ -1382,7 +1526,7 @@ test("shared SQLite: whole marks preserve the derived row and its kept projectio
     const request = { station, workspace: "ws", viewerEmail: "viewer@example.com", openAccount: true };
     const reads = { 17: 1 };
     await rpc.call("l5real.sseApply", { ...request, marks: sharedMarks(reads), snapshot: [sharedFixture("row", 17, 1000)] }, { sql });
-    const key = "pion/2/en/" + JSON.stringify({ multi: false, thread: 17, me: request.viewerEmail, online: true, name: "Station" });
+    const key = "pion/3/en/" + JSON.stringify({ multi: false, thread: 17, me: request.viewerEmail, online: true, name: "Station" });
     sql.run("INSERT INTO chat_row (station, id, key, whole, sent) VALUES (?, 'row', ?, '{}', '{}')", [station, key]);
     const readRow = () => sql.all("SELECT made, hidden, json_extract(json, '$.muted') FROM chat WHERE station = ? AND id = 'row'", [station]);
     assert.deepEqual(readRow(), [[3, 0, 0]]);

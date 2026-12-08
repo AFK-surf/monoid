@@ -1212,6 +1212,7 @@ fn setting_kind(r : settings::Route) -> String {
     .Stations => "Stations"
     .StationsOverview => "StationsOverview"
     .Hub => "Hub"
+    .Scheduling => "Scheduling"
     .Station(_) => "Station"
     .Profiles(_) => "Profiles"
     .ProfilesOverview => "ProfilesOverview"
@@ -1228,6 +1229,7 @@ fn setting_kind(r : settings::Route) -> String {
     .AdbShare(_) => "AdbShare"
     .Plugins => "Plugins"
     .Plugin(_) => "Plugin"
+    .WorkspacePluginView(_, _) => "WorkspacePluginView"
     .NewProfile(_) => "NewProfile"
     .ProfileAccount(_) => "ProfileAccount"
     .VaultItems => "VaultItems"
@@ -1241,6 +1243,7 @@ fn setting_kind(r : settings::Route) -> String {
     .Changelog => "Changelog"
     .About => "About"
     .Shortcuts => "Shortcuts"
+    .General => "General"
     settings::Route::Network => "Network"
     .LocalStation => "LocalStation"
     .Notifications => "Notifications"
@@ -1542,6 +1545,7 @@ fn setting_way(r : settings::Route) -> Array[settings::Route] {
     .StationMove(a) => [.Stations, .Station(a)]
     .StationsOverview => [.Stations]
     .Hub => [.Stations]
+    .Scheduling => [.Stations]
     .MemoryDoc(a, _, _) => [.Memories, .Memory(a)]
     .AutoCompletion => [.AutoDecisions]
     .AutoPolicy(_) => [.AutoDecisions, .AutoCompletion]
@@ -1696,6 +1700,7 @@ pub fn reset() -> Unit {
   app.nav = new_nav()
   chat_remote_caps_reset()
   chat_move_watch_reset()
+  profile_moves_reset()
   // (the core given no mermaid: a run's core is a new one)
   mermaid_begin()
   // (no page on its way: a frame with no wide page in it says none, the last run's left as it was)
@@ -1820,6 +1825,8 @@ pub fn reset() -> Unit {
   selection_intent_pins_reset()
   intent_notes_reset()
   cmd_quote_feature.set(false)
+  rate_overlay_feature.set(false)
+  plugins_feature.set(false)
   // a chat's messages out of avatars (emit.mbt)
   emits.clear()
   chat_foot_dropped.set(Option::None)
@@ -1881,6 +1888,7 @@ pub fn back_label(p : Page) -> String {
     .Setting(settings::Route::Archiving) => sf::t("web-pages.archiving.title")
     .Setting(settings::Route::Backup) => sf::t("web-pages.backup.title")
     .Setting(settings::Route::Shortcuts) => sf::t("web-main.shortcuts.title")
+    .Setting(settings::Route::General) => sf::t("web-pages.settings.nav.general")
     .Setting(settings::Route::Network) => sf::t("web-pages.settings.nav.network")
     .Setting(settings::Route::Usage) => sf::t("web-pages.settings.nav.usage")
     .Setting(settings::Route::Security) => sf::t("web-pages.security.title")
@@ -1895,6 +1903,7 @@ pub fn back_label(p : Page) -> String {
     .Setting(settings::Route::Stations) | Page::Place("stations") => sf::t("android-misc.bar.place.stations")
     .Setting(settings::Route::StationsOverview) => sf::t("web-pages.stations.overview.title")
     .Setting(settings::Route::Hub) => sf::t("web-pages.stations.hub.title")
+    .Setting(settings::Route::Scheduling) => sf::t("web-pages.stations.scheduling.title")
     .Setting(settings::Route::Profiles(_)) | Page::Place("profiles") => sf::t("android-misc.bar.place.profiles")
     .Setting(settings::Route::ProfilesOverview) => sf::t("web-pages.profiles.overview.title")
     .Setting(settings::Route::ProfilesManage(_)) => sf::t("web-pages.profiles.sharing.title")

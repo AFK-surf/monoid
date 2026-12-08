@@ -28,6 +28,8 @@ pub fn lock_wait_node(parent : view::View, core : settings::Core, here : setting
 
   let waits : signals::Signal[Option[codec::Json]] = signals::signal(Option::None)
   sf::waiting_page_node(parent, "shield-check", fn() {
+    // (waiting to be let in decides of the lock: its stations read while it shows)
+    lock_live(core, here.workspace)
     // (its person's own lock begun anew on another device: what happened, the core's `me.replacedTitleText`)
     if settings::lock_needs_app(core, here.workspace) != "" {
       sf::t("web-pages.security.needsAppTitle")
@@ -63,6 +65,18 @@ pub fn lock_wait_node(parent : view::View, core : settings::Core, here : setting
       words => words
     }
   }, fn(col) { pair_steps_node(col, core, fn() { here.workspace }, waits=waits) }, clear=clear, loc="src/sfpages/lock_wait_node.pion@stillfail")
+}
+
+///|
+/// Tells the core a page deciding of workspace `ws`'s lock shows (设置 › 安全, turning it on, the vault, waiting to be
+/// let in): its `lockLive`, read in what the page binds, held while the page is. What the lock's stations keep is read
+/// then, and the person's own lock behind a Hub; the `lock` and `vaults` every frame of the app reads read none of it
+/// there (`client/core-ts/src/views/lock.ts`). Its value says nothing more.
+pub fn lock_live(core : settings::Core, ws : String) -> Unit {
+  if !(sfbase::lock_live_enabled.v)() {
+    return
+  }
+  (core.topic)("lockLive", ({ let pairs : Array[(String, codec::Json)] = [("workspace", codec::Json::String(ws))]; collections::ordered_map_from_array(pairs) })).get() |> ignore
 }
 
 ///|

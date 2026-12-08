@@ -361,9 +361,9 @@ fn rm_open_body_fields(ws : String, email : String) -> form::Json {
 }
 
 fn RmWorld4::new(cc : RmCryptoCache, seed : Int, resign_on : Bool, family : String, opts : RmW4Options) -> RmWorld4 {
-  let specs = rm_specs()
-  let st_keys3 = rm_station_keys3()
-  let w2_keys = rm_w2_keys()
+  let specs = cc.specs
+  let st_keys3 = cc.st_keys3
+  let w2_keys = cc.w2_keys
   let rng = RmRng::new(seed ^ 0x5157)
   let holders : Array[RmHolder] = []
   let stations : Array[Int] = []

@@ -436,6 +436,7 @@ pub enum MemberDuplexKind {
   Terminal
   PeerRig
   Phone
+  PreviewSocket
 }
 
 pub fn classify_member_duplex(head : base_codec::Json) -> Option[MemberDuplexKind] {
@@ -448,7 +449,25 @@ pub fn classify_member_duplex(head : base_codec::Json) -> Option[MemberDuplexKin
     Some(Obj(_)) => return Some(MemberDuplexKind::Terminal)
     _ => ()
   }
+  if base_codec::json_get(head, "socket") is Some(Bool(true)) {
+    return Some(MemberDuplexKind::PreviewSocket)
+  }
   None
+}
+
+fn is_valid_preview_socket_path(clean : String) -> Bool {
+  if !clean.starts_with("/preview/") { return false }
+  let rest = clean.slice(9, clean.length())
+  let at = rest.index_of("/")
+  let port_str = if at >= 0 { rest.slice(0, at) } else { rest }
+  if port_str.length() == 0 || port_str.length() > 5 { return false }
+  let mut port = 0
+  for i in 0..<port_str.length() {
+    let d = port_str.code_unit_at(i) - 48
+    if d < 0 || d > 9 { return false }
+    port = port * 10 + d
+  }
+  port >= 1 && port <= 65535
 }
 
 pub fn terminal_id_from_path(path : String) -> Option[String] {
@@ -504,6 +523,18 @@ pub fn authorize_member_duplex(kind : MemberDuplexKind, viewer : Viewer, method 
     MemberDuplexKind::Phone => {
       if viewer.read_only() {
         return Err((403, "read-only members cannot lend or use phones"))
+      }
+      Ok(())
+    }
+    MemberDuplexKind::PreviewSocket => {
+      if viewer.read_only() {
+        return Err((403, "read-only members cannot change this station"))
+      }
+      let rest = if path.starts_with("/admin/api/") { path.slice(10, path.length()) } else { path }
+      let q = rest.index_of("?")
+      let clean = if q >= 0 { rest.slice(0, q) } else { rest }
+      if !is_valid_preview_socket_path(clean) {
+        return Err((404, "only a preview's WebSocket is opened over the mesh"))
       }
       Ok(())
     }

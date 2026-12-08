@@ -135,7 +135,8 @@ fn git_identities_route(data : String, viewer : Option[host_mesh::Viewer], home 
 // (`resolveMemberEmail` with no Slack lookup): a job of a chat a Slack person began gets no identity, unlike its agent's
 // process (`session_member_email`); a remote station's task (`remote:`) none either.
 fn job_git_env(data : String, db : sql_db::Db, home : Option[String], session : String, env : Array[String]) -> Array[String] {
-  if session.starts_with("remote:") { return env }
+  // (an external user's chat through a plugin's connect has no member's identity: plugin_external.pion)
+  if session.starts_with("remote:") || is_external_plugin_session(db,session) { return env }
   let member = match db.first("SELECT created_by FROM sessions WHERE key=?",[base_codec::json_str(session)]) {
     Ok(Some(r)) => station_drivers::normalize_member_email(text_column(r,"created_by"))
     _ => None

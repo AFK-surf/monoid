@@ -485,7 +485,10 @@ fn has_profile(cfg : base_codec::Json, pid : String) -> Bool {
 // that workspace (`home`: the one a connect of none is of) and, where asked by it, by the same secret; `verified` says
 // it checked so (a station from before says `holds` alone, by the id).
 pub fn connect_holds(w : World, data : String, here : String, home : String, ws : String, request : base_codec::Json) -> Result[base_codec::Json,String] {
-  let id = local_of(jget(request,"connect"),here)
+  let known = jget(request,"connect")
+  // (a connect plugin's: none of config.json's, held as the directory says)
+  if jstr(known,"origin") == "plugin" { return Ok(base_codec::json_obj([("holds",base_codec::json_bool(plugin_connect_holder(data,ws,jstr(known,"id")) == here)),("verified",base_codec::json_bool(false))])) }
+  let id = local_of(known,here)
   if id == "" { return Err("no such connect") }
   let entry = entry_of(w,data,id)?
   let holds = match entry {
@@ -505,14 +508,10 @@ pub fn connect_here(w : World, data : String, here : String, item : String) -> B
   match entry_of(w,data,local_of(known_of(item,here),here)) { Ok(Some(_)) => true; _ => false }
 }
 
-// The logins a whole move of `ws` to `to` takes the hosts of (move/station.ts `used`), the one plan of the move page,
-// the retire preview and the move itself: this station's own that its chats run on (`used`) or its connects are bound
-// to, its own that run no runtime (a service's: Colab) serving `ws`, and those whose move to `to` is under way already
-// (taken up again); by profile id, with its name and the account item it is.
-pub fn whole_accounts(w : World, data : String, here : String, home : String, ws : String, to : String, used : Array[String]) -> Result[Array[(String,String,String)],String] {
-  let pending = hosts_pending(w,data,to,ws)?
+// Shared pure rule for the logins a whole move / plan includes beyond chat-used ones (move/station.ts `used`):
+// connect-bound profiles of `ws`, service profiles serving `ws`, and `pending` host moves.
+fn whole_account_entries(cfg : base_codec::Json, here : String, home : String, ws : String, used : Array[String], pending : Array[String]) -> Array[(String,String,String)] {
   let out : Array[(String,String,String)] = []
-  let cfg = read_json(w,data + "/config.json")?
   let profiles = match jget(cfg,"profiles") { Arr(ps) => ps; _ => [] }
   // (and the logins its connects are bound to: they go with them)
   let bound : Array[String] = []
@@ -532,7 +531,17 @@ pub fn whole_accounts(w : World, data : String, here : String, home : String, ws
     for o in out { let (id,_,_) = o; if id == pid { had = true } }
     if !had { out.push((pid,pid,"own:" + pid + "@" + here)) }
   }
-  Ok(out)
+  out
+}
+
+// The logins a whole move of `ws` to `to` takes the hosts of (move/station.ts `used`), the one plan of the move page,
+// the retire preview and the move itself: this station's own that its chats run on (`used`) or its connects are bound
+// to, its own that run no runtime (a service's: Colab) serving `ws`, and those whose move to `to` is under way already
+// (taken up again); by profile id, with its name and the account item it is.
+pub fn whole_accounts(w : World, data : String, here : String, home : String, ws : String, to : String, used : Array[String]) -> Result[Array[(String,String,String)],String] {
+  let pending = hosts_pending(w,data,to,ws)?
+  let cfg = read_json(w,data + "/config.json")?
+  Ok(whole_account_entries(cfg,here,home,ws,used,pending))
 }
 
 // A whole positive term, as JSON says it (at most 2^53 - 1: JavaScript's safe integers).

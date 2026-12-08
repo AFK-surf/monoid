@@ -1494,8 +1494,8 @@ int main(void) {
     assert(g_h_start_alone == 1 && g_core_starts == 0);
     fk_delete_local_ref(&g_fake_env, cloud_d4b);
 
-    /* D5. the app's own start and no boot_ready: behind at 8 s (invar's Host.isResumed false), counted again; in
-     *     front 8 s later, a hang */
+    /* D5. the app's own start and no boot_ready: behind at 8 s (invar's Host.isResumed false), none of that time
+     *     counted; a hang only once 8 s in front all told */
     snprintf(dd, sizeof dd, "%s/dual-hang", base);
     dual_process(dd, 1);
     dual_opt_in_pion(dd, 0);
@@ -1504,9 +1504,12 @@ int main(void) {
     stillfail_host_android_core_start(dd, "https://app.youdid.wtf", 1, app_on_message, &g_app_tag);
     assert(g_core_starts == 1 && dual_kept(dd).pending == 1);
     g_resumed_val = JNI_FALSE;
-    assert(core_mode_rt_tick(8000) == 16000 && g_resumed_calls == 1);
+    assert(core_mode_rt_tick(8000) == 8000 + CORE_MODE_BEHIND_LOOK_MS && g_resumed_calls == 1);
     g_resumed_val = JNI_TRUE;
-    assert(core_mode_rt_tick(16000) == -1 && g_resumed_calls == 2);
+    assert(core_mode_rt_tick(12000) == 12000 + CORE_MODE_FRONT_LOOK_MS && g_resumed_calls == 2);
+    for (int64_t at = 13000; at < 20000; at += CORE_MODE_FRONT_LOOK_MS) assert(core_mode_rt_tick(at) == at + CORE_MODE_FRONT_LOOK_MS);
+    assert(dual_kept(dd).pending == 1 && dual_kept(dd).fallback_reason == CORE_REASON_NONE);
+    assert(core_mode_rt_tick(20000) == -1);
     assert(dual_kept(dd).fallback_reason == CORE_REASON_HANG);
     stillfail_host_android_core_stop();
     assert(dual_kept(dd).fallback_reason == CORE_REASON_HANG);

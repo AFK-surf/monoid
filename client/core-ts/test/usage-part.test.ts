@@ -64,6 +64,7 @@ test("the days a change touched, read again, take the place of those held; the r
     threads: { "7": { title: "修登录" } },
     people: { "a@x": { id: "a@x" } },
     profiles: { cc: { name: "公司账号" } },
+    owners: { s1: "a@x" },
     remoteRuns: [{ at: Date.UTC(2026, 10, 1, 3), session: "remote:w:a" }, { at: Date.UTC(2026, 10, 2, 3), session: "remote:w:b" }],
     history: { days: [{ day: "2026-09-30", runtime: "claude", model: "m", tokens: 7, calls: 1 }, ...daysOf(before)], cards: 3, picked: 1, places: { ember: 2 }, archived: 1, remoteRuns: 2 },
   };
@@ -82,6 +83,7 @@ test("the days a change touched, read again, take the place of those held; the r
     threads: { "8": { title: "#ops" } },
     people: { "a@x": { id: "a@x" } },
     profiles: { cc: { name: "公司账号" } },
+    owners: { s3: "b@x" },
     remoteRuns: [{ at: Date.UTC(2026, 10, 2, 3), session: "remote:w:b" }, { at: Date.UTC(2026, 10, 2, 9), session: "remote:w:c" }],
   };
   const now: J = withPart(held, part, "2026-11-02", since);
@@ -90,6 +92,7 @@ test("the days a change touched, read again, take the place of those held; the r
   assert.deepEqual(now.rows, whole);
   assert.deepEqual(now.history, { ...held.history, days: [{ day: "2026-09-30", runtime: "claude", model: "m", tokens: 7, calls: 1 }, ...daysOf(whole.slice(0, 1)), ...byDay(after)] });
   assert.deepEqual(now.threads, { "7": { title: "修登录" }, "8": { title: "#ops" } });
+  assert.deepEqual(now.owners, { s1: "a@x", s3: "b@x" });
   assert.deepEqual(now.prices.rows.map((p: J) => p.model), ["m", "n"]);
   assert.deepEqual(now.remoteRuns.map((r: J) => r.session), ["remote:w:a", "remote:w:b", "remote:w:c"]);
   assert.equal(now.from, from, "still the whole window's");

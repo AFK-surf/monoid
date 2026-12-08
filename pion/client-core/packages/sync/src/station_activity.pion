@@ -2,8 +2,12 @@
 // `#noteActive`, `#holdSocket`, `IDLE_GRACE_MS`, `ACTIVE_STATION_TOPICS`): active while a stream both ways with it is
 // open or for `IDLE_GRACE_MS` after a request made in the foreground (none kept current in the background: a read with
 // `stillfail-no-hedge`, a write all the same), while a page in view shows one of its chats, and while a topic of it
-// that keeps it active is in use. An idle station keeps fewer relays and is pinged less (`mesh::Options.idle`); one
-// turning active is told to the mesh at once (`Mesh::refresh_idle`).
+// that keeps it active is in use, but for every window said hidden (`Attend.shownNow`: not merely out of focus, nor
+// never said), when what the hidden pages hold keeps nothing active. A request that keeps it active, but an event
+// stream, keeps it so until its reply is read (`transfer`: a download, an upload's part, a preview's stream), as a
+// stream both ways does. An idle station keeps fewer
+// relays and is pinged less (`mesh::Options.idle`); one turning active is told to the mesh at once
+// (`Mesh::refresh_idle`).
 
 import "mesh"
 import "protocol"
@@ -53,6 +57,10 @@ pub let WAKE_HEADER : String = "stillfail-wake"
 /// Why the Hub handed the request to the P2P link (`requests.ts` `HUB_FALLBACK_CODE`): said on its dial's span as
 /// `stillfail.hub_fallback_code` (`hub_fallback_said`), said to the wire alone, stripped before it is sent.
 pub let HUB_FALLBACK_HEADER : String = "stillfail-hub-fallback"
+/// What a person asks for or a decision waits on (`requests.ts` `P2P_DIAL`): a read on P2P alone of a station the Hub
+/// carries may dial a P2P link for it (`hub_may_dial_p2p`); without it, it goes only on a link already up and
+/// otherwise fails `p2p_not_dialed`. Said to the wire alone, stripped before it is sent.
+pub let P2P_DIAL_HEADER : String = "stillfail-p2p-dial"
 
 fn wake_intent(method_name : String, path : String, headers : Array[(String, String)]) -> Array[(String, String)] {
   if header_said(headers, WAKE_HEADER).is_some() { return headers }
@@ -82,7 +90,7 @@ pub fn wire_only_stripped(headers : Array[(String, String)]) -> Array[(String, S
   let out : Array[(String, String)] = []
   for h in headers {
     let k = ascii_lower(h.0)
-    if k != NO_HEDGE_HEADER && k != BULK_HEADER && k != BULK_LANE_HEADER && k != WAKE_HEADER && k != HUB_FALLBACK_HEADER {
+    if k != NO_HEDGE_HEADER && k != BULK_HEADER && k != BULK_LANE_HEADER && k != WAKE_HEADER && k != HUB_FALLBACK_HEADER && k != P2P_DIAL_HEADER {
       out.push(h)
     }
   }
@@ -128,7 +136,31 @@ pub fn request_keeps_active(method_name : String, headers : Array[(String, Strin
   !no_hedge || write
 }
 
-/// A stream both ways with `addr` open (`#holdSocket`): what it gives back lets it go, once.
+/// Whether a request keeps its station active until its reply is read (`mesh-wire.ts` `transfer`): one that keeps it
+/// active at all (`request_keeps_active`), while in flight (a download, an upload's part, a preview's stream), but an
+/// event stream (`accept: text/event-stream`), of which only the opening counts.
+pub fn request_is_transfer(method_name : String, headers : Array[(String, String)]) -> Bool {
+  for h in headers {
+    if ascii_lower(h.0) == "accept" && ascii_lower(h.1).contains("text/event-stream") {
+      return false
+    }
+  }
+  request_keeps_active(method_name, headers)
+}
+
+/// Whether a reply's head says it is an event stream (`mesh-wire.ts` `request`'s `replyType === EVENT_STREAM`): a
+/// request held as a transfer is let go of as such a head comes, its stream following as long as it is open.
+pub fn reply_is_event_stream(headers : Array[(String, String)]) -> Bool {
+  for h in headers {
+    if ascii_lower(h.0) == "content-type" {
+      let parts = ascii_lower(h.1).split(";")
+      return parts.length() > 0 && parts[0].trim() == "text/event-stream"
+    }
+  }
+  false
+}
+
+/// A stream both ways with `addr` open, or a transfer in flight (`#holdSocket`): what it gives back lets it go, once.
 pub fn StationActivity::hold_socket(self : StationActivity, addr : String) -> () -> Unit {
   self.sockets.set(addr, self.sockets.get(addr).unwrap_or(0) + 1)
   self.told(addr)
@@ -153,10 +185,14 @@ pub fn StationActivity::is_active(self : StationActivity, addr : String, now : I
 }
 
 /// Whether something the pages hold shows station `addr` (`isStationIdle`'s focus and topics): a page in view on one of
-/// its chats, or a topic of it in use that keeps it active.
+/// its chats, or a topic of it in use that keeps it active; none while every window said it is hidden
+/// (`attend_shown_now`).
 pub fn ClientCore::station_shown(self : ClientCore, addr : String) -> Bool {
   if self.focus_shows_station(addr) {
     return true
+  }
+  if !self.attend_shown_now() {
+    return false
   }
   let subs = self.router.active_subs_snapshot()
   for i in 0..<subs.length() {

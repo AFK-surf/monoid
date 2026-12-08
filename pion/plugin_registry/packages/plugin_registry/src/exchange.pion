@@ -49,11 +49,13 @@ pub fn fetch_newer(
 }
 
 /// Pulls every module `plan` lacks a piece at a time (`MAX_PIECES` asks a module at most), each checked whole
-/// (`verify_blob_for`) before `keep` is given it. Returns how many pieces were asked for.
+/// (`verify_blob_for`, `strict` and `local` as there) before `keep` is given it. Returns how many pieces were asked for.
 pub fn pull_missing(
   plan : OfferPlan,
   ask : (String, Option[Bytes]) -> Result[(String, Option[Bytes]), String],
   keep : (String, Bytes) -> Result[Unit, String],
+  strict~ : Bool = true,
+  local~ : Option[PluginRegistry] = None,
 ) -> Result[Int, String] {
   let ws = plan.registry.workspace
   let mut pieces = 0
@@ -72,7 +74,7 @@ pub fn pull_missing(
     if !pull.done() {
       return Err("module " + m.0 + " did not come whole in " + MAX_PIECES.to_string() + " pieces")
     }
-    verify_blob_for(plan.registry, m.0, pull.bytes())?
+    verify_blob_for(plan.registry, m.0, pull.bytes(), strict~, local~)?
     keep(m.0, pull.bytes())?
   }
   Ok(pieces)

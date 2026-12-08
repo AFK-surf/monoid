@@ -1,0 +1,151 @@
+// Per-session agent screen view lifecycle (`station/src/tools/computer.ts` `AgentView` + `Computer`):
+// one view per `(session, screen)` reused across calls, joined to `ScreenViews` as `agent: <chat>`,
+// closed after `COMPUTER_VIEW_IDLE_MS` (60 s) unused, on session archive, on station shutdown,
+// or pruned and reopened if the underlying view ended.
+
+import "host_connects"
+
+let COMPUTER_VIEW_IDLE_MS : Int64 = 60000L
+
+struct ComputerViewSlot {
+  session : String
+  screen : String
+  view : host_connects::ScreenView
+  mut expires_at : Int64
+  mut closed : Bool
+}
+
+struct ComputerViews {
+  views : Option[host_connects::ScreenViews]
+  slots : Mutex[Map[String, ComputerViewSlot]]
+  opened_count : AtomicInt
+}
+
+fn ComputerViews::new(views : Option[host_connects::ScreenViews]) -> ComputerViews {
+  ComputerViews::{
+    views,
+    slots: Mutex::new(Map::new()),
+    opened_count: AtomicInt::new(0),
+  }
+}
+
+fn computer_view_key(session : String, screen : String) -> String {
+  session + "\n" + screen
+}
+
+fn computer_views_sweep_locked(
+  views : Option[host_connects::ScreenViews],
+  slots : Map[String, ComputerViewSlot],
+  now_ms : Int64,
+) -> Int {
+  let mut closed = 0
+  let drop : Array[String] = []
+  for key in slots.keys() {
+    let slot = slots[key]
+    if slot.closed || slot.view.ended.load() != 0 || slot.expires_at <= now_ms {
+      drop.push(key)
+    }
+  }
+  for key in drop {
+    if let Some(slot) = slots.get(key) {
+      slot.closed = true
+      let _ = slots.remove(key)
+      if let Some(v) = views { v.leave(slot.view.id) }
+      closed += 1
+    }
+  }
+  closed
+}
+
+/// Acquires or reuses the agent view for `(session, screen)` at `now_ms`, refreshing its 60 s idle deadline.
+fn ComputerViews::acquire(
+  self : ComputerViews,
+  session : String,
+  screen : String,
+  name : String,
+  now_ms : Int64,
+) -> Option[host_connects::ScreenView] {
+  let views = match self.views {
+    Some(v) => v
+    None => return None
+  }
+  let key = computer_view_key(session, screen)
+  let slots = self.slots.lock()
+  let _ = computer_views_sweep_locked(Some(views), slots, now_ms)
+  if let Some(slot) = slots.get(key) {
+    if !slot.closed && slot.view.ended.load() == 0 {
+      slot.expires_at = now_ms + COMPUTER_VIEW_IDLE_MS
+      let reused = slot.view
+      self.slots.unlock()
+      return Some(reused)
+    }
+  }
+  let who = host_connects::ScreenReader::{ name, device: "agent:" + session, app: "", client: "", self_id: "" }
+  let view = views.join(screen, who, true, false, now_ms, agent=true)
+  let _ = self.opened_count.fetch_add(1)
+  slots.set(key, ComputerViewSlot::{
+    session,
+    screen,
+    view,
+    expires_at: now_ms + COMPUTER_VIEW_IDLE_MS,
+    closed: false,
+  })
+  self.slots.unlock()
+  Some(view)
+}
+
+/// Closes any agent views idle for `>= COMPUTER_VIEW_IDLE_MS` or whose underlying source ended.
+fn ComputerViews::sweep_idle(self : ComputerViews, now_ms : Int64) -> Int {
+  let slots = self.slots.lock()
+  let closed = computer_views_sweep_locked(self.views, slots, now_ms)
+  self.slots.unlock()
+  closed
+}
+
+/// Closes all open agent views belonging to `session` (e.g. when the chat is archived).
+fn ComputerViews::close_session(self : ComputerViews, session : String) -> Int {
+  let slots = self.slots.lock()
+  let mut closed = 0
+  let drop : Array[String] = []
+  for key in slots.keys() {
+    if slots[key].session == session { drop.push(key) }
+  }
+  for key in drop {
+    if let Some(slot) = slots.get(key) {
+      slot.closed = true
+      let _ = slots.remove(key)
+      if let Some(v) = self.views { v.leave(slot.view.id) }
+      closed += 1
+    }
+  }
+  self.slots.unlock()
+  closed
+}
+
+/// Closes all open agent views (e.g. on station shutdown).
+fn ComputerViews::close_all(self : ComputerViews) -> Int {
+  let slots = self.slots.lock()
+  let mut closed = 0
+  for key in slots.keys() {
+    let slot = slots[key]
+    slot.closed = true
+    if let Some(v) = self.views { v.leave(slot.view.id) }
+    closed += 1
+  }
+  slots.clear()
+  self.slots.unlock()
+  closed
+}
+
+/// Returns currently open `"<session> <screen>"` keys after pruning expired/ended views.
+fn ComputerViews::open_keys(self : ComputerViews, now_ms : Int64) -> Array[String] {
+  let slots = self.slots.lock()
+  let _ = computer_views_sweep_locked(self.views, slots, now_ms)
+  let out : Array[String] = []
+  for key in slots.keys() {
+    let slot = slots[key]
+    out.push(slot.session + " " + slot.screen)
+  }
+  self.slots.unlock()
+  out
+}

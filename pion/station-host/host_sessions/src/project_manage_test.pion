@@ -390,3 +390,45 @@ test "R4 P1/P2-1/P2-2: Feishu topicRoot, own-identity history binding (Slack/Fei
   db.close()
   clone_rm_rf(root)
 }
+
+test "parity(projects-classification): format_workspace_projects_delta enforces <=1 KiB truncation, ellipsis, tag reserve, and delta tracking" {
+  let root = "/tmp/sf-proj-hdr-" + station_sys::random_hex(6).unwrap_or("x")
+  let _ = station_sys::mkdir_p(root)
+  let db = test_pm_db(root + "/stillfail.db")
+  // Seed 60 long project names + 2 tags so full list exceeds 1 KiB.
+  let _ = db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('s-hdr','chat','thread','claude','cc','/w','tok',1,1,'w1')", [])
+  for i in 0..<60 {
+    let pname = "ProjectLongNameNumber-" + (if i < 10 { "0" + i.to_string() } else { i.to_string() }) + "-AlphaBetaGamma"
+    let tid = 100 + i
+    let _ = db.run(
+      "INSERT INTO threads(id,surface,channel,thread_ts,project,tags,created_at) VALUES(?1,'chat','CHAT',?2,?3,?4,1)",
+      [base_codec::json_int(tid), base_codec::json_str("1000." + i.to_string()), base_codec::json_str(pname), base_codec::json_str("[\"tag-a\",\"tag-b\"]")],
+    )
+    let _ = db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(?1,'s-hdr','chat',1000)", [base_codec::json_int(tid)])
+  }
+  let owner = wt_test_owner(root)
+  let first = match format_workspace_projects_delta(db, owner, "s-hdr", "w1", Ok(Some("w1"))) {
+    Some(v) => v
+    None => panic("expected truncated <workspace-projects> header")
+  }
+  let (hdr1, names1, tags1) = first
+  debug_assert(hdr1.to_bytes().length() <= WORKSPACE_PROJECTS_MAX_BYTES, "header <= 1024 bytes, got " + hdr1.to_bytes().length().to_string())
+  debug_assert(hdr1.contains(", ..."), "truncated project list ends with ', ...'")
+  debug_assert(hdr1.contains("Tags: ") && tags1.contains("tag-a") && tags1.contains("tag-b"), "tag reserve preserved tags even under project truncation")
+  debug_assert(names1.length() > 0 && names1.length() < 60, "partial subset of projects emitted")
+  mark_workspace_projects_told(owner, "s-hdr", names1, tags1)
+
+  let second = match format_workspace_projects_delta(db, owner, "s-hdr", "w1", Ok(Some("w1"))) {
+    Some(v) => v
+    None => panic("expected second delta <workspace-projects> header for remaining unseen projects")
+  }
+  let (hdr2, names2, tags2) = second
+  debug_assert(hdr2.to_bytes().length() <= WORKSPACE_PROJECTS_MAX_BYTES, "second header <= 1024 bytes")
+  debug_assert(tags2.length() == 0 && !hdr2.contains("Tags: "), "already-told tags omitted in second delta")
+  debug_assert(names2.length() > 0 && !names1.contains(names2[0]), "second delta starts with unseen project")
+
+  debug_assert(format_workspace_projects_delta(db, owner, "s-hdr", "w1", Err("cannot read cloud.json")).is_none(), "fail-closed on unreadable cloud.json")
+
+  db.close()
+  clone_rm_rf(root)
+}

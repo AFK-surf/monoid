@@ -20,6 +20,10 @@ pub fn features() -> Array[FeatureSpec] {
     FeatureSpec::{ id: "board", stage: "experimental", beta_only: false, station: false },
     FeatureSpec::{ id: "selectionIntent", stage: "experimental", beta_only: false, station: false },
     FeatureSpec::{ id: "cmdQuote", stage: "experimental", beta_only: false, station: false },
+    FeatureSpec::{ id: "plugins", stage: "experimental", beta_only: false, station: false },
+    FeatureSpec::{ id: "rateOverlay", stage: "experimental", beta_only: false, station: false },
+    FeatureSpec::{ id: "backupSlowTiming", stage: "beta", beta_only: false, station: false },
+    FeatureSpec::{ id: "stationBackupSlowTiming", stage: "beta", beta_only: false, station: true },
   ]
 }
 

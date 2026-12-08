@@ -30,6 +30,19 @@ fn rd_receipt(seed : Bytes, genesis : String, at : Int64) -> base_codec::Json {
   ])
 }
 
+/// `j` with `k` said as `v` (a receipt made not to hold).
+fn rd_zeros(n : Int) -> String {
+  let sb = StringBuilder::new()
+  for _ in 0..<n {
+    sb.write_string("0")
+  }
+  sb.to_string()
+}
+
+fn rd_with_field(j : base_codec::Json, k : String, v : String) -> base_codec::Json {
+  with_field(j, k, Some(base_codec::json_str(v)))
+}
+
 /// A station's answer keeping none, with `reset` where given; `told`: one of today's (else a Pion station's).
 fn rd_none(reset : Option[base_codec::Json], told : Bool) -> String {
   let fs : Array[(String, base_codec::Json)] = [("head", base_codec::json_null()), ("entries", base_codec::json_arr([]))]
@@ -316,6 +329,77 @@ test "read once: an unmoved lock every named station seen keeping and now keepin
   rd_must(body == "", "no receipts for a lock that did not move")
   w.cloud.reply(200, base_codec::json_obj([]))
   rd_must(w.core.held_lock_of(LW_WS).is_none(), "ended")
+}
+
+test "read once: an unmoved lock every named station reset with a receipt that holds: the owner's DELETE carries them all" {
+  let (w, chain) = rd_plain("rd-plain-receipts")
+  let g = lw_hash(chain[0])
+  w.st1.routes.set("GET /lock?after=0", (200, rd_chain_answer(chain)))
+  w.st2.routes.set("GET /lock?after=0", (200, rd_chain_answer(chain)))
+  let _ = w.read([mv_st(), mv_st2()])
+  w.st1.routes.set("GET /lock?after=0", (200, rd_none(Some(rd_receipt(mv_st_seed(), g, 100L)), true)))
+  w.st2.routes.set("GET /lock?after=0", (200, rd_none(Some(rd_receipt(mv_st2_seed(), g, 101L)), true)))
+  let _ = w.read([mv_st(), mv_st2()])
+  rd_must(w.asked("DELETE") == 1, "the owner's DELETE")
+  let (_, _, _, body) = w.cloud.asked[0]
+  rd_must(body.contains("\"resets\"") && body.contains(mv_st()) && body.contains(mv_st2()), "both receipts sent, for the cloud to check: " + body)
+  w.cloud.reply(200, base_codec::json_obj([]))
+  rd_must(w.core.held_lock_of(LW_WS).is_none(), "ended")
+}
+
+test "read once: an unmoved lock with a station from before receipts (none given) ends by genesis and head alone" {
+  let (w, chain) = rd_plain("rd-plain-mixed")
+  let g = lw_hash(chain[0])
+  w.st1.routes.set("GET /lock?after=0", (200, rd_chain_answer(chain)))
+  w.st2.routes.set("GET /lock?after=0", (200, rd_chain_answer(chain)))
+  let _ = w.read([mv_st(), mv_st2()])
+  w.st1.routes.set("GET /lock?after=0", (200, rd_none(Some(rd_receipt(mv_st_seed(), g, 100L)), true)))
+  w.st2.routes.set("GET /lock?after=0", (200, rd_none(None, true)))
+  let _ = w.read([mv_st(), mv_st2()])
+  rd_must(w.asked("DELETE") == 1, "the owner's DELETE")
+  let (_, _, _, body) = w.cloud.asked[0]
+  rd_must(body == "", "no resets where one station gave none")
+}
+
+test "read once: an unmoved lock whose station gives a true receipt of its own for an earlier lock ends by genesis and head alone" {
+  let (w, chain) = rd_plain("rd-plain-earlier")
+  let g = lw_hash(chain[0])
+  w.st1.routes.set("GET /lock?after=0", (200, rd_chain_answer(chain)))
+  w.st2.routes.set("GET /lock?after=0", (200, rd_chain_answer(chain)))
+  let _ = w.read([mv_st(), mv_st2()])
+  w.st1.routes.set("GET /lock?after=0", (200, rd_none(Some(rd_receipt(mv_st_seed(), "ab" + g.slice(2, g.length()), 100L)), true)))
+  w.st2.routes.set("GET /lock?after=0", (200, rd_none(Some(rd_receipt(mv_st2_seed(), g, 101L)), true)))
+  let _ = w.read([mv_st(), mv_st2()])
+  rd_must(w.asked("DELETE") == 1, "the owner's DELETE, not stuck")
+  let (_, _, _, body) = w.cloud.asked[0]
+  rd_must(body == "", "the earlier lock's receipt gives none of this one: no resets")
+}
+
+test "read once: an unmoved lock whose station gives a forged receipt (another key, a signature that does not hold, of this lock or another) ends nothing" {
+  let other = lw_seed(53)
+  for i in 0..<4 {
+    let (w, chain) = rd_plain("rd-plain-forged-" + i.to_string())
+    let g = lw_hash(chain[0])
+    w.st1.routes.set("GET /lock?after=0", (200, rd_chain_answer(chain)))
+    w.st2.routes.set("GET /lock?after=0", (200, rd_chain_answer(chain)))
+    let _ = w.read([mv_st(), mv_st2()])
+    let bad = if i == 0 {
+      rd_receipt(other, g, 100L)
+    } else if i == 1 {
+      // (of an earlier lock, its signature another station's)
+      rd_with_field(rd_receipt(other, "ab" + g.slice(2, g.length()), 100L), "station", mv_st())
+    } else if i == 2 {
+      // (of an earlier lock, its signature not holding)
+      rd_with_field(rd_receipt(mv_st_seed(), "ab" + g.slice(2, g.length()), 100L), "sig", rd_zeros(128))
+    } else {
+      base_codec::json_str("forged")
+    }
+    w.st1.routes.set("GET /lock?after=0", (200, rd_none(Some(bad), true)))
+    w.st2.routes.set("GET /lock?after=0", (200, rd_none(None, true)))
+    let _ = w.read([mv_st(), mv_st2()])
+    rd_must(w.cloud.asked.length() == 0, "the cloud asked nothing")
+    rd_must(w.core.held_lock_of(LW_WS).is_some(), "the lock held as it was")
+  }
 }
 
 test "read once: stations never seen keeping it keeping none end nothing" {

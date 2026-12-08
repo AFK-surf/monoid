@@ -319,6 +319,37 @@ pub fn failed_for_viewer(row : base_codec::Json, me : base_codec::Json) -> Bool 
   j_bool(row, "mine") && opt_str_is_cv(row_state(j_arr(row, "agents")), "failed") && started_by(row, me)
 }
 
+/// `decisions.ts letGo(row)`: the viewer let go of what it asks (its card, or what its agent needs a person for).
+pub fn let_go_row(row : base_codec::Json) -> Bool {
+  match asked_of_row(row) {
+    Some(d) => is_dismissed_card(d)
+    None => false
+  }
+}
+
+/// `decisions.ts attention(row, me, state, asks)`: what a row asks of its viewer, the one rule the sidebar's mark
+/// (`listed_row_stood`) and the bell's 待处理 (`marks_rows.pion` `read_marked_row`) both read. `wait`: a card or need
+/// they decide (an orphan `block` is neither `wait` nor `busy`); `alert`: a failure of a chat they take part in and
+/// started; `busy` (the sidebar's alone): at work, or a colleague/leader deciding an open card or need; `done`: unread,
+/// of a chat they take part in (`mine`). `state` is its agents' before a let-go ask is taken off it; with `asks` false
+/// what it asks is left out, as though let go.
+pub fn attention(row : base_codec::Json, me : base_codec::Json, state : Option[String], asks : Bool) -> Option[String] {
+  if asks && decision_for_viewer(row, me).is_some() {
+    return Some("wait")
+  }
+  let mine = j_bool(row, "mine")
+  if opt_str_is_cv(state, "failed") && mine && started_by(row, me) {
+    return Some("alert")
+  }
+  if opt_str_is_cv(state, "block") {
+    return if asks && undecided_of_row(row).length() > 0 { Some("busy") } else { None }
+  }
+  if opt_str_is_cv(state, "run") || (asks && undecided_of_row(row).length() > 0) {
+    return Some("busy")
+  }
+  if mine && j_bool(row, "unread") { Some("done") } else { None }
+}
+
 /// `chat-stage.ts needsViewer(row, me, opts)`.
 pub fn needs_viewer(
   row : base_codec::Json,

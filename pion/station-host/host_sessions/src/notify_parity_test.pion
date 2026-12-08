@@ -258,3 +258,195 @@ test "parity(notify): blockedAsk need_help and block fresh dedup across turns an
   host_native::release_shell()
   lrm_rm_dir(dir)
 }
+
+test "parity(notify): 1s CloudNotifier batching gathers turn/said notices per workspace, omits home ws, and drops unjoined ws" {
+  let dir = lrm_tmp_dir("notify-batch")
+  let db = su_open_db(dir + "/stillfail.db")
+  let cloud = match base_codec::json_parse("{\"origin\":\"http://127.0.0.1:9999\",\"station\":\"s\",\"workspace\":\"ws\",\"name\":\"s\",\"joined\":[{\"workspace\":\"w2\",\"name\":\"s-w2\"}]}") { Ok(j) => j; Err(e) => panic(e) }
+  let words = host_upkeep::Words::{ lang: station_ops::Lang::Zh, product: station_ops::stillfail_product() }
+  let no_dl = fn(_ : String) -> Option[Int64] { None }
+  let notifier = CloudNotifier::new(1000L)
+
+  // Home workspace chat: person message + done turn + ⚠️ station warning gathered over 1s into ONE post.
+  debug_assert(db.run("INSERT INTO sessions(key, connect, scope, runtime, profile, workspace, token, created_at, last_active_at, created_by) VALUES('k', 'ember', 'all', 'claude', 'cc', '/w', 't', 1, 1, 'ada@example.com')", []).is_ok(), "s k")
+  debug_assert(db.run("INSERT INTO threads(id, surface, channel, thread_ts, created_by, created_at, home) VALUES(1, 'chat', 'CHAT', '1.1', 'ada@example.com', 1, 'k')", []).is_ok(), "t1")
+  debug_assert(db.run("INSERT INTO thread_sessions(thread, session, connect, joined_at) VALUES(1, 'k', 'ember', 1)", []).is_ok(), "ts1")
+  debug_assert(db.run("INSERT INTO entries(thread, n, ts, kind, author_kind, author, text, at) VALUES(1, 1, '1.2', 'message', 'person', 'bob@example.com', '看一下', 1010)", []).is_ok(), "e1")
+  notifier.on_thread_entries(db, dir, 1L, [base_codec::json_obj([("n", base_codec::json_int(1)), ("kind", base_codec::json_str("message")), ("authorKind", base_codec::json_str("person")), ("author", base_codec::json_str("bob@example.com")), ("text", base_codec::json_str("看一下")), ("at", base_codec::json_int(1010))])], 1010L, words, no_dl)
+  debug_assert(db.run("INSERT INTO turns(id, session_key, kind, started_at, ended_at, outcome, declared) VALUES('t1', 'k', 'input', 1015, 1020, 'completed', 'final')", []).is_ok(), "turn1")
+  debug_assert(db.run("INSERT INTO entries(thread, n, ts, kind, author_kind, author, text, at, declared) VALUES(1, 2, '1.3', 'message', 'agent', 'k', '好了', 1019, 'final')", []).is_ok(), "e2")
+  notifier.on_session_changed(db, dir, "k", 1020L, words, no_dl)
+  debug_assert(db.run("INSERT INTO entries(thread, n, ts, kind, author_kind, author, text, at) VALUES(1, 3, '1.4', 'message', 'station', 'station', '⚠️ 没能启动', 1030)", []).is_ok(), "e3")
+  notifier.on_thread_entries(db, dir, 1L, [base_codec::json_obj([("n", base_codec::json_int(3)), ("kind", base_codec::json_str("message")), ("authorKind", base_codec::json_str("station")), ("author", base_codec::json_str("station")), ("text", base_codec::json_str("⚠️ 没能启动")), ("at", base_codec::json_int(1030))])], 1030L, words, no_dl)
+
+  let posted : Array[(Option[String], Array[base_codec::Json])] = []
+  let post_fn = fn(ws_opt : Option[String], notices : Array[base_codec::Json]) -> Result[Unit, String] {
+    posted.push((ws_opt, notices))
+    Ok(())
+  }
+  // Before 1s window elapses: nothing posted.
+  debug_assert(notifier.flush_due(db, cloud, 2009L, post_fn) == 0 && posted.length() == 0, "nothing before 1s elapses")
+  // At +1s (1010 + 1000 = 2010): all 3 notices gathered into 1 home post (ws == None).
+  debug_assert(notifier.flush_due(db, cloud, 2010L, post_fn) == 1 && posted.length() == 1, "gathered into 1 post at +1s")
+  debug_assert(posted[0].0 is None, "home workspace omits workspace field")
+  debug_assert(posted[0].1.length() == 3, "expected 3 gathered notices, got " + posted[0].1.length().to_string())
+
+  // Joined workspace (w2) -> posted with Some("w2"); unjoined workspace ("gone") -> dropped.
+  debug_assert(db.run("INSERT INTO sessions(key, connect, scope, runtime, profile, workspace, token, created_at, last_active_at, created_by, ws) VALUES('j', 'ember', 'all', 'claude', 'cc', '/j', 'tj', 1, 1, 'cy@example.com', 'w2')", []).is_ok(), "s j")
+  debug_assert(db.run("INSERT INTO threads(id, surface, channel, thread_ts, created_by, created_at, home) VALUES(2, 'chat', 'CHAT', '2.1', 'cy@example.com', 1, 'j')", []).is_ok(), "t2")
+  debug_assert(db.run("INSERT INTO thread_sessions(thread, session, connect, joined_at) VALUES(2, 'j', 'ember', 1)", []).is_ok(), "ts2")
+  debug_assert(db.run("INSERT INTO sessions(key, connect, scope, runtime, profile, workspace, token, created_at, last_active_at, created_by, ws) VALUES('g', 'ember', 'all', 'claude', 'cc', '/g', 'tg', 1, 1, 'dee@example.com', 'gone')", []).is_ok(), "s g")
+  debug_assert(db.run("INSERT INTO threads(id, surface, channel, thread_ts, created_by, created_at, home) VALUES(3, 'chat', 'CHAT', '3.1', 'dee@example.com', 1, 'g')", []).is_ok(), "t3")
+  debug_assert(db.run("INSERT INTO thread_sessions(thread, session, connect, joined_at) VALUES(3, 'g', 'ember', 1)", []).is_ok(), "ts3")
+  debug_assert(db.run("INSERT INTO entries(thread, n, ts, kind, author_kind, author, text, at) VALUES(2, 1, '2.2', 'message', 'person', 'eve@example.com', '在吗', 2020)", []).is_ok(), "e2_1")
+  debug_assert(db.run("INSERT INTO entries(thread, n, ts, kind, author_kind, author, text, at) VALUES(3, 1, '3.2', 'message', 'person', 'fay@example.com', '在吗', 2020)", []).is_ok(), "e3_1")
+  notifier.on_thread_entries(db, dir, 2L, [base_codec::json_obj([("n", base_codec::json_int(1)), ("kind", base_codec::json_str("message")), ("authorKind", base_codec::json_str("person")), ("author", base_codec::json_str("eve@example.com")), ("text", base_codec::json_str("在吗")), ("at", base_codec::json_int(2020))])], 2020L, words, no_dl)
+  notifier.on_thread_entries(db, dir, 3L, [base_codec::json_obj([("n", base_codec::json_int(1)), ("kind", base_codec::json_str("message")), ("authorKind", base_codec::json_str("person")), ("author", base_codec::json_str("fay@example.com")), ("text", base_codec::json_str("在吗")), ("at", base_codec::json_int(2020))])], 2020L, words, no_dl)
+  debug_assert(notifier.flush_due(db, cloud, 3020L, post_fn) == 1 && posted.length() == 2, "only w2 posted; gone dropped")
+  debug_assert(posted[1].0 == Some("w2") && posted[1].1.length() == 1 && field(posted[1].1[0], "session") == "j", "w2 batch exact")
+
+  db.close()
+  lrm_rm_dir(dir)
+}
+
+test "parity(notify): login card deadline suffix applies only to live local login cards" {
+  let db = su_open_db(":memory:")
+  let words = host_upkeep::Words::{ lang: station_ops::Lang::Zh, product: station_ops::stillfail_product() }
+  let now = 1000000L
+  let cards = [
+    (1L, "{\"type\":\"login\",\"login\":\"L1\"}"),
+    (2L, "{\"type\":\"login\",\"login\":\"L1\",\"station\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}"),
+    (3L, "{\"type\":\"options\",\"options\":[{\"label\":\"好\"}]}"),
+    (4L, "{\"type\":\"login\",\"login\":\"gone\"}"),
+    (5L, "{\"type\":\"login\",\"login\":\"L2\"}"),
+  ]
+  for item in cards {
+    let (tid, cj) = item
+    debug_assert(db.run("INSERT INTO threads(id, surface, channel, thread_ts, created_by, created_at) VALUES(?1, 'chat', 'CHAT', ?2, 'ada@example.com', 1)", [sql_db::int64_to_json(tid), base_codec::json_str(tid.to_string() + ".1")]).is_ok(), "thread")
+    debug_assert(db.run("INSERT INTO entries(thread, n, ts, kind, author_kind, author, text, card, at) VALUES(?1, 2, '1.2', 'message', 'agent', 'k', '要你登录 gh', ?2, 1)", [sql_db::int64_to_json(tid), base_codec::json_str(cj)]).is_ok(), "card entry")
+  }
+  let dl = fn(id : String) -> Option[Int64] {
+    if id == "L1" { Some(now + 14L * 60000L + 5000L) }
+    else if id == "L2" { Some(now + 20000L) }
+    else { None }
+  }
+  let mk = fn(tid : Int64) -> base_codec::Json {
+    base_codec::json_obj([("kind", base_codec::json_str("block")), ("thread", sql_db::int64_to_json(tid)), ("text", base_codec::json_str("要你登录 gh"))])
+  }
+  debug_assert(field(cloud_notifier_apply_login_deadline(db, mk(1L), now, words, dl), "text") == "要你登录 gh（15 分钟内完成登录）", "L1 -> 15 min")
+  debug_assert(field(cloud_notifier_apply_login_deadline(db, mk(2L), now, words, dl), "text") == "要你登录 gh", "remote station login unchanged")
+  debug_assert(field(cloud_notifier_apply_login_deadline(db, mk(3L), now, words, dl), "text") == "要你登录 gh", "options card unchanged")
+  debug_assert(field(cloud_notifier_apply_login_deadline(db, mk(4L), now, words, dl), "text") == "要你登录 gh", "ended login unchanged")
+  debug_assert(field(cloud_notifier_apply_login_deadline(db, mk(5L), now, words, dl), "text") == "要你登录 gh（1 分钟内完成登录）", "L2 -> 1 min")
+  db.close()
+}
+
+test "parity(notify): billed-fallback notices cool down per workspace and runtime for 4h and strip internal ws" {
+  let db = su_open_db(":memory:")
+  let cloud = match base_codec::json_parse("{\"origin\":\"http://127.0.0.1:9999\",\"station\":\"s\",\"workspace\":\"ws-home\",\"name\":\"willow\",\"joined\":[{\"workspace\":\"ws-joined\",\"name\":\"willow-joined\"}]}") { Ok(j) => j; Err(e) => panic(e) }
+  let notifier = CloudNotifier::new(1000L)
+  let t0 = 1790000000000L
+  debug_assert(notifier.notify_billed_fallback(cloud, None, "claude", "Claude Code", "OpenRouter", t0, t0), "1st home claude accepted")
+  debug_assert(!notifier.notify_billed_fallback(cloud, Some("ws-home"), "claude", "Claude Code", "OpenRouter", t0 + 3L * 3600000L, t0 + 100L), "within 4h suppressed")
+  debug_assert(notifier.notify_billed_fallback(cloud, Some("ws-home"), "codex", "Codex", "API Key", t0 + 1000L, t0 + 100L), "different runtime accepted")
+  debug_assert(notifier.notify_billed_fallback(cloud, Some("ws-joined"), "claude", "Claude Code", "OpenRouter", t0 + 2000L, t0 + 100L), "joined ws accepted")
+  debug_assert(notifier.notify_billed_fallback(cloud, Some("ws-home"), "claude", "Claude Code", "OpenRouter", t0 + 4L * 3600000L, t0 + 100L), "after 4h accepted")
+
+  let posted : Array[(Option[String], Array[base_codec::Json])] = []
+  let n = notifier.flush_due(db, cloud, t0 + 1000L, fn(ws_opt : Option[String], notices : Array[base_codec::Json]) -> Result[Unit, String] {
+    posted.push((ws_opt, notices))
+    Ok(())
+  })
+  debug_assert(n == 2 && posted.length() == 2, "home and joined batches posted")
+  let home_batch = if posted[0].0 is None { posted[0].1 } else { posted[1].1 }
+  let joined_batch = if posted[0].0 == Some("ws-joined") { posted[0].1 } else { posted[1].1 }
+  debug_assert(home_batch.length() == 3 && joined_batch.length() == 1, "home=3, joined=1")
+  let first = home_batch[0]
+  debug_assert(field(first, "audience") == "managers" && field(first, "kind") == "billed" && field(first, "session") == "billed:claude", "wire shape")
+  debug_assert(field(first, "title") == "willow" && field(first, "by") == "Claude Code" && field(first, "text") == "OpenRouter", "home fields")
+  debug_assert(prop(first, "ws") is Null, "internal ws field stripped on wire")
+  debug_assert(field(joined_batch[0], "title") == "willow-joined", "joined workspace station name used")
+  db.close()
+}
+
+test "parity(notify): TurnOwner production hooks wire turn_ended, said_entries, and failover billed_fallback into 1s take_due_batches" {
+  let dir = station_sys::tmpdir() + "/sf-notify-prod-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string()
+  debug_assert(station_sys::mkdir_p(dir + "/mesh"), "mkdir mesh")
+  let cloud_str = "{\"origin\":\"http://127.0.0.1:9999\",\"station\":\"s\",\"workspace\":\"ws-home\",\"name\":\"willow\",\"joined\":[]}"
+  debug_assert(station_sys::write_file_atomic(dir + "/mesh/cloud.json", cloud_str.to_bytes()), "write cloud.json")
+  let cloud = match base_codec::json_parse(cloud_str) { Ok(j) => j; Err(e) => panic(e) }
+  let db = su_open_db(dir + "/stillfail.db")
+  debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,created_by,ws) VALUES('s1','ember','s1','claude','cc',?1,'tok1',1,1,'ada@example.com','ws-home')", [base_codec::json_str(dir)]).is_ok(), "sess")
+  debug_assert(db.run("INSERT INTO threads(id,surface,channel,thread_ts,home,title,created_by,created_at) VALUES(1,'chat','C1','1.1','s1','Demo','ada@example.com',1)", []).is_ok(), "thread")
+  debug_assert(db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'s1','ember',1)", []).is_ok(), "ts")
+  debug_assert(db.run("INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at) VALUES(1,1,'1.1','message','person','bob@example.com','看一下',1010)", []).is_ok(), "e1")
+  debug_assert(db.run("INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at,declared) VALUES(1,2,'1.2','message','agent','s1','好了',1019,'final')", []).is_ok(), "e2")
+  debug_assert(db.run("INSERT INTO turns(id,session_key,kind,started_at,ended_at,outcome,declared) VALUES('t1','s1','input',1015,1020,'completed','final')", []).is_ok(), "turn")
+
+  let owner = wt_test_owner(dir)
+  owner.failover.cloud_notifier.since = 1000L
+  let t0 = 1790000000000L
+  debug_assert(owner.failover.cloud_notifier.next_delay_ms(t0) == -1L, "idle notifier wait_ms is -1")
+
+  // P0 regression: pre-acquire `data + "/shell"` (as SessionEngine does) BEFORE turn_ended & said_entries.
+  // Neither hook may stop the engine's shell or mismatch the shell directory.
+  debug_assert(station_sys::mkdir_p(dir + "/shell"), "mkdir shell")
+  debug_assert(host_native::acquire_shell(dir + "/shell"), "engine pre-acquires data/shell")
+
+  // 1) actor_handle_ended_with hook (`cloud_notify_turn_ended`) + delivery.pion hook (`cloud_notify_said_entries`)
+  cloud_notify_turn_ended(None, db, dir, owner, "s1", t0)
+  cloud_notify_said_entries(None, db, dir, owner, 1L, [
+    base_codec::json_obj([("kind", base_codec::json_str("message")), ("n", base_codec::json_int(1)), ("authorKind", base_codec::json_str("person")), ("author", base_codec::json_str("bob@example.com")), ("text", base_codec::json_str("看一下")), ("at", base_codec::json_int(1010))]),
+  ], t0 + 10L)
+
+  // P1-4 regression: led chat (`opened_chats.led = 1`) MUST NOT emit push notifications on turn end.
+  debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,created_by,ws) VALUES('s-led','ember','s-led','claude','cc',?1,'tok-led',1,1,'ada@example.com','ws-home')", [base_codec::json_str(dir)]).is_ok(), "sess led")
+  debug_assert(db.run("INSERT INTO threads(id,surface,channel,thread_ts,home,title,created_by,created_at) VALUES(2,'chat','C1','2.1','s-led','Led','ada@example.com',1)", []).is_ok(), "thread led")
+  debug_assert(db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(2,'s-led','ember',1)", []).is_ok(), "ts led")
+  debug_assert(db.run("INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at,declared) VALUES(2,1,'2.1','message','agent','s-led','done',1019,'final')", []).is_ok(), "e led")
+  debug_assert(db.run("INSERT INTO turns(id,session_key,kind,started_at,ended_at,outcome,declared) VALUES('t-led','s-led','input',1015,1020,'completed','final')", []).is_ok(), "turn led")
+  debug_assert(db.run("INSERT INTO opened_chats(child_station,child,parent_station,parent,key,title,created_at,led) VALUES('','s-led','','parent','k-led','Led',1000,1)", []).is_ok(), "opened_chats led=1")
+  cloud_notify_turn_ended(None, db, dir, owner, "s-led", t0 + 15L)
+
+  // 2) failover.pion hook (`maybe_failover_before_turn_with_config` -> `cloud_notify_billed_fallback_for`)
+  let cfg = match base_codec::json_parse("{\"profiles\":[{\"id\":\"cc\",\"name\":\"Sub A\",\"runtime\":\"claude\",\"home\":\"" + dir + "/cc\",\"enabled\":true,\"access\":{\"kind\":\"subscription\"}},{\"id\":\"api-prod\",\"name\":\"OpenRouter Prod\",\"runtime\":\"claude\",\"home\":\"" + dir + "/api\",\"enabled\":true,\"access\":{\"kind\":\"apiKey\"}}]}") { Ok(j) => j; Err(e) => panic(e) }
+  // Mark subscription profile `cc` exhausted in cooldown so failover switches to `api-prod` (billed-per-use).
+  owner.failover.spent_at.set("cc", t0)
+  let row = ma_row(db, "SELECT * FROM sessions WHERE key='s1'")
+  let (_, chosen_prof) = maybe_failover_before_turn_with_config(None, db, owner, cfg, Some("ws-home"), t0 + 20L, row, "s1", "claude", "cc", false)
+  debug_assert(chosen_prof == "api-prod", "failover switched from exhausted cc to billed api-prod")
+  // Second fallback within 4h cooldown is suppressed by `owner.failover.cloud_notifier.billed_cooldown`.
+  let row2 = ma_row(db, "SELECT * FROM sessions WHERE key='s1'")
+  let _ = maybe_failover_before_turn_with_config(None, db, owner, cfg, Some("ws-home"), t0 + 60000L, row2, "s1", "claude", "cc", false)
+
+  // P1-3 regression: actor `wait_ms` shortens to <= 1000ms while a batch is gathering.
+  debug_assert(owner.failover.cloud_notifier.next_delay_ms(t0) == 1000L, "delay at t0 == 1000ms")
+  debug_assert(owner.failover.cloud_notifier.next_delay_ms(t0 + 600L) == 400L, "delay at +600ms == 400ms")
+  debug_assert(owner.failover.cloud_notifier.next_delay_ms(t0 + 1100L) == 0L, "delay at +1100ms == 0ms")
+
+  // 3) 1s batch window: nothing due at +500ms, full batch due at +1s.
+  debug_assert(owner.failover.cloud_notifier.take_due_batches(db, cloud, t0 + 500L).length() == 0, "before 1s no batch due")
+  let batches = owner.failover.cloud_notifier.take_due_batches(db, cloud, t0 + 1100L)
+  debug_assert(batches.length() == 1 && batches[0].0 is None, "one home batch due at +1s")
+  let mut billed_count = 0
+  let mut said_count = 0
+  let mut state_count = 0
+  let mut led_count = 0
+  for n in batches[0].1 {
+    if field(n, "kind") == "billed" && field(n, "by") == "Claude Code" && field(n, "text") == "OpenRouter Prod" { billed_count += 1 }
+    if field(n, "kind") == "message" && field(n, "session") == "s1" { said_count += 1 }
+    if field(n, "kind") == "done" && field(n, "session") == "s1" { state_count += 1 }
+    if field(n, "session") == "s-led" { led_count += 1 }
+  }
+  debug_assert(billed_count == 1, "exactly 1 billed fallback notice with runtimeTitle + display name")
+  debug_assert(said_count == 1, "said_entries hook enqueued person message notice")
+  debug_assert(state_count == 1, "turn_ended hook enqueued final state notice")
+  debug_assert(led_count == 0, "led chat emitted zero push notifications")
+  // Verify engine's pre-acquired shell is STILL alive (can re-acquire matching dir cleanly, then release both).
+  debug_assert(host_native::acquire_shell(dir + "/shell"), "engine shell still alive after hooks")
+  host_native::release_shell()
+  host_native::release_shell()
+
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}

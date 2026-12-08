@@ -297,7 +297,33 @@ test("turns_no_person_started_are_their_own_row_never_the_last_who_spoke_and_the
   // seen alone, by its key
   const alone = usageView([{ address: "ws/st", name: "studio", online: true, value: ok(said) }], 7, NOW, 480, {}, [], { only: { list: "people", key: "system:auto" } });
   assert.equal(alone.tiles[0].value, "$2.00");
+  assert.equal(v.hasAutoOwner, undefined, "without owners metadata, toggle is not advertised");
   assert.ok("ok" in (conform("UsageView", v) as J));
+});
+
+test("autoToOwner_attributes_automated_turns_to_each_session_owner_while_keeping_ownerless_rows_apart", () => {
+  const rows = [
+    { ...row("2026-10-02", "a@x", 7, "cc", "gpt-6", 3, 3), session: "chat:c-1" },
+    { ...row("2026-10-02", "system:auto", 7, "cc", "gpt-6", 2, 2), session: "chat:c-1" },
+    { ...row("2026-10-02", "system:auto", 8, "cc", "gpt-6", 1, 0.5), session: "chat:orphan" },
+    { ...row("2026-10-02", "b@x", 7, "cc", "gpt-6", 1, 1), session: "chat:c-1" },
+  ];
+  const said = station(rows);
+  said.owners = { "chat:c-1": "a@x" };
+  said.threads = { ...said.threads, "8": { title: "无主任务", surface: "chat", home: "chat:orphan", archived: false } };
+  const off = usageView([{ address: "ws/st", name: "studio", online: true, value: ok(said) }], 7, NOW, 480, {}, []);
+  assert.equal(off.hasAutoOwner, true);
+  assert.deepEqual(off.lists[0].items.map((p: J) => [p.key, p.costText]), [["a@x", "$3.00"], ["system:auto", "$2.50"], ["b@x", "$1.00"]]);
+
+  const on = usageView([{ address: "ws/st", name: "studio", online: true, value: ok(said) }], 7, NOW, 480, {}, [], { autoToOwner: true });
+  assert.equal(on.hasAutoOwner, true, "stays true when toggled on so the switch remains reachable");
+  assert.deepEqual(on.lists[0].items.map((p: J) => [p.key, p.costText]), [["a@x", "$5.00"], ["b@x", "$1.00"], ["system:auto", "$0.50"]]);
+  assert.deepEqual(on.series.map((s: J) => [s.key, s.costText]), [["a@x", "$5.00"], ["b@x", "$1.00"], ["system:auto", "$0.50"]]);
+  // Filtering by Alice with autoToOwner on includes Alice's automated turns too.
+  const onlyAlice = usageView([{ address: "ws/st", name: "studio", online: true, value: ok(said) }], 7, NOW, 480, {}, [], { autoToOwner: true, only: { list: "people", key: "a@x" } });
+  assert.equal(onlyAlice.tiles[0].value, "$5.00");
+  assert.equal(onlyAlice.hasAutoOwner, true);
+  assert.ok("ok" in (conform("UsageView", on) as J));
 });
 
 test("comma_for_teams_managed_chats_are_one_row_among_people_and_chats_and_their_accounts_stay_whole", () => {

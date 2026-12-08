@@ -1112,7 +1112,9 @@ fn usage_answer_parts(
   }
   let threads : Array[(String, base_codec::Json)] = []
   let people : Array[(String, base_codec::Json)] = []
+  let owners : Array[(String, base_codec::Json)] = []
   if a.metadata {
+    let thread_creators : Map[String, String] = Map::new()
     let wanted : Array[base_codec::Json] = []
     let seen_threads : Map[String, Bool] = Map::new()
     for i in 0..<visible.length() {
@@ -1190,6 +1192,14 @@ fn usage_answer_parts(
         base_codec::Json::Null => false
         _ => true
       }
+      match readops_core::field(t, "created_by") {
+        base_codec::Json::Str(cb) => {
+          if cb != "" && cb != "system:auto" {
+            thread_creators.set(readops_core::js_text(id), cb)
+          }
+        }
+        _ => ()
+      }
       threads.push(
         (
           readops_core::js_text(id),
@@ -1213,10 +1223,70 @@ fn usage_answer_parts(
         ),
       )
     }
+    let owners_map : Map[String, String] = Map::new()
+    let owner_sessions : Array[String] = []
+    let session_creators : Map[String, Option[String]] = Map::new()
+    for i in 0..<visible.length() {
+      match (visible[i].person, visible[i].session) {
+        (base_codec::Json::Str("system:auto"), base_codec::Json::Str(sk)) => {
+          if sk != "" && !owners_map.contains(sk) {
+            let from_session = match session_creators.get(sk) {
+              Some(cached) => cached
+              None => {
+                let looked : Option[String] = match readops_core::one(db, "SELECT created_by FROM sessions WHERE key = ?", [base_codec::json_str(sk)]) {
+                  Ok(Some(r)) => match readops_core::field(r, "created_by") {
+                    base_codec::Json::Str(cb) => if cb != "" && cb != "system:auto" { Some(cb) } else { None }
+                    _ => None
+                  }
+                  Ok(None) => None
+                  Err(e) => return Err(e)
+                }
+                session_creators.set(sk, looked)
+                looked
+              }
+            }
+            let owner = match from_session {
+              Some(cb) => Some(cb)
+              None => match visible[i].thread {
+                base_codec::Json::Num(_, _) => thread_creators.get(readops_core::js_text(visible[i].thread))
+                _ => None
+              }
+            }
+            match owner {
+              Some(cb) => {
+                owners_map.set(sk, cb)
+                owner_sessions.push(sk)
+              }
+              None => ()
+            }
+          }
+        }
+        _ => ()
+      }
+    }
+    let sorted_owner_sessions = readops_core::stable_sort(owner_sessions, readops_local::utf8_order)
+    for i in 0..<sorted_owner_sessions.length() {
+      let sk = sorted_owner_sessions[i]
+      match owners_map.get(sk) {
+        Some(cb) => owners.push((sk, base_codec::json_str(cb)))
+        None => ()
+      }
+    }
     let refs : Array[String] = []
     let seen_refs : Map[String, Bool] = Map::new()
     for i in 0..<visible.length() {
       match visible[i].person {
+        base_codec::Json::Str(p) => {
+          if !seen_refs.contains(p) {
+            seen_refs.set(p, true)
+            refs.push(p)
+          }
+        }
+        _ => ()
+      }
+    }
+    for i in 0..<owners.length() {
+      match owners[i].1 {
         base_codec::Json::Str(p) => {
           if !seen_refs.contains(p) {
             seen_refs.set(p, true)
@@ -1299,6 +1369,9 @@ fn usage_answer_parts(
   if a.metadata {
     fields.push(("threads", base_codec::json_obj(threads)))
     fields.push(("people", base_codec::json_obj(people)))
+    if owners.length() > 0 {
+      fields.push(("owners", base_codec::json_obj(owners)))
+    }
   }
   match remote {
     Some(r) => fields.push(("remoteRuns", r))

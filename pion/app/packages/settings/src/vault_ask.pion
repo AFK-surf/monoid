@@ -321,6 +321,8 @@ fn vault_ask_reset() -> Unit {
   vault_pending.clear(loc="src/sfapp/settings/vault_ask.pion@stillfail")
   vault_typed.clear(loc="src/sfapp/settings/vault_ask.pion@stillfail")
   vault_files.clear(loc="src/sfapp/settings/vault_ask.pion@stillfail")
+  plugin_reads.clear(loc="src/sfapp/settings/vault_ask.pion@stillfail")
+  plugin_seen.clear(loc="src/sfapp/settings/vault_ask.pion@stillfail")
 }
 
 ///|
@@ -410,17 +412,14 @@ fn topic_answer(core : Core, ws : String, request : String, mine : Bool, who : O
   // (one to rename the item is answered as one to keep: written into the vault, by a device set up)
   let save = field(row, "save") is Some(_) || field(row, "describe") is Some(_) || flag(row, "remove")
   let typed = typed_of(field(row, "save"))
-  let is_save = field(row, "save") is Some(_)
   if !flag(view, "plain") && text(row, "vault") != "plain" && cant_sign {
     Some((.NoKey, save, typed))
-  } else if !is_save && flag(row, "noKey") {
+  } else if flag(row, "noKey") {
     Some((.NoKey, save, typed))
   } else if save && !flag(view, "plain") && !flag(view, "setUp") {
     Some((.SetUp, save, typed))
   } else if save && flag(row, "notHere") {
     Some((.NotHere, save, typed))
-  } else if flag(row, "noKey") {
-    Some((.NoKey, save, typed))
   } else {
     Some((.Approve(text(row, "lasts")), save, typed))
   }

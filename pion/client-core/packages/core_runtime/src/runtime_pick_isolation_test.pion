@@ -512,3 +512,197 @@ test "runtime: inline overview write, multi-write SSE burst, reset_state, and sa
   rpi_flush(h, sess)
   rpi_must(sess.core.overview_cache.pick_runs >= 1, "same-station fit flip (0 -> 1) wakes pick")
 }
+
+test "runtime: other-station quota ticks isolate pick, cold open skips lent models, and PickView strips internal fields" {
+  let (h, sess, stations) = rpi_setup_four_stations()
+  let st1 = stations[0]
+  let st2 = stations[1]
+  let st3 = stations[2]
+  let st4 = stations[3]
+  let models = ["claude-opus-5-5", "gpt-6.2-astra", "gemini-4-neon", "claude-sonnet-5-5"]
+  let runtimes = ["claude", "codex", "agy", "claude"]
+
+  // 1) Cold pick with otherStations=false runs station_models only once (local station) while still exposing otherStations:false.
+  sess.core.overview_cache.reset_counters()
+  sess.core.choose.models_runs = 0
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":201,\"subscribe\":{\"topic\":\"pick\",\"station\":\"" + st1 + "\",\"of\":\"new\"}}")
+  rpi_flush(h, sess)
+  let cold_pick = emitted_view(201L)
+  rpi_must(present::cj_bool(cold_pick, "otherStations") == Some(false), "cold pick detects borrowable models without building lent options")
+  rpi_must(sess.core.choose.models_runs == 1, "cold pick with otherStations=false runs station_models only once (got " + sess.core.choose.models_runs.to_string() + ")")
+  // Verify PickView.options and valueOption strip internal accounts/efforts/contexts/borrow.
+  let cold_opts = present::cj_arr(cold_pick, "options")
+  rpi_must(cold_opts.length() >= 1, "cold pick has local options")
+  for i in 0..<cold_opts.length() {
+    rpi_must(!present::cj_in(cold_opts[i], "accounts"), "pick.options strips accounts")
+    rpi_must(!present::cj_in(cold_opts[i], "efforts"), "pick.options strips efforts")
+    rpi_must(!present::cj_in(cold_opts[i], "contexts"), "pick.options strips contexts")
+    rpi_must(!present::cj_in(cold_opts[i], "borrow"), "pick.options strips borrow")
+  }
+  let cold_vo = present::cj_at(cold_pick, "valueOption")
+  rpi_must(!present::cj_in(cold_vo, "accounts") && !present::cj_in(cold_vo, "efforts"), "pick.valueOption strips internal fields")
+
+  // 2) 15 normal quota ticks (<100%, checkedAt, resetsAt) on other stations must NOT wake pick or run station_models.
+  sess.core.overview_cache.reset_counters()
+  sess.core.choose.models_runs = 0
+  for tick in 1..<16 {
+    for i in 1..<stations.length() {
+      let id = "st-" + (i + 1).to_string()
+      let base_ov = rpi_overview(id, models[i], runtimes[i], true, 0, 0, "", true, false, false, true)
+      let p0 = present::cj_arr(base_ov, "profiles")[0]
+      let next_q = base_codec::json_obj([
+        ("state", base_codec::json_str("ok")),
+        ("checkedAt", base_codec::json_int(100 + tick)),
+        ("windows", base_codec::json_arr([
+          base_codec::json_obj([
+            ("label", base_codec::json_str("5 小时")),
+            ("usedPercent", base_codec::json_int(10 + (tick * 5) % 85)),
+            ("resetsAt", base_codec::json_int(3600000 + tick * 1000)),
+          ]),
+        ])),
+      ])
+      let next_ov = present::cj_with(base_ov, "profiles", base_codec::json_arr([present::cj_with(p0, "quota", next_q)]))
+      rpi_push_overview(sess, stations[i], next_ov)
+    }
+    rpi_flush(h, sess)
+  }
+  rpi_must(sess.core.overview_cache.pick_runs == 0, "other-station non-exhausted quota ticks must not wake pick (got " + sess.core.overview_cache.pick_runs.to_string() + ")")
+  rpi_must(sess.core.choose.models_runs == 0, "other-station non-exhausted quota ticks must not run station_models (got " + sess.core.choose.models_runs.to_string() + ")")
+
+  // 3) Expand otherStations=true: lent options built once, then 6 draft changes run 0 station_models calls!
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":202,\"call\":\"pick.set\",\"params\":{\"station\":\"" + st1 + "\",\"of\":\"new\",\"otherStations\":true}}")
+  rpi_flush(h, sess)
+  let expanded = emitted_view(201L, previous=cold_pick)
+  let exp_opts = present::cj_arr(expanded, "options")
+  let mut has_astra = false
+  for i in 0..<exp_opts.length() {
+    if present::cj_string(exp_opts[i], "model") == Some("gpt-6.2-astra") && present::cj_string(exp_opts[i], "availability") == Some("borrowable") {
+      has_astra = true
+    }
+  }
+  rpi_must(has_astra, "expanded pick lists borrowable gpt-6.2-astra from st-2")
+  sess.core.choose.models_runs = 0
+  for i in 0..<6 {
+    let eff = if i % 2 == 0 { "high" } else { "low" }
+    send(h, sess, "{\"id\":" + (210 + i).to_string() + ",\"call\":\"pick.set\",\"params\":{\"station\":\"" + st1 + "\",\"of\":\"new\",\"effort\":\"" + eff + "\"}}")
+    rpi_flush(h, sess)
+  }
+  rpi_must(sess.core.choose.models_runs == 0, "warm draft changes with otherStations=true must run 0 lent station_models (got " + sess.core.choose.models_runs.to_string() + ")")
+
+  // 4) Exhausting st-2 (usedPercent -> 100) wakes pick and marks gpt-6.2-astra spent.
+  sess.core.overview_cache.reset_counters()
+  pion_rt_test_emitted_clear()
+  let st2_base = rpi_overview("st-2", models[1], runtimes[1], true, 0, 0, "", true, false, false, true)
+  let st2_p = present::cj_arr(st2_base, "profiles")[0]
+  let exhausted_q = base_codec::json_obj([
+    ("state", base_codec::json_str("ok")),
+    ("checkedAt", base_codec::json_int(999)),
+    ("windows", base_codec::json_arr([
+      base_codec::json_obj([
+        ("label", base_codec::json_str("5 小时")),
+        ("usedPercent", base_codec::json_int(100)),
+        ("resetsAt", base_codec::json_int(7200000)),
+      ]),
+    ])),
+  ])
+  rpi_push_overview(sess, st2, present::cj_with(st2_base, "profiles", base_codec::json_arr([present::cj_with(st2_p, "quota", exhausted_q)])))
+  rpi_flush(h, sess)
+  rpi_must(sess.core.overview_cache.pick_runs >= 1, "crossing usedPercent >= 100 on other station wakes pick")
+  let after_exhaust = emitted_view(201L, previous=expanded)
+  let mut astra_spent = false
+  for o in present::cj_arr(after_exhaust, "options") {
+    if present::cj_string(o, "model") == Some("gpt-6.2-astra") && !present::cj_none(present::cj_at(o, "spent")) {
+      astra_spent = true
+    }
+  }
+  rpi_must(astra_spent, "exhausted borrowable model reports spent")
+
+  // 5) Adding overageCredits clears spent and wakes pick.
+  sess.core.overview_cache.reset_counters()
+  pion_rt_test_emitted_clear()
+  let credits_q = base_codec::json_obj([
+    ("state", base_codec::json_str("ok")),
+    ("checkedAt", base_codec::json_int(1000)),
+    ("credits", base_codec::json_obj([("hasCredits", base_codec::json_bool(true)), ("unlimited", base_codec::json_bool(true))])),
+    ("windows", base_codec::json_arr([
+      base_codec::json_obj([
+        ("label", base_codec::json_str("5 小时")),
+        ("usedPercent", base_codec::json_int(100)),
+        ("resetsAt", base_codec::json_int(7200000)),
+      ]),
+    ])),
+  ])
+  rpi_push_overview(sess, st2, present::cj_with(st2_base, "profiles", base_codec::json_arr([present::cj_with(st2_p, "quota", credits_q)])))
+  rpi_flush(h, sess)
+  rpi_must(sess.core.overview_cache.pick_runs >= 1, "overageCredits toggle on other station wakes pick")
+  let after_credits = emitted_view(201L, previous=after_exhaust)
+  let mut astra_clear = false
+  for o in present::cj_arr(after_credits, "options") {
+    if present::cj_string(o, "model") == Some("gpt-6.2-astra") && present::cj_none(present::cj_at(o, "spent")) {
+      astra_clear = true
+    }
+  }
+  rpi_must(astra_clear, "overageCredits clears spent on borrowable model")
+
+  // 6) Additional must-wake mutations on st-2: check.plan (planText), share.allow, scoped 100% exhaustion, models add, enabled toggle.
+  let st2_plan_p = present::cj_with(st2_p, "check", base_codec::json_obj([
+    ("state", base_codec::json_str("ok")),
+    ("plan", base_codec::json_str("pro")),
+    ("detail", base_codec::json_str("")),
+    ("checkedAt", base_codec::json_int(2000)),
+  ]))
+  sess.core.overview_cache.reset_counters()
+  rpi_push_overview(sess, st2, present::cj_with(st2_base, "profiles", base_codec::json_arr([st2_plan_p])))
+  rpi_flush(h, sess)
+  rpi_must(sess.core.overview_cache.pick_runs >= 1, "check.plan change on other station wakes pick")
+
+  let st2_allow_p = present::cj_with(st2_plan_p, "share", base_codec::json_obj([
+    ("id", base_codec::json_str("sh-2")),
+    ("role", base_codec::json_str("host")),
+    ("host", base_codec::json_str("st-2")),
+    ("allow", base_codec::json_arr([base_codec::json_str("st-1"), base_codec::json_str("st-extra")])),
+  ]))
+  sess.core.overview_cache.reset_counters()
+  rpi_push_overview(sess, st2, present::cj_with(st2_base, "profiles", base_codec::json_arr([st2_allow_p])))
+  rpi_flush(h, sess)
+  rpi_must(sess.core.overview_cache.pick_runs >= 1, "share.allow change on other station wakes pick")
+
+  let st2_scoped_p = present::cj_with(st2_allow_p, "quota", base_codec::json_obj([
+    ("state", base_codec::json_str("ok")),
+    ("checkedAt", base_codec::json_int(2100)),
+    ("windows", base_codec::json_arr([base_codec::json_obj([("scope", base_codec::json_str("gemini")), ("usedPercent", base_codec::json_int(20))])])),
+    ("scoped", base_codec::json_arr([base_codec::json_obj([("scope", base_codec::json_str("gpt-6.2-astra")), ("usedPercent", base_codec::json_int(100)), ("resetsAt", base_codec::json_int(7200000))])])),
+  ]))
+  sess.core.overview_cache.reset_counters()
+  rpi_push_overview(sess, st2, present::cj_with(st2_base, "profiles", base_codec::json_arr([st2_scoped_p])))
+  rpi_flush(h, sess)
+  rpi_must(sess.core.overview_cache.pick_runs >= 1, "scoped 100% exhaustion on other station wakes pick")
+
+  let st2_models_p = present::cj_with(st2_scoped_p, "models", base_codec::json_arr([base_codec::json_str("gpt-6.2-astra"), base_codec::json_str("zz-extra-model")]))
+  sess.core.overview_cache.reset_counters()
+  rpi_push_overview(sess, st2, present::cj_with(st2_base, "profiles", base_codec::json_arr([st2_models_p])))
+  rpi_flush(h, sess)
+  rpi_must(sess.core.overview_cache.pick_runs >= 1, "models add on other station wakes pick")
+
+  let st2_disabled_p = present::cj_with(st2_models_p, "enabled", base_codec::json_bool(false))
+  sess.core.overview_cache.reset_counters()
+  rpi_push_overview(sess, st2, present::cj_with(st2_base, "profiles", base_codec::json_arr([st2_disabled_p])))
+  rpi_flush(h, sess)
+  rpi_must(sess.core.overview_cache.pick_runs >= 1, "enabled toggle on other station wakes pick")
+
+  // 7) Invariant: borrowable_options(full overview) == borrowable_options(project_borrow_overview) including borrow & spent.
+  let ov1_full = rpi_overview("st-1", models[0], runtimes[0], true, 0, 0, "", true, false, false, true)
+  let ov2_full = present::cj_with(st2_base, "profiles", base_codec::json_arr([st2_scoped_p]))
+  let own_ms = present::station_models(ov1_full, 1000L, "zh")
+  let mk_st = fn(addr : String, sid : String, name : String, ov : base_codec::Json) -> present::ChooseStation {
+    present::ChooseStation::{ station: addr, id: sid, name, online: true, joined: false, unprotected: false, overview: ov, emoji: None, icon: None }
+  }
+  let full_ws = [mk_st(st1, "st-1", "St 1", ov1_full), mk_st(st2, "st-2", "St 2", ov2_full)]
+  let proj_ws = [mk_st(st1, "st-1", "St 1", sync::project_borrow_overview(ov1_full)), mk_st(st2, "st-2", "St 2", sync::project_borrow_overview(ov2_full))]
+  let b_full = present::borrowable_options(full_ws, st1, own_ms, None, 1000L, "zh")
+  let b_proj = present::borrowable_options(proj_ws, st1, own_ms, None, 1000L, "zh")
+  rpi_must(b_full.length() == 1 && present::cj_eq(base_codec::json_arr(b_proj), base_codec::json_arr(b_full)), "project_borrow_overview preserves full borrowable_options output (including borrow & spent)")
+  let _ = (st3, st4)
+}

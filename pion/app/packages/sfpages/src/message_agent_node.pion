@@ -24,7 +24,7 @@ import "view"
 
 ///|
 /// The card an agent's message shows in place of its words (prose_with_files'), by kind: a vault item's, a phone's, a
-/// sign-in's, a rig's; "" none. Read off message_card_node's own (in_place_of), so the words are never left out for a
+/// sign-in's, a rig's, a password's, a plugin ask's; "" none. Read off message_card_node's own (in_place_of), so the words are never left out for a
 /// card it does not draw.
 fn agent_card_kind(m : sfbase::Message) -> String {
   match in_place_of(m) {
@@ -33,6 +33,7 @@ fn agent_card_kind(m : sfbase::Message) -> String {
     InPlace::SignIn => "signin"
     .Rig => "rig"
     .Password => "password"
+    .Plugin => "plugin"
     InPlace::Words => ""
   }
 }

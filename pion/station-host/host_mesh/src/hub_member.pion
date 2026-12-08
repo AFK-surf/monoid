@@ -112,6 +112,7 @@ fn Plane::hub_recheck(self : Plane, secs : Int64) -> Unit {
       }
     }
   }
+  if self.hub_sync_carried(secs) { self.rosters_changed() }
 }
 
 fn Plane::hub_member_frame(self : Plane, frame : station_mesh::HubFrame, now : Int64, secs : Int64) -> Unit {

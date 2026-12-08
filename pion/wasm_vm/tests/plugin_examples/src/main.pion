@@ -264,20 +264,15 @@ fn get_issue(hh : harness::Harness, key : String) -> harness::Outcome {
 
 fn Run::tool(self : Run) -> Unit {
   let name = "tool_linear_demo"
-  // miss, fetch with the injected key, cache, expire
+  // fetched with the injected key each time, nothing kept
   let (hh, g) = self.tool_open()
   let o = get_issue(hh, "ENG-1")
   self.ck(o.is_done(), name + ": done")
-  self.ck(proto::json_text(o.data()) == "{\"issue\":{\"id\":\"ENG-1\",\"title\":\"Fix login\",\"state\":\"In Progress\"},\"cached\":false}", name + ": answered " + proto::json_text(o.data()))
-  self.ck(o.steps == 3, name + ": kv read, fetch, store")
+  self.ck(proto::json_text(o.data()) == "{\"issue\":{\"id\":\"ENG-1\",\"title\":\"Fix login\",\"state\":\"In Progress\"}}", name + ": answered " + proto::json_text(o.data()))
+  self.ck(o.steps == 1, name + ": one fetch")
   self.ck(hh.sent.length() == 1 && hh.sent_header(0, "Authorization") == Some("Bearer " + TOKEN), name + ": key injected by the host")
-  let _ = hh.advance(59999L)
-  let c = get_issue(hh, "ENG-1")
-  self.ck(proto::jget(c.data(), "cached") is Some(proto::Json::Bool(true)), name + ": cached")
-  self.ck(hh.sent.length() == 1 && c.steps == 1, name + ": no second request")
-  let _ = hh.advance(1L)
   let again = get_issue(hh, "ENG-1")
-  self.ck(proto::jget(again.data(), "cached") is Some(proto::Json::Bool(false)) && hh.sent.length() == 2, name + ": refetched")
+  self.ck(again.is_done() && hh.sent.length() == 2 && hh.kv.keys().length() == 0, name + ": fetched again, nothing kept")
   self.ck(hh.assert_no_secret_leak().is_ok(), name + ": the key never crossed into the module")
   self.ck(hh.violations.length() == 0, name + ": no violations")
   // upstream errors, bad arguments and comments

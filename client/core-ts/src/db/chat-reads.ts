@@ -63,6 +63,8 @@ export type RowColumns = {
   archivedAt: number | null;
   /// Project classification: null unclassified, "" cross-project, non-empty project name.
   project: string | null;
+  /// External connect's origin thread id (`origin.thread`), when present.
+  originThread: number | null;
 };
 
 /// A read's key: its station, then what else it is found by.
@@ -132,6 +134,7 @@ export function rowColumns(record: J): RowColumns {
     archivedMark: mark,
     archivedAt: !mark ? null : at === undefined || at === null ? num(record?.lastActiveAt) : num(at),
     project: str(record?.project),
+    originThread: isObject(record?.origin) ? u64(record.origin.thread) : null,
   };
 }
 
@@ -182,6 +185,14 @@ export const CHAT_READS = {
     params: (p: { station: string; thread: number }) => [p.station, p.thread],
     keys: (p: { station: string; thread: number }): ReadKey[] => [[p.station, p.thread]],
     of: (c: ChatKeys): ReadKey[] => (listed(c) && c.thread !== null ? [[c.station, c.thread]] : []),
+  } satisfies ChatRead<{ station: string; thread: number }>,
+  /// Listed external-connect chats without a home thread (`thread IS NULL`), by their `origin.thread`.
+  originThread: {
+    name: "$chat-origin-thread", bound: "one", records: true,
+    sql: "SELECT station, archived, id FROM chat WHERE station = ? AND archived = 0 AND thread IS NULL AND origin_thread = ? ORDER BY ord, id",
+    params: (p: { station: string; thread: number }) => [p.station, p.thread],
+    keys: (p: { station: string; thread: number }): ReadKey[] => [[p.station, p.thread]],
+    of: (c: ChatKeys): ReadKey[] => (listed(c) && c.thread === null && c.originThread !== null ? [[c.station, c.originThread]] : []),
   } satisfies ChatRead<{ station: string; thread: number }>,
   /// A listed chat by the key it was asked for here by (views/local.ts).
   client: {
@@ -447,16 +458,16 @@ export const CHAT_READS = {
   projectSummary: {
     name: "$chat-project-summary", bound: "count", records: false,
     sql: `SELECT c.project, count(*), sum(c.state IS 'run'), max(c.last_active),
-        sum(c.tone IS 'alert' OR c.state IS 'failed'),
+        sum(c.tone IS 'alert'),
         sum(c.asks = 1),
-        sum(coalesce(c.unread, 0) > 0 OR c.tone IS 'done')
+        sum(c.tone IS 'done')
       FROM chat AS c INDEXED BY chat_listed
       WHERE c.station = ?1 AND c.archived = 0 AND coalesce(c.hidden, 0) = 0 AND coalesce(c.led, 0) = 0
       GROUP BY c.project`,
     params: (p: { station: string }) => [p.station],
     keys: (p: { station: string }): ReadKey[] => [[p.station]],
     of: listedVisible,
-    by: (c) => (c.hidden || c.led ? false : [c.project, c.state === "run", c.state === "failed" || c.tone === "alert", c.asking, c.record?.unread === true || (typeof c.record?.unread === "number" && c.record.unread > 0) || c.tone === "done", c.lastActive]),
+    by: (c) => (c.hidden || c.led ? false : [c.project, c.state === "run", c.tone === "alert", c.asking, c.tone === "done", c.lastActive]),
   } satisfies ChatRead<{ station: string }>,
   /// Per-station tag summary (`GROUP BY tag`) using `chat_tag_station` covering index alone.
   tagSummary: {
@@ -480,9 +491,9 @@ export const CHAT_READS = {
         count(*),
         sum(c.state IS 'run'),
         sum(c.asks = 1),
-        sum(coalesce(c.unread, 0) > 0 OR c.tone IS 'done'),
+        sum(c.tone IS 'done'),
         max(c.last_active),
-        sum(c.tone IS 'alert' OR c.state IS 'failed')
+        sum(c.tone IS 'alert')
       FROM chat AS c INDEXED BY chat_listed
       WHERE c.station = ?1 AND c.archived = 0
         AND (?2 = 0 OR c.mine = 1) AND (?3 = 2 OR coalesce(c.hidden, 0) = ?3) AND coalesce(c.led, 0) = 0 AND (?4 = 0 OR c.watched = 1)
@@ -493,7 +504,7 @@ export const CHAT_READS = {
     params: (p: StationWindowProject) => [p.station, p.mine ? 1 : 0, p.hidden, p.watching ? 1 : 0, p.projectMode, p.project ?? "", keyed(ofStation(p.threads, p.station)), keyed(ofStation(p.sessions, p.station))],
     keys: (p: StationWindowProject): ReadKey[] => [[p.station]],
     of: listedNonLed,
-    by: (c) => (c.led ? false : [shown(c), c.project, c.state === "run", c.state === "failed" || c.tone === "alert", c.asking, c.record?.unread === true || (typeof c.record?.unread === "number" && c.record.unread > 0) || c.tone === "done", c.lastActive]),
+    by: (c) => (c.led ? false : [shown(c), c.project, c.state === "run", c.tone === "alert", c.asking, c.tone === "done", c.lastActive]),
   } satisfies ChatRead<StationWindowProject>,
   /// Per-station full-scope project-group header summary when filtered by tag, using `chat_tag_station` covering index alone.
   groupSummaryTag: {
@@ -504,9 +515,9 @@ export const CHAT_READS = {
         count(*),
         sum(t.state IS 'run'),
         sum(t.asks = 1),
-        sum(coalesce(t.unread, 0) > 0 OR t.tone IS 'done'),
+        sum(t.tone IS 'done'),
         max(t.last_active),
-        sum(t.tone IS 'alert' OR t.state IS 'failed')
+        sum(t.tone IS 'alert')
       FROM chat_tag AS t INDEXED BY chat_tag_station
       WHERE t.station = ?1 AND t.archived = 0 AND t.tag = ?2
         AND (?3 = 0 OR t.mine = 1) AND (?4 = 2 OR t.hidden = ?4) AND t.led = 0 AND (?5 = 0 OR t.watched = 1)
@@ -517,7 +528,7 @@ export const CHAT_READS = {
     params: (p: StationWindowTag) => [p.station, p.tag, p.mine ? 1 : 0, p.hidden, p.watching ? 1 : 0, p.projectMode, p.project ?? "", keyed(ofStation(p.threads, p.station)), keyed(ofStation(p.sessions, p.station))],
     keys: (p: StationWindowTag): ReadKey[] => [[p.station]],
     of: listedTagged,
-    by: (c) => (!c.led && c.tags.length > 0 ? [shown(c), c.project, c.tags, c.state === "run", c.state === "failed" || c.tone === "alert", c.asking, c.record?.unread === true || (typeof c.record?.unread === "number" && c.record.unread > 0) || c.tone === "done", c.lastActive] : false),
+    by: (c) => (!c.led && c.tags.length > 0 ? [shown(c), c.project, c.tags, c.state === "run", c.tone === "alert", c.asking, c.tone === "done", c.lastActive] : false),
   } satisfies ChatRead<StationWindowTag>,
   /// Cross-station chat list window filtered to unread chats (`unread = 1`, optionally narrowed by project or unclassified),
   /// walking partial covering index `chat_unread` in `(pinned_at DESC, last_active DESC)` order.
@@ -591,9 +602,9 @@ export const CHAT_READS = {
         count(*),
         sum(c.state IS 'run'),
         sum(c.asks = 1),
-        count(*),
+        sum(c.tone IS 'done'),
         max(c.last_active),
-        sum(c.tone IS 'alert' OR c.state IS 'failed')
+        sum(c.tone IS 'alert')
       FROM chat AS c INDEXED BY chat_listed
       WHERE c.station = ?1 AND c.archived = 0 AND c.unread = 1
         AND (?2 = 0 OR c.mine = 1) AND (?3 = 2 OR coalesce(c.hidden, 0) = ?3) AND coalesce(c.led, 0) = 0 AND (?4 = 0 OR c.watched = 1)
@@ -604,7 +615,7 @@ export const CHAT_READS = {
     params: (p: StationWindowProject) => [p.station, p.mine ? 1 : 0, p.hidden, p.watching ? 1 : 0, p.projectMode, p.project ?? "", keyed(ofStation(p.threads, p.station)), keyed(ofStation(p.sessions, p.station))],
     keys: (p: StationWindowProject): ReadKey[] => [[p.station]],
     of: listedUnread,
-    by: (c) => (!c.led && c.record?.unread === true ? [shown(c), c.project, c.state === "run", c.state === "failed" || c.tone === "alert", c.asking, c.lastActive] : false),
+    by: (c) => (!c.led && c.record?.unread === true ? [shown(c), c.project, c.state === "run", c.tone === "alert", c.asking, c.tone === "done", c.lastActive] : false),
   } satisfies ChatRead<StationWindowProject>,
   /// Per-station full-scope project-group header summary when filtered by tag and unread (`unread = 1`), covering `chat_tag_station`.
   groupSummaryTagUnread: {
@@ -615,9 +626,9 @@ export const CHAT_READS = {
         count(*),
         sum(t.state IS 'run'),
         sum(t.asks = 1),
-        count(*),
+        sum(t.tone IS 'done'),
         max(t.last_active),
-        sum(t.tone IS 'alert' OR t.state IS 'failed')
+        sum(t.tone IS 'alert')
       FROM chat_tag AS t INDEXED BY chat_tag_station
       WHERE t.station = ?1 AND t.archived = 0 AND t.tag = ?2 AND t.unread = 1
         AND (?3 = 0 OR t.mine = 1) AND (?4 = 2 OR t.hidden = ?4) AND t.led = 0 AND (?5 = 0 OR t.watched = 1)
@@ -628,7 +639,7 @@ export const CHAT_READS = {
     params: (p: StationWindowTag) => [p.station, p.tag, p.mine ? 1 : 0, p.hidden, p.watching ? 1 : 0, p.projectMode, p.project ?? "", keyed(ofStation(p.threads, p.station)), keyed(ofStation(p.sessions, p.station))],
     keys: (p: StationWindowTag): ReadKey[] => [[p.station]],
     of: listedTaggedUnread,
-    by: (c) => (!c.led && c.record?.unread === true && c.tags.length > 0 ? [shown(c), c.project, c.tags, c.state === "run", c.state === "failed" || c.tone === "alert", c.asking, c.lastActive] : false),
+    by: (c) => (!c.led && c.record?.unread === true && c.tags.length > 0 ? [shown(c), c.project, c.tags, c.state === "run", c.tone === "alert", c.asking, c.tone === "done", c.lastActive] : false),
   } satisfies ChatRead<StationWindowTag>,
   /// Of a station's listed chats, those whose agents run (`state`: their ids and sessions), and whether any was last
   /// active from `from` to before `to` (fleet.ts: the chats at work, the stations used today): of `chat_listed` alone.
@@ -695,6 +706,62 @@ export const CHAT_READS = {
     // (whether it is counted, read apart, and on which day)
     by: (c) => (c.archivedMark ? [c.thread, c.session, c.archivedAt] : null),
   } satisfies ChatRead<StationArchivedCount>,
+  /// Per-station archived search prefiltered in SQL by up to 3 longest LIKE-safe words (walking `chat_station_archive`
+  /// in archive order with zero temp B-tree): updating one station's archive leaves every other station cached, and
+  /// `json_extract` runs only on candidate rows rather than every archived chat across the workspace.
+  stationArchivedSearch: {
+    name: "$chat-station-archived-search", bound: "first", records: false,
+    sql: `SELECT c.station, c.archived, c.id, coalesce(c.archived_at, 0) AS at, c.session, c.thread, c.title,
+        CASE json_type(c.json, '$.last.text') WHEN 'text' THEN json_extract(c.json, '$.last.text') END,
+        CASE json_type(c.json, '$.archived.by') WHEN 'text' THEN json_extract(c.json, '$.archived.by') END,
+        json_type(c.json, '$.archived.alone') IS 'true', c.ord
+      FROM chat AS c INDEXED BY chat_station_archive
+      WHERE c.station = ?1 AND c.archived = 1 AND c.archived_mark = 1
+        AND (?2 = '' OR c.thread IS NULL OR instr(?2, char(1) || c.station || char(2) || c.thread || char(1)) = 0)
+        AND (?3 = '' OR c.session IS NULL OR instr(?3, char(1) || c.station || char(2) || c.session || char(1)) = 0)
+        AND (?4 = '' OR c.title LIKE ?4 ESCAPE '\\' OR c.json LIKE ?4 ESCAPE '\\')
+        AND (?5 = '' OR c.title LIKE ?5 ESCAPE '\\' OR c.json LIKE ?5 ESCAPE '\\')
+        AND (?6 = '' OR c.title LIKE ?6 ESCAPE '\\' OR c.json LIKE ?6 ESCAPE '\\')
+      ORDER BY coalesce(c.archived_at, 0) DESC, c.ord, c.id LIMIT ?7`,
+    params: (p: StationArchivedSearch) => [p.station, keyed(ofStation(p.threads, p.station)), keyed(ofStation(p.sessions, p.station)), p.p1, p.p2, p.p3, p.limit],
+    keys: (p: StationArchivedSearch): ReadKey[] => [[p.station]],
+    of: station(true),
+    by: (c) => (c.archivedMark ? [c.ord, c.record] : null),
+  } satisfies ChatRead<StationArchivedSearch>,
+  /// Per-station archived rows matched remotely by `stationSearch` message hits, fetched by primary key `(station, archived, id)`.
+  stationArchivedByIds: {
+    name: "$chat-station-archived-by-ids", bound: "one", records: false,
+    sql: `SELECT c.station, c.archived, c.id, coalesce(c.archived_at, 0) AS at, c.session, c.thread, c.title,
+        CASE json_type(c.json, '$.last.text') WHEN 'text' THEN json_extract(c.json, '$.last.text') END,
+        CASE json_type(c.json, '$.archived.by') WHEN 'text' THEN json_extract(c.json, '$.archived.by') END,
+        json_type(c.json, '$.archived.alone') IS 'true', c.ord
+      FROM json_each(?2) AS k
+      CROSS JOIN chat AS c
+      WHERE c.station = ?1 AND c.archived = 1 AND c.id = k.value AND c.archived_mark = 1
+        AND (?3 = '' OR c.thread IS NULL OR instr(?3, char(1) || c.station || char(2) || c.thread || char(1)) = 0)
+        AND (?4 = '' OR c.session IS NULL OR instr(?4, char(1) || c.station || char(2) || c.session || char(1)) = 0)`,
+    params: (p: StationArchivedByIds) => [p.station, JSON.stringify(p.ids), keyed(ofStation(p.threads, p.station)), keyed(ofStation(p.sessions, p.station))],
+    keys: (p: StationArchivedByIds): ReadKey[] => p.ids.map((id) => [p.station, id] as ReadKey),
+    of: (c: ChatKeys): ReadKey[] => (c.archived ? [[c.station, c.id]] : []),
+    by: (c) => (c.archivedMark ? [c.ord, c.archivedAt, c.session, c.thread, c.title, typeof c.record?.last?.text === "string" ? c.record.last.text : null, typeof c.record?.archived?.by === "string" ? c.record.archived.by : null, c.record?.archived?.alone === true] : null),
+  } satisfies ChatRead<StationArchivedByIds>,
+  /// Per-station archived rows matched remotely by `stationSearch` thread hits, fetched via `chat_thread`.
+  stationArchivedByThreads: {
+    name: "$chat-station-archived-by-threads", bound: "one", records: false,
+    sql: `SELECT c.station, c.archived, c.id, coalesce(c.archived_at, 0) AS at, c.session, c.thread, c.title,
+        CASE json_type(c.json, '$.last.text') WHEN 'text' THEN json_extract(c.json, '$.last.text') END,
+        CASE json_type(c.json, '$.archived.by') WHEN 'text' THEN json_extract(c.json, '$.archived.by') END,
+        json_type(c.json, '$.archived.alone') IS 'true', c.ord
+      FROM json_each(?2) AS k
+      CROSS JOIN chat AS c
+      WHERE c.station = ?1 AND c.thread = k.value AND +c.archived = 1 AND c.archived_mark = 1
+        AND (?3 = '' OR c.thread IS NULL OR instr(?3, char(1) || c.station || char(2) || c.thread || char(1)) = 0)
+        AND (?4 = '' OR c.session IS NULL OR instr(?4, char(1) || c.station || char(2) || c.session || char(1)) = 0)`,
+    params: (p: StationArchivedByThreads) => [p.station, JSON.stringify(p.threadIds), keyed(ofStation(p.threads, p.station)), keyed(ofStation(p.sessions, p.station))],
+    keys: (p: StationArchivedByThreads): ReadKey[] => p.threadIds.map((th) => [p.station, th] as ReadKey),
+    of: (c: ChatKeys): ReadKey[] => (c.archived && c.thread !== null ? [[c.station, c.thread]] : []),
+    by: (c) => (c.archivedMark ? [c.ord, c.archivedAt, c.session, c.thread, c.title, typeof c.record?.last?.text === "string" ? c.record.last.text : null, typeof c.record?.archived?.by === "string" ? c.record.archived.by : null, c.record?.archived?.alone === true] : null),
+  } satisfies ChatRead<StationArchivedByThreads>,
 } as const;
 
 export type ListWindow = Stations & {
@@ -723,3 +790,6 @@ export type Overlaid = Stations & Apart & { archived: boolean };
 export type NamedMany = Stations & { pairs: readonly (readonly [station: string, id: string])[] };
 export type Archived = Stations & Apart & { limit: number };
 export type StationArchivedCount = { station: string; from: number; offset: number; day: number } & Apart;
+export type StationArchivedSearch = { station: string; p1: string; p2: string; p3: string; limit: number } & Apart;
+export type StationArchivedByIds = { station: string; ids: readonly string[] } & Apart;
+export type StationArchivedByThreads = { station: string; threadIds: readonly number[] } & Apart;

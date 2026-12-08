@@ -12,7 +12,7 @@ import enMain from "../../../client/i18n/catalog/en/web-main.json" with { type: 
 import jaMain from "../../../client/i18n/catalog/ja/web-main.json" with { type: "json" };
 import koMain from "../../../client/i18n/catalog/ko/web-main.json" with { type: "json" };
 import { core } from "../core/react.ts";
-import { putBack, take } from "../login/signin.ts";
+import { handedOn, kept } from "../login/handed.ts";
 import "../i18n.ts";
 
 addWords({
@@ -23,11 +23,11 @@ addWords({
   ko: { ...koCommon, ...koMain } as Words,
 });
 
-/** The accounts signed in on the sign-in page since, taken into the core (put back for the next page if it fails). */
+/** The accounts signed in on the sign-in page since, taken into the core (left for the next page until it keeps them). */
 export async function takeSignedIn(): Promise<void> {
-  const accounts = take();
+  const accounts = handedOn();
   if (accounts.length === 0) return;
-  await core().call("migrate", { accounts }).catch(() => putBack(accounts));
+  await core().call("migrate", { accounts }).then(() => kept(accounts), () => undefined);
 }
 
 /** The accounts signed in, once the core says. */

@@ -187,6 +187,11 @@ fn posthog_batch_post(url : String, body : String, timeout_ms : Int) -> Result[I
   if status >= 200 && status < 300 { Ok(status) } else { Err("answered " + status.to_string()) }
 }
 
+struct ErrorReportsState {
+  queue : Array[base_codec::Json]
+  closed : Bool
+}
+
 pub struct ErrorReports {
   key : Option[ProjectKey]
   enabled : () -> Bool
@@ -196,8 +201,7 @@ pub struct ErrorReports {
   anonymous : String
   sender : (String, String, Int) -> Result[Int, String]
   on_warn : (String) -> Unit
-  queue : Array[base_codec::Json]
-  mut closed : Bool
+  state : Mutex[ErrorReportsState]
 }
 
 pub fn ErrorReports::new(
@@ -208,7 +212,17 @@ pub fn ErrorReports::new(
   now_ms : () -> Int64,
   on_warn : (String) -> Unit = fn(_m : String) -> Unit { () },
 ) -> ErrorReports {
-  ErrorReports::{ key, enabled, station, now_ms, home, anonymous: unique_anon_id(), sender: posthog_batch_post, on_warn, queue: [], closed: false }
+  ErrorReports::{
+    key,
+    enabled,
+    station,
+    now_ms,
+    home,
+    anonymous: unique_anon_id(),
+    sender: posthog_batch_post,
+    on_warn,
+    state: Mutex::new(ErrorReportsState::{ queue: [], closed: false }),
+  }
 }
 
 fn ErrorReports::with_sender(
@@ -220,12 +234,25 @@ fn ErrorReports::with_sender(
   sender : (String, String, Int) -> Result[Int, String],
   on_warn : (String) -> Unit = fn(_m : String) -> Unit { () },
 ) -> ErrorReports {
-  ErrorReports::{ key, enabled, station, now_ms, home, anonymous: unique_anon_id(), sender, on_warn, queue: [], closed: false }
+  ErrorReports::{
+    key,
+    enabled,
+    station,
+    now_ms,
+    home,
+    anonymous: unique_anon_id(),
+    sender,
+    on_warn,
+    state: Mutex::new(ErrorReportsState::{ queue: [], closed: false }),
+  }
 }
 
 /// Whether an error report would be accepted right now.
 pub fn ErrorReports::active(self : ErrorReports) -> Bool {
-  !self.closed && self.key.is_some() && (self.enabled)()
+  let st = self.state.lock()
+  let closed = st.closed
+  self.state.unlock()
+  !closed && self.key.is_some() && (self.enabled)()
 }
 
 /// Enqueues a scrubbed error event matching Node `ErrorReports.report`.
@@ -264,18 +291,27 @@ pub fn ErrorReports::report(self : ErrorReports, log_msg : String, error : Optio
     ("timestamp", base_codec::json_str(js_json::format_iso_ms((self.now_ms)()))),
     ("properties", props),
   ])
-  self.queue.push(event)
+  let cur = self.state.lock()
+  if !cur.closed {
+    let next_q : Array[base_codec::Json] = []
+    for item in cur.queue { next_q.push(item) }
+    next_q.push(event)
+    self.state.set(ErrorReportsState::{ queue: next_q, closed: cur.closed })
+  }
+  self.state.unlock()
 }
 
 fn ErrorReports::drain_send(self : ErrorReports, timeout_ms : Int) -> Unit {
+  let cur = self.state.lock()
+  let batch : Array[base_codec::Json] = []
+  for item in cur.queue { batch.push(item) }
+  self.state.set(ErrorReportsState::{ queue: [], closed: cur.closed })
+  self.state.unlock()
   let k = match self.key {
     Some(k) => k
-    None => { self.queue.clear(); return }
+    None => return
   }
-  if self.queue.length() == 0 { return }
-  let batch : Array[base_codec::Json] = []
-  for item in self.queue { batch.push(item) }
-  self.queue.clear()
+  if batch.length() == 0 { return }
   let body = base_codec::json_stringify(base_codec::json_obj([
     ("api_key", base_codec::json_str(k.key)),
     ("batch", base_codec::json_arr(batch)),
@@ -289,6 +325,8 @@ fn ErrorReports::drain_send(self : ErrorReports, timeout_ms : Int) -> Unit {
 
 /// Marks closed and sends whatever is queued (at most 5 s), then nothing more.
 pub fn ErrorReports::shutdown(self : ErrorReports) -> Unit {
-  self.closed = true
+  let cur = self.state.lock()
+  self.state.set(ErrorReportsState::{ queue: cur.queue, closed: true })
+  self.state.unlock()
   self.drain_send(5000)
 }

@@ -34,7 +34,7 @@ async function start(env = {}, extraArgs = ["--launcher-carries"], dir = data) {
     }
     const child = spawn(binary, ["run", "--app", dir, "--data", dir, "--launcher-fds", "3,4,5", ...extraArgs], {
       stdio: ["ignore", "ignore", "inherit", ...listeners.map(s => s._handle.fd), "pipe"],
-      env: { ...process.env, ...env },
+      env: { ...process.env, STILLFAIL_JOB_CGROUP: "0", ...env },
     });
     const ended = once(child, "exit");
     const peer = { child, ended };
@@ -190,12 +190,25 @@ try {
     await rm(oldDir, { recursive: true, force: true });
   }
 
+  // Parity(launcher-carry): launcher closing its end of the control channel first stops the station cleanly once (exit 0, no crash/SIGPIPE).
+  const closedDir = await mkdtemp(join(tmpdir(), "host-launcher-closed-"));
+  try {
+    await writeFile(join(closedDir, "BUILD"), "");
+    const closedLauncher = await start({}, ["--launcher-carries", "--launcher-heartbeat"], closedDir);
+    assert.equal(await closedLauncher.next("ready"), true);
+    assert.equal(await closedLauncher.next("serving"), "admin");
+    closedLauncher.child.stdio[5].destroy();
+    assert.deepEqual(await closedLauncher.ended, [0, null]);
+  } finally {
+    await rm(closedDir, { recursive: true, force: true });
+  }
+
   // On its own, it leaves nothing of its own in run/ as it stops.
   await farviewFixture?.nodeAdopted();
   const alone = await mkdtemp(join(tmpdir(), "host-alone-"));
   try {
     await writeFile(join(alone, "BUILD"), "");
-    const c = spawn(binary, ["run", "--app", alone, "--data", alone, "--port", "0"], { stdio: ["ignore", "ignore", "inherit"] });
+    const c = spawn(binary, ["run", "--app", alone, "--data", alone, "--port", "0"], { stdio: ["ignore", "ignore", "inherit"], env: { ...process.env, STILLFAIL_JOB_CGROUP: "0" } });
     const cEnded = once(c, "exit");
     active.add({ child: c, ended: cEnded });
     for (let i = 0; ; i++) {
@@ -404,6 +417,45 @@ exit 7
     } finally {
       echoSrv.close();
       await rm(proxyDir, { recursive: true, force: true });
+    }
+  }
+  // Parity(json-startup): real compiled binary `run --app ... --launcher-pipe unused` refuses unreadable
+  // cloud.json and config.json with exit 1, writes matching <data>/run/handoff-error, and leaks neither SyntaxError nor contents.
+  {
+    const jsDir = await mkdtemp(join(tmpdir(), "pion-json-startup-"));
+    try {
+      await mkdir(join(jsDir, "mesh"), { recursive: true });
+      const hidden = "%TSD-Header-###%private-content";
+      const cfgPath = join(jsDir, "config.json");
+      const cloudPath = join(jsDir, "mesh", "cloud.json");
+      await writeFile(cfgPath, JSON.stringify({ language: "en" }));
+      await writeFile(cloudPath, hidden);
+      const runStart = (extraEnv = {}) =>
+        new Promise((resolve) => {
+          const p = spawn(binary, ["run", "--app", join(jsDir, "app"), "--launcher-pipe", "unused", "--data", jsDir], {
+            stdio: ["ignore", "pipe", "pipe"],
+            env: { ...process.env, STILLFAIL_CONFIG: cfgPath, ...extraEnv },
+          });
+          let stderr = "";
+          p.stderr.on("data", (c) => { stderr += c.toString("utf8"); });
+          p.on("close", (code) => resolve({ code, stderr }));
+        });
+      const r1 = await runStart();
+      assert.equal(r1.code, 1, `unreadable cloud.json must exit 1: ${r1.stderr}`);
+      assert.doesNotMatch(r1.stderr, /SyntaxError|private-content/);
+      const ho1 = await readFile(join(jsDir, "run", "handoff-error"), "utf8");
+      assert.equal(ho1.trim(), r1.stderr.trim(), "handoff-error must match stderr for cloud.json");
+
+      await writeFile(cfgPath, hidden);
+      await writeFile(cloudPath, JSON.stringify({ origin: "https://example.test" }));
+      const r2 = await runStart();
+      assert.equal(r2.code, 1, `unreadable config.json must exit 1: ${r2.stderr}`);
+      assert.doesNotMatch(r2.stderr, /SyntaxError|private-content/);
+      const ho2 = await readFile(join(jsDir, "run", "handoff-error"), "utf8");
+      assert.equal(ho2.trim(), r2.stderr.trim(), "handoff-error must match stderr for config.json");
+      assert.equal(await readFile(cfgPath, "utf8"), hidden, "config.json must not be clobbered");
+    } finally {
+      await rm(jsDir, { recursive: true, force: true });
     }
   }
 } finally {

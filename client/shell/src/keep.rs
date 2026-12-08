@@ -29,9 +29,10 @@ pub type Entries = std::sync::Arc<dyn Fn(&RelayUrl) -> Pin<Box<dyn Future<Output
 
 /// `relay` alone, for an endpoint of the station's own under the key `aux` (a keeper, a probe): the relay's
 /// forwarding entrances (`setRelayEntries`) and the station's relay token handed on to it (`iroh_relay::delegate`),
-/// as still.fail's relays admit only the endpoint a token names.
+/// as still.fail's relays admit only the endpoint a token names. The entrances are only a way around a relay that
+/// fails (each is still tried then), never compared for the faster one: every such round is more relay connections.
 fn alone_on(endpoint: &Endpoint, relay: &RelayUrl, entries: Vec<RelayUrl>, aux: &SecretKey, token: Option<String>) -> RelayMode {
-    let config = RelayConfig::from(relay.clone()).with_entries(entries);
+    let config = RelayConfig::from(relay.clone()).with_entries(entries).without_entry_probes();
     let config = match token {
         Some(token) => config.with_auth_token(iroh_relay::delegate::delegate(endpoint.secret_key(), &token, aux.public())),
         None => config,
@@ -75,6 +76,7 @@ async fn hold(endpoint: &Endpoint, relay: &RelayUrl, entries: Vec<RelayUrl>, tok
             .secret_key(key.clone())
             .clear_ip_transports()
             .relay_mode(alone_on(endpoint, relay, entries, &key, token))
+            .net_report_config(iroh::NetReportConfig::minimal())
             .alpns(vec![ALPN.to_vec()])
             .bind(),
     )
@@ -135,6 +137,7 @@ pub async fn probe(endpoint: &Endpoint, relay: &RelayUrl, entries: Vec<RelayUrl>
             .secret_key(key.clone())
             .clear_ip_transports()
             .relay_mode(alone_on(endpoint, relay, entries, &key, token))
+            .net_report_config(iroh::NetReportConfig::minimal())
             .alpns(vec![ALPN.to_vec()])
             .bind(),
     )
@@ -188,6 +191,7 @@ mod tests {
         assert_eq!(map.len(), 1);
         let cfg = map.get(&relay).unwrap();
         assert_eq!(cfg.entries, vec![entry]);
+        assert!(!cfg.entry_probes);
         let handed = cfg.auth_token.clone().unwrap();
         let (token, signature) = iroh_relay::delegate::split(&handed).unwrap();
         assert_eq!(token, "h.p.s");

@@ -325,10 +325,10 @@ pub fn sql_chat_upsert(only_new : Bool = false) -> String {
     exprs.push(col.1)
     updates.push(col.0 + " = excluded." + col.0)
   }
-  updates.push("made = CASE WHEN chat.made = 3 THEN -3 ELSE 3 END")
+  updates.push("made = CASE WHEN chat.made = 4 THEN -4 ELSE 4 END")
   let conflict = if only_new { "DO NOTHING" } else { "DO UPDATE SET " + updates.join(", ") }
   "INSERT INTO chat (station, id, archived, ord, thread, session, client_key, last_active, pinned_at, unread, mine, running, tone, asks, desk, json, state, watched, made, " +
-  names.join(", ") + ") SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, r.json, r.state, r.watched, 3, " +
+  names.join(", ") + ") SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, r.json, r.state, r.watched, 4, " +
   exprs.join(", ") + " FROM (SELECT ? AS json, ? AS state, ? AS watched) AS r WHERE NOT EXISTS (SELECT 1 FROM moved WHERE station = ?1 AND session = ?6) ON CONFLICT (station, archived, id) " + conflict
 }
 
@@ -695,6 +695,10 @@ pub struct StationEvents {
   mut on_marks_dirty : (String, base_codec::Json) -> Unit
   mut on_marks_applied : (base_codec::Json, Bool, Array[String], Array[String], Array[Int]) -> Unit
   mut on_thread_dirty : (Int) -> Unit
+  /// A thread the viewer read to its middle (`putRead`): how much is left unread read again of its summary, once its
+  /// burst is written (`partial_reads`, those of the burst under way).
+  mut on_read_partial : (Int) -> Unit
+  partial_reads : Array[Int]
   mut on_admission_needed : (String) -> Unit
   mut on_workload_changed : () -> Unit
   // what the station tells of what it holds in memory alone (`drive-transfers`, `screens`, `terminals`), by name
@@ -750,6 +754,11 @@ pub struct StationEvents {
   mut reopening : Bool
   // when the stream last brought anything, on the runtime's clock (none: never)
   mut heard_at : Int64
+  // the stream open came by the Hub (`link.ts` `Link.viaHub`): kept alive by the Hub's own pings (`noping=1`), so
+  // `hub_alive`, not `heard_at`, says whether it lives; false while none is open
+  mut hub_live : Bool
+  // whether the Hub carrying the station is heard now (`HubWrappedStation::hub_alive`); none: no Hub wraps it
+  pub mut hub_alive : Option[() -> Bool]
   // the same on the wall clock (`station_events_wake.pion`: a freeze the runtime's clock may not show)
   mut heard_wall_at : Int64
   // the wakes heard and what they let the stream do (`station_events_wake.pion`, `link.ts` `#noteWake`)
@@ -776,6 +785,7 @@ pub struct StationEvents {
   mut last_model_overview : Option[base_codec::Json]
   mut last_agent_overview : Option[base_codec::Json]
   mut last_profiled_overview : Option[base_codec::Json]
+  mut last_borrow_overview : Option[base_codec::Json]
   mut last_settings_overview : Option[base_codec::Json]
   mut last_row_overview : Option[base_codec::Json]
   mut last_connects_overview : Option[base_codec::Json]
@@ -843,6 +853,8 @@ pub fn StationEvents::new(
     on_marks_dirty: fn(_ev : String, _j : base_codec::Json) -> Unit {},
     on_marks_applied: fn(_j : base_codec::Json, _whole : Bool, _affected : Array[String], _sessions : Array[String], _threads : Array[Int]) -> Unit {},
     on_thread_dirty: fn(_th : Int) -> Unit {},
+    on_read_partial: fn(_th : Int) -> Unit {},
+    partial_reads: [],
     on_admission_needed: fn(_st : String) -> Unit {},
     on_workload_changed: fn() -> Unit {},
     on_memory_event: fn(_n : String, _d : base_codec::Json) -> Unit {},
@@ -879,6 +891,8 @@ pub fn StationEvents::new(
     handing_over: false,
     reopening: false,
     heard_at: -1L,
+    hub_live: false,
+    hub_alive: None,
     heard_wall_at: -1L,
     woke: StreamWoke::new(),
     link: StreamLink::new(),
@@ -893,6 +907,7 @@ pub fn StationEvents::new(
     last_model_overview: None,
     last_agent_overview: None,
     last_profiled_overview: None,
+    last_borrow_overview: None,
     last_settings_overview: None,
     last_row_overview: None,
     last_connects_overview: None,
@@ -905,9 +920,14 @@ pub fn StationEvents::new(
 /// Clear all in-memory overview comparison baselines so the next write fails open
 /// (called on `reset_state()`, SQL rollback, or any out-of-band overview write bypassing `write_overview`).
 pub fn StationEvents::clear_overview_baselines(self : StationEvents) -> Unit {
+  self.woke.overview_dirty_gen += 1
+  if self.db.verified_tables.contains("sync_tag") {
+    let _ = self.db.run("DELETE FROM sync_tag WHERE station = ? AND kind = 'overview'", params=[base_codec::json_str(self.station)])
+  }
   self.last_model_overview = None
   self.last_agent_overview = None
   self.last_profiled_overview = None
+  self.last_borrow_overview = None
   self.last_settings_overview = None
   self.last_row_overview = None
   self.last_connects_overview = None
@@ -1159,6 +1179,7 @@ pub fn StationEvents::dispose(self : StationEvents) -> Unit {
   self.on_marks_dirty = fn(_ev : String, _j : base_codec::Json) -> Unit { }
   self.on_marks_applied = fn(_j : base_codec::Json, _whole : Bool, _affected : Array[String], _sessions : Array[String], _threads : Array[Int]) -> Unit { }
   self.on_thread_dirty = fn(_th : Int) -> Unit { }
+  self.on_read_partial = fn(_th : Int) -> Unit { }
   self.on_admission_needed = fn(_st : String) -> Unit { }
   self.on_workload_changed = fn() -> Unit { }
   self.on_memory_event = fn(_n : String, _d : base_codec::Json) -> Unit { }
@@ -1229,6 +1250,10 @@ pub fn StationEvents::notify_lock_payload_result(
 
 pub fn StationEvents::notify_lock_payload(self : StationEvents, payload : base_codec::Json) -> Unit {
   let _ = self.notify_lock_payload_result(payload)
+}
+
+pub fn StationEvents::set_read_partial_hook(self : StationEvents, cb : (Int) -> Unit) -> Unit {
+  self.on_read_partial = cb
 }
 
 pub fn StationEvents::set_thread_dirty_hook(self : StationEvents, cb : (Int) -> Unit) -> Unit {

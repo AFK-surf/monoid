@@ -20,6 +20,11 @@ fn is_connects_tool(name : String) -> Bool {
   name == "browser" || name == "sign_in" || name == "slack_api" || name == "feishu_api" || name == "screen"
 }
 
+// A device's or a connect's tool an external user's chat asks for, refused where it is served (plugin_external.pion).
+fn devices_refused_external(db : sql_db::Db, session : String, name : String) -> Bool {
+  (is_devices_tool(name) || is_hidden_devices_tool(name) || is_connects_tool(name)) && is_external_plugin_session(db, session)
+}
+
 // Always force-overwrite `session` from the verified MCP bearer token;
 // never trust a caller-supplied `session` parameter across chats/workspaces.
 fn force_session_field(args : base_codec::Json, session : String) -> String {
@@ -123,6 +128,9 @@ fn call_devices_or_connects_tool(
   connects : Option[host_connects::ConnectsHandle],
   done : host_http::Pending,
 ) -> Option[Option[base_codec::Json]] {
+  if devices_refused_external(db, session, name) {
+    return Some(Some(text_result(PLUGIN_EXTERNAL_REFUSAL, true)))
+  }
   if is_devices_tool(name) || is_hidden_devices_tool(name) {
     let svc = match devices {
       Some(s) => s
@@ -132,7 +140,32 @@ fn call_devices_or_connects_tool(
     if ws == "" || ws == "*" {
       return Some(Some(text_result("workspace required", true)))
     }
-    if name == "phone_use" {
+    if name == "phone_use" || name == "device_use" {
+      let is_done = match base_codec::json_get(args, "done") { Some(Bool(true)) => true; _ => false }
+      let reask = match base_codec::json_get(args, "reask") { Some(Bool(true)) => true; _ => false }
+      if !is_done && !reask && !session_latest_thread_ready(db, session) {
+        let db_path = data + "/stillfail.db"
+        match active_read_index_builder_for(db_path) {
+          Some(b) => {
+            let assignee = session_created_by(db, session)
+            let raw_args = base_codec::json_stringify(args)
+            let now = clock_now_ms(w)
+            let rid = base_codec::json_stringify(id)
+            let svc_async = svc.clone()
+            spawn(workers, fn() -> Unit {
+              let body = phone_ask_after_latest_prep(db_path, b, move svc_async, session, ws, assignee, raw_args, now, stop)
+              let rpc = RpcResult::{
+                jsonrpc: "2.0",
+                id: match base_codec::json_parse(rid) { Ok(v) => v; Err(_) => base_codec::json_null() },
+                result: body,
+              }
+              let _ = done.send(reply(200, rpc.to_json()))
+            })
+            return Some(None)
+          }
+          None => ()
+        }
+      }
       return Some(Some(handle_phone_use_mcp(w, db, svc, session, ws, args)))
     }
     if name == "adb_devices" {
@@ -192,7 +225,6 @@ fn call_devices_or_connects_tool(
         let attached = match registered_devices(db,ws) { Ok(rows) => base_codec::json_stringify(base_codec::json_arr(rows)); Err(e) => return Some(Some(text_result(e,true))) }
         text_result("{\"devices\":"+attached+",\"phones\":" + phones + ",\"rigs\":" + rigs + "}", false)
       }
-      "device_use" => handle_phone_use_mcp(w, db, svc, session, ws, args)
       "station_use" => {
         let target = field(args, "station").trim()
         let is_done = match base_codec::json_get(args, "done") { Some(Bool(true)) => true; _ => false }
@@ -432,6 +464,66 @@ fn close_session_adb_cards(db : sql_db::Db, session : String, now : Int64) -> In
     Ok(())
   })
   closed
+}
+
+fn session_latest_thread_ready(db : sql_db::Db, session : String) -> Bool {
+  match db.first(
+    "SELECT (SELECT version FROM latest_thread_meta WHERE id = 1) AS ver, COALESCE((SELECT complete FROM latest_thread_scopes WHERE session = ?1), 0) AS comp",
+    [base_codec::json_str(session)],
+  ) {
+    Ok(Some(r)) => {
+      let ver = match sql_db::row_val(r, "ver") { Num(v, _) => v.to_int64(); _ => 0L }
+      let comp = match sql_db::row_val(r, "comp") { Num(v, _) => v.to_int64(); _ => 0L }
+      if ver == 1L && comp == 1L { return true }
+    }
+    _ => ()
+  }
+  match db.all("SELECT thread FROM thread_sessions INDEXED BY thread_sessions_session WHERE session = ?1 LIMIT 2", [base_codec::json_str(session)]) {
+    Ok(rows) => rows.length() <= 1
+    Err(_) => false
+  }
+}
+
+fn session_exists_active_in_db(db_path : String, session : String) -> Result[Bool, String] {
+  let db = match sql_db::Db::attach(db_path, wait_ms=2000) {
+    Ok(d) => d
+    Err(e) => return Err(e.message)
+  }
+  let res = match db.first("SELECT archived_at FROM sessions WHERE key = ?1 LIMIT 1", [base_codec::json_str(session)]) {
+    Ok(Some(r)) => Ok(sql_db::row_val(r, "archived_at") is Null)
+    Ok(None) => Ok(false)
+    Err(e) => Err(e.message)
+  }
+  db.close()
+  res
+}
+
+fn phone_ask_after_latest_prep(
+  db_path : String,
+  builder : ReadIndexBuilder,
+  svc : host_devices::DevicesService,
+  session : String,
+  ws : String,
+  assignee : String,
+  raw_args : String,
+  now : Int64,
+  stop : host_runtime::CancelToken,
+) -> base_codec::Json {
+  match builder.prepare_latest_thread(session, stop) {
+    Ok(_) => ()
+    Err(e) => return text_result(e, true)
+  }
+  if db_path != "" {
+    match session_exists_active_in_db(db_path, session) {
+      Ok(true) => ()
+      Ok(false) => return text_result("session is archived or gone", true)
+      Err(e) => return text_result(e, true)
+    }
+  }
+  match svc.ask_phone_grant_mcp_json(session, ws, assignee, raw_args, now) {
+    Ok(v) => text_result(v, false)
+    Err(e) => text_result(e, true)
+  }
 }
 
 // P1-5 R3: Reuse host_devices' single `adb.request` card format (never post a second card on fresh ask)

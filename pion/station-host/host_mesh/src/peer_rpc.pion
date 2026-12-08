@@ -376,10 +376,12 @@ struct PeerTransport {
   relay_sample : RelaySample
   // Where requests of stations of other workspaces go, and its wake (outside.pion).
   mut outside : Option[(PeerQueue,Int64)]
+  bus : PeerBus
+  storms : StormsState
 }
 
 fn PeerTransport::new() -> PeerTransport {
-  PeerTransport::{endpoint:-1L,binding:0L,bind_asked:0L,bind_late:[],accepting:0L,retry:0L,bind_wait:BIND_AGAIN_FIRST_MS,active:Map::new(),waiting:Map::new(),sinks:[],spool_budget:SpoolBudget::new(),data:"",rig_ips:Map::new(),relay_sample:RelaySample::new(),outside:None}
+  PeerTransport::{endpoint:-1L,binding:0L,bind_asked:0L,bind_late:[],accepting:0L,retry:0L,bind_wait:BIND_AGAIN_FIRST_MS,active:Map::new(),waiting:Map::new(),sinks:[],spool_budget:SpoolBudget::new(),data:"",rig_ips:Map::new(),relay_sample:RelaySample::new(),outside:None,bus:PeerBus::new(),storms:StormsState::new()}
 }
 
 // What keeps the stations level by itself, asked again after a backoff when refused: never in the ordinary slots.
@@ -512,25 +514,29 @@ fn read_handle(raw : base_codec::Json) -> Int64 {
   station_common::json_int64_field(raw,"id").unwrap_or(-1L)
 }
 
+fn Plane::mesh_bind_eligible(self : Plane) -> Bool {
+  match self.client.store.state {
+    Some(state) => state.station == self.client.key.id && state.workspace != "" && state.removed_at.is_none()
+    None => false
+  }
+}
+
 fn Plane::mesh_tick_bind(self : Plane, env : BindEnv, now : Int64, secs : Int64) -> Unit {
   if self.inbox.stopping.load() != 0 { return }
   let net=self.net
   if net.endpoint<0L && net.binding==0L && now>=net.retry {
     net.retry=now+30000L
-    match self.client.store.state {
-      Some(state) if state.station==self.client.key.id && state.workspace!="" && state.removed_at.is_none() => {
-        if env.dscp_refused!="" { self.bind_failed(env.dscp_refused,now) } else {
-          match self.members.builds.ensure_loaded_checked(self.client.store,secs) {
-            Err(why) => self.bind_failed(why,now)
-            Ok(_) => {
-              self.bind_anew(secs)
-              net.binding=self.issue(station_bind(self.client.key.seed,self.ways_sync.bound,env,self.congestion(),self.ways_sync.relay.binding))
-              net.bind_asked=now
-            }
+    if self.mesh_bind_eligible() {
+      if env.dscp_refused!="" { self.bind_failed(env.dscp_refused,now) } else {
+        match self.members.builds.ensure_loaded_checked(self.client.store,secs) {
+          Err(why) => self.bind_failed(why,now)
+          Ok(_) => {
+            self.bind_anew(secs)
+            net.binding=self.issue(station_bind(self.client.key.seed,self.ways_sync.bound,env,self.congestion(),self.ways_sync.relay.binding,backup_slow=self.backup_slow_timing()))
+            net.bind_asked=now
           }
         }
       }
-      _ => ()
     }
   }
   if bind_unanswered(net.binding,net.bind_asked,now) {
@@ -544,9 +550,10 @@ fn Plane::mesh_tick_bind(self : Plane, env : BindEnv, now : Int64, secs : Int64)
 }
 
 fn Plane::mesh_tick(self : Plane,w : World,now : Int64) -> Unit {
-  let env=BindEnv::of(env_get(w,"STILLFAIL_NO_DISCOVERY"),env_get(w,"STILLFAIL_NO_DHT"),env_get(w,"STILLFAIL_MESH_BIND_ADDR"),env_get(w,"STILLFAIL_MESH_DSCP"))
+  let env=BindEnv::of(env_get(w,"STILLFAIL_NO_DISCOVERY"),env_get(w,"STILLFAIL_NO_DHT"),env_get(w,"STILLFAIL_MESH_BIND_ADDR"),env_get(w,"STILLFAIL_MESH_DSCP"),no_backup_slow=env_get(w,"STILLFAIL_NO_BACKUP_SLOW_TIMING"))
   self.mesh_tick_bind(env,now,clock_now_ms(w)/1000L)
   self.relay_sample_tick(now)
+  self.relay_watch_tick(now,clock_now_ms(w)/1000L)
   self.active_tick(now)
   self.forwards_tick(now)
   self.members_tick(now,clock_now_ms(w)/1000L)
@@ -555,6 +562,7 @@ fn Plane::mesh_tick(self : Plane,w : World,now : Int64) -> Unit {
 }
 
 fn Plane::waiting_tick(self : Plane, now : Int64) -> Unit {
+  let _ = self.net.bus.expire_pending(now)
   let net = self.net
   for token in net.waiting.keys() {
     let q = net.waiting[token]
@@ -643,21 +651,6 @@ fn Plane::start_body_duplex(self : Plane, q : Exchange, now : Int64) -> Unit {
 }
 
 // Start dialing `id` with `request` without touching `answer` on synchronous pre-dial refusal.
-// Timeout wording by RPC method (`station/src/mesh/peer.ts` `lateWords`):
-// names the task key only for task mutations, marks read-only methods safe to retry, and keeps the timeout prefix.
-pub fn peer_late_words(method : String) -> String {
-  if method == "task.clean" {
-    return "peer request timed out; execution may have happened — check action=\"mirrors\""
-  }
-  match method {
-    "task.list" | "task.mirrors" | "session.read" | "session.list" | "skill.read" | "search.query" | "outflow.read" | "share.get" | "session.size" =>
-    "peer request timed out; it only reads: ask again"
-    "task.prepare" | "task.start" | "task.get" | "task.log" | "task.stop" | "task.release" | "file.put" | "file.get" | "sync.changes" | "sync.put" =>
-    "peer request timed out; execution may have happened — query the same task key"
-    _ => "peer request timed out; execution may have happened"
-  }
-}
-
 fn Plane::ask_start(self : Plane,wanted : Option[String],id : String,request : base_codec::Json,body : Option[Bytes],listed : Option[String],answer : Reply,now : Int64,secs : Int64,source : Option[station_sys::ReadOnlyFile]=None,allow_lock_off : Bool=false,allow_rig : Bool=false,allow_moved_offered : Bool=false) -> Result[Unit,(String,Bool)] {
   let store=self.client.store
   let method=station_common::json_str_field(request,"method").unwrap_or("")
@@ -694,6 +687,10 @@ fn Plane::ask(self : Plane,wanted : Option[String],id : String,request : base_co
   match self.ask_start(wanted,id,request,body,listed,answer,now,secs,source=source,allow_rig=allow_rig) {
     Ok(_) => ()
     Err((why,unreached)) => {
+      if unreached && self.net.endpoint < 0L && self.mesh_bind_eligible() && self.net.bus.wait_ms > 0L && self.inbox.stopping.load() == 0 {
+        self.net.bus.enqueue_pending(PendingAsk::{ wanted: wanted, peer: id, request: request, body: body, listed: listed, answer: answer, source: source, allow_rig: allow_rig, deadline_ms: now + self.net.bus.wait_ms })
+        return
+      }
       match source { Some(f) => { let _=f.close() }; None => () }
       if unreached { answer.tell_unreached(why) } else { deliver(answer,Err(why)) }
     }

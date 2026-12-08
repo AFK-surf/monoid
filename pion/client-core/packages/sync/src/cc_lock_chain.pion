@@ -182,7 +182,10 @@ fn ClientCore::apply_lock_chain_for_workspace(
         }
         return match verify_workspace_lock(cur_kept_entries, root_hash, votes=lock::Votes::Roles, now=now, c=c) {
           Ok(v) => {
+            // (what `hold` forks at every hold tried again, the lock read again as it was: below)
             self.moved_by_self_soon(target_ws)
+            self.bind_and_keep_person_soon(target_ws)
+            self.own_lock_soon(target_ws)
             self.reconcile_lock_pending_on_hold(target_ws, v.chain.entries, v.chain.hashes, v.state.disabled, v.state.stations.length())
             Ok(v)
           }
@@ -483,9 +486,13 @@ fn ClientCore::apply_lock_chain_for_workspace(
         // (a vault's version told before the lock that takes it came: held now)
         self.vault_come(target_ws)
       } else {
-        // 1:1 `views/lock.ts` `hold`: even when the chain head did not change on a fresh read,
-        // try automatic handover now that stations/build/personal lock may be ready.
+        // 1:1 `views/lock.ts` `hold`: even when the chain head did not change on a fresh read, what it forks at every
+        // hold is tried again now that stations, builds or the person's own lock may be ready: automatic handover, the
+        // person's binding (`bindPerson`, tried again whenever the lock is read: no timer of its own), their devices kept
+        // to it, and their own lock (`ownLockFor`)
         self.moved_by_self_soon(target_ws)
+        self.bind_and_keep_person_soon(target_ws)
+        self.own_lock_soon(target_ws)
       }
       self.reconcile_lock_pending_on_hold(target_ws, v.chain.entries, v.chain.hashes, v.state.disabled, v.state.stations.length())
       if !v.state.disabled && v.state.moved.is_none() {

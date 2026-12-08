@@ -27,6 +27,7 @@ test "B6c-2e the native Cloud write matrix answers within the reread deadline" {
     ("loginSession.revoke", "DELETE", "/v1/auth/sessions/id-1"),
     ("account.setPicture", "PUT", "/v1/me/picture"),
     ("account.removePicture", "DELETE", "/v1/me/picture"),
+    ("account.claimReferral", "POST", "/v1/me/referral/claim"),
   ]
   for write in writes {
     let (name, method, path) = write
@@ -40,7 +41,7 @@ test "B6c-2e the native Cloud write matrix answers within the reread deadline" {
     "\",\"station\":\"" + IT_ST1 + "\",\"id\":\"id-1\",\"email\":\"b@example.com\",\"emails\":[\"b@example.com\"]," +
     "\"name\":\"New name\",\"role\":\"admin\",\"member\":\"u-b\",\"invitation\":\"inv-1\",\"way\":\"lan\"," +
     "\"on\":true,\"relays\":[\"https://relay.example.com\"],\"picture\":\"data:image/png;base64,AA==\",\"text\":\"Reply\"," +
-    "\"token\":\"token-1\",\"days\":1}"
+    "\"token\":\"token-1\",\"days\":1,\"code\":\"ABCD2345\"}"
     send(h, sess, "{\"id\":93,\"call\":\"" + name + "\",\"params\":" + params + "}")
     rgn_settle(h, sess)
     if station.count("POST", "/ways") > 0 {

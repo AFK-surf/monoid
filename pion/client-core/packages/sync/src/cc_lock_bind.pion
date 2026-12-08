@@ -30,7 +30,7 @@ fn ClientCore::personal_live_base_ids(self : ClientCore, sub : String) -> Map[St
   if log.length() == 0 {
     return out
   }
-  match lock::fold_person(log, sub, native_person_crypto()) {
+  match lock::fold_person(log, sub, self.verified_person_crypto()) {
     Ok(pf) => {
       if pf.sub != sub {
         return out
@@ -144,7 +144,7 @@ fn ClientCore::keep_person_sign_keys(
       continue
     }
     match self.held_lock_of(w) {
-      Some((_, _, es, _)) => match lock::fold(es, Some(now), native_lock_crypto()) {
+      Some((_, _, es, _)) => match lock::fold(es, Some(now), self.verified_lock_crypto()) {
         Ok(st) => if !st.disabled && st.moved.is_none() && st.persons.get(sub) == Some(root) {
           let dks = st.devices.keys()
           for j in 0..<dks.length() {
@@ -168,7 +168,7 @@ fn ClientCore::keep_person_sign_keys(
   }
   let log = self.personal_pinned()
   if log.length() > 0 {
-    match lock::fold_person(log, sub, native_person_crypto()) {
+    match lock::fold_person(log, sub, self.verified_person_crypto()) {
       Ok(pf) => if pf.sub == sub {
         // 1:1 `personal-lock.ts` `#lastSaid`: iterate in order so the LAST entry naming each live key wins
         // (including `genesis.body.device` and `device` entries).
@@ -271,7 +271,7 @@ fn ClientCore::bind_person(self : ClientCore, ws : String) -> Unit {
     return
   }
   let now = self.pair_now_secs()
-  let f = match lock::fold(entries, Some(now), native_lock_crypto()) {
+  let f = match lock::fold(entries, Some(now), self.verified_lock_crypto()) {
     Ok(s) => s
     Err(_) => return
   }
@@ -368,6 +368,7 @@ fn ClientCore::bind_person(self : ClientCore, ws : String) -> Unit {
   let done = [false]
   for i in 0..<st_ids.length() {
     let sid = st_ids[i]
+    // (work no one waits on: only on a P2P link already up, `lock.ts` `bindPerson`)
     self.lock_station_ask_k(ws, sid, "GET", "/lock?after=999999999", Bytes::new(0), fn(said : StationSaid) -> Unit {
       if done[0] {
         return
@@ -409,7 +410,7 @@ fn ClientCore::bind_person(self : ClientCore, ws : String) -> Unit {
         }
         do_append()
       }
-    })
+    }, dial=false)
   }
 }
 
@@ -447,7 +448,7 @@ fn ClientCore::keep_to_person(self : ClientCore, ws : String) -> Unit {
     return
   }
   let now = self.pair_now_secs()
-  let f = match lock::fold(entries, Some(now), native_lock_crypto()) {
+  let f = match lock::fold(entries, Some(now), self.verified_lock_crypto()) {
     Ok(s) => s
     Err(_) => return
   }
@@ -554,7 +555,7 @@ fn ClientCore::keep_to_person_after_refresh(
     return
   }
   let now = self.pair_now_secs()
-  let f = match lock::fold(entries, Some(now), native_lock_crypto()) {
+  let f = match lock::fold(entries, Some(now), self.verified_lock_crypto()) {
     Ok(s) => s
     Err(_) => return
   }

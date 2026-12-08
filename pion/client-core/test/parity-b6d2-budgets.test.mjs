@@ -1372,13 +1372,13 @@ test("a cold list rebuilds its rows when an older writer removed the table or it
 test("opening after legacy writes derives only their rows and keeps the next open read-only", async () => {
   const sql = nodeSql(path.join(dir, "old-writer.sqlite"));
   const open = () => pion.call(sql, "l5real.initPionDb", {});
-  const unmade = "made IS NULL OR made NOT IN (3, -3)";
+  const unmade = "made IS NULL OR made NOT IN (4, -4)";
   try {
     await open();
     const put = (id, archived, made, record) => sql.run(
       "INSERT INTO chat(station,id,archived,ord,last_active,mine,made,json) VALUES('ws/st',?,?,1,5,1,?,?)",
       [id, archived, made, JSON.stringify(record)]);
-    put("unaffected", 0, -3, { title: "Current" });
+    put("unaffected", 0, -4, { title: "Current" });
     sql.run("UPDATE chat SET title='Current',hidden=0,archived_mark=0,watched=0 WHERE id='unaffected'");
     put("new", 0, null, { title: "New", tags: ["current"], agents: [{ key: "agent", process: "running", watch: { names: ["CI"] } }] });
     put("hidden", 0, 1, { title: "Hidden", hidden: true });
@@ -1393,8 +1393,8 @@ test("opening after legacy writes derives only their rows and keeps the next ope
     await pion.call(observed, "l5real.initPionDb", {});
     assert.equal(repaired.length, 3);
     assert.deepEqual(sql.all("SELECT id,made,title,hidden,archived_mark,state,watched FROM chat ORDER BY id"), [
-      ["archived",3,"Old",0,1,null,0], ["hidden",3,"Hidden",1,0,null,0],
-      ["new",3,"New",0,0,"run",1], ["unaffected",-3,"Current",0,0,null,0],
+      ["archived",4,"Old",0,1,null,0], ["hidden",4,"Hidden",1,0,null,0],
+      ["new",4,"New",0,0,"run",1], ["unaffected",-4,"Current",0,0,null,0],
     ]);
     assert.deepEqual(sql.all("SELECT session,id FROM chat_agent"), [["agent","new"]]);
     assert.deepEqual(sql.all("SELECT tag,state,watched FROM chat_tag"), [["current","run",1]]);
@@ -1760,6 +1760,38 @@ test("an archive window walks chat_station_archive for ten of 1000 and 2000 equa
   }
 });
 
+test("archive search matches json last.text-only ASCII/CJK rows via chat_station_archive and handles >256-char queries", async () => {
+  const { sql } = await listFixture("archive-search-sql", ["maple"], 0, 10);
+  try {
+    const put = sql.raw.prepare("INSERT INTO chat(station,archived,id,ord,thread,session,title,archived_mark,archived_at,json) VALUES (?,1,?,?,?,?,?,1,?,?)");
+    sql.exec("BEGIN");
+    put.run(station, "k-ascii-last", 1, 101, "k-ascii-last", "Ordinary title", now - 1000, JSON.stringify({ title: "Ordinary title", last: { text: "Recovered WARP stall" }, archived: { at: now - 1000, by: "lin@example.com" } }));
+    put.run(station, "k-cjk-last", 2, 102, "k-cjk-last", "Daily log", now - 2000, JSON.stringify({ title: "Daily log", last: { text: "完成性能排查闭环" }, archived: { at: now - 2000, by: "lin@example.com" } }));
+    put.run(station, "k-wild-hit", 3, 103, "k-wild-hit", "100%_test", now - 3000, JSON.stringify({ title: "100%_test", archived: { at: now - 3000, by: "lin@example.com" } }));
+    put.run(station, "k-wild-miss", 4, 104, "k-wild-miss", "100Xtest", now - 4000, JSON.stringify({ title: "100Xtest", archived: { at: now - 4000, by: "lin@example.com" } }));
+    sql.exec("COMMIT");
+    const searchPlans = [];
+    const host = { ...sql, all(q, args) {
+      if (/^SELECT id, thread, archived_at/.test(q) && q.includes("LIKE")) {
+        assertArchiveSeek(sql, q, args);
+        sql.exec("ANALYZE");
+        assertArchiveSeek(sql, q, args);
+        searchPlans.push(args);
+      }
+      return sql.all(q, args);
+    } };
+    const r1 = await pion.call(host, "core.wire", { msg: { id: 31, subscribe: { topic: "archive", scope: workspace, q: "warp", limit: 10 } } });
+    assert.deepEqual(listItems(r1.ok.value).map(r => r.id), ["k-ascii-last"]);
+    const r2 = await pion.call(host, "core.wire", { msg: { id: 32, subscribe: { topic: "archive", scope: workspace, q: "性能排查", limit: 10 } } });
+    assert.deepEqual(listItems(r2.ok.value).map(r => r.id), ["k-cjk-last"]);
+    const r3 = await pion.call(host, "core.wire", { msg: { id: 33, subscribe: { topic: "archive", scope: workspace, q: "100%_test", limit: 10 } } });
+    assert.deepEqual(listItems(r3.ok.value).map(r => r.id), ["k-wild-hit"]);
+    assert.equal(searchPlans.length, 3, "ASCII, CJK, and wildcard queries all used LIKE prefilter on chat_station_archive");
+    const r4 = await pion.call(host, "core.wire", { msg: { id: 34, subscribe: { topic: "archive", scope: workspace, q: "长".repeat(300), limit: 10 } } });
+    assert.equal(r4.ok.value?.total, 0, ">256-char query safely falls back without SQLite LIKE complexity error");
+  } finally { sql.close(); }
+});
+
 test("ten archived chats take the same SQLite work with 1000 or 2000 newer chats on another station", async () => {
   const steps = [];
   const expected = Array.from({ length: 10 }, (_, i) => "k" + (i + 1));
@@ -1900,9 +1932,9 @@ test("station writes keep the rowid, derive state and watch, and alternate the c
         return sql.all("SELECT rowid, made, state, watched FROM chat WHERE station=? AND archived=? AND id=?", [station, +archived, r.id])[0];
       };
       const [id, ...first] = await write([{ key: r.id, process: "running", watch: { names: ["CI"] } }]);
-      assert.deepEqual(first, [3, "run", 1]);
-      assert.deepEqual(await write([]), [id, -3, null, 0]);
-      assert.deepEqual(await write([{ key: r.id, process: "running" }]), [id, 3, "run", 0]);
+      assert.deepEqual(first, [4, "run", 1]);
+      assert.deepEqual(await write([]), [id, -4, null, 0]);
+      assert.deepEqual(await write([{ key: r.id, process: "running" }]), [id, 4, "run", 0]);
     }
   } finally { sql.close(); }
 });
@@ -1934,7 +1966,9 @@ test("project and tag search find an item beyond the first page through the wire
   }
 });
 
-test("a failed chat by a colleague counts in projects, tag groups and through a pending pin", async () => {
+test("a failed chat by a colleague counts in no project or tag group, nor through a pending pin", async () => {
+  // (another's failure lights no row red, so neither its group nor its project: `chat.tone IS 'alert'`, decisions.ts
+  // attention; `projects-core.test.ts` R3 holds the TypeScript core to the same)
   const { sql, call, row } = await listFixture("project-failed", ["maple"], 0, 30);
   try {
     const project = "monoid";
@@ -1949,15 +1983,16 @@ test("a failed chat by a colleague counts in projects, tag groups and through a 
       const view = await subscribe({ topic: "chats", filter: "all", groupBy: "project", ...extra });
       return view.groups.find(item => item.key === "project:monoid");
     };
-    const counts = ({ runningCount, alertCount, unreadCount }) => [runningCount, alertCount, unreadCount];
-    assert.deepEqual(counts(await group()), [1, 1, 1]);
-    assert.deepEqual(counts(await group({ tag: "ops" })), [1, 1, 1]);
+    // (a project says no count it has none of: `projects.ts`)
+    const counts = ({ runningCount, alertCount, unreadCount }) => [runningCount, alertCount ?? 0, unreadCount];
+    assert.deepEqual(counts(await group()), [1, 0, 1]);
+    assert.deepEqual(counts(await group({ tag: "ops" })), [1, 0, 1]);
     const projects = await subscribe({ topic: "projects" });
-    assert.deepEqual(counts(projects.items.find(item => item.name === project)), [1, 1, 1]);
+    assert.deepEqual(counts(projects.items.find(item => item.name === project)), [1, 0, 1]);
     await call("core.wire", { msg: { id: id++, call: "chat.pin", params: { station, session: failed.session, pinned: true } } });
     const overlaid = await group();
     assert.equal(overlaid.items.find(item => item.id === failed.id).pinned, true);
-    assert.deepEqual(counts(overlaid), [1, 1, 1]);
+    assert.deepEqual(counts(overlaid), [1, 0, 1]);
   } finally {
     sql.close();
   }
@@ -2699,9 +2734,39 @@ test("a working agent's text card stays on the chat row without its whole decisi
     const [open, plain] = [working, needs].map(chat => listItems(list).find(x => x.id === chat.id));
     assert.deepEqual([open.stateText, open.stateAbout, open.tone], ["待处理 · Name the project", undefined, "wait"], "the working agent's text card wins the row summary");
     assert.deepEqual([open.decision, open.card], [undefined, undefined]);
-    assert.deepEqual([plain.stateText, plain.stateAbout, plain.tone], ["需要你处理：Choose a folder", undefined, "wait"]);
+    // (its agent asks, but its row names nothing to answer (no `need`, as a station gives it): not running and nothing
+    // the viewer could find to clear, so neither wait nor busy: decisions.ts attention, views.test.ts likewise)
+    assert.deepEqual([plain.stateText, plain.stateAbout, plain.tone], ["需要你处理：Choose a folder", undefined, undefined]);
     const whole = (await call("core.wire", { msg: { id: 322, subscribe: { topic: "chatRow", station, session: working.session } } })).ok.value;
     assert.equal(whole.decision?.card?.type, "text");
+  } finally { sql.close(); }
+});
+
+test("a chat's whole row names the post waiting on the viewer, card or need, and its list's row does not", async () => {
+  // (`askSeq`, ChatItem alone, `views.ts` `#chatRow` whole: what its menu's 忽略待处理 lets go)
+  const { sql, row, call } = await listFixture("ask-seq-row", ["maple"], 5, 10);
+  try {
+    const card = (seq, assignee, dismissed = false) => ({
+      seq, card: { type: "text", assignee }, message: { seq, authorKind: "agent", text: "key?" }, ...(dismissed ? { dismissed: true } : {}),
+    });
+    const asking = (r) => ({ ...r, mine: true, creator: { id: email, email },
+      agents: [{ ...r.agents[0], lastTurn: { kind: "message", ending: "need_help", outcome: "completed", startedAt: 1, endedAt: 2 } }] });
+    const chats = [
+      { ...asking(row(0)), card: card(5, email) },
+      { ...asking(row(1)), need: { seq: 7, message: { seq: 7, authorKind: "agent", text: "Need a key" } } },
+      { ...asking(row(2)), card: card(9, email, true) },
+      { ...asking(row(3)), card: card(11, "ana@example.com") },
+      asking(row(4)),
+    ];
+    for (const chat of chats) sql.run("UPDATE chat SET json=? WHERE station=? AND id=?", [JSON.stringify(chat), station, chat.id]);
+    const list = (await call("core.wire", { msg: { id: 331, subscribe: listTopic } })).ok.value;
+    assert.ok(listItems(list).every(item => item.askSeq === undefined), "a list's row says no askSeq");
+    const seqs = [];
+    for (const [i, chat] of chats.entries()) {
+      const whole = (await call("core.wire", { msg: { id: 340 + i, subscribe: { topic: "chatRow", station, session: chat.session } } })).ok.value;
+      seqs.push(whole.askSeq ?? null);
+    }
+    assert.deepEqual(seqs, [5, 7, null, null, null]);
   } finally { sql.close(); }
 });
 
@@ -3777,7 +3842,8 @@ test("chat list, row, and watch agree on the station's Slack author", async () =
 test("a failed agent gives its reason on the compact chat list", async () => {
   const { sql, row, call } = await listFixture("listed-failure-reason", ["maple"], 1, 10);
   try {
-    const record = row(0, "maple");
+    // (a chat of the viewer's: a failure is told to whoever takes part in and started it, decisions.ts attention)
+    const record = { ...row(0, "maple"), mine: true };
     record.agents[0].lastTurn = { outcome: "failed", detail: "auth: 401", startedAt: 1, endedAt: 2 };
     sql.run("UPDATE chat SET json=? WHERE station=? AND id=?", [JSON.stringify(record), station, record.id]);
     const list = (await call("budget.listTick", { topic: listTopic, now, first: true })).ok.value;

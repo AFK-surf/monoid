@@ -39,7 +39,7 @@ pub enum ShareMsg {
   MoveHost(String,String,String,Channel[Result[(String,String),String]],String)
   Changed
   // A copy's check and allowance asked of its host (`share.status`, share_status.pion): its answer's JSON text.
-  Status(String,Channel[Result[String,String]])
+  Status(String,Bool,Channel[Result[String,String]])
   // A profile of this station's own whose copies are to ask again what its host knows of its account.
   StatusUpdated(String)
   // Where the sessions actor takes the copies placed anew (each copy's id), woken as `Sessions` says.
@@ -183,6 +183,8 @@ struct Sharing {
   skill_watch : Option[host_runtime::Mailbox[SkillWatch]]
   // What the skills' watcher was told to follow, by key.
   watched : Map[String,String]
+  // What the profiles' `share.selector`s are judged over (share_selector.pion).
+  sel : ShareSelectors
 }
 
 fn no_rosters() -> Rosters { Rosters::{known:false,station:"",home:"",removed:false,rig:false,of:Map::new(),workspaces:[]} }
@@ -196,7 +198,7 @@ pub fn ShareHandle::start(w : World, s : Scope, data : String, plane : host_mesh
   let made : Result[host_runtime::Mailbox[SkillWatch],String] = host_runtime::Mailbox::new(64)
   let watch = match made { Ok(m) => Some(m); Err(_) => None }
   let h = ShareHandle::{skill_watch:watch,input:input,peers:host_mesh::PeerQueue::new(),answers:host_mesh::ReplyQueue::new(128),roster_latch:host_mesh::RosterLatch::new(),roster_pending:AtomicInt::new(0),seen:Mutex::new(Map::new()),agy:AgyRenewer::start(w,s,input),copilot_exchanger:CopilotExchanger::start(w,s,input),local_active:Mutex::new(Map::new()),slots_view:Mutex::new(Map::new()),slot_freed:AtomicInt::new(0)}
-  let sharing = Sharing::{data:data,plane:plane,answers:h.answers,state:load_state(Some(w),data),rosters:no_rosters(),asks:Map::new(),next:0L,passing:false,again:false,outstanding:0,pending:false,retry_at:-1L,retry_ms:SHARE_RETRY_MS,checked:Map::new(),gens:Map::new(),lending:Lending::new(),agy:h.agy,sessions:None,auto_said:"",auto_untold:Map::new(),auto_told:Map::new(),auto_peers_checked:Map::new(),auto_peers_gen:Map::new(),auto_describing:Map::new(),seen:h.seen,statuses:None,copilot_leases:CopilotLeases::new(),copilot_exchanger:h.copilot_exchanger,borrowed_copilot:BorrowedCopilotLeases::new(),slots:SlotBook::new(),local_active:h.local_active,slots_view:h.slots_view,slot_freed:h.slot_freed,skill_watch:watch,watched:Map::new()}
+  let sharing = Sharing::{data:data,plane:plane,answers:h.answers,state:load_state(Some(w),data),rosters:no_rosters(),asks:Map::new(),next:0L,passing:false,again:false,outstanding:0,pending:false,retry_at:-1L,retry_ms:SHARE_RETRY_MS,checked:Map::new(),gens:Map::new(),lending:Lending::new(),agy:h.agy,sessions:None,auto_said:"",auto_untold:Map::new(),auto_told:Map::new(),auto_peers_checked:Map::new(),auto_peers_gen:Map::new(),auto_describing:Map::new(),seen:h.seen,statuses:None,copilot_leases:CopilotLeases::new(),copilot_exchanger:h.copilot_exchanger,borrowed_copilot:BorrowedCopilotLeases::new(),slots:SlotBook::new(),local_active:h.local_active,slots_view:h.slots_view,slot_freed:h.slot_freed,skill_watch:watch,watched:Map::new(),sel:ShareSelectors::new()}
   spawn(s,fn() -> Unit { while true { match h.peers.recv() { Some(r) => if r.is_cancelled() { r.discard_spool() } else if !h.input.send(Peer(r)) { break }; None => break } } })
   spawn(s,fn() -> Unit { while true { match h.answers.recv() { Some(r) => { if !h.input.send(Heard(r)) { break } }; None => break } } })
   spawn(s,fn() -> Unit {
@@ -256,7 +258,7 @@ fn Sharing::run(self : Sharing, w : Option[World], h : ShareHandle) -> Unit {
       Ok(Some(Unlend(share,to,made,widened,done))) => { let _ = done.send(self.unlend(w,share,to,made,widened)) }
       Ok(Some(MoveHost(profile,to,ws,reply,restore_id))) => self.move_host(w,profile,to,ws,reply,restore_id)
       Ok(Some(Changed)) => { h.roster_pending.store(0); self.pass(w) }
-      Ok(Some(Status(profile,reply))) => self.status_asked(w,profile,reply)
+      Ok(Some(Status(profile,recheck,reply))) => self.status_asked(w,profile,reply,recheck=recheck)
       Ok(Some(StatusUpdated(profile))) => self.status_updated(w,profile)
       Ok(Some(Statuses(queue))) => self.statuses = Some(queue)
       Ok(Some(CopilotLease(profile,rejected,reply))) => self.borrow_copilot_lease(w,profile,rejected,reply)
@@ -384,9 +386,12 @@ fn reaches_in(rosters : Rosters, p : base_codec::Json, station : String, ws : St
 
 // Who may use a shared profile now (index.ts `autoAllow`): one following the workspace's whitelist (`allowAuto`) this
 // station, each one that said it is on it, and those a move lent it to besides; another its `allow` (null: every one).
-fn Sharing::allow_now(self : Sharing, p : base_codec::Json) -> base_codec::Json { allow_for(p,self.rosters.station,self.state.auto_peers) }
+// One with a `share.selector`, this station and those the selector lends it to by what they said of their scheduling
+// (`said`; share_selector.pion): a selector is never read as an `allow`.
+fn Sharing::allow_now(self : Sharing, p : base_codec::Json) -> base_codec::Json { allow_for(p,self.rosters.station,self.state.auto_peers,said=self.sel.said) }
 
-fn allow_for(p : base_codec::Json, me : String, auto_peers : Map[String,Bool]) -> base_codec::Json {
+fn allow_for(p : base_codec::Json, me : String, auto_peers : Map[String,Bool], said~ : Map[String,base_codec::Json] = Map::new()) -> base_codec::Json {
+  if has_selector(p) { return selected_for(p,me,said) }
   let share = jget(p,"share")
   if !jtrue(share,"allowAuto") { return allow_of(jget(share,"allow")) }
   let out : Array[String] = []
@@ -492,13 +497,17 @@ fn Sharing::rosters_heard(self : Sharing, w : Option[World], result : Result[hos
     }
   }
   if auto_pruned { let _ = self.state.save(w,self.data) }
+  for peer in self.sel.said.keys() { if !self.rosters.of.contains(peer) { let _ = self.sel.said.remove(peer); let _ = self.sel.reads.remove(peer); let _ = self.sel.gen.remove(peer) } }
   let own = self.sync_hosted(w)
   let skills = self.sync_skills(w)
+  // (each station's word on itself asked once a run: whether it is on the whitelist, and its scheduling for a
+  // selector, each where it is not known: a station that said the first alone is still asked the second)
   let mut any_auto = false
-  for id in own.keys() { if jtrue(jget(own[id],"share"),"allowAuto") { any_auto = true; break } }
-  if any_auto {
+  let mut any_selector = false
+  for id in own.keys() { if has_selector(own[id]) { any_selector = true } else if jtrue(jget(own[id],"share"),"allowAuto") { any_auto = true } }
+  if any_auto || any_selector {
     for peer in self.rosters.of.keys() {
-      if !self.auto_peers_checked.contains(peer) && !self.auto_describing.contains(peer) {
+      if ((any_auto && !self.auto_peers_checked.contains(peer)) || (any_selector && !self.sel.said.contains(peer))) && !self.auto_describing.contains(peer) {
         let ws = match self.rosters.of.get(peer) { Some(wss) if wss.length() > 0 => wss[0]; _ => "" }
         self.outstanding += 1
         self.describe_auto(peer,ws,true)
@@ -513,8 +522,9 @@ fn Sharing::rosters_heard(self : Sharing, w : Option[World], result : Result[hos
     let told = told_of(hosted)
     let auto = jtrue(jget(p,"share"),"allowAuto")
     for peer in self.rosters.of.keys() {
-      // (one following the whitelist, a station not heard from: neither told of it nor told it is gone, as it is lent)
-      if auto && !self.state.auto_peers.contains(peer) { continue }
+      // (one following the whitelist or a selector, a station not heard from: neither told of it nor told it is gone,
+      // as it is lent)
+      if self.awaits(p,peer) { continue }
       match (self.reach(p,peer),may_use(allow,peer)) {
         (Some(ws),true) => {
           match base_codec::json_obj_get(told,peer) { Some(v) if base_codec::json_eq(v,version) => continue; _ => () }
@@ -622,15 +632,11 @@ fn Sharing::note_host_reachability_seq(self : Sharing, host : String, down : Boo
   if !down {
     self.slots.host_reach_seq = self.slots.host_reach_seq + 1L
     self.slots.host_last_reached.set(host, self.slots.host_reach_seq)
-    let view = self.slots_view.lock()
-    let _ = view.remove("unreachable:" + host)
-    self.slots_view.unlock()
+    self.view_set("unreachable:" + host, None)
     return
   }
   if started_seq < self.slots.host_last_reached.get(host).unwrap_or(0L) { return }
-  let view = self.slots_view.lock()
-  view.set("unreachable:" + host, "1")
-  self.slots_view.unlock()
+  self.view_set("unreachable:" + host, Some("1"))
 }
 
 fn Sharing::auto_told_answered(self : Sharing, peer : String, result : Result[host_mesh::PeerAnswer, String]) -> Unit {

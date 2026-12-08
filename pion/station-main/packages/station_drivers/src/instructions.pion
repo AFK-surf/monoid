@@ -367,7 +367,8 @@ let PERSON_TAG_MOST : Int = 80
 /// Uses V8 Unicode `jscase::lower` and `jscase::trim`/`jscase::is_space` to match TS 1:1.
 pub fn person_tag(person : String) -> String {
   let email = jscase::lower(jscase::trim(person))
-  if email == "" || email == "local" || station_common::str_has_prefix(email, "slack:") {
+  // (`plugin:<id>:<uid>` is an external user's through a plugin's connect, an email-like uid too: nobody's tag)
+  if email == "" || email == "local" || station_common::str_has_prefix(email, "slack:") || station_common::str_has_prefix(email, "plugin:") {
     return ""
   }
   let at = str_index_of(email, "@", 0)

@@ -43,8 +43,8 @@ fn scene_roundtrip(view : Surface, cols : Int, rows : Int) -> String {
   let expected : Array[(String, Int, Int, Int, Int)] = []
   for y in 0..<rows {
     for x in 0..<cols {
-      let (glyph, width, style) = buf.cell(x, y)
-      expected.push((glyph, width, style.fg, style.bg, style.attrs))
+      let cell = buf.cell(x, y)
+      expected.push((cell.glyph, cell.width, cell.style.fg, cell.style.bg, cell.style.attrs))
     }
   }
   let reference = tuitest::Terminal::new(cols, rows)
@@ -171,15 +171,15 @@ test "embedded terminal handles CJK, colors, scrollback, and fresh resize snapsh
   let body = cellbuf::Rect::new(3, 2, 72, 20)
   term.render(buf, body)
   let cell = buf.cell(3, 8)
-  require(cell.0 == "工" && cell.1 == 2 && cell.2.fg == 0x008080, "CJK/color was lost in the embedded grid")
-  require(buf.cell(4, 8).1 == 0, "wide grapheme trail was not retained")
+  require(cell.glyph == "工" && cell.width == 2 && cell.style.fg == 0x008080, "CJK/color was lost in the embedded grid")
+  require(buf.cell(4, 8).width == 0, "wide grapheme trail was not retained")
   let dirty = term.dirty_rows()
   require(!dirty.is_empty(), "VT did not expose dirty rows")
   require(term.dirty_rows().is_empty(), "dirty rows did not reset")
   term.receive(id, obj([("out", yes(true))]), Some("\x1b[2;1H\x1b[2K$ build ready".to_bytes())) |> ignore
   term.render_dirty(buf, body, term.dirty_rows())
-  require(buf.cell(3, 6).0 == "$" && buf.cell(7, 6).0 == "i", "dirty row did not update")
-  require(buf.cell(3, 8).0 == "工", "dirty paint replaced a clean wide row")
+  require(buf.cell(3, 6).glyph == "$" && buf.cell(7, 6).glyph == "i", "dirty row did not update")
+  require(buf.cell(3, 8).glyph == "工", "dirty paint replaced a clean wide row")
   require(term.resize(60, 3).is_empty(), "watcher resized the remote PTY")
   term.receive(id, vt_state(false, 60, 3), None) |> ignore
   term.receive(id, obj([("screen", yes(true))]), Some("one\r\ntwo\r\nthree\r\nfour".to_bytes())) |> ignore
@@ -213,7 +213,7 @@ test "history opening, jump, failures and tool payloads use transcript entries" 
   Surface::Terminal(term).render(buf_full, rect, light=false, embedded=false)
   let buf_side = cellbuf::ScreenBuf::new(50, 12)
   Surface::Terminal(term).render(buf_side, rect, light=false, embedded=true)
-  require(buf_full.cell(49, 0).2.bg == dark_theme.background && buf_side.cell(49, 0).2.bg == dark_theme.panel,
+  require(buf_full.cell(49, 0).style.bg == dark_theme.background && buf_side.cell(49, 0).style.bg == dark_theme.panel,
     "embedded terminal chrome should use panel ground while full-screen uses background")
 
   // Stacked narrow-screen CoreForm QR keeps page background immediately past its quiet zone (n + 8 cols).
@@ -224,7 +224,7 @@ test "history opening, jump, failures and tool payloads use transcript entries" 
   qr_buf.fill(cellbuf::Rect::new(0, 0, 40, 24), surface_style(cellbuf::Style::plain(), false))
   form.render(qr_buf, cellbuf::Rect::new(0, 0, 40, 24), light=false)
   let qr_y = 2 + max(4, 21 - (form.qr.length() + 9) / 2)
-  require(qr_buf.cell(0, qr_y).2.bg == 0xffffff && qr_buf.cell(form.qr.length() + 8, qr_y).2.bg == dark_theme.background,
+  require(qr_buf.cell(0, qr_y).style.bg == 0xffffff && qr_buf.cell(form.qr.length() + 8, qr_y).style.bg == dark_theme.background,
     "QR quiet zone must not smear white across the rest of the row")
 
   // Embedded ListDetail fills the full inner width on short selected labels.
@@ -232,7 +232,7 @@ test "history opening, jump, failures and tool payloads use transcript entries" 
   sub.list.replace([DetailRow::{ id: "s1", label: "Short", note: "", lines: [], open: None }])
   let sub_buf = cellbuf::ScreenBuf::new(28, 12)
   Surface::Side(sub).render(sub_buf, cellbuf::Rect::new(0, 0, 28, 12), light=false, embedded=true)
-  require(sub_buf.cell(27, 2).2.bg == dark_theme.selection_bg,
+  require(sub_buf.cell(27, 2).style.bg == dark_theme.selection_bg,
     "embedded ListDetail selected short label must fill the rightmost cell")
 }
 
@@ -348,6 +348,14 @@ fn settings_samples(settings : Settings) -> Unit {
         "{\"items\":[{\"station\":\"hub\",\"stationName\":\"Monoid Hub\",\"hubHosted\":true,\"connect\":{\"id\":\"c-slack\",\"name\":\"Slack on call\",\"placeText\":\"Slack\"}}]}"
       )) |> ignore
     }
+    Route::Scheduling => {
+      settings.receive("stations", decode(
+        "[{\"id\":\"station-a\",\"station\":\"example/station-a\",\"name\":\"Station A\",\"online\":true}]"
+      )) |> ignore
+      settings.answered("scheduling.policy", decode(
+        "{\"supported\":true,\"station\":\"example/station-a\",\"epoch\":3,\"policyHash\":\"3f9a2c71e4b8d05c\",\"policy\":{\"version\":1,\"mode\":\"shadow\",\"pools\":[{\"name\":\"edge\",\"members\":[\"station-a\"]}],\"rules\":[{\"id\":\"general-chat\",\"match\":{\"kind\":\"chat_placement\"},\"tiers\":[{\"name\":\"main\",\"pool\":\"edge\"},{\"name\":\"wake\",\"pool\":\"edge\",\"allowSleeping\":true}]}]},\"shadowStats\":{\"evaluated\":12,\"diverged\":1,\"lastDivergences\":[]}}"
+      ), "") |> ignore
+    }
     Route::StationsOverview | Route::Stations | Route::Archiving | Route::Backup | Route::Memories |
     Route::LocalStation | Route::StationMove(_) | Route::McpServers | Route::AutoDecisions => {
       settings.receive("stations", decode(
@@ -375,7 +383,7 @@ fn settings_samples(settings : Settings) -> Unit {
   }
 }
 
-test "all 53 settings routes and 18 page bindings match the manifest at both sizes" {
+test "all 57 settings routes and 18 page bindings match the manifest at both sizes" {
   let cases = page_cases()
   let manifest = parity_manifest::entries()
   let dimensions = [(140, 42), (80, 24)]
@@ -427,7 +435,7 @@ test "all 53 settings routes and 18 page bindings match the manifest at both siz
       }
     }
   }
-  require(pages == 18 && route_count == 54, "manifest size changed: update the surfaces binding and route list")
+  require(pages == 18 && route_count == 57, "manifest size changed: update the surfaces binding and route list")
 }
 
 test "file peek reissues a numbered line and renders Core ink for CJK text" {
@@ -581,4 +589,25 @@ test "exact integers survive without a decimal text round trip" {
   require(exact_int64(decode("1.5")) is None && exact_int64(decode("\"7\"")) is None, "a fraction or a string was read")
   require(num64(9007199254740993L).stringify() == "9007199254740993", "num64 keeps its digits")
   require(encode_component("a b/é") == "a%20b%2F%C3%A9", "component encoding")
+}
+
+test "the scheduling page asks the policy of the stations up once listed, and says its mode, rules and pools" {
+  let ctx = test_context(140, 42).settings
+  let page = Settings::new(Route::Scheduling, ctx)
+  let asked = page.receive("stations", decode("[{\"id\":\"station-a\",\"station\":\"example/station-a\",\"name\":\"Station A\",\"online\":true},{\"id\":\"station-b\",\"station\":\"example/station-b\",\"name\":\"Station B\",\"online\":false}]"))
+  require(asked.length() == 1 && (match asked[0] { SurfaceEffect::Request(_, "scheduling.policy", _) => true; _ => false }), "asked the policy once listed")
+  require(page.receive("stations", decode("[]")).length() == 0, "asked once")
+  settings_samples(page)
+  let shown = scene_roundtrip(Surface::Configuration(page), 140, 42)
+  require(shown.contains("Shadow") && shown.contains("3f9a2c71") && shown.contains("general-chat") && shown.contains("Pool edge"), "lost the policy: " + shown)
+  let labelled = Settings::new(Route::Scheduling, ctx)
+  labelled.answered("scheduling.policy", decode("{\"supported\":true,\"epoch\":1,\"policyHash\":\"ab\",\"policy\":{\"version\":1,\"mode\":\"enforce\",\"pools\":[{\"name\":\"gpu\",\"labels\":{\"gpu\":\"rtx\"},\"expr\":\"\"},{\"name\":\"all\",\"labels\":{},\"expr\":\"\"}],\"rules\":[]}}"), "") |> ignore
+  labelled.handle(press(106), 140, 42) |> ignore
+  let gpu = scene_roundtrip(Surface::Configuration(labelled), 140, 42)
+  require(gpu.contains("labels gpu=rtx") && !gpu.contains("Every station"), "a pool of labels alone said its labels: " + gpu)
+  labelled.handle(press(106), 140, 42) |> ignore
+  require(scene_roundtrip(Surface::Configuration(labelled), 140, 42).contains("Every station"), "a pool of nothing said every station")
+  let old = Settings::new(Route::Scheduling, ctx)
+  old.answered("scheduling.policy", decode("{\"supported\":false}"), "") |> ignore
+  require(scene_roundtrip(Surface::Configuration(old), 140, 42).contains("cannot show a scheduling policy"), "a station from before said nothing")
 }

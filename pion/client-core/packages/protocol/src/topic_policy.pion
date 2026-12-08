@@ -49,7 +49,7 @@ fn policy_base_of(name : String) -> PolicyBase {
   name == "loginSessions" || name == "admin" || name == "adminList" || name == "adminItem" ||
   name == "adminOverview" || name == "adminRelays" || name == "adminHubLoad" || name == "adminClientMetrics" || name == "rigs" || name == "devices" ||
   name == "slackTokens" || name == "lock" || name == "joinable" || name == "memberships" ||
-  name == "lockDraft" || name == "lockPrompts" || name == "vaults" || name == "passwords" ||
+  name == "lockDraft" || name == "lockPrompts" || name == "vaults" || name == "passwords" || name == "plugins" || name == "plugin" ||
   name == "vaultItems" || name == "vaultUses" {
     return pb("sensitive")
   }

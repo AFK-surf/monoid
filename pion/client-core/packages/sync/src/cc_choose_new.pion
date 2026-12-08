@@ -242,7 +242,7 @@ fn ClientCore::choose_is_auto_mode(self : ClientCore, scope_ws : String, online 
     Some((p, _, _)) => present::cj_true(p, "autoStation")
     None => false
   }
-  kept.length() == 0 && (choose_allowlisted(online).length() > 0 || preset_auto)
+  kept.length() == 0 && (self.choose_auto_pool(online, choose_allowlisted(online)).length() > 0 || preset_auto)
 }
 
 /// `#onStation`: station `addr`'s models as a new chat there runs them (of profiles enabled and open to its
@@ -399,7 +399,7 @@ fn ClientCore::choose_new_chat(self : ClientCore, scope_ws : String) -> base_cod
   }
   set("any", base_codec::json_bool(any))
   let allowlisted = choose_allowlisted(online)
-  set("autoPoolCount", base_codec::json_int(allowlisted.length()))
+  set("autoPoolCount", base_codec::json_int(self.choose_auto_pool(online, allowlisted).length()))
   let picked = self.choose_picked_one(scope_ws)
   let (binds_model, binds_stations) = match picked {
     Some((p, _, _)) => present::preset_binds(p)
@@ -411,7 +411,8 @@ fn ClientCore::choose_new_chat(self : ClientCore, scope_ws : String) -> base_cod
   let mut station : Option[base_codec::Json] = None
   let mut stations_shown : Array[base_codec::Json] = []
   if auto_mode {
-    station = self.choose_pick_best(allowlisted, scope_ws, binds_model)
+    // (none on the allowlist, but the workspace's scheduling policy in force: every station up, `choose_auto_pool`)
+    station = self.choose_pick_best(self.choose_auto_pool(online, allowlisted), scope_ws, binds_model)
     set("down", base_codec::json_bool(false))
     stations_shown = online
   } else {
@@ -773,7 +774,7 @@ fn ClientCore::choose_shown(self : ClientCore, scope_ws : String) -> Result[Stri
   let picked = self.choose_picked_one(scope_ws)
   let auto = self.choose_is_auto_mode(scope_ws, online, picked)
   let current = if auto {
-    self.choose_pick_auto(choose_allowlisted(online), scope_ws, match picked { Some((p, _, _)) => present::preset_binds(p).0; None => None })
+    self.choose_pick_auto(self.choose_auto_pool(online, choose_allowlisted(online)), scope_ws, match picked { Some((p, _, _)) => present::preset_binds(p).0; None => None })
   } else {
     match self.choose_held(scope_ws) {
       Some(h) => Some(h)

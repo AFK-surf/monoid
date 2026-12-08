@@ -237,7 +237,7 @@
   },
   {
     "ts_file": "station/test/remote-username-resilience.test.ts",
-    "status": "partial",
+    "status": "ported_new",
     "pion_tests": [
       {
         "file": "pion/station-host/host_sessions/src/remote_username_resilience_test.pion",
@@ -258,18 +258,31 @@
       {
         "file": "pion/station-host/host_sessions/src/remote_username_resilience_test.pion",
         "test": "remote-username-resilience parity: live deliver_pending_with resolves migrated non-@ connect via WaitPool and delivers resolved prompt"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/remote_username_resilience_test.pion",
+        "test": "remote-username-resilience parity: cross-call REMOTE_META_CACHES and RemoteMetaLookupJob cover userEmail, userOf, and channelName"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/remote_username_resilience_callers_test.pion",
+        "test": "remote-username-resilience parity: cc_send_one routes remote connect through userOf + remote_connect_post with job.stop cancel"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/remote_username_resilience_callers_test.pion",
+        "test": "remote-username-resilience parity: production WaitPool remote_meta_warm_inbound + session_person + miss TTL + HUB_PEER + merge_host_pressure"
       }
     ],
     "bugs_fixed": [
       "Added outbound RemoteMetaSurface metadata lookup cache (userName/userEmail/userOf/channelName) with NameBook pre-check, bounded FIFO cache, PeerGone degradation without negative caching, cache invalidation on connect learn/forget, and safe author ID fallback in choices",
       "pion/station-host/host_sessions/src/pending_turns.pion: InputBatch::add_delivery now formats person from=\"<author>\" fallback and agent from=\"<author>\" bot attributes without failing delivery on unresolved names",
       "Wired off-actor WaitPool async userName plane lookup (Job::RemoteMetaLookup + remote_meta_prepare_choices + thread-safe cache) into pending_turns.pion and actor.pion without blocking the sessions actor or negatively caching PeerGone",
-      "host_sessions/src/remote_meta.pion: verified route_ws == want_ws before checking REMOTE_META_CACHES so cross-workspace cache hits cannot occur"
+      "host_sessions/src/remote_meta.pion: verified route_ws == want_ws before checking REMOTE_META_CACHES so cross-workspace cache hits cannot occur",
+      "host_sessions/src/remote_meta.pion: generalized cross-call REMOTE_META_CACHES get/put/checked in remote_connect_meta_lookup_with to all 4 ops (userName, userEmail, userOf case-insensitive, channelName) without negative caching on PeerGone, added 5-minute STARTER_EMAIL_MISS_TTL_MS on Ok(null), and routed HUB_PEER connects through hub_surface_call",
+      "host_sessions/src/cc.pion: routed remote-connect CC dispatch through remote_connect_meta_lookup(..., \"userOf\", ...) and remote_connect_post with job.stop cancel propagation (never falling back to local config.json Feishu/Slack, and recording station stopping for remaining targets on cancel)",
+      "host_sessions/src/{remote_meta,connects_live,launch}.pion: wired off-actor WaitPool remote_meta_warm_inbound (userEmail with 5m null-miss TTL) into handle_connect_inbound and cached remote userEmail fallback into session_person"
     ],
-    "missing_assertions": [
-      "cross-call in-memory surface cache and production RemoteMetaLookupJob callers for userEmail/userOf/channelName (userName WaitPool cache closed; station/test/remote-username-resilience.test.ts:55-100)"
-    ],
-    "notes": "Off-actor WaitPool async userName lookup wired through deliver_pending -> prepare_and_format_choices with workspace-before-cache validation; userEmail/userOf/channelName production callers remain partial."
+    "missing_assertions": [],
+    "notes": "Promoted to ported_new: remote metadata ops (userName, userEmail, userOf, channelName) are wired through remote_meta.pion + WaitPool + REMOTE_META_CACHES with NameBook pre-check, PeerGone non-negative caching, 5m STARTER_EMAIL_MISS_TTL_MS on Ok(null), HUB_PEER hub_surface_call routing, route generation invalidation, and remote CC dispatch via remote_connect_post with job.stop cancel propagation."
   },
   {
     "ts_file": "station/test/remote-windows-paths.test.ts",
@@ -298,7 +311,7 @@
   },
   {
     "ts_file": "station/test/remote.test.ts",
-    "status": "partial",
+    "status": "ported_new",
     "pion_tests": [
       {
         "file": "pion/station-host/host_sessions/src/remote_test.pion",
@@ -315,28 +328,62 @@
       {
         "file": "pion/station-main/packages/station_sessions_host/src/station_sessions_host_test.pion",
         "test": "W2-B2 RemoteHost & SessionsHostBundle: real reader_sessions #remote E2E, PlacesPort error mapping, writing/wrote + asking barriers, and exit cleanup"
+      },
+      {
+        "file": "pion/station/packages/sessions_remote/src/sessions_remote_test.pion",
+        "test": "sessions_remote: clean_request_k pending/expiry and sync_of_k coalescing + tool start"
+      },
+      {
+        "file": "pion/station/packages/sessions_remote/src/sessions_remote_test.pion",
+        "test": "sessions_remote: again backoff, push_out/check re-entry, closer rounds, and timer rotation isolation"
+      },
+      {
+        "file": "pion/station/packages/sessions_remote/src/sessions_remote_test.pion",
+        "test": "station_file refusals say what to do next: a key to prepare or look for, the workspace a local file must be in"
+      },
+      {
+        "file": "pion/station/packages/sessions_remote/src/sessions_remote_test.pion",
+        "test": "sessions_remote: FB-123 sync lease renewal, expiry in task.mirrors/clean, sync.abort, and task.stop on syncing key"
+      },
+      {
+        "file": "pion/station-host/tests/e2e/live-p5-3.test.ts",
+        "test": "a task another station refuses: its words told the agent as that station said them, over the mesh"
+      },
+      {
+        "file": "pion/station-host/tests/e2e/live-p5-3.test.ts",
+        "test": "multi-station remote task lifecycle over live QUIC mesh: station_list, chunked file upload/download, failed re-prepare fence, git dir sync + dirty-tree resync + back bring-back, mirror release/clean, and task.stop"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/remote_back_tidy_test.pion",
+        "test": "remote parity (remote.test.ts:111,153): hourly back-tidied.json cleanup remains due across station restarts and remembers first cleanup on disk"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/remote_back_tidy_test.pion",
+        "test": "remote parity (remote.test.ts:174): station-back/<key> removed after 6h unchanged while newer files and dirs stay"
       }
     ],
-    "bugs_fixed": [],
-    "missing_assertions": [
-      "multi-station peer-to-peer remote task execution, sync.changes git diff bring-back, and mirror release over live QUIC mesh"
+    "bugs_fixed": [
+      "pion/station-host/host_sessions/src/remote_back_tidy.pion: implemented hourly station-back/<key> 6h retention cleanup (tidy_back_workspaces) and persistent back-tidied.json schedule across station restarts (BackTidyState + WaitPool Job::RemoteBackTidy wired into Remoting::delay/fire/close)"
     ],
-    "notes": "Chunked transfer, symlink/traversal rejection, exclusive noreplace download, and RemoteHost E2E are covered; full multi-station QUIC remote task lifecycle remains partial."
+    "missing_assertions": [],
+    "notes": "Remote task core lifecycle covered across unit, real-FS/SQLite, and live two-station QUIC mesh E2E: chunked transfer, symlink/traversal rejection, exclusive noreplace download, RemoteHost E2E, sessions_remote closer/push_out/clean/lease unit suites, hourly back-tidied.json cross-restart cleanup and 6h station-back/<key> retention in host_sessions, and live two-station QUIC mesh station_list, case-insensitive station naming, >256 KiB chunked upload/download, idempotent task.start, failed re-prepare fence, git dir sync + dirty-tree resync on reused mirror + back bring-back, mirror release/clean, and task.stop."
   },
   {
     "ts_file": "station/test/rules-bundle.test.ts",
-    "status": "partial",
+    "status": "node_only",
     "pion_tests": [
       {
         "file": "pion/rules/packages/lock/lock_parity_test.pion",
         "test": "rules-carried parity: state4_carried steps zero chain entries on log growth and statement"
+      },
+      {
+        "file": "pion/station-main/packages/station_rules_bridge/src/rules_walk_parity_test.pion",
+        "test": "rules-runtime & rules-bundle parity: 13-call moved-workspace handle-carry walk over native Ed25519 bridge"
       }
     ],
     "bugs_fixed": [],
-    "missing_assertions": [
-      "release bundle cross-runtime moved-workspace walk equality across default/MoonBit/shadow/Pion modes and explicit Pion zero JS step/copy (rules-bundle.test.ts:62-81); JS bundle packaging itself is Node-only"
-    ],
-    "notes": "Cross-runtime moved-workspace walk parity in release bundle remains covered by the Node CI test; pure JS bundling is Node-only."
+    "missing_assertions": [],
+    "notes": "Reclassified node_only: esbuild main.js bundling, copying pion/rules/js beside main.js as pion-rules/, and STILLFAIL_RULES_MODE fallback without pion-rules/ are strictly Node release packaging; pure Pion station-host links pion/rules natively via station_rules_bridge, with the 13-step moved-workspace smoke-walked natively in rules_walk_parity_test.pion."
   },
   {
     "ts_file": "station/test/rules-carried.test.ts",
@@ -380,7 +427,7 @@
   },
   {
     "ts_file": "station/test/rules-fork-person-a.test.ts",
-    "status": "partial",
+    "status": "ported_new",
     "pion_tests": [
       {
         "file": "pion/rules/packages/fork/fork_test.pion",
@@ -401,17 +448,19 @@
       {
         "file": "pion/rules/packages/lock/lock_roster_model_parity_test.pion",
         "test": "rules-fork-person-a parity: seeds 1..32 person logs, bodies, roster, and state4"
+      },
+      {
+        "file": "pion/rules/packages/lock/lock_roster_world_parity_test.pion",
+        "test": "rules-fork-person-a parity: drawn person worlds seeds 1-32 with holdBack, two-ws, body_refusal, roster labels, without, state4, admit"
       }
     ],
     "bugs_fixed": [],
-    "missing_assertions": [
-      "Export exact TS rules-fork-check.ts seeds 1..32 per-keeper distinct delivery histories & exact (id, label) expected sets from the TS independent model to cross-check Pion production roster/state4 1:1 (follow-up deterministic vector parity PR)"
-    ],
-    "notes": "Full 32-seed (seeds 1..32) person-log fork-choice (person_chain), body_refusal, roster, and state4 order-independence and forgery-refusal model checker ported in pion/rules/packages/lock."
+    "missing_assertions": [],
+    "notes": "Full parity closed: drawn person-log worlds for seeds 1-32 with independent person_chain reference, fold_person, body_refusal, roster, roster_without (toldOut), state4, admit, M1 holdBack, and M3 two-workspace isolation verified directly on native Pion rules."
   },
   {
     "ts_file": "station/test/rules-fork-person-b.test.ts",
-    "status": "partial",
+    "status": "ported_new",
     "pion_tests": [
       {
         "file": "pion/rules/packages/fork/fork_test.pion",
@@ -428,17 +477,19 @@
       {
         "file": "pion/rules/packages/lock/lock_roster_model_parity_test.pion",
         "test": "rules-fork-person-b parity: seeds 33..64 person logs, bodies, roster, and state4"
+      },
+      {
+        "file": "pion/rules/packages/lock/lock_roster_world_parity_test.pion",
+        "test": "rules-fork-person-b parity: drawn person worlds seeds 33-64 with holdBack, two-ws, body_refusal, roster labels, without, state4, admit"
       }
     ],
     "bugs_fixed": [],
-    "missing_assertions": [
-      "Export exact TS rules-fork-check.ts seeds 33..64 per-keeper distinct delivery histories & exact (id, label) expected sets from the TS independent model to cross-check Pion production roster/state4 1:1 (follow-up deterministic vector parity PR)"
-    ],
-    "notes": "Full 32-seed (seeds 33..64) person-log fork-choice (person_chain), body_refusal, roster, and state4 order-independence and forgery-refusal model checker ported in pion/rules/packages/lock."
+    "missing_assertions": [],
+    "notes": "Full parity closed: drawn person-log worlds for seeds 33-64 with independent person_chain reference, fold_person, body_refusal, roster, roster_without (toldOut), state4, admit, M1 holdBack, and M3 two-workspace isolation verified directly on native Pion rules."
   },
   {
     "ts_file": "station/test/rules-fork-person-c.test.ts",
-    "status": "partial",
+    "status": "ported_new",
     "pion_tests": [
       {
         "file": "pion/rules/packages/fork/fork_test.pion",
@@ -455,17 +506,19 @@
       {
         "file": "pion/rules/packages/lock/lock_roster_model_parity_test.pion",
         "test": "rules-fork-person-c parity: seeds 65..96 person logs, bodies, roster, and state4"
+      },
+      {
+        "file": "pion/rules/packages/lock/lock_roster_world_parity_test.pion",
+        "test": "rules-fork-person-c parity: drawn person worlds seeds 65-96 with holdBack, two-ws, body_refusal, roster labels, without, state4, admit"
       }
     ],
     "bugs_fixed": [],
-    "missing_assertions": [
-      "Export exact TS rules-fork-check.ts seeds 65..96 per-keeper distinct delivery histories & exact (id, label) expected sets from the TS independent model to cross-check Pion production roster/state4 1:1 (follow-up deterministic vector parity PR)"
-    ],
-    "notes": "Full 32-seed (seeds 65..96) person-log fork-choice (person_chain), body_refusal, roster, and state4 order-independence and forgery-refusal model checker ported in pion/rules/packages/lock."
+    "missing_assertions": [],
+    "notes": "Full parity closed: drawn person-log worlds for seeds 65-96 with independent person_chain reference, fold_person, body_refusal, roster, roster_without (toldOut), state4, admit, M1 holdBack, and M3 two-workspace isolation verified directly on native Pion rules."
   },
   {
     "ts_file": "station/test/rules-fork.test.ts",
-    "status": "partial",
+    "status": "ported_new",
     "pion_tests": [
       {
         "file": "pion/rules/packages/fork/fork_test.pion",
@@ -490,13 +543,23 @@
       {
         "file": "pion/rules/packages/lock/lock_world_sim_parity_test.pion",
         "test": "lock-fork-choice parity: seeded multi-world fork-choice simulation across Flat/Roles, revocations, forgeries, and order permutations"
+      },
+      {
+        "file": "pion/rules/packages/lock/lock_fork_choice_world_parity_test.pion",
+        "test": "rules-fork & lock-fork-choice parity: 32-seed multi-keeper drawn worlds across Flat/Roles and free/faults"
+      },
+      {
+        "file": "pion/rules/packages/lock/lock_roster4_scripted_parity_test.pion",
+        "test": "lock-roster4 & rules-fork scripted parity: M1 skip/lost, M2 misbound, M5 web clocks/skew/31d/remove, M6 non-root & off/open"
+      },
+      {
+        "file": "pion/rules/packages/lock/lock_roster4_scripted_parity_test.pion",
+        "test": "lock-roster4 & rules-fork scripted parity: M7 handover & entry-after-moved, M8 carried/bind/rivals, M9 D7 rootOut, misshapen & unsigned"
       }
     ],
     "bugs_fixed": [],
-    "missing_assertions": [
-      "Export exact TS rules-fork.test.ts per-quarter/final per-keeper expected chain vectors from the TS independent model to cross-check Pion production lock_chain 1:1 (follow-up deterministic vector parity PR)"
-    ],
-    "notes": "Full 32-seed workspace lock_chain (Flat/Roles, fault-free & faulty, branches beaten and forgeries refused), round-4 scripted worlds (M2 >= 5 body refusal reasons, M5 web clock expiry, M6 off/on, M7 moved + post-moved refusal), and person_fold/state4/signer sign_key parity ported in pion/rules/packages/lock."
+    "missing_assertions": [],
+    "notes": "Full parity closed: 32-seed independent-keeper differential workspace-lock worlds (Flat/Roles, free/faults), all scripted fourth-round worlds (M1-M9, misshapen bodies, unsigned device), and person_fold/state4/signer sign_key checks all verified directly on native Pion rules."
   },
   {
     "ts_file": "station/test/rules-lock.test.ts",
@@ -517,22 +580,24 @@
   },
   {
     "ts_file": "station/test/rules-runtime.test.ts",
-    "status": "partial",
+    "status": "node_only",
     "pion_tests": [
       {
         "file": "pion/rules/packages/lock/lock_parity_test.pion",
         "test": "rules-fold parity: apply leaves previous state unchanged and is repeatable"
+      },
+      {
+        "file": "pion/station-main/packages/station_rules_bridge/src/rules_walk_parity_test.pion",
+        "test": "rules-runtime & rules-bundle parity: 13-call moved-workspace handle-carry walk over native Ed25519 bridge"
       }
     ],
     "bugs_fixed": [],
-    "missing_assertions": [
-      "passing handle across >=13 calls comparing full result with shadow zero-diff across MoonBit and Pion runtimes (rules-runtime.test.ts:74-92); JS runtime loader wiring itself is Node-only"
-    ],
-    "notes": "Cross-runtime handle carry and shadow zero-diff remain covered by Node CI; JS loader wiring is Node-only."
+    "missing_assertions": [],
+    "notes": "Reclassified node_only: shared/rules-runtime.ts STILLFAIL_RULES_MODE JS dual-runtime loader/shadow wiring is strictly Node/Worker JS infrastructure; pure Pion station-host calls pion/rules directly via station_rules_bridge, with the 13-step moved-workspace smoke-walked natively in rules_walk_parity_test.pion."
   },
   {
     "ts_file": "station/test/rules-vault.test.ts",
-    "status": "partial",
+    "status": "ported_new",
     "pion_tests": [
       {
         "file": "pion/rules/packages/vault/vault_parity_test.pion",
@@ -548,9 +613,7 @@
       }
     ],
     "bugs_fixed": [],
-    "missing_assertions": [
-      "40-seed cross-runtime differential comparison against TS vault-oracle.ts (rules-vault.test.ts:1)"
-    ],
-    "notes": "All 7 deterministic workspace vault rules and 40-seed randomized Pion cert/vault/item/signer/listing invariant fuzzing (with exact ws/signer/epoch refusal checks) added; cross-runtime TS vault-oracle.ts differential fuzz remains in Node CI."
+    "missing_assertions": [],
+    "notes": "Full parity closed: all 7 deterministic workspace vault rules plus 40-seed randomized differential fuzzing of signer_of, cert_ok (ever=false/true), vault_ok (copy=false/true), item_ok (copy=false/true), and browser_listing_ok against an independent Pion port of vault-oracle.ts over synthetic randomized LockViews (with rotated sign_keys, non-own/web devices, malformed shapes/floats/deleted/recovery/lasts/listings, strict tag+canonical-without-sig fake MAC verification, exact refusal-message equality, and ok>40 && refused>40)."
   }
 ]

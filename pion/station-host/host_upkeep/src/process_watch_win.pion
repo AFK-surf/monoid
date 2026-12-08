@@ -86,7 +86,7 @@ fn exe_dir() -> Option[String] {
 }
 
 /// The runner this station would run (`stillfail-runner.exe`), None where none is there.
-fn win_runner(w : World) -> Option[String] {
+pub fn win_runner(w : World) -> Option[String] {
   first_existing(win_runner_candidates(env_of(w, "STILLFAIL_RUNNER"), exe_dir()), fn(p : String) -> Bool {
     station_sys::stat_raw(p).is_some()
   })
@@ -117,27 +117,41 @@ pub fn runner_pause_calls(runner : String, pids : Array[Int], stop : Bool) -> Ar
 
 /// Pauses or lets go on `pids` through `runner`, each call run by `run` (true: it exited 0) one after another; a call
 /// that fails is said and the others still go. With no runner nothing is done, and that is said.
-pub fn runner_pause(runner : Option[String], pids : Array[Int], stop : Bool, run : (Array[String]) -> Bool, on_warn : (String) -> Unit) -> Unit {
-  if pids.length() == 0 { return }
+/// Returns `true` iff every call succeeded (or `pids` was empty).
+pub fn runner_pause(runner : Option[String], pids : Array[Int], stop : Bool, run : (Array[String]) -> Bool, on_warn : (String) -> Unit) -> Bool {
+  if pids.length() == 0 { return true }
   let r = match runner {
     Some(r) => r
     None => {
       on_warn("memory: no stillfail-runner to " + (if stop { "pause " } else { "let go on " }) + pids.length().to_string() + " processes")
-      return
+      return false
     }
   }
+  let mut all_ok = true
   for call in runner_pause_calls(r, pids, stop) {
     if !run(call) {
+      all_ok = false
       on_warn("memory: the runner did not " + (if stop { "pause all" } else { "let all go on" }) + " (" + (call.length() - 2).to_string() + " pids)")
     }
   }
+  all_ok
 }
 
 /// How the watch pauses and lets go on where signals cannot (Windows: the runner, each call waited for); None elsewhere,
 /// where SIGSTOP and SIGCONT do.
-fn production_pause(w : World, token : host_runtime::CancelToken, on_warn : (String) -> Unit) -> Option[(Array[Int], Bool) -> Unit] {
+fn production_pause(w : World, token : host_runtime::CancelToken, on_warn : (String) -> Unit) -> Option[(Array[Int], Bool) -> Bool] {
   if station_sys::os_name() != "win32" { return None }
-  Some(fn(pids : Array[Int], stop : Bool) -> Unit {
+  Some(fn(pids : Array[Int], stop : Bool) -> Bool {
     runner_pause(win_runner(w), pids, stop, fn(args : Array[String]) -> Bool { command(w, token, args, RUNNER_WAIT_MS).is_ok() }, on_warn)
+  })
+}
+
+/// Shutdown resume callback on Windows: uses a fresh uncancelled `CancelToken` bounded by `RUNNER_WAIT_MS` per call
+/// so canceling the station's shutdown token before `resources.stop()` never aborts resuming paused commands.
+fn production_close_pause(w : World, on_warn : (String) -> Unit) -> Option[(Array[Int], Bool) -> Bool] {
+  if station_sys::os_name() != "win32" { return None }
+  Some(fn(pids : Array[Int], stop : Bool) -> Bool {
+    let close_token = host_runtime::CancelToken::new()
+    runner_pause(win_runner(w), pids, stop, fn(args : Array[String]) -> Bool { command(w, close_token, args, RUNNER_WAIT_MS).is_ok() }, on_warn)
   })
 }

@@ -247,6 +247,7 @@ pub fn transcript_file(
     Ok(r) => r
     Err(e) => return Err(e)
   }
+  cloud_transcripts_pending(db, key)?
   let current = match field(row, "runtime_session_id") {
     base_codec::Json::Str(s) => s
     _ => return Ok(base_codec::json_obj([("path", base_codec::json_null())]))

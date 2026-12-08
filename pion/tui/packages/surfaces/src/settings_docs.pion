@@ -73,8 +73,14 @@ fn Settings::rebuild_doc(self : Settings) -> Unit {
       lines.push("Share device debugging from Settings on the Android device you want to lend.")
       lines.push("Use Monoid on that device to approve and manage the grants.")
     }
+    Route::WorkspacePluginView(_, _) => {
+      lines.push("A plugin's view is drawn with graphics. Open it in Monoid desktop, mobile or web.")
+    }
     Route::Permissions => {
       lines.push("Use the Monoid desktop or mobile app on the device where you want to grant operating system permissions.")
+    }
+    Route::General => {
+      lines.push("Monoid desktop and iOS settings choose whether web links open in the built-in or the system browser.")
     }
     _ => ()
   }

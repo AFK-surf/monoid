@@ -131,6 +131,8 @@ extern int64_t pion_sf_win_tell(
     int64_t b_len,
     int64_t n,
     int64_t m);
+/* (its latest pending crash's and hang's details for Cloud Trace: `host_detail`) */
+extern char *pion_sf_win_detail(const void *what, int64_t what_len);
 #elif defined(__ANDROID__)
 /* `stillfail_reports_android.c` (pure-UTF-8 `host_tell`). */
 extern int64_t pion_sf_android_tell(
@@ -513,6 +515,7 @@ void pion_stillfail_host_attach(void) {
     stillfail_host_station_linux_init();
 #elif defined(_WIN32)
     pion_stillfail_set_tell_fn(pion_sf_win_tell);
+    pion_stillfail_set_detail_fn(pion_sf_win_detail);
     stillfail_host_station_win_init();
 #elif defined(STILLFAIL_CORE_DUAL)
     pion_stillfail_set_tell_fn(stillfail_host_android_dual_tell);

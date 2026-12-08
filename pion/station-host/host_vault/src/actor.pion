@@ -345,8 +345,11 @@ fn VaultReader::drain_stopped(self : VaultReader) -> Unit {
   self.active_ws = ""
 }
 
+let VAULT_READER_STARTUP_BUSY_TIMEOUT_MS : Int = 5000
+let VAULT_READER_RUNTIME_BUSY_TIMEOUT_MS : Int = 250
+
 fn reader(w : World, path : String, box : host_runtime::Mailbox[Read], done_box : host_runtime::Mailbox[PrepareDone], writer : Channel[String], stop : host_runtime::CancelToken, ready : Channel[Bool]) -> Unit {
-  let db = match sql_db::Db::attach(path) {
+  let db = match sql_db::Db::attach(path, wait_ms=VAULT_READER_STARTUP_BUSY_TIMEOUT_MS) {
     Ok(db) => db
     Err(_) => {
       let _ = ready.send(false)
@@ -363,6 +366,9 @@ fn reader(w : World, path : String, box : host_runtime::Mailbox[Read], done_box 
     }
   }
   let installed = db.exec("PRAGMA query_only = ON").is_ok() && reactor.add(w, box.fd, 0, net::EV_READ) && reactor.add(w, done_box.fd, 1, net::EV_READ)
+  if installed {
+    let _ = db.exec("PRAGMA busy_timeout = " + VAULT_READER_RUNTIME_BUSY_TIMEOUT_MS.to_string())
+  }
   let _ = ready.send(installed)
   let state = VaultReader::new()
   let dispatch = fn(first : Option[String]) -> Unit {

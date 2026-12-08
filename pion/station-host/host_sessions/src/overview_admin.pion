@@ -234,7 +234,7 @@ fn build_overview_fields(
     ])),
     // (runtimes turned off on this station, config.json `disabledRuntimes`; its managers change it: PUT /runtimes)
     ("disabledRuntimes", disabled_runtimes_view(cfg)),
-    ("automaticDecisions", automatic_decisions_view(w, db, data, viewer)),
+    ("automaticDecisions", overview_decisions_view_cached(w, db, data, viewer)),
     ("mesh", base_codec::json_obj([
       ("state", base_codec::json_str("running")),
       ("workspaceId", base_codec::json_str(ws_id)),
@@ -246,7 +246,7 @@ fn build_overview_fields(
       None => base_codec::json_obj([("via", base_codec::json_str("mesh"))])
     }),
     ("updates", base_codec::json_arr(updates_arr)),
-    ("processes", base_codec::json_arr([])),
+    ("processes", overview_processes_view(w, db, data)),
     // (the Slack people of the viewer this host knows, identities table; the apps they made waiting for a connect and the Slack
     // workspaces they make apps in, slack/index.ts `slackOverview`; their Feishu scans, feishu/module.ts)
     ("slackUsers", {
@@ -307,9 +307,15 @@ fn build_overview_fields(
   ]
   // (what the station says of itself to the scheduler, config.json `scheduling`, only where it is set; its home
   // workspace's managers change it: PUT /scheduling/station)
-  match station_scheduling_of(cfg) {
+  match host_upkeep::station_scheduling_of(cfg) {
     Obj(sched) => overview.push(("scheduling", base_codec::json_obj([("station", base_codec::json_obj(sched)), ("canEdit", base_codec::json_bool(match viewer { Some(v) => sched_station_editor(v); None => true }))])))
     _ => ()
+  }
+  // (the viewer's workspace's scheduling policy in force: its new chats by automatic assignment are asked of it, though
+  // no station took itself on the allowlist: scheduling_place.pion)
+  match viewer {
+    Some(v) => if sched_in_force(db, v.workspace) { overview.push(("schedulingEnforced", base_codec::json_bool(true))) }
+    None => ()
   }
   let can_request_permission = match viewer { Some(v) => !v.read_only(); None => true }
   OverviewBuild::Ready(finalize_overview_json(overview, connects, elevation, manages, owner.assets, can_request_permission=can_request_permission))

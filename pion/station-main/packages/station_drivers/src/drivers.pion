@@ -50,6 +50,12 @@ pub fn claude_silent_subagents_matcher() -> String {
   station_common::join_strings(out, "|")
 }
 
+/// The station's MCP tools an external user's chat may call (host_sessions plugin_external.pion), as Claude Code names
+/// them.
+pub let NO_LOCAL_TOOLS_ALLOWED : Array[String] = ["mcp__stillfail__chat_post", "mcp__stillfail__chat_state", "mcp__stillfail__chat_history", "mcp__stillfail__chat_leave"]
+
+pub let NO_LOCAL_TOOLS_REFUSAL : String = "external plugin chats require a runtime that runs without local shell or file tools (claude)"
+
 pub fn build_claude_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String] {
   if !is_local_mcp_url(opts.mcp_url) {
     return Err("claude: mcp_url must be a local loopback address")
@@ -88,13 +94,15 @@ pub fn build_claude_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, Strin
     Some(m) => Some(m)
     None => opts.profile.model
   }
-  let tui = !opts.text_only && opts.tui
+  // (`bare`: no tool of this machine, nor its hooks or settings: a text-only call, or an external user's chat)
+  let bare = opts.text_only || opts.no_local_tools
+  let tui = !bare && opts.tui
   let args : Array[String] = if tui {
     []
   } else {
     ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages"]
   }
-  if !opts.text_only {
+  if !bare {
     args.push("--dangerously-skip-permissions")
   }
   if opt_str_is_some(opts.resume) {
@@ -129,15 +137,21 @@ pub fn build_claude_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, Strin
   }
   args.push("--mcp-config")
   args.push(mcp_config_str)
-  if opts.text_only {
+  if bare {
     args.push("--strict-mcp-config")
     args.push("--tools")
     args.push("")
     args.push("--setting-sources")
     args.push("")
-    args.push("--no-session-persistence")
+    if opts.text_only {
+      args.push("--no-session-persistence")
+    }
     args.push("--disable-slash-commands")
     args.push("--no-chrome")
+  }
+  if opts.no_local_tools && !opts.text_only {
+    args.push("--allowedTools")
+    args.push(station_common::join_strings(NO_LOCAL_TOOLS_ALLOWED, ","))
   }
   if ours {
     args.push("--disallowedTools")
@@ -189,7 +203,7 @@ pub fn build_claude_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, Strin
     ]
     settings_entries.push(("skillOverrides", base_codec::json_obj(skill_overrides)))
   }
-  if !opts.text_only {
+  if !bare {
     settings_entries.push(("disableAllHooks", base_codec::json_bool(false)))
     let hook_entries : Array[(String, base_codec::Json)] = []
     if ours {
@@ -272,7 +286,7 @@ pub fn build_claude_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, Strin
     Some(dir) => env = env_set(env, "CLAUDE_CODE_TMPDIR", dir)
     None => ()
   }
-  if !opts.text_only && opts.is_root {
+  if !bare && opts.is_root {
     env = env_set(env, "IS_SANDBOX", "1")
   }
   env = env_set(env, MCP_TOKEN_VAR, opts.mcp_token)
@@ -327,8 +341,9 @@ pub fn build_claude_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, Strin
     patch_yaml: None,
     opening_meta_json: opening_meta,
     rules_dir: None,
-    silent_subagents_enabled: !opts.text_only,
+    silent_subagents_enabled: !bare,
     pty_mode: tui,
+    no_local_tools: opts.no_local_tools,
   })
 }
 
@@ -502,6 +517,7 @@ pub fn build_codex_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String
     rules_dir: None,
     silent_subagents_enabled: false,
     pty_mode: false,
+    no_local_tools: false,
   })
 }
 
@@ -858,6 +874,7 @@ pub fn build_agy_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String] 
     rules_dir: None,
     silent_subagents_enabled: false,
     pty_mode: false,
+    no_local_tools: false,
   })
 }
 
@@ -936,6 +953,7 @@ pub fn build_cursor_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, Strin
     rules_dir: Some(rules_plan.dir),
     silent_subagents_enabled: false,
     pty_mode: false,
+    no_local_tools: false,
   })
 }
 
@@ -1060,6 +1078,7 @@ pub fn build_copilot_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, Stri
     rules_dir: None,
     silent_subagents_enabled: true,
     pty_mode: false,
+    no_local_tools: false,
   })
 }
 
@@ -1253,6 +1272,7 @@ pub fn build_pi_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String] {
     rules_dir: None,
     silent_subagents_enabled: false,
     pty_mode: false,
+    no_local_tools: false,
   })
 }
 
@@ -1487,6 +1507,7 @@ pub fn build_dsh_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String] 
     rules_dir: None,
     silent_subagents_enabled: false,
     pty_mode: false,
+    no_local_tools: false,
   })
 }
 
@@ -1581,6 +1602,7 @@ pub fn build_devin_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String
     rules_dir: Some(rules_plan.dir),
     silent_subagents_enabled: false,
     pty_mode: false,
+    no_local_tools: false,
   })
 }
 
@@ -1679,6 +1701,7 @@ pub fn build_grok_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String]
     rules_dir: None,
     silent_subagents_enabled: false,
     pty_mode: false,
+    no_local_tools: false,
   })
 }
 
@@ -1846,11 +1869,16 @@ pub fn build_hermes_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, Strin
     rules_dir: None,
     silent_subagents_enabled: false,
     pty_mode: false,
+    no_local_tools: false,
   })
 }
 
 /// Unified dispatcher across all 11 concrete runtime kinds (+ shared ACP layer).
 pub fn build_driver_launch(runtime : RuntimeKind, opts : OpenOptions) -> Result[DriverLaunchSpec, String] {
+  // (an external user's chat runs only where no shell or file tool can be turned off for certain: Claude Code)
+  if opts.no_local_tools && runtime != RuntimeKind::Claude {
+    return Err(NO_LOCAL_TOOLS_REFUSAL)
+  }
   match runtime {
     RuntimeKind::Claude => build_claude_launch(opts)
     RuntimeKind::Codex => build_codex_launch(opts)

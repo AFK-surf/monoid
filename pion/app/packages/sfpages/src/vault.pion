@@ -85,7 +85,11 @@ pub fn vault_node(v : view::View, core : settings::Core, here : () -> settings::
   // by its key, told only as that one changes: View::keyed_by)
   let vaults_by = v.keyed_by(fn() { settings::items(shown.get(), "vaults") }, vault_id)
   let named_by = vault_named_by(v, view)
-  sf::page_node(v, fn() { sf::t("web-pages.vault.title") }, on_back=on_back, frame=frame, said?=said, width?=width, tips?=tips, lead=fn() { sf::t("web-pages.vault.lead") }, fn() { keys.get() }, fn(b, key) {
+  sf::page_node(v, fn() { sf::t("web-pages.vault.title") }, on_back=on_back, frame=frame, said?=said, width?=width, tips?=tips, lead=fn() { sf::t("web-pages.vault.lead") }, fn() {
+    // (the vault decides of the person's own lock: its stations read while it shows)
+    lock_live(core, ws())
+    keys.get()
+  }, fn(b, key) {
     if vault_first_node(b, core, here, view, named_by, key, fn(s, quiet, sample) {
       let sample_by = s.keyed_by(fn() { settings::items(sample, "vaults") }, vault_id)
       s.each(fn() { vault_library_keys(sample) }, fn(k) { k }, fn(sb, k) {
@@ -286,7 +290,7 @@ fn vault_library_block(b : view::View, core : settings::Core, here : () -> setti
           l.each(fn() { by_id.keys() }, fn(id) { id }, fn(card, id) {
             let id = id.untracked()
             let row = fn() { by_id.get(id) }
-            vault_request_node(card, core, ws, row)
+            vault_request_node(card, core, here, v, row)
           }, loc="src/sfpages/vault.pion@stillfail")
         }, loc="src/sfpages/vault.pion@stillfail")
         |> ignore
@@ -495,17 +499,20 @@ fn vault_request_asked(rv : Option[codec::Json]) -> settings::Asked {
 ///|
 /// A request waiting on the viewer (`row`, as the core lists it now) in `card`: its card, as in its chat (the settings'
 /// vault_request_node), and a way to its chat after its buttons where it has one.
-fn vault_request_node(card : view::View, core : settings::Core, ws : () -> String, row : () -> Option[codec::Json]) -> Unit {
+fn vault_request_node(card : view::View, core : settings::Core, here : () -> settings::Here, v : () -> Option[codec::Json], row : () -> Option[codec::Json]) -> Unit {
+  let ws = fn() { here().workspace }
   let asked = signals::computed(fn(_) { vault_request_asked(row()) }, loc="src/sfpages/vault.pion@stillfail")
   settings::vault_request_node(card, core, ws, fn() { settings::text(row(), "id") }, fn() { asked.get() }, extra=fn(f) {
     f.show(fn() { settings::text(row(), "station") != "" }, fn(s) {
       sf::button_node(s, fn() { sf::t("web-pages.vault.openChat") }, fn() {
         let rv = signals::untracked(row)
         (core.open_chat)(signals::untracked(ws) + "/" + settings::text(rv, "station"), settings::text(rv, "session"), "")
-      }, tone=.Ghost, loc="src/sfpages/vault.pion@stillfail")
+      }, tone=.Ghost, card_words=true, loc="src/sfpages/vault.pion@stillfail")
       |> ignore
     }, loc="src/sfpages/vault.pion@stillfail")
-  }, bitwarden_enabled=fn() { ui::platform() != 4 && (sfbase::passwords_plugin_enabled.v)() })
+  }, extra_shown=fn() { settings::text(row(), "station") != "" }, bitwarden_enabled=fn() { ui::platform() != 4 && (sfbase::passwords_plugin_enabled.v)() }, on_set_up=fn() {
+    vault_setup_confirm(core, signals::untracked(here), signals::untracked(v), create_only=false)
+  })
 }
 
 ///|
@@ -569,9 +576,15 @@ fn vault_kept_node(b : view::View, core : settings::Core, here : () -> settings:
       sf::link_row_node(lc, fn() { sf::t("web-pages.vault.lockCodeTitle") }, fn() {
         let code = settings::text(signals::untracked(v), "thisLockCode")
         if code != "" {
-          ui::clipboard_set(code)
-          ui::haptic(.KeyboardTap)
-          (core.say)(sf::t("web-pages.vault.lockCodeCopied"))
+          // (said copied only where the system took it, else that it could not be)
+          ui::clipboard_set_then(code, fn(ok : Bool) {
+            if ok {
+              ui::haptic(.KeyboardTap)
+              (core.say)(sf::t("web-pages.vault.lockCodeCopied"))
+            } else {
+              (core.say)(sf::t("common.copyFailed"))
+            }
+          })
         }
       }, note=fn() { sf::t("web-pages.vault.lockCodeNote") }, value=fn() { settings::text(v(), "thisLockCode") }, chevron=false, loc="src/sfpages/vault.pion@stillfail")
     }, loc="src/sfpages/vault.pion@stillfail")
@@ -1257,7 +1270,10 @@ pub fn vault_items_node(v : view::View, core : settings::Core, here : () -> sett
         k.at_moment(k.logic_at(), add, loc="src/sfpages/vault.pion@stillfail") |> ignore
       }
     }, loc="src/sfpages/vault.pion@stillfail")
-  }, fn() { blocks.get() }, fn(b, key) {
+  }, fn() {
+    lock_live(core, ws())
+    blocks.get()
+  }, fn(b, key) {
     if vault_first_node(b, core, here, view, named_by, key, fn(s, quiet, sample) {
       vault_all_node(s, quiet, ws, fn() { sample }, tips)
     }) {

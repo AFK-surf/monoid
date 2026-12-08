@@ -2,11 +2,14 @@
 // Observable diskFree / is_disk_low error handling and idempotent cloud state serialization (no-op write suppression).
 
 import "base_codec"
+import "host_devices"
 import "host_shim"
 import "js_json"
 import "parse_acp"
 import "station_cloud"
 import "station_ops"
+import "station_replica"
+import "station_sessions_host"
 import "station_sys"
 
 test "parity(platform-cloud-disk-main-thread): disk_free/is_disk_low error handling and idempotent cloud state check" {
@@ -63,4 +66,118 @@ test "parity(plan): ACP plan update extracts checklist items and ignores missing
     Err(_) => panic("parse raw_empty")
   }
   debug_assert(parse_acp::plan_of(Some(raw_empty)).is_none(), "missing entries returns None")
+}
+
+// Mirrors `station/test/permissions.test.ts:260-265, 317-365` (`grant_report`, `member_permission_response`, `format_agent_permission_outcome` in `permissions_tool.pion`).
+test "parity(permissions): grant_report, member HTTP 200/400/409/503 responses, and agent_result wording" {
+  let drivable = match base_codec::json_parse(
+    "{\"capture\":true,\"control\":true,\"files\":{\"all\":\"unknown\",\"documents\":\"granted\",\"desktop\":\"unknown\",\"downloads\":\"denied\",\"removable\":\"unknown\",\"network\":\"unknown\"},\"asking\":true,\"asked\":[\"desktop\"]}",
+  ) {
+    Ok(v) => v
+    Err(e) => panic(e)
+  }
+  let rep = grant_report(drivable)
+  debug_assert(rep.contains("- capture (Screen Recording): granted"), "capture granted: " + rep)
+  debug_assert(rep.contains("- control (Accessibility): granted"), "control granted")
+  debug_assert(rep.contains("- documents (Documents folder): granted"), "documents granted")
+  debug_assert(rep.contains("- desktop (Desktop folder): not granted; its window is up on the Mac now"), "desktop asking")
+  debug_assert(rep.contains("- downloads (Downloads folder): refused before"), "downloads denied")
+  debug_assert(rep.contains("The screen can be seen and driven"), "screen drivable")
+
+  let not_drivable = match base_codec::json_parse("{\"capture\":true,\"control\":false,\"files\":{},\"asking\":false,\"asked\":[]}") {
+    Ok(v) => v
+    Err(e) => panic(e)
+  }
+  let rep2 = grant_report(not_drivable)
+  debug_assert(rep2.contains("The screen cannot be seen and driven: a person grants at the Mac itself."), "screen not drivable: " + rep2)
+
+  // member_permission_response: 200 ok, 400 unknown, 409 noDisk (zh exact wording), 503 noHelper.
+  let words_zh = host_upkeep::Words::{ lang: station_ops::lang_of(Some("zh")), product: station_ops::stillfail_product() }
+  let r200 = member_permission_response(Ok(host_connects::HelperGrantOutcome::{ window: "up", status: drivable }), words_zh)
+  debug_assert(r200.status == 200 && r200.body.contains("\"window\":\"up\"") && r200.body.contains("\"screen\":true"), "200 ok: " + r200.body)
+  let r400 = member_permission_response(Err("station.permissions.unknown"), words_zh)
+  debug_assert(r400.status == 400, "400 unknown")
+  let r409 = member_permission_response(Err("station.permissions.noDisk"), words_zh)
+  debug_assert(r409.status == 409 && r409.body.contains("该 Mac 未连接外接磁盘，请连接后再申请"), "409 noDisk zh: " + r409.body)
+  let r503 = member_permission_response(Err("station.permissions.noHelper"), words_zh)
+  debug_assert(r503.status == 503, "503 noHelper")
+
+  // format_agent_permission_outcome: drivable with link, drivable without pages, non-drivable, closed, granted.
+  let link = "https://still.fail/w/W/s/S/screen/desktop"
+  let a_remote = match format_agent_permission_outcome("desktop", host_connects::HelperGrantOutcome::{ window: "up", status: drivable }, link) { Ok(s) => s; Err(e) => panic(e) }
+  debug_assert(a_remote.contains("post " + link + " on a line of its own (it shows as the screen's card) with chat_post kind=need_human"), "remote link wording: " + a_remote)
+  let a_nopages = match format_agent_permission_outcome("desktop", host_connects::HelperGrantOutcome::{ window: "up", status: drivable }, "") { Ok(s) => s; Err(e) => panic(e) }
+  debug_assert(a_nopages.contains("this control plane has no pages") && a_nopages.contains("Their app's station page shows the grants as they change."), "no pages wording: " + a_nopages)
+  let a_local = match format_agent_permission_outcome("control", host_connects::HelperGrantOutcome::{ window: "up", status: not_drivable }, link) { Ok(s) => s; Err(e) => panic(e) }
+  debug_assert(a_local.contains("has to do it at the Mac itself: post chat_post kind=need_human asking them to go to ") && !a_local.contains("/screen/desktop") && a_local.contains("Their app's station page shows the grants as they change."), "non-drivable wording: " + a_local)
+  let a_closed = match format_agent_permission_outcome("desktop", host_connects::HelperGrantOutcome::{ window: "closed", status: drivable }, link) { Ok(s) => s; Err(e) => panic(e) }
+  debug_assert(a_closed.contains("shown less than 3 minutes ago"), "closed wording: " + a_closed)
+  let a_granted = match format_agent_permission_outcome("documents", host_connects::HelperGrantOutcome::{ window: "granted", status: drivable }, link) { Ok(s) => s; Err(e) => panic(e) }
+  debug_assert(a_granted.contains("Documents folder is granted already."), "granted wording: " + a_granted)
+}
+
+// Mirrors `station/test/platform.test.ts:69-107, 117-129, 303-310` and `platform-cloud-disk-main-thread.test.ts:73-81`:
+// - Unix & Windows path join (Rust Path::join), rooted, within, key, is_drive_path, OS detection
+// - portable_name & portable_component (Unicode, Windows reserved names, collision-free fallback)
+// - monoid.vm cmdline whole-word token detection
+// - live os_proc_cwd(self) matches getcwd()
+test "parity(platform): path rules, portable names, monoid.vm cmdline, and live process cwd" {
+  // 1) platform_path_join (Unix & Windows, unnormalized Rust Path::join semantics).
+  debug_assert(station_ops::platform_path_join(false, "/a/b", "c") == "/a/b/c", "unix join")
+  debug_assert(station_ops::platform_path_join(false, "/a/b/", "c") == "/a/b/c", "unix trailing slash")
+  debug_assert(station_ops::platform_path_join(false, "/a", "/c") == "/c", "unix absolute rhs")
+  debug_assert(station_ops::platform_path_join(false, "", "c") == "c", "unix empty base")
+  debug_assert(station_ops::platform_path_join(true, "C:\\a", "c") == "C:\\a\\c", "win join")
+  debug_assert(station_ops::platform_path_join(true, "C:\\a\\", "c") == "C:\\a\\c", "win trailing sep")
+  debug_assert(station_ops::platform_path_join(true, "C:\\a", "D:\\c") == "D:\\c", "win absolute rhs")
+  debug_assert(station_ops::platform_path_join(true, "C:\\a", "b/../c") == "C:\\a\\b/../c", "win unnormalized")
+
+  // 2) platform_path_rooted.
+  debug_assert(station_ops::platform_path_rooted(false, "/etc/passwd") && station_ops::platform_path_rooted(true, "/etc/passwd"), "leading slash rooted")
+  for p in ["a/b", "a\\b", "a:b"] {
+    debug_assert(!station_ops::platform_path_rooted(false, p), "unix relative: " + p)
+  }
+  for p in ["C:\\x", "C:x", "\\\\server\\share\\x", "file:stream"] {
+    debug_assert(station_ops::platform_path_rooted(true, p), "win rooted: " + p)
+  }
+  debug_assert(!station_ops::platform_path_rooted(true, "a\\b"), "win relative")
+
+  // 3) platform_path_within, platform_path_key, platform_path_is_drive_path.
+  debug_assert(station_ops::platform_path_within(true, station_ops::platform_path_key(true, "C:\\W\\S\\a"), station_ops::platform_path_key(true, "c:\\w\\s")), "win case-insensitive within")
+  debug_assert(!station_ops::platform_path_within(false, "/w/sx", "/w/s"), "unix prefix collision rejected")
+  debug_assert(!station_ops::platform_path_within(true, "C:\\w\\sx\\a", "C:\\w\\s"), "win prefix collision rejected")
+  debug_assert(!station_ops::platform_path_within(true, "D:\\w\\s\\a", "C:\\w\\s"), "win cross-drive rejected")
+  debug_assert(station_ops::platform_path_is_drive_path(true, "C:\\Users\\a\\x.png") && station_ops::platform_path_is_drive_path(true, "c:/x"), "win drive path")
+  debug_assert(!station_ops::platform_path_is_drive_path(false, "C:\\Users\\a\\x.png"), "unix not drive path")
+  debug_assert(!station_ops::platform_path_is_drive_path(true, "C:x"), "drive-relative not drive path")
+
+  // 4) portable_name & portable_component.
+  for name in ["测试", "ember", "a b", "v1.2", "con-notes"] {
+    debug_assert(station_replica::portable_name(name), "valid portable_name: " + name)
+  }
+  let mut long_name = ""
+  for _ in 0..<256 { long_name = long_name + "x" }
+  for bad in ["", ".hidden", "..", "a/b", "a\\b", "a:b", "what?", "trailing.", "trailing ", "CON", "nul.txt", "com1", long_name] {
+    debug_assert(!station_replica::portable_name(bad), "invalid portable_name: " + bad)
+  }
+  debug_assert(station_sessions_host::portable_component("构建") == "构建", "unicode portable_component preserved")
+  let x = station_sessions_host::portable_component("a:b")
+  let y = station_sessions_host::portable_component("a?b")
+  debug_assert(station_replica::portable_name(x) && station_replica::portable_name(y) && x != y, "sanitized portable components distinct and valid")
+
+  // 5) monoid.vm cmdline whole-word token check.
+  debug_assert(station_ops::has_monoid_vm_cmdline_token("memory_hotplug.memmap_on_memory=1 console=hvc0 monoid.vm=station psi=1"), "monoid.vm=station matched")
+  debug_assert(!station_ops::has_monoid_vm_cmdline_token("xmonoid.vm=station"), "prefix-glued token rejected")
+  debug_assert(!station_ops::has_monoid_vm_cmdline_token(""), "empty cmdline rejected")
+
+  // 6) Live process cwd matches current working directory on non-Windows.
+  if station_sys::os_name() != "win32" {
+    let my_pid = host_shim::pid()
+    let got_cwd = match host_devices::os_proc_cwd(my_pid) {
+      Ok(c) => c
+      Err(e) => panic("os_proc_cwd(self) failed: " + e)
+    }
+    let exp_cwd = station_sys::getcwd().unwrap_or("")
+    debug_assert(got_cwd != "" && got_cwd == exp_cwd, "os_proc_cwd(self) must match getcwd(): " + got_cwd + " vs " + exp_cwd)
+  }
 }

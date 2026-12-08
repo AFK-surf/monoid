@@ -13,8 +13,8 @@ import "view"
 /// opens a menu of 一 and 二 beside itself, lined up at its end, and words beside it saying whether that is open (摆着,
 /// 收着: presented_from, bound); the presenters drawn over it.
 fn mfn_tester(down : signals::Signal[Double], opener : signals::Ref[Option[view::View]]) -> ui::Tester {
-  set_words(fn(key, _) { key })
   let t = ui::Tester::new(fn(_c) { }, w=1200.0, h=800.0, platform=0, loc="src/controls/menu_from_node_wbtest.mbt:11:11-11:70@ui")
+  set_words(fn(key, _) { key })
   t.check_looks(false)
   ui::set_view_app(fn(root) {
     ui::set_tree_theme(ui_theme_now)

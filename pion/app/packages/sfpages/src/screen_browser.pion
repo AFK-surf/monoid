@@ -20,7 +20,8 @@ import "view"
 // woken.
 //
 // With keyboard and mouse, a browser's keys: ⌘L (Ctrl+L) the address bar, ⌘T a new tab (when allowed), ⌘W this one
-// closed (when closable), ⌘[ ⌘] back and forward, ⌘R again (screen_view's screen_keys_in).
+// closed (when closable), ⌘[ ⌘] back and forward, ⌘⇧[ ⌘⇧] (⌃⇧Tab ⌃Tab) the tab before and after, ⌘R again
+// (screen_view's screen_keys_in).
 
 ///|
 /// Whether the viewer shows the browser's bar: a tab of the station's browser (driven or watch-only, so the bar stays
@@ -302,6 +303,9 @@ fn browser_tools_node(row : view::View, pg : ScreenPage, narrow~ : () -> Bool) -
     (s.src.call)("screen.openUrl", codec::Json::Object(p), screen_act(sf::t("web-pages.screen.goUrlWhat")))
   }, fn() { sf::t("web-pages.screen.addressHint") }, fn() { browser_act(s, "screen.back", sf::t("web-pages.screen.backWhat")) }, fn() { browser_act(s, "screen.forward", sf::t("web-pages.screen.forwardWhat")) }, fn() { browser_act(s, "screen.reload", sf::t("web-pages.screen.reloadWhat")) }, can_back=can_drive, can_forward=can_drive, can_reload=can_drive, editable=can_drive, keys_shown=fn() { !narrow() }, placeholder=fn() { sf::t("web-pages.screen.addressHint") }, tips=pg.tips, framed=true, loc="src/sfpages/screen_browser.pion@stillfail")
   bar.grow(.Is(1.0), loc="src/sfpages/screen_browser.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/screen_browser.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/screen_browser.pion@stillfail") |> ignore
+  // (its address written in, as a new tab's is at once: the keys aside from the screen's (browser_key's), its tabs'
+  // ⌘⇧[ ⌘⇧] ⌃⇧Tab ⌃Tab and ⌘T still the browser's, before the field's own)
+  bar.on_key_first(fn(k) { field.focused() && browser_field_key(s, u, u.close_page, k.code, k.mods) }) |> ignore
   // asked to take the keys (⌘L, a new tab), here as it is made or as it is asked
   bar.reacts(fn() { u.address_asked.get() }, fn(n) {
     if n > u.address_done {
@@ -457,8 +461,7 @@ fn tabs_node(v : view::View, s : ScreenSess, u : ScreenUi, done : () -> Unit, cl
         sf::panel_row_node(ub, fn() { sf::t("web-pages.remote.copyUrl") }, fn() {
           let url = address_shown(s)
           if url != "" {
-            ui::clipboard_set(url)
-            sfbase::toast_later(sf::t("web-pages.remote.urlCopied"))
+            sfbase::copy_then(url, fn() { sfbase::toast_later(sf::t("web-pages.remote.urlCopied")) })
           }
           done()
         }, icon=fn() { "copy" }, loc="src/sfpages/screen_browser.pion@stillfail")
@@ -504,8 +507,7 @@ fn send_url_to_open_chat(src : sfbase::Source, url : String) -> Unit {
     }
     i -= 1
   }
-  ui::clipboard_set(url)
-  sfbase::toast_later(sf::t("web-pages.remote.urlCopied"))
+  sfbase::copy_then(url, fn() { sfbase::toast_later(sf::t("web-pages.remote.urlCopied")) })
 }
 
 ///|
@@ -579,13 +581,18 @@ fn browser_act(s : ScreenSess, call : String, what : String) -> Unit {
 }
 
 ///|
-/// A browser's own keys (⌘ or Ctrl with L, T, W, R, [ and ]) on a tab of the station's browser: what they do here, at
-/// their key-down; true where `code` is one of them (its keys not sent to the page).
+/// A browser's own keys (⌘ or Ctrl with L, T, W, R, [ and ]; with ⇧ [ and ] and ⌃Tab a step between its tabs) on a
+/// tab of the station's browser: what they do here, at their key-down; true where `code` is one of them (its keys not sent to the page).
 fn browser_key(s : ScreenSess, u : ScreenUi, code : String, mods : Int, down : Bool) -> Bool {
   if !browser_shown(s) || (mods & (mod_meta | mod_ctrl)) == 0 || (mods & mod_alt) != 0 {
     return false
   }
+  let shift = (mods & mod_shift) != 0
+  // (⌘⇧[ ⌘⇧] and ⌃Tab ⌃⇧Tab: a step between its tabs, as the app's own browser's and the Remote workbench's; ⌘[ ⌘]
+  // without ⇧ back and on in the tab's own history)
   let act : Option[String] = match code {
+    "BracketLeft" | "BracketRight" if shift => Some(if code == "BracketLeft" { "TabBack" } else { "TabNext" })
+    "Tab" if (mods & mod_ctrl) != 0 && (mods & mod_meta) == 0 => Some(if shift { "TabBack" } else { "TabNext" })
     "KeyL" | "KeyR" | "BracketLeft" | "BracketRight" if settings::flag(s.state, "openUrl") => Some(code)
     "KeyT" if view_tabs(s).1 => Some(code)
     "KeyW" if collections::arr_iter(view_tabs(s).0).any(fn(t) { t.current && t.close is Some(_) }) => Some(code)
@@ -603,6 +610,55 @@ fn browser_key(s : ScreenSess, u : ScreenUi, code : String, mods : Int, down : B
 }
 
 ///|
+/// A key of the app's (`code`, `mods`: @ui's) with the address bar written in: ⌘⇧[ ⌘⇧] (Ctrl elsewhere) and ⌃⇧Tab
+/// ⌃Tab the tab before or after, ⌘T a new tab where one can be opened, as browser_key has them; `close` what closes
+/// the viewer with its last. Whether one took it.
+fn browser_field_key(s : ScreenSess, u : ScreenUi, close : () -> Unit, code : Int, mods : Int) -> Bool {
+  let m = if ui::keys_system() == 0 { ui::mod_cmd } else { ui::mod_ctrl }
+  let shift = ui::mod_shift_key
+  let by = if mods == (m | shift) && (code == ui::key_of_char('[') || code == ui::key_of_char('{')) {
+    -1
+  } else if mods == (m | shift) && (code == ui::key_of_char(']') || code == ui::key_of_char('}')) {
+    1
+  } else if code == ui::key_tab && mods == (ui::mod_ctrl | shift) {
+    -1
+  } else if code == ui::key_tab && mods == ui::mod_ctrl {
+    1
+  } else {
+    0
+  }
+  if by != 0 {
+    match browser_tab_step(s, by) {
+      Some(act) => {
+        tab_do(s, u, act, close)
+        return true
+      }
+      Option::None => return false
+    }
+  }
+  if code == ui::key_of_char('t') && mods == m && view_tabs(s).1 {
+    tab_do(s, u, .Add, close)
+    return true
+  }
+  false
+}
+
+///|
+/// The tab `by` steps from the one shown among the view's tabs (browser_key's ⌘⇧[ ⌘⇧], ⌃Tab ⌃⇧Tab), round at their
+/// ends: what pressing it does, none where it is the only one.
+fn browser_tab_step(s : ScreenSess, by : Int) -> Option[TabAct] {
+  let tabs = view_tabs(s).0
+  guard tabs.length() > 1 else { return Option::None }
+  let mut at = 0
+  for i, t in tabs {
+    if t.current {
+      at = i
+    }
+  }
+  Some(tabs[(at + by + tabs.length()) % tabs.length()].press)
+}
+
+///|
 /// What a browser's key (browser_key's) does.
 fn browser_key_do(s : ScreenSess, u : ScreenUi, code : String) -> Unit {
   match code {
@@ -612,6 +668,11 @@ fn browser_key_do(s : ScreenSess, u : ScreenUi, code : String) -> Unit {
     "BracketRight" => browser_act(s, "screen.forward", sf::t("web-pages.screen.forwardWhat"))
     "KeyT" => tab_do(s, u, .Add, u.close_page)
     "KeyW" => tab_do(s, u, .Close(s.screen), u.close_page)
+    "TabNext" | "TabBack" =>
+    match browser_tab_step(s, if code == "TabNext" { 1 } else { -1 }) {
+      Some(act) => tab_do(s, u, act, u.close_page)
+      Option::None => ()
+    }
     _ => ()
   }
 }
