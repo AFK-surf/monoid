@@ -1406,23 +1406,29 @@ int hc_watch_wait_readable(int ifd, int timeout_ms) {
       end.tv_nsec -= 1000000000L;
     }
   }
+  int wait_ms = timeout_ms;
   for (;;) {
-    int wait_ms = timeout_ms;
-    if (has_deadline) {
-      struct timespec now;
-      clock_gettime(CLOCK_MONOTONIC, &now);
-      long long rem = (long long)(end.tv_sec - now.tv_sec) * 1000LL +
-                      (long long)(end.tv_nsec - now.tv_nsec) / 1000000LL;
-      if (rem <= 0) return 0;
-      wait_ms = rem > 2147483647LL ? 2147483647 : (int)rem;
-    }
     struct pollfd pfd;
     pfd.fd = ifd;
     pfd.events = POLLIN;
     pfd.revents = 0;
     int r = poll(&pfd, 1, wait_ms);
     if (r < 0) {
-      if (errno == EINTR) continue;
+      if (errno == EINTR) {
+        if (has_deadline) {
+          struct timespec now;
+          clock_gettime(CLOCK_MONOTONIC, &now);
+          long long rem_ns = (long long)(end.tv_sec - now.tv_sec) * 1000000000LL +
+                             (long long)(end.tv_nsec - now.tv_nsec);
+          if (rem_ns <= 0) {
+            wait_ms = 0;
+          } else {
+            long long rem_ms = (rem_ns + 999999LL) / 1000000LL;
+            wait_ms = rem_ms > 2147483647LL ? 2147483647 : (int)rem_ms;
+          }
+        }
+        continue;
+      }
       return -1;
     }
     if (r == 0) return 0;
