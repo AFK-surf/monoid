@@ -216,6 +216,18 @@ fn write_archive(w : World,t : host_runtime::CancelToken,data : String,ws : Stri
   if !fs_mkdir_p(w,ws) { return Err("restore the workspace from workspace.retiring") }
   if upkeep_copy_mode(retiring.as_cstr(),ws.as_cstr()) != 0 { return Err("cannot copy workspace mode") }
   if upkeep_sync(room.as_cstr()) != 0 { return Err("cannot sync the new workspace") }
-  remove_tree_under_root_cancellable(w,t,trusted_root,retiring,600000)?
-  Ok(())
+  match remove_tree_under_root_cancellable(w,t,trusted_root,retiring,600000) {
+    Ok(_) => Ok(())
+    Err(e) => {
+      if host_runtime::cancelled(t) { return Err(e) }
+      if stat(retiring).kind != 0 && is_busy_fs_error(e) { return Err("busy: cannot remove workspace.retiring: " + e) }
+      Err(e)
+    }
+  }
+}
+
+fn is_busy_fs_error(e : String) -> Bool {
+  e.contains("EBUSY") || e.contains("EPERM") || e.contains("EACCES") ||
+  e.contains("busy:") || e.contains("Device or resource busy") ||
+  e.contains("Permission denied") || e.contains("Operation not permitted")
 }

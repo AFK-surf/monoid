@@ -96,7 +96,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     }
     spawn(outer, fn() -> Unit { watch.run(w, data, stop, shutdown_started=shutdown_started) })
     let (count,grace) = warm_policy(w,data)
-    let rooms = RoomUses::new()
+    let rooms = RoomUses::new(pack_control=match upkeep { Some(u) => Some(u.pack_control); None => None })
     let group_bridge = host_connects::GroupBridge::new()
     let group_shell = host_connects::GroupShellTransport::new()
     let group_router = GroupShellRouter::new()

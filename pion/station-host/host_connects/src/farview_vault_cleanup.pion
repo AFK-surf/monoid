@@ -82,7 +82,7 @@ fn BrowserManager::strip_farview_profile(self : BrowserManager, w : World, child
   let nonce = station_sys::random_hex(12)?
   let id = ".clean-"+nonce
   let temp = chat+"/tabs/"+id
-  if !station_sys::mkdir_exclusive(temp) { return Err("could not open a private Farview cleanup tab") }
+  if !station_sys::mkdir_p(chat+"/tabs") || !station_sys::mkdir_exclusive(temp) { return Err("could not open a private Farview cleanup tab") }
   let stop = host_runtime::CancelToken::new()
   let exited = AtomicInt::new(0)
   let done : Channel[Bool] = Channel::new(1)

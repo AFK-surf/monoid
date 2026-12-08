@@ -52,6 +52,7 @@ pub struct UpkeepHandle {
   pub state_lock : Mutex[Int]
   pub started_ms : Int64
   pub archive_cursor : Mutex[(Int64, String, String, String)]
+  pub pack_control : ColdPackControl
 }
 
 let UPKEEP_STARTUP_BUSY_TIMEOUT_MS : Int = 5000
@@ -125,14 +126,14 @@ fn UpkeepHandle::serve(self : UpkeepHandle,w : World,cfg : UpkeepConfig,ready : 
 }
 
 // Periodic upkeep patrol loop; `step_ms` sets the poll interval (default 60s, configurable for tests).
-fn patrol(w : World,t : host_runtime::CancelToken,config : UpkeepConfig,p : Patrol,quota : WorkspaceWatch,state_lock : Mutex[Int],ready : Channel[Result[Unit,String]],step_ms : Int = 60000) -> Unit {
+fn patrol(w : World,t : host_runtime::CancelToken,config : UpkeepConfig,p : Patrol,quota : WorkspaceWatch,state_lock : Mutex[Int],pack_control : ColdPackControl,ready : Channel[Result[Unit,String]],step_ms : Int = 60000) -> Unit {
   let db = match sql_db::Db::attach(config.database, wait_ms=UPKEEP_STARTUP_BUSY_TIMEOUT_MS) { Ok(db) => db; Err(e) => { let _ = ready.send(Err("upkeep patrol: " + e.message)); return } }
   let _ = db.exec("PRAGMA busy_timeout = " + UPKEEP_RUNTIME_BUSY_TIMEOUT_MS.to_string())
   let opened : Result[host_runtime::Reactor[Int],String] = host_runtime::Reactor::open(w,t)
   let poll = match opened {
     Ok(r) => r; Err(e) => { db.close(); let _ = ready.send(Err(e)); return }
   }
-  let cadence = ArchiveCadence::new(clock_now_ms(w))
+  let cadence = ArchiveCadence::new(clock_now_ms(w), pack_control=Some(pack_control))
   let forewarn = Forewarn::new()
   let _ = ready.send(Ok(()))
   while !host_runtime::cancelled(t) {
@@ -202,7 +203,8 @@ fn daily_upkeep(w : World,t : host_runtime::CancelToken,db : sql_db::Db,data : S
 // stop closes bounded inputs, interrupts OS waits and lets the scope join.
 // `patrol_step_ms` sets the patrol poll interval (default 60s, configurable for tests).
 pub fn UpkeepHandle::start(w : World,s : Scope,cfg : UpkeepConfig,patrol_step_ms : Int = 60000) -> Result[UpkeepHandle,String] {
-  let h = UpkeepHandle::{database:cfg.database,input:Channel::new(32),token:host_runtime::CancelToken::new(),memory:MemoryWatch::new(),limits:WorkspaceWatch::new(cfg.data),state_lock:Mutex::new(0),started_ms:clock_now_ms(w),archive_cursor:Mutex::new((0L,"","",""))}
+  let started_ms = clock_now_ms(w)
+  let h = UpkeepHandle::{database:cfg.database,input:Channel::new(32),token:host_runtime::CancelToken::new(),memory:MemoryWatch::new(),limits:WorkspaceWatch::new(cfg.data),state_lock:Mutex::new(0),started_ms,archive_cursor:Mutex::new((0L,"","","")),pack_control:ColdPackControl::new()}
   let ready : Channel[Result[Unit,String]] = Channel::new(1)
   let service = UpkeepConfig::{database:cfg.database,data:cfg.data,routes:cfg.routes,patrol:None}
   let inspection = UpkeepConfig::{database:cfg.database,data:cfg.data,routes:None,patrol:None}
@@ -210,7 +212,7 @@ pub fn UpkeepHandle::start(w : World,s : Scope,cfg : UpkeepConfig,patrol_step_ms
   ready.recv().unwrap_or(Err("upkeep failed to start"))?
   match cfg.patrol {
     Some(p) => {
-      spawn(s,fn() -> Unit { patrol(w,h.token,move inspection,move p,h.limits,h.state_lock,ready,step_ms=patrol_step_ms) })
+      spawn(s,fn() -> Unit { patrol(w,h.token,move inspection,move p,h.limits,h.state_lock,h.pack_control,ready,step_ms=patrol_step_ms) })
       match ready.recv().unwrap_or(Err("patrol failed to start")) { Ok(_) => (); Err(e) => { h.stop(); return Err(e) } }
     }
     None => ()
@@ -219,6 +221,10 @@ pub fn UpkeepHandle::start(w : World,s : Scope,cfg : UpkeepConfig,patrol_step_ms
     match h.memory.run(w,h.token) { Err(e) => io_eprintln(w,e); Ok(_) => () }
   })
   Ok(h)
+}
+
+pub fn UpkeepHandle::cancel_pack(self : UpkeepHandle, key : String) -> Bool {
+  self.pack_control.cancel_pack(key)
 }
 
 pub fn UpkeepHandle::start_colab_patrol(self : UpkeepHandle, w : World, s : Scope, data : String, cp : ColabPatrol) -> Result[Unit, String] {
