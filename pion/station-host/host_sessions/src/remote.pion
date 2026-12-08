@@ -429,6 +429,9 @@ fn Remoting::serve(self : Remoting, w : World, s : Scope, engine : SessionEngine
     req.answer(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("ok", base_codec::json_bool(true))]), None)))
     return
   }
+  if !is_rig_ws && handle_rig_delegate_peer_rpc(self.db, self.devices, waits, home_workspace(w, self.data).unwrap_or(""), req, request) {
+    return
+  }
   if req.method().starts_with("rig.") {
     handle_rig_rpc_request(self.devices, req)
     return

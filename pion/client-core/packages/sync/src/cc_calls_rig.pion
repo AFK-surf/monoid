@@ -803,10 +803,11 @@ fn ClientCore::call_rig(self : ClientCore, id : Int64, name : String, params : b
       }
       let now = self.rig_now()
       let secs = tsecs.to_int64()
+      let grant_station = if text("station").length() > 0 { text("station") } else { sid }
       let fields : Array[(String, base_codec::Json)] = [
         ("ws", base_codec::json_str(ws)),
         ("rig", base_codec::json_str(rig)),
-        ("station", base_codec::json_str(sid)),
+        ("station", base_codec::json_str(grant_station)),
         ("session", base_codec::json_str(text("session"))),
         ("chat", base_codec::json_str(text("chat"))),
         ("request", base_codec::json_str(request)),
