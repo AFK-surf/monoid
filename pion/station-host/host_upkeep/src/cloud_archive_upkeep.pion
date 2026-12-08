@@ -251,10 +251,10 @@ fn CloudArchive::recover_receipts_inner(self : CloudArchive, db : sql_db::Db) ->
     let client = self.client_of(t)
     let target_scope = station_replica::cloud_target_scope(t)
     for ws in wss {
-      // The newest archive of each conversation over every origin of this target and workspace (a station it took the
-      // place of later sealed one again: that one, never the older), written only where it holds what the conversation
-      // kept of itself and the target has no fresh receipt of it yet.
-      let found : Map[String, station_store::CloudReceipt] = Map::new()
+      // Every archive of each conversation over every origin of this target and workspace; of those that hold what the
+      // conversation kept of itself here, the newest (a station it took the place of later sealed one again: that one),
+      // written only where the target has no fresh receipt of it yet.
+      let found : Map[String, Array[station_store::CloudReceipt]] = Map::new()
       let searched_now : Array[String] = []
       for origin in origins {
         (self.cfg.yield_asks)()
@@ -274,12 +274,17 @@ fn CloudArchive::recover_receipts_inner(self : CloudArchive, db : sql_db::Db) ->
         }
       }
       for ckey in found.keys() {
-        let rec = found[ckey]
         let conv = match station_store::cloud_conversation(db, ckey) { Ok(c) => c; Err(_) => continue }
         if !conv.evicted { continue }
         // (only an archive that holds what the conversation kept of itself here: its last entry and letter, how far it
-        // was archived; an older one, sealed before it went on, is no archive of it)
-        if !station_store::receipt_fresh(rec, conv) { continue }
+        // was archived; an older one, sealed before it went on, is no archive of it, and a newer one by a clock ahead
+        // that does not hold it stands in front of none that does)
+        let mut best : Option[station_store::CloudReceipt] = None
+        for c in found[ckey] {
+          if !station_store::receipt_fresh(c, conv) { continue }
+          match best { Some(b) if b.uploaded_at >= c.uploaded_at => (); _ => best = Some(c) }
+        }
+        let rec = match best { Some(r) => r; None => continue }
         let existing = match station_store::cloud_receipts(db, ckey) { Ok(rs) => rs; Err(_) => continue }
         let mut held = false
         for e in existing { if e.target_id == t.id && station_store::receipt_fresh(e, conv) { held = true } }
@@ -300,8 +305,8 @@ fn CloudArchive::recover_receipts_inner(self : CloudArchive, db : sql_db::Db) ->
   Ok(recovered)
 }
 
-/// The manifests `origin` sealed into target `t` for workspace `ws`, each read and checked, the newest of a
-/// conversation kept in `found`, at most `CLOUD_RECOVER_MOST` read a listing page at a time. Ok(true): listed whole;
+/// The manifests `origin` sealed into target `t` for workspace `ws`, each read and checked, every one of a conversation
+/// kept in `found`, at most `CLOUD_RECOVER_MOST` read a listing page at a time. Ok(true): listed whole;
 /// Ok(false): the station is stopping; an error: the listing was not reached (a manifest not read or not opening is
 /// passed over, said).
 fn CloudArchive::recover_origin(
@@ -312,7 +317,7 @@ fn CloudArchive::recover_origin(
   ws : String,
   origin : String,
   now : Int64,
-  found : Map[String, station_store::CloudReceipt],
+  found : Map[String, Array[station_store::CloudReceipt]],
 ) -> Result[Bool, String] {
   let conv_prefix = station_replica::cloud_archive_base(key_bytes, t.prefix, ws, origin) + "/conv/"
   let suffix = "/manifest.json.enc"
@@ -344,9 +349,8 @@ fn CloudArchive::recover_origin(
       if ckey == "" { continue }
       let m = match station_replica::parse_cloud_manifest(plain.to_string(), ckey, archive_id) { Ok(m) => m; Err(_) => continue }
       if m.ws != ws { continue }
-      match found.get(ckey) { Some(prev) if prev.uploaded_at >= m.sealed_at => continue; _ => () }
-      found.set(
-        ckey,
+      if !found.contains(ckey) { found.set(ckey, []) }
+      found[ckey].push(
         station_store::CloudReceipt::{
           conversation_key: ckey,
           target_id: t.id,

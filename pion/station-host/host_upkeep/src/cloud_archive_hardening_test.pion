@@ -217,3 +217,25 @@ test "cloud hardening: one manifest not read holds up no other receipt, and an a
   rig2.db.close()
   ca_cleanup(rig2.root)
 }
+
+test "cloud hardening: a newer archive by a clock ahead that lacks what is kept stands in front of no older one that holds it" {
+  // (sealed first by a station whose clock ran ahead, the conversation then went on and was sealed and let go by one
+  // whose clock is right: restored knowing both, the right one's archive is found though the other's says it is newer)
+  let rig = CaRig::new()
+  let _ = rig.add_archived("s1", 1L, 1000L, "rt-4")
+  rig.now_ref[0] = 1000L + 30L * CLOUD_DAY_MS
+  match rig.cloud(origin="st-ahead").seal(rig.db, "s1", "r2") { Ok(_) => (); Err(e) => panic(e) }
+  cb_run(rig.db, "INSERT INTO entries (thread, n, kind, ts, author_kind, author, text, at) VALUES (1, 3, 'message', 'm3-s1', 'person', 'lin@example.com', 'more', 3)")
+  rig.now_ref[0] = 1000L + 2L * CLOUD_DAY_MS
+  let right = rig.cloud(origin="st-right")
+  match right.seal(rig.db, "s1", "r2") { Ok(_) => (); Err(e) => panic(e) }
+  match right.evict_now(rig.db, "s1") { Ok(v) => debug_assert(v, "let go"); Err(e) => panic(e) }
+  cb_run(rig.db, "DELETE FROM cloud_archives")
+  match rig.cloud(origin="st-third", formerly=["st-ahead", "st-right"]).recover_receipts(rig.db) {
+    Ok(n) => debug_assert(n == 1, "the archive that holds it found: " + n.to_string())
+    Err(e) => panic(e)
+  }
+  debug_assert(cb_count(rig.db, "SELECT COUNT(*) AS c FROM cloud_archives WHERE origin = 'st-right'") == 1, "the right clock's archive, not the newer-seeming one")
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
