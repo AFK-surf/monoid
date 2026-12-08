@@ -389,14 +389,22 @@ fn ClientCore::station_stream_opened(
       }
     }
   }
+  // (a vault whose keying anew no station took while it was away keyed anew now, whatever the read came to: `vault.ts`
+  // `rekeyOn`)
   if resumed && (store::get_workspace_pref(self.db, ws, "vault") is sql::SqlResult::Ok(Some(_))) {
     self.vault_backfill_asks(st, [])
     self.vault_backfill_joins(st, None)
     self.vault.opening_read.set(st, open_seq)
+    self.vault_rekey_gone_soon(ws)
     read_personal()
   } else {
     self.vault.opening_read.set(st, open_seq)
-    self.vault_read_station_k(st, false, read_personal)
+    self.vault_read_station_k(st, false, fn() -> Unit {
+      if self.account_epoch == open_epoch {
+        self.vault_rekey_gone_soon(ws)
+      }
+      read_personal()
+    })
   }
   self.passwords_station_opened(st, resumed=resumed)
   self.ws_settings_opened(st)

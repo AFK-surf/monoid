@@ -195,7 +195,7 @@ pub fn chat_find_open(r : sfbase::ChatRef) -> Unit {
 ///|
 /// ⌘⇧H: an agent's history in front, the panel closed; else the first agent's open, or the first agent's opened.
 fn history_toggle(src : sfbase::Source, r : sfbase::ChatRef, v : sfbase::ChatView) -> Unit {
-  let (tabs, front) = side_of(v)
+  let (tabs, front) = side_of(v, r)
   let agent = fn(t : String) { collections::arr_iter(v.agents).any(fn(a) { a.key == t }) }
   if agent(front) {
     side_change(src, r, "clear", Option::None)

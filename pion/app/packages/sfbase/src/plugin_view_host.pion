@@ -464,14 +464,14 @@ fn pv_open(v : PluginView, m : proto::Manifest, bytes : Bytes) -> Result[wasm_vm
   }
   let module = wasm_vm::compile(bytes, cfg)?
   let linker = wasm_vm::HostLinker::new()
-  for imp in module.imports {
+  for imp in module.imports() {
     // (audit_wasm let through `monoid` functions alone)
-    if imp.kind != wasm_vm::EXTERN_FUNC || imp.module != proto::HOST_MODULE {
-      return Err("import " + imp.module + "." + imp.name + " is not served")
+    let t = match imp.ty {
+      wasm_vm::ImportType::FuncImport(t) if imp.module == proto::HOST_MODULE => t
+      _ => return Err("import " + imp.module + "." + imp.name + " is not served")
     }
-    let t = module.types[imp.type_idx]
     let name = imp.name
-    linker.define_func(imp.module, name, t.params, t.results, fn(i : wasm_vm::WasmInstance, a : Array[Int64]) -> Result[Array[Int64], wasm_vm::WasmTrap] {
+    linker.define_func(imp.module, name, t.params(), t.results(), fn(i : wasm_vm::WasmInstance, a : Array[Int64]) -> Result[Array[Int64], wasm_vm::WasmTrap] {
       if !pv_charge(i, name, a) {
         return Err(pv_no_fuel())
       }

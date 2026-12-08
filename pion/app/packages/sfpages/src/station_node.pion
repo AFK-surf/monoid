@@ -818,8 +818,7 @@ fn station_diag_node(b : view::View, core : settings::Core, address : String, st
       sf::action_node(e, fn() { sf::t("web-pages.stations.diag.copy") }, fn() {
         let copied = settings::text(signals::untracked(diag), "copyText")
         if copied != "" {
-          ui::clipboard_set(copied)
-          sfbase::toast_later(sf::t("web-pages.stations.diag.copied"))
+          sfbase::copy_then(copied, fn() { sfbase::toast_later(sf::t("web-pages.stations.diag.copied")) })
         }
       }, icon="copy", loc="src/sfpages/station_node.pion@stillfail")
     }), fn(sec) {

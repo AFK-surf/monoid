@@ -611,7 +611,7 @@ fn deliver_pending_with(
   on_start_turn : (InputBatch, Map[String, base_codec::Json], String, base_codec::Json, Option[String], String, PendingInput, String) -> Result[Bool, String],
   now_ms : Int64,
 ) -> Result[Unit, String] {
-  let batches = deliver_pending_prepare(db, owner, on_legacy_prep)?
+  let batches = cap_order_batches(db, owner, deliver_pending_prepare(db, owner, on_legacy_prep)?)
   for batch in batches {
     let row = batch.session
     let key = text_column(row, "key")
@@ -706,7 +706,7 @@ fn preturn_prepare_turn(
   let cfg = match failover_disk_json(w_opt, owner.data + "/config.json") { Ok(c) => c; Err(_) => base_codec::json_obj([]) }
   let home = failover_home_ws(w_opt, owner.data)
   let (rt, prof_next) = maybe_failover_before_turn_with_config(w_opt, db, owner, cfg, home, now_ms, row, key, rt_in, prof_in, pinned)
-  let mut prof_id = prof_next
+  let mut prof_id = match cap_check_and_enqueue(w_opt, db, owner, cfg, home, row, key, rt, prof_next, pinned, now_ms) { Some(p) => p; None => return false }
   match w_opt {
     Some(w) => {
       // TOCTOU cap failover (`new-account-cap.test.ts:834`): if unpinned and capped, switch to another uncapped profile.

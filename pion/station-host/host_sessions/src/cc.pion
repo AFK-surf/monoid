@@ -83,10 +83,10 @@ fn cc_failed_notice(words : host_upkeep::Words, place : String, error : String) 
   } else {
     base_codec::json_str(place)
   }
-  let notice = base_codec::json_obj([
-    ("key", base_codec::json_str("station.cc.failed")),
-    ("args", base_codec::json_obj([("place", place_arg), ("error", base_codec::json_str(error))])),
-  ])
+  let notice = station_ops::notice_code(
+    "station.cc.failed",
+    args=[("place", place_arg), ("error", station_ops::notice_reason_of(error, None))],
+  )
   (note, notice)
 }
 

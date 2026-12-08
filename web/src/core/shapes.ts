@@ -2121,6 +2121,11 @@ export interface PrefsView {
 	/** The station each station's things were last chosen to move to on this device (its page of 迁移), by its address: that one's id. */
 	moveTo?: Record<string, string>;
 	/**
+	 * The built-in browser's store each account's pages keep their sign-ins in on this device, by account: a random
+	 * name of it (16 bytes in hex), made anew as the account signs out or its browser data is cleared. Never an address.
+	 */
+	webPartitions?: Record<string, string>;
+	/**
 	 * Where a secret an agent asks to keep was last chosen to go on this device (its card's Save to choice), by workspace:
 	 * a vault's id, or `bitwarden:` for the person's Bitwarden.
 	 */

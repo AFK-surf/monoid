@@ -183,6 +183,7 @@ fn host_sample_cached(
   plane_load : base_codec::Json,
   cache : host_upkeep::HostSampleCache,
   egress : host_upkeep::EgressLook,
+  info_wait_ms : Int64 = host_upkeep::INFO_WAIT_MS,
 ) -> base_codec::Json {
   if egress.start_if_due(now) {
     spawn_bg(fn() -> Unit { egress.run_started() })
@@ -197,7 +198,7 @@ fn host_sample_cached(
   // `plane.host_load()` is already populated off-thread by `run_host_load`; attach its live
   // `gpus` and `cpuBusy` directly so an early request before the first GPU/CPU probe never
   // negative-caches `null` for `SAMPLE_FRESH_MS` (10 s).
-  let info = attach_plane_cpu_busy(cache.await_info(info_step), plane_cpu_busy_share(plane_load))
+  let info = attach_plane_cpu_busy(cache.await_info(info_step, wait_ms=info_wait_ms), plane_cpu_busy_share(plane_load))
   let gpus = base_codec::json_get(plane_load, "gpus").unwrap_or(base_codec::json_null())
   host_upkeep::host_sample_attach(info, gpus, egress.now())
 }

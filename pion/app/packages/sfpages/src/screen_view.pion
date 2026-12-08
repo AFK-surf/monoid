@@ -1620,12 +1620,13 @@ fn screen_copies(s : ScreenSess) -> Unit {
           sfbase::toast_later(sf::t("android-misc.screen.copied"))
         }
       }
-      .CopiedText(t, _) => {
-        ui::clipboard_set(t, label=label)
+      .CopiedText(t, _) =>
+      // (said copied only where the system took it: clipboard_set_then puts it as clipboard_set does, without a label)
+      sfbase::copy_then(t, fn() {
         if !ui::copy_shown() {
           sfbase::toast_later(sf::t("android-misc.screen.copied"))
         }
-      }
+      })
       // only from a screen that says it carries pictures (a station from before them sends none)
       // only from a screen that says it carries pictures (a station from before them sends none)
       .CopiedPng(b) =>

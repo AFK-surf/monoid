@@ -41,6 +41,7 @@ fn hp_make_plane(
   store.reached = true
   let fl = FrontLink::new(root + "/front.sock", 99)
   let net = PeerTransport::{
+    ..PeerTransport::new(),
     endpoint: -1L,
     binding: 0L, bind_asked: 0L, bind_late: [],
     accepting: 0L,
@@ -483,15 +484,15 @@ test "parity(hub-sync): roster-becomes-current re-announce, two-station CAS memo
   let hub = HssHub::new()
   let mem_a = base_codec::json_obj([("body", base_codec::json_str("- /tmp shared.\n- ccvm small.\n"))])
   let mem_b = base_codec::json_obj([("body", base_codec::json_str("- /tmp shared.\n- UI screenshot.\n"))])
-  let _ = a.hub_state_put_tracked(ws, "memory", "MEMORY.md", mem_a, 2000L, 0L, None, expected_seq=Some(0L))
-  let _ = b.hub_state_put_tracked(ws, "memory", "MEMORY.md", mem_b, 2000L, 0L, None, expected_seq=Some(0L))
+  let _ = a.hub_state_put_tracked(ws, "memory", "MEMORY.md", mem_a, 2000L, 0L, HubPutConfirm::NoConfirm, expected_seq=Some(0L))
+  let _ = b.hub_state_put_tracked(ws, "memory", "MEMORY.md", mem_b, 2000L, 0L, HubPutConfirm::NoConfirm, expected_seq=Some(0L))
   hub.pump([a, b], 2000L, 2000L)
   let mem_key = ws + "\nmemory\nMEMORY.md"
   hp_must(a.hub.state.get(mem_key) == Some(1L), "A won CAS at seq 1")
   hp_must(b.hub.state.get(mem_key) == Some(1L), "B learned currentSeq=1 from state.put.err cas_mismatch")
   // B merges and retries with expectedSeq=1 -> succeeds at seq 2
   let merged = base_codec::json_obj([("body", base_codec::json_str("- /tmp shared.\n- ccvm small.\n- UI screenshot.\n"))])
-  let _ = b.hub_state_put_tracked(ws, "memory", "MEMORY.md", merged, 2010L, 0L, None, expected_seq=Some(1L))
+  let _ = b.hub_state_put_tracked(ws, "memory", "MEMORY.md", merged, 2010L, 0L, HubPutConfirm::NoConfirm, expected_seq=Some(1L))
   hub.pump([a, b], 2010L, 2010L)
   hp_must(a.hub.state.get(mem_key) == Some(2L) && b.hub.state.get(mem_key) == Some(2L), "both converged at seq 2 after CAS retry")
 

@@ -15,6 +15,26 @@ test("the installer braces every variable that words follow, so no shell takes a
   assert.match(script, /程序：\$\{app\}（/);
 });
 
+test("joining from a shell whose PATH lacks ~/.local/bin says how to run the command and prints the line to add, literally", () => {
+  const script = installScript("https://app.monoid.build", "stable", "en");
+  const block = /\n(if \[ -n "\$token" \] \|\| \[ -n "\$token_file" \]; then\n  case ":\$PATH:" in[\s\S]*?\nfi)\n/.exec(script)?.[1];
+  assert.ok(block, "the PATH hint's block");
+  const home = mkdtempSync(join(tmpdir(), "path-hint-"));
+  try {
+    // A PATH with a space in it, as a Mac's often has: none of it may end up in what the person is told to add.
+    const run = (path: string, shell: string) => spawnSync("/bin/sh", ["-c", `token=t token_file= os=Linux product=monoid HOME='${home}' SHELL='${shell}'\nPATH='${path}'\n${block}`], { encoding: "utf8" });
+    const said = run(`/usr/bin:/bin:${home}/my tools/bin`, "/bin/zsh");
+    assert.equal(said.status, 0, said.stderr);
+    const lines = said.stdout.split("\n");
+    assert.match(lines[0]!, new RegExp(`${home}/\\.local/bin isn't on this terminal's PATH yet.*run ${home}/\\.local/bin/monoid for now.*to ~/\\.zshrc`));
+    assert.equal(lines[1], `    echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc`);
+    assert.equal(run(`/usr/bin:/bin`, "/bin/bash").stdout.split("\n")[1], `    echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.bashrc`);
+    assert.equal(run(`/usr/bin:${home}/.local/bin:/bin`, "/bin/zsh").stdout, "", "nothing said where it is on PATH");
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
 test("without a token the installer only updates a station already in a workspace", () => {
   const script = installScript("https://ember.test");
   assert.match(script, /if \[ -z "\$token" \] && \[ -z "\$token_file" \] && \[ ! -f "\$cur\/mesh\/cloud.json" \]; then/);

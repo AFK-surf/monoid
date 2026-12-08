@@ -87,20 +87,20 @@ fn mcp_reply_is_error(body : String) -> Bool {
 struct TraceExportQueue {
   cap : Int
   queued : AtomicInt
-  tx : Channel[(String, Int64)]
+  tx : Channel[(String, Int, Int64)]
 }
 
 fn TraceExportQueue::new(cap : Int) -> TraceExportQueue {
   TraceExportQueue::{ cap, queued: AtomicInt::new(0), tx: Channel::new(cap + 1) }
 }
 
-fn TraceExportQueue::try_push(self : TraceExportQueue, spans_json : String, ts_ms : Int64) -> Bool {
+fn TraceExportQueue::try_push(self : TraceExportQueue, spans_json : String, count : Int, ts_ms : Int64) -> Bool {
   let prev = self.queued.fetch_add(1)
   if prev >= self.cap {
     let _ = self.queued.fetch_add(-1)
     return false
   }
-  if self.tx.send((spans_json, ts_ms)) {
+  if self.tx.send((spans_json, count, ts_ms)) {
     true
   } else {
     let _ = self.queued.fetch_add(-1)
@@ -108,7 +108,7 @@ fn TraceExportQueue::try_push(self : TraceExportQueue, spans_json : String, ts_m
   }
 }
 
-fn TraceExportQueue::recv(self : TraceExportQueue) -> Option[(String, Int64)] {
+fn TraceExportQueue::recv(self : TraceExportQueue) -> Option[(String, Int, Int64)] {
   match self.tx.recv() {
     None => None
     Some(v) => {
@@ -118,8 +118,65 @@ fn TraceExportQueue::recv(self : TraceExportQueue) -> Option[(String, Int64)] {
   }
 }
 
+fn TraceExportQueue::recv_timeout(self : TraceExportQueue, ms : Int64) -> Result[Option[(String, Int, Int64)], String] {
+  match self.tx.recv_timeout(ms) {
+    Ok(Some(v)) => {
+      let _ = self.queued.fetch_add(-1)
+      Ok(Some(v))
+    }
+    Ok(None) => Ok(None)
+    Err(_) => Err("timeout")
+  }
+}
+
 fn TraceExportQueue::close(self : TraceExportQueue) -> Unit {
   self.tx.close()
+}
+
+fn run_trace_export_loop(w : World, data : String, trace_tx : TraceExportQueue, stop : host_runtime::CancelToken) -> Unit {
+  let bg = host_mesh::Traces::new(
+    true,
+    wall_ms=fn() -> Int64 { clock_now_ms(w) },
+    on_drop=fn(d : host_mesh::TraceDropLog) -> Unit { io_eprintln(w, "WARN telemetry: traces dropped count=" + d.count.to_string() + " error=" + d.error) },
+  )
+  bg.export_to(fn(batch : Array[base_codec::Json]) -> Result[Unit, String] {
+    if host_runtime::cancelled(stop) { return Ok(()) }
+    host_mesh::post_cloud_traces_json(data, base_codec::json_stringify(base_codec::json_arr(batch)), "", clock_now_ms(w))
+  })
+  while !host_runtime::cancelled(stop) {
+    let wait_ms = bg.next_flush_delay_ms()
+    let next_item = if wait_ms >= 0L {
+      // timer: retry deferred trace batch at next 3s flush interval (traces.ts)
+      let cap = if wait_ms > 200L { 200L } else { wait_ms }
+      match trace_tx.recv_timeout(cap) {
+        Ok(None) => break
+        Ok(Some(v)) => Some(v)
+        Err(_) => {
+          if !host_runtime::cancelled(stop) { let _ = bg.flush_if_due() }
+          None
+        }
+      }
+    } else {
+      match trace_tx.recv() {
+        None => break
+        Some(v) => Some(v)
+      }
+    }
+    if host_runtime::cancelled(stop) { break }
+    match next_item {
+      None => ()
+      Some((spans_json, _, _)) => {
+        match base_codec::json_parse(spans_json) {
+          Ok(Arr(items)) => {
+            for item in items { bg.push_span(item) }
+            if bg.spans.length() > 0 && !host_runtime::cancelled(stop) { bg.flush() }
+          }
+          _ => ()
+        }
+      }
+    }
+  }
+  bg.close()
 }
 
 fn drain_mcp_traces(traces : host_mesh::Traces, obs : host_http::TraceObserver) -> Unit {

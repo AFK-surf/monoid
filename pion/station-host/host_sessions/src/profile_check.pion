@@ -469,7 +469,13 @@ fn check_profile_into(w : World, stop : host_runtime::CancelToken, data : String
 
   if kind == "opencode-go" {
     let base = opencode_origin(w)
-    let use_key = if is_login { maybe_renew_console_before_check(w, stop, data, field(profile, "id"), home, raw_key) } else { raw_key }
+    let use_key = if is_login {
+      match maybe_renew_console_before_check(w, stop, data, field(profile, "id"), home, raw_key) {
+        Ok(k) => k
+        Err(ConsoleRenewErr::Refused(_, _, code)) => return check_result(w, "login", station_ops::notice_words(words.lang, code), None, None)
+        Err(ConsoleRenewErr::Transient(_)) => raw_key
+      }
+    } else { raw_key }
     return check_opencode_go_core(clock_now_ms(w), base, use_key, is_login, words, live_http)
   }
 

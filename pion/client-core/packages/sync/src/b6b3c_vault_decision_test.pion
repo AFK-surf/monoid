@@ -923,3 +923,43 @@ test "vault B6b-3c: the existing chat cards show setup, item limits and the loca
     vt_must(vj_text(ask, "answer") == "elsewhere", "each web card points to the app")
   }
 }
+
+test "vault B6b-3c: an existing unkeyed personal vault with setUp=false reports noKey for save requests, never setUp" {
+  let rt = effect::Runtime::new()
+  let st = VtStation::new()
+  let owner = vt_core(rt, "b6b3c-unsetup-owner", st, VtHost::new())
+  let phone_host = VtHost::new()
+  phone_host.secure_set_error = Some("no_device_lock")
+  let phone = vt_core(rt, "b6b3c-unsetup-phone", st, phone_host, phone=true, box_ready=false)
+  st.boxes.clear()
+  st.boxes.push(vt_cert(lw_keys(), 100))
+  let _ = vt_topic(owner, 1, "vaults", "")
+  let _ = rt.run_ready()
+  let id = vt_made(owner, st)
+  // Phone cannot seal a box key yet (`setUp == false`) while holding the existing unkeyed personal vault.
+  phone.station_memory_told(vt_addr(), "vault", vk_station_vault(st, id))
+  let sealed_save = b6b3c_request("r_unsetup_sealed", "", "i_unsetup_1", [
+    ("save", base_codec::json_obj([("kind", base_codec::json_str("login")), ("name", base_codec::json_str("Router")), ("username", base_codec::json_str("root")), ("modes", base_codec::json_arr([base_codec::json_str("ssh")])), ("hosts", base_codec::json_arr([]))])),
+    ("sealed", base_codec::json_arr([base_codec::json_obj([("device", base_codec::json_str(owner.device_id)), ("box", base_codec::json_str(vt_box_pub())), ("secret", base_codec::json_str("sealed-to-owner"))])])),
+  ])
+  let typed_save = b6b3c_request("r_unsetup_typed", "", "i_unsetup_2", [
+    ("save", base_codec::json_obj([("kind", base_codec::json_str("token")), ("name", base_codec::json_str("API")), ("modes", base_codec::json_arr([base_codec::json_str("env")])), ("hosts", base_codec::json_arr([])), ("typed", base_codec::json_bool(true))])),
+  ])
+  for req in [sealed_save, typed_save] {
+    st.requests.push(req)
+    phone.station_memory_told(vt_addr(), "vault-request", req)
+  }
+  let view = match phone.vaults_view(LW_WS) {
+    Ok(v) => v
+    Err(e) => panic("vaults_view failed: " + e.message)
+  }
+  vt_must(vj_true(view, "canSign") && !vj_true(view, "setUp"), "phone is on the lock without a box cert: " + base_codec::json_stringify(view))
+  let vrows = vj_arr(base_codec::json_get(view, "vaults"))
+  vt_must(vrows.length() == 1 && !vj_true(vrows[0], "keyed"), "phone sees the unkeyed personal vault")
+  let reqs = vj_arr(base_codec::json_get(view, "requests"))
+  vt_must(reqs.length() == 2 && vj_true(reqs[0], "noKey") && vj_true(reqs[1], "noKey"), "both save rows report noKey: " + base_codec::json_stringify(view))
+  for rid in ["r_unsetup_sealed", "r_unsetup_typed", "r_unsetup_unsynced"] {
+    let ans = phone.vault_ask_answer(LW_WS, rid, true, false, None)
+    vt_must(vj_text(ans, "answer") == "noKey", "ask answer for " + rid + " must be noKey: " + base_codec::json_stringify(ans))
+  }
+}

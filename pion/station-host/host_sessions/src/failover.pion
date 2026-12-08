@@ -442,7 +442,7 @@ fn maybe_failover_before_turn_with_config(
           row.set("profile", base_codec::json_str(next_p.id))
           row.set("runtime_session_id", base_codec::json_null())
           match owner.warm.get(key) { Some(r) => host_runtime::cancel(r.stop); None => () }
-          owner.borrow.release_slot(key)
+          owner.borrow.release_slot(key); if station_drivers::billed_per_use(next_p) { cloud_notify_billed_fallback_for(w_opt, db, cfg, owner, key, ws, rt, prof_id, next_rt, next_p, now_ms) }
           told_session(owner, key)
           (next_rt, next_p.id)
         }

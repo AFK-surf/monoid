@@ -65,8 +65,8 @@ fn farview_line(link : SocketStream) -> Result[Option[String],String] {
   }
 }
 
-fn farview_frame(w : World, link : SocketStream, format : String, note : (base_codec::Json) -> Unit) -> Result[(Bytes,Int),String] {
-  let ask = base_codec::json_obj([input_word("format",format),input_int("quality",82)])
+fn farview_frame(w : World, link : SocketStream, format : String, quality : Int, note : (base_codec::Json) -> Unit) -> Result[(Bytes,Int),String] {
+  let ask = base_codec::json_obj([input_word("format",format),input_int("quality",quality)])
   farview_send(w,link,"frame",ask)?
   let deadline = clock_monotonic_us()+5000000L
   let mut count = -1
@@ -111,7 +111,7 @@ fn farview_input(w : World, link : SocketStream, doc : base_codec::Json, size : 
   farview_send(w,link,t,base_codec::json_obj(fields))
 }
 
-fn farview_capture(w : World, source : BrowserViewOpen, id : String, doc : base_codec::Json, fit : Option[BrowserViewFit], use : (ScreenCapture) -> Result[Unit,String]) -> Result[Unit,String] {
+fn farview_capture(w : World, source : BrowserViewOpen, id : String, doc : base_codec::Json, fit : Option[BrowserViewFit], use : (ScreenCapture) -> Result[Unit,String], h264 : Bool = false) -> Result[Unit,String] {
   let fd = tcp_connect(w,"127.0.0.1",source.frame_port)
   if fd < 0 { return Err("Farview's frame port could not be opened") }
   let opened : Result[host_runtime::Reactor[Int],String] = host_runtime::Reactor::open(w,source.stop)
@@ -127,7 +127,7 @@ fn farview_capture(w : World, source : BrowserViewOpen, id : String, doc : base_
         let bound = if x < y { x } else { y }
         let scale = if bound < 1.0 { bound } else { 1.0 }
         let size = fit.unwrap_or(BrowserViewFit::{width:1280,height:800,scale})
-        farview_capture_view(w,link,source,id,size,station_common::json_bool_field(doc,"peek").unwrap_or(false),wake,use)
+        farview_capture_view(w,link,source,id,size,station_common::json_bool_field(doc,"peek").unwrap_or(false),if h264 { 88 } else { 82 },wake,use)
       } else { Err("Farview's frame port could not be watched") }
       if wake >= 0 { host_runtime::unsubscribe(w,source.stop,wake) }
       reactor.close(w)
@@ -139,7 +139,7 @@ fn farview_capture(w : World, source : BrowserViewOpen, id : String, doc : base_
   result
 }
 
-fn farview_capture_view(w : World, link : SocketStream, source : BrowserViewOpen, id : String, size : BrowserViewFit, peek : Bool, wake : Int, use : (ScreenCapture) -> Result[Unit,String]) -> Result[Unit,String] {
+fn farview_capture_view(w : World, link : SocketStream, source : BrowserViewOpen, id : String, size : BrowserViewFit, peek : Bool, quality : Int, wake : Int, use : (ScreenCapture) -> Result[Unit,String]) -> Result[Unit,String] {
   if !peek { farview_send(w,link,"size",base_codec::json_obj([input_int("width",size.width),input_int("height",size.height),input_num("scale",size.scale)]))? }
   let width = (size.width.to_double()*size.scale+0.5).to_int()
   let height = (size.height.to_double()*size.scale+0.5).to_int()
@@ -169,10 +169,10 @@ fn farview_capture_view(w : World, link : SocketStream, source : BrowserViewOpen
       if pending_seq <= sent_seq && !force { return Ok(None) }
     }
     let requested = pending_seq
-    let (native,native_seq) = if supports_jpeg { farview_frame(w,link,"jpeg",note)? } else { (Bytes::new(0),0) }
+    let (native,native_seq) = if supports_jpeg { farview_frame(w,link,"jpeg",quality,note)? } else { (Bytes::new(0),0) }
     // Some pinned Linux releases answer a JPEG request with an empty body but serve PNG.
     if native.length() == 0 { supports_jpeg = false }
-    let (input,frame_seq) = if supports_jpeg { (native,native_seq) } else { farview_frame(w,link,"png",note)? }
+    let (input,frame_seq) = if supports_jpeg { (native,native_seq) } else { farview_frame(w,link,"png",quality,note)? }
     let jpeg = if supports_jpeg { input } else { host_native::image_jpeg_fit(input,width,height,wake)? }
     sent_seq = if frame_seq > requested { frame_seq } else { requested }
     match base_codec::media_facts_bytes(jpeg) {

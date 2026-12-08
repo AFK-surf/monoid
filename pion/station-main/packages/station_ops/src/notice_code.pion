@@ -224,6 +224,15 @@ pub fn notice_quote(said : String) -> String {
   utf16_cut(said, NOTICE_MAX_TEXT)
 }
 
+/// An error as a code's reason (Node `ops/notice-code.ts` `reasonOf`): a `Said`'s own valid code,
+/// else its words quoted to at most 4,000 UTF-16 units.
+pub fn notice_reason_of(message : String, code : Option[base_codec::Json]) -> base_codec::Json {
+  match code {
+    Some(c) if valid_code(c) => c
+    _ => base_codec::json_str(notice_quote(message))
+  }
+}
+
 /// A code's arguments as `tr` takes them: nested codes worded first, lists joined with `station.list.separator`.
 pub fn notice_args(lang : Lang, args : base_codec::Json) -> Array[(String, String)] {
   let out : Array[(String, String)] = []

@@ -124,64 +124,6 @@ pub fn AcceptLoop::on_served(self : AcceptLoop, conn_id : Int64) -> Option[Close
   }
 }
 
-// ── Zero-payload packet storm detector (mirrors `station/src/mesh/storms.ts`) ──
-
-pub struct TrafficSample {
-  pub rx_packets : Int64
-  pub tx_packets : Int64
-  pub rx_bytes : Int64
-  pub tx_bytes : Int64
-}
-
-struct StormEntry {
-  mut last : TrafficSample
-  mut strikes : Int
-}
-
-pub struct StormTracker {
-  pub packet_threshold : Int64
-  pub strikes_limit : Int
-  mut entries : Map[Int64, StormEntry]
-}
-
-pub fn StormTracker::new(
-  packet_threshold : Int64 = 2000.to_int64(),
-  strikes_limit : Int = 2,
-) -> StormTracker {
-  StormTracker::{
-    packet_threshold: packet_threshold,
-    strikes_limit: strikes_limit,
-    entries: Map::new(),
-  }
-}
-
-pub fn StormTracker::watch(self : StormTracker, conn_id : Int64, initial : TrafficSample) -> Unit {
-  self.entries.set(conn_id, StormEntry::{ last: initial, strikes: 0 })
-}
-
-pub fn StormTracker::forget(self : StormTracker, conn_id : Int64) -> Unit {
-  self.entries.remove(conn_id)
-}
-
-/// Record a new sample for `conn_id`. Returns `true` if the connection should be closed as a storm.
-pub fn StormTracker::sample(self : StormTracker, conn_id : Int64, now : TrafficSample) -> Bool {
-  match self.entries.get(conn_id) {
-    None => false
-    Some(e) => {
-      let dp = (now.rx_packets - e.last.rx_packets) + (now.tx_packets - e.last.tx_packets)
-      let db = (now.rx_bytes - e.last.rx_bytes) + (now.tx_bytes - e.last.tx_bytes)
-      e.last = now
-      if dp >= self.packet_threshold && db == 0.to_int64() {
-        e.strikes = e.strikes + 1
-        e.strikes >= self.strikes_limit
-      } else {
-        e.strikes = 0
-        false
-      }
-    }
-  }
-}
-
 // ── A minute of connection looks summed (mirrors `station/src/mesh/storms.ts` `KeepaliveMinute`) ──
 //
 // Observation only: the packets of each kind on every connection looked at (in `KEEPALIVE_KINDS` order), the
