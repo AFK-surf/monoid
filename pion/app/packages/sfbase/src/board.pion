@@ -356,6 +356,7 @@ fn board_drafts_put(
   shown : Array[BoardDraft],
   changed? : Array[BoardDraft],
   remove? : Array[String],
+  on_saved? : () -> Unit,
   on_failed? : (String) -> Unit,
 ) -> Unit {
   let here : BoardHere = BoardHere::{ drafts: shown, seen: Option::None }
@@ -381,7 +382,13 @@ fn board_drafts_put(
   (src.call)("board.drafts", codec::Json::Object(params), fn(r) {
     match r {
       // (what the core made of it shown from its next value on)
-      Ok(_) => here.seen = Some(signals::untracked(fn() { board_drafts_told(src, ws) }))
+      Ok(_) => {
+        here.seen = Some(signals::untracked(fn() { board_drafts_told(src, ws) }))
+        match on_saved {
+          Some(f) => f()
+          None => ()
+        }
+      }
       // (refused: what it keeps shown again, and notify caller so user text can be restored)
       Err(e) => {
         if collections::ordered_map_get_mapkey(board_drafts_here, ws) is Some(now) && physical_equal(now, here) {
@@ -509,7 +516,7 @@ pub fn board_file_key(ws : String, id : String) -> String {
 
 ///|
 /// A line written down in 待派发 of workspace `ws`, to run on `station`: its key, None where nothing was written.
-pub fn board_draft_add(src : Source, ws : String, title : String, station : String, station_name : String, id? : String, files? : Array[BoardFile], on_failed? : (String) -> Unit) -> Option[String] {
+pub fn board_draft_add(src : Source, ws : String, title : String, station : String, station_name : String, id? : String, files? : Array[BoardFile], on_saved? : () -> Unit, on_failed? : (String) -> Unit) -> Option[String] {
   let id = match id { Some(v) => v, None => "" }
   let files = match files { Some(v) => v, None => [] }
 
@@ -519,7 +526,7 @@ pub fn board_draft_add(src : Source, ws : String, title : String, station : Stri
   // (newest first, as the board's chats are: where it was written, at 待派发's top)
   let was = signals::untracked(fn() { board_drafts_kept(src, ws) })
   let added = BoardDraft::{ id: id, title: words, station: station, station_name: station_name, files: files }
-  board_drafts_put(src, ws, collections::arr_concat([added], was), changed=[added], on_failed?=on_failed)
+  board_drafts_put(src, ws, collections::arr_concat([added], was), changed=[added], on_saved?=on_saved, on_failed?=on_failed)
   Some(id)
 }
 

@@ -252,8 +252,8 @@ fn board_held_of(raw : base_codec::Json) -> BoardHeld {
 
 /// `#write`: kept whole, the `boardDrafts` topic told; one that could not be written down an error, the topic not told.
 fn ClientCore::board_write(self : ClientCore, ws : String, h : BoardHeld) -> Result[Unit, String] {
-  if self.db.is_non_durable() {
-    return Err("local account database is temporary")
+  if self.db.is_non_durable() || self.db.is_read_only() {
+    return Err("local account database is not writable")
   }
   let ds : Array[(String, base_codec::Json)] = []
   for d in h.drafts {
@@ -682,8 +682,8 @@ fn ClientCore::call_board_drafts(self : ClientCore, id : Int64, params : base_co
   let stored = fn(why : String) -> Option[protocol::CoreEvent] {
     Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: why }))
   }
-  if self.db.is_non_durable() {
-    return stored("local account database is temporary")
+  if self.db.is_non_durable() || self.db.is_read_only() {
+    return stored("local account database is not writable")
   }
   match self.board_take_kept(ws) {
     Ok(_) => ()

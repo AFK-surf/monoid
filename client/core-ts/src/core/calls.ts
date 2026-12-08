@@ -534,7 +534,11 @@ export function parseCall(name: string, params: unknown, bytes?: Uint8Array): Ca
   }
   if (name === "board.drafts") {
     const p = read(params, [["workspace", S, "req"]]);
-    const merge = get(params, "merge") === true;
+    const rawMerge = get(params, "merge");
+    if (rawMerge !== undefined && typeof rawMerge !== "boolean") {
+      throw CoreError.invalid(t("core-misc.params.invalid", { error: "merge" }));
+    }
+    const merge = rawMerge === true;
     const remove = get(params, "remove");
     return { kind: "boardDrafts", workspace: p.workspace as string, drafts: get(params, "drafts"), ...(merge ? { merge: true } : {}), ...(remove !== undefined ? { remove } : {}) };
   }

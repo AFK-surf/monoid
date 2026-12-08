@@ -247,6 +247,35 @@ test("board.drafts with merge: true preserves concurrently added drafts and remo
   assert.equal((heldOf(a.inner.data, WS).drafts["new:board-1"] as { gone?: boolean }).gone, true);
 });
 
+test("board.drafts rejects non-boolean merge without deleting existing drafts", async () => {
+  const host = new FakeHost();
+  const expires = host.nowMs() / 1000 + 3600;
+  host.store(STORAGE_KEY, [{ sub: "s1", email: "s1@example.com", name: "s1", picture: "", access: "acc-s1", refresh: "ref-s1", access_expires: expires }]);
+  host.onFetch((req) => {
+    if (req.url.endsWith("/v1/me")) {
+      return jsonResponse(200, { user: { sub: "s1", email: "s1@example.com" }, workspaces: [{ id: "ws1", name: "WS 1" }], invitations: [], relay_url: "https://relay.test" });
+    }
+    if (req.url.includes("/v1/workspaces/ws1")) {
+      return jsonResponse(200, { id: "ws1", name: "WS 1", members: [{ sub: "s1", email: "s1@example.com", role: "owner" }], stations: [{ id: "st1", name: "Station 1", online: true }] });
+    }
+    return jsonResponse(200, {});
+  });
+  const core = await Core.create(host, { clock: host.time.clock });
+  await run(core.inner.data.openAccount("s1"));
+  await run(core.inner.cloudSync.refreshAccount("s1"));
+  await host.settle();
+  const ui = core.connect();
+  core.receive(ui, { kind: "call", id: 6101, call: "board.drafts", params: { workspace: "ws1", merge: true, drafts: [{ id: "d1", title: "keep", station: "ws1/st1" }] } });
+  core.receive(ui, { kind: "call", id: 6102, call: "board.drafts", params: { workspace: "ws1", merge: "true", drafts: [] } });
+  await host.settle();
+  const replies = new Map(host.emitted.map((v) => v[1] as { id?: number; ok?: unknown; error?: { code?: string } }).filter((m) => typeof m?.id === "number").map((m) => [m.id!, m]));
+  assert.ok(replies.get(6101)?.ok, "initial add succeeded");
+  assert.equal(replies.get(6102)?.error?.code, "invalid_params", "non-boolean merge must be rejected");
+  const held = heldOf(core.inner.data, "ws1");
+  assert.equal((held.drafts["d1"] as { gone?: boolean })?.gone, undefined, "existing draft d1 preserved");
+  await core.close();
+});
+
 test("ephemeral memory fallback DB refuses board.drafts, newChat.create, and chat.send with sql_error", async () => {
   const host = new FakeHost();
   host.memoryDb = () => new NodeSql(new DatabaseSync(":memory:"));

@@ -15,7 +15,8 @@ test "board_draft_add sends merge=true and invokes on_failed when board.drafts i
   let calls : Array[(String, codec::Json, (Result[codec::Json, codec::Json]) -> Unit)] = []
   let src = made_source(call=fn(name, params, k) { calls.push((name, params, k)) })
   let failed_msg = [""]
-  let added = board_draft_add(src, "ws1", "my draft", "ws1/st1", "Studio", id="d-fail", on_failed=fn(m) { failed_msg[0] = m })
+  let saved_count = [0]
+  let added = board_draft_add(src, "ws1", "my draft", "ws1/st1", "Studio", id="d-fail", on_saved=fn() { saved_count[0] += 1 }, on_failed=fn(m) { failed_msg[0] = m })
   if added != Some("d-fail") {
     panic("expected draft id d-fail")
   }
@@ -29,10 +30,10 @@ test "board_draft_add sends merge=true and invokes on_failed when board.drafts i
   if !merge_ok {
     panic("board_draft_add must send merge=true")
   }
-  // Simulate core rejection (e.g. >4000 chars or storage error): rollback optimistic entry and invoke on_failed.
+  // Simulate core rejection (e.g. >4000 chars or storage error): rollback optimistic entry, invoke on_failed, never on_saved.
   (calls[0].2)(Err(codec::Json::Object(collections::ordered_map_from_array([("message", codec::Json::String("drafts: its words are too long"))]))))
-  if failed_msg[0] != "drafts: its words are too long" {
-    panic("expected on_failed message, got: " + failed_msg[0])
+  if failed_msg[0] != "drafts: its words are too long" || saved_count[0] != 0 {
+    panic("expected on_failed message and 0 on_saved, got: " + failed_msg[0])
   }
   if collections::ordered_map_get_mapkey(board_drafts_here, "ws1").is_some() {
     panic("optimistic board_drafts_here must be cleared on failure")

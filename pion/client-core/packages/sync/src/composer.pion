@@ -97,6 +97,7 @@ pub struct ComposerManager {
   mut seq : Int
   mut edits : Int
   mut telling : Bool
+  mut last_read_failed : Bool
   pub mut resolve_alias : (String, String) -> Option[(String, String)]
   pub mut kept_station_of : (String) -> String
   pub mut on_tell : (Array[String]) -> Unit
@@ -116,12 +117,19 @@ pub fn ComposerManager::new(db : sql::Sql) -> ComposerManager {
     seq: 1,
     edits: 0,
     telling: false,
+    last_read_failed: false,
     resolve_alias: fn(_st : String, _sess : String) -> Option[(String, String)] { None },
     kept_station_of: fn(_ws : String) -> String { "" },
     on_tell: fn(_keys : Array[String]) -> Unit {},
     sizes_of: fn(_id : String) -> Option[(Int, Int)] { None },
     retryable_of: fn(_id : String) -> Bool { false },
   }
+}
+
+pub fn ComposerManager::take_read_failed(self : ComposerManager) -> Bool {
+  let f = self.last_read_failed
+  self.last_read_failed = false
+  f
 }
 
 /// Switch backing SQLite handle atomically, discarding cached composer states from the prior DB.

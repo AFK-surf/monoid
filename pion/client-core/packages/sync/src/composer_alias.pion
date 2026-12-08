@@ -437,6 +437,7 @@ fn ComposerManager::forget_key(self : ComposerManager, key : String) -> Unit {
 /// `composer.ts` `#state(key)`: joins `[original, made]` aliases keeping the latest actual user edit
 /// (`edited`), falling back to persisted canonical `alias` draft on reload, and consolidating atomically in SQLite.
 fn ComposerManager::state_for(self : ComposerManager, raw_key : String) -> ComposerState {
+  self.last_read_failed = false
   let keys = self.alias_keys(raw_key)
   let key = keys[0]
   let before = self.states.get(key)
@@ -451,6 +452,8 @@ fn ComposerManager::state_for(self : ComposerManager, raw_key : String) -> Compo
         if cache_ok {
           self.states.set(key, s)
           self.touch_state_lru(key)
+        } else {
+          self.last_read_failed = true
         }
         return s
       }
@@ -467,9 +470,17 @@ fn ComposerManager::state_for(self : ComposerManager, raw_key : String) -> Compo
   }
   let saved_alias = self.kept_draft_read(alias)
   if saved_alias is DraftRead::ReadErr {
+    self.last_read_failed = true
     return match before {
-      Some(b) => b
-      None => match other { Some(o) => o; None => self.state_from_draft(base_codec::json_null()) }
+      Some(b) => ComposerState::{ ..b, read_failed: true }
+      None => match other {
+        Some(o) => ComposerState::{ ..o, read_failed: true }
+        None => {
+          let e = self.state_from_draft(base_codec::json_null())
+          e.read_failed = true
+          e
+        }
+      }
     }
   }
   let other_edited = match other { Some(o) => o.edited; None => 0 }
@@ -487,6 +498,7 @@ fn ComposerManager::state_for(self : ComposerManager, raw_key : String) -> Compo
           None => {
             let (st_read, cache_ok) = self.read_state_checked(key)
             if !cache_ok {
+              self.last_read_failed = true
               return st_read
             }
             st_read

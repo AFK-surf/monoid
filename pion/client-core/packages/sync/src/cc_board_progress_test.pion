@@ -618,7 +618,7 @@ test "composer: transient SQLite read error is not cached as empty draft and edi
   bp_must(recovered.text == "keep me" && recovered.files.length() == 1, "after DB recovers, original saved draft and attachments load intact: " + saved_row[0].unwrap_or(""))
 }
 
-test "board.drafts refuses non_durable fallback database with sql_error" {
+test "board.drafts refuses non_durable fallback database and read-only database with sql_error" {
   let rt = effect::Runtime::new()
   let st = CarryStation::new()
   let core = bp_core(rt, st)
@@ -627,6 +627,61 @@ test "board.drafts refuses non_durable fallback database with sql_error" {
   core.db.set_non_durable(true)
   let r = bp_call(core, 1, "board.drafts", "{\"workspace\":\"" + ws + "\",\"merge\":true,\"drafts\":[{\"id\":\"d1\",\"title\":\"first\",\"station\":\"" + addr + "\"}]}")
   bp_must(r.contains("sql_error") && !r.contains("\"ok\""), "non_durable board.drafts must fail with sql_error: " + r)
+  core.db.set_non_durable(false)
+  core.db.set_read_only(true)
+  let r_ro = bp_call(core, 2, "board.drafts", "{\"workspace\":\"" + ws + "\",\"merge\":true,\"drafts\":[{\"id\":\"d1\",\"title\":\"first\",\"station\":\"" + addr + "\"}]}")
+  bp_must(r_ro.contains("sql_error") && !r_ro.contains("\"ok\""), "read_only board.drafts must fail with sql_error: " + r_ro)
+}
+
+test "composer: cold read error on aliased draft and wire composer.append return sql_error without overwriting disk row" {
+  let rt = effect::Runtime::new()
+  let fail_read = [false]
+  let saved_row : Array[Option[String]] = [Some("{\"text\":\"keep me\",\"files\":[{\"id\":\"f1\",\"name\":\"old.txt\",\"size\":5,\"status\":\"ready\"}],\"quotes\":[]}")]
+  let sh = shell::Shell::stood_in(rt, fn(_id, _op, _args, _bytes) {}, fn(op : String, args : base_codec::Json) -> shell::AskResult {
+    if op == "sql.open" {
+      return shell::AskResult::Ok(base_codec::json_obj([("id", base_codec::json_int(1))]))
+    }
+    if op == "sql.run" {
+      match base_codec::json_get(args, "params") {
+        Some(base_codec::Json::Arr(ps)) if ps.length() == 3 => match ps[2] {
+          base_codec::Json::Str(v) => saved_row[0] = Some(v)
+          _ => ()
+        }
+        _ => ()
+      }
+    }
+    if op == "sql.all" {
+      let sql = match base_codec::json_get(args, "sql") { Some(base_codec::Json::Str(s)) => s; _ => "" }
+      if sql.contains("FROM draft") {
+        if fail_read[0] {
+          return shell::AskResult::Err(shell::ShellError::{ message: "database is locked" })
+        }
+        match saved_row[0] {
+          Some(raw) => return shell::AskResult::Ok(base_codec::json_arr([base_codec::json_arr([base_codec::json_str("ws/st1"), base_codec::json_str("orig"), base_codec::json_str(raw)])]))
+          None => return shell::AskResult::Ok(base_codec::json_arr([]))
+        }
+      }
+      return shell::AskResult::Ok(base_codec::json_arr([]))
+    }
+    shell::AskResult::Ok(base_codec::json_obj([("changes", base_codec::json_int(1))]))
+  }, fn(n : Int) -> Bytes { Bytes::new(n) })
+  let db = match sql::Sql::open(sh, "account-test") { sql::SqlResult::Ok(d) => d; sql::SqlResult::Err(e) => panic(e.message) }
+  let cm = ComposerManager::new(db)
+  cm.resolve_alias = fn(st : String, sess : String) -> Option[(String, String)] {
+    if st == "ws/st1" && (sess == "orig" || sess == "made") { Some(("orig", "made")) } else { None }
+  }
+  fail_read[0] = true
+  let _ = cm.text("ws/st1:made", "new input")
+  bp_must(cm.take_read_failed(), "aliased cold read error must report read_failed")
+  fail_read[0] = false
+  let recovered = cm.state_for("ws/st1:made")
+  bp_must(recovered.text == "keep me" && recovered.files.length() == 1, "aliased draft + attachment preserved: " + saved_row[0].unwrap_or(""))
+  // Wire composer.append under read failure must return sql_error, not ok.
+  let st = CarryStation::new()
+  let core = ClientCore::new("ws", "ws/st1", rt, db, st.transport(), fn() -> Unit {})
+  fail_read[0] = true
+  let reply = bp_call(core, 15, "composer.append", "{\"key\":\"ws/st1:orig\",\"words\":\"extra\"}")
+  bp_must(reply.contains("sql_error") && !reply.contains("\"ok\""), "wire composer.append on cold read error must fail with sql_error: " + reply)
 }
 
 test "board.drafts rejects remove:null with invalid_params without deleting existing drafts" {

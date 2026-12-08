@@ -1476,7 +1476,19 @@ fn board_add(a : view::View, own : BoardOwn, wide : Bool, tips : sf::TipLayer) -
       own.room_made.set(own.room_made.untracked() + 1)
       sfbase::board_adding.set(false)
     }
-    let added = sfbase::board_draft_add(own.src, ws, words, st, name, id=id, files=attached, on_failed=fn(err) {
+    let draft : sfbase::BoardDraft = sfbase::BoardDraft::{
+      id: id,
+      title: utf16::trim(words, chars=" \n\r\t"),
+      station: st,
+      station_name: name,
+      files: attached,
+    }
+    let added = sfbase::board_draft_add(own.src, ws, words, st, name, id=id, files=attached, on_saved=fn() {
+      if start {
+        own.start_from = collections::opt_map(from, fn(r) { (st + "/" + sfbase::board_key_of(draft), r) })
+        sfbase::board_start(own.src, ws, draft)
+      }
+    }, on_failed=fn(err) {
       failed[0] = true
       if err != "" {
         sfbase::toast_later(err)
@@ -1503,16 +1515,6 @@ fn board_add(a : view::View, own : BoardOwn, wide : Bool, tips : sf::TipLayer) -
       next_slot()
     }
     signals::end_batch()
-    guard start && !failed[0] && added is Some(id) else { return }
-    let draft : sfbase::BoardDraft = sfbase::BoardDraft::{
-      id: id,
-      title: utf16::trim(words, chars=" \n\r\t"),
-      station: st,
-      station_name: name,
-      files: attached,
-    }
-    own.start_from = collections::opt_map(from, fn(r) { (st + "/" + sfbase::board_key_of(draft), r) })
-    sfbase::board_start(own.src, ws, draft)
   }
   let cancel = fn() {
     discard()
