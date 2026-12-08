@@ -3,7 +3,7 @@ import "sql"
 // Check names together. Data-derived tables still check the stored trigger definitions
 // and their backfill markers when all objects are present.
 fn schema_objects_sql() -> String {
-  "SELECT name, CASE WHEN (type = 'trigger' AND tbl_name = 'station') OR name IN ('chat_row','station_fit','profile_row','chat_row_put','chat_row_set','chat_row_drop','profile_row_put','profile_row_set','profile_row_drop') THEN sql END FROM sqlite_master WHERE type IN ('table', 'index', 'trigger') UNION ALL SELECT key, value FROM meta WHERE key IN ('kept chat_row','kept station_fit','kept profile_row')"
+  "SELECT name, CASE WHEN (type = 'trigger' AND tbl_name = 'station') OR name IN ('entry_person','chat_row','station_fit','profile_row','chat_row_put','chat_row_set','chat_row_drop','profile_row_put','profile_row_set','profile_row_drop') THEN sql END FROM sqlite_master WHERE type IN ('table', 'index', 'trigger') UNION ALL SELECT key, value FROM meta WHERE key IN ('kept chat_row','kept station_fit','kept profile_row')"
 }
 
 fn ensure_open_schema(db : sql::Sql, names : Map[String, Bool]) -> sql::SqlResult[Unit] {
@@ -29,6 +29,10 @@ fn ensure_open_schema(db : sql::Sql, names : Map[String, Bool]) -> sql::SqlResul
       _ => ()
     }
   }
+  let entry_person_ok = match station_triggers.get("entry_person") {
+    Some(s) => sql_entry_person_current(s)
+    None => false
+  }
   if missing(["said", "entry_edit", "entry_person", "said_put", "said_drop"]) ||
   names.get("said_index").is_some() || names.get("said_index_put").is_some() ||
   names.get("said_index_drop").is_some() || names.get("said_index_set").is_some() {
@@ -36,6 +40,8 @@ fn ensure_open_schema(db : sql::Sql, names : Map[String, Bool]) -> sql::SqlResul
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       _ => ()
     }
+  } else if !entry_person_ok {
+    upgrade_entry_person(db)
   }
   if missing(["moved"]) {
     match ensure_moved(db) {
