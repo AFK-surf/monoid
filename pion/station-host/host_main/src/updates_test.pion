@@ -249,6 +249,7 @@ test "override-replace parity: Updates::to_update_to_state holds override, gates
     last_setting: "",
     running: 0,
     node_install_lock: Mutex::new(0),
+    runtime_gen: Map::new(),
   }
   let st = empty_item()
   st.version = Some("0.1.11120")
@@ -292,4 +293,37 @@ test "override-replace parity: Updates::to_update_to_state holds override, gates
   }
   let got3 = read_included_with(inc_ref_b, fn() -> Result[String, String] { fetches += 1; Ok("{\"prs\":[9000],\"fixes\":[],\"commits\":[]}") })
   debug_assert(fetches == 2 && (match got3 { Some(c) => c.prs.to_array().contains(9000L); None => false }), "distinct sha256 fetched anew")
+}
+
+test "stale RuntimeRead started before uninstall ends cannot overwrite uninstalled state" {
+  let door = host_upkeep::UpdatesDoor::new()
+  let u = up_test_state(door, "0.1.1300", None)
+  let dsh = empty_item()
+  dsh.installed = false
+  u.items.set("dsh", dsh)
+
+  // Snapshot gen before uninstall finishes, then bump as runtime_ended does.
+  let stale_gen = u.runtime_gen.get("dsh").unwrap_or(0)
+  u.bump_runtime_gen("dsh")
+
+  // A pre-uninstall RuntimeRead carrying installed=true must be dropped.
+  let stale = empty_item()
+  stale.installed = true
+  stale.version = Some("1.2.3")
+  u.apply_runtime_read("dsh", stale_gen, stale)
+  match u.items.get("dsh") {
+    Some(cur) => debug_assert(!cur.installed && cur.version is None, "stale read must not restore installed=true")
+    None => panic("missing dsh item")
+  }
+
+  // A fresh check started at the new generation is applied normally.
+  let fresh_gen = u.runtime_gen.get("dsh").unwrap_or(0)
+  let fresh = empty_item()
+  fresh.installed = true
+  fresh.version = Some("1.2.4")
+  u.apply_runtime_read("dsh", fresh_gen, fresh)
+  match u.items.get("dsh") {
+    Some(cur) => debug_assert(cur.installed && cur.version == Some("1.2.4"), "fresh read must apply")
+    None => panic("missing dsh item")
+  }
 }

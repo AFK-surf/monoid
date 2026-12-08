@@ -98,7 +98,7 @@ fn item_of(seen : Seen) -> Item {
 /// What a worker came to.
 enum Work {
   StationRead(StationSeen)
-  RuntimeRead(String, Seen)
+  RuntimeRead(String, Int, Seen)
   // A check ended (`read`'s end).
   Checked
   // The station's update was planned and is now downloading its delta/starting the installer.
@@ -173,6 +173,9 @@ struct Updates {
   mut running : Int
   // Serializes station-owned Node downloads/unpacks when two runtimes install concurrently.
   node_install_lock : Mutex[Int]
+  // Monotonic per-runtime generation bumped on install/uninstall/repair start and end so a
+  // `RuntimeRead` started before an operation finishes cannot overwrite its fresher result.
+  runtime_gen : Map[String, Int]
 }
 
 fn kind_name(kind : String) -> String {
