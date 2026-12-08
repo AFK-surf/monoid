@@ -446,9 +446,12 @@ pub fn manager_of(core : Core, here : Here) -> Option[Bool] {
 /// A role in words.
 pub fn role_label(role : String) -> String {
   match role {
-    "owner" => "Owner"
+    "owner" => tr("web-pages.roles.owner")
     "admin" => tr("android-misc.role.admin")
     "member" => tr("android-misc.role.member")
+    // (read-only: a role a workspace's own control plane may give, never one this app's pickers offer, which the
+    // cloud refuses as `invalid_role`)
+    "viewer" => tr("web-pages.security.viewer")
     r => r
   }
 }

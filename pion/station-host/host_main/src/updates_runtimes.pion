@@ -742,6 +742,7 @@ fn run_lines(w : World, stop : host_runtime::CancelToken, plan : How, path : Str
 
 /// How a runtime's install, update or removal ended (`updateRuntime`, `uninstallRuntime`'s ends).
 fn Updates::runtime_ended(self : Updates, w : World, s : Scope, kind : String, failed : Option[host_upkeep::Said], read : Option[Seen], removal : Bool) -> Unit {
+  self.bump_runtime_gen(kind)
   let r = match read { Some(x) => item_of(x); None => { self.set(w, kind, fn(i : Item) -> Unit { i.updating = None; i.progress = None; i.percent = None; i.failed = failed }); return } }
   let mut why = failed
   if why is None {

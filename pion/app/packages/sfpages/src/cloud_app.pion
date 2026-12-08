@@ -141,9 +141,10 @@ fn accept_invitation(src : sfbase::Source, account : Option[codec::Json], id : S
 /// A role in words.
 pub fn role_words(role : String) -> String {
   match role {
-    "owner" => "Owner"
+    "owner" => sf::t("web-pages.roles.owner")
     "admin" => sf::t("android-misc.role.admin")
     "member" => sf::t("android-misc.role.member")
+    "viewer" => sf::t("web-pages.security.viewer")
     r => r
   }
 }

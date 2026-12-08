@@ -96,7 +96,7 @@ import type { SpanContext } from "../trace.ts";
 import { equal, fromUtf8, get, hex, isObject, sha256, utf8 } from "../util.ts";
 import {
   type BoxCert, type BrowseAnswer, type CrossListing, type Deny, type DiscoverableVault, type Grant, type Item, type JoinAsk, type JoinDismiss, type KeyAsk, type Listing, type Plain, type Request, type Save, type Scope, type Vault,
-  SCOPES, TAG, allows, askOk, askOwners, boxPublic, decrypt, encryptWith, fromWords, grantContext, itemContext, joinAskOk, joinDismissOk, keyContext, openSeal, recoveryNextKey, recoveryPair, recoverySignPair, recoveryWsTag, saveContext, rulesCrypto, sealWith, sign, signPersonRecoveryPub, signPersonSucceed, signedOk, toWords, trySealWith, usableBoxKey,
+  SCOPES, TAG, allows, askOk, askOwners, boxPublic, decrypt, encryptWith, fromWords, grantContext, itemContext, joinAskOk, joinDismissOk, keyContext, openSeal, readWords, recoveryNextKey, recoveryPair, recoverySignPair, recoveryWsTag, saveContext, rulesCrypto, sealWith, sign, signPersonRecoveryPub, signPersonSucceed, signedOk, toWords, trySealWith, usableBoxKey,
 } from "../vault/crypto.ts";
 // @ts-ignore: the MoonBit build's JS, untyped
 import * as rules from "../../../../rules/js/rules.js";
@@ -9030,7 +9030,15 @@ export class Vaults {
     return Effect.gen(function* () {
       const inner = self.#inner;
       const startCap = self.#authCap();
-      const entropy = yield* Effect.try({ try: () => fromWords(words), catch: asCoreError });
+      // (what was typed, read as a person writes it down; why it is no recovery code said in their language)
+      const read = readWords(words);
+      if (!("entropy" in read)) {
+        return yield* Effect.fail(new CoreError("vault_words",
+          "count" in read ? t("core-misc.vault.words.count", { n: read.count })
+            : "stranger" in read ? t("core-misc.vault.words.unknown", { word: read.stranger })
+              : t("core-misc.vault.words.sum")));
+      }
+      const entropy = read.entropy;
       const { priv } = recoveryPair(entropy);
       const recSign = recoverySignPair(entropy);
       const recoveryPubNow = boxPublic(priv);

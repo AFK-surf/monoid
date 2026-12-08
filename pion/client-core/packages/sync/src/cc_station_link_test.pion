@@ -76,6 +76,17 @@ fn lt_events(core : ClientCore) -> StationEvents {
   }
 }
 
+test "link: a side too old kept of a link its stream said nothing of yet: the chat's link carries which, as it carries why" {
+  let rt = effect::Runtime::new()
+  let st = FileStation::new()
+  let core = lt_core(rt, st)
+  // (known of the host's link alone, `told: false`, answered 426 as its stream opened: the chat's own `link` with
+  // what is kept of why, `cause` and `old`)
+  core.station_links.set(DL_ST, StationLinkSeen::{ state: "error", last: None, cause: None, message: Some("client too old"), old: Some("app"), retrying: false, told: false, misses: 1, retry_at: None, down_at: None })
+  let shown = lt_chat(core, 1)
+  lt_must(shown.contains("\"old\":\"app\""), "which side is too old on the chat's link: " + shown)
+}
+
 test "link: coming back, refused for a lock with its words, then up: the chat, the list and the station's page say it" {
   let rt = effect::Runtime::new()
   let st = FileStation::new()
@@ -104,7 +115,7 @@ test "link: coming back, refused for a lock with its words, then up: the chat, t
   let held = lt_chat(core, 5)
   let words = "此设备尚未在 workspace 的安全模式中获批：设备未获批"
   lt_must(held.contains("\"offline\":true") && held.contains("\"offlineNote\":\"安全模式未放行「Tokyo」：" + words + "\""), "the lock's words over the composer: " + held)
-  lt_must(held.contains("\"connection\":{\"tone\":\"trouble\",\"text\":\"无法连接「Tokyo」\",\"detail\":\"" + words + "\"}"), "its link down, why: " + held)
+  lt_must(held.contains("\"connection\":{\"tone\":\"trouble\",\"text\":\"安全模式未放行此设备访问「Tokyo」\",\"detail\":\"" + words + "\"}"), "its link held by the lock, said as that and why: " + held)
   let held_list = lt_chats(core, 6)
   lt_must(held_list.contains("\"offline\":\"安全模式未放行 Tokyo\""), "its rows: " + held_list)
   lt_must(held_list.contains("\"trouble\":{\"text\":\"安全模式未放行 Tokyo\",\"state\":\"offline\""), "the list's trouble: " + held_list)

@@ -666,7 +666,7 @@ fn Plane::dispatch_endpoint_done(self : Plane, d : host_shim::ShellDone, now : I
 }
 
 fn Plane::dispatch_shell_done(self : Plane, w : World, d : host_shim::ShellDone, now : Int64, secs : Int64) -> Unit {
-  if !self.tools_alpn_completed(Some(w), d, now) && !self.dispatch_endpoint_done(d, now, secs) && !self.member_completed(w, d, now, secs) {
+  if !self.tools_alpn_completed(Some(w), d, now) && !self.dispatch_endpoint_done(d, now, secs) && !self.member_completed(Some(w), d, now, secs) {
     self.completed(Some(w), d, now, secs)
   }
 }

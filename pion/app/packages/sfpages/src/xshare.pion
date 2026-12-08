@@ -4,6 +4,7 @@ import "settings"
 import "sf"
 import "sfbase"
 import "signals"
+import "ui"
 import "view"
 
 // A chat shared with the viewer's other workspaces (still.fail web/src/pages/ChatPage.tsx ShareOf,
@@ -102,10 +103,45 @@ fn xshare_done(src : sfbase::Source, r : sfbase::ChatRef, thread : Option[Double
     Option::None => ()
   }
   let link = sfbase::chat_link(r.station, r.session)
-  if to.length() > 0 && link != "" {
-    sfbase::copy_chat_link(r.title, link)
+  let copies = to.length() > 0 && link != ""
+  // (on the clipboard in the press, as a browser needs it, but 已复制 said only once its station took the sharing: a
+  // sharing refused said nothing was copied, and the link it would have named led those it was for nowhere)
+  // (已复制 is said only of a link that is on the clipboard and whose sharing its station took. A browser lets the
+  // clipboard be written only in the press, `ui::platform() == 4`: there it is written now, and said once both the
+  // system took it (copy_then) and the station took the sharing, whichever comes last. An app writes it only once
+  // the station took it (copy_chat_link says it as the system takes it), so a sharing refused leaves nothing copied)
+  let web = ui::platform() == 4
+  let copied : signals::Ref[Bool] = signals::ref_new(false)
+  let taken : signals::Ref[Bool] = signals::ref_new(false)
+  let said = fn() {
+    if copied.v && taken.v {
+      sfbase::toast_later(sf::t("web-main.chat.linkCopied"))
+    }
   }
-  sfbase::act(src, sf::t("web-pages.chat.xshare.verb"), xshare_key(r.station, session), "chat.xshare", codec::Json::Object(p))
+  if copies && web {
+    sfbase::copy_then(sfbase::chat_link_text(r.title, link), fn() {
+      copied.v = true
+      ui::haptic(.KeyboardTap)
+      said()
+    })
+  }
+  sfbase::act(src, sf::t("web-pages.chat.xshare.verb"), xshare_key(r.station, session), "chat.xshare", codec::Json::Object(p), ok=fn(_) {
+    if copies && web {
+      taken.v = true
+      said()
+    } else if copies {
+      sfbase::copy_chat_link(r.title, link)
+    }
+  })
+}
+
+///|
+/// How many workspaces the chat is shared with (`share`, the core's `xshare`) that the viewer is not in: those its
+/// `to` names that are none of the `places` to tick. They are kept as they are whatever is ticked here (the core's
+/// `share`), and 允许它们的 agent 发言 is one setting for all it is shared with.
+fn xshare_others(share : Option[codec::Json]) -> Int {
+  let mine = collections::arr_map(settings::items(share, "places"), fn(p) { settings::text(Some(p), "workspace") })
+  collections::arr_filter(settings::items(share, "to"), fn(w) { !mine.contains(settings::text(Some(w), "workspace")) }).length()
 }
 
 ///|
@@ -125,9 +161,15 @@ fn xshare_body(v : view::View, share : () -> Option[codec::Json]) -> Unit {
   |> ignore
   v.box(fn(w) {
     sf::style_node(w, fn() { xshare_write() }, loc="src/sfpages/xshare.pion@stillfail")
-    sf::panel_switch_row_node(w, fn() { sf::t("web-pages.chat.xshare.write") }, fn() { xsharing.write.get() }, fn(on) { xsharing.write.set(on) }, note=fn() { sf::t("web-pages.chat.xshare.writeNote") }, disabled=fn() { xsharing.ticked.get().is_empty() }, loc="src/sfpages/xshare.pion@stillfail")
+    // (off only while it is shared with none at all: with a workspace the viewer is not in it is shared still, and the
+    // switch changes what that one's agents may do)
+    sf::panel_switch_row_node(w, fn() { sf::t("web-pages.chat.xshare.write") }, fn() { xsharing.write.get() }, fn(on) { xsharing.write.set(on) }, note=fn() { sf::t("web-pages.chat.xshare.writeNote") }, disabled=fn() { xsharing.ticked.get().is_empty() && xshare_others(share()) == 0 }, loc="src/sfpages/xshare.pion@stillfail")
   }, loc="src/sfpages/xshare.pion@stillfail")
   |> ignore
+  // (shared with workspaces the viewer is not in: said, none of them listed to tick, since the switch above is theirs too)
+  v.show(fn() { xshare_others(share()) > 0 }, fn(n) {
+    sf::panel_note_node(n, fn() { sf::t("web-pages.chat.xshare.others", args=[("n", xshare_others(share()).to_string())]) }, loc="src/sfpages/xshare.pion@stillfail")
+  }, loc="src/sfpages/xshare.pion@stillfail")
 }
 
 ///|
