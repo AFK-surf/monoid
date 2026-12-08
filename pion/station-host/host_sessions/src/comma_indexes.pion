@@ -110,8 +110,8 @@ fn read_err(e : readops_core::ReadError) -> String { match e { App(m) => m; Refu
 fn comma_read_usage(db : sql_db::Db, client : builders_core::ShellClient, data : String, ask : base_codec::Json) -> Result[String, String] {
   let mut made = false
   while true {
-    match readops_usage::outflow_usage(db, readops_core::ReaderState::new(client, "/"), data, ask) {
-      Ok(j) => return Ok(base_codec::json_stringify(j))
+    match readops_usage::outflow_usage_json(db, readops_core::ReaderState::new(client, "/"), data, ask) {
+      Ok(s) => return Ok(s)
       Err(Sql(s)) if !made && s.message.contains("no such table: usage_span") => {
         made = true
         match station_store::install_usage_span(db) { Err(e) => return Err(e.message); Ok(_) => () }
@@ -143,11 +143,11 @@ fn comma_read_here_at(data : String, db : sql_db::Db, op : String, args : base_c
   while true {
     match db.read_snapshot_err(
       readops_core::map_sql_err,
-      fn() -> Result[base_codec::Json, readops_core::ReadError] {
-        readops_usage::outflow_chats(db, client, data, "/", ask)
+      fn() -> Result[String, readops_core::ReadError] {
+        readops_usage::outflow_chats_json(db, client, data, "/", ask)
       },
     ) {
-      Ok(j) => return Ok(base_codec::json_stringify(j))
+      Ok(s) => return Ok(s)
       Err(App(m)) if !made && m == readops_usage::OUTFLOW_CHATS_PENDING => {
         // (the order of the workspace's chats made as the reader's builder makes it: `--builder outflow-chats`)
         made = true

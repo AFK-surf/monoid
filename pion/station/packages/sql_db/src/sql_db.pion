@@ -448,6 +448,24 @@ fn write_json_value(sb : StringBuilder, j : base_codec::Json, fmt_num : (Double)
   }
 }
 
+/// Write a `Double` directly as JSON matching `stringify_json(base_codec::json_num(d))` byte-for-byte.
+pub fn write_json_num(sb : StringBuilder, d : Double) -> Unit {
+  if d == 0.0 {
+    sb.write_byte(48 as Byte)
+  } else if d >= -9007199254740991.0 && d <= 9007199254740991.0 {
+    let iv = d.to_int64()
+    if iv.to_double() == d {
+      write_i64(sb, iv)
+    } else {
+      sb.write_string(sqlite_ffi::format_js_double(d))
+    }
+  } else if is_nan_or_inf(d) {
+    sb.write_string("null")
+  } else {
+    sb.write_string(sqlite_ffi::format_js_double(d))
+  }
+}
+
 /// Write a `base_codec::Json` value directly to `sb` matching `stringify_json` byte-for-byte.
 pub fn write_json_val(sb : StringBuilder, j : base_codec::Json) -> Unit {
   write_json_value(sb, j, sqlite_ffi::format_js_double)
@@ -856,6 +874,32 @@ pub fn RowCursor::is_one(self : RowCursor, index : Int) -> Bool {
     self.stmt.column_double(index) == 1.0
   } else {
     false
+  }
+}
+
+/// Read numeric column `index` as `Double`, returning `0.0` for non-numeric/NULL cells (matching `col_num`).
+pub fn RowCursor::double(self : RowCursor, index : Int) -> Double {
+  let ty = self.stmt.column_type(index)
+  if ty == sqlite_ffi::COL_INTEGER {
+    self.stmt.column_int64(index).to_double()
+  } else if ty == sqlite_ffi::COL_FLOAT {
+    self.stmt.column_double(index)
+  } else {
+    0.0
+  }
+}
+
+/// Read boolean flag column `index`: NULL -> false, numeric -> != 0.0, other non-null -> true (matching `group_of_row`).
+pub fn RowCursor::is_truthy(self : RowCursor, index : Int) -> Bool {
+  let ty = self.stmt.column_type(index)
+  if ty == sqlite_ffi::COL_NULL {
+    false
+  } else if ty == sqlite_ffi::COL_INTEGER {
+    self.stmt.column_int64(index) != 0L
+  } else if ty == sqlite_ffi::COL_FLOAT {
+    self.stmt.column_double(index) != 0.0
+  } else {
+    true
   }
 }
 
