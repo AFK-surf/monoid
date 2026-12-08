@@ -321,6 +321,34 @@ test("a_chat_of_another_workspace_referred_to_is_found_by_the_menu_and_shared_wi
   core.close();
 });
 
+test("the_search_with_elsewhere_finds_the_viewers_other_workspaces_chats_after_its_own_title_hits_saying_whose", async () => {
+  // Searched in W (`ws`) with ⌘K: 丙's (`wc`) chats whose title has the words too, of what this device keeps of them.
+  const { host, core, wire } = await setUp("admin", threadView(7, 3), [row()]);
+  wire.served.add("wc/c1").add("wc/c2");
+  const ui = core.connect();
+  const values = new Map<number, unknown>();
+  subscribe(core, ui, 1, { topic: "search", scope: "ws", query: "部署", elsewhere: true });
+  subscribe(core, ui, 2, { topic: "search", scope: "ws", query: "部署" });
+  subscribe(core, ui, 3, { topic: "search", scope: "ws", query: "", elsewhere: true });
+  await host.settle();
+  await host.time.pass(500);
+  await host.settle();
+  await host.time.pass(2000);
+  await host.settle();
+  apply(host, values);
+  const found = v(values, 1).items;
+  assert.deepEqual(found.map((i: J) => [i.station, i.outside ?? null, i.outsideWorkspace ?? null, i.outsideIcon ?? null]), [["ws/st", null, null, null], ["wc/c1", "丙", "wc", "glyph:leaf"], ["wc/c2", "丙", "wc", "glyph:leaf"]]);
+  // Without `elsewhere`, and with nothing typed, the workspace's own alone.
+  assert.ok(v(values, 2).items.every((i: J) => i.outside === undefined && i.station.startsWith("ws/")), JSON.stringify(v(values, 2).items));
+  assert.ok(v(values, 3).items.every((i: J) => i.outside === undefined), JSON.stringify(v(values, 3).items));
+  // The `@` menu's say whose to switch to as well.
+  subscribe(core, ui, 4, { topic: "chatSearch", scope: "ws", query: "部署", elsewhere: true, limit: 8 });
+  await host.settle();
+  apply(host, values);
+  assert.deepEqual(v(values, 4).items.filter((i: J) => i.outside !== undefined).map((i: J) => i.outsideWorkspace), ["wc", "wc"]);
+  core.close();
+});
+
 test("a_chat_already_shared_with_the_workspace_written_in_asks_nothing", async () => {
   const { host, core, wire } = await setUp("admin", threadView(7, 3), [row({ xshare: { to: ["ws"], write: false } })]);
   wire.served.add("wc/c1").add("wc/c2");

@@ -3363,6 +3363,37 @@ test("the archive is read a page at a time, each on from where the one before en
   assert.equal(gets(s.host, "/chats?archived=1"), 0, "never whole");
 });
 
+test("the_archive_filtered_by_a_project_or_a_tag_lists_and_counts_those_alone_and_says_when_none_is", async () => {
+  const row = (id: string, at: number, project: string | null, tags: string[]) => ({
+    id, session: id, thread: null, title: id, last: null, lastActiveAt: at, archived: { at, by: "manual", alone: false },
+    ...(project !== null ? { project } : {}), ...(tags.length > 0 ? { tags } : {}),
+  });
+  const s = await ui({
+    ...base(),
+    "GET /chats?archived=1&page=": { rows: [row("d", 40, "monoid", ["bug"]), row("c", 30, "monoid", []), row("b", 20, null, ["bug"]), row("a", 10, "", [])], next: null },
+  });
+  const ids = (id: number) => (v(s.values, id).days as J[]).flatMap((d) => d.items).map((i: J) => i.id);
+  subscribe(s.core, s.ui, 1, { topic: "archive", scope: "ws" });
+  subscribe(s.core, s.ui, 2, { topic: "archive", scope: "ws", project: "monoid" });
+  subscribe(s.core, s.ui, 3, { topic: "archive", scope: "ws", project: "" });
+  subscribe(s.core, s.ui, 4, { topic: "archive", scope: "ws", tag: "bug" });
+  subscribe(s.core, s.ui, 5, { topic: "archive", scope: "ws", project: "monoid", tag: "bug" });
+  subscribe(s.core, s.ui, 6, { topic: "archive", scope: "ws", project: "nope" });
+  subscribe(s.core, s.ui, 7, { topic: "archive", scope: "ws", project: "monoid", limit: 1 });
+  subscribe(s.core, s.ui, 8, { topic: "archive", scope: "ws", project: "monoid", q: "c" });
+  await s.read();
+  assert.deepEqual(ids(1), ["d", "c", "b", "a"]);
+  assert.deepEqual(ids(2), ["d", "c"]);
+  // ("" the unclassified: none and "" alike, as the list's filter)
+  assert.deepEqual(ids(3), ["b", "a"]);
+  assert.deepEqual(ids(4), ["d", "b"]);
+  assert.deepEqual(ids(5), ["d"]);
+  assert.deepEqual([ids(6), v(s.values, 6).total, v(s.values, 6).note], [[], 0, t("core-views.archive.no_match_filter")]);
+  assert.deepEqual([ids(7), v(s.values, 7).total, v(s.values, 7).more], [["d"], 2, true]);
+  assert.deepEqual(ids(8), ["c"]);
+  s.core.close();
+});
+
 test("the_archive_is_read_only_while_a_page_shows_it", async () => {
   const s = await ui({ ...base(), "POST /threads/7/archive": { ok: true } });
   // Its stream comes back told what it missed, as in the test before.

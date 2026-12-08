@@ -87,9 +87,22 @@ pub fn station_state_node(parent : view::View, s : () -> Option[codec::Json]) ->
       sf::icon_node(w, "chat", station_running_icon, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/station_facts.pion@stillfail") |> ignore
       sf::words_node(w, fn() { running().to_int().to_string() }, station_words, loc="src/sfpages/station_facts.pion@stillfail") |> ignore
     }, loc="src/sfpages/station_facts.pion@stillfail")
-    sf::state_dot_node(b, fn() { if online() { "up" } else { "offline" } }, size=station_dot_side, loc="src/sfpages/station_facts.pion@stillfail")
+    station_up_mark_node(b, s)
   }, loc="src/sfpages/station_facts.pion@stillfail")
   |> ignore
+}
+
+///|
+/// Station `s`'s up-or-away mark at the end of its name's line: the rail's dot, up or away; gone for its update its
+/// update's mark, as its chats' rows have it, never 离线's (`settings::station_updating`).
+pub fn station_up_mark_node(parent : view::View, s : () -> Option[codec::Json]) -> Unit {
+  parent.pick(fn() { settings::station_updating(s()) }, at_once=true, fn(d, updating) {
+    if updating {
+      sf::updating_mark_node(d, 12.0, fn() { sf::theme().p.muted }, loc="src/sfpages/station_facts.pion@stillfail")
+    } else {
+      sf::state_dot_node(d, fn() { if settings::flag(s(), "online") { "up" } else { "offline" } }, size=station_dot_side, loc="src/sfpages/station_facts.pion@stillfail")
+    }
+  }, loc="src/sfpages/station_facts.pion@stillfail")
 }
 
 ///|
@@ -102,7 +115,8 @@ pub fn station_side_state_node(parent : view::View, s : () -> Option[codec::Json
   let running = fn() { settings::number(settings::field(settings::field(s(), "overview"), "counts"), "running") }
   parent.pick(fn() {
     if !online() {
-      0
+      // (gone for its update: its update's mark, never 离线's red)
+      if settings::station_updating(s()) { 4 } else { 0 }
     } else if reconnecting() {
       1
     } else if running() > 0.0 {
@@ -113,6 +127,7 @@ pub fn station_side_state_node(parent : view::View, s : () -> Option[codec::Json
   }, at_once=true, fn(x, kind) {
     match kind {
       0 => sf::state_dot_node(x, fn() { "offline" }, size=station_dot_side, loc="src/sfpages/station_facts.pion@stillfail")
+      4 => sf::updating_mark_node(x, 12.0, fn() { sf::theme().p.muted }, loc="src/sfpages/station_facts.pion@stillfail")
       1 => {
         sf::style_node(x, fn() { sl_reconnecting() }, loc="src/sfpages/station_facts.pion@stillfail")
         sf::spinner_node(x, size=12.0, loc="src/sfpages/station_facts.pion@stillfail") |> ignore

@@ -1,0 +1,137 @@
+// The chats of the viewer's other workspaces a search finds (`elsewhere`): `client/core-ts/src/views/views.ts`
+// `#outsideFound` (chatSearch's `@` menu and the search's ⌘K) and `client/core-ts/src/refs.ts` `withOutside`, which
+// puts them among the workspace's own. Each workspace's chats are read of what this device keeps of them (its owner's
+// core, each account's here), no station asked: a workspace whose stations are not dialed gives what was kept of it.
+import "base_codec"
+import "present"
+import "protocol"
+import "sql"
+import "views"
+
+/// At most this many chats of the viewer's other workspaces are offered at once (`refs.ts` `OUTSIDE_SHOWN`).
+let OUTSIDE_SHOWN : Int = 3
+
+/// How many of a workspace's chats its search reads for those of its titles the words are in: what is offered is the
+/// first OUTSIDE_SHOWN of those, the ones shared with the scope first.
+let OUTSIDE_READ : Int = 100
+
+/// The chats of the viewer's workspaces other than `scope` that `query` finds, each saying whose (`outside`, its mark,
+/// `outsideWorkspace`): of every account's workspaces here (`xshare_places`), each read of its owner's core.
+fn ClientCore::outside_found(self : ClientCore, ws_scope : String, query : String, words : Array[String], active : Map[String, Int64]) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  if words.length() == 0 {
+    return out
+  }
+  let cores = match self.slot_peers {
+    Some(p) => (p.cores)()
+    None => []
+  }
+  let all = if cores.length() <= 1 { [self] } else { cores }
+  let seen : Map[String, Bool] = Map::new()
+  for c in all {
+    for place in c.own_xshare_places() {
+      if place.id == ws_scope || !self.peer_takes(c, place.id, seen) {
+        continue
+      }
+      seen.set(place.id, true)
+      for item in c.outside_found_in(place, query, words, active) {
+        out.push(item)
+      }
+    }
+  }
+  out
+}
+
+/// One workspace's chats `query` finds, as its own chat search lists them, marked as of `place`.
+fn ClientCore::outside_found_in(self : ClientCore, place : XsharePlace, query : String, words : Array[String], active : Map[String, Int64]) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  let briefs = self.confirmed_station_briefs(place.id)
+  if briefs.length() == 0 {
+    return out
+  }
+  let found = views::project_chat_search(
+    self.db,
+    place.id,
+    briefs,
+    query,
+    limit=OUTSIDE_READ,
+    include_workspace_doc=false,
+    include_messages=false,
+    lang=self.lang,
+    terms=Some(words),
+    opened=self.refs_opened_in(place.id),
+    show_chat=Some(self.search_chat_output(active)),
+  )
+  match found {
+    sql::SqlResult::Ok(j) => {
+      let marks = xshare_mark_of(Some(place), prefix="outside")
+      for item in present::cj_arr(j, "items") {
+        let fields : Array[(String, base_codec::Json)] = [
+          ("outside", base_codec::json_str(place.name)), ("outsideWorkspace", base_codec::json_str(place.id)),
+        ]
+        for m in marks {
+          fields.push(m)
+        }
+        out.push(search_fields(item, fields))
+      }
+    }
+    // (a workspace whose chats cannot be read here offers none: the scope's own are listed all the same)
+    sql::SqlResult::Err(_) => ()
+  }
+  out
+}
+
+/// `refs.ts` `withOutside`: none of `outside` until words are typed; then those whose title has them, after the scope's
+/// own whose title has them and before the rest of its own, those shared with `scope` already first, at most
+/// OUTSIDE_SHOWN; at most `limit` in all (none: no limit).
+fn with_outside(local : Array[base_codec::Json], outside : Array[base_codec::Json], words : Array[String], ws_scope : String, limit : Option[Int]) -> Array[base_codec::Json] {
+  if words.length() == 0 {
+    return local
+  }
+  let shared = fn(i : base_codec::Json) -> Bool {
+    for w in present::cj_arr(present::cj_at(i, "xshare"), "to") {
+      match w {
+        base_codec::Json::Str(s) if s == ws_scope => return true
+        _ => ()
+      }
+    }
+    false
+  }
+  let firsts : Array[base_codec::Json] = []
+  let rest : Array[base_codec::Json] = []
+  for i in outside {
+    if !search_titled(i, words) {
+      continue
+    }
+    if shared(i) { firsts.push(i) } else { rest.push(i) }
+  }
+  let offered : Array[base_codec::Json] = []
+  for i in firsts {
+    if offered.length() < OUTSIDE_SHOWN { offered.push(i) }
+  }
+  for i in rest {
+    if offered.length() < OUTSIDE_SHOWN { offered.push(i) }
+  }
+  let all : Array[base_codec::Json] = []
+  for i in local {
+    if search_titled(i, words) { all.push(i) }
+  }
+  for i in offered {
+    all.push(i)
+  }
+  for i in local {
+    if !search_titled(i, words) { all.push(i) }
+  }
+  match limit {
+    Some(n) => search_take(all, n)
+    None => all
+  }
+}
+
+/// Whether a search topic asks for the viewer's other workspaces' chats too (`elsewhere`, with words typed).
+fn search_elsewhere(topic : protocol::Topic, words : Array[String]) -> Bool {
+  words.length() > 0 && (match topic.param("elsewhere") {
+    Some(base_codec::Json::Bool(true)) => true
+    _ => false
+  })
+}

@@ -802,7 +802,14 @@ fn ClientCore::evaluate_chat_search_topic(self : ClientCore, id : Int64, topic :
   ) {
     sql::SqlResult::Ok(j) => {
       let items : Array[base_codec::Json] = []
-      for item in present::cj_arr(j, "items") {
+      // (with `elsewhere`, the viewer's other workspaces' chats whose title has the words too, each saying whose:
+      // `views.ts` `chatSearch`)
+      let listed = if scope_ok && search_elsewhere(topic, words) {
+        with_outside(present::cj_arr(j, "items"), self.outside_found(ws_scope, q, words, active), words, ws_scope, Some(lim))
+      } else {
+        present::cj_arr(j, "items")
+      }
+      for item in listed {
         items.push(if station.length() > 0 && present::cj_text(item, "station") != Some(station) {
           present::cj_with(item, "otherStation", base_codec::json_bool(true))
         } else {
@@ -883,6 +890,14 @@ fn ClientCore::evaluate_archive_topic(self : ClientCore, id : Int64, topic : pro
     search_failed=fn(st) { search_failed.get(st) },
     restoring_of=fn(st) { self.local_outbox.restoring_keys(st) },
     archive_known=fn(st) { self.archive_listed(st) },
+    project=match topic.param("project") {
+      Some(base_codec::Json::Str(p)) => Some(p)
+      _ => None
+    },
+    tag=match topic.param("tag") {
+      Some(base_codec::Json::Str(t)) if t.length() > 0 => Some(t)
+      _ => None
+    },
   ) {
     sql::SqlResult::Ok(j) => return Some(protocol::CoreEvent::Value(id, j, None))
     sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))

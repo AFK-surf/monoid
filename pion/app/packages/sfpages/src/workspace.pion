@@ -292,7 +292,7 @@ fn workspaces_list(v : view::View, src : sfbase::Source, close : () -> Unit, com
     }, loc="src/sfpages/workspace.pion@stillfail")
     // (a link someone sent, pasted: an invitation not listed here, whichever account it was sent to; not on a phone,
     // where the sheet fits what it holds up to its share of the window and a third row there grows it past that as it
-    // rises: a link opens the app there, and the landing has it)
+    // rises: a link opens the app there, the landing has it, and 新建 workspace's page offers it under its fields)
     foot.show(fn() { !(sf::layout(foot.window_w()) is sf::Layout::Small) }, fn(by) {
       sfbase::workspace_row_node(by, fn() { sf::t("android-misc.invite.byLink") }, fn() { "" }, icon="link", fn() {
         close()
@@ -567,6 +567,14 @@ fn new_workspace_body(v : view::View, src : sfbase::Source, close : () -> Unit) 
   v.show(fn() { new_ws.error.get() != "" && !wants_code() }, fn(s) {
     sf::words_node(s, fn() { new_ws.error.get() }, fn() { new_ws_failed }, loc="src/sfpages/workspace.pion@stillfail") |> ignore
   }, loc="src/sfpages/workspace.pion@stillfail")
+  // (an invitation's link someone sent, pasted: joined by it from here too, wherever this page is opened, the phone's
+  // workspaces sheet having no room for that row of its own)
+  sf::link_node(v, fn() { sf::t("android-misc.invite.byLink") }, fn() {
+    close()
+    new_ws_cleared()
+    (invite_link_said.v)()
+  }, icon="link", loc="src/sfpages/workspace.pion@stillfail")
+  |> ignore
 }
 
 ///|

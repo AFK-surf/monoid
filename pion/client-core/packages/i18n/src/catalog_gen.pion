@@ -26,7 +26,7 @@ pub fn branded_products() -> Array[BrandedProduct] {
   ]
 }
 
-pub let CATALOG_COUNT : Int = 3483
+pub let CATALOG_COUNT : Int = 3484
 
 pub fn catalog_entries(key : String) -> Option[LangEntries] {
   match key {
@@ -1201,6 +1201,7 @@ pub fn catalog_entries(key : String) -> Option[LangEntries] {
     "core-views.archive.empty" => Some(LangEntries::{ zh: CatalogEntry::Plain("暂无已归档的对话"), zh_tw: CatalogEntry::Plain("暫無已封存的對話"), en: CatalogEntry::Plain("No archived chats yet"), ja: CatalogEntry::Plain("アーカイブされたチャットはまだありません"), ko: CatalogEntry::Plain("보관된 대화가 없습니다") })
     "core-views.archive.manual" => Some(LangEntries::{ zh: CatalogEntry::Plain("手动归档"), zh_tw: CatalogEntry::Plain("手動封存"), en: CatalogEntry::Plain("Archived manually"), ja: CatalogEntry::Plain("手動アーカイブ"), ko: CatalogEntry::Plain("수동 보관됨") })
     "core-views.archive.no_match" => Some(LangEntries::{ zh: CatalogEntry::Plain("没有匹配的归档对话"), zh_tw: CatalogEntry::Plain("沒有符合的封存對話"), en: CatalogEntry::Plain("No matching archived chats"), ja: CatalogEntry::Plain("一致するアーカイブ済みチャットはありません"), ko: CatalogEntry::Plain("일치하는 보관된 대화가 없습니다") })
+    "core-views.archive.no_match_filter" => Some(LangEntries::{ zh: CatalogEntry::Plain("这个筛选下没有归档对话"), zh_tw: CatalogEntry::Plain("這個篩選下沒有封存對話"), en: CatalogEntry::Plain("No archived chats under this filter"), ja: CatalogEntry::Plain("このフィルターに該当するアーカイブ済みチャットはありません"), ko: CatalogEntry::Plain("이 필터에 해당하는 보관된 대화가 없습니다") })
     "core-views.archive.none_online" => Some(LangEntries::{ zh: CatalogEntry::Plain("没有在线的 station"), zh_tw: CatalogEntry::Plain("沒有線上的 station"), en: CatalogEntry::Plain("No stations online"), ja: CatalogEntry::Plain("オンラインの station がありません"), ko: CatalogEntry::Plain("온라인 상태인 station이 없습니다") })
     "core-views.archive.reading" => Some(LangEntries::{ zh: CatalogEntry::Plain("正在读取"), zh_tw: CatalogEntry::Plain("正在讀取"), en: CatalogEntry::Plain("Loading"), ja: CatalogEntry::Plain("読み込み中"), ko: CatalogEntry::Plain("불러오는 중") })
     "core-views.attention.disk" => Some(LangEntries::{ zh: CatalogEntry::Plain("磁盘剩 {size}"), zh_tw: CatalogEntry::Plain("磁碟剩 {size}"), en: CatalogEntry::Plain("{size} disk free"), ja: CatalogEntry::Plain("ディスク空き容量 {size}"), ko: CatalogEntry::Plain("디스크 여유 {size}") })
@@ -1429,7 +1430,6 @@ pub fn catalog_entries(key : String) -> Option[LangEntries] {
     "core-views.notice.codexStillOld" => Some(LangEntries::{ zh: CatalogEntry::Plain("Codex 更新后仍不支持此模型"), zh_tw: CatalogEntry::Plain("Codex 更新後仍不支援此模型"), en: CatalogEntry::Plain("Codex still doesn't support this model after the update"), ja: CatalogEntry::Plain("更新後も Codex がこのモデルに対応していません"), ko: CatalogEntry::Plain("업데이트 후에도 Codex가 이 모델을 지원하지 않습니다") })
     "core-views.notice.codexUpdateFailed" => Some(LangEntries::{ zh: CatalogEntry::Plain("Codex 更新失败：{why}"), zh_tw: CatalogEntry::Plain("Codex 更新失敗：{why}"), en: CatalogEntry::Plain("Couldn't update Codex: {why}"), ja: CatalogEntry::Plain("Codex の更新に失敗しました：{why}"), ko: CatalogEntry::Plain("Codex 업데이트 실패: {why}") })
     "core-views.notice.codexUpdateFailedBare" => Some(LangEntries::{ zh: CatalogEntry::Plain("Codex 更新失败"), zh_tw: CatalogEntry::Plain("Codex 更新失敗"), en: CatalogEntry::Plain("Couldn't update Codex"), ja: CatalogEntry::Plain("Codex の更新に失敗しました"), ko: CatalogEntry::Plain("Codex 업데이트 실패") })
-    "core-views.notice.codexVersionUnknown" => Some(LangEntries::{ zh: CatalogEntry::Plain("无法确认更新后的 Codex 版本"), zh_tw: CatalogEntry::Plain("無法確認更新後的 Codex 版本"), en: CatalogEntry::Plain("Couldn't verify the updated Codex version"), ja: CatalogEntry::Plain("更新後の Codex バージョンを確認できませんでした"), ko: CatalogEntry::Plain("업데이트된 Codex 버전을 확인할 수 없습니다") })
     _ => catalog_entries_2(key)
   }
 }

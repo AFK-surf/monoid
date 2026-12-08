@@ -404,6 +404,7 @@ fn fixture_reset() -> Unit {
   fx_station_many_profiles.v = false
   fx_station_update_failed.v = false
   fx_station_updated.v = false
+  fx_maple_updating.v = false
   fx_station_back.v = ""
   fx_station_override.v = false
   fx_unprotected.v = false
@@ -893,6 +894,8 @@ pub fn fixture_page(mode : String) -> String {
     // its 设置 while it is away: only what can be changed then
     // its 设置 while it is away: only what can be changed then
     "settings-stations-incompatible" => fx.willow_incompatible = true
+    // (Maple gone for its update: the core's `updating` problem and words, never 离线's)
+    "settings-stations-updating" => fx_maple_updating.v = true
     "settings-stations-tasks-theirs" => fx.willow_theirs = true
     "settings-stations-tasks-doing" => fx_rigs.mode_doing = true
     // (the workspace's plugins with Willow, their station, away: sffixture's plugins_fixture.pion)
@@ -1556,7 +1559,7 @@ pub fn fixture_page(mode : String) -> String {
     "settings-fonts-coming" | "settings-fonts-code" => "fonts"
     "settings-prices" => "prices:7"
     "settings-workspace-l4es-bound" | "settings-add-people" | "settings-workspace-mark" | "settings-workspace-motion" | "settings-workspace-legacy" | "settings-workspace-personal" | "settings-workspace-git-outdated" | "settings-workspace-git-unset" => "workspace"
-    "settings-stations-motion" | "settings-stations-incompatible" | "settings-stations-low" | "settings-stations-unmarked" | "settings-stations-os" =>
+    "settings-stations-motion" | "settings-stations-incompatible" | "settings-stations-low" | "settings-stations-unmarked" | "settings-stations-os" | "settings-stations-updating" =>
     "stations"
     "settings-connects-motion" => "connects"
     "settings-vault-motion" => "vault-items"
@@ -2453,8 +2456,8 @@ fn fx_station(address : String) -> codec::Json {
   } else {
     // (Maple online for Profile's ＋; it, and Cedar besides, to take Willow's chats as it is retired)
     let up = fx.mba_online || fx.retire_others >= 2 || (fx.retire_others == 1 && id == "st2")
-    obj(({ let out : Array[(String, codec::Json)] = []; out.push(("station", str(address))); out.push(("id", str(id))); out.push(("name", str(renamed.unwrap_or(if id == "st3" && (fx.retire_others >= 2 || fx.os_icons > 0) { "Cedar" } else { "Maple" })))); out.push(("icon", str(fx_mark(id, "glyph:laptop:teal", if id == "st3" { "windows" } else { "macos" })))); out.push(("osIcon", (if fx_os_icon(id) { codec::Json::True } else { codec::Json::False }))); out.push(("summary", str(if up { "Apple M3 · 空闲" } else { "离线 · 2 天前" }))); out.push(("face", str(if up { "idle" } else { "offline" }))); out.push(("online", (if up { codec::Json::True } else { codec::Json::False }))); out.push(("acceptAutoChats", codec::Json::True)); out.push(("link", obj([("state", str(if up { "online" } else { "offline" }))]))); out.push(// (away, as Willow away says it)
-      ("stateText", str(if up { "空闲" } else { "2 天前在线" }))); out.push(("problems", if up { codec::Json::Array([]) } else { codec::Json::Array([obj([("key", str("away")), ("level", str("red")), ("text", str("离线：在该机器上打开 still.fail 即可重新连接"))])]) })); let src : Array[(String, codec::Json)] = if up {
+    obj(({ let out : Array[(String, codec::Json)] = []; out.push(("station", str(address))); out.push(("id", str(id))); out.push(("name", str(renamed.unwrap_or(if id == "st3" && (fx.retire_others >= 2 || fx.os_icons > 0) { "Cedar" } else { "Maple" })))); out.push(("icon", str(fx_mark(id, "glyph:laptop:teal", if id == "st3" { "windows" } else { "macos" })))); out.push(("osIcon", (if fx_os_icon(id) { codec::Json::True } else { codec::Json::False }))); out.push(("summary", str(if up { "Apple M3 · 空闲" } else if fx_maple_updating.v { "正在更新" } else { "离线 · 2 天前" }))); out.push(("face", str(if up { "idle" } else { "offline" }))); out.push(("online", (if up { codec::Json::True } else { codec::Json::False }))); out.push(("acceptAutoChats", codec::Json::True)); out.push(("link", obj([("state", str(if up { "online" } else { "offline" }))]))); out.push(// (away, as Willow away says it)
+      ("stateText", str(if up { "空闲" } else if fx_maple_updating.v { "正在更新" } else { "2 天前在线" }))); out.push(("problems", if up { codec::Json::Array([]) } else if fx_maple_updating.v { codec::Json::Array([obj([("key", str("updating")), ("level", str("amber")), ("text", str("正在更新，马上回来"))])]) } else { codec::Json::Array([obj([("key", str("away")), ("level", str("red")), ("text", str("离线：在该机器上打开 still.fail 即可重新连接"))])]) })); let src : Array[(String, codec::Json)] = if up {
       [("host", obj([("identity", str(if id == "st3" { "Intel i7 · 32 GB · Windows 11" } else { "Apple M3 · 24 GB · macOS 26" })), ("meters", codec::Json::Array([meter("CPU", 88, "ok", "空闲 88%", "88", "%", "CPU 空闲率", "负载 0.4", title_short="CPU 空闲"), meter("内存", 67, "ok", "剩 16 G", "16", "GB", "可用内存", "总内存 24 GB", total_short="总 24 GB"), meter("磁盘", 64, "ok", "剩 640 G", "640", "GB", "可用磁盘", "总磁盘 1 TB", total_short="总 1 TB")]))])), ("net", obj([("path", str("直连")), ("via", str("direct")), ("rtt", obj([("text", str("18 ms")), ("level", str("ok"))]))]))]
     } else {
       []
@@ -2470,8 +2473,10 @@ fn fx_station(address : String) -> codec::Json {
 }
 
 ///|
-fn fx_archive(q? : String) -> codec::Json {
+fn fx_archive(q? : String, project? : Option[String], tag? : Option[String]) -> codec::Json {
   let q = match q { Some(v) => v, None => "" }
+  let project = match project { Some(v) => v, None => Option::None }
+  let tag = match tag { Some(v) => v, None => Option::None }
 
   let all = [
     ("a1", "整理上个月的发票", "已经把 23 张发票按月份归好", "14:05", "今天", true),
@@ -2479,6 +2484,15 @@ fn fx_archive(q? : String) -> codec::Json {
     ("a3", "周会纪要", "下周一前补上第三项的负责人", "18:20", "昨天", false),
     ("a4", "清理旧的构建缓存", "删掉了 41 GB 的旧缓存", "09:12", "星期三", true),
   ]
+  // (each one's project and tags, as its record says them: what the page's filter is of, the core's `ArchiveOf`)
+  let of = fn(id : String) -> (String, Array[String]) {
+    match id {
+      "a2" => ("monoid", ["ui-review"])
+      "a4" => ("monoid", [])
+      "a3" => ("", ["ios"])
+      _ => ("", [])
+    }
+  }
   let days : Array[(String, Array[codec::Json])] = []
   for a in all {
     if fx.restored.contains("s-" + a.0) {
@@ -2486,6 +2500,10 @@ fn fx_archive(q? : String) -> codec::Json {
     }
     // (looked for: those whose title or last line has the words, as the core's archive search has them)
     if q != "" && !a.1.contains(q) && !a.2.contains(q) {
+      continue
+    }
+    let (its_project, its_tags) = of(a.0)
+    if (project is Some(p) && p != its_project) || (tag is Some(t) && !its_tags.contains(t)) {
       continue
     }
     let row = obj([("station", str("ws1/st1")), ("id", str(a.0)), ("session", str("s-" + a.0)), ("thread", codec::Json::Number(utf16::len(a.0).to_double(), Option::None)), ("title", str(a.1)), ("last", str(a.2)), ("at", codec::Json::Number(0.0, Option::None)), ("clock", str(a.3)), ("how", str("手动归档")), ("deletable", (if a.5 { codec::Json::True } else { codec::Json::False }))])
@@ -2501,7 +2519,7 @@ fn fx_archive(q? : String) -> codec::Json {
       Option::None => days.push((a.4, [row]))
     }
   }
-  obj([("days", codec::Json::Array(collections::arr_map(days, fn(d) { obj([("label", str(d.0)), ("items", codec::Json::Array(d.1))]) }))), ("errors", codec::Json::Array([])), ("wait", obj([("reading", codec::Json::False), ("failing", codec::Json::Array([])), ("empty", (if (days.length() == 0) { codec::Json::True } else { codec::Json::False }))])), ("total", codec::Json::Number(days.length().to_double(), Option::None)), ("more", codec::Json::False)])
+  obj([("days", codec::Json::Array(collections::arr_map(days, fn(d) { obj([("label", str(d.0)), ("items", codec::Json::Array(d.1))]) }))), ("errors", codec::Json::Array([])), ("wait", obj([("reading", codec::Json::False), ("failing", codec::Json::Array([])), ("empty", (if (days.length() == 0) { codec::Json::True } else { codec::Json::False }))])), ("total", codec::Json::Number(days.length().to_double(), Option::None)), ("more", codec::Json::False), ("note", if days.length() == 0 && (project is Some(_) || tag is Some(_)) { str("这个筛选下没有归档对话") } else { codec::Json::Null })])
 }
 
 ///|
@@ -3457,6 +3475,12 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
     Some(fx_archive(q=match params.get("q") {
       Some(codec::Json::String(q)) => q
       _ => ""
+    }, project=match params.get("project") {
+      Some(codec::Json::String(p)) => Some(p)
+      _ => Option::None
+    }, tag=match params.get("tag") {
+      Some(codec::Json::String(t)) => Some(t)
+      _ => Option::None
     }),)
     "memory" => Some(fx_memory())
     // (settings-me-reading: where the account is signed in not read yet, its wait line shown)

@@ -1559,6 +1559,39 @@ async function listFixture(label, places, per, shown) {
 const listTopic = { topic: "chats", scope: workspace };
 const listItems = value => value.days.flatMap(day => day.items);
 
+test("the search with elsewhere finds the viewer's other workspaces' chats after its own title hits, saying whose", async () => {
+  const sql = nodeSql(path.join(dir, "search-elsewhere.sqlite"));
+  try {
+    const me = { user: { sub: "s1", name: "Lin" }, relay_urls: [], workspaces: [
+      { id: workspace, name: "星火工作室", role: "owner" }, { id: "wc", name: "丙", role: "member", icon: "glyph:leaf" },
+    ] };
+    const call = (op, args) => pion.call(sql, op, args);
+    await call("budget.open", { workspace, station, sub: "s1", email, openAccount: true, me });
+    sql.run("INSERT OR REPLACE INTO workspace(id,json) VALUES (?,?)", [workspace, JSON.stringify({ id: workspace, role: "owner", stations: [{ id: "maple", name: "maple" }] })]);
+    sql.run("INSERT OR REPLACE INTO workspace(id,json) VALUES (?,?)", ["wc", JSON.stringify({ id: "wc", role: "member", stations: [{ id: "oak", name: "oak" }] })]);
+    const put = sql.raw.prepare("INSERT INTO chat(station,archived,id,ord,thread,session,title,last_active,json) VALUES (?,0,?,?,?,?,?,?,?)");
+    const row = (st, id, i, title) => put.run(st, id, i, i + 1, id, title, now - i * 60000,
+      JSON.stringify({ id, thread: i + 1, session: id, title, mine: true, unread: false, agents: [], lastActiveAt: now - i * 60000 }));
+    sql.exec("BEGIN");
+    row(station, "w1", 1, "部署 W");
+    row(station, "w2", 2, "别的 W");
+    row("wc/oak", "c1", 3, "部署 丙 1");
+    row("wc/oak", "c2", 4, "部署 丙 2");
+    row("wc/oak", "c3", 5, "别的 丙");
+    sql.exec("COMMIT");
+    const items = async (id, sub) => (await call("core.wire", { msg: { id, subscribe: { scope: workspace, ...sub } } })).ok.value.items;
+    const found = await items(51, { topic: "search", query: "部署", elsewhere: true });
+    assert.deepEqual(found.map(i => [i.station, i.outside ?? null, i.outsideWorkspace ?? null, i.outsideIcon ?? null]),
+      [[station, null, null, null], ["wc/oak", "丙", "wc", "glyph:leaf"], ["wc/oak", "丙", "wc", "glyph:leaf"]], JSON.stringify(found));
+    // (without `elsewhere`, and with nothing typed: the workspace's own alone)
+    assert.ok((await items(52, { topic: "search", query: "部署" })).every(i => i.outside === undefined && i.station === station));
+    assert.ok((await items(53, { topic: "search", query: "", elsewhere: true })).every(i => i.outside === undefined));
+    // (the `@` menu's alike, as the TypeScript core's chatSearch)
+    const menu = await items(54, { topic: "chatSearch", query: "部署", elsewhere: true, limit: 8 });
+    assert.deepEqual(menu.map(i => [i.station, i.outsideWorkspace ?? null]), [[station, null], ["wc/oak", "wc"], ["wc/oak", "wc"]], JSON.stringify(menu));
+  } finally { sql.close(); }
+});
+
 test("chat search changes only the offline station's results", async () => {
   const names = ["maple", "cedar"];
   const { sql, row, call } = await listFixture("search-offline", names, 1, 10);
@@ -1789,6 +1822,45 @@ test("archive search matches json last.text-only ASCII/CJK rows via chat_station
     assert.equal(searchPlans.length, 3, "ASCII, CJK, and wildcard queries all used LIKE prefilter on chat_station_archive");
     const r4 = await pion.call(host, "core.wire", { msg: { id: 34, subscribe: { topic: "archive", scope: workspace, q: "长".repeat(300), limit: 10 } } });
     assert.equal(r4.ok.value?.total, 0, ">256-char query safely falls back without SQLite LIKE complexity error");
+  } finally { sql.close(); }
+});
+
+test("the archive filtered by a project or a tag lists and counts those alone, walking chat_station_archive_project", async () => {
+  const { sql } = await listFixture("archive-filter", ["maple"], 0, 10);
+  try {
+    const put = sql.raw.prepare("INSERT INTO chat(station,archived,id,ord,thread,session,title,archived_mark,archived_at,project,json) VALUES (?,1,?,?,?,?,?,1,?,?,?)");
+    const row = (id, i, project, tags) => put.run(station, id, i, 200 + i, id, id, now - i * 1000, project,
+      JSON.stringify({ title: id, ...(project !== null ? { project } : {}), ...(tags.length ? { tags } : {}), archived: { at: now - i * 1000, by: "manual" } }));
+    sql.exec("BEGIN");
+    row("d", 1, "monoid", ["bug"]);
+    row("c", 2, "monoid", []);
+    row("b", 3, null, ["bug"]);
+    row("a", 4, "", []);
+    sql.exec("COMMIT");
+    const filtered = [];
+    const host = { ...sql, all(q, args) {
+      if (/^SELECT id, thread, archived_at/.test(q) && /chat_tag|coalesce\(project/.test(q)) {
+        const plan = sql.all("EXPLAIN QUERY PLAN " + q, args).map(r => r[3]).join("\n");
+        assert.doesNotMatch(plan, /TEMP B-TREE/i, plan);
+        if (q.includes("coalesce(project, '') = ?")) assert.match(plan, /\bchat_station_archive_project\b/, plan);
+        filtered.push(args);
+      }
+      return sql.all(q, args);
+    } };
+    const ids = async (id, sub) => {
+      const { ok } = await pion.call(host, "core.wire", { msg: { id, subscribe: { topic: "archive", scope: workspace, limit: 10, ...sub } } });
+      return [listItems(ok.value).map(r => r.id), ok.value?.total];
+    };
+    assert.deepEqual(await ids(41, {}), [["d", "c", "b", "a"], 4]);
+    assert.deepEqual(await ids(42, { project: "monoid" }), [["d", "c"], 2]);
+    assert.deepEqual(await ids(43, { project: "" }), [["b", "a"], 2]);
+    assert.deepEqual(await ids(44, { tag: "bug" }), [["d", "b"], 2]);
+    assert.deepEqual(await ids(45, { project: "monoid", tag: "bug" }), [["d"], 1]);
+    assert.deepEqual(await ids(46, { project: "monoid", q: "c" }), [["c"], 1]);
+    const { ok } = await pion.call(host, "core.wire", { msg: { id: 47, subscribe: { topic: "archive", scope: workspace, limit: 10, project: "nope" } } });
+    assert.equal(ok.value?.total, 0);
+    assert.match(ok.value?.note ?? "", /./);
+    assert.ok(filtered.length >= 5, "each filter read by its own statement");
   } finally { sql.close(); }
 });
 

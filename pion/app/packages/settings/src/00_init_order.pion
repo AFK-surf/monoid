@@ -305,6 +305,9 @@ let fx_station_update_failed : signals::Ref[Bool] = signals::ref_new(false)
 // origin: fixture.mbt:655:1:38:50
 let fx_station_updated : signals::Ref[Bool] = signals::ref_new(false)
 
+// origin: fixture.pion settings-stations-updating: Maple gone for its update
+let fx_maple_updating : signals::Ref[Bool] = signals::ref_new(false)
+
 // origin: fixture.mbt:661:1:37:49
 let fx_station_back : signals::Ref[String] = signals::ref_new("")
 

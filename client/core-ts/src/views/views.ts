@@ -2899,7 +2899,10 @@ export class Views implements Owner {
       case "search": {
         const chats = this.#chatsWhole(view.scope as string, false, false, String(view.query ?? "").trim() ? "found" : "visible");
         if (chats === undefined || !("ok" in chats)) return chats;
-        return searchView(this.#searchSource, stationsOn(wholeRows(chats.ok)), view);
+        // With something typed (`elsewhere`, ⌘K), the chats of the viewer's other workspaces whose title has it too, as
+        // the `@` menu has them (chatSearch): of what this device keeps alone, no station asked (rule 4).
+        const outside = view.elsewhere === true && String(view.query ?? "").trim() !== "" ? this.#outsideFound(view.scope as string, view.query as string) : [];
+        return searchView(this.#searchSource, stationsOn(wholeRows(chats.ok)), view, outside);
       }
       case "chatSearch": {
         const listed = this.#chatsWhole(view.scope as string, false, false, String(view.query ?? "").trim() ? "all" : "visible");
@@ -2912,17 +2915,7 @@ export class Views implements Owner {
         const found = foundOn(rows, refs.search(rows, view.query as string, view.station as string | undefined, view.exclude as string | undefined, elsewhere ? undefined : (view.limit as number | undefined), opened));
         // With something typed (`elsewhere`, the `@` menu), those of the viewer's other workspaces whose title has it
         // too, each saying whose, ranked so as not to crowd this workspace's (refs.ts withOutside).
-        if (elsewhere) {
-          const others: J[] = [];
-          for (const place of this.#core.places?.() ?? []) {
-            if (place.id === view.scope) continue;
-            const theirs = this.#chatsWhole(place.id, false, false, "all");
-            if (theirs === undefined || !("ok" in theirs)) continue;
-            const theirRows = wholeRows(theirs.ok);
-            for (const item of arr(foundOn(theirRows, refs.search(theirRows, view.query as string, undefined, undefined, undefined, refs.openedIn(this.#core.data, place.id))).items)) others.push({ ...item, outside: place.name, ...xshare.markOf(place, "outside") });
-          }
-          found.items = refs.withOutside(arr(found.items), others, view.query as string, view.scope as string, view.limit as number | undefined);
-        }
+        if (elsewhere) found.items = refs.withOutside(arr(found.items), this.#outsideFound(view.scope as string, view.query as string), view.query as string, view.scope as string, view.limit as number | undefined);
         // (what it lists whole, as its rows were before the list's were what a row draws: wholeFor)
         found.items = arr(found.items).map((i) => this.wholeFor(i));
         if (typeof view.messages === "number" && view.messages > 0) {
@@ -3110,7 +3103,10 @@ export class Views implements Owner {
         return { ok: brief.card(agent, live !== undefined && "ok" in live ? live.ok : null, this.stationNames(ofAddress(view.station as string))) };
       }
       case "archive":
-        return archive(this, this.local, view.scope as string, this.#core.host, typeof view.q === "string" ? view.q : "", typeof view.limit === "number" ? view.limit : 0);
+        return archive(this, this.local, view.scope as string, this.#core.host, typeof view.q === "string" ? view.q : "", typeof view.limit === "number" ? view.limit : 0, {
+          ...(typeof view.project === "string" ? { project: view.project } : {}),
+          ...(typeof view.tag === "string" && view.tag !== "" ? { tag: view.tag } : {}),
+        });
       case "workspaceMarks":
         return marks.marks(this);
       case "chatJobs": {
@@ -3388,6 +3384,24 @@ export class Views implements Owner {
   /// as a window over the index, never a station's rows whole (#chatsOf `windowed`).
   #chats(scope: string, mine: boolean, watching: boolean, visibility: Visibility, first: number, filter: ChatFilter = {}): Value | undefined {
     return this.#chatsOf(scope, mine, watching, visibility, first, true, filter).value;
+  }
+
+  /// The chats of the viewer's other workspaces than `scope` that `query` finds (`elsewhere`: chatSearch's `@` menu and
+  /// the search's ⌘K), each saying whose (`outside`, its mark, `outsideWorkspace` to switch to before it is opened), of
+  /// their lists as this device keeps them: a workspace whose stations are not dialed (`prefs.otherWorkspaces` off)
+  /// gives what was kept of it, none asked (rule 4). refs.withOutside ranks them so as not to crowd the scope's own.
+  #outsideFound(scope: string, query: string): J[] {
+    const others: J[] = [];
+    for (const place of this.#core.places?.() ?? []) {
+      if (place.id === scope) continue;
+      const theirs = this.#chatsWhole(place.id, false, false, "all");
+      if (theirs === undefined || !("ok" in theirs)) continue;
+      const theirRows = wholeRows(theirs.ok);
+      for (const item of arr(foundOn(theirRows, refs.search(theirRows, query, undefined, undefined, undefined, refs.openedIn(this.#core.data, place.id))).items)) {
+        others.push({ ...item, outside: place.name, outsideWorkspace: place.id, ...xshare.markOf(place, "outside") });
+      }
+    }
+    return others;
   }
 
   /// A scope's chat list whole, every row of it: what search, chatSearch and a share's choice read till each chat has

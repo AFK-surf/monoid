@@ -70,7 +70,24 @@ type Candidate = {
   found: string | undefined;
 };
 
-export function archive(views: Views, local: Local, scope: string, host: Host, q = "", limit = 0): Value {
+/// What the page filters the archive by (its project and tag chips, as the list's: `project` "" the unclassified, a
+/// project's name that project's alone; absent, any).
+export type ArchiveOf = { project?: string; tag?: string };
+
+/// Whether a chat's record is of `filter` (views.ts `matchesClassification`'s project and tag).
+function isOf(record: J, filter: ArchiveOf): boolean {
+  if (filter.project !== undefined) {
+    const proj = get(record, "project");
+    if ((typeof proj === "string" ? proj : "") !== filter.project) return false;
+  }
+  if (filter.tag !== undefined) {
+    const tags = get(record, "tags");
+    if (!Array.isArray(tags) || !tags.includes(filter.tag)) return false;
+  }
+  return true;
+}
+
+export function archive(views: Views, local: Local, scope: string, host: Host, q = "", limit = 0, filter: ArchiveOf = {}): Value {
   const ws = views.value({ topic: "workspace", workspace: scope });
   if (ws === undefined) return { ok: { days: [], errors: [], note: t("core-views.archive.reading_stations"), total: 0, more: false, wait: waitNote(null) } };
   if ("err" in ws) return ws;
@@ -172,13 +189,22 @@ export function archive(views: Views, local: Local, scope: string, host: Host, q
     });
   };
   let total = 0;
+  // (filtered by a project or a tag: each station's of it alone, by `chat_station_archive_project`, else
+  // `chat_station_archive` with its rows of the tag, read whole and counted as found; the words looked for, where some
+  // are, found among them by `put`, what its station found of them by id or thread too, so none read apart for it)
+  const filtered = filter.project !== undefined || filter.tag !== undefined;
   if (read.length > 0) {
-    if (needle) {
-      const [p1, p2, p3] = archiveLikePatterns(words);
+    if (needle || filtered) {
+      const [p1, p2, p3] = needle && !filtered ? archiveLikePatterns(words) : ["", "", ""];
       for (const station of read) {
         const seenIds = new Set<string>();
         const seenThreads = new Set<number>();
-        for (const f of data.chatCounted(CHAT_READS.stationArchivedSearch, { station, threads, sessions, p1, p2, p3, limit: -1 })) {
+        const rows = !filtered
+          ? data.chatCounted(CHAT_READS.stationArchivedSearch, { station, threads, sessions, p1, p2, p3, limit: -1 })
+          : filter.project !== undefined
+            ? data.chatCounted(CHAT_READS.stationArchivedProject, { station, threads, sessions, project: filter.project, tag: filter.tag, limit: -1 })
+            : data.chatCounted(CHAT_READS.stationArchivedTag, { station, threads, sessions, tag: filter.tag, limit: -1 });
+        for (const f of rows) {
           const [st, , id, at, session, thread, title, lastLine, by, alone, ord] = f;
           const sid = String(id);
           seenIds.add(sid);
@@ -238,12 +264,12 @@ export function archive(views: Views, local: Local, scope: string, host: Host, q
     if (threads.length > 0 || sessions.length > 0) {
       for (const f of data.chatFound(CHAT_READS.overlaid, { stations: read, archived: true, threads, sessions })) {
         const chat = f.record;
-        if (!isObject(get(chat, "archived")) || local.restoring(f.station, chat)) continue;
+        if (!isObject(get(chat, "archived")) || local.restoring(f.station, chat) || !isOf(chat, filter)) continue;
         const mark = chat.archived;
         const atRaw = get(mark, "at") ?? get(chat, "lastActiveAt");
         const before = sorted.length;
         put(f.station, text(get(chat, "id")), typeof atRaw === "number" ? atRaw : 0, text(get(chat, "session")), get(chat, "thread"), text(get(chat, "title")), text(get(get(chat, "last"), "text")), get(mark, "by"), get(mark, "alone") === true, typeof f.cols[0] === "number" ? f.cols[0] : 0);
-        if (!needle && sorted.length > before) total++;
+        if (!needle && !filtered && sorted.length > before) total++;
       }
     }
   }
@@ -251,7 +277,7 @@ export function archive(views: Views, local: Local, scope: string, host: Host, q
     for (let i = 0; i < a.place.length; i++) if (a.place[i] !== b.place[i]) return a.place[i] - b.place[i];
     return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
   });
-  if (needle) total = sorted.length;
+  if (needle || filtered) total = sorted.length;
   const shownRows = limit > 0 ? sorted.slice(0, limit) : sorted;
   // Format clock / i18n / excerpt only for the `<= limit` rows actually shown (never for unmatched or truncated tails).
   const shown: J[] = shownRows.map((c) => {
@@ -282,17 +308,18 @@ export function archive(views: Views, local: Local, scope: string, host: Host, q
     if (last && last[0] === label) last[1].push(item);
     else days.push([label, [item]]);
   }
-  const note = archiveNote(online.length, kept.map((s) => s.name), days.length, loading, errors.length, needle !== "");
+  const note = archiveNote(online.length, kept.map((s) => s.name), days.length, loading, errors.length, needle !== "", filtered);
   return { ok: { days: days.map(([label, list]) => ({ label, items: list })), errors, note, total, more: shown.length < total, wait: waitNote(waiting, failing, total === 0) } };
 }
 
 /// What the archive page says over its list: of an empty or still coming list first (no station reached and none
 /// kept here, still reading, nothing found or nothing archived); with something shown, that some of it is this
-/// device's cache of the stations not reached (`kept`, their names).
-export function archiveNote(online: number, kept: string[], days: number, loading: boolean, errors: number, searched: boolean): string | null {
+/// device's cache of the stations not reached (`kept`, their names). Nothing under a project's or a tag's filter is said
+/// so (`filtered`), not as an empty archive.
+export function archiveNote(online: number, kept: string[], days: number, loading: boolean, errors: number, searched: boolean, filtered = false): string | null {
   if (online === 0 && kept.length === 0) return t("core-views.archive.none_online");
   if (days === 0 && loading) return t("core-views.archive.reading");
-  if (days === 0 && errors === 0) return t(searched ? "core-views.archive.no_match" : "core-views.archive.empty");
+  if (days === 0 && errors === 0) return t(searched ? "core-views.archive.no_match" : filtered ? "core-views.archive.no_match_filter" : "core-views.archive.empty");
   if (kept.length > 0) return t("core-views.archive.cached", { names: kept.join("、") }); // non-ui: the list separator search.ts joins station names with
   return null;
 }

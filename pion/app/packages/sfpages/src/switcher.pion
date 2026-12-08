@@ -232,6 +232,11 @@ fn search_params(scope_ : String, query : String) -> collections::OrderedMap[Str
   if kind != "" {
     params.set("kind", codec::Json::String(kind))
   }
+  // (with words typed, the chats of the viewer's other workspaces whose titles have them too, each saying whose: of
+  // what this device keeps of them, no station asked)
+  if query != "" && (kind == "" || kind == "chat") {
+    params.set("elsewhere", codec::Json::True)
+  }
   params
 }
 
@@ -245,6 +250,7 @@ fn search_hold(src : sfbase::Source, params : collections::OrderedMap[String, co
     Option::None => ()
   }
   finder.held = Some(params)
+  finder_src.v = Some(src)
   finder_leave.v = Some(fn() { (src.leave)("search", params, sfbase::TopicLeave::Legacy) })
 }
 
@@ -390,7 +396,11 @@ fn finder_go(line : FindLine, close : () -> Unit) -> Unit {
     }
     FindLine::Chat(ch) => {
       close()
-      sfbase::open_page(sfbase::Page::Chat(sfbase::chat_ref_of(ch.item)))
+      // (one of another workspace: its workspace put in view first, by the source the search was asked of)
+      match finder_src.v {
+        Some(src) => sfbase::open_found_chat(src, ch)
+        Option::None => sfbase::open_page(sfbase::Page::Chat(sfbase::chat_ref_of(ch.item)))
+      }
     }
     .Message(m) => {
       close()
@@ -980,7 +990,14 @@ fn found_line_node(b : view::View, combo : sf::SearchCombo, first : FindLine, li
   let parts = signals::computed(fn(_) {
     let all : Array[String] = match now() {
       FindLine::Chat(ch) =>
-      [if ch.archived { sf::t("web-main.switcher.archived") } else { "" }, if ch.item.hidden == Some(true) { sf::t("web-main.filter.hidden") } else { "" }, if several.get() { ch.item.station_name } else { "" }, ch.item.ago]
+      // (one of the viewer's other workspaces: whose first, its mark before its name, whatever the stations)
+      [
+        if ch.outside != "" { sf::t("web-main.switcher.outside", args=[("name", if ch.outside_emoji != "" { ch.outside_emoji + " " + ch.outside } else { ch.outside })]) } else { "" },
+        if ch.archived { sf::t("web-main.switcher.archived") } else { "" },
+        if ch.item.hidden == Some(true) { sf::t("web-main.filter.hidden") } else { "" },
+        if several.get() && ch.outside == "" { ch.item.station_name } else { "" },
+        ch.item.ago,
+      ]
       .Message(m) => [m.by, m.ago]
       FindLine::Item(it) => [if it.kind != "station" && several.get() { it.station_name } else { "" }, it.ago]
       .Command(_, o) => [o.keys]

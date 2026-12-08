@@ -28,10 +28,22 @@ pub fn archive_node(v : view::View, core : settings::Core, here : () -> settings
   // (the words looked for and how many are asked: the page's own, as the old view's were while it was on the stack)
   let q : signals::Signal[String] = signals::signal("")
   let limit : signals::Signal[Int] = signals::signal(archive_page_size)
+  // (the project and the tag it is filtered by, the page's own as its words are: "" the unclassified; none, any)
+  let project : signals::Signal[Option[String]] = signals::signal(Option::None)
+  let tag : signals::Signal[Option[String]] = signals::signal(Option::None)
+  let filtered = fn() { project.get() is Some(_) || tag.get() is Some(_) }
   let asked = fn() -> collections::OrderedMap[String, codec::Json] {
     let p : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("scope", codec::Json::String(here().workspace))])
     if q.get() != "" {
       p.set("q", codec::Json::String(q.get()))
+    }
+    match project.get() {
+      Some(name) => p.set("project", codec::Json::String(name))
+      Option::None => ()
+    }
+    match tag.get() {
+      Some(t) => p.set("tag", codec::Json::String(t))
+      Option::None => ()
     }
     p.set("limit", codec::Json::Number(limit.get().to_double(), Option::None))
     p
@@ -63,8 +75,13 @@ pub fn archive_node(v : view::View, core : settings::Core, here : () -> settings
     }
     out
   }, fn(e) { e.0 }, same=archive_entry_same)
+  // (the workspace's projects and tags, as the list's filter picks among them: its first page of each, the core's order)
+  let filters = fn() { archive_filter_keys(core, here().workspace, project.get(), tag.get()) }
   let blocks = fn() {
     let out = ["search"]
+    if !filters().is_empty() {
+      out.push("filter")
+    }
     if reading() {
       out.push("wait")
       return out
@@ -75,7 +92,7 @@ pub fn archive_node(v : view::View, core : settings::Core, here : () -> settings
     if settings::text(view(), "note") != "" {
       out.push("note")
     }
-    if days().length() == 0 && q.get() == "" {
+    if days().length() == 0 && q.get() == "" && !filtered() {
       out.push("empty")
     }
     out.extend(listed.keys())
@@ -113,6 +130,7 @@ pub fn archive_node(v : view::View, core : settings::Core, here : () -> settings
   sf::page_node(v, fn() { sf::t("android-misc.bar.place.archive") }, on_back=on_back, frame=frame, said?=said, width?=width, tips?=tips, near_foot=(1.5, more, ask_more), blocks, fn(b, key) {
     match key {
       "search" => archive_search_node(b, q, fn() { limit.set(archive_page_size) })
+      "filter" => archive_filter_node(b, filters, project, tag, fn() { limit.set(archive_page_size) })
       "wait" =>
       sf::waiting_node(b, fn(s) { archive_sample_node(s, core) }, error=fn() {
         match (view(), read().error) {
@@ -194,6 +212,96 @@ fn archive_search_node(parent : view::View, q : signals::Signal[String], asked_a
 ///|
 // kept across runs: a value (no field of it changes)
 // moved to 00_init_order.pion: archive_search_page
+
+///|
+/// The filter's chips of the archive of workspace `ws` (`project`/`tag` picked now): `p:<name>` each of its projects
+/// (the `projects` topic's first page, the one picked first where it is past it), `u` the unclassified, `t:<tag>` each of
+/// its tags (`tags`'), at most ARCHIVE_FILTER_SHOWN of each, as the list's filter offers them (sidebar's quick picks).
+/// None where the workspace has neither projects nor tags and none is picked: the page has no filter then.
+fn archive_filter_keys(core : settings::Core, ws : String, project : Option[String], tag : Option[String]) -> Array[String] {
+  let of_ws : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("scope", codec::Json::String(ws))])
+  let projects = settings::items((core.topic)("projects", of_ws).get().value, "items")
+  let tags = settings::items((core.topic)("tags", of_ws).get().value, "items")
+  let out : Array[String] = []
+  let add = fn(k : String) {
+    if !out.contains(k) {
+      out.push(k)
+    }
+  }
+  match project {
+    Some(name) if name != "" => add("p:" + name)
+    _ => ()
+  }
+  for p in projects {
+    let name = settings::text(Some(p), "name")
+    if name != "" && out.length() < archive_filter_shown {
+      add("p:" + name)
+    }
+  }
+  if !out.is_empty() || project is Some(_) {
+    add("u")
+  }
+  let first_tag = out.length()
+  match tag {
+    Some(t) => add("t:" + t)
+    Option::None => ()
+  }
+  for t in tags {
+    let name = settings::text(Some(t), "name")
+    if name != "" && out.length() - first_tag < archive_filter_shown {
+      add("t:" + name)
+    }
+  }
+  out
+}
+
+///|
+/// How many of a workspace's projects, and of its tags, the archive's filter offers at once (the sidebar's quick picks).
+// moved to 00_init_order.pion: archive_filter_shown
+
+///|
+/// The archive's filter in `parent`: a line of chips under its search, scrolled across where it is wider than the page,
+/// as the list's filter's quick picks are (@sf.filter_toggle_chip_node): its projects then 未分类, then its tags, the
+/// one picked of each lit; pressed again it is let go. Each change asks for the first page again (`asked_again`).
+fn archive_filter_node(parent : view::View, keys : () -> Array[String], project : signals::Signal[Option[String]], tag : signals::Signal[Option[String]], asked_again : () -> Unit) -> Unit {
+  parent.box(fn(page) {
+    sf::style_node(page, fn() { archive_search_page() }, loc="src/sfpages/archive_node.pion@stillfail")
+    page.scrolls(view::Scroll::across(), slop=ui::touch_slop(), fn(bar) {
+      bar
+      .row(.Is(true), loc="src/sfpages/archive_node.pion@stillfail")
+      .lines_up(.Is(Some(.Middle)), loc="src/sfpages/archive_node.pion@stillfail")
+      .gap(.Is(6.0), loc="src/sfpages/archive_node.pion@stillfail")
+      |> ignore
+      bar.each(keys, fn(k) { k }, at_once=true, fn(slot, ksig) {
+        let k = signals::untracked(fn() { ksig.get() })
+        slot.shrink(.Is(0.0), loc="src/sfpages/archive_node.pion@stillfail") |> ignore
+        if k == "u" {
+          sf::filter_toggle_chip_node(slot, fn() { sf::t("web-main.projects.unclassified") }, fn() { project.get() == Some("") }, fn() {
+            project.set(if project.untracked() == Some("") { Option::None } else { Some("") })
+            asked_again()
+          }, max_w=cvp_chip_max_w, loc="src/sfpages/archive_node.pion@stillfail")
+          |> ignore
+        } else if k.starts_with("p:") {
+          let name = utf16::exact_view(k, start=2)
+          sf::filter_toggle_chip_node(slot, fn() { name }, fn() { project.get() == Some(name) }, fn() {
+            project.set(if project.untracked() == Some(name) { Option::None } else { Some(name) })
+            asked_again()
+          }, max_w=cvp_chip_max_w, loc="src/sfpages/archive_node.pion@stillfail")
+          |> ignore
+        } else {
+          let name = utf16::exact_view(k, start=2)
+          sf::filter_toggle_chip_node(slot, fn() { "#" + name }, fn() { tag.get() == Some(name) }, fn() {
+            tag.set(if tag.untracked() == Some(name) { Option::None } else { Some(name) })
+            asked_again()
+          }, max_w=cvp_chip_max_w, loc="src/sfpages/archive_node.pion@stillfail")
+          |> ignore
+        }
+      }, loc="src/sfpages/archive_node.pion@stillfail")
+    })
+    |> ignore
+  }, loc="src/sfpages/archive_node.pion@stillfail")
+  |> ignore
+}
 
 ///|
 /// An archived chat (ArchiveRow) in `r`, `it` as it is now: its title, where and when at its first line's end, the

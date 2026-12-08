@@ -400,12 +400,28 @@ fn unreadable(s : Option[codec::Json]) -> Bool {
 // moved to 00_init_order.pion: peek_net
 
 ///|
+/// Whether a station's row (`stations`' StationRow, its page's StationView) is down for its update under way: its
+/// problems name it (`updating`, the core's `stationProblems`), so it is shown as coming back, not as 离线.
+pub fn station_updating(s : Option[codec::Json]) -> Bool {
+  if flag(s, "online") {
+    return false
+  }
+  for p in items(s, "problems") {
+    if text(Some(p), "key") == "updating" {
+      return true
+    }
+  }
+  false
+}
+
+///|
 /// How this device reaches a station of the workspace's `stations`: `direct`,
 /// `relay`, `waiting` (coming back, or a way still being chosen), `offline`, or "" while there is no reading of it.
 /// One answer wherever a station's dot says it: its tile in a chat's bar, its card.
 pub fn station_via(s : Option[codec::Json]) -> String {
   if !flag(s, "online") {
-    "offline"
+    // (gone for its update, back by itself: never said 离线 where it is shown, `station_updating`)
+    if station_updating(s) { "updating" } else { "offline" }
   } else if flag(s, "reconnecting") {
     "waiting"
   } else {

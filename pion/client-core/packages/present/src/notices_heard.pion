@@ -513,7 +513,9 @@ pub fn search_author_name(entry : base_codec::Json, chat : base_codec::Json, me 
   }
 }
 
-/// `noticed`: what a row's change is worth telling its person, and in what words.
+/// `noticed`: what a row's change is worth telling its person, and in what words. A chat that is not the viewer's
+/// (`mine`) tells them only what is put to them by name, and while one of its agents keeps watch what it asks of them or
+/// what went wrong where they started it (notices.ts `noticed`).
 pub fn noticed(row : base_codec::Json, then_seen : Option[NoticeSeen], me : base_codec::Json, slack_users : Array[String], members : Array[base_codec::Json], lang : String) -> Option[(String, String)] {
   let mine_row = match base_codec::json_get(row, "mine") {
     Some(base_codec::Json::Bool(true)) => true
@@ -525,9 +527,10 @@ pub fn noticed(row : base_codec::Json, then_seen : Option[NoticeSeen], me : base
   }
   // (a chat of a connect's thread (Slack, Feishu, Comma) is told in its platform as it goes: here only what waits on
   // its person or went wrong for them, notices.ts `connected`)
-  if !mine_row {
-    return None
-  }
+  let watching = !mine_row && (match base_codec::json_get(row, "agents") {
+    Some(base_codec::Json::Arr(xs)) => views::has_active_watch(xs)
+    _ => false
+  })
   // (a chat an agent leads tells its leader, not its people: decisions.led)
   if views::is_led_subchat(row) {
     return None
@@ -546,16 +549,28 @@ pub fn noticed(row : base_codec::Json, then_seen : Option[NoticeSeen], me : base
   // (what it asks is told only to whom it asks: its assignee, else whoever started it, where it names one;
   // chat-stage.ts needsViewer)
   let creator = match base_codec::json_get(row, "creator") { Some(c) => c; None => base_codec::json_null() }
-  let decider = match views::asked_of_row(row) {
-    Some(a) => match base_codec::json_get(a, "card") {
-      Some(c) => views::decider_of(c, creator)
-      None => views::decider_of(base_codec::json_null(), creator)
-    }
+  let asked_card = match views::asked_of_row(row) {
+    Some(a) => Some(match base_codec::json_get(a, "card") { Some(c) => c; None => base_codec::json_null() })
     None => None
   }
-  let asks_me = match decider {
-    Some(d) => notice_is_viewer(me, d, slack_users)
-    None => true
+  let decider = match asked_card {
+    Some(c) => views::decider_of(c, creator)
+    None => None
+  }
+  // (not the viewer's: asked of them by name (`decisions.ts` `named`), or, while it keeps watch, as whom it asks at all)
+  let asks_me = if mine_row || watching {
+    match decider {
+      Some(d) => notice_is_viewer(me, d, slack_users)
+      None => true
+    }
+  } else {
+    match asked_card {
+      Some(c) => match views::decider_of(c, base_codec::json_null()) {
+        Some(d) => notice_is_viewer(me, d, slack_users)
+        None => false
+      }
+      None => false
+    }
   }
   match card {
     Some(c) => if now.decision.is_some() && now.decision != then.decision {
@@ -625,15 +640,16 @@ pub fn noticed(row : base_codec::Json, then_seen : Option[NoticeSeen], me : base
   let fresh = now.seq > then.seq
   // A failure's first paragraph: what it means (what failed said, under it, is for the chat).
   if fresh && is_station_author(by_kind) && text.starts_with("⚠️") {
-    // (told to whoever started it, as it goes wrong for them alone: chat-stage.ts failedForViewer)
-    if !views::started_by(row, me) {
+    // (told to whoever started it, as it goes wrong for them alone: chat-stage.ts failedForViewer; of a chat not
+    // theirs, only while it keeps watch)
+    if !views::started_by(row, me) || (!mine_row && !watching) {
       return None
     }
     let first = views::plain_text_preview(last_text.split("\n\n")[0], lang=lang)
     let rest = if first.length() >= "⚠️".length() { first.slice("⚠️".length(), first.length()) } else { "" }
     return Some(("failed", notice_body("failed", "", nh_js_trim(rest), lang)))
   }
-  if connected {
+  if connected || !mine_row {
     return None
   }
   let unread = match base_codec::json_get(row, "unread") {
