@@ -662,3 +662,24 @@ test("Client metrics shows the first-round byte ledger, by whole rounds, with ol
     assert.match(row.cells[0], /^0( B)?$/, row.label);
   }
 });
+
+test("admin.createKey forwards optional scopes to /v1/admin/keys/scoped and keys list keeps scopes searchable", () => {
+  const withScopes = request("admin.createKey", { account: "a", name: "Provision", days: 30, scopes: ["read", "workspaces:provision"] });
+  assert.equal(withScopes?.method, "POST");
+  assert.equal(withScopes?.path, "/v1/admin/keys/scoped");
+  assert.deepEqual(withScopes?.body, { name: "Provision", days: 30, scopes: ["read", "workspaces:provision"] });
+  const withoutScopes = request("admin.createKey", { account: "a", name: "ReadOnly" });
+  assert.equal(withoutScopes?.method, "POST");
+  assert.equal(withoutScopes?.path, "/v1/admin/keys");
+  assert.deepEqual(withoutScopes?.body, { name: "ReadOnly" });
+  const keysData = {
+    keys: [
+      { id: "ak_1", name: "Fleet Ops", prefix: "sfa_12345678", scopes: ["read", "workspaces:provision"], created_by_email: "ops@example.test", created_at: NOW - 10, expires_at: null, last_used_at: null, revoked_at: null },
+      { id: "ak_2", name: "Viewer", prefix: "sfa_87654321", scopes: ["read"], created_by_email: "ops@example.test", created_at: NOW - 20, expires_at: null, last_used_at: null, revoked_at: null },
+    ],
+  };
+  const all = list("keys", keysData, "", null, null, null, NOW);
+  assert.deepEqual(all.rows[0].scopes, ["read", "workspaces:provision"]);
+  assert.deepEqual(all.rows[1].scopes, ["read"]);
+  assert.deepEqual(ids(list("keys", keysData, "workspaces:provision", null, null, null, NOW)), ["ak_1"]);
+});

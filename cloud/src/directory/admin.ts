@@ -1,14 +1,13 @@
 import { L4ES_SUMMARY_COLUMNS, workspaceL4es } from "./l4es";
 import { ulid } from "ulid";
-import { CODE_TTL_DAYS, isAdmin, newCode, normalizeCode } from "../admin";
+import { ADMIN_KEY_PREFIX, CODE_TTL_DAYS, decodeAdminKeyScopes, isAdmin, isAllowedAdminAccount, newCode, normalizeCode, parseAdminKeyScopes, redactAuditTarget } from "../admin";
 import { b64url, digest, nowSeconds } from "../auth";
-import type { AccountEvent, AddedView, AdminAuditEntry, AdminKeyView, AdminList, AdminPending, AdminUser, AdminWorkspace, Admission, InviteCodeView, RigView, Role, StationView } from "../types";
+import type { AccountEvent, AddedView, AdminAuditEntry, AdminKeyScope, AdminKeyView, AdminList, AdminPending, AdminUser, AdminWorkspace, Admission, InviteCodeView, RigView, Role, StationView } from "../types";
 import { capsOf, standardOf, workspaceCapsOf } from "./caps";
 import type { DirectoryDb, DirectoryHost } from "./db";
 import { allReferralSteps } from "./referrals";
 import { AUDIT_KEPT, AUDIT_LISTED, HOURS_KEPT, LIST, MOVE_SKIPPED, OPERATOR_KEPT_S, SHOWN_PICTURE, cleanName, emailsOf, fail, limitsOf, type AddedMail, type Attachment, type DirectoryLoad, type Row, type WorkspaceCaps } from "./types";
 
-const ADMIN_KEY_PREFIX = "sfa_";
 const ADMIN_KEYS_MAX = 50;
 /** How often the cron's minute keeps what this object counted (keepCounts), in seconds: the console's read keeps it at once. */
 const KEEP_COUNTS_INTERVAL = 600;
@@ -134,16 +133,26 @@ export class DirectoryAdmin {
   // ── what the operators changed (the console's 操作记录) ─────────────────────
 
   /** Inserts one audit row (and trims to AUDIT_KEPT) inside the caller's SQLite transaction; caller emits `adminChanged("audit")` after commit. */
-  recordAuditRow(actor: string, action: string, target = "", detail = ""): void {
-    this.#db.run("INSERT INTO admin_audit (id, created_at, actor, action, target, detail) VALUES (?, ?, ?, ?, ?, ?)", ulid(), nowSeconds(), actor, action, target.slice(0, 200), detail.slice(0, 200));
+  recordAuditRow(actor: string, action: string, target = "", detail = ""): { at: number; target: string; detail: string } {
+    const at = nowSeconds();
+    const cleanTarget = target.slice(0, 200);
+    const cleanDetail = detail.slice(0, 200);
+    this.#db.run("INSERT INTO admin_audit (id, created_at, actor, action, target, detail) VALUES (?, ?, ?, ?, ?, ?)", ulid(), at, actor, action, cleanTarget, cleanDetail);
     // (in the order they were noted: ids of one second are in no order of their own)
     this.#db.run(`DELETE FROM admin_audit WHERE rowid NOT IN (SELECT rowid FROM admin_audit ORDER BY created_at DESC, rowid DESC LIMIT ${AUDIT_KEPT})`);
+    return { at, target: cleanTarget, detail: cleanDetail };
   }
 
-  /** Notes a change an operator made (api.ts, index.ts): the newest AUDIT_KEPT kept. */
-  recordAudit(actor: string, action: string, target = "", detail = ""): void {
-    this.recordAuditRow(actor, action, target, detail);
+  /** Emits the structured external audit log (with redeemable invite codes redacted) and notifies consoles after commit. */
+  emitAudit(actor: string, action: string, target: string, detail: string, at: number): void {
+    console.log(JSON.stringify({ kind: "admin_audit", at, actor, action, target: redactAuditTarget(action, target), detail }));
     this.adminChanged("audit");
+  }
+
+  /** Notes a change an operator made (api.ts, index.ts): the newest AUDIT_KEPT kept, and also emitted as structured JSON for external log sinks. */
+  recordAudit(actor: string, action: string, target = "", detail = ""): void {
+    const written = this.recordAuditRow(actor, action, target, detail);
+    this.emitAudit(actor, action, written.target, written.detail, written.at);
   }
 
   /** What an operator's change was to, as the console's record names it: `user:<sub>` its email, `workspace:<id>` its
@@ -242,10 +251,11 @@ export class DirectoryAdmin {
   }
 
   /** Takes back the rights given to an email nobody has signed in with yet. */
-  removePending(email: unknown): { ok: true } {
-    this.#db.run("DELETE FROM pending WHERE email = ?", typeof email === "string" ? email.trim().toLowerCase() : "");
-    this.adminChanged("users");
-    return { ok: true };
+  removePending(email: unknown): { ok: true; removed: boolean } {
+    const res = this.#db.ctx.storage.sql.exec("DELETE FROM pending WHERE email = ?", typeof email === "string" ? email.trim().toLowerCase() : "");
+    const removed = res.rowsWritten > 0;
+    if (removed) this.adminChanged("users");
+    return { ok: true, removed };
   }
 
   /** Notes that the admin blocked the account or let it back (the account's own object is what keeps it out). */
@@ -302,10 +312,14 @@ export class DirectoryAdmin {
     const limits = limitsOf(input);
     if (owners.length > limits.members) fail(429, "too_many_members");
     const id = ulid();
-    this.#db.run("INSERT INTO workspaces (id, name, created_by, created_at, max_members, max_stations) VALUES (?, ?, ?, ?, ?, ?)", id, name, by, nowSeconds(), limits.members, limits.stations);
-    const { joined, added } = this.#host.addEmails(by, id, "owner", owners);
+    let result!: { joined: string[]; joinedSubs: string[]; added: string[]; already: string[] };
+    this.#db.ctx.storage.transactionSync(() => {
+      this.#db.run("INSERT INTO workspaces (id, name, created_by, created_at, max_members, max_stations) VALUES (?, ?, ?, ?, ?, ?)", id, name, by, nowSeconds(), limits.members, limits.stations);
+      result = this.#host.addEmailsTx(by, id, "owner", owners);
+    });
+    this.#host.notifyEmailsAdded(id, "owner", result.joined, result.joinedSubs);
     this.adminChanged("workspaces", "users");
-    return { id, joined, added };
+    return { id, joined: result.joined, added: result.added };
   }
 
   /**
@@ -357,7 +371,11 @@ export class DirectoryAdmin {
       else if (members.some((m) => m.role !== "owner")) promoted.push(email);
     }
     const subs: string[] = [];
+    let addedResult: { joined: string[]; joinedSubs: string[]; added: string[]; already: string[] } = { joined: [], joinedSubs: [], added: [], already: [] };
     this.#db.ctx.storage.transactionSync(() => {
+      // Check member cap and insert new owners first so a 429 rolls back before any promotion or revoke runs;
+      // promoted and rest are strictly disjoint (existing members vs non-members).
+      if (rest.length > 0) addedResult = this.#host.addEmailsTx(by, workspace, "owner", rest);
       for (const email of promoted) {
         for (const m of this.#db.rows("SELECT m.sub FROM members m JOIN users u ON u.sub = m.sub WHERE m.workspace = ? AND lower(u.email) = ? AND m.role != 'owner'", workspace, email)) {
           this.#db.run("UPDATE members SET role = 'owner' WHERE workspace = ? AND sub = ?", workspace, m.sub);
@@ -366,12 +384,15 @@ export class DirectoryAdmin {
         }
       }
     });
-    if (subs.length > 0) {
-      this.#host.changed(workspace, false, [], null, "all", this.#db.peerWorkspaces(workspace).length > 0);
-      this.#host.notifyStationPeers(workspace);
-      this.#host.tell(subs, LIST);
+    const { joined, joinedSubs, added, already } = addedResult;
+    if (subs.length > 0 || rest.length > 0) {
+      const ownerChanged = subs.length > 0 || joinedSubs.length > 0;
+      const also = rest.length > 0 ? joined.flatMap((e) => this.#db.byEmail(e)) : [];
+      this.#host.changed(workspace, rest.length > 0, also, null, "all", ownerChanged && this.#db.peerWorkspaces(workspace).length > 0);
+      if (ownerChanged) this.#host.notifyStationPeers(workspace);
+      if (subs.length > 0) this.#host.tell(subs, LIST);
+      if (joinedSubs.length > 0) this.#host.wakePersonLocks(this.#db.stationsIn(workspace), joinedSubs);
     }
-    const { joined, added, already } = rest.length > 0 ? this.#host.addEmails(by, workspace, "owner", rest) : { joined: [], added: [], already: [] };
     const owners = wanted.filter((e) => !promoted.includes(e) && !rest.includes(e));
     this.adminChanged("workspaces", "users");
     return { joined: [...promoted, ...joined], added, already: [...owners, ...already], mail: this.#host.toMail(by, workspace, joined, added, [], true) };
@@ -525,10 +546,11 @@ export class DirectoryAdmin {
   // ── admin API keys ──────────────────────────────────────────────────────
 
   adminKeys(): AdminKeyView[] {
-    return this.#db.rows("SELECT id, name, prefix, created_by, created_by_email, created_at, expires_at, last_used_at, revoked_at FROM admin_keys ORDER BY created_at DESC, id DESC").map((r) => ({
+    return this.#db.rows("SELECT id, name, prefix, scopes, created_by, created_by_email, created_at, expires_at, last_used_at, revoked_at FROM admin_keys ORDER BY created_at DESC, id DESC").map((r) => ({
       id: r.id as string,
       name: r.name as string,
       prefix: r.prefix as string,
+      scopes: decodeAdminKeyScopes(r.scopes),
       created_by: r.created_by as string,
       created_by_email: r.created_by_email as string,
       created_at: r.created_at as number,
@@ -538,10 +560,12 @@ export class DirectoryAdmin {
     }));
   }
 
-  async createAdminKey(sub: string, email: string, name: unknown, days?: unknown): Promise<AdminKeyView & { key: string }> {
+  async createAdminKey(sub: string, email: string, name: unknown, days?: unknown, scopes?: unknown): Promise<AdminKeyView & { key: string }> {
+    if (!isAllowedAdminAccount(sub)) fail(403, "forbidden");
     const maker = this.#db.one("SELECT blocked FROM users WHERE sub = ?", sub);
     if (!maker || maker.blocked !== null) fail(403, "forbidden");
     const clean = cleanName(name) ?? fail(400, "invalid_name");
+    const parsedScopes = parseAdminKeyScopes(scopes) ?? fail(400, "invalid_scopes");
     const now = nowSeconds();
     let expiresAt: number | null = null;
     if (days !== undefined && days !== null) {
@@ -560,12 +584,12 @@ export class DirectoryAdmin {
       if (!current || current.blocked !== null) fail(403, "forbidden");
       if (this.#activeAdminKeys(nowSeconds()) >= ADMIN_KEYS_MAX) fail(409, "too_many_keys");
       this.#db.run(
-        "INSERT INTO admin_keys (id, name, prefix, key_hash, created_by, created_by_email, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-        id, clean, prefix, keyHash, sub, email, now, expiresAt,
+        "INSERT INTO admin_keys (id, name, prefix, key_hash, scopes, created_by, created_by_email, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        id, clean, prefix, keyHash, JSON.stringify(parsedScopes), sub, email, now, expiresAt,
       );
     });
     this.#host.adminChanged("keys");
-    return { id, name: clean, prefix, created_by: sub, created_by_email: email, created_at: now, expires_at: expiresAt, last_used_at: null, revoked_at: null, key };
+    return { id, name: clean, prefix, scopes: parsedScopes, created_by: sub, created_by_email: email, created_at: now, expires_at: expiresAt, last_used_at: null, revoked_at: null, key };
   }
 
   #activeAdminKeys(now: number): number {
@@ -580,33 +604,38 @@ export class DirectoryAdmin {
       const row = this.#db.one("SELECT id, name, prefix, revoked_at FROM admin_keys WHERE id = ?", keyId);
       if (!row) fail(404, "key_not_found");
       let revoked = false;
+      let written: { at: number; target: string; detail: string } | null = null;
       if (row!.revoked_at === null) {
         const updated = this.#db.rows("UPDATE admin_keys SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL RETURNING id", nowSeconds(), keyId);
         revoked = updated.length > 0;
         if (revoked && auditBy) {
-          this.recordAuditRow(auditBy, "key.revoke", row!.name as string, row!.prefix as string);
+          written = this.recordAuditRow(auditBy, "key.revoke", row!.name as string, row!.prefix as string);
         }
       }
-      return { id: row!.id as string, name: row!.name as string, prefix: row!.prefix as string, revoked };
+      return { id: row!.id as string, name: row!.name as string, prefix: row!.prefix as string, revoked, written };
     });
     if (done.revoked) {
-      this.#host.adminChanged("keys", ...(auditBy ? (["audit"] as const) : []));
+      this.#host.adminChanged("keys");
+      if (auditBy && done.written) {
+        this.emitAudit(auditBy, "key.revoke", done.written.target, done.written.detail, done.written.at);
+      }
     }
-    return done;
+    return { id: done.id, name: done.name, prefix: done.prefix, revoked: done.revoked };
   }
 
   /**
-   * The working key of this hash: neither revoked nor expired, its maker's account still here and not blocked. The
-   * email is the account's now, never the one noted as the key was made (api.ts `adminKeyApi` asks isAdmin by it).
+   * The working key of this hash: neither revoked nor expired, its maker's account still here, allowed (`!apple_`,
+   * `!pw-`) and not blocked. The email is the account's now, never the one noted as the key was made (api.ts
+   * `adminKeyApi` asks isAdmin by it).
    */
-  verifyAdminKey(keyHash: string): { id: string; name: string; prefix: string; created_by: string; created_by_email: string } | null {
+  verifyAdminKey(keyHash: string): { id: string; name: string; prefix: string; scopes: AdminKeyScope[]; created_by: string; created_by_email: string } | null {
     const now = nowSeconds();
     const row = this.#db.one(
-      `SELECT k.id, k.name, k.prefix, k.created_by, u.email AS created_by_email, k.last_used_at FROM admin_keys k JOIN users u ON u.sub = k.created_by
+      `SELECT k.id, k.name, k.prefix, k.scopes, k.created_by, u.email AS created_by_email, k.last_used_at FROM admin_keys k JOIN users u ON u.sub = k.created_by
        WHERE k.key_hash = ? AND k.revoked_at IS NULL AND (k.expires_at IS NULL OR k.expires_at > ?) AND u.blocked IS NULL`,
       keyHash, now,
     );
-    if (!row) return null;
+    if (!row || !isAllowedAdminAccount(row.created_by as string)) return null;
     const last = row.last_used_at as number | null;
     if (last === null || now - last >= 300) {
       this.#db.run("UPDATE admin_keys SET last_used_at = ? WHERE id = ?", now, row.id);
@@ -615,6 +644,7 @@ export class DirectoryAdmin {
       id: row.id as string,
       name: row.name as string,
       prefix: row.prefix as string,
+      scopes: decodeAdminKeyScopes(row.scopes),
       created_by: row.created_by as string,
       created_by_email: row.created_by_email as string,
     };

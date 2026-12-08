@@ -5,6 +5,7 @@
 // and, as traces of their own (`recordRootSpan`), its scheduled tasks and the calls nobody traced that were slow, refused
 // for their rate or failed, and the sockets' openings refused or slow (index.ts).
 import { DurableObject } from "cloudflare:workers";
+import { adminRouteTemplate } from "./admin";
 import { clock, nowSeconds, readText, reply } from "./auth";
 import { extractClientMetrics } from "./client-metrics";
 import { header, publicOrigins, signedMessages } from "./compat";
@@ -93,10 +94,12 @@ export function unverifiedNotes(token: string | null): SpanNotes {
 /** Collections whose next path segment is an id, whatever it looks like (as the client core has it). */
 const COLLECTIONS = new Set(["sessions", "threads", "connects", "profiles", "logins", "workspaces", "stations", "members", "enrollments", "accounts"]);
 
-/** A request path as a span shows it: no query, ids as `:id`. */
+/** A request path as a span shows it: no query, ids as `:id` (`/v1/admin/*` shares `adminRouteTemplate`). */
 export function route(path: string): string {
+  const clean = path.split(/[?#]/)[0]!;
+  if (clean.startsWith("/v1/admin/")) return adminRouteTemplate(clean);
   let afterCollection = false;
-  return path.split(/[?#]/)[0]!.split("/").map((segment) => {
+  return clean.split("/").map((segment) => {
     const word = segment.length > 0 && segment.length <= 24 && /^[a-z0-9._-]+$/.test(segment) && /[a-z]/.test(segment);
     const id = segment.length > 0 && (afterCollection || !word);
     afterCollection = !id && COLLECTIONS.has(segment);
