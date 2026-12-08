@@ -29,8 +29,8 @@ const OVER: Record<string, number> = {
   "pion/station-main/AGENTS.md": 18_929,
   "station/src/agents/AGENTS.md": 19_678,
   "station/src/move/AGENTS.md": 17_133,
-  "station/src/replica/AGENTS.md": 20_103,
-  "station/src/sessions/AGENTS.md": 18_883,
+  "station/src/replica/AGENTS.md": 20_035,
+  "station/src/sessions/AGENTS.md": 18_868,
 };
 
 const PATH = /^[\w.@+-]+(\/[\w.@+-]+)*\/?$/;

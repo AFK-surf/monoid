@@ -206,6 +206,7 @@ for (const [name, what] of [
   ["stopped-show-retry", "handover.show retry after DB commit and save_meta failure stays re-entrant and preserves stopped.log"],
   ["foreign-retired", "a retired chat of the same key is not merged into"],
   ["letter-race", "a letter that comes as a chat goes to a station taking none keeps it here, nothing of it there"],
+  ["cloud-archived", "a chat in its cloud archive that this station cannot read is neither handed over nor started, nothing asked of the other"],
   ["tail-late", "a hand-over's last pages still go a day on, its record let go only once its sender says all came"],
   ["machine-login", "a chat on this machine's own login goes on that station's own login of the same tool, signed in as its CLI says"],
   ["env-key", "a login of an environment of its own is known by Node's key of it on both stations"],
