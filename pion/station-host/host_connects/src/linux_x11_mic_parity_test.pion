@@ -337,3 +337,43 @@ test "parity(x11-desktop-lifecycle): DesktopFrames close/EOF idempotency suppres
   let c2 = views.leave_with_curtain(v2.id, 0)
   debug_assert(c1 == 0 && c2 == 0 && ver_after_c1 == ver_after_join2 + 1 && views.version() == ver_after_c1, "double leave_with_curtain is idempotent")
 }
+
+test "parity(linux-mic): query failure transitions active to inactive with epoch bump and pacat self-exit clears dead feed" {
+  // 1. Query failure while active bumps epoch to 2 and holds 2 on repeat failure; recovery bumps to 3.
+  let e0 = pulse_mic_next_epoch("", "3", 0L)
+  debug_assert(e0 == 1L, "active epoch 1")
+  let e1 = pulse_mic_next_epoch("3", "", e0)
+  debug_assert(e1 == 2L, "query failure from active bumps epoch to 2")
+  let e2 = pulse_mic_next_epoch("", "", e1)
+  debug_assert(e2 == 2L, "repeated query failure holds epoch 2")
+  let e3 = pulse_mic_next_epoch("", "3", e2)
+  debug_assert(e3 == 3L, "recovery bumps epoch to 3")
+
+  // 2. pulse_clear_dead_feed clears feed & buffered PCM on matching epoch and ignores stale epoch.
+  let wake_res : Result[host_runtime::Mailbox[Bool], String] = host_runtime::Mailbox::new(2)
+  let wake = match wake_res { Ok(m) => m; Err(e) => panic(e) }
+  let feed = LinuxMicFeed::{ stop: host_runtime::CancelToken::new(), wake }
+  let state = Mutex::new(empty_linux_mic())
+  pulse_mic_tell(state, true, 3L, Some(feed))
+  let s0 = state.lock()
+  let (s1, _) = pulse_mic_apply_packet(s0, 22, "\x01")
+  let (s2, w2) = pulse_mic_apply_packet(s1, 23, lxm_mic_payload(3L, "PCM!"))
+  state.set(s2)
+  state.unlock()
+  debug_assert(w2 && s2.pcm == "PCM!" && s2.feed.is_some(), "active feed accepts PCM before exit")
+
+  // Stale epoch clear is a no-op.
+  pulse_clear_dead_feed(state, 2L)
+  let after_stale = state.lock()
+  state.unlock()
+  debug_assert(after_stale.feed.is_some() && after_stale.pcm == "PCM!", "stale epoch does not clear active feed")
+
+  // Matching epoch clear drops feed & buffered PCM so subsequent PCM is ignored until demand starts another.
+  pulse_clear_dead_feed(state, 3L)
+  let after_dead = state.lock()
+  state.unlock()
+  debug_assert(after_dead.feed.is_none() && after_dead.pcm == "", "dead pacat clears feed and buffered PCM")
+  let (s3, w3) = pulse_mic_apply_packet(after_dead, 23, lxm_mic_payload(3L, "LATE"))
+  debug_assert(!w3 && s3.pcm == "", "PCM after pacat self-exit is dropped")
+  wake.stop()
+}

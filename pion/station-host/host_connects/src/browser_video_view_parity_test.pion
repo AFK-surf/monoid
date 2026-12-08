@@ -76,6 +76,8 @@ fn bvv_frames_with_chunks(chunks : Array[Bytes]) -> DesktopFrames {
     asked: false,
     closed: false,
     released: false,
+    last_jpeg: Bytes::new(0),
+    last_ts: 0L,
     audio: None,
     clipboard: None,
     cursor: DesktopCursor::new(false, false),

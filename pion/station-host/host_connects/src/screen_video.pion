@@ -12,12 +12,15 @@ fn screen_video_config(codec : String, width : Int, height : Int, description : 
   base_codec::json_stringify(base_codec::json_obj(fields))
 }
 
-fn jpeg_screen_video(width : Int, height : Int, image : Bytes) -> ScreenVideo {
+fn jpeg_screen_video_at(width : Int, height : Int, image : Bytes, ts : Int64) -> ScreenVideo {
   let head = Bytes::new(9)
   head[0] = 1.to_byte()
-  let ts = clock_monotonic_us()
   for i in 0..<8 { head[i+1] = ((ts >> ((7-i)*8)) & 255L).to_int().to_byte() }
   ScreenVideo::{config:screen_video_config("jpeg",width,height,Bytes::new(0)),payload:head.to_string()+image.to_string()}
+}
+
+fn jpeg_screen_video(width : Int, height : Int, image : Bytes) -> ScreenVideo {
+  jpeg_screen_video_at(width,height,image,clock_monotonic_us())
 }
 
 struct DesktopVideoOptions {

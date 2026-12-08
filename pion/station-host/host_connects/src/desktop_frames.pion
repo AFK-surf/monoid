@@ -4,6 +4,7 @@ import "js_json"
 import "net"
 import "proc"
 import "station_common"
+import "station_ops"
 import "station_sys"
 
 pub struct DesktopPicture {
@@ -33,6 +34,8 @@ pub struct DesktopFrames {
   mut asked : Bool
   mut closed : Bool
   mut released : Bool
+  mut last_jpeg : Bytes
+  mut last_ts : Int64
   audio : Option[DesktopAudio]
   clipboard : Option[DesktopClipboard]
   cursor : DesktopCursor
@@ -139,7 +142,11 @@ fn DesktopFrames::metadata(self : DesktopFrames, bytes : Bytes) -> Result[Unit,S
   let kind = station_common::json_str_field(doc,"type").unwrap_or("")
   if let Some(e) = station_common::json_str_field(doc,"error") { return Err(e) }
   if kind == "error" || kind == "input_error" {
-    return Err(station_common::json_str_field(doc,"message").unwrap_or("the desktop helper refused input"))
+    if let Some(msg) = station_common::json_str_field(doc,"message") { return Err(msg) }
+    if kind == "input_error" && station_common::json_str_field(doc,"code") == Some("textUnsupported") {
+      return Err(station_ops::tr(station_ops::Lang::En,"station.screen.linuxTextUnsupported",[]))
+    }
+    return Err("the desktop helper refused input")
   }
   if let Some(audio) = self.audio {
     audio.enabled = station_common::json_bool_field(doc,"audio").unwrap_or(false)
@@ -167,7 +174,14 @@ fn DesktopFrames::metadata(self : DesktopFrames, bytes : Bytes) -> Result[Unit,S
 }
 
 fn DesktopFrames::video(self : DesktopFrames, first : Bool, force : Bool, ask_picture : Bool = true) -> Result[Option[ScreenVideo],String] {
-  if !(self.wire is LinuxPortal) {
+  if self.wire is LinuxPortal {
+    if !first && force && self.last_jpeg.length() > 0 && self.config != "" {
+      let now = clock_monotonic_us()
+      let ts = if now > self.last_ts { now } else { self.last_ts + 1L }
+      self.last_ts = ts
+      return Ok(Some(jpeg_screen_video_at(self.width,self.height,self.last_jpeg,ts)))
+    }
+  } else {
     if force { self.write(screen_packet(2,""))? }
     let now = clock_monotonic_us()
     let due = match self.audio { Some(audio) => now >= audio.video_at; None => true }
@@ -189,7 +203,11 @@ fn DesktopFrames::video(self : DesktopFrames, first : Bool, force : Bool, ask_pi
         if kind == 1 { self.metadata(data)? }
         if kind == 2 {
           if self.config == "" { return Err("the desktop helper sent a picture without its size") }
-          return Ok(Some(jpeg_screen_video(self.width,self.height,data)))
+          let now = clock_monotonic_us()
+          let ts = if now > self.last_ts { now } else { self.last_ts + 1L }
+          self.last_ts = ts
+          self.last_jpeg = data
+          return Ok(Some(jpeg_screen_video_at(self.width,self.height,data,ts)))
         }
       }
       _ => {
@@ -350,7 +368,7 @@ fn desktop_pipe(stop : host_runtime::CancelToken, wire : DesktopWire, options : 
   let cursor = DesktopCursor::new(options.binary_cursor,options.custom_cursor)
   let mic = if native_helper && !options.peek { Some(DesktopMic::new()) } else { None }
   let pads = if native_helper && !options.peek { Some(DesktopPads::new()) } else { None }
-  DesktopFrames::{wire,read,write,stop,options,header:Bytes::new(5),buffer:Bytes::new(0),at:0,pending:None,filled:0,codec,config:"",width:0,height:0,started:false,asked:false,closed:false,released:false,audio,clipboard,cursor,mic,linux_mic:None,pointer_lock:false,viewport:DesktopViewport::new(),pads,linux_keys:Map::new(),on_close:None}
+  DesktopFrames::{wire,read,write,stop,options,header:Bytes::new(5),buffer:Bytes::new(0),at:0,pending:None,filled:0,codec,config:"",width:0,height:0,started:false,asked:false,closed:false,released:false,last_jpeg:Bytes::new(0),last_ts:0L,audio,clipboard,cursor,mic,linux_mic:None,pointer_lock:false,viewport:DesktopViewport::new(),pads,linux_keys:Map::new(),on_close:None}
 }
 
 pub fn[T] with_desktop_frames(w : World, stop : host_runtime::CancelToken, helper : Option[DesktopHelper], data : String, assets : String, use : (DesktopFrames) -> Result[T,String]) -> Result[T,String] {

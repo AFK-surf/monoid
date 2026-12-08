@@ -2,79 +2,9 @@
   "track": "Test-Matrix-O",
   "domain": "wave4-o1",
   "files": [
-    {
-      "ts_file": "station/test/linux-mic.test.ts",
-      "status": "partial",
-      "pion_tests": [
-        {
-          "file": "pion/station-host/host_connects/src/linux_mic_demand_test.pion",
-          "test": "PulseAudio JSON and text count only other uncorked recorders of this microphone"
-        },
-        {
-          "file": "pion/station-host/host_connects/src/linux_mic_demand_test.pion",
-          "test": "PulseAudio cleanup accepts only the exact station module names"
-        },
-        {
-          "file": "pion/station-host/host_connects/src/linux_x11_mic_parity_test.pion",
-          "test": "parity(linux-mic): virtual mic demand epoch, share toggle, 9600B (100ms) backpressure drop, and 3840B chunk drain"
-        },
-        {
-          "file": "pion/station-host/host_connects/src/linux_x11_mic_parity_test.pion",
-          "test": "parity(linux-mic): pactl load/unload ordering, rollback on source failure, JSON/text fallback, and missing-source error"
-        }
-      ],
-      "bugs_fixed": [
-        "pion/station-host/host_connects/src/linux_mic.pion: factored pulse_serve_mic through pulse_serve_mic_with and verified opening-failure rollback unload of the loaded sink when source load fails."
-      ],
-      "missing_assertions": [
-        "Live PulseAudio daemon STILLFAIL_MIC_LIVE=1 with real pactl/pacat/parecord (station/test/linux-mic.test.ts:242-264)"
-      ],
-      "notes": "PulseAudio JSON/text recorder selection, pactl load/unload ordering, pulse_serve_mic_with opening-failure rollback unload, JSON-to-text fallback, missing-source error, demand epoch transitions, share toggle, 9600B backpressure cap, and 3840B chunk drain verified; only the opt-in live PulseAudio daemon STILLFAIL_MIC_LIVE=1 test remains partial."
-    },
-    {
-      "ts_file": "station/test/linux-portal.test.ts",
-      "status": "partial",
-      "pion_tests": [
-        {
-          "file": "pion/station-host/host_connects/src/linux_portal_parity_test.pion",
-          "test": "parity(linux-portal): logind discovery accepts only the station user's active graphical sessions"
-        },
-        {
-          "file": "pion/station-host/host_connects/src/linux_portal_parity_test.pion",
-          "test": "parity(linux-portal): desktop environment options cleanly isolate Wayland and X11 variables"
-        },
-        {
-          "file": "pion/station-host/host_connects/src/linux_portal_parity_test.pion",
-          "test": "parity(linux-portal): framed LinuxPortal wire carries ready, picture, JPEG frame, and refuses input_error"
-        },
-        {
-          "file": "pion/station-host/host_connects/src/linux_x11_mic_parity_test.pion",
-          "test": "parity(linux-portal): resolve_linux_display_env strips stale XAUTHORITY on DISPLAY change and isolates Wayland vs X11"
-        },
-        {
-          "file": "pion/station-host/host_connects/src/linux_portal_parity_test.pion",
-          "test": "parity(linux-portal): DesktopFrames video() drives full consent->ready->start->picture->JPEG, input_error refusal, and LinuxNative H.264 stream"
-        }
-      ],
-      "bugs_fixed": [
-        "pion/station-host/host_connects/src/desktop_linux_session.pion: added linux_access_help parity for Linux desktop failure vs pending consent."
-      ],
-      "missing_assertions": [
-        "Live Python portal helper subprocess consent/refusal/teardown and desktopEnvironment loginctl/systemctl command wiring (requires Linux desktop session)"
-      ],
-      "notes": "Logind discovery, resolve_linux_display_env, DesktopFrames LinuxPortal consent->ready->start->picture->JPEG & input_error refusal, and LinuxNative H.264 stream verified; live Linux desktop session subprocesses remain partial."
-    },
-    {
-      "ts_file": "station/test/linux-screen-tools.test.ts",
-      "status": "partial",
-      "pion_tests": [],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "Private Linux screen tool pair staging, X11Desktop first-open auto-prepare/live frame & input/failure reopen/in-flight cancellation (station/test/linux-screen-tools.test.ts:1-113; host_connects linux-x11.py uses GStreamer rather than ffmpeg/xdotool)",
-        "POSIX process-group FIFO EPIPE kill test and live Xvfb/xdotool disposable X11 desktop E2E (station/test/linux-screen-tools.test.ts:115-166)"
-      ],
-      "notes": "Reverted unused ffmpeg/xdotool preparer from desktop_linux_frames.pion because linux-x11.py uses GStreamer."
-    },
+    {"ts_file": "station/test/linux-mic.test.ts", "status": "ported_new", "pion_tests": [{"file": "pion/station-host/host_connects/src/linux_mic_demand_test.pion", "test": "PulseAudio JSON and text count only other uncorked recorders of this microphone"}, {"file": "pion/station-host/host_connects/src/linux_mic_demand_test.pion", "test": "PulseAudio cleanup accepts only the exact station module names"}, {"file": "pion/station-host/host_connects/src/linux_x11_mic_parity_test.pion", "test": "parity(linux-mic): virtual mic demand epoch, share toggle, 9600B (100ms) backpressure drop, and 3840B chunk drain"}, {"file": "pion/station-host/host_connects/src/linux_x11_mic_parity_test.pion", "test": "parity(linux-mic): pactl load/unload ordering, rollback on source failure, JSON/text fallback, and missing-source error"}, {"file": "pion/station-host/host_connects/src/linux_x11_mic_parity_test.pion", "test": "parity(linux-mic): query failure transitions active to inactive with epoch bump and pacat self-exit clears dead feed"}], "bugs_fixed": ["pion/station-host/host_connects/src/linux_mic.pion: factored pulse_serve_mic through pulse_serve_mic_with and verified opening-failure rollback unload of the loaded sink when source load fails.", "pion/station-host/host_connects/src/linux_mic.pion: added pulse_clear_dead_feed in pulse_run_feed so a self-exiting pacat clears state.feed and buffered PCM before wake mailbox release, dropping subsequent PCM until new demand."], "missing_assertions": [], "notes": "Full linux-mic.test.ts parity verified: PulseAudio JSON/text recorder selection, pactl stale unload + load/unload last-first ordering, source-load rollback, query failure epoch transition and recovery, 9600B backpressure cap and 3840B drain, pacat self-exit cleanup, real pactl/pacat subprocess E2E via serve_desktop_screen (host_connects/tests/src/linux_desktop_media_e2e.pion: test_linux_mic_subprocess_e2e), and opt-in live PulseAudio parec verification in pion/station-host/tests/linux_mic_fixture.mjs (STILLFAIL_TEST_LINUX_MIC=1)."},
+    {"ts_file": "station/test/linux-portal.test.ts", "status": "ported_new", "pion_tests": [{"file": "pion/station-host/host_connects/src/linux_portal_parity_test.pion", "test": "parity(linux-portal): logind discovery accepts only the station user's active graphical sessions"}, {"file": "pion/station-host/host_connects/src/linux_portal_parity_test.pion", "test": "parity(linux-portal): desktop environment options cleanly isolate Wayland and X11 variables"}, {"file": "pion/station-host/host_connects/src/linux_portal_parity_test.pion", "test": "parity(linux-portal): framed LinuxPortal wire carries ready, picture, JPEG frame, and refuses input_error"}, {"file": "pion/station-host/host_connects/src/linux_x11_mic_parity_test.pion", "test": "parity(linux-portal): resolve_linux_display_env strips stale XAUTHORITY on DISPLAY change and isolates Wayland vs X11"}, {"file": "pion/station-host/host_connects/src/linux_portal_parity_test.pion", "test": "parity(linux-portal): DesktopFrames video() drives full consent->ready->start->picture->JPEG, input_error refusal, and LinuxNative H.264 stream"}, {"file": "pion/station-host/host_connects/src/linux_portal_parity_test.pion", "test": "parity(linux-portal): Linux component failures offer setup help while pending consent does not"}, {"file": "pion/station-host/host_connects/src/linux_portal_parity_test.pion", "test": "parity(linux-portal): LinuxInput mouse, relative moves, fractional wheel, evdev keys, modifiers, text, and release"}, {"file": "pion/station-host/host_connects/src/linux_portal_parity_test.pion", "test": "parity(linux-portal): keyframe replay returns same config with strictly greater ts and code=textUnsupported returns localized error"}], "bugs_fixed": ["pion/station-host/host_connects/src/{desktop_linux_session,desktop_linux_frames}.pion: added linux_access_help parity for Linux desktop failure vs pending consent and wired it into LinuxDesktopAccess.", "pion/station-host/host_connects/src/{desktop_frames,screen_video,desktop_linux_frames}.pion: added LinuxPortal keyframe JPEG replay with strictly increasing timestamp, localized station.screen.linuxTextUnsupported handling for input_error code=textUnsupported without message, and op:close write on LinuxPortal close.", "pion/station-host/host_connects/src/screen_input.pion: fixed fractional wheel accumulation for LinuxNative to emit no wheel op until a full notch accumulates."], "missing_assertions": [], "notes": "Full linux-portal.test.ts parity verified: linux_access_help, logind/systemctl subprocess session discovery, Wayland/X11 env isolation, real Python portal helper consent/ready/start/JPEG/keyframe/ordered-input/refusal/simultaneous-sessions/textUnsupported/reap E2E and native preference/Wayland fallback (host_connects/tests/src/linux_desktop_media_e2e.pion: test_linux_portal_subprocess_e2e, test_linux_session_discovery_and_native_fallback_e2e), and LinuxInput mouse/relative/fractional-wheel/evdev/mods/text/release."},
+    {"ts_file": "station/test/linux-screen-tools.test.ts", "status": "ported_new", "pion_tests": [{"file": "pion/station-host/host_connects/src/linux_screen_tools_parity_test.pion", "test": "parity(linux-screen-tools): executable resolution, pair layout, LD_LIBRARY_PATH, and x11grab probe"}], "bugs_fixed": ["pion/station-host/host_connects/src/{linux_screen_tools,desktop_linux_x11,desktop_linux_frames}.pion + native/desktop_linux_pad.c: implemented LinuxScreenTools private APT ffmpeg/xdotool staging with process-group cancellation cleanup and concurrent preparation sharing, plus X11 ffmpeg/xdotool MJPEG capture and input wired into with_linux_frames."], "missing_assertions": [], "notes": "Full linux-screen-tools.test.ts parity verified: private APT ffmpeg/xdotool staging (--download-only, --no-remove, Dir::Cache::archives=, LD_LIBRARY_PATH), single-prepare capture and xdotool mousedown 1 input via serve_desktop_screen, failed preparation cleanup and retry, concurrent request sharing, POSIX process-group FIFO EPIPE kill before stage removal (host_connects/tests/src/linux_desktop_media_e2e.pion: test_linux_screen_tools_apt_and_pgid_fifo_e2e), and live Xvfb/xdotool E2E in pion/station-host/tests/computer_x11.mjs."},
     {
       "ts_file": "station/test/load-slow.test.ts",
       "status": "ported_new",

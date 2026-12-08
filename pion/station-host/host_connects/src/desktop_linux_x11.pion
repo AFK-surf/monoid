@@ -1,0 +1,223 @@
+// X11 desktop capture and input using `ffmpeg` (`x11grab` MJPEG) and `xdotool`,
+// backed by system binaries or `LinuxScreenTools`'s private APT pair (mirrors `station/src/screens/x11-desktop.ts`).
+import "base_codec"
+import "host_runtime"
+import "host_upkeep"
+import "proc"
+import "station_common"
+
+fn linux_x11_parse_geometry(raw : String) -> Option[(Int, Int)] {
+  let words : Array[String] = []
+  for part in raw.trim().replace("\t", " ").split(" ") {
+    if part != "" { words.push(part) }
+  }
+  if words.length() != 2 { return None }
+  let w = match base_codec::parse_int64_str(words[0]) { Some(n) => n.to_int(); None => return None }
+  let h = match base_codec::parse_int64_str(words[1]) { Some(n) => n.to_int(); None => return None }
+  if w < 2 || h < 2 || w > 16384 || h > 16384 { return None }
+  Some((w, h))
+}
+
+fn linux_x11_fitted(width : Int, height : Int, max_w : Int, max_h : Int) -> (Int, Int) {
+  let mw = if max_w < 2 { 2.0 } else { max_w.to_double() }
+  let mh = if max_h < 2 { 2.0 } else { max_h.to_double() }
+  let sx = mw / width.to_double()
+  let sy = mh / height.to_double()
+  let scale = if sx < sy { if sx < 1.0 { sx } else { 1.0 } } else { if sy < 1.0 { sy } else { 1.0 } }
+  let fw = ((width.to_double() * scale) / 2.0).to_int() * 2
+  let fh = ((height.to_double() * scale) / 2.0).to_int() * 2
+  (if fw < 2 { 2 } else { fw }, if fh < 2 { 2 } else { fh })
+}
+
+fn linux_x11_extract_jpeg(buf : Bytes) -> Option[(Bytes, Bytes)] {
+  let n = buf.length()
+  let mut soi = -1
+  let mut i = 0
+  while i + 1 < n {
+    if (buf[i].to_int() & 255) == 255 && (buf[i + 1].to_int() & 255) == 216 {
+      soi = i
+      break
+    }
+    i += 1
+  }
+  if soi < 0 { return None }
+  let mut j = soi + 2
+  while j + 1 < n {
+    if (buf[j].to_int() & 255) == 255 && (buf[j + 1].to_int() & 255) == 217 {
+      let end = j + 2
+      return Some((buf.slice(soi, end), buf.slice(end, n)))
+    }
+    j += 1
+  }
+  None
+}
+
+fn linux_x11_concat(a : Bytes, b : Bytes) -> Bytes {
+  if a.length() == 0 { return b }
+  if b.length() == 0 { return a }
+  let out = Bytes::new(a.length() + b.length())
+  for i in 0..<a.length() { out[i] = a[i] }
+  for i in 0..<b.length() { out[a.length() + i] = b[i] }
+  out
+}
+
+fn linux_x11_point(x : Double, y : Double, width : Int, height : Int) -> (String, String) {
+  let clamp = fn(v : Double, limit : Int) -> Int {
+    let r = (v * (limit - 1).to_double() + 0.5).to_int()
+    if r < 0 { 0 } else if r >= limit { limit - 1 } else { r }
+  }
+  (clamp(x, width).to_string(), clamp(y, height).to_string())
+}
+
+fn linux_x11_run_xdotool(w : World, stop : host_runtime::CancelToken, xdotool : String, env : Map[String, String], args : Array[String]) -> Result[Unit, String] {
+  let cmd = [xdotool]
+  for a in args { cmd.push(a) }
+  let _ = linux_run_group_command(w, stop, cmd, env, 3000, 65536)?
+  Ok(())
+}
+
+fn linux_x11_handle_input(
+  w : World,
+  stop : host_runtime::CancelToken,
+  xdotool : String,
+  env : Map[String, String],
+  width : Int,
+  height : Int,
+  held_buttons : Map[Int, Bool],
+  line : String,
+) -> Result[Unit, String] {
+  let doc = match base_codec::json_parse(line) { Ok(d) => d; Err(_) => return Ok(()) }
+  if station_common::json_str_field(doc, "op") != Some("input") { return Ok(()) }
+  let ev = match base_codec::json_get(doc, "event") { Some(e) => e; None => return Ok(()) }
+  match station_common::json_str_field(ev, "t").unwrap_or("") {
+    "pointer" => {
+      let rel = station_common::json_bool_field(ev, "relative").unwrap_or(false)
+      if rel {
+        let dx = member_num(ev, "dx").unwrap_or(0.0).to_int()
+        let dy = member_num(ev, "dy").unwrap_or(0.0).to_int()
+        if dx != 0 || dy != 0 {
+          linux_x11_run_xdotool(w, stop, xdotool, env, ["mousemove_relative", "--", dx.to_string(), dy.to_string()])?
+        }
+      } else {
+        let x = member_num(ev, "x").unwrap_or(0.0)
+        let y = member_num(ev, "y").unwrap_or(0.0)
+        let (px, py) = linux_x11_point(x, y, width, height)
+        linux_x11_run_xdotool(w, stop, xdotool, env, ["mousemove", px, py])?
+      }
+      let buttons = station_common::json_int_field(ev, "buttons").unwrap_or(0)
+      for pair in [(1, 1), (2, 3), (4, 2)] {
+        let down = (buttons & pair.0) != 0
+        let was = held_buttons.contains(pair.1)
+        if down != was {
+          linux_x11_run_xdotool(w, stop, xdotool, env, [if down { "mousedown" } else { "mouseup" }, pair.1.to_string()])?
+          if down { held_buttons.set(pair.1, true) } else { let _ = held_buttons.remove(pair.1) }
+        }
+      }
+      Ok(())
+    }
+    "key" => {
+      let keycode = station_common::json_int_field(ev, "keycode").unwrap_or(-1)
+      if keycode < 0 { return Ok(()) }
+      let verb = if station_common::json_str_field(ev, "kind") == Some("up") { "keyup" } else { "keydown" }
+      linux_x11_run_xdotool(w, stop, xdotool, env, [verb, (keycode + 8).to_string()])
+    }
+    "text" => {
+      let text = station_common::json_str_field(ev, "text").unwrap_or("")
+      if text == "" { return Ok(()) }
+      linux_x11_run_xdotool(w, stop, xdotool, env, ["type", "--delay", "20", "--", text])
+    }
+    _ => Ok(())
+  }
+}
+
+fn linux_x11_find_pair(w : World, stop : host_runtime::CancelToken, env : Map[String, String], tools : LinuxScreenTools, words : host_upkeep::Words) -> Result[LinuxToolPair, String] {
+  match (linux_executable("ffmpeg", env), linux_executable("xdotool", env)) {
+    (Some(ffmpeg), Some(xdotool)) => return Ok(LinuxToolPair::{ ffmpeg, xdotool, env })
+    _ => ()
+  }
+  if let Some(pair) = tools.prepared(env) { return Ok(pair) }
+  if !tools.can_prepare(env) { return Err(words.tr("station.screen.linuxTools", [])) }
+  match tools.prepare(w, env, stop) {
+    Ok(()) => match tools.prepared(env) {
+      Some(pair) => Ok(pair)
+      None => Err(words.tr("station.screen.linuxToolsFailed", []))
+    }
+    Err(_) => Err(words.tr("station.screen.linuxToolsFailed", []))
+  }
+}
+
+fn[T] with_linux_x11_ffmpeg_frames(
+  w : World,
+  stop : host_runtime::CancelToken,
+  env : Map[String, String],
+  tools : LinuxScreenTools,
+  options : DesktopVideoOptions,
+  words : host_upkeep::Words,
+  use : (DesktopFrames) -> Result[T, String],
+) -> Result[T, String] {
+  let codec = options.choose(["jpeg"])?
+  let pair = linux_x11_find_pair(w, stop, env, tools, words)?
+  let geo_raw = match linux_run_group_command(w, stop, [pair.xdotool, "getdisplaygeometry"], pair.env, 3000, 4096) {
+    Ok(s) => s
+    Err(_) => return Err(words.tr("station.screen.linuxUnavailable", []))
+  }
+  let (screen_w, screen_h) = match linux_x11_parse_geometry(geo_raw) {
+    Some(sz) => sz
+    None => return Err(words.tr("station.screen.linuxUnavailable", []))
+  }
+  let (out_w, out_h) = linux_x11_fitted(screen_w, screen_h, options.width, options.height)
+  let fps = if options.fps > 0 { options.fps } else { 15 }
+  let display = pair.env.get("DISPLAY").unwrap_or("")
+  let ffmpeg_args = [
+    pair.ffmpeg, "-nostdin", "-loglevel", "error", "-f", "x11grab",
+    "-framerate", fps.to_string(), "-video_size", screen_w.to_string() + "x" + screen_h.to_string(),
+    "-i", display, "-vf", "scale=" + out_w.to_string() + ":" + out_h.to_string(),
+    "-c:v", "mjpeg", "-q:v", "7", "-f", "mjpeg", "pipe:1",
+  ]
+  let mut answer : Result[T, String] = Err("the desktop helper did not start")
+  let opts = proc::SpawnOptions::{ ..proc::spawn_options(), env_set: pair.env }
+  let run = host_runtime::with_child(w, ffmpeg_args, opts, fn(child : proc::Child) -> Result[Unit, String] {
+    let mut carry = Bytes::new(0)
+    let mut sent_header = false
+    let held_buttons : Map[Int, Bool] = Map::new()
+    let write = fn(text : String) -> Result[Unit, String] {
+      if host_runtime::cancelled(stop) { return Err("station stopping") }
+      linux_x11_handle_input(w, stop, pair.xdotool, pair.env, screen_w, screen_h, held_buttons, text)
+    }
+    let read = fn(wait : Int) -> Result[Option[Bytes], String] {
+      let until = clock_monotonic_us() + wait.to_int64() * 1000L
+      while !host_runtime::cancelled(stop) {
+        if let Some((jpeg, rest)) = linux_x11_extract_jpeg(carry) {
+          carry = rest
+          let hdr = if !sent_header {
+            sent_header = true
+            (screen_packet(1, "{\"type\":\"picture\",\"width\":" + out_w.to_string() + ",\"height\":" + out_h.to_string() + "}")).to_bytes()
+          } else { Bytes::new(0) }
+          let jh = Bytes::new(5)
+          let jn = jpeg.length()
+          jh[0] = 2.to_byte()
+          jh[1] = (jn >> 24).to_byte()
+          jh[2] = ((jn >> 16) & 255).to_byte()
+          jh[3] = ((jn >> 8) & 255).to_byte()
+          jh[4] = (jn & 255).to_byte()
+          return Ok(Some(linux_x11_concat(hdr, linux_x11_concat(jh, jpeg))))
+        }
+        let left = (until - clock_monotonic_us() + 999L) / 1000L
+        if left <= 0L { return Ok(None) }
+        // timer: ffmpeg x11grab stdout read with cancellation and deadline bound.
+        match proc::child_read_stdout_timeout(w, child, 32768, if left < 100L { left.to_int() } else { 100 })? {
+          Data(bytes) => carry = linux_x11_concat(carry, bytes)
+          Eof => return Err("the desktop helper closed before sending a picture")
+          Timeout => ()
+        }
+      }
+      Err("station stopping")
+    }
+    let frames = desktop_pipe(stop, LinuxPortal, options, codec, read, write)
+    frames.started = true
+    answer = use(frames)
+    frames.close()
+    Ok(())
+  })
+  match run { Ok(_) => answer; Err(e) => Err(e) }
+}

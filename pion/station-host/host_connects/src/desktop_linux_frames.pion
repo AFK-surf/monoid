@@ -10,21 +10,25 @@ struct LinuxDesktopAccess {
   capture : Bool
   control : Bool
   reason : Option[String]
+  help : Option[String]
 }
 
 fn linux_x11_access(env : Map[String,String], has_tools : Bool) -> LinuxDesktopAccess {
   let session_type = station_common::ascii_lower(env.get("XDG_SESSION_TYPE").unwrap_or(""))
   let wayland_display = env.get("WAYLAND_DISPLAY").unwrap_or("")
   if session_type == "wayland" || wayland_display != "" {
-    return LinuxDesktopAccess::{ capture: false, control: false, reason: Some("linuxWayland") }
+    let reason = Some("linuxWayland")
+    return LinuxDesktopAccess::{ capture: false, control: false, reason, help: linux_access_help(reason) }
   }
   if env.get("DISPLAY").unwrap_or("") == "" {
-    return LinuxDesktopAccess::{ capture: false, control: false, reason: Some("linuxNoDisplay") }
+    let reason = Some("linuxNoDisplay")
+    return LinuxDesktopAccess::{ capture: false, control: false, reason, help: linux_access_help(reason) }
   }
   if !has_tools {
-    return LinuxDesktopAccess::{ capture: false, control: false, reason: Some("linuxTools") }
+    let reason = Some("linuxTools")
+    return LinuxDesktopAccess::{ capture: false, control: false, reason, help: linux_access_help(reason) }
   }
-  LinuxDesktopAccess::{ capture: true, control: true, reason: None }
+  LinuxDesktopAccess::{ capture: true, control: true, reason: None, help: None }
 }
 
 fn linux_x11_open_error(env : Map[String,String], has_tools : Bool, words : host_upkeep::Words) -> Option[String] {
@@ -50,6 +54,19 @@ fn[T] with_linux_frames(w : World, stop : host_runtime::CancelToken, data : Stri
         let codec = options.choose(["h264","jpeg"])?
         return run_linux_frames(w,stop,[binary,"view"],env,LinuxNative,options,codec,assets,use)
       }
+    }
+  }
+  if !wayland {
+    let x11_env : Map[String,String] = Map::new()
+    for key in ["PATH","HOME","LD_LIBRARY_PATH"] {
+      if env_get(w,key) is Some(v) { x11_env.set(key,v) }
+    }
+    for key in env.keys() { x11_env.set(key,env[key]) }
+    let tools = linux_screen_tools_for(data)
+    let has_pair = (linux_executable("ffmpeg",x11_env).is_some() && linux_executable("xdotool",x11_env).is_some()) || tools.prepared(x11_env).is_some()
+    let has_fallback = fs_exists(w,assets+"/linux-x11.py")
+    if has_pair || (data != "" && tools.can_prepare(x11_env)) || !has_fallback {
+      return with_linux_x11_ffmpeg_frames(w,stop,x11_env,tools,options,words,use)
     }
   }
   let name = if wayland { "linux-portal.py" } else { "linux-x11.py" }
@@ -85,7 +102,10 @@ fn[T] run_linux_frames(w : World, stop : host_runtime::CancelToken, args : Array
     }
     if kind is LinuxNative { write(base_codec::json_stringify(base_codec::json_obj(options.fields(codec)))+"\n")? }
     let frames = linux_desktop_pads(w,assets,env,desktop_pipe(stop,kind,options,codec,read,write))
-    frames.on_close = Some(fn() -> Unit { proc::child_close_stdin(w,child) })
+    frames.on_close = Some(fn() -> Unit {
+      if kind is LinuxPortal { let _ = proc::child_write_stdin_str(w,child,"{\"op\":\"close\"}\n") }
+      proc::child_close_stdin(w,child)
+    })
     answer = use(frames)
     frames.close()
     Ok(())

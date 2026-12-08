@@ -21,6 +21,16 @@ fn fail(w : World, msg : String) -> Int {
   1
 }
 
+fn run_e2e_step(w : World, label : String, res : Result[Unit, String]) -> Result[Unit, String] {
+  match res {
+    Ok(_) => {
+      io_println(w, "PASS: " + label)
+      Ok(())
+    }
+    Err(e) => Err(e)
+  }
+}
+
 // ── 1. End-to-End Duplex Terminal Test: 403 Read-Only + 400ms Async PTY Push + Idle Cancel ──
 
 fn test_terminal_duplex_async_and_cancel(w : World, base : String) -> Result[Unit, String] {
@@ -673,6 +683,12 @@ pub fn main(w : World) -> Int {
     }
   }
   if args.length() >= 2 && args[1] == "--wave15" { match test_wave15_slack_e2e_all(w, base) { Ok(_) => { io_println(w, "PASS: wave15_slack_e2e_all"); return 0 }; Err(e) => return fail(w, e) } }
+  if args.length() >= 2 && args[1] == "--linux-desktop-media" {
+    if let Err(e) = run_e2e_step(w, "linux_desktop_media_e2e_all", test_linux_desktop_media_e2e_all(w, base)) {
+      return fail(w, e)
+    }
+    return 0
+  }
   let hub_only = args.length() >= 2 && args[1] == "--terminal-hub"
   let shares_only = args.length() >= 2 && args[1] == "--shares"
   if !hub_only {
@@ -788,39 +804,16 @@ pub fn main(w : World) -> Int {
     Ok(_) => io_println(w, "PASS: wave7b_cc_feishu_failover_e2e")
     Err(e) => return fail(w, e)
   }
-  match test_group_connect_parity_e2e(w, base) {
-    Ok(_) => io_println(w, "PASS: group_connect_parity_e2e")
-    Err(e) => return fail(w, e)
-  }
-  match test_r2_parity_e2e_all(w, base) {
-    Ok(_) => io_println(w, "PASS: r2_parity_e2e_all")
-    Err(e) => return fail(w, e)
-  }
-  match test_agent_env_connect_proxy_e2e(w) {
-    Ok(_) => io_println(w, "PASS: agent_env_connect_proxy_e2e")
-    Err(e) => return fail(w, e)
-  }
-  match test_win_native_screen_frames_exit_release_coords(w, base) {
-    Ok(_) => io_println(w, "PASS: win_native_screen_frames_exit_release_coords")
-    Err(e) => return fail(w, e)
-  }
-  match test_wave11_signin_interleaved_waitpool_e2e(w, base) {
-    Ok(_) => io_println(w, "PASS: wave11_signin_interleaved_waitpool_e2e")
-    Err(e) => return fail(w, e)
-  }
-  match test_wave11_signin_slack_external_http_e2e(w, base) {
-    Ok(_) => io_println(w, "PASS: wave11_signin_slack_external_http_e2e")
-    Err(e) => return fail(w, e)
-  }
-  match test_colab_closed_key_e2e(w, base) {
-    Ok(_) => io_println(w, "PASS: colab_closed_key_e2e")
-    Err(e) => return fail(w, e)
-  }
-  match test_wave10b_r_all(w, base) {
-    Ok(_) => io_println(w, "PASS: wave10b_r_all")
-    Err(e) => return fail(w, e)
-  }
-  match test_wave15_slack_e2e_all(w, base) { Ok(_) => io_println(w, "PASS: wave15_slack_e2e_all"); Err(e) => return fail(w, e) }
+  if let Err(e) = run_e2e_step(w, "group_connect_parity_e2e", test_group_connect_parity_e2e(w, base)) { return fail(w, e) }
+  if let Err(e) = run_e2e_step(w, "r2_parity_e2e_all", test_r2_parity_e2e_all(w, base)) { return fail(w, e) }
+  if let Err(e) = run_e2e_step(w, "agent_env_connect_proxy_e2e", test_agent_env_connect_proxy_e2e(w)) { return fail(w, e) }
+  if let Err(e) = run_e2e_step(w, "win_native_screen_frames_exit_release_coords", test_win_native_screen_frames_exit_release_coords(w, base)) { return fail(w, e) }
+  if let Err(e) = run_e2e_step(w, "wave11_signin_interleaved_waitpool_e2e", test_wave11_signin_interleaved_waitpool_e2e(w, base)) { return fail(w, e) }
+  if let Err(e) = run_e2e_step(w, "wave11_signin_slack_external_http_e2e", test_wave11_signin_slack_external_http_e2e(w, base)) { return fail(w, e) }
+  if let Err(e) = run_e2e_step(w, "colab_closed_key_e2e", test_colab_closed_key_e2e(w, base)) { return fail(w, e) }
+  if let Err(e) = run_e2e_step(w, "wave10b_r_all", test_wave10b_r_all(w, base)) { return fail(w, e) }
+  if let Err(e) = run_e2e_step(w, "wave15_slack_e2e_all", test_wave15_slack_e2e_all(w, base)) { return fail(w, e) }
+  if let Err(e) = run_e2e_step(w, "linux_desktop_media_e2e_all", test_linux_desktop_media_e2e_all(w, base)) { return fail(w, e) }
   if let Err(e) = run_q_parity_all(w, base) { return fail(w, e) }
   0
 }

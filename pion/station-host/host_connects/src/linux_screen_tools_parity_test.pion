@@ -1,0 +1,66 @@
+// Unit parity tests for `station/test/linux-screen-tools.test.ts` (private APT tool pair layout,
+// executable resolution, LD_LIBRARY_PATH composition, x11grab capability check, X11 geometry/fitting,
+// and MJPEG frame boundary extraction). Real subprocess staging, concurrent sharing, and POSIX
+// process-group FIFO EPIPE kill run in `host_connects/tests/src/linux_desktop_media_e2e.pion`.
+
+import "station_sys"
+
+test "parity(linux-screen-tools): executable resolution, pair layout, LD_LIBRARY_PATH, and x11grab probe" {
+  if station_sys::os_name() != "linux" { return }
+  let root = make_temp_dir("linux-tools-unit")
+  let bin = root + "/usr/bin"
+  debug_assert(station_sys::mkdir_p(bin), "mkdir usr/bin")
+  let ff = bin + "/ffmpeg"
+  let xd = bin + "/xdotool"
+  debug_assert(station_sys::write_file_atomic(ff, "#!/bin/sh\nexit 0\n".to_bytes(), mode=493), "write ffmpeg")
+  debug_assert(station_sys::write_file_atomic(xd, "#!/bin/sh\nexit 0\n".to_bytes(), mode=493), "write xdotool")
+  let env : Map[String, String] = Map::new()
+  env.set("PATH", bin)
+  debug_assert(linux_executable("ffmpeg", env) == Some(ff), "resolves ffmpeg in PATH")
+  debug_assert(linux_executable("missing-bin-xyz", env) is None, "returns None for missing executable")
+
+  match linux_pair_at(root, env) {
+    Some(pair) => {
+      debug_assert(pair.ffmpeg == ff && pair.xdotool == xd, "pair points to staged binaries")
+      let ld = pair.env.get("LD_LIBRARY_PATH").unwrap_or("")
+      debug_assert(ld.starts_with(root + "/usr/lib/"), "LD_LIBRARY_PATH starts with staged root: " + ld)
+    }
+    None => panic("expected LinuxToolPair at " + root)
+  }
+
+  // Without ready marker, prepared() returns None; with ready marker, returns Some(pair).
+  let data = make_temp_dir("linux-tools-data")
+  let tools = LinuxScreenTools::new(data)
+  let apt_root = data + "/screen-tools/apt/root"
+  debug_assert(station_sys::mkdir_p(apt_root + "/usr/bin"), "mkdir apt root")
+  debug_assert(station_sys::write_file_atomic(apt_root + "/usr/bin/ffmpeg", "#!/bin/sh\n".to_bytes(), mode=493), "write apt ffmpeg")
+  debug_assert(station_sys::write_file_atomic(apt_root + "/usr/bin/xdotool", "#!/bin/sh\n".to_bytes(), mode=493), "write apt xdotool")
+  debug_assert(tools.prepared(env).is_none(), "unready pair returns None")
+  debug_assert(station_sys::write_file_atomic(data + "/screen-tools/apt/ready", "\n".to_bytes(), mode=384), "write ready")
+  match tools.prepared(env) {
+    Some(pair) => debug_assert(pair.env.get("LD_LIBRARY_PATH").unwrap_or("").starts_with(apt_root), "prepared LD_LIBRARY_PATH starts with apt/root")
+    None => panic("expected prepared pair once ready exists")
+  }
+
+  // x11grab capability probe & geometry/MJPEG parsing.
+  debug_assert(linux_has_x11grab(" D  x11grab X11\n"), "accepts x11grab demuxer")
+  debug_assert(!linux_has_x11grab(" D  other\n"), "rejects ffmpeg without x11grab")
+  debug_assert(linux_x11_parse_geometry("800 600\n") == Some((800, 600)), "parses 800x600 geometry")
+  debug_assert(linux_x11_parse_geometry("1 600\n") is None, "rejects <2px geometry")
+  debug_assert(linux_x11_fitted(800, 600, 400, 300) == (400, 300), "scales to even fitted dimensions")
+  debug_assert(linux_x11_fitted(320, 240, 800, 600) == (320, 240), "never enlarges beyond native size")
+
+  let mjpeg = Bytes::new(8)
+  mjpeg[0] = 0.to_byte()
+  mjpeg[1] = 255.to_byte(); mjpeg[2] = 216.to_byte(); mjpeg[3] = 65.to_byte(); mjpeg[4] = 255.to_byte(); mjpeg[5] = 217.to_byte()
+  mjpeg[6] = 1.to_byte(); mjpeg[7] = 2.to_byte()
+  match linux_x11_extract_jpeg(mjpeg) {
+    Some((frame, rest)) => {
+      debug_assert(frame.length() == 5 && (frame[0].to_int() & 255) == 255 && (frame[1].to_int() & 255) == 216 && (frame[2].to_int() & 255) == 65, "extracted exact JPEG frame")
+      debug_assert(rest.length() == 2, "preserved trailing bytes")
+    }
+    None => panic("expected JPEG frame from MJPEG stream")
+  }
+  linux_rm_rf(root)
+  linux_rm_rf(data)
+}

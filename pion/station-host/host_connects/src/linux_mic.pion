@@ -69,6 +69,14 @@ fn pulse_mic_writer(w : World, feed : LinuxMicFeed, state : Mutex[LinuxMicFlow],
   answer
 }
 
+fn pulse_clear_dead_feed(state : Mutex[LinuxMicFlow], epoch : Int64) -> Unit {
+  let old = state.lock()
+  if old.epoch == epoch && old.feed.is_some() {
+    state.set(LinuxMicFlow::{..old,feed:None,pcm:""})
+  }
+  state.unlock()
+}
+
 fn pulse_run_feed(w : World, feed : LinuxMicFeed, state : Mutex[LinuxMicFlow], epoch : Int64) -> Unit {
   let _ = host_runtime::with_child(w,["pacat","--playback","--device="+LINUX_MIC_SINK,"--format=s16le","--rate=48000","--channels=1","--latency-msec=20"],
     proc::spawn_options(),fn(child : proc::Child) -> Result[Unit,String] {
@@ -86,6 +94,7 @@ fn pulse_run_feed(w : World, feed : LinuxMicFeed, state : Mutex[LinuxMicFlow], e
       tree.close()
       result
   })
+  pulse_clear_dead_feed(state,epoch)
   host_runtime::cancel(feed.stop)
   feed.wake.stop()
   feed.wake.release(w)
