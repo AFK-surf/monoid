@@ -79,7 +79,6 @@ pub struct AuthGenTracker {
   mut auth_handshake_sent : Bool
   // Per-call outbound `WireOutGen` captured when a call begins on a handshaked connection (`core.ts` `callGen`).
   call_wire_gens : Map[Int64, CallWireGenEntry]
-  call_wire_gen_order : Array[Int64]
   mut global_gen : Int
   mut aggregate_auth_gen : Int
   mut vault_global_gen : Int
@@ -102,7 +101,6 @@ pub fn AuthGenTracker::new(conn_seq : Int64 = 1L) -> AuthGenTracker {
     call_auth_enforced: false,
     auth_handshake_sent: false,
     call_wire_gens: Map::new(),
-    call_wire_gen_order: [],
     global_gen: 1,
     aggregate_auth_gen: 1,
     vault_global_gen: 1,

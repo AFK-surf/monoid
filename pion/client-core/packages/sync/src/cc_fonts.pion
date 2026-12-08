@@ -480,7 +480,8 @@ fn ClientCore::call_fonts(self : ClientCore, id : Int64, call_name : String, par
   calls.set(id, call)
   let sink = self.wire_sink
   let pending = self.pending_wire_events
-  // Capture only `sink`/`pending`/`call` (never `self`) so `fetch_waiters` never forms an RC cycle with `ClientCore`.
+  let reports = self.client_reports
+  // Capture only `sink`/`pending`/`reports`/`call` (never `self`) so `fetch_waiters` never forms an RC cycle with `ClientCore`.
   let answer = fn(r : Result[(base_codec::Json, Option[Bytes]), protocol::CoreError]) -> Unit {
     if !call.active {
       return
@@ -493,6 +494,7 @@ fn ClientCore::call_fonts(self : ClientCore, id : Int64, call_name : String, par
       Ok((j, b)) => protocol::CoreEvent::Ok(id, j, b)
       Err(e) => protocol::CoreEvent::Err(id, e)
     }
+    reports.finish_call_span(event)
     let (text, bytes) = match gen {
       Some(g) => protocol::encode_sub_event_with_auth(event, g)
       None => protocol::encode_core_event(event)
