@@ -619,12 +619,9 @@ rl.on("line", async (line) => {
       // \`held\`), each send one round trip after the station read the status.
       process.stdout.write(JSON.stringify({ type: "system", subtype: "status", status: "requesting" }) + "\\n");
       let said = await postMcp("chat_post", { to: waitingSteerTo, text: "steered-ok: " + text });
-      const heldUntil = Date.now() + 4_000;
-      for (let held; (held = /Held as (held-\\d+)/.exec(String(said))) && Date.now() < heldUntil; ) {
-        await new Promise((r) => setTimeout(r, 15));
+      for (let i = 0, held; i < 50 && (held = /Held as (held-\\d+)/.exec(String(said))); i++) {
         said = await postMcp("chat_post", { to: waitingSteerTo, send: held[1], kind: "all_done", done: "handled steer" });
       }
-      if (/Held as (held-\\d+)/.test(String(said))) log("held_unresolved=" + String(said));
       await postMcp("chat_state", { kind: "all_done", done: "handled steer" });
       waitingSteerTo = "";
       process.stdout.write(JSON.stringify({ type: "assistant", message: { role: "assistant", content: [{ type: "text", text: "steered" }] } }) + "\\n");

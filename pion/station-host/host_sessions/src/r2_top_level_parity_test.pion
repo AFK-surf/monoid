@@ -862,40 +862,47 @@ test "Written and Read re-trigger deliver_pending for queued user steer messages
   let _ = enqueue("steer-1", 1010L)
   deliver_once(1010L)
   debug_assert(!(run.input.try_recv() is Ok(Some(_))), "steer-1 skipped while pending is Some")
-  debug_assert(!should_deliver_after_turn_ack(db, owner, key, run), "not deliverable before Written clears pending")
+  // Wrong turn ID is ignored and does not trigger redelivery.
+  debug_assert(handle_turn_written(db, owner, key, "wrong-turn", 1015L) is Ok(false), "wrong turn ignored on Written")
+  debug_assert(run.pending.is_some(), "wrong turn leaves pending intact")
 
-  // `Request::Written` runs `acknowledge`: clears `pending` and commits n0, leaving steer-1 queued in `deliveries`.
-  debug_assert(acknowledge(db, owner, key, run, 1020L).is_ok(), "Written ack n0")
+  // `Request::Written` runs `handle_turn_written`: clears `pending`, commits n0, and signals redelivery for steer-1.
+  owner.failed_input.set(key, "1000")
+  owner.long_chat_pending.set(key, "t1")
+  let wake_written = match handle_turn_written(db, owner, key, "t1", 1020L) { Ok(b) => b; Err(e) => panic(e.message) }
   debug_assert(!owner.notices.pending.contains(key), "steer-1 is a regular message, not an in-memory notice")
-  debug_assert(should_deliver_after_turn_ack(db, owner, key, run), "Written must re-trigger deliver_pending for queued user steer")
-  deliver_once(1020L)
+  debug_assert(!owner.failed_input.contains(key) && !owner.long_chat_pending.contains(key), "Written clears failure/long-chat markers")
+  debug_assert(wake_written, "handle_turn_written must signal redelivery for queued user steer")
+  if wake_written { deliver_once(1020L) }
   match run.input.try_recv() {
     Ok(Some(msg)) => debug_assert(msg.contains("steer-1"), "steer-1 delivered after Written: " + msg)
     _ => debug_assert(false, "expected steer-1 in runner inbox after Written")
   }
+  debug_assert(!(run.input.try_recv() is Ok(Some(_))), "steer-1 delivered exactly once")
   debug_assert(run.pending.is_some() && run.unread, "steer-1 sets pending and unread")
 
-  // 2) User sends steer #2 while `unread` is true: `Written` clears `pending` but must NOT re-trigger while `unread` holds.
+  // 2) User sends steer #2 while `unread` is true: `Written` clears `pending` but must NOT wake while `unread` holds.
   let _ = enqueue("steer-2", 1030L)
-  debug_assert(acknowledge(db, owner, key, run, 1040L).is_ok(), "Written ack steer-1")
-  debug_assert(!should_deliver_after_turn_ack(db, owner, key, run), "Written must still wait while unread is true")
+  debug_assert(handle_turn_written(db, owner, key, "t1", 1040L) is Ok(false), "handle_turn_written must wait while unread is true")
+  debug_assert(!handle_turn_read(db, owner, key, "wrong-turn"), "wrong turn ignored on Read")
+  debug_assert(run.unread, "wrong turn leaves unread intact")
 
-  // `Request::Read` clears `unread`: must re-trigger deliver_pending for queued steer-2!
-  run.unread = false
-  debug_assert(should_deliver_after_turn_ack(db, owner, key, run), "Read must re-trigger deliver_pending for queued steer-2")
-  deliver_once(1050L)
+  // `Request::Read` runs `handle_turn_read`: clears `unread` and signals redelivery for queued steer-2.
+  let wake_read = handle_turn_read(db, owner, key, "t1")
+  debug_assert(wake_read, "handle_turn_read must signal redelivery for queued steer-2")
+  if wake_read { deliver_once(1050L) }
   match run.input.try_recv() {
     Ok(Some(msg)) => debug_assert(msg.contains("steer-2"), "steer-2 delivered after Read: " + msg)
     _ => debug_assert(false, "expected steer-2 in runner inbox after Read")
   }
+  debug_assert(!(run.input.try_recv() is Ok(Some(_))), "steer-2 delivered exactly once")
 
-  // 3) Once acknowledged and read with no remaining deliveries, must return false; non-steerable also returns false.
-  debug_assert(acknowledge(db, owner, key, run, 1060L).is_ok(), "Written ack steer-2")
-  run.unread = false
-  debug_assert(!should_deliver_after_turn_ack(db, owner, key, run), "no pending deliveries -> false")
+  // 3) Once acknowledged and read with no remaining deliveries, both handlers return false; non-steerable also returns false.
+  debug_assert(handle_turn_written(db, owner, key, "t1", 1060L) is Ok(false), "no pending deliveries -> Written false")
+  debug_assert(!handle_turn_read(db, owner, key, "t1"), "no pending deliveries -> Read false")
   let _ = enqueue("steer-3", 1070L)
-  let non_steerable = Running::{ ..run, steerable: false }
-  debug_assert(!should_deliver_after_turn_ack(db, owner, key, non_steerable), "non-steerable run -> false")
+  owner.active.set(key, Running::{ ..run, steerable: false, pending: None, unread: true })
+  debug_assert(!handle_turn_read(db, owner, key, "t1"), "non-steerable run -> Read false")
 
   store.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)

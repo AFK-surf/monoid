@@ -293,6 +293,32 @@ fn should_deliver_after_turn_ack(db : sql_db::Db, owner : TurnOwner, key : Strin
   run.steerable && run.pending.is_none() && !run.unread && has_pending_delivery(db, key, notices=Some(owner.notices))
 }
 
+// Handles `Request::Written(key, turn)`: acknowledges pending input for the active turn, clears failure/long-chat
+// markers, and returns true when a queued message, letter, or notice can now steer the active turn.
+fn handle_turn_written(db : sql_db::Db, owner : TurnOwner, key : String, turn : String, at_ms : Int64) -> Result[Bool, sql_db::SqlError] {
+  match owner.active.get(key) {
+    Some(r) if r.turn == turn => {
+      acknowledge(db, owner, key, r, at_ms)?
+      let _ = owner.failed_input.remove(key)
+      if owner.long_chat_pending.get(key) == Some(turn) { let _ = owner.long_chat_pending.remove(key) }
+      Ok(should_deliver_after_turn_ack(db, owner, key, r))
+    }
+    _ => Ok(false)
+  }
+}
+
+// Handles `Request::Read(key, turn)`: clears `unread` for the active turn and returns true when a queued message,
+// letter, or notice can now steer the active turn.
+fn handle_turn_read(db : sql_db::Db, owner : TurnOwner, key : String, turn : String) -> Bool {
+  match owner.active.get(key) {
+    Some(r) if r.turn == turn => {
+      r.unread = false
+      should_deliver_after_turn_ack(db, owner, key, r)
+    }
+    _ => false
+  }
+}
+
 fn commit_pending_input(db : sql_db::Db, notices : InboxNotices, key : String, pending : PendingInput, at : Int64) -> Result[Unit,sql_db::SqlError] {
   let now = sql_db::int64_to_json(at)
   let k = base_codec::json_str(key)
