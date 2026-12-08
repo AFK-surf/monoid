@@ -537,6 +537,7 @@ fn fixture_reset() -> Unit {
   fx_new_login_done.v = false
   fx_google_profiles.v = false
   fx_key_priority_profiles.v = false
+  fx_pool_roles.v = false
   fx_key_order.v = ["ds", "vertex", "or"]
   fx_google_direct.v = false
   fx_google_fast_reset.v = false
@@ -1175,6 +1176,13 @@ pub fn fixture_page(mode : String) -> String {
     }
     "settings-profiles-google" | "settings-profile-google" => fx_google_profiles.v = true
     "settings-profiles-keys" => fx_key_priority_profiles.v = true
+    // (the Claude subscription's five accounts, one past 80% of its five hours, two used up; DeepSeek's, Vertex's and
+    // OpenRouter's keys, only OpenRouter's running Claude Code: the one the pool keeps behind the subscriptions)
+    "settings-profiles-pool" => {
+      fx.several = true
+      fx_key_priority_profiles.v = true
+      fx_pool_roles.v = true
+    }
     "settings-profile-google-direct" => {
       fx_google_profiles.v = true
       fx_google_direct.v = true
@@ -1600,7 +1608,7 @@ pub fn fixture_page(mode : String) -> String {
     // (its prices of the same workspace's: usage_real's)
     // (its prices of the same workspace's: usage_real's)
     "settings-usage-real-prices" => "prices"
-    "settings-profiles-pick" | "settings-profiles-monthly" | "settings-profiles-fable" | "settings-profiles-own3" | "settings-profiles-week-fable" | "settings-profiles-several" | "settings-profiles-offer" | "settings-profiles-google" | "settings-profiles-colab" | "settings-profiles-long-name" | "settings-profiles-many" | "settings-profiles-keys" => "profiles"
+    "settings-profiles-pick" | "settings-profiles-monthly" | "settings-profiles-fable" | "settings-profiles-own3" | "settings-profiles-week-fable" | "settings-profiles-several" | "settings-profiles-offer" | "settings-profiles-google" | "settings-profiles-colab" | "settings-profiles-long-name" | "settings-profiles-many" | "settings-profiles-keys" | "settings-profiles-pool" => "profiles"
     "settings-profiles-sum-a" | "settings-profiles-overview" => "profiles-overview"
     "settings-profiles-manage" => "profiles-manage"
     "settings-connect" | "settings-connect-borrow" => "connect:ws1/st1#k1"
@@ -1732,8 +1740,10 @@ fn fx_profiles() -> Array[codec::Json] {
     let keys : Array[codec::Json] = []
     for idx, kid in fx_key_order.v {
       match key_defs.get(kid) {
-        Some((label, prov, mark, uses)) =>
-        keys.push(fx_profile(kid, label, "api-provider", "green", "可用", "key", "API Key", [("access", obj([("kind", str("api-provider")), ("key", str("sk-•••" + kid)), ("provider", str(prov)), ("login", codec::Json::False)])), ("providerName", str(label)), ("providerMark", str(mark)), ("usesText", str(uses)), ("kindText", str(label)), ("priority", codec::Json::Number(idx.to_double(), Option::None)), ("quota", obj([("state", str("unsupported")), ("windows", codec::Json::Array([])), ("checkedAt", codec::Json::Number(0.0, Option::None))])), ("usedBy", codec::Json::Array([]))]))
+        Some((label, prov, mark, uses)) => {
+          let rt = if !fx_pool_roles.v { "claude" } else if kid == "ds" { "dsh" } else if kid == "vertex" { "agy" } else { "claude" }
+          keys.push(fx_profile(kid, label, "api-provider", "green", "可用", "key", "API Key", [("runtime", str(rt)), ("runtimes", codec::Json::Array([str(rt)])), ("access", obj([("kind", str("api-provider")), ("key", str("sk-•••" + kid)), ("provider", str(prov)), ("login", codec::Json::False)])), ("providerName", str(label)), ("providerMark", str(mark)), ("usesText", str(uses)), ("kindText", str(label)), ("priority", codec::Json::Number(idx.to_double(), Option::None)), ("quota", obj([("state", str("unsupported")), ("windows", codec::Json::Array([])), ("checkedAt", codec::Json::Number(0.0, Option::None))])), ("usedBy", codec::Json::Array([]))]))
+        }
         Option::None => ()
       }
     }
@@ -1791,7 +1801,37 @@ fn fx_window(label : String, mark : String, left : Int, refills : String, scope_
   if scope_ != "" {
     fields.push(("scope", str(scope_)))
   }
+  // (when it refills and what it is, as a station says them: the fixture's now is 0, so its refill's hours or days
+  // from its words; a week's or five hours' as its mark has it)
+  match fx_refill_ms(refills) {
+    Some(ms) => fields.push(("resetsAt", codec::Json::Number(ms, Option::None)))
+    None => ()
+  }
+  match mark {
+    "W" => fields.push(("kind", str("weekly")))
+    "M" => fields.push(("kind", str("monthly")))
+    "5H" => fields.push(("kind", str("rolling")))
+    _ => ()
+  }
   obj(fields)
+}
+
+///|
+/// A fixture window's refill (its words: 14 小时后恢复, 5 天后恢复, 42 分钟后恢复) in ms from the fixture's now (0).
+fn fx_refill_ms(refills : String) -> Option[Double] {
+  let mut n = 0
+  let mut digits = false
+  for i in 0..<utf16::len(refills) {
+    let ch = utf16::code_unit_at(refills, i).to_int()
+    if ch >= '0'.to_int() && ch <= '9'.to_int() {
+      n = n * 10 + (ch - '0'.to_int())
+      digits = true
+    } else if digits && ch != ' '.to_int() {
+      let unit = if ch == '天'.to_int() { 86400000.0 } else if ch == '小'.to_int() { 3600000.0 } else if ch == '分'.to_int() { 60000.0 } else { 0.0 }
+      return if unit > 0.0 { Some(n.to_double() * unit) } else { None }
+    }
+  }
+  None
 }
 
 ///|
@@ -1804,8 +1844,8 @@ fn fx_summary_profiles() -> Array[codec::Json] {
     obj([("state", str("ok")), ("windows", codec::Json::Array(ws)), ("resetCount", codec::Json::Number(count.to_double(), Option::None)), ("resetText", str(text)), ("checkedAt", codec::Json::Number(0.0, Option::None)), ("time", obj([("checkedAt", stamp_of("2 分钟前"))]))])
   }
   [// Claude 订阅 (5): weighted tight weekly pace (4 days left to reset, heavy usage + 1 weekly dead + 1 expired login)
-    fx_profile("cc", "Claude 主账号", "subscription", "green", "可用", "claude", "Claude 订阅", [("planText", str("Max 20x")), ("quota", ok_q_reset([fx_window("5 小时", "5H", 48, "2 小时后恢复", ""), fx_window("每周", "W", 28, "5 天后恢复", ""), fx_window("每周 · Fable", "Fable", 52, "5 天后恢复", "Fable")], 1, "剩余 1 次重置 · 28 小时后过期"))]), fx_profile("cc2", "afkdev1@proton.me", "subscription", "green", "可用", "claude", "Claude 订阅", [("email", str("afkdev1@proton.me")), ("planText", str("Max 20x")), ("quota", ok_q([fx_window("5 小时", "5H", 36, "3 小时后恢复", ""), fx_window("每周", "W", 22, "5 天后恢复", ""), fx_window("每周 · Fable", "Fable", 45, "5 天后恢复", "Fable")]))]), fx_profile("cc3", "afkdev2@proton.me", "subscription", "green", "可用", "claude", "Claude 订阅", [("email", str("afkdev2@proton.me")), ("planText", str("Max 5x")), ("quota", ok_q([fx_window("5 小时", "5H", 0, "42 分钟后恢复", "", short="42m"), fx_window("每周", "W", 40, "4 天后恢复", ""), fx_window("每周 · Fable", "Fable", 80, "4 天后恢复", "Fable")]))]), fx_profile("cc4", "cuesurf4@proton.me", "subscription", "green", "可用", "claude", "Claude 订阅", [("email", str("cuesurf4@proton.me")), ("planText", str("Max 20x")), ("quota", ok_q([fx_window("每周", "W", 0, "2 天后恢复", "", short="2d"), fx_window("每周 · Fable", "Fable", 100, "2 天后恢复", "Fable")]))]), fx_profile("cc5", "cuesurf2@proton.me", "subscription", "red", "需要登录", "claude", "Claude 订阅", [("email", str("cuesurf2@proton.me")), ("planText", str("Max 20x")), ("trouble", obj([("title", str("需要重新登录")), ("detail", str("登录凭证已过期")), ("next", str("重新登录这个账号后恢复使用")), ("action", str("login")), ("label", str("重新登录"))])), ("quota", obj([("state", str("unavailable")), ("windows", codec::Json::Array([])), ("checkedAt", codec::Json::Number(0.0, Option::None))]))]), // ChatGPT 订阅 (3): comfortable pace, and jiachen@cue.surf resets in 14h with 84% weekly quota untouched
-    fx_profile("cx", "ChatGPT 团队", "subscription", "green", "可用", "chatgpt", "ChatGPT 订阅", [("planText", str("Pro 200")), ("quota", ok_q([fx_window("5 小时", "5H", 82, "3 小时后恢复", ""), fx_window("每周", "W", 68, "3 天后恢复", "")]))]), fx_profile("cx2", "jiachen@cue.surf", "subscription", "green", "可用", "chatgpt", "ChatGPT 订阅", [("email", str("jiachen@cue.surf")), ("planText", str("Pro 200")), ("quota", ok_q([fx_window("5 小时", "5H", 92, "4 小时后恢复", ""), fx_window("每周", "W", 84, "14 小时后恢复", "")]))]), fx_profile("cx3", "yangjinfei@cue.surf", "subscription", "green", "可用", "chatgpt", "ChatGPT 订阅", [("email", str("yangjinfei@cue.surf")), ("planText", str("Plus")), ("quota", ok_q([fx_window("5 小时", "5H", 100, "5 小时后恢复", ""), fx_window("每周", "W", 0, "2 天后恢复", "", short="2d")]))]), // Google 订阅 (2): provides both Gemini and Claude / GPT independent pools, marked as the core marks them
+    fx_profile("cc", "Claude 主账号", "subscription", "green", "可用", "claude", "Claude 订阅", [("planText", str("Max 20x")), ("quota", ok_q_reset([fx_window("5 小时", "5H", 48, "2 小时后恢复", ""), fx_window("每周", "W", 28, "5 天后恢复", ""), fx_window("每周 · Fable", "Fable", 52, "5 天后恢复", "Fable")], 1, "剩余 1 次重置 · 28 小时后过期"))]), fx_profile("cc2", "ana.dev@example.com", "subscription", "green", "可用", "claude", "Claude 订阅", [("email", str("ana.dev@example.com")), ("planText", str("Max 20x")), ("quota", ok_q([fx_window("5 小时", "5H", 36, "3 小时后恢复", ""), fx_window("每周", "W", 22, "5 天后恢复", ""), fx_window("每周 · Fable", "Fable", 45, "5 天后恢复", "Fable")]))]), fx_profile("cc3", "ben.dev@example.com", "subscription", "green", "可用", "claude", "Claude 订阅", [("email", str("ben.dev@example.com")), ("planText", str("Max 5x")), ("quota", ok_q([fx_window("5 小时", "5H", 0, "42 分钟后恢复", "", short="42m"), fx_window("每周", "W", 40, "4 天后恢复", ""), fx_window("每周 · Fable", "Fable", 80, "4 天后恢复", "Fable")]))]), fx_profile("cc4", "chen.w@example.com", "subscription", "green", "可用", "claude", "Claude 订阅", [("email", str("chen.w@example.com")), ("planText", str("Max 20x")), ("quota", ok_q([fx_window("每周", "W", 0, "2 天后恢复", "", short="2d"), fx_window("每周 · Fable", "Fable", 100, "2 天后恢复", "Fable")]))]), fx_profile("cc5", "dana@example.com", "subscription", "red", "需要登录", "claude", "Claude 订阅", [("email", str("dana@example.com")), ("planText", str("Max 20x")), ("trouble", obj([("title", str("需要重新登录")), ("detail", str("登录凭证已过期")), ("next", str("重新登录这个账号后恢复使用")), ("action", str("login")), ("label", str("重新登录"))])), ("quota", obj([("state", str("unavailable")), ("windows", codec::Json::Array([])), ("checkedAt", codec::Json::Number(0.0, Option::None))]))]), // ChatGPT 订阅 (3): comfortable pace, and jia@example.com resets in 14h with 84% weekly quota untouched
+    fx_profile("cx", "ChatGPT 团队", "subscription", "green", "可用", "chatgpt", "ChatGPT 订阅", [("planText", str("Pro 200")), ("quota", ok_q([fx_window("5 小时", "5H", 82, "3 小时后恢复", ""), fx_window("每周", "W", 68, "3 天后恢复", "")]))]), fx_profile("cx2", "jia@example.com", "subscription", "green", "可用", "chatgpt", "ChatGPT 订阅", [("email", str("jia@example.com")), ("planText", str("Pro 200")), ("quota", ok_q([fx_window("5 小时", "5H", 92, "4 小时后恢复", ""), fx_window("每周", "W", 84, "14 小时后恢复", "")]))]), fx_profile("cx3", "yang@example.com", "subscription", "green", "可用", "chatgpt", "ChatGPT 订阅", [("email", str("yang@example.com")), ("planText", str("Plus")), ("quota", ok_q([fx_window("5 小时", "5H", 100, "5 小时后恢复", ""), fx_window("每周", "W", 0, "2 天后恢复", "", short="2d")]))]), // Google 订阅 (2): provides both Gemini and Claude / GPT independent pools, marked as the core marks them
     fx_profile("ag1", "zover.v@gmail.com", "subscription", "green", "可用", "agy", "Google 订阅", [("email", str("zover.v@gmail.com")), ("planText", str("AI Ultra")), ("signInProvider", str("Google")), ("signInKind", str("google")), ("quota", ok_q([fx_window("5 小时 · Gemini", "Gemini 5H", 76, "3 小时后恢复", "Gemini"), fx_window("每周 · Gemini", "Gemini W", 68, "3 天后恢复", "Gemini"), fx_window("5 小时 · Claude / GPT", "Claude / GPT 5H", 0, "4 小时 21 分钟后恢复", "Claude / GPT", short="4h21m"), fx_window("每周 · Claude / GPT", "Claude / GPT W", 49, "3 天后恢复", "Claude / GPT")]))]), fx_profile("ag2", "zzj3720@gmail.com", "subscription", "green", "可用", "agy", "Google 订阅", [("email", str("zzj3720@gmail.com")), ("planText", str("AI Ultra")), ("signInProvider", str("Google")), ("signInKind", str("google")), ("quota", ok_q([fx_window("5 小时 · Gemini", "Gemini 5H", 64, "1 小时后恢复", "Gemini"), fx_window("每周 · Gemini", "Gemini W", 62, "4 天后恢复", "Gemini"), fx_window("5 小时 · Claude / GPT", "Claude / GPT 5H", 100, "5 小时后恢复", "Claude / GPT"), fx_window("每周 · Claude / GPT", "Claude / GPT W", 68, "4 天后恢复", "Claude / GPT")]))]), // API key (2): 1 ready with balance, 1 invalid key
     fx_profile("k1", "OpenRouter", "api-provider", "green", "可用", "key", "API key", [("providerName", str("OpenRouter")), ("providerMark", str("openrouter")), ("access", obj([("kind", str("api-provider")), ("provider", str("openrouter")), ("key", str("sk-or-…9c2a"))])), ("quota", obj([("state", str("ok")), ("windows", codec::Json::Array([])), ("creditsText", str("余额 $42.80")), ("checkedAt", codec::Json::Number(0.0, Option::None))])), ("usedBy", codec::Json::Array([codec::Json::String("k1")]))]), fx_profile("k2", "备用 key", "anthropic-api", "red", "key 已失效", "key", "API key", [("trouble", obj([("title", str("key 已失效")), ("detail", str("服务商拒绝了这个 key")), ("next", str("更换有效 key")), ("action", str("key")), ("label", str("更换 key"))])), ("quota", obj([("state", str("unsupported")), ("windows", codec::Json::Array([])), ("checkedAt", codec::Json::Number(0.0, Option::None))])), ("usedBy", codec::Json::Array([]))])]
 }
@@ -1872,6 +1912,9 @@ fn fx_offer_quota() -> codec::Json {
 fn fx_several(profiles : Array[codec::Json]) -> Unit {
   let accounts : Array[Array[(String, Int)]] = [[("5H", 26), ("W", 17), ("Fable", 52)], [("5H", 0), ("W", 13), ("Fable", 74)], [("W", 0), ("Fable", 100)], [("W", 48), ("Fable", 26)], [("5H", 0), ("W", 5), ("Fable", 70)]]
   guard profiles[0] is codec::Json::Object(cc) else { return }
+  if fx_pool_roles.v {
+    accounts[3] = [("5H", 15), ("W", 48), ("Fable", 26)]
+  }
   for i, windows in accounts {
     let p = cc.copy()
     if i > 0 {
@@ -4955,7 +4998,7 @@ fn fixture_copies_retire(step : String) -> codec::Json {
     obj([("key", str(key)), ("label", str(fill("core-views.copies.retire.step." + key, [("name", to)]))), ("state", str(state)), ("note", str(note))])
   })
   let left = if step == "done-left" {
-    obj([("label", str(fill("core-views.copies.retire.left", [("n", "2")]))), ("note", str(fill("core-views.copies.retire.leftNote", [("names", "cuesurf5@proton.me" + tr("core-views.copies.andLast") + "Kimi Code key"), ("name", to)])))])
+    obj([("label", str(fill("core-views.copies.retire.left", [("n", "2")]))), ("note", str(fill("core-views.copies.retire.leftNote", [("names", "evan@example.com" + tr("core-views.copies.andLast") + "Kimi Code key"), ("name", to)])))])
   } else {
     codec::Json::Null
   }
@@ -4983,7 +5026,7 @@ pub fn fixture_retire_preview() -> codec::Json {
     codec::Json::Array(collections::arr_mapi(names, fn(i, n) { obj([("id", str("t" + i.to_string())), ("name", str(n))]) }))
   }
   let accounts = [
-    "cuesurf5@proton.me", "lin@example.com", "studio-ci@cue.surf", "Kimi Code key", "OpenRouter (team)", "jev-decisions",
+    "evan@example.com", "lin@example.com", "studio-ci@example.com", "Kimi Code key", "OpenRouter (team)", "jev-decisions",
     "zhou.design@example.com", "Anthropic API · nightly", "Cursor (Lin)",
   ]
   obj([("home", (if fx.retire_home { codec::Json::True } else { codec::Json::False })), ("chats", codec::Json::Number(594.0, Option::None)), ("archived", codec::Json::Number(525.0, Option::None)), ("connects", things(["发布助手 · Slack", "飞书助手", "Comma 助手", "值班机器人 · Slack", "Release notes · Slack"])), ("accounts", if fx.retire_home { things(accounts) } else { codec::Json::Array([]) }), ("accountsStay", if fx.retire_home { codec::Json::Array([]) } else { things(accounts) }), ("jobs", codec::Json::Array(collections::arr_map(["pnpm dev", "station tests", "preview :5173", "storybook", "ollama serve", "nightly build"], fn(n) {

@@ -26,7 +26,7 @@ pub fn branded_products() -> Array[BrandedProduct] {
   ]
 }
 
-pub let CATALOG_COUNT : Int = 3480
+pub let CATALOG_COUNT : Int = 3483
 
 pub fn catalog_entries(key : String) -> Option[LangEntries] {
   match key {
@@ -491,6 +491,9 @@ pub fn catalog_entries(key : String) -> Option[LangEntries] {
     "core-logic.jobs.ago" => Some(LangEntries::{ zh: CatalogEntry::Plain("{span}前"), zh_tw: CatalogEntry::Plain("{span}前"), en: CatalogEntry::Plain("{span} ago"), ja: CatalogEntry::Plain("{span}前"), ko: CatalogEntry::Plain("{span} 전") })
     "core-logic.jobs.ago.now" => Some(LangEntries::{ zh: CatalogEntry::Plain("刚刚"), zh_tw: CatalogEntry::Plain("剛剛"), en: CatalogEntry::Plain("just now"), ja: CatalogEntry::Plain("たった今"), ko: CatalogEntry::Plain("방금") })
     "core-logic.jobs.all" => Some(LangEntries::{ zh: CatalogEntry::Plain("全部 {n} 个"), zh_tw: CatalogEntry::Plain("全部 {n} 個"), en: CatalogEntry::Plain("All {n}"), ja: CatalogEntry::Plain("全 {n} 件"), ko: CatalogEntry::Plain("전체 {n}개") })
+    "core-logic.jobs.every.jobs" => Some(LangEntries::{ zh: CatalogEntry::Plain("后台任务"), zh_tw: CatalogEntry::Plain("背景任務"), en: CatalogEntry::Plain("Background jobs"), ja: CatalogEntry::Plain("バックグラウンドジョブ"), ko: CatalogEntry::Plain("백그라운드 작업") })
+    "core-logic.jobs.every.services" => Some(LangEntries::{ zh: CatalogEntry::Plain("网页服务"), zh_tw: CatalogEntry::Plain("網頁服務"), en: CatalogEntry::Plain("Web services"), ja: CatalogEntry::Plain("Web サービス"), ko: CatalogEntry::Plain("웹 서비스") })
+    "core-logic.jobs.every.watches" => Some(LangEntries::{ zh: CatalogEntry::Plain("定时监控"), zh_tw: CatalogEntry::Plain("定時監控"), en: CatalogEntry::Plain("Scheduled watches"), ja: CatalogEntry::Plain("定期監視"), ko: CatalogEntry::Plain("예약 모니터링") })
     "core-logic.jobs.exit_code" => Some(LangEntries::{ zh: CatalogEntry::Plain("退出码 {code}"), zh_tw: CatalogEntry::Plain("結束代碼 {code}"), en: CatalogEntry::Plain("Exit code {code}"), ja: CatalogEntry::Plain("終了コード {code}"), ko: CatalogEntry::Plain("종료 코드 {code}") })
     "core-logic.jobs.list_sep" => Some(LangEntries::{ zh: CatalogEntry::Plain("，"), zh_tw: CatalogEntry::Plain("，"), en: CatalogEntry::Plain(", "), ja: CatalogEntry::Plain("、"), ko: CatalogEntry::Plain(", ") })
     "core-logic.jobs.live_count" => Some(LangEntries::{ zh: CatalogEntry::Plain("{n} 个运行中"), zh_tw: CatalogEntry::Plain("{n} 個執行中"), en: CatalogEntry::Plain("{n} running"), ja: CatalogEntry::Plain("{n} 件実行中"), ko: CatalogEntry::Plain("{n}개 실행 중") })
@@ -1427,9 +1430,6 @@ pub fn catalog_entries(key : String) -> Option[LangEntries] {
     "core-views.notice.codexUpdateFailed" => Some(LangEntries::{ zh: CatalogEntry::Plain("Codex 更新失败：{why}"), zh_tw: CatalogEntry::Plain("Codex 更新失敗：{why}"), en: CatalogEntry::Plain("Couldn't update Codex: {why}"), ja: CatalogEntry::Plain("Codex の更新に失敗しました：{why}"), ko: CatalogEntry::Plain("Codex 업데이트 실패: {why}") })
     "core-views.notice.codexUpdateFailedBare" => Some(LangEntries::{ zh: CatalogEntry::Plain("Codex 更新失败"), zh_tw: CatalogEntry::Plain("Codex 更新失敗"), en: CatalogEntry::Plain("Couldn't update Codex"), ja: CatalogEntry::Plain("Codex の更新に失敗しました"), ko: CatalogEntry::Plain("Codex 업데이트 실패") })
     "core-views.notice.codexVersionUnknown" => Some(LangEntries::{ zh: CatalogEntry::Plain("无法确认更新后的 Codex 版本"), zh_tw: CatalogEntry::Plain("無法確認更新後的 Codex 版本"), en: CatalogEntry::Plain("Couldn't verify the updated Codex version"), ja: CatalogEntry::Plain("更新後の Codex バージョンを確認できませんでした"), ko: CatalogEntry::Plain("업데이트된 Codex 버전을 확인할 수 없습니다") })
-    "core-views.notice.overage" => Some(LangEntries::{ zh: CatalogEntry::Plain("「{profile}」已开始使用积分 · 剩余 {credits}"), zh_tw: CatalogEntry::Plain("「{profile}」已開始使用點數 · 剩餘 {credits}"), en: CatalogEntry::Plain("“{profile}” · using credits ({credits} left)"), ja: CatalogEntry::Plain("「{profile}」クレジット使用開始 · 残り {credits}"), ko: CatalogEntry::Plain("\"{profile}\" 크레딧 사용 시작 · 잔액 {credits}") })
-    "core-views.notice.overageShort" => Some(LangEntries::{ zh: CatalogEntry::Plain("已开始使用积分 · 剩余 {credits}"), zh_tw: CatalogEntry::Plain("已開始使用點數 · 剩餘 {credits}"), en: CatalogEntry::Plain("Using credits ({credits} left)"), ja: CatalogEntry::Plain("クレジット使用開始 · 残り {credits}"), ko: CatalogEntry::Plain("크레딧 사용 시작 · 잔액 {credits}") })
-    "core-views.notice.overageUnlimited" => Some(LangEntries::{ zh: CatalogEntry::Plain("「{profile}」已开始使用积分（不限额）"), zh_tw: CatalogEntry::Plain("「{profile}」已開始使用點數（不限額）"), en: CatalogEntry::Plain("“{profile}” · using credits (unlimited)"), ja: CatalogEntry::Plain("「{profile}」クレジット使用開始（無制限）"), ko: CatalogEntry::Plain("\"{profile}\" 크레딧 사용 시작 (무제한)") })
     _ => catalog_entries_2(key)
   }
 }

@@ -1222,6 +1222,8 @@ fn setting_kind(r : settings::Route) -> String {
     .Connect(_, _) => "Connect"
     .Memories => "Memories"
     .McpServers => "McpServers"
+    .Jobs => "Jobs"
+    .Presets => "Presets"
     .Memory(_) => "Memory"
     .MemoryDoc(_, _, _) => "MemoryDoc"
     .Usage => "Usage"
@@ -1881,12 +1883,15 @@ pub fn back_label(p : Page) -> String {
     .Settings | .Setting(settings::Route::Home) => sf::t("android-settings.title")
     .Setting(settings::Route::About) => sf::t("web-pages.settings.nav.about")
     .Setting(settings::Route::Permissions) => sf::t("web-pages.settings.nav.permissions")
-    .Setting(settings::Route::Memories) | .Setting(settings::Route::Memory(_)) => sf::t("web-pages.settings.memory.title")
+    .Setting(settings::Route::Memories) => sf::t("web-pages.memory.titleWithSkills")
+    .Setting(settings::Route::Memory(_)) => sf::t("web-pages.settings.memory.title")
     .Setting(settings::Route::McpServers) => sf::t("web-pages.stations.mcp")
+    .Setting(settings::Route::Jobs) => sf::t("web-pages.jobs.title")
+    .Setting(settings::Route::Presets) => sf::t("web-pages.presets.title")
     .Setting(settings::Route::AutoDecisions) => sf::t("web-pages.automaticDecisions.title")
     .Setting(settings::Route::AutoCompletion) => sf::t("web-pages.automaticDecisions.completion")
     .Setting(settings::Route::Progress) => sf::t("web-pages.progress.title")
-    .Setting(settings::Route::Archiving) => sf::t("web-pages.archiving.title")
+    .Setting(settings::Route::Archiving) => sf::t("web-pages.archiving.titleWithDecisions")
     .Setting(settings::Route::Backup) => sf::t("web-pages.backup.title")
     .Setting(settings::Route::Shortcuts) => sf::t("web-main.shortcuts.title")
     .Setting(settings::Route::General) => sf::t("web-pages.settings.nav.general")

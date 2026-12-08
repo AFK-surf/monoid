@@ -80,7 +80,7 @@ test "board, commands, and new-chat screens roundtrip" {
     if entry.id.starts_with("Page:") { page = page + 1 }
     if entry.id.starts_with("Route:") { route = route + 1 }
   }
-  need(page == 18 && route == 51, "catalog offers all implemented pages and routes")
+  need(page == 18 && route == 53, "catalog offers all implemented pages and routes")
   let _ = key(ui, 27)
   let _ = lead(ui, 110)
   let _ = ui.topic("newChat", test_json("{\"scope\":\"team\"}"), demo_new_chat())

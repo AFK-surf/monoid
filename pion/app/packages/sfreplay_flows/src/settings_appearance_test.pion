@@ -17,7 +17,7 @@ test "33-settings-appearance" {
     f.run_for(ui::move_most_ms)
     f.see("=设置", loc="src/sfreplay/flows/settings_appearance_test.mbt:11:5-11:17@stillfail")
     // (此设备's rows under the fold: what the page holds scrolled to them, the wheel over the window's middle)
-    f.wheel(300.0)
+    f.wheel(800.0)
     f.see("外观", loc="src/sfreplay/flows/settings_appearance_test.mbt:14:5-14:16@stillfail")
     f.tap("外观", loc="src/sfreplay/flows/settings_appearance_test.mbt:15:5-15:16@stillfail")
     f.run_for(ui::move_most_ms)

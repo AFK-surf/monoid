@@ -125,17 +125,17 @@ pub fn dark(prefs : Option[codec::Json], system_dark : Bool) -> Bool {
 }
 
 ///|
-/// The product's terms or privacy policy on the web: still.fail's (the app speaks Chinese: no /en), or monoid's on
-/// monoid.build, in English under /en when the app speaks English.
+/// The product's terms or privacy policy on the web: still.fail's, or monoid's on monoid.build; in Chinese where the app
+/// speaks it, else in English under /en (web/public/en: neither has a Japanese or Korean one).
 pub fn legal_url(page : String) -> String {
+  let prefix = match sf::language() {
+    "zh" | "zh-TW" => ""
+    _ => "en/"
+  }
   if sf::product() == "monoid" {
-    let prefix = match sf::language() {
-      "zh" | "zh-TW" => ""
-      _ => "en/"
-    }
     "https://monoid.build/" + prefix + page
   } else {
-    "https://still.fail/" + page
+    "https://still.fail/" + prefix + page
   }
 }
 

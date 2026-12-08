@@ -1619,7 +1619,7 @@ test "Settings MCP tab: lists stations, toggles shared/enabled, reconnects, dele
     let servers : Array[codec::Json] = [codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("github")), ("transport", codec::Json::String("stdio")), ("enabled", codec::Json::True), ("shared", codec::Json::True), ("command", codec::Json::String("npx")), ("args", codec::Json::Array([codec::Json::String("-y"), codec::Json::String("@modelcontextprotocol/server-github")])), ("env", codec::Json::Object(collections::ordered_map_from_array([("GITHUB_TOKEN", codec::Json::String("ghp_1…9xyz"))]))), ("status", codec::Json::String("ready")), ("toolCount", codec::Json::Number(Double::from_bits(0x4028000000000000UL.reinterpret_as_int64()), Option::None)), ("tools", codec::Json::Array([codec::Json::String("create_issue")])), ("error", codec::Json::Null)])), codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("docs")), ("transport", codec::Json::String("http")), ("enabled", codec::Json::True), ("shared", codec::Json::False), ("url", codec::Json::String("https://docs.example.com/mcp")), ("headers", codec::Json::Object(collections::ordered_map_from_array([("Authorization", codec::Json::String("Beare…9xyz"))]))), ("status", codec::Json::String("failed")), ("toolCount", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("tools", codec::Json::Array([])), ("error", codec::Json::String("HTTP 502"))]))]
     let core = sfbase::settings_core(src, rig_workspace)
     let t = station_part_tester(fn(p) {
-      mcp_station_card_node(p, core, "ws1/st1", fn() { "Willow" }, fn() { servers }, fn() { true }, fn() { true })
+      mcp_station_card_node(p, core, "ws1/st1", fn() { "Willow" }, fn() { servers }, fn() { true }, fn() { true }, fn() { true })
     }, w=w, h=900.0, platform=platform)
     if !(t.find("Willow") is Some(_)) { panic("assertion failed at station_page_wbtest.mbt:1847: station title: \{dmath::format_double_shortest(w)}") }
     if !(t.find("github") is Some(_)) { panic("assertion failed at station_page_wbtest.mbt:1848: github server shown: \{dmath::format_double_shortest(w)}") }
@@ -1702,7 +1702,7 @@ test "Settings MCP tab: lists stations, toggles shared/enabled, reconnects, dele
 
     // Non-manager view hides add button and makes rows non-editable
     let t_ro = station_part_tester(fn(p) {
-      mcp_station_card_node(p, core, "ws1/st1", fn() { "Willow" }, fn() { servers }, fn() { false }, fn() { true })
+      mcp_station_card_node(p, core, "ws1/st1", fn() { "Willow" }, fn() { servers }, fn() { false }, fn() { true }, fn() { true })
     }, w=w, h=900.0, platform=platform)
     if !(t_ro.find("github") is Some(_)) { panic("assertion failed at station_page_wbtest.mbt:1930: ro shows servers: \{dmath::format_double_shortest(w)}") }
     if !(t_ro.find("添加 MCP 服务") is Option::None) { panic("assertion failed at station_page_wbtest.mbt:1931: ro hides add: \{dmath::format_double_shortest(w)}") }
@@ -2478,6 +2478,31 @@ test "online unprotected station and its profiles page show concise safeModeBloc
   prof_block.set(Option::None)
   tp.run_for(ui::move_most_ms)
   if !(tp.find(sf::t("web-pages.stations.unprotected.bannerBodyTooOld")) is Option::None) { panic("assertion failed at station_page_wbtest.mbt:2952: profiles page banner gone once protected") }
+}
+
+///|
+test "MCP: a malformed variable or header line is said, never dropped; an offline or unread station never says it has none" {
+  if !(mcp_kv_bad_line("A=1\n# note\n\nB=2", '=') is None) { panic("well-formed lines refused") }
+  match mcp_kv_bad_line("A=1\nGITHUB_TOKEN ghp_x\nC=3", '=') {
+    Some((n, line)) => if n != 2 || line != "GITHUB_TOKEN ghp_x" { panic("wrong line said: " + n.to_string() + " " + line) }
+    None => panic("a line with no = taken silently")
+  }
+  if !(mcp_kv_bad_line("=value", '=') is Some((1, _))) { panic("a line with no name taken") }
+  if !(mcp_kv_bad_line("Authorization: Bearer x\nX-Bad", ':') is Some((2, _))) { panic("a header with no : taken") }
+  sf::set_language(Some("zh"))
+  sf::set_words(sfbase::fill)
+  let core = sfbase::settings_core(sffixture::fixture("settings"), rig_workspace)
+  for which in [0, 1] {
+    let t = station_part_tester(fn(p) {
+      // (0: away; 1: up, its overview not read yet)
+      mcp_station_card_node(p, core, "ws1/st1", fn() { "Willow" }, fn() { [] }, fn() { true }, fn() { which == 1 }, fn() { false })
+    }, w=390.0, h=600.0, platform=2)
+    if t.find("未配置") is Some(_) { panic("said to have none while " + (if which == 0 { "offline" } else { "unread" })) }
+    let want = if which == 0 { sf::t("web-pages.stations.mcpOffline") } else { sf::t("web-pages.stations.mcpReading") }
+    if !(t.find(want) is Some(_)) { panic("not said: " + want + " / " + t.drawn_text()) }
+    if which == 0 && t.find("添加 MCP 服务") is Some(_) { panic("add offered to an offline station") }
+  }
+  sf::set_language(None)
 }
 
 ///|

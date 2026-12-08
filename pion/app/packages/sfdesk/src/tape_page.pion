@@ -341,6 +341,16 @@ fn tape_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
       context_node(p)
       sfpages::mcp_servers_page_node(p, core, here, on_back=core.pop, frame=fn() { tape_made_frame }, said=told, width=width)
     })
+    .Setting(.Presets) =>
+    made("presets", fn(p, core, here, _stint, told, _acts) {
+      context_node(p)
+      sfpages::presets_page_node(p, src, core, here, on_back=core.pop, frame=fn() { tape_made_frame }, said=told, width=width)
+    })
+    .Setting(.Jobs) =>
+    made("jobs", fn(p, core, here, _stint, told, _acts) {
+      context_node(p)
+      sfpages::jobs_page_node(p, core, here, on_back=core.pop, frame=fn() { tape_made_frame }, said=told, width=width)
+    })
     .Setting(.Changelog) =>
     made("changelog", fn(p, core, _here, _stint, told, _acts) {
       context_node(p)

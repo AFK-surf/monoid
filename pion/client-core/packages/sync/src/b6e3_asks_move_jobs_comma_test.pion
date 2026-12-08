@@ -675,6 +675,25 @@ test "b6e3 R2 move pre-send fence, longJobs cold-open & authGen & 2-workspace ti
   }
   b6e3_am_must(surfaced_a2, "subscribing ws_b (60s) FIRST then ws_a (10s) SECOND preserved ws_a 10s deadline!")
 
+  // The bell's `longJobs` and 后台任务's (`every`) on one workspace keep their next moments apart: the bell's (the job
+  // reaching an hour) never drops the page's minute, so its age goes on being said.
+  let _ = core_lj.handle_wire("{\"id\":22,\"unsubscribe\":true}")
+  let _ = core_lj.handle_wire("{\"id\":23,\"unsubscribe\":true}")
+  let start_a3 = rt_lj.now() - 600000L
+  core_lj.events.authoritative_jobs_by_id.set("ja", b6e3_am_parse("{\"id\":\"ja\",\"session\":\"ca\",\"name\":\"Job A3\",\"state\":\"running\",\"port\":null,\"startedAt\":" + start_a3.to_string() + "}"))
+  let every_first = match core_lj.handle_wire("{\"id\":24,\"subscribe\":{\"topic\":\"longJobs\",\"scope\":\"" + ws_a + "\",\"every\":true}}") { Some((t, _)) => t; None => "" }
+  b6e3_am_must(every_first.contains("Job A3"), "every lists the young job: " + every_first)
+  let _ = core_lj.handle_wire("{\"id\":25,\"subscribe\":{\"topic\":\"longJobs\",\"scope\":\"" + ws_a + "\"}}")
+  let _ = core_lj.drain_pending_wire_events()
+  rt_lj.advance(60001)
+  let mut every_again = false
+  for ev in core_lj.drain_pending_wire_events() {
+    if ev.0.contains("\"id\":24,") { every_again = true }
+  }
+  b6e3_am_must(every_again, "the every page's minute survived the bell's evaluation of the same workspace")
+  let _ = core_lj.handle_wire("{\"id\":24,\"unsubscribe\":true}")
+  let _ = core_lj.handle_wire("{\"id\":25,\"unsubscribe\":true}")
+
   // C. `fleet` with 250 chats (> 200 old window cap) counts all 250 running + archived chats accurately via indexed SQL,
   //    and does NOT inflate chat count when overview `running` exceeds real running chats (multi-session chat)!
   let rt_fl = effect::Runtime::new()

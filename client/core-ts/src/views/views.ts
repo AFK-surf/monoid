@@ -396,7 +396,7 @@ const PROFILE_ROW_FIELDS = [
 ] as const;
 /// Of an allowance, what a row draws (RowQuota), its windows' `resetsAt` beside (what its refills are said of at read),
 /// and their `minutes` and `kind` as the station said them (what the overview's pools tell a week from a few hours by,
-/// whatever language the label is in: profiles-overview.ts `winOf`). None of the three goes out (windowShown).
+/// whatever language the label is in: profiles-overview.ts `winOf`). Its `minutes` does not go out (windowShown).
 const ROW_QUOTA_FIELDS = ["state", "detail", "creditsText", "windows"] as const;
 const ROW_WINDOW_FIELDS = ["label", "scope", "mark", "left", "level", "resetsAt", "minutes", "kind"] as const;
 
@@ -476,10 +476,11 @@ function windowTold(w: J, was: J): J {
 }
 
 /// What a window of a kept row says as it goes out: its refills in words, made of its `resetsAt` and now alone (present.ts
-/// refillsOf), nothing else of it walked, and nothing the row keeps for the core alone (`minutes`, `kind`).
+/// refillsOf), nothing else of it walked; its `resetsAt` and `kind` beside (RowQuotaWindow: what the overview reads in
+/// any language), never its `minutes`, the core's alone.
 function windowShown(w: J, c: present.Clock): J {
-  const { resetsAt, minutes: _minutes, kind: _kind, ...rest } = w;
-  return { ...rest, ...present.rowRefillsOf(resetsAt, w.left, c.now) };
+  const { minutes: _minutes, ...rest } = w;
+  return { ...rest, ...present.rowRefillsOf(w.resetsAt, w.left, c.now) };
 }
 
 /// Where a row's chat came from, for one from a connect (`connect`): its mark's kind and its words (Slack · team ·
@@ -3223,9 +3224,11 @@ export class Views implements Owner {
         const clock = this.#clock();
         // Asked again as the next of them has been up an hour, or as how long one has says something else (nothing else
         // would say it: present.ts NO_TICK).
-        const next = jobs.longNext(open, screens, clock.now, terminals);
+        // (`every`: the 后台任务 page's, each running job and watch whatever its age)
+        const every = view.every === true;
+        const next = jobs.longNext(open, screens, clock.now, terminals, every);
         if (next !== null) this.#againIn(next);
-        return { ok: jobs.longJobs(open, clock, (session) => this.#ranFrom(stations, session, multi), bell, screens, terminals) };
+        return { ok: jobs.longJobs(open, clock, (session) => this.#ranFrom(stations, session, multi), bell, screens, terminals, every) };
       }
     }
     return undefined;

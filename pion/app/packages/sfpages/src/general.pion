@@ -2,11 +2,28 @@ import "collections"
 import "settings"
 import "sf"
 import "sfbase"
+import "signals"
 import "ui"
 import "view"
 
-// 通用 (Route::General), one page in every frame: general per-device behavior settings (such as where external web links
-// in messages open by default on platforms with an in-app browser, and clearing its data). Wide: rows in one list card; narrow: a section each.
+// 通用 (Route::General), one page in every frame: how this device behaves whatever it looks like: its language, what a
+// file dragged in from outside is sent as (where files can be), and where an external link opens and its browser's data
+// cleared (where the app has a browser of its own). 外观 keeps what is about how it looks alone. Its rows on one card (wide, a list card; narrow, a
+// group), each as 外观's are (appearance_setting), so the two pages read alike.
+
+///|
+/// What 通用 has on this device, in its order.
+fn general_keys() -> Array[String] {
+  let k = ["language"]
+  if ui::takes_drops() {
+    k.push("drop")
+  }
+  if sfbase::web_browser_here() {
+    k.push("openLinks")
+    k.push("webData")
+  }
+  k
+}
 
 ///|
 /// 通用 (Route::General), made once in node `v` as wide as `width` gives it, in the frame it is given.
@@ -18,45 +35,47 @@ pub fn general_node(
   said? : (sf::PageSaid) -> Unit,
   width? : () -> Double,
 ) -> Unit {
-  let keys = fn() {
-    let k : Array[String] = []
-    if sfbase::web_browser_here() {
-      k.push("openLinks")
-      k.push("webData")
+  let wide = fn() { sf::width_is_wide(width) }
+  appearance_instances.v += 1
+  let me = appearance_instances.v
+  let page_active = signals::ref_new(false)
+  let lang_presented = signals::ref_new(0)
+  let zoom_presented = signals::ref_new(0)
+  // (the language's menu closed as the page goes, as 外观's)
+  let close_popups = fn() {
+    if lang_presented.v != 0 && sf::presented_open_of(lang_presented.v) {
+      sf::close_presented_of(lang_presented.v)
     }
-    k
+    lang_presented.v = 0
   }
-  sf::page_node(
-    v,
-    fn() { sf::t("web-pages.settings.nav.general") },
-    on_back=on_back,
-    frame=frame,
-    said?=said,
-    width?=width,
-    fn() { sf::settings_keys(width, keys()) },
-    fn(b, key) {
-      sf::settings_block(b, key, keys, fn(r, item) {
-        match item {
+  v.when_active(while_covered=true, fn() {
+    page_active.v = true
+    fn() {
+      page_active.v = false
+      close_popups()
+    }
+  })
+  |> ignore
+  v.owns(close_popups) |> ignore
+  sf::page_node(v, fn() { sf::t("web-pages.settings.nav.general") }, on_back=on_back, frame=frame, said?=said, width?=width, fn() { [if wide() { "general:wide" } else { "general" }] }, fn(b, block) {
+    let keys = general_keys()
+    let rows = fn(g : view::View) {
+      g.each(fn() { keys }, fn(k) { k }, fn(r, k) {
+        let key = k.untracked()
+        if !block.ends_with(":wide") {
+          r.show(fn() { keys[0] != key }, fn(l) { sf::card_rule_node(l) })
+        }
+        match key {
           "openLinks" => {
-            let options = [
-              ("", "web-pages.general.openLinks.app"),
-              ("system", "web-pages.general.openLinks.system"),
-            ]
-            sf::setting_choice_node(
-              r,
-              fn() { sf::t("web-pages.general.openLinks.title") },
-              fn() { collections::arr_map(options, fn(o) { sf::t(o.1) }) },
-              fn() {
-                let cur = settings::pref(core, "openLinks")
-                collections::arr_search_by(options, fn(o) { o.0 == cur }).unwrap_or(0)
-              },
-              fn(i) { settings::set_pref(core, "openLinks", options[i].0) },
-              note=fn() { sf::t("web-pages.general.openLinks.description") },
-            )
+            let options = [("", "web-pages.general.openLinks.app"), ("system", "web-pages.general.openLinks.system")]
+            sf::card_choice_node(r, fn() { sf::t("web-pages.general.openLinks.title") }, fn() { collections::arr_map(options, fn(o) { sf::t(o.1) }) }, fn() {
+              let cur = settings::pref(core, "openLinks")
+              collections::arr_search_by(options, fn(o) { o.0 == cur }).unwrap_or(0)
+            }, fn(i) { settings::set_pref(core, "openLinks", options[i].0) }, note=fn() { sf::t("web-pages.general.openLinks.description") }, loc="src/sfpages/general.pion@stillfail")
           }
           // (this account's built-in browser's data, its sign-ins on sites among them: cleared once the person says so)
           "webData" =>
-          sf::setting_node(r, fn() { sf::t("web-pages.general.webData.title") }, fn(c) {
+          sf::card_setting_node(r, fn() { sf::t("web-pages.general.webData.title") }, fn(c) {
             sf::button_node(c, fn() { sf::t("web-pages.general.webData.clear") }, fn() {
               // (the account it was asked of, as it was asked: cleared only while it is the one in view still, signed in
               // as it was, never another's that came in view since)
@@ -74,10 +93,15 @@ pub fn general_node(
               }, danger=true)
             })
             |> ignore
-          }, note=fn() { sf::t("web-pages.general.webData.description") })
-          _ => ()
+          }, note=fn() { sf::t("web-pages.general.webData.description") }, loc="src/sfpages/general.pion@stillfail")
+          _ => appearance_setting(r, core, key, me, page_active, lang_presented, zoom_presented)
         }
       })
-    },
-  )
+    }
+    if block.ends_with(":wide") {
+      sf::list_card_node(b, rows)
+    } else {
+      sf::group_node(b, rows)
+    }
+  })
 }

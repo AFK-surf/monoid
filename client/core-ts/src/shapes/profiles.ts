@@ -426,7 +426,7 @@ export const PROFILE_SHAPES: Record<string, Shape> = {
   ], { doc: "An account's profile as its row in the workspace's list draws it (ProfileRow `profile`)." }),
   RowQuota: struct([
     ["state", "String", { doc: "As Quota's: chips only where ok." }],
-    ["windows", vec("PickQuotaWindow")],
+    ["windows", vec("RowQuotaWindow")],
     ["detail", opt("String"), { said: true }],
     ["creditsText", opt("String")],
   ], { doc: "An allowance as an account's row draws it: its windows' chips, why it has none, its credits." }),
@@ -531,6 +531,17 @@ export const PROFILE_SHAPES: Record<string, Shape> = {
     ["refills", opt("String")],
     ["refillShort", opt("String")],
   ], { doc: "A window of an allowance as its chip draws it, its tip saying what is left and when it refills (QuotaWindow's)." }),
+  RowQuotaWindow: struct([
+    ["label", "String"],
+    ["scope", opt("String"), { doc: "As QuotaWindow's." }],
+    ["mark", "String"],
+    ["left", "i64", { client: "I54" }],
+    ["level", "Level"],
+    ["refills", opt("String")],
+    ["refillShort", opt("String")],
+    ["resetsAt", opt("i64"), { client: opt("I54"), doc: "When it refills (ms since the epoch), as its station said: what the overview counts the hours to it by, whatever language its words are in." }],
+    ["kind", opt("String"), { doc: "What its station says it is (QuotaWindowKind: weekly, monthly, rolling…); absent where an older station does not say." }],
+  ], { doc: "A window of an account's row (PickQuotaWindow's), with when it refills and what it is, for the overview's\nwasted-week reminder and the account pool's roles (whatever language its label and refill are said in)." }),
   PickView: struct([
     ["fastAvailable", opt("bool")],
     ["defaultTui", opt("bool"), { doc: "New Claude chats opened on this device default to TUI." }],

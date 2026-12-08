@@ -187,7 +187,8 @@ test "the settings' list made once: what the core says of a row followed by the 
 
 ///|
 test "the settings' list made once: flung by a finger, it glides on as a list's does, said so till it is at rest" {
-  let (t, _) = settings_home_tester(2, h=844.0)
+  // (a window tall enough that the whole list, grouped under its headings, is made before the glide ends)
+  let (t, _) = settings_home_tester(2, h=1400.0)
   let at = fn() { collections::arr_map(collections::arr_filter(t.words(), fn(w) { w.0 == "外观" }), fn(w) { w.2 }) }
   let before = at()
   t.drag(195.0, 600.0, 195.0, 200.0)
@@ -201,9 +202,10 @@ test "the settings' list made once: flung by a finger, it glides on as a list's 
 
 ///|
 test "the settings' list dragged on past its end by a finger, counted taller below than it is: held at its end as it really is while the finger is still on it, where it rests let go" {
-  let (t, _) = settings_home_tester(2, h=844.0)
+  // (a window whose list ends within the finger's 760: the list grouped under headings is taller than a phone's 844)
+  let (t, _) = settings_home_tester(2, h=1400.0)
   // (a row on its first screen and on its last: 外观 below the first since a card's rows are their words 24 in, 2026-11-04)
-  let at = fn() { collections::arr_map(collections::arr_filter(t.words(), fn(w) { w.0 == "归档" }), fn(w) { w.2 }) }
+  let at = fn() { collections::arr_map(collections::arr_filter(t.words(), fn(w) { w.0 == "归档与自动决策" }), fn(w) { w.2 }) }
   let before = at()
   // (from low on the screen, far past its end: its cards and their room as tall as the ladder makes them; 840 up, room
   // for a few more rows before its end is no longer passed (通用 among them on Android since its built-in browser))
@@ -233,7 +235,7 @@ test "the settings' list dragged on past its end by a finger, counted taller bel
 fn settings_list_follows_the_finger(scale : Double) -> Unit {
   let (t, _) = settings_home_tester(2, h=844.0, scale=scale)
   let at = fn() {
-    let found = collections::arr_map(collections::arr_filter(t.words(), fn(w) { w.0 == "归档" }), fn(w) { w.2 })
+    let found = collections::arr_map(collections::arr_filter(t.words(), fn(w) { w.0 == "归档与自动决策" }), fn(w) { w.2 })
     if found.length() == 1 { found[0] } else { 0.0 / 0.0 }
   }
   let rest = at()

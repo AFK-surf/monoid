@@ -26,6 +26,8 @@ pub fn appearance_node(v : view::View, core : settings::Core, on_back~ : () -> U
   let card_keys = fn(card : String) -> Array[String] {
     match card {
       "color" => ["theme", "accent", "tint"]
+      // (what is shown and how it moves, one card: its language and dropped files gone to 通用, the feel's two alone
+      // would be a card too short to stand at a panel's foot)
       "display" => {
         let k = ["fonts", "glass"]
         if ui::window_zoom_supported() {
@@ -35,16 +37,11 @@ pub fn appearance_node(v : view::View, core : settings::Core, on_back~ : () -> U
         if wide() && !sf::native_on() {
           k.push("rail")
         }
+        k.push("motion")
+        k.push("haptics")
         k
       }
-      "feel" => {
-        let k = ["motion", "haptics"]
-        if ui::takes_drops() {
-          k.push("drop")
-        }
-        k
-      }
-      _ => ["language"]
+      _ => []
     }
   }
   // (each card's key says how it is laid out, so a window crossing the wide width makes them again)

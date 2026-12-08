@@ -833,6 +833,7 @@ pub fn open_mode(mode : String) -> Unit {
     let tid = match mode {
       "terminal-taken" => "term-1"
       "terminal-ended" => "term-ended"
+      "terminal-failed" => "term-failed"
       _ => "term-2"
     }
     sfbase::open_setting("station:ws1/st1")

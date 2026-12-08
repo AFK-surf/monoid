@@ -8,6 +8,11 @@
 // Budget-raise: display primary tab labels and More slot double-chevron morph in mbui self-drawn bottom bar (bar_place_node.mbt, bar_menu_node.mbt)
 // Budget-raise: add Settings > Plugins row in settings_list.mbt for built-in Bitwarden plugin
 // Budget-raise: Settings > General gains its built-in browser data row (general.pion webData: its words and its clear key)
+// Raised once, 2026-12-08 (#11061): the settings' list grouped under five headings (账号与工作区, 安全与凭据, 运行与连接,
+// 工作与工具, 此设备) with 预设, 后台任务 and 通用 rows of its own, and the account pool's word on a profile's row: every
+// screen whose opening makes the list (a phone's settings pages over it, a wide one's sidebar) makes, lays out and
+// measures those headings and rows once (phone settings-home 984 -> 1056 made, 635 -> 690 laid, 78 -> 86 measured;
+// a sub-page over it 461 -> 530 made, 313 -> 365 laid, 38 -> 45 measured).
 // Raised once, 2026-11-27: titled small sheets now show a concentric 44pt circular Liquid Glass close (`×`) button in
 // `libs/ui/src/controls/sheet_node.mbt` (`sheet_close_key_node` in `bar_row`), updating `phone settings-stations-existing`
 // (made 816 -> 867 +51/+6.3% within bar, laid 551 -> 610 +59/+10.7%, measured 91 -> 88 -3/-3.3% within bar) and

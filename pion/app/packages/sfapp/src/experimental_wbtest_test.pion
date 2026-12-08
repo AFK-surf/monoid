@@ -278,7 +278,7 @@ test "中屏 and 大屏: 看板 turned off from 实验性功能 while the board 
 }
 
 ///|
-test "设置: no 实验性功能 row where the core says the channel shows none (experimentalItems empty), on a small screen and a large one" {
+test "设置: 实验性功能 stays where the channel shows no experiment of the device's (experimentalItems empty), for the workspaces' Antigravity file input, on a small screen and a large one" {
   for win in [(390.0, 2400.0, 2), (1280.0, 2400.0, 0)] {
     let (w, h, platform) = win
     new_run()
@@ -303,7 +303,7 @@ test "设置: no 实验性功能 row where the core says the channel shows none 
       t.run_for(ui::move_most_ms)
     }
     if !(t.find("本机缓存") is Some(_)) { panic("assertion failed at experimental_wbtest.mbt:289: \{dmath::format_double_shortest(w)}: the device's rows") }
-    if !(t.find("实验性功能") is Option::None) { panic("assertion failed at experimental_wbtest.mbt:290: \{dmath::format_double_shortest(w)}: no 实验性功能 row") }
+    if !(t.find("实验性功能") is Some(_)) { panic("\{dmath::format_double_shortest(w)}: 实验性功能's row gone, its Antigravity file input with it") }
   }
 }
 

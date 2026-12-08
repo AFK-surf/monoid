@@ -30,7 +30,7 @@ fn hub_choice_stations(core : settings::Core, here : settings::Here, online : Bo
 
 fn hub_connect_head(h : view::View, core : settings::Core, cv : () -> Option[codec::Json], stint : () -> Int) -> Unit {
   sf::own_head_node(h, fn(m, side) { cd_avatar_node(m, core, cv, side, stint) }, fn() { settings::text(cv(), "name") },
-    lines=fn() { [settings::text(cv(), "placeText"), "Monoid Hub"] },
+    lines=fn() { [settings::text(cv(), "placeText"), sf::t("web-pages.admin.hub")] },
     state=fn(st) {
       sf::head_state_node(st, fn() { "" }, fn() { "" }, fn() { settings::text(cv(), "presence") }, fn() { settings::text(cv(), "statusText") }, fn(_) {})
   })
@@ -91,9 +91,13 @@ fn hub_connect_node(b : view::View, core : settings::Core, here : () -> settings
   let cv = fn() { settings::field(item(), "connect") }
   let id = fn() { settings::text(cv(), "id") }
   let revision = fn() { settings::field(item(), "revision").unwrap_or(codec::Json::Null) }
+  // (an act out: its switch waits, never pressed again meanwhile)
+  let acting : signals::Signal[Bool] = signals::signal(false)
   let act = fn(op : String, config : codec::Json, message : String) {
     let params = hub_params(here().workspace, id(), [("revision", revision()), ("config", config)])
+    acting.set(true)
     (core.call)(op, params, fn(r) {
+      acting.set(false)
       match r { Ok(_) => { if message != "" { (core.say)(message) } }; Err(e) => (core.say)(settings::error_text(e)) }
     })
   }
@@ -101,7 +105,7 @@ fn hub_connect_node(b : view::View, core : settings::Core, here : () -> settings
     if settings::flag(item(), "autoStation") { sf::t("web-pages.connect.startsOnAuto") }
     else {
       let names = collections::arr_map(settings::strings(item(), "allowlist"), fn(s) { cd_station_name(core, here(), s) })
-      settings::join(names, ", ")
+      settings::join(names, sf::t("core-views.list_separator"))
     }
   }
   b.show(fn() { cd_trouble(cv()) != "" }, fn(v) {
@@ -121,18 +125,25 @@ fn hub_connect_node(b : view::View, core : settings::Core, here : () -> settings
     g.show(fn() { settings::flag(item(), "hubCanManage") }, fn(admin) {
       sf::switch_row_node(admin, fn() { sf::t("web-pages.connect.hub.enabled") }, fn() { settings::flag(cv(), "enabled") }, fn(on) {
         act("connect.hubUpsert", settings::obj([("enabled", hub_bool(on))]), "")
-      })
+      }, busy=fn() { acting.get() })
       sf::link_row_node(admin, fn() { sf::t("web-pages.connect.hub.edit") }, fn() { hub_edit_dialog(core, here(), item()) })
       sf::link_row_node(admin, fn() { sf::t("web-pages.connect.hub.verify") }, fn() { act("connect.hubVerify", codec::Json::Null, sf::t("web-pages.connect.hub.verified")) })
       sf::link_row_node(admin, fn() { sf::t("web-pages.connect.reconnect") }, fn() { act("connect.hubReconnect", codec::Json::Null, sf::t("web-pages.connect.reconnected")) })
       sf::link_row_node(admin, fn() { sf::t("web-pages.connect.hub.moveOut") }, fn() {
         hub_move_out_dialog(core, here(), id(), revision(), on_back)
       })
+      // (deleting it asked first in red, naming it; refused, said)
       sf::link_row_node(admin, fn() { sf::t("common.delete") }, fn() {
-        hub_action_dialog(core, sf::t("common.delete"), sf::t("web-pages.connect.hub.deleteLead"), "connect.hubDelete", fn() {
-          hub_params(here().workspace, id(), [("revision", revision())])
-        }, fn() { true }, fn(_) {}, fn(_) { on_back() })
-      })
+        let name = settings::text(cv(), "name")
+        sf::confirm(sf::t("web-pages.connect.hub.deleteTitle"), sf::t("web-pages.connect.hub.deleteLead"), sf::t("common.delete"), fn() {
+          (core.call)("connect.hubDelete", hub_params(here().workspace, id(), [("revision", revision())]), fn(r) {
+            match r {
+              Ok(_) => on_back()
+              Err(e) => (core.say)(settings::error_text(e))
+            }
+          })
+        }, danger=true, facts=[(sf::t("web-pages.connect.hub.name"), name)])
+      }, danger=true, chevron=false)
     })
   })
 }

@@ -1809,6 +1809,8 @@ pub fn fixture_topic_inner(f : Fixture, name : String, params : collections::Ord
     "newChat" | "pick" => fixture_new_topic(f, name, scope_=settings::text(Some(codec::Json::Object(params)), "scope"))
     // none left up long, as the core answers it (the first page waits for it); decide_fixture.mbt's modes say theirs
     // none left up long, as the core answers it (the first page waits for it); decide_fixture.mbt's modes say theirs
+    // (the 后台任务 page's: every running job and watch, settings-jobs)
+    "longJobs" if f.mode == "settings-jobs" => Some(long_every_view())
     "longJobs" if !decide_mode(f.mode) => Some(codec::Json::Object(collections::ordered_map_from_array([("groups", codec::Json::Array([])), ("lit", codec::Json::False), ("ids", codec::Json::Array([]))])))
     _ =>
     match decide_fixture_topic(f, name, params) {

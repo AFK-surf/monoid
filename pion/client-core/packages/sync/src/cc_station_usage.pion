@@ -93,6 +93,7 @@ fn StationUsageState::clear(self : StationUsageState) -> Unit {
 
 fn StationUsageState::drop_workspace(self : StationUsageState, ws : String, stations : Array[String]) -> Unit {
   self.long_jobs_deadlines.remove(ws)
+  self.long_jobs_deadlines.remove(ws + "\u{1}every")
   let prefix = if ws.length() > 0 { ws + "/" } else { "" }
   for st in stations {
     self.slots.remove(st)
