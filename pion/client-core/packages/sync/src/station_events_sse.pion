@@ -1028,7 +1028,8 @@ fn StationEvents::write_overview(
 }
 
 /// `overview-patch` (`client/core-ts/src/station/sync.ts` `#held`, `data.ts` `patchOverview`): its `set` fields put on
-/// the overview held and its `del` ones taken off it; none held, it is read whole once the batch is in.
+/// the overview held, its `del` ones taken off it, and its `profilesPatch.set` entries replaced in place by `id`; none
+/// held or unapplicable `profilesPatch` falls back to reading the overview whole once the batch is in.
 fn StationEvents::apply_overview_patch(self : StationEvents, b : sql::Burst, payload : base_codec::Json, events : Array[CoreEvent]) -> sql::SqlResult[Int] {
   let prev = match b.all(store::sql_station_doc_one(), params=[base_codec::json_str(self.station), base_codec::json_str("overview")]) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
@@ -1052,9 +1053,43 @@ fn StationEvents::apply_overview_patch(self : StationEvents, b : sql::Burst, pay
       return sql::SqlResult::Ok(0)
     }
   }
+  let edits : Map[String, Option[base_codec::Json]] = Map::new()
+  overview_patch_edits(edits, payload)
+  let pp_items = match extract_profiles_patch_items(payload) {
+    Some(xs) => xs
+    None => {
+      self.overview_unread = true
+      return sql::SqlResult::Ok(0)
+    }
+  }
+  if pp_items.length() > 0 {
+    let base_profiles = match edits.get("profiles") {
+      Some(None) => {
+        self.overview_unread = true
+        return sql::SqlResult::Ok(0)
+      }
+      Some(Some(v)) => Some(v)
+      None => base_codec::json_obj_get(fields, "profiles")
+    }
+    match base_profiles {
+      Some(base_codec::Json::Arr(arr)) => {
+        match apply_profiles_patch_array(arr, pp_items) {
+          Some(updated) => edits.set("profiles", Some(base_codec::json_arr(updated)))
+          None => {
+            self.overview_unread = true
+            return sql::SqlResult::Ok(0)
+          }
+        }
+      }
+      _ => {
+        self.overview_unread = true
+        return sql::SqlResult::Ok(0)
+      }
+    }
+  }
   // (a station tells its machine's, disk's, processes' and copies' raw values with every patch: where they and the rest
   // are as held, nothing is written nor told, `data.ts` `patchOverview`)
-  if overview_patch_same(fields, payload) {
+  if overview_edits_same(fields, edits) {
     return sql::SqlResult::Ok(0)
   }
   if self.last_model_overview.is_none() {
@@ -1068,37 +1103,54 @@ fn StationEvents::apply_overview_patch(self : StationEvents, b : sql::Burst, pay
     self.last_connects_overview = Some(project_connects_overview(prev_obj))
   }
   self.woke.overview_dirty_gen += 1
-  let edits : Map[String, Option[base_codec::Json]] = Map::new()
-  overview_patch_edits(edits, payload)
   self.write_overview(b, base_codec::json_obj(overview_with_edits(fields, edits)), events, edited=Some(edits), prev_fields=Some(fields))
 }
 
-/// Whether an `overview-patch` says only what the overview held already says (`data.ts` `patchOverview`): each field it
-/// sets held and equal (`util.ts` `equal`, the order of an object's keys not counting), each it deletes not held.
-fn overview_patch_same(held : Array[(String, base_codec::Json)], payload : base_codec::Json) -> Bool {
-  match base_codec::json_get(payload, "set") {
-    Some(base_codec::Json::Obj(set)) => {
-      for i in 0..<set.length() {
-        match base_codec::json_obj_get(held, set[i].0) {
-          Some(v) => if !protocol::json_equal(v, set[i].1) { return false }
+fn overview_edits_same(held : Array[(String, base_codec::Json)], edits : Map[String, Option[base_codec::Json]]) -> Bool {
+  for k in edits.keys() {
+    match edits.get(k) {
+      Some(Some(v)) => {
+        match base_codec::json_obj_get(held, k) {
+          Some(cur) => if !protocol::json_equal(cur, v) { return false }
           None => return false
         }
       }
-    }
-    _ => ()
-  }
-  match base_codec::json_get(payload, "del") {
-    Some(base_codec::Json::Arr(xs)) => {
-      for i in 0..<xs.length() {
-        match xs[i] {
-          base_codec::Json::Str(k) => if base_codec::json_obj_get(held, k).is_some() { return false }
-          _ => ()
-        }
+      Some(None) => {
+        if base_codec::json_obj_get(held, k).is_some() { return false }
       }
+      None => ()
     }
-    _ => ()
   }
   true
+}
+
+/// Whether an `overview-patch` says only what the overview held already says (`data.ts` `patchOverview`): each field it
+/// sets held and equal (`util.ts` `equal`, the order of an object's keys not counting), each it deletes not held, and
+/// any `profilesPatch.set` item already equal in `held.profiles`.
+fn overview_patch_same(held : Array[(String, base_codec::Json)], payload : base_codec::Json) -> Bool {
+  let edits : Map[String, Option[base_codec::Json]] = Map::new()
+  overview_patch_edits(edits, payload)
+  let pp_items = match extract_profiles_patch_items(payload) {
+    Some(xs) => xs
+    None => return false
+  }
+  if pp_items.length() > 0 {
+    let base_profiles = match edits.get("profiles") {
+      Some(None) => return false
+      Some(Some(v)) => Some(v)
+      None => base_codec::json_obj_get(held, "profiles")
+    }
+    match base_profiles {
+      Some(base_codec::Json::Arr(arr)) => {
+        match apply_profiles_patch_array(arr, pp_items) {
+          Some(updated) => edits.set("profiles", Some(base_codec::json_arr(updated)))
+          None => return false
+        }
+      }
+      _ => return false
+    }
+  }
+  overview_edits_same(held, edits)
 }
 
 /// The overview read whole again after a write that changed it (`afterWrite`'s `overview`), as where a patch found
@@ -1125,6 +1177,8 @@ fn StationEvents::read_overview_unread(self : StationEvents) -> Unit {
     account: self.current_account_epoch(),
     whole: None,
     edits: Map::new(),
+    profile_edits: [],
+    profile_patch_failed: false,
   }
   self.overview_fetch = Some(read)
   self.fetch_overview_k(read, 0)
@@ -1133,7 +1187,7 @@ fn StationEvents::read_overview_unread(self : StationEvents) -> Unit {
 fn StationEvents::fetch_overview_k(self : StationEvents, read : OverviewRead, attempt : Int, force_whole : Bool = false) -> Unit {
   let req_fn = self.transport.request_k
   let want_scope = self.overview_sync_scope()
-  let held_tag = if !force_whole && read.whole.is_none() && read.edits.length() == 0 && self.has_overview_doc() {
+  let held_tag = if !force_whole && read.whole.is_none() && read.edits.length() == 0 && read.profile_edits.length() == 0 && !read.profile_patch_failed && self.has_overview_doc() {
     match self.read_sync_tag("overview") {
       Some((etag, tag_scope)) if tag_scope == want_scope => Some(etag)
       _ => None
@@ -1155,6 +1209,8 @@ fn StationEvents::fetch_overview_k(self : StationEvents, read : OverviewRead, at
         self.woke.overview_dirty_gen != start_dirty ||
         read.whole.is_some() ||
         read.edits.length() > 0 ||
+        read.profile_edits.length() > 0 ||
+        read.profile_patch_failed ||
         !self.has_overview_doc() ||
         match self.read_sync_tag("overview") {
           Some((cur_etag, cur_scope)) => {
@@ -1169,7 +1225,19 @@ fn StationEvents::fetch_overview_k(self : StationEvents, read : OverviewRead, at
         if concurrent {
           if read.whole.is_some() {
             self.overview_fetch = None
-            self.finish_overview_read(overview_with_edits(read.whole.unwrap_or([]), read.edits))
+            let base = read.whole.unwrap_or([])
+            if read.profile_patch_failed {
+              self.finish_overview_read(overview_with_edits(base, read.edits))
+              self.overview_unread = true
+            } else {
+              match overview_with_profile_edits(base, read.edits, read.profile_edits) {
+                Some(merged) => self.finish_overview_read(merged)
+                None => {
+                  self.finish_overview_read(overview_with_edits(base, read.edits))
+                  self.overview_unread = true
+                }
+              }
+            }
             self.read_overview_unread()
           } else {
             self.fetch_overview_k(read, attempt, force_whole=true)
@@ -1183,7 +1251,7 @@ fn StationEvents::fetch_overview_k(self : StationEvents, read : OverviewRead, at
       effect::Exit::Succeeded(reply) if reply.status >= 200 && reply.status < 300 => {
         match base_codec::json_parse(bytes_to_str(reply.body)) {
           base_codec::JsonParseResult::Ok(base_codec::Json::Obj(fields)) => {
-            let clean = self.woke.overview_dirty_gen == start_dirty && read.whole.is_none() && read.edits.length() == 0
+            let clean = self.woke.overview_dirty_gen == start_dirty && read.whole.is_none() && read.edits.length() == 0 && read.profile_edits.length() == 0 && !read.profile_patch_failed
             let next_tag = if clean {
               match header_said(reply.headers, "etag") {
                 Some(t) if t.length() > 0 => Some((t, want_scope))
@@ -1193,7 +1261,19 @@ fn StationEvents::fetch_overview_k(self : StationEvents, read : OverviewRead, at
               None
             }
             self.overview_fetch = None
-            self.finish_overview_read(overview_with_edits(read.whole.unwrap_or(fields), read.edits), overview_tag=next_tag)
+            let base = read.whole.unwrap_or(fields)
+            if read.profile_patch_failed {
+              self.finish_overview_read(overview_with_edits(base, read.edits), overview_tag=next_tag)
+              self.overview_unread = true
+            } else {
+              match overview_with_profile_edits(base, read.edits, read.profile_edits) {
+                Some(merged) => self.finish_overview_read(merged, overview_tag=next_tag)
+                None => {
+                  self.finish_overview_read(overview_with_edits(base, read.edits), overview_tag=next_tag)
+                  self.overview_unread = true
+                }
+              }
+            }
             self.read_overview_unread()
           }
           _ => self.overview_read_failed(read, attempt, 502, Bytes::new(0))

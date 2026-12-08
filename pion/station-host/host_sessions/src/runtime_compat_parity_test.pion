@@ -459,3 +459,84 @@ test "parity(runtime-compat): real /events?overviewPatch=1 subscription sends fi
   }
   db.close()
 }
+
+test "parity(profilePatch): checkedAt-only changes suppressed, profilePatch=1 sends profilesPatch.set, legacy sends set.profiles, compat projects profilesPatch" {
+  let base_ov = "{\"counts\":{\"sessions\":1},\"profiles\":[{\"id\":\"p1\",\"runtime\":\"claude\",\"check\":{\"state\":\"ok\",\"checkedAt\":1000},\"quota\":{\"state\":\"ok\",\"checkedAt\":1000,\"windows\":[{\"usedPercent\":10}]}},{\"id\":\"p2\",\"runtime\":\"claude\",\"check\":{\"state\":\"ok\",\"checkedAt\":1000},\"quota\":{\"state\":\"ok\",\"checkedAt\":1000,\"windows\":[{\"usedPercent\":20}]}},{\"id\":\"p3\",\"runtime\":\"hermes\",\"check\":{\"state\":\"ok\",\"checkedAt\":1000},\"quota\":{\"state\":\"ok\",\"checkedAt\":1000,\"windows\":[{\"usedPercent\":30}]}}]}"
+  let checked_at_only = base_ov.replace("\"checkedAt\":1000", "\"checkedAt\":2000")
+  debug_assert(compute_overview_patch(base_ov, checked_at_only, profile_patch=true).is_none(), "checkedAt-only change must return None (profilePatch=true)")
+  debug_assert(compute_overview_patch(base_ov, checked_at_only, profile_patch=false).is_none(), "checkedAt-only change must return None (profilePatch=false)")
+
+  let p2_changed = base_ov.replace("\"usedPercent\":20", "\"usedPercent\":45")
+  let item_patch = match compute_overview_patch(base_ov, p2_changed, profile_patch=true) {
+    Some(s) => s
+    None => panic("expected profilesPatch")
+  }
+  debug_assert(item_patch.contains("\"profilesPatch\"") && item_patch.contains("\"usedPercent\":45") && !item_patch.contains("\"p1\"") && !item_patch.contains("\"p3\""), "profilePatch=true emits only changed profile p2, got: " + item_patch)
+  let legacy_patch = match compute_overview_patch(base_ov, p2_changed, profile_patch=false) {
+    Some(s) => s
+    None => panic("expected legacy set.profiles patch")
+  }
+  debug_assert(!legacy_patch.contains("\"profilesPatch\"") && legacy_patch.contains("\"profiles\"") && legacy_patch.contains("\"p1\""), "profilePatch=false emits full set.profiles, got: " + legacy_patch)
+
+  // Adding a profile falls back to set.profiles even when profile_patch=true.
+  let added = base_ov.replace("\"usedPercent\":30}]}}]}", "\"usedPercent\":30}]}},{\"id\":\"p4\",\"runtime\":\"claude\"}]}")
+  let add_patch = match compute_overview_patch(base_ov, added, profile_patch=true) {
+    Some(s) => s
+    None => panic("expected add patch")
+  }
+  debug_assert(!add_patch.contains("\"profilesPatch\"") && add_patch.contains("\"p4\""), "profile addition falls back to set.profiles, got: " + add_patch)
+
+  // Compat projection on profilesPatch: unsupported-only hermes item is stripped and profilesPatch omitted.
+  let p3_changed = base_ov.replace("\"usedPercent\":30", "\"usedPercent\":77")
+  let p3_patch_str = match compute_overview_patch(base_ov, p3_changed, profile_patch=true) {
+    Some(s) => s
+    None => panic("expected p3 patch")
+  }
+  let compat = runtime_compat_from_headers("{\"stillfail-runtimes\":\"claude,codex\"}")
+  let projected = project_overview_patch_obj(rc_json(p3_patch_str), compat)
+  debug_assert(base_codec::json_get(projected, "profilesPatch").is_none(), "unsupported-only profilesPatch must be omitted after compat projection")
+  let projected_p2 = project_overview_patch_obj(rc_json(item_patch), compat)
+  debug_assert(base_codec::json_get(projected_p2, "profilesPatch").is_some(), "supported profilesPatch item survives compat projection")
+
+  // Real /events?noping=1&overviewPatch=1&profilePatch=1 stream delivers profilesPatch and suppresses checkedAt-only.
+  let inbox = host_mesh::PlaneInbox::new()
+  let viewer = host_mesh::Viewer::{
+    sub: "u1",
+    email: "lin@example.com",
+    name: "Lin",
+    role: "owner",
+    workspace: "w1",
+    device: "d1",
+    home: true,
+    lock_base: None,
+    lock_proof: None,
+  }
+  let db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(station_store::init_schema(db, 1).is_ok(), "init_schema")
+  let events = open_member_events("", db, None)
+  let ask = host_mesh::MemberAsk::new(viewer, "GET", "/events?noping=1&overviewPatch=1&profilePatch=1", "{}", "", 12L, inbox)
+  events.open(ask, fn(_v : host_mesh::Viewer) -> Option[String] { None })
+  match inbox.input.try_recv() {
+    Ok(Some(Streamed(tok, status, _, _))) => debug_assert(tok == 12L && status == 200, "expected Streamed 200")
+    _ => panic("expected Streamed 200")
+  }
+  events.tell_member_overviews(fn(_v : host_mesh::Viewer) -> Option[String] { Some(base_ov) })
+  match inbox.input.try_recv() {
+    Ok(Some(More(tok, text, _))) => debug_assert(tok == 12L && text.contains("event: overview\n"), "initial baseline overview")
+    _ => panic("expected initial overview")
+  }
+  events.tell_member_overviews(fn(_v : host_mesh::Viewer) -> Option[String] { Some(checked_at_only) })
+  match inbox.input.try_recv() {
+    Ok(Some(More(_, text, _))) => panic("checkedAt-only update must not emit SSE frame, got: " + text)
+    Ok(Some(_)) => panic("checkedAt-only update must not emit any frame")
+    _ => ()
+  }
+  events.tell_member_overviews(fn(_v : host_mesh::Viewer) -> Option[String] { Some(p2_changed) })
+  match inbox.input.try_recv() {
+    Ok(Some(More(tok, text, _))) => {
+      debug_assert(tok == 12L && text.contains("event: overview-patch\n") && text.contains("\"profilesPatch\"") && text.contains("\"usedPercent\":45") && !text.contains("\"p1\""), "profilePatch=1 stream sends profilesPatch.set, got: " + text)
+    }
+    _ => panic("expected profilesPatch SSE frame")
+  }
+  db.close()
+}

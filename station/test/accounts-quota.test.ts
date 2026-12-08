@@ -6,7 +6,12 @@ import { devNull } from "node:os";
 import { delimiter, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
+import { Accounts } from "../src/accounts/index.ts";
 import { agyAllowance, agyModelWindows, agyScopeForModel, agyVerify, clipKeepingLinks } from "../src/accounts/agy-quota.ts";
+import { checkConfig } from "../src/accounts/check.ts";
+import { ConfigFile } from "../src/ops/config.ts";
+import { Store } from "../src/store/store.ts";
+import { testClock } from "./hub-fakes.ts";
 import { kiroAuthFromKv, kiroQuota, parseKiroQuota } from "../src/accounts/kiro-quota.ts";
 import { claudeOAuthToken, RefreshLock } from "../src/accounts/oauth.ts";
 import { readClaudeCredentials } from "../src/agents/machine-logins.ts";
@@ -1509,5 +1514,140 @@ describe("what each window is and whose, beside its label for cores from before"
     assert.equal(formatOverageCreditsNotice("zh", "Copilot", { unlimited: false, balance: null, overage: true }), "账号「Copilot」月度额度已用完，开始使用额外预算");
     assert.equal(formatOverageCreditsNotice("en", "Codex", { unlimited: true, balance: null, overage: true }), tr("en", "station.notice.overageCreditsUnlimited", { profile: "Codex" }));
     assert.match(formatOverageCreditsNotice("en", "Codex", { unlimited: false, balance: "12.5" }), /12\.5/);
+  });
+
+  test("background quota poll suppresses onChange and redundant SQLite writes when only checkedAt changes, while recording hour crossings and manual refreshes", async () => {
+    const data = temp("quota-dedup");
+    writeFileSync(
+      join(data, "config.json"),
+      JSON.stringify({
+        profiles: [
+          { id: "cc", runtime: "claude", home: "homes/cc", access: { kind: "subscription" } },
+          { id: "br", runtime: "claude", home: "homes/br", access: { kind: "subscription" }, share: { host: "ws/host", profile: "p-host", from: "lin@example.com" } },
+        ],
+        connects: [],
+      }),
+    );
+    const config = new ConfigFile(data);
+    config.check = checkConfig;
+    const store = Store.open(":memory:", null);
+    const time = testClock();
+    await time.adjust(1_800_000_000_000); // exact hour boundary (divisible by 3_600_000)
+    let usedPercent = 40;
+    let borrowedUsedPercent = 25;
+    let changes = 0;
+    let hubQuotaUpdates = 0;
+    let keepWrites = 0;
+    const origSetStatuses = store.setProfileStatuses.bind(store);
+    store.setProfileStatuses = (...args) => {
+      keepWrites++;
+      return origSetStatuses(...args);
+    };
+    const origSetQuota = store.setProfileQuota.bind(store);
+    store.setProfileQuota = (...args) => {
+      keepWrites++;
+      return origSetQuota(...args);
+    };
+    const accounts = new Accounts({
+      data,
+      store,
+      config,
+      machine: null,
+      clock: time.clock,
+      hub: {
+        accounts: {
+          changed() {},
+          clearCreditCooldown() {},
+        },
+        quotaUpdated() {
+          hubQuotaUpdates++;
+        },
+      } as any,
+      quota: async () => ({
+        state: "ok" as const,
+        detail: null,
+        checkedAt: time.clock.currentTimeMillisUnsafe(),
+        plan: "Max",
+        windows: [{ label: "5 小时", kind: "rolling", minutes: 300, usedPercent, resetsAt: 1_800_018_000_000 }],
+      }),
+      shared: {
+        status: async () => ({
+          check: { state: "ok", detail: "ok", models: null, checkedAt: time.clock.currentTimeMillisUnsafe() },
+          quota: {
+            state: "ok",
+            checkedAt: time.clock.currentTimeMillisUnsafe(),
+            plan: "Max",
+            windows: [{ label: "5 小时", kind: "rolling", minutes: 300, usedPercent: borrowedUsedPercent, resetsAt: 1_800_018_000_000 }],
+          },
+        }),
+      } as any,
+    });
+    accounts.onChange(() => {
+      changes++;
+    });
+    try {
+      // 1. First background poll establishes baseline -> triggers onChange + hub + SQLite write.
+      await (accounts as any).askQuota("cc", true, false);
+      (accounts as any).flushStatusWrites(true);
+      assert.equal(changes, 1);
+      assert.equal(hubQuotaUpdates, 1);
+      assert.equal(keepWrites, 1);
+      assert.equal((accounts as any).quotas.get("cc")?.checkedAt, 1_800_000_000_000);
+      assert.equal(store.profileQuotaHours(0).filter((h) => h.profile === "cc").length, 1);
+
+      // 2. Second background poll in the same hour with identical quota content -> updates in-memory checkedAt, skips onChange, hub, and SQLite write.
+      await time.adjust(10 * 60_000);
+      await (accounts as any).askQuota("cc", true, false);
+      (accounts as any).flushStatusWrites(true);
+      assert.equal((accounts as any).quotas.get("cc")?.checkedAt, 1_800_000_600_000);
+      assert.equal(changes, 1, "unchanged background poll must not emit onChange");
+      assert.equal(hubQuotaUpdates, 1, "unchanged background poll must not notify hub");
+      assert.equal(keepWrites, 1, "unchanged background poll within same hour must skip redundant SQLite write");
+
+      // 3. Background poll across an hour boundary with identical quota content -> records new hour bucket, still skips onChange and hub.
+      await time.adjust(60 * 60_000);
+      await (accounts as any).askQuota("cc", true, false);
+      (accounts as any).flushStatusWrites(true);
+      assert.equal((accounts as any).quotas.get("cc")?.checkedAt, 1_800_004_200_000);
+      assert.equal(changes, 1, "unchanged hour-crossing poll must still not emit onChange");
+      assert.equal(hubQuotaUpdates, 1, "unchanged hour-crossing poll must not notify hub");
+      assert.equal(keepWrites, 2, "hour-crossing poll writes profile_quota_hours");
+      assert.equal(store.profileQuotaHours(0).filter((h) => h.profile === "cc").length, 2, "new hour bucket recorded");
+
+      // 4. Manual refresh (manual=true) with identical content -> emits onChange & notifies hub.
+      await time.adjust(60_000);
+      await (accounts as any).askQuota("cc", true, true);
+      assert.equal(changes, 2, "manual refresh must emit onChange");
+      assert.equal(hubQuotaUpdates, 2, "manual refresh must notify hub");
+
+      // 5. Background poll with changed usedPercent -> emits onChange & notifies hub.
+      usedPercent = 55;
+      await time.adjust(60_000);
+      await (accounts as any).askQuota("cc", true, false);
+      assert.equal(changes, 3, "changed quota must emit onChange");
+      assert.equal(hubQuotaUpdates, 3, "changed quota must notify hub");
+
+      // 6. Borrowed profile background checkBorrowed: baseline emits once; identical quota + new checkedAt does NOT emit.
+      const changesBeforeBorrow = changes;
+      const hubBeforeBorrow = hubQuotaUpdates;
+      const brProfile = { id: "br", runtime: "claude", home: "homes/br", access: { kind: "subscription" }, share: { host: "ws/host", profile: "p-host", from: "lin@example.com" } };
+      await (accounts as any).checkBorrowed(brProfile, "zh", true);
+      assert.equal(changes, changesBeforeBorrow + 1, "initial borrowed check emits");
+      assert.equal(hubQuotaUpdates, hubBeforeBorrow + 1);
+
+      await time.adjust(10 * 60_000);
+      await (accounts as any).checkBorrowed(brProfile, "zh", true);
+      assert.equal(changes, changesBeforeBorrow + 1, "unchanged borrowed poll must not emit onChange");
+      assert.equal(hubQuotaUpdates, hubBeforeBorrow + 1, "unchanged borrowed poll must not notify hub");
+
+      borrowedUsedPercent = 30;
+      await time.adjust(10 * 60_000);
+      await (accounts as any).checkBorrowed(brProfile, "zh", true);
+      assert.equal(changes, changesBeforeBorrow + 2, "changed borrowed quota emits onChange");
+      assert.equal(hubQuotaUpdates, hubBeforeBorrow + 2);
+    } finally {
+      await accounts.close();
+      store.close();
+    }
   });
 });

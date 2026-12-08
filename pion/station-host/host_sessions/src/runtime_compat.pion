@@ -315,21 +315,138 @@ fn identities_view(v : base_codec::Json, compat : RuntimeCompat) -> base_codec::
 
 fn project_overview_patch_obj(v : base_codec::Json, compat : RuntimeCompat) -> base_codec::Json {
   if !is_obj(v) { return v }
+  let mut out = v
   let set_v = prop(v, "set")
-  if !is_obj(set_v) { return v }
-  with_key(v, "set", project_overview_obj(set_v, compat))
+  if is_obj(set_v) {
+    out = with_key(out, "set", project_overview_obj(set_v, compat))
+  }
+  let pp_v = prop(v, "profilesPatch")
+  if is_obj(pp_v) {
+    match prop(pp_v, "set") {
+      Arr(items) => {
+        let projected = project_overview_obj(base_codec::json_obj([("profiles", base_codec::json_arr(items))]), compat)
+        match prop(projected, "profiles") {
+          Arr(kept) if kept.length() > 0 => {
+            out = with_key(out, "profilesPatch", with_key(pp_v, "set", base_codec::json_arr(kept)))
+          }
+          _ => {
+            out = without_key(out, "profilesPatch")
+          }
+        }
+      }
+      _ => ()
+    }
+  }
+  out
 }
 
-/// Computes an `overview-patch` (`{ set, del }`) diff between two JSON overview objects.
-fn compute_overview_patch(before_json : String, after_json : String) -> Option[String] {
+fn normalize_profile_comparable(p : base_codec::Json) -> base_codec::Json {
+  if !is_obj(p) { return p }
+  let mut out = p
+  let check_v = prop(p, "check")
+  if is_obj(check_v) && base_codec::json_get(check_v, "checkedAt").is_some() {
+    out = with_key(out, "check", without_key(check_v, "checkedAt"))
+  }
+  let quota_v = prop(p, "quota")
+  if is_obj(quota_v) && base_codec::json_get(quota_v, "checkedAt").is_some() {
+    out = with_key(out, "quota", without_key(quota_v, "checkedAt"))
+  }
+  out
+}
+
+fn normalize_profiles_comparable(v : base_codec::Json) -> base_codec::Json {
+  match v {
+    Arr(items) => {
+      let out : Array[base_codec::Json] = []
+      for item in items { out.push(normalize_profile_comparable(item)) }
+      base_codec::json_arr(out)
+    }
+    _ => v
+  }
+}
+
+fn profile_ids_if_valid(items : Array[base_codec::Json]) -> Option[Array[String]] {
+  if items.length() == 0 { return None }
+  let ids : Array[String] = []
+  let seen : Map[String, Bool] = Map::new()
+  for item in items {
+    if !is_obj(item) { return None }
+    match prop(item, "id") {
+      Str(id) if id != "" && !seen.contains(id) => {
+        seen.set(id, true)
+        ids.push(id)
+      }
+      _ => return None
+    }
+  }
+  Some(ids)
+}
+
+/// Computes an `overview-patch` (`{ set, del, profilesPatch }`) diff between two JSON overview objects.
+fn compute_overview_patch(before_json : String, after_json : String, profile_patch~ : Bool = false) -> Option[String] {
   let b = match base_codec::json_parse(before_json) { Ok(Obj(fs)) => fs; _ => return None }
   let a = match base_codec::json_parse(after_json) { Ok(Obj(fs)) => fs; _ => return None }
   let b_map : Map[String, String] = Map::new()
-  for kv in b { b_map.set(kv.0, base_codec::json_stringify(kv.1)) }
+  let mut b_profiles : Option[base_codec::Json] = None
+  for kv in b {
+    if kv.0 == "profiles" {
+      b_profiles = Some(kv.1)
+      b_map.set(kv.0, base_codec::json_stringify(normalize_profiles_comparable(kv.1)))
+    } else {
+      b_map.set(kv.0, base_codec::json_stringify(kv.1))
+    }
+  }
   let a_keys : Map[String, Bool] = Map::new()
   let set_fs : Array[(String, base_codec::Json)] = []
+  let mut profiles_patch : Option[base_codec::Json] = None
   for kv in a {
     a_keys.set(kv.0, true)
+    if kv.0 == "profiles" {
+      let norm_after = normalize_profiles_comparable(kv.1)
+      let serialized = base_codec::json_stringify(norm_after)
+      match b_map.get("profiles") {
+        Some(prev) if prev == serialized => ()
+        _ => {
+          let mut used_item_patch = false
+          if profile_patch {
+            match (b_profiles, kv.1) {
+              (Some(Arr(b_items)), Arr(a_items)) if b_items.length() == a_items.length() => {
+                match (profile_ids_if_valid(b_items), profile_ids_if_valid(a_items)) {
+                  (Some(b_ids), Some(a_ids)) => {
+                    let mut same_order = true
+                    for i in 0..<b_ids.length() {
+                      if b_ids[i] != a_ids[i] {
+                        same_order = false
+                        break
+                      }
+                    }
+                    if same_order {
+                      let changed : Array[base_codec::Json] = []
+                      for i in 0..<a_items.length() {
+                        if base_codec::json_stringify(normalize_profile_comparable(b_items[i])) !=
+                        base_codec::json_stringify(normalize_profile_comparable(a_items[i])) {
+                          changed.push(a_items[i])
+                        }
+                      }
+                      if changed.length() > 0 && changed.length() < a_items.length() {
+                        profiles_patch = Some(base_codec::json_obj([("set", base_codec::json_arr(changed))]))
+                        used_item_patch = true
+                      }
+                    }
+                  }
+                  _ => ()
+                }
+              }
+              _ => ()
+            }
+          }
+          if !used_item_patch {
+            set_fs.push(kv)
+          }
+        }
+      }
+      continue
+    }
     let serialized = base_codec::json_stringify(kv.1)
     match b_map.get(kv.0) {
       Some(prev) if prev == serialized => ()
@@ -342,10 +459,14 @@ fn compute_overview_patch(before_json : String, after_json : String) -> Option[S
       del_arr.push(base_codec::json_str(kv.0))
     }
   }
-  if set_fs.length() == 0 && del_arr.length() == 0 { return None }
+  if set_fs.length() == 0 && del_arr.length() == 0 && profiles_patch.is_none() { return None }
   let out : Array[(String, base_codec::Json)] = []
   if set_fs.length() > 0 { out.push(("set", base_codec::json_obj(set_fs))) }
   if del_arr.length() > 0 { out.push(("del", base_codec::json_arr(del_arr))) }
+  match profiles_patch {
+    Some(pp) => out.push(("profilesPatch", pp))
+    None => ()
+  }
   Some(base_codec::json_stringify(base_codec::json_obj(out)))
 }
 
