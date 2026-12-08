@@ -299,8 +299,6 @@ fn working_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHer
         // one of several agents: stopped alone from its row, under the pointer
         // (a mouse over its line or its stop: an old view's row hovered by any of its parts; at once, as the ⋯ at a
         // message's head: shown by where the hand is, no coming or going of its own)
-        // (one agent alone, and any on a touch screen where no pointer comes over its line: the composer's send is its
-        // stop while nothing is written, composer_box_node)
         area.show(fn() { (here.view)().agents.length() > 1 && sf::lit_in_node(area) && !src.read_only && !(here.view)().offline && !(here.view)().archived }, at_once=true, fn(s) {
           working_stop_node(s, src, here, a)
         }, loc="src/sfpages/message_working_node.pion@stillfail")
