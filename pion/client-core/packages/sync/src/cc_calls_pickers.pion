@@ -363,14 +363,9 @@ fn ClientCore::call_reader_book(self : ClientCore, id : Int64, params : base_cod
       None => return Some(protocol::CoreEvent::Err(id, pk_missing(self.lang, "bytes")))
     }
   }
-  // (a Markdown book's chapters and where its words are need a tree whose runs say where they stand in its text, which
-  // `parse_md_ast` does not give yet: refused, never shown as plain text)
-  if param_bool(p, "markdown") {
-    return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "unsupported", message: i18n::tr(self.lang, "core-misc.reader.markdown") }))
-  }
-  let book = views::reader_book(text)
+  let book = views::reader_book(text, markdown=param_bool(p, "markdown"))
   let book_id = self.reader_books.keep(book)
-  Some(protocol::CoreEvent::Ok(id, views::book_answer(book_id, book, text, param_bool(p, "withText")), None))
+  Some(protocol::CoreEvent::Ok(id, views::book_answer(book_id, book, text, param_bool(p, "withText"), tree=param_bool(p, "tree")), None))
 }
 
 fn ClientCore::reader_kept(self : ClientCore, p : Map[String, base_codec::Json]) -> Result[views::Book, protocol::CoreError] {

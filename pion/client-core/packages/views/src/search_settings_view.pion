@@ -434,7 +434,29 @@ pub fn project_search(
   let mut messages_more = false
   let most_messages = message_limit.unwrap_or(limit)
   if wants_msg && include_messages && words.length() > 0 && stations.length() > 0 {
-    match store::search_listed_messages(db, stations, words, exclude, most_messages + 1, exclude_led=exclude_led) {
+    let post_filter : Option[(String) -> Bool] = if store::search_terms_need_unicode_filter(words) {
+      let folded : Array[String] = []
+      for w in words {
+        folded.push(js_lower(w))
+      }
+      Some(fn(text : String) -> Bool {
+        let lower = js_lower(text)
+        for w in folded {
+          if !lower.contains(w) {
+            return false
+          }
+        }
+        true
+      })
+    } else {
+      None
+    }
+    match store::search_listed_messages(
+      db, stations, words, exclude, most_messages + 1,
+      exclude_led=exclude_led,
+      post_filter=post_filter,
+      char_groups=unicode_search_char_groups(words),
+    ) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(hits) => {
         messages_more = hits.length() > most_messages

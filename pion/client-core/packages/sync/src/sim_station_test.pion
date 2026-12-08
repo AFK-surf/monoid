@@ -1587,6 +1587,14 @@ fn SimAccountDb::answer(self : SimAccountDb, op : String, args : base_codec::Jso
     for r in self.sim_search_listed_messages(p, exclude_led=(stmt == store::sql_search_picker_messages())) {
       rows.push(r)
     }
+  } else if stmt.starts_with("SELECT s.station, s.thread, s.seq, s.at, s.text, s.id FROM said AS s WHERE s.station = ?1") {
+    for r in self.sim_search_listed_candidates(p, stmt) {
+      rows.push(r)
+    }
+  } else if stmt == store::sql_hydrate_listed_messages() || stmt == store::sql_hydrate_picker_messages() {
+    for r in self.sim_hydrate_listed_messages(p, exclude_led=(stmt == store::sql_hydrate_picker_messages())) {
+      rows.push(r)
+    }
   } else if stmt == store::sql_search_chats() {
     let in_st = p_str(p, 0)
     let q = p_str(p, 1)

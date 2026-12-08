@@ -2319,3 +2319,27 @@ test "hub wire cancelled Drive POST before shell handoff never reaches wire" {
   hub_must(!(before[0] == 0 && h.last_open_sid != 1L), "ws.send calls at cancellation=0 must never later emit OPEN")
   h.stop()
 }
+
+test "hub wire failed ws_send ack after link close maps to HUB_UNAVAILABLE and falls back to P2P" {
+  let h = FakeHub::new()
+  let warm : Array[effect::Exit[HttpReply]] = []
+  h.get("/warm", warm)
+  h.welcome()
+  h.frame(hub_test_res(h.sent[0].sid, HUB_FIN, "{\"status\":200,\"headers\":[]}", Bytes::new(0)))
+  h.hold_sends = true
+  let out : Array[effect::Exit[HttpReply]] = []
+  h.get("/after-close", out)
+  h.drain()
+  hub_must(h.held_sends.length() == 1, "expected one held ws.send ack")
+  let send_id = h.held_sends[0]
+  h.held_sends.clear()
+  h.hold_sends = false
+  // Close the Hub link before the in-flight ws.send ack fails with a generic transport error.
+  h.pool.note_wake(true, true)
+  h.sh.refuse(send_id, "ws closed")
+  h.drain()
+  hub_must(hub_test_status(out, 0) == 200, "request must fall back to P2P with 200")
+  hub_must(h.fallback.contains("/after-close") && h.fallback_codes.contains("hub_down"),
+    "failed ws.send ack on closed link must map to HUB_UNAVAILABLE (hub_down) fallback")
+  h.stop()
+}

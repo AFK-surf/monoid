@@ -647,6 +647,7 @@ fn SharedHubLink::exchange_k(
                 release_permit()
                 let send_ex : effect::Exit[Unit] = match ack_ex {
                   effect::Exit::Succeeded(_) => effect::Exit::Succeeded(())
+                  effect::Exit::Failed(_) if self.closed => effect::Exit::Failed(hub_error(HUB_UNAVAILABLE))
                   effect::Exit::Failed(e) => effect::Exit::Failed(e)
                   effect::Exit::Interrupted => effect::Exit::Interrupted
                 }
