@@ -1,4 +1,6 @@
 import "base_codec"
+import "crypto"
+import "station_sys"
 
 // What the scheduler is told beyond what each station says of itself, and what it keeps of its own judgments:
 //
@@ -17,6 +19,13 @@ import "base_codec"
 //   `SHADOW_KEPT_MOST` it would have put elsewhere, by workspace and for the policy kept now alone (another epoch or
 //   hash starts the count again), said by GET /scheduling/policy as `shadowStats`.
 //   Station ids, a time and pion/sched's word alone: nothing of who asked or what they asked to run.
+// - Beside them the last `SHADOW_SAMPLES_MOST` placements judged, each as `stillfail-sched replay` reads a line
+//   (`sample`), said by GET /scheduling/replay-samples with the policy kept now: the world and the request with a
+//   person, an account, a request's key and a repository by a pseudonym alone (`pseudo`, SHA-256 under a salt of this
+//   process's: the same name the same pseudonym in every sample and the policy said with them, so a decision replays
+//   as it was made but for a weighted split's bucket), never an address or a profile id; a policy whose constraints
+//   read them says none (`sched_names_people`). One larger than `SHADOW_SAMPLE_BYTES_MOST` is not kept. Each is the
+//   world as decided, plugins' live signals on it (`sched_live_world`). Read by owners and admins alone.
 // - The chats POST /scheduling/place just put somewhere under a policy in force (`admit_now`) that their station's
 //   word does not count yet (`ChatHolds`, each workspace's under a lock of its own on `SchedShadow`, which the wait pool
 //   shares): each held `CHAT_HOLD_MS` at most on its station and on the account pion/sched gave it, if that has a cap
@@ -32,6 +41,8 @@ let TASK_HOLD_MS : Int64 = 15000L
 let TASK_HOLDS_MOST : Int = 256
 let SHADOW_KEPT_MOST : Int = 20
 let SHADOW_WORKSPACES_MOST : Int = 64
+let SHADOW_SAMPLES_MOST : Int = 20
+let SHADOW_SAMPLE_BYTES_MOST : Int = 32768
 let GIB : Double = 1073741824.0
 let CHAT_HOLD_MS : Int64 = 15000L
 let CHAT_HOLDS_MOST : Int = 256
@@ -149,6 +160,8 @@ pub struct ShadowBook {
   mut diverged : Int
   // The last ones it would have put elsewhere, oldest first, each as JSON text.
   mut last : Array[String]
+  // The last placements judged, oldest first, each a replay line (`SchedShadow::sample`) with no policy.
+  mut samples : Array[String]
 }
 
 // Shared by the actor and the wait pool, whose placements record into it as they are decided (and hold their chats in
@@ -156,9 +169,14 @@ pub struct ShadowBook {
 pub struct SchedShadow {
   books : Mutex[Map[String,ShadowBook]]
   chats : Mutex[Map[String,Mutex[ChatHolds]]]
+  // What a sample's pseudonyms are made under (given, else drawn at random; none drawn: no sample is kept).
+  salt : String
 }
 
-fn SchedShadow::new() -> SchedShadow { SchedShadow::{books:Mutex::new(Map::new()),chats:Mutex::new(Map::new())} }
+fn SchedShadow::new(salt~ : String = "") -> SchedShadow {
+  let drawn = if salt != "" { salt } else { station_sys::random_hex(16).unwrap_or("") }
+  SchedShadow::{books:Mutex::new(Map::new()),chats:Mutex::new(Map::new()),salt:drawn}
+}
 
 // Workspace `ws`'s chats held, each workspace's under a lock of its own (past `SHADOW_WORKSPACES_MOST` of them, the
 // first kept goes).
@@ -327,20 +345,29 @@ fn ChatHolds::hold(self : ChatHolds, key : String, station : String, account : S
 
 // One placement of `kind` ("chat" or "task") judged in workspace `ws` by its policy in shadow (`mark`): `actual` where it goes
 // (as it would with no policy), `shadow` where the policy would have put it ("": nowhere), `reason` pion/sched's word
-// for that.
-fn SchedShadow::record(self : SchedShadow, ws : String, mark : String, kind : String, at_ms : Int64, actual : String, shadow : String, reason : String) -> Unit {
+// for that; `judged` the world and the request it was judged over, kept as a sample.
+fn SchedShadow::record(self : SchedShadow, ws : String, mark : String, kind : String, at_ms : Int64, actual : String, shadow : String, reason : String, judged~ : Option[(base_codec::Json,base_codec::Json)] = None) -> Unit {
+  // (made before the lock: the others wait on it for nothing of this placement's)
+  let sample = match judged { Some((world,request)) => self.sample(world,request,at_ms,actual); None => "" }
   let books = self.books.lock()
   let book = match books.get(ws) {
     Some(b) => b
     None => {
       if books.keys().length() >= SHADOW_WORKSPACES_MOST { books.clear() }
-      let b = ShadowBook::{mark:mark,evaluated:0,diverged:0,last:[]}
+      let b = ShadowBook::{mark:mark,evaluated:0,diverged:0,last:[],samples:[]}
       books.set(ws,b)
       b
     }
   }
-  if book.mark != mark { book.mark = mark; book.evaluated = 0; book.diverged = 0; book.last = [] }
+  if book.mark != mark { book.mark = mark; book.evaluated = 0; book.diverged = 0; book.last = []; book.samples = [] }
   book.evaluated += 1
+  if sample != "" {
+    let from = if book.samples.length() >= SHADOW_SAMPLES_MOST { book.samples.length() - SHADOW_SAMPLES_MOST + 1 } else { 0 }
+    let kept : Array[String] = []
+    for i in from..<book.samples.length() { kept.push(book.samples[i]) }
+    kept.push(sample)
+    book.samples = kept
+  }
   if actual != shadow {
     book.diverged += 1
     if book.last.length() >= SHADOW_KEPT_MOST {
@@ -365,6 +392,133 @@ fn SchedShadow::stats(self : SchedShadow, ws : String, mark : String) -> base_co
   let items : Array[base_codec::Json] = []
   for t in last { match base_codec::json_parse(t) { Ok(v) => items.push(v); Err(_) => () } }
   base_codec::json_obj([("evaluated",base_codec::json_int(evaluated)),("diverged",base_codec::json_int(diverged)),("lastDivergences",base_codec::json_arr(items))])
+}
+
+// The samples of workspace `ws` under the policy kept now (`mark`, `policy`), one replay line each with that policy
+// (`unnamed_policy`) first: "" for none judged under it, and for a policy one of whose constraints reads what a sample
+// says by pseudonym (`sched_names_people`): its literals would say a name the pseudonyms keep back.
+fn SchedShadow::replay_lines(self : SchedShadow, ws : String, mark : String, policy : base_codec::Json) -> String {
+  let books = self.books.lock()
+  let samples = match books.get(ws) { Some(b) if b.mark == mark => b.samples.copy(); _ => [] }
+  self.books.unlock()
+  if samples.length() == 0 || sched_names_people(policy) { return "" }
+  let head = "{\"policy\":" + base_codec::json_stringify(self.unnamed_policy(policy)) + ","
+  let out = StringBuilder::new()
+  for t in samples { out.write_string(head + t.slice(1,t.length()) + "\n") }
+  out.to_string()
+}
+
+// What a constraint may not read for its policy's samples to be said: a person, an account's or profile's id, the
+// request's key or the repository it would find cached (or `req`/`account` by index, which could be any of them).
+let SAMPLE_UNSAID : Array[String] = ["requester","profileId","currentAccountId","cacheRepo","req.key","req[","account.id","account["]
+
+// Whether a constraint of `policy` reads what a sample says by pseudonym alone (`SAMPLE_UNSAID`).
+fn sched_names_people(policy : base_codec::Json) -> Bool {
+  for r in values(prop(policy,"rules")) {
+    for t in values(prop(r,"tiers")) {
+      for c in values(prop(t,"constraints")) { match c { Str(e) => { for k in SAMPLE_UNSAID { if e.contains(k) { return true } } }; _ => () } }
+    }
+  }
+  false
+}
+
+// A person's or an account's name as a sample says it: the same name the same pseudonym in this process.
+fn SchedShadow::pseudo(self : SchedShadow, name : String) -> String {
+  "h-" + crypto::sha256_hex((self.salt + "\u{0}" + name).to_bytes()).slice(0,16)
+}
+
+// `j` with its string fields named in `keys` said by their pseudonyms.
+fn SchedShadow::renamed(self : SchedShadow, j : base_codec::Json, keys : Array[String]) -> base_codec::Json {
+  let fields : Array[(String,base_codec::Json)] = match j { Obj(f) => f.copy(); _ => return j }
+  for k in keys { match prop(j,k) { Str(s) if s != "" => base_codec::json_obj_set(fields,k,base_codec::json_str(self.pseudo(s))); _ => () } }
+  base_codec::json_obj(fields)
+}
+
+// Of `j`, the fields named in `keys` alone.
+fn sample_kept(j : base_codec::Json, keys : Array[String]) -> Array[(String,base_codec::Json)] {
+  let out : Array[(String,base_codec::Json)] = []
+  match j { Obj(f) => { for kv in f { if keys.contains(kv.0) { out.push(kv) } } }; _ => () }
+  out
+}
+
+// What of a request a sample says: the fields pion/sched reads of a chat or task (`sched_core::request_of`), `require`
+// and `prefer` too, the rest left out; who asked, its key, an account and a repository by pseudonym.
+fn SchedShadow::sample_request(self : SchedShadow, request : base_codec::Json) -> base_codec::Json {
+  let out = sample_kept(self.renamed(request,["requester","key","currentAccountId"]),["kind","key","source","connectId","presetId","project","channel","requester","runtime","model","taskClass","currentAccountId"])
+  match prop(request,"require") { Obj(_) => out.push(("require",base_codec::json_obj(sample_kept(prop(request,"require"),["os","arch","gpu","cpus","minMemGiB","minDiskGiB","labels","screen"])))); _ => () }
+  match prop(request,"prefer") { Obj(_) => out.push(("prefer",base_codec::json_obj(sample_kept(self.renamed(prop(request,"prefer"),["cacheRepo"]),["stickyStation","cacheRepo"])))); _ => () }
+  base_codec::json_obj(out)
+}
+
+// A placement judged, as a replay line with no policy (`{world, request, nowMs, actualTarget | actualAction}`): the
+// request as `sample_request` says it, every account but a station's summary bucket (whose id is made up of its
+// station's) and the repositories a station has cached by pseudonym, fair share's count by the requester's; "" where
+// it is larger than `SHADOW_SAMPLE_BYTES_MOST` or there is no salt. A weighted split hashes the key a request names
+// (`sched_core::request_split_key`), here a pseudonym: a sample replays a rule with no split as it was decided, and
+// one with a split by the same shares, not the bucket a name fell in.
+fn SchedShadow::sample(self : SchedShadow, world : base_codec::Json, request : base_codec::Json, at_ms : Int64, actual : String) -> String {
+  if self.salt == "" { return "" }
+  let fields : Array[(String,base_codec::Json)] = match world { Obj(f) => f.copy(); _ => return "" }
+  match prop(world,"accounts") {
+    Arr(given) => {
+      let accounts : Array[base_codec::Json] = []
+      for a in given { accounts.push(if prop(a,"summary") is Bool(true) { a } else { self.renamed(a,["id","profileId"]) }) }
+      base_codec::json_obj_set(fields,"accounts",base_codec::json_arr(accounts))
+    }
+    _ => ()
+  }
+  match prop(world,"targets") {
+    Arr(given) => {
+      let targets : Array[base_codec::Json] = []
+      for t in given {
+        let told : Array[(String,base_codec::Json)] = match (t,prop(t,"cacheRepos")) { (Obj(f),Arr(_)) => f.copy(); _ => { targets.push(t); continue } }
+        let repos : Array[base_codec::Json] = []
+        for r in values(prop(t,"cacheRepos")) { repos.push(match r { Str(x) => base_codec::json_str(self.pseudo(x)); _ => r }) }
+        base_codec::json_obj_set(told,"cacheRepos",base_codec::json_arr(repos))
+        targets.push(base_codec::json_obj(told))
+      }
+      base_codec::json_obj_set(fields,"targets",base_codec::json_arr(targets))
+    }
+    _ => ()
+  }
+  match prop(world,"fairShareUsage") {
+    Obj(usage) => {
+      let by : Array[(String,base_codec::Json)] = []
+      match prop(prop(world,"fairShareUsage"),"byRequester") { Obj(said) => { for kv in said { by.push((self.pseudo(kv.0),kv.1)) } }; _ => () }
+      let told = usage.copy()
+      base_codec::json_obj_set(told,"byRequester",base_codec::json_obj(by))
+      base_codec::json_obj_set(fields,"fairShareUsage",base_codec::json_obj(told))
+    }
+    _ => ()
+  }
+  let done = if actual != "" { ("actualTarget",base_codec::json_str(actual)) } else { ("actualAction",base_codec::json_str("reject")) }
+  let line = base_codec::json_stringify(base_codec::json_obj([
+    ("world",base_codec::json_obj(fields)),("request",self.sample_request(request)),("nowMs",base_codec::json_int64(at_ms)),done,
+  ]))
+  if line.to_bytes().length() > SHADOW_SAMPLE_BYTES_MOST { "" } else { line }
+}
+
+// The policy as its samples name people and accounts: `accountPolicies`' profile ids and a rule's `match.requester`
+// by their pseudonyms, so each reaches whom it reached.
+fn SchedShadow::unnamed_policy(self : SchedShadow, policy : base_codec::Json) -> base_codec::Json {
+  let fields : Array[(String,base_codec::Json)] = match policy { Obj(f) => f.copy(); _ => return policy }
+  let named : Array[base_codec::Json] = []
+  for a in values(prop(policy,"accountPolicies")) { named.push(self.renamed(a,["profileId"])) }
+  if prop(policy,"accountPolicies") is Arr(_) { base_codec::json_obj_set(fields,"accountPolicies",base_codec::json_arr(named)) }
+  let rules : Array[base_codec::Json] = []
+  for r in values(prop(policy,"rules")) {
+    let said = match prop(prop(r,"match"),"requester") {
+      Str(s) if s != "" => base_codec::json_str(self.pseudo(s))
+      Arr(xs) => { let out : Array[base_codec::Json] = []; for x in xs { out.push(match x { Str(s) if s != "" => base_codec::json_str(self.pseudo(s)); _ => x }) }; base_codec::json_arr(out) }
+      _ => { rules.push(r); continue }
+    }
+    let (rf,mf) = match (r,prop(r,"match")) { (Obj(a),Obj(b)) => (a.copy(),b.copy()); _ => { rules.push(r); continue } }
+    base_codec::json_obj_set(mf,"requester",said)
+    base_codec::json_obj_set(rf,"match",base_codec::json_obj(mf))
+    rules.push(base_codec::json_obj(rf))
+  }
+  if prop(policy,"rules") is Arr(_) { base_codec::json_obj_set(fields,"rules",base_codec::json_arr(rules)) }
+  base_codec::json_obj(fields)
 }
 
 // pion/sched's word for a placement as a shadow reason: its action, and why where it says (`reject:no_hardware`).

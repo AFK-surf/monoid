@@ -547,7 +547,8 @@ pub fn vault_recover_dialog(core : settings::Core, ws : String) -> Unit {
   let typed = ui::Field::new()
   let busy : signals::Signal[Bool] = signals::signal(false)
   let error : signals::Signal[String] = signals::signal("")
-  let count_of = fn() { collections::arr_filter(typed.text().replace("\n", " ").split(" "), fn(w) { w != "" }).length() }
+  // (counted as the core reads them: recovery_words_of)
+  let count_of = fn() { recovery_words_of(typed.text()).length() }
   open_dialog_nodes(sf::t("web-pages.vault.recover"), description=sf::t("web-pages.vault.recoverLead"), fn(v, _) {
     sf::textarea_node(v, typed, rows=4, label=sf::t("web-pages.vault.recover")) |> ignore
     v.show(fn() { error.get() != "" }, fn(e) { sf::words_node(e, fn() { error.get() }, fn() { sf::list_note_bad }, loc="src/sfpages/vault_dialogs.pion@stillfail") |> ignore }, loc="src/sfpages/vault_dialogs.pion@stillfail")
@@ -561,9 +562,17 @@ pub fn vault_recover_dialog(core : settings::Core, ws : String) -> Unit {
     |> ignore
     // (its button's words short beside the count and 取消 on a phone: the dialog's title says what it is)
     sf::button_node(v, fn() { sf::t("web-pages.vault.recoverGo") }, fn() {
+      // (not 24: said under the field with how many there are, the core's words for it, before anything is asked)
+      let list = recovery_words_of(typed.text())
+      if list.length() != 24 {
+        ui::haptic(.Reject)
+        error.set(sf::t("core-misc.vault.words.count", args=[("n", list.length().to_string())]))
+        return
+      }
       busy.set(true)
       error.set("")
-      let words = utf16::to_lower(utf16::trim(typed.text(), chars=" \n"))
+      // (what was typed, as it is: the core reads it once, the same way they were counted here)
+      let words = typed.text()
       (core.call)("vault.recover", settings::obj([("workspace", settings::str(ws)), ("words", settings::str(words))]), fn(r) {
         busy.set(false)
         match r {
@@ -581,14 +590,81 @@ pub fn vault_recover_dialog(core : settings::Core, ws : String) -> Unit {
             )
             if n > 0 {
               shut()
+            } else {
+              // (none opened: said where they were typed too, the toast gone in a moment while the dialog stays)
+              error.set(sf::t("web-pages.vault.recoveredNone"))
             }
           }
           Err(e) => error.set(settings::vault_said(e).unwrap_or(""))
         }
       })
-    }, tone=.Primary, busy=fn() { busy.get() }, disabled=fn() { count_of() != 24 }, loc="src/sfpages/vault_dialogs.pion@stillfail")
+    }, tone=.Primary, busy=fn() { busy.get() }, disabled=fn() { count_of() == 0 }, loc="src/sfpages/vault_dialogs.pion@stillfail")
     |> ignore
   })
+}
+
+///|
+/// The recovery words in `text` as a person wrote them down or pasted them, as the core reads them
+/// (client/core-ts/src/vault/crypto.ts `wordsOf`): between any white space (a tab, a line's end of either kind, an
+/// ideographic space), commas and semicolons of either width taken as that too; a count before a word let go of (`1.`,
+/// `1)`, `01：`, alone or joined to its word); A–Z lowered.
+pub fn recovery_words_of(text : String) -> Array[String] {
+  let out : Array[String] = []
+  let len = text.length()
+  let mut at = 0
+  let mut cur = StringBuilder()
+  let mut any = false
+  while at < len {
+    let (c, next) = utf16::cursor_step(text, at)
+    at = next
+    let cp = c.to_int()
+    let space = cp == 0x20 || (cp >= 0x09 && cp <= 0x0D) || cp == 0xA0 || cp == 0x1680 || (cp >= 0x2000 && cp <= 0x200A) || cp == 0x2028 || cp == 0x2029 || cp == 0x202F || cp == 0x205F || cp == 0x3000 || cp == 0xFEFF
+    if space || cp == 0x2C || cp == 0x3B || cp == 0xFF0C || cp == 0x3001 || cp == 0xFF1B {
+      if any {
+        recovery_word_put(out, cur.to_string())
+        cur = StringBuilder()
+        any = false
+      }
+    } else {
+      cur.write_char(c)
+      any = true
+    }
+  }
+  if any {
+    recovery_word_put(out, cur.to_string())
+  }
+  out
+}
+
+///|
+/// A word read (recovery_words_of's) put in `out`: without the count before it, A–Z lowered; nothing where it was a
+/// count alone.
+fn recovery_word_put(out : Array[String], word : String) -> Unit {
+  let w = recovery_uncounted(word)
+  if w != "" {
+    out.push(utf16::to_lower(w))
+  }
+}
+
+///|
+/// `w` without a count before it (`wordsOf`'s `/^[0-9]{1,2}[.):）：]?/`): one or two digits, then at most one of `.`,
+/// `)`, `:`, `）`, `：`; "" where it was a count alone.
+fn recovery_uncounted(w : String) -> String {
+  let n = utf16::len(w)
+  let mut i = 0
+  while i < n && i < 2 && utf16::code_unit_at(w, i) >= 48 && utf16::code_unit_at(w, i) <= 57 {
+    i += 1
+  }
+  if i == 0 {
+    return w
+  }
+  if i < n {
+    let u = utf16::code_unit_at(w, i)
+    if u == 46 || u == 41 || u == 58 || u == 0xFF0E || u == 0xFF09 || u == 0xFF1A {
+      i += 1
+    }
+  }
+  utf16::substr(w, start=i, end=n)
 }
 
 ///|

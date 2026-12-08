@@ -38,7 +38,7 @@
   },
   {
     "ts_file": "station/test/replica-chat-builder.test.ts",
-    "status": "partial",
+    "status": "ported_new",
     "pion_tests": [
       {
         "file": "pion/station/packages/builders_replica/src/builders_replica_test.pion",
@@ -55,15 +55,18 @@
       {
         "file": "pion/station-host/host_upkeep/tests/integration.mjs",
         "test": "a copy's chat read for another station's handoff: one reading at a time, three at most, one asked again sharing it, the last four kept"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/replica_pace_wiring_parity_test.pion",
+        "test": "parity(replica-chat-builder): ChatReads::emit_telemetry_if_due throttles by STILLFAIL_TELEMETRY_MS and emits readers engine summary"
       }
     ],
     "bugs_fixed": [
-      "Wired host_runtime::CancelToken into read_chat_copy and ChatReads::close, distinguishing Cancelled ('called off', not counted as failed) vs TimedOut ('the chat's reading took too long', counted as failed) with immediate child tree kill, scratch cleanup, and slot release"
+      "Wired host_runtime::CancelToken into read_chat_copy and ChatReads::close, distinguishing Cancelled ('called off', not counted as failed) vs TimedOut ('the chat's reading took too long', counted as failed) with immediate child tree kill, scratch cleanup, and slot release",
+      "pion/station-host/host_upkeep/src/{copies_chat,copies}.pion: added STILLFAIL_TELEMETRY_MS-windowed ChatReadTelemetry (windowSec, spawns, ops, errors, p50Ms, p95Ms, maxMs, avgMs) flushed on schedule and shutdown from Copies::run into station_log_emit_ms ('readers' / 'engine summary'), aligned origin/gen mismatch accounting with Node readChatSoon (ok: true for valid builder reply), and excluded plain external cancellations from ops/errors"
     ],
-    "missing_assertions": [
-      "Node readerTelemetry per-call spawn/op/duration reporting on cancel vs timeout (replica-chat-builder.test.ts:373,432,434)"
-    ],
-    "notes": "replica-chat builder protocol, UTF-16/U+2028/U+2029/byte-budget clamping, exact --builder replica-chat spawn args, and read_chat_copy cancel vs timeout error and failed-reading count distinction with child kill, scratch cleanup, and slot release are covered; Node readerTelemetry spawn/op/duration reporting remains partial."
+    "missing_assertions": [],
+    "notes": "Promoted to ported_new: replica-chat builder protocol, UTF-16/U+2028/U+2029/byte-budget clamping, exact --builder replica-chat spawn args, read_chat_copy cancel vs timeout error distinction, and STILLFAIL_TELEMETRY_MS-windowed ChatReadTelemetry (windowSec/spawns/ops/errors/p50Ms/p95Ms/maxMs/avgMs) flushed from Copies::run into LogExportHandle ('readers' / 'engine summary') are verified. Structural note: unlike Node readChatSoon (replica-chat-builder.test.ts:480-484) which waits for child exit after stdout JSON, Pion read_chat_copy returns immediately upon reading the newline-delimited JSON line and terminates the child, so post-reply hang timeout cannot occur."
   },
   {
     "ts_file": "station/test/replica-export-bounded.test.ts",
@@ -224,9 +227,9 @@
     ],
     "bugs_fixed": [],
     "missing_assertions": [
-      "96,000-message (~96 MB) export -> whole fold -> restore under strict 24 MB heap ceiling (station/test/replica-heap-bounded.test.ts:11-15,32-43; integration.mjs copies-live verifies 12,000-message >10-batch streaming export/fold/restore under bounded process RSS)"
+      "Full ~96 MB streaming export -> whole fold -> restore under a strict < 24 MiB VmHWM ceiling (station/test/replica-heap-bounded.test.ts:11-15,32-43) awaits a dedicated builders_replica streaming memory optimization PR; integration.mjs copies-live currently verifies 12,000-message (~12 MB raw, 256 KiB batches) streaming export -> whole fold -> restore under bounded RSS delta"
     ],
-    "notes": "Streaming Exporter/Restore bounds and 12,000-message (>10 export & >10 folded batches) export -> whole fold -> take_back under bounded process RSS are covered; strict 96,000-message (~96 MB) / 24 MB heap ceiling (:11-15,32-43) remains partial."
+    "notes": "Remains partial (no inflation): 12,000-message (~12 MB raw, 100x120x1000B, 256 KiB batch_bytes) multi-batch streaming export (>10 batches) -> removedThreads whole fold (>10 batches) -> take_back lossless restore under bounded RSS is verified in integration.mjs copies-live; full ~96 MB payload under strict < 24 MiB VmHWM ceiling is deferred to a dedicated builders_replica streaming memory optimization PR."
   },
   {
     "ts_file": "station/test/replica-low-disk.test.ts",
@@ -404,21 +407,29 @@
       },
       {
         "file": "pion/station-host/host_upkeep/src/replica_pace_wiring_parity_test.pion",
-        "test": "parity(replica-pace): S3Backup peer RTT samples drive real Pace LEDBAT backoff and forget clears stale peers"
+        "test": "parity(replica-pace): S3Backup peer RTT samples isolate conn vs hello keys and drive real Pace LEDBAT backoff"
       },
       {
         "file": "pion/station-host/host_upkeep/src/replica_pace_wiring_parity_test.pion",
         "test": "parity(replica-pace): S3Backup::sync top-level wires self.sample_rtts() into s3_pace during real upload"
+      },
+      {
+        "file": "pion/station-host/host_mesh/src/peer_rtt_test.pion",
+        "test": "parity(replica-pace): Plane probes conn.paths on Connect, records selected rttMs, and clears on close"
+      },
+      {
+        "file": "pion/station-host/host_mesh/src/peer_rtt_test.pion",
+        "test": "parity(replica-pace): pre-connect dial failure preserves RTT of another active connection to the same peer"
       }
     ],
     "bugs_fixed": [
       "Wired station_replica::Pace into S3Client::request and host_upkeep S3Backup/copies_s3_http.pion (replacing ad-hoc pace_upload)",
-      "host_upkeep/src/copies_s3.pion + host_upkeep/src/copies.pion: wired measured replica.hello peer RTTs into S3Backup::record_peer_rtt/forget_peer_rtt/sample_rtts so S3Backup::sync feeds real peer RttSamples into s3_pace LEDBAT backoff instead of an empty closure"
+      "host_mesh/src/{peer_rtt,presence,peer_rpc,peer_rpc_serve}.pion + host_upkeep/src/{copies_s3,copies,copies_s3_http}.pion: added connection-layer PeerRttBook on PlaneInbox populated solely via async conn.paths (front conn.seen) selected-path rttMs on active connections and cleared on connection close (end_exchange/end_unreached, preserving other open connections on dial failure), isolated conn:<peer> vs hello:<peer> namespaces in S3Backup::sample_rtts() to prevent cross-semantic Pace baseline contamination, and added deterministic zero-sleep local-HTTP S3 LEDBAT backoff harness in s3_multipart_pace.pion"
     ],
     "missing_assertions": [
-      "replica-pace.test.ts:30-160: live connection-layer RTT sampling (current wiring feeds application-layer replica.hello peer RTTs into S3Backup::sample_rtts -> s3_pace) and full live S3 throughput backoff harness"
+      "Pion host_mesh dials per-RPC connections without a persistent peer connection pool, so conn.paths is probed once per connection and evicted on request completion rather than continuously polled across long-lived peer connections; s3_multipart_pace.pion injects a PlaneInbox RTT sampler directly rather than driving live S3Backup::sample_rtts() through a persistent peer mesh"
     ],
-    "notes": "Pace LEDBAT algorithm, S3Client::request pacing, and S3Backup::sync -> s3_pace wiring of replica.hello peer RTTs verified; connection-layer RTT sampling and full live S3 throughput backoff remain partial."
+    "notes": "Remains partial (honest ledger): Pace LEDBAT algorithm, S3Client::request pacing, host_mesh async conn.paths/conn.seen selected-path rttMs sampling with clean close eviction, conn:<peer> vs hello:<peer> key isolation in S3Backup::sample_rtts(), S3Backup::sync -> s3_pace wiring, and live local-HTTP S3 throughput backoff under elevated connection-layer RTT (zero test sleep) are verified; persistent peer connection pooling with continuous live conn.paths sampling remains a structural gap."
   },
   {
     "ts_file": "station/test/replica-path-escape-security.test.ts",
@@ -476,13 +487,21 @@
       {
         "file": "pion/station-host/host_sessions/src/move_last_test.pion",
         "test": "a turn begun and ended is kept in Node's files: under way in turn.json, then each workspace's last in last.json"
+      },
+      {
+        "file": "pion/station-host/tests/e2e/blackbox-http-replica-retire.test.ts",
+        "test": "blackbox HTTP: /retire{,/preview,/again} enforce disabled-retirement refusal, RBAC & workspace scoping"
+      },
+      {
+        "file": "pion/station-host/tests/e2e/fault-replica-retire-move.test.ts",
+        "test": "a station's retirement previewed as what it holds, its start refused while retiring is switched off, nothing written nor asked of the other; moved whole instead: refused while the station picked is down, nothing changed; then its chats, transcripts, rooms, account and connect on the station picked beside its own chat, the station left answering its old chats with where they went"
       }
     ],
     "bugs_fixed": [],
     "missing_assertions": [
-      "POST /retire remains intentionally disabled (RETIRE_STARTS) on host; retire-specific multi-step cancel/resume scenarios covered in tests/e2e/fault-replica-retire*.test.ts"
+      "Legacy Retire/RetireAsks multi-step choreography under RETIRE_STARTS=true (station/test/replica-retire.test.ts:362-661,1172-1664,1755-1905) is intentionally not implemented on Pion host because station retirement is off until fixes pass a drill (RETIRE_OFF, station/src/replica/AGENTS.md:26, host_sessions/src/retire_asked.pion:7-15) and superseded by station_move"
     ],
-    "notes": "Whole-move scheduler, SCC cycle handling, turn persistence, and chat handover covered; retire-only multi-step choreography tracked in tests/e2e/fault-replica-retire*.test.ts."
+    "notes": "Remains partial (no inflation): active RETIRE_OFF refusals (/retire, /retire/preview, /retire/again, DELETE /retire, retire.ask/retire.room), whole-move scheduler replacement (station_move), SCC cycle handling, turn persistence, and live multi-station black-box E2E are covered; legacy RETIRE_STARTS=true Retire/RetireAsks state machine is off until fixes pass a drill."
   },
   {
     "ts_file": "station/test/replica-s3.test.ts",

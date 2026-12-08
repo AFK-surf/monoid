@@ -312,3 +312,12 @@ test "describe says the asking workspace's account summary alone, and the same s
   a.inbox.set_host_scheduling(base_codec::json_null())
   hsc_must(base_codec::json_stringify(sched_of(other_ws)) == "{\"accountSummary\":[]}","the summary with no scheduling set: " + base_codec::json_stringify(sched_of(other_ws)))
 }
+
+test "config.json's scheduling never says a count describe makes itself: each is said once, as counted" {
+  let inbox = PlaneInbox::new()
+  inbox.set_host_scheduling(decoded("{\"taskCpuSlots\":4,\"busyCpuSlots\":9,\"freeCpuSlots\":9,\"queuedTasks\":9,\"accountSummary\":[{}],\"activeSessions\":9,\"activeInWorkspace\":9,\"activeByRequesterHash\":{\"x\":9}}"))
+  let _ = inbox.set_host_task_slots(1,2)
+  let _ = inbox.set_host_account_summary("{\"summaries\":{\"w1\":[]},\"activeSessions\":3,\"fairShare\":{\"w1\":{\"activeInWorkspace\":2,\"activeByRequesterHash\":{\"k\":2}}}}")
+  let said = base_codec::json_stringify(inbox.host_scheduling_in("w1"))
+  hsc_must(said == "{\"taskCpuSlots\":4,\"busyCpuSlots\":1,\"freeCpuSlots\":3,\"queuedTasks\":2,\"accountSummary\":[],\"activeSessions\":3,\"activeInWorkspace\":2,\"activeByRequesterHash\":{\"k\":2}}","counted once: " + said)
+}
