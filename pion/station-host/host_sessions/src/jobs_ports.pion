@@ -506,7 +506,7 @@ fn Remoting::jobs_ports(self : Remoting) -> station_sessions_host::JobsHostPorts
     },
     keep_claims:fn(held : base_codec::Json, reply : (Result[base_codec::Json,station_sessions_host::RpcError]) -> Unit) -> Unit {
       // (written down for the next station, Node's or this one's: screen_claims.pion)
-      if !keep_screen_claims(self.jobs.jobs_dir,held) { io_eprintln(self.w,"who has the screen not written down") }
+      if !keep_screen_claims(self.jobs.jobs_dir,held) { io_eprintln(self.world(),"who has the screen not written down") }
       reply(Ok(base_codec::json_null()))
     },
     lost:fn(id : String, reply : (Result[base_codec::Json,station_sessions_host::RpcError]) -> Unit) -> Unit {

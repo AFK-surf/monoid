@@ -154,21 +154,26 @@ export function ensureSaid(sql: Sql, snapshot?: SchemaSnapshot): void {
     snap.triggers.has("said_index_set");
   const personWas = snap.indexes.get("entry_person");
   const personOk = personWas !== undefined && spaced(personWas) === spaced(ENTRY_PERSON_SQL);
+  const hasStationAt = snap.indexes.has("said_station_at");
   const coreReady =
     hasSaid &&
     !hasLegacy &&
     snap.indexes.has("entry_edit") &&
     snap.triggers.has("said_put") &&
     snap.triggers.has("said_drop");
-  if (coreReady && personOk) {
+  if (coreReady && personOk && hasStationAt) {
     return;
   }
-  // When `said` and the legacy 3-column `entry_person` are already present and usable, upgrade `entry_person` in its
-  // own best-effort transaction so a full disk keeps the legacy index and leaves full-text `said` search working.
-  if (coreReady && personWas !== undefined && !personOk) {
+  // When `said` is already present and usable, ensure `entry_person` and `said_station_at` in a
+  // best-effort transaction so a full disk leaves full-text `said` search working.
+  if (coreReady && (!personOk || !hasStationAt)) {
     try {
       sql.exec("BEGIN IMMEDIATE");
-      sql.exec(`DROP INDEX entry_person; ${ENTRY_PERSON_INDEX};`);
+      if (!personOk) {
+        if (personWas !== undefined) sql.exec("DROP INDEX entry_person;");
+        sql.exec(`${ENTRY_PERSON_INDEX};`);
+      }
+      if (!hasStationAt) sql.exec("CREATE INDEX IF NOT EXISTS said_station_at ON said (station, at DESC, seq DESC);");
       sql.exec("COMMIT");
     } catch {
       try {
@@ -189,6 +194,7 @@ export function ensureSaid(sql: Sql, snapshot?: SchemaSnapshot): void {
         n INTEGER NOT NULL, at INTEGER, text TEXT NOT NULL,
         UNIQUE (station, thread, seq)
       );
+      CREATE INDEX IF NOT EXISTS said_station_at ON said (station, at DESC, seq DESC);
       -- A message's edits, by the message (for when the entry its words came from goes).
       CREATE INDEX IF NOT EXISTS entry_edit ON entry (station, thread, json_extract(json, '$.target')) WHERE json_extract(json, '$.kind') = 'edit';
       -- What people said in a chat, by number, covering time & author so chatOutline never reads entry.json.

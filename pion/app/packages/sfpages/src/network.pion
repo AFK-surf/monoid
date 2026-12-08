@@ -9,7 +9,52 @@ import "view"
 // whether files opened and let go go on coming, and up to how big (`fillOff`, `fillMax`; what comes now is 本机缓存's).
 // 网络: whether
 // stations are looked up in the Mainline DHT (`dht`, on unless turned off: off where a company's filter marks the DHT
-// as risky, the LAN's lookup kept), not on the web, whose iroh goes through relays alone and looks nothing up.
+// as risky, the LAN's lookup kept), and (on macOS, Android, Linux) the DSCP value (`meshDscp`, 1–63 or off)
+// stamped onto iroh packets for router policy routing; not on iOS (relay TCP marking not enabled upstream), Windows
+// (ignores IP_TOS by default), or Web (relays alone).
+
+///|
+fn dscp_presets() -> Array[(String, String)] {
+  [
+    ("43", "43 (\{sf::product()})"),
+    ("8", "8 (CS1)"),
+    ("10", "10 (AF11)"),
+    ("16", "16 (CS2)"),
+    ("18", "18 (AF21)"),
+    ("24", "24 (CS3)"),
+    ("26", "26 (AF31)"),
+    ("32", "32 (CS4)"),
+    ("34", "34 (AF41)"),
+    ("46", "46 (EF)"),
+    ("48", "48 (CS6)"),
+  ]
+}
+
+///|
+fn dscp_value_text(cur : String) -> String {
+  if cur == "" {
+    sf::t("web-pages.about.dscp.off")
+  } else {
+    cur
+  }
+}
+
+///|
+fn dscp_choices(cur : String) -> Array[sf::Choice] {
+  let out : Array[sf::Choice] = [sf::choice("", sf::t("web-pages.about.dscp.off"))]
+  let presets = dscp_presets()
+  let mut found = cur == ""
+  for i in 0..<presets.length() {
+    if presets[i].0 == cur {
+      found = true
+    }
+    out.push(sf::choice(presets[i].0, presets[i].1))
+  }
+  if !found {
+    out.push(sf::choice(cur, cur))
+  }
+  out
+}
 
 ///|
 /// 网络与同步 (Route::Network) made once as nodes (page_node, laid out by the `width` its frame gives it, narrow where
@@ -44,7 +89,25 @@ pub fn network_node(v : view::View, core : settings::Core, on_back~ : () -> Unit
       "fill" => section("android-settings.files.fill.title", fn(s) { settings::fill_group_node(s, core) })
       _ =>
       section("web-pages.about.network", fn(s) {
-        turned(s, "dht", "web-pages.about.dht.title", "web-pages.about.dht.note")
+        sf::group_node(s, fn(g) {
+          sf::switch_row_node(g, fn() { sf::t("web-pages.about.dht.title") }, fn() { settings::pref(core, "dht") != "off" }, fn(on) { settings::set_pref(core, "dht", if on { "" } else { "off" }) }, note=fn() { sf::t("web-pages.about.dht.note") }, loc="src/sfpages/network.pion@stillfail")
+          // iOS (1) relay TCP marking is not enabled upstream; Windows (3) ignores IP_TOS by default; Web (4) has no raw sockets.
+          if ui::platform() != 1 && ui::platform() != 3 && ui::platform() != 4 {
+            sf::row_box_node(g, fn() { sf::t("web-pages.about.dscp.title") }, opener=fn(row) {
+              sf::menu_drag_button(row, count=fn() { dscp_choices(settings::pref(core, "meshDscp")).length() }, search=true) |> ignore
+              fn() {
+                let cur = settings::pref(core, "meshDscp")
+                sf::pick(sf::t("web-pages.about.dscp.title"), dscp_choices(cur), cur, fn(k) {
+                  settings::set_pref(core, "meshDscp", k)
+                }, from=.Node(row))
+              }
+            }, fn(r) {
+              r.value(fn() { dscp_value_text(settings::pref(core, "meshDscp")) }, cut=true)
+              r.note(fn() { sf::t("web-pages.about.dscp.note") })
+              r.chevron()
+            }, loc="src/sfpages/network.pion@stillfail")
+          }
+        }, loc="src/sfpages/network.pion@stillfail")
       })
     }
   })

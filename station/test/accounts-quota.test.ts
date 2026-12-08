@@ -1753,4 +1753,125 @@ describe("what each window is and whose, beside its label for cores from before"
       store2.close();
     }
   });
+
+  test("sameProfileQuota ignores sub-minute resetsAt and expiry jitter while emitting real shifts and null/0/positive transitions", async () => {
+    const data = temp("quota-resets-jitter");
+    writeFileSync(
+      join(data, "config.json"),
+      JSON.stringify({
+        profiles: [{ id: "cc", runtime: "claude", home: "homes/cc", access: { kind: "subscription" } }],
+        connects: [],
+      }),
+    );
+    const time = testClock();
+    const baseMs = 1_800_000_000_000;
+    await time.adjust(baseMs);
+    const config = new ConfigFile(data);
+    config.check = checkConfig;
+    const store = Store.open(":memory:", null);
+
+    let resetMs: number | null = 1_796_853_599_590;
+    let expiryMs = 1_798_265_880_297;
+    let changes = 0;
+    let hubUpdates = 0;
+    const accounts = new Accounts({
+      data,
+      store,
+      config,
+      machine: null,
+      clock: time.clock,
+      hub: {
+        accounts: {
+          changed() {},
+          clearCreditCooldown() {},
+        },
+        quotaUpdated() {
+          hubUpdates++;
+        },
+      } as any,
+      quota: async () => ({
+        state: "ok" as const,
+        detail: null,
+        checkedAt: time.clock.currentTimeMillisUnsafe(),
+        windows: [{ label: "每周", kind: "weekly", minutes: 10080, usedPercent: 100, resetsAt: resetMs }],
+        scoped: [{ label: "每周 · Fable", kind: "weekly", minutes: 10080, scope: "Fable", usedPercent: 100, resetsAt: resetMs }],
+        resetCount: 1,
+        resetExpiries: [expiryMs],
+        resets: [{ id: "r1", kind: "weekly", left: 1, expiries: [expiryMs], usable: true }],
+      }),
+    });
+    accounts.onChange(() => { changes++; });
+    try {
+      // 1. Baseline emits once.
+      await (accounts as any).askQuota("cc", true, false);
+      assert.equal(changes, 1);
+      assert.equal(hubUpdates, 1);
+
+      // 2. +/-500ms jitter across whole-minute boundary (1796853599590 -> 1796853600504) and expiry jitter stays silent while keeping raw ms.
+      resetMs = 1_796_853_600_504;
+      expiryMs = 1_798_265_879_810;
+      await time.adjust(5 * 60_000);
+      await (accounts as any).askQuota("cc", true, false);
+      assert.equal(changes, 1, "sub-minute resetsAt/expiry jitter must not emit onChange");
+      assert.equal(hubUpdates, 1, "sub-minute resetsAt/expiry jitter must not notify hub");
+      assert.equal((accounts as any).quotas.get("cc")?.windows[0]?.resetsAt, 1_796_853_600_504, "raw resetsAt ms preserved");
+
+      // 3. Real +1 minute shift emits onChange.
+      resetMs = 1_796_853_660_000;
+      await time.adjust(5 * 60_000);
+      await (accounts as any).askQuota("cc", true, false);
+      assert.equal(changes, 2, "real +1 minute resetsAt shift must emit onChange");
+      assert.equal(hubUpdates, 2);
+
+      // 4. Real +5 hour window reset emits onChange.
+      resetMs = 1_796_871_600_000;
+      await time.adjust(5 * 60_000);
+      await (accounts as any).askQuota("cc", true, false);
+      assert.equal(changes, 3, "real +5h resetsAt shift must emit onChange");
+
+      // 5. Distinct sentinel transitions: positive -> null -> 0 -> small positive (1000ms) all emit.
+      resetMs = null;
+      await time.adjust(60_000);
+      await (accounts as any).askQuota("cc", true, false);
+      assert.equal(changes, 4, "positive -> null resetsAt must emit");
+
+      resetMs = 0;
+      await time.adjust(60_000);
+      await (accounts as any).askQuota("cc", true, false);
+      assert.equal(changes, 5, "null -> 0 resetsAt must emit");
+
+      resetMs = 1000;
+      await time.adjust(60_000);
+      await (accounts as any).askQuota("cc", true, false);
+      assert.equal(changes, 6, "0 -> small positive resetsAt must emit");
+
+      // 6. Expiry-boundary crossing at fixed clock t: full window moving from t - 410ms (expired/usable) to t + 504ms
+      // (exhausted) and from t - 29s to t + 29s within the same minute bucket MUST emit onChange and hub.quotaUpdated.
+      const boundaryT = 1_800_001_200_000;
+      await time.adjust(boundaryT - time.clock.currentTimeMillisUnsafe());
+      assert.equal(time.clock.currentTimeMillisUnsafe(), boundaryT);
+      resetMs = boundaryT - 410;
+      await (accounts as any).askQuota("cc", true, false);
+      const changesAtExpired = changes;
+      const hubAtExpired = hubUpdates;
+
+      resetMs = boundaryT + 504;
+      await (accounts as any).askQuota("cc", true, false);
+      assert.equal(changes, changesAtExpired + 1, "crossing now (t-410ms -> t+504ms) must emit onChange");
+      assert.equal(hubUpdates, hubAtExpired + 1, "crossing now (t-410ms -> t+504ms) must notify hub.quotaUpdated");
+
+      resetMs = boundaryT - 29_000;
+      await (accounts as any).askQuota("cc", true, false);
+      const changesAtMinus29 = changes;
+      const hubAtMinus29 = hubUpdates;
+
+      resetMs = boundaryT + 29_000;
+      await (accounts as any).askQuota("cc", true, false);
+      assert.equal(changes, changesAtMinus29 + 1, "crossing now (t-29s -> t+29s) must emit onChange");
+      assert.equal(hubUpdates, hubAtMinus29 + 1, "crossing now (t-29s -> t+29s) must notify hub.quotaUpdated");
+    } finally {
+      await accounts.close();
+      store.close();
+    }
+  });
 });

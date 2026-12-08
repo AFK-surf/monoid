@@ -868,9 +868,14 @@ pub fn parse_md_ast(text : String) -> base_codec::Json {
           markdown::Tag::Emphasis => stack.push(md_new_frame("i"))
           markdown::Tag::Strong => stack.push(md_new_frame("b"))
           markdown::Tag::Strikethrough => stack.push(md_new_frame("s"))
-          markdown::Tag::Link(_, dest, title, _) => {
+          markdown::Tag::Link(link_type, dest, title, _) => {
             link_depth += 1
-            stack.push(md_new_frame("a", is_link=true, link_href=md_unmark(prep, dest, true), link_title=md_unmark(prep, title, true)))
+            let raw_href = md_unmark(prep, dest, true)
+            let href = match link_type {
+              markdown::LinkType::Email => if raw_href.starts_with("mailto:") { raw_href } else { "mailto:" + raw_href }
+              _ => raw_href
+            }
+            stack.push(md_new_frame("a", is_link=true, link_href=href, link_title=md_unmark(prep, title, true)))
           }
           markdown::Tag::Image(_, dest, title, _) => stack.push(md_new_frame("img", is_image=true, image_src=md_unmark(prep, dest, true), image_title=md_unmark(prep, title, true)))
           _ => ()

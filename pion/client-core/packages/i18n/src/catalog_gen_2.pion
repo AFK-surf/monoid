@@ -3,7 +3,6 @@
 
 pub fn catalog_entries_2(key : String) -> Option[LangEntries] {
   match key {
-    "core-views.notice.overageUnlimitedShort" => Some(LangEntries::{ zh: CatalogEntry::Plain("已开始使用积分（不限额）"), zh_tw: CatalogEntry::Plain("已開始使用點數（不限額）"), en: CatalogEntry::Plain("Using credits (unlimited)"), ja: CatalogEntry::Plain("クレジット使用開始（無制限）"), ko: CatalogEntry::Plain("크레딧 사용 시작 (무제한)") })
     "core-views.notice.regionRefused" => Some(LangEntries::{ zh: CatalogEntry::Plain("模型服务不支持此 station 所在地区"), zh_tw: CatalogEntry::Plain("模型服務不支援此 station 所在地區"), en: CatalogEntry::Plain("The provider doesn't serve this station's region"), ja: CatalogEntry::Plain("モデルサービスがこの station の地域に対応していません"), ko: CatalogEntry::Plain("모델 서비스가 이 station의 지역을 지원하지 않습니다") })
     "core-views.notice.repairNpm" => Some(LangEntries::{ zh: CatalogEntry::Plain("用 npm 修复"), zh_tw: CatalogEntry::Plain("用 npm 修復"), en: CatalogEntry::Plain("Repair with npm"), ja: CatalogEntry::Plain("npm で修復"), ko: CatalogEntry::Plain("npm으로 복구") })
     "core-views.notice.repairing" => Some(LangEntries::{ zh: CatalogEntry::Plain("正在修复…"), zh_tw: CatalogEntry::Plain("正在修復…"), en: CatalogEntry::Plain("Repairing…"), ja: CatalogEntry::Plain("修復中…"), ko: CatalogEntry::Plain("복구 중…") })
@@ -1403,6 +1402,7 @@ pub fn catalog_entries_2(key : String) -> Option[LangEntries] {
     "station.refused.file.isFolder" => Some(LangEntries::{ zh: CatalogEntry::Plain("这是文件夹，不是文件，请打开其中的文件"), zh_tw: CatalogEntry::Plain("這是資料夾，不是檔案，請開啟其中的檔案"), en: CatalogEntry::Plain("This is a folder, not a file; open a file inside it instead"), ja: CatalogEntry::Plain("これはファイルではなくフォルダです。中のファイルを開いてください"), ko: CatalogEntry::Plain("파일이 아니라 폴더입니다. 그 안의 파일을 여세요") })
     "station.refused.file.tooBigToOpen" => Some(LangEntries::{ zh: CatalogEntry::Plain("这个文件太大，无法在这里打开，请到存放它的机器上打开"), zh_tw: CatalogEntry::Plain("這個檔案太大，無法在這裡開啟，請到存放它的機器上開啟"), en: CatalogEntry::Plain("This file is too big to open here; open it on the machine that holds it"), ja: CatalogEntry::Plain("このファイルは大きすぎるため、ここでは開けません。保存されているマシンで開いてください"), ko: CatalogEntry::Plain("이 파일은 너무 커서 여기서 열 수 없습니다. 파일이 있는 기기에서 여세요") })
     "station.refused.git.badEmail" => Some(LangEntries::{ zh: CatalogEntry::Plain("{email} 不是有效的邮箱地址"), zh_tw: CatalogEntry::Plain("{email} 不是有效的電子郵件地址"), en: CatalogEntry::Plain("{email} isn't a valid email address"), ja: CatalogEntry::Plain("{email} は有効なメールアドレスではありません"), ko: CatalogEntry::Plain("{email}은(는) 유효한 이메일 주소가 아닙니다") })
+    "station.refused.git.emailEmpty" => Some(LangEntries::{ zh: CatalogEntry::Plain("Git 邮箱不能为空；请填写后再保存"), zh_tw: CatalogEntry::Plain("Git 電子郵件不能為空；請填寫後再儲存"), en: CatalogEntry::Plain("Git email can't be empty; type an email and save again"), ja: CatalogEntry::Plain("Git のメールアドレスを空にすることはできません。入力して保存し直してください"), ko: CatalogEntry::Plain("Git 이메일은 비워 둘 수 없습니다. 입력한 뒤 다시 저장하세요") })
     _ => catalog_entries_3(key)
   }
 }

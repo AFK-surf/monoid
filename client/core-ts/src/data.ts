@@ -1743,6 +1743,8 @@ export class Data {
       const station = s("station");
       const chat = s("chat");
       const key = `${station}${SEP}${chat}`;
+      // A direct write supersedes this draft's pending edit.
+      this.#soon.delete(key);
       const atSlash = station.indexOf("/");
       const ws = atSlash >= 0 ? station.slice(0, atSlash) : station;
       const db = this.verifiedOf(station);

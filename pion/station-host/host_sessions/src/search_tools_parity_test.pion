@@ -281,7 +281,7 @@ test "parity(search-tools): unreachable peer 60s cooldown, connected/refused byp
         let q = host_mesh::ReplyQueue::new(ids.length())
         for i in 0..<ids.length() {
           asked2 += 1
-          let _ = q.send(host_mesh::PeerReply::{ token: i.to_int64(), result: reply.result, unreached: reply.unreached, stopped: reply.stopped })
+          let _ = q.send(host_mesh::PeerReply::{ token: i.to_int64(), result: reply.result, unreached: reply.unreached, stopped: reply.stopped, stopping: reply.stopping, no_bytes: reply.no_bytes })
         }
         collect_peer_search_replies(ids, q, clock_monotonic_us() / 1000L + 5000L, "did not answer")
       },
@@ -290,11 +290,11 @@ test "parity(search-tools): unreachable peer 60s cooldown, connected/refused byp
       Err(e) => panic("run_reply failed: " + e)
     }
   }
-  let transient_reply = host_mesh::PeerReply::{ token: 0L, result: Err("peer closed mid-request"), unreached: true, stopped: true }
+  let transient_reply = host_mesh::PeerReply::{ token: 0L, result: Err("peer closed mid-request"), unreached: true, stopped: true, stopping: false, no_bytes: false }
   let _ = run_reply(transient_reply)
   let _ = run_reply(transient_reply)
   debug_assert(asked2 == 2, "connected-peer transient failure (stopped=true) must NOT enter cooldown, asked2=" + asked2.to_string())
-  let dial_fail_reply = host_mesh::PeerReply::{ token: 0L, result: Err("dial failed"), unreached: true, stopped: false }
+  let dial_fail_reply = host_mesh::PeerReply::{ token: 0L, result: Err("dial failed"), unreached: true, stopped: false, stopping: false, no_bytes: false }
   let _ = run_reply(dial_fail_reply)
   let skipped = run_reply(dial_fail_reply)
   debug_assert(asked2 == 3, "disconnected dial failure (stopped=false) enters 60s cooldown, asked2=" + asked2.to_string())

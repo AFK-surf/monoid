@@ -297,3 +297,66 @@ fn jc_trim_by(s : String, space : (Int) -> Bool) -> String {
 pub fn js_trim(s : String) -> String {
   jc_trim_by(s, jc_is_space)
 }
+
+fn jc_point_str(cp : Int) -> String {
+  let sb = StringBuilder::new()
+  jc_write_point(sb, cp)
+  sb.to_string()
+}
+
+/// Every Unicode scalar value whose `js_lower` output equals or contains `cp` (at most 3 items), derived directly from
+/// `jc_lower_from`/`jc_lower_to` so SQL prefilters share the exact same single source of truth as `js_lower`.
+pub fn unicode_lower_preimages(cp : Int) -> Array[String] {
+  let cps : Array[Int] = [cp]
+  let add = fn(c : Int) {
+    for x in cps {
+      if x == c { return }
+    }
+    cps.push(c)
+  }
+  if cp == 0x69 || cp == 0x0307 {
+    add(0x0130)
+  }
+  if cp == 0x03C2 || cp == 0x03C3 {
+    add(0x03A3)
+  }
+  for i in 0..<jc_lower_to.length() {
+    if jc_lower_to[i] == cp {
+      add(jc_lower_from[i])
+    }
+  }
+  let out : Array[String] = []
+  for c in cps {
+    out.push(jc_point_str(c))
+  }
+  out
+}
+
+/// Up to 4 distinct non-ASCII character preimage groups across `words` for SQLite `instr` prefiltering.
+pub fn unicode_search_char_groups(words : Array[String]) -> Array[Array[String]] {
+  let seen : Array[Int] = []
+  let groups : Array[Array[String]] = []
+  for w in words {
+    let raw = js_lower(w).to_bytes()
+    let n = raw.length()
+    let mut i = 0
+    while i < n && groups.length() < 4 {
+      let b0 = raw[i].to_int() & 0xFF
+      if b0 < 0x80 {
+        i += 1
+      } else {
+        let (cp, next) = jc_decode_utf8_at(raw, i, n)
+        let mut already = false
+        for s in seen {
+          if s == cp { already = true; break }
+        }
+        if !already {
+          seen.push(cp)
+          groups.push(unicode_lower_preimages(cp))
+        }
+        i = next
+      }
+    }
+  }
+  groups
+}

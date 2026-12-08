@@ -2097,6 +2097,11 @@ export interface PrefsView {
 	 * marks the DHT as risky), or none for on.
 	 */
 	dht?: string;
+	/**
+	 * DSCP value (1 to 63) this device marks its iroh packets with on supported platforms (macOS, Android, Linux),
+	 * or none for off.
+	 */
+	meshDscp?: string;
 	/** Workspace IDs hidden from navigation on this device. Set an entry to null to show it again. */
 	hiddenWorkspaces?: Record<string, boolean>;
 	/**

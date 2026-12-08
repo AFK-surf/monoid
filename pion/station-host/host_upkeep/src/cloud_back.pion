@@ -10,9 +10,9 @@ import "station_sys"
 
 // What a conversation's cloud archive holds brought back to the disk (station/src/replica/cloud-archive.ts `chats`,
 // `transcripts`, `bringBack`): the chat's rows put back in the store, the transcripts and the files sent in it back where
-// they were, each checked against the manifest the receipt names (its SHA-256 too). This host seals nothing and lets
-// nothing go (the Node station does); a station it took over from may have, so whatever reads a chat or a history held
-// in the archive, or shows its conversation again, asks this thread (`cloud_back_ask`), the one with the network.
+// they were, each checked against the manifest the receipt names (its SHA-256 too). Either station may have sealed it and
+// let it go (`cloud_archive.pion`), so whatever reads a chat or a history held in the archive, or shows its conversation
+// again, asks this thread (`cloud_back_ask`), the one with the network.
 
 /// What is asked: the conversations of `threads` (their chats) and of `sessions` (their transcripts and files), or
 /// (`whole`) everything of the conversations of `sessions`.
@@ -102,6 +102,11 @@ fn cloud_archive_kick(now : Int64) -> Unit {
 let CLOUD_ROWS_PAGE : Int = 500
 /// What a manifest may be at most (`MANIFEST_MOST`).
 let CLOUD_MANIFEST_MOST : Int = 33554432
+/// A large object (a chat package, a file sent) read a range at a time: never one answer past the transport's bound or
+/// one request past its deadline, never the whole object held.
+let CLOUD_RANGE_BYTES : Int = 8388608
+/// A chat package's compressed piece decompressed at a time (its output well under `CLOUD_PUSH_MOST`).
+let CLOUD_CHAT_PIECE : Int = 16384
 /// Each zstd push's piece and output bound.
 let CLOUD_PIECE : Int = 1048576
 let CLOUD_PUSH_MOST : Int = 67108864
@@ -307,6 +312,16 @@ pub fn run_cloud_back(
     now: fn() -> Int64 { clock_now_ms(w) },
     send: fn(method : String, url : String, headers : Map[String, String], b : Bytes) -> Result[station_replica::S3HttpResponse, String] {
       s3_send(w, stop, method, url, headers, b)
+    },
+    pace: fn() -> Option[station_replica::S3Pace] {
+      let mbps = station_replica::read_backup_config(read_json(w, data + "/config.json").unwrap_or(base_codec::json_null())).upload_mbps
+      Some(s3_pace(Some(w), stop, upload_pace(), mbps, fn() -> Array[station_replica::RttSample] { upload_rtts() }))
+    },
+    config_held: fn(f : () -> Result[Bool, String]) -> Result[Bool, String] {
+      upkeep_config_lock()
+      let r = f()
+      upkeep_config_unlock()
+      r
     },
     // Serialized on this thread + tracks any active restore in CLOUD_RESTORING.
     restoring: fn(k : String) -> Bool { cloud_is_restoring(k) },
@@ -516,6 +531,7 @@ pub fn cloud_bring_back(
   anchor : String,
   chat : Bool,
   files : Bool,
+  range_bytes~ : Int = CLOUD_RANGE_BYTES,
 ) -> Result[Unit, String] {
   let members = conversation_members(db, anchor)
   let keys : Array[base_codec::Json] = []
@@ -544,33 +560,44 @@ pub fn cloud_bring_back(
   let res = fn() -> Result[Unit, String] {
     let src = cloud_source(origin, db, targets, send, now, anchor)?
     if chat && evicted_threads.length() > 0 {
-      let enc = s3_get(src.client, src.manifest.chat_key)?
       let ctx = station_replica::Sfb1Context::{ ws: src.receipt.ws, origin: src.origin, logical_path: station_replica::cloud_chat_logical(src.receipt.archive_id) }
-      let plain = unzstd_all(station_replica::sfb1_open(src.key, ctx, enc)?)?
-      if crypto::sha256_hex(plain) != src.manifest.chat_sha256 { return Err("the cloud archive's chat is not the one sealed") }
-      let batch : Array[(String, base_codec::Json)] = []
-      for line in plain.to_string().split("\n") {
-        if line == "" { continue }
-        let row = match base_codec::json_parse(line) { Ok(j) => j; Err(e) => return Err("the cloud archive's chat is not JSON lines: " + e) }
-        let table = match base_codec::json_get(row, "t") { Some(base_codec::Json::Str(s)) => s; _ => continue }
-        let r = match base_codec::json_get(row, "r") { Some(v) => v; None => continue }
-        if !station_store::CLOUD_RESTORED_TABLES.contains(table) { continue }
-        let wanted = if table == "turns" {
-          // (every turn of its sessions: one whose history came back first is out of the archive, its turns not yet)
-          match base_codec::json_get(r, "session_key") { Some(base_codec::Json::Str(k)) => members.contains(k); _ => false }
-        } else {
-          match base_codec::json_get(r, "thread") { Some(base_codec::Json::Num(n, _)) => evicted_threads.contains(n.to_int64()); _ => false }
-        }
-        if !wanted { continue }
-        batch.push((table, r))
-        if batch.length() >= CLOUD_ROWS_PAGE {
+      // Read into a scratch file first, a range at a time through SFB1 and zstd, and checked against the manifest
+      // (cloud-archive.ts `#chatBack`): nothing goes into the store from a chat that is not the one sealed, and neither
+      // the package nor its rows are held whole.
+      let dir = data + "/replica"
+      let _ = station_sys::mkdir_p(dir)
+      let real_dir = match station_sys::realpath(dir) { Some(r) => r; None => return Err("cannot make " + dir) }
+      let name = "cloud-chat-back-" + station_sys::random_hex(6).unwrap_or("x") + ".jsonl"
+      let restored = fn() -> Result[Unit, String] {
+        cloud_chat_to(src, ctx, range_bytes, real_dir, name)?
+        let batch : Array[(String, base_codec::Json)] = []
+        let flush = fn() -> Result[Unit, String] {
+          if batch.length() == 0 { return Ok(()) }
           match station_store::cloud_restore_rows(db, evicted_threads, batch) { Ok(_) => (); Err(e) => return Err(e.message) }
           batch.clear()
+          Ok(())
         }
-      }
-      if batch.length() > 0 {
-        match station_store::cloud_restore_rows(db, evicted_threads, batch) { Ok(_) => (); Err(e) => return Err(e.message) }
-      }
+        cloud_lines_of(real_dir + "/" + name, fn(line : String) -> Result[Unit, String] {
+          if line == "" { return Ok(()) }
+          let row = match base_codec::json_parse(line) { Ok(j) => j; Err(e) => return Err("the cloud archive's chat is not JSON lines: " + e) }
+          let table = match base_codec::json_get(row, "t") { Some(base_codec::Json::Str(s)) => s; _ => return Ok(()) }
+          let r = match base_codec::json_get(row, "r") { Some(v) => v; None => return Ok(()) }
+          if !station_store::CLOUD_RESTORED_TABLES.contains(table) { return Ok(()) }
+          let wanted = if table == "turns" {
+            // (every turn of its sessions: one whose history came back first is out of the archive, its turns not yet)
+            match base_codec::json_get(r, "session_key") { Some(base_codec::Json::Str(k)) => members.contains(k); _ => false }
+          } else {
+            match base_codec::json_get(r, "thread") { Some(base_codec::Json::Num(n, _)) => evicted_threads.contains(n.to_int64()); _ => false }
+          }
+          if !wanted { return Ok(()) }
+          batch.push((table, r))
+          if batch.length() >= CLOUD_ROWS_PAGE { flush()? }
+          Ok(())
+        })?
+        flush()
+      }()
+      let _ = station_sys::unlink_under_nofollow(real_dir, name)
+      restored?
       match station_store::cloud_chat_back(db, evicted_threads) { Ok(_) => (); Err(e) => return Err(e.message) }
     }
     if files && evicted_sessions.length() > 0 {
@@ -591,12 +618,8 @@ pub fn cloud_bring_back(
         if !real_ws.starts_with(real_data + "/") { continue }
         let path = real_ws + "/uploads/" + a.name
         if station_sys::lstat_raw(path) is Some(_) { continue }
-        let enc = s3_get(src.client, a.key)?
-        let ctx = station_replica::Sfb1Context::{ ws: src.receipt.ws, origin: src.origin, logical_path: station_replica::cloud_blob_logical(a.sha256) }
-        let bytes = station_replica::sfb1_open(src.key, ctx, enc)?
-        if crypto::sha256_hex(bytes) != a.sha256 { return Err("a file in the cloud archive is not the one sent") }
         let _ = station_sys::mkdir_p(real_ws + "/uploads")
-        if !station_sys::write_file_atomic(path, bytes) { return Err("cannot write " + path) }
+        cloud_blob_back(src, a, range_bytes, real_ws + "/uploads")?
       }
       match station_store::cloud_transcripts_back(db, evicted_sessions) { Ok(_) => (); Err(e) => return Err(e.message) }
     }
@@ -609,6 +632,108 @@ pub fn cloud_bring_back(
   for k in members { let _ = m2.remove(k) }
   CLOUD_RESTORING.unlock()
   res
+}
+
+/// Object `key` of `src` read a range at a time and opened as SFB1 bound to `ctx`, each plain piece given to `take`.
+fn cloud_ranges_opened(src : CloudSource, key : String, ctx : station_replica::Sfb1Context, range_bytes : Int, take : (Bytes) -> Result[Unit, String]) -> Result[Unit, String] {
+  let opener = station_replica::Sfb1StreamOpener::new(src.key, ctx)?
+  station_replica::s3_get_ranges(src.client, key, range_bytes, fn(enc : Bytes) -> Result[Unit, String] {
+    for plain in opener.push(enc)? { take(plain)? }
+    Ok(())
+  })?
+  opener.finish()
+}
+
+struct CloudOffset {
+  mut off : Int64
+}
+
+/// The chat package of `src` decompressed into `<dir>/<name>` as its ranges come, its SHA-256 checked to be the
+/// manifest's (else an error; the caller removes the file).
+fn cloud_chat_to(src : CloudSource, ctx : station_replica::Sfb1Context, range_bytes : Int, dir : String, name : String) -> Result[Unit, String] {
+  let out = match station_sys::create_excl_open_under_nofollow(dir, name) { Ok(h) => h; Err(rc) => return Err("cannot write " + dir + "/" + name + " (" + rc.to_string() + ")") }
+  let dec = match zstd_dec_open() {
+    Ok(d) => d
+    Err(e) => {
+      let _ = station_sys::file_rw_close(out)
+      return Err(e)
+    }
+  }
+  let whole = crypto::Sha256::new()
+  let at = CloudOffset::{ off: 0L }
+  let made = cloud_ranges_opened(src, src.manifest.chat_key, ctx, range_bytes, fn(comp : Bytes) -> Result[Unit, String] {
+    let mut off = 0
+    while off < comp.length() {
+      let step = if comp.length() - off > CLOUD_CHAT_PIECE { CLOUD_CHAT_PIECE } else { comp.length() - off }
+      let (plain, _) = zstd_dec_push(dec, slice_bytes(comp, off, step), CLOUD_PUSH_MOST)?
+      whole.update(plain)
+      match station_sys::file_pwrite(out, at.off, plain) { Ok(_) => (); Err(rc) => return Err("cannot write the chat (" + rc.to_string() + ")") }
+      at.off = at.off + plain.length().to_int64()
+      off = off + step
+    }
+    Ok(())
+  })
+  zstd_close(dec)
+  let closed = station_sys::file_rw_close(out)
+  made?
+  if !closed { return Err("cannot write the chat") }
+  if whole.finalize_hex() != src.manifest.chat_sha256 { return Err("the cloud archive's chat is not the one sealed") }
+  Ok(())
+}
+
+/// A file sent in the chat put back into `<dir>` (its `uploads/`) as its ranges come, written beside as a part, checked
+/// against its SHA-256 and only then put in place.
+fn cloud_blob_back(src : CloudSource, a : station_replica::CloudAttachment, range_bytes : Int, dir : String) -> Result[Unit, String] {
+  let part = ".part-cloud-" + station_sys::random_hex(4).unwrap_or("x") + "-" + a.name
+  let out = match station_sys::create_excl_open_under_nofollow(dir, part) { Ok(h) => h; Err(rc) => return Err("cannot write " + dir + "/" + a.name + " (" + rc.to_string() + ")") }
+  let whole = crypto::Sha256::new()
+  let at = CloudOffset::{ off: 0L }
+  let ctx = station_replica::Sfb1Context::{ ws: src.receipt.ws, origin: src.origin, logical_path: station_replica::cloud_blob_logical(a.sha256) }
+  let made = cloud_ranges_opened(src, a.key, ctx, range_bytes, fn(plain : Bytes) -> Result[Unit, String] {
+    whole.update(plain)
+    match station_sys::file_pwrite(out, at.off, plain) { Ok(_) => (); Err(rc) => return Err("cannot write " + dir + "/" + a.name + " (" + rc.to_string() + ")") }
+    at.off = at.off + plain.length().to_int64()
+    Ok(())
+  })
+  let closed = station_sys::file_rw_close(out)
+  let result = fn() -> Result[Unit, String] {
+    made?
+    if !closed { return Err("cannot write " + dir + "/" + a.name) }
+    if whole.finalize_hex() != a.sha256 { return Err("a file in the cloud archive is not the one sent") }
+    // (on the disk before it is named: a power cut never leaves an empty file taken for brought back)
+    if upkeep_sync((dir + "/" + part).as_cstr()) != 0 { return Err("cannot sync " + dir + "/" + a.name) }
+    if !station_sys::rename(dir + "/" + part, dir + "/" + a.name) { return Err("cannot put " + dir + "/" + a.name + " in place") }
+    Ok(())
+  }()
+  if result.is_err() { let _ = station_sys::unlink_under_nofollow(dir, part) }
+  result
+}
+
+/// Each line of file `path` given to `take`, read a megabyte at a time.
+fn cloud_lines_of(path : String, take : (String) -> Result[Unit, String]) -> Result[Unit, String] {
+  let f = match station_sys::file_open_ro(path) { Ok(x) => x; Err(rc) => return Err("cannot read " + path + " (" + rc.to_string() + ")") }
+  let result = fn() -> Result[Unit, String] {
+    let mut rest = Bytes::new(0)
+    let mut off = 0L
+    while true {
+      let piece = match f.pread(off, 1048576L) { Ok(p) => p; Err(rc) => return Err("cannot read " + path + " (" + rc.to_string() + ")") }
+      if piece.length() == 0 { break }
+      off = off + piece.length().to_int64()
+      let buf = if rest.length() == 0 { piece } else { bytes_concat([rest, piece], rest.length() + piece.length()) }
+      let mut start = 0
+      for i in 0..<buf.length() {
+        if (buf[i].to_int() & 255) == 10 {
+          take(slice_bytes(buf, start, i - start).to_string())?
+          start = i + 1
+        }
+      }
+      rest = slice_bytes(buf, start, buf.length() - start)
+    }
+    if rest.length() > 0 { take(rest.to_string())? }
+    Ok(())
+  }()
+  let _ = f.close()
+  result
 }
 
 /// A transcript put back where it was, piece by piece as the manifest names them, each checked; one there already
@@ -653,6 +778,11 @@ fn cloud_file_back(src : CloudSource, real_data : String, t : station_replica::C
   if err != "" {
     let _ = station_sys::unlink_under_nofollow(real_data, part_rel)
     return Err(err)
+  }
+  // (on the disk before it is named: a power cut never leaves an empty file taken for brought back)
+  if upkeep_sync((real_data + "/" + part_rel).as_cstr()) != 0 {
+    let _ = station_sys::unlink_under_nofollow(real_data, part_rel)
+    return Err("cannot sync " + path)
   }
   if !station_sys::rename(real_data + "/" + part_rel, path) { return Err("cannot put " + path + " in place") }
   Ok(())

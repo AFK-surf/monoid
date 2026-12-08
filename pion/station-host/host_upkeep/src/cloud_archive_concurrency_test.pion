@@ -124,6 +124,8 @@ test "parity(cloud-archive): CancelToken aborts upkeep immediately, on_evicted n
     backup: fn() -> station_replica::NormalizedBackupConfig { ca_backup_cfg(true, true, 15, "kept") },
     now: fn() -> Int64 { rig.now_ref[0] },
     send: rig.bucket.send("kept"),
+    pace: fn() -> Option[station_replica::S3Pace] { None },
+    config_held: fn(f : () -> Result[Bool, String]) -> Result[Bool, String] { f() },
     restoring: fn(_ : String) -> Bool { false },
     profiles: fn() -> Array[(String, String)] { [("cc", rig.home_dir)] },
     locate_fn: fn(sources : Array[locate::Source], places : Array[String]) -> Result[Array[(String, String)], String] {

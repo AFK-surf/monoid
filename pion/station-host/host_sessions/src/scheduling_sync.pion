@@ -203,7 +203,7 @@ fn Remoting::sched_sync(self : Remoting, only : Option[String]) -> Unit {
         let _ = plane.ask_to(Some(ws),peer,sched_request(ws,local),None,self.pending(fn(answer : Result[host_mesh::PeerAnswer,String]) -> Unit {
           let said = match answer { Ok(a) => a.json(); Err(e) => { self.sched.failed(key,remote_now(),why=e); return } }
           match sched_take_answer(self.db,self.sched,ws,key,local,said,remote_now()) {
-            Err(e) => io_eprintln(self.w,"scheduling: " + peer + ": " + e)
+            Err(e) => io_eprintln(self.world(),"scheduling: " + peer + ": " + e)
             Ok((now,changed,again)) => {
               if changed { sched_policy_told(self.events,ws,now); self.sched_stands(ws,now) }
               if changed || again { self.sched_sync(Some(ws)) }

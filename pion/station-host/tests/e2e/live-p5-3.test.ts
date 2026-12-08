@@ -909,7 +909,16 @@ test("a sandbox's task through the program's own bridge, skill_read and skill.re
     // ── a sandbox: listed, its task's directory copied there, run there by the far side's own Node, what it brings
     // back here; the station's side of the bridge being this program (`<…>/sandbox-bridge.mjs host '<json>'`) ──
     const listed = JSON.parse((await tool(door, "t1", "station_list")).text);
-    assert.ok(listed.stations.some((s: any) => s.id === "sandbox:box" && s.kind === "sandbox"), JSON.stringify(listed));
+    const box = listed.stations.find((s: any) => s.id === "sandbox:box" && s.kind === "sandbox");
+    assert.ok(box, JSON.stringify(listed));
+    // (asked for alone, by its name in any case or its id: the same, with no load)
+    for (const station of ["box", "BOX", "sandbox:box"]) {
+      const alone = await tool(door, "t1", "station_list", { station });
+      assert.equal(alone.error, false, alone.text);
+      assert.deepEqual(JSON.parse(alone.text), box);
+    }
+    assert.equal("load" in box, false);
+    assert.equal((await tool(door, "t1", "station_list", { station: "nowhere" })).text, "no station nowhere in this chat's workspace");
     const src = join(work, "src");
     mkdirSync(src);
     writeFileSync(join(src, "a.txt"), "from here\n");

@@ -251,7 +251,11 @@ fn ClientCore::evaluate_chat_subchats_topic(self : ClientCore, id : Int64, topic
       None => ()
     }
   }
-  let local_hits = store::find_said_in_threads(self.db, targets, words)
+  let local_hits = store::find_said_in_threads(
+    self.db, targets, words,
+    post_filter=unicode_terms_filter(words),
+    char_groups=views::unicode_search_char_groups(words),
+  )
   let trimmed = present::js_trim(q)
   let searches : Array[protocol::Topic] = []
   for at in stations { searches.push(subchats_search_topic(at, trimmed)) }

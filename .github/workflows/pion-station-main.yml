@@ -557,12 +557,13 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # Non-blackbox E2E shards: 34 files (76 passes) balanced across 4 shards for Node's alphabetical
+          # Non-blackbox E2E shards: 43 files (96 passes) balanced across 4 shards for Node's alphabetical
           # `--test-concurrency=3` scheduler (4-vCPU runner) so no shard sits near the 3m cap.
           - shard: faults-0
-            pass: 25
+            pass: 28
             files: >-
-              pion/station-host/tests/e2e/comma-relay.test.ts pion/station-host/tests/e2e/scheduling-policy-stations.test.ts
+              pion/station-host/tests/e2e/comma-relay.test.ts pion/station-host/tests/e2e/peer-pool-live.test.ts
+              pion/station-host/tests/e2e/scheduling-policy-stations.test.ts
               pion/station-host/tests/e2e/whole-move.test.ts pion/station-host/tests/e2e/xshare-workspaces.test.ts
           - shard: faults-1
             pass: 22
@@ -585,25 +586,27 @@ jobs:
               pion/station-host/tests/e2e/hub-streams.test.ts station/test/mb-fault-lock-and-mesh.test.ts
               station/test/mb-fault-net-and-backpressure.test.ts
           - shard: moves-1
-            pass: 16
+            pass: 23
             files: >-
               pion/station-host/tests/e2e/cmft-dispatch.test.ts pion/station-host/tests/e2e/cmft-v2-lifecycle.test.ts
               pion/station-host/tests/e2e/connect-peer-platform.test.ts pion/station-host/tests/e2e/copies-handoff.test.ts
+              pion/station-host/tests/e2e/dirsync-remote-task.test.ts pion/station-host/tests/e2e/dirsync-legacy-v1.test.ts
               pion/station-host/tests/e2e/fault-replica-retire-faults.test.ts pion/station-host/tests/e2e/member-parity-final.test.ts
               pion/station-host/tests/e2e/multi-account-live.test.ts pion/station-host/tests/e2e/multi-workspace-agents-live.test.ts
               pion/station-host/tests/e2e/plugins-install-sched.test.ts pion/station-host/tests/e2e/ways-told.test.ts
+              pion/station-host/tests/e2e/xshare-caller-transport.test.ts
           # Black-box HTTP shards: sorted lexicographically (C order), split by idx % 2.
           # Recompute suites/pass by counting top-level test() per file or running all shards locally.
           - shard: blackbox-0
             mode: blackbox
             blackbox_shard: "0/2"
-            suites: 64
-            pass: 83
+            suites: 65
+            pass: 92
           - shard: blackbox-1
             mode: blackbox
             blackbox_shard: "1/2"
             suites: 64
-            pass: 83
+            pass: 76
     name: station-host-e2e (${{ matrix.shard }})
     steps:
       - name: Record job start time
@@ -698,8 +701,11 @@ jobs:
             if [ "$NEED_RESCUE" = "true" ]; then
               rescue_bin="$(node scripts/native.ts path rescue linux-x64)/stillfail-rescue"
             fi
+            reader_bin="$RUNNER_TEMP/stillfail-pion"
+            ln -sf "$host_bin" "$reader_bin"
             # shellcheck disable=SC2086 # (the shard's files, one word each)
             if ! STILLFAIL_MB_STATION_BIN="$host_bin" \
+              STILLFAIL_PION_READER="$reader_bin" \
               STILLFAIL_RUNNER="$(node scripts/native.ts path runner linux-x64)/stillfail-runner" \
               STILLFAIL_MESH_NATIVE="$(node scripts/native.ts path mesh linux-x64)/mesh.node" \
               STILLFAIL_RESCUE_BIN="$rescue_bin" \
@@ -714,6 +720,9 @@ jobs:
           if [ -n "${FILES:-}" ]; then
             grep -Fx '# fail 0' "$RUNNER_TEMP/e2e.tap"
             grep -Fx "# pass $PASS" "$RUNNER_TEMP/e2e.tap"
+            if [ "${{ matrix.shard }}" = "faults-0" ]; then
+              grep -Fx '# skipped 0' "$RUNNER_TEMP/e2e.tap"
+            fi
           fi
           if [ "${MODE:-}" = "blackbox" ]; then
             grep -Fq "Summary: $PASS passed, 0 failed, 0 skipped across $SUITES suite(s) " "$RUNNER_TEMP/blackbox.log"

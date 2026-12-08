@@ -1999,7 +1999,7 @@ test "s3 pace enforces per-64KiB slice waits, LEDBAT RTT backoff, and cancel abo
       Ok(S3HttpResponse::{ status: 200, headers: Map::new(), body: Bytes::new(0) })
     },
     pace=Some(S3Pace::{
-      pace: pace,
+      take_wait: fn(n : Int, c : Double, at : Double, r : Array[RttSample]) -> Double { pace.take_wait_ms(n, c, at, r) },
       rate: fn() -> Double { 1000000.0 },
       now_ms: fn() -> Double { 0.0 },
       rtts: fn() -> Array[RttSample] { [] },
@@ -2029,7 +2029,7 @@ test "s3 pace enforces per-64KiB slice waits, LEDBAT RTT backoff, and cancel abo
         Ok(S3HttpResponse::{ status: 200, headers: Map::new(), body: Bytes::new(0) })
       },
       pace=Some(S3Pace::{
-        pace: p,
+        take_wait: fn(n : Int, c : Double, at : Double, r : Array[RttSample]) -> Double { p.take_wait_ms(n, c, at, r) },
         rate: fn() -> Double { 1000000.0 },
         now_ms: fn() -> Double { clock },
         rtts: fn() -> Array[RttSample] { [RttSample::{ key: "peer1", ms: spike_rtt }] },
@@ -2051,6 +2051,7 @@ test "s3 pace enforces per-64KiB slice waits, LEDBAT RTT backoff, and cancel abo
 
   // 3. Cancellation during pacing aborts immediately with Offline and sends 0 HTTP requests.
   let mut http_calls = 0
+  let cancel_pace = Pace::new()
   let c3 = S3Client::new(
     target,
     fn() -> Int64 { 0L },
@@ -2059,7 +2060,7 @@ test "s3 pace enforces per-64KiB slice waits, LEDBAT RTT backoff, and cancel abo
       Ok(S3HttpResponse::{ status: 200, headers: Map::new(), body: Bytes::new(0) })
     },
     pace=Some(S3Pace::{
-      pace: Pace::new(),
+      take_wait: fn(n : Int, c : Double, at : Double, r : Array[RttSample]) -> Double { cancel_pace.take_wait_ms(n, c, at, r) },
       rate: fn() -> Double { 1000000.0 },
       now_ms: fn() -> Double { 0.0 },
       rtts: fn() -> Array[RttSample] { [] },
