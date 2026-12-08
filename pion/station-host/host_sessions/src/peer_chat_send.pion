@@ -52,7 +52,7 @@ fn send_peer_file(plane : host_mesh::PlaneInbox, target : PeerChatTarget, sender
     }
     _ => (base_codec::json_obj(ask),None)
   }
-  let sent = plane.ask_file(Some(ws.unwrap_or(target.workspace)),target.station,asked,file)
+  let sent = plane.ask_file(Some(ws.unwrap_or(target.as_ws)),target.station,asked,file)
   match sent.result {
     Ok(answer) if station_common::json_strict_int64_field(answer.json(),"bytes")==Some(size) => ()
     Ok(_) => return Err("the file did not all come: "+given)

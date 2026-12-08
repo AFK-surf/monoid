@@ -340,6 +340,7 @@ struct Exchange {
   mut outside_as : String
   mut outside_chat : String
   mut outside_put_to : String
+  mut outside_msg_to : String
   // True only for outbound `xshare.changed { gone: true }` removal notices permitted via `Reaches.owed`.
   mut outside_owed : Bool
   // True when replying with an `Ok(...)` payload for an outside request (cut in Reply/ReplyBody on revoke; errors still finish).
@@ -447,7 +448,7 @@ fn exchange_for(peer : String, ws : String, head : Bytes, body : Option[Bytes], 
     priority:if answer.is_some() { Some(false) } else { None },background:false,
     deadline:deadline,peer:peer,workspace:ws,method:"",head:head,body:body,listed:listed,answer:answer,connection:connection,stream:-1L,stage:stage,call_id:0L,
     read_call_id:0L,write_call_id:0L,write_done:false,source_err:"",
-    cancel:host_runtime::CancelToken::new(),cancel_reason:"",spool_gate:None,spool_watch:0L,frame:Frame::new(),source:None,source_at:0L,allow_lock_off:false,allow_moved_offered:false,allow_rig:false,bootstrap_peer:false,outsider:false,outside:false,outside_as:"",outside_chat:"",outside_put_to:"",outside_owed:false,outside_reply_ok:false,req_cancelled:None,
+    cancel:host_runtime::CancelToken::new(),cancel_reason:"",spool_gate:None,spool_watch:0L,frame:Frame::new(),source:None,source_at:0L,allow_lock_off:false,allow_moved_offered:false,allow_rig:false,bootstrap_peer:false,outsider:false,outside:false,outside_as:"",outside_chat:"",outside_put_to:"",outside_msg_to:"",outside_owed:false,outside_reply_ok:false,req_cancelled:None,
   }
 }
 

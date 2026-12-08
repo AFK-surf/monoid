@@ -602,7 +602,7 @@ fn Plane::spool_decide(self : Plane, q : Exchange, secs : Int64) -> Option[Strin
   // (and a station of another workspace's file is written only where this station reaches it in the workspace it names:
   // a guest of a share, a host answering a session here; never one of any station that only asks)
   let outside_caller = station_common::json_str_field(env.request, "as").unwrap_or("")
-  if outside && !self.inbox.reach.has(q.peer, outside_caller) { return Some("this station shares no chat with your workspace") }
+  if outside && !outside_can_spool(self.inbox.reach, q.peer, env) { return Some("this station shares no chat with your workspace") }
   q.outside = outside
   if outside { q.outside_as = outside_caller }
   if !outside && eligible(self.client.store, env.workspace, q.peer, secs).is_none() {
