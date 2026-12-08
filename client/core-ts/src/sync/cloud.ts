@@ -3060,22 +3060,26 @@ function extractAccountHubEntries(me: unknown | null | undefined): Map<string, {
   return out;
 }
 
-/// Whether an account's `/v1/me` update changes its effective Cloud Hub grant (role change on any Hub-enabled
-/// workspace including non-routed shared workspaces, workspace removal, Hub URL/token change, or adding a
-/// viewer/admin/owner workspace that alters account-level `readOnly` or `admin_workspaces`).
+/// Whether an account's `/v1/me` update changes the effective Cloud Hub grant for any previously known
+/// Hub-enabled workspace (role/URL/token change on an existing workspace including non-routed shared workspaces,
+/// workspace removal, or flipping account-level `readOnly` by adding the first viewer workspace). Adding a new
+/// workspace that leaves existing workspaces' permissions and account-level `readOnly` unchanged keeps live links
+/// online until a wider grant is fetched for the new workspace.
 function accountHubAuthChanged(prevMe: unknown | null | undefined, nextMe: unknown | null): boolean {
   if (prevMe === undefined) return false;
   const prev = extractAccountHubEntries(prevMe);
   const next = extractAccountHubEntries(nextMe);
+  let prevReadOnly = false;
+  let nextReadOnly = false;
   for (const [id, before] of prev) {
+    if (before.role === "viewer") prevReadOnly = true;
     const after = next.get(id);
     if (after === undefined || after.url !== before.url || after.role !== before.role || after.token !== before.token) {
       return true;
     }
   }
-  for (const [id, after] of next) {
-    if (prev.has(id)) continue;
-    if (after.role === "viewer" || after.role === "admin" || after.role === "owner") return true;
+  for (const after of next.values()) {
+    if (after.role === "viewer") nextReadOnly = true;
   }
-  return false;
+  return prevReadOnly !== nextReadOnly;
 }

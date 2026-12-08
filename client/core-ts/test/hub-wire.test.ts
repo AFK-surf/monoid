@@ -2586,3 +2586,83 @@ test("secondary account role change on non-routed shared workspace via Cloud /v1
   assert.equal(delB.failure.code, "hub_down");
   assert.equal(adminCallsB, 0, "acc-b must not send admin RPC on stale pre-downgrade handshake");
 });
+
+test("adding a second viewer workspace preserves an already read-only Hub link, while adding the first viewer workspace retires a writable link", async (t) => {
+  for (const startRole of ["viewer", "owner"] as const) {
+    let hellos = 0;
+    let reads = 0;
+    class ExpandHost extends FakeHost {
+      websocketDuplex() {
+        return Effect.gen({ self: this }, function* () {
+          const inbox = yield* Queue.unbounded<WsFrame | null>();
+          const say = (value: object) => Queue.offerUnsafe(inbox, JSON.stringify(value));
+          say({ type: "challenge", nonce: "n-exp" });
+          return {
+            take: Queue.take(inbox),
+            send: (raw: WsFrame) => Effect.sync(() => {
+              if (typeof raw !== "string") return;
+              const frame = JSON.parse(raw);
+              if (frame.type === "hello") {
+                hellos++;
+                say({ type: "welcome", caps: ["streams-v1", "connectors"] });
+              } else if (frame.type === "client.stations") {
+                say({ type: "client.stations.ok", id: frame.id, workspace: frame.workspace, stations: [] });
+              } else if (frame.type === "connect.list") {
+                reads++;
+                say({ type: "connect.list.ok", id: frame.id, connects: [] });
+              }
+            }),
+          };
+        });
+      }
+    }
+    const host = new ExpandHost();
+    const exp = Math.floor(host.nowMs() / 1000) + 3600;
+    host.store(STORAGE_KEY, [storedAccount("acct", "lin@example.com", "", "access", "refresh", exp)]);
+    let workspaces = [{ id: "ws-x", name: "X", role: startRole, hub_url: URL }];
+    let tokenAvailable = true;
+    const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");
+    host.onFetch((req) => {
+      const path = new globalThis.URL(req.url).pathname;
+      if (path === "/v1/me") return jsonResponse(200, { workspaces, invitations: [] });
+      if (path === "/v1/hub/token") {
+        if (!tokenAvailable) return jsonResponse(503, { error: "unavailable" });
+        const ws = workspaces.map((w) => w.id);
+        const ro = workspaces.some((w) => w.role === "viewer");
+        const token = `${encode({ alg: "ML-DSA-87" })}.${encode({
+          role: "client", account: "acct", workspaces: ws, readOnly: ro, admin_workspaces: ro ? [] : ws, exp,
+        })}.sig`;
+        return jsonResponse(200, { token, expires_at: exp, workspaces: ws, hub_url: URL });
+      }
+      const w = workspaces.find((item) => path === `/v1/workspaces/${item.id}`);
+      return jsonResponse(200, w ? { ...w, stations: [], members: [], rev: 1 } : { stations: [] });
+    });
+
+    const core = await Core.create(host, { clock: host.time.clock });
+    t.after(() => core.close());
+    await host.time.pass(200, 10);
+    const wire = core.inner.stations.requests.wire;
+    assert.ok(wire instanceof HubStationWire);
+    await Effect.runPromise(wire.connector("ws-x", "connect.list"));
+    assert.equal(wire.hubStatus("ws-x")?.online, true);
+    const hellosBefore = hellos;
+    const readsBefore = reads;
+
+    tokenAvailable = false;
+    workspaces = [...workspaces, { id: "ws-y", name: "Y", role: "viewer", hub_url: URL }];
+    host.socketSend("/v1/events", JSON.stringify({ type: "workspaces" }));
+    await host.time.pass(200, 10);
+
+    const res = await Effect.runPromise(Effect.result(wire.connector("ws-x", "connect.list")));
+    if (startRole === "viewer") {
+      assert.equal(wire.hubStatus("ws-x")?.online, true, "second viewer workspace must preserve already read-only Hub link");
+      assert.equal(res._tag, "Success");
+      assert.equal(hellos, hellosBefore);
+      assert.equal(reads, readsBefore + 1);
+    } else {
+      assert.equal(wire.hubStatus("ws-x")?.online, false, "first viewer workspace must retire writable Hub link");
+      assert.equal(res._tag, "Failure");
+      assert.equal(res.failure.code, "hub_down");
+    }
+  }
+});
