@@ -316,6 +316,22 @@ function profileStampsDifferNearNow(a: readonly number[] | null | undefined, b: 
   return false;
 }
 
+function profileStampsExactEqual(
+  a: readonly (readonly number[] | null)[] | null,
+  b: readonly (readonly number[] | null)[] | null,
+): boolean {
+  if (a === b) return true;
+  if (a === null || b === null || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    const x = a[i];
+    const y = b[i];
+    if (x === y) continue;
+    if (!x || !y || x.length !== y.length) return false;
+    for (let j = 0; j < x.length; j++) if (x[j] !== y[j]) return false;
+  }
+  return true;
+}
+
 function profilesStampsDifferNearNow(
   a: readonly (readonly number[] | null)[] | null,
   b: readonly (readonly number[] | null)[] | null,
@@ -1893,6 +1909,17 @@ export class Events {
           fullClients.push(c);
         }
       }
+      // When a device has both full-overview and overview-patch streams and raw profile reset stamps drifted on an
+      // otherwise non-profiles update, include `profiles` in the patch too so every stream on this device stays on one
+      // identical baseline without breaking opted-in streams' `overview-patch` delivery.
+      const patchChangedKeys =
+        fullClients.length > 0 &&
+        canPatch &&
+        item.prevMemo !== undefined &&
+        !item.changedKeys!.includes("profiles") &&
+        !profileStampsExactEqual(item.prevMemo.profileStamps, item.nextMemo.profileStamps)
+          ? [...item.changedKeys!, "profiles"]
+          : item.changedKeys;
       pushed++;
       let devicePatched = false;
       let sentPartialProfiles = false;
@@ -1900,10 +1927,10 @@ export class Events {
       const emittedPatchJsons = new Set<string>();
       const queuePatch = (clients: Client[], allowProfilePatch: boolean) => {
         if (clients.length === 0) return;
-        const patchJson = serializeOverviewPatch(item.value, item.prevMemo!, item.nextMemo, item.changedKeys!, cache, allowProfilePatch, roundNow);
+        const patchJson = serializeOverviewPatch(item.value, item.prevMemo!, item.nextMemo, patchChangedKeys!, cache, allowProfilePatch, roundNow);
         if (patchJson !== null) {
           if (allowProfilePatch && patchJson.includes('"profilesPatch":')) sentPartialProfiles = true;
-          else if (item.changedKeys!.includes("profiles")) sentFullProfiles = true;
+          else if (patchChangedKeys!.includes("profiles")) sentFullProfiles = true;
           let group = patchGroups.get(patchJson);
           if (group === undefined) patchGroups.set(patchJson, (group = []));
           group.push({ ok: item.ok, clients });
@@ -1917,7 +1944,7 @@ export class Events {
         }
       };
       // Keep one consistent per-device profile baseline: only use partial `profilesPatch` when every stream on this
-      // device receives it (mixed `profilePatch=1` + legacy/full streams on one device share full `set.profiles`).
+      // device receives it (mixed `profilePatch=1` + `profilePatch=0`/full streams on one device share full `set.profiles`).
       const allowDeviceProfilePatch = plainPatchClients.length === 0 && fullClients.length === 0;
       queuePatch(profilePatchClients, allowDeviceProfilePatch);
       queuePatch(plainPatchClients, false);

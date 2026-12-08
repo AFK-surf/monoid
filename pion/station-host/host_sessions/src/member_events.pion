@@ -388,11 +388,13 @@ fn MemberEvents::followed(self : MemberEvents) -> Bool { self.clients.length() >
 // device, language and role however many streams it has.
 fn MemberEvents::tell_member_overviews(self : MemberEvents, of : (host_mesh::Viewer) -> Option[String], now~ : Option[Int64] = None) -> Unit {
   let made : Map[String,Option[String]] = Map::new()
+  let key_needs_full : Map[String, Bool] = Map::new()
   let key_has_non_profile_patch : Map[String, Bool] = Map::new()
   for token in self.clients.keys() {
     let c = self.clients[token]
     let key = overview_key(c.ask.viewer,c.lang)
     if !made.contains(key) { made.set(key,of(c.ask.viewer)) }
+    if !c.overview_patch { key_needs_full.set(key, true) }
     if !c.overview_patch || !c.profile_patch { key_has_non_profile_patch.set(key, true) }
   }
   let next_baseline : Map[String, String] = Map::new()
@@ -403,8 +405,9 @@ fn MemberEvents::tell_member_overviews(self : MemberEvents, of : (host_mesh::Vie
       Some(payload) => match self.told_overviews.get(key) {
         Some(before) if overviews_comparable_equal(before, payload, now=now) => ()
         Some(before) if c.overview_patch => {
+          let has_full = key_needs_full.get(key).unwrap_or(false)
           let allow_profile_patch = c.profile_patch && !key_has_non_profile_patch.get(key).unwrap_or(false)
-          match compute_overview_patch(before, payload, profile_patch=allow_profile_patch, now=now) {
+          match compute_overview_patch(before, payload, profile_patch=allow_profile_patch, now=now, sync_raw_profiles=has_full) {
             Some(patch_json) => {
               let frame = project_sse_piece(c.compat, "event: overview-patch\ndata: " + patch_json + "\n\n")
               let _ = c.ask.more(frame, false)

@@ -3523,3 +3523,60 @@ test("mixed profilePatch=1 and profilePatch=0 streams on the same device share o
     await s0.close();
   }
 });
+
+test("mixed full-overview and overviewPatch streams on the same device sync profiles in patch so applied p1.resetsAt matches server", async () => {
+  const time = testClock();
+  const targetT = 1_800_000_600_000;
+  await time.adjust(targetT - 300_000); // t - 5m
+  const { events } = setup(time.clock);
+  const state: any = {
+    modelMakers: ["claude"],
+    profiles: [
+      {
+        id: "p1",
+        runtime: "claude",
+        quota: { state: "ok", checkedAt: targetT - 300_000, windows: [{ label: "5 小时", usedPercent: 100, resetsAt: targetT - 410 }] },
+      },
+    ],
+  };
+  events.follow({ overview: async () => structuredClone(state) });
+  const sameViewer = { ...viewer("a@x"), device: "d-full-and-patch" };
+  const fullStream = reader((await events.open(sameViewer, "zh", false, [], [], null, false, [], false, null, false)).body as AsyncIterable<Buffer>);
+  const patchStream = reader((await events.open(sameViewer, "zh", false, [], [], null, false, [], false, null, true, { profilePatch: true })).body as AsyncIterable<Buffer>);
+  const applyFrames = (got: readonly { event?: string; data?: any }[]) => {
+    let cur: any = null;
+    for (const f of got) {
+      if (f.event === "overview") cur = structuredClone(f.data);
+      else if (f.event === "overview-patch" && cur) {
+        if (f.data.set) Object.assign(cur, f.data.set);
+        if (f.data.del) for (const k of f.data.del) delete cur[k];
+        if (f.data.profilesPatch?.set && Array.isArray(cur.profiles)) {
+          const byId = new Map(f.data.profilesPatch.set.map((p: any) => [p.id, p]));
+          cur.profiles = cur.profiles.map((p: any) => byId.get(p.id) ?? p);
+        }
+      }
+    }
+    return cur;
+  };
+  try {
+    events.overviewChanged();
+    await settle();
+
+    // At t - 2m: p1 jitters to t + 504 while only modelMakers changes.
+    await time.adjust(180_000);
+    state.modelMakers = ["claude", "codex"];
+    state.profiles[0].quota.windows[0].resetsAt = targetT + 504;
+    events.overviewChanged();
+    await settle();
+
+    // At t: refresh without further change; both streams' applied p1.resetsAt MUST equal server (t + 504).
+    await time.adjust(120_000);
+    events.overviewChanged();
+    await settle();
+    assert.equal(applyFrames(fullStream.got).profiles[0].quota.windows[0].resetsAt, targetT + 504);
+    assert.equal(applyFrames(patchStream.got).profiles[0].quota.windows[0].resetsAt, targetT + 504);
+  } finally {
+    await fullStream.close();
+    await patchStream.close();
+  }
+});

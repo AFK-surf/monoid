@@ -606,7 +606,9 @@ fn apply_overview_patch_json(before_json : String, patch_json : String) -> Optio
 }
 
 /// Computes an `overview-patch` (`{ set, del, profilesPatch }`) diff between two JSON overview objects.
-fn compute_overview_patch(before_json : String, after_json : String, profile_patch~ : Bool = false, now~ : Option[Int64] = None) -> Option[String] {
+/// When `sync_raw_profiles=true` (a mixed full-overview + patch device key), exact raw `profiles` differences are
+/// included in `set.profiles` so patch streams stay on the exact same baseline as coexisting full-overview streams.
+fn compute_overview_patch(before_json : String, after_json : String, profile_patch~ : Bool = false, now~ : Option[Int64] = None, sync_raw_profiles~ : Bool = false) -> Option[String] {
   let b = match base_codec::json_parse(before_json) { Ok(Obj(fs)) => fs; _ => return None }
   let a = match base_codec::json_parse(after_json) { Ok(Obj(fs)) => fs; _ => return None }
   let b_map : Map[String, String] = Map::new()
@@ -614,7 +616,10 @@ fn compute_overview_patch(before_json : String, after_json : String, profile_pat
   for kv in b {
     if kv.0 == "profiles" {
       b_profiles = Some(kv.1)
-      b_map.set(kv.0, base_codec::json_stringify(normalize_profiles_comparable(kv.1, now=now)))
+      b_map.set(
+        kv.0,
+        if sync_raw_profiles { base_codec::json_stringify(kv.1) } else { base_codec::json_stringify(normalize_profiles_comparable(kv.1, now=now)) },
+      )
     } else {
       b_map.set(kv.0, base_codec::json_stringify(kv.1))
     }
@@ -625,8 +630,11 @@ fn compute_overview_patch(before_json : String, after_json : String, profile_pat
   for kv in a {
     a_keys.set(kv.0, true)
     if kv.0 == "profiles" {
-      let norm_after = normalize_profiles_comparable(kv.1, now=now)
-      let serialized = base_codec::json_stringify(norm_after)
+      let serialized = if sync_raw_profiles {
+        base_codec::json_stringify(kv.1)
+      } else {
+        base_codec::json_stringify(normalize_profiles_comparable(kv.1, now=now))
+      }
       match b_map.get("profiles") {
         Some(prev) if prev == serialized => ()
         _ => {

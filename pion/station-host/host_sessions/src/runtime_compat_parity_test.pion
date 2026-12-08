@@ -735,5 +735,41 @@ test "parity(profilePatch): checkedAt-only changes suppressed, profilePatch=1 se
       _ => panic("expected bounce-back correction frame for both mixed streams at t")
     }
   }
+
+  // 8) Mixed full-overview (!overviewPatch) and overviewPatch=1 streams on the SAME viewer/device key:
+  //    at t-2m when p1 jitters to t+504 and only modelMakers changes, full stream gets `overview` and patch stream gets
+  //    `overview-patch` syncing `profiles` with 1800000600504 so both match server at t.
+  let inbox_fp = host_mesh::PlaneInbox::new()
+  let ev_fp = open_member_events("", db, None)
+  let ask_fp_full = host_mesh::MemberAsk::new(viewer, "GET", "/events?noping=1", "{}", "", 41L, inbox_fp)
+  let ask_fp_patch = host_mesh::MemberAsk::new(viewer, "GET", "/events?noping=1&overviewPatch=1&profilePatch=1", "{}", "", 42L, inbox_fp)
+  ev_fp.open(ask_fp_full, fn(_v : host_mesh::Viewer) -> Option[String] { None })
+  ev_fp.open(ask_fp_patch, fn(_v : host_mesh::Viewer) -> Option[String] { None })
+  let _ = inbox_fp.input.try_recv()
+  let _ = inbox_fp.input.try_recv()
+  let fp_base = "{\"modelMakers\":[\"claude\"],\"profiles\":[{\"id\":\"p1\",\"runtime\":\"claude\",\"quota\":{\"state\":\"ok\",\"checkedAt\":1800000300000,\"windows\":[{\"usedPercent\":100,\"resetsAt\":1800000599590}]}}]}"
+  let fp_next = "{\"modelMakers\":[\"claude\",\"codex\"],\"profiles\":[{\"id\":\"p1\",\"runtime\":\"claude\",\"quota\":{\"state\":\"ok\",\"checkedAt\":1800000480000,\"windows\":[{\"usedPercent\":100,\"resetsAt\":1800000600504}]}}]}"
+  ev_fp.tell_member_overviews(fn(_v : host_mesh::Viewer) -> Option[String] { Some(fp_base) }, now=Some(1800000300000L))
+  let _ = inbox_fp.input.try_recv()
+  let _ = inbox_fp.input.try_recv()
+  ev_fp.tell_member_overviews(fn(_v : host_mesh::Viewer) -> Option[String] { Some(fp_next) }, now=Some(1800000480000L))
+  let mut saw_full = false
+  let mut saw_patch = false
+  for _ in 0..<2 {
+    match inbox_fp.input.try_recv() {
+      Ok(Some(More(tok, text, _))) => {
+        debug_assert(text.contains("1800000600504"), "mixed full+patch frame carries 1800000600504: " + text)
+        if tok == 41L {
+          debug_assert(text.contains("event: overview\n"), "legacy stream stays event: overview")
+          saw_full = true
+        } else if tok == 42L {
+          debug_assert(text.contains("event: overview-patch\n"), "patch stream stays event: overview-patch")
+          saw_patch = true
+        }
+      }
+      _ => panic("expected frames for both mixed full and patch streams")
+    }
+  }
+  debug_assert(saw_full && saw_patch, "both full and patch streams delivered")
   db.close()
 }
