@@ -113,6 +113,17 @@ test "prefs.set: groundTint, glass and the screen's bitrate, 4:4:4 and gamepad m
   ps_must(ps_field(ps_ok(ol, "{\"openLinks\":null}"), "openLinks") == "absent", "openLinks null")
   ps_must(ps_err(empty, "{\"openLinks\":\"browser\"}") == "invalid:openLinks", "openLinks invalid str")
   ps_must(ps_err(empty, "{\"openLinks\":true}") == "invalid:openLinks", "openLinks invalid type")
+  // meshDscp: canonical "1".."63" or null, rejects 0 / 64 / leading zero / non-strings
+  let md = ps_ok(empty, "{\"meshDscp\":\"43\"}")
+  ps_must(ps_field(md, "meshDscp") == "\"43\"", "meshDscp 43")
+  ps_must(ps_field(ps_ok(md, "{\"meshDscp\":\"1\"}"), "meshDscp") == "\"1\"", "meshDscp 1")
+  ps_must(ps_field(ps_ok(md, "{\"meshDscp\":\"63\"}"), "meshDscp") == "\"63\"", "meshDscp 63")
+  ps_must(ps_field(ps_ok(md, "{\"meshDscp\":null}"), "meshDscp") == "absent", "meshDscp null")
+  ps_must(ps_err(empty, "{\"meshDscp\":\"0\"}") == "invalid:meshDscp", "meshDscp 0")
+  ps_must(ps_err(empty, "{\"meshDscp\":\"64\"}") == "invalid:meshDscp", "meshDscp 64")
+  ps_must(ps_err(empty, "{\"meshDscp\":\"08\"}") == "invalid:meshDscp", "meshDscp leading zero")
+  ps_must(ps_err(empty, "{\"meshDscp\":\"\"}") == "invalid:meshDscp", "meshDscp empty")
+  ps_must(ps_err(empty, "{\"meshDscp\":43}") == "invalid:meshDscp", "meshDscp number")
 }
 
 test "prefs.set: typography kept as chosen, each checked; null back to its default; shown whole" {

@@ -852,6 +852,7 @@ export function bridgeIroh(bridge: Bridge, now?: () => number): Iroh {
             ...(o.allowPublicRelays === true ? { allowPublicRelays: true } : {}),
             lookup: o.lookup,
             ...(o.dht === false ? { dht: false } : {}),
+            ...(o.dscp !== undefined ? { dscp: o.dscp } : {}),
             relayOnly: o.relayOnly,
             alpns: (o.alpns ?? []).map(hex),
             ...(o.relayToken ? { relayToken: o.relayToken } : {}),
