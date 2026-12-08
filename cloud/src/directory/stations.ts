@@ -77,13 +77,23 @@ export class DirectoryStations {
   // token an owner's 添加 station makes, of a whole station (never a rig: a rig is its person's, which no console
   // is). The key is the maker's say: it works while they still manage the workspace, and the station limit holds.
 
-  provisionKeys(sub: string, workspace: string): ProvisionKeyView[] {
-    this.#db.role(sub, workspace, MANAGERS);
+  /** Checks that `sub` manages `workspace`. On admin routes (`revealWorkspace`), an existing workspace where `sub` is not a member fails 403 instead of 404. */
+  #requireManager(sub: string, workspace: string, revealWorkspace: boolean): void {
+    const row = this.#db.one("SELECT role FROM members WHERE workspace = ? AND sub = ?", workspace, sub);
+    if (!row) {
+      if (revealWorkspace && this.#db.one("SELECT 1 AS x FROM workspaces WHERE id = ?", workspace)) fail(403, "forbidden");
+      fail(404, "workspace_not_found");
+    }
+    if (!MANAGERS.includes(row!.role as Role)) fail(403, "forbidden");
+  }
+
+  provisionKeys(sub: string, workspace: string, revealWorkspace = false): ProvisionKeyView[] {
+    this.#requireManager(sub, workspace, revealWorkspace);
     return this.#db.rows(`SELECT ${PROVISION_COLUMNS} FROM provision_keys k WHERE k.workspace = ? ORDER BY k.created_at DESC, k.id DESC`, workspace).map(provisionView);
   }
 
-  async createProvisionKey(sub: string, workspace: string, name: unknown, days?: unknown): Promise<ProvisionKeyView & { key: string }> {
-    this.#db.role(sub, workspace, MANAGERS);
+  async createProvisionKey(sub: string, workspace: string, name: unknown, days?: unknown, revealWorkspace = false): Promise<ProvisionKeyView & { key: string }> {
+    this.#requireManager(sub, workspace, revealWorkspace);
     const clean = cleanName(name) ?? fail(400, "invalid_name");
     const now = nowSeconds();
     let expiresAt: number | null = null;
@@ -98,13 +108,13 @@ export class DirectoryStations {
     const prefix = key.slice(0, 13);
     const keyHash = await digest(key);
     // (its maker may have left while the hash was made)
-    this.#db.role(sub, workspace, MANAGERS);
+    this.#requireManager(sub, workspace, revealWorkspace);
     this.#db.run("INSERT INTO provision_keys (id, workspace, name, prefix, key_hash, created_by, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", id, workspace, clean, prefix, keyHash, sub, now, expiresAt);
     return { id, workspace, name: clean, prefix, created_by: sub, created_at: now, expires_at: expiresAt, last_used_at: null, revoked_at: null, key };
   }
 
-  revokeProvisionKey(sub: string, workspace: string, keyId: unknown): { id: string; name: string; prefix: string; ok: true } {
-    this.#db.role(sub, workspace, MANAGERS);
+  revokeProvisionKey(sub: string, workspace: string, keyId: unknown, revealWorkspace = false): { id: string; name: string; prefix: string; ok: true } {
+    this.#requireManager(sub, workspace, revealWorkspace);
     const row = typeof keyId === "string" && keyId ? this.#db.one("SELECT id, name, prefix, revoked_at FROM provision_keys WHERE id = ? AND workspace = ?", keyId, workspace) : undefined;
     if (!row) fail(404, "key_not_found");
     if (row!.revoked_at === null) this.#db.run("UPDATE provision_keys SET revoked_at = ? WHERE id = ?", nowSeconds(), row!.id);

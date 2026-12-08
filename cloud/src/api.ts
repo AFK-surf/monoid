@@ -981,6 +981,17 @@ async function handleAdmin(request: Request, env: Env, path: string, actor: Admi
   // stable channel's installer.
   const enroll = /^\/v1\/admin\/workspaces\/([A-Za-z0-9_-]{1,64})\/enrollments$/.exec(path);
   if (enroll && method === "POST") return audited(env, by, "workspace.enroll", `workspace:${enroll[1]!}`, text(input.name).trim(), () => directory(async () => withCommands(env, await dir.adminEnrollment(actor.sub, enroll[1]!, input.name), false, enrollLang(input, request))));
+  // A workspace's provisioning keys, only for workspaces the actor owns or admins: listed, created ({ name, days? }), or revoked.
+  const provisionKeys = /^\/v1\/admin\/workspaces\/([A-Za-z0-9_-]{1,64})\/provision-keys$/.exec(path);
+  if (provisionKeys && method === "GET") return directory(async () => ({ keys: await readDirectory(env, (d) => d.provisionKeys(actor.sub, provisionKeys[1]!, true)) }));
+  if (provisionKeys && method === "POST") {
+    const detail = [text(input.name).trim().replace(/\s+/g, " "), typeof input.days === "number" ? `days=${input.days}` : "never"].filter(Boolean).join(" · ");
+    return audited(env, by, "workspace.provision_key_create", `workspace:${provisionKeys[1]!}`, detail, () => directory(() => dir.createProvisionKey(actor.sub, provisionKeys[1]!, input.name, input.days, true)));
+  }
+  const revokeProvisionKey = /^\/v1\/admin\/workspaces\/([A-Za-z0-9_-]{1,64})\/provision-keys\/([A-Za-z0-9_-]{1,64})\/revoke$/.exec(path);
+  if (revokeProvisionKey && method === "POST") {
+    return audited(env, by, "workspace.provision_key_revoke", `workspace:${revokeProvisionKey[1]!}`, revokeProvisionKey[2]!, () => directory(() => dir.revokeProvisionKey(actor.sub, revokeProvisionKey[1]!, revokeProvisionKey[2]!, true)));
+  }
   // Deletes a workspace as its owner would: its stations are let go, its people told.
   const remove = /^\/v1\/admin\/workspaces\/([A-Za-z0-9_-]{1,64})\/delete$/.exec(path);
   if (remove && method === "POST") return audited(env, by, "workspace.delete", `workspace:${remove[1]!}`, "", () => directory(() => dir.adminDeleteWorkspace(remove[1]!)));
