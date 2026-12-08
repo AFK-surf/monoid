@@ -1566,6 +1566,7 @@ pub struct CloudStore {
   mut lock_bodies : Map[String, LockBodies]
   pub bootstrap_staged_logs : Map[String, Map[String, Array[base_codec::Json]]]
   mut in_force_cache : Map[String, InForceCacheEntry]
+  mut linear_cache : Map[String, InForceCacheEntry]
   mut carried_cache : Map[String, CarriedCacheEntry]
   pub mut skipped_rig_ws : Array[String]
   pub mut skipped_rig_frame : Option[base_codec::Json]
@@ -1657,6 +1658,7 @@ pub fn CloudStore::open(
     lock_bodies: Map::new(),
     bootstrap_staged_logs: Map::new(),
     in_force_cache: Map::new(),
+    linear_cache: Map::new(),
     carried_cache: Map::new(),
     skipped_rig_ws: [],
     skipped_rig_frame: None,
@@ -1812,6 +1814,7 @@ pub fn CloudStore::reload_lock_if_changed(self : CloudStore, now_secs : Double) 
     self.joined_locks = Map::new()
     self.joined_cached_raw = Map::new()
     self.in_force_cache.remove(self.id_of(None))
+    self.linear_cache.remove(self.id_of(None))
     self.carried_cache.remove(self.id_of(None))
   }
   for i in 0..<changed_joined.length() {
@@ -1824,6 +1827,7 @@ pub fn CloudStore::reload_lock_if_changed(self : CloudStore, now_secs : Double) 
       self.joined_lock_raw.set(w, cur)
     }
     self.in_force_cache.remove(w)
+    self.linear_cache.remove(w)
     self.carried_cache.remove(w)
   }
   self.refilter(now_secs)
@@ -2569,6 +2573,54 @@ fn CloudStore::in_force_cached(
   entry
 }
 
+/// `ws`'s state where its chain did not move and binds members to their own logs (`persons`; 1:1 with `Cloud.linearOf`
+/// in `station/src/cloud/state.ts`): each bound member's app devices as their log kept here says them now, the chain's
+/// copies of them dropped, and the web pages their log approves beside the chain's own, which stay by their entries; a
+/// member whose log is not kept let in by no app device of theirs until it comes. Made again when the chain or a log
+/// kept changed, or the clock passed a bound web page's `at - web_skew_secs` or `exp`. None where it binds nobody.
+fn CloudStore::linear_cached(
+  self : CloudStore,
+  now_secs : Double,
+  ws : Option[String],
+  kl : KeptLock,
+  st : lock::LockState,
+) -> Option[InForceCacheEntry] {
+  let moved = match st.moved {
+    Some(_) => true
+    None => false
+  }
+  if st.disabled || moved || st.persons.length() == 0 {
+    return None
+  }
+  let id = self.id_of(ws)
+  let chains_fp = person_chains_fingerprint(self.person_chains)
+  match self.linear_cache.get(id) {
+    Some(c) => {
+      if c.lock_head == st.head && c.chains_fp == chains_fp && now_secs >= c.from_secs && now_secs < c.until_secs {
+        return Some(c)
+      }
+    }
+    None => ()
+  }
+  let chains : Array[Array[form::Json]] = []
+  for i in 0..<self.person_chains.length() {
+    chains.push(self.person_chains[i].1)
+  }
+  let r = station_rules_bridge::resolve_linear_persons(st, kl.entries, chains, now_secs, verify_fn=self.verify_fn)
+  let word = compute_moved_state_word("linear", r.lock)
+  let entry = InForceCacheEntry::{
+    lock_head: st.head,
+    chains_fp: chains_fp,
+    bodies_ver: 0,
+    from_secs: r.from,
+    until_secs: r.until,
+    eff: Some(EffectiveLock::{ state: Some(r.lock), waiting: false, word: word }),
+    word: word,
+  }
+  self.linear_cache.set(id, entry)
+  Some(entry)
+}
+
 /// Effective lock state in force for `ws` (1:1 with `Cloud.locked` in `station/src/cloud/state.ts`).
 /// `now_secs` is required (never defaults to 0.0) so web-device `exp` and `web_skew_secs` are always enforced.
 /// When the pinned chain ends in `moved {root}`, computes effective state via `state4_moved`:
@@ -2586,7 +2638,10 @@ pub fn CloudStore::locked(
     None => return Some(EffectiveLock::{ state: None, waiting: false, word: None })
   }
   match st.moved {
-    None => Some(EffectiveLock::{ state: Some(st), waiting: false, word: Some(st.head) })
+    None => match self.linear_cached(now_secs, ws, kl, st) {
+      Some(c) => c.eff
+      None => Some(EffectiveLock::{ state: Some(st), waiting: false, word: Some(st.head) })
+    }
     Some(root) => self.in_force_cached(now_secs, ws, kl, st, root).eff
   }
 }
@@ -2648,14 +2703,17 @@ pub fn CloudStore::force_word(
     return ""
   }
   match st.moved {
-    None => ""
+    None => match self.linear_cached(now_secs, ws, kl, st) {
+      Some(c) => c.word.unwrap_or("?")
+      None => ""
+    }
     Some(root) => self.in_force_cached(now_secs, ws, kl, st, root).word.unwrap_or("?")
   }
 }
 
-/// The person logs `ws`'s state is made of where its chain moved (1:1 with `Cloud.needs` in
-/// `station/src/cloud/state.ts`): empty when no lock is pinned, disabled, or unmoved; otherwise
-/// contains `root`, every person log bound in the effective `state4_moved` state, and every kept
+/// The person logs `ws`'s state is made of (1:1 with `Cloud.needs` in `station/src/cloud/state.ts`): empty when no
+/// lock is pinned or it is disabled; where its chain did not move, each log it binds a member by (`linear_cached`);
+/// where it moved, `root`, every person log bound in the effective `state4_moved` state, and every kept
 /// personal log carrying a `kind == "ws"` statement tagged for `(ws_id, genesis)`.
 pub fn CloudStore::needs(
   self : CloudStore,
@@ -2676,7 +2734,29 @@ pub fn CloudStore::needs(
   }
   let root = match st.moved {
     Some(r) => r
-    None => return out
+    None => {
+      // (one that did not move: each log a member still in the list stands bound by, as the rules read the bindings,
+      // `linear_cached`)
+      match self.linear_cached(now_secs, ws, kl, st) {
+        Some(c) => match c.eff {
+          Some(eff) => match eff.state {
+            Some(ls) => {
+              let keys = ls.persons.keys()
+              for i in 0..<keys.length() {
+                match ls.persons.get(keys[i]) {
+                  Some(g) => if g.length() > 0 { out.set(g, true) }
+                  None => ()
+                }
+              }
+            }
+            None => ()
+          }
+          None => ()
+        }
+        None => ()
+      }
+      return out
+    }
   }
   let id = self.id_of(ws)
   let chains : Array[Array[form::Json]] = []

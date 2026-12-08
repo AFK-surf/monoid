@@ -61,7 +61,7 @@ fn r2_make_run(profile : String, turn : String, tried : Array[String]) -> Runnin
     stop: host_runtime::CancelToken::new(),
     turn: turn,
     thread_id: 1L,
-    trigger_ts: "1000.001",
+    trigger_ts: "1000.001", opening: false,
   }
 }
 

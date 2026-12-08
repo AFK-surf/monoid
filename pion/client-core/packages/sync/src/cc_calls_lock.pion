@@ -1,7 +1,7 @@
 // The workspace lock's calls (`lock.<name>` with `workspace`, `client/core-ts/src/core/calls.ts` `LOCK_CALLS`,
 // `client/core-ts/src/views/lock.ts` `run`) this core answers: `state`, `dismiss`, `pendingDismiss`, `toggle` (the
 // draft's), `open` (a genesis, `cc_lock_open.pion`), the changes this device signs on a chain that has not moved
-// (`renew`, `disable`, `addStation`, `joinStation`), approving a new device face to face (`pair`, `pairCode`,
+// (`renew`, `disable`, `addStation`, `joinStation`, `switchToMonoid`), approving a new device face to face (`pair`, `pairCode`,
 // `pairCancel` and the `lockPrompt.*` calls, `cc_lock_pair.pion`), and `handOver` / `confirmSigner` as far as this core
 // goes without a moved workspace's state in hand (`handOver` as the TypeScript core answers it before its time; on a
 // moved chain answered as done; else refused as a change not allowed), the person's own lock's `confirmSigner`,
@@ -285,6 +285,12 @@ fn ClientCore::call_lock(self : ClientCore, req : protocol::CoreRequest, id : In
     // again, so one taken out or made another's meanwhile is never put back.
     "lock.renew" => {
       let device = param("device")
+      // (moved nowhere, one their own lock approved where the chain binds them to it: renewed there, and on the chain too
+      // where it names the same page, `cc_lock_linear_web.pion`)
+      if self.lock_bound_web(ws, device) {
+        self.web_linear_k(fence, device, "web", fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit { self.lock_call_done(id, fence, r) })
+        return None
+      }
       let d = match st.devices.get(device) {
         Some(d) => d
         None => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "invalid_params", message: "no such device in the lock" }))
@@ -376,8 +382,11 @@ fn ClientCore::call_lock(self : ClientCore, req : protocol::CoreRequest, id : In
       self.lock_join_station_k(fence, param("station"), fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit { self.lock_call_done(id, fence, r) })
       None
     }
-    // (only where the chain moved: refused as a change not allowed)
-    "lock.switchToMonoid" => Some(protocol::CoreEvent::Err(id, lock_err("forbidden", i18n::tr(self.lang, "core-misc.lock.notAllowed"))))
+    // Moved nowhere: an owner's `settings` on the chain itself (`cc_lock_settings.pion`).
+    "lock.switchToMonoid" => {
+      self.switch_to_monoid_linear_k(fence, st, fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit { self.lock_call_done(id, fence, r) })
+      None
+    }
     _ => self.router.handle(req)
   }
 }

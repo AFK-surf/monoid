@@ -52,7 +52,7 @@ import { type BoxCert, fromB64url } from "../vault/crypto.ts";
 import { type Checked, checkLock } from "../vault/lock-check.ts";
 import { Priority } from "../sync/scheduler.ts";
 import { ownBuild } from "../station/oldest.ts";
-import { type AdoptTargetHead, Lock, approvedHere, askPerson, asked, baseOf, beginsFor, beginsHere, bindsHere, commitAdoptedRoot, leftAppsIn, leftIn, leftFirstIn, needsAppIn, deviceText, deviceVerifyCode, fold, held, inForceOf, live, lockSeen, movedHere, movedRootHeads, movedWorks, nameOf, offOwnLock, onBoundPerson, reboundIn, pairs, putOnBound, read, refusedAgain, safeMode, sayAdmit, signerKnown, signerLoading, signerOf, stateOf, stateWithOwn, unnote, view, withBound, notedRole, roleText } from "./lock.ts";
+import { type AdoptTargetHead, Lock, approvedHere, askPerson, asked, baseOf, beginsFor, beginsHere, bindsHere, boundHere, commitAdoptedRoot, leftAppsIn, leftIn, leftFirstIn, needsAppIn, deviceText, deviceVerifyCode, fold, held, inForceOf, live, lockSeen, movedHere, movedRootHeads, movedWorks, nameOf, offOwnLock, onBoundPerson, reboundIn, pairs, putOnBound, read, refusedAgain, safeMode, sayAdmit, signerKnown, signerLoading, signerOf, stateOf, stateWithOwn, unnote, view, withBound, notedRole, roleText } from "./lock.ts";
 import type { Folded } from "../lock-moved.ts";
 import { BOX_KEY, type HandedVault, handoverForApproved, needsBoxForHandover, pairBoxCerts, previewHandoverVaults, takeHanded } from "./vault.ts";
 import type { Said } from "../lock-statements.ts";
@@ -1100,7 +1100,10 @@ function approve(inner: Inner, a: Asking, me?: string): Effect.Effect<J> {
       } else failed.push({ ws: p.ws, error: said.failure.message, code: said.failure.code });
       if (pending === null && said._tag === "Success" && isObject(said.success) && isObject(said.success.pending)) pending = said.success.pending;
     }
-    const moved = a.places.filter((p) => p.moved === true && p.admit === undefined);
+    // (and, moved nowhere, a web page of this person's own where the chain binds them to the lock of theirs pinned here:
+    // that lock's `web` too, which lets it into every workspace that binds them at once, views/lock.ts `boundHere`)
+    const viaLog = (p: (typeof a.places)[number]) => (p.moved === true && p.admit === undefined) || (a.kind === "web" && p.moved !== true && p.admit === undefined && p.joins !== true && p.sub === inner.workspaces.owner(p.ws) && boundHere(inner, p.ws, p.sub));
+    const moved = a.places.filter(viaLog);
     if (moved.length > 0) {
       const sub = moved[0]!.sub;
       const exp = Math.floor(inner.host.nowMs() / 1000) + WEB_DEVICE_SECS;
@@ -1115,7 +1118,7 @@ function approve(inner: Inner, a: Asking, me?: string): Effect.Effect<J> {
     }
     const signedWs: string[] = [];
     for (const p of a.places) {
-      if (p.moved === true) continue;
+      if (p.moved === true || moved.includes(p)) continue;
       const body: J = { id: a.device, sub: p.sub, kind: a.kind, label: a.label };
       if (a.kind === "app" && a.signKey !== null) body.sign_key = a.signKey;
       if (a.kind === "web") body.exp = Math.floor(inner.host.nowMs() / 1000) + WEB_DEVICE_SECS;
@@ -1426,8 +1429,13 @@ export function waitingIn(inner: Inner, base: string): { workspaces: string[]; a
       checked = checkLock(h.entries, Math.floor(inner.host.nowMs() / 1000));
     } catch {}
     const first = checked === null || !checked.signed.has(sub);
+    // (whom it dials, never whom it trusts: the device dialled checks everything itself. Where the chain binds members to
+    // their own logs, this device, let in nowhere yet, holds none of those logs and the state in force names none of
+    // their devices (`linearOf`, fail closed): the chain's own app devices of theirs are dialled too)
+    const dialled = new Map<string, { id: string; sub: string; kind: string; sign_key?: string }>(f.devices);
+    for (const [id, d] of checked?.devices ?? fold(h.entries).devices) if (!dialled.has(id)) dialled.set(id, d);
     const here: string[] = [];
-    for (const d of f.devices.values()) {
+    for (const d of dialled.values()) {
       const role = f.members.get(d.sub)?.role;
       const own = checked === null || checked.devices.get(d.id)?.own === true;
       if (d.id !== base && own && typeof d.sign_key === "string" && d.kind === "app" && (d.sub === sub || (first && (role === "owner" || role === "admin")))) {

@@ -58,7 +58,7 @@ test "active_progress_live stays off by default and steers between tool calls wh
     stop: host_runtime::CancelToken::new(),
     turn: "t_live",
     thread_id: 0L,
-    trigger_ts: "",
+    trigger_ts: "", opening: false,
   })
   let start_ev = fn(id : String) { "{\"type\":\"step\",\"event\":{\"kind\":\"start\",\"step\":\"tool\",\"id\":\"" + id + "\"}}" }
   let end_ev = fn(id : String) { "{\"type\":\"step\",\"event\":{\"kind\":\"end\",\"id\":\"" + id + "\"}}" }
@@ -135,7 +135,7 @@ test "active_progress_live reads nothing for streamed text, idle sessions or arc
     stop: host_runtime::CancelToken::new(),
     turn: "t_live",
     thread_id: 0L,
-    trigger_ts: "",
+    trigger_ts: "", opening: false,
   })
   // Streamed text during an active turn is dropped before it is parsed (no tracking state is made for it).
   for i = 0; i < 50; i = i + 1 { active_progress_live(db, owner, "s1", home, delta, 1000000L + 12L * min) }

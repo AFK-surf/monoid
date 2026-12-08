@@ -355,5 +355,118 @@ fn w7_handover_usage_case(w : World, root : String) -> Result[Unit, String] {
   let (b4_m0_c, _) = w7u_usage_count_and_input(b4, "chat:m0")?
   let (b4_m2_c, _) = w7u_usage_count_and_input(b4, "chat:m2")?
   debug_assert(b4_m0_c == 2 && b4_m2_c == 2, "P1-3: mid-sync reset delivers earlier chat:m0 without being clobbered by chat:m2: " + b4_m0_c.to_string() + "/" + b4_m2_c.to_string())
+
+  // 8) chat-handover-usage:152-168: mid-handover counts-stage failure rollback restoring prior usage_files and session_usage while reverting only newly added call a-4.
+  let a5 = root + "/usage-a5"
+  let b5 = root + "/usage-b5"
+  station_dir(w, a5, false)?
+  station_dir(w, b5, false)?
+  let rb_key = "chat:rb1"
+  let tid_a5 = w7u_seed_chat(w, a5, rb_key, "19.1", 3, "a")?
+  w7u_run_handover(w, a5, "A", b5, "B", "beta", "h-rb-1", rb_key, false)?
+  // Record b-1, b-2 and two.jsonl on B, then hand back B -> A.
+  match sql_db::Db::attach(b5 + "/stillfail.db", wait_ms=5000) {
+    Ok(db) => {
+      let tid_b5 = match db.first("SELECT id FROM threads WHERE home=?1", [base_codec::json_str(rb_key)]) {
+        Ok(Some(r)) => match sql_db::row_val(r, "id") { Num(n, _) => n.to_int64(); _ => 0L }
+        _ => 0L
+      }
+      debug_assert(
+        db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+          let _ = t.run("INSERT INTO usage(id,session,thread,runtime,profile,model,input,output,cache_read,cache_write,cache_write_long,calls,context,at) VALUES('b-1',?1,?2,'claude','cc','claude-sonnet-4-5',1000,100,0,0,0,1,4000,10000),('b-2',?1,?2,'claude','cc','claude-sonnet-4-5',2000,200,0,0,0,1,5000,11000)", [base_codec::json_str(rb_key), sql_db::int64_to_json(tid_b5)])?
+          let _ = t.run("INSERT INTO usage_files(path,session,offset) VALUES(?1,?2,400)", [base_codec::json_str(b5 + "/transcripts/claude/two.jsonl"), base_codec::json_str(rb_key)])?
+          let _ = t.run("INSERT INTO session_usage(session,usage) VALUES(?1,'{\"modelCalls\":5,\"inputTokens\":3030,\"outputTokens\":306,\"contextTokens\":5000}') ON CONFLICT(session) DO UPDATE SET usage=excluded.usage", [base_codec::json_str(rb_key)])?
+          Ok(())
+        }).is_ok(),
+        "seed B usage before return",
+      )
+      db.close()
+    }
+    Err(e) => return Err(e.message)
+  }
+  w7u_run_handover(w, b5, "B", a5, "A", "alpha", "h-rb-2", rb_key, false)?
+  // Record a-4 + updated usage_files offset (1200) + updated session_usage on A.
+  match sql_db::Db::attach(a5 + "/stillfail.db", wait_ms=5000) {
+    Ok(db) => {
+      debug_assert(
+        db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+          let _ = t.run("INSERT INTO usage(id,session,thread,runtime,profile,model,input,output,cache_read,cache_write,cache_write_long,calls,context,at) VALUES('a-4',?1,?2,'claude','cc','claude-sonnet-4-5',7,7,0,0,0,1,6000,20000)", [base_codec::json_str(rb_key), sql_db::int64_to_json(tid_a5)])?
+          let _ = t.run("INSERT INTO usage_files(path,session,offset) VALUES(?1,?2,1200) ON CONFLICT(path) DO UPDATE SET offset=excluded.offset", [base_codec::json_str(a5 + "/transcripts/claude/a.jsonl"), base_codec::json_str(rb_key)])?
+          let _ = t.run("INSERT INTO session_usage(session,usage) VALUES(?1,'{\"modelCalls\":6,\"inputTokens\":3037,\"outputTokens\":313,\"contextTokens\":6000}') ON CONFLICT(session) DO UPDATE SET usage=excluded.usage", [base_codec::json_str(rb_key)])?
+          Ok(())
+        }).is_ok(),
+        "seed A a-4 before failed trip",
+      )
+      db.close()
+    }
+    Err(e) => return Err(e.message)
+  }
+  let snap = fn(dir : String) -> Result[(String, String, String), String] {
+    let db = match sql_db::Db::attach(dir + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => return Err(e.message) }
+    let ids : Array[String] = []
+    match db.all("SELECT id FROM usage WHERE session=?1 ORDER BY id", [base_codec::json_str(rb_key)]) {
+      Ok(rs) => { for r in rs { match sql_db::row_val(r, "id") { Str(s) => ids.push(s); _ => () } } }
+      Err(e) => { db.close(); return Err(e.message) }
+    }
+    let files : Array[String] = []
+    match db.all("SELECT path, offset FROM usage_files WHERE session=?1 ORDER BY path", [base_codec::json_str(rb_key)]) {
+      Ok(rs) => {
+        for r in rs {
+          let p = match sql_db::row_val(r, "path") { Str(s) => s; _ => "" }
+          let o = match sql_db::row_val(r, "offset") { Num(n, _) => n.to_int64().to_string(); _ => "0" }
+          files.push(p + "=" + o)
+        }
+      }
+      Err(e) => { db.close(); return Err(e.message) }
+    }
+    let kept = match db.first("SELECT usage FROM session_usage WHERE session=?1", [base_codec::json_str(rb_key)]) {
+      Ok(Some(r)) => match sql_db::row_val(r, "usage") { Str(s) => s; _ => "" }
+      _ => ""
+    }
+    db.close()
+    Ok((ids.join(","), files.join("|"), kept))
+  }
+  let (b5_calls_before, b5_files_before, b5_kept_before) = snap(b5)?
+  debug_assert(b5_calls_before == "a-0,a-1,a-2,b-1,b-2", "B prior 5 calls: " + b5_calls_before)
+  let ins_rb = w7b_mk_ins(w, b5, "B")
+  let o_rb = host_upkeep::HandOut::{
+    data: a5, here: "A", home: "w1", id: "h-rb-fail", to: "B", to_name: "beta", ws: "w1", keys: [rb_key],
+    lang: host_upkeep::config_lang(w, a5), stopped_for: "", no_history: false,
+  }
+  let mut saw_a4_in = false
+  let mut saw_file_changed = false
+  let r_rb = host_upkeep::hand_over(
+    w, o_rb, w7b_mk_hooks(),
+    fn(req : base_codec::Json, bytes : Option[String]) -> Result[base_codec::Json, String] {
+      let m = match base_codec::json_get(req, "method") { Some(Str(s)) => s; _ => "" }
+      if m == "handover.counts" {
+        let (mid_calls, mid_files, _) = snap(b5)?
+        saw_a4_in = mid_calls.contains("a-4")
+        saw_file_changed = mid_files != b5_files_before
+        return Err("injected counts-stage failure")
+      }
+      ins_rb.answer_from(w, "A", "w1", base_codec::json_stringify(req), bytes)
+    },
+    fn(req : base_codec::Json, f : station_sys::ReadOnlyFile) -> Result[base_codec::Json, String] {
+      ins_rb.answer_from(w, "A", "w1", base_codec::json_stringify(req), None, spool=spooled(b5, f))
+    },
+  )
+  ins_rb.release_all_update_holds()
+  debug_assert(r_rb.is_err(), "counts-stage failure must fail handover")
+  debug_assert(saw_a4_in && saw_file_changed, "a-4 and updated usage_files offset went in before counts failure")
+  let (b5_calls_after, b5_files_after, b5_kept_after) = snap(b5)?
+  debug_assert(b5_calls_after == b5_calls_before, "B calls rolled back (only a-4 removed): " + b5_calls_after)
+  debug_assert(b5_files_after == b5_files_before, "B usage_files restored: " + b5_files_after)
+  debug_assert(b5_kept_after == b5_kept_before, "B session_usage restored: " + b5_kept_after)
+  let (a5_calls_after, _, _) = snap(a5)?
+  debug_assert(a5_calls_after == "a-0,a-1,a-2,a-4,b-1,b-2", "A keeps all 6 calls: " + a5_calls_after)
+  match sql_db::Db::attach(a5 + "/stillfail.db", wait_ms=5000) {
+    Ok(db) => {
+      let handed = db.first("SELECT station FROM handed_over WHERE session=?1", [base_codec::json_str(rb_key)]).unwrap_or(None)
+      db.close()
+      debug_assert(handed.is_none(), "A remains unhanded after counts-stage rollback")
+    }
+    Err(e) => return Err(e.message)
+  }
   Ok(())
 }

@@ -320,14 +320,14 @@ fn member_route(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, j
       Err(e) => said(400,e.message)
     }
     // (read by the reader's own readops, its window as asked: `member_read`)
-    ("GET",4) if thread != "" && parts[3] == "entries" => { record_owner_active(owner,author,clock_now_ms(w),ws=viewer.workspace); match member_read(w,db,owner.data,owner.names,ask,path,query) { Some(r) => r; None => no_route("GET",path,"this station does not serve GET /admin/api" + path + " yet") } }
+    ("GET",4) if thread != "" && parts[3] == "entries" => { record_owner_active(owner,author,clock_now_ms(w),ws=viewer.workspace); match member_read(w,db,owner.data,owner.names,ask,path,query,cancel=Some(host_runtime::CancelToken::any(ask.cancel, active_read_cancel()))) { Some(r) => r; None => no_route("GET",path,"this station does not serve GET /admin/api" + path + " yet") } }
     ("POST",4) if thread != "" && parts[3] == "messages" => {
       record_owner_active(owner,author,clock_now_ms(w),ws=viewer.workspace)
       post_member_message_with_cc(w, db, owner, events, ask, thread, author)
     }
     ("PUT",4) if thread != "" && parts[3] == "closed-card" => close_card(w,db,thread,ask.body,author,owner=Some(owner),role=viewer.role,ws=Some(viewer.workspace),hooks=Some(engine.hooks))
     ("GET",2) if parts[1] == "status" => member_status(w,db,owner.data,viewer,owner,connects,!engine.app.host.exited && !engine.app.host.flags.failed)
-    _ => match member_read(w,db,owner.data,owner.names,ask,path,query,etag_out=etag_out) {
+    _ => match member_read(w,db,owner.data,owner.names,ask,path,query,cancel=Some(host_runtime::CancelToken::any(ask.cancel, active_read_cancel())),etag_out=etag_out) {
       Some(r) => r
       None => no_route(ask.method,path,"this station does not serve " + ask.method + " /admin/api" + path + " yet")
     }

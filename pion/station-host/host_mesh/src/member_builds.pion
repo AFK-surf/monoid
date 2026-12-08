@@ -13,6 +13,8 @@ import "station_rules_bridge"
 let MOVED_FROM_BUILD : Int64 = 9144L
 let ROOT_OUT_FROM_BUILD : Int64 = 9244L
 let LOGS_ANY_FROM_BUILD : Int64 = 9275L
+// shared/moved-from.ts `SETTINGS_FROM_BUILD`: the first build whose rules take a chain's `settings` entry.
+let SETTINGS_FROM_BUILD : Int64 = 13760L
 let LOGS_BEFORE : Int = 256
 pub let OLDEST_CORE : Int64 = 7917L
 let BUILD_COUNTED_FROM : Int64 = 1000L
@@ -510,7 +512,14 @@ fn moved_floor_cache_key(store : station_cloud::CloudStore, ws_opt : Option[Stri
 fn moved_workspace_floor(store : station_cloud::CloudStore, ws : String, ws_opt : Option[String], now_d : Double, builds : DeviceBuilds) -> Int64 {
   let ch = match store.chain(ws=ws_opt) { Some(c) => c; None => return 0L }
   let st = match ch.state { Some(s) => s; None => return 0L }
-  if st.disabled || st.moved is None { return 0L }
+  if st.disabled { return 0L }
+  // (moved nowhere: a core from before `settings` refuses a chain holding one and all after it, serve.ts `movedFloor`)
+  if st.moved is None {
+    for e in ch.entries {
+      if station_cloud::entry_kind(e) == "settings" { return SETTINGS_FROM_BUILD }
+    }
+    return 0L
+  }
   let ck = moved_floor_cache_key(store, ws_opt, st.head)
   match builds.floor_cache.get(ws) {
     Some((prev_ck, cached)) if prev_ck == ck => return cached
