@@ -278,4 +278,18 @@ test "override-replace parity: Updates::to_update_to_state holds override, gates
   })
   st.latest = Some("0.1.11119")
   debug_assert(u.to_update_to_state("beta", false, met) is None, "overrideBaseBuild floor blocks downgrade")
+
+  // 5) read_included_with caches included manifest by sha256 (override-replace.test.ts:243-251).
+  let mut fetches = 0
+  let inc_ref_a = station_cli::ReleaseIncludedRef::{ file: "inc-a.json", sha256: "sha-cache-test-a", size: 64L }
+  let inc_ref_b = station_cli::ReleaseIncludedRef::{ file: "inc-b.json", sha256: "sha-cache-test-b", size: 64L }
+  let got1 = read_included_with(inc_ref_a, fn() -> Result[String, String] { fetches += 1; Ok("{\"prs\":[8270],\"fixes\":[123],\"commits\":[\"111111111111\"]}") })
+  let got2 = read_included_with(inc_ref_a, fn() -> Result[String, String] { fetches += 1; Ok("{\"prs\":[9999],\"fixes\":[],\"commits\":[]}") })
+  debug_assert(fetches == 1, "same sha256 fetched once, got " + fetches.to_string())
+  match (got1, got2) {
+    (Some(a), Some(b)) => debug_assert(a.prs.to_array().contains(8270L) && b.prs.to_array().contains(8270L) && b.fixes.to_array().contains(123L), "cached included manifest returned")
+    _ => panic("expected Some(Included)")
+  }
+  let got3 = read_included_with(inc_ref_b, fn() -> Result[String, String] { fetches += 1; Ok("{\"prs\":[9000],\"fixes\":[],\"commits\":[]}") })
+  debug_assert(fetches == 2 && (match got3 { Some(c) => c.prs.to_array().contains(9000L); None => false }), "distinct sha256 fetched anew")
 }

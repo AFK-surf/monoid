@@ -14,7 +14,7 @@ import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
-import { appendFileSync, copyFileSync, existsSync, lstatSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, copyFileSync, existsSync, lstatSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, watch, writeFileSync } from "node:fs";
 import { connect, createServer, type AddressInfo, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve, sep } from "node:path";
@@ -671,6 +671,20 @@ test("subprocess(packed-builder): live --builder packed malformed stdin JSON iso
     const read = JSON.parse((await p.nextLine())!);
     assert.deepEqual(read, { id: "wf1", found: true });
     assert.equal(readFileSync(outFound, "utf8"), "packed-payload-ok");
+    // >16 MiB valid request line + mid-flight 24 MiB workspace.pack abort (packed-builder.test.ts:189-251).
+    p.write(JSON.stringify({ id: "big", op: "table", frames: [[1, 2]], pad: "x".repeat(16 * 1024 * 1024 + 64) }) + "\n");
+    const bigAns = JSON.parse((await p.nextLine())!);
+    assert.equal(bigAns.id, "big");
+    assert.equal(typeof bigAns.table, "string");
+    const bigWs = join(dir, "big-ws"), bigOut = join(dir, "aborted.tar.zst"), bigFile = join(bigWs, "data.bin");
+    mkdirSync(bigWs, { recursive: true });
+    writeFileSync(bigFile, randomBytes(24 << 20));
+    const pAbort = new LineProc(bin, ["--builder", "packed", "--shell-dir", join(dir, "shell-abort")]);
+    try {
+      const writing = new Promise<boolean>((resolve, reject) => { const t = setTimeout(() => { w.close(); reject(new Error("timed out waiting for aborted.tar.zst")); }, 10000); const done = () => { clearTimeout(t); w.close(); resolve(true); }; const w = watch(dir, (_ev, name) => { if (name === "aborted.tar.zst" && existsSync(bigOut) && statSync(bigOut).size > 0) done(); }); pAbort.write(JSON.stringify({ id: "ab1", op: "workspace.pack", dir: bigWs, out: bigOut }) + "\n"); if (existsSync(bigOut) && statSync(bigOut).size > 0) done(); });
+      assert.ok(await writing, "expected aborted.tar.zst to begin writing before abort");
+    } finally { await pAbort.killAndWait("SIGKILL"); }
+    assert.equal(statSync(bigFile).size, 24 << 20, "source file intact after mid-flight abort");
     p.endStdin();
     assert.equal((await p.exit()).code, 0);
   } finally {

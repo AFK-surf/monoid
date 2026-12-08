@@ -531,7 +531,7 @@ while (-not $installLock) {
     $installLock.Flush()
   } catch [IO.IOException] {
     if ($installLock) { try { $installLock.Dispose() } catch {}; $installLock = $null }
-    if ((Get-Date) -ge $lockDeadline) { Fail 'another stillfail installer is still running for this data directory after 900 s' }
+    if ((Get-Date) -ge $lockDeadline) { Fail (__SAY(cloud.install.busyHere, product=$product)) }
     Start-Sleep 1
   }
 }
@@ -912,7 +912,7 @@ if (-not $handed) {
     $left = @(& $ours)
     if ($left.Count -gt 0) {
       $pids = ($left | ForEach-Object { "$($_.Name)($($_.ProcessId))" }) -join ', '
-      [Console]::Error.WriteLine("stillfail install: processes still running from release dir: $pids")
+      [Console]::Error.WriteLine(__SAY(cloud.install.win.stillRunning, product=$product; pids=$pids))
     }
   }
   if (-not $swap.done) {
