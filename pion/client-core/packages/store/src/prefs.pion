@@ -20,7 +20,7 @@ fn is_allowed_pref_field(f : String) -> Bool {
   f == "rowPicture" || f == "absoluteTime" || f == "language" || f == "keys" ||
   f == "workspace" || f == "lastChat" || f == "chatTabs" || f == "dropFiles" ||
   f == "dropAs" || f == "openLinks" || f == "archiveHint" || f == "screenTouch" || f == "screenQuality" ||
-  f == "screenBitrate" || f == "screenChroma444" || f == "screenGamepadMouse" || f == "screenHoldMenu" || f == "screenAutoFit" ||
+  f == "screenBitrate" || f == "screenChroma444" || f == "screenGamepadMouse" || f == "screenHoldMenu" || f == "screenAutoFit" || f == "screenBrowserDesktop" ||
   f == "screenFps" || f == "screenCodec" || f == "screenMouse" || f == "screenKeyMap" || f == "screenKeepCtrl" || f == "driveViews" ||
   f == "filesTabs" || f == "remoteTabs" || f == "driveFavorites" ||
   f == "driveFavoritesHidden" || f == "hiddenWorkspaces" || f == "workspaceOrder" || f == "workspaceWindows" || f == "resume" || f == "invite" || f == "badge" ||
@@ -1046,6 +1046,11 @@ pub fn apply_prefs_patch(
   match prefs.get("screenAutoFit") {
     Some(base_codec::Json::Str("on")) => ()
     Some(_) => return Err("invalid:screenAutoFit")
+    None => ()
+  }
+  match prefs.get("screenBrowserDesktop") {
+    Some(base_codec::Json::Str("on")) => ()
+    Some(_) => return Err("invalid:screenBrowserDesktop")
     None => ()
   }
   match prefs.get("screenFps") {

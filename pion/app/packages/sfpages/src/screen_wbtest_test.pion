@@ -33,6 +33,7 @@ struct ScreenRig {
   gamepad_mouse : signals::Signal[Bool]
   hold_menu : signals::Signal[Bool]
   auto_fit : signals::Signal[Bool]
+  browser_desktop : signals::Signal[Bool]
   fps : signals::Signal[Int]
   key_map : signals::Signal[String]
   keep_ctrl : signals::Signal[String]
@@ -98,6 +99,7 @@ fn screen_rig(w? : Double, h? : Double, dark? : Bool, touch? : String, platform?
   let gamepad_mouse_ = signals::signal(false)
   let hold_menu_ = signals::signal(false)
   let auto_fit_ = signals::signal(false)
+  let browser_desktop_ = signals::signal(false)
   let fps_ = signals::signal(0)
   let key_map_ = signals::signal(key_map)
   let keep_ctrl_ = signals::signal(keep_ctrl)
@@ -125,6 +127,7 @@ fn screen_rig(w? : Double, h? : Double, dark? : Bool, touch? : String, platform?
       gamepad_mouse_.get() ||
       hold_menu_.get() ||
       auto_fit_.get() ||
+      browser_desktop_.get() ||
       fps_.get() != 0 ||
       key_map_.get() != "" ||
       keep_ctrl_.get() != "") {
@@ -152,6 +155,9 @@ fn screen_rig(w? : Double, h? : Double, dark? : Bool, touch? : String, platform?
       }
       if auto_fit_.get() {
         m.set("screenAutoFit", codec::Json::String("on"))
+      }
+      if browser_desktop_.get() {
+        m.set("screenBrowserDesktop", codec::Json::String("on"))
       }
       if fps_.get() != 0 {
         m.set("screenFps", codec::Json::Number(fps_.get().to_double(), Option::None))
@@ -201,6 +207,11 @@ fn screen_rig(w? : Double, h? : Double, dark? : Bool, touch? : String, platform?
       match settings::field(Some(params), "screenAutoFit") {
         Some(codec::Json::String("on")) => auto_fit_.set(true)
         Some(codec::Json::Null) => auto_fit_.set(false)
+        _ => ()
+      }
+      match settings::field(Some(params), "screenBrowserDesktop") {
+        Some(codec::Json::String("on")) => browser_desktop_.set(true)
+        Some(codec::Json::Null) => browser_desktop_.set(false)
         _ => ()
       }
       match settings::field(Some(params), "screenFps") {
@@ -290,6 +301,7 @@ fn screen_rig(w? : Double, h? : Double, dark? : Bool, touch? : String, platform?
     gamepad_mouse: gamepad_mouse_,
     hold_menu: hold_menu_,
     auto_fit: auto_fit_,
+    browser_desktop: browser_desktop_,
     fps: fps_,
     key_map: key_map_,
     keep_ctrl: keep_ctrl_,

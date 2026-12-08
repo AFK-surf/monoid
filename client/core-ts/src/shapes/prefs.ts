@@ -97,6 +97,7 @@ export const PREF_SHAPES: Record<string, Shape> = {
     ["screenChroma444", opt("String"), { doc: "Whether full-chroma 4:4:4 encoding is requested on Apple H.265 hosts: `on`, or (none) standard 4:2:0." }],
     ["screenGamepadMouse", opt("String"), { doc: "Whether a connected game controller emulates the remote desktop mouse and keyboard instead of native virtual\ncontroller passthrough: `on`, or (none) native controller only." }],
     ["screenAutoFit", opt("String"), { doc: "Whether a driven desktop's display is fitted to this device's screen (its shape, or on a Mac its size) as it\nis driven and turned: `on`, or (none) left as it is." }],
+    ["screenBrowserDesktop", opt("String"), { doc: "Whether a remote browser tab on a touch device uses the desktop viewport ratio (1280×900) instead of fitting\nthis device's screen: `on`, or (none) fit this screen and follow rotation." }],
     ["screenHoldMenu", opt("String"), { doc: "What a finger held still does on a station's screen driven as a trackpad: `on`, let go there it right-clicks and\nheld on it opens the menu there (moved, it drags); or (none) the left button pressed at once, as a drag." }],
     ["screenFps", opt("u32"), { doc: "The most frames a second a station's screen is asked to send this device: 120, 90, 60, 30 or 15, or\n(none) as many as the station and the link give." }],
     ["screenCodec", opt("String"), { doc: "The codec a station's screen is asked in on this device: `h264` (H.264 only), or (none) the best both ends\nhave (H.265 where they do)." }],

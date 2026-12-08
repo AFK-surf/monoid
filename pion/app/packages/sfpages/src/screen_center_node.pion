@@ -212,6 +212,10 @@ fn center_node(v : view::View, s : ScreenSess, u : ScreenUi, from : sf::Anchor, 
     }, fn(c) {
       sf::panel_switch_row_node(c, fn() { sf::t("web-pages.screen.chroma444") }, fn() { screen_chroma444(src) }, fn(on) { prefs_set(s, "screenChroma444", if on { "true" } else { "" }, if on { codec::Json::True } else { codec::Json::Null }) }, note=fn() { sf::t("web-pages.screen.chroma444Note") }, loc="src/sfpages/screen_center_node.pion@stillfail")
     }, loc="src/sfpages/screen_center_node.pion@stillfail")
+    // 桌面比例: on touch devices driving a remote browser tab, toggle between desktop viewport ratio and screen-fit
+    g.show(fn() { state() |> ignore; sf::soft_keyboard() && s.is_browser() && s.driving() && s.resolution() is Option::None && s.scale() is Option::None }, fn(bv) {
+      sf::panel_switch_row_node(bv, fn() { sf::t("web-pages.screen.desktopView") }, fn() { s.browser_desktop() }, fn(on) { browser_desktop_chosen(s, on) }, note=fn() { sf::t("web-pages.screen.desktopViewNote") }, loc="src/sfpages/screen_center_node.pion@stillfail")
+    }, loc="src/sfpages/screen_center_node.pion@stillfail")
     // 受控端显示: remote system display resolution & scale grouped in a sub-panel so stream resolution isn't confused with changing host display
     let has_host_display = fn() {
       state() |> ignore
