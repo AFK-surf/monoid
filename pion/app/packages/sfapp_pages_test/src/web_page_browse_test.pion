@@ -384,6 +384,7 @@ test "web page: a link tapped before the device's prefs came opens once they com
   wpt_took()
   wpt_check(t.browser_partition(wpt_view_id()) == Some("web:acct-a:" + kept), "the store they name: " + t.browser_partition(wpt_view_id()).unwrap_or(""))
   wpt_check(writes.v == 0, "none written: \{writes.v}")
+  wpt_check(sfbase::web_prefs_seen.get(), "the prefs seen still once the links waiting opened")
 }
 
 ///|

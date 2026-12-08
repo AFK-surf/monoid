@@ -23,10 +23,11 @@ import "view"
 // never loaded in it (`leave_zones`), and what its page leaves by is never opened unasked (web_leave).
 //
 // Each account's pages keep their cookies, storage and cache apart, in a store of its own kept on this device from one
-// run to the next (`partition` web_partition's, `persistent`): its sign-out, a switch from it or its data cleared in
+// run to the next (`partition` web_partition's, `persistent`): its sign-out (on_account_revoked) or its data cleared in
 // 设置 lets go of its pages at once, their views and windows closed, its store dropped (ui::browser_drop_partition) and
-// named anew (web_partition_rotated), none of its pages made again (by the app's history either: web_owner_epoch). Android, whose WebView keeps a partition apart only where AndroidX WebKit gives it profiles, opens
-// links in the system's browser until that is checked there.
+// named anew (web_partition_rotated), none of its pages made again (by the app's history either: web_owner_epoch).
+// Android, whose WebView keeps a partition apart only where AndroidX WebKit gives it profiles, opens links in the
+// system's browser until that is checked there.
 
 ///|
 /// A page of the open web: its session's id (what it is known by, wherever its page went since), the address it was
@@ -171,7 +172,7 @@ let web_nonce_count : signals::Ref[Int] = signals::ref_new(0)
 ///|
 /// The name of account `owner`'s browser's store on this device (its pages' sign-ins kept from one run to the next):
 /// the prefs' `webPartitions`'s, else one made now and kept there. Made anew (web_partition_rotated) as the account
-/// signs out, is switched from or its browser's data is cleared, so a store let go of is never taken up again, even
+/// signs out (on_account_revoked) or its browser's data is cleared, so a store let go of is never taken up again, even
 /// where its deletion did not end (a full disk, the app killed).
 fn web_partition_nonce(owner : String) -> String {
   match web_nonces.get(owner) {
@@ -233,7 +234,7 @@ fn web_nonce_had(owner : String) -> Option[String] {
 }
 
 ///|
-/// Account `owner`'s store let go of (its sign-out, a switch from it, its data cleared): dropped and named anew where it
+/// Account `owner`'s store let go of (its sign-out, on_account_revoked; its data cleared): dropped and named anew where it
 /// has a name; none made where it had none (nothing to drop, a name written for nothing); before the prefs came, held
 /// till they come (web_prefs_came), its name theirs to say.
 fn web_store_let_go(owner : String) -> Unit {
@@ -1201,8 +1202,6 @@ pub fn web_prefs_came(prefs : Option[codec::Json]) -> Unit {
   guard !web_links_waiting.is_empty() else { return }
   let waiting = web_links_waiting.copy()
   web_links_waiting.clear()
-  web_stores_waiting.clear()
-  web_prefs_seen.set(false)
   ui::after_frame(fn() {
     for w in waiting {
       let (href, tap, in_app) = w
@@ -1254,6 +1253,8 @@ pub fn web_pages_reset() -> Unit {
   web_nonces.clear()
   web_nonce_count.v = 0
   web_links_waiting.clear()
+  web_stores_waiting.clear()
+  web_prefs_seen.set(false)
   web_openers.clear()
   for k in web_side_held.keys() {
     web_side_put(k, [], "")
