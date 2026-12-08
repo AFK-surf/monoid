@@ -102,6 +102,13 @@ fn emit_reply(ev : protocol::CoreEvent) -> Unit {
   emit_wire(out_j, payload=out_b)
 }
 
+/// Emit an unadorned call reply (`client.syncAuth` or pre-execution `verify_call_auth` rejection)
+/// without consuming or altering any in-flight `call_wire_gens` entry for that id.
+fn emit_plain_reply(ev : protocol::CoreEvent) -> Unit {
+  let (out_j, out_b) = protocol::encode_core_event(ev)
+  emit_wire(out_j, payload=out_b)
+}
+
 /// Answer call `id` with the error `code` and `message`.
 fn emit_call_err(id : Int64, code : String, message : String) -> Unit {
   emit_reply(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: code, message: message }))
@@ -229,10 +236,9 @@ fn deliver_request(sess : RuntimeSession, raw : base_codec::Json, req : protocol
   // (what a call says it was asked under, checked as it comes, before anything of it is done: `cc_call_auth.pion`)
   match req {
     protocol::CoreRequest::Call(id, call_name, params, _) => {
-      sess.core.clear_call_wire_gen(id)
       match sess.core.verify_call_auth(call_name, params) {
         Some(e) => {
-          emit_reply(protocol::CoreEvent::Err(id, e))
+          emit_plain_reply(protocol::CoreEvent::Err(id, e))
           return
         }
         None => ()

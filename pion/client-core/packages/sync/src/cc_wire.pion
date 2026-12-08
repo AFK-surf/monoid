@@ -501,12 +501,10 @@ pub fn ClientCore::handle_wire(self : ClientCore, json_text : String, bytes : Op
         protocol::CoreRequest::Call(id, call_name, params, _) => {
           // (`core.ts` `syncAuth`: the handshake said again, protected writes held to what they say from now on)
           if call_name == "client.syncAuth" {
-            self.clear_call_wire_gen(id)
             self.enforce_call_auth()
             let _ = self.emit_auth_handshake()
             return if id > 0L { Some(protocol::encode_core_event(protocol::CoreEvent::Ok(id, base_codec::json_null(), None))) } else { None }
           }
-          self.clear_call_wire_gen(id)
           match self.verify_call_auth(call_name, params) {
             Some(e) => return Some(protocol::encode_core_event(protocol::CoreEvent::Err(id, e)))
             None => ()

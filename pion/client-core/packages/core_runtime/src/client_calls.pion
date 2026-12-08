@@ -87,7 +87,7 @@ fn handle_sync_auth_call(sess : RuntimeSession, id : Int64) -> Unit {
   let _ = sess.core.emit_auth_handshake()
   let _ = drain_and_emit(sess)
   if id > 0L {
-    emit_reply(protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
+    emit_plain_reply(protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
   }
 }
 

@@ -494,3 +494,55 @@ test "station.file.part: handshaked stream stamps conn and authGen on progress v
   sx_must(fin.length() == 1 && fin[0].0.contains("\"cancelled\"") && sf_json_int64(fin[0].0, "conn") == Some(conn) && sf_json_int64(fin[0].0, "authGen") == Some(ag.to_int64()), "cancel err stamped: " + (if fin.length() > 0 { fin[0].0 } else { "" }))
   sx_must(core.auth.peek_call_gen(20L).is_none(), "call_wire_gens cleaned after cancel")
 }
+
+test "call_wire_gens: duplicate in-flight id collision fails closed, verify_call_auth preserves active call, slot retirement cleans only its own entries, and table is bounded" {
+  let rt = effect::Runtime::new()
+  let st = FileStation::new()
+  let core = dl_core(rt, st, KeptSim::new(rt))
+  let _ = core.emit_auth_handshake()
+  let _ = core.drain_pending_wire_events()
+  let conn = core.auth.conn_seq()
+  let ag1 = core.auth.workspace_auth_gen(OPS_WS)
+  // 1. Overlapping duplicate in-flight id across bumped authGen fails closed (neither borrows the newer gen).
+  let req_a = "{\"id\":30,\"call\":\"station.file\",\"params\":" + sf_params(",\"progress\":true") + ",\"auth\":{\"conn\":" + conn.to_string() + ",\"workspace\":\"" + OPS_WS + "\",\"authGen\":" + ag1.to_string() + "}}"
+  sx_must(core.handle_wire(req_a).is_none(), "call A in-flight")
+  let _ = rt.run_ready()
+  // Duplicate verify_call_auth failure on the same id must NOT wipe call A's entry.
+  core.enforce_call_auth()
+  match core.handle_wire("{\"id\":30,\"call\":\"chat.send\",\"params\":{\"station\":\"" + DL_ST + "\",\"thread\":1,\"text\":\"bad\"}}") {
+    Some((j, _)) => sx_must(j.contains("\"auth_stale\"") && sf_json_int64(j, "conn").is_none(), "verify err unadorned: " + j)
+    None => sx_must(false, "verify err answered")
+  }
+  sx_must(core.auth.peek_call_gen(30L).is_some(), "verify_call_auth err preserved call A's entry")
+  // Now bump authGen and reuse id=30 with a second in-flight call: entry becomes collided -> fail-closed (None).
+  let ag2 = core.auth.bump_workspace(OPS_WS)
+  let req_b = "{\"id\":30,\"call\":\"station.file\",\"params\":{\"station\":\"" + DL_ST + "\",\"key\":\"chat:c-2\",\"name\":\"other.png\",\"progress\":true},\"auth\":{\"conn\":" + conn.to_string() + ",\"workspace\":\"" + OPS_WS + "\",\"authGen\":" + ag2.to_string() + "}}"
+  sx_must(core.handle_wire(req_b).is_none(), "call B in-flight on same id")
+  let _ = rt.run_ready()
+  sx_must(core.auth.peek_call_gen(30L).is_none(), "collided id yields None (fail-closed)")
+  st.reply(200, [("content-type", "image/png")], dl_bytes(0L, 16L))
+  st.reply(200, [("content-type", "image/png")], dl_bytes(1L, 16L))
+  let _ = rt.run_ready()
+  let evs30 = sf_said(core, 30)
+  sx_must(evs30.length() >= 2, "both collided calls finished")
+  for i in 0..<evs30.length() {
+    sx_must(sf_json_int64(evs30[i].0, "authGen").is_none(), "collided frame must not borrow newer authGen: " + evs30[i].0)
+  }
+  sx_must(core.auth.call_gen_count() == 0, "collided entry fully released after both calls finish")
+  // 2. Shared AuthGenTracker across two cores (multi-account slots): retiring slot A removes ONLY slot A's entries.
+  let core_b = ClientCore::new(OPS_WS, DL_ST, rt, core.db, st.transport(), fn() -> Unit {}, shared_auth=Some(core.auth))
+  core.auth.note_call_gen(core.call_gen_owner, 40L, OPS_WS + "\u{0}", protocol::WireOutGen::{ conn, auth_gen: Some(ag2), vault_gen: None })
+  core.auth.note_call_gen(core_b.call_gen_owner, 41L, OPS_WS + "\u{0}", protocol::WireOutGen::{ conn, auth_gen: Some(ag2), vault_gen: None })
+  core_b.leave_shared_auth()
+  sx_must(core.auth.peek_call_gen(41L).is_none(), "retired slot entry removed")
+  sx_must(core.auth.peek_call_gen(40L).is_some(), "active slot entry preserved")
+  let _ = core.auth.take_call_gen(40L)
+  // 3. Table is bounded at MAX_CALL_WIRE_GENS.
+  for i in 0..<(MAX_CALL_WIRE_GENS + 25) {
+    core.auth.note_call_gen(core.call_gen_owner, 1000L + i.to_int64(), OPS_WS + "\u{0}", protocol::WireOutGen::{ conn, auth_gen: Some(ag2), vault_gen: None })
+  }
+  sx_must(core.auth.call_gen_count() == MAX_CALL_WIRE_GENS, "bounded at MAX_CALL_WIRE_GENS: " + core.auth.call_gen_count().to_string())
+  sx_must(core.auth.peek_call_gen(1000L).is_none(), "oldest evicted")
+  sx_must(core.auth.peek_call_gen(1000L + (MAX_CALL_WIRE_GENS + 24).to_int64()).is_some(), "newest kept")
+  core.auth.clear_call_gens()
+}

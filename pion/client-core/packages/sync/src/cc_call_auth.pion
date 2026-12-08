@@ -276,17 +276,118 @@ pub fn ClientCore::verify_call_auth(self : ClientCore, name : String, params : b
   self.verify_call_auth_for(self.call_auth_target(name, params))
 }
 
-/// Drop any recorded outbound `WireOutGen` for call `id`.
-pub fn ClientCore::clear_call_wire_gen(self : ClientCore, id : Int64) -> Unit {
-  if id >= 0L {
-    let _ = self.auth.take_call_gen(id)
+/// Maximum concurrent call-generation entries retained on one connection tracker.
+let MAX_CALL_WIRE_GENS : Int = 4096
+
+struct CallWireGenEntry {
+  owner : Int64
+  scope_key : String
+  gen : protocol::WireOutGen
+  mut remaining : Int
+  mut collided : Bool
+}
+
+fn wire_out_gen_eq(a : protocol::WireOutGen, b : protocol::WireOutGen) -> Bool {
+  a.conn == b.conn && a.auth_gen == b.auth_gen && a.vault_gen == b.vault_gen
+}
+
+pub fn AuthGenTracker::note_call_gen(
+  self : AuthGenTracker,
+  owner : Int64,
+  id : Int64,
+  scope_key : String,
+  gen : protocol::WireOutGen,
+) -> Unit {
+  match self.call_wire_gens.get(id) {
+    Some(existing) => {
+      existing.remaining += 1
+      // Fail-closed on overlapping duplicate request ID across slots, scopes, or generations:
+      // neither call may borrow the other's `authGen`/`vaultGen`.
+      if existing.owner != owner || existing.scope_key != scope_key || !wire_out_gen_eq(existing.gen, gen) {
+        existing.collided = true
+      }
+      return
+    }
+    None => ()
   }
+  self.call_wire_gens.set(id, CallWireGenEntry::{ owner, scope_key, gen, remaining: 1, collided: false })
+  self.call_wire_gen_order.push(id)
+  if self.call_wire_gens.length() > MAX_CALL_WIRE_GENS || self.call_wire_gen_order.length() > MAX_CALL_WIRE_GENS * 2 {
+    let live : Array[Int64] = []
+    let seen : Map[Int64, Bool] = Map::new()
+    for cid in self.call_wire_gen_order {
+      if self.call_wire_gens.contains(cid) && !seen.contains(cid) {
+        seen.set(cid, true)
+        live.push(cid)
+      }
+    }
+    self.call_wire_gen_order.clear()
+    let mut excess = if live.length() > MAX_CALL_WIRE_GENS { live.length() - MAX_CALL_WIRE_GENS } else { 0 }
+    for cid in live {
+      if excess > 0 {
+        self.call_wire_gens.remove(cid)
+        excess -= 1
+      } else {
+        self.call_wire_gen_order.push(cid)
+      }
+    }
+  }
+}
+
+pub fn AuthGenTracker::peek_call_gen(self : AuthGenTracker, id : Int64) -> Option[protocol::WireOutGen] {
+  match self.call_wire_gens.get(id) {
+    Some(e) if !e.collided => Some(e.gen)
+    _ => None
+  }
+}
+
+pub fn AuthGenTracker::take_call_gen(self : AuthGenTracker, id : Int64) -> Option[protocol::WireOutGen] {
+  match self.call_wire_gens.get(id) {
+    None => None
+    Some(e) => {
+      let out = if e.collided { None } else { Some(e.gen) }
+      if e.remaining <= 1 {
+        self.call_wire_gens.remove(id)
+      } else {
+        e.remaining -= 1
+      }
+      out
+    }
+  }
+}
+
+pub fn AuthGenTracker::call_gen_count(self : AuthGenTracker) -> Int {
+  self.call_wire_gens.length()
+}
+
+pub fn AuthGenTracker::clear_call_gens_for_owner(self : AuthGenTracker, owner : Int64) -> Unit {
+  let ids = self.call_wire_gens.keys()
+  for id in ids {
+    match self.call_wire_gens.get(id) {
+      Some(e) if e.owner == owner =>
+      if e.remaining <= 1 {
+        self.call_wire_gens.remove(id)
+      } else {
+        e.remaining -= 1
+        e.collided = true
+      }
+      _ => ()
+    }
+  }
+}
+
+pub fn AuthGenTracker::clear_call_gens(self : AuthGenTracker) -> Unit {
+  self.call_wire_gens.clear()
+  self.call_wire_gen_order.clear()
 }
 
 /// Drop the recorded outbound `WireOutGen` for a completed call event `ev`.
 fn ClientCore::finish_call_wire_gen(self : ClientCore, ev : protocol::CoreEvent) -> Unit {
   match ev {
-    protocol::CoreEvent::Ok(id, _, _) | protocol::CoreEvent::Err(id, _) => self.clear_call_wire_gen(id)
+    protocol::CoreEvent::Ok(id, _, _) | protocol::CoreEvent::Err(id, _) =>
+    if id >= 0L {
+      let _ = self.auth.take_call_gen(id)
+    }
     _ => ()
   }
 }
@@ -295,7 +396,6 @@ fn ClientCore::finish_call_wire_gen(self : ClientCore, ev : protocol::CoreEvent)
 /// stamped on every progress `Value` and final `Ok`/`Err` frame for that call.
 pub fn ClientCore::begin_call_wire_gen(self : ClientCore, id : Int64, name : String, params : base_codec::Json) -> Unit {
   if id < 0L || name == "client.syncAuth" || !self.auth.call_gen_active() {
-    self.clear_call_wire_gen(id)
     return
   }
   let t = self.call_auth_target(name, params)
@@ -332,7 +432,8 @@ pub fn ClientCore::begin_call_wire_gen(self : ClientCore, id : Int64, name : Str
   } else {
     None
   }
-  self.auth.note_call_gen(id, protocol::WireOutGen::{
+  let scope_key = gen_ws.unwrap_or("") + "\u{0}" + gen_vault.unwrap_or("")
+  self.auth.note_call_gen(self.call_gen_owner, id, scope_key, protocol::WireOutGen::{
     conn: self.auth.conn_seq(),
     auth_gen: Some(auth_gen),
     vault_gen,
