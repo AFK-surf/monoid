@@ -78,7 +78,10 @@ fn set_active_read_index_builder(next : Option[ReadIndexBuilder]) -> Unit {
   let cur = READ_INDEX_BUILDER_SLOT.lock()
   cur.clear()
   match next {
-    Some(b) => cur.push(b)
+    Some(b) => {
+      cur.push(b)
+      clear_archived_job_stops_stopped(b.db_path)
+    }
     None => ()
   }
   READ_INDEX_BUILDER_SLOT.unlock()
@@ -296,6 +299,7 @@ pub fn ReadIndexBuilder::stop(self : ReadIndexBuilder) -> Unit {
   self.bg_keys.unlock()
   self.pending.unlock()
   self.wake.close()
+  flush_archived_job_stops_on_stop(self.db_path)
 }
 
 /// Registers a coalesced waiter for `key` if neither `cancel` nor the builder is stopped.
@@ -672,18 +676,7 @@ fn ReadIndexBuilder::finish_work_with(self : ReadIndexBuilder, work : ReadIndexW
   for waiter in ws {
     let _ = waiter.done.send(result)
   }
-  match work {
-    SessionBindings | ArchiveMarks | ArchiveLast(_) | SessionUp(_) => {
-      if result.is_ok() {
-        let _ = AUTOARCHIVE_BINDINGS_GEN.fetch_add(1)
-      } else {
-        let _ = AUTOARCHIVE_BINDINGS_FAIL_GEN.fetch_add(1)
-      }
-      wake()
-    }
-    WorkspaceActivity if result.is_ok() => notify_workspace_activity_ready(self.db_path)
-    _ => ()
-  }
+  on_read_index_work_finished(self.db_path, work, result)
 }
 
 fn ReadIndexBuilder::step_one(self : ReadIndexBuilder, db : sql_db::Db) -> Result[Bool, builders_core::StepError] {
