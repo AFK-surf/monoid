@@ -12,13 +12,14 @@ import "view"
 // closely it agreed while on trial, the latest differences behind a toggle under a head saying which is which), then
 // its routes, each rule a line of its tiers from left to right with where a request of the kind chosen would go now
 // drawn on the rule that took it (`scheduling.explain`, asked as the page opens and as the kind is switched): the tier
-// it took ringed, what it chose and what it passed over under it (scheduling_flow.pion). Where no route shows it (none
-// kept, none matched, the check failed) it is said in the state. How a check was decided, the pools as written and the
-// policy's version, hash and rules' ids are behind 排障与技术明细. All of it the core's `scheduling.policy` and
-// `scheduling.explain` (client/core-ts/src/scheduling.ts), asked of the workspace's stations up; none that serves them
-// says so. pion/sched's codes are said in words (`sched_code_words`, `sched_score_words`), one not known as it is. Its
-// row on the stations' list (`scheduling_row_node`) says the mode beside its name. What a window shows of it is its own
-// (`sched`, a shell's). Nothing here writes a policy.
+// None kept, the routes drawn are the default the stations place by (`defaultPolicy`, `sched_shown_policy`), its mode
+// still 默认. Where no route shows it (none drawn, none matched, the check failed) it is said in the state. The
+// refresh action (`重新试算`) sits in the flowchart section's header beside the kind switcher, and the matched rule's
+// plain-language scoring factors (`sched_order_words`) sit directly beneath the flowchart. All of it comes from the
+// core's `scheduling.policy` and `scheduling.explain` (client/core-ts/src/scheduling.ts), asked of the workspace's
+// stations up; none that serves them says so. pion/sched's codes are said in words (`sched_code_words`,
+// `sched_score_words`), one not known as it is. Its row on the stations' list (`scheduling_row_node`) says the mode
+// beside its name. What a window shows of it is its own (`sched`, a shell's). Nothing here writes a policy.
 
 ///|
 /// What a window's shell holds of the policy: the workspace it was read for, what was read and the live check's
@@ -35,9 +36,7 @@ struct SchedState {
   explain_error : signals::Signal[String]
   explain_reading : signals::Signal[Bool]
   explain_seq : signals::Ref[Int]
-  raw_open : signals::Signal[Bool]
   diverged_open : signals::Signal[Bool]
-  details_open : signals::Signal[Bool]
   checked_for : signals::Ref[String]
   kind : signals::Signal[String]
   scene : signals::Signal[String]
@@ -58,9 +57,7 @@ fn sched_state_new() -> SchedState {
     explain_error: signals::signal(""),
     explain_reading: signals::signal(false),
     explain_seq: signals::ref_new(0),
-    raw_open: signals::signal(false),
     diverged_open: signals::signal(false),
-    details_open: signals::signal(false),
     checked_for: signals::ref_new(""),
     kind: signals::signal("chat_placement"),
     scene: signals::signal(""),
@@ -107,7 +104,6 @@ fn sched_read(core : settings::Core, ws : String, up : Array[String], again? : B
     s.explained.set(Option::None)
     s.explain_error.set("")
     s.explain_reading.set(false)
-    s.raw_open.set(false)
     s.diverged_open.set(false)
     s.checked_for.v = ""
     // (another workspace's rules make other scenes: its plain one first)
@@ -171,6 +167,18 @@ fn sched_mode(v : Option[codec::Json]) -> String {
 }
 
 ///|
+/// The policy the page draws: the one kept, else the default the stations place by while none is (`defaultPolicy`, what
+/// today's placement comes to as a policy); none where neither is said (a station from before the default was said).
+fn sched_shown_policy(v : Option[codec::Json]) -> Option[codec::Json] {
+  let kept = settings::field(v, "policy")
+  if kept is Some(codec::Json::Object(_)) {
+    return kept
+  }
+  let fallback = settings::field(v, "defaultPolicy")
+  if fallback is Some(codec::Json::Object(_)) { fallback } else { Option::None }
+}
+
+///|
 /// A mode's words, "" where it is not known.
 fn sched_mode_words(mode : String) -> String {
   match mode {
@@ -183,13 +191,13 @@ fn sched_mode_words(mode : String) -> String {
 }
 
 ///|
-/// A mode's one line on what it does.
-fn sched_mode_note(mode : String) -> String {
+/// A mode's one line on what it does; none kept, the default's routes said to be below where they are drawn (`routes`).
+fn sched_mode_note(mode : String, routes? : Bool) -> String {
   match mode {
     "enforce" => sf::t("web-pages.stations.scheduling.modeNote.enforce")
     "shadow" => sf::t("web-pages.stations.scheduling.modeNote.shadow")
     "off" => sf::t("web-pages.stations.scheduling.modeNote.off")
-    _ => sf::t("web-pages.stations.scheduling.modeNote.default")
+    _ => if routes.unwrap_or(false) { sf::t("web-pages.stations.scheduling.modeNote.defaultRoutes") } else { sf::t("web-pages.stations.scheduling.modeNote.default") }
   }
 }
 
@@ -298,16 +306,15 @@ fn sched_scene_request(policy : Option[codec::Json], kind : String, scene : Stri
 
 ///|
 /// The scenes a check can be tried as, in `sec` over the chart: a row of capsules, the one tried lit; pressed, it is
-/// tried (asked again as that request).
+/// tried (asked again as that request). The plain one alone (no rule asks more of the kind): no row, nothing to pick.
 fn sched_scenes_node(sec : view::View, core : settings::Core, here : () -> settings::Here, policy : () -> Option[codec::Json]) -> Unit {
-  sec.box(fn(row) {
+  sec.show(fn() { sched_scenes(policy(), sched.v.kind.get(), fn(_, v) { v }).length() > 1 }, fn(row) {
     sf::style_node(row, fn() { sc_scenes() }, loc="src/sfpages/scheduling_page.pion@stillfail")
     row.wraps(.Is(Some(ui::Space::S1.px())), loc="src/sfpages/scheduling_page.pion@stillfail") |> ignore
     row.each(fn() { sched_scenes(policy(), sched.v.kind.get(), sched_value_named(core, here())) }, fn(x) { x.0 + "#" + x.1 }, at_once=true, fn(slot, x) {
       sf::filter_toggle_chip_node(slot, fn() { x.get().1 }, fn() { sched.v.scene.get() == x.get().0 }, fn() { sched.v.scene.set(x.untracked().0) }, max_w=200.0, loc="src/sfpages/scheduling_page.pion@stillfail") |> ignore
     }, loc="src/sfpages/scheduling_page.pion@stillfail")
   }, loc="src/sfpages/scheduling_page.pion@stillfail")
-  |> ignore
 }
 
 ///|
@@ -324,32 +331,9 @@ pub fn scheduling_refresh(core : settings::Core, here : settings::Here) -> Unit 
 }
 
 ///|
-/// A station's name by its id (a pool's member, a decision's target), else the id as said.
-fn sched_name(core : settings::Core, here : settings::Here, id : String) -> String {
-  match settings::stations_of(core, here).value {
-    Some(codec::Json::Array(a)) =>
-    match collections::arr_search_by(a, fn(st) { settings::text(Some(st), "id") == id }) {
-      Some(i) => if settings::text(Some(a[i]), "name") != "" { settings::text(Some(a[i]), "name") } else { id }
-      Option::None => id
-    }
-    _ => id
-  }
-}
-
-///|
 /// A share of `part` in `whole` as a whole percent (0 where there is no whole).
 fn sched_percent(part : Double, whole : Double) -> String {
   if whole <= 0.0 { "0" } else { ((part * 100.0 / whole) + 0.5).floor().to_int().to_string() }
-}
-
-///|
-/// A figure to one decimal, none where it is whole (230.3, 100).
-fn sched_figure(x : Double) -> String {
-  let neg = x < 0.0
-  let tenths = ((if neg { -x } else { x }) * 10.0 + 0.5).floor().to_int()
-  let whole = (tenths / 10).to_string()
-  let said = if tenths % 10 == 0 { whole } else { whole + "." + (tenths % 10).to_string() }
-  if neg { "-" + said } else { said }
 }
 
 ///|
@@ -396,64 +380,10 @@ fn sched_pool_parts(pool : Option[codec::Json], name_of : (String) -> String) ->
 }
 
 ///|
-/// What stands at a pool's row's end: how many members, else how it picks them.
-fn sched_pool_end(pool : Option[codec::Json]) -> String {
-  match settings::field(pool, "members") {
-    Some(codec::Json::Array(ms)) => if ms.is_empty() { sf::t("web-pages.stations.scheduling.pools.empty") } else { sf::t("web-pages.stations.scheduling.pools.members", args=[("n", ms.length().to_string())]) }
-    _ =>
-    if settings::field(pool, "labels") is Some(codec::Json::Object(m)) && m.size() > 0 {
-      sf::t("web-pages.stations.scheduling.pools.labels")
-    } else if settings::text(pool, "expr") != "" {
-      sf::t("web-pages.stations.scheduling.pools.expr")
-    } else {
-      ""
-    }
-  }
-}
-
-///|
-/// A row of a list of the page: `lead` beside its first line where there is one, its title (and what follows it on its
-/// line), its words under it and what `under` makes below them, and at its end `value` on the title's line; nowhere to
-/// go.
-fn sched_row_node(row : view::View, title : () -> String, note : () -> String, value : () -> String, lead? : (view::View) -> Unit, title_after? : (view::View) -> Unit, under? : (view::View) -> Unit, value_look? : () -> ui::TextStyle) -> Unit {
-  let value_look = match value_look { Some(f) => f, None => fn() { sc_value } }
-  sf::item_row_node(row, fn(r) {
-    r.lines_up(.Is(Some(.Start)), loc="src/sfpages/scheduling_page.pion@stillfail") |> ignore
-    match lead {
-      Some(f) => sf::first_line_node(r, .Ui, leading=.L6, f, loc="src/sfpages/scheduling_page.pion@stillfail") |> ignore
-      Option::None => ()
-    }
-    r.box(fn(col) {
-      col.grow(.Is(1.0), loc="src/sfpages/scheduling_page.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/scheduling_page.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/scheduling_page.pion@stillfail").gap(.Is(su_lines_gap), loc="src/sfpages/scheduling_page.pion@stillfail") |> ignore
-      col.box(fn(t) {
-        sf::style_node(t, fn() { sc_title_line() }, loc="src/sfpages/scheduling_page.pion@stillfail")
-        t.wraps(.Is(Some(ui::Space::S1.px())), loc="src/sfpages/scheduling_page.pion@stillfail") |> ignore
-        sf::words_node(t, title, fn() { sc_title }, loc="src/sfpages/scheduling_page.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/scheduling_page.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/scheduling_page.pion@stillfail") |> ignore
-        match title_after {
-          Some(f) => f(t)
-          Option::None => ()
-        }
-      }, loc="src/sfpages/scheduling_page.pion@stillfail")
-      |> ignore
-      col.show(fn() { note() != "" }, fn(n) { sf::words_node(n, note, fn() { sw_note }, loc="src/sfpages/scheduling_page.pion@stillfail") |> ignore }, loc="src/sfpages/scheduling_page.pion@stillfail")
-      match under {
-        Some(f) => f(col)
-        Option::None => ()
-      }
-    }, loc="src/sfpages/scheduling_page.pion@stillfail")
-    |> ignore
-    r.show(fn() { value() != "" }, fn(e) {
-      sf::words_node(e, value, value_look, loc="src/sfpages/scheduling_page.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/scheduling_page.pion@stillfail") |> ignore
-    }, loc="src/sfpages/scheduling_page.pion@stillfail")
-  }, loc="src/sfpages/scheduling_page.pion@stillfail")
-}
-
-///|
 /// The policy's page (`Route::Scheduling`) in node `v`: read from the workspace's stations up as it opens (again as
-/// they change), and once read where a new chat would go checked at once. Two cards one reads in a glance (its state
-/// and where a new chat goes now; the order it tries), then 排障与技术明细, shut till asked: how the check was decided,
-/// the policy's version and hash, its pools as written. None up, none serving it, or the read failed: said in its
-/// place, with what to do.
+/// they change), and once read where a new chat would go checked at once. Two parts one reads in a glance: its state
+/// (and where a new chat goes now when no flowchart is drawn), and the flowchart with its tie-break order underneath.
+/// None up, none serving it, or the read failed: said in its place, with what to do.
 pub fn scheduling_page_node(v : view::View, core : settings::Core, here : () -> settings::Here, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, said? : (sf::PageSaid) -> Unit, width? : () -> Double) -> Unit {
   let up = signals::computed(fn(_) { sched_up(core, here()) }, same=fn(a, b) { a == b }, loc="src/sfpages/scheduling_page.pion@stillfail")
   // (asked as the page opens, though it was read before: what it shows is what stands now)
@@ -464,17 +394,28 @@ pub fn scheduling_page_node(v : view::View, core : settings::Core, here : () -> 
   })
   let read = fn() { sched_of(here().workspace) }
   let mode = fn() { sched_mode(read()) }
-  let policy = fn() { settings::field(read(), "policy") }
+  let policy = fn() { sched_shown_policy(read()) }
   let stats = fn() { settings::field(read(), "shadowStats") }
   let listed = fn() { settings::stations_of(core, here()).value is Some(codec::Json::Array(_)) }
   // (where a request of the kind chosen would go, checked once for each policy read and each kind: as it is read, as
   // another is, as the kind is switched; kept as checked only once it was asked)
-  v.reacts(fn() { if mode() == "" { "" } else { here().workspace + "\n" + settings::number(read(), "epoch").to_string() + "\n" + settings::text(read(), "policyHash") + "\n" + sched.v.kind.get() + "\n" + sched.v.scene.get() + "\n" + up.get().join("\n") } }, fn(k) {
+  // (none kept, the default the stations place by said whole: it follows the stations and connects, with no hash)
+  v.reacts(fn() { if mode() == "" { "" } else { here().workspace + "\n" + settings::number(read(), "epoch").to_string() + "\n" + settings::text(read(), "policyHash") + "\n" + (if mode() == "default" { match policy() { Some(p) => p.stringify(); Option::None => "" } } else { "" }) + "\n" + sched.v.kind.get() + "\n" + sched.v.scene.get() + "\n" + up.get().join("\n") } }, fn(k) {
     if k != "" && sched.v.checked_for.v != k && sched_check(core, up.untracked(), sched.v.kind.untracked()) {
       sched.v.checked_for.v = k
     }
   })
   let got = fn() { if sched.v.explain_kind.get() == sched.v.kind.get() + "\n" + sched.v.scene.get() { sched.v.explained.get() } else { Option::None } }
+  let order = fn() {
+    let (words, strict) = sched_order_words(policy(), got(), sched.v.kind.get())
+    if words == "" {
+      ""
+    } else if strict {
+      sf::t("web-pages.stations.scheduling.explain.order", args=[("order", words)])
+    } else {
+      sf::t("web-pages.stations.scheduling.explain.weighted", args=[("order", words)])
+    }
+  }
   sf::page_node(v, fn() { sf::t("web-pages.stations.scheduling.title") }, lead=fn() { sf::t("web-pages.stations.scheduling.lead") }, fn() {
     if !listed() {
       return ["waiting"]
@@ -490,19 +431,6 @@ pub fn scheduling_page_node(v : view::View, core : settings::Core, here : () -> 
         let out = ["state"]
         if !settings::items(policy(), "rules").is_empty() {
           out.push("order")
-        }
-        out.push("details")
-        if sched.v.details_open.get() {
-          match sched.v.explained.get() {
-            Some(e) if settings::field(Some(e), "trace") is Some(codec::Json::Object(_)) || !settings::items(Some(e), "lines").is_empty() => out.push("steps")
-            _ => out.push("check")
-          }
-          if !settings::items(policy(), "pools").is_empty() {
-            out.push("pools")
-          }
-          if mode() != "default" {
-            out.push("meta")
-          }
         }
         out
       }
@@ -534,37 +462,37 @@ pub fn scheduling_page_node(v : view::View, core : settings::Core, here : () -> 
       sf::empty_state_node(b, "sliders", fn() { sf::t("web-pages.stations.scheduling.failed", args=[("error", sched.v.error.get())]) }, action=fn(a) {
         sf::button_node(a, fn() { sf::t("common.retry") }, fn() { sched_read(core, signals::untracked(here).workspace, up.untracked(), again=true) }, busy=fn() { sched.v.reading.get() }, loc="src/sfpages/scheduling_page.pion@stillfail") |> ignore
       }, loc="src/sfpages/scheduling_page.pion@stillfail") |> ignore
-      "state" => sched_state_node(b, core, here, read, mode, policy, stats, got)
+      "state" => sched_state_node(b, core, here, read, mode, policy, stats, got, fn() { sched_check(core, up.untracked(), sched.v.kind.untracked()) |> ignore })
       "order" =>
       sf::section_node(b, fn() { sf::t("web-pages.stations.scheduling.rules") }, ends=fn(e) {
-        sf::segmented_node(e, fn() { [sf::t("web-pages.stations.scheduling.try.chat"), sf::t("web-pages.stations.scheduling.try.task")] }, fn() { if sched.v.kind.get() == "compute_task" { 1 } else { 0 } }, fn(i) {
-          sched.v.scene.set("")
-          sched.v.kind.set(if i == 1 { "compute_task" } else { "chat_placement" })
-        }, head=true, said=sf::t("web-pages.stations.scheduling.try.label"), loc="src/sfpages/scheduling_page.pion@stillfail")
+        e.box(fn(row) {
+          sf::style_node(row, fn() { sc_order_ends() }, loc="src/sfpages/scheduling_page.pion@stillfail")
+          let wide = sf::look_node(row) is sf::Look::Wide
+          if wide {
+            sf::action_node(row, fn() { sf::t("web-pages.stations.scheduling.explain.again") }, fn() { sched_check(core, up.untracked(), sched.v.kind.untracked()) |> ignore }, icon="refresh", busy=fn() { sched.v.explain_reading.get() }, loc="src/sfpages/scheduling_page.pion@stillfail")
+          } else {
+            row.pick(fn() { sched.v.explain_reading.get() }, fn(p, busy) {
+              if busy {
+                sf::spinner_node(p, size=sf::spinner_size, loc="src/sfpages/scheduling_page.pion@stillfail") |> ignore
+              } else {
+                sf::icon_button_node(p, "refresh", fn() { sf::t("web-pages.stations.scheduling.explain.again") }, fn() { sched_check(core, up.untracked(), sched.v.kind.untracked()) |> ignore }, size=32.0, icon_size=15.0, loc="src/sfpages/scheduling_page.pion@stillfail") |> ignore
+              }
+            }, loc="src/sfpages/scheduling_page.pion@stillfail")
+          }
+          sf::segmented_node(row, fn() { [sf::t("web-pages.stations.scheduling.try.chat"), sf::t("web-pages.stations.scheduling.try.task")] }, fn() { if sched.v.kind.get() == "compute_task" { 1 } else { 0 } }, fn(i) {
+            sched.v.scene.set("")
+            sched.v.kind.set(if i == 1 { "compute_task" } else { "chat_placement" })
+          }, head=true, said=sf::t("web-pages.stations.scheduling.try.label"), loc="src/sfpages/scheduling_page.pion@stillfail")
+        }, loc="src/sfpages/scheduling_page.pion@stillfail")
+        |> ignore
       }, fn(sec) {
         sched_scenes_node(sec, core, here, policy)
         sched_chart_node(sec, core, here, policy, got)
-      }, loc="src/sfpages/scheduling_page.pion@stillfail")
-      "details" =>
-      b.box(fn(a) {
-        sf::style_node(a, fn() { sc_explain_act() }, loc="src/sfpages/scheduling_page.pion@stillfail")
-        sf::text_action_node(a, fn() { if sched.v.details_open.get() { sf::t("web-pages.stations.scheduling.details.hide") } else { sf::t("web-pages.stations.scheduling.details.show") } }, fn() { sched.v.details_open.set(!sched.v.details_open.untracked()) }, style=fn() { sc_link }, loc="src/sfpages/scheduling_page.pion@stillfail") |> ignore
-      }, loc="src/sfpages/scheduling_page.pion@stillfail")
-      |> ignore
-      "check" =>
-      sf::section_node(b, fn() { sf::t("web-pages.stations.scheduling.explain.steps") }, fn(sec) { sched_again_node(sec, core, up) }, loc="src/sfpages/scheduling_page.pion@stillfail")
-      "steps" => sched_steps_node(b, core, here, up)
-      "pools" =>
-      sf::section_node(b, fn() { sf::t("web-pages.stations.scheduling.pools") }, fn(sec) {
-        sf::group_node(sec, fn(g) {
-          g.each(fn() { settings::items(policy(), "pools") }, fn(p) { settings::text(Some(p), "name") }, fn(row, p) {
-            sched_row_node(row, fn() { settings::text(Some(p.get()), "name") }, fn() { "" }, fn() { sched_pool_end(Some(p.get())) }, under=fn(col) {
-              sched_pool_chips(col, core, here, fn() { Some(p.get()) })
-            })
-          }, loc="src/sfpages/scheduling_page.pion@stillfail")
+        sec.show(fn() { order() != "" }, fn(o) {
+          sf::style_node(o, fn() { sc_order_note() }, loc="src/sfpages/scheduling_page.pion@stillfail")
+          sf::words_node(o, order, fn() { sc_from }, loc="src/sfpages/scheduling_page.pion@stillfail") |> ignore
         }, loc="src/sfpages/scheduling_page.pion@stillfail")
       }, loc="src/sfpages/scheduling_page.pion@stillfail")
-      "meta" => sched_meta_node(b, core, here, read, mode, policy)
       _ => ()
     }
   }, on_back=on_back, frame=frame, said?=said, width?=width)
@@ -589,7 +517,7 @@ fn sched_check(core : settings::Core, up : Array[String], kind : String) -> Bool
   }
   s.explain_reading.set(true)
   s.explain_error.set("")
-  let request = sched_scene_request(settings::field(s.value.untracked(), "policy"), kind, scene)
+  let request = sched_scene_request(sched_shown_policy(s.value.untracked()), kind, scene)
   (core.call)("scheduling.explain", settings::obj([("stations", codec::Json::Array(collections::arr_map(stations, fn(st) { settings::str(st) }))), ("request", request)]), fn(res) {
     guard s.explain_seq.v == mine else { return }
     s.explain_reading.set(false)
@@ -610,7 +538,7 @@ fn sched_check(core : settings::Core, up : Array[String], kind : String) -> Bool
 /// caps one; while shadowed how closely it agreed, a thin bar and a line, with its latest differences behind a toggle
 /// under a head saying which is which; a read again that failed, said under it. Where no rule of it says where a request
 /// goes (none kept, none matched) or the check failed, where it would go, under a thin line.
-fn sched_state_node(b : view::View, core : settings::Core, here : () -> settings::Here, read : () -> Option[codec::Json], mode : () -> String, policy : () -> Option[codec::Json], stats : () -> Option[codec::Json], got : () -> Option[codec::Json]) -> Unit {
+fn sched_state_node(b : view::View, core : settings::Core, here : () -> settings::Here, read : () -> Option[codec::Json], mode : () -> String, policy : () -> Option[codec::Json], stats : () -> Option[codec::Json], got : () -> Option[codec::Json], on_retry : () -> Unit) -> Unit {
   let cap = fn() { settings::number(settings::field(policy(), "fairShare"), "perRequesterMaxShare") }
   let capped = fn() { settings::field(settings::field(policy(), "fairShare"), "perRequesterMaxShare") is Some(codec::Json::Number(_, _)) && cap() < 1.0 }
   let evaluated = fn() { settings::number(stats(), "evaluated") }
@@ -632,7 +560,7 @@ fn sched_state_node(b : view::View, core : settings::Core, here : () -> settings
           sf::words_node(m, fn() { sched_mode_words(mode()) }, fn() { sc_state_mode }, loc="src/sfpages/scheduling_page.pion@stillfail") |> ignore
         }, loc="src/sfpages/scheduling_page.pion@stillfail")
         |> ignore
-        sf::words_node(h, fn() { sched_mode_note(mode()) }, fn() { sc_state_note }, loc="src/sfpages/scheduling_page.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/scheduling_page.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/scheduling_page.pion@stillfail") |> ignore
+        sf::words_node(h, fn() { sched_mode_note(mode(), routes=!settings::items(policy(), "rules").is_empty()) }, fn() { sc_state_note }, loc="src/sfpages/scheduling_page.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/scheduling_page.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/scheduling_page.pion@stillfail") |> ignore
         // (its cap a field of its own: a small capsule after what the mode means)
         h.show(capped, fn(c) {
           c.box(fn(k) {
@@ -693,7 +621,7 @@ fn sched_state_node(b : view::View, core : settings::Core, here : () -> settings
       }, loc="src/sfpages/scheduling_page.pion@stillfail")
       k.show(inline, fn(n) {
         n.box(fn(line) { sf::style_node(line, fn() { sc_rule_line() }, loc="src/sfpages/scheduling_page.pion@stillfail") }, loc="src/sfpages/scheduling_page.pion@stillfail") |> ignore
-        sched_now_node(n, core, here, got)
+        sched_now_node(n, core, here, got, on_retry)
       }, loc="src/sfpages/scheduling_page.pion@stillfail")
     }, loc="src/sfpages/scheduling_page.pion@stillfail")
   }, loc="src/sfpages/scheduling_page.pion@stillfail")
@@ -737,7 +665,7 @@ fn sched_diverged_line(x : view::View, core : settings::Core, here : () -> setti
 /// Where a new chat would go now, in `k`: 此刻新对话, and at its end the station with its dot (its account and how it
 /// would be placed, if not at once, under it), or that it would not be placed and why; under them, which stations were
 /// ruled out and why, in a line. While it is checked, or where it could not be, said in its place.
-fn sched_now_node(k : view::View, core : settings::Core, here : () -> settings::Here, got : () -> Option[codec::Json]) -> Unit {
+fn sched_now_node(k : view::View, core : settings::Core, here : () -> settings::Here, got : () -> Option[codec::Json], on_retry : () -> Unit) -> Unit {
   let decision = fn() { settings::field(got(), "decision") }
   let selected = fn() { settings::field(decision(), "selected") }
   let placed = fn() { settings::text(selected(), "targetId") != "" }
@@ -788,7 +716,10 @@ fn sched_now_node(k : view::View, core : settings::Core, here : () -> settings::
           }
           "off" => sf::words_node(e, fn() { sf::t("web-pages.stations.scheduling.action.off") }, fn() { sc_now_value }, loc="src/sfpages/scheduling_page.pion@stillfail") |> ignore
           "reading" => sf::words_node(e, fn() { sf::t("web-pages.stations.scheduling.now.reading") }, fn() { sc_now_sub }, loc="src/sfpages/scheduling_page.pion@stillfail") |> ignore
-          "error" => sf::words_node(e, fn() { sf::t("web-pages.stations.scheduling.explainFailed", args=[("error", sched.v.explain_error.get())]) }, fn() { sc_now_failed }, loc="src/sfpages/scheduling_page.pion@stillfail") |> ignore
+          "error" => {
+            sf::words_node(e, fn() { sf::t("web-pages.stations.scheduling.explainFailed", args=[("error", sched.v.explain_error.get())]) }, fn() { sc_now_failed }, loc="src/sfpages/scheduling_page.pion@stillfail") |> ignore
+            sf::link_node(e, fn() { sf::t("common.retry") }, fn() { if !sched.v.explain_reading.untracked() { on_retry() } }, style=fn() { sc_state_link }, ink=fn() { ui::tree_theme().color(ui::Color::Link) }, loc="src/sfpages/scheduling_page.pion@stillfail") |> ignore
+          }
           _ => ()
         }
       }, loc="src/sfpages/scheduling_page.pion@stillfail")
@@ -800,205 +731,132 @@ fn sched_now_node(k : view::View, core : settings::Core, here : () -> settings::
 }
 
 ///|
-/// The check asked again, in `sec`: its button, busy while it is asked; where it failed, why.
-fn sched_again_node(sec : view::View, core : settings::Core, up : signals::Computed[Array[String]]) -> Unit {
-  sec.box(fn(a) {
-    sf::style_node(a, fn() { sc_explain_act() }, loc="src/sfpages/scheduling_page.pion@stillfail")
-    sf::button_node(a, fn() { sf::t("web-pages.stations.scheduling.explain.again") }, fn() { sched_check(core, up.untracked(), sched.v.kind.untracked()) |> ignore }, busy=fn() { sched.v.explain_reading.get() }, icon="refresh", loc="src/sfpages/scheduling_page.pion@stillfail") |> ignore
-  }, loc="src/sfpages/scheduling_page.pion@stillfail")
-  |> ignore
-}
-
-///|
-/// The policy as kept, for one who looks into it: its mode, version, the head of its hash, its fair share's cap and the
-/// station it was read from, each a row.
-fn sched_meta_node(b : view::View, core : settings::Core, here : () -> settings::Here, read : () -> Option[codec::Json], mode : () -> String, policy : () -> Option[codec::Json]) -> Unit {
-  let cap = fn() { settings::field(settings::field(policy(), "fairShare"), "perRequesterMaxShare") }
-  sf::section_node(b, fn() { sf::t("web-pages.stations.scheduling.details.meta") }, fn(sec) {
-    sf::group_node(sec, fn(g) {
-      let fact = fn(label : () -> String, words : () -> String) {
-        g.show(fn() { words() != "" }, fn(x) {
-          sf::said_row_node(x, label, fn(y) { sf::words_node(y, words, fn() { sc_value_wraps }, loc="src/sfpages/scheduling_page.pion@stillfail") |> ignore }, loc="src/sfpages/scheduling_page.pion@stillfail")
-        }, loc="src/sfpages/scheduling_page.pion@stillfail")
-      }
-      fact(fn() { sf::t("web-pages.stations.scheduling.meta.mode") }, fn() { sched_mode_words(mode()) })
-      fact(fn() { sf::t("web-pages.stations.scheduling.meta.version") }, fn() { settings::number(read(), "epoch").to_int64().to_string() })
-      fact(fn() { sf::t("web-pages.stations.scheduling.meta.hash") }, fn() { sched_hash8(read()) })
-      fact(fn() { sf::t("web-pages.stations.scheduling.meta.rules") }, fn() { collections::arr_map(settings::items(policy(), "rules"), fn(r) { settings::text(Some(r), "id") }).join(sf::t("web-pages.stations.scheduling.listJoin")) })
-      fact(fn() { sf::t("web-pages.stations.scheduling.meta.fairShare") }, fn() { if cap() is Some(codec::Json::Number(_, _)) { sched_percent(settings::number(settings::field(policy(), "fairShare"), "perRequesterMaxShare"), 1.0) + "%" } else { "" } })
-      fact(fn() { sf::t("web-pages.stations.scheduling.meta.from") }, fn() {
-        let at = settings::text(read(), "station")
-        if at == "" { "" } else { sched_name(core, here(), utf16::substr(at, start=at.index_of("/") + 1, end=utf16::len(at))) }
-      })
-    }, loc="src/sfpages/scheduling_page.pion@stillfail")
-  }, loc="src/sfpages/scheduling_page.pion@stillfail")
-}
-
-///|
-/// The head of the policy's hash, as long as a short commit is.
-fn sched_hash8(read : Option[codec::Json]) -> String {
-  let h = settings::text(read, "policyHash")
-  if utf16::len(h) > 8 { utf16::substr(h, start=0, end=8) } else { h }
-}
-
-///|
-/// How the live check was decided, drawn: each tier the rule tried as a step of a line, green where it was taken, amber
-/// where it moved on (and why), grey where it was not reached; each station (and account) ruled out with its dot, why as
-/// a chip and the tier; the candidates each with a bar as long as its score is of the best's, green for the one taken,
-/// and what made its score as chips; the scheduler's own lines behind a toggle.
-fn sched_steps_node(b : view::View, core : settings::Core, here : () -> settings::Here, up : signals::Computed[Array[String]]) -> Unit {
-  let got = fn() { sched.v.explained.get() }
-  let trace = fn() { settings::field(got(), "trace") }
-  let selected = fn() { settings::field(settings::field(got(), "decision"), "selected") }
-  let scored = fn() { collections::array_slice_clamp(settings::items(trace(), "scored"), 0, 3) }
-  let best = fn() { collections::arr_fold(scored(), 0.0, fn(a, c) { if settings::number(Some(c), "totalScore") > a { settings::number(Some(c), "totalScore") } else { a } }) }
-  sf::section_node(b, fn() { sf::t("web-pages.stations.scheduling.explain.steps") }, fn(body) {
-    body.box(fn(sec) {
-      sf::style_node(sec, fn() { sc_explain_body() }, loc="src/sfpages/scheduling_page.pion@stillfail")
-      sched_again_node(sec, core, up)
-      sec.show(fn() { !settings::items(trace(), "evaluatedTiers").is_empty() }, fn(part) {
-        sched_steps_part(part, fn() { sf::t("web-pages.stations.scheduling.explain.tiers") }, fn(g) {
-          sf::block_node(g, fn(k) {
-            k.box(fn(line) {
-              sf::style_node(line, fn() { sc_steps_line() }, loc="src/sfpages/scheduling_page.pion@stillfail")
-              line.wraps(.Is(Some(ui::Space::S2.px())), loc="src/sfpages/scheduling_page.pion@stillfail") |> ignore
-              line.each(fn() { collections::arr_mapi(settings::items(trace(), "evaluatedTiers"), fn(i, t) { (i, t) }) }, fn(e) { e.0.to_string() + "#" + settings::text(Some(e.1), "outcome") }, fn(x, e) {
-                let t = fn() { Some(e.get().1) }
-                let outcome = settings::text(Some(e.untracked().1), "outcome")
-                // (a step and the arrow into it, side by side)
-                x.box(fn(step) {
-                  sf::style_node(step, fn() { sc_step() }, in_row=true, loc="src/sfpages/scheduling_page.pion@stillfail")
-                  step.show(fn() { e.get().0 > 0 }, fn(a) {
-                    sf::icon_node(a, "arrow-right", sc_arrow_side, .By(fn() { sf::theme().p.subtle }), loc="src/sfpages/scheduling_page.pion@stillfail") |> ignore
-                  }, along_row=true, loc="src/sfpages/scheduling_page.pion@stillfail")
-                  sf::pill_node(step, fn() {
-                    let branch = settings::text(t(), "branch")
-                    let name = (e.get().0 + 1).to_string() + " " + settings::text(t(), "name") + (if branch == "" { "" } else { " " + sf::t("web-pages.stations.scheduling.tier.samePool", args=[("name", branch)]) })
-                    match settings::text(t(), "outcome") {
-                      "spilled" => name + " " + sched_spill_words(settings::text(t(), "spilloverReason"))
-                      _ => name
-                    }
-                  }, tone=match outcome { "matched" => .Green; "spilled" => .Amber; _ => .Neutral }, icon=match outcome { "matched" => "check"; "spilled" => "redo"; _ => "minus" }, loc="src/sfpages/scheduling_page.pion@stillfail") |> ignore
-                }, loc="src/sfpages/scheduling_page.pion@stillfail")
-                |> ignore
-              }, along_row=true, loc="src/sfpages/scheduling_page.pion@stillfail")
-            }, loc="src/sfpages/scheduling_page.pion@stillfail")
-            |> ignore
-          }, loc="src/sfpages/scheduling_page.pion@stillfail")
-        })
-      }, loc="src/sfpages/scheduling_page.pion@stillfail")
-      sec.show(fn() { !settings::items(trace(), "filteredOut").is_empty() }, fn(part) {
-        sched_steps_part(part, fn() { sf::t("web-pages.stations.scheduling.explain.refused") }, fn(g) {
-          g.each(fn() { collections::arr_mapi(settings::items(trace(), "filteredOut"), fn(i, f) { (i, f) }) }, fn(e) { e.0.to_string() + "#" + settings::text(Some(e.1), "code") }, fn(row, e) {
-            let f = fn() { Some(e.get().1) }
-            let code = settings::text(Some(e.untracked().1), "code")
-            sched_row_node(row, fn() { sched_pair(core, here(), f()) }, fn() { "" }, fn() { settings::text(f(), "tier") }, lead=fn(l) {
-              sf::state_dot_node(l, fn() { sched_station(core, here(), settings::text(f(), "targetId")).1 }, loc="src/sfpages/scheduling_page.pion@stillfail")
-            }, title_after=fn(t) {
-              sf::pill_node(t, fn() { sched_code_words(settings::text(f(), "code")) }, tone=sched_code_tone(code), loc="src/sfpages/scheduling_page.pion@stillfail") |> ignore
-            })
-          }, loc="src/sfpages/scheduling_page.pion@stillfail")
-        })
-      }, loc="src/sfpages/scheduling_page.pion@stillfail")
-      sec.show(fn() { !scored().is_empty() }, fn(part) {
-        sched_steps_part(part, fn() { sf::t("web-pages.stations.scheduling.explain.scored") }, fn(g) {
-          g.each(fn() { collections::arr_mapi(scored(), fn(i, c) { (i, c) }) }, fn(e) { e.0.to_string() }, fn(row, e) {
-            let c = fn() { Some(e.get().1) }
-            let won = fn() { settings::text(c(), "targetId") == settings::text(selected(), "targetId") && settings::text(c(), "accountId") == settings::text(selected(), "accountId") && settings::text(c(), "tier") == settings::text(selected(), "tier") }
-            sched_row_node(row, fn() { sched_pair(core, here(), c()) }, fn() { "" }, fn() { sf::t("web-pages.stations.scheduling.explain.points", args=[("n", sched_figure(settings::number(c(), "totalScore")))]) }, lead=fn(l) {
-              sf::state_dot_node(l, fn() { sched_station(core, here(), settings::text(c(), "targetId")).1 }, loc="src/sfpages/scheduling_page.pion@stillfail")
-            }, title_after=fn(t) {
-              t.show(won, fn(x) { sf::badge_node(x, fn() { sf::t("web-pages.stations.scheduling.explain.won") }, tone=.Green, loc="src/sfpages/scheduling_page.pion@stillfail") |> ignore }, loc="src/sfpages/scheduling_page.pion@stillfail")
-            }, under=fn(col) {
-              col.box(fn(u) {
-                sf::style_node(u, fn() { sc_score() }, loc="src/sfpages/scheduling_page.pion@stillfail")
-                sf::progress_node(u, fn() {
-                  let n = settings::number(c(), "totalScore")
-                  Some(if best() <= 0.0 || n <= 0.0 { 0.0 } else { n / best() })
-                }, fn() { ui::tree_theme().color(ui::Color::Tint) }, fn() { if won() { ui::tree_theme().color(ui::Color::Positive) } else { sf::theme().p.line_strong } }, h=sc_bar_h, loc="src/sfpages/scheduling_page.pion@stillfail") |> ignore
-                u.box(fn(ks) {
-                  sf::style_node(ks, fn() { sc_chips() }, loc="src/sfpages/scheduling_page.pion@stillfail")
-                  ks.wraps(.Is(Some(ui::Space::S1_5.px())), loc="src/sfpages/scheduling_page.pion@stillfail") |> ignore
-                  ks.each(fn() { sched_breakdown(settings::field(c(), "breakdown")) }, fn(x) { x }, fn(x, part) {
-                    sf::badge_node(x, fn() { part.get() }, loc="src/sfpages/scheduling_page.pion@stillfail") |> ignore
-                  }, along_row=true, loc="src/sfpages/scheduling_page.pion@stillfail")
-                }, loc="src/sfpages/scheduling_page.pion@stillfail")
-                |> ignore
-              }, loc="src/sfpages/scheduling_page.pion@stillfail")
-              |> ignore
-            }, value_look=fn() { if won() { sc_value_fg } else { sc_value } })
-          }, loc="src/sfpages/scheduling_page.pion@stillfail")
-        })
-      }, loc="src/sfpages/scheduling_page.pion@stillfail")
-      // (the scheduler's own lines, as it said them: behind a toggle, kept shut till asked)
-      sec.show(fn() { !settings::items(got(), "lines").is_empty() }, fn(raw) {
-        raw.box(fn(a) {
-          sf::style_node(a, fn() { sc_explain_act() }, loc="src/sfpages/scheduling_page.pion@stillfail")
-          sf::text_action_node(a, fn() { if sched.v.raw_open.get() { sf::t("web-pages.stations.scheduling.explain.rawHide") } else { sf::t("web-pages.stations.scheduling.explain.raw") } }, fn() { sched.v.raw_open.set(!sched.v.raw_open.untracked()) }, style=fn() { sc_link }, loc="src/sfpages/scheduling_page.pion@stillfail") |> ignore
-        }, loc="src/sfpages/scheduling_page.pion@stillfail")
-        |> ignore
-        raw.show(fn() { sched.v.raw_open.get() }, fn(l) {
-          sf::style_node(l, fn() { sc_raw() }, loc="src/sfpages/scheduling_page.pion@stillfail")
-          sf::group_node(l, fn(g) {
-            sf::block_node(g, fn(c) {
-              sf::mono_words_node(c, fn() {
-                settings::join(collections::arr_map(settings::items(got(), "lines"), fn(x) { match x { codec::Json::String(s) => s; _ => "" } }), "\n")
-              }, sc_lines_words, loc="src/sfpages/scheduling_page.pion@stillfail")
-            }, loc="src/sfpages/scheduling_page.pion@stillfail")
-          }, loc="src/sfpages/scheduling_page.pion@stillfail")
-        }, loc="src/sfpages/scheduling_page.pion@stillfail")
-      }, loc="src/sfpages/scheduling_page.pion@stillfail")
-    }, loc="src/sfpages/scheduling_page.pion@stillfail")
-    |> ignore
-  }, loc="src/sfpages/scheduling_page.pion@stillfail")
-}
-
-///|
-/// A station of a decision and its account where it has one ("Willow / Claude 主账号"), each by its name.
-fn sched_pair(core : settings::Core, here : settings::Here, v : Option[codec::Json]) -> String {
-  let at = sched_station(core, here, settings::text(v, "targetId")).0
-  match settings::field(v, "accountId") {
-    Some(codec::Json::String(a)) => at + " / " + sched_account_name(core, here, a)
-    _ => at
+/// The scheduler engine's built-in scorer order (`pion/sched/packages/sched_core/src/score.pion`'s `default_scorers`)
+/// when a matched rule omits `scorers` or falls back to a `builtin:*` rule.
+fn sched_default_scorers(kind : String) -> Array[String] {
+  if kind == "compute_task" {
+    ["cache_affinity", "sticky_station", "prefer_hot_over_sleeping", "least_cpu_slot_ratio", "least_load5m_per_core"]
+  } else {
+    ["account_locality", "prefer_prepaid_over_metered", "quota_urgency_pace", "prefer_hot_over_sleeping", "least_turns_per_core"]
   }
 }
 
 ///|
-/// A refusal's chip's tone: a station away or asleep grey, one full or held amber, every other red.
-fn sched_code_tone(code : String) -> sf::PillTone {
-  match code {
-    "TARGET_OFFLINE" | "TARGET_SLEEPING" | "HOST_UNREACHABLE" | "STATION_NOT_FOUND" => .Neutral
-    "CAPACITY_FULL" | "CPU_SLOTS_FULL" | "GLOBAL_CAP_REACHED" | "FAIR_SHARE_LIMIT" | "SHORT_WINDOW_CROWDED" | "SCREEN_HELD" | "QUOTA_EXHAUSTED" | "CIRCUIT_OPEN" | "MEMORY_CRITICAL" => .Amber
-    _ => .Red
+/// The scorer keys actually used by the engine in `trace.scored[0].breakdown`, in insertion order, when present.
+fn sched_trace_breakdown_keys(got : Option[codec::Json]) -> Array[String] {
+  let scored = settings::items(settings::field(got, "trace"), "scored")
+  if scored.is_empty() {
+    return []
   }
-}
-
-///|
-/// A part of how the check was decided: its small heading over its card of rows.
-fn sched_steps_part(part : view::View, title : () -> String, rows : (view::View) -> Unit) -> Unit {
-  sf::style_node(part, fn() { sc_part() }, loc="src/sfpages/scheduling_page.pion@stillfail")
-  sf::section_heading_node(part, title, loc="src/sfpages/scheduling_page.pion@stillfail")
-  sf::group_node(part, rows, loc="src/sfpages/scheduling_page.pion@stillfail")
-}
-
-///|
-/// A score's parts in words, each with its points, those of none left out.
-fn sched_breakdown(parts : Option[codec::Json]) -> Array[String] {
-  let out : Array[String] = []
-  match parts {
+  match settings::field(Some(scored[0]), "breakdown") {
     Some(codec::Json::Object(m)) => {
+      let out : Array[String] = []
       let it = collections::ordered_map_iter_lazy(m)
       while true {
         match (it.next)() {
-          Some((k, codec::Json::Number(n, _))) => if n != 0.0 { out.push(sched_score_words(k) + " " + (if n > 0.0 { "+" } else { "" }) + sched_figure(n)) }
-          Some(_) => ()
+          Some((k, _)) => if k != "" { out.push(k) }
           Option::None => break
         }
       }
+      out
     }
-    _ => ()
+    _ => []
   }
-  out
+}
+
+///|
+/// The matched rule's scoring factors in plain words together with whether the rule compares them in strict
+/// lexicographic order (`strictScorerOrder: true`, joined with ` → `) vs weighted sum (`false`, joined with
+/// `listJoin`). Returns `("", false)` where no rule matched or all configured scorers have `weight == 0`.
+/// Keeps negative-weight scorers (which invert direction in the engine), sorts non-strict scorers by `weight.abs()`
+/// descending, lifts `prefer_prepaid_over_metered` first when `strictMeteredPriority` is set, prefers
+/// `trace.scored[0].breakdown` keys (falling back to the engine's default scorers) when a rule omits `scorers` or
+/// matches `builtin:*`, distinguishes Connect round-robin (`station_order_rr`) from fixed list order (`station_order`),
+/// and collapses consecutive duplicate labels.
+fn sched_order_words(policy : Option[codec::Json], got : Option[codec::Json], kind : String) -> (String, Bool) {
+  let id = settings::text(settings::field(got, "trace"), "matchedRuleId")
+  if id == "" {
+    return ("", false)
+  }
+  let rules = settings::items(policy, "rules")
+  let matched : Option[codec::Json] = if id.starts_with("builtin:") {
+    Option::None
+  } else {
+    match collections::arr_search_by(rules, fn(r) { settings::text(Some(r), "id") == id }) {
+      Some(i) => Some(rules[i])
+      Option::None => Option::None
+    }
+  }
+  let strict = match matched {
+    Some(rule) => settings::flag(Some(rule), "strictScorerOrder")
+    Option::None => false
+  }
+  let is_connect = match matched {
+    Some(rule) => !sched_strings(settings::field(settings::field(Some(rule), "match"), "connectId")).is_empty()
+    Option::None => false
+  }
+  let fallback_names = fn() {
+    let from_trace = sched_trace_breakdown_keys(got)
+    if !from_trace.is_empty() { from_trace } else { sched_default_scorers(kind) }
+  }
+  let names : Array[String] = match matched {
+    Some(rule) => {
+      let raw = settings::items(Some(rule), "scorers")
+      if raw.is_empty() {
+        fallback_names()
+      } else {
+        let weighted : Array[(String, Double)] = []
+        for sc in raw {
+          let name = settings::text(Some(sc), "name")
+          if name == "" {
+            continue
+          }
+          let w = match settings::field(Some(sc), "weight") {
+            Some(codec::Json::Number(n, _)) => n
+            _ => 1.0
+          }
+          if w == 0.0 {
+            continue
+          }
+          weighted.push((name, w))
+        }
+        if !strict {
+          // (stable insertion sort by |weight| descending)
+          let mut i = 1
+          while i < weighted.length() {
+            let cur = weighted[i]
+            let mut j = i
+            while j > 0 && weighted[j - 1].1.abs() < cur.1.abs() {
+              weighted[j] = weighted[j - 1]
+              j -= 1
+            }
+            weighted[j] = cur
+            i += 1
+          }
+        }
+        collections::arr_map(weighted, fn(p) { p.0 })
+      }
+    }
+    Option::None => fallback_names()
+  }
+  let ordered = match matched {
+    Some(rule) if settings::flag(Some(rule), "strictMeteredPriority") =>
+    collections::arr_concat(["prefer_prepaid_over_metered"], collections::arr_filter(names, fn(n) { n != "prefer_prepaid_over_metered" }))
+    _ => names
+  }
+  let out : Array[String] = []
+  for name in ordered {
+    let words = if name == "station_order" && is_connect {
+      sf::t("web-pages.stations.scheduling.score.station_order_rr")
+    } else {
+      sched_score_words(name)
+    }
+    if words != "" && (out.is_empty() || out[out.length() - 1] != words) {
+      out.push(words)
+    }
+  }
+  let sep = if strict { " → " } else { sf::t("web-pages.stations.scheduling.listJoin") }
+  (out.join(sep), strict)
 }
 
 ///|
@@ -1123,6 +981,11 @@ fn sched_score_words(name : String) -> String {
     "spread_by_swarm_group_station" => sf::t("web-pages.stations.scheduling.score.spread_by_swarm_group_station")
     "taint_prefer_no_schedule" => sf::t("web-pages.stations.scheduling.score.taint_prefer_no_schedule")
     "fair_share" => sf::t("web-pages.stations.scheduling.score.fair_share")
+    "legacy_not_full" => sf::t("web-pages.stations.scheduling.score.legacy_not_full")
+    "legacy_busy_weight" => sf::t("web-pages.stations.scheduling.score.legacy_busy_weight")
+    "free_mem_ratio" => sf::t("web-pages.stations.scheduling.score.free_mem_ratio")
+    "avoid_recent_station" => sf::t("web-pages.stations.scheduling.score.avoid_recent_station")
+    "station_order" => sf::t("web-pages.stations.scheduling.score.station_order")
     _ => name
   }
 }
