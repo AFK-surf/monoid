@@ -278,4 +278,22 @@ test "local chat.find and find_said_in_threads fold non-ASCII Unicode case (CAF�
   ch_must(hit2.contains("\"seq\":3") && !hit2.contains("\"seq\":1"), "chat.find folds mixed Unicode+ASCII: " + hit2)
   let latest = store::find_said_in_threads(core.db, [(st, 7)], ["café"], post_filter=unicode_terms_filter(["café"]))
   ch_must(latest.get(st + "\u{1}7").is_some(), "find_said_in_threads matches CAFÉ via Unicode post_filter")
+  cr_thread(core, 6, [
+    cr_said(4, ",\"text\":\"CAFÉ \u{212A}elvin \u{0130}STANBUL\""),
+    cr_said(5, ",\"text\":\"MOCHA \u{0130}Z\""),
+  ])
+  for q in ["\u{212A}elvin", "café kelvin", "\u{0130}stanbul"] {
+    let h = pt_s(ch_ok(core, 3, "chat.find", "{\"station\":\"" + st + "\",\"thread\":7,\"query\":\"" + q + "\"}"))
+    ch_must(h.contains("\"seq\":4"), "chat.find matches " + q + ": " + h)
+  }
+  let hi = pt_s(ch_ok(core, 4, "chat.find", "{\"station\":\"" + st + "\",\"thread\":7,\"query\":\"mocha i\"}"))
+  ch_must(hi.contains("\"seq\":5") && !hi.contains("\"seq\":1"), "chat.find matches U+0130 via ASCII i: " + hi)
+}
+
+test "reader.book markdown preserves mailto href on email autolinks without bare flag" {
+  let rt = effect::Runtime::new()
+  let core = ch_core(rt, ChStation::new())
+  let res = pt_s(ch_ok(core, 1, "reader.book", "{\"text\":\"# <name@example.org>\",\"markdown\":true,\"tree\":true}"))
+  ch_must(res.contains("\"href\":\"mailto:name@example.org\""), "email autolink carries mailto href: " + res)
+  ch_must(!res.contains("\"bare\":true"), "email autolink is not flagged bare: " + res)
 }

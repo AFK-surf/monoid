@@ -305,7 +305,82 @@ test("findInThread and findSaidInThreads fold non-ASCII Unicode case", async () 
     const globalMixed = t.data.findSaid([ST], ["über", "menu"], 10);
     assert.equal(globalMixed.length, 1);
     assert.equal(globalMixed[0]!.seq, 1);
+    // Non-ASCII code points folding to ASCII (U+212A Kelvin sign -> 'k', U+0130 -> 'i\u0307')
+    t.data.putItems("entry", ST, "11", [
+      [3, { seq: 3, kind: "message", authorKind: "agent", author: "sub-1", text: "CAFÉ \u212aelvin \u0130STANBUL", createdAt: 3000 }],
+      [4, { seq: 4, kind: "message", authorKind: "agent", author: "sub-1", text: "MOCHA \u0130Z", createdAt: 4000 }],
+    ]);
+    for (const q of ["\u212aelvin", "café kelvin", "\u0130stanbul"]) {
+      const words = q.toLowerCase().split(/\s+/).filter(Boolean);
+      const hitGlobal = t.data.findSaid([ST], words, 5);
+      assert.equal(hitGlobal.length, 1, `findSaid(${q})`);
+      assert.equal(hitGlobal[0]!.seq, 3);
+      const hitThread = t.data.findInThread(ST, 11, words);
+      assert.equal(hitThread.length, 1, `findInThread(${q})`);
+      assert.equal(hitThread[0]!.seq, 3);
+      const hitSub = t.data.findSaidInThreads([{ station: ST, thread: 11 }], words);
+      assert.equal(hitSub.get(`${ST}\u000111`)?.seq, 3, `findSaidInThreads(${q})`);
+    }
+    assert.deepEqual(t.data.findSaid([ST], ["mocha", "i"], 5).map((r) => r.seq), [4]);
+    assert.deepEqual(t.data.findInThread(ST, 11, ["mocha", "i"]).map((r) => r.seq), [4]);
+    assert.equal(t.data.findSaidInThreads([{ station: ST, thread: 11 }], ["mocha", "i"]).get(`${ST}\u000111`)?.seq, 4);
   } finally {
     t.store.runner.shutdown();
+  }
+});
+
+test("findSaid keeps read rows and bytes constant across 1x/3x history for non-ASCII, CJK, and Kelvin queries", async () => {
+  const measure = (count: number, filler: string, query: string) => {
+    const t = setup({ all: true });
+    try {
+      seedWorkspace(t, [makeRow("sub-1", 11, "Sub 1")]);
+      const entries: [number, J][] = Array.from({ length: count }, (_, i) => [
+        i + 1,
+        {
+          seq: i + 1,
+          kind: "message",
+          authorKind: "agent",
+          author: "sub-1",
+          text: i === count - 1 ? "CAFÉ \u212aelvin 中文测试" : filler,
+          createdAt: i + 1,
+        },
+      ]);
+      t.data.putItems("entry", ST, "11", entries);
+      const proto = NodeSql.prototype;
+      const origAll = proto.all;
+      let rows = 0;
+      let bytes = 0;
+      proto.all = function (sql: string, params: readonly unknown[] = []) {
+        const res = origAll.call(this, sql, params as never);
+        if (sql.includes("FROM said s")) {
+          rows += res.length;
+          for (const r of res) for (const v of r) if (typeof v === "string") bytes += Buffer.byteLength(v);
+        }
+        return res;
+      };
+      try {
+        const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+        const got = t.data.findSaid([ST], words, 1);
+        assert.deepEqual(got.map((r) => r.seq), [count], `query=${query} count=${count}`);
+      } finally {
+        proto.all = origAll;
+      }
+      return { rows, bytes };
+    } finally {
+      t.store.runner.shutdown();
+    }
+  };
+  for (const [filler, query] of [
+    ["x".repeat(1024), "café"],
+    ["é".repeat(512), "café"],
+    ["x".repeat(1024), "\u212aelvin"],
+    ["x".repeat(1024), "café kelvin"],
+    ["无".repeat(340), "中文测试"],
+  ] as const) {
+    const m1 = measure(200, filler, query);
+    const m3 = measure(600, filler, query);
+    assert.equal(m3.rows, m1.rows, `rows must not grow 1x->3x for ${query} (${m1.rows} vs ${m3.rows})`);
+    assert.equal(m3.bytes, m1.bytes, `bytes must not grow 1x->3x for ${query} (${m1.bytes} vs ${m3.bytes})`);
+    assert.ok(m1.rows <= 16, `bounded first page expected for ${query}, got ${m1.rows}`);
   }
 });

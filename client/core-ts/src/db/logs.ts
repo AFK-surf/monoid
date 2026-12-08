@@ -164,36 +164,60 @@ export class LogsStore {
   // ── what was said ──
 
   /// The messages of these stations whose latest text has every one of `terms` (case aside), newest first.
-  /// Non-ASCII terms are case-folded in JS because SQLite's `LIKE` only folds ASCII case.
+  /// Terms that require Unicode case folding (non-ASCII cased characters, or ASCII `i`/`k` which can match `İ`/`K`)
+  /// are scanned in bounded keyset pages and verified with JS `toLowerCase()`.
   findSaid(stations: string[], terms: string[], limit: number): { station: string; thread: number; seq: number; at: number | null; text: string }[] {
     if (!this.#said || stations.length === 0 || terms.length === 0 || limit <= 0) return [];
     const key = saidKey(stations, terms, limit);
     const kept = this.#saidFound.get(key);
     if (kept !== undefined && kept.rev === this.#saidRev) return this.#saidUsed(key, kept).found;
-    const asciiTerms: string[] = [];
-    const nonAsciiLower: string[] = [];
-    for (const t of terms) {
-      if (/^[\x00-\x7f]*$/.test(t)) asciiTerms.push(t);
-      else nonAsciiLower.push(t.toLowerCase());
-    }
-    const where = [`s.station IN (${stations.map(() => "?").join(", ")})`, ...asciiTerms.map(() => "s.text LIKE ? ESCAPE '\\'")];
+    const plan = planSearchTerms(terms);
+    const baseWhere = [`s.station IN (${stations.map(() => "?").join(", ")})`, ...plan.where];
+    const baseParams: SqlValue[] = [...stations, ...plan.params];
     let found: { station: string; thread: number; seq: number; at: number | null; text: string }[];
-    if (nonAsciiLower.length === 0) {
-      const params: SqlValue[] = [...stations, ...asciiTerms.map(like), limit];
+    if (plan.postTerms.length === 0) {
       found = this.#env.sql
-        .all(`SELECT s.station, s.thread, s.seq, s.at, s.text FROM said s WHERE ${where.join(" AND ")} ORDER BY s.at IS NULL, s.at DESC, s.seq DESC LIMIT ?`, params)
+        .all(`SELECT s.station, s.thread, s.seq, s.at, s.text FROM said s WHERE ${baseWhere.join(" AND ")} ORDER BY s.at IS NULL, s.at DESC, s.seq DESC LIMIT ?`, [...baseParams, limit])
         .map((r) => ({ station: String(r[0]), thread: Number(r[1]), seq: Number(r[2]), at: typeof r[3] === "number" ? r[3] : null, text: String(r[4]) }));
     } else {
-      const params: SqlValue[] = [...stations, ...asciiTerms.map(like)];
-      const rows = this.#env.sql
-        .all(`SELECT s.station, s.thread, s.seq, s.at, s.text FROM said s WHERE ${where.join(" AND ")} ORDER BY s.at IS NULL, s.at DESC, s.seq DESC`, params);
       found = [];
-      for (const r of rows) {
-        const text = String(r[4]);
-        const lower = text.toLowerCase();
-        if (!nonAsciiLower.every((w) => lower.includes(w))) continue;
-        found.push({ station: String(r[0]), thread: Number(r[1]), seq: Number(r[2]), at: typeof r[3] === "number" ? r[3] : null, text });
-        if (found.length >= limit) break;
+      let pageSize = Math.min(Math.max(limit * 4, 16), 256);
+      let hasCursor = false;
+      let lastAt: number | null = null;
+      let lastSeq = 0;
+      let lastId = 0;
+      while (found.length < limit) {
+        const where = [...baseWhere];
+        const params: SqlValue[] = [...baseParams];
+        if (hasCursor) {
+          if (lastAt !== null) {
+            where.push("(s.at IS NULL OR s.at < ? OR (s.at = ? AND (s.seq < ? OR (s.seq = ? AND s.id < ?))))");
+            params.push(lastAt, lastAt, lastSeq, lastSeq, lastId);
+          } else {
+            where.push("s.at IS NULL AND (s.seq < ? OR (s.seq = ? AND s.id < ?))");
+            params.push(lastSeq, lastSeq, lastId);
+          }
+        }
+        params.push(pageSize);
+        const rows = this.#env.sql.all(
+          `SELECT s.station, s.thread, s.seq, s.at, s.text, s.id FROM said s WHERE ${where.join(" AND ")} ORDER BY s.at IS NULL, s.at DESC, s.seq DESC, s.id DESC LIMIT ?`,
+          params,
+        );
+        for (const r of rows) {
+          const text = String(r[4]);
+          const lower = text.toLowerCase();
+          if (plan.postTerms.every((w) => lower.includes(w))) {
+            found.push({ station: String(r[0]), thread: Number(r[1]), seq: Number(r[2]), at: typeof r[3] === "number" ? r[3] : null, text });
+            if (found.length >= limit) break;
+          }
+        }
+        if (found.length >= limit || rows.length < pageSize) break;
+        const tail = rows[rows.length - 1]!;
+        hasCursor = true;
+        lastAt = typeof tail[3] === "number" ? tail[3] : null;
+        lastSeq = Number(tail[2]);
+        lastId = Number(tail[5]);
+        pageSize = Math.min(pageSize * 2, 256);
       }
     }
     this.#saidFound.delete(key);
@@ -225,55 +249,65 @@ export class LogsStore {
   }
 
   /// The messages of one thread whose latest text has every one of `terms` (case aside), oldest first, with their
-  /// words (a chat's own find: all of them, as `findSaid` looks). Non-ASCII terms are case-folded in JS because
-  /// SQLite's `LIKE` only folds ASCII case.
+  /// words (a chat's own find: all of them, as `findSaid` looks). Terms requiring Unicode case folding are verified
+  /// with JS `toLowerCase()`.
   findInThread(station: string, thread: number, terms: string[]): { seq: number; text: string }[] {
     if (!this.#said || terms.length === 0) return [];
-    const asciiTerms: string[] = [];
-    const nonAsciiLower: string[] = [];
-    for (const t of terms) {
-      if (/^[\x00-\x7f]*$/.test(t)) asciiTerms.push(t);
-      else nonAsciiLower.push(t.toLowerCase());
-    }
-    const where = ["s.station = ?", "s.thread = ?", ...asciiTerms.map(() => "s.text LIKE ? ESCAPE '\\'")];
-    const params: SqlValue[] = [station, thread, ...asciiTerms.map(like)];
+    const plan = planSearchTerms(terms);
+    const where = ["s.station = ?", "s.thread = ?", ...plan.where];
+    const params: SqlValue[] = [station, thread, ...plan.params];
     const rows = this.#env.sql.all(`SELECT s.seq, s.text FROM said s WHERE ${where.join(" AND ")} ORDER BY s.seq`, params).map((r) => ({ seq: Number(r[0]), text: String(r[1]) }));
-    if (nonAsciiLower.length === 0) return rows;
+    if (plan.postTerms.length === 0) return rows;
     return rows.filter(({ text }) => {
       const lower = text.toLowerCase();
-      return nonAsciiLower.every((w) => lower.includes(w));
+      return plan.postTerms.every((w) => lower.includes(w));
     });
   }
 
   /// The latest matching message in each of `targets` whose latest text has every one of `terms` (case aside), keyed
   /// by `${station}\u0001${thread}`. Queries each (station, thread) via `said`'s UNIQUE (station, thread, seq) index
-  /// so unrelated threads are never scanned.
+  /// so unrelated threads are never scanned, using bounded keyset pages when Unicode post-filtering is needed.
   findSaidInThreads(targets: readonly { station: string; thread: number }[], terms: string[]): Map<string, { seq: number; at: number | null; text: string }> {
     const out = new Map<string, { seq: number; at: number | null; text: string }>();
     if (!this.#said || targets.length === 0 || terms.length === 0) return out;
-    const asciiTerms: string[] = [];
-    const nonAsciiLower: string[] = [];
-    for (const t of terms) {
-      if (/^[\x00-\x7f]*$/.test(t)) asciiTerms.push(t);
-      else nonAsciiLower.push(t.toLowerCase());
+    const plan = planSearchTerms(terms);
+    const baseWhere = ["s.station = ?", "s.thread = ?", ...plan.where];
+    if (plan.postTerms.length === 0) {
+      const sql = `SELECT s.seq, s.at, s.text FROM said s WHERE ${baseWhere.join(" AND ")} ORDER BY s.seq DESC LIMIT 1`;
+      for (const { station, thread } of targets) {
+        const key = `${station}\u0001${thread}`;
+        if (out.has(key)) continue;
+        const rows = this.#env.sql.all(sql, [station, thread, ...plan.params]);
+        if (rows.length > 0) {
+          const r = rows[0]!;
+          out.set(key, { seq: Number(r[0]), at: typeof r[1] === "number" ? r[1] : null, text: String(r[2]) });
+        }
+      }
+      return out;
     }
-    const where = ["s.station = ?", "s.thread = ?", ...asciiTerms.map(() => "s.text LIKE ? ESCAPE '\\'")];
-    const sql = nonAsciiLower.length === 0
-      ? `SELECT s.seq, s.at, s.text FROM said s WHERE ${where.join(" AND ")} ORDER BY s.seq DESC LIMIT 1`
-      : `SELECT s.seq, s.at, s.text FROM said s WHERE ${where.join(" AND ")} ORDER BY s.seq DESC`;
-    const termParams = asciiTerms.map(like);
+    const firstSql = `SELECT s.seq, s.at, s.text FROM said s WHERE ${baseWhere.join(" AND ")} ORDER BY s.seq DESC LIMIT ?`;
+    const nextSql = `SELECT s.seq, s.at, s.text FROM said s WHERE ${[...baseWhere, "s.seq < ?"].join(" AND ")} ORDER BY s.seq DESC LIMIT ?`;
     for (const { station, thread } of targets) {
       const key = `${station}\u0001${thread}`;
       if (out.has(key)) continue;
-      const rows = this.#env.sql.all(sql, [station, thread, ...termParams]);
-      for (const r of rows) {
-        const text = String(r[2]);
-        if (nonAsciiLower.length > 0) {
+      let pageSize = 16;
+      let cursorSeq: number | null = null;
+      while (true) {
+        const rows: SqlValue[][] = cursorSeq === null
+          ? this.#env.sql.all(firstSql, [station, thread, ...plan.params, pageSize])
+          : this.#env.sql.all(nextSql, [station, thread, ...plan.params, cursorSeq, pageSize]);
+        let matched = false;
+        for (const r of rows) {
+          const text = String(r[2]);
           const lower = text.toLowerCase();
-          if (!nonAsciiLower.every((w) => lower.includes(w))) continue;
+          if (!plan.postTerms.every((w) => lower.includes(w))) continue;
+          out.set(key, { seq: Number(r[0]), at: typeof r[1] === "number" ? r[1] : null, text });
+          matched = true;
+          break;
         }
-        out.set(key, { seq: Number(r[0]), at: typeof r[1] === "number" ? r[1] : null, text });
-        break;
+        if (matched || rows.length < pageSize) break;
+        cursorSeq = Number(rows[rows.length - 1]![0]);
+        pageSize = Math.min(pageSize * 2, 256);
       }
     }
     return out;
@@ -680,4 +714,57 @@ export class LogsStore {
       }
     });
   }
+}
+
+/// True when `w` contains at least one non-ASCII character and every character is case-invariant across all of Unicode
+/// (ASCII non-letters, CJK Unified Ideographs, Hiragana/Katakana, or Hangul), so SQLite `instr(s.text, w) > 0` is
+/// exact without JS case folding.
+function isCaseInvariantNonAscii(w: string): boolean {
+  let hasNonAscii = false;
+  for (const ch of w) {
+    const cp = ch.codePointAt(0)!;
+    if (cp < 0x80) {
+      if ((cp >= 0x41 && cp <= 0x5a) || (cp >= 0x61 && cp <= 0x7a)) return false;
+    } else {
+      hasNonAscii = true;
+      const cjk = (cp >= 0x3040 && cp <= 0x30ff) || (cp >= 0x4e00 && cp <= 0x9fff) || (cp >= 0xac00 && cp <= 0xd7af);
+      if (!cjk) return false;
+    }
+  }
+  return hasNonAscii;
+}
+
+/// Splits search `terms` into exact SQL predicates vs. prefiltered predicates that require JS `toLowerCase()`
+/// verification (non-ASCII cased terms, and ASCII terms containing `i` or `k` which can match `İ` U+0130 or `K` U+212A).
+function planSearchTerms(terms: string[]): { where: string[]; params: SqlValue[]; postTerms: string[] } {
+  const where: string[] = [];
+  const params: SqlValue[] = [];
+  const postTerms: string[] = [];
+  let needsNonAsciiPrefilter = false;
+  for (const raw of terms) {
+    const w = raw.toLowerCase();
+    if (/^[\x00-\x7f]*$/.test(w)) {
+      const hasK = w.includes("k");
+      const hasI = w.includes("i");
+      if (!hasK && !hasI) {
+        where.push("s.text LIKE ? ESCAPE '\\'");
+        params.push(like(w));
+      } else {
+        const parts = ["s.text LIKE ? ESCAPE '\\'"];
+        params.push(like(w));
+        if (hasK) parts.push("instr(s.text, '\u212a') > 0");
+        if (hasI) parts.push("instr(s.text, '\u0130') > 0");
+        where.push(`(${parts.join(" OR ")})`);
+        postTerms.push(w);
+      }
+    } else if (isCaseInvariantNonAscii(w)) {
+      where.push("instr(s.text, ?) > 0");
+      params.push(w);
+    } else {
+      needsNonAsciiPrefilter = true;
+      postTerms.push(w);
+    }
+  }
+  if (needsNonAsciiPrefilter) where.push("length(CAST(s.text AS BLOB)) > length(s.text)");
+  return { where, params, postTerms };
 }

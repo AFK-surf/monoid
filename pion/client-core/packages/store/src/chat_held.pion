@@ -301,19 +301,137 @@ fn held_like(w : String) -> String {
   sb.to_string()
 }
 
-fn held_is_ascii(w : String) -> Bool {
-  let b = w.to_bytes()
-  for i in 0..<b.length() {
-    if b[i].to_int() >= 128 {
-      return false
+enum HeldTermKind {
+  ExactAscii
+  CaseInvariant
+  AsciiIK
+  UnicodeCased
+}
+
+/// Classifies a lowercased search term for SQLite prefiltering vs. Unicode post-filtering.
+/// Only `U+0130` (`İ`) and `U+212A` (`K`) lowercase to contain an ASCII character (`i`, `k`);
+/// CJK Unified Ideographs, Hiragana/Katakana and Hangul have no Unicode case mappings in either direction.
+fn held_term_kind(w : String) -> HeldTermKind {
+  let raw = w.to_bytes()
+  let n = raw.length()
+  let mut has_non_ascii = false
+  let mut has_ascii_letter = false
+  let mut has_ik = false
+  let mut all_cjk_non_ascii = true
+  let mut i = 0
+  while i < n {
+    let b0 = raw[i].to_int() & 0xFF
+    if b0 < 0x80 {
+      if (b0 >= 0x41 && b0 <= 0x5A) || (b0 >= 0x61 && b0 <= 0x7A) {
+        has_ascii_letter = true
+        let lo = b0 | 0x20
+        if lo == 0x69 || lo == 0x6B {
+          has_ik = true
+        }
+      }
+      i += 1
+    } else {
+      has_non_ascii = true
+      let mut cp = 0
+      let mut step = 1
+      if b0 >= 0xF0 && i + 3 < n {
+        cp = ((b0 & 0x07) << 18) | ((raw[i + 1].to_int() & 0x3F) << 12) | ((raw[i + 2].to_int() & 0x3F) << 6) | (raw[i + 3].to_int() & 0x3F)
+        step = 4
+      } else if b0 >= 0xE0 && i + 2 < n {
+        cp = ((b0 & 0x0F) << 12) | ((raw[i + 1].to_int() & 0x3F) << 6) | (raw[i + 2].to_int() & 0x3F)
+        step = 3
+      } else if b0 >= 0xC0 && i + 1 < n {
+        cp = ((b0 & 0x1F) << 6) | (raw[i + 1].to_int() & 0x3F)
+        step = 2
+      }
+      let cjk = (cp >= 0x3040 && cp <= 0x30FF) || (cp >= 0x4E00 && cp <= 0x9FFF) || (cp >= 0xAC00 && cp <= 0xD7AF)
+      if !cjk {
+        all_cjk_non_ascii = false
+      }
+      i += step
     }
   }
-  true
+  if !has_non_ascii {
+    if has_ik { HeldTermKind::AsciiIK } else { HeldTermKind::ExactAscii }
+  } else if !has_ascii_letter && all_cjk_non_ascii {
+    HeldTermKind::CaseInvariant
+  } else {
+    HeldTermKind::UnicodeCased
+  }
+}
+
+/// True when any term in `terms` requires Unicode `js_lower` post-filtering beyond SQLite's ASCII `lower`/`LIKE`.
+pub fn search_terms_need_unicode_filter(terms : Array[String]) -> Bool {
+  for w in terms {
+    match held_term_kind(w) {
+      HeldTermKind::AsciiIK | HeldTermKind::UnicodeCased => return true
+      _ => ()
+    }
+  }
+  false
+}
+
+fn held_has_ascii_char(w : String, ch : Int) -> Bool {
+  let b = w.to_bytes()
+  for i in 0..<b.length() {
+    if ((b[i].to_int() & 0xFF) | 0x20) == ch {
+      return true
+    }
+  }
+  false
+}
+
+/// Appends SQL `WHERE` prefilter clauses for `terms` onto `sb` / `params`, returning true if `post_filter` is needed.
+fn held_append_term_filters(
+  sb : StringBuilder,
+  params : Array[base_codec::Json],
+  terms : Array[String],
+  has_post_filter : Bool,
+) -> Bool {
+  let mut needs_post = false
+  let mut needs_non_ascii = false
+  for w in terms {
+    if !has_post_filter {
+      sb.write_string(" AND s.text LIKE ? ESCAPE '\\'")
+      params.push(base_codec::json_str(held_like(w)))
+    } else {
+      match held_term_kind(w) {
+        HeldTermKind::ExactAscii => {
+          sb.write_string(" AND s.text LIKE ? ESCAPE '\\'")
+          params.push(base_codec::json_str(held_like(w)))
+        }
+        HeldTermKind::CaseInvariant => {
+          sb.write_string(" AND instr(s.text, ?) > 0")
+          params.push(base_codec::json_str(w))
+        }
+        HeldTermKind::AsciiIK => {
+          needs_post = true
+          sb.write_string(" AND (s.text LIKE ? ESCAPE '\\'")
+          params.push(base_codec::json_str(held_like(w)))
+          if held_has_ascii_char(w, 0x6B) {
+            sb.write_string(" OR instr(s.text, char(8490)) > 0")
+          }
+          if held_has_ascii_char(w, 0x69) {
+            sb.write_string(" OR instr(s.text, char(304)) > 0")
+          }
+          sb.write_string(")")
+        }
+        HeldTermKind::UnicodeCased => {
+          needs_post = true
+          needs_non_ascii = true
+        }
+      }
+    }
+  }
+  if needs_non_ascii {
+    sb.write_string(" AND length(CAST(s.text AS BLOB)) > length(s.text)")
+  }
+  needs_post
 }
 
 /// The messages of one thread whose latest text has every one of `terms` (case aside), oldest first
-/// (`findInThread`): each one's seq and text. None for no terms. Non-ASCII terms are matched via `post_filter`
-/// because SQLite's `LIKE` only folds ASCII case.
+/// (`findInThread`): each one's seq and text. None for no terms. Terms requiring Unicode case folding
+/// are prefiltered in SQL and verified via `post_filter`.
 pub fn find_in_thread(
   db : sql::Sql,
   station : String,
@@ -327,12 +445,7 @@ pub fn find_in_thread(
   let sb = StringBuilder::new()
   sb.write_string("SELECT s.seq, s.text FROM said s WHERE s.station = ? AND s.thread = ?")
   let params : Array[base_codec::Json] = [base_codec::json_str(station), base_codec::json_int(thread)]
-  for w in terms {
-    if post_filter.is_none() || held_is_ascii(w) {
-      sb.write_string(" AND s.text LIKE ? ESCAPE '\\'")
-      params.push(base_codec::json_str(held_like(w)))
-    }
-  }
+  let needs_post = held_append_term_filters(sb, params, terms, post_filter.is_some())
   sb.write_string(" ORDER BY s.seq")
   match db.all(sb.to_string(), params=params) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
@@ -340,9 +453,13 @@ pub fn find_in_thread(
       let out : Array[(Int, String)] = []
       for r in rows {
         let text = sql::col_text(r, 1)
-        let ok = match post_filter {
-          Some(f) => f(text)
-          None => true
+        let ok = if needs_post {
+          match post_filter {
+            Some(f) => f(text)
+            None => true
+          }
+        } else {
+          true
         }
         if ok {
           out.push((sql::col_int(r, 0), text))
@@ -354,8 +471,8 @@ pub fn find_in_thread(
 }
 
 /// The latest message in each of `targets` whose latest text has every one of `terms` (`findSaidInThreads`), by
-/// `station \u{1} thread`: its seq, time and text. Non-ASCII terms are matched via `post_filter` because SQLite's
-/// `LIKE` only folds ASCII case.
+/// `station \u{1} thread`: its seq, time and text. Terms requiring Unicode case folding are scanned in bounded
+/// keyset pages (`s.seq < ? LIMIT ?`) and verified via `post_filter`.
 pub fn find_said_in_threads(
   db : sql::Sql,
   targets : Array[(String, Int)],
@@ -366,55 +483,82 @@ pub fn find_said_in_threads(
   if targets.length() == 0 || terms.length() == 0 {
     return out
   }
-  let sql_terms : Array[String] = []
-  let mut has_non_ascii = false
-  for w in terms {
-    if post_filter.is_some() && !held_is_ascii(w) {
-      has_non_ascii = true
-    } else {
-      sql_terms.push(w)
+  let base_sb = StringBuilder::new()
+  base_sb.write_string("SELECT s.seq, s.at, s.text FROM said s WHERE s.station = ? AND s.thread = ?")
+  let term_params : Array[base_codec::Json] = []
+  let needs_post = held_append_term_filters(base_sb, term_params, terms, post_filter.is_some())
+  let base_sql = base_sb.to_string()
+  if !needs_post {
+    let q = base_sql + " ORDER BY s.seq DESC LIMIT 1"
+    for t in targets {
+      let (station, thread) = t
+      let key = station + "\u{1}" + thread.to_string()
+      if out.get(key).is_some() {
+        continue
+      }
+      let params : Array[base_codec::Json] = [base_codec::json_str(station), base_codec::json_int(thread)]
+      for tp in term_params {
+        params.push(tp)
+      }
+      match db.all(q, params=params) {
+        sql::SqlResult::Ok(rows) if rows.length() > 0 => {
+          let r = rows[0]
+          out.set(key, (sql::col_int(r, 0), sql::col_opt_int64(r, 1), sql::col_text(r, 2)))
+        }
+        _ => ()
+      }
     }
+    return out
   }
-  let sb = StringBuilder::new()
-  sb.write_string("SELECT s.seq, s.at, s.text FROM said s WHERE s.station = ? AND s.thread = ?")
-  for _t in sql_terms {
-    sb.write_string(" AND s.text LIKE ? ESCAPE '\\'")
-  }
-  if has_non_ascii {
-    sb.write_string(" ORDER BY s.seq DESC")
-  } else {
-    sb.write_string(" ORDER BY s.seq DESC LIMIT 1")
-  }
-  let q = sb.to_string()
+  let first_q = base_sql + " ORDER BY s.seq DESC LIMIT ?"
+  let next_q = base_sql + " AND s.seq < ? ORDER BY s.seq DESC LIMIT ?"
   for t in targets {
     let (station, thread) = t
     let key = station + "\u{1}" + thread.to_string()
     if out.get(key).is_some() {
       continue
     }
-    let params : Array[base_codec::Json] = [base_codec::json_str(station), base_codec::json_int(thread)]
-    for w in sql_terms {
-      params.push(base_codec::json_str(held_like(w)))
-    }
-    match db.all(q, params=params) {
-      sql::SqlResult::Ok(rows) => {
-        for r in rows {
-          let text = sql::col_text(r, 2)
-          let ok = if has_non_ascii {
-            match post_filter {
+    let mut page_size = 16
+    let mut cursor_seq : Option[Int] = None
+    while true {
+      let params : Array[base_codec::Json] = [base_codec::json_str(station), base_codec::json_int(thread)]
+      for tp in term_params {
+        params.push(tp)
+      }
+      let q = match cursor_seq {
+        Some(cs) => {
+          params.push(base_codec::json_int(cs))
+          params.push(base_codec::json_int(page_size))
+          next_q
+        }
+        None => {
+          params.push(base_codec::json_int(page_size))
+          first_q
+        }
+      }
+      match db.all(q, params=params) {
+        sql::SqlResult::Ok(rows) => {
+          let mut matched = false
+          for r in rows {
+            let text = sql::col_text(r, 2)
+            let ok = match post_filter {
               Some(f) => f(text)
               None => true
             }
-          } else {
-            true
+            if ok {
+              out.set(key, (sql::col_int(r, 0), sql::col_opt_int64(r, 1), text))
+              matched = true
+              break
+            }
           }
-          if ok {
-            out.set(key, (sql::col_int(r, 0), sql::col_opt_int64(r, 1), text))
+          if matched || rows.length() < page_size {
             break
           }
+          cursor_seq = Some(sql::col_int(rows[rows.length() - 1], 0))
+          page_size = if page_size * 2 < 256 { page_size * 2 } else { 256 }
         }
+        sql::SqlResult::Err(_) => break
       }
-      sql::SqlResult::Err(_) => ()
     }
   }
   out

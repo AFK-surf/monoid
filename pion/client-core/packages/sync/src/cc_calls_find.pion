@@ -80,28 +80,19 @@ fn ClientCore::call_chat_find(self : ClientCore, id : Int64, params : base_codec
   }
 }
 
-/// Unicode case-folding filter for non-ASCII search terms (SQLite's `LIKE` only folds ASCII).
+/// Unicode case-folding filter for search terms that cannot rely on SQLite's ASCII `lower`/`LIKE` alone
+/// (non-ASCII cased characters, and ASCII `i`/`k` which can match `İ` U+0130 or `K` U+212A).
 fn unicode_terms_filter(words : Array[String]) -> Option[(String) -> Bool] {
-  let non_ascii : Array[String] = []
-  for w in words {
-    let b = w.to_bytes()
-    let mut ascii = true
-    for i in 0..<b.length() {
-      if b[i].to_int() >= 128 {
-        ascii = false
-        break
-      }
-    }
-    if !ascii {
-      non_ascii.push(vault_core::js_lower(w))
-    }
-  }
-  if non_ascii.length() == 0 {
+  if !store::search_terms_need_unicode_filter(words) {
     return None
+  }
+  let folded : Array[String] = []
+  for w in words {
+    folded.push(vault_core::js_lower(w))
   }
   Some(fn(text : String) -> Bool {
     let lower = vault_core::js_lower(text)
-    for w in non_ascii {
+    for w in folded {
       if !lower.contains(w) {
         return false
       }
