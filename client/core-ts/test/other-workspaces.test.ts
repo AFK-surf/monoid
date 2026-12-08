@@ -169,45 +169,83 @@ test("with otherWorkspaces off, lock and personal-lock reads do not dial station
   }
 });
 
-// A station of the person's that may keep their lock, in a workspace this device does not ask now, is never taken to
-// keep none: no lock is begun on the cloud's word in its place, and the refusal names the workspace and the step.
-test("with otherWorkspaces off, a station of a workspace not in view is never taken for none: no lock begun, told which workspace and how to reach it", async () => {
-  // (the cloud keeps none of it either: its word alone would have begun one)
-  const s = await started({ ...base(), "GET /lock/person": { chains: [] }, "GET /v1/me/personal-lock": { entries: [] } }, 0, undefined, (x) => {
-    x.cloud.also = { name: "Acme", stations: [{ id: "st", name: "studio", online: true, last_seen: Math.floor(x.host.nowMs() / 1000) }] };
-  });
-  const ui = s.core.connect();
-  try {
-    call(s.core, ui, 1, "prefs.set", { otherWorkspaces: "off" });
-    call(s.core, ui, 2, "client.focus", { visible: true, focused: true, workspace: "other-ws" });
-    await s.host.time.pass(500, 10);
-    assert.equal(s.core.inner.stations.link(S), undefined);
-    const sub = s.core.inner.workspaces.owner("ws")!;
-    const personal = s.core.inner.adb.personal();
-    const dialed: string[] = [];
-    stationReplies(s.host, (req) => {
-      if (req.url.includes("/admin/api/lock")) dialed.push(`${req.method} ${req.url}`);
-      return undefined;
+// With otherWorkspaces off, an unreached workspace is not dialed: when Cloud cannot confirm (down/503), no lock is
+// begun and the refusal names the unreached workspace; when Cloud confirms `entries: []`, genesis succeeds via Cloud CAS
+// without dialing the hidden workspace.
+test("with otherWorkspaces off, an unreached workspace refuses when Cloud is unavailable and succeeds via Cloud CAS when Cloud confirms empty", async () => {
+  // 1. Cloud unavailable -> refuses with `core-misc.personal.unreached` naming `Acme`, without dialing `Acme`.
+  {
+    const s = await started({ ...base(), "GET /lock/person": { chains: [] }, "GET /v1/me/personal-lock": new Status(503, { error: "down" }) }, 0, undefined, (x) => {
+      const at = Math.floor(x.host.nowMs() / 1000);
+      x.cloud.also = { name: "Acme", stations: [{ id: "st", name: "studio", online: true, last_seen: at }] };
+      x.cloud.more = [{ id: "w2", name: "Beta", stations: [{ id: "st2", name: "lab", online: true, last_seen: at }] }];
     });
-    let out: { error?: { code: string; message: string } } | null = null;
-    s.core.inner.runner.fork(Effect.match(personal.open(sub, "why"), { onSuccess: () => void (out = {}), onFailure: (e) => void (out = { error: { code: e.code, message: e.message } }) }));
-    await s.host.time.passUntil(20_000, () => out !== null);
-    const o = out as { error?: { code: string; message: string } } | null;
-    assert.equal(o?.error?.code, "personal_unknown", "not asked is not none: no lock begun on the cloud's word");
-    assert.equal(o?.error?.message, t("core-misc.personal.unreached", { workspaces: "Acme" }));
-    assert.equal(personal.standing(sub), "none", "no lock begun");
-    assert.deepEqual(dialed, [], "the workspace not in view is not dialed for it");
-  } finally {
-    s.core.close();
+    const ui = s.core.connect();
+    try {
+      call(s.core, ui, 1, "prefs.set", { otherWorkspaces: "off" });
+      call(s.core, ui, 2, "client.focus", { visible: true, focused: true, workspace: "w2" });
+      await s.host.time.pass(500, 10);
+      assert.equal(s.core.inner.stations.link(S), undefined);
+      const sub = s.core.inner.workspaces.owner("ws")!;
+      const personal = s.core.inner.adb.personal();
+      const dialed: string[] = [];
+      stationReplies(s.host, (req) => {
+        if (req.url.includes("/admin/api/lock")) dialed.push(`${req.method} ${req.url}`);
+        return undefined;
+      });
+      let out: { error?: { code: string; message: string } } | null = null;
+      s.core.inner.runner.fork(Effect.match(personal.open(sub, "why"), { onSuccess: () => void (out = {}), onFailure: (e) => void (out = { error: { code: e.code, message: e.message } }) }));
+      await s.host.time.passUntil(20_000, () => out !== null);
+      const o = out as { error?: { code: string; message: string } } | null;
+      assert.equal(o?.error?.code, "personal_unknown", "not asked and Cloud down: no lock begun");
+      assert.equal(o?.error?.message, t("core-misc.personal.unreached", { workspaces: "Acme" }));
+      assert.equal(personal.standing(sub), "none", "no lock begun");
+      assert.equal(s.core.inner.stations.link(S), undefined, "the workspace not in view is not dialed for it");
+      assert.equal(dialed.length, 1, "only the in-view workspace station was asked");
+    } finally {
+      s.core.close();
+    }
+  }
+  // 2. Cloud confirms `entries: []` -> succeeds via Cloud CAS without dialing `Acme`.
+  {
+    const s = await started({ ...base(), "GET /lock/person": { chains: [] }, "GET /v1/me/personal-lock": { entries: [] }, "POST /v1/me/personal-lock": { entries: [] } }, 0, undefined, (x) => {
+      x.host.appKeys = true;
+      const at = Math.floor(x.host.nowMs() / 1000);
+      x.cloud.also = { name: "Acme", stations: [{ id: "st", name: "studio", online: true, last_seen: at }] };
+      x.cloud.more = [{ id: "w2", name: "Beta", stations: [{ id: "st2", name: "lab", online: true, last_seen: at }] }];
+    });
+    const ui = s.core.connect();
+    try {
+      call(s.core, ui, 1, "prefs.set", { otherWorkspaces: "off" });
+      call(s.core, ui, 2, "client.focus", { visible: true, focused: true, workspace: "w2" });
+      await s.host.time.pass(500, 10);
+      assert.equal(s.core.inner.stations.link(S), undefined);
+      const sub = s.core.inner.workspaces.owner("ws")!;
+      const personal = s.core.inner.adb.personal();
+      let out: { error?: { code: string; message: string } } | null = null;
+      s.core.inner.runner.fork(Effect.match(personal.open(sub, "why"), { onSuccess: () => void (out = {}), onFailure: (e) => void (out = { error: { code: e.code, message: e.message } }) }));
+      await s.host.time.passUntil(20_000, () => out !== null);
+      const o = out as { error?: { code: string; message: string } } | null;
+      assert.equal(o?.error, undefined, `unexpected error: ${JSON.stringify(o?.error)}`);
+      assert.equal(personal.standing(sub), "member", "begun via Cloud CAS without dialing unreached workspace");
+    } finally {
+      s.core.close();
+    }
   }
 });
 
-// Where a station asked did not answer either, the cause is not the workspace not in view alone: the refusal is the one
-// of stations offline, not the step of syncing every workspace.
-test("with otherWorkspaces off, a station asked not answering beside a workspace not in view: the refusal is that stations are offline", async () => {
-  const s = await started({ ...base(), "GET /lock/person": new Status(503, { error: "down" }), "GET /v1/me/personal-lock": { entries: [] } }, 0, undefined, (x) => {
+// Where a linked station asked did not answer AND Cloud is unavailable beside an unreached workspace, the refusal names
+// the unanswered linked station (`Acme (studio)`), not the step of syncing every workspace.
+test("with otherWorkspaces off, a station asked not answering beside a workspace not in view and Cloud down: refusal names unanswered station", async () => {
+  const s = await started({ ...base(), "GET /lock/person": { chains: [] }, "GET /v1/me/personal-lock": new Status(503, { error: "down" }) }, 0, (host) => {
+    const wire = new HostWire(host);
+    return {
+      request: (station, head, body, wrote, guard) =>
+        station.toString() === S && head.path.includes("/lock/person") ? Effect.never : wire.request(station, head, body, wrote, guard),
+    };
+  }, (x) => {
     const at = Math.floor(x.host.nowMs() / 1000);
-    x.cloud.also = { name: "Acme", stations: [{ id: "st", name: "studio", online: true, last_seen: at }] };
+    x.cloud.also = { name: "Acme", stations: [{ id: "st", name: "studio", online: false, last_seen: at }, { id: "st_up", name: "online-box", online: true, last_seen: at }] };
     x.cloud.more = [{ id: "w2", name: "Beta", stations: [{ id: "st2", name: "lab", online: true, last_seen: at }] }];
   });
   const ui = s.core.connect();
@@ -222,7 +260,7 @@ test("with otherWorkspaces off, a station asked not answering beside a workspace
     await s.host.time.passUntil(20_000, () => out !== null);
     const o = out as { code: string; message: string } | null;
     assert.equal(o?.code, "personal_unknown");
-    assert.equal(o?.message, t("core-misc.personal.unknown"));
+    assert.equal(o?.message, t("core-misc.personal.unknownStations", { stations: "Acme (studio)" }));
     assert.equal(personal.standing(sub), "none");
   } finally {
     s.core.close();
