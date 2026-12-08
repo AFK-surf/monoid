@@ -361,7 +361,7 @@ fn handle_connect_event_db(db : sql_db::Db, data : String, here : String, home_w
     _ => ""
   }
   match ev_opt {
-    None => Ok(false)
+    None => reconcile_own_notice_from_remote(db, local, prop(request, "event"), prop(request, "described"), now)
     Some(ev) => {
       let desc = if from_hub {
         match remote_connect_of(data,local) { Some((_,known)) => known; None => prop(request,"described") }

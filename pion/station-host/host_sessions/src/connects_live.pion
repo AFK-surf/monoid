@@ -173,6 +173,8 @@ fn handle_connect_inbound_in_db(
   // (why the workspace's scheduling policy lets no account run a new chat of it here, "" where it does or none is in
   // force: a message that would begin one is refused, one of a chat already here goes on: connect_account_sched.pion)
   refused : String = "",
+  own_bots : Map[String, (String, String)] = Map::new(),
+  cfg_json : base_codec::Json = base_codec::json_null(),
 ) -> Result[Bool, String] {
   if ev.channel == "" || ev.thread_ts == "" { return Ok(false) }
   if ev.kind == "weixin" && station_sys::lstat_raw(data + "/config.json").is_some() {
@@ -196,6 +198,7 @@ fn handle_connect_inbound_in_db(
   let target_ws_str = target_ws.unwrap_or("")
   let ws_json = match target_ws { Some(s) => base_codec::json_str(s); None => base_codec::json_null() }
   if ev.kind == "slack-edit" { return edit_inbound_in_db(db, now, ev, target_ws_str, home_ws_str) }
+  if ev.kind == "slack-own-notice" || ev.kind == "slack-bot-notice" { return reconcile_inbound_own_notice(db, ev, now, own_bots, cfg_json) }
   let fresh : Array[Int64] = []
   let res = db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
     let default_key = ev.connect_id + ":" + ev.channel + ":" + ev.thread_ts
@@ -487,22 +490,13 @@ fn connect_picked(w : Option[World], db : sql_db::Db, owner : TurnOwner, cfg : b
 fn handle_connect_inbound(w : Option[World], db : sql_db::Db, owner : TurnOwner, ev : host_connects::ConnectInboundEvent, quoted : String = "", quoted_text : String = "", quoted_files_json : String = "", refusal : Option[Array[String]] = None) -> Bool {
   let data = owner.data
   let ack = ev.ack
-  let cfg = match w {
-    Some(world) => disk_json(world, data + "/config.json").unwrap_or(base_codec::json_null())
-    None => match station_sys::read_file_strict(data + "/config.json") {
-      Ok(raw) => match base_codec::json_parse(raw.to_string()) { Ok(j) => j; Err(_) => base_codec::json_null() }
-      Err(_) => base_codec::json_null()
-    }
-  }
+  let cfg = read_inbound_json_opt(w, data + "/config.json").unwrap_or(base_codec::json_null())
   let auto = resolve_inbound_auto(cfg, ev)
   let home = match w {
     Some(world) => home_workspace(world, data)
-    None => match station_sys::read_file_strict(data + "/mesh/cloud.json") {
-      Ok(raw) => match base_codec::json_parse(raw.to_string()) {
-        Ok(cloud) if matches_null(prop(cloud, "removed_at")) => optional(field(cloud, "workspace"))
-        _ => None
-      }
-      Err(_) => None
+    None => match read_inbound_json_opt(None, data + "/mesh/cloud.json") {
+      Some(cloud) if matches_null(prop(cloud, "removed_at")) => optional(field(cloud, "workspace"))
+      _ => None
     }
   }
   let ws = if ev.workspace != "" { Some(ev.workspace) } else { home }
@@ -517,7 +511,7 @@ fn handle_connect_inbound(w : Option[World], db : sql_db::Db, owner : TurnOwner,
   let made : Array[String] = []
   let begun : Array[Int64] = []
   let eff_quoted = if quoted != "" { quoted } else { ev.quoted }
-  match handle_connect_inbound_in_db(db, data, home, now, ev, auto=auto, made=made, picked=picked, begun=begun, refused=refused, quoted=eff_quoted, quoted_text=quoted_text, quoted_files_json=quoted_files_json) {
+  match handle_connect_inbound_in_db(db, data, home, now, ev, auto=auto, made=made, picked=picked, begun=begun, refused=refused, quoted=eff_quoted, quoted_text=quoted_text, quoted_files_json=quoted_files_json, own_bots=owner.connect_bots, cfg_json=cfg) {
     Ok(v) => {
       match ack { Some(ch) => { let _ = ch.send(true) }; None => () }
       for key in made { chat_made(owner, key, now) }

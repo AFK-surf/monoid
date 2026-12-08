@@ -188,50 +188,8 @@ fn slack_handle_events_api(
     return
   }
   let subtype = j_str(ev, "subtype")
-  let ev_bot = j_str(ev, "bot_id")
-  let ev_user = j_str(ev, "user")
-  let is_own = (bot_uid != "" && ev_user == bot_uid) || (bot_id != "" && ev_bot == bot_id)
-  let is_talk = subtype == "" || subtype == "file_share" || subtype == "thread_broadcast" || subtype == "bot_message"
-  let author = if ev_user != "" { ev_user } else { ev_bot }
-  let ts = j_str(ev, "ts")
   let mut delivered_ok = true
-  if (etype == "app_mention" || etype == "message") && is_talk && !is_own && author != "" && ts != "" {
-    let ch = j_str(ev, "channel")
-    let tts = j_str(ev, "thread_ts")
-    let root_ts = if tts != "" { tts } else { ts }
-    let ev_text = slack_message_text(ev)
-    let ev_files = slack_hydrate_message_files(w, stop, base, cfg.slack_bot_token, cfg.id, ev)
-    if host_runtime::cancelled(stop) { return }
-    let files_json = if ev_files.length() > 0 { base_codec::json_stringify(base_codec::json_arr(ev_files)) } else { "" }
-    let ev_team = j_str(payload, "team_id")
-    let tid = if ev_team != "" { ev_team } else { team_id }
-    let is_dm = j_str(ev, "channel_type") == "im"
-    let is_at = etype == "app_mention" || is_dm || (bot_uid != "" && ev_text.contains("<@" + bot_uid + ">"))
-    let ev_model = base_codec::json_get(ev, "model").unwrap_or(base_codec::json_null())
-    let exp_rt = j_str(ev_model, "runtime")
-    let exp_m = j_str(ev_model, "model")
-    let ev_item = ConnectInboundEvent::{
-      kind: "slack",
-      connect_id: cfg.id,
-      workspace: cfg.workspace,
-      surface: "slack:" + tid,
-      channel: ch,
-      thread_ts: root_ts,
-      message_ts: ts,
-      author,
-      text: ev_text,
-      attachments: None,
-      is_mention: is_at,
-      bind_runtime: cfg.bind_runtime,
-      bind_profile: cfg.bind_profile,
-      explicit_runtime: exp_rt,
-      explicit_model: exp_m,
-      ack: None,
-      files_json,
-      quoted: "",
-    }
-    delivered_ok = inbound.send(move ev_item)
-  } else if etype == "message" && subtype == "message_changed" {
+  if etype == "message" && subtype == "message_changed" {
     let changed = base_codec::json_get(ev, "message").unwrap_or(base_codec::json_null())
     let cts = j_str(changed, "ts")
     let c_user = j_str(changed, "user")
@@ -261,6 +219,40 @@ fn slack_handle_events_api(
         quoted: "",
       }
       delivered_ok = inbound.send(move edit)
+    }
+  } else {
+    match classify_slack_talk_event(cfg, team_id, bot_uid, bot_id, payload, ev) {
+      Some(ev_item) => {
+        let final_ev = if ev_item.kind == "slack" && slack_files_to_lookup(ev).length() > 0 && cfg.slack_bot_token != "" {
+          let ev_files = slack_hydrate_message_files(w, stop, base, cfg.slack_bot_token, cfg.id, ev)
+          if host_runtime::cancelled(stop) { return }
+          let files_json = if ev_files.length() > 0 { base_codec::json_stringify(base_codec::json_arr(ev_files)) } else { "" }
+          ConnectInboundEvent::{
+            kind: ev_item.kind,
+            connect_id: ev_item.connect_id,
+            workspace: ev_item.workspace,
+            surface: ev_item.surface,
+            channel: ev_item.channel,
+            thread_ts: ev_item.thread_ts,
+            message_ts: ev_item.message_ts,
+            author: ev_item.author,
+            text: ev_item.text,
+            attachments: None,
+            is_mention: ev_item.is_mention,
+            bind_runtime: ev_item.bind_runtime,
+            bind_profile: ev_item.bind_profile,
+            explicit_runtime: ev_item.explicit_runtime,
+            explicit_model: ev_item.explicit_model,
+            ack: None,
+            files_json,
+            quoted: ev_item.quoted,
+          }
+        } else {
+          ev_item
+        }
+        delivered_ok = inbound.send(move final_ev)
+      }
+      None => ()
     }
   }
   if delivered_ok { slack_ws_ack(writer, eid) }

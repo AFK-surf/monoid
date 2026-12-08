@@ -529,7 +529,7 @@ fn add_remaining_columns_and_indexes(db : sql_db::Db) -> Result[Unit, sql_db::Sq
     }
   }
   // Sidecar proposal & project index tables
-  match db.exec(
+  db.exec(
     "CREATE TABLE IF NOT EXISTS entry_proposals (" +
     "  thread INTEGER NOT NULL, n INTEGER NOT NULL, proposal TEXT NOT NULL, PRIMARY KEY (thread, n)" +
     ");" +
@@ -556,10 +556,8 @@ fn add_remaining_columns_and_indexes(db : sql_db::Db) -> Result[Unit, sql_db::Sq
     "CREATE INDEX IF NOT EXISTS active_thread_tags_thread ON active_thread_tags (ws, thread);" +
     "CREATE INDEX IF NOT EXISTS deferred_files_by_upload_name ON deferred_files (upload_name);" +
     "CREATE INDEX IF NOT EXISTS deferred_files_by_file_id ON deferred_files (file_id);",
-  ) {
-    Ok(_) => ()
-    Err(e) => return Err(e)
-  }
+  )?
+  install_open_proposals_triggers(db)?
   let pp_cols : Array[(String, String)] = [
     ("base_n", "INTEGER NOT NULL DEFAULT 0"),
     ("sending", "INTEGER NOT NULL DEFAULT 0"),

@@ -8,9 +8,9 @@ test "parity(chat-handover-told): OnceBook kept_sends remaps threads and keep_se
   let slot_other = "lin@example.com\u{0}w1\u{0}POST\u{0}/threads/99/messages\u{0}k-other"
   let slot_400 = "lin@example.com\u{0}w1\u{0}POST\u{0}/threads/10/messages\u{0}k-err"
   let m_a = book_a.slots.lock()
-  m_a.set(slot_ok, KeptWrite::{ at: now, status: 200, kind: "application/json", body: "{\"ok\":true,\"ts\":\"1700.1\"}" })
-  m_a.set(slot_other, KeptWrite::{ at: now, status: 200, kind: "application/json", body: "{\"ok\":true,\"ts\":\"1700.2\"}" })
-  m_a.set(slot_400, KeptWrite::{ at: now, status: 400, kind: "application/json", body: "{\"error\":\"bad\"}" })
+  m_a.set(slot_ok, KeptWrite::{ at: now, status: 200, kind: "application/json", body: "{\"ok\":true,\"ts\":\"1700.1\"}", body_hash: "" })
+  m_a.set(slot_other, KeptWrite::{ at: now, status: 200, kind: "application/json", body: "{\"ok\":true,\"ts\":\"1700.2\"}", body_hash: "" })
+  m_a.set(slot_400, KeptWrite::{ at: now, status: 400, kind: "application/json", body: "{\"error\":\"bad\"}", body_hash: "" })
   book_a.slots.unlock()
 
   let threads : Map[Int64, Int64] = Map::new()
@@ -27,8 +27,8 @@ test "parity(chat-handover-told): OnceBook kept_sends remaps threads and keep_se
   let slot_b = "lin@example.com\u{0}w1\u{0}POST\u{0}/threads/42/messages\u{0}k1"
   let slot_b_existing = "lin@example.com\u{0}w1\u{0}POST\u{0}/threads/42/messages\u{0}k-local"
   let m_b = book_b.slots.lock()
-  m_b.set(slot_b, KeptWrite::{ at: now, status: 404, kind: "application/json", body: "{\"error\":\"not here yet\"}" })
-  m_b.set(slot_b_existing, KeptWrite::{ at: now, status: 200, kind: "application/json", body: "{\"ok\":true,\"local\":1}" })
+  m_b.set(slot_b, KeptWrite::{ at: now, status: 404, kind: "application/json", body: "{\"error\":\"not here yet\"}", body_hash: "" })
+  m_b.set(slot_b_existing, KeptWrite::{ at: now, status: 200, kind: "application/json", body: "{\"ok\":true,\"local\":1}", body_hash: "" })
   book_b.slots.unlock()
 
   // Also include an entry trying to overwrite k-local on B.

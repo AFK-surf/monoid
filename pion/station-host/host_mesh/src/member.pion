@@ -73,8 +73,8 @@ pub fn MemberAsk::new(viewer : Viewer, method : String, path : String, headers :
 
 pub fn MemberAsk::token(self : MemberAsk) -> Int64 { self.token }
 
-pub fn MemberAsk::answer(self : MemberAsk, status : Int, content_type : String, body : String) -> Unit {
-  self.told(status, content_type, body)
+pub fn MemberAsk::answer(self : MemberAsk, status : Int, content_type : String, body : String, no_cache : Bool = false) -> Unit {
+  self.told(status, content_type, body, no_cache=no_cache)
 }
 
 /// Answer with a canonical unprojected response body: projects for this caller and each concurrent
@@ -103,11 +103,11 @@ pub fn MemberAsk::answer_headers(self : MemberAsk, status : Int, headers : Array
 }
 
 // Told the door, a keyed write settled with the same `kind` (`told_headers`) its waiters and a retry are given.
-fn MemberAsk::told(self : MemberAsk, status : Int, kind : String, body : String) -> Unit {
+fn MemberAsk::told(self : MemberAsk, status : Int, kind : String, body : String, no_cache : Bool = false) -> Unit {
   let message = PlaneMessage::Told(self.token, status, kind, body)
   let _ = self.inbox.input.send(move message)
   match self.once {
-    Some((slot, book)) => book.answered(slot, status, kind, body, self.inbox)
+    Some((slot, book)) => book.answered(slot, status, kind, body, self.inbox, no_cache=no_cache)
     None => ()
   }
 }
