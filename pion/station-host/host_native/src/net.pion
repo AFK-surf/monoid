@@ -16,6 +16,7 @@ extern "C" fn host_sock_pipe(a : Int64, b : Int64, wake : Int, ms : Int) -> Int
 extern "C" fn host_lookup_all(host : Ptr, out : Ptr, cap : Int) -> Int
 extern "C" fn host_lookup_all_timeout(host : Ptr, out : Ptr, cap : Int, ms : Int) -> Int
 extern "C" fn host_shell_run(op : Ptr, json : Ptr, bytes : Ptr, bytes_len : Int, has_bytes : Int, wake : Int, ms : Int, json_len : Ptr, bytes_out : Ptr, bytes_out_len : Ptr, err : Ptr) -> Ptr
+extern "C" fn hn_http_proxy(method : Ptr, url : Ptr, headers : Ptr, body : Ptr, body_len : Int, proxy : Ptr, ca_pem : Ptr, wake : Int, timeout_ms : Int, most : Int, status : Ptr, head_out_len : Ptr, body_out_len : Ptr) -> Ptr
 
 fn handle(id : Int64, what : String) -> Result[Int64, String] {
   if id < 0L { Err(what) } else { Ok(id) }
@@ -80,6 +81,49 @@ pub fn sock_close(h : Int64) -> Unit { host_sock_close(h) }
 /// `a` and `b` carried into each other until both ended; neither is closed.
 pub fn sock_pipe(a : Int64, b : Int64, wake : Int, ms : Int) -> Result[Unit, String] {
   if host_sock_pipe(a, b, wake, ms) == 1 { Ok(()) } else { Err("tunnel stopped") }
+}
+
+/// HTTP(S) request through `hn_http` with explicit `proxy` URL and custom `ca_pem` bundle.
+pub fn http_fetch_proxy(
+  method : String,
+  url : String,
+  headers : String,
+  body : Bytes,
+  proxy : String,
+  ca_pem : String,
+  timeout_ms : Int,
+  most : Int,
+) -> Result[(Int, String, Bytes), String] {
+  let out = ptr_alloc(12L)
+  ptr_write_i32(out, 0L, 0)
+  ptr_write_i32(out, 4L, 0)
+  ptr_write_i32(out, 8L, 0)
+  let raw = hn_http_proxy(
+    method.as_cstr(),
+    url.as_cstr(),
+    headers.as_cstr(),
+    bytes_data_ptr(body),
+    body.length(),
+    proxy.as_cstr(),
+    ca_pem.as_cstr(),
+    -1,
+    timeout_ms,
+    most,
+    out,
+    ptr_offset(out, 4L),
+    ptr_offset(out, 8L),
+  )
+  let status = ptr_read_i32(out, 0L)
+  let head_len = ptr_read_i32(out, 4L)
+  let body_len = ptr_read_i32(out, 8L)
+  ptr_free(out)
+  if ptr_is_null(raw) {
+    return Err("http_fetch_proxy failed for " + url)
+  }
+  let head_str = if head_len > 0 { bytes_from_ptr(raw, head_len).to_string() } else { "" }
+  let body_bytes = if body_len > 0 { bytes_from_ptr(ptr_offset(raw, head_len.to_int64()), body_len) } else { Bytes::new(0) }
+  ptr_free(raw)
+  Ok((status, head_str, body_bytes))
 }
 
 /// Every address `host` resolves to, numeric and each once, bounded by `ms` milliseconds.

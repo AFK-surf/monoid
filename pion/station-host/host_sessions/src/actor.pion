@@ -772,11 +772,11 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               Some(CommaRpc(rpc)) => handle_comma_rpc(w, s, engine, db, data, owner, remoting, rpc)
               Some(GroupRpc(rpc)) => handle_group_rpc(w, s, engine, db, data, owner, remoting, connects, plane, connect_pool, waits, stop, rpc)
               Some(CardPostsPrepared(req_id, res)) => finish_card_posts_prep(req_id, res)
-              Some(TarLockAcquired(req_id, res)) => {
-                match take_tar_lock_waiter(owner, req_id) {
-                  Some(cb) => cb(res)
-                  None => match res { Ok(fh) => { let _ = fh.unlock() }; Err(_) => () }
-                }
+              Some(SubagentsCarried(_)) => ()
+              Some(DeleteSessionDone(key, waiter, rep)) => { owner.rooms.finish_close(key); waiter.answer(rep) }
+              Some(TarLockAcquired(req_id, res)) => match take_tar_lock_waiter(owner, req_id) {
+                Some(cb) => cb(res)
+                None => match res { Ok(fh) => { let _ = fh.unlock() }; Err(_) => () }
               }
               Some(PostProgress(key, is_prog)) => {
                 match owner.active.get(key) { Some(run) => run.progress_post = is_prog; None => () }
@@ -942,7 +942,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                   DeletePreset(pid) => admin_presets(w,data,remoting.events,"DELETE","/presets/" + pid,"")
                   GetUsage => admin_get_usage(w,db,data)
                   GetSessionDetail(skey) => admin_get_session_detail(w,db,data,skey)
-                  DeleteSession(key) => match delete_local_session_deferred_at(Some(w),clock_now_ms(w),db,jobs,owner,key,connects,passwords,copies,done,devices=devices) { Some(r) => r; None => continue }
+                  DeleteSession(key) => match delete_local_session_deferred_at(Some(w),clock_now_ms(w),db,jobs,owner,key,connects,passwords,copies,done,devices=devices,waits=Some(waits)) { Some(r) => r; None => continue }
                   JobNotify(auth,text) => job_notice(w,db,jobs,auth,text)
                   SessionFile(key,action,query) => match local_session_file(w,s,db,owner,waits,key,action,query,done) { Some(r) => r; None => continue }
                   JobScreen(auth,text) => match remoting.screen_asked(auth,text,done) { Some(r) => r; None => continue }

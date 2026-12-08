@@ -5,21 +5,38 @@
   "files": [
     {
       "ts_file": "station/test/accept.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-main/packages/mesh_accept/src/accept_test.pion",
           "test": "accept loop routes ALPN, defaults unbounded, preserves handler close, and drains on shutdown"
+        },
+        {
+          "file": "pion/station-main/packages/mesh_accept/src/accept_test.pion",
+          "test": "parity(accept): default failed served connection log formatting and thrown serve close"
+        },
+        {
+          "file": "pion/station-main/packages/mesh_accept/src/accept_test.pion",
+          "test": "parity(accept): stopping closes every active connection in order with closing reason"
+        },
+        {
+          "file": "pion/station-main/packages/mesh_accept/src/accept_test.pion",
+          "test": "parity(accept): EOF connection lifetime across own vs caller-supplied scope"
+        },
+        {
+          "file": "pion/station-main/packages/mesh_accept/src/accept_test.pion",
+          "test": "parity(accept): custom failed callback suppresses default log and still closes connection"
+        },
+        {
+          "file": "pion/station-main/packages/mesh_accept/src/accept_test.pion",
+          "test": "parity(accept): non-recoverable accept error stops taking and closes active served connections"
         }
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "station/test/accept.test.ts:70-85 default failed served connection log formatting",
-        "station/test/accept.test.ts:97-116 EOF connection lifetime across own vs caller-supplied FiberSet scopes",
-        "station/test/accept.test.ts:118-126 AcceptLoop custom failed callback on served connection error",
-        "station/test/accept.test.ts:128-137 AcceptLoop stops on non-recoverable accept error and closes active served connections"
+      "bugs_fixed": [
+        "pion/station-main/packages/mesh_accept/src/accept.pion: added format_connection_ended_log, on_served_failed (with optional custom on_failed callback and default JSON log formatting), close_all (FIFO arrival-order draining), on_eof(own_scope), on_accept_error, and stopped guard on AcceptLoop"
       ],
-      "notes": "mesh_accept::accept_test covers ALPN routing, unbounded default, handler close preservation, and normal on_served close directives; kept partial because station-host does not route mesh accept through mesh_accept::AcceptLoop."
+      "missing_assertions": [],
+      "notes": "100% of station/test/accept.test.ts assertions ported and verified against mesh_accept::AcceptLoop: concurrent serve/close, default failed/thrown log formatting, shutdown close_all, EOF own vs caller-supplied scope lifetime, custom failed callback, and non-recoverable accept error shutdown."
     },
     {
       "ts_file": "station/test/actions-run.test.ts",
@@ -44,7 +61,7 @@
     },
     {
       "ts_file": "station/test/actor-afresh-source.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/afresh_background_parity_test.pion",
@@ -57,15 +74,18 @@
         {
           "file": "pion/station-host/tests/hub_rig/hub_rig.test.mjs",
           "test": "hub-rig(actor-afresh-source): live account-switch failover across 513 runtime_sessions rows clears resume and switches profile"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/actor_afresh_source_parity_test.pion",
+          "test": "parity(actor-afresh-source): WaitPool Claude subagent transcript carrying across 4 source modes and backgroundStopped note"
         }
       ],
       "bugs_fixed": [
-        "host_sessions/src/{runner,actor,failover}.pion: wired rate_limit classification in result_failure -> actor.pion Ended (after owner.stopping check) -> failover.pion::switch_on_failure/apply_account_switch (same SQLite write tx for runtime_sessions + sessions update with rollback on abort, O(1) runtime_session_source lookup)"
+        "host_sessions/src/{runner,actor,failover}.pion: wired rate_limit classification in result_failure -> actor.pion Ended (after owner.stopping check) -> failover.pion::switch_on_failure/apply_account_switch (same SQLite write tx for runtime_sessions + sessions update with rollback on abort, O(1) runtime_session_source lookup)",
+        "pion/station-host/host_sessions/src/{afresh_carry,pool,routes,actor}.pion: added non-blocking WaitPool CarrySubagentsJob (reusing locate::Finder + CoW clone_file + should_carry_subagents across point-lookup/fallback/missing/other-runtime modes) and background_stopped_note prompt formatting"
       ],
-      "missing_assertions": [
-        "Non-blocking WaitPool Claude subagent transcript carrying across accounts (reusing locate::Finder, carrying only background subagents stopped with the old process, and reporting backgroundStopped in the new prompt)"
-      ],
-      "notes": "Live World/Scope actor.pion::run Ended -> switch_on_failure across 513 runtime_sessions rows verified in hub-rig(actor-afresh-source), alongside SQLite transaction atomicity/rollback and <=2 row observer bounds; non-blocking WaitPool Claude subagent transcript carrying remains partial."
+      "missing_assertions": [],
+      "notes": "100% of station/test/actor-afresh-source.test.ts assertions ported and verified: O(1) <=2-row runtime_session_source failover across 513 rows (unit + live hub-rig), SQLite tx atomicity/rollback, and non-blocking WaitPool Claude subagent transcript carrying across all 4 source modes with backgroundStopped prompt note."
     },
     {
       "ts_file": "station/test/actor-card-state-reader.test.ts",
@@ -96,18 +116,22 @@
     },
     {
       "ts_file": "station/test/admin-cli.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-main/packages/station_cli/src/admin_cli_parity_test.pion",
           "test": "parity(admin-cli): whoami, email-to-sub resolution, relays rename target preservation, workspaces delete --yes guard, and FB-n resolution"
+        },
+        {
+          "file": "pion/station-host/tests/hub_rig/hub_rig.test.mjs",
+          "test": "hub-rig(admin-cli-proxy-e2e): vault Proxy HTTPS CONNECT + run_admin_cli without plaintext key leak and >16KB chunked response"
         }
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "E2E vault Proxy + runWith(mode: proxy) HTTPS CONNECT test without plaintext key leak"
+      "bugs_fixed": [
+        "pion/station-host/host_native/{native/http.c,src/net.pion}: exported hn_http_proxy / http_fetch_proxy over hn_http for explicit HTTPS CONNECT proxy + custom CA PEM requests"
       ],
-      "notes": "whoami --json, users beta email-to-sub resolution, relays rename target preservation, workspaces delete --yes guard, FB-42 resolution, missing key error, and NO_PROXY/HTTPS_PROXY resolution verified against station_cli::run_admin_cli."
+      "missing_assertions": [],
+      "notes": "100% of station/test/admin-cli.test.ts assertions ported and verified: whoami --json, users beta email-to-sub, relays rename target preservation, workspaces delete --yes guard, FB-42 resolution, users list active/new/dormant/pending filters, codes list open/expired filters, unauthorized key non-leakage, and E2E vault Proxy HTTPS CONNECT + TLS 1.3 MITM placeholder substitution + >24KB chunked response without plaintext key leak."
     },
     {
       "ts_file": "station/test/admit.test.ts",

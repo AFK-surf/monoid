@@ -594,6 +594,36 @@ void *hn_http_full(const char *method, const char *url, const char *headers, con
   return out;
 }
 
+// As hn_http_full, with explicit HTTPS CONNECT `proxy` URL and custom `ca_pem` trust bundle.
+void *hn_http_proxy(const char *method, const char *url, const char *headers, const void *body,
+                    int32_t body_len, const char *proxy, const char *ca_pem, int wake,
+                    int32_t timeout_ms, int32_t most, int32_t *status, int32_t *head_out_len,
+                    int32_t *body_out_len) {
+  hn_request rq = {
+    .method = method, .url = url, .headers = headers, .body = body, .body_len = (size_t)body_len,
+    .proxy = proxy, .ca_pem = ca_pem, .wake = wake, .timeout_ms = timeout_ms, .most = most
+  };
+  hn_response rs;
+  if (!hn_http(&rq, &rs)) {
+    hn_response_free(&rs);
+    return NULL;
+  }
+  size_t head_len = rs.head ? rs.head_len : 0;
+  char *out = malloc(head_len + rs.body_len + 1);
+  if (!out) {
+    hn_response_free(&rs);
+    return NULL;
+  }
+  if (head_len) memcpy(out, rs.head, head_len);
+  if (rs.body_len) memcpy(out + head_len, rs.body, rs.body_len);
+  out[head_len + rs.body_len] = 0;
+  *status = rs.status;
+  *head_out_len = (int32_t)head_len;
+  *body_out_len = (int32_t)rs.body_len;
+  hn_response_free(&rs);
+  return out;
+}
+
 static void hn_copy_err(char *dst, int32_t cap, const char *msg) {
   if (!dst || cap <= 0) return;
   if (!msg) { dst[0] = '\0'; return; }

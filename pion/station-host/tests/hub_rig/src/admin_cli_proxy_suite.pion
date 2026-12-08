@@ -1,0 +1,260 @@
+// End-to-end parity suite for `station/test/admin-cli.test.ts:178-259`:
+// Runs production `station_cli::run_admin_cli` over production `host_native::http_fetch_proxy`
+// (`hn_http`) through production `host_vault::Proxy` (`start_test_proxy`: HTTPS CONNECT + TLS 1.3
+// MITM + placeholder substitution + custom CA bundle) against a real loopback upstream serving
+// `GET /v1/admin/me` and a >24KB chunked `GET /v1/admin/feedback/FB-99` response without leaking
+// the plaintext Admin API key.
+
+import "base_codec"
+import "host_native"
+import "host_runtime"
+import "host_vault"
+import "station_cli"
+import "station_ops"
+import "station_sys"
+
+fn acp_read_request(w : World, fd : Int) -> String {
+  let sb = StringBuilder::new()
+  let mut total = 0
+  while total < 16384 {
+    let chunk = tcp_read(w, fd, 4096)
+    if chunk.length() == 0 { break }
+    sb.write_string(chunk.to_string())
+    total += chunk.length()
+    if sb.to_string().contains("\r\n\r\n") { break }
+  }
+  sb.to_string()
+}
+
+fn acp_extract_auth(raw : String) -> String {
+  for line in raw.split("\r\n") {
+    let colon = line.index_of(":")
+    if colon > 0 {
+      let name = line.slice(0, colon).trim()
+      if name == "Authorization" || name == "authorization" {
+        return line.slice(colon + 1, line.length()).trim()
+      }
+    }
+  }
+  ""
+}
+
+fn acp_repeat(ch : String, n : Int) -> String {
+  let sb = StringBuilder::new()
+  for _ in 0..<n { sb.write_string(ch) }
+  sb.to_string()
+}
+
+fn acp_hex_len(n : Int) -> String {
+  let digits = "0123456789abcdef"
+  if n == 0 { return "0" }
+  let mut v = n
+  let chars : Array[String] = []
+  while v > 0 {
+    let d = v & 15
+    chars.push(digits.slice(d, d + 1))
+    v = v >> 4
+  }
+  let sb = StringBuilder::new()
+  let mut i = chars.length() - 1
+  while i >= 0 {
+    sb.write_string(chars[i])
+    i -= 1
+  }
+  sb.to_string()
+}
+
+fn acp_build_ops_fs(w : World) -> station_ops::OpsFs {
+  station_ops::OpsFs::{
+    read_bytes: fn(p : String) -> Result[Bytes, station_ops::FsErr] {
+      match station_sys::read_file_strict(p) {
+        Ok(b) => Ok(b)
+        Err(_) => Err(station_ops::FsErr::NotFound)
+      }
+    },
+    write_bytes: fn(p : String, b : Bytes, mode : Int) -> Result[Unit, station_ops::FsErr] {
+      if station_sys::write_file_atomic(p, b, mode) { Ok(()) } else { Err(station_ops::FsErr::Other("write failed")) }
+    },
+    rename: fn(a : String, b : String) -> Result[Unit, station_ops::FsErr] {
+      if fs_rename(w, a, b) { Ok(()) } else { Err(station_ops::FsErr::Other("rename failed")) }
+    },
+    remove: fn(p : String) -> Result[Unit, station_ops::FsErr] {
+      let _ = station_sys::unlink(p)
+      Ok(())
+    },
+    mkdir_p: fn(p : String) -> Result[Unit, station_ops::FsErr] {
+      if station_sys::mkdir_p(p) { Ok(()) } else { Err(station_ops::FsErr::Other("mkdir failed")) }
+    },
+    stat: fn(_p : String) -> Result[station_ops::FileMeta, station_ops::FsErr] { Err(station_ops::FsErr::NotFound) },
+    lstat: fn(_p : String) -> Result[station_ops::FileMeta, station_ops::FsErr] { Err(station_ops::FsErr::NotFound) },
+    readlink: fn(_p : String) -> Result[String, station_ops::FsErr] { Err(station_ops::FsErr::NotFound) },
+    realpath: fn(p : String) -> Result[String, station_ops::FsErr] { Ok(p) },
+    truncate: fn(_p : String, _n : Int64) -> Result[Unit, station_ops::FsErr] { Ok(()) },
+    readdir: fn(p : String) -> Result[Array[String], station_ops::FsErr] { Ok(fs_list_dir(w, p)) },
+    rotate_in_place_native: None,
+  }
+}
+
+fn suite_admin_cli_proxy_e2e(w : World) -> Unit {
+  let dir = station_sys::tmpdir() + "/sf-acp-e2e-" + station_sys::random_hex(6).unwrap_or("0")
+  rig_assert(station_sys::mkdir_p(dir), "mkdir dir")
+  let acquired = host_native::acquire_shell(dir + "/shell")
+  let real_key = "sfa_real_vault_secret_token_9876543210abcdef"
+  let placeholder = "sf_vault_placeholder_admin_cli_e2e"
+  let big_logs = acp_repeat("L", 24 * 1024)
+
+  let up_fd = tcp_listen(w, "127.0.0.1", 0)
+  rig_assert(up_fd >= 0, "bind upstream tcp listener")
+  let up_port = tcp_local_port(w, up_fd)
+  let stop = host_runtime::CancelToken::new()
+  let seen_auth : Mutex[Array[String]] = Mutex::new([])
+
+  scope(w, fn(s : Scope) -> Unit {
+    // Spawn real loopback upstream serving `/v1/admin/me` and chunked >24KB `/v1/admin/feedback/FB-99`.
+    spawn(s, fn() -> Unit {
+      let mut served = 0
+      while served < 2 && !host_runtime::cancelled(stop) {
+        let client = tcp_accept(w, up_fd)
+        if client < 0 { break }
+        served += 1
+        let raw = acp_read_request(w, client)
+        let auth = acp_extract_auth(raw)
+        let locked = seen_auth.lock()
+        locked.push(auth)
+        seen_auth.unlock()
+        if raw.starts_with("GET /v1/admin/feedback/FB-99") {
+          let payload = "{\"item\":{\"id\":\"01JD3FB0000000000000000099\",\"number\":99,\"status\":\"new\",\"title\":\"Big\",\"body\":\"b\",\"logs\":\"" + big_logs + "\"}}"
+          let head = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
+          let _ = tcp_write(w, client, head)
+          let mut off = 0
+          while off < payload.length() {
+            let end = if off + 4096 < payload.length() { off + 4096 } else { payload.length() }
+            let slice = payload.slice(off, end)
+            let _ = tcp_write(w, client, acp_hex_len(slice.length()) + "\r\n" + slice + "\r\n")
+            off = end
+          }
+          let _ = tcp_write(w, client, "0\r\n\r\n")
+        } else {
+          let body = "{\"email\":\"alice@example.test\",\"key\":{\"id\":\"ak_proxy\",\"name\":\"Vault Key\",\"prefix\":\"sfa_real_vau\"}}"
+          let resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " + body.length().to_string() + "\r\nConnection: close\r\n\r\n" + body
+          let _ = tcp_write(w, client, resp)
+        }
+        tcp_close(w, client)
+      }
+    })
+
+    let bundle_path = dir + "/proxy-ca.pem"
+    let (proxy_url, ca_bundle) = match host_vault::start_test_proxy(
+      w,
+      s,
+      stop,
+      bundle_path,
+      ["localhost"],
+      placeholder,
+      real_key,
+      up_port,
+    ) {
+      Ok(pair) => pair
+      Err(e) => panic("start_test_proxy failed: " + e)
+    }
+
+    let ops_fs = acp_build_ops_fs(w)
+    let cloud_fs = station_cli::cloud_fs_from_ops(ops_fs)
+    let key_fs = station_cli::key_fs_from_ops(ops_fs, fn(n : Int) -> Result[Bytes, String] { station_sys::random_bytes(n) })
+    let ports = station_cli::CliPorts::{
+      fs: ops_fs,
+      cloud_fs: cloud_fs,
+      key_fs: key_fs,
+      http: fn(req : station_cli::CliHttpRequest) -> Result[station_cli::CliHttpResponse, String] {
+        let hb = StringBuilder::new()
+        for i in 0..<req.headers.length() {
+          if i > 0 { hb.write_string("\n") }
+          hb.write_string(req.headers[i].0 + ": " + req.headers[i].1)
+        }
+        let body = match req.body { Some(b) => b; None => Bytes::new(0) }
+        let (status, head_raw, resp_body) = host_native::http_fetch_proxy(
+          req.method,
+          req.url,
+          hb.to_string(),
+          body,
+          req.proxy.unwrap_or(""),
+          req.ca_pem.unwrap_or(""),
+          15000,
+          16 * 1024 * 1024,
+        )?
+        let headers : Array[(String, String)] = []
+        for line in head_raw.split("\n") {
+          let colon = line.index_of(":")
+          if colon > 0 {
+            headers.push((line.slice(0, colon).trim(), line.slice(colon + 1, line.length()).trim()))
+          }
+        }
+        Ok(station_cli::CliHttpResponse::{ status: status, headers: headers, body: resp_body })
+      },
+      now_ms: fn() -> Int64 { clock_now_ms(w) },
+      pid_alive: fn(_ : Int) -> Bool { false },
+      is_launcher: fn(_ : Int) -> Bool { false },
+      ask_launcher_hup: fn(_ : Int) -> Result[Unit, String] { Err("unused") },
+      wait_for_file: fn(_ : String, _ : Int64) -> Option[String] { None },
+      touch_file: fn(_ : String, _ : Int64) -> Unit {},
+      sleep_ms: fn(_ : Int64) -> Unit {},
+      self_pid: 1,
+      platform_os: station_ops::PlatformOs::Linux,
+      arch: "x64",
+      sep: "/",
+      default_app: dir,
+      verify_fn: None,
+      random_hex: fn(n : Int) -> String { station_sys::random_hex(n).unwrap_or("0") },
+      tmpdir: station_sys::tmpdir(),
+      copy_dir: None,
+      extract_archive: None,
+      remove_tree: None,
+      mkdir_exclusive: None,
+      symlink_dir: None,
+      heap_stats: None,
+      run_git: None,
+      caller_cwd: dir,
+      same_cloneable_volume: None,
+      clone_file: None,
+      clone_tree: None,
+      is_executable: None,
+      warm_os: None,
+    }
+
+    let env : Map[String, String] = Map::new()
+    env.set("HTTPS_PROXY", proxy_url)
+    env.set("NO_PROXY", "")
+    env.set("SSL_CERT_FILE", ca_bundle)
+    env.set("STILLFAIL_ADMIN_KEY", placeholder)
+
+    let origin = "https://localhost:" + up_port.to_string()
+    let who = station_cli::run_admin_cli(["--origin", origin, "--json", "whoami"], env, ports)
+    rig_assert(who.exit_code == 0, "whoami exit=" + who.exit_code.to_string() + " err=" + who.stderr)
+    rig_assert(!who.stdout.contains(real_key) && !who.stderr.contains(real_key), "plaintext key must never appear in whoami output")
+    rig_assert(who.stdout.contains("alice@example.test") && who.stdout.contains("Vault Key"), "whoami stdout=" + who.stdout)
+
+    let big = station_cli::run_admin_cli(["--origin", origin, "--json", "feedback", "get", "FB-99"], env, ports)
+    rig_assert(big.exit_code == 0, "feedback get exit=" + big.exit_code.to_string() + " err=" + big.stderr)
+    rig_assert(!big.stdout.contains(real_key) && !big.stderr.contains(real_key), "plaintext key must never appear in feedback output")
+    match base_codec::json_parse(big.stdout) {
+      Ok(j) => {
+        let item = match base_codec::json_get(j, "item") { Some(v) => v; None => panic("missing item") }
+        let logs = match base_codec::json_get(item, "logs") { Some(Str(s)) => s; _ => panic("missing logs") }
+        rig_assert(logs.length() == big_logs.length(), "chunked logs length=" + logs.length().to_string())
+      }
+      Err(e) => panic("parse feedback json failed: " + e)
+    }
+
+    let auths = seen_auth.lock()
+    rig_assert(auths.length() == 2, "upstream must receive both proxy requests")
+    rig_assert(auths[0] == "Bearer " + real_key, "vault proxy must substitute placeholder with real sfa_ key, got " + auths[0])
+    rig_assert(auths[1] == "Bearer " + real_key, "second request must also receive real sfa_ key, got " + auths[1])
+    seen_auth.unlock()
+
+    host_runtime::cancel(stop)
+  })
+
+  tcp_close(w, up_fd)
+  if acquired { host_native::release_shell() }
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}

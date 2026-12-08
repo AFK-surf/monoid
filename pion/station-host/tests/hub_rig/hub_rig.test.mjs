@@ -151,3 +151,4 @@ test("hub-rig(wave8-repo-branch-cleanup): bundle failure rollback, 31d/29d expir
 test("hub-rig(hub-e2e-live): Claude MCP chat_post all_done no-nudge and 4 concurrent Codex sessions turn+nudge zero loss", () => runSuite("hub-e2e-live"));
 test("hub-rig(hub-tools-cards-live): pending-card auto need_help, bare need_human refusal, held-back unread post, close card_choice, live HTTP/Command::Message 409 card-post, reads+read event, and relay routes", () => runSuite("hub-tools-cards-live"));
 test("hub-rig(hub-routes-gitpeek-live): POST /sessions/:key/evict, WorkspaceBack delivery, and stale/bare git repo session peek & open", () => runSuite("hub-routes-gitpeek-live"));
+test("hub-rig(admin-cli-proxy-e2e): vault Proxy HTTPS CONNECT + run_admin_cli without plaintext key leak and >16KB chunked response", () => runSuite("admin-cli-proxy-e2e"));

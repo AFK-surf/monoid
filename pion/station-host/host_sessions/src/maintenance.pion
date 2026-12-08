@@ -6,7 +6,7 @@ import "base_codec"
 import "station_jobs"
 import "station_sys"
 
-enum CloseWaiter {
+pub enum CloseWaiter {
   Local(host_http::Pending)
   Member(host_mesh::MemberAsk)
 }

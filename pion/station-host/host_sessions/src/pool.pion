@@ -201,6 +201,8 @@ enum Job {
   AdminListChatsStat(AdminListChatsStatJob)
   ClearEndedUnlink(ClearEndedUnlinkJob)
   PrepareCardPosts(CardPostsPrepJob)
+  CarrySubagents(CarrySubagentsJob)
+  DeleteSessionFiles(DeleteSessionFilesJob)
 }
 
 // A member's drive request (members.pion `drive_route`), answered with the headers the drive gives.
@@ -540,6 +542,8 @@ fn WaitPool::start(self : WaitPool, w : World, s : Scope, grants : Option[VaultR
           Some(AdminListChatsStat(job)) => job.run()
           Some(ClearEndedUnlink(job)) => job.run()
           Some(PrepareCardPosts(job)) => job.run()
+          Some(CarrySubagents(job)) => job.run()
+          Some(DeleteSessionFiles(job)) => job.run()
         }
         let _ = held.fetch_add(-1)
       }
@@ -681,6 +685,8 @@ fn refuse_wait_job(job : Job) -> Unit {
         CARD_POSTS_WAITERS.unlock()
       }
     }
+    CarrySubagents(j) => j.refuse()
+    DeleteSessionFiles(j) => j.refuse()
   }
 }
 

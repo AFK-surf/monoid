@@ -419,29 +419,7 @@
       ],
       "notes": "Pixel-to-unit coordinate scaling/bounds, button/key/modifier mapping, screen listing/links, ScreenViews human-takeover vs watch_only gating, real-time human-leave unblocking, and per-session view reuse/60s idle close/archive/shutdown/ended-source reopen are verified; browser:* capture/input in computer_pixels.pion remains partial."
     },
-    {
-      "ts_file": "station/test/config-file.test.ts",
-      "status": "partial",
-      "pion_tests": [
-        {
-          "file": "pion/station-main/packages/station_ops/src/r2_regression_test.pion",
-          "test": "r2: config.pion does not skip concurrent external edit right after update"
-        },
-        {
-          "file": "pion/station-main/packages/station_ops/src/r2_regression_test.pion",
-          "test": "r3: config.pion detects sub-millisecond mtime change on same inode and equal length"
-        },
-        {
-          "file": "pion/station-host/host_upkeep/src/config_parity_test.pion",
-          "test": "parity(config-file): corrupt config refused without clobbering, unknown fields kept, 0600 private write, and failed edit rollback"
-        }
-      ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "station/test/config-file.test.ts:65-196 Node ConfigFile.watch() async updateSoon coalescing, external edit notifications, and main-thread syncCalls==[] instrumentation"
-      ],
-      "notes": "Corrupt/non-object config refusal without clobbering, unknown field preservation, private write_private, validation rollback/on_fail, and external edit/mtime detection verified; Node-specific ConfigFile.watch()/syncCalls (lines 65-196) remain partial."
-    },
+    {"ts_file": "station/test/config-file.test.ts", "status": "ported_new", "pion_tests": [{"file": "pion/station-main/packages/station_ops/src/r2_regression_test.pion", "test": "r2: config.pion does not skip concurrent external edit right after update"}, {"file": "pion/station-main/packages/station_ops/src/r2_regression_test.pion", "test": "r3: config.pion detects sub-millisecond mtime change on same inode and equal length"}, {"file": "pion/station-host/host_upkeep/src/config_parity_test.pion", "test": "parity(config-file): corrupt config refused without clobbering, unknown fields kept, 0600 private write, and failed edit rollback"}, {"file": "pion/station-main/packages/station_ops/src/config_file_parity_test.pion", "test": "parity(config-file): unreadable initial config and external edit refused without clobbering, recovery works"}, {"file": "pion/station-main/packages/station_ops/src/config_file_parity_test.pion", "test": "parity(config-file): watched update_soon makes zero sync FS reads, coalesces in order, detects external rename and writeback"}, {"file": "pion/station-main/packages/station_ops/src/config_file_parity_test.pion", "test": "parity(config-file): concurrent update_soon edits coalesce in order, bad check changes nothing, and write failure recovers"}, {"file": "pion/station-main/packages/station_ops/src/config_file_parity_test.pion", "test": "parity(config-file): unwatched update_soon picks up external edits and refuses corrupt file until valid"}, {"file": "pion/station-main/packages/station_ops/src/config_file_parity_test.pion", "test": "parity(config-file): update while update_soon is in-flight keeps both edits in memory and on disk (unwatched and watched)"}], "bugs_fixed": ["pion/station-main/packages/station_ops/src/config.pion: added try_update_soon/update_soon, flush_next_write/flush_all_writes coalesced write queue, and try_update reconciliation when writing > 0 so concurrent sync update + in-flight update_soon preserve both edits"], "missing_assertions": [], "notes": "100% of station/test/config-file.test.ts assertions ported and verified: corrupt/encrypted refusal without clobbering, 0600 private write, unknown field preservation, watched zero-sync-FS-read instrumentation, external rename/writeback notifications, coalesced update_soon ordering, write-failure recovery, and update-during-update_soon race preservation."},
     {
       "ts_file": "station/test/config-rows.test.ts",
       "status": "ported_new",

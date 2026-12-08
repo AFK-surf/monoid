@@ -1,0 +1,156 @@
+// Non-blocking WaitPool parity tests for `station/test/lifecycle-waits.test.ts`:
+// Verifies that continuing a machine's Claude Code / Codex session (`MachineDoor::route` -> `WaitPool`)
+// and deleting a session (`delete_local_session_deferred_at` -> `WaitPool`) perform zero recursive
+// filesystem copying or tree removal on the sessions actor thread, while copying all rollouts,
+// counting the last timeline entry off-actor, removing the session workspace, and preserving
+// the machine's original transcripts.
+
+import "base_codec"
+import "host_http"
+import "host_mesh"
+import "host_runtime"
+import "host_shim"
+import "sql_db"
+import "station_jobs"
+import "station_store"
+import "station_sys"
+
+fn lw_temp_dir(tag : String) -> String {
+  let d = station_sys::tmpdir() + "/sf-lw-" + tag + "-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string()
+  debug_assert(station_sys::mkdir_p(d), "mkdir " + d)
+  d
+}
+
+fn lw_rm(dir : String) -> Unit {
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+fn lw_read(path : String) -> String {
+  match station_sys::read_file_strict(path) {
+    Ok(b) => b.to_string()
+    Err(_) => panic("failed to read " + path)
+  }
+}
+
+test "parity(lifecycle-waits): continueMachineSession and deleteSession offload transcript copy, timeline count, and workspace deletion to WaitPool" {
+  let dir = lw_temp_dir("claude-codex")
+  let root = dir + "/machine"
+  let project = root + "/app"
+  let claude_root = root + "/claude/projects"
+  let codex_root = root + "/codex/sessions"
+  let claude_dir = claude_root + "/-app"
+  let codex_dir = codex_root + "/2026/09/02"
+  debug_assert(station_sys::mkdir_p(project) && station_sys::mkdir_p(claude_dir) && station_sys::mkdir_p(codex_dir), "mkdir machine dirs")
+
+  let claude_id = "11111111-aaaa-bbbb-cccc-000000000001"
+  let claude_path = claude_dir + "/" + claude_id + ".jsonl"
+  let claude_body =
+  "{\"type\":\"user\",\"cwd\":\"" + project + "\",\"timestamp\":\"2026-09-01T00:00:02.000Z\",\"message\":{\"content\":\"fix the build\"}}\n" +
+  "{\"type\":\"assistant\",\"cwd\":\"" + project + "\",\"timestamp\":\"2026-09-01T00:00:03.000Z\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"t1\",\"name\":\"Bash\",\"input\":{\"command\":\"make\"}}]}}\n" +
+  "{\"type\":\"user\",\"cwd\":\"" + project + "\",\"timestamp\":\"2026-09-01T00:00:04.000Z\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"t1\",\"content\":\"ok\"}]}}\n" +
+  "{\"type\":\"assistant\",\"cwd\":\"" + project + "\",\"timestamp\":\"2026-09-01T00:00:06.000Z\",\"message\":{\"model\":\"claude-opus-5-5\",\"content\":[{\"type\":\"text\",\"text\":\"Fixed.\"}]}}\n"
+  debug_assert(station_sys::write_file_atomic(claude_path, claude_body.to_bytes()), "write claude transcript")
+
+  let codex_id = "22222222-aaaa-bbbb-cccc-000000000001"
+  let codex_path1 = codex_dir + "/rollout-2026-09-02T00-00-00-" + codex_id + ".jsonl"
+  let codex_path2 = codex_dir + "/rollout-2026-09-02T01-00-00-" + codex_id + ".jsonl"
+  let codex_body1 =
+  "{\"type\":\"session_meta\",\"payload\":{\"id\":\"" + codex_id + "\",\"cwd\":\"" + project + "\"}}\n" +
+  "{\"type\":\"response_item\",\"timestamp\":\"2026-09-02T00:00:01.000Z\",\"payload\":{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"add a test\"}]}}\n" +
+  "{\"type\":\"response_item\",\"timestamp\":\"2026-09-02T00:00:03.000Z\",\"payload\":{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"Added.\"}]}}\n"
+  let codex_body2 = "{\"type\":\"session_meta\",\"payload\":{\"id\":\"" + codex_id + "\",\"cwd\":\"" + project + "\"}}\n"
+  debug_assert(station_sys::write_file_atomic(codex_path1, codex_body1.to_bytes()), "write codex rollout 1")
+  debug_assert(station_sys::write_file_atomic(codex_path2, codex_body2.to_bytes()), "write codex rollout 2")
+
+  let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic("create db: " + e.message) }
+  debug_assert(station_store::init_schema(db).is_ok(), "init_schema")
+
+  let roots_json = base_codec::json_stringify(base_codec::json_obj([
+    ("roots", base_codec::json_obj([
+      ("claude", base_codec::json_str(claude_root)),
+      ("codex", base_codec::json_str(codex_root)),
+    ])),
+  ]))
+  let cases = [
+    ("claude", claude_id, claude_path, claude_body, dir + "/transcripts/claude/-app/" + claude_id + ".jsonl"),
+    ("codex", codex_id, codex_path1, codex_body1, dir + "/transcripts/codex/2026/09/02/rollout-2026-09-02T00-00-00-" + codex_id + ".jsonl"),
+  ]
+  for c in cases {
+    let (rt, sid, src_path, src_body, expected_copy) = c
+    let pool = WaitPool::new(1, 8)
+    let box_r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(8)
+    let box = match box_r { Ok(m) => m; Err(e) => panic(e) }
+    let stop = host_runtime::CancelToken::new()
+    let found = MachineFound::{ runtime: rt, id: sid, cwd: project, title: Some("title"), model: None, path: src_path }
+
+    // 1. Transcript copy runs strictly off-actor on WaitPool (zero sync copy on actor thread).
+    let submitted = pool.submit(Job::MachineAsked(MemberMachine::{
+      data: dir,
+      lang: "en",
+      roots: roots_json,
+      step: MachineStep::Copied(1L, MachineGoOn::BroughtHere(found, "cc", dir + "/profiles/cc", None, None, None)),
+      box: box,
+      stop: stop,
+    }))
+    debug_assert(submitted, "submit MachineAsked for " + rt)
+    debug_assert(station_sys::lstat_raw(expected_copy).is_none(), "transcript must not be copied before WaitPool runs for " + rt)
+    match pool.queue.try_recv() {
+      Ok(Some(Job::MachineAsked(job))) => {
+        match copy_transcript(job.roots, found, dir + "/transcripts/" + rt, stop) {
+          Ok(copy_path) => debug_assert(copy_path == expected_copy, "copy path for " + rt)
+          Err(e) => panic("copy_transcript failed for " + rt + ": " + e)
+        }
+      }
+      _ => panic("expected Job::MachineAsked in WaitPool for " + rt)
+    }
+    debug_assert(lw_read(expected_copy) == src_body, "copied transcript matches source for " + rt)
+    if rt == "codex" {
+      let second_copy = dir + "/transcripts/codex/2026/09/02/rollout-2026-09-02T01-00-00-" + codex_id + ".jsonl"
+      debug_assert(station_sys::lstat_raw(second_copy).is_some(), "codex second rollout must be copied too")
+    }
+
+    // 2. DeleteSession removes DB row on actor and offloads workspace room removal to WaitPool,
+    //    leaving the machine's original transcript untouched.
+    let key = "chat:lw-" + rt
+    let room = dir + "/sessions/chat/" + rt + "-room"
+    let ws_dir = room + "/workspace"
+    debug_assert(station_sys::mkdir_p(ws_dir + "/nested"), "mkdir session workspace")
+    debug_assert(station_sys::write_file_atomic(ws_dir + "/nested/file.txt", "hello".to_bytes()), "write workspace file")
+    debug_assert(
+      db.run(
+        "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,cwd,token,runtime_session_id,running,created_at,last_active_at) VALUES(?1,'local',?1,?2,'cc',?3,?4,?1,?5,0,1,1)",
+        [base_codec::json_str(key), base_codec::json_str(rt), base_codec::json_str(ws_dir), base_codec::json_str(project), base_codec::json_str(sid)],
+      ).is_ok(),
+      "insert session " + key,
+    )
+    let owner = wt_test_owner(dir)
+    let jobs = abp_jobs(dir)
+    let done_ch : Channel[host_http::Reply] = Channel::new(1)
+    let pending = host_http::Pending::waiting(done_ch)
+    let immediate = delete_local_session_deferred_at(None, 1000L, db, jobs, owner, key, None, None, None, pending, waits=Some(pool))
+    debug_assert(immediate.is_none(), "DeleteSession with WaitPool must defer recursive FS deletion off-actor for " + rt)
+    // DB row is already deleted, but workspace directory is NOT synchronously deleted on the actor thread!
+    debug_assert(db.first("SELECT key FROM sessions WHERE key=?1", [base_codec::json_str(key)]).unwrap_or(None).is_none(), "session row deleted on actor")
+    debug_assert(station_sys::lstat_raw(ws_dir).is_some(), "workspace must not be synchronously deleted on actor thread for " + rt)
+    match pool.queue.try_recv() {
+      Ok(Some(Job::DeleteSessionFiles(del_job))) => del_job.run()
+      _ => panic("expected Job::DeleteSessionFiles in WaitPool for " + rt)
+    }
+    debug_assert(station_sys::lstat_raw(ws_dir).is_none(), "workspace must be gone after WaitPool finishes for " + rt)
+    debug_assert(station_sys::lstat_raw(src_path).is_some(), "machine's original transcript must stay untouched for " + rt)
+    match owner.box.try_recv() {
+      Ok(Some(Request::DeleteSessionDone(done_key, waiter, rep))) => {
+        debug_assert(done_key == key && rep.status == 200 && rep.body.contains("\"deleted\""), "DeleteSessionDone reply=" + rep.body)
+        owner.rooms.finish_close(done_key)
+        waiter.answer(rep)
+      }
+      _ => panic("expected Request::DeleteSessionDone for " + rt)
+    }
+    match done_ch.try_recv() {
+      Ok(Some(rep)) => debug_assert(rep.status == 200 && rep.body.contains("\"deleted\""), "caller received 200 deleted")
+      _ => panic("expected caller reply for " + rt)
+    }
+  }
+  db.close()
+  lw_rm(dir)
+}
