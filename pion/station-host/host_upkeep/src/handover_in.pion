@@ -399,16 +399,15 @@ fn HandIns::begin(self : HandIns, w : World, req : HandoverAsk, request : base_c
   let live = live_of(db,keys)
   db.close()
   if live?.length() > 0 { return Err(why_in(self.lang,"liveThere",[("station",self.here)])) }
-  // (a chat of the same key handed from here before comes back only from where it went, in its workspace)
+  // (a chat of the same key handed from here before may return from any station of its workspace, e.g. A -> B -> C -> A)
   let db2 = match sql_db::Db::attach(self.data + "/stillfail.db",wait_ms=5000) { Ok(d) => d; Err(e) => return Err(e.message) }
   for k in keys {
-    match db2.first("SELECT s.ws, h.station FROM sessions s LEFT JOIN handed_over h ON h.session=s.key WHERE s.key=?1",[base_codec::json_str(k)]) {
+    match db2.first("SELECT ws FROM sessions WHERE key=?1",[base_codec::json_str(k)]) {
       Ok(Some(r)) => {
         let ws = match sql_db::row_val(r,"ws") { Str(x) => x; _ => "" }
-        let at = match sql_db::row_val(r,"station") { Str(x) => x; _ => "" }
-        // (any other kept form of that key — handed elsewhere, retired, coming in another hand-over — is not merged into;
+        // (any other kept form of that key — handed in another workspace, retired, coming in another hand-over — is not merged into;
         // only this same hand-over begun again finds its own rows coming)
-        let back = ws == "handed:" + req.workspace && at == req.peer
+        let back = ws == "handed:" + req.workspace
         let again = ws == "coming:" + req.workspace && read_meta(w,self.data,id).is_some()
         if ws != "" && !back && !again { db2.close(); return Err(why_in(self.lang,"liveThere",[("station",self.here)])) }
       }
@@ -604,13 +603,13 @@ fn HandIns::counts(self : HandIns, id : String, meta : base_codec::Json) -> Resu
   Ok(base_codec::json_obj([("counts",base_codec::json_obj(counts))]))
 }
 
-fn show_chat_in_db(db : sql_db::Db, home : String, ws : String, origin : String, keys : Array[String], now_ms : Int64) -> Result[Unit,sql_db::SqlError] {
+fn show_chat_in_db(db : sql_db::Db, home : String, ws : String, keys : Array[String], now_ms : Int64) -> Result[Unit,sql_db::SqlError] {
   let now = base_codec::json_int64(now_ms)
   db.tx(fn(t : sql_db::Db) -> Result[Unit,sql_db::SqlError] {
     for k in keys {
       let key = base_codec::json_str(k)
       let _ = t.run("UPDATE sessions SET ws=?1 WHERE key=?2 AND ws=?3",[if ws == home { base_codec::json_null() } else { base_codec::json_str(ws) },key,base_codec::json_str("coming:" + ws)])?
-      let _ = t.run("DELETE FROM handed_over WHERE session=?1 AND station=?2",[key,base_codec::json_str(origin)])?
+      let _ = t.run("DELETE FROM handed_over WHERE session=?1",[key])?
       for tid in station_conv::birth_threads_of(t,k)? { let _ = station_conv::settle_conversation_in_tx(t,tid,now)? }
     }
     // (what it put in stays known while what was said where it was meanwhile may still come; let go at start)
@@ -682,7 +681,7 @@ fn HandIns::show(self : HandIns, w : World, id : String, meta : base_codec::Json
     }
     _ => ()
   }
-  let r = show_chat_in_db(db,self.home,ws,jstr(meta,"origin"),keys,clock_now_ms(w))
+  let r = show_chat_in_db(db,self.home,ws,keys,clock_now_ms(w))
   db.close()
   match r {
     Err(e) => {

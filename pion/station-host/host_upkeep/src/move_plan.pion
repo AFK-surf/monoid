@@ -96,6 +96,7 @@ fn build_snapshot_core(
     primary_by_session,
     discovered_repos,
     fn(k : String) -> String { failed_outs.get(k).unwrap_or(failed_why_here) },
+    name=name,
     sizes=sizes,
   )?
   // Include connect-bound, service, and pending-host-move profiles via shared `whole_account_entries`.
