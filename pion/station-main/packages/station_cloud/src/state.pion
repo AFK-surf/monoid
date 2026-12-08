@@ -3564,6 +3564,7 @@ pub fn CloudStore::switch_to_monoid_origin(
 pub fn CloudStore::save_state(self : CloudStore) -> Result[Unit, String] {
   match self.state {
     Some(s) => {
+      if self.last_cloud_raw == Some(serialize_cloud_state(s)) { return Ok(()) }
       with_cloud_write_lock(self.fs, self.data, self.sep, fn() -> Result[Unit, String] {
         let prev_opt = read_state(self.data, self.fs, sep=self.sep)?
         let prev_gen = match prev_opt {
@@ -3593,8 +3594,6 @@ pub fn CloudStore::save_state(self : CloudStore) -> Result[Unit, String] {
   }
 }
 
-/// The lock's state after entry `h`, built from the nearest cached state in `states` along its parents.
-/// 1:1 with `stateAt` in `station/src/cloud/state.ts`.
 /// The lock's state after entry `h`, built from the nearest cached state in `states` along its parents.
 /// Fails closed with `Err(reason)` on missing parent, cycle, or invalid ancestor (never returns `None`
 /// to silently bypass clock/signature checks on long chains).

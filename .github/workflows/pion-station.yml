@@ -263,6 +263,7 @@ on:
       - "station/test/pion-pinned.ts"
       - "pion/station-host/host_connects/src/chrome_screen_passkey_hook.pion"
       - "pion/station-host/tests/e2e/builders-readers-subprocess.test.ts"
+      - "pion/station-host/tests/e2e/builders-carry-permit-parity.test.ts"
       - "pion/station-host/tests/e2e/conversation-backfill-subprocess.test.ts"
       - "pion/station-host/tests/e2e/builders-readers-parity.test.ts"
       - "pion/station-host/tests/e2e/browser-passkey-hook-parity.test.ts"
@@ -1201,7 +1202,7 @@ jobs:
           check_tap_strict "reader-contract-stdio.test.ts" "$STDIO_OUT"
 
           if ! SUBPROC_OUT="$(STILLFAIL_PION_READER="$BIN_PION" \
-            node --test --test-reporter=tap pion/station-host/tests/e2e/builders-readers-subprocess.test.ts pion/station-host/tests/e2e/conversation-backfill-subprocess.test.ts 2>&1)"; then
+            node --test --test-reporter=tap pion/station-host/tests/e2e/builders-readers-subprocess.test.ts pion/station-host/tests/e2e/conversation-backfill-subprocess.test.ts pion/station-host/tests/e2e/builders-carry-permit-parity.test.ts 2>&1)"; then
             printf '%s\n' "$SUBPROC_OUT"
             exit 1
           fi

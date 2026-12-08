@@ -33,7 +33,7 @@ test "a conversation begun anew after its context was cleared is told so, afresh
   debug_assert(owner.read_back.contains(key),"read-back stays pending before Written")
   let made : Result[host_runtime::Mailbox[String],String] = host_runtime::Mailbox::new(4)
   let mailbox = match made { Ok(m) => m; Err(e) => panic(e) }
-  let run = Running::{progress_post:false,pending:None,tried:[],profile:"p",prompt:"",steerable:false,input:mailbox,unread:false, unread_threads: Map::new(),held:Map::new(),next_held:0,stop:host_runtime::CancelToken::new(),turn:"t",thread_id:5L,trigger_ts:"", opening: false}
+  let run = Running::{progress_post:false, progress_seq: 0L,pending:None,tried:[],profile:"p",prompt:"",steerable:false,input:mailbox,unread:false, unread_threads: Map::new(),held:Map::new(),next_held:0,stop:host_runtime::CancelToken::new(),turn:"t",thread_id:5L,trigger_ts:"", opening: false}
   debug_assert(acknowledge(db,owner,key,run,40L).is_ok(),"Written acknowledged")
   debug_assert(!owner.read_back.contains(key),"Written consumed the read-back")
   context_cleared(db,owner,key,true)

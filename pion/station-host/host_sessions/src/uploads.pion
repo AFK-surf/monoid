@@ -453,7 +453,10 @@ fn in_own_room(data : String, ws : String, real : String) -> Bool {
 // What is under it is opened from it a part at a time, no link followed (`file_in`).
 fn uploads_of(data : String, ws : String) -> Option[String] {
   let up = ws + "/uploads"
-  let staged = real_dir(staged_dir(data))
+  let staged = match station_sys::realpath(staged_dir(data)) {
+    Some(r) => r
+    None => real_dir(data) + "/uploads"
+  }
   let real = match station_sys::lstat_raw(up) {
     // (not made yet: where it would be, its workspace as it really is)
     None => return if real_dir(ws) + "/uploads" != staged && in_own_room(data, ws, real_dir(ws)) { Some(up) } else { None }

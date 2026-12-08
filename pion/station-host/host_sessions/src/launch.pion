@@ -36,6 +36,9 @@ fn has_name(names : Array[String], name : String) -> Bool {
   false
 }
 
+let RUNNER_COPIES_SLOT : Mutex[Option[RunnerCopies]] = Mutex::new(None)
+let POSIX_RUNNER_CACHE : Mutex[Map[String, Option[String]]] = Mutex::new(Map::new())
+
 fn runner_exe_dir_candidates(w : World, name : String) -> Array[String] {
   let out : Array[String] = []
   let argv = world_args(w)
@@ -44,22 +47,44 @@ fn runner_exe_dir_candidates(w : World, name : String) -> Array[String] {
     out.push(dir + "/" + name)
     out.push(dir + "/../station/" + name)
   }
-  let exe = station_sys::readlink("/proc/self/exe").unwrap_or("")
-  if exe.starts_with("/") {
-    let dir = runner_parent_dir(exe)
-    out.push(dir + "/" + name)
-    out.push(dir + "/../station/" + name)
+  if station_sys::os_name() == "linux" {
+    let exe = station_sys::readlink("/proc/self/exe").unwrap_or("")
+    if exe.starts_with("/") {
+      let dir = runner_parent_dir(exe)
+      out.push(dir + "/" + name)
+      out.push(dir + "/../station/" + name)
+    }
   }
   out
 }
 
-fn runner_binary(w : World, assets : String, data : String = "") -> Option[String] {
+fn cached_posix_runner(w : World, assets : String) -> RunnerSourceState {
+  let key = env_get(w, "STILLFAIL_RUNNER").unwrap_or("") + "\u{0}" + assets
+  let m = POSIX_RUNNER_CACHE.lock()
+  let hit = m.get(key)
+  POSIX_RUNNER_CACHE.unlock()
+  let found = match hit {
+    Some(v) => v
+    None => {
+      let v = raw_runner_binary(w, assets)
+      let m2 = POSIX_RUNNER_CACHE.lock()
+      m2.set(key, v)
+      POSIX_RUNNER_CACHE.unlock()
+      v
+    }
+  }
+  match found { Some(src) if src != "" => RunnerSourceState::RunnerFound(src); _ => RunnerSourceState::RunnerMissing }
+}
+
+fn raw_runner_binary(w : World, assets : String) -> Option[String] {
   let is_win = station_sys::os_name() == "win32"
   let name = runner_exe_name(is_win)
-  let found = match env_get(w,"STILLFAIL_RUNNER") {
+  match env_get(w,"STILLFAIL_RUNNER") {
     Some(path) if path != "" && fs_exists(w, path) => Some(path)
     _ => if assets != "" && fs_exists(w, assets + "/" + name) {
       Some(assets + "/" + name)
+    } else if assets != "" && fs_exists(w, assets + "/stillfail-runner.exe") {
+      Some(assets + "/stillfail-runner.exe")
     } else {
       let mut hit : Option[String] = None
       for candidate in runner_exe_dir_candidates(w, name) {
@@ -68,12 +93,103 @@ fn runner_binary(w : World, assets : String, data : String = "") -> Option[Strin
       hit
     }
   }
-  match found {
-    Some(path) if is_win && data != "" => match keep_runner_in(runner_cache_dir(data), path) {
-      Ok(staged) => Some(staged)
-      Err(_) => None
+}
+
+pub struct DeferredRunnerLaunch {
+  row : Map[String, base_codec::Json]
+  key : String
+  turn : String
+  profile_id : String
+  spec : station_drivers::DriverLaunchSpec
+  input : RunnerInput
+  prompt : String
+  run : Running
+  steer : host_runtime::Mailbox[String]
+  stop : host_runtime::CancelToken
+  afresh_note : Option[String]
+  pending_long : Bool
+  bin : Option[String]
+}
+
+/// Initializes `RUNNER_COPIES_SLOT` on Windows startup and warms/prunes copies completely off the sessions actor.
+pub fn start_runner_copies(
+  w : World,
+  s : Scope,
+  data : String,
+  assets : String,
+  is_win : Bool,
+  cache_dir : String = "",
+) -> Option[RunnerCopies] {
+  if !is_win {
+    let worker_assets = assets
+    spawn(s, fn() -> Unit {
+      let _ = cached_posix_runner(w, worker_assets)
+    })
+    return None
+  }
+  let dir = if cache_dir != "" { cache_dir } else { data + "/runner-copies" }
+  let rc = RunnerCopies::new(dir)
+  let _ = RUNNER_COPIES_SLOT.lock()
+  RUNNER_COPIES_SLOT.set(Some(rc))
+  RUNNER_COPIES_SLOT.unlock()
+  let worker_rc = rc
+  let worker_assets = assets
+  spawn(s, fn() -> Unit { run_runner_copies_startup_warm(w, worker_rc, worker_assets) })
+  Some(rc)
+}
+
+/// Non-blocking runner discovery state on the sessions actor:
+/// reuses cached POSIX discovery or Windows `RunnerCopies` state without repeated `fs_exists`/`readlink`.
+fn runner_binary_state(w : World, assets : String) -> RunnerSourceState {
+  let kept = RUNNER_COPIES_SLOT.lock()
+  RUNNER_COPIES_SLOT.unlock()
+  match kept {
+    Some(rc) => rc.get_source_state()
+    None => cached_posix_runner(w, assets)
+  }
+}
+
+/// Awaits Windows startup runner discovery off-actor (returns immediately if already resolved or non-Windows).
+fn wait_runner_binary_state(w : World, assets : String) -> RunnerSourceState {
+  let kept = RUNNER_COPIES_SLOT.lock()
+  RUNNER_COPIES_SLOT.unlock()
+  match kept {
+    Some(rc) => rc.wait_source_state()
+    None => cached_posix_runner(w, assets)
+  }
+}
+
+/// Non-blocking runner path lookup (returns `None` while Windows cold-start discovery is still pending
+/// or when runner is missing; never blocks the sessions actor on `fs_exists`/`readlink`).
+pub fn runner_binary(w : World, assets : String, data : String = "") -> Option[String] {
+  let is_win = station_sys::os_name() == "win32"
+  match runner_binary_state(w, assets) {
+    RunnerSourceState::RunnerFound(src) if src != "" => {
+      if is_win && data != "" {
+        let kept = RUNNER_COPIES_SLOT.lock()
+        RUNNER_COPIES_SLOT.unlock()
+        if kept.is_none() {
+          return match keep_runner_in(runner_cache_dir(data), src) {
+            Ok(staged) => Some(staged)
+            Err(_) => None
+          }
+        }
+      }
+      Some(src)
     }
-    other => other
+    _ => None
+  }
+}
+
+/// Called off-actor inside `warm_start`'s spawned launch fiber right before spawning the runner process:
+/// on Windows, ensures a content-addressed copy exists (cold, hot, or repaired).
+pub fn prepare_runner_binary(_w : World, source : String) -> String {
+  if source == "" { return "" }
+  let kept = RUNNER_COPIES_SLOT.lock()
+  RUNNER_COPIES_SLOT.unlock()
+  match kept {
+    Some(rc) => rc.copy_of(source)
+    None => source
   }
 }
 
@@ -104,7 +220,7 @@ fn parse_profile_config(cfg : base_codec::Json, data : String, id : String, runt
   }
   for j in entries {
     if field(j,"id") != id { continue }
-    if field(j,"runtime") != runtime && !has_name(string_items(prop(j,"runtimes")),runtime) { return Err("session profile has a different runtime") }
+    if field(j,"runtime") != runtime && !has_name(string_items(prop(j,"runtimes")),runtime) && !resolved_profile_runtimes(j).contains(runtime) { return Err("session profile has a different runtime") }
     match prop(j,"enabled") { Bool(false) => return Err("session profile disabled"); _ => () }
     // (a borrowed copy runs on the login its host lends each process: borrow.pion)
     let access = prop(j,"access")

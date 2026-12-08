@@ -196,7 +196,7 @@ test "parity(api-key-priority): overage subscription stays usable ahead of API k
   fo_set_status(db2, "cx-over", ok_chk, over_q_fresh)
   let box_res : Result[host_runtime::Mailbox[String], String] = host_runtime::Mailbox::new(2)
   let dummy_box = match box_res { Ok(b) => b; Err(e) => panic(e) }
-  owner2.active.set("s-over", Running::{ progress_post: false, pending: None, tried: [], profile: "cx-over", prompt: "", steerable: false, input: dummy_box, unread: false, unread_threads: Map::new(), held: Map::new(), next_held: 0, stop: host_runtime::CancelToken::new(), turn: "t5", thread_id: 1L, trigger_ts: "", opening: false})
+  owner2.active.set("s-over", Running::{ progress_post: false, progress_seq: 0L, pending: None, tried: [], profile: "cx-over", prompt: "", steerable: false, input: dummy_box, unread: false, unread_threads: Map::new(), held: Map::new(), next_held: 0, stop: host_runtime::CancelToken::new(), turn: "t5", thread_id: 1L, trigger_ts: "", opening: false})
   on_quota_updated_at(None, db2, owner2, "cx-over", now)
   let notices2 = fo_notices(db2, "s-over")
   debug_assert(notices2.length() == 4, "re-posted overage notice after reset + mid-turn cross, got " + notices2.length().to_string())

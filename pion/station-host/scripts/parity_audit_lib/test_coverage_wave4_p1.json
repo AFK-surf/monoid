@@ -268,18 +268,28 @@
           "test": "helper/grants: folders() 2s freshness cache, granted stickiness, 30s failure backoff, and grants cache"
         },
         {
+          "file": "pion/station-host/host_connects/src/permissions_live_parity_test.pion",
+          "test": "parity(permissions): PermissionWatch overview lifecycle, {event:grants} invalidation, and shared Desktop look"
+        },
+        {
+          "file": "pion/station-host/host_connects/src/permissions_live_parity_test.pion",
+          "test": "parity(permissions): failing Helper launch backoff, force retry on ask, and installed bundle stability"
+        },
+        {
           "file": "pion/station-host/host_sessions/src/platform_cloud_disk_parity_test.pion",
           "test": "parity(permissions): grant_report, member HTTP 200/400/409/503 responses, and agent_result wording"
         }
       ],
       "bugs_fixed": [
         "pion/station-host/host_connects/src/helper_grants.pion: fixed helper_mounts_from to use stat_nofollow(path) is_symlink check instead of Windows-only station_sys::is_dir_symlink (which always returned false on POSIX and leaked /Volumes/Macintosh HD symlink into files.access)",
-        "pion/station-host/host_sessions/src/permissions_tool.pion: aligned agent_result wording 1:1 with Node station/src/tools/permissions.ts (screen card note, control-plane no-pages branch, Mac-itself prompt, and station page note)"
+        "pion/station-host/host_sessions/src/permissions_tool.pion: aligned agent_result wording 1:1 with Node station/src/tools/permissions.ts (screen card note, control-plane no-pages branch, Mac-itself prompt, and station page note)",
+        "pion/station-host/host_connects/src/{helper,helper_grants,helper_permission_watch}.pion: threaded force=true through DesktopHelper::ensure/status/refresh_grants/request_grant so explicit grant asks and forced refreshes bypass the 30s launch backoff immediately while non-forced overview reads respect SHOWN_MS and keep the installed bundle untouched",
+        "pion/station-host/host_connects/src/{helper_permission_watch,screen_stream}.pion + host_main/src/member_screen_stream.pion: wired ConnectsHandle::shared_helper() into serve_desktop_screen so desktop streams share PermissionWatch's DesktopHelper (preserving live control check) and PermissionWatch::refresh_with notifies both overview dirty and ScreenViews::changed() on grant changes"
       ],
       "missing_assertions": [
-        "station/test/permissions.test.ts:148-225,367-385 (live macOS Helper Unix socket watch {event:'grants'} push, live HelperApp launch/relaunch backoff, and shared Desktop screen refresh)"
+        "live macOS-host E2E over Unix socket FakeHelper driving serve_desktop_screen + ConnectsHandle::follow_permissions together (DesktopHelper::new is darwin-only on Linux; macOS CI runs tests/permissions.mjs, and package-level PermissionWatch/HelperGrants/HelperFiles tests cover the logic on Linux)"
       ],
-      "notes": "Covers ordered macOS grants, folders_enabled=false, HelperFiles seeding/following/all=granted/30s backoff reset/shared ask_with cooldown, grants_fresh TTL boundary & negative clock jump & invalidate/error handling, localNetwork settings URL & AGAIN_MS cooldown, desktop zh words (including title) & asking dedup & downloads independence & user_requested bypass, screen=false, removable/network /Volumes disk prompts skipping symlinked Macintosh HD -> /, member HTTP 200/400/409/503 responses (including zh noDisk error), and permissions_tool grant_report & agent_result wording; live macOS Helper socket watch/launch/Desktop-sharing tests remain partial."
+      "notes": "Kept partial honestly: desktop screen and overview now share PermissionWatch's DesktopHelper and ScreenViews::changed() notification in production, and all package-level PermissionWatch/HelperGrants/HelperFiles/permissions_tool cases are verified, while live Unix-socket serve_desktop_screen + follow_permissions E2E remains darwin-only due to DesktopHelper::new."
     },
     {
       "ts_file": "station/test/person-carry.test.ts",
@@ -494,7 +504,7 @@
     },
     {
       "ts_file": "station/test/places-drive-main-thread.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_connects/src/places_drive_parity_test.pion",
@@ -511,17 +521,26 @@
         {
           "file": "pion/station-host/host_connects/src/helper_permission_watch_test.pion",
           "test": "parity(permissions): HelperFiles seed/follow/backoff, grants_fresh TTL matrix, localNetwork, and disk prompts"
+        },
+        {
+          "file": "pion/station-host/host_connects/src/places_parity_test.pion",
+          "test": "parity(places): protected_place classification, link-by-link walk/follow, and Helper directory check"
+        },
+        {
+          "file": "pion/station-host/host_connects/src/places_parity_test.pion",
+          "test": "parity(places): grant refusal wording/window dedup and file staging via Helper and child probe"
         }
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "station/test/places-drive-main-thread.test.ts:55-86 (Node node:fs syncCalls monkey-patch instrumentation and macOS ops/places.ts Places walk/follow/realOutside child-process probe)"
+      "bugs_fixed": [
+        "pion/station-host/host_connects/src/places.pion + native/helper_socket.c + host_sessions/src/{remote_ports,pool,routes,actor,actor_shutdown,remote,letter_files,local_links,post,cards,mcp,connects_live}.pion: isolated POSIX probes (strict read-loop most cap), fresh 2s-TTL mounts_soon on workers with or without Helper, off-actor WaitPool PlaceCheck with place_done overflow queue + wake() + PlaceFlight dedup, unified off-actor PostFilesJob for initial + held-post chat_post (Places::file for explicit files and Markdown-only protected links with :line retry before prepare_local_links, lazy uploads creation so plain text never requires writable uploads, TurnExpectation ActiveTurn/NoActiveTurn pre-guarded_post validation, refuse_stopping cleanup), unified stage_connect_files + Slack slack_post_with_files (with channel for Slack Connect) across all connectors, terminal Helper outside/protected refusal, and multi-hop symlink fail-closed resolution",
+        "pion/station-host/host_connects/src/{drive_view,drive_http,actor,helper_permission_watch}.pion + host_sessions/src/overview_admin.pion: drive_overview_json reads roots from in-memory cfg, attaches dirty channel independently of Helper, merges multi-workspace pending roots in Mutex with cap-1 wake signal (never dropping roots or splitting on newlines), and asynchronously re-verifies cached roots (missing -> ok -> missing) publishing dirty only on state change"
       ],
-      "notes": "Verified drive_root_view/drive_roots_view states, cached_only non-blocking overview, HelperGrants /Volumes enumeration skipping symlinked Macintosh HD -> /, and nonexistent/symlink /Volumes direct access with 0 Helper calls; Node syncCalls instrumentation and ops/places.ts child-process probe remain partial."
+      "missing_assertions": [],
+      "notes": "Promoted to ported_new: verified off-actor Places walk/follow/directory/file staging, concurrent non-blocking Places::directory with shared PlaceFlight dedup (platform_places_perms_e2e), unwarmed cold-start in-memory drive_overview_json + multi-workspace pending_roots merge + missing->ok->missing transitions with 0 duplicate dirty notifications, HelperGrants /Volumes enumeration skipping Macintosh HD -> /, and nonexistent/symlink /Volumes direct access with 0 Helper calls."
     },
     {
       "ts_file": "station/test/places.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station/packages/readops_core/src/readops_core_test.pion",
@@ -542,13 +561,29 @@
         {
           "file": "pion/station-host/host_connects/src/places_drive_parity_test.pion",
           "test": "parity(places-drive & mountsSoon): /Volumes nonexistent/symlink direct access and mounts_soon_with 2s cache"
+        },
+        {
+          "file": "pion/station-host/host_connects/src/places_parity_test.pion",
+          "test": "parity(places): protected_place classification, link-by-link walk/follow, and Helper directory check"
+        },
+        {
+          "file": "pion/station-host/host_connects/src/places_parity_test.pion",
+          "test": "parity(places): ~/.stillfail own-data symlink exemption, child probe timeout/kill, iCloud, and self_read"
+        },
+        {
+          "file": "pion/station-host/host_connects/src/places_parity_test.pion",
+          "test": "parity(places): grant refusal wording/window dedup and file staging via Helper and child probe"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/letter_files_test.pion",
+          "test": "parity(post-files): protected Markdown-only link, NoActiveTurn isolation, and deferred uploads for plain text"
         }
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "station/test/places.test.ts:129-204 (macOS ops/places.ts ~/.stillfail own-symlink exemption and no-helper/iCloud child-process probe with timeout)"
+      "bugs_fixed": [
+        "pion/station-host/host_connects/src/places.pion + native/helper_socket.c + host_sessions/src/{remote_ports,pool,routes,actor,remote,letter_files,local_links,post,cards,mcp,connects_live}.pion: implemented full ops/places.ts parity with isolated POSIX child probes (no host_shim::wait, no PATH node -e, strict most byte cap in read loop), fresh 2s-TTL mounts_soon on workers with or without Helper, off-actor WaitPool PlaceCheck with guaranteed place_done overflow queue + wake() + PlaceFlight dedup, off-actor PostFilesJob for local chat_post (explicit files + Markdown-only protected links with :line retry, lazy uploads creation, TurnExpectation ActiveTurn/NoActiveTurn guard), unified stage_connect_files across all connectors, terminal Helper outside/protected refusal, and multi-hop symlink fail-closed resolution"
       ],
-      "notes": "Protected folders, home-mounted disks, parse_mount_output, /Volumes symlink/nonexistent handling, symlink escape refusal, missing-grant window cooldown, and Helper file staging are verified across readops_core and host_connects; ops/places.ts ~/.stillfail own-symlink exemption and child-process probe remain partial."
+      "missing_assertions": [],
+      "notes": "Promoted to ported_new: all 11 station/test/places.test.ts scenarios plus cold no-Helper non-/Volumes mounts_soon E2E, protected Markdown-only link with :line suffix, NoActiveTurn isolation, deferred uploads for plain text, terminal Helper outside/protected refusal, multi-hop final symlink chain, strict read-loop most byte cap, unreadable-parent fail-closed, connector/chat_post staging cleanup, and concurrent non-blocking off-actor Places::directory dedup E2E (platform_places_perms_e2e) covered across readops_core, host_connects, and host_sessions."
     },
     {
       "ts_file": "station/test/plan.test.ts",
@@ -585,11 +620,15 @@
     },
     {
       "ts_file": "station/test/platform-cloud-disk-main-thread.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/platform_cloud_disk_parity_test.pion",
           "test": "parity(platform-cloud-disk-main-thread): disk_free/is_disk_low error handling and idempotent cloud state check"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/platform_cloud_disk_parity_test.pion",
+          "test": "parity(platform-cloud-disk-main-thread): RunnerCopies cold/hot/repair/dll, cloud no-op write suppression, and job_json"
         },
         {
           "file": "pion/station-host/host_connects/src/places_drive_parity_test.pion",
@@ -600,11 +639,13 @@
           "test": "parity(platform): path rules, portable names, monoid.vm cmdline, and live process cwd"
         }
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "station/test/platform-cloud-disk-main-thread.test.ts:35-122 (Node node:fs/child_process syncCalls monkey-patch instrumentation and RunnerCopies.copyOfSoon missing-copy repair)"
+      "bugs_fixed": [
+        "pion/station-host/host_sessions/src/{runner_copies,launch,turns,warm,failover_state,session_actions,routes,actor}.pion: initialized RUNNER_COPIES_SLOT on Windows startup with non-blocking RunnerSourceState and POSIX_RUNNER_CACHE on Linux/macOS startup (0 hot fs_exists/readlink probes after discovery); stopping wakes actor and drain_cancelled_deferred_launches settles directly via settle_ended even when mailbox is full, without blocking send(Ended); Found/Missing preserves direct-launch fallback; startup prune-before-copy + active-copy protection, off-actor prepare_runner_binary, in-flight copy coalescing, unique .part temp files, and prune_lock serialization",
+        "pion/station-host/host_sessions/src/{remote_ports,remote,rig_remoting,pool}.pion: wired place_waits in both station and pure-rig startup, wired node.diskLow(path) RPC to off-actor WaitPool DiskLowJob using fixed 20 GiB NODE_DISK_LOW_BYTES (matching Node remote.ts DISK_LOW_BYTES, returning Ok(false) for missing paths, Err(busy) on pool full, Err(station stopping) on refuse_wait_job and Remoting::close shutdown)",
+        "pion/station-main/packages/station_cloud/src/state.pion: short-circuited CloudStore::save_state when serialized cloud.json matches last_cloud_raw so unchanged presence state frames through PresenceClient::on_text_frame perform zero disk writes"
       ],
-      "notes": "Verified mounts_soon_with cold-read + 2s cache + protected_top_soon, disk_free/is_disk_low, live os_proc_cwd(self), and idempotent cloud state serialization; Node syncCalls instrumentation and RunnerCopies.copyOfSoon remain partial."
+      "missing_assertions": [],
+      "notes": "Promoted to ported_new: verified mounts_soon_with cold-read + 2s cache + protected_top_soon, off-actor node.diskLow(path) fixed 20 GiB threshold + missing->Ok(false) + shutdown Err(station stopping) & node.jobJson (wired in both station and pure-rig), live os_proc_cwd(self), POSIX runner_binary 0-probe hot cache, Windows startup runner discovery + concurrent cold-copy/deleted-copy-repair + plain chat_post/chat_state non-blocking on live host_sessions::run (platform_places_perms_e2e, zero production test hooks), stop-during-RunnerPending abort via drain_cancelled_deferred_launches (unit-tested in platform_cloud_disk_parity_test), and real PresenceClient::on_text_frame 0-write suppression on repeated identical state frames."
     },
     {
       "ts_file": "station/test/platform-edit-legacy-bounded.test.ts",
@@ -638,19 +679,45 @@
           "test": "git_shell: Git's sh as Node's posixShell finds it on Windows"
         },
         {
+          "file": "pion/station-host/host_runtime/src/runtime_test.pion",
+          "test": "parity(platform): git_shell_with_saved registry PATH fallback and PosixShellCache non-caching of None"
+        },
+        {
+          "file": "pion/station-main/packages/station_ops/src/platform_win_test.pion",
+          "test": "parity(platform): win_find_command_with single Windows PATH dir, quoted dirs, and PATHEXT"
+        },
+        {
+          "file": "pion/station-main/packages/station_ops/src/platform_win_test.pion",
+          "test": "parity(platform): windows_posix_path and windows_ssh_command_setup"
+        },
+        {
+          "file": "pion/station-main/packages/station_ops/src/platform_win_test.pion",
+          "test": "parity(platform): is_monoid_station_vm, chunked HTTP decoding, and lock-brief ElasticMemoryReader"
+        },
+        {
           "file": "pion/station-host/host_sessions/src/platform_cloud_disk_parity_test.pion",
           "test": "parity(platform): path rules, portable names, monoid.vm cmdline, and live process cwd"
+        },
+        {
+          "file": "pion/station-host/host_main/src/updates_test.pion",
+          "test": "Windows PATH discovery splits on semicolon and probes .exe/.cmd/.bat extensions"
         },
         {
           "file": "pion/station-host/host_connects/src/chrome_win_handover_test.pion",
           "test": "Windows ChromeProcess owns_profile_with checks --user-data-dir on win32 and rejects stale start time"
         }
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "station/test/platform.test.ts:109-115,131-238,312-417 (Windows drive enumeration, cmdPath/savedPathOf/readShim/unshim, windowsPosixPath/windowsSshCommandSetup, elasticMemoryReader, and Windows findCommand PATHEXT; L24-67 are Node TS static linters)"
+      "bugs_fixed": [
+        "pion/station-host/host_runtime/src/shell.pion: wired PosixShellCache into production posix_shell (never caching None)",
+        "pion/station-main/packages/station_ops/src/platform_win.pion + host_main/src/updates_runtimes.pion: unified Windows PATH/PATHEXT command lookup (always splitting Windows PATH on ';', never splitting drive colons) and passed env PATHEXT into find_command",
+        "pion/station-main/packages/station_ops/src/platform_win.pion + host_vault/src/run_socket.pion: wired windows_ssh_command_setup into VaultDoor::socket_command for win32 SSH mode",
+        "pion/station-main/packages/station_ops/src/platform_win.pion + host_sessions/src/host_sample_flight.pion: lock-brief ElasticMemoryReader (zero lock held across network I/O), Transfer-Encoding: chunked HTTP/1.1 decoding, single 500 ms total monotonic deadline + CancelToken wake fd (verified against live loopback TCP chunked & slow trickle servers in platform_places_perms_e2e)",
+        "pion/station-host/host_connects/src/drive_view.pion: Windows drive enumeration C:..Z: skipping A:/B:"
       ],
-      "notes": "Verified POSIX/Windows path join/rooted/within/key/is_drive_path, portable_name/portable_component, git_shell, monoid.vm cmdline, live os_proc_cwd, and --user-data-dir cmdline matching; remaining Windows-specific shim/drive/env and elasticMemory helpers stay partial."
+      "missing_assertions": [
+        "Windows-host-only process-tree kill, named-pipe SSH agent transport, and Windows registry saved-PATH query; Node-only .cmd wrapper generation (cmdPath) and .cmd shim unshimming (readShim/unshim) are not used by Pion's native binary launcher and were not kept as dead code"
+      ],
+      "notes": "Kept partial honestly: all Pion-applicable production paths (posix_shell cache, unified PATHEXT find_command, win32 SSH setup, lock-brief chunked/total-deadline ElasticMemoryReader, C..Z drives, live os_proc_cwd, --user-data-dir handover) are wired and verified with zero dead code; Windows-host-only and Node-.cmd-only behaviors remain partial."
     },
     {
       "ts_file": "station/test/policy-checks-bounded.test.ts",

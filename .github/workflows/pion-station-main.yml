@@ -17,8 +17,9 @@ on:
       - "pion/base/packages/base_codec/**"
       - "pion/plugin_registry/packages/plugin_registry/**"
       - "pion/plugin_sdk/packages/plugin_proto/**"
-      - "pion/sched/packages/sched_core/**"
       - "pion/sched/packages/sched_plugin/**"
+      - "shared/lock.ts"
+      - "station/test/fixtures/refusal-routes.json"
       - "pion/plugin_sdk/examples/tool_linear_demo/manifest.json"
       - "client/shell/**"
       - "client/Cargo.toml"
@@ -233,7 +234,9 @@ jobs:
               env -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 \
                 STILLFAIL_MB_STATION_BIN="$binary" STILLFAIL_MB_READER="$exporter" node --test --test-reporter=tap \
                 station/test/mb-admin-cli.test.ts station/test/mb-station-e2e.test.ts \
-                pion/station-host/tests/e2e/live-hooks-parity.test.ts > "$RUNNER_TEMP/host.tap" 2>&1 || rc_cli=$?
+                pion/station-host/tests/e2e/live-hooks-parity.test.ts \
+                pion/station-host/tests/e2e/builders-carry-permit-parity.test.ts \
+                pion/station-host/tests/e2e/launcher-install-guards-parity.test.ts > "$RUNNER_TEMP/host.tap" 2>&1 || rc_cli=$?
               if [ "$rc_cli" -eq 0 ]; then
                 acv_dir="$RUNNER_TEMP/admin-cli-vault-contract"
                 rm -rf "$acv_dir"
@@ -269,7 +272,7 @@ jobs:
             cat "$RUNNER_TEMP/rig_tunnel.log"
           fi
           if [ "$rc" -ne 0 ]; then exit "$rc"; fi
-          grep -Fx '# pass 11' "$RUNNER_TEMP/host.tap"
+          grep -Fx '# pass 24' "$RUNNER_TEMP/host.tap"
           grep -Fx '# skipped 0' "$RUNNER_TEMP/host.tap"
           grep -Fx '# fail 0' "$RUNNER_TEMP/host.tap"
           grep -Fx '# fail 0' "$RUNNER_TEMP/live-peers.tap"
@@ -848,7 +851,7 @@ jobs:
             STILLFAIL_MESH_NATIVE="$(node scripts/native.ts path mesh linux-x64)/mesh.node" \
             node --import ./station/test/setup-env.mjs --test --test-reporter=tap pion/station-host/tests/e2e/overview-workspaces.test.ts pion/station-host/tests/e2e/drive-members.test.ts pion/station-host/tests/e2e/members-copies-move-drive.test.ts pion/station-host/tests/e2e/member-reads.test.ts pion/station-host/tests/e2e/passwords.test.ts pion/station-host/tests/e2e/settings-members.test.ts pion/station-host/tests/e2e/member-workspaces.test.ts pion/station-host/tests/e2e/member-archive-infer.test.ts pion/station-host/tests/e2e/hub-actions.test.ts pion/station-host/tests/e2e/projects-members.test.ts pion/station-host/tests/e2e/ops-members.test.ts pion/station-host/tests/e2e/machine-sessions.test.ts > "$RUNNER_TEMP/workspaces.tap" 2>&1 || { cat "$RUNNER_TEMP/workspaces.tap"; exit 1; }
           at "workspaces ended"
-          grep -Fx '# pass 24' "$RUNNER_TEMP/workspaces.tap"
+          grep -Fx '# pass 26' "$RUNNER_TEMP/workspaces.tap"
           grep -Fx '# fail 0' "$RUNNER_TEMP/workspaces.tap"
           grep -Fx '# skipped 0' "$RUNNER_TEMP/workspaces.tap"
       - if: always() && !cancelled()
@@ -914,7 +917,7 @@ jobs:
           for f in "$RUNNER_TEMP/natives-other"/*.tar.gz; do
             [ -e "$f" ] && cp -n "$f" "$STILLFAIL_NATIVE_INBOX/" || true
           done
-          node scripts/native.ts ensure shell-station:linux-x64 runner:linux-x64 > "$RUNNER_TEMP/natives.log" 2>&1 || { cat "$RUNNER_TEMP/natives.log"; exit 1; }
+          node scripts/native.ts ensure shell-station:linux-x64 runner:linux-x64 archive-rs:linux-x64 > "$RUNNER_TEMP/natives.log" 2>&1 || { cat "$RUNNER_TEMP/natives.log"; exit 1; }
           at "natives ready"
           export LIBRARY_PATH="$(node scripts/native.ts path shell-station linux-x64)"
           export STILLFAIL_RUNNER="$(node scripts/native.ts path runner linux-x64)/stillfail-runner"
@@ -925,6 +928,9 @@ jobs:
             bash scripts/with-timeout.sh "$deadline" pionc build pion/station-host/host_upkeep/tests/contract -o "$upkeep_bin" 2>&1 | sed -u 's/^/[upkeep] /'
             env -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 \
               bash scripts/with-timeout.sh "$deadline" node pion/station-host/host_upkeep/tests/integration.mjs "$upkeep_bin" 2>&1 | sed -u 's/^/[upkeep] /'
+            env -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 \
+              ARCHIVE_RS="$(node scripts/native.ts file archive-rs linux-x64)" \
+              bash scripts/with-timeout.sh "$deadline" node pion/station-host/host_upkeep/tests/replica_heap_bounded.mjs "$upkeep_bin" 2>&1 | sed -u 's/^/[upkeep-extra] /'
           ) & p_up=$!
           ( set -o pipefail; bash scripts/with-timeout.sh "$deadline" pionc run pion/station-host/host_connects/tests 2>&1 | sed -u 's/^/[connects] /' ) & p_hc=$!
           ( set -o pipefail; bash scripts/with-timeout.sh "$deadline" pionc run pion/station-host/host_devices/tests/integration 2>&1 | sed -u 's/^/[devices] /' ) & p_hd=$!
@@ -950,8 +956,8 @@ jobs:
           (
             set -o pipefail
             rc_u=0
-            bash scripts/with-timeout.sh "$deadline" \
-              pionc test --json --package host_upkeep pion/station-host \
+            ARCHIVE_RS="$(node scripts/native.ts file archive-rs linux-x64)" \
+              bash scripts/with-timeout.sh "$deadline" pionc test --json --package host_upkeep pion/station-host \
               > "$RUNNER_TEMP/upkeep-unit.out" 2>&1 || rc_u=$?
             python3 - "$RUNNER_TEMP/upkeep-unit.out" "$rc_u" <<'PY'
           import json, sys
@@ -1283,7 +1289,6 @@ jobs:
           echo "$(dirname "$PIONC")" >> "$GITHUB_PATH"
           echo "PIONC=$PIONC" >> "$GITHUB_ENV"
           "$PIONC" --version
-
       - name: Pion fmt, check, and unit tests
         if: steps.plan.outputs.main_unit == 'true'
         run: |
@@ -1295,13 +1300,13 @@ jobs:
           "$PIONC" fmt --check pion/station-main
           "$PIONC" check --json pion/station-main
           "$PIONC" test --json pion/station-main
-
+          "$PIONC" fmt --check pion/station-main/tests/verify_native_diff
+          PIONC="$PIONC" node --test pion/station-main/scripts/verify-native-diff.test.ts
       - name: Save Pion CAS & git checkouts
         if: always() && !cancelled() && steps.plan.outputs.main_unit == 'true'
         uses: ./.github/actions/pion-cas
         timeout-minutes: 1
         with: { mode: save, slot: main-unit-linux-x64, key: "${{ steps.pion-cas.outputs.key }}", hit: "${{ steps.pion-cas.outputs.hit }}" }
-
       - name: Run station_sys C11 tests on Linux (Plain, ASan+UBSan, TSan)
         if: ${{ always() && !cancelled() && steps.plan.outcome == 'success' && steps.plan.outputs.c_shims == 'true' }}
         run: |

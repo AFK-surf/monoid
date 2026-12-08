@@ -599,27 +599,14 @@
       "ts_file": "station/test/cpu-profile.test.ts",
       "status": "partial",
       "pion_tests": [
-        {
-          "file": "pion/station-main/packages/station_cli/src/station_cli_test.pion",
-          "test": "parity(cpu-profile): parse_cpu_profile_seconds validates defaults, bounds, flags, and rejects invalid arguments"
-        },
-        {
-          "file": "pion/station-host/host_main/src/cpu_profile_parity_test.pion",
-          "test": "parity(cpu-profile): parse_cpu_profile_request validates id, rejects non-finite numbers, and clamps out-of-range seconds"
-        },
-        {
-          "file": "pion/station-host/host_main/src/cpu_profile_parity_test.pion",
-          "test": "parity(cpu-profile): single-flight concurrency guard refuses second request, enforces 0600 latest-only retention, and aborts on stop"
-        }
+        {"file": "pion/station-main/packages/station_cli/src/station_cli_test.pion", "test": "parity(cpu-profile): parse_cpu_profile_seconds validates defaults, bounds, flags, and rejects invalid arguments"},
+        {"file": "pion/station-host/host_main/src/cpu_profile_parity_test.pion", "test": "parity(cpu-profile): parse_cpu_profile_request validates id, rejects non-finite numbers, and clamps out-of-range seconds"},
+        {"file": "pion/station-host/host_main/src/cpu_profile_parity_test.pion", "test": "parity(cpu-profile): single-flight concurrency guard refuses second request, enforces 0600 latest-only retention, and aborts on stop"},
+        {"file": "pion/station-host/host_main/src/cpu_profile_parity_test.pion", "test": "parity(cpu-profile): real supervise_loop_with handles EMFILE, mid-run watcher EOF, stop abort, and CLI cpu-profile dispatch"}
       ],
-      "bugs_fixed": [
-        "host_main/src/cpu_profile.pion + commands.pion + lifecycle.pion: wired station-side cpu-profile.request atomic claim, id validation, non-finite-safe seconds clamping (1..300), single-flight concurrency guard, 0600 latest-only retention, lifecycle.pion shutdown mark_stopping, and explicit Node-only V8 capture error."
-      ],
-      "missing_assertions": [
-        "station/test/cpu-profile.test.ts:86-146,207-328 V8 node:inspector CPU sampling capture (Node-only)",
-        "station/test/cpu-profile.test.ts:357-431 Node fs.watch EMFILE watcher error/close resilience (Pion host_main uses lifecycle.pion directory watch + answer_requests)"
-      ],
-      "notes": "Station-side cpu-profile.request dispatch, id validation, non-finite-safe seconds clamping, single-flight concurrency guard, 0600 latest-only retention, and station-stopping abort verified in host_main/src/cpu_profile_parity_test.pion; V8 node:inspector capture and Node fs.watch EMFILE remain Node-only."
+      "bugs_fixed": ["host_main/src/cpu_profile.pion + identity.c + lifecycle.c + lifecycle.pion + update_cli.pion: pre-publish 0600/DACL atomic writes without unlinking existing profiles, non-fatal EMFILE watch=-1 + mid-run watcher EOF close-once/heartbeat fallback in supervise_loop_with, and cpu-profile CLI dispatch in is_cli_command."],
+      "missing_assertions": ["station/test/cpu-profile.test.ts:86-146,207-328 V8 node:inspector CPU sampling capture (V8/Node-only; Pion production returns CPU_PROFILE_NODE_ONLY_ERR)"],
+      "notes": "All non-V8 behaviors (direct CLI dispatch via update_cli.pion, request parsing, single-flight guard, pre-publish 0600/DACL, latest-only retention, capture-error lock release, real supervise_loop_with EMFILE & mid-run watcher EOF fallback, and stop abort) verified; main.pion --version intentionally omits cpu-profile so the launcher keeps routing stillfail cpu-profile to Node for V8 node:inspector sampling."
     },
     {
       "ts_file": "station/test/credential-lease.test.ts",

@@ -549,6 +549,7 @@ fn MemberEvents::shared_read_done(
   done : SharedOfDone,
   overview_of : (host_mesh::Viewer) -> Option[String],
   on_opened : (Int64) -> Unit,
+  live_host : Option[station_sessions_host::LiveHost] = None,
 ) -> Unit {
   if done.seq != self.shared.seq {
     return
@@ -575,7 +576,7 @@ fn MemberEvents::shared_read_done(
     }
     self.shared.pending_opens.clear()
     for ask in waiting {
-      if self.open_ready(ask, false, overview_of) {
+      if self.open_ready(ask, false, overview_of, live_host=live_host) {
         on_opened(ask.token())
       }
     }

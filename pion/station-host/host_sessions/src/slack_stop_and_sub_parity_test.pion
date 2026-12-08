@@ -23,7 +23,7 @@ test "parity(slack-stop): live local and cross-station forwarded stops honor Dat
   let input_box = match input_r { Ok(m) => m; Err(e) => panic(e) }
   let stop_tok = host_runtime::CancelToken::new()
   owner.active.set(sk, Running::{
-    progress_post: false,
+    progress_post: false, progress_seq: 0L,
     pending: None,
     tried: [],
     profile: "p1",

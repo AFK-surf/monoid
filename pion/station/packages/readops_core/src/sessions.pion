@@ -432,13 +432,13 @@ pub fn runtime_session_source(
 }
 
 /// sessions.ts `transcriptsOf` for an already-loaded session row.
-pub fn transcripts_of_row(
+pub fn transcripts_of_row_with_current(
   db : sql_db::Db,
   state : ReaderState,
   data : String,
   key : base_codec::Json,
   row : Map[String, base_codec::Json],
-) -> Result[Option[(String, Array[(String, String)])], ReadError] {
+) -> Result[Option[(String, Array[(String, String)], Bool)], ReadError] {
   let runtime = match field(row, "runtime") {
     base_codec::Json::Str(r) => {
       if !locate::runtime_kind(r) {
@@ -464,8 +464,36 @@ pub fn transcripts_of_row(
     _ => [workspace]
   }
   let profs = profiles(state.client, data, state.sep)
-  let (paths, _) = state.finder.sources(data, profs, sources, places, anywhere=true)
-  Ok(Some((runtime, paths)))
+  let (paths, current) = state.finder.sources(data, profs, sources, places, anywhere=true)
+  Ok(Some((runtime, paths, current)))
+}
+
+pub fn transcripts_of_row(
+  db : sql_db::Db,
+  state : ReaderState,
+  data : String,
+  key : base_codec::Json,
+  row : Map[String, base_codec::Json],
+) -> Result[Option[(String, Array[(String, String)])], ReadError] {
+  match transcripts_of_row_with_current(db, state, data, key, row) {
+    Ok(Some((runtime, paths, _))) => Ok(Some((runtime, paths)))
+    Ok(None) => Ok(None)
+    Err(e) => Err(e)
+  }
+}
+
+/// sessions.ts `transcriptsOf` with `current` flag (whether the latest source transcript exists on disk).
+pub fn transcripts_of_with_current(
+  db : sql_db::Db,
+  state : ReaderState,
+  data : String,
+  key : base_codec::Json,
+) -> Result[Option[(String, Array[(String, String)], Bool)], ReadError] {
+  let row = match session_row(db, key) {
+    Ok(r) => r
+    Err(e) => return Err(e)
+  }
+  transcripts_of_row_with_current(db, state, data, key, row)
 }
 
 /// sessions.ts `transcriptsOf`: a session's transcripts, those of the runtime sessions it ran in before first;

@@ -8,12 +8,30 @@ import "net"
 import "host_runtime"
 import "json"
 import "host_mesh"
+import "sql_db"
 
 enum Control { Signal; ChannelReady; Directory; Previous }
 
-fn supervise(w : World, data : String, dir : String, ver : String, mcp : Int, api : Int, control : Launcher, signals : Int, watch : Int, token : host_runtime::CancelToken, events : host_runtime::Mailbox[host_http::Publication], plane : Option[host_mesh::PlaneInbox] = None, carried_wait_ms : Int64 = 5000L) -> Result[Unit, String] {
+fn supervise(w : World, data : String, dir : String, ver : String, mcp : Int, api : Int, control : Launcher, signals : Int, watch : AtomicInt, token : host_runtime::CancelToken, events : host_runtime::Mailbox[host_http::Publication], plane : Option[host_mesh::PlaneInbox] = None, carried_wait_ms : Int64 = 5000L) -> Result[Unit, String] {
   let r : host_runtime::Reactor[Control] = host_runtime::Reactor::open(w, token)?
-  let res = supervise_with(w, data, dir, ver, mcp, api, control, signals, watch, r, token, events, plane=plane, carried_wait_ms=carried_wait_ms)
+  let monitor = HealthMonitor::new()
+  let mut res : Result[Unit, String] = Ok(())
+  match plane {
+    Some(p) => {
+      let probe_stop = host_runtime::CancelToken::new()
+      let probe_box : host_runtime::Mailbox[Bool] = host_runtime::Mailbox::new(1)?
+      scope(w, fn(s : Scope) -> Unit {
+        spawn(s, fn() -> Unit { run_peer_probe_worker(w, data, p, probe_stop, monitor, probe_box) })
+        res = supervise_with(w, data, dir, ver, mcp, api, control, signals, watch, r, token, events, plane=Some(p), carried_wait_ms=carried_wait_ms, monitor=Some(monitor), probe_box=Some(probe_box))
+        host_runtime::cancel(probe_stop)
+        probe_box.stop()
+      })
+      probe_box.release(w)
+    }
+    None => {
+      res = supervise_with(w, data, dir, ver, mcp, api, control, signals, watch, r, token, events, plane=None, carried_wait_ms=carried_wait_ms, monitor=Some(monitor), probe_box=None)
+    }
+  }
   r.close(w)
   res
 }
@@ -43,8 +61,162 @@ fn supervise_write_health_with(
   Ok(())
 }
 
-fn supervise_with(w : World, data : String, dir : String, ver : String, mcp : Int, api : Int, control : Launcher, signals : Int, watch : Int, r : host_runtime::Reactor[Control], token : host_runtime::CancelToken, events : host_runtime::Mailbox[host_http::Publication], plane : Option[host_mesh::PlaneInbox] = None, carried_wait_ms : Int64 = 5000L) -> Result[Unit, String] {
-  if !r.add(w,watch,Directory,net::EV_READ) || !r.add(w, signals, Signal, net::EV_READ) || (control.fd >= 0 && !r.add(w, control.fd, ChannelReady, net::EV_READ)) { return Err("cannot watch launcher") }
+struct SuperviseLoopOps {
+  add_watch : (Int) -> Bool
+  remove_watch : (Int) -> Unit
+  close_watch : (Int) -> Unit
+  clear_watch : (Int) -> Int
+  now_us : () -> Int64
+  wait_events : (Int) -> Result[Array[host_runtime::Ready[Control]], String]
+  on_heartbeat : (Int) -> Result[Bool, String]
+  on_channel_ready : () -> Result[Bool, String]
+  poll_carried : (Int64) -> Int64
+  answer_requests : () -> Unit
+  log_err : (String) -> Unit
+  log_slow_sql : (sql_db::SqlQueryWindow) -> Unit
+}
+
+fn take_watch_fd(watch : AtomicInt) -> Int {
+  let fd = watch.load()
+  if fd >= 0 { watch.store(-1) }
+  fd
+}
+
+fn disable_watch_once_with(
+  watch : AtomicInt,
+  remove_watch : (Int) -> Unit,
+  close_watch : (Int) -> Unit,
+  log_err : (String) -> Unit,
+) -> Unit {
+  let fd = take_watch_fd(watch)
+  if fd >= 0 {
+    remove_watch(fd)
+    close_watch(fd)
+    log_err("run directory watch failed; falling back to heartbeat polling")
+  }
+}
+
+fn handle_directory_watch_event(
+  watch : AtomicInt,
+  mask : Int,
+  clear_watch : (Int) -> Int,
+  remove_watch : (Int) -> Unit,
+  close_watch : (Int) -> Unit,
+  log_err : (String) -> Unit,
+) -> Unit {
+  if (mask & net::EV_ERR) != 0 {
+    disable_watch_once_with(watch, remove_watch, close_watch, log_err)
+    return
+  }
+  let fd = watch.load()
+  if fd >= 0 && clear_watch(fd) < 0 {
+    disable_watch_once_with(watch, remove_watch, close_watch, log_err)
+  }
+}
+
+fn disable_watch_once(watch : AtomicInt, ops : SuperviseLoopOps) -> Unit {
+  disable_watch_once_with(watch, ops.remove_watch, ops.close_watch, ops.log_err)
+}
+
+fn drain_or_disable_watch(watch : AtomicInt, ops : SuperviseLoopOps) -> Unit {
+  handle_directory_watch_event(watch, 0, ops.clear_watch, ops.remove_watch, ops.close_watch, ops.log_err)
+}
+
+fn supervise_loop_with(
+  watch : AtomicInt,
+  cpu_profile : CpuProfileCoordinator,
+  ops : SuperviseLoopOps,
+  monitor : Option[HealthMonitor] = None,
+) -> Result[Unit, String] {
+  let initial_fd = watch.load()
+  if initial_fd < 0 {
+    (ops.log_err)("not watching run directory for diagnostic requests")
+  } else if !(ops.add_watch)(initial_fd) {
+    let fd = take_watch_fd(watch)
+    if fd >= 0 { (ops.close_watch)(fd) }
+    (ops.log_err)("not watching run directory for diagnostic requests")
+  }
+  drain_or_disable_watch(watch, ops)
+  (ops.answer_requests)()
+  let mut next_heartbeat = (ops.now_us)() + 1000000L
+  let mut lag_window_start = (ops.now_us)()
+  let mut health_seq = 1
+  let handle_evs = fn(evs : Array[host_runtime::Ready[Control]]) -> Result[Bool, String] {
+    for event in evs {
+      match event {
+        Cancelled => { cpu_profile.mark_stopping(); return Ok(false) }
+        Source(Signal, _) => { cpu_profile.mark_stopping(); return Ok(false) }
+        Source(ChannelReady, _) => if !(ops.on_channel_ready)()? { cpu_profile.mark_stopping(); return Ok(false) }
+        Source(Directory, mask) => {
+          handle_directory_watch_event(watch, mask, ops.clear_watch, ops.remove_watch, ops.close_watch, ops.log_err)
+          (ops.answer_requests)()
+        }
+        Source(Previous, _) => ()
+        Timeout => ()
+      }
+    }
+    Ok(true)
+  }
+  while true {
+    let now_us = (ops.now_us)()
+    let carried_left = (ops.poll_carried)(now_us)
+    match monitor {
+      Some(mon) => {
+        let (keep_running, next_hb, next_win) = supervise_step_at(
+          ops.now_us,
+          next_heartbeat,
+          lag_window_start,
+          carried_left,
+          mon,
+          fn() -> Result[Bool, String] {
+            if !(ops.on_heartbeat)(health_seq)? {
+              cpu_profile.mark_stopping()
+              return Ok(false)
+            }
+            health_seq += 1
+            drain_or_disable_watch(watch, ops)
+            (ops.answer_requests)()
+            let sql_win = sql_db::take_query_window()
+            if sql_win.slow_count > 0 || sql_win.by.length() > 0 {
+              (ops.log_slow_sql)(sql_win)
+            }
+            Ok(true)
+          },
+          ops.wait_events,
+          handle_evs,
+        )?
+        next_heartbeat = next_hb
+        lag_window_start = next_win
+        if !keep_running { return Ok(()) }
+      }
+      None => {
+        let left = next_heartbeat - now_us
+        if left <= 0L {
+          if !(ops.on_heartbeat)(health_seq)? {
+            cpu_profile.mark_stopping()
+            return Ok(())
+          }
+          health_seq += 1
+          drain_or_disable_watch(watch, ops)
+          (ops.answer_requests)()
+          let sql_win = sql_db::take_query_window()
+          if sql_win.slow_count > 0 || sql_win.by.length() > 0 {
+            (ops.log_slow_sql)(sql_win)
+          }
+          next_heartbeat = (ops.now_us)() + 1000000L
+          continue
+        }
+        let wait_us = if carried_left > 0L && carried_left < left { carried_left } else { left }
+        let evs = (ops.wait_events)(((wait_us + 999L) / 1000L).to_int())?
+        if !handle_evs(evs)? { return Ok(()) }
+      }
+    }
+  }
+  Ok(())
+}
+
+fn supervise_with(w : World, data : String, dir : String, ver : String, mcp : Int, api : Int, control : Launcher, signals : Int, watch : AtomicInt, r : host_runtime::Reactor[Control], token : host_runtime::CancelToken, events : host_runtime::Mailbox[host_http::Publication], plane : Option[host_mesh::PlaneInbox] = None, carried_wait_ms : Int64 = 5000L, monitor : Option[HealthMonitor] = None, probe_box : Option[host_runtime::Mailbox[Bool]] = None, cpu_profile : CpuProfileCoordinator = g_cpu_profile) -> Result[Unit, String] {
+  if !r.add(w, signals, Signal, net::EV_READ) || (control.fd >= 0 && !r.add(w, control.fd, ChannelReady, net::EV_READ)) { return Err("cannot watch launcher") }
   let pid = getpid().to_string()
   let (admin_port, mcp_port) = (tcp_local_port(w, api), tcp_local_port(w, mcp))
   let a = shown_port(admin_port, control.shown_admin).to_string()
@@ -56,11 +228,10 @@ fn supervise_with(w : World, data : String, dir : String, ver : String, mcp : In
     host_upkeep::write_private_retrying(w, p, body, p_id, seq)
   }
   let log_health_err = fn(msg : String) -> Unit { io_eprintln(w, msg) }
-  let _ = supervise_write_health_with(dir, health(w, pid, ver, plane=plane), getpid(), 0, None, token, write_health, log_health_err)
+  let mon = match monitor { Some(hm) => hm; None => HealthMonitor::new() }
+  let _ = supervise_write_health_with(dir, health(w, pid, ver, plane=plane, monitor=Some(mon)), getpid(), 0, None, token, write_health, log_health_err)
   fs_write_atomic_bytes(dir + "/mcp.json", ("{\"port\":" + m + "}").to_bytes())?
   control.mcp_id = file_id(dir + "/mcp.json")
-  host_clear_watch(watch)
-  answer_requests(w,data,dir)
   // (as the Node station says it: what its agents and the side tests find the door by)
   io_eprintln(w, "agents' door open url=http://127.0.0.1:" + m + "/mcp")
   if control.fd >= 0 {
@@ -70,48 +241,83 @@ fn supervise_with(w : World, data : String, dir : String, ver : String, mcp : In
     }
   }
   if !events.send(host_http::Publication::{name: "ready", data: "{\"pid\":" + pid + "}"}) { return if host_runtime::cancelled(token) { Ok(()) } else { Err("events actor exited") } }
-  let mut next_heartbeat = clock_monotonic_us() + 1000000L
+  let mut next_probe_ms = 0L
+  let mut last_on_mesh = false
+  let mut pending_reprobe = false
   // timer: bound waiting for a late `"carried"` frame after `wait_for_owner` observed the previous station exit
   // (if the previous station crashed or was killed without handing over, release `previous_gone` at the deadline).
   let carried_deadline = if control.expecting_carried() { clock_monotonic_us() + carried_wait_ms * 1000L } else { -1L }
-  let mut health_seq = 1
-  while true {
-    let now_us = clock_monotonic_us()
-    let carried_left = control.poll_carried_deadline(now_us, carried_deadline)
-    let left = next_heartbeat - now_us
-    if left <= 0L {
-      let update = health(w, pid, ver, plane=plane)
-      supervise_write_health_with(dir, update, getpid(), health_seq, Some(events), token, write_health, log_health_err)?
-      health_seq += 1
-      host_clear_watch(watch)
-      answer_requests(w,data,dir)
+  let ops = SuperviseLoopOps::{
+    add_watch: fn(fd : Int) -> Bool { r.add(w, fd, Directory, net::EV_READ) },
+    remove_watch: fn(fd : Int) -> Unit { r.remove(w, fd) },
+    close_watch: fn(fd : Int) -> Unit { tcp_close(w, fd) },
+    clear_watch: host_clear_watch,
+    now_us: fn() -> Int64 { clock_monotonic_us() },
+    wait_events: fn(timeout_ms : Int) -> Result[Array[host_runtime::Ready[Control]], String] { r.wait(w, timeout_ms) },
+    on_heartbeat: fn(seq : Int) -> Result[Bool, String] {
+      match (plane, probe_box) {
+        (Some(p), Some(pbox)) => {
+          let cur_on_mesh = p.on_mesh()
+          let (fire, is_attach, keep_pending, next_due) = should_trigger_peer_probe(
+            cur_on_mesh,
+            last_on_mesh,
+            pending_reprobe,
+            clock_now_ms(w),
+            mon.last_probe_at_ms(),
+            next_probe_ms,
+            mon.probe_in_flight.load() != 0,
+          )
+          last_on_mesh = cur_on_mesh
+          pending_reprobe = keep_pending
+          next_probe_ms = next_due
+          if fire { let _ = trigger_peer_probe_nonblocking(pbox, is_attach) }
+        }
+        _ => ()
+      }
+      let update = health(w, pid, ver, plane=plane, monitor=Some(mon))
+      supervise_write_health_with(dir, update, getpid(), seq, Some(events), token, write_health, log_health_err)?
       match control.heartbeat_line() {
-        Some(ping) => if tcp_write(w,control.fd,ping) != ping.length() {
+        Some(ping) => if tcp_write(w, control.fd, ping) != ping.length() {
           control.finish_pending_vault()
-          return Ok(())
+          return Ok(false)
         }
         None => ()
       }
-      next_heartbeat = clock_monotonic_us() + 1000000L
-      continue
-    }
-    let wait_us = if carried_left > 0L && carried_left < left { carried_left } else { left }
-    for event in r.wait(w, ((wait_us + 999L) / 1000L).to_int())? {
-      match event {
-        Cancelled => { g_cpu_profile.mark_stopping(); return Ok(()) }
-        Source(Signal, _) => { g_cpu_profile.mark_stopping(); return Ok(()) }
-        Source(ChannelReady, _) => if !control.read(w, data, dir)? { g_cpu_profile.mark_stopping(); return Ok(()) }
-        Source(Directory, _) => { host_clear_watch(watch); answer_requests(w,data,dir) }
-        Source(Previous, _) => ()
-        Timeout => ()
+      Ok(true)
+    },
+    on_channel_ready: fn() -> Result[Bool, String] { control.read(w, data, dir) },
+    poll_carried: fn(now_us : Int64) -> Int64 { control.poll_carried_deadline(now_us, carried_deadline) },
+    answer_requests: fn() -> Unit { answer_requests(w, data, dir, cpu_profile=cpu_profile) },
+    log_err: fn(msg : String) -> Unit { io_eprintln(w, msg) },
+    log_slow_sql: fn(win : sql_db::SqlQueryWindow) -> Unit {
+      for ev in win.slow_events {
+        let mut fields : Array[(String, base_codec::Json)] = [
+          ("sql", base_codec::json_str(ev.sql)),
+          ("ms", base_codec::json_int64(ev.ms)),
+          ("rows", base_codec::json_int(ev.rows)),
+          ("by", base_codec::json_str(ev.by)),
+        ]
+        match ev.failed { Some(err) => fields.push(("error", base_codec::json_str(err))); None => () }
+        host_upkeep::station_log_warn(w, "store", "slow query", fields)
       }
-    }
+      if win.by.length() > 0 {
+        let summary = sql_db::format_longest_waits(win.by)
+        if summary.length() > 0 {
+          host_upkeep::station_log_warn(w, "station", "sql waits", [
+            ("windowQueries", base_codec::json_int(win.count)),
+            ("windowQueriesMs", base_codec::json_int64(win.total_ms)),
+            ("longestQueryMs", base_codec::json_int64(win.max_ms)),
+            ("queriedBy", base_codec::json_str(summary)),
+          ])
+        }
+      }
+    },
   }
-  Ok(())
+  supervise_loop_with(watch, cpu_profile, ops, monitor=Some(mon))
 }
 
 extern "C" fn host_watch_dir(path : Ptr) -> Int
-extern "C" fn host_clear_watch(fd : Int) -> Unit
+extern "C" fn host_clear_watch(fd : Int) -> Int
 extern "C" fn host_owner_fd(pid : Int) -> Int
 extern "C" fn host_file_id(path : Ptr) -> Int64
 
@@ -429,7 +635,7 @@ fn try_acquire(w : World, dir : String, standalone : Bool) -> Int {
   lock
 }
 
-fn acquire(w : World, dir : String, ver : String, control : Launcher, signals : Int, watch : Int) -> Result[Int,String] {
+fn acquire(w : World, dir : String, ver : String, control : Launcher, signals : Int, watch : AtomicInt) -> Result[Int,String] {
   let standalone = control.fd < 0
   let lock = try_acquire(w,dir,standalone)
   if lock == -1 { return Err("cannot lock run directory") }
@@ -441,35 +647,77 @@ fn acquire(w : World, dir : String, ver : String, control : Launcher, signals : 
   result
 }
 
-fn wait_for_owner(w : World, dir : String, control : Launcher, signals : Int, watch : Int, r : host_runtime::Reactor[Control]) -> Result[Int,String] {
-  if !r.add(w,signals,Signal,net::EV_READ) || !r.add(w,watch,Directory,net::EV_READ) || !r.add(w,control.fd,ChannelReady,net::EV_READ) { return Err("cannot watch previous station") }
-  control.took_over.store(1)
-  control.say(w,"{\"taking\":true}")?
-  let mut next_taking = clock_monotonic_us() + 5000000L
+struct WaitOwnerOps {
+  add_watch : (Int) -> Bool
+  remove_watch : (Int) -> Unit
+  close_watch : (Int) -> Unit
+  clear_watch : (Int) -> Int
+  try_lock : () -> Int
+  open_owner_fd : () -> Int
+  add_owner : (Int) -> Bool
+  remove_close_owner : (Int) -> Unit
+  wait_events : (Int) -> Result[Array[host_runtime::Ready[Control]], String]
+  on_channel_ready : () -> Result[Bool, String]
+  say_taking : () -> Result[Unit, String]
+  now_us : () -> Int64
+  log_err : (String) -> Unit
+}
+
+fn wait_for_owner_with(watch : AtomicInt, ops : WaitOwnerOps) -> Result[Int, String] {
+  let wfd = watch.load()
+  if wfd >= 0 && !(ops.add_watch)(wfd) {
+    let fd = take_watch_fd(watch)
+    if fd >= 0 { (ops.close_watch)(fd) }
+    (ops.log_err)("not watching run directory for diagnostic requests")
+  }
+  (ops.say_taking)()?
+  let mut next_taking = (ops.now_us)() + 5000000L
   while true {
-    let old = host_owner_fd(owner(w,dir + "/hub.json"))
-    if old >= 0 && !r.add(w,old,Previous,net::EV_READ) { tcp_close(w,old); return Err("cannot watch owner pid") }
-    let lock = try_acquire(w,dir,false)
+    let old = (ops.open_owner_fd)()
+    if old >= 0 && !(ops.add_owner)(old) { return Err("cannot watch owner pid") }
+    let lock = (ops.try_lock)()
     // Without a pidfd the lock can become free without a directory event.
     let retry_ms = if old < 0 { 50 } else { 5000 }
-    let batch = if lock == -2 { r.wait(w,retry_ms) } else { Ok([]) }
-    if old >= 0 { r.remove(w,old); tcp_close(w,old) }
+    let batch = if lock == -2 { (ops.wait_events)(retry_ms) } else { Ok([]) }
+    if old >= 0 { (ops.remove_close_owner)(old) }
     if lock == -1 { return Err("cannot lock run directory") }
     if lock >= 0 { return Ok(lock) }
     for event in batch? {
       match event {
-        Source(ChannelReady,_) => if !control.read(w, "", dir)? { return Ok(-3) }
+        Source(ChannelReady,_) => if !(ops.on_channel_ready)()? { return Ok(-3) }
         Source(Signal,_) => return Ok(-3)
-        Source(Directory,_) => host_clear_watch(watch)
-        Timeout => if clock_monotonic_us() >= next_taking {
-          control.say(w,"{\"taking\":true}")?
-          next_taking = clock_monotonic_us() + 5000000L
+        Source(Directory,mask) => handle_directory_watch_event(watch, mask, ops.clear_watch, ops.remove_watch, ops.close_watch, ops.log_err)
+        Timeout => if (ops.now_us)() >= next_taking {
+          (ops.say_taking)()?
+          next_taking = (ops.now_us)() + 5000000L
         }
         _ => ()
       }
     }
   }
   Err("takeover ended")
+}
+
+fn wait_for_owner(w : World, dir : String, control : Launcher, signals : Int, watch : AtomicInt, r : host_runtime::Reactor[Control]) -> Result[Int,String] {
+  if !r.add(w,signals,Signal,net::EV_READ) || !r.add(w,control.fd,ChannelReady,net::EV_READ) { return Err("cannot watch previous station") }
+  control.took_over.store(1)
+  wait_for_owner_with(watch, WaitOwnerOps::{
+    add_watch: fn(fd : Int) -> Bool { r.add(w, fd, Directory, net::EV_READ) },
+    remove_watch: fn(fd : Int) -> Unit { r.remove(w, fd) },
+    close_watch: fn(fd : Int) -> Unit { tcp_close(w, fd) },
+    clear_watch: host_clear_watch,
+    try_lock: fn() -> Int { try_acquire(w, dir, false) },
+    open_owner_fd: fn() -> Int { host_owner_fd(owner(w, dir + "/hub.json")) },
+    add_owner: fn(fd : Int) -> Bool {
+      if !r.add(w, fd, Previous, net::EV_READ) { tcp_close(w, fd); false } else { true }
+    },
+    remove_close_owner: fn(fd : Int) -> Unit { r.remove(w, fd); tcp_close(w, fd) },
+    wait_events: fn(ms : Int) -> Result[Array[host_runtime::Ready[Control]], String] { r.wait(w, ms) },
+    on_channel_ready: fn() -> Result[Bool, String] { control.read(w, "", dir) },
+    say_taking: fn() -> Result[Unit, String] { control.say(w, "{\"taking\":true}") },
+    now_us: fn() -> Int64 { clock_monotonic_us() },
+    log_err: fn(msg : String) -> Unit { io_eprintln(w, msg) },
+  })
 }
 
 fn file_id(path : String) -> Int64 { host_file_id(path.as_cstr()) }

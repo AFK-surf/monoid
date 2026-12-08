@@ -143,17 +143,30 @@ fn open_local(w : World, db : sql_db::Db, owner : TurnOwner, body : String, crea
     }
     None => None
   }
+  let cfg = match open_local_config(w, owner.data) {
+    Ok(c) => c
+    Err(e) => return said(500, e)
+  }
+  let words_lazy = fn() -> host_upkeep::Words {
+    let words0 = host_upkeep::config_lang(w, owner.data)
+    if lang != "" { words0.in_lang(lang) } else { words0 }
+  }
+  match session_open_profile_refusal_with_cfg(cfg, owner.data, words_lazy, mode, wanted, ws, home_ws) {
+    Some(rep) => return rep
+    None => ()
+  }
   // (one account asked for is run on as asked; any other pick is this station's, which the policy's placement narrows)
   let admit = if wanted.length() == 1 { None } else { match session_admit(w,db,owner,plane,ws,creator,mode,req.model,asked) { Ok(a) => a; Err(e) => return said(500,e) } }
-  let profile = match select_profile(w,db,owner,mode,req.model,ws,wanted,[],false,allow_unhealthy_fallback=false,admit=admit) {
+  let now_ms = owner.wall_ms(w)
+  let profile = match select_profile_with_config(Some(w),db,owner,cfg,home_ws,now_ms,mode,req.model,ws,wanted,[],false,allow_unhealthy_fallback=false,admit=admit) {
     Ok(p) => p
     // (an account out of quota is none a placement counts on, and its first turn would move to another)
     Err(e) if admit.is_some() => return said(400,e)
-    Err(_) => match select_profile(w,db,owner,mode,req.model,ws,wanted,[],false,allow_unhealthy_fallback=true) {
+    Err(_) => match select_profile_with_config(Some(w),db,owner,cfg,home_ws,now_ms,mode,req.model,ws,wanted,[],false,allow_unhealthy_fallback=true) {
       Ok(p) => p
-      Err(e) => match workspace_profile_refusal(w, owner.data, lang, mode, wanted, ws, home_ws) {
-        Some(rep) => return rep
-        None => return reply(400,e)
+      Err(e) => match workspace_profile_refusal_code(cfg, owner.data, mode, wanted, ws, home_ws) {
+        Some((key, args)) => return said_coded(words_lazy(), 400, key, args=args)
+        None => return said(400,e)
       }
     }
   }

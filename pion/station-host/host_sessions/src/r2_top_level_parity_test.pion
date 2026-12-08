@@ -48,7 +48,7 @@ fn r2_make_run(profile : String, turn : String, tried : Array[String]) -> Runnin
   let steer_res : Result[host_runtime::Mailbox[String], String] = host_runtime::Mailbox::new(2)
   let steer = match steer_res { Ok(m) => m; Err(e) => panic(e) }
   Running::{
-    progress_post: false,
+    progress_post: false, progress_seq: 0L,
     pending: None,
     tried: tried,
     profile: profile,

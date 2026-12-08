@@ -215,13 +215,12 @@ fn add_archive_columns(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
     ("person", "TEXT"),
     ("thread", "INTEGER"),
     ("wait_watch", "INTEGER"),
+    ("state_seq", "INTEGER"),
+    ("progress_seq", "INTEGER"),
   ]
   for i in 0..<turn_cols.length() {
     let (col, kind) = turn_cols[i]
-    match add_column_if_missing(db, "turns", col, kind) {
-      Ok(_) => ()
-      Err(e) => return Err(e)
-    }
+    add_column_if_missing(db, "turns", col, kind)?
   }
   let has_home = match has_column(db, "threads", "home") {
     Ok(v) => v

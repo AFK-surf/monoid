@@ -147,7 +147,7 @@ fn member_request(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db,
   if ask.method == "PUT" && path_of(ask) == "/xshare/hosts" {
     return xshare_asked(remoting,pool,ask,xshare_page_of(ask.viewer,ask.method,path,ask.body))
   }
-  match member_residual_route(w, db, jobs, owner, pool, remoting.plane, control_fd, ask, path, query) { Some(r) => return r; None => () }
+  match member_residual_route(w, db, jobs, owner, pool, remoting.plane, connects, control_fd, ask, path, query) { Some(r) => return r; None => () }
   if path == "/rigs" || path.starts_with("/rigs/") { return rig_route(db, devices, pool, remoting.plane, ask, path, query) }
   match terminal_route(connects,ask,path) { Some(r) => return Some(r); None => () }
   if path == "/drive" || path.starts_with("/drive/") { return drive_route(connects,pool,ask,path,query) }

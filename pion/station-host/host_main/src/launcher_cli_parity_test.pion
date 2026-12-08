@@ -20,6 +20,33 @@ test "parity(w10-0-station-pion-guards): all 6 on-disk isRig fixtures agree with
   debug_assert(!is_rig_raw_cloud_json("{\"workspace\":\"ws-1\",\"rig\":{\"owner\":\"u1\",\"person\":\"" + hex + "\"},\"joined\":[{\"workspace\":\"ws-2\"}]}"), "mixed full joined workspace disqualifies rig")
 }
 
+test "parity(w10-0-station-pion-guards): is_rig_in_data reads on-disk data-dir mesh/cloud.json across all 6 fixtures" {
+  let hex = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+  let root = station_sys::tmpdir() + "/isrig-ondisk-" + getpid().to_string() + "-" + clock_monotonic_us().to_string()
+  let cases : Array[(String, Option[String], Bool)] = [
+    ("empty", None, false),
+    ("valid-home-rig", Some("{\"workspace\":\"ws-1\",\"rig\":{\"owner\":\"u1\",\"person\":\"" + hex + "\"}}"), true),
+    ("missing-person", Some("{\"workspace\":\"ws-1\",\"rig\":{\"owner\":\"u1\"}}"), false),
+    ("malformed-joined", Some("{\"workspace\":\"ws-1\",\"rig\":{\"owner\":\"u1\",\"person\":\"" + hex + "\"},\"joined\":[{}]}"), true),
+    ("removed-null", Some("{\"workspace\":\"ws-1\",\"rig\":{\"owner\":\"u1\",\"person\":\"" + hex + "\"},\"removed_at\":null}"), false),
+    ("mixed-full-joined", Some("{\"workspace\":\"ws-1\",\"rig\":{\"owner\":\"u1\",\"person\":\"" + hex + "\"},\"joined\":[{\"workspace\":\"ws-2\"}]}"), false),
+  ]
+  for i in 0..<cases.length() {
+    let (label, body, want) = cases[i]
+    let data = root + "/d" + i.to_string()
+    debug_assert(station_sys::mkdir_p(data + "/mesh"), "mkdir mesh: " + label)
+    match body {
+      Some(raw) => debug_assert(station_sys::write_file_atomic(data + "/mesh/cloud.json", raw.to_bytes()), "write cloud.json: " + label)
+      None => ()
+    }
+    debug_assert(is_rig_in_data(data) == want, "on-disk is_rig_in_data mismatch for " + label)
+    let _ = station_sys::unlink(data + "/mesh/cloud.json")
+    let _ = station_sys::rmdir(data + "/mesh")
+    let _ = station_sys::rmdir(data)
+  }
+  let _ = station_sys::rmdir(root)
+}
+
 test "parity(wave-a4-install-cli): CLI normalizes and dispatches status/id/heap with --json and --data" {
   let cases : Array[(Array[String], String)] = [
     (["status", "--json", "--data", "/d"], "status"),
@@ -37,14 +64,26 @@ test "parity(wave-a4-install-cli): CLI normalizes and dispatches status/id/heap 
 
 test "parity(windows-handoff): windows_update_script preserves UTF-8 BOM, update.log UTF8 encoding, update.exit, and Chinese handoff-error path" {
   let dir = "C:\\stillfail-handoff\\run"
-  let ps = windows_update_script(dir, [("STILLFAIL_DATA", "C:\\stillfail-handoff")], "still.fail diagnostic test (not registered)")
+  let ps = windows_update_script(
+    dir,
+    [("STILLFAIL_DATA", "C:\\stillfail-handoff"), ("UNRELATED_ENV", "skip-me")],
+    "still.fail diagnostic test (not registered)",
+  )
   let raw = ps.to_bytes()
   debug_assert(raw.length() >= 3 && (raw[0].to_int() & 0xFF) == 0xEF && (raw[1].to_int() & 0xFF) == 0xBB && (raw[2].to_int() & 0xFF) == 0xBF, "UTF-8 BOM prefix required for Windows PowerShell 5.1")
-  debug_assert(ps.contains("$env:STILLFAIL_DATA = 'C:\\stillfail-handoff'"), "STILLFAIL_DATA env exported")
-  debug_assert(ps.contains("update.log") && ps.contains("Out-File -FilePath $log -Encoding UTF8"), "install.ps1 output captured as UTF-8 in update.log")
-  debug_assert(ps.contains("Out-File -FilePath $log -Append -Encoding UTF8"), "catch exception appended as UTF-8 in update.log")
-  debug_assert(ps.contains("update.exit") && ps.contains("[IO.File]::WriteAllText($exitFile, [string]$code + [char]10)"), "exit code written to update.exit")
-  debug_assert(ps.contains("Unregister-ScheduledTask -TaskName 'still.fail diagnostic test (not registered)'"), "scheduled task unregistered")
+  debug_assert(ps.contains("$env:STILLFAIL_DATA = 'C:\\stillfail-handoff'\r\n"), "STILLFAIL_DATA env exported")
+  debug_assert(!ps.contains("UNRELATED_ENV"), "non-STILLFAIL_ env filtered out")
+  debug_assert(ps.contains("[Console]::OutputEncoding = [Text.Encoding]::UTF8\r\n"), "Console UTF-8 OutputEncoding set")
+  debug_assert(ps.contains("$run = 'C:\\stillfail-handoff\\run'\r\n"), "$run assigned")
+  debug_assert(ps.contains("$log = Join-Path $run 'update.log'\r\n") && ps.contains("$err = Join-Path $run 'update.err'\r\n"), "update.log and update.err paths")
+  debug_assert(ps.contains("Start-Process (Get-Process -Id $PID).Path") && ps.contains("-RedirectStandardOutput $log -RedirectStandardError $err -NoNewWindow -PassThru"), "Start-Process redirects stdout/stderr without window")
+  debug_assert(ps.contains("$null = $p.Handle\r\n  $p.WaitForExit()\r\n  $code = $p.ExitCode\r\n"), "waits for process exit and captures ExitCode")
+  debug_assert(ps.contains("$said = Get-Content -LiteralPath $err -Raw -Encoding UTF8\r\n") && ps.contains("if ($said) { Add-Content -LiteralPath $log -Value $said -Encoding UTF8 }"), "stderr appended as UTF-8 into update.log")
+  debug_assert(ps.contains("} catch { Add-Content -LiteralPath $log -Value ($_ | Out-String) -Encoding UTF8 }\r\n"), "catch exception appended as UTF-8 in update.log")
+  debug_assert(ps.contains("Set-Content -LiteralPath (Join-Path $run 'update.exit') -Value $code -Encoding ASCII\r\n"), "exit code written to update.exit as ASCII")
+  debug_assert(ps.contains("Unregister-ScheduledTask -TaskName 'still.fail diagnostic test (not registered)' -Confirm:$false -ErrorAction Stop"), "scheduled task unregistered")
+  debug_assert(default_win_task("C:\\Users\\lin\\.monoid\\") == "Monoid station", "default_win_task for .monoid")
+  debug_assert(default_win_task("C:\\Users\\lin\\.stillfail") == "still.fail station", "default_win_task for .stillfail")
 }
 
 test "parity(json-startup): run --app ... --launcher-pipe unused writes matching handoff-error on unreadable cloud.json and config.json without leaking contents" {

@@ -1,4 +1,5 @@
 import "base_codec"
+import "host_connects"
 import "host_http"
 import "host_plugins"
 import "sql_db"
@@ -41,7 +42,7 @@ fn resolve_post_thread_id(db : sql_db::Db, session : String, to : String) -> Opt
   }
 }
 
-fn hold_or_resolve_post(db : sql_db::Db, owner : TurnOwner, session : String, args : base_codec::Json) -> PostGuard {
+fn hold_or_resolve_post(db : sql_db::Db, owner : TurnOwner, session : String, args : base_codec::Json, pre_staged : Option[PreStagedPost] = None) -> PostGuard {
   if field(args, "withdraw").trim() != "" {
     return PostGuard::Dispatch(args, None)
   }
@@ -56,9 +57,10 @@ fn hold_or_resolve_post(db : sql_db::Db, owner : TurnOwner, session : String, ar
       if should_hold {
         // (a held post sent again before the message is read is held again under its own id: conversations.ts
         // `held.id ?? hold`; state fields are stripped on hold so releasing without `kind` never declares a state)
-        if send != "" {
-          if !run.held.contains(send) { return PostGuard::Immediate(text_result("unknown held post", true)) }
-          return PostGuard::Immediate(text_result("Not posted: a new message arrived. Held as " + send + ".", false))
+        let eff_send = match pre_staged { Some(ps) if ps.send_id != "" => ps.send_id; _ => send }
+        if eff_send != "" {
+          if !run.held.contains(eff_send) { return PostGuard::Immediate(text_result("unknown held post", true)) }
+          return PostGuard::Immediate(text_result("Not posted: a new message arrived. Held as " + eff_send + ".", false))
         }
         if run.held.length() >= 8 {
           return PostGuard::Immediate(text_result("Not posted: read the new message before posting.", false))
@@ -67,6 +69,12 @@ fn hold_or_resolve_post(db : sql_db::Db, owner : TurnOwner, session : String, ar
         let id = "held-" + run.next_held.to_string()
         run.held.set(id, strip_post_state_fields(args))
         return PostGuard::Immediate(text_result("Not posted: a new message arrived. Held as " + id + ".", false))
+      }
+      if let Some(ps) = pre_staged {
+        if ps.send_id != "" {
+          if !run.held.contains(ps.send_id) { return PostGuard::Immediate(text_result("unknown held post", true)) }
+          return PostGuard::Dispatch(args, Some(ps.send_id))
+        }
       }
       if send != "" {
         let original = match run.held.get(send) {
@@ -112,6 +120,22 @@ fn clear_held_post(owner : TurnOwner, session : String, held_id : Option[String]
   }
 }
 
+fn guarded_post(w : World, db : sql_db::Db, owner : TurnOwner, session : String, args : base_codec::Json, drive_state : Option[host_connects::DriveHttpState] = None, pre_staged : Option[PreStagedPost] = None) -> base_codec::Json {
+  let _ = drive_state
+  guarded_post_at(db, owner, session, args, owner.wall_ms(w), now_mono_ms=owner.mono_ms(), places=None, pre_staged=pre_staged)
+}
+
+fn guarded_post_at(db : sql_db::Db, owner : TurnOwner, session : String, args : base_codec::Json, now_ms : Int64, now_mono_ms : Int64 = -1L, places : Option[host_connects::Places] = None, pre_staged : Option[PreStagedPost] = None) -> base_codec::Json {
+  match hold_or_resolve_post(db, owner, session, args, pre_staged=pre_staged) {
+    PostGuard::Immediate(res) => res
+    PostGuard::Dispatch(resolved, held_id) => {
+      let posted = post_state_at(db, owner, session, resolved, true, now_ms, now_mono_ms=now_mono_ms, places=places, pre_staged=pre_staged)
+      if !(prop(posted, "isError") is Bool(true)) { clear_held_post(owner, session, held_id) }
+      posted
+    }
+  }
+}
+
 fn dispatch_chat_post_with(
   db : sql_db::Db,
   owner : TurnOwner,
@@ -151,6 +175,7 @@ fn dispatch_chat_post(
   w : World,
   stop : host_runtime::CancelToken,
   connect_pool : WaitPool,
+  waits : WaitPool,
   db : sql_db::Db,
   owner : TurnOwner,
   remoting : Remoting,
@@ -161,16 +186,14 @@ fn dispatch_chat_post(
   done : host_http::Pending,
   plane : Option[host_mesh::PlaneInbox] = None,
 ) -> Option[base_codec::Json] {
-  dispatch_chat_post_with(
-    db,
-    owner,
-    session,
-    args,
-    fn(resolved : base_codec::Json) -> Result[Unit, String] {
-      check_login_card_live(remoting.logins, remoting.cloud_state(), workspace.unwrap_or(""), resolved)
-    },
-    fn(resolved : base_codec::Json) -> Option[Option[base_codec::Json]] {
-      try_post_connect_async(
+  match hold_or_resolve_post(db, owner, session, args) {
+    PostGuard::Immediate(res) => Some(res)
+    PostGuard::Dispatch(resolved, held_id) => {
+      match check_login_card_live(remoting.logins, remoting.cloud_state(), workspace.unwrap_or(""), resolved) {
+        Err(e) => return Some(text_result(e, true))
+        Ok(_) => ()
+      }
+      match try_post_connect_async(
         w,
         stop,
         connect_pool,
@@ -185,12 +208,36 @@ fn dispatch_chat_post(
         stands=Some(remoting.connect_stands),
         logins=Some(remoting.logins),
         own_station=field(remoting.cloud_state(), "station"),
-      )
-    },
-    fn(resolved : base_codec::Json) -> base_codec::Json {
-      post_state(w, db, owner, session, resolved, true)
-    },
-  )
+        drive_state=remoting.connects_drive,
+      ) {
+        Some(Some(res)) => {
+          if !(prop(res, "isError") is Bool(true)) { clear_held_post(owner, session, held_id) }
+          Some(res)
+        }
+        Some(None) => {
+          clear_held_post(owner, session, held_id)
+          None
+        }
+        None => {
+          match try_stage_post_files(db, waits, owner, session, resolved, base_codec::json_stringify(id), done, remoting.connects_drive, send_id=held_id.unwrap_or("")) {
+            Some(Some(res)) => return Some(res)
+            Some(None) => return None
+            None => ()
+          }
+          match post_state_async(w, stop, waits, db, owner, session, id, resolved, done, post=true) {
+            Some(posted) => {
+              if !(prop(posted, "isError") is Bool(true)) { clear_held_post(owner, session, held_id) }
+              Some(posted)
+            }
+            None => {
+              clear_held_post(owner, session, held_id)
+              None
+            }
+          }
+        }
+      }
+    }
+  }
 }
 
 let SYSTEM_CARD_AT_SQL : String =

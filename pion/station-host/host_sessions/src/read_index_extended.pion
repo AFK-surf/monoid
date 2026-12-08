@@ -407,3 +407,180 @@ fn ReadIndexBuilder::step_turn_counts(
   }
   Ok(done)
 }
+
+/// Worker-session lifecycle counters for `ReadIndexBuilder::run_worker_loop`:
+/// tracks worker DB attaches (`starts`) and transient worker drops/restarts (`exits`).
+struct ReadIndexWorkerStats {
+  starts : AtomicInt
+  exits : AtomicInt
+}
+
+fn ReadIndexWorkerStats::new() -> ReadIndexWorkerStats {
+  ReadIndexWorkerStats::{ starts: AtomicInt::new(0), exits: AtomicInt::new(0) }
+}
+
+/// Explicit outcome of one `ReadIndexBuilder` worker iteration so the outer loop strictly
+/// distinguishes idle (wait for wake), progressed, recoverable transient drop (close DB & retry
+/// without needing another request), and permanent attach failure (fail all in-flight waiters
+/// immediately and exit rather than hanging forever on `wake.recv()`).
+enum WorkerStepOutcome {
+  Idle
+  Progressed
+  RecoverableDrop
+  FatalAttach(String)
+}
+
+/// Fails and clears all currently registered waiters (used when the worker encounters a permanent
+/// non-BUSY attach error so no in-flight request can hang waiting for a future wake).
+fn ReadIndexBuilder::fail_all_waiters(self : ReadIndexBuilder, err_msg : String) -> Unit {
+  let p = self.pending.lock()
+  let bg = self.bg_keys.lock()
+  let ws_map = self.waiters.lock()
+  let q = self.session_up_queue.lock()
+  let sq = self.said_queue.lock()
+  let sc = self.said_cancelled.lock()
+  let _ = self.fatal_error.lock()
+  self.fatal_error.set(Some(err_msg))
+  let all_waiters : Array[IndexWaiter] = []
+  for k in ws_map.keys() {
+    for w in ws_map.get(k).unwrap_or([]) {
+      all_waiters.push(w)
+    }
+  }
+  p.clear()
+  bg.clear()
+  ws_map.clear()
+  q.clear()
+  sq.clear()
+  sc.clear()
+  self.fatal_error.unlock()
+  self.said_cancelled.unlock()
+  self.said_queue.unlock()
+  self.session_up_queue.unlock()
+  self.waiters.unlock()
+  self.bg_keys.unlock()
+  self.pending.unlock()
+  self.wake.close()
+  for waiter in all_waiters {
+    let _ = waiter.done.send(Err(err_msg))
+  }
+}
+
+/// One worker step for `ReadIndexBuilder::run_worker_loop`:
+/// - Reuses `db_opt[0]` across consecutive requests (`stats.starts == 1`);
+/// - On `SQLITE_BUSY` during attach or step, closes `db_opt[0]`, increments `stats.exits`, preserves
+///   all pending keys and in-flight waiters, and returns `RecoverableDrop` so the loop re-attaches
+///   and completes the same in-flight request without needing a second request;
+/// - On permanent non-BUSY attach error, fails all waiters immediately and returns `FatalAttach`.
+fn ReadIndexBuilder::step_worker_session(
+  self : ReadIndexBuilder,
+  w_opt : Option[World],
+  db_opt : Array[Option[sql_db::Db]],
+  cc : builders_requested::Cc,
+  said_scans : Map[Int64, builders_requested::SaidScan],
+  turn_scans : Map[String, builders_requested::TurnScan],
+  stats : Option[ReadIndexWorkerStats],
+) -> WorkerStepOutcome {
+  if should_retry_workspace_activity_ready(self.db_path) {
+    let _ = flush_workspace_activity_ready(self.db_path)
+  }
+  let has_stale = self.handover_open.load() != 0 && self.has_cancelled_said() && said_scans.length() > 0
+  let work = self.next_work()
+  match work {
+    NoneWork if !has_stale => return WorkerStepOutcome::Idle
+    _ => ()
+  }
+  let db = match db_opt[0] {
+    Some(d) => d
+    None => {
+      match sql_db::Db::attach(self.db_path, wait_ms=50) {
+        Ok(d) => {
+          match stats { Some(st) => { let _ = st.starts.fetch_add(1) }; None => () }
+          db_opt[0] = Some(d)
+          d
+        }
+        Err(e) => {
+          if sql_db::is_busy(e) {
+            match stats { Some(st) => { let _ = st.exits.fetch_add(1) }; None => () }
+            return WorkerStepOutcome::RecoverableDrop
+          }
+          self.fail_all_waiters(e.message)
+          return WorkerStepOutcome::FatalAttach(e.message)
+        }
+      }
+    }
+  }
+  let log_err = fn(k : String, msg : String) -> Unit {
+    match w_opt {
+      Some(w) => io_eprintln(w, "read_index_builder: " + k + " failed: " + msg)
+      None => ()
+    }
+  }
+  match self.run_work_with(db, work, cc, said_scans=Some(said_scans), turn_scans=Some(turn_scans), on_err=Some(log_err)) {
+    Ok(_) => WorkerStepOutcome::Progressed
+    Err(e) => {
+      if is_step_busy(e) {
+        match db_opt[0] {
+          Some(d) => { d.close(); db_opt[0] = None }
+          None => ()
+        }
+        match stats { Some(st) => { let _ = st.exits.fetch_add(1) }; None => () }
+        WorkerStepOutcome::RecoverableDrop
+      } else {
+        WorkerStepOutcome::Progressed
+      }
+    }
+  }
+}
+
+/// Production worker loop for `ReadIndexBuilder::run`.
+fn ReadIndexBuilder::run_worker_loop(
+  self : ReadIndexBuilder,
+  w_opt : Option[World],
+  stats : Option[ReadIndexWorkerStats],
+  on_busy_retry~ : Option[() -> Unit] = None,
+) -> Unit {
+  let db_opt : Array[Option[sql_db::Db]] = [None]
+  let cc = builders_requested::Cc::new()
+  let said_scans : Map[Int64, builders_requested::SaidScan] = Map::new()
+  let turn_scans : Map[String, builders_requested::TurnScan] = Map::new()
+  while !host_runtime::cancelled(self.stop) && !host_runtime::cancelled(self.parent_stop) {
+    match self.step_worker_session(w_opt, db_opt, cc, said_scans, turn_scans, stats) {
+      WorkerStepOutcome::Progressed => continue
+      WorkerStepOutcome::RecoverableDrop => {
+        match on_busy_retry {
+          Some(f) => f()
+          None => ()
+        }
+        match w_opt {
+          // timer: SQLITE_BUSY retry backoff for background read-index builder
+          Some(w) => sleep_ms(w, 25)
+          None => ()
+        }
+        continue
+      }
+      WorkerStepOutcome::FatalAttach(_) => break
+      WorkerStepOutcome::Idle => ()
+    }
+    if should_retry_workspace_activity_ready(self.db_path) {
+      match w_opt {
+        // timer: retry delivering WorkspaceActivityReady when a registered sessions mailbox was full
+        Some(w) => sleep_ms(w, 25)
+        None => ()
+      }
+      continue
+    }
+    match self.wake.recv() {
+      Some(_) => {
+        self.woken.store(0)
+        continue
+      }
+      None => break
+    }
+  }
+  match db_opt[0] {
+    Some(d) => { d.close(); db_opt[0] = None }
+    None => ()
+  }
+  self.clear_active_if_self()
+}

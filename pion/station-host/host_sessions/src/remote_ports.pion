@@ -130,11 +130,20 @@ fn log_tail(path : String, lines : Int) -> String {
 }
 
 fn Remoting::places(self : Remoting) -> station_sessions_host::PlacesPort {
+  let home = match self.w { Some(ww) => env_get(ww, "HOME").unwrap_or(""); None => "" }
+  let is_mac = station_sys::os_name() == "darwin"
   station_sessions_host::PlacesPort::{check_directory:fn(path : String, reply : (Result[Unit,station_sessions_host::PlaceError]) -> Unit) -> Unit {
-    match station_sys::stat_raw_err(path) {
-      Err(-2) => reply(Err(station_sessions_host::PlaceError::Gone))
-      Err(_) => reply(Err(station_sessions_host::PlaceError::NotADirectory))
-      Ok(raw) => reply(if raw.starts_with("dir|") { Ok(()) } else { Err(station_sessions_host::PlaceError::NotADirectory) })
+    let waits = match self.place_waits {
+      Some(pool) => pool
+      None => { reply(Err(station_sessions_host::PlaceError::Other(rpc_err("station worker pool unavailable")))); return }
+    }
+    let token = self.next_place
+    self.next_place = token + 1L
+    self.place_waiters.set(token, reply)
+    let job = PlaceCheckJob::{ token, path, data: self.data, home, is_mac, mounts: [], drive_state: self.connects_drive, flight: self.place_flight, place_done: self.place_done, box: self.box }
+    if !waits.submit(Job::PlaceCheck(job)) {
+      let _ = self.place_waiters.remove(token)
+      reply(Err(station_sessions_host::PlaceError::Other(rpc_err("station is busy; try again shortly"))))
     }
   }}
 }
@@ -240,11 +249,22 @@ fn Remoting::remote_node(self : Remoting, op : String, args : Array[base_codec::
       }
     })
     "diskLow" => {
-      let low = match self.relieve_below {
-        Some(below) => match (self.disk_fn)() { Some(sp) => sp.free < below; None => false }
-        None => self.disk_low()
+      let threshold = self.relieve_below.unwrap_or(self.disk_low_below)
+      let path = arg_str(args, 0)
+      if path == "" {
+        let low = match self.relieve_below {
+          Some(below) => match (self.disk_fn)() { Some(sp) => sp.free < below; None => false }
+          None => self.disk_low()
+        }
+        reply(Ok(base_codec::json_bool(low)))
+        return
       }
-      reply(Ok(base_codec::json_bool(low)))
+      let waits = match self.place_waits { Some(p) => p; None => { reply(Err(rpc_err("station worker pool unavailable"))); return } }
+      let token = self.next_place
+      self.next_place = token + 1L
+      self.disk_low_waiters.set(token, reply)
+      let job = DiskLowJob::{ token, path, threshold, disk_low_done: self.disk_low_done, box: self.box }
+      if !waits.submit(Job::DiskLow(job)) { let _ = self.disk_low_waiters.remove(token); reply(Err(rpc_err("station worker pool busy"))) }
     }
     "ensureIdentity" => match self.w {
       Some(ww) => match ensure_sandbox_identity(ww, self.data) {

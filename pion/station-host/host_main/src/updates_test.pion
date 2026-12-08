@@ -46,11 +46,18 @@ test "Windows PATH discovery splits on semicolon and probes .exe/.cmd/.bat exten
   debug_assert(station_sys::mkdir_p(d1), "d1")
   debug_assert(station_sys::mkdir_p(d2), "d2")
   debug_assert(station_sys::write_file_atomic(d2 + "/codex.cmd", "@echo off\r\n".to_bytes()), "codex.cmd")
+  debug_assert(station_sys::write_file_atomic(d2 + "/powershell.exe", "".to_bytes()), "powershell.exe")
+  debug_assert(station_sys::write_file_atomic(d2 + "/python3.12.exe", "".to_bytes()), "python3.12.exe")
   // On Linux, separator in test dir is `/`, so test dir with trailing `/` still resolves `<dir>codex.cmd` via win32 PATH splitting.
   match find_command_for_os(d1 + "/;" + d2 + "/", "codex", "win32") {
     Some(f) => debug_assert(f.on_path.ends_with("codex.cmd"), "found codex.cmd: " + f.on_path)
     None => debug_assert(false, "expected codex.cmd on win32 PATH")
   }
+  debug_assert(find_command_for_os(d1 + "/;" + d2 + "/", "codex.cmd", "win32") is Some(f) && f.on_path.ends_with("codex.cmd"), "codex.cmd with extension")
+  debug_assert(find_command_for_os(d1 + "/;" + d2 + "/", "powershell.exe", "win32") is Some(f) && f.on_path.ends_with("powershell.exe"), "powershell.exe with extension")
+  debug_assert(find_command_for_os(d1 + "/;" + d2 + "/", "powershell", "win32") is Some(f) && f.on_path.ends_with("powershell.exe"), "powershell bare")
+  debug_assert(find_command_for_os(d1 + "/;" + d2 + "/", "python3.12", "win32") is Some(f) && f.on_path.ends_with("python3.12.exe"), "python3.12 bare")
+  debug_assert(find_command_for_os(d1 + "/;" + d2 + "/", "missing.exe", "win32") is None, "missing.exe")
   debug_assert(find_command_for_os(d1 + "/;" + d2 + "/", "missing", "win32") is None, "missing")
   let ps = windows_update_script("C:\\d\\run", [("STILLFAIL_DATA", "C:\\d")], "still.fail station update")
   let ps_bytes = ps.to_bytes()

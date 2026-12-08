@@ -41,8 +41,8 @@ pub fn desktop_screen_granted(status : base_codec::Json) -> Bool {
   (base_codec::json_get(status, "control") is Some(Bool(true)))
 }
 
-pub fn DesktopHelper::status(self : DesktopHelper, w : World, stop : host_runtime::CancelToken) -> Result[base_codec::Json, String] {
-  self.request(w, stop, [("op", base_codec::json_str("status"))])
+pub fn DesktopHelper::status(self : DesktopHelper, w : World, stop : host_runtime::CancelToken, force : Bool = false) -> Result[base_codec::Json, String] {
+  self.request(w, stop, [("op", base_codec::json_str("status"))], force=force)
 }
 
 fn DesktopHelper::invalidate_grants(self : DesktopHelper) -> Unit {
@@ -106,7 +106,11 @@ fn DesktopHelper::record_grants_err(self : DesktopHelper, err : String) -> Optio
 }
 
 /// Refreshes cached helper status respecting `FRESH_MS` (2 s) after success and `SHOWN_MS` (30 s) backoff after failure.
-fn DesktopHelper::refresh_grants(self : DesktopHelper, w : World, stop : host_runtime::CancelToken, force : Bool = false) -> (Option[base_codec::Json], Bool) {
+fn DesktopHelper::refresh_grants_with(
+  self : DesktopHelper,
+  force : Bool,
+  fetch_status : (Bool) -> Result[base_codec::Json, String],
+) -> (Option[base_codec::Json], Bool) {
   let now = self.now_ms()
   let text = self.grants_text.lock()
   let meta = self.grants_meta.lock()
@@ -120,7 +124,7 @@ fn DesktopHelper::refresh_grants(self : DesktopHelper, w : World, stop : host_ru
     let cur = if raw == "" { None } else { match base_codec::json_parse(raw) { Ok(v) => Some(v); Err(_) => None } }
     return (cur, false)
   }
-  match self.status(w, stop) {
+  match fetch_status(force) {
     Ok(doc) => {
       let changed = self.record_grants_ok(doc)
       (Some(doc), changed)
@@ -132,9 +136,13 @@ fn DesktopHelper::refresh_grants(self : DesktopHelper, w : World, stop : host_ru
   }
 }
 
-pub fn desktop_grant_state(status : base_codec::Json, grant : String) -> String {
+fn DesktopHelper::refresh_grants(self : DesktopHelper, w : World, stop : host_runtime::CancelToken, force : Bool = false) -> (Option[base_codec::Json], Bool) {
+  self.refresh_grants_with(force, fn(f : Bool) -> Result[base_codec::Json, String] { self.status(w, stop, force=f) })
+}
+
+fn desktop_grant_state_with(status : base_codec::Json, grant : String, lan_probe : () -> Int) -> String {
   if grant == "localNetwork" {
-    let lan = hc_helper_lan()
+    let lan = lan_probe()
     return if lan == 1 { "granted" } else if lan == -1 { "denied" } else { "unknown" }
   }
   if grant == "capture" || grant == "control" {
@@ -149,6 +157,10 @@ pub fn desktop_grant_state(status : base_codec::Json, grant : String) -> String 
     Some("denied") => "denied"
     _ => "unknown"
   }
+}
+
+pub fn desktop_grant_state(status : base_codec::Json, grant : String) -> String {
+  desktop_grant_state_with(status, grant, fn() -> Int { hc_helper_lan() })
 }
 
 pub fn desktop_grant_asking(status : base_codec::Json, grant : String) -> Bool {
@@ -295,7 +307,7 @@ fn DesktopHelper::show_grant_window(
     words_json,
     path,
     user_requested,
-    fn() -> Result[base_codec::Json, String] { self.status(w, stop) },
+    fn() -> Result[base_codec::Json, String] { self.status(w, stop, force=true) },
     fn(fields : Array[(String, base_codec::Json)]) -> Result[base_codec::Json, String] { self.request(w, stop, fields, timeout=3000) },
     fn(initial : base_codec::Json) -> base_codec::Json {
       let mut most_recent = initial
@@ -367,7 +379,7 @@ pub fn DesktopHelper::request_grant(self : DesktopHelper, w : World, stop : host
     grant,
     words,
     user_requested,
-    fn() -> Result[base_codec::Json, String] { self.status(w, stop) },
+    fn() -> Result[base_codec::Json, String] { self.status(w, stop, force=true) },
     fn(g : String) -> Option[String] { self.volume_for(w, stop, g) },
     fn(g : String, wj : base_codec::Json, p : Option[String], u : Bool) -> (String, base_codec::Json) { self.show_grant_window(w, stop, g, wj, p, u) },
     fn(st : base_codec::Json) -> String { desktop_grant_state(st, "localNetwork") },

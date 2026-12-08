@@ -392,15 +392,12 @@ fn suite_fb44_auth_failover(w : World) -> Unit {
     let tf1 = rig_f.wait_turn()
     tf1.mark_written()
     tf1.fail_typed(host_sessions::TurnFailKind::Auth, "OAuth token revoked")
-    let mut f_waited = 0
-    while f_waited < 50 {
-      let (_, pb) = rig_f.member_req("GET", "/profiles", "")
-      if pb.contains("\"checking\":true") { break }
-      let _ = rig_f.http(host_sessions::Command::ListChats)
-      f_waited += 1
-    }
+    let _ = rig_f.http(host_sessions::Command::ListChats)
     let (del_st, _) = rig_f.member_delete("/profiles/solo-del")
     rig_assert(del_st == 200, "fb44-f DELETE /profiles/solo-del 200, got " + del_st.to_string())
+    // Barrier: let the actor finish post-delete `deliver_pending` (from the removal notice) before reading DB.
+    let _ = rig_f.http(host_sessions::Command::ListChats)
+    rig_f.wait_idle(kf)
     rig_assert(rig_f.turn_count() == 1 && rig_f.session_field(kf, "running") == "0", "fb44-f delete settled turn immediately with running==0")
     let dbf = rig_f.db()
     let open_f = match dbf.first("SELECT COUNT(*) AS c FROM turns WHERE session_key=?1 AND ended_at IS NULL", [base_codec::json_str(kf)]) {

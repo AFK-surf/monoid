@@ -26,6 +26,7 @@ enum ChromeTargetNotice {
   ChromeTargetCreated(ChromePageTarget)
   ChromeTargetChanged(ChromePageTarget)
   ChromeTargetDestroyed(String)
+  ChromeTargetCrashed(String, String)
 }
 
 fn ChromeTargetNotice::of(doc : base_codec::Json) -> Option[ChromeTargetNotice] {
@@ -35,6 +36,7 @@ fn ChromeTargetNotice::of(doc : base_codec::Json) -> Option[ChromeTargetNotice] 
     "Target.targetCreated" => Some(ChromeTargetCreated(chrome_page_target(base_codec::json_get(params,"targetInfo")?)?))
     "Target.targetInfoChanged" => Some(ChromeTargetChanged(chrome_page_target(base_codec::json_get(params,"targetInfo")?)?))
     "Target.targetDestroyed" => Some(ChromeTargetDestroyed(station_common::json_str_field(params,"targetId")?))
+    "Target.targetCrashed" => Some(ChromeTargetCrashed(station_common::json_str_field(params,"targetId")?, tab_string(params,"status")))
     _ => None
   }
 }
@@ -126,6 +128,21 @@ fn BrowserManager::chrome_target_notice(self : BrowserManager, w : World, addres
   let chrome = self.chrome
   let process = match chrome.process { Some(process) if process.ws == address => process; _ => return }
   match notice {
+    ChromeTargetCrashed(id, status) => {
+      let _ = status
+      let _ = chrome.known_targets.remove(id)
+      if let Some(tab) = chrome.users.at_target(id) {
+        if tab.popup {
+          chrome.users.tabs.lock().remove(tab.id)
+          chrome.users.tabs.unlock()
+        } else {
+          let _ = chrome.put_user(UserBrowserTab::{..tab,target:""})
+        }
+        let _ = self.views.change_view("browser:"+tab.id,"","end","")
+      } else {
+        let _ = self.views.change_view("browser:"+id,"","end","")
+      }
+    }
     ChromeTargetDestroyed(id) => {
       let _ = chrome.known_targets.remove(id)
       if let Some(tab) = chrome.users.at_target(id) {

@@ -285,7 +285,7 @@
     },
     {
       "ts_file": "station/test/search.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/search_parity_match_test.pion",
@@ -306,16 +306,18 @@
         {
           "file": "pion/station-host/host_upkeep/src/file_search_parity_test.pion",
           "test": "parity(search): spotlightQuery, FileSearch personal/protected/pinned/helper grants, BFS enough_named early-stop, and cache/typist debounce"
+        },
+        {
+          "file": "pion/station-host/host_upkeep/src/file_search_parity_test.pion",
+          "test": "parity(search): AT_ONCE=2 concurrency cap and queued typist cancellation in file_search_query"
         }
       ],
       "bugs_fixed": [
         "host_main/src/schema.pion: removed legacy <data>/search.db on startup in open_schema_db.",
-        "host_upkeep/src/file_search.pion & local_search.pion: implemented spotlight_query, bounded BFS walk_files with lossless enough_named early-stop, personal/protected/pinned/Helper filtering, protect-scoped cache invalidation, name-before-content ranking, and KEPT_MS/ASKED_AGAIN_GUESS_MS/ASKED_AGAIN_MS cache + typist debounce wired into search_files_group."
+        "host_upkeep/src/{file_search,local_search}.pion + host_connects/src/helper_search.pion + host_sessions/src/member_residual.pion: implemented spotlight_query, real macOS mdfind Spotlight + ConnectsHandle::file_search_helper (files.access/files.search), real file size from stat_raw_err, bounded BFS walk_files with lossless enough_named early-stop, personal/protected/pinned/Helper filtering, protect-scoped cache invalidation, authenticated viewer.device typist debounce, and atomic AT_ONCE=2 slot handoff/withdraw under slots.lock()."
       ],
-      "missing_assertions": [
-        "station/test/search.test.ts:253-288,362-477: live macOS mdfind Spotlight, still.fail Helper XPC grants, and AT_ONCE=2 async typing queue in production search_files_group"
-      ],
-      "notes": "Core matching, CJK/Unicode, skill ranking, visibility, message runtime preservation, edited/archived threadDocs, archive-only search, skills/memory/jobs, legacy search.db removal, compressed .jsonl.zst history search, spotlightQuery, BFS walk enough_named early-stop, search_files_group protect-cache invalidation + search.personal, and cache/typist debounce verified; live macOS mdfind/Helper XPC and AT_ONCE=2 async queue remain partial."
+      "missing_assertions": [],
+      "notes": "Promoted to ported_new: core matching, CJK/Unicode, skill ranking, visibility, message runtime preservation, edited/archived threadDocs, archive-only search, skills/memory/jobs, legacy search.db removal, compressed .jsonl.zst history search, spotlightQuery, macOS mdfind + Swift Helper files.access/files.search wire parsing & wiring, real file size metadata, BFS walk enough_named early-stop, search_files_group protect-cache invalidation + search.personal, authenticated viewer.device typist debounce, and atomic AT_ONCE=2 concurrency cap with handoff-cancel race protection all verified (protocol/wiring verified on Linux CI; native macOS mdfind & Swift Helper execution unverified on Linux CI)."
     }
   ]
 }

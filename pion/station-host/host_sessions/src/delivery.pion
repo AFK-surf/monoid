@@ -130,6 +130,19 @@ fn message(w : World, db : sql_db::Db, data : String, id : String, body : String
   }
 }
 
+fn parse_files_arg(args : base_codec::Json) -> Array[String] {
+  let out : Array[String] = []
+  match base_codec::json_get(args, "files") {
+    Some(Arr(xs)) => {
+      for x in xs {
+        match x { Str(s) if s.trim() != "" => out.push(s.trim()); _ => () }
+      }
+    }
+    _ => ()
+  }
+  out
+}
+
 // Whether session `key` takes a letter here now, asked in the letter's own transaction for a letter from here and from
 // another station alike: not one said gone (`handed_over`), shown where it went or not yet, whose letter would stay
 // behind.
