@@ -103,7 +103,7 @@ class TestCiPlanPionStationMain(unittest.TestCase):
             "pion/plugin_registry/packages/plugin_registry/src/sync.pion",
             "pion/plugin_sdk/packages/plugin_proto/src/manifest.pion",
             "pion/sched/packages/sched_plugin/src/runtime.pion",
-            "pion/wasm_vm/packages/wasm_vm/src/exec.pion",
+            "pion/sched/packages/sched_plugin/pion.toml",
         ]:
             res = planner.plan_paths([path])
             self.assertFalse(res["main_unit"], path)

@@ -278,7 +278,7 @@
   document.fonts?.ready.then(() => placeInd(false));
   placeInd(false);
 
-  // ---- Tabs (the product overview and the devices) ----
+  // ---- Tabs (the product overview, the devices, the install command's systems) ----
   // data-tabs: panels are shown and hidden ([hidden]). data-tabs="stack" (the overview): the panels sit on top of one
   // another and the active one is marked [data-on] (the others inert), so CSS can cross-fade them; each picture keeps
   // its place in the list's order (earlier ones above, later ones below), so a switch moves the way the list does.
@@ -647,16 +647,18 @@
   }
 
   // ---- Copy the install command ----
-  // The icon and label cross-fade to a check and "Copied" (.is-copied), and a status line tells a screen reader. If the
-  // clipboard is refused, the command itself is selected so a keyboard copy works.
+  // The command of the tab shown (its code's data-cmd: up to the token, which only the app has) or the button's own
+  // data-copy. The icon and label cross-fade to a check and "Copied" (.is-copied), and a status line tells a screen
+  // reader. If the clipboard is refused, the command itself is selected so a keyboard copy works.
   for (const b of $$("[data-copy]")) {
     const term = b.closest(".term"), live = term && $(".copy-live", term);
     let t = 0;
     b.addEventListener("click", async () => {
+      const shown = term && ($(".term-body:not([hidden]) code", term) || $("code", term));
       let ok = true;
-      try { await navigator.clipboard.writeText(b.dataset.copy); } catch { ok = false; }
+      try { await navigator.clipboard.writeText(shown?.dataset.cmd ?? b.dataset.copy); } catch { ok = false; }
       if (!ok) {
-        const code = term && $("code", term);
+        const code = shown;
         if (code) { const r = document.createRange(); r.selectNodeContents(code); getSelection().removeAllRanges(); getSelection().addRange(r); }
       }
       if (live) live.innerHTML = say(ok ? "copied" : "selected");
@@ -678,6 +680,8 @@
     const tags = $(".tags", mine);
     if (tags) tags.insertAdjacentHTML("afterbegin", `<span class="tag mine"><span>${say("this-device")}</span></span>`);
   }
+  // The install command opens on this computer's system: PowerShell's on Windows.
+  if (platform === "windows") $('.term-tab[data-os="windows"]')?.click();
 
   // ---- FAQ: details that open and close smoothly, and can be turned around mid-way ----
   // The answer's height runs on a grid row (0fr to 1fr), a transition, so a second click reverses it from where it is.

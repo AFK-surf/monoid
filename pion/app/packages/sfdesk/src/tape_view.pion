@@ -1600,6 +1600,8 @@ fn tape_side_node(pane : view::View, src : sfbase::Source) -> Unit {
         side_station_node(s, src, station, tips, fn() { tape_room_now().panel_w }, true)
       } else if side_terminal_tab(agent) {
         side_terminal_node(s, src, r, agent)
+      } else if web_tab(agent) is Some(_) {
+        side_web_node(s, src, r, agent)
       } else if side_own_tab(agent) {
         side_own_node(s, src, r, agent, tips, fn() {
           sf::pane_round.v = Some(beside_column(tape_pane_corners(TapePane::Panel, true), tape_room_now().under))
@@ -1648,9 +1650,9 @@ fn tape_side_shown(src : sfbase::Source, r : sfbase::ChatRef) -> (Array[String],
   match sfbase::chat_view_now(src, r) {
     Some(view) =>
     if (tape_goes.panel_of)() is None {
-      side_leaving(sfpages::chat_key(r)).unwrap_or(side_of(view))
+      side_leaving(sfpages::chat_key(r)).unwrap_or(side_of(view, r))
     } else {
-      side_of(view)
+      side_of(view, r)
     }
     Option::None => ([], "")
   }

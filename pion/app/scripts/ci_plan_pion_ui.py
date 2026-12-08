@@ -125,17 +125,14 @@ def plan_paths(paths: list[str], force_all: bool = False) -> dict[str, bool]:
         ):
             out["ui_check"] = True
             out["ui_suites"] = True
-        elif p.startswith(("pion/ui/", "pion/app/", "pion/wasm_vm/packages/wasm_vm/")):
-            # (pion/wasm_vm's package is sfbase's path dependency: the app runs mini-programs on it; the rest of
-            # that workspace, its spec runner, benches and fixtures, is pion-wasm-vm.yml's alone)
+        elif p.startswith(("pion/ui/", "pion/app/")):
+            # (the Wasm VM mini-programs run on is pion-packages' `wasm_vm`, pinned by pion/app's pion.toml and
+            # pion.lock; pion/wasm_vm, its spec runner, benches and fixtures, is pion-wasm-vm.yml's alone)
             out["ui_check"] = True
             out["ui_suites"] = True
             out["host"] = True
             out["host_win"] = True
             out["ui_win"] = True
-            if p.startswith("pion/wasm_vm/"):
-                # (pion/sched's sched_plugin links it too)
-                out["client_core_test"] = True
         elif p.startswith(CLIENT_CORE_PREFIXES):
             out["ui_check"] = True
             out["host"] = True

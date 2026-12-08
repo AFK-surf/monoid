@@ -7,7 +7,6 @@ on:
       - "pion/ui/**"
       - "pion/app/**"
       # (the Wasm VM the app runs mini-programs on: sfbase's path dependency)
-      - "pion/wasm_vm/packages/wasm_vm/**"
       - "pion/client-core/**"
       # what `pion/client-core/test/live-contract-cloud-station.test.mjs` reads the cloud's and stations' contract of
       - "cloud/src/auth.ts"
@@ -151,7 +150,6 @@ jobs:
             .github
             pion/ui
             pion/app
-            pion/wasm_vm/packages/wasm_vm
             pion/client-core
             pion/plugin_registry/packages/plugin_registry
             pion/plugin_sdk/packages/plugin_proto
@@ -507,7 +505,6 @@ jobs:
             .github
             pion/ui
             pion/app
-            pion/wasm_vm/packages/wasm_vm
             pion/client-core
             pion/plugin_registry/packages/plugin_registry
             pion/plugin_sdk/packages/plugin_proto
@@ -679,7 +676,6 @@ jobs:
             .github
             pion/ui
             pion/app
-            pion/wasm_vm/packages/wasm_vm
             pion/client-core
             pion/plugin_registry/packages/plugin_registry
             pion/plugin_sdk/packages/plugin_proto
@@ -887,7 +883,6 @@ jobs:
             .github
             pion/ui
             pion/app
-            pion/wasm_vm/packages/wasm_vm
             pion/client-core
             pion/plugin_registry/packages/plugin_registry
             pion/plugin_sdk/packages/plugin_proto
@@ -1036,7 +1031,6 @@ jobs:
             .github
             pion/ui
             pion/app
-            pion/wasm_vm/packages/wasm_vm
             pion/client-core
             pion/plugin_registry/packages/plugin_registry
             pion/plugin_sdk/packages/plugin_proto
@@ -1213,7 +1207,6 @@ jobs:
             .github
             pion/ui
             pion/app
-            pion/wasm_vm/packages/wasm_vm
             pion/client-core
             pion/plugin_registry/packages/plugin_registry
             pion/plugin_sdk/packages/plugin_proto
@@ -1358,7 +1351,6 @@ jobs:
             .github
             pion/ui
             pion/app
-            pion/wasm_vm/packages/wasm_vm
             pion/client-core
             pion/plugin_registry/packages/plugin_registry
             pion/plugin_sdk/packages/plugin_proto
@@ -1500,7 +1492,6 @@ jobs:
             .github
             pion/ui
             pion/app
-            pion/wasm_vm/packages/wasm_vm
             pion/client-core
             pion/plugin_registry/packages/plugin_registry
             pion/plugin_sdk/packages/plugin_proto
@@ -1656,7 +1647,6 @@ jobs:
             .github
             pion/ui
             pion/app
-            pion/wasm_vm/packages/wasm_vm
             pion/client-core
             pion/plugin_registry/packages/plugin_registry
             pion/plugin_sdk/packages/plugin_proto
@@ -1824,7 +1814,6 @@ jobs:
             .github
             pion/ui
             pion/app
-            pion/wasm_vm/packages/wasm_vm
             pion/client-core
             pion/plugin_registry/packages/plugin_registry
             pion/plugin_sdk/packages/plugin_proto
@@ -1980,7 +1969,6 @@ jobs:
             client/hermes-host
             pion/ui
             pion/app
-            pion/wasm_vm/packages/wasm_vm
             pion/client-core
             pion/plugin_registry/packages/plugin_registry
             pion/plugin_sdk/packages/plugin_proto
@@ -2267,7 +2255,6 @@ jobs:
             client/hermes-host
             pion/ui
             pion/app
-            pion/wasm_vm/packages/wasm_vm
             pion/client-core
             pion/plugin_registry/packages/plugin_registry
             pion/plugin_sdk/packages/plugin_proto
@@ -2293,7 +2280,7 @@ jobs:
             echo "use_seed=false" >> "$GITHUB_OUTPUT"
           fi
           src_hash="$(git rev-parse \
-            HEAD:pion/ui HEAD:pion/app HEAD:pion/wasm_vm/packages/wasm_vm HEAD:pion/client-core HEAD:pion/base HEAD:pion/rules \
+            HEAD:pion/ui HEAD:pion/app HEAD:pion/client-core HEAD:pion/base HEAD:pion/rules \
             HEAD:client/hermes-host | sha256sum | cut -c1-16)"
           test "${#src_hash}" -eq 16
           echo "src_hash=$src_hash" >> "$GITHUB_OUTPUT"
@@ -2672,7 +2659,6 @@ jobs:
             client/hermes-host
             pion/ui
             pion/app
-            pion/wasm_vm/packages/wasm_vm
             pion/client-core
             pion/plugin_registry/packages/plugin_registry
             pion/plugin_sdk/packages/plugin_proto
@@ -2698,7 +2684,7 @@ jobs:
             echo "use_seed=false" >> "$GITHUB_OUTPUT"
           fi
           src_hash="$(git rev-parse \
-            HEAD:pion/ui HEAD:pion/app HEAD:pion/wasm_vm/packages/wasm_vm HEAD:pion/client-core HEAD:pion/base HEAD:pion/rules \
+            HEAD:pion/ui HEAD:pion/app HEAD:pion/client-core HEAD:pion/base HEAD:pion/rules \
             HEAD:client/hermes-host | sha256sum | cut -c1-16)"
           test "${#src_hash}" -eq 16
           echo "src_hash=$src_hash" >> "$GITHUB_OUTPUT"
@@ -2994,7 +2980,6 @@ jobs:
             client/hermes-host
             pion/ui
             pion/app
-            pion/wasm_vm/packages/wasm_vm
             pion/client-core
             pion/plugin_registry/packages/plugin_registry
             pion/plugin_sdk/packages/plugin_proto
@@ -3020,7 +3005,7 @@ jobs:
             echo "use_seed=false" >> "$GITHUB_OUTPUT"
           fi
           src_hash="$(git rev-parse \
-            HEAD:pion/ui HEAD:pion/app HEAD:pion/wasm_vm/packages/wasm_vm HEAD:pion/client-core HEAD:pion/base HEAD:pion/rules \
+            HEAD:pion/ui HEAD:pion/app HEAD:pion/client-core HEAD:pion/base HEAD:pion/rules \
             HEAD:client/hermes-host | sha256sum | cut -c1-16)"
           test "${#src_hash}" -eq 16
           echo "src_hash=$src_hash" >> "$GITHUB_OUTPUT"
@@ -3316,7 +3301,6 @@ jobs:
             pion/base
             pion/rules
             pion/sched
-            pion/wasm_vm/packages/wasm_vm
             pion/plugin_sdk/packages/plugin_proto
             pion/plugin_sdk/examples/sched_vn_affinity
             pion/app/scripts
@@ -3387,7 +3371,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ~/.cache/pion/cas
-          key: pion-ui-cas-client-core-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/client-core/**', 'pion/base/**', 'pion/rules/**', 'pion/sched/**', 'pion/wasm_vm/packages/wasm_vm/**', 'pion/plugin_sdk/packages/plugin_proto/**', 'pion/plugin_registry/packages/plugin_registry/**') }}
+          key: pion-ui-cas-client-core-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/client-core/**', 'pion/base/**', 'pion/rules/**', 'pion/sched/**', 'pion/plugin_sdk/packages/plugin_proto/**', 'pion/plugin_registry/packages/plugin_registry/**') }}
           restore-keys: |
             pion-ui-cas-client-core-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-
             pion-ui-cas-client-core-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
@@ -3641,7 +3625,7 @@ jobs:
         continue-on-error: true
         with:
           path: ~/.cache/pion/cas
-          key: pion-ui-cas-client-core-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/client-core/**', 'pion/base/**', 'pion/rules/**', 'pion/sched/**', 'pion/wasm_vm/packages/wasm_vm/**', 'pion/plugin_sdk/packages/plugin_proto/**', 'pion/plugin_registry/packages/plugin_registry/**') }}
+          key: pion-ui-cas-client-core-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/client-core/**', 'pion/base/**', 'pion/rules/**', 'pion/sched/**', 'pion/plugin_sdk/packages/plugin_proto/**', 'pion/plugin_registry/packages/plugin_registry/**') }}
 
       - name: Save client-core git checkouts (main / workflow_dispatch)
         if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.git-cache.outputs.cache-hit != 'true'
@@ -3709,7 +3693,6 @@ jobs:
             # (only for the CAS key, which hashes these as pion-client-core-test's does, and pion/sched's
             # pion.lock for the git checkouts' key)
             pion/sched
-            pion/wasm_vm/packages/wasm_vm
             pion/plugin_sdk/packages/plugin_proto
             pion/app/scripts
             client/hermes-host
@@ -3797,7 +3780,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ~/.cache/pion/cas
-          key: pion-ui-cas-client-core-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/client-core/**', 'pion/base/**', 'pion/rules/**', 'pion/sched/**', 'pion/wasm_vm/packages/wasm_vm/**', 'pion/plugin_sdk/packages/plugin_proto/**', 'pion/plugin_registry/packages/plugin_registry/**') }}
+          key: pion-ui-cas-client-core-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/client-core/**', 'pion/base/**', 'pion/rules/**', 'pion/sched/**', 'pion/plugin_sdk/packages/plugin_proto/**', 'pion/plugin_registry/packages/plugin_registry/**') }}
           restore-keys: |
             pion-ui-cas-client-core-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-
             pion-ui-cas-client-core-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-

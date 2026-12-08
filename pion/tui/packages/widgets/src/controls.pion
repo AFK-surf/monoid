@@ -2,6 +2,7 @@ import "cellbuf"
 import "qrcode"
 import "unicode_segment"
 import "unicode_linebreak"
+import "unicode_width"
 
 pub fn slice(text : String, from : Int, to : Int) -> String {
   text.to_bytes().slice(from, to).to_string()
@@ -9,7 +10,7 @@ pub fn slice(text : String, from : Int, to : Int) -> String {
 
 pub fn columns(text : String) -> Int {
   let mut count = 0
-  for glyph in unicode_segment::graphemes(text) { count = count + cellbuf::width(glyph) }
+  for glyph in unicode_segment::graphemes(text) { count = count + unicode_width::grapheme_width(glyph) }
   count
 }
 
@@ -22,7 +23,7 @@ pub fn truncate(text : String, max_cols : Int) -> String {
   let mut used = 0
   let limit = max_cols - 1
   for glyph in unicode_segment::graphemes(text) {
-    let w = cellbuf::width(glyph)
+    let w = unicode_width::grapheme_width(glyph)
     if used + w > limit { break }
     out.write_string(glyph)
     used = used + w
@@ -70,7 +71,7 @@ pub fn wrap(text : String, width : Int) -> Array[(Int, Int)] {
   while i < spans.length() {
     let span = spans[i]
     let glyph = unicode_segment::slice_span(text, span)
-    let next = cellbuf::width(glyph)
+    let next = unicode_width::grapheme_width(glyph)
     if glyph == "\n" || glyph == "\r\n" || glyph == "\r" {
       lines.push((start_byte, span.start))
       i = i + 1
@@ -192,7 +193,7 @@ pub fn strike(text : String) -> String {
   let out = StringBuilder::new()
   for glyph in unicode_segment::graphemes(text) {
     out.write_string(glyph)
-    if glyph.trim() != "" && cellbuf::width(glyph) > 0 { out.write_string("\u{0336}") }
+    if glyph.trim() != "" && unicode_width::grapheme_width(glyph) > 0 { out.write_string("\u{0336}") }
   }
   out.to_string()
 }

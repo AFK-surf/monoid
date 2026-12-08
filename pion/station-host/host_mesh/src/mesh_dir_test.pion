@@ -676,7 +676,7 @@ test "R6 P1-1 & P1-2: unconfirmed sibling is retried immediately before timeout,
   p.hub.announced = [MD_WS]
   p.hub.handle = Some(1)
   p.hub.sending = 1L
-  for i in 0..<4096 { p.hub.puts.set("fill-" + i.to_string(), HubPendingPut::{ key: "k", deadline: 99999999L, ex_id: 0L, confirm: None }) }
+  for i in 0..<4096 { p.hub.puts.set("fill-" + i.to_string(), HubPendingPut::{ key: "k", deadline: 99999999L, ex_id: 0L, confirm: HubPutConfirm::NoConfirm }) }
   let q3 = ReplyQueue::new()
   let req_a = base_codec::json_obj([("method", base_codec::json_str("meshRelays.exchange")), ("give", base_codec::json_arr([signed_a.to_json()]))])
   let outbox_before = p.hub.outbox.length()

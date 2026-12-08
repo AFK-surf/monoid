@@ -91,7 +91,9 @@
 <ul>
 <li>Signing in uses a cookie valid for 10 minutes, to complete sign-in securely;</li>
 <li>The web app stores sign-in credentials and app data in your browser's IndexedDB, and interface preferences (theme, sidebar width and so on) in localStorage;</li>
-<li>PostHog analytics in the web app stores its own identifier in your browser, and whether you turned statistics off.</li>
+<li>PostHog analytics in the web app stores its own identifier in your browser, and whether you turned statistics off;</li>
+<li>When you type words that are not an address in the address bar of the desktop or mobile app's built-in browser, the built-in browser sends them as a search straight to Google Search, never through our servers.</li>
+<li>The built-in browser of the desktop and iOS apps keeps the cookies, site storage and cache of the sites you open on this device, apart for each account (never uploaded to our servers), so sites stay signed in after the app restarts (macOS 14 / iOS 17 and later; on earlier systems only until the app quits). “Clear Built-in Browser Data” under Settings › General deletes them for the current account at any time, and they are deleted when that account signs out.</li>
 </ul>
 <p>We don't use third-party advertising cookies.</p>
 
