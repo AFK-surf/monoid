@@ -52,6 +52,15 @@ pub struct LiveTimeline {
   mut act_stations : Array[(String, String)]
 }
 
+/// Cached window read of `slack_said` for one `(station, session)` (`cc_elsewhere.pion`).
+pub struct SlackSaidCacheEntry {
+  own : Option[String]
+  min_at : Option[Double]
+  max_at : Option[Double]
+  rows : Array[present::Said]
+  mut last_sub : Option[(Option[Double], Option[Double], Array[present::Said])]
+}
+
 /// What this run holds of the transcripts read, by `<station>\n<key>`: the account's.
 pub struct TranscriptState {
   histories : Map[String, present::HistoryMemo]
@@ -100,6 +109,8 @@ pub struct TranscriptState {
   slack_touched : Map[String, (String, String)]
   watch_sources : Map[String, (String, Array[String])]
   slack_names_read : Map[String, Array[(String, String)]]
+  slack_said_cache : Map[String, SlackSaidCacheEntry]
+  slack_said_order : Array[String]
 }
 
 pub fn TranscriptState::new() -> TranscriptState {
@@ -134,6 +145,8 @@ pub fn TranscriptState::new() -> TranscriptState {
     slack_touched: Map::new(),
     watch_sources: Map::new(),
     slack_names_read: Map::new(),
+    slack_said_cache: Map::new(),
+    slack_said_order: [],
   }
 }
 
@@ -177,6 +190,8 @@ pub fn TranscriptState::clear(self : TranscriptState) -> Unit {
   self.slack_touched.clear()
   self.watch_sources.clear()
   self.slack_names_read.clear()
+  self.slack_said_cache.clear()
+  self.slack_said_order.clear()
   self.epoch += 1L
 }
 
@@ -200,6 +215,11 @@ pub fn TranscriptState::drop_stations(self : TranscriptState, stations : Array[S
   for k in self.detail_refused.keys() { if of(k) { self.detail_refused.remove(k) } }
   for k in self.touched.keys() { if of(k) { self.touched.remove(k) } }
   for k in self.slack_touched.keys() { if of(k) { self.slack_touched.remove(k) } }
+  for k in self.slack_said_cache.keys() { if of(k) { self.slack_said_cache.remove(k) } }
+  let kept_order : Array[String] = []
+  for k in self.slack_said_order { if !of(k) { kept_order.push(k) } }
+  self.slack_said_order.clear()
+  for k in kept_order { self.slack_said_order.push(k) }
   // (`logs.ts` `forgetStation`: what was let go of for room on them, the database's rows gone with them)
   for k in self.room.evicted.keys() { if of(k) { self.room.evicted.remove(k) } }
   // (what the chats shown read of them: read again as each is said again)
@@ -859,11 +879,15 @@ fn ClientCore::transcript_put_db(self : ClientCore, st : String, key : String, i
       for item in items { added.push(item.0) }
       self.log_indices.committed(cached, before, self.db.write_generation(), added, cut_after)
       self.transcript_timeline_committed(st, key, before_tr, self.station_searches.transcript_table_gen.gen, items, cut_after)
-      if said[0] { self.transcripts.slack_touched.set(tk(st, key), (st, key)) }
+      if said[0] {
+        self.transcripts.slack_touched.set(tk(st, key), (st, key))
+        self.transcripts.drop_slack_said_cache(tk(st, key))
+      }
     }
     _ => {
       self.log_indices.drop(cached)
       self.transcripts.timelines.remove(tk(st, key))
+      self.transcripts.drop_slack_said_cache(tk(st, key))
     }
   }
 }

@@ -1097,9 +1097,21 @@ export function ensureMdKept(sql: Sql): void {
 /// beyond the transcript's items (let go for room, they are still shown in their chats). Made where missing at every
 /// open, as `said`; answers whether it was made now (to be filled from the transcripts held).
 export function ensureSlackSaid(sql: Sql, snapshot?: SchemaSnapshot): boolean {
+  const ensureAtIndex = () => {
+    if (snapshot !== undefined && snapshot.indexes.has("slack_said_at")) return;
+    if (snapshot === undefined && sql.all("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'slack_said_at'").length > 0) return;
+    try {
+      sql.exec("CREATE INDEX IF NOT EXISTS slack_said_at ON slack_said (station, session, at, dest)");
+    } catch {
+      // No room to make the index: range reads still fall back cleanly to the primary key.
+    }
+  };
   const had = snapshot ? snapshot.tables.has("slack_said") : sql.all("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'slack_said'").length > 0;
   const cols = had ? new Set(sql.all("PRAGMA table_info(slack_said)").map((c) => String(c[1]))) : null;
-  if (cols !== null && cols.has("refused") && cols.has("agent_identity")) return false;
+  if (cols !== null && cols.has("refused") && cols.has("agent_identity")) {
+    ensureAtIndex();
+    return false;
+  }
   // Upgrading an existing table that only lacks `agent_identity`: backfill outgoing rows in one atomic SQL statement
   // via primary-key lookup on `transcript(station, session, i)` instead of scanning and JSON-parsing the entire
   // `transcript` table (which can hold 256 MB–1 GB of unrelated tool outputs and blocked cold start for 10+ s).
@@ -1128,6 +1140,7 @@ export function ensureSlackSaid(sql: Sql, snapshot?: SchemaSnapshot): boolean {
       }
       throw e;
     }
+    ensureAtIndex();
     return false;
   }
   sql.exec(`CREATE TABLE IF NOT EXISTS slack_said (
@@ -1141,6 +1154,7 @@ export function ensureSlackSaid(sql: Sql, snapshot?: SchemaSnapshot): boolean {
   if (addedRefused) sql.exec("ALTER TABLE slack_said ADD COLUMN refused INTEGER NOT NULL DEFAULT 0");
   const addedIdentity = cols !== null && !cols.has("agent_identity");
   if (addedIdentity) sql.exec("ALTER TABLE slack_said ADD COLUMN agent_identity TEXT");
+  ensureAtIndex();
   return !had || addedRefused;
 }
 
