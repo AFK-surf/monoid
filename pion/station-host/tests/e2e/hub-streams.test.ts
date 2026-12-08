@@ -15,7 +15,7 @@ import { entryHash, type Entry } from "../../../../shared/lock.ts";
 import { key } from "../../../../station/test/lock-chains.ts";
 import { verifyHubPqSignature } from "../../../../station/src/mesh/hub-client.ts";
 import { hubHelloSignMessage } from "../../../../station/src/mesh/hub-protocol.ts";
-import { closers, given, http, launch, setupRetireHarness, skip, stationDir } from "./fault-replica-retire-harness.ts";
+import { closers, fresh, given, http, launch, setupRetireHarness, skip, stationDir } from "./fault-replica-retire-harness.ts";
 import { makeGrantKeysAndSigner } from "./member-door.ts";
 
 const { WebSocketServer } = createRequire(new URL("../../../../station/package.json", import.meta.url))("ws") as typeof import("ws");
@@ -29,7 +29,8 @@ test("Pion serves real member streams after cloud token and ML-DSA-87 proof", { 
     hubTransfer: { token: "transfer-token-" + id, enabled: true, described: {} },
   }));
   const profiles = [{ id: "cc", name: "Claude", runtime: "claude", home: "homes/cc", access: { kind: "anthropic-api", key: "sk-ant-test" }, models: ["claude-opus-5-5"] }];
-  const station = stationDir({ language: "en", maxNudges: 0, profiles, connects: pending });
+  const driveRoot = fresh("hub-drive");
+  const station = stationDir({ language: "en", maxNudges: 0, profiles, connects: pending, drive: { roots: [driveRoot] } });
   const fakeBin = mkdtempSync(join(tmpdir(), "stillfail-hub-claude-"));
   const finishFlag = join(fakeBin, "finish");
   writeFileSync(join(fakeBin, "claude"), `#!/bin/sh\nwhile [ ! -f "${finishFlag}" ]; do sleep 0.1; done\nexit 0\n`);
@@ -201,6 +202,34 @@ test("Pion serves real member streams after cloud token and ML-DSA-87 proof", { 
   open(3, "/admin/api/overview", false, "invalid");
   const h3 = await head(3);
   assert.ok(h3.kind === "RES" && h3.meta.status === 401 && h3.flags & FLAG_FIN);
+  // The one contract of a GET's OPEN the Pion client core is held to as well (pion/client-core/test/fixtures/hub-open.json):
+  // each case sent as written, only this run's stream, workspace, station, credential and drive root filled in.
+  const contract = JSON.parse(readFileSync(new URL("../../../client-core/test/fixtures/hub-open.json", import.meta.url), "utf8")) as {
+    cases: { name: string; method: string; path: string; headers: [string, string][]; sse: boolean; priority: number; fin: boolean; body: string;
+      expect_station_ok: boolean; expect_rst: number | null }[];
+  };
+  assert.ok(contract.cases.some((c) => !c.expect_station_ok) && contract.cases.some((c) => c.expect_station_ok));
+  for (const [i, c] of contract.cases.entries()) {
+    const id = 200 + i;
+    send({ id, kind: "OPEN", workspace: "w1", station: station.id, flags: (c.fin ? FLAG_FIN : 0) | c.priority,
+      meta: { method: c.method, path: c.path.replaceAll("<test_root>", encodeURIComponent(driveRoot)), headers: c.headers,
+        credential: signMemberJwt("w1", peer), sse: c.sse },
+      body: Buffer.from(c.body) });
+    const answer = await given("contract " + c.name, () => frames.find((f) => f.id === id && (f.kind === "RES" || f.kind === "RST")), detail);
+    if (!c.expect_station_ok) {
+      assert.ok(answer.kind === "RST" && answer.code === c.expect_rst && answer.flags === c.priority, `${c.name}: ${JSON.stringify(answer)}`);
+      continue;
+    }
+    assert.ok(answer.kind === "RES" && answer.meta.status >= 200 && answer.meta.status < 300 && (answer.flags & FLAG_SSE_PRIO) === c.priority,
+      `${c.name}: ${JSON.stringify(answer)} ${text(id)}`);
+    // (a watched folder says something only as it changes: changed until it does)
+    let poke = 0;
+    await given("contract data " + c.name, () => {
+      if (c.path.includes("<test_root>")) writeFileSync(join(driveRoot, "contract.txt"), String(poke++));
+      return /^(event|data): /m.test(text(id));
+    }, detail);
+    send({ id, kind: "RST", flags: c.priority, code: HUB_RESET.CANCEL, reason: "" });
+  }
   const page = "batch text ".repeat(2_200);
   const db = new DatabaseSync(join(station.data, "stillfail.db"), { timeout: 5000 });
   const thread = (() => {
