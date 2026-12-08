@@ -94,6 +94,16 @@ fn web_place_led_over() -> Unit {
 }
 
 ///|
+/// The link the page's entry led with is done with outside any page (an invitation's sheet over the sign-in page or the
+/// landing, a link that is none of the app's): it leads no act to come, and what the page said of the desktop app for
+/// it is let go, never said later over something else.
+fn web_place_led_dropped() -> Unit {
+  web_place_led.v = false
+  web_handoff_waits.v = ""
+  web_handoff_ready.set(false)
+}
+
+///|
 /// The entry now noted (history_note; `pushed`: a person's act added it): said to the page where it differs from what
 /// was last said. Nothing while a link the page gave is still to open: the address stays its.
 fn web_place_note(pushed : Bool) -> Unit {
@@ -237,4 +247,10 @@ fn web_tab_open(to : String) -> Unit {
 /// (web_handoff_due), which that frame then says.
 pub fn links_follow() -> Unit {
   web_handoff_ready.get() |> ignore
+}
+
+///|
+/// Whether what the page said of the desktop app is still to say (what a test reads).
+pub fn web_handoff_waiting() -> Bool {
+  web_handoff_waits.v != ""
 }

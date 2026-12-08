@@ -56,7 +56,8 @@ export class PageHistory {
   /** The number of the entry the tab is at. */
   #at: number;
   /** Where a `go` the app asked for lands, till it has. */
-  #landing: { at: number; path: string } | null = null;
+  /// (`steps`: how many moves are on their way, each landing told by its own popstate)
+  #landing: { at: number; path: string; steps: number } | null = null;
 
   /** `linkAt`: the address now as a link the app opens ("" for its own page). */
   constructor(port: HistoryPort, went: (went: Went) => void, linkAt: () => string) {
@@ -80,8 +81,9 @@ export class PageHistory {
   /** The app says where it is. */
   place(place: Place): void {
     if (place.kind === "go" && place.by !== 0) {
-      // (the address put there as the tab lands: popped)
-      this.#landing = { at: this.#at + place.by, path: place.path };
+      // (the address put there as the tab lands: popped; one asked while another is still on its way lands from
+      // where that one does, so each landing on the way is known for the app's own and none told back)
+      this.#landing = { at: (this.#landing?.at ?? this.#at) + place.by, path: place.path, steps: (this.#landing?.steps ?? 0) + 1 };
       this.#port.go(place.by);
       return;
     }
@@ -97,13 +99,22 @@ export class PageHistory {
   /** The tab came to another entry (popstate). */
   popped(): void {
     const landing = this.#landing;
-    this.#landing = null;
     const at = numberOf(this.#port.state());
-    if (landing !== null && at === landing.at) {
-      this.#at = at;
-      this.#put(landing.path);
-      return;
+    if (landing !== null && at !== null) {
+      // (a landing on the way to where the app asked: the tab's, not the person's)
+      if (at !== landing.at && landing.steps > 1) {
+        this.#at = at;
+        this.#landing = { ...landing, steps: landing.steps - 1 };
+        return;
+      }
+      if (at === landing.at) {
+        this.#landing = null;
+        this.#at = at;
+        this.#put(landing.path);
+        return;
+      }
     }
+    this.#landing = null;
     if (at === null) {
       // (an entry the app never numbered: an address typed over this one, one further on; numbered as the app says
       // where it is then)

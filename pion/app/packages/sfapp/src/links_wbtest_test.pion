@@ -740,6 +740,14 @@ test "signed in with no workspace yet (a person new here, back from the sign-in 
   let asked = named(calls, "invitation.preview")
   if !(asked.length() == 1 && settings::text(Some(asked[0].params), "token") == "tok9") { panic("the invitation's link not taken on the landing: \{asked.length()} read") }
   if !(t.find("新的工作室") is Some(_)) { panic("the invitation not shown") }
+  // (shown outside any page: the page's entry leads no act to come, so the first act in a workspace gets its entry)
+  if sfbase::web_place_said().2 { panic("the invitation's link still leads after its sheet is shown") }
+  // (nor is the desktop app offered later for an invitation shown already)
+  t.post(sfbase::web_page_channel, "{\"led\":true}")
+  t.post(hostapi::system_channel, "{\"link\":\"https://app.still.fail/invite#tok10\"}")
+  t.post(sfbase::web_page_channel, "{\"handoff\":\"offer\"}")
+  t.run_for(ui::move_most_ms)
+  if sfbase::web_place_said().2 || sfbase::web_handoff_waiting() { panic("an invitation shown leaves its link leading or the desktop offer waiting") }
   // (a link that is not an invitation's waits for a workspace: nothing opened, nothing lost)
   t.post(hostapi::system_channel, "{\"link\":\"https://app.still.fail/o/ws1/st1/s-c2\"}")
   t.run_for(ui::move_most_ms)

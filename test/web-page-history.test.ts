@@ -153,3 +153,27 @@ test("what the app says of its place is read strictly", () => {
     assert.equal(placeOf(said), null, said);
   }
 });
+
+test("the app's back twice before the tab has landed: both landings its own, none told back, the address the last", () => {
+  const tab = new Tab("/");
+  const { h, went } = page(tab);
+  h.place({ kind: "replace", path: "/o/ws/st/a", by: 0 });
+  h.place({ kind: "push", path: "/o/ws/st/b", by: 1 });
+  h.place({ kind: "push", path: "/o/ws/st/c", by: 1 });
+  h.place({ kind: "go", path: "/o/ws/st/b", by: -1 });
+  h.place({ kind: "go", path: "/o/ws/st/a", by: -1 });
+  tab.land();
+  assert.deepEqual(went, []);
+  assert.equal(tab.here(), "/o/ws/st/a");
+  assert.deepEqual(tab.urls(), ["/o/ws/st/a", "/o/ws/st/b", "/o/ws/st/c"]);
+  // the person's own forward after that is told as theirs
+  tab.person(1);
+  assert.deepEqual(went, [{ go: 1, link: "https://app.example/o/ws/st/b" }]);
+  // back and forward at once come to rest where they began
+  h.place({ kind: "replace", path: "/o/ws/st/b", by: 0 });
+  h.place({ kind: "go", path: "/o/ws/st/a", by: -1 });
+  h.place({ kind: "go", path: "/o/ws/st/b", by: 1 });
+  tab.land();
+  assert.equal(tab.here(), "/o/ws/st/b");
+  assert.equal(went.length, 1);
+});

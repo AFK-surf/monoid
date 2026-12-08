@@ -51,9 +51,10 @@ pub fn shortcuts_node(v : view::View, core : settings::Core, on_back~ : () -> Un
   let prefs = fn() { (core.topic)("prefs", collections::ordered_map_new()).get().value }
   // (whether an action's keys are changed here: the desktop app's alone, the core's `changeable`; in a browser, or
   // with a keyboard on a tablet or a phone, they are said and how a message is sent is chosen)
-  let changeable = signals::untracked(fn() { settings::keys_changeable(prefs()) })
+  // (read as it is used: the prefs may come after the page is made)
+  let changeable = fn() { settings::keys_changeable(prefs()) }
   let record = fn(action : String) {
-    guard changeable else { return }
+    guard signals::untracked(changeable) else { return }
     keys_recorder.v = me
     settings::keys_recording_window.set(win_id)
     settings::keys_recording.set(action)
@@ -165,7 +166,8 @@ pub fn shortcuts_node(v : view::View, core : settings::Core, on_back~ : () -> Un
     collections::arr_eachi(groups(), fn(i, g) {
       let group = settings::text(Some(g), "group")
       if shown_in(group).length() > 0 {
-        keys.push("\{i}/" + group)
+        // (made anew as whether the keys are changed here comes to be known: its rows are buttons or not as made)
+        keys.push("\{i}/" + group + (if changeable() { "" } else { "/said" }))
       }
     })
     if keys.length() == top + 1 && looked() {
@@ -211,10 +213,10 @@ pub fn shortcuts_node(v : view::View, core : settings::Core, on_back~ : () -> Un
             } else {
               record(action)
             }
-          }, fn() { settings::flag(Some(a.get()), "changed") }, fn() { set_keys(core, Some(action), codec::Json::Null) }, fn() { sf::t("web-main.shortcuts.reset") }, fn() { sf::t("web-main.shortcuts.recording") }, fixed=!changeable, loc="src/sfpages/shortcuts.pion@stillfail")
+          }, fn() { settings::flag(Some(a.get()), "changed") }, fn() { set_keys(core, Some(action), codec::Json::Null) }, fn() { sf::t("web-main.shortcuts.reset") }, fn() { sf::t("web-main.shortcuts.recording") }, fixed=!signals::untracked(changeable), loc="src/sfpages/shortcuts.pion@stillfail")
         }, loc="src/sfpages/shortcuts.pion@stillfail")
       }, loc="src/sfpages/shortcuts.pion@stillfail")
-    }, about=fn() { if first && changeable { sf::t("web-main.shortcuts.hint") } else { "" } }, actions?=if first && changeable {
+    }, about=fn() { if first && changeable() { sf::t("web-main.shortcuts.hint") } else { "" } }, actions?=if first && signals::untracked(changeable) {
       Some((any, fn(a) { sf::text_toggle_node(a, fn() { sf::t("web-main.shortcuts.resetAll") }, fn() { set_keys(core, Option::None, codec::Json::Null) }, loc="src/sfpages/shortcuts.pion@stillfail") }))
     } else {
       Option::None

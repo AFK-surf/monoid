@@ -698,8 +698,12 @@ test "大屏: a workspace taken back before its window drew comes to the first a
 test "大屏 in a browser's tab (no windows of this run): a workspace's key's menu on the rail offers 在新标签页打开, its address opened; a chat's by its own" {
   new_run()
   let src = sffixture::fixture("home")
-  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=4)
+  // (as a real browser's host is: its page can open windows of its own, window.open, so windows open "here" too)
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=4, windows_beside=true)
+  t.set_window_opens(true)
+  t.set_windows_in_process(true)
   t.run_for(ui::move_most_ms)
+  if !sfbase::workspace_window_opens("ws1") { panic("setup: the host opens no windows, not as a browser's") }
   let first = ws_seen(t, src, 0).0
   if first == "" { panic("setup: no workspace in view") }
   sfdesk::wide.rail_menu.set(Some(("\u{5}" + first, None)))
@@ -710,6 +714,7 @@ test "大屏 in a browser's tab (no windows of this run): a workspace's key's me
   if !(t.opened() == ["/?workspace=" + first]) { panic("opened \{t.opened().join(" ")}") }
   sfbase::web_tab_open_chat("ws1/st1", "s-c1")
   if !(t.opened() == ["/?workspace=" + first, "/o/ws1/st1/s-c1?web=1"]) { panic("a chat's tab: \{t.opened().join(" ")}") }
+  if !(t.windows_beside().is_empty()) { panic("a window of the page's opened beside its tab") }
   // (the tab goes on showing what it showed)
   if ws_seen(t, src, 0).0 != first { panic("the tab moved") }
 }

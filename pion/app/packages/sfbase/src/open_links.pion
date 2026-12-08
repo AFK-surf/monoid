@@ -148,9 +148,15 @@ pub fn signed_out_links(src : Source) -> Unit {
     hostapi::log("link opens " + url + " (signed out)")
     (src.call)("link.parse", codec::Json::Object(collections::ordered_map_from_array([("url", codec::Json::String(url))])), fn(r) {
       match r {
-        Result::Ok(t) if (match t { .Object(_) => (settings::text(Some(t), "opens") == "invite" && settings::text(Some(t), "token") != ""), _ => false }) => (shell.v.open_invite)(settings::text(Some(t), "token"))
+        Result::Ok(t) if (match t { .Object(_) => (settings::text(Some(t), "opens") == "invite" && settings::text(Some(t), "token") != ""), _ => false }) => {
+          // (opened here, in no page's history: a browser's entry leads no act to come, and the desktop app is not
+          // offered an invitation shown already, web_history.pion)
+          web_place_led_dropped()
+          (shell.v.open_invite)(settings::text(Some(t), "token"))
+        }
+        // (any other of the app's waits for a workspace, the page's entry leading it still)
         Ok(codec::Json::Object(_)) => link_opened_with(url)
-        _ => ()
+        _ => web_place_led_dropped()
       }
     })
   }

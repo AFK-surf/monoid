@@ -313,8 +313,13 @@ fn rail_workspace_of(place : String) -> Option[String] {
 ///|
 /// What workspace `ws`'s key right clicked offers of its windows (sfbase's window_workspace.pion), as it is now: in a
 /// window of its own another than this, 跳转到窗口 and 移回主窗口; this window its own, 移回主窗口; else, where it can
-/// go to one, 在新窗口打开. Where windows of this run open not: in a browser 在新标签页打开, else none.
+/// go to one, 在新窗口打开. None where windows of this run open not. In a browser, 在新标签页打开 alone.
 fn rail_workspace_items(src : sfbase::Source, ws : String) -> Array[sf::MenuItem] {
+  // (a browser's: a tab of its own, which keeps showing the workspace (sfbase's TabWorkspace) and lives on as this one
+  // is closed; never a window of the page's, which a browser can open too (window.open) and which goes with its page)
+  if sfbase::web_tab_opens() {
+    return [sf::menu_item_of(sf::t("web-pages.chatWindow.openTab"), fn() { sfbase::web_tab_open_workspace(ws) }, icon="external")]
+  }
   let here = sfbase::current_shell()
   match signals::untracked(fn() { sfbase::workspace_window_of(ws) }) {
     Some(wid) if wid != here =>
@@ -326,9 +331,6 @@ fn rail_workspace_items(src : sfbase::Source, ws : String) -> Array[sf::MenuItem
     None =>
     if sfbase::workspace_window_opens(ws) {
       [sf::menu_item_of(sf::t("web-pages.screen.window"), fn() { sfbase::workspace_window_open(ws) |> ignore }, icon="external")]
-    } else if sfbase::web_tab_opens() {
-      // (a browser's tab in a window's place: one of its own keeps showing the workspace, sfbase's TabWorkspace)
-      [sf::menu_item_of(sf::t("web-pages.chatWindow.openTab"), fn() { sfbase::web_tab_open_workspace(ws) }, icon="external")]
     } else {
       []
     }

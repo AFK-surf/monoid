@@ -395,8 +395,11 @@ const pageHistory = new PageHistory(
 /// The desktop app's address for the link the page loaded on, where it is only offered (link-handoff.ts).
 let desktopOffer: string | null = null;
 
-/// What the app tells the page by name (hostapi's app_tell, past the host's own `invar.page.*`).
+/// What the app tells the page by name (hostapi's app_tell, past the host's own `invar.page.*`): the page's own
+/// names taken here, any other left to what the host had (its `said` too).
+const hostCalls = (host() as { appCalls?: { tell?(name: string, arg: string): void; said?(name: string): string } } | undefined)!.appCalls;
 (host() as { appCalls?: unknown } | undefined)!.appCalls = {
+  ...hostCalls,
   tell(name: string, arg: string): void {
     if (name === "stillfail.page.place") {
       const place = placeOf(arg);
@@ -409,7 +412,10 @@ let desktopOffer: string | null = null;
       }
       return;
     }
-    if (name !== "stillfail.page.handoff") return;
+    if (name !== "stillfail.page.handoff") {
+      hostCalls?.tell?.(name, arg);
+      return;
+    }
     // The offer taken: this browser hands its links to the desktop app from now on; or let go of again.
     try {
       if (arg === "open") localStorage.setItem(LINK_OPENS_KEY, LINK_OPENS_APP);
