@@ -262,12 +262,13 @@ test "web page: a window of its own's tabs: its page's new window a tab of it, �
   wpt_settle(t)
   fronts.v.push(front_now())
   wpt_check(fronts.v[0] != fronts.v[1] && fronts.v[0] == fronts.v[2], "⌘⇧] ⌘⇧[: " + fronts.v.join(","))
+  // (⌘T's a new tab with no page: no view made for it)
   let views_before = wpt_opened(t)
-  wpt_check(views_before == 3, "three views: \{views_before}")
+  wpt_check(views_before == 2, "two views: \{views_before}")
   t.in_window(wid, fn() { t.key(ui::key_of_char('w'), mods=ui::mod_cmd) })
   wpt_settle(t)
   wpt_check(tabs_in() == 2 && t.windows_beside().length() == 1, "⌘W: the one in front alone: \{tabs_in()} tabs, \{t.windows_beside().length()} windows, held \{sfbase::web_sessions_held()}")
-  wpt_check(sfbase::web_sessions_held() == 2, "its page let go of: \{sfbase::web_sessions_held()}")
+  wpt_check(sfbase::web_sessions_held() == 2, "its pages kept: \{sfbase::web_sessions_held()}")
   wpt_check(wpt_tap_in(t, wid, sf::t("web-main.preview.moveBeside")), "移到侧边")
   wpt_settle(t)
   wpt_check(t.windows_beside().length() == 1 && wpt_tabs().0.length() == 1, "one back beside its chat, its window kept with the other")
@@ -661,7 +662,7 @@ test "web page: on Windows a page's new window no person set off opens no tab; a
 }
 
 ///|
-test "web page: a window of its own's keys with no field of the app's focused (its page's web view's, a Mac's): ⌘T a tab, its address picked to be typed over; ⌘⇧[ ⌘⇧] between them; a chat's ⌘F its own beside a page (60 fps)" {
+test "web page: a window of its own's keys with no field of the app's focused (its page's web view's, a Mac's): ⌘T a new tab, its address focused to be typed into; ⌘⇧[ ⌘⇧] between them; a chat's ⌘F its own beside a page (60 fps)" {
   let t = wpt_side_desk(60.0)
   sfbase::open_link(wpt_url)
   wpt_settle(t)
@@ -721,4 +722,275 @@ test "web page: beside a chat on a Mac, ⌘F with the chat's composer focused is
   t.key(ui::key_of_char('f'), mods=ui::mod_cmd)
   wpt_settle(t)
   wpt_check(t.browser_finds(id).is_empty() && t.query(.TextField, label=sf::t("web-pages.webPage.find")) is Option::None, "not the page's find")
+}
+
+///|
+/// The tabs of window `wid` of the run: each one's name, and which is in front (-1 none drawn).
+fn wpb_tabs_in(t : ui::Tester, wid : Int) -> (Array[String], Int) {
+  let names : Array[String] = []
+  let front = signals::ref_new(-1)
+  t.in_window(wid, fn() {
+    let all = t.all(.Tab)
+    for i in 0..<all.length() {
+      names.push(all[i].label)
+      if all[i].selected == Some(true) {
+        front.v = i
+      }
+    }
+  })
+  (names, front.v)
+}
+
+///|
+/// The address field of window `wid` of the run: whether it is there, focused, and what it holds.
+fn wpb_address_in(t : ui::Tester, wid : Int) -> (Bool, Bool, String) {
+  let out = signals::ref_new((false, false, ""))
+  t.in_window(wid, fn() {
+    match t.query(.TextField, label=sf::t("web-pages.webPage.address")) {
+      Some(f) => out.v = (true, f.focused, f.value)
+      Option::None => ()
+    }
+  })
+  out.v
+}
+
+///|
+test "web page: a window of its own's ⌘T a new tab with no page: no view made, 新标签页 its name and its window's, its address empty and focused; ⌃Tab ⌃⇧Tab between its tabs; an address typed there its page in its place, in front (60 fps)" {
+  let t = wpt_side_desk(60.0)
+  sfbase::open_link(wpt_url)
+  wpt_settle(t)
+  let _ = wpt_tab_took()
+  let first_store = t.browser_partition(wpt_view_id()).unwrap_or("")
+  wpt_window(t)
+  wpt_settle(t)
+  let wid = t.windows_beside()[0].0
+  let views = wpt_opened(t)
+  let held = sfbase::web_sessions_held()
+  t.in_window(wid, fn() { t.key(ui::key_of_char('t'), mods=ui::mod_cmd) })
+  wpt_settle(t)
+  wpt_settle(t)
+  let new_tab = sf::t("web-pages.screen.newTab")
+  wpt_check(wpt_opened(t) == views && sfbase::web_sessions_held() == held, "⌘T: no view made: \{wpt_opened(t)} opened, \{sfbase::web_sessions_held()} held")
+  wpt_check(wpt_holes_in(t, wid) == 0, "no page drawn: \{wpt_holes_in(t, wid)}")
+  let (names, front) = wpb_tabs_in(t, wid)
+  wpt_check(names.length() == 2 && names[1] == new_tab && front == 1, "its tab 新标签页 in front: " + names.join(",") + " \{front}")
+  wpt_check(t.window_title(wid=wid) == new_tab, "its window's title: " + t.window_title(wid=wid))
+  let (there, focused, typed) = wpb_address_in(t, wid)
+  wpt_check(there && focused && typed == "", "its address empty and focused: \{there} \{focused} " + typed)
+  let audit_in : signals::Ref[Array[String]] = signals::ref_new([])
+  let hint_in = signals::ref_new(false)
+  t.in_window(wid, fn() {
+    audit_in.v = t.audit()
+    hint_in.v = t.find(new_tab) is Some(_)
+  })
+  wpt_check(audit_in.v == [] && hint_in.v, "its stage: 新标签页 at its middle, audit " + audit_in.v.join("; "))
+  // (no field of the app's focused, as with a page's web view: the window's keys)
+  t.in_window(wid, fn() {
+    t.key(ui::key_escape)
+    t.key(ui::key_tab, mods=ui::mod_ctrl)
+  })
+  wpt_settle(t)
+  wpt_check(wpb_tabs_in(t, wid).1 == 0, "⌃Tab: the one after, round: \{wpb_tabs_in(t, wid).1}")
+  t.in_window(wid, fn() { t.key(ui::key_tab, mods=ui::mod_ctrl | ui::mod_shift_key) })
+  wpt_settle(t)
+  wpt_check(wpb_tabs_in(t, wid).1 == 1, "⌃⇧Tab: the one before: \{wpb_tabs_in(t, wid).1}")
+  // (⌘L its address, what is typed there gone to: its page made in its place)
+  t.in_window(wid, fn() {
+    t.key(ui::key_escape)
+    t.key(ui::key_of_char('l'), mods=ui::mod_cmd)
+  })
+  wpt_settle(t)
+  wpt_check(wpb_address_in(t, wid).1, "⌘L: its address focused")
+  t.in_window(wid, fn() {
+    t.type_text("example.org/new")
+    t.enter()
+  })
+  wpt_settle(t)
+  wpt_settle(t)
+  wpt_check(wpt_opened(t) == views + 1 && sfbase::web_sessions_held() == held + 1, "its page made: \{wpt_opened(t)} opened, \{sfbase::web_sessions_held()} held")
+  let (names2, front2) = wpb_tabs_in(t, wid)
+  wpt_check(names2.length() == 2 && !names2.contains(new_tab) && front2 == 1, "in its place, in front: " + names2.join(",") + " \{front2}")
+  wpt_check(wpt_holes_in(t, wid) == 1, "its page drawn: \{wpt_holes_in(t, wid)}")
+  wpt_check(t.window_title(wid=wid).contains("example.org"), "its window's title its page's: " + t.window_title(wid=wid))
+  // (the newest view: of the same account's store as its window's first)
+  let mut newest = 0
+  for i in 1..<64 {
+    if t.browser_partition(i) is Some(_) {
+      newest = i
+    }
+  }
+  let store = t.browser_partition(newest).unwrap_or("")
+  wpt_check(first_store != "" && store == first_store, "its account's store: " + store + " as " + first_store)
+}
+
+///|
+test "web page: a window of its own left with a new tab alone, 320 wide: its bar and stage within it, audit clean; its account signed out closes it, no view made (60 fps)" {
+  let t = wpt_side_desk(60.0)
+  t.set_window_beside_size(1, 320.0, 700.0)
+  sfbase::open_link(wpt_url)
+  wpt_settle(t)
+  let _ = wpt_tab_took()
+  wpt_window(t)
+  wpt_settle(t)
+  let wid = t.windows_beside()[0].0
+  t.in_window(wid, fn() { t.key(ui::key_of_char('t'), mods=ui::mod_cmd) })
+  wpt_settle(t)
+  wpt_settle(t)
+  // (its page's tab closed: the new tab alone, the window kept)
+  t.in_window(wid, fn() {
+    t.key(ui::key_escape)
+    t.key(ui::key_tab, mods=ui::mod_ctrl)
+  })
+  wpt_settle(t)
+  t.in_window(wid, fn() { t.key(ui::key_of_char('w'), mods=ui::mod_cmd) })
+  wpt_settle(t)
+  wpt_check(t.windows_beside().length() == 1 && sfbase::web_sessions_held() == 0, "the new tab alone: \{t.windows_beside().length()} windows, \{sfbase::web_sessions_held()} held")
+  let (there, _, _) = wpb_address_in(t, wid)
+  wpt_check(there, "its address")
+  let audit_in : signals::Ref[Array[String]] = signals::ref_new([])
+  let inside = signals::ref_new(false)
+  t.in_window(wid, fn() {
+    audit_in.v = t.audit()
+    match t.query(.TextField, label=sf::t("web-pages.webPage.address")) {
+      Some(f) => inside.v = f.rect.0 >= 0.0 && f.rect.0 + f.rect.2 <= 320.0
+      Option::None => ()
+    }
+  })
+  wpt_check(audit_in.v == [] && inside.v, "320 wide: within it, audit " + audit_in.v.join("; "))
+  let views = wpt_opened(t)
+  sfbase::accounts_subs_sync([])
+  sfbase::web_sessions_owner_left("acct-a")
+  wpt_settle(t)
+  wpt_check(t.windows_beside().length() == 0 && t.window_ids_closed().contains(wid) && wpt_opened(t) == views, "its account signed out: its window closed: \{t.windows_beside().length()}")
+}
+
+///|
+test "web page: a window of its own while the first shows a chat (a Mac's, no field of the app's focused): ⌘F its page's find; ⌘[ ⌘] back and on in its page's history, the chat's own way back untouched (60 fps)" {
+  let t = wpt_side_desk(60.0)
+  sfbase::open_link(wpt_url)
+  wpt_settle(t)
+  let _ = wpt_tab_took()
+  let id = wpt_view_id()
+  wpt_window(t)
+  wpt_settle(t)
+  let wid = t.windows_beside()[0].0
+  wpt_check(sfbase::app.nav.top() is .Chat(_), "the first window on its chat")
+  t.browser_follows(id, "https://example.com/next")
+  wpt_settle(t)
+  let at_now = fn() {
+    match sfbase::web_session_of(wpt_at()) {
+      Some(s) => signals::untracked(fn() { s.view.page_at().0 })
+      Option::None => ""
+    }
+  }
+  wpt_check(at_now() == "https://example.com/next", "gone on: " + at_now())
+  t.in_window(wid, fn() {
+    t.key(ui::key_escape)
+    t.key(ui::key_of_char('f'), mods=ui::mod_cmd)
+  })
+  wpt_settle(t)
+  let find_in = signals::ref_new(false)
+  t.in_window(wid, fn() { find_in.v = t.query(.TextField, label=sf::t("web-pages.webPage.find")) is Some(_) })
+  wpt_check(find_in.v && t.query(.TextField, label=sf::t("web-pages.webPage.find")) is Option::None, "⌘F: its page's find in its window alone")
+  let pages = sfbase::app.nav.pages().length()
+  t.in_window(wid, fn() {
+    t.key(ui::key_escape)
+    t.key(ui::key_escape)
+    t.key(ui::key_of_char('['), mods=ui::mod_cmd)
+  })
+  wpt_settle(t)
+  wpt_check(at_now() == wpt_url, "⌘[: back in its page: " + at_now())
+  t.in_window(wid, fn() { t.key(ui::key_of_char(']'), mods=ui::mod_cmd) })
+  wpt_settle(t)
+  wpt_check(at_now() == "https://example.com/next", "⌘]: on in its page: " + at_now())
+  wpt_check(sfbase::app.nav.top() is .Chat(_) && sfbase::app.nav.pages().length() == pages, "the chat's own way back untouched")
+}
+
+///|
+test "web page: on Windows a window of its own's Ctrl+W closes the new tab in front, the window with its last (60 fps)" {
+  let t = wpt_side_desk(60.0, platform=3)
+  sfbase::open_link(wpt_url)
+  wpt_settle(t)
+  let _ = wpt_tab_took()
+  wpt_window(t)
+  wpt_settle(t)
+  let wid = t.windows_beside()[0].0
+  let ctrl = fn(c : Char) { t.in_window(wid, fn() { t.key(ui::key_of_char(c), mods=ui::mod_ctrl) }) }
+  ctrl('t')
+  wpt_settle(t)
+  wpt_check(wpb_tabs_in(t, wid).0.length() == 2, "Ctrl+T: a new tab: " + wpb_tabs_in(t, wid).0.join(","))
+  ctrl('w')
+  wpt_settle(t)
+  wpt_check(wpb_tabs_in(t, wid).0.length() == 0 && t.windows_beside().length() == 1 && sfbase::web_sessions_held() == 1, "Ctrl+W: the new tab closed, its page kept: \{t.windows_beside().length()} windows, \{sfbase::web_sessions_held()} held")
+  // (its page's tab closed first: the new tab alone, closed with the window)
+  ctrl('t')
+  wpt_settle(t)
+  t.in_window(wid, fn() {
+    t.key(ui::key_escape)
+    t.key(ui::key_tab, mods=ui::mod_ctrl)
+  })
+  wpt_settle(t)
+  ctrl('w')
+  wpt_settle(t)
+  wpt_check(t.windows_beside().length() == 1 && sfbase::web_sessions_held() == 0, "Ctrl+W on its page: the new tab alone: \{t.windows_beside().length()} windows, \{sfbase::web_sessions_held()} held")
+  ctrl('w')
+  wpt_settle(t)
+  wpt_check(t.windows_beside().length() == 0, "Ctrl+W on the new tab alone: its window closed: \{t.windows_beside().length()}")
+}
+
+///|
+test "web page: over the whole window on a Mac, no field of the app's focused: ⌘[ ⌘] back and on in its page's history, the layer kept (60 fps)" {
+  let t = wpt_side_desk(60.0)
+  sfbase::open_link(wpt_url)
+  wpt_settle(t)
+  let _ = wpt_tab_took()
+  let id = wpt_view_id()
+  t.click(.Button, label=sf::t("web-main.preview.fullWindow"))
+  wpt_settle(t)
+  wpt_check(sfbase::tab_full.untracked() is Some(_), "over the whole window")
+  t.browser_follows(id, "https://example.com/next")
+  wpt_settle(t)
+  let at_now = fn() {
+    match sfbase::web_session_of(wpt_at()) {
+      Some(s) => signals::untracked(fn() { s.view.page_at().0 })
+      Option::None => ""
+    }
+  }
+  wpt_check(t.query(.TextField, label=sf::t("web-pages.webPage.address")) is Some(f) && !f.focused, "no field of the app's focused")
+  t.key(ui::key_of_char('['), mods=ui::mod_cmd)
+  wpt_settle(t)
+  wpt_check(at_now() == wpt_url && sfbase::tab_full.untracked() is Some(_), "⌘[: back in its page, the layer kept: " + at_now())
+  t.key(ui::key_of_char(']'), mods=ui::mod_cmd)
+  wpt_settle(t)
+  wpt_check(at_now() == "https://example.com/next" && sfbase::tab_full.untracked() is Some(_), "⌘]: on in its page: " + at_now())
+}
+
+///|
+test "web page: a Mac's menu bar's keys of a page's web view (by their character, ⇧ kept): ⌃Tab as a tab character and ⌃⇧Tab as a back tab's, ⌘⇧[ ⌘⇧] as ⌘{ ⌘} step between a window of its own's tabs; without ⌃ nothing (60 fps)" {
+  let t = wpt_side_desk(60.0)
+  sfbase::open_link(wpt_url)
+  wpt_settle(t)
+  let _ = wpt_tab_took()
+  wpt_window(t)
+  wpt_settle(t)
+  let wid = t.windows_beside()[0].0
+  t.in_window(wid, fn() { t.key(ui::key_of_char('t'), mods=ui::mod_cmd) })
+  wpt_settle(t)
+  t.in_window(wid, fn() { t.key(ui::key_escape) })
+  wpt_settle(t)
+  let front = fn() { wpb_tabs_in(t, wid).1 }
+  let press = fn(code : Int, mods : Int) {
+    t.in_window(wid, fn() { t.key(code, mods=mods) })
+    wpt_settle(t)
+    front()
+  }
+  let tab_char = ui::key_of_char('\t')
+  let back_tab = ui::key_of_char('\u{19}')
+  wpt_check(front() == 1, "the new tab in front: \{front()}")
+  wpt_check(press(tab_char, ui::mod_ctrl) == 0, "⌃Tab (a tab character): the one after, round")
+  wpt_check(press(back_tab, ui::mod_ctrl | ui::mod_shift_key) == 1, "⌃⇧Tab (a back tab's): the one before, round")
+  wpt_check(press(tab_char, 0) == 1, "a tab character alone: nothing")
+  wpt_check(press(back_tab, ui::mod_shift_key) == 1, "⇧ and a back tab's alone: nothing")
+  wpt_check(press(ui::key_of_char('{'), ui::mod_cmd | ui::mod_shift_key) == 0, "⌘⇧[ (⌘{): the one before")
+  wpt_check(press(ui::key_of_char('}'), ui::mod_cmd | ui::mod_shift_key) == 1, "⌘⇧] (⌘}): the one after")
 }
