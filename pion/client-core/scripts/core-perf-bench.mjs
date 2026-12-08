@@ -175,14 +175,15 @@ class CoreProc {
 
   /// Once nothing came for `ms` since the later of the last message and this call: when the last message came. Where
   /// messages still came after `most`, it is no quiet: `what` is noted in `timedOut` (a failure of the run) and NaN
-  /// is answered, never the time of a message that was not the last.
-  async quiet(ms = 400, most = 30_000, what = "quiet") {
-    const start = now();
+  /// is answered, never the time of a message that was not the last. (`clock` stands in for the real one in the
+  /// self-test, so its waits are steps of a clock it moves itself.)
+  async quiet(ms = 400, most = 30_000, what = "quiet", clock = { now, sleep }) {
+    const start = clock.now();
     for (;;) {
-      await sleep(Math.min(100, ms / 4));
+      await clock.sleep(Math.min(100, ms / 4));
       if (this.dead) throw this.dead;
-      if (now() - Math.max(this.lastAt, start) >= ms) return this.lastAt;
-      if (now() - start > most) {
+      if (clock.now() - Math.max(this.lastAt, start) >= ms) return this.lastAt;
+      if (clock.now() - start > most) {
         (this.timedOut ??= []).push(`${what}: still not quiet after ${most} ms`);
         return NaN;
       }
@@ -535,8 +536,10 @@ async function run(kind, template_data, pion, root, template, r) {
 /// Every figure of a run that should have been measured and was not, said: a sample that is not a number (a wait that
 /// ran out, an error where a value was waited for), an error the core answered, a line it wrote that could not be
 /// read, a chat opened with no messages. `stormMs` alone may be none: a storm that made the core say nothing.
-/// (RSS is read from `/proc`: on a system without it, it is not measured, and not a failure.)
-function failuresOf(out, platform = process.platform) {
+/// (RSS is read from `/proc`: on a system without it, it is not measured, and not a failure.) A report written before
+/// the bench judged its own runs (no `failures` in its runs, `--from`) is judged `written`: by the figures it has, a
+/// figure an older bench never took not counted as one not measured.
+function failuresOf(out, platform = process.platform, written = false) {
   const fails = [];
   const memory = platform === "linux";
   const samples = {
@@ -547,6 +550,7 @@ function failuresOf(out, platform = process.platform) {
     ...(memory ? { rssFirstMb: out.memFirst?.rssMb, rssOpenedMb: out.memOpened?.rssMb, rssAfterMb: out.memAfter?.rssMb, hwmEndMb: out.memEnd?.hwmMb } : {}),
   };
   for (const [key, v] of Object.entries(samples)) {
+    if (written && v === undefined) continue;
     const xs = [].concat(v);
     const bad = xs.filter((x) => !Number.isFinite(x)).length;
     if (bad > 0) fails.push(`${key}: ${bad} of ${xs.length} not measured`);
@@ -685,7 +689,7 @@ function reportFailures(report) {
     const r = report[k];
     if (!r) continue;
     for (const f of r.seed?.failures ?? []) out.push(`${k} cold sync: ${f}`);
-    for (const x of r.runs ?? []) for (const f of x.failures ?? failuresOf(x)) out.push(`${k} run ${x.run}: ${f}`);
+    for (const x of r.runs ?? []) for (const f of x.failures ?? failuresOf(x, process.platform, true)) out.push(`${k} run ${x.run}: ${f}`);
   }
   return out;
 }
@@ -785,14 +789,22 @@ async function selfTest() {
   ingest(core, JSON.stringify({ id: 11, delta: [{ path: ["messages"], append: [{ seq: 1, text: `${said}x` }] }] }), 12);
   assert(replied !== null, "a reply the value holds has not come");
   // (a core that keeps saying something is never quiet: the wait runs out, is noted, and its time is no number)
-  const busy = { lastAt: now(), dead: null };
-  const tick = setInterval(() => (busy.lastAt = now()), 5);
-  const q = await CoreProc.prototype.quiet.call(busy, 60, 200, "busy");
-  clearInterval(tick);
+  // (on a clock of the test's own: each wait moves it on, a busy core saying something at every step of it)
+  const clockOf = (core, busy) => {
+    let t = 0;
+    return { now: () => t, sleep: async (ms) => { t += ms; if (busy) core.lastAt = t; } };
+  };
+  const busy = { lastAt: 0, dead: null };
+  const q = await CoreProc.prototype.quiet.call(busy, 60, 200, "busy", clockOf(busy, true));
   assert(Number.isNaN(q) && busy.timedOut?.length === 1, `a wait for quiet that ran out answered ${q}`);
   assert(failuresOf({ ...good, timedOut: busy.timedOut }, "linux").length === 1, "a wait for quiet that ran out passes");
-  const calm = { lastAt: now() - 1000, dead: null };
-  assert(Number.isFinite(await CoreProc.prototype.quiet.call(calm, 30, 1000, "calm")) && !calm.timedOut, "a quiet core is not quiet");
+  const calm = { lastAt: -1000, dead: null };
+  assert(await CoreProc.prototype.quiet.call(calm, 30, 1000, "calm", clockOf(calm, false)) === -1000 && !calm.timedOut, "a quiet core is not quiet");
+  // (a report an older bench wrote, `--from`: judged by the figures it took, those it never took not missing)
+  const { moreOpenMs, replyOpenMs, timedOut, runtimeAsked, runtimeMode, ...older } = good;
+  assert(reportFailures({ pion: { runs: [older] } }).length === 0, `an older report fails: ${reportFailures({ pion: { runs: [older] } })}`);
+  assert(reportFailures({ pion: { runs: [{ ...older, coldOpenMs: NaN }] } }).length === 1, "an older report's missing figure passes");
+  assert(failuresOf(older, "linux").length === 2, "a run of this bench without its figures passes");
   // (the Pion runtime's mode: asked both ways whatever the environment says, and one it did not say fails the run)
   const st = spawnOf("pion", "d", "o", { bin: "b", mt: false, libDir: "l" }, { PION_CORE_MT: "1" });
   assert(st.args[0] === "--st" && st.env.PION_CORE_MT === "0", `--st under PION_CORE_MT=1: ${st.args} ${st.env.PION_CORE_MT}`);
