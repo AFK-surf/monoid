@@ -753,3 +753,42 @@ test "signed in with no workspace yet (a person new here, back from the sign-in 
   t.run_for(ui::move_most_ms)
   if !sfbase::links_wait() { panic("a chat's link dropped on the landing") }
 }
+
+///|
+test "browser back follows its entry after jumping to before reload" {
+  let t = links_core([], "home", w=1280.0, h=840.0, platform=4)
+  // Older browser entries A, B, C. Reload at C, then open D inside the app.
+  t.post(sfbase::web_page_channel, "{\"led\":true}")
+  t.post(hostapi::system_channel, "{\"link\":\"https://app.still.fail/o/ws1/st1/s-c3\"}")
+  t.run_for(ui::move_most_ms)
+  if !top_session_is("s-c3") { panic("reload setup did not land on C") }
+  sfbase::open_chat(sfbase::chat_ref("ws1/st1", "s-c4"))
+  t.run_for(ui::move_most_ms)
+  if !top_session_is("s-c4") { panic("opening D failed") }
+  if !(sfbase::history_tops().0.length() == 1) { panic("expected only C in app back history") }
+  // Browser history menu jumps to A, then browser Forward goes to B.
+  t.post(sfbase::web_page_channel, "{\"go\":-3,\"link\":\"https://app.still.fail/o/ws1/st1/s-c1\"}")
+  t.run_for(ui::move_most_ms)
+  if !top_session_is("s-c1") { panic("browser jump did not land on A") }
+  t.post(sfbase::web_page_channel, "{\"go\":1,\"link\":\"https://app.still.fail/o/ws1/st1/s-c2\"}")
+  t.run_for(ui::move_most_ms)
+  if !top_session_is("s-c2") { panic("browser forward did not land on B") }
+  // Browser goes back to A. The app must honor that and preserve the browser entry.
+  t.post(sfbase::web_page_channel, "{\"go\":-1,\"link\":\"https://app.still.fail/o/ws1/st1/s-c1\"}")
+  t.run_for(ui::move_most_ms)
+  if !top_session_is("s-c1") {
+    let session = collections::opt_map(top_chat(), fn(r) { r.session }).unwrap_or("")
+    panic("browser back targeted A, app showed \{session}; page events: \{t.app_told("stillfail.page.place").join(" ")}")
+  }
+  let moves = t.app_told("stillfail.page.place")
+  if !moves[moves.length() - 1].contains("\"path\":\"/o/ws1/st1/s-c1\"") ||
+  collections::arr_iter(moves).any(fn(event) { event.contains("\"kind\":\"go\"") }) {
+    panic("browser traversal changed the wrong history entry")
+  }
+  sfbase::open_chat(sfbase::chat_ref("ws1/st1", "s-c4"))
+  t.run_for(ui::move_most_ms)
+  let after = t.app_told("stillfail.page.place")
+  if after.length() != moves.length() + 1 || !after[after.length() - 1].contains("\"kind\":\"push\"") {
+    panic("opening a chat after the browser jump must add exactly one entry")
+  }
+}
