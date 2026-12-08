@@ -199,6 +199,7 @@ enum Job {
   AdminJobStat(AdminJobStatJob)
   AdminListChatsStat(AdminListChatsStatJob)
   ClearEndedUnlink(ClearEndedUnlinkJob)
+  PrepareCardPosts(CardPostsPrepJob)
 }
 
 // A member's drive request (members.pion `drive_route`), answered with the headers the drive gives.
@@ -495,6 +496,7 @@ fn WaitPool::start(self : WaitPool, w : World, s : Scope, grants : Option[VaultR
           Some(AdminJobStat(job)) => job.run(w)
           Some(AdminListChatsStat(job)) => job.run()
           Some(ClearEndedUnlink(job)) => job.run()
+          Some(PrepareCardPosts(job)) => job.run()
         }
         let _ = held.fetch_add(-1)
       }
@@ -622,6 +624,15 @@ fn refuse_wait_job(job : Job) -> Unit {
     AdminJobStat(j) => { let _ = j.done.send(reply(503, "{\"error\":\"station is stopping\"}")) }
     AdminListChatsStat(j) => { let _ = j.done.send(reply(503, "{\"error\":\"station is stopping\"}")) }
     ClearEndedUnlink(j) => j.refuse()
+    PrepareCardPosts(j) => {
+      if j.box.send(Request::CardPostsPrepared(j.req_id, Err("station stopping"))) {
+        wake()
+      } else {
+        let m = CARD_POSTS_WAITERS.lock()
+        let _ = m.remove(j.req_id)
+        CARD_POSTS_WAITERS.unlock()
+      }
+    }
   }
 }
 
