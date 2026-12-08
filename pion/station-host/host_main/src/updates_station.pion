@@ -178,21 +178,25 @@ fn ps_utf8_bom() -> String {
 fn windows_update_script(run_dir : String, given : Array[(String, String)], task : String) -> String {
   let sb = StringBuilder()
   sb.write_string(ps_utf8_bom())
-  sb.write_string("$ErrorActionPreference = 'Continue'\r\n")
   for kv in given {
-    sb.write_string("$env:" + kv.0 + " = " + ps_q(kv.1) + "\r\n")
+    if kv.0.starts_with("STILLFAIL_") {
+      sb.write_string("$env:" + kv.0 + " = " + ps_q(kv.1) + "\r\n")
+    }
   }
-  sb.write_string("$log = " + ps_q(run_dir + "\\update.log") + "\r\n")
-  sb.write_string("$exitFile = " + ps_q(run_dir + "\\update.exit") + "\r\n")
+  sb.write_string("[Console]::OutputEncoding = [Text.Encoding]::UTF8\r\n")
+  sb.write_string("$run = " + ps_q(run_dir) + "\r\n")
+  sb.write_string("$log = Join-Path $run 'update.log'\r\n")
+  sb.write_string("$err = Join-Path $run 'update.err'\r\n")
   sb.write_string("$code = 1\r\n")
   sb.write_string("try {\r\n")
-  sb.write_string("  & " + ps_q(run_dir + "\\install.ps1") + " *>&1 | Out-File -FilePath $log -Encoding UTF8\r\n")
-  sb.write_string("  if ($null -ne $LASTEXITCODE) { $code = [int]$LASTEXITCODE } else { $code = 0 }\r\n")
-  sb.write_string("} catch {\r\n")
-  sb.write_string("  $_.Exception.Message | Out-File -FilePath $log -Append -Encoding UTF8\r\n")
-  sb.write_string("  $code = 1\r\n")
-  sb.write_string("}\r\n")
-  sb.write_string("[IO.File]::WriteAllText($exitFile, [string]$code + [char]10)\r\n")
+  sb.write_string("  $p = Start-Process (Get-Process -Id $PID).Path -ArgumentList '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', ('\"' + (Join-Path $run 'install.ps1') + '\"') -RedirectStandardOutput $log -RedirectStandardError $err -NoNewWindow -PassThru\r\n")
+  sb.write_string("  $null = $p.Handle\r\n")
+  sb.write_string("  $p.WaitForExit()\r\n")
+  sb.write_string("  $code = $p.ExitCode\r\n")
+  sb.write_string("  $said = Get-Content -LiteralPath $err -Raw -Encoding UTF8\r\n")
+  sb.write_string("  if ($said) { Add-Content -LiteralPath $log -Value $said -Encoding UTF8 }\r\n")
+  sb.write_string("} catch { Add-Content -LiteralPath $log -Value ($_ | Out-String) -Encoding UTF8 }\r\n")
+  sb.write_string("Set-Content -LiteralPath (Join-Path $run 'update.exit') -Value $code -Encoding ASCII\r\n")
   sb.write_string("try { Unregister-ScheduledTask -TaskName " + ps_q(task) + " -Confirm:$false -ErrorAction Stop } catch {}\r\n")
   sb.to_string()
 }

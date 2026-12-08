@@ -524,6 +524,13 @@ class TestCiPlanPionStationMain(unittest.TestCase):
         self.assertIn("/usr/include/sqlite3.h", sqlite_action)
         self.assertIn("libsqlite3-dev", sqlite_action)
 
+    def test_launcher_install_guards_e2e_single_path_plans_host_unit(self) -> None:
+        plan = planner.plan_paths(
+            ["pion/station-host/tests/e2e/launcher-install-guards-parity.test.ts"],
+        )
+        self.assertTrue(plan["host_unit"], "editing launcher-install-guards-parity.test.ts alone must schedule host_unit")
+        self.assertFalse(plan["host_e2e"], "launcher-install-guards-parity.test.ts runs in station-host, not station-host-e2e")
+
 
 if __name__ == "__main__":
     unittest.main()

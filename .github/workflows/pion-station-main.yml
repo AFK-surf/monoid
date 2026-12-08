@@ -219,7 +219,8 @@ jobs:
             env -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 \
               STILLFAIL_MB_STATION_BIN="$binary" STILLFAIL_MB_READER="$exporter" node --test --test-reporter=tap \
               station/test/mb-admin-cli.test.ts station/test/mb-station-e2e.test.ts \
-              pion/station-host/tests/e2e/live-hooks-parity.test.ts > "$RUNNER_TEMP/host.tap" 2>&1 & p_cli=$!
+              pion/station-host/tests/e2e/live-hooks-parity.test.ts \
+              pion/station-host/tests/e2e/launcher-install-guards-parity.test.ts > "$RUNNER_TEMP/host.tap" 2>&1 & p_cli=$!
             env -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 \
               STILLFAIL_MB_STATION_BIN="$binary" STILLFAIL_MESH_NATIVE="$MESH_NATIVE" \
               node --import ./station/test/setup-env.mjs --test --test-reporter=tap --test-concurrency=2 \

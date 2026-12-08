@@ -134,6 +134,7 @@ HOST_UNIT_TESTS_EXACT = frozenset({
     "pion/station-host/tests/rig_tunnel.mjs",
     "pion/station-host/tests/r2-regressions.test.ts",
     "pion/station-host/tests/e2e/live-hooks-parity.test.ts",
+    "pion/station-host/tests/e2e/launcher-install-guards-parity.test.ts",
     "pion/station-host/tests/e2e/live-accounts-handover.test.ts",
     "pion/station-host/tests/e2e/live-p5-3.test.ts",
     "station/test/mb-admin-cli.test.ts",
