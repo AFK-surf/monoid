@@ -132,6 +132,7 @@ enum DeviceCommand {
   SetRigHostBridge(Channel[RigHostOp])
   RigHeard(String, String, String)
   RigOutboxEnqueue(String, String, String, String, Channel[Result[Bool, String]])
+  RigOutboxEnqueueRecovery(String, String, String, Option[Channel[Result[Bool, String]]])
   RigOutboxAsyncDone(String, String, ImmArray[Int64], ImmArray[RigGrantDeliveryOutcome], Bool)
   RigWorkspaceSnapshot(String, String, Channel[Result[String, String]])
 }
@@ -666,6 +667,7 @@ fn reject_command(w : World, cmd : DeviceCommand, reason : String) -> Unit {
     DeviceCommand::SetRigHostBridge(_) => ()
     DeviceCommand::RigHeard(_, _, _) => ()
     DeviceCommand::RigOutboxEnqueue(_, _, _, _, reply) => { let _ = reply.send(Err(reason)) }
+    DeviceCommand::RigOutboxEnqueueRecovery(_, _, _, reply) => { match reply { Some(ch) => { let _ = ch.send(Err(reason)) }; None => () } }
     DeviceCommand::RigOutboxAsyncDone(_, _, _, _, _) => ()
     DeviceCommand::RigWorkspaceSnapshot(_, _, reply) => { let _ = reply.send(Err(reason)) }
   }

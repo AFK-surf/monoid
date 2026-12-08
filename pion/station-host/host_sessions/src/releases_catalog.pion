@@ -761,44 +761,6 @@ fn step_rig_watch(
   (false, false)
 }
 
-fn joined_workspaces_in_json(raw : String) -> Array[String] {
-  let out : Array[String] = []
-  let cloud = match base_codec::json_parse(raw) { Ok(j) => j; Err(_) => return out }
-  match prop(cloud, "joined") {
-    Arr(items) => {
-      for j in items {
-        let rig = prop(j, "rig")
-        if rig is Bool(true) || rig is Obj(_) { continue }
-        let ws = field(j, "workspace")
-        if ws != "" && !out.contains(ws) { out.push(ws) }
-      }
-    }
-    _ => ()
-  }
-  out
-}
-
-fn flush_pending_workspace_back(
-  pending : Array[String],
-  box : Option[host_runtime::Mailbox[Request]],
-) -> Array[String] {
-  if pending.length() == 0 { return pending }
-  match box {
-    None => []
-    Some(b) => {
-      let remaining : Array[String] = []
-      for ws in pending {
-        if b.try_send(Request::WorkspaceBack(ws)) {
-          wake()
-        } else {
-          remaining.push(ws)
-        }
-      }
-      remaining
-    }
-  }
-}
-
 fn submit_tell_fixed(box : Option[host_runtime::Mailbox[Request]]) -> Unit {
   match box {
     Some(b) => if b.try_send(Request::TellFixed) { wake() }
@@ -849,8 +811,9 @@ fn run_catalog_and_feed_watcher(
     retry_at: 0L,
     backoff_ms: 500L,
   }
-  let mut last_joined = joined_workspaces_in_json(rig_watch.last_cloud)
+  let mut last_membership = full_membership_view(w, data)
   let mut pending_back : Array[String] = []
+  let mut pending_left : Array[String] = []
   while !host_runtime::cancelled(stop) {
     let batch = match plane_said {
       Some(latch) => latch.wait_timeout(150L)
@@ -896,19 +859,15 @@ fn run_catalog_and_feed_watcher(
       return
     }
     if cloud_changed {
-      let now_joined = joined_workspaces_in_json(rig_watch.last_cloud)
-      let kept_pending : Array[String] = []
-      for ws in pending_back {
-        if now_joined.contains(ws) { kept_pending.push(ws) }
-      }
-      for ws in now_joined {
-        if !last_joined.contains(ws) && !kept_pending.contains(ws) {
-          kept_pending.push(ws)
-        }
-      }
-      pending_back = kept_pending
-      last_joined = now_joined
+      let now_membership = full_membership_view(w, data)
+      let (next_back, next_left) = reconcile_joined_workspace_queues(last_membership, now_membership, pending_back, pending_left)
+      pending_back = next_back
+      pending_left = next_left
+      last_membership = now_membership
       let _ = on_change.send(true)
+    }
+    if pending_left.length() > 0 {
+      pending_left = flush_pending_workspace_left(pending_left, box)
     }
     if pending_back.length() > 0 {
       pending_back = flush_pending_workspace_back(pending_back, box)

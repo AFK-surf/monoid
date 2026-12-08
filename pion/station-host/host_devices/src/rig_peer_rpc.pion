@@ -14,6 +14,8 @@ pub enum RigHostOp {
   PersistFullPending(String, Int64, Channel[Result[Unit, String]])
   JoinWorkspace(String, String, Option[String], String, Channel[Result[(String, String, String), String]])
   VerifyAdd(String, String, Channel[Option[Bool]])
+  DropRigAddIfMatches(String, String, String, Channel[Result[Bool, String]])
+  HealMissingProof(String, String, String)
   ForwardRigGrant(String, String, String, Channel[Result[String, String]])
 }
 
