@@ -1608,18 +1608,20 @@ fn screen_copies(s : ScreenSess) -> Unit {
       // too, out of its clipboard's history and managers; a concealed one taken off as a secret copied here is
       // (@sf.secret_copied_life), a transient one left (only its history skips it). Its other marks (`auto`: words an app
       // made up) as any words.
-      .CopiedText(t, Some("concealed")) => {
-        ui::clipboard_secret(t, clear_ms=sf::secret_copied_life)
+      .CopiedText(t, Some("concealed")) =>
+      sfbase::copy_secret_then(t, clear_ms=sf::secret_copied_life, fn() {
+        ui::haptic(.KeyboardTap)
         if !ui::copy_shown() {
           sfbase::toast_later(sf::t("android-misc.screen.copied"))
         }
-      }
-      .CopiedText(t, Some("transient")) => {
-        ui::clipboard_secret(t, clear_ms=0.0)
+      })
+      .CopiedText(t, Some("transient")) =>
+      sfbase::copy_secret_then(t, clear_ms=0.0, fn() {
+        ui::haptic(.KeyboardTap)
         if !ui::copy_shown() {
           sfbase::toast_later(sf::t("android-misc.screen.copied"))
         }
-      }
+      })
       .CopiedText(t, _) =>
       // (said copied only where the system took it: clipboard_set_then puts it as clipboard_set does, without a label)
       sfbase::copy_then(t, fn() {
