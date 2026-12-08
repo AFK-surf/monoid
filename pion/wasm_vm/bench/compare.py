@@ -18,7 +18,7 @@ status: 0 all pass, 1 a runner failed or a checksum differs, 2 the speed gate fa
 import argparse, math, statistics, subprocess, sys
 
 REQUIRED = ['fib_rec', 'sieve_100k', 'sha256_64kb', 'json_filter_1k', 'sched_score_100', 'cold_instantiate']
-GATE_REQUIRED = ['f64_100k', 'coremark_mix', 'hostcall_noop_200k']
+GATE_REQUIRED = ['f64_100k', 'coremark_1_0', 'hostcall_noop_200k']
 # Reported beside the six, outside the geometric means and the gate.
 EXTRA = ['warm_instantiate']
 # Default regression floor calibrated on the repo's pinned pion/station/TOOLCHAIN
@@ -45,10 +45,27 @@ def parse_args(argv):
     p.add_argument('--min-case', type=float, default=MIN_CASE)
     p.add_argument('--case-floor', action='append', default=[], metavar='NAME=RATIO',
                    help='Per-workload minimum speedup ratio (repeatable; effective floor is max(--min-case, ratio))')
+    p.add_argument('--expect', action='append', default=[], metavar='NAME=HEX',
+                   help='Required ground-truth checksum for a workload (repeatable; fails with exit 1 on mismatch)')
     p.add_argument('--gate-mode', action='store_true',
-                   help='Compare extra gate kernels (f64_100k, coremark_mix, hostcall_noop_200k) via runner `gate-bench`')
+                   help='Compare extra gate kernels (f64_100k, coremark_1_0, hostcall_noop_200k) via runner `gate-bench`')
     p.add_argument('--wasmi-compilation', choices=['lazy-translation', 'eager'], default='lazy-translation')
     return p.parse_args(argv)
+
+
+def parse_expects(specs, required):
+    expects = {}
+    for spec in specs:
+        if '=' not in spec:
+            raise ValueError(f'invalid --expect {spec!r} (expected NAME=HEX)')
+        name, cs = spec.split('=', 1)
+        if name not in required:
+            raise ValueError(f'unknown workload in --expect: {name!r} (expected one of {required})')
+        cs = cs.strip().lower()
+        if not cs:
+            raise ValueError(f'--expect {name} requires a non-empty checksum')
+        expects[name] = cs
+    return expects
 
 
 def parse_case_floors(specs, required):
@@ -107,6 +124,7 @@ def main(argv):
     required = GATE_REQUIRED if args.gate_mode else REQUIRED
     try:
         case_floors = parse_case_floors(args.case_floor, required)
+        expects = parse_expects(args.expect, required)
     except ValueError as e:
         print(f'FAILED: {e}', file=sys.stderr)
         return 1
@@ -195,6 +213,14 @@ def main(argv):
     if not ok or missing or mixed:
         bad_sums = [n for n in names if any(sums[k].get(n) != sums['wasmi (fuel)'][n] for k in runs if n in sums[k])]
         print(f'FAILED: checksum mismatch={bad_sums} missing={missing} inconsistent={mixed}', file=sys.stderr)
+        return 1
+    bad_expected = [
+        f'{n}: got={next(iter(sums["wasmi (fuel)"][n]))} expected={want}'
+        for n, want in expects.items()
+        if sums['wasmi (fuel)'].get(n) != {want}
+    ]
+    if bad_expected:
+        print(f'FAILED: ground-truth checksum mismatch={bad_expected}', file=sys.stderr)
         return 1
     if fails:
         print('FAILED: speed gate:', file=sys.stderr)

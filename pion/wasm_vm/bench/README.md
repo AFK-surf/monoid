@@ -42,21 +42,24 @@ and `--gate-mode`, and invalid/NaN timing rejection) and checks the real runner'
    plus default `0.65x` geomean / `0.48x` per-case floor so any single-workload
    2x regression fails).
 2. A second real interleaved 3-round (`--samples 3`) `--gate-mode` speed gate
-   against `wasmi 2.0.5` covering `f64_100k` (100k IEEE-754 f64 + sqrt),
-   `coremark_mix` (fixed-iteration CoreMark 4-algorithm kernel: CRC-16,
-   linked-list sort, 16x16 matrix multiply, and 8-state FSM, compiled from
-   `bench/gate_kernels`), and `hostcall_noop_200k` (`define_func_raw` vs
-   `wasmi` `func_wrap`), with per-kernel ratio floors (`0.38x / 0.60x / 0.80x`)
-   that catch a 2x regression on any kernel without wall-clock flakiness.
+   against `wasmi 2.0.5` covering `f64_100k` (100k IEEE-754 f64 + sqrt, ground
+   truth `3ffc013774c9f853`), `coremark_1_0` (real upstream Apache-2.0
+   `coremark.wasm` SHA-256 `1a4abcbf...`, driven with deterministic synthetic
+   `env.clock_ms` `[0, 2000, 2000, 14000]` so CoreMark runs fixed 60 real
+   iterations and verifies all 4 upstream CRCs -> `0000000040a00000`), and
+   `hostcall_noop_200k` (`define_func_raw` vs `wasmi` `func_wrap`, ground truth
+   `0000000000030d40`), with `--expect` ground-truth enforcement and per-kernel
+   ratio floors (`0.38x / 0.48x / 0.80x`) that catch a 2x regression on any
+   kernel without wall-clock flakiness.
 3. `vmbench gate-mem --require-rss` checking deterministic 20-instance
    incremental RSS (`<= 48 KiB/inst`, fail-closed on Linux) and post-lowering
    IR expansion ratio (`<= 2.6x` across the 62/67 functions / ~90% of code
    bytes exercised on `bench.wasm`).
 
-Official >= 10 s CoreMark 1.0 scoring (20–25 s/run, whose built-in `>= 10 s`
-auto-calibration returns `0.0` under shared-runner clock jitter) is run offline
-on idle machines rather than inside the 3-minute CI job. For high-precision
-benchmark numbers, run `compare.py` on an idle machine:
+Official >= 10 s real-clock CoreMark 1.0 scoring is run offline on idle
+machines; CI gates the exact same upstream `coremark.wasm` binary at fixed 60
+iterations inside the 3-minute job budget. For high-precision benchmark
+numbers, run `compare.py` on an idle machine:
 
 ```sh
 eval "$(sh pion/station/scripts/ensure-pionc.sh --print-env)"

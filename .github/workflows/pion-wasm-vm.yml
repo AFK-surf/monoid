@@ -119,14 +119,16 @@ jobs:
             --case-floor sha256_64kb=0.70 \
             --case-floor cold_instantiate=0.90
           # Multi-dimensional interleaved speed gate vs real wasmi 2.0.5:
-          # f64 arithmetic+sqrt, CoreMark 4-algorithm kernel (CRC-16 + list sort + 16x16 matrix + 8-state FSM),
-          # and raw host-call round-trip (per-kernel floors catch any 2x regression without wall-clock flakes).
-          "$PIONC" build --release --target wasm32 --wasm-plugin pion/wasm_vm/bench/gate_kernels -o "$RUNNER_TEMP/gate_kernels.wasm"
-          python3 pion/wasm_vm/bench/compare.py --gate-mode "$RUNNER_TEMP/gate_kernels.wasm" "$RUNNER_TEMP/vmbench" "$WASMI_REF" 3 --samples 3 \
-            --min-geomean 0.60 --min-case 0.38 \
+          # f64 arithmetic+sqrt, real upstream CoreMark 1.0 (fixed 60 iters + all 4 upstream CRCs),
+          # and raw host-call round-trip (per-kernel floors catch any 2x regression; --expect enforces ground-truth).
+          python3 pion/wasm_vm/bench/compare.py --gate-mode pion/wasm_vm/bench/coremark.wasm "$RUNNER_TEMP/vmbench" "$WASMI_REF" 3 --samples 3 \
+            --min-geomean 0.55 --min-case 0.38 \
             --case-floor f64_100k=0.38 \
-            --case-floor coremark_mix=0.60 \
-            --case-floor hostcall_noop_200k=0.80
+            --case-floor coremark_1_0=0.48 \
+            --case-floor hostcall_noop_200k=0.80 \
+            --expect f64_100k=3ffc013774c9f853 \
+            --expect coremark_1_0=0000000040a00000 \
+            --expect hostcall_noop_200k=0000000000030d40
           # Deterministic memory & IR gate: 20-inst incremental RSS (fail-closed on Linux) and post-lowering IR ratio.
           "$RUNNER_TEMP/vmbench" gate-mem pion/wasm_vm/bench/bench.wasm --require-rss
           # The committed plugin binary is what its source builds to.

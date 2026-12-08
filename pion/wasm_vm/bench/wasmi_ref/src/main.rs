@@ -209,6 +209,40 @@ fn e2e(path: &str) {
     }
 }
 
+fn f64_kernel_wasm() -> Vec<u8> {
+    let mut m: Vec<u8> = vec![0, 97, 115, 109, 1, 0, 0, 0];
+    let push_sec = |out: &mut Vec<u8>, id: u8, body: &[u8]| {
+        out.push(id);
+        out.push(body.len() as u8);
+        out.extend_from_slice(body);
+    };
+    push_sec(&mut m, 1, &[1, 0x60, 1, 0x7f, 1, 0x7c]);
+    push_sec(&mut m, 3, &[1, 0]);
+    push_sec(&mut m, 7, &[1, 4, b'f', b'6', b'4', b'k', 0, 0]);
+    let body: &[u8] = &[
+        2, 1, 0x7c, 1, 0x7f,
+        0x44, 0, 0, 0, 0, 0, 0, 0xf8, 0x3f, 0x21, 1,
+        0x03, 0x40,
+        0x20, 1,
+        0x44, 0x5c, 0x20, 0x41, 0xf1, 0x63, 0x01, 0xf0, 0x3f,
+        0xa2,
+        0x44, 0, 0, 0, 0, 0, 0, 0xe0, 0x3f,
+        0xa0,
+        0x9f,
+        0x44, 0, 0, 0, 0, 0, 0, 0xd0, 0x3f,
+        0xa0,
+        0x21, 1,
+        0x20, 2, 0x41, 1, 0x6a, 0x22, 2,
+        0x20, 0, 0x48, 0x0d, 0,
+        0x0b,
+        0x20, 1, 0x0b,
+    ];
+    let mut csec = vec![1u8, body.len() as u8];
+    csec.extend_from_slice(body);
+    push_sec(&mut m, 10, &csec);
+    m
+}
+
 fn hostcall_noop_wasm() -> Vec<u8> {
     let mut m: Vec<u8> = vec![0, 97, 115, 109, 1, 0, 0, 0];
     let push_sec = |out: &mut Vec<u8>, id: u8, body: &[u8]| {
@@ -236,31 +270,45 @@ fn hostcall_noop_wasm() -> Vec<u8> {
 }
 
 fn gate_bench(args: &[String]) {
-    let bytes = std::fs::read(&args[2]).expect("read gate_kernels.wasm");
+    let cm_bytes = std::fs::read(&args[2]).expect("read coremark.wasm");
     let fuel = args.get(3).map(|s| s == "fuel").unwrap_or(true);
     let samples: usize = args.get(4).map(|s| s.parse().unwrap()).unwrap_or(5);
     let host = Host::new(fuel, compilation_mode(args.get(5)));
-    let (mut store, inst) = host.instantiate(&bytes);
     let report = |name: &str, r: (f64, f64, u64)| {
         println!("{name}\t{:.4}\t{:.4}\t{:016x}", r.0, r.1, r.2);
     };
 
-    let f64_fn: TypedFunc<i32, f64> = inst.get_typed_func(&store, "gate_f64").unwrap();
+    // 1. f64_100k: 100k IEEE-754 f64 arithmetic + sqrt iterations
+    let (mut f_store, f_inst) = host.instantiate(&f64_kernel_wasm());
+    let f64_fn: TypedFunc<i32, f64> = f_inst.get_typed_func(&f_store, "f64k").unwrap();
     report("f64_100k", time(samples, 2, || {
         if host.fuel {
-            store.set_fuel(FUEL).unwrap();
+            f_store.set_fuel(FUEL).unwrap();
         }
-        f64_fn.call(&mut store, 100_000).unwrap().to_bits()
+        f64_fn.call(&mut f_store, 100_000).unwrap().to_bits()
     }));
 
-    let cm_fn: TypedFunc<i32, i32> = inst.get_typed_func(&store, "gate_coremark").unwrap();
-    report("coremark_mix", time(samples, 1, || {
+    // 2. coremark_1_0: real upstream CoreMark 1.0 binary driven by deterministic synthetic
+    //    `env.clock_ms` [0, 2000, 2000, 14000] -> fixed 60 iterations + all 4 upstream CRCs -> 5.0f32 (0x40a00000).
+    let cm_mod = Module::new(&host.engine, &cm_bytes).expect("compile coremark");
+    let seq: [i32; 4] = [0, 2000, 2000, 14000];
+    report("coremark_1_0", time(samples, 1, || {
+        let mut store = Store::new(&host.engine, 0usize);
         if host.fuel {
             store.set_fuel(FUEL).unwrap();
         }
-        cm_fn.call(&mut store, 30).unwrap() as u32 as u64
+        let mut linker = Linker::<usize>::new(&host.engine);
+        linker.func_wrap("env", "clock_ms", move |mut c: Caller<'_, usize>| -> i32 {
+            let idx = *c.data();
+            *c.data_mut() = idx + 1;
+            if idx < seq.len() { seq[idx] } else { 30000 + (idx as i32) * 1000 }
+        }).unwrap();
+        let inst = linker.instantiate_and_start(&mut store, &cm_mod).expect("inst coremark");
+        let run: TypedFunc<(), f32> = inst.get_typed_func(&store, "run").unwrap();
+        run.call(&mut store, ()).unwrap().to_bits() as u64
     }));
 
+    // 3. hostcall_noop_200k: 200k host-call round-trips
     let hc_mod = Module::new(&host.engine, &hostcall_noop_wasm()).expect("compile hostcall");
     let mut hc_store = Store::new(&host.engine, ());
     if host.fuel {
