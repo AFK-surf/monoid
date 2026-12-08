@@ -83,13 +83,15 @@ export const CopiesLive = Layer.effectDiscard(
       now: () => hub.now(),
       restoring: (session) => hub.restoring(session),
       transcriptCopy: (session) => transcriptCopy(hub, session),
+      formerly: () => copies.formerly(),
       s3: { pace: copies.pace },
     });
     hub.cloudArchive = cloudArchive;
-    readers.cloudBack = { chats: (threads) => cloudArchive.chats(threads), transcripts: (sessions) => cloudArchive.transcripts(sessions) };
-    yield* Effect.addFinalizer(() => Effect.sync(() => {
+    readers.cloudBack = { chats: (threads, signal) => cloudArchive.chats(threads, signal), transcripts: (sessions, signal) => cloudArchive.transcripts(sessions, signal) };
+    yield* Effect.addFinalizer(() => Effect.promise(async () => {
       if (hub.cloudArchive === cloudArchive) hub.cloudArchive = null;
       readers.cloudBack = null;
+      await cloudArchive.stop();
     }));
     // The jobs and services of a workspace's chats up now (what a retirement stops and the preview lists), and this
     // station's own accounts (no copy borrowed, not the machine's login: what may move, share/index.ts moveProfile).
@@ -244,6 +246,7 @@ export const CopiesLive = Layer.effectDiscard(
       changed: () => events.overviewChanged("admin:copies"),
       handoff: (a) => handoffs.ask(a),
       quiet: (ws) => agents.hub.quietIn(ws),
+      cloudStranded: (gone) => store.cloudStranded(gone),
     }));
   }),
 );

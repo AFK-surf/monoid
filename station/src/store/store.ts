@@ -2692,9 +2692,34 @@ export class Store {
     this.db.prepare("UPDATE cloud_archives SET touched_at = ?2 WHERE conversation_key = ?1").run(anchor, at);
   }
 
-  /// A conversation wholly brought back: its receipts say it is on the disk again (each kept for a later eviction).
-  cloudBack(anchor: string): void {
-    this.db.prepare("UPDATE cloud_archives SET evicted_at = NULL, touched_at = NULL WHERE conversation_key = ?1").run(anchor);
+  /// A conversation wholly brought back: its receipts say it is on the disk again (each kept for a later eviction), read
+  /// at `at` (its eviction waits a while from then).
+  cloudBack(anchor: string, at: number): void {
+    this.db.prepare("UPDATE cloud_archives SET evicted_at = NULL, touched_at = ?2 WHERE conversation_key = ?1").run(anchor, at);
+  }
+
+  /// Objects of a target the station took to be there that are not: never counted as uploaded again.
+  cloudObjectsGone(target: string, keys: readonly string[]): void {
+    const drop = this.db.prepare("DELETE FROM cloud_archive_objects WHERE target_id = ? AND key = ?");
+    for (const k of keys) drop.run(target, k);
+  }
+
+  /// How many conversations let go to the cloud would have no archive left to read them back from without the targets
+  /// `gone` (removed, or pointed elsewhere).
+  cloudStranded(gone: readonly string[]): number {
+    if (gone.length === 0) return 0;
+    const r = this.#one(`SELECT COUNT(DISTINCT c.conversation_key) AS n FROM cloud_archives c INDEXED BY cloud_archives_ws_evicted
+      WHERE c.evicted_at IS NOT NULL AND c.target_id IN (SELECT value FROM json_each(?1))
+        AND NOT EXISTS (SELECT 1 FROM cloud_archives o WHERE o.conversation_key = c.conversation_key AND o.evicted_at IS NOT NULL
+          AND o.target_id NOT IN (SELECT value FROM json_each(?1)))`, JSON.stringify(gone));
+    return Number(r?.n ?? 0);
+  }
+
+  /// Conversations let go to the cloud with no receipt here (a station restored from a copy): their anchors, a page.
+  cloudUnreceipted(limit = 64): { anchor: string; ws: string | null }[] {
+    return this.#all(`SELECT s.key, s.ws FROM sessions s INDEXED BY sessions_cloud_evicted WHERE s.cloud_evicted_at IS NOT NULL
+      AND NOT EXISTS (SELECT 1 FROM cloud_archives c WHERE c.conversation_key = COALESCE(NULLIF(s.conv, ''), s.key)) LIMIT ?`, limit)
+      .map((r) => ({ anchor: this.conversationOf(String(r.key)), ws: r.ws == null ? null : String(r.ws) }));
   }
 
   cloudObjectHeld(target: string, key: string): number | null {

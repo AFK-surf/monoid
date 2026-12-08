@@ -60,6 +60,7 @@ export const MovesLive = Layer.effectDiscard(
         turnEnded: (k) => hub.turnEnded(k),
         drained: (c, ch, ts) => hub.drained(c, ch, ts),
         wsOf: (k) => hub.wsOf(k),
+        cloudHere: (k) => hub.cloudHere(k),
         systemCards: hub.systemCards,
       },
       connects: {

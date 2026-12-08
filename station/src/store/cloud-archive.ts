@@ -31,6 +31,7 @@ CREATE TABLE IF NOT EXISTS cloud_archives (
   bytes_chat INTEGER NOT NULL DEFAULT 0,
   bytes_transcripts INTEGER NOT NULL DEFAULT 0,
   bytes_uploads INTEGER NOT NULL DEFAULT 0,
+  origin TEXT NOT NULL DEFAULT '',
   PRIMARY KEY (conversation_key, target_id)
 );
 CREATE INDEX IF NOT EXISTS cloud_archives_ws_evicted ON cloud_archives (ws, evicted_at);
@@ -54,6 +55,7 @@ export function addCloudArchive(db: DatabaseSync): void {
   if (!hasColumn(db, "threads", "cloud_evicted_at")) db.exec("ALTER TABLE threads ADD COLUMN cloud_evicted_at INTEGER");
   if (!hasColumn(db, "sessions", "cloud_evicted_at")) db.exec("ALTER TABLE sessions ADD COLUMN cloud_evicted_at INTEGER");
   db.exec(CLOUD_ARCHIVE_DDL);
+  if (!hasColumn(db, "cloud_archives", "origin")) db.exec("ALTER TABLE cloud_archives ADD COLUMN origin TEXT NOT NULL DEFAULT ''");
 }
 
 /// The most threads one conversation may span to be sealed: more is left on the disk (a chat bound to thousands of
@@ -153,6 +155,8 @@ export type CloudReceipt = {
   bytesChat: number;
   bytesTranscripts: number;
   bytesUploads: number;
+  /// The station that sealed it (what its objects' frames are bound to); "" for one sealed here before it was kept.
+  origin: string;
 };
 
 const receiptOf = (r: Json): CloudReceipt => {
@@ -178,6 +182,7 @@ const receiptOf = (r: Json): CloudReceipt => {
     bytesChat: Number(r.bytes_chat ?? 0),
     bytesTranscripts: Number(r.bytes_transcripts ?? 0),
     bytesUploads: Number(r.bytes_uploads ?? 0),
+    origin: r.origin == null ? "" : String(r.origin),
   };
 };
 
@@ -200,15 +205,16 @@ export function receiptFresh(receipt: CloudReceipt, conv: Pick<CloudConversation
 
 export function putCloudReceipt(db: DatabaseSync, r: CloudReceipt): void {
   db.prepare(`INSERT INTO cloud_archives (conversation_key, target_id, ws, archive_id, manifest_key, manifest_sha256, max_archived_at,
-      max_entry_n_json, has_chat, has_transcripts, uploaded_at, evicted_at, touched_at, bytes_chat, bytes_transcripts, bytes_uploads)
-    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
+      max_entry_n_json, has_chat, has_transcripts, uploaded_at, evicted_at, touched_at, bytes_chat, bytes_transcripts, bytes_uploads, origin)
+    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
     ON CONFLICT (conversation_key, target_id) DO UPDATE SET ws = excluded.ws, archive_id = excluded.archive_id,
       manifest_key = excluded.manifest_key, manifest_sha256 = excluded.manifest_sha256, max_archived_at = excluded.max_archived_at,
       max_entry_n_json = excluded.max_entry_n_json, has_chat = excluded.has_chat, has_transcripts = excluded.has_transcripts,
       uploaded_at = excluded.uploaded_at, bytes_chat = excluded.bytes_chat, bytes_transcripts = excluded.bytes_transcripts,
-      bytes_uploads = excluded.bytes_uploads`).run(
+      bytes_uploads = excluded.bytes_uploads, origin = excluded.origin`).run(
     r.conversationKey, r.targetId, r.ws, r.archiveId, r.manifestKey, r.manifestSha256, r.maxArchivedAt, JSON.stringify(r.maxN),
     r.hasChat ? 1 : 0, r.hasTranscripts ? 1 : 0, r.uploadedAt, r.evictedAt, r.touchedAt, r.bytesChat, r.bytesTranscripts, r.bytesUploads,
+    r.origin,
   );
 }
 
@@ -322,6 +328,7 @@ export const RESTORED_TABLES = ["entries", "letters", "turns"] as const;
 export function cloudRestoreInTx(db: DatabaseSync, threads: readonly number[], rows: readonly CloudRow[]): number {
   const ids = JSON.stringify(threads);
   const pending = all(db, "SELECT thread, n FROM pending_cards WHERE thread IN (SELECT value FROM json_each(?1))", ids);
+  const hidden = all(db, "SELECT id, default_hidden FROM threads WHERE id IN (SELECT value FROM json_each(?1))", ids);
   const pendingSystem = all(db, "SELECT thread, n FROM pending_system_cards WHERE thread IN (SELECT value FROM json_each(?1))", ids);
   const cols = new Map<string, Set<string>>();
   let put = 0;
@@ -341,6 +348,9 @@ export function cloudRestoreInTx(db: DatabaseSync, threads: readonly number[], r
   for (const p of pending) back.run(p.thread, p.n);
   const backSystem = db.prepare("INSERT OR IGNORE INTO pending_system_cards (thread, n) VALUES (?, ?)");
   for (const p of pendingSystem) backSystem.run(p.thread, p.n);
+  // (an old card put back asks nobody again: a chat a connect keeps out of the lists stays out, `default_hidden_asked`)
+  const keep = db.prepare("UPDATE threads SET default_hidden = ?2 WHERE id = ?1 AND default_hidden IS NOT ?2");
+  for (const h of hidden) keep.run(h.id, h.default_hidden);
   return put;
 }
 

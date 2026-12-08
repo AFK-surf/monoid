@@ -136,6 +136,8 @@ struct CloudSource {
   key : Bytes
   receipt : station_store::CloudEvictedReceipt
   manifest : station_replica::CloudManifest
+  /// The station that sealed it (what its objects' frames are bound to).
+  origin : String
 }
 
 fn s3_error_text(e : station_replica::S3ErrorKind) -> String {
@@ -198,10 +200,12 @@ fn cloud_source(
       let key = base_codec::hex_decode(t.encryption_key).unwrap_or(Bytes::new(0))
       let enc = s3_get(client, r.manifest_key)?
       if enc.length() > CLOUD_MANIFEST_MOST + 1048576 { return Err("the cloud archive's manifest is too large") }
-      let plain = station_replica::sfb1_open(key, station_replica::Sfb1Context::{ ws: r.ws, origin: origin, logical_path: station_replica::cloud_manifest_logical(r.archive_id) }, enc)?
+      // (the station that sealed it: one restored from a copy reads what the station it replaced sealed)
+      let sealer = if r.origin != "" { r.origin } else { origin }
+      let plain = station_replica::sfb1_open(key, station_replica::Sfb1Context::{ ws: r.ws, origin: sealer, logical_path: station_replica::cloud_manifest_logical(r.archive_id) }, enc)?
       if crypto::sha256_hex(plain) != r.manifest_sha256 { return Err("the cloud archive's manifest is not the one sealed") }
       let manifest = station_replica::parse_cloud_manifest(plain.to_string(), anchor, r.archive_id)?
-      return Ok(CloudSource::{ client: client, key: key, receipt: r, manifest: manifest })
+      return Ok(CloudSource::{ client: client, key: key, receipt: r, manifest: manifest, origin: sealer })
     }
   }
   let named : Array[String] = []
@@ -244,11 +248,12 @@ pub fn cloud_bring_back(
   }
   let evicted_threads = match station_store::cloud_evicted_threads(db, all_threads) { Ok(t) => t; Err(e) => return Err(e.message) }
   let evicted_sessions = match station_store::cloud_evicted_sessions(db, members) { Ok(k) => k; Err(e) => return Err(e.message) }
-  if evicted_threads.length() == 0 && evicted_sessions.length() == 0 { return Ok(()) }
+  // (nothing asked of it is away: its manifest is not read)
+  if !(chat && evicted_threads.length() > 0) && !(files && evicted_sessions.length() > 0) { return Ok(()) }
   let src = cloud_source(origin, db, targets, send, now, anchor)?
   if chat && evicted_threads.length() > 0 {
     let enc = s3_get(src.client, src.manifest.chat_key)?
-    let ctx = station_replica::Sfb1Context::{ ws: src.receipt.ws, origin: origin, logical_path: station_replica::cloud_chat_logical(src.receipt.archive_id) }
+    let ctx = station_replica::Sfb1Context::{ ws: src.receipt.ws, origin: src.origin, logical_path: station_replica::cloud_chat_logical(src.receipt.archive_id) }
     let plain = unzstd_all(station_replica::sfb1_open(src.key, ctx, enc)?)?
     if crypto::sha256_hex(plain) != src.manifest.chat_sha256 { return Err("the cloud archive's chat is not the one sealed") }
     let batch : Array[(String, base_codec::Json)] = []
@@ -259,7 +264,8 @@ pub fn cloud_bring_back(
       let r = match base_codec::json_get(row, "r") { Some(v) => v; None => continue }
       if !station_store::CLOUD_RESTORED_TABLES.contains(table) { continue }
       let wanted = if table == "turns" {
-        match base_codec::json_get(r, "session_key") { Some(base_codec::Json::Str(k)) => evicted_sessions.contains(k); _ => false }
+        // (every turn of its sessions: one whose history came back first is out of the archive, its turns not yet)
+        match base_codec::json_get(r, "session_key") { Some(base_codec::Json::Str(k)) => members.contains(k); _ => false }
       } else {
         match base_codec::json_get(r, "thread") { Some(base_codec::Json::Num(n, _)) => evicted_threads.contains(n.to_int64()); _ => false }
       }
@@ -279,7 +285,7 @@ pub fn cloud_bring_back(
     let real_data = match station_sys::realpath(data) { Some(r) => r; None => return Err("the station's data directory is not there") }
     for t in src.manifest.transcripts {
       if !evicted_sessions.contains(t.session) { continue }
-      cloud_file_back(src, origin, real_data, t)?
+      cloud_file_back(src, real_data, t)?
     }
     for a in src.manifest.attachments {
       if !evicted_sessions.contains(a.session) { continue }
@@ -294,7 +300,7 @@ pub fn cloud_bring_back(
       let path = real_ws + "/uploads/" + a.name
       if station_sys::lstat_raw(path) is Some(_) { continue }
       let enc = s3_get(src.client, a.key)?
-      let ctx = station_replica::Sfb1Context::{ ws: src.receipt.ws, origin: origin, logical_path: station_replica::cloud_blob_logical(a.sha256) }
+      let ctx = station_replica::Sfb1Context::{ ws: src.receipt.ws, origin: src.origin, logical_path: station_replica::cloud_blob_logical(a.sha256) }
       let bytes = station_replica::sfb1_open(src.key, ctx, enc)?
       if crypto::sha256_hex(bytes) != a.sha256 { return Err("a file in the cloud archive is not the one sent") }
       let _ = station_sys::mkdir_p(real_ws + "/uploads")
@@ -302,13 +308,15 @@ pub fn cloud_bring_back(
     }
     match station_store::cloud_transcripts_back(db, evicted_sessions) { Ok(_) => (); Err(e) => return Err(e.message) }
   }
-  let wholly = chat && files
-  match station_store::cloud_touched(db, anchor, now, wholly) { Ok(_) => Ok(()); Err(e) => Err(e.message) }
+  // (wholly back once nothing of it is away any more, its chat and history read back apart)
+  let threads_left = match station_store::cloud_evicted_threads(db, all_threads) { Ok(t) => t.length(); Err(e) => return Err(e.message) }
+  let sessions_left = match station_store::cloud_evicted_sessions(db, members) { Ok(k) => k.length(); Err(e) => return Err(e.message) }
+  match station_store::cloud_touched(db, anchor, now, threads_left == 0 && sessions_left == 0) { Ok(_) => Ok(()); Err(e) => Err(e.message) }
 }
 
 /// A transcript put back where it was, piece by piece as the manifest names them, each checked; one there already
 /// (or its packed `.zst`, or the file it was packed from) is left as it is.
-fn cloud_file_back(src : CloudSource, origin : String, real_data : String, t : station_replica::CloudTranscript) -> Result[Unit, String] {
+fn cloud_file_back(src : CloudSource, real_data : String, t : station_replica::CloudTranscript) -> Result[Unit, String] {
   let path = real_data + "/" + t.path
   if station_sys::lstat_raw(path) is Some(_) { return Ok(()) }
   if t.path.ends_with(".zst") && station_sys::lstat_raw(path.slice(0, path.length() - 4)) is Some(_) { return Ok(()) }
@@ -326,7 +334,7 @@ fn cloud_file_back(src : CloudSource, origin : String, real_data : String, t : s
   let mut off = 0L
   let mut err = ""
   for c in t.chunks {
-    let ctx = station_replica::Sfb1Context::{ ws: src.receipt.ws, origin: origin, logical_path: station_replica::cloud_chunk_logical(c.sha256) }
+    let ctx = station_replica::Sfb1Context::{ ws: src.receipt.ws, origin: src.origin, logical_path: station_replica::cloud_chunk_logical(c.sha256) }
     let piece = match s3_get(src.client, c.key) {
       Ok(enc) => match station_replica::sfb1_open(src.key, ctx, enc) {
         Ok(comp) => match unzstd_all(comp) { Ok(p) => p; Err(e) => { err = e; break } }

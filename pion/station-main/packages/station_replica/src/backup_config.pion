@@ -749,3 +749,19 @@ pub fn backup_view_to_json(v : BackupView) -> base_codec::Json {
     ("evictArchivedAfterDays", base_codec::json_num(v.evict_archived_after_days.to_double())),
   ])
 }
+
+/// The targets of `before` that `after` removes or points elsewhere (another endpoint, bucket, prefix or key): what a
+/// conversation let go to them could no longer be read back from (`targetsMoved`).
+pub fn targets_moved(before : NormalizedBackupConfig, after : NormalizedBackupConfig) -> Array[String] {
+  let out : Array[String] = []
+  for t in before.s3 {
+    let mut kept = false
+    for n in after.s3 {
+      if n.id == t.id && n.endpoint == t.endpoint && n.bucket == t.bucket && n.prefix == t.prefix && n.encryption_key == t.encryption_key {
+        kept = true
+      }
+    }
+    if !kept { out.push(t.id) }
+  }
+  out
+}

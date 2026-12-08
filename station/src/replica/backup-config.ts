@@ -384,3 +384,13 @@ export function buildBackupView(
     }),
   };
 }
+
+/// The targets of `before` that `after` removes or points elsewhere (another endpoint, bucket, prefix or key): what a
+/// conversation let go to them could no longer be read back from.
+export function targetsMoved(before: NormalizedBackupConfig, after: BackupConfig): string[] {
+  const now = new Map((after.s3 ?? []).map((t) => [t.id, t]));
+  return before.s3.filter((t) => {
+    const n = now.get(t.id);
+    return n === undefined || validateEndpoint(n.endpoint) !== t.endpoint || n.bucket !== t.bucket || normalizePrefix(n.prefix) !== t.prefix || n.encryptionKey !== t.encryptionKey;
+  }).map((t) => t.id);
+}

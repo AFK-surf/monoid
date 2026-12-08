@@ -529,7 +529,7 @@ export const archive = (hub: Hub, key: string, archived: boolean): void | Promis
   const cloud = hub.cloudArchive;
   if (!archived && cloud !== null) {
     const anchor = hub.store.conversationOf(key);
-    if (cloud.evicted(anchor)) return cloud.bringBack(anchor).then(() => archiveBy(hub, key, archived, MANUAL));
+    if (cloud.evicted(anchor)) return cloud.bringBack(anchor, () => archiveBy(hub, key, archived, MANUAL));
   }
   return archiveBy(hub, key, archived, MANUAL);
 };
@@ -874,11 +874,8 @@ export async function runArchiveUpkeepIfDue(
   }
   // Archived conversations sealed into their cloud archive, and those archived long enough let go of the disk
   // (replica/cloud-archive.ts), each round bounded.
-  try {
-    await hub.cloudArchive?.upkeep(now);
-  } catch (error) {
-    log.warn("hub", "keeping archived conversations' cloud archive failed", { error: (error as Error).message });
-  }
+  // (started, never waited on: a first upload of gigabytes at the backup's pace holds up no other upkeep)
+  hub.cloudArchive?.kick(now);
   await persistHubUpkeepState(hub, { idleMeasured: true, lastArchiveUpkeepAt: true });
   return true;
 }

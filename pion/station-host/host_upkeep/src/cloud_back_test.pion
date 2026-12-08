@@ -160,3 +160,52 @@ test "the manifest names nothing outside the station's data" {
     Err(e) => debug_assert(e.contains("not of this conversation"), e)
   }
 }
+
+test "a station restored from a copy reads what the station it replaced sealed, by the receipt's origin" {
+  let f = cb_fixture()
+  // (the receipt names the sealer; the station reading it now is another)
+  cb_run(f.db, "UPDATE cloud_archives SET origin = '" + CB_ORIGIN + "'")
+  match cloud_bring_back(f.root, "station-b", f.db, [cb_target()], cb_send(f.objects), 9L, "s1", true, true) {
+    Ok(_) => ()
+    Err(e) => panic(e)
+  }
+  debug_assert(cb_count(f.db, "SELECT COUNT(*) AS c FROM entries WHERE thread = 1") == 3, "every entry back")
+  f.db.close()
+}
+
+test "a history read back before the chat: every turn still comes back with the chat, and it is wholly back after both" {
+  let f = cb_fixture()
+  match cloud_bring_back(f.root, CB_ORIGIN, f.db, [cb_target()], cb_send(f.objects), 9L, "s1", false, true) {
+    Ok(_) => ()
+    Err(e) => panic(e)
+  }
+  debug_assert(cb_count(f.db, "SELECT COUNT(*) AS c FROM sessions WHERE cloud_evicted_at IS NOT NULL") == 0, "history back")
+  debug_assert(cb_count(f.db, "SELECT COUNT(*) AS c FROM cloud_archives WHERE evicted_at IS NOT NULL") == 1, "not wholly back yet")
+  match cloud_bring_back(f.root, CB_ORIGIN, f.db, [cb_target()], cb_send(f.objects), 10L, "s1", true, false) {
+    Ok(_) => ()
+    Err(e) => panic(e)
+  }
+  debug_assert(cb_count(f.db, "SELECT COUNT(*) AS c FROM turns WHERE session_key = 's1'") == 1, "its turn back")
+  debug_assert(cb_count(f.db, "SELECT COUNT(*) AS c FROM cloud_archives WHERE evicted_at IS NULL AND touched_at = 10") == 1, "wholly back, read now")
+  f.db.close()
+}
+
+test "a target holding the only archive of a conversation let go is not removed or pointed elsewhere" {
+  let f = cb_fixture()
+  let before = station_replica::read_backup_config(base_codec::json_obj([("backup", base_codec::json_obj([("s3", base_codec::json_arr([base_codec::json_obj([
+    ("id", base_codec::json_str("r2")), ("name", base_codec::json_str("R2")), ("endpoint", base_codec::json_str("http://127.0.0.1:9000")),
+    ("bucket", base_codec::json_str("kept")), ("accessKeyId", base_codec::json_str("ak")), ("secretAccessKey", base_codec::json_str("sk")),
+    ("encryptionKey", base_codec::json_str(CB_KEY_HEX)),
+  ])]))]))]))
+  let moved = station_replica::read_backup_config(base_codec::json_obj([("backup", base_codec::json_obj([("s3", base_codec::json_arr([base_codec::json_obj([
+    ("id", base_codec::json_str("r2")), ("name", base_codec::json_str("R2")), ("endpoint", base_codec::json_str("http://127.0.0.1:9000")),
+    ("bucket", base_codec::json_str("other")), ("accessKeyId", base_codec::json_str("ak")), ("secretAccessKey", base_codec::json_str("sk")),
+    ("encryptionKey", base_codec::json_str(CB_KEY_HEX)),
+  ])]))]))]))
+  debug_assert(station_replica::targets_moved(before, before).length() == 0, "unchanged")
+  debug_assert(station_replica::targets_moved(before, moved) == ["r2"], "another bucket")
+  debug_assert(station_replica::targets_moved(before, station_replica::read_backup_config(base_codec::json_obj([]))) == ["r2"], "removed")
+  match station_store::cloud_stranded(f.db, ["r2"]) { Ok(n) => debug_assert(n == 1, "stranded"); Err(e) => panic(e.message) }
+  match station_store::cloud_stranded(f.db, []) { Ok(n) => debug_assert(n == 0, "nothing gone"); Err(e) => panic(e.message) }
+  f.db.close()
+}
