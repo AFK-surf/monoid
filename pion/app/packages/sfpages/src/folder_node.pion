@@ -525,9 +525,10 @@ fn folder_crumb_way() -> sf::WayLook {
 
 ///|
 /// What can be done to the folder (FolderView's actions), in `parent` (the bar it is shown under: the files' page's
-/// while it is in front, or its own): its ways, the preview, putting files up and a new folder; its ⋯ holds what is
-/// needed less (read again, 收藏, the order and hidden files, the path and a folder by its path) and what the bar has
-/// not the room for, the preview first, putting files up last. `others`: the files' page's other sides, as they are
+/// while it is in front, or its own): its ways, the preview, 搜索 and putting files up; its ⋯ holds what the bar has
+/// not the room for (the preview first, 搜索 last), then what is made in the folder (putting files up where the bar has
+/// not the room for it, a new folder), then what is needed less (read again, 收藏, the order and hidden files, the path
+/// and a folder by its path). `others`: the files' page's other sides, as they are
 /// shown (another way pressed is theirs too). `room`: the list's room across, as it is now.
 pub fn folder_actions_node(parent : view::View, src : sfbase::Source, f : FolderOf, room : () -> Double, others? : () -> Array[FolderOf], tips? : sf::TipLayer) -> Unit {
   let others = match others { Some(v2) => v2, None => fn() { [] } }
@@ -585,12 +586,6 @@ pub fn folder_actions_node(parent : view::View, src : sfbase::Source, f : Folder
       p.drops(.Is(folder_drop_upload), loc="src/sfpages/folder_node.pion@stillfail").laid_nowhere(.By(fn() { !write() }), loc="src/sfpages/folder_node.pion@stillfail") |> ignore
       sf::icon_button_node(p, "upload", fn() { sf::t("web-pages.drive.upload") }, upload, tips?=tips, loc="src/sfpages/folder_node.pion@stillfail") |> ignore
     }, loc="src/sfpages/folder_node.pion@stillfail")
-    parts.push((up, fn() { [Some(sf::menu_item_of(sf::t("web-pages.drive.upload"), upload, icon="upload"))] }))
-    let mk = row.box(fn(p) {
-      p.drops(.Is(folder_drop_mkdir), loc="src/sfpages/folder_node.pion@stillfail").laid_nowhere(.By(fn() { !write() }), loc="src/sfpages/folder_node.pion@stillfail") |> ignore
-      sf::icon_button_node(p, "folder-plus", fn() { sf::t("web-pages.drive.mkdir") }, mkdir, tips?=tips, loc="src/sfpages/folder_node.pion@stillfail") |> ignore
-    }, loc="src/sfpages/folder_node.pion@stillfail")
-    parts.push((mk, fn() { [Some(sf::menu_item_of(sf::t("web-pages.drive.mkdir"), mkdir, icon="folder-plus"))] }))
     // its ⋯: what left the bar, then read again, 收藏, the order, hidden files, the path and a folder by its path
     sf::icon_button_opens_node(row, "more", fn() { sf::t("web-main.menu.more") }, fn(m) {
       let st = signals::untracked(f.st)
@@ -602,6 +597,13 @@ pub fn folder_actions_node(parent : view::View, src : sfbase::Source, f : Folder
           collections::arr_push_iter(items, collections::arr_iter((x.1)()))
 
         }
+      }
+      // (what is made in the folder, where the viewer may: putting files up where the bar has not the room, a new folder)
+      if signals::untracked(write) {
+        if up.left_out() {
+          items.push(Some(sf::menu_item_of(sf::t("web-pages.drive.upload"), upload, icon="upload")))
+        }
+        items.push(Some(sf::menu_item_of(sf::t("web-pages.drive.mkdir"), mkdir, icon="folder-plus")))
       }
       if !items.is_empty() {
         items.push(Option::None)
@@ -649,9 +651,6 @@ pub fn folder_actions_node(parent : view::View, src : sfbase::Source, f : Folder
 
 ///|
 // moved to 00_init_order.pion: folder_drop_view
-
-///|
-// moved to 00_init_order.pion: folder_drop_mkdir
 
 ///|
 // moved to 00_init_order.pion: folder_drop_upload

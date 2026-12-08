@@ -130,13 +130,18 @@ test "held: deleted to the station's trash, said so; 新建文件夹 makes one, 
   let log = t.drive("tap 移到废纸篓\ngone 合同草稿.pdf\nuntil 移到 station 的废纸篓\n")
   if !(log.contains("EXIT 0")) { panic("assertion failed at drive_wbtest.mbt:121: expected true") }
   sheet_rested(t, "sf-present")
-  t.click(.Button, label="新建文件夹")
+  // (新建文件夹 in the folder's ⋯ on a phone)
+  t.click(.Button, label="更多操作")
+  sheet_rested(t, "sf-present")
+  t.click(.MenuItem, label="新建文件夹")
   // (made as 未命名文件夹, its name's field in its row at once)
   t.frame()
   let log = t.drive("clear\ntype 新的文件夹\nenter\nuntil 新的文件夹\n")
   if !(log.contains("EXIT 0")) { panic("assertion failed at drive_wbtest.mbt:127: expected true") }
   if !(t.find("新的文件夹") is Some(_)) { panic("assertion failed at drive_wbtest.mbt:128: expected true") }
   sheet_rested(t, "sf-present")
+  // (the ⋯'s menu gone its way too)
+  t.run_for(ui::move_most_ms)
   // (a ripple pressed under the sheet that sank sooner than it fades)
   t.run_for(motion::ripple_tap_ms)
   t.assert_idle()
@@ -266,11 +271,16 @@ test "a Markdown file read as a chat's Markdown is drawn, its words searched whe
 }
 
 ///|
-test "a folder's buttons said to a screen reader: 上传文件, 新建文件夹, 更多操作" {
+test "a folder's buttons said to a screen reader: 搜索, 上传文件 and 更多操作 in a phone's bar, 新建文件夹 in its ⋯" {
   let t = drive_tester("drive")
-  if !(t.query(.Button, label="上传文件") is Some(_)) { panic("assertion failed at drive_wbtest.mbt:257: expected true") }
-  if !(t.query(.Button, label="新建文件夹") is Some(_)) { panic("assertion failed at drive_wbtest.mbt:258: expected true") }
-  if !(t.query(.Button, label="更多操作") is Some(_)) { panic("assertion failed at drive_wbtest.mbt:259: expected true") }
+  for label in ["搜索", "上传文件", "更多操作"] {
+    if !(t.query(.Button, label=label) is Some(_)) { panic("\{label} in the bar") }
+  }
+  if t.query(.Button, label="新建文件夹") is Some(_) { panic("新建文件夹 not in the bar") }
+  t.click(.Button, label="更多操作")
+  sheet_rested(t, "sf-present")
+  if !(t.query(.MenuItem, label="新建文件夹") is Some(_)) { panic("新建文件夹 in the ⋯") }
+  if t.query(.MenuItem, label="上传文件") is Some(_) { panic("上传文件 in the bar, not again in the ⋯") }
 }
 
 ///|
