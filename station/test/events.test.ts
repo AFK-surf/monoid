@@ -3461,3 +3461,65 @@ test("baseline profileStamps track actually delivered frames: partial profilesPa
     await fullPatchStream.close();
   }
 });
+
+test("mixed profilePatch=1 and profilePatch=0 streams on the same device share one consistent baseline across bounce-back at t", async () => {
+  const time = testClock();
+  const targetT = 1_800_000_600_000;
+  await time.adjust(targetT - 300_000); // t - 5m
+  const { events } = setup(time.clock);
+  const state: any = {
+    counts: { running: 0 },
+    profiles: [
+      {
+        id: "p1",
+        runtime: "claude",
+        quota: { state: "ok", checkedAt: targetT - 300_000, windows: [{ label: "5 小时", usedPercent: 100, resetsAt: targetT - 410 }] },
+      },
+      {
+        id: "p2",
+        runtime: "claude",
+        quota: { state: "ok", checkedAt: targetT - 300_000, windows: [{ label: "5 小时", usedPercent: 20, resetsAt: targetT + 3_600_000 }] },
+      },
+    ],
+  };
+  events.follow({ overview: async () => structuredClone(state) });
+  // Same viewer AND same device ("d-shared") with both profilePatch=1 and profilePatch=0 open simultaneously.
+  const sameViewer = { ...viewer("a@x"), device: "d-shared" };
+  const s1 = reader((await events.open(sameViewer, "zh", false, [], [], null, false, [], false, null, true, { profilePatch: true })).body as AsyncIterable<Buffer>);
+  const s0 = reader((await events.open(sameViewer, "zh", false, [], [], null, false, [], false, null, true, { profilePatch: false })).body as AsyncIterable<Buffer>);
+  try {
+    events.overviewChanged();
+    await settle();
+    assert.equal(s1.got.filter((e) => e.event === "overview").length, 1);
+    assert.equal(s0.got.filter((e) => e.event === "overview").length, 1);
+
+    // At t - 2m: p1 -> t + 504, p2.usedPercent -> 45. Both streams receive full set.profiles with p1(t+504).
+    await time.adjust(180_000);
+    state.profiles[0].quota.windows[0].resetsAt = targetT + 504;
+    state.profiles[1].quota.windows[0].usedPercent = 45;
+    events.overviewChanged();
+    await settle();
+    const s1p1 = s1.got.filter((e) => e.event === "overview-patch");
+    const s0p1 = s0.got.filter((e) => e.event === "overview-patch");
+    assert.equal(s1p1.length, 1);
+    assert.equal(s0p1.length, 1);
+    assert.equal(s1p1[0]!.data.set.profiles[0].quota.windows[0].resetsAt, targetT + 504);
+    assert.equal(s0p1[0]!.data.set.profiles[0].quota.windows[0].resetsAt, targetT + 504);
+
+    // At t: provider bounces p1 back to t - 410. Both streams MUST receive the correction to t - 410!
+    await time.adjust(120_000);
+    assert.equal(time.clock.currentTimeMillisUnsafe(), targetT);
+    state.profiles[0].quota.windows[0].resetsAt = targetT - 410;
+    events.overviewChanged();
+    await settle();
+    const s1p2 = s1.got.filter((e) => e.event === "overview-patch");
+    const s0p2 = s0.got.filter((e) => e.event === "overview-patch");
+    assert.equal(s1p2.length, 2, "profilePatch=1 stream must receive bounce-back to t-410");
+    assert.equal(s0p2.length, 2, "profilePatch=0 stream must receive bounce-back to t-410");
+    assert.equal(s1p2[1]!.data.set.profiles[0].quota.windows[0].resetsAt, targetT - 410);
+    assert.equal(s0p2[1]!.data.set.profiles[0].quota.windows[0].resetsAt, targetT - 410);
+  } finally {
+    await s1.close();
+    await s0.close();
+  }
+});

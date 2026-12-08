@@ -388,13 +388,14 @@ fn MemberEvents::followed(self : MemberEvents) -> Bool { self.clients.length() >
 // device, language and role however many streams it has.
 fn MemberEvents::tell_member_overviews(self : MemberEvents, of : (host_mesh::Viewer) -> Option[String], now~ : Option[Int64] = None) -> Unit {
   let made : Map[String,Option[String]] = Map::new()
+  let key_has_non_profile_patch : Map[String, Bool] = Map::new()
   for token in self.clients.keys() {
     let c = self.clients[token]
     let key = overview_key(c.ask.viewer,c.lang)
     if !made.contains(key) { made.set(key,of(c.ask.viewer)) }
+    if !c.overview_patch || !c.profile_patch { key_has_non_profile_patch.set(key, true) }
   }
   let next_baseline : Map[String, String] = Map::new()
-  let baseline_is_partial : Map[String, Bool] = Map::new()
   for token in self.clients.keys() {
     let c = self.clients[token]
     let key = overview_key(c.ask.viewer,c.lang)
@@ -402,16 +403,12 @@ fn MemberEvents::tell_member_overviews(self : MemberEvents, of : (host_mesh::Vie
       Some(payload) => match self.told_overviews.get(key) {
         Some(before) if overviews_comparable_equal(before, payload, now=now) => ()
         Some(before) if c.overview_patch => {
-          match compute_overview_patch(before, payload, profile_patch=c.profile_patch, now=now) {
+          let allow_profile_patch = c.profile_patch && !key_has_non_profile_patch.get(key).unwrap_or(false)
+          match compute_overview_patch(before, payload, profile_patch=allow_profile_patch, now=now) {
             Some(patch_json) => {
               let frame = project_sse_piece(c.compat, "event: overview-patch\ndata: " + patch_json + "\n\n")
               let _ = c.ask.more(frame, false)
-              let applied = apply_overview_patch_json(before, patch_json).unwrap_or(payload)
-              let partial = applied != payload
-              if partial || !baseline_is_partial.get(key).unwrap_or(false) {
-                next_baseline.set(key, applied)
-                if partial { baseline_is_partial.set(key, true) }
-              }
+              next_baseline.set(key, apply_overview_patch_json(before, patch_json).unwrap_or(payload))
             }
             None => ()
           }
@@ -419,9 +416,7 @@ fn MemberEvents::tell_member_overviews(self : MemberEvents, of : (host_mesh::Vie
         _ => {
           let frame = project_sse_piece(c.compat, "event: overview\ndata: " + payload + "\n\n")
           let _ = c.ask.more(frame, false)
-          if !baseline_is_partial.get(key).unwrap_or(false) {
-            next_baseline.set(key, payload)
-          }
+          next_baseline.set(key, payload)
         }
       }
       None => ()

@@ -702,5 +702,38 @@ test "parity(profilePatch): checkedAt-only changes suppressed, profilePatch=1 se
     Ok(Some(_)) => panic("full stream must emit 0 frames at t")
     _ => ()
   }
+
+  // 7) Mixed profilePatch=1 and profilePatch=0 streams on the SAME viewer/device key share full set.profiles and both
+  //    receive the bounce-back correction when p1 reverts to t-410 at t.
+  let inbox_mix = host_mesh::PlaneInbox::new()
+  let ev_mix = open_member_events("", db, None)
+  let ask_mix1 = host_mesh::MemberAsk::new(viewer, "GET", "/events?noping=1&overviewPatch=1&profilePatch=1", "{}", "", 31L, inbox_mix)
+  let ask_mix0 = host_mesh::MemberAsk::new(viewer, "GET", "/events?noping=1&overviewPatch=1", "{}", "", 32L, inbox_mix)
+  ev_mix.open(ask_mix1, fn(_v : host_mesh::Viewer) -> Option[String] { None })
+  ev_mix.open(ask_mix0, fn(_v : host_mesh::Viewer) -> Option[String] { None })
+  let _ = inbox_mix.input.try_recv()
+  let _ = inbox_mix.input.try_recv()
+
+  ev_mix.tell_member_overviews(fn(_v : host_mesh::Viewer) -> Option[String] { Some(m_base) }, now=Some(1800000300000L))
+  let _ = inbox_mix.input.try_recv()
+  let _ = inbox_mix.input.try_recv()
+
+  // At t-2m: both streams get full set.profiles with p1(t+504).
+  ev_mix.tell_member_overviews(fn(_v : host_mesh::Viewer) -> Option[String] { Some(m_p2_and_jitter) }, now=Some(1800000480000L))
+  for _ in 0..<2 {
+    match inbox_mix.input.try_recv() {
+      Ok(Some(More(_, text, _))) => debug_assert(text.contains("\"profiles\"") && text.contains("1800000600504"), "mixed key sends full set.profiles at t-2m: " + text)
+      _ => panic("expected mixed stream frame at t-2m")
+    }
+  }
+  // At t: p1 bounces back to t-410 -> BOTH streams receive the correction to 1800000599590.
+  let m_bounce_back = m_p2_and_jitter.replace("1800000600504", "1800000599590")
+  ev_mix.tell_member_overviews(fn(_v : host_mesh::Viewer) -> Option[String] { Some(m_bounce_back) }, now=Some(1800000600000L))
+  for _ in 0..<2 {
+    match inbox_mix.input.try_recv() {
+      Ok(Some(More(_, text, _))) => debug_assert(text.contains("1800000599590"), "mixed key delivers bounce-back t-410 to both streams: " + text)
+      _ => panic("expected bounce-back correction frame for both mixed streams at t")
+    }
+  }
   db.close()
 }

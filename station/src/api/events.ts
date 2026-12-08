@@ -1916,7 +1916,10 @@ export class Events {
           for (const c of clients) fullClients.push(c);
         }
       };
-      queuePatch(profilePatchClients, true);
+      // Keep one consistent per-device profile baseline: only use partial `profilesPatch` when every stream on this
+      // device receives it (mixed `profilePatch=1` + legacy/full streams on one device share full `set.profiles`).
+      const allowDeviceProfilePatch = plainPatchClients.length === 0 && fullClients.length === 0;
+      queuePatch(profilePatchClients, allowDeviceProfilePatch);
       queuePatch(plainPatchClients, false);
       if (devicePatched) patched++;
       if (fullClients.length > 0) {
