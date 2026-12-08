@@ -254,7 +254,7 @@ for platform in $platforms; do
       # app's builds made AFK's team, not one certificate) and it keeps that app's data, sign-in and sealed keys where
       # they were (client/hermes-host/apple_core.mm). Built by pion/app/scripts/beta.sh mac (the core's shell
       # prebuilt). Its zip is named as the
-      # Electron app's were (the site's download, /releases/latest/mac, and release-prune.ts go by the yml's), on two
+      # Electron app's were (the site's download, /releases/latest/mac, prefers mac/(beta/)latest.json's dmg when present and falls back to file; release-prune.ts keeps both zip and dmg), on two
       # feeds (scripts/mac-feeds.sh): mbui's own updater's (mac/latest.json, mac/beta/latest.json, an AppRelease: what
       # the core's app.update reads) and electron-updater's (stillfail(-beta)-mac.yml), which moves an installed
       # Electron app over.
@@ -295,10 +295,25 @@ for platform in $platforms; do
       fi
       put "$app_zip" "desktop/$zip" application/zip
       [ ! -f "$app_zip.sig" ] || put "$app_zip.sig" "desktop/$zip.sig" application/json
+      app_dmg="$out/mbui/mac/app-$variant.dmg"
+      dmg=""
+      if [ -f "$app_dmg" ]; then
+        hdiutil verify "$app_dmg" >/dev/null || { echo "release.sh: $app_dmg failed hdiutil verify: not released" >&2; exit 1; }
+        codesign --verify --verbose=2 "$app_dmg" || { echo "release.sh: $app_dmg does not verify (codesign): not released" >&2; exit 1; }
+        dmg_signed=$(codesign -dvv "$app_dmg" 2>&1)
+        dmg_team=$(printf '%s\n' "$dmg_signed" | sed -n 's/^TeamIdentifier=//p')
+        [ "$dmg_team" = D9AAN3VJK8 ] || [ -n "${UNSIGNED:-}" ] || { echo "release.sh: $app_dmg is signed by ${dmg_team:-no team}, not still.fail's (D9AAN3VJK8): not released" >&2; exit 1; }
+        if [ -z "${UNSIGNED:-}" ] && xcrun stapler validate "$app_dmg" >/dev/null 2>&1; then
+          spctl --assess --type open --context context:primary-signature -vv "$app_dmg" || { echo "release.sh: $app_dmg failed Gatekeeper assessment: not released" >&2; exit 1; }
+        fi
+        dmg="$product${beta:+-beta}-0.1.$build-arm64-mac.dmg"
+        put "$app_dmg" "desktop/$dmg" application/x-apple-diskimage
+      fi
       if [ -z "${RELEASE_DIR:-}" ]; then
         sh "$root/scripts/release-put.sh" --clean-uploaded "desktop/$zip" "$root/pion/app/out/mac/$product${beta:+-beta}-$build-arm64-mac.zip"
+        [ -z "$dmg" ] || sh "$root/scripts/release-put.sh" --clean-uploaded "desktop/$dmg" "$root/pion/app/out/mac/$product${beta:+-beta}-$build-arm64-mac.dmg"
       fi
-      sh "$root/scripts/mac-feeds.sh" "$app_zip" "$zip" "$build" "$out/mac-latest.json" "$out/mac.yml" "$app_zip.sig"
+      sh "$root/scripts/mac-feeds.sh" "$app_zip" "$zip" "$build" "$out/mac-latest.json" "$out/mac.yml" "$app_zip.sig" "$dmg"
       put_feed "$out/mac-latest.json" "mac/${beta:+beta/}latest.json" application/json "desktop/$zip=$app_zip"
       # (electron-updater's, which moves an installed Electron app over: still.fail's alone had one)
       [ "$product" != stillfail ] || put "$out/mac.yml" "desktop/stillfail${beta:+-beta}-mac.yml" "text/yaml; charset=utf-8"
