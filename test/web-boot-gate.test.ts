@@ -338,19 +338,28 @@ test("revisits and the share popup are told as core.ts tells them", () => {
   assert.equal(isSharePopup("/o/x", "?popup=1"), false);
 });
 
-test("the handoff page's words, in every language: there, filled, and never naming an app by device", () => {
+test("the handoff page's words, in every language and for every link target: there, filled, distinct, and never naming an app by device", () => {
+  const targets = ["link", "chat", "invite", "service", "screen", "terminal", "profiles", "adb", "login"] as const;
   for (const lang of ["zh", "zh-TW", "en", "ja", "ko"] as Lang[]) {
-    for (const state of [{ kind: "offer" }, { kind: "opened", signedOut: false }, { kind: "opened", signedOut: true }] as const) {
-      const w = handoffWords(state, lang, "monoid");
-      for (const said of Object.values(w)) {
-        if (said === null) continue;
-        assert.ok(said.trim().length > 0, `${lang} ${state.kind}`);
-        assert.doesNotMatch(said, /web-boot\.|\{\w+\}/, `${lang} ${state.kind}`);
-        assert.doesNotMatch(said, /电脑版|手机版|桌面端|移动端|触屏设备/, `${lang} ${state.kind}`);
+    const offerTitles = new Set<string>();
+    const openedTitles = new Set<string>();
+    for (const target of targets) {
+      for (const state of [{ kind: "offer", target }, { kind: "opened", signedOut: false, target }, { kind: "opened", signedOut: true, target }] as const) {
+        const w = handoffWords(state, lang, "monoid");
+        for (const said of Object.values(w)) {
+          if (said === null) continue;
+          assert.ok(said.trim().length > 0, `${lang} ${state.kind} ${target}`);
+          assert.doesNotMatch(said, /web-boot\.|\{\w+\}/, `${lang} ${state.kind} ${target}`);
+          assert.doesNotMatch(said, /电脑版|手机版|桌面端|移动端|触屏设备/, `${lang} ${state.kind} ${target}`);
+        }
+        assert.ok(w.title.includes("monoid"), `${lang} ${state.kind} ${target}`);
+        assert.equal(w.quiet === null, state.kind === "offer");
+        if (state.kind === "offer") offerTitles.add(w.title);
+        else openedTitles.add(w.title);
       }
-      assert.ok(w.title.includes("monoid"), `${lang} ${state.kind}`);
-      assert.equal(w.quiet === null, state.kind === "offer");
     }
+    assert.equal(offerTitles.size, targets.length, `${lang} distinct offer titles`);
+    assert.equal(openedTitles.size, targets.length, `${lang} distinct opened titles`);
     assert.notEqual(handoffWords({ kind: "opened", signedOut: true }, lang, "x").secondary, handoffWords({ kind: "opened", signedOut: false }, lang, "x").secondary);
   }
 });

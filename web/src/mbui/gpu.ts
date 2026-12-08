@@ -8,6 +8,7 @@
 // app's words are not there yet, and the page loads no web/src/i18n.ts.
 // Kept free of the DOM's globals so test/mbui-gpu.test.ts runs it in Node.
 import { STILLFAIL } from "../../../client/i18n/brand.ts";
+import type { HandoffTarget } from "./link-handoff.ts";
 import zhBoot from "../../../client/i18n/catalog/zh/web-boot.json" with { type: "json" };
 import zhTwBoot from "../../../client/i18n/catalog/zh-TW/web-boot.json" with { type: "json" };
 import enBoot from "../../../client/i18n/catalog/en/web-boot.json" with { type: "json" };
@@ -176,18 +177,20 @@ export function guideFor(b: Browser, lang: Lang | boolean, product: string = STI
 /** How the handoff page stands (handoff-page.ts): the link handed to the desktop app, or offered there. */
 export type HandoffState =
   /** `signedOut`: nobody is signed in here, known already (going on in the browser is signing in). */
-  | { readonly kind: "opened"; readonly signedOut: boolean }
-  | { readonly kind: "offer" };
+  | { readonly kind: "opened"; readonly signedOut: boolean; readonly target?: HandoffTarget }
+  | { readonly kind: "offer"; readonly target?: HandoffTarget };
 
 /** The words of a state, in `lang`, naming `product`: what the page and its buttons say (test/web-boot-gate.test.ts
  *  holds every language to them). */
 export function handoffWords(state: HandoffState, lang: Lang, product: string) {
   const say = (key: string) => bootText(lang, `web-boot.handoff.${key}`, { product });
+  const target = state.target ?? "link";
+  const suffix = target === "link" ? "" : `.${target}`;
   if (state.kind === "offer") {
-    return { title: say("offer.title"), lead: say("offer.lead"), primary: say("open"), secondary: say("signIn"), quiet: null };
+    return { title: say(`offer.title${suffix}`), lead: say("offer.lead"), primary: say("open"), secondary: say("signIn"), quiet: null };
   }
   return {
-    title: say("opened.title"),
+    title: say(`opened.title${suffix}`),
     lead: say("opened.lead"),
     primary: say("openAgain"),
     secondary: say(state.signedOut ? "signIn" : "continue"),

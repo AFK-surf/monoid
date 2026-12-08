@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { appScheme, isAppLinkPath, planLinkHandoff } from "../web/src/mbui/link-handoff.ts";
+import { appScheme, handoffTarget, isAppLinkPath, planLinkHandoff } from "../web/src/mbui/link-handoff.ts";
 
 const DESKTOP_UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/130.0.0.0 Safari/537.36";
 
@@ -254,4 +254,31 @@ test("root pages, popstate, mobile, and webdriver never launch desktop app", () 
   });
   assert.equal(webdriver.desktopUrl, null);
   assert.equal(webdriver.offerUrl, null);
+});
+
+test("handoffTarget classifies each app link path and query, falling back to link", () => {
+  assert.equal(handoffTarget("/invite"), "invite");
+  assert.equal(handoffTarget("/invite/"), "invite");
+  assert.equal(handoffTarget("/o/ws1/st1/s-c1"), "chat");
+  assert.equal(handoffTarget("/o/ws1/st1/s-c1", "?message=42"), "chat");
+  assert.equal(handoffTarget("/o/ws1/st1/s-c1", "?service=j-web"), "service");
+  assert.equal(handoffTarget("/o/ws1/st1/profile:p1"), "profiles");
+  assert.equal(handoffTarget("/o/ws1/st1/profile%3Ap1"), "profiles");
+  assert.equal(handoffTarget("/o/ws1/st1/billed:p1"), "profiles");
+  assert.equal(handoffTarget("/w/ws1/s/st1/chats/c-1"), "chat");
+  assert.equal(handoffTarget("/w/ws1/s/st1/chats/c-1", "?service=j-web"), "service");
+  assert.equal(handoffTarget("/w/ws1/s/st1/services/j-web"), "service");
+  assert.equal(handoffTarget("/w/ws1/s/st1/services"), "service");
+  assert.equal(handoffTarget("/w/ws1/chats", "?service=j-web"), "service");
+  assert.equal(handoffTarget("/w/ws1/s/st1/screen/desktop"), "screen");
+  assert.equal(handoffTarget("/w/ws1/s/st1/screen/desktop/"), "screen");
+  assert.equal(handoffTarget("/w/ws1/s/st1/terminal/term-1"), "terminal");
+  assert.equal(handoffTarget("/w/ws1/s/st1/profiles"), "profiles");
+  assert.equal(handoffTarget("/w/ws1/s/st1/adb"), "adb");
+  assert.equal(handoffTarget("/w/ws1/s/st1/adb/"), "adb");
+  assert.equal(handoffTarget("/w/ws1/s/st1/login/req-1"), "login");
+  assert.equal(handoffTarget("/w/ws1"), "link");
+  assert.equal(handoffTarget("/w/ws1/s/st1"), "link");
+  assert.equal(handoffTarget("/o/ws1"), "link");
+  assert.equal(handoffTarget("/o/ws1/st1/%E0%A4%A"), "chat");
 });

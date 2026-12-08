@@ -8,7 +8,7 @@ import { probeAuth } from "./auth-probe.ts";
 import { bootFailed, bootGone, bootHide, bootShow, bootWaits } from "./boot.ts";
 import { type BootAction, type BootPorts, decideBootAction, forgetDesktop, stayedRoute, stayInWeb, webStep, type Where } from "./boot-gate.ts";
 import { hasWebgl2 } from "./gpu.ts";
-import { LINK_OPENS_APP, LINK_OPENS_KEY } from "./link-handoff.ts";
+import { handoffTarget, LINK_OPENS_APP, LINK_OPENS_KEY } from "./link-handoff.ts";
 
 const stored = (get: () => Storage): Storage | null => {
   try {
@@ -91,7 +91,7 @@ function onInBrowser(page: HandoffPage, where: Where, routeKey: string, forget: 
 
 /** The link handed to the desktop app: said in the page, which can hand it again or go on in the browser. */
 function opened(page: HandoffPage, desktopUrl: string, where: Where, routeKey: string, signedOut: boolean): void {
-  page.showHandoff({ kind: "opened", signedOut }, {
+  page.showHandoff({ kind: "opened", signedOut, target: handoffTarget(where.pathname, where.search) }, {
     open: () => location.assign(desktopUrl),
     web: () => onInBrowser(page, where, routeKey, false),
     stay: () => onInBrowser(page, where, routeKey, true),
@@ -120,7 +120,7 @@ function act(action: BootAction): void {
       );
     case "offer-signed-out":
       return handoff((page) => {
-        page.showHandoff({ kind: "offer" }, {
+        page.showHandoff({ kind: "offer", target: handoffTarget(action.where.pathname, action.where.search) }, {
           open: () => {
             // (the offer taken, as the app's own is: later links go to the desktop app at once)
             try {
