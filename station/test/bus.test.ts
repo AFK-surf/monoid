@@ -49,3 +49,38 @@ test("a transport gone is let go: requests wait for the next, and only its own r
   b.detach(second);
   await assert.rejects(b.ask("st", { method: "describe" }), /not ready/);
 });
+
+test("closing the bus on shutdown wakes parked requests and rejects subsequent ones without waiting waitMs", async () => {
+  let sleeps = 0;
+  // Never-resolving sleep proves close() itself wakes parked waiters and leaves zero real timers behind.
+  const b = new PeerBus({ waitMs: 5_000, sleep: () => { sleeps++; return new Promise<void>(() => {}); } });
+  const first = async () => "first";
+  b.attach(first);
+  b.detach(first);
+  let attachedAgain = false;
+  b.whenAttached(() => (attachedAgain = true));
+
+  const parked = b.ask("st", { method: "describe" });
+  const parkedSelf = b.askItself("st", { method: "describe" });
+  assert.equal(sleeps, 2, "parked requests entered wait while detached");
+  b.close();
+
+  await assert.rejects(parked, /station stopping/);
+  await assert.rejects(parkedSelf, /station stopping/);
+  assert.equal(b.isAttached(), false);
+  assert.equal(attachedAgain, false);
+
+  // Subsequent asks reject immediately without entering sleep at all.
+  await assert.rejects(b.ask("st", { method: "describe" }), /station stopping/);
+  await assert.rejects(b.askItself("st", { method: "describe" }), /station stopping/);
+  assert.equal(sleeps, 2, "post-close requests never entered sleep");
+
+  // Late attach/detach/whenAttached after close cannot re-open the bus or re-arm a pending wait.
+  b.attach(first);
+  assert.equal(b.isAttached(), false);
+  b.detach(first);
+  b.whenAttached(() => (attachedAgain = true));
+  assert.equal(attachedAgain, false);
+  await assert.rejects(b.ask("st", { method: "describe" }), /station stopping/);
+  assert.equal(sleeps, 2, "detach after close never re-armed waitMs");
+});

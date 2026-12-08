@@ -67,10 +67,10 @@ class Mesh {
   /// Every request, in the order asked: to which station, and what.
   readonly log: { to: string; what: string }[] = [];
 
-  add(id: string, workspaces: string[], made?: { data: string; store: Store }): Node {
+  add(id: string, workspaces: string[], made?: { data: string; store: Store }, busOpts?: { sleep?: (ms: number) => Promise<void> }): Node {
     const data = made?.data ?? dataDir(id.slice(0, 4));
     const store = made?.store ?? Store.open(join(data, "stillfail.db"), join(data, "archive"));
-    const bus = new PeerBus({ sleep: async () => {} });
+    const bus = new PeerBus({ sleep: busOpts?.sleep ?? (async () => {}) });
     const fibers = new Fibers("copies", this.clock);
     const node = { id, data, store, up: true, workspaces, bus } as Node;
     bus.attach(async (to, ws, request) => {
@@ -1831,4 +1831,75 @@ test("levelNewest with a known holding (as an S3 target or keeper after a whole 
   assert.equal(knowns[1], first.known, "the same holding, carried on with what was sent");
   assert.equal(w.counts.held, 1, "never asked again");
   assert.deepEqual(Object.fromEntries(w.counts.batch), { [b0]: 1, [b1]: 1, [b2f]: 1 });
+});
+
+test("PeerBus.close() before Copies.close() during an active displaced-keeper handover finishes immediately without sleeping waitMs", async () => {
+  const mesh = new Mesh();
+  const A = id("a");
+  const others = ["b", "c", "d"].map(id);
+  mesh.rosters.set(HOME, [A, ...others]);
+  const [first, second] = keepers(HOME, A, [A, ...others]);
+  const third = others.find((s) => s !== first && s !== second)!;
+  let sleeps = 0;
+  mesh.add(A, [HOME], station());
+  for (const s of others) {
+    mesh.add(s, [HOME], undefined, s === third ? { sleep: () => { sleeps++; return new Promise<void>(() => {}); } } : undefined);
+  }
+  const firstNode = mesh.nodes.get(first!)!;
+  const secondNode = mesh.nodes.get(second!)!;
+  const thirdNode = mesh.nodes.get(third)!;
+
+  // Start with first offline so A overflows to third.
+  firstNode.up = false;
+  for (const n of mesh.nodes.values()) if (n.up) await n.copies.start();
+  await mesh.settle();
+  assert.deepEqual(holders(mesh, HOME, A).sort(), [second!, third].sort());
+
+  // Advance past HANDOVER_QUIET_MS so third is eligible to hand over once first returns.
+  await mesh.clock.move(HANDOVER_QUIET_MS + 5_000);
+  await mesh.settle();
+
+  // Pause third's handover on its first replica.held to first, let it SUCCEED (returning empty held so first
+  // lacks all batches/files) after MeshLive closes PeerBus, and count any subsequent RPCs to first or second.
+  const firstReached = deferred<void>();
+  const firstResume = deferred<void>();
+  let askedFirstTotal = 0;
+  let askedSecondAfterClose = 0;
+  let closing = false;
+  const origFirstHandle = firstNode.bus.handle.bind(firstNode.bus);
+  let paused = false;
+  firstNode.bus.handle = async (ws, peer, req) => {
+    if (peer === third && req?.origin === A) {
+      askedFirstTotal++;
+      if (!paused && req?.method === "replica.held") {
+        paused = true;
+        firstReached.resolve();
+        await firstResume.promise;
+        return { gens: [], files: [] };
+      }
+    }
+    return origFirstHandle(ws, peer, req);
+  };
+  const origSecondHandle = secondNode.bus.handle.bind(secondNode.bus);
+  secondNode.bus.handle = async (ws, peer, req) => {
+    if (closing && peer === third && req?.origin === A) askedSecondAfterClose++;
+    return origSecondHandle(ws, peer, req);
+  };
+
+  firstNode.up = true;
+  const startFirst = firstNode.copies.start();
+  await firstReached.promise;
+
+  // Simulate station teardown order: Layer 1 (MeshLive) closes PeerBus before Layer 2 (CopiesLive) closes Copies.
+  closing = true;
+  thirdNode.bus.close();
+  const closed = thirdNode.copies.close();
+  firstResume.resolve();
+  await closed;
+  await startFirst;
+
+  assert.equal(sleeps, 0, "PeerBus.close() must reject follow-up asks immediately without entering waitMs");
+  assert.equal(askedFirstTotal, 1, "no replica.put sent after PeerBus.close()");
+  assert.equal(askedSecondAfterClose, 0, "no follow-up asks reached remaining peers after PeerBus.close()");
+  assert.ok(existsSync(join(keptDir(thirdNode.data), HOME, A)), "local kept copy preserved when stopped mid-handover");
 });
