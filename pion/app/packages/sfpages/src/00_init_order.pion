@@ -17627,9 +17627,11 @@ let su_name : ui::TextStyle = sw_name.then(ui::text_style(w=.Cut))
 // origin: station_updates.mbt:364:1:34:34
 let su_version : ui::TextStyle = sw_note
 
-let su_version_beside : ui::TextStyle = su_version.then(ui::text_style(w=.Hug))
+let su_version_hug : ui::TextStyle = su_version.then(ui::text_style(w=.Hug))
 
-let su_auto_off : ui::TextStyle = sw_check_words.then(ui::text_style(color=.Muted))
+fn su_first_line() -> ui::Style {
+  css_kept(1625, "row gap=S2_5 align=ACenter")
+}
 
 // origin: station_updates.mbt:369:1:38:38
 let su_failed_line : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, color=.Danger, dark=ui::text_patch(color=.Over(.Danger, .A(.Fg, .O25))), w=ui::Len::Full)

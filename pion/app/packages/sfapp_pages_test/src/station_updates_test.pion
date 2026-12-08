@@ -434,7 +434,7 @@ fn su_held_source(calls : Array[sfapptest::Made], items? : (Array[codec::Json]) 
 }
 
 ///|
-test "开启自动更新 on a row turns that station's auto-update on alone, holds its 更新 and itself while asked, and says why it failed" {
+test "自动更新 before a row's 更新 turns that station's auto-update on alone, holds its 更新 and itself while asked, and says why it failed" {
   for win in [(1280.0, 800.0, 0), (390.0, 844.0, 2)] {
     let (w, h, platform) = win
     let at = "\{dmath::format_double_shortest(w)}"
@@ -445,29 +445,23 @@ test "开启自动更新 on a row turns that station's auto-update on alone, hol
     let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=w, h=h, platform=platform, loc="src/sfapp_pages_test/station_updates_test.pion:470:13@stillfail")
     t.run_for(ui::move_most_ms)
     // (one a station that can, but not while it updates: Willow offered, Cedar failed; Maple under way none)
-    let autos = t.all(.Button, label="开启自动更新")
-    if !(autos.length() == 2) { panic("\{at}: 开启自动更新 \{autos.length()}: \{t.semantics_dump()}") }
-    if !(collections::arr_iter(autos).all(fn(b) { !b.disabled })) { panic("\{at}: 开启自动更新 enabled") }
-    // (on the version's line, after it: the same line's middle, to its right)
-    let (_, wy, _, wh) = su_row_title(t, "Willow", at)
-    let versions = collections::arr_filter(t.words_said(), fn(x) { x.0 == "0.1.4765 → 0.1.4800" && x.5 > 0.5 })
-    collections::arr_sort_by(versions, fn(a, b) { a.2.compare(b.2) })
-    let (_, vx, vy, vw, vh, _) = versions[0]
-    if !(vy >= wy + wh - 1.0) { panic("\{at}: version under Willow's name") }
-    let first = collections::arr_iter(autos).find_first(fn(b) { let (_, by, _, bh) = b.rect; (by + bh / 2.0 - (vy + vh / 2.0)).abs() < 3.0 })
-    match first {
-      Some(b) => { let (bx, _, _, _) = b.rect; if !(bx >= vx + vw) { panic("\{at}: 开启自动更新 after the version: x=\{dmath::format_double_shortest(bx)} version ends \{dmath::format_double_shortest(vx + vw)}") } }
-      None => panic("\{at}: no 开启自动更新 on Willow's version line")
-    }
-    let (bx, by, bw, bh) = collections::opt_unwrap(first).rect
+    let autos = t.all(.Button, label="自动更新")
+    if !(autos.length() == 2) { panic("\{at}: 自动更新 \{autos.length()}: \{t.semantics_dump()}") }
+    if !(collections::arr_iter(autos).all(fn(b) { !b.disabled })) { panic("\{at}: 自动更新 enabled") }
+    // (on its first line before 更新)
+    let first = su_row_button(t, "Willow", "自动更新", at)
+    let (ax, _, aw, _) = first.rect
+    let (ux, _, _, _) = su_row_button(t, "Willow", "更新", at).rect
+    if !(ax + aw <= ux) { panic("\{at}: 自动更新 before 更新") }
+    let (bx, by, bw, bh) = first.rect
     t.tap(bx + bw / 2.0, by + bh / 2.0)
     t.frame()
     let asked = collections::arr_filter(calls, fn(c) { c.name == "software.auto" })
     if !(asked.length() == 1) { panic("\{at}: software.auto \{asked.length()}") }
     if !(settings::text(Some(asked[0].params), "station") == "ws1/st1") { panic("\{at}: station \{asked[0].params.stringify()}") }
     if !(settings::field(Some(asked[0].params), "on") is Some(codec::Json::True)) { panic("\{at}: on \{asked[0].params.stringify()}") }
-    // (while asked: that row's 开启自动更新 and 更新 held, the others' not; a ring beside it)
-    if !(collections::arr_filter(t.all(.Button, label="开启自动更新"), fn(b) { !b.disabled }).length() == 1) { panic("\{at}: one row held") }
+    // (while asked: that row's 更新 held, the others' not)
+    if !(!su_row_button(t, "Cedar", "自动更新", at).disabled) { panic("\{at}: another row's 自动更新 not held") }
     if !(su_row_button(t, "Willow", "更新", at).disabled) { panic("\{at}: its 更新 held while auto is asked") }
     if !(!collections::opt_unwrap(t.query(.Button, label="重试")).disabled) { panic("\{at}: another row's 重试 not held") }
     // (refused: said under its row, both pressable again)
@@ -533,7 +527,7 @@ test "全部开启自动更新 is not offered where none listed can be turned on
   t.run_for(ui::move_most_ms)
   if !(t.query(.Button, label="全部更新") is Some(_)) { panic(t.semantics_dump()) }
   if !(t.query(.Button, label="全部开启自动更新") is Option::None) { panic("none to turn on: none offered") }
-  if !(t.query(.Button, label="开启自动更新") is Option::None) { panic("no row offers it") }
+  if !(t.query(.Button, label="自动更新") is Option::None) { panic("no row offers it") }
 }
 
 ///|
@@ -547,7 +541,7 @@ fn su_row_button(t : ui::Tester, name : String, label : String, at : String) -> 
 }
 
 ///|
-test "全部更新 waits for a station's 开启自动更新 still asked before restarting the client, across closing and opening the dialog again" {
+test "全部更新 waits for a station's 自动更新 still asked before restarting the client, across closing and opening the dialog again" {
   sfapp::new_run()
   let calls : Array[sfapptest::Made] = []
   let src = su_held_source(calls)
@@ -556,11 +550,8 @@ test "全部更新 waits for a station's 开启自动更新 still asked before r
   t.frame()
   t.tells_update("{\"phase\":\"ready\",\"percent\":-1,\"error\":\"\",\"file\":\"stillfail-beta-0.1.5640.apk\",\"away\":false}")
   t.run_for(ui::move_most_ms)
-  // (Willow's 开启自动更新 asked and held)
-  let (_, wy, _, wh) = su_row_title(t, "Willow", "auto-barrier")
-  let willow_auto = collections::arr_iter(t.all(.Button, label="开启自动更新")).find_first(fn(b) { let (_, by, _, bh) = b.rect; by > wy + wh / 2.0 && by < wy + wh * 2.5 })
-  if !(willow_auto is Some(_)) { panic("no 开启自动更新 under Willow: " + t.semantics_dump()) }
-  let (bx, by, bw, bh) = collections::opt_unwrap(willow_auto).rect
+  // (Willow's 自动更新 asked and held)
+  let (bx, by, bw, bh) = su_row_button(t, "Willow", "自动更新", "auto-barrier").rect
   t.tap(bx + bw / 2.0, by + bh / 2.0)
   t.frame()
   let autos = collections::arr_filter(calls, fn(c) { c.name == "software.auto" })
