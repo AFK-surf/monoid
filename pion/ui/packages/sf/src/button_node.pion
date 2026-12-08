@@ -192,11 +192,12 @@ fn button_by(parent : view::View, label : () -> String, press : (view::View) -> 
     .row(.Is(true), loc="src/controls/button_node.pion@ui")
     .min_height(.Is(Some(height)), loc="src/controls/button_node.pion@ui")
     .lines_up(.Is(Some(.Middle)), loc="src/controls/button_node.pion@ui")
-    .radius(.By(fn() { if comma_look() { comma_control_corner } else { height / 2.0 } }), loc="src/controls/button_node.pion@ui")
+    .radius(.Is(if comma_look_set.untracked() { comma_control_corner } else { height / 2.0 }), loc="src/controls/button_node.pion@ui")
     .alpha(.By(fn() { seen.shown(v) }), loc="src/controls/button_node.pion@ui")
     |> ignore
-    if !on_night && !glass_pill {
-      // (Comma's look: a raised button's hairline and its xs shadow; none on a ghost)
+    if !on_night && !glass_pill && comma_look_set.untracked() {
+      // (Comma's look, as the button is made: a raised button's hairline and its xs shadow; none on a ghost. Nothing
+      // is bound in still.fail's own look)
       v
       .edge(.By(fn() { if comma_look() && looks().1 != 0L { (1.0, looks().1) } else { (0.0, 0L) } }), loc="src/controls/button_node.pion@ui")
       .shadow(.By(fn() { if comma_look() && looks().1 != 0L && live() { comma_shadow_xs() } else { (0.0, 0.0, 0L) } }), loc="src/controls/button_node.pion@ui")
