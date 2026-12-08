@@ -2452,3 +2452,137 @@ test("same-account authBoundary on unnegotiated sibling workspace retires accoun
   assert.equal(denied.failure.code, "hub_down");
   assert.equal(adminCalls, 0, "stale pre-downgrade handshake must never send admin RPC during Cloud 503");
 });
+
+test("secondary account role change on non-routed shared workspace via Cloud /v1/events invalidates B's Hub grant/link while keeping A online", async (t) => {
+  const host = new FakeHost();
+  const exp = Math.floor(host.nowMs() / 1000) + 3600;
+  host.store(STORAGE_KEY, [
+    storedAccount("acc-a", "a@example.com", "", "tok-a", "ref-a", exp),
+    storedAccount("acc-b", "b@example.com", "", "tok-b", "ref-b", exp),
+  ]);
+  host.onFetch((req) => {
+    const auth = req.headers.find(([k]) => k.toLowerCase() === "authorization")?.[1];
+    if (req.url.endsWith("/v1/me")) {
+      if (auth === "Bearer tok-a") {
+        return jsonResponse(200, {
+          hub_url: URL,
+          workspaces: [
+            { id: "ws-a", name: "A", role: "owner" },
+            { id: "ws-shared", name: "Shared", role: "owner" },
+          ],
+          invitations: [],
+        });
+      }
+      if (auth === "Bearer tok-b") {
+        return jsonResponse(200, {
+          hub_url: URL,
+          workspaces: [
+            { id: "ws-shared", name: "Shared", role: "member" },
+            { id: "ws-b", name: "B", role: "owner" },
+          ],
+          invitations: [],
+        });
+      }
+    }
+    if (req.url.endsWith("/v1/workspaces/ws-shared")) {
+      return jsonResponse(200, { id: "ws-shared", name: "Shared", role: "owner", stations: [], members: [], rev: 1 });
+    }
+    return jsonResponse(200, { stations: [] });
+  });
+
+  const core = await Core.create(host, { clock: host.time.clock });
+  t.after(() => core.close());
+  await host.time.pass(200, 10);
+
+  const runner = new Runner();
+  let cloudOnline = true;
+  let fetchesA = 0;
+  let fetchesB = 0;
+  let adminCallsB = 0;
+  const hubHost = {
+    nowMs: () => host.nowMs(),
+    monotonicMs: () => 0,
+    websocketDuplex: () => Effect.gen(function* () {
+      const inbox = yield* Queue.unbounded<WsFrame | null>();
+      const say = (frame: object) => { Queue.offerUnsafe(inbox, JSON.stringify(frame)); };
+      let acct = "";
+      say({ type: "challenge", nonce: "n-sec" });
+      return {
+        take: Queue.take(inbox),
+        send: (raw: WsFrame) => Effect.sync(() => {
+          if (typeof raw !== "string") return;
+          const frame = JSON.parse(raw);
+          if (frame.type === "hello") {
+            acct = frame.account ?? "";
+            say({ type: "welcome", caps: ["streams-v1", "connectors"] });
+          } else if (frame.type === "client.stations") {
+            say({ type: "client.stations.ok", id: frame.id, workspace: frame.workspace, stations: [] });
+          } else if (frame.type === "connect.list") {
+            say({ type: "connect.list.ok", id: frame.id, connects: [{ connectId: "c1", kind: "slack" }] });
+          } else if (frame.type === "connect.delete") {
+            if (acct === "acc-b") adminCallsB++;
+            say({ type: "connect.delete.ok", id: frame.id });
+          }
+        }),
+      };
+    }),
+    storageGet: () => Effect.succeed(null),
+    storageSet: () => Effect.void,
+    randomBytes: (out: Uint8Array) => out.fill(31),
+  } as unknown as Host;
+
+  const makeJwt = (acct: string, workspaces: readonly string[]) => {
+    const b64 = (v: unknown) => Buffer.from(JSON.stringify(v)).toString("base64url");
+    return `${b64({ alg: "ML-DSA-87" })}.${b64({
+      role: "client", account: acct, workspaces, admin_workspaces: workspaces, readOnly: false, exp,
+    })}.sig`;
+  };
+
+  const viaIroh: StationWire = { request: () => Effect.succeed({ status: 204, headers: [], body: { take: Effect.succeed(null) }, via: "iroh" }) };
+  const wire = new HubStationWire(viaIroh, {
+    host: hubHost,
+    runner,
+    pqKey: makeClientHubPqKey(new Uint8Array(32).fill(31)),
+    hubFor: (ws) => core.inner.cloudSync.workspaceHub(ws),
+    workspacesForUrl: (u, account) => core.inner.cloudSync.workspacesForHubUrl(u, account),
+    fetchHubToken: (_ws, _pk, account) => {
+      if (account === "acc-a") fetchesA++;
+      if (account === "acc-b") fetchesB++;
+      if (!cloudOnline) return Effect.fail(new CoreError("offline", "temporary 503", 503));
+      const ws = account === "acc-a" ? ["ws-a", "ws-shared"] : ["ws-shared", "ws-b"];
+      return Effect.succeed({ token: makeJwt(account!, ws), expiresAt: exp, workspaces: ws, hubUrl: URL });
+    },
+  });
+  t.after(() => {
+    wire.closeAll();
+    runner.shutdown();
+  });
+  core.inner.cloudSync.onAccountHubAuthChange((account, session) => wire.accountAuthBoundary(account, session));
+
+  await Effect.runPromise(wire.connector("ws-a", "connect.list"));
+  await Effect.runPromise(wire.connector("ws-b", "connect.list"));
+  assert.equal(wire.hubStatus("ws-a")?.online, true);
+  assert.equal(wire.hubStatus("ws-b")?.online, true);
+  assert.equal(fetchesA, 1);
+  assert.equal(fetchesB, 1);
+
+  // Cloud pushes acc-b's downgrade to viewer on ws-shared (whose UI/Hub routing owner stays acc-a).
+  cloudOnline = false;
+  const sockB = host.sockets.find((v) => !v.closed && v.protocols.some((p) => p.includes("tok-b")));
+  assert.ok(sockB, "acc-b Cloud /v1/events socket must be open");
+  sockB.send(JSON.stringify({ type: "workspaces", entry: { id: "ws-shared", name: "Shared", role: "viewer" } }));
+  await host.time.pass(200, 10);
+
+  // A stays online and readable without refetching; B's old handshake is retired and fails closed during 503!
+  assert.equal(core.inner.cloudSync.workspaceHub("ws-shared")?.account, "acc-a");
+  assert.equal(wire.hubStatus("ws-a")?.online, true, "acc-a link must remain online");
+  assert.equal(wire.hubStatus("ws-b")?.online, false, "acc-b link must retire on secondary-account downgrade");
+  const listA = await Effect.runPromise(wire.connector("ws-a", "connect.list"));
+  assert.ok(Array.isArray(listA.connects));
+  assert.equal(fetchesA, 1, "acc-a must keep using its cached grant");
+
+  const delB = await Effect.runPromise(Effect.result(wire.connector("ws-b", "connect.delete", { connectId: "c1" })));
+  assert.equal(delB._tag, "Failure");
+  assert.equal(delB.failure.code, "hub_down");
+  assert.equal(adminCallsB, 0, "acc-b must not send admin RPC on stale pre-downgrade handshake");
+});

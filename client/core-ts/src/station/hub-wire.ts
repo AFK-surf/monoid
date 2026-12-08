@@ -1221,6 +1221,29 @@ export class HubStationWire implements StationWire {
     this.syncOnDemand();
   }
 
+  /// Retires live Hub links, invalidates cached grants, and cancels in-flight fetches for one `(account, session)`
+  /// when that account's own Cloud `/v1/me` Hub membership or role set changes (including non-routed shared workspaces),
+  /// leaving every other account's links and grants untouched.
+  accountAuthBoundary(account: string, session?: string): void {
+    const matchSession = (s: string | undefined): boolean => session === undefined || session === "" || s === session;
+    for (const [key, entry] of [...this.#tokens.entries()]) {
+      if (entry.account === account && matchSession(entry.session)) this.#tokens.delete(key);
+    }
+    for (const [key, entry] of [...this.#tokenInFlight.entries()]) {
+      if (entry.account === account && matchSession(entry.session)) this.#cancelInFlight(key);
+    }
+    let linkChanged = false;
+    for (const [key, link] of [...this.#links.entries()]) {
+      if (link.account() === account && matchSession(link.session())) {
+        this.#links.delete(key);
+        link.retire();
+        linkChanged = true;
+      }
+    }
+    if (linkChanged) this.#env.hubChanged?.();
+    this.syncOnDemand();
+  }
+
   #pruneInactiveTokens(): void {
     for (const [key, entry] of [...this.#tokens.entries()]) {
       if (!this.#keyStillActive(key, entry.url, entry.account, entry.sampleWorkspace)) {

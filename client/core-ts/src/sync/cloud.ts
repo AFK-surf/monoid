@@ -70,6 +70,16 @@ export class CloudSync {
   #relaySource: string | null = null;
   /// Told when the source account's `/v1/me` names relays and entrances (the mesh may be up on those kept from the last).
   onRelays: ((relays: string[], entries: string[], targets: Record<string, string>) => void) | null = null;
+  /// Listeners notified when an account's own `/v1/me` Hub membership or role set changes (including non-routed shared workspaces).
+  readonly #hubAuthListeners: ((account: string, session: string) => void)[] = [];
+
+  onAccountHubAuthChange(listener: (account: string, session: string) => void): () => void {
+    this.#hubAuthListeners.push(listener);
+    return () => {
+      const idx = this.#hubAuthListeners.indexOf(listener);
+      if (idx >= 0) this.#hubAuthListeners.splice(idx, 1);
+    };
+  }
   /// Told when the stations each account reaches may have changed (the station sync follows).
   onReach: (() => void) | null = null;
   /// Told when still.fail cloud says a release is out (asks.ts reads the newest again when next asked).
@@ -678,6 +688,9 @@ export class CloudSync {
     const db = this.#core.data.db(sub);
     if (!this.#core.data.isPersistentDb(db)) this.#savePendingMe(sub, me);
     this.#core.data.notifyAccountRecord(sub, "me");
+    if (accountHubAuthChanged(prevMe, me)) {
+      for (const listener of [...this.#hubAuthListeners]) listener(sub, sid);
+    }
     return entry;
   }
 
@@ -3027,4 +3040,42 @@ function strip(k: KeptCredential): Credential {
 /// A failure that may pass if asked again: no answer, or still.fail cloud's own trouble (a 5xx, 429), not the account's.
 function passing(e: CoreError): boolean {
   return e.code !== "signed_out" && (e.status === undefined || e.status === 429 || e.status >= 500);
+}
+
+function extractAccountHubEntries(me: unknown | null | undefined): Map<string, { url: string; role: string; token: string }> {
+  const out = new Map<string, { url: string; role: string; token: string }>();
+  if (!isObject(me) || !Array.isArray(me.workspaces)) return out;
+  const fallbackUrl = typeof me.hub_url === "string" && me.hub_url.trim() !== "" ? me.hub_url.trim() : "";
+  const fallbackToken = typeof me.hub_token === "string" ? me.hub_token : "";
+  for (const w of me.workspaces) {
+    if (!isObject(w) || typeof w.id !== "string" || w.id === "") continue;
+    if (w.hub === false || w.hub_enabled === false) continue;
+    const rawUrl = typeof w.hub_url === "string" && w.hub_url.trim() !== "" ? w.hub_url.trim() : fallbackUrl;
+    const url = rawUrl === "" ? null : normalizeHubUrl(rawUrl);
+    if (url === null) continue;
+    const role = typeof w.role === "string" ? w.role : "";
+    const token = typeof w.hub_token === "string" && w.hub_token !== "" ? w.hub_token : fallbackToken;
+    out.set(w.id, { url, role, token });
+  }
+  return out;
+}
+
+/// Whether an account's `/v1/me` update changes its effective Cloud Hub grant (role change on any Hub-enabled
+/// workspace including non-routed shared workspaces, workspace removal, Hub URL/token change, or adding a
+/// viewer/admin/owner workspace that alters account-level `readOnly` or `admin_workspaces`).
+function accountHubAuthChanged(prevMe: unknown | null | undefined, nextMe: unknown | null): boolean {
+  if (prevMe === undefined) return false;
+  const prev = extractAccountHubEntries(prevMe);
+  const next = extractAccountHubEntries(nextMe);
+  for (const [id, before] of prev) {
+    const after = next.get(id);
+    if (after === undefined || after.url !== before.url || after.role !== before.role || after.token !== before.token) {
+      return true;
+    }
+  }
+  for (const [id, after] of next) {
+    if (prev.has(id)) continue;
+    if (after.role === "viewer" || after.role === "admin" || after.role === "owner") return true;
+  }
+  return false;
 }

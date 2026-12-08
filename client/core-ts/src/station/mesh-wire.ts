@@ -838,6 +838,7 @@ export function meshWire(inner: Inner): StationWire {
     if (ev.kind === "workspace") hub.authBoundary(ev.workspace);
     else if (ev.kind === "global") hub.authBoundary();
   });
+  inner.cloudSync.onAccountHubAuthChange((account, session) => hub.accountAuthBoundary(account, session));
   inner.accounts.onChange(() => hub.syncOnDemand());
   return hub;
 }
