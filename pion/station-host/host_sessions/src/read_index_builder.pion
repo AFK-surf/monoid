@@ -41,13 +41,14 @@ struct IndexWaiter {
 pub struct ReadIndexBuilder {
   instance_id : Int
   db_path : String
-  // Lock order: pending -> bg_keys -> waiters -> session_up_queue -> said_queue -> said_cancelled
+  // Lock order: pending -> bg_keys -> waiters -> session_up_queue -> said_queue -> said_cancelled -> fatal_error
   pending : Mutex[Map[String, Bool]]
   bg_keys : Mutex[Map[String, Bool]]
   waiters : Mutex[Map[String, Array[IndexWaiter]]]
   session_up_queue : Mutex[Array[String]]
   said_queue : Mutex[Array[String]]
   said_cancelled : Mutex[Array[Int64]]
+  fatal_error : Mutex[Option[String]]
   busy_retry_count : AtomicInt
   said_token_seq : AtomicInt
   search_scope_turn : AtomicInt
@@ -166,6 +167,7 @@ pub fn ReadIndexBuilder::new(
     session_up_queue: Mutex::new([]),
     said_queue: Mutex::new([]),
     said_cancelled: Mutex::new([]),
+    fatal_error: Mutex::new(None),
     busy_retry_count: AtomicInt::new(0),
     said_token_seq: AtomicInt::new(0),
     search_scope_turn: AtomicInt::new(0),
@@ -316,13 +318,29 @@ pub fn ReadIndexBuilder::try_register_waiter(
   let q = self.session_up_queue.lock()
   let sq = self.said_queue.lock()
   let sc = self.said_cancelled.lock()
+  let fatal = self.fatal_error.lock()
   if host_runtime::cancelled(self.stop) || host_runtime::cancelled(self.parent_stop) {
+    self.fatal_error.unlock()
     self.said_cancelled.unlock()
     self.said_queue.unlock()
     self.session_up_queue.unlock()
     self.waiters.unlock()
     self.pending.unlock()
     return None
+  }
+  match fatal {
+    Some(err_msg) => {
+      self.fatal_error.unlock()
+      self.said_cancelled.unlock()
+      self.said_queue.unlock()
+      self.session_up_queue.unlock()
+      self.waiters.unlock()
+      self.pending.unlock()
+      let ch : Channel[Result[Unit, String]] = Channel::new(1)
+      let _ = ch.send(Err(err_msg))
+      return Some(ch)
+    }
+    None => ()
   }
   let ch : Channel[Result[Unit, String]] = Channel::new(1)
   if !p.contains(key) {
@@ -344,6 +362,7 @@ pub fn ReadIndexBuilder::try_register_waiter(
   let list = ws_map.get(key).unwrap_or([])
   list.push(IndexWaiter::{ cancel: cancel, done: ch })
   ws_map.set(key, list)
+  self.fatal_error.unlock()
   self.said_cancelled.unlock()
   self.said_queue.unlock()
   self.session_up_queue.unlock()
@@ -829,72 +848,5 @@ fn ReadIndexBuilder::run_work_with(
 }
 
 fn ReadIndexBuilder::run(self : ReadIndexBuilder, w : World) -> Unit {
-  let mut db_opt : Option[sql_db::Db] = None
-  let cc = builders_requested::Cc::new()
-  let said_scans : Map[Int64, builders_requested::SaidScan] = Map::new()
-  let turn_scans : Map[String, builders_requested::TurnScan] = Map::new()
-  while !host_runtime::cancelled(self.stop) && !host_runtime::cancelled(self.parent_stop) {
-    if should_retry_workspace_activity_ready(self.db_path) {
-      let _ = flush_workspace_activity_ready(self.db_path)
-    }
-    let has_stale = self.handover_open.load() != 0 && self.has_cancelled_said() && said_scans.length() > 0
-    let work = self.next_work()
-    match work {
-      NoneWork if !has_stale => {
-        if should_retry_workspace_activity_ready(self.db_path) {
-          // timer: retry delivering WorkspaceActivityReady when a registered sessions mailbox was full
-          sleep_ms(w, 25)
-          continue
-        }
-        match self.wake.recv() {
-          Some(_) => {
-            self.woken.store(0)
-            continue
-          }
-          None => break
-        }
-      }
-      _ => ()
-    }
-    let db = match db_opt {
-      Some(d) => d
-      None => {
-        match sql_db::Db::attach(self.db_path, wait_ms=50) {
-          Ok(d) => {
-            db_opt = Some(d)
-            d
-          }
-          Err(e) => {
-            if sql_db::is_busy(e) {
-              // timer: SQLITE_BUSY retry backoff for background read-index builder
-              sleep_ms(w, 25)
-              continue
-            }
-            break
-          }
-        }
-      }
-    }
-    let log_err = fn(k : String, msg : String) -> Unit {
-      io_eprintln(w, "read_index_builder: " + k + " failed: " + msg)
-    }
-    match self.run_work_with(db, work, cc, said_scans=Some(said_scans), turn_scans=Some(turn_scans), on_err=Some(log_err)) {
-      Ok(_) => ()
-      Err(e) => {
-        if is_step_busy(e) {
-          match db_opt {
-            Some(d) => { d.close(); db_opt = None }
-            None => ()
-          }
-          // timer: SQLITE_BUSY retry backoff for background read-index builder
-          sleep_ms(w, 25)
-        }
-      }
-    }
-  }
-  match db_opt {
-    Some(d) => d.close()
-    None => ()
-  }
-  self.clear_active_if_self()
+  self.run_worker_loop(Some(w), None)
 }

@@ -797,22 +797,6 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
 extern "C" fn host_open_fds() -> Int
 extern "C" fn host_rss_bytes() -> Int64
 
-fn health(w : World, pid : String, ver : String, plane : Option[host_mesh::PlaneInbox] = None) -> String {
-  let mesh = match plane {
-    Some(p) => health_mesh(env_get(w, "STILLFAIL_MESH_FRONT").unwrap_or("") != "", p.on_mesh(), p.has_relay_conflict())
-    None => ",\"relayConflict\":false"
-  }
-  "{\"version\":\"" + ver + "\",\"pid\":" + pid + ",\"updatedAt\":" + clock_now_ms(w).to_string() + ",\"openFds\":" + host_open_fds().to_string() + ",\"rssBytes\":" + host_rss_bytes().to_string() + mesh + "}"
-}
-
-// health.json's mesh fields as Node's main.ts says them (station/src/ops/health.ts): `front` ("ok" through the
-// launcher's front, "direct" bound here), whether the plane's endpoint is bound and listening (`frontAttached`), and
-// whether a relay holds it for another of its id; read by the launcher at each heartbeat (lifecycle.rs `watch_mesh`)
-// and by `stillfail status`. The cloud's word (`presenceOnline`) is not said here.
-fn health_mesh(front : Bool, on_mesh : Bool, conflict : Bool) -> String {
-  ",\"front\":\"" + (if front { "ok" } else { "direct" }) + "\",\"frontAttached\":" + on_mesh.to_string() + ",\"meshReachable\":" + (on_mesh && !conflict).to_string() + ",\"relayConflict\":" + conflict.to_string()
-}
-
 fn standalone_mcp_ports(data : String, home_dir : String) -> Result[Array[Int], String] {
   let named_mcp = match station_sys::read_file_strict(data + "/config.json") {
     Ok(b) => match base_codec::json_parse(b.to_string()) {

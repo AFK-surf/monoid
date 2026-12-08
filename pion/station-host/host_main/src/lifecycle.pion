@@ -13,7 +13,24 @@ enum Control { Signal; ChannelReady; Directory; Previous }
 
 fn supervise(w : World, data : String, dir : String, ver : String, mcp : Int, api : Int, control : Launcher, signals : Int, watch : Int, token : host_runtime::CancelToken, events : host_runtime::Mailbox[host_http::Publication], plane : Option[host_mesh::PlaneInbox] = None, carried_wait_ms : Int64 = 5000L) -> Result[Unit, String] {
   let r : host_runtime::Reactor[Control] = host_runtime::Reactor::open(w, token)?
-  let res = supervise_with(w, data, dir, ver, mcp, api, control, signals, watch, r, token, events, plane=plane, carried_wait_ms=carried_wait_ms)
+  let monitor = HealthMonitor::new()
+  let mut res : Result[Unit, String] = Ok(())
+  match plane {
+    Some(p) => {
+      let probe_stop = host_runtime::CancelToken::new()
+      let probe_box : host_runtime::Mailbox[Bool] = host_runtime::Mailbox::new(1)?
+      scope(w, fn(s : Scope) -> Unit {
+        spawn(s, fn() -> Unit { run_peer_probe_worker(w, data, p, probe_stop, monitor, probe_box) })
+        res = supervise_with(w, data, dir, ver, mcp, api, control, signals, watch, r, token, events, plane=Some(p), carried_wait_ms=carried_wait_ms, monitor=Some(monitor), probe_box=Some(probe_box))
+        host_runtime::cancel(probe_stop)
+        probe_box.stop()
+      })
+      probe_box.release(w)
+    }
+    None => {
+      res = supervise_with(w, data, dir, ver, mcp, api, control, signals, watch, r, token, events, plane=None, carried_wait_ms=carried_wait_ms, monitor=Some(monitor), probe_box=None)
+    }
+  }
   r.close(w)
   res
 }
@@ -43,7 +60,7 @@ fn supervise_write_health_with(
   Ok(())
 }
 
-fn supervise_with(w : World, data : String, dir : String, ver : String, mcp : Int, api : Int, control : Launcher, signals : Int, watch : Int, r : host_runtime::Reactor[Control], token : host_runtime::CancelToken, events : host_runtime::Mailbox[host_http::Publication], plane : Option[host_mesh::PlaneInbox] = None, carried_wait_ms : Int64 = 5000L) -> Result[Unit, String] {
+fn supervise_with(w : World, data : String, dir : String, ver : String, mcp : Int, api : Int, control : Launcher, signals : Int, watch : Int, r : host_runtime::Reactor[Control], token : host_runtime::CancelToken, events : host_runtime::Mailbox[host_http::Publication], plane : Option[host_mesh::PlaneInbox] = None, carried_wait_ms : Int64 = 5000L, monitor : Option[HealthMonitor] = None, probe_box : Option[host_runtime::Mailbox[Bool]] = None) -> Result[Unit, String] {
   if !r.add(w,watch,Directory,net::EV_READ) || !r.add(w, signals, Signal, net::EV_READ) || (control.fd >= 0 && !r.add(w, control.fd, ChannelReady, net::EV_READ)) { return Err("cannot watch launcher") }
   let pid = getpid().to_string()
   let (admin_port, mcp_port) = (tcp_local_port(w, api), tcp_local_port(w, mcp))
@@ -56,7 +73,8 @@ fn supervise_with(w : World, data : String, dir : String, ver : String, mcp : In
     host_upkeep::write_private_retrying(w, p, body, p_id, seq)
   }
   let log_health_err = fn(msg : String) -> Unit { io_eprintln(w, msg) }
-  let _ = supervise_write_health_with(dir, health(w, pid, ver, plane=plane), getpid(), 0, None, token, write_health, log_health_err)
+  let mon = match monitor { Some(hm) => hm; None => HealthMonitor::new() }
+  let _ = supervise_write_health_with(dir, health(w, pid, ver, plane=plane, monitor=Some(mon)), getpid(), 0, None, token, write_health, log_health_err)
   fs_write_atomic_bytes(dir + "/mcp.json", ("{\"port\":" + m + "}").to_bytes())?
   control.mcp_id = file_id(dir + "/mcp.json")
   host_clear_watch(watch)
@@ -71,6 +89,10 @@ fn supervise_with(w : World, data : String, dir : String, ver : String, mcp : In
   }
   if !events.send(host_http::Publication::{name: "ready", data: "{\"pid\":" + pid + "}"}) { return if host_runtime::cancelled(token) { Ok(()) } else { Err("events actor exited") } }
   let mut next_heartbeat = clock_monotonic_us() + 1000000L
+  let mut lag_window_start = clock_monotonic_us()
+  let mut next_probe_ms = 0L
+  let mut last_on_mesh = false
+  let mut pending_reprobe = false
   // timer: bound waiting for a late `"carried"` frame after `wait_for_owner` observed the previous station exit
   // (if the previous station crashed or was killed without handing over, release `previous_gone` at the deadline).
   let carried_deadline = if control.expecting_carried() { clock_monotonic_us() + carried_wait_ms * 1000L } else { -1L }
@@ -78,34 +100,64 @@ fn supervise_with(w : World, data : String, dir : String, ver : String, mcp : In
   while true {
     let now_us = clock_monotonic_us()
     let carried_left = control.poll_carried_deadline(now_us, carried_deadline)
-    let left = next_heartbeat - now_us
-    if left <= 0L {
-      let update = health(w, pid, ver, plane=plane)
-      supervise_write_health_with(dir, update, getpid(), health_seq, Some(events), token, write_health, log_health_err)?
-      health_seq += 1
-      host_clear_watch(watch)
-      answer_requests(w,data,dir)
-      match control.heartbeat_line() {
-        Some(ping) => if tcp_write(w,control.fd,ping) != ping.length() {
-          control.finish_pending_vault()
-          return Ok(())
+    let (keep_running, next_hb, next_win) = supervise_step_at(
+      fn() -> Int64 { clock_monotonic_us() },
+      next_heartbeat,
+      lag_window_start,
+      carried_left,
+      mon,
+      fn() -> Result[Bool, String] {
+        match (plane, probe_box) {
+          (Some(p), Some(pbox)) => {
+            let cur_on_mesh = p.on_mesh()
+            let (fire, is_attach, keep_pending, next_due) = should_trigger_peer_probe(
+              cur_on_mesh,
+              last_on_mesh,
+              pending_reprobe,
+              clock_now_ms(w),
+              mon.last_probe_at_ms(),
+              next_probe_ms,
+              mon.probe_in_flight.load() != 0,
+            )
+            last_on_mesh = cur_on_mesh
+            pending_reprobe = keep_pending
+            next_probe_ms = next_due
+            if fire { let _ = trigger_peer_probe_nonblocking(pbox, is_attach) }
+          }
+          _ => ()
         }
-        None => ()
-      }
-      next_heartbeat = clock_monotonic_us() + 1000000L
-      continue
-    }
-    let wait_us = if carried_left > 0L && carried_left < left { carried_left } else { left }
-    for event in r.wait(w, ((wait_us + 999L) / 1000L).to_int())? {
-      match event {
-        Cancelled => { g_cpu_profile.mark_stopping(); return Ok(()) }
-        Source(Signal, _) => { g_cpu_profile.mark_stopping(); return Ok(()) }
-        Source(ChannelReady, _) => if !control.read(w, data, dir)? { g_cpu_profile.mark_stopping(); return Ok(()) }
-        Source(Directory, _) => { host_clear_watch(watch); answer_requests(w,data,dir) }
-        Source(Previous, _) => ()
-        Timeout => ()
-      }
-    }
+        let update = health(w, pid, ver, plane=plane, monitor=Some(mon))
+        supervise_write_health_with(dir, update, getpid(), health_seq, Some(events), token, write_health, log_health_err)?
+        health_seq += 1
+        host_clear_watch(watch)
+        answer_requests(w, data, dir)
+        match control.heartbeat_line() {
+          Some(ping) => if tcp_write(w, control.fd, ping) != ping.length() {
+            control.finish_pending_vault()
+            return Ok(false)
+          }
+          None => ()
+        }
+        Ok(true)
+      },
+      fn(wait_ms : Int) -> Result[Array[host_runtime::Ready[Control]], String] { r.wait(w, wait_ms) },
+      fn(evs : Array[host_runtime::Ready[Control]]) -> Result[Bool, String] {
+        for event in evs {
+          match event {
+            Cancelled => { g_cpu_profile.mark_stopping(); return Ok(false) }
+            Source(Signal, _) => { g_cpu_profile.mark_stopping(); return Ok(false) }
+            Source(ChannelReady, _) => if !control.read(w, data, dir)? { g_cpu_profile.mark_stopping(); return Ok(false) }
+            Source(Directory, _) => { host_clear_watch(watch); answer_requests(w, data, dir) }
+            Source(Previous, _) => ()
+            Timeout => ()
+          }
+        }
+        Ok(true)
+      },
+    )?
+    next_heartbeat = next_hb
+    lag_window_start = next_win
+    if !keep_running { return Ok(()) }
   }
   Ok(())
 }

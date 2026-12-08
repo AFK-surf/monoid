@@ -1023,8 +1023,6 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 let _ = done.send(r)
                 if r.status == 200 && owner.inbox_changed { match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () } }
               }
-              Some(Renewed(profile,why)) => owner.borrow.renewed(profile,why)
-              Some(WarmClosed(key,stamp,retry_left)) => handle_warm_closed(owner,key,stamp,retry_left)
               // (taken as the turn's `Ended`, its slot let go with it: `followed_taken`)
               Some(FollowedEnded(_,_,_,_,_,_)) => ()
               Some(AccountClosed(id)) => match owner.accounts.get(id) { Some(a) => { a.box.release(w); let _ = owner.accounts.remove(id) }; None => () }
@@ -1129,6 +1127,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                   _ => ()
                 }
               }
+              Some(other) => { let _ = dispatch_actor_owner_request(owner, other) }
               None => ()
             }
           }
@@ -1305,7 +1304,7 @@ fn actor_handle_ended_with(
       _ => ()
     }
   }
-  match finish_with(w_opt, engine, db, key, turn, error, now_ms, comma_bridge=Some(owner.comma_bridge.clone()), group_bridge=Some(owner.group_bridge.clone()), data=data, s_opt=s_opt, opener=owner.opener, remote_live=owner.remote_live, fail_kind=fail_kind, slack_live=slack_live) {
+  match finish_with(w_opt, engine, db, key, turn, error, now_ms, comma_bridge=Some(owner.comma_bridge.clone()), group_bridge=Some(owner.group_bridge.clone()), data=data, s_opt=s_opt, opener=owner.opener, remote_live=owner.remote_live, fail_kind=fail_kind, slack_live=slack_live, owner=Some(owner)) {
     Err(e) => match w_opt { Some(w) => io_eprintln(w, e); None => () }
     _ => ()
   }

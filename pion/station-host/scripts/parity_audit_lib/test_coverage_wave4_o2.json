@@ -170,7 +170,7 @@
     },
     {
       "ts_file": "station/test/notify.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {"file": "pion/station-host/host_sessions/src/notify_parity_test.pion", "test": "parity(notify): turn_notice classifies final/block/need/old/person/waiting/stale and went_wrong strips warning prefix"},
         {"file": "pion/station-host/host_sessions/src/notify_parity_test.pion", "test": "parity(notify): turn_notices and said_notices filter muted users without COUNT() or first-message queries"},
@@ -178,11 +178,12 @@
         {"file": "pion/station-host/host_sessions/src/notify_parity_test.pion", "test": "parity(notify): 1s CloudNotifier batching gathers turn/said notices per workspace, omits home ws, and drops unjoined ws"},
         {"file": "pion/station-host/host_sessions/src/notify_parity_test.pion", "test": "parity(notify): login card deadline suffix applies only to live local login cards"},
         {"file": "pion/station-host/host_sessions/src/notify_parity_test.pion", "test": "parity(notify): billed-fallback notices cool down per workspace and runtime for 4h and strip internal ws"},
-        {"file": "pion/station-host/host_sessions/src/notify_parity_test.pion", "test": "parity(notify): TurnOwner production hooks wire turn_ended, said_entries, and failover billed_fallback into 1s take_due_batches"}
+        {"file": "pion/station-host/host_sessions/src/notify_parity_test.pion", "test": "parity(notify): TurnOwner production hooks wire turn_ended, said_entries, and failover billed_fallback into 1s take_due_batches"},
+        {"file": "pion/station-host/host_sessions/src/notify_parity_test.pion", "test": "parity(notify): real slack surface emits zero pushes while station chat emits person + ⚠️ warnings and Comma control-plane routing"}
       ],
-      "bugs_fixed": ["pion/station-host/host_sessions/src/{cloud_notify,profile_login_notify,actor,delivery,failover,profiles_member,profile_jobs}.pion: wired TurnOwner.failover.cloud_notifier (1s batching + actor wait_ms + off-actor WaitPool turn_notices/said_notices + data/shell safe acquire/release + opened_chats.led skip + Logins::deadline_of + 4h BilledCooldown + stillfail plane guard) to signed_cloud_post."],
-      "missing_assertions": ["station/test/notify.test.ts (cloud_notify_said_entries is wired on delivery.pion::message for web chat person messages; platform-inbound connect thread messages in connects_live and station ⚠️ warning notices from turn_notice_at / opener_notice are not yet routed into cloud_notify_said_entries, and Comma control-plane notify routing is skipped)"],
-      "notes": "Kept partial honestly: core TurnOwner CloudNotifier production wiring (turn_ended, delivery::message said_entries, billed_fallback with stillfail plane check, 1s batching + wait_ms, off-actor WaitPool, data/shell safety, led skip, login deadline suffix) is verified; connects_live inbound messages and station ⚠️ warning notices remain to be wired."
+      "bugs_fixed": ["pion/station-host/host_sessions/src/{cloud_notify,profile_login_notify,actor,delivery,failover,profiles_member,profile_jobs}.pion: wired TurnOwner.failover.cloud_notifier (1s batching + actor wait_ms + off-actor WaitPool turn_notices/said_notices + data/shell safe acquire/release + opened_chats.led skip + Logins::deadline_of + 4h BilledCooldown + stillfail plane guard) to signed_cloud_post.", "pion/station-host/host_sessions/src/{cloud_notify,turns,connects_live,actor,failover,failover_recheck,handover_file,pending_turns,nudge,adopt_turn}.pion: routed post_cloud_notify_batch via cloud_notify_spec_for (supporting both stillfail /v1/stations/notify and Comma /v1/comma/stations/notify while keeping billed-fallback stillfail-only), wired connects_live inbound messages and turn_notice_at ⚠️ station warnings into cloud_notify_said_entries (where said_notices pushes only for station-owned chat surfaces and emits zero pushes for external slack:<team> surfaces)."],
+      "missing_assertions": [],
+      "notes": "Promoted to ported_new: turn_ended, delivery::message, station-owned chat person messages & turn_notice_at ⚠️ warnings (exact recipients + seq), zero pushes on real slack:<team> surfaces, billed_fallback (stillfail-only with 4h cooldown), 1s gathering window, login-card deadline suffix, led-chat skip, and both stillfail + Comma control-plane notify routing are all verified."
     },
     {
       "ts_file": "station/test/old-first-delivery-startup.test.ts",
@@ -247,7 +248,7 @@
     },
     {
       "ts_file": "station/test/open-stuck.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {"file": "pion/station/packages/sessions_actors/src/open_stuck_parity_test.pion", "test": "parity(open-stuck): runtime that never opens times out at 120s, preserves runtimeSessionId, ignores late open, runs next message"},
         {"file": "pion/station/packages/sessions_actors/src/open_stuck_parity_test.pion", "test": "parity(open-stuck): background work (notify) whose start timed out is kept and handed once after next turn completes"},
@@ -258,11 +259,13 @@
         {"file": "pion/station/packages/sessions_actors/src/open_stuck_parity_test.pion", "test": "parity(open-stuck): stop during stuck warm with pending clears pending, posts stopped once, unblocks next reply"},
         {"file": "pion/station/packages/sessions_actors/src/open_stuck_parity_test.pion", "test": "parity(open-stuck): stop during stuck warm with nothing pending stays silent and unblocks next reply"},
         {"file": "pion/station/packages/sessions_actors/src/open_stuck_parity_test.pion", "test": "parity(open-stuck): message arriving right after stop during warm is not swallowed while pre-stop stays cleared"},
-        {"file": "pion/station/packages/sessions_actors/src/open_stuck_parity_test.pion", "test": "parity(open-stuck): stop after failed start with no new message keeps pending message for retry"}
+        {"file": "pion/station/packages/sessions_actors/src/open_stuck_parity_test.pion", "test": "parity(open-stuck): stop after failed start with no new message keeps pending message for retry"},
+        {"file": "pion/station-host/host_sessions/src/open_stuck_runner_parity_test.pion", "test": "parity(open-stuck): stop aborts opening runner on 1st stop, cancels stuck warm, keeps failed A alone, and drops A+B when B arrives"},
+        {"file": "pion/station-host/host_sessions/src/open_stuck_runner_parity_test.pion", "test": "parity(open-stuck): real acp_exchange stuck-open aborted by stop_session_at discards late process and next turn resumes original session"}
       ],
-      "bugs_fixed": [],
-      "missing_assertions": ["station/test/open-stuck.test.ts:95-99,134-136,191-194,220-222,257-259,287-289,331-333,368-370 (driver-side late process disposal & AbortSignal wiring on host_sessions warm/runner)"],
-      "notes": "All 10 open-stuck.test.ts state-machine scenarios verified deterministically on real sessions_actors::ActorRunHandlers::real(); driver-side late process disposal & AbortSignal wiring remain partial."
+      "bugs_fixed": ["pion/station-host/host_sessions/src/session_actions.pion: stop_session_at now cancels WarmRunner.stop immediately on 1st stop when run.opening is true or during stuck warm (with/without pending), and preserves failed-start pending batch A only when no newer message B or queue hold arrived (matching pending_newest_for == failed_input[key])."],
+      "missing_assertions": [],
+      "notes": "Promoted to ported_new: all 10 sessions_actors state-machine scenarios plus host_sessions driver-side CancelToken abort on opening/warm runners, real acp_exchange stuck-open abort & late-reply discard + next-turn session/load resume, AgyDriver retry abort, and exact failed-start batch A vs newer batch B stop handling are verified."
     },
     {
       "ts_file": "station/test/opened-chat-said.test.ts",
@@ -295,17 +298,18 @@
     },
     {
       "ts_file": "station/test/ops-health.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {"file": "pion/station-main/packages/station_ops/src/ops_parity_test.pion", "test": "parity(ops-health): LoopLagHistogram empty, idle, and excess lag percentiles"},
         {"file": "pion/station-main/packages/station_ops/src/ops_parity_test.pion", "test": "parity(ops-health): compute_mesh_reachable distinguishes front detachment, relay conflict, and peer probe"},
         {"file": "pion/station-main/packages/station_ops/src/ops_parity_test.pion", "test": "parity(ops-health): pick_probe_targets accepts missing online field, prioritizes live peers, rotates, and filters guest/offline/self"},
         {"file": "pion/station-main/packages/station_ops/src/ops_parity_test.pion", "test": "parity(ops-health): health_of round-trips loopLag and peerProbe while staying backward-compatible"},
-        {"file": "pion/station-main/packages/station_ops/src/ops_parity_test.pion", "test": "parity(ops-health): working_of marks local front detachment as front without false-red on remote peer failure"}
+        {"file": "pion/station-main/packages/station_ops/src/ops_parity_test.pion", "test": "parity(ops-health): working_of marks local front detachment as front without false-red on remote peer failure"},
+        {"file": "pion/station-host/host_main/src/health_probe_test.pion", "test": "parity(ops-health): peer probe filters formerly alias, times out on real deadline, reconnects at 15s, never deadlocks on full mesh inbox, and supervise never starves events or drops event loopLag"}
       ],
-      "bugs_fixed": ["pion/station-main/packages/station_ops/src/health.pion: added optional came_here alias filter to pick_probe_targets matching station/src/ops/health.ts."],
-      "missing_assertions": ["station/test/ops-health.test.ts:15-52,110-123 (Node perf_hooks monitorEventLoopDelay 50ms resolution baseline subtraction and host_main production peer-probe loop calling pick_probe_targets)"],
-      "notes": "All cross-runtime health.pion invariants (LoopLagHistogram, compute_mesh_reachable, pick_probe_targets with came_here alias filtering, health_of, working_of) verified; host_main production peer-probe wiring remains partial."
+      "bugs_fixed": ["pion/station-main/packages/station_ops/src/health.pion: added optional came_here alias filter to pick_probe_targets and added LOOP_LAG_RESOLUTION_MS (50ms) + loop_lag_from_delay_ns baseline subtraction matching station/src/ops/health.ts.", "pion/station-host/host_main/src/{health_probe,lifecycle,main}.pion: wired HealthMonitor (supervise loop-work + overdue lag histogram and dedicated off-supervise peer describe probe worker triggered non-blockingly via 1-slot Mailbox::try_send, filtering replica/formerly.json aliases via came_here and computing meshReachable) into supervise_with health.json emission."],
+      "missing_assertions": [],
+      "notes": "Promoted to ported_new: LOOP_LAG_RESOLUTION_MS 50ms baseline subtraction, LoopLagHistogram, compute_mesh_reachable, pick_probe_targets with came_here alias filtering, health_of, working_of, and host_main off-supervise peer-probe + loopLag stall health.json wiring are all verified."
     },
     {
       "ts_file": "station/test/orphan-runners.test.ts",
@@ -324,14 +328,15 @@
     },
     {
       "ts_file": "station/test/outflow-index-reader.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {"file": "pion/station-host/host_sessions/src/outflow_usage_metadata_parity_test.pion", "test": "parity(outflow-index-reader): on-demand outflow_install + outflow_step settles new messages and pins snapshot across connections"},
-        {"file": "pion/station-host/host_sessions/src/read_index_legacy_handover_parity_test.pion", "test": "rihc parity(outflow-index-reader): outflowChats handover gate, abandoned cancel, and shared background preparation"}
+        {"file": "pion/station-host/host_sessions/src/read_index_legacy_handover_parity_test.pion", "test": "rihc parity(outflow-index-reader): outflowChats handover gate, abandoned cancel, and shared background preparation"},
+        {"file": "pion/station-host/host_sessions/src/read_index_legacy_handover_parity_test.pion", "test": "rihc parity(outflow-index-reader): single in-flight request survives real SQLITE_BUSY worker drop, fails fast on fatal attach error, and nearby exports reuse one worker"}
       ],
-      "bugs_fixed": ["host_sessions/src/{read_index_builder,read_index_extended,member_reads}.pion: added per-scope OutflowChats(String) work item and wired OUTFLOW_CHATS_PENDING in answer_read_at_with_cancel to ReadIndexBuilder::prepare_outflow_chats and inline scoped outflow_step"],
-      "missing_assertions": ["station/test/outflow-index-reader.test.ts:63-86: single in-flight request transparently surviving worker exit/auto-respawn and nearby export worker process reuse (OutflowChatIndex subprocess lifecycle)"],
-      "notes": "Handover gating, abandoned cancel, dirty settle, and snapshot isolation verified; single-request transparent worker respawn across b1.stop() remains partial."
+      "bugs_fixed": ["host_sessions/src/{read_index_builder,read_index_extended,member_reads}.pion: added per-scope OutflowChats(String) work item, wired OUTFLOW_CHATS_PENDING in answer_read_at_with_cancel to ReadIndexBuilder::prepare_outflow_chats, and extracted ReadIndexBuilder::step_worker_session / run_worker_loop with typed WorkerStepOutcome (Idle/Progressed/RecoverableDrop/FatalAttach) so a single in-flight request survives real SQLITE_BUSY worker drop without a 2nd request, fails fast via fail_all_waiters on non-BUSY attach error, and reuses one worker across nearby exports."],
+      "missing_assertions": [],
+      "notes": "Promoted to ported_new: handover gating, abandoned cancel, dirty settle, snapshot isolation, single in-flight request surviving real SQLITE_BUSY worker drop/re-attach, fail-fast on fatal attach error, and single-worker reuse across nearby exports are all verified."
     },
     {
       "ts_file": "station/test/outflow-index.test.ts",

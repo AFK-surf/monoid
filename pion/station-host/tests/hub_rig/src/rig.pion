@@ -187,6 +187,7 @@ struct HubTestRig {
   member_q : Mutex[Option[(host_mesh::MemberQueue, Int64)]]
   member_waiters : Mutex[Map[Int64, Channel[(Int, String)]]]
   member_seq : AtomicInt
+  status_procs : host_sessions::StatusProcesses
   mut closed : Bool
 }
 
@@ -348,8 +349,9 @@ fn HubTestRig::start_in_dir(
     None
   }
   let ho_flag : Option[AtomicInt] = if launcher_handed_over { Some(AtomicInt::new(1)) } else { None }
+  let status_procs = host_sessions::StatusProcesses::new()
   spawn(s, fn() -> Unit {
-    let res = host_sessions::run(w, data, "", 1, admin, events, box, ready, stop, plane=Some(plane), devices=move devices_opt, ops=ops, hooks=Some(hooks), launcher_handed_over=ho_flag)
+    let res = host_sessions::run(w, data, "", 1, admin, events, box, ready, stop, plane=Some(plane), devices=move devices_opt, ops=ops, status_procs=Some(status_procs), hooks=Some(hooks), launcher_handed_over=ho_flag)
     let _ = actor_done.send(res)
   })
   let is_ready = match ready.recv_timeout(10000L) {
@@ -375,6 +377,7 @@ fn HubTestRig::start_in_dir(
     member_q: member_q,
     member_waiters: member_waiters,
     member_seq: member_seq,
+    status_procs: status_procs,
     closed: false,
   }
   if auto_serving {

@@ -122,6 +122,14 @@ test "parity(ops-health): LoopLagHistogram empty, idle, and excess lag percentil
   }
   let pop = h.snapshot(10012L)
   debug_assert(pop.p50_ms == 4L && pop.p99_ms == 18L && pop.max_ms == 42L && pop.samples == 200 && pop.window_ms == 10012L, "populated snapshot")
+  // 50ms resolution baseline subtraction (station/test/ops-health.test.ts:15-52)
+  debug_assert(LOOP_LAG_RESOLUTION_MS == 50L, "LOOP_LAG_RESOLUTION_MS stays 50ms")
+  let empty_ns = loop_lag_from_delay_ns(0, 0L, 0L, -1L, 10000L)
+  debug_assert(empty_ns.p50_ms == 0L && empty_ns.p99_ms == 0L && empty_ns.max_ms == 0L && empty_ns.samples == 0 && empty_ns.window_ms == 10000L, "empty ns")
+  let idle_ns = loop_lag_from_delay_ns(200, 50100000L, 50300000L, 50400000L, 10000L)
+  debug_assert(idle_ns.p50_ms == 0L && idle_ns.p99_ms == 0L && idle_ns.max_ms == 0L && idle_ns.samples == 200, "idle 50ms baseline -> 0ms excess")
+  let pop_ns = loop_lag_from_delay_ns(200, 54200000L, 68200000L, 92400000L, 10012L)
+  debug_assert(pop_ns.p50_ms == 4L && pop_ns.p99_ms == 18L && pop_ns.max_ms == 42L && pop_ns.samples == 200 && pop_ns.window_ms == 10012L, "sub-50ms excess lag observable")
 }
 
 test "parity(ops-health): compute_mesh_reachable distinguishes front detachment, relay conflict, and peer probe" {

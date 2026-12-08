@@ -159,7 +159,7 @@ fn auto_resume_prompt_for(db : sql_db::Db, owner : TurnOwner, key : String) -> (
             notices_upto: b.notices_upto,
             choices: [],
             widgets: [],
-            newest: b.trigger_ts,
+            newest: b.newest(),
           })
           break
         }
@@ -194,7 +194,7 @@ fn launch_auto_resume_turn(w : World, s : Scope, e : SessionEngine, db : sql_db:
   if !ok {
     let at = owner.wall_ms(w)
     if turn != "" {
-      let _ = turn_notice_at(db, key, turn, RESTART_CUT_OFF_NOTICE, at, bind_retry=true)
+      let _ = turn_notice_at(db, key, turn, RESTART_CUT_OFF_NOTICE, at, bind_retry=true, owner=Some(owner), w_opt=Some(w))
     }
     owner.interrupted.set(key, true)
   }

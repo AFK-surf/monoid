@@ -385,7 +385,7 @@ test "parity(notify): TurnOwner production hooks wire turn_ended, said_entries, 
 
   let owner = wt_test_owner(dir)
   owner.failover.cloud_notifier.since = 1000L
-  let t0 = 1790000000000L
+  let t0 = host_shim::wall_ms()
   debug_assert(owner.failover.cloud_notifier.next_delay_ms(t0) == -1L, "idle notifier wait_ms is -1")
 
   // P0 regression: pre-acquire `data + "/shell"` (as SessionEngine does) BEFORE turn_ended & said_entries.
@@ -447,6 +447,122 @@ test "parity(notify): TurnOwner production hooks wire turn_ended, said_entries, 
   host_native::release_shell()
   host_native::release_shell()
 
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "parity(notify): real slack surface emits zero pushes while station chat emits person + ⚠️ warnings and Comma control-plane routing" {
+  let dir = station_sys::tmpdir() + "/sf-notify-extra-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string()
+  debug_assert(station_sys::mkdir_p(dir + "/mesh"), "mkdir mesh")
+  let comma_cloud_str = "{\"provider\":\"comma\",\"origin\":\"http://127.0.0.1:9999\",\"station\":\"s\",\"workspace\":\"ws-home\",\"name\":\"willow\",\"joined\":[]}"
+  debug_assert(station_sys::write_file_atomic(dir + "/mesh/cloud.json", comma_cloud_str.to_bytes()), "write comma cloud.json")
+  let comma_cloud = match base_codec::json_parse(comma_cloud_str) { Ok(j) => j; Err(e) => panic(e) }
+  let stillfail_cloud = match base_codec::json_parse("{\"provider\":\"stillfail\",\"origin\":\"http://127.0.0.1:9999\",\"station\":\"s\",\"workspace\":\"ws-home\",\"name\":\"willow\",\"joined\":[]}") { Ok(j) => j; Err(e) => panic(e) }
+
+  // 1) Control-plane notify routing: Comma uses `/v1/comma/stations/notify` + `comma-station-notify-v1`,
+  //    Stillfail uses `/v1/stations/notify` + `stillfail-station-notify-v1`.
+  let comma_spec = cloud_notify_spec_for(comma_cloud)
+  debug_assert(comma_spec.notify_path == "/v1/comma/stations/notify", "comma notify path")
+  debug_assert(comma_spec.notify_tag == "comma-station-notify-v1", "comma notify tag")
+  let sf_spec = cloud_notify_spec_for(stillfail_cloud)
+  debug_assert(sf_spec.notify_path == "/v1/stations/notify", "stillfail notify path")
+  debug_assert(sf_spec.notify_tag == "stillfail-station-notify-v1", "stillfail notify tag")
+
+  let db = su_open_db(dir + "/stillfail.db")
+  // Thread 1: real Slack connect thread (`surface = 'slack:sl1'`) -> MUST emit zero push notifications.
+  debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,created_by,ws) VALUES('sl1:C1:10.1','sl1','sl1:C1:10.1','claude','cc',?1,'tok1',1,1,'lin@example.com','ws-home')", [base_codec::json_str(dir)]).is_ok(), "sess slack")
+  debug_assert(db.run("INSERT INTO threads(id,surface,channel,thread_ts,home,title,created_by,created_at) VALUES(1,'slack:sl1','C1','10.1','sl1:C1:10.1','Slack Thread','lin@example.com',1)", []).is_ok(), "thread slack")
+  debug_assert(db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'sl1:C1:10.1','sl1',1)", []).is_ok(), "ts slack")
+
+  // Thread 2: real station-owned web chat (`surface = 'chat'`) -> emits person + `⚠️` warning pushes.
+  debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,created_by,ws) VALUES('chat:c2','ember','chat:c2','claude','cc',?1,'tok2',1,1,'lin@example.com','ws-home')", [base_codec::json_str(dir)]).is_ok(), "sess chat")
+  debug_assert(db.run("INSERT INTO threads(id,surface,channel,thread_ts,home,title,created_by,created_at) VALUES(2,'chat','CHAT','20.1','chat:c2','Deploy','lin@example.com',1)", []).is_ok(), "thread chat")
+  debug_assert(db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(2,'chat:c2','ember',1)", []).is_ok(), "ts chat")
+  debug_assert(db.run("INSERT INTO turns(id,session_key,thread,kind,started_at) VALUES('t-warn','chat:c2',2,'input',1010)", []).is_ok(), "turn chat")
+
+  let owner = wt_test_owner(dir)
+  owner.failover.cloud_notifier.since = 1000L
+  let t0 = host_shim::wall_ms()
+
+  // 2) Real Slack inbound message (`surface: "slack:sl1"`) delivers to SQLite and emits ZERO CloudNotifier pushes.
+  let cfg_str = "{\"profiles\":[{\"id\":\"cc\",\"name\":\"Sub A\",\"runtime\":\"claude\",\"home\":\"" + dir + "/cc\",\"enabled\":true,\"access\":{\"kind\":\"subscription\"}},{\"id\":\"api-prod\",\"name\":\"OpenRouter\",\"runtime\":\"claude\",\"home\":\"" + dir + "/api\",\"enabled\":true,\"access\":{\"kind\":\"apiKey\"}}],\"connects\":[{\"id\":\"sl1\",\"kind\":\"slack\",\"bind\":{\"runtime\":\"claude\"}}]}"
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", cfg_str.to_bytes()), "write config.json")
+  let cfg = match base_codec::json_parse(cfg_str) { Ok(j) => j; Err(e) => panic(e) }
+  let ev = host_connects::ConnectInboundEvent::{
+    kind: "slack",
+    connect_id: "sl1",
+    workspace: "ws-home",
+    surface: "slack:sl1",
+    channel: "C1",
+    thread_ts: "10.1",
+    message_ts: "10.2",
+    author: "kai@example.com",
+    text: "Slack 渠道消息不推移动端",
+    attachments: None,
+    is_mention: false,
+    bind_runtime: "claude",
+    bind_profile: "cc",
+    explicit_runtime: "",
+    explicit_model: "",
+    ack: None,
+    files_json: "",
+    quoted: "",
+  }
+  let delivered = handle_connect_inbound(None, db, owner, ev)
+  debug_assert(delivered, "real slack inbound message delivered to SQLite")
+  debug_assert(owner.failover.cloud_notifier.take_due_batches(db, comma_cloud, t0 + 2000L).length() == 0, "real slack:sl1 surface emits zero CloudNotifier pushes")
+
+  // 3) Station-owned `chat` thread: person message (seq 1) + `turn_notice_at` `⚠️` warning (seq 2) push with exact recipients & seq;
+  //    non-`⚠️` station notice (seq 3) is ignored.
+  debug_assert(db.run("INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at) VALUES(2,1,'20.2','message','person','kai@example.com','看一下线上报警',?1)", [sql_db::int64_to_json(t0)]).is_ok(), "insert chat person msg")
+  cloud_notify_said_entries(None, db, dir, owner, 2L, [cloud_notify_person_entry_json(1L, "kai@example.com", "看一下线上报警", t0)], t0)
+  debug_assert(turn_notice_at(db, "chat:c2", "t-warn", "⚠️ 无法启动 agent：超时", t0 + 10L, owner=Some(owner), data=dir).is_ok(), "warn notice")
+  debug_assert(turn_notice_at(db, "chat:c2", "t-warn", "已停止当前任务", t0 + 20L, owner=Some(owner), data=dir).is_ok(), "non-warn notice")
+
+  // 4) Billed fallback remains gated to `stillfail` plane (suppressed on Comma).
+  owner.failover.spent_at.set("cc", t0)
+  let row = ma_row(db, "SELECT * FROM sessions WHERE key='chat:c2'")
+  let (_, chosen_prof) = maybe_failover_before_turn_with_config(None, db, owner, cfg, Some("ws-home"), t0 + 30L, row, "chat:c2", "claude", "cc", false)
+  debug_assert(chosen_prof == "api-prod", "failover still switches profile on comma")
+
+  let batches = owner.failover.cloud_notifier.take_due_batches(db, comma_cloud, t0 + 2000L)
+  debug_assert(batches.length() == 1 && batches[0].0 is None, "single home batch gathered on comma plane")
+  let mut msg_ok = false
+  let mut warn_ok = false
+  let mut billed_found = false
+  for n in batches[0].1 {
+    let kind = field(n, "kind")
+    let seq = match prop(n, "seq") { Num(v, _) => v.to_int(); _ => -1 }
+    let to_first = match prop(n, "to") { Arr(xs) if xs.length() == 1 => match xs[0] { Str(s) => s; _ => "" }; _ => "" }
+    if kind == "message" && field(n, "text") == "看一下线上报警" && seq == 1 && to_first == "lin@example.com" { msg_ok = true }
+    if kind == "failed" && field(n, "text") == "无法启动 agent：超时" && seq == 2 && to_first == "lin@example.com" { warn_ok = true }
+    if kind == "billed" { billed_found = true }
+  }
+  debug_assert(msg_ok, "chat person message pushed with exact recipient lin@example.com and seq=1")
+  debug_assert(warn_ok, "turn_notice_at ⚠️ warning pushed as failed with exact recipient lin@example.com and seq=2")
+  debug_assert(!billed_found, "billed-fallback push stays suppressed on Comma plane")
+
+  // 5) Real production wire sender (`post_cloud_notify_batch_with`) reading `<data>/mesh/cloud.json`
+  //    captures exact Comma control-plane path, signing tag, and `{ notices }` payload.
+  let _ = station_sys::mkdir_p(dir + "/mesh")
+  let comma_raw = "{\"provider\":\"comma\",\"origin\":\"http://127.0.0.1:9999\",\"station\":\"s\",\"workspace\":\"ws-home\",\"name\":\"willow\",\"joined\":[]}"
+  debug_assert(station_sys::write_file_atomic(dir + "/mesh/cloud.json", comma_raw.to_bytes()), "write comma cloud.json")
+  let captured : Array[(String, String, String)] = []
+  let wire_res = post_cloud_notify_batch_with(
+    dir,
+    batches[0].0,
+    batches[0].1,
+    fn(path : String) -> Result[base_codec::Json, String] { failover_disk_json(None, path) },
+    fn(path : String, tag : String, body : base_codec::Json) -> Result[Unit, String] {
+      captured.push((path, tag, base_codec::json_stringify(body)))
+      Ok(())
+    },
+  )
+  debug_assert(wire_res.is_ok(), "post_cloud_notify_batch_with succeeded on Comma")
+  debug_assert(captured.length() == 1, "captured exactly 1 Comma notify wire POST")
+  debug_assert(captured[0].0 == "/v1/comma/stations/notify", "Comma wire path captured: " + captured[0].0)
+  debug_assert(captured[0].1 == "comma-station-notify-v1", "Comma signing tag captured: " + captured[0].1)
+  debug_assert(captured[0].2.contains("\"notices\"") && captured[0].2.contains("看一下线上报警") && captured[0].2.contains("无法启动 agent：超时") && !captured[0].2.contains("\"workspace\""), "Comma wire payload carries exact notices without home workspace")
   db.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }

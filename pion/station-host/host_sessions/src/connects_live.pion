@@ -173,6 +173,7 @@ fn handle_connect_inbound_in_db(
   // (why the workspace's scheduling policy lets no account run a new chat of it here, "" where it does or none is in
   // force: a message that would begin one is refused, one of a chat already here goes on: connect_account_sched.pion)
   refused : String = "",
+  said : Array[(Int64, base_codec::Json)] = [],
 ) -> Result[Bool, String] {
   if ev.channel == "" || ev.thread_ts == "" { return Ok(false) }
   if ev.kind == "weixin" && station_sys::lstat_raw(data + "/config.json").is_some() {
@@ -425,7 +426,7 @@ fn handle_connect_inbound_in_db(
         }
         (existing_n, extra_files)
       }
-      None => { fresh.push(tid); let (n, _) = station_store::insert_message_in_tx(t, msg, deliver_to=deliver_targets)?; (n, final_files_json) }
+      None => { fresh.push(tid); let (n, _) = station_store::insert_message_in_tx(t, msg, deliver_to=deliver_targets)?; said.push((tid, cloud_notify_person_entry_json(n, ev.author, final_text, now))); (n, final_files_json) }
     }
     if deferred_items.length() > 0 {
       let binding_id = station_connects::weixin_thread_binding_id(ev.channel, ev.thread_ts).unwrap_or("legacy")
@@ -516,10 +517,12 @@ fn handle_connect_inbound(w : Option[World], db : sql_db::Db, owner : TurnOwner,
   let (picked, refused) = connect_run(w, db, owner, ws, picked, fn() -> InboundRun { inbound_run(data, ev, bind, auto) }, now, bound=connect_local_bound(cfg, ev, auto))
   let made : Array[String] = []
   let begun : Array[Int64] = []
+  let said : Array[(Int64, base_codec::Json)] = []
   let eff_quoted = if quoted != "" { quoted } else { ev.quoted }
-  match handle_connect_inbound_in_db(db, data, home, now, ev, auto=auto, made=made, picked=picked, begun=begun, refused=refused, quoted=eff_quoted, quoted_text=quoted_text, quoted_files_json=quoted_files_json) {
+  match handle_connect_inbound_in_db(db, data, home, now, ev, auto=auto, made=made, picked=picked, begun=begun, refused=refused, said=said, quoted=eff_quoted, quoted_text=quoted_text, quoted_files_json=quoted_files_json) {
     Ok(v) => {
       match ack { Some(ch) => { let _ = ch.send(true) }; None => () }
+      for item in said { cloud_notify_said_entries(w, db, data, owner, item.0, [item.1], now) }
       for key in made { chat_made(owner, key, now) }
       remote_meta_warm_inbound(owner.stop, data, ws.unwrap_or(""), ev.connect_id, ev.author, owner.box)
       // (each new session asked of its first message: its tier, its listing: model_tiers.pion `ask_new`)
@@ -542,19 +545,6 @@ fn handle_connect_inbound(w : Option[World], db : sql_db::Db, owner : TurnOwner,
       false
     }
   }
-}
-
-fn parse_files_arg(args : base_codec::Json) -> Array[String] {
-  let out : Array[String] = []
-  match base_codec::json_get(args, "files") {
-    Some(Arr(xs)) => {
-      for x in xs {
-        match x { Str(s) if s.trim() != "" => out.push(s.trim()); _ => () }
-      }
-    }
-    _ => ()
-  }
-  out
 }
 
 fn parse_feishu_new_target(raw_to : String) -> Option[String] {

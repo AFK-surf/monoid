@@ -80,6 +80,38 @@ fn is_waiting_in_db(db : sql_db::Db, key : String) -> Result[Bool, sql_db::SqlEr
   }
 }
 
+/// Single production dispatcher for `TurnOwner`-only actor requests (`WarmClosed`, `Renewed`),
+/// invoked directly from `actor.pion`'s main `match box.receive()` loop.
+fn dispatch_actor_owner_request(owner : TurnOwner, req : Request) -> Bool {
+  match req {
+    Renewed(profile, why) => {
+      owner.borrow.renewed(profile, why)
+      true
+    }
+    WarmClosed(key, stamp, retry_left) => {
+      handle_warm_closed(owner, key, stamp, retry_left)
+      let _ = trim_left_runners(owner, owner.mono_ms())
+      true
+    }
+    _ => false
+  }
+}
+
+fn pending_newest_for(db : sql_db::Db, owner : TurnOwner, key : String) -> Result[Option[String], (Int, String)] {
+  let noop = fn(_ : String, _ : host_runtime::CancelToken, _ : host_runtime::Mailbox[Request]) -> Unit {}
+  match deliver_pending_prepare(db, owner, noop) {
+    Ok(batches) => {
+      for b in batches {
+        if text_column(b.session, "key") == key {
+          return Ok(Some(b.newest()))
+        }
+      }
+      Ok(None)
+    }
+    Err(e) => Err((500, e))
+  }
+}
+
 // The person's stop: the turn under way ends as stopped (told once it has: `Ended`), else a wait or what was yet to be
 // taken is let go, said in the chat where something was.
 fn stop_session_at(
@@ -111,8 +143,8 @@ fn stop_session_at(
       let again = match owner.stopping.get(key) { Some(t) => t == run.turn; None => false }
       owner.stopping.set(key, run.turn)
       host_runtime::cancel(run.stop)
-      // (asked again: its process ended now, not after STOP_GRACE_MS: own-process.ts `abort`)
-      if again { match owner.warm.get(key) { Some(r) => host_runtime::cancel(r.stop); None => () } }
+      // (asked again, or still opening its process before the prompt was written: abort the runner's open immediately)
+      if again || run.opening { match owner.warm.get(key) { Some(r) => host_runtime::cancel(r.stop); None => () } }
     }
     None => {
       // Stop waiting jobs BEFORE clearing the wait so a failed job query/stop can be retried without leaking jobs.
@@ -126,12 +158,18 @@ fn stop_session_at(
           Err(e) => return Err((500, e))
         }
       }
+      let warming = match owner.warm.get(key) { Some(r) => !host_runtime::cancelled(r.stop); None => false }
+      let held = owner.failover.cap_queue.is_queued(key) || owner.rooms.held(key) || owner.tiers.holds(key)
       let stopped_wait = stop_waiting_session(db, owner, key)
-      let dropped = match drop_pending(db, key, now_ms) { Ok(b) => b; Err(e) => return Err((500, e.message)) }
-      let _ = owner.failed_input.remove(key)
+      let keep_failed_retry = match owner.failed_input.get(key) {
+        Some(failed_mark) if !stopped_wait && !warming && !held => pending_newest_for(db, owner, key)? == Some(failed_mark)
+        _ => false
+      }
+      let dropped = if keep_failed_retry { false } else { match drop_pending(db, key, now_ms) { Ok(b) => b; Err(e) => return Err((500, e.message)) } }
+      if !keep_failed_retry { let _ = owner.failed_input.remove(key) }
       let _ = owner.nudging.remove(key)
-      // (a wait stopped lets its process go too: the actor's `stop_waiting`, its agent disposed)
-      if stopped_wait {
+      // (a wait stopped or an active/stuck warm open lets its process go immediately, disposing any late process)
+      if stopped_wait || warming {
         match owner.warm.get(key) { Some(r) => host_runtime::cancel(r.stop); None => () }
       }
       if dropped || stopped_wait {

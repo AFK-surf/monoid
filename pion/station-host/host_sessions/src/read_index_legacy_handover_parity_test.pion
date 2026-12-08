@@ -398,3 +398,186 @@ test "rihc parity(legacy-decision-session-dropped, legacy-decision-session-store
   db.close()
   rihc_rm(dir)
 }
+
+test "rihc parity(outflow-index-reader): single in-flight request survives real SQLITE_BUSY worker drop, fails fast on fatal attach error, and nearby exports reuse one worker" {
+  // 1) Real SQLITE_BUSY worker drop mid-request: a concurrent writer holds an exclusive lock on stillfail.db
+  //    so the worker's first outflow step hits real SQLITE_BUSY (closing & dropping its DB connection while
+  //    keeping the single in-flight waiter pending); once the lock releases, the worker re-attaches and
+  //    settles the SAME request without needing a second request (station/test/outflow-index-reader.test.ts:63-73).
+  let dir1 = rihc_dir("outflow-respawn")
+  let path1 = dir1 + "/stillfail.db"
+  let db1 = rihc_open_db(path1)
+  debug_assert(db1.exec("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('a','ember','a','claude','cc','/w','tok',1,1,'A');").is_ok(), "sess1")
+  debug_assert(db1.exec("INSERT INTO threads(id,surface,channel,thread_ts,title,created_by,created_at,home) VALUES(1,'chat','CHAT','chat','A chat','lin@example.com',10,'a');").is_ok(), "thr1")
+  debug_assert(db1.exec("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'a','ember',1);").is_ok(), "ts1")
+  debug_assert(db1.exec("INSERT INTO entries(thread,n,kind,author_kind,author,text,at) VALUES(1,1,'message','person','lin@example.com','body',20);").is_ok(), "e1")
+
+  let parent1 = host_runtime::CancelToken::new()
+  let b1 = ReadIndexBuilder::new(path1, parent1, handover_open=true)
+  let stats1 = ReadIndexWorkerStats::new()
+  let ch1 = match b1.try_register_waiter(outflow_chats_key("WA"), host_runtime::CancelToken::new()) {
+    Some(c) => c
+    None => panic("expected waiter channel")
+  }
+  // Hold a real concurrent OS write lock on stillfail.db (via python3 sqlite3) synchronized deterministically
+  // over stdin/stdout pipes (zero fixed sleep!): the child holds BEGIN EXCLUSIVE until stdin signals release
+  // AFTER we observe real SQLITE_BUSY (`RecoverableDrop`), then commits and real `run_worker_loop` recovers
+  // and settles the SAME in-flight waiter with zero second request!
+  let py_lock = "import sqlite3, sys\nc = sqlite3.connect(sys.argv[1], isolation_level=None)\nc.execute('BEGIN EXCLUSIVE')\nprint('locked', flush=True)\nsys.stdin.readline()\nc.execute('COMMIT')\nc.close()\nprint('committed', flush=True)\n"
+  let lock_opts = station_sys::SpawnOptions::{
+    program: "python3",
+    args: ["-c", py_lock, path1],
+    env: None,
+    cwd: dir1,
+    new_pgid: false,
+    strip_malloc_space_efficient: false,
+    pipe_stdin: true,
+    pipe_stdout: true,
+    pipe_stderr: false,
+  }
+  let locker = match station_sys::proc_spawn(960101L, lock_opts) {
+    Ok(c) => c
+    Err(e) => panic("spawn sqlite locker: " + e)
+  }
+  // 1a) Wait for child to confirm BEGIN EXCLUSIVE is held before stepping.
+  let mut locked_ready = false
+  let mut buf_str = ""
+  let lock_deadline = host_shim::now_ms() + 5000L
+  while !locked_ready && host_shim::now_ms() < lock_deadline {
+    match host_shim::wait(25L) {
+      Some(host_shim::HostEvent::Sys(id, payload)) if id == 960101L => {
+        match station_sys::decode_sys_event(payload) {
+          Some(station_sys::SysEvent::ProcStdout(bs)) => {
+            buf_str = buf_str + bs.to_string()
+            if buf_str.contains("locked") { locked_ready = true }
+          }
+          _ => ()
+        }
+      }
+      _ => ()
+    }
+  }
+  debug_assert(locked_ready, "sqlite locker confirmed BEGIN EXCLUSIVE")
+  // 1b) Run the REAL production `run_worker_loop` directly against the held `BEGIN EXCLUSIVE` lock:
+  //     it hits genuine `SQLITE_BUSY` -> `RecoverableDrop`, fires `on_busy_retry` which deterministically
+  //     releases the child lock via stdin and waits for `committed`, then `run_worker_loop`'s own retry
+  //     branch (`continue`) re-attaches and settles the SAME in-flight waiter with zero second request!
+  let busy_retries_seen : Array[Int] = [0]
+  b1.wake.close()
+  b1.run_worker_loop(
+    None,
+    Some(stats1),
+    on_busy_retry=Some(fn() -> Unit {
+      busy_retries_seen[0] = busy_retries_seen[0] + 1
+      if busy_retries_seen[0] == 1 {
+        debug_assert(ch1.try_recv() is Err(_), "single in-flight waiter stays pending during BUSY retry")
+        debug_assert(locker.write_stdin("go\n".to_bytes()), "release sqlite locker via stdin")
+        let mut committed = false
+        let commit_deadline = host_shim::now_ms() + 5000L
+        while !committed && host_shim::now_ms() < commit_deadline {
+          match host_shim::wait(25L) {
+            Some(host_shim::HostEvent::Sys(id, payload)) if id == 960101L => {
+              match station_sys::decode_sys_event(payload) {
+                Some(station_sys::SysEvent::ProcStdout(bs)) => {
+                  buf_str = buf_str + bs.to_string()
+                  if buf_str.contains("committed") { committed = true }
+                }
+                _ => ()
+              }
+            }
+            _ => ()
+          }
+        }
+        debug_assert(committed, "sqlite locker confirmed COMMIT")
+      }
+    }),
+  )
+  let _ = locker.close()
+  match ch1.try_recv() {
+    Ok(Some(Ok(_))) => ()
+    _ => panic("single in-flight prepare_outflow_chats did not resolve Ok after worker loop BUSY recovery")
+  }
+  debug_assert(busy_retries_seen[0] == 1 && stats1.exits.load() == 1 && stats1.starts.load() >= 1, "real run_worker_loop hit BUSY retry branch and recovered same waiter")
+  let row1 = match db1.first("SELECT scope, thread, at FROM outflow_chat_order WHERE scope='WA'", []) {
+    Ok(Some(r)) => r
+    _ => panic("expected settled outflow_chat_order row")
+  }
+  debug_assert(text_column(row1, "scope") == "WA" && int_column(row1, "thread") == 1L && int_column(row1, "at") == 20L, "outflow_chat_order settled to (WA, 1, 20)")
+  b1.stop()
+  db1.close()
+  rihc_rm(dir1)
+
+  // 2) Permanent non-BUSY attach error (nonexistent DB path) MUST fail the in-flight waiter immediately,
+  //    exit `run_worker_loop`, AND immediately fail any subsequent waiter registered on the same held
+  //    `ReadIndexBuilder` reference instead of hanging forever!
+  let bad_dir = rihc_dir("outflow-fatal")
+  let bad_parent = host_runtime::CancelToken::new()
+  let b_bad = ReadIndexBuilder::new(bad_dir + "/no-such-subdir/stillfail.db", bad_parent, handover_open=true)
+  let bad_stats = ReadIndexWorkerStats::new()
+  let ch_bad = match b_bad.try_register_waiter(outflow_chats_key("WA"), host_runtime::CancelToken::new()) {
+    Some(c) => c
+    None => panic("expected bad waiter channel")
+  }
+  // Real production `run_worker_loop` exits by itself on FatalAttach without hanging!
+  b_bad.run_worker_loop(None, Some(bad_stats))
+  match ch_bad.try_recv() {
+    Ok(Some(Err(msg))) => debug_assert(msg != "", "fatal attach failed in-flight waiter with non-empty error")
+    _ => panic("expected fatal attach to immediately reject in-flight waiter")
+  }
+  // Subsequent request on the SAME held `b_bad` reference MUST immediately receive the fatal error (never hang!).
+  let ch_after = match b_bad.try_register_waiter(outflow_chats_key("WB"), host_runtime::CancelToken::new()) {
+    Some(c) => c
+    None => panic("expected immediate error channel on post-fatal registration")
+  }
+  match ch_after.try_recv() {
+    Ok(Some(Err(msg))) => debug_assert(msg != "", "post-fatal waiter immediately received fatal error: " + msg)
+    _ => panic("post-fatal waiter on held ReadIndexBuilder must receive immediate error instead of hanging")
+  }
+  b_bad.stop()
+  rihc_rm(bad_dir)
+
+  // 3) Nearby consecutive chat exports reuse the single worker without respawning
+  //    (station/test/outflow-index-reader.test.ts:75-86).
+  let dir2 = rihc_dir("outflow-reuse")
+  let path2 = dir2 + "/stillfail.db"
+  let db2 = rihc_open_db(path2)
+  debug_assert(db2.exec("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('a','ember','a','claude','cc','/w','tok',1,1,'A');").is_ok(), "sess2")
+  debug_assert(db2.exec("INSERT INTO threads(id,surface,channel,thread_ts,title,created_by,created_at,home) VALUES(1,'chat','CHAT','chat','A chat','lin@example.com',10,'a');").is_ok(), "thr2")
+  debug_assert(db2.exec("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'a','ember',1);").is_ok(), "ts2")
+  debug_assert(db2.exec("INSERT INTO entries(thread,n,kind,author_kind,author,text,at) VALUES(1,1,'message','person','lin@example.com','body',20);").is_ok(), "e2a")
+
+  let parent2 = host_runtime::CancelToken::new()
+  let b2 = ReadIndexBuilder::new(path2, parent2, handover_open=true)
+  let stats2 = ReadIndexWorkerStats::new()
+  let db_opt2 : Array[Option[sql_db::Db]] = [None]
+  let cc2 = builders_requested::Cc::new()
+  let said2 : Map[Int64, builders_requested::SaidScan] = Map::new()
+  let turn2 : Map[String, builders_requested::TurnScan] = Map::new()
+  let ch2a = match b2.try_register_waiter(outflow_chats_key("WA"), host_runtime::CancelToken::new()) { Some(c) => c; None => panic("ch2a") }
+  for _ in 0..<16 {
+    match b2.step_worker_session(None, db_opt2, cc2, said2, turn2, Some(stats2)) {
+      WorkerStepOutcome::Idle | WorkerStepOutcome::FatalAttach(_) => break
+      _ => ()
+    }
+  }
+  debug_assert(match ch2a.try_recv() { Ok(Some(Ok(_))) => true; _ => false }, "first export settled")
+  debug_assert(db2.exec("INSERT INTO entries(thread,n,kind,author_kind,author,text,at) VALUES(1,2,'message','person','lin@example.com','body2',70);").is_ok(), "e2b")
+  let ch2b = match b2.try_register_waiter(outflow_chats_key("WA"), host_runtime::CancelToken::new()) { Some(c) => c; None => panic("ch2b") }
+  for _ in 0..<16 {
+    match b2.step_worker_session(None, db_opt2, cc2, said2, turn2, Some(stats2)) {
+      WorkerStepOutcome::Idle | WorkerStepOutcome::FatalAttach(_) => break
+      _ => ()
+    }
+  }
+  debug_assert(match ch2b.try_recv() { Ok(Some(Ok(_))) => true; _ => false }, "second export settled")
+  debug_assert(stats2.starts.load() == 1 && stats2.exits.load() == 0, "nearby exports reused single worker (starts==1, exits==0)")
+  let row2 = match db2.first("SELECT at FROM outflow_chat_order WHERE scope='WA' AND thread=1", []) {
+    Ok(Some(r)) => r
+    _ => panic("expected updated outflow_chat_order row")
+  }
+  debug_assert(int_column(row2, "at") == 70L, "second export settled new message at=70")
+  match db_opt2[0] { Some(d) => d.close(); None => () }
+  b2.stop()
+  db2.close()
+  rihc_rm(dir2)
+}

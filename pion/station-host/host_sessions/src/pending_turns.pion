@@ -267,11 +267,11 @@ fn InputBatch::add_notices(self : InputBatch, notes : Array[InboxNotice]) -> Uni
 }
 
 fn InputBatch::newest(self : InputBatch) -> String {
-  let last = if self.deliveries.length() == 0 { [] } else {
-    let item = self.deliveries[self.deliveries.length()-1]
-    [base_codec::json_bool(item.letter),item.thread,item.n]
+  let items : Array[base_codec::Json] = []
+  for item in self.deliveries {
+    items.push(base_codec::json_arr([base_codec::json_bool(item.letter), item.thread, item.n]))
   }
-  base_codec::json_stringify(base_codec::json_arr([base_codec::json_arr(last),base_codec::json_int64(self.notices_upto)]))
+  base_codec::json_stringify(base_codec::json_arr([base_codec::json_arr(items), base_codec::json_int64(self.notices_upto)]))
 }
 
 fn acknowledge(db : sql_db::Db, owner : TurnOwner, key : String, run : Running, at : Int64) -> Result[Unit,sql_db::SqlError] {
@@ -780,7 +780,7 @@ fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
           owner.borrow.release_slot(key)
           owner.borrow.sync_local_active(owner)
           owner.failed_input.set(key, newest)
-          finish(w, e, db, key, turn, Some(err), group_bridge=Some(owner.group_bridge.clone()), data=owner.data, opener=owner.opener, remote_live=owner.remote_live)?
+          finish(w, e, db, key, turn, Some(err), group_bridge=Some(owner.group_bridge.clone()), data=owner.data, opener=owner.opener, remote_live=owner.remote_live, owner=Some(owner))?
           return Ok(false)
         }
         Ok(_) => {
