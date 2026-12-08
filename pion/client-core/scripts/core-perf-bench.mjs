@@ -539,6 +539,8 @@ async function run(kind, template_data, pion, root, template, r) {
 /// (RSS is read from `/proc`: on a system without it, it is not measured, and not a failure.) A report written before
 /// the bench judged its own runs (no `failures` in its runs, `--from`) is judged `written`: by the figures it has, a
 /// figure an older bench never took not counted as one not measured.
+const memOf = (m, k) => (m === undefined ? undefined : (m?.[k] ?? NaN));
+
 function failuresOf(out, platform = process.platform, written = false) {
   const fails = [];
   const memory = platform === "linux";
@@ -547,7 +549,8 @@ function failuresOf(out, platform = process.platform, written = false) {
     coldOpenMs: out.coldOpenMs, coldOpenKb: out.coldOpenKb, coldOpenMessages: out.coldOpenMessages, hotSwitchMs: out.hotSwitchMs,
     backToBigMs: out.backToBigMs, moreOpenMs: out.moreOpenMs, replyOpenMs: out.replyOpenMs, burstOpenMs: out.burstOpenMs, burstDigestMs: out.burstDigestMs, historyMs: out.historyMs,
     historyKb: out.historyKb, liveMs: out.liveMs, replyMs: out.replyMs, stormWalKb: out.stormWalKb, chatsBytes: out.chatsBytes,
-    ...(memory ? { rssFirstMb: out.memFirst?.rssMb, rssOpenedMb: out.memOpened?.rssMb, rssAfterMb: out.memAfter?.rssMb, hwmEndMb: out.memEnd?.hwmMb } : {}),
+    // (a reading kept as none is one not measured; one a report never had is left to `written`)
+    ...(memory ? { rssFirstMb: memOf(out.memFirst, "rssMb"), rssOpenedMb: memOf(out.memOpened, "rssMb"), rssAfterMb: memOf(out.memAfter, "rssMb"), hwmEndMb: memOf(out.memEnd, "hwmMb") } : {}),
   };
   for (const [key, v] of Object.entries(samples)) {
     if (written && v === undefined) continue;
