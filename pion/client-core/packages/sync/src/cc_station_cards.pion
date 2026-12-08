@@ -316,12 +316,18 @@ fn ClientCore::read_job_log(self : ClientCore, st : String, job : String, lines 
         self.station_cards.log_opened(st, key)
         self.station_cards.touch("jobLog")
       } else {
-        self.station_cards.logs.remove(key)
-        self.station_cards.log_errors.set(key, self.station_refusal(status, said))
-        self.station_cards.log_opened(st, key)
-        self.station_cards.touch("jobLog")
+        if self.station_cards.log_read.get(key) != Some(true) {
+          self.station_cards.logs.remove(key)
+          self.station_cards.log_errors.set(key, self.station_refusal(status, said))
+          self.station_cards.log_read.remove(key)
+          self.station_cards.log_opened(st, key)
+          self.station_cards.touch("jobLog")
+        }
       }
-      StationGot::NotAnswered(_) => self.station_cards.log_read.remove(key)
+      StationGot::NotAnswered(_) =>
+      if self.station_cards.log_read.get(key) != Some(true) {
+        self.station_cards.log_read.remove(key)
+      }
     }
   })
   if sent {

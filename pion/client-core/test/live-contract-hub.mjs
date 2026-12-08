@@ -207,9 +207,11 @@ export function registerHubTests({ Core, viewOf, WS, BUILD }) {
         no: conns.length + 1,
         opens: 0,
         outOfOrder: 0,
+        protocolErrors: 0,
         lastSid: 0,
         sseStations: new Set(),
         httpStations: new Set(),
+        streamPaths: new Set(),
       };
       conns.push(conn);
       sendWsText(socket, JSON.stringify({ type: "challenge", nonce: `nonce-${conn.no}` }));
@@ -247,6 +249,16 @@ export function registerHubTests({ Core, viewOf, WS, BUILD }) {
         const st = bin.subarray(at, at + stLen).toString("utf8"); at += stLen;
         const metaLen = bin.readUInt32BE(at); at += 4;
         const meta = JSON.parse(bin.subarray(at, at + metaLen).toString("utf8"));
+        const rawRoute = String(meta.path || "").split("?", 1)[0];
+        const route = rawRoute.startsWith("/admin/api/") ? rawRoute.slice(10) : rawRoute;
+        const wantsSse = meta.sse === true || (flags & 4) !== 0;
+        // Mirror production Node/Pion station (`hub-stream-bridge.ts:178`, `hub_member.pion:157`):
+        // only GET /events may carry `sse: true` or the SSE priority flag; any other route gets RST 7.
+        if (wantsSse && !(String(meta.method || "").toUpperCase() === "GET" && route === "/events")) {
+          conn.protocolErrors = (conn.protocolErrors || 0) + 1;
+          sendWsBin(socket, encodeRst(sid, flags & 4, 7));
+          return;
+        }
         if (meta.sse) {
           conn.sseStations.add(st);
           sendWsBin(socket, encodeRes(sid, 4, 200, [["content-type", "text/event-stream"], ["stillfail-build", BUILD]], Buffer.alloc(0)));
@@ -272,13 +284,41 @@ export function registerHubTests({ Core, viewOf, WS, BUILD }) {
             "utf8",
           );
           sendWsBin(socket, encodeData(sid, 6, zstdCompressSync(sse)));
+        } else if (route === "/resources" || route === "/drive/watch") {
+          conn.streamPaths.add(route);
+          sendWsBin(socket, encodeRes(sid, 0, 200, [["content-type", "text/event-stream"], ["stillfail-build", BUILD]], Buffer.alloc(0)));
+          if (route === "/resources") {
+            const payload = {
+              at: Date.now(),
+              machine: { cores: 4, memory: 4294967296 },
+              groups: [{ id: "station", kind: "station", name: "station", cpu: 12.5, memory: 268435456, count: 1 }],
+              chats: [],
+            };
+            const ev = `event: resources\ndata: ${JSON.stringify(payload)}\n\n`;
+            sendWsBin(socket, encodeData(sid, 2, zstdCompressSync(Buffer.from(ev, "utf8"))));
+          } else {
+            conn.driveWatchSid = sid;
+            conn.driveWatchSocket = socket;
+          }
         } else {
           conn.httpStations.add(st);
-          const body = meta.path.includes("/peek")
-            ? { kind: "text", name: "notes.md", path: "notes.md", text: `peek-from-conn-${conn.no}`, size: 16, total: 16, truncated: false }
-            : meta.path.includes("/overview")
-              ? { station: st, accounts: [], profiles: [], models: [], counts: {} }
-              : { ok: true, items: [], chats: [], sessions: [], threads: [], jobs: [] };
+          let body;
+          if (route === "/drive/list") {
+            conn.driveListCount = (conn.driveListCount || 0) + 1;
+            const entries = conn.driveListCount === 1
+              ? [{ name: "before.txt", kind: "file", size: 12, mtime: 1000 }]
+              : [
+                  { name: "before.txt", kind: "file", size: 12, mtime: 1000 },
+                  { name: "after.txt", kind: "file", size: 24, mtime: 2000 },
+                ];
+            body = { root: "", path: "", entries };
+          } else {
+            body = meta.path.includes("/peek")
+              ? { kind: "text", name: "notes.md", path: "notes.md", text: `peek-from-conn-${conn.no}`, size: 16, total: 16, truncated: false }
+              : meta.path.includes("/overview")
+                ? { station: st, accounts: [], profiles: [], models: [], counts: {} }
+                : { ok: true, items: [], chats: [], sessions: [], threads: [], jobs: [] };
+          }
           const raw = Buffer.from(JSON.stringify(body), "utf8");
           sendWsBin(socket, encodeRes(sid, 1, 200, [["content-type", "application/json"], ["stillfail-build", BUILD]], raw));
         }
@@ -307,20 +347,42 @@ export function registerHubTests({ Core, viewOf, WS, BUILD }) {
       fs.rmSync(dataDir, { recursive: true, force: true });
     });
 
-    // Subscribe to `hub` BEFORE the Hub pool attaches (startup race), plus `stations` and `chats`.
+    // Subscribe to `hub` BEFORE the Hub pool attaches (startup race), plus `stations`, `chats`, `stationResources`, and `drive`.
     core.send({ id: 7, call: "prefs.set", params: { workspace: WS } });
     core.send({ id: 10, subscribe: { topic: "hub", scope: WS } });
     core.send({ id: 11, subscribe: { topic: "stations", scope: WS } });
     core.send({ id: 14, subscribe: { topic: "chats", scope: WS } });
+    core.send({ id: 15, subscribe: { topic: "stationResources", station: `${WS}/${stations[0]}` } });
+    core.send({ id: 16, subscribe: { topic: "drive", station: `${WS}/${stations[0]}`, root: "", path: "" } });
+
+    await core.waitFor(() => conns[0]?.driveWatchSid &&
+      viewOf(core, 16)?.entries?.some((e) => e?.name === "before.txt"));
+    const watched = conns[0];
+    const changedEv = `event: changed\ndata: ${JSON.stringify({ path: "" })}\n\n`;
+    sendWsBin(watched.driveWatchSocket, encodeData(watched.driveWatchSid, 2, zstdCompressSync(Buffer.from(changedEv, "utf8"))));
 
     await core.waitFor(() => {
       const hub = viewOf(core, 10);
-      return hub != null && hub.online === true && hub.routedStations === stations.length;
+      const resView = viewOf(core, 15);
+      const driveView = viewOf(core, 16);
+      const hasRes = resView != null && Array.isArray(resView.groups) && resView.groups.length > 0;
+      const hasAfter = driveView != null && Array.isArray(driveView.entries) && driveView.entries.some((e) => e?.name === "after.txt");
+      return hub != null && hub.online === true && hub.routedStations === stations.length &&
+        conns[0]?.streamPaths.has("/resources") && conns[0]?.streamPaths.has("/drive/watch") &&
+        hasRes && hasAfter;
     });
     await conn1Served;
 
     assert.equal(conns.length, 1);
     assert.equal(conns[0].outOfOrder, 0, "zero out-of-order OPEN frames on conn #1");
+    assert.equal(conns[0].protocolErrors, 0, "zero RST 7 protocol errors for /resources and /drive/watch");
+    assert.ok(conns[0].streamPaths.has("/resources"), "/resources opened without sse/priority flags");
+    assert.ok(conns[0].streamPaths.has("/drive/watch"), "/drive/watch opened without sse/priority flags");
+    const resView = viewOf(core, 15);
+    assert.ok(Array.isArray(resView?.groups) && resView.groups.length >= 1, "stationResources topic consumed live `event: resources` payload");
+    const driveView = viewOf(core, 16);
+    assert.ok(Array.isArray(driveView?.entries) && driveView.entries.some((e) => e?.name === "after.txt"), "drive topic reloaded after `event: changed` on /drive/watch");
+    assert.ok((conns[0].driveListCount || 0) >= 2, `expected /drive/list to reload after watch changed, got ${conns[0].driveListCount}`);
     assert.ok(conns[0].opens >= stations.length * 2, `expected >=20 OPEN streams on conn #1, got ${conns[0].opens}`);
     assert.equal(conns[0].sseStations.size, stations.length, "all 10 stations opened /events over Hub conn #1");
     assert.equal(conns[0].httpStations.size, stations.length, "all 10 stations served HTTP reads over Hub conn #1");
