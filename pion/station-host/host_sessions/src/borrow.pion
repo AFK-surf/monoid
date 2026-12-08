@@ -25,6 +25,8 @@ struct Borrowing {
   homes : Channel[Bool]
   // Copies the share actor placed anew (their ids): what their host knows of the account is asked again.
   statuses : Channel[String]
+  // Async share events from Sharing actor (BorrowUnavailable, HostRecovered, HostStatusAsk), non-blocking.
+  share_events : host_upkeep::ShareEventQueue
   // Borrowed Copilot leases in flight, by lend_key(profile, ws).
   copilot_asking : Map[String,Channel[Result[host_upkeep::CopilotLease,String]]]
   // Borrowed concurrency slot claims in flight / ready / held / capped, by session key.
@@ -38,9 +40,13 @@ struct Borrowing {
 let SLOT_CAPPED_TTL_MS : Int64 = 30000L
 
 fn Borrowing::new(share : Option[host_upkeep::ShareHandle]) -> Borrowing {
-  let b = Borrowing::{share:share,replies:host_mesh::ReplyQueue::new(64),asked:Map::new(),next:0L,lent:Map::new(),lent_at:Map::new(),renewals:Channel::new(16),homes:Channel::new(64),statuses:Channel::new(64),copilot_asking:Map::new(),slot_asking:Map::new(),slot_ready:Map::new(),slot_held:Map::new(),slot_capped:Map::new()}
-  match share { Some(sh) => { let _ = sh.send(host_upkeep::ShareMsg::Sessions(b.renewals,b.homes,MESH_WAKE)); let _ = sh.send(host_upkeep::ShareMsg::Statuses(b.statuses)) }; None => () }
+  let b = Borrowing::{share:share,replies:host_mesh::ReplyQueue::new(64),asked:Map::new(),next:0L,lent:Map::new(),lent_at:Map::new(),renewals:Channel::new(16),homes:Channel::new(64),statuses:Channel::new(64),share_events:host_upkeep::ShareEventQueue::new(),copilot_asking:Map::new(),slot_asking:Map::new(),slot_ready:Map::new(),slot_held:Map::new(),slot_capped:Map::new()}
+  match share { Some(sh) => { let _ = sh.send(host_upkeep::ShareMsg::Sessions(b.renewals,b.homes,MESH_WAKE)); let _ = sh.send(host_upkeep::ShareMsg::Statuses(b.statuses)); let _ = sh.send(host_upkeep::ShareMsg::Events(b.share_events)) }; None => () }
   b
+}
+
+fn Borrowing::drain_events(self : Borrowing) -> Array[host_upkeep::ShareEvent] {
+  self.share_events.drain()
 }
 
 // Whether profile `id` is a copy of another station's subscription, whose login its host lends each process (a copy

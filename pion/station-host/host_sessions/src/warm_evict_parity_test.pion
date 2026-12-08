@@ -15,7 +15,7 @@ fn we_mk_runner(id : String, idle_at : Int64) -> WarmRunner {
     leave: host_runtime::CancelToken::new(),
     joined: Channel::new(1),
     told: Channel::new(1),
-    idle_at: idle_at, no_local_tools: false,
+    idle_at: idle_at, no_local_tools: false, lease: None,
   }
 }
 

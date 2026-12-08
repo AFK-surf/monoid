@@ -460,6 +460,11 @@ pub fn served_by(p : Profile) -> Option[String] {
   }
 }
 
+/// Returns a copy of `p` pointing at its local model server's runtime address (`station/src/agents/profiles.ts` `servedAt`).
+pub fn served_at(p : Profile, address : String) -> Profile {
+  Profile::{ ..p, access_endpoint: Some(address) }
+}
+
 pub fn profile_runtimes(p : Profile) -> Array[RuntimeKind] {
   match p.access_kind {
     AccessKind::Service => []
@@ -608,6 +613,9 @@ fn api_env(runtime : RuntimeKind, key : String, model : Option[String], via : Vi
       None => ()
     }
     env = env_set(env, "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1")
+    if src.id == "lmstudio" {
+      env = env_set(env, "ENABLE_TOOL_SEARCH", "false")
+    }
     if src.id == "splash" {
       env = env_set(env, "CLAUDE_CODE_AUTO_MODE_SERVER", "0")
     }

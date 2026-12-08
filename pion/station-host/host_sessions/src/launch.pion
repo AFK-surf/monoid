@@ -36,14 +36,45 @@ fn has_name(names : Array[String], name : String) -> Bool {
   false
 }
 
-fn runner_binary(w : World, assets : String) -> Option[String] {
-  match env_get(w,"STILLFAIL_RUNNER") { Some(path) if path!="" => return Some(path); _ => () }
-  if fs_exists(w,assets+"/stillfail-runner") { return Some(assets+"/stillfail-runner") }
+fn runner_exe_dir_candidates(w : World, name : String) -> Array[String] {
+  let out : Array[String] = []
+  let argv = world_args(w)
+  if argv.length() > 0 && (argv[0].contains("/") || argv[0].contains("\\")) {
+    let dir = runner_parent_dir(argv[0])
+    out.push(dir + "/" + name)
+    out.push(dir + "/../station/" + name)
+  }
   let exe = station_sys::readlink("/proc/self/exe").unwrap_or("")
-  if !exe.starts_with("/") { return None }
-  let parts = exe.split("/")
-  let sibling = exe.slice(0,exe.length()-parts[parts.length()-1].length())+"stillfail-runner"
-  if fs_exists(w,sibling) { Some(sibling) } else { None }
+  if exe.starts_with("/") {
+    let dir = runner_parent_dir(exe)
+    out.push(dir + "/" + name)
+    out.push(dir + "/../station/" + name)
+  }
+  out
+}
+
+fn runner_binary(w : World, assets : String, data : String = "") -> Option[String] {
+  let is_win = station_sys::os_name() == "win32"
+  let name = runner_exe_name(is_win)
+  let found = match env_get(w,"STILLFAIL_RUNNER") {
+    Some(path) if path != "" && fs_exists(w, path) => Some(path)
+    _ => if assets != "" && fs_exists(w, assets + "/" + name) {
+      Some(assets + "/" + name)
+    } else {
+      let mut hit : Option[String] = None
+      for candidate in runner_exe_dir_candidates(w, name) {
+        if fs_exists(w, candidate) { hit = Some(candidate); break }
+      }
+      hit
+    }
+  }
+  match found {
+    Some(path) if is_win && data != "" => match keep_runner_in(runner_cache_dir(data), path) {
+      Ok(staged) => Some(staged)
+      Err(_) => None
+    }
+    other => other
+  }
 }
 
 fn optional(s : String) -> Option[String] { if s == "" { None } else { Some(s) } }
@@ -331,10 +362,26 @@ pub fn agy_proxy_for_profile(w : World, data : String, assets : String, profile_
   Ok(agy_proxy_eligible(w, data, assets, "/", profile, agent_env, false, false).is_some())
 }
 
-fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, site : String, row : Map[String,base_codec::Json], lent : Option[String], in_process_runner : Bool = false) -> Result[(station_drivers::DriverLaunchSpec,String,String),String] {
+fn resolve_served_profile(base_profile : station_drivers::Profile, served_endpoint : Option[String]) -> station_drivers::Profile {
+  match station_drivers::served_by(base_profile) {
+    Some(sid) => {
+      let resolved = match served_endpoint {
+        Some(ep) => Some(ep)
+        None => match active_model_servers() {
+          Some(ms) => match ms.running(sid) { Some(a) => Some(a); None => ms.address(sid) }
+          None => None
+        }
+      }
+      match resolved { Some(addr) => station_drivers::served_at(base_profile, addr); None => base_profile }
+    }
+    None => base_profile
+  }
+}
+
+fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, site : String, row : Map[String,base_codec::Json], lent : Option[String], in_process_runner : Bool = false, served_endpoint~ : Option[String] = None) -> Result[(station_drivers::DriverLaunchSpec,String,String),String] {
   let runtime = text_column(row,"runtime")
   let profile_id = text_column(row,"profile")
-  let profile = profile_config(w,data,profile_id,runtime)?
+  let profile = resolve_served_profile(profile_config(w,data,profile_id,runtime)?, served_endpoint)
   let raw_profile = profile_entry_json(w,data,profile_id)
   let home = home_workspace(w,data)
   if !session_member(w,data,optional(text_column(row,"ws"))) { return Err("station is not a member of the session workspace") }
@@ -494,19 +541,9 @@ fn build_planned_launch_spec(
 }
 
 fn link_workspace_skills_into(w : World, cwd : String, skills_dir : String) -> Unit {
-  let names = station_sys::read_dir(skills_dir).unwrap_or([])
-  for rel in [".claude/skills", ".agents/skills"] {
-    let dst_dir = cwd + "/" + rel
-    let _ = station_sys::mkdir_p(dst_dir)
-    for name in names {
-      if name == "" || name == "." || name == ".." || name.starts_with(".") { continue }
-      let src = skills_dir + "/" + name
-      if !fs_exists(w, src + "/SKILL.md") { continue }
-      let dst = dst_dir + "/" + name
-      if !fs_exists(w, dst) {
-        let _ = station_ops::link_os(src, dst, station_ops::StandIns::junction_only())
-      }
-    }
+  match session_skills(cwd, skills_dir) {
+    Ok(_) => ()
+    Err(e) => io_eprintln(w, "workspace skills not linked: " + e)
   }
 }
 

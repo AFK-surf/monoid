@@ -3,7 +3,6 @@ import "host_sessions"
 import "sql_db"
 import "station_jobs"
 import "station_sys"
-
 fn fo_check_json(state : String, checked_at~ : Int64 = 0L, account~ : String = "") -> String {
   let fields : Array[(String, base_codec::Json)] = [
     ("state", base_codec::json_str(state)),
@@ -15,7 +14,6 @@ fn fo_check_json(state : String, checked_at~ : Int64 = 0L, account~ : String = "
   }
   base_codec::json_stringify(base_codec::json_obj(fields))
 }
-
 fn fo_quota_json(state : String, used_pct : Int, checked_at~ : Int64 = 0L, resets_at~ : Int64 = 0L, minutes~ : Int = 300, balance~ : String = "", restricted~ : Bool = false) -> String {
   let wins : Array[base_codec::Json] = if state == "ok" {
     let wfields : Array[(String, base_codec::Json)] = [
@@ -47,7 +45,6 @@ fn fo_quota_json(state : String, used_pct : Int, checked_at~ : Int64 = 0L, reset
   }
   base_codec::json_stringify(base_codec::json_obj(fields))
 }
-
 fn fo_profiles_cfg(base_dir : String, profiles : Array[base_codec::Json]) -> String {
   base_codec::json_stringify(base_codec::json_obj([
     ("workspace", base_codec::json_str("ws")),
@@ -59,7 +56,6 @@ fn fo_profiles_cfg(base_dir : String, profiles : Array[base_codec::Json]) -> Str
     ("profiles", base_codec::json_arr(profiles)),
   ]))
 }
-
 fn fo_sub_profile(base_dir : String, id : String, runtime~ : String = "claude", name~ : String = "", models~ : Array[String] = []) -> base_codec::Json {
   let _ = station_sys::mkdir_p(base_dir + "/homes/" + id)
   let fields : Array[(String, base_codec::Json)] = [
@@ -76,7 +72,6 @@ fn fo_sub_profile(base_dir : String, id : String, runtime~ : String = "claude", 
   }
   base_codec::json_obj(fields)
 }
-
 // 1. fb39-warm-auth-concurrency.test.ts (through real production `failover_recheck.pion`):
 // (a) auth_retry short-circuits when profile is login/dead and no fallback exists;
 // (b) pinned session short-circuits on dead profile even when another healthy profile exists;
@@ -110,7 +105,6 @@ fn suite_fb39_warm_auth(w : World) -> Unit {
     for tx in texts1 { if tx.contains("OAuth token revoked") || tx.contains("⚠️") { saw_err1 = true } }
     rig_assert(saw_err1, "fb39-a posted failure notice")
     rig1.close()
-
     // (b) Pinned session on dead profile with healthy fallback cc2 -> must NOT switch or spawn 2nd turn!
     let cfg2 = fo_profiles_cfg(base_dir, [
       fo_sub_profile(base_dir, "cc", models=["opus"]),
@@ -159,9 +153,14 @@ fn suite_fb39_warm_auth(w : World) -> Unit {
     rig_assert(rig4.send_message(tid4, "trigger nudge").status == 200, "fb39-d send")
     let t4a = rig4.wait_turn()
     t4a.mark_written()
+    rig_assert(rig4.http(host_sessions::Command::Mcp("Bearer " + t4a.credential, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\",\"params\":{}}")).status == 200, "fb39-d tools/list")
     t4a.complete()
     let t4_nudge = rig4.wait_turn()
     t4_nudge.mark_written()
+    let db4 = match sql_db::Db::attach(rig4.data + "/stillfail.db", wait_ms=2000) { Ok(d) => d; Err(e) => panic(e.message) }
+    let kind4 = match db4.first("SELECT kind FROM turns WHERE session_key=?1 ORDER BY rowid DESC LIMIT 1", [base_codec::json_str(k4)]) { Ok(Some(r)) => match r.get("kind") { Some(Str(v)) => v; _ => "" }; _ => "" }
+    db4.close()
+    rig_assert(kind4 == "nudge", "fb39-d expected nudge turn before auth fail, got: " + kind4)
     t4_nudge.fail_typed(host_sessions::TurnFailKind::Auth, "401 unauthorized")
     rig4.wait_idle(k4)
     rig_assert(rig4.turn_count() == 2, "fb39-d passive nudge did not open 3rd turn for auth_retry")
@@ -393,7 +392,13 @@ fn suite_fb44_auth_failover(w : World) -> Unit {
     let tf1 = rig_f.wait_turn()
     tf1.mark_written()
     tf1.fail_typed(host_sessions::TurnFailKind::Auth, "OAuth token revoked")
-    let _ = rig_f.http(host_sessions::Command::ListChats)
+    let mut f_waited = 0
+    while f_waited < 50 {
+      let (_, pb) = rig_f.member_req("GET", "/profiles", "")
+      if pb.contains("\"checking\":true") { break }
+      let _ = rig_f.http(host_sessions::Command::ListChats)
+      f_waited += 1
+    }
     let (del_st, _) = rig_f.member_delete("/profiles/solo-del")
     rig_assert(del_st == 200, "fb44-f DELETE /profiles/solo-del 200, got " + del_st.to_string())
     rig_assert(rig_f.turn_count() == 1 && rig_f.session_field(kf, "running") == "0", "fb44-f delete settled turn immediately with running==0")

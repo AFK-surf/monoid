@@ -217,10 +217,21 @@ jobs:
             timeout 30 node pion/station-host/tests/slack_cards.mjs "$binary" & p_sc=$!
             timeout 60 node pion/station-host/tests/plugin_mcp.mjs "$binary" & p_pm=$!
             # Run all host CLI/lifecycle tests that exercise STILLFAIL_MB_STATION_BIN directly.
-            env -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 \
-              STILLFAIL_MB_STATION_BIN="$binary" STILLFAIL_MB_READER="$exporter" node --test --test-reporter=tap \
-              station/test/mb-admin-cli.test.ts station/test/mb-station-e2e.test.ts \
-              pion/station-host/tests/e2e/live-hooks-parity.test.ts > "$RUNNER_TEMP/host.tap" 2>&1 & p_cli=$!
+            (
+              set -o pipefail
+              rc_cli=0
+              env -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 \
+                STILLFAIL_MB_STATION_BIN="$binary" STILLFAIL_MB_READER="$exporter" node --test --test-reporter=tap \
+                station/test/mb-admin-cli.test.ts station/test/mb-station-e2e.test.ts \
+                pion/station-host/tests/e2e/live-hooks-parity.test.ts > "$RUNNER_TEMP/host.tap" 2>&1 || rc_cli=$?
+              if [ "$rc_cli" -eq 0 ]; then
+                acv_dir="$RUNNER_TEMP/admin-cli-vault-contract"
+                rm -rf "$acv_dir"
+                pionc run pion/station-host/host_vault/tests -- "$acv_dir" admin-cli "$binary" >> "$RUNNER_TEMP/host.tap" 2>&1 || rc_cli=$?
+                rm -rf "$acv_dir"
+              fi
+              exit "$rc_cli"
+            ) & p_cli=$!
             env -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 \
               STILLFAIL_MB_STATION_BIN="$binary" STILLFAIL_MESH_NATIVE="$MESH_NATIVE" \
               node --import ./station/test/setup-env.mjs --test --test-reporter=tap --test-concurrency=2 \
@@ -586,9 +597,10 @@ jobs:
               pion/station-host/tests/e2e/hub-streams.test.ts station/test/mb-fault-lock-and-mesh.test.ts
               station/test/mb-fault-net-and-backpressure.test.ts
           - shard: moves-1
-            pass: 23
+            pass: 25
             files: >-
               pion/station-host/tests/e2e/cmft-dispatch.test.ts pion/station-host/tests/e2e/cmft-v2-lifecycle.test.ts
+              pion/station-host/tests/e2e/colab-mesh-and-credential-lease.test.ts
               pion/station-host/tests/e2e/connect-peer-platform.test.ts pion/station-host/tests/e2e/copies-handoff.test.ts
               pion/station-host/tests/e2e/dirsync-remote-task.test.ts pion/station-host/tests/e2e/dirsync-legacy-v1.test.ts
               pion/station-host/tests/e2e/fault-replica-retire-faults.test.ts pion/station-host/tests/e2e/member-parity-final.test.ts
@@ -605,8 +617,8 @@ jobs:
           - shard: blackbox-1
             mode: blackbox
             blackbox_shard: "1/2"
-            suites: 64
-            pass: 76
+            suites: 65
+            pass: 80
     name: station-host-e2e (${{ matrix.shard }})
     steps:
       - name: Record job start time

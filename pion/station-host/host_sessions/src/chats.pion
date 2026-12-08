@@ -55,7 +55,7 @@ fn resolve_chat_opener(db : sql_db::Db, session : String, fallback_created_by : 
   }
 }
 
-fn create_chat(w : World, db : sql_db::Db, data : String, session : String, args : base_codec::Json, made~ : Array[String] = []) -> Result[String,sql_db::SqlError] {
+fn create_chat(w : World, db : sql_db::Db, data : String, session : String, args : base_codec::Json, made~ : Array[String] = [], fixed_id~ : Option[String] = None, staged_attachments~ : Option[String] = None) -> Result[String,sql_db::SqlError] {
   let now = clock_now_ms(w)
   let lang = host_upkeep::config_lang(w,data)
   let cloud = disk_json(w,data+"/mesh/cloud.json").unwrap_or(base_codec::json_null())
@@ -68,6 +68,8 @@ fn create_chat(w : World, db : sql_db::Db, data : String, session : String, args
     cfg=cfg,
     statuses=statuses,
     made~,
+    fixed_id=fixed_id,
+    staged_attachments=staged_attachments,
   )
 }
 
@@ -86,14 +88,41 @@ fn create_chat_in_db(
   statuses : Map[String, (base_codec::Json, base_codec::Json)] = Map::new(),
   // (the chat it made, where it made one)
   made~ : Array[String] = [],
+  fixed_id : Option[String] = None,
+  staged_attachments : Option[String] = None,
 ) -> Result[String,sql_db::SqlError] {
   if is_external_plugin_session(db,session) { return Err(reject(PLUGIN_EXTERNAL_REFUSAL)) }
   let text = field(args,"text").trim()
   let mode = field(args,"for")
   if text == "" || (mode != "me" && mode != "person") { return Err(reject("give an opening message and who the chat is for")) }
+  let file_paths = match parse_chat_create_files(args) { Ok(xs) => xs; Err(e) => return Err(reject(e)) }
   let caller = base_codec::json_str(session)
   let at = sql_db::int64_to_json(now)
-  db.tx(fn(t : sql_db::Db) -> Result[String,sql_db::SqlError] {
+  let mut use_fixed_id = fixed_id
+  let mut first_attachments = staged_attachments
+  let mut owned_stage_id = ""
+  if file_paths.length() > 0 && first_attachments.is_none() {
+    let userkey = field(args, "key")
+    if userkey != "" {
+      match db.first("SELECT child FROM opened_chats WHERE parent_station='' AND parent=? AND key=? AND child_station='' LIMIT 1", [caller, base_codec::json_str(userkey)])? {
+        Some(r) => return Ok("already opened " + text_column(r, "child"))
+        None => ()
+      }
+    }
+    let caller_room = match db.first("SELECT workspace FROM sessions WHERE key=? AND archived_at IS NULL", [caller])? {
+      Some(r) => text_column(r, "workspace")
+      None => return Err(reject("unknown chat"))
+    }
+    let preferred = use_fixed_id.unwrap_or("")
+    let (cid, staged) = match copy_chat_create_stage(data, caller_room, preferred, file_paths, now) {
+      Ok(pair) => pair
+      Err(e) => return Err(reject(e))
+    }
+    use_fixed_id = Some(cid)
+    first_attachments = Some(staged)
+    owned_stage_id = cid
+  }
+  let res = db.tx(fn(t : sql_db::Db) -> Result[String,sql_db::SqlError] {
     let userkey = field(args,"key")
     if userkey != "" {
       match t.first("SELECT child FROM opened_chats WHERE parent_station='' AND parent=? AND key=? AND child_station='' LIMIT 1",[caller,base_codec::json_str(userkey)])? {
@@ -108,11 +137,18 @@ fn create_chat_in_db(
     let mut use_rt = sql_db::row_val(src,"runtime")
     let mut use_prof = sql_db::row_val(src,"profile")
     let mut use_model = sql_db::row_val(src,"model")
-    let mut use_effort = sql_db::row_val(src,"effort")
+    let mut use_effort = base_codec::json_null()
+    let mut preset_has_model = false
     match preset_opt {
       Some(p) => {
         match base_codec::json_get(p, "model") {
           Some(Obj(mfs)) => {
+            preset_has_model = true
+            for k in ["runtime", "model", "effort", "fast", "speed", "context"] {
+              if base_codec::json_get(args, k).is_some() && !(prop(args, k) is Null) {
+                return Err(reject("preset already names its model: leave runtime, model, effort, fast, speed and context out"))
+              }
+            }
             let pm = base_codec::json_obj(mfs)
             let prt = field(pm, "runtime").trim()
             let pmod = field(pm, "model").trim()
@@ -133,57 +169,58 @@ fn create_chat_in_db(
     let opener_str = resolve_chat_opener(t,session,sql_db::row_val(src,"created_by"))?
     let ws = optional(text_column(src,"ws")).unwrap_or(field(cloud,"workspace"))
     let model = match preset_opt { Some(p) => prop(p,"model"); None => base_codec::json_null() }
-    if preset_opt.is_none() {
+    if !preset_has_model {
       let caller_runtime = text_column(src,"runtime")
       let explicit_rt = optional(field(args,"runtime"))
       let explicit_mod = match base_codec::json_get(args,"model") { Some(Str(s)) => optional(s); _ => None }
       let has_cfg_profiles = values(prop(cfg,"profiles")).length() > 0
       if explicit_mod.is_none() && has_cfg_profiles {
         let chosen = chosen_here(t,cfg,statuses,opener_str,optional(text_column(src,"ws")),optional(field(cloud,"workspace")),explicit_rt,now)?
-        if chosen.runtime != caller_runtime {
-          use_effort = base_codec::json_null()
-        }
-        match base_codec::json_get(args,"effort") {
-          Some(v) => use_effort=v
-          None => if use_effort is Null {
-            match usual_effort(t,opener_str,chosen.runtime,chosen.model,now)? {
-              Some(e) => use_effort = base_codec::json_str(e)
-              None => ()
-            }
-          }
-        }
         let profile = pick_profile(ws,field(cloud,"workspace"),chosen.runtime,chosen.model)?
         use_rt = base_codec::json_str(chosen.runtime)
         use_prof = base_codec::json_str(profile.id)
         use_model = match chosen.model { Some(m) => base_codec::json_str(m); None => base_codec::json_null() }
+        match base_codec::json_get(args,"effort") {
+          Some(v) => use_effort=v
+          None => match usual_effort(t,opener_str,chosen.runtime,chosen.model,now)? {
+            Some(e) => match cmft_allowed_effort(t,chosen.runtime,chosen.model,e,profile.id) { Some(ok) => use_effort = base_codec::json_str(ok); None => () }
+            None => ()
+          }
+        }
       } else {
         let rt = explicit_rt.unwrap_or(caller_runtime)
         if rt != caller_runtime {
           use_model = base_codec::json_null()
-          use_effort = base_codec::json_null()
         }
         match base_codec::json_get(args,"model") { Some(v) => use_model=v; _ => () }
-        match base_codec::json_get(args,"effort") { Some(v) => use_effort=v; _ => () }
+        let mod = match use_model { Str(s) => optional(s); _ => None }
         if rt != caller_runtime || base_codec::json_get(args,"model").is_some() {
-          let mod = match use_model { Str(s) => optional(s); _ => None }
           let profile = pick_profile(ws,field(cloud,"workspace"),rt,mod)?
           use_rt = base_codec::json_str(rt)
           use_prof = base_codec::json_str(profile.id)
+        }
+        let prof_id = match use_prof { Str(s) => s; _ => "" }
+        match base_codec::json_get(args,"effort") {
+          Some(v) => use_effort=v
+          None => match usual_effort(t,opener_str,rt,mod,now)? {
+            Some(e) => match cmft_allowed_effort(t,rt,mod,e,prof_id) { Some(ok) => use_effort = base_codec::json_str(ok); None => () }
+            None => ()
+          }
         }
       }
     }
     let title = prop(args,"title")
     let opener = base_codec::json_str(opener_str)
-    let (key,thread) = new_chat_with_mkdir(t,data,field(args,"title"),opener,use_rt,use_prof,use_model,use_effort,sql_db::row_val(src,"ws"),now,mkdir_fn)?
+    let (key,thread) = new_chat_with_mkdir(t,data,field(args,"title"),opener,use_rt,use_prof,use_model,use_effort,sql_db::row_val(src,"ws"),now,mkdir_fn,fixed_id=use_fixed_id)?
     set_created_chat_options(t,key,args,model,field(model,"profile")!="",false)?
+    let child_ws = match t.first("SELECT workspace FROM sessions WHERE key=?1 LIMIT 1", [base_codec::json_str(key)])? {
+      Some(wr) => text_column(wr, "workspace")
+      None => ""
+    }
     match preset_opt {
       Some(p) => {
-        let wd = match t.first("SELECT workspace FROM sessions WHERE key=?1 LIMIT 1", [base_codec::json_str(key)])? {
-          Some(wr) => text_column(wr, "workspace")
-          None => ""
-        }
-        if wd != "" {
-          let _ = station_sys::write_file_atomic(wd + "/.stillfail-preset.json", (base_codec::json_stringify(p) + "\n").to_bytes())
+        if child_ws != "" {
+          let _ = station_sys::write_file_atomic(child_ws + "/.stillfail-preset.json", (base_codec::json_stringify(p) + "\n").to_bytes())
         }
       }
       None => ()
@@ -192,12 +229,16 @@ fn create_chat_in_db(
     let _ = t.run("INSERT INTO opened_chats(child_station,child,parent_station,parent,key,title,created_at,led) VALUES('',?1,'',?2,?3,?4,?5,?6)",[keyarg,caller,base_codec::json_str(optional(userkey).unwrap_or(key)),title,at,base_codec::json_int(if mode == "me" { 1 } else { 0 })])?
     let from = optional(text_column(src,"title")).unwrap_or(session)
     let first = opening_from(lang,from,peer_chat_link(cloud,ws,session),base_codec::json_int(if mode=="me" { 1 } else { 0 }))+"\n\n"+text
-    let msg = station_store::NewMessage::{thread:thread,ts:None,author_kind:"agent",author:session,agent_identity:None,text:Some(first),attachments:None,quotes:None,declared:None,client:None,card:None,options:None,proposal:None,at:now}
+    let msg = station_store::NewMessage::{thread:thread,ts:None,author_kind:"agent",author:session,agent_identity:None,text:Some(first),attachments:first_attachments,quotes:None,declared:None,client:None,card:None,options:None,proposal:None,at:now}
     let _ = station_store::insert_message_in_tx(t,msg,deliver_to=[key])?
 
     made.push(key)
     Ok("Opened " + key + "; its agent is " + key + ".")
   })
+  if owned_stage_id != "" && (res.is_err() || made.length() == 0) {
+    discard_chat_create_stage(data, owned_stage_id)
+  }
+  res
 }
 
 fn local_shared_thread(db : sql_db::Db, key : String, caller_ws : String, target_ws : Option[String], home_ws : String, now : Int64) -> Result[Option[Int64],sql_db::SqlError] {

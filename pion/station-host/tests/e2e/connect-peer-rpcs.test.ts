@@ -71,7 +71,26 @@ test("two live Pion stations forward routed Slack events, pass Node RemoteConnec
   const cfg = { language: "en", maxNudges: 0, profiles };
   const fakeBin = mkdtempSync(join(tmpdir(), "stillfail-fake-claude-"));
   const finishFlag = join(fakeBin, "finish");
-  writeFileSync(join(fakeBin, "claude"), `#!/bin/sh\nwhile [ ! -f "${finishFlag}" ]; do sleep 0.1; done\nexit 0\n`);
+  writeFileSync(
+    join(fakeBin, "claude"),
+    `#!${process.execPath}
+const fs = require("node:fs");
+const readline = require("node:readline");
+const finishFlag = ${JSON.stringify(finishFlag)};
+const rl = readline.createInterface({ input: process.stdin });
+rl.on("line", (line) => {
+  process.stdout.write('{"type":"system","subtype":"status","status":"requesting"}\\n');
+  if (line.includes("FSHARE")) {
+    process.stdout.write(JSON.stringify({ type: "system", subtype: "init", session_id: "11111111-1111-4111-8111-111111111111" }) + "\\n");
+  } else if (line.includes("Accept")) {
+    process.stdout.write(JSON.stringify({ type: "system", subtype: "init", session_id: "22222222-2222-4222-8222-222222222222" }) + "\\n");
+  }
+});
+const timer = setInterval(() => {
+  if (fs.existsSync(finishFlag)) { clearInterval(timer); rl.close(); process.exit(0); }
+}, 50);
+`,
+  );
   chmodSync(join(fakeBin, "claude"), 0o755);
   closers.push(() => rmSync(fakeBin, { recursive: true, force: true }));
   const fakeFeishu = await FakeFeishu.start();
@@ -127,6 +146,7 @@ test("two live Pion stations forward routed Slack events, pass Node RemoteConnec
 
   // Options card click on A -> forwarded to B, pending_cards 1->0, chat.update sent.
   const bound = rows<{ key: string; token: string }>(b.data, "SELECT s.key, s.token FROM threads t JOIN thread_sessions m ON m.thread=t.id JOIN sessions s ON s.key=m.session WHERE t.channel='CROUTE'")[0]!;
+  await given("B read steered FSHARE before chat_post", () => rows<{ runtime_session_id: string | null }>(b.data, "SELECT runtime_session_id FROM sessions WHERE key=?", bound.key)[0]?.runtime_session_id === "11111111-1111-4111-8111-111111111111", () => JSON.stringify(rows(b.data, "SELECT runtime_session_id FROM sessions WHERE key=?", bound.key)));
   await (await fetch(`http://127.0.0.1:${stations[1]!.door}/mcp`, {
     method: "POST",
     headers: { "content-type": "application/json", authorization: `Bearer ${bound.token}` },
@@ -154,6 +174,7 @@ test("two live Pion stations forward routed Slack events, pass Node RemoteConnec
   assert.ok(cardAction.url.endsWith("chat.update"));
   const answeredOnB = () => rows<{ n: number }>(b.data, "SELECT count(*) AS n FROM entries WHERE author='U1' AND text='Accept'")[0]!.n;
   await given("B received forwarded card answer", () => answeredOnB() === 1 && pendingCards(b.data) === 0, () => `answered=${answeredOnB()} pending=${pendingCards(b.data)}`);
+  await given("B read steered card answer", () => rows<{ runtime_session_id: string | null }>(b.data, "SELECT runtime_session_id FROM sessions WHERE key=?", bound.key)[0]?.runtime_session_id === "22222222-2222-4222-8222-222222222222", () => JSON.stringify(rows(b.data, "SELECT runtime_session_id FROM sessions WHERE key=?", bound.key)));
 
   // B received A's Slack bot broadcast (`UBOT`), so UBOT+NOTICE_MARK is suppressed (0) while ordinary text creates a session (1).
   db.setConnectThreadStation("sl-home", "CBOT", "1750000000.000010", b.id);

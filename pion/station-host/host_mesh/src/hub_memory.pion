@@ -255,7 +255,7 @@ pub fn HubPlaneDriver::new(id : String, ws : String, data : String) -> HubPlaneD
   let net = PeerTransport::{
     endpoint: -1L, binding: 0L, bind_asked: 0L, bind_late: [], accepting: 0L, retry: 0L, bind_wait: 1000L,
     active: Map::new(), waiting: Map::new(), sinks: [], spool_budget: SpoolBudget::new(),
-    data: spool_root(data), rig_ips: Map::new(), relay_sample: RelaySample::new(), outside: None, bus: PeerBus::new(), storms: StormsState::new(), pool: PeerPool::new(),
+    data: spool_root(data), rig_ips: Map::new(), relay_sample: RelaySample::new(), outside: None, bus: PeerBus::new(), storms: StormsState::new(), pool: PeerPool::new(), accept_loop: station_accept_loop(),
   }
   let seed = Bytes::new(32)
   let p = Plane::{

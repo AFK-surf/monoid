@@ -131,6 +131,10 @@ pub fn main(w : World) -> Int {
     feature6_contract(w, path)
     return 0
   }
+  if args.length() > 3 && args[2] == "admin-cli" {
+    admin_cli_vault_contract(w, path, args[3])
+    return 0
+  }
   if args.length() > 2 {
     serve_socket(w, path, args)
     return 0

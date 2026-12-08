@@ -4,7 +4,7 @@
 // and clean shutdown closing the listener) against `stillfail-station-pion`.
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { DatabaseSync } from "node:sqlite";
@@ -171,6 +171,56 @@ test("blackbox HTTP: AgentsDoor serves /health, /mcp auth & JSON-RPC, /jobs/noti
       assert.deepEqual(notices.map((n) => n.text), ["built-ok"]);
     } finally {
       db3.close();
+    }
+
+    // Real local HTTP POST /mcp chat_create with `files`: verifies WaitPool copy, first message attachment, and target bytes.
+    const parentWsRow = (() => {
+      const dbW = new DatabaseSync(join(a.data, "stillfail.db"), { readOnly: true, timeout: 5000 });
+      try {
+        return dbW.prepare("SELECT key, workspace FROM sessions WHERE token = ?").get(sessionToken) as { key: string; workspace: string } | undefined;
+      } finally {
+        dbW.close();
+      }
+    })();
+    assert.ok(parentWsRow?.workspace, "expected parent session workspace");
+    const srcBrief = join(parentWsRow.workspace, "http-brief.txt");
+    writeFileSync(srcBrief, "http-blackbox-mcp-file-bytes");
+    const ccRes = await fetch(mcpUrl, {
+      method: "POST",
+      headers: { authorization: `Bearer ${sessionToken}`, "content-type": "application/json" },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 5,
+        method: "tools/call",
+        params: {
+          name: "chat_create",
+          arguments: {
+            for: "me",
+            key: "http-mcp-files-key-1",
+            runtime: "claude",
+            model: "claude-opus-5-5",
+            text: "child via real http /mcp",
+            files: [srcBrief],
+          },
+        },
+      }),
+    });
+    assert.equal(ccRes.status, 200);
+    const ccJson: any = await ccRes.json();
+    assert.equal(ccJson.result?.isError, undefined, JSON.stringify(ccJson));
+    assert.match(String(ccJson.result?.content?.[0]?.text ?? ""), /Opened /);
+    const db4 = new DatabaseSync(join(a.data, "stillfail.db"), { readOnly: true, timeout: 5000 });
+    try {
+      const opened = db4.prepare("SELECT child FROM opened_chats WHERE parent = ? AND key = ? LIMIT 1").get(parentWsRow.key, "http-mcp-files-key-1") as { child?: string } | undefined;
+      assert.ok(opened?.child, "expected opened_chats child row");
+      const entry = db4.prepare("SELECT e.attachments FROM entries e JOIN threads th ON th.id = e.thread WHERE th.home = ? AND e.kind = 'message' ORDER BY e.n ASC LIMIT 1").get(opened.child) as { attachments?: string } | undefined;
+      const atts = JSON.parse(entry?.attachments ?? "[]") as Array<{ name: string; path: string }>;
+      assert.equal(atts.length, 1, `expected 1 persisted attachment, got ${entry?.attachments}`);
+      assert.equal(atts[0]!.name, "http-brief.txt");
+      assert.ok(atts[0]!.path.includes("/uploads/"), `expected child uploads path, got ${atts[0]!.path}`);
+      assert.equal(readFileSync(atts[0]!.path, "utf8"), "http-blackbox-mcp-file-bytes");
+    } finally {
+      db4.close();
     }
 
     // Cleanly stop the background job via MCP job_stop.

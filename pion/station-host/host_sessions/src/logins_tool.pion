@@ -43,7 +43,7 @@ fn Logins::act(self : Logins, args : base_codec::Json, starter : station_devices
     }
     if text.is_none() && key.is_none() { done(Ok(self.told(view,id))); return }
     match self.manager.input(id,text,key) { Err(r) => { done(Err(r.message)); return }; Ok(_) => () }
-    self.flush(id)
+    if !self.flush(id) { done(Err("login input buffer full or closed")); return }
     self.after_settled(id,LOGIN_INPUT_WAIT_MS,answer)
     return
   }
@@ -387,7 +387,7 @@ fn Remoting::login_route(self : Remoting, pool : WaitPool, stop : host_runtime::
     if !already { g.set(id,true) }
     self.logins.relayed_gate.unlock()
     if already { return no(409,"this login's callback was relayed already") }
-    let root_pid = match self.logins.procs.get(id) { Some(p) => p.child.pid; None => 0 }
+    let root_pid = match self.logins.procs.get(id) { Some(p) => p.child.pid(); None => 0 }
     let decoded_body = match cb_body_b64 { Some(b64) if b64 != "" => match base_codec::base64_decode(b64) { Some(b) => b.to_string(); None => "" }; _ => "" }
     let job = LoginCallbackJob::{stop:stop,box:box,login_id:id,by:by,root_pid:root_pid,relayed_gate:self.logins.relayed_gate,port:back.port,method:if back.post { "POST" } else { "GET" },path:cb_path,headers:ImmArray::from_array(filtered),body:decoded_body,ask:ask}
     if !pool.submit(Job::LoginCallback(job)) {
@@ -416,7 +416,7 @@ fn Remoting::login_route(self : Remoting, pool : WaitPool, stop : host_runtime::
     ("POST",3) if parts[2] == "answer" => {
       if viewer.read_only() { return no(403,"read-only") }
       match self.logins.manager.answer_for(id,field(ask.json(),"text"),Some(by),Some(inws)) {
-        Ok(v) => { self.logins.flush(id); out(200,shown(v)) }
+        Ok(v) => if self.logins.flush(id) { out(200,shown(v)) } else { no(503,"login input buffer full or closed") }
         Err(r) => no(r.status,r.message)
       }
     }

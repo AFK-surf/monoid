@@ -574,6 +574,7 @@ test("the Pion idle input and job delivery paths clear cold contexts, record one
       const held = join(s.out, "nudge-held");
       const release = join(s.out, "nudge-release");
       writeFileSync(join(twins.scripts, "cache-nudge.sh"),
+        script([["list", JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} })]]) +
         `/bin/echo ready > "${held}"\nwhile [ ! -f "${release}" ]; do /bin/sleep 0.1; done\n`);
       const sentNudge = await s.ask("POST", `/threads/${nudge.thread}/messages`, { text: "do: cache-nudge" });
       assert.ok(sentNudge.status >= 200 && sentNudge.status < 300, sentNudge.text);

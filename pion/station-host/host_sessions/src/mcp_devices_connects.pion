@@ -649,8 +649,14 @@ fn save_slack_api_files(w : World, job : ConnectApiJob, resp : String) -> String
   for f in files_raw {
     let raw_name = { let n = field(f, "name").trim(); if n != "" { n } else { field(f, "id").trim() } }
     let name = if raw_name == "" { "file" } else { raw_name.replace("/", "_").replace("\\", "_") }
+    let mode = field(f, "mode").trim()
+    let unheld = mode == "tombstone" || mode == "hidden_by_limit" || mode == "external"
     let url = { let u = field(f, "url_private_download").trim(); if u != "" { u } else { field(f, "url_private").trim() } }
-    if url == "" { continue }
+    if unheld || url == "" {
+      let why = if mode != "" { mode } else { "no download URL" }
+      not_saved.push(name + ": " + why)
+      continue
+    }
     let bytes = match job.hub {
       Some(p) => {
         let params = base_codec::json_arr([base_codec::json_obj([("url",base_codec::json_str(url)),("name",base_codec::json_str(name)),("id",prop(f,"id"))])])

@@ -126,7 +126,7 @@ test "a part's book keeps what it took up for the next process, and lets a write
   next.slots.unlock()
   match kept { Some(r) => debug_assert(r.body == "{\"n\":1}", "handed on again, for a joined workspace's member too"); None => debug_assert(false, "handed on") }
   let u = next.under.lock()
-  u.set("s", 1)
+  u.set("s", "")
   next.under.unlock()
   let w = next.waiting.lock()
   w.set(-3L, OnceWaiter::{ token: -3L, slot: "s", path: "", headers: "", body: "" })

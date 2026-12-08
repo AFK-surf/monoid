@@ -73,7 +73,7 @@ fn slack_post_job_via_call_post(w : World, job : ConnectPostJob) -> Result[Strin
   for fpath in job.files.to_array() {
     files.push((fpath, slack_file_basename(fpath), 0L))
   }
-  let card_opt = match job.card_raw {
+  let card_opt = match (match job.slack_card_raw { Some(s) => Some(s); None => job.card_raw }) {
     Some(cr) => match base_codec::json_parse(cr) { Ok(v) => Some(v); Err(_) => None }
     None => None
   }

@@ -5,43 +5,192 @@ import "sql_db"
 import "station_drivers"
 import "station_store"
 
-fn guarded_post(w : World, db : sql_db::Db, owner : TurnOwner, session : String, args : base_codec::Json) -> base_codec::Json {
-  let send = field(args,"send")
+enum PostGuard {
+  Immediate(base_codec::Json)
+  Dispatch(base_codec::Json, Option[String])
+}
+
+fn strip_post_state_fields(args : base_codec::Json) -> base_codec::Json {
+  match args {
+    Obj(items) => {
+      let kept : Array[(String, base_codec::Json)] = []
+      for pair in items {
+        let (name, _) = pair
+        match name {
+          "kind" | "need" | "done" | "about" | "for" | "seconds" | "watch" => ()
+          _ => kept.push(pair)
+        }
+      }
+      base_codec::json_obj(kept)
+    }
+    _ => args
+  }
+}
+
+fn resolve_post_thread_id(db : sql_db::Db, session : String, to : String) -> Option[Int64] {
+  if to == "" { return None }
+  match db.first(
+    "SELECT t.id FROM thread_sessions m JOIN sessions s ON s.key=m.session JOIN threads t ON t.id=m.thread WHERE m.session=?1 AND m.left_at IS NULL AND s.archived_at IS NULL AND t.channel||'/'||t.thread_ts=?2 AND COALESCE(t.hidden_by,'')!='manual' LIMIT 1",
+    [base_codec::json_str(session), base_codec::json_str(to)],
+  ) {
+    Ok(Some(row)) => match sql_db::row_val(row, "id") {
+      Num(d, repr) => Some(sql_db::parse_int64_strict(repr).unwrap_or(d.to_int64()))
+      _ => None
+    }
+    _ => None
+  }
+}
+
+fn hold_or_resolve_post(db : sql_db::Db, owner : TurnOwner, session : String, args : base_codec::Json) -> PostGuard {
+  if field(args, "withdraw").trim() != "" {
+    return PostGuard::Dispatch(args, None)
+  }
+  let send = field(args, "send")
   match owner.active.get(session) {
     Some(run) => {
-      if run.unread {
+      let target_tid = resolve_post_thread_id(db, session, field(args, "to").trim())
+      let should_hold = match target_tid {
+        Some(tid) => run.has_unread_in(tid)
+        None => false
+      }
+      if should_hold {
         // (a held post sent again before the message is read is held again under its own id: conversations.ts
-        // `held.id ?? hold`)
+        // `held.id ?? hold`; state fields are stripped on hold so releasing without `kind` never declares a state)
         if send != "" {
-          if !run.held.contains(send) { return text_result("unknown held post",true) }
-          return text_result("Not posted: a new message arrived. Held as "+send+".",false)
+          if !run.held.contains(send) { return PostGuard::Immediate(text_result("unknown held post", true)) }
+          return PostGuard::Immediate(text_result("Not posted: a new message arrived. Held as " + send + ".", false))
         }
-        if run.held.length() >= 8 { return text_result("Not posted: read the new message before posting.",false) }
-        run.next_held = run.next_held+1
-        let id = "held-"+run.next_held.to_string()
-        run.held.set(id,args)
-        return text_result("Not posted: a new message arrived. Held as "+id+".",false)
+        if run.held.length() >= 8 {
+          return PostGuard::Immediate(text_result("Not posted: read the new message before posting.", false))
+        }
+        run.next_held = run.next_held + 1
+        let id = "held-" + run.next_held.to_string()
+        run.held.set(id, strip_post_state_fields(args))
+        return PostGuard::Immediate(text_result("Not posted: a new message arrived. Held as " + id + ".", false))
       }
       if send != "" {
-        let original = match run.held.get(send) { Some(a) => a; None => return text_result("unknown held post",true) }
-        if field(args,"to") != field(original,"to") { return text_result("held post belongs to a different conversation",true) }
-        let fields = match original { Obj(items) => items.copy(); _ => return text_result("invalid held post",true) }
-        match args { Obj(pairs) => { for pair in pairs {
-          let (name,value) = pair
-          match name {
-            "send" | "to" => ()
-            "kind" | "done" | "need" | "for" | "seconds" | "watch" | "about" => base_codec::json_obj_set(fields,name,value)
-            _ => return text_result("send takes only the destination and state of the held post",true)
+        let original = match run.held.get(send) {
+          Some(a) => a
+          None => return PostGuard::Immediate(text_result("unknown held post", true))
+        }
+        if field(args, "to") != field(original, "to") {
+          return PostGuard::Immediate(text_result("held post belongs to a different conversation", true))
+        }
+        let fields = match original {
+          Obj(items) => items.copy()
+          _ => return PostGuard::Immediate(text_result("invalid held post", true))
+        }
+        match args {
+          Obj(pairs) => {
+            for pair in pairs {
+              let (name, value) = pair
+              match name {
+                "send" | "to" => ()
+                "kind" | "done" | "need" | "for" | "seconds" | "watch" | "about" =>
+                base_codec::json_obj_set(fields, name, value)
+                _ =>
+                return PostGuard::Immediate(
+                  text_result("send takes only the destination and state of the held post", true),
+                )
+              }
+            }
           }
-        } }; _ => return text_result("invalid held post",true) }
-        let posted = post_state(w,db,owner,session,base_codec::json_obj(fields),true)
-        if !(prop(posted,"isError") is Bool(true)) { let _ = run.held.remove(send) }
-        return posted
+          _ => return PostGuard::Immediate(text_result("invalid held post", true))
+        }
+        return PostGuard::Dispatch(base_codec::json_obj(fields), Some(send))
       }
     }
-    None => if send != "" { return text_result("unknown held post",true) }
+    None => if send != "" { return PostGuard::Immediate(text_result("unknown held post", true)) }
   }
-  post_state(w,db,owner,session,args,true)
+  PostGuard::Dispatch(args, None)
+}
+
+fn clear_held_post(owner : TurnOwner, session : String, held_id : Option[String]) -> Unit {
+  match (held_id, owner.active.get(session)) {
+    (Some(id), Some(run)) => { let _ = run.held.remove(id) }
+    _ => ()
+  }
+}
+
+fn dispatch_chat_post_with(
+  db : sql_db::Db,
+  owner : TurnOwner,
+  session : String,
+  args : base_codec::Json,
+  login_check : (base_codec::Json) -> Result[Unit, String],
+  connect_dispatch : (base_codec::Json) -> Option[Option[base_codec::Json]],
+  local_post : (base_codec::Json) -> base_codec::Json,
+) -> Option[base_codec::Json] {
+  match hold_or_resolve_post(db, owner, session, args) {
+    PostGuard::Immediate(res) => Some(res)
+    PostGuard::Dispatch(resolved, held_id) => {
+      match login_check(resolved) {
+        Err(e) => return Some(text_result(e, true))
+        Ok(_) => ()
+      }
+      match connect_dispatch(resolved) {
+        Some(Some(res)) => {
+          if !(prop(res, "isError") is Bool(true)) { clear_held_post(owner, session, held_id) }
+          Some(res)
+        }
+        Some(None) => {
+          clear_held_post(owner, session, held_id)
+          None
+        }
+        None => {
+          let posted = local_post(resolved)
+          if !(prop(posted, "isError") is Bool(true)) { clear_held_post(owner, session, held_id) }
+          Some(posted)
+        }
+      }
+    }
+  }
+}
+
+fn dispatch_chat_post(
+  w : World,
+  stop : host_runtime::CancelToken,
+  connect_pool : WaitPool,
+  db : sql_db::Db,
+  owner : TurnOwner,
+  remoting : Remoting,
+  session : String,
+  workspace : Option[String],
+  id : base_codec::Json,
+  args : base_codec::Json,
+  done : host_http::Pending,
+  plane : Option[host_mesh::PlaneInbox] = None,
+) -> Option[base_codec::Json] {
+  dispatch_chat_post_with(
+    db,
+    owner,
+    session,
+    args,
+    fn(resolved : base_codec::Json) -> Result[Unit, String] {
+      check_login_card_live(remoting.logins, remoting.cloud_state(), workspace.unwrap_or(""), resolved)
+    },
+    fn(resolved : base_codec::Json) -> Option[Option[base_codec::Json]] {
+      try_post_connect_async(
+        w,
+        stop,
+        connect_pool,
+        db,
+        owner,
+        session,
+        workspace,
+        id,
+        resolved,
+        done,
+        plane=plane,
+        stands=Some(remoting.connect_stands),
+        logins=Some(remoting.logins),
+        own_station=field(remoting.cloud_state(), "station"),
+      )
+    },
+    fn(resolved : base_codec::Json) -> base_codec::Json {
+      post_state(w, db, owner, session, resolved, true)
+    },
+  )
 }
 
 let SYSTEM_CARD_AT_SQL : String =

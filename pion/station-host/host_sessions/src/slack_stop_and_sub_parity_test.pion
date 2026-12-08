@@ -30,7 +30,7 @@ test "parity(slack-stop): live local and cross-station forwarded stops honor Dat
     prompt: "",
     steerable: false,
     input: input_box,
-    unread: false,
+    unread: false, unread_threads: Map::new(),
     held: Map::new(),
     next_held: 1,
     stop: stop_tok,

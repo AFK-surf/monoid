@@ -47,6 +47,7 @@ fn refuse_stopping(req : Request) -> Unit {
     HandoffOpen(_,back) => { let _ = back.send(base_codec::json_stringify(base_codec::json_obj([("error",base_codec::json_str("station is stopping")),("status",base_codec::json_int(503))]))) }
     TarLockAcquired(_, Ok(fh)) => { let _ = fh.unlock() }
     GoingOn(_, BroughtHere(_, _, _, _, _, Some(staged))) => { let _ = agy_import_discard(staged) }
+    ChatCreateFiled(f) => { if f.owned { discard_chat_create_stage(f.data, f.child_id) }; answer(f.rid, Err("station stopping"), f.done) }
     _ => ()
   }
 }

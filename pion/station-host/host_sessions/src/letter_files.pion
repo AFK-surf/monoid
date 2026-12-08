@@ -161,3 +161,206 @@ fn letter_filed(w : World, db : sql_db::Db, filed : LetterFiled) -> Unit {
 fn let_copies_go(made : String) -> Unit {
   match base_codec::json_parse(made) { Ok(Arr(fs)) => { for f in fs { let _ = station_sys::unlink(field(f,"path")) } }; _ => () }
 }
+
+// Local `chat_create` with `files`, copied off the sessions actor on `WaitPool` and outside any SQLite write tx.
+struct ChatCreateFilesJob {
+  data : String
+  session : String
+  room : String
+  child_id : String
+  args_json : String
+  paths : Array[String]
+  rid : String
+  done : host_http::Pending
+  box : host_runtime::Mailbox[Request]
+}
+
+pub struct ChatCreateFiled {
+  data : String
+  session : String
+  child_id : String
+  owned : Bool
+  args_json : String
+  made : String
+  why : String
+  rid : String
+  done : host_http::Pending
+}
+
+fn discard_chat_create_stage(data : String, child_id : String) -> Unit {
+  if data == "" || child_id == "" { return }
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data + "/sessions/chat/" + child_id)
+}
+
+/// Exclusively claims `<data>/sessions/chat/<id>` via `station_sys::mkdir_exclusive` (retrying
+/// fresh random IDs on `EEXIST`) so rollback can never delete a pre-existing session directory.
+fn claim_chat_create_dir(data : String, preferred : String) -> Result[String, String] {
+  let root = data + "/sessions/chat"
+  if !station_sys::mkdir_p(root) { return Err("cannot open the chat's uploads") }
+  if preferred != "" && station_sys::mkdir_exclusive(root + "/" + preferred) {
+    return Ok(preferred)
+  }
+  for _ in 0..<8 {
+    let cand = match station_sys::random_hex(5) {
+      Ok(s) => "c-" + s
+      Err(e) => return Err(e)
+    }
+    if station_sys::mkdir_exclusive(root + "/" + cand) { return Ok(cand) }
+  }
+  Err("cannot claim a unique chat directory")
+}
+
+fn copy_chat_create_stage(data : String, room : String, preferred_id : String, paths : Array[String], now : Int64) -> Result[(String, String), String] {
+  let child_id = match claim_chat_create_dir(data, preferred_id) {
+    Ok(id) => id
+    Err(e) => return Err(e)
+  }
+  let child_ws = data + "/sessions/chat/" + child_id + "/workspace"
+  if !station_sys::mkdir_p(child_ws + "/uploads") {
+    discard_chat_create_stage(data, child_id)
+    return Err("cannot open the chat's uploads")
+  }
+  let uploads_real = match uploads_of(data, child_ws) {
+    Some(r) => r
+    None => {
+      discard_chat_create_stage(data, child_id)
+      return Err("cannot open the chat's uploads")
+    }
+  }
+  match copy_attachments(room, uploads_real, paths, now) {
+    Ok(items) => Ok((child_id, base_codec::json_stringify(base_codec::json_arr(items))))
+    Err(e) => {
+      discard_chat_create_stage(data, child_id)
+      Err(e)
+    }
+  }
+}
+
+fn ChatCreateFilesJob::run(self : ChatCreateFilesJob) -> Unit {
+  let (child_id, owned, made, why) = match copy_chat_create_stage(self.data, self.room, self.child_id, self.paths, host_shim::wall_ms()) {
+    Ok((cid, m)) => (cid, true, m, "")
+    Err(e) => ("", false, "", e)
+  }
+  let filed = ChatCreateFiled::{
+    data: self.data,
+    session: self.session,
+    child_id: child_id,
+    owned: owned,
+    args_json: self.args_json,
+    made: made,
+    why: why,
+    rid: self.rid,
+    done: self.done,
+  }
+  if self.box.try_send(Request::ChatCreateFiled(filed)) {
+    wake()
+  } else {
+    if owned { discard_chat_create_stage(self.data, child_id) }
+    answer(filed.rid, Err("the station is busy or stopping; try again shortly"), filed.done)
+  }
+}
+
+fn parse_chat_create_files(args : base_codec::Json) -> Result[Array[String], String] {
+  let out : Array[String] = []
+  match base_codec::json_get(args, "files") {
+    None | Some(Null) => Ok(out)
+    Some(Arr(xs)) => {
+      if xs.length() > 10 { return Err("too many files (at most 10)") }
+      for x in xs {
+        match x {
+          Str(p) => {
+            let trimmed = p.trim()
+            if trimmed == "" { return Err("files entries must be non-empty paths") }
+            out.push(trimmed)
+          }
+          _ => return Err("files entries must be strings")
+        }
+      }
+      Ok(out)
+    }
+    Some(_) => Err("files must be an array of strings")
+  }
+}
+
+// Pre-checks local `chat_create` with files on the sessions actor (read-only), then dispatches file copying
+// to `WaitPool` (`None` means the call will be answered once `Request::ChatCreateFiled` returns).
+fn start_create_chat_files(
+  db : sql_db::Db,
+  waits : WaitPool,
+  data : String,
+  box : host_runtime::Mailbox[Request],
+  session : String,
+  args : base_codec::Json,
+  paths : Array[String],
+  rid : String,
+  done : host_http::Pending,
+) -> Option[Result[String, String]] {
+  if is_external_plugin_session(db, session) { return Some(Err(PLUGIN_EXTERNAL_REFUSAL)) }
+  let text = field(args, "text").trim()
+  let mode = field(args, "for")
+  if text == "" || (mode != "me" && mode != "person") {
+    return Some(Err("give an opening message and who the chat is for"))
+  }
+  let userkey = field(args, "key")
+  if userkey != "" {
+    match db.first("SELECT child FROM opened_chats WHERE parent_station='' AND parent=? AND key=? AND child_station='' LIMIT 1", [base_codec::json_str(session), base_codec::json_str(userkey)]) {
+      Ok(Some(r)) => return Some(Ok("already opened " + text_column(r, "child")))
+      Ok(None) => ()
+      Err(e) => return Some(Err(e.message))
+    }
+  }
+  let room = match db.first("SELECT workspace FROM sessions WHERE key=? AND archived_at IS NULL", [base_codec::json_str(session)]) {
+    Ok(Some(r)) => text_column(r, "workspace")
+    Ok(None) => return Some(Err("unknown chat"))
+    Err(e) => return Some(Err(e.message))
+  }
+  let child_id = match station_sys::random_hex(5) {
+    Ok(s) => "c-" + s
+    Err(e) => return Some(Err(e))
+  }
+  let job = ChatCreateFilesJob::{
+    data: data,
+    session: session,
+    room: room,
+    child_id: child_id,
+    args_json: base_codec::json_stringify(args),
+    paths: paths,
+    rid: rid,
+    done: done,
+    box: box,
+  }
+  if waits.submit(Job::ChatCreateFiles(job)) { None } else { Some(Err("the station is busy; ask again shortly")) }
+}
+
+fn chat_create_filed(w : World, db : sql_db::Db, owner : TurnOwner, filed : ChatCreateFiled) -> Bool {
+  if filed.why != "" {
+    if filed.owned { discard_chat_create_stage(filed.data, filed.child_id) }
+    answer(filed.rid, Err(filed.why), filed.done)
+    return false
+  }
+  let args = match base_codec::json_parse(filed.args_json) {
+    Ok(a) => a
+    Err(e) => {
+      if filed.owned { discard_chat_create_stage(filed.data, filed.child_id) }
+      answer(filed.rid, Err(e), filed.done)
+      return false
+    }
+  }
+  let made : Array[String] = []
+  match create_chat(w, db, filed.data, filed.session, args, made~, fixed_id=Some(filed.child_id), staged_attachments=Some(filed.made)) {
+    Ok(said) => {
+      if made.length() == 0 {
+        if filed.owned { discard_chat_create_stage(filed.data, filed.child_id) }
+      } else {
+        for k in made { chat_made(owner, k, clock_now_ms(w)) }
+      }
+      answer(filed.rid, Ok(said), filed.done)
+      made.length() > 0
+    }
+    Err(e) => {
+      if filed.owned { discard_chat_create_stage(filed.data, filed.child_id) }
+      answer(filed.rid, Err(e.message), filed.done)
+      false
+    }
+  }
+}

@@ -1,0 +1,263 @@
+// Windows runner copy staging and stale-copy pruning (platform/processes.ts `RunnerCopies`,
+// `keepRunnerIn`). Copies `stillfail-runner.exe` (and sibling `ghostty-vt.dll` when present)
+// into `<data>/run/bin` under a content-hashed name so the desktop NSIS installer's sweep of the
+// release directory leaves running agent runners untouched.
+
+import "crypto"
+import "host_connects"
+import "host_shim"
+import "station_sys"
+
+let RUNNER_DLL_NAME : String = "ghostty-vt.dll"
+let g_runner_copy_cache : Mutex[Map[String, String]] = Mutex::new(Map::new())
+let g_runner_pruned_dirs : Mutex[Map[String, Bool]] = Mutex::new(Map::new())
+
+fn runner_exe_name(is_windows : Bool) -> String {
+  if is_windows { "stillfail-runner.exe" } else { "stillfail-runner" }
+}
+
+fn runner_cache_dir(data : String) -> String {
+  data + "/run/bin"
+}
+
+fn runner_parent_dir(path : String) -> String {
+  let mut last = -1
+  for i in 0..<path.length() {
+    let c = path.code_unit_at(i)
+    if c == 47 || c == 92 { last = i }
+  }
+  if last <= 0 { "." } else { path.slice(0, last) }
+}
+
+fn rc_is_hex(s : String) -> Bool {
+  if s.length() == 0 { return false }
+  for i in 0..<s.length() {
+    let c = s.code_unit_at(i)
+    let ok = (c >= 48 && c <= 57) || (c >= 97 && c <= 102)
+    if !ok { return false }
+  }
+  true
+}
+
+fn rc_is_digits(s : String) -> Bool {
+  if s.length() == 0 { return false }
+  for i in 0..<s.length() {
+    let c = s.code_unit_at(i)
+    if c < 48 || c > 57 { return false }
+  }
+  true
+}
+
+fn rc_strip_part_suffix(s : String) -> String {
+  if !s.ends_with(".part") { return s }
+  let stem = s.slice(0, s.length() - 5)
+  let mut dot = -1
+  for i in 0..<stem.length() {
+    if stem.code_unit_at(i) == 46 { dot = i }
+  }
+  if dot <= 0 { return s }
+  let pid_str = stem.slice(dot + 1, stem.length())
+  if rc_is_digits(pid_str) { stem.slice(0, dot) } else { s }
+}
+
+// Matches `^stillfail-runner-[0-9a-f]+\.exe(\.\d+\.part)?$`.
+fn is_stale_runner_copy_file(name : String) -> Bool {
+  let base = rc_strip_part_suffix(name)
+  if !base.starts_with("stillfail-runner-") || !base.ends_with(".exe") { return false }
+  let hex = base.slice(17, base.length() - 4)
+  rc_is_hex(hex)
+}
+
+// Matches `^stillfail-runner-[0-9a-f]+(\.\d+\.part)?$`.
+fn is_stale_runner_copy_dir(name : String) -> Bool {
+  let base = rc_strip_part_suffix(name)
+  if !base.starts_with("stillfail-runner-") || base.ends_with(".exe") { return false }
+  let hex = base.slice(17, base.length())
+  rc_is_hex(hex)
+}
+
+fn rc_is_safe_name(name : String) -> Bool {
+  if name == "" || name == "." || name == ".." { return false }
+  for i in 0..<name.length() {
+    let c = name.code_unit_at(i)
+    if c == 47 || c == 92 { return false }
+  }
+  true
+}
+
+// Strict no-follow type checks (rejects symlinks and Windows reparse points / junctions).
+fn rc_is_plain_dir(path : String) -> Bool {
+  match station_sys::lstat_raw(path) {
+    Some(st) => st.starts_with("dir|")
+    None => false
+  }
+}
+
+fn rc_is_plain_file(path : String) -> Bool {
+  match station_sys::lstat_raw(path) {
+    Some(st) => st.starts_with("file|")
+    None => false
+  }
+}
+
+// Removes a flat staging/cache directory only if `dir` is a plain directory (never a symlink
+// or junction) and contains only plain regular files; skips removal if any entry is unexpected.
+fn rc_remove_flat_dir_nofollow(dir : String) -> Bool {
+  if !rc_is_plain_dir(dir) { return false }
+  let names = match station_sys::read_dir(dir) {
+    Some(xs) => xs
+    None => return false
+  }
+  for name in names {
+    if !rc_is_safe_name(name) { return false }
+    let child = dir + "/" + name
+    if !rc_is_plain_file(child) { return false }
+  }
+  for name in names {
+    let child = dir + "/" + name
+    if !station_sys::unlink(child) { return false }
+  }
+  station_sys::rmdir(dir)
+}
+
+fn rc_copy_with_dll(bin_dir : String, source : String, dll_bytes : Bytes) -> Result[String, String] {
+  let src_bytes = match station_sys::read_file_strict(source) {
+    Ok(b) => b
+    Err(_) => return Err("read runner source failed")
+  }
+  let combined = Bytes::new(src_bytes.length() + dll_bytes.length())
+  for i in 0..<src_bytes.length() { combined[i] = src_bytes[i] }
+  for i in 0..<dll_bytes.length() { combined[src_bytes.length() + i] = dll_bytes[i] }
+  let hash = crypto::sha256_hex(combined).slice(0, 16)
+  let home = bin_dir + "/stillfail-runner-" + hash
+  let copy = home + "/stillfail-runner.exe"
+  let cached_dll = home + "/" + RUNNER_DLL_NAME
+  if rc_is_plain_dir(home) && rc_is_plain_file(copy) && rc_is_plain_file(cached_dll) {
+    return Ok(copy)
+  }
+  // If a partial/corrupt cache directory exists without its DLL, remove it cleanly before re-staging.
+  if station_sys::lstat_raw(home).is_some() {
+    if !rc_remove_flat_dir_nofollow(home) { return Err("corrupt runner cache dir") }
+  }
+  if !station_sys::mkdir_p(bin_dir) || !rc_is_plain_dir(bin_dir) { return Err("invalid runner cache dir") }
+  let part = home + "." + host_shim::pid().to_string() + ".part"
+  if station_sys::lstat_raw(part).is_some() { let _ = rc_remove_flat_dir_nofollow(part) }
+  if !station_sys::mkdir_p(part) || !rc_is_plain_dir(part) { return Err("mkdir part failed") }
+  if !station_sys::write_file_mode(part + "/stillfail-runner.exe", src_bytes, 493, false) {
+    let _ = rc_remove_flat_dir_nofollow(part)
+    return Err("write runner exe failed")
+  }
+  if !station_sys::write_file_mode(part + "/" + RUNNER_DLL_NAME, dll_bytes, 420, false) {
+    let _ = rc_remove_flat_dir_nofollow(part)
+    return Err("write runner dll failed")
+  }
+  if !station_sys::rename(part, home) {
+    if !(rc_is_plain_dir(home) && rc_is_plain_file(copy) && rc_is_plain_file(cached_dll)) {
+      let _ = rc_remove_flat_dir_nofollow(part)
+      return Err("rename runner dir failed")
+    }
+    let _ = rc_remove_flat_dir_nofollow(part)
+  }
+  Ok(copy)
+}
+
+// Copies `source` (and sibling `ghostty-vt.dll` when present) into `bin_dir` under a content-hashed
+// path. Fails closed on non-ENOENT DLL read errors or staging errors so callers never launch an
+// incomplete binary or prune working copies.
+fn copy_runner_into(bin_dir : String, source : String) -> Result[String, String] {
+  if station_sys::lstat_raw(bin_dir).is_some() && !rc_is_plain_dir(bin_dir) {
+    return Err("runner cache dir is not a plain directory")
+  }
+  let dll = runner_parent_dir(source) + "/" + RUNNER_DLL_NAME
+  match station_sys::read_file_strict(dll) {
+    Ok(dll_bytes) => return rc_copy_with_dll(bin_dir, source, dll_bytes)
+    Err(station_sys::StrictReadErr::NotFound) => ()
+    Err(_) => return Err("cannot read runner DLL")
+  }
+  let src_bytes = match station_sys::read_file_strict(source) {
+    Ok(b) => b
+    Err(_) => return Err("cannot read runner binary")
+  }
+  let hash = crypto::sha256_hex(src_bytes).slice(0, 16)
+  let copy = bin_dir + "/stillfail-runner-" + hash + ".exe"
+  if rc_is_plain_file(copy) { return Ok(copy) }
+  if !station_sys::mkdir_p(bin_dir) || !rc_is_plain_dir(bin_dir) { return Err("cannot prepare runner cache dir") }
+  let part = copy + "." + host_shim::pid().to_string() + ".part"
+  if !station_sys::write_file_mode(part, src_bytes, 493, false) {
+    let _ = station_sys::unlink(part)
+    return Err("cannot stage runner binary")
+  }
+  if !station_sys::rename(part, copy) {
+    if !rc_is_plain_file(copy) {
+      let _ = station_sys::unlink(part)
+      return Err("cannot publish runner binary")
+    }
+    let _ = station_sys::unlink(part)
+  }
+  Ok(copy)
+}
+
+// Removes stale runner copies from `bin_dir` (except `keep_path` when non-empty).
+// Refuses to traverse symlinks/junctions or delete entries with uncertain identity.
+fn prune_runner_copies(bin_dir : String, keep_path : String = "") -> Unit {
+  if !rc_is_plain_dir(bin_dir) { return }
+  let names = match station_sys::read_dir(bin_dir) {
+    Some(xs) => xs
+    None => return
+  }
+  let keep_dir = if keep_path != "" { runner_parent_dir(keep_path) } else { "" }
+  for name in names {
+    if !rc_is_safe_name(name) { continue }
+    let full = bin_dir + "/" + name
+    if full == keep_path || (keep_dir != "" && full == keep_dir) { continue }
+    if is_stale_runner_copy_file(name) {
+      if rc_is_plain_file(full) { let _ = station_sys::unlink(full) }
+    } else if is_stale_runner_copy_dir(name) {
+      if !rc_is_plain_dir(full) { continue }
+      let exe = full + "/stillfail-runner.exe"
+      match station_sys::lstat_raw(exe) {
+        Some(st) if st.starts_with("file|") => {
+          if !station_sys::unlink(exe) { continue }
+        }
+        Some(_) => continue
+        None => ()
+      }
+      let _ = rc_remove_flat_dir_nofollow(full)
+    }
+  }
+}
+
+// Stages `source` into `bin_dir` once per `(bin_dir, source)` and prunes stale copies once per
+// `bin_dir`. Cache hits return immediately with zero file reads, hashing, or directory scans.
+fn keep_runner_in(bin_dir : String, source : String) -> Result[String, String] {
+  let cache_key = bin_dir + "\u{0}" + source
+  let m = g_runner_copy_cache.lock()
+  let cached = m.get(cache_key)
+  g_runner_copy_cache.unlock()
+  if let Some(path) = cached { return Ok(path) }
+  let staged = copy_runner_into(bin_dir, source)?
+  let p = g_runner_pruned_dirs.lock()
+  let already_pruned = p.contains(bin_dir)
+  if !already_pruned { p.set(bin_dir, true) }
+  g_runner_pruned_dirs.unlock()
+  if !already_pruned { prune_runner_copies(bin_dir, keep_path=staged) }
+  let m2 = g_runner_copy_cache.lock()
+  m2.set(cache_key, staged)
+  g_runner_copy_cache.unlock()
+  Ok(staged)
+}
+
+// Startup hook for `actor.pion`: refreshes connect bots and pre-stages the Windows runner copy
+// into `<data>/run/bin` before serving so hot turn/prewarm launches never hash or scan disk.
+fn prepare_actor_startup(
+  w : World,
+  owner : TurnOwner,
+  data : String,
+  connects : Option[host_connects::ConnectsHandle],
+) -> Unit {
+  refresh_connect_bots(owner, data, connects)
+  sync_agent_home_skills(w, data, owner.assets)
+  if station_sys::os_name() == "win32" {
+    let _ = runner_binary(w, owner.assets, data=data)
+  }
+}

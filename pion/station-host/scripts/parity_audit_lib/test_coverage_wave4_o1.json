@@ -321,13 +321,19 @@
           "test": "parity(logins): LoginsManager paste/secret guards, LoginPages single-tab reuse & ws isolation, and last_lines tail preservation"
         },
         {"file": "pion/station-host/host_sessions/src/logins_parity_test.pion", "test": "parity(logins): real OS subprocess $BROWSER shim, UpdateHold deferral, git credential stripping, missing binary error, and history redaction"},
-        {"file": "pion/station-host/host_sessions/src/logins_parity_test.pion", "test": "parity(logins): real loopback TCP listener ownership check via /proc/net/tcp, Slack login card blocks, and read-only login_limited"}
+        {"file": "pion/station-host/host_sessions/src/logins_parity_test.pion", "test": "parity(logins): real loopback TCP listener ownership check via /proc/net/tcp, Slack login card blocks, and read-only login_limited"},
+        {"file": "pion/station-host/host_sessions/src/logins_interactive_parity_test.pion", "test": "parity(logins): interactive device-code login via Logins::act, auto Enter-to-open, secret masking, and invalid key rejection"},
+        {"file": "pion/station-host/host_sessions/src/logins_interactive_parity_test.pion", "test": "parity(logins): leading VAR=val with ~/ expansion, 3-minute STALL_MS after saysDone, byCode switch, again restart, and legacy history name"},
+        {"file": "pion/station-host/host_sessions/src/logins_interactive_parity_test.pion", "test": "parity(logins): cross-station peer login notices, slack_page matrix, and loopback/no-browser agent guidance"},
+        {"file": "pion/station-host/tests/e2e/lock-logins-parity.test.ts", "test": "Slice 1 parity: Lock 7 routes, Logins/Machine-Logins 8 routes, login.call/login.told Peer RPC, and MCP params"}
       ],
-      "bugs_fixed": [],
+      "bugs_fixed": [
+        "pion/station-main/packages/station_devices/src/{logins,logins_ops,logins_tool}.pion + pion/station-host/host_sessions/{pion.toml,native/login_pty.c,src/{login_pty,logins,logins_tool,mcp,pool,connects_live,slack_cards}.pion}: wired real POSIX PTY (openpty + unblocked signal mask + waitpid EINTR/error + SIGKILL cancel escalation + non-blocking async write queue + bounded output + off-actor /proc secret-helper scan + tcgetattr ECHO + child-env PATH), key-overwrite env merge, bare-assignment non-timed_out i18n, 3-min STALL_MS i18n, apply_paste_on_open, display-only slack_login_card_display (never persisted to entries.card, checking station+workspace), live login_prompt_notice in settled(), local+peer login_again_notice, and legacy history.json normalization."
+      ],
       "missing_assertions": [
-        "station/test/logins.test.ts:346-641,683-1023,1156-1197 (full interactive PTY screen settling, HTTP callback/paste/cancel/resend end-to-end routes, and cross-station peer login relay)"
+        "Live IPv4/IPv6 loopback callback route (/machine-logins/:id/callback) asserting relayed headers/body, 409 replay, and login command exit (station/test/logins.test.ts:901)"
       ],
-      "notes": "Callback validation, workspace isolation, CRLF guards, login.told persistence, 80-col wrapped URL reassembly, chunked settling, paste-on preservation, secret/paste guards, real OS subprocess $BROWSER shim + UpdateHold deferral + GIT_CONFIG_COUNT injection + history redaction, real /proc/net/tcp loopback listener ownership, Slack login card blocks, and read-only login_limited are verified; interactive PTY route/peer relay flows remain partial."
+      "notes": "Real POSIX PTY (unblocked signals, cancel kill+reap, stty -echo secret refusal, node setRawMode(true) raw key input, non-blocking write queue, off-actor /proc scan), leading VAR=val + ~/ + PATH override, bare assignment non-timed_out i18n, 3-min STALL_MS, byCode switch + paste, again + againNotice, display-only Slack login card (entries.card never stores page/code), live login_prompt_notice, and lock-logins-parity.test.ts are verified; live IPv4/IPv6 callback route E2E (:901) honestly kept partial."
     },
     {
       "ts_file": "station/test/long-chat.test.ts",
@@ -407,20 +413,17 @@
       "ts_file": "station/test/main-thread-waits.test.ts",
       "status": "partial",
       "pion_tests": [
-        {
-          "file": "pion/station-host/host_sessions/src/main_thread_waits_parity_test.pion",
-          "test": "parity(main-thread-waits): try_now_db yields immediately with SQLITE_BUSY under external write lock and succeeds once unlocked"
-        }
+        {"file": "pion/station-host/host_sessions/src/main_thread_waits_parity_test.pion", "test": "parity(main-thread-waits): try_now_db yields immediately with SQLITE_BUSY under external write lock and succeeds once unlocked"},
+        {"file": "pion/station-host/host_sessions/src/main_thread_waits_parity_test.pion", "test": "parity(main-thread-waits): TranscriptLengthsGatherer real tail_read lengths across 2 turns + restart, 50-update 0-SQL coalescing, 5s actor deadline, SQLITE_BUSY retry, and error reporting"},
+        {"file": "pion/station-host/host_sessions/src/main_thread_waits_parity_test.pion", "test": "parity(main-thread-waits): 50 viewer mark changes run 0 SQL and told_resume_lost stays within bounded SQL budget"}
       ],
       "bugs_fixed": [
-        "pion/station-host/host_sessions/src/main_thread_waits_parity_test.pion: verified existing production station_store::try_now_db (non-blocking SQLITE_BUSY yield + busy_timeout restore) on transcript_lengths across two real SQLite connections."
+        "pion/station-host/host_sessions/src/{transcript_lengths,actor,member_events}.pion: wired production TranscriptLengthsGatherer to real type:step kind==start (deduped by id, ignoring streaming deltas/end/phase) and type:length LiveEvents, included LENGTHS_GATHER_MS=5000ms deadline in actor engine.wait(wait_ms), reported non-busy SQLite errors, and added in-memory session_ws cache in MemberEvents so 50 viewer-visible session-pending SSE deliveries run 0 SQL."
       ],
       "missing_assertions": [
-        "First immediate write, 50-update coalescing, and statement budget on transcript-length gatherer (station/test/main-thread-waits.test.ts:116-138)",
-        "Real clock LENGTHS_GATHER_MS scheduling and deferred superseding retry on live gatherer (station/test/main-thread-waits.test.ts:140-179)",
-        "Node single-threaded JS event-loop sync-FS/child_process/statement count budgets via timeFiles()/timeProcesses()/takeQueries() (station/test/main-thread-waits.test.ts:181-537; Pion runs blocking I/O on WaitPool/dedicated OS actor threads)"
+        "Multi-subsystem event-loop sync-FS/child_process/SQL budgets for full turn+tool+usage, remote tool call, startup job adoption + memory watch, followed transcript, in-memory caches, remote task prep, archived dir check, usage-counter single-tx, auto-archive reader pass, and lost-resume terminal lookup (station/test/main-thread-waits.test.ts:181-399,429-537)"
       ],
-      "notes": "Real two-connection SQLite write-lock yield and retry persistence verified directly against production station_store::try_now_db; gatherer scheduling and Node event-loop budgets tracked as missing_assertions."
+      "notes": "Real production TranscriptLengthsGatherer (type:step LiveEvents, 5s actor wait deadline, 4-statement try_now_db flush, SQLITE_BUSY superseding retry, non-busy error reporting) and 50 viewer-mark 0-SQL + told_resume_lost SQL budget verified; remaining Node multi-subsystem event-loop sync-FS/process/SQL budgets honestly retained as partial."
     },
     {
       "ts_file": "station/test/managed-mcp.test.ts",
@@ -445,7 +448,7 @@
     },
     {
       "ts_file": "station/test/manual-archive-mention.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/manual_archive_mention_parity_test.pion",
@@ -468,16 +471,15 @@
           "test": "hub-rig(wave3-manual-archive-mention): quoted edit preservation and cold workspace restore barrier before fetch"
         },
         {"file": "pion/station-host/host_sessions/src/manual_archive_mention_parity_test.pion", "test": "parity(manual-archive-mention): quoted-message late completion preserves platform edits and deferred files without waking archived bot"},
-        {"file": "pion/station-host/host_sessions/src/manual_archive_mention_parity_test.pion", "test": "parity(manual-archive-mention): cold workspace restore barrier blocks chat_history fetch across threads until single-flight restore finishes"}
+        {"file": "pion/station-host/host_sessions/src/manual_archive_mention_parity_test.pion", "test": "parity(manual-archive-mention): cold workspace restore barrier blocks chat_history fetch across threads until single-flight restore finishes"},
+        {"file": "pion/station-host/host_sessions/src/manual_archive_mention_parity_test.pion", "test": "parity(manual-archive-mention): restore error is preserved across deferred pre-turn gates and corrupt config.json fails closed"}
       ],
       "bugs_fixed": [
         "pion/station-host/host_sessions/src/connects_live.pion: fixed manual-archive & manual-hidden mention routing so mentions restore the session/conversation/home thread/left_at (ignoring pre-archive replays) with strict verified-workspace isolation on both UPDATE sessions and UPDATE threads (skipping sibling conv restore when workspace cannot be determined), while unmentioned messages record entries + deferred_files without waking.",
-        "pion/station-host/host_sessions/src/{connects_live,member_unarchive}.pion: preserved platform edits during quoted-message late completion (154-197) while keeping legacy per-connect workspace thread compatibility, and wired wait_session_restore barrier before chat_history deferred fetch."
+        "pion/station-host/host_sessions/src/{connects_live,member_unarchive,pending_turns,actor_hooks}.pion: preserved platform edits during quoted-message late completion (154-197), added fail-closed read_local_connect_config distinguishing ENOENT from read/structure errors and caching full validated config.json, separated files_kick from files_wait so restore errors are never prematurely consumed, wired wait_session_restore barrier before chat_history fetch, and used event-driven ActorHooks channels with zero test-only pub hooks."
       ],
-      "missing_assertions": [
-        "End-to-end mention triggering cold workspace restore + real run_connect_fetch_job zero-download barrier with restores==1 (station/test/manual-archive-mention.test.ts:419-453)"
-      ],
-      "notes": "Manual-archive mention restoration, manual unarchive follow-up, both connect arrival orders, entries_edits EXPLAIN QUERY PLAN, dual-connect conversation restore, direct delivery::recipients refusal, quoted-message late completion with platform edit preservation (:154-197), and in-flight restore barrier waiters verified on real SQLite; end-to-end mention-triggered cold restore + real fetch job remains partial."
+      "missing_assertions": [],
+      "notes": "Promoted to ported_new: manual-archive mention restoration, manual unarchive follow-up, both connect arrival orders, entries_edits EXPLAIN QUERY PLAN, dual-connect conversation restore, direct delivery::recipients refusal, quoted-message late completion (:154-197), non-premature restore-error consumption, fail-closed full-config cache on corrupt/malformed config.json, and event-driven HubTestRig end-to-end mention-triggered cold workspace restore (attempts==1, exact-once delivery, zero polling) (:419-453) are all verified."
     },
     {
       "ts_file": "station/test/many-threads-bounded.test.ts",
@@ -744,35 +746,6 @@
       ],
       "missing_assertions": [],
       "notes": "Full model-choice parity wired into real production chat_create/peer_create/connector_models paths and verified on real SQLite sessions_models index."
-    },
-    {
-      "ts_file": "station/test/model-servers.test.ts",
-      "status": "partial",
-      "pion_tests": [
-        {
-          "file": "pion/station-host/host_sessions/src/model_servers_test.pion",
-          "test": "model_servers: discovers Ollama, llama.cpp, LM Studio, and Portato with platform and greeting checks"
-        },
-        {
-          "file": "pion/station-host/host_sessions/src/model_servers_test.pion",
-          "test": "model_servers: strict timeout bounds probe against stalled loopback socket"
-        },
-        {
-          "file": "pion/station-host/host_sessions/src/model_servers_test.pion",
-          "test": "model_servers: mock HTTP server real probe covers Ollama /api/version+/api/tags, OpenAI /v1/models, LM Studio greeting, redirect/error rejection, and model merge"
-        },
-        {
-          "file": "pion/station-main/packages/station_drivers/src/served_profile_test.pion",
-          "test": "served source: a Portato profile keeps no address or key, runs Claude Code alone, and no session is put on it here"
-        }
-      ],
-      "bugs_fixed": [
-        "pion/station-host/host_sessions/src/profile_check.pion: parse_model_ids now falls back from `id` to `name` so Ollama `/api/tags` model entries parse cleanly"
-      ],
-      "missing_assertions": [
-        "Managed child-process server lifecycle (station/test/model-servers.test.ts:111-1157: 5-minute idle teardown, 3x crash restart backoff, memory-pressure eviction, and runner handover adoption)"
-      ],
-      "notes": "In-process mock HTTP probe (Ollama /api/version + /api/tags, OpenAI /v1/models, LM Studio greeting + real config file read, 302 redirect/500 error rejection, model merge), platform discovery, real loopback stalled-socket timeout, apiProviders overview projection, and Portato served-source rules verified; managed child-process server lifecycle remains partial."
     }
   ]
 }

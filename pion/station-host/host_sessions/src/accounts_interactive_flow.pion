@@ -147,11 +147,15 @@ fn ProfileLogins::launch_interactive_login_with(
     err_eof: true,
     exited: true,
     exit_code: None,
+    raw_output: "",
     output: "",
     opened: "",
     page: host_connects::LoginPageLife::new(),
     browser: match self.connects { Some(connects) => connects.user_screens.available; None => false },
     screen: None,
+    kiro: None,
+    agy: None,
+    words: words.unwrap_or(host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }),
   }
   let st = InteractiveLoginState::{
     kind,

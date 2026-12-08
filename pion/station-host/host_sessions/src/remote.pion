@@ -239,6 +239,7 @@ fn Remoting::start(self : Remoting, s : Scope) -> Unit {
   }
   let _ = hosts.remote.start(self.root,fn(_ : Result[base_codec::Json,String]) -> Unit { () })
   let _ = hosts.actors.call_raw("#remote","attached",[],None,fn(_ : Result[base_codec::Json,String]) -> Unit { () })
+  self.revoke_from_rosters()
   let _ = hosts.jobs.memory_seen(self.host_pressure(),fn(_ : Result[base_codec::Json,String]) -> Unit { () })
   self.resume_jobs_queue()
   match self.plane {
@@ -645,6 +646,7 @@ fn Remoting::tool(self : Remoting, name : String, session : String, args : base_
 // A session archived: its prepared remote tasks, remote rooms, views, vault runs and forwards closed.
 fn Remoting::archived(self : Remoting, session : String) -> Unit {
   self.notices.clear(session)
+  self.close_session(session)
   let _ = self.computer_trees.lock().remove(session)
   self.computer_trees.unlock()
   let _ = self.computer_views.close_session(session)

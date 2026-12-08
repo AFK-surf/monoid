@@ -96,6 +96,7 @@ fn handle_moved_keys(
     any = true
     cancel_waiting(owner, key)
     detach_warm_for_retry(owner, key)
+    remoting.events.invalidate_session_ws(key)
     told_session(owner, key)
   }
   if any {

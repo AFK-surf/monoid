@@ -6,6 +6,10 @@ import "base_codec"
 extern "C" fn upkeep_config_lock() -> Unit
 extern "C" fn upkeep_config_unlock() -> Unit
 
+let config_gen : AtomicInt = AtomicInt::new(0)
+
+pub fn config_generation() -> Int { config_gen.load() }
+
 // `change` given config.json's fields (none for a file not there yet): Ok(true) writes them, Ok(false) leaves the
 // file as it was. A file that is not a JSON object is never written over.
 // Optional `on_fail` runs strictly inside the config lock if `change` or `write_private` fails.
@@ -48,6 +52,7 @@ fn update_config_now(
   if !change(fields)? { return Ok(()) }
   let doc = base_codec::json_obj(fields)
   write_private(path,base_codec::json_stringify(doc) + "\n")?
+  let _ = config_gen.fetch_add(1)
   sync_station_log_enabled_from_doc(data, doc)
   Ok(())
 }

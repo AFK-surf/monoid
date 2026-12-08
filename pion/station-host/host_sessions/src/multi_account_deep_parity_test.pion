@@ -50,14 +50,14 @@ test "parity(multi-account): subset spend rotation, non-leakage to cc3, and subs
   mad_seed_quota(db, "cc4", 5, now + hour, now)
 
   // 1) Subset [cc, cc2] with cc tried -> moves to cc2, never cc3.
-  match select_profile_across_with_config(db, owner, cfg, Some("W1"), now, "claude", Some("opus"), Some("W1"), ["cc", "cc2"], ["cc"], true) {
+  match select_profile_across_with_config(None, db, owner, cfg, Some("W1"), now, "claude", Some("opus"), Some("W1"), ["cc", "cc2"], ["cc"], true) {
     Ok((rt, prof)) => debug_assert(rt == "claude" && prof.id == "cc2", "expected claude/cc2, got " + rt + "/" + prof.id)
     Err(e) => panic("expected cc2 in subset: " + e)
   }
 
   // 2) Both cc and cc2 spent -> does NOT leak to healthy cc3; select_profile_across returns Err.
   mad_seed_quota(db, "cc2", 100, now + hour / 2L, now)
-  match select_profile_across_with_config(db, owner, cfg, Some("W1"), now, "claude", Some("opus"), Some("W1"), ["cc", "cc2"], ["cc", "cc2"], true) {
+  match select_profile_across_with_config(None, db, owner, cfg, Some("W1"), now, "claude", Some("opus"), Some("W1"), ["cc", "cc2"], ["cc", "cc2"], true) {
     Ok((_, prof)) => panic("must not leak to " + prof.id + " outside subset [cc, cc2]")
     Err(_) => ()
   }
@@ -118,19 +118,19 @@ test "parity(multi-account): cross-runtime failover on spend and pre-turn exhaus
   mad_seed_quota(db, "cx", 10, now + hour / 2L, now)
 
   // 1) Unrestricted session on claude/gemini-4-argon crosses over to codex/cx.
-  match select_profile_across_with_config(db, owner, cfg, Some("W1"), now, "claude", Some("gemini-4-argon"), Some("W1"), [], ["cc"], true) {
+  match select_profile_across_with_config(None, db, owner, cfg, Some("W1"), now, "claude", Some("gemini-4-argon"), Some("W1"), [], ["cc"], true) {
     Ok((rt, prof)) => debug_assert(rt == "codex" && prof.id == "cx", "expected cross-runtime codex/cx, got " + rt + "/" + prof.id)
     Err(e) => panic("expected cross-runtime codex/cx: " + e)
   }
 
   // 2) Subset-locked session (`profiles: ["cc"]` or `["cc","cc2"]`) NEVER crosses runtimes.
-  match select_profile_across_with_config(db, owner, cfg, Some("W1"), now, "claude", Some("gemini-4-argon"), Some("W1"), ["cc", "cc2"], ["cc"], true) {
+  match select_profile_across_with_config(None, db, owner, cfg, Some("W1"), now, "claude", Some("gemini-4-argon"), Some("W1"), ["cc", "cc2"], ["cc"], true) {
     Ok((rt, prof)) => panic("subset-locked session must not cross to " + rt + "/" + prof.id)
     Err(_) => ()
   }
 
   // 3) Model not served by any other runtime (`opus`) stays on claude (no cross-runtime match).
-  match select_profile_across_with_config(db, owner, cfg, Some("W1"), now, "claude", Some("opus"), Some("W1"), [], ["cc"], true) {
+  match select_profile_across_with_config(None, db, owner, cfg, Some("W1"), now, "claude", Some("opus"), Some("W1"), [], ["cc"], true) {
     Ok((rt, prof)) => panic("opus must not cross to " + rt + "/" + prof.id)
     Err(_) => ()
   }

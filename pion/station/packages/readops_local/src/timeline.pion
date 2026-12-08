@@ -693,3 +693,27 @@ pub fn tail_read(
     Err(e) => Err(readops_core::ReadError::App(e))
   }
 }
+
+/// Authoritative on-disk transcript chain length for `key` (same calculation as `GET /timeline`'s `end`),
+/// or `Some(0L)` when the session currently has no transcript files, or `None` on read error.
+pub fn session_transcript_length(
+  db : sql_db::Db,
+  state : readops_core::ReaderState,
+  data : String,
+  key : String,
+) -> Option[Int64] {
+  match transcripts_of(db, state, data, base_codec::json_str(key)) {
+    Ok(Some((_, paths))) => match builders_search::chain_of(
+      state.tx_cache,
+      state.client,
+      state.sep,
+      paths,
+      Some(builders_search::marks_dir(state.sep, data)),
+    ) {
+      Ok(chain) => Some(builders_search::length_of(chain).to_int64())
+      Err(_) => None
+    }
+    Ok(None) => Some(0L)
+    Err(_) => None
+  }
+}

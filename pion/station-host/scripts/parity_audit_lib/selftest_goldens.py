@@ -96,9 +96,12 @@ def goldens(repo: Path, report: dict[str, Any], failures: list[str]) -> int:
 
     # E mutation checks: dropping real input-parameter reads (even while keeping output JSON keys) must turn unproven.
     rel_relays = "pion/station-host/host_sessions/src/relays_tool.pion"
+    rel_checks = "pion/station-host/host_sessions/src/mcp_arg_checks.pion"
     orig_relays = read_text(repo / rel_relays)
+    orig_checks = read_text(repo / rel_checks)
     mut_relays = orig_relays.replace('field(params, "node")', 'field(params, "removed_node")')
-    res_mut_relays = mcp.audit_mcp_tools(repo, overrides={rel_relays: mut_relays}, only_tools={"relays"})
+    mut_checks = orig_checks.replace('base_codec::json_get(args, "node")', 'base_codec::json_get(args, "removed_node")')
+    res_mut_relays = mcp.audit_mcp_tools(repo, overrides={rel_relays: mut_relays, rel_checks: mut_checks}, only_tools={"relays"})
     relays_row = mcp.tool_row(res_mut_relays, "relays")
     _check(
         relays_row is not None and relays_row["status"] == "params_unproven" and "node" in relays_row["params_named_only_elsewhere"],
@@ -176,7 +179,7 @@ def goldens(repo: Path, report: dict[str, Any], failures: list[str]) -> int:
         "match base_codec::json_parse(self.args) { Ok(v) => v; Err(_) => base_codec::json_null() }",
         "match base_codec::json_parse(self.args) { Ok(_) => base_codec::json_null(); Err(_) => base_codec::json_null() }",
     )
-    res_mut_pool = mcp.audit_mcp_tools(repo, overrides={rel_pool: mut_pool}, only_tools={"relays"})
+    res_mut_pool = mcp.audit_mcp_tools(repo, overrides={rel_pool: mut_pool, rel_checks: mut_checks}, only_tools={"relays"})
     relays_pool_row = mcp.tool_row(res_mut_pool, "relays")
     _check(
         relays_pool_row is not None and relays_pool_row["status"] == "params_unproven" and "node" in relays_pool_row["params_named_only_elsewhere"],

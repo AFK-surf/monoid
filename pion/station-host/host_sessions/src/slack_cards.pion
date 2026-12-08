@@ -453,20 +453,14 @@ fn handle_slack_login_code(
   }
   let card = match base_codec::json_parse(card_raw) { Ok(v) if v is Obj(_) => v; _ => return Err("this message is no login card") }
   let login_id = sfield(card, "login")
-  if sfield(card, "type") != "login" || login_id == "" || sfield(card, "station") != "" {
-    return Err("this message is no login card")
-  }
+  if !is_local_login_card(card, field(remoting.cloud_state(), "station")) { return Err("this message is no login card") }
   let inws = if eff_ws != "" {
     Some(station_devices::InWorkspace::{ workspace: eff_ws, home: home_ws != "" && eff_ws == home_ws })
   } else {
     None
   }
   match remoting.logins.manager.answer_for(login_id, code, None, inws) {
-    Ok(_) => {
-      remoting.logins.flush(login_id)
-      remoting.logins_said()
-      Ok(())
-    }
+    Ok(_) => login_flush_and_say(remoting, login_id)
     Err(r) => Err(r.message)
   }
 }
@@ -645,11 +639,7 @@ fn handle_slack_login_code_local(
 ) -> Unit {
   handle_slack_login_code_with_answer(db, pool, slc, fn(login_id : String, code : String, inws : Option[station_devices::InWorkspace]) -> Result[Unit, String] {
     match remoting.logins.manager.answer_for(login_id, code, None, inws) {
-      Ok(_) => {
-        remoting.logins.flush(login_id)
-        remoting.logins_said()
-        Ok(())
-      }
+      Ok(_) => login_flush_and_say(remoting, login_id)
       Err(r) => Err(r.message)
     }
   })

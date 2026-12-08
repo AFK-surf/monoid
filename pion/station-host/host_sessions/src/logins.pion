@@ -16,13 +16,15 @@ import "station_common"
 let LOGIN_EVENTS : Int64 = 133143986176L
 // Output quiet this long: the command waits (on a prompt, or for the browser) (run.ts QUIET_MS).
 let LOGIN_QUIET_MS : Int64 = 500L
+// Silent this long once nothing is left for anyone (run.ts STALL_MS).
+let LOGIN_STALL_MS : Int64 = 180000L
 // How long a call waits for the command to settle (tool.ts START_WAIT_MS, INPUT_WAIT_MS).
 let LOGIN_START_WAIT_MS : Int64 = 15000L
 let LOGIN_INPUT_WAIT_MS : Int64 = 5000L
 let LOGIN_HISTORY_MOST : Int = 50
 
 struct LoginProc {
-  child : station_sys::ChildProcess
+  child : LoginChild
   event : Int64
   opened : String
   page : host_connects::LoginPageLife
@@ -34,6 +36,8 @@ struct LoginProc {
   mut signal : Option[String]
   // When its output went quiet long enough to look at what it waits on (-1: not due).
   mut quiet_at : Int64
+  // When silence past a finished browser step counts as stalled (-1: not due).
+  mut stall_at : Int64
   // Holds automatic station updates while this login process is active (updates/holds.ts).
   hold : host_runtime::UpdateHold
 }
@@ -92,7 +96,13 @@ fn open_logins(data : String, connects : Option[host_connects::ConnectsHandle] =
   let history : Array[base_codec::Json] = []
   match station_sys::read_file_strict(data + "/logins/history.json") {
     Ok(raw) => match base_codec::json_parse(raw.to_string()) {
-      Ok(Arr(rows)) => { for r in rows { if field(r,"id") != "" && history.length() < LOGIN_HISTORY_MOST { history.push(r) } } }
+      Ok(Arr(rows)) => {
+        for r in rows {
+          if field(r,"id") != "" && history.length() < LOGIN_HISTORY_MOST {
+            history.push(normalize_login_history_row(r))
+          }
+        }
+      }
       _ => ()
     }
     Err(_) => ()
@@ -115,9 +125,8 @@ fn Logins::start(self : Logins, words : Array[String], by_code : Option[Array[St
   // The stand-in browser: the page it is asked to open written down, nothing opened on this machine (index.ts).
   write_login_browser_shims(shims)
   let opened = logins + "/" + view.id + ".opened"
-  let env : Array[(String,String)] = []
+  let env_map : Map[String, String] = Map::new()
   let mut home = ""
-  let mut path = false
   for entry in station_sys::env_all() {
     let eq = entry.index_of("=")
     if eq <= 0 { continue }
@@ -126,24 +135,37 @@ fn Logins::start(self : Logins, words : Array[String], by_code : Option[Array[St
     if k == "HOME" { home = v }
     // (what is the station's own, never the command's: an agent's runtime, the mesh, a terminal's size)
     if k == "CLAUDECODE" || k == "CLAUDE_CODE_ENTRYPOINT" || k == "CLAUDE_CONFIG_DIR" || k == "CODEX_HOME" || k == "STILLFAIL_MESH_NATIVE" || k == "STILLFAIL_RUNNER" || k == "BROWSER" || k == "GH_BROWSER" || k == "STILLFAIL_LOGIN_OPENED" || k == "TERM" || k == "COLUMNS" || k == "LINES" || k.starts_with("SSH_") { continue }
-    if k == "PATH" { path = true; env.push(("PATH",shims + ":" + v)) } else { env.push((k,v)) }
+    env_map.set(k, v)
   }
-  if !path { env.push(("PATH",shims)) }
-  for pair in [("TERM","xterm-256color"),("COLUMNS","1000"),("LINES","40"),("BROWSER",shims + "/browser"),("GH_BROWSER",shims + "/browser"),("STILLFAIL_LOGIN_OPENED",opened)] { env.push(pair) }
+  let (leading_env, cmd_words) = station_devices::split_leading_env(view.command, home)
+  if cmd_words.length() == 0 {
+    let msg = login_i18n(self.data, "station.machineLogin.badCommand", [])
+    let ended = match self.manager.finish_failed(view.id, msg, now) {
+      Some(v) => { self.ended(v); v }
+      None => view
+    }
+    return Ok(ended)
+  }
+  for pair in leading_env { env_map.set(pair.0, pair.1) }
+  let cur_path = env_map.get("PATH").unwrap_or("")
+  env_map.set("PATH", if cur_path != "" { shims + ":" + cur_path } else { shims })
+  for pair in [("TERM","xterm-256color"),("COLUMNS","1000"),("LINES","40"),("BROWSER",shims + "/browser"),("GH_BROWSER",shims + "/browser"),("STILLFAIL_LOGIN_OPENED",opened)] { env_map.set(pair.0, pair.1) }
+  let env : Array[(String,String)] = []
+  for k in env_map.keys() { env.push((k, env_map[k])) }
   let encoded : Array[String] = []
   for pair in station_devices::keychain_out_of_git(env) { let (k,v) = pair; encoded.push(k + "=" + v) }
   let args : Array[String] = []
-  for i in 1..<view.command.length() { args.push(view.command[i]) }
+  for i in 1..<cmd_words.length() { args.push(cmd_words[i]) }
   let event = self.next_event
   self.next_event += 1L
-  let opts = station_sys::SpawnOptions::{program:view.command[0],args:args,env:Some(encoded),cwd:if home != "" { home } else { self.data },new_pgid:true,strip_malloc_space_efficient:true,pipe_stdin:true,pipe_stdout:true,pipe_stderr:true}
-  match station_sys::proc_spawn(event,opts) {
+  match spawn_login_child(event, cmd_words[0], args, encoded, if home != "" { home } else { self.data }) {
     Err(e) => {
-      match self.manager.finish_exit(view.id,Some(-1),None,now) { Some(v) => self.ended(v); None => () }
+      let msg = login_i18n(self.data, "station.machineLogin.cannotRun", [("error", e)])
+      match self.manager.finish_failed(view.id, msg, now) { Some(v) => self.ended(v); None => () }
       Err("the login command did not start: " + e)
     }
     Ok(child) => {
-      self.procs.set(view.id,LoginProc::{child:child,event:event,opened:opened,page:host_connects::LoginPageLife::new(),page_by:None,exited:false,out_eof:false,err_eof:false,code:None,signal:None,quiet_at:now+LOGIN_QUIET_MS,hold:host_runtime::UpdateHold::acquire()})
+      self.procs.set(view.id,LoginProc::{child:child,event:event,opened:opened,page:host_connects::LoginPageLife::new(),page_by:None,exited:false,out_eof:false,err_eof:false,code:None,signal:None,quiet_at:now+LOGIN_QUIET_MS,stall_at:now+LOGIN_STALL_MS,hold:host_runtime::UpdateHold::acquire()})
       self.events.set(event,view.id)
       Ok(view)
     }
@@ -159,10 +181,17 @@ fn Logins::read_opened(self : Logins, id : String) -> Unit {
 }
 
 // What its run has to write to the command (input, keys, the terminal's replies).
-fn Logins::flush(self : Logins, id : String) -> Unit {
+// Returns `false` if any write fails (queue full or process closed).
+fn Logins::flush(self : Logins, id : String) -> Bool {
   match (self.procs.get(id),self.manager.get_run(id)) {
-    (Some(p),Some(run)) if !p.exited => { for w in run.take_writes() { let _ = p.child.write_stdin(w.to_bytes()) } }
-    _ => ()
+    (Some(p),Some(run)) if !p.exited => {
+      let mut ok = true
+      for w in run.take_writes() {
+        if !p.child.write_stdin(w) { ok = false }
+      }
+      ok
+    }
+    _ => false
   }
 }
 
@@ -173,7 +202,14 @@ fn Logins::on_sys(self : Logins, event : Int64, bytes : Bytes) -> Bool {
   let p = match self.procs.get(id) { Some(p) => p; None => return true }
   let run = match self.manager.get_run(id) { Some(r) => r; None => return true }
   match station_sys::decode_sys_event(bytes) {
-    Some(ProcStdout(b)) | Some(ProcStderr(b)) => { run.output(b.to_string()); self.flush(id); p.quiet_at = login_now() + LOGIN_QUIET_MS }
+    Some(ProcStdout(b)) | Some(ProcStderr(b)) => {
+      let t = login_now()
+      run.output(b.to_string())
+      p.child.ack_output(b.length())
+      let _ = self.flush(id)
+      p.quiet_at = t + LOGIN_QUIET_MS
+      p.stall_at = t + LOGIN_STALL_MS
+    }
     Some(ProcStdoutEof) => p.out_eof = true
     Some(ProcStderrEof) => p.err_eof = true
     Some(ProcExit(status)) => {
@@ -208,6 +244,7 @@ fn Logins::delay(self : Logins, now : Int64) -> Int64 {
   for id in self.procs.keys() {
     let p = self.procs[id]
     if p.quiet_at >= 0L { at(p.quiet_at) }
+    if p.stall_at >= 0L { at(p.stall_at) }
     match self.manager.get_run(id) { Some(run) if run.active() => at(run.expires_at); _ => () }
   }
   for w in self.waits { at(w.deadline) }
@@ -224,11 +261,23 @@ fn Logins::tick(self : Logins, now : Int64) -> Unit {
       match self.manager.finish_timeout(id,now) { Some(v) => self.ended(v); None => () }
       continue
     }
+    if run.active() && p.stall_at >= 0L && now >= p.stall_at {
+      if !run.waiting && (run.relayed || run.said_done || p.child.secret_helper_active()) {
+        let _ = p.child.kill(station_sys::SIG_KILL,true)
+        let scr = run.stalled_screen()
+        let base = login_i18n(self.data, "station.machineLogin.stalled", [("minutes", (LOGIN_STALL_MS / 60000L).to_string())])
+        let msg = base + (if scr != "" { "\n" + scr } else { "" })
+        match self.manager.finish_stalled(id,msg,now) { Some(v) => self.ended(v); None => () }
+        continue
+      }
+      p.stall_at = now + LOGIN_STALL_MS
+    }
     if p.quiet_at < 0L || now < p.quiet_at { continue }
     p.quiet_at = -1L
     self.read_opened(id)
     // (Enter pressed where it only asks for it to open its page: what it waits on is known once it is quiet again)
-    if run.on_settled(None) { self.flush(id); p.quiet_at = now + LOGIN_QUIET_MS; continue }
+    if run.on_settled(p.child.echo()) { let _ = self.flush(id); p.quiet_at = now + LOGIN_QUIET_MS; continue }
+    self.manager.apply_paste_on_open(id)
     self.settled(id)
   }
   let due : Array[LoginWait] = []
@@ -246,7 +295,8 @@ fn Logins::settled(self : Logins, id : String) -> Unit {
   let run = match self.manager.get_run(id) { Some(r) => r; None => return }
   let asks = view.waiting && !view.paste && view.ended_at.is_none() && run.had_browser_step
   if asks && !self.asking.contains(id) && !heard {
-    let text = "The login " + self.place(id) + " you started, " + view.command.join(" ") + " (login " + id + "), asks something again:\n\n" + self.told(view,id)
+    let where_st = if self.peers.contains(id) { Some(self.here()) } else { None }
+    let text = station_devices::login_prompt_notice(view, self.manager.screen(id), self.link(view.workspace, id), where_station=where_st)
     self.tell(id,view,text,false)
   }
   if asks { self.asking.set(id,true) } else { let _ = self.asking.remove(id) }
@@ -453,13 +503,16 @@ fn Logins::again(self : Logins, id : String, inws : station_devices::InWorkspace
     Some(next_id) => match self.manager.get_for(next_id,Some(inws)) { Some(v) => return Ok(v); None => () }
     None => ()
   }
+  let from_timed_out = match active_view { Some(v) => v.timed_out; None => match hist_row { Some(h) => prop(h,"timedOut") is Bool(true); None => false } }
   let peer = self.peers.get(id)
   let started = match self.start(cmd_words,None,starter,peer) { Ok(v) => v; Err(e) => return Err((409,e)) }
   self.manager.link_again(id,started.id)
   self.set_history_again(id,started.id)
+  let where_st = match peer { Some(_) => Some(self.here()); None => None }
+  let notice = station_devices::login_again_notice(id,cmd_words,from_timed_out,started,by,where_station=where_st,by_code=false)
   match peer {
-    Some(p) => self.tells.push(There(p,started.id,false,"The login " + self.place(started.id) + " (" + id + ") was started again as " + started.id + ".",id))
-    None => ()
+    Some(p) => self.tells.push(There(p,started.id,false,notice,id))
+    None => match starter.chat { Some(c) if c != "" => self.tells.push(Here(c,started.id,false,notice,starter.workspace.unwrap_or(""))); _ => () }
   }
   Ok(match self.manager.get(started.id) { Some(v) => v; None => started })
 }
@@ -483,9 +536,11 @@ fn Logins::to_code(self : Logins, id : String, inws : station_devices::InWorkspa
   let peer = self.peers.get(id)
   let started = match self.start(by_code,None,starter,peer,paste_on_open=true) { Ok(v) => v; Err(e) => return Err((409,e)) }
   self.manager.link_again(id,started.id)
+  let where_st = match peer { Some(_) => Some(self.here()); None => None }
+  let notice = station_devices::login_again_notice(id,view.command,view.timed_out,started,by,where_station=where_st,by_code=true)
   match peer {
-    Some(p) => self.tells.push(There(p,started.id,false,"The login " + self.place(started.id) + " (" + id + ") switched to code-pasting login " + started.id + ".",id))
-    None => ()
+    Some(p) => self.tells.push(There(p,started.id,false,notice,id))
+    None => match starter.chat { Some(c) if c != "" => self.tells.push(Here(c,started.id,false,notice,starter.workspace.unwrap_or(""))); _ => () }
   }
   self.cancel(id,Some(by))
   Ok(match self.manager.get(started.id) { Some(v) => v; None => started })
@@ -586,6 +641,18 @@ fn close_login_cards(db : sql_db::Db, login : String, now : Int64, ws : String, 
     Ok(())
   })
   authors
+}
+
+fn normalize_login_history_row(row : base_codec::Json) -> base_codec::Json {
+  let words : Array[String] = []
+  match prop(row,"command") { Arr(items) => { for it in items { match it { Str(s) => words.push(s); _ => () } } }; _ => () }
+  if words.length() == 0 { return row }
+  let prog = station_devices::program_of(words)
+  if prog == "" || prog == field(row,"name") { return row }
+  let fs : Array[(String,base_codec::Json)] = []
+  match row { Obj(pairs) => { for kv in pairs { if kv.0 != "name" { fs.push(kv) } } }; _ => return row }
+  fs.push(("name",base_codec::json_str(prog)))
+  base_codec::json_obj(fs)
 }
 
 fn write_login_browser_shims(shims : String) -> Unit {
