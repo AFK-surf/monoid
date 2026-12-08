@@ -164,3 +164,21 @@ test "cli: a mixed package runs as a station runs it: its tools pass, each surfa
   let bad = verify(text.replace("\"future_panel\"", "\"Future-Panel\""), wasm)
   ck(!bad.ok && proto::json_text(bad.report).contains("unknown_key"), "malformed: refused")
 }
+
+test "cli: a provider of a kind this build does not know beside tools is a warning; the tools pass" {
+  let wasm = canonical_module()
+  let text = manifest(crypto::sha256_hex(wasm)).replace(
+    "\"contributes\": { \"sched\": { \"hooks\": [\"score\"], \"protocol\": 2 } }",
+    "\"apiVersions\": { \"tools\": \"v1.0\" }, \"contributes\": { \"tools\": [{ \"name\": \"add\", \"description\": \"Adds.\" }], " +
+    "\"provider\": { \"kind\": \"calendar\" } }",
+  )
+  let v = verify(text, wasm)
+  ck(v.ok && proto::jstr_or(v.report, "stage", "") == "audit", "accepted: " + proto::json_text(v.report))
+  ck(api_codes(v) == "contributes.provider.calendar#api_unsupported_point ", "the unknown kind said: " + api_codes(v))
+  let perms = proto::jarr(v.report, "permissions")
+  ck(perms.length() == 1 && proto::jstr_or(perms[0], "key", "") == "tool", "the tool's permission alone")
+  // (alone it runs nowhere: refused)
+  let alone = text.replace("\"tools\": [{ \"name\": \"add\", \"description\": \"Adds.\" }], ", "")
+  let va = verify(alone, wasm)
+  ck(!va.ok, "nothing of it runs: refused: " + proto::json_text(va.report))
+}

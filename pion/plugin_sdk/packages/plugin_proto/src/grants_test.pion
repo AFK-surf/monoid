@@ -63,6 +63,19 @@ test "grants: a newer host's grants of points this build does not know are passe
   ck(grants_within(plain, "[{\"key\":\"panel\",\"params\":[\"x\"]}]") is Err(_), "no point unknown: refused")
 }
 
+test "grants: a newer host's grant of a provider kind this build does not know is passed over, its tools granted" {
+  let m = mixed_of(TOOLS_MANIFEST.replace("\"contributes\":{", "\"contributes\":{\"provider\":{\"kind\":\"calendar\"},"))
+  ck(m.unknown_points == ["provider.calendar"] && m.contributes.provider.is_none(), "kept by name")
+  let tools = full_grants(m)
+  let newer = tools.replace("[{", "[{\"key\":\"provider\",\"params\":[\"calendar\"]},{")
+  ck(newer != tools, "the newer host's grant first: " + newer)
+  ck(grants_within(m, newer) is Ok(_), "taken: " + newer)
+  let eff = effective_manifest(m, match granted_keys(m, newer) { Ok(k) => k; Err(e) => panic(e) })
+  ck(eff.contributes.provider.is_none() && eff.contributes.tools.length() == m.contributes.tools.length(), "its tools alone")
+  // (a provider grant of a known kind it never asked for is still refused)
+  ck(grants_within(m, tools.replace("[{", "[{\"key\":\"provider\",\"params\":[\"credentials\"]},{")) is Err(_), "not asked: refused")
+}
+
 let MIXED_TOOLS : String = "{\"schema\":1,\"id\":\"acme.mixed\",\"version\":\"1.0.0\",\"name\":\"Mixed\",\"abi\":\"monoid-plugin-v1\"," +
 "\"wasm\":{\"file\":\"p.wasm\",\"sha256\":\"0000000000000000000000000000000000000000000000000000000000000000\"}," +
 "\"contributes\":{\"tools\":[{\"name\":\"ping\",\"description\":\"d\"},{\"name\":\"evil\",\"description\":\"d\"}]," +
