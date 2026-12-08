@@ -218,9 +218,12 @@ fn settings_parts_of(core : settings::Core, here : settings::Here, bars~ : Bool,
   }
   let refused = settings::text(notify, "permission") == "denied"
   let device : Array[SettingsRow] = []
-  if sfbase::web_browser_here() {
-    device.push(settings_row(.General, "general", "settings", sf::t("web-pages.settings.nav.general"), words="通用 常规 浏览器 内置浏览器 系统浏览器 打开链接 网页 外部浏览器 general browser link web external"))
-  }
+  // (on every platform: its 左滑归档对话 is a finger's, on every platform as 震动 is)
+  device.push(settings_row(.General, "general", "settings", sf::t("web-pages.settings.nav.general"), words=if sfbase::web_browser_here() {
+    "通用 常规 左滑 滑动 归档 对话列表 手势 浏览器 内置浏览器 系统浏览器 打开链接 网页 外部浏览器 general swipe archive gesture browser link web external"
+  } else {
+    "通用 常规 左滑 滑动 归档 对话列表 手势 general swipe archive gesture"
+  }))
   device.push(settings_row(.Appearance, "appearance", "sliders", sf::t("android-settings.appearance.title"), value=theme, words=settings_words_appearance))
   device.push(settings_row(.Notifications, "notifications", "bell", sf::t("web-pages.settings.nav.notifications"), value=if refused {
     sf::t("web-pages.permissions.state.denied")
@@ -527,7 +530,7 @@ fn settings_children_of(row : SettingsRow, core : settings::Core, here : setting
     [("batch", sf::t("web-pages.backup.batch.title"), .Backup, "统一备份设置 批量应用 自动互备 备份方式 unified backup mode"), ("s3", sf::t("web-pages.stations.copies.s3Heading"), .Backup, "R2 S3 Cloudflare 对象存储 加密密钥 恢复密钥 object storage")]
     "usage" => [("prices", sf::t("android-misc.usage.prices"), .UsagePrices(7), "价目表 模型单价 价格 计费 Token price rate model cost")]
     "general" => {
-      let a : Array[(String, String, settings::Route, String)] = []
+      let a : Array[(String, String, settings::Route, String)] = [("swipeArchive", sf::t("web-pages.general.swipeArchive.title"), .General, "左滑 滑动 归档 对话列表 手势 swipe archive gesture")]
       if sfbase::web_browser_here() {
         a.push(("openLinks", sf::t("web-pages.general.openLinks.title"), .General, "浏览器 内置浏览器 系统浏览器 打开链接 网页 外部浏览器 browser link web external"))
       }

@@ -115,6 +115,17 @@ test "prefs.set: groundTint, glass and the screen's bitrate, 4:4:4 and gamepad m
   ps_must(ps_err(empty, "{\"openLinks\":true}") == "invalid:openLinks", "openLinks invalid type")
 }
 
+test "prefs.set: swipeArchive takes off alone, null back to on, as prefs.ts takes it" {
+  let empty = base_codec::json_obj([])
+  ps_must(ps_field(empty, "swipeArchive") == "absent", "none kept: on")
+  let off = ps_ok(empty, "{\"swipeArchive\":\"off\"}")
+  ps_must(ps_field(off, "swipeArchive") == "\"off\"", "off kept: " + base_codec::json_stringify(off))
+  ps_must(ps_field(ps_ok(off, "{\"swipeArchive\":null}"), "swipeArchive") == "absent", "null: on again")
+  ps_must(ps_err(off, "{\"swipeArchive\":\"on\"}") == "invalid:swipeArchive", "on refused")
+  ps_must(ps_err(off, "{\"swipeArchive\":\"\"}") == "invalid:swipeArchive", "empty refused")
+  ps_must(ps_err(off, "{\"swipeArchive\":true}") == "invalid:swipeArchive", "bool refused")
+}
+
 test "prefs.set: typography kept as chosen, each checked; null back to its default; shown whole" {
   let empty = base_codec::json_obj([])
   let a = ps_ok(empty, "{\"typography\":{\"textSize\":110,\"lineHeight\":\"relaxed\",\"cjkAutoSpace\":false}}")

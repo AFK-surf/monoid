@@ -1,6 +1,7 @@
 import "collections"
 import "motion"
 import "paint"
+import "settings"
 import "sf"
 import "sfbase"
 import "signals"
@@ -1019,6 +1020,7 @@ fn swipe_node(sw : view::View, src : sfbase::Source, item : () -> sfbase::ChatIt
   .claims(fn(dx, dy) {
     let i = signals::untracked(item)
     i.swipe_archive &&
+    swipe_archive_on(src) &&
     !collections::ordered_map_contains_mapkey(rows.swiped_off, swiped_key(i)) &&
     !tray.decided.untracked() &&
     swipe_claims(dx, dy)
@@ -1086,6 +1088,14 @@ fn swipe_node(sw : view::View, src : sfbase::Source, item : () -> sfbase::ChatIt
     }
   })
   |> ignore
+}
+
+///|
+/// Whether a finger's swipe left archives a row on this device (the prefs' `swipeArchive`: `off`, else on), read as
+/// each swipe sets out (swipe_node's claims): turned off, the row never claims it and the list, the page or what the
+/// row is on takes it; its menu's 归档 and a mouse's still archive. Read there, not bound: no node or binding a row.
+fn swipe_archive_on(src : sfbase::Source) -> Bool {
+  signals::untracked(fn() { settings::pref_from(src.topic("prefs", collections::ordered_map_new()).get().value, "swipeArchive") }) != "off"
 }
 
 ///|

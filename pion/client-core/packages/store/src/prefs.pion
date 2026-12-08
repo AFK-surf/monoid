@@ -16,7 +16,7 @@ fn is_allowed_pref_field(f : String) -> Bool {
   f == "onlyMine" || f == "onlyWatching" || f == "listFilter" || f == "listGroups" || f == "groupCollapsed" || f == "boardViews" ||
   f == "boardGroups" || f == "boardShowEmpty" || f == "boardDrafts" || f == "appearance" ||
   f == "accent" || f == "groundTint" || f == "windowZoom" || f == "terminalZoom" || f == "motion" ||
-  f == "glass" || f == "glassFrost" || f == "haptics" || f == "dht" || f == "otherWorkspaces" || f == "appUpdate" ||
+  f == "glass" || f == "glassFrost" || f == "haptics" || f == "swipeArchive" || f == "dht" || f == "otherWorkspaces" || f == "appUpdate" ||
   f == "rowPicture" || f == "absoluteTime" || f == "language" || f == "keys" ||
   f == "workspace" || f == "lastChat" || f == "chatTabs" || f == "dropFiles" ||
   f == "dropAs" || f == "openLinks" || f == "archiveHint" || f == "screenTouch" || f == "screenQuality" ||
@@ -869,6 +869,11 @@ pub fn apply_prefs_patch(
   match prefs.get("haptics") {
     Some(base_codec::Json::Str("off")) => ()
     Some(_) => return Err("invalid:haptics")
+    None => ()
+  }
+  match prefs.get("swipeArchive") {
+    Some(base_codec::Json::Str("off")) => ()
+    Some(_) => return Err("invalid:swipeArchive")
     None => ()
   }
   match prefs.get("dht") {

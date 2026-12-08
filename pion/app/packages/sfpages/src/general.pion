@@ -4,8 +4,9 @@ import "sf"
 import "sfbase"
 import "view"
 
-// 通用 (Route::General), one page in every frame: general per-device behavior settings (such as where external web links
-// in messages open by default on platforms with an in-app browser, and clearing its data). Wide: rows in one list card; narrow: a section each.
+// 通用 (Route::General), one page in every frame: general per-device behavior settings (whether a finger's swipe left
+// archives a chat's row, on every platform as 震动 is; where external web links in messages open by default on
+// platforms with an in-app browser, and clearing its data). Wide: rows in one list card; narrow: a section each.
 
 ///|
 /// 通用 (Route::General), made once in node `v` as wide as `width` gives it, in the frame it is given.
@@ -18,7 +19,7 @@ pub fn general_node(
   width? : () -> Double,
 ) -> Unit {
   let keys = fn() {
-    let k : Array[String] = []
+    let k : Array[String] = ["swipeArchive"]
     if sfbase::web_browser_here() {
       k.push("openLinks")
       k.push("webData")
@@ -36,6 +37,9 @@ pub fn general_node(
     fn(b, key) {
       sf::settings_block(b, key, keys, fn(r, item) {
         match item {
+          // a finger's swipe left on a chat's row archiving it (on unless turned off: chat_row_node's swipe_archive_on)
+          "swipeArchive" =>
+          sf::setting_switch_node(r, fn() { sf::t("web-pages.general.swipeArchive.title") }, fn() { settings::pref(core, "swipeArchive") != "off" }, fn(on) { settings::set_pref(core, "swipeArchive", if on { "" } else { "off" }) }, note=fn() { sf::t("web-pages.general.swipeArchive.description") }, loc="src/sfpages/general.pion@stillfail")
           "openLinks" => {
             let options = [
               ("", "web-pages.general.openLinks.app"),
