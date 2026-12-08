@@ -3,13 +3,16 @@
 // the setting back on links every workspace's stations whatever is shown.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { Effect } from "effect";
+import { Effect, Queue } from "effect";
+import { Core } from "../src/core.ts";
 import { personStations, personalStations, read as readLock } from "../src/views/lock.ts";
 import { t } from "../src/i18n.ts";
 import { apply, call, subscribe, v } from "./helpers.ts";
-import { Status, base, started, stationReplies } from "./station-fixture.ts";
+import { Status, base, started, stationHost, stationReplies } from "./station-fixture.ts";
 import { OTHER_WORKSPACE_DELAY_MS, OTHER_WORKSPACE_MOST_MS } from "../src/station/link.ts";
 import { HostWire } from "../src/station/wire.ts";
+import { HubStationWire, makeClientHubPqKey } from "../src/station/hub-wire.ts";
+import type { DuplexSocket, Host, WsFrame } from "../src/host.ts";
 import { Wake } from "../src/wake.ts";
 
 const S = "ws/st";
@@ -460,5 +463,167 @@ test("a read of a person's lock of them all, a workspace of theirs waiting behin
     assert.ok(asked.filter((a) => a === `${S} GET /lock/person`).length <= 1, `the station in view asked at most once: ${asked.join()}`);
   } finally {
     s.core.close();
+  }
+});
+
+test("with otherWorkspaces off, Cloud startup/reconnect and events sync only linked workspaces and lazily fetch on switch", async () => {
+  const more = ["ws2", "ws3", "ws4", "ws5", "ws6"].map((id) => ({ id, name: id.toUpperCase(), stations: [] }));
+  const s = await started(base(), 0, undefined, (x) => {
+    x.cloud.more = more;
+    x.host.store("device/prefs", { device: { otherWorkspaces: "off", workspace: "ws" } });
+  });
+  const ui = s.core.connect();
+  const wsGets = (since: number) =>
+    s.host.requests
+      .slice(since)
+      .filter((r) => r.method === "GET" && /\/v1\/workspaces\/[^/]+$/.test(r.url))
+      .map((r) => r.url.slice(r.url.lastIndexOf("/") + 1));
+  const fbGets = (since: number) =>
+    s.host.requests
+      .slice(since)
+      .filter((r) => r.method === "GET" && /\/v1\/workspaces\/[^/]+\/feedback$/.test(r.url))
+      .map((r) => r.url.split("/v1/workspaces/")[1]!.split("/")[0]!);
+  try {
+    // 1. Cold start with otherWorkspaces="off" & workspace="ws": only `ws` fetched, never ws2..ws6.
+    assert.deepEqual(wsGets(0), ["ws"], "startup fetches only the active workspace view");
+    assert.deepEqual(fbGets(0), ["ws"], "startup fetches only the active workspace feedback");
+
+    // 2. Cold-workspace cloud events (non-patchable workspace change + feedback) fire 0 HTTP while unlinked.
+    const beforeEvents = s.host.requests.length;
+    const sock = s.host.sockets.at(-1)!;
+    sock.send(JSON.stringify({ type: "workspace", id: "ws2" }));
+    sock.send(JSON.stringify({ type: "feedback", workspace: "ws2" }));
+    await s.host.time.pass(500, 10);
+    assert.deepEqual(wsGets(beforeEvents), [], "unlinked workspace event triggers 0 HTTP");
+    assert.deepEqual(fbGets(beforeEvents), [], "unlinked feedback event triggers 0 HTTP");
+
+    // 3. Switching focus to ws2 fetches ws2 view + feedback lazily ONCE.
+    const beforeSwitch = s.host.requests.length;
+    call(s.core, ui, 1, "client.focus", { visible: true, focused: true, workspace: "ws2" });
+    await s.host.time.pass(500, 10);
+    assert.deepEqual(wsGets(beforeSwitch), ["ws2"], "switching to cold workspace fetches its view once");
+    assert.deepEqual(fbGets(beforeSwitch), ["ws2"], "switching to cold workspace fetches its feedback once");
+
+    // 4. Repeat focus inside ws2 and switching back to clean ws trigger 0 Cloud HTTP requests.
+    const beforeRepeat = s.host.requests.length;
+    call(s.core, ui, 2, "client.focus", { visible: true, focused: true, workspace: "ws2" });
+    call(s.core, ui, 3, "client.focus", { visible: false, focused: false, workspace: "ws2" });
+    call(s.core, ui, 4, "client.focus", { visible: true, focused: true, workspace: "ws" });
+    await s.host.time.pass(500, 10);
+    assert.deepEqual(wsGets(beforeRepeat), [], "repeat focus and returning to fresh workspace make 0 view requests");
+    assert.deepEqual(fbGets(beforeRepeat), [], "repeat focus and returning to fresh workspace make 0 feedback requests");
+
+    // 5. Reconnect on events socket refreshes ONLY active `ws` and dirties ws2 so a later switch fetches ws2 once.
+    const beforeReconnect = s.host.requests.length;
+    sock.end();
+    await s.host.time.pass(5_000, 50);
+    assert.deepEqual(wsGets(beforeReconnect), ["ws"], "reconnect refreshes only active workspace view");
+    assert.deepEqual(fbGets(beforeReconnect), ["ws"], "reconnect refreshes only active workspace feedback");
+
+    const beforePostReconnectSwitch = s.host.requests.length;
+    call(s.core, ui, 5, "client.focus", { visible: true, focused: true, workspace: "ws2" });
+    await s.host.time.pass(500, 10);
+    assert.deepEqual(wsGets(beforePostReconnectSwitch), ["ws2"], "post-reconnect switch lazily refreshes ws2 once");
+    assert.deepEqual(fbGets(beforePostReconnectSwitch), ["ws2"], "post-reconnect switch lazily refreshes ws2 feedback once");
+
+    // 6. Turning otherWorkspaces back on catches up the remaining cold workspaces.
+    const beforeOn = s.host.requests.length;
+    call(s.core, ui, 6, "prefs.set", { otherWorkspaces: null });
+    await s.host.time.pass(500, 10);
+    assert.deepEqual(wsGets(beforeOn).sort(), ["ws3", "ws4", "ws5", "ws6"], "enabling otherWorkspaces syncs remaining cold workspaces");
+    assert.deepEqual(fbGets(beforeOn).sort(), ["ws3", "ws4", "ws5", "ws6"], "enabling otherWorkspaces syncs remaining cold feedback");
+  } finally {
+    s.core.close();
+  }
+});
+
+test("with otherWorkspaces off, Hub hello, client.stations and connector probes scope to linked workspaces and reconcile on switch", async () => {
+  const hubUrl = "ws://127.0.0.1:9001/v1/hub/ws";
+  const hellos: string[][] = [];
+  const stationQueries: string[] = [];
+  const connectLists: string[] = [];
+  let wire!: HubStationWire;
+  const s = stationHost(base());
+  s.cloud.me = {
+    workspaces: [
+      { id: "ws", name: "W", hub_url: hubUrl, hub_token: "tok" },
+      { id: "ws2", name: "W2", hub_url: hubUrl, hub_token: "tok" },
+      { id: "ws3", name: "W3", hub_url: hubUrl, hub_token: "tok" },
+      { id: "ws-nohub", name: "W4" },
+    ],
+  };
+  s.cloud.more = [
+    { id: "ws2", name: "W2", stations: [] },
+    { id: "ws3", name: "W3", stations: [] },
+    { id: "ws-nohub", name: "W4", stations: [] },
+  ];
+  s.host.store("device/prefs", { device: { otherWorkspaces: "off", workspace: "ws" } });
+  (s.host as Host).websocketDuplex = () =>
+    Effect.gen(function* () {
+      const inbox = yield* Queue.unbounded<WsFrame | null>();
+      const say = (frame: object) => { Queue.offerUnsafe(inbox, JSON.stringify(frame)); };
+      say({ type: "challenge", nonce: "n1" });
+      const sock: DuplexSocket = {
+        take: Queue.take(inbox),
+        send: (raw: WsFrame) => Effect.sync(() => {
+          if (typeof raw !== "string") return;
+          const frame = JSON.parse(raw);
+          if (frame.type === "hello") {
+            hellos.push([...frame.workspaces]);
+            say({ type: "welcome", caps: ["streams-v1", "connectors"] });
+          } else if (frame.type === "client.stations") {
+            stationQueries.push(frame.workspace);
+            say({ type: "client.stations.ok", id: frame.id, workspace: frame.workspace, stations: [] });
+          } else if (frame.type === "connect.list") {
+            connectLists.push(frame.workspace);
+            say({ type: "connect.list.ok", id: frame.id, connects: [] });
+          }
+        }),
+      };
+      yield* Effect.addFinalizer(() => Effect.sync(() => { Queue.offerUnsafe(inbox, null); }));
+      return sock;
+    });
+  const core = await Core.create(s.host, {
+    clock: s.host.time.clock,
+    wire: (inner) => {
+      wire = new HubStationWire(new HostWire(s.host), {
+        host: s.host,
+        runner: inner.runner,
+        pqKey: makeClientHubPqKey(new Uint8Array(32)),
+        hubFor: (ws) => inner.cloudSync.workspaceHub(ws),
+        workspacesForUrl: (url) => inner.cloudSync.workspacesForHubUrl(url).filter((ws) => inner.stations.linksWorkspace(ws)),
+        connectorsChanged: (ws, available) => inner.hubConnectors?.changed(ws, available),
+      });
+      return wire;
+    },
+  });
+  await s.host.time.pass(500, 10);
+  const ui = core.connect();
+  try {
+    // 1. Startup with ws active: Hub hello & client.stations & connect.list cover ONLY `ws`.
+    assert.deepEqual(hellos, [["ws"]], "Hub hello includes only linked workspace");
+    assert.deepEqual(stationQueries, ["ws"], "Hub queries stations only for linked workspace");
+    assert.deepEqual(connectLists, ["ws"], "Hub connectors probe only linked workspace");
+
+    // 2. Switching to ws2 trims ws and reconnects Hub scoped to ws2 alone.
+    call(core, ui, 1, "client.focus", { visible: true, focused: true, workspace: "ws2" });
+    await s.host.time.pass(500, 10);
+    assert.deepEqual(hellos.at(-1), ["ws2"], "Hub hello updates to ws2 alone after switch");
+    assert.deepEqual(stationQueries, ["ws", "ws2"], "Hub queries stations for ws2 only");
+    assert.deepEqual(connectLists, ["ws", "ws2"], "Hub connectors probe ws2 only");
+
+    // 3. Repeat focus on ws2 does not reconnect Hub or re-query stations.
+    const dialsBefore = wire.linkStats().dials;
+    call(core, ui, 2, "client.focus", { visible: true, focused: true, workspace: "ws2" });
+    await s.host.time.pass(500, 10);
+    assert.equal(wire.linkStats().dials, dialsBefore, "repeat focus on same workspace keeps Hub link open");
+
+    // 4. Switching to a workspace with no Hub closes the shared Hub link cleanly.
+    call(core, ui, 3, "client.focus", { visible: true, focused: true, workspace: "ws-nohub" });
+    await s.host.time.pass(500, 10);
+    assert.equal(wire.linkStats().links, 0, "Hub link closes when no linked workspace uses it");
+  } finally {
+    wire.closeAll();
+    core.close();
   }
 });

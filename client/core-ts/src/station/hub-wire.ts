@@ -835,6 +835,22 @@ export class HubStationWire implements StationWire {
     this.#links.clear();
   }
 
+  /// Updates existing Hub links to match the currently linked workspaces, closing links whose workspace set is empty.
+  reconcileWorkspaces(): void {
+    if (this.#env.workspacesForUrl === undefined) return;
+    for (const [url, link] of [...this.#links]) {
+      const workspaces = this.#env.workspacesForUrl(url);
+      if (workspaces.length === 0) {
+        link.close();
+        this.#links.delete(url);
+        this.syncOnDemand();
+        this.#env.hubChanged?.();
+      } else {
+        link.updateConfig(workspaces, {});
+      }
+    }
+  }
+
   #onlineLink(station: StationAddr): SharedHubLink | undefined {
     const cfg = this.#env.hubFor(station.workspace);
     const url = cfg === null ? null : normalizeHubUrl(cfg.url);

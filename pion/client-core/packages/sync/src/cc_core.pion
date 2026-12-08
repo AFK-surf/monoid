@@ -126,6 +126,8 @@ pub struct ClientCore {
   frame_touched : FrameTouched
   // the chats' bug reports' replies kept or dismissed changed (cc_chat_subchats.pion)
   mut feedback_touched : Bool
+  mut feedback_cloud_ready : Bool
+  feedback_synced : Map[String, Bool]
   // links' cards of screens and terminals, jobs' logs, connections' figures, previews (cc_station_cards.pion)
   station_cards : StationCardsState
   // the faces' files, where a drive's files were left, and the topics they tell (cc_fonts.pion, cc_files_place.pion)
@@ -522,6 +524,8 @@ pub fn ClientCore::new(
     chat_page_reads: ChatPagesState::new(),
     frame_touched: FrameTouched::new(),
     feedback_touched: false,
+    feedback_cloud_ready: false,
+    feedback_synced: Map::new(),
     station_cards: StationCardsState::new(),
     device_pages: DevicePages::new(),
     browse_held: present::BrowseHeld::new(),

@@ -55,6 +55,7 @@ fn runtime_cloud_opened(sess : RuntimeSession) -> Unit {
   // (what changed in still.fail read again, a release missed while it was closed too: `cloudSync.onOpen`)
   sess.core.changelog_cloud_opened()
   // (the team's replies on the workspaces' bug reports: what changed while it was closed, `cloudSync.onOpen`)
+  sess.ws_detail_fetched.clear()
   sess.core.feedback_cloud_opened()
   // (the account's sign-ins: what changed while it was closed, `#account`'s `#loginSessions`)
   login_sessions_account_read(sess)

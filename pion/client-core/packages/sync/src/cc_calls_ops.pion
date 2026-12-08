@@ -153,7 +153,7 @@ fn ClientCore::call_cloud_op(self : ClientCore, id : Int64, call_name : String, 
           let slash = rest.index_of("/")
           if slash > 0 {
             match views::decode_uri_component(rest.slice(0, slash)) {
-              Some(w) => self.feedback_changed(w)
+              Some(w) => self.feedback_changed(w, force=true)
               None => ()
             }
           }

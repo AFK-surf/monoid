@@ -651,6 +651,9 @@ export class StationsSync {
   /// Every station of every workspace an account reaches is linked, those no longer listed let go (link.ts).
   reconcile(): void {
     this.#links.reconcile();
+    this.#core.cloudSync?.syncLinkedWorkspaces();
+    this.requests.wire.reconcileWorkspaces?.();
+    this.#core.hubConnectors?.reconcile();
   }
 
   /// still.fail cloud says the station came online: one waiting to reconnect tries now.

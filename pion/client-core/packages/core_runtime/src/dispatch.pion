@@ -181,6 +181,10 @@ fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest, quiet : 
     protocol::CoreRequest::Unsubscribe(id, _, _) => sess.core.router.active_sub_topic(id)
     _ => None
   }
+  let prev_linked : Array[String] = match req {
+    protocol::CoreRequest::Call(_, "client.focus", _, _) if !sess.core.other_workspaces_on() => sess.core.linked_workspaces()
+    _ => []
+  }
   let previous_lang = sess.core.lang
   match sess.core.handle_request(req) {
     Some(_) if quiet => ()
@@ -213,10 +217,16 @@ fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest, quiet : 
     protocol::CoreRequest::Call(_, call_name, params, _) => if call_name == "prefs.set" {
       if base_codec::json_get(params, "otherWorkspaces").is_some() || base_codec::json_get(params, "workspace").is_some() {
         let _ = reconcile_station_autodial(sess)
-        read_linked_workspaces(sess)
+        read_linked_workspaces(sess, only_unfetched=true)
+        sess.core.feedback_sync_linked()
         autodial_focus_moved(sess)
       }
     } else if call_name == "client.focus" {
+      if !sess.core.other_workspaces_on() && sess.core.linked_workspaces() != prev_linked {
+        let _ = reconcile_station_autodial(sess)
+        read_linked_workspaces(sess, only_unfetched=true)
+        sess.core.feedback_sync_linked()
+      }
       flush_unseen_runtime_topics(sess)
       // (switched to a workspace whose stations wait to be dialed: dialed at once, `focusChanged`)
       autodial_focus_moved(sess)
