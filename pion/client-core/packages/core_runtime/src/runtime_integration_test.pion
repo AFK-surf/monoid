@@ -521,6 +521,14 @@ fn Harness::new(
           ("signature", base_codec::json_str(base_codec::hex_encode(Bytes::new(4627)))),
         ]))
       }
+      if op == "fetch.cancel" {
+        let id = match base_codec::json_get(args, "id") {
+          Some(base_codec::Json::Num(n, _)) => n.to_int64()
+          _ => 0L
+        }
+        holder[0].ran.push("fetch.cancel:" + id.to_string())
+        return shell::AskResult::Ok(base_codec::json_bool(true))
+      }
       if op == "crypto.verify" {
         return match verify(args) {
           Some(ok) => shell::AskResult::Ok(base_codec::json_bool(ok))

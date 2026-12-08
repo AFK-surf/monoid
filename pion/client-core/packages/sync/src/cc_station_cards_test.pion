@@ -463,3 +463,35 @@ test "hub: real HubClientPool sampler ticks rates only while shown, preserves sa
   scd_must(h.pool.watchers.get("hub-row:" + OPS_WS).is_none(), "pool watcher removed on unsubscribe")
   h.stop()
 }
+
+test "hub: subscribing to hub topic before attaching pool registers watcher and updates immediately on welcome" {
+  let h = FakeHub::new(workspace=OPS_WS)
+  let st = HeldStation::new()
+  let core = mlc_core(h.rt, st)
+  // Subscribe BEFORE pool is attached (the startup race in real clients).
+  let before_pool = scd_hub_sub(core, 20)
+  scd_must(before_pool.contains("\"value\":null"), "null before pool attaches: " + before_pool)
+  scd_must(core.hub_connects.hub_samplers.get(OPS_WS).is_some(), "sampler armed before pool attaches")
+  // Now attach pool: watcher must be registered even though hub_samplers already has OPS_WS.
+  core.set_hub_connector_pool(Some(h.pool), fn() {})
+  scd_must(h.pool.watchers.get("hub-row:" + OPS_WS).is_some(), "pool watcher registered retroactively")
+  let reconnecting = scd_hub_sub(core, 21)
+  scd_must(reconnecting.contains("\"online\":false") && reconnecting.contains("\"reconnecting\":true"),
+    "attaching pool updates hub topic immediately: " + reconnecting)
+  // Bring Hub online WITHOUT advancing NET_EVERY_MS (2000ms): watcher must push online=true immediately!
+  let _ = core.take_station_cards_touched()
+  let out : Array[effect::Exit[HttpReply]] = []
+  h.get("/overview", out)
+  h.handshake()
+  h.control("{\"type\":\"client.stations.ok\",\"id\":\"s:" + OPS_WS + "\",\"workspace\":\"" + OPS_WS + "\",\"stations\":[{\"station\":\"station\",\"status\":\"online\"}]}")
+  h.control("{\"type\":\"client.stations.ok\",\"id\":\"s:b\",\"workspace\":\"b\",\"stations\":[]}")
+  scd_must(core.take_station_cards_touched().contains("hub"), "presence_moved immediately touches hub topic without waiting 2s")
+  let online = scd_hub_sub(core, 22)
+  scd_must(online.contains("\"online\":true") && online.contains("\"routedStations\":1"),
+    "hub topic reflects online immediately: " + online)
+  for id in [20, 21, 22] {
+    let _ = core.handle_wire("{\"id\":" + id.to_string() + ",\"unsubscribe\":true}")
+  }
+  core.way_samplers_again()
+  h.stop()
+}

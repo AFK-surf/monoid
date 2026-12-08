@@ -5,7 +5,7 @@ import "shell"
 import "wire"
 
 struct HubStream {
-  sid : Int64
+  mut sid : Int64
   lane : Int
   inbox : effect::Queue[(HubFrame, Int64)]
   mut remote_ended : Bool
@@ -454,9 +454,8 @@ fn SharedHubLink::exchange_k(
     k(effect::Exit::Failed(hub_reset_error(HUB_STATION_OFFLINE)))
     return
   }
-  self.next_sid += 1L
   let st = HubStream::{
-    sid: self.next_sid,
+    sid: 0L,
     lane: if req.sse { HUB_SSE_PRIO } else { 0 },
     inbox: effect::Queue::bounded(1024),
     remote_ended: false,
@@ -471,8 +470,14 @@ fn SharedHubLink::exchange_k(
     sent_fin: false,
     received_fin: false,
   }
-  self.streams.set(st.sid, st)
   self.send_binary_made_k(fn() -> Result[HubFrame, effect::EffectError] {
+    if self.next_sid == HUB_U32_MAX {
+      self.close(HUB_UNAVAILABLE)
+      return Err(hub_error(HUB_UNAVAILABLE))
+    }
+    if !self.is_online(req.workspace + "/" + req.station) {
+      return Err(hub_reset_error(HUB_STATION_OFFLINE))
+    }
     let headers : Array[base_codec::Json] = []
     for pair in req.headers_now() {
       headers.push(base_codec::json_arr([base_codec::json_str(pair.0), base_codec::json_str(pair.1)]))
@@ -494,6 +499,11 @@ fn SharedHubLink::exchange_k(
         None => return Err(hub_reset_error(HUB_UNSUPPORTED))
       }
     }
+    // Allocate and register the stream ID inside the outgoing write permit so concurrent
+    // OPEN frames always leave the socket in strictly increasing stream-ID order.
+    self.next_sid += 1L
+    st.sid = self.next_sid
+    self.streams.set(st.sid, st)
     if all_sent { st.send_credit -= req.body.length() }
     st.sent_fin = all_sent
     started[0] = true
@@ -546,7 +556,9 @@ fn SharedHubLink::exchange_k(
         })
       }
       other => {
-        self.streams.remove(st.sid)
+        if st.sid != 0L {
+          self.streams.remove(st.sid)
+        }
         self.stream_ended()
         st.inbox.shutdown()
         self.reset_stream(st, HUB_CANCEL)
