@@ -573,13 +573,22 @@ test "terminal view_words measures 4096 limit in UTF-16 code units, accepting lo
   bp_must(view_words(over, "cwd").is_none(), "4097 UTF-16 units rejected")
 }
 
-test "composer: transient SQLite read error is not cached as empty draft" {
+test "composer: transient SQLite read error is not cached as empty draft and edit does not overwrite disk row" {
   let rt = effect::Runtime::new()
   let fail_read = [false]
   let saved_row : Array[Option[String]] = [Some("{\"text\":\"keep me\",\"files\":[{\"id\":\"f1\",\"name\":\"old.txt\",\"size\":5,\"status\":\"ready\"}],\"quotes\":[]}")]
   let sh = shell::Shell::stood_in(rt, fn(_id, _op, _args, _bytes) {}, fn(op : String, args : base_codec::Json) -> shell::AskResult {
     if op == "sql.open" {
       return shell::AskResult::Ok(base_codec::json_obj([("id", base_codec::json_int(1))]))
+    }
+    if op == "sql.run" {
+      match base_codec::json_get(args, "params") {
+        Some(base_codec::Json::Arr(ps)) if ps.length() == 3 => match ps[2] {
+          base_codec::Json::Str(v) => saved_row[0] = Some(v)
+          _ => ()
+        }
+        _ => ()
+      }
     }
     if op == "sql.all" {
       let sql = match base_codec::json_get(args, "sql") { Some(base_codec::Json::Str(s)) => s; _ => "" }
@@ -602,7 +611,34 @@ test "composer: transient SQLite read error is not cached as empty draft" {
   let during_err = cm.state_for("ws/st1:c1")
   bp_must(during_err.text == "", "transient error returns empty view without crashing")
   bp_must(cm.states.get("ws/st1:c1").is_none(), "transient SQL read error must NOT cache empty draft")
+  // An edit arriving while the cold read failed must NOT overwrite the untouched on-disk row.
+  let _ = cm.text("ws/st1:c1", "new input")
   fail_read[0] = false
   let recovered = cm.state_for("ws/st1:c1")
-  bp_must(recovered.text == "keep me" && recovered.files.length() == 1, "after DB recovers, original saved draft and attachments load intact")
+  bp_must(recovered.text == "keep me" && recovered.files.length() == 1, "after DB recovers, original saved draft and attachments load intact: " + saved_row[0].unwrap_or(""))
+}
+
+test "board.drafts refuses non_durable fallback database with sql_error" {
+  let rt = effect::Runtime::new()
+  let st = CarryStation::new()
+  let core = bp_core(rt, st)
+  let ws = OPS_WS
+  let addr = ws + "/st1"
+  core.db.set_non_durable(true)
+  let r = bp_call(core, 1, "board.drafts", "{\"workspace\":\"" + ws + "\",\"merge\":true,\"drafts\":[{\"id\":\"d1\",\"title\":\"first\",\"station\":\"" + addr + "\"}]}")
+  bp_must(r.contains("sql_error") && !r.contains("\"ok\""), "non_durable board.drafts must fail with sql_error: " + r)
+}
+
+test "board.drafts rejects remove:null with invalid_params without deleting existing drafts" {
+  let rt = effect::Runtime::new()
+  let st = CarryStation::new()
+  let core = bp_core(rt, st)
+  let ws = OPS_WS
+  let addr = ws + "/st1"
+  let r1 = bp_call(core, 1, "board.drafts", "{\"workspace\":\"" + ws + "\",\"merge\":true,\"drafts\":[{\"id\":\"d1\",\"title\":\"first\",\"station\":\"" + addr + "\"}]}")
+  bp_must(r1.contains("\"ok\""), "initial add ok: " + r1)
+  let r2 = bp_call(core, 2, "board.drafts", "{\"workspace\":\"" + ws + "\",\"drafts\":[],\"remove\":null}")
+  bp_must(r2.contains("invalid_params"), "remove:null rejected: " + r2)
+  let saved = bp_pref(core, "boardDrafts")
+  bp_must(saved.contains("\"d1\"") && !saved.contains("\"gone\":true"), "existing draft d1 preserved: " + saved)
 }

@@ -252,6 +252,9 @@ fn board_held_of(raw : base_codec::Json) -> BoardHeld {
 
 /// `#write`: kept whole, the `boardDrafts` topic told; one that could not be written down an error, the topic not told.
 fn ClientCore::board_write(self : ClientCore, ws : String, h : BoardHeld) -> Result[Unit, String] {
+  if self.db.is_non_durable() {
+    return Err("local account database is temporary")
+  }
   let ds : Array[(String, base_codec::Json)] = []
   for d in h.drafts {
     ds.push((d.id, board_draft_json(d)))
@@ -660,7 +663,8 @@ fn ClientCore::call_board_drafts(self : ClientCore, id : Int64, params : base_co
   }
   let merge = match base_codec::json_get(params, "merge") {
     Some(base_codec::Json::Bool(b)) => b
-    _ => false
+    None => false
+    _ => return invalid("merge")
   }
   let remove_ids : Array[String] = []
   match base_codec::json_get(params, "remove") {
@@ -672,11 +676,14 @@ fn ClientCore::call_board_drafts(self : ClientCore, id : Int64, params : base_co
         }
       }
     }
-    Some(base_codec::Json::Null) | None => ()
+    None => ()
     _ => return invalid("remove")
   }
   let stored = fn(why : String) -> Option[protocol::CoreEvent] {
     Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: why }))
+  }
+  if self.db.is_non_durable() {
+    return stored("local account database is temporary")
   }
   match self.board_take_kept(ws) {
     Ok(_) => ()

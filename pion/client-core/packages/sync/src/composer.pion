@@ -81,6 +81,8 @@ struct ComposerState {
   /// What was said before in the chat, changed in the composer's history and not sent yet, by the message it was
   /// changed from (`s:<seq>`, `o:<outbox id>`; `composer_recall.pion`): kept with the draft on the device.
   mut recall : Array[(String, String)]
+  /// True when SQLite failed while reading this draft: never overwrite the untouched row on disk.
+  mut read_failed : Bool
 }
 
 let COMPOSER_MAX_STATES : Int = 64
@@ -179,6 +181,7 @@ fn empty_composer_state() -> ComposerState {
     taken: None,
     id: "",
     recall: [],
+    read_failed: false,
   }
 }
 
@@ -484,6 +487,9 @@ fn ComposerManager::ensure_id(self : ComposerManager, s : ComposerState) -> Stri
 }
 
 fn ComposerManager::save_in_burst(self : ComposerManager, b : sql::Burst, key : String, s : ComposerState) -> sql::SqlResult[Unit] {
+  if s.read_failed {
+    return sql::SqlResult::Ok(())
+  }
   match self.resolve_at(key) {
     None => sql::SqlResult::Ok(())
     Some((st, ch)) => {
@@ -509,6 +515,9 @@ fn ComposerManager::save_in_burst(self : ComposerManager, b : sql::Burst, key : 
 /// of only once written; one whose write or delete failed stays to be saved again (`flush_draft_saves`, the next edit,
 /// the core stopping), unless a newer edit took its place meanwhile.
 fn ComposerManager::save(self : ComposerManager, key : String, s : ComposerState, deferred : Bool = false) -> Unit {
+  if s.read_failed {
+    return
+  }
   self.draft_saves.remove(key)
   let location = if deferred { draft_at_key(key) } else { self.resolve_at(key) }
   match location {
@@ -551,9 +560,11 @@ fn ComposerManager::changed(
     s.version += 1
   }
   let keys = self.alias_keys(key)
-  match defer {
-    Some(rt) => self.schedule_draft_save(keys[0], s, rt)
-    None => self.save(keys[0], s)
+  if !s.read_failed {
+    match defer {
+      Some(rt) => self.schedule_draft_save(keys[0], s, rt)
+      None => self.save(keys[0], s)
+    }
   }
   if !self.telling {
     self.telling = true

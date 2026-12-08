@@ -142,6 +142,7 @@ pub fn board_reset() -> Unit {
   board_empty_here.clear()
   board_drafts_here.clear()
   board_writing_here.clear()
+  board_writing_failed.clear()
   board_titles_here.clear()
   board_seen_here.clear()
   board_written.v = 0
@@ -452,6 +453,42 @@ pub fn board_writing_renew(ws : String) -> String {
 /// Restore a draft id as the active writing slot of workspace `ws` after a rejected `board.drafts` save.
 pub fn board_writing_restore(ws : String, id : String) -> Unit {
   board_writing_here.set(ws, id)
+}
+
+///|
+/// Queue a rejected board draft `(id, words)` when the user has already started typing another draft in the composer,
+/// so it is restored automatically once the active slot is submitted or discarded.
+pub fn board_writing_fail_push(ws : String, id : String, words : String) -> Unit {
+  let queue = match collections::ordered_map_get_mapkey(board_writing_failed, ws) {
+    Some(xs) => xs
+    Option::None => {
+      let xs : Array[(String, String)] = []
+      board_writing_failed.set(ws, xs)
+      xs
+    }
+  }
+  queue.push((id, words))
+}
+
+///|
+/// Pop the oldest queued rejected board draft `(id, words)` for workspace `ws`, if any.
+pub fn board_writing_fail_pop(ws : String) -> Option[(String, String)] {
+  match collections::ordered_map_get_mapkey(board_writing_failed, ws) {
+    Some(xs) if !xs.is_empty() => {
+      let first = xs[0]
+      let rest : Array[(String, String)] = []
+      for i in 1..<xs.length() {
+        rest.push(xs[i])
+      }
+      if rest.is_empty() {
+        board_writing_failed.remove(ws)
+      } else {
+        board_writing_failed.set(ws, rest)
+      }
+      Some(first)
+    }
+    _ => Option::None
+  }
 }
 
 ///|

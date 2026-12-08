@@ -221,6 +221,9 @@ pub fn ComposerManager::carry(self : ComposerManager, raw_from : String, raw_to 
     return s.version
   }
   let was = self.state_for(to)
+  if s.read_failed || was.read_failed {
+    return s.version
+  }
   let next_taken = match s.taken {
     Some(t) => Some(t)
     None => was.taken
@@ -239,6 +242,7 @@ pub fn ComposerManager::carry(self : ComposerManager, raw_from : String, raw_to 
     taken: next_taken,
     id: s.id,
     recall: s.recall,
+    read_failed: false,
   }
   let next_from = ComposerState::{
     edited: s.edited,
@@ -254,6 +258,7 @@ pub fn ComposerManager::carry(self : ComposerManager, raw_from : String, raw_to 
     taken: None,
     id: "",
     recall: [],
+    read_failed: false,
   }
   self.states.set(to, next_to)
   self.states.set(from, next_from)

@@ -349,14 +349,24 @@ export function install(inner: Inner): BoardDraftViews {
   const views = new BoardDraftViews(inner);
   inner.router.owners.push(views);
   handlers.boardDrafts = (core, call) =>
-    Effect.try({
-      try: () => {
-        const c = call as Of;
-        core.boardDrafts.put(c.workspace, c.drafts, { merge: c.merge, remove: c.remove });
-        return { ok: true };
-      },
-      catch: (e) => (e instanceof CoreError ? e : CoreError.invalid(String(e))),
-    });
+    Effect.flatMap(
+      Effect.try({
+        try: () => {
+          const c = call as Of;
+          if (!core.data.isWorkspaceWritable(c.workspace)) {
+            throw new CoreError("sql_error", "workspace account database is not on disk");
+          }
+          core.boardDrafts.put(c.workspace, c.drafts, { merge: c.merge, remove: c.remove });
+          return c.workspace;
+        },
+        catch: (e) => (e instanceof CoreError ? e : CoreError.invalid(String(e))),
+      }),
+      (ws) =>
+        Effect.mapError(
+          Effect.as(core.data.writtenDurableForWorkspace(ws), { ok: true }),
+          (e) => new CoreError("sql_error", e.message),
+        ),
+    );
   inner.stations.also.push({
     read: (address) => Effect.ignore(views.carry(address)),
     event: (address, name, data) => {

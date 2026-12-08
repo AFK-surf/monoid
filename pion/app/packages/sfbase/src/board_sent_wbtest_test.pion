@@ -38,3 +38,23 @@ test "board_draft_add sends merge=true and invokes on_failed when board.drafts i
     panic("optimistic board_drafts_here must be cleared on failure")
   }
 }
+
+test "board_writing_fail queue preserves multiple failed drafts in FIFO order and resets on board_reset" {
+  board_reset()
+  board_writing_fail_push("ws1", "d-a", "first draft")
+  board_writing_fail_push("ws1", "d-b", "second draft")
+  if board_writing_fail_pop("ws1") != Some(("d-a", "first draft")) {
+    panic("expected d-a first")
+  }
+  if board_writing_fail_pop("ws1") != Some(("d-b", "second draft")) {
+    panic("expected d-b second")
+  }
+  if board_writing_fail_pop("ws1").is_some() {
+    panic("expected empty queue")
+  }
+  board_writing_fail_push("ws1", "d-c", "third draft")
+  board_reset()
+  if board_writing_fail_pop("ws1").is_some() {
+    panic("board_reset must clear queued failed drafts")
+  }
+}

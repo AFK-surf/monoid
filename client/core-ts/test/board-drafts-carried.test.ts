@@ -9,7 +9,15 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
+import { DatabaseSync } from "node:sqlite";
 import { Effect } from "effect";
+import { Core } from "../src/core.ts";
+import { STORAGE_KEY } from "../src/accounts.ts";
+import { dbName } from "../src/data.ts";
+import { SqlError } from "../src/host.ts";
+import { NodeSql } from "../src/hosts/node-sql.ts";
+import { FakeHost, jsonResponse } from "../src/testing.ts";
+import { run } from "./run.ts";
 import type { Inner } from "../src/core.ts";
 import { handlers } from "../src/core/execute.ts";
 import { CoreError } from "../src/error.ts";
@@ -78,6 +86,8 @@ function device(stations: Rig[]) {
       shared: (topic: { topic: string; workspace?: string }) =>
         topic.topic === "prefs" ? prefs : topic.workspace === WS ? { name: "W", stations: stations.map((s) => ({ id: s.id, name: s.id.toUpperCase() })), members: [ME] } : undefined,
       set: (topic: { topic: string }, value: Record<string, unknown>) => void (topic.topic === "prefs" && (prefs = value)),
+      isWorkspaceWritable: () => true,
+      writtenDurableForWorkspace: () => Effect.void,
     },
     stations: {
       also: [] as { read: (a: string) => Effect.Effect<void, CoreError>; event: (a: string, n: string, d: unknown) => void; resumed?: (a: string) => Effect.Effect<void, CoreError> }[],
@@ -235,4 +245,49 @@ test("board.drafts with merge: true preserves concurrently added drafts and remo
   await a.settle();
   assert.deepEqual(a.shown().map((d) => d.id), ["new:board-2"]);
   assert.equal((heldOf(a.inner.data, WS).drafts["new:board-1"] as { gone?: boolean }).gone, true);
+});
+
+test("ephemeral memory fallback DB refuses board.drafts, newChat.create, and chat.send with sql_error", async () => {
+  const host = new FakeHost();
+  host.memoryDb = () => new NodeSql(new DatabaseSync(":memory:"));
+  const expires = host.nowMs() / 1000 + 3600;
+  host.store(STORAGE_KEY, [{ sub: "s1", email: "s1@example.com", name: "s1", picture: "", access: "acc-s1", refresh: "ref-s1", access_expires: expires }]);
+  host.onFetch((req) => {
+    if (req.url.endsWith("/v1/me")) {
+      return jsonResponse(200, { user: { sub: "s1", email: "s1@example.com" }, workspaces: [{ id: "ws1", name: "WS 1" }], invitations: [], relay_url: "https://relay.test" });
+    }
+    if (req.url.includes("/v1/workspaces/ws1")) {
+      return jsonResponse(200, { id: "ws1", name: "WS 1", members: [{ sub: "s1", email: "s1@example.com", role: "owner" }], stations: [{ id: "st1", name: "Station 1", online: true }] });
+    }
+    return jsonResponse(200, {});
+  });
+  const origOpen = host.openDb.bind(host);
+  host.openDb = (name: string) =>
+    name === dbName("s1")
+      ? Effect.succeed({
+          exec() { throw new SqlError("SQLITE_BUSY: database is locked", "busy"); },
+          run() { throw new SqlError("SQLITE_BUSY: database is locked", "busy"); },
+          all() { throw new SqlError("SQLITE_BUSY: database is locked", "busy"); },
+          close() {},
+        })
+      : origOpen(name);
+
+  const core = await Core.create(host, { clock: host.time.clock });
+  await run(core.inner.data.openAccount("s1"));
+  assert.equal(core.inner.data.isPersistentDb(core.inner.data.db("s1")), false);
+  await run(core.inner.cloudSync.refreshAccount("s1"));
+  await host.settle();
+
+  const ui = core.connect();
+  core.receive(ui, { kind: "call", id: 5101, call: "board.drafts", params: { workspace: "ws1", merge: true, drafts: [{ id: "d1", title: "Board draft", station: "ws1/st1" }] } });
+  core.receive(ui, { kind: "call", id: 5102, call: "newChat.create", params: { station: "ws1/st1", key: "new:ephemeral-1", runtime: "codex" } });
+  core.receive(ui, { kind: "call", id: 5103, call: "chat.send", params: { station: "ws1/st1", session: "s-first", text: "Queued text" } });
+  await host.settle();
+
+  const replies = new Map(host.emitted.map((v) => v[1] as { id?: number; error?: { code?: string } }).filter((m) => typeof m?.id === "number").map((m) => [m.id!, m]));
+  assert.equal(replies.get(5101)?.error?.code, "sql_error", "board.drafts must refuse ephemeral memory DB");
+  assert.equal(replies.get(5102)?.error?.code, "sql_error", "newChat.create must refuse ephemeral memory DB");
+  assert.equal(replies.get(5103)?.error?.code, "sql_error", "chat.send must refuse ephemeral memory DB");
+  assert.equal(core.inner.data.db("s1")!.locals("pending").length, 0);
+  await core.close();
 });

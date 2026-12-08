@@ -400,10 +400,22 @@ fn ComposerManager::before_draft_json(self : ComposerManager, key : String) -> (
 fn ComposerManager::read_state_checked(self : ComposerManager, key : String) -> (ComposerState, Bool) {
   match self.kept_draft_read(key) {
     DraftRead::Found(j) => (self.state_from_draft(j), true)
-    DraftRead::ReadErr => (self.state_from_draft(base_codec::json_null()), false)
+    DraftRead::ReadErr => {
+      let s = self.state_from_draft(base_codec::json_null())
+      s.read_failed = true
+      (s, false)
+    }
     DraftRead::Missing => match self.before_draft_json(key) {
-      (Some(b), ok) => (self.state_from_draft(b), ok)
-      (None, ok) => (self.state_from_draft(base_codec::json_null()), ok)
+      (Some(b), ok) => {
+        let s = self.state_from_draft(b)
+        if !ok { s.read_failed = true }
+        (s, ok)
+      }
+      (None, ok) => {
+        let s = self.state_from_draft(base_codec::json_null())
+        if !ok { s.read_failed = true }
+        (s, ok)
+      }
     }
   }
 }
