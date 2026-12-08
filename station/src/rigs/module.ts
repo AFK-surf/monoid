@@ -579,7 +579,7 @@ export const RigsLive = Layer.effectDiscard(
         const child = resolveChild(session, forChat);
         const remoteStation = child.childStation !== "" && child.childStation !== self() ? child.childStation : undefined;
         if (h?.rig?.open === true && requests.of(child.child, rig.id, undefined, remoteStation).length === 0) {
-          return `The station ${rig.name} takes every chat of this workspace with no grant (免批准 is on): your child chat can use it directly by its name.`;
+          return `The station ${rig.name} takes every chat of this workspace with no grant (open access is on): your child chat can use it directly by its name.`;
         }
         if (remoteStation === undefined) {
           const childWs = workspaceOf(child.child);
