@@ -766,10 +766,16 @@ pub fn chat_things_value(
   ])
 }
 
-/// A chat's outline (`#chatOutline`): which messages people said, by the local day oldest first, `count` of them,
-/// whether anyone but the viewer said any (`others`), and how much of the chat is held (`held`, `of`, `whole`).
-pub fn chat_outline_value(
-  people : Array[base_codec::Json],
+/// Lightweight per-message metadata for a chat's outline (`people_outline`): read solely from covering `entry_person`.
+pub struct PersonMeta {
+  pub seq : Int
+  pub at : Option[Double]
+  pub author : String
+}
+
+/// A chat's outline (`#chatOutline`) built directly from lightweight `PersonMeta` tuples (zero JSON parsing / merging).
+pub fn chat_outline_value_meta(
+  people : Array[PersonMeta],
   viewer : base_codec::Json,
   slack_users : Array[String],
   held : Int,
@@ -782,32 +788,27 @@ pub fn chat_outline_value(
   let dates : Array[String] = []
   let days : Map[String, (String, Array[base_codec::Json])] = Map::new()
   let mut others = false
-  let mut count = 0
+  let count = people.length()
   for m in people {
-    if cj_text(m, "authorKind") != Some("person") {
-      continue
-    }
-    count += 1
-    let ms = cj_num(m, "createdAt")
-    let date = match ms {
+    let date = match m.at {
       Some(t) => {
         let (y, mo, d, _, _, _) = views::local_parts(t.floor().to_int64(), offset_min)
         y.to_string() + "-" + cp_two(mo) + "-" + cp_two(d)
       }
       None => ""
     }
-    if !page_is_viewer(viewer, match cj_text(m, "author") { Some(a) => a; None => "" }, slack_users) {
+    if !others && !page_is_viewer(viewer, m.author, slack_users) {
       others = true
     }
     match days.get(date) {
-      Some((_, seqs)) => seqs.push(cj_at(m, "seq"))
+      Some((_, seqs)) => seqs.push(base_codec::json_int(m.seq))
       None => {
         dates.push(date)
-        let label = match ms {
+        let label = match m.at {
           Some(t) => views::format_day_label(t.floor().to_int64(), now_ms, offset_min, lang)
           None => ""
         }
-        days.set(date, (label, [cj_at(m, "seq")]))
+        days.set(date, (label, [base_codec::json_int(m.seq)]))
       }
     }
   }
@@ -824,6 +825,31 @@ pub fn chat_outline_value(
     ("of", base_codec::json_int(of)),
     ("whole", base_codec::json_bool(whole)),
   ])
+}
+
+/// A chat's outline (`#chatOutline`): which messages people said, by the local day oldest first, `count` of them,
+/// whether anyone but the viewer said any (`others`), and how much of the chat is held (`held`, `of`, `whole`).
+pub fn chat_outline_value(
+  people : Array[base_codec::Json],
+  viewer : base_codec::Json,
+  slack_users : Array[String],
+  held : Int,
+  of : Int,
+  whole : Bool,
+  now_ms : Int64,
+  offset_min : Int,
+  lang : String,
+) -> base_codec::Json {
+  let metas : Array[PersonMeta] = []
+  for m in people {
+    if cj_text(m, "authorKind") != Some("person") {
+      continue
+    }
+    let seq = match cj_num(m, "seq") { Some(s) => s.to_int(); None => continue }
+    let author = match cj_text(m, "author") { Some(a) => a; None => "" }
+    metas.push(PersonMeta::{ seq, at: cj_num(m, "createdAt"), author })
+  }
+  chat_outline_value_meta(metas, viewer, slack_users, held, of, whole, now_ms, offset_min, lang)
 }
 
 fn cp_two(n : Int) -> String {

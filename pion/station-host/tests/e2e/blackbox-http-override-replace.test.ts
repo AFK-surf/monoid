@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -154,6 +154,16 @@ test("blackbox HTTP: OVERRIDE exposes metadata in GET /overview, refuses POST /u
     if (process.platform !== "win32") {
       const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../../../..");
       const binSrc = join(repoRoot, "bin", "stillfail");
+      const cliSrc = (() => {
+        const fromEnv = process.env.STILLFAIL_CLI?.trim() ?? "";
+        if (fromEnv && existsSync(fromEnv)) return fromEnv;
+        const resolved = execFileSync(process.execPath, [join(repoRoot, "scripts", "native.ts"), "file", "cli"], {
+          cwd: repoRoot,
+          encoding: "utf8",
+        }).trim().split(/\r?\n/).at(-1)?.trim() ?? "";
+        assert.ok(resolved && existsSync(resolved), "STILLFAIL_CLI names the station's stillfail-cli (node scripts/native.ts run cli -- …)");
+        return resolved;
+      })();
       const shDir = fresh("replace-cli");
       const shData = join(shDir, "data");
       const shApp = join(shData, "app");
@@ -162,12 +172,14 @@ test("blackbox HTTP: OVERRIDE exposes metadata in GET /overview, refuses POST /u
       mkdirSync(join(shData, "run"), { recursive: true });
       writeFileSync(join(shApp, "bin", "stillfail"), readFileSync(binSrc));
       chmodSync(join(shApp, "bin", "stillfail"), 0o755);
+      copyFileSync(cliSrc, join(shApp, "station", "stillfail-cli"));
+      chmodSync(join(shApp, "station", "stillfail-cli"), 0o755);
       writeFileSync(join(shApp, "BUILD"), "11120\n");
       writeFileSync(join(shApp, "VERSION"), "origcommit123456\n");
       writeFileSync(join(shApp, "CHANNEL"), "beta\n");
       writeFileSync(join(shApp, "station", "main.js"), "// original\n");
       writeFileSync(join(shData, "config.json"), JSON.stringify({ autoUpdate: true, language: "en" }));
-      const shEnv = { ...process.env, STILLFAIL_DATA: shData, STILLFAIL_STATION_BIN: process.env.STILLFAIL_MB_STATION_BIN! };
+      const shEnv = { ...process.env, STILLFAIL_CLI: "", STILLFAIL_DATA: shData, STILLFAIL_STATION_BIN: process.env.STILLFAIL_MB_STATION_BIN! };
 
       // 4a. Overlay replace #1 with --main & --until-pr.
       const patch1 = join(shDir, "patch1.js");
@@ -190,6 +202,8 @@ test("blackbox HTTP: OVERRIDE exposes metadata in GET /overview, refuses POST /u
       mkdirSync(join(bundle2, "station"), { recursive: true });
       writeFileSync(join(bundle2, "bin", "stillfail"), readFileSync(binSrc));
       chmodSync(join(bundle2, "bin", "stillfail"), 0o755);
+      copyFileSync(cliSrc, join(bundle2, "station", "stillfail-cli"));
+      chmodSync(join(bundle2, "station", "stillfail-cli"), 0o755);
       writeFileSync(join(bundle2, "BUILD"), "11121\n");
       writeFileSync(join(bundle2, "station", "main.js"), "// bundle2\n");
       execFileSync("sh", [join(shApp, "bin", "stillfail"), "replace", bundle2, "--note", "bundle 2"], { env: shEnv });

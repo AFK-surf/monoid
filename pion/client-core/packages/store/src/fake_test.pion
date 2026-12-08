@@ -221,7 +221,7 @@ fn FakeDb::answer(self : FakeDb, op : String, args : base_codec::Json) -> shell:
     if stmt == migrations()[0] {
       return shell::AskResult::Ok(base_codec::json_null())
     }
-    if stmt == sql_ensure_said_ddl() {
+    if stmt == sql_ensure_said_ddl() || stmt == "DROP INDEX entry_person" {
       self.has_said = true
       return shell::AskResult::Ok(base_codec::json_null())
     }
@@ -362,6 +362,10 @@ fn FakeDb::answer(self : FakeDb, op : String, args : base_codec::Json) -> shell:
     changed = 1
   } else if stmt == sql_chat_columns_derive() {
     changed = self.chats.length()
+  } else if stmt == "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'entry_person'" {
+    if self.has_said {
+      rows.push(base_codec::json_arr([base_codec::json_str(sql_entry_person_index())]))
+    }
   } else if stmt == "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'said'" {
     if self.has_said {
       rows.push(base_codec::json_arr([base_codec::json_int(1)]))

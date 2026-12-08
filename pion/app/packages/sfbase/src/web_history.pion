@@ -189,7 +189,15 @@ fn web_history_went(by : Int, link : String) -> Unit {
     history_step_by(src, by) |> ignore
     return
   }
+  // The tab crossed an entry the app did not keep. The remaining steps are relative to the old entry.
+  // Start the app's history at the tab's new entry and let the browser keep its own back and forward entries.
   web_place_led.v = true
+  history_back.clear()
+  history_forward.clear()
+  history_dropped.v = 0
+  web_place_at.v = 0
+  web_place_path.v = ""
+  history_changed()
   if link != "" {
     link_opened_with(app_link(link))
   } else {

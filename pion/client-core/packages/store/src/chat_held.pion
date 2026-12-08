@@ -164,22 +164,126 @@ pub fn log_put(db : sql::Sql, table : String, station : String, thread : Int, it
   sql::SqlResult::Ok(())
 }
 
-/// What people said in chat `thread` up to entry `up_to` (`peopleEntries`): the entries of their messages and of the
-/// edits put on them, found by their indexes (`entry_person`, `entry_edit`), in order.
-pub fn people_entries(db : sql::Sql, station : String, thread : Int, up_to : Int) -> sql::SqlResult[Array[(Int, String)]] {
-  let q = "SELECT n, json FROM entry INDEXED BY entry_person WHERE station = ?1 AND thread = ?2 AND n BETWEEN 1 AND ?3 AND json_extract(json, '$.kind') = 'message' AND json_extract(json, '$.authorKind') = 'person' " +
-  "UNION ALL SELECT e.n, e.json FROM entry AS e INDEXED BY entry_edit WHERE e.station = ?1 AND e.thread = ?2 AND json_extract(e.json, '$.kind') = 'edit' AND e.n BETWEEN 1 AND ?3 " +
-  "AND EXISTS (SELECT 1 FROM entry AS p WHERE p.station = ?1 AND p.thread = ?2 AND p.n = json_extract(e.json, '$.target') AND json_extract(p.json, '$.kind') = 'message' AND json_extract(p.json, '$.authorKind') = 'person') ORDER BY 1"
+/// People's `(seq, at, author)` metadata in chat `thread` up to entry `up_to`, read solely from covering index
+/// `entry_person` (`peopleOutline`, zero `entry` table reads, zero `JSON.parse`, zero edits).
+pub fn people_outline(db : sql::Sql, station : String, thread : Int, up_to : Int) -> sql::SqlResult[Array[(Int, Option[Double], String)]] {
+  if up_to <= 0 {
+    return sql::SqlResult::Ok([])
+  }
+  let q = "SELECT n, json_extract(json, '$.at'), json_extract(json, '$.author') FROM entry INDEXED BY entry_person WHERE station = ?1 AND thread = ?2 AND n BETWEEN 1 AND ?3 AND json_extract(json, '$.kind') = 'message' AND json_extract(json, '$.authorKind') = 'person' ORDER BY n"
   match db.all(q, params=[base_codec::json_str(station), base_codec::json_int(thread), base_codec::json_int(up_to)]) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(rows) => {
-      let out : Array[(Int, String)] = []
+      let out : Array[(Int, Option[Double], String)] = []
       for r in rows {
-        out.push((sql::col_int(r, 0), sql::col_text(r, 1)))
+        let seq = sql::col_int(r, 0)
+        let at = if r.length() > 1 {
+          match r[1] {
+            base_codec::Json::Num(n, _) =>
+            if n >= 0.0 && n == n.floor() && n <= 9007199254740991.0 {
+              Some(n)
+            } else {
+              None
+            }
+            _ => None
+          }
+        } else {
+          None
+        }
+        let author = sql::col_text(r, 2)
+        out.push((seq, at, author))
       }
       sql::SqlResult::Ok(out)
     }
   }
+}
+
+/// Targeted person messages and their edits for a bounded list of `seqs` up to entry `up_to` (`peopleEntriesOf`):
+/// fetches only the requested seqs by PK and only edits targeting those seqs via `entry_edit` (no temp B-tree).
+pub fn people_entries_of(db : sql::Sql, station : String, thread : Int, up_to : Int, seqs : Array[Int]) -> sql::SqlResult[Array[(Int, String)]] {
+  if up_to <= 0 || seqs.length() == 0 {
+    return sql::SqlResult::Ok([])
+  }
+  let unique : Array[Int] = []
+  let seen : Map[Int, Bool] = Map::new()
+  for s in seqs {
+    if s >= 1 && s <= up_to && seen.get(s).is_none() {
+      seen.set(s, true)
+      unique.push(s)
+    }
+  }
+  if unique.length() == 0 {
+    return sql::SqlResult::Ok([])
+  }
+  let chunk = 400
+  let out : Array[(Int, String)] = []
+  let person_seqs : Array[Int] = []
+  let msg_q = "SELECT e.n, e.json FROM json_each(?1) AS k CROSS JOIN entry AS e WHERE e.station = ?2 AND e.thread = ?3 AND e.n = k.value AND e.n BETWEEN 1 AND ?4 AND json_extract(e.json, '$.kind') = 'message' AND json_extract(e.json, '$.authorKind') = 'person'"
+  let mut i = 0
+  while i < unique.length() {
+    let end = if i + chunk < unique.length() { i + chunk } else { unique.length() }
+    let arr : Array[base_codec::Json] = []
+    for j in i..<end {
+      arr.push(base_codec::json_int(unique[j]))
+    }
+    match db.all(msg_q, params=[
+      base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(arr))),
+      base_codec::json_str(station),
+      base_codec::json_int(thread),
+      base_codec::json_int(up_to),
+    ]) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(rows) => {
+        for r in rows {
+          let n = sql::col_int(r, 0)
+          out.push((n, sql::col_text(r, 1)))
+          person_seqs.push(n)
+        }
+      }
+    }
+    i = end
+  }
+  if person_seqs.length() == 0 {
+    return sql::SqlResult::Ok(out)
+  }
+  let edit_q = "SELECT e.n, e.json FROM json_each(?1) AS k CROSS JOIN entry AS e INDEXED BY entry_edit WHERE e.station = ?2 AND e.thread = ?3 AND json_extract(e.json, '$.kind') = 'edit' AND json_extract(e.json, '$.target') = k.value AND e.n BETWEEN 1 AND ?4"
+  let seen_edit : Map[Int, Bool] = Map::new()
+  let mut k = 0
+  while k < person_seqs.length() {
+    let end = if k + chunk < person_seqs.length() { k + chunk } else { person_seqs.length() }
+    let arr : Array[base_codec::Json] = []
+    for j in k..<end {
+      arr.push(base_codec::json_int(person_seqs[j]))
+    }
+    match db.all(edit_q, params=[
+      base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(arr))),
+      base_codec::json_str(station),
+      base_codec::json_int(thread),
+      base_codec::json_int(up_to),
+    ]) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(rows) => {
+        for r in rows {
+          let n = sql::col_int(r, 0)
+          if seen_edit.get(n).is_none() {
+            seen_edit.set(n, true)
+            out.push((n, sql::col_text(r, 1)))
+          }
+        }
+      }
+    }
+    k = end
+  }
+  for s_i in 1..<out.length() {
+    let v = out[s_i]
+    let mut s_j = s_i - 1
+    while s_j >= 0 && out[s_j].0 > v.0 {
+      out[s_j + 1] = out[s_j]
+      s_j -= 1
+    }
+    out[s_j + 1] = v
+  }
+  sql::SqlResult::Ok(out)
 }
 
 /// `like`'s pattern of a word: its `%`, `_` and `\` escaped, within `%…%`.

@@ -225,3 +225,30 @@ test("a chain that did not move holding `settings`: a core under SETTINGS_FROM_B
   assert.equal(movedFloor(plain, WS), null, "none without one");
   assert.equal(movedTooOld(plain, v, SETTINGS_FROM_BUILD - 1), false);
 });
+
+test("linear lock defers forceChanged without listeners and notifies on subsequent updates once a listener attaches", () => {
+  const c = stationOf(linearChain(), []);
+  const w0 = c.forceWord(null);
+  assert.equal(lets(c, SUB.bob, bobPhone), false, "not in before log arrives");
+  // Bring bob's log with no listeners attached: state & forceWord still reflect it on read.
+  give(c, bobLog(["phone"]));
+  assert.equal(lets(c, SUB.bob, bobPhone), true, "in after log arrives without listeners");
+  const w1 = c.forceWord(null);
+  assert.notEqual(w1, w0, "forceWord reflects new device");
+  // Attach a listener: subsequent bound log changes must fire immediately with updated forceWord.
+  const seen: string[] = [];
+  const off = c.listen(() => seen.push(c.forceWord(null)));
+  try {
+    give(c, bobLog(["phone", "web"]));
+    assert.equal(seen.length, 1, "listener notified on bound log update");
+    assert.notEqual(seen[0], w1, "listener saw new forceWord");
+    // A second identical-state update (evilLog is not bound for bob) does not re-fire once toldWords matches.
+    give(c, evilLog());
+    assert.equal(seen.length, 1, "unbound log leaving effective linear state unchanged does not re-notify");
+    give(c, bobLog(["phone", "web", "web.remove"]));
+    assert.equal(seen.length, 2, "listener notified again when bound web device is removed");
+    assert.notEqual(seen[1], seen[0]);
+  } finally {
+    off();
+  }
+});
