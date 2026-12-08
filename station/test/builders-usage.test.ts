@@ -25,6 +25,7 @@ import { zstdCompressSync } from "node:zlib";
 import { pionBinary, resetReaderSelectionStateForTest } from "../src/read/mb-reader.ts";
 import { Store } from "../src/store/store.ts";
 import { UsageCounter } from "../src/usage/counter.ts";
+import { MbCounterStopped } from "../src/usage/counter-mb.ts";
 import { testClock } from "./hub-fakes.ts";
 import { bare, golden } from "./pion-golden.ts";
 import { pinnedPion } from "./pion-pinned.ts";
@@ -902,4 +903,103 @@ child.on("exit", (code, sig) => process.exit(code ?? (sig ? 1 : 0)));
       resetReaderSelectionStateForTest();
     }
   });
+});
+
+test("UsageCounter.stop terminates an in-flight start() scan immediately instead of blocking Fiber.interrupt", async (t) => {
+  if (process.platform === "win32") {
+    t.skip("uses POSIX shell wrapper");
+    return;
+  }
+  const dir = tempdir("d154-usage-stop-");
+  const time = testClock();
+  await time.adjust(Date.parse("2026-12-08T19:00:00Z"));
+  const store = Store.open(join(dir, "stop.db"), null, time.clock);
+  cleanup.unshift(() => store.close());
+
+  let childPid: number | null = null;
+  let resolveSeen!: () => void;
+  const seenPromise = new Promise<void>((r) => {
+    resolveSeen = r;
+  });
+  const server = createServer((sock) => {
+    let buf = "";
+    sock.on("data", (chunk) => {
+      buf += chunk.toString("utf8");
+      const m = /^seen:(\d+)\n/.exec(buf);
+      if (m) {
+        childPid = Number(m[1]);
+        sock.destroy();
+        resolveSeen();
+      }
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+  const port = (server.address() as AddressInfo).port;
+  cleanup.unshift(() => new Promise<void>((resolve) => server.close(() => resolve())));
+
+  const stallJs = join(dir, "stall-reader.mjs");
+  writeFileSync(
+    stallJs,
+    `import { createConnection } from "node:net";
+const port = Number(process.argv[2]);
+let buf = "";
+let notified = false;
+process.stdin.on("data", (chunk) => {
+  buf += chunk.toString("utf8");
+  if (!notified && buf.includes("\\n")) {
+    notified = true;
+    const s = createConnection({ host: "127.0.0.1", port }, () => {
+      s.end("seen:" + process.pid + "\\n");
+    });
+  }
+});
+// Stay alive and intentionally never reply to the read request until terminated by stop().
+setInterval(() => {}, 60_000);
+`,
+    "utf8",
+  );
+  const stallWrap = join(dir, "stall-wrap.sh");
+  writeFileSync(
+    stallWrap,
+    `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(stallJs)} ${JSON.stringify(String(port))} "$@"\n`,
+    { mode: 0o755 },
+  );
+
+  const counter = new UsageCounter({
+    store,
+    config: () => ({ dataDir: dir, profiles: [] }),
+    clock: time.clock,
+    mb: stallWrap,
+  });
+
+  try {
+    counter.start();
+    await seenPromise;
+    assert.ok(childPid !== null && childPid > 0, "stalled usage-counter child received the initial read");
+
+    // A caller queued behind the in-flight scan must also reject promptly with MbCounterStopped.
+    const queued = counter.read(new Set(["k-queued"]));
+    queued.catch(() => {});
+
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const stopOutcome = await Promise.race([
+      counter.stop().then(() => "stopped" as const),
+      new Promise<"timeout">((resolve) => {
+        timer = setTimeout(() => resolve("timeout"), 2_000);
+        timer.unref();
+      }),
+    ]);
+    if (timer !== undefined) clearTimeout(timer);
+    assert.equal(stopOutcome, "stopped", "UsageCounter.stop() must abort the in-flight reader instead of blocking on Fiber.interrupt");
+
+    await assert.rejects(queued, MbCounterStopped);
+    assert.throws(() => process.kill(childPid!, 0), /ESRCH/, "reader child process must be reaped before stop() returns");
+
+    // Calling stop() a second time is idempotent and returns immediately.
+    await counter.stop();
+  } finally {
+    if (childPid !== null) {
+      try { process.kill(childPid, "SIGKILL"); } catch {}
+    }
+  }
 });

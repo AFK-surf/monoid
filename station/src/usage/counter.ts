@@ -175,9 +175,15 @@ export class UsageCounter {
   async stop(): Promise<void> {
     this.#unsubscribe?.();
     this.#unsubscribe = null;
-    if (this.#fiber !== null) await Effect.runPromise(Fiber.interrupt(this.#fiber));
+    const fiber = this.#fiber;
     this.#fiber = null;
+    // Start interrupting the loop fiber and close the reader child immediately: the fiber awaits
+    // `Effect.promise(() => this.#readLogged(...))` (uninterruptible until settled), so awaiting
+    // `Fiber.interrupt` before `this.#mb.close()` blocks shutdown until the full in-flight scan
+    // finishes and can blow past the launcher's 30 s handover exit window.
+    const interrupted = fiber !== null ? Effect.runPromise(Fiber.interrupt(fiber)) : null;
     await this.#mb.close();
+    if (interrupted !== null) await interrupted;
     await this.#reading.catch(() => {});
   }
 
