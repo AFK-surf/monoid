@@ -462,3 +462,42 @@ test "parity(adb-grants): pending request reuse avoids latest scan, joined-chat 
   let _ = store.db.close()
   let _ = station_sys::unlink(path)
 }
+
+test "parity(adb-grants): CMFT channel-connect session posts phone card atomically on still.fail home thread" {
+  let (store, path) = agf_setup_store("cmft-channel-card")
+  let t0 = 1800000000000L
+  let s0 = t0 / 1000L
+  let cmft_key = "channel:c:comma-1:cmft:router:test-1"
+  debug_assert(store.upsert_session(cmft_key, "/tmp/cmft-1", Some("work-a"), None).is_ok(), "upsert cmft session")
+  debug_assert(store.db.exec("INSERT INTO threads(id, surface, channel, thread_ts, title) VALUES(7, 'chat', 'CHAT', '" + cmft_key + "', 'Router')").is_ok(), "insert cmft thread")
+  debug_assert(store.db.exec("INSERT INTO thread_sessions(session, thread, left_at) VALUES('" + cmft_key + "', 7, NULL)").is_ok(), "join cmft thread")
+
+  let req = grant_proto::PhoneRequestRecord::{
+    id: "p_cmft_1",
+    session: cmft_key,
+    chat: "CHAT/" + cmft_key,
+    owner: "pat@example.com",
+    reason: "Reproduce Android sign-in",
+    at: s0,
+    status: grant_proto::GrantStatus::Pending,
+    grant_scope: None,
+    exp: None,
+    thread: None,
+    card_ts: None,
+    why: None,
+    last_used_at: None,
+    signed: None,
+    link: None,
+    told_link: None,
+  }
+  let created = agf_create_card(store, req, t0)
+  debug_assert(created.thread == Some(7L), "cmft phone request records home thread id")
+  debug_assert(created.card_ts is Some(_), "cmft phone request records card_ts")
+
+  let s_cnt = agf_stmt(store.db, "SELECT COUNT(*) FROM entries WHERE thread = 7 AND card IS NOT NULL")
+  debug_assert(s_cnt.step() == sqlite_ffi::SQLITE_ROW && s_cnt.column_int64(0) == 1L, "exactly 1 approval card in CMFT thread")
+  let _ = s_cnt.finalize()
+
+  let _ = store.db.close()
+  let _ = station_sys::unlink(path)
+}
