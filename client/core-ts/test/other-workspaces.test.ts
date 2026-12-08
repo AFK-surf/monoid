@@ -11,7 +11,9 @@ import { apply, call, subscribe, v } from "./helpers.ts";
 import { Status, base, started, stationHost, stationReplies } from "./station-fixture.ts";
 import { OTHER_WORKSPACE_DELAY_MS, OTHER_WORKSPACE_MOST_MS } from "../src/station/link.ts";
 import { HostWire } from "../src/station/wire.ts";
+import { StationAddr } from "../src/station/addr.ts";
 import { HubStationWire, makeClientHubPqKey } from "../src/station/hub-wire.ts";
+import { jsonResponse } from "../src/testing.ts";
 import type { DuplexSocket, Host, WsFrame } from "../src/host.ts";
 import { Wake } from "../src/wake.ts";
 
@@ -618,12 +620,77 @@ test("with otherWorkspaces off, Hub hello, client.stations and connector probes 
     await s.host.time.pass(500, 10);
     assert.equal(wire.linkStats().dials, dialsBefore, "repeat focus on same workspace keeps Hub link open");
 
+    // 3b. Requests or probes for unlinked ws3 sharing the same Hub URL must NOT tear down ws2's shared link
+    // or expand hello.workspaces (matching Pion where unlinked workspaces have no Hub route).
+    const hellosBeforeUnlinked = hellos.length;
+    const unlinkedOnline = await Effect.runPromise(wire.hubOnline(StationAddr.parse("ws3/s3")));
+    assert.equal(unlinkedOnline, false, "unlinked workspace is not reported Hub-online");
+    const reqsBeforeUnlinked = s.host.requests.length;
+    const unlinkedReq = await Effect.runPromise(Effect.result(Effect.scoped(
+      wire.request(StationAddr.parse("ws3/s3"), { method: "GET", path: "/health", headers: [] }, new Uint8Array()),
+    )));
+    assert.equal(unlinkedReq._tag, "Success", "unlinked workspace falls back to inner HostWire instead of opening Hub");
+    assert.ok(
+      s.host.requests.slice(reqsBeforeUnlinked).some((r) => r.url.includes("/health")),
+      "unlinked workspace request went directly to inner wire",
+    );
+    wire.reconcileWorkspaces();
+    await s.host.time.pass(500, 10);
+    assert.equal(wire.linkStats().dials, dialsBefore, "unlinked Hub request must not close/redial active Hub link");
+    assert.equal(hellos.length, hellosBeforeUnlinked, "unlinked Hub request must not expand hello.workspaces");
+
     // 4. Switching to a workspace with no Hub closes the shared Hub link cleanly.
     call(core, ui, 3, "client.focus", { visible: true, focused: true, workspace: "ws-nohub" });
     await s.host.time.pass(500, 10);
     assert.equal(wire.linkStats().links, 0, "Hub link closes when no linked workspace uses it");
   } finally {
     wire.closeAll();
+    core.close();
+  }
+});
+
+test("with otherWorkspaces off, failed lazy workspace fetch is not spammed by unrelated reconcile() until re-linked", async () => {
+  const s = stationHost(base());
+  s.cloud.me = {
+    workspaces: [
+      { id: "ws", name: "W" },
+      { id: "ws2", name: "W2" },
+    ],
+  };
+  s.cloud.more = [{ id: "ws2", name: "W2", stations: [] }];
+  s.host.store("device/prefs", { device: { otherWorkspaces: "off", workspace: "ws" } });
+  let failWs2 = true;
+  const orig = s.host.fetch.bind(s.host);
+  s.host.fetch = (req) => Effect.map(orig(req), (res) =>
+    failWs2 && req.method === "GET" && req.url.endsWith("/v1/workspaces/ws2")
+      ? jsonResponse(500, { error: "err" })
+      : res);
+  const core = await Core.create(s.host, { clock: s.host.time.clock });
+  await s.host.time.pass(500, 10);
+  const ui = core.connect();
+  const ws2Gets = () => s.host.requests.filter((r) => r.method === "GET" && r.url.endsWith("/v1/workspaces/ws2")).length;
+  try {
+    assert.equal(ws2Gets(), 0, "cold ws2 not fetched at startup");
+
+    // Switch to ws2: fails with 500 once.
+    call(core, ui, 1, "client.focus", { visible: true, focused: true, workspace: "ws2" });
+    await s.host.time.pass(500, 10);
+    assert.equal(ws2Gets(), 1, "switching to ws2 attempts fetch once");
+
+    // Unrelated reconcile() calls while ws2 remains linked must not spam retries without backoff.
+    core.inner.stations.reconcile();
+    core.inner.stations.reconcile();
+    await s.host.time.pass(500, 10);
+    assert.equal(ws2Gets(), 1, "unrelated reconcile() does not retry failed workspace fetch");
+
+    // Switching out to ws clears the attempt guard so switching back into ws2 retries cleanly.
+    failWs2 = false;
+    call(core, ui, 2, "client.focus", { visible: true, focused: true, workspace: "ws" });
+    await s.host.time.pass(200, 10);
+    call(core, ui, 3, "client.focus", { visible: true, focused: true, workspace: "ws2" });
+    await s.host.time.pass(500, 10);
+    assert.equal(ws2Gets(), 2, "switching out and back into ws2 retries fetch cleanly");
+  } finally {
     core.close();
   }
 });

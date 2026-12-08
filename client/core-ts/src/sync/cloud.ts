@@ -160,8 +160,16 @@ export class CloudSync {
   readonly #pendingMembershipsHint = new Set<string>();
   /// Workspaces whose `/v1/workspaces/<id>` view has been synced since the last socket open, owner change or dirtying event.
   readonly #workspaceSynced = new Set<string>();
+  /// Workspaces whose `/v1/workspaces/<id>` fetch was attempted and failed while currently linked; cleared on socket open,
+  /// 429 retry timer, unlink/re-link, or owner change so unrelated `reconcile()` calls do not retry without backoff.
+  readonly #workspaceAttempted = new Set<string>();
   /// Workspaces whose `/v1/workspaces/<id>/feedback` has been synced since the last socket open, owner change or feedback event.
   readonly #feedbackSynced = new Set<string>();
+  /// Workspaces whose `/v1/workspaces/<id>/feedback` fetch was attempted and failed while currently linked.
+  readonly #feedbackAttempted = new Set<string>();
+  /// Accounts currently inside `#account(sub)` awaiting `#me(sub)`, so `recomputeOwners -> reconcile -> syncLinkedWorkspaces`
+  /// does not race ahead of `#account`'s own workspace/feedback enqueue loop.
+  readonly #syncingAccount = new Set<string>();
 
   #linksWorkspace(id: string): boolean {
     return this.#core.stations?.linksWorkspace ? this.#core.stations.linksWorkspace(id) : true;
@@ -1232,10 +1240,13 @@ export class CloudSync {
       for (const [id, owner] of this.#core.workspaces.owned()) {
         if (owner === sub) {
           this.#workspaceSynced.delete(id);
+          this.#workspaceAttempted.delete(id);
           this.#feedbackSynced.delete(id);
+          this.#feedbackAttempted.delete(id);
         }
       }
-      yield* this.#me(sub);
+      this.#syncingAccount.add(sub);
+      yield* Effect.ensuring(this.#me(sub), Effect.sync(() => { this.#syncingAccount.delete(sub); }));
       const me = this.#meOf(sub);
       const ids = (isObject(me) && Array.isArray(me.workspaces) ? me.workspaces : []).flatMap((w) => (isObject(w) && typeof w.id === "string" ? [w.id] : []));
       const scheduler = this.#core.scheduler;
@@ -1244,11 +1255,13 @@ export class CloudSync {
         for (const id of ids) {
           const o = this.#core.workspaces.owner(id);
           if (o === sub && !this.hasEarlierDeferred(sub)) {
-            if (this.#linksWorkspace(id) && !this.#workspaceSynced.has(id) && !scheduler.queued("cloud", `workspace/${id}`)) {
+            if (this.#linksWorkspace(id)) {
+              this.#workspaceAttempted.delete(id);
               scheduler.enqueue("cloud", `workspace/${id}`, Priority.background, this.#workspace(id));
             }
           } else if (this.hasUnverifiedAccounts() && (o === sub || o === null)) {
             this.#workspaceSynced.delete(id);
+            this.#workspaceAttempted.delete(id);
             this.#deferredWorkspaceSync.add(id);
           }
         }
@@ -1257,11 +1270,13 @@ export class CloudSync {
           for (const id of ids) {
             const o = this.#core.workspaces.owner(id);
             if (o === sub && !this.hasEarlierDeferred(sub)) {
-              if (this.#linksWorkspace(id) && !this.#feedbackSynced.has(id) && !scheduler.queued("cloud", `feedback/${id}`)) {
+              if (this.#linksWorkspace(id)) {
+                this.#feedbackAttempted.delete(id);
                 this.feedbackChanged(id);
               }
             } else if (this.hasUnverifiedAccounts() && (o === sub || o === null)) {
               this.#feedbackSynced.delete(id);
+              this.#feedbackAttempted.delete(id);
               this.#deferredFeedbackSync.add(id);
             }
           }
@@ -1292,9 +1307,11 @@ export class CloudSync {
         if (o === sub && !this.hasEarlierDeferred(sub)) {
           if (!isObject(this.#core.data.shared({ topic: "workspace", workspace: id }))) {
             if (this.#linksWorkspace(id)) {
+              this.#workspaceAttempted.delete(id);
               this.#core.scheduler.enqueue("cloud", `workspace/${id}`, Priority.background, this.#workspace(id));
             } else {
               this.#workspaceSynced.delete(id);
+              this.#workspaceAttempted.delete(id);
             }
           }
         } else if (this.hasUnverifiedAccounts() && (o === sub || o === null)) {
@@ -1455,8 +1472,10 @@ export class CloudSync {
     if (sub === null || this.hasEarlierDeferred(sub)) return;
     if (!this.#linksWorkspace(id)) {
       this.#workspaceSynced.delete(id);
+      this.#workspaceAttempted.delete(id);
       return;
     }
+    this.#workspaceAttempted.delete(id);
     core.scheduler.enqueue("cloud", `workspace/${id}`, Priority.shown, this.#workspace(id));
   }
 
@@ -1465,14 +1484,19 @@ export class CloudSync {
   syncLinkedWorkspaces(): void {
     const core = this.#core;
     const supportsFeedback = core.provider.supports("feedback");
+    // Clear failure guards when a workspace leaves the linked set so switching back into it retries cleanly.
+    for (const id of [...this.#workspaceAttempted]) if (!this.#linksWorkspace(id)) this.#workspaceAttempted.delete(id);
+    for (const id of [...this.#feedbackAttempted]) if (!this.#linksWorkspace(id)) this.#feedbackAttempted.delete(id);
+    const inView = core.attention?.attend.currentWorkspaces() ?? null;
     for (const [id, sub] of core.workspaces.owned()) {
-      if (this.#isConsole(sub) || !this.mes.has(sub) || this.hasEarlierDeferred(sub) || !this.#linksWorkspace(id)) continue;
+      if (this.#syncingAccount.has(sub) || this.#isConsole(sub) || !this.mes.has(sub) || this.hasEarlierDeferred(sub) || !this.#linksWorkspace(id)) continue;
       const pending = core.pendingAuthConfirm.get(id);
       const needsWsConfirm = pending !== undefined && !pending.confirmedKeys.has(topicKey({ topic: "workspace", workspace: id }));
-      if ((!this.#workspaceSynced.has(id) || needsWsConfirm) && !core.scheduler.queued("cloud", `workspace/${id}`)) {
-        core.scheduler.enqueue("cloud", `workspace/${id}`, Priority.shown, this.#workspace(id));
+      if ((!this.#workspaceSynced.has(id) || needsWsConfirm) && !this.#workspaceAttempted.has(id) && !core.scheduler.queued("cloud", `workspace/${id}`)) {
+        const priority = inView?.has(id) === true ? Priority.shown : Priority.background;
+        core.scheduler.enqueue("cloud", `workspace/${id}`, priority, this.#workspace(id));
       }
-      if (supportsFeedback && !this.#feedbackSynced.has(id) && !core.scheduler.queued("cloud", `feedback/${id}`)) {
+      if (supportsFeedback && !this.#feedbackSynced.has(id) && !this.#feedbackAttempted.has(id) && !core.scheduler.queued("cloud", `feedback/${id}`)) {
         core.scheduler.enqueue("cloud", `feedback/${id}`, Priority.background, this.#feedback(id));
       }
     }
@@ -1607,16 +1631,19 @@ export class CloudSync {
             const applied = this.#took(id, answer.success, gen.authGen, true);
             if (applied) {
               this.#workspaceSynced.add(id);
+              this.#workspaceAttempted.delete(id);
               if (this.#pendingMembershipsHint.delete(id)) core.membershipsHint?.(id);
             }
             ok = true;
           } else {
             const error = answer.failure;
             this.#workspaceSynced.delete(id);
+            this.#workspaceAttempted.add(id);
             // Gone (deleted, or the account left it): what is held of it goes.
             if (error.status === 404 || error.status === 403) {
               this.#pendingMembershipsHint.delete(id);
               this.#feedbackSynced.delete(id);
+              this.#feedbackAttempted.delete(id);
               core.data.dropWorkspace(id);
               this.errors.set(id, error);
             } else if (core.data.get(topic) === undefined) this.errors.set(id, error);
@@ -1641,6 +1668,7 @@ export class CloudSync {
     if (!this.#core.provider.supports("feedback")) return;
     if (!force && !this.#linksWorkspace(id)) {
       this.#feedbackSynced.delete(id);
+      this.#feedbackAttempted.delete(id);
       return;
     }
     const sub = this.#core.workspaces.owner(id);
@@ -1671,13 +1699,16 @@ export class CloudSync {
       if (core.store.readGen(wsTopic).authGen !== gen.authGen) return;
       if (answer._tag === "Success") {
         this.#feedbackSynced.add(id);
+        this.#feedbackAttempted.delete(id);
         core.data.put("feedback", id, isObject(answer.success) ? answer.success : { feedback: [] });
       } else if (answer.failure.status === 404 || answer.failure.status === 403) {
         this.#feedbackSynced.add(id);
+        this.#feedbackAttempted.delete(id);
         core.data.forgetRecord("feedback", id);
         core.data.forgetRecord("feedbackDismissed", id);
       } else {
         this.#feedbackSynced.delete(id);
+        this.#feedbackAttempted.add(id);
       }
     });
   }
@@ -1688,6 +1719,7 @@ export class CloudSync {
     const again = Effect.sleep(LIMITED_MS).pipe( // timer: a retry after a failure (429)
       Effect.andThen(Effect.sync(() => {
         this.#workspaceRetry.delete(id);
+        this.#workspaceAttempted.delete(id);
         if (core.workspaces.owner(id) !== null && this.#linksWorkspace(id)) {
           core.scheduler.enqueue("cloud", `workspace/${id}`, Priority.shown, this.#workspace(id));
         }
@@ -1900,7 +1932,9 @@ export class CloudSync {
       for (const [id, prev] of prevOwned) {
         if (owners.get(id) !== prev) {
           this.#workspaceSynced.delete(id);
+          this.#workspaceAttempted.delete(id);
           this.#feedbackSynced.delete(id);
+          this.#feedbackAttempted.delete(id);
         }
       }
       core.store.invalidate({ topic: "workspaces" });
@@ -1916,9 +1950,11 @@ export class CloudSync {
           this.#deferredWorkspaceSync.delete(id);
           // If `o`'s own `/v1/me` has not run yet, `#account(o)` will fetch `workspace/<id>` once its socket opens.
           if (this.mes.has(o) && this.#linksWorkspace(id)) {
+            this.#workspaceAttempted.delete(id);
             core.scheduler.enqueue("cloud", `workspace/${id}`, Priority.background, this.#workspace(id));
           } else {
             this.#workspaceSynced.delete(id);
+            this.#workspaceAttempted.delete(id);
           }
         } else if (!hasUnverified) {
           this.#deferredWorkspaceSync.delete(id);
@@ -1931,9 +1967,11 @@ export class CloudSync {
         if (o !== null && !this.hasEarlierDeferred(o)) {
           this.#deferredFeedbackSync.delete(id);
           if (this.mes.has(o) && core.provider.supports("feedback") && this.#linksWorkspace(id)) {
+            this.#feedbackAttempted.delete(id);
             core.scheduler.enqueue("cloud", `feedback/${id}`, Priority.background, this.#feedback(id));
           } else {
             this.#feedbackSynced.delete(id);
+            this.#feedbackAttempted.delete(id);
           }
         } else if (!hasUnverified) {
           this.#deferredFeedbackSync.delete(id);
@@ -2041,7 +2079,9 @@ export class CloudSync {
       }
     }
     for (const id of [...this.#workspaceSynced]) if (!workspaces.has(id)) this.#workspaceSynced.delete(id);
+    for (const id of [...this.#workspaceAttempted]) if (!workspaces.has(id)) this.#workspaceAttempted.delete(id);
     for (const id of [...this.#feedbackSynced]) if (!workspaces.has(id)) this.#feedbackSynced.delete(id);
+    for (const id of [...this.#feedbackAttempted]) if (!workspaces.has(id)) this.#feedbackAttempted.delete(id);
     // (a workspace's own, held as a station's are: its new chat's draft)
     core.data.retain((station) => {
       const at = station.indexOf("/");
@@ -2655,9 +2695,11 @@ export class CloudSync {
         // Never merge an event from a different account's socket (e.g. an admin socket's invitations/added delta)
         // into the owning account's view; enqueue a full authoritative reread under the owner instead.
         if (this.#linksWorkspace(event.id)) {
+          this.#workspaceAttempted.delete(event.id);
           core.scheduler.enqueue("cloud", `workspace/${event.id}`, Priority.shown, this.#workspace(event.id));
         } else {
           this.#workspaceSynced.delete(event.id);
+          this.#workspaceAttempted.delete(event.id);
         }
         return;
       }
@@ -2680,9 +2722,11 @@ export class CloudSync {
       } else if (!this.#changedIn(sub, event.id, event)) {
         if (event.rev === undefined || (Array.isArray(event.rev) && event.rev[0] === event.rev[1])) this.#pendingMembershipsHint.add(event.id);
         if (this.#linksWorkspace(event.id)) {
+          this.#workspaceAttempted.delete(event.id);
           core.scheduler.enqueue("cloud", `workspace/${event.id}`, Priority.shown, this.#workspace(event.id));
         } else {
           this.#workspaceSynced.delete(event.id);
+          this.#workspaceAttempted.delete(event.id);
         }
       }
     } else if (event.type === "station" && typeof event.workspace === "string" && typeof event.id === "string" && typeof event.online === "boolean") {
@@ -2692,9 +2736,11 @@ export class CloudSync {
       const id = event.id;
       if (core.pendingAuthConfirm.has(event.workspace)) {
         if (this.#linksWorkspace(event.workspace)) {
+          this.#workspaceAttempted.delete(event.workspace);
           core.scheduler.enqueue("cloud", `workspace/${event.workspace}`, Priority.shown, this.#workspace(event.workspace));
         } else {
           this.#workspaceSynced.delete(event.workspace);
+          this.#workspaceAttempted.delete(event.workspace);
         }
       } else {
         core.data.update({ topic: "workspace", workspace: event.workspace }, (w) => {

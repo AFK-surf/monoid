@@ -917,12 +917,24 @@ export class HubStationWire implements StationWire {
     };
   }
 
+  /// Returns the Hub hello workspace set containing `workspace`, or `null` when `workspacesForUrl` excludes it
+  /// (e.g. `prefs.otherWorkspaces` is `"off"` and `workspace` is not currently linked).
+  #hubWorkspacesFor(workspace: string, cfg: WorkspaceHubConfig): string[] | null {
+    const normalized = normalizeHubUrl(cfg.url);
+    if (normalized === null) return null;
+    if (this.#env.workspacesForUrl === undefined) return [workspace];
+    const scoped = this.#env.workspacesForUrl(normalized);
+    return scoped.includes(workspace) ? [...scoped] : null;
+  }
+
   /// Bootstrap readers can wait for the roster using the same Hub connection as station sync.
   hubOnline(station: StationAddr): Effect.Effect<boolean> {
     return Effect.suspend(() => {
       if (this.#onlineLink(station) !== undefined) return Effect.succeed(true);
       const cfg = this.#env.hubFor(station.workspace);
-      if (cfg === null || !this.hubConfigured(station.workspace)) return Effect.succeed(false);
+      if (cfg === null || !this.hubConfigured(station.workspace) || this.#hubWorkspacesFor(station.workspace, cfg) === null) {
+        return Effect.succeed(false);
+      }
       return Effect.andThen(this.#linkFor(station.workspace, cfg), (link) => link.probe()).pipe(
         Effect.timeoutOption(HUB_REQ_TIMEOUT_MS), // timer: bound initial Hub roster discovery before direct fallback
         Effect.map(() => this.#onlineLink(station) !== undefined),
@@ -941,7 +953,7 @@ export class HubStationWire implements StationWire {
   probeConnectors(workspace: string, current: () => boolean): Effect.Effect<void, CoreError> {
     return Effect.suspend(() => {
       const cfg = this.#env.hubFor(workspace);
-      if (cfg === null || this.#env.lockActive?.(workspace) === true || !current()) return Effect.void;
+      if (cfg === null || this.#env.lockActive?.(workspace) === true || !current() || this.#hubWorkspacesFor(workspace, cfg) === null) return Effect.void;
       return this.#linkFor(workspace, cfg).pipe(Effect.flatMap((link) => current() ? link.probe() : Effect.void));
     }).pipe(Effect.timeoutOrElse({
       duration: HUB_REQ_TIMEOUT_MS,
@@ -954,7 +966,7 @@ export class HubStationWire implements StationWire {
       const cfg = this.#env.hubFor(workspace);
       const maySend = () => this.#env.hubFor(workspace)?.url === cfg?.url &&
         this.#env.lockActive?.(workspace) !== true && (guard?.() ?? true);
-      if (cfg === null || !maySend()) {
+      if (cfg === null || !maySend() || this.#hubWorkspacesFor(workspace, cfg) === null) {
         return Effect.fail(new CoreError("unsupported", t("core-logic.hubConnect.unavailable")));
       }
       return this.#linkFor(workspace, cfg).pipe(
@@ -993,8 +1005,8 @@ export class HubStationWire implements StationWire {
     return Effect.gen(function* () {
       const normalized = normalizeHubUrl(cfg.url);
       if (normalized === null) return yield* Effect.fail(new CoreError("bad_hub_url", `invalid hub url: ${cfg.url}`));
-      const workspaces = [...(self.#env.workspacesForUrl?.(normalized) ?? [workspace])];
-      if (!workspaces.includes(workspace)) workspaces.push(workspace);
+      const workspaces = self.#hubWorkspacesFor(workspace, cfg);
+      if (workspaces === null) return yield* Effect.fail(new CoreError("hub_down", "workspace is not linked to Hub"));
       const pqKey = yield* self.#getPqKey();
       let token = cfg.token;
       if (token === undefined && self.#env.fetchHubToken !== undefined) {
@@ -1042,7 +1054,12 @@ export class HubStationWire implements StationWire {
     const self = this;
     return Effect.gen(function* () {
       const cfg = self.#env.hubFor(station.workspace);
-      if (cfg === null || self.#env.host.websocketDuplex === undefined || self.#env.lockActive?.(station.workspace) === true) {
+      if (
+        cfg === null ||
+        self.#env.host.websocketDuplex === undefined ||
+        self.#env.lockActive?.(station.workspace) === true ||
+        self.#hubWorkspacesFor(station.workspace, cfg) === null
+      ) {
         return yield* self.#inner.request(station, head, body, wrote, guard);
       }
       const fallback = cfg.fallback !== false;
