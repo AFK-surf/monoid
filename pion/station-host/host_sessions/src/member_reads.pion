@@ -141,10 +141,10 @@ fn answer_member_s1a_or_projected(
 // reader's `--serve` answers them for Node (reader_serve `route_read`, reader_data's readops) on the sessions actor's
 // own connection, in one read snapshot. None: not a read the reader serves.
 fn member_read(w : World, db : sql_db::Db, data : String, names : Map[String, String], ask : host_mesh::MemberAsk, path : String, query : String, cancel : Option[host_runtime::CancelToken] = None, etag_out : Option[Array[String]] = None) -> Option[host_http::Reply] {
-  // (a list read again as what changed of it, `POST /changed/<list>`: api/routes/changed.ts)
   let changed = ask.method == "POST" && path.starts_with("/changed/")
   if ask.method != "GET" && !changed { return None }
-  member_read_view(w, db, data, names, ask.viewer, ask.headers, path, query, changed=if changed { Some(ask.body) } else { None }, cancel=cancel, etag_out=etag_out)
+  if READ_INDEXES_MADE.load() == 0 { match read_indexes(db) { Err(e) => io_eprintln(w, "the store's read indexes are not made yet: " + e); Ok(_) => () } }
+  member_read_at(db, data, names, ask, path, query, clock_now_ms(w), cancel=cancel, etag_out=etag_out)
 }
 
 // What `GET path` reads for `viewer` (a write answered with what it changed, as Node's `read(r, ...)` does too), or
@@ -155,7 +155,7 @@ fn member_read_view(w : World, db : sql_db::Db, data : String, names : Map[Strin
   member_read_view_at(db, data, names, who, headers, path, query, clock_now_ms(w), changed=changed, cancel=cancel, etag_out=etag_out)
 }
 
-fn member_read_view_at(db : sql_db::Db, data : String, names : Map[String, String], who : host_mesh::Viewer, headers : String, path : String, query : String, now_ms : Int64, changed~ : Option[String] = None, cancel : Option[host_runtime::CancelToken] = None, etag_out : Option[Array[String]] = None) -> Option[host_http::Reply] {
+fn member_read_view_at(db : sql_db::Db, data : String, names : Map[String, String], who : host_mesh::Viewer, headers : String, path : String, query : String, now_ms : Int64, changed~ : Option[String] = None, cancel : Option[host_runtime::CancelToken] = None, bring_cancel : Option[host_runtime::CancelToken] = None, etag_out : Option[Array[String]] = None) -> Option[host_http::Reply] {
   let viewer = viewer_json(who)
   let heads = match base_codec::json_parse(headers) { Ok(h) => h; Err(_) => base_codec::json_obj([]) }
   let lang = match field(heads, "stillfail-lang") { "" => "en"; l => l }
@@ -169,7 +169,7 @@ fn member_read_view_at(db : sql_db::Db, data : String, names : Map[String, Strin
     _ => return None
   }
   let fields = match args { Obj(fs) => fs; _ => return None }
-  Some(answer_read_at(db, data, names, lang, op, fields, now_ms, cancel=cancel, etag_out=etag_out))
+  Some(answer_read_at_with_cancel(db, data, names, lang, op, fields, now_ms, cancel.unwrap_or(active_read_cancel()), bring_cancel=bring_cancel, etag_out=etag_out))
 }
 
 // One of the reader's reads answered on the sessions actor's connection, in one read snapshot (`member_read`'s, and a
