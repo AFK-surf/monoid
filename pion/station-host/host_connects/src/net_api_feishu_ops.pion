@@ -490,7 +490,12 @@ fn feishu_mark_card_closed(msg_id : String) -> Unit {
   let m = FEISHU_ASKED_CARDS.lock()
   match m.get(msg_id) {
     Some(c) => m.set(msg_id, FeishuAskedCard::{ text: c.text, thread_ts: c.thread_ts, answered: true })
-    None => m.set(msg_id, FeishuAskedCard::{ text: "", thread_ts: "", answered: true })
+    None => {
+      if m.length() >= 500 {
+        for k in m.keys() { let _ = m.remove(k); break }
+      }
+      m.set(msg_id, FeishuAskedCard::{ text: "", thread_ts: "", answered: true })
+    }
   }
   FEISHU_ASKED_CARDS.unlock()
 }
@@ -504,7 +509,14 @@ fn feishu_answered_card_json(question_text : String, who : String, said : String
   els.push(base_codec::json_obj([("tag", base_codec::json_str("markdown")), ("content", base_codec::json_str("<font color='grey'>" + note_txt + "</font>"))]))
   base_codec::json_obj([
     ("schema", base_codec::json_str("2.0")),
-    ("config", base_codec::json_obj([("wide_screen_mode", base_codec::json_bool(true))])),
+    ("config", base_codec::json_obj([
+      ("update_multi", base_codec::json_bool(true)),
+      ("enable_forward", base_codec::json_bool(true)),
+    ])),
+    ("header", base_codec::json_obj([
+      ("title", base_codec::json_obj([("tag", base_codec::json_str("plain_text")), ("content", base_codec::json_str("Sent"))])),
+      ("template", base_codec::json_str("green")),
+    ])),
     ("body", base_codec::json_obj([("elements", base_codec::json_arr(els))])),
   ])
 }
