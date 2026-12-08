@@ -69,6 +69,7 @@ pub enum Request {
   CommaRpc(host_connects::CommaInboundRpc)
   GroupRpc(host_connects::GroupInboundRpc)
   TarLockAcquired(Int64, Result[station_sys::FlockHandle, String])
+  CardPostsPrepared(Int64, Result[Unit, String])
   PostProgress(String, Bool)
   PublishOverview
   CatalogRepriced(String)
@@ -132,6 +133,8 @@ pub enum Request {
   Renewed(String,String)
   // A chat held for a hand-over: its warm runner ended, no turn starts (false: it is in one).
   Hold(String,Channel[Bool])
+  HoldAllOrWait(String,Channel[HoldOutcome])
+  PruneTurnWaiter(String,Int64)
   // A chat held because it arrived stopped (orthogonal to Hold/Release; idempotent).
   HoldStopped(String,Channel[Bool])
   // Release only the arrived-stopped hold (never clears an active Hold/maintenance lease).

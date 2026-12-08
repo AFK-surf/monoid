@@ -2594,4 +2594,8 @@ export function install(_inner: Inner): void {
   pairs.personalBegin = (inner, subs) => personalBegin(inner, subs);
   pairs.beginAdoptRoot = (inner, ws, expectedGenesis, oldGenesis, oldHash, approvers) => beginAdoptRoot(inner, ws, expectedGenesis, oldGenesis, oldHash, approvers);
   pairs.adoptingRoot = (inner, ws) => tryings.get(inner)?.adoptRoot?.ws === ws;
+  pairs.adoptingGenesis = (inner, ws) => {
+    const a = tryings.get(inner)?.adoptRoot;
+    return a?.ws === ws ? a.expectedGenesis : null;
+  };
 }

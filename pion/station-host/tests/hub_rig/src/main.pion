@@ -292,6 +292,9 @@ pub fn main(w : World) -> Int {
     ("wave8-vault-finish-handover", suite_wave8_vault_finish_handover),
     ("wave8-reclaim-rebuildable-orphans", suite_wave8_reclaim_rebuildable_orphans),
     ("wave8-repo-branch-cleanup", suite_wave8_repo_branch_cleanup),
+    ("hub-e2e-live", suite_hub_e2e_live),
+    ("hub-tools-cards-live", suite_hub_tools_cards_live),
+    ("hub-routes-gitpeek-live", suite_hub_routes_gitpeek_live),
   ]
   let shim_dir = setup_offline_shims(w)
   let mut matched = 0

@@ -680,3 +680,43 @@ test "分享图片: on a narrow screen the select-all button sits compactly besi
     panic("select-all button not aligned with title first line: title_mid=\{dmath::format_double_shortest(title_mid)} btn_mid=\{dmath::format_double_shortest(btn_mid)}")
   }
 }
+
+///|
+test "分享图片: message and attachment selection stays fixed while a picture is being taken" {
+  let calls : Array[Made] = []
+  let t = publish_viz_page(calls)
+  let view = publish_viz_drawn_up(t)
+  t.run_for(ui::move_most_ms)
+  let (bw, bh) = match view_rect(t, view) {
+    Some((_, _, w, h)) => (w, h)
+    Option::None => panic("HTML fixture is out of sight")
+  }
+  t.click(.Button, label="保存到相册")
+  t.run_for(sfpages::publish_viz_settle_ms + 100.0)
+  if t.shots().length() != 0 { panic("expected the export to be waiting for HTML") }
+  let message = t.get(.Checkbox, label="放进图片")
+  let attachment = t.get(.Button, label="移出图片")
+  let (mx, my, mw, mh) = message.rect
+  let (ax, ay, aw, ah) = attachment.rect
+  t.tap(ax + aw / 2.0, ay + ah / 2.0)
+  t.tap(mx + mw / 2.0, my + mh / 2.0)
+  if sfpages::publish_left_out("f0") || sfpages::publish_message_left_out(3.0) {
+    panic("selection changed while export was waiting")
+  }
+  if !message.disabled || !attachment.disabled {
+    panic("the selection controls should be disabled while exporting")
+  }
+  let png = publish_blank_png((bw * 2.0).to_int(), (bh * 2.0).to_int())
+  if !t.view_said("{\"still\":{\"view\":\{view}},\"b\":\"\{codec::hex(png)}\"}") {
+    panic("expected the waiting HTML snapshot to be accepted")
+  }
+  t.run_for(motion::presence_in_ms)
+  if t.shots().length() != 1 || !t.shots()[0].join("|").contains("这周的发布节奏") || !sfpages::publish_has_still("f0") {
+    panic("the exported picture should contain the selected message and the HTML snapshot")
+  }
+  t.click(.Button, label="移出图片")
+  t.click(.Checkbox, label="放进图片")
+  if !sfpages::publish_left_out("f0") || !sfpages::publish_message_left_out(3.0) {
+    panic("selection should be editable again after export")
+  }
+}

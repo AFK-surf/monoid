@@ -419,7 +419,7 @@ pub fn open_fixture_mode(mode : String) -> Unit {
   // lock-needs-app (a web page nobody can approve: its waiting page saying so),
   // lock-needs-app-security (its security page); lock-out-security (its person taken out: its security page)
   // lock-restart-security, lock-rebound-security, lock-replaced-security (its person's own lock: its security page)
-  if mode == "lock-security" || mode == "lock-upgrade" || mode == "lock-needs-app-security" || mode == "lock-out-security" || mode == "lock-restart-security" || mode == "lock-rebound-security" || mode == "lock-replaced-security" {
+  if mode == "lock-security" || mode == "lock-upgrade" || mode == "lock-needs-app-security" || mode == "lock-out-security" || mode == "lock-restart-security" || mode == "lock-rebound-security" || mode == "lock-replaced-security" || mode == "lock-root-reset-security" || mode == "lock-root-reset-code-security" || mode == "lock-root-reset-rebound-security" || mode == "lock-adopt-stale-security" {
     sfbase::open_setting(settings::fixture_page("settings-security"))
   }
   // the board with its first card's chat (整理发布清单) open beside it, at rest, its edge untouched (board-side:

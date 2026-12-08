@@ -53,7 +53,8 @@ fn send_files_inner(data : String, id : String, ws : String, keys : Array[String
     let index_path = jstr(g,"index")
     let index = match files.read(index_path)? { Some(t) => match base_codec::json_parse(t) { Ok(j) => j; Err(e) => return Err(e) }; None => return Err("no copy index") }
     // (before anything is sent: a linked worktree this station does not make again there, room there, files that fit a request)
-    match base_codec::json_get(g,"gits") { Some(Num(n,_)) if n > 0.0 => return Err(why_in(lang,"noGit",[("station",to_name),("n",n.to_int().to_string())])); _ => () }
+    let peer_git = base_codec::json_get(begun,"git") is Some(Bool(true))
+    match base_codec::json_get(g,"gits") { Some(Num(n,_)) if n > 0.0 && !peer_git => return Err(why_in(lang,"noGit",[("station",to_name),("n",n.to_int().to_string())])); _ => () }
     let sessions : Array[base_codec::Json] = match jget(index,"sessions") { Arr(xs) => xs; _ => [] }
     match jget(index,"agent") { Obj(_) => sessions.push(jget(index,"agent")); _ => () }
     let bytes = match base_codec::json_get(g,"bytes") { Some(Num(n,_)) => n; _ => 0.0 }
@@ -272,7 +273,7 @@ pub fn place_carried(w : World, data : String, id : String, carry : String, keys
         let room_list : Array[String] = []
         for k in rooms.keys() { match rooms.get(k) { Some(r) => room_list.push(r); None => () } }
         let tok = match stop { Some(t) => t; None => host_runtime::CancelToken::new() }
-        let _ = rebuild_gits(
+        let rebuilt = rebuild_gits(
           files,
           data,
           data + "/repos",
@@ -284,6 +285,8 @@ pub fn place_carried(w : World, data : String, id : String, carry : String, keys
           fn(m : MadeGit) -> Result[Unit, String] { record_made_git(data, id, m) },
         )
         if stop is None { host_runtime::cancel(tok) }
+        let (_, failed_gits) = rebuilt
+        if failed_gits > 0 { return Err("git worktree rebuild failed (" + failed_gits.to_string() + ")") }
       }
       _ => ()
     }

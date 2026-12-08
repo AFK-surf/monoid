@@ -104,6 +104,7 @@ pub fn handover_case(w : World, root : String, case : String) -> Result[Unit,Str
   if case == "w7b-handover-history" { return w7b_handover_history_case(w,root) }
   if case == "w7b-handover-conversation" { return w7b_handover_conversation_case(w,root) }
   if case == "w7b-handover-flush" { return w7b_handover_flush_case(w,root) }
+  if case == "w18-handover-told-back-flush" { return w18_handover_case(w,root) }
   if case == "w5-handover-parity" { return w5_handover_parity_case(w,a,b,root) }
   if case == "move-accounts-machines" {
     // (a plan asking after this machine's Claude Code and Codex logins at once: one reading of both, both mapped)
