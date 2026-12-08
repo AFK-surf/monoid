@@ -57,7 +57,7 @@ pub struct ReviewOutcome {
 
 /// Completed off-thread decision work returned to the sessions actor (`Request::Decisions`).
 pub enum DecisionsDone {
-  Refreshed(host_mesh::MemberAsk, ImmArray[(String, String)])
+  Refreshed(host_mesh::MemberAsk, ImmArray[(String, String, Int64, Int64)])
   ReviewQueued(host_mesh::MemberAsk, Result[Int, String])
   Reviewed(ImmArray[ReviewOutcome], Channel[Bool])
 }
@@ -716,25 +716,24 @@ fn run_review_tasks(w : World, stop : host_runtime::CancelToken, data : String, 
   out.to_imm()
 }
 
-fn run_refresh_decisions(w : World, stop : host_runtime::CancelToken, data : String, profiles_json : ImmArray[String]) -> ImmArray[(String, String)] {
-  let out : Array[(String, String)] = []
+fn run_refresh_decisions(w : World, stop : host_runtime::CancelToken, data : String, profiles_json : ImmArray[String], assets~ : String = "", share~ : Option[host_upkeep::ShareHandle] = None) -> ImmArray[(String, String, Int64, Int64)] {
+  let out : Array[(String, String, Int64, Int64)] = []
   for p_raw in profiles_json {
     if host_runtime::cancelled(stop) { break }
     let p = match base_codec::json_parse(p_raw) { Ok(j) => j; Err(_) => continue }
     let id = field(p, "id")
     if id == "" { continue }
-    let check = check_profile_full(w, stop, data, p, true)
+    let (ticket, started_at) = (begin_profile_check_ticket(id), clock_now_ms(w))
+    let check = check_profile_full(w, stop, data, p, true, share=share, assets=assets)
     let cap = discover_decision_capability(w, stop, data, p, check)
     let merged = match check {
       Obj(fs) => {
-        let next : Array[(String, base_codec::Json)] = []
-        for kv in fs { if kv.0 != "decision" { next.push(kv) } }
-        next.push(("decision", cap))
-        base_codec::json_obj(next)
+        base_codec::json_obj_set(fs, "decision", cap)
+        base_codec::json_obj(fs)
       }
       _ => base_codec::json_obj([("state", base_codec::json_str("ok")), ("decision", cap)])
     }
-    out.push((id, base_codec::json_stringify(merged)))
+    out.push((id, base_codec::json_stringify(merged), ticket, started_at))
   }
   out.to_imm()
 }
@@ -754,9 +753,9 @@ fn apply_decisions_done(w : World, db : sql_db::Db, data : String, done : Decisi
   match done {
     Refreshed(ask, results) => {
       for item in results {
-        let (pid, check_raw) = item
+        let (pid, check_raw, ticket, started_at) = item
         match base_codec::json_parse(check_raw) {
-          Ok(check_json) => keep_check(w, db, pid, check_json)
+          Ok(check_json) => keep_check(w, db, pid, check_json, ticket=ticket, started_at=started_at)
           Err(_) => ()
         }
       }
@@ -826,7 +825,7 @@ fn decisions_route(
   path : String,
   overview : () -> OverviewBuild,
   changed : () -> Unit,
-  pending : PendingOverviews,
+  pending : PendingOverviews, share~ : Option[host_upkeep::ShareHandle] = None,
 ) -> Option[Option[host_http::Reply]] {
   let words = member_words(w, owner.data, ask.headers)
   if ask.method == "PUT" && (path == "/automatic-decisions" || loose_path(path, ["automatic-decisions"])) {
@@ -907,7 +906,7 @@ fn decisions_route(
       Arr(ps) => { for p in ps { if field(p, "id") != "" && !(prop(p, "enabled") is Bool(false)) { enabled_profiles.push(base_codec::json_stringify(p)) } } }
       _ => ()
     }
-    return submit_ops(pool, OpsJob::{ ask: ask, data: owner.data, names: Map::new(), stop: owner.stop, work: RefreshDecisions(enabled_profiles.to_imm(), owner.box) })
+    return submit_ops(pool, OpsJob::{ ask: ask, data: owner.data, names: Map::new(), stop: owner.stop, work: RefreshDecisions(enabled_profiles.to_imm(), owner.box, share) })
   }
   None
 }

@@ -121,7 +121,7 @@ fn ProfileJob::told(self : ProfileJob, done : ProfileDone) -> Unit {
 
 fn ProfileJob::refused(self : ProfileJob, status : Int, words : String) -> Unit { self.told(Refused(self.ask,status,words)) }
 
-fn ProfileJob::run(self : ProfileJob, w : World) -> Unit {
+fn ProfileJob::run(self : ProfileJob, w : World, assets~ : String = "") -> Unit {
   match self.work {
     OpenLoginPage(connects,ask,failed,nothing) => match connects.open_login_page(ask) {
       Ok(screen) => self.told(LoginPageOpened(self.ask,ask.id,ask.generation,screen,nothing))
@@ -152,7 +152,7 @@ fn ProfileJob::run(self : ProfileJob, w : World) -> Unit {
       } else {
         match base_codec::json_parse(profile_json) { Ok(j) => j; Err(_) => base_codec::json_obj([]) }
       }
-      let (check,quota0) = check_profile_with_quota(w,self.stop,self.data,prof,recheck)
+      let (check,quota0) = check_profile_with_quota(w,self.stop,self.data,prof,recheck,share=self.share,assets=assets)
       let rt = field(prof,"runtime")
       let is_quota_rt = rt == "claude" || rt == "codex" || rt == "agy" || rt == "cursor" || rt == "grok"
       let is_sub = field(prop(prof, "access"), "kind") == "subscription"

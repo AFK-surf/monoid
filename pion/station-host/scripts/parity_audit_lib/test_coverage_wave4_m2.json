@@ -239,28 +239,23 @@
       "ts_file": "station/test/codex.test.ts",
       "status": "partial",
       "pion_tests": [
-        {
-          "file": "pion/station/packages/parse_codex/src/codex_test.pion",
-          "test": "parse_codex: each notification's events and live steps, as the TypeScript station said them"
-        },
-        {
-          "file": "pion/station/packages/parse_codex/src/codex_test.pion",
-          "test": "parse_codex: each failure's reason, as the TypeScript station said it"
-        },
-        {
-          "file": "pion/station/packages/parse_codex/src/codex_test.pion",
-          "test": "parse_codex: lone surrogate round-trip preserves distinct \\\\ud800 and \\\\ud801"
-        },
-        {
-          "file": "pion/station-host/host_sessions/src/claude_codex_batch4_live_parity_test.pion",
-          "test": "parity(codex): build_codex_launch MCP/plugin/resume config and live app-server notification lifecycle"
-        }
+        {"file": "pion/station/packages/parse_codex/src/codex_test.pion", "test": "parse_codex: each notification's events and live steps, as the TypeScript station said them"},
+        {"file": "pion/station/packages/parse_codex/src/codex_test.pion", "test": "parse_codex: each failure's reason, as the TypeScript station said it"},
+        {"file": "pion/station/packages/parse_codex/src/codex_test.pion", "test": "parse_codex: lone surrogate round-trip preserves distinct \\\\ud800 and \\\\ud801"},
+        {"file": "pion/station-host/host_sessions/src/claude_codex_batch4_live_parity_test.pion", "test": "parity(codex): build_codex_launch MCP/plugin/resume config and live app-server notification lifecycle"},
+        {"file": "pion/station-host/host_sessions/src/codex_adapter_parity_test.pion", "test": "parity(codex): live codex_actor_io full lifecycle, rollout learning, steer, warm reuse, options change, compact, unsolicited -32601, and renew"},
+        {"file": "pion/station-host/host_sessions/src/codex_adapter_parity_test.pion", "test": "parity(codex): production steer capability, steer confirmation timings (accepted, rejected, completed race), spawn-failure cleanup, and text-only MCP refusal"},
+        {"file": "pion/station-host/host_sessions/src/codex_adapter_parity_test.pion", "test": "parity(codex): live codex_actor_io 2-strike bare Bad Request recovery, turn/interrupt cancel, init failure, and EOF teardown"},
+        {"file": "pion/station-host/host_sessions/src/codex_adapter_parity_test.pion", "test": "parity(codex): build_codex_launch text-only isolation, context window cap, env precedence, and runner adoption identity"}
       ],
-      "bugs_fixed": [],
+      "bugs_fixed": [
+        "host_sessions/src/{codex,turns}.pion: enabled Codex in is_steerable_runtime, extracted codex_actor_with_spawn with outer spawn-failure cleanup, and confirmed turn/steer Written only on RPC success.",
+        "host_sessions/src/{infer_run,runner_identity}.pion: added host-level + thread-level mcpServerStatus/list pagination (including empty-string nextCursor), plugin/codex_apps filtering, retry-disable, and Codex identity_vars."
+      ],
       "missing_assertions": [
-        "station/test/codex.test.ts: full 1464-line World-threaded codex_actor app-server subprocess lifecycle, transcript path learning, and runner adoption"
+        "station/test/codex.test.ts:891-1350: multi-station stillfail-runner handover and adoption for Codex app-server (warm_agents.pion does not host Codex under stillfail-runner yet)"
       ],
-      "notes": "Notification parsing, failure classification, UTF-16 lone surrogate parity, build_codex_launch CODEX_HOME/app-server args, and live subprocess turn/started -> item/agentMessage/delta -> turn/completed lifecycle covered; full World-threaded codex_actor driver suite remains partial."
+      "notes": "Notification parsing, failure classification, UTF-16 lone surrogates, build_codex_launch text-only/context/env/runner-identity checks, text-only mcpServerStatus/list refusal, production steer + RPC-confirmed Written timings, spawn-failure cleanup, and full live subprocess codex_actor_io lifecycle verified; multi-station stillfail-runner handover/adoption for Codex remains partial."
     },
     {
       "ts_file": "station/test/colab-mesh-dispatch.test.ts",
@@ -614,26 +609,19 @@
       "ts_file": "station/test/copilot.test.ts",
       "status": "partial",
       "pion_tests": [
-        {
-          "file": "pion/station-host/host_main/src/copilot_door_test.pion",
-          "test": "copilot_door: strict session auth checks runtime, archived, profile, bound workspace and borrowed config"
-        },
-        {
-          "file": "pion/station-host/host_sessions/src/runtime_drivers_live_parity_test.pion",
-          "test": "parity(cursor+copilot): live subprocess cursor_bridge_exchange handles Cursor and Copilot turns, rules folder, compaction, and errors"
-        },
-        {
-          "file": "pion/station-host/host_sessions/src/drivers_batch2_live_parity_test.pion",
-          "test": "parity(copilot): credential isolation, tool restrictions, and live cursor_bridge_exchange steer/cancel/resume"
-        }
+        {"file": "pion/station-host/host_main/src/copilot_door_test.pion", "test": "copilot_door: strict session auth checks runtime, archived, profile, bound workspace and borrowed config"},
+        {"file": "pion/station-host/host_sessions/src/runtime_drivers_live_parity_test.pion", "test": "parity(cursor+copilot): live subprocess cursor_bridge_exchange handles Cursor and Copilot turns, rules folder, compaction, and errors"},
+        {"file": "pion/station-host/host_sessions/src/drivers_batch2_live_parity_test.pion", "test": "parity(copilot): credential isolation, tool restrictions, and live cursor_bridge_exchange steer/cancel/resume"},
+        {"file": "pion/station-host/host_sessions/src/copilot_adapter_parity_test.pion", "test": "parity(copilot): check_copilot_profile_with and copilot_models_with cover local SDK, borrowed /meta 401 renewal, /models fallback, empty/403 login state, and exclusive temp homes"}
       ],
       "bugs_fixed": [
-        "host_sessions/src/cursor.pion & agent_io.pion: extracted private cursor_bridge_exchange(AgentIo) with prompt validation before spawn and non-starving stderr/stdout child_io polling."
+        "host_sessions/src/cursor.pion & agent_io.pion: extracted private cursor_bridge_exchange(AgentIo) with prompt validation before spawn and non-starving stderr/stdout child_io polling.",
+        "station_drivers/src/{bridge,types,drivers}.pion, host_runtime/src/child.pion, host_sessions/src/{copilot,profile_check,profile_jobs,profiles_member,decisions_member,member_ops,pool,actor}.pion, host_main/src/{admin_parts,admin_async}.pion: promoted copilot_chat_models, fixed HTTP body/etag unpacking, wired assets/share/keep_profile_check_at with monotonic stale-check guard across subscription+env profile-check/decisions/admin_parts routes, unified Windows case-insensitive copilot_clean_env across discovery+session launch, and added with_child_status to kill process trees before reaping."
       ],
       "missing_assertions": [
-        "station/test/copilot.test.ts:201-249: external @microsoft/copilot-sdk bridge live /meta 401 token renewal and /models fallback"
+        "station/test/copilot.test.ts:523-553: live @microsoft/copilot-sdk Node package discovery and full HTTP server route E2E (POST /profiles/:id/check, POST /automatic-decisions/refresh, POST /parts/route/profiles/:id/check) are not yet exercised end-to-end in a blackbox HTTP test."
       ],
-      "notes": "Borrowed door auth (copilot_door_test.pion), copilot_prepare_launch, build_copilot_launch borrowed credential isolation & resume setup, and live subprocess cursor_bridge_exchange compact/Notice/steer/cancel/resume covered; external @microsoft/copilot-sdk bridge /meta 401 renewal remains partial."
+      "notes": "Borrowed door auth, copilot_prepare_launch, build_copilot_launch (local & borrowed) Windows case-insensitive env scrubbing, live cursor_bridge_exchange steer/cancel/resume/compact, real World-bearing check_profile_full (env access kind) + copilot_run_bridge_proc process-group grandchild cleanup (normal/cancel/timeout) in host_connects/tests/src/copilot_check_e2e.pion, and unified keep_profile_check_at stale-check/prior-model persistence verified; live @microsoft/copilot-sdk & full HTTP server route E2E remain partial."
     },
     {
       "ts_file": "station/test/cpu-profile.test.ts",

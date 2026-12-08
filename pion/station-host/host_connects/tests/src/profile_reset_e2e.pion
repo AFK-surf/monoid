@@ -225,5 +225,6 @@ fn test_check_profile_full_recheck_e2e(w : World, base : String) -> Result[Unit,
 pub fn run_profile_reset(w : World, base : String) -> Result[Unit, String] {
   test_codex_reset_launch(w, base)?
   test_claude_renewal(w, base)?
-  test_check_profile_full_recheck_e2e(w, base)
+  test_check_profile_full_recheck_e2e(w, base)?
+  run_copilot_check_e2e(w, base)
 }

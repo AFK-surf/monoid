@@ -56,8 +56,8 @@ fn TokenQuotas::ticket(self : TokenQuotas) -> Int64 { self.tickets = self.ticket
 // A check of profile `id` begun: its ticket, the latest, and the one it went in place of (to put back when the pool
 // does not take it, so the check taken before still counts).
 fn TokenQuotas::begin_check(self : TokenQuotas, id : String) -> (Int64,Option[Int64]) {
-  let before = self.checks.get(id)
-  let t = self.ticket()
+  let (before, t) = (self.checks.get(id), self.ticket())
+  let _ = begin_profile_check_ticket(id)
   self.checks.set(id,t)
   (t,before)
 }
@@ -256,15 +256,15 @@ fn same_check_ignoring_at(before : Option[base_codec::Json], next : base_codec::
   }
 }
 
-fn keep_check(w : World, db : sql_db::Db, id : String, check : base_codec::Json) -> Unit {
+fn keep_check(w : World, db : sql_db::Db, id : String, check : base_codec::Json, ticket~ : Int64 = 0L, started_at~ : Int64 = 0L) -> Unit {
   account_summary_due()
-  let _ = db.run("INSERT INTO profile_status(profile,check_json,checked_at) VALUES(?1,?2,?3) ON CONFLICT(profile) DO UPDATE SET check_json=excluded.check_json,checked_at=excluded.checked_at",[base_codec::json_str(id),base_codec::json_str(base_codec::json_stringify(check)),sql_db::int64_to_json(clock_now_ms(w))])
+  let _ = keep_profile_check_at(db, id, check, clock_now_ms(w), ticket=ticket, started_at=started_at)
 }
 
 // A check kept as it answers (`Checked`), with the allowance it read on its way (`quota_text`, "" for none): a signed-out
 // or blocked agy login's, kept at once as `Accounts.check` keeps it, never a borrowed profile's (its host's is kept).
 fn keep_checked_at(db : sql_db::Db, id : String, check : base_codec::Json, quota_text : String, borrowed : Bool, now_ms : Int64) -> Unit {
-  let _ = db.run("INSERT INTO profile_status(profile,check_json,checked_at) VALUES(?1,?2,?3) ON CONFLICT(profile) DO UPDATE SET check_json=excluded.check_json,checked_at=excluded.checked_at",[base_codec::json_str(id),base_codec::json_str(base_codec::json_stringify(check)),sql_db::int64_to_json(now_ms)])
+  let _ = keep_profile_check_at(db, id, check, now_ms)
   if quota_text == "" || borrowed { return }
   match base_codec::json_parse(quota_text) {
     Ok(Obj(fs)) => {
@@ -858,7 +858,7 @@ fn ProfileDoor::done(self : ProfileDoor, w : World, db : sql_db::Db, owner : Tur
         return false
       }
       let (prev_check,prev_quota) = status_of(db,id)
-      let raw_check = match base_codec::json_parse(text) { Ok(j) => j; Err(_) => base_codec::json_null() }
+      let raw_check = preserve_prior_models(prev_check, match base_codec::json_parse(text) { Ok(j) => j; Err(_) => base_codec::json_null() })
       let prof_opt = config_profile(w,self.data,id)
       let borrowed = match prof_opt { Some(p) => is_borrowed(p); None => false }
       let cloud_opt = match disk_json(w,self.data + "/mesh/cloud.json") { Ok(c) => Some(c); Err(_) => None }

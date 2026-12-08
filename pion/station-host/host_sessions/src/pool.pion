@@ -383,13 +383,14 @@ struct WaitPool {
   stop_tok : host_runtime::CancelToken
   threads : Int
   most : Int
+  assets : String
   upload_parts : UploadPartsBook
   poster_flight : PosterFlight
   put_fwd : PeerPutForwardPool
 }
 
 // `threads` taking at most `most` calls at once (those past `threads` wait for one of them).
-fn WaitPool::new(threads : Int, most : Int) -> WaitPool { WaitPool::{queue:Channel::new(most),held:AtomicInt::new(0),stopped:AtomicInt::new(0),empty_inflight:AtomicInt::new(0),empty_finished:AtomicInt::new(0),stop_tok:host_runtime::CancelToken::new(),threads:threads,most:most,upload_parts:UploadPartsBook::new(),poster_flight:PosterFlight::new(),put_fwd:PeerPutForwardPool::new()} }
+fn WaitPool::new(threads : Int, most : Int, assets~ : String = "") -> WaitPool { WaitPool::{queue:Channel::new(most),held:AtomicInt::new(0),stopped:AtomicInt::new(0),empty_inflight:AtomicInt::new(0),empty_finished:AtomicInt::new(0),stop_tok:host_runtime::CancelToken::new(),threads:threads,most:most,assets:assets,upload_parts:UploadPartsBook::new(),poster_flight:PosterFlight::new(),put_fwd:PeerPutForwardPool::new()} }
 
 fn WaitPool::take_empty_finished(self : WaitPool) -> Bool {
   if self.empty_finished.load() == 0 { return false }
@@ -418,6 +419,7 @@ fn WaitPool::start(self : WaitPool, w : World, s : Scope, grants : Option[VaultR
     let stopped = self.stopped
     let stop_tok = self.stop_tok
     let put_fwd = self.put_fwd
+    let assets_dir = self.assets
     let dev_clone = match devices { Some(d) => Some(d.clone()); None => None }
     spawn(s,fn() -> Unit {
       let dev_worker = move dev_clone
@@ -452,7 +454,7 @@ fn WaitPool::start(self : WaitPool, w : World, s : Scope, grants : Option[VaultR
           Some(UploadAsked(job)) => job.run()
           Some(UploadPartAsked(job)) => job.run()
           Some(SlackPress(job)) => job.run(w)
-          Some(Profile(job)) => job.run(w)
+          Some(Profile(job)) => job.run(w, assets=assets_dir)
           Some(Password(job)) => job.run(w)
           Some(PasswordAsked(job)) => job.run(w)
           Some(SettingsAsked(job)) => job.run()
@@ -484,7 +486,7 @@ fn WaitPool::start(self : WaitPool, w : World, s : Scope, grants : Option[VaultR
           Some(PeerRename(job)) => job.run(w)
           Some(ProjectManage(job)) => job.run(w)
           Some(LoginCallback(job)) => job.run(w)
-          Some(OpsAsked(job)) => job.run(w)
+          Some(OpsAsked(job)) => job.run(w, assets=assets_dir)
           Some(OpsSweep(job)) => job.run(w)
           Some(MemberSearch(job)) => job.run(w)
           Some(MemberSaidRead(job)) => job.run(w)

@@ -616,6 +616,14 @@
         {
           "file": "pion/station-host/host_sessions/src/claude_codex_batch4_live_parity_test.pion",
           "test": "parity(claude): live stream_turn_with real OAuth refresh success, two-step abort interrupt, mid-turn steer, warm follow, and claudeArtifacts:false"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/claude_adapter_parity_test.pion",
+          "test": "parity(claude): Portato servedAt profile routes default model and server URL through launch and live subprocess, plus tmpDir and textOnly"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/claude_adapter_parity_test.pion",
+          "test": "parity(claude): setup-token subscription renews in place on the same session process when a newer token is pasted and fails auth when unchanged"
         }
       ],
       "bugs_fixed": [
@@ -623,9 +631,9 @@
         "host_sessions/src/{launch,runner}.pion: extracted setup_token_at/setup_access_at over station_sys::read_file_strict so stream_turn_with exercises real .credentials.json OAuth token refresh without requiring World."
       ],
       "missing_assertions": [
-        "station/test/claude.test.ts:750-803: Portato model server process manager routing (Pion station-host does not yet implement the model-server process manager)"
+        "station/test/claude.test.ts:206-222: Portato model-server process manager startup and dynamic servedAt injection (station_drivers/profile_models.pion still rejects unaddressed served profiles)"
       ],
-      "notes": "Core launch instructions, UUID fallback, cleared terminal context, parse_claude, live subprocess stream_turn_with (init, status, rate_limit_event hash, OAuth redaction, compact_boundary, real OAuth refresh success & refusal, two-step interrupt abort, mid-turn inbox steer, warm follow, stderr rate_limit_error, is_error), and claudeArtifacts:false verified; Portato model server process manager remains partial."
+      "notes": "Launch instructions, UUID fallback, cleared terminal context, Portato servedAt launch/env routing, tmpDir and textOnly isolation, same-PID setup-token in-place renewal and unchanged refusal, live subprocess stream_turn_with (init, status, rate_limit_event hash, OAuth redaction, compact_boundary, OAuth refresh, two-step interrupt abort, mid-turn inbox steer, warm follow, stderr rate_limit_error, is_error), and claudeArtifacts:false verified; Portato process manager startup remains partial."
     },
     {
       "ts_file": "station/test/cli-lock-code.test.ts",
