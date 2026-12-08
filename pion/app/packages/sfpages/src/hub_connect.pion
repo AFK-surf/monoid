@@ -105,7 +105,7 @@ fn hub_connect_node(b : view::View, core : settings::Core, here : () -> settings
     if settings::flag(item(), "autoStation") { sf::t("web-pages.connect.startsOnAuto") }
     else {
       let names = collections::arr_map(settings::strings(item(), "allowlist"), fn(s) { cd_station_name(core, here(), s) })
-      settings::join(names, ", ")
+      settings::join(names, sf::t("core-views.list_separator"))
     }
   }
   b.show(fn() { cd_trouble(cv()) != "" }, fn(v) {

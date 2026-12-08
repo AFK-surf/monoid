@@ -273,6 +273,8 @@ let fx_google_profiles : signals::Ref[Bool] = signals::ref_new(false)
 
 // origin: fixture.mbt:612:1:44:56
 let fx_key_priority_profiles : signals::Ref[Bool] = signals::ref_new(false)
+// (settings-profiles-pool: what the account pool does with each, its keys each of another runtime)
+let fx_pool_roles : signals::Ref[Bool] = signals::ref_new(false)
 
 // origin: fixture.mbt:615:1:41:53
 let fx_key_order : signals::Ref[Array[String]] = signals::ref_new(["ds", "vertex", "or"])

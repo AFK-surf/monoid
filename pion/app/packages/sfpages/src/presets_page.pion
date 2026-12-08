@@ -62,18 +62,29 @@ pub fn presets_page_node(v : view::View, src : sfbase::Source, core : settings::
                 let cur = pv()
                 let id = settings::text(cur, "id")
                 let at = presets_page_station(stations(), settings::text(cur, "station"))
-                let items : Array[Option[sf::MenuItem]] = [Some(sf::menu_item_of(sf::t("common.edit"), fn() { open(id, settings::text(cur, "station")) })), if at != "" {
-                  Some(sf::menu_item_of(sf::t("common.delete"), fn() { preset_delete_ask(src, at, id, settings::text(cur, "name")) }, danger=true))
-                } else {
-                  None
-                }]
-                sf::menu(items, from=sf::at_point(m.wx, m.wy))
+                // (with no station up there is nowhere to edit or delete it: no menu, as no chevron)
+                if at != "" {
+                  let items : Array[Option[sf::MenuItem]] = [
+                    Some(sf::menu_item_of(sf::t("common.edit"), fn() { open(id, settings::text(cur, "station")) })),
+                    Some(sf::menu_item_of(sf::t("common.delete"), fn() { preset_delete_ask(src, at, id, settings::text(cur, "name")) }, danger=true)),
+                  ]
+                  sf::menu(items, from=sf::at_point(m.wx, m.wy))
+                }
               })
               |> ignore
-              sf::row_box_node(row, fn() { settings::text(pv(), "name") }, press=fn() { open(settings::text(pv(), "id"), settings::text(pv(), "station")) }, fn(r) {
-                r.title(cut=true)
-                r.note(fn() { settings::text(pv(), "summary") }, cut=true)
-                r.chevron()
+              row.pick(can_make, fn(rp, can) {
+                if can {
+                  sf::row_box_node(rp, fn() { settings::text(pv(), "name") }, press=fn() { open(settings::text(pv(), "id"), settings::text(pv(), "station")) }, fn(r) {
+                    r.title(cut=true)
+                    r.note(fn() { settings::text(pv(), "summary") }, cut=true)
+                    r.chevron()
+                  }, loc="src/sfpages/presets_page.pion@stillfail")
+                } else {
+                  sf::row_box_node(rp, fn() { settings::text(pv(), "name") }, fn(r) {
+                    r.title(cut=true)
+                    r.note(fn() { settings::text(pv(), "summary") }, cut=true)
+                  }, loc="src/sfpages/presets_page.pion@stillfail")
+                }
               }, loc="src/sfpages/presets_page.pion@stillfail")
             }, loc="src/sfpages/presets_page.pion@stillfail")
           }, loc="src/sfpages/presets_page.pion@stillfail")

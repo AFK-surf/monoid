@@ -534,6 +534,7 @@ fn fixture_reset() -> Unit {
   fx_new_login_done.v = false
   fx_google_profiles.v = false
   fx_key_priority_profiles.v = false
+  fx_pool_roles.v = false
   fx_key_order.v = ["ds", "vertex", "or"]
   fx_google_direct.v = false
   fx_google_fast_reset.v = false
@@ -1172,6 +1173,13 @@ pub fn fixture_page(mode : String) -> String {
     }
     "settings-profiles-google" | "settings-profile-google" => fx_google_profiles.v = true
     "settings-profiles-keys" => fx_key_priority_profiles.v = true
+    // (the Claude subscription's five accounts, one past 80% of its five hours, two used up; DeepSeek's, Vertex's and
+    // OpenRouter's keys, only OpenRouter's running Claude Code: the one the pool keeps behind the subscriptions)
+    "settings-profiles-pool" => {
+      fx.several = true
+      fx_key_priority_profiles.v = true
+      fx_pool_roles.v = true
+    }
     "settings-profile-google-direct" => {
       fx_google_profiles.v = true
       fx_google_direct.v = true
@@ -1585,7 +1593,7 @@ pub fn fixture_page(mode : String) -> String {
     // (its prices of the same workspace's: usage_real's)
     // (its prices of the same workspace's: usage_real's)
     "settings-usage-real-prices" => "prices"
-    "settings-profiles-pick" | "settings-profiles-monthly" | "settings-profiles-fable" | "settings-profiles-own3" | "settings-profiles-week-fable" | "settings-profiles-several" | "settings-profiles-offer" | "settings-profiles-google" | "settings-profiles-colab" | "settings-profiles-long-name" | "settings-profiles-many" | "settings-profiles-keys" => "profiles"
+    "settings-profiles-pick" | "settings-profiles-monthly" | "settings-profiles-fable" | "settings-profiles-own3" | "settings-profiles-week-fable" | "settings-profiles-several" | "settings-profiles-offer" | "settings-profiles-google" | "settings-profiles-colab" | "settings-profiles-long-name" | "settings-profiles-many" | "settings-profiles-keys" | "settings-profiles-pool" => "profiles"
     "settings-profiles-sum-a" | "settings-profiles-overview" => "profiles-overview"
     "settings-profiles-manage" => "profiles-manage"
     "settings-connect" | "settings-connect-borrow" => "connect:ws1/st1#k1"
@@ -1717,8 +1725,10 @@ fn fx_profiles() -> Array[codec::Json] {
     let keys : Array[codec::Json] = []
     for idx, kid in fx_key_order.v {
       match key_defs.get(kid) {
-        Some((label, prov, mark, uses)) =>
-        keys.push(fx_profile(kid, label, "api-provider", "green", "可用", "key", "API Key", [("access", obj([("kind", str("api-provider")), ("key", str("sk-•••" + kid)), ("provider", str(prov)), ("login", codec::Json::False)])), ("providerName", str(label)), ("providerMark", str(mark)), ("usesText", str(uses)), ("kindText", str(label)), ("priority", codec::Json::Number(idx.to_double(), Option::None)), ("quota", obj([("state", str("unsupported")), ("windows", codec::Json::Array([])), ("checkedAt", codec::Json::Number(0.0, Option::None))])), ("usedBy", codec::Json::Array([]))]))
+        Some((label, prov, mark, uses)) => {
+          let rt = if !fx_pool_roles.v { "claude" } else if kid == "ds" { "dsh" } else if kid == "vertex" { "agy" } else { "claude" }
+          keys.push(fx_profile(kid, label, "api-provider", "green", "可用", "key", "API Key", [("runtime", str(rt)), ("runtimes", codec::Json::Array([str(rt)])), ("access", obj([("kind", str("api-provider")), ("key", str("sk-•••" + kid)), ("provider", str(prov)), ("login", codec::Json::False)])), ("providerName", str(label)), ("providerMark", str(mark)), ("usesText", str(uses)), ("kindText", str(label)), ("priority", codec::Json::Number(idx.to_double(), Option::None)), ("quota", obj([("state", str("unsupported")), ("windows", codec::Json::Array([])), ("checkedAt", codec::Json::Number(0.0, Option::None))])), ("usedBy", codec::Json::Array([]))]))
+        }
         Option::None => ()
       }
     }
@@ -1887,6 +1897,9 @@ fn fx_offer_quota() -> codec::Json {
 fn fx_several(profiles : Array[codec::Json]) -> Unit {
   let accounts : Array[Array[(String, Int)]] = [[("5H", 26), ("W", 17), ("Fable", 52)], [("5H", 0), ("W", 13), ("Fable", 74)], [("W", 0), ("Fable", 100)], [("W", 48), ("Fable", 26)], [("5H", 0), ("W", 5), ("Fable", 70)]]
   guard profiles[0] is codec::Json::Object(cc) else { return }
+  if fx_pool_roles.v {
+    accounts[3] = [("5H", 15), ("W", 48), ("Fable", 26)]
+  }
   for i, windows in accounts {
     let p = cc.copy()
     if i > 0 {
@@ -4939,7 +4952,7 @@ pub fn fixture_retire_preview() -> codec::Json {
     codec::Json::Array(collections::arr_mapi(names, fn(i, n) { obj([("id", str("t" + i.to_string())), ("name", str(n))]) }))
   }
   let accounts = [
-    "evan@example.com", "lin@example.com", "studio-ci@cue.surf", "Kimi Code key", "OpenRouter (team)", "jev-decisions",
+    "evan@example.com", "lin@example.com", "studio-ci@example.com", "Kimi Code key", "OpenRouter (team)", "jev-decisions",
     "zhou.design@example.com", "Anthropic API · nightly", "Cursor (Lin)",
   ]
   obj([("home", (if fx.retire_home { codec::Json::True } else { codec::Json::False })), ("chats", codec::Json::Number(594.0, Option::None)), ("archived", codec::Json::Number(525.0, Option::None)), ("connects", things(["发布助手 · Slack", "飞书助手", "Comma 助手", "值班机器人 · Slack", "Release notes · Slack"])), ("accounts", if fx.retire_home { things(accounts) } else { codec::Json::Array([]) }), ("accountsStay", if fx.retire_home { codec::Json::Array([]) } else { things(accounts) }), ("jobs", codec::Json::Array(collections::arr_map(["pnpm dev", "station tests", "preview :5173", "storybook", "ollama serve", "nightly build"], fn(n) {

@@ -92,11 +92,13 @@ pub fn plugins_node(v : view::View, core : settings::Core, here : () -> settings
     }
   }, fn() {
     // (a browser's: the workspace's own alone, Bitwarden's CLI being a machine's)
-    if ui::platform() == 4 && on() { ["ws-group"] } else if on() { ["builtin", "ws-group"] } else { ["bitwarden"] }
+    // (and with workspace plugins off, a browser has none: said where they are turned on)
+    if ui::platform() == 4 { if on() { ["ws-group"] } else { ["web-off"] } } else if on() { ["builtin", "ws-group"] } else { ["bitwarden"] }
   }, fn(b, key) {
     match key {
       // (the built-in ones alone, the switch off)
       "bitwarden" => sf::group_node(b, bitwarden_row, loc="src/sfpages/plugins.pion@stillfail")
+      "web-off" => sf::page_note_node(b, fn() { sf::t("web-pages.plugins.webOff") }, loc="src/sfpages/plugins.pion@stillfail")
       "builtin" =>
       sf::section_node(b, fn() { sf::t("web-pages.plugins.section.builtin") }, fn(s) { sf::group_node(s, bitwarden_row, loc="src/sfpages/plugins.pion@stillfail") }, loc="src/sfpages/plugins.pion@stillfail")
       _ => workspace_plugins_block_node(b, core, here, theirs, key)
@@ -276,21 +278,10 @@ fn bw_connect_card_node(b : view::View, core : settings::Core, ws : () -> String
     k.show(fn() { bw_verify_kind.get() == "twoFactor" && bw_2fa_providers.get().length() > 1 }, fn(s) {
       sf::field_node(s, fn() { sf::t("web-pages.plugins.bitwarden.twoFactorWay") }, fn(f) {
         pill_wrap(f, fn(w) {
-          w.box(fn(line) {
-            line.row(.Is(true), loc="src/sfpages/plugins.pion@stillfail") |> ignore
-            line.box(fn(slot) {
-              sf::segmented_node(slot, fn() { collections::arr_map(bw_2fa_providers.get(), bw_provider_words) }, fn() {
-                collections::arr_search(bw_2fa_providers.get(), bw_2fa_provider.get()).unwrap_or(0)
-              }, fn(i) {
-                match collections::arr_get(bw_2fa_providers.untracked(), i) {
-                  Some(p) => bw_2fa_provider.set(p)
-                  None => ()
-                }
-              }, loc="src/sfpages/plugins.pion@stillfail")
-            }, loc="src/sfpages/plugins.pion@stillfail")
-            |> ignore
-          }, loc="src/sfpages/plugins.pion@stillfail")
-          |> ignore
+          // (a menu, not segments: up to five ways, their names long in some languages, fit a phone's width)
+          sf::select_node(w, fn() { bw_2fa_provider.get() }, fn() {
+            collections::arr_map(bw_2fa_providers.get(), fn(p) { (p, bw_provider_words(p)) })
+          }, fn(p) { bw_2fa_provider.set(p) }, label=fn() { sf::t("web-pages.plugins.bitwarden.twoFactorWay") })
         })
       }, loc="src/sfpages/plugins.pion@stillfail")
     }, loc="src/sfpages/plugins.pion@stillfail")

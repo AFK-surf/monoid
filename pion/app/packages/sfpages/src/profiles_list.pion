@@ -86,7 +86,7 @@ pub fn profiles_list_node(v : view::View, core : settings::Core, here : () -> se
     pl_apply_key_order(raw, only, key_order.get())
   }, same=jsons_same, loc="src/sfpages/profiles_list.pion@stillfail")
   // (whether the workspace has a subscription the pool runs now: its keys are its fallback then)
-  let pool_subs_now = signals::computed(fn(_) { only == "" && profile_pool_has_subscription(rows_now.get()) }, same=fn(a, b) { a == b }, loc="src/sfpages/profiles_list.pion@stillfail")
+  let pool_subs_now = signals::computed(fn(_) { if only == "" { profile_pool_subscription_runtimes(rows_now.get()) } else { [] } }, same=fn(a, b) { a == b }, loc="src/sfpages/profiles_list.pion@stillfail")
   let key_keys = fn() -> Array[String] {
     let out : Array[String] = []
     for e in rows_now.get() {
@@ -527,7 +527,7 @@ fn pl_apply_key_order(rows : Array[codec::Json], only : String, order : Option[A
 ///|
 /// Block `key()` of the profiles' list ("p/<group>/<key>"), the key it shows now: an account's row, a piece of its
 /// section's card, as it is now (as it was last, while it goes).
-fn pl_row_block(b : view::View, core : settings::Core, only : String, parts : signals::KeyedList[String, (String, PlPart)], tips : sf::TipLayer, key : () -> String, row_lit : sf::CardRowLit, station_of? : (String) -> Option[PlStationInfo], sortable_key? : Bool, sorting_keys~ : () -> Bool, can_sort_keys~ : () -> Bool, key_keys~ : () -> Array[String], move_key~ : (Int, Int) -> Unit, pool_subs? : () -> Bool) -> Unit {
+fn pl_row_block(b : view::View, core : settings::Core, only : String, parts : signals::KeyedList[String, (String, PlPart)], tips : sf::TipLayer, key : () -> String, row_lit : sf::CardRowLit, station_of? : (String) -> Option[PlStationInfo], sortable_key? : Bool, sorting_keys~ : () -> Bool, can_sort_keys~ : () -> Bool, key_keys~ : () -> Array[String], move_key~ : (Int, Int) -> Unit, pool_subs? : () -> Array[String]) -> Unit {
   let station_of = match station_of { Some(v2) => v2, None => fn(_) { Option::None } }
   let sortable_key = match sortable_key { Some(v2) => v2, None => false }
 
@@ -593,7 +593,7 @@ fn pl_station_slot_node(parent : view::View, st_info : () -> Option[PlStationInf
 ///   and a silent compact state dot at the right end only when abnormal or unusable.
 /// - Line 2 (flush left under the mark, full width): station mark + name, with optional inline abnormal/status text.
 /// - Line 3 (flush left under the mark, full width): compact quota slots, credits + detail, or non-window explanation.
-fn pl_account_row_node(r : view::View, core : settings::Core, ev : () -> Option[codec::Json], tips : sf::TipLayer, sample? : Bool, group? : () -> sfbase::QuotaCompactGroup, station_of? : (String) -> Option[PlStationInfo], lit? : sf::CardRowLit, key_now? : () -> String, sortable_key? : Bool, sorting_keys? : () -> Bool, can_sort_keys? : () -> Bool, key_keys? : () -> Array[String], move_key? : (Int, Int) -> Unit, pool_subs? : () -> Bool) -> Unit {
+fn pl_account_row_node(r : view::View, core : settings::Core, ev : () -> Option[codec::Json], tips : sf::TipLayer, sample? : Bool, group? : () -> sfbase::QuotaCompactGroup, station_of? : (String) -> Option[PlStationInfo], lit? : sf::CardRowLit, key_now? : () -> String, sortable_key? : Bool, sorting_keys? : () -> Bool, can_sort_keys? : () -> Bool, key_keys? : () -> Array[String], move_key? : (Int, Int) -> Unit, pool_subs? : () -> Array[String]) -> Unit {
   let sample = match sample { Some(v) => v, None => false }
   let station_of = match station_of { Some(v) => v, None => fn(_) { Option::None } }
   let sortable_key = match sortable_key { Some(v) => v, None => false }
