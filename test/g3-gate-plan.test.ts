@@ -516,3 +516,51 @@ test("plan.sh scopes check_rust_matrix to affected Rust crates and pipeline.yml 
   assert.match(pipeline, /- id: win-updater-cache\n[^\n]+\n        continue-on-error: true/);
   assert.match(pipeline, /- id: win-updater-upload\n[^\n]+\n        continue-on-error: true/);
 });
+
+test("scripts/check.sh does not duplicate root test/**/*.test.ts steps when pnpm test already ran", () => {
+  const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as { scripts?: { test?: string } };
+  assert.match(
+    pkg.scripts?.test ?? "",
+    /node --test\b.*test\/\*\*\/\*\.test\.ts/,
+    "root pnpm test must cover test/**/*.test.ts for scripts/check.sh tests_ran deduplication to remain sound",
+  );
+  const check = readFileSync(join(root, "scripts/check.sh"), "utf8");
+  const lines = check.split("\n");
+  assert.match(check, /\btests_ran=1\n\s+step "tests" .* pnpm test/);
+  let matched = 0;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i] ?? "";
+    if (!/\bstep\b.*\bnode --test\b.*\s+test\/[^\s"';]+\.test\.ts(?:[\s;]|$)/.test(line)) continue;
+    matched++;
+    // Inspect only the inline `if ...; then step ...` or the immediately enclosing `if`/`else`
+    // block, stopping at any preceding `fi` so an adjacent guarded block can never mask a missing guard.
+    let guarded = /\[\s*\$tests_ran\s*=\s*0\s*\]/.test(line);
+    if (!guarded) {
+      let sawElse = false;
+      for (let j = i - 1; j >= Math.max(0, i - 6); j--) {
+        const prev = (lines[j] ?? "").trim();
+        if (prev === "fi" || /\bfi$/.test(prev)) break;
+        if (prev === "else") {
+          sawElse = true;
+          continue;
+        }
+        if (/^if\b/.test(prev)) {
+          if (/\[\s*\$tests_ran\s*=\s*0\s*\]/.test(prev) || (sawElse && /^\s*if\s+\[\s*\$tests_ran\s*=\s*1\s*\];\s*then$/.test(prev))) {
+            guarded = true;
+          }
+          break;
+        }
+      }
+    }
+    assert.ok(
+      guarded,
+      `scripts/check.sh:${i + 1} runs a root test/*.test.ts file without guarding on $tests_ran = 0 (duplicates pnpm test): ${line.trim()}`,
+    );
+  }
+  assert.ok(matched >= 13, `expected at least 13 root test/*.test.ts steps in scripts/check.sh, saw ${matched}`);
+  // Files outside test/**/*.test.ts (scripts/*.test.ts, *.test.mjs, station/test/*.test.ts) must still run when tests_ran=1.
+  assert.match(check, /if \[ \$tests_ran = 1 \]; then\n\s+step "release included-changes manifest test" node --test scripts\/release-included\.test\.ts/);
+  assert.match(check, /node --test scripts\/gate-rerun-check\.test\.mjs/);
+  assert.match(check, /node --test test\/pion-station-e2e-gate-cleanup\.test\.mjs/);
+  assert.match(check, /node --test station\/test\/pion-station-hygiene\.test\.ts/);
+});
