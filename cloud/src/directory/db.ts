@@ -199,6 +199,7 @@ export interface DirectoryHost {
   authorizePersonLockAsks(station: string, raw: string): import("./types").PersonLockAsk[];
   wakePersonLocks(stations: Iterable<string>, subs: Iterable<string>): void;
   adminChanged(...lists: AdminList[]): void;
+  revokeAdminKeysOf(sub: string): number;
   adminSubs(): string[];
   betaTold(sub: string): void;
   setBeta(sub: string, on: boolean): { sub: string; beta: boolean };

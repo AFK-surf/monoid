@@ -85,6 +85,7 @@ export class Directory extends DurableObject<Env> {
       authorizePersonLockAsks: (station, raw) => this.#sockets.authorizePersonLockAsks(station, raw),
       wakePersonLocks: (stations, subs) => this.#sockets.wakePersonLocks(stations, subs),
       adminChanged: (...lists) => this.#admin.adminChanged(...lists),
+      revokeAdminKeysOf: (sub) => this.#admin.revokeAdminKeysOf(sub),
       adminSubs: () => this.#admin.adminSubs(),
       betaTold: (sub) => this.#admin.betaTold(sub),
       setBeta: (sub, on) => this.setBeta(sub, on),
@@ -434,7 +435,7 @@ export class Directory extends DurableObject<Env> {
     return this.#stations.createProvisionKey(sub, workspace, name, days, revealWorkspace);
   }
 
-  revokeProvisionKey(sub: string, workspace: string, keyId: unknown, revealWorkspace = false): { id: string; name: string; prefix: string; ok: true } {
+  revokeProvisionKey(sub: string, workspace: string, keyId: unknown, revealWorkspace = false): { id: string; name: string; prefix: string; revoked: boolean } {
     return this.#stations.revokeProvisionKey(sub, workspace, keyId, revealWorkspace);
   }
 
@@ -686,7 +687,7 @@ export class Directory extends DurableObject<Env> {
     return this.#admin.createAdminKey(sub, email, name, days);
   }
 
-  revokeAdminKey(id: unknown): { id: string; name: string; prefix: string; ok: true } {
+  revokeAdminKey(id: unknown): { id: string; name: string; prefix: string; revoked: boolean } {
     return this.#admin.revokeAdminKey(id);
   }
 

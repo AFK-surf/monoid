@@ -366,6 +366,15 @@ export class Directory extends ProductionDirectory {
   expireAdminKey(id: string) {
     this.ctx.storage.sql.exec("UPDATE admin_keys SET expires_at = ? WHERE id = ?", nowSeconds() - 1, id);
   }
+  /** `n` keys asked of this object at once (each awaits its hash between its count and its insert): the outcomes' codes. */
+  async provisionKeysAtOnce(sub: string, workspace: string, n: number): Promise<string[]> {
+    const made = await Promise.allSettled(Array.from({ length: n }, (_, i) => this.createProvisionKey(sub, workspace, `at once ${i}`)));
+    return made.map((m) => (m.status === "fulfilled" ? "made" : (m.reason as Error).message));
+  }
+  async adminKeysAtOnce(sub: string, email: string, n: number): Promise<string[]> {
+    const made = await Promise.allSettled(Array.from({ length: n }, (_, i) => this.createAdminKey(sub, email, `at once ${i}`)));
+    return made.map((m) => (m.status === "fulfilled" ? "made" : (m.reason as Error).message));
+  }
   expireProvisionKey(id: string) {
     this.ctx.storage.sql.exec("UPDATE provision_keys SET expires_at = ? WHERE id = ?", nowSeconds() - 1, id);
   }

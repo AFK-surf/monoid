@@ -636,7 +636,10 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
   // days? }, the key in this answer alone), one revoked.
   if (kind === "provision-keys" && !target && method === "GET") return directory(async () => ({ keys: await readDirectory(env, (d) => d.provisionKeys(sub, ws)) }));
   if (kind === "provision-keys" && !target && method === "POST") return directory(() => dir.createProvisionKey(sub, ws, input.name, input.days));
-  if (kind === "provision-keys" && target && !action && method === "DELETE") return directory(() => dir.revokeProvisionKey(sub, ws, target));
+  if (kind === "provision-keys" && target && !action && method === "DELETE") return directory(async () => {
+    const { id, name, prefix } = await dir.revokeProvisionKey(sub, ws, target);
+    return { id, name, prefix, ok: true };
+  });
   // A rig's enrollment (a station that only runs tasks): the same commands, to which the app adds that it is one with its person's own lock
   // to pin (`rig:<hash>`, `--rig <hash>`), as it adds a workspace lock's hash: the cloud never says whose lock that is.
   if (kind === "rigs" && target === "enrollments" && !action && method === "POST") {
@@ -730,11 +733,13 @@ function inviteLinks(env: Env, code: string): { url: string; links?: { product: 
  * `target` named as it is before the change (`user:<sub>`, `workspace:<id>` and `feedback:<id>` as their email, name
  * and FB-<n>: what a deleted one was called stays).
  */
-export async function audited(env: Env, actor: string, action: string, target: string, detail: string, run: () => Promise<Response>): Promise<Response> {
+export async function audited(env: Env, actor: string, action: string, target: string, detail: string | (() => string | null), run: () => Promise<Response>): Promise<Response> {
   const dir = env.DIRECTORY.getByName("primary");
   const named = await dir.auditName(target).catch(() => target);
   const response = await run();
-  if (response.ok) await dir.recordAudit(actor, action, named, detail).catch(() => undefined);
+  // (a detail made of the answer is read once it came; null: nothing changed, nothing to note)
+  const said = response.ok ? (typeof detail === "string" ? detail : detail()) : null;
+  if (said !== null) await dir.recordAudit(actor, action, named, said).catch(() => undefined);
   return response;
 }
 
@@ -883,7 +888,8 @@ export async function adminApi(request: Request, env: Env, path: string): Promis
     let revoked: { name: string; prefix: string } | undefined;
     const response = await directory(async () => {
       const done = await dir.revokeAdminKey(revokeKey[1]!);
-      revoked = { name: done.name, prefix: done.prefix };
+      // (revoked before: answered the same, noted once)
+      if (done.revoked) revoked = { name: done.name, prefix: done.prefix };
       return { ok: true };
     });
     const revokedMeta = revoked as { name: string; prefix: string } | undefined;
@@ -899,6 +905,9 @@ export async function adminKeyApi(request: Request, env: Env, path: string, supp
   const dir = env.DIRECTORY.getByName("primary");
   const found = await dir.verifyAdminKey(await digest(supplied));
   if (!found) return denied();
+  // Without Access, the console is ADMIN_EMAIL's alone (consoleAdmin): a key made by an account that is no longer it
+  // (ADMIN_EMAIL changed, or the account's email) opens nothing.
+  if (!(env.ACCESS_TEAM_DOMAIN && env.ACCESS_AUD) && !isAdmin(env, found.created_by_email, found.created_by)) return denied();
   if (path === "/v1/admin/keys" || path.startsWith("/v1/admin/keys/")) return reply({ error: "forbidden" }, 403);
   return handleAdmin(request, env, path, {
     sub: found.created_by,
@@ -984,13 +993,21 @@ async function handleAdmin(request: Request, env: Env, path: string, actor: Admi
   // A workspace's provisioning keys, only for workspaces the actor owns or admins: listed, created ({ name, days? }), or revoked.
   const provisionKeys = /^\/v1\/admin\/workspaces\/([A-Za-z0-9_-]{1,64})\/provision-keys$/.exec(path);
   if (provisionKeys && method === "GET") return directory(async () => ({ keys: await readDirectory(env, (d) => d.provisionKeys(actor.sub, provisionKeys[1]!, true)) }));
+  // Noted as `<prefix> · <id> · days=<n>|never · <name>` (the key itself never: it is in this answer alone).
   if (provisionKeys && method === "POST") {
-    const detail = [text(input.name).trim().replace(/\s+/g, " "), typeof input.days === "number" ? `days=${input.days}` : "never"].filter(Boolean).join(" · ");
-    return audited(env, by, "workspace.provision_key_create", `workspace:${provisionKeys[1]!}`, detail, () => directory(() => dir.createProvisionKey(actor.sub, provisionKeys[1]!, input.name, input.days, true)));
+    let made: { id: string; prefix: string; name: string; expires_at: number | null; created_at: number } | undefined;
+    const detail = () => (made ? [made.prefix, made.id, made.expires_at === null ? "never" : `days=${Math.round((made.expires_at - made.created_at) / 86_400)}`, made.name].join(" · ") : null);
+    return audited(env, by, "workspace.provision_key_create", `workspace:${provisionKeys[1]!}`, detail, () => directory(async () => (made = await dir.createProvisionKey(actor.sub, provisionKeys[1]!, input.name, input.days, true))));
   }
+  // Noted as `<prefix> · <id> · <name>`, once: revoking it again answers the same and notes nothing.
   const revokeProvisionKey = /^\/v1\/admin\/workspaces\/([A-Za-z0-9_-]{1,64})\/provision-keys\/([A-Za-z0-9_-]{1,64})\/revoke$/.exec(path);
   if (revokeProvisionKey && method === "POST") {
-    return audited(env, by, "workspace.provision_key_revoke", `workspace:${revokeProvisionKey[1]!}`, revokeProvisionKey[2]!, () => directory(() => dir.revokeProvisionKey(actor.sub, revokeProvisionKey[1]!, revokeProvisionKey[2]!, true)));
+    let done: { id: string; name: string; prefix: string; revoked: boolean } | undefined;
+    const detail = () => (done?.revoked ? [done.prefix, done.id, done.name].join(" · ") : null);
+    return audited(env, by, "workspace.provision_key_revoke", `workspace:${revokeProvisionKey[1]!}`, detail, () => directory(async () => {
+      done = await dir.revokeProvisionKey(actor.sub, revokeProvisionKey[1]!, revokeProvisionKey[2]!, true);
+      return { id: done.id, name: done.name, prefix: done.prefix, ok: true };
+    }));
   }
   // Deletes a workspace as its owner would: its stations are let go, its people told.
   const remove = /^\/v1\/admin\/workspaces\/([A-Za-z0-9_-]{1,64})\/delete$/.exec(path);

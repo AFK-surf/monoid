@@ -101,33 +101,40 @@ export class DirectoryStations {
       if (typeof days !== "number" || !Number.isInteger(days) || days < 1 || days > 3650) fail(400, "invalid_days");
       expiresAt = now + (days as number) * 24 * 60 * 60;
     }
-    const active = this.#db.one("SELECT COUNT(*) AS n FROM provision_keys WHERE workspace = ? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?)", workspace, now)!.n as number;
-    if (active >= PROVISION_KEYS_MAX) fail(409, "too_many_keys");
+    if (this.#activeProvisionKeys(workspace, now) >= PROVISION_KEYS_MAX) fail(409, "too_many_keys");
     const id = `pk_${ulid()}`;
     const key = `${PROVISION_KEY_PREFIX}${b64url(crypto.getRandomValues(new Uint8Array(32)))}`;
     const prefix = key.slice(0, 13);
     const keyHash = await digest(key);
-    // (its maker may have left while the hash was made)
+    // (its maker may have left, or other keys been made, while the hash was made)
     this.#requireManager(sub, workspace, revealWorkspace);
+    if (this.#activeProvisionKeys(workspace, nowSeconds()) >= PROVISION_KEYS_MAX) fail(409, "too_many_keys");
     this.#db.run("INSERT INTO provision_keys (id, workspace, name, prefix, key_hash, created_by, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", id, workspace, clean, prefix, keyHash, sub, now, expiresAt);
     return { id, workspace, name: clean, prefix, created_by: sub, created_at: now, expires_at: expiresAt, last_used_at: null, revoked_at: null, key };
   }
 
-  revokeProvisionKey(sub: string, workspace: string, keyId: unknown, revealWorkspace = false): { id: string; name: string; prefix: string; ok: true } {
+  #activeProvisionKeys(workspace: string, now: number): number {
+    return this.#db.one("SELECT COUNT(*) AS n FROM provision_keys WHERE workspace = ? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?)", workspace, now)!.n as number;
+  }
+
+  /** Revokes a key; `revoked` says whether this call did (false: it was already), which api.ts keeps out of its answer. */
+  revokeProvisionKey(sub: string, workspace: string, keyId: unknown, revealWorkspace = false): { id: string; name: string; prefix: string; revoked: boolean } {
     this.#requireManager(sub, workspace, revealWorkspace);
     const row = typeof keyId === "string" && keyId ? this.#db.one("SELECT id, name, prefix, revoked_at FROM provision_keys WHERE id = ? AND workspace = ?", keyId, workspace) : undefined;
     if (!row) fail(404, "key_not_found");
-    if (row!.revoked_at === null) this.#db.run("UPDATE provision_keys SET revoked_at = ? WHERE id = ?", nowSeconds(), row!.id);
-    return { id: row!.id as string, name: row!.name as string, prefix: row!.prefix as string, ok: true };
+    const revoked = row!.revoked_at === null;
+    if (revoked) this.#db.run("UPDATE provision_keys SET revoked_at = ? WHERE id = ?", nowSeconds(), row!.id);
+    return { id: row!.id as string, name: row!.name as string, prefix: row!.prefix as string, revoked };
   }
 
-  /** The working key of this hash: neither revoked nor expired, its workspace there, its maker managing it still. */
+  /** The working key of this hash: neither revoked nor expired, its workspace there, its maker managing it still and not blocked. */
   #provisionKey(keyHash: string): Row | null {
     const now = nowSeconds();
     const row = this.#db.one(
       `SELECT ${PROVISION_COLUMNS}, w.name AS workspace_name FROM provision_keys k JOIN workspaces w ON w.id = k.workspace
        JOIN members m ON m.workspace = k.workspace AND m.sub = k.created_by AND m.role IN ('owner', 'admin')
-       WHERE k.key_hash = ? AND k.revoked_at IS NULL AND (k.expires_at IS NULL OR k.expires_at > ?)`,
+       JOIN users u ON u.sub = k.created_by
+       WHERE k.key_hash = ? AND k.revoked_at IS NULL AND (k.expires_at IS NULL OR k.expires_at > ?) AND u.blocked IS NULL`,
       keyHash, now,
     );
     if (!row) return null;

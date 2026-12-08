@@ -346,7 +346,7 @@ test("admin API workspace provision-keys manage keys for workspaces the actor ow
     assert.equal((await bob("PATCH", `/v1/workspaces/${otherWs}/members/${aliceTokens.subject}`, { role: "admin" })).status, 200);
     const adminIssuedRes = await call("POST", otherPath, { name: "Admin Managed" });
     assert.equal(adminIssuedRes.status, 200);
-    const adminIssued = (await adminIssuedRes.json()) as { id: string; key: string; expires_at: number | null };
+    const adminIssued = (await adminIssuedRes.json()) as { id: string; key: string; prefix: string; expires_at: number | null };
     assert.equal(adminIssued.expires_at, null);
     assert.equal((await withProvisionKey(adminIssued.key, "GET", "/v1/provision/verify")).status, 200);
     assert.equal((await bob("PATCH", `/v1/workspaces/${otherWs}/members/${aliceTokens.subject}`, { role: "member" })).status, 200);
@@ -363,9 +363,9 @@ test("admin API workspace provision-keys manage keys for workspaces the actor ow
     assert.equal(auditRes.status, 200);
     const audit = ((await auditRes.json()) as { audit: { actor: string; action: string; target: string; detail: string }[] }).audit;
     const expectedActor = "alice@example.test (key:Provision Bot)";
-    assert.ok(audit.some((e) => e.actor === expectedActor && e.action === "workspace.provision_key_create" && e.target === "Acme Fleet" && e.detail === "Elastic Group · days=30"));
-    assert.ok(audit.some((e) => e.actor === expectedActor && e.action === "workspace.provision_key_revoke" && e.target === "Acme Fleet" && e.detail === created.id));
-    assert.ok(audit.some((e) => e.actor === expectedActor && e.action === "workspace.provision_key_create" && e.target === "Other Customer" && e.detail === "Admin Managed · never"));
+    assert.ok(audit.some((e) => e.actor === expectedActor && e.action === "workspace.provision_key_create" && e.target === "Acme Fleet" && e.detail === `${created.prefix} · ${created.id} · days=30 · Elastic Group`));
+    assert.ok(audit.some((e) => e.actor === expectedActor && e.action === "workspace.provision_key_revoke" && e.target === "Acme Fleet" && e.detail === `${created.prefix} · ${created.id} · Elastic Group`));
+    assert.ok(audit.some((e) => e.actor === expectedActor && e.action === "workspace.provision_key_create" && e.target === "Other Customer" && e.detail === `${adminIssued.prefix} · ${adminIssued.id} · never · Admin Managed`));
     assert.equal(audit.some((e) => e.detail.includes("Unauthorized") || e.detail.includes("Member Attempt")), false);
   } finally {
     await h.close();
