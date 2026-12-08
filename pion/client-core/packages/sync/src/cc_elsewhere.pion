@@ -196,16 +196,119 @@ pub fn ClientCore::slack_names_of(self : ClientCore, st : String) -> Array[(Stri
   names
 }
 
-/// What a session said in Slack and heard from it (`slackSaid`), of a station this account may read.
-pub fn ClientCore::slack_said_of(self : ClientCore, st : String, key : String) -> Array[present::Said] {
-  let out : Array[present::Said] = []
-  if !self.can_read_station(st) || !store::has_slack_said(self.db) {
-    return out
+fn TranscriptState::touch_slack_said_order(self : TranscriptState, ck : String) -> Unit {
+  let next : Array[String] = []
+  for k in self.slack_said_order {
+    if k != ck {
+      next.push(k)
+    }
   }
-  for s in store::slack_said_of(self.db, st, key) {
+  next.push(ck)
+  self.slack_said_order.clear()
+  for k in next {
+    self.slack_said_order.push(k)
+  }
+}
+
+fn TranscriptState::drop_slack_said_cache(self : TranscriptState, ck : String) -> Unit {
+  self.slack_said_cache.remove(ck)
+  let next : Array[String] = []
+  for k in self.slack_said_order {
+    if k != ck {
+      next.push(k)
+    }
+  }
+  self.slack_said_order.clear()
+  for k in next {
+    self.slack_said_order.push(k)
+  }
+}
+
+/// Window- and thread-filtered `slack_said` read for `(st, key)` with bounded 64-entry LRU cache and sub-window reuse.
+pub fn ClientCore::slack_said_range_of(
+  self : ClientCore,
+  st : String,
+  key : String,
+  own : Option[String],
+  min_at : Option[Double],
+  max_at : Option[Double],
+) -> Array[present::Said] {
+  if !self.can_read_station(st) || !store::has_slack_said(self.db) {
+    return []
+  }
+  let ck = tk(st, key)
+  match self.transcripts.slack_said_cache.get(ck) {
+    Some(hit) if hit.own == own => {
+      self.transcripts.touch_slack_said_order(ck)
+      if hit.min_at == min_at && hit.max_at == max_at {
+        return hit.rows
+      }
+      let within_min = match (hit.min_at, min_at) {
+        (None, _) => true
+        (Some(hlo), Some(lo)) => lo >= hlo
+        (Some(_), None) => false
+      }
+      let within_max = match (hit.max_at, max_at) {
+        (None, _) => true
+        (Some(hhi), Some(hi)) => hi <= hhi
+        (Some(_), None) => false
+      }
+      if within_min && within_max {
+        if hit.rows.length() == 0 {
+          return []
+        }
+        match hit.last_sub {
+          Some((slo, shi, srows)) if slo == min_at && shi == max_at => return srows
+          _ => ()
+        }
+        let narrowed : Array[present::Said] = []
+        let mut all_match = true
+        for s in hit.rows {
+          let ok_lo = match min_at { Some(lo) => s.at >= lo; None => true }
+          let ok_hi = match max_at { Some(hi) => s.at < hi; None => true }
+          if ok_lo && ok_hi {
+            narrowed.push(s)
+          } else {
+            all_match = false
+          }
+        }
+        if all_match {
+          return hit.rows
+        }
+        if hit.rows.length() > 256 {
+          self.transcripts.slack_said_cache.set(ck, SlackSaidCacheEntry::{ own, min_at, max_at, rows: narrowed, last_sub: None })
+        } else {
+          hit.last_sub = Some((min_at, max_at, narrowed))
+        }
+        return narrowed
+      }
+    }
+    _ => ()
+  }
+  let raw_rows = match store::slack_said_range(self.db, st, key, own, min_at, max_at) {
+    sql::SqlResult::Ok(rows) => rows
+    sql::SqlResult::Err(_) => return []
+  }
+  let out : Array[present::Said] = []
+  for s in raw_rows {
     out.push(el_to_present(s))
   }
+  if self.transcripts.slack_said_cache.length() >= 64 && !self.transcripts.slack_said_cache.contains(ck) {
+    if self.transcripts.slack_said_order.length() > 0 {
+      let oldest = self.transcripts.slack_said_order[0]
+      self.transcripts.drop_slack_said_cache(oldest)
+    } else {
+      self.transcripts.slack_said_cache.clear()
+    }
+  }
+  self.transcripts.slack_said_cache.set(ck, SlackSaidCacheEntry::{ own, min_at, max_at, rows: out, last_sub: None })
+  self.transcripts.touch_slack_said_order(ck)
   out
+}
+
+/// What a session said in Slack and heard from it (`slackSaid`), of a station this account may read.
+pub fn ClientCore::slack_said_of(self : ClientCore, st : String, key : String) -> Array[present::Said] {
+  self.slack_said_range_of(st, key, None, None, None)
 }
 
 /// What a transcript's write keeps of Slack in its transaction (`putLog`'s `slack_said`): what was cut gone, what was
@@ -249,7 +352,11 @@ pub fn ClientCore::slack_forget_session(self : ClientCore, st : String, key : St
   match store::forget_said(b, st, key, None, store::has_slack_who(self.db)) {
     sql::SqlResult::Ok(v) =>
     match b.commit() {
-      sql::SqlResult::Ok(_) => if v { self.transcripts.slack_touched.set(tk(st, key), (st, key)) }
+      sql::SqlResult::Ok(_) =>
+      if v {
+        self.transcripts.slack_touched.set(tk(st, key), (st, key))
+        self.transcripts.drop_slack_said_cache(tk(st, key))
+      }
       sql::SqlResult::Err(_) => b.rollback()
     }
     sql::SqlResult::Err(_) => b.rollback()
@@ -319,6 +426,13 @@ pub fn ClientCore::chat_reads_any(self : ClientCore, sessions : Array[(String, S
   false
 }
 
+fn cc_u64_at(v : Option[base_codec::Json]) -> Option[Double] {
+  match v {
+    Some(base_codec::Json::Num(n, _)) => if n == n.floor() && n >= 0.0 && n <= 9007199254740991.0 { Some(n) } else { None }
+    _ => None
+  }
+}
+
 /// `#sentElsewhere` for a chat of `st` (`ident`: its topic): its agents (as shown, and as its row has them) that were in
 /// a Slack, Feishu, Comma or group thread (all of them with no chat, `own` none), what each said and heard there,
 /// shown after the message it followed; what it reads noted (`chat_reads_now`), a detail not here asked for.
@@ -338,10 +452,14 @@ pub fn ClientCore::sent_elsewhere_of(
   if !self.can_read_station(st) {
     return []
   }
+  let first = if messages.length() > 0 { cc_u64_at(base_codec::json_get(messages[0], "createdAt")) } else { None }
+  let last = if messages.length() > 0 { cc_u64_at(base_codec::json_get(messages[messages.length() - 1], "createdAt")) } else { None }
+  let skip_said = (more || newer) && (first.is_none() || last.is_none())
+  let min_at = if more { first } else { None }
+  let max_at = if newer { last } else { None }
   let agents : Array[present::ElsewhereAgent] = []
   let reads : Array[(String, String)] = []
   let all : Array[(String, String)] = []
-  let bots = chat_connect_bots(shown, overview)
   for i in 0..<shown.length() {
     let a = shown[i]
     let session = present::hw_at(a, "session")
@@ -357,6 +475,13 @@ pub fn ClientCore::sent_elsewhere_of(
     if !reads.contains((st, key)) {
       reads.push((st, key))
     }
+    if skip_said {
+      continue
+    }
+    let said = self.slack_said_range_of(st, key, own, min_at, max_at)
+    if said.length() == 0 {
+      continue
+    }
     let raw = if i < raws.length() { raws[i] } else { base_codec::Json::Null }
     let with_people = match base_codec::json_get(raw, "participants") {
       Some(p) => present::cj_with(session, "participants", p)
@@ -366,13 +491,14 @@ pub fn ClientCore::sent_elsewhere_of(
       Some(d) => present::hw_arr(d, "threads")
       None => []
     }
-    agents.push(present::ElsewhereAgent::{ key, session: with_people, threads, said: self.slack_said_of(st, key) })
+    agents.push(present::ElsewhereAgent::{ key, session: with_people, threads, said })
   }
   self.transcripts.chat_agents.set(ident, all)
   self.chat_reads_now(ident, reads)
   if agents.length() == 0 {
     return []
   }
+  let bots = chat_connect_bots(shown, overview)
   for n in self.slack_names_of(st) {
     bots.push(n)
   }

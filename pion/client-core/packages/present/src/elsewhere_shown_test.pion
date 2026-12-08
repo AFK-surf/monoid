@@ -167,3 +167,43 @@ test "sent_elsewhere: preserves per-message agent_identity across model and runt
       hw_s(by, "runtime") == runtime && hw_s(by, "agent") == "k", "the text and its original maker in Feishu: " + base_codec::json_stringify(all[i]))
   }
 }
+
+test "sent_elsewhere: after_of matches linear break on both monotonic and non-monotonic createdAt" {
+  let session = esh_json("{\"key\":\"k\",\"agentText\":\"A\"}")
+  let threads = [esh_json("{\"channel\":\"C1\",\"threadTs\":\"1.0\",\"surface\":\"slack:T1\",\"channelName\":\"ops\"}")]
+  let said = [
+    Said::{ i: 1, k: 0, out: true, call: None, user: None, who: None, at: 500.0, to: "C1/1.0", text: "a", failed: false, refused: false, agent_identity: None },
+    Said::{ i: 2, k: 0, out: true, call: None, user: None, who: None, at: 1000.0, to: "C1/1.0", text: "b", failed: false, refused: false, agent_identity: None },
+    Said::{ i: 3, k: 0, out: true, call: None, user: None, who: None, at: 2500.0, to: "C1/1.0", text: "c", failed: false, refused: false, agent_identity: None },
+    Said::{ i: 4, k: 0, out: true, call: None, user: None, who: None, at: 4000.0, to: "C1/1.0", text: "d", failed: false, refused: false, agent_identity: None },
+  ]
+  // Monotonic with duplicate createdAt: upper bound picks the last message with createdAt <= s.at.
+  let mono_msgs = [
+    esh_json("{\"seq\":1,\"createdAt\":1000}"),
+    esh_json("{\"seq\":2,\"createdAt\":1000}"),
+    esh_json("{\"seq\":3,\"createdAt\":2000}"),
+    esh_json("{\"seq\":4,\"createdAt\":3000}"),
+  ]
+  let mono = sent_elsewhere([ElsewhereAgent::{ key: "k", session, threads, said }], esh_cx(mono_msgs, false, false, []))
+  esh_must(
+    base_codec::json_stringify(hw_at(mono[0], "after")) == "0" &&
+    base_codec::json_stringify(hw_at(mono[1], "after")) == "2" &&
+    base_codec::json_stringify(hw_at(mono[2], "after")) == "3" &&
+    base_codec::json_stringify(hw_at(mono[3], "after")) == "4",
+    "monotonic binary search after_of: " + base_codec::json_stringify(base_codec::json_arr(mono)),
+  )
+  // Non-monotonic createdAt: linear break stops at first message with createdAt > s.at.
+  let skewed_msgs = [
+    esh_json("{\"seq\":1,\"createdAt\":1000}"),
+    esh_json("{\"seq\":2,\"createdAt\":3000}"),
+    esh_json("{\"seq\":3,\"createdAt\":2000}"),
+  ]
+  let skewed = sent_elsewhere([ElsewhereAgent::{ key: "k", session, threads, said }], esh_cx(skewed_msgs, false, false, []))
+  esh_must(
+    base_codec::json_stringify(hw_at(skewed[0], "after")) == "0" &&
+    base_codec::json_stringify(hw_at(skewed[1], "after")) == "1" &&
+    base_codec::json_stringify(hw_at(skewed[2], "after")) == "1" &&
+    base_codec::json_stringify(hw_at(skewed[3], "after")) == "3",
+    "non-monotonic linear fallback after_of: " + base_codec::json_stringify(base_codec::json_arr(skewed)),
+  )
+}
