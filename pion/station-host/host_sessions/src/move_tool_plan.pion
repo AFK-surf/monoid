@@ -513,27 +513,40 @@ fn MoveHandle::move_single_connect(self : MoveHandle, w : World, data : String, 
   if !(prop(matched, "routed") is Bool(true)) {
     return failed_item("connects", item, "this station does not move a " + field(matched, "kind") + " connect or a single-session one yet")
   }
-  let fp = host_upkeep::connect_fingerprint(w, data, matched_id)
+  if !host_upkeep::connect_asking_begin(data, matched_id) {
+    return failed_item("connects", item, "connect " + matched_id + " is moving already")
+  }
   let pch : Channel[Bool] = Channel::new(1)
-  if !box.send(Request::ConnectsPause(matched_id, pch)) { return failed_item("connects", item, "the station is stopping") }
+  if !box.send(Request::ConnectsPause(matched_id, pch)) {
+    host_upkeep::connect_asking_end(data, matched_id)
+    return failed_item("connects", item, "the station is stopping")
+  }
   wake()
   let paused = match pch.recv_timeout(30000L) { Ok(Some(true)) => true; _ => false }
   if !paused {
     if box.send(Request::ConnectsResume) { wake() }
+    host_upkeep::connect_asking_end(data, matched_id)
     return failed_item("connects", item, "connect did not stop taking messages in time: nothing moved, try again")
+  }
+  let fp = host_upkeep::connect_fingerprint(w, data, matched_id)
+  if fp == "" {
+    if box.send(Request::ConnectsResume) { wake() }
+    host_upkeep::connect_asking_end(data, matched_id)
+    return failed_item("connects", item, "connect " + matched_id + " was changed as it was to move: move it again")
   }
   let there = match host_upkeep::mapped_of(w, data, ws, to) {
     Ok(m) => m
-    Err(e) => { if box.send(Request::ConnectsResume) { wake() }; return failed_item("connects", item, e) }
+    Err(e) => { if box.send(Request::ConnectsResume) { wake() }; host_upkeep::connect_asking_end(data, matched_id); return failed_item("connects", item, e) }
   }
   match host_upkeep::hosted_there(w, data, home, ws, to, there, fn(req : base_codec::Json) -> Result[base_codec::Json, host_upkeep::PeerFail] { ask_peer(lang, plane, ws, to, req) }) {
     Ok(_) => ()
-    Err(e) => { if box.send(Request::ConnectsResume) { wake() }; return failed_item("connects", item, e) }
+    Err(e) => { if box.send(Request::ConnectsResume) { wake() }; host_upkeep::connect_asking_end(data, matched_id); return failed_item("connects", item, e) }
   }
   self.set("moving", base_codec::json_obj([("module", base_codec::json_str("connects")), ("id", base_codec::json_str(item)), ("label", base_codec::json_str(field(matched, "name"))), ("progress", base_codec::json_null()), ("ws", base_codec::json_str(ws))]))
   let r = host_upkeep::connect_move(w, data, here, home, matched_id, to, there, Some(fp), fn(req : base_codec::Json) -> Result[base_codec::Json, host_upkeep::PeerFail] { ask_peer(lang, plane, ws, to, req) }, tell_of(plane), stations_in(plane, ws))
   if box.send(Request::ConnectsChanged) { wake() }
   if box.send(Request::ConnectsResume) { wake() }
+  host_upkeep::connect_asking_end(data, matched_id)
   match r {
     Ok(_) => { done.push(base_codec::json_str("connects " + item)); base_codec::json_null() }
     Err(e) => failed_item("connects", item, e)

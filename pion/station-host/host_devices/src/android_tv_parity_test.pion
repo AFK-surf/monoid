@@ -139,3 +139,39 @@ test "parity(android-tv): RSA-2048 X.509 cert generation, tv_pair_key, adb_targe
   debug_assert(load_device_credentials(dir, "ws-a", "8877665544332211") is Ok(None), "absent device returns None")
   debug_assert(load_device_credentials(dir, "ws-a", "../escape").is_err(), "invalid device id rejected")
 }
+
+test "parity(android-tv): adb_quote and adb_keyboard prevent shell injection and reject control chars" {
+  // Single-quoting protects &, ;, $(), and escapes embedded single quotes.
+  match adb_quote("https://youtu.be/x?v=1&t=30;id") {
+    Ok(q) => debug_assert(q == "'https://youtu.be/x?v=1&t=30;id'", "URL with & and ; single-quoted")
+    Err(e) => panic("adb_quote failed: " + e.message)
+  }
+  match adb_quote("a'b") {
+    Ok(q) => debug_assert(q == "'a'\\''b'", "embedded single quote escaped")
+    Err(e) => panic("adb_quote single quote failed: " + e.message)
+  }
+  match adb_quote("https://example.com/\nid") {
+    Err(e) => debug_assert(e.code == "invalid_params", "newline rejected with invalid_params")
+    Ok(_) => panic("adb_quote must reject newline")
+  }
+  match adb_quote("bad\u{0}arg") {
+    Err(e) => debug_assert(e.code == "invalid_params", "NUL rejected with invalid_params")
+    Ok(_) => panic("adb_quote must reject NUL")
+  }
+  // adb_keyboard flattens whitespace/newlines to %s and single-quotes shell metachars (&, ;, $(), ').
+  match adb_keyboard("hello world; rm -rf /") {
+    Ok(q) => debug_assert(q == "'hello%sworld;%srm%s-rf%s/'", "spaces -> %s and shell metachars single-quoted")
+    Err(e) => panic("adb_keyboard failed: " + e.message)
+  }
+  match adb_keyboard("hello\nid\r\n&'$(whoami)'") {
+    Ok(q) => {
+      debug_assert(!q.contains("\n") && !q.contains("\r"), "newlines stripped")
+      debug_assert(q == "'hello%sid%s&'\\''$(whoami)'\\'''", "multiline + quotes + $() safely single-quoted")
+    }
+    Err(e) => panic("adb_keyboard multiline failed: " + e.message)
+  }
+  match adb_keyboard("bad\u{0}input") {
+    Err(e) => debug_assert(e.code == "invalid_params", "NUL in keyboard rejected with invalid_params")
+    Ok(_) => panic("adb_keyboard must reject NUL")
+  }
+}
