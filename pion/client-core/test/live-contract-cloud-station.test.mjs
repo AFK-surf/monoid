@@ -800,6 +800,31 @@ class Loopback {
       if (typeof body?.request !== "object" || body.request === null || Array.isArray(body.request)) return this.#refuse(res, `POST ${p}: ${raw}`, 400, "bad_request");
       return this.#json(res, 200, { ok: true, lines: ["rule (none) (mode shadow)", "→ reject because no_candidate"], decision: { action: "reject", selected: null, candidates: [], why: "no_candidate" }, trace: { matchedRuleId: null, mode: "shadow", evaluatedTiers: [], filteredOut: [], filteredOutTruncated: false, scored: [], fairShare: null } }, headers);
     }
+    if (method === "GET" && p === "/sessions/s-1/files" && this.sessionFiles) {
+      const name = url.searchParams.get("name") ?? "";
+      const thumb = url.searchParams.get("thumb") ?? "";
+      const hit = this.sessionFiles.get(`${name}:${thumb}`) ?? this.sessionFiles.get(name);
+      if (!hit) return this.#refuse(res, `GET ${p}: missing session file ${name}`, 404, "not_found");
+      res.writeHead(200, { ...headers, "content-type": hit.type, "content-length": String(hit.body.length) });
+      res.end(hit.body);
+      return;
+    }
+    if (method === "GET" && p === "/sessions/s-1/parts" && this.sessionFiles) {
+      const name = url.searchParams.get("name") ?? "";
+      const offset = Number(url.searchParams.get("offset") ?? 0);
+      const length = Number(url.searchParams.get("length") ?? 0);
+      const hit = this.sessionFiles.get(name);
+      if (!hit) return this.#refuse(res, `GET ${p}: missing session file part ${name}`, 404, "not_found");
+      const slice = hit.body.subarray(offset, offset + length);
+      res.writeHead(200, {
+        ...headers,
+        "content-type": hit.type,
+        "content-length": String(slice.length),
+        "stillfail-total": String(hit.body.length),
+      });
+      res.end(slice);
+      return;
+    }
     if (method === "GET" && this.fileFixture) {
       const match = openSession.exec(p);
       if (match?.[1] === "s-1" && match[2] === "peek") {
@@ -1340,6 +1365,92 @@ test("live contract: the workspace's scheduling policy read and what it would de
     // (what it would decide is asked as a read: a read-only member may ask it, and a sleeping station is never woken)
     assert.equal(asks[1].headers[STATION.readsHeader], "1");
     assert.equal(asks[1].headers["stillfail-wake"], undefined);
+    assert.deepEqual(station.broken, [], "every request is one the station takes");
+  } finally {
+    state.ended = true;
+    await core.stop();
+    await station.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("live contract: station.file & station.file.part (uncached thumb, real SQLite file_kept, whole file, streamed part) carry conn+authGen through core_runtime", { timeout: 60_000 }, async (t) => {
+  const station = await new Loopback().listen();
+  station.cloudDown = true;
+  station.sessionFiles = new Map([
+    ["photo.png:1", { type: "image/jpeg", body: Buffer.alloc(512, 0x42) }],
+    ["big.png:", { type: "image/png", body: Buffer.alloc(1024, 0x5a) }],
+    ["doc.pdf", { type: "application/pdf", body: Buffer.alloc(128, 0x37) }],
+  ]);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pion-live-station-file-"));
+  signedIn(dir, station);
+  let core = new Core(dir, "");
+  const state = { step: "seed workspace" };
+  try {
+    await core.waitFor((m) => m.id === 0 && m.auth);
+    core.proc.stdin.end();
+    await core.exited;
+    const db = new DatabaseSync(path.join(dir, "databases", "account-u-live.db"));
+    try {
+      db.prepare("INSERT INTO workspace(id,json) VALUES (?,?)").run(WS, JSON.stringify({ id: WS, stations: [{ id: STATION_ID }] }));
+    } finally {
+      db.close();
+    }
+    core = new Core(dir, station.origin);
+    onAbort(t, core, station, state);
+    const hsMsg = await core.waitFor((m) => m.id === 0 && m.auth);
+    const authHandshake = hsMsg.auth;
+    assert.ok(authHandshake && typeof authHandshake.conn === "number" && authHandshake.conn > 0, "core emitted auth handshake");
+    const wsAuthGen = authHandshake.scopes?.[WS] ?? authHandshake.global;
+    assert.ok(typeof wsAuthGen === "number" && wsAuthGen >= 1, `handshake has workspace authGen: ${JSON.stringify(authHandshake)}`);
+    await core.call(1, "client.device", { app: "desktop", build: BUILD });
+    const { ok } = await core.call(2, "station.connect", { station: STATION_ID });
+    assert.equal(ok?.station, `${WS}/${STATION_ID}`);
+    state.step = "station.file uncached thumb";
+    const thumb1 = await core.call(30, "station.file", { station: ok.station, key: "s-1", name: "photo.png", thumb: true, progress: true });
+    assert.equal(thumb1.ok?.type, "image/jpeg", JSON.stringify(thumb1));
+    assert.equal(thumb1.conn, authHandshake.conn, `uncached thumb ok must carry conn: ${JSON.stringify(thumb1)}`);
+    assert.equal(thumb1.authGen, wsAuthGen, `uncached thumb ok must carry authGen: ${JSON.stringify(thumb1)}`);
+    const thumb1Progress = core.messages.filter((m) => m.id === 30 && "value" in m);
+    assert.ok(thumb1Progress.length >= 1, "uncached thumb emitted progress frame(s)");
+    for (const pf of thumb1Progress) {
+      assert.equal(pf.conn, authHandshake.conn, `thumb progress must carry conn: ${JSON.stringify(pf)}`);
+      assert.equal(pf.authGen, wsAuthGen, `thumb progress must carry authGen: ${JSON.stringify(pf)}`);
+    }
+    const thumbHttpCount = () => station.seen.filter((e) => e.path === "/sessions/s-1/files" && e.url?.searchParams.get("name") === "photo.png").length;
+    assert.equal(thumbHttpCount(), 1, "uncached thumb made 1 station request");
+    state.step = "station.file cached SQLite file_kept";
+    const thumb2 = await core.call(31, "station.file", { station: ok.station, key: "s-1", name: "photo.png", thumb: true, progress: true });
+    assert.equal(thumb2.ok?.held, true, `second thumb call must hit real SQLite file_kept: ${JSON.stringify(thumb2)}`);
+    assert.equal(thumb2.ok?.type, "image/jpeg", JSON.stringify(thumb2));
+    assert.equal(thumb2.conn, authHandshake.conn, `cached file_kept ok must carry conn: ${JSON.stringify(thumb2)}`);
+    assert.equal(thumb2.authGen, wsAuthGen, `cached file_kept ok must carry authGen: ${JSON.stringify(thumb2)}`);
+    assert.equal(thumbHttpCount(), 1, "cached file_kept thumb must NOT hit station a second time");
+    state.step = "station.file non-thumb whole bulk";
+    const wholeFile = await core.call(32, "station.file", { station: ok.station, key: "s-1", name: "big.png", progress: true });
+    assert.equal(wholeFile.ok?.type, "image/png", JSON.stringify(wholeFile));
+    assert.equal(wholeFile.conn, authHandshake.conn, `whole station.file ok must carry conn: ${JSON.stringify(wholeFile)}`);
+    assert.equal(wholeFile.authGen, wsAuthGen, `whole station.file ok must carry authGen: ${JSON.stringify(wholeFile)}`);
+    const wholeProgress = core.messages.filter((m) => m.id === 32 && "value" in m);
+    assert.ok(wholeProgress.length >= 1, "whole station.file emitted progress frame(s)");
+    for (const pf of wholeProgress) {
+      assert.equal(pf.conn, authHandshake.conn, `whole progress must carry conn: ${JSON.stringify(pf)}`);
+      assert.equal(pf.authGen, wsAuthGen, `whole progress must carry authGen: ${JSON.stringify(pf)}`);
+    }
+    const wholeHttp = station.seen.find((e) => e.path === "/sessions/s-1/files" && e.url?.searchParams.get("name") === "big.png");
+    assert.ok(wholeHttp, "whole station.file requested station");
+    // Streamed `station.file.part` (`stream: true`) through compiled `core_runtime`: chunk value(s) + final ok carry conn+authGen.
+    state.step = "station.file.part streamed";
+    const partRes = await core.call(33, "station.file.part", { station: ok.station, key: "s-1", name: "doc.pdf", offset: 0, length: 64, stream: true });
+    assert.equal(partRes.ok?.type, "application/pdf", JSON.stringify(partRes));
+    assert.equal(partRes.conn, authHandshake.conn, `station.file.part ok must carry conn: ${JSON.stringify(partRes)}`);
+    assert.equal(partRes.authGen, wsAuthGen, `station.file.part ok must carry authGen: ${JSON.stringify(partRes)}`);
+    const partChunks = core.messages.filter((m) => m.id === 33 && "value" in m);
+    assert.ok(partChunks.length >= 1, "station.file.part emitted streamed chunk value(s)");
+    for (const pc of partChunks) {
+      assert.equal(pc.conn, authHandshake.conn, `station.file.part chunk must carry conn: ${JSON.stringify(pc)}`);
+      assert.equal(pc.authGen, wsAuthGen, `station.file.part chunk must carry authGen: ${JSON.stringify(pc)}`);
+    }
     assert.deepEqual(station.broken, [], "every request is one the station takes");
   } finally {
     state.ended = true;

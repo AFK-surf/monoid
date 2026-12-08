@@ -50,7 +50,7 @@ pub fn ClientCore::call_workspace(self : ClientCore, name : String, params : bas
   if name.starts_with("composer.") {
     return ca_composer_ws(params)
   }
-  if name == "draft.put" {
+  if name == "draft.put" || name == "draft.get" {
     return match ca_draft_station(params) {
       Some(st) => Some(ca_of_address(st))
       None => None
