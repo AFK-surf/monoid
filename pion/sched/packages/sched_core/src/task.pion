@@ -44,9 +44,10 @@ fn Ctx::task(self : Ctx, rule : Rule, fair : Fair) -> form::Json {
       self.reset_spill()
       // With a plugin filter, every row the hardware fits is asked of it first, in one batch (two rows that say one
       // id included: the filter may keep either), with nothing said yet. Then the rows are gone through in the
-      // world's order as with none: a row is passed over once an earlier one of its id fits and was kept, else its
-      // hardware refusal, the filter's refusal or what it waits for is said where it stands. A filter that keeps
-      // every row so says (and spills for) exactly what a decision without it does, in the same order.
+      // world's order as with none: the filter's refusal of a row is said where it stands, a row it did not refuse is
+      // passed over once an earlier one of its id fits and was kept, else its hardware refusal or what it waits for is
+      // said there. A filter that keeps every row so says (and spills for) exactly what a decision without it does,
+      // in the same order.
       let rows : Array[Int] = []
       let mut i = 0
       while i < self.targets.length() {
@@ -84,13 +85,17 @@ fn Ctx::task(self : Ctx, rule : Rule, fair : Fair) -> form::Json {
       let ready : Array[Candidate] = []
       for r in rows {
         let t = self.targets[r]
+        match verdicts.get(r) {
+          Some(why) => {
+            self.refuse_by_plugin(tier, (t, None), why)
+            continue
+          }
+          None => ()
+        }
         if has_target(fit, t.id) || !self.task_hardware_ok(t, tier, pools[bi], tols, cs) {
           continue
         }
-        match verdicts.get(r) {
-          Some(why) => self.refuse_by_plugin(tier, (t, None), why)
-          None => self.task_fits(t, tier, scorers, tols, fair.penalty, fit, ready)
-        }
+        self.task_fits(t, tier, scorers, tols, fair.penalty, fit, ready)
       }
       if ready.length() > 0 {
         let best = keep_best(self.hook_scores(tier, ready), self.keep_most(), false, ordered=rule.strict_scorer_order)

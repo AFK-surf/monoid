@@ -136,23 +136,29 @@ fn pf_canonical(out : form::Json) -> String {
   form::json_stringify(form::Json::Obj(kept))
 }
 
-/// The fault kinds plugin `key` may be told with: what it does wrong, `plugin_error` for the hook it does not have (an
-/// error envelope, `unsupported_op`), and `disabled` once left out after three.
-fn pf_kinds(key : String) -> Array[String] {
-  if key == "loop" {
-    ["out_of_fuel", "plugin_error", "disabled"]
-  } else if key == "oob" || key == "div_zero" || key == "grow" {
-    ["trap", "plugin_error", "disabled"]
-  } else if key == "huge" {
-    ["answer_too_large", "plugin_error", "disabled"]
-  } else if key == "error_status" {
-    ["plugin_error", "disabled"]
-  } else {
-    ["bad_answer", "plugin_error", "disabled"]
+/// What each failing plugin is told as for each hook, as it is told alone over one pair (`ctx`, the single-plugin
+/// tests' batch): `<plugin id>/<op>` to its fault kind (none: that hook answers it). Each is what the plugin does wrong
+/// on that hook, never a kind of its own choosing in a larger decision.
+fn pf_expected(compiled : Array[CompiledSchedPlugin]) -> Map[String, String] {
+  let out : Map[String, String] = Map::new()
+  for p in compiled {
+    for op in ["filter", "score"] {
+      let rt = runtime([p])
+      rt.begin()
+      if op == "filter" {
+        let _ = rt.filter(ctx("vn", false, VN_REQ))
+      } else {
+        let _ = rt.score(ctx("vn", false, VN_REQ))
+      }
+      for f in rt.faults() {
+        out.set(p.id() + "/" + op, f.kind())
+      }
+    }
   }
+  out
 }
 
-fn pf_check(inputs : Array[form::Json], compiled : Array[CompiledSchedPlugin]) -> (PfCase) -> Option[prop::PropFailure] {
+fn pf_check(inputs : Array[form::Json], compiled : Array[CompiledSchedPlugin], expected : Map[String, String]) -> (PfCase) -> Option[prop::PropFailure] {
   fn(c : PfCase) -> Option[prop::PropFailure] {
     let input = pf_input(inputs, c)
     let ps : Array[CompiledSchedPlugin] = []
@@ -179,12 +185,14 @@ fn pf_check(inputs : Array[form::Json], compiled : Array[CompiledSchedPlugin]) -
       let faults = sched_core::jarr(with, "pluginFaults")
       for p in c.plugins {
         let id = compiled[p].id()
-        let kinds = pf_kinds(PF_FAULTY[p])
         let mut told = false
         for f in faults {
           if sched_core::jstr(f, "plugin", "") == id {
-            if !kinds.contains(sched_core::jstr(f, "kind", "")) {
-              return pf_fail("sched_plugin_fault_told", PF_FAULTY[p] + " told as " + form::json_stringify(f))
+            let kind = sched_core::jstr(f, "kind", "")
+            // (`disabled`: left out of the decision after three faults, the protocol's own word)
+            let want = expected.get(id + "/" + sched_core::jstr(f, "op", "")).unwrap_or("(none)")
+            if kind != want && kind != "disabled" {
+              return pf_fail("sched_plugin_fault_told", PF_FAULTY[p] + " told as " + form::json_stringify(f) + ", want " + want)
             }
             told = true
           }
@@ -205,5 +213,5 @@ fn pf_check(inputs : Array[form::Json], compiled : Array[CompiledSchedPlugin]) -
 test "pbt sched_plugin: failing plugins leave decide_json's decision and say each fault" {
   let inputs = pf_inputs()
   let compiled = pf_compiled()
-  prop::check_tape("sched_plugin_fail_open", prop::config(PF_CASES), pf_gen(inputs.length()), pf_check(inputs, compiled), pf_show(inputs))
+  prop::check_tape("sched_plugin_fail_open", prop::config(PF_CASES), pf_gen(inputs.length()), pf_check(inputs, compiled, pf_expected(compiled)), pf_show(inputs))
 }

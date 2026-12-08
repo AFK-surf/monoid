@@ -542,14 +542,28 @@ fn sc_nonfinite(v : form::Json, path : String) -> Option[String] {
   }
 }
 
-/// Whether `d` has at most 4 decimals: `d` times 10^4 is a whole number but for the error of one multiplication
-/// (judged apart from `round4`, which wrote it).
+/// Whether `d` is a number of at most 4 decimals, judged apart from `round4`, which wrote it: within one unit in the
+/// last place (2^-52 of it) of the nearest whole number of ten-thousandths. `round4` adds the rounded fraction to the
+/// whole part (as Monoid Hub's Gleam port does, byte for byte), so its sum may land one ulp off the nearest double
+/// (`1 + 0.1765` is `1.1764999999999999`); a value further off (`1000.0000001`) was never rounded.
 fn sc_rounded(d : Double) -> Bool {
-  let x = d * 10000.0
-  let whole = x.round()
-  let err = if x - whole < 0.0 { whole - x } else { x - whole }
-  let scale = if x < 0.0 { -x } else { x }
-  err <= 1.0e-9 * (if scale > 1.0 { scale } else { 1.0 })
+  let near = (d * 10000.0).round() / 10000.0
+  let err = if d - near < 0.0 { near - d } else { d - near }
+  let scale = if d < 0.0 { -d } else { d }
+  err <= 2.220446049250313e-16 * scale
+}
+
+test "pbt sched_core: the 4-decimal judge takes what round4 writes and refuses what it does not" {
+  for d in [0.0, 1.0, -2.5, 227.7143, 131.4118, 0.0001, 1000.0001, 123456.7891, -0.3333, 1.0 + 0.1765, 0.1 + 0.2] {
+    if !sc_rounded(d) {
+      panic("refused " + d.to_string())
+    }
+  }
+  for d in [1000.0000001, 0.00001, 227.71435, 1.0e-9, -0.33333, 1.17650001] {
+    if sc_rounded(d) {
+      panic("took " + d.to_string())
+    }
+  }
 }
 
 /// `key` of `v` as a finite number, else what it is instead.
@@ -845,8 +859,10 @@ fn sc_offered(out : form::Json, kind : String) -> Array[String] {
   keys
 }
 
-/// `sched_policy_only_narrows` against no policy at all: a policy in force offers nothing the policy of no policy
-/// (`sc_baseline`) would not, for every workload.
+/// `sched_policy_only_narrows` against an explicit wide policy (`sc_baseline`: every target in one tier taking
+/// everything, the rule's own tolerations): a policy in force offers a subset of what that offers, for every
+/// workload. This is the core's half; what the station would do with no policy at all is held at its own boundary
+/// (host_sessions `pbt_route_narrows_test.pion`).
 fn sc_narrows_baseline(input : form::Json) -> Option[prop::PropFailure] {
   let mode = jstr(jfield(input, "policy"), "mode", "enforce")
   if mode != "enforce" {
@@ -861,15 +877,19 @@ fn sc_narrows_baseline(input : form::Json) -> Option[prop::PropFailure] {
   let base = decide_json(sc_baseline(input, rule))
   // (a task runs on a sandbox only where something asks for one: a pool naming it, `filter.pion` `sandbox_asked`,
   // which no policy has; so a sandbox a policy's pool names is left out of the comparison)
+  // (an id is left out only where every row of it is a sandbox: a station saying the same id stays compared)
   let sandboxes : Array[String] = []
+  let others : Array[String] = []
   for t in jarr(jfield(input, "world"), "targets") {
     if jstr(t, "kind", "") == "sandbox" {
       sandboxes.push(jstr(t, "id", ""))
+    } else {
+      others.push(jstr(t, "id", ""))
     }
   }
   let offered : Array[String] = []
   for k in sc_offered(full, kind) {
-    if kind == "turn_account_route" || !has_str(sandboxes, k) {
+    if kind == "turn_account_route" || !has_str(sandboxes, k) || has_str(others, k) {
       offered.push(k)
     }
   }
@@ -879,7 +899,7 @@ fn sc_narrows_baseline(input : form::Json) -> Option[prop::PropFailure] {
   }
 }
 
-test "pbt sched_core: a policy in force offers nothing no policy would not, for every workload" {
+test "pbt sched_core: a policy in force offers a subset of what an explicit wide policy does, for every workload" {
   prop::check_tape("sched_policy_only_narrows_baseline", prop::config(SC_CASES), sc_input, sc_narrows_baseline, sc_show)
 }
 

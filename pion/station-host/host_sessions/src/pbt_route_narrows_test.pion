@@ -1,0 +1,196 @@
+// `route_policy_only_narrows` at the station's own boundary (`prop::check_tape`, pion/station-host/AGENTS.md: a policy
+// in force only narrows and orders what the station would do without it): the accounts a session may run on,
+// `failover.pion` `pick_among` over the candidates `select_profile` found. For a config of two to four `claude`
+// accounts (subscriptions with a cap or keys with a priority, an egress group or none, labels, taints, sessions
+// under way up to past their cap, some asked to sign in again or with their quota spent, some keeping to a model or refusing it, the session asking for
+// one or none) and a policy in force of drawn account rules (constraints on billing, labels,
+// sessions and priority, metered accounts kept out or not, tolerations, account policies), whatever the policy
+// picks is an account the station's own pick with no policy takes when it is the only candidate: never one it would
+// not run on.
+
+import "base_codec"
+import "prop"
+import "sql_db"
+
+/// Seeds the CI leg runs; a deep local hunt raises them.
+let RN_CASES : Int = 25
+
+struct RnCase {
+  profiles : Array[String]
+  active : Array[Int]
+  /// Per account: 0 nothing known, 1 asked to sign in again, 2 its quota spent.
+  status : Array[Int]
+  policy : String
+  station_egress : String
+  /// The model the session asks for (`""`: none said).
+  model : String
+}
+
+let RN_IDS : Array[String] = ["acct-a", "acct-b", "acct-c", "acct-d"]
+
+fn rn_profile(t : prop::Tape, id : String) -> String {
+  let more = StringBuilder::new()
+  if prop::bool(t) {
+    more.write_string(",\"maxConcurrentSessions\":" + prop::int_range(t, 1, 4).to_string())
+  } else if prop::bool(t) {
+    more.write_string(",\"priority\":" + prop::int_range(t, 0, 3).to_string())
+  }
+  match t.draw(4) {
+    0 => more.write_string(",\"egressGroup\":\"egress-west\"")
+    1 | 2 => more.write_string(",\"egressGroup\":\"egress-east\"")
+    _ => ()
+  }
+  match t.draw(4) {
+    0 => more.write_string(",\"labels\":{\"tier\":\"gold\"}")
+    1 => more.write_string(",\"labels\":{\"tier\":\"silver\",\"team\":\"proofs\"}")
+    _ => ()
+  }
+  match t.draw(4) {
+    0 => more.write_string(",\"models\":[\"claude-opus-5-5\"]")
+    1 => more.write_string(",\"disabledModels\":[\"claude-opus-5-5\"]")
+    _ => ()
+  }
+  if t.draw(4) == 0 {
+    more.write_string(",\"taints\":[{\"key\":\"dedicated\",\"value\":\"proofs\",\"effect\":\"" + prop::pick(t, ["NoSchedule", "PreferNoSchedule"]) + "\"}]")
+  }
+  let access = if t.draw(3) == 0 { "{\"kind\":\"anthropic-api\",\"key\":\"sk-test\"}" } else { "{\"kind\":\"subscription\"}" }
+  "{\"id\":\"" + id + "\",\"runtime\":\"claude\",\"home\":\"homes/" + id + "\",\"access\":" + access + more.to_string() + "}"
+}
+
+let RN_CONSTRAINTS : Array[String] = [
+  "account.billing == \"prepaid\"", "account.billing == \"metered\"", "account.labels[\"tier\"] == \"gold\"",
+  "!has(account.labels, \"team\")", "account.health.globalActiveSessions < 2", "account.priority > 1", "true", "false",
+  "account.labels.tier == null",
+]
+
+fn rn_policy(t : prop::Tape) -> String {
+  let tiers : Array[String] = []
+  for k in 0..<(1 + t.draw(2)) {
+    let cs : Array[String] = []
+    for _ in 0..<t.draw(3) {
+      cs.push(base_codec::json_stringify(base_codec::json_str(prop::pick(t, RN_CONSTRAINTS))))
+    }
+    tiers.push("{\"name\":\"t" + k.to_string() + "\",\"constraints\":[" + cs.join(",") + "]" + (if t.draw(3) == 0 { ",\"allowMeteredAccounts\":false" } else { "" }) + "}")
+  }
+  let rule = "{\"id\":\"route\",\"match\":{\"kind\":\"turn_account_route\"}," +
+  (if t.draw(3) == 0 { "\"tolerations\":[\"dedicated=proofs\"]," } else { "" }) + "\"tiers\":[" + tiers.join(",") + "]" +
+  (if prop::bool(t) { ",\"spilloverOn\":[\"any\"]" } else { "" }) + "}"
+  let rules = if t.draw(4) == 0 { "" } else { rule }
+  let ap = if t.draw(3) == 0 {
+    ",\"accountPolicies\":[{\"profileId\":\"" + prop::pick(t, RN_IDS) + "\",\"billing\":\"" + prop::pick(t, ["metered", "prepaid"]) + "\",\"priority\":" + t.draw(3).to_string() + "}]"
+  } else {
+    ""
+  }
+  "{\"version\":1,\"mode\":\"enforce\",\"pools\":[],\"rules\":[" + rules + "]" + ap + "}"
+}
+
+fn rn_case(t : prop::Tape) -> RnCase {
+  let n = 2 + t.draw(3)
+  let profiles : Array[String] = []
+  let active : Array[Int] = []
+  let status : Array[Int] = []
+  for i in 0..<n {
+    profiles.push(rn_profile(t, RN_IDS[i]))
+    active.push(t.draw(5))
+    status.push(if t.draw(3) == 0 { 1 + t.draw(2) } else { 0 })
+  }
+  RnCase::{ profiles, active, status, policy: rn_policy(t), station_egress: prop::pick(t, ["egress-east", "egress-west", ""]), model: prop::pick(t, ["", "claude-opus-5-5", "claude-sonnet-5-5"]) }
+}
+
+fn rn_show(c : RnCase) -> String {
+  let a : Array[String] = []
+  for i in 0..<c.active.length() {
+    a.push(c.active[i].to_string() + "/" + c.status[i].to_string())
+  }
+  "station egress " + c.station_egress + " model " + c.model + " active/status [" + a.join(",") + "]\nprofiles [" + c.profiles.join(",") + "]\npolicy " + c.policy
+}
+
+fn rn_cfg(c : RnCase) -> base_codec::Json {
+  let scheduling = if c.station_egress == "" { "{}" } else { "{\"egressGroup\":\"" + c.station_egress + "\"}" }
+  sched_j("{\"scheduling\":" + scheduling + ",\"profiles\":[" + c.profiles.join(",") + "]}")
+}
+
+/// What the station knows of each account's sign-in and quota (`profile_status`), in `db`.
+fn rn_status(db : sql_db::Db, c : RnCase) -> Unit {
+  for i in 0..<c.status.length() {
+    let row = if c.status[i] == 1 {
+      "INSERT INTO profile_status(profile,check_json,checked_at) VALUES(?1,'{\"state\":\"login\"}',1)"
+    } else if c.status[i] == 2 {
+      "INSERT INTO profile_status(profile,check_json,checked_at,quota_json,quota_at) VALUES(?1,'{\"state\":\"ok\"}',1,'{\"spent\":true,\"windows\":[{\"name\":\"5h\",\"usedPercent\":100,\"resetsAt\":1900000000000}]}',1)"
+    } else {
+      ""
+    }
+    if row != "" {
+      sched_must(db.run(row, [base_codec::json_str(RN_IDS[i])]) is Ok(_), "profile status kept")
+    }
+  }
+}
+
+/// `pick_among` for workspace w1 among `ids` (`summary_pick`'s), for the model the case asks for.
+fn rn_pick(db : sql_db::Db, owner : TurnOwner, cfg : base_codec::Json, ids : Array[String], active : Map[String, Int], model : String) -> Result[String, String] {
+  let candidates = wire_candidates(cfg, owner.data, ids)
+  let accounts : Map[String, String] = Map::new()
+  for p in candidates {
+    accounts.set(p.id, resolve_account_key(db, p))
+  }
+  let caps = fn(id : String) -> Option[Int] {
+    for p in candidates {
+      if p.id == id {
+        return p.max_concurrent_sessions
+      }
+    }
+    None
+  }
+  let signals = station_drivers::PoolSignals::{ ..wire_signals(db, active), max_sessions_fn: caps }
+  let asked = if model == "" { None } else { Some(model) }
+  match pick_among(db, owner.data, cfg, "w1", values(prop(cfg, "profiles")), candidates, "claude", asked, false, signals, Map::new(), accounts, fn() -> Map[String, Int] { account_loads(db, cfg, owner.data, active, Map::new()) }) {
+    Ok(p) => Ok(p.id)
+    Err(e) => Err(e)
+  }
+}
+
+fn rn_check(c : RnCase) -> Option[prop::PropFailure] {
+  let cfg = rn_cfg(c)
+  let ids : Array[String] = []
+  let active : Map[String, Int] = Map::new()
+  for i in 0..<c.profiles.length() {
+    ids.push(RN_IDS[i])
+    active.set(RN_IDS[i], c.active[i])
+  }
+  // What the station would run each account on with no policy, each the only candidate.
+  let (db0, owner0) = summary_station("pbt-route-none", cfg)
+  rn_status(db0, c)
+  let alone : Array[String] = []
+  for id in ids {
+    match rn_pick(db0, owner0, cfg, [id], active, c.model) {
+      Ok(p) => alone.push(p)
+      Err(_) => ()
+    }
+  }
+  db0.close()
+  // The policy's pick among them all.
+  let (db1, owner1) = summary_station("pbt-route-policy", cfg)
+  rn_status(db1, c)
+  match sched_policy_merge(db1, "w1", SchedPolicy::{ ..sched_kept(c.policy), epoch: 1L }) {
+    Ok(_) => ()
+    Err(e) => {
+      db1.close()
+      return Some(prop::failure("route_policy_kept", "the drawn policy was not kept: " + e))
+    }
+  }
+  let picked = rn_pick(db1, owner1, cfg, ids, active, c.model)
+  db1.close()
+  match picked {
+    Ok(p) =>
+    if !alone.contains(p) {
+      Some(prop::failure("route_policy_only_narrows", "the policy picked " + p + ", which the station would not run alone (it would: [" + alone.join(",") + "])"))
+    } else {
+      None
+    }
+    Err(_) => None
+  }
+}
+
+test "pbt route: a policy in force picks only an account the station would run on without it" {
+  prop::check_tape("route_policy_only_narrows", prop::config(RN_CASES), rn_case, rn_check, rn_show)
+}

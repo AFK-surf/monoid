@@ -235,8 +235,13 @@ fn pc_check(c : PcCase) -> Option[prop::PropFailure] {
   let theirs = StringBuilder::new()
   for i in 0..<(c.lines.length() + 1) {
     if i == c.handover {
+      // (handed over as bytes: the snapshot written out and read back, never the first parser's own values)
       let snap = pc_str(live.state())
-      let other = Live::of_state(live.state())
+      let kept = match js_json::parse(snap) {
+        Ok(v) => v
+        Err(e) => return Some(prop::failure("claude_state_snapshot", "the snapshot does not read back: " + e + "\n" + snap))
+      }
+      let other = Live::of_state(kept)
       let again = pc_str(other.state())
       if again != snap {
         return Some(prop::failure("claude_state_snapshot", "state " + snap + " reads back as " + again))
