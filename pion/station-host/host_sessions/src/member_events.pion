@@ -393,7 +393,8 @@ fn MemberEvents::tell_member_overviews(self : MemberEvents, of : (host_mesh::Vie
     let key = overview_key(c.ask.viewer,c.lang)
     if !made.contains(key) { made.set(key,of(c.ask.viewer)) }
   }
-  let sent : Map[String, Bool] = Map::new()
+  let next_baseline : Map[String, String] = Map::new()
+  let baseline_is_partial : Map[String, Bool] = Map::new()
   for token in self.clients.keys() {
     let c = self.clients[token]
     let key = overview_key(c.ask.viewer,c.lang)
@@ -405,7 +406,12 @@ fn MemberEvents::tell_member_overviews(self : MemberEvents, of : (host_mesh::Vie
             Some(patch_json) => {
               let frame = project_sse_piece(c.compat, "event: overview-patch\ndata: " + patch_json + "\n\n")
               let _ = c.ask.more(frame, false)
-              sent.set(key, true)
+              let applied = apply_overview_patch_json(before, patch_json).unwrap_or(payload)
+              let partial = applied != payload
+              if partial || !baseline_is_partial.get(key).unwrap_or(false) {
+                next_baseline.set(key, applied)
+                if partial { baseline_is_partial.set(key, true) }
+              }
             }
             None => ()
           }
@@ -413,25 +419,24 @@ fn MemberEvents::tell_member_overviews(self : MemberEvents, of : (host_mesh::Vie
         _ => {
           let frame = project_sse_piece(c.compat, "event: overview\ndata: " + payload + "\n\n")
           let _ = c.ask.more(frame, false)
-          sent.set(key, true)
+          if !baseline_is_partial.get(key).unwrap_or(false) {
+            next_baseline.set(key, payload)
+          }
         }
       }
       None => ()
     }
   }
-  // Keep only active keys; when a key was suppressed for every client, keep the last payload actually sent so
-  // unsent far-future jitter cannot hide a later expiry-boundary crossing at `now`.
+  // Keep only active keys; record the exact baseline delivered to clients (keeping partial-patch baselines intact so
+  // unsent far-future jitter on untouched profiles is still delivered when those profiles cross `now`).
   let next_told : Map[String, String] = Map::new()
   for key in made.keys() {
     match made[key] {
-      Some(payload) => {
-        if sent.get(key).unwrap_or(false) {
-          next_told.set(key, payload)
-        } else {
-          match self.told_overviews.get(key) {
-            Some(before) => next_told.set(key, before)
-            None => next_told.set(key, payload)
-          }
+      Some(payload) => match next_baseline.get(key) {
+        Some(updated) => next_told.set(key, updated)
+        None => match self.told_overviews.get(key) {
+          Some(before) => next_told.set(key, before)
+          None => next_told.set(key, payload)
         }
       }
       None => ()

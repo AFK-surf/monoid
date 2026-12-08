@@ -543,6 +543,68 @@ fn profile_ids_if_valid(items : Array[base_codec::Json]) -> Option[Array[String]
   Some(ids)
 }
 
+/// Applies an emitted `overview-patch` (`{ set, del, profilesPatch }`) onto a previous baseline overview JSON so the
+/// station tracks the exact state actually delivered to clients (leaving untouched profiles' raw timestamps intact).
+fn apply_overview_patch_json(before_json : String, patch_json : String) -> Option[String] {
+  let b = match base_codec::json_parse(before_json) { Ok(Obj(fs)) => fs; _ => return None }
+  let p = match base_codec::json_parse(patch_json) { Ok(j) if is_obj(j) => j; _ => return None }
+  let out : Array[(String, base_codec::Json)] = []
+  for kv in b { out.push(kv) }
+  match prop(p, "set") {
+    Obj(fs) => {
+      for kv in fs { base_codec::json_obj_set(out, kv.0, kv.1) }
+    }
+    _ => ()
+  }
+  let pp = prop(p, "profilesPatch")
+  if is_obj(pp) {
+    match prop(pp, "set") {
+      Arr(items) => {
+        let updates : Map[String, base_codec::Json] = Map::new()
+        for item in items {
+          let id = field(item, "id")
+          if id != "" { updates.set(id, item) }
+        }
+        if updates.length() > 0 {
+          for i in 0..<out.length() {
+            if out[i].0 == "profiles" {
+              match out[i].1 {
+                Arr(existing) => {
+                  let replaced : Array[base_codec::Json] = []
+                  for cur in existing {
+                    let cid = field(cur, "id")
+                    match updates.get(cid) {
+                      Some(upd) => replaced.push(upd)
+                      None => replaced.push(cur)
+                    }
+                  }
+                  out[i] = ("profiles", base_codec::json_arr(replaced))
+                }
+                _ => ()
+              }
+              break
+            }
+          }
+        }
+      }
+      _ => ()
+    }
+  }
+  match prop(p, "del") {
+    Arr(ds) => {
+      let drop : Map[String, Bool] = Map::new()
+      for d in ds { match d { Str(s) => drop.set(s, true); _ => () } }
+      if drop.length() > 0 {
+        let kept : Array[(String, base_codec::Json)] = []
+        for kv in out { if !drop.contains(kv.0) { kept.push(kv) } }
+        return Some(base_codec::json_stringify(base_codec::json_obj(kept)))
+      }
+    }
+    _ => ()
+  }
+  Some(base_codec::json_stringify(base_codec::json_obj(out)))
+}
+
 /// Computes an `overview-patch` (`{ set, del, profilesPatch }`) diff between two JSON overview objects.
 fn compute_overview_patch(before_json : String, after_json : String, profile_patch~ : Bool = false, now~ : Option[Int64] = None) -> Option[String] {
   let b = match base_codec::json_parse(before_json) { Ok(Obj(fs)) => fs; _ => return None }

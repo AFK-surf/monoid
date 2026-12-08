@@ -3401,3 +3401,63 @@ test("unchanged profile resetsAt never re-emits when wall clock crosses t-60s, t
     await stream.close();
   }
 });
+
+test("baseline profileStamps track actually delivered frames: partial profilesPatch emits p1 at t while full set.profiles emits 0 at t", async () => {
+  const time = testClock();
+  const targetT = 1_800_000_600_000;
+  await time.adjust(targetT - 300_000); // t - 5m
+  const { events } = setup(time.clock);
+  const state: any = {
+    counts: { running: 0 },
+    profiles: [
+      {
+        id: "p1",
+        runtime: "claude",
+        quota: { state: "ok", checkedAt: targetT - 300_000, windows: [{ label: "5 小时", usedPercent: 100, resetsAt: targetT - 410 }] },
+      },
+      {
+        id: "p2",
+        runtime: "claude",
+        quota: { state: "ok", checkedAt: targetT - 300_000, windows: [{ label: "5 小时", usedPercent: 20, resetsAt: targetT + 3_600_000 }] },
+      },
+    ],
+  };
+  events.follow({ overview: async () => structuredClone(state) });
+  const partialStream = reader((await events.open({ ...viewer("a@x"), device: "d-partial" }, "zh", false, [], [], null, false, [], false, null, true, { profilePatch: true })).body as AsyncIterable<Buffer>);
+  const fullPatchStream = reader((await events.open({ ...viewer("a@x"), device: "d-fullpatch" }, "zh", false, [], [], null, false, [], false, null, true, { profilePatch: false })).body as AsyncIterable<Buffer>);
+  try {
+    events.overviewChanged();
+    await settle();
+    assert.equal(partialStream.got.filter((e) => e.event === "overview").length, 1);
+    assert.equal(fullPatchStream.got.filter((e) => e.event === "overview").length, 1);
+
+    // At t - 2m: p1 jitters to t + 504 while p2.usedPercent changes to 45.
+    // partialStream receives only p2 via profilesPatch; fullPatchStream receives full set.profiles with p1(t+504).
+    await time.adjust(180_000); // t - 2m
+    state.profiles[0].quota.windows[0].resetsAt = targetT + 504;
+    state.profiles[1].quota.windows[0].usedPercent = 45;
+    events.overviewChanged();
+    await settle();
+    const partial1 = partialStream.got.filter((e) => e.event === "overview-patch");
+    const full1 = fullPatchStream.got.filter((e) => e.event === "overview-patch");
+    assert.equal(partial1.length, 1);
+    assert.deepEqual(partial1[0]!.data.profilesPatch.set.map((p: any) => p.id), ["p2"]);
+    assert.equal(full1.length, 1);
+    assert.equal(full1[0]!.data.set.profiles[0].quota.windows[0].resetsAt, targetT + 504);
+
+    // At t: partialStream still holds p1(t-410) -> must emit p1(t+504) once; fullPatchStream already holds p1(t+504) -> 0 frames.
+    await time.adjust(120_000); // t
+    assert.equal(time.clock.currentTimeMillisUnsafe(), targetT);
+    events.overviewChanged();
+    await settle();
+    const partial2 = partialStream.got.filter((e) => e.event === "overview-patch");
+    const full2 = fullPatchStream.got.filter((e) => e.event === "overview-patch");
+    assert.equal(partial2.length, 2, "partial profilesPatch device must receive p1 expiry fix at t");
+    assert.deepEqual(partial2[1]!.data.profilesPatch.set.map((p: any) => p.id), ["p1"]);
+    assert.equal(partial2[1]!.data.profilesPatch.set[0].quota.windows[0].resetsAt, targetT + 504);
+    assert.equal(full2.length, 1, "full set.profiles device already received p1(t+504) and must emit 0 frames at t");
+  } finally {
+    await partialStream.close();
+    await fullPatchStream.close();
+  }
+});

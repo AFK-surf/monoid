@@ -1879,33 +1879,6 @@ export class Events {
       const to: To = { viewer: item.vk, device: item.device };
       const missedSet = item.missed !== undefined && item.missed.length > 0 ? new Set(item.missed) : null;
       const canPatch = memoUnchanged && item.prevMemo !== undefined && item.changedKeys !== null;
-      // Preserve client-held profile reset stamps when `profiles` was not included in a patch, or for unchanged
-      // profiles in a `profilesPatch`, so suppressed far-future jitter cannot hide a later expiry crossing at `now`.
-      let storedMemo = item.nextMemo;
-      if (canPatch && item.prevMemo !== undefined) {
-        if (!item.changedKeys!.includes("profiles")) {
-          storedMemo = { ...item.nextMemo, profileStamps: item.prevMemo.profileStamps };
-        } else if (
-          item.prevMemo.profileIds !== null &&
-          item.nextMemo.profileIds !== null &&
-          item.prevMemo.profileNorms !== null &&
-          item.nextMemo.profileNorms !== null &&
-          item.prevMemo.profileStamps !== null &&
-          item.nextMemo.profileStamps !== null &&
-          item.prevMemo.profileIds.length === item.nextMemo.profileIds.length &&
-          item.prevMemo.profileIds.every((id, idx) => id === item.nextMemo.profileIds![idx])
-        ) {
-          const mergedStamps = item.nextMemo.profileStamps.map((st, idx) =>
-            item.prevMemo!.profileNorms![idx] !== item.nextMemo.profileNorms![idx] ||
-            profileStampsDifferNearNow(item.prevMemo!.profileStamps![idx], st, roundNow)
-              ? st
-              : item.prevMemo!.profileStamps![idx]!,
-          );
-          storedMemo = { ...item.nextMemo, profileStamps: mergedStamps };
-        }
-      }
-      this.overviewMemo.set(item.ok, storedMemo);
-      this.overviewTold.delete(item.ok);
       const profilePatchClients: Client[] = [];
       const plainPatchClients: Client[] = [];
       const fullClients: Client[] = [];
@@ -1922,11 +1895,15 @@ export class Events {
       }
       pushed++;
       let devicePatched = false;
+      let sentPartialProfiles = false;
+      let sentFullProfiles = false;
       const emittedPatchJsons = new Set<string>();
       const queuePatch = (clients: Client[], allowProfilePatch: boolean) => {
         if (clients.length === 0) return;
         const patchJson = serializeOverviewPatch(item.value, item.prevMemo!, item.nextMemo, item.changedKeys!, cache, allowProfilePatch, roundNow);
         if (patchJson !== null) {
+          if (allowProfilePatch && patchJson.includes('"profilesPatch":')) sentPartialProfiles = true;
+          else if (item.changedKeys!.includes("profiles")) sentFullProfiles = true;
           let group = patchGroups.get(patchJson);
           if (group === undefined) patchGroups.set(patchJson, (group = []));
           group.push({ ok: item.ok, clients });
@@ -1943,12 +1920,41 @@ export class Events {
       queuePatch(plainPatchClients, false);
       if (devicePatched) patched++;
       if (fullClients.length > 0) {
+        sentFullProfiles = true;
         const rawJson = serializeRawOverview(item.value, item.nextMemo, cache);
         let group = fullGroups.get(rawJson);
         if (group === undefined) fullGroups.set(rawJson, (group = []));
         group.push({ ok: item.ok, clients: fullClients });
         bytes += Buffer.byteLength(rawJson);
       }
+      // Update memo profileStamps according to what was actually sent: partial `profilesPatch` keeps old stamps for
+      // untouched profiles; non-profiles patches keep old stamps; full `set.profiles` / full `overview` advances all.
+      let storedMemo = item.nextMemo;
+      if (canPatch && item.prevMemo !== undefined) {
+        if (
+          sentPartialProfiles &&
+          item.prevMemo.profileIds !== null &&
+          item.nextMemo.profileIds !== null &&
+          item.prevMemo.profileNorms !== null &&
+          item.nextMemo.profileNorms !== null &&
+          item.prevMemo.profileStamps !== null &&
+          item.nextMemo.profileStamps !== null &&
+          item.prevMemo.profileIds.length === item.nextMemo.profileIds.length &&
+          item.prevMemo.profileIds.every((id, idx) => id === item.nextMemo.profileIds![idx])
+        ) {
+          const mergedStamps = item.nextMemo.profileStamps.map((st, idx) =>
+            item.prevMemo!.profileNorms![idx] !== item.nextMemo.profileNorms![idx] ||
+            profileStampsDifferNearNow(item.prevMemo!.profileStamps![idx], st, roundNow)
+              ? st
+              : item.prevMemo!.profileStamps![idx]!,
+          );
+          storedMemo = { ...item.nextMemo, profileStamps: mergedStamps };
+        } else if (!sentPartialProfiles && !sentFullProfiles) {
+          storedMemo = { ...item.nextMemo, profileStamps: item.prevMemo.profileStamps };
+        }
+      }
+      this.overviewMemo.set(item.ok, storedMemo);
+      this.overviewTold.delete(item.ok);
       if (!devicePatched && fullClients.length === 0) emptyDevices.push(item.ok);
     }
     for (const [patchJson, group] of patchGroups) {
