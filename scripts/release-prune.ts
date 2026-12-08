@@ -20,9 +20,10 @@
 // scripts/native.ts store-sync) once older than 14 days by the same word; the store's other parts never. The stations' own names, Node and the feeds are never touched.
 // CI runs it after `put` (.github/workflows/pipeline.yml). An old file it could not delete stays for the next run's
 // prune: a release already put and told never goes red for it (as scripts/native.ts's prune).
-//   node scripts/release-prune.ts [--dry-run] [--ci-natives-only]
+//   node scripts/release-prune.ts [--dry-run] [--ci-natives-only] [--max-seconds <n>]
 // Needs CLOUDFLARE_API_TOKEN (and CLOUDFLARE_ACCOUNT_ID, else the token's first account).
 
+import { createHash, createHmac } from "node:crypto";
 import { baseFile } from "./release-deltas.ts";
 import { tuiReleaseWords, type TuiRelease } from "../shared/release-signed.ts";
 
@@ -48,12 +49,25 @@ const WEB_ARCHIVE = /^desktop\/web\/stillfail-beta-web-0\.\d+\.(\d+)\.tar\.gz$/;
 const WEB_ARCHIVES = 5;
 const CI_NATIVE_PREFIX = "staged/ci-natives/";
 const CI_NATIVE = /^staged\/ci-natives\/(\d+)-/;
+const CI_NATIVE_10_DIGIT = /^staged\/ci-natives\/(\d{10})-/;
 const CI_NATIVE_SECONDS = 7 * 86400;
 
 /** A branch's native chunks stay as long as the run's receipts. */
 function expiredCiNative(key: string, now: number): boolean | undefined {
   const native = CI_NATIVE.exec(key);
   return native ? Number(native[1]) < now - CI_NATIVE_SECONDS : undefined;
+}
+
+/**
+ * R2 lists keys in UTF-8 lexicographical order. Real `staged/ci-natives/` receipts start with a 10-digit Unix
+ * timestamp (`cloud/src/index.ts`), so once `now - CI_NATIVE_SECONDS` is a 10-digit timestamp and listing reaches a
+ * 10-digit key at or past the cutoff, no later 10-digit key in the prefix can be expired.
+ */
+export function ciNativePastCutoff(key: string, now: number): boolean {
+  const cutoff = now - CI_NATIVE_SECONDS;
+  if (cutoff < 1_000_000_000 || cutoff >= 10_000_000_000) return false;
+  const m = CI_NATIVE_10_DIGIT.exec(key);
+  return m !== null && Number(m[1]) >= cutoff;
 }
 
 /** What a station's job staged, by when (seconds since 1970), and how long it may stay there. */
@@ -260,11 +274,12 @@ export type Sleep = (ms: number) => Promise<void>;
  * third throw thrown.
  */
 export async function apiWithRetry(fetchFn: Fetch, sleep: Sleep, token: string, path: string, init: RequestInit = {}): Promise<Response> {
+  const headers = { ...(init.headers as Record<string, string> | undefined), Authorization: `Bearer ${token}` };
   for (let attempt = 1; ; attempt++) {
     let response: Response;
     try {
       response = await fetchFn(`https://api.cloudflare.com/client/v4${path}`, {
-        ...init, headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(30_000),
+        ...init, headers, signal: AbortSignal.timeout(30_000),
       });
     } catch (error) {
       if (attempt === 3) throw error;
@@ -278,13 +293,304 @@ export async function apiWithRetry(fetchFn: Fetch, sleep: Sleep, token: string, 
   }
 }
 
+export type ListedObject = { key: string; last_modified?: unknown };
+export type ListPage = { result: ListedObject[]; result_info?: { cursor?: string; is_truncated?: boolean } };
+
+/**
+ * Walks paginated R2 List Objects results, stopping early when `stopAt` matches a key (used by `--ci-natives-only` to
+ * skip unexpired keys past the 7-day cutoff) or when `deadlineMs` is reached after at least one page.
+ */
+export async function listKeys(
+  fetchPage: (cursor: string) => Promise<ListPage>,
+  options: { stopAt?: (key: string) => boolean; deadlineMs?: number | undefined; nowMs?: () => number } = {},
+): Promise<{ keys: string[]; putAt: Map<string, number>; truncatedByBudget: boolean }> {
+  const keys: string[] = [];
+  const putAt = new Map<string, number>();
+  const nowMs = options.nowMs ?? Date.now;
+  let pages = 0;
+  let truncatedByBudget = false;
+  for (let cursor = ""; ;) {
+    if (options.deadlineMs !== undefined && pages > 0 && nowMs() >= options.deadlineMs) {
+      truncatedByBudget = true;
+      break;
+    }
+    const page = await fetchPage(cursor);
+    pages++;
+    let stopped = false;
+    for (const o of page.result) {
+      if (options.stopAt?.(o.key)) {
+        stopped = true;
+        break;
+      }
+      keys.push(o.key);
+      const put = typeof o.last_modified === "string" ? Date.parse(o.last_modified) / 1000 : NaN;
+      if (Number.isFinite(put)) putAt.set(o.key, put);
+    }
+    if (stopped) break;
+    cursor = page.result_info?.cursor ?? "";
+    if (!page.result_info?.is_truncated || !cursor) break;
+  }
+  return { keys, putAt, truncatedByBudget };
+}
+
+export type R2TempCreds = { accessKeyId: string; secretAccessKey: string; sessionToken: string };
+
+const S3_DELETE_BATCH_SIZE = 1000;
+const S3_DELETE_CONCURRENCY = 4;
+const BULK_DELETE_THRESHOLD = 16;
+
+const escapeXml = (s: string) =>
+  s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&apos;");
+
+const unescapeXml = (s: string) =>
+  s.replace(/&(amp|lt|gt|quot|apos);|&#x([0-9a-fA-F]+);|&#(\d+);/g, (m, named, hex, dec) => {
+    if (named === "amp") return "&";
+    if (named === "lt") return "<";
+    if (named === "gt") return ">";
+    if (named === "quot") return '"';
+    if (named === "apos") return "'";
+    const code = hex ? Number.parseInt(hex, 16) : Number.parseInt(dec, 10);
+    return Number.isFinite(code) ? String.fromCodePoint(code) : m;
+  });
+
+/** Builds an S3 `DeleteObjects` (`POST /<bucket>?delete`) XML request body in quiet mode. */
+export function s3DeleteObjectsXml(keys: string[]): string {
+  return `<?xml version="1.0" encoding="UTF-8"?><Delete xmlns="http://s3.amazonaws.com/doc/2003-03-15/"><Quiet>true</Quiet>${keys.map((k) => `<Object><Key>${escapeXml(k)}</Key></Object>`).join("")}</Delete>`;
+}
+
+/**
+ * Parses an S3 `DeleteObjects` XML response body. Returns `null` when the payload is not a `<DeleteResult>` document,
+ * otherwise returns each `<Error>` entry reported for keys that could not be deleted.
+ */
+export function parseDeleteErrors(xml: string): { key: string; code: string; message: string }[] | null {
+  if (!/<DeleteResult(?:\s[^>]*)?\/?>/.test(xml)) return null;
+  const errors: { key: string; code: string; message: string }[] = [];
+  for (const m of xml.matchAll(/<Error>([\s\S]*?)<\/Error>/g)) {
+    const block = m[1]!;
+    const tag = (name: string) => {
+      const hit = new RegExp(`<${name}>([\\s\\S]*?)<\\/${name}>`).exec(block);
+      return hit ? unescapeXml(hit[1]!) : "";
+    };
+    errors.push({ key: tag("Key"), code: tag("Code") || "Unknown", message: tag("Message") });
+  }
+  return errors;
+}
+
+const sha256Hex = (data: Buffer | string) => createHash("sha256").update(data).digest("hex");
+const hmac = (key: Buffer | string, data: string) => createHmac("sha256", key).update(data).digest();
+
+/** Signs an S3 `DeleteObjects` (`POST https://<account>.r2.cloudflarestorage.com/<bucket>?delete`) request with AWS SigV4. */
+export function signS3DeleteObjects(
+  creds: R2TempCreds,
+  account: string,
+  bucket: string,
+  body: string,
+  nowDate: Date = new Date(),
+): { url: string; headers: Record<string, string> } {
+  const host = `${account}.r2.cloudflarestorage.com`;
+  const bodyBuf = Buffer.from(body, "utf8");
+  const contentMd5 = createHash("md5").update(bodyBuf).digest("base64");
+  const payloadHash = sha256Hex(bodyBuf);
+  const amzDate = nowDate.toISOString().replace(/[:-]|\.\d{3}/g, "");
+  const dateStamp = amzDate.slice(0, 8);
+  const canonicalHeaders =
+    `content-md5:${contentMd5}\n` +
+    `content-type:application/xml\n` +
+    `host:${host}\n` +
+    `x-amz-content-sha256:${payloadHash}\n` +
+    `x-amz-date:${amzDate}\n` +
+    `x-amz-security-token:${creds.sessionToken}\n`;
+  const signedHeaders = "content-md5;content-type;host;x-amz-content-sha256;x-amz-date;x-amz-security-token";
+  const canonicalRequest = `POST\n/${bucket}\ndelete=\n${canonicalHeaders}\n${signedHeaders}\n${payloadHash}`;
+  const scope = `${dateStamp}/auto/s3/aws4_request`;
+  const stringToSign = `AWS4-HMAC-SHA256\n${amzDate}\n${scope}\n${sha256Hex(canonicalRequest)}`;
+  const kDate = hmac(`AWS4${creds.secretAccessKey}`, dateStamp);
+  const kRegion = hmac(kDate, "auto");
+  const kService = hmac(kRegion, "s3");
+  const kSigning = hmac(kService, "aws4_request");
+  const signature = hmac(kSigning, stringToSign).toString("hex");
+  return {
+    url: `https://${host}/${bucket}?delete`,
+    headers: {
+      "content-md5": contentMd5,
+      "content-type": "application/xml",
+      "x-amz-content-sha256": payloadHash,
+      "x-amz-date": amzDate,
+      "x-amz-security-token": creds.sessionToken,
+      authorization: `AWS4-HMAC-SHA256 Credential=${creds.accessKeyId}/${scope}, SignedHeaders=${signedHeaders}, Signature=${signature}`,
+    },
+  };
+}
+
+/**
+ * Issues short-lived R2 S3 temporary credentials scoped to `prefixes` (when provided) for bulk `DeleteObjects`.
+ * Returns `null` when the token cannot verify or issue temp credentials so callers fall back to REST `DELETE`.
+ */
+export async function issueR2DeleteCredentials(
+  fetchFn: Fetch,
+  token: string,
+  account: string,
+  bucket: string,
+  prefixes?: string[],
+  mode: "actions-first" | "permission-only" = "actions-first",
+): Promise<{ creds: R2TempCreds; usedActions: boolean } | null> {
+  if (!/^[a-f0-9]{32}$/.test(account)) return null;
+  const cfJson = async (path: string, init: RequestInit = {}): Promise<{ ok: boolean; status: number; result: any }> => {
+    try {
+      const response = await fetchFn(`https://api.cloudflare.com/client/v4${path}`, {
+        ...init,
+        headers: { ...(init.headers as Record<string, string> | undefined), Authorization: `Bearer ${token}` },
+        signal: AbortSignal.timeout(15_000),
+      });
+      const body = await response.json().catch(() => null);
+      const result = body && typeof body === "object" && body.success ? body.result : null;
+      return { ok: response.ok && result !== null, status: response.status, result };
+    } catch {
+      return { ok: false, status: 0, result: null };
+    }
+  };
+  let verified = await cfJson(`/accounts/${account}/tokens/verify`);
+  if (!verified.ok || verified.result?.status !== "active") {
+    verified = await cfJson("/user/tokens/verify");
+  }
+  const parentId = typeof verified.result?.id === "string" ? verified.result.id : "";
+  if (!verified.ok || verified.result?.status !== "active" || !/^[a-f0-9]{32}$/.test(parentId)) return null;
+
+  const base = { bucket, parentAccessKeyId: parentId, ...(prefixes?.length ? { prefixes } : {}), ttlSeconds: 900 };
+  const attempts: { payload: Record<string, unknown>; usedActions: boolean }[] = mode === "permission-only"
+    ? [{ payload: { ...base, permission: "object-read-write" }, usedActions: false }]
+    : [
+        { payload: { ...base, actions: ["DeleteObject", "DeleteObjects"] }, usedActions: true },
+        { payload: { ...base, permission: "object-read-write" }, usedActions: false },
+      ];
+  for (const { payload, usedActions } of attempts) {
+    const granted = await cfJson(`/accounts/${account}/r2/temp-access-credentials`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    if (granted.ok) {
+      const { accessKeyId, secretAccessKey, sessionToken } = granted.result ?? {};
+      if (typeof accessKeyId === "string" && accessKeyId && typeof secretAccessKey === "string" && secretAccessKey && typeof sessionToken === "string" && sessionToken) {
+        return { creds: { accessKeyId, secretAccessKey, sessionToken }, usedActions };
+      }
+    }
+    // Only fall through to the broader permission tier when the endpoint rejects the granular actions payload.
+    if (granted.status !== 400 && granted.status !== 422) break;
+  }
+  return null;
+}
+
+/**
+ * Deletes `doomed` keys in batches of 1,000 via R2's S3 `DeleteObjects` API (up to 4 batches concurrently after a
+ * single probe batch succeeds). If the probe batch returns a non-transient 400/401/403, returns `fallback: true` so
+ * the caller can fall back to per-object REST `DELETE`.
+ */
+export async function deleteDoomedBulk(
+  doomed: string[],
+  creds: R2TempCreds,
+  account: string,
+  bucket: string,
+  fetchFn: Fetch,
+  sleep: Sleep,
+  options: {
+    log?: (line: string) => void;
+    deadlineMs?: number | undefined;
+    nowMs?: () => number;
+    nowDate?: () => Date;
+    batchSize?: number;
+  } = {},
+): Promise<{ deleted: number; left: number; stoppedByBudget: boolean; fallback: boolean }> {
+  const log = options.log ?? console.error;
+  const nowMs = options.nowMs ?? Date.now;
+  const nowDate = options.nowDate ?? (() => new Date());
+  const batchSize = options.batchSize ?? S3_DELETE_BATCH_SIZE;
+  const batches: string[][] = [];
+  for (let i = 0; i < doomed.length; i += batchSize) batches.push(doomed.slice(i, i + batchSize));
+  if (batches.length === 0) return { deleted: 0, left: 0, stoppedByBudget: false, fallback: false };
+
+  const sendBatch = async (batch: string[], probe: boolean): Promise<{ left: number; fallback: boolean }> => {
+    const body = s3DeleteObjectsXml(batch);
+    for (let attempt = 1; ; attempt++) {
+      let response: Response;
+      try {
+        const { url, headers } = signS3DeleteObjects(creds, account, bucket, body, nowDate());
+        response = await fetchFn(url, { method: "POST", headers, body, signal: AbortSignal.timeout(30_000) });
+      } catch (error) {
+        if (attempt === 3) {
+          log(`bulk deleting ${batch.length} keys failed (${error instanceof Error ? error.message : String(error)}): the next prune deletes them`);
+          return { left: batch.length, fallback: false };
+        }
+        await sleep(5_000);
+        continue;
+      }
+      if (probe && (response.status === 400 || response.status === 401 || response.status === 403)) {
+        await response.arrayBuffer().catch(() => {});
+        return { left: batch.length, fallback: true };
+      }
+      if (response.ok) {
+        const xml = await response.text();
+        const errors = parseDeleteErrors(xml);
+        if (errors === null) {
+          log(`bulk deleting ${batch.length} keys returned an unexpected body: the next prune deletes them`);
+          return { left: batch.length, fallback: false };
+        }
+        for (const err of errors) {
+          log(`deleting ${err.key || "(unknown key)"} failed (${err.code}): the next prune deletes it`);
+        }
+        return { left: Math.min(errors.length, batch.length), fallback: false };
+      }
+      if (attempt === 3) {
+        await response.arrayBuffer().catch(() => {});
+        log(`bulk deleting ${batch.length} keys failed (${response.status}): the next prune deletes them`);
+        return { left: batch.length, fallback: false };
+      }
+      await response.arrayBuffer().catch(() => {});
+      await sleep(response.status === 429 ? retryAfterMs(response) : 5_000);
+    }
+  };
+
+  const first = await sendBatch(batches[0]!, true);
+  if (first.fallback) return { deleted: 0, left: doomed.length, stoppedByBudget: false, fallback: true };
+
+  let left = first.left;
+  let stoppedByBudget = false;
+  let next = 1;
+  const worker = async () => {
+    while (next < batches.length) {
+      if (options.deadlineMs !== undefined && nowMs() >= options.deadlineMs) {
+        stoppedByBudget = true;
+        return;
+      }
+      const idx = next++;
+      const res = await sendBatch(batches[idx]!, false);
+      left += res.left;
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(S3_DELETE_CONCURRENCY, batches.length - 1) }, () => worker()));
+  for (let i = next; i < batches.length; i++) left += batches[i]!.length;
+  return { deleted: doomed.length - left, left, stoppedByBudget, fallback: false };
+}
+
 /**
  * The doomed keys deleted 8 at a time. One that will not go (its last answer neither 2xx nor 404, or thrown) is said and
  * left for the next prune, which finds it again: old files left a run longer never fail a release that was put.
  */
-export async function deleteDoomed(doomed: string[], del: (key: string) => Promise<Response>, log: (line: string) => void = console.error): Promise<{ deleted: number; left: number }> {
+export async function deleteDoomed(
+  doomed: string[],
+  del: (key: string) => Promise<Response>,
+  log: (line: string) => void = console.error,
+  options: { deadlineMs?: number | undefined; nowMs?: () => number } = {},
+): Promise<{ deleted: number; left: number; stoppedByBudget?: boolean }> {
   let left = 0;
+  let stoppedByBudget = false;
+  const nowMs = options.nowMs ?? Date.now;
   for (let i = 0; i < doomed.length; i += 8) {
+    if (options.deadlineMs !== undefined && i > 0 && nowMs() >= options.deadlineMs) {
+      left += doomed.length - i;
+      stoppedByBudget = true;
+      break;
+    }
     await Promise.all(doomed.slice(i, i + 8).map(async (key) => {
       try {
         const response = await del(key);
@@ -297,17 +603,34 @@ export async function deleteDoomed(doomed: string[], del: (key: string) => Promi
       }
     }));
   }
-  return { deleted: doomed.length - left, left };
+  return stoppedByBudget ? { deleted: doomed.length - left, left, stoppedByBudget } : { deleted: doomed.length - left, left };
+}
+
+export function parseMaxSeconds(argv: string[]): number | undefined {
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i]!;
+    if (arg === "--max-seconds" || arg.startsWith("--max-seconds=")) {
+      const raw = arg === "--max-seconds" ? argv[i + 1] : arg.slice("--max-seconds=".length);
+      const parsed = raw === undefined ? NaN : Number(raw);
+      if (!Number.isFinite(parsed) || parsed <= 0) throw new Error(`Invalid --max-seconds value: ${raw ?? "(missing)"}`);
+      return parsed;
+    }
+  }
+  return undefined;
 }
 
 if (import.meta.main) {
+  const startedAtMs = Date.now();
   const dryRun = process.argv.includes("--dry-run");
   const ciNativesOnly = process.argv.includes("--ci-natives-only");
+  const maxSeconds = parseMaxSeconds(process.argv.slice(2));
+  const deadlineMs = maxSeconds === undefined ? undefined : startedAtMs + maxSeconds * 1000;
+  const listDeadlineMs = maxSeconds === undefined ? undefined : startedAtMs + Math.min(maxSeconds / 2, Math.max(1, maxSeconds - 30)) * 1000;
   const token = process.env.CLOUDFLARE_API_TOKEN;
   if (!token) throw new Error("CLOUDFLARE_API_TOKEN is not set");
 
-  const api = (path: string, init: RequestInit = {}) =>
-    apiWithRetry(fetch, (ms) => new Promise((r) => setTimeout(r, ms)), token, path, init);
+  const sleep: Sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const api = (path: string, init: RequestInit = {}) => apiWithRetry(fetch, sleep, token, path, init);
   const json = async (path: string): Promise<any> => {
     const response = await api(path);
     if (!response.ok) throw new Error(`${path}: ${response.status} ${await response.text()}`);
@@ -322,29 +645,25 @@ if (import.meta.main) {
   }
   const objects = `/accounts/${account}/r2/buckets/${BUCKET}/objects`;
 
+  const now = Date.now() / 1000;
   // (each object's last_modified, an ISO 8601 time, when it was written: Cloudflare's R2 List Objects; one not read as a
   // time is left out of putAt, and what goes by it stays)
-  const keys: string[] = [];
-  const putAt = new Map<string, number>();
-  for (let cursor = ""; ;) {
-    const query = new URLSearchParams({ per_page: "1000" });
-    if (ciNativesOnly) query.set("prefix", CI_NATIVE_PREFIX);
-    if (cursor) query.set("cursor", cursor);
-    const page = await json(`${objects}?${query}`);
-    for (const o of page.result as { key: string; last_modified?: unknown }[]) {
-      keys.push(o.key);
-      const put = typeof o.last_modified === "string" ? Date.parse(o.last_modified) / 1000 : NaN;
-      if (Number.isFinite(put)) putAt.set(o.key, put);
-    }
-    cursor = page.result_info?.cursor ?? "";
-    if (!page.result_info?.is_truncated || !cursor) break;
-  }
+  const { keys, putAt, truncatedByBudget: listTruncated } = await listKeys(
+    (cursor) => {
+      const query = new URLSearchParams({ per_page: "1000" });
+      if (ciNativesOnly) query.set("prefix", CI_NATIVE_PREFIX);
+      if (cursor) query.set("cursor", cursor);
+      return json(`${objects}?${query}`);
+    },
+    ciNativesOnly
+      ? { stopAt: (key) => ciNativePastCutoff(key, now), deadlineMs: listDeadlineMs }
+      : { deadlineMs: listDeadlineMs },
+  );
 
-  const now = Date.now() / 1000;
   let doomed: string[];
   if (ciNativesOnly) {
     doomed = keys.filter((key) => expiredCiNative(key, now) === true);
-    console.log(`${doomed.length} expired CI chunks to delete`);
+    console.log(`${doomed.length} expired CI chunks to delete${listTruncated ? " (listing paused at time budget)" : ""}`);
   } else {
     const feeds: Record<string, string> = {};
     for (const feed of FEEDS) {
@@ -368,8 +687,45 @@ if (import.meta.main) {
     for (const key of aheadOf(keys, feeds)) console.log(`above its feed: ${key}`);
     console.log(`${keys.length} files, ${doomed.length} old installers, deltas, blockmaps, archives, staged files, symbols and readers to delete`);
   }
-  for (const key of doomed) console.log(`  ${key}`);
+  if (ciNativesOnly && doomed.length > 50) {
+    for (const key of doomed.slice(0, 20)) console.log(`  ${key}`);
+    console.log(`  ... (${doomed.length - 25} more)`);
+    for (const key of doomed.slice(-5)) console.log(`  ${key}`);
+  } else {
+    for (const key of doomed) console.log(`  ${key}`);
+  }
   if (dryRun) process.exit(0);
-  const { deleted, left } = await deleteDoomed(doomed, (key) => api(`${objects}/${encodeObjectKey(key)}`, { method: "DELETE" }));
-  console.log(`deleted ${deleted} (${left} left for next prune)`);
+
+  let deleted = 0;
+  let left = doomed.length;
+  let stoppedByBudget = false;
+  let usedBulk = false;
+  if (doomed.length >= BULK_DELETE_THRESHOLD) {
+    const prefixes = ciNativesOnly ? [CI_NATIVE_PREFIX] : undefined;
+    let issued = await issueR2DeleteCredentials(fetch, token, account!, BUCKET, prefixes, "actions-first");
+    while (issued) {
+      const bulk = await deleteDoomedBulk(doomed, issued.creds, account!, BUCKET, fetch, sleep, { deadlineMs });
+      if (!bulk.fallback) {
+        deleted = bulk.deleted;
+        left = bulk.left;
+        stoppedByBudget = bulk.stoppedByBudget;
+        usedBulk = true;
+        break;
+      }
+      if (issued.usedActions) {
+        issued = await issueR2DeleteCredentials(fetch, token, account!, BUCKET, prefixes, "permission-only");
+        continue;
+      }
+      console.warn("release-prune: R2 S3 bulk DeleteObjects was refused; falling back to per-object REST DELETE");
+      break;
+    }
+  }
+  if (!usedBulk) {
+    const res = await deleteDoomed(doomed, (key) => api(`${objects}/${encodeObjectKey(key)}`, { method: "DELETE" }), console.error, { deadlineMs });
+    deleted = res.deleted;
+    left = res.left;
+    stoppedByBudget = res.stoppedByBudget === true;
+  }
+  const suffix = stoppedByBudget || listTruncated ? "; time budget reached" : "";
+  console.log(`deleted ${deleted} (${left} left for next prune${suffix})`);
 }

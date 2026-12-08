@@ -2,8 +2,24 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { createHash, createHmac } from "node:crypto";
 import { baseFile } from "../scripts/release-deltas.ts";
-import { aheadOf, apiWithRetry, deleteDoomed, doomedOf, encodeObjectKey, type Fetch } from "../scripts/release-prune.ts";
+import {
+  aheadOf,
+  apiWithRetry,
+  ciNativePastCutoff,
+  deleteDoomed,
+  deleteDoomedBulk,
+  doomedOf,
+  encodeObjectKey,
+  issueR2DeleteCredentials,
+  listKeys,
+  parseDeleteErrors,
+  parseMaxSeconds,
+  s3DeleteObjectsXml,
+  signS3DeleteObjects,
+  type Fetch,
+} from "../scripts/release-prune.ts";
 
 // What scripts/release-prune.ts deletes of the releases bucket, as a decision on its keys and feeds: the bases of the
 // next deltas stay (the installers the feeds' deltas are from, the Windows installers' raw forms with them, the station's archives its
@@ -315,4 +331,243 @@ test("deleting: a key that will not go is said and left for the next prune, the 
     `deleting ${keys[2]} failed (500): the next prune deletes it`,
     `deleting ${keys[9]} failed (other side closed): the next prune deletes it`,
   ]);
+});
+
+test("ciNativePastCutoff and listKeys: stops paginating once lexicographical 10-digit receipts reach the 7-day cutoff or time budget", async () => {
+  const now = 1_800_000_000;
+  const cutoff = now - 7 * 86400;
+  assert.equal(ciNativePastCutoff(`staged/ci-natives/${cutoff - 1}-abc/u1`, now), false);
+  assert.equal(ciNativePastCutoff(`staged/ci-natives/${cutoff}-abc/u2`, now), true);
+  assert.equal(ciNativePastCutoff(`staged/ci-natives/${cutoff + 5}-abc/u3`, now), true);
+  assert.equal(ciNativePastCutoff("staged/ci-natives/not-a-timestamp/u4", now), false);
+  assert.equal(ciNativePastCutoff(`staged/ci-natives/${cutoff}-abc/u2`, 500_000_000), false);
+
+  const cursors: string[] = [];
+  const pages = await listKeys(
+    async (cursor) => {
+      cursors.push(cursor);
+      if (cursor === "") {
+        return {
+          result: [
+            { key: `staged/ci-natives/${cutoff - 10}-a/1` },
+            { key: `staged/ci-natives/${cutoff - 2}-a/2` },
+          ],
+          result_info: { cursor: "p2", is_truncated: true },
+        };
+      }
+      if (cursor === "p2") {
+        return {
+          result: [
+            { key: `staged/ci-natives/${cutoff - 1}-a/3` },
+            { key: `staged/ci-natives/${cutoff}-a/4` },
+            { key: `staged/ci-natives/${cutoff + 1}-a/5` },
+          ],
+          result_info: { cursor: "p3", is_truncated: true },
+        };
+      }
+      throw new Error("should not fetch page 3 after reaching cutoff");
+    },
+    { stopAt: (key) => ciNativePastCutoff(key, now) },
+  );
+  assert.deepEqual(cursors, ["", "p2"]);
+  assert.equal(pages.truncatedByBudget, false);
+  assert.deepEqual(pages.keys, [
+    `staged/ci-natives/${cutoff - 10}-a/1`,
+    `staged/ci-natives/${cutoff - 2}-a/2`,
+    `staged/ci-natives/${cutoff - 1}-a/3`,
+  ]);
+
+  let clock = 0;
+  const budgeted = await listKeys(
+    async (cursor) => {
+      clock += 60_000;
+      return { result: [{ key: `k-${cursor || "0"}` }], result_info: { cursor: "next", is_truncated: true } };
+    },
+    { deadlineMs: 50_000, nowMs: () => clock },
+  );
+  assert.equal(budgeted.truncatedByBudget, true);
+  assert.deepEqual(budgeted.keys, ["k-0"]);
+});
+
+test("S3 DeleteObjects XML, error parsing, and SigV4 signing match AWS S3 canonicalization", () => {
+  const xml = s3DeleteObjectsXml(["staged/ci-natives/1-a/k1", "weird/<&>\"'key"]);
+  assert.equal(
+    xml,
+    '<?xml version="1.0" encoding="UTF-8"?><Delete xmlns="http://s3.amazonaws.com/doc/2003-03-15/"><Quiet>true</Quiet><Object><Key>staged/ci-natives/1-a/k1</Key></Object><Object><Key>weird/&lt;&amp;&gt;&quot;&apos;key</Key></Object></Delete>',
+  );
+  assert.deepEqual(parseDeleteErrors('<?xml version="1.0"?><DeleteResult xmlns="http://s3.amazonaws.com/doc/2003-03-15/"/>'), []);
+  assert.deepEqual(
+    parseDeleteErrors('<DeleteResult><Error><Key>a&amp;b</Key><Code>AccessDenied</Code><Message>no</Message></Error></DeleteResult>'),
+    [{ key: "a&b", code: "AccessDenied", message: "no" }],
+  );
+  assert.equal(parseDeleteErrors("<html>502 Bad Gateway</html>"), null);
+
+  const account = "0123456789abcdef0123456789abcdef";
+  const creds = { accessKeyId: "AK_TEST", secretAccessKey: "SK_TEST", sessionToken: "TOK_TEST" };
+  const signed = signS3DeleteObjects(creds, account, "stillfail-releases", xml, new Date("2026-12-08T03:30:00.000Z"));
+  assert.equal(signed.url, `https://${account}.r2.cloudflarestorage.com/stillfail-releases?delete`);
+  assert.equal(signed.headers["content-md5"], createHash("md5").update(xml).digest("base64"));
+  assert.equal(signed.headers["x-amz-content-sha256"], createHash("sha256").update(xml).digest("hex"));
+  assert.equal(signed.headers["x-amz-date"], "20261208T033000Z");
+  assert.equal(signed.headers["x-amz-security-token"], "TOK_TEST");
+  const expectedCanonical =
+    `POST\n/stillfail-releases\ndelete=\n` +
+    `content-md5:${signed.headers["content-md5"]}\n` +
+    `content-type:application/xml\n` +
+    `host:${account}.r2.cloudflarestorage.com\n` +
+    `x-amz-content-sha256:${signed.headers["x-amz-content-sha256"]}\n` +
+    `x-amz-date:20261208T033000Z\n` +
+    `x-amz-security-token:TOK_TEST\n\n` +
+    `content-md5;content-type;host;x-amz-content-sha256;x-amz-date;x-amz-security-token\n` +
+    signed.headers["x-amz-content-sha256"];
+  const stringToSign = `AWS4-HMAC-SHA256\n20261208T033000Z\n20261208/auto/s3/aws4_request\n${createHash("sha256").update(expectedCanonical).digest("hex")}`;
+  const kDate = createHmac("sha256", "AWS4SK_TEST").update("20261208").digest();
+  const kRegion = createHmac("sha256", kDate).update("auto").digest();
+  const kService = createHmac("sha256", kRegion).update("s3").digest();
+  const kSigning = createHmac("sha256", kService).update("aws4_request").digest();
+  const expectedSig = createHmac("sha256", kSigning).update(stringToSign).digest("hex");
+  assert.equal(
+    signed.headers.authorization,
+    `AWS4-HMAC-SHA256 Credential=AK_TEST/20261208/auto/s3/aws4_request, SignedHeaders=content-md5;content-type;host;x-amz-content-sha256;x-amz-date;x-amz-security-token, Signature=${expectedSig}`,
+  );
+});
+
+test("issueR2DeleteCredentials: prefers delete-only actions and falls back to object-read-write on 400", async () => {
+  const account = "0123456789abcdef0123456789abcdef";
+  const parentId = "abcdef0123456789abcdef0123456789";
+  const bodies: Record<string, unknown>[] = [];
+  const fetchFn: Fetch = async (url, init) => {
+    if (url.endsWith(`/accounts/${account}/tokens/verify`)) {
+      return new Response(JSON.stringify({ success: true, result: { id: parentId, status: "active" } }), { status: 200 });
+    }
+    bodies.push(JSON.parse(String(init.body)));
+    if (bodies.length === 1) return new Response(JSON.stringify({ success: false }), { status: 400 });
+    return new Response(JSON.stringify({
+      success: true,
+      result: { accessKeyId: "ak", secretAccessKey: "sk", sessionToken: "st" },
+    }), { status: 200 });
+  };
+  const issued = await issueR2DeleteCredentials(fetchFn, "tok", account, "stillfail-releases", ["staged/ci-natives/"]);
+  assert.deepEqual(issued, { creds: { accessKeyId: "ak", secretAccessKey: "sk", sessionToken: "st" }, usedActions: false });
+  assert.deepEqual(bodies[0], {
+    bucket: "stillfail-releases",
+    parentAccessKeyId: parentId,
+    prefixes: ["staged/ci-natives/"],
+    ttlSeconds: 900,
+    actions: ["DeleteObject", "DeleteObjects"],
+  });
+  assert.deepEqual(bodies[1], {
+    bucket: "stillfail-releases",
+    parentAccessKeyId: parentId,
+    prefixes: ["staged/ci-natives/"],
+    ttlSeconds: 900,
+    permission: "object-read-write",
+  });
+});
+
+test("deleteDoomedBulk: batches deletes, reports per-key XML errors, triggers fallback on probe 403, and respects deadline", async () => {
+  const account = "0123456789abcdef0123456789abcdef";
+  const creds = { accessKeyId: "ak", secretAccessKey: "sk", sessionToken: "st" };
+  const keys = Array.from({ length: 7 }, (_, i) => `staged/ci-natives/1-a/${i}`);
+
+  // Probe 403 immediately requests fallback without issuing further batches.
+  let probeCalls = 0;
+  const denied = await deleteDoomedBulk(keys, creds, account, "stillfail-releases", async () => {
+    probeCalls++;
+    return new Response("forbidden", { status: 403 });
+  }, sleeper().sleep, { batchSize: 3 });
+  assert.equal(probeCalls, 1);
+  assert.deepEqual(denied, { deleted: 0, left: 7, stoppedByBudget: false, fallback: true });
+
+  // Normal batched execution with a partial XML error and a transient 429 retry.
+  const lines: string[] = [];
+  let seen = 0;
+  const s = sleeper();
+  const ok = await deleteDoomedBulk(keys, creds, account, "stillfail-releases", async (_url, init) => {
+    seen++;
+    const body = String(init.body);
+    if (seen === 2) return new Response("slow", { status: 429, headers: { "Retry-After": "1" } });
+    if (body.includes("/1</Key>")) {
+      return new Response(`<DeleteResult><Error><Key>${keys[1]}</Key><Code>InternalError</Code><Message>retry</Message></Error></DeleteResult>`, { status: 200 });
+    }
+    return new Response("<DeleteResult></DeleteResult>", { status: 200 });
+  }, s.sleep, { batchSize: 3, log: (l) => lines.push(l) });
+  assert.deepEqual(ok, { deleted: 6, left: 1, stoppedByBudget: false, fallback: false });
+  assert.deepEqual(s.slept, [1_000]);
+  assert.deepEqual(lines, [`deleting ${keys[1]} failed (InternalError): the next prune deletes it`]);
+
+  // Budget stops before launching remaining batches and counts unstarted keys in `left`.
+  let now = 0;
+  const budgeted = await deleteDoomedBulk(keys, creds, account, "stillfail-releases", async () => {
+    now += 10_000;
+    return new Response("<DeleteResult/>", { status: 200 });
+  }, sleeper().sleep, { batchSize: 3, deadlineMs: 5_000, nowMs: () => now });
+  assert.deepEqual(budgeted, { deleted: 3, left: 4, stoppedByBudget: true, fallback: false });
+});
+
+test("deleteDoomed and parseMaxSeconds: respect --max-seconds budget and validate input", async () => {
+  assert.equal(parseMaxSeconds(["--ci-natives-only"]), undefined);
+  assert.equal(parseMaxSeconds(["--max-seconds", "180"]), 180);
+  assert.equal(parseMaxSeconds(["--max-seconds=90"]), 90);
+  assert.throws(() => parseMaxSeconds(["--max-seconds", "0"]), /Invalid --max-seconds/);
+  assert.throws(() => parseMaxSeconds(["--max-seconds"]), /Invalid --max-seconds/);
+
+  const keys = Array.from({ length: 16 }, (_, i) => `k-${i}`);
+  let now = 0;
+  const res = await deleteDoomed(keys, async () => {
+    now += 2_000;
+    return new Response(null, { status: 204 });
+  }, () => {}, { deadlineMs: 5_000, nowMs: () => now });
+  assert.deepEqual(res, { deleted: 8, left: 8, stoppedByBudget: true });
+});
+
+test("CI archive cleanup CLI: stops listing at 7-day cutoff and bulk-deletes via R2 S3 DeleteObjects", () => {
+  const account = "0123456789abcdef0123456789abcdef";
+  const parentId = "abcdef0123456789abcdef0123456789";
+  const mock = `
+    import assert from "node:assert/strict";
+    Date.now = () => ${NOW} * 1_000;
+    const expired = Array.from({ length: 20 }, (_, i) => "staged/ci-natives/" + (1700000000 + i) + "-commit/chunk-" + i);
+    const seen = [];
+    globalThis.fetch = async (at, init = {}) => {
+      const url = new URL(at);
+      seen.push((init.method ?? "GET") + " " + url.origin + url.pathname + url.search);
+      if (url.origin === "https://api.cloudflare.com" && url.pathname.endsWith("/objects")) {
+        assert.equal(url.searchParams.get("cursor"), null, "must stop before requesting page 2");
+        return Response.json({
+          result: [...expired.map((key) => ({ key })), { key: "staged/ci-natives/${NOW}-commit/fresh" }],
+          result_info: { cursor: "page-2", is_truncated: true },
+        });
+      }
+      if (url.pathname.endsWith("/tokens/verify")) {
+        return Response.json({ success: true, result: { id: "${parentId}", status: "active" } });
+      }
+      if (url.pathname.endsWith("/r2/temp-access-credentials")) {
+        return Response.json({
+          success: true,
+          result: { accessKeyId: "ak", secretAccessKey: "sk", sessionToken: "st" },
+        });
+      }
+      if (url.origin === "https://${account}.r2.cloudflarestorage.com" && url.search === "?delete") {
+        const body = String(init.body);
+        for (const key of expired) assert.ok(body.includes("<Key>" + key + "</Key>"), "missing " + key);
+        assert.ok(!body.includes("fresh"), "must not delete unexpired key");
+        return new Response('<?xml version="1.0"?><DeleteResult xmlns="http://s3.amazonaws.com/doc/2003-03-15/"/>', { status: 200 });
+      }
+      throw new Error("unexpected fetch: " + url.href);
+    };
+    process.once("beforeExit", () => {
+      assert.equal(seen.filter((s) => s.includes("?delete")).length, 1);
+      assert.equal(seen.filter((s) => s.startsWith("DELETE ")).length, 0);
+    });
+  `;
+  const script = fileURLToPath(new URL("../scripts/release-prune.ts", import.meta.url));
+  const run = spawnSync(
+    process.execPath,
+    ["--import", "data:text/javascript," + encodeURIComponent(mock), script, "--ci-natives-only", "--max-seconds", "180"],
+    { encoding: "utf8", env: { ...process.env, CLOUDFLARE_ACCOUNT_ID: account, CLOUDFLARE_API_TOKEN: "test" }, timeout: 10_000 },
+  );
+  assert.equal(run.status, 0, run.stdout + run.stderr);
+  assert.match(run.stdout, /20 expired CI chunks to delete/);
+  assert.match(run.stdout, /deleted 20 \(0 left for next prune\)/);
 });

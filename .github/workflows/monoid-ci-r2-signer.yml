@@ -30,4 +30,4 @@ jobs:
         continue-on-error: true
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.MONOID_CLOUDFLARE_API_TOKEN }}
-        run: node scripts/release-prune.ts --ci-natives-only
+        run: node scripts/release-prune.ts --ci-natives-only --max-seconds 180
