@@ -14,7 +14,7 @@ import { fileURLToPath } from "node:url";
 
 import { experimentalItemsOf, experimentalOf, featuresOf, stationHasCapability } from "../../../client/core-ts/src/features.ts";
 import { pictureRelay, relayedPicture } from "../../../client/core-ts/src/picture-relay.ts";
-import { dayOf, holdsWhole, sameDetailCoverage, usageHistoryRange, withPart } from "../../../client/core-ts/src/station/usage-part.ts";
+import { dayOf, holdsWhole, sameDetailCoverage, sameOwnersCoverage, usageHistoryRange, withPart } from "../../../client/core-ts/src/station/usage-part.ts";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(HERE, "../../..");
@@ -310,12 +310,19 @@ test("behavioral differential: parity_cli new:<key> topics, stationUpdate manage
     rows: [{ day, session: "s1", runtime: "claude", model: "m", calls: 3, input: 300, cacheRead: 10, cacheWrite: 5, output: 150 }],
     remoteRuns: [{ at: from + 9_000, session: "remote:ws:st:s1", count: 4 }],
   };
+  const heldPreOwners = {
+    ...held,
+    rows: [{ day: "2026-11-01", session: "chat:c-old", person: "system:auto", runtime: "claude", model: "m", calls: 1, input: 100, cacheRead: 0, cacheWrite: 0, output: 50 }],
+  };
+  const partWithOwners = { ...part, owners: { s1: "a@x" } };
   const [
     pionHoldsOk,
     pionHoldsPending,
     pionHoldsPreparing,
     pionSameOk,
     pionSameMismatch,
+    pionOwnersMismatch,
+    pionOwnersOk,
     pionMerged,
   ] = runParityBatch([
     { op: "usagePart.holdsWhole", args: { held, from: held.from } },
@@ -323,6 +330,8 @@ test("behavioral differential: parity_cli new:<key> topics, stationUpdate manage
     { op: "usagePart.holdsWhole", args: { held: { ...held, detailsPreparing: true }, from: held.from } },
     { op: "usagePart.sameDetailCoverage", args: { held, part } },
     { op: "usagePart.sameDetailCoverage", args: { held, part: { ...part, detailSince: from } } },
+    { op: "usagePart.sameOwnersCoverage", args: { held: heldPreOwners, part: partWithOwners, day } },
+    { op: "usagePart.sameOwnersCoverage", args: { held: { ...heldPreOwners, owners: { "chat:c-old": "a@x" } }, part: partWithOwners, day } },
     { op: "usagePart.withPart", args: { held, part, day, since: from } },
   ]);
   assert.equal(pionHoldsOk, holdsWhole(held, held.from));
@@ -330,6 +339,8 @@ test("behavioral differential: parity_cli new:<key> topics, stationUpdate manage
   assert.equal(pionHoldsPreparing, holdsWhole({ ...held, detailsPreparing: true }, held.from));
   assert.equal(pionSameOk, sameDetailCoverage(held, part));
   assert.equal(pionSameMismatch, sameDetailCoverage(held, { ...part, detailSince: from }));
+  assert.equal(pionOwnersMismatch, sameOwnersCoverage(heldPreOwners, partWithOwners, day));
+  assert.equal(pionOwnersOk, sameOwnersCoverage({ ...heldPreOwners, owners: { "chat:c-old": "a@x" } }, partWithOwners, day));
   assert.deepEqual(pionMerged, JSON.parse(JSON.stringify(withPart(held, part, day, from))));
 
   const picUrls = [

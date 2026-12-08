@@ -90,13 +90,16 @@ pub fn me_node(v : view::View, core : settings::Core, here : () -> settings::Her
   // that failed) is no block shown, nothing said in red; an ask again that failed for a while (the network, the
   // cloud's trouble) keeps the answer shown
   let referral : signals::Signal[(String, Int, Option[codec::Json])] = signals::signal(("", 0, Option::None))
+  let referral_seq : signals::Ref[Int] = signals::ref_new(0)
   v.reacts(fn() { (here().sub, stint()) }, fn(asked) {
     let sub = asked.0
+    referral_seq.v += 1
+    let mine = referral_seq.v
     if referral.untracked().0 != sub {
       referral.set((sub, 0, Option::None))
     }
     (core.call)("account.referral", settings::obj([("account", settings::str(sub))]), fn(r) {
-      guard referral.untracked().0 == sub else { return }
+      guard referral_seq.v == mine && referral.untracked().0 == sub else { return }
       match r {
         Ok(got) if settings::text(Some(got), "url") != "" => referral.set((sub, 1, Some(got)))
         Err(e) if referral.untracked().1 == 1 && !referral_unknown(e) => ()
