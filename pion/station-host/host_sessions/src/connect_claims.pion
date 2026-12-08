@@ -175,13 +175,11 @@ fn MoveHandle::merge_claims(self : MoveHandle, w : World, data : String, plane :
   let full = full_stations_in(plane,ws)
   let settled = match self.get("dirLocal") { Arr(xs) => { let out : Array[String] = []; for x in xs { match x { Str(id) => out.push(id); _ => () } }; Some(out) }; _ => None }
   let (won,yields) = host_upkeep::directory_merge_from(w,data,here,home,ws,raw,pusher,fn(s : String) -> Bool { full.contains(s) },settled=settled)?
-  if won.length() > 0 {
-    self.dir_changed()
-    host_plugins::connects_changed()
-    // (a connect plugin's another station holds now: drained here before whoever sent its claim is answered, so that
-    // station dials out only once no socket of it is open here)
-    yield_plugin_connects(data, here, host_plugins::STOP_BUDGET_MS)?
-  }
+  if won.length() > 0 { self.dir_changed() }
+  // (a connect plugin of `ws` another station holds now, by these claims or by ones taken in before whose drain was not
+  // done then: ended here before whoever sent them is answered, so that station dials out only once it has)
+  let plugins_yielded = yield_plugin_connects(data, here, ws, host_plugins::STOP_BUDGET_MS)
+  if won.length() > 0 { host_plugins::connects_changed() }
   // (a connect plugin's another station handed here: this station's to tell, the others take its claim from it alone)
   let given : Array[base_codec::Json] = []
   for c in won { if pusher == "" && field(c,"holder") == here && field(prop(c,"known"),"origin") == PLUGIN_ORIGIN { given.push(c) } }
@@ -194,6 +192,7 @@ fn MoveHandle::merge_claims(self : MoveHandle, w : World, data : String, plane :
       _ => ()
     }
   }
+  plugins_yielded?
   yielded
 }
 

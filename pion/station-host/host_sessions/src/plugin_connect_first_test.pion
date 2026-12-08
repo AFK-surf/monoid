@@ -41,6 +41,10 @@ struct PcfNet {
   unfenced : Map[String, Bool]
   // (`<taker>><giver>`: the taker does not take the giver's claim in, as a station whose roster lacks the giver)
   rejects : Map[String, Bool]
+  // (pairs whose asks are refused, as by a station still draining: reached, nothing said)
+  refused : Map[String, Bool]
+  // (the roster not had in time)
+  no_roster : Array[Bool]
   at : Map[String, () -> Unit]
   holds_asked : Array[Int]
   stopped : Array[Bool]
@@ -78,7 +82,7 @@ fn pcf_station(root : String, name : String, sv : PcfService, runs : Bool) -> Pc
 }
 
 fn pcf_net(stations : Array[PcfStation]) -> PcfNet {
-  PcfNet::{ stations, cut: Map::new(), unheld: Map::new(), unfenced: Map::new(), rejects: Map::new(), at: Map::new(), holds_asked: [0], stopped: [false], now: [0L], wrote: [0], unreached: [] }
+  PcfNet::{ stations, cut: Map::new(), unheld: Map::new(), unfenced: Map::new(), rejects: Map::new(), refused: Map::new(), no_roster: [false], at: Map::new(), holds_asked: [0], stopped: [false], now: [0L], wrote: [0], unreached: [] }
 }
 
 fn pcf_pair(a : String, b : String) -> String { if a < b { a + "|" + b } else { b + "|" + a } }
@@ -134,17 +138,19 @@ fn pcf_ways(me : PcfStation, net : PcfNet) -> PluginClaimWays {
   }
   PluginClaimWays::{
     peers: fn() {
+      if net.no_roster[0] { return None }
       let out : Array[String] = []
       for s in net.stations { if s.name != me.name { out.push(s.name) } }
-      out
+      Some(out)
     },
     holds: fn(ps) {
       pcf_hook(net, me.name + ":holds")
       net.holds_asked[0] = net.holds_asked[0] + 1
-      let out : Array[(String, base_codec::Json)] = []
+      let out : Array[(String, Option[base_codec::Json])] = []
       for p in ps {
         match by(p) {
-          Some(s) if !net.cut.contains(pcf_pair(me.name, p)) && !net.unheld.contains(pcf_pair(me.name, p)) => out.push((p, base_codec::json_obj([("holds", base_codec::json_bool(pcf_holder(s) == s.name)), ("runs", base_codec::json_bool(s.runs))])))
+          Some(_) if net.refused.contains(pcf_pair(me.name, p)) => out.push((p, None))
+          Some(s) if !net.cut.contains(pcf_pair(me.name, p)) && !net.unheld.contains(pcf_pair(me.name, p)) => out.push((p, Some(base_codec::json_obj([("holds", base_codec::json_bool(pcf_holder(s) == s.name)), ("runs", base_codec::json_bool(s.runs))]))))
           _ => ()
         }
       }
@@ -155,6 +161,7 @@ fn pcf_ways(me : PcfStation, net : PcfNet) -> PluginClaimWays {
       let out : Array[(String, Bool)] = []
       for p in ps {
         match by(p) {
+          Some(_) if net.refused.contains(pcf_pair(me.name, p)) => out.push((p, false))
           Some(s) if !net.cut.contains(pcf_pair(me.name, p)) && !net.unfenced.contains(pcf_pair(me.name, p)) => {
             // (as a station answers a fence: what was sent taken in first, then what it keeps said and taken in here)
             let mine = pcf_claims(me)
@@ -487,8 +494,8 @@ test "connect plugins settled at once: with no station id nothing changes, not e
   waits.set(plugin_connect_key("ws_a", PCF_ID, ""), PluginClaimWait::{ until: 5000L, leader: "", skipped: [], unfenced: ["st_b"], backoff: 1000L })
   waits.set(plugin_connect_key("ws_a", "acme.gone", ""), PluginClaimWait::{ until: 5000L, leader: "st_b", skipped: [], unfenced: [], backoff: 0L })
   let found = [("ws_a", PCF_ID, "sha", false), ("ws_a", "acme.sig", "sha2", true)]
-  pcx_ck(plugin_connects_local(root, "", found, [], waits, 1000L) is None && waits.keys().length() == 2, "no station id: nothing settled, every wait kept")
-  match plugin_connects_local(root, "st_a", found, [], waits, 1000L) {
+  pcx_ck(plugin_connects_local(root, "", found, [], waits, 1000L, []) is None && waits.keys().length() == 2, "no station id: nothing settled, every wait kept")
+  match plugin_connects_local(root, "st_a", found, [], waits, 1000L, []) {
     Some((want, asks)) => pcx_ck(want.keys() == [plugin_connect_key("ws_a", "acme.sig", "sha2")] && asks.length() == 0 && waits.keys() == [plugin_connect_key("ws_a", PCF_ID, "")], "the signal provider runs, the fence waits, a wait no longer looked at let go")
     None => panic("settled")
   }
@@ -515,31 +522,36 @@ test "plugin connect whose fence had not gone through as the process ended: fenc
   pcf_done(root, [a, b])
 }
 
-test "a connect plugin held elsewhere now is drained before whoever sent that claim is answered" {
+test "a connect plugin held elsewhere now: whoever asks, first or again, is answered only once that very run has ended" {
   let root = pcf_root("yield")
   pcx_ck(station_sys::mkdir_p(root), "data")
   let _ = host_upkeep::plugin_connect_claim(root, "st_b", "ws_y", "acme.lost")
   let _ = host_upkeep::plugin_connect_claim(root, "st_a", "ws_y", "acme.kept")
-  let run = fn() -> PluginConnectRun { PluginConnectRun::{ serial: PLUGIN_CONNECT_SERIAL.fetch_add(1), inbox: host_plugins::ConnectInbox::new(), stop: host_runtime::CancelToken::new(), hard: host_runtime::CancelToken::new(), drained: Channel::new(1) } }
-  let (lost, kept) = (run(), run())
-  let (kl, kk) = (plugin_connect_key("ws_y", "acme.lost", "sha"), plugin_connect_key("ws_y", "acme.kept", "sha"))
-  PLUGIN_CONNECTS.lock().set(kl, lost)
-  PLUGIN_CONNECTS.unlock()
-  PLUGIN_CONNECTS.lock().set(kk, kept)
-  PLUGIN_CONNECTS.unlock()
-  // (its driver has not drained: not answered as done, ended hard)
-  pcx_ck(yield_plugin_connects(root, "st_a", 0L) is Err(_) && host_runtime::cancelled(lost.stop) && host_runtime::cancelled(lost.hard), "still draining: refused, told to stop and ended")
-  pcx_ck(!host_runtime::cancelled(kept.stop) && PLUGIN_CONNECTS.lock().contains(kk), "the one still held here goes on")
-  PLUGIN_CONNECTS.unlock()
-  // (another run of it, drained in time: answered once it said so)
-  let again = run()
-  PLUGIN_CONNECTS.lock().set(kl, again)
-  PLUGIN_CONNECTS.unlock()
-  let _ = again.drained.send("acme.lost")
-  pcx_ck(yield_plugin_connects(root, "st_a", 0L) is Ok(_) && host_runtime::cancelled(again.stop) && !PLUGIN_CONNECTS.lock().contains(kl), "drained: answered, gone from those running")
-  PLUGIN_CONNECTS.unlock()
-  let _ = PLUGIN_CONNECTS.lock().remove(kk)
-  PLUGIN_CONNECTS.unlock()
+  let _ = host_upkeep::plugin_connect_claim(root, "st_b", "ws_z", "acme.lost")
+  let run = fn() -> PluginConnectRun { PluginConnectRun::{ serial: PLUGIN_CONNECT_SERIAL.fetch_add(1), inbox: host_plugins::ConnectInbox::new(), stop: host_runtime::CancelToken::new(), hard: host_runtime::CancelToken::new(), ended: Channel::new(1) } }
+  let (lost, kept, other) = (run(), run(), run())
+  let (kl, kk, ko) = (plugin_connect_key("ws_y", "acme.lost", "sha"), plugin_connect_key("ws_y", "acme.kept", "sha"), plugin_connect_key("ws_z", "acme.lost", "sha"))
+  for x in [(kl, lost), (kk, kept), (ko, other)] {
+    let (k, r) = x
+    PLUGIN_CONNECTS.lock().set(k, r)
+    PLUGIN_CONNECTS.unlock()
+  }
+  let has = fn(k : String) -> Bool {
+    let yes = PLUGIN_CONNECTS.lock().contains(k)
+    PLUGIN_CONNECTS.unlock()
+    yes
+  }
+  // (no station or workspace named: nothing touched)
+  pcx_ck(yield_plugin_connects(root, "", "ws_y", 0L) is Ok(_) && yield_plugin_connects(root, "st_a", "", 0L) is Ok(_) && !host_runtime::cancelled(lost.stop), "nothing named: nothing told to stop")
+  // (its run has not ended: asked first and again, refused each time, and still among those running)
+  pcx_ck(yield_plugin_connects(root, "st_a", "ws_y", 0L) is Err(_) && host_runtime::cancelled(lost.stop) && host_runtime::cancelled(lost.hard) && has(kl), "still ending: refused, told to stop and end hard, kept among those running")
+  pcx_ck(yield_plugin_connects(root, "st_a", "ws_y", 0L) is Err(_) && has(kl), "asked again before it ended: refused again")
+  pcx_ck(!host_runtime::cancelled(kept.stop) && !host_runtime::cancelled(other.stop) && has(kk) && has(ko), "the one held here and the other workspace's go on")
+  // (that very run ends: taken out, and every asker answered)
+  plugin_connect_ended(kl, lost)
+  pcx_ck(yield_plugin_connects(root, "st_a", "ws_y", 0L) is Ok(_) && !has(kl), "ended: answered, gone from those running")
+  plugin_connect_ended(kk, kept)
+  plugin_connect_ended(ko, other)
   let _ = (station_jobs::sys_fs().remove_dir_all)(root)
 }
 
@@ -571,4 +583,62 @@ test "the directory is exchanged again as the rosters change once it changed sin
   pcx_ck(mh.exchange_wanted("st_b"), "a claim written here since: asked again")
   mh.exchanged_at(1000L, "st_b", false)
   pcx_ck(!mh.exchange_wanted("st_b"), "waiting for its retry: left to it")
+}
+
+test "plugin connect fence cut short as the station stops: its mark kept, nothing settled" {
+  let root = pcf_root("stop")
+  let sv = pcf_service()
+  let (a, b) = (pcf_station(root, "st_a", sv, true), pcf_station(root, "st_b", sv, true))
+  let net = pcf_net([a, b])
+  let leader = host_upkeep::plugin_connect_leader("ws_a", PCF_ID, ["st_a", "st_b"])
+  let l = if leader == "st_a" { a } else { b }
+  // (the drain comes as the fence is under way: its asks end with nothing)
+  net.at.set(l.name + ":fence", fn() {
+    net.stopped[0] = true
+    net.cut.set(pcf_pair("st_a", "st_b"), true)
+  })
+  pcx_ck(pcf_settle(l, net, 1000L) is PluginClaimed::Elsewhere && plugin_unfenced(l.data, l.name, "ws_a", PCF_ID) && net.unreached.length() == 0 && sv.dialed.length() == 0, "stopping: not started, its mark kept, nobody taken for cut off")
+  pcf_done(root, [a, b])
+}
+
+test "plugin connect fence asked of a station that refuses it (still draining): reached, the start held back until it confirms" {
+  let root = pcf_root("refused")
+  let sv = pcf_service()
+  let (a, b) = (pcf_station(root, "st_a", sv, true), pcf_station(root, "st_b", sv, true))
+  let net = pcf_net([a, b])
+  net.refused.set(pcf_pair("st_a", "st_b"), true)
+  // (neither its probe nor its fence answered but by a refusal: never taken for cut off)
+  let r = pcf_settle(a, net, 1000L)
+  pcx_ck(pcf_waiting(r) && sv.dialed.length() == 0 && net.unreached.length() == 0, "refused: waits, nothing dialed")
+  let _ = net.refused.remove(pcf_pair("st_a", "st_b"))
+  pcx_ck(pcf_held(pcf_settle(a, net, 1000L + PLUGIN_FENCE_RETRY_MS)) && sv.dialed == ["st_a"], "answered: started once")
+  let ok = host_mesh::PeerReply::{ token: 0L, result: Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("holds", base_codec::json_bool(false))]), None)), unreached: false, stopped: false }
+  let no = host_mesh::PeerReply::{ token: 0L, result: Err("still draining"), unreached: false, stopped: false }
+  let gone = host_mesh::PeerReply::{ token: 0L, result: Err("unreachable"), unreached: true, stopped: false }
+  pcx_ck(plugin_reply_of(ok) is Some(Some(_)) && plugin_reply_of(no) is Some(None) && plugin_reply_of(gone) is None, "an answer, a refusal (reached), not reached")
+  pcf_done(root, [a, b])
+}
+
+test "plugin connect marks: one being written, or marks that cannot be read, fence the claim again; a roster not had settles nothing" {
+  let root = pcf_root("marks")
+  let sv = pcf_service()
+  let (a, b) = (pcf_station(root, "st_a", sv, true), pcf_station(root, "st_b", sv, true))
+  let net = pcf_net([a, b])
+  let key = plugin_connect_key("ws_a", PCF_ID, "")
+  // (the process ended between its mark and its claim's write: the claim on disk, the mark `pending`)
+  let _ = host_upkeep::plugin_connect_claim(a.data, "st_a", "ws_a", PCF_ID)
+  pcx_ck(plugin_unfenced_put(a.data, key, "pending") is Ok(_) && plugin_unfenced(a.data, "st_a", "ws_a", PCF_ID), "being written: not fenced")
+  pcx_ck(plugin_claim_local(a.data, "st_a", "ws_a", PCF_ID, a.waits, 1000L) is None, "not run as the directory says")
+  // (the roster not had: nothing settled, the mark kept, asked again later)
+  net.no_roster[0] = true
+  pcx_ck(pcf_settle(a, net, 1000L) is PluginClaimed::Waiting(_, true, None) && plugin_unfenced(a.data, "st_a", "ws_a", PCF_ID) && sv.dialed.length() == 0, "no roster: waits, mark kept")
+  pcx_ck(pcf_settle(a, net, 1500L) is PluginClaimed::Waiting(_, false, None), "not asked again before its time")
+  net.no_roster[0] = false
+  pcx_ck(pcf_held(pcf_settle(a, net, 1000L + PLUGIN_FENCE_RETRY_MS)) && !plugin_unfenced(a.data, "st_a", "ws_a", PCF_ID) && sv.dialed == ["st_a"], "fenced: started once, mark let go")
+  // (marks that cannot be read: every claim kept here fenced again, the file set aside before it is written)
+  pcx_ck(station_sys::write_file_mode(a.data + "/plugin-claims-unfenced.json", "{not json".to_bytes(), 384, false), "garbled")
+  pcx_ck(plugin_unfenced(a.data, "st_a", "ws_a", PCF_ID) && plugin_claim_local(a.data, "st_a", "ws_a", PCF_ID, a.waits, 5000L) is None, "unreadable: not run unfenced")
+  pcx_ck(plugin_claim_local(a.data, "st_a", "ws_a", PCF_ID, a.waits, 5000L, started=true) is Some(PluginClaimed::Held(None)), "one running in this process goes on")
+  pcx_ck(plugin_unfenced_put(a.data, key, "") is Ok(_) && station_sys::read_file_strict(a.data + "/plugin-claims-unfenced.json.bad") is Ok(_) && !plugin_unfenced(a.data, "st_a", "ws_a", PCF_ID), "set aside, then written anew")
+  pcf_done(root, [a, b])
 }

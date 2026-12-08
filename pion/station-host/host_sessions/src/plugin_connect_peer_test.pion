@@ -209,7 +209,7 @@ test "plugin connect: a card answered in its thread is told the plugin holding i
     match a.db.tx(fn(t : sql_db::Db) -> Result[(Int64, Bool), sql_db::SqlError] { station_store::insert_message_in_tx(t, msg) }) { Ok((n, _)) => n; Err(e) => panic(e.message) }
   }
   let key_run = plugin_connect_key("ws_a", PCP_ECHO, "r1")
-  PLUGIN_CONNECTS.lock().set(key_run, PluginConnectRun::{ serial: 1, inbox: a.inbox, stop: a.stop, hard: host_runtime::CancelToken::new(), drained: Channel::new(1) })
+  PLUGIN_CONNECTS.lock().set(key_run, PluginConnectRun::{ serial: 1, inbox: a.inbox, stop: a.stop, hard: host_runtime::CancelToken::new(), ended: Channel::new(1) })
   PLUGIN_CONNECTS.unlock()
   let told : Array[String] = []
   let tell = fn() { tell_plugin_cards(a.data, "st_a", fn(to, rq) { told.push(to + " " + base_codec::json_stringify(rq)) }) }
