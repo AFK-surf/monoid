@@ -48,6 +48,7 @@ import { install as installStationCalls } from "./station/calls.ts";
 import { install as installScreens, screenViewAuthOf } from "./screens.ts";
 import { install as installTerminals, terminalViewAuthOf } from "./terminals.ts";
 import { install as installFarview, farviewViewAuthOf } from "./farview.ts";
+import { install as installScheduling } from "./scheduling.ts";
 import { Composers, install as installComposer } from "./composer.ts";
 import { StationsSync } from "./station/sync.ts";
 import { SendTrace } from "./station/send-trace.ts";
@@ -527,6 +528,7 @@ export class Core {
       installScreens();
       installTerminals();
       installFarview();
+      installScheduling();
       inner.composers = new Composers(inner);
       installComposer();
       inner.views = new Views(envOf(inner));
@@ -1499,6 +1501,9 @@ export function callAuthTarget(
         ...(bound ? { workspace: bound.workspace, viewAuthGen: bound.authGen } : {}),
       };
     }
+    case "scheduling":
+      // (read-only: what the workspace's stations say of its policy, asked under its permissions)
+      return { protectedWrite: false, workspace: ofAddress(call.call.stations[0]!) };
     case "farview": {
       if (call.call.kind === "view") {
         return { protectedWrite: false, workspace: ofAddress(call.call.station) };

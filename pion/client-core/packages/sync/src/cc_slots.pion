@@ -64,7 +64,7 @@ pub fn ClientCore::call_workspace(self : ClientCore, name : String, params : bas
       _ => ()
     }
   }
-  if name == "chats.window" || name == "shareIn.open" {
+  if name == "chats.window" || name == "shareIn.open" || is_scheduling_call(name) {
     match ca_str(params, "scope") {
       Some(s) => return Some(s)
       None => ()

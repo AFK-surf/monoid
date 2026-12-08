@@ -8,6 +8,7 @@ import { parseAttend, type AttendCall } from "../attend-parse.ts";
 import { parseScreen, type ScreenCall } from "../screens.ts";
 import { parseTerminal, type TerminalCall } from "../terminals.ts";
 import { parseFarview, type FarviewCall } from "../farview.ts";
+import { parseScheduling, type SchedulingCall } from "../scheduling.ts";
 import type { FontsCall } from "../font-files.ts";
 import { parseComposer, type ComposerAct } from "../composer.ts";
 import { conform } from "../conform.ts";
@@ -201,6 +202,8 @@ export type Call =
   | { kind: "terminal"; call: TerminalCall }
   /// A chat's Farview tab in its own protocol (farview.ts): `farview.view` and what the app says on it.
   | { kind: "farview"; call: FarviewCall }
+  /// The workspace's scheduling policy read, and what it would decide asked, of its stations up (scheduling.ts).
+  | { kind: "scheduling"; call: SchedulingCall }
   /// The workspace lock (views/lock.ts): `lock.<name>` on a workspace, with what it takes.
   | { kind: "lock"; name: string; workspace: string; params: Record<string, unknown> }
   | { kind: "lockPrompt"; name: string; params: Record<string, unknown> }
@@ -284,6 +287,8 @@ export function callStation(call: Call): string | null {
     case "terminal":
     case "farview":
       return call.call.kind === "view" ? call.call.station : null;
+    case "scheduling":
+      return call.call.stations[0] ?? null;
     case "decisionForm":
     case "policyForm":
     case "agentEnvForm":
@@ -1584,6 +1589,8 @@ export function parseCall(name: string, params: unknown, bytes?: Uint8Array): Ca
   if (terminal) return { kind: "terminal", call: terminal };
   const farview = parseFarview(name, p, bytes);
   if (farview) return { kind: "farview", call: farview };
+  const scheduling = parseScheduling(name, p);
+  if (scheduling) return { kind: "scheduling", call: scheduling };
   const ask = parseAsk(name, p);
   if (ask) return { kind: "ask", ask };
   const op = ops.request(name, p);
