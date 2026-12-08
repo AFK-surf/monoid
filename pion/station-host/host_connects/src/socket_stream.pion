@@ -25,22 +25,29 @@ fn SocketStream::write(self : SocketStream, w : World, text : String) -> Result[
   Ok(())
 }
 
+fn SocketStream::try_read_nb(self : SocketStream, w : World) -> Result[Unit,String] {
+  let chunk = StringBuilder()
+  let mut left = 262144
+  while left > 0 {
+    let n = tcp_read_nb(w,self.fd,chunk,if left < 32768 { left } else { 32768 })
+    if n == net::IO_AGAIN { break }
+    if n < 0 { return Err("cannot read from the connected socket") }
+    if n == 0 {
+      self.eof = true
+      break
+    }
+    left -= n
+  }
+  let got = chunk.to_string()
+  if got.length() > 0 { self.received = self.received+got }
+  Ok(())
+}
+
 fn SocketStream::wait_input(self : SocketStream, w : World, ms : Int) -> Result[Unit,String] {
   if !self.reactor.interest(w,self.fd,true,false) { return Err("cannot watch the connected socket") }
   for event in self.reactor.wait(w,ms)? {
     match event {
-      Source(_,_) => {
-        let chunk = StringBuilder()
-        let mut left = 262144
-        while left > 0 {
-          let n = tcp_read_nb(w,self.fd,chunk,if left < 32768 { left } else { 32768 })
-          if n == net::IO_AGAIN { break }
-          if n < 0 { return Err("cannot read from the connected socket") }
-          if n == 0 { self.eof = true; break }
-          left -= n
-        }
-        self.received = self.received+chunk.to_string()
-      }
+      Source(_,_) => self.try_read_nb(w)?
       Cancelled => return Err("station stopping")
       Timeout => ()
     }

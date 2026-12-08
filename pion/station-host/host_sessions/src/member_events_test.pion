@@ -205,3 +205,76 @@ test "parity(event-log): MemberEvents idle linger clears EventLog after EVENTS_K
   debug_assert(ev.delay(1000L + host_http::EVENTS_KEPT_MS + 1000L) == -1L, "no further timer armed once cleared")
   db.close()
 }
+
+test "parity(served-programs): MemberEvents automatically coalesces 4 interleaved live event streams into MoreMany/More preserving per-stream order" {
+  let dir = scratch("events-auto-coalesce")
+  let db = events_db(dir)
+  let _ = db.run("INSERT INTO sessions(key,ws) VALUES('sess-a',NULL),('sess-b',NULL),('sess-c',NULL)", [])
+  let ev = open_member_events(dir, db, None)
+  let viewer = viewer_of("w1", true, "member")
+  let inbox = host_mesh::PlaneInbox::new()
+  let add_client = fn(token : Int64, live : Array[String]) -> host_mesh::MemberAsk {
+    let ask = host_mesh::MemberAsk::new(viewer, "GET", "/events", "{}", "", token, inbox)
+    ev.clients.set(token, EventClient::{
+      ask,
+      lang: "en",
+      noping: true,
+      running: false,
+      spare: false,
+      live,
+      host: false,
+      logs: [],
+      logins: Map::new(),
+      overview_patch: false,
+      compat: runtime_compat_from_headers("{}"),
+    })
+    ask
+  }
+  let ask10 = add_client(10L, ["sess-a", "sess-c"])
+  let _ = add_client(11L, ["sess-b"])
+  let _ = add_client(12L, ["sess-a"])
+  let _ = add_client(13L, ["sess-b"])
+
+  // Interleaved live events across 4 distinct streams + single-stream C and close on stream 10.
+  ev.tell_live("sess-a", "{\"type\":\"step\",\"text\":\"A\"}")
+  ev.tell_live("sess-b", "{\"type\":\"step\",\"text\":\"B\"}")
+  ev.tell_live("sess-c", "{\"type\":\"step\",\"text\":\"C\"}")
+  let _ = ask10.more("", true)
+  ev.gone(10L)
+
+  let msgs : Array[host_mesh::PlaneMessage] = []
+  while true {
+    match inbox.input.try_recv() {
+      Ok(Some(m)) => msgs.push(m)
+      _ => break
+    }
+  }
+  debug_assert(msgs.length() == 4, "expected 4 coalesced PlaneMessages, got " + msgs.length().to_string())
+  match msgs[0] {
+    host_mesh::PlaneMessage::MoreMany(toks, text) => {
+      debug_assert(toks == "10,12" || toks == "12,10", "event A automatically coalesced to streams 10 and 12: " + toks)
+      debug_assert(text.contains("\"text\":\"A\""), "event A payload preserved")
+    }
+    _ => debug_assert(false, "msg[0] must be MoreMany for event A")
+  }
+  match msgs[1] {
+    host_mesh::PlaneMessage::MoreMany(toks, text) => {
+      debug_assert(toks == "11,13" || toks == "13,11", "event B automatically coalesced to streams 11 and 13: " + toks)
+      debug_assert(text.contains("\"text\":\"B\""), "event B payload preserved")
+    }
+    _ => debug_assert(false, "msg[1] must be MoreMany for event B")
+  }
+  match msgs[2] {
+    host_mesh::PlaneMessage::More(tok, text, done) => {
+      debug_assert(tok == 10L && !done && text.contains("\"text\":\"C\""), "event C unicast to stream 10")
+    }
+    _ => debug_assert(false, "msg[2] must be unicast More for event C on stream 10")
+  }
+  match msgs[3] {
+    host_mesh::PlaneMessage::More(tok, _, done) => {
+      debug_assert(tok == 10L && done, "stream 10 finished after C")
+    }
+    _ => debug_assert(false, "msg[3] must be done More on stream 10")
+  }
+  db.close()
+}

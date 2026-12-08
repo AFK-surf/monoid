@@ -166,6 +166,22 @@ fn DesktopFrames::metadata(self : DesktopFrames, bytes : Bytes) -> Result[Unit,S
   Ok(())
 }
 
+/// Sends a non-blocking picture request to the native helper when none is already in flight,
+/// allowing the helper to capture the next frame while the current frame is written to the client.
+fn DesktopFrames::ask_ahead(self : DesktopFrames) -> Result[Unit,String] {
+  if self.wire is LinuxPortal || self.asked { return Ok(()) }
+  let now = clock_monotonic_us()
+  let due = match self.audio { Some(audio) => now >= audio.video_at; None => true }
+  if !due { return Ok(()) }
+  self.write(screen_packet(1,""))?
+  self.asked = true
+  if let Some(audio) = self.audio {
+    let fps = if self.options.fps > 0 { self.options.fps } else { 15 }
+    audio.video_at = now + 1000000L/fps.to_int64()
+  }
+  Ok(())
+}
+
 fn DesktopFrames::video(self : DesktopFrames, first : Bool, force : Bool, ask_picture : Bool = true) -> Result[Option[ScreenVideo],String] {
   if !(self.wire is LinuxPortal) {
     if force { self.write(screen_packet(2,""))? }
@@ -206,7 +222,8 @@ fn DesktopFrames::video(self : DesktopFrames, first : Bool, force : Bool, ask_pi
           if data.length() < 8 || data.length() > 65536 { return Err("the desktop helper sent an invalid configuration") }
           self.dimensions(screen_u32(data,0).to_int(),screen_u32(data,4).to_int(),data.slice(8,data.length()))?
         }
-        if kind == 3 && data.length() > 9 {
+        if kind == 3 {
+          if data.length() < 9 { return Err("truncated helper video") }
           if self.config == "" { return Err("the desktop helper sent a picture without its size") }
           self.asked = false
           return Ok(Some(ScreenVideo::{config:self.viewport.config(self.config),payload:data.to_string()}))

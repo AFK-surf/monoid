@@ -4,17 +4,31 @@ import "host_runtime"
 import "host_upkeep"
 import "station_sys"
 
-pub fn ConnectsHandle::desktop_screens(self : ConnectsHandle) -> base_codec::Json {
-  self.screen_listing([])
+pub fn ConnectsHandle::desktop_screens(self : ConnectsHandle, drop_folder : String = "") -> base_codec::Json {
+  self.screen_listing([], drop_folder=drop_folder)
 }
 
-pub fn ConnectsHandle::screen_listing(self : ConnectsHandle, agents : Array[BrowserScreenInfo], simulators : Array[SimulatorScreen] = []) -> base_codec::Json {
+fn screen_with_drop(item : base_codec::Json, folder : String, reveal : Bool) -> base_codec::Json {
+  if folder == "" { return item }
+  match item {
+    Obj(fields) => {
+      let out : Array[(String, base_codec::Json)] = []
+      for pair in fields { out.push(pair) }
+      out.push(("drop", base_codec::json_obj([("folder", base_codec::json_str(folder)), ("reveal", base_codec::json_bool(reveal))])))
+      base_codec::json_obj(out)
+    }
+    _ => item
+  }
+}
+
+pub fn ConnectsHandle::screen_listing(self : ConnectsHandle, agents : Array[BrowserScreenInfo], simulators : Array[SimulatorScreen] = [], drop_folder : String = "") -> base_codec::Json {
   let desktop_clip = if self.desktop_clipboard { ["text","png"] } else { [] }
-  let screens = [self.screen_views.screen("desktop","desktop",station_sys::hostname(),clipboard=desktop_clip)]
-  for screen in self.user_screens.listed(self.screen_views) { screens.push(screen) }
-  for screen in agents { screens.push(screen.shape(self.screen_views)) }
-  for screen in simulators { screens.push(screen.shape(self.screen_views)) }
-  for screen in self.android_listing() { screens.push(screen) }
+  let desktop_reveal = station_sys::os_name() == "darwin" || station_sys::os_name() == "win32"
+  let screens = [self.screen_views.screen("desktop","desktop",station_sys::hostname(),clipboard=desktop_clip,drop_folder=drop_folder,drop_reveal=desktop_reveal)]
+  for screen in self.user_screens.listed(self.screen_views) { screens.push(screen_with_drop(screen,drop_folder,false)) }
+  for screen in agents { screens.push(screen_with_drop(screen.shape(self.screen_views),drop_folder,false)) }
+  for screen in simulators { screens.push(screen_with_drop(screen.shape(self.screen_views),drop_folder,false)) }
+  for screen in self.android_listing() { screens.push(screen_with_drop(screen,drop_folder,false)) }
   let fields = [("screens",base_codec::json_arr(screens))]
   if self.user_screens.available { fields.push(("browser",base_codec::json_bool(true))) }
   base_codec::json_obj(fields)

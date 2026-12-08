@@ -53,11 +53,16 @@ test("blackbox HTTP: /screens list & browser/desktop actions enforce RBAC, 404 u
       return { status: r.status, text, json };
     };
 
-    // 1. GET /screens succeeds for both owner and viewer, returning { screens: [...] } or array.
+    // 1. GET /screens succeeds for both owner and viewer, returning { screens: [...] } with drop: { folder, reveal }.
     const ls1 = await ask(owner, "GET", "/screens");
     assert.equal(ls1.status, 200, ls1.text);
     const screens1 = Array.isArray(ls1.json) ? ls1.json : ls1.json?.screens;
-    assert.ok(Array.isArray(screens1), `expected screens array: ${ls1.text}`);
+    assert.ok(Array.isArray(screens1) && screens1.length >= 1, `expected screens array: ${ls1.text}`);
+    const desk = screens1.find((s: any) => s.id === "desktop");
+    assert.ok(desk, `expected desktop screen in GET /screens: ${ls1.text}`);
+    assert.equal(desk.reveal, undefined, "must not emit top-level reveal");
+    assert.ok(desk.drop && typeof desk.drop.folder === "string" && desk.drop.folder.length > 0, `expected drop.folder: ${ls1.text}`);
+    assert.equal(desk.drop.reveal, process.platform === "darwin" || process.platform === "win32", `unexpected drop.reveal: ${ls1.text}`);
 
     const ls2 = await ask(viewer, "GET", "/screens");
     assert.equal(ls2.status, 200, ls2.text);
