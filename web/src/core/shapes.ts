@@ -2093,6 +2093,11 @@ export interface PrefsView {
 	 */
 	haptics?: string;
 	/**
+	 * A chat's row in the chats' list swiped left with a finger archives it on this device: `off` (the row stays
+	 * put and the list or the page takes the swipe; its menu and archive button still archive), or none for on.
+	 */
+	swipeArchive?: string;
+	/**
 	 * Stations looked up in the Mainline DHT from this device: `off` (on the LAN alone, where a company's filter
 	 * marks the DHT as risky), or none for on.
 	 */
