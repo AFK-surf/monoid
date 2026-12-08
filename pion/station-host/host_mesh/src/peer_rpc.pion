@@ -489,6 +489,7 @@ fn Plane::end_exchange(self : Plane,q : Exchange,result : Result[PeerAnswer,Stri
   q.let_go()
   self.on_outbound_freed(q)
   if q.connection>=0L {
+    self.inbox.peer_rtts.on_conn_close(q.connection, q.peer)
     let _=self.issue(mesh_door::direct_conn_close(q.connection,0,"request complete"))
   }
   match q.answer { Some(reply) => { q.answer=None; deliver(reply,result) }; None => () }
@@ -498,6 +499,8 @@ fn deliver(reply : Reply,result : Result[PeerAnswer,String]) -> Unit { reply.tel
 
 // An ask ended because the other station was not reached (its connection failed, timed out, was cut).
 fn Plane::end_unreached(self : Plane,q : Exchange,why : String, stopped : Bool = false) -> Unit {
+  if q.connection>=0L { self.inbox.peer_rtts.on_conn_close(q.connection, q.peer) }
+  else if q.answer.is_some() { self.inbox.peer_rtts.on_dial_failed(q.peer) }
   q.let_go()
   self.on_outbound_freed(q)
   if q.connection>=0L {

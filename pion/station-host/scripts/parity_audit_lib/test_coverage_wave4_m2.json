@@ -97,13 +97,14 @@
         }
       ],
       "bugs_fixed": [
-        "station_cloud/src/state.pion: hardened cloud_hub_field to validate non-empty url and non-empty trimmed workspaces, wired cloud_hub_field into serialize_cloud_state so invalid/empty hub is dropped on write, and updated read_state invalid-JSON error to include path and encryption hint without leaking file contents"
+        "station_cloud/src/state.pion: hardened cloud_hub_field to validate non-empty url and non-empty trimmed workspaces, wired cloud_hub_field into serialize_cloud_state so invalid/empty hub is dropped on write, and updated read_state invalid-JSON error to include path and encryption hint without leaking file contents",
+        "host_mesh/src/cloud_entry.pion: updated CloudEntry::serves so a legacy still.fail cloudEntry also serves app.monoid.build while keeping Host/SNI as the request URL's canonical origin"
       ],
       "missing_assertions": [
         "station/test/cloud-state.test.ts:71-84 Node fs.watch EMFILE error handling (Node-only; Pion uses reload_state_if_changed without fs.watch)",
-        "station/test/cloud-state.test.ts:116-131 single Cloud.transport.eligible reading an injected station config callback with dynamic clearing and without opening config.json"
+        "station/test/cloud-state.test.ts:116-131 Node Cloud(data, false, undefined, () => entry) in-memory supplier callback on Cloud.transport.eligible (Pion reads config.json via CloudEntryWatch without a separate in-memory supplier callback)"
       ],
-      "notes": "CloudStore hub read/write validation, encrypted/invalid JSON redaction, reload_state_if_changed dedup, membership(ws) vs memberships() consistency, workspace_emoji/icon persistence, peer refusal paths, and supplied CloudEntry config-document isolation verified; Node fs.watch EMFILE (lines 71-84) is Node-only as Pion reloads via reload_state_if_changed without fs.watch."
+      "notes": "CloudStore hub read/write validation, encrypted/invalid JSON redaction, reload_state_if_changed dedup, membership(ws) vs memberships() consistency, workspace_emoji/icon persistence, peer refusal paths, and supplied CloudEntry canonical routing (still.fail + monoid.build) isolated from corrupt config.json verified; kept partial for Node-only fs.watch EMFILE and Node Cloud in-memory supplier callback."
     },
     {
       "ts_file": "station/test/cloud-transport.test.ts",
@@ -115,7 +116,7 @@
         },
         {
           "file": "pion/station-host/host_mesh/src/cloud_entry_test.pion",
-          "test": "cloudEntry serves only the canonical origin it was given for"
+          "test": "cloudEntry serves canonical still.fail and monoid.build origins and keeps third parties direct"
         },
         {
           "file": "pion/station-host/host_mesh/src/cloud_entry_test.pion",
@@ -132,13 +133,23 @@
         {
           "file": "pion/station-host/host_mesh/src/cloud_transport_parity_test.pion",
           "test": "parity(cloud-transport): blackholes share one deadline and cancel destroys pending dials immediately"
+        },
+        {
+          "file": "pion/station-host/host_mesh/src/cloud_transport_ws_presence_parity_test.pion",
+          "test": "parity(cloud-transport): Plane origin switch, reload, stop, hub token cancel, and invalid cloudEntry recovery"
+        },
+        {
+          "file": "pion/station-host/host_mesh/src/cloud_transport_ws_presence_parity_test.pion",
+          "test": "parity(cloud-transport): live ws.open Upgrade headers/Host, TLS+Upgrade deadline, and HTTP post-write non-replay"
         }
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "HTTP pool abort/reuse/close and post-write non-replay (cloud-transport.test.ts:115,131,180), and live ws.open presence Upgrade header/deadline/cancel parity (cloud-transport.test.ts:144,158,171)"
+      "bugs_fixed": [
+        "host_mesh/src/{cloud_entry,presence,hub_link}.pion: updated CloudEntry::serves to serve both canonical origins (still.fail + monoid.build) keeping URL Host/SNI, and wired immediate UInt64 fetch.cancel of in-flight presence ws.open, join fetch, and Hub token fetch (h.obtaining) on Plane origin switch, cloud.json reload, Hub disconnect, and shutdown"
       ],
-      "notes": "cloudEntry config parsing, origin scoping, and live TLS direct-vs-entry 1s hedge race (fast direct, hung direct, refused direct), certificate/SAN rejection before HTTP handoff, shared blackhole deadline, and deterministic cancel destroying pending dials verified through CloudEntry::race_fields and host_shim::shell_call(fetch/fetch.cancel); HTTP pool and ws.open presence cases remain partial."
+      "missing_assertions": [
+        "station/test/cloud-transport.test.ts:115-130 Node Undici shared HTTP connector pool surviving request A abort without destroying the shared dial (!first.destroyed) (Pion shell fetch uses one connection per raced request with no shared HTTP connector pool)"
+      ],
+      "notes": "Verified through real Plane entry points (tick, handle_switch_origin, reload_cloud_state, cancel_cloud_dials, hub_disconnect) and live loopback TLS/HTTP/WS servers: 1s hedge race, cert/SAN rejection, shared blackhole deadline, HTTP 401/403/429/503 and post-write disconnect non-replay, live ws.open Upgrade signed headers and canonical Host for still.fail and monoid.build, TLS+stalled-Upgrade deadline, immediate cancellation on reload/switch/stop, and Plane invalid cloudEntry recovery to online:true/error:null; kept partial solely for Node Undici shared HTTP connector pool (!first.destroyed) which does not exist in Pion's per-request shell fetch."
     },
     {
       "ts_file": "station/test/cmft-host-isolation.test.ts",

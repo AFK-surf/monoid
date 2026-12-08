@@ -40,7 +40,7 @@ fn post_state_at(db : sql_db::Db, owner : TurnOwner, key : String, args : base_c
   if post && field(args,"reply_to").trim() != "" {
     return text_result("reply_to is for an existing Feishu conversation: the ts of a message in it",true)
   }
-  if kind == "need_human" && about.is_some() {
+  if kind == "need_human" && (!post || about.is_some()) {
     let _ = station_store::install_card_post_index(db)
   }
   let copied_files : Array[String] = []
@@ -176,7 +176,23 @@ fn post_state_at(db : sql_db::Db, owner : TurnOwner, key : String, args : base_c
               }
             }
           }
-          None if !post && kind=="need_human" => t.first("SELECT e.thread,e.n,e.ts FROM thread_sessions m JOIN pending_cards c ON c.thread=m.thread JOIN entries e ON e.thread=c.thread AND e.n=c.n WHERE m.session=?1 AND m.left_at IS NULL AND e.author_kind='agent' AND e.author=?1 ORDER BY e.at DESC,e.n DESC LIMIT 1",[sender])?
+          None if !post && kind=="need_human" => {
+            let (told_threads, _) = threads_told_of(t, key)?
+            let tids : Array[base_codec::Json] = []
+            for item in told_threads { tids.push(sql_db::int64_to_json(item.0)) }
+            match readops_core::state_pending_card(t, base_codec::json_obj([("threads", base_codec::json_arr(tids))])) {
+              Ok(Arr(xs)) if xs.length() == 3 => {
+                let m : Map[String, base_codec::Json] = Map::new()
+                m.set("thread", xs[0])
+                m.set("n", xs[1])
+                m.set("ts", xs[2])
+                Some(m)
+              }
+              Ok(_) => return Err(reject("need_human requires a visible question: post what you need with chat_post kind=need_human, or give about pointing to your question (a pending answer card is used by default). need alone is not a message to the person"))
+              Err(readops_core::ReadError::Refused(_, msg)) => return Err(reject(msg))
+              Err(e) => return Err(reject(readops_core::read_error_message(e)))
+            }
+          }
           _ => None
         }
       }

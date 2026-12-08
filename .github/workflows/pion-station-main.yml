@@ -639,16 +639,17 @@ jobs:
           set -euo pipefail
           NEED_RESCUE=false
           case " ${FILES:-} " in *" rescue.test.ts "*|*"/rescue.test.ts "*) NEED_RESCUE=true ;; esac
+          NEED_CLI=false
+          if [ "${MODE:-}" = "blackbox" ]; then NEED_CLI=true; fi
           p_pnpm=""
           trap 'kill ${p_pnpm:-} 2>/dev/null || true' EXIT
           env -u PION_TOKEN -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 \
             pnpm --dir station install --frozen-lockfile --prefer-offline > "$RUNNER_TEMP/pnpm.log" 2>&1 & p_pnpm=$!
           bash scripts/acquire-shell-station.sh linux-x64 70 > "$RUNNER_TEMP/acq-shell.log" 2>&1 & p_shell=$!
-          if [ "$NEED_RESCUE" = "true" ]; then
-            bash scripts/acquire-pipeline-natives.sh linux-x64 70 "$RUNNER_TEMP/natives-other" runner mesh rescue > "$RUNNER_TEMP/acq-other.log" 2>&1 & p_other=$!
-          else
-            bash scripts/acquire-pipeline-natives.sh linux-x64 70 "$RUNNER_TEMP/natives-other" runner mesh > "$RUNNER_TEMP/acq-other.log" 2>&1 & p_other=$!
-          fi
+          other_parts=(runner mesh)
+          [ "$NEED_RESCUE" = "true" ] && other_parts+=(rescue)
+          [ "$NEED_CLI" = "true" ] && other_parts+=(cli)
+          bash scripts/acquire-pipeline-natives.sh linux-x64 70 "$RUNNER_TEMP/natives-other" "${other_parts[@]}" > "$RUNNER_TEMP/acq-other.log" 2>&1 & p_other=$!
           export PION_TOOLCHAIN_FILE="$RUNNER_TEMP/host-toolchain"
           python3 -c 'import tomllib; print(next(p["rev"] for p in tomllib.load(open("pion/station-host/pion.lock","rb"))["package"] if p["name"] == "net"))' > "$PION_TOOLCHAIN_FILE"
           compiler=$(sh pion/station/scripts/ensure-pionc.sh --print-path)
@@ -666,11 +667,10 @@ jobs:
           for f in "$RUNNER_TEMP/natives-other"/*.tar.gz; do
             [ -e "$f" ] && cp -n "$f" "$STILLFAIL_NATIVE_INBOX/" || true
           done
-          if [ "$NEED_RESCUE" = "true" ]; then
-            node scripts/native.ts ensure shell-station:linux-x64 runner:linux-x64 mesh:linux-x64 rescue:linux-x64 > "$RUNNER_TEMP/natives.log" 2>&1 || { cat "$RUNNER_TEMP/natives.log"; exit 1; }
-          else
-            node scripts/native.ts ensure shell-station:linux-x64 runner:linux-x64 mesh:linux-x64 > "$RUNNER_TEMP/natives.log" 2>&1 || { cat "$RUNNER_TEMP/natives.log"; exit 1; }
-          fi
+          ensure_specs=(shell-station:linux-x64 runner:linux-x64 mesh:linux-x64)
+          [ "$NEED_RESCUE" = "true" ] && ensure_specs+=(rescue:linux-x64)
+          [ "$NEED_CLI" = "true" ] && ensure_specs+=(cli:linux-x64)
+          node scripts/native.ts ensure "${ensure_specs[@]}" > "$RUNNER_TEMP/natives.log" 2>&1 || { cat "$RUNNER_TEMP/natives.log"; exit 1; }
           at "natives ready"
           SHELL_DIR="$(node scripts/native.ts path shell-station linux-x64)"
           export LIBRARY_PATH="$SHELL_DIR"
@@ -684,6 +684,7 @@ jobs:
             if ! STILLFAIL_MB_STATION_BIN="$host_bin" \
               STILLFAIL_RUNNER="$(node scripts/native.ts path runner linux-x64)/stillfail-runner" \
               STILLFAIL_MESH_NATIVE="$(node scripts/native.ts path mesh linux-x64)/mesh.node" \
+              STILLFAIL_CLI="$(node scripts/native.ts file cli linux-x64)" \
               node pion/station-host/tests/run-node-http-blackbox.mjs \
                 --bin "$host_bin" \
                 --shard "$BLACKBOX_SHARD" \

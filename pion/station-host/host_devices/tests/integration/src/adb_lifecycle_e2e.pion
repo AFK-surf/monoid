@@ -79,6 +79,9 @@ fn adb_e2e_serve_mock_adbd(w : World, fd : Int, tok : host_runtime::CancelToken,
 pub fn test_adb_lifecycle_parity_e2e(w : World) -> Unit {
   let tok = host_runtime::CancelToken::new()
   let db = "/tmp/adb-lifecycle-e2e-" + clock_monotonic_us().to_string() + ".db"
+  let fake_adb = "/tmp/adb-lifecycle-fake-adb-" + clock_monotonic_us().to_string()
+  debug_assert(fs_write(w, fake_adb, "#!/bin/sh\n").is_ok(), "write fake adb")
+  let _ = setenv("STILLFAIL_ADB".as_cstr(), fake_adb.as_cstr(), 1)
   let cfg = host_devices::DevicesConfig::{ db_path: db, home_workspace: "ws-adb", self_pid: 1 }
   let ch2 : Channel[host_devices::ReverseTunnelHandoff] = Channel::new(4)
 
@@ -146,7 +149,7 @@ pub fn test_adb_lifecycle_parity_e2e(w : World) -> Unit {
     debug_assert(s_conn.contains("\"adb\":\"connected\""), "connect probe reached connected")
 
     let grant_cases : Array[(String, Int, String, Bool)] = [
-      ("", 200, "granted", false),
+      ("", 200, "app 现在可以自行开启无线调试", false),
       ("Exception occurred:\njava.lang.SecurityException: GRANT_RUNTIME_PERMISSIONS\n  at x", 422, host_devices::GRANT_REFUSED_CODE, true),
       ("Error: Unknown permission\n  at line2", 422, "Error: Unknown permission", false),
     ]
@@ -213,6 +216,8 @@ pub fn test_adb_lifecycle_parity_e2e(w : World) -> Unit {
     tcp_close(w, c4)
   })
 
+  let _ = unsetenv("STILLFAIL_ADB".as_cstr())
+  let _ = fs_remove(w, fake_adb)
   cleanup_db(w, db)
   io_println(w, "PASS 13: adb lifecycle parity (sanitize, adbd=false, control errors, replacement, connect/unpaired/grant, handover stop)")
 }

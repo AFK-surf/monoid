@@ -12,7 +12,7 @@ import { stationDir, fresh, plane, launch, given, readJson, binOf, setupRetireHa
 
 setupRetireHarness();
 
-const GRADUATED = ["terminal", "projects", "stationMove"];
+const GRADUATED = ["terminal", "projects", "stationMove", "scheduling"];
 
 test("blackbox HTTP: GET /overview exposes graduated features on every channel and respects updateChannel over CHANNEL", { skip, timeout: 60000 }, async () => {
   const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();

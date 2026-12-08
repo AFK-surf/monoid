@@ -30,16 +30,29 @@ command (`packages/job_cli`), and behind `bin/stillfail`, `bin/stillfail.cmd` an
 
 - `bin/stillfail` stays a script `sh` runs, in a release too: the released desktop apps read it as text for
   `stillfail move <folder>` and run it with `sh`. It keeps `start` (systemd's `KillMode=process` needs the service's main
-  process to be `stillfail-station`) and what replaces, moves or removes the release; no other command has a line there.
+  process to be `stillfail-station`) and what moves or removes the release; no other command has a line there.
 - `bin/stillfail.cmd uninstall` goes straight to `stillfail.ps1`, whose `function Uninstall` is
   `pion/app/native/station_uninstall.h`'s byte for byte: an uninstall must work with no `stillfail-cli.exe`. Read `%~2`
   only after a `goto` on `%~1`: cmd expands it into the line whatever the `if` before it says.
+- On Windows nothing runs from the release a command replaces: a running program keeps its folder from being moved, and
+  cmd reads a batch file on as it runs it. `stillfail.cmd` runs `uninstall`, `update` and `replace` from a copy of
+  itself in `%TEMP%`, the last two from a copy of `stillfail-cli.exe` there too, as `stillfail.ps1`'s `RunCli` does;
+  never a copy that `stillfail-cli.exe` makes and waits for, as the installer ends a `stillfail-cli.exe` running from
+  the release (`stillfail start` waits in it). Never `(goto)` or `exit /b` outside the batch file to take its copy
+  away: in a person's own window that ends cmd.
+- `stillfail-cli.exe` links Windows' own kernel32, ws2_32 and the C runtime alone, as every `stillfail` and
+  `stillfail-job` loads it: what needs more (a screen service's rights) runs in Windows PowerShell.
+- A replacement is one state machine for every platform (`replace.pion`) over the `Sys` it is given, so Windows' is
+  tested on Linux; the platforms differ only in `Sys`: how a release is set aside, the launcher told to hand over
+  (SIGUSR2; the line on its pipe install-windows.ts writes) and `install.lock` taken as that platform's installer takes
+  it. A failed hold or handover puts back the release, the official one it kept and `config.json`.
 - What a command is stays in `plan`, with no IO but the `Machine` it is given, so Windows' answers are tested on Linux.
 - It becomes the program it names (`become_unix.pion`: `execvp`) or, on Windows, waits for it outside any job object
   (`become_windows.pion`: `_wspawnv`). Never `std/proc` here: its Windows children end with this process and all they
-  left running, which would kill the agents' runners a station started by `stillfail start` leaves for the next.
-- `STILLFAIL_CLI_APP` and `STILLFAIL_CLI_ARGV0` are the scripts' word to this call alone: taken out of the environment
-  before the program runs, or a command an agent runs later would be for the wrong release.
+  left running, which would kill the agents' runners a station started by `stillfail start` leaves for the next, and
+  the station an installer `update` ran started.
+- `STILLFAIL_CLI_APP`, `STILLFAIL_CLI_ARGV0` and `STILLFAIL_REPLACE_APP` are the scripts' word to this call alone:
+  taken out of the environment before the program runs, or a command an agent runs later would be for the wrong release.
 - A command's words, arguments, environment and exit code are held to `scripts/reference-stillfail.sh` by
   `scripts/parity-stillfail.sh`; one meant to change changes there too.
 

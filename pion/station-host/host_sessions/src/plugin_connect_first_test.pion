@@ -447,6 +447,9 @@ test "plugin connect fence: a claim written moves the directory's version on, an
     usage_pending: Mutex::new([]),
     held_plan: host_upkeep::HeldMovePlans::new(),
     stop_token: host_runtime::CancelToken::new(),
+    once: host_mesh::OnceBook::new(),
+    move_off: AtomicInt::new(0),
+    turn_wait_ch: Mutex::new(Map::new()),
   }
   let v = mh.dir_version()
   plugin_claim_wrote(Some(mh))()
@@ -577,6 +580,9 @@ test "the directory is exchanged again as the rosters change once it changed sin
     usage_pending: Mutex::new([]),
     held_plan: host_upkeep::HeldMovePlans::new(),
     stop_token: host_runtime::CancelToken::new(),
+    once: host_mesh::OnceBook::new(),
+    move_off: AtomicInt::new(0),
+    turn_wait_ch: Mutex::new(Map::new()),
   }
   pcx_ck(mh.exchange_wanted("st_b"), "never told: asked")
   mh.set("told:st_b", base_codec::json_int64(mh.dir_version()))

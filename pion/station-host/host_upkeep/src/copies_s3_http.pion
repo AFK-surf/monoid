@@ -40,11 +40,12 @@ pub fn s3_pace(
   pace : station_replica::Pace,
   mbps : Double,
   rtts : () -> Array[station_replica::RttSample],
+  now_ms : Option[() -> Double] = None,
 ) -> station_replica::S3Pace {
   station_replica::S3Pace::{
     pace: pace,
     rate: fn() -> Double { station_replica::bytes_per_second(mbps) },
-    now_ms: fn() -> Double { (clock_monotonic_us() / 1000L).to_double() },
+    now_ms: now_ms.unwrap_or(fn() -> Double { (clock_monotonic_us() / 1000L).to_double() }),
     rtts: rtts,
     sleep: fn(ms : Double) -> Bool {
       match w {
@@ -79,7 +80,13 @@ fn s3_send_with_timeout(
   let wake = host_runtime::subscribe(stop)
   if wake < 0 { return Err("cannot watch S3 request cancellation") }
   let out = ptr_alloc(12L)
-  let most = if method == "GET" && url.contains("list-type=2") { station_replica::S3_KNOWN_MAX_PAGE_BYTES } else { PLACE_MOST }
+  let most = if method == "GET" && url.contains("list-type=2") {
+    station_replica::S3_KNOWN_MAX_PAGE_BYTES
+  } else if method == "GET" && url.ends_with("/manifest.json.enc") {
+    34603008
+  } else {
+    PLACE_MOST
+  }
   let raw = hn_http_full(method.as_cstr(), url.as_cstr(), raw_headers.as_cstr(), bytes_data_ptr(body), body.length(), wake, timeout_ms, most, out, ptr_offset(out, 4L), ptr_offset(out, 8L))
   let _ = body.length()
   host_runtime::unsubscribe(w, stop, wake)

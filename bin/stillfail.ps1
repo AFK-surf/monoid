@@ -1,6 +1,7 @@
-﻿# still.fail's command line on Windows (bin/stillfail is Unix's; stillfail.cmd beside this runs it for update, replace,
-# uninstall and screen-service install|uninstall, the ones here: the others are stillfail-cli.exe's, RunCli below), from a
-# clone or from an installed release (~\.stillfail\app, see cloud/src/install.ts's install.ps1):
+﻿# still.fail's command line on Windows (bin/stillfail is Unix's): `uninstall`, which stillfail.cmd beside this runs here
+# (a release with no stillfail-cli.exe in it is taken away too), and for a caller of its own every other command, which
+# is stillfail-cli.exe's (pion/cli: RunCli below), from a clone or from an installed release (~\.stillfail\app, see
+# cloud/src/install.ts's install.ps1):
 #   stillfail start [--port N]                    runs the station in this window (the installed one runs at logon)
 #   stillfail status                              where the station is: its workspace and cloud, whether it is online
 #   stillfail update [--beta|--stable]            updates this station to its cloud's latest release, on its channel
@@ -26,13 +27,7 @@ if ($release -and $userDir -and (Split-Path -Leaf $release) -eq 'app') {
   if ((Split-Path -Parent $dir) -eq $userDir -and (Split-Path -Leaf $dir) -match '^\.[^.]') { $own = $dir }
 }
 $data = if ($env:STILLFAIL_DATA) { $env:STILLFAIL_DATA } else { $own }
-$station = if ($env:STILLFAIL_STATION_BIN) { $env:STILLFAIL_STATION_BIN } else { Join-Path $here 'mesh\target\release\stillfail-station.exe' }
 $a = @($args)
-
-function Run([string[]] $more) {
-  & $station @more
-  exit $LASTEXITCODE
-}
 
 # Every command not below, the usage too, is stillfail-cli.exe's, one for every platform (pion/cli/packages/main_cli;
 # STILLFAIL_CLI names another, a clone's), told which release this is. stillfail.cmd runs it without PowerShell.
@@ -49,15 +44,28 @@ function RunCli {
   $released = Join-Path $here 'station\stillfail-cli.exe'
   $cli = @($env:STILLFAIL_CLI, $released) | Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Leaf) } | Select-Object -First 1
   if (-not $cli) { [Console]::Error.WriteLine("stillfail: no $released; reinstall still.fail (in a clone, name one built by STILLFAIL_CLI)"); exit 1 }
+  # update and replace put another release where this program is: they run from a copy of it in the temporary folder
+  # (as stillfail.cmd runs them), a program running from a folder keeping it from being moved.
+  $copy = $null
+  if ($a.Count -gt 0 -and $a[0] -in 'update', 'replace') {
+    $copy = Join-Path $env:TEMP "stillfail-cli-$PID.exe"
+    Copy-Item -LiteralPath $cli -Destination $copy -Force
+    $cli = $copy
+  }
   $start = New-Object System.Diagnostics.ProcessStartInfo $cli
   $start.UseShellExecute = $false
   # (Set-Location moves PowerShell's location, not the process's: a relative --data is the person's location's)
   $start.WorkingDirectory = $ExecutionContext.SessionState.Path.CurrentFileSystemLocation.ProviderPath
   $start.Arguments = (@($a) | ForEach-Object { QuoteArg $_ }) -join ' '
   $env:STILLFAIL_CLI_APP = $here
-  try { $child = [System.Diagnostics.Process]::Start($start) } finally { $env:STILLFAIL_CLI_APP = $null }
-  $child.WaitForExit()
-  exit $child.ExitCode
+  try {
+    try { $child = [System.Diagnostics.Process]::Start($start) } finally { $env:STILLFAIL_CLI_APP = $null }
+    $child.WaitForExit()
+    $code = $child.ExitCode
+  } finally {
+    if ($copy) { Remove-Item -LiteralPath $copy -Force -ErrorAction SilentlyContinue }
+  }
+  exit $code
 }
 
 # The station here taken away (the app's 卸载本机 Station does the same: pion/app/packages/stillfail_host/native/stillfail_station_win.c, and the app's
@@ -98,7 +106,7 @@ function Uninstall([bool] $purge) {
   # command lines, as install.ps1 ends them before it replaces a release).
   $said = $null
   try { $said = Get-Content (Join-Path $full 'run\station.json') -Raw | ConvertFrom-Json } catch {}
-  $ours = { Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -and ($_.CommandLine.Contains($app) -or ($_.Name -eq 'stillfail-rescue.exe' -and $_.CommandLine.Contains($full)) -or ($said.pid -and $_.ProcessId -eq [int]$said.pid -and $_.CommandLine.Contains($full))) -and $_.Name -in 'node.exe', 'stillfail-station.exe', 'stillfail-station-w.exe', 'stillfail-reader.exe', 'stillfail-pion.exe', 'stillfail-station-pion.exe', 'stillfail-rescue.exe' } }
+  $ours = { Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -and ($_.CommandLine.Contains($app) -or ($_.Name -eq 'stillfail-rescue.exe' -and $_.CommandLine.Contains($full)) -or ($said.pid -and $_.ProcessId -eq [int]$said.pid -and $_.CommandLine.Contains($full))) -and $_.Name -in 'node.exe', 'stillfail-station.exe', 'stillfail-station-w.exe', 'stillfail-reader.exe', 'stillfail-pion.exe', 'stillfail-station-pion.exe', 'stillfail-cli.exe', 'stillfail-rescue.exe' } }
   & $ours | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
   $deadline = (Get-Date).AddSeconds(5)
   while ((& $ours) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 250 }
@@ -173,216 +181,6 @@ switch ("$($a[0]) $($a[1])".Trim()) {
     if ($a.Count -eq 1) { Uninstall $false }
     if ($a.Count -eq 2 -and $a[1] -eq '--purge') { Uninstall $true }
     [Console]::Error.WriteLine('usage: stillfail uninstall [--purge]'); exit 2
-  }
-  { $a[0] -eq 'replace' } {
-    $rest = if ($a.Count -gt 1) { $a[1..($a.Count - 1)] } else { @() }
-    $app = $here
-    $mode = ''; $source = $null; $dist = $null; $mainF = $null; $readerF = $null; $note = $null
-    $noHold = $false; $clear = $false; $hold = $false; $waits = @()
-    for ($i = 0; $i -lt $rest.Count; $i++) {
-      switch ($rest[$i]) {
-        '--status' { $mode = 'status' }
-        '--revert' { $mode = 'revert' }
-        '--restore' { $mode = 'restore' }
-        '--wait' { $mode = 'wait' }
-        '--clear' { $clear = $true }
-        '--hold' { $hold = $true }
-        '--no-hold' { $noHold = $true }
-        '--dist' { $i++; $dist = $rest[$i] }
-        '--main' { $i++; $mainF = $rest[$i] }
-        '--reader' { $i++; $readerF = $rest[$i] }
-        '--note' { $i++; $note = $rest[$i] }
-        '--until-pr' { $i++; $waits += "pr:$($rest[$i])" }
-        '--until-fix' { $i++; $waits += "fix:$($rest[$i])" }
-        '--until-commit' { $i++; $waits += "commit:$($rest[$i])" }
-        '--until-version' { $i++; $waits += "version:$($rest[$i])" }
-        '--until-after' { $i++; $waits += "after:$($rest[$i])" }
-        default {
-          if ($rest[$i].StartsWith('--')) { [Console]::Error.WriteLine("stillfail replace: unknown option $($rest[$i])"); exit 2 }
-          if ($source) { [Console]::Error.WriteLine("stillfail replace: unexpected argument $($rest[$i])"); exit 2 }
-          $source = $rest[$i]
-        }
-      }
-    }
-    if ($mode -eq 'status') { Run @('update', '--replace-status', '--app', $app, '--data', $data) }
-    if ($mode -eq 'wait') {
-      if (-not $clear -and -not $hold -and $waits.Count -eq 0) {
-        [Console]::Error.WriteLine('usage: stillfail replace --wait (--until-pr N | --until-fix FB-N | --until-commit SHA | --until-version V | --until-after V | --hold | --clear)')
-        exit 2
-      }
-      $uargs = @('update', '--replace-wait', '--data', $data)
-      if ($clear) { $uargs += '--clear' }
-      if ($hold) { $uargs += '--hold' }
-      foreach ($w in $waits) { $uargs += @('--until', $w) }
-      Run $uargs
-    }
-    if ($mode -eq 'restore') {
-      if (-not (Test-Path -LiteralPath $station)) { [Console]::Error.WriteLine("stillfail replace --restore: no $station"); exit 1 }
-      $plan = & $station update --app $app --data $data
-      if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      $script = $null
-      foreach ($line in @($plan)) {
-        $key, $value = $line -split '=', 2
-        if ($key -eq 'script') { $script = $value }
-        elseif ($key -in 'STILLFAIL_ORIGIN', 'STILLFAIL_CHANNEL', 'STILLFAIL_RELEASE_SHA256', 'STILLFAIL_NODE_SHA256', 'STILLFAIL_INSTALL_LANG', 'STILLFAIL_ARCHIVE') { Set-Item -Path "env:$key" -Value $value }
-      }
-      if (-not $script) { [Console]::Error.WriteLine('stillfail replace --restore: no installer to run'); exit 1 }
-      $env:STILLFAIL_DATA = $data
-      & (Get-Process -Id $PID).Path -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $script
-      exit $LASTEXITCODE
-    }
-    # Handover helper via Windows launcher named pipe (mirrors install-windows.ts).
-    $run = Join-Path $data 'run'
-    $said = $null; $proc = $null
-    try { $said = Get-Content (Join-Path $run 'station.json') -Raw | ConvertFrom-Json } catch {}
-    if ($said -and $said.pid) {
-      $p = Get-CimInstance Win32_Process -Filter ('ProcessId=' + [int]$said.pid) -ErrorAction SilentlyContinue
-      if ($p -and $p.Name -like 'stillfail-station*') { $proc = $p }
-    }
-    function AskPipe([string]$op) {
-      try {
-        $pipe = New-Object System.IO.Pipes.NamedPipeClientStream('.', ('stillfail-launcher-' + $proc.ProcessId), [System.IO.Pipes.PipeDirection]::Out)
-        $pipe.Connect(5000)
-        $line = [Text.Encoding]::UTF8.GetBytes('{"op":"' + $op + '"}' + [char]10)
-        $pipe.Write($line, 0, $line.Length); $pipe.Flush(); $pipe.Dispose()
-        return $true
-      } catch { return $false }
-    }
-    function WaitHandover($started) {
-      $deadline = (Get-Date).AddSeconds(180)
-      while ((Get-Date) -lt $deadline) {
-        Start-Sleep 1
-        $now = try { Get-Content (Join-Path $run 'station.json') -Raw | ConvertFrom-Json } catch { $null }
-        if ($now -and $now.startedAt -ne $started) { return $true }
-        if (Test-Path (Join-Path $run 'handoff-failed')) { return $false }
-      }
-      return $false
-    }
-    $backup = Join-Path $data 'app.before-replace'
-    if ($mode -eq 'revert') {
-      if (-not (Test-Path -LiteralPath $backup)) { [Console]::Error.WriteLine("stillfail replace --revert: no backup at $backup"); exit 1 }
-      $aside = $app + '.old-' + (Get-Date -Format 'yyyyMMddHHmmss')
-      Move-Item $app $aside
-      try {
-        Move-Item $backup $app
-      } catch {
-        if (-not (Test-Path -LiteralPath $app) -and (Test-Path -LiteralPath $aside)) { Move-Item $aside $app }
-        throw
-      }
-      if ($proc -and $said.handoff -eq 1) {
-        Remove-Item (Join-Path $run 'handoff-failed') -ErrorAction SilentlyContinue
-        if (-not (AskPipe 'handover') -or -not (WaitHandover $said.startedAt)) {
-          Move-Item $app $backup
-          Move-Item $aside $app
-          [Console]::Error.WriteLine('stillfail replace --revert: handoff failed; kept previous build'); exit 1
-        }
-      }
-      Remove-Item $aside -Recurse -Force -ErrorAction SilentlyContinue
-      & $station update --replace-reconcile-revert --data $data
-      Write-Host 'stillfail replace: reverted to official backup'
-      exit 0
-    }
-    $stage = Join-Path ([IO.Path]::GetTempPath()) ('stillfail-replace-' + [guid]::NewGuid().ToString('N'))
-    $pargs = @('update', '--replace-prepare', '--app', $app, '--data', $data, '--stage', $stage)
-    if ($source) { $pargs += @('--source', $source) }
-    if ($dist) { $pargs += @('--dist', $dist) }
-    if ($mainF) { $pargs += @('--main', $mainF) }
-    if ($readerF) { $pargs += @('--reader', $readerF) }
-    if ($note) { $pargs += @('--note', $note) }
-    & $station @pargs | Out-Null
-    if ($LASTEXITCODE -ne 0) { Remove-Item $stage -Recurse -Force -ErrorAction SilentlyContinue; exit $LASTEXITCODE }
-    $createdBackup = $false
-    if (-not (Test-Path -LiteralPath $backup) -and -not (Test-Path -LiteralPath (Join-Path $app 'OVERRIDE')) -and (Test-Path -LiteralPath $app)) {
-      Copy-Item -LiteralPath $app -Destination $backup -Recurse -Force
-      $createdBackup = $true
-    }
-    $aside = $app + '.old-' + (Get-Date -Format 'yyyyMMddHHmmss')
-    if (Test-Path -LiteralPath $app) { Move-Item $app $aside }
-    try {
-      Move-Item $stage $app
-    } catch {
-      if (-not (Test-Path -LiteralPath $app) -and (Test-Path -LiteralPath $aside)) { Move-Item $aside $app }
-      throw
-    }
-    $cfgFile = if ($env:STILLFAIL_CONFIG) { $env:STILLFAIL_CONFIG } else { Join-Path $data 'config.json' }
-    $savedCfg = $null
-    if (Test-Path -LiteralPath $cfgFile) {
-      $savedCfg = Join-Path ([IO.Path]::GetTempPath()) ('stillfail-cfg-' + [guid]::NewGuid().ToString('N') + '.json')
-      Copy-Item -LiteralPath $cfgFile -Destination $savedCfg -Force
-    }
-    if (-not $noHold) {
-      $uargs = @('update', '--replace-wait', '--direct', '--app', $app, '--data', $data)
-      if ($waits.Count -gt 0) { foreach ($w in $waits) { $uargs += @('--until', $w) } } else { $uargs += '--hold' }
-      & $station @uargs
-      if ($LASTEXITCODE -ne 0) {
-        $failed = $app + '.failed'
-        Remove-Item $failed -Recurse -Force -ErrorAction SilentlyContinue
-        Move-Item $app $failed
-        Move-Item $aside $app
-        Remove-Item $failed -Recurse -Force -ErrorAction SilentlyContinue
-        if ($createdBackup) { Remove-Item $backup -Recurse -Force -ErrorAction SilentlyContinue }
-        if ($savedCfg) { Copy-Item -LiteralPath $savedCfg -Destination $cfgFile -Force; Remove-Item $savedCfg -Force -ErrorAction SilentlyContinue } else { Remove-Item $cfgFile -Force -ErrorAction SilentlyContinue }
-        exit $LASTEXITCODE
-      }
-    }
-    if ($proc -and $said.handoff -eq 1) {
-      Remove-Item (Join-Path $run 'handoff-failed') -ErrorAction SilentlyContinue
-      if (-not (AskPipe 'handover') -or -not (WaitHandover $said.startedAt)) {
-        $failed = $app + '.failed'
-        Remove-Item $failed -Recurse -Force -ErrorAction SilentlyContinue
-        Move-Item $app $failed
-        Move-Item $aside $app
-        Remove-Item $failed -Recurse -Force -ErrorAction SilentlyContinue
-        if ($createdBackup) { Remove-Item $backup -Recurse -Force -ErrorAction SilentlyContinue }
-        if ($savedCfg) { Copy-Item -LiteralPath $savedCfg -Destination $cfgFile -Force; Remove-Item $savedCfg -Force -ErrorAction SilentlyContinue } else { Remove-Item $cfgFile -Force -ErrorAction SilentlyContinue }
-        [Console]::Error.WriteLine('stillfail replace: handoff failed; rolled back to previous build'); exit 1
-      }
-    }
-    Remove-Item $aside -Recurse -Force -ErrorAction SilentlyContinue
-    if ($savedCfg) { Remove-Item $savedCfg -Force -ErrorAction SilentlyContinue }
-    Write-Host "stillfail replace: replaced $app"
-    exit 0
-  }
-  { $a[0] -eq 'update' } {
-    # The channel's latest release, verified by this release's station (its `update`: its signature, newer than this
-    # one) and installed by the installer this release carries, told what it must hash to (scripts/release-sign.ts).
-    # Not the cloud's installer: whoever serves it could put anything here. The station only says what to run: the
-    # installer ends what runs from the release, which it is.
-    if ($a.Count -gt 2 -or ($a.Count -eq 2 -and $a[1] -notin '--beta', '--stable')) { [Console]::Error.WriteLine('usage: stillfail update [--beta|--stable]'); exit 2 }
-    if (-not (Test-Path -LiteralPath $station)) { [Console]::Error.WriteLine("stillfail update: $here is not an installed release (no $station)"); exit 1 }
-    $updateArgs = @(if ($a.Count -gt 1) { $a[1..($a.Count - 1)] } else { @() })
-    $plan = & $station update @updateArgs --app $here --data $data
-    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-    $script = $null
-    foreach ($line in @($plan)) {
-      $key, $value = $line -split '=', 2
-      if ($key -eq 'script') { $script = $value }
-      elseif ($key -in 'STILLFAIL_ORIGIN', 'STILLFAIL_CHANNEL', 'STILLFAIL_RELEASE_SHA256', 'STILLFAIL_NODE_SHA256', 'STILLFAIL_INSTALL_LANG', 'STILLFAIL_ARCHIVE') { Set-Item -Path "env:$key" -Value $value }
-    }
-    if (-not $script) { [Console]::Error.WriteLine('stillfail update: no installer to run'); exit 1 }
-    $env:STILLFAIL_DATA = $data
-    & (Get-Process -Id $PID).Path -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $script
-    exit $LASTEXITCODE
-  }
-  { $a[0] -eq 'screen-service' -and $a[1] -in 'install', 'uninstall' } {
-    $sub = $a[1]
-    $svcBin = @(
-      (Join-Path $here 'station\stillfail-screen-svc.exe'),
-      (Join-Path $here 'station\native\screen\target\release\stillfail-screen-svc.exe'),
-      'C:\Program Files\still.fail\screen-service\stillfail-screen-svc.exe'
-    ) | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
-    if (-not $svcBin) { [Console]::Error.WriteLine("stillfail screen-service: stillfail-screen-svc.exe not found in $here"); exit 1 }
-    $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-    $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
-    $svcArgs = if ($sub -eq 'install') { @('install', '--user-sid', $sid) } else { @('uninstall') }
-    if ($isAdmin) {
-      & $svcBin @svcArgs
-      exit $LASTEXITCODE
-    }
-    $p = Start-Process -FilePath $svcBin -ArgumentList $svcArgs -Verb RunAs -PassThru -Wait
-    if ($p.ExitCode -ne 0) { exit $p.ExitCode }
-    & $svcBin status
-    exit 0
   }
   default { RunCli }
 }
