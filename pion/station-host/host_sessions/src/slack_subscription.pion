@@ -42,52 +42,6 @@ fn upgraded_slack_manifest(manifest : base_codec::Json) -> Option[base_codec::Js
   if base_codec::json_stringify(next) == base_codec::json_stringify(manifest) { None } else { Some(next) }
 }
 
-fn slack_stop_connect_owner_and_app(cfg : base_codec::Json, connect_id : String) -> (String, String) {
-  for c in values(prop(cfg, "connects")) {
-    if field(c, "id") != connect_id { continue }
-    let by = field(prop(c, "createdBy"), "id").trim()
-    let app = field(prop(c, "slack"), "appId").trim()
-    return (by, app)
-  }
-  ("", "")
-}
-
-/// Core production Slack stop-event manifest upgrade (`station/src/slack/index.ts` `setupStop`):
-/// reads the connect's `createdBy.id` and `slack.appId`, exports the manifest via `do_edit`,
-/// applies `with_stop_event`, and re-checks `createdBy.id` before committing so a mid-export
-/// ownership handoff suppresses `apps.manifest.update`. Returns `true` when upgraded.
-fn slack_try_upgrade_connect_stop_core(
-  connect_id : String,
-  load_cfg : () -> base_codec::Json,
-  do_edit : (String, String, (base_codec::Json) -> Option[base_codec::Json]) -> Result[Bool, SlackFail],
-) -> Bool {
-  let (initial_owner, app_id) = slack_stop_connect_owner_and_app(load_cfg(), connect_id)
-  if initial_owner == "" || app_id == "" { return false }
-  let mut applied = false
-  match do_edit(initial_owner, app_id, fn(cur : base_codec::Json) -> Option[base_codec::Json] {
-    let upgraded = match with_stop_event(cur) { Some(next) => next; None => return None }
-    if slack_stop_connect_owner_and_app(load_cfg(), connect_id).0 != initial_owner {
-      return None
-    }
-    applied = true
-    Some(upgraded)
-  }) {
-    Ok(_) => applied
-    Err(_) => false
-  }
-}
-
-/// Production entry wired into `connect_peer.pion` `working` dispatch on `not_authorized` / `feature_disabled`.
-fn slack_try_upgrade_connect_stop(w : World, data : String, connect_id : String) -> Bool {
-  slack_try_upgrade_connect_stop_core(
-    connect_id,
-    fn() -> base_codec::Json { base_codec::json_obj(read_config_obj(w, data)) },
-    fn(by : String, app : String, edit : (base_codec::Json) -> Option[base_codec::Json]) -> Result[Bool, SlackFail] {
-      edit_manifest(w, data, by, app, edit)
-    },
-  )
-}
-
 fn is_slack_token_prefix(s : String) -> Bool {
   if s.length() < 5 { return false }
   if s.code_unit_at(0) != 120 || s.code_unit_at(4) != 45 { return false }

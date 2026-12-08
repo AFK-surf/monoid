@@ -100,17 +100,50 @@ fn act_is(a : base_codec::Json, k : String, v : String) -> Bool {
 
 let g_act_cmd_name : regex::Regex = ts_re("^(?:cd|git|pnpm|npm|node|cargo|python3?|sh|bash|zsh|rg|ls|cat|mkdir|rm|cp|mv|curl|gh)(?-u:\\b)")
 
+/// Unwraps Antigravity CLI 1.5.26+ lazy-MCP calls (`tool: "MCP Tool <name>"` with
+/// `{ ServerName, ToolName, Arguments }`) from stations that have not normalized them yet.
+pub fn unwrap_mcp_call(tool : String, raw : Option[base_codec::Json]) -> (String, Option[base_codec::Json]) {
+  if !tool.starts_with("MCP Tool ") {
+    return (tool, raw)
+  }
+  let obj = match raw {
+    Some(base_codec::Json::Obj(fs)) => fs
+    _ => return (tool, raw)
+  }
+  let v = base_codec::Json::Obj(obj)
+  let srv = act_str(v, "ServerName").unwrap_or("")
+  let tn = act_str(v, "ToolName").unwrap_or("")
+  let inner : Option[base_codec::Json] = match base_codec::json_get(v, "Arguments") {
+    Some(base_codec::Json::Obj(ifs)) => Some(base_codec::Json::Obj(ifs))
+    _ => None
+  }
+  if srv.length() > 0 && tn.length() > 0 {
+    return ("mcp__" + srv + "__" + tn, Some(inner.unwrap_or(base_codec::json_obj([]))))
+  }
+  if inner.is_some() && obj.length() == 1 {
+    return (tool.slice(9, tool.length()), inner)
+  }
+  (tool, raw)
+}
+
+/// Normalizes a call's tool name and parsed input object together (including agy 1.5.26+ `MCP Tool` wrappers).
+pub fn call_args(tool : String, text : String) -> (String, Option[base_codec::Json]) {
+  let (t, a) = unwrap_mcp_call(tool, act_args(text))
+  (tool_name(t), a)
+}
+
 /// `kindOf`: what kind of thing a tool does, of its input read (`a`).
 pub fn kind_of(tool : String, a : Option[base_codec::Json]) -> String {
-  let name = tool_name(tool)
+  let (unwrapped_tool, unwrapped_a) = unwrap_mcp_call(tool, a)
+  let name = tool_name(unwrapped_tool)
   if name.ends_with(" on Web") {
     return "web"
   }
-  let obj = match a {
+  let obj = match unwrapped_a {
     Some(x) => x
     None => base_codec::Json::Null
   }
-  let has_obj = a.is_some()
+  let has_obj = unwrapped_a.is_some()
   if name.starts_with("File ") || name == "read_file" || name == "edit_file" || name == "write_file" || name == "write_to_file" ||
   name == "replace_file_content" ||
   name == "multi_replace_file_content" ||
@@ -424,10 +457,14 @@ fn tasks_of_entry(e : base_codec::Json, out : Array[(String, String)]) -> Unit {
     Some(t) => t
     None => return
   }
-  if tool_name(tool) != "station_task" {
+  if tool_name(tool) != "station_task" && !tool.starts_with("MCP Tool ") {
     return
   }
-  let a = match act_args(text) {
+  let (name, parsed) = call_args(tool, text)
+  if name != "station_task" {
+    return
+  }
+  let a = match parsed {
     Some(x) => x
     None => return
   }
@@ -494,8 +531,7 @@ fn act_num_text(n : Double) -> String {
 
 /// `told`: a call of still.fail's own tools said in words rather than by its name; none for any other.
 pub fn told(tool : String, input : String, known : ActKnown, lang : String) -> Option[String] {
-  let name = tool_name(tool)
-  let parsed = act_args(input)
+  let (name, parsed) = call_args(tool, input)
   if name.ends_with(" on Web") {
     let q = match parsed {
       Some(a) =>

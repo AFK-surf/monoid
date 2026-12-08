@@ -104,6 +104,8 @@ pub enum Request {
   IsSessionRunning(String,Channel[Bool])
   // Station rejoined workspace `ws` (hub.ts `backIn`): recover running sessions and kick pending deliveries.
   WorkspaceBack(String)
+  // Station left joined workspace `ws` (hub.ts `leftWorkspace`): suspend its live actors and timers without scanning history.
+  WorkspaceLeft(String)
   // Background `workspace_activity` backfill finished: retry any workspaces waiting on it.
   WorkspaceActivityReady
   // Background `session_up_jobs` backfill finished (or failed) for a manually archived session: (key, archived_at, stopped_ids_csv).

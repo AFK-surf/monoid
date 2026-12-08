@@ -133,11 +133,16 @@ export class DirectoryAdmin {
 
   // ── what the operators changed (the console's 操作记录) ─────────────────────
 
-  /** Notes a change an operator made (api.ts, index.ts): the newest AUDIT_KEPT kept. */
-  recordAudit(actor: string, action: string, target = "", detail = ""): void {
+  /** Inserts one audit row (and trims to AUDIT_KEPT) inside the caller's SQLite transaction; caller emits `adminChanged("audit")` after commit. */
+  recordAuditRow(actor: string, action: string, target = "", detail = ""): void {
     this.#db.run("INSERT INTO admin_audit (id, created_at, actor, action, target, detail) VALUES (?, ?, ?, ?, ?, ?)", ulid(), nowSeconds(), actor, action, target.slice(0, 200), detail.slice(0, 200));
     // (in the order they were noted: ids of one second are in no order of their own)
     this.#db.run(`DELETE FROM admin_audit WHERE rowid NOT IN (SELECT rowid FROM admin_audit ORDER BY created_at DESC, rowid DESC LIMIT ${AUDIT_KEPT})`);
+  }
+
+  /** Notes a change an operator made (api.ts, index.ts): the newest AUDIT_KEPT kept. */
+  recordAudit(actor: string, action: string, target = "", detail = ""): void {
+    this.recordAuditRow(actor, action, target, detail);
     this.adminChanged("audit");
   }
 
@@ -245,8 +250,18 @@ export class DirectoryAdmin {
 
   /** Notes that the admin blocked the account or let it back (the account's own object is what keeps it out). */
   setBlocked(sub: string, on: boolean): void {
-    this.#db.run("UPDATE users SET blocked = ? WHERE sub = ?", on ? 1 : null, sub);
-    this.adminChanged("users");
+    // A blocked account's admin API keys are revoked with it (verifyAdminKey refuses them already): letting it back
+    // gives none of them back.
+    const revoked = this.#db.ctx.storage.transactionSync(() => {
+      this.#db.run("UPDATE users SET blocked = ? WHERE sub = ?", on ? 1 : null, sub);
+      return on ? this.revokeAdminKeysOf(sub) : 0;
+    });
+    this.adminChanged("users", ...(revoked > 0 ? (["keys"] as const) : []));
+  }
+
+  /** Revokes every admin API key `sub` made that is not revoked yet (blocked, or the account deleted); how many. */
+  revokeAdminKeysOf(sub: string): number {
+    return this.#db.rows("UPDATE admin_keys SET revoked_at = ? WHERE created_by = ? AND revoked_at IS NULL RETURNING id", nowSeconds(), sub).length;
   }
 
   /** Lets an account into the test channel (BETA_ORIGIN), or out of it. */
@@ -524,6 +539,8 @@ export class DirectoryAdmin {
   }
 
   async createAdminKey(sub: string, email: string, name: unknown, days?: unknown): Promise<AdminKeyView & { key: string }> {
+    const maker = this.#db.one("SELECT blocked FROM users WHERE sub = ?", sub);
+    if (!maker || maker.blocked !== null) fail(403, "forbidden");
     const clean = cleanName(name) ?? fail(400, "invalid_name");
     const now = nowSeconds();
     let expiresAt: number | null = null;
@@ -531,37 +548,62 @@ export class DirectoryAdmin {
       if (typeof days !== "number" || !Number.isInteger(days) || days < 1 || days > 3650) fail(400, "invalid_days");
       expiresAt = now + (days as number) * 24 * 60 * 60;
     }
-    const active = this.#db.one("SELECT COUNT(*) AS n FROM admin_keys WHERE revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?)", now)!.n as number;
-    if (active >= ADMIN_KEYS_MAX) fail(409, "too_many_keys");
+    if (this.#activeAdminKeys(now) >= ADMIN_KEYS_MAX) fail(409, "too_many_keys");
     const id = `ak_${ulid()}`;
     const raw = b64url(crypto.getRandomValues(new Uint8Array(32)));
     const key = `${ADMIN_KEY_PREFIX}${raw}`;
     const prefix = key.slice(0, 12);
     const keyHash = await digest(key);
-    this.#db.run(
-      "INSERT INTO admin_keys (id, name, prefix, key_hash, created_by, created_by_email, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-      id, clean, prefix, keyHash, sub, email, now, expiresAt,
-    );
+    // (maker may have been blocked or deleted, or other keys made, while the hash was made)
+    this.#db.ctx.storage.transactionSync(() => {
+      const current = this.#db.one("SELECT blocked FROM users WHERE sub = ?", sub);
+      if (!current || current.blocked !== null) fail(403, "forbidden");
+      if (this.#activeAdminKeys(nowSeconds()) >= ADMIN_KEYS_MAX) fail(409, "too_many_keys");
+      this.#db.run(
+        "INSERT INTO admin_keys (id, name, prefix, key_hash, created_by, created_by_email, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        id, clean, prefix, keyHash, sub, email, now, expiresAt,
+      );
+    });
     this.#host.adminChanged("keys");
     return { id, name: clean, prefix, created_by: sub, created_by_email: email, created_at: now, expires_at: expiresAt, last_used_at: null, revoked_at: null, key };
   }
 
-  revokeAdminKey(id: unknown): { id: string; name: string; prefix: string; ok: true } {
-    if (typeof id !== "string" || !id) fail(404, "key_not_found");
-    const keyId = id as string;
-    const row = this.#db.one("SELECT id, name, prefix, revoked_at FROM admin_keys WHERE id = ?", keyId);
-    if (!row) fail(404, "key_not_found");
-    if (row!.revoked_at === null) {
-      this.#db.run("UPDATE admin_keys SET revoked_at = ? WHERE id = ?", nowSeconds(), keyId);
-      this.#host.adminChanged("keys");
-    }
-    return { id: row!.id as string, name: row!.name as string, prefix: row!.prefix as string, ok: true };
+  #activeAdminKeys(now: number): number {
+    return this.#db.one("SELECT COUNT(*) AS n FROM admin_keys WHERE revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?)", now)!.n as number;
   }
 
+  /** Revokes a key; `revoked` says whether this call did (false: it was already). With `auditBy`, writes the single audit row in the same SQLite transaction. */
+  revokeAdminKey(id: unknown, auditBy?: string): { id: string; name: string; prefix: string; revoked: boolean } {
+    if (typeof id !== "string" || !id) fail(404, "key_not_found");
+    const keyId = id as string;
+    const done = this.#db.ctx.storage.transactionSync(() => {
+      const row = this.#db.one("SELECT id, name, prefix, revoked_at FROM admin_keys WHERE id = ?", keyId);
+      if (!row) fail(404, "key_not_found");
+      let revoked = false;
+      if (row!.revoked_at === null) {
+        const updated = this.#db.rows("UPDATE admin_keys SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL RETURNING id", nowSeconds(), keyId);
+        revoked = updated.length > 0;
+        if (revoked && auditBy) {
+          this.recordAuditRow(auditBy, "key.revoke", row!.name as string, row!.prefix as string);
+        }
+      }
+      return { id: row!.id as string, name: row!.name as string, prefix: row!.prefix as string, revoked };
+    });
+    if (done.revoked) {
+      this.#host.adminChanged("keys", ...(auditBy ? (["audit"] as const) : []));
+    }
+    return done;
+  }
+
+  /**
+   * The working key of this hash: neither revoked nor expired, its maker's account still here and not blocked. The
+   * email is the account's now, never the one noted as the key was made (api.ts `adminKeyApi` asks isAdmin by it).
+   */
   verifyAdminKey(keyHash: string): { id: string; name: string; prefix: string; created_by: string; created_by_email: string } | null {
     const now = nowSeconds();
     const row = this.#db.one(
-      "SELECT id, name, prefix, created_by, created_by_email, last_used_at FROM admin_keys WHERE key_hash = ? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?)",
+      `SELECT k.id, k.name, k.prefix, k.created_by, u.email AS created_by_email, k.last_used_at FROM admin_keys k JOIN users u ON u.sub = k.created_by
+       WHERE k.key_hash = ? AND k.revoked_at IS NULL AND (k.expires_at IS NULL OR k.expires_at > ?) AND u.blocked IS NULL`,
       keyHash, now,
     );
     if (!row) return null;

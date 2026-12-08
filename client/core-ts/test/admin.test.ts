@@ -525,6 +525,26 @@ test("audit_formats_key_create_and_revoke_entries", () => {
   ]);
 });
 
+test("audit_formats_workspace_provision_key_entries", () => {
+  const audit = {
+    audit: [
+      { id: "p3", created_at: NOW - 5, actor: "lin@example.com (key:Ops)", action: "workspace.provision_key_revoke", target: "Fleet", detail: "sfpk_11111111 · pk_1 · Elastic" },
+      { id: "p2", created_at: NOW - 10, actor: "lin@example.com (key:Ops)", action: "workspace.provision_key_create", target: "Fleet", detail: "sfpk_22222222 · pk_2 · never · Forever" },
+      { id: "p1", created_at: NOW - 20, actor: "lin@example.com (key:Ops)", action: "workspace.provision_key_create", target: "Fleet", detail: "sfpk_11111111 · pk_1 · days=30 · Elastic" },
+    ],
+  };
+  const v = list("audit", audit, "", "workspaces", null, null, NOW);
+  assert.equal(count(v, "workspaces"), 3);
+  assert.deepEqual(v.rows.map((r: J) => [r.title, r.line]), [
+    ["吊销配置密钥 · Fleet", "lin@example.com (key:Ops) · sfpk_11111111 · pk_1 · Elastic"],
+    ["生成配置密钥 · Fleet", "lin@example.com (key:Ops) · sfpk_22222222 · pk_2 · 永不过期 · Forever"],
+    ["生成配置密钥 · Fleet", "lin@example.com (key:Ops) · sfpk_11111111 · pk_1 · 30 天内有效 · Elastic"],
+  ]);
+  // Found by what it is called in words, and by its key's id.
+  assert.deepEqual(list("audit", audit, "配置密钥", null, null, null, NOW).rows.length, 3);
+  assert.deepEqual(list("audit", audit, "pk_2", null, null, null, NOW).rows.map((r: J) => r.title), ["生成配置密钥 · Fleet"]);
+});
+
 test("Hub load reads the account's on-demand list and formats the selected range", () => {
   const topic = { topic: "adminHubLoad", account: "a", range: "week" };
   assert.deepEqual(sources(topic), [{ topic: "admin", account: "a", list: "hub/load" }]);
