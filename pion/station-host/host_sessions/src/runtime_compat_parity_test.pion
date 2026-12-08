@@ -459,3 +459,135 @@ test "parity(runtime-compat): real /events?overviewPatch=1 subscription sends fi
   }
   db.close()
 }
+
+test "parity(profilePatch): checkedAt-only changes suppressed, profilePatch=1 sends profilesPatch.set, legacy sends set.profiles, compat projects profilesPatch" {
+  let base_ov = "{\"counts\":{\"sessions\":1},\"profiles\":[{\"id\":\"p1\",\"runtime\":\"claude\",\"check\":{\"state\":\"ok\",\"checkedAt\":1000},\"quota\":{\"state\":\"ok\",\"checkedAt\":1000,\"windows\":[{\"usedPercent\":10}]}},{\"id\":\"p2\",\"runtime\":\"claude\",\"check\":{\"state\":\"ok\",\"checkedAt\":1000},\"quota\":{\"state\":\"ok\",\"checkedAt\":1000,\"windows\":[{\"usedPercent\":20}]}},{\"id\":\"p3\",\"runtime\":\"hermes\",\"check\":{\"state\":\"ok\",\"checkedAt\":1000},\"quota\":{\"state\":\"ok\",\"checkedAt\":1000,\"windows\":[{\"usedPercent\":30}]}}]}"
+  let checked_at_only = base_ov.replace("\"checkedAt\":1000", "\"checkedAt\":2000")
+  debug_assert(compute_overview_patch(base_ov, checked_at_only, profile_patch=true).is_none(), "checkedAt-only change must return None (profilePatch=true)")
+  debug_assert(compute_overview_patch(base_ov, checked_at_only, profile_patch=false).is_none(), "checkedAt-only change must return None (profilePatch=false)")
+
+  let p2_changed = base_ov.replace("\"usedPercent\":20", "\"usedPercent\":45")
+  let item_patch = match compute_overview_patch(base_ov, p2_changed, profile_patch=true) {
+    Some(s) => s
+    None => panic("expected profilesPatch")
+  }
+  debug_assert(item_patch.contains("\"profilesPatch\"") && item_patch.contains("\"usedPercent\":45") && !item_patch.contains("\"p1\"") && !item_patch.contains("\"p3\""), "profilePatch=true emits only changed profile p2, got: " + item_patch)
+  let legacy_patch = match compute_overview_patch(base_ov, p2_changed, profile_patch=false) {
+    Some(s) => s
+    None => panic("expected legacy set.profiles patch")
+  }
+  debug_assert(!legacy_patch.contains("\"profilesPatch\"") && legacy_patch.contains("\"profiles\"") && legacy_patch.contains("\"p1\""), "profilePatch=false emits full set.profiles, got: " + legacy_patch)
+
+  // Adding a profile falls back to set.profiles even when profile_patch=true.
+  let added = base_ov.replace("\"usedPercent\":30}]}}]}", "\"usedPercent\":30}]}},{\"id\":\"p4\",\"runtime\":\"claude\"}]}")
+  let add_patch = match compute_overview_patch(base_ov, added, profile_patch=true) {
+    Some(s) => s
+    None => panic("expected add patch")
+  }
+  debug_assert(!add_patch.contains("\"profilesPatch\"") && add_patch.contains("\"p4\""), "profile addition falls back to set.profiles, got: " + add_patch)
+
+  // Compat projection on profilesPatch: unsupported-only hermes item is stripped and profilesPatch omitted.
+  let p3_changed = base_ov.replace("\"usedPercent\":30", "\"usedPercent\":77")
+  let p3_patch_str = match compute_overview_patch(base_ov, p3_changed, profile_patch=true) {
+    Some(s) => s
+    None => panic("expected p3 patch")
+  }
+  let compat = runtime_compat_from_headers("{\"stillfail-runtimes\":\"claude,codex\"}")
+  let projected = project_overview_patch_obj(rc_json(p3_patch_str), compat)
+  debug_assert(base_codec::json_get(projected, "profilesPatch").is_none(), "unsupported-only profilesPatch must be omitted after compat projection")
+  let projected_p2 = project_overview_patch_obj(rc_json(item_patch), compat)
+  debug_assert(base_codec::json_get(projected_p2, "profilesPatch").is_some(), "supported profilesPatch item survives compat projection")
+
+  // Real /events?noping=1&overviewPatch=1&profilePatch=1 stream delivers profilesPatch and suppresses checkedAt-only.
+  let inbox = host_mesh::PlaneInbox::new()
+  let viewer = host_mesh::Viewer::{
+    sub: "u1",
+    email: "lin@example.com",
+    name: "Lin",
+    role: "owner",
+    workspace: "w1",
+    device: "d1",
+    home: true,
+    lock_base: None,
+    lock_proof: None,
+  }
+  let db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(station_store::init_schema(db, 1).is_ok(), "init_schema")
+  let events = open_member_events("", db, None)
+  let ask = host_mesh::MemberAsk::new(viewer, "GET", "/events?noping=1&overviewPatch=1&profilePatch=1", "{}", "", 12L, inbox)
+  events.open(ask, fn(_v : host_mesh::Viewer) -> Option[String] { None })
+  match inbox.input.try_recv() {
+    Ok(Some(Streamed(tok, status, _, _))) => debug_assert(tok == 12L && status == 200, "expected Streamed 200")
+    _ => panic("expected Streamed 200")
+  }
+  events.tell_member_overviews(fn(_v : host_mesh::Viewer) -> Option[String] { Some(base_ov) })
+  match inbox.input.try_recv() {
+    Ok(Some(More(tok, text, _))) => debug_assert(tok == 12L && text.contains("event: overview\n"), "initial baseline overview")
+    _ => panic("expected initial overview")
+  }
+  events.tell_member_overviews(fn(_v : host_mesh::Viewer) -> Option[String] { Some(checked_at_only) })
+  match inbox.input.try_recv() {
+    Ok(Some(More(_, text, _))) => panic("checkedAt-only update must not emit SSE frame, got: " + text)
+    Ok(Some(_)) => panic("checkedAt-only update must not emit any frame")
+    _ => ()
+  }
+  events.tell_member_overviews(fn(_v : host_mesh::Viewer) -> Option[String] { Some(p2_changed) })
+  match inbox.input.try_recv() {
+    Ok(Some(More(tok, text, _))) => {
+      debug_assert(tok == 12L && text.contains("event: overview-patch\n") && text.contains("\"profilesPatch\"") && text.contains("\"usedPercent\":45") && !text.contains("\"p1\""), "profilePatch=1 stream sends profilesPatch.set, got: " + text)
+    }
+    _ => panic("expected profilesPatch SSE frame")
+  }
+
+  // 1) Same-ID runtime change (claude -> hermes) falls back to set.profiles so older clients drop p1 cleanly.
+  let vis_before = "{\"counts\":{\"sessions\":1},\"profiles\":[{\"id\":\"p1\",\"runtime\":\"claude\"},{\"id\":\"p2\",\"runtime\":\"claude\"}]}"
+  let vis_after = "{\"counts\":{\"sessions\":1},\"profiles\":[{\"id\":\"p1\",\"runtime\":\"hermes\"},{\"id\":\"p2\",\"runtime\":\"claude\"}]}"
+  let vis_patch = match compute_overview_patch(vis_before, vis_after, profile_patch=true) {
+    Some(s) => s
+    None => panic("expected visibility-change patch")
+  }
+  debug_assert(!vis_patch.contains("\"profilesPatch\"") && vis_patch.contains("\"profiles\""), "same-ID runtime change falls back to set.profiles, got: " + vis_patch)
+  let vis_proj = project_overview_patch_obj(rc_json(vis_patch), compat)
+  let vis_applied = rc_apply_patch(project_overview_obj(rc_json(vis_before), compat), vis_proj)
+  let vis_full = project_overview_obj(rc_json(vis_after), compat)
+  debug_assert(base_codec::json_stringify(vis_applied) == base_codec::json_stringify(vis_full), "projected patch matches full projected overview (only p2 left)")
+
+  // 2) Plan precedence flip (check=Pro@200, quota=Max@100 -> 300 -> 400): crossing 200 emits once, 300->400 returns None.
+  let prec1 = "{\"profiles\":[{\"id\":\"p1\",\"runtime\":\"claude\",\"check\":{\"state\":\"ok\",\"plan\":\"Pro\",\"checkedAt\":200},\"quota\":{\"state\":\"ok\",\"plan\":\"Max\",\"checkedAt\":100}},{\"id\":\"p2\",\"runtime\":\"claude\"}]}"
+  let prec2 = prec1.replace("\"checkedAt\":100", "\"checkedAt\":300")
+  let prec3 = prec1.replace("\"checkedAt\":100", "\"checkedAt\":400")
+  debug_assert(compute_overview_patch(prec1, prec2, profile_patch=true).is_some(), "quota.checkedAt crossing check.checkedAt must emit patch")
+  debug_assert(compute_overview_patch(prec2, prec3, profile_patch=true).is_none(), "subsequent checkedAt tick with same precedence returns None")
+
+  // 2b) Hour-boundary crossing emits profilesPatch once; subsequent tick in new hour returns None.
+  let prec_hour = prec1.replace("\"checkedAt\":100", "\"checkedAt\":3600400")
+  let prec_hour_next = prec1.replace("\"checkedAt\":100", "\"checkedAt\":3600900")
+  let hour_patch = match compute_overview_patch(prec3, prec_hour, profile_patch=true) {
+    Some(s) => s
+    None => panic("hour-boundary crossing must emit profilesPatch")
+  }
+  debug_assert(hour_patch.contains("\"profilesPatch\"") && hour_patch.contains("3600400"), "hour crossing emits profilesPatch.set")
+  debug_assert(compute_overview_patch(prec_hour, prec_hour_next, profile_patch=true).is_none(), "subsequent tick in new hour returns None")
+
+  // 3) Legacy non-overviewPatch stream suppresses checkedAt-only changes too.
+  let legacy_inbox = host_mesh::PlaneInbox::new()
+  let legacy_events = open_member_events("", db, None)
+  let legacy_ask = host_mesh::MemberAsk::new(viewer, "GET", "/events?noping=1", "{}", "", 13L, legacy_inbox)
+  legacy_events.open(legacy_ask, fn(_v : host_mesh::Viewer) -> Option[String] { None })
+  match legacy_inbox.input.try_recv() {
+    Ok(Some(Streamed(tok, status, _, _))) => debug_assert(tok == 13L && status == 200, "expected Streamed 200 for legacy stream")
+    _ => panic("expected Streamed 200 for legacy stream")
+  }
+  legacy_events.tell_member_overviews(fn(_v : host_mesh::Viewer) -> Option[String] { Some(base_ov) })
+  match legacy_inbox.input.try_recv() {
+    Ok(Some(More(tok, text, _))) => debug_assert(tok == 13L && text.contains("event: overview\n"), "legacy initial overview")
+    _ => panic("expected legacy initial overview")
+  }
+  legacy_events.tell_member_overviews(fn(_v : host_mesh::Viewer) -> Option[String] { Some(checked_at_only) })
+  match legacy_inbox.input.try_recv() {
+    Ok(Some(More(_, text, _))) => panic("legacy stream must suppress checkedAt-only update, got: " + text)
+    Ok(Some(_)) => panic("legacy stream must not emit any frame on checkedAt-only update")
+    _ => ()
+  }
+  db.close()
+}

@@ -4782,7 +4782,7 @@ test "E2E 14: SSE reconnect uses ?since=<eid> (never ?after=) and aborts stream 
   let mut saw_after = false
   for i in 0..<station.requests_seen.length() {
     let r = station.requests_seen[i]
-    if r == "SSE /events?running=1&views=1&rows=1&shared=1&overviewPatch=1&spare=1&since=ev%2F42" {
+    if r == "SSE /events?running=1&views=1&rows=1&shared=1&overviewPatch=1&profilePatch=1&spare=1&since=ev%2F42" {
       saw_since = true
     }
     if r.starts_with("SSE ") && r.contains("after=") {
