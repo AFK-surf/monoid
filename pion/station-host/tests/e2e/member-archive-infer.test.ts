@@ -222,6 +222,14 @@ test("a chat archived and packed comes back whole as a member shows it again: it
     const sent = await ask(conn, "POST", `/threads/${thread}/messages`, { text: "back again" });
     assert.equal(sent.status, 200, sent.text);
     await given("its agent ran in the restored room", () => existsSync(join(out, "started")) && readFileSync(join(out, "started"), "utf8").includes(sid), host.err, 30000);
+    await given(
+      "the restored turn ended before re-archiving",
+      () =>
+        rows<{ n: number }>(data, "SELECT COUNT(*) AS n FROM turns WHERE session_key = ? AND ended_at IS NOT NULL", key)[0]!.n >= 1 &&
+        rows<{ n: number }>(data, "SELECT COUNT(*) AS n FROM turns WHERE session_key = ? AND ended_at IS NULL", key)[0]!.n === 0,
+      host.err,
+      30000,
+    );
     assert.equal(readFileSync(join(workspace, "a.txt"), "utf8"), "alpha\n");
     assert.ok(!existsSync(join(room, "cold")) && !existsSync(join(room, "workspace.tar.zst")));
     assert.equal(rows<{ a: number | null }>(data, "SELECT archived_at AS a FROM sessions WHERE key = ?", key)[0]!.a, null, "brought back by the message");

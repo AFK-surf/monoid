@@ -315,12 +315,21 @@ test("pion-cas scopes station-host git checkouts & sources separately, verifies 
     assert.match(miss.stdout, /incomplete host checkouts: missing 1 /);
     assert.ok(existsSync(repos), "refused save must not mutate repos/");
 
-    // Positive proof: add std/net manifest (with NO root pion.toml in AFK-surf/pion rev!) -> must save,
-    // drop repos/ and stale checkout + stale .ro, and keep all host checkouts + .ro markers.
+    // Positive proof: satisfy std/net via pionc's git/sparse/<rev>/<subdir> layout (with NO checkouts/<rev>/std/net
+    // and NO root pion.toml) -> must save, drop repos/, stale checkout/sparse + stale .ro/.used + ephemeral .flock,
+    // and keep active checkouts/, sparse/, .ro, and .used markers.
+    const sparse = join(gitRoot, "sparse");
     const [pionRev] = hostPairs.find(([, sd]) => sd === "std/net")!;
-    mkdirSync(join(checkouts, pionRev, "std/net"), { recursive: true });
-    writeFileSync(join(checkouts, pionRev, "std/net/pion.toml"), 'name = "net"\n');
-    assert.ok(!existsSync(join(checkouts, pionRev, "pion.toml")), "pion rev has no root pion.toml");
+    mkdirSync(join(sparse, pionRev, "std/net"), { recursive: true });
+    writeFileSync(join(sparse, pionRev, "std/net/pion.toml"), 'name = "net"\n');
+    writeFileSync(join(sparse, `${pionRev}.ro`), "1\n");
+    writeFileSync(join(sparse, `${pionRev}.used`), "1\n");
+    writeFileSync(join(sparse, `${pionRev}.flock`), "");
+    mkdirSync(join(sparse, staleRev), { recursive: true });
+    writeFileSync(join(sparse, `${staleRev}.ro`), "1\n");
+    writeFileSync(join(sparse, `${staleRev}.used`), "1\n");
+    assert.ok(!existsSync(join(checkouts, pionRev, "std/net/pion.toml")), "std/net only in sparse/");
+    assert.ok(!existsSync(join(sparse, pionRev, "pion.toml")), "pion rev has no root pion.toml");
 
     const hit = runGitBudget(fakeHome, "host");
     assert.equal(hit.out, "ok=true");
@@ -328,8 +337,14 @@ test("pion-cas scopes station-host git checkouts & sources separately, verifies 
     assert.ok(!existsSync(repos), "bare repos/ mirrors dropped before cache save");
     assert.ok(!existsSync(join(checkouts, staleRev)), "stale checkout pruned");
     assert.ok(!existsSync(join(checkouts, `${staleRev}.ro`)), "stale .ro marker pruned");
-    assert.ok(existsSync(join(checkouts, pionRev, "std/net/pion.toml")), "host pion checkout kept");
-    assert.ok(existsSync(join(checkouts, `${pionRev}.ro`)), "host .ro marker kept");
+    assert.ok(!existsSync(join(sparse, staleRev)), "stale sparse checkout pruned");
+    assert.ok(!existsSync(join(sparse, `${staleRev}.ro`)), "stale sparse .ro marker pruned");
+    assert.ok(!existsSync(join(sparse, `${staleRev}.used`)), "stale sparse .used marker pruned");
+    assert.ok(!existsSync(join(sparse, `${pionRev}.flock`)), "ephemeral .flock file pruned");
+    assert.ok(existsSync(join(sparse, pionRev, "std/net/pion.toml")), "host sparse pion checkout kept");
+    assert.ok(existsSync(join(sparse, `${pionRev}.ro`)), "host sparse .ro marker kept");
+    assert.ok(existsSync(join(sparse, `${pionRev}.used`)), "host sparse .used marker kept");
+    assert.ok(existsSync(join(checkouts, `${pionRev}.ro`)), "host checkouts .ro marker kept");
   } finally {
     rmSync(fakeHome, { recursive: true, force: true });
   }

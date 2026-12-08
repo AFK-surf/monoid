@@ -157,11 +157,7 @@ fn ds_incompressible_bytes(n : Int) -> Bytes {
 }
 
 fn ds_bytes_eq(a : Bytes, b : Bytes) -> Bool {
-  if a.length() != b.length() { return false }
-  for i in 0..<a.length() {
-    if a[i] != b[i] { return false }
-  }
-  true
+  a == b
 }
 
 fn ds_open_station(
@@ -174,6 +170,7 @@ fn ds_open_station(
   let _ = station_sys::mkdir_p(data + "/mesh")
   let _ = station_sys::mkdir_p(data + "/remote")
   let init_db = match sql_db::Db::create(data + "/stillfail.db") { Ok(d) => d; Err(e) => panic("create db: " + e.message) }
+  let _ = init_db.exec("PRAGMA synchronous=OFF")
   ds_must(station_store::init_schema(init_db).is_ok(), "init_schema")
   init_db.close()
   let cloud_json = base_codec::json_obj([
@@ -213,6 +210,7 @@ fn ds_open_station(
     Some(d) => d
     None => panic("db missing for " + id)
   }
+  let _ = db.exec("PRAGMA synchronous=OFF")
   let schedule = JobSchedule::{ adopted: Map::new(), stop_waiters: Map::new(), pending_starts: [], next_check: 0L, through: -1L, hooks: None }
   let notices = InboxNotices::new()
   let jobs = station_jobs::JobManager::new(
@@ -750,9 +748,16 @@ fn DsHarness::wait_task_done(self : DsHarness, session : String, key : String) -
         last_st = st
         last_json = base_codec::json_stringify(v)
         if st == "exited" || st == "failed" || st == "stopped" {
+          let mut quiet = 0
           for _ in 0..<30 {
             self.drain()
-            let _ = self.pump_shell_events(10L)
+            let got_ev = self.pump_shell_events(10L)
+            if got_ev || self.a.remoting.asks.keys().length() > 0 || self.b.remoting.asks.keys().length() > 0 {
+              quiet = 0
+            } else {
+              quiet += 1
+              if quiet >= 3 { break }
+            }
           }
           return v
         }

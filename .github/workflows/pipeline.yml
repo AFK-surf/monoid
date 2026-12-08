@@ -2020,6 +2020,9 @@ jobs:
             export GIT_CONFIG_VALUE_0
           fi
           export PATH="$(dirname "$compiler"):$PATH"
+          if [ "$GITHUB_REF" = refs/heads/main ] && [ "${PION_CAS_GIT_HIT:-}" != true ]; then
+            pionc fetch pion/station-host >/dev/null
+          fi
           pionc test --json --package host_sessions pion/station-host
       - if: always() && !cancelled()
         uses: ./.github/actions/pion-cas

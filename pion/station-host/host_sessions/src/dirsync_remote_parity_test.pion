@@ -600,7 +600,7 @@ test "dirsync parity(21,22,23,27-cap,29,33): sweep 24h & pool cap, throttled Rem
     ds_must(ds_task(h, [("key", base_codec::json_str("r-" + nm)), ("action", base_codec::json_str("start"))]).is_ok(), "start " + nm)
     let _ = h.wait_task_done("s1", "r-" + nm)
   }
-  ds_must(ds_task(h, [("key", base_codec::json_str("busy-keep")), ("action", base_codec::json_str("prepare")), ("command", base_codec::json_str("sleep 60")), ("dir", base_codec::json_str(home + "/m-busy"))]).is_ok(), "busy-keep prep")
+  ds_must(ds_task(h, [("key", base_codec::json_str("busy-keep")), ("action", base_codec::json_str("prepare")), ("command", base_codec::json_str("exec sleep 60")), ("dir", base_codec::json_str(home + "/m-busy"))]).is_ok(), "busy-keep prep")
   ds_must(ds_task(h, [("key", base_codec::json_str("busy-keep")), ("action", base_codec::json_str("start"))]).is_ok(), "busy-keep start")
 
   // Soft disk band with dynamic recovery: low ONLY while `m-stale2h` exists, then recovers -> stops immediately without deleting `m-stale1h`!
@@ -744,11 +744,11 @@ test "dirsync parity(21,22,23,27-cap,29,33): sweep 24h & pool cap, throttled Rem
   ds_must(field(slot_after, "ownerKey") == "kB" && gen_after == gen_b2 && runnable_null, "kB ownerKey, gen, and null runnableSyncId preserved after delayed stale commit")
   ds_must(ds_read(room + "/work/" + sname + "/v.txt") == Some("from-A\n"), "mirror bytes untouched by delayed stale commit")
 
-  let c1 = match ds_task(h, [("key", base_codec::json_str("pc1")), ("action", base_codec::json_str("prepare")), ("command", base_codec::json_str("sleep 60")), ("dir", base_codec::json_str(wtA))]) { Ok(v) => field(v, "dir"); Err(e) => panic(e) }
+  let c1 = match ds_task(h, [("key", base_codec::json_str("pc1")), ("action", base_codec::json_str("prepare")), ("command", base_codec::json_str("exec sleep 60")), ("dir", base_codec::json_str(wtA))]) { Ok(v) => field(v, "dir"); Err(e) => panic(e) }
   ds_must(ds_task(h, [("key", base_codec::json_str("pc1")), ("action", base_codec::json_str("start"))]).is_ok(), "pc1 start")
-  let c2 = match ds_task(h, [("key", base_codec::json_str("pc2")), ("action", base_codec::json_str("prepare")), ("command", base_codec::json_str("sleep 60")), ("dir", base_codec::json_str(wtB))]) { Ok(v) => field(v, "dir"); Err(e) => panic(e) }
+  let c2 = match ds_task(h, [("key", base_codec::json_str("pc2")), ("action", base_codec::json_str("prepare")), ("command", base_codec::json_str("exec sleep 60")), ("dir", base_codec::json_str(wtB))]) { Ok(v) => field(v, "dir"); Err(e) => panic(e) }
   ds_must(ds_task(h, [("key", base_codec::json_str("pc2")), ("action", base_codec::json_str("start"))]).is_ok(), "pc2 start")
-  let c3 = match ds_task(h, [("key", base_codec::json_str("pc3")), ("action", base_codec::json_str("prepare")), ("command", base_codec::json_str("sleep 60")), ("dir", base_codec::json_str(wtC))]) { Ok(v) => field(v, "dir"); Err(e) => panic(e) }
+  let c3 = match ds_task(h, [("key", base_codec::json_str("pc3")), ("action", base_codec::json_str("prepare")), ("command", base_codec::json_str("exec sleep 60")), ("dir", base_codec::json_str(wtC))]) { Ok(v) => field(v, "dir"); Err(e) => panic(e) }
   ds_must(ds_task(h, [("key", base_codec::json_str("pc3")), ("action", base_codec::json_str("start"))]).is_ok(), "pc3 start")
   for ck in ["pc1", "pc2", "pc3"] {
     ds_must(ds_task(h, [("key", base_codec::json_str(ck)), ("action", base_codec::json_str("stop"))]).is_ok(), "stop " + ck)

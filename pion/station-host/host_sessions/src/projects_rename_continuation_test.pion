@@ -36,6 +36,7 @@ test "parity(preset-projects): crash-restart appliedOpIds persistence, takeover 
   debug_assert(station_sys::mkdir_p(home), "mkdir")
   let db_path = dir + "/stillfail.db"
   let db = match station_store::Store::open(db_path) { Ok(s) => s.db; Err(e) => panic(e.message) }
+  let _ = db.exec("PRAGMA synchronous = OFF")
   let ev = mk_test_member_events(dir, db)
   let locks = KeyedLocks::new()
   let ws = "ws-1"
@@ -61,6 +62,7 @@ test "parity(preset-projects): crash-restart appliedOpIds persistence, takeover 
   // Simulate hard restart: close DB and reopen fresh handle on same file & agentHome.
   db.close()
   let db2 = match sql_db::Db::attach(db_path, wait_ms=2000) { Ok(d) => d; Err(e) => panic(e.message) }
+  let _ = db2.exec("PRAGMA synchronous = OFF")
   let ev_before = match find_rename_by_op_key(db2, ws, crash_op_key) { Ok(Some(r)) => r; _ => panic("expected pending event") }
   debug_assert(ev_before.pending_info_state == 1, "reopened DB still shows pending_info=1")
   // Recreate CrashA with fresh note before retry.
@@ -89,6 +91,7 @@ test "parity(preset-projects): crash-restart appliedOpIds persistence, takeover 
   // Reopen fresh DB (simulates restart with empty memory cache).
   db2.close()
   let db3 = match sql_db::Db::attach(db_path, wait_ms=2000) { Ok(d) => d; Err(e) => panic(e.message) }
+  let _ = db3.exec("PRAGMA synchronous = OFF")
   let take_replay = rename_or_merge_project(db3, ev, locks, home, Some(ws), None, ws, "st-1", "rename", "TakeA", "TakeB", true, false, Some("u1\u{0}rename\u{0}ik-take-2"), 430L)
   debug_assert(take_replay.is_ok(), "takeover key remains idempotent after restart")
   let take_diff = rename_or_merge_project(db3, ev, locks, home, Some(ws), None, ws, "st-1", "rename", "TakeA", "TakeOther", true, false, Some("u1\u{0}rename\u{0}ik-take-2"), 440L)

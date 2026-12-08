@@ -15,14 +15,15 @@
 #     with: { mode: save, slot: …, key: "${{ steps.pion-cas.outputs.key }}", hit: "${{ steps.pion-cas.outputs.hit }}" }
 #
 # `~/.cache/pion/git` (platform-independent checkouts, bare `repos/` mirrors dropped before saving because pionc never
-# touches `repos/` once `checkouts/<rev>` is present) is cached ONCE per lockfile scope across all slots instead of
-# duplicated inside every per-slot CAS archive:
+# touches `repos/` once `checkouts/<rev>` or `sparse/<rev>` is present) is cached ONCE per lockfile scope across all
+# slots instead of duplicated inside every per-slot CAS archive:
 #   - `pion-station-git-v1-<lock-hash>` for station/station-main/station-test-harness slots
 #   - `pion-station-git-host-v1-<lock-hash>` for pion/station-host and `station-pion` slots (seeded from
 #     `pion-station-git-v1-` on a cold host cache)
 # To prevent a partial-rev job (such as a pion-reader-only or upkeep-only run) or a failed fetch from locking an
 # incomplete archive into that key, git save runs only when `job.status == 'success'` AND every `(rev, subdir)`
-# manifest named in that scope's lockfiles is present (`checkouts/<rev>/<subdir>/pion.toml`). Each per-slot
+# manifest named in that scope's lockfiles is present (`checkouts/<rev>/<subdir>/pion.toml` or
+# `sparse/<rev>/<subdir>/pion.toml`). Each per-slot
 # `pion-cas-v2-<slot>-<toolchain>-<sources>` stores only `~/.cache/pion/cas` (~20-27 MB zstd, keeping `testbin/` so
 # warm `pionc test` stays ~1 s instead of ~10 s); host slots hash `pion/station-host/**` into `<sources>` too so
 # host-only commits save fresh CAS.
@@ -225,8 +226,9 @@ runs:
         while IFS=$'\t' read -r r sd; do
           [ -n "$r" ] || continue
           total=$((total + 1))
-          manifest="$d/git/checkouts/$r/${sd:+$sd/}pion.toml"
-          if [ ! -f "$manifest" ]; then
+          manifest_full="$d/git/checkouts/$r/${sd:+$sd/}pion.toml"
+          manifest_sparse="$d/git/sparse/$r/${sd:+$sd/}pion.toml"
+          if [ ! -f "$manifest_full" ] && [ ! -f "$manifest_sparse" ]; then
             missing=$((missing + 1))
           fi
         done <<< "$pairs"
@@ -236,27 +238,34 @@ runs:
           exit 0
         fi
         # Drop bare repo mirrors (e.g. AFK-surf/pion.git is ~240 MB) and lock files: pionc never reads repos/ once
-        # checkouts/<rev> (and its <rev>.ro marker) is present.
+        # checkouts/<rev> or sparse/<rev> (and its <rev>.ro marker) is present.
         if [ -d "$d/git/repos" ]; then
           chmod -R u+w "$d/git/repos" 2>/dev/null || true
           rm -rf "$d/git/repos"
         fi
-        # Drop checkouts (and stale .ro markers) of revisions no pion.lock in this scope names any more.
-        if [ -d "$d/git/checkouts" ]; then
-          for c in "$d/git/checkouts"/*; do
-            [ -e "$c" ] || continue
-            base="$(basename "$c")"
-            rev="${base%.ro}"
-            if [ -d "$c" ] && printf '%s\n' "$revs" | grep -qxF -- "$base"; then
-              continue
-            fi
-            if [ -f "$c" ] && [ "$base" != "$rev" ] && printf '%s\n' "$revs" | grep -qxF -- "$rev"; then
-              continue
-            fi
-            chmod -R u+w "$c" 2>/dev/null || true
-            rm -rf "$c"
-          done
-        fi
+        # Drop checkouts (and stale .ro/.used markers, plus ephemeral .flock files) of revisions no pion.lock in this
+        # scope names any more, across both full checkouts/ and sparse/ layouts.
+        for sub in checkouts sparse; do
+          if [ -d "$d/git/$sub" ]; then
+            for c in "$d/git/$sub"/*; do
+              [ -e "$c" ] || continue
+              base="$(basename "$c")"
+              if [ -d "$c" ] && printf '%s\n' "$revs" | grep -qxF -- "$base"; then
+                continue
+              fi
+              rev="${base%.ro}"
+              if [ -f "$c" ] && [ "$base" != "$rev" ] && printf '%s\n' "$revs" | grep -qxF -- "$rev"; then
+                continue
+              fi
+              rev="${base%.used}"
+              if [ -f "$c" ] && [ "$base" != "$rev" ] && printf '%s\n' "$revs" | grep -qxF -- "$rev"; then
+                continue
+              fi
+              chmod -R u+w "$c" 2>/dev/null || true
+              rm -rf "$c"
+            done
+          fi
+        done
         echo "pion-cas: saving $scope git $(du -sh "$d/git" 2>/dev/null | cut -f1) ($(printf '%s\n' "$revs" | wc -l | tr -d ' ') revs) with ${left}s before JOB_END"
         echo "ok=true" >> "$GITHUB_OUTPUT"
     - if: inputs.mode == 'save' && steps.git-budget.outputs.ok == 'true'
