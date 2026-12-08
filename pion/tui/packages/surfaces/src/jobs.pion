@@ -32,7 +32,7 @@ pub fn Jobs::subscription(self : Jobs) -> SurfaceEffect {
       ("thread", match thread { Some(n) => num64(n); None => codec::Json::Null }),
       ("session", if session == "" { codec::Json::Null } else { str(session) }),
     ]))
-    JobsPage::Watches(area) => SurfaceEffect::Subscribe("longJobs", obj([("scope", str(area))]))
+    JobsPage::Watches(area) => SurfaceEffect::Subscribe("longJobs", obj([("scope", str(area)), ("every", yes(true))]))
     JobsPage::Transfers(workspace) => SurfaceEffect::Subscribe("driveTransfers", obj([("workspace", str(workspace))]))
     JobsPage::Downloads => SurfaceEffect::Subscribe("downloads", obj([]))
   }
