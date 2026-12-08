@@ -71,6 +71,8 @@ struct WritingState {
   mut moves_by_user : Bool
   mut seen_user_seq : Int
   mut core_sync : CoreSync
+  mut pending_before_adopt : Option[String]
+  mut probe_in_flight : Bool
 }
 
 ///|
@@ -282,7 +284,10 @@ fn writing_cached(src : Source, key : String) -> Writing {
         moves_by_user: false,
         seen_user_seq: collections::ordered_map_get_mapkey(writing_user_seq, key).unwrap_or(0),
         core_sync: .Synced,
+        pending_before_adopt: Option::None,
+        probe_in_flight: false,
       }
+      let w_ref : signals::Ref[Option[Writing]] = signals::ref_new(Option::None)
       let topic = src.topic("composer", ({ let pairs : Array[(String, codec::Json)] = [("key", codec::Json::String(key))]; collections::ordered_map_from_array(pairs) }))
       // (the draft's own reactions, held while a field of it is read, stopped as the last reader leaves: the
       // field's words followed for what the core reads of them, and the core's composer topic adopted)
@@ -296,7 +301,13 @@ fn writing_cached(src : Source, key : String) -> Writing {
           let composing = state.field.composing()
           signals::untracked(fn() {
             let (generation, fresh) = (src.generation)("composer", ({ let pairs : Array[(String, codec::Json)] = [("key", codec::Json::String(key))]; collections::ordered_map_from_array(pairs) }))
-            writing_adopt(key, state, t.value, t.version, generation, fresh, composing)
+            match writing_adopt(key, state, t.value, t.version, generation, fresh, composing) {
+              Some(flush_words) => match w_ref.v {
+                Some(w_val) => writing_text(src, w_val, flush_words)
+                Option::None => ()
+              }
+              Option::None => ()
+            }
           })
         }, loc="src/sfbase/compose.pion@stillfail")
         |> ignore
@@ -317,6 +328,7 @@ fn writing_cached(src : Source, key : String) -> Writing {
         following: following,
         taken: Option::None,
       }
+      w_ref.v = Some(w)
       writing_cache.v.push(WritingCached::{ source: src, key: key, value: w, used: writing_cache_tick.v })
       writings.set(key, w)
       writing_cache_trim(w)
@@ -369,7 +381,10 @@ pub fn writing(src : Source, key : String) -> Writing {
     let t = src.topic("composer", ({ let pairs : Array[(String, codec::Json)] = [("key", codec::Json::String(key))]; collections::ordered_map_from_array(pairs) })).get()
     signals::untracked(fn() {
       let (generation, fresh) = (src.generation)("composer", ({ let pairs : Array[(String, codec::Json)] = [("key", codec::Json::String(key))]; collections::ordered_map_from_array(pairs) }))
-      writing_adopt(key, w.state, t.value, t.version, generation, fresh, w.field.composing())
+      match writing_adopt(key, w.state, t.value, t.version, generation, fresh, w.field.composing()) {
+        Some(flush_words) => writing_text(src, w, flush_words)
+        Option::None => ()
+      }
     })
   }
   w
@@ -378,12 +393,12 @@ pub fn writing(src : Source, key : String) -> Writing {
 ///|
 /// The core's value shown, unless the page has done something it has not answered yet; its own words (a new `rev`:
 /// read back, taken, put back, carried on) into the field.
-fn writing_adopt(key : String, w : WritingState, v : Option[codec::Json], version : Int, generation : Int, fresh : Bool, composing : Bool) -> Unit {
+fn writing_adopt(key : String, w : WritingState, v : Option[codec::Json], version : Int, generation : Int, fresh : Bool, composing : Bool) -> Option[String] {
   if w.generation != generation {
     // A restarting client keeps the old value visible until the new core answers. Do not count that old revision as
     // the new core's: its first value can have the same revision but different contents.
     if !fresh && v is Some(_) {
-      return
+      return Option::None
     }
     // A new core has its own composer version and revision sequence.
     w.generation = generation
@@ -396,10 +411,10 @@ fn writing_adopt(key : String, w : WritingState, v : Option[codec::Json], versio
     // A fresh subscription has its own message count even within the same core lifetime.
     w.adopted = -1
   }
-  guard v is Some(codec::Json::Object(_)) else { return }
+  guard v is Some(codec::Json::Object(_)) else { return Option::None }
   if w.core_sync != .Synced || w.pending.get() > 0 || settings::number(v, "version") < w.acked ||
   (w.adopted == version && (composing || w.composing_base is Option::None)) {
-    return
+    return Option::None
   }
   w.adopted = version
   signals::start_batch()
@@ -458,7 +473,20 @@ fn writing_adopt(key : String, w : WritingState, v : Option[codec::Json], versio
       }
     }
   }
+  let mut flush_words : Option[String] = Option::None
+  if w.pending_before_adopt is Some(typed) {
+    w.pending_before_adopt = Option::None
+    if typed != "" {
+      let base_words = w.text.untracked()
+      let merged = if base_words == "" { typed } else { base_words + typed }
+      if w.field.text() != merged && !collections::ordered_set_contains_mapkey(writing_recalled, key) {
+        w.field.set(merged)
+      }
+      flush_words = Some(merged)
+    }
+  }
   signals::end_batch()
+  flush_words
 }
 
 ///|
@@ -541,8 +569,31 @@ pub fn call_said(name : String) -> Bool {
 }
 
 ///|
+/// Whether the `composer` topic for `w.key` is still waiting for its initial core snapshot (before account unlock or
+/// after a cold SQLite read failure). While waiting, blind full-text `composer.text` replacements are deferred so an
+/// unseen persisted draft is never overwritten from an empty field.
+pub fn writing_waiting(src : Source, w : Writing) -> Bool {
+  if w.state.adopted >= 0 {
+    return false
+  }
+  let params = collections::ordered_map_from_array([("key", codec::Json::String(w.key))])
+  (src.waits)("composer", params)
+}
+
+///|
 /// What is typed, told to the core as it is typed (`composer.text`).
 pub fn writing_text(src : Source, w : Writing, words : String) -> Unit {
+  if writing_waiting(src, w) {
+    w.state.pending_before_adopt = Some(words)
+    if !w.state.probe_in_flight {
+      w.state.probe_in_flight = true
+      let params = collections::ordered_map_from_array([("key", codec::Json::String(w.key))])
+      (src.call)("draft.get", codec::Json::Object(params), fn(_) {
+        w.state.probe_in_flight = false
+      })
+    }
+    return
+  }
   if words == w.text.get() {
     return
   }

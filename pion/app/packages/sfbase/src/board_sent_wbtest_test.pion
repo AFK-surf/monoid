@@ -59,3 +59,60 @@ test "board_writing_fail queue preserves multiple failed drafts in FIFO order an
     panic("board_reset must clear queued failed drafts")
   }
 }
+
+test "writing_text defers composer.text while composer topic is Waiting and merges on first snapshot" {
+  writings_reset()
+  let comp_sig : signals::Signal[Topic] = signals::signal(Topic::{ value: Option::None, error: Option::None, version: 0 })
+  let waiting_ref : signals::Ref[Bool] = signals::ref_new(true)
+  let calls : Array[(String, String)] = []
+  let base = made_source(call=fn(name, params, k) {
+    calls.push((name, params.stringify()))
+    k(Ok(codec::Json::Object(collections::ordered_map_from_array([("version", codec::Json::Number(1.0, Option::None))]))))
+  })
+  let src = Source::{
+    ..base,
+    topic_read: fn(name, _params) {
+      if name == "composer" {
+        comp_sig.get()
+      } else {
+        Topic::{ value: Option::None, error: Option::None, version: 0 }
+      }
+    },
+    waits: fn(name, _params) { name == "composer" && waiting_ref.v },
+  }
+  let w = writing(src, "ws1/st1:c-wait")
+  let watched = signals::computed(fn(_) { w.text.get() })
+  let sub = signals::effect(fn() { watched.get() |> ignore })
+  // 1. User types "!" while composer topic is Waiting: must NOT send composer.text; probes read-only draft.get instead.
+  w.field.set("!")
+  writing_text(src, w, "!")
+  for c in calls {
+    if c.0 == "composer.text" {
+      panic("must not send composer.text while composer topic is Waiting: " + c.1)
+    }
+  }
+  let saw_probe = calls.length() == 1 && calls[0].0 == "draft.get"
+  if !saw_probe {
+    panic("expected single read-only draft.get probe while Waiting")
+  }
+  // 2. Same mounted page receives real persisted draft once DB recovers: merges "kept words" + "!" -> "kept words!".
+  waiting_ref.v = false
+  let snap = codec::Json::Object(collections::ordered_map_from_array([
+    ("text", codec::Json::String("kept words")),
+    ("rev", codec::Json::Number(1.0, Option::None)),
+    ("version", codec::Json::Number(1.0, Option::None)),
+    ("quotes", codec::Json::Array([])),
+    ("files", codec::Json::Array([])),
+  ]))
+  comp_sig.set(Topic::{ value: Some(snap), error: Option::None, version: 1 })
+  let mut sent_merged = false
+  for c in calls {
+    if c.0 == "composer.text" && c.1.contains("kept words!") {
+      sent_merged = true
+    }
+  }
+  if !sent_merged || w.field.text() != "kept words!" {
+    panic("expected merged kept words! after recovery, got field=" + w.field.text())
+  }
+  sub()
+}

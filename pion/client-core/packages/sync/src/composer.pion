@@ -88,6 +88,7 @@ let COMPOSER_MAX_STATES : Int = 64
 pub struct ComposerManager {
   mut db : sql::Sql
   states : Map[String, ComposerState]
+  unseen_read_err : Map[String, Bool]
   draft_saves : Map[String, ComposerState]
   mut draft_save_scheduled : Bool
   mut draft_save_generation : Int
@@ -107,6 +108,7 @@ pub fn ComposerManager::new(db : sql::Sql) -> ComposerManager {
   ComposerManager::{
     db: db,
     states: Map::new(),
+    unseen_read_err: Map::new(),
     draft_saves: Map::new(),
     draft_save_scheduled: false,
     draft_save_generation: 0,
@@ -624,9 +626,17 @@ fn ComposerManager::project_value(self : ComposerManager, s : ComposerState) -> 
 /// readable draft state exists (SQLite SELECT failure on a cold key) so topic subscriptions wait instead of emitting
 /// a fabricated blank view.
 pub fn ComposerManager::try_value(self : ComposerManager, key : String) -> Option[base_codec::Json] {
+  let keys = self.alias_keys(key)
+  let canon = keys[0]
   match self.try_state_for(key, allow_uncommitted=true) {
-    Some(s) => Some(self.project_value(s))
-    None => None
+    Some(s) => {
+      let _ = self.unseen_read_err.remove(canon)
+      Some(self.project_value(s))
+    }
+    None => {
+      self.unseen_read_err.set(canon, true)
+      None
+    }
   }
 }
 
@@ -639,9 +649,22 @@ pub fn ComposerManager::value(self : ComposerManager, key : String) -> base_code
 /// surface `sql_error` instead of mistaking an unreadable draft for an empty one.
 pub fn ComposerManager::try_read_draft(self : ComposerManager, station : String, chat : String, allow_uncommitted : Bool = false) -> Option[base_codec::Json] {
   let key = draft_key_for(station, chat)
+  let keys = self.alias_keys(key)
+  let canon = keys[0]
   let s = match self.try_state_for(key, allow_uncommitted=allow_uncommitted) {
     Some(s) => s
-    None => return None
+    None => {
+      self.unseen_read_err.set(canon, true)
+      return None
+    }
+  }
+  if self.unseen_read_err.contains(canon) {
+    let _ = self.unseen_read_err.remove(canon)
+    if !self.telling {
+      self.telling = true
+      (self.on_tell)(keys)
+      self.telling = false
+    }
   }
   let _ = self.ensure_id(s)
   let d = self.draft_json(s)
@@ -717,9 +740,23 @@ pub fn ComposerManager::put_draft(
 
 /// `composer.text`
 pub fn ComposerManager::text(self : ComposerManager, key : String, text : String) -> Option[Int] {
+  let keys = self.alias_keys(key)
+  let canon = keys[0]
   let s = match self.try_state_for(key) {
     Some(s) => s
     None => return None
+  }
+  if self.unseen_read_err.contains(canon) {
+    let _ = self.unseen_read_err.remove(canon)
+    if s.text != "" && s.text != text {
+      s.rev += 1
+      if !self.telling {
+        self.telling = true
+        (self.on_tell)(keys)
+        self.telling = false
+      }
+      return None
+    }
   }
   if s.text == text {
     return Some(s.version)
