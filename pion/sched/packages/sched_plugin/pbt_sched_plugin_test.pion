@@ -185,16 +185,30 @@ fn pf_check(inputs : Array[form::Json], compiled : Array[CompiledSchedPlugin], e
       let faults = sched_core::jarr(with, "pluginFaults")
       for p in c.plugins {
         let id = compiled[p].id()
+        // (in the order told: each fault the kind it is alone for its hook; `disabled` only once three were told,
+        // the runtime's `FAULTS_PER_DECISION`, and nothing of it after)
         let mut told = false
+        let mut concrete = 0
+        let mut left_out = false
         for f in faults {
           if sched_core::jstr(f, "plugin", "") == id {
             let kind = sched_core::jstr(f, "kind", "")
-            // (`disabled`: left out of the decision after three faults, the protocol's own word)
-            let want = expected.get(id + "/" + sched_core::jstr(f, "op", "")).unwrap_or("(none)")
-            if kind != want && kind != "disabled" {
-              return pf_fail("sched_plugin_fault_told", PF_FAULTY[p] + " told as " + form::json_stringify(f) + ", want " + want)
+            if left_out {
+              return pf_fail("sched_plugin_fault_told", PF_FAULTY[p] + " told after it was left out: " + form::json_stringify(f))
             }
-            told = true
+            if kind == "disabled" {
+              if concrete < 3 {
+                return pf_fail("sched_plugin_fault_told", PF_FAULTY[p] + " left out after " + concrete.to_string() + " faults: " + form::json_stringify(sched_core::jfield(with, "pluginFaults")))
+              }
+              left_out = true
+            } else {
+              let want = expected.get(id + "/" + sched_core::jstr(f, "op", "")).unwrap_or("(none)")
+              if kind != want {
+                return pf_fail("sched_plugin_fault_told", PF_FAULTY[p] + " told as " + form::json_stringify(f) + ", want " + want)
+              }
+              concrete += 1
+              told = true
+            }
           }
         }
         if !told {

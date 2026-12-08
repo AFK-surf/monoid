@@ -1,12 +1,11 @@
 // `route_policy_only_narrows` at the station's own boundary (`prop::check_tape`, pion/station-host/AGENTS.md: a policy
 // in force only narrows and orders what the station would do without it): the accounts a session may run on,
-// `failover.pion` `pick_among` over the candidates `select_profile` found. For a config of two to four `claude`
-// accounts (subscriptions with a cap or keys with a priority, an egress group or none, labels, taints, sessions
-// under way up to past their cap, some asked to sign in again or with their quota spent, some keeping to a model or refusing it, the session asking for
+// `failover.pion` `select_profile_with_config`, its candidates' filters and then `pick_among`. For a config of two to four `claude`
+// accounts (subscriptions with a cap or keys with a priority, an egress group or none, labels, taints, some asked to sign in again or with their quota spent, some keeping to a model or refusing it, the session asking for
 // one or none) and a policy in force of drawn account rules (constraints on billing, labels,
 // sessions and priority, metered accounts kept out or not, tolerations, account policies), whatever the policy
-// picks is an account the station's own pick with no policy takes when it is the only candidate: never one it would
-// not run on.
+// picks is an account the station would run with no policy: one its own candidates' filters keep and its pick takes
+// when listed alone, never one it would not run on.
 
 import "base_codec"
 import "prop"
@@ -17,7 +16,6 @@ let RN_CASES : Int = 25
 
 struct RnCase {
   profiles : Array[String]
-  active : Array[Int]
   /// Per account: 0 nothing known, 1 asked to sign in again, 2 its quota spent.
   status : Array[Int]
   policy : String
@@ -87,22 +85,20 @@ fn rn_policy(t : prop::Tape) -> String {
 fn rn_case(t : prop::Tape) -> RnCase {
   let n = 2 + t.draw(3)
   let profiles : Array[String] = []
-  let active : Array[Int] = []
   let status : Array[Int] = []
   for i in 0..<n {
     profiles.push(rn_profile(t, RN_IDS[i]))
-    active.push(t.draw(5))
     status.push(if t.draw(3) == 0 { 1 + t.draw(2) } else { 0 })
   }
-  RnCase::{ profiles, active, status, policy: rn_policy(t), station_egress: prop::pick(t, ["egress-east", "egress-west", ""]), model: prop::pick(t, ["", "claude-opus-5-5", "claude-sonnet-5-5"]) }
+  RnCase::{ profiles, status, policy: rn_policy(t), station_egress: prop::pick(t, ["egress-east", "egress-west", ""]), model: prop::pick(t, ["", "claude-opus-5-5", "claude-sonnet-5-5"]) }
 }
 
 fn rn_show(c : RnCase) -> String {
   let a : Array[String] = []
-  for i in 0..<c.active.length() {
-    a.push(c.active[i].to_string() + "/" + c.status[i].to_string())
+  for x in c.status {
+    a.push(x.to_string())
   }
-  "station egress " + c.station_egress + " model " + c.model + " active/status [" + a.join(",") + "]\nprofiles [" + c.profiles.join(",") + "]\npolicy " + c.policy
+  "station egress " + c.station_egress + " model " + c.model + " status [" + a.join(",") + "]\nprofiles [" + c.profiles.join(",") + "]\npolicy " + c.policy
 }
 
 fn rn_cfg(c : RnCase) -> base_codec::Json {
@@ -126,24 +122,12 @@ fn rn_status(db : sql_db::Db, c : RnCase) -> Unit {
   }
 }
 
-/// `pick_among` for workspace w1 among `ids` (`summary_pick`'s), for the model the case asks for.
-fn rn_pick(db : sql_db::Db, owner : TurnOwner, cfg : base_codec::Json, ids : Array[String], active : Map[String, Int], model : String) -> Result[String, String] {
-  let candidates = wire_candidates(cfg, owner.data, ids)
-  let accounts : Map[String, String] = Map::new()
-  for p in candidates {
-    accounts.set(p.id, resolve_account_key(db, p))
-  }
-  let caps = fn(id : String) -> Option[Int] {
-    for p in candidates {
-      if p.id == id {
-        return p.max_concurrent_sessions
-      }
-    }
-    None
-  }
-  let signals = station_drivers::PoolSignals::{ ..wire_signals(db, active), max_sessions_fn: caps }
+/// `select_profile_with_config` for a session of workspace w1 on this station (`listed`: only those of its
+/// accounts; none: all), for the model the case asks for: the candidates found as the station finds them (signed in,
+/// with quota, of the workspace), then `pick_among`.
+fn rn_pick(db : sql_db::Db, owner : TurnOwner, cfg : base_codec::Json, listed : Array[String], model : String) -> Result[String, String] {
   let asked = if model == "" { None } else { Some(model) }
-  match pick_among(db, owner.data, cfg, "w1", values(prop(cfg, "profiles")), candidates, "claude", asked, false, signals, Map::new(), accounts, fn() -> Map[String, Int] { account_loads(db, cfg, owner.data, active, Map::new()) }) {
+  match select_profile_with_config(None, db, owner, cfg, Some("w1"), 1800000000000L, "claude", asked, Some("w1"), listed, [], false) {
     Ok(p) => Ok(p.id)
     Err(e) => Err(e)
   }
@@ -152,17 +136,16 @@ fn rn_pick(db : sql_db::Db, owner : TurnOwner, cfg : base_codec::Json, ids : Arr
 fn rn_check(c : RnCase) -> Option[prop::PropFailure] {
   let cfg = rn_cfg(c)
   let ids : Array[String] = []
-  let active : Map[String, Int] = Map::new()
   for i in 0..<c.profiles.length() {
     ids.push(RN_IDS[i])
-    active.set(RN_IDS[i], c.active[i])
   }
-  // What the station would run each account on with no policy, each the only candidate.
+  // Which accounts the station would run with no policy: each it finds a candidate (`select_profile`'s filters:
+  // signed in, with quota, of the workspace, serving the model) and picks when listed alone.
   let (db0, owner0) = summary_station("pbt-route-none", cfg)
   rn_status(db0, c)
   let alone : Array[String] = []
   for id in ids {
-    match rn_pick(db0, owner0, cfg, [id], active, c.model) {
+    match rn_pick(db0, owner0, cfg, [id], c.model) {
       Ok(p) => alone.push(p)
       Err(_) => ()
     }
@@ -178,7 +161,7 @@ fn rn_check(c : RnCase) -> Option[prop::PropFailure] {
       return Some(prop::failure("route_policy_kept", "the drawn policy was not kept: " + e))
     }
   }
-  let picked = rn_pick(db1, owner1, cfg, ids, active, c.model)
+  let picked = rn_pick(db1, owner1, cfg, [], c.model)
   db1.close()
   match picked {
     Ok(p) =>
@@ -193,4 +176,36 @@ fn rn_check(c : RnCase) -> Option[prop::PropFailure] {
 
 test "pbt route: a policy in force picks only an account the station would run on without it" {
   prop::check_tape("route_policy_only_narrows", prop::config(RN_CASES), rn_case, rn_check, rn_show)
+}
+
+test "pbt route: a policy picks only among accounts signed in, never one asked to sign in again" {
+  // A healthy, B asked to sign in again: a policy taking only B refuses; one taking only A picks A.
+  let profiles = [
+    "{\"id\":\"acct-a\",\"runtime\":\"claude\",\"home\":\"homes/acct-a\",\"access\":{\"kind\":\"subscription\"},\"labels\":{\"tier\":\"silver\"}}",
+    "{\"id\":\"acct-b\",\"runtime\":\"claude\",\"home\":\"homes/acct-b\",\"access\":{\"kind\":\"subscription\"},\"labels\":{\"tier\":\"gold\"}}",
+  ]
+  let only = fn(tier : String) -> String {
+    "{\"version\":1,\"mode\":\"enforce\",\"pools\":[],\"rules\":[{\"id\":\"route\",\"match\":{\"kind\":\"turn_account_route\"},\"tiers\":[{\"name\":\"t0\",\"constraints\":[\"account.labels[\\\"tier\\\"] == \\\"" + tier + "\\\"\"]}]}]}"
+  }
+  for tier in ["gold", "silver"] {
+    let c = RnCase::{ profiles, status: [0, 1], policy: only(tier), station_egress: "", model: "" }
+    let cfg = rn_cfg(c)
+    let (db, owner) = summary_station("pbt-route-fixed", cfg)
+    rn_status(db, c)
+    sched_must(sched_policy_merge(db, "w1", SchedPolicy::{ ..sched_kept(c.policy), epoch: 1L }) is Ok(_), "the policy kept")
+    let got = rn_pick(db, owner, cfg, [], "")
+    db.close()
+    if tier == "gold" {
+      sched_must(got is Err(_), "a policy taking only the account asked to sign in again picked " + got.unwrap_or(""))
+    } else {
+      match got {
+        Ok(id) => sched_must(id == "acct-a", "a policy taking only acct-a picked " + id)
+        Err(e) => panic("a policy taking only acct-a refused: " + e)
+      }
+    }
+    match rn_check(c) {
+      Some(f) => panic(f.property_id + ": " + f.detail)
+      None => ()
+    }
+  }
 }
