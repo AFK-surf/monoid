@@ -1,6 +1,7 @@
 // WeChat (iLink) media download/upload, pre-flight file validation, and outbound sending.
 
 import "base_codec"
+import "crypto"
 import "station_connects"
 import "station_sys"
 
@@ -341,7 +342,7 @@ fn weixin_upload_media_preflighted(
   file : WeixinOutboundFile,
 ) -> Result[(String, String, Int, Int, String), String] {
   let raw_size = file.plain.length()
-  let raw_md5 = station_connects::weixin_md5_hex(file.plain)
+  let raw_md5 = crypto::md5_hex(file.plain)
   let filekey = match random_hex_result(16) {
     Ok(h) => h
     Err(e) => return Err("weixin filekey entropy error: " + e)

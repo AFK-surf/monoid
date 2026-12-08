@@ -338,7 +338,10 @@ fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, 
   let raw_profile = profile_entry_json(w,data,profile_id)
   let home = home_workspace(w,data)
   if !session_member(w,data,optional(text_column(row,"ws"))) { return Err("station is not a member of the session workspace") }
-  if !profile_allowed_in(raw_profile,profile,optional(text_column(row,"ws")),home) || !borrowed_serves(w,data,profile.id,optional(text_column(row,"ws")),home) { return Err("profile unavailable in this workspace") }
+  if !profile_allowed_in(raw_profile,profile,optional(text_column(row,"ws")),home) || !borrowed_serves(w,data,profile.id,optional(text_column(row,"ws")),home) {
+    let why = workspace_profile_refusal_text(Some(w),data,"",runtime,[profile.id],optional(text_column(row,"ws")),home).unwrap_or("profile unavailable in this workspace")
+    return Err(why)
+  }
   let kind = match profile.runtime { Some(k) => k; None => return Err("unknown agent runtime") }
   let external = if lent.is_some() { lent } else if runtime == "claude" { claude_token(w,profile)? } else { None }
   let cwd = resolve_session_cwd(db,data,row,home)?
@@ -352,6 +355,10 @@ fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, 
   // (its workspace's skills, linked where the runtime reads them: none for a session opened in a folder of its own,
   // actor.ts `openOptions`)
   let skills = if no_local { None } else { launch_workspace_skills(data, row, home)? }
+  match skills {
+    Some(sdir) if text_column(row, "cwd") == "" => link_workspace_skills_into(w, cwd, sdir)
+    _ => ()
+  }
   if instructions != "" && runtime == "claude" {
     let inst_path = station_drivers::claude_instructions_file_path(profile.home, skey, "/")
     let _ = station_sys::mkdir_p(profile.home + "/stillfail")
@@ -484,6 +491,23 @@ fn build_planned_launch_spec(
       git_identity: git_identity,
     },
   )
+}
+
+fn link_workspace_skills_into(w : World, cwd : String, skills_dir : String) -> Unit {
+  let names = station_sys::read_dir(skills_dir).unwrap_or([])
+  for rel in [".claude/skills", ".agents/skills"] {
+    let dst_dir = cwd + "/" + rel
+    let _ = station_sys::mkdir_p(dst_dir)
+    for name in names {
+      if name == "" || name == "." || name == ".." || name.starts_with(".") { continue }
+      let src = skills_dir + "/" + name
+      if !fs_exists(w, src + "/SKILL.md") { continue }
+      let dst = dst_dir + "/" + name
+      if !fs_exists(w, dst) {
+        let _ = station_ops::link_os(src, dst, station_ops::StandIns::junction_only())
+      }
+    }
+  }
 }
 
 fn launch_workspace_skills(data : String, row : Map[String, base_codec::Json], home : Option[String]) -> Result[Option[String], String] {
