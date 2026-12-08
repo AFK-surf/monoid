@@ -265,14 +265,24 @@ test("every matcher of a station's English refusal takes the code first", () => 
   setCurrent("zh");
 });
 
-test("a 409 to a sharing: a station from before is said in this core's words; a coded one is kept as the station said it", () => {
+test("a 409 to a sharing: a station from before is said in this core's words; any other, coded or moved, is kept as the station said it", () => {
   const english = { error: "another chat of this agent is shared: stop sharing that one first" };
   for (const lang of LANGS) {
     setCurrent(lang);
     const said = (key: string | null, error = "words of the station") =>
       xshareConflict(httpError(409, key === null ? { error } : { error, errorCode: { key, ...(key === "station.refused.conflict" ? { args: { status: 409 } } : {}) } }));
     assert.equal(xshareConflict(httpError(409, english)).message, t("core-misc.xshare.otherShared"), `${lang} english`);
-    assert.equal(said(null).message, t("core-misc.xshare.notItself"), `${lang} no code, other words`);
+    for (const sentence of [
+      "this conversation cannot be shared by itself: it goes by an agent of another chat; start a chat for this work and share it",
+      "this chat's agent goes by more than one conversation: update the app to share it",
+    ]) assert.equal(xshareConflict(httpError(409, { error: sentence })).message, t("core-misc.xshare.notItself"), `${lang} ${sentence}`);
+    // (any other 409 is the station's own: kept, and a chat that moved keeps its code)
+    const other = httpError(409, { error: "words of the station" });
+    assert.equal(xshareConflict(other), other, `${lang} no code, other words`);
+    const moved = httpError(409, { error: "this chat moved to another station" });
+    moved.code = "chat_moved";
+    assert.equal(xshareConflict(moved), moved, `${lang} moved`);
+    assert.equal(xshareConflict(moved).code, "chat_moved", `${lang} moved code`);
     for (const key of ["station.refused.xshare.otherShared", "station.refused.xshare.notItself", "station.refused.xshare.updateApp", "station.refused.conflict"]) {
       const kept = said(key);
       assert.equal(kept.message, tr(lang, key, { status: 409 }), `${lang} ${key}`);

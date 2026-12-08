@@ -601,7 +601,9 @@ test "chat.xshare: a 409 of a station from before is said in the core's words; a
   let station_itself = i18n::code_said(base_codec::json_obj([("key", base_codec::json_str("station.refused.xshare.notItself"))]), "zh", "")
   let update_words = i18n::code_said(base_codec::json_obj([("key", base_codec::json_str("station.refused.xshare.updateApp"))]), "zh", "")
   let conflict_words = i18n::code_said(base_codec::json_obj([("key", base_codec::json_str("station.refused.conflict")), ("args", base_codec::json_obj([("status", base_codec::json_int(409))]))]), "zh", "")
-  let cases = [(other, shared_words, itself_words), (itself, itself_words, shared_words), (coded_other, station_other, itself_words), (coded_not_itself, station_itself, itself_words), (coded_not_itself, station_itself, shared_words), (coded_update, update_words, shared_words), (coded_update, update_words, itself_words), (coded_conflict, conflict_words, shared_words), (coded_conflict, conflict_words, itself_words)]
+  // (a chat that moved: its 409 says where, and is the station's own words, kept as it is)
+  let moved_body = "{\"error\":\"this chat moved to another station\",\"moved\":{\"station\":\"st2\"}}"
+  let cases = [(moved_body, "this chat moved to another station", itself_words), (other, shared_words, itself_words), (itself, itself_words, shared_words), (coded_other, station_other, itself_words), (coded_not_itself, station_itself, itself_words), (coded_not_itself, station_itself, shared_words), (coded_update, update_words, shared_words), (coded_update, update_words, itself_words), (coded_conflict, conflict_words, shared_words), (coded_conflict, conflict_words, itself_words)]
   let mut id = 1
   for c in cases {
     let rt = effect::Runtime::new()

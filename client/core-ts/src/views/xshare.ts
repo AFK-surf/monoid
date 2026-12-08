@@ -24,13 +24,23 @@ const get = (v: unknown, k: string): J => getU(v, k);
 const str = (v: unknown): string | null => (typeof v === "string" ? v : null);
 
 /// A station's refusal that another chat of this agent is shared: taken by its code, else by its English.
-/// A 409 answer to a sharing. One with a code is the station's own words, already in the reader's language: kept as it
-/// is. One without (a station from before) is said in this core's words by its English: the chat's own (not shared by
-/// its key: `notItself`) or another chat's (`otherShared`).
+/// The English a station from before says to a sharing it refuses with a 409: another chat of the agent is shared
+/// (`otherShared`), or this chat is not shared by its own key (`notItself`, two sentences). Said once, here.
+const OTHER_SHARED_SAYS = "another chat of this agent is shared: stop sharing that one first";
+const NOT_ITSELF_SAYS = [
+  "this conversation cannot be shared by itself: it goes by an agent of another chat; start a chat for this work and share it",
+  "this chat's agent goes by more than one conversation: update the app to share it",
+];
+
+/// A 409 answer to a sharing. One of those three English sentences (a station from before) is said in this core's words.
+/// Any other is the station's own and kept as it is: a coded one is already in the reader's language, and a chat that
+/// moved (`chat_moved`) keeps its code.
 export const xshareConflict = (e: CoreError): CoreError =>
-  e.coded !== undefined
-    ? e
-    : new CoreError("http_409", t(otherShared(e) ? "core-misc.xshare.otherShared" : "core-misc.xshare.notItself"), 409);
+  e.message === OTHER_SHARED_SAYS
+    ? new CoreError("http_409", t("core-misc.xshare.otherShared"), 409)
+    : NOT_ITSELF_SAYS.includes(e.message)
+      ? new CoreError("http_409", t("core-misc.xshare.notItself"), 409)
+      : e;
 
 export const otherShared = (e: CoreError): boolean => (e.coded !== undefined ? e.coded.key === "station.refused.xshare.otherShared" : e.message.includes("another chat of this agent"));
 
