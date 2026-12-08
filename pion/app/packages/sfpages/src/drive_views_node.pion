@@ -310,21 +310,15 @@ pub fn rows_view_node(parent : view::View, s : Shown, at : sfbase::DriveAt, tree
     let shown_lines = signals::signal(signals::untracked(lines))
     let was_loaded = signals::ref_new(signals::untracked(folder_loaded))
     // (rows a filter typed takes away or gives back come and go at once, as a search's results do: no move between;
-    // the rows the core answers for it come a frame or more after it is typed, so the next change of rows is that one's)
-    let was_filter = signals::ref_new(signals::untracked(fn() { s.b.filter_words() }))
-    let filtered = signals::ref_new(false)
-    l.reacts(fn() { (lines(), folder_loaded(), s.b.filter_words()) }, fn(pair) {
-      let (next, loaded_now, filter_now) = pair
-      if was_filter.v != filter_now {
-        was_filter.v = filter_now
-        filtered.v = true
-      }
+    // they come with the core's answer of that filter, the change of rows read in the same turn as it)
+    let was_answered = signals::ref_new(signals::untracked(fn() { s.b.filter_answered(src) }))
+    l.reacts(fn() { (lines(), folder_loaded(), s.b.filter_answered(src)) }, fn(pair) {
+      let (next, loaded_now, answered_now) = pair
+      let refiltered = answered_now != was_answered.v
+      was_answered.v = answered_now
       let was_keys = collections::arr_map(shown_lines.untracked(), fn(x) { x.key })
       let next_keys = collections::arr_map(next, fn(x) { x.key })
-      let live = was_loaded.v && loaded_now && was_keys != next_keys && !view::answering_now() && !filtered.v
-      if was_keys != next_keys {
-        filtered.v = false
-      }
+      let live = was_loaded.v && loaded_now && was_keys != next_keys && !view::answering_now() && !refiltered
       was_loaded.v = loaded_now
       if live {
         view::transition(within=l, fn() { shown_lines.set(next) })
@@ -712,10 +706,15 @@ fn column_node(parent : view::View, s : Shown, at : sfbase::DriveAt, next : () -
           let list = fn() { s.b.arranged(src, at.path).unwrap_or([]) }
           b.transitions_only().grow(.Is(1.0), loc="src/sfpages/drive_views_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/drive_views_node.pion@stillfail") |> ignore
           let shown_list = signals::signal(signals::untracked(list))
-          b.reacts(list, fn(next) {
+          // (a filter's rows at once, as rows_view_node's)
+          let was_answered = signals::ref_new(signals::untracked(fn() { s.b.filter_answered(src) }))
+          b.reacts(fn() { (list(), s.b.filter_answered(src)) }, fn(pair) {
+            let (next, answered_now) = pair
+            let refiltered = answered_now != was_answered.v
+            was_answered.v = answered_now
             let was_keys = collections::arr_map(shown_list.untracked(), fn(e) { e.name })
             let next_keys = collections::arr_map(next, fn(e) { e.name })
-            if was_keys != next_keys && !view::answering_now() {
+            if was_keys != next_keys && !view::answering_now() && !refiltered {
               view::transition(within=b, fn() { shown_list.set(next) })
             } else {
               shown_list.set(next)

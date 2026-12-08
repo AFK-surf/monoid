@@ -273,6 +273,32 @@ fn BrowseHeld::place_of(self : BrowseHeld, at : BrowseAt, a : Arrangement, d : B
   (place, shown, has_hidden)
 }
 
+/// `#shownOnly`: what is chosen in the folder shown, of what its filter leaves shown alone; the one the keys move from
+/// and the one ⇧ goes from none where they are not shown. As it is where nothing filters it, or its folder is not read.
+fn db_shown_only(at : BrowseAt, place : Place, shown : (String) -> Option[Array[BrowseEntry]], chosen : Chosen) -> Chosen {
+  if at.filter == "" || chosen.folder != at.path || shown(at.path).is_none() {
+    return chosen
+  }
+  let visible : Map[String, Bool] = Map::new()
+  for e in (place.entries)(at.path) {
+    visible.set(e.name, true)
+  }
+  let has = fn(n : String) -> Bool { visible.get(n).is_some() }
+  let names : Array[String] = []
+  for n in chosen.names {
+    if has(n) {
+      names.push(n)
+    }
+  }
+  let keep = fn(o : Option[String]) -> Option[String] {
+    match o {
+      Some(n) => if has(n) { Some(n) } else { None }
+      None => None
+    }
+  }
+  Chosen::{ folder: chosen.folder, names, anchor: keep(chosen.anchor), lead: keep(chosen.lead) }
+}
+
 /// `#chosen`: what is chosen in the place as it is at `at`.
 fn BrowseHeld::chosen_at(self : BrowseHeld, at : BrowseAt) -> Chosen {
   match self.places.get(at.place) {
@@ -348,7 +374,7 @@ pub fn BrowseHeld::view(self : BrowseHeld, topic : base_codec::Json, d : BrowseD
   let at = db_at_of(topic)
   let a = arrangement_of(d.views)
   let (place, shown, has_hidden) = self.place_of(at, a, d)
-  let chosen = self.chosen_at(at)
+  let chosen = db_shown_only(at, place, shown, self.chosen_at(at))
   let folders : Array[(String, base_codec::Json)] = []
   let count : Array[String] = []
   // (the count is of the folder whole, whatever it is filtered by: what is in it, not what matches)
@@ -593,8 +619,8 @@ fn BrowseHeld::browse(self : BrowseHeld, p : base_codec::Json, d : BrowseDevice)
   }
   match db_need(p, "place", "place") { Ok(_) => (); Err(e) => return Err(e) }
   let a = arrangement_of(d.views)
-  let (place, _, _) = self.place_of(at, a, d)
-  let chosen = self.chosen_at(at)
+  let (place, shown, _) = self.place_of(at, a, d)
+  let chosen = db_shown_only(at, place, shown, self.chosen_at(at))
   let (was_text, was_at) = match self.places.get(at.place) {
     Some(h) => (h.typing_text, h.typing_at)
     None => ("", None)

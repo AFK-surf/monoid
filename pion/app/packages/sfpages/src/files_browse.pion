@@ -41,7 +41,7 @@ struct BrowsePlace {
   renaming : signals::Signal[Option[String]]
   mut field : ui::Field
   show : signals::Signal[Option[String]]
-  filter : ui::Field
+  filter : signals::Signal[String]
   mut filter_at : String
 }
 
@@ -64,7 +64,7 @@ fn browse_place(key : String) -> BrowsePlace {
         renaming: signals::signal(Option::None),
         field: ui::Field::new(),
         show: signals::signal(Option::None),
-        filter: ui::Field::new(),
+        filter: signals::signal(""),
         filter_at: "",
       }
       browse_places.set(key, p)
@@ -105,15 +105,35 @@ fn Browse::where_(self : Browse) -> collections::OrderedMap[String, codec::Json]
 }
 
 ///|
+/// What the folder shown is filtered by as the core has answered it (its rows of that filter come with it), read as it
+/// changes: None while that filter is not answered yet (the rows shown are of the one before).
+pub fn Browse::filter_answered(self : Browse, src : sfbase::Source) -> Option[String] {
+  match sfbase::browse_topic(src, self.where_()) {
+    Some(_) => Some(self.filter_words())
+    Option::None => Option::None
+  }
+}
+
+///|
 /// The folder a place shows, as what it is filtered by is kept for it.
 fn filter_folder(at : sfbase::DriveAt) -> String {
   at.station + "\n" + at.root.unwrap_or("") + "\n" + at.path
 }
 
 ///|
-/// The field the folder shown is filtered by (sfpages folder_head_node's).
-pub fn Browse::filter_field(self : Browse) -> ui::Field {
-  browse_place(self.key).filter
+/// What is typed in the filter of the folder shown, as typed (folder_head_node's field: one for each of its trees,
+/// a place's two kept the same by it).
+pub fn Browse::filter_typed(self : Browse) -> String {
+  browse_place(self.key).filter.get()
+}
+
+///|
+/// The filter of the folder shown typed (or emptied: "").
+pub fn Browse::set_filter(self : Browse, words : String) -> Unit {
+  let p = browse_place(self.key)
+  if p.filter.untracked() != words {
+    p.filter.set(words)
+  }
 }
 
 ///|
@@ -121,7 +141,8 @@ pub fn Browse::filter_field(self : Browse) -> ui::Field {
 /// folder of the place's.
 pub fn Browse::filter_words(self : Browse) -> String {
   let p = browse_place(self.key)
-  let words = utf16::trim(p.filter.text(), chars=" ")
+  // (the core trims as JavaScript does: here only what is nothing but blanks is none)
+  let words = utf16::trim(p.filter.get(), chars=" \t\n\r\u{3000}\u{a0}")
   if words != "" && p.filter_at == filter_folder((self.at)()) { words } else { "" }
 }
 
@@ -246,7 +267,9 @@ pub fn browse_switch(src : sfbase::Source, sides : Array[(Browse, BrowseTo)], ho
       ("drive", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(to.at.station)), ("root", codec::Json::String(to.at.root.unwrap_or(""))), ("path", codec::Json::String(path))]; collections::ordered_map_from_array(pairs) }))
     }
     let where_of = fn(b : Browse, to : BrowseTo) {
-      sfbase::browse_where(b.owner, browse_place(b.key).name, to.view, to.at.station, to.at.root.unwrap_or(""), to.at.path, write=(b.write)())
+      // (another way of the same folder keeps what it is filtered by; another folder is not)
+      let filter = if filter_folder(to.at) == browse_place(b.key).filter_at { b.filter_words() } else { "" }
+      sfbase::browse_where(b.owner, browse_place(b.key).name, to.view, to.at.station, to.at.root.unwrap_or(""), to.at.path, write=(b.write)(), filter=filter)
     }
     let asks : Array[(String, collections::OrderedMap[String, codec::Json])] = []
     for side in sides {

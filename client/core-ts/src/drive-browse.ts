@@ -666,6 +666,18 @@ export class Browsing {
     return firstChosen(at.view, at.path, this.#opened.get(keyOf(at.owner, at.station, at.root, at.path)));
   }
 
+  /// What is chosen in the folder shown, of what its filter leaves shown alone (none of it acted on, copied or dragged
+  /// unseen): the one the keys move from and the one ⇧ goes from none where they are not shown. As it is where nothing
+  /// filters it, or its folder is not read.
+  #shownOnly(at: At, place: Place & { read: (folder: string) => Ordered[] | null }, chosen: Chosen): Chosen {
+    if (at.filter === "" || chosen.folder !== at.path || place.read(at.path) === null) return chosen;
+    const shown = new Set(place.entries(at.path).map((e) => e.name));
+    const names = chosen.names.filter((n) => shown.has(n));
+    const anchor = chosen.anchor !== null && shown.has(chosen.anchor) ? chosen.anchor : null;
+    const lead = chosen.lead !== null && shown.has(chosen.lead) ? chosen.lead : null;
+    return names.length === chosen.names.length && anchor === chosen.anchor && lead === chosen.lead ? chosen : { folder: chosen.folder, names, anchor, lead };
+  }
+
   /// The `driveBrowse` topic: each folder the place shows, its entries' names in the order shown (the folder and those
   /// before it in columns; it and the folders open under it in a tree), what is chosen, the tree's folders open, the
   /// columns' widths dragged, the keys that act now (KEYS: the others are the page's).
@@ -673,7 +685,7 @@ export class Browsing {
     const at = atOf(topic);
     const a = this.arrangement();
     const place = this.#place(at, a);
-    const chosen = this.#chosen(at);
+    const chosen = this.#shownOnly(at, place, this.#chosen(at));
     const folders: Record<string, string[]> = {};
     let countText: string | undefined;
     // (the count is of the folder whole, whatever it is filtered by: what is in it, not what matches)
@@ -799,7 +811,7 @@ export class Browsing {
     this.#need(p.place, "place");
     const a = this.arrangement();
     const place = this.#place(at, a);
-    const chosen = this.#chosen(at);
+    const chosen = this.#shownOnly(at, place, this.#chosen(at));
     let typing = this.#places.get(at.place)?.typing ?? TYPED_NONE;
     let done: Done | null;
     switch (act) {

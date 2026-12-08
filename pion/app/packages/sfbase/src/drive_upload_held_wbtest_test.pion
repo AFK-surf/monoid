@@ -95,3 +95,45 @@ test "a file over the most a drive takes does not go up, its row says so, and th
   }
   ups_reset()
 }
+
+///|
+test "a file over the most is failed as it is added, not behind the others; one let go of while its part went leaves the next going" {
+  ups_reset()
+  let asked : Array[(String, codec::Json)] = []
+  let later : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+  let src = made_source(call=fn(name, params, done) {
+    asked.push((name, params))
+    if name == "drive.upload.part" {
+      later.push(done)
+    } else {
+      done(Ok(codec::Json::Null))
+    }
+  })
+  let first = dv_upload_of("ws/st", "/r", "", "a.txt", hostapi::Picked::{ name: "a.txt", bytes: "abc".to_bytes(), held: 0, size: 3.0, src: "" })
+  let second = dv_upload_of("ws/st", "/r", "", "b.txt", hostapi::Picked::{ name: "b.txt", bytes: "xyz".to_bytes(), held: 0, size: 3.0, src: "" })
+  let big = dv_upload_of("ws/st", "/r", "", "huge.mov", hostapi::Picked::{ name: "huge.mov", bytes: collections::bytes_make(0, 0.to_byte()), held: 9, size: 3.0e9, src: "" })
+  dv_upload_add(src, first)
+  dv_upload_add(src, second)
+  dv_upload_add(src, big)
+  // (failed at once, though two go before it; not to be tried again)
+  if big.state.untracked() != "failed" || dv_up_retries(big) || big.held != 0 {
+    panic("over 1 GB failed as it came, let go of, no 重试")
+  }
+  dv_pump(src)
+  if first.state.untracked() != "going" || later.length() != 1 {
+    panic("the first going")
+  }
+  // the first let go of (×) while its part goes: the next goes
+  ups.uploads.retain(fn(x) { x.serial != first.serial }, loc="src/sfbase/drive_upload_held_wbtest_test.pion@stillfail")
+  ups.pumping.set(false)
+  dv_pump(src)
+  if second.state.untracked() != "going" || !ups.pumping.untracked() || later.length() != 2 {
+    panic("the second going")
+  }
+  // the first's part answered late: nothing of the second's undone
+  (later[0])(Ok(codec::Json::Object(collections::ordered_map_from_array([("have", codec::Json::Number(3.0, Option::None)), ("entry", codec::Json::Null)]))))
+  if !ups.pumping.untracked() || second.state.untracked() != "going" || first.state.untracked() != "going" {
+    panic("a late answer of one let go of takes nothing from the next")
+  }
+  ups_reset()
+}

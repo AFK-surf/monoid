@@ -316,10 +316,9 @@ fn ndrag_put_up(src : sfbase::Source, into : sfbase::DriveAt, files : Array[host
   let folders : Array[String] = collections::arr_map(collections::arr_filter(files, fn(f) { f.name.ends_with("/") }), fn(f) { utf16::exact_view(f.name, end=utf16::len(f.name) - 1) })
   let up = collections::arr_filter(files, fn(f) { !f.name.ends_with("/") })
   let send = fn() {
-    let ups = sfbase::ups
     for f in up {
       let dir = sfbase::dv_join(into.path, sfbase::dv_parent(f.name))
-      ups.uploads.push(sfbase::dv_upload_of(into.station, root, dir, sfbase::dv_name(f.name), f), loc="src/sfpages/files_drag.pion@stillfail")
+      sfbase::dv_upload_add(src, sfbase::dv_upload_of(into.station, root, dir, sfbase::dv_name(f.name), f))
     }
     sfbase::dv_pump(src)
   }

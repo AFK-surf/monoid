@@ -38,20 +38,18 @@ fn ClientCore::call_drive_upload_part(self : ClientCore, id : Int64, params : ba
   if held is Some(_) && length is None {
     return Some(protocol::CoreEvent::Err(id, invalid_params(i18n::tr(self.lang, "core-misc.params.missing", [("field", "length")]))))
   }
+  // (neither a file the host holds nor its part beside it: refused, as the TypeScript core's `beside`)
+  if held is None && bytes is None {
+    return Some(protocol::CoreEvent::Err(id, invalid_params(i18n::tr(self.lang, "core-misc.params.missing", [("field", "bytes")]))))
+  }
   let st = param_str(p, "station")
   match station_addr_error(self.lang, st) {
     Some(e) => return Some(protocol::CoreEvent::Err(id, e))
     None => ()
   }
-  match self.write_refused(st) {
+  match self.drive_up_refused(st) {
     Some(e) => return Some(protocol::CoreEvent::Err(id, e))
     None => ()
-  }
-  if self.station_transport_of(st).is_none() {
-    return Some(protocol::CoreEvent::Err(id, if self.station_read_open(st) { self.drive_up_offline(st) } else { self.gate_err() }))
-  }
-  if !self.station_read_open(st) {
-    return Some(protocol::CoreEvent::Err(id, self.gate_err()))
   }
   let root = param_str(p, "root")
   let path = param_str(p, "path")
@@ -68,9 +66,11 @@ fn ClientCore::call_drive_upload_part(self : ClientCore, id : Int64, params : ba
           self.reply_later(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "auth_stale", message: i18n::tr(self.lang, "core-misc.auth.stale") }))
           return
         }
-        match got {
-          Ok(body) => self.drive_up_send(id, p, st, root, path, offset, body)
-          Err(_) => self.reply_later(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "upload_failed", message: i18n::tr(self.lang, "core-misc.composer.upload_failed") }))
+        // (the station as it is now, after the read: written to no more, or its link gone meanwhile, said so)
+        match (got, self.drive_up_refused(st)) {
+          (_, Some(e)) => self.reply_later(protocol::CoreEvent::Err(id, e))
+          (Ok(body), None) => self.drive_up_send(id, p, st, root, path, offset, body)
+          (Err(_), None) => self.reply_later(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "upload_failed", message: i18n::tr(self.lang, "core-misc.composer.upload_failed") }))
         }
       })
       None
@@ -99,6 +99,21 @@ fn drive_held_of(params : base_codec::Json) -> Option[Int] {
   }
 }
 
+/// Why station `st` takes no part now (its writes refused, no link to it, or not to be read): None where it does.
+fn ClientCore::drive_up_refused(self : ClientCore, st : String) -> Option[protocol::CoreError] {
+  match self.write_refused(st) {
+    Some(e) => return Some(e)
+    None => ()
+  }
+  if self.station_transport_of(st).is_none() {
+    return Some(if self.station_read_open(st) { self.drive_up_offline(st) } else { self.gate_err() })
+  }
+  if !self.station_read_open(st) {
+    return Some(self.gate_err())
+  }
+  None
+}
+
 /// `drive.upload.part`'s part `body` put at `offset` of the file its params `p` name, on station `st`, answered to `id`.
 fn ClientCore::drive_up_send(self : ClientCore, id : Int64, p : Map[String, base_codec::Json], st : String, root : String, path : String, offset : Int64, body : Bytes) -> Unit {
   let asked = "/drive/upload?root=" + encode_uri_component(root) + "&path=" + encode_uri_component(path) + "&id=" +
@@ -110,7 +125,7 @@ fn ClientCore::drive_up_send(self : ClientCore, id : Int64, p : Map[String, base
   let gen = self.auth.workspace_auth_gen(ws)
   let epoch = self.account_epoch
   let stale = protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "auth_stale", message: i18n::tr(self.lang, "core-misc.auth.stale") })
-  let _ = self.station_bytes_k(st, "PUT", asked, body, bulk, "drive-upload-part", fn(got : StationGot) -> Unit {
+  let sent = self.station_bytes_k(st, "PUT", asked, body, bulk, "drive-upload-part", fn(got : StationGot) -> Unit {
     match got {
       StationGot::Answered(status, data) => {
         let have_said = match base_codec::json_get(data, "have") {
@@ -150,6 +165,10 @@ fn ClientCore::drive_up_send(self : ClientCore, id : Int64, p : Map[String, base
       StationGot::NotAnswered(why) => self.reply_later(protocol::CoreEvent::Err(id, self.drive_transfer_unreached(st, why)))
     }
   }, on_drop=fn() -> Unit { self.reply_later(stale) })
+  // (not sent: the station not to be read or written now, or its link not mounted; answered, never left waiting)
+  if !sent {
+    self.reply_later(protocol::CoreEvent::Err(id, self.drive_up_refused(st).unwrap_or(self.gate_err())))
+  }
 }
 
 /// `drive.upload.release {blob}`: a file the app's host holds let go of there (its upload's parts all read, or the

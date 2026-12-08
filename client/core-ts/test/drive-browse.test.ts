@@ -181,6 +181,13 @@ test("a folder filtered by name: its rows, the keys over them and ⌘A only what
   assert.deepEqual((await ask("drive.browse", { ...at, act: "key", key: "mod+Backspace" })).remove.map((x: { name: string }) => x.name), ["note-2.md", "note-10.md"]);
   // Letters typed go to a name among those shown.
   assert.equal((await ask("drive.browse", { ...at, act: "type", letter: "a" })).acted, false);
+  // What was chosen before the filter: only what it shows stays chosen, so nothing hidden is deleted, copied or dragged.
+  const wide = place("w", "list", "", { write: true });
+  await ask("drive.browse", { ...wide, act: "key", key: "mod+a" });
+  const narrowed = { ...wide, filter: "10" };
+  const seen = await watch(5, { topic: "driveBrowse", ...narrowed });
+  assert.deepEqual(seen().chosen, { folder: "", names: ["note-10.md"] }, "the hidden ones let go, the lead and anchor too");
+  assert.deepEqual((await ask("drive.browse", { ...narrowed, act: "key", key: "mod+Backspace" })).remove.map((x: { name: string }) => x.name), ["note-10.md"]);
   // Nothing matching: no rows, as an empty folder has none (its count still the folder's).
   const none = await watch(2, { topic: "driveBrowse", ...place("g", "list", "", { filter: "zzz" }) });
   assert.deepEqual(none().folders, { "": [] });

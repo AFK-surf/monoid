@@ -59,6 +59,25 @@ pub fn dv_upload_of(station : String, root : String, dir : String, name : String
 }
 
 ///|
+/// Upload `u` among those going up: one over `dv_file_most` failed in its row at once, saying so, what the host holds of
+/// it let go of (not left to wait its turn behind the others). Then the next waiting goes (dv_pump).
+pub fn dv_upload_add(src : Source, u : DvUpload) -> Unit {
+  ups.uploads.push(u, loc="src/sfbase/drive_upload.pion@stillfail")
+  if u.size > dv_file_most {
+    u.state.set("failed")
+    u.error.set(sf::t("android-chat.file.tooBig"))
+    dv_up_let_go(src, u)
+  }
+}
+
+///|
+/// Whether upload `u`, failed, can be tried again: not one over the most a drive takes, nor one whose file the host
+/// holds no more.
+pub fn dv_up_retries(u : DvUpload) -> Bool {
+  u.size <= dv_file_most && (u.held != 0 || u.bytes.length().to_double() >= u.size)
+}
+
+///|
 /// What the host holds of upload `u` let go of there (a file read whole holds nothing): once it is up, or its row is
 /// let go of.
 pub fn dv_up_let_go(src : Source, u : DvUpload) -> Unit {
@@ -109,7 +128,7 @@ pub fn dv_upload_now(src : Source, at : DriveAt) -> Unit {
       return
     }
     for f in files {
-      ups.uploads.push(dv_upload_of(at.station, root, at.path, f.name, f), loc="src/sfbase/drive_upload.pion@stillfail")
+      dv_upload_add(src, dv_upload_of(at.station, root, at.path, f.name, f))
     }
     dv_pump(src)
   }) {
@@ -138,7 +157,7 @@ pub fn dv_pump(src : Source) -> Unit {
         return
       }
       // (one over the most a file may be, or held by the host no more: not up, said in its row)
-      if u.size > dv_file_most || (u.held == 0 && u.bytes.length().to_double() < u.size) {
+      if !dv_up_retries(u) {
         u.state.set("failed")
         u.error.set(sf::t(if u.size > dv_file_most { "android-chat.file.tooBig" } else { "android-chat.file.uploadFailed" }))
         dv_up_let_go(src, u)
@@ -199,6 +218,10 @@ pub fn dv_up_part(src : Source, u : DvUpload, have : Int, planned : Int) -> Unit
     params.set("replace", codec::Json::True)
   }
   let answered = fn(r : Result[codec::Json, codec::Json]) {
+    // (let go of while this part went: what comes of it is no one's, the next already going)
+    if !ups.uploads.iter().any(fn(x) { x.serial == u.serial }) {
+      return
+    }
     match r {
       Ok(answer) => {
         let entry = match settings::field(Some(answer), "entry") {

@@ -15,6 +15,7 @@ import { installWebReports } from "./reports.ts";
 import { CoreWorker } from "./core-worker.ts";
 import { PushSubscriber } from "./push.ts";
 import { pageLife } from "./page-life.ts";
+import { DriveHeld, type DriveCall } from "./drive-held.ts";
 import { bootGoesWithFirstFrame, bootMarkOut, fetchedAhead } from "./boot.ts";
 import { ScreenPeripherals } from "./screen-peripherals.ts";
 import { type KeptIn, ReferralClaimer, taken } from "./referral.ts";
@@ -198,27 +199,16 @@ function withFiles(message: unknown, bytes: Uint8Array | null): unknown {
   return out;
 }
 
-/// The files going up into a drive a part at a time, held by the host (`blob.hostFile`: the page's File, taken of
-/// web/host.js H.heldFile as the first part goes), by that id till let go of (`drive.upload.release`).
-const driveHeld = new Map<number, File>();
+/// The files going up into a drive held by the host, by their ids there (drive-held.ts).
+const driveHeld = new DriveHeld();
 
-/// A drive's `drive.upload.part` or `drive.upload.release` of a file the host holds, as the web's core takes it: its
-/// `blob` the page's File (none where the host has it no more: refused by the core as a part with nothing beside it).
-function withDriveFile(m: { call?: unknown; params?: { blob?: { hostFile?: unknown } } }): unknown {
-  const id = m.params?.blob?.hostFile as number;
-  let file = driveHeld.get(id) ?? null;
-  if (file === null && m.call === "drive.upload.part") {
-    file = (host() as (MbHost & MbHostFiles) | undefined)?.heldFile?.(id) ?? null;
-    if (file !== null) driveHeld.set(id, file);
-  }
-  if (m.call === "drive.upload.release") driveHeld.delete(id);
-  const out = structuredClone(m) as typeof m & { params: { blob?: unknown } };
-  if (file !== null) out.params.blob = file;
-  else delete out.params.blob;
-  return out;
+/// A drive's `drive.upload.part` or `drive.upload.release` of a file the host holds, as the web's core takes it.
+function withDriveFile(m: DriveCall): unknown {
+  return driveHeld.take(m, (id) => (host() as (MbHost & MbHostFiles) | undefined)?.heldFile?.(id) ?? null);
 }
 
 function stop(): void {
+  driveHeld.clear();
   peripherals.stop();
   cores.stop();
 }
