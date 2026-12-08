@@ -71,8 +71,9 @@ export function normalizeMemberEmail(raw: string | null | undefined): string | n
 
 function checkLine(label: string, value: string): string {
   const trimmed = value.trim();
-  if (trimmed === "") throw new CodedRefusal(`${label} cannot be empty`, { errorCode: code("station.refused.git.fieldEmpty", { field: label }) });
-  if (trimmed.length > MAX_FIELD || /[\0\r\n]/.test(trimmed)) throw new CodedRefusal(`${label} must be a single line of at most ${MAX_FIELD} characters`, { errorCode: code("station.refused.git.fieldLine", { field: label, limit: MAX_FIELD }) });
+  const name = label === "gitName";
+  if (trimmed === "") throw new CodedRefusal(`${label} cannot be empty`, { errorCode: code(name ? "station.refused.git.nameEmpty" : "station.refused.git.emailEmpty") });
+  if (trimmed.length > MAX_FIELD || /[\0\r\n]/.test(trimmed)) throw new CodedRefusal(`${label} must be a single line of at most ${MAX_FIELD} characters`, { errorCode: code(name ? "station.refused.git.nameLine" : "station.refused.git.emailLine", { limit: MAX_FIELD }) });
   return trimmed;
 }
 

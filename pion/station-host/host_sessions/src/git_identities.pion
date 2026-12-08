@@ -87,19 +87,19 @@ fn git_identity_tool(data : String, db : sql_db::Db, home : Option[String], key 
 }
 
 /// A Git identity refusal (400) coded by main's words (Node twin: `ops/git-identity.ts` `CodedRefusal`s): a field empty
-/// (`fieldEmpty {field}`), one over a line or its limit (`fieldLine {field, limit}`), a bad email (`badEmail {email}`) and
+/// (`nameEmpty`, `emailEmpty`), one over a line or its limit (`nameLine`, `emailLine` `{limit}`), a bad email (`badEmail {email}`) and
 /// neither field given (`nothing`). Any other words stay text only.
 fn git_said(e : String) -> host_http::Reply {
   for f in ["gitName", "gitEmail"] {
     if e == f + " cannot be empty" {
-      return coded(400, e, "station.refused.git.fieldEmpty", args=[("field", base_codec::json_str(f))])
+      return coded(400, e, if f == "gitName" { "station.refused.git.nameEmpty" } else { "station.refused.git.emailEmpty" })
     }
     let head = f + " must be a single line of at most "
     let tail = " characters"
     if e.starts_with(head) && e.ends_with(tail) && e.length() > head.length() + tail.length() {
       let digits = e.slice(head.length(), e.length() - tail.length())
       match base_codec::parse_int64_str(digits) {
-        Some(limit) => return coded(400, e, "station.refused.git.fieldLine", args=[("field", base_codec::json_str(f)), ("limit", base_codec::json_int(limit.to_int()))])
+        Some(limit) => return coded(400, e, if f == "gitName" { "station.refused.git.nameLine" } else { "station.refused.git.emailLine" }, args=[("limit", base_codec::json_int(limit.to_int()))])
         None => ()
       }
     }

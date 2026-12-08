@@ -317,7 +317,7 @@ test("a git identity refusal says its code: nothing to set, a bad email, another
     same(await drive(routes, "PUT", "/git-identities", { email: "b@example.com", gitName: "x" }, me), scenario("git.managersOnly"));
     // (the other words of the same route keep none: a line too long carries its own, a read-only member's has none)
     const long = await drive(routes, "PUT", "/git-identities", { gitName: "n".repeat(300) }, me);
-    assert.deepEqual(JSON.parse(long.body).errorCode, { key: "station.refused.git.fieldLine", args: { field: "gitName", limit: 256 } });
+    assert.deepEqual(JSON.parse(long.body).errorCode, { key: "station.refused.git.nameLine", args: { limit: 256 } });
     const readOnly = await drive(routes, "PUT", "/git-identities", { gitName: "x" }, { ...me, role: "viewer" });
     assert.equal((JSON.parse(readOnly.body) as { errorCode?: unknown }).errorCode, undefined);
   } finally {

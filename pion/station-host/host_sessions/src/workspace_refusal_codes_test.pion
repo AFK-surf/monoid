@@ -77,9 +77,13 @@ test "xshare refusals say their code beside main's words and no other does" {
 
 test "Git identity refusals say their code and arguments, others none" {
   let empty = git_said("gitName cannot be empty")
-  debug_assert(empty.status == 400 && wrc_key(empty.body) == "station.refused.git.fieldEmpty" && wrc_arg(empty.body, "field") == "\"gitName\"", empty.body)
+  debug_assert(empty.status == 400 && wrc_key(empty.body) == "station.refused.git.nameEmpty", empty.body)
   let line = git_said("gitName must be a single line of at most 256 characters")
-  debug_assert(wrc_key(line.body) == "station.refused.git.fieldLine" && wrc_arg(line.body, "field") == "\"gitName\"" && wrc_arg(line.body, "limit") == "256", line.body)
+  debug_assert(wrc_key(line.body) == "station.refused.git.nameLine" && wrc_arg(line.body, "limit") == "256", line.body)
+  let email_empty = git_said("gitEmail cannot be empty")
+  debug_assert(wrc_key(email_empty.body) == "station.refused.git.emailEmpty", email_empty.body)
+  let email_line = git_said("gitEmail must be a single line of at most 256 characters")
+  debug_assert(wrc_key(email_line.body) == "station.refused.git.emailLine" && wrc_arg(email_line.body, "limit") == "256", email_line.body)
   let bad = git_said("invalid gitEmail: nope")
   debug_assert(wrc_key(bad.body) == "station.refused.git.badEmail" && wrc_arg(bad.body, "email") == "\"nope\"", bad.body)
   debug_assert(bad.body.starts_with("{\"error\":\"invalid gitEmail: nope\",\"errorCode\":"), bad.body)

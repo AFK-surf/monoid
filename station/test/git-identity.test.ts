@@ -80,8 +80,8 @@ test("member Git commit identity CRUD, per-workspace isolation, legacy ignore, a
     };
     const who = { workspace: "ws_company", email: "alice@example.com" };
     assert.deepEqual(await coded(who), { key: "station.refused.git.nothing" });
-    assert.deepEqual(await coded({ ...who, gitName: "  " }), { key: "station.refused.git.fieldEmpty", args: { field: "gitName" } });
-    assert.deepEqual(await coded({ ...who, gitName: "Line1\nLine2" }), { key: "station.refused.git.fieldLine", args: { field: "gitName", limit: 256 } });
+    assert.deepEqual(await coded({ ...who, gitName: "  " }), { key: "station.refused.git.nameEmpty" });
+    assert.deepEqual(await coded({ ...who, gitName: "Line1\nLine2" }), { key: "station.refused.git.nameLine", args: { limit: 256 } });
     assert.deepEqual(await coded({ ...who, gitEmail: "bad" }), { key: "station.refused.git.badEmail", args: { email: "bad" } });
     // (the other refusals of the call keep none)
     assert.equal(await coded({ ...who, email: "not-an-email", gitName: "X" }), undefined);
