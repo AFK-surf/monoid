@@ -545,3 +545,48 @@ fn su_row_button(t : ui::Tester, name : String, label : String, at : String) -> 
     None => halt::saying("\{at}: no \{label} on \{name}'s row", loc="src/sfapp_pages_test/station_updates_test.pion:600:13@stillfail")
   }
 }
+
+///|
+test "全部更新 waits for a station's 开启自动更新 still asked before restarting the client, across closing and opening the dialog again" {
+  sfapp::new_run()
+  let calls : Array[sfapptest::Made] = []
+  let src = su_held_source(calls)
+  sfapp::open_fixture_over("station-updates-app", src)
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp_pages_test/station_updates_test.pion:620:11@stillfail")
+  t.frame()
+  t.tells_update("{\"phase\":\"ready\",\"percent\":-1,\"error\":\"\",\"file\":\"stillfail-beta-0.1.5640.apk\",\"away\":false}")
+  t.run_for(ui::move_most_ms)
+  // (Willow's 开启自动更新 asked and held)
+  let (_, wy, _, wh) = su_row_title(t, "Willow", "auto-barrier")
+  let willow_auto = collections::arr_iter(t.all(.Button, label="开启自动更新")).find_first(fn(b) { let (_, by, _, bh) = b.rect; by > wy + wh / 2.0 && by < wy + wh * 2.5 })
+  if !(willow_auto is Some(_)) { panic("no 开启自动更新 under Willow: " + t.semantics_dump()) }
+  let (bx, by, bw, bh) = collections::opt_unwrap(willow_auto).rect
+  t.tap(bx + bw / 2.0, by + bh / 2.0)
+  t.frame()
+  let autos = collections::arr_filter(calls, fn(c) { c.name == "software.auto" })
+  if !(autos.length() == 1 && settings::text(Some(autos[0].params), "station") == "ws1/st1") { panic("Willow's auto asked") }
+  // (全部更新: Cedar's update asked, Willow's not while its auto is; the client not restarted)
+  t.click(.Button, label="全部更新")
+  t.frame()
+  let updates = collections::arr_map(collections::arr_filter(calls, fn(c) { c.name == "software.update" }), fn(c) { settings::text(Some(c.params), "station") })
+  if !(updates == ["ws1/st3"]) { panic("updates asked: " + updates.join(",")) }
+  if !(!t.update_asked().contains("apply")) { panic("restarted while Willow's auto was asked") }
+  // (Cedar's update answered: Willow's auto still asked, still no restart)
+  (collections::opt_unwrap(collections::arr_iter(calls).find_first(fn(c) { c.name == "software.update" })).done)(Ok(codec::Json::Object(collections::ordered_map_new())))
+  t.frame()
+  if !(!t.update_asked().contains("apply")) { panic("restarted before Willow's auto was answered") }
+  // (closed and opened again: the barrier stands)
+  t.click(.Button, label="关闭")
+  t.run_for(ui::move_most_ms)
+  let reopen = t.query(.Button, label="重启更新")
+  if !(reopen is Some(_)) { panic("reopen: " + t.semantics_dump()) }
+  let (rx, ry, rw, rh) = collections::opt_unwrap(reopen).rect
+  t.tap(rx + rw / 2.0, ry + rh / 2.0)
+  t.run_for(ui::move_most_ms)
+  if !(collections::opt_unwrap(t.query(.Button, label="全部更新")).disabled) { panic("全部更新 held after reopening") }
+  if !(!t.update_asked().contains("apply")) { panic("restarted on reopening") }
+  // (Willow's auto answered: the client restarts once)
+  (autos[0].done)(Ok(codec::Json::Object(collections::ordered_map_new())))
+  t.frame()
+  if !(t.update_asked().contains("apply")) { panic("not restarted after Willow's auto: " + t.update_asked().join(",")) }
+}

@@ -53,9 +53,13 @@ fn station_updates_reset() -> Unit {
 ///|
 /// Turn station `station` to update itself (`software.auto` {on: true}, as its page's 自动更新 switch does): what went
 /// wrong said under its row (software_call's `software_failed`); done, it leaves the list (the core lists none that
-/// updates itself unless stale).
+/// updates itself unless stale). Counted in flight as an update is, so 全部更新 restarts the app only after it is answered.
 fn station_auto_call(core : settings::Core, station : String) -> Unit {
-  software_call(core, station, "software.auto", [("on", codec::Json::True)])
+  station_updates_in_flight.set(station_updates_in_flight.untracked() + 1)
+  software_call(core, station, "software.auto", [("on", codec::Json::True)], after=fn() {
+    let n = station_updates_in_flight.untracked()
+    station_updates_in_flight.set(if n > 0 { n - 1 } else { 0 })
+  })
 }
 
 ///|
@@ -83,7 +87,8 @@ fn station_update_call(core : settings::Core, station : String) -> Unit {
 fn any_station_updating(core : settings::Core) -> Bool {
   station_updates_in_flight.get() > 0 ||
   settings::is_doing(core, ["software.update"], [("id", "station")]) ||
-  settings::is_doing(core, ["software.updateAll"], [])
+  settings::is_doing(core, ["software.updateAll"], []) ||
+  settings::is_doing(core, ["software.auto"], [])
 }
 
 ///|
@@ -165,7 +170,8 @@ pub fn station_updates_dialog(src : sfbase::Source, core : settings::Core, ws : 
       settings::flag(Some(it), "canAuto") && settings::text(Some(it), "state") != "updating" && !station_auto_busy(core, station) && !station_update_busy(core, station)
     })
   }
-  let any_auto_busy = fn() { settings::is_doing(core, ["software.auto"], []) }
+  // (of this dialog's stations alone: another page's switch of it is not this foot's)
+  let any_auto_busy = fn() { collections::arr_iter(listed()).any(fn(it) { station_auto_busy(core, settings::text(Some(it), "station")) }) }
   let app_actionable = fn() { !station_updates_app_queued.get() && !sfbase::update.checking.get() && app_has_action() }
   // (更新 where the app's own is among them, else the core's Station 更新)
   let title = fn() {
