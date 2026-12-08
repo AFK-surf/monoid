@@ -101,7 +101,7 @@ test("claimed, or refused by the cloud for good, the code goes and is never aske
     const s = new Storage();
     taken(at("?ref=ABCD2345"), s, NOW);
     claimCall(s, pending(s, NOW)!, "s1");
-    assert.equal(claimAnswered(s, { id: REFERRAL_CLAIM, ...answer }), true);
+    assert.equal(claimAnswered(s, { id: REFERRAL_CLAIM, ...answer }, { code: "ABCD2345", at: NOW, account: "s1" }), true);
     assert.equal(s.getItem(PENDING), null, JSON.stringify(answer));
   }
 });
@@ -115,7 +115,7 @@ test("a failure on the way keeps the code with its account, to be claimed as the
     const s = new Storage();
     taken(at("?ref=ABCD2345"), s, NOW);
     claimCall(s, pending(s, NOW)!, "s1");
-    assert.equal(claimAnswered(s, { id: REFERRAL_CLAIM, error }), true);
+    assert.equal(claimAnswered(s, { id: REFERRAL_CLAIM, error }, { code: "ABCD2345", at: NOW, account: "s1" }), true);
     assert.equal(refusedForGood(error), false, JSON.stringify(error));
     const kept = pending(s, NOW + 1)!;
     assert.deepEqual(kept, { code: "ABCD2345", at: NOW, account: "s1" });
@@ -126,9 +126,9 @@ test("a failure on the way keeps the code with its account, to be claimed as the
 test("only the claim's own answer is the claim's: the app's and the others' pass", () => {
   const s = new Storage();
   taken(at("?ref=ABCD2345"), s, NOW);
-  assert.equal(claimAnswered(s, { id: 7, ok: null }), false);
-  assert.equal(claimAnswered(s, { id: 2 ** 31, ok: null }), false);
-  assert.equal(claimAnswered(s, null), false);
+  assert.equal(claimAnswered(s, { id: 7, ok: null }, null), false);
+  assert.equal(claimAnswered(s, { id: 2 ** 31, ok: null }, null), false);
+  assert.equal(claimAnswered(s, null, null), false);
   assert.notEqual(s.getItem(PENDING), null);
 });
 
@@ -147,6 +147,57 @@ test("the claim waits for the connection's authorization and goes once, with its
   assert.equal(posted.length, 1, "asked once");
   assert.equal(c.heard({ id: REFERRAL_CLAIM, ok: { ok: true } }), true);
   assert.equal(s.getItem(PENDING), null);
+});
+
+for (const [outcome, answer] of [
+  ["success", { ok: { ok: true, inviter_name: "Alice" } }],
+  ["permanent refusal", { error: { code: "referral_invalid", status: 404 } }],
+] as const) {
+  test(`a claim's ${outcome} preserves a newer code saved by another tab`, () => {
+    const s = new Storage();
+    taken(at("?ref=ABCD2345"), s, NOW);
+    const posted: unknown[] = [];
+    const first = new ReferralClaimer(() => s, [{ sub: "s1" }], (call) => posted.push(call), () => NOW);
+    first.heard(SNAPSHOT);
+    first.want();
+    assert.equal(posted.length, 1);
+
+    taken(at("?ref=WXYZ6789"), s, NOW + 1);
+    assert.equal(first.heard({ id: REFERRAL_CLAIM, ...answer }), true);
+    assert.deepEqual(pending(s, NOW + 2), { code: "WXYZ6789", at: NOW + 1 });
+  });
+}
+
+test("an old reply preserves a new claim for the same code and account", () => {
+  const s = new Storage();
+  taken(at("?ref=ABCD2345"), s, NOW);
+  const first = new ReferralClaimer(() => s, [{ sub: "s1" }], () => {}, () => NOW);
+  first.heard(SNAPSHOT);
+  first.want();
+
+  taken(at("?ref=WXYZ6789"), s, NOW + 1);
+  taken(at("?ref=ABCD2345"), s, NOW + 2);
+  const second = new ReferralClaimer(() => s, [{ sub: "s1" }], () => {}, () => NOW + 2);
+  second.heard(SNAPSHOT);
+  second.want();
+
+  assert.equal(first.heard({ id: REFERRAL_CLAIM, ok: { ok: true } }), true);
+  assert.deepEqual(pending(s, NOW + 3), { code: "ABCD2345", at: NOW + 2, account: "s1" });
+});
+
+test("an old reply preserves the same pending code when another account is now claiming it", () => {
+  const s = new Storage();
+  taken(at("?ref=ABCD2345"), s, NOW);
+  const first = new ReferralClaimer(() => s, [{ sub: "s1" }], () => {}, () => NOW);
+  first.heard(SNAPSHOT);
+  first.want();
+
+  const second = new ReferralClaimer(() => s, [{ sub: "s2" }], () => {}, () => NOW + 1);
+  second.heard(SNAPSHOT);
+  second.want();
+
+  assert.equal(first.heard({ id: REFERRAL_CLAIM, ok: { ok: true } }), true);
+  assert.deepEqual(pending(s, NOW + 2), { code: "ABCD2345", at: NOW, account: "s2" });
 });
 
 test("an authorization heard before the claim is asked: it goes as asked; nothing kept, nothing asked", () => {
