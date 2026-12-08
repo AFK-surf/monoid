@@ -74,26 +74,26 @@ class CompareGateTest(unittest.TestCase):
         code, _out, err = self.compare(self.runner('vm', times(100.0)), self.runner('wasmi', times()))
         self.assertEqual(code, 2, err)
         for n in NAMES[:6]:
-            self.assertIn(f'{n} (fuel): 0.01x < 0.48x', err)
-            self.assertIn(f'{n} (no fuel): 0.01x < 0.48x', err)
-        self.assertIn('geomean (fuel): 0.01x < 0.65x', err)
-        self.assertIn('geomean (no fuel): 0.01x < 0.65x', err)
+            self.assertIn(f'{n} (fuel): 0.01x < 0.20x', err)
+            self.assertIn(f'{n} (no fuel): 0.01x < 0.20x', err)
+        self.assertIn('geomean (fuel): 0.01x < 0.35x', err)
+        self.assertIn('geomean (no fuel): 0.01x < 0.35x', err)
 
     def test_one_slow_workload_on_one_side_fails(self):
         code, _out, err = self.compare(
-            self.runner('vm', times(fuel_only={'cold_instantiate': 1 / 0.45})),
+            self.runner('vm', times(fuel_only={'cold_instantiate': 1 / 0.18})),
             self.runner('wasmi', times()),
         )
         self.assertEqual(code, 2, err)
-        self.assertIn('cold_instantiate (fuel): 0.45x < 0.48x', err)
+        self.assertIn('cold_instantiate (fuel): 0.18x < 0.20x', err)
         self.assertNotIn('(no fuel)', err)
         self.assertNotIn('geomean (', err)
 
     def test_low_geomean_fails_with_every_workload_above_the_floor(self):
-        code, _out, err = self.compare(self.runner('vm', times(1 / 0.60)), self.runner('wasmi', times()))
+        code, _out, err = self.compare(self.runner('vm', times(1 / 0.30)), self.runner('wasmi', times()))
         self.assertEqual(code, 2, err)
-        self.assertIn('geomean (fuel): 0.60x < 0.65x', err)
-        self.assertNotIn('< 0.48x', err)
+        self.assertIn('geomean (fuel): 0.30x < 0.35x', err)
+        self.assertNotIn('< 0.20x', err)
 
     def test_slow_extra_workload_is_not_gated(self):
         code, _out, err = self.compare(

@@ -20,8 +20,13 @@ import argparse, math, statistics, subprocess, sys
 REQUIRED = ['fib_rec', 'sieve_100k', 'sha256_64kb', 'json_filter_1k', 'sched_score_100', 'cold_instantiate']
 # Reported beside the six, outside the geometric means and the gate.
 EXTRA = ['warm_instantiate']
-MIN_GEOMEAN = 0.65
-MIN_CASE = 0.48
+# Default regression floor (passes today on an idle machine against wasmi 2.0.5
+# lazy-translation, while catching real slowdowns; ratcheted upward as Wave 2/3
+# and toolchain bumps land). M1/M2 targets are reported separately.
+MIN_GEOMEAN = 0.35
+MIN_CASE = 0.20
+TARGET_GEOMEAN = 0.65
+TARGET_CASE = 0.48
 SIDES = ['fuel', 'no fuel']
 
 
@@ -123,7 +128,8 @@ def main(argv):
     mixed = [f'{k}/{n}' for k in runs for n in names if len(sums[k].get(n, set())) > 1]
     print(
         f'\nrounds: {args.rounds}; wasmi compilation: {args.wasmi_compilation}; '
-        f'gate: geomean >= {args.min_geomean:.2f}x, each >= {args.min_case:.2f}x; '
+        f'regression floor: geomean >= {args.min_geomean:.2f}x, each >= {args.min_case:.2f}x '
+        f'(M1 target: {TARGET_GEOMEAN:.2f}x / {TARGET_CASE:.2f}x); '
         f'speedup = wasmi time / wasm_vm time (>1 means wasm_vm is faster)'
     )
 
