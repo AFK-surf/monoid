@@ -397,11 +397,18 @@ fn web_browser_node(parent : view::View, s : sfbase::WebSession, way : WebPageIn
     col.box(fn(st) {
       st.grow(.Is(1.0)).min_height(.Is(Some(0.0))).clips(.Is(true)) |> ignore
       web_stage_node(st, s, tips, top)
+      // (a phone's bar floats over the page's foot, the page going on under it to the window's foot as Safari's: no
+      // strip of the app's ground under it; only its capsule takes a press (as the find bar's over its top), the page
+      // around it, its error's too)
+      if way == WebPageIn::Narrow {
+        st.box(fn(o) {
+          o.over(.Is(true)).lies_along(.Is(.End)) |> ignore
+          web_foot_bar_node(o, s, keys, on_back, foot, tips)
+        })
+        |> ignore
+      }
     })
     |> ignore
-    if way == WebPageIn::Narrow {
-      web_foot_bar_node(col, s, keys, on_back, foot, tips)
-    }
   })
   |> ignore
   tips_at.v = Some(parent.box(fn(l) { l.over(.Is(true)).stacked(.Is(1)) |> ignore }))

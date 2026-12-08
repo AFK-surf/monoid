@@ -14,13 +14,13 @@ import "ui"
 ///|
 /// The app on an Android phone `w` × `h` over the made-up core's chat, at `fps`, account acct-a its workspace's owner,
 /// on a page that is not a chat.
-fn wpa_phone(fps : Double, w? : Double, h? : Double, scale? : Double) -> ui::Tester {
+fn wpa_phone(fps : Double, w? : Double, h? : Double, scale? : Double, platform? : Int) -> ui::Tester {
   sfapp::new_run()
   wpt_last.v = Option::None
   let src = sffixture::fixture("chat-info")
   wpt_src.v = Some(src)
   sfbase::open_chat(wpt_chat)
-  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=w.unwrap_or(390.0), h=h.unwrap_or(844.0), platform=2)
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=w.unwrap_or(390.0), h=h.unwrap_or(844.0), platform=platform.unwrap_or(2))
   t.set_frame_period(1000.0 / fps)
   match scale {
     Some(s) => t.set_font_scale(s)
@@ -245,4 +245,30 @@ test "web page: on Android, its page's new window to plain http a person set off
   t.click(.Button, label=sf::t("web-pages.webPage.leaveOpen"))
   wpt_settle(t)
   wpt_check(t.opened() == ["http://example.com/new"], "the system's: " + t.opened().join(","))
+}
+
+///|
+test "web page: on a phone its page goes on to the window's foot, its bar's capsule floating over it, no strip of ground under it (Android and iOS, 60 fps)" {
+  for plat in [2, 1] {
+    let t = wpa_phone(60.0, platform=plat)
+    sfbase::open_link(wpt_url)
+    wpt_settle(t)
+    wpt_took()
+    let holes = t.holes()
+    wpt_check(holes.length() == 1, "\{plat}: one hole for its page: \{holes.length()}")
+    let (hx, hy, hw, hh) = holes[0]
+    wpt_check(hx <= 0.5 && hw >= 389.5 && hy + hh >= 843.5, "\{plat}: its page to the window's foot: \{hx},\{hy} \{hw}x\{hh}")
+    match t.query(.Button, label=sf::t("common.close")) {
+      Some(k) => wpt_check(k.rect.1 > hy && k.rect.1 + k.rect.3 < hy + hh, "\{plat}: its bar over the page: \{k.rect.1}")
+      Option::None => wpt_check(false, "\{plat}: no close")
+    }
+    // its capsule still takes a press: the address pressed into
+    t.click(.TextField, label=sf::t("web-pages.webPage.address"))
+    t.frame()
+    match sfbase::web_session_of(wpt_at()) {
+      Some(s) => wpt_check(s.field.focused(), "\{plat}: its address takes a press")
+      Option::None => wpt_check(false, "\{plat}: held")
+    }
+    wpa_audit(t, "\{plat}")
+  }
 }
