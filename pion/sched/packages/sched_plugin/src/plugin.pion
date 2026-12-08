@@ -147,6 +147,11 @@ pub struct SchedPluginInstance {
   mut fuel_left : Int64
   ///| Not asked again in this decision (its fuel spent, three faults, or it could not be started again).
   mut out : Bool
+  ///| Called in the decision under way (or the last one), whatever came of it.
+  mut asked : Bool
+  ///| Its first fault of the decision under way (or the last one): `<kind>: <message>`, "" with none. Kept apart from
+  ///| `pluginFaults`, which says at most `MAX_FAULTS`.
+  mut first_fault : String
 }
 
 pub fn SchedPluginInstance::logs(self : SchedPluginInstance) -> Array[String] {
@@ -282,7 +287,7 @@ pub fn CompiledSchedPlugin::instantiate(self : CompiledSchedPlugin) -> Result[Sc
     Ok(_) => ()
     Err((_, e)) => return Err(e)
   }
-  Ok(SchedPluginInstance::{ plugin: self, inst, logs, ran: false, dirty: true, faults_now: 0, fuel_left: 0L, out: false })
+  Ok(SchedPluginInstance::{ plugin: self, inst, logs, ran: false, dirty: true, faults_now: 0, fuel_left: 0L, out: false, asked: false, first_fault: "" })
 }
 
 ///| Why an instance could not be started again: `out_of_fuel` (the fuel it was given ran out) or `refused`.

@@ -8,7 +8,8 @@
 // first, so an agent can fix a manifest in one pass.
 //
 // The one exception is an extension point this build does not know (a newer host's): a key of
-// `contributes`, a view's `slot` or a hook's event, each spelled as a name. It is kept by its name
+// `contributes` (its value an object or a list), a view's `slot` or a hook's event (dotted words), each spelled as a
+// name. It is kept by its name
 // in `unknown_points` and nothing else of it is read: it asks for no permission, is granted nothing
 // and runs nowhere here, while the surfaces beside it parse and run as they would without it
 // (`surface_api.pion` says each as `UnsupportedPoint`). Anything else unknown is still an error.
@@ -598,12 +599,17 @@ fn is_point_word(s : String) -> Bool {
   s.index_of(".") < 0 && is_api_point_name(s)
 }
 
-// Whether `s` names an event as a newer host might: dotted words (`chat.archived`), at most 64 bytes.
+// Whether `s` names an event as a newer host might: two or more dotted words (`chat.archived`, never a misspelled
+// `turn_completed`), at most 64 bytes.
 fn is_event_name(s : String) -> Bool {
   if s.length() == 0 || s.length() > 64 {
     return false
   }
-  for w in s.split(".") {
+  let words = s.split(".")
+  if words.length() < 2 {
+    return false
+  }
+  for w in words {
     if !is_point_word(w) {
       return false
     }
@@ -633,9 +639,16 @@ fn parse_contributes(v : V, j : Json, sched_said : Option[Int64], unknown : Arra
         if known.contains(f.0) {
           continue
         }
-        // (a newer host's point, spelled as a name: kept by name, nothing of it read; anything else is unknown)
-        if is_point_word(f.0) {
+        // (a newer host's point, spelled as a name and contributed as an object or a list: kept by name, nothing of it
+        // read; anything else is unknown)
+        let shaped = match f.1 {
+          Json::Obj(_) | Json::Arr(_) => true
+          _ => false
+        }
+        if is_point_word(f.0) && shaped {
           note_unknown(v, unknown, f.0, jp(path, f.0))
+        } else if is_point_word(f.0) {
+          v.add(jp(path, f.0), "type", "an extension point is contributed as an object or a list")
         } else {
           v.add(jp(path, f.0), "unknown_key", "unknown key `" + f.0 + "`")
         }

@@ -17,8 +17,11 @@ pub fn grant_key(key : String, params : Array[String]) -> String {
   }
 }
 
-/// The keys of an entry's `granted_caps` (its canonical text, `grants_text`).
-pub fn granted_keys(granted_caps : String) -> Result[Array[String], String] {
+/// The keys `effective_manifest` reads of manifest `m`'s grants `granted_caps` (its canonical text, `grants_text`): each
+/// grant as this build reads it for `m` (`known_grant`), so a key no permission of this build has, a view of a slot
+/// `m` names and this build does not know, or a hook grant of such events alone, is no key here and can never pass for
+/// one this build composes (`tool:<name>`, `secret.raw:<key>`, `hooks.events`). The one way any host reads grants.
+pub fn granted_keys(m : Manifest, granted_caps : String) -> Result[Array[String], String] {
   let j = match parse_json_limited(granted_caps, JSON_MAX_NODES) {
     Ok(j) => j
     Err(e) => return Err("granted_caps is not JSON: " + e)
@@ -27,16 +30,28 @@ pub fn granted_keys(granted_caps : String) -> Result[Array[String], String] {
   match j {
     Json::Arr(items) => {
       for it in items {
+        let key = jstr(it, "key").unwrap_or("")
+        if !known_grant_keys().contains(key) {
+          continue
+        }
         let params = match jget(it, "params") {
           Some(p) => str_list(p).unwrap_or([])
           None => []
         }
-        out.push(grant_key(jstr(it, "key").unwrap_or(""), params))
+        match known_grant(m, key, params) {
+          Some((k, ps)) if !(k == "hooks.events" && ps.length() == 0) => out.push(grant_key(k, ps))
+          _ => ()
+        }
       }
     }
     _ => return Err("granted_caps must be an array")
   }
   Ok(out)
+}
+
+/// `m` cut to its grants `granted_caps` (`granted_keys`, then `effective_manifest`).
+pub fn effective_of_grants(m : Manifest, granted_caps : String) -> Result[Manifest, String] {
+  Ok(effective_manifest(m, granted_keys(m, granted_caps)?))
 }
 
 /// `m` with everything not granted taken out, as `permissions` cuts grants: outbound lists, private networks,
@@ -126,8 +141,10 @@ fn known_grant_keys() -> Array[String] {
 }
 
 // Grant `key` with `params` as this build reads it for `m`: None where it is a newer host's grant of a point `m` names
-// and this build does not know (`m.unknown_points`: a view of such a slot, a key no permission here has), which grants
-// nothing here; a hook grant without such events. With no such point every grant is read as it is.
+// and this build does not know (`m.unknown_points`: a view of such a slot, a key no permission here has, a hook grant of
+// such events alone where `m` subscribes to none this build knows), which grants nothing here; a hook grant without
+// such events (none left where `m` subscribes to known ones: refused as not asked). With no such point every grant is
+// read as it is.
 fn known_grant(m : Manifest, key : String, params : Array[String]) -> Option[(String, Array[String])] {
   if m.unknown_points.length() == 0 {
     return Some((key, params))
@@ -145,7 +162,7 @@ fn known_grant(m : Manifest, key : String, params : Array[String]) -> Option[(St
         kept.push(e)
       }
     }
-    return if kept.length() == 0 { None } else { Some((key, kept)) }
+    return if kept.length() == 0 && m.contributes.hook_events.length() == 0 { None } else { Some((key, kept)) }
   }
   Some((key, params))
 }
@@ -164,17 +181,30 @@ pub fn grants_within(m : Manifest, granted : String) -> Result[Unit, String] {
   }
   let asked = permissions(m)
   let canon : Array[Json] = []
+  let passed : Array[String] = []
   let mut at = 0
   for it in items {
     let key = jstr(it, "key").unwrap_or("")
+    if key == "" {
+      return Err("granted_caps names a grant with no key")
+    }
     let params = match jget(it, "params") {
       Some(p) => str_list(p).unwrap_or([])
       None => []
     }
-    canon.push(obj([("key", js(key)), ("params", str_list_json(params))]))
+    let item = obj([("key", js(key)), ("params", str_list_json(params))])
+    canon.push(item)
     let (k, ps) = match known_grant(m, key, params) {
       Some(g) => g
-      None => continue
+      None => {
+        // (a newer host's grant passed over: once, never twice)
+        let text = json_text(item)
+        if passed.contains(text) {
+          return Err("granted_caps grants `" + key + "` twice")
+        }
+        passed.push(text)
+        continue
+      }
     }
     let mut found = false
     while at < asked.length() {

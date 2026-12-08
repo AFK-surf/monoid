@@ -110,11 +110,15 @@ fn cc_source(name : String) -> String {
   }
 }
 
-test "sched faults: a chat, a task and a connect's chat placed keep what each schedule plugin came to; a member's evaluation keeps nothing" {
-  for name in ["scheduling_place.pion", "scheduling_task.pion", "connect_peer_sched.pion"] {
+test "sched faults: a task sent and a connect's chat begun keep what each schedule plugin came to; a question or a dry run keeps nothing" {
+  for name in ["connect_peer_sched.pion"] {
     let text = cc_source(name)
     hk_ck(text.contains("sched_plugins_live(") && !text.contains("sched_plugins_load("), name + " keeps its plugins' faults")
   }
+  let task = cc_source("scheduling_task.pion")
+  hk_ck(task.contains("let plugins = if explain { sched_plugins_load(w,self.plugins,self.ws,cache) } else { sched_plugins_live(w,self.plugins,self.ws,cache) }"), "a task: its dry run keeps nothing")
+  let place = cc_source("scheduling_place.pion")
+  hk_ck(place.contains("sched_plugins_load(") && !place.contains("sched_plugins_live("), "POST /scheduling/place is a member's question")
   let door = cc_source("scheduling_door.pion")
   let body = fn(head : String) -> String {
     let at = door.index_of(head)
@@ -125,4 +129,55 @@ test "sched faults: a chat, a task and a connect's chat placed keep what each sc
   let eval = body("fn SchedEvalJob::run(")
   hk_ck(eval.contains("sched_plugins_load(") && !eval.contains("sched_plugins_live("), "an evaluation keeps nothing")
   hk_ck(body("fn sched_plugins_live(").contains("p.keep_faults()"), "the live way keeps them")
+  hk_ck(body("fn sched_plugins_done(").contains("p.done()"), "kept as they are let go")
+}
+
+test "plugin hooks: another station's connect event that begins a chat here hands it to chat.created, once" {
+  let data = rc_test_dir("cc-remote")
+  let db = rc_test_db()
+  let req = base_codec::json_obj([
+    ("connect", base_codec::json_obj([("id", base_codec::json_str("fs-1")), ("origin", base_codec::json_str("peer-f"))])),
+    ("described", base_codec::json_obj([("kind", base_codec::json_str("feishu")), ("workspace", base_codec::json_str("ws_a")), ("tenant", base_codec::json_str("T_FEISHU"))])),
+    ("event", rc_msg_event("oc_1", "om_1", "hello feishu", true)),
+  ])
+  let made : Array[String] = []
+  hk_ck(handle_connect_event_db(db, data, "here-st", Some("ws_a"), 1700001000000L, "peer-f", "ws_a", req, made~) == Ok(true), "taken")
+  match db.first("SELECT key FROM sessions WHERE connect='fs-1@peer-f' LIMIT 1", []) {
+    Ok(Some(r)) => hk_ck(made == [text_column(r, "key")], "the chat it began: " + made.length().to_string())
+    _ => panic("no session")
+  }
+  // (the next message of the same thread begins none)
+  let again = base_codec::json_obj([
+    ("connect", base_codec::json_obj([("id", base_codec::json_str("fs-1")), ("origin", base_codec::json_str("peer-f"))])),
+    ("described", base_codec::json_obj([("kind", base_codec::json_str("feishu")), ("workspace", base_codec::json_str("ws_a")), ("tenant", base_codec::json_str("T_FEISHU"))])),
+    ("event", base_codec::json_obj([("type", base_codec::json_str("message")), ("message", base_codec::json_obj([("channel", base_codec::json_str("oc_1")), ("ts", base_codec::json_str("om_2")), ("threadTs", base_codec::json_str("om_1")), ("user", base_codec::json_str("U1")), ("text", base_codec::json_str("more")), ("addressed", base_codec::json_bool(true))]))])),
+  ])
+  let more : Array[String] = []
+  hk_ck(handle_connect_event_db(db, data, "here-st", Some("ws_a"), 1700001000100L, "peer-f", "ws_a", again, made=more) is Ok(_) && more.length() == 0, "none begun again")
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
+
+test "plugin hooks: every place this station makes a chat tells chat.created once it is committed" {
+  // (file, what makes the chat, the call telling it after)
+  for site in [
+    ("admin.pion", "new_chat(", "chat_made(owner,key,"),
+    ("mcp.pion", "create_chat(w,db,owner.data,session,coerced,made~)", "chat_made(owner,k,"),
+    ("peer_chat_writes.pion", "made.push(child)", "r.hooks.made(k,now)"),
+    ("member_handoff.pion", "new_chat(", "chat_made(owner, p.0,"),
+    ("machine_sessions.pion", "BroughtHere(_, profile, _, model, last, staged) => match continued(", "chat_made(owner, key,"),
+    ("connects_live.pion", "handle_connect_inbound_in_db(db, data, home, now, ev, auto=auto, made=made", "for key in made { chat_made(owner, key, now) }"),
+    ("connects_door.pion", "INSERT INTO sessions(", "chat_made(owner,key,now_ms)"),
+    ("comma_live.pion", "began = true", "chat_made(owner, key, now)"),
+    ("group_live.pion", "account=Some(connect_account_of(w, db, owner)), made~)", "chat_made(owner, k,"),
+    ("remote_connects.pion", "imported=imported, account=Some(account), made~)", "for k in made { chat_made(owner, k, now) }"),
+    ("connect_peer_forward.pion", "gl.brt, gl.bprof, account=Some(connect_account_of(w, db, owner)), made~)", "chat_made(owner, k,"),
+    ("cmft_dispatch.pion", "INSERT OR IGNORE INTO sessions(", "if !existed { chat_made(owner, key, now) }"),
+  ] {
+    let (name, makes, tells) = site
+    let text = cc_source(name)
+    let at = text.index_of(makes)
+    hk_ck(at >= 0, name + " makes a chat where it did")
+    hk_ck(text.slice(at, text.length()).contains(tells), name + " tells it after")
+  }
 }

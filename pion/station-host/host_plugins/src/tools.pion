@@ -43,10 +43,12 @@ pub struct PluginTools {
   pub signals : SignalStore
   // (a test's ear: each op's request as a plugin was handed it; None in production)
   heard : Option[Mutex[Array[(Int, String)]]]
+  // (the schedule plugins' traps as they ran, ahead of the disk: sched.pion)
+  sched_traps : SchedTraps
 }
 
 pub fn PluginTools::new(data : String, box : SyncBox) -> PluginTools {
-  PluginTools::{ data, box, kv: Mutex::new(Map::new()), tally: DiskTally::new(), signals: SignalStore::new(), heard: None }
+  PluginTools::{ data, box, kv: Mutex::new(Map::new()), tally: DiskTally::new(), signals: SignalStore::new(), heard: None, sched_traps: SchedTraps::new() }
 }
 
 // What a test listening hears of op `op`'s request (`req`, as the plugin is handed it).
@@ -107,9 +109,13 @@ struct Named {
 
 // Entry `e`'s manifest cut to its grants (None: either cannot be read).
 fn effective_of(e : reg::InstalledPlugin) -> Option[proto::Manifest] {
-  match (proto::parse_manifest(e.manifest_json), proto::granted_keys(e.granted_caps)) {
-    (Ok(m), Ok(keys)) => Some(proto::effective_manifest(m, keys))
-    _ => None
+  match proto::parse_manifest(e.manifest_json) {
+    Ok(m) =>
+    match proto::effective_of_grants(m, e.granted_caps) {
+      Ok(eff) => Some(eff)
+      Err(_) => None
+    }
+    Err(_) => None
   }
 }
 

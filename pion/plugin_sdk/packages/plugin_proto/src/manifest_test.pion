@@ -293,6 +293,11 @@ test "manifest: what is not spelled as a point is still refused, and the points 
   refused(mixed_manifest(",\"views\":[{\"slot\":\"Bad Slot\",\"title\":\"F\"}]"), "contributes.views[0].slot#invalid")
   refused(mixed_manifest(",\"views\":[{\"slot\":7,\"title\":\"F\"}]"), "contributes.views[0].slot#type")
   refused(mixed_manifest(",\"hooks\":{\"events\":[\"chat..x\"]}"), "contributes.hooks.events#invalid")
+  refused(mixed_manifest(",\"hooks\":{\"events\":[\"turn_completed\"]}"), "contributes.hooks.events#invalid")
+  for bad in ["null", "1", "\"x\"", "true"] {
+    refused(mixed_manifest(",\"future_panel\":" + bad), "contributes.future_panel#type")
+  }
+  ck(mf_parsed(mixed_manifest(",\"future_list\":[1]")).unknown_points == ["future_list"], "a list is a point too")
   let sb = StringBuilder::new()
   for i in 0..<(MAX_UNKNOWN_POINTS + 1) {
     sb.write_string(",\"p" + i.to_string() + "\":{}")

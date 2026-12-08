@@ -18,9 +18,11 @@ between its full stations, on `pion/plugin_registry` (the model, the approval ch
   kept by the deciding thread alone (`CompiledSchedCache`: not `Send`, never handed to another thread), by its
   module's and manifest's hashes and while `lstat` says its file is unchanged, so a file changed on disk is read and
   checked again. Every failure is fail-open. A trap is a module failing as it loads while still the one installed and
-  usable, or a plugin's first fault as it runs in a decision the station acts on (`keep_faults`: a chat, a task or a
-  connect's chat placed), kept only while its module is installed; what a plugin does in a member's evaluation
-  (explain, simulate) is said in the answer alone, or any member could quarantine it.
+  usable (never a plugin doing more than schedule whose module imports what its other surfaces may: its hooks are left
+  out alone), or a called plugin's first fault in a placement the station acts on (`keep_faults`: a task sent, a
+  connect's chat begun; once for all its decisions), kept in memory at once (`SchedTraps`) and only while its module is
+  installed; what a plugin does in a member's question (explain, simulate, place) or a dry run is said in the answer
+  alone, or any member could quarantine it.
 - A plugin's schedule signals (`EmitSchedSignal`, granted `sched.signal`) live in this process alone (`SignalStore`:
   never on disk, another station or `cloud/`), bounded per run, plugin, target, workspace and in all, each a
   `PreferNoSchedule` taint living `HOST_MAX_SIGNAL_TTL_MS` at most, so no plugin can take a candidate away. The

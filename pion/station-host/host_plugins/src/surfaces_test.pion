@@ -103,9 +103,9 @@ fn ck_handshake(req : proto::Json, m : proto::Manifest, op : Int, api : String, 
 }
 
 fn effective(text : String, granted : String) -> proto::Manifest {
-  match (proto::parse_manifest(text), proto::granted_keys(granted)) {
-    (Ok(m), Ok(k)) => proto::effective_manifest(m, k)
-    _ => panic("effective")
+  match proto::parse_manifest(text) {
+    Ok(m) => must(proto::effective_of_grants(m, granted), "effective")
+    Err(_) => panic("effective")
   }
 }
 
@@ -273,6 +273,12 @@ test "handshake: each of the four station calls tells its plugin hostApi and cap
   ck(drv.start() is Ok(_) && drv.conns() == [1L], "the connect started on the provider's secret")
   ck_handshake(heard_of(tools, proto::OP_CRED_REQUEST)[0], entry_of(CRED), proto::OP_CRED_REQUEST, "v1alpha1", "provider")
   ck_handshake(heard_of(tools, proto::OP_CONNECT_START)[0], echo_manifest(), proto::OP_CONNECT_START, "v1alpha1", "connect")
+  // (what each is told, said whole)
+  let caps_of = fn(op : Int) -> Array[String] { sf_strs(proto::jget(heard_of(tools, op)[0], "capabilities")) }
+  ck(caps_of(proto::OP_TOOL_CALL) == ["net.http", "secret.inject"], "the tool: " + caps_of(proto::OP_TOOL_CALL).join(","))
+  ck(caps_of(proto::OP_HOOK_EVENT) == ["net.http", "kv"], "the hook: " + caps_of(proto::OP_HOOK_EVENT).join(","))
+  ck(caps_of(proto::OP_CRED_REQUEST) == ["net.http", "secret.inject"], "the provider: " + caps_of(proto::OP_CRED_REQUEST).join(","))
+  ck(caps_of(proto::OP_CONNECT_START) == ["net.ws", "secret.inject", "timer", "connect.message"], "the connect: " + caps_of(proto::OP_CONNECT_START).join(","))
   // (an op after the start is told nothing more: its keys are the table's)
   server_says(drv, 1L, message("alice@example.com", "room-1", "hi"))
   let frames = heard_of(tools, proto::OP_CONNECT_WS_FRAME)
@@ -281,7 +287,7 @@ test "handshake: each of the four station calls tells its plugin hostApi and cap
   set_station_alpha_for_test(None)
 }
 
-test "sched: a plugin faulting as it runs in three decisions acted on within a minute is quarantined here, and the next runs it no more" {
+test "sched: a plugin faulting in three decisions acted on is quarantined at once, the fourth runs it no more, a question keeps nothing" {
   let d = temp_data("sched-quarantine")
   let w = repo_file("pion/sched/packages/sched_plugin/testdata/trap_filter.wasm")
   let m = repo_file("pion/sched/packages/sched_plugin/testdata/trap_filter.manifest.json").to_string()
@@ -290,51 +296,94 @@ test "sched: a plugin faulting as it runs in three decisions acted on within a m
   let box = SyncBox::new()
   let tools = PluginTools::new(d, box)
   let cache = CompiledSchedCache::new()
-  // (a member's evaluation: the fault is said in the answer alone, nothing kept)
+  // (a member's question: the fault is said in the answer alone, nothing kept)
   let eval = tools.sched_plugins_at(WS, reg::SafeModePolicy::Open, 1000L, cache)
   ck(eval.ids() == [id], "loaded")
   let said = form::json_stringify(eval.decide(vn_input()))
   ck(said.contains("\"pluginFaults\":[{\"plugin\":\"" + id + "\""), "the fault said: " + said)
-  ck(eval.done().length() == 0 && box.claim_traps() is None, "an evaluation keeps nothing")
-  // (three decisions acted on, each faulting: one trap each, the third quarantining it)
+  ck(eval.done().length() == 0 && box.claim_traps() is None, "a question keeps nothing")
+  // (three placements acted on, each deciding twice as a task with its shadow does: one trap each, nothing drained)
   for i in 0..<3 {
     let sp = tools.sched_plugins_at(WS, reg::SafeModePolicy::Open, 1000L, cache)
-    ck(sp.ids() == [id], "run in decision " + i.to_string())
+    ck(sp.ids() == [id], "run in placement " + i.to_string())
     sp.keep_faults()
-    let out = form::json_stringify(sp.decide(vn_input()))
-    ck(out == said, "fail-open as ever")
+    ck(form::json_stringify(sp.decide(vn_input())) == said && form::json_stringify(sp.decide(vn_input())) == said, "fail-open as ever")
     let _ = sp.done()
-    keep_box(d, box)
-    let st = must(load_local(d, WS), "local")
-    if i < 2 {
-      ck(reg::local_of(st, id).traps.length() == i + 1 && reg::quarantine_of(st, id).is_none(), "trap " + (i + 1).to_string())
-    } else {
-      match reg::quarantine_of(st, id) {
-        Some(q) => ck(q.trap_count == 3L && q.reason.contains("trap"), "quarantined: " + q.reason)
-        None => panic("not quarantined after three")
-      }
-    }
   }
-  // (the fourth decision takes it no more: nothing of it runs, the decision is the policy's own)
+  // (the fourth, at once: left out with nothing of it run, the decision the policy's own)
   let next = tools.sched_plugins_at(WS, reg::SafeModePolicy::Open, 1000L, cache)
   next.keep_faults()
-  ck(next.ids().length() == 0, "left out")
+  ck(next.ids().length() == 0, "left out before the disk caught up")
   ck(form::json_stringify(next.decide(vn_input())) == form::json_stringify(sched_core::decide_json(vn_input())), "0 executions: decide_json's bytes")
-  ck(box.claim_traps() is None, "nothing more kept")
+  let _ = next.done()
+  // (what the box hands the syncing thread: three traps, one a placement, the third quarantining it on disk too)
+  match box.claim_traps() {
+    Some((ws, recs)) => {
+      ck(recs.length() == 3, "one a placement, its shadow's twice not counted: " + recs.length().to_string())
+      keep_traps(d, ws, recs)
+      box.release(ws)
+    }
+    None => panic("kept")
+  }
+  match reg::quarantine_of(must(load_local(d, WS), "local"), id) {
+    Some(q) => ck(q.trap_count == 3L && q.reason.contains("trap"), "quarantined: " + q.reason)
+    None => panic("not quarantined after three")
+  }
+  ck(tools.sched_plugins_at(WS, reg::SafeModePolicy::Open, 1000L, cache).ids().length() == 0, "the disk's word now")
   remove_tree(d)
 }
 
-test "sched: a clean run in a decision acted on ends a run of traps; the sound example is never counted" {
+test "sched: only a plugin called counts: one never asked keeps no clean run over its traps; a clean run ends them" {
   let d = sched_installed("sched-clean")
   let box = SyncBox::new()
   let tools = PluginTools::new(d, box)
-  keep_traps(d, WS, [TrapRec::{ id: VN, wasm_sha256: crypto::sha256_hex(repo_file("pion/sched/packages/sched_plugin/testdata/sched_vn_affinity.wasm")), at_ms: 1000L, reason: "earlier", ok: false }])
-  ck(reg::local_of(must(load_local(d, WS), "local"), VN).traps.length() == 1, "one trap before")
+  let sha = crypto::sha256_hex(repo_file("pion/sched/packages/sched_plugin/testdata/sched_vn_affinity.wasm"))
+  keep_traps(d, WS, [TrapRec::{ id: VN, wasm_sha256: sha, at_ms: 1000L, reason: "earlier", ok: false }])
+  // (loaded for a placement that decided nothing: no word of it)
+  let idle = tools.sched_plugins_at(WS, reg::SafeModePolicy::Open, 1000L, CompiledSchedCache::new())
+  idle.keep_faults()
+  let _ = idle.done()
+  ck(box.claim_traps() is None, "never called: nothing kept")
   let sp = tools.sched_plugins_at(WS, reg::SafeModePolicy::Open, 1000L, CompiledSchedCache::new())
   sp.keep_faults()
-  let out = form::json_stringify(sp.decide(vn_input()))
-  ck(out.contains("\"pluginFaults\":[]"), "no fault: " + out)
+  ck(form::json_stringify(sp.decide(vn_input())).contains("\"pluginFaults\":[]"), "no fault")
+  let _ = sp.done()
   keep_box(d, box)
   ck(reg::local_of(must(load_local(d, WS), "local"), VN).traps.length() == 0, "the clean run ended it")
   remove_tree(d)
+}
+
+test "sched: a mixed plugin whose module imports what its tools may and a schedule hook may not is no trap, its tools running" {
+  let d = temp_data("sched-mixed")
+  let w = repo_file("pion/sched/packages/sched_plugin/testdata/imp_now.wasm")
+  let only = repo_file("pion/sched/packages/sched_plugin/testdata/imp_now.manifest.json").to_string()
+  let mixed = only.replace("\"protocol\": 2\n    }", "\"protocol\": 2\n    },\n    \"tools\": [{ \"name\": \"stamp\", \"description\": \"Stamps.\" }]")
+  ck(mixed != only, "a tool beside its schedule hooks")
+  ck(status_of(install_here(d, WS, reg::canonical_json(next_registry(d, mixed, w, 0, "")), blobs_of([w]), 0L, open_policy(), admitted(), BlobCache::new())) == 200, "installed")
+  let traps : Array[String] = []
+  let sp = sched_plugins_with(d, WS, reg::SafeModePolicy::Open, fn(id, _sha, why) { traps.push(id + ": " + why) })
+  ck(sp.ids().length() == 0 && traps.length() == 0, "its schedule hooks left out, no trap: " + traps.join("; "))
+  let tools = PluginTools::new(d, SyncBox::new())
+  ck(names(tools.list(WS, reg::SafeModePolicy::Open, fn(_n) { false })) == [tool_name("test.sched.imp-now", "stamp")], "its tool listed")
+  match load_local(d, WS) {
+    Ok(st) => ck(st.plugins.length() == 0, "nothing kept")
+    Err(e) => panic(e)
+  }
+  // (schedule-only, the same module is a module failing: a trap, as ever)
+  ck(reg::build_approval_request(WS, only, w) is Err(_), "a schedule-only plugin importing the clock is refused as it is asked")
+  remove_tree(d)
+}
+
+test "connect_runs: with experiments off nothing of the module is read, hashed or audited" {
+  set_station_alpha_for_test(Some(false))
+  let data = temp_data("connect-runs")
+  install_tools(data, echo_manifest_text(), echo_wasm(), fn(_k) { true })
+  let tally = DiskTally::new()
+  ck(!connect_runs_under(data, WS, ECHO_ID, locked(), tally=Some(tally)), "not run")
+  ck(tally.modules.load() == 0, "no module read: " + tally.modules.load().to_string())
+  set_station_alpha_for_test(Some(true))
+  let on = DiskTally::new()
+  ck(connect_runs_under(data, WS, ECHO_ID, locked(), tally=Some(on)) && on.modules.load() == 1, "on: read and checked once")
+  remove_tree(data)
+  set_station_alpha_for_test(None)
 }

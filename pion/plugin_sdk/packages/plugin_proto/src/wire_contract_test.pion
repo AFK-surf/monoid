@@ -47,32 +47,33 @@ fn wc_without(j : Json, key : String) -> Json {
 }
 
 test "wire contract: every operation's id, point and top-level request and answer keys" {
-  // (op, class, point, request keys, answer data keys)
+  // (op, class, point, request keys, keys a host may add, answer data keys)
   let frozen = [
-    (0x00FF, "async", "", "state,results,nowMs,config", ""),
-    (0x0101, "sched", "sched", "workload,tier,nowMs,request,count,targets,accounts,candidates", "keep"),
-    (0x0102, "sched", "sched", "workload,tier,nowMs,request,count,targets,accounts,candidates", "scores"),
-    (0x0201, "ui", "views.sidebar_applet", "state,hostApi,capabilities,nowMs", ""),
-    (0x0202, "ui", "views.sidebar_applet", "event,nowMs", ""),
-    (0x0203, "ui", "views.sidebar_applet", "reply,nowMs", ""),
-    (0x0301, "tool", "tools", "tool,args,nowMs,config,hostApi,capabilities", ""),
-    (0x0401, "connect", "connect", "nowMs,config,wsConns,hostApi,capabilities", ""),
-    (0x0402, "connect", "connect", "nowMs,config,wsConns", ""),
-    (0x0403, "connect", "connect", "message,nowMs,config,wsConns", ""),
-    (0x0404, "connect", "connect", "card,nowMs,config,wsConns", ""),
-    (0x0405, "connect", "connect", "conn,frame,nowMs,config,wsConns", ""),
-    (0x0406, "connect", "connect", "timer,nowMs,config,wsConns", ""),
-    (0x0501, "hook", "hooks", "event,body,nowMs,config,hostApi,capabilities", ""),
-    (0x0601, "cred", "provider.credentials", "key,host,workspace,plugin,nowMs,config,hostApi,capabilities", "value"),
+    (0x00FF, "async", "", "state,results,nowMs", "config", ""),
+    (0x0101, "sched", "sched", "workload,tier,nowMs,request,count,targets,accounts,candidates", "", "keep"),
+    (0x0102, "sched", "sched", "workload,tier,nowMs,request,count,targets,accounts,candidates", "", "scores"),
+    (0x0201, "ui", "views.sidebar_applet", "state,hostApi,capabilities,nowMs", "", ""),
+    (0x0202, "ui", "views.sidebar_applet", "event,nowMs", "", ""),
+    (0x0203, "ui", "views.sidebar_applet", "reply,nowMs", "", ""),
+    (0x0301, "tool", "tools", "tool,args,nowMs,config,hostApi,capabilities", "", ""),
+    (0x0401, "connect", "connect", "nowMs,config,wsConns,hostApi,capabilities", "", ""),
+    (0x0402, "connect", "connect", "nowMs,config,wsConns", "", ""),
+    (0x0403, "connect", "connect", "message,nowMs,config,wsConns", "", ""),
+    (0x0404, "connect", "connect", "card,nowMs,config,wsConns", "", ""),
+    (0x0405, "connect", "connect", "conn,frame,nowMs,config,wsConns", "", ""),
+    (0x0406, "connect", "connect", "timer,nowMs,config,wsConns", "", ""),
+    (0x0501, "hook", "hooks", "event,body,nowMs,config,hostApi,capabilities", "", ""),
+    (0x0601, "cred", "provider.credentials", "key,host,workspace,plugin,nowMs,config,hostApi,capabilities", "", "value"),
   ]
   let ws = op_wires()
   ck(ws.length() == frozen.length(), "every operation, none more: " + ws.length().to_string())
   for i, f in frozen {
-    let (op, cls, point, req, data) = f
+    let (op, cls, point, req, optional, data) = f
     let w = ws[i]
     ck(w.op == op && op_class_name(op_class(op)) == cls, "op " + op.to_string() + " is " + cls)
     ck(w.point == point, "op " + op.to_string() + " serves " + point + ", not " + w.point)
     ck(wc_join(w.request) == req, "op " + op.to_string() + " request: " + wc_join(w.request))
+    ck(wc_join(w.optional) == optional, "op " + op.to_string() + " may add: " + wc_join(w.optional))
     ck(wc_join(w.data) == data, "op " + op.to_string() + " answer: " + wc_join(w.data))
     ck(op_wire(op) is Some(_), "found by id")
   }
@@ -134,6 +135,10 @@ test "wire contract: the result envelope" {
   ck(parse_result(json_text(wc_without(pending, "effects"))) is Err(_), "a pending answer names its effects")
   let req = async_request_json("s", [AsyncResult::Ack(1L)], 5L)
   ck(wc_keys(req) == "state,results,nowMs", "the continuation's request: " + wc_keys(req))
+  match op_wire(OP_ASYNC_COMPLETE) {
+    Some(w) => ck(wc_join(w.request) == wc_keys(req), "the table says what async_request_json writes")
+    None => panic("no continuation")
+  }
 }
 
 test "wire contract: every effect's kind, the keys hosts write and those it cannot do without" {
@@ -213,6 +218,21 @@ test "wire contract: what a host tells a surface it runs under" {
   ck(said(OP_HOOK_EVENT, false) == "{\"hostApi\":\"v1.0\",\"capabilities\":[\"net.http\",\"kv\",\"workspace.read:chats.meta\"]}", "a hook is given no secret: " + said(OP_HOOK_EVENT, false))
   ck(said(OP_CONNECT_START, true) == "{\"hostApi\":\"v1alpha1\",\"capabilities\":[\"net.http\",\"secret.inject\",\"timer\",\"kv\",\"connect.message\",\"workspace.read:chats.meta\"]}", "a connect: " + said(OP_CONNECT_START, true))
   ck(said(OP_CONNECT_START, false) == "{\"capabilities\":[\"net.http\",\"secret.inject\",\"timer\",\"kv\",\"connect.message\",\"workspace.read:chats.meta\"]}", "no version both speak, none said")
+  // (a connect's sockets carry a secret too; a signal provider dials none; a schedule hook or a view reads no workspace)
+  let ws_only = match parse_manifest(
+    "{\"schema\":1,\"id\":\"acme.w\",\"version\":\"1.0.0\",\"name\":\"W\",\"abi\":\"monoid-plugin-v1\",\"wasm\":{\"file\":\"p.wasm\",\"sha256\":\"" +
+    rep0() +
+    "\"},\"contributes\":{\"connect\":{\"kind\":\"x\"}},\"capabilities\":{\"ws\":{\"outbound\":[\"wss://rt.example.com/socket\"]}," +
+    "\"secrets\":[{\"key\":\"k\",\"label\":\"K\",\"inject\":{\"hosts\":[\"rt.example.com\"]}}],\"workspaceRead\":[\"chats.meta\"]}}",
+  ) {
+    Ok(m) => m
+    Err(xs) => panic(xs[0].path + " " + xs[0].message)
+  }
+  ck(surface_capabilities(ws_only, OpClass::Connect) == ["net.ws", "secret.inject", "timer", "connect.message", "workspace.read:chats.meta"], "a WebSocket connect")
+  let signal = Manifest::{ ..ws_only, contributes: Contributes::{ ..ws_only.contributes, connect: None, provider: Some("signal") } }
+  ck(surface_capabilities(signal, OpClass::Connect) == ["timer", "workspace.read:chats.meta"], "a signal provider dials nothing")
+  ck(surface_capabilities(m, OpClass::Sched).length() == 0, "a schedule hook: nothing")
+  ck(surface_capabilities(m, OpClass::Ui) == ["ui.tree", "ui.patch_state"], "a view: what its host draws")
   // (a host speaking a newer minor tells the plugin the newest of its major)
   let newer = [SurfaceApiSupport::{ major: 1L, max_minor: 3L, stage: ApiStage::Ga, pre: 0L }]
   ck(json_text(handshake_fields(m, OP_TOOL_CALL, newer, false)[0].1) == "\"v1.3\"", "v1.3")

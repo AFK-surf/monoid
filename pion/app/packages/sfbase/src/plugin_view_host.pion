@@ -364,11 +364,10 @@ fn pv_check(v : PluginView, sha : String, text : String, granted : String, bytes
     Err(code) => return Err(PvRefused::Api(code))
     Ok(_) => ()
   }
-  let granted_keys = match proto::granted_keys(granted) {
-    Ok(k) => k
+  let m = match proto::effective_of_grants(asked, granted) {
+    Ok(m) => m
     Err(e) => return Err(PvRefused::Checks(e))
   }
-  let m = proto::effective_manifest(asked, granted_keys)
   let mut title = Option::None
   for c in m.contributes.views {
     if c.slot == "sidebar_applet" && c.id == v.view {

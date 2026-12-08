@@ -268,6 +268,8 @@ fn cmft_dispatch(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, 
     }
   }
   let tid = cmft_home_thread(db, key, title, author, now)?
+  // (a chat made here, its row and thread written: the plugins' `chat.created`)
+  if !existed { chat_made(owner, key, now) }
   let converged = sig_changed || !existed
   if converged {
     match db.first("SELECT runtime,model,effort,profile FROM sessions WHERE key=?1", [k]) { Ok(Some(r)) if cmft_matches_target(r, target) => (); _ => applied = false }

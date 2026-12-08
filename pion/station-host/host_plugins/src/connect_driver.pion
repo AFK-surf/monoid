@@ -685,14 +685,26 @@ pub fn connect_runs(w : World, data : String, ws : String, id : String) -> Bool 
   if !is_full_here(store, ws) {
     return false
   }
-  match load_plugin(data, ws, id, policy_of(store, ws, now_secs())) {
-    Ok((e, _)) =>
+  connect_runs_under(data, ws, id, policy_of(store, ws, now_secs()))
+}
+
+/// `connect_runs` under `policy`: whether the effective manifest's connect runs here (`connect_here`: granted, at a
+/// version this station speaks, experiments on for an alpha) is asked of the registry alone first, so one that does not
+/// has no module read, hashed or audited; then its module is checked (`load_entry`).
+pub fn connect_runs_under(data : String, ws : String, id : String, policy : reg::SafeModePolicy, tally~ : Option[DiskTally] = None) -> Bool {
+  let rk = match reckon(data, ws, policy, tally~) {
+    Ok(rk) => rk
+    Err(_) => return false
+  }
+  let runs = match rk.usable(id) {
+    Ok(e) =>
     match effective_of(e) {
       Some(m) => connect_here(m)
       None => false
     }
     Err(_) => false
   }
+  runs && load_entry(data, rk, id) is Ok(_)
 }
 
 // Woken as anything that decides which connects run here may have changed: a registry or a plugin's local state

@@ -3,8 +3,9 @@
 //   monoid-plugin verify [--json] <manifest.json> <plugin.wasm>
 //       Manifest validation, SHA-256 of the module against `wasm.sha256`, a structural and
 //       capability pre-audit of imports and exports (full code validation is `pion/wasm_vm`'s, at
-//       load), risk tier and permission summary. Each surface is judged alone, as a station or app runs
-//       it: one no host of this build runs (another API version, a point it does not know) is a warning
+//       load), risk tier and permission summary. Each surface is judged alone against every host of this
+//       build together (a station's and an app's points, experimental ones as allowed, as where experiments
+//       are on): one no host here runs (another API version, a point it does not know) is a warning
 //       (`apiIssues`), and only a package none of whose surfaces would run is refused. Exit 0 accepted,
 //       1 refused, 2 usage or I/O error. `--json` prints one object for agents and CI.
 //   monoid-plugin stamp <manifest.json> <plugin.wasm>
@@ -52,9 +53,10 @@ pub fn verify(manifest_text : String, wasm : Bytes) -> Verdict {
     Ok(m) => m
     Err(issues) => return manifest_refused(issues, wasm, sha)
   }
-  // Each surface is judged alone, as a host runs it: one no host of this build runs at the API version it says
-  // (experiments allowed; a schedule hook of an old protocol, which a registry still reads) or a point this build does
-  // not know is said, and the package is refused only where none of its surfaces would run anywhere.
+  // Each surface is judged alone, as a host runs it, against every host of this build with experiments allowed (a
+  // station runs `connect` and `provider.*` only with them on): one no host here runs at the API version it says (a
+  // schedule hook of an old protocol, which a registry still reads) or a point this build does not know is a warning,
+  // and the package is refused only where none of its surfaces would run anywhere.
   let (api, runs) = surface_issues(m)
   if runs == 0 {
     return manifest_refused(api, wasm, sha)
@@ -126,7 +128,7 @@ pub fn verify(manifest_text : String, wasm : Bytes) -> Verdict {
     lines.push("  issue " + i.path + " [" + i.code + "] " + i.message)
   }
   for i in api {
-    lines.push("  warning: does not run " + i.path + " [" + i.code + "] " + i.message)
+    lines.push("  warning: does not run on any host of this build " + i.path + " [" + i.code + "] " + i.message)
   }
   Verdict::{ ok: audit.ok, report, lines }
 }

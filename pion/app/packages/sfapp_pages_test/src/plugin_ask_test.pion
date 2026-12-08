@@ -231,6 +231,16 @@ test "plugin ask: the manifest worked out here, as an app would show it whole" {
   pa_ck(settings::plugin_inspected_of(pa_weather_read([("kind", settings::str("reapprove")), ("grantedCaps", granted), ("tier", settings::str("Tier3Privileged"))]), again) is Ok(_), "its grants and its manifest's tier")
   pa_ck(settings::plugin_inspected_of(pa_weather_read([("kind", settings::str("reapprove")), ("grantedCaps", granted), ("tier", settings::str("Tier2Networked"))]), again) is Err(_), "a tier said lower")
   pa_ck(settings::plugin_inspected_of(pa_weather_read([("kind", settings::str("reapprove")), ("grantedCaps", settings::str("[{\"key\":\"secret.raw\",\"params\":[\"k\",\"K\"]}]")), ("tier", settings::str("Tier3Privileged"))]), again) is Err(_), "grants the manifest does not ask for")
+  // (a manifest naming a point this app does not know: never signed again here, whatever a newer host granted of it)
+  let mixed = settings::str(pa_weather.replace("\"contributes\":{", "\"contributes\":{\"future_panel\":{\"x\":1},"))
+  let newer = settings::str("[{\"key\":\"net.http\",\"params\":[\"https://w.example.com/*\"]},{\"key\":\"panel\",\"params\":[\"x\"]}]")
+  pa_ck(settings::plugin_inspected_of(pa_weather_read([("kind", settings::str("reapprove")), ("manifest", mixed), ("grantedCaps", granted), ("tier", settings::str("Tier3Privileged"))]), again) is Err(_), "a point this app does not know: not signed again here")
+  pa_ck(settings::plugin_inspected_of(pa_weather_read([("kind", settings::str("reapprove")), ("manifest", mixed), ("grantedCaps", newer), ("tier", settings::str("Tier3Privileged"))]), again) is Err(_), "nor with a newer host's grants of it")
+  // (installed fresh here, what this app shows is what it grants: the point asks for nothing)
+  match settings::plugin_inspected_of(pa_weather_read([("manifest", mixed)]), pa_weather_card) {
+    Ok(i) => pa_ck(!i.granted.contains("panel") && i.grants.length() == 3, "the grants it shows alone: " + i.granted)
+    Err(e) => panic("plugin ask: " + e)
+  }
 }
 
 ///|
