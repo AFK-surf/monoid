@@ -3349,6 +3349,12 @@ export class Data {
     return this.of(station)?.slackSaid(station, session) ?? [];
   }
 
+  /// Window- and thread-filtered `slack_said` read backed by `slack_said_at` and per-session query caching.
+  slackSaidRange(station: string, session: string, opts?: Parameters<AccountDb["slackSaidRange"]>[2]): ReturnType<AccountDb["slackSaidRange"]> {
+    this.#readQuery({ topic: "$slack-said", station, session });
+    return this.of(station)?.slackSaidRange(station, session, opts) ?? [];
+  }
+
   /// The Slack people a station's agents heard from, by Slack id: their names, for mentions (`<@U…>`).
   slackNames(station: string): [string, string][] {
     const names = this.of(station)?.slackNames(station) ?? [];

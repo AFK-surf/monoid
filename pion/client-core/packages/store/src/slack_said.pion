@@ -13,6 +13,9 @@ pub let SLACK_HEARD : String = "out = 0 AND user IS NOT NULL AND who IS NOT NULL
 /// `ensureSlackSaid`'s table, as written.
 pub let SLACK_SAID_DDL : String = "CREATE TABLE IF NOT EXISTS slack_said (\n    station TEXT NOT NULL, session TEXT NOT NULL, i INTEGER NOT NULL, k INTEGER NOT NULL, out INTEGER NOT NULL, call TEXT,\n    user TEXT, who TEXT, at INTEGER NOT NULL, dest TEXT NOT NULL, text TEXT NOT NULL, failed INTEGER NOT NULL DEFAULT 0,\n    refused INTEGER NOT NULL DEFAULT 0, agent_identity TEXT, PRIMARY KEY (station, session, i, k)\n  )"
 
+/// Index for window- and thread-filtered `slack_said` reads (`slack_said_range`), identical to TS `schema.ts`.
+pub let SLACK_SAID_AT_DDL : String = "CREATE INDEX IF NOT EXISTS slack_said_at ON slack_said (station, session, at, dest)"
+
 /// `ensureSlackWho`'s table and the index finding a person's rows in `slack_said`, as written.
 pub let SLACK_WHO_DDL : String = "CREATE TABLE IF NOT EXISTS slack_who (\n    station TEXT NOT NULL, user TEXT NOT NULL, first INTEGER NOT NULL, who TEXT NOT NULL, at INTEGER NOT NULL,\n    PRIMARY KEY (station, user)\n  ) WITHOUT ROWID; CREATE INDEX IF NOT EXISTS slack_said_user ON slack_said (station, user)"
 
@@ -142,6 +145,12 @@ pub fn has_slack_who(db : sql::Sql) -> Bool {
   ss_has_table(db, "slack_who")
 }
 
+fn ss_ensure_at_index(db : sql::Sql) -> Unit {
+  if !ss_has_index(db, "slack_said_at") {
+    let _ = db.exec(SLACK_SAID_AT_DDL)
+  }
+}
+
 /// `ensureSlackSaid`: made where missing, its `refused` and `agent_identity` added where lacking; whether it was made
 /// (or pre-`refused` upgraded) now, to be filled from the transcripts held. Upgrading a table that only lacks
 /// `agent_identity` backfills existing outgoing rows in one atomic SQL statement by primary-key lookup on `transcript`
@@ -150,6 +159,7 @@ pub fn ensure_slack_said(db : sql::Sql) -> sql::SqlResult[Bool] {
   let had = has_slack_said(db)
   let (has_refused, has_identity) = if had { ss_slack_said_cols(db) } else { (false, false) }
   if had && has_refused && has_identity {
+    ss_ensure_at_index(db)
     return sql::SqlResult::Ok(false)
   }
   if had && has_refused && !has_identity {
@@ -164,7 +174,10 @@ pub fn ensure_slack_said(db : sql::Sql) -> sql::SqlResult[Bool] {
       )
     }) {
       sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(_) => sql::SqlResult::Ok(false)
+      sql::SqlResult::Ok(_) => {
+        ss_ensure_at_index(db)
+        sql::SqlResult::Ok(false)
+      }
     }
   }
   match db.exec(SLACK_SAID_DDL) {
@@ -185,6 +198,7 @@ pub fn ensure_slack_said(db : sql::Sql) -> sql::SqlResult[Bool] {
       sql::SqlResult::Ok(_) => ()
     }
   }
+  ss_ensure_at_index(db)
   sql::SqlResult::Ok(!had || added_refused)
 }
 
@@ -352,7 +366,7 @@ pub fn read_slack_said(b : sql::Burst, st : String, session : String, items : Ar
           Some(c) => ("call = ?", ss_str(c))
           None => ("i = ?", base_codec::json_int(n - 1))
         }
-        let rows = match b.all("SELECT i, dest, failed, refused FROM slack_said WHERE station = ? AND session = ? AND out = 1 AND " + where_, params=[ss_str(st), ss_str(session), p]) {
+        let rows = match b.all("SELECT i, dest, failed, refused FROM slack_said WHERE station = ? AND session = ? AND out = 1 AND " + where_ + " ORDER BY i, k", params=[ss_str(st), ss_str(session), p]) {
           sql::SqlResult::Ok(rows) => rows
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         }
@@ -588,10 +602,49 @@ pub fn fill_slack_who(db : sql::Sql) -> sql::SqlResult[Unit] {
   })
 }
 
-/// `slackSaid`: what a session said in Slack and heard from it, in the order of its transcript.
-pub fn slack_said_of(db : sql::Sql, st : String, session : String) -> Array[SlackSaid] {
+/// `slackSaidRange`: what a session said in Slack and heard from it within an optional `(own, min_at, max_at)` filter,
+/// in transcript `(i, k)` order. Uses `slack_said_at (station, session, at, dest)` so older history and `dest = own`
+/// rows never touch table pages, and sorts matching rows in memory to avoid SQLite `USE TEMP B-TREE FOR ORDER BY`.
+pub fn slack_said_range(
+  db : sql::Sql,
+  st : String,
+  session : String,
+  own : Option[String],
+  min_at : Option[Double],
+  max_at : Option[Double],
+) -> Array[SlackSaid] {
   let out : Array[SlackSaid] = []
-  let rows = match db.all("SELECT i, k, out, call, user, who, at, dest, text, failed, refused, agent_identity FROM slack_said WHERE station = ? AND session = ? ORDER BY i, k", params=[ss_str(st), ss_str(session)]) {
+  let mut query = "SELECT i, k, out, call, user, who, at, dest, text, failed, refused, agent_identity FROM slack_said WHERE station = ? AND session = ?"
+  let params : Array[base_codec::Json] = [ss_str(st), ss_str(session)]
+  let mut filtered = false
+  match min_at {
+    Some(lo) => {
+      query = query + " AND at >= ?"
+      params.push(ss_at(lo))
+      filtered = true
+    }
+    None => ()
+  }
+  match max_at {
+    Some(hi) => {
+      query = query + " AND at < ?"
+      params.push(ss_at(hi))
+      filtered = true
+    }
+    None => ()
+  }
+  match own {
+    Some(o) => {
+      query = query + " AND dest != ?"
+      params.push(ss_str(o))
+      filtered = true
+    }
+    None => ()
+  }
+  if !filtered {
+    query = query + " ORDER BY i, k"
+  }
+  let rows = match db.all(query, params=params) {
     sql::SqlResult::Ok(rows) => rows
     sql::SqlResult::Err(_) => return out
   }
@@ -619,7 +672,72 @@ pub fn slack_said_of(db : sql::Sql, st : String, session : String) -> Array[Slac
       agent_identity,
     })
   }
+  if filtered && out.length() > 1 {
+    ss_sort_by_ik(out)
+  }
   out
+}
+
+fn ss_less_ik(a : SlackSaid, b : SlackSaid) -> Bool {
+  a.i < b.i || (a.i == b.i && a.k < b.k)
+}
+
+fn ss_sort_by_ik(arr : Array[SlackSaid]) -> Unit {
+  let n = arr.length()
+  if n <= 16 {
+    for x in 1..<n {
+      let it = arr[x]
+      let mut j = x
+      while j > 0 && ss_less_ik(it, arr[j - 1]) {
+        arr[j] = arr[j - 1]
+        j -= 1
+      }
+      arr[j] = it
+    }
+    return
+  }
+  let buf = arr.copy()
+  let mut width = 1
+  while width < n {
+    let mut left = 0
+    while left < n {
+      let mid = if left + width < n { left + width } else { n }
+      let right = if left + width * 2 < n { left + width * 2 } else { n }
+      let mut i = left
+      let mut j = mid
+      let mut dst = left
+      while i < mid && j < right {
+        if ss_less_ik(arr[j], arr[i]) {
+          buf[dst] = arr[j]
+          j += 1
+        } else {
+          buf[dst] = arr[i]
+          i += 1
+        }
+        dst += 1
+      }
+      while i < mid {
+        buf[dst] = arr[i]
+        i += 1
+        dst += 1
+      }
+      while j < right {
+        buf[dst] = arr[j]
+        j += 1
+        dst += 1
+      }
+      for k in left..<right {
+        arr[k] = buf[k]
+      }
+      left += width * 2
+    }
+    width *= 2
+  }
+}
+
+/// `slackSaid`: what a session said in Slack and heard from it, in the order of its transcript.
+pub fn slack_said_of(db : sql::Sql, st : String, session : String) -> Array[SlackSaid] {
+  slack_said_range(db, st, session, None, None, None)
 }
 
 /// `slackNames`: the Slack people a station's agents were given messages from, by Slack id, their names as last heard,
