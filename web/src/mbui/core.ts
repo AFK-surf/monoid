@@ -15,7 +15,7 @@ import { installWebReports } from "./reports.ts";
 import { CoreWorker } from "./core-worker.ts";
 import { PushSubscriber } from "./push.ts";
 import { pageLife } from "./page-life.ts";
-import { bootGoesWithFirstFrame, bootMarkOut, fetchedAhead } from "./boot.ts";
+import { bootGoesWithFirstFrame, bootMarkOut, bootWaits, fetchedAhead } from "./boot.ts";
 import { ScreenPeripherals } from "./screen-peripherals.ts";
 import { type KeptIn, ReferralClaimer, taken } from "./referral.ts";
 import { handedOn } from "../login/handed.ts";
@@ -269,7 +269,8 @@ const appFetched = fetchedAhead(appScript);
 // (named by this build: a page of a newer build never runs an older app's script from the browser's cache)
 await load(`/mbui/host.js?b=${BUILT_AT}`);
 // mbui.html's mark while the app comes, taken away with the app's first frame (boot.ts)
-bootGoesWithFirstFrame(host() as never);
+let firstFrameDrawn = false;
+bootGoesWithFirstFrame(host() as never, () => { firstFrameDrawn = true; });
 // where a web service's page is shown (cloud/src/preview.ts, the host's site view)
 (host() as { siteFrame?: string } | undefined)!.siteFrame = `${PREVIEW_ORIGIN}/_stillfail/frame`;
 // what /share was given, for the app to take (share.ts), said before the app runs
@@ -281,8 +282,33 @@ await starting;
 await cores.handOver;
 referral.want();
 await appFetched;
-await bootMarkOut();
-await load(appScript);
+// Keep the boot mark visible and `bootWaits()` armed while `app.js` downloads and instantiates the Pion Wasm module,
+// fade the mark right before Wasm `main()` runs, and await full async boot so failures reject into `start.ts`'s
+// `bootFailed()` instead of hanging or registering the Service Worker `stillfailShowing` handler on a dead page.
+let markOut: Promise<void> | null = null;
+const fadeMark = () => (markOut ??= bootMarkOut());
+let appBoot: Promise<unknown> | null = null;
+const bootGlobal = globalThis as {
+  __mbappBoot?: (p: Promise<unknown>) => void;
+  __mbBeforeRun?: () => Promise<void>;
+};
+bootGlobal.__mbappBoot = (p) => { appBoot = p; };
+bootGlobal.__mbBeforeRun = async () => {
+  await fadeMark();
+  bootWaits();
+};
+try {
+  await load(appScript);
+  if (appBoot !== null) {
+    await appBoot;
+  } else {
+    await fadeMark();
+    bootWaits();
+  }
+} finally {
+  delete bootGlobal.__mbappBoot;
+  delete bootGlobal.__mbBeforeRun;
+}
 for (const name of ["jetbrains_mono.ttf", "math_glyphs.gz", "share_400.gz", "share_600.gz"])
   void fetchCarried(name).then(() => (host() as { requestFrame?(): void } | undefined)?.requestFrame?.());
 
@@ -331,10 +357,11 @@ void subscribePush();
 void navigator.permissions?.query({ name: "notifications" }).then((status) => {
   status.addEventListener("change", () => void subscribePush());
 }, () => undefined);
-// The service worker's asks of a notice (public/sw.js), answered once the app runs (a page that has not answered is
-// not taken for the app's): whether this page shows them itself (any answer: its app runs), and a notice tapped opened
-// here.
+// The service worker's asks of a notice (public/sw.js), answered once the app has presented its first frame (a page
+// that has not answered is not taken for the app's): whether this page shows them itself (any answer: its app runs),
+// and a notice tapped opened here.
 navigator.serviceWorker?.addEventListener("message", (event: MessageEvent) => {
+  if (!firstFrameDrawn) return;
   const data = event.data as { stillfailNavigate?: unknown; stillfailShowing?: unknown } | null;
   if (data?.stillfailShowing) {
     event.ports[0]?.postMessage({ showing: document.visibilityState === "visible" });

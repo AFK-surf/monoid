@@ -380,3 +380,29 @@ test "账号 on top again: its referrals asked again; a failure of the moment ke
   if !(asked() == 3) { panic("assert_eq failed: asked a third time") }
   if !(t.find("邀请好友") is Option::None) { panic("assertion failed: a cloud that has none takes it away") }
 }
+
+///|
+test "account.referral out-of-order stale response cannot roll back newer progress" {
+  let pending : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+  let t = setting_tester(.Me, 1280.0, platform=0, mode="settings-me-referral", over=fn(s) {
+    sfbase::Source::{ ..s, call: fn(name, params, done) {
+      if name == "account.referral" {
+        pending.push(done)
+      } else {
+        (s.call)(name, params, done)
+      }
+    } }
+  })
+  if !(pending.length() == 1) { panic("expected initial referral call") }
+  me_stint.set(1)
+  t.frame()
+  if !(pending.length() == 2) { panic("expected second referral call on stint bump") }
+  // Newer response arrives first with 2 / 3.
+  (pending[1])(referral_answer("free", Some(2.0), 2.0, false))
+  t.frame()
+  if !(t.find("2 / 3") is Some(_)) { panic("expected newer 2 / 3 shown") }
+  // Stale first response arrives late with 1 / 3: must be ignored.
+  (pending[0])(referral_answer("free", Some(1.0), 1.0, false))
+  t.frame()
+  if !(t.find("2 / 3") is Some(_)) { panic("stale out-of-order referral response rolled back 2 / 3") }
+}

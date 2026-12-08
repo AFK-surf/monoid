@@ -56,6 +56,7 @@ struct EventClient {
   logs : Array[EventJob]
   logins : Map[String,String]
   overview_patch : Bool
+  profile_patch : Bool
   compat : RuntimeCompat
 }
 
@@ -181,10 +182,11 @@ fn MemberEvents::open(self : MemberEvents, ask : host_mesh::MemberAsk, overview_
   }
   let compat = runtime_compat_from_headers(ask.headers)
   let overview_patch = query_param(ask.path, "overviewPatch") == Some("1")
+  let profile_patch = overview_patch && query_param(ask.path, "profilePatch") == Some("1")
   let client = EventClient::{
     ask, lang, noping: query_param(ask.path,"noping") == Some("1"), running, spare, live,
     host: query_param(ask.path, "host") == Some("1"), logs: self.job_follows(ask), logins: login_follows(ask),
-    overview_patch, compat,
+    overview_patch, profile_patch, compat,
   }
   let opening = StringBuilder::new()
   opening.write_string(first)
@@ -396,9 +398,9 @@ fn MemberEvents::tell_member_overviews(self : MemberEvents, of : (host_mesh::Vie
     let key = overview_key(c.ask.viewer,c.lang)
     match made[key] {
       Some(payload) => match self.told_overviews.get(key) {
-        Some(before) if before == payload => ()
+        Some(before) if overviews_comparable_equal(before, payload) => ()
         Some(before) if c.overview_patch => {
-          match compute_overview_patch(before, payload) {
+          match compute_overview_patch(before, payload, profile_patch=c.profile_patch) {
             Some(patch_json) => {
               let frame = project_sse_piece(c.compat, "event: overview-patch\ndata: " + patch_json + "\n\n")
               let _ = c.ask.more(frame, false)

@@ -43,7 +43,7 @@ test "jobLog: read once as shown, its lines numbered on as its stream tells, its
   let _ = rt.run_ready()
   scd_must(rdc_asked(st, "GET /jobs/j%201/log?lines=20") == 1, "once a run")
   // its stream asks for it while shown (`job=&lines=`)
-  scd_must(events_path(false, None, None, logs=core.job_logs_shown(station)) == "/events?running=1&views=1&rows=1&shared=1&overviewPatch=1&job=j%201&lines=20", "asked of the stream: " + events_path(false, None, None, logs=core.job_logs_shown(station)))
+  scd_must(events_path(false, None, None, logs=core.job_logs_shown(station)) == "/events?running=1&views=1&rows=1&shared=1&overviewPatch=1&profilePatch=1&job=j%201&lines=20", "asked of the stream: " + events_path(false, None, None, logs=core.job_logs_shown(station)))
   // its stream tells it grew: the lines it said before keep their numbers
   core.station_memory_told(station, "job-log", scd_json("{\"id\":\"j 1\",\"lines\":20,\"text\":\"b\\nc\\n\",\"outputAt\":9}"))
   let grown = scd_sub(core, 3, "jobLog", ",\"job\":\"j 1\",\"lines\":20")
