@@ -104,6 +104,17 @@ pub enum ProfileDone {
   LoginFinished(String,Int64,Result[LoginSettled,(String,String)])
 }
 
+fn run_move_profile_job(share : Option[host_upkeep::ShareHandle], id : String, to : String, ws : String) -> Result[String, (Int, String)] {
+  match share {
+    Some(sh) => {
+      let reply : Channel[Result[(String,String),String]] = Channel::new(1)
+      let res = if sh.send(host_upkeep::ShareMsg::MoveHost(id,to,ws,reply,"")) { reply.recv().unwrap_or(Err("station is stopping")) } else { Err("station is stopping") }
+      match res { Ok((there,_)) => Ok(there); Err(e) => Err((409, e)) }
+    }
+    None => Err((503, "station starting"))
+  }
+}
+
 fn ProfileJob::told(self : ProfileJob, done : ProfileDone) -> Unit {
   if self.box.send(Request::Profiled(done)) { wake() }
 }
@@ -214,14 +225,10 @@ fn ProfileJob::run(self : ProfileJob, w : World) -> Unit {
       if r.status != 200 { self.told(Refused(self.ask,r.status,field(match base_codec::json_parse(r.body) { Ok(j) => j; Err(_) => base_codec::json_null() },"error"))) } else { self.told(SkillShared(self.ask)) }
     }
     MoveProfile(id,to,ws) => {
-      let res = match self.share {
-        Some(sh) => {
-          let reply : Channel[Result[(String,String),String]] = Channel::new(1)
-          if sh.send(host_upkeep::ShareMsg::MoveHost(id,to,ws,reply,"")) { reply.recv().unwrap_or(Err("station is stopping")) } else { Err("station is stopping") }
-        }
-        None => Err("profiles are not shared on this station")
+      match run_move_profile_job(self.share, id, to, ws) {
+        Ok(there) => self.told(ProfileMoved(self.ask, there))
+        Err((status, words)) => self.told(Refused(self.ask, status, words))
       }
-      match res { Ok((there,_)) => self.told(ProfileMoved(self.ask,there)); Err(e) => self.told(Refused(self.ask,409,e)) }
     }
     PushLoginNotices(batches) => {
       match post_profile_login_notices(w,self.stop,self.data,batches) {

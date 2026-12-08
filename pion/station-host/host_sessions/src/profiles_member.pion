@@ -911,7 +911,7 @@ fn ProfileDoor::done(self : ProfileDoor, w : World, db : sql_db::Db, owner : Tur
     Probed(token,id,generation,info,kind,ticket) => self.probed(w,db,owner,self.asker(token),id,generation,info,kind,ticket)
     HostSaid(token,id,as_check,text,why,_) => self.handle_host_said(w, db, token, id, as_check, text, why)
     Shared(token,_) => { match self.asker(token) { Some(a) => self.answer_overview(a, Direct, overview_for(Some(a.viewer))); None => () }; true }
-    ProfileMoved(token,there) => { match self.asker(token) { Some(a) => self.answer_overview(a, WithTop("movedId", there), overview_for(Some(a.viewer))); None => () }; true }
+    ProfileMoved(token,there) => self.finish_profile_move(token, Ok(there), overview_for)
     SkillShared(token) => { answer_json(self.asker(token),base_codec::json_obj([])); false }
     KimiScanDone(results_json) => {
       self.kimi_scan_in_flight = false
