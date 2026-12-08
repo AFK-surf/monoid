@@ -162,11 +162,13 @@ fn SchedPlaceJob::run_with(self : SchedPlaceJob, request : base_codec::Json, plu
     book.unlock()
     r
   } else {
-    sched_place_answer(self.kept,world(input),request,self.now_ms,plugins~)
-  }
-  if r.status == 200 && mode == "shadow" {
-    let decision = prop(j(r.body),"decision")
-    self.shadow.record(self.ask.viewer.workspace,self.kept.mark(),"chat",self.now_ms,self.here,field(prop(decision,"selected"),"targetId"),sched_shadow_reason(decision))
+    let judged = world(input)
+    let r = sched_place_answer(self.kept,judged,request,self.now_ms,plugins~)
+    if r.status == 200 && mode == "shadow" {
+      let decision = prop(j(r.body),"decision")
+      self.shadow.record(self.ask.viewer.workspace,self.kept.mark(),"chat",self.now_ms,self.here,field(prop(decision,"selected"),"targetId"),sched_shadow_reason(decision),judged=Some((sched_live_world(judged,match plugins { Some(p) => p.soft; None => [] }),request)))
+    }
+    r
   }
   self.ask.answer(r.status,"application/json",r.body)
 }

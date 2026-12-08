@@ -69,9 +69,30 @@ pub fn projects_page_node(v : view::View, src : sfbase::Source, core : settings:
   let chain = sfbase::ProjectListChain::new(here.workspace)
   chain.bind(v, src)
   let snap = fn() { chain.read(src) }
+  // (the page's two lists, its name's two halves: 项目, then 标签, each read as it is shown: projects_tab)
+  let tab = projects_tab
+  let tags = sfbase::TagListChain::new(here.workspace)
+  tags.bind(v, src, shown=fn() { tab.get() == 1 })
+  let tag_snap = fn() { tags.read(src) }
   let row_keys = fn() {
+    let out : Array[String] = ["tabs"]
+    if tab.get() == 1 {
+      let t = tag_snap()
+      out.push("tsummary")
+      if t.items.is_empty() {
+        out.push("tempty")
+      } else {
+        for r in t.items {
+          out.push("t/" + r.tag)
+        }
+        if t.has_more {
+          out.push("tmore")
+        }
+      }
+      return out
+    }
     let s = snap()
-    let out : Array[String] = ["summary"]
+    out.push("summary")
     if s.items.is_empty() {
       out.push("empty")
     } else {
@@ -88,8 +109,96 @@ pub fn projects_page_node(v : view::View, src : sfbase::Source, core : settings:
     let s = snap()
     s.items.length() + (if s.has_more { 1 } else { 0 })
   }
+  let tag_total = fn() -> Int {
+    let t = tag_snap()
+    t.items.length() + (if t.has_more { 1 } else { 0 })
+  }
   sf::page_node(v, fn() { sf::t("web-pages.projects.title") }, on_back=on_back, frame=frame, said?=said, width?=width, row_keys, fn(b, key) {
-    if key == "summary" {
+    if key == "tabs" {
+      b.box(fn(slot) {
+        slot.padding(.Is((proj_pad_x, proj_s1, proj_pad_x, proj_s1)), loc="src/sfpages/projects_page.pion@stillfail") |> ignore
+        sf::segmented_node(slot, fn() { [sf::t("web-pages.projects.tab_projects"), sf::t("web-pages.projects.tab_tags")] }, fn() { tab.get() }, fn(i) { tab.set(i) }, loc="src/sfpages/projects_page.pion@stillfail")
+      }, loc="src/sfpages/projects_page.pion@stillfail")
+      |> ignore
+    } else if key == "tsummary" {
+      b.box(fn(box) {
+        box.padding(.Is((proj_pad_x, proj_s1, proj_pad_x, proj_s2_5)), loc="src/sfpages/projects_page.pion@stillfail").gap(.Is(proj_s1), loc="src/sfpages/projects_page.pion@stillfail") |> ignore
+        sf::words_node(box, fn() { sf::t("web-pages.projects.tab_tags") + " " + tag_snap().total.to_string() }, fn() { proj_summary_words }, loc="src/sfpages/projects_page.pion@stillfail") |> ignore
+        // (what renaming or deleting one reaches, said before it is done)
+        sf::words_node(box, fn() { sf::t("web-pages.projects.tag_scope_note") }, fn() { proj_note_words }, loc="src/sfpages/projects_page.pion@stillfail") |> ignore
+      }, loc="src/sfpages/projects_page.pion@stillfail")
+      |> ignore
+    } else if key == "tempty" {
+      b.box(fn(box) {
+        box.padding(.Is((proj_pad_x, proj_s3, proj_pad_x, proj_s3)), loc="src/sfpages/projects_page.pion@stillfail") |> ignore
+        sf::words_node(box, fn() {
+          let t = tag_snap()
+          match t.error {
+            Some(e) if e != "" => e
+            _ => if t.loading { sf::t("web-main.projects.loading") } else { sf::t("web-pages.projects.empty_tags") }
+          }
+        }, fn() {
+          match tag_snap().error {
+            Some(e) if e != "" => proj_warn_words
+            _ => proj_note_words
+          }
+        }, loc="src/sfpages/projects_page.pion@stillfail")
+        |> ignore
+      }, loc="src/sfpages/projects_page.pion@stillfail")
+      |> ignore
+    } else if key == "tmore" {
+      sf::card_piece_node(b, fn() { sf::card_piece_of(tag_total() - 1, tag_total()) }, wide_group=true, fn(c) {
+        sf::action_box_node(c, fn() { sf::t("web-pages.projects.load_more") }, fn(_) { tags.load_more(src) }, fn(r) {
+          r
+          .row(.Is(true), loc="src/sfpages/projects_page.pion@stillfail")
+          .lines_up(.Is(Some(.Middle)), loc="src/sfpages/projects_page.pion@stillfail")
+          .padding(.Is((proj_pad_x, proj_s2_5, proj_pad_x, proj_s2_5)), loc="src/sfpages/projects_page.pion@stillfail")
+          .min_height(.Is(Some(sf::theme().items.least)), loc="src/sfpages/projects_page.pion@stillfail")
+          |> ignore
+          sf::words_node(r, fn() { sf::t("web-pages.projects.load_more") }, fn() { proj_summary_words }, loc="src/sfpages/projects_page.pion@stillfail") |> ignore
+        }, loc="src/sfpages/projects_page.pion@stillfail")
+        |> ignore
+      }, loc="src/sfpages/projects_page.pion@stillfail")
+    } else if key.starts_with("t/") {
+      let tname = utf16::exact_view(key, start=2)
+      let count = fn() { collections::opt_map_or(collections::arr_iter(tag_snap().items).find_first(fn(r) { r.tag == tname }), 0, fn(r) { r.chat_count }) }
+      let piece = fn() -> sf::CardPiece {
+        let idx = collections::arr_search_by(tag_snap().items, fn(r) { r.tag == tname }).unwrap_or(0)
+        sf::card_piece_of(idx, tag_total())
+      }
+      sf::card_piece_node(b, piece, wide_group=true, fn(c) {
+        // (a member who may not change them: the rows to read alone, no menu)
+        sf::action_box_node(c, fn() { tname }, fn(at) {
+          if signals::untracked(fn() { !src.read_only && sfbase::workspace_projects_writable(src, here.workspace) }) {
+            tag_menu(src, here.workspace, tname, signals::untracked(count), at)
+          }
+        }, fn(row) {
+          row
+          .row(.Is(true), loc="src/sfpages/projects_page.pion@stillfail")
+          .lines_up(.Is(Some(.Middle)), loc="src/sfpages/projects_page.pion@stillfail")
+          .gap(.Is(proj_s2), loc="src/sfpages/projects_page.pion@stillfail")
+          .padding(.Is((proj_pad_x, proj_s2_5, proj_pad_x, proj_s2_5)), loc="src/sfpages/projects_page.pion@stillfail")
+          .min_height(.Is(Some(sf::theme().items.least)), loc="src/sfpages/projects_page.pion@stillfail")
+          |> ignore
+          sf::icon_node(row, "filter", 15.0, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/projects_page.pion@stillfail") |> ignore
+          sf::words_node(row, fn() { tname }, fn() { proj_row_name }, loc="src/sfpages/projects_page.pion@stillfail")
+          .grow(.Is(1.0), loc="src/sfpages/projects_page.pion@stillfail")
+          .basis(.Is(Some(0.0)), loc="src/sfpages/projects_page.pion@stillfail")
+          .shrink(.Is(1.0), loc="src/sfpages/projects_page.pion@stillfail")
+          .min_width(.Is(Some(0.0)), loc="src/sfpages/projects_page.pion@stillfail")
+          .cuts(.Is(true), loc="src/sfpages/projects_page.pion@stillfail")
+          .allow_ellipsis(.Is(true), loc="src/sfpages/projects_page.pion@stillfail")
+          |> ignore
+          sf::words_node(row, fn() { count().to_string() }, fn() { proj_row_count }, loc="src/sfpages/projects_page.pion@stillfail")
+          .shrink(.Is(0.0), loc="src/sfpages/projects_page.pion@stillfail")
+          |> ignore
+          row.show(fn() { !src.read_only && sfbase::workspace_projects_writable(src, here.workspace) && !tags_busy.get().contains(tname) }, along_row=true, fn(m) {
+            sf::icon_node(m, "more", 14.0, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/projects_page.pion@stillfail") |> ignore
+          }, loc="src/sfpages/projects_page.pion@stillfail")
+        }, loc="src/sfpages/projects_page.pion@stillfail")
+        |> ignore
+      }, loc="src/sfpages/projects_page.pion@stillfail")
+    } else if key == "summary" {
       b.box(fn(box) {
         box
         .row(.Is(true), loc="src/sfpages/projects_page.pion@stillfail")
@@ -211,6 +320,46 @@ pub fn projects_page_node(v : view::View, src : sfbase::Source, core : settings:
       }, loc="src/sfpages/projects_page.pion@stillfail")
     }
   })
+}
+
+///|
+/// A tag's row pressed (`at`): its menu, beside it: 重命名 (to another tag's name: the two made one) and 删除 (taken off
+/// the `count` chats it is on, asked first), each the core's (sfbase's tag_retag), what it did said after.
+fn tag_menu(src : sfbase::Source, ws : String, tag : String, count : Int, at : view::View) -> Unit {
+  // (one at a time a tag: pressed again while its change is under way, nothing; the list's filter by it follows it)
+  if tags_busy.untracked().contains(tag) {
+    return
+  }
+  let to_now : signals::Ref[Option[String]] = signals::ref_new(Option::None)
+  let begin = fn(to : Option[String]) {
+    to_now.v = to
+    tags_busy.set(collections::arr_concat(tags_busy.untracked(), [tag]))
+  }
+  let done = fn(r : Result[(Int, Int), String]) {
+    tags_busy.set(collections::arr_filter(tags_busy.untracked(), fn(t) { t != tag }))
+    match r {
+      Ok((n, _)) if n > 0 && signals::untracked(fn() { sfbase::tag_filter_of(ws) }) == Some(tag) => sfbase::set_tag_filter(ws, to_now.v)
+      _ => ()
+    }
+    match r {
+      Ok((n, 0)) => sfbase::toast_later(sf::t("web-pages.projects.tag_done", args=[("n", n.to_string())]))
+      Ok((n, failed)) => sfbase::toast_later(sf::t("web-pages.projects.tag_partly", args=[("n", n.to_string()), ("failed", failed.to_string())]))
+      Err(e) => sfbase::toast_later(e)
+    }
+  }
+  sf::menu([Some(sf::menu_item_of(sf::t("web-pages.projects.rename"), icon="edit", fn() {
+    sf::ask(sf::t("web-pages.projects.tag_rename_title"), sf::t("web-pages.projects.save"), fn(to) {
+      if to.trim() != tag {
+        begin(Some(to.trim()))
+        sfbase::tag_retag(src, ws, tag, Some(to.trim()), on_done=done)
+      }
+    }, value=tag, placeholder=sf::t("web-main.projects.tags_placeholder"), hint=sf::t("web-pages.projects.tag_rename_hint"))
+  })), Some(sf::menu_item_of(sf::t("web-pages.projects.tag_delete"), icon="trash", danger=true, fn() {
+    sf::confirm(sf::t("web-pages.projects.tag_delete"), sf::t("web-pages.projects.tag_delete_body", args=[("n", count.to_string()), ("name", tag)]), sf::t("web-pages.projects.tag_delete"), fn() {
+      begin(Option::None)
+      sfbase::tag_retag(src, ws, tag, Option::None, on_done=done)
+    }, danger=true)
+  }))], from=.Node(at))
 }
 
 ///|

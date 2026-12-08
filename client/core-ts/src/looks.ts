@@ -113,9 +113,24 @@ export function waitNote(waiting: string[] | null, failing: { station: string; n
   };
 }
 
+/// A chat's link while it is down or coming back, in words; null while it is up. What is not the station being out of
+/// reach is said as what it is, never as 无法连接: its update under way (`cause: "updating"`, busy: it comes back by
+/// itself), one side too old for the other (`old`, a 426: which to update), the workspace's safe mode not letting this
+/// device in (`cause: "lock"`, with the station's own words of it).
 export function linkShown(link: J, name: string): J {
   const said = (key: string, named: string) => (name === "" ? t(key) : t(named, { name }));
   const state = get(link, "state");
+  const cause = get(link, "cause");
+  const old = get(link, "old");
+  // (a side too old before an update under way: the update is the station's own and ends by itself, the 426 is what
+  // the person has to act on, and it stands whether or not the station is also updating)
+  if (state === "error" && old === "app") return { tone: "trouble", text: said("core-logic.looks.link.oldApp", "core-logic.looks.link.oldApp.named"), detail: null };
+  if (state === "error" && old === "station") return { tone: "trouble", text: said("core-logic.looks.link.oldStation", "core-logic.looks.link.oldStation.named"), detail: null };
+  if (state !== "online" && cause === "updating") return { tone: "busy", text: said("core-logic.looks.link.updating", "core-logic.looks.link.updating.named") };
+  if ((state === "offline" || state === "error") && cause === "lock") {
+    const m = strOf(link, "message");
+    return { tone: "trouble", text: said("core-logic.looks.link.lock", "core-logic.looks.link.lock.named"), detail: m !== "" ? m : null };
+  }
   if (state === "offline" || state === "error") {
     const m = strOf(link, "message");
     let why: string | null = null;

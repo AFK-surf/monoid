@@ -811,7 +811,7 @@ if (-not $Token -and $station -and $sameTask -and $said.handoff -eq 1) {
 }
 
 # By <app> in their command lines: the release's, and one moved aside (app.old-…) on a handover or rollback.
-$ours = { Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -and $_.CommandLine.Contains($app) -and $_.Name -in 'node.exe', 'stillfail-station.exe', 'stillfail-station-w.exe', 'stillfail-reader.exe', 'stillfail-pion.exe', 'stillfail-station-pion.exe' } }
+$ours = { Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -and $_.CommandLine.Contains($app) -and $_.Name -in 'node.exe', 'stillfail-station.exe', 'stillfail-station-w.exe', 'stillfail-reader.exe', 'stillfail-pion.exe', 'stillfail-station-pion.exe', 'stillfail-cli.exe' } }
 $prevStarted = if ($said) { $said.startedAt } else { $null }
 $hadPrevTask = $haveTask
 $registeredNewTask = $false

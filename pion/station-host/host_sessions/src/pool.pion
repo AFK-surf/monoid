@@ -112,6 +112,7 @@ enum Job {
   PeerConnectForward(PeerConnectForward)
   PeerConnectRoute(PeerConnectRouteJob)
   PeerConnectBots(PeerConnectBotsBroadcast)
+  RigDelegate(RigDelegateJob)
   RemoteMetaLookup(RemoteMetaLookupJob)
   Tool(StationTool)
   Grant(GrantJob)
@@ -173,6 +174,7 @@ enum Job {
   MemberSearch(MemberSearchJob)
   MemberSaidRead(MemberSaidReadJob)
   PeerOutflowRead(PeerOutflowReadJob)
+  SharedOf(SharedOfJob)
   CommaRouterTitle(CommaRouterTitleJob)
   CommaCapabilities(CommaCapabilitiesJob)
   MemberPace(MemberPaceJob)
@@ -189,16 +191,20 @@ enum Job {
   Tier(TierJob)
   JobUpkeepAsked(JobUpkeepJob)
   RemoteJobsEnds(RemoteJobsEndsJob)
+  LocalUploadCopy(LocalUploadCopyJob)
   RemoteBackTidy(RemoteBackTidyJob)
   CcSend(CcSendJob)
   FeishuQuotedFetch(FeishuQuotedFetchJob)
   LocalFeishuWorking(LocalFeishuWorkingJob)
+  LocalSlackLive(LocalSlackLiveJob)
   // A chat the scheduling policy let no account of this station run, said in its thread (connect_account_sched.pion).
   ConnectRefused(ConnectRefusedJob)
+  EmptyWorkspace(EmptyWorkspaceJob)
   JobLogRead(String,Int,String,host_http::Pending)
   AdminJobStat(AdminJobStatJob)
   AdminListChatsStat(AdminListChatsStatJob)
   ClearEndedUnlink(ClearEndedUnlinkJob)
+  PrepareCardPosts(CardPostsPrepJob)
 }
 
 // A member's drive request (members.pion `drive_route`), answered with the headers the drive gives.
@@ -359,10 +365,24 @@ struct ConnectFetchJob {
   done : host_http::Pending
 }
 
+struct EmptyWorkspaceJob {
+  stop : host_runtime::CancelToken
+  data : String
+  key : String
+  room : String
+  raw_room : String
+  box : host_runtime::Mailbox[Request]
+  rooms : RoomUses
+  inflight : AtomicInt
+  finished : AtomicInt
+}
+
 struct WaitPool {
   queue : Channel[Job]
   held : AtomicInt
   stopped : AtomicInt
+  empty_inflight : AtomicInt
+  empty_finished : AtomicInt
   stop_tok : host_runtime::CancelToken
   threads : Int
   most : Int
@@ -372,7 +392,26 @@ struct WaitPool {
 }
 
 // `threads` taking at most `most` calls at once (those past `threads` wait for one of them).
-fn WaitPool::new(threads : Int, most : Int) -> WaitPool { WaitPool::{queue:Channel::new(most),held:AtomicInt::new(0),stopped:AtomicInt::new(0),stop_tok:host_runtime::CancelToken::new(),threads:threads,most:most,upload_parts:UploadPartsBook::new(),poster_flight:PosterFlight::new(),put_fwd:PeerPutForwardPool::new()} }
+fn WaitPool::new(threads : Int, most : Int) -> WaitPool { WaitPool::{queue:Channel::new(most),held:AtomicInt::new(0),stopped:AtomicInt::new(0),empty_inflight:AtomicInt::new(0),empty_finished:AtomicInt::new(0),stop_tok:host_runtime::CancelToken::new(),threads:threads,most:most,upload_parts:UploadPartsBook::new(),poster_flight:PosterFlight::new(),put_fwd:PeerPutForwardPool::new()} }
+
+fn WaitPool::take_empty_finished(self : WaitPool) -> Bool {
+  if self.empty_finished.load() == 0 { return false }
+  self.empty_finished.store(0)
+  true
+}
+
+fn WaitPool::try_submit_empty_workspace(self : WaitPool, stop : host_runtime::CancelToken, data : String, key : String, room : String, raw_room : String, box : host_runtime::Mailbox[Request], rooms : RoomUses) -> Bool {
+  if self.empty_inflight.fetch_add(1) != 0 {
+    let _ = self.empty_inflight.fetch_add(-1)
+    return false
+  }
+  let job = EmptyWorkspaceJob::{ stop: stop, data: data, key: key, room: room, raw_room: raw_room, box: box, rooms: rooms, inflight: self.empty_inflight, finished: self.empty_finished }
+  if !self.submit(Job::EmptyWorkspace(job)) {
+    let _ = self.empty_inflight.fetch_add(-1)
+    return false
+  }
+  true
+}
 
 fn WaitPool::start(self : WaitPool, w : World, s : Scope, grants : Option[VaultRuns], devices : Option[host_devices::DevicesService] = None, with_put_fwd : Bool = false) -> Unit {
   if with_put_fwd { self.put_fwd.start(s) }
@@ -401,6 +440,7 @@ fn WaitPool::start(self : WaitPool, w : World, s : Scope, grants : Option[VaultR
           Some(PeerConnectForward(job)) => job.run(w)
           Some(PeerConnectRoute(job)) => job.run(w, sched_cache)
           Some(PeerConnectBots(job)) => job.run(w)
+          Some(RigDelegate(job)) => run_rig_delegate_job(job)
           Some(RemoteMetaLookup(job)) => run_remote_meta_lookup_job(job)
           Some(Tool(call)) => answer(call.id,call.run(w),call.done)
           Some(Grant(job)) => match grants { Some(g) => g.run(w,job); None => job.refuse("vault unavailable") }
@@ -453,6 +493,7 @@ fn WaitPool::start(self : WaitPool, w : World, s : Scope, grants : Option[VaultR
           Some(MemberSearch(job)) => job.run(w)
           Some(MemberSaidRead(job)) => job.run(w)
           Some(PeerOutflowRead(job)) => job.run(w)
+          Some(SharedOf(job)) => job.run(w)
           Some(CommaRouterTitle(job)) => job.run()
           Some(CommaCapabilities(job)) => job.run(w)
           Some(MemberPace(job)) => job.run(w)
@@ -475,11 +516,22 @@ fn WaitPool::start(self : WaitPool, w : World, s : Scope, grants : Option[VaultR
           Some(Tier(job)) => job.run(w)
           Some(JobUpkeepAsked(job)) => job.run()
           Some(RemoteJobsEnds(job)) => job.run()
+          Some(LocalUploadCopy(job)) => job.run()
           Some(RemoteBackTidy(job)) => job.run()
           Some(CcSend(job)) => job.run(w)
           Some(FeishuQuotedFetch(job)) => job.run(w)
           Some(LocalFeishuWorking(job)) => job.run(w)
+          Some(LocalSlackLive(job)) => job.run(w)
           Some(ConnectRefused(job)) => job.run(w)
+          Some(EmptyWorkspace(j)) => {
+            match host_upkeep::empty_workspace(w, j.stop, j.data, j.room, raw_room=j.raw_room) {
+              Ok(_) => ()
+              Err(e) => io_eprintln(w, "expire_archived_workspaces: " + e)
+            }
+            let _ = j.inflight.fetch_add(-1)
+            j.finished.store(1)
+            release_room(j.box, j.rooms, j.key)
+          }
           Some(JobLogRead(log_path, lines, rid, done)) => {
             let res = read_job_log_tail_ro(log_path, lines)
             if rid != "" {
@@ -495,6 +547,7 @@ fn WaitPool::start(self : WaitPool, w : World, s : Scope, grants : Option[VaultR
           Some(AdminJobStat(job)) => job.run(w)
           Some(AdminListChatsStat(job)) => job.run()
           Some(ClearEndedUnlink(job)) => job.run()
+          Some(PrepareCardPosts(job)) => job.run()
         }
         let _ = held.fetch_add(-1)
       }
@@ -527,6 +580,7 @@ fn refuse_wait_job(job : Job) -> Unit {
     PeerRead(j) => j.ask.answer(Err("station stopping"))
     PeerConnectCall(j) => { j.ask.discard_spool(); j.ask.answer(Err("station stopping")) }
     PeerConnectForward(_) | PeerConnectBots(_) => ()
+    RigDelegate(j) => j.req.answer(Err("station stopping"))
     RemoteMetaLookup(j) => remote_meta_finish_inflight(j.data, j.connect, j.op, j.arg, j.gen, true, Some(j.box))
     PeerConnectRoute(j) => { let _ = thread_route_finish(j.route_key) }
     Tool(c) => answer(c.id, Err("station stopping"), c.done)
@@ -583,6 +637,7 @@ fn refuse_wait_job(job : Job) -> Unit {
     MemberSearch(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
     MemberSaidRead(j) => j.ask.answer(503, "application/json", "{\"error\":\"station stopping\"}")
     PeerOutflowRead(j) => j.req.answer(Err("station stopping"))
+    SharedOf(j) => j.refuse()
     CommaRouterTitle(j) => { let _ = j.reply_ch.send(Err("station stopping")) }
     CommaCapabilities(j) => { let _ = j.reply_ch.send(Err("station stopping")) }
     MemberPace(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
@@ -607,11 +662,18 @@ fn refuse_wait_job(job : Job) -> Unit {
     Tier(j) => { let _ = j.box.send(Request::TierDecided(TierDecided::{ key: j.key, kind: j.kind, tier: "medium", decided: false, why: "station stopping", targets: j.targets, hidden: false, held: j.held, thread: j.thread, due_mono_ms: j.due_mono_ms })) }
     JobUpkeepAsked(j) => j.refuse()
     RemoteJobsEnds(j) => j.refuse()
+    LocalUploadCopy(j) => j.refuse()
     RemoteBackTidy(j) => j.refuse()
     CcSend(_) => ()
     FeishuQuotedFetch(_) => ()
     LocalFeishuWorking(_) => ()
+    LocalSlackLive(j) => j.refuse()
     ConnectRefused(_) => ()
+    EmptyWorkspace(j) => {
+      let _ = j.inflight.fetch_add(-1)
+      j.finished.store(1)
+      release_room(j.box, j.rooms, j.key)
+    }
     JobLogRead(_, _, rid, done) => {
       if rid != "" {
         answer(rid, Err("station stopping"), done)
@@ -622,6 +684,15 @@ fn refuse_wait_job(job : Job) -> Unit {
     AdminJobStat(j) => { let _ = j.done.send(reply(503, "{\"error\":\"station is stopping\"}")) }
     AdminListChatsStat(j) => { let _ = j.done.send(reply(503, "{\"error\":\"station is stopping\"}")) }
     ClearEndedUnlink(j) => j.refuse()
+    PrepareCardPosts(j) => {
+      if j.box.send(Request::CardPostsPrepared(j.req_id, Err("station stopping"))) {
+        wake()
+      } else {
+        let m = CARD_POSTS_WAITERS.lock()
+        let _ = m.remove(j.req_id)
+        CARD_POSTS_WAITERS.unlock()
+      }
+    }
   }
 }
 

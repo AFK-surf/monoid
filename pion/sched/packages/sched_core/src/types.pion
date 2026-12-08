@@ -34,6 +34,14 @@ pub fn jnum(v : form::Json, key : String, dflt : Double) -> Double {
   }
 }
 
+///| Whether `key` holds a finite number.
+pub fn jhas_num(v : form::Json, key : String) -> Bool {
+  match jget(v, key) {
+    Some(form::Json::Num(n)) => is_finite(n)
+    _ => false
+  }
+}
+
 pub fn jbool(v : form::Json, key : String, dflt : Bool) -> Bool {
   match jget(v, key) {
     Some(form::Json::Bool(b)) => b
@@ -376,6 +384,18 @@ pub struct Target {
   reserved_cpu_slots : Double
   queued_tasks : Double
   screen_held_by : String
+  ///| `usage.cpu` (how busy its CPUs are, 0–1) and whether it was said: an unsaid share is neither busy nor idle.
+  has_cpu : Bool
+  cpu : Double
+  ///| `usage.load1m` (the 1-minute load average) and whether it was said.
+  has_load1m : Bool
+  load1m : Double
+  ///| Its `cpus` where it says a positive count, else 0 (unlike `cores`, never made up as 1): what today's
+  ///| `shared/station-busy.ts` divides the 1-minute load by, and only where the station says both.
+  raw_cpus : Double
+  ///| `usage.freeMemRatio` (memory available of its total, 0–1) and whether it was said; -1 when not.
+  has_free_mem_ratio : Bool
+  free_mem_ratio : Double
 }
 
 pub fn target_of(v : form::Json) -> Target {
@@ -423,6 +443,13 @@ pub fn target_of(v : form::Json) -> Target {
     reserved_cpu_slots: jnum(usage, "reservedCpuSlots", 0.0),
     queued_tasks: jnum(usage, "queuedTasks", 0.0),
     screen_held_by: held,
+    has_cpu: jhas_num(usage, "cpu"),
+    cpu: jnum(usage, "cpu", 0.0),
+    has_load1m: jhas_num(usage, "load1m"),
+    load1m: jnum(usage, "load1m", 0.0),
+    raw_cpus: if cpus > 0.0 { cpus } else { 0.0 },
+    has_free_mem_ratio: jhas_num(usage, "freeMemRatio"),
+    free_mem_ratio: jnum(usage, "freeMemRatio", -1.0),
   }
 }
 
@@ -648,6 +675,10 @@ pub struct Request {
   cpus : Double
   cache_repo : String
   sticky_station : String
+  ///| `prefer.avoidStation`: the station a placement just went to, which loses a tie (`avoid_recent_station`).
+  avoid_station : String
+  ///| `prefer.stationOrder`: the order the caller would take stations in last of all (`station_order`).
+  station_order : Array[String]
 }
 
 pub fn request_of(v : form::Json) -> Request {
@@ -681,6 +712,11 @@ pub fn request_of(v : form::Json) -> Request {
     cpus: if cpus > 0.0 { cpus } else { 1.0 },
     cache_repo: jstr(prefer, "cacheRepo", ""),
     sticky_station: jstr(prefer, "stickyStation", ""),
+    avoid_station: jstr(prefer, "avoidStation", ""),
+    station_order: match jget(prefer, "stationOrder") {
+      Some(form::Json::Arr(_)) => jstrs(prefer, "stationOrder")
+      _ => []
+    },
   }
 }
 
@@ -734,6 +770,13 @@ pub struct Rule {
   ///| Rank accounts paid for already before metered ones, and metered ones by `priority` (smaller first, unset
   ///| last), before any score: today's `pickProfile` order, which no weight may trade away.
   strict_metered_priority : Bool
+  ///| Rank candidates by each scorer's own unrounded key in the rule's order (`Candidate.rank_keys`), one after
+  ///| another, never by the weighted sum: today's comparators (`shared/station-busy.ts` `lessBusy` and what callers
+  ///| break its ties by), which no rounding or weight may trade away. `score` and `breakdown` stay as they are shown.
+  strict_scorer_order : Bool
+  ///| A chat placement chooses its station alone, no account bound (`account` null): today's way of placing a chat,
+  ///| whose account the station it begins on picks for itself (`pickProfile`).
+  station_only : Bool
 }
 
 ///| `stickyMinMs` and the circuit's thresholds are carried for the host's account state machine, which keeps each
@@ -825,6 +868,8 @@ pub fn rule_of(v : form::Json) -> Rule {
     scorers: scorers_of(jfield(v, "scorers")),
     spillover_on: jstrs(v, "spilloverOn"),
     strict_metered_priority: jbool(v, "strictMeteredPriority", false),
+    strict_scorer_order: jbool(v, "strictScorerOrder", false),
+    station_only: jbool(v, "stationOnly", false),
   }
 }
 

@@ -252,6 +252,9 @@ fn board_held_of(raw : base_codec::Json) -> BoardHeld {
 
 /// `#write`: kept whole, the `boardDrafts` topic told; one that could not be written down an error, the topic not told.
 fn ClientCore::board_write(self : ClientCore, ws : String, h : BoardHeld) -> Result[Unit, String] {
+  if self.db.is_non_durable() || self.db.is_read_only() {
+    return Err("local account database is not writable")
+  }
   let ds : Array[(String, base_codec::Json)] = []
   for d in h.drafts {
     ds.push((d.id, board_draft_json(d)))
@@ -658,8 +661,29 @@ fn ClientCore::call_board_drafts(self : ClientCore, id : Int64, params : base_co
     Some(base_codec::Json::Arr(xs)) => xs
     _ => return invalid("drafts")
   }
+  let merge = match base_codec::json_get(params, "merge") {
+    Some(base_codec::Json::Bool(b)) => b
+    None => false
+    _ => return invalid("merge")
+  }
+  let remove_ids : Array[String] = []
+  match base_codec::json_get(params, "remove") {
+    Some(base_codec::Json::Arr(xs)) => {
+      for x in xs {
+        match x {
+          base_codec::Json::Str(s) if s.length() > 0 => remove_ids.push(s)
+          _ => return invalid("remove")
+        }
+      }
+    }
+    None => ()
+    _ => return invalid("remove")
+  }
   let stored = fn(why : String) -> Option[protocol::CoreEvent] {
     Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: why }))
+  }
+  if self.db.is_non_durable() || self.db.is_read_only() {
+    return stored("local account database is not writable")
   }
   match self.board_take_kept(ws) {
     Ok(_) => ()
@@ -740,6 +764,9 @@ fn ClientCore::call_board_drafts(self : ClientCore, id : Int64, params : base_co
   }
   for was in h.drafts {
     if was.gone || was.owner != sub || named.contains(was.id) {
+      continue
+    }
+    if merge && !remove_ids.contains(was.id) {
       continue
     }
     made.push(views::BoardDraftRecord::tombstone(was.id, sub, was.rev + 1, now))

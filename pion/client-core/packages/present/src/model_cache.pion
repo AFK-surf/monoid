@@ -10,8 +10,9 @@ let MC_HOUR_MS : Double = 3600000.0
 /// `CACHE_ROWS_MOST`, `CACHE_TRENDS_MOST`.
 pub let MC_ROWS_MOST : Int = 12
 pub let MC_TRENDS_MOST : Int = 8
-/// `TREND_LEVELS`, a character a level.
+/// `TREND_LEVELS`, base-64 alphabet (two chars per slot encode 0..1000 tenths of a percent).
 let MC_TREND_LEVELS : Array[String] = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M", "N", "O", "P", "Q", "R", "S", "T", "U", "V", "W", "X", "Y", "Z", "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n", "o", "p", "q", "r", "s", "t", "u", "v", "w", "x", "y", "z", "-", "_"]
+let MC_B36 : Array[String] = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n", "o", "p", "q", "r", "s", "t", "u", "v", "w", "x", "y", "z"]
 /// `FIELDS`: what a bucket adds up, in its order.
 let MC_FIELDS : Array[String] = ["totalIn", "cacheRead", "cont", "drop", "dropHot", "dropTtl", "dropSwitch", "expTok", "lostTok"]
 
@@ -121,26 +122,66 @@ fn mc_hit(s : McSum) -> Double {
   if s.n[0] > 0.0 { mc_pm(s.n[1], s.n[0]) } else { -1.0 }
 }
 
-/// `spanOf`: one span's numbers and trend, none where nothing was taken in and nothing continued.
-fn mc_span(by : Option[Map[Int64, McSum]], last : Double, width : Double, trend : Option[(Int, Double, Double)]) -> Option[(Array[Double], String)] {
+fn mc_b36(v : Double) -> String {
+  let mut n = v.to_int64()
+  if n <= 0L {
+    return "0"
+  }
+  let rev : Array[String] = []
+  while n > 0L {
+    rev.push(MC_B36[(n % 36L).to_int()])
+    n = n / 36L
+  }
+  let mut out = ""
+  let mut i = rev.length() - 1
+  while i >= 0 {
+    out = out + rev[i]
+    i = i - 1
+  }
+  out
+}
+
+/// `spanOf`: one span's numbers, trend and drops, none where nothing was taken in and nothing continued.
+fn mc_span(by : Option[Map[Int64, McSum]], last : Double, width : Double, trend : Option[(Int, Double, Double)]) -> Option[(Array[Double], String, String)] {
   let s = mc_within(by, last - width + 1.0, last)
   if s.n[0] <= 0.0 && s.n[2] <= 0.0 {
     return None
   }
   let mut points = ""
+  let mut drops = ""
   match trend {
     Some((ends, step, w)) => {
+      let drop_parts : Array[String] = []
+      let mut any_drop = false
       let mut i = ends - 1
       while i >= 0 {
         let end = last - i.to_double() * step
-        let hit = mc_hit(mc_within(by, end - w + 1.0, end))
+        let slot = mc_within(by, end - w + 1.0, end)
+        let hit = mc_hit(slot)
         if hit < 0.0 {
-          points = points + "."
+          points = points + ".."
         } else {
-          let level = ov_math_round((if hit < 1000.0 { hit } else { 1000.0 }) / 1000.0 * 63.0).to_int()
-          points = points + MC_TREND_LEVELS[level]
+          let clamped = (if hit < 0.0 { 0.0 } else if hit > 1000.0 { 1000.0 } else { hit }).to_int()
+          points = points + MC_TREND_LEVELS[clamped / 64] + MC_TREND_LEVELS[clamped % 64]
+        }
+        let hot = slot.n[4]
+        let ttl = slot.n[5]
+        let sw = slot.n[6]
+        if hot > 0.0 || ttl > 0.0 || sw > 0.0 {
+          any_drop = true
+          drop_parts.push(mc_b36(hot) + "," + mc_b36(ttl) + "," + mc_b36(sw))
+        } else {
+          drop_parts.push("")
         }
         i = i - 1
+      }
+      if any_drop {
+        for j in 0..<drop_parts.length() {
+          if j > 0 {
+            drops = drops + ";"
+          }
+          drops = drops + drop_parts[j]
+        }
       }
     }
     None => ()
@@ -153,7 +194,7 @@ fn mc_span(by : Option[Map[Int64, McSum]], last : Double, width : Double, trend 
     k(s.n[0]), k(s.n[8]), s.n[2], s.n[4], s.n[5], s.n[6],
     if s.priced { ov_math_round(s.penalty * 100.0) / 100.0 } else { -1.0 },
   ]
-  Some((n, points))
+  Some((n, points, drops))
 }
 
 /// (by what each took in over the span, most first, then over the week, then by key)
@@ -213,14 +254,14 @@ pub fn model_caches(stations : Array[String], pace : (String) -> base_codec::Jso
     }
     let trend = rows.length() < MC_TRENDS_MOST
     let made = if span == "h6" {
-      mc_span(quarters.by.get(r.0), q, 24.0, if trend { Some((24, 1.0, 4.0)) } else { None })
+      mc_span(quarters.by.get(r.0), q, 24.0, if trend { Some((24, 1.0, 1.0)) } else { None })
     } else if span == "h24" {
-      mc_span(hours.by.get(r.0), h, 24.0, if trend { Some((24, 1.0, 3.0)) } else { None })
+      mc_span(hours.by.get(r.0), h, 24.0, if trend { Some((24, 1.0, 1.0)) } else { None })
     } else {
-      mc_span(hours.by.get(r.0), h, 168.0, if trend { Some((28, 6.0, 24.0)) } else { None })
+      mc_span(hours.by.get(r.0), h, 168.0, if trend { Some((28, 6.0, 6.0)) } else { None })
     }
     match made {
-      Some((n, points)) => {
+      Some((n, points, drops)) => {
         let mut slash = 0
         while slash < r.0.length() && r.0.code_unit_at(slash) != 47 {
           slash = slash + 1
@@ -234,6 +275,7 @@ pub fn model_caches(stations : Array[String], pace : (String) -> base_codec::Jso
           ("runtimeText", base_codec::json_str(runtime_label(runtime))),
           ("n", base_codec::json_arr(mc_nums(n))),
           ("trend", base_codec::json_str(points)),
+          ("drops", base_codec::json_str(drops)),
         ]))
       }
       None => ()

@@ -71,7 +71,16 @@ pub fn vault_node(v : view::View, core : settings::Core, here : () -> settings::
   // (its blocks' keys, worked out once for each change of what it reads: what holds the page's list reads them alone)
   let keys = signals::computed(fn(_) {
     match vault_first_keys(ws(), view().value, include_discover=true) {
-      Some(keys) => vault_told_keys(view().value, keys, false)
+      // (a password manager of the person's own is offered whether or not the vault here is set up: it is another
+      // place to keep secrets, and before 开启 the one they may already have; not while the page is still read, nor
+      // over the recovery words just made)
+      Some(keys) => {
+        let out = collections::arr_concat(vault_told_keys(view().value, keys, false), [])
+        if settings::flag(pw_view(), "enabled") && !out.contains("waiting") && !out.contains("words") && !out.contains("read-only") {
+          out.push("external-providers")
+        }
+        out
+      }
       Option::None => {
         let out = vault_told_keys(view().value, vault_library_keys(shown.get()), true)
         if settings::flag(pw_view(), "enabled") {
@@ -1642,9 +1651,10 @@ fn vault_words_node(b : view::View, core : settings::Core, ws : () -> String) ->
       sf::button_node(f, fn() { sf::t("web-pages.vault.words.copy") }, fn() {
         let list = signals::untracked(words)
         if !list.is_empty() {
-          ui::clipboard_secret(list.join(" "), clear_ms=sf::secret_copied_life)
-          ui::haptic(.KeyboardTap)
-          (core.say)(sf::t("android-settings.vault.copied"))
+          sfbase::copy_secret_then(list.join(" "), clear_ms=sf::secret_copied_life, fn() {
+            ui::haptic(.KeyboardTap)
+            (core.say)(sf::t("android-settings.vault.copied"))
+          })
         }
       }, tone=.Plain, icon="copy", loc="src/sfpages/vault.pion@stillfail")
       |> ignore

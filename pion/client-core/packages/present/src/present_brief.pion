@@ -198,13 +198,13 @@ pub fn recent_of(live : base_codec::Json, stations : Array[(String, String)], la
     let mut line = ""
     if kind == Some("tool_call") {
       let tool = match br_str(e, "tool") { Some(t) => t; None => "" }
-      let name = tool_name(tool)
+      let (name, a) = call_args(tool, text)
       if name == "chat_state" {
         continue
       }
       let posted : Option[String] = if name == "chat_post" {
-        match act_args(text) {
-          Some(a) => br_str(a, "text")
+        match a {
+          Some(x) => br_str(x, "text")
           None => None
         }
       } else {

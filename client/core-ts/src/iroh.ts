@@ -136,6 +136,8 @@ export type BindOptions = {
   lookup: boolean;
   /// With `lookup`, in the DHT too (true when not said): false looks on the LAN alone.
   dht?: boolean;
+  /// DSCP (1 to 63) to mark this process's iroh packets with, `null` to clear a previous mark, or omitted to leave unchanged.
+  dscp?: number | null;
   /// Relays alone, no IP transports (what measures a relay's way must not go direct).
   relayOnly: boolean;
   /// The ALPNs it takes connections on (`accept`): none, it takes none.

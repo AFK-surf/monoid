@@ -228,6 +228,11 @@ export function toEvent(event: Json, botUserId: string, botId: string): ChatEven
   }
   const user = text(by);
   if (user === "") return null;
+  const fromBot =
+    subtype === "bot_message" ||
+    (event.bot_id !== undefined && event.bot_id !== null && text(event.bot_id) !== "") ||
+    (event.bot_profile !== undefined && event.bot_profile !== null) ||
+    user === "USLACKBOT";
   const files = messageFiles(event);
   return {
     type: "message",
@@ -239,6 +244,7 @@ export function toEvent(event: Json, botUserId: string, botId: string): ChatEven
       text: body,
       addressed: kind === "app_mention" || event.channel_type === "im" || body.includes(`<@${botUserId}>`),
       ...(files.length > 0 ? { files } : {}),
+      ...(fromBot ? { fromBot: true } : {}),
     },
   };
 }
@@ -249,7 +255,8 @@ export function personOf(answer: Json): Person {
   const u = answer?.user ?? null;
   const p = u?.profile ?? null;
   const name = firstString([p?.display_name, u?.real_name, u?.name], (n) => n !== "") ?? "";
-  return { name, email: text(p?.email).toLowerCase(), picture: text(p?.image_72) };
+  const bot = u?.is_bot === true || text(u?.id) === "USLACKBOT";
+  return { name, email: text(p?.email).toLowerCase(), picture: text(p?.image_72), ...(bot ? { bot: true } : {}) };
 }
 
 async function channelNameOf(client: SlackClient, channel: string, token: string): Promise<string | null> {
@@ -1155,7 +1162,13 @@ export class SlackSurface extends ConnectedSurface {
           const isOwn = (botId !== "" && m?.bot_id === botId) || (bot !== "" && m?.user === bot);
           const by = m?.user !== undefined && m?.user !== null ? m.user : m?.bot_id;
           const user = isOwn && bot !== "" ? bot : (typeof by === "string" ? by : "unknown");
-          const fromBot = (m?.bot_id !== undefined && m?.bot_id !== null) || user === bot;
+          const fromBot =
+            m?.subtype === "bot_message" ||
+            (typeof m?.bot_id === "string" && m.bot_id !== "") ||
+            (m?.bot_profile !== undefined && m.bot_profile !== null) ||
+            user === "USLACKBOT" ||
+            user === bot ||
+            (typeof this.knownPerson === "function" && this.knownPerson(user)?.bot === true);
           const files = messageFiles(m);
           all.push({ ts: text(m?.ts), user, text: messageText(m), fromBot, ...(files.length > 0 ? { files } : {}) });
         }

@@ -50,9 +50,9 @@ pub fn viewer_bar_clear(w : Double) -> Double {
 /// its 保存到相册, 2026-11-06 用户「手机上都加复制」), at the foot 取消 and it as wide as their words, the doing the rest.
 /// `busy`: a doing under way (`busy_copy`: the copying), the other not pressed meanwhile; `disabled`: nothing to do it
 /// to yet. As they are pressed: `on_close` (its way back, 取消), `on_act` (the doing), `on_copy` (the copying). Each as it
-/// changes; its tips in `tips`.
+/// changes; its tips in `tips`. Put optional `wide_tools` before the wide bar's export buttons.
 
-pub fn viewer_frame_act_node(parent : view::View, back : () -> String, name : () -> String, meta : () -> String, ink : () -> ViewerInk, label : () -> String, width : () -> Double, tips : TipLayer, copy? : () -> String, busy? : () -> Bool, busy_copy? : () -> Bool, disabled? : () -> Bool, on_close~ : () -> Unit, on_act~ : () -> Unit, on_copy? : () -> Unit, loc~ : String = "") -> Unit {
+pub fn viewer_frame_act_node(parent : view::View, back : () -> String, name : () -> String, meta : () -> String, ink : () -> ViewerInk, label : () -> String, width : () -> Double, tips : TipLayer, copy? : () -> String, busy? : () -> Bool, busy_copy? : () -> Bool, disabled? : () -> Bool, on_close~ : () -> Unit, on_act~ : () -> Unit, on_copy? : () -> Unit, wide_tools? : (view::View) -> Unit, loc~ : String = "") -> Unit {
   let busy = match busy { Some(v) => v, None => fn() { false } }
   let busy_copy = match busy_copy { Some(v) => v, None => fn() { false } }
   let disabled = match disabled { Some(v) => v, None => fn() { false } }
@@ -122,6 +122,9 @@ pub fn viewer_frame_act_node(parent : view::View, back : () -> String, name : ()
         |> ignore
       } else {
         viewer_bar_node(p, back, name, meta, fn() { "" }, fn() { false }, fn(_) { 1.0 }, fn() { (viewer_host().room)().0 }, width, ink, fn(row, _) {
+          if wide_tools is Some(make) {
+            make(row)
+          }
           match copy {
             Some(words) => button_node(row, words, on_copy, busy=copy_busy, disabled=copy_off, loc="src/controls/viewer_frame.pion@ui") |> ignore
             Option::None => ()

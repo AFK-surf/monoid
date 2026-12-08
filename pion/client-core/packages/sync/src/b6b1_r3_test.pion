@@ -1198,6 +1198,8 @@ test "b6b1 R8 pair: unpinned direct personal pairing invalidates try and blocks 
     roots: [lw_hash(g_a), lw_hash(g_b)],
     unasked: [],
     unreached: [],
+    unanswered: [],
+    unanswered_all: [],
     elsewhere: [[g_a, add_d2, rem_d2], [g_b]],
   })
   lw_must(w.fresh.personal_approvers_unverified() && w.fresh.personal_unverified_in(), "multiple unpinned roots mark personal approvers unverified in flight")

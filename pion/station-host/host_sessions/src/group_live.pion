@@ -595,6 +595,7 @@ fn dispatch_group_local_inbound_cb(
     channel: ch, thread_ts: tts, message_ts: gl.ts, author: gl.author, text: gl.text, attachments: None,
     is_mention: gl.addressed, bind_runtime: gl.brt, bind_profile: gl.bprof, explicit_runtime: "", explicit_model: "", ack: None, files_json: gl.files_j,
     quoted: "",
+    from_bot: false,
   }
   match maybe_forward_connect_inbound(w, db, data, remoting, connects, plane, connect_pool, waits, stop, fwd_ev, quoted=gl.quoted, quoted_text=gl.q_text, quoted_files_json=gl.q_files_j, owner_box=Some(owner.box), groups=Some(owner.group_bridge), local_override=Some(PendingInboundItem::Group(gl))) {
     Handled => Ok("ok")
@@ -654,6 +655,7 @@ fn dispatch_group_local_edit(
     channel: ch, thread_ts: tts, message_ts: ge.ts, author: "", text: ge.text, attachments: None,
     is_mention: false, bind_runtime: "", bind_profile: "", explicit_runtime: "", explicit_model: "", ack: None, files_json: "",
     quoted: "",
+    from_bot: false,
   }
   match maybe_forward_connect_inbound(w, db, data, remoting, connects, plane, connect_pool, waits, stop, fwd_edit, owner_box=Some(owner.box), groups=Some(owner.group_bridge), local_override=Some(PendingInboundItem::GroupEdit(ge))) {
     Handled => Ok("ok")
@@ -696,6 +698,7 @@ fn dispatch_group_local_stop(
     channel: ch, thread_ts: tts, message_ts: gs.mts, author: "", text: "", attachments: None,
     is_mention: false, bind_runtime: "", bind_profile: "", explicit_runtime: "", explicit_model: "", ack: None, files_json: "",
     quoted: "",
+    from_bot: false,
   }
   match maybe_forward_connect_inbound(w, db, data, remoting, connects, plane, connect_pool, waits, stop, fwd_stop, owner_box=Some(owner.box), groups=Some(owner.group_bridge), local_override=Some(PendingInboundItem::GroupStop(gs))) {
     Handled => Ok("ok")
@@ -802,7 +805,7 @@ fn group_notify_live(
       let connect_id = text_column(r, "connect")
       let eff_ws = text_column(r, "eff_ws")
       if space != "" && connect_id != "" {
-        if data != "" && (remote_connect_of(data, connect_id).is_some() || surface.starts_with("feishu:") || surface == "feishu") {
+        if data != "" && (remote_connect_of(data, connect_id).is_some() || surface.starts_with("feishu:") || surface == "feishu" || surface.starts_with("slack:")) {
           let page_url = session_page_for(data, db, session_key, (host_shim::wall_ms() / 1000L).to_double())
           match remote_live { Some(f) => f(connect_id, eff_ws, space, thread_ts, status_text, trigger_ts, page_url); None => () }
         } else if surface.starts_with("group:") {

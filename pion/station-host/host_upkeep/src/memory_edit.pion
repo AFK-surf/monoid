@@ -1,4 +1,5 @@
 import "base_codec"
+import "station_ops"
 import "station_sys"
 
 // A person's edit of the memory from a page (share/memory.ts `edit`, PUT /memory): MEMORY.md or a Markdown file of a team
@@ -8,6 +9,11 @@ import "station_sys"
 
 fn said_error(status : Int, message : String) -> (Int, String) {
   (status, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(message))])))
+}
+
+// `said_error` with `errorCode` right after `error` (memory.ts `codedRefusal`): the words stay main's own.
+fn said_coded_error(status : Int, message : String, key : String, args : Array[(String, base_codec::Json)] = []) -> (Int, String) {
+  (status, station_ops::refusal_body(message, Some(station_ops::notice_code(key, args=args))))
 }
 
 fn is_link_or_not_dir(path : String) -> Bool {
@@ -30,7 +36,7 @@ fn Memory::edit(self : Memory, given_ws : String, path : String, text : String, 
   let ws = if given_ws != "" { given_ws } else { match self.home_ws() { Some(h) => h; None => return said_error(503, "station not enrolled") } }
   if !editable_path(path) { return said_error(400, "not a file of the memory a person edits") }
   let bytes = text.to_bytes()
-  if bytes.length() > MEMORY_FILE_MOST { return said_error(413, "a file of the memory is at most " + MEMORY_FILE_MOST.to_string() + " bytes") }
+  if bytes.length() > MEMORY_FILE_MOST { return said_coded_error(413, "a file of the memory is at most " + MEMORY_FILE_MOST.to_string() + " bytes", "station.refused.memory.tooLarge", args=[("most", base_codec::json_int(MEMORY_FILE_MOST))]) }
   let base = match base_hash {
     None => None
     Some(h) if h == "" => Some(sha_hex(Bytes::new(0)))
@@ -52,7 +58,7 @@ fn Memory::edit(self : Memory, given_ws : String, path : String, text : String, 
         if parts.length() == 1 { break }
         return said_error(404, if i == dirs.length() - 1 { "no such skill" } else { "no skills here" })
       }
-      Some(st) if st.kind != "dir" => return said_error(403, "a linked skill is edited where it is kept")
+      Some(st) if st.kind != "dir" => return said_coded_error(403, "a linked skill is edited where it is kept", "station.refused.memory.linkedSkill")
       Some(_) => ()
     }
   }
@@ -60,10 +66,10 @@ fn Memory::edit(self : Memory, given_ws : String, path : String, text : String, 
   let now = mem_stat(full)
   match now {
     Some(st) if st.kind != "file" => return said_error(403, "not a plain file")
-    Some(st) if private_mode(st.mode) => return said_error(403, "a private file of this station's")
+    Some(st) if private_mode(st.mode) => return said_coded_error(403, "a private file of this station's", "station.refused.memory.privateFile")
     _ => ()
   }
-  match base { Some(b) if !same_as(full, now.is_some(), b, path == "MEMORY.md") => return said_error(409, "the file changed since it was read"); _ => () }
+  match base { Some(b) if !same_as(full, now.is_some(), b, path == "MEMORY.md") => return said_coded_error(409, "the file changed since it was read", "station.refused.memory.changed"); _ => () }
   // (beside it under a short name of its own, made anew, then put in its place)
   let tmp = dirname_of(full) + "/.sf-mem-" + station_sys::random_hex(6).unwrap_or("0") + ".tmp"
   match write_file_as(tmp, bytes, 420) { Ok(_) => (); Err(e) => { let _ = station_sys::unlink(tmp); return said_error(500, e) } }

@@ -18,11 +18,13 @@ export const CACHE_TRENDS_MOST = 8;
 
 /// One span's numbers, a list to keep what a change sends small (topic-bytes.test.ts), in `CACHE_SPAN`'s order: `hit` and
 /// `drop` in tenths of a percent (`drop` -1: no continuation to lose), `totalIn` and `lostTok` in thousands of tokens,
-/// `penaltyUsd` -1 where a model had no price. `trend`: a character a point (`TREND_LEVELS`, `.` where nothing was
-/// taken in), each the hit rate of the window ending there.
-export type CacheSpan = { n: number[]; trend: string };
+/// `penaltyUsd` -1 where a model had no price. `trend`: two characters a slot (`TREND_LEVELS`, base-64 high/low of
+/// tenths of a percent 0..1000, `..` where nothing was taken in), each of its own non-overlapping slot. `drops`:
+/// `;`-separated per-slot `hot,ttl,switch` counts in base-36 (empty between `;` when all zero; `""` when no slot had
+/// any drop).
+export type CacheSpan = { n: number[]; trend: string; drops: string };
 export const CACHE_SPAN = ["hit", "drop", "totalIn", "lostTok", "cont", "dropHot", "dropTtl", "dropSwitch", "penaltyUsd"] as const;
-/// A trend point's 64 levels, 0% to 100%.
+/// A trend slot's base-64 alphabet (two chars per slot encode 0..1000 tenths of a percent).
 export const TREND_LEVELS = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz-_";
 /// A model's caching on one runtime over the span asked.
 export type ModelCache = { key: string; model: string; runtime: string; runtimeText: string } & CacheSpan;
@@ -82,22 +84,38 @@ function within(byAt: Map<number, Sum> | undefined, from: number, to: number): S
 
 const pm = (part: number, whole: number) => Math.round((part / whole) * 1000);
 const hitOf = (s: Sum) => (s[0] > 0 ? pm(s[1], s[0]) : -1);
+const b36 = (v: number) => (v > 0 ? Math.trunc(v).toString(36) : "0");
 
 function spanOf(byAt: Map<number, Sum> | undefined, last: number, width: number, trend: { ends: number; step: number; width: number } | null): CacheSpan | undefined {
   const s = within(byAt, last - width + 1, last);
   if (s[0] <= 0 && s[2] <= 0) return undefined;
   let points = "";
+  let drops = "";
   if (trend !== null) {
+    const dropParts: string[] = [];
+    let anyDrop = false;
     for (let i = trend.ends - 1; i >= 0; i--) {
       const end = last - i * trend.step;
-      const hit = hitOf(within(byAt, end - trend.width + 1, end));
-      points += hit < 0 ? "." : TREND_LEVELS[Math.round((Math.min(1000, hit) / 1000) * (TREND_LEVELS.length - 1))];
+      const slot = within(byAt, end - trend.width + 1, end);
+      const hit = hitOf(slot);
+      if (hit < 0) points += "..";
+      else {
+        const clamped = Math.max(0, Math.min(1000, hit));
+        points += TREND_LEVELS[clamped >> 6]! + TREND_LEVELS[clamped & 63]!;
+      }
+      const hot = slot[4], ttl = slot[5], sw = slot[6];
+      if (hot > 0 || ttl > 0 || sw > 0) {
+        anyDrop = true;
+        dropParts.push(`${b36(hot)},${b36(ttl)},${b36(sw)}`);
+      } else dropParts.push("");
     }
+    if (anyDrop) drops = dropParts.join(";");
   }
   const k = (tok: number) => Math.round(tok / 1000);
   return {
     n: [Math.max(0, hitOf(s)), s[7] > 0 ? pm(s[8], s[7]) : -1, k(s[0]), k(s[8]), s[2], s[4], s[5], s[6], s[10] ? Math.round(s[9] * 100) / 100 : -1],
     trend: points,
+    drops,
   };
 }
 
@@ -137,9 +155,9 @@ export function modelCaches(stations: readonly string[], pace: (station: string)
   for (const r of ranked) {
     if (out.length >= CACHE_ROWS_MOST) break;
     const trend = out.length < CACHE_TRENDS_MOST;
-    const made = span === "h6" ? spanOf(quarters.get(r.k), q, 24, trend ? { ends: 24, step: 1, width: 4 } : null)
-      : span === "h24" ? spanOf(hours.get(r.k), h, 24, trend ? { ends: 24, step: 1, width: 3 } : null)
-      : spanOf(hours.get(r.k), h, 168, trend ? { ends: 28, step: 6, width: 24 } : null);
+    const made = span === "h6" ? spanOf(quarters.get(r.k), q, 24, trend ? { ends: 24, step: 1, width: 1 } : null)
+      : span === "h24" ? spanOf(hours.get(r.k), h, 24, trend ? { ends: 24, step: 1, width: 1 } : null)
+      : spanOf(hours.get(r.k), h, 168, trend ? { ends: 28, step: 6, width: 6 } : null);
     if (made === undefined) continue;
     const slash = r.k.indexOf("/");
     const runtime = r.k.slice(0, slash);

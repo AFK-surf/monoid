@@ -120,7 +120,7 @@ fn workspace_settings(db : sql_db::Db, events : MemberEvents, ask : SettingsAsk)
     if v.workspace == "" || v.sub == "" { return said(403,"workspace settings belong to a workspace") }
     return reply(200,base_codec::json_stringify(base_codec::json_obj([("workspaceSettings",match kept { Some(s) => ws_settings_json(s); None => base_codec::json_null() })])))
   }
-  if v.workspace == "" || v.sub == "" || !v.manages() { return said(403,"only workspace owners and admins can change workspace settings") }
+  if v.workspace == "" || v.sub == "" || !v.manages() { return coded(403,"only workspace owners and admins can change workspace settings","station.refused.workspace.managersOnly") }
   if ask.body.to_bytes().length() > SETTINGS_BODY_MOST { return generic(413,"request too large") }
   let body = match body_of(ask,true) { Some(b) => b; None => return generic(400,"invalid JSON") }
   let given = match ws_settings_of(prop(body,"workspaceSettings")) { Ok(s) => s; Err(e) => return said(400,e) }

@@ -115,23 +115,29 @@ fn SimAccountDb::sim_search_listed_messages(
   let words = search_decode(p_str(p, 1))
   let exclude = p_str(p, 2)
   let limit = p_int(p, 3)
-  let sorted_said = views::js_sort(self.said, fn(a : (String, Int, Int, Int, Int64, String), b : (String, Int, Int, Int, Int64, String)) -> Int {
-    if a.4 != b.4 {
-      if a.4 > b.4 { -1 } else { 1 }
-    } else if a.2 != b.2 {
-      b.2 - a.2
-    } else if a.0 != b.0 {
-      protocol::compare_utf16(a.0, b.0)
+  let indexed : Array[(Int, (String, Int, Int, Int, Int64, String))] = []
+  for idx in 0..<self.said.length() {
+    indexed.push((idx + 1, self.said[idx]))
+  }
+  let sorted_said = views::js_sort(indexed, fn(a : (Int, (String, Int, Int, Int, Int64, String)), b : (Int, (String, Int, Int, Int, Int64, String))) -> Int {
+    let sa = a.1
+    let sb = b.1
+    if sa.4 != sb.4 {
+      if sa.4 > sb.4 { -1 } else { 1 }
+    } else if sa.2 != sb.2 {
+      sb.2 - sa.2
+    } else if sa.0 != sb.0 {
+      protocol::compare_utf16(sa.0, sb.0)
     } else {
-      a.1 - b.1
+      a.0 - b.0
     }
   })
   let rows : Array[base_codec::Json] = []
-  for hit in sorted_said {
+  for item in sorted_said {
     if rows.length() >= limit {
       break
     }
-    let (station, thread, seq, _, at, text) = hit
+    let (station, thread, seq, _, at, text) = item.1
     if !search_sim_station(readable, station) || !search_sim_words(text, words) {
       continue
     }
@@ -156,6 +162,124 @@ fn SimAccountDb::sim_search_listed_messages(
       rows.push(base_codec::json_arr([
         base_codec::json_str(station), base_codec::json_int(thread), base_codec::json_int(seq), base_codec::json_int64(at),
         base_codec::json_str(text), base_codec::json_str(c.id), base_codec::json_int64(c.last_active),
+        base_codec::json_str(c.json), base_codec::json_str(entry),
+        match c.pinned_at { Some(n) => base_codec::json_int64(n); None => base_codec::json_null() },
+        base_codec::json_int(c.unread),
+      ]))
+      break
+    }
+  }
+  rows
+}
+
+fn SimAccountDb::sim_search_listed_candidates(
+  self : SimAccountDb, p : Array[base_codec::Json], stmt : String,
+) -> Array[base_codec::Json] {
+  let exclude_led = stmt.contains("$.opener.led")
+  let want_station = p_str(p, 0)
+  let exact_words = search_decode(p_str(p, 1))
+  let exclude = p_str(p, 2)
+  let limit = p_int(p, 5)
+  let want_null = stmt.contains("s.at IS NULL")
+  if want_null {
+    return []
+  }
+  let is_tie = stmt.contains("s.id > ?9")
+  let has_next = stmt.contains("(s.at, s.seq) < (?7, ?8)")
+  let cursor_at = if is_tie || has_next { p_int64(p, 6) } else { 0L }
+  let cursor_seq = if is_tie || has_next { p_int(p, 7) } else { 0 }
+  let cursor_id = if is_tie { p_int64(p, 8) } else { 0L }
+  let indexed : Array[(Int, (String, Int, Int, Int, Int64, String))] = []
+  for idx in 0..<self.said.length() {
+    indexed.push((idx + 1, self.said[idx]))
+  }
+  let sorted_said = views::js_sort(indexed, fn(a : (Int, (String, Int, Int, Int, Int64, String)), b : (Int, (String, Int, Int, Int, Int64, String))) -> Int {
+    let sa = a.1
+    let sb = b.1
+    if sa.4 != sb.4 {
+      if sa.4 > sb.4 { -1 } else { 1 }
+    } else if sa.2 != sb.2 {
+      sb.2 - sa.2
+    } else {
+      a.0 - b.0
+    }
+  })
+  let rows : Array[base_codec::Json] = []
+  for item in sorted_said {
+    if rows.length() >= limit {
+      break
+    }
+    let row_id = item.0.to_int64()
+    let (station, thread, seq, _, at, text) = item.1
+    if station != want_station {
+      continue
+    }
+    if is_tie {
+      if at != cursor_at || seq != cursor_seq || row_id <= cursor_id {
+        continue
+      }
+    } else if has_next {
+      if !(at < cursor_at || (at == cursor_at && seq < cursor_seq)) {
+        continue
+      }
+    }
+    if !search_sim_words(text, exact_words) {
+      continue
+    }
+    let mut has_chat = false
+    for key in self.chat_order {
+      let c = match self.chats.get(key) { Some(c) => c; None => continue }
+      let doc = search_decode(c.json)
+      let led_blocked = exclude_led && (match base_codec::json_get(doc, "opener") {
+        Some(op) => present::cj_true(op, "led")
+        None => false
+      })
+      if c.station != station || c.thread != Some(thread) || led_blocked || !search_sim_eligible(c, doc, exclude) {
+        continue
+      }
+      has_chat = true
+      break
+    }
+    if has_chat {
+      rows.push(base_codec::json_arr([
+        base_codec::json_str(station), base_codec::json_int(thread), base_codec::json_int(seq),
+        base_codec::json_int64(at), base_codec::json_str(text), base_codec::json_int64(row_id),
+      ]))
+    }
+  }
+  rows
+}
+
+fn SimAccountDb::sim_hydrate_listed_messages(
+  self : SimAccountDb, p : Array[base_codec::Json], exclude_led : Bool = false,
+) -> Array[base_codec::Json] {
+  let keys = match search_decode(p_str(p, 0)) { base_codec::Json::Arr(ks) => ks; _ => [] }
+  let exclude = if p.length() > 1 { p_str(p, 1) } else { "" }
+  let rows : Array[base_codec::Json] = []
+  for idx in 0..<keys.length() {
+    let k = match keys[idx] { base_codec::Json::Arr(a) => a; _ => continue }
+    if k.length() < 3 { continue }
+    let station = p_str(k, 0)
+    let thread = p_int(k, 1)
+    let seq = p_int(k, 2)
+    for key in self.chat_order {
+      let c = match self.chats.get(key) { Some(c) => c; None => continue }
+      let doc = search_decode(c.json)
+      let led_blocked = exclude_led && (match base_codec::json_get(doc, "opener") {
+        Some(op) => present::cj_true(op, "led")
+        None => false
+      })
+      if c.station != station || c.archived != 0 || c.thread != Some(thread) || led_blocked || !search_sim_eligible(c, doc, exclude) { continue }
+      let mut entry = ""
+      for item in self.entries.get(station + " " + thread.to_string()).unwrap_or([]) {
+        let (n, json) = item
+        if n == seq {
+          entry = json
+          break
+        }
+      }
+      rows.push(base_codec::json_arr([
+        base_codec::json_int(idx), base_codec::json_str(c.id), base_codec::json_int64(c.last_active),
         base_codec::json_str(c.json), base_codec::json_str(entry),
         match c.pinned_at { Some(n) => base_codec::json_int64(n); None => base_codec::json_null() },
         base_codec::json_int(c.unread),

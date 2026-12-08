@@ -25,7 +25,7 @@ pub fn approve_plain_save(
       [text(ws), text(req_id), text(home)],
     ) {
       Ok(Some(r)) => r
-      Ok(None) => return Err(Refused(409, "request is no longer pending"))
+      Ok(None) => return Err(absent_request(tx, ws, req_id, "request is no longer pending"))
       Err(_) => return Err(Storage)
     }
     let r = from_row(row, "body")?
@@ -165,7 +165,7 @@ pub fn approve_plain_describe(
       [text(ws), text(req_id), text(home)],
     ) {
       Ok(Some(r)) => r
-      Ok(None) => return Err(Refused(409, "request is no longer pending"))
+      Ok(None) => return Err(absent_request(tx, ws, req_id, "request is no longer pending"))
       Err(_) => return Err(Storage)
     }
     let r = from_row(row, "body")?
@@ -238,7 +238,7 @@ pub fn approve_plain_delete(
       [text(ws), text(req_id), text(home)],
     ) {
       Ok(Some(r)) => r
-      Ok(None) => return Err(Refused(409, "request is no longer pending"))
+      Ok(None) => return Err(absent_request(tx, ws, req_id, "request is no longer pending"))
       Err(_) => return Err(Storage)
     }
     let r = from_row(row, "body")?
@@ -290,7 +290,7 @@ pub fn deny_plain_any(
       [text(ws), text(req_id), text(home)],
     ) {
       Ok(Some(r)) => r
-      Ok(None) => return Err(Refused(409, "request is no longer pending"))
+      Ok(None) => return Err(absent_request(tx, ws, req_id, "request is no longer pending"))
       Err(_) => return Err(Storage)
     }
     let r = from_row(row, "body")?

@@ -13,8 +13,9 @@ import "view"
 // PublishSheet in mobile/Chat.tsx, the same), one on every screen: from its info's 分享图片, over the whole window as a
 // file is previewed, the picture as it would be (`chat.publishPreview`, asked as it opens: what the chat holds now,
 // what looks like a secret in it hidden): the chat's name, its messages as the chat's list draws them (the preview's
-// `list`, drawn by its rows), each attachment where its message has it, pressed anywhere to tick it or not (all at
-// first: FileToggle's label), and still.fail's mark at its foot. What it is for is the library's viewer_frame_act (2026-10-26 用户, of a button filled
+// `list`, drawn by its rows), each attachment where its message has it, and the brand at its foot. A whole-chat share
+// opens with no messages selected. The bulk control switches between selecting and clearing every message.
+// The page uses the library's viewer_frame_act (2026-10-26 用户, of a button filled
 // in a pill of its own over it: 「太不对劲了」「应该放下面，俩按钮，一个取消一个保存到相册，pc 的话直接跟附件预览一样，有顶栏」「pc
 // 也用文字按钮，不要用图标」): on a wide screen the bar a file opened has across the top (back to the chat by its name, 分享图片
 // and how much was hidden), the button 复制图片 at its end; on a small screen 取消 and 保存到相册 side by side at the foot
@@ -31,15 +32,15 @@ import "view"
 
 ///|
 /// The sharing as it stands: the chat it is of and its thread (None: closed), how many times it was opened (what the
-/// shells' layer is made again by), the preview as read (0 being read, 1 read, 2 not: `error` says why), the attachments
-/// and messages left out (by their `k`, message_k), its picture being taken, how many times it was copied (its button
-/// 已复制 a moment after).
+/// shells' layer is made again by), the preview as read (0 being read, 1 read, 2 not: `error` says why), the selected
+/// messages, the attachments left out, and the state of the export.
 struct Publishing {
   of : signals::Signal[Option[(sfbase::ChatRef, Double)]]
   opened : signals::Signal[Int]
   read : signals::Signal[Int]
   preview : signals::Signal[Option[codec::Json]]
   error : signals::Signal[String]
+  selected : sf::LiveMap[Double, Bool]
   off : sf::LiveMap[String, Bool]
   busy : signals::Signal[Bool]
   copied : signals::Signal[Int]
@@ -87,6 +88,7 @@ pub fn publish_reset() -> Unit {
   publishing.read.set(0)
   publishing.preview.set(Option::None)
   publishing.error.set("")
+  publishing.selected.clear(loc="src/sfpages/publish.pion@stillfail")
   publishing.off.clear(loc="src/sfpages/publish.pion@stillfail")
   publishing.busy.set(false)
   publishing.copied.set(0)
@@ -106,15 +108,19 @@ pub fn open_publish(src : sfbase::Source, r : sfbase::ChatRef, thread : Double, 
 
   publish_reset()
   publishing.of.set(Some((r, thread)))
-  publishing.opened.set(publishing.opened.untracked() + 1)
+  let opened = publishing.opened.untracked() + 1
+  publishing.opened.set(opened)
   publishing.picked = picked
   let asked : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(r.station)), ("thread", codec::Json::Number(thread, Option::None))])
   (src.call)("chat.publishPreview", codec::Json::Object(asked), fn(res) {
+    if publishing.opened.untracked() != opened {
+      return
+    }
     match publishing.of.untracked() {
       Some((o, th)) if o.station == r.station && th == thread =>
       match res {
         Ok(v) => {
-          publish_pick_only(Some(v))
+          publish_pick_only(v, picked)
           publishing.preview.set(Some(v))
           publishing.read.set(1)
         }
@@ -129,19 +135,45 @@ pub fn open_publish(src : sfbase::Source, r : sfbase::ChatRef, thread : Double, 
 }
 
 ///|
-/// The message 多选 was opened from (publishing.picked) the only one of preview `p`'s ticked; all of them when it is
-/// not among them.
-fn publish_pick_only(p : Option[codec::Json]) -> Unit {
-  guard publishing.picked is Some(seq) else { return }
-  let seqs = collections::arr_map(settings::items(p, "list"), fn(j) { settings::number(Some(j), "seq") })
-  if !seqs.contains(seq) {
-    return
+/// Initialize selection when 多选 opens from a message. Keep the existing fallback for a missing message.
+fn publish_pick_only(preview : codec::Json, picked : Option[Double]) -> Unit {
+  guard picked is Some(seq) else { return }
+  let messages = settings::items(Some(preview), "list")
+  if collections::arr_any(messages, fn(j) { settings::number(Some(j), "seq") == seq }) {
+    publishing.selected.put(seq, true)
+  } else {
+    publish_select_all(messages)
   }
-  for n in seqs {
-    if n != seq {
-      publishing.off.put(message_k(n), true)
+}
+
+///|
+fn publish_select_all(messages : Array[codec::Json]) -> Unit {
+  signals::batch(fn() {
+    for message in messages {
+      publishing.selected.put(settings::number(Some(message), "seq"), true)
     }
-  }
+  })
+}
+
+///|
+fn publish_selection_button(parent : view::View) -> Unit {
+  let messages = fn() { settings::items(publishing.preview.get(), "list") }
+  let all_selected = fn() { publishing.selected.length() == messages().length() }
+  parent.show(fn() { !messages().is_empty() }, fn(slot) {
+    sf::button_node(slot, fn() {
+      if all_selected() {
+        sf::t("web-pages.chat.publish.deselectAll")
+      } else {
+        sf::t("web-pages.chat.publish.selectAll")
+      }
+    }, fn() {
+      if all_selected() {
+        publishing.selected.clear(loc="src/sfpages/publish.pion@stillfail")
+      } else {
+        publish_select_all(messages())
+      }
+    }, disabled=fn() { publishing.busy.get() }, loc="src/sfpages/publish.pion@stillfail") |> ignore
+  }, loc="src/sfpages/publish.pion@stillfail")
 }
 
 ///|
@@ -182,21 +214,9 @@ pub fn publish_left_out(k : String) -> Bool {
 }
 
 ///|
-/// What leaves message `seq` out of the picture in `off` (its attachments are there by their `k`).
-fn message_k(seq : Double) -> String {
-  "m:" + sfbase::seq_s(seq)
-}
-
-///|
 /// Whether message `seq` is left out of the picture (tests).
 pub fn publish_message_left_out(seq : Double) -> Bool {
-  publishing.off.contains(message_k(seq))
-}
-
-///|
-/// How many of the preview's messages go in the picture (none ticked: nothing to take).
-fn publish_kept(p : Option[codec::Json]) -> Int {
-  collections::arr_filter(settings::items(p, "list"), fn(j) { !publishing.off.contains(message_k(settings::number(Some(j), "seq"))) }).length()
+  !publishing.selected.contains(seq)
 }
 
 ///|
@@ -213,7 +233,7 @@ fn publish_go(copy? : Bool) -> Unit {
     return
   }
   let p = publishing.preview.untracked()
-  if p is Option::None || publish_kept(p) == 0 {
+  if p is Option::None || publishing.selected.is_empty() {
     return
   }
   publishing.copying = copy || !sf::picture_to_album()
@@ -241,7 +261,7 @@ fn publish_viz_todo() -> Array[(String, String)] {
   }
   for i, j in settings::items(publishing.preview.untracked(), "list") {
     let m = picture_message(sfbase::message_of(j), true)
-    if publishing.off.contains(message_k(m.seq)) {
+    if publish_message_left_out(m.seq) {
       continue
     }
     let rk = publish_row_key(i, m.seq)
@@ -561,14 +581,14 @@ fn publish_node(n : view::View, src : sfbase::Source, look : () -> ui::Look) -> 
     sf::viewer_frame_act_node(o, fn() { if r.title != "" { r.title } else { sf::t("common.close") } }, fn() { sf::t("web-pages.chat.shareImage") }, fn() { settings::text(p(), "hiddenText") }, fn() { sf::page_viewer_ink() }, fn() {
       let (label, _) = sf::picture_out_way()
       if copied_now.get() && !sf::picture_to_album() { sf::t("common.copied") } else { label }
-    }, width, tips, copy?=if sf::picture_to_album() {
+    }, width, tips, wide_tools=publish_selection_button, copy?=if sf::picture_to_album() {
       Some(fn() { if copied_now.get() { sf::t("common.copied") } else { sf::t("common.copy") } })
     } else {
       Option::None
     }, busy=fn() { publishing.busy.get() }, busy_copy=fn() {
       publishing.busy.get() |> ignore
       publishing.copying && sf::picture_to_album()
-    }, disabled=fn() { p() is Option::None || publish_kept(p()) == 0 }, on_close=fn() {
+    }, disabled=fn() { p() is Option::None || publishing.selected.is_empty() }, on_close=fn() {
       if !busy() {
         publish_close()
       }
@@ -613,7 +633,7 @@ fn publish_native_said() -> Option[PublishNative] {
       sf::t("web-pages.chat.shareImage") + (if hidden != "" { " · " + hidden } else { "" })
     },
     busy: publishing.busy.get(),
-    can: p is Some(_) && publish_kept(p) > 0,
+    can: p is Some(_) && !publishing.selected.is_empty(),
     copied: copied,
     album: sf::picture_to_album(),
     words: collections::arr_concat(collections::arr_map(["common.close", "common.copied", "desktop.contextMenu.copyImage"], fn(k) { sf::t(k) }), [sf::picture_out_way().0, sf::picture_out_way().1]),
@@ -734,8 +754,53 @@ fn publish_list_node(parent : view::View, src : sfbase::Source, r : sfbase::Chat
     }, head=fn(h) {
       h.fills_across(.Is(true), loc="src/sfpages/publish.pion@stillfail") |> ignore
       publish_block(h, column, false, fn(b) {
+        let title = settings::text(p, "title")
+        let inline_toggle = fn() {
+          (sf::native_on() || sf::layout(width()) is sf::Layout::Small) && !settings::items(publishing.preview.get(), "list").is_empty()
+        }
         b.padding(.By(fn() { (0.0, publish_head_w(width()) + publish_paper_in, 0.0, publish_paper_gap) }), loc="src/sfpages/publish.pion@stillfail") |> ignore
-        publish_title_node(b, column, false, settings::text(p, "title"))
+        b.show(fn() { title != "" || inline_toggle() }, fn(slot) {
+          slot.fills_across(.Is(true), loc="src/sfpages/publish.pion@stillfail") |> ignore
+          slot.box(fn(row) {
+            row
+            .row(.Is(true), loc="src/sfpages/publish.pion@stillfail")
+            .fills_across(.Is(true), loc="src/sfpages/publish.pion@stillfail")
+            .lines_up(.Is(Some(.Start)), loc="src/sfpages/publish.pion@stillfail")
+            .gap(.Is(ui::Space::px(.S3)), loc="src/sfpages/publish.pion@stillfail")
+            .margin(.By(fn() { (publish_words_in(column(), false), 0.0, 0.0, 0.0) }), loc="src/sfpages/publish.pion@stillfail")
+            |> ignore
+            row.box(fn(t) {
+              t
+              .grow(.Is(1.0), loc="src/sfpages/publish.pion@stillfail")
+              .shrink(.Is(1.0), loc="src/sfpages/publish.pion@stillfail")
+              .min_width(.Is(Some(0.0)), loc="src/sfpages/publish.pion@stillfail")
+              |> ignore
+              if title != "" {
+                sf::words_node(t, fn() { title }, fn() { publish_title }, loc="src/sfpages/publish.pion@stillfail") |> ignore
+              }
+            }, loc="src/sfpages/publish.pion@stillfail")
+            |> ignore
+            row.show(inline_toggle, fn(act) {
+              act
+              .row(.Is(true), loc="src/sfpages/publish.pion@stillfail")
+              .shrink(.Is(0.0), loc="src/sfpages/publish.pion@stillfail")
+              .margin(.By(fn() {
+                if title == "" {
+                  return (0.0, 0.0, 0.0, 0.0)
+                }
+                act.words_redone() |> ignore
+                let th = ui::tree_theme()
+                let title_line = sf::node_sp(act, th.text_size(.Title).1)
+                let btn_line = sf::node_sp(act, th.text_size(.Ui).1)
+                let btn_h = sf::dmax(sf::button_height(), btn_line + 4.0)
+                (0.0, (title_line - btn_h) / 2.0, 0.0, 0.0)
+              }), loc="src/sfpages/publish.pion@stillfail")
+              |> ignore
+              publish_selection_button(act)
+            }, loc="src/sfpages/publish.pion@stillfail")
+          }, loc="src/sfpages/publish.pion@stillfail")
+          |> ignore
+        }, loc="src/sfpages/publish.pion@stillfail")
       })
     }, top_covered=fn() { publish_head_w(width()) }, comes=fn(_) { false }, goes=fn(_) { false }, place=place)
     |> ignore
@@ -856,13 +921,13 @@ fn publish_brand_node(parent : view::View, column : () -> Double, taking : Bool)
 /// sides as a list's row does), half the room between messages over and under it, so that lit one after another they
 /// meet.
 fn publish_message_block(parent : view::View, src : sfbase::Source, here : MessageNodeHere, column : () -> Double, m : sfbase::Message, hidden : collections::OrderedMap[Double, String], first : Bool) -> Unit {
-  let k = message_k(m.seq)
   let gap = fn() { if column() <= chat_narrow_w { list_gap_narrow } else { list_gap } }
   if !first {
     parent.padding(.By(fn() { (0.0, gap(), 0.0, 0.0) }), loc="src/sfpages/publish.pion@stillfail") |> ignore
   }
-  let on = fn() { !publishing.off.contains(k) }
-  let out = motion::eased_on(parent, fn() { !on() }, motion::tween(sf::dur_ms, ease=.Out))
+  let on = fn() { !publish_message_left_out(m.seq) }
+  // Keep the whole preview readable until a message is selected.
+  let out = motion::eased_on(parent, fn() { !on() && !publishing.selected.is_empty() }, motion::tween(sf::dur_ms, ease=.Out))
   parent.box(fn(band) {
     band.row(.Is(true), loc="src/sfpages/publish.pion@stillfail").fills_across(.Is(true), loc="src/sfpages/publish.pion@stillfail") |> ignore
     // (the band across the paper, from edge to edge, half the room between messages over and under it)
@@ -876,12 +941,13 @@ fn publish_message_block(parent : view::View, src : sfbase::Source, here : Messa
     band.box(fn(col) {
       col.width(.Is(Some(publish_tick_room())), loc="src/sfpages/publish.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/publish.pion@stillfail").padding(.Is((0.0, centred_in(first_line_h(m), side), 0.0, 0.0)), loc="src/sfpages/publish.pion@stillfail") |> ignore
       let tick = sf::check_node_of(col, on, fn(now) {
+        let selected = publishing.selected
         if now {
-          publishing.off.remove(k, loc="src/sfpages/publish.pion@stillfail")
+          selected.put(m.seq, true)
         } else {
-          publishing.off.put(k, true)
+          selected.remove(m.seq, loc="src/sfpages/publish.pion@stillfail")
         }
-      }, fn() { sf::t("web-pages.chat.publish.message") }, side=side, corner=sf::theme().rows.check_corner, edge=fn() { sf::theme().p.muted }, loc="src/sfpages/publish.pion@stillfail")
+      }, fn() { sf::t("web-pages.chat.publish.message") }, disabled=fn() { publishing.busy.get() }, side=side, corner=sf::theme().rows.check_corner, edge=fn() { sf::theme().p.muted }, loc="src/sfpages/publish.pion@stillfail")
       sf::hover_ground_node(band, by=tick)
     }, loc="src/sfpages/publish.pion@stillfail")
     |> ignore
@@ -954,7 +1020,7 @@ fn publish_picture_node(paper : view::View, here : MessageNodeHere, p : Option[c
       list.fills_across(.Is(true), loc="src/sfpages/publish.pion@stillfail").padding(.Is((0.0, publish_paper_gap, 0.0, 0.0)), loc="src/sfpages/publish.pion@stillfail").gap(.Is(list_gap), loc="src/sfpages/publish.pion@stillfail") |> ignore
       for j in settings::items(p, "list") {
         let m = picture_message(sfbase::message_of(j), true)
-        if publishing.off.contains(message_k(m.seq)) {
+        if publish_message_left_out(m.seq) {
           continue
         }
         list.box(fn(row) {
@@ -1044,7 +1110,7 @@ fn publish_ticked(parent : view::View, k : String, hung : Bool, draw : (view::Vi
       draw(card)
     }, loc="src/sfpages/publish.pion@stillfail")
     |> ignore
-  }, flip, hung=hung, whole=true, turn=fn(mark) { out.shown(mark) * publish_plus_turn }, loc="src/sfpages/publish.pion@stillfail")
+  }, flip, hung=hung, whole=true, turn=fn(mark) { out.shown(mark) * publish_plus_turn }, disabled=fn() { publishing.busy.get() }, loc="src/sfpages/publish.pion@stillfail")
   |> ignore
 }
 
@@ -1084,7 +1150,7 @@ fn publish_viz_node(parent : view::View, r : sfbase::ChatRef, ts : String, a : s
     return
   }
   let live = fn() {
-    !publishing.off.contains(k) && !publishing.off.contains(message_k(seq)) && (mbui || ui::platform() != 4)
+    !publishing.off.contains(k) && !publish_message_left_out(seq) && (mbui || ui::platform() != 4)
   }
   parent.pick(live, fn(p, on) { if on { publish_viz_live(p, r, k, a, card, false) } else { card(p) } }, loc="src/sfpages/publish.pion@stillfail")
 }

@@ -56,6 +56,8 @@ const ASKED: J = {
   offset: 480 * 60_000,
   day: 86_400_000,
   project: "monoid",
+  projects: ["monoid", ""],
+  hasNull: true,
   projectMode: 2,
   tag: "bug",
   p1: "%chat%",
@@ -161,9 +163,13 @@ test("every_declared_read_of_the_chat_table_does_the_work_its_bound_says_in_sqli
     // Explicit regression assertions: atWork keeps exact (station, archived, state) seek; new project/tag reads all use COVERING INDEX.
     const atWorkPlan = shown(planOf(sql, CHAT_READS.atWork));
     assert.match(atWorkPlan, /station=\? AND archived=\? AND state=\?/, `atWork must seek (station, archived, state): ${atWorkPlan}`);
-    for (const key of ["windowWatched", "windowHidden", "countsWatched", "countsHidden", "windowProject", "windowUnclassified", "windowUnread", "windowTag", "windowTagUnread", "countsProject", "countsUnread", "countsTag", "countsTagUnread", "projectSummary", "tagSummary", "groupSummaryUnread", "groupSummaryTagUnread"] as const) {
+    for (const key of ["windowMine", "windowWatched", "windowHidden", "countsWatched", "countsHidden", "windowProject", "windowUnclassified", "windowUnread", "windowTag", "windowTagUnread", "countsProject", "countsUnread", "countsTag", "countsTagUnread", "projectSummary", "tagSummary", "groupSummary", "groupLatest", "groupSummaryUnread", "groupSummaryTagUnread"] as const) {
       const p = shown(planOf(sql, CHAT_READS[key]));
       assert.match(p, /USING COVERING INDEX/, `${key} must use COVERING INDEX: ${p}`);
+    }
+    for (const key of ["groupSummary", "groupLatest", "groupSummaryUnread", "projectSummary"] as const) {
+      const p = shown(planOf(sql, CHAT_READS[key]));
+      assert.doesNotMatch(p, /USE TEMP B-TREE/, `${key} must avoid TEMP B-TREE: ${p}`);
     }
     // A link's chat, by its id and by its session, of the indexes alone: no row of the table (its title at the end of a
     // row whose JSON goes on in overflow pages) read.

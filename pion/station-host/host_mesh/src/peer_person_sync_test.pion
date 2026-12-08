@@ -12,12 +12,22 @@ import "station_mesh"
 // Carry every request `from` has open to `to`, `to` answering its persons' and bodies' methods (`legacy`: as a station
 // from before, which knows no `lock.person.kept`, `get` by hashes nor `offer`).
 fn pp_carry(from : Plane, to : Plane, legacy : Bool, now : Int64, secs : Int64) -> Int {
-  let ids : Array[Int64] = []
-  for id in from.net.active.keys() { ids.push(id) }
+  let reqs : Array[Exchange] = []
+  for id in from.net.active.keys() {
+    match from.net.active.get(id) { Some(q) => { let _ = from.net.active.remove(id); reqs.push(q) }; None => () }
+  }
+  for k in from.net.pool.dialing.keys() {
+    match from.net.pool.dialing.get(k) {
+      Some(dial) => {
+        for i in 1..<dial.waiters.length() { reqs.push(dial.waiters[i]) }
+        let _ = from.net.pool.dialing.remove(k)
+        if dial.call_id != 0L { let _ = from.net.pool.dials_by_call.remove(dial.call_id) }
+      }
+      None => ()
+    }
+  }
   let mut carried = 0
-  for id in ids {
-    let q = match from.net.active.get(id) { Some(q) => q; None => continue }
-    let _ = from.net.active.remove(id)
+  for q in reqs {
     let line = q.head.to_string()
     let env = match base_codec::json_parse(line.slice(0, line.length() - 1)) {
       Ok(j) => match station_mesh::decode_peer_request(j) { Ok(e) => e; Err(_) => continue }

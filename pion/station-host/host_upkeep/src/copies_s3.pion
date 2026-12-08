@@ -1,5 +1,6 @@
 import "base_codec"
 import "crypto"
+import "host_mesh"
 import "host_runtime"
 import "station_replica"
 
@@ -10,6 +11,7 @@ pub struct S3Backup {
   running : Mutex[Array[host_runtime::CancelToken]]
   status : Mutex[Map[String, station_replica::S3TargetStatus]]
   rtts : Mutex[Map[String, Double]]
+  plane : Option[host_mesh::PlaneInbox]
   wake : Channel[Bool]
   woken : AtomicInt
   closed : AtomicInt
@@ -28,12 +30,17 @@ struct S3Keeping {
   mut reason : String
 }
 
-fn S3Backup::start(w : World, owners : Scope, data : String, exports : Channel[ExportAsk], history : CopyHistory) -> S3Backup {
+fn S3Backup::start(w : World, owners : Scope, data : String, exports : Channel[ExportAsk], history : CopyHistory, plane : Option[host_mesh::PlaneInbox] = None) -> S3Backup {
   let h = S3Backup::{
     pending: Mutex::new([]), running: Mutex::new([host_runtime::CancelToken::new()]),
-    status: Mutex::new(Map::new()), rtts: Mutex::new(Map::new()), wake: Channel::new(1), woken: AtomicInt::new(0), closed: AtomicInt::new(0), history: history,
+    status: Mutex::new(Map::new()), rtts: Mutex::new(Map::new()), plane: plane, wake: Channel::new(1), woken: AtomicInt::new(0), closed: AtomicInt::new(0), history: history,
   }
   let real = real_data(data)
+  // (the station's one backup worker: the cloud archive's uploads give way by the round trips it samples)
+  let kept = UPLOAD_SAMPLER.lock()
+  kept.clear()
+  kept.push(h)
+  UPLOAD_SAMPLER.unlock()
   spawn(owners, fn() -> Unit { h.run(w, data, real, exports) })
   h
 }
@@ -52,10 +59,21 @@ fn S3Backup::forget_peer_rtt(self : S3Backup, peer : String) -> Unit {
 }
 
 fn S3Backup::sample_rtts(self : S3Backup) -> Array[station_replica::RttSample] {
+  // Keep connection-layer (`conn:<peer>`) and app-layer `replica.hello` (`hello:<peer>`)
+  // RTT samples in separate Pace key namespaces so closing a connection never compares an
+  // app-layer RPC duration against a lower connection-layer 10-minute Pace baseline.
   let out : Array[station_replica::RttSample] = []
+  match self.plane {
+    Some(p) => {
+      for pair in p.sample_peer_rtts() {
+        out.push(station_replica::RttSample::{ key: "conn:" + pair.0, ms: pair.1 })
+      }
+    }
+    None => ()
+  }
   let m = self.rtts.lock()
   for k in m.keys() {
-    out.push(station_replica::RttSample::{ key: k, ms: m[k] })
+    out.push(station_replica::RttSample::{ key: "hello:" + k, ms: m[k] })
   }
   self.rtts.unlock()
   out
@@ -108,7 +126,9 @@ fn S3Backup::record(self : S3Backup, slot : String, state : S3Keeping, failure :
 
 fn S3Backup::run(self : S3Backup, w : World, data : String, real : String, exports : Channel[ExportAsk]) -> Unit {
   let targets : Map[String,S3Keeping] = Map::new()
-  let mut pace = station_replica::Pace::new()
+  // (the station's one shared rate, never made anew as the worker starts over: copies.ts keeps one `#pace` for every
+  // upload, and the cloud archive's thread may be taking from it meanwhile)
+  let pace = upload_pace()
   let mut head_text : base_codec::Json = base_codec::json_null()
   let mut again = -1L
   while self.closed.load() == 0 {
@@ -120,7 +140,6 @@ fn S3Backup::run(self : S3Backup, w : World, data : String, real : String, expor
     let running = self.running.lock()
     if host_runtime::cancelled(running[0]) && self.closed.load() == 0 {
       running[0] = host_runtime::CancelToken::new()
-      pace = station_replica::Pace::new()
     }
     let stop = running[0]
     self.running.unlock()

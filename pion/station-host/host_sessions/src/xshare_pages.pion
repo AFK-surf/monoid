@@ -22,8 +22,27 @@ pub struct XViewer {
   pub home : Bool
 }
 
+/// The code of the refusals of `PUT /sessions/:key/xshare` by the words main says (Node twin: `api/routes/xshare.ts`):
+/// the others have none.
+fn xs_code(words : String) -> Option[String] {
+  if words.starts_with("no chat goes by ") && words.ends_with(" on this station: share the chat from its own page") {
+    return Some("station.refused.xshare.noChat")
+  }
+  match words {
+    "only a workspace owner or admin may stop this share" => Some("station.refused.xshare.stopManagersOnly")
+    "this conversation cannot be shared by itself: it goes by an agent of another chat; start a chat for this work and share it" => Some("station.refused.xshare.notItself")
+    "this chat's agent goes by more than one conversation: update the app to share it" => Some("station.refused.xshare.updateApp")
+    "another chat of this agent is shared: stop sharing that one first" => Some("station.refused.xshare.otherShared")
+    "only the chat's starter or a workspace owner or admin may share it" => Some("station.refused.share.starterOnly")
+    _ => None
+  }
+}
+
 fn xs_said(status : Int, words : String) -> (Int, String) {
-  (status, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(words))])))
+  match xs_code(words) {
+    Some(key) => (status, coded_body(words, key))
+    None => (status, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(words))])))
+  }
 }
 
 fn XShares::page(self : XShares, page : XPage) -> (Int, String) {

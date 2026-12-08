@@ -387,8 +387,8 @@ pub fn chat_page_made(v : view::View, src : Source, serial : Int, over? : (view:
       Some((Chat(r), _)) => {
         // a column: the chat's messages growing to all of it, the composer in their list's foot at its own
         // height, its old view in a node of its own as yet (built as the stack's island is, what the page reads
-        // read there)
-        col.ground(.By(fn() { sf::theme().p.bg }), loc="src/sfbase/pages.pion@stillfail") |> ignore
+        // read there). Its ground comes from the enclosing shell / panel / nav stack (skipping a duplicate full-pane
+        // opaque fill here avoids 3x background overdraw and keeps Nav::replace_tab crossfade transparent).
         // (on the page's way to another width, laid out as at the narrower end the whole way, at its left, and
         // moved across as its rows' words would be: the shell's to say, `narrower`, read as it is drawn; none at
         // rest)
@@ -1807,6 +1807,7 @@ pub fn reset() -> Unit {
   go_tos.clear()
   go_to_passages.clear()
   go_to_words.clear()
+  go_to_elsewhere.clear()
   go_to_around.clear()
   // and where each chat's reader was as a go-to took its list away (jump.mbt)
   places_back.clear()

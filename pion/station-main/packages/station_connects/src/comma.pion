@@ -1129,6 +1129,7 @@ pub fn CommaConnector::handle_frame(
                     addressed: false,
                     files: [],
                     quoted: None,
+                    from_bot: true,
                   },
                 ),
               )
@@ -1207,6 +1208,7 @@ pub fn CommaConnector::handle_frame(
                 addressed: true,
                 files: files,
                 quoted: None,
+                from_bot: kind != "person",
               },
             ),
           )

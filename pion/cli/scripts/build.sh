@@ -4,9 +4,12 @@
 #   darwin-arm64  Apple's /usr/lib alone (otool -L)
 #   linux-x64     zig 0.16.0 x86_64-linux-gnu.2.28: glibc's libraries alone, no symbol newer than GLIBC_2.28 (readelf)
 #   linux-arm64   zig 0.16.0 aarch64-linux-gnu.2.28: the same
-#   win32-x64     zig 0.16.0 x86_64-windows-gnu: Windows' own DLLs alone (the UCRT's api-ms-win-* included)
+#   win32-x64     zig 0.16.0 x86_64-windows-gnu: Windows' kernel32, ws2_32 and the UCRT's api-ms-win-* alone
 #   win32-arm64   zig 0.16.0 aarch64-windows-gnu: the same
-# and one larger than it may grow (200 KiB on win32-x64, 150 KiB elsewhere).
+# and one larger than it may grow (200 KiB on win32-x64, 176 KiB elsewhere: darwin-arm64's __TEXT is whole 16 KiB pages,
+# and `update` and `replace`, a state machine with its rollback, took it to 8 of them, 174,168 bytes). The runtime is
+# built for size (-Os): this is a small command started for each job, and zig's -O2 for Windows made win32-x64 19 KB
+# larger.
 #
 # Usage: bash pion/cli/scripts/build.sh [target] [out]
 # Environment: ZIG_BIN (zig 0.16.0), PIONC (as ensure-pionc.sh takes it), PION_REQUIRE_PINNED=1 (refuse any compiler
@@ -135,9 +138,9 @@ CC="$work/cc.sh" "$PIONC" build --release --target "$qbe_target" --emit-staticli
 if [ "$target" = "win32-arm64" ]; then "${cc[0]}" ranlib "$work/libcli.a"; fi
 rt_extra=()
 if [ "$target" = "linux-x64" ] || [ "$target" = "win32-x64" ]; then rt_extra+=('-D__builtin_cpu_supports(x)=0'); fi
-"${cc[@]}" -std=c11 -O2 "${cc_extra[@]}" ${rt_extra[@]+"${rt_extra[@]}"} -I"$PION_RT_DIR" -c "$PION_RT_DIR/pion_rt.c" -o "$work/pion_rt.o"
+"${cc[@]}" -std=c11 -Os "${cc_extra[@]}" ${rt_extra[@]+"${rt_extra[@]}"} -I"$PION_RT_DIR" -c "$PION_RT_DIR/pion_rt.c" -o "$work/pion_rt.o"
 mkdir -p "$(dirname "$out")"
-"${cc[@]}" -O2 "${cc_extra[@]}" -o "$out" "$work/libcli.a" "$work/pion_rt.o" "${libs[@]}"
+"${cc[@]}" -Os "${cc_extra[@]}" -o "$out" "$work/libcli.a" "$work/pion_rt.o" "${libs[@]}"
 if [ "$target" = "darwin-arm64" ]; then strip "$out"; fi
 
 # What the binary links: the system's alone.
@@ -160,8 +163,8 @@ case "$target" in
     while IFS= read -r dll; do
       case "$dll" in
         machine:*) ;;
-        api-ms-win-*.dll|kernel32.dll|ntdll.dll|ws2_32.dll|advapi32.dll|bcrypt.dll|bcryptprimitives.dll|userenv.dll|shell32.dll) ;;
-        *) fail "links $dll, which is not Windows' own" ;;
+        api-ms-win-*.dll|kernel32.dll|ws2_32.dll) ;;
+        *) fail "links $dll, more than Windows' kernel32, ws2_32 and C runtime (each stillfail and stillfail-job loads it)" ;;
       esac
     done <<< "$imports"
     ;;
@@ -181,7 +184,7 @@ case "$target" in
 esac
 
 # How large it may be: small enough to start at once and to be copied into every station's jobs/bin.
-most=153600; [ "$target" = "win32-x64" ] && most=204800
+most=180224; [ "$target" = "win32-x64" ] && most=204800
 size="$(wc -c < "$out" | tr -d ' ')"
 [ "$size" -le "$most" ] || fail "is $size bytes, more than $target's $most"
 echo "build.sh: $target $size bytes (at most $most)" >&2

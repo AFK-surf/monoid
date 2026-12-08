@@ -251,7 +251,11 @@ fn ClientCore::evaluate_chat_subchats_topic(self : ClientCore, id : Int64, topic
       None => ()
     }
   }
-  let local_hits = store::find_said_in_threads(self.db, targets, words)
+  let local_hits = store::find_said_in_threads(
+    self.db, targets, words,
+    post_filter=unicode_terms_filter(words),
+    char_groups=views::unicode_search_char_groups(words),
+  )
   let trimmed = present::js_trim(q)
   let searches : Array[protocol::Topic] = []
   for at in stations { searches.push(subchats_search_topic(at, trimmed)) }
@@ -482,9 +486,13 @@ fn ClientCore::call_feedback_dismiss(self : ClientCore, id : Int64, params : bas
 /// The team's replies on a workspace's bug reports changed (its event, its socket opening, an answer from here): read
 /// again of still.fail cloud as the account that holds it (`feedbackChanged` / `#feedback`): kept as given, let go of
 /// where the account is no member (404, 403); an answer after the account or the workspace's access moved not kept.
-pub fn ClientCore::feedback_changed(self : ClientCore, ws : String) -> Unit {
+pub fn ClientCore::feedback_changed(self : ClientCore, ws : String, force : Bool = false) -> Unit {
   let sub = self.membership.effective_sub()
   if ws.length() == 0 || sub.length() == 0 || !self.can_read_workspace(ws) {
+    return
+  }
+  if !force && !self.links_workspace_now(ws) {
+    self.feedback_synced.remove(ws)
     return
   }
   let exec = match self.lock_writes.cloud_exec {
@@ -494,8 +502,12 @@ pub fn ClientCore::feedback_changed(self : ClientCore, ws : String) -> Unit {
   let gen = self.auth.workspace_auth_gen(ws)
   let epoch = self.account_epoch
   let may = fn() -> Bool { self.account_epoch == epoch && self.auth.workspace_auth_gen(ws) == gen }
+  self.feedback_synced.set(ws, true)
   exec(sub, "GET", "/v1/workspaces/" + encode_uri_component(ws) + "/feedback", None, may, fn() -> Unit { () }, fn(r : Result[CloudReply, protocol::CoreError]) -> Unit {
     if !may() || !self.can_read_workspace(ws) {
+      if self.account_epoch == epoch {
+        self.feedback_synced.remove(ws)
+      }
       return
     }
     match r {
@@ -509,26 +521,35 @@ pub fn ClientCore::feedback_changed(self : ClientCore, ws : String) -> Unit {
         let _ = store::delete_workspace_pref(self.db, ws, present::FEEDBACK_RECORD)
         let _ = store::delete_workspace_pref(self.db, ws, present::FEEDBACK_DISMISSED)
         self.feedback_touched = true
+      } else {
+        self.feedback_synced.remove(ws)
       }
-      Err(_) => ()
+      Err(_) => self.feedback_synced.remove(ws)
     }
   })
 }
 
-/// The account's events socket opened (`cloudSync.onOpen`): each workspace it holds read again (what changed while it
-/// was closed).
+/// The account's events socket opened (`cloudSync.onOpen`): each linked workspace read again (what changed while it
+/// was closed); unlinked workspaces are left unsynced until switched to (`feedback_sync_linked`).
 pub fn ClientCore::feedback_cloud_opened(self : ClientCore) -> Unit {
   if self.membership.is_unauthenticated() || self.membership.is_session_invalidated() {
     return
   }
-  let me = match account_doc_json(self.db, "me") {
-    Some(j) => j
-    None => return
+  self.feedback_cloud_ready = true
+  self.feedback_synced.clear()
+  for ws in self.linked_workspaces() {
+    self.feedback_changed(ws)
   }
-  for w in present::cj_arr(me, "workspaces") {
-    match base_codec::json_get(w, "id") {
-      Some(base_codec::Json::Str(ws)) => self.feedback_changed(ws)
-      _ => ()
+}
+
+/// Lazily reads feedback for any linked workspace not yet synced since the last socket open or feedback event.
+pub fn ClientCore::feedback_sync_linked(self : ClientCore) -> Unit {
+  if !self.feedback_cloud_ready || self.membership.is_unauthenticated() || self.membership.is_session_invalidated() {
+    return
+  }
+  for ws in self.linked_workspaces() {
+    if self.feedback_synced.get(ws).is_none() {
+      self.feedback_changed(ws)
     }
   }
 }

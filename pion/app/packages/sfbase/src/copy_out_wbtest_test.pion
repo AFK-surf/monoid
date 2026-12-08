@@ -181,3 +181,46 @@ test "peek_copy_node: a copy answered after the card shows another value says co
   if !collections::ordered_map_contains_mapkey(copied, "https://example.com/a") { panic("the copy kept for the value copied") }
   t.dispose()
 }
+
+///|
+test "copy_secret_then: runs done only on confirmed secret write, toasts copyFailed on refusal, drops closed shell" {
+  let felt : Array[Int] = []
+  let t = copy_rig(felt)
+  window_shells_reset()
+  window_shell_begin(1)
+  let ran : Array[Int] = []
+  // 1. Confirmed write runs done on next frame in asking shell and clears after clear_ms
+  in_shell(1, fn() {
+    copy_secret_then("seed-phrase-secret", clear_ms=sf::secret_copied_life, fn() { ran.push(current_shell()) })
+  })
+  if !(t.clipboard() == "seed-phrase-secret") { panic("secret write reached clipboard") }
+  if !(t.clipboard_secret() == Some(sf::secret_copied_life)) { panic("secret expiry armed") }
+  if !(ran.is_empty()) { panic("done waits for next frame") }
+  t.frame(ms=16.0)
+  if ran != [1] { panic("done ran in asking shell") }
+  t.run_for(sf::secret_copied_life)
+  if !(t.clipboard() == "") { panic("secret auto-cleared after clear_ms") }
+  // 2. Refused write skips done and toasts common.copyFailed without writing
+  t.clipboard_refuses(true)
+  let n = toast_n()
+  in_shell(1, fn() {
+    copy_secret_then("refused-secret", clear_ms=sf::secret_copied_life, fn() { ran.push(99) })
+  })
+  t.frame(ms=16.0)
+  if ran != [1] { panic("refused secret write must not run done") }
+  if !(t.clipboard() == "") { panic("refused secret write must not populate clipboard") }
+  if !(t.clipboard_secret() == Option::None) { panic("refused secret write must not arm expiry") }
+  if !(toast_n() == n + 1 && toast_words() == "common.copyFailed") { panic("refused secret write must toast common.copyFailed: " + toast_words()) }
+  // 3. Closed shell drops both success and refusal callbacks
+  let n2 = toast_n()
+  in_shell(1, fn() {
+    copy_secret_then("closed-shell-secret", clear_ms=sf::secret_copied_life, fn() { ran.push(100) })
+  })
+  window_shell_gone(1)
+  t.frame(ms=16.0)
+  if ran != [1] { panic("closed shell secret copy must not run done") }
+  if toast_n() != n2 { panic("closed shell secret refusal must not toast") }
+  if !t.at_rest() { panic("at rest after closed shell secret copy") }
+  window_shells_reset()
+  t.dispose()
+}

@@ -71,6 +71,8 @@ struct BoardOwn {
   items_by : signals::KeyedList[String, sfbase::ChatItem]
   items : () -> Array[sfbase::ChatItem]
   drafts_by : () -> collections::OrderedMap[String, sfbase::BoardDraft]
+  /// The drafts a project's or a tag's filter keeps out of 待派发 (a draft has neither), said in its place.
+  drafts_hidden : () -> Int
   stations_by : signals::KeyedList[String, sfbase::StationChoice]
   me : () -> String
   mut columns : () -> Array[(String, String)]
@@ -416,16 +418,19 @@ pub fn board_node(v : view::View, src : sfbase::Source, tips : sf::TipLayer, wor
     }
   }, loc="src/sfpages/board_node.pion@stillfail")
   let items = fn() { items_now.get() }
-  let drafts_now = signals::computed(fn(_) {
+  let drafts_filtered = fn() {
     let w = ws()
-    if sfbase::workspace_projects_on(src, w) &&
-    (sfbase::project_filter_of(w) is .Named(_) || sfbase::tag_filter_of(w) is Some(_)) {
+    sfbase::workspace_projects_on(src, w) && (sfbase::project_filter_of(w) is .Named(_) || sfbase::tag_filter_of(w) is Some(_))
+  }
+  let drafts_now = signals::computed(fn(_) {
+    if drafts_filtered() {
       []
     } else {
-      sfbase::board_drafts_of(src, w)
+      sfbase::board_drafts_of(src, ws())
     }
   }, loc="src/sfpages/board_node.pion@stillfail")
   let drafts = fn() { drafts_now.get() }
+  let drafts_hidden = signals::computed(fn(_) { if drafts_filtered() { sfbase::board_drafts_of(src, ws()).length() } else { 0 } }, loc="src/sfpages/board_node.pion@stillfail")
   let drafts_map = signals::computed(fn(_) { collections::ordered_map_from_array(collections::arr_map(drafts(), fn(d) { (d.id, d) })) }, loc="src/sfpages/board_node.pion@stillfail")
   let stations_now = signals::computed(fn(_) {
     let rows = match workspace() {
@@ -460,6 +465,7 @@ pub fn board_node(v : view::View, src : sfbase::Source, tips : sf::TipLayer, wor
     items_by: v.keyed_by(items, sfbase::row_name),
     items: items,
     drafts_by: fn() { drafts_map.get() },
+    drafts_hidden: fn() { drafts_hidden.get() },
     stations_by: v.keyed_by(fn() { stations_now.get() }, fn(c) { c.station }),
     me: fn() { me_now.get() },
     columns: fn() { [] },
@@ -1268,7 +1274,7 @@ fn board_column(col : view::View, src : sfbase::Source, tips : sf::TipLayer, own
   let ends = if wide { (0.0, 0.0) } else { (board_pad, board_pad) }
   let rows = fn() {
     let out = collections::arr_map(cards(), fn(k) { CardRow(k) })
-    if out.is_empty() && (key != "draft" || (wide && !sfbase::board_adding.get())) {
+    if out.is_empty() && (key != "draft" || (own.drafts_hidden)() > 0 || (wide && !sfbase::board_adding.get())) {
       out.push(EmptyRow)
     }
     out
@@ -1286,7 +1292,17 @@ fn board_column(col : view::View, src : sfbase::Source, tips : sf::TipLayer, own
         }
         EmptyRow => {
           row.padding(.Is((ends.0 + 4.0, 6.0, ends.1 + 4.0, 6.0)), loc="src/sfpages/board_node.pion@stillfail") |> ignore
-          sf::words_node(row, fn() { if key == "draft" { board_words("empty-draft") } else { board_words("empty") } }, fn() {
+          // (待派发's drafts a filter keeps out, said: never an empty column that is not)
+          sf::words_node(row, fn() {
+            let hidden = (own.drafts_hidden)()
+            if key == "draft" && hidden > 0 {
+              sf::t("web-main.board.drafts_hidden", args=[("n", hidden.to_string())])
+            } else if key == "draft" {
+              board_words("empty-draft")
+            } else {
+              board_words("empty")
+            }
+          }, fn() {
             card_meta_look
           }, loc="src/sfpages/board_node.pion@stillfail")
           |> ignore
@@ -1429,11 +1445,27 @@ fn board_add(a : view::View, own : BoardOwn, wide : Bool, tips : sf::TipLayer) -
     w.field.set("")
     sfbase::writing_text(own.src, w, "")
   }
+  let restore_slot = fn(fid : String, fwords : String) {
+    sfbase::board_writing_restore(ws, fid)
+    own.draft_id.set(fid)
+    let restored = sfbase::writing(own.src, sfbase::board_file_key(ws, fid))
+    restored.field.set(fwords)
+    sfbase::writing_text(own.src, restored, fwords)
+    if wide {
+      sfbase::board_adding.set(true)
+    }
+  }
+  let next_slot = fn() {
+    match sfbase::board_writing_fail_pop(ws) {
+      Some((fid, fwords)) => restore_slot(fid, fwords)
+      Option::None => own.draft_id.set(sfbase::board_writing_renew(ws))
+    }
+  }
   let discard = fn() {
     sfbase::board_files_discard(own.src, ws, own.draft_id.untracked(), signals::untracked(files))
     sfbase::board_pick_forget(own.src, signals::untracked(fn() { board_station_now(own) }), own.draft_id.untracked())
     emptied(signals::untracked(writing))
-    own.draft_id.set(sfbase::board_writing_renew(ws))
+    next_slot()
   }
   let add = fn(w : sfbase::Writing, start : Bool) {
     let st = signals::untracked(fn() { board_station_now(own) })
@@ -1451,6 +1483,8 @@ fn board_add(a : view::View, own : BoardOwn, wide : Bool, tips : sf::TipLayer) -
     // (the draft and its line put away one change: what moves for it goes from where all of it stood before)
     let id = own.draft_id.untracked()
     let attached = signals::untracked(files)
+    let failed = [false]
+    let settled = [false]
     signals::start_batch()
     // (wide, put away at once once written, its words in it, its room let go first: its draft comes in its place,
     // grown from where it was)
@@ -1458,17 +1492,6 @@ fn board_add(a : view::View, own : BoardOwn, wide : Bool, tips : sf::TipLayer) -
       own.room_made.set(own.room_made.untracked() + 1)
       sfbase::board_adding.set(false)
     }
-    let added = sfbase::board_draft_add(own.src, ws, words, st, name, id=id, files=attached)
-    if wide && !start && added is Some(id) {
-      own.added_from = collections::opt_map(from, fn(r) { (id, r) })
-    }
-    if added is Some(_) {
-      // (narrow it stays, 待派发's own line, empty for the next)
-      emptied(w)
-      own.draft_id.set(sfbase::board_writing_renew(ws))
-    }
-    signals::end_batch()
-    guard start && added is Some(id) else { return }
     let draft : sfbase::BoardDraft = sfbase::BoardDraft::{
       id: id,
       title: utf16::trim(words, chars=" \n\r\t"),
@@ -1476,8 +1499,38 @@ fn board_add(a : view::View, own : BoardOwn, wide : Bool, tips : sf::TipLayer) -
       station_name: name,
       files: attached,
     }
-    own.start_from = collections::opt_map(from, fn(r) { (st + "/" + sfbase::board_key_of(draft), r) })
-    sfbase::board_start(own.src, ws, draft)
+    let added = sfbase::board_draft_add(own.src, ws, words, st, name, id=id, files=attached, on_saved=fn() {
+      if start {
+        own.start_from = collections::opt_map(from, fn(r) { (st + "/" + sfbase::board_key_of(draft), r) })
+        sfbase::board_start(own.src, ws, draft)
+      }
+    }, on_failed=fn(err) {
+      failed[0] = true
+      if err != "" {
+        sfbase::toast_later(err)
+      }
+      if !settled[0] {
+        // Synchronous rejection before the active slot was cleared: keep draft in place untouched.
+        if wide {
+          sfbase::board_adding.set(true)
+        }
+      } else if !sfbase::board_writing_kept(own.src, ws) {
+        restore_slot(id, words)
+      } else {
+        // User already typed another draft in the composer: queue this failed draft for automatic restoration next.
+        sfbase::board_writing_fail_push(ws, id, words)
+      }
+    })
+    settled[0] = true
+    if wide && !start && !failed[0] && added is Some(id) {
+      own.added_from = collections::opt_map(from, fn(r) { (id, r) })
+    }
+    if !failed[0] && added is Some(_) {
+      // (narrow it stays, 待派发's own line, empty for the next)
+      emptied(w)
+      next_slot()
+    }
+    signals::end_batch()
   }
   let cancel = fn() {
     discard()

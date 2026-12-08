@@ -223,6 +223,7 @@ fn new_slot_runtime_session(dev : RuntimeSession, db : sql::Sql, core : sync::Cl
     autodial_waiting: Map::new(),
     autodial_wait_turn: 0,
     ws_detail_inflight: Map::new(),
+    ws_detail_fetched: Map::new(),
     inflight_ws_confirm: Map::new(),
     pending_live_ws_replay_seq: Map::new(),
     ws_confirm_401_rotated_count: Map::new(),
@@ -679,6 +680,7 @@ fn retire_slot(slot : RuntimeSession) -> Unit {
   }
   slot.autodialed.clear()
   slot.ws_detail_inflight.clear()
+  slot.ws_detail_fetched.clear()
   ws_confirm_let_go(slot)
   clear_all_ws_confirm_401_state(slot)
   match slot.cloud {

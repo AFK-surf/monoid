@@ -31,6 +31,20 @@ fn said(p : Plan) -> String {
       sb.to_string()
     }
     Plan::Say(words, code) => code.to_string() + ": " + words
+    Plan::Install(argv, who, data, shell) => "install(" + who + ", " + data + ", " + shell.join("|") + "): " + argv.join("|")
+    Plan::Swap(job) => {
+      let r = job.args
+      "swap(" + job.app + ", " + job.data + ", " + job.config + ", " + job.looks.to_string() + "x" + job.poll_ms.to_string() + "ms" +
+      (if job.allow_pid { ", any pid" } else { "" }) +
+      ", " +
+      r.mode +
+      ", <" +
+      r.source +
+      ">, " +
+      r.waits.join(",") +
+      "): " +
+      job.station.join("|")
+    }
   }
 }
 
@@ -141,14 +155,20 @@ test "Windows: admin, named after the product" {
   )
 }
 
-test "Windows: the screen service, and the commands its scripts keep" {
+test "Windows: the screen service, and the command its scripts keep" {
   let own = APP + "\\station\\stillfail-screen-svc.exe"
   let installed = "C:\\Program Files\\still.fail\\screen-service\\stillfail-screen-svc.exe"
   expect(win(["screen-service", "status"], [], [own, installed]), ": " + own + "|status")
   expect(win(["screen-service", "status"], [], [installed]), ": " + installed + "|status")
   expect(win(["screen-service", "status"], [], []), "1: stillfail screen-service: stillfail-screen-svc.exe not found in " + APP)
   expect(win(["screen-service"], [], [own]), "2: usage: stillfail screen-service install|uninstall|status")
-  expect(win(["update", "--beta"], [], []), "2: stillfail update: run it as " + APP + "\\bin\\stillfail.cmd update")
+  let ps = "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe|-NoLogo|-NoProfile|-NonInteractive|-ExecutionPolicy|Bypass|-Command|"
+  expect(win(["screen-service", "Install"], [], [own]), "STILLFAIL_SVC_BIN=" + own + " STILLFAIL_SVC_DO=install : " + ps + ELEVATED)
+  expect(win(["screen-service", "uninstall"], [], [installed]), "STILLFAIL_SVC_BIN=" + installed + " STILLFAIL_SVC_DO=uninstall : " + ps + ELEVATED)
+  // (what PowerShell is given to read holds no path, and no double quote CommandLineToArgvW would take for its own)
+  expect(if ELEVATED.contains("\"") || ELEVATED.contains("C:") { "in it" } else { "none" }, "none")
+  expect(win(["screen-service", "install"], [], []), "1: stillfail screen-service: stillfail-screen-svc.exe not found in " + APP)
+  expect(win(["uninstall"], [], []), "2: stillfail uninstall: run it as " + APP + "\\bin\\stillfail.cmd uninstall")
   expect(win([], [], []), "2: " + USAGE_WINDOWS)
   expect(win(["move", "x"], [], []), "2: " + USAGE_WINDOWS)
 }

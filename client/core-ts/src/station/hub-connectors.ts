@@ -85,7 +85,8 @@ export class HubConnectors {
   #discoveryKey(workspace: string): string | null {
     const config = this.#core.cloudSync.workspaceHub(workspace);
     const account = this.#account(workspace);
-    return this.#core.runner.closed || config === null || config.account !== account || !this.#allowed(workspace)
+    const linked = this.#core.stations?.linksWorkspace ? this.#core.stations.linksWorkspace(workspace) : true;
+    return this.#core.runner.closed || !linked || config === null || config.account !== account || !this.#allowed(workspace)
       ? null : JSON.stringify([account, config.url, this.#gen(workspace)]);
   }
 
@@ -109,6 +110,20 @@ export class HubConnectors {
       const discovery = { key, attempt: 0 };
       this.#discovered.set(workspace, discovery);
       this.#probe(workspace, discovery, wire);
+    }
+  }
+
+  /// Drops connector discovery for unlinked workspaces and starts discovery for newly linked ones.
+  reconcile(): void {
+    const seen = new Set<string>();
+    for (const workspace of [...this.#discovered.keys()]) {
+      seen.add(workspace);
+      this.discover(workspace);
+    }
+    for (const [workspace] of this.#core.workspaces.owned()) {
+      if (!seen.has(workspace) && (!this.#core.stations?.linksWorkspace || this.#core.stations.linksWorkspace(workspace))) {
+        this.discover(workspace);
+      }
     }
   }
 

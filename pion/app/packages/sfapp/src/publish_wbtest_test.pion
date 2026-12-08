@@ -97,6 +97,7 @@ test "sharing a chat on a small screen: a table wider than the screen and the us
     // (as it has come in: its words seen once its ground is)
     t.run_for(sfpages::publish_in_ms)
     t.run_for(ui::move_most_ms)
+    t.click(.Button, label="全选")
     t.click(.Button, label="保存到相册")
     t.run_for(motion::presence_in_ms)
     let (pw, ph) = collections::opt_unwrap(sfbase::png_size(t.kept()[0].2))
@@ -133,6 +134,7 @@ test "分享图片: the page shows the picture as it would be, 取消, 复制 an
   if !(picture_mine_at_end(t)) { panic("assertion failed at publish_wbtest.mbt:114: " + collections::arr_map(t.words(), fn(w) { w.0 }).join("|")) }
   if !(t.find("已允许使用 Axiom 查询 token") is Some(_)) { panic("assertion failed at publish_wbtest.mbt:115: " + collections::arr_map(t.words(), fn(w) { w.0 }).join("|")) }
   if !(t.find("申请使用「Axiom 查询 token」：查登录页的错误日志") is Option::None) { panic("assertion failed at publish_wbtest.mbt:116: expected true") }
+  t.click(.Button, label="全选")
   // the log and the cache left out: tapped, each is unticked (nothing opens); brought up from under the screen's foot
   // (a file's card says its name's stem and its extension apart, as the chat's)
   for _ in 0..<6 {
@@ -199,6 +201,7 @@ test "分享图片 on an iPhone Duo: the system's tabs put away, its way back an
     open_publish_page()
     t.run_for(ui::move_most_ms)
     if !(t.find("部署登录页") is Some(_)) { panic("assertion failed at publish_wbtest.mbt:182: expected true") }
+    t.click(.Button, label="全选")
     let said = t.nav_said()
     for id in ["\"bare\":true", "lead/over/close", "over/copy", "复制图片", "over/act", "保存到相册"] {
       if !said.contains(id) {
@@ -247,6 +250,7 @@ test "分享图片: a message unticked fades on the page and is not in the pictu
   t.run_for(sf::presented_rest() - t.time())
   // (as it has come in: its words seen once its ground is)
   t.run_for(sfpages::publish_in_ms)
+  t.click(.Button, label="全选")
   // a box to tick for each message, all ticked; the agent's words (the second) left out
   let ticks = t.all(.Checkbox, label="放进图片")
   if !(ticks.length() == 4) { panic("assert_eq failed at publish_wbtest.mbt:233") }
@@ -424,6 +428,7 @@ fn publish_viz_page(calls : Array[Made], platform? : Int) -> ui::Tester {
   // (as it has come in: its words seen once its ground is)
   t.run_for(sfpages::publish_in_ms)
   t.run_for(ui::move_most_ms)
+  t.click(.Button, label="全选")
   t
 }
 
@@ -635,6 +640,7 @@ test "分享图片: an off-viewport HTML page mounts only when scrolled into sig
   t.run_for(sf::presented_rest() - t.time())
   t.run_for(sfpages::publish_in_ms)
   t.run_for(ui::move_most_ms)
+  t.click(.Button, label="全选")
   // off-viewport HTML page is not mounted on open
   if !(!collections::ordered_map_keys_iter(sfbase::viz_frames).any(fn(k) { k.starts_with("publish/") })) { panic("assertion failed at publish_wbtest.mbt:602: off-viewport html mounted on open") }
   t.click(.Button, label="保存到相册")
@@ -654,4 +660,63 @@ test "分享图片: an off-viewport HTML page mounts only when scrolled into sig
   if !(!t.shots()[0].join("|").contains(".html")) { panic("assertion failed at publish_wbtest.mbt:617: " + t.shots()[0].join("|")) }
   if !(sfpages::publish_has_still("f0")) { panic("assertion failed at publish_wbtest.mbt:618: expected true") }
   if !(t.kept().length() == 1) { panic("assert_eq failed at publish_wbtest.mbt:619") }
+}
+
+///|
+test "分享图片: on a narrow screen the select-all button sits compactly beside the title's first line" {
+  let calls : Array[Made] = []
+  let t = publish_core(calls, menu=true, width=390.0, height=844.0, platform=2)
+  open_publish_page()
+  t.frame()
+  t.run_for(sf::presented_rest() - t.time())
+  t.run_for(sfpages::publish_in_ms)
+  let title = collections::opt_unwrap(t.rect_of("部署登录页"))
+  let btn = collections::opt_unwrap(t.query(.Button, label="全选")).rect
+  if !(btn.2 < 140.0) { panic("select-all button stretched too wide: w=\{dmath::format_double_shortest(btn.2)}") }
+  if !(btn.0 > title.0 + title.2) { panic("select-all button should sit to the right of title") }
+  let title_mid = title.1 + title.3 / 2.0
+  let btn_mid = btn.1 + btn.3 / 2.0
+  if !((btn_mid - title_mid).abs() <= 2.5) {
+    panic("select-all button not aligned with title first line: title_mid=\{dmath::format_double_shortest(title_mid)} btn_mid=\{dmath::format_double_shortest(btn_mid)}")
+  }
+}
+
+///|
+test "分享图片: message and attachment selection stays fixed while a picture is being taken" {
+  let calls : Array[Made] = []
+  let t = publish_viz_page(calls)
+  let view = publish_viz_drawn_up(t)
+  t.run_for(ui::move_most_ms)
+  let (bw, bh) = match view_rect(t, view) {
+    Some((_, _, w, h)) => (w, h)
+    Option::None => panic("HTML fixture is out of sight")
+  }
+  t.click(.Button, label="保存到相册")
+  t.run_for(sfpages::publish_viz_settle_ms + 100.0)
+  if t.shots().length() != 0 { panic("expected the export to be waiting for HTML") }
+  let message = t.get(.Checkbox, label="放进图片")
+  let attachment = t.get(.Button, label="移出图片")
+  let (mx, my, mw, mh) = message.rect
+  let (ax, ay, aw, ah) = attachment.rect
+  t.tap(ax + aw / 2.0, ay + ah / 2.0)
+  t.tap(mx + mw / 2.0, my + mh / 2.0)
+  if sfpages::publish_left_out("f0") || sfpages::publish_message_left_out(3.0) {
+    panic("selection changed while export was waiting")
+  }
+  if !message.disabled || !attachment.disabled {
+    panic("the selection controls should be disabled while exporting")
+  }
+  let png = publish_blank_png((bw * 2.0).to_int(), (bh * 2.0).to_int())
+  if !t.view_said("{\"still\":{\"view\":\{view}},\"b\":\"\{codec::hex(png)}\"}") {
+    panic("expected the waiting HTML snapshot to be accepted")
+  }
+  t.run_for(motion::presence_in_ms)
+  if t.shots().length() != 1 || !t.shots()[0].join("|").contains("这周的发布节奏") || !sfpages::publish_has_still("f0") {
+    panic("the exported picture should contain the selected message and the HTML snapshot")
+  }
+  t.click(.Button, label="移出图片")
+  t.click(.Checkbox, label="放进图片")
+  if !sfpages::publish_left_out("f0") || !sfpages::publish_message_left_out(3.0) {
+    panic("selection should be editable again after export")
+  }
 }

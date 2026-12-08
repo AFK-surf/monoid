@@ -30,9 +30,9 @@ fn scroll_run_clear(t : ui::Tester, words : String) -> Double {
 }
 
 ///|
-test "a bare address tapped is handed to the system; one to a chat opens it here" {
+test "a bare address tapped is handed to the system (openLinks system); one to a chat opens it here" {
   let calls : Array[Made] = []
-  let t = fake_core(calls)
+  let t = fake_core(calls, over=links_system_prefs)
   scroll_run_clear(t, "example.com/bench/list") |> ignore
   t.tap_run("https://example.com/bench/list")
   if !(t.opened() == ["https://example.com/bench/list"]) { panic("assert_eq failed at links_wbtest.mbt:28") }
@@ -40,6 +40,38 @@ test "a bare address tapped is handed to the system; one to a chat opens it here
   t.tap_run("首页的列表改成按天分组")
   if !(sfbase::app.nav.depth() == (depth + 1)) { panic("assert_eq failed at links_wbtest.mbt:31") }
   if !(t.opened().length() == 1) { panic("assert_eq failed at links_wbtest.mbt:32") }
+}
+
+///|
+/// The device's prefs as the core says them, web links set to open in the system's browser (prefs `openLinks`).
+fn links_system_prefs(name : String, tp : sfbase::Topic) -> sfbase::Topic {
+  guard name == "prefs" else { return tp }
+  let m : collections::OrderedMap[String, codec::Json] = match tp.value {
+    Some(codec::Json::Object(o)) => o.copy()
+    _ => collections::ordered_map_new()
+  }
+  m.set("openLinks", codec::Json::String("system"))
+  sfbase::Topic::{ ..tp, value: Some(codec::Json::Object(m)) }
+}
+
+///|
+test "a bare address tapped on Android with links left to the app (openLinks unset), its workspace's owner known: a page of its own in the app's browser, never the system's" {
+  let calls : Array[Made] = []
+  // (the core answering all it is asked, prefs.set too: the store the page opens in is named there first)
+  let t = links_core(calls, "chat")
+  sfbase::accounts_subs_sync(["acct-a"])
+  sfbase::workspace_owner_set("ws1", "acct-a")
+  t.run_for(ui::move_most_ms)
+  if !(!sfbase::web_open_in_system_default()) { panic("links: openLinks left unset") }
+  scroll_run_clear(t, "example.com/bench/list") |> ignore
+  let depth = sfbase::app.nav.depth()
+  t.tap_run("https://example.com/bench/list")
+  t.run_for(ui::move_most_ms)
+  if !(t.opened() == []) { panic("links: not the system's: " + t.opened().join(",")) }
+  match sfbase::app.nav.top() {
+    .WebPage(at) => if !(at.url == "https://example.com/bench/list" && at.owner == "acct-a" && sfbase::app.nav.depth() == depth + 1) { panic("links: its page: " + at.url + " " + at.owner) }
+    p => panic("links: no page of the open web on top: " + sfbase::page_kind(p) + " opened " + t.opened().join(",") + " held \{sfbase::web_sessions_held()} here \{sfbase::web_browser_here()} calls " + collections::arr_map(calls, fn(c) { c.name }).join(","))
+  }
 }
 
 ///|
@@ -245,12 +277,13 @@ test "a chat's link of a workspace the viewer is not in, tapped or from outside:
 }
 
 ///|
-test "a link that is not still.fail's: handed to the system; none takes it: said so" {
+test "a link that is not still.fail's: on Android a page of its own in the app's browser, never the system's" {
   let calls : Array[Made] = []
   let t = links_core(calls, "chat")
   sfbase::open_link("https://example.com/a")
-  if !(t.opened() == ["https://example.com/a"]) { panic("assert_eq failed at links_wbtest.mbt:248") }
-  if !(sfbase::app.nav.depth() == 2) { panic("assert_eq failed at links_wbtest.mbt:249") }
+  t.run_for(ui::move_most_ms)
+  if !(t.opened() == []) { panic("assert_eq failed at links_wbtest.mbt:248: " + t.opened().join(",")) }
+  if !(sfbase::app.nav.top() is .WebPage(_) && sfbase::app.nav.depth() == 3) { panic("assert_eq failed at links_wbtest.mbt:249") }
 }
 
 ///|
@@ -752,4 +785,43 @@ test "signed in with no workspace yet (a person new here, back from the sign-in 
   t.post(hostapi::system_channel, "{\"link\":\"https://app.still.fail/o/ws1/st1/s-c2\"}")
   t.run_for(ui::move_most_ms)
   if !sfbase::links_wait() { panic("a chat's link dropped on the landing") }
+}
+
+///|
+test "browser back follows its entry after jumping to before reload" {
+  let t = links_core([], "home", w=1280.0, h=840.0, platform=4)
+  // Older browser entries A, B, C. Reload at C, then open D inside the app.
+  t.post(sfbase::web_page_channel, "{\"led\":true}")
+  t.post(hostapi::system_channel, "{\"link\":\"https://app.still.fail/o/ws1/st1/s-c3\"}")
+  t.run_for(ui::move_most_ms)
+  if !top_session_is("s-c3") { panic("reload setup did not land on C") }
+  sfbase::open_chat(sfbase::chat_ref("ws1/st1", "s-c4"))
+  t.run_for(ui::move_most_ms)
+  if !top_session_is("s-c4") { panic("opening D failed") }
+  if !(sfbase::history_tops().0.length() == 1) { panic("expected only C in app back history") }
+  // Browser history menu jumps to A, then browser Forward goes to B.
+  t.post(sfbase::web_page_channel, "{\"go\":-3,\"link\":\"https://app.still.fail/o/ws1/st1/s-c1\"}")
+  t.run_for(ui::move_most_ms)
+  if !top_session_is("s-c1") { panic("browser jump did not land on A") }
+  t.post(sfbase::web_page_channel, "{\"go\":1,\"link\":\"https://app.still.fail/o/ws1/st1/s-c2\"}")
+  t.run_for(ui::move_most_ms)
+  if !top_session_is("s-c2") { panic("browser forward did not land on B") }
+  // Browser goes back to A. The app must honor that and preserve the browser entry.
+  t.post(sfbase::web_page_channel, "{\"go\":-1,\"link\":\"https://app.still.fail/o/ws1/st1/s-c1\"}")
+  t.run_for(ui::move_most_ms)
+  if !top_session_is("s-c1") {
+    let session = collections::opt_map(top_chat(), fn(r) { r.session }).unwrap_or("")
+    panic("browser back targeted A, app showed \{session}; page events: \{t.app_told("stillfail.page.place").join(" ")}")
+  }
+  let moves = t.app_told("stillfail.page.place")
+  if !moves[moves.length() - 1].contains("\"path\":\"/o/ws1/st1/s-c1\"") ||
+  collections::arr_iter(moves).any(fn(event) { event.contains("\"kind\":\"go\"") }) {
+    panic("browser traversal changed the wrong history entry")
+  }
+  sfbase::open_chat(sfbase::chat_ref("ws1/st1", "s-c4"))
+  t.run_for(ui::move_most_ms)
+  let after = t.app_told("stillfail.page.place")
+  if after.length() != moves.length() + 1 || !after[after.length() - 1].contains("\"kind\":\"push\"") {
+    panic("opening a chat after the browser jump must add exactly one entry")
+  }
 }

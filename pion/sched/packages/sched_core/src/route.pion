@@ -126,7 +126,7 @@ fn Ctx::route(self : Ctx, rule : Rule, fair : Fair) -> form::Json {
           }
           _ => ()
         }
-        let picks = self.route_tier(station, tier, tols, scorers, cs)
+        let picks = self.route_tier(station, tier, tols, scorers, cs, ordered=rule.strict_scorer_order)
         if picks.length() > 0 {
           self.trace_tier(tier, pool, "matched", "")
           self.skip_rest(rule, ti)
@@ -155,7 +155,7 @@ fn Ctx::route(self : Ctx, rule : Rule, fair : Fair) -> form::Json {
 
 ///| One tier's picks for the station: every account but the current one that passes its checks, metered ones only
 ///| when none paid for already can run, ranked with metered priority strict.
-fn Ctx::route_tier(self : Ctx, station : Target, tier : Tier, tols : Array[Toleration], scorers : Array[Scorer], cs : Array[(String, Program)]) -> Array[Candidate] {
+fn Ctx::route_tier(self : Ctx, station : Target, tier : Tier, tols : Array[Toleration], scorers : Array[Scorer], cs : Array[(String, Program)], ordered : Bool = false) -> Array[Candidate] {
   let pairs : Array[(Target, Option[Account])] = []
   let mut i = 0
   while i < self.accounts.length() {
@@ -203,7 +203,7 @@ fn Ctx::route_tier(self : Ctx, station : Target, tier : Tier, tols : Array[Toler
     }
     i = i + 1
   }
-  keep_best(picks, self.keep_most(), true)
+  keep_best(picks, self.keep_most(), true, ordered=ordered)
 }
 
 fn account_id_text(a : Option[Account]) -> String {

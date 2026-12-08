@@ -248,6 +248,7 @@ test "sharing a chat with a placed .mbui widget draws it synchronously in the ex
   t.frame()
   t.run_for(sf::presented_rest() - t.time())
   t.run_for(ui::move_most_ms)
+  t.click(.Button, label="全选")
   if !(!collections::ordered_map_keys_iter(sfbase::viz_frames).any(fn(k) { k.starts_with("publish/") })) { panic("assertion failed at viz_mbui_wbtest.mbt:280: no publish WebView opened for .mbui") }
   if !(t.find("0.25.0 发布与性能看板") is Some(_)) { panic("assertion failed at viz_mbui_wbtest.mbt:281: mbui widget drawn on publish preview") }
   t.click(.Button, label="保存到相册")

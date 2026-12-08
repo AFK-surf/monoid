@@ -1912,7 +1912,8 @@ export class Hub {
       }
       said = { text: [said.text, ...missing].filter((t) => t !== "").join("\n\n"), attachments: said.attachments };
     }
-    const [n, fresh] = this.store.insertMessage({ thread: thread.id, ts: message.ts, authorKind: "person", author: message.user, ...said });
+    const fromBot = message.fromBot === true || chat.knownPerson?.(message.user)?.bot === true;
+    const [n, fresh] = this.store.insertMessage({ thread: thread.id, ts: message.ts, authorKind: "person", author: message.user, ...said, ...(fromBot ? { fromBot: true } : {}) });
     if (fresh) {
       const deferred = [...quotedFiles, ...deferredMessageFiles];
       if (deferred.length > 0) this.store.recordDeferredFiles(thread.id, n, deferred);
@@ -1966,7 +1967,7 @@ export class Hub {
   /// (without deliveries), so the thread on the pages and chat_history are complete and the log keeps Slack's order.
   /// Historical files are recorded as deferred metadata instead of eagerly downloaded during thread open.
   private async openSlackThread(chat: ChatSurface, surface: string, message: InboundMessage, createdBy: string, _key: string): Promise<ThreadRow> {
-    let earlier: { ts: string; user: string; text: string; files?: InboundFile[] }[] = [];
+    let earlier: { ts: string; user: string; text: string; fromBot?: boolean; files?: InboundFile[] }[] = [];
     if (message.ts !== message.threadTs) {
       try {
         earlier = (await chat.history?.({ channel: message.channel, threadTs: message.threadTs }, message.ts, 200)) ?? [];
@@ -1977,7 +1978,7 @@ export class Hub {
     // Asked before the thread exists, so a connect seeing the same message meanwhile cannot record it ahead of these.
     const thread = this.store.openThread(surface, message.channel, message.threadTs, null, createdBy);
     for (const m of earlier) {
-      const [n, fresh] = this.store.insertMessage({ thread: thread.id, ts: m.ts, authorKind: "person", author: m.user, text: m.text, attachments: [] });
+      const [n, fresh] = this.store.insertMessage({ thread: thread.id, ts: m.ts, authorKind: "person", author: m.user, text: m.text, attachments: [], ...(m.fromBot === true ? { fromBot: true } : {}) });
       if (fresh && m.files && m.files.length > 0) this.store.recordDeferredFiles(thread.id, n, m.files);
     }
     return thread;
@@ -2965,7 +2966,11 @@ export class Hub {
 
   chatOf(connect: string): ChatSurface | undefined {
     if (connect === INTERNAL_CONNECT) return this.internal ?? undefined;
-    return this.options.chats(connect);
+    const external = this.options.chats(connect);
+    if (external) return external;
+    // CMFT sessions live on an internal still.fail home thread joined under connect="channel" (comma/cmft.ts).
+    if (connect === "channel") return this.internal ?? undefined;
+    return undefined;
   }
 
   /// Where a connect's threads live; the rule the v10 migration follows too. A Feishu connect's are its own (its people's
@@ -2977,6 +2982,7 @@ export class Hub {
     if (kind === "comma") return commaSurface(connect);
     if (kind === "group") return groupSurface(connect);
     if (kind === "weixin") return weixinSurface(connect);
+    if (connect === "channel" && kind === undefined) return STILLFAIL_SURFACE;
     return slackSurface(connect, this.chatOf(connect)?.workspace() ?? null);
   }
 

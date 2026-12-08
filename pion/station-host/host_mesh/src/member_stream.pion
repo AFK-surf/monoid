@@ -40,7 +40,7 @@ pub fn MemberAsk::stream(self : MemberAsk, status : Int, headers : Array[(String
     let (k, v) = h
     fields.push((k, base_codec::json_str(v)))
   }
-  let message = PlaneMessage::Streamed(self.token, status, base_codec::json_stringify(base_codec::json_obj(fields)), first)
+  let message = PlaneMessage::Streamed(self.token, status, base_codec::json_stringify(base_codec::json_obj(fields)), first, Some(self.gone))
   self.inbox.input.send(move message)
 }
 
@@ -65,17 +65,23 @@ fn Plane::stream_close_zstd(self : Plane, st : MemberStream) -> Unit {
   }
 }
 
-fn Plane::stream_open(self : Plane, token : Int64, status : Int, headers : String, first : String) -> Unit {
+fn Plane::stream_open(self : Plane, token : Int64, status : Int, headers : String, first : String, gone : Option[AtomicInt] = None) -> Unit {
   match self.hub.members.get(token) {
     Some(id) => { self.hub_result(self.hub.streams[id],status,headers,first,false,true); return }
     None => ()
   }
   let asked = match self.members.asked.get(token) {
     Some(a) => a
-    None => { self.stream_gone(token); return }
+    None => {
+      match gone {
+        Some(flag) => self.emit_ask_gone(token, flag)
+        None => self.stream_gone(token)
+      }
+      return
+    }
   }
   let _ = self.members.asked.remove(token)
-  if !self.members.doors.contains(asked.conn) { self.stream_gone(token); return }
+  if !self.members.doors.contains(asked.conn) { self.emit_ask_gone(token, asked.gone); return }
   let hdr_fields = match base_codec::json_parse(headers) { Ok(Obj(f)) => f; _ => [] }
   let use_zstd = asked.zstd && !headers_has_ci(hdr_fields, "content-encoding") && is_zstd_compressible_type(headers_get_str_ci(hdr_fields, "content-type"))
   if use_zstd {
@@ -307,6 +313,16 @@ fn Plane::member_ready(self : Plane, token : Int64) -> Unit {
       if queue.put(note) && wake != 0L { sth_push_sys(wake, ptr_null(), 0L) }
     }
     None => ()
+  }
+}
+
+// Emits `MemberNote::Gone(token)` at most once for an ask's shared `gone` flag,
+// so a late `Streamed(token)` (`stream_open`) after `AskStopped`, ask deadline,
+// `member_close`, or `hub_remove_member` never enqueues a duplicate `Gone`.
+fn Plane::emit_ask_gone(self : Plane, token : Int64, gone : AtomicInt) -> Unit {
+  if gone.load() == 0 {
+    gone.store(1)
+    self.stream_gone(token)
   }
 }
 

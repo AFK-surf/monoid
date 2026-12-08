@@ -20,18 +20,31 @@ import "views"
 pub struct ChatPagesState {
   wholes : Map[String, Int]
   things_cards : Map[Int64, Map[String, (Int, Option[base_codec::Json])]]
+  outline_people : Map[String, (Int64, Int, Array[present::PersonMeta], Int)]
+  mut outline_lru_tick : Int
+  mut outline_sql_reads : Int
   mut touched : Bool
   mut outline_midnight_at : Int64
   mut outline_midnight_turn : Int
 }
 
 pub fn ChatPagesState::new() -> ChatPagesState {
-  ChatPagesState::{ wholes: Map::new(), things_cards: Map::new(), touched: false, outline_midnight_at: 0L, outline_midnight_turn: 0 }
+  ChatPagesState::{
+    wholes: Map::new(),
+    things_cards: Map::new(),
+    outline_people: Map::new(),
+    outline_lru_tick: 0,
+    outline_sql_reads: 0,
+    touched: false,
+    outline_midnight_at: 0L,
+    outline_midnight_turn: 0,
+  }
 }
 
 fn ChatPagesState::clear(self : ChatPagesState) -> Unit {
   self.wholes.clear()
   self.things_cards.clear()
+  self.outline_people.clear()
   self.outline_midnight_at = 0L
   self.outline_midnight_turn += 1
 }
@@ -106,6 +119,18 @@ fn ChatPagesState::drop_stations(self : ChatPagesState, stations : Array[String]
   }
   for k in gone {
     self.wholes.remove(k)
+  }
+  let gone_outline : Array[String] = []
+  for k in self.outline_people.keys() {
+    for st in stations {
+      if k.starts_with(st + "\u{1}") {
+        gone_outline.push(k)
+        break
+      }
+    }
+  }
+  for k in gone_outline {
+    self.outline_people.remove(k)
   }
   for id in self.things_cards.keys() {
     match self.things_cards.get(id) {
@@ -402,6 +427,21 @@ pub fn thread_after_letters(held : base_codec::Json, letters : Array[base_codec:
   Some(present::cj_with(present::cj_with(held, "letters", base_codec::json_int(before + top)), "lettersLast", base_codec::json_int(top)))
 }
 
+/// The viewer and their station Slack user IDs alone (`evaluate_chat_outline_topic`, `said_mine_held`): avoids loading
+/// workspace `members` and `slack_who` bots when only `page_is_viewer` is needed.
+fn ClientCore::page_viewer(self : ClientCore, st : String) -> (base_codec::Json, Array[String]) {
+  let me = self.viewer_marks.me
+  let overview = self.choose_overview_or_null(st)
+  let slack_users : Array[String] = []
+  for u in present::cj_arr(overview, "slackUsers") {
+    match u {
+      base_codec::Json::Str(s) => slack_users.push(s)
+      _ => ()
+    }
+  }
+  (base_codec::json_obj([("id", base_codec::json_str(me)), ("email", base_codec::json_str(me))]), slack_users)
+}
+
 /// Who a chat's page shows its messages for and by (`#peopleOf`).
 fn ClientCore::page_people(self : ClientCore, st : String, agents : Array[base_codec::Json], summary : base_codec::Json) -> present::PagePeople {
   let ws_of = present::choose_scope_of(st)
@@ -442,6 +482,59 @@ fn ClientCore::page_md(self : ClientCore, st : String, th : Int) -> (String) -> 
   fn(text : String) -> base_codec::Json { views::md_of(md, text, th, now) }
 }
 
+/// Cached lightweight `(seq, at, author)` outline metadata per `(station, thread)`, invalidated whenever any write
+/// touches `entry` (`entry_table_gen`) or `of` changes; bounded LRU of 16 chats.
+/// Intentional trade-off vs TS `#peopleMeta` (`logPutSince` per-thread delta): invalidating on `entry_table_gen`
+/// guarantees zero stale reads on external SQLite writes while re-reads only scan the compact covering `entry_person` index.
+fn ClientCore::outline_people_cached(self : ClientCore, st : String, th : Int, of : Int) -> Array[present::PersonMeta] {
+  if of <= 0 {
+    return []
+  }
+  self.ensure_search_chat_observer()
+  let gen = self.station_searches.entry_table_gen.gen
+  let key = st + "\u{1}" + th.to_string()
+  match self.chat_page_reads.outline_people.get(key) {
+    Some((g, cached_of, metas, _)) if g == gen && cached_of == of => {
+      self.chat_page_reads.outline_lru_tick += 1
+      self.chat_page_reads.outline_people.set(key, (g, cached_of, metas, self.chat_page_reads.outline_lru_tick))
+      return metas
+    }
+    _ => ()
+  }
+  self.chat_page_reads.outline_sql_reads += 1
+  let metas : Array[present::PersonMeta] = match store::people_outline(self.db, st, th, of) {
+    sql::SqlResult::Ok(rows) => {
+      let xs : Array[present::PersonMeta] = []
+      for r in rows {
+        xs.push(present::PersonMeta::{ seq: r.0, at: r.1, author: r.2 })
+      }
+      xs
+    }
+    sql::SqlResult::Err(_) => []
+  }
+  self.chat_page_reads.outline_lru_tick += 1
+  self.chat_page_reads.outline_people.set(key, (gen, of, metas, self.chat_page_reads.outline_lru_tick))
+  if self.chat_page_reads.outline_people.length() > 16 {
+    let mut oldest_key : Option[String] = None
+    let mut oldest_tick = 2147483647
+    for k in self.chat_page_reads.outline_people.keys() {
+      match self.chat_page_reads.outline_people.get(k) {
+        Some((_, _, _, tick)) =>
+        if tick < oldest_tick {
+          oldest_tick = tick
+          oldest_key = Some(k)
+        }
+        None => ()
+      }
+    }
+    match oldest_key {
+      Some(k) => self.chat_page_reads.outline_people.remove(k)
+      None => ()
+    }
+  }
+  metas
+}
+
 /// The `chatOutline` topic (`#chatOutline`): which messages people said, by the day, as far as the chat is here; it asks
 /// for nothing (`chat.bring` does).
 fn ClientCore::evaluate_chat_outline_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
@@ -454,23 +547,18 @@ fn ClientCore::evaluate_chat_outline_topic(self : ClientCore, id : Int64, topic 
   if summary.is_none() && held == 0 {
     return Some(protocol::CoreEvent::Waiting(id))
   }
-  let people = match store::people_entries(self.db, st, th, of) {
-    sql::SqlResult::Ok(rows) => {
-      let xs : Array[(Int, base_codec::Json)] = []
-      for r in rows {
-        let (n, json) = r
-        match base_codec::json_parse(json) {
-          base_codec::JsonParseResult::Ok(v) => xs.push((n, v))
-          _ => ()
-        }
-      }
-      present::merge_messages(xs, self.lang)
-    }
-    sql::SqlResult::Err(_) => []
+  let people = self.outline_people_cached(st, th, of)
+  let ext_entries = match summary {
+    Some((s, _)) => self.outline_elsewhere(st, s, people)
+    None => []
+  }
+  let ext_tuples : Array[(String, Int, Double, String)] = []
+  for e in ext_entries {
+    ext_tuples.push((e.key, e.after, e.said.at, e.said.user.unwrap_or("")))
   }
   let now_ms = self.choose_now()
-  let p = self.page_people(st, [], base_codec::json_null())
-  let v = present::chat_outline_value(people, p.viewer, p.slack_users, held, of, whole, now_ms, self.utc_offset_min, self.lang)
+  let (viewer, slack_users) = self.page_viewer(st)
+  let v = present::chat_outline_value_meta(people, viewer, slack_users, held, of, whole, now_ms, self.utc_offset_min, self.lang, elsewhere=ext_tuples)
   self.arm_chat_outline_midnight_wake(now_ms)
   Some(protocol::CoreEvent::Value(id, present::as_shaped("ChatOutlineView", v), None))
 }

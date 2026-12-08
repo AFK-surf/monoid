@@ -114,6 +114,13 @@ class TestCiPlanPionStationMain(unittest.TestCase):
         for k in planner.HOST_RUNTIME_KEYS:
             self.assertFalse(res[k], k)
 
+    def test_hub_open_contract_runs_the_station_streams(self) -> None:
+        res = planner.plan_paths(["pion/client-core/test/fixtures/hub-open.json"])
+        self.assertTrue(res["host_e2e"], res)
+        self.assertEqual([k for k, v in res.items() if v], ["host_e2e"])
+        workflow = (REPO_ROOT / ".github/workflows/pion-station-main.yml").read_text(encoding="utf-8")
+        self.assertIn('      - "pion/client-core/test/fixtures/hub-open.json"\n', workflow)
+
     def test_host_e2e_shard_isolation(self) -> None:
         r_eng = planner.plan_paths(["pion/station-host/tests/e2e/cross-engine-front-stall.test.ts"])
         self.assertTrue(r_eng["host_engines"])

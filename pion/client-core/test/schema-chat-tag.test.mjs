@@ -151,7 +151,7 @@ test("parity stdout preserves a UTF-8 character split across reads", async (t) =
 const num = (v) => (typeof v === "bigint" ? Number(v) : v);
 const spaced = (s) => s.replace(/\s+/g, " ").trim();
 const NAMES = [
-  "chat_tag", "chat_tag_window", "chat_tag_unread", "chat_tag_station", "chat_tag_row", "chat_project", "chat_unread", "chat_watched", "chat_hidden", "chat_archive", "chat_station_archive", "chat_archived_at", "chat_listed", "chat_tag_put", "chat_tag_set", "chat_tag_drop", "chat_made_set",
+  "chat_tag", "chat_tag_window", "chat_tag_unread", "chat_tag_station", "chat_tag_row", "chat_project", "chat_mine", "chat_group", "chat_unread", "chat_watched", "chat_hidden", "chat_archive", "chat_station_archive", "chat_archived_at", "chat_listed", "chat_tag_put", "chat_tag_set", "chat_tag_drop", "chat_made_set",
   "chat_agent", "chat_agent_row", "chat_agent_put", "chat_agent_set", "chat_agent_drop",
 ];
 const madeOf = (sql) =>
@@ -1478,5 +1478,71 @@ test("pruning after a delayed link preview reinsert keeps its latest value and t
     ]);
   } finally {
     sql.close();
+  }
+});
+
+test("listed message search breaks equal-(at, seq) ties identically across ASCII fast path, Unicode cursor path, and both cores", async () => {
+  const { LogsStore } = await import("../../../client/core-ts/src/db/logs.ts");
+  const { NodeSql } = await import("../../../client/core-ts/src/hosts/node-sql.ts");
+  for (const at of [null, 100]) {
+    // 1. Single-station reverse thread insertion: thread 9 inserted before thread 2
+    const sql1 = nodeSql(path.join(dir, `search-tie-single-${at ?? "null"}.db`));
+    try {
+      await pion.call(sql1, "l5real.initPionDb", {});
+      const store = new LogsStore({ sql: new NodeSql(sql1.raw) }, {});
+      store.openSaid(true);
+      const st = "ws/maple";
+      for (const thread of [9, 2]) {
+        sql1.run("INSERT INTO chat(station,id,archived,ord,thread,last_active,json) VALUES (?,?,0,0,?,100,?)", [st, `c${thread}`, thread, JSON.stringify({ title: `Chat ${thread}` })]);
+        sql1.run("INSERT INTO said(station,thread,seq,n,at,text) VALUES (?,?,1,1,?,?)", [st, thread, at, "CAFÉ"]);
+      }
+      for (const query of ["caf", "café"]) {
+        const ts = store.findSaid([st], [query], 1);
+        const p = await pion.call(sql1, "l5real.listedSearch", { station: st, query });
+        assert.equal(ts[0]?.thread, 9, `TS single-station tie (${at}, ${query})`);
+        assert.equal(p.messages[0]?.thread, 9, `Pion single-station tie (${at}, ${query})`);
+        assert.equal(p.messagesMore, true, `Pion messagesMore (${at}, ${query})`);
+      }
+    } finally {
+      sql1.close();
+    }
+    // 2. Multi-station equal ties: ws/maple inserted before ws/ash -> station ASC picks ws/ash first on both cores & paths
+    const sql2 = nodeSql(path.join(dir, `search-tie-multi-${at ?? "null"}.db`));
+    try {
+      await pion.call(sql2, "l5real.initPionDb", {});
+      const store = new LogsStore({ sql: new NodeSql(sql2.raw) }, {});
+      store.openSaid(true);
+      for (const st of ["ws/maple", "ws/ash"]) {
+        sql2.run("INSERT INTO chat(station,id,archived,ord,thread,last_active,json) VALUES (?,?,0,0,1,100,?)", [st, `c-${st}`, JSON.stringify({ title: st })]);
+        sql2.run("INSERT INTO said(station,thread,seq,n,at,text) VALUES (?,1,1,1,?,?)", [st, at, "CAFÉ"]);
+      }
+      for (const query of ["caf", "café"]) {
+        const ts = store.findSaid(["ws/maple", "ws/ash"], [query], 1);
+        const p = await pion.call(sql2, "l5real.listedSearch", { stations: ["ws/maple", "ws/ash"], query });
+        assert.equal(ts[0]?.station, "ws/ash", `TS multi-station tie (${at}, ${query})`);
+        assert.equal(p.messages[0]?.station, "ws/ash", `Pion multi-station tie (${at}, ${query})`);
+        assert.equal(p.messagesMore, true, `Pion multi-station messagesMore (${at}, ${query})`);
+      }
+    } finally {
+      sql2.close();
+    }
+  }
+  // 3. 64-bit said.id (> 2^31 - 1) equal-key tie pagination does not truncate cursor id or duplicate the first hit
+  const sql64 = nodeSql(path.join(dir, "search-tie-id64.db"));
+  try {
+    await pion.call(sql64, "l5real.initPionDb", {});
+    const st = "ws/maple";
+    const baseId = 2_147_483_648;
+    for (let i = 0; i < 17; i++) {
+      const th = i + 1;
+      sql64.run("INSERT INTO chat(station,id,archived,ord,thread,last_active,json) VALUES (?,?,0,0,?,100,?)", [st, `c${th}`, th, JSON.stringify({ title: `Chat ${th}` })]);
+      sql64.run("INSERT INTO said(id,station,thread,seq,n,at,text) VALUES (?,?,?,?,1,100,?)", [baseId + i, st, th, 1, i === 0 ? "CAFÉ hit" : "Cafeteria menu du déjeuner"]);
+    }
+    const p = await pion.call(sql64, "l5real.listedSearch", { station: st, query: "café" });
+    assert.equal(p.messages.length, 1);
+    assert.equal(p.messages[0]?.thread, 1);
+    assert.equal(p.messagesMore, false);
+  } finally {
+    sql64.close();
   }
 });

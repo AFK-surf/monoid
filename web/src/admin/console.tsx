@@ -12,7 +12,7 @@ import { stamp } from "../api.ts";
 import { failure, useToast } from "@stillfail/ui/toast.tsx";
 import { Button, Confirm, CopyCommand, Dialog, Field, FilterPills, IconButton, Menu, MobileBack, ResizeHandle, SearchInput, Select, StatusDot, SwitchRow, Time, ICON, type Presence, Waiting, ErrorLine, TextInput } from "../ui.tsx";
 import { useSignOut, type Account } from "../cloud/accounts.ts";
-import { admin, useAction } from "../cloud/api.ts";
+import { admin, useAction, type AdminKeyScope } from "../cloud/api.ts";
 import { Avatar } from "../cloud/gate.tsx";
 import * as nav from "../Sidebar.css.ts";
 import * as shellCss from "../styles/shell.css.ts";
@@ -23,6 +23,7 @@ import { NAME } from "../channel.ts";
 import { Detail, Failed, Marks, narrow, PATH, PENDING, SAMPLE_OVERVIEW, SAMPLE_USER, sampleRows, useKept } from "./shared.tsx";
 import { FeedbackDetail } from "./feedback.tsx";
 import { HubPage } from "./hub.tsx";
+import { createScopedAdminKey } from "./key-scopes.ts";
 import { MetricsPage } from "./metrics.tsx";
 import { NewWorkspaceDialog, WorkspaceDetail } from "./workspace.tsx";
 import { RelaysPage } from "./relays.tsx";
@@ -330,6 +331,13 @@ function KeyRow({ account, row }: { account: Account; row: Row }) {
           </span>
         </span>
         <span className={css.rowLine2}>{subline}</span>
+        {row.scopes && row.scopes.length > 0 && (
+          <span className={css.keyScopes}>
+            {row.scopes.map((scope) => (
+              <span key={scope} className={`${shellCss.mono} ${css.keyPrefix}`}>{scope}</span>
+            ))}
+          </span>
+        )}
       </span>
       <Confirm open={revoking} onClose={() => setRevoking(false)} onConfirm={() => { setRevoking(false); void revoke.run(); }}
         title={t("web-pages.admin.key.revokeConfirm", { name: row.title })} action={t("web-pages.admin.key.revoke")}
@@ -475,13 +483,41 @@ function NewCodeDialog({ account, onClose }: { account: Account; onClose(): void
 }
 
 const KEY_DAYS = [30, 90, 365];
+const KEY_SCOPES: readonly { value: AdminKeyScope; descKey: string }[] = [
+  { value: "read", descKey: "web-pages.admin.key.scope.read" },
+  { value: "feedback", descKey: "web-pages.admin.key.scope.feedback" },
+  { value: "users", descKey: "web-pages.admin.key.scope.users" },
+  { value: "users:block", descKey: "web-pages.admin.key.scope.usersBlock" },
+  { value: "workspaces:provision", descKey: "web-pages.admin.key.scope.workspacesProvision" },
+  { value: "workspaces:admin", descKey: "web-pages.admin.key.scope.workspacesAdmin" },
+  { value: "infra", descKey: "web-pages.admin.key.scope.infra" },
+  { value: "*", descKey: "web-pages.admin.key.scope.all" },
+];
 
 function NewKeyDialog({ account, onClose }: { account: Account; onClose(): void }) {
   const [name, setName] = useState("");
   const [days, setDays] = useState("90");
-  const make = useAction(() => admin.createKey(account.sub, name.trim(), days ? Number(days) : undefined));
+  const [scopes, setScopes] = useState<AdminKeyScope[]>(["read"]);
+  const toggleScope = (scope: AdminKeyScope) => {
+    setScopes((prev) => {
+      if (scope === "*") return prev.includes("*") ? ["read"] : ["*"];
+      const base = prev.filter((s) => s !== "*");
+      return base.includes(scope) ? base.filter((s) => s !== scope) : [...base, scope];
+    });
+  };
+  const make = useAction(() =>
+    createScopedAdminKey(
+      scopes,
+      () => admin.createKey(account.sub, name.trim(), days ? Number(days) : undefined, scopes),
+      (id) => admin.revokeKey(account.sub, id),
+      {
+        revoked: t("web-pages.admin.key.scopeMismatchRevoked"),
+        revokeFailed: (id) => t("web-pages.admin.key.scopeMismatchRevokeFailed", { id }),
+      },
+    ),
+  );
   const made = make.result;
-  const ready = name.trim() !== "" && !make.busy;
+  const ready = name.trim() !== "" && scopes.length > 0 && !make.busy;
   return (
     <Dialog open onClose={onClose} wide title={made ? t("web-pages.admin.key.made") : t("web-pages.admin.key.make")}
       description={made ? t("web-pages.admin.key.madeLead") : t("web-pages.admin.key.makeLead")}
@@ -492,6 +528,13 @@ function NewKeyDialog({ account, onClose }: { account: Account; onClose(): void 
       {made ? (
         <>
           <Field label={t("web-pages.admin.key.secret")}><div className={css.command}><CopyCommand text={made.key} /></div></Field>
+          <Field label={t("web-pages.admin.key.scopes")}>
+            <div className={css.keyScopes}>
+              {(made.scopes ?? []).map((scope) => (
+                <span key={scope} className={`${shellCss.mono} ${css.keyPrefix}`}>{scope}</span>
+              ))}
+            </div>
+          </Field>
           <div className={css.vaultTip}>
             <b>{t("web-pages.admin.key.vaultTitle")}</b>
             <span>{t("web-pages.admin.key.vaultHint")}</span>
@@ -514,6 +557,22 @@ function NewKeyDialog({ account, onClose }: { account: Account; onClose(): void 
               ...KEY_DAYS.map((d) => ({ value: String(d), label: t("web-pages.admin.code.days", { n: d }) })),
               { value: "", label: t("web-pages.admin.key.never") },
             ]} />
+          </Field>
+          <Field label={t("web-pages.admin.key.scopes")} hint={t("web-pages.admin.key.scopesHint")}>
+            <div className={css.scopeList}>
+              {KEY_SCOPES.map(({ value, descKey }) => {
+                const checked = scopes.includes(value);
+                return (
+                  <label key={value} className={css.scopeOption}>
+                    <input type="checkbox" checked={checked} onChange={() => toggleScope(value)} />
+                    <span className={css.scopeBody}>
+                      <span className={`${shellCss.mono} ${css.scopeName}`}>{value}</span>
+                      <span className={css.scopeDesc}>{t(descKey)}</span>
+                    </span>
+                  </label>
+                );
+              })}
+            </div>
           </Field>
         </>
       )}

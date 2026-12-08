@@ -417,7 +417,7 @@ test "transcript: a stream's live events: steps, phase, rate and work said; a ti
   let (core, sim) = tr_core(rt, station)
   core.events.start(rt)
   let _ = rt.run_ready()
-  tr_must(station.streams.length() == 1 && station.streams[0] == "/events?running=1&views=1&rows=1&shared=1&overviewPatch=1&spare=1", "opened asking the live events of none: " + station.streams.join(","))
+  tr_must(station.streams.length() == 1 && station.streams[0] == "/events?running=1&views=1&rows=1&shared=1&overviewPatch=1&profilePatch=1&spare=1", "opened asking the live events of none: " + station.streams.join(","))
   let _ = tr_sub(core, 1, "live", "k1")
   let _ = rt.run_ready()
   tr_must(station.streams.length() >= 2 && station.streams[station.streams.length() - 1].contains("spare=1&open=k1"), "asked again for k1's: " + station.streams.join(","))

@@ -451,7 +451,7 @@ pub fn ClientCore::fetch_station_usage(self : ClientCore, st : String) -> Unit {
           cur_slot.inflight_req_id = 0L
           cur_slot.retry_attempt = 0
           let held_now = self.read_held_station_usage_json(st)
-          if usage_holds_whole(held_now, from_ms) && usage_same_detail_coverage(held_now, answer) {
+          if usage_holds_whole(held_now, from_ms) && usage_same_detail_coverage(held_now, answer) && usage_same_owners_coverage(held_now, answer, part_day) {
             let merged = usage_with_part(held_now, answer, part_day, part_from)
             self.write_held_station_usage_json(st, merged)
             if !cur_slot.current && self.usage_in_use_for_station(st) {

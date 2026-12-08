@@ -149,7 +149,7 @@ fn login_heard_with(
 }
 
 fn Remoting::login_tell(self : Remoting, p : LoginPeer, request : base_codec::Json) -> Unit {
-  login_tell_with(self.logins,p,request,login_now,fn(ws,peer,req,done,unreached) { self.ask(ws,peer,req,None,done,unreached=unreached) },fn(m) { io_eprintln(self.w,m) })
+  login_tell_with(self.logins,p,request,login_now,fn(ws,peer,req,done,unreached) { self.ask(ws,peer,req,None,done,unreached=unreached) },fn(m) { io_eprintln(self.world(),m) })
 }
 
 // How long until a told end is tried again (-1: none waits).
@@ -166,12 +166,12 @@ fn Logins::owed_delay(self : Logins, now : Int64) -> Int64 {
 
 // Told ends whose backoff ran out, tried again.
 fn Remoting::login_owed_tick(self : Remoting, now : Int64) -> Unit {
-  login_owed_tick_with(self.logins,now,login_now,fn(ws,peer,req,done,unreached) { self.ask(ws,peer,req,None,done,unreached=unreached) },fn(m) { io_eprintln(self.w,m) })
+  login_owed_tick_with(self.logins,now,login_now,fn(ws,peer,req,done,unreached) { self.ask(ws,peer,req,None,done,unreached=unreached) },fn(m) { io_eprintln(self.world(),m) })
 }
 
 // Another station was heard from: what is owed to it told now, and the cards here waiting on its logins asked of it.
 fn Remoting::login_heard(self : Remoting, peer : String) -> Unit {
-  login_heard_with(self.logins,peer,login_now,fn(ws,peer_s,req,done,unreached) { self.ask(ws,peer_s,req,None,done,unreached=unreached) },fn(m) { io_eprintln(self.w,m) },fn(p) {
+  login_heard_with(self.logins,peer,login_now,fn(ws,peer_s,req,done,unreached) { self.ask(ws,peer_s,req,None,done,unreached=unreached) },fn(m) { io_eprintln(self.world(),m) },fn(p) {
     self.login_cards_gone()
     self.login_cards_ask(p)
   })

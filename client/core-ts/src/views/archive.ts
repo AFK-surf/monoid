@@ -74,8 +74,12 @@ export function archive(views: Views, local: Local, scope: string, host: Host, q
   const ws = views.value({ topic: "workspace", workspace: scope });
   if (ws === undefined) return { ok: { days: [], errors: [], note: t("core-views.archive.reading_stations"), total: 0, more: false, wait: waitNote(null) } };
   if ("err" in ws) return ws;
-  const online = (views.stations(scope) ?? []).filter((s) => s.online);
-  const named = online.length > 1;
+  const stations = views.stations(scope) ?? [];
+  const online = stations.filter((s) => s.online);
+  // (a station not reached whose archive this device read before: what it keeps of it shown, said so, never an empty
+  // page for a station that is only away)
+  const kept = stations.filter((s) => !s.online && views.data.listed(s.address, "archived"));
+  const named = online.length + kept.length > 1;
   const errors: J[] = [];
   let loading = false;
   const waiting: string[] = [];
@@ -130,6 +134,10 @@ export function archive(views: Views, local: Local, scope: string, host: Host, q
     hitsOf.set(s.address, hits);
     read.push(s.address);
   }
+  for (const s of kept) {
+    hitsOf.set(s.address, new Map());
+    read.push(s.address);
+  }
   // The archived chats of the stations read, newest first, of their columns (db/chat-reads.ts `archived` when unfiltered,
   // or per-station SQL LIKE-prefiltered `stationArchivedSearch` + PK/thread remote-hit lookups when searching so one
   // station's archive pagination never re-scans unchanged stations); those overlaid here read apart by their keys.
@@ -142,7 +150,7 @@ export function archive(views: Views, local: Local, scope: string, host: Host, q
     for (const t0 of o.threads) threads.push(`${a}\u0001${t0}`);
     for (const k of o.sessions) sessions.push(`${a}\u0001${k}`);
   }
-  const stationOf = new Map(online.map((s) => [s.address, s]));
+  const stationOf = new Map([...online, ...kept].map((s) => [s.address, s]));
   const readIdx = new Map(read.map((a, i) => [a, i]));
   const text = (x: J) => (typeof x === "string" ? x : "");
   const put = (station: string, id: string, at: number, session: string, thread: J, title: string, lastLine: string, by: J, alone: boolean, ord: number) => {
@@ -274,15 +282,19 @@ export function archive(views: Views, local: Local, scope: string, host: Host, q
     if (last && last[0] === label) last[1].push(item);
     else days.push([label, [item]]);
   }
-  const note =
-    online.length === 0
-      ? t("core-views.archive.none_online")
-      : days.length === 0 && loading
-        ? t("core-views.archive.reading")
-        : days.length === 0 && errors.length === 0
-          ? t(needle ? "core-views.archive.no_match" : "core-views.archive.empty")
-          : null;
+  const note = archiveNote(online.length, kept.map((s) => s.name), days.length, loading, errors.length, needle !== "");
   return { ok: { days: days.map(([label, list]) => ({ label, items: list })), errors, note, total, more: shown.length < total, wait: waitNote(waiting, failing, total === 0) } };
+}
+
+/// What the archive page says over its list: of an empty or still coming list first (no station reached and none
+/// kept here, still reading, nothing found or nothing archived); with something shown, that some of it is this
+/// device's cache of the stations not reached (`kept`, their names).
+export function archiveNote(online: number, kept: string[], days: number, loading: boolean, errors: number, searched: boolean): string | null {
+  if (online === 0 && kept.length === 0) return t("core-views.archive.none_online");
+  if (days === 0 && loading) return t("core-views.archive.reading");
+  if (days === 0 && errors === 0) return t(searched ? "core-views.archive.no_match" : "core-views.archive.empty");
+  if (kept.length > 0) return t("core-views.archive.cached", { names: kept.join("、") }); // non-ui: the list separator search.ts joins station names with
+  return null;
 }
 
 /// The chat list's day headings, with the year before this one's.

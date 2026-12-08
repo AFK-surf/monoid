@@ -165,7 +165,10 @@ function lastSeq(row: J): number {
 
 /// What a row's change is worth telling its person, and in what words.
 function noticed(row: J, thenSeen: Seen | undefined, me: J, slackUsers: string[], members: J[]): [string, string] | null {
-  if (get(row, "mine") !== true || (get(row, "connect") !== undefined && row.connect !== null)) return null;
+  if (get(row, "mine") !== true) return null;
+  // (a chat of a connect's thread (Slack, Feishu, Comma) is told in its platform as it goes: here only what waits on its
+  // person or went wrong for them, as the badge and the attention list count it)
+  const connected = get(row, "connect") !== undefined && row.connect !== null;
   // (a chat an agent leads tells its leader, not its people: decisions.led)
   if (decisions.led(row)) return null;
   const now = seen(row);
@@ -215,6 +218,7 @@ function noticed(row: J, thenSeen: Seen | undefined, me: J, slackUsers: string[]
     const first = format.cleanText(format.plainText(String(last.text).split("\n\n")[0]!));
     return ["failed", body("failed", "", first.slice("⚠️".length).trim())];
   }
+  if (connected) return null;
   const unread = get(row, "unread") === true;
   if (!unread || !(fresh || then.pending) || mine || now.state === "run" || !hasLast) return null;
   const k = kind === "agent" ? "done" : kind === "person" ? "message" : null;

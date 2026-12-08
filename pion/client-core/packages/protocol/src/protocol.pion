@@ -536,6 +536,7 @@ fn topic_spec_fields(name : String) -> Option[Array[(String, ParamKind, ParamHow
       ("root", ParamKind::PStr, ParamHow::HReq),
       ("path", ParamKind::PStr, ParamHow::HDef),
       ("write", ParamKind::PBool, ParamHow::HSkipFalse),
+      ("filter", ParamKind::PStr, ParamHow::HSkip),
     ])
   }
   if name == "vaultUses" {

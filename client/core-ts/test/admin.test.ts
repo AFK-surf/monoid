@@ -525,6 +525,26 @@ test("audit_formats_key_create_and_revoke_entries", () => {
   ]);
 });
 
+test("audit_formats_workspace_provision_key_entries", () => {
+  const audit = {
+    audit: [
+      { id: "p3", created_at: NOW - 5, actor: "lin@example.com (key:Ops)", action: "workspace.provision_key_revoke", target: "Fleet", detail: "sfpk_11111111 · pk_1 · Elastic" },
+      { id: "p2", created_at: NOW - 10, actor: "lin@example.com (key:Ops)", action: "workspace.provision_key_create", target: "Fleet", detail: "sfpk_22222222 · pk_2 · never · Forever" },
+      { id: "p1", created_at: NOW - 20, actor: "lin@example.com (key:Ops)", action: "workspace.provision_key_create", target: "Fleet", detail: "sfpk_11111111 · pk_1 · days=30 · Elastic" },
+    ],
+  };
+  const v = list("audit", audit, "", "workspaces", null, null, NOW);
+  assert.equal(count(v, "workspaces"), 3);
+  assert.deepEqual(v.rows.map((r: J) => [r.title, r.line]), [
+    ["吊销配置密钥 · Fleet", "lin@example.com (key:Ops) · sfpk_11111111 · pk_1 · Elastic"],
+    ["生成配置密钥 · Fleet", "lin@example.com (key:Ops) · sfpk_22222222 · pk_2 · 永不过期 · Forever"],
+    ["生成配置密钥 · Fleet", "lin@example.com (key:Ops) · sfpk_11111111 · pk_1 · 30 天内有效 · Elastic"],
+  ]);
+  // Found by what it is called in words, and by its key's id.
+  assert.deepEqual(list("audit", audit, "配置密钥", null, null, null, NOW).rows.length, 3);
+  assert.deepEqual(list("audit", audit, "pk_2", null, null, null, NOW).rows.map((r: J) => r.title), ["生成配置密钥 · Fleet"]);
+});
+
 test("Hub load reads the account's on-demand list and formats the selected range", () => {
   const topic = { topic: "adminHubLoad", account: "a", range: "week" };
   assert.deepEqual(sources(topic), [{ topic: "admin", account: "a", list: "hub/load" }]);
@@ -641,4 +661,25 @@ test("Client metrics shows the first-round byte ledger, by whole rounds, with ol
     assert.equal(row.cells[1], "–", row.label);
     assert.match(row.cells[0], /^0( B)?$/, row.label);
   }
+});
+
+test("admin.createKey forwards optional scopes to /v1/admin/keys/scoped and keys list keeps scopes searchable", () => {
+  const withScopes = request("admin.createKey", { account: "a", name: "Provision", days: 30, scopes: ["read", "workspaces:provision"] });
+  assert.equal(withScopes?.method, "POST");
+  assert.equal(withScopes?.path, "/v1/admin/keys/scoped");
+  assert.deepEqual(withScopes?.body, { name: "Provision", days: 30, scopes: ["read", "workspaces:provision"] });
+  const withoutScopes = request("admin.createKey", { account: "a", name: "ReadOnly" });
+  assert.equal(withoutScopes?.method, "POST");
+  assert.equal(withoutScopes?.path, "/v1/admin/keys");
+  assert.deepEqual(withoutScopes?.body, { name: "ReadOnly" });
+  const keysData = {
+    keys: [
+      { id: "ak_1", name: "Fleet Ops", prefix: "sfa_12345678", scopes: ["read", "workspaces:provision"], created_by_email: "ops@example.test", created_at: NOW - 10, expires_at: null, last_used_at: null, revoked_at: null },
+      { id: "ak_2", name: "Viewer", prefix: "sfa_87654321", scopes: ["read"], created_by_email: "ops@example.test", created_at: NOW - 20, expires_at: null, last_used_at: null, revoked_at: null },
+    ],
+  };
+  const all = list("keys", keysData, "", null, null, null, NOW);
+  assert.deepEqual(all.rows[0].scopes, ["read", "workspaces:provision"]);
+  assert.deepEqual(all.rows[1].scopes, ["read"]);
+  assert.deepEqual(ids(list("keys", keysData, "workspaces:provision", null, null, null, NOW)), ["ak_1"]);
 });

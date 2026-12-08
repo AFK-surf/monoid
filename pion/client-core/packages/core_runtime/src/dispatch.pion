@@ -111,7 +111,7 @@ fn call_refresh_followers(tname : String) -> Array[String] {
     ["workspaceMarks", "chatRow", "chatWatch"]
   } else if tname == "prefs" {
     // (the language: an open chat's coded notices, a new chat's page, a model control and the forms said again in it)
-    let out = ["chats", "chat", "workspaceMarks", "newChat", "pick", "adbShare", "adbCard", "station", "stationPart", "filesTabs", "driveBrowse", "connects"]
+    let out = ["chats", "chat", "workspaceMarks", "longJobs", "newChat", "pick", "adbShare", "adbCard", "station", "stationPart", "filesTabs", "driveBrowse", "connects"]
     let forms = sync::form_topic_names()
     for i in 0..<forms.length() {
       out.push(forms[i])
@@ -181,6 +181,10 @@ fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest, quiet : 
     protocol::CoreRequest::Unsubscribe(id, _, _) => sess.core.router.active_sub_topic(id)
     _ => None
   }
+  let prev_focus_ws : Array[String] = match req {
+    protocol::CoreRequest::Call(_, "client.focus", _, _) => sess.core.focus_workspaces()
+    _ => []
+  }
   let previous_lang = sess.core.lang
   match sess.core.handle_request(req) {
     Some(_) if quiet => ()
@@ -213,10 +217,16 @@ fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest, quiet : 
     protocol::CoreRequest::Call(_, call_name, params, _) => if call_name == "prefs.set" {
       if base_codec::json_get(params, "otherWorkspaces").is_some() || base_codec::json_get(params, "workspace").is_some() {
         let _ = reconcile_station_autodial(sess)
-        read_linked_workspaces(sess)
+        read_linked_workspaces(sess, only_unfetched=true)
+        sess.core.feedback_sync_linked()
         autodial_focus_moved(sess)
       }
     } else if call_name == "client.focus" {
+      if sess.core.focus_workspaces() != prev_focus_ws && !sess.core.other_workspaces_on() {
+        let _ = reconcile_station_autodial(sess)
+        read_linked_workspaces(sess, only_unfetched=true)
+        sess.core.feedback_sync_linked()
+      }
       flush_unseen_runtime_topics(sess)
       // (switched to a workspace whose stations wait to be dialed: dialed at once, `focusChanged`)
       autodial_focus_moved(sess)

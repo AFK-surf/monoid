@@ -3427,6 +3427,8 @@ jobs:
             node pion/client-core/scripts/gen-mermaid-widths.mjs --check
             # (a formula's glyphs: the TypeScript core's TeX font, every outline id one the UIs hold)
             node pion/client-core/scripts/gen-math-font.mjs --check
+            # (the Hub OPEN contract the core's test holds its frames to, as the fixture the station's test sends)
+            node pion/client-core/scripts/gen-hub-open-contract.mjs --check
             cc -O2 -Wall -Wextra -Werror pion/client-core/packages/core_runtime/native/core_secure_posix_test.c -lpthread -o "$RUNNER_TEMP/core_secure_posix_test"
             "$RUNNER_TEMP/core_secure_posix_test"
             # core_secure_android.c over a made-up JavaVM and CoreHost (the image's JDK jni.h), under ASan and UBSan

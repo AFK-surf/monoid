@@ -425,7 +425,7 @@ fn handle_connect_inbound_in_db(
         }
         (existing_n, extra_files)
       }
-      None => { fresh.push(tid); let (n, _) = station_store::insert_message_in_tx(t, msg, deliver_to=deliver_targets)?; (n, final_files_json) }
+      None => { fresh.push(tid); let (n, _) = station_store::insert_message_in_tx(t, msg, deliver_to=deliver_targets, from_bot=ev.from_bot)?; (n, final_files_json) }
     }
     if deferred_items.length() > 0 {
       let binding_id = station_connects::weixin_thread_binding_id(ev.channel, ev.thread_ts).unwrap_or("legacy")
@@ -890,86 +890,7 @@ fn resolve_feishu_reply_target(data : String, connect_id : String, thread_ts : O
 /// Returns `Some(result)` if the opening was edited on the platform (and persisted or failed persisting),
 /// or `None` to fall back to posting as a normal reply.
 fn try_fold_opening(w : World, job : ConnectPostJob, pending : PendingOpening) -> Option[Result[String, String]] {
-  let rdb = match sql_db::Db::attach(job.data + "/stillfail.db", wait_ms=5000) {
-    Ok(d) => d
-    Err(_) => { clear_relay_opening(job.existing_tid, pending.ts); return None }
-  }
-  let found = read_opening_message(rdb, job.existing_tid, pending.ts)
-  rdb.close()
-  let (_, opening_text, _, _, _, _) = match found {
-    Some(v) => v
-    None => { clear_relay_opening(job.existing_tid, pending.ts); return None }
-  }
-  let whole = opening_text + "\n\n" + job.text
-  let notice_opt = if opening_text == pending.text {
-    opening_notice_with_rest_at(pending.notice_json, opening_text)
-  } else {
-    None
-  }
-  let edited_ok = match remote_connect_post(job.stop, job.plane, job.data, job.want_ws, job.connect_id, job.channel, job.reply_ts_opt.unwrap_or(""), whole, None, [], edit_ts=Some(pending.ts), session=job.session, reply_to=None) {
-    Some(Ok(_)) => true
-    Some(Err(e)) => {
-      io_eprintln(w, "relay opening fold (remote) fell back to reply: " + e)
-      false
-    }
-    None => if job.is_group {
-      match group_post_message(w, job.group_bridge, job.data, job.session, job.identity, job.state, job.connect_id, job.want_ws, job.channel, job.reply_ts_opt.unwrap_or(""), whole, None, [], edit_ts=Some(pending.ts)) {
-        Ok(_) => true
-        Err(e) => { io_eprintln(w, "relay opening fold (group) fell back to reply: " + e); false }
-      }
-    } else if job.is_slack {
-      let blocks = station_connects::slack_markdown_blocks(whole)
-      match host_connects::slack_edit_message(w, job.data, job.connect_id, job.want_ws, job.home_ws, job.channel, pending.ts, whole, blocks=Some(base_codec::json_arr(blocks)), stop=Some(job.stop)) {
-        Ok(ok) => ok
-        Err(e) => { io_eprintln(w, "relay opening fold (slack) fell back to reply: " + e); false }
-      }
-    } else if !job.is_comma && !job.is_weixin {
-      match host_connects::feishu_edit_message(w, job.data, job.connect_id, job.want_ws, job.home_ws, pending.ts, whole) {
-        Ok(ok) => ok
-        Err(e) => { io_eprintln(w, "relay opening fold (feishu) fell back to reply: " + e); false }
-      }
-    } else {
-      false
-    }
-  }
-  clear_relay_opening(job.existing_tid, pending.ts)
-  if !edited_ok { return None }
-  let parsed_args = match base_codec::json_parse(job.args_str) { Ok(v) => v; Err(_) => base_codec::json_obj([]) }
-  let now = clock_now_ms(w)
-  let db_res : Result[String, String] = match sql_db::Db::attach(job.data + "/stillfail.db", wait_ms=5000) {
-    Err(e) => Err("The first message was updated on the platform, but could not be recorded here: " + e.message)
-    Ok(wdb) => {
-      let tx_out = wdb.tx(fn(t : sql_db::Db) -> Result[String, sql_db::SqlError] {
-        let orig_n = match edit_opening_in_tx(t, job.existing_tid, pending.ts, whole, notice_opt, now)? {
-          Some(n) => n
-          None => return Err(reject("opening message not found"))
-        }
-        if job.kind != "" && job.turn_id != "" {
-          let _ = t.run(
-            "UPDATE turns SET declared=?1,need=?2,wait_seconds=?3,wait_for=?4,wait_watch=?5,about_thread=?6,about_n=?7,about_ts=?8 WHERE id=?9 AND ended_at IS NULL",
-            [
-              base_codec::json_str(job.state),
-              base_codec::json_str(job.why),
-              prop(parsed_args, "seconds"),
-              prop(parsed_args, "for"),
-              prop(parsed_args, "watch"),
-              sql_db::int64_to_json(job.existing_tid),
-              sql_db::int64_to_json(orig_n),
-              base_codec::json_str(pending.ts),
-              base_codec::json_str(job.turn_id),
-            ],
-          )?
-        }
-        Ok("Posted to " + job.to + (if job.kind == "" { "." } else { ", and recorded state " + job.kind + "." }))
-      })
-      wdb.close()
-      match tx_out {
-        Ok(s) => Ok(s)
-        Err(e) => Err("The first message was updated on the platform, but could not be recorded here: " + e.message)
-      }
-    }
-  }
-  Some(db_res)
+  fold_relay_opening(w, job, pending)
 }
 
 fn run_connect_post_job(w : World, job : ConnectPostJob) -> Unit {

@@ -529,6 +529,8 @@ export class HubSyncBridge {
     const w = home ? null : ws;
     switch (kind) {
       case "lock": {
+        // (a chain that did not move is the control plane's to keep level, as between stations: lock-sync.ts)
+        if (cloud.cloudLevel?.(w) === true) return;
         if (cloud.chain(w)?.state) return syncWith(cloud, call, HUB_PEER, w);
         const off = cloud.lockOff(w);
         if (off !== null) return offerOff(cloud, call, HUB_PEER, w, off);
@@ -536,6 +538,7 @@ export class HubSyncBridge {
         return;
       }
       case "person":
+        if (cloud.cloudLevel?.(w, false) === true) return;
         await personSyncWith(chains, call, HUB_PEER, ws);
         return bodiesSyncWith(cloud, call, HUB_PEER, ws);
       case "ways":

@@ -1505,6 +1505,7 @@ pub fn FeishuConnector::handle_frame(
                   addressed: m.addressed,
                   files: m.files,
                   quoted: m.parent_id,
+                  from_bot: false,
                 },
               ),
             )
@@ -2878,6 +2879,7 @@ pub fn FeishuConnector::catch_up_async(
                       addressed: m.addressed,
                       files: m.files,
                       quoted: m.parent_id,
+                      from_bot: false,
                     },
                   )
                   queued_msgs[r_idx].push((ev, m.chat_id, m.message_id, m.create_time_ms))

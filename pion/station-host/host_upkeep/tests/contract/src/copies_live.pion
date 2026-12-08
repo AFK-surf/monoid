@@ -113,17 +113,18 @@ fn cl_rosters_json(station : String, home : String, peers : Array[String]) -> ba
   ])
 }
 
-fn cl_run_exporter(exp : builders_replica::Exporter, ask : host_upkeep::ExportAsk) -> Unit {
-  let req = match js_json::parse(ask.line) { Ok(v) => v; Err(e) => { let _ = ask.reply.send(Err(e)); return } }
+fn cl_run_exporter_ok(exp : builders_replica::Exporter, ask : host_upkeep::ExportAsk) -> Bool {
+  let req = match js_json::parse(ask.line) { Ok(v) => v; Err(e) => { let _ = ask.reply.send(Err(e)); return false } }
   let typ = cl_jstr(req, "type")
   if typ == "places" {
     exp.set_places(cl_jget(req, "places").unwrap_or(js_json::JValue::Null))
     let _ = ask.reply.send(Ok("{\"ok\":true}"))
+    true
   } else if typ == "pass" {
     let told = cl_jget(req, "told").unwrap_or(js_json::JValue::Obj([]))
     match exp.pass(told) {
-      Ok(res) => { let _ = ask.reply.send(Ok(js_json::stringify(res))) }
-      Err(e) => { let _ = ask.reply.send(Err(e)) }
+      Ok(res) => { let _ = ask.reply.send(Ok(js_json::stringify(res))); true }
+      Err(e) => { let _ = ask.reply.send(Err(e)); false }
     }
   } else if typ == "sources" {
     let hashes : Array[String] = []
@@ -132,12 +133,67 @@ fn cl_run_exporter(exp : builders_replica::Exporter, ask : host_upkeep::ExportAs
       _ => ()
     }
     match exp.sources(hashes) {
-      Ok(res) => { let _ = ask.reply.send(Ok(js_json::stringify(res))) }
-      Err(e) => { let _ = ask.reply.send(Err(e)) }
+      Ok(res) => { let _ = ask.reply.send(Ok(js_json::stringify(res))); true }
+      Err(e) => { let _ = ask.reply.send(Err(e)); false }
     }
   } else {
     let _ = ask.reply.send(Ok("{\"ok\":true}"))
+    true
   }
+}
+
+fn cl_run_exporter(exp : builders_replica::Exporter, ask : host_upkeep::ExportAsk) -> Unit {
+  let _ = cl_run_exporter_ok(exp, ask)
+}
+
+fn cl_is_pass(line : String) -> Bool {
+  match base_codec::json_parse(line) {
+    Ok(req) => match base_codec::json_get(req, "type") { Some(Str("pass")) => true; _ => false }
+    Err(_) => false
+  }
+}
+
+fn cl_pass_has_told(line : String, want_tid : Int64) -> Bool {
+  let req = match base_codec::json_parse(line) { Ok(v) => v; Err(_) => return false }
+  match base_codec::json_get(req, "type") {
+    Some(Str("pass")) => ()
+    _ => return false
+  }
+  let told = match base_codec::json_get(req, "told") { Some(v) => v; None => return false }
+  let mut has_session = false
+  match base_codec::json_get(told, "sessions") {
+    Some(Arr(xs)) => { for x in xs { match x { Str("chat:one") => has_session = true; _ => () } } }
+    _ => ()
+  }
+  let mut has_thread = false
+  match base_codec::json_get(told, "threads") {
+    Some(Arr(xs)) => { for x in xs { match x { Num(n, _) if n.to_int64() == want_tid => has_thread = true; _ => () } } }
+    _ => ()
+  }
+  let mut has_read = false
+  let mut has_pin = false
+  match base_codec::json_get(told, "marks") {
+    Some(Arr(ms)) => {
+      for m in ms {
+        let key = match base_codec::json_get(m, "key") { Some(k) => k; None => continue }
+        match base_codec::json_get(m, "table") {
+          Some(Str("reads")) => {
+            let v_ok = match base_codec::json_get(key, "viewer") { Some(Str("p@x")) => true; _ => false }
+            let t_ok = match base_codec::json_get(key, "thread") { Some(Num(n, _)) => n.to_int64() == want_tid; _ => false }
+            if v_ok && t_ok { has_read = true }
+          }
+          Some(Str("pins")) => {
+            let v_ok = match base_codec::json_get(key, "viewer") { Some(Str("p@x")) => true; _ => false }
+            let s_ok = match base_codec::json_get(key, "session") { Some(Str("chat:one")) => true; _ => false }
+            if v_ok && s_ok { has_pin = true }
+          }
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  has_session && has_thread && has_read && has_pin
 }
 
 fn cl_stage_restore(src_gen_dir : String, dst_data : String, ws : String, origin : String, gen : String, head : station_replica::Head) -> Unit {
@@ -163,13 +219,16 @@ fn cl_stage_restore(src_gen_dir : String, dst_data : String, ws : String, origin
 fn test_export_bounded_live(w : World, root : String) -> Unit {
   let mut without_calls = 0
   let mut with_calls = 0
-  let exported_passes : AtomicInt = AtomicInt::new(0)
+  let mut told_exported = false
   for wired in [false, true] {
     let data = root + "/eb-" + (if wired { "on" } else { "off" })
     debug_assert(station_sys::mkdir_p(data + "/replica"), "mkdir eb")
     let db = cl_init_db(data + "/stillfail.db")
     let plane = host_mesh::PlaneInbox::new()
     let exports : Channel[host_upkeep::ExportAsk] = Channel::new(16)
+    let ready_ch : Channel[Bool] = Channel::new(1)
+    let told_done : Channel[Bool] = Channel::new(1)
+    let want_tid : AtomicInt = AtomicInt::new(0)
     let mut calls = 0
     scope(w, fn(s : Scope) -> Unit {
       spawn(s, fn() -> Unit {
@@ -189,21 +248,41 @@ fn test_export_bounded_live(w : World, root : String) -> Unit {
           builders_core::ShellClient::new(), "/", data + "/stillfail.db", data + "/replica", data, CL_ORIGIN,
           fn() -> Double { t_ms = t_ms + 1.0; t_ms },
         ) { Ok(e) => e; Err(e) => panic("open exporter: " + e) }
+        let mut init_signaled = false
+        let mut told_signaled = false
         while true {
           match exports.recv() {
             None => break
             Some(ask) => {
-              let is_pass = ask.line.contains("\"pass\"")
-              cl_run_exporter(exp, ask)
-              if is_pass { let _ = exported_passes.fetch_add(1) }
+              let line = ask.line
+              let ok = cl_run_exporter_ok(exp, ask)
+              if wired && ok && cl_is_pass(line) {
+                if !init_signaled {
+                  init_signaled = true
+                  let _ = ready_ch.send(true)
+                } else if !told_signaled {
+                  let expected_tid = want_tid.load().to_int64()
+                  if expected_tid > 0L && cl_pass_has_told(line, expected_tid) {
+                    told_signaled = true
+                    let _ = told_done.send(true)
+                  }
+                }
+              }
             }
           }
         }
         exp.close()
       })
       let handle = host_upkeep::CopiesHandle::start(w, s, data, plane, exports)
+      if wired {
+        match ready_ch.recv_timeout(5000L) {
+          Ok(Some(true)) => ()
+          _ => panic("live Copies actor did not finish initial export pass")
+        }
+      }
       db.set_query_observer(Some(fn(_sql : String, _params : Array[base_codec::Json], _rows : Int, _steps : Int) -> Unit { calls = calls + 1 }))
       let tid = cl_insert_chat(db, data, "chat:one", 10)
+      want_tid.store(tid.to_int())
       debug_assert(db.run("INSERT OR REPLACE INTO reads(viewer,thread,n,at) VALUES('p@x',?1,3,10)", [sql_db::int64_to_json(tid)]).is_ok(), "read")
       debug_assert(db.run("INSERT OR REPLACE INTO pins(viewer,session,at) VALUES('p@x','chat:one',10)", []).is_ok(), "pin")
       debug_assert(db.run("UPDATE threads SET title='Named' WHERE id=?1", [sql_db::int64_to_json(tid)]).is_ok(), "title")
@@ -214,8 +293,10 @@ fn test_export_bounded_live(w : World, root : String) -> Unit {
       }
       db.set_query_observer(None)
       if wired {
-        let deadline = clock_monotonic_us() + 5000000L
-        while exported_passes.load() < 2 && clock_monotonic_us() < deadline { sleep_ms(w, 20) }
+        match told_done.recv_timeout(5000L) {
+          Ok(Some(true)) => told_exported = true
+          _ => ()
+        }
       }
       handle.stop()
       exports.close()
@@ -225,7 +306,7 @@ fn test_export_bounded_live(w : World, root : String) -> Unit {
     if wired { with_calls = calls } else { without_calls = calls }
   }
   debug_assert(without_calls > 0 && with_calls == without_calls, "identical SQLite statement count with live Copies actor")
-  debug_assert(exported_passes.load() >= 2, "live Copies actor consumed told() and ran export pass")
+  debug_assert(told_exported, "live Copies actor consumed told() and exported chat:one + thread + reads + pins")
 }
 
 fn cl_serve_kept(root : String, ws : String, req_str : String, bytes : Option[Bytes], disk_low : Bool) -> Result[host_mesh::PeerAnswer, String] {

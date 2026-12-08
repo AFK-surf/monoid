@@ -148,7 +148,7 @@ fn ClientCore::vault_post_decision_k(self : ClientCore, ws : String, station : S
     match r {
       Err(e) =>
       if e.code == "vault_refused" {
-        if vault_core::request_gone(e.code, e.message) && ok() {
+        if (vault_core::request_gone(e.code, e.message) || self.said_as(e, ["station.refused.request.gone", "station.refused.request.granted", "station.refused.request.denied", "station.refused.request.expired", "station.refused.request.withdrawn"])) && ok() {
           self.vault_drop_request(ws, request)
         }
         self.vault_read_station_k(ws + "/" + station, true, fn() -> Unit { k(Err(e)) })
@@ -315,7 +315,7 @@ fn ClientCore::vault_send_grant_k(self : ClientCore, ws : String, r : base_codec
           k(Err(e))
           return
         }
-        if vault_core::request_gone(e.code, e.message) && ok() {
+        if (vault_core::request_gone(e.code, e.message) || self.said_as(e, ["station.refused.request.gone", "station.refused.request.granted", "station.refused.request.denied", "station.refused.request.expired", "station.refused.request.withdrawn"])) && ok() {
           self.vault_drop_request(ws, id)
         }
         self.vault_read_station_k(ws + "/" + station, true, fn() -> Unit {

@@ -5,16 +5,20 @@ fn raa_assert(ok : Bool, why : String) -> Unit {
   if !ok { panic("rigs_ask_again_test: " + why) }
 }
 
-fn raa_stopped(msg : String) -> host_mesh::PeerReply {
-  host_mesh::PeerReply::{ token: 0L, result: Err(msg), unreached: true, stopped: true }
+fn raa_stopping(msg : String) -> host_mesh::PeerReply {
+  host_mesh::PeerReply::{ token: 0L, result: Err(msg), unreached: true, stopped: true, stopping: true, no_bytes: false }
+}
+
+fn raa_timeout_stopped(msg : String) -> host_mesh::PeerReply {
+  host_mesh::PeerReply::{ token: 0L, result: Err(msg), unreached: true, stopped: true, stopping: false, no_bytes: false }
 }
 
 fn raa_unreached_not_stopped(msg : String) -> host_mesh::PeerReply {
-  host_mesh::PeerReply::{ token: 0L, result: Err(msg), unreached: true, stopped: false }
+  host_mesh::PeerReply::{ token: 0L, result: Err(msg), unreached: true, stopped: false, stopping: false, no_bytes: false }
 }
 
 fn raa_refusal(msg : String) -> host_mesh::PeerReply {
-  host_mesh::PeerReply::{ token: 0L, result: Err(msg), unreached: false, stopped: false }
+  host_mesh::PeerReply::{ token: 0L, result: Err(msg), unreached: false, stopped: false, stopping: false, no_bytes: false }
 }
 
 fn raa_run(method : String, failures : Array[host_mesh::PeerReply]) -> (Result[String, String], Int, Array[Int]) {
@@ -35,6 +39,8 @@ fn raa_run(method : String, failures : Array[host_mesh::PeerReply]) -> (Result[S
         result: Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("answered", base_codec::json_str(method))]), None)),
         unreached: false,
         stopped: false,
+        stopping: false,
+        no_bytes: false,
       }
     },
     fn(ms : Int) -> Unit { waits.push(ms) },
@@ -43,32 +49,33 @@ fn raa_run(method : String, failures : Array[host_mesh::PeerReply]) -> (Result[S
   (out, calls, waits)
 }
 
-test "parity(rigs-ask-again): idempotent reads and signed statements back off [50, 150, 300] ms only on typed PeerReply.stopped" {
-  let cut = raa_stopped("the other station's connection was gone: the request got no answer from it")
+test "parity(rigs-ask-again): idempotent reads and signed statements back off [50, 150, 300] ms only on typed PeerReply.stopping" {
+  let cut = raa_stopping("the other station is stopping: the request got no answer from it")
   for method in ["rig.log", "rig.describe", "rig.proof", "rig.grant", "rig.revoke", "rig.release", "rig.settings", "rig.device", "rig.added"] {
     let (res, calls, waits) = raa_run(method, [cut])
-    raa_assert(res == Ok(method), method + " succeeded after typed stopped retry")
+    raa_assert(res == Ok(method), method + " succeeded after typed stopping retry")
     raa_assert(calls == 2 && waits == [50], method + " 1 retry at 50ms")
   }
-  // Rides out 3 typed stopped responses up to full [50, 150, 300] budget.
+  // Rides out 3 typed stopping responses up to full [50, 150, 300] budget.
   let (res3, calls3, waits3) = raa_run("rig.log", [cut, cut, cut])
   raa_assert(res3 == Ok("rig.log") && calls3 == 4 && waits3 == [50, 150, 300], "3 retries succeeded")
-  // Exhausting budget returns last typed stopped error.
-  let (res4, calls4, waits4) = raa_run("rig.log", [cut, cut, cut, raa_stopped("the other station answered nothing")])
+  // Exhausting budget returns last typed stopping error.
+  let (res4, calls4, waits4) = raa_run("rig.log", [cut, cut, cut, raa_stopping("the other station answered nothing")])
   raa_assert(res4 == Err("the other station answered nothing") && calls4 == 4 && waits4 == [50, 150, 300], "budget exhausted returns last error")
-  // A dial failure / timeout (unreached=true, stopped=false) on retry stops immediately without further backoff.
-  let (res_mix, calls_mix, waits_mix) = raa_run("rig.log", [cut, raa_unreached_not_stopped("peer request timed out")])
-  raa_assert(res_mix == Err("peer request timed out") && calls_mix == 2 && waits_mix == [50], "unreached=true stopped=false stops retry")
+  // Ordinary post-write timeout (stopped=true, stopping=false) or dial failure stops retry immediately.
+  let (res_mix, calls_mix, waits_mix) = raa_run("rig.log", [cut, raa_timeout_stopped("peer request timed out")])
+  raa_assert(res_mix == Err("peer request timed out") && calls_mix == 2 && waits_mix == [50], "stopped=true stopping=false stops retry")
 }
 
-test "parity(rigs-ask-again): dial failures, timeouts, busy, refusals, and non-idempotent methods are never retried" {
-  let cut = raa_stopped("the other station's connection was gone: the request got no answer from it")
+test "parity(rigs-ask-again): ordinary post-write timeouts, dial failures, busy, refusals, and non-idempotent methods are never retried" {
+  let cut = raa_stopping("the other station is stopping: the request got no answer from it")
   for method in ["rig.full", "rig.join", "remote.start"] {
     let (res, calls, waits) = raa_run(method, [cut])
-    raa_assert(res == Err("the other station's connection was gone: the request got no answer from it") && calls == 1 && waits.length() == 0, method + " never retried")
+    raa_assert(res == Err("the other station is stopping: the request got no answer from it") && calls == 1 && waits.length() == 0, method + " never retried")
   }
-  // Offline dial failure, exchange timeout, transport busy, not-on-mesh all have unreached=true, stopped=false -> never retried.
+  // Ordinary post-write timeout (stopped=true, stopping=false), offline dial failure, transport busy, not-on-mesh, refusals -> never retried.
   for rep in [
+    raa_timeout_stopped("peer request timed out; it only reads: ask again"),
     raa_unreached_not_stopped("cannot reach station"),
     raa_unreached_not_stopped("peer request timed out"),
     raa_unreached_not_stopped("peer transport busy"),
@@ -77,6 +84,6 @@ test "parity(rigs-ask-again): dial failures, timeouts, busy, refusals, and non-i
     raa_refusal("station stopping"),
   ] {
     let (res, calls, waits) = raa_run("rig.log", [rep])
-    raa_assert(res.is_err() && calls == 1 && waits.length() == 0, "stopped=false never retried")
+    raa_assert(res.is_err() && calls == 1 && waits.length() == 0, "stopping=false never retried")
   }
 }

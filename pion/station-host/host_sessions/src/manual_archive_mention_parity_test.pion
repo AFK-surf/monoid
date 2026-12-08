@@ -44,6 +44,7 @@ fn mam_ev(
     explicit_runtime: "",
     explicit_model: "",
     quoted: "",
+    from_bot: false,
   }
 }
 
@@ -370,6 +371,7 @@ test "parity(manual-archive-mention): quoted-message late completion preserves p
       channel: "C1", thread_ts: ts_root, message_ts: ts_msg, author: "U1",
       text: "<@UGPT> look at THAT instead", is_mention: false, bind_runtime: "claude", bind_profile: "cc",
       attachments: None, ack: None, files_json: "", explicit_runtime: "", explicit_model: "", quoted: "",
+      from_bot: false,
     }
     mam_assert(handle_connect_inbound_in_db(db, dir, Some("ws1"), 2100L, edit_ev).is_ok(), "platform edit applied")
     let qid = if with_quote { "5.5" } else { "" }

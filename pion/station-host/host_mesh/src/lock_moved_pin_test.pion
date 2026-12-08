@@ -422,7 +422,7 @@ test "joined pinMoved: P1-3 transport boundaries (M4 has_bytes, M5 lock.*-only, 
   // M12: revoking peers_current while in-flight MUST cause exchange_admitted=false and answer_head refusal!
   s2_t.peers_current = false
   debug_assert(!exchange_admitted(s2_t, s2_t_id, q, secs), "M12: peers_current=false revokes inflight exchange")
-  p2_t.answer_head(q, base_codec::json_obj([("result", base_codec::json_obj([]))]), secs)
+  p2_t.answer_head(q, base_codec::json_obj([("result", base_codec::json_obj([]))]), secs, 1000L)
   match rq.recv_timeout(0L) {
     Ok(Some(rep)) => debug_assert(rep.result.is_err(), "M12: answer_head refuses revoked inflight exchange")
     _ => debug_assert(false, "M12: expected refusal reply")
@@ -437,7 +437,7 @@ test "joined pinMoved: P1-3 transport boundaries (M4 has_bytes, M5 lock.*-only, 
   let q_offer = match q_offer_opt { Some(v) => v; None => { debug_assert(false, "expected q_offer"); return } }
   let _ = s2_t.moved_offered.remove(ws)
   debug_assert(!exchange_admitted(s2_t, s2_t_id, q_offer, secs), "revoking ws offer alone fails exchange_admitted")
-  p2_t.answer_head(q_offer, base_codec::json_obj([("result", base_codec::json_obj([]))]), secs)
+  p2_t.answer_head(q_offer, base_codec::json_obj([("result", base_codec::json_obj([]))]), secs, 1000L)
   match rq.recv_timeout(0L) {
     Ok(Some(rep)) => debug_assert(rep.result.is_err(), "answer_head rejects when ws offer revoked")
     _ => debug_assert(false, "expected offer-revoked refusal")
@@ -475,7 +475,7 @@ test "joined pinMoved: P1-3 transport boundaries (M4 has_bytes, M5 lock.*-only, 
     None => ()
   }
   debug_assert(!exchange_admitted(s2_t, s2_t_id, q_peer, secs), "removing target peer from ws fails exchange_admitted")
-  p2_t.answer_head(q_peer, base_codec::json_obj([("result", base_codec::json_obj([]))]), secs)
+  p2_t.answer_head(q_peer, base_codec::json_obj([("result", base_codec::json_obj([]))]), secs, 1000L)
   match rq.recv_timeout(0L) {
     Ok(Some(rep)) => debug_assert(rep.result.is_err(), "answer_head rejects when target peer removed")
     _ => debug_assert(false, "expected peer-removed refusal")

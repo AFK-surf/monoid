@@ -69,6 +69,9 @@ fn station_offline_note_ssv(briefs : Array[StationBrief], lang : String = "zh") 
   }
   if offline.length() == 0 {
     None
+  } else if offline.length() == briefs.length() {
+    // (none of them reached: what is found is only what this device keeps, search.ts `cacheOnly`)
+    Some(i18n::tr(lang, "core-views.search.cacheOnly", []))
   } else {
     Some(i18n::tr(lang, "core-views.search.offlineStations", [("names", join_names_ssv(offline, "、"))]))
   }
@@ -122,6 +125,14 @@ pub fn listed_search_rank(doc : base_codec::Json, station_name : String, words :
   }
   for agent in j_arr(doc, "agents") {
     parts.push(j_str(present_listed_agent(agent, lang=lang), "agentText"))
+  }
+  // (its project and tags: refs.ts restOf, a project's or a tag's name finds the chats it has)
+  parts.push(j_str(doc, "project"))
+  for tag in j_arr(doc, "tags") {
+    match tag {
+      base_codec::Json::Str(t) => parts.push(t)
+      _ => ()
+    }
   }
   if contains_all_words_ssv(parts.join("\n"), words) { 1 } else { 0 }
 }
@@ -434,7 +445,29 @@ pub fn project_search(
   let mut messages_more = false
   let most_messages = message_limit.unwrap_or(limit)
   if wants_msg && include_messages && words.length() > 0 && stations.length() > 0 {
-    match store::search_listed_messages(db, stations, words, exclude, most_messages + 1, exclude_led=exclude_led) {
+    let post_filter : Option[(String) -> Bool] = if store::search_terms_need_unicode_filter(words) {
+      let folded : Array[String] = []
+      for w in words {
+        folded.push(js_lower(w))
+      }
+      Some(fn(text : String) -> Bool {
+        let lower = js_lower(text)
+        for w in folded {
+          if !lower.contains(w) {
+            return false
+          }
+        }
+        true
+      })
+    } else {
+      None
+    }
+    match store::search_listed_messages(
+      db, stations, words, exclude, most_messages + 1,
+      exclude_led=exclude_led,
+      post_filter=post_filter,
+      char_groups=unicode_search_char_groups(words),
+    ) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(hits) => {
         messages_more = hits.length() > most_messages

@@ -394,7 +394,7 @@ test("L4 Suite 1a: lock-handover constants, ableBuild, ableLarge, genesisPerson,
     [genesisMatch, removeAlice],
     [genesisNoOwner],
   ];
-  const froms = [lockHandoverTs.HAND_OVER_FROM, gAt - 100000, gAt + 100000];
+  const froms = [lockHandoverTs.HAND_OVER_FROM ?? 0, 1794614400, gAt - 100000, gAt + 100000];
   const firstSecs = lockHandoverTs.HAND_OVER_FIRST_SECS;
   for (const entries of chainsMatrix) {
     for (const sub of ["alice", "bob", "carol", "nobody"]) {

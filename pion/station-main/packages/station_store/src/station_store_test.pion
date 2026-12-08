@@ -228,10 +228,10 @@ test "w17b2_schema_indexes_and_sql_constants" {
 }
 
 test "entries keep a station notice's profile, runtime, run change and code" {
-  expect(core_schema_ddl().contains("letter TEXT, notice TEXT, PRIMARY KEY (thread, n)"), "new stores have entries.notice")
+  expect(core_schema_ddl().contains("letter TEXT, notice TEXT, from_bot INTEGER, PRIMARY KEY (thread, n)"), "new stores have entries.notice and entries.from_bot")
   expect(
-    ENTRY_INSERT_SQL.contains("proposal, profile, runtime, change, notice)") && ENTRY_INSERT_SQL.contains("?18, ?19)"),
-    "every message insert writes the notice columns",
+    ENTRY_INSERT_SQL.contains("proposal, profile, runtime, change, notice, from_bot)") && ENTRY_INSERT_SQL.contains("?18, ?19, ?20)"),
+    "every message insert writes the notice and from_bot columns",
   )
   let coded = EntryNotice::coded(base_codec::json_obj([("key", base_codec::json_str("station.notice.stopped"))]))
   expect(coded.notice == Some("{\"key\":\"station.notice.stopped\"}"), "the code is kept as JSON")

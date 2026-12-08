@@ -667,30 +667,52 @@ export function memberName(members: J[], email: string): string | null {
   return name ? name : null;
 }
 
+const namedById = new WeakMap<[string, string][], { length: number; of: Map<string, string> }>();
+
+function namedMention(named: [string, string][], id: string): string | undefined {
+  if (named.length === 0) return undefined;
+  let kept = namedById.get(named);
+  if (kept === undefined || kept.length !== named.length) {
+    const of = new Map<string, string>();
+    for (let i = 0; i < named.length; i++) {
+      const pair = named[i]!;
+      if (pair[1] !== "" && !of.has(pair[0])) of.set(pair[0], pair[1]);
+    }
+    kept = { length: named.length, of };
+    namedById.set(named, kept);
+  }
+  return kept.of.get(id);
+}
+
 /// Slack's `<@U…>` mentions by name: the names known by Slack id (connects' bots, Slack people), else a member's.
 export function mentions(text: string, named: [string, string][], members: J[]): string {
+  let at = text.indexOf("<@");
+  if (at < 0) return text;
   let out = "";
-  let rest = text;
-  for (;;) {
-    const at = rest.indexOf("<@");
-    if (at < 0) break;
-    out += rest.slice(0, at);
-    const tail = rest.slice(at + 2);
-    let len = 0;
-    while (len < tail.length && /[A-Z0-9]/.test(tail[len])) len++;
-    if (len > 0 && tail[len] === ">") {
-      const id = tail.slice(0, len);
+  let pos = 0;
+  const n = text.length;
+  while (at >= 0) {
+    out += text.slice(pos, at);
+    let i = at + 2;
+    while (i < n) {
+      const c = text.charCodeAt(i);
+      if ((c >= 65 && c <= 90) || (c >= 48 && c <= 57)) i++;
+      else break;
+    }
+    if (i > at + 2 && i < n && text.charCodeAt(i) === 62) {
+      const id = text.slice(at + 2, i);
       // (a bot named nothing yet, as a connect not named, goes by a name heard of it, else as a member; one named with
       // its `@` is not given another)
-      const name = named.find(([b, n]) => b === id && n !== "")?.[1] ?? memberName(members, id) ?? id;
-      out += name.startsWith("@") ? name : `@${name}`;
-      rest = tail.slice(len + 1);
+      const name = namedMention(named, id) ?? memberName(members, id) ?? id;
+      out += name.charCodeAt(0) === 64 ? name : `@${name}`;
+      pos = i + 1;
     } else {
       out += "<@";
-      rest = tail;
+      pos = at + 2;
     }
+    at = text.indexOf("<@", pos);
   }
-  return out + rest;
+  return out + text.slice(pos);
 }
 
 /// A connect's bot, while it is signed in to Slack.

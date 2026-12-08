@@ -248,8 +248,9 @@ fn InputBatch::add_delivery(self : InputBatch, db : sql_db::Db, row : Map[String
   }
   let author_kind = text_column(row,"incoming_kind")
   let raw_author = text_column(row,"incoming_author")
+  let from_bot = int_column(row, "incoming_from_bot") > 0L
   let from_attr = if author_kind == "person" && raw_author != "" {
-    " from=\"" + raw_author.replace("\"", "&quot;") + "\""
+    " from=\"" + raw_author.replace("\"", "&quot;") + "\"" + (if from_bot { " bot" } else { "" })
   } else if author_kind == "agent" {
     let who = agent_prompt_name(db, mark.thread, raw_author, bots).replace("\"", "&quot;")
     " from=\"" + who + "\" bot"
@@ -287,6 +288,38 @@ fn acknowledge(db : sql_db::Db, owner : TurnOwner, key : String, run : Running, 
   Ok(())
 }
 
+// After `Written` clears `run.pending` or `Read` clears `run.unread`, re-trigger `deliver_pending` whenever the
+// running turn can be steered and `key` has queued input (a message, letter, or notice) that was skipped while busy.
+fn should_deliver_after_turn_ack(db : sql_db::Db, owner : TurnOwner, key : String, run : Running) -> Bool {
+  run.steerable && run.pending.is_none() && !run.unread && has_pending_delivery(db, key, notices=Some(owner.notices))
+}
+
+// Handles `Request::Written(key, turn)`: acknowledges pending input for the active turn, clears failure/long-chat
+// markers, and returns true when a queued message, letter, or notice can now steer the active turn.
+fn handle_turn_written(db : sql_db::Db, owner : TurnOwner, key : String, turn : String, at_ms : Int64) -> Result[Bool, sql_db::SqlError] {
+  match owner.active.get(key) {
+    Some(r) if r.turn == turn => {
+      acknowledge(db, owner, key, r, at_ms)?
+      let _ = owner.failed_input.remove(key)
+      if owner.long_chat_pending.get(key) == Some(turn) { let _ = owner.long_chat_pending.remove(key) }
+      Ok(should_deliver_after_turn_ack(db, owner, key, r))
+    }
+    _ => Ok(false)
+  }
+}
+
+// Handles `Request::Read(key, turn)`: clears `unread` for the active turn and returns true when a queued message,
+// letter, or notice can now steer the active turn.
+fn handle_turn_read(db : sql_db::Db, owner : TurnOwner, key : String, turn : String) -> Bool {
+  match owner.active.get(key) {
+    Some(r) if r.turn == turn => {
+      r.unread = false
+      should_deliver_after_turn_ack(db, owner, key, r)
+    }
+    _ => false
+  }
+}
+
 fn commit_pending_input(db : sql_db::Db, notices : InboxNotices, key : String, pending : PendingInput, at : Int64) -> Result[Unit,sql_db::SqlError] {
   let now = sql_db::int64_to_json(at)
   let k = base_codec::json_str(key)
@@ -312,7 +345,7 @@ fn pending_row_at(row : Map[String,base_codec::Json]) -> Double {
   }
 }
 
-let PENDING_SAID_SQL : String = "SELECT s.*,0 AS letter,d.thread,d.n,t.surface AS incoming_surface,ts.connect AS incoming_connect,t.channel,t.thread_ts,m.ts AS trigger_ts,m.author_kind AS incoming_kind,m.author AS incoming_author,m.text AS incoming,COALESCE(m.attachments,'') AS incoming_attachments,COALESCE(m.quotes,'') AS incoming_quotes,COALESCE(m.at,0) AS incoming_at FROM deliveries d JOIN sessions s ON s.key=d.session AND " + INBOX_SESSION_LIVE + " JOIN threads t ON t.id=d.thread AND COALESCE(t.hidden_by,'')!='manual' JOIN thread_sessions ts ON ts.thread=d.thread AND ts.session=d.session AND ts.left_at IS NULL LEFT JOIN entries m ON m.thread=d.thread AND m.n=d.n WHERE d.delivered_at IS NULL ORDER BY d.rowid"
+let PENDING_SAID_SQL : String = "SELECT s.*,0 AS letter,d.thread,d.n,t.surface AS incoming_surface,ts.connect AS incoming_connect,t.channel,t.thread_ts,m.ts AS trigger_ts,m.author_kind AS incoming_kind,m.author AS incoming_author,COALESCE(m.from_bot,0) AS incoming_from_bot,m.text AS incoming,COALESCE(m.attachments,'') AS incoming_attachments,COALESCE(m.quotes,'') AS incoming_quotes,COALESCE(m.at,0) AS incoming_at FROM deliveries d JOIN sessions s ON s.key=d.session AND " + INBOX_SESSION_LIVE + " JOIN threads t ON t.id=d.thread AND COALESCE(t.hidden_by,'')!='manual' JOIN thread_sessions ts ON ts.thread=d.thread AND ts.session=d.session AND ts.left_at IS NULL LEFT JOIN entries m ON m.thread=d.thread AND m.n=d.n WHERE d.delivered_at IS NULL ORDER BY d.rowid"
 
 fn pending_batches_read(
   db : sql_db::Db,

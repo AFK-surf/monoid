@@ -682,7 +682,7 @@ pub fn with_connects_with_sink(
       run(ConnectsHandle::{ box: box, browser, browser_archives, running_browsers, data_dir: data_dir, next_term_id: AtomicInt::new(1), hub_cmds: hub_cmds, drive: DriveHttpState::open(data_dir, clock_now_ms(w)), screen_views:views, simulator_debug, simulator_types:Mutex::new(Map::new()), simulator_chrome_cache:Mutex::new(Map::new()), android_screens, user_screens:users, open_terminals, screen_service, desktop_clipboard, permission_watch:Mutex::new(None), watches })
     }
     host_runtime::cancel(stop)
-    if let Some(service) = screen_service { service.commands.close() }
+    if let Some(service) = screen_service { service.close() }
     hub_cmds.close()
   })
   box.release(w)

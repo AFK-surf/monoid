@@ -51,7 +51,7 @@ Losing one machine does not lose a workspace's conversations. A station's chats 
 
 - An archived conversation is sealed into each transcript-keeping S3/R2 target under `<prefix>/archive/`, which `S3Place` never lists, drops or prunes. Its manifest goes last; its receipt (`cloud_archives`, naming its sealer's `origin`) only once `HEAD` answers for it and the conversation, read again in that transaction, is as sealed.
 - Nothing leaves the disk without an archive holding it: past `backup.evictArchivedAfterDays`, by a fresh receipt of a target configured now that answers `HEAD` for every object it names (else it stays), each file matching, of that conversation alone (`transcriptReferencedOutside`). A thread keeps its last entry and letter, so one going on is numbered after them. A target holding one's only archive is not removed or moved (409).
-- What is away comes back in place as it is read (`CLOUD_*_PENDING`, read/pool.ts `cloudBack`), kept a day; whole before its runtime starts, it is shown again or handed over, else refused with why. A station restored from a copy finds its receipts again in the targets (`#recover`, by `formerly`). One conversation's seal, eviction and bringing back run one at a time. The Pion station only reads archives back (host_upkeep `cloud_back.pion`).
+- What is away comes back in place as it is read (`CLOUD_*_PENDING`, read/pool.ts `cloudBack`), kept a day; whole before its runtime starts, it is shown again or handed over, else refused with why. A station restored from a copy finds its receipts again in the targets (`#recover`, by `formerly`). Both stations seal, let go and read back the same objects byte for byte (host_upkeep `cloud_*.pion`), one conversation at a time.
 
 ## Not here
 

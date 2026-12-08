@@ -437,10 +437,16 @@ fn bytes_of(b: &'static [u8]) -> bytes::Bytes {
 }
 
 /// The DSCP (1 to 63) every iroh packet of this process is marked with from a bind on: a station's front's
-/// (`STILLFAIL_MESH_DSCP`; station/native/mesh/src/dscp.rs says why), never an app's, whose packets stay as they were.
+/// (`STILLFAIL_MESH_DSCP`; station/native/mesh/src/dscp.rs says why) or an app's (`meshDscp` pref).
+/// Omitting `dscp` leaves the current mark unchanged (secondary binds); passing `null` clears it back to `0`.
 /// One out of range, or on a system where packets cannot be marked, fails the bind: never silently unmarked.
 fn mark_with_dscp(dscp: Option<&Value>) -> Result<(), String> {
-    let Some(dscp) = dscp.filter(|v| !v.is_null()) else { return Ok(()) };
+    let Some(dscp) = dscp else { return Ok(()) };
+    if dscp.is_null() {
+        noq_udp::set_dscp(0);
+        iroh::set_relay_dscp(0);
+        return Ok(());
+    }
     let dscp = dscp.as_u64().and_then(|d| u8::try_from(d).ok()).filter(|d| (1..=63).contains(d)).ok_or_else(|| format!("the DSCP to mark the mesh's packets with must be 1 to 63, not {dscp}"))?;
     if !cfg!(any(target_os = "linux", target_os = "android", target_os = "macos")) {
         return Err(format!("the mesh's packets cannot be marked with a DSCP ({dscp}) on this system"));

@@ -3823,6 +3823,7 @@ export class Store {
           // bounds, a title over 4,000 units, is none, its text read instead)
           ...(m.notice !== undefined && validCode(asNotice(m.text, m.notice)) ? { noticeCode: asNotice(m.text, m.notice) } : {}),
           ...(m.proposal !== undefined ? { proposal: m.proposal } : {}),
+          ...(m.fromBot === true ? { fromBot: true } : {}),
         },
         changes,
         before,
@@ -6659,9 +6660,9 @@ export class Store {
   #insertEntry(e: EntryRow): void {
     const c = entryColumns(e);
     this.#run(
-      "INSERT INTO entries (thread, n, kind, target, ts, author_kind, author, text, attachments, quotes, declared, client, profile, runtime, options, card, at, agent_identity, letter, change, notice, proposal) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      "INSERT INTO entries (thread, n, kind, target, ts, author_kind, author, text, attachments, quotes, declared, client, profile, runtime, options, card, at, agent_identity, letter, change, notice, proposal, from_bot) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
       c.thread, c.n, c.kind, c.target, c.ts, c.author_kind, c.author, c.text, c.attachments, c.quotes, c.declared, c.client, c.profile, c.runtime,
-      c.options, c.card, c.at, c.agent_identity, c.letter, c.change, c.notice, c.proposal,
+      c.options, c.card, c.at, c.agent_identity, c.letter, c.change, c.notice, c.proposal, c.from_bot,
     );
   }
 

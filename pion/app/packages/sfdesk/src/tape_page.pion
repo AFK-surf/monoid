@@ -56,7 +56,7 @@ fn tape_page_pane(v : view::View, src : sfbase::Source) -> Unit {
       }
     })
     sfbase::configure_wide_kept_left_limits(src)
-    ui::nav_flat_view(panel, sfbase::app.nav, fn(_c, _p) { }, fn(p) { (tape_goes.ready)(p) }, tape_goes.most, bg=page_ground, head=fn(b, k, made) {
+    ui::nav_flat_view(panel, sfbase::app.nav, fn(_c, _p) { }, fn(p) { (tape_goes.ready)(p) }, tape_goes.most, bg=fn() { if shown_keys.get().length() > 1 { page_ground() } else { 0L } }, head=fn(b, k, made) {
       // (and Home / Remote workbench, which draw their own top bar)
       let own_bar = signals::untracked(fn() {
         sfbase::app.nav.page_of(k) is Some((p, _)) && (sfbase::chat_page_is(p) || p is sfbase::Page::Home || p == .Place("remote"))
@@ -738,9 +738,7 @@ fn tape_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
       // (its bar the tree's, over the page: chat_bar_wide_node, keeping clear of the panel's corners as a
       // page's bar on the tape does; the tape's head over it none, tape_bar_head)
       let page_src = sfbase::chat_page_made(v, src, k, drawn=fn(serial) { tape_page_wait.draws(serial) }, over=fn(o, src, page, stint) { chat_bar_wide_node(o, src, page, tape_chat_bar_ends(), tips, stint) }, body=fn(col, s, r, composer, shows, on_stack) {
-        // (on the panel's ground, a step darker while it is behind the one in use, going with the tape's move:
-        // tape_page_ground, as the island's own was, in the place of the page's ground chat_page_made gives it)
-        col.ground(.By(fn() { tape_page_ground(col) }), loc="src/sfdesk/tape_page.pion@stillfail") |> ignore
+        // (panel paints page_ground underneath and nav_flat_view paints page_ground when sliding: no duplicate col ground)
         // (behind the sidebar on the tape, nothing of it read out: tape_behind's)
         col.hides(.By(fn() { wide.tape_at.get() != Page }), loc="src/sfdesk/tape_page.pion@stillfail") |> ignore
         context_node(col)

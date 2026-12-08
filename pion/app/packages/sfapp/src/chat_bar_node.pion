@@ -692,7 +692,7 @@ fn bar_end_node(e : view::View, src : sfbase::Source, r : sfbase::ChatRef, view 
           Option::None => ""
         }
         let chat = src.topic("chat", sfbase::chat_params(r)).get().value
-        sfpages::open_chat_menu(src, w, r, sfpages::chat_extra_items(src, r, chat), from=.Node(more), along=.End)
+        sfpages::open_chat_menu(src, w, r, sfpages::chat_extra_items(src, r, chat), from=.Node(more), along=.End, lead=chat_more_lead(r, chat))
       }, icon_size=18.0, loc="src/sfapp/chat_bar_node.pion@stillfail")
       sf::menu_drag_button(more_btn, count=fn() {
         let w = match sfbase::workspace_in_view(src).0 {
@@ -703,7 +703,7 @@ fn bar_end_node(e : view::View, src : sfbase::Source, r : sfbase::ChatRef, view 
 
         collections::arr_iter(sfpages::chat_menu_of(src, w, r, sfpages::chat_extra_items(src, r, chat), share_from=fn() { .Node(more_btn) }))
         .filter(fn(x) { x is Some(_) })
-        .count()
+        .count() + chat_more_lead(r, chat).length()
       })
       |> ignore
     }, loc="src/sfapp/chat_bar_node.pion@stillfail")
@@ -1219,4 +1219,15 @@ fn chat_composer_bar_node(o : view::View, src : sfbase::Source, r : sfbase::Chat
     }, loc="src/sfapp/chat_bar_node.pion@stillfail")
     |> ignore
   }, loc="src/sfapp/chat_bar_node.pion@stillfail")
+}
+
+///|
+/// What a phone's chat bar's "…" offers before the chat's own (`chat` the core's view of it): ⌘F's bar, a phone having
+/// no keys for it and its 详情's Tools being a sheet away; none before the chat has a thread to look in.
+fn chat_more_lead(r : sfbase::ChatRef, chat : Option[codec::Json]) -> Array[Option[sf::MenuItem]] {
+  if sfbase::opt_number(settings::field(chat, "thread"), "id") is Some(_) {
+    [Some(sf::menu_item_of(sfbase::tr("web-main.keymap.chat.find"), icon="search", fn() { sfpages::find_open(sfpages::chat_key(r)) }))]
+  } else {
+    []
+  }
 }

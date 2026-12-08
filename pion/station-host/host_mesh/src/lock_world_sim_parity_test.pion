@@ -26,7 +26,7 @@ fn lws_cloud_json_with_joined(
   has_wb : Bool,
 ) -> String {
   let sb = StringBuilder::new()
-  sb.write_string("{\"origin\":\"http://127.0.0.1\",\"station\":\"")
+  sb.write_string("{\"origin\":\"http://127.0.0.1\",\"provider\":\"comma\",\"station\":\"")
   sb.write_string(st_id)
   sb.write_string("\",\"workspace\":\"")
   sb.write_string(ws)
@@ -364,7 +364,7 @@ test "lock-world-1 parity: namedWorlds (1) mesh catch-up with plane cut, (2) sto
     for i in 0..<3 {
       let fs = FaultFs::new()
       let dir = "/" + tag + "-" + i.to_string()
-      fs.files.set(dir + "/mesh/cloud.json", lpc_cloud_json(ws, st_ids[i], st_ids, "{\"keys\":[]}"))
+      fs.files.set(dir + "/mesh/cloud.json", lpc_cloud_json(ws, st_ids[i], st_ids, "{\"keys\":[]}", provider="comma"))
       let st = station_cloud::CloudStore::open(dir, fs.as_fs())
       lws_must(st.state.is_some(), "dw cloud.json parsed i=" + i.to_string())
       st.peers_current = true

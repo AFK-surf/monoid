@@ -396,6 +396,7 @@ test "parity(jobs): stillfail-job screen and show coordinate via POSIX gate and 
   let _ = jobs.stop(shots.id, host_shim::wall_ms(), true)
 
   host_native::sock_listen_close(lfd)
+  host_native::release_shell()
   jno_rm_dir(dir)
 }
 

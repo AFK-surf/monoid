@@ -95,7 +95,7 @@ test("the Windows installer keeps its state in its own scope", () => {
 
 test("what the installer and the uninstaller stop is every program a Windows release runs from its directory, the Pion reader too", () => {
   // `$ours`: the processes of the release, by name, ended before its files are replaced or taken away; one left running
-  // holds its .exe open, and the swap or the removal fails.
+  // holds its .exe open, and the swap or the removal fails (stillfail-cli.exe too: `stillfail start` waits in it).
   const names = (script: string) => [...script.match(/\$ours = \{[^\n]*-and \$_\.Name -in ([^}]*) \}/)![1].matchAll(/'([^']+)'/g)].map((m) => m[1]);
   const installer = names(windowsInstallScript("https://ember.test"));
   assert.deepEqual(installer, [
@@ -105,6 +105,7 @@ test("what the installer and the uninstaller stop is every program a Windows rel
     "stillfail-reader.exe",
     "stillfail-pion.exe",
     "stillfail-station-pion.exe",
+    "stillfail-cli.exe",
   ]);
   // bin/stillfail.ps1's `uninstall` stops the same plus stillfail-rescue.exe (pion/app/native/station_uninstall.h
   // carries it word for word, pion/app/native/station_uninstall_test.c holds them the same).

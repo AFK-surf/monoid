@@ -88,14 +88,20 @@ fn joined_text(s : Option[codec::Json]) -> String {
 fn station_rename(core : settings::Core, here : settings::Here, s : Option[codec::Json]) -> Unit {
   let name = settings::text(s, "name")
   if settings::flag(s, "online") {
-
-    settings::ask(sf::t("web-pages.settings.stations.rename"), name, sf::t("web-pages.settings.stations.namePrompt"), sf::t("common.save"), fn(line) {
-      let to = utf16::trim(line, chars=" \t\n")
-      if to != "" && to != name {
-        settings::act(core, sf::t("android-settings.station.renameWhat"), "workspace.renameStation", settings::obj([("workspace", settings::str(here.workspace)), ("station", settings::str(settings::text(s, "id"))), ("name", settings::str(to)), ("account", settings::str(here.sub))]), done=sf::t("android-settings.renamed"))
-      }
-    })
+    station_rename_ask(core, here, settings::text(s, "id"), name)
   } else { settings::mark_offline(core, name) }
+}
+
+///|
+/// Station `id`'s new name asked for, `name` in the field at first: a whole station's (station_rename), or that of one that
+/// only runs tasks, whose name is the cloud's, changed whether or not it is reached (station_rig.pion).
+fn station_rename_ask(core : settings::Core, here : settings::Here, id : String, name : String) -> Unit {
+  settings::ask(sf::t("web-pages.settings.stations.rename"), name, sf::t("web-pages.settings.stations.namePrompt"), sf::t("common.save"), fn(line) {
+    let to = utf16::trim(line, chars=" \t\n")
+    if to != "" && to != name {
+      settings::act(core, sf::t("android-settings.station.renameWhat"), "workspace.renameStation", settings::obj([("workspace", settings::str(here.workspace)), ("station", settings::str(id)), ("name", settings::str(to)), ("account", settings::str(here.sub))]), done=sf::t("android-settings.renamed"))
+    }
+  })
 }
 
 ///|

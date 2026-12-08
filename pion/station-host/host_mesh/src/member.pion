@@ -64,11 +64,14 @@ pub struct MemberAsk {
   once : Option[(String, OnceBook)]
   // Cancelled when the member's connection/stream closes or times out before the answer is sent.
   pub cancel : host_runtime::CancelToken
+  // Shared per-request flag set once `MemberNote::Gone` has been emitted for this ask,
+  // so an already-enqueued late `Streamed` message never emits a duplicate `Gone`.
+  gone : AtomicInt
 }
 
 // Who asked: the device's door the plane told a stream of theirs went with (`MemberNote::Gone`).
 pub fn MemberAsk::new(viewer : Viewer, method : String, path : String, headers : String, body : String, token : Int64, inbox : PlaneInbox) -> MemberAsk {
-  MemberAsk::{ viewer: viewer, method: method, path: path, headers: headers, body: body, token: token, inbox: inbox, once: None, cancel: host_runtime::CancelToken::new() }
+  MemberAsk::{ viewer: viewer, method: method, path: path, headers: headers, body: body, token: token, inbox: inbox, once: None, cancel: host_runtime::CancelToken::new(), gone: AtomicInt::new(0) }
 }
 
 pub fn MemberAsk::token(self : MemberAsk) -> Int64 { self.token }
@@ -289,6 +292,7 @@ struct MemberAsked {
   // Whether the client asked for zstd compression (`accept-encoding: zstd`) and the path permits it.
   zstd : Bool
   cancel : host_runtime::CancelToken
+  gone : AtomicInt
 }
 
 // Who a member is to what is told them: their person, workspace and role (a renewal or a check that changes any of
@@ -296,6 +300,8 @@ struct MemberAsked {
 fn viewer_key(v : Viewer) -> String { v.sub + "\u{0}" + v.workspace + "\u{0}" + v.role + "\u{0}" + v.email + "\u{0}" + (if v.home { "home" } else { "joined" }) }
 
 struct Members {
+  // `STILLFAIL_ALLOW_MOVED_FOR_TESTS=1` (scripts/e2e-local.sh's stations alone): POST /lock takes a new `moved`.
+  mut allow_moved : Bool
   doors : Map[Int64,Door]
   calls : Map[Int64,MemberCall]
   frames : Map[Int64,Frame]
@@ -341,7 +347,7 @@ struct Members {
   door_meta : Map[Int64,(String,Int64)]
 }
 
-fn Members::new() -> Members { Members::{doors:Map::new(),calls:Map::new(),frames:Map::new(),frame_conns:Map::new(),discarding:Map::new(),buffered:0,asked:Map::new(),tool_asks:Map::new(),joins:Map::new(),streams:Map::new(),duplex:Map::new(),duplex_sink:None,reverse_reqs:Channel::new(64),reverse_pending:Map::new(),sink:None,recheck:false,authority:[],quarantined:Map::new(),builds:DeviceBuilds::new(),once:MemberOnce::new(),seen:SeenDevices::new(),device_keys:DeviceKeysHolder::new(),leaves:MemberLeaves::new(),lock_events:LockEvents::new(),refusal_watching:Map::new(),refusal_stopped:Map::new(),door_meta:Map::new()} }
+fn Members::new() -> Members { Members::{allow_moved:false,doors:Map::new(),calls:Map::new(),frames:Map::new(),frame_conns:Map::new(),discarding:Map::new(),buffered:0,asked:Map::new(),tool_asks:Map::new(),joins:Map::new(),streams:Map::new(),duplex:Map::new(),duplex_sink:None,reverse_reqs:Channel::new(64),reverse_pending:Map::new(),sink:None,recheck:false,authority:[],quarantined:Map::new(),builds:DeviceBuilds::new(),once:MemberOnce::new(),seen:SeenDevices::new(),device_keys:DeviceKeysHolder::new(),leaves:MemberLeaves::new(),lock_events:LockEvents::new(),refusal_watching:Map::new(),refusal_stopped:Map::new(),door_meta:Map::new()} }
 
 fn Plane::conn_via(self : Plane, conn : Int64) -> String {
   let raw = self.conn_value(conn,"via")
@@ -586,7 +592,7 @@ fn Plane::member_gone(self : Plane, door : Door, secs : Int64) -> mesh_door::Str
 }
 
 fn Plane::member_actions(self : Plane, door : Door, actions : Array[mesh_door::DoorAction]) -> Unit {
-  for a in actions {
+  for a in coalesce_write_actions(actions) {
     match a {
       WriteControl(b) => door.queue.push(mesh_door::direct_istream_write(door.control,b))
       FinishControl => door.queue.push(mesh_door::direct_istream_finish(door.control))
@@ -628,9 +634,10 @@ fn Plane::member_close(self : Plane, door : Door, code : Int, reason : String) -
   }
   for token in self.members.asked.keys() {
     if self.members.asked[token].conn == door.conn {
-      host_runtime::cancel(self.members.asked[token].cancel)
+      let asked = self.members.asked[token]
+      host_runtime::cancel(asked.cancel)
       let _ = self.members.asked.remove(token)
-      self.stream_gone(token)
+      self.emit_ask_gone(token, asked.gone)
     }
   }
   for sid in self.members.frame_conns.keys() { if self.members.frame_conns[sid] == door.conn { self.drop_frame(sid) } }
@@ -670,21 +677,14 @@ fn Plane::member_control_done(self : Plane, door : Door, step : MemberStep, d : 
         door.state.rearm_pending_close(clock_monotonic_us()/1000L,REFUSED_CLOSE_CAP_MS)
         self.member_issue(door.conn,CredentialStopped,mesh_door::direct_istream_stopped(door.control))
       }
-      if open && self.members.doors.contains(door.conn) { self.member_issue(door.conn,CredentialRead,mesh_door::direct_istream_read(door.control)) }
+      if open && !door.writing && self.members.doors.contains(door.conn) { self.member_issue(door.conn,CredentialRead,mesh_door::direct_istream_read(door.control)) }
       if self.members.recheck {
         self.members.recheck = false
         self.ask_new_kept_person_locks(secs)
         self.members_changed(secs)
       }
     }
-    CredentialWrite => {
-      door.writing = false
-      self.member_flush(door)
-      if !door.writing && door.queue.length() == 0 && self.members.refusal_stopped.contains(door.conn) && door.state.is_pending_close() {
-        let actions = door.state.complete_pending_close()
-        if actions.length() > 0 { self.member_actions(door,actions) }
-      }
-    }
+    CredentialWrite => self.member_after_control_write(door)
     CredentialStopped => {
       if d.error == "" && door.state.is_pending_close() {
         self.members.refusal_stopped.set(door.conn,true)
@@ -698,8 +698,8 @@ fn Plane::member_control_done(self : Plane, door : Door, step : MemberStep, d : 
   }
 }
 
-// A shell call of a member's door answered (false: none of theirs).
-fn Plane::member_completed(self : Plane, w : World, d : host_shim::ShellDone, now : Int64, secs : Int64) -> Bool {
+// A shell call of a member's door answered (false: none of theirs; production always passes Some(w), None is test-only).
+fn Plane::member_completed(self : Plane, w : Option[World], d : host_shim::ShellDone, now : Int64, secs : Int64) -> Bool {
   let call = match self.members.calls.get(d.id) { Some(c) => c; None => return self.join_completed(d,secs) }
   let _ = self.members.calls.remove(d.id)
   // Duplex stream ops may belong to either a member door or a stillfail/http/1 peer device tunnel.
@@ -709,7 +709,7 @@ fn Plane::member_completed(self : Plane, w : World, d : host_shim::ShellDone, no
     DuplexEnd(token) => { self.duplex_end_done(token,d.error == ""); return true }
     DuplexMedia(token,answer) => { self.duplex_media_done(token,answer,d.error == "" && decoded(d.json) is Bool(true)); return true }
     DuplexPathsReply(answer) => { let _ = answer.send(if d.error == "" { d.json } else { "[]" }); return true }
-    ReverseOpen(req_id) => { self.reverse_open_done(w,req_id,read_handle(decoded(d.json)),d.error); return true }
+    ReverseOpen(req_id) => { match w { Some(world) => self.reverse_open_done(world,req_id,read_handle(decoded(d.json)),d.error); None => () }; return true }
     StreamZstdOpen(token) => { self.stream_zstd_opened(token, d); return true }
     StreamZstdPush(token, finishing) => { self.stream_zstd_pushed(token, finishing, d); return true }
     _ => ()
@@ -748,7 +748,7 @@ fn Plane::member_completed(self : Plane, w : World, d : host_shim::ShellDone, no
       match d.bytes {
         Some(b) => {
           match self.member_ask_read_chunk(door,sid,frame,b,secs,now) {
-            Some((kind,head)) => self.member_duplex_open(w,door,sid,kind,head,frame,false,secs)
+            Some((kind,head)) => match w { Some(world) => self.member_duplex_open(world,door,sid,kind,head,frame,false,secs); None => () }
             None => ()
           }
         }
@@ -772,7 +772,7 @@ fn Plane::member_completed(self : Plane, w : World, d : host_shim::ShellDone, no
               }
               match classify_member_duplex(head) {
                 Some(kind) => {
-                  self.member_duplex_open(w,door,sid,kind,head,frame,true,secs)
+                  match w { Some(world) => self.member_duplex_open(world,door,sid,kind,head,frame,true,secs); None => () }
                   return true
                 }
                 None => self.member_ask(door,sid,frame,now)
@@ -807,6 +807,7 @@ fn Plane::member_completed(self : Plane, w : World, d : host_shim::ShellDone, no
         }
       }
     }
+    AskStopped(token) => self.member_ask_stopped(door,token)
     AnswerWrite(sid) => self.member_issue(door.conn,AnswerEnd(sid),mesh_door::direct_istream_finish(sid))
     AnswerEnd(sid) => {
       match self.members.discarding.get(sid) {
@@ -975,19 +976,5 @@ fn Plane::member_ask(self : Plane, door : Door, sid : Int64, frame : Frame, now 
     self.leaf_route(door,sid,viewer,method,frame.body(),secs)
     return
   }
-  let (queue,wake) = match self.members.sink { Some(s) => s; None => { self.member_reply(door,sid,503,"application/json","{\"error\":\"the station is starting; try again shortly\",\"errorCode\":{\"key\":\"station.refused.station.starting\"}}"); return } }
-  if queue.full() { self.member_reply(door,sid,503,"application/json","{\"error\":\"the station is busy; try again shortly\"}"); return }
-  self.serial -= 1L
-  let token = self.serial
-  let cancel = host_runtime::CancelToken::new()
-  self.members.asked.set(token,MemberAsked::{conn:door.conn,stream:sid,deadline:now+ASKED_MS,key:viewer_key(viewer),zstd:want_zstd,cancel:cancel})
-  let ask = MemberAsk::{viewer:viewer,method:method,path:api,headers:headers,body:frame.body().to_string(),token:token,inbox:self.inbox,once:None,cancel:cancel}
-  let note = MemberNote::Asked(ask)
-  if queue.put(note) {
-    if wake != 0L { sth_push_sys(wake,ptr_null(),0L) }
-  } else {
-    host_runtime::cancel(cancel)
-    let _ = self.members.asked.remove(token)
-    self.member_reply(door,sid,503,"application/json","{\"error\":\"the station is stopping\"}")
-  }
+  self.member_dispatch_ask(door,sid,viewer,method,api,headers,frame.body().to_string(),want_zstd,now)
 }

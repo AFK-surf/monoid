@@ -84,7 +84,9 @@ pub const STREAMS: u64 = 8;
 /// 11: slow keep-alive / idle timing on Backup paths (5s / 15s, alive-only zzj3720/iroh#35) and relay traffic buckets (zzj3720/iroh#34), reflected in the front endpoint identity (`backupKeepAliveMs` / `backupIdleMs`).
 /// 12: minimal net_report (`https_probes: false`, `captive_portal_check: false`) on main/keeper/probe endpoints with empty-report home fallback (zzj3720/iroh#36) to eliminate periodic HTTPS `/ping` short-connection storms.
 /// 13: mesh-transport control-plane convergence bounds (direct-neighbor shortcut, target Offer dedup <= 2, exponential unreachable backoff, pre-verify dedup & known-binding/attachment verify caching, isolated Probe/Data/Control queues + token buckets, bounded forwarder auto-dial).
-pub const GENERATION: u64 = 13;
+/// 14: vendored `noq-udp` latches `sendmsg_einval` only after retrying without `IP_TOS` succeeds or returns `WouldBlock`, keeping DSCP marking after destination `EINVAL` on Linux.
+/// 15: `iroh.bind` clears DSCP back to `0` on explicit `dscp: null` (`mark_with_dscp`).
+pub const GENERATION: u64 = 15;
 
 /// Metadata stamp of the program, so a timed-out `--version` probe is not run again for the same file within
 /// `PROBE_TIMEOUT_COOLDOWN` (a replaced file gets a new stamp and is probed at once).

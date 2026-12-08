@@ -1,3 +1,4 @@
+import "sfbase"
 import "sfreplay"
 import "ui"
 
@@ -9,6 +10,8 @@ import "ui"
 test "43-notify-off" {
   sfreplay::orders(fn(seed) {
     let f = sfreplay::Flow::start(sfreplay::trace("notify-off"), seed=seed, loc="src/sfreplay/flows/notify_off_test.mbt:8:13-8:72@stillfail")
+    // (recorded on Android before the app had a browser of its own: its settings without 通用, as the run had them)
+    sfbase::web_browser_held_off.v = true
     f.see("端到端测试", loc="src/sfreplay/flows/notify_off_test.mbt:9:5-9:19@stillfail")
     f.tap("icon:settings", loc="src/sfreplay/flows/notify_off_test.mbt:10:5-10:27@stillfail")
     f.run_for(ui::move_most_ms)

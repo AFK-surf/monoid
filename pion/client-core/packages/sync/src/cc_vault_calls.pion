@@ -771,7 +771,7 @@ fn ClientCore::vault_create_k(
               return
             }
           }
-          let not_on = fn(e : protocol::CoreError) -> Bool { e.code == "vault_invalid" && e.message.contains("is not in the lock") }
+          let not_on = fn(e : protocol::CoreError) -> Bool { e.code == "vault_invalid" && (e.message.contains("is not in the lock") || self.said_as(e, ["station.refused.vault.memberNotInLock"])) }
           let member_not_on = vault_err("vault_invalid", i18n::tr(self.lang, "core-misc.vault.memberNotOnStation", []))
           let put = fn() -> Unit { self.vault_put_vault_k(ws, next, on, cap, exact.is_none(), fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
             match r {

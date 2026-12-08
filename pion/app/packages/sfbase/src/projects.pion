@@ -170,6 +170,8 @@ pub fn projects_reset() -> Unit {
   project_filters.clear()
   tag_filters.clear()
   unread_filters.clear()
+  scope_chosen.clear()
+  scope_src.v = Option::None
   group_collapse_overrides.clear()
   group_collapse_inflight.clear()
   group_collapse_queued.clear()
@@ -298,29 +300,140 @@ pub fn set_list_group_by(src : Source, ws : String, group : String) -> Unit {
 }
 
 // ── Per-Workspace Filter & Group Collapse State ──
+//
+// A workspace's list filters (its project, its tag, unread alone) are each window's own while it is open (shell_kept:
+// `list_scope_kept`), and kept on this device as last chosen (the core's `prefs.listScope`, by workspace): a window
+// opened afresh, or the app started again, shows the list as it was last filtered. What a window chose this run stands
+// over what the prefs say (`scope_chosen`), so a choice shows at once, before the core has kept it.
+
+///|
+/// The source the prefs are read from and written to (the app's one core, said as a list's query is first made).
+// kept across runs: the source of the run, said again by each query
+// moved to 00_init_order.pion: scope_src
+
+///|
+/// What a workspace's `listScope` entry says, as the core keeps it (prefs.ts `listScopeOf`): its project filter, tag,
+/// unread alone; None while the prefs are not read yet (or there is no source to read them of).
+fn scope_kept_of(ws : String) -> Option[(ProjectFilter, Option[String], Bool)] {
+  let src = match scope_src.v {
+    Some(s) => s
+    Option::None => return Option::None
+  }
+  let prefs = src.topic("prefs", collections::ordered_map_new()).get().value
+  if prefs is Option::None {
+    return Option::None
+  }
+  let none = (ProjectFilter::All, Option::None, false)
+  let text = settings::text(settings::field(prefs, "listScope"), ws)
+  if text == "" {
+    return Some(none)
+  }
+  let j = match codec::parse_json(text) {
+    Ok(v) => Some(v)
+    Err(_) => return Some(none)
+  }
+  let p = settings::text(j, "p")
+  let project = if p != "" { ProjectFilter::Named(p) } else if settings::flag(j, "c") { ProjectFilter::Unclassified } else { ProjectFilter::All }
+  let t = settings::text(j, "t")
+  Some((project, if t != "" { Some(t) } else { Option::None }, settings::flag(j, "r")))
+}
+
+///|
+/// Workspace `ws`'s filters as this window shows them: chosen in it this run, else as the prefs keep them, taken as
+/// this window's own the first time they are read (another window's later choice is that window's).
+fn scope_of(ws : String) -> (ProjectFilter, Option[String], Bool) {
+  projects_filter_tick.get() |> ignore
+  if collections::ordered_map_get_mapkey(scope_chosen, ws) is Option::None {
+    match scope_kept_of(ws) {
+      Some((project, tag, unread)) => {
+        scope_chosen.set(ws, true)
+        match project {
+          ProjectFilter::All => ()
+          f => project_filters.set(ws, f)
+        }
+        match tag {
+          Some(t) => tag_filters.set(ws, t)
+          Option::None => ()
+        }
+        if unread {
+          unread_filters.set(ws, true)
+        }
+      }
+      Option::None => return (ProjectFilter::All, Option::None, false)
+    }
+  }
+  (collections::ordered_map_get_mapkey(project_filters, ws).unwrap_or(ProjectFilter::All), collections::ordered_map_get_mapkey(tag_filters, ws), collections::ordered_map_get_mapkey(unread_filters, ws).unwrap_or(false))
+}
+
+///|
+/// The source the list's filters are kept through: the app's (said as its first window's tree is made).
+pub fn list_scope_source(src : Source) -> Unit {
+  scope_src.v = Some(src)
+}
+
+///|
+/// Workspace `ws`'s filters chosen as `chosen` in this window, kept on this device too (`prefs.set` `listScope`: none,
+/// the whole list, deletes its entry).
+fn scope_choose(ws : String, chosen : (ProjectFilter, Option[String], Bool)) -> Unit {
+  let was = signals::untracked(fn() { scope_of(ws) })
+  let (project, tag, unread) = chosen
+  scope_chosen.set(ws, true)
+  match project {
+    ProjectFilter::All => project_filters.remove(ws)
+    f => project_filters.set(ws, f)
+  }
+  match tag {
+    Some(t) => tag_filters.set(ws, t)
+    Option::None => tag_filters.remove(ws)
+  }
+  if unread {
+    unread_filters.set(ws, true)
+  } else {
+    unread_filters.remove(ws)
+  }
+  bump_filter_tick()
+  if was == chosen {
+    return
+  }
+  let kept : Array[(String, codec::Json)] = []
+  match project {
+    ProjectFilter::Named(p) => kept.push(("p", codec::Json::String(p)))
+    ProjectFilter::Unclassified => kept.push(("c", codec::Json::True))
+    ProjectFilter::All => ()
+  }
+  match tag {
+    Some(t) => kept.push(("t", codec::Json::String(t)))
+    Option::None => ()
+  }
+  if unread {
+    kept.push(("r", codec::Json::True))
+  }
+  let entry = if kept.is_empty() { codec::Json::Null } else { codec::Json::String(codec::Json::Object(collections::ordered_map_from_array(kept)).stringify()) }
+  match scope_src.v {
+    Some(src) => (src.call)("prefs.set", codec::Json::Object(collections::ordered_map_from_array([("listScope", codec::Json::Object(collections::ordered_map_from_array([(ws, entry)])))])), fn(_) { })
+    Option::None => ()
+  }
+}
 
 ///|
 pub fn project_filter_of(ws : String) -> ProjectFilter {
-  projects_filter_tick.get() |> ignore
-  collections::ordered_map_get_mapkey(project_filters, ws).unwrap_or(ProjectFilter::All)
+  let (p, _, _) = scope_of(ws)
+  p
 }
 
 ///|
 pub fn set_project_filter(ws : String, f : ProjectFilter) -> Unit {
-  if collections::ordered_map_get_mapkey(project_filters, ws).unwrap_or(ProjectFilter::All) == f {
+  let (was, tag, unread) = signals::untracked(fn() { scope_of(ws) })
+  if was == f {
     return
   }
-  match f {
-    ProjectFilter::All => project_filters.remove(ws)
-    _ => project_filters.set(ws, f)
-  }
-  bump_filter_tick()
+  scope_choose(ws, (f, tag, unread))
 }
 
 ///|
 pub fn tag_filter_of(ws : String) -> Option[String] {
-  projects_filter_tick.get() |> ignore
-  collections::ordered_map_get_mapkey(tag_filters, ws)
+  let (_, t, _) = scope_of(ws)
+  t
 }
 
 ///|
@@ -329,50 +442,39 @@ pub fn set_tag_filter(ws : String, tag : Option[String]) -> Unit {
     Some(t) if t != "" => Some(t)
     _ => None
   }
-  if collections::ordered_map_get_mapkey(tag_filters, ws) == next {
+  let (project, was, unread) = signals::untracked(fn() { scope_of(ws) })
+  if was == next {
     return
   }
-  match next {
-    Some(t) => tag_filters.set(ws, t)
-    Option::None => tag_filters.remove(ws)
-  }
-  bump_filter_tick()
+  scope_choose(ws, (project, next, unread))
 }
 
 ///|
 pub fn unread_filter_of(ws : String) -> Bool {
-  projects_filter_tick.get() |> ignore
-  collections::ordered_map_get_mapkey(unread_filters, ws).unwrap_or(false)
+  let (_, _, r) = scope_of(ws)
+  r
 }
 
 ///|
 pub fn set_unread_filter(ws : String, on : Bool) -> Unit {
-  if collections::ordered_map_get_mapkey(unread_filters, ws).unwrap_or(false) == on {
+  let (project, tag, was) = signals::untracked(fn() { scope_of(ws) })
+  if was == on {
     return
   }
-  if on {
-    unread_filters.set(ws, true)
-  } else {
-    unread_filters.remove(ws)
-  }
-  bump_filter_tick()
+  scope_choose(ws, (project, tag, on))
 }
 
 ///|
 pub fn clear_list_filters(ws : String) -> Unit {
-  let changed = collections::ordered_map_contains_mapkey(project_filters, ws) || collections::ordered_map_contains_mapkey(tag_filters, ws) || collections::ordered_map_contains_mapkey(unread_filters, ws)
-  project_filters.remove(ws)
-  tag_filters.remove(ws)
-  unread_filters.remove(ws)
-  if changed {
-    bump_filter_tick()
+  if signals::untracked(fn() { has_active_list_filters(ws) }) {
+    scope_choose(ws, (ProjectFilter::All, Option::None, false))
   }
 }
 
 ///|
 pub fn has_active_list_filters(ws : String) -> Bool {
-  projects_filter_tick.get() |> ignore
-  collections::ordered_map_get_mapkey(project_filters, ws).unwrap_or(ProjectFilter::All) != All || collections::ordered_map_contains_mapkey(tag_filters, ws) || collections::ordered_map_get_mapkey(unread_filters, ws).unwrap_or(false)
+  let (project, tag, unread) = scope_of(ws)
+  project != All || tag is Some(_) || unread
 }
 
 ///|
@@ -1233,10 +1335,16 @@ pub fn TagListChain::new(scope_ : String, q? : String) -> TagListChain {
 }
 
 ///|
-pub fn TagListChain::bind(self : TagListChain, view : view::View, src : Source) -> Unit {
+/// `shown`: whether its list is in view (a page's other tab: nothing asked of the core until it is).
+pub fn TagListChain::bind(self : TagListChain, view : view::View, src : Source, shown? : () -> Bool) -> Unit {
   view.on_rest(fn() { self.park() }, wake=fn() { self.wake() }) |> ignore
   view.owns(fn() { self.release() }) |> ignore
-  view.reacts(fn() { self.plan(src) }, fn(act) { self.apply_plan(src, act) })
+  view.reacts(fn() {
+    match shown {
+      Some(f) if !f() => ChainAction::Noop
+      _ => self.plan(src)
+    }
+  }, fn(act) { self.apply_plan(src, act) })
 }
 
 ///|
@@ -2430,4 +2538,70 @@ pub fn project_merge(src : Source, scope_ : String, from : String, to : String, 
       Err(e) => on_done(parse_mutation_err(e))
     }
   })
+}
+
+///|
+/// Tag `from` of workspace `scope` put as `to` on every chat this device keeps listed with it (one there already: the
+/// two made one), or taken off them (`to` None): the core's `tag.rename` / `tag.delete`. `on_done`: how many chats it
+/// changed and how many refused, else why it was refused whole.
+pub fn tag_retag(src : Source, scope_ : String, from : String, to : Option[String], on_done? : (Result[(Int, Int), String]) -> Unit) -> Unit {
+  let on_done = match on_done { Some(x) => x, None => fn(_) { } }
+  let pairs : Array[(String, codec::Json)] = [("scope", codec::Json::String(scope_)), ("from", codec::Json::String(from))]
+  match to {
+    Some(t) =>
+    match validate_tag_name(t) {
+      Err(e) => {
+        on_done(Err(e))
+        return
+      }
+      Ok(v) => pairs.push(("to", codec::Json::String(v)))
+    }
+    Option::None => ()
+  }
+  (src.call)(if to is Some(_) { "tag.rename" } else { "tag.delete" }, codec::Json::Object(collections::ordered_map_from_array(pairs)), fn(res) {
+    match res {
+      Ok(v) => on_done(Ok((settings::number(Some(v), "changed").to_int(), settings::number(Some(v), "failed").to_int())))
+      Err(e) => {
+        let msg = settings::text(Some(e), "message")
+        on_done(Err(if msg != "" { msg } else { sf::t("web-main.projects.save_failed") }))
+      }
+    }
+  })
+}
+
+///|
+/// A window's list filters taken out as another window comes in place (shell_kept): given back by what it returns.
+fn list_scope_take() -> () -> Unit {
+  let kept_project : Array[(String, ProjectFilter)] = []
+  let kept_tag : Array[(String, String)] = []
+  let kept_unread : Array[(String, Bool)] = []
+  let kept_chosen : Array[(String, Bool)] = []
+  { let it = collections::ordered_map_iter_lazy(project_filters); while true { match (it.next)() { Some(e) => kept_project.push(e), None => break } } }
+  { let it = collections::ordered_map_iter_lazy(tag_filters); while true { match (it.next)() { Some(e) => kept_tag.push(e), None => break } } }
+  { let it = collections::ordered_map_iter_lazy(unread_filters); while true { match (it.next)() { Some(e) => kept_unread.push(e), None => break } } }
+  { let it = collections::ordered_map_iter_lazy(scope_chosen); while true { match (it.next)() { Some(e) => kept_chosen.push(e), None => break } } }
+  fn() {
+    list_scope_fresh()
+    for e in kept_project {
+      project_filters.set(e.0, e.1)
+    }
+    for e in kept_tag {
+      tag_filters.set(e.0, e.1)
+    }
+    for e in kept_unread {
+      unread_filters.set(e.0, e.1)
+    }
+    for e in kept_chosen {
+      scope_chosen.set(e.0, e.1)
+    }
+  }
+}
+
+///|
+/// A window's list filters as it is first made: as the prefs keep them.
+fn list_scope_fresh() -> Unit {
+  project_filters.clear()
+  tag_filters.clear()
+  unread_filters.clear()
+  scope_chosen.clear()
 }

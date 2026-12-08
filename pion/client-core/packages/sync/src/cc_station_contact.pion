@@ -152,7 +152,7 @@ pub fn ClientCore::with_station_contact(
   let rt = self.rt
   let ready = self.station_contact_due
   let transport = transport.with_reported_replies(st, self.client_reports, self.db.shell)
-  let transport = transport.with_client_trace(st, self.client_reports)
+  let transport = transport.with_client_trace(st, self.client_reports, way=Some(fn() -> Option[String] { self.station_way_path(st) }))
   StationTransport::{
     request_k: fn(method : String, path : String, headers : Array[(String, String)], body : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
       let began = if on_request_done.is_some() { rt.now() } else { 0L }

@@ -230,6 +230,8 @@ fn LwStation::reply(self : LwStation, status : Int, body : String) -> Unit {
 fn lw_core(rt : effect::Runtime, name : String, k : LwKeys, sign_seed : Option[Bytes], st : LwStation, named_station : Bool = true) -> ClientCore {
   // (answers an earlier test left unread are none of this core's: a test reading its own `id` never finds another's)
   LW_NOW.clear()
+  // (`handOverAuto` as this world's clock says it, `lock_handover_test.pion`)
+  ho_auto_by_clock(rt)
   let sim_db = SimAccountDb::new(rt)
   let db = match sql::Sql::open(sim_db.sh, name) {
     sql::SqlResult::Ok(d) => d

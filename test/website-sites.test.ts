@@ -187,6 +187,22 @@ test("monoid.build's page says its headline in English, and offers the station o
   assert.ok(!/data-copy="[^"]*&lt;token/.test(tpl));
 });
 
+test("monoid.build links iPhone downloads to the language-neutral App Store page without data-app", async () => {
+  const { readFileSync } = await import("node:fs");
+  const tpl = readFileSync(new URL("../website/index.html", import.meta.url), "utf8");
+  const appStoreUrl = "https://apps.apple.com/app/monoid/id6832495462";
+  const iosLinks = [...tpl.matchAll(/<a\b[^>]*href="https:\/\/apps\.apple\.com\/[^"]*"[^>]*>/g)].map((m) => m[0]);
+  assert.equal(iosLinks.length, 3, "devices panel, download card, and footer download list");
+  for (const tag of iosLinks) {
+    assert.ok(tag.includes(`href="${appStoreUrl}"`), tag);
+    assert.ok(!tag.includes("data-app"), "App Store links must not get ?ref= appended by main.js");
+    assert.ok(!tag.includes("?l="), "App Store links must not hardcode a language query parameter");
+  }
+  assert.match(tpl, /<a href="https:\/\/apps\.apple\.com\/app\/monoid\/id6832495462" data-for="ios">/);
+  assert.ok(!tpl.includes("App Store soon"), "remove outdated App Store soon badge");
+  assert.ok(rebrand(`<a href="${appStoreUrl}">iPhone</a>`, "monoid.zone").includes(appStoreUrl), "rebrand keeps the App Store link on monoid.zone");
+});
+
 test("the newest release notes are found, with their version and lines", () => {
   const r = latestRelease();
   assert.ok(r && r.version >= 8755 && /^\d{4}-\d{2}-\d{2}$/.test(r.date));

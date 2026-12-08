@@ -148,6 +148,27 @@ fn archive_day_label_ssv(at : Int64, now : Int64, offset : Int, lang : String) -
   }
 }
 
+/// How many of station `address`'s archived chats are shown (its count, kept in `counts` once read, less those on their
+/// way out of the archive from here).
+fn archive_available_of(db : sql::Sql, address : String, counts : Map[String, Int], restoring_of : (String) -> (Array[Int], Array[String])) -> sql::SqlResult[Int] {
+  let count = match counts.get(address) {
+    Some(n) => n
+    None => match db.all("SELECT count(*) FROM chat WHERE station = ? AND archived = 1 AND archived_mark = 1", params=[base_codec::json_str(address)]) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(rs) => {
+        let n = if rs.length() > 0 { sql::col_int(rs[0], 0) } else { 0 }
+        counts.set(address, n)
+        n
+      }
+    }
+  }
+  let going = match archive_restoring_count(db, address, restoring_of(address)) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(n) => n
+  }
+  sql::SqlResult::Ok(if count > going { count - going } else { 0 })
+}
+
 /// Project `archive` topic (`archive.ts` `archive`): the archived chats of the scope's stations online in one list,
 /// newest first by the day they were archived; only those whose title or last line has `query` in it or that their
 /// station's search found (`hits_of`: by `c:<id>` and `t:<thread>`, what a message said or "" for a chat found by its
@@ -172,6 +193,7 @@ pub fn project_archive(
   search_failed : (String) -> Option[String] = fn(_st) { None },
   excerpt_of : (String, Array[String]) -> String = fn(t, _w) { t },
   restoring_of : (String) -> (Array[Int], Array[String]) = fn(_st) { ([], []) },
+  archive_known : (String) -> Bool = fn(_st) { false },
 ) -> sql::SqlResult[base_codec::Json] {
   // (`needle.split(/\s+/)`: JavaScript's white space, the full-width space among it)
   let words = split_words_ssv(query)
@@ -181,12 +203,16 @@ pub fn project_archive(
   let failing : Array[(String, String, String)] = []
   let mut loading = false
   let online : Array[StationBrief] = []
+  // (a station not reached whose archive this device read before (`archive_known`): what it keeps of it shown, said so)
+  let kept : Array[StationBrief] = []
   for b in briefs {
     if b.online {
       online.push(b)
+    } else if archive_known(b.address) {
+      kept.push(b)
     }
   }
-  let named = online.length() > 1
+  let named = online.length() + kept.length() > 1
   let read : Array[StationBrief] = []
   let mut available = 0
   for b in online {
@@ -217,22 +243,19 @@ pub fn project_archive(
       }
     }
     if words.length() == 0 {
-      let count = match counts.get(b.address) {
-        Some(n) => n
-        None => match db.all("SELECT count(*) FROM chat WHERE station = ? AND archived = 1 AND archived_mark = 1", params=[base_codec::json_str(b.address)]) {
-          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-          sql::SqlResult::Ok(rs) => {
-            let n = if rs.length() > 0 { sql::col_int(rs[0], 0) } else { 0 }
-            counts.set(b.address, n)
-            n
-          }
-        }
-      }
-      let going = match archive_restoring_count(db, b.address, restoring_of(b.address)) {
+      match archive_available_of(db, b.address, counts, restoring_of) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-        sql::SqlResult::Ok(n) => n
+        sql::SqlResult::Ok(n) => available += n
       }
-      available += if count > going { count - going } else { 0 }
+    }
+  }
+  for b in kept {
+    read.push(b)
+    if words.length() == 0 {
+      match archive_available_of(db, b.address, counts, restoring_of) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(n) => available += n
+      }
     }
   }
   let items : Array[base_codec::Json] = []
@@ -394,15 +417,11 @@ pub fn project_archive(
   for i in 0..<day_labels.length() {
     days_out.push(base_codec::json_obj([("label", base_codec::json_str(day_labels[i])), ("items", base_codec::json_arr(day_items[i]))]))
   }
-  let note : Option[String] = if online.length() == 0 {
-    Some(i18n::tr(lang, "core-views.archive.none_online"))
-  } else if days_out.length() == 0 && loading {
-    Some(i18n::tr(lang, "core-views.archive.reading"))
-  } else if days_out.length() == 0 && errors.length() == 0 {
-    Some(if words.length() > 0 { i18n::tr(lang, "core-views.archive.no_match") } else { i18n::tr(lang, "core-views.archive.empty") })
-  } else {
-    None
+  let kept_names : Array[String] = []
+  for b in kept {
+    kept_names.push(b.name)
   }
+  let note = archive_note(lang, online.length(), kept_names, days_out.length(), loading, errors.length(), words.length() > 0)
   let _ = ws_scope
   // (`looks.ts` `waitNote`)
   let wait_text = if waiting.length() == 0 {
@@ -565,4 +584,22 @@ fn archive_row_before(a : Array[base_codec::Json], b : Array[base_codec::Json]) 
     return ao < bo
   }
   sql::col_text(a, 0) < sql::col_text(b, 0)
+}
+
+///|
+/// What the archive page says over its list (`archive.ts` `archiveNote`): of an empty or still coming list first (no
+/// station reached and none kept here, still reading, nothing found or nothing archived); with something shown, that
+/// some of it is this device's cache of the stations not reached (`kept`, their names).
+pub fn archive_note(lang : String, online : Int, kept : Array[String], days : Int, loading : Bool, errors : Int, searched : Bool) -> Option[String] {
+  if online == 0 && kept.length() == 0 {
+    Some(i18n::tr(lang, "core-views.archive.none_online"))
+  } else if days == 0 && loading {
+    Some(i18n::tr(lang, "core-views.archive.reading"))
+  } else if days == 0 && errors == 0 {
+    Some(if searched { i18n::tr(lang, "core-views.archive.no_match") } else { i18n::tr(lang, "core-views.archive.empty") })
+  } else if kept.length() > 0 {
+    Some(i18n::tr(lang, "core-views.archive.cached", [("names", kept.join("、"))])) // non-ui: separator used by archive.ts
+  } else {
+    None
+  }
 }

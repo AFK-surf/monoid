@@ -34,6 +34,7 @@ fn cas_event(thread : String) -> host_connects::ConnectInboundEvent {
     kind: "slack", connect_id: "connect-team", workspace: "w1", surface: "slack:T1", channel: "chan-1", thread_ts: thread, message_ts: thread,
     author: "U1", text: "hello", attachments: None, is_mention: true, bind_runtime: "claude", bind_profile: "", explicit_runtime: "",
     explicit_model: "", ack: None, files_json: "", quoted: "",
+    from_bot: false,
   }
 }
 

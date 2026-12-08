@@ -394,6 +394,7 @@ fn runtime_reread_workspace_k(sess : RuntimeSession, ws : String, done : () -> U
         effect::Exit::Succeeded(Ok(w)) =>
         match sess.core.commit_cloud_workspace(w, req_seq=ws_seq, now_ms=pion_core_wall_now_ms(), captured_cred_epoch=ws_cred_ep) {
           Ok(true) => {
+            sess.ws_detail_fetched.set(req_gen.to_string() + "|" + w.id, true)
             clear_ws_confirm_401_state(sess, w.id, committed_req_seq=ws_seq)
             sess.core.memberships_workspace_committed(w.id)
             emit_refresh_for(sess, sync::RefreshCause::CloudCommit, workspace=Some(w.id))

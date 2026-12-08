@@ -805,13 +805,14 @@ test "memory.put: PUT /memory with path, text and baseHash, and the memory read 
   }
 }
 
-test "copies.setSettings: PUT /copies/settings carries uploadMbps with the rest, as ops.ts picks it" {
+test "copies.setSettings: PUT /copies/settings carries uploadMbps and evictArchivedAfterDays with the rest, as ops.ts picks it" {
   let params = base_codec::json_obj([
     ("station", base_codec::json_str(OPS_WS + "/st1")),
     ("mode", base_codec::json_str("some")),
     ("stations", base_codec::json_arr([base_codec::json_str("st2")])),
     ("acceptOthers", base_codec::json_bool(true)),
     ("uploadMbps", base_codec::json_num(25.0)),
+    ("evictArchivedAfterDays", base_codec::json_num(0.0)),
     ("s3", base_codec::json_arr([])),
     ("ignored", base_codec::json_str("x")),
   ])
@@ -819,7 +820,7 @@ test "copies.setSettings: PUT /copies/settings carries uploadMbps with the rest,
     OpResult::Ok(r) => {
       cc_calls_ops_must(r.method == "PUT" && r.path == "/copies/settings", "PUT /copies/settings")
       match r.body {
-        Some(b) => cc_calls_ops_must(base_codec::json_stringify(b) == "{\"mode\":\"some\",\"stations\":[\"st2\"],\"acceptOthers\":true,\"uploadMbps\":25,\"s3\":[]}", "picked body: " + base_codec::json_stringify(b))
+        Some(b) => cc_calls_ops_must(base_codec::json_stringify(b) == "{\"mode\":\"some\",\"stations\":[\"st2\"],\"acceptOthers\":true,\"uploadMbps\":25,\"evictArchivedAfterDays\":0,\"s3\":[]}", "picked body: " + base_codec::json_stringify(b))
         None => cc_calls_ops_must(false, "a body")
       }
     }

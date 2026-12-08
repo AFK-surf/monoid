@@ -15,6 +15,7 @@ import { test } from "node:test";
 import { ed25519 } from "@noble/curves/ed25519.js";
 import { merge } from "../src/entries.ts";
 import { KEPT } from "../src/db/kept.ts";
+import { ensureSaid } from "../src/db/schema.ts";
 import { current as currentLang, holdLanguage, setCurrent as setLanguage, t as words } from "../src/i18n.ts";
 import { forgetMarkdownHere, markdown, mdKey, olderMdKeys, refreshMarkdown } from "../src/markdown.ts";
 import { spent, spentClock } from "../src/spent.ts";
@@ -193,8 +194,17 @@ test("a_chats_outline_reads_its_peoples_messages_and_their_edits_alone_and_is_wh
   const took = performance.now() - started;
   const read = work.logRows - rowsWas;
   db.sql.all = all;
-  assert.equal(read, people.length + 2, "its people's messages and the edits of those read, nothing of the agents'");
-  assert.ok(bytes < 8_000, `${bytes} characters read`);
+  assert.equal(read, 0, "chatOutline reads covering index entry_person only, zero full entry JSON rows");
+  assert.ok(bytes < 512, `${bytes} characters read from covering index`);
+  const plan = db.sql
+    .all(
+      "EXPLAIN QUERY PLAN SELECT n, json_extract(json, '$.at'), json_extract(json, '$.author') FROM entry INDEXED BY entry_person WHERE station = ? AND thread = ? AND n BETWEEN 1 AND ? AND json_extract(json, '$.kind') = 'message' AND json_extract(json, '$.authorKind') = 'person' ORDER BY n",
+      [st, 7, 503],
+    )
+    .map((r: J) => String(r[3]))
+    .join(" | ");
+  assert.match(plan, /USING COVERING INDEX entry_person/, `expected covering index plan, got: ${plan}`);
+  assert.doesNotMatch(plan, /TEMP B-TREE/, `expected no temp B-tree, got: ${plan}`);
   const seqs = (v: J) => v.days.flatMap((d: J) => d.seqs);
   assert.deepEqual(seqs(u.value), whole(503).map((m: J) => m.seq));
   assert.equal(u.value.count, people.length);
@@ -204,6 +214,12 @@ test("a_chats_outline_reads_its_peoples_messages_and_their_edits_alone_and_is_wh
   await t.read(u, 1);
   assert.deepEqual(seqs(u.value), whole(505).map((m: J) => m.seq));
   assert.equal(u.value.count, people.length + 1);
+  // Targeted peopleEntriesOf fetches only requested seqs + their edits, never the whole chat.
+  const targeted = t.data.peopleEntriesOf(st, 7, 505, [people[0]!, 505]);
+  const targetedMerged = merge([...targeted.held.keys()].sort((a, b) => a - b).map((n) => targeted.held.get(n))).filter((m: J) => m.authorKind === "person");
+  assert.deepEqual(targetedMerged.map((m: J) => [m.seq, m.text]), [[people[0], "第一句改了"], [505, "我也说一句"]]);
+  assert.deepEqual(targeted.edits.get(people[0]!), [504]);
+  assert.equal(targeted.edits.has(people[3]!), false, "edits for unrequested seqs are not loaded");
   // And what it reads of them, made as all of them are.
   const peopleNow = t.data.peopleEntries(st, 7, 505);
   const made = merge([...peopleNow.held.keys()].sort((a, b) => a - b).map((n) => peopleNow.held.get(n))).filter((m: J) => m.authorKind === "person");
@@ -935,4 +951,251 @@ test("archive_search_scans_only_changed_station_resolves_remote_message_hits_and
     await t.read(u, subId);
     assert.deepEqual(value(t, topic).days.flatMap((d: J) => d.items).map((x: J) => x.id), expected, `query=${q}`);
   }
+});
+
+test("entry_person upgrades in place to covering index and saidMine/outlineRows read only bounded batches", async () => {
+  const t = setup({ all: true });
+  const u = ui();
+  const st = "ws/st";
+  t.set(workspace(), workspaceOf(["st"], t.nowS()));
+  t.set(link(st), { state: "online" });
+  const at = Date.UTC(2026, 0, 5, 9, 30);
+  const pad = "长文本填充内容".repeat(400);
+  const entries: [number, J][] = [];
+  let n = 0;
+  // 150 person messages (100 viewer "Me@x.com" with duplicates/blanks, 50 teammate "b@x.com") + 150 agent replies
+  for (let i = 1; i <= 150; i++) {
+    const isViewer = i % 3 !== 0;
+    const text = !isViewer
+      ? `teammate ${i} ${pad}`
+      : i % 15 === 0
+        ? "   "
+        : i % 10 === 2 || i % 10 === 3
+          ? `dup-run-${Math.floor(i / 10)}`
+          : `viewer-msg-${i} ${pad}`;
+    entries.push([++n, { thread: 9, n, kind: "message", ts: `${n}.0`, authorKind: "person", author: isViewer ? "Me@x.com" : "b@x.com", authorName: null, text, at: at + n * 60_000 }]);
+    entries.push([++n, { thread: 9, n, kind: "message", ts: `${n}.0`, authorKind: "agent", author: "k1", authorName: null, text: `reply ${i} ${pad}`, at: at + n * 60_000 }]);
+  }
+  // Edit one recent viewer message
+  const editedTarget = 295; // odd seq -> person message
+  entries.push([++n, { thread: 9, n, kind: "edit", target: editedTarget, ts: `${n}.0`, authorKind: "person", author: "Me@x.com", text: "edited-recent-viewer-msg", at: at + n * 60_000 }]);
+  t.data.putItems("entry", st, "9", entries);
+  t.subscribe(1, { topic: "chatOutline", station: st, thread: 9 });
+  await t.read(u, 1);
+  assert.equal(u.value.count, 150);
+
+  // 1) Simulate legacy 3-column entry_person index and verify ensureSaid upgrades in place without re-backfilling said.
+  const db = t.data.of(st) as J;
+  db.sql.exec("DROP INDEX entry_person; CREATE INDEX entry_person ON entry (station, thread, n) WHERE json_extract(json, '$.kind') = 'message' AND json_extract(json, '$.authorKind') = 'person'");
+  const saidCountBefore = Number(db.sql.all("SELECT count(*) FROM said")[0][0]);
+  ensureSaid(db.sql);
+  const idxSql = String(db.sql.all("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'entry_person'")[0][0]);
+  assert.ok(idxSql.includes("$.at") && idxSql.includes("$.author") && idxSql.includes("$.authorKind"), `upgraded DDL: ${idxSql}`);
+  assert.equal(Number(db.sql.all("SELECT count(*) FROM said")[0][0]), saidCountBefore);
+  // Second ensureSaid must be a zero-write fast path.
+  let writes = 0;
+  const origExec = db.sql.exec.bind(db.sql);
+  db.sql.exec = (q: string) => { writes++; return origExec(q); };
+  ensureSaid(db.sql);
+  db.sql.exec = origExec;
+  assert.equal(writes, 0, "steady-state ensureSaid performs zero writes");
+
+  // 2) outlineRows for 5 seqs reads only those 5 entries (+ matching edits), never all 150 person entries.
+  const rowsBefore = work.logRows;
+  const reqSeqs = [1, 3, 5, editedTarget, 299];
+  const res = t.views.outlineRows(st, 9, reqSeqs);
+  const rowsReadOutline = work.logRows - rowsBefore;
+  assert.equal(res.rows.length, 5);
+  assert.equal(res.rows.find((r: J) => r.seq === editedTarget).words, "edited-recent-viewer-msg");
+  assert.ok(rowsReadOutline <= 7, `outlineRows should read only requested seqs + edits, read ${rowsReadOutline}`);
+
+  // 3) saidMine matches full-scan reference oracle across pagination pages and reads bounded batches.
+  const refSaidMine = (before: number | null) => {
+    const allMerged = merge([...t.data.logRange("entry", st, "9", 1, n).values()]).filter((m: J) => m.authorKind === "person");
+    const items: J[] = [];
+    for (const m of allMerged) {
+      const seq = m.seq as number;
+      if (before !== null && seq >= before) continue;
+      if (m.author !== "Me@x.com") continue;
+      const text = String(m.text ?? "");
+      if (text.trim() === "") continue;
+      if (items.length > 0 && items[items.length - 1].text === text) items[items.length - 1] = { seq, text };
+      else items.push({ seq, text });
+    }
+    const shown = items.slice(Math.max(0, items.length - 20));
+    return { seqs: shown.map((x) => x.seq), texts: shown.map((x) => x.text), first: shown.length === items.length };
+  };
+  let before: number | null = null;
+  for (let page = 0; page < 10; page++) {
+    const sm = t.views.saidMine(st, 9, before, n);
+    const ref = refSaidMine(before);
+    assert.deepEqual(sm.items.map((x: J) => x.seq), ref.seqs, `page ${page} seqs`);
+    assert.deepEqual(sm.items.map((x: J) => x.text), ref.texts, `page ${page} texts`);
+    assert.equal(sm.first, ref.first, `page ${page} first`);
+    if (sm.first || sm.items.length === 0) break;
+    before = sm.items[0].seq;
+  }
+});
+
+test("chats_mine_isolation_group_latest_streaming_and_quiet_settle_skip_redundant_sql", async () => {
+  const ids = ["a", "b"];
+  const t = setup();
+  const u = ui();
+  const now = t.host.nowMs();
+  t.set(workspace(), workspaceOf(ids, t.nowS()));
+  const baseA = Array.from({ length: 20 }, (_, i) => ({
+    ...row("ws/a", i, now - (i * ids.length) * 60_000),
+    mine: i < 10,
+    project: i % 2 === 0 ? "alpha" : "beta",
+  }));
+  const baseB = Array.from({ length: 20 }, (_, i) => ({
+    ...row("ws/b", i, now - (i * ids.length + 1) * 60_000),
+    mine: i < 10,
+    project: i % 2 === 0 ? "alpha" : "beta",
+  }));
+  for (const id of ids) {
+    t.store.watch(link(`ws/${id}`), () => {});
+    t.set(link(`ws/${id}`), { state: "online" });
+  }
+  t.set(rows("ws/a"), baseA);
+  t.set(rows("ws/b"), baseB);
+  const MINE = { topic: "chats", scope: "ws", mine: true, groupBy: "project" as const };
+  t.window(MINE, 30);
+  t.subscribe(2, MINE);
+  await t.read(u, 1);
+
+  const runs = statements(t, ids.map((id) => `ws/${id}`));
+  runs.clear();
+
+  // 1) Updating a non-mine chat must run ZERO SQL for a mine=true grouped list.
+  const listedBefore = work.listed;
+  const nonMineEdit = [...baseA];
+  nonMineEdit[12] = { ...nonMineEdit[12], lastActiveAt: Math.trunc(now + 2000), title: "teammate update" };
+  t.data.putChat("ws/a", nonMineEdit[12]);
+  await t.read(u, 0);
+  const countOf = (prefix: string) => [...runs.entries()].filter(([k]) => k.startsWith(prefix)).reduce((s, [, n]) => s + n, 0);
+  assert.equal(work.listed, listedBefore, "non-mine edit must make 0 rows on mine=true list");
+  assert.equal(countOf("$chat-group-summary"), 0, "non-mine edit must not re-run groupSummary");
+  assert.equal(countOf("$chat-group-latest"), 0, "non-mine edit must not re-run groupLatest");
+  assert.equal(countOf("$chat-counts"), 0, "non-mine edit must not re-run counts");
+
+  // 2) Streaming lastActiveAt tick on a mine=true chat must run ZERO groupSummary SQL (only groupLatest) and update latestActiveAt.
+  let listRevReads = 0;
+  const db = t.data.of("ws/a") as J;
+  const origAll = db.sql.all.bind(db.sql);
+  db.sql.all = (sql: string, params?: unknown[]) => {
+    if (sql.includes("FROM list WHERE")) listRevReads++;
+    return origAll(sql, params);
+  };
+  try {
+    const nextAt = Math.trunc(now + 90_000);
+    t.data.putChat("ws/a", { ...baseA[0], lastActiveAt: nextAt });
+    await t.read(u, 1);
+    assert.equal(countOf("$chat-group-summary"), 0, "streaming lastActiveAt tick must run 0 groupSummary SQL");
+    assert.ok(countOf("$chat-group-latest") >= 1, "streaming lastActiveAt tick updates via groupLatest");
+    assert.equal(listRevReads, 0, "quiet local.settle must run 0 SELECT rev FROM list queries");
+    const v = value(t, MINE);
+    const alpha = v.groups.find((g: J) => g.key === "project:alpha");
+    assert.ok(alpha, "alpha group present");
+    assert.equal(alpha.latestActiveAt, nextAt, "alpha group latestActiveAt reflects streamed timestamp");
+  } finally {
+    db.sql.all = origAll;
+  }
+});
+
+test("opened_append_growth_queries_only_new_pair_reuses_items_and_skips_output_conform", async () => {
+  const t = setup();
+  const u = ui();
+  const st = "ws/a";
+  const now = t.host.nowMs();
+  t.set(workspace(), workspaceOf(["a"], t.nowS()));
+  t.set(link(st), { state: "online" });
+  t.set(overview(st), { station: "a", counts: { running: 1 } });
+
+  const openedList: J[] = [];
+  const subRows: J[] = [];
+  const archivedSubs: J[] = [];
+  for (let i = 0; i < 60; i++) {
+    const sid = `sub-${i}`;
+    openedList.push({ station: "a", session: sid, title: `子会话 ${i}`, led: true });
+    if (i < 15) {
+      subRows.push({
+        id: sid, session: sid, thread: 200 + i, title: `活跃 ${i}`,
+        agents: [agent(sid, i === 0)], last: { seq: 1, text: "hi" },
+        unread: false, mine: true, lastActiveAt: Math.trunc(now) - i * 1000, connect: null, origin: null,
+      });
+    } else if (i >= 20) {
+      archivedSubs.push({
+        id: sid, session: sid, thread: 200 + i, title: `归档 ${i}`,
+        agents: [agent(sid, false)], last: null, unread: false, mine: true,
+        lastActiveAt: Math.trunc(now) - i * 1000, archived: { at: Math.trunc(now) - i * 1000 },
+        connect: null, origin: null,
+      });
+    }
+  }
+  const parentRow = (list: J[]): J => ({
+    id: "parent-grow", session: "parent-grow", thread: 9, title: "增长父会话",
+    agents: [agent("parent-grow", true)], last: { seq: 1, text: "go" },
+    unread: false, mine: true, lastActiveAt: Math.trunc(now), connect: null, origin: null, opened: list,
+  });
+  const entry1: J = {
+    seq: 1, thread: 9, ts: "9.000001", kind: "message", authorKind: "agent",
+    author: "parent-grow", authorName: null, text: "开始",
+    attachments: [], quotes: [], declared: null, createdAt: Math.trunc(now), editedAt: null,
+  };
+  const parentThread: J = {
+    id: 9, surface: "ember", channel: "EMBER", channelName: null, threadTs: "9.0",
+    title: "增长父会话", home: "parent-grow", createdAt: Math.trunc(now) - 10, creator: null,
+    sessions: [{ key: "parent-grow", thread: 9, surface: "ember", role: "primary", addedAt: Math.trunc(now) - 10 }],
+    last: 1, lastMessage: entry1, read: 0, unread: 0, people: [], firstText: null,
+  };
+  const CHAT = { topic: "chat", station: st, thread: 9, session: null };
+  t.set(sessions(st), [agent("parent-grow", true)]);
+  t.set(rows(st), [parentRow(openedList), ...subRows]);
+  t.set({ topic: "archivedRows", station: st }, archivedSubs);
+  t.set(threads(st), [parentThread]);
+  t.subscribe(1, CHAT);
+  t.set({ topic: "thread", station: st, thread: 9 }, {
+    first: 1, last: 1, entries: [entry1], thread: parentThread,
+  });
+  await t.read(u, 1);
+  const firstView = value(t, CHAT);
+  assert.equal(firstView.opened.length, 60);
+  const prevBySession = new Map<string, J>(firstView.opened.map((x: J) => [x.session, x]));
+
+  // Instrument SQLite namedMany pair count and output conform count during 60 -> 61 growth.
+  const db = t.data.of(st) as J;
+  const origAll = db.sql.all.bind(db.sql);
+  const queriedPairCounts: number[] = [];
+  db.sql.all = (sql: string, params?: unknown[]) => {
+    if (sql.includes("AS req_id") && Array.isArray(params) && typeof params[0] === "string") {
+      queriedPairCounts.push((JSON.parse(params[0]) as unknown[]).length);
+    }
+    return origAll(sql, params);
+  };
+  const conformedBefore = work.conformed;
+  try {
+    const newSub: J = {
+      id: "sub-60", session: "sub-60", thread: 260, title: "新增 60",
+      agents: [agent("sub-60", true)], last: { seq: 1, text: "new" },
+      unread: false, mine: true, lastActiveAt: Math.trunc(now) + 5000, connect: null, origin: null,
+    };
+    const nextOpened = [...openedList, { station: "a", session: "sub-60", title: "子会话 60", led: true }];
+    t.data.putChat(st, newSub);
+    t.data.putChat(st, parentRow(nextOpened));
+    await t.read(u, 1);
+  } finally {
+    db.sql.all = origAll;
+  }
+  const grownView = value(t, CHAT);
+  assert.equal(grownView.opened.length, 61);
+  assert.equal(grownView.opened.find((x: J) => x.session === "sub-60")?.title, "新增 60");
+  // Every single one of the 60 unchanged items must preserve its exact object reference across growth.
+  for (const [sid, prevObj] of prevBySession) {
+    assert.equal(grownView.opened.find((x: J) => x.session === sid), prevObj, `unchanged ${sid} preserves object ref`);
+  }
+  assert.deepEqual(queriedPairCounts, [1], `60->61 growth must query SQLite namedMany for only 1 new pair, got ${JSON.stringify(queriedPairCounts)}`);
+  // Pre-shaped OpenedChat items bypass output.ts item-level conformTy.
+  const conformedDelta = work.conformed - conformedBefore;
+  assert.ok(conformedDelta <= 5, `60->61 growth must not conform 61 OpenedChat items, got work.conformed delta=${conformedDelta}`);
 });

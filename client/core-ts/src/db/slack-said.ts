@@ -5,14 +5,30 @@ import { equal } from "../util.ts";
 import { type DbEnv, HEARD, type J, K, parse, slackId } from "./collection.ts";
 import { type SchemaSnapshot, ensureSlackSaid, ensureSlackWho } from "./schema.ts";
 
+export type SlackSaidRange = { own?: string | null; minAt?: number | null; maxAt?: number | null };
+
+const EMPTY_SAID: readonly Said[] = Object.freeze([]);
+const SAID_CACHE_MOST = 64;
+type SaidCacheEntry = {
+  own: string | null;
+  minAt: number | null;
+  maxAt: number | null;
+  rows: readonly Said[];
+  lastSub?: { minAt: number | null; maxAt: number | null; rows: readonly Said[] };
+};
+
 export class SlackSaidStore {
   readonly #env: DbEnv;
   #slackSaidMade: boolean | undefined;
+  #slackSaidHasBot: boolean | undefined;
   /// Whether `slack_who` is there (made as the database opens).
   #slackWhoMade = false;
   #fillingSaid = false;
   #slackNames = new Map<string, [string, string][]>();
   #slackNamesStale = new Set<string>();
+  /// Bounded LRU of the last `slack_said` window read per `(station, session)`, reused across chat streaming ticks
+  /// and monotonic window slides (`minAt` advancing / `maxAt` tightening) until `slack_said` changes for that session.
+  #saidCache = new Map<string, SaidCacheEntry>();
 
   constructor(env: DbEnv) {
     this.#env = env;
@@ -23,6 +39,7 @@ export class SlackSaidStore {
     try {
       const said = ensureSlackSaid(sql, snapshot);
       this.#slackSaidMade = true;
+      this.#slackSaidHasBot = true;
       let who = false;
       try {
         who = ensureSlackWho(sql, snapshot);
@@ -40,11 +57,17 @@ export class SlackSaidStore {
 
   onRollback(): void {
     this.#slackNames.clear();
+    this.#saidCache.clear();
   }
 
   onSlackTold(station: string): void {
     // (slack_who, where it is kept, says when its names change: #heardWho)
     if (!this.#slackWhoMade) this.#slackNames.delete(station);
+  }
+
+  #dropSaidStation(station: string): void {
+    const prefix = K(station, "");
+    for (const k of this.#saidCache.keys()) if (k.startsWith(prefix)) this.#saidCache.delete(k);
   }
 
   forgetStation(station: string, tellSlack: (session: string) => void): void {
@@ -56,11 +79,17 @@ export class SlackSaidStore {
     }
     if (this.#slackWhoMade) this.#env.sql.run("DELETE FROM slack_who WHERE station = ?", [station]);
     this.#slackNames.delete(station);
+    this.#dropSaidStation(station);
   }
 
   hasSlackSaid(): boolean {
     this.#slackSaidMade ??= this.#env.sql.all("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'slack_said'").length > 0;
     return this.#slackSaidMade;
+  }
+
+  #hasBotColumn(): boolean {
+    this.#slackSaidHasBot ??= this.#env.sql.all("PRAGMA table_info(slack_said)").some((c) => String(c[1]) === "bot");
+    return this.#slackSaidHasBot;
   }
 
   /// Whether slack_said's rows written are kept in slack_who as they are (not while slack_said is filled whole: it is
@@ -85,8 +114,8 @@ export class SlackSaidStore {
             if (was !== undefined && (s.out || was[0] !== s.user || was[1] !== s.who || was[2] !== s.at)) again.add(slackId(String(was[0])));
           }
           this.#env.sql.run(
-            "INSERT OR REPLACE INTO slack_said (station, session, i, k, out, call, user, who, at, dest, text, failed, agent_identity) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)",
-            [station, session, n, s.k, s.out ? 1 : 0, s.call, s.user, s.who, s.at, s.to, s.text, s.agentIdentity !== null && s.agentIdentity !== undefined ? JSON.stringify(s.agentIdentity) : null],
+            "INSERT OR REPLACE INTO slack_said (station, session, i, k, out, call, user, who, at, dest, text, failed, agent_identity, bot) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)",
+            [station, session, n, s.k, s.out ? 1 : 0, s.call, s.user, s.who, s.at, s.to, s.text, s.agentIdentity !== null && s.agentIdentity !== undefined ? JSON.stringify(s.agentIdentity) : null, s.bot ? 1 : 0],
           );
           if (this.#keepWho && !s.out && s.user && s.who) this.#heardWho(station, slackId(s.user), s.who, s.at);
           changed = true;
@@ -96,7 +125,7 @@ export class SlackSaidStore {
       const r = read.result;
       // Its call by its id, else the item just before it.
       const where = r.call !== null ? "call = ?" : "i = ?";
-      const row = this.#env.sql.all(`SELECT i, dest, failed, refused FROM slack_said WHERE station = ? AND session = ? AND out = 1 AND ${where}`, [station, session, r.call ?? n - 1])[0];
+      const row = this.#env.sql.all(`SELECT i, dest, failed, refused FROM slack_said WHERE station = ? AND session = ? AND out = 1 AND ${where} ORDER BY i, k`, [station, session, r.call ?? n - 1])[0];
       if (row === undefined) continue;
       const dest = String(row[1]);
       // A message of its own in a channel: Slack's answer says its thread.
@@ -106,6 +135,7 @@ export class SlackSaidStore {
       changed = true;
     }
     for (const user of again) this.#whoAgain(station, user);
+    if (changed) this.#saidCache.delete(K(station, session));
     return changed;
   }
 
@@ -162,6 +192,8 @@ export class SlackSaidStore {
       if (was === undefined || (lo as number) <= (was[0] as number) || (hi as number) >= (was[1] as number)) again.add(user);
     }
     for (const user of again) this.#whoAgain(station, user);
+    if (where.startsWith("session = ?") && typeof params[0] === "string") this.#saidCache.delete(K(station, params[0]));
+    else this.#dropSaidStation(station);
     return true;
   }
 
@@ -219,22 +251,89 @@ export class SlackSaidStore {
       throw e;
     } finally {
       this.#fillingSaid = false;
+      this.#saidCache.clear();
     }
+  }
+
+  /// What a session said in Slack and heard from it within an optional `(own, minAt, maxAt)` filter, in transcript
+  /// `(i, k)` order. Uses `slack_said_at (station, session, at, dest)` so older history and `dest = own` rows never
+  /// touch table pages, and caches the last window per `(station, session)` across streaming ticks.
+  slackSaidRange(station: string, session: string, opts?: SlackSaidRange): readonly Said[] {
+    if (!this.hasSlackSaid()) return EMPTY_SAID;
+    const own = opts?.own ?? null;
+    const minAt = opts?.minAt ?? null;
+    const maxAt = opts?.maxAt ?? null;
+    const cacheKey = K(station, session);
+    const hit = this.#saidCache.get(cacheKey);
+    if (hit !== undefined && hit.own === own) {
+      this.#saidCache.delete(cacheKey);
+      this.#saidCache.set(cacheKey, hit);
+      if (hit.minAt === minAt && hit.maxAt === maxAt) return hit.rows;
+      const withinMin = hit.minAt === null || (minAt !== null && minAt >= hit.minAt);
+      const withinMax = hit.maxAt === null || (maxAt !== null && maxAt <= hit.maxAt);
+      if (withinMin && withinMax) {
+        if (hit.rows.length === 0) return EMPTY_SAID;
+        if (hit.lastSub !== undefined && hit.lastSub.minAt === minAt && hit.lastSub.maxAt === maxAt) return hit.lastSub.rows;
+        let allMatch = true;
+        for (let idx = 0; idx < hit.rows.length; idx++) {
+          const at = hit.rows[idx]!.at;
+          if ((minAt !== null && at < minAt) || (maxAt !== null && at >= maxAt)) {
+            allMatch = false;
+            break;
+          }
+        }
+        if (allMatch) return hit.rows;
+        const narrowed = hit.rows.filter((s) => (minAt === null || s.at >= minAt) && (maxAt === null || s.at < maxAt));
+        const res: readonly Said[] = narrowed.length === 0 ? EMPTY_SAID : narrowed;
+        if (hit.rows.length > 256) this.#saidCache.set(cacheKey, { own, minAt, maxAt, rows: res });
+        else hit.lastSub = { minAt, maxAt, rows: res };
+        return res;
+      }
+    }
+    const hasBot = this.#hasBotColumn();
+    let query = hasBot
+      ? "SELECT i, k, out, call, user, who, at, dest, text, failed, refused, agent_identity, bot FROM slack_said WHERE station = ? AND session = ?"
+      : "SELECT i, k, out, call, user, who, at, dest, text, failed, refused, agent_identity FROM slack_said WHERE station = ? AND session = ?";
+    const params: SqlValue[] = [station, session];
+    let filtered = false;
+    if (minAt !== null) {
+      query += " AND at >= ?";
+      params.push(minAt);
+      filtered = true;
+    }
+    if (maxAt !== null) {
+      query += " AND at < ?";
+      params.push(maxAt);
+      filtered = true;
+    }
+    if (own !== null) {
+      query += " AND dest != ?";
+      params.push(own);
+      filtered = true;
+    }
+    if (!filtered) query += " ORDER BY i, k";
+    const rows: Said[] = this.#env.sql.all(query, params).map((r) => {
+      const rawIdentity = typeof r[11] === "string" ? parse(r[11]) : null;
+      const agentIdentity = rawIdentity !== null && typeof rawIdentity === "object" && !Array.isArray(rawIdentity) ? rawIdentity : null;
+      return {
+        i: r[0] as number, k: r[1] as number, out: r[2] === 1, call: (r[3] as string | null) ?? null, user: (r[4] as string | null) ?? null,
+        who: (r[5] as string | null) ?? null, at: r[6] as number, to: r[7] as string, text: r[8] as string, failed: r[9] === 1,
+        refused: r[10] === 1, agentIdentity, bot: hasBot && r[12] === 1,
+      };
+    });
+    if (filtered && rows.length > 1) rows.sort((a, b) => (a.i - b.i) || (a.k - b.k));
+    const result: readonly Said[] = rows.length === 0 ? EMPTY_SAID : rows;
+    if (this.#saidCache.size >= SAID_CACHE_MOST && !this.#saidCache.has(cacheKey)) {
+      const oldest = this.#saidCache.keys().next().value;
+      if (oldest !== undefined) this.#saidCache.delete(oldest);
+    }
+    this.#saidCache.set(cacheKey, { own, minAt, maxAt, rows: result });
+    return result;
   }
 
   /// What a session said in Slack and heard from it, in the order of its transcript.
   slackSaid(station: string, session: string): Said[] {
-    if (!this.hasSlackSaid()) return [];
-    return this.#env.sql.all("SELECT i, k, out, call, user, who, at, dest, text, failed, refused, agent_identity FROM slack_said WHERE station = ? AND session = ? ORDER BY i, k", [station, session])
-      .map((r) => {
-        const rawIdentity = typeof r[11] === "string" ? parse(r[11]) : null;
-        const agentIdentity = rawIdentity !== null && typeof rawIdentity === "object" && !Array.isArray(rawIdentity) ? rawIdentity : null;
-        return {
-          i: r[0] as number, k: r[1] as number, out: r[2] === 1, call: (r[3] as string | null) ?? null, user: (r[4] as string | null) ?? null,
-          who: (r[5] as string | null) ?? null, at: r[6] as number, to: r[7] as string, text: r[8] as string, failed: r[9] === 1,
-          refused: r[10] === 1, agentIdentity,
-        };
-      });
+    return [...this.slackSaidRange(station, session)];
   }
 
   /// The Slack people a station's agents were given messages from, by Slack id: their names as last heard (a bot is said

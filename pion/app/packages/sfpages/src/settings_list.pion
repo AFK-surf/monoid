@@ -75,7 +75,7 @@ fn settings_row(route : settings::Route, key : String, icon : String, title : St
 /// The settings' list as it stands, in its order, as the core says it: the topics its rows read are those the pages
 /// they open read. `bars`: whether the window has the bottom bar; `kept`: what 本机缓存's row says (@settings.kept_said,
 /// or kept_told: as last read, nothing asked of the core for it, what reads it asking: kept_ask).
-fn settings_parts_of(core : settings::Core, here : settings::Here, bars~ : Bool, kept~ : String) -> Array[SettingsPart] {
+fn settings_parts_of(core : settings::Core, here : settings::Here, bars~ : Bool, kept~ : String, projects_on? : Bool) -> Array[SettingsPart] {
   let w = settings::workspace_view(core, here).value
   let stations = match settings::stations_of(core, here).value {
     Some(codec::Json::Array(a)) => Some(a)
@@ -128,16 +128,21 @@ fn settings_parts_of(core : settings::Core, here : settings::Here, bars~ : Bool,
   let access : Array[SettingsRow] = []
   if lock is None || settings::flag(lock, "available") {
     let attention = sfbase::count(lock, "attention")
+    let reverify = settings::flag(lock, "locked") && settings::text(lock, "replacedGenesis") != ""
     let said = if lock is None {
       ""
     } else if !settings::flag(lock, "locked") {
       sf::t("web-mobile.settings.securityOff")
+    } else if reverify {
+      // (its stations report another record than the one this device confirmed, the core's `replacedGenesis`: never
+      // 已开启 beside a page that says it is to be verified again)
+      sf::t("web-mobile.settings.securityVerify")
     } else if attention > 0 {
       sf::t("web-mobile.settings.securityWaiting", args=[("n", attention.to_string())])
     } else {
       sf::t("web-mobile.settings.securityOn")
     }
-    access.push(settings_row(.Security, "security", "shield-check", sf::t("web-pages.security.title"), value=said, bad=attention > 0, words=settings_words_security))
+    access.push(settings_row(.Security, "security", "shield-check", sf::t("web-pages.security.title"), value=said, bad=attention > 0 || reverify, words=settings_words_security))
   }
   access.push(settings_row(settings::Route::Vault, "vault", "key", sf::t("android-settings.vault.title"), value=settings::text(vaults, "statusText"), bad=settings::flag(vaults, "statusBad"), words=settings_words_vault))
   parts.push(SettingsPart::{ key: "access", heading: sf::t("web-pages.settings.group.access"), rows: access })
@@ -179,9 +184,13 @@ fn settings_parts_of(core : settings::Core, here : settings::Here, bars~ : Bool,
   })
   // how its agents work
   let work_rows : Array[SettingsRow] = []
-  let has_projects = match stations {
-    Some(a) => collections::arr_iter(a).any(fn(x) { settings::station_capability(Some(x), "projects") })
-    Option::None => false
+  // (as the caller knows it where given: ⌘K's, of the chats every frame holds, not the stations' topic)
+  let has_projects = match projects_on {
+    Some(on) => on
+    Option::None => match stations {
+      Some(a) => collections::arr_iter(a).any(fn(x) { settings::station_capability(Some(x), "projects") })
+      Option::None => false
+    }
   }
   if has_projects {
     work_rows.push(settings_row(.Projects, "projects", "folder", sf::t("web-pages.projects.title"), words="项目 标签 分类 projects tags classify"))
@@ -287,6 +296,23 @@ fn settings_language_said(prefs : Option[codec::Json]) -> String {
     "ko" => "common.language.ko"
     _ => "common.language.system"
   })
+}
+
+///|
+/// Every row of the settings' list and every setting under one (what the settings' own search finds, settings_found),
+/// in the list's order: what ⌘K offers to open by name, so what the settings find, ⌘K finds too. A setting under a row
+/// says that row as its `line`.
+pub fn settings_everywhere(core : settings::Core, here : settings::Here, projects_on? : Bool) -> Array[SettingsRow] {
+  let out : Array[SettingsRow] = []
+  for part in settings_parts_of(core, here, bars=false, kept="", projects_on?=projects_on) {
+    for row in part.rows {
+      out.push(row)
+      for child in settings_search_children(row, core, here, true) {
+        out.push(child)
+      }
+    }
+  }
+  out
 }
 
 ///|
@@ -582,6 +608,9 @@ fn settings_children_of(row : SettingsRow, core : settings::Core, here : setting
       let a : Array[(String, String, settings::Route, String)] = [("otherWorkspaces", sf::t("web-pages.network.otherWorkspaces.title"), .Network, "同步 workspace 工作区 省电 耗电 流量 sync battery data workspaces"), ("fill", sf::t("android-settings.files.fill.title"), .Network, "后台下载 自动下载 离线文件 background download fill")]
       if ui::platform() != 4 {
         a.push(("dht", sf::t("web-pages.about.dht.title"), .Network, "DHT 网络 查找 Station 中继 公司网络 防火墙 network relay lookup firewall"))
+      }
+      if ui::platform() != 1 && ui::platform() != 3 && ui::platform() != 4 {
+        a.push(("meshDscp", sf::t("web-pages.about.dscp.title"), .Network, "DSCP 流量标记 分流 直连 路由器 QoS iroh packet marking routing"))
       }
       a
     }

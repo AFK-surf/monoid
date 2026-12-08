@@ -94,13 +94,30 @@ test("verified stale bundle and station-owned worktree cleanup", async (t) => {
 });
 
 function waitFile(directory, name) {
-  let stop;
+  const target = join(directory, name);
+  let stop = () => {};
   const result = new Promise((resolve, reject) => {
-    const watcher = watch(directory, async () => {
-      if (await exists(join(directory, name))) resolve();
-    });
-    const timer = setTimeout(() => reject(Error("installer did not exit")), 10000);
-    stop = () => { watcher.close(); clearTimeout(timer); };
+    let settled = false;
+    const finish = (err) => {
+      if (settled) return;
+      settled = true;
+      stop();
+      if (err) reject(err);
+      else resolve();
+    };
+    const check = async () => {
+      if (!settled && await exists(target)) finish();
+    };
+    const watcher = watch(directory, () => { void check(); });
+    const poll = setInterval(() => { void check(); }, 50);
+    const timer = setTimeout(() => finish(Error("installer did not exit")), 10000);
+    stop = () => {
+      settled = true;
+      watcher.close();
+      clearInterval(poll);
+      clearTimeout(timer);
+    };
+    void check();
   });
   return { result, stop };
 }
@@ -145,8 +162,9 @@ test("only the selected signed older archive reaches the installer", async (t) =
   assert.equal(await readFile(join(app,"BUILD"),"utf8"),"3\n");
   assert.equal(await exists(join(runDir,"install.sh")),false);
   data = archive;
-  const wait = waitFile(runDir,"update.exit");
-  try { await rollback("0.1.2"); await wait.result; } finally { wait.stop(); }
+  await rollback("0.1.2");
+  const wait = waitFile(runDir, "update.exit");
+  try { await wait.result; } finally { wait.stop(); }
   assert.equal((await readFile(join(runDir,"update.exit"),"utf8")).trim(),"0");
   assert.equal(await readFile(join(app,"BUILD"),"utf8"),"2\n");
   assert.equal(JSON.parse(await readFile(join(runDir,"update.started"))).from,"0.1.3");
@@ -321,6 +339,11 @@ test("handover: placings flush before returning, flush failure rolls back cleanl
 test("handover: A->B->A file diffing, NULL-ts edits, live-key collision refusal, usage replay, and O(1) jobs.log append", async (t) => {
   const data = await realpath(await sandbox(t));
   await run(data, "handover", data, "w5-handover-parity");
+});
+
+test("handover: keptSends transfer, move_on=false refusal, handed-copy return, git:true, unflushed settle drop, and #mend/dropOwed", async (t) => {
+  const data = await realpath(await sandbox(t));
+  await run(data, "handover", data, "w18-handover-told-back-flush");
 });
 
 test("disk quota reminders persist and recovery keeps remote station limits", async (t) => {
@@ -671,7 +694,7 @@ test("S3 multipart upload, abort on part failure, and Pace streaming rate limit 
   const objects = new Map();
   const completedUploads = [];
   const abortedUploads = [];
-  let pacedReqMeta = null;
+  const pacedReqs = new Map();
 
   const server = createServer((req, res) => {
     const chunks = [];
@@ -744,12 +767,12 @@ test("S3 multipart upload, abort on part failure, and Pace streaming rate limit 
         return;
       }
       if (req.method === "PUT") {
-        if (key === "p/paced.bin") {
-          pacedReqMeta = {
+        if (key.startsWith("p/paced")) {
+          pacedReqs.set(key, {
             contentLength: req.headers["content-length"],
             transferEncoding: req.headers["transfer-encoding"],
             bytes: body,
-          };
+          });
         }
         objects.set(key, body);
         res.writeHead(200);
@@ -774,10 +797,21 @@ test("S3 multipart upload, abort on part failure, and Pace streaming rate limit 
   assert.deepEqual(objects.get("p/big.bin"), expectedBig, "reassembled multipart bytes match");
   assert.equal(objects.has("p/fail.bin"), false, "aborted multipart object was not committed");
   assert.equal(objects.has("p/cancel.bin"), false, "cancelled multipart object was not committed");
+  const pacedReqMeta = pacedReqs.get("p/paced.bin") ?? null;
   assert.ok(pacedReqMeta !== null, "paced PUT reached local HTTP server");
   assert.equal(pacedReqMeta.contentLength, String(65536 * 5 + 7), "paced PUT sent exact Content-Length");
   assert.equal(pacedReqMeta.transferEncoding, undefined, "paced PUT was not chunked");
   assert.deepEqual(pacedReqMeta.bytes, Buffer.alloc(65536 * 5 + 7, 7), "paced PUT bytes intact");
+  const ledbatBase = pacedReqs.get("p/paced-ledbat-base.bin") ?? null;
+  assert.ok(ledbatBase !== null, "LEDBAT baseline PUT reached local HTTP server");
+  assert.equal(ledbatBase.contentLength, String(65536 * 5 + 7), "LEDBAT baseline PUT sent exact Content-Length");
+  assert.equal(ledbatBase.transferEncoding, undefined, "LEDBAT baseline PUT was not chunked");
+  assert.deepEqual(ledbatBase.bytes, Buffer.alloc(65536 * 5 + 7, 7), "LEDBAT baseline PUT bytes intact");
+  const ledbatHigh = pacedReqs.get("p/paced-ledbat-high.bin") ?? null;
+  assert.ok(ledbatHigh !== null, "LEDBAT high-RTT PUT reached local HTTP server");
+  assert.equal(ledbatHigh.contentLength, String(65536 * 3 + 7), "LEDBAT high-RTT PUT sent exact Content-Length");
+  assert.equal(ledbatHigh.transferEncoding, undefined, "LEDBAT high-RTT PUT was not chunked");
+  assert.deepEqual(ledbatHigh.bytes, Buffer.alloc(65536 * 3 + 7, 9), "LEDBAT high-RTT PUT bytes intact");
 });
 
 test("log-export blocks disabled leaks and cancels an 8s slow collector within the 5s shutdown budget", async (t) => {
@@ -796,7 +830,7 @@ test("run_archive_upkeep_if_due sweeps superseded runtime_sessions segments via 
 });
 
 test("handover-wave7: usage-synced.json checkpoint/paged sync/forwarding and 30 vs 300 bounded A->B->A", async (t) => {
-  await run(await sandbox(t), "w7-handover-usage", await sandbox(t));
-  await run(await sandbox(t), "w7-handover-bounded", await sandbox(t));
+  await exec(binary, ["w7-handover-usage", await sandbox(t)], { env: { ...process.env, TMPDIR: await sandbox(t) }, timeout: 60000 });
+  await exec(binary, ["w7-handover-bounded", await sandbox(t)], { env: { ...process.env, TMPDIR: await sandbox(t) }, timeout: 60000 });
 });
 });

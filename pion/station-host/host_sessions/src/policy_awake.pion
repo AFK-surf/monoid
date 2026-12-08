@@ -331,6 +331,7 @@ fn expire_archived_workspaces_step_with_days(
   now : Int64,
   cursor : ExpireArchivedCursor,
   empty_room : (String, String) -> Unit,
+  empty_room_async : Option[(String, String, String) -> Bool] = None,
 ) -> Option[Int64] {
   if days <= 0.0 {
     cursor.reset()
@@ -385,11 +386,24 @@ fn expire_archived_workspaces_step_with_days(
     last_key = key
     if key == "" || archived_at < 0L { continue }
     if !lease_room(db, jobs, owner, key, archived_at, true) { continue }
+    let mut handed_off = false
     if exclusive_paths(db, key) {
       match session_room_under_data(data, ws) {
-        Some(room) => empty_room(room, ws)
+        Some(room) => match empty_room_async {
+          Some(dispatch) => { handed_off = dispatch(key, room, ws) }
+          None => empty_room(room, ws)
+        }
         None => ()
       }
+    }
+    if handed_off {
+      // At most 1 EmptyWorkspace job in flight at a time so shared WaitPool is never saturated;
+      // return None (not Some(now)) so the actor never busy-spins at wait_ms=0 while tar runs —
+      // EmptyWorkspace sets `empty_finished` and wakes the actor via `release_room` on completion.
+      cursor.active = true
+      cursor.at = archived_at
+      cursor.key = key
+      return None
     }
     owner.rooms.end(key)
   }
@@ -420,37 +434,27 @@ fn expire_archived_workspaces(
   data : String,
   now : Int64,
   cursor : ExpireArchivedCursor,
+  waits : WaitPool,
 ) -> Option[Int64] {
+  if waits.empty_inflight.load() != 0 { return None }
   let cfg = base_codec::json_obj(read_config_obj(w, data))
   let days = archived_workspace_days_from_cfg(cfg)
-  let empty_cb = fn(room : String, ws : String) -> Unit {
+  // Never run `empty_workspace` (`tar --zstd`) synchronously on the sessions actor, and keep at most
+  // 1 `EmptyWorkspace` job in flight on `waits` so agent MCP/tool calls are never starved.
+  let dispatch_async = fn(key : String, room : String, ws : String) -> Bool {
     let ws_dir = room + "/workspace"
     let canonical_ok = match station_sys::realpath(ws) {
       Some(real_ws) => real_ws == ws_dir
       None => !fs_exists(w, ws_dir)
     }
-    if canonical_ok {
-      if fs_exists(w, ws_dir) {
-        let real_data = station_sys::realpath(data).unwrap_or(data)
-        let mount_tok = host_runtime::CancelToken::new()
-        for entry in fs_list_dir(w, ws_dir) {
-          let target = ws_dir + "/" + entry
-          let rm_root = if target.starts_with(real_data + "/") { real_data } else { data }
-          if host_upkeep::check_mounts(w, mount_tok, target).is_err() {
-            io_eprintln(w, "expire_archived_workspaces: refusing mount point " + target)
-          } else if host_upkeep::remove_tree_under_root(rm_root, target).is_err() {
-            io_eprintln(w, "expire_archived_workspaces: failed to remove " + target)
-          }
-        }
-      }
-      let archive = room + "/workspace.tar.zst"
-      if fs_exists(w, archive) && !fs_remove(w, archive) {
-        io_eprintln(w, "expire_archived_workspaces: failed to remove " + archive)
-      }
-    }
+    if !canonical_ok || !host_upkeep::holds_more(room) { return false }
+    waits.try_submit_empty_workspace(owner.stop, data, key, room, del_dirname(ws), owner.box, owner.rooms)
   }
-  let next_due = expire_archived_workspaces_step_with_days(db, jobs, owner, data, days, now, cursor, empty_cb)
-  let _ = relieve_archived_if_low(w, db, jobs, owner, data, days, empty_cb)
+  let noop_cb = fn(_room : String, _ws : String) -> Unit { () }
+  let next_due = expire_archived_workspaces_step_with_days(db, jobs, owner, data, days, now, cursor, noop_cb, empty_room_async=Some(dispatch_async))
+  if waits.empty_inflight.load() == 0 {
+    let _ = relieve_archived_if_low(w, db, jobs, owner, data, days, noop_cb, empty_room_async=Some(dispatch_async))
+  }
   next_due
 }
 

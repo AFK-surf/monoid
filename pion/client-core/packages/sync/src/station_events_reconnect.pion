@@ -379,7 +379,7 @@ fn StationEvents::watch_health_recovery_in_wait_k(
 /// machine's readings where they are wanted (`host=1`), the terminals of the logins shown (each `login=`), the live
 /// events of the sessions shown alone (`spare=1` and each `open=`), from the last event heard (`since=`).
 pub fn events_path(host : Bool, open : Option[Array[String]], since : Option[String], logins : Array[String] = [], logs : Array[(String, Int)] = []) -> String {
-  let query : Array[String] = ["running=1", "views=1", "rows=1", "shared=1", "overviewPatch=1"]
+  let query : Array[String] = ["running=1", "views=1", "rows=1", "shared=1", "overviewPatch=1", "profilePatch=1"]
   if host {
     query.push("host=1")
   }

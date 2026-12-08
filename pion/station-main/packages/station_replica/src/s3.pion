@@ -598,7 +598,9 @@ pub struct S3DeleteResult {
 /// Optional upload pacer attached to `S3Client` (1:1 with `S3ClientOptions.pace` in `s3.ts`).
 /// `sleep` returns `true` when the wait completes, or `false` if cancelled.
 pub struct S3Pace {
-  pub pace : Pace
+  /// The shared `Pace::take_wait_ms` (every upload of a backup takes from one rate: the copies' and the cloud
+  /// archive's alike, from their own threads).
+  pub take_wait : (Int, Double, Double, Array[RttSample]) -> Double
   pub rate : () -> Double
   pub now_ms : () -> Double
   pub rtts : () -> Array[RttSample]
@@ -678,7 +680,7 @@ fn S3Client::pace_body(self : S3Client, method_name : String, body_len : Int) ->
       return Ok(())
     }
     let chunk = if rem > pace_slice { pace_slice } else { rem }
-    let wait_ms = p.pace.take_wait_ms(chunk, ceiling, (p.now_ms)(), (p.rtts)())
+    let wait_ms = (p.take_wait)(chunk, ceiling, (p.now_ms)(), (p.rtts)())
     if wait_ms > 0.0 {
       if !(p.sleep)(wait_ms) {
         return Err(S3ErrorKind::Offline)

@@ -617,6 +617,11 @@ fn memory_workspaces(client : builders_core::ShellClient, data : String, sep : S
   out
 }
 
+/// What people call a service profile's service (station/src/accounts/services.ts, the adapter's `name`).
+fn service_name(service : String) -> String {
+  if service == "colab" { "Google Colab" } else { "" }
+}
+
 fn profile_docs(raw : js_json::JValue) -> Array[Doc] {
   let docs : Array[Doc] = []
   let profiles = match raw.get("profiles") {
@@ -658,7 +663,8 @@ fn profile_docs(raw : js_json::JValue) -> Array[Doc] {
         _ => ""
       }
     }
-    let raw_parts = [id, runtime, model, access_field("kind"), access_field("provider")]
+    let service = if access_field("kind") == "service" { access_field("service") } else { "" }
+    let raw_parts = [id, runtime, model, access_field("kind"), access_field("provider"), service, service_name(service)]
     let parts : Array[String] = []
     for j in 0..<raw_parts.length() {
       if raw_parts[j] != "" {

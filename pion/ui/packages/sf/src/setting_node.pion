@@ -1,3 +1,5 @@
+import "collections"
+import "signals"
 import "view"
 
 // A page's settings made once (setting's, setting_switch's, setting_link's, as nodes): wide, each a row of the page's
@@ -14,11 +16,12 @@ import "view"
 pub fn setting_node(parent : view::View, title : () -> String, control : (view::View) -> Unit, note? : () -> String, in_card? : Bool, loc~ : String = "") -> Unit {
   let note = match note { Some(v) => v, None => fn() { "" } }
   let in_card = match in_card { Some(v) => v, None => false }
+  let in_overlay = parent.lent(floating_host_lent) is Some(_)
 
   match look_node(parent) {
     Look::Wide =>
     wide_control_row_node(parent, title, note, Option::None, control, looks=(fn() { setting_title() }, fn() {
-      theme().rows.note
+      if in_overlay { panel_note_words } else { theme().rows.note }
     }), loc="src/controls/setting_node.pion@ui")
     .Narrow if in_card =>
     parent.box(made_for=loc, fn(r) {
@@ -30,7 +33,7 @@ pub fn setting_node(parent : view::View, title : () -> String, control : (view::
         control(k)
       }, loc="src/controls/setting_node.pion@ui")
       |> ignore
-      r.show(fn() { note() != "" }, fn(n) { words_node(n, note, fn() { meta.then(full_words) }, loc="src/controls/setting_node.pion@ui") |> ignore }, loc="src/controls/setting_node.pion@ui")
+      r.show(fn() { note() != "" }, fn(n) { words_node(n, note, fn() { (if in_overlay { panel_note_words } else { meta }).then(full_words) }, loc="src/controls/setting_node.pion@ui") |> ignore }, loc="src/controls/setting_node.pion@ui")
     }, loc="src/controls/setting_node.pion@ui")
     |> ignore
     .Narrow => section_node(parent, title, control, about=note, loc="src/controls/setting_node.pion@ui")
@@ -128,6 +131,7 @@ pub fn settings_block(b : view::View, key : String, keys : () -> Array[String], 
 /// that goes somewhere on one card share one edge and one hierarchy (no note left floating under its control).
 pub fn card_setting_node(parent : view::View, title : () -> String, control : (view::View) -> Unit, note? : () -> String, loc~ : String = "") -> Unit {
   let note = match note { Some(f) => f, None => fn() { "" } }
+  let in_overlay = parent.lent(floating_host_lent) is Some(_)
   match look_node(parent) {
     Look::Wide => setting_node(loc=loc, parent, title, control, note=note)
     .Narrow =>
@@ -138,7 +142,14 @@ pub fn card_setting_node(parent : view::View, title : () -> String, control : (v
         words_node(words, title, fn() { pg_switch_title }) |> ignore
         words.show(fn() { note() != "" }, fn(n) {
           n.margin(.Is((0.0, 2.0, 0.0, 0.0))) |> ignore
-          styled_words(n, note, fn() { switch_row_note }) |> ignore
+          styled_words(n, note, fn() {
+            if in_overlay {
+              panel_note_words.then(full_words).then(ui::text_style(balance=true))
+            } else {
+              switch_row_note
+            }
+          })
+          |> ignore
         })
       })
       |> ignore
@@ -189,8 +200,41 @@ pub fn card_link_node(parent : view::View, title : () -> String, value : () -> S
 /// end; `opener` given the row as it is made (to hold a menu's drag: menu_drag_button), giving what pressing it does
 /// (row_box_node's opener); wide, a setting's title. Read out as a button (it opens a menu, it goes nowhere) named by
 /// its title, saying the one chosen.
-pub fn card_pick_node(parent : view::View, title : () -> String, value : () -> String, opener : (view::View) -> () -> Unit, loc~ : String = "") -> Unit {
-  link_row_made(loc=loc, parent, title, opener, value=value, wide_title=fn() { setting_title() }, value_cut=true, said_role=view::Role::Button, said_value=true)
+pub fn card_pick_node(parent : view::View, title : () -> String, value : () -> String, opener : (view::View) -> () -> Unit, note? : () -> String, busy? : () -> Bool, disabled? : () -> Bool, loc~ : String = "") -> Unit {
+  link_row_made(loc=loc, parent, title, opener, value=value, note?=note, wide_title=fn() { setting_title() }, value_cut=true, busy?=busy, disabled?=disabled, said_role=view::Role::Button, said_value=true)
+}
+
+///|
+/// A setting chosen from a list as a row of a group's card: wide, `setting_node`'s row with a compact select capsule
+/// at its end (`select_node(..., whole=true)`); narrow, a pressable card row (`card_pick_node`) showing the current
+/// choice and a chevron at its end that opens `pick` when tapped.
+pub fn card_select_node(parent : view::View, title : () -> String, value : () -> String, options : () -> Array[(String, String)], choose : (String) -> Unit, note? : () -> String, disabled? : () -> Bool, loc~ : String = "") -> Unit {
+  let is_disabled = disabled.unwrap_or(fn() { false })
+  match look_node(parent) {
+    Look::Wide =>
+    setting_node(loc=loc, parent, title, note?=note, fn(c) {
+      select_node(c, value, options, choose, label=title, disabled?=disabled, whole=true, loc=loc)
+    })
+    .Narrow => {
+      let current_words = fn() {
+        let opts = options()
+        let v = value()
+        for let mut i = 0; i < opts.length(); i = i + 1 {
+          if opts[i].0 == v {
+            return opts[i].1
+          }
+        }
+        ""
+      }
+      card_pick_node(loc=loc, parent, title, current_words, fn(at) {
+        menu_drag_button(at, count=fn() { options().length() }, can=fn() { !is_disabled() }) |> ignore
+        fn() {
+          let opts = signals::untracked(options)
+          pick(signals::untracked(title), collections::arr_map(opts, fn(o) { choice(o.0, o.1) }), signals::untracked(value), choose, from=Beside::Node(at), search=false)
+        }
+      }, note?=note, disabled?=disabled)
+    }
+  }
 }
 
 ///|

@@ -496,6 +496,7 @@ fn ArchiveCadence::run_archive_upkeep_post_steps(
   now_ms : Int64 = 0L,
 ) -> Result[Int, String] {
   let _ = self.drop_left_packed_tmp(t, db, data, now_ms=now_ms)
+  if now_ms > 0L { cloud_archive_kick(now_ms) }
   segment_histories(
     t,
     db,

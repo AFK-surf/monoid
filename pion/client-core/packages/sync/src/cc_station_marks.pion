@@ -1,4 +1,5 @@
-// The station owns its mark. Keep the newest station records beside the cloud roster.
+// The station owns its mark. Keep the newest station records beside the cloud roster. One that only runs tasks (a rig)
+// keeps none and no device links to it: its name is the cloud's, changed there alone, which says who may.
 
 import "base_codec"
 import "i18n"
@@ -166,6 +167,9 @@ fn ClientCore::rename_station_mark(self : ClientCore, id : Int64, params : base_
   }
   if sub.length() == 0 || self.membership.effective_sub() != sub || !self.can_read_workspace(ws) {
     return Some(protocol::CoreEvent::Err(id, self.gate_err()))
+  }
+  if self.rig_listed(ws, sid).is_some() {
+    return self.call_cloud_op(id, "workspace.renameStation", op, sub, params)
   }
   let listed = match station_mark_cloud_row(view, sid) {
     Some(row) => row

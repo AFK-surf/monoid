@@ -63,6 +63,10 @@ let own_pictures : signals::Ref[Int] = signals::ref_new(0)
 // origin: account.mbt:482:1:28:28
 let acc_picture : Double = sf::identity_mark
 
+// (account.pion referral_steps: how many counted referrals make the free plan the standard one, cloud
+// directory/referrals.ts REFERRALS_TO_STANDARD)
+let referral_steps : Int = 3
+
 // origin: account.mbt:487:5:39:39
 pub let acc_narrow_foot : ui::Style = ui::css("w=Full pt=S4")
 
@@ -2823,6 +2827,15 @@ let station_places_asked : collections::OrderedMap[String, Bool] = collections::
 let refreshing_now : sf::LiveMap[String, Bool] = sf::LiveMap::new()
 
 // origin: files_page_node.mbt:17:5:50:70
+// origin: projects_page.pion (项目与标签's half shown: 项目 0, 标签 1; kept while the app runs, put back by reset)
+pub let projects_tab : signals::Signal[Int] = signals::signal(0)
+
+// origin: projects_page.pion (the tags whose rename or removal is under way: tag_menu)
+let tags_busy : signals::Signal[Array[String]] = signals::signal([])
+
+// origin: workspace.pion (the switcher's 用邀请链接加入: sfapp's invite sheet, said as the app starts)
+pub let invite_link_said : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
+
 pub let files_go_said : signals::Ref[(sfbase::DriveAt) -> Unit] = signals::ref_new(fn(at) { sfbase::open_page(.Drive(at)) })
 
 // origin: files_page_node.mbt:208:1:31:31
@@ -3090,11 +3103,11 @@ let folder_drop_preview : Int = 1
 // origin: folder_node.mbt:689:1:30:30
 let folder_drop_view : Int = 2
 
-// origin: folder_node.mbt:692:1:31:31
-let folder_drop_mkdir : Int = 3
-
 // origin: folder_node.mbt:695:1:32:32
 let folder_drop_upload : Int = 4
+
+// origin: folder_node.pion: 搜索 leaves the bar last
+let folder_drop_search : Int = 5
 
 // origin: folder_node.mbt:951:1:27:27
 let empty_icon : Double = 36.0
@@ -5064,6 +5077,7 @@ let rig_ask_none : sfbase::RigAsk = sfbase::RigAsk::{
   granted_seconds: 0,
   device: "",
   device_name: "",
+  station: "",
 }
 
 // origin: message_cards_node.mbt:258:1:33:41
@@ -6920,6 +6934,7 @@ let publishing : Publishing = Publishing::{
   read: signals::signal(0, same=fn(a, b) { a == b }),
   preview: signals::signal(Option::None),
   error: signals::signal("", same=fn(a, b) { a == b }),
+  selected: sf::LiveMap::new(),
   off: sf::LiveMap::new(),
   busy: signals::signal(false, same=fn(a, b) { a == b }),
   copied: signals::signal(0, same=fn(a, b) { a == b }),
@@ -9018,6 +9033,24 @@ fn sc_chart_chips() -> ui::Style {
 fn sc_scenes() -> ui::Style {
   css_kept(1633, "row w=Full gap=S1_5 mt=S1 align=ACenter")
 }
+// origin: folder_node.pion: the filter under a folder's head, as wide as a field needs on a wide page
+fn folder_filter_at() -> ui::Style {
+  css_kept(1634, "w=Full max_w=S80 pt=S2")
+}
+
+// origin: folder_node.pion: the filter under a folder's head on a phone: across, as the rows' card under it
+fn folder_filter_across() -> ui::Style {
+  css_kept(1636, "w=Full pt=S2")
+}
+
+// origin: folder_node.pion: the filter's ×, as far in from the small capsule's end (16 its words are in) as from its
+// top ((36 - 28) / 2): concentric with it
+fn folder_filter_clear_at() -> ui::Style {
+  style_kept(1635, fn() { ui::style(mr=sf::room_of(-12.0)) })
+}
+
+// origin: folder_node.pion: nothing matching what a folder is filtered by
+let folder_no_match_words : ui::TextStyle = ui::text_style(size=.Ui, color=.Muted, center=true)
 
 // origin: screen_input_deck_node.pion
 let deck_char_words : ui::TextStyle = ui::text_style(size=.Ui, color=.Fg, weight=ui::Weight::Medium, wrap=false)
@@ -9714,7 +9747,7 @@ let settings_words_local : String = "本地 本机 服务 开机自启 守护进
 let settings_words_adb : String = "手机 安卓 真机 无线调试 USB ADB Android phone wireless debug"
 
 // origin: settings_list.mbt:872:1:39:39
-let settings_words_network : String = "网络 同步 工作区 省电 耗电 流量 后台下载 DHT 中继 network sync workspace battery data download relay"
+let settings_words_network : String = "网络 同步 工作区 省电 耗电 流量 后台下载 DHT DSCP 分流 中继 network sync workspace battery data download relay routing"
 
 // origin: settings_list.mbt:875:1:37:37
 let settings_words_files : String = "缓存 存储 空间 清理 磁盘 下载 文件 cache storage disk space clean clear download"
@@ -17066,6 +17099,12 @@ let copies_upload_steps : Array[Double] = [2.0, 5.0, 8.0, 20.0, 50.0, 100.0, 0.0
 
 // origin: station_copies_node.mbt:114:1:38:38
 let copies_upload_default : Double = 8.0
+
+// What a station lets go after when its config sets none, and what may be chosen (days, 0 for never), shortest first
+// and never last (station/src/replica/backup-config.ts `DEFAULT_EVICT_ARCHIVED_AFTER_DAYS`).
+let copies_evict_steps : Array[Double] = [7.0, 15.0, 30.0, 90.0, 0.0]
+
+let copies_evict_default : Double = 15.0
 
 // origin: station_facts.mbt:15:1:41:41
 let station_words_hug : ui::TextStyle = ui::text_style(w=.Hug)

@@ -127,6 +127,7 @@ function linkOf(r) {
       "",
     ]);
   if (r.chance(0.6)) link.cause = r.pick(["lock", "network", "unreached", "updating", "other"]);
+  if (r.chance(0.3)) link.old = r.pick(["app", "station"]);
   return link;
 }
 

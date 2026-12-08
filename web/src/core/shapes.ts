@@ -1599,6 +1599,8 @@ export interface CopyBackup {
 	acceptOthers: boolean;
 	/** The most its backup uploads take of the uplink, in megabits a second (0: no limit). Absent from stations before it. */
 	uploadMbps?: number;
+	/** Days an archived chat stays on disk once its cloud archive holds it, then let go (0: kept). Absent from stations before the cloud archive. */
+	evictArchivedAfterDays?: number;
 	/** Other stations in the workspace available as backup targets. */
 	peers: CopyPeerChoice[];
 	/** Configured external R2/S3 backup targets and their sync status. */
@@ -2051,6 +2053,11 @@ export interface PrefsView {
 	listFilter?: Record<string, ListFilter>;
 	/** How a workspace's chat list is grouped on this device, by workspace (`project`; none: default `time`). */
 	listGroups?: Record<string, ListGroup>;
+	/**
+	 * The chat list's project, tag and unread filters as last chosen on this device, by workspace (JSON
+	 * `{"p"?:project,"c"?:true,"t"?:tag,"r"?:true}`: `c` the unclassified, `r` unread alone; none: the whole list).
+	 */
+	listScope?: Record<string, string>;
 	/** Collapsed project group state on this device, by workspace (JSON `{"d":bool,"x":[groupKey,...]}`: default collapsed flag + exception keys). */
 	groupCollapsed?: Record<string, string>;
 	appearance?: Appearance;
@@ -2090,6 +2097,11 @@ export interface PrefsView {
 	 * marks the DHT as risky), or none for on.
 	 */
 	dht?: string;
+	/**
+	 * DSCP value (1 to 63) this device marks its iroh packets with on supported platforms (macOS, Android, Linux),
+	 * or none for off.
+	 */
+	meshDscp?: string;
 	/** Workspace IDs hidden from navigation on this device. Set an entry to null to show it again. */
 	hiddenWorkspaces?: Record<string, boolean>;
 	/**
@@ -2615,6 +2627,8 @@ export interface RigAsk {
 	device?: string;
 	/** That device, as it was named when asked. */
 	deviceName?: string;
+	/** The target chat's station id when delegated for a child chat on another station; absent otherwise. */
+	station?: string;
 }
 
 /**

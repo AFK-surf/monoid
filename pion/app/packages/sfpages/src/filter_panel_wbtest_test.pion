@@ -189,7 +189,12 @@ test "chats_view_panel grouping, collapse hook, live scope, quick picks, steppin
   t.click(.Button, label="#ios")
   t.run_for(ui::move_most_ms)
   if !(sfbase::tag_filter_of("ws1") == Some("ios")) { panic("assert_eq failed at filter_panel_wbtest.mbt:221") }
-  // Clicking "按项目" clears project filter in one batch while preserving tag filter
+  // 按项目 stays the grouping chosen while one project's filter holds it off (never turned back to 不分组 unasked)
+  if !(sfbase::list_group_by(src, "ws1") == "project") { panic("assert_eq failed: the grouping chosen is kept under a project filter") }
+  // Choosing "按项目" again (from 不分组) clears the project filter in one batch while preserving the tag filter
+  t.click(.Radio, label=sf::t("web-main.projects.group_by_time"))
+  t.run_for(ui::move_most_ms)
+  if !(sfbase::project_filter_of("ws1") == sfbase::ProjectFilter::Named("monoid")) { panic("assertion failed: 不分组 keeps the project filter") }
   t.click(.Radio, label=sf::t("web-main.projects.group_by_project"))
   t.run_for(ui::move_most_ms)
   if !(sfbase::project_filter_of("ws1") == sfbase::ProjectFilter::All) { panic("assertion failed at filter_panel_wbtest.mbt:225: expected true") }
@@ -641,6 +646,7 @@ test "board_display popover keeps symmetric 13pt concentric margins, 10pt 2x2 ch
       items_by: root.keyed_by(fn() { [] }, sfbase::row_name),
       items: fn() { [] },
       drafts_by: fn() { collections::ordered_map_new() },
+      drafts_hidden: fn() { 0 },
       stations_by: root.keyed_by(fn() { [] }, fn(c) { c.station }),
       me: fn() { "" },
       columns: fn() { [] },
@@ -739,6 +745,7 @@ test "board_display on narrow phone sheet keeps symmetric sheet inset, aligned r
       items_by: root.keyed_by(fn() { [] }, sfbase::row_name),
       items: fn() { [] },
       drafts_by: fn() { collections::ordered_map_new() },
+      drafts_hidden: fn() { 0 },
       stations_by: root.keyed_by(fn() { [] }, fn(c) { c.station }),
       me: fn() { "" },
       columns: fn() { [] },

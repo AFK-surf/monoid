@@ -629,6 +629,7 @@ pub fn main(w : World) -> Int {
       Err(e) => return fail(w, e)
     }
   }
+  if args.length() >= 2 { if let Some(rc) = run_q_parity_flag(w, base, args[1]) { return rc } }
   if args.length() >= 2 && args[1] == "--jobs-actor" {
     match test_jobs_actor_e2e(w, base) {
       Ok(_) => { io_println(w, "PASS: jobs_actor_e2e"); return 0 }
@@ -820,5 +821,6 @@ pub fn main(w : World) -> Int {
     Err(e) => return fail(w, e)
   }
   match test_wave15_slack_e2e_all(w, base) { Ok(_) => io_println(w, "PASS: wave15_slack_e2e_all"); Err(e) => return fail(w, e) }
+  if let Err(e) = run_q_parity_all(w, base) { return fail(w, e) }
   0
 }

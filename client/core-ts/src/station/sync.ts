@@ -43,7 +43,7 @@ import { Relays } from "./machine-logins.ts";
 import { Retold } from "./retold.ts";
 import { Seen } from "./seen.ts";
 import { FirstRound, isEvents } from "./first-round.ts";
-import { dayOf, holdsWhole, sameDetailCoverage, usageHistoryRange, withPart } from "./usage-part.ts";
+import { dayOf, holdsWhole, sameDetailCoverage, sameOwnersCoverage, usageHistoryRange, withPart } from "./usage-part.ts";
 import { threadAfter, threadAfterLetters } from "./thread-after.ts";
 import { reprojectChatRow, sidecarOf, type SharedSidecar } from "../chat-row.ts";
 import type { SharedMeta } from "../db/chats.ts";
@@ -257,6 +257,7 @@ const SHOWN_BY: Record<OwedRead, readonly string[]> = {
 const HELD_AT: Record<OwedRead, string> = { screens: "screens", terminals: "terminals", machineLogins: logins.HELD };
 
 function overviewPatchTouches(data: unknown, key: string): boolean {
+  if (key === "profiles" && isObject(get(data, "profilesPatch"))) return true;
   const set = get(data, "set");
   if (isObject(set) && Object.prototype.hasOwnProperty.call(set, key)) return true;
   const del = get(data, "del");
@@ -647,9 +648,13 @@ export class StationsSync {
     return { catching, epoch: link?.catchingEpoch ?? 0 };
   }
 
-  /// Every station of every workspace an account reaches is linked, those no longer listed let go (link.ts).
+  /// Reconciles station links, linked Cloud workspace/feedback sync, Hub links, and Hub connector discovery
+  /// against the currently linked workspaces (`linksWorkspace`).
   reconcile(): void {
     this.#links.reconcile();
+    this.#core.cloudSync?.syncLinkedWorkspaces();
+    this.requests.wire.reconcileWorkspaces?.();
+    this.#core.hubConnectors?.reconcile();
   }
 
   /// still.fail cloud says the station came online: one waiting to reconnect tries now.
@@ -2585,7 +2590,7 @@ export class StationsSync {
         const part = dayOf(changed, offset);
         const put = (answer: unknown) => {
           const held = this.#core.data.shared(topic);
-          if (holdsWhole(held, from) && sameDetailCoverage(held, answer)) return withPart(held, answer, part.day, part.from);
+          if (holdsWhole(held, from) && sameDetailCoverage(held, answer) && sameOwnersCoverage(held, answer, part.day)) return withPart(held, answer, part.day, part.from);
           // What is held was let go meanwhile: read whole as it is shown next.
           if (link) {
             link.usageCurrent = false;
@@ -3476,8 +3481,11 @@ export class StationsSync {
         const set = isObject(get(data, "set")) ? (get(data, "set") as Record<string, unknown>) : null;
         const rawDel = get(data, "del");
         const del = Array.isArray(rawDel) ? rawDel.filter((k): k is string => typeof k === "string") : null;
+        const rawPP = get(data, "profilesPatch");
+        const malformedPP = rawPP !== undefined && rawPP !== null && (!isObject(rawPP) || !Array.isArray(rawPP.set));
+        const profilesPatch = isObject(rawPP) && Array.isArray(rawPP.set) ? { set: rawPP.set as unknown[] } : null;
         const prev = core.data.syncTag(address, "overview");
-        if (core.data.patchOverview(address, set, del)) {
+        if (!malformedPP && core.data.patchOverview(address, set, del, profilesPatch)) {
           // If patchOverview modified the doc it already cleared sync_tag; bump overviewDirtyGen whenever sync_tag went away.
           if (prev !== null && core.data.syncTag(address, "overview") === null) {
             const ovLink = this.#links.get(address);

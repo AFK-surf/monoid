@@ -34,6 +34,19 @@ pub fn security_node(v : view::View, core : settings::Core, here : () -> setting
   let mine = sec_keyed_at(fn() { sec_mine_devices(lock()) }, fn(d) { settings::text(Some(d), "id") })
   let others = sec_keyed_at(fn() { sec_others(lock()) }, fn(m) { settings::text(Some(m), "sub") })
   let stations = sec_keyed_at(fn() { settings::items(lock(), "stations") }, fn(s) { settings::text(Some(s), "id") })
+  // (what the person's own trusted devices are at odds about, the core's `vaults`: said here too, where one looking
+  // for 安全模式 looks, never on 密钥 alone: to people there is one safe mode)
+  let vaults = fn() { (core.topic)("vaults", ({ let pairs : Array[(String, codec::Json)] = [("workspace", settings::str(ws()))]; collections::ordered_map_from_array(pairs) })).get() }
+  // (which of their blocks show, in one word that changes only as they do: the page's list reads this alone, so the
+  // vaults coming, or changing in what is nothing to this page, never makes its blocks out again in one frame)
+  let own_keys = signals::computed(fn(_) { own_devices_keys(vaults().value).join(",") }, same=fn(a, b) { a == b }, loc="src/sfpages/security.pion@stillfail")
+  let own_into = fn(out : Array[String]) {
+    for k in own_keys.get().split(",") {
+      if k != "" {
+        out.push(k)
+      }
+    }
+  }
   sf::page_node(v, fn() { sf::t("web-pages.security.title") }, on_back=on_back, frame=frame, said?=said, width?=width, lead=fn() { sf::t("web-pages.security.lead") }, fn() {
     lock_live(core, ws())
     let out : Array[String] = []
@@ -43,22 +56,35 @@ pub fn security_node(v : view::View, core : settings::Core, here : () -> setting
       Some(_) if !settings::flag(l, "available") => out.push("unavailable")
       Some(_) if settings::flag(l, "locked") => {
         let me = settings::field(l, "me")
-        out.push("on")
+        let stand = settings::lock_stand_of(l)
+        own_into(out)
+        // (its safe mode reset and begun anew on its stations while this device kept the record of before, the core's
+        // `replacedGenesis`, its stations' word alone: said first with the step that verifies this device again, in
+        // the state's place (the record of before no longer says that safe mode is on as it shows it); what that
+        // record lists stays under it, marked as what is to be verified, never hidden on an unsigned word)
+        if stand == settings::LockStand::RootReset {
+          out.push("root-reset")
+        } else {
+          out.push("on")
+        }
         // not confirmed yet, or in the lock without signing (let in before it kept a key): asked for here too; let in
         // by its person's own lock that does not say its signer, verified once in its place (`confirmText`); a web
         // page nobody can approve here says so in its place (`needsAppText`); made its person's only trusted device
         // while the workspace binds the lock of before, whom to ask, nothing to press (`reboundText`); its person's
         // own lock begun anew elsewhere, what happened and 是我做的，继续 (`forgetText`)
-        if settings::text(me, "reboundText") != "" {
-          out.push("rebound")
-        } else if settings::text(me, "forgetText") != "" {
-          out.push("replaced")
-        } else if settings::flag(me, "waiting") || settings::flag(me, "unsigned") || settings::flag(me, "ownLock") {
-          out.push("pair")
-        } else if settings::text(me, "confirmText") != "" {
-          out.push("confirm-signer")
-        } else if settings::text(me, "needsAppText") != "" {
-          out.push("needs-app")
+        // (one stand, settings' LockStand, the waiting page's too: a card of it, never two that say different things)
+        match stand {
+          .Rebound => out.push("rebound")
+          .NeedsApp => out.push("needs-app")
+          // (its own card stands in the state's place, with what the lists under it are)
+          .RootReset => ()
+          .Replaced => out.push("replaced")
+          .Asks =>
+          if settings::flag(me, "waiting") || settings::flag(me, "unsigned") || settings::flag(me, "ownLock") {
+            out.push("pair")
+          } else if settings::text(me, "confirmText") != "" {
+            out.push("confirm-signer")
+          }
         }
         // (what the upgrade of safe mode waits for, on the owner's device that is to finish it: first after the state,
         // where one looking for 安全模式 looks first)
@@ -72,9 +98,10 @@ pub fn security_node(v : view::View, core : settings::Core, here : () -> setting
         others_keys(l, out)
         station_keys(l, out)
         // (an upgraded workspace turned off by one person alone: to another owner, who and the way out in its place)
+        // (nothing of the record of before is signed on while the root is to be verified: no turning it off)
         if settings::text(l, "rootText") != "" {
           out.push("root-only")
-        } else if settings::flag(l, "owner") && settings::flag(l, "signs") {
+        } else if settings::flag(l, "owner") && settings::flag(l, "signs") && stand != settings::LockStand::RootReset {
           out.push("turn-off")
         }
       }
@@ -84,6 +111,7 @@ pub fn security_node(v : view::View, core : settings::Core, here : () -> setting
         if settings::flag(settings::field(l, "me"), "ownStep") {
           out.push("own-step")
         }
+        own_into(out)
         out.push("off")
         pending_keys(l, out)
         out.push("signing")
@@ -108,13 +136,17 @@ pub fn security_node(v : view::View, core : settings::Core, here : () -> setting
         sf::words_node(k, fn() { sf::t("web-pages.security.unavailable") }, fn() { sec_said }, loc="src/sfpages/security.pion@stillfail") |> ignore
       }, loc="src/sfpages/security.pion@stillfail")
       "own-step" => own_step_node(b, core, here)
+      "root-reset" => root_reset_node(b, core, ws)
+      "elsewhere" => vault_elsewhere_node(b, core, here, vaults)
+      "elsewhere-undo" => vault_elsewhere_undo_node(b, core, here, vaults)
+      "tofu-confirm" => vault_tofu_confirm_node(b, core, here, vaults)
       "off" => lock_off_node(b, core, ws, lock)
       "signing" => signing_node(b)
       "on" => lock_on_node(b, lock)
       "pair" => pair_node(b, core, ws, lock)
       "confirm-signer" => confirm_signer_node(b, core, ws, lock)
-      "needs-app" => needs_app_node(b, lock)
-      "rebound" => rebound_node(b, lock)
+      "needs-app" => needs_app_node(b, core, ws, lock)
+      "rebound" => rebound_node(b, core, ws, lock)
       "replaced" => replaced_node(b, core, ws, lock)
       "upgrade" => sf::section_heading_node(b, fn() { settings::text(settings::field(lock(), "upgrade"), "titleText") }, loc="src/sfpages/security.pion@stillfail")
       k if k.starts_with(upgrade_key) =>
@@ -142,7 +174,13 @@ pub fn security_node(v : view::View, core : settings::Core, here : () -> setting
         sec_station_row_node(card, core, ws, lock, sv, at, stint)
       })
       "turn-off" => turn_off_node(b, core, ws, here)
-      "root-only" => sf::page_note_node(b, fn() { settings::text(lock(), "rootText") }, loc="src/sfpages/security.pion@stillfail")
+      "root-only" => {
+        sf::page_note_node(b, fn() { settings::text(lock(), "rootText") }, loc="src/sfpages/security.pion@stillfail")
+        // (the command its words name, to copy: nobody types it from a sentence)
+        b.show(fn() { settings::text(lock(), "rootText").contains(settings::lock_reset_command()) }, fn(c) {
+          sf::page_card_node(c, fn(k) { k.box(fn(v) { lock_steps_node(v, true); lock_reset_copy_node(v, true) }, loc="src/sfpages/security.pion@stillfail") |> ignore }, loc="src/sfpages/security.pion@stillfail")
+        }, loc="src/sfpages/security.pion@stillfail")
+      }
       _ => ()
     }
   })
@@ -305,11 +343,14 @@ fn confirm_signer_node(parent : view::View, core : settings::Core, ws : () -> St
 
 ///|
 /// A web page left out that nobody can approve here (the core's `me.needsAppText`): in the pair's place, 请先安装客户端
-/// and the core's words, with no button that asks (nobody could answer it).
-fn needs_app_node(parent : view::View, lock : () -> Option[codec::Json]) -> Unit {
+/// and the core's words, with no button that asks (nobody could answer it), then 下载客户端 and the machines the app
+/// runs on (what the words tell them to do, one press from here).
+fn needs_app_node(parent : view::View, core : settings::Core, ws : () -> String, lock : () -> Option[codec::Json]) -> Unit {
   sf::page_card_node(parent, fn(k) {
     sf::words_node(k, fn() { sf::t("web-pages.security.needsAppTitle") }, fn() { sec_state_lines }, loc="src/sfpages/security.pion@stillfail") |> ignore
     sf::words_node(k, fn() { settings::text(settings::field(lock(), "me"), "needsAppText") }, fn() { sec_said }, loc="src/sfpages/security.pion@stillfail") |> ignore
+    // (where the app is got, and which machines it runs on: the waiting page's step, pair_steps_node's NeedsApp)
+    pair_steps_node(k, core, ws, in_card=true)
   }, loc="src/sfpages/security.pion@stillfail")
 }
 
@@ -317,11 +358,58 @@ fn needs_app_node(parent : view::View, lock : () -> Option[codec::Json]) -> Unit
 /// Made its person's only trusted device (`lock.restartOwn`) while the workspace binds the lock of before (the core's
 /// `me.reboundText`): in the pair's place, 等待批准 and whom to ask to take them out and add them again, with no button
 /// (no approval lets it in till then).
-fn rebound_node(parent : view::View, lock : () -> Option[codec::Json]) -> Unit {
+fn rebound_node(parent : view::View, core : settings::Core, ws : () -> String, lock : () -> Option[codec::Json]) -> Unit {
   sf::page_card_node(parent, fn(k) {
     sf::words_node(k, fn() { sf::t("web-pages.security.waitingTitle") }, fn() { sec_state_lines }, loc="src/sfpages/security.pion@stillfail") |> ignore
     sf::words_node(k, fn() { settings::text(settings::field(lock(), "me"), "reboundText") }, fn() { sec_said }, loc="src/sfpages/security.pion@stillfail") |> ignore
+    // (the waiting page's steps of it: an owner with nobody to ask, the command their words name, to copy; and, its
+    // workspace's root replaced since, 重新验证此设备 under what was said, then the code's steps)
+    pair_steps_node(k, core, ws, in_card=true)
   }, loc="src/sfpages/security.pion@stillfail")
+}
+
+///|
+/// The workspace's safe mode reset and begun anew on its stations while this device kept the record of before (the
+/// core's `replacedGenesis`): in the state's place, what happened and what it means for this device, then the steps
+/// that verify it again (the waiting page's pair_steps_node: 重新验证此设备, `lock.adoptNewRoot`, the code a trusted
+/// device of the workspace shows typed in), last on the card, in its foot corner.
+fn root_reset_node(parent : view::View, core : settings::Core, ws : () -> String) -> Unit {
+  sf::page_card_node(parent, fn(k) {
+    sf::status_banner_line_node(k, fn() { false }, fn() { sf::t("web-pages.security.rootResetTitle") }, loc="src/sfpages/security.pion@stillfail")
+    sf::words_node(k, fn() { sf::t("web-pages.security.rootResetNote") }, fn() { sec_said }, loc="src/sfpages/security.pion@stillfail") |> ignore
+    // (what is listed under this card is the record of before, kept and not hidden: said here to be verified yet)
+    sf::words_node(k, fn() { sf::t("web-pages.security.rootResetStale") }, fn() { sec_said }, loc="src/sfpages/security.pion@stillfail") |> ignore
+    pair_steps_node(k, core, ws, in_card=true)
+  }, loc="src/sfpages/security.pion@stillfail")
+}
+
+///|
+/// What the person's own trusted devices are at odds about, as the keys of the page's blocks, from the core's `vaults`
+/// (`v`), as 密钥 has them (vault_told_keys, vault_first_keys): devices their stations keep beside this device's
+/// ("elsewhere": 发送批准请求 / 这不是我的), the last 这不是我的 to undo ("elsewhere-undo": where this device signs, and
+/// where it is not let in yet with safe mode off, as 密钥 offers it there), and a first set-up on another device that
+/// named this one, to be confirmed here ("tofu-confirm": safe mode off, this device not let in yet). None while there
+/// is none, and none while `vaults` is not read.
+fn own_devices_keys(v : Option[codec::Json]) -> Array[String] {
+  let out : Array[String] = []
+  guard v is Some(_) else { return out }
+  if !settings::flag(v, "canSign") {
+    if !settings::flag(v, "locked") && settings::text(v, "confirmText") == "" && settings::text(v, "stateText") == "" {
+      if settings::field(v, "tofuCandidate") is Some(_) {
+        out.push("tofu-confirm")
+      } else if settings::text(v, "elsewhereUndoText") != "" {
+        out.push("elsewhere-undo")
+      }
+    }
+    return out
+  }
+  if settings::text(v, "elsewhereText") != "" {
+    out.push("elsewhere")
+  }
+  if settings::text(v, "elsewhereUndoText") != "" {
+    out.push("elsewhere-undo")
+  }
+  out
 }
 
 ///|

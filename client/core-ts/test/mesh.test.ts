@@ -642,16 +642,18 @@ sim("the_main_endpoint_looks_in_the_dht_as_its_user_says_and_is_bound_anew_as_th
   const binds: BindOptions[] = [];
   const relay = s.relay("https://a.relay.test/");
   let dht = false;
-  const mesh = await s.run(Mesh.make({ ...env(s), iroh: noting(s, binds), dht: () => dht }, [relay]));
-  assert.deepEqual(binds.map((o) => [o.lookup, o.dht]), [[true, false]]);
+  let dscp: number | null = 43;
+  const mesh = await s.run(Mesh.make({ ...env(s), iroh: noting(s, binds), dht: () => dht, dscp: () => dscp }, [relay]));
+  assert.deepEqual(binds.map((o) => [o.lookup, o.dht, o.dscp]), [[true, false, 43]]);
   dht = true;
+  dscp = null;
   mesh.relook();
   await s.until(() => binds.length === 2);
-  assert.deepEqual(binds.map((o) => [o.lookup, o.dht]), [[true, false], [true, undefined]]);
+  assert.deepEqual(binds.map((o) => [o.lookup, o.dht, o.dscp]), [[true, false, 43], [true, undefined, null]]);
   await s.run(mesh.close());
   const plain: BindOptions[] = [];
   const other = await s.run(Mesh.make({ ...env(s), iroh: noting(s, plain) }, [relay]));
-  assert.deepEqual(plain.map((o) => [o.lookup, o.dht, o.backupKeepAliveMs, o.backupIdleMs]), [[true, undefined, 5000, 15000]]);
+  assert.deepEqual(plain.map((o) => [o.lookup, o.dht, o.dscp, o.backupKeepAliveMs, o.backupIdleMs]), [[true, undefined, undefined, 5000, 15000]]);
   await s.run(other.close());
 
   // Disabling via MeshEnv.backupTiming=null or STILLFAIL_NO_BACKUP_SLOW_TIMING=1 omits backupKeepAliveMs & backupIdleMs.

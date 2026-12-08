@@ -2,7 +2,7 @@
 // a sheet on the phone, mobile/AgentSheet.tsx and the Android app's AgentSheet.kt): how much it has done, what that cost
 // and used (its tokens, the cache's hit rate, how full its context is), the latest of what it did and what it does now,
 // its jobs at work, and what is wrong.
-import { args, doing, type Known, tasksOf, toolName } from "../activity.ts";
+import { callArgs, doing, type Known, tasksOf } from "../activity.ts";
 import { agyCacheOver, coldAfresh, coldWorth, stationAfresh, thresholdFor } from "../cache-policy.ts";
 import * as format from "../format.ts";
 import { usageOf } from "../history.ts";
@@ -83,9 +83,9 @@ export function recentOf(live: unknown, stations?: ReadonlyMap<string, string>):
     let line = "";
     if (kind === "tool_call") {
       const tool = typeof get(e, "tool") === "string" ? (get(e, "tool") as string) : "";
-      const name = toolName(tool);
+      const [name, a] = callArgs(tool, text);
       if (name === "chat_state") continue;
-      const posted = name === "chat_post" ? args(text)?.text : null;
+      const posted = name === "chat_post" ? a?.text : null;
       line = typeof posted === "string" ? firstLine(posted) : doing(tool, text, known);
     } else if (kind === "assistant" || kind === "thinking") line = firstLine(text);
     if (line) out.unshift({ key: String(base + i), text: line });
