@@ -1920,3 +1920,227 @@ test("scoped authBoundary(ws) and global authBoundary() evict only affected acco
   assert.equal(resB2._tag, "Success", "removing acc-a + global authBoundary() must NOT cancel acc-b initial connect");
   assert.equal(wire.hubStatus("ws-b")?.online, true);
 });
+
+test("re-signed JWT with identical effective claims preserves online socket, while permission change or expiry re-handshakes", async (t) => {
+  const hub = new MockHub();
+  const runner = new Runner();
+  let nowMs = 1_700_000_000_000;
+  let fetches = 0;
+  let accountWorkspaces = ["ws-a"];
+  let adminWorkspaces = ["ws-a"];
+  const host = {
+    nowMs: () => nowMs,
+    monotonicMs: () => 0,
+    websocketDuplex: () => Effect.gen(function* () {
+      const inbox = yield* Queue.unbounded<WsFrame | null>();
+      const socket = yield* Effect.acquireRelease(
+        Effect.sync(() => hub.dial(URL, {
+          open() {},
+          message: (frame) => { Queue.offerUnsafe(inbox, frame); },
+          close: () => { Queue.offerUnsafe(inbox, null); },
+        })),
+        (s) => Effect.sync(() => s.close()),
+      );
+      return {
+        take: Queue.take(inbox),
+        send: (frame: WsFrame) => Effect.sync(() => socket.send(frame)),
+      };
+    }),
+    storageGet: () => Effect.succeed(null),
+    storageSet: () => Effect.void,
+    randomBytes: (out: Uint8Array) => out.fill(24),
+  } as unknown as Host;
+
+  const makeJwt = (n: number, ws: readonly string[], admin: readonly string[]) => {
+    const b64 = (v: unknown) => Buffer.from(JSON.stringify(v)).toString("base64url");
+    return `${b64({ alg: "ML-DSA-87", typ: "monoid-hub+jwt" })}.${b64({
+      role: "client", sub: "cli-acc-1", account: "acc-1", workspaces: ws, admin_workspaces: admin,
+    })}.sig-${n}`;
+  };
+
+  const viaIroh: StationWire = { request: () => Effect.succeed({ status: 204, headers: [], body: { take: Effect.succeed(null) }, via: "iroh" }) };
+  const wire = new HubStationWire(viaIroh, {
+    host,
+    runner,
+    pqKey: makeClientHubPqKey(new Uint8Array(32).fill(24)),
+    hubFor: (ws) => accountWorkspaces.includes(ws) ? { url: URL, account: "acc-1", session: "s1" } : null,
+    workspacesForUrl: () => [...accountWorkspaces],
+    fetchHubToken: () => {
+      const n = ++fetches;
+      const ws = ["ws-a"];
+      return Effect.succeed({
+        token: makeJwt(n, ws, adminWorkspaces),
+        expiresAt: Math.floor(nowMs / 1000) + 12 * 3600,
+        workspaces: ws,
+        hubUrl: URL,
+      });
+    },
+  });
+  t.after(() => {
+    wire.closeAll();
+    runner.shutdown();
+  });
+
+  await Effect.runPromise(wire.probeConnectors("ws-a", () => true));
+  assert.equal(hub.frames("in", "hello"), 1);
+
+  // Repeated B discovery refreshes returning freshly signed identical-claim JWTs for A must NOT kill A's socket.
+  accountWorkspaces = ["ws-a", "ws-b"];
+  wire.reconcileWorkspaces();
+  for (let i = 0; i < 2; i++) {
+    assert.equal((await Effect.runPromise(Effect.result(wire.probeConnectors("ws-b", () => true))))._tag, "Failure");
+    await Effect.runPromise(wire.probeConnectors("ws-a", () => true));
+    assert.equal(hub.frames("in", "hello"), 1, `re-signed JWT #${i + 1} with identical claims must preserve live socket`);
+  }
+
+  // Genuine admin_workspaces change on ws-a MUST force a re-handshake immediately.
+  adminWorkspaces = [];
+  assert.equal((await Effect.runPromise(Effect.result(wire.probeConnectors("ws-b", () => true))))._tag, "Failure");
+  await Effect.runPromise(wire.probeConnectors("ws-a", () => true));
+  assert.equal(hub.frames("in", "hello"), 2, "changed admin_workspaces on ws-a must re-handshake");
+
+  // Near-expiry of the handshaked token MUST also trigger a re-handshake on refresh.
+  nowMs += (12 * 3600 - 200) * 1000;
+  await Effect.runPromise(wire.probeConnectors("ws-a", () => true));
+  assert.equal(hub.frames("in", "hello"), 3, "expiring handshaked token must re-handshake with fresh grant");
+});
+
+test("locked sibling workspace is excluded from Hub hello and client.stations on connect, reconcile, and redial", async (t) => {
+  const hub = new MockHub();
+  const runner = new Runner();
+  let locked = new Set<string>(["ws-locked"]);
+  const seenHellos: string[][] = [];
+  const seenStationSubs: string[] = [];
+  const host = {
+    nowMs: Date.now,
+    monotonicMs: () => 0,
+    websocketDuplex: () => Effect.gen(function* () {
+      const inbox = yield* Queue.unbounded<WsFrame | null>();
+      const socket = yield* Effect.acquireRelease(
+        Effect.sync(() => hub.dial(URL, {
+          open() {},
+          message: (frame) => { Queue.offerUnsafe(inbox, frame); },
+          close: () => { Queue.offerUnsafe(inbox, null); },
+        })),
+        (s) => Effect.sync(() => s.close()),
+      );
+      return {
+        take: Queue.take(inbox),
+        send: (frame: WsFrame) => Effect.sync(() => {
+          if (typeof frame === "string") {
+            const parsed = JSON.parse(frame);
+            if (parsed.type === "hello" && Array.isArray(parsed.workspaces)) seenHellos.push([...parsed.workspaces]);
+            if (parsed.type === "client.stations" && typeof parsed.workspace === "string") seenStationSubs.push(parsed.workspace);
+          }
+          socket.send(frame);
+        }),
+      };
+    }),
+    storageGet: () => Effect.succeed(null),
+    storageSet: () => Effect.void,
+    randomBytes: (out: Uint8Array) => out.fill(25),
+  } as unknown as Host;
+
+  const viaIroh: StationWire = { request: () => Effect.succeed({ status: 204, headers: [], body: { take: Effect.succeed(null) }, via: "iroh" }) };
+  const wire = new HubStationWire(viaIroh, {
+    host,
+    runner,
+    pqKey: makeClientHubPqKey(new Uint8Array(32).fill(25)),
+    hubFor: (ws) => (ws === "ws-open" || ws === "ws-locked") ? { url: URL, account: "acc-1", session: "s1" } : null,
+    workspacesForUrl: () => ["ws-open", "ws-locked"],
+    lockActive: (ws) => locked.has(ws),
+    fetchHubToken: () => Effect.succeed({
+      token: fakeHubJwt("acc-1", ["ws-open", "ws-locked"]),
+      expiresAt: Math.floor(Date.now() / 1000) + 3600,
+      workspaces: ["ws-open", "ws-locked"],
+      hubUrl: URL,
+    }),
+  });
+  t.after(() => {
+    wire.closeAll();
+    runner.shutdown();
+  });
+
+  await Effect.runPromise(wire.probeConnectors("ws-open", () => true));
+  assert.deepEqual(seenHellos, [["ws-open"]], "initial hello must exclude locked sibling workspace");
+  assert.deepEqual(seenStationSubs, ["ws-open"], "client.stations must never subscribe locked sibling workspace");
+  assert.equal(wire.hubStatus("ws-locked"), null);
+
+  // Reconciling while ws-locked remains locked must keep only ws-open, and locking ws-open retires the link.
+  wire.reconcileWorkspaces();
+  assert.equal(wire.hubStatus("ws-open")?.online, true);
+  assert.equal(seenHellos.length, 1);
+  locked = new Set(["ws-open", "ws-locked"]);
+  wire.reconcileWorkspaces();
+  assert.equal(wire.hubStatus("ws-open"), null);
+});
+
+test("shared membership: role boundary on ws-a invalidates acc-b cached grant without disconnecting acc-b live ws-b link", async (t) => {
+  const hub = new MockHub();
+  const runner = new Runner();
+  let aFetches = 0;
+  let bFetches = 0;
+  const host = {
+    nowMs: Date.now,
+    monotonicMs: () => 0,
+    websocketDuplex: () => Effect.gen(function* () {
+      const inbox = yield* Queue.unbounded<WsFrame | null>();
+      const socket = yield* Effect.acquireRelease(
+        Effect.sync(() => hub.dial(URL, {
+          open() {},
+          message: (frame) => { Queue.offerUnsafe(inbox, frame); },
+          close: () => { Queue.offerUnsafe(inbox, null); },
+        })),
+        (s) => Effect.sync(() => s.close()),
+      );
+      return {
+        take: Queue.take(inbox),
+        send: (frame: WsFrame) => Effect.sync(() => socket.send(frame)),
+      };
+    }),
+    storageGet: () => Effect.succeed(null),
+    storageSet: () => Effect.void,
+    randomBytes: (out: Uint8Array) => out.fill(26),
+  } as unknown as Host;
+
+  const viaIroh: StationWire = { request: () => Effect.succeed({ status: 204, headers: [], body: { take: Effect.succeed(null) }, via: "iroh" }) };
+  const wire = new HubStationWire(viaIroh, {
+    host,
+    runner,
+    pqKey: makeClientHubPqKey(new Uint8Array(32).fill(26)),
+    hubFor: (ws) => {
+      if (ws === "ws-a") return { url: URL, account: "acc-a", session: "s-a1" };
+      if (ws === "ws-b") return { url: URL, account: "acc-b", session: "s-b1" };
+      return null;
+    },
+    workspacesForUrl: (_url, account) => account === "acc-a" ? ["ws-a"] : account === "acc-b" ? ["ws-b"] : [],
+    fetchHubToken: (_ws, _pk, account) => {
+      if (account === "acc-a") {
+        aFetches++;
+        return Effect.succeed({ token: `${fakeHubJwt("acc-a", ["ws-a"])}-${aFetches}`, expiresAt: Math.floor(Date.now() / 1000) + 3600, workspaces: ["ws-a"], hubUrl: URL });
+      }
+      bFetches++;
+      return Effect.succeed({ token: `${fakeHubJwt("acc-b", ["ws-a", "ws-b"])}-${bFetches}`, expiresAt: Math.floor(Date.now() / 1000) + 3600, workspaces: ["ws-a", "ws-b"], hubUrl: URL });
+    },
+  });
+  t.after(() => {
+    wire.closeAll();
+    runner.shutdown();
+  });
+
+  await Effect.runPromise(wire.probeConnectors("ws-a", () => true));
+  await Effect.runPromise(wire.probeConnectors("ws-b", () => true));
+  assert.equal(wire.hubStatus("ws-a")?.online, true);
+  assert.equal(wire.hubStatus("ws-b")?.online, true);
+  const hellosBefore = hub.frames("in", "hello");
+
+  // Role change on ws-a evicts acc-a's link and invalidates acc-b's stale grant, while keeping acc-b's ws-b socket online.
+  wire.authBoundary("ws-a");
+  assert.equal(wire.hubStatus("ws-a")?.online, false, "acc-a link negotiating ws-a must retire");
+  assert.equal(wire.hubStatus("ws-b")?.online, true, "acc-b independent ws-b link must stay online");
+
+  // Subsequent ws-b probe refreshes acc-b's cached grant cleanly without re-handshaking the healthy ws-b socket.
+  await Effect.runPromise(wire.probeConnectors("ws-b", () => true));
+  assert.equal(bFetches, 2, "acc-b cached grant containing ws-a was invalidated and refreshed");
+  assert.equal(hub.frames("in", "hello"), hellosBefore, "acc-b live ws-b socket did not re-handshake on unchanged ws-b claims");
+});

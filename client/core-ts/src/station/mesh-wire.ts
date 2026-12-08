@@ -785,6 +785,11 @@ export function meshWire(inner: Inner): StationWire {
     lockRefused: (workspace, station, theirs, told) => hooks.lockRefused?.(inner, workspace, station, theirs, told) ?? null,
     lockWaiting: (workspace, station) => hooks.lockWaiting?.(inner, workspace, station) ?? null,
   });
+  const lockActive = (workspace: string): boolean => {
+    const h = inner.data.record("lock", workspace) as { entries?: { kind?: string }[] } | undefined;
+    const workspaceView = inner.data.shared({ topic: "workspace", workspace }) as { locked?: boolean } | undefined;
+    return workspaceView?.locked === true || (Array.isArray(h?.entries) && h.entries.length > 0 && h.entries[h.entries.length - 1]?.kind !== "disable");
+  };
   const hub = new HubStationWire(wire, {
     mesh: get,
     meshNow: () => up,
@@ -793,7 +798,7 @@ export function meshWire(inner: Inner): StationWire {
     connectorsChanged: (workspace, available) => inner.hubConnectors?.changed(workspace, available),
     hubChanged: () => inner.hubShown?.changed(),
     hubFor: (workspace) => inner.cloudSync.workspaceHub(workspace),
-    workspacesForUrl: (url, account) => inner.cloudSync.workspacesForHubUrl(url, account).filter((ws) => inner.stations.linksWorkspace(ws)),
+    workspacesForUrl: (url, account) => inner.cloudSync.workspacesForHubUrl(url, account).filter((ws) => inner.stations.linksWorkspace(ws) && !lockActive(ws)),
     fetchHubToken: (workspace, pkSha256, account, session) =>
       Effect.gen(function* () {
         const sub = account ?? (yield* inner.cloudSync.owner(workspace));
@@ -824,11 +829,7 @@ export function meshWire(inner: Inner): StationWire {
         inner.cloudSync.credential(workspace, device, fresh, up?.deviceId() ?? "iroh", null),
         (c) => c.credential,
       ),
-    lockActive: (workspace) => {
-      const h = inner.data.record("lock", workspace) as { entries?: { kind?: string }[] } | undefined;
-      const workspaceView = inner.data.shared({ topic: "workspace", workspace }) as { locked?: boolean } | undefined;
-      return workspaceView?.locked === true || (Array.isArray(h?.entries) && h.entries.length > 0 && h.entries[h.entries.length - 1]?.kind !== "disable");
-    },
+    lockActive,
   });
   inner.data.onChange((topic) => {
     if (topic.topic === "workspace" || topic.topic === "lock" || topic.topic === "*") hub.syncOnDemand();
