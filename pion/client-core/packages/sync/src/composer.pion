@@ -88,6 +88,7 @@ let COMPOSER_MAX_STATES : Int = 64
 pub struct ComposerManager {
   mut db : sql::Sql
   states : Map[String, ComposerState]
+  unseen_read_err : Map[String, Bool]
   draft_saves : Map[String, ComposerState]
   mut draft_save_scheduled : Bool
   mut draft_save_generation : Int
@@ -107,6 +108,7 @@ pub fn ComposerManager::new(db : sql::Sql) -> ComposerManager {
   ComposerManager::{
     db: db,
     states: Map::new(),
+    unseen_read_err: Map::new(),
     draft_saves: Map::new(),
     draft_save_scheduled: false,
     draft_save_generation: 0,
@@ -564,8 +566,7 @@ fn ComposerManager::changed(
 }
 
 /// Project `ComposerView` for the `composer` topic (`shapes/composer.ts`).
-pub fn ComposerManager::value(self : ComposerManager, key : String) -> base_codec::Json {
-  let s = self.state_for(key)
+fn ComposerManager::project_value(self : ComposerManager, s : ComposerState) -> base_codec::Json {
   let mut uploading = false
   let mut has_failed = false
   let shown_files : Array[base_codec::Json] = []
@@ -621,10 +622,57 @@ pub fn ComposerManager::value(self : ComposerManager, key : String) -> base_code
   base_codec::json_obj(out)
 }
 
-/// `draft.get` (`composer.ts readDraft`)
-pub fn ComposerManager::read_draft(self : ComposerManager, station : String, chat : String) -> base_codec::Json {
+/// Project `ComposerView` for the `composer` topic (`shapes/composer.ts`), returning `None` when no warm or
+/// readable draft state exists (SQLite SELECT failure on a cold key) so topic subscriptions wait instead of emitting
+/// a fabricated blank view.
+pub fn ComposerManager::try_value(self : ComposerManager, key : String) -> Option[base_codec::Json] {
+  let keys = self.alias_keys(key)
+  let canon = keys[0]
+  match self.try_state_for(key, allow_uncommitted=true) {
+    Some(s) => {
+      if self.unseen_read_err.contains(canon) {
+        let _ = self.unseen_read_err.remove(canon)
+        if !self.telling {
+          self.telling = true
+          (self.on_tell)(keys)
+          self.telling = false
+        }
+      }
+      Some(self.project_value(s))
+    }
+    None => {
+      self.unseen_read_err.set(canon, true)
+      None
+    }
+  }
+}
+
+/// Project `ComposerView` for the `composer` topic (`shapes/composer.ts`).
+pub fn ComposerManager::value(self : ComposerManager, key : String) -> base_codec::Json {
+  self.project_value(self.state_for(key))
+}
+
+/// `draft.get` (`composer.ts readDraft`): returns `None` when SQLite failed to read the draft so explicit callers
+/// surface `sql_error` instead of mistaking an unreadable draft for an empty one.
+pub fn ComposerManager::try_read_draft(self : ComposerManager, station : String, chat : String, allow_uncommitted : Bool = false) -> Option[base_codec::Json] {
   let key = draft_key_for(station, chat)
-  let s = self.state_for(key)
+  let keys = self.alias_keys(key)
+  let canon = keys[0]
+  let s = match self.try_state_for(key, allow_uncommitted=allow_uncommitted) {
+    Some(s) => s
+    None => {
+      self.unseen_read_err.set(canon, true)
+      return None
+    }
+  }
+  if self.unseen_read_err.contains(canon) {
+    let _ = self.unseen_read_err.remove(canon)
+    if !self.telling {
+      self.telling = true
+      (self.on_tell)(keys)
+      self.telling = false
+    }
+  }
   let _ = self.ensure_id(s)
   let d = self.draft_json(s)
   let mut has_waiting = false
@@ -635,17 +683,30 @@ pub fn ComposerManager::read_draft(self : ComposerManager, station : String, cha
     }
   }
   if trim_ws_cm(s.text).length() == 0 && s.quotes.length() == 0 && s.files.length() == 0 && !has_waiting && s.recall.length() == 0 {
-    return base_codec::json_obj([
+    return Some(base_codec::json_obj([
       ("text", base_codec::json_str("")),
       ("quotes", base_codec::json_arr([])),
       ("files", base_codec::json_arr([])),
       ("id", base_codec::json_str(s.id)),
-    ])
+    ]))
   }
   if trim_ws_cm(s.text).length() == 0 && s.quotes.length() == 0 && up_once_files(s.files).length() == 0 && !has_waiting {
-    return ol_with(d, "text", base_codec::json_str(""))
+    return Some(ol_with(d, "text", base_codec::json_str("")))
   }
-  d
+  Some(d)
+}
+
+/// Read-only `draft` topic projection (`composer.ts readDraft`).
+pub fn ComposerManager::read_draft(self : ComposerManager, station : String, chat : String) -> base_codec::Json {
+  match self.try_read_draft(station, chat, allow_uncommitted=true) {
+    Some(d) => d
+    None => base_codec::json_obj([
+      ("text", base_codec::json_str("")),
+      ("quotes", base_codec::json_arr([])),
+      ("files", base_codec::json_arr([])),
+      ("id", base_codec::json_str("")),
+    ])
+  }
 }
 
 /// `draft.put` (`composer.ts putDraft`)
@@ -655,9 +716,12 @@ pub fn ComposerManager::put_draft(
   chat : String,
   value : base_codec::Json,
   defer : Option[effect::Runtime] = None,
-) -> base_codec::Json {
+) -> Option[base_codec::Json] {
   let key = self.alias_keys(draft_key_for(station, chat))[0]
-  let was = self.state_for(key)
+  let was = match self.try_state_for(key) {
+    Some(w) => w
+    None => return None
+  }
   let s = self.state_from_draft(value)
   let blank = trim_ws_cm(s.text).length() == 0 && s.quotes.length() == 0 && s.files.length() == 0
   if blank {
@@ -678,42 +742,68 @@ pub fn ComposerManager::put_draft(
   self.states.set(key, s)
   self.touch_state_lru(key)
   let _ = self.changed(key, s, count=true, defer=defer)
-  base_codec::json_obj([("id", base_codec::json_str(s.id))])
+  Some(base_codec::json_obj([("id", base_codec::json_str(s.id))]))
 }
 
 /// `composer.text`
-pub fn ComposerManager::text(self : ComposerManager, key : String, text : String) -> Int {
-  let s = self.state_for(key)
+pub fn ComposerManager::text(self : ComposerManager, key : String, text : String) -> Option[Int] {
+  let keys = self.alias_keys(key)
+  let canon = keys[0]
+  let s = match self.try_state_for(key) {
+    Some(s) => s
+    None => return None
+  }
+  if self.unseen_read_err.contains(canon) {
+    let _ = self.unseen_read_err.remove(canon)
+    if s.text != "" && s.text != text {
+      s.rev += 1
+      if !self.telling {
+        self.telling = true
+        (self.on_tell)(keys)
+        self.telling = false
+      }
+      return None
+    }
+  }
   if s.text == text {
-    return s.version
+    return Some(s.version)
   }
   s.text = text
-  self.changed(key, s, count=false)
+  Some(self.changed(key, s, count=false))
 }
 
 /// `composer.append`
-pub fn ComposerManager::append(self : ComposerManager, key : String, words : String) -> Int {
-  let s = self.state_for(key)
+pub fn ComposerManager::append(self : ComposerManager, key : String, words : String) -> Option[Int] {
+  let s = match self.try_state_for(key) {
+    Some(s) => s
+    None => return None
+  }
   s.text = if trim_ws_cm(s.text).length() > 0 { trim_end_ws_cm(s.text) + "\n" + words } else { words }
   s.rev += 1
-  self.changed(key, s, count=true)
+  Some(self.changed(key, s, count=true))
 }
 
 /// `offer`: words put after what is written, as `append`, unless it has them already (shared into the chat once more).
-pub fn ComposerManager::offer(self : ComposerManager, key : String, words : String) -> Int {
-  let s = self.state_for(key)
+pub fn ComposerManager::offer(self : ComposerManager, key : String, words : String) -> Option[Int] {
+  let s = match self.try_state_for(key) {
+    Some(s) => s
+    None => return None
+  }
   if s.text.contains(trim_ws_cm(words)) {
-    return s.version
+    return Some(s.version)
   }
   self.append(key, words)
 }
 
 /// `link`: a link as an attachment of what is written (`linkFile`: its title or its address its name), once.
-pub fn ComposerManager::link(self : ComposerManager, key : String, url : String, title : Option[String], site : Option[String]) -> Int {
-  let s = self.state_for(key)
+pub fn ComposerManager::link(self : ComposerManager, key : String, url : String, title : Option[String], site : Option[String]) -> Option[Int] {
+  let s = match self.try_state_for(key) {
+    Some(s) => s
+    None => return None
+  }
   for f in s.files {
     match f.link {
-      Some(l) => if l.url == url { return s.version }
+      Some(l) => if l.url == url { return Some(s.version) }
       None => ()
     }
   }
@@ -737,7 +827,7 @@ pub fn ComposerManager::link(self : ComposerManager, key : String, url : String,
     link: Some(ComposerLink::{ url: url, title: title, site: site }),
     quote: None,
   })
-  self.changed(key, s)
+  Some(self.changed(key, s))
 }
 
 /// `composer.quote`
@@ -749,8 +839,11 @@ pub fn ComposerManager::quote(
   focus : Bool,
   attachment : Option[base_codec::Json] = None,
   file_id : Option[String] = None,
-) -> Int {
-  let s = self.state_for(key)
+) -> Option[Int] {
+  let s = match self.try_state_for(key) {
+    Some(s) => s
+    None => return None
+  }
   let q = ComposerManager::parse_quote_json(quote_json, qid)
   s.quotes.push(q)
   match attachment {
@@ -778,12 +871,15 @@ pub fn ComposerManager::quote(
   if focus {
     s.focus = Some(q.id)
   }
-  self.changed(key, s, count=true)
+  Some(self.changed(key, s, count=true))
 }
 
 /// `composer.comment`
-pub fn ComposerManager::comment(self : ComposerManager, key : String, qid : String, words : String) -> Int {
-  let s = self.state_for(key)
+pub fn ComposerManager::comment(self : ComposerManager, key : String, qid : String, words : String) -> Option[Int] {
+  let s = match self.try_state_for(key) {
+    Some(s) => s
+    None => return None
+  }
   for i in 0..<s.quotes.length() {
     let q = s.quotes[i]
     if q.id == qid {
@@ -798,12 +894,15 @@ pub fn ComposerManager::comment(self : ComposerManager, key : String, qid : Stri
       }
     }
   }
-  self.changed(key, s, count=true)
+  Some(self.changed(key, s, count=true))
 }
 
 /// `composer.unquote`
-pub fn ComposerManager::unquote(self : ComposerManager, key : String, qid : String) -> Int {
-  let s = self.state_for(key)
+pub fn ComposerManager::unquote(self : ComposerManager, key : String, qid : String) -> Option[Int] {
+  let s = match self.try_state_for(key) {
+    Some(s) => s
+    None => return None
+  }
   let next_q : Array[ComposerQuote] = []
   for i in 0..<s.quotes.length() {
     if s.quotes[i].id != qid {
@@ -823,42 +922,51 @@ pub fn ComposerManager::unquote(self : ComposerManager, key : String, qid : Stri
     Some(f) => if f == qid { s.focus = None }
     None => ()
   }
-  self.changed(key, s, count=true)
+  Some(self.changed(key, s, count=true))
 }
 
 /// `composer.focused`
-pub fn ComposerManager::focused(self : ComposerManager, key : String) -> Int {
-  let s = self.state_for(key)
+pub fn ComposerManager::focused(self : ComposerManager, key : String) -> Option[Int] {
+  let s = match self.try_state_for(key) {
+    Some(s) => s
+    None => return None
+  }
   if s.focus.is_none() {
-    return s.version
+    return Some(s.version)
   }
   s.focus = None
-  self.changed(key, s, count=true, edited=false)
+  Some(self.changed(key, s, count=true, edited=false))
 }
 
 /// `composer.error`
-pub fn ComposerManager::error(self : ComposerManager, key : String, err : Option[String]) -> Int {
-  let s = self.state_for(key)
+pub fn ComposerManager::error(self : ComposerManager, key : String, err : Option[String]) -> Option[Int] {
+  let s = match self.try_state_for(key) {
+    Some(s) => s
+    None => return None
+  }
   let same_err = match (s.error, err) {
     (None, None) => true
     (Some(a), Some(b)) => a == b
     _ => false
   }
   if same_err {
-    return s.version
+    return Some(s.version)
   }
   s.error = err
-  self.changed(key, s, count=true, edited=false)
+  Some(self.changed(key, s, count=true, edited=false))
 }
 
 /// `composer.starting`
-pub fn ComposerManager::starting(self : ComposerManager, key : String, starting : Bool) -> Int {
-  let s = self.state_for(key)
+pub fn ComposerManager::starting(self : ComposerManager, key : String, starting : Bool) -> Option[Int] {
+  let s = match self.try_state_for(key) {
+    Some(s) => s
+    None => return None
+  }
   if s.starting == starting {
-    return s.version
+    return Some(s.version)
   }
   s.starting = starting
-  self.changed(key, s, count=true, edited=false)
+  Some(self.changed(key, s, count=true, edited=false))
 }
 
 /// `composer.add` (`ref` path references, `link` attachments, already-uploaded `done` attachments, and files whose
@@ -877,7 +985,7 @@ pub fn ComposerManager::add(
   lang : String = "zh",
   picked : Map[String, UploadSource] = Map::new(),
   held : Array[(String, UploadSource, String)] = [],
-) -> Result[Int, String] {
+) -> Result[Int, protocol::CoreError] {
   let handed : Array[(String, UploadSource, String)] = []
   let kept_by_path : Array[(String, UploadSource, String)] = []
   let staged : Array[(ComposerFile, Option[String])] = []
@@ -999,9 +1107,9 @@ pub fn ComposerManager::add(
           let (start, len) = match bytes {
             Some(b) => match views::host_bytes_of(fj, b.length()) {
               Some(at) => at
-              None => return Err("a file's bytes are not given beside the call")
+              None => return Err(protocol::CoreError::{ code: "unsupported", message: "a file's bytes are not given beside the call" })
             }
-            None => return Err("a file's bytes are not given beside the call")
+            None => return Err(protocol::CoreError::{ code: "unsupported", message: "a file's bytes are not given beside the call" })
           }
           match bytes {
             Some(b) => {
@@ -1059,7 +1167,10 @@ pub fn ComposerManager::add(
       quote: None,
     }, raw_quote))
   }
-  let s = self.state_for(key)
+  let s = match self.try_state_for(key) {
+    Some(s) => s
+    None => return Err(protocol::CoreError::{ code: "sql_error", message: "draft read failed" })
+  }
   if temp_seq > self.seq {
     self.seq = temp_seq
   }
@@ -1104,11 +1215,14 @@ pub fn ComposerManager::add(
 }
 
 /// `composer.mode`: back to a path here; to a file, `mode_file` (composer_stage.pion).
-pub fn ComposerManager::mode(self : ComposerManager, key : String, id : String, mode : String, lang : String = "zh", held : Bool = false) -> Result[Int, String] {
+pub fn ComposerManager::mode(self : ComposerManager, key : String, id : String, mode : String, lang : String = "zh", held : Bool = false) -> Result[Int, protocol::CoreError] {
   if mode == "file" {
     return self.mode_file(key, id, lang=lang, held=held)
   }
-  let s = self.state_for(key)
+  let s = match self.try_state_for(key) {
+    Some(s) => s
+    None => return Err(protocol::CoreError::{ code: "sql_error", message: "draft read failed" })
+  }
   let next_mode = "path"
   let mut updated = false
   for i in 0..<s.files.length() {
@@ -1154,8 +1268,11 @@ pub fn ComposerManager::mode(self : ComposerManager, key : String, id : String, 
 }
 
 /// `composer.remove`
-pub fn ComposerManager::remove(self : ComposerManager, key : String, id : String) -> Int {
-  let s = self.state_for(key)
+pub fn ComposerManager::remove(self : ComposerManager, key : String, id : String) -> Option[Int] {
+  let s = match self.try_state_for(key) {
+    Some(s) => s
+    None => return None
+  }
   let next_f : Array[ComposerFile] = []
   for i in 0..<s.files.length() {
     if s.files[i].id != id {
@@ -1163,7 +1280,7 @@ pub fn ComposerManager::remove(self : ComposerManager, key : String, id : String
     }
   }
   s.files = next_f
-  self.changed(key, s, count=true)
+  Some(self.changed(key, s, count=true))
 }
 
 /// `composer.take` (`composer.ts take`)
@@ -1174,8 +1291,25 @@ pub fn ComposerManager::take(
   lang : String = "zh",
   station_down : Bool = false,
   words : Option[String] = None,
-) -> base_codec::Json {
-  let s = self.state_for(key)
+) -> Option[base_codec::Json] {
+  let keys = self.alias_keys(key)
+  let canon = keys[0]
+  let s = match self.try_state_for(key) {
+    Some(s) => s
+    None => return None
+  }
+  if self.unseen_read_err.contains(canon) {
+    let _ = self.unseen_read_err.remove(canon)
+    if s.text != "" || s.files.length() > 0 || s.quotes.length() > 0 {
+      s.rev += 1
+      if !self.telling {
+        self.telling = true
+        (self.on_tell)(keys)
+        self.telling = false
+      }
+      return None
+    }
+  }
   let taken_files : Array[ComposerFile] = []
   for i in 0..<s.files.length() {
     let f = s.files[i]
@@ -1283,11 +1417,11 @@ pub fn ComposerManager::take(
       uploads_j.push(base_codec::json_obj(uf))
     }
   }
-  base_codec::json_obj([
+  Some(base_codec::json_obj([
     ("text", base_codec::json_str(sb.to_string())),
     ("attachments", base_codec::json_arr(up_once_files(sent))),
     ("quotes", base_codec::json_arr(quotes_j)),
     ("uploads", base_codec::json_arr(uploads_j)),
     ("version", base_codec::json_int(version)),
-  ])
+  ]))
 }

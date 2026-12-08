@@ -669,7 +669,7 @@ pub fn sent_quote_ids_take(key : String) -> Array[String] {
 /// they are already persisted in the outbox.
 pub fn send_refused_code(code : String) -> Bool {
   match code {
-    "invalid_params" | "core_restarted" | "closed" | "auth_stale" | "storage_failed" | "bad_message" => true
+    "invalid_params" | "core_restarted" | "closed" | "auth_stale" | "storage_failed" | "sql_error" | "bad_message" => true
     _ => false
   }
 }

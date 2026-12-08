@@ -263,9 +263,18 @@ export class Local {
     if (chat) this.#data.putLocal(PENDING, chat.station, key, chat);
   }
 
+  /// Refuse durable local outbox/pending mutations when the station's account DB fell back to an ephemeral memory DB.
+  #requireDurable(station: string): void {
+    const db = this.#data.of(station);
+    if (db !== undefined && !this.#data.isPersistentDb(db)) {
+      throw new CoreError("sql_error", "local account database is temporary");
+    }
+  }
+
   /// `key`: the one the page named it by as its first words were sent (the `newChat` topic's `next`), else one made now.
   pendingNew(station: string, ask: J, key: string = pendingKeyMade()): string {
     if (!key.startsWith(PENDING_PREFIX) || this.#pending.has(key)) throw CoreError.invalid("newChat.create: a key already used");
+    this.#requireDurable(station);
     const now = this.#now();
     this.#pending.set(key, { station, ask, createdAt: now, queue: [], failed: null, made: null, listed: false, making: false });
     const db = this.#data.of(station);
@@ -333,6 +342,7 @@ export class Local {
   pendingQueue(key: string, message: J): string | null {
     const chat = this.#pending.get(key);
     if (!chat || chat.made) return null;
+    this.#requireDurable(chat.station);
     const id = this.#nextId();
     chat.queue.push({ ...message, id, after: 0, createdAt: Math.round(this.#now()), state: chat.failed !== null ? "failed" : "sending", error: chat.failed, ...(chat.failed !== null && chat.failedCode !== undefined ? { errorCode: chat.failedCode } : {}), ...(chat.failed !== null && chat.unsent === true ? { unreached: true } : {}) });
     this.#savePending(key);
@@ -472,6 +482,7 @@ export class Local {
 
   /// A message sent to an agent with no chat yet: its id, and whether its chat is to be asked for now.
   firstQueue(station: string, key: string, message: J): [string, boolean] {
+    this.#requireDurable(station);
     const k = this.#firstKey(station, key);
     const id = this.#nextId();
     let first = this.#firsts.get(k);
@@ -665,6 +676,7 @@ export class Local {
 
   /// A message on its way to a chat: shown in it at once, as `sending`. `after`: the chat's newest entry then.
   outboxAdd(station: string, thread: number, message: J, after: number): string {
+    this.#requireDurable(station);
     const id = this.#nextId();
     this.#outboxPut(station, thread, [...this.outbox(station, thread), { ...message, id, after, createdAt: Math.round(this.#now()), state: "sending" }]);
     this.#changed({ kind: "outbox", station, thread });
