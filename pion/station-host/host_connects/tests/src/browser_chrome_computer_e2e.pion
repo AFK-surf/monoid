@@ -1,0 +1,339 @@
+// Live loopback CDP WebSocket E2E for Chrome `browser:<targetId>` via MCP `computer`:
+// Verifies screenshot, double-click (`clickCount: 1` & `clickCount: 2`), right-click (`button: "right"`),
+// key combo (`cmd+c` with `modifiers: 4`), `type` (`Input.insertText`), and persistent CDP connection reuse
+// (`Target.attachToTarget` called exactly once across consecutive MCP calls on the same `(session, screen)`).
+
+import "base_codec"
+import "host_connects"
+import "host_http"
+import "host_runtime"
+import "host_sessions"
+import "station_common"
+import "station_store"
+import "station_sys"
+
+fn bf_int(doc : base_codec::Json, key : String) -> Int {
+  station_common::json_int_field(doc, key).unwrap_or(-999)
+}
+
+fn bf_str(doc : base_codec::Json, key : String) -> String {
+  station_common::json_str_field(doc, key).unwrap_or("")
+}
+
+fn bf_read_heard(path : String) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  let raw = match station_sys::read_file_strict(path) { Ok(bs) => bs.to_string(); Err(_) => return out }
+  for line in raw.split("\n") {
+    let s = line.trim()
+    if s != "" { if let Ok(doc) = base_codec::json_parse(s) { out.push(doc) } }
+  }
+  out
+}
+
+fn bf_line_count(path : String) -> Int {
+  let raw = match station_sys::read_file_strict(path) { Ok(bs) => bs.to_string(); Err(_) => return 0 }
+  let mut n = 0
+  for line in raw.split("\n") { if line.trim() != "" { n += 1 } }
+  n
+}
+
+fn bf_wait_until(w : World, stop : host_runtime::CancelToken, budget_ms : Int, check : () -> Bool) -> Bool {
+  if check() { return true }
+  let opened : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, stop)
+  let r = match opened { Ok(r) => r; Err(_) => return check() }
+  let end = clock_monotonic_us() + budget_ms.to_int64() * 1000L
+  let mut ok = false
+  while clock_monotonic_us() < end {
+    if check() { ok = true; break }
+    let _ = r.wait(w, 25)
+  }
+  r.close(w)
+  ok || check()
+}
+
+fn bf_mcp_call(
+  box : host_runtime::Mailbox[host_sessions::Request],
+  token : String,
+  tool : String,
+  args : base_codec::Json,
+) -> Result[base_codec::Json, String] {
+  let body = base_codec::json_stringify(base_codec::json_obj([
+    ("jsonrpc", base_codec::json_str("2.0")),
+    ("id", base_codec::json_int(1)),
+    ("method", base_codec::json_str("tools/call")),
+    ("params", base_codec::json_obj([("name", base_codec::json_str(tool)), ("arguments", args)])),
+  ]))
+  let ch : Channel[host_http::Reply] = Channel::new(1)
+  if !box.try_send(host_sessions::Request::Http(host_sessions::Command::Mcp("Bearer " + token, body), host_http::Pending::waiting(ch))) {
+    return Err("sessions mailbox full")
+  }
+  host_sessions::wake()
+  let reply = match ch.recv_timeout(10000L) {
+    Ok(Some(r)) => r
+    _ => return Err("MCP call timed out")
+  }
+  let parsed = match base_codec::json_parse(reply.body) { Ok(d) => d; Err(e) => return Err("bad rpc json: " + e) }
+  match base_codec::json_get(parsed, "result") { Some(res) => Ok(res); None => Err("missing rpc result: " + reply.body) }
+}
+
+fn bf_first_text(res : base_codec::Json) -> String {
+  match base_codec::json_get(res, "content") {
+    Some(Arr(items)) if items.length() > 0 => bf_str(items[0], "text")
+    _ => ""
+  }
+}
+
+fn bf_seed_db(data : String, sessions : Array[(String, String, String)]) -> Result[Unit, String] {
+  match station_store::Store::open(data + "/stillfail.db") {
+    Ok(st) => {
+      let ins = "INSERT INTO sessions(key,connect,scope,runtime,profile,model,workspace,token,running,created_at,last_active_at,created_by,ws) VALUES(?1,'ember',?1,'claude','cc','m',?2,?3,0,100,100,'lin@example.com',?4)"
+      for row in sessions {
+        let (key, tok, ws) = row
+        if let Err(e) = st.db.run(ins, [base_codec::json_str(key), base_codec::json_str(data + "/ws_" + tok), base_codec::json_str(tok), base_codec::json_str(ws)]) {
+          st.close()
+          return Err("insert session: " + e.message)
+        }
+      }
+      st.close()
+      Ok(())
+    }
+    Err(e) => Err("open db: " + e.message)
+  }
+}
+
+fn test_chrome_computer_parity_e2e(w : World, base : String) -> Result[Unit, String] {
+  let root = base + "/comp_chrome"
+  let data = root + "/data"
+  if !station_sys::mkdir_p(data + "/browser") { return Err("mkdir comp_chrome data") }
+  if fs_write(w, data + "/browser/contexts.json", "{\"ws\":\"\",\"contexts\":{}}\n").is_err() {
+    return Err("write contexts.json failed")
+  }
+  bf_seed_db(data, [("chat:c1", "tok_c1", "ws1")])?
+
+  let log_path = data + "/cdp_computer_log.jsonl"
+  let fake_chrome = data + "/fake_chrome_computer.py"
+  let target_id = "0123456789ABCDEF0123456789ABCDEF"
+  let py =
+  "#!/usr/bin/env python3\n" +
+  "import base64, hashlib, json, os, socket, struct, sys, threading\n" +
+  "profile = ''\n" +
+  "for a in sys.argv[1:]:\n" +
+  "  if a.startswith('--user-data-dir='):\n" +
+  "    profile = a.split('=', 1)[1]\n" +
+  "log_path = " + base_codec::json_stringify(base_codec::json_str(log_path)) + "\n" +
+  "target_id = " + base_codec::json_stringify(base_codec::json_str(target_id)) + "\n" +
+  "jpg_b64 = base64.b64encode(b'\\xff\\xd8\\xff\\xc0\\x00\\x11\\x08\\x01\\x68\\x02\\x80\\x03\\x01\\x11\\x00\\x02\\x11\\x01\\x03\\x11\\x01\\xff\\xd9').decode()\n" +
+  "lock = threading.Lock()\n" +
+  "def log_call(meth, params):\n" +
+  "  with lock:\n" +
+  "    with open(log_path, 'a') as f:\n" +
+  "      f.write(json.dumps({'method': meth, 'params': params}) + '\\n')\n" +
+  "def send_txt(c, obj):\n" +
+  "  b = json.dumps(obj).encode()\n" +
+  "  if len(b) < 126: hdr = bytes([0x81, len(b)])\n" +
+  "  elif len(b) < 65536: hdr = bytes([0x81, 126]) + struct.pack('!H', len(b))\n" +
+  "  else: hdr = bytes([0x81, 127]) + struct.pack('!Q', len(b))\n" +
+  "  c.sendall(hdr + b)\n" +
+  "def recv_txt(c):\n" +
+  "  def rx(n):\n" +
+  "    buf = b''\n" +
+  "    while len(buf) < n:\n" +
+  "      ch = c.recv(n - len(buf))\n" +
+  "      if not ch: return b''\n" +
+  "      buf += ch\n" +
+  "    return buf\n" +
+  "  while True:\n" +
+  "    h = rx(2)\n" +
+  "    if not h: return None\n" +
+  "    op = h[0] & 0x0f\n" +
+  "    ln = h[1] & 0x7f\n" +
+  "    if ln == 126: ln = struct.unpack('!H', rx(2))[0]\n" +
+  "    elif ln == 127: ln = struct.unpack('!Q', rx(8))[0]\n" +
+  "    m = rx(4) if (h[1] & 0x80) else b''\n" +
+  "    p = rx(ln)\n" +
+  "    if m: p = bytes(p[i] ^ m[i % 4] for i in range(ln))\n" +
+  "    if op == 8: return None\n" +
+  "    if op == 9:\n" +
+  "      c.sendall(bytes([0x8a, len(p)]) + p)\n" +
+  "      continue\n" +
+  "    return json.loads(p.decode())\n" +
+  "def handle(c):\n" +
+  "  try:\n" +
+  "    c.settimeout(15.0)\n" +
+  "    req = b''\n" +
+  "    while b'\\r\\n\\r\\n' not in req:\n" +
+  "      ch = c.recv(4096)\n" +
+  "      if not ch: return\n" +
+  "      req += ch\n" +
+  "    lines = req.decode('latin1').split('\\r\\n')\n" +
+  "    hdrs = {}\n" +
+  "    for l in lines[1:]:\n" +
+  "      if ':' in l:\n" +
+  "        k, v = l.split(':', 1)\n" +
+  "        hdrs[k.strip().lower()] = v.strip()\n" +
+  "    if 'sec-websocket-key' not in hdrs:\n" +
+  "      body = json.dumps({'webSocketDebuggerUrl': ws_url}).encode()\n" +
+  "      c.sendall(b'HTTP/1.1 200 OK\\r\\nContent-Type: application/json\\r\\nContent-Length: ' + str(len(body)).encode() + b'\\r\\n\\r\\n' + body)\n" +
+  "      return\n" +
+  "    acc = base64.b64encode(hashlib.sha1((hdrs['sec-websocket-key'] + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').encode()).digest()).decode()\n" +
+  "    c.sendall(('HTTP/1.1 101 Switching Protocols\\r\\nUpgrade: websocket\\r\\nConnection: Upgrade\\r\\nSec-WebSocket-Accept: ' + acc + '\\r\\n\\r\\n').encode())\n" +
+  "    while True:\n" +
+  "      msg = recv_txt(c)\n" +
+  "      if msg is None: break\n" +
+  "      mid = msg.get('id')\n" +
+  "      meth = msg.get('method', '')\n" +
+  "      params = msg.get('params') or {}\n" +
+  "      sid = msg.get('sessionId')\n" +
+  "      log_call(meth, params)\n" +
+  "      reply = {'id': mid}\n" +
+  "      if sid: reply['sessionId'] = sid\n" +
+  "      if meth == 'Target.createBrowserContext':\n" +
+  "        reply['result'] = {'browserContextId': 'ctx-c1'}\n" +
+  "      elif meth == 'Target.createTarget':\n" +
+  "        reply['result'] = {'targetId': target_id}\n" +
+  "      elif meth == 'Target.getTargets':\n" +
+  "        reply['result'] = {'targetInfos': [{'targetId': target_id, 'type': 'page', 'title': 'Chrome Tab', 'url': 'https://chrome.test/', 'browserContextId': 'ctx-c1'}]}\n" +
+  "      elif meth == 'Target.attachToTarget':\n" +
+  "        reply['result'] = {'sessionId': 'S-c1'}\n" +
+  "      elif meth == 'Page.getLayoutMetrics':\n" +
+  "        reply['result'] = {'cssVisualViewport': {'clientWidth': 1280, 'clientHeight': 720, 'pageX': 0, 'pageY': 0}}\n" +
+  "      elif meth == 'Runtime.evaluate':\n" +
+  "        reply['result'] = {'result': {'value': 1}}\n" +
+  "      elif meth == 'Page.captureScreenshot':\n" +
+  "        reply['result'] = {'data': jpg_b64}\n" +
+  "      else:\n" +
+  "        reply['result'] = {}\n" +
+  "      send_txt(c, reply)\n" +
+  "  except Exception:\n" +
+  "    pass\n" +
+  "  finally:\n" +
+  "    try: c.close()\n" +
+  "    except Exception: pass\n" +
+  "srv = socket.socket()\n" +
+  "srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)\n" +
+  "srv.bind(('127.0.0.1', 0))\n" +
+  "srv.listen(32)\n" +
+  "port = srv.getsockname()[1]\n" +
+  "ws_path = '/devtools/browser/01234567-89ab-cdef-0123-456789abcdef'\n" +
+  "ws_url = f'ws://127.0.0.1:{port}{ws_path}'\n" +
+  "os.makedirs(profile, exist_ok=True)\n" +
+  "open(os.path.join(profile, 'DevToolsActivePort'), 'w').write(f'{port}\\n{ws_path}\\n')\n" +
+  "while True:\n" +
+  "  c, _ = srv.accept()\n" +
+  "  threading.Thread(target=handle, args=(c,), daemon=True).start()\n"
+
+  if fs_write(w, fake_chrome, py).is_err() { return Err("write fake_chrome_computer.py failed") }
+  let _ = chmod(fake_chrome.as_cstr(), 493)
+  let cfg = base_codec::json_obj([
+    ("browser", base_codec::json_obj([
+      ("engine", base_codec::json_str("chrome")),
+      ("binary", base_codec::json_str(fake_chrome)),
+    ])),
+  ])
+  if fs_write(w, data + "/config.json", base_codec::json_stringify(cfg)).is_err() {
+    return Err("write chrome config.json failed")
+  }
+
+  let mut err_msg : Option[String] = None
+  let mut ran = false
+  let wc = host_connects::with_connects(w, data, "", fn(connects : host_connects::ConnectsHandle) -> Unit {
+    ran = true
+    match connects.chrome_open("chat:c1") {
+      Ok(_) => ()
+      Err(e) => { err_msg = Some("chrome_open failed: " + e); return }
+    }
+    let screen_id = "browser:" + target_id
+    let s_stop = host_runtime::CancelToken::new()
+    let s_box_r : Result[host_runtime::Mailbox[host_sessions::Request], String] = host_runtime::Mailbox::new(64)
+    let admin_r : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(16)
+    let events_r : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(16)
+    let (s_box, admin_box, events_box) = match (s_box_r, admin_r, events_r) {
+      (Ok(a), Ok(b), Ok(c)) => (a, b, c)
+      _ => { err_msg = Some("chrome e2e mailbox init failed"); return }
+    }
+    admin_box.stop()
+    events_box.stop()
+    let ready : Channel[Bool] = Channel::new(1)
+    let res_ch : Channel[Result[Unit, String]] = Channel::new(1)
+    scope(w, fn(s : Scope) -> Unit {
+      spawn(s, fn() -> Unit {
+        let out = (fn() -> Result[Unit, String] {
+          if ready.recv_timeout(5000L) != Ok(Some(true)) {
+            return Err("chrome sessions actor did not start")
+          }
+          let _ = station_sys::unlink(log_path)
+          let shot = bf_mcp_call(s_box, "tok_c1", "computer", base_codec::json_obj([("screen", base_codec::json_str(screen_id))]))?
+          if !bf_first_text(shot).contains("screenshot 640×360 px") {
+            return Err("chrome screenshot bad text: " + bf_first_text(shot))
+          }
+          let dbl = bf_mcp_call(s_box, "tok_c1", "computer", base_codec::json_obj([
+            ("screen", base_codec::json_str(screen_id)), ("action", base_codec::json_str("click")),
+            ("x", base_codec::json_num(160.0)), ("y", base_codec::json_num(180.0)),
+            ("double", base_codec::json_bool(true)), ("screenshot", base_codec::json_bool(false)),
+          ]))?
+          let rclick = bf_mcp_call(s_box, "tok_c1", "computer", base_codec::json_obj([
+            ("screen", base_codec::json_str(screen_id)), ("action", base_codec::json_str("click")),
+            ("x", base_codec::json_num(320.0)), ("y", base_codec::json_num(180.0)),
+            ("button", base_codec::json_str("right")), ("screenshot", base_codec::json_bool(false)),
+          ]))?
+          let kc = bf_mcp_call(s_box, "tok_c1", "computer", base_codec::json_obj([
+            ("screen", base_codec::json_str(screen_id)), ("action", base_codec::json_str("key")),
+            ("key", base_codec::json_str("cmd+c")), ("screenshot", base_codec::json_bool(false)),
+          ]))?
+          let ty = bf_mcp_call(s_box, "tok_c1", "computer", base_codec::json_obj([
+            ("screen", base_codec::json_str(screen_id)), ("action", base_codec::json_str("type")),
+            ("text", base_codec::json_str("hello")), ("screenshot", base_codec::json_bool(false)),
+          ]))?
+          if base_codec::json_get(dbl, "isError") is Some(Bool(true)) ||
+          base_codec::json_get(rclick, "isError") is Some(Bool(true)) ||
+          base_codec::json_get(kc, "isError") is Some(Bool(true)) ||
+          base_codec::json_get(ty, "isError") is Some(Bool(true)) {
+            return Err("chrome computer action returned error")
+          }
+          let mut attaches = 0
+          let mut saw_click1 = false
+          let mut saw_click2 = false
+          let mut saw_right = false
+          let mut saw_cmd_c = false
+          let mut saw_insert = false
+          for row in bf_read_heard(log_path) {
+            let meth = bf_str(row, "method")
+            let p = base_codec::json_get(row, "params").unwrap_or(base_codec::json_null())
+            if meth == "Target.attachToTarget" { attaches += 1 }
+            if meth == "Input.dispatchMouseEvent" {
+              let typ = bf_str(p, "type")
+              let btn = bf_str(p, "button")
+              let cc = bf_int(p, "clickCount")
+              if typ == "mousePressed" && btn == "left" && cc == 1 { saw_click1 = true }
+              if typ == "mousePressed" && btn == "left" && cc == 2 { saw_click2 = true }
+              if typ == "mousePressed" && btn == "right" && cc == 1 { saw_right = true }
+            }
+            if meth == "Input.dispatchKeyEvent" && bf_str(p, "type") == "keyDown" && bf_str(p, "key") == "c" && bf_int(p, "modifiers") == 4 {
+              saw_cmd_c = true
+            }
+            if meth == "Input.insertText" && bf_str(p, "text") == "hello" { saw_insert = true }
+          }
+          if attaches != 1 {
+            return Err("expected exactly 1 Target.attachToTarget (CDP connection reuse), got " + attaches.to_string())
+          }
+          if !saw_click1 || !saw_click2 || !saw_right || !saw_cmd_c || !saw_insert {
+            return Err("chrome CDP dispatch mismatch: c1=" + saw_click1.to_string() + " c2=" + saw_click2.to_string() + " right=" + saw_right.to_string() + " cmd_c=" + saw_cmd_c.to_string() + " insert=" + saw_insert.to_string())
+          }
+          Ok(())
+        })()
+        let _ = res_ch.send(out)
+        host_runtime::cancel(s_stop)
+      })
+      let _ = host_sessions::run(w, data, "", 0, admin_box, events_box, s_box, ready, s_stop, connects=Some(connects))
+    })
+    match res_ch.recv_timeout(1000L) {
+      Ok(Some(Ok(()))) => ()
+      Ok(Some(Err(e))) => { err_msg = Some(e) }
+      _ => { err_msg = Some("chrome computer E2E worker did not report completion") }
+    }
+    s_box.stop(); admin_box.stop(); events_box.stop()
+  })
+  if let Err(e) = wc { return Err("chrome with_connects failed: " + e) }
+  if !ran { return Err("chrome with_connects callback did not run") }
+  match err_msg { Some(e) => Err(e); None => Ok(()) }
+}

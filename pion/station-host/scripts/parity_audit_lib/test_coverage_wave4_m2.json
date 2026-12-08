@@ -391,33 +391,21 @@
     },
     {
       "ts_file": "station/test/computer.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
-        {
-          "file": "pion/station-host/host_connects/src/connects_test.pion",
-          "test": "screens registry enumerates desktop screens and terminal frame codec roundtrips"
-        },
-        {
-          "file": "pion/station-host/host_sessions/src/computer_full_parity_test.pion",
-          "test": "parity(computer): point_in, point_unit scaling/bounds, desktop_button, desktop_key_name, and key_modifier"
-        },
-        {
-          "file": "pion/station-host/host_sessions/src/computer_full_parity_test.pion",
-          "test": "parity(computer): screen_tool_list shapes screen views/links and ScreenViews enforces human takeover vs watch_only"
-        },
-        {
-          "file": "pion/station-host/host_sessions/src/computer_full_parity_test.pion",
-          "test": "parity(computer): per-session view reuse, idle timer close, session archive, shutdown, ended-source reopen, and human-leave unblocking"
-        }
+        {"file": "pion/station-host/host_connects/src/connects_test.pion", "test": "screens registry enumerates desktop screens and terminal frame codec roundtrips"},
+        {"file": "pion/station-host/host_sessions/src/computer_full_parity_test.pion", "test": "parity(computer): point_in, point_unit scaling/bounds, desktop_button, desktop_key_name, and key_modifier"},
+        {"file": "pion/station-host/host_sessions/src/computer_full_parity_test.pion", "test": "parity(computer): screen_tool_list shapes screen views/links and ScreenViews enforces human takeover vs watch_only"},
+        {"file": "pion/station-host/host_sessions/src/computer_full_parity_test.pion", "test": "parity(computer): per-session view reuse, idle timer close, session archive, shutdown, ended-source reopen, and human-leave unblocking"},
+        {"file": "pion/station-host/host_sessions/src/computer_browser_parity_test.pion", "test": "parity(computer): ComputerPipe portal JSON emits exact button, DOM key, CDP mods, drag steps, and typing newlines"}
       ],
       "bugs_fixed": [
-        "host_connects/src/screen_views.pion: fixed ScreenViews::join so agent views always join with control=1 (never locked out by another agent or a human who later leaves), while computer_pixels_gate checks views.acting(screen, false) in real time.",
-        "host_sessions/src/computer_views.pion + computer_pixels.pion + remote.pion: wired per-(session, screen) ComputerViews reuse with 60s idle timer sweep (Remoting::fire), session archive cleanup (Remoting::archived), station shutdown cleanup (Remoting::close), and ended-source reopen."
+        "host_connects/src/screen_views.pion: fixed ScreenViews::join so agent views always join with control=1 while computer_pixels_gate checks views.acting(screen, false) in real time.",
+        "host_sessions/src/computer_views.pion + computer_pixels.pion + remote.pion: wired per-(session, screen) ComputerViews reuse with 60s idle timer sweep, session archive cleanup, station shutdown cleanup, and ended-source reopen.",
+        "host_connects/src/{browser_agent_view,chrome_screen_view}.pion + host_sessions/src/{computer_pixels,computer_views,computer_input,computer_keyboard}.pion: wired persistent per-(session, screen) BrowserAgentSession (reusing 1 underlying Farview TCP socket or Chrome CDP WebSocket across calls, closed on 60s idle/archive/shutdown/ended-source), gated human control before dialing/sending size, forwarded clickCount to portal and CDP, fixed portal mouse button and DOM key/CDP mods, omitted redundant post-action capture when screenshot:false, and added Also on this screen viewer listing."
       ],
-      "missing_assertions": [
-        "Browser screen (browser:*) capture/input dispatch in host_sessions/src/computer_pixels.pion (currently supports desktop and simulator screens only)"
-      ],
-      "notes": "Pixel-to-unit coordinate scaling/bounds, button/key/modifier mapping, screen listing/links, ScreenViews human-takeover vs watch_only gating, real-time human-leave unblocking, and per-session view reuse/60s idle close/archive/shutdown/ended-source reopen are verified; browser:* capture/input in computer_pixels.pion remains partial."
+      "missing_assertions": [],
+      "notes": "Pixel-to-unit coordinate scaling/bounds, button/clickCount/key/modifier mapping, screen listing/links, ScreenViews human-takeover vs watch_only gating, real-time human-leave unblocking, per-session underlying browser connection reuse (1 Farview frame socket / 1 Chrome CDP attach across consecutive calls), 60s idle close/archive/shutdown/ended-source reopen, cold/warm Pat refusal with zero bytes sent, Also-on-this-screen, and cross-workspace/userTab isolation (host_connects/tests --browser-farview-computer) are all verified."
     },
     {
       "ts_file": "station/test/config-file.test.ts",

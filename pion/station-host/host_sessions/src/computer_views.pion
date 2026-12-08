@@ -11,6 +11,7 @@ struct ComputerViewSlot {
   session : String
   screen : String
   view : host_connects::ScreenView
+  mut browser : Option[host_connects::BrowserAgentSession]
   mut expires_at : Int64
   mut closed : Bool
 }
@@ -33,6 +34,17 @@ fn computer_view_key(session : String, screen : String) -> String {
   session + "\n" + screen
 }
 
+fn computer_slot_dead(slot : ComputerViewSlot, now_ms : Int64) -> Bool {
+  if slot.closed || slot.view.ended.load() != 0 || slot.expires_at <= now_ms { return true }
+  match slot.browser { Some(b) => !b.alive(); None => false }
+}
+
+fn computer_slot_close(views : Option[host_connects::ScreenViews], slot : ComputerViewSlot) -> Unit {
+  slot.closed = true
+  if let Some(b) = slot.browser { b.close(); slot.browser = None }
+  if let Some(v) = views { v.leave(slot.view.id) }
+}
+
 fn computer_views_sweep_locked(
   views : Option[host_connects::ScreenViews],
   slots : Map[String, ComputerViewSlot],
@@ -42,15 +54,14 @@ fn computer_views_sweep_locked(
   let drop : Array[String] = []
   for key in slots.keys() {
     let slot = slots[key]
-    if slot.closed || slot.view.ended.load() != 0 || slot.expires_at <= now_ms {
+    if computer_slot_dead(slot, now_ms) {
       drop.push(key)
     }
   }
   for key in drop {
     if let Some(slot) = slots.get(key) {
-      slot.closed = true
       let _ = slots.remove(key)
-      if let Some(v) = views { v.leave(slot.view.id) }
+      computer_slot_close(views, slot)
       closed += 1
     }
   }
@@ -73,7 +84,7 @@ fn ComputerViews::acquire(
   let slots = self.slots.lock()
   let _ = computer_views_sweep_locked(Some(views), slots, now_ms)
   if let Some(slot) = slots.get(key) {
-    if !slot.closed && slot.view.ended.load() == 0 {
+    if !computer_slot_dead(slot, now_ms) {
       slot.expires_at = now_ms + COMPUTER_VIEW_IDLE_MS
       let reused = slot.view
       self.slots.unlock()
@@ -87,11 +98,63 @@ fn ComputerViews::acquire(
     session,
     screen,
     view,
+    browser: None,
     expires_at: now_ms + COMPUTER_VIEW_IDLE_MS,
     closed: false,
   })
   self.slots.unlock()
   Some(view)
+}
+
+fn ComputerViews::browser_session(
+  self : ComputerViews,
+  session : String,
+  screen : String,
+  now_ms : Int64,
+) -> Option[host_connects::BrowserAgentSession] {
+  let key = computer_view_key(session, screen)
+  let slots = self.slots.lock()
+  let _ = computer_views_sweep_locked(self.views, slots, now_ms)
+  let found = match slots.get(key) {
+    Some(slot) if !computer_slot_dead(slot, now_ms) => match slot.browser {
+      Some(b) if b.alive() => {
+        slot.expires_at = now_ms + COMPUTER_VIEW_IDLE_MS
+        Some(b)
+      }
+      _ => None
+    }
+    _ => None
+  }
+  self.slots.unlock()
+  found
+}
+
+fn ComputerViews::attach_browser(
+  self : ComputerViews,
+  session : String,
+  screen : String,
+  browser : host_connects::BrowserAgentSession,
+) -> Unit {
+  let key = computer_view_key(session, screen)
+  let slots = self.slots.lock()
+  match slots.get(key) {
+    Some(slot) if !slot.closed => {
+      if let Some(old) = slot.browser { old.close() }
+      slot.browser = Some(browser)
+    }
+    _ => browser.close()
+  }
+  self.slots.unlock()
+}
+
+fn ComputerViews::drop_slot(self : ComputerViews, session : String, screen : String) -> Unit {
+  let key = computer_view_key(session, screen)
+  let slots = self.slots.lock()
+  if let Some(slot) = slots.get(key) {
+    let _ = slots.remove(key)
+    computer_slot_close(self.views, slot)
+  }
+  self.slots.unlock()
 }
 
 /// Closes any agent views idle for `>= COMPUTER_VIEW_IDLE_MS` or whose underlying source ended.
@@ -112,9 +175,8 @@ fn ComputerViews::close_session(self : ComputerViews, session : String) -> Int {
   }
   for key in drop {
     if let Some(slot) = slots.get(key) {
-      slot.closed = true
       let _ = slots.remove(key)
-      if let Some(v) = self.views { v.leave(slot.view.id) }
+      computer_slot_close(self.views, slot)
       closed += 1
     }
   }
@@ -128,8 +190,7 @@ fn ComputerViews::close_all(self : ComputerViews) -> Int {
   let mut closed = 0
   for key in slots.keys() {
     let slot = slots[key]
-    slot.closed = true
-    if let Some(v) = self.views { v.leave(slot.view.id) }
+    computer_slot_close(self.views, slot)
     closed += 1
   }
   slots.clear()

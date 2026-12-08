@@ -4,6 +4,25 @@ import "station_common"
 
 struct ScreenPoint { x : Double; y : Double }
 
+struct ComputerPipe {
+  picture : () -> Result[host_connects::DesktopPicture,String]
+  input : (base_codec::Json,base_codec::Json,base_codec::Json) -> Result[Unit,String]
+}
+
+fn computer_pipe_desktop(pipe : host_connects::DesktopFrames) -> ComputerPipe {
+  ComputerPipe::{
+    picture: fn() -> Result[host_connects::DesktopPicture,String] { pipe.picture() },
+    input: fn(mac : base_codec::Json, linux : base_codec::Json, portal : base_codec::Json) -> Result[Unit,String] { pipe.input(mac,linux,portal) },
+  }
+}
+
+fn computer_pipe_browser(w : World, connects : host_connects::ConnectsHandle, browser : host_connects::BrowserAgentSession) -> ComputerPipe {
+  ComputerPipe::{
+    picture: fn() -> Result[host_connects::DesktopPicture,String] { browser.picture(w) },
+    input: fn(_ : base_codec::Json, _ : base_codec::Json, portal : base_codec::Json) -> Result[Unit,String] { browser.input(w,connects,portal) },
+  }
+}
+
 fn point_in(args : base_codec::Json, action : String, what : String) -> Result[ScreenPoint,String] {
   let (x,y) = match args {
     Arr(items) if items.length() >= 2 => (Some(items[0]),Some(items[1]))
@@ -40,7 +59,7 @@ fn num_pair(key : String, value : Double) -> (String,base_codec::Json) { (key,ba
 fn int_pair(key : String, value : Int) -> (String,base_codec::Json) { (key,base_codec::json_int(value)) }
 fn bool_pair(key : String, value : Bool) -> (String,base_codec::Json) { (key,base_codec::json_bool(value)) }
 
-fn mouse_to(pipe : host_connects::DesktopFrames, kind : String, p : ScreenPoint, button : Int, buttons : Int, clicks : Int) -> Result[Unit,String] {
+fn mouse_to(pipe : ComputerPipe, kind : String, p : ScreenPoint, button : Int, buttons : Int, clicks : Int) -> Result[Unit,String] {
   let mac = [num_pair("x",p.x),num_pair("y",p.y)]
   mac.push(text_pair("op","mouse"))
   mac.push(text_pair("type",kind))
@@ -55,20 +74,22 @@ fn mouse_to(pipe : host_connects::DesktopFrames, kind : String, p : ScreenPoint,
   let portal = [num_pair("x",p.x),num_pair("y",p.y)]
   portal.push(text_pair("t","pointer"))
   portal.push(text_pair("kind",kind))
+  portal.push(int_pair("button",if kind == "move" { -1 } else { button }))
   portal.push(int_pair("buttons",buttons))
-  pipe.input(base_codec::json_obj(mac),base_codec::json_obj(linux),base_codec::json_obj(portal))
+  if kind != "move" { portal.push(int_pair("clickCount",if clicks > 0 { clicks } else { 1 })) }
+  (pipe.input)(base_codec::json_obj(mac),base_codec::json_obj(linux),base_codec::json_obj(portal))
 }
 
-fn wheel_to(pipe : host_connects::DesktopFrames, p : ScreenPoint, dx : Double, dy : Double) -> Result[Unit,String] {
+fn wheel_to(pipe : ComputerPipe, p : ScreenPoint, dx : Double, dy : Double) -> Result[Unit,String] {
   let sx = if dx < -10000.0 { -10000.0 } else if dx > 10000.0 { 10000.0 } else { dx }
   let sy = if dy < -10000.0 { -10000.0 } else if dy > 10000.0 { 10000.0 } else { dy }
   let mac = base_codec::json_obj([text_pair("op","scroll"),num_pair("x",p.x),num_pair("y",p.y),num_pair("dx",sx),num_pair("dy",sy),int_pair("flags",0)])
   let linux = base_codec::json_obj([text_pair("op","wheel"),num_pair("x",p.x),num_pair("y",p.y),int_pair("dx",(sx/100.0).to_int()),int_pair("dy",(sy/100.0).to_int())])
   let portal = base_codec::json_obj([text_pair("t","wheel"),num_pair("x",p.x),num_pair("y",p.y),num_pair("dx",sx),num_pair("dy",sy)])
-  pipe.input(mac,linux,portal)
+  (pipe.input)(mac,linux,portal)
 }
 
-fn desktop_click(pipe : host_connects::DesktopFrames, frame : host_connects::DesktopPicture, action : String, args : base_codec::Json) -> Result[String,String] {
+fn desktop_click(pipe : ComputerPipe, frame : host_connects::DesktopPicture, action : String, args : base_codec::Json) -> Result[String,String] {
   let original = point_in(args,action,"the point")?
   let pt = point_unit(original,frame,action)?
   if action == "move" {
@@ -94,7 +115,7 @@ fn desktop_click(pipe : host_connects::DesktopFrames, frame : host_connects::Des
   Ok(said+(if label == "left" { "" } else { " ("+label+")" })+" at "+screen_point(original)+".")
 }
 
-fn desktop_drag(pipe : host_connects::DesktopFrames, frame : host_connects::DesktopPicture, args : base_codec::Json) -> Result[String,String] {
+fn desktop_drag(pipe : ComputerPipe, frame : host_connects::DesktopPicture, args : base_codec::Json) -> Result[String,String] {
   let from = point_in(prop(args,"from"),"drag","from: [x, y]")?
   let to = point_in(prop(args,"to"),"drag","to: [x, y]")?
   let start = point_unit(from,frame,"drag")?

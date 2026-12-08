@@ -1,0 +1,365 @@
+// Persistent underlying browser view for the `computer` tool (`station/src/tools/computer.ts`):
+// holds a single Farview frame-port TCP socket or Chrome CDP WebSocket + attached target session
+// across consecutive tool calls for the same `(session, screen)`, closing on 60 s idle,
+// session archive, station shutdown, or ended source.
+
+import "base_codec"
+import "host_native"
+import "host_runtime"
+import "station_common"
+
+struct FarviewAgentLink {
+  sock : Int64
+  mut received : String
+  mut viewport : BrowserViewFit
+  mut supports_jpeg : Bool
+}
+
+struct ChromeAgentLink {
+  conn : Int64
+  sid : String
+  mut call : Int
+  width : Int
+  height : Int
+  scale : Double
+}
+
+pub struct BrowserAgentSession {
+  pub owner : String
+  pub target : String
+  pub title : String
+  engine : String
+  stop : host_runtime::CancelToken
+  mut closed : Bool
+  farview : Option[FarviewAgentLink]
+  chrome : Option[ChromeAgentLink]
+}
+
+fn farview_view_write(link : FarviewAgentLink, wake : Int, key : String, value : base_codec::Json) -> Result[Unit, String] {
+  let line = base_codec::json_stringify(base_codec::json_obj([(key, value)])) + "\n"
+  host_native::sock_write(link.sock, line.to_bytes(), wake, 5000)
+}
+
+fn farview_view_read(link : FarviewAgentLink, wake : Int, deadline : Int64) -> Result[Unit, String] {
+  let ms = ((deadline - clock_monotonic_us() + 999L) / 1000L).to_int()
+  if ms <= 0 { return Err("Farview's frame port did not answer") }
+  let chunk = host_native::sock_read(link.sock, wake, ms)?
+  if chunk.length() == 0 { return Err("Farview closed its frame port") }
+  link.received = link.received + chunk.to_string()
+  Ok(())
+}
+
+fn farview_view_frame(link : FarviewAgentLink, wake : Int, format : String, quality : Int) -> Result[(Bytes, Int, Int), String] {
+  let ask = base_codec::json_obj([input_word("format", format), input_int("quality", quality)])
+  farview_view_write(link, wake, "frame", ask)?
+  let deadline = clock_monotonic_us() + 5000000L
+  let mut count = -1
+  let mut width = 0
+  let mut height = 0
+  while count < 0 {
+    match farview_line_from(link.received)? {
+      Some((raw, rest)) => {
+        link.received = rest
+        if let Ok(doc) = base_codec::json_parse(raw) {
+          if let Some(frame) = base_codec::json_get(doc, "frame") {
+            count = station_common::json_int_field(frame, "bytes").unwrap_or(-1)
+            width = station_common::json_int_field(frame, "width").unwrap_or(0)
+            height = station_common::json_int_field(frame, "height").unwrap_or(0)
+            if count < 0 || count > 67108864 || tab_string(frame, "format") != format {
+              return Err("invalid Farview frame header")
+            }
+          } else if let Some(reported) = base_codec::json_get(doc, "size") {
+            let rw = station_common::json_int_field(reported, "width").unwrap_or(0)
+            let rh = station_common::json_int_field(reported, "height").unwrap_or(0)
+            if rw > 0 && rw <= 8192 && rh > 0 && rh <= 8192 {
+              link.viewport = BrowserViewFit::{ width: rw, height: rh, scale: link.viewport.scale }
+            }
+          }
+        }
+      }
+      None => farview_view_read(link, wake, deadline)?
+    }
+  }
+  let body = StringBuilder()
+  while count > 0 {
+    if link.received == "" {
+      farview_view_read(link, wake, deadline)?
+      continue
+    }
+    let take = if count < link.received.length() { count } else { link.received.length() }
+    body.write_string(link.received.slice(0, take))
+    link.received = link.received.slice(take, link.received.length())
+    count -= take
+  }
+  Ok((body.to_string().to_bytes(), width, height))
+}
+
+fn open_farview_agent(w : World, source : BrowserViewOpen) -> Result[FarviewAgentLink, String] {
+  let wake = host_runtime::subscribe(source.stop)
+  if wake < 0 { return Err("the browser is stopping") }
+  let dialed = host_native::sock_dial("127.0.0.1", source.frame_port, wake, 5000)
+  let sock = match dialed {
+    Ok(h) => h
+    Err(_) => {
+      host_runtime::unsubscribe(w, source.stop, wake)
+      return Err("Farview's frame port could not be opened")
+    }
+  }
+  let size = BrowserViewFit::{ width: 1280, height: 800, scale: 1.0 }
+  let link = FarviewAgentLink::{ sock, received: "", viewport: size, supports_jpeg: true }
+  let sent = farview_view_write(link, wake, "size", base_codec::json_obj([
+    input_int("width", size.width),
+    input_int("height", size.height),
+    input_num("scale", size.scale),
+  ]))
+  host_runtime::unsubscribe(w, source.stop, wake)
+  match sent {
+    Ok(_) => Ok(link)
+    Err(e) => {
+      host_native::sock_close(sock)
+      Err(e)
+    }
+  }
+}
+
+fn open_chrome_agent(w : World, source : BrowserViewOpen) -> Result[ChromeAgentLink, String] {
+  let conn = hc_ws_connect(source.ws.as_cstr(), 5000)
+  let _ = source.ws.length()
+  if conn == 0L { return Err("the browser's DevTools did not answer") }
+  let wake = host_runtime::subscribe(source.stop)
+  if wake < 0 {
+    hc_ws_close(conn)
+    return Err("the browser is stopping")
+  }
+  let opened : Result[ChromeAgentLink, String] = {
+    let mut call = 1
+    let attached = chrome_cdp_exchange(
+      conn,
+      wake,
+      "Target.attachToTarget",
+      base_codec::json_obj([input_word("targetId", source.target), ("flatten", base_codec::json_bool(true))]),
+      call_id=call,
+    )
+    match attached {
+      Err(e) => Err(e)
+      Ok(doc) => match station_common::json_str_field(doc, "sessionId") {
+        None => Err("Chrome did not attach to the browser tab")
+        Some(sid) => {
+          call += 1
+          match chrome_cdp_exchange(conn, wake, "Page.getLayoutMetrics", base_codec::json_obj([]), call_id=call, session=sid) {
+            Err(e) => Err(e)
+            Ok(metrics) => {
+              let viewport = base_codec::json_get(metrics, "cssVisualViewport").unwrap_or(base_codec::json_null())
+              let width = screen_view_bound(viewport, "clientWidth", 1280)
+              let height = screen_view_bound(viewport, "clientHeight", 900)
+              let base = browser_screencast_base(1280, 1280, false)
+              let x_scale = base.max_width.to_double() / width.to_double()
+              let y_scale = base.max_height.to_double() / height.to_double()
+              let reduced = if x_scale < y_scale { x_scale } else { y_scale }
+              call += 1
+              match chrome_cdp_exchange(
+                conn,
+                wake,
+                "Runtime.evaluate",
+                base_codec::json_obj([input_word("expression", "window.devicePixelRatio"), ("returnByValue", base_codec::json_bool(true))]),
+                call_id=call,
+                session=sid,
+              ) {
+                Err(e) => Err(e)
+                Ok(eval_doc) => {
+                  let ratio = member_num(base_codec::json_get(eval_doc, "result").unwrap_or(base_codec::json_null()), "value").unwrap_or(1.0)
+                  let dpr = if ratio > 0.0 { ratio } else { 1.0 }
+                  let scale = (if reduced < 1.0 { reduced } else { 1.0 }) / dpr
+                  Ok(ChromeAgentLink::{ conn, sid, call, width, height, scale })
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  host_runtime::unsubscribe(w, source.stop, wake)
+  if opened.is_err() { hc_ws_close(conn) }
+  opened
+}
+
+pub fn BrowserAgentSession::open(
+  w : World,
+  connects : ConnectsHandle,
+  screen : String,
+  visible : (String) -> Bool,
+  before_open : () -> Result[Unit, String],
+) -> Result[BrowserAgentSession, String] {
+  let missing = "no screen " + screen + " on this station; the `screen` tool lists its screens"
+  let key = match browser_screen_segment(screen) {
+    Some(key) if valid_chrome_target(key) || valid_farview_target(key) => key
+    _ => return Err(missing)
+  }
+  let source = match connects.open_browser_view(key, false, false) {
+    Ok(source) => source
+    Err((404, _)) => return Err(missing)
+    Err((_, reason)) => return Err("The screen " + screen + " could not be opened: " + reason)
+  }
+  if source.owner == "" || source.login_workspace.is_some() || !visible(source.owner) {
+    return Err(missing)
+  }
+  before_open()?
+  if source.frame_port > 0 {
+    let link = open_farview_agent(w, source)?
+    Ok(BrowserAgentSession::{
+      owner: source.owner,
+      target: source.target,
+      title: source.title,
+      engine: "farview",
+      stop: source.stop,
+      closed: false,
+      farview: Some(link),
+      chrome: None,
+    })
+  } else {
+    let link = open_chrome_agent(w, source)?
+    Ok(BrowserAgentSession::{
+      owner: source.owner,
+      target: source.target,
+      title: source.title,
+      engine: "chrome",
+      stop: source.stop,
+      closed: false,
+      farview: None,
+      chrome: Some(link),
+    })
+  }
+}
+
+pub fn BrowserAgentSession::alive(self : BrowserAgentSession) -> Bool {
+  !self.closed && !host_runtime::cancelled(self.stop)
+}
+
+pub fn BrowserAgentSession::close(self : BrowserAgentSession) -> Unit {
+  if self.closed { return }
+  self.closed = true
+  if let Some(link) = self.farview { host_native::sock_close(link.sock) }
+  if let Some(link) = self.chrome { hc_ws_close(link.conn) }
+}
+
+pub fn BrowserAgentSession::picture(self : BrowserAgentSession, w : World) -> Result[DesktopPicture, String] {
+  if !self.alive() { return Err("the browser screen has ended") }
+  let wake = host_runtime::subscribe(self.stop)
+  if wake < 0 {
+    self.close()
+    return Err("the browser screen has ended")
+  }
+  let result = if let Some(link) = self.farview {
+    let width = (link.viewport.width.to_double() * link.viewport.scale + 0.5).to_int()
+    let height = (link.viewport.height.to_double() * link.viewport.scale + 0.5).to_int()
+    let first = if link.supports_jpeg { farview_view_frame(link, wake, "jpeg", JPEG_BASE_QUALITY) } else { Ok((Bytes::new(0), 0, 0)) }
+    match first {
+      Err(e) => Err(e)
+      Ok((native, native_w, native_h)) => {
+        if native.length() == 0 { link.supports_jpeg = false }
+        let fetched = if link.supports_jpeg {
+          Ok((native, native_w, native_h))
+        } else {
+          farview_view_frame(link, wake, "png", JPEG_BASE_QUALITY)
+        }
+        match fetched {
+          Err(e) => Err(e)
+          Ok((raw, hdr_w, hdr_h)) => {
+            let encoded = if link.supports_jpeg { Ok(raw) } else { host_native::image_jpeg_fit(raw, width, height, wake) }
+            match encoded {
+              Err(e) => Err(e)
+              Ok(jpeg) => match base_codec::media_facts_bytes(jpeg) {
+                Some(dims) => Ok(DesktopPicture::{ width: dims.width, height: dims.height, jpeg })
+                None if hdr_w > 0 && hdr_h > 0 && jpeg.length() >= 4 && jpeg[0].to_int() == 255 && jpeg[1].to_int() == 216 => Ok(DesktopPicture::{ width: hdr_w, height: hdr_h, jpeg })
+                None => Err("Farview did not return a JPEG picture")
+              }
+            }
+          }
+        }
+      }
+    }
+  } else if let Some(link) = self.chrome {
+    link.call += 1
+    match chrome_cdp_exchange(link.conn, wake, "Page.getLayoutMetrics", base_codec::json_obj([]), call_id=link.call, session=link.sid) {
+      Err(e) => Err(e)
+      Ok(metrics) => {
+        let viewport = base_codec::json_get(metrics, "cssVisualViewport").unwrap_or(base_codec::json_null())
+        let x = member_num(viewport, "pageX").unwrap_or(0.0)
+        let y = member_num(viewport, "pageY").unwrap_or(0.0)
+        let clip = base_codec::json_obj([
+          input_num("x", x),
+          input_num("y", y),
+          input_int("width", link.width),
+          input_int("height", link.height),
+          input_num("scale", link.scale),
+        ])
+        link.call += 1
+        match chrome_cdp_exchange(
+          link.conn,
+          wake,
+          "Page.captureScreenshot",
+          base_codec::json_obj([
+            input_word("format", "jpeg"),
+            input_int("quality", JPEG_BASE_QUALITY),
+            ("captureBeyondViewport", base_codec::json_bool(false)),
+            ("clip", clip),
+          ]),
+          call_id=link.call,
+          session=link.sid,
+        ) {
+          Err(e) => Err(e)
+          Ok(reply) => match base_codec::base64_decode(tab_string(reply, "data")) {
+            None => Err("Chrome did not return a JPEG picture")
+            Some(raw) => match base_codec::media_facts_bytes(raw) {
+              Some(dims) => Ok(DesktopPicture::{ width: dims.width, height: dims.height, jpeg: raw })
+              None => Err("Chrome did not return a picture size")
+            }
+          }
+        }
+      }
+    }
+  } else {
+    Err("the browser screen has ended")
+  }
+  host_runtime::unsubscribe(w, self.stop, wake)
+  if result.is_err() { self.close() }
+  result
+}
+
+pub fn BrowserAgentSession::input(
+  self : BrowserAgentSession,
+  w : World,
+  connects : ConnectsHandle,
+  portal : base_codec::Json,
+) -> Result[Unit, String] {
+  if !self.alive() { return Err("the browser screen has ended") }
+  let wake = host_runtime::subscribe(self.stop)
+  if wake < 0 {
+    self.close()
+    return Err("the browser screen has ended")
+  }
+  let result = if let Some(link) = self.farview {
+    match farview_input_message(portal, link.viewport) {
+      Some((key, value)) => farview_view_write(link, wake, key, value)
+      None => Ok(())
+    }
+  } else if let Some(link) = self.chrome {
+    let request = fn(method : String, params : Array[(String, base_codec::Json)]) -> Result[base_codec::Json, String] {
+      link.call += 1
+      chrome_cdp_exchange(link.conn, wake, method, base_codec::json_obj(params), call_id=link.call, session=link.sid)
+    }
+    chrome_screen_input(request, portal, link.width, link.height)
+  } else {
+    Err("the browser screen has ended")
+  }
+  host_runtime::unsubscribe(w, self.stop, wake)
+  if result.is_err() {
+    self.close()
+    return result
+  }
+  if deliberate_browser_input(portal) {
+    connects.browser_activity(self.owner, self.target, self.engine)
+  }
+  Ok(())
+}

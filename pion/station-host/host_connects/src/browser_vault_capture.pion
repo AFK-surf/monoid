@@ -70,12 +70,14 @@ fn BrowserManager::farview_vault_state(self : BrowserManager, w : World, session
         if seen_cookies.get(identity).is_none() { seen_cookies.set(identity,true); cookies.push(row) }
       }
     }
-    if let Ok(Arr(keys)) = farview_agent_json(w,tab.agent_port,tab.token,FarviewAgentCommand::Passkeys("get","")) {
-      for key in keys {
-        let id = tab_string(key,"credentialId")
-        if let Some(index) = seen_keys.get(id) {
-          if site_key_count(passkeys[index]) < site_key_count(key) { passkeys[index] = key }
-        } else { seen_keys.set(id,passkeys.length()); passkeys.push(key) }
+    if tab.supports_passkeys(w)? {
+      if let Ok(Arr(keys)) = farview_agent_json(w,tab.agent_port,tab.token,FarviewAgentCommand::Passkeys("get","")) {
+        for key in keys {
+          let id = tab_string(key,"credentialId")
+          if let Some(index) = seen_keys.get(id) {
+            if site_key_count(passkeys[index]) < site_key_count(key) { passkeys[index] = key }
+          } else { seen_keys.set(id,passkeys.length()); passkeys.push(key) }
+        }
       }
     }
   }
