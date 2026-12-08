@@ -75,7 +75,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.cache/wasm-vm-baseline-bench
-          key: wasm-vm-baseline-bench-linux-x64-v1-8d74be13-${{ hashFiles('pion/station/TOOLCHAIN', 'pion/wasm_vm/bench/runner/src/main.pion') }}
+          key: wasm-vm-baseline-bench-linux-x64-v1-bec1de0f-8d74be13-${{ hashFiles('pion/wasm_vm/bench/runner/src/main.pion') }}
 
       - name: Build wasmi 2.0.5 reference runner (cache miss only)
         run: |
@@ -116,7 +116,8 @@ jobs:
           # Verify bench/compare.py's exit-code-2 speed gate on synthetic runners (incl. 100x regression)
           # and the real runner's checksums (1 sample, fuel on/off) against wasmi 2.0.5's expected.txt.
           "$PIONC" build --release -p wasm_vm_bench -o "$RUNNER_TEMP/vmbench" pion/wasm_vm
-          # Build & cache pinned wasm_vm-v0.1.5 (8d74be13) baseline runner for same-engine 2x regression gating.
+          # Build & cache pinned baseline runner (pion@bec1de0f + wasm_vm@8d74be13) independently of the PR's
+          # pion/station/TOOLCHAIN so both wasm_vm and compiler/QBE/runtime regressions are caught on the same runner.
           VMBENCH_BASE="$HOME/.cache/wasm-vm-baseline-bench/vmbench_baseline"
           if [ ! -x "$VMBENCH_BASE" ]; then
             mkdir -p "$(dirname "$VMBENCH_BASE")" "$RUNNER_TEMP/vmbench_base_pkg/src"
@@ -129,7 +130,12 @@ jobs:
               '[dependencies]' \
               'wasm_vm = { git = "https://github.com/AFK-surf/pion-packages.git", rev = "8d74be133a54b117307197548a843fc8e209b0e6", subdir = "packages/wasm_vm" }' \
               > "$RUNNER_TEMP/vmbench_base_pkg/pion.toml"
-            "$PIONC" build --release -o "$VMBENCH_BASE" "$RUNNER_TEMP/vmbench_base_pkg"
+            printf '%s\n' 'bec1de0f2d339506bc37bad778c25e523b38447b' > "$RUNNER_TEMP/baseline_toolchain"
+            (
+              unset PIONC PION_QBE PION_RT_DIR PION_RT_LIB PION_BUILD_SHA
+              eval "$(PION_TOOLCHAIN_FILE="$RUNNER_TEMP/baseline_toolchain" sh pion/station/scripts/ensure-pionc.sh --print-env)"
+              "$PIONC" build --release -o "$VMBENCH_BASE" "$RUNNER_TEMP/vmbench_base_pkg"
+            )
           fi
           python3 pion/wasm_vm/bench/compare_test.py "$RUNNER_TEMP/vmbench" pion/wasm_vm/bench/bench.wasm
           # 1. Same-engine interleaved regression gate vs pinned wasm_vm-v0.1.5 baseline (healthy ~1.00x on any CPU):
