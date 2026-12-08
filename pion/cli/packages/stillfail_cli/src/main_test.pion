@@ -5,10 +5,12 @@ test "called_as takes the last path part, without .exe, in lower case" {
   debug_assert(called_as("") == "", "empty")
 }
 
-test "role_of: the job command's names run job_cli, any other the cli" {
+test "role_of: the job command's names, stillfail's, and its own" {
   debug_assert(role_of("stillfail-job") == "job", "stillfail-job")
   debug_assert(role_of("ember-job") == "job", "ember-job")
+  debug_assert(role_of("stillfail") == "main", "stillfail")
+  debug_assert(role_of("monoid") == "main", "monoid")
+  debug_assert(role_of("ember") == "main", "ember")
   debug_assert(role_of("stillfail-cli") == "cli", "stillfail-cli")
-  debug_assert(role_of("stillfail") == "cli", "stillfail")
-  debug_assert(role_of("monoid") == "cli", "monoid")
+  debug_assert(role_of("status") == "cli", "a command")
 }

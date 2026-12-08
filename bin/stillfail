@@ -36,6 +36,9 @@
 #                                                       creates a git worktree using a lockless 2-generation copy-on-write
 #                                                       cache under <common-git-dir>/cow/, falling back to git worktree
 # The data is in $STILLFAIL_DATA, default ~/.stillfail (another product's own: below).
+# This stays a script sh runs, in a release too: the desktop apps read it for the words "stillfail move <folder>" and run
+# it with sh. Here are the commands that replace, move or remove the release, and `start`, whose process must be
+# stillfail-station itself (its service's main pid); the others are stillfail-cli's (at the end).
 set -eu
 # Called through a link (~/.local/bin/stillfail): the app is where the link points.
 # Avoid `$(readlink -f ... || echo "$0")`: macOS BSD `readlink -f` prints a partial path to stdout before exiting
@@ -646,68 +649,19 @@ $plan
 PLAN
     [ -n "$script" ] || { echo "stillfail update: no installer to run" >&2; exit 1; }
     STILLFAIL_DATA=$data exec sh "$script" ;;
-  "station enroll") shift 2; exec "$station" enroll "$@" --data "$data" ;;
-  "status "*) shift; exec "$station" status "$@" --data "$data" ;;
-  "station status") shift 2; exec "$station" status "$@" --data "$data" ;;
-  "station id") shift 2; exec "$station" id "$@" --data "$data" ;;
-  "lock status"|"lock reset") what=$2; shift 2; exec "$station" lock "$what" "$@" --data "$data" ;;
-  "heap "*) shift; exec "$station" heap "$@" --data "$data" ;;
-  "worktree "*|"worktree"|"-C "*|"-C"*)
-    if [ "${1:-}" = "-C" ]; then
-      [ $# -ge 3 ] && [ "${3:-}" = "worktree" ] || { echo "usage: stillfail [-C <repo>] worktree add [--detach|-d|-b <branch>|-B <branch>] <path> [<commit-ish>]" >&2; exit 2; }
-      repo_dir=$2
-      shift 3
-      set -- -C "$repo_dir" "$@"
-    elif [ "${1:-}" != "worktree" ]; then
-      case "${1:-}" in
-        -C?*)
-          [ $# -ge 2 ] && [ "${2:-}" = "worktree" ] || { echo "usage: stillfail [-C <repo>] worktree add [--detach|-d|-b <branch>|-B <branch>] <path> [<commit-ish>]" >&2; exit 2; }
-          repo_dir=${1#-C}
-          shift 2
-          set -- -C "$repo_dir" "$@" ;;
-        *)
-          echo "usage: stillfail [-C <repo>] worktree add [--detach|-d|-b <branch>|-B <branch>] <path> [<commit-ish>]" >&2; exit 2 ;;
-      esac
-    else
-      shift
-    fi
-    pion_bin=${STILLFAIL_STATION_PION:-$here/station/stillfail-station-pion}
-    if [ "${STILLFAIL_STATION_ENGINE:-}" != node ] && [ -x "$pion_bin" ] && [ ! -d "$pion_bin" ]; then
-      exec "$pion_bin" worktree "$@"
-    fi
-    node=""
-    for at in "${STILLFAIL_NODE:-}" "$here/node/bin/node"; do
-      [ -n "$at" ] && [ -x "$at" ] && [ ! -d "$at" ] && { node=$at; break; }
+  *)
+    # Every other command, the usage too, is stillfail-cli's, one for every platform (pion/cli/packages/main_cli): told
+    # which release this is and the path this was called by. $STILLFAIL_CLI, else the release's own, else (a clone) the
+    # prebuilt one of this checkout's sources.
+    cli=""
+    for at in "${STILLFAIL_CLI:-}" "$here/station/stillfail-cli"; do
+      [ -n "$at" ] && [ -x "$at" ] && [ ! -d "$at" ] && { cli=$at; break; }
     done
-    [ -n "$node" ] || node=$(command -v node 2>/dev/null || true)
-    entry=""
-    if [ -f "$here/station/main.js" ]; then entry=$here/station/main.js
-    elif [ -f "$here/station/src/main.ts" ]; then entry=$here/station/src/main.ts
+    if [ -z "$cli" ] && [ -f "$here/scripts/native.ts" ]; then
+      node=${STILLFAIL_NODE:-$(command -v node 2>/dev/null || true)}
+      # (the last line: what building it says comes before)
+      [ -z "$node" ] || cli=$("$node" "$here/scripts/native.ts" file cli | tail -n 1)
     fi
-    if [ -n "$node" ] && [ -n "$entry" ]; then
-      exec "$node" "$entry" worktree "$@"
-    fi
-    echo "stillfail worktree: neither $pion_bin nor Node with station entry in $here/station is available; reinstall still.fail" >&2
-    exit 1 ;;
-  "admin "*)
-    # Node's admin CLI (station/admin-cli.js in a release, bin/admin-cli.ts in a clone), told the data as
-    # $STILLFAIL_DATA; a --data of the person's own, after it, wins.
-    shift
-    cmd=${STILLFAIL_CMD:-$(basename "$0")}
-    # Node: $STILLFAIL_NODE, else the release's own, else the PATH's.
-    node=""
-    for at in "${STILLFAIL_NODE:-}" "$here/node/bin/node"; do
-      [ -n "$at" ] && [ -x "$at" ] && [ ! -d "$at" ] && { node=$at; break; }
-    done
-    [ -n "$node" ] || node=$(command -v node 2>/dev/null || true)
-    entry=""
-    if [ -f "$here/station/admin-cli.js" ]; then entry=$here/station/admin-cli.js
-    elif [ -f "$here/bin/admin-cli.ts" ]; then entry=$here/bin/admin-cli.ts
-    fi
-    if [ -n "$node" ] && [ -n "$entry" ]; then
-      STILLFAIL_CMD=$cmd STILLFAIL_DATA=$data exec "$node" "$entry" "$@"
-    fi
-    echo "stillfail admin: no Node with admin-cli in $here/station or $here/bin; update ($cmd update) or reinstall still.fail" >&2
-    exit 1 ;;
-  *) echo "usage: stillfail start [--port N] | stillfail move <folder> | stillfail status | stillfail update [--beta|--stable] | stillfail station enroll <cloud-origin> <token> [--provider comma] [--lock <hash>] [--join | --stay] | stillfail station id | stillfail lock status | stillfail lock reset [--workspace <id>] | stillfail heap | stillfail [-C <repo>] worktree <args> | stillfail admin <command>" >&2; exit 2 ;;
+    [ -x "$cli" ] || { echo "stillfail: no stillfail-cli in $here/station; reinstall still.fail" >&2; exit 1; }
+    STILLFAIL_CLI_APP=$here STILLFAIL_CLI_ARGV0=$0 exec "$cli" "$@" ;;
 esac
