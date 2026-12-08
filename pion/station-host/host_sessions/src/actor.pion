@@ -1226,7 +1226,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       box.stop()
       while true { match box.receive() { Some(req) => refuse_stopping(req); None => break } }
       // (each was ended before the handover was written but those handed over; one begun since is ended now)
-      for key in owner.active.keys() { match owner.active.get(key) { Some(run) if left_turns.get(key) != Some(run.turn) => { host_runtime::cancel(run.stop); let _ = finish(w,engine,db,key,run.turn,Some("station stopped")) }; _ => () } }
+      finish_remaining_active_stopping(w,engine,db,owner,left_turns)
     })
     for key in owner.active.keys() { match owner.active.get(key) { Some(r) => r.input.release(w); None => () } }
     for id in owner.accounts.keys() { owner.accounts[id].box.release(w) }
