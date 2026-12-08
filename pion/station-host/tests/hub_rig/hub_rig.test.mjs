@@ -35,6 +35,7 @@ function runSuite(name) {
 test("hub-rig(smoke): real actor.pion::run loop, MCP chat_post + chat_state, virtual clock 60s waitOver", () => runSuite("smoke"));
 test("hub-rig(notice-code-e2e): live failed model turn persists station.notice.modelWhy in entries.notice", () => runSuite("notice-code-e2e"));
 test("hub-rig(long-chat): mid-turn compaction steer, unsteerable one-shot prompt, short chat skip, cleared long chat", () => runSuite("long-chat"));
+test("hub-rig(steer-ack): a steer posted mid-turn is given once after Written and Read in either order, never on a stale ack", () => runSuite("steer-ack"));
 test("hub-rig(actor-afresh-source): live account-switch failover across 513 runtime_sessions rows clears resume and switches profile", () => runSuite("actor-afresh-source"));
 test("hub-rig(background-work-read): restart recovery dispatches rate_limit refill and restores 600s waiting timer", () => runSuite("background-work-read"));
 test("hub-rig(many-threads-bounded): 10x extra joined threads keeps cleared prompt and tool execution bounded", () => runSuite("many-threads-bounded"));

@@ -396,6 +396,14 @@ pub fn Ctx::task_hardware_ok(self : Ctx, t : Target, tier : Tier, pool : String,
   true
 }
 
+///| `task_hardware_ok` with nothing said or counted (a row of an id another row already fits, `task.pion`).
+pub fn Ctx::task_hardware_fits(self : Ctx, t : Target, tier : Tier, pool : String, tols : Array[Toleration], cs : Array[(String, Program)]) -> Bool {
+  if t.kind == "sandbox" && !self.sandbox_asked(t, pool) {
+    return false
+  }
+  self.task_hardware_blocker(t, tier, tols, cs).0 == ""
+}
+
 ///| Whether a task asks for a sandbox `t` may be (a Colab VM woken for it costs its accounts' quota, another holds
 ///| none of the station's checkouts): it names it, requires a GPU or labels, or the branch's pool names its sandboxes
 ///| (by `members`, which hold `t`, by `labels`, or by an `expr` that says "sandbox"). A pool of every target, or of

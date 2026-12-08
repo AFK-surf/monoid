@@ -45,7 +45,9 @@ fn Ctx::task(self : Ctx, rule : Rule, fair : Fair) -> form::Json {
       // With a plugin filter, the targets the hardware fits are asked of it as one batch first (every row of the
       // world, two that say one id included: the filter may keep either); with none, each is taken as it is met, so a
       // decision without plugins says its refusals in the order it always did. Of the rows kept, the first of an id
-      // fits, as it does with none.
+      // fits, as it does with none. A row of an id whose earlier row the hardware already fits is asked too but
+      // refused in silence: with none it is never looked at, so a filter that keeps every row refuses (and spills
+      // for) nothing a decision without it would not.
       let filtering = self.hooks.custom_filter is Some(_)
       let hw : Array[(Target, Option[Account])] = []
       let ready : Array[Candidate] = []
@@ -57,10 +59,17 @@ fn Ctx::task(self : Ctx, rule : Rule, fair : Fair) -> form::Json {
         } else {
           self.in_pool(pools[bi], t)
         }
-        if eligible && !has_target(fit, t.id) && self.task_hardware_ok(t, tier, pools[bi], tols, cs) {
+        if eligible && !has_target(fit, t.id) {
           if filtering {
-            hw.push((t, None))
-          } else {
+            let fits = if has_pair_target(hw, t.id) {
+              self.task_hardware_fits(t, tier, pools[bi], tols, cs)
+            } else {
+              self.task_hardware_ok(t, tier, pools[bi], tols, cs)
+            }
+            if fits {
+              hw.push((t, None))
+            }
+          } else if self.task_hardware_ok(t, tier, pools[bi], tols, cs) {
             self.task_fits(t, tier, scorers, tols, fair.penalty, fit, ready)
           }
         }
@@ -142,6 +151,17 @@ fn Ctx::task_fits(self : Ctx, t : Target, tier : Tier, scorers : Array[Scorer], 
   } else {
     self.refuse(t.id, "", tier.name, blocker_code(why), why)
   }
+}
+
+fn has_pair_target(ps : Array[(Target, Option[Account])], id : String) -> Bool {
+  let mut i = 0
+  while i < ps.length() {
+    if ps[i].0.id == id {
+      return true
+    }
+    i = i + 1
+  }
+  false
 }
 
 fn has_target(ts : Array[Target], id : String) -> Bool {

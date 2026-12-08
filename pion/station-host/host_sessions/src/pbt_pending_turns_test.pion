@@ -1,0 +1,346 @@
+// Command-sequence properties of a running turn's steering (`prop::check_commands`), the shape of #11180, driven
+// through the production `handle_turn_written`, `handle_turn_read` and `deliver_pending_with` on a `:memory:`
+// station store: people's messages queued at any time, deliveries asked for at any time (a message posted, a letter
+// filed), the runner's `Written` and `Read` of the current turn or of a turn before it (late, repeated, in either
+// order), turns ending and the next one starting from what waits. As the actor does, a handler answering `true` is
+// followed by a delivery. Each step carries every choice it makes: a replay draws nothing.
+//
+// - `steer_delivered_once`: a message reaches the runner at most once (as a steer or in the prompt a turn starts
+//   with), never while the turn has input it has not written or read, its delivery is marked done in the store only
+//   once the turn that carried it wrote it, and once the turn has written and read all it was given, `Written` or
+//   `Read` wakes delivery for what waits, so it is steered in at once (no waiting for an unrelated wake).
+// - `stale_turn_ignored`: `Written` or `Read` of a turn before the current one, or of none, changes nothing of the
+//   current turn and wakes nothing.
+
+import "base_codec"
+import "effect"
+import "host_runtime"
+import "prop"
+import "sql_db"
+import "station_store"
+import "station_sys"
+import "host_shim"
+import "station_jobs"
+
+/// Seeds the CI leg runs; a deep local hunt raises them.
+let PT_CASES : Int = 40
+
+enum PtCmd {
+  /// A person posts a message to the chat's thread.
+  PtPost
+  /// Delivery is asked for (as the actor does when anything arrives).
+  PtDeliver
+  /// The runner says it wrote its input: of the current turn (0), the turn before (1) or an unknown one (2).
+  PtWritten(Int)
+  /// The runner says the input was read: of the current turn (0), the turn before (1) or an unknown one (2).
+  PtRead(Int)
+  /// The current turn ends (only once it has written all it was given: a turn ending with input it did not write is
+  /// `finish`'s, not this property's).
+  PtEnd
+}
+
+fn pt_show(c : PtCmd) -> String {
+  match c {
+    PtPost => "Post"
+    PtDeliver => "Deliver"
+    PtWritten(w) => "Written(" + pt_which(w) + ")"
+    PtRead(w) => "Read(" + pt_which(w) + ")"
+    PtEnd => "End"
+  }
+}
+
+fn pt_which(w : Int) -> String {
+  if w == 0 { "current" } else if w == 1 { "previous" } else { "unknown" }
+}
+
+fn pt_gen(rng : effect::Rng) -> Array[PtCmd] {
+  let n = 4 + rng.below(40)
+  let out : Array[PtCmd] = []
+  for _ in 0..<n {
+    let p = rng.below(16)
+    out.push(
+      if p < 4 {
+        PtPost
+      } else if p < 6 {
+        PtDeliver
+      } else if p < 10 {
+        PtWritten(if rng.below(4) == 0 { 1 + rng.below(2) } else { 0 })
+      } else if p < 14 {
+        PtRead(if rng.below(4) == 0 { 1 + rng.below(2) } else { 0 })
+      } else {
+        PtEnd
+      }
+    )
+  }
+  out
+}
+
+fn pt_simplify(c : PtCmd) -> Array[PtCmd] {
+  match c {
+    PtWritten(w) if w > 0 => [PtWritten(0)]
+    PtRead(w) if w > 0 => [PtRead(0)]
+    _ => []
+  }
+}
+
+fn pt_must(ok : Bool, what : String) -> Unit {
+  if !ok {
+    panic("pbt pending turns setup: " + what)
+  }
+}
+
+/// What a message is in the model: waiting, given to turn `t` (not yet written), or written by its turn.
+struct PtMsg {
+  n : Int64
+  marker : String
+  mut given : Int
+  mut turn : String
+  mut written : Bool
+}
+
+fn pt_fail(id : String, detail : String, step : Int) -> Option[prop::PropFailure] {
+  Some(prop::failure(id, detail, step_index=step))
+}
+
+/// The markers of `msgs` a text carries.
+fn pt_seen_in(msgs : Array[PtMsg], text : String) -> Array[Int] {
+  let out : Array[Int] = []
+  for i in 0..<msgs.length() {
+    if text.contains(msgs[i].marker) {
+      out.push(i)
+    }
+  }
+  out
+}
+
+fn pt_run(steps : Array[PtCmd]) -> Option[prop::PropFailure] {
+  let store = match station_store::Store::open(":memory:") {
+    Ok(s) => s
+    Err(e) => panic(e.message)
+  }
+  let db = store.db
+  let dir = station_sys::tmpdir() + "/pbt-pending-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()
+  let owner = wt_test_owner(dir)
+  let key = "s-pbt-steer"
+  pt_must(
+    db.exec(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,profile_pinned,profiles,model,workspace,token,created_at,last_active_at,ws) " +
+      "VALUES('" + key + "','ember','" + key + "','claude','cc1',0,NULL,'opus','/w','tok',1,1,'ws1');" +
+      "INSERT INTO threads(id,surface,channel,thread_ts,home,created_at) VALUES(1,'chat','CHAT','" + key + "','" + key + "',1);" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'" + key + "','ember',1);",
+    ).is_ok(),
+    "seed the session",
+  )
+  let msgs : Array[PtMsg] = []
+  let turns : Array[String] = []
+  let started : Array[String] = []
+  let result = pt_steps(db, owner, key, steps, msgs, turns, started, 1000L)
+  store.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+  result
+}
+
+fn pt_steps(db : sql_db::Db, owner : TurnOwner, key : String, steps : Array[PtCmd], msgs : Array[PtMsg], turns : Array[String], started : Array[String], start_now : Int64) -> Option[prop::PropFailure] {
+  let mut now = start_now
+  for i in 0..<steps.length() {
+    now += 10L
+    // What the turn had before this step, for what may be delivered in it.
+    let before = owner.active.get(key)
+    let current_before = match before {
+      Some(r) => r.turn
+      None => ""
+    }
+    let mut wake = false
+    let mut delivered_by_step = false
+    match steps[i] {
+      PtPost => {
+        let marker = "<<m" + msgs.length().to_string() + ">>"
+        let n = match db.tx(fn(t : sql_db::Db) -> Result[Int64, sql_db::SqlError] {
+          let (n, _) = station_store::insert_message_in_tx(t, station_store::NewMessage::{
+            thread: 1L, ts: None, author_kind: "person", author: "u1", agent_identity: None,
+            text: Some("steer " + marker), attachments: None, quotes: None, declared: None, client: None,
+            card: None, options: None, proposal: None, at: now,
+          })?
+          let _ = t.run("INSERT INTO deliveries(thread,n,session,delivered_at) VALUES(1,?1,?2,NULL)", [sql_db::int64_to_json(n), base_codec::json_str(key)])?
+          Ok(n)
+        }) {
+          Ok(n) => n
+          Err(e) => return pt_fail("store", "posting failed: " + e.message, i)
+        }
+        msgs.push(PtMsg::{ n, marker, given: 0, turn: "", written: false })
+      }
+      PtDeliver => delivered_by_step = true
+      PtWritten(w) => {
+        let turn = pt_turn_of(turns, w)
+        let snap = pt_snapshot(owner, key)
+        match handle_turn_written(db, owner, key, turn, now) {
+          Ok(b) => wake = b
+          Err(e) => return pt_fail("store", "Written failed: " + e.message, i)
+        }
+        if w != 0 || current_before == "" {
+          if wake || pt_snapshot(owner, key) != snap {
+            return pt_fail("stale_turn_ignored", "Written of " + pt_which(w) + " turn '" + turn + "' " + (if wake { "woke delivery" } else { "changed the turn" }) + ": " + snap + " -> " + pt_snapshot(owner, key), i)
+          }
+        } else {
+          for m in msgs {
+            if m.given > 0 && m.turn == current_before && !m.written {
+              m.written = true
+            }
+          }
+        }
+      }
+      PtRead(w) => {
+        let turn = pt_turn_of(turns, w)
+        let snap = pt_snapshot(owner, key)
+        wake = handle_turn_read(db, owner, key, turn)
+        if (w != 0 || current_before == "") && (wake || pt_snapshot(owner, key) != snap) {
+          return pt_fail("stale_turn_ignored", "Read of " + pt_which(w) + " turn '" + turn + "' " + (if wake { "woke delivery" } else { "changed the turn" }) + ": " + snap + " -> " + pt_snapshot(owner, key), i)
+        }
+      }
+      PtEnd =>
+      match owner.active.get(key) {
+        Some(r) if r.pending.is_none() => {
+          let _ = owner.active.remove(key)
+        }
+        _ => ()
+      }
+    }
+    // The handlers' wake, as the actor follows it: one delivery.
+    let waiting_now = pt_waiting(msgs)
+    match steps[i] {
+      PtWritten(0) | PtRead(0) =>
+      match owner.active.get(key) {
+        Some(r) if r.turn == current_before && r.steerable && r.pending.is_none() && !r.unread && waiting_now > 0 && !wake =>
+        return pt_fail("steer_delivered_once", pt_show(steps[i]) + " left the turn free to steer with " + waiting_now.to_string() + " message(s) waiting but woke no delivery", i)
+        _ => ()
+      }
+      _ => ()
+    }
+    let busy_at_deliver = match owner.active.get(key) {
+      Some(r) => r.pending.is_some() || r.unread
+      None => false
+    }
+    if wake || delivered_by_step {
+      match pt_deliver(db, owner, key, turns, started, now) {
+        Ok(_) => ()
+        Err(e) => return pt_fail("store", "delivery failed: " + e, i)
+      }
+    }
+    // What reached the runner in this step: steers on the current turn's input, or a new turn's prompt.
+    let texts : Array[String] = []
+    match before {
+      Some(r) => {
+        while true {
+          match r.input.try_recv() {
+            Ok(Some(t)) => texts.push(t)
+            _ => break
+          }
+        }
+      }
+      None => ()
+    }
+    while started.length() > 0 {
+      match started.pop() {
+        Some(t) => texts.push(t)
+        None => ()
+      }
+    }
+    let turn_now = match owner.active.get(key) {
+      Some(r) => r.turn
+      None => ""
+    }
+    for t in texts {
+      if busy_at_deliver && turn_now == current_before && current_before != "" {
+        return pt_fail("steer_delivered_once", "the runner was given input while its turn had input not yet written or read: " + t, i)
+      }
+      for j in pt_seen_in(msgs, t) {
+        let m = msgs[j]
+        m.given += 1
+        m.turn = turn_now
+        if m.given > 1 {
+          return pt_fail("steer_delivered_once", "message " + j.to_string() + " reached the runner " + m.given.to_string() + " times", i)
+        }
+      }
+    }
+    // Every message waiting while a turn is free to steer is steered in by the delivery that follows a wake.
+    match owner.active.get(key) {
+      Some(r) if (wake || delivered_by_step) && r.steerable && pt_waiting(msgs) > 0 && r.turn == current_before && !busy_at_deliver =>
+      return pt_fail("steer_delivered_once", "a delivery left " + pt_waiting(msgs).to_string() + " message(s) waiting on a turn free to steer", i)
+      _ => ()
+    }
+    // The store marks done exactly what a turn wrote.
+    for j in 0..<msgs.length() {
+      let m = msgs[j]
+      let done = match db.first("SELECT delivered_at FROM deliveries WHERE thread=1 AND n=?1 AND session=?2", [sql_db::int64_to_json(m.n), base_codec::json_str(key)]) {
+        Ok(Some(row)) => !(sql_db::row_val(row, "delivered_at") is Null)
+        _ => false
+      }
+      if done != m.written {
+        return pt_fail("steer_delivered_once", "message " + j.to_string() + " is " + (if done { "" } else { "not " }) + "marked delivered in the store, though its turn " + (if m.written { "wrote" } else { "has not written" }) + " it", i)
+      }
+    }
+  }
+  None
+}
+
+fn pt_waiting(msgs : Array[PtMsg]) -> Int {
+  let mut n = 0
+  for m in msgs {
+    if m.given == 0 {
+      n += 1
+    }
+  }
+  n
+}
+
+fn pt_turn_of(turns : Array[String], w : Int) -> String {
+  if w == 0 {
+    if turns.length() > 0 { turns[turns.length() - 1] } else { "" }
+  } else if w == 1 {
+    if turns.length() > 1 { turns[turns.length() - 2] } else { "t-none" }
+  } else {
+    "t-unknown"
+  }
+}
+
+fn pt_snapshot(owner : TurnOwner, key : String) -> String {
+  match owner.active.get(key) {
+    Some(r) => r.turn + " pending=" + r.pending.is_some().to_string() + " unread=" + r.unread.to_string()
+    None => "none"
+  }
+}
+
+/// `deliver_pending_with` as the actor runs it, a new turn started as `deliver_pending` starts one: steerable, its
+/// first input pending until written.
+fn pt_deliver(db : sql_db::Db, owner : TurnOwner, key : String, turns : Array[String], started : Array[String], now : Int64) -> Result[Unit, String] {
+  deliver_pending_with(
+    db,
+    owner,
+    Some([key]),
+    fn(_p, _st, _bx) {},
+    fn(_k) { true },
+    fn(_r) { None },
+    fn(_r, _k, _rt, _p, _pin) { true },
+    fn(_tids) {},
+    fn(_b, _r, k, _ka, _th, prompt, pending, _nw) {
+      let turn = "t" + (turns.length() + 1).to_string()
+      turns.push(turn)
+      started.push(prompt)
+      owner.active.set(k, Running::{ ..r2_make_run("cc1", turn, ["cc1"]), steerable: true, pending: Some(pending) })
+      Ok(true)
+    },
+    now,
+  )
+}
+
+test "pbt pending turns: a steer reaches the runner once, after its turn is free, and stale acks change nothing" {
+  prop::check_commands("pending_turns", prop::config(PT_CASES), pt_gen, pt_run, pt_show, simplify=Some(pt_simplify))
+}
+
+// Shrunk from `pending_turns` with #11180's wakes taken out (`handle_turn_written`, `handle_turn_read` answering
+// `false`) and with a stale `Read` taken for the current turn's: replayed with no generator.
+test "pbt pending turns: the shrunk #11180 cases replay held" {
+  prop::replay_commands("pending_turns written wakes", [PtPost, PtDeliver, PtPost, PtWritten(0)], pt_run, pt_show)
+  prop::replay_commands("pending_turns read wakes", [PtPost, PtDeliver, PtWritten(0), PtPost, PtRead(0)], pt_run, pt_show)
+  prop::replay_commands("pending_turns stale read", [PtPost, PtDeliver, PtPost, PtWritten(0), PtRead(2)], pt_run, pt_show)
+}
