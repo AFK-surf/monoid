@@ -114,7 +114,7 @@ const OLDEST_STATION = numberOf(read("client/core-ts/src/station/oldest.ts"), "c
 // rather than passing against a contract of the past.
 const SAID = [
   ["pion/station-host/host_sessions/src/scheduling_door.pion", read("pion/station-host/host_sessions/src/scheduling_door.pion"), [
-    '("GET","/scheduling/policy") => SettingsAnswered(sched_policy_get(',
+    '("GET","/scheduling/policy") => self.sched_policy_route(w,owner,ask,a)',
     '("POST","/scheduling/explain") | ("POST","/scheduling/simulate") =>',
     '[("ok",base_codec::json_bool(ok)),("lines",base_codec::json_arr(lines)),("decision",prop(out,"decision")),("trace",prop(out,"trace"))]',
   ]],

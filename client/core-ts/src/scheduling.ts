@@ -1,6 +1,7 @@
 // The workspace's scheduling policy as a member reads it, and what it would decide now, read-only: what
 // pion/station-host scheduling_door.pion answers. `scheduling.policy {stations}` asks `GET /scheduling/policy` (the
-// policy, its epoch and hash, and what it would have done in shadow, `shadowStats`) of the first of `stations` (the
+// policy, its epoch and hash, with none kept the default it stands by, `defaultPolicy`, and what it would have done
+// in shadow, `shadowStats`) of the first of `stations` (the
 // workspace's up, in the order the page lists them) that serves it; `scheduling.explain {stations, request}` asks
 // `POST /scheduling/explain` what pion/sched would decide for `request` over the workspace as it stands, and why
 // (`lines`). A station from before them (404, 405, 501) is passed over for the next; none serving them answers
@@ -103,6 +104,7 @@ export function answered(kind: SchedulingCall["kind"], station: string, a: unkno
       epoch: typeof epoch === "number" && Number.isFinite(epoch) ? epoch : 0,
       policyHash: typeof hash === "string" ? hash : "",
       policy: obj("policy"),
+      defaultPolicy: obj("defaultPolicy"),
       shadowStats: obj("shadowStats"),
     };
   }

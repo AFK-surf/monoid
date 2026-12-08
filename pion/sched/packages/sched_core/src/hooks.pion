@@ -222,14 +222,16 @@ fn with_plugin_parts(c : Candidate, extra : Array[(String, Double)]) -> Candidat
     i = i + 1
   }
   let mut total = c.score
+  let mut points = c.plugin_points
   let mut k = 0
   while k < extra.length() {
     if is_finite(extra[k].1) {
       let v = round4(extra[k].1)
       add_part(parts, "plugin:" + extra[k].0, v)
       total = total + v
+      points = round4(points + v)
     }
     k = k + 1
   }
-  Candidate::{ ..c, score: round4(total), breakdown: parts }
+  Candidate::{ ..c, score: round4(total), breakdown: parts, plugin_points: points }
 }

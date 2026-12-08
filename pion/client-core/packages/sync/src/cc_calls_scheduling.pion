@@ -1,7 +1,8 @@
 // The workspace's scheduling policy as a member reads it, and what it would decide now, read-only, 1:1 with
 // `client/core-ts/src/scheduling.ts` (`parseScheduling`, `run`, `answered`): what pion/station-host
 // scheduling_door.pion answers. `scheduling.policy {stations}` asks `GET /scheduling/policy` (the policy, its epoch and
-// hash, and what it would have done in shadow, `shadowStats`) of the first of `stations` (the workspace's up, in the
+// hash, with none kept the default it stands by, `defaultPolicy`, and what it would have done in shadow,
+// `shadowStats`) of the first of `stations` (the workspace's up, in the
 // order the page lists them) that serves it; `scheduling.explain {stations, request}` asks `POST /scheduling/explain`
 // what pion/sched would decide for `request` over the workspace as it stands, and why (`lines`). A station from before
 // them (404, 405, 501) is passed over for the next; none serving them answers `{supported: false}`, never an error. A
@@ -163,6 +164,7 @@ fn sched_answered(explain : Bool, station : String, a : base_codec::Json) -> bas
       ("epoch", match base_codec::json_get(a, "epoch") { Some(base_codec::Json::Num(n, raw)) => base_codec::Json::Num(n, raw); _ => base_codec::json_int(0) }),
       ("policyHash", match base_codec::json_get(a, "policyHash") { Some(base_codec::Json::Str(h)) => base_codec::json_str(h); _ => base_codec::json_str("") }),
       ("policy", obj("policy")),
+      ("defaultPolicy", obj("defaultPolicy")),
       ("shadowStats", obj("shadowStats")),
     ])
   }

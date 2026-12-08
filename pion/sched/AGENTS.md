@@ -23,7 +23,7 @@ matches; `packages/sched_plugin` runs Monoid's schedule plugins (`pion/plugin_sd
   float ops answer canonical NaNs: the same input gives the same bytes on every end and CPU, alone or beside other
   plugins.
 - Hooks are asked once a batch (a tier's pairs, each target and account said once); a pair is a real
-  `(target, account)` or a compute task's `(target, none)`, and the account is always the pair's own, never what a
+  `(target, account)` or a compute task's or `stationOnly` chat's `(target, none)`, and the account is always the pair's own, never what a
   target's fields say. A target or account is told apart by its place in the world, never its id. One too deep or
   too large to hand over is left out of the request (its pairs get no opinion), never the whole batch. Each decision
   starts every plugin from a clean instance, so no state of a plugin reaches another decision.
@@ -47,7 +47,9 @@ matches; `packages/sched_plugin` runs Monoid's schedule plugins (`pion/plugin_sd
   refusing what it cannot check statically.
 - Output is bytes other languages compare: every score part is rounded to 4 decimals, every list ordered by a fixed
   rule (score, then target id, then profile id, bytewise; a rule with `strictMeteredPriority` puts accounts paid
-  for already first and metered ones by `priority` before the score), every refusal a stable code. Changing a code, a default
+  for already first and metered ones by `priority` before the score; one with `strictScorerOrder` ranks by each
+  scorer's own unrounded key in turn, never the sum, so a default compiled from today's comparators ranks as they do),
+  every refusal a stable code. Changing a code, a default
   weight, a field name or an order changes the contract: update `vectors/conformance.json` in the same change.
 - `vectors/conformance.json` is the cross-language golden file. Each case keeps readable `assert`s beside its frozen
   `expect`; `stillfail-sched conformance <file> --update` rewrites `expect` from this build (review the diff, never
