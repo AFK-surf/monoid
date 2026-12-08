@@ -519,6 +519,25 @@ fn plugin_claim_case(w : World, a : String, b : String) -> Result[Unit,String] {
   let (s3,_) = host_upkeep::plugin_connect_claim(a,"A","w1","acme.split",online_full=both)?
   let (s4,_) = host_upkeep::plugin_connect_claim(b,"B","w1","acme.split",online_full=both)?
   must(s3 != s4,"one station holds it: A " + s3.to_string() + ", B " + s4.to_string())?
+  // (what it is given of the stations: itself counted in when left out, one named twice once, none with no id)
+  must(host_upkeep::plugin_connect_claim(a,"","w1","acme.none",online_full=["A"]) is Err(_) && !known(a,"acme.none"),"no station id: refused, nothing written")?
+  let solo = host_upkeep::plugin_connect_leader("w1","acme.twice",["A","B"])
+  let (t1,_) = host_upkeep::plugin_connect_claim(b,"B","w1","acme.twice",online_full=["A","A","B","B"])?
+  let (t2,_) = host_upkeep::plugin_connect_claim(a,"A","w1","acme.twice",online_full=["B"])?
+  must(t1 == (solo == "B") && t2 == (solo == "A") && t1 != t2,"one leader of A and B however they are named")?
+  // (another workspace's claim is had from the first page asked from just before its place, among many others)
+  let many : Array[base_codec::Json] = []
+  for i in 0..<600 {
+    let filler = fn(id : String) -> Result[base_codec::Json,String] {
+      match base_codec::json_parse(CONNECT) { Ok(e) => Ok(host_upkeep::claim_of_entry(e,id,"plugin","w2","A",1L)); Err(e) => Err(e) }
+    }
+    many.push(filler("a" + i.to_string())?)
+    many.push(filler("z" + i.to_string())?)
+  }
+  let _ = host_upkeep::directory_merge(w,b,many)?
+  let (w2,_) = host_upkeep::plugin_connect_claim(b,"B","w2","acme.other")?
+  let (page,_) = host_upkeep::directory_page(w,b,"w2",host_upkeep::plugin_connect_cursor_before("acme.other"),host_upkeep::PAGE_SIZE)
+  must(w2 && page.length() > 0 && jstr(jget(page[0],"known"),"id") == "acme.other" && jstr(page[0],"holder") == "B","the first page from just before its place begins with it: " + page.length().to_string())?
   // (a config.json connect's brought in line beside it leaves the plugin's claim as it is)
   let _ = host_upkeep::directory_refresh(w,a,"A","w1",Some([]))?
   let (ah3,_) = host_upkeep::plugin_connect_claim(a,"A","w1","acme.echo")?

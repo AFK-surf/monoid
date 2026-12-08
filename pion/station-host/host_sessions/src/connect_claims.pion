@@ -207,7 +207,8 @@ fn MoveHandle::exchange_directory(self : MoveHandle, w : World, data : String, p
     None => { m.set(peer,[]); None }
   }
   self.exchanging.unlock()
-  match waiting { Some(ch) => return match ch.recv() { Some(whole) => whole; None => false }; None => () }
+  // (one under way waited for no longer than one page of it: not had whole, and asked again)
+  match waiting { Some(ch) => return match ch.recv_timeout(ms + 500L) { Ok(Some(whole)) => whole; _ => false }; None => () }
   let whole = self.exchange_directory_now(w,data,plane,box,peer,ms)
   let m = self.exchanging.lock()
   let told = m.get(peer).unwrap_or([])
