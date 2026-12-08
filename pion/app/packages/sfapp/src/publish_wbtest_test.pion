@@ -97,6 +97,7 @@ test "sharing a chat on a small screen: a table wider than the screen and the us
     // (as it has come in: its words seen once its ground is)
     t.run_for(sfpages::publish_in_ms)
     t.run_for(ui::move_most_ms)
+    t.click(.Button, label="全选")
     t.click(.Button, label="保存到相册")
     t.run_for(motion::presence_in_ms)
     let (pw, ph) = collections::opt_unwrap(sfbase::png_size(t.kept()[0].2))
@@ -133,6 +134,7 @@ test "分享图片: the page shows the picture as it would be, 取消, 复制 an
   if !(picture_mine_at_end(t)) { panic("assertion failed at publish_wbtest.mbt:114: " + collections::arr_map(t.words(), fn(w) { w.0 }).join("|")) }
   if !(t.find("已允许使用 Axiom 查询 token") is Some(_)) { panic("assertion failed at publish_wbtest.mbt:115: " + collections::arr_map(t.words(), fn(w) { w.0 }).join("|")) }
   if !(t.find("申请使用「Axiom 查询 token」：查登录页的错误日志") is Option::None) { panic("assertion failed at publish_wbtest.mbt:116: expected true") }
+  t.click(.Button, label="全选")
   // the log and the cache left out: tapped, each is unticked (nothing opens); brought up from under the screen's foot
   // (a file's card says its name's stem and its extension apart, as the chat's)
   for _ in 0..<6 {
@@ -199,6 +201,7 @@ test "分享图片 on an iPhone Duo: the system's tabs put away, its way back an
     open_publish_page()
     t.run_for(ui::move_most_ms)
     if !(t.find("部署登录页") is Some(_)) { panic("assertion failed at publish_wbtest.mbt:182: expected true") }
+    t.click(.Button, label="全选")
     let said = t.nav_said()
     for id in ["\"bare\":true", "lead/over/close", "over/copy", "复制图片", "over/act", "保存到相册"] {
       if !said.contains(id) {
@@ -247,6 +250,7 @@ test "分享图片: a message unticked fades on the page and is not in the pictu
   t.run_for(sf::presented_rest() - t.time())
   // (as it has come in: its words seen once its ground is)
   t.run_for(sfpages::publish_in_ms)
+  t.click(.Button, label="全选")
   // a box to tick for each message, all ticked; the agent's words (the second) left out
   let ticks = t.all(.Checkbox, label="放进图片")
   if !(ticks.length() == 4) { panic("assert_eq failed at publish_wbtest.mbt:233") }
@@ -424,6 +428,7 @@ fn publish_viz_page(calls : Array[Made], platform? : Int) -> ui::Tester {
   // (as it has come in: its words seen once its ground is)
   t.run_for(sfpages::publish_in_ms)
   t.run_for(ui::move_most_ms)
+  t.click(.Button, label="全选")
   t
 }
 
@@ -635,6 +640,7 @@ test "分享图片: an off-viewport HTML page mounts only when scrolled into sig
   t.run_for(sf::presented_rest() - t.time())
   t.run_for(sfpages::publish_in_ms)
   t.run_for(ui::move_most_ms)
+  t.click(.Button, label="全选")
   // off-viewport HTML page is not mounted on open
   if !(!collections::ordered_map_keys_iter(sfbase::viz_frames).any(fn(k) { k.starts_with("publish/") })) { panic("assertion failed at publish_wbtest.mbt:602: off-viewport html mounted on open") }
   t.click(.Button, label="保存到相册")
