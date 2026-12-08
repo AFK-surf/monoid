@@ -1212,6 +1212,11 @@ pub fn project_chat(
       None => ()
     }
   }
+  // (silenced by the viewer, as its row says it: `views.ts` `#chat`'s `row.muted === true`)
+  match base_codec::json_get(chat_doc, "muted") {
+    Some(base_codec::Json::Bool(true)) => out.push(("muted", base_codec::json_bool(true)))
+    _ => ()
+  }
   if !eff_archived_bool && archivable_row(chat_doc, unread=Some(false), pinned=chat_row_ov.pin_override) {
     out.push(("archivable", base_codec::json_bool(true)))
   }

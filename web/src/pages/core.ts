@@ -13,6 +13,7 @@ import jaMain from "../../../client/i18n/catalog/ja/web-main.json" with { type: 
 import koMain from "../../../client/i18n/catalog/ko/web-main.json" with { type: "json" };
 import { core } from "../core/react.ts";
 import { handedOn, kept } from "../login/handed.ts";
+import { signInFrom } from "../login/return-to.ts";
 import "../i18n.ts";
 
 addWords({
@@ -38,4 +39,4 @@ export function accounts(): Promise<{ sub: string; email: string }[]> {
 }
 
 /** Where to sign in, coming back to this page. */
-export const signInHere = () => `/login?return_to=${encodeURIComponent(location.pathname + location.search)}`;
+export const signInHere = () => signInFrom(location);

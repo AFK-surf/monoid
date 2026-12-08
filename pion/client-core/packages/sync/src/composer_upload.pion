@@ -1095,6 +1095,22 @@ fn ClientCore::composer_file_ids(self : ClientCore, key : String) -> Array[Strin
   out
 }
 
+/// A failed file can be sent up again (`#retryable`): its upload failed and what it is read of is still held, or it is
+/// one of a station's drive, staged again. One that never went (too big, its source gone) cannot.
+pub fn ClientCore::composer_retryable(self : ClientCore, id : String) -> Bool {
+  match self.composer_uploads.uploads.get(id) {
+    Some(u) => match (u.error, u.source) {
+      (Some(_), Some(_)) => true
+      (Some(_), None) => match self.composers.file_of(id) {
+        Some(f) => drive_of(f).is_some()
+        None => false
+      }
+      _ => false
+    }
+    None => false
+  }
+}
+
 /// `composer.retry` (`retry`): a file that failed to go up sent up again from what was kept of it; one that never went
 /// (too big, its source gone) stays as it is.
 pub fn ClientCore::composer_retry(self : ClientCore, key : String, id : String) -> Int {

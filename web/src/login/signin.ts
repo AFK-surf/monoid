@@ -32,6 +32,12 @@ export function deviceName(words: (browser: string, os: string) => string): stri
 }
 
 export { returnTo } from "./return-to.ts";
+import { begunAt } from "./return-to.ts";
+
+/** Where the sign-in this tab keeps began (read before `complete`, which lets go of it): where trying again goes. */
+export const pendingReturn = (): string => {
+  try { return begunAt(sessionStorage.getItem(PENDING)); } catch { return "/"; }
+};
 
 /** Sends the browser to still.fail cloud's sign-in, which brings it back to /auth/callback. */
 export async function begin(to: string, name: string): Promise<void> {

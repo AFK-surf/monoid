@@ -11,7 +11,7 @@ test("appScheme matches product and beta channel", () => {
   assert.equal(appScheme("app.monoid.zone", true), "monoid-beta");
 });
 
-test("external desktop link hands off to matching desktop scheme", () => {
+test("an external link is offered to the desktop app, never opened there unasked", () => {
   const beta = planLinkHandoff({
     href: "https://app.youdid.wtf/o/ws1/st1/s-c1?service=j-web",
     hostname: "app.youdid.wtf",
@@ -27,7 +27,8 @@ test("external desktop link hands off to matching desktop scheme", () => {
     appLink: "https://app.youdid.wtf/o/ws1/st1/s-c1?service=j-web",
     replaceUrl: null,
     saveStay: null,
-    desktopUrl: "stillfail-beta://o/ws1/st1/s-c1?service=j-web",
+    desktopUrl: null,
+    offerUrl: "stillfail-beta://o/ws1/st1/s-c1?service=j-web",
   });
 
   const stable = planLinkHandoff({
@@ -41,7 +42,77 @@ test("external desktop link hands off to matching desktop scheme", () => {
     webdriver: false,
     userAgent: DESKTOP_UA,
   });
-  assert.equal(stable.desktopUrl, "stillfail://o/ws1/st1/s-c1?service=j-web");
+  assert.equal(stable.desktopUrl, null);
+  assert.equal(stable.offerUrl, "stillfail://o/ws1/st1/s-c1?service=j-web");
+
+  // an invitation in a browser that never had the desktop app: opened here, the app only offered
+  const invite = planLinkHandoff({
+    href: "https://app.monoid.build/invite#tok1",
+    hostname: "app.monoid.build",
+    pathname: "/invite",
+    search: "",
+    hash: "#tok1",
+    beta: false,
+    initial: true,
+    webdriver: false,
+    userAgent: DESKTOP_UA,
+    linkOpens: null,
+  });
+  assert.equal(invite.desktopUrl, null);
+  assert.equal(invite.offerUrl, "monoid://invite#tok1");
+});
+
+test("the offer once taken, this browser hands links over at once", () => {
+  const chosen = planLinkHandoff({
+    href: "https://app.youdid.wtf/o/ws1/st1/s-c1?service=j-web",
+    hostname: "app.youdid.wtf",
+    pathname: "/o/ws1/st1/s-c1",
+    search: "?service=j-web",
+    hash: "",
+    beta: true,
+    initial: true,
+    webdriver: false,
+    userAgent: DESKTOP_UA,
+    linkOpens: "app",
+  });
+  assert.equal(chosen.desktopUrl, "stillfail-beta://o/ws1/st1/s-c1?service=j-web");
+  assert.equal(chosen.offerUrl, null);
+  // (anything else kept there is no choice)
+  const other = planLinkHandoff({
+    href: "https://app.youdid.wtf/o/ws1/st1/s-c1",
+    hostname: "app.youdid.wtf",
+    pathname: "/o/ws1/st1/s-c1",
+    search: "",
+    hash: "",
+    beta: true,
+    initial: true,
+    webdriver: false,
+    userAgent: DESKTOP_UA,
+    linkOpens: "web",
+  });
+  assert.equal(other.desktopUrl, null);
+  assert.equal(other.offerUrl, "stillfail-beta://o/ws1/st1/s-c1");
+});
+
+test("a page loaded again, come back to, or at an entry the app made offers nothing and hands nothing over", () => {
+  for (const linkOpens of [null, "app"]) {
+    const again = planLinkHandoff({
+      href: "https://app.youdid.wtf/o/ws1/st1/s-c1",
+      hostname: "app.youdid.wtf",
+      pathname: "/o/ws1/st1/s-c1",
+      search: "",
+      hash: "",
+      beta: true,
+      initial: true,
+      webdriver: false,
+      userAgent: DESKTOP_UA,
+      linkOpens,
+      revisit: true,
+    });
+    assert.equal(again.appLink, "https://app.youdid.wtf/o/ws1/st1/s-c1");
+    assert.equal(again.desktopUrl, null);
+    assert.equal(again.offerUrl, null);
+  }
 });
 
 test("web=1 strips the query flag, saves stay state, and skips desktop launch", () => {
@@ -61,6 +132,7 @@ test("web=1 strips the query flag, saves stay state, and skips desktop launch", 
     replaceUrl: "/o/ws1/st1/s-c1?service=j-web",
     saveStay: "/o/ws1/st1/s-c1?service=j-web",
     desktopUrl: null,
+    offerUrl: null,
   });
 
   const invite = planLinkHandoff({
@@ -79,6 +151,7 @@ test("web=1 strips the query flag, saves stay state, and skips desktop launch", 
     replaceUrl: "/invite#tok1",
     saveStay: "/invite",
     desktopUrl: null,
+    offerUrl: null,
   });
 });
 
@@ -94,8 +167,10 @@ test("remembered stay suppresses desktop launch across reload and login round-tr
     webdriver: false,
     userAgent: DESKTOP_UA,
     storedStay: "/o/ws1/st1/s-c1?service=j-web",
+    linkOpens: "app",
   });
   assert.equal(afterLogin.desktopUrl, null);
+  assert.equal(afterLogin.offerUrl, null);
   assert.equal(afterLogin.replaceUrl, null);
   assert.equal(afterLogin.appLink, "https://app.youdid.wtf/o/ws1/st1/s-c1?service=j-web");
 
@@ -110,6 +185,7 @@ test("remembered stay suppresses desktop launch across reload and login round-tr
     webdriver: false,
     userAgent: DESKTOP_UA,
     storedStay: "/o/ws1/st1/s-c1?service=j-web",
+    linkOpens: "app",
   });
   assert.equal(otherRoute.desktopUrl, "stillfail-beta://o/ws1/st1/s-c2");
 });
@@ -130,9 +206,11 @@ test("root pages, popstate, mobile, and webdriver never launch desktop app", () 
     initial: true,
     webdriver: false,
     userAgent: DESKTOP_UA,
+    linkOpens: "app",
   });
   assert.equal(root.appLink, null);
   assert.equal(root.desktopUrl, null);
+  assert.equal(root.offerUrl, null);
 
   const popstate = planLinkHandoff({
     href: "https://app.youdid.wtf/o/ws1/st1/s-c1",
@@ -144,8 +222,10 @@ test("root pages, popstate, mobile, and webdriver never launch desktop app", () 
     initial: false,
     webdriver: false,
     userAgent: DESKTOP_UA,
+    linkOpens: "app",
   });
   assert.equal(popstate.desktopUrl, null);
+  assert.equal(popstate.offerUrl, null);
 
   const mobile = planLinkHandoff({
     href: "https://app.youdid.wtf/o/ws1/st1/s-c1",
@@ -159,6 +239,7 @@ test("root pages, popstate, mobile, and webdriver never launch desktop app", () 
     userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)",
   });
   assert.equal(mobile.desktopUrl, null);
+  assert.equal(mobile.offerUrl, null);
 
   const webdriver = planLinkHandoff({
     href: "https://app.youdid.wtf/o/ws1/st1/s-c1",
@@ -172,4 +253,5 @@ test("root pages, popstate, mobile, and webdriver never launch desktop app", () 
     userAgent: DESKTOP_UA,
   });
   assert.equal(webdriver.desktopUrl, null);
+  assert.equal(webdriver.offerUrl, null);
 });

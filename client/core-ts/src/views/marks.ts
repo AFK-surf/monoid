@@ -260,7 +260,11 @@ export function workspaceMark(views: Views, local: Local, id: string, prefs: J):
     const waits = made.asks && !(typeof thread === "number" && local.answered(address, thread, typeof made.seq === "number" ? made.seq : 0));
     const unsent = typeof thread === "number" ? unsentIn.get(address)?.get(thread) : undefined;
     if (unsent !== undefined) unsentSaid.add(`${address} ${thread}`);
-    const asked = unsent !== undefined ? "alert" : waits ? "wait" : made.tone;
+    // A chat they silenced (`chat.mute`) wants them only for what asks them by name: a card or need of theirs, a
+    // message of theirs that did not go. Its unread and its failures are not counted, on the badge or in 待处理 (its
+    // own row still says them); notices.ts tells none of it.
+    const muted = get(row, "muted") === true;
+    const asked = unsent !== undefined ? "alert" : waits ? "wait" : muted ? null : made.tone;
     // a failure let go (忽略) wants them no more, here or in 待处理, until the chat fails again
     const failure = asked === "alert" && unsent === undefined ? made.failure : null;
     const tone = failure !== null && gone.has(failure) ? null : asked;
@@ -277,7 +281,7 @@ export function workspaceMark(views: Views, local: Local, id: string, prefs: J):
     if (tone === "alert" || tone === "wait" || (!seen && tone === "done")) fresh[tone === "done" ? "unread" : tone]++;
     const byPerson = !seen && tone === "done" && made.byPerson;
     if (byPerson) said++;
-    else if (made.block) elsewhere++;
+    else if (made.block && !muted) elsewhere++;
     // 待处理 (`items`), of what the badge counts: its failures until they run again, are archived or let go, read or
     // not (a chat read is still broken: pengxiao, 2026-10-28), as the workspace's mark counts them; its cards and needs
     // until answered or let go, looked at or not (2026-11-16: one looked at and not answered left the list while the

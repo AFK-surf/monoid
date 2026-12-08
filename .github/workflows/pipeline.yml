@@ -32,16 +32,17 @@ env:
   GIT_HTTP_LOW_SPEED_LIMIT: '1024'
   GIT_HTTP_LOW_SPEED_TIME: '20'
   # The parts a branch consumes on Linux x64 + wasm32 (plus conditional cross/Apple lists below).
-  BRANCH_NATIVES: archive-rs:linux-x64 shell-station:linux-x64 pion-reader:linux-x64 iroh-wasm:wasm32 mesh:linux-x64 runner:linux-x64 launcher:linux-x64 rescue:linux-x64
-  BRANCH_WIN_NATIVES: mesh:win32-x64 launcher:win32-x64 runner:win32-x64 rescue:win32-x64 screen:win32-x64 agent-desktop:win32-x64
+  BRANCH_NATIVES: archive-rs:linux-x64 shell-station:linux-x64 pion-reader:linux-x64 iroh-wasm:wasm32 mesh:linux-x64 runner:linux-x64 launcher:linux-x64 rescue:linux-x64 cli:linux-x64
+  BRANCH_WIN_NATIVES: mesh:win32-x64 launcher:win32-x64 runner:win32-x64 rescue:win32-x64 screen:win32-x64 agent-desktop:win32-x64 cli:win32-x64
   BRANCH_WIN_READER: pion-reader:win32-x64 station-pion:win32-x64
   # Windows on ARM64's station, cross-built on Linux (aarch64-pc-windows-gnullvm, zig's aarch64-windows-gnu) as x64's
   # is, its readers too: a branch that changes the station builds it all, for station-win-arm64 to run on that machine.
-  BRANCH_WIN_ARM64: shell-station:win32-arm64 mesh:win32-arm64 launcher:win32-arm64 runner:win32-arm64 rescue:win32-arm64 screen:win32-arm64 agent-desktop:win32-arm64 pion-reader:win32-arm64 station-pion:win32-arm64
+  BRANCH_WIN_ARM64: shell-station:win32-arm64 mesh:win32-arm64 launcher:win32-arm64 runner:win32-arm64 rescue:win32-arm64 screen:win32-arm64 agent-desktop:win32-arm64 pion-reader:win32-arm64 station-pion:win32-arm64 cli:win32-arm64
   BRANCH_MAC_NATIVES: mesh:darwin-arm64 launcher:darwin-arm64 runner:darwin-arm64 rescue:darwin-arm64 archive-rs:darwin-arm64 shell-apple:darwin-arm64 helper:darwin-arm64
   # The Mac's readers, built in a job of their own (natives-mac-reader) beside natives-mac: desktop-build uses none of them
   # and waits for natives-mac alone, never for the reader's minutes; check-mac, mac-build and the station wait for both.
-  BRANCH_MAC_READER: pion-reader:darwin-arm64
+  # stillfail-cli (pion/cli) is built there too, with the same pinned pionc.
+  BRANCH_MAC_READER: pion-reader:darwin-arm64 cli:darwin-arm64
   # The Mac's station-enabled Apple shell and opt-in full Pion station, split into dedicated jobs
   # (natives-mac-shell-station -> natives-mac-station-pion) so a cold client/shell rebuild never shares a 5-minute
   # budget with pion-reader, and neither desktop-build nor check-mac waits on them.
@@ -147,7 +148,7 @@ jobs:
           else
             want="$BRANCH_NATIVES $BRANCH_HARNESS"
             if grep -qE '^station=true$' "$RUNNER_TEMP/plan"; then
-              want="$want screen-linux:linux-x64 rescue:linux-arm64 pion-reader:linux-x64 pion-reader:linux-arm64 station-pion:linux-x64 station-pion:linux-arm64 shell-station:linux-arm64 shell-station:win32-x64 $BRANCH_WIN_NATIVES $BRANCH_WIN_READER $BRANCH_WIN_ARM64 $BRANCH_MAC_SHELL_STATION $BRANCH_MAC_STATION_PION"
+              want="$want screen-linux:linux-x64 rescue:linux-arm64 cli:linux-arm64 pion-reader:linux-x64 pion-reader:linux-arm64 station-pion:linux-x64 station-pion:linux-arm64 shell-station:linux-arm64 shell-station:win32-x64 $BRANCH_WIN_NATIVES $BRANCH_WIN_READER $BRANCH_WIN_ARM64 $BRANCH_MAC_SHELL_STATION $BRANCH_MAC_STATION_PION"
             elif grep -qE '^(mac_build_macos|release_smoke)=true$' "$RUNNER_TEMP/plan"; then
               want="$want screen-linux:linux-x64 station-pion:linux-x64 $BRANCH_MAC_SHELL_STATION $BRANCH_MAC_STATION_PION"
             fi
@@ -169,8 +170,8 @@ jobs:
             missing_win=$(printf '%s\n' $all_linux | grep -E '^pion-reader:win32-x64$|^station-pion:win32-x64$' || true)
             missing_harness=$(printf '%s\n' $all_linux | grep -E '^pion-harness:' || true)
             all_mac=$(apple)
-            missing_mac=$(printf '%s\n' $all_mac | grep -vE '^pion-reader:darwin-arm64$|^(shell-apple-station|station-pion):darwin-arm64$' || true)
-            missing_mac_reader=$(printf '%s\n' $all_mac | grep -E '^pion-reader:darwin-arm64$' || true)
+            missing_mac=$(printf '%s\n' $all_mac | grep -vE '^(pion-reader|cli):darwin-arm64$|^(shell-apple-station|station-pion):darwin-arm64$' || true)
+            missing_mac_reader=$(printf '%s\n' $all_mac | grep -E '^(pion-reader|cli):darwin-arm64$' || true)
             missing_mac_shell_station=$(printf '%s\n' $all_mac | grep -E '^shell-apple-station:darwin-arm64$' || true)
             missing_mac_station_pion=$(printf '%s\n' $all_mac | grep -E '^station-pion:darwin-arm64$' || true)
             missing_mac_main=""
@@ -180,7 +181,7 @@ jobs:
             missing_mac_shell_station=""
             missing_mac_station_pion=""
             if grep -qE '^station=true$' "$RUNNER_TEMP/plan"; then
-              missing_want="$missing_want screen-linux:linux-x64 rescue:linux-arm64 pion-reader:linux-x64 pion-reader:linux-arm64 station-pion:linux-x64 station-pion:linux-arm64 shell-station:linux-arm64 shell-station:win32-x64 $BRANCH_WIN_NATIVES $BRANCH_WIN_ARM64"
+              missing_want="$missing_want screen-linux:linux-x64 rescue:linux-arm64 cli:linux-arm64 pion-reader:linux-x64 pion-reader:linux-arm64 station-pion:linux-x64 station-pion:linux-arm64 shell-station:linux-arm64 shell-station:win32-x64 $BRANCH_WIN_NATIVES $BRANCH_WIN_ARM64"
               missing_win=$(pick $BRANCH_WIN_READER)
               missing_mac_shell_station=$(pick $BRANCH_MAC_SHELL_STATION)
               missing_mac_station_pion=$(pick $BRANCH_MAC_STATION_PION)
@@ -512,7 +513,7 @@ jobs:
           path: ${{ runner.temp }}/native-target/native/rescue-${{ matrix.target }}
           key: native-rescue-cargo-v2-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('station/native/rescue/Cargo.lock') }}
           restore-keys: native-rescue-cargo-v2-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-
-      - if: contains(matrix.parts, 'pion-reader:') || contains(matrix.parts, 'station-pion:')
+      - if: contains(matrix.parts, 'pion-reader:') || contains(matrix.parts, 'station-pion:') || contains(matrix.parts, 'cli:')
         uses: actions/cache@v4
         with:
           path: ~/.cache/pion-station-toolchain
@@ -1236,14 +1237,18 @@ jobs:
       # Agents under runners on their named pipes, read by Node and by the reader (its pipe opened by the shell).
       - name: Runners on Windows
         run: cd station && node ../scripts/native.ts run runner pion-reader -- node --import ./test/setup-env.mjs --test test/runner-windows.test.ts
+      # Each job's stillfail-job (pion/cli's stillfail-cli.exe) run by name with no shell and from Git Bash's trampoline.
+      - name: stillfail-job on Windows
+        run: cd station && node ../scripts/native.ts run cli -- node --import ./test/setup-env.mjs --test test/job-cli.test.ts
       # The remote tasks' paths as Windows has them, joined and judged by the reader (`--sessions --sep \`).
       - name: Remote tasks' paths on Windows
         run: cd station && node ../scripts/native.ts run runner pion-reader -- node --import ./test/setup-env.mjs --test --test-name-pattern='Windows|stays in its task' test/remote.test.ts test/remote-windows-paths.test.ts
       - name: Windows installer handover diagnostics
         run: node --test --test-name-pattern='the Windows installer reports the new process' cloud/test/install-windows.test.ts
-      # `stillfail admin` under Windows PowerShell 5.1 and PowerShell 7 (bin/stillfail.ps1).
-      - name: stillfail admin on Windows
-        run: node --test test/stillfail-admin-wrapper.test.ts
+      # Windows' `stillfail` through stillfail-cli.exe: bin/stillfail.cmd with no PowerShell, and `stillfail admin` by
+      # bin/stillfail.ps1 under Windows PowerShell 5.1 and PowerShell 7.
+      - name: stillfail on Windows
+        run: node scripts/native.ts run cli -- node --test test/stillfail-admin-wrapper.test.ts
       # `stillfail-pion.exe` as Windows stations run it (cross-built on Linux: pion/station/scripts/build.sh).
       - name: The Pion reader on Windows
         run: |
@@ -1398,7 +1403,7 @@ jobs:
       - name: Agents' runners and terminals on Windows on ARM64
         run: |
           (cd station && pnpm install --frozen-lockfile --prefer-offline > /dev/null)
-          cd station && node ../scripts/native.ts run runner pion-reader -- node --import ./test/setup-env.mjs --test test/runner-windows.test.ts test/terminals.test.ts
+          cd station && node ../scripts/native.ts run runner pion-reader cli -- node --import ./test/setup-env.mjs --test test/runner-windows.test.ts test/terminals.test.ts test/job-cli.test.ts
 
   # And the installer's PowerShell there: the machine it takes, its fallback to x64's release, the programs it keeps.
   station-win-arm64-installer:
@@ -1990,11 +1995,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          node scripts/native.ts ensure shell-station:linux-x64 runner:linux-x64 > "$RUNNER_TEMP/natives.log" 2>&1 || { cat "$RUNNER_TEMP/natives.log"; exit 1; }
+          node scripts/native.ts ensure shell-station:linux-x64 runner:linux-x64 cli:linux-x64 > "$RUNNER_TEMP/natives.log" 2>&1 || { cat "$RUNNER_TEMP/natives.log"; exit 1; }
           SHELL_DIR="$(node scripts/native.ts path shell-station linux-x64)"
           RUNNER_DIR="$(node scripts/native.ts path runner linux-x64)"
           echo "LIBRARY_PATH=$SHELL_DIR" >> "$GITHUB_ENV"
           echo "STILLFAIL_RUNNER=$RUNNER_DIR/stillfail-runner" >> "$GITHUB_ENV"
+          echo "STILLFAIL_CLI=$(node scripts/native.ts file cli linux-x64)" >> "$GITHUB_ENV"
       - name: Run Linux host_sessions unit tests
         env:
           PION_TOKEN: ${{ secrets.PION_TOKEN }}
@@ -2116,8 +2122,9 @@ jobs:
           SHELL_DIR="$(node scripts/native.ts fetch shell-apple-station darwin-arm64)"
           echo "LIBRARY_PATH=$SHELL_DIR:${LIBRARY_PATH:-}" >> "$GITHUB_ENV"
           echo "SHELL_LIB=$SHELL_DIR/libstillfail_shell.a" >> "$GITHUB_ENV"
-          node scripts/native.ts ensure runner:darwin-arm64
+          node scripts/native.ts ensure runner:darwin-arm64 cli:darwin-arm64
           echo "STILLFAIL_RUNNER=$(node scripts/native.ts path runner darwin-arm64)/stillfail-runner" >> "$GITHUB_ENV"
+          echo "STILLFAIL_CLI=$(node scripts/native.ts file cli darwin-arm64)" >> "$GITHUB_ENV"
       - name: Run macOS host_sessions unit tests
         env:
           PION_TOKEN: ${{ secrets.PION_TOKEN }}

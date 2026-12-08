@@ -467,6 +467,8 @@ export class Twins {
       STILLFAIL_NODE: process.execPath, STILLFAIL_MESH_NATIVE: meshNative,
       STILLFAIL_MB_READER: binary!, STILLFAIL_RUNNER: join(s.app, "station", "stillfail-runner"),
       STILLFAIL_PION_READER: this.front ? binary! : "",
+      // (each job's stillfail-job, pion/cli, as the release has it beside the station)
+      ...(process.env.STILLFAIL_CLI ? { STILLFAIL_CLI: process.env.STILLFAIL_CLI } : {}),
       ...this.env,
     };
     s.said = "";

@@ -290,6 +290,9 @@ fn chat_body_ends(kept : ChatBodyKept, v : sfbase::ChatView, empty : Bool, still
     if v.archived {
       put_tail(sfbase::Entry::Archived)
     }
+    if sfbase::chat_away(v) {
+      put_tail(sfbase::Entry::Away)
+    }
   }
   for a in answered {
     put(under, sfbase::Entry::Working(a), lone())

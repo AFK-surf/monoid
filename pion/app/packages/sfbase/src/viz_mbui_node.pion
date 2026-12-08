@@ -790,6 +790,21 @@ fn viz_wasm_start(store : VizMbuiStore, bytes : Bytes, takes : Bool) -> Unit {
 }
 
 ///|
+/// The store's mini-program begun again from its module (重新加载 under what it was refused or stopped for): the one
+/// that stopped let go of, why forgotten, what it answers the widget's again.
+fn viz_wasm_reload(store : VizMbuiStore) -> Unit {
+  guard store.wasm_bytes is Some(bytes) else { return }
+  match store.wasm {
+    Some(inst) => viz_wasm_release_memory(inst) |> ignore
+    Option::None => ()
+  }
+  store.wasm = Option::None
+  store.released = false
+  store.wasm_error.set("")
+  viz_wasm_start(store, bytes, true)
+}
+
+///|
 /// The store's mini-program to call, begun again first where it was let go of (viz_mbui_release_idle). None: the
 /// widget has none, or it did not start (`wasm_error` says why). The caller puts the signals into it
 /// (viz_sync_state_to_wasm) before it calls, so what `mbui_init` wrote over them does not count.
@@ -2350,10 +2365,25 @@ pub fn viz_mbui_node(parent : view::View, place : String, widget : VizMbuiWidget
         sf::read_words_node(w, fn() { viz_interp(store, store.subtitle_sig.get()) }, fn() { sf::caption }, loc="src/sfbase/viz_mbui_node.pion@stillfail") |> ignore
       }, loc="src/sfbase/viz_mbui_node.pion@stillfail")
     }, loc="src/sfbase/viz_mbui_node.pion@stillfail")
+    // (its mini-program refused or stopped: said in the reader's words, with the way on (begun again from its
+    // module); what the interpreter said of it kept behind 详情, for whoever wrote it)
     root.show(fn() { store.wasm_error.get() != "" }, fn(err_box) {
       sf::style_node(err_box, fn() { viz_card_box() }, loc="src/sfbase/viz_mbui_node.pion@stillfail")
-      sf::read_words_node(err_box, fn() { "Wasm 沙箱拦截: " + store.wasm_error.get() }, fn() { sf::body.then(sf::bad) }, loc="src/sfbase/viz_mbui_node.pion@stillfail")
+      let detailed = signals::signal(false, same=fn(a, b) { a == b })
+      sf::read_words_node(err_box, fn() { sf::t("web-pages.viz.wasmStopped") }, fn() { sf::body.then(sf::bad) }, loc="src/sfbase/viz_mbui_node.pion@stillfail")
       |> ignore
+      err_box.box(fn(acts) {
+        acts.row(.Is(true), loc="src/sfbase/viz_mbui_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfbase/viz_mbui_node.pion@stillfail").gap(.Is(ui::Space::S3.px()), loc="src/sfbase/viz_mbui_node.pion@stillfail").padding(.Is((0.0, ui::Space::S2.px(), 0.0, 0.0)), loc="src/sfbase/viz_mbui_node.pion@stillfail") |> ignore
+        acts.show(fn() { store.wasm_bytes is Some(_) }, fn(a) {
+          sf::button_node(a, fn() { sf::t("web-pages.viz.wasmReload") }, fn() { viz_wasm_reload(store) }, tone=.Ghost, icon="refresh", loc="src/sfbase/viz_mbui_node.pion@stillfail") |> ignore
+        }, loc="src/sfbase/viz_mbui_node.pion@stillfail")
+        sf::link_node(acts, fn() { sf::t(if detailed.get() { "web-pages.viz.wasmDetailsHide" } else { "web-pages.viz.wasmDetails" }) }, fn() { detailed.set(!detailed.untracked()) }, loc="src/sfbase/viz_mbui_node.pion@stillfail") |> ignore
+      }, loc="src/sfbase/viz_mbui_node.pion@stillfail")
+      |> ignore
+      err_box.show(fn() { detailed.get() }, fn(d) {
+        d.padding(.Is((0.0, ui::Space::S2.px(), 0.0, 0.0)), loc="src/sfbase/viz_mbui_node.pion@stillfail") |> ignore
+        sf::read_words_node(d, fn() { store.wasm_error.get() }, fn() { sf::caption }, loc="src/sfbase/viz_mbui_node.pion@stillfail") |> ignore
+      }, loc="src/sfbase/viz_mbui_node.pion@stillfail")
     }, loc="src/sfbase/viz_mbui_node.pion@stillfail")
     root.pick(fn() { store.tree_ver.get() }, fn(p, _) {
       sf::style_node(p, fn() { viz_root_col() }, loc="src/sfbase/viz_mbui_node.pion@stillfail")

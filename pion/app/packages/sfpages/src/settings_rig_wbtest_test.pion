@@ -34,6 +34,7 @@ fn setting_tester(route : settings::Route, w : Double, platform? : Int, mode? : 
   let env = match env { Some(v) => v, None => [] }
   let width = match width { Some(v) => v, None => fn() { w } }
 
+  me_stint.set(0)
   sfbase::reset()
   reset()
   settings::reset()
@@ -145,7 +146,7 @@ fn setting_made(p : view::View, src : sfbase::Source, route : settings::Route, w
     settings::Route::Home => settings_home_node(p, core, here, fn(r) { (core.push)(r) }, on_back=core.pop, frame=frame, stint=fn() { 0 }, bars=fn() { false })
     .Fonts => fonts_node(p, core, on_back=core.pop, frame=frame, width=width)
     .BarSettings => bars_node(p, core, on_back=core.pop, frame=frame, width=width)
-    .Me => me_node(p, core, here, on_back=core.pop, frame=frame, stint=fn() { 0 }, width=width)
+    .Me => me_node(p, core, here, on_back=core.pop, frame=frame, stint=fn() { me_stint.get() }, width=width)
     .KeptFiles => settings::kept_node(p, core, on_back=core.pop, frame=frame, width=width)
     .KeptChat(s, thread) => settings::kept_chat_node(p, core, s, thread, on_back=core.pop, frame=frame, width=width)
     .AdbShare(focus) => settings::adb_node(p, core, focus, on_back=core.pop, frame=frame, width=width)

@@ -401,8 +401,24 @@ pub fn skills_source_label(source : String, runtime : String, place? : String) -
     "workspace" => sf::t("web-main.skillMenu.source.workspace")
     "project" => sf::t("web-main.skillMenu.source.project")
     "builtin" => sf::t("web-main.skillMenu.source.builtin")
+    "command" => sf::t("web-main.skillMenu.source.command")
     _ => ""
   }
+}
+
+///|
+/// `skills` with what the composer of a chat does itself with a `/` (not a skill of its agent's) first: `/btw`, a
+/// question aside taken to a new chat (sfpages' parse_btw_command), so the menu a `/` opens is where it is found. Not
+/// twice where a skill of that name is listed.
+pub fn skills_with_commands(skills : Array[SkillOffer]) -> Array[SkillOffer] {
+  let out : Array[SkillOffer] = []
+  if !collections::arr_iter(skills).any(fn(s) { ascii_lower(s.name) == "btw" }) {
+    out.push(SkillOffer::{ name: "btw", description: sf::t("web-main.skillMenu.btw"), source: "command", place: "" })
+  }
+  for s in skills {
+    out.push(s)
+  }
+  out
 }
 
 ///|
