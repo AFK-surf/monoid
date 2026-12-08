@@ -1760,3 +1760,39 @@ test "a browser's tabs: ⌘⇧] ⌘⇧[ and ⌃Tab ⌃⇧Tab the tab after or be
   if !(browser_key_rig("BracketLeft", mod_meta) == ("browser:u_gh", 1, 0)) { panic("⌘[: back in the tab shown") }
   if !(browser_key_rig("BracketRight", mod_meta) == ("browser:u_gh", 0, 1)) { panic("⌘]: on in the tab shown") }
 }
+
+///|
+/// The GitHub tab of the station's browser on a Mac, its address bar written in (as ⌘L or a new tab gives it the keys),
+/// given key `code` (@ui's) with `mods`: the screen shown after it, and whether the address bar still had the keys
+/// before.
+fn browser_field_key_rig(code : Int, mods : Int) -> (String, Bool) {
+  let r = screen_rig(w=1280.0, h=800.0, platform=0, screen="browser:u_gh", screens=browser_screens())
+  r.state("live", more=({ let pairs : Array[(String, codec::Json)] = [("kind", codec::Json::String("browser")), ("openUrl", codec::Json::True), ("userTab", codec::Json::True), ("title", codec::Json::String("GitHub"))]; collections::ordered_map_from_array(pairs) }))
+  r.config()
+  r.frame(1000.0)
+  let asked = screen_ui(screen_key("ws-1/st-1", "browser:u_gh")).address_asked
+  asked.set(asked.untracked() + 1)
+  r.frame(1050.0)
+  let focused = match r.t.focused() {
+    Some(f) => f.label == tr("web-pages.screen.addressHint")
+    Option::None => false
+  }
+  r.t.key(code, mods=mods)
+  r.t.run_for(ui::move_most_ms)
+  let shown = match sfbase::app.nav.top() {
+    sfbase::Page::Screen(at) => at.screen
+    _ => ""
+  }
+  screen_done(r.t)
+  (shown, focused)
+}
+
+///|
+test "a browser's address bar written in (as ⌘L and a new tab give it the keys): ⌘⇧[ ⌘⇧] and ⌃⇧Tab ⌃Tab still the tab before or after; ⇧[ alone typed" {
+  let cmd_shift = ui::mod_cmd | ui::mod_shift_key
+  if !(browser_field_key_rig(ui::key_of_char(']'), cmd_shift) == ("browser:tab-1", true)) { panic("⌘⇧]: the tab after") }
+  if !(browser_field_key_rig(ui::key_of_char('['), cmd_shift) == ("browser:u_mail", true)) { panic("⌘⇧[: the tab before") }
+  if !(browser_field_key_rig(ui::key_tab, ui::mod_ctrl) == ("browser:tab-1", true)) { panic("⌃Tab: the tab after") }
+  if !(browser_field_key_rig(ui::key_tab, ui::mod_ctrl | ui::mod_shift_key) == ("browser:u_mail", true)) { panic("⌃⇧Tab: the tab before") }
+  if !(browser_field_key_rig(ui::key_of_char('['), ui::mod_shift_key) == ("browser:u_gh", true)) { panic("⇧[ alone: the field's") }
+}

@@ -69,9 +69,20 @@ pub fn window_zoom_keys(c : ui::Ctx, src : sfbase::Source) -> Unit {
     if ui::key_catching() {
       return false
     }
+    // (a Mac's menu bar tells a key a page's web view holds by its character, ⇧ kept: ⇧[ as `{`, ⌃Tab as a tab
+    // character and ⌃⇧Tab as a back tab's; the tree's own keys come by their key)
+    let mac = ui::platform() == 0
+    let code = if mac && (mods & ui::mod_shift_key) != 0 && code == ui::key_of_char('{') {
+      ui::key_of_char('[')
+    } else if mac && (mods & ui::mod_shift_key) != 0 && code == ui::key_of_char('}') {
+      ui::key_of_char(']')
+    } else {
+      code
+    }
+    let is_tab = code == ui::key_tab || (mac && (code == ui::key_of_char('\t') || code == ui::key_of_char('\u{19}')))
     // (⌃Tab ⌃⇧Tab: a window of its own's tabs, as a browser's, wherever its keyboard's focus is: web_window_tab_key;
     // no binding names Tab)
-    if code == ui::key_tab && (mods | ui::mod_shift_key) == (ui::mod_ctrl | ui::mod_shift_key) && web_window_tab_key(if mods == ui::mod_ctrl { 1 } else { -1 }) {
+    if is_tab && (mods == ui::mod_ctrl || mods == (ui::mod_ctrl | ui::mod_shift_key)) && web_window_tab_key(if mods == ui::mod_ctrl { 1 } else { -1 }) {
       return true
     }
     guard settings::binding_of(code, mods) is Some(binding) else { return false }

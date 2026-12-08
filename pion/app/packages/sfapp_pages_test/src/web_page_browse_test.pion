@@ -964,3 +964,33 @@ test "web page: over the whole window on a Mac, no field of the app's focused: �
   wpt_settle(t)
   wpt_check(at_now() == "https://example.com/next" && sfbase::tab_full.untracked() is Some(_), "⌘]: on in its page: " + at_now())
 }
+
+///|
+test "web page: a Mac's menu bar's keys of a page's web view (by their character, ⇧ kept): ⌃Tab as a tab character and ⌃⇧Tab as a back tab's, ⌘⇧[ ⌘⇧] as ⌘{ ⌘} step between a window of its own's tabs; without ⌃ nothing (60 fps)" {
+  let t = wpt_side_desk(60.0)
+  sfbase::open_link(wpt_url)
+  wpt_settle(t)
+  let _ = wpt_tab_took()
+  wpt_window(t)
+  wpt_settle(t)
+  let wid = t.windows_beside()[0].0
+  t.in_window(wid, fn() { t.key(ui::key_of_char('t'), mods=ui::mod_cmd) })
+  wpt_settle(t)
+  t.in_window(wid, fn() { t.key(ui::key_escape) })
+  wpt_settle(t)
+  let front = fn() { wpb_tabs_in(t, wid).1 }
+  let press = fn(code : Int, mods : Int) {
+    t.in_window(wid, fn() { t.key(code, mods=mods) })
+    wpt_settle(t)
+    front()
+  }
+  let tab_char = ui::key_of_char('\t')
+  let back_tab = ui::key_of_char('\u{19}')
+  wpt_check(front() == 1, "the new tab in front: \{front()}")
+  wpt_check(press(tab_char, ui::mod_ctrl) == 0, "⌃Tab (a tab character): the one after, round")
+  wpt_check(press(back_tab, ui::mod_ctrl | ui::mod_shift_key) == 1, "⌃⇧Tab (a back tab's): the one before, round")
+  wpt_check(press(tab_char, 0) == 1, "a tab character alone: nothing")
+  wpt_check(press(back_tab, ui::mod_shift_key) == 1, "⇧ and a back tab's alone: nothing")
+  wpt_check(press(ui::key_of_char('{'), ui::mod_cmd | ui::mod_shift_key) == 0, "⌘⇧[ (⌘{): the one before")
+  wpt_check(press(ui::key_of_char('}'), ui::mod_cmd | ui::mod_shift_key) == 1, "⌘⇧] (⌘}): the one after")
+}
