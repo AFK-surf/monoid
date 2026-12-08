@@ -478,9 +478,43 @@ function windowTold(w: J, was: J): J {
 /// What a window of a kept row says as it goes out: its refills in words, made of its `resetsAt` and now alone (present.ts
 /// refillsOf), nothing else of it walked; its `resetsAt` and `kind` beside (RowQuotaWindow: what the overview reads in
 /// any language), never its `minutes`, the core's alone.
-function windowShown(w: J, c: present.Clock): J {
+function windowShown(w: J, refills: string | null, refillShort: string | undefined): J {
   const { minutes: _minutes, ...rest } = w;
-  return { ...rest, ...present.rowRefillsOf(w.resetsAt, w.left, c.now) };
+  return refillShort === undefined ? { ...rest, refills } : { ...rest, refills, refillShort };
+}
+
+/// True when `o` holds only `OVERVIEW_PROFILED` fields (`profiles`, `sharing`, `shareAllowAuto`, `autoChats`, `mesh`,
+/// `machineLogins`), so `present.overviewProfiledBase` is exact without cloning or running non-profile overview hooks.
+function isProfiledOnly(o: J): boolean {
+  return (
+    isObject(o) &&
+    o.permissions === undefined &&
+    o.elevation === undefined &&
+    o.screenService === undefined &&
+    o.copies === undefined &&
+    o.automaticDecisions === undefined &&
+    o.archiving === undefined &&
+    o.processes === undefined &&
+    o.connects === undefined &&
+    o.updates === undefined
+  );
+}
+
+/// True when two `present.times(base, c)` results produced identical time overlays on top of `base` (untouched fields
+/// share `base`'s object references via copy-on-write and compare in O(1)).
+function sameTimesOverlay(base: J, prev: J, next: J): boolean {
+  if (prev === next) return true;
+  if (!isObject(base) || !isObject(prev) || !isObject(next)) return false;
+  const keys = Object.keys(next);
+  if (keys.length !== Object.keys(prev).length) return false;
+  for (let i = 0; i < keys.length; i++) {
+    const k = keys[i]!;
+    const nv = next[k];
+    const pv = prev[k];
+    if (nv === pv) continue;
+    if (!equal(pv, nv)) return false;
+  }
+  return true;
 }
 
 /// Where a row's chat came from, for one from a connect (`connect`): its mark's kind and its words (Slack · team ·
@@ -1599,6 +1633,13 @@ export class Views implements Owner {
     inputs: { station: string; id: string; name: string; online: boolean; joined: boolean; overview: unknown }[];
     listed: ReturnType<typeof workspaceProfiles>;
   }>();
+  /// Memoized `workspaceProfiles` output and per-row shaped cache for `profiles` per workspace scope.
+  readonly #profileRowsListed = new Map<string, {
+    key: string;
+    inputs: { station: string; id: string; name: string; online: boolean; joined: boolean; unprotected?: true; tooOld?: true; overview: unknown }[];
+    listed: ReturnType<typeof workspaceProfiles>;
+    rows: Map<string, { src: J; out: J; shaped: J | null; refills: (string | null | undefined)[] }>;
+  }>();
   readonly #core: ViewsEnv;
   readonly local: Local;
   /// The device's data, as the views read it (archive.ts).
@@ -1855,6 +1896,7 @@ export class Views implements Owner {
     // window or a keyed copy asks it, still held keeps it)
     if (view.topic === "chats" && ![...this.#views.values()].some((l) => l.topic.topic === "chats" && windowKey(l.topic) === windowKey(view))) this.#windows.delete(windowKey(view));
     if (view.topic === "profilesOverview") this.#profilesOverviewListed.delete(String(view.scope));
+    if (view.topic === "profiles") this.#profileRowsListed.delete(String(view.scope));
     // (nor the chat: its page tells its first window again before it asks it again; another topic of it still held, a
     // `compact` one beside it, keeps it)
     if (view.topic === "chat") {
@@ -2867,12 +2909,7 @@ export class Views implements Owner {
         // 4.7 ms of the 17 that `profiles` took after a workspace was switched to on 小屏 (Hermes, Mac Studio,
         // 2026-11-12). The list is made of each station's rows kept beside its part (#profileRowsView), not of its
         // profiles decorated: what the core's readers read whole is `profilesWhole`'s.
-        const listed = this.#profileRowsView(view.scope as string);
-        if (listed !== undefined && "ok" in listed && isObject(listed.ok)) {
-          const rows = conformTy("ProfilesView", listed.ok);
-          if ("ok" in rows && isObject(rows.ok)) shapedBeside(listed.ok, "ProfilesView", sharedValue(rows.ok) as object);
-        }
-        return listed;
+        return this.#profileRowsView(view.scope as string);
       }
       // (the workspace's accounts whole: what an account's page (`profile`) reads, made only as something asks it)
       case "profilesWhole":
@@ -2910,7 +2947,8 @@ export class Views implements Owner {
         ) {
           listed = prev.listed;
         } else {
-          listed = workspaceProfiles(inputs);
+          listed = workspaceProfiles(inputs, { overviewOnly: true });
+          if (Array.isArray(listed.items)) Object.freeze(listed.items);
           this.#profilesOverviewListed.set(scope, { key, inputs, listed });
         }
         const now = this.#core.host.nowMs();
@@ -5433,6 +5471,7 @@ export class Views implements Owner {
     if (stations === undefined || !Array.isArray(stations)) return stations as Value | undefined;
     const key = profileRowKey();
     const guard = this.#core.guard?.(scope) ?? null;
+    // Read every reactive dependency unconditionally inside the tracking scope before checking the memo.
     const ins = stations.map((s) => {
       const unprotected = guard !== null && !guard.protects(String(s.id));
       const linkOld = unprotected ? str(get(this.link(s.address), "old")) : null;
@@ -5445,45 +5484,121 @@ export class Views implements Owner {
         joined: s.joined,
         ...(unprotected
           ? {
-              unprotected: true,
-              ...(tooOld ? { tooOld: true } : {}),
+              unprotected: true as const,
+              ...(tooOld ? { tooOld: true as const } : {}),
             }
           : {}),
         overview: this.#profileRowsOfStation(s.address, key),
       };
     });
-    const listed = workspaceProfiles(ins);
+    let entry = this.#profileRowsListed.get(scope);
+    if (
+      entry === undefined ||
+      entry.key !== key ||
+      entry.inputs.length !== ins.length ||
+      !entry.inputs.every((p, i) => {
+        const c = ins[i]!;
+        return p.station === c.station && p.id === c.id && p.name === c.name && p.online === c.online && p.joined === c.joined && p.unprotected === c.unprotected && p.tooOld === c.tooOld && p.overview === c.overview;
+      })
+    ) {
+      entry = { key, inputs: ins, listed: workspaceProfiles(ins), rows: entry?.key === key ? entry.rows : new Map() };
+      this.#profileRowsListed.set(scope, entry);
+    }
+    const listed = entry.listed;
     const c = this.#clock();
-    const items = arr(listed.items).map((e) => {
+    const prevRows = entry.rows;
+    const nextRows = new Map<string, { src: J; out: J; shaped: J | null; refills: (string | null | undefined)[] }>();
+    const rawItems = arr(listed.items);
+    const items: J[] = new Array(rawItems.length);
+    const shapedItems: J[] = new Array(rawItems.length);
+    for (let idx = 0; idx < rawItems.length; idx++) {
+      const e = rawItems[idx]!;
+      const rowKey = String(get(e, "key") ?? "");
+      const prev = prevRows.get(rowKey);
       const q = get(get(e, "profile"), "quota");
-      if (!isObject(q) || !Array.isArray(q.windows) || q.windows.length === 0) return e;
-      return { ...e, profile: { ...e.profile, quota: { ...q, windows: q.windows.map((w: J) => windowShown(w, c)) } } };
-    });
+      if (!isObject(q) || !Array.isArray(q.windows) || q.windows.length === 0) {
+        if (prev !== undefined && prev.src === e && prev.refills.length === 0) {
+          items[idx] = prev.out;
+          shapedItems[idx] = prev.shaped ?? prev.out;
+          nextRows.set(rowKey, prev);
+        } else {
+          const shapedRow = asShaped("ProfileRow", e);
+          items[idx] = e;
+          shapedItems[idx] = shapedRow ?? e;
+          nextRows.set(rowKey, { src: e, out: e, shaped: shapedRow, refills: [] });
+        }
+        continue;
+      }
+      const ws = q.windows as J[];
+      const refills: (string | null | undefined)[] = new Array(ws.length * 2);
+      let same = prev !== undefined && prev.src === e && prev.refills.length === ws.length * 2;
+      for (let wi = 0; wi < ws.length; wi++) {
+        const w = ws[wi]!;
+        const r = present.rowRefillsOf(w.resetsAt, w.left, c.now);
+        refills[wi * 2] = r.refills;
+        refills[wi * 2 + 1] = r.refillShort;
+        if (same && (prev!.refills[wi * 2] !== r.refills || prev!.refills[wi * 2 + 1] !== r.refillShort)) same = false;
+      }
+      if (same) {
+        items[idx] = prev!.out;
+        shapedItems[idx] = prev!.shaped ?? prev!.out;
+        nextRows.set(rowKey, prev!);
+      } else {
+        const nextWs: J[] = new Array(ws.length);
+        for (let wi = 0; wi < ws.length; wi++) {
+          nextWs[wi] = windowShown(ws[wi]!, (refills[wi * 2] ?? null) as string | null, refills[wi * 2 + 1] as string | undefined);
+        }
+        const out = { ...e, profile: { ...e.profile, quota: { ...q, windows: nextWs } } };
+        const shapedRow = asShaped("ProfileRow", out);
+        items[idx] = out;
+        shapedItems[idx] = shapedRow ?? out;
+        nextRows.set(rowKey, { src: e, out, shaped: shapedRow, refills });
+      }
+    }
+    entry.rows = nextRows;
     const machineLogins = stations.flatMap((s, i) => {
       const logins = s.online ? this.#offeredOf(ins[i]!.overview, c) : [];
       return logins.length > 0 ? [{ station: s.address, stationName: s.name, logins }] : [];
     });
     // (whether the viewer manages the workspace, of what #stationsOr read of it: the list's 多选 is its owners' and admins')
     const role = get(this.ok({ topic: "workspace", workspace: scope }), "role");
-    return { ok: { ...listed, items, machineLogins, ...(role === "owner" || role === "admin" ? { manages: true } : {}) } };
+    const out = { ...listed, items, machineLogins, ...(role === "owner" || role === "admin" ? { manages: true } : {}) };
+    const rows = conformTy("ProfilesView", { ...out, items: shapedItems });
+    if ("ok" in rows && isObject(rows.ok)) shapedBeside(out, "ProfilesView", sharedValue(rows.ok) as object);
+    return { ok: out };
   }
 
   /// A station's own logins offered for a profile, as the list shows them beside its rows (#profileRowsView): its
   /// overview's `machineLogins` as its rows keep them (#profileRowsMade), decorated as the overview's are (their
-  /// allowances in words) and put through its shape, the profiles not touched; kept for the logins read while their
-  /// words hold (present.ts `made`).
+  /// allowances in words) and put through `MachineLogin`, the profiles not touched; kept for the logins read while
+  /// their words hold (present.ts `made`). Stations with no offered logins short-circuit without clock tracking.
   #offeredOf(rows: J, c: present.Clock): J[] {
     const logins = get(rows, "machineLogins");
     if (!Array.isArray(logins) || logins.length === 0) return [];
+    let offeredRaw: J[] | undefined;
+    if (isObject(rows) && Object.isFrozen(rows)) {
+      offeredRaw = this.#offeredRaw.get(rows);
+      if (offeredRaw === undefined) {
+        offeredRaw = present.loginsOffered(logins, arr(get(rows, "profiles"))).filter((l) => get(l, "offered") === true);
+        this.#offeredRaw.set(rows, offeredRaw);
+      }
+    } else {
+      offeredRaw = present.loginsOffered(logins, arr(get(rows, "profiles"))).filter((l) => get(l, "offered") === true);
+    }
+    if (offeredRaw.length === 0) return [];
     const made = present.made(this.#offeredShown, logins, c, () => {
-      // (offered as the overview's decoration says it, of its profiles as the station's rows keep them)
-      const shown = present.times({ machineLogins: present.loginsOffered(structuredClone(logins), arr(get(rows, "profiles"))) }, c);
-      const shaped = asShaped("Overview", { ...overviewDefaults(), ...(shown as J) });
-      return arr(get(shaped, "machineLogins")).filter((l) => get(l, "offered") === true);
+      const out: J[] = [];
+      for (let i = 0; i < offeredRaw.length; i++) {
+        const shapedLogin = asShaped("MachineLogin", present.times(offeredRaw[i], c));
+        if (shapedLogin === null) return [];
+        out.push(shapedLogin);
+      }
+      return out;
     });
     return present.taken(made);
   }
 
+  #offeredRaw = new WeakMap<object, J[]>();
   #offeredShown = new WeakMap<object, present.Made<J[]>>();
 
   /// A station's accounts' rows (#profileRowsView): kept beside its part under `key`, else made of the part it holds
@@ -5497,13 +5612,14 @@ export class Views implements Owner {
     let made = this.#profileRowsKept.get(profiled);
     if (made === undefined || made.key !== key) {
       const rows = this.#profileRowsMade(station, profiled);
-      if (rows === null) return undefined;
       made = { key, rows };
       this.#profileRowsKept.set(profiled, made);
-      const keep = made;
-      untracked(() => this.#core.data.keep(KEPT.profileRow, [station], profiled, key, keep.rows));
+      if (rows !== null) {
+        const keepRows = rows;
+        untracked(() => this.#core.data.keep(KEPT.profileRow, [station], profiled, key, keepRows));
+      }
     }
-    return made.rows;
+    return made.rows ?? undefined;
   }
 
   /// A station's accounts' rows as the list would make them of its part now, and the key they would be kept by (tests:
@@ -5515,7 +5631,7 @@ export class Views implements Owner {
 
   /// Rows made of a part read (#profileRowsOfStation), by that part, while it is not kept (the overview shown with
   /// what is being done to it here, a database that keeps none).
-  #profileRowsKept = new WeakMap<object, { key: string; rows: J }>();
+  #profileRowsKept = new WeakMap<object, { key: string; rows: J | null }>();
 
   /// A station's accounts' rows of its overview's part `profiled` (the overview's `profiles`, `sharing`, `mesh`): each
   /// profile decorated as its page has it (present.ts profile, its allowance's windows in words), shaped as the
@@ -5526,7 +5642,9 @@ export class Views implements Owner {
   #profileRowsMade(station: string, profiled: J): J | null {
     if (!isObject(profiled)) return null;
     work.profileRows++;
-    const shown = present.decorate({ topic: "overview", station }, structuredClone(profiled), this.#clock());
+    const shown = isProfiledOnly(profiled)
+      ? present.times(present.overviewProfiledBase(profiled), this.#clock())
+      : present.decorate({ topic: "overview", station }, structuredClone(profiled), this.#clock());
     const shaped = asShaped("Overview", isObject(shown) ? { ...overviewDefaults(), ...shown } : shown);
     if (shaped === null) return null;
     const rows = { ...profileRowsOf(shaped, shown), machineLogins: get(profiled, "machineLogins") ?? null };
@@ -5741,11 +5859,50 @@ export class Views implements Owner {
     // of each station's whole for them was 10.7 of the 15 ms their list took to make after a workspace was switched to
     // on 小屏 (Hermes, Mac Studio, 2026-11-12).
     const shown = new WeakMap<object, present.Made<J>>();
+    const profiledBase = new WeakMap<object, { langKey: string; base: J; prevTimed: J[] | null; prevShaped: (J | null)[] | null }>();
     const readable = new WeakMap<object, boolean>();
     const decorate = (o: J, c: present.Clock, part: false | "profiled" | "settings" = false): J => {
       if (part === "profiled") work.profiledParts++;
       else if (part === "settings") work.settingsParts++;
       else work.overviews++;
+      if (part === "profiled" && isProfiledOnly(o)) {
+        const langKey = `${lang()}\u0000${brand.name()}`;
+        let cached = profiledBase.get(o);
+        if (cached === undefined || cached.langKey !== langKey) {
+          cached = { langKey, base: present.overviewProfiledBase(o), prevTimed: null, prevShaped: null };
+          profiledBase.set(o, cached);
+        }
+        const base = cached.base;
+        const baseProfiles = Array.isArray(base.profiles) ? (base.profiles as J[]) : null;
+        if (baseProfiles === null) {
+          const shownOf = present.times(base, c);
+          return asShaped("Overview", isObject(shownOf) ? { ...overviewDefaults(), ...shownOf } : shownOf);
+        }
+        const nextTimed: J[] = new Array(baseProfiles.length);
+        const nextShaped: (J | null)[] = new Array(baseProfiles.length);
+        const passedProfiles: J[] = new Array(baseProfiles.length);
+        const prevTimed = cached.prevTimed;
+        const prevShaped = cached.prevShaped;
+        for (let i = 0; i < baseProfiles.length; i++) {
+          const bp = baseProfiles[i]!;
+          const tp = present.times(bp, c);
+          nextTimed[i] = tp;
+          if (prevTimed !== null && prevShaped !== null && prevShaped[i] !== null && sameTimesOverlay(bp, prevTimed[i], tp)) {
+            nextShaped[i] = prevShaped[i]!;
+            passedProfiles[i] = prevShaped[i]!;
+          } else {
+            const sp = asShaped("Profile", tp);
+            nextShaped[i] = sp;
+            passedProfiles[i] = sp ?? tp;
+          }
+        }
+        cached.prevTimed = nextTimed;
+        cached.prevShaped = nextShaped;
+        const baseRest = { ...base, profiles: undefined };
+        const timedRest = present.times(baseRest, c) as J;
+        const shownOf = isObject(timedRest) ? { ...timedRest, profiles: passedProfiles } : timedRest;
+        return asShaped("Overview", isObject(shownOf) ? { ...overviewDefaults(), ...shownOf } : shownOf);
+      }
       const shownOf = present.decorate(overview, structuredClone(o), c);
       // (a part put through the overview's shape as the whole is, the rest of it the shape's defaults, which nothing
       // reading it reads: its profiles, sharing, mesh and machines' logins, or its automatic decisions and archiving, as
