@@ -438,3 +438,38 @@ test "NeedRestore receiving back:false drops unrecoverable attachments, preserve
   sfbase::writing_take(src, w, fn(v) { took2.v = v })
   if !(settings::text(took2.v, "text") == "重启后不卡死") { panic("assert_eq failed at compose_wbtest.mbt:459") }
 }
+
+///|
+test "R2-E2: writing_restore with unless_written keeps newer draft B, clears core taken, and still toasts refusal" {
+  fresh_app()
+  let base = sffixture::fixture("chat")
+  let key = "ws1/st1:s-c1"
+  let restore_calls : Array[codec::Json] = []
+  let src : sfbase::Source = sfbase::Source::{ ..base, call: fn(name, params, done) {
+    if name == "composer.restore" {
+      restore_calls.push(params)
+    }
+    (base.call)(name, params, done)
+  } }
+  let w = sfbase::writing(src, key)
+  sfbase::writing_text(src, w, "第一条 A")
+  sfbase::writing_take(src, w, fn(_) { })
+  // User starts typing B while A's chat.send is still in flight.
+  w.field.set("新写的 B")
+  sfbase::writing_text(src, w, "新写的 B")
+  sfbase::app.toast.set(sfbase::ToastSaid::{ words: "", n: 0, action: "", run: fn() { } })
+  // A is refused before outbox: must keep B, tell core to clear taken, and toast why A failed!
+  sfbase::writing_restore(src, w, "发送失败：授权状态变化", unless_written=true)
+  if w.text.get() != "新写的 B" || w.field.text() != "新写的 B" {
+    panic("newer draft B must be preserved untouched")
+  }
+  if !(w.taken is Option::None) {
+    panic("local w.taken must be cleared")
+  }
+  if restore_calls.length() != 1 || settings::field(Some(restore_calls[0]), "unlessWritten") != Some(codec::Json::True) {
+    panic("composer.restore(unlessWritten=true) must still be sent to clear core taken")
+  }
+  if sfbase::toast_words() != "发送失败：授权状态变化" {
+    panic("expected refusal toast even when user already typed B, got: " + sfbase::toast_words())
+  }
+}

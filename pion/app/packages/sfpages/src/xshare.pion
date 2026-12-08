@@ -102,7 +102,7 @@ fn xshare_done(src : sfbase::Source, r : sfbase::ChatRef, thread : Option[Double
     Some(th) => p.set("thread", codec::Json::Number(th, Option::None))
     Option::None => ()
   }
-  let link = sfbase::chat_link(r.station, r.session)
+  let link = sfbase::chat_link(r.station, sfbase::chat_public_session(src, r))
   let copies = to.length() > 0 && link != ""
   // (on the clipboard in the press, as a browser needs it, but 已复制 said only once its station took the sharing: a
   // sharing refused said nothing was copied, and the link it would have named led those it was for nowhere)

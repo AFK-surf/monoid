@@ -895,3 +895,82 @@ test "C-P1-5 cold composer and draft subscriptions wait on SQLite read error ins
   let typed = bp_call(core, 16, "composer.text", "{\"key\":\"" + fresh_key + "\",\"text\":\"hello\"}")
   bp_must(typed.contains("\"ok\""), "typing into genuinely missing draft still succeeds: " + typed)
 }
+
+test "R2-F2: shareIn.open returns storage error when DB is non-durable, read-only, or SQLite write fails" {
+  let rt = effect::Runtime::new()
+  let sim = SimAccountDb::new(rt)
+  let (core, st, _, _) = b6e1a_cm_open(rt, sim, KeptSim::new(rt), B6CmNet::new(), "share-in-persist")
+  let share_params = "{\"scope\":\"" + CH_WS + "\",\"source\":\"shared note https://example.org/doc\",\"station\":\"" + st + "\"}"
+  // 1. Non-durable temporary DB must fail with code "storage" instead of returning Ok and closing share sheet.
+  core.db.set_non_durable(true)
+  let r_nd = bp_call(core, 41, "shareIn.open", share_params)
+  core.db.set_non_durable(false)
+  bp_must(r_nd.contains("\"code\":\"storage\"") && !r_nd.contains("\"ok\""), "non-durable DB must reject shareIn.open with storage: " + r_nd)
+  // 2. Read-only DB must fail with code "storage".
+  core.db.set_read_only(true)
+  let r_ro = bp_call(core, 42, "shareIn.open", share_params)
+  core.db.set_read_only(false)
+  bp_must(r_ro.contains("\"code\":\"storage\"") && !r_ro.contains("\"ok\""), "read-only DB must reject shareIn.open with storage: " + r_ro)
+  // 3. SQLite INSERT failure must fail with code "storage" rather than silently succeeding.
+  sim.fail_sql_contains = "INSERT OR REPLACE INTO draft"
+  let r_err = bp_call(core, 43, "shareIn.open", share_params)
+  sim.fail_sql_contains = ""
+  bp_must(r_err.contains("\"code\":\"storage\"") && !r_err.contains("\"ok\""), "draft write failure must reject shareIn.open with storage: " + r_err)
+  // 4. Retry once DB is healthy succeeds and persists the draft on disk.
+  let r_ok = bp_call(core, 44, "shareIn.open", share_params)
+  bp_must(r_ok.contains("\"ok\""), "shareIn.open succeeds when DB is writable: " + r_ok)
+  let saved = match store::get_draft(core.db, CH_WS, "new") {
+    sql::SqlResult::Ok(Some(row)) => row.json
+    _ => ""
+  }
+  bp_must(saved.contains("shared note") && saved.contains("https://example.org/doc"), "persisted draft missing shared content: " + saved)
+}
+
+test "R2-E4 + R2-E5: main chat timeline resolves Slack mine identity and expands <@U...> mentions with memo invalidation" {
+  let rt = effect::Runtime::new()
+  let core = ch_core(rt, ChStation::new())
+  let st = ch_st("st1")
+  core.viewer_marks = views::ViewerMarks::{ ..core.viewer_marks, me: "lin@example.com" }
+  let overview_json =
+    "{\"viewer\":{\"via\":\"local\"},\"processes\":[],\"counts\":{\"sessions\":1,\"running\":0,\"warm\":0}," +
+    "\"slackUsers\":[\"U0VIEWER\"],\"slackTeams\":[],\"logins\":[]," +
+    "\"connects\":[{\"id\":\"conn-sl\",\"name\":\"HelperBot\",\"kind\":\"slack\",\"enabled\":true,\"mode\":\"multi-session\",\"requireMention\":true,\"bind\":{\"runtime\":\"claude\"},\"slack\":{\"appToken\":\"\",\"botToken\":\"\"},\"connection\":{\"state\":\"connected\",\"botUserId\":\"U0BOT99\"},\"sessions\":1,\"session\":null}]}"
+  ch_overview(core, "st1", overview_json)
+  let _ = core.db.run(
+    "INSERT OR REPLACE INTO workspace (id, json) VALUES (?, ?)",
+    params=[
+      base_codec::json_str(CH_WS),
+      base_codec::json_str("{\"id\":\"" + CH_WS + "\",\"name\":\"W\",\"stations\":[{\"id\":\"st1\",\"name\":\"S1\"}],\"members\":[{\"id\":\"U0MEM77\",\"email\":\"carol@example.com\",\"name\":\"Carol\"}]}"),
+    ],
+  )
+  sc_put_chat(core, st, "c-sl", 1.0, "s-sl", "{\"id\":\"c-sl\",\"thread\":4,\"session\":\"s-sl\",\"title\":\"Slack Chat\",\"agents\":[{\"key\":\"s-sl\",\"connect\":\"conn-sl\",\"runtime\":\"claude\"}]}")
+  let _ = core.db.run("INSERT OR REPLACE INTO entry (station, thread, n, json) VALUES (?, ?, ?, ?)", params=[base_codec::json_str(st), base_codec::json_int(4), base_codec::json_int(1), base_codec::json_str("{\"kind\":\"message\",\"authorKind\":\"person\",\"author\":\"U0VIEWER\",\"authorName\":\"Lin\",\"text\":\"hi <@U0BOT99> and <@U0OTHER>\",\"at\":1800000001000}")])
+  let _ = core.db.run("INSERT OR REPLACE INTO entry (station, thread, n, json) VALUES (?, ?, ?, ?)", params=[base_codec::json_str(st), base_codec::json_int(4), base_codec::json_int(2), base_codec::json_str("{\"kind\":\"message\",\"authorKind\":\"person\",\"author\":\"U0BOB22\",\"authorName\":\"Bob\",\"text\":\"ping <@U0VIEWER>\",\"at\":1800000002000}")])
+  let _ = core.db.run("INSERT OR REPLACE INTO entry (station, thread, n, json) VALUES (?, ?, ?, ?)", params=[base_codec::json_str(st), base_codec::json_int(4), base_codec::json_int(3), base_codec::json_str("{\"kind\":\"message\",\"authorKind\":\"agent\",\"author\":\"s-sl\",\"text\":\"noted <@U0BOT99>\",\"at\":1800000003000}")])
+
+  let v1 = ch_topic(core, 51, "{\"topic\":\"chat\",\"station\":\"" + st + "\",\"thread\":4}")
+  let msgs1 = present::cj_arr(v1, "messages")
+  bp_must(msgs1.length() == 3, "expected 3 messages, got: " + base_codec::json_stringify(v1))
+  // R2-E4: U0VIEWER (via overview.slackUsers) is mine=true; U0BOB22 is mine=false.
+  bp_must(present::cj_bool(msgs1[0], "mine") == Some(true), "viewer Slack user must be mine=true: " + base_codec::json_stringify(msgs1[0]))
+  bp_must(present::cj_bool(msgs1[1], "mine") == Some(false), "other Slack user must be mine=false: " + base_codec::json_stringify(msgs1[1]))
+  // R2-E5: <@U...> expanded in both person and agent main timeline messages (and words/md).
+  let t0 = present::cj_string(msgs1[0], "text").unwrap_or("")
+  let t2 = present::cj_string(msgs1[2], "text").unwrap_or("")
+  bp_must(t0 == "hi @HelperBot and @U0OTHER", "person mention expansion mismatch: " + t0)
+  bp_must(t2 == "noted @HelperBot", "agent mention expansion mismatch: " + t2)
+  bp_must(base_codec::json_stringify(present::cj_at(msgs1[0], "words")).contains("@HelperBot"), "person words must reflect expanded mentions")
+  bp_must(base_codec::json_stringify(present::cj_at(msgs1[2], "md")) == "[[\"p\",[[0,16]]]]", "agent md span must match expanded length 16: " + base_codec::json_stringify(present::cj_at(msgs1[2], "md")))
+
+  // Memo invalidation: once HelperBot is renamed in overview connects, re-reading chat topic must update cached text & md.
+  let overview_json2 =
+    "{\"viewer\":{\"via\":\"local\"},\"processes\":[],\"counts\":{\"sessions\":1,\"running\":0,\"warm\":0}," +
+    "\"slackUsers\":[\"U0VIEWER\"],\"slackTeams\":[],\"logins\":[]," +
+    "\"connects\":[{\"id\":\"conn-sl\",\"name\":\"RenamedBot\",\"kind\":\"slack\",\"enabled\":true,\"mode\":\"multi-session\",\"requireMention\":true,\"bind\":{\"runtime\":\"claude\"},\"slack\":{\"appToken\":\"\",\"botToken\":\"\"},\"connection\":{\"state\":\"connected\",\"botUserId\":\"U0BOT99\"},\"sessions\":1,\"session\":null}]}"
+  ch_overview(core, "st1", overview_json2)
+  let v2 = ch_topic(core, 52, "{\"topic\":\"chat\",\"station\":\"" + st + "\",\"thread\":4}")
+  let msgs2 = present::cj_arr(v2, "messages")
+  bp_must(present::cj_string(msgs2[0], "text").unwrap_or("") == "hi @RenamedBot and @U0OTHER", "memo must invalidate person message on updated bot name: " + base_codec::json_stringify(msgs2[0]))
+  bp_must(present::cj_string(msgs2[2], "text").unwrap_or("") == "noted @RenamedBot", "memo must invalidate agent message on updated bot name: " + base_codec::json_stringify(msgs2[2]))
+  bp_must(base_codec::json_stringify(present::cj_at(msgs2[2], "md")) == "[[\"p\",[[0,17]]]]", "agent md span must recompute to length 17 after memo invalidation: " + base_codec::json_stringify(present::cj_at(msgs2[2], "md")))
+}

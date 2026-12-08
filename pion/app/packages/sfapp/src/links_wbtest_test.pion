@@ -825,3 +825,63 @@ test "browser back follows its entry after jumping to before reload" {
     panic("opening a chat after the browser jump must add exactly one entry")
   }
 }
+
+///|
+test "R2-U2: Web new chat stays off new%3A URL while pending and replaces URL in place once station assigns canonical key" {
+  new_run()
+  let base = sffixture::fixture("chat")
+  let chat_sig : signals::Signal[sfbase::Topic] = signals::signal(sfbase::Topic::{
+    value: Some(codec::Json::Object(collections::ordered_map_from_array([
+      ("pending", codec::Json::True),
+      ("title", codec::Json::String("新对话")),
+      ("agents", codec::Json::Array([])),
+      ("messages", codec::Json::Array([])),
+      ("outbox", codec::Json::Array([])),
+    ]))),
+    error: Option::None,
+    version: 1,
+  })
+  let src = sfbase::Source::{
+    ..base,
+    topic_read: fn(name, params) {
+      if name == "chat" && collections::ordered_map_get_mapkey(params, "session") == Some(codec::Json::String("new:chat-9")) {
+        chat_sig.get()
+      } else {
+        (base.topic_read)(name, params)
+      }
+    },
+  }
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=840.0, platform=4, loc="src/sfapp/links_wbtest_test.pion:R2-U2@stillfail")
+  t.run_for(ui::move_most_ms)
+  sfbase::open_chat(sfbase::chat_ref("ws1/st1", "new:chat-9"))
+  t.frame()
+  let while_pending = web_places(t)
+  for p in while_pending {
+    if p.1.contains("new%3A") || p.1.contains("new:") {
+      panic("pending new chat must never leak local new: key into browser URL: " + p.1)
+    }
+  }
+  let count_pending = while_pending.length()
+  // Station creates the real chat and reports canonical key on the `chat` topic.
+  chat_sig.set(sfbase::Topic::{
+    value: Some(codec::Json::Object(collections::ordered_map_from_array([
+      ("pending", codec::Json::False),
+      ("key", codec::Json::String("chat:c-real-9")),
+      ("title", codec::Json::String("新对话")),
+      ("agents", codec::Json::Array([])),
+      ("messages", codec::Json::Array([])),
+      ("outbox", codec::Json::Array([])),
+    ]))),
+    error: Option::None,
+    version: 2,
+  })
+  t.frame()
+  let after = web_places(t)
+  if after.length() != count_pending + 1 {
+    panic("expected single replaceState once canonical key arrives, got: " + t.app_told("stillfail.page.place").join(" "))
+  }
+  let last = after[after.length() - 1]
+  if last != ("replace", "/o/ws1/st1/chat%3Ac-real-9", 0) {
+    panic("expected replace to canonical chat URL without extra history entry, got: " + t.app_told("stillfail.page.place").join(" "))
+  }
+}

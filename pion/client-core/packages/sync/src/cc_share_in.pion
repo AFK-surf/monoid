@@ -260,6 +260,10 @@ fn ClientCore::call_share_in_open(self : ClientCore, id : Int64, params : base_c
     }
     None => ()
   }
+  match self.composers.persist_draft(key) {
+    Ok(_) => ()
+    Err(e) => return Some(protocol::CoreEvent::Err(id, e))
+  }
   self.device_touch("composer")
   self.device_touch("draft")
   let r = match row {

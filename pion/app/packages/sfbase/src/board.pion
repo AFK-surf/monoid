@@ -620,13 +620,13 @@ pub fn board_start(src : Source, ws : String, d : BoardDraft) -> Unit {
                 let why = settings::text(Some(e), "message")
                 // Refused before the outbox took it: put the files and words back in the created chat's composer.
                 if send_refused_code(settings::text(Some(e), "code")) {
+                  let chat_draft = d.station + ":" + key
                   match w {
                     Some(w) => {
-                      let chat_draft = d.station + ":" + key
                       writing_carry(src, w.key, chat_draft)
                       writing_back_or_said(src, writing(src, chat_draft), why)
                     }
-                    Option::None => ()
+                    Option::None => writing_append(src, writing(src, chat_draft), d.title, error=why)
                   }
                 } else {
                   // (in the outbox, which sends it: never put back, its files' bytes let go of as one taken)

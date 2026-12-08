@@ -240,6 +240,8 @@ export class Inner {
   calls = new Map<string, Fiber.Fiber<unknown, unknown>>();
   /// Synchronous cleanup hooks for cancellable calls (e.g. releasing a view name before async fiber finalizers finish).
   callCancels = new Map<string, () => void>();
+  /// Calls (`client/id`) whose `chat.send`/`chat.sendTo` message is already persisted in the outbox.
+  callOutboxKept = new Set<string>();
   doing = new Doing();
   /// What is being written in each chat (composer.ts).
   composers!: Composers;
@@ -1330,8 +1332,9 @@ export class Core {
         Effect.sync(() => {
           inner.calls.delete(key);
           inner.callCancels.delete(key);
+          const keptInOutbox = inner.callOutboxKept.delete(key);
           span.cancel();
-          const cancelled = new CoreError("cancelled", t("core-misc.call.cancelled"));
+          const cancelled = new CoreError(keptInOutbox ? "outbox_kept" : "cancelled", t("core-misc.call.cancelled"));
           // Its resource ends with it: the page's progress counts it as failed.
           if (loads && resource) {
             loads.end(resource, inner.host.nowMs(), cancelled.message);
@@ -1345,6 +1348,7 @@ export class Core {
       Effect.exit,
       Effect.flatMap((exit) =>
         Effect.gen(function* () {
+          inner.callOutboxKept.delete(key);
           if (stoppable) {
             inner.calls.delete(key);
             inner.callCancels.delete(key);
