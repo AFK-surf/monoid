@@ -84,6 +84,9 @@ matches; `packages/sched_plugin` runs Monoid's schedule plugins (`pion/plugin_sd
   The projection says a bucket's `disabledModels` in bytewise order, each once, and leaves out an empty list.
 - Selectors fail closed and run as validation reads them: a share selector that names no label, expression or egress
   group, has a key validation does not know, an unknown operator or a value not a string selects no station.
+- Monoid Hub (`AFK-surf/Cue` `monoid-hub`) is frozen at the core subset: `chat_placement` over `project_world_json`.
+  It runs no schedule plugin, external signal or `shadow` observation; what a workspace's `fairShare` or plugins
+  change is judged by its stations, never silently by the Hub.
 - A policy record's canonical bytes, SHA-256, size bound and which of two stands are
   `packages/sched_core/src/policy_wire.pion`'s alone: stations, the client core and the Hub call or match it, never a
   copy of their own.

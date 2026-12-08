@@ -1,5 +1,7 @@
+import "base_codec"
 import "form"
 import "host_plugins"
+import "station_rules_bridge"
 
 // What the workspace's plugins signalled of its stations and accounts (host_plugins signals.pion), as the live world
 // of a decision carries it: each signal a `PreferNoSchedule` taint on the target it names (`station:<id>` a target
@@ -60,4 +62,10 @@ fn sched_soft_names(soft : Array[host_plugins::SoftTaint], here : String, ids : 
 // The live signals of workspace `ws` a decision on the sessions actor reads now (memory alone; none without plugins).
 fn sched_actor_soft(signals : Option[host_plugins::SignalStore], ws : String, now_ms : Int64) -> Array[host_plugins::SoftTaint] {
   match signals { Some(s) if ws != "" => s.live(ws,now_ms); _ => [] }
+}
+
+// The world a live decision with `plugins` is made over (`sched_decide_with_plugins` adds their signals `soft` to it for
+// the decision itself), for what is kept of it: scheduling_observe.pion's samples.
+fn sched_live_world(world : base_codec::Json, soft : Array[host_plugins::SoftTaint]) -> base_codec::Json {
+  if soft.length() == 0 { world } else { station_rules_bridge::form_to_base(sched_soft_world(station_rules_bridge::base_to_form(world),soft)) }
 }
