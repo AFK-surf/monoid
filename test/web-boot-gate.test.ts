@@ -348,7 +348,7 @@ test("the handoff page's words, in every language: there, filled, and never nami
         assert.doesNotMatch(said, /web-boot\.|\{\w+\}/, `${lang} ${state.kind}`);
         assert.doesNotMatch(said, /电脑版|手机版|桌面端|移动端|触屏设备/, `${lang} ${state.kind}`);
       }
-      assert.ok(w.lead.includes("monoid"), `${lang} ${state.kind}`);
+      assert.ok(w.title.includes("monoid"), `${lang} ${state.kind}`);
       assert.equal(w.quiet === null, state.kind === "offer");
     }
     assert.notEqual(handoffWords({ kind: "opened", signedOut: true }, lang, "x").secondary, handoffWords({ kind: "opened", signedOut: false }, lang, "x").secondary);
