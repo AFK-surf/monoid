@@ -4,7 +4,7 @@
 // for the station's door (`/jobs/notify`, `/jobs/screen`). Windows' CI runs it on x64 and ARM64 (pipeline.yml).
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
@@ -55,13 +55,19 @@ const jobEnv = (more: Record<string, string> = {}) => ({
   ...more,
 });
 
-/// Runs `file` with `args`, no shell: its exit code and stderr.
-const run = (file: string, args: string[], env = jobEnv()) =>
-  new Promise<{ code: number; stderr: string }>((resolve) => {
-    execFile(file, args, { env, shell: false, encoding: "utf8" }, (error, _stdout, stderr) => {
-      resolve({ code: error === null ? 0 : typeof error.code === "number" ? error.code : -1, stderr });
+/// Runs `file` with `args`, no shell: its exit code, stdout and stderr.
+const runAll = (file: string, args: string[], env: NodeJS.ProcessEnv = jobEnv()) =>
+  new Promise<{ code: number; stdout: string; stderr: string }>((resolve) => {
+    execFile(file, args, { env, shell: false, encoding: "utf8" }, (error, stdout, stderr) => {
+      resolve({ code: error === null ? 0 : typeof error.code === "number" ? error.code : -1, stdout, stderr });
     });
   });
+
+/// Runs `file` with `args`, no shell: its exit code and stderr.
+const run = async (file: string, args: string[], env: NodeJS.ProcessEnv = jobEnv()) => {
+  const { code, stderr } = await runAll(file, args, env);
+  return { code, stderr };
+};
 
 test("notify by name with no shell: the words as given, cmd's and the shell's special characters too", async () => {
   heard.length = 0;
@@ -90,4 +96,31 @@ test("Git Bash runs the trampoline: a /tmp path reaches the .exe as typed, not t
   const sh = platform.posixShell();
   assert.deepEqual(await run(sh, ["-c", "stillfail-job notify /tmp/out.log ready && MSYS2_ARG_CONV_EXCL= stillfail-job screen sh -c 'exit 6'; echo $? >&2"]), { code: 0, stderr: "6\n" });
   assert.deepEqual(heard.map((h) => h.split(" ").slice(0, 3).join(" ")), ["/jobs/notify /tmp/out.log ready", "/jobs/screen take", "/jobs/screen give"]);
+});
+
+test("on Windows a name with no extension runs PATHEXT's program, never the POSIX script beside it (npm, pnpm)", { skip: !WINDOWS && "PATHEXT is Windows'" }, async () => {
+  const shims = join(dir, "shims");
+  mkdirSync(shims, { recursive: true });
+  // (as npm's directory holds them: `npm` for Git Bash and `npm.cmd` for Windows)
+  writeFileSync(join(shims, "demo-shim"), "#!/bin/sh\necho POSIX_SCRIPT \"$@\"\n");
+  writeFileSync(join(shims, "demo-shim.cmd"), "@echo off\r\necho SHIM_OK %*\r\n");
+  const env = jobEnv({ PATH: `${shims}${delimiter}${bin}${delimiter}${process.env.PATH ?? ""}` });
+  const direct = await runAll("stillfail-job", ["screen", "demo-shim", "/tmp/arg1"], env);
+  assert.equal(direct.code, 0, direct.stderr);
+  assert.match(direct.stdout, /SHIM_OK "?\/tmp\/arg1"?/);
+  const bash = await runAll(platform.posixShell(), ["-c", "stillfail-job screen demo-shim /tmp/arg1"], env);
+  assert.equal(bash.code, 0, bash.stderr);
+  assert.match(bash.stdout, /SHIM_OK "?\/tmp\/arg1"?/);
+});
+
+test("Git Bash's trampoline gives the caller's MSYS2_ARG_CONV_EXCL back to the command, unset or set", { skip: !WINDOWS && "Git Bash is Windows'" }, async () => {
+  const script = 'stillfail-job screen "$NODE_BIN" -e "console.log(JSON.stringify(process.env.MSYS2_ARG_CONV_EXCL))"';
+  const unset: NodeJS.ProcessEnv = { ...jobEnv({ NODE_BIN: process.execPath }) };
+  delete unset.MSYS2_ARG_CONV_EXCL;
+  const none = await runAll(platform.posixShell(), ["-c", script], unset);
+  assert.equal(none.code, 0, none.stderr);
+  assert.equal(none.stdout.trim(), "undefined");
+  const set = await runAll(platform.posixShell(), ["-c", script], jobEnv({ NODE_BIN: process.execPath, MSYS2_ARG_CONV_EXCL: "FOO;BAR" }));
+  assert.equal(set.code, 0, set.stderr);
+  assert.equal(set.stdout.trim(), '"FOO;BAR"');
 });

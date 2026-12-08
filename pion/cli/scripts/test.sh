@@ -151,6 +151,27 @@ set -e
 tail -1 "$work/log" | grep -q '^/jobs/screen .* 67697665' || fail "the screen not given back for a stubborn command"
 kill -0 "$child" 2>/dev/null && fail "the stubborn command outlived stillfail-job"
 
+# show, and a job with no screen (no STILLFAIL_JOB_SCREEN), told to stop: the command ended too, 128 + the signal.
+for how in show bare; do
+  station '{"screen":"yours"}'
+  : > "$work/log"
+  if [ "$how" = show ]; then
+    PATH="$work/bin:$PATH" stillfail-job show sh -c "echo started \$\$ >> '$work/log'; exec sleep 600" &
+  else
+    STILLFAIL_JOB_SCREEN= PATH="$work/bin:$PATH" stillfail-job screen sh -c "echo started \$\$ >> '$work/log'; exec sleep 600" &
+  fi
+  jobpid=$!
+  for _ in $(seq 1 100); do grep -q '^started ' "$work/log" && break; sleep 0.05; done
+  child="$(sed -n 's/^started //p' "$work/log")"
+  [ -n "$child" ] || fail "$how: the command did not start"
+  kill -TERM "$jobpid"
+  set +e
+  wait "$jobpid"; code=$?
+  set -e
+  [ "$code" = 143 ] || fail "stopped $how's code: $code"
+  kill -0 "$child" 2>/dev/null && fail "$how: the command outlived stillfail-job"
+done
+
 # Its other names: ember-job, and stillfail-cli job.
 station '{"screen":"yours"}'
 cp "$work/stillfail-cli" "$work/bin/ember-job"

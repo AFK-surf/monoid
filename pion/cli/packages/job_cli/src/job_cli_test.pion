@@ -54,3 +54,17 @@ test "code_of passes an exit code on, a signal as 128 + it" {
   debug_assert(code_of(proc::ExitStatus::Exited(3)) == 3, "exit 3")
   debug_assert(code_of(proc::ExitStatus::Signaled(15)) == 143, "SIGTERM")
 }
+
+test "win_program finds what Windows runs: PATHEXT's in each PATH directory, never a bare POSIX script" {
+  let files = ["C:\\node\\npm", "C:\\node\\npm.CMD", "C:\\node\\node.EXE", "C:\\Program Files\\Git\\cmd\\git.EXE", "D:\\w\\tool.BAT"]
+  // (as PATHEXT spells them: Windows' file systems find a file whatever the case)
+  let is_file = fn(p : String) -> Bool { files.contains(p) }
+  let path = "C:\\nothing;;\"C:\\Program Files\\Git\\cmd\";C:\\node\\"
+  debug_assert(win_program("npm", path, "", is_file) == "C:\\node\\npm.CMD", "npm.cmd, not the sh script")
+  debug_assert(win_program("node", path, ".COM;.EXE;.BAT;.CMD", is_file) == "C:\\node\\node.EXE", "node.exe")
+  debug_assert(win_program("git", path, "", is_file) == "C:\\Program Files\\Git\\cmd\\git.EXE", "a quoted PATH directory")
+  debug_assert(win_program("node.exe", path, "", is_file) == "node.exe", "an extension: as it is")
+  debug_assert(win_program("D:\\w\\tool", path, ".EXE;.BAT", is_file) == "D:\\w\\tool.BAT", "a path: its PATHEXT's")
+  debug_assert(win_program("D:/w/none", path, "", is_file) == "D:/w/none", "a path with nothing found: as it is")
+  debug_assert(win_program("absent", path, "", is_file) == "absent", "nothing found: as it is")
+}

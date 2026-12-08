@@ -95,6 +95,13 @@ STILLFAIL_JOB_MSYS2_ARG_CONV_EXCL="\${MSYS2_ARG_CONV_EXCL-}" MSYS2_ARG_CONV_EXCL
 /// `bytes` at `dst` unless they are there already: written beside and renamed into place, so a job running it
 /// meanwhile finds the one before or this one whole; on Windows, where a running `.exe` cannot be replaced, the one
 /// there is moved aside first (`*.old`, removed when it can be, else as the next install starts).
+/// Removes `path` if it can: on Windows a file a running process holds (`EBUSY`, `EPERM`) stays, to go next time.
+function removeIfFree(path: string) {
+  try {
+    rmSync(path, { force: true }); // sync: once, as Jobs is made, before the station serves
+  } catch {}
+}
+
 function installBytes(bytes: Buffer, dst: string, mode: number) {
   try {
     if (readFileSync(dst).equals(bytes)) return; // sync: once, as Jobs is made, before the station serves
@@ -109,7 +116,7 @@ function installBytes(bytes: Buffer, dst: string, mode: number) {
     try {
       renameSync(dst, old); // sync: once, as Jobs is made, before the station serves
     } catch {
-      rmSync(tmp, { force: true }); // sync: once, as Jobs is made, before the station serves
+      removeIfFree(tmp);
       throw first;
     }
     try {
@@ -118,10 +125,11 @@ function installBytes(bytes: Buffer, dst: string, mode: number) {
       try {
         renameSync(old, dst); // sync: once, as Jobs is made, before the station serves
       } catch {}
-      rmSync(tmp, { force: true }); // sync: once, as Jobs is made, before the station serves
+      removeIfFree(tmp);
       throw error;
     }
-    rmSync(old, { force: true }); // sync: once, as Jobs is made, before the station serves
+    // (the one replaced, still running a job on Windows: left for the next install's sweep)
+    removeIfFree(old);
   }
 }
 
@@ -132,9 +140,13 @@ function installBytes(bytes: Buffer, dst: string, mode: number) {
 export function installJobCli(binDir: string, cli: string, windows: boolean): string {
   const bytes = readFileSync(cli); // sync: once, as Jobs is made, before the station serves
   mkdirSync(binDir, { recursive: true }); // sync: once, as Jobs is made, before the station serves
-  for (const name of readdirSync(binDir)) { // sync: once, as Jobs is made, before the station serves
+  let names: string[] = [];
+  try {
+    names = readdirSync(binDir); // sync: once, as Jobs is made, before the station serves
+  } catch {}
+  for (const name of names) {
     if (/^stillfail-job.*\.(old|tmp)$/.test(name) || (windows && (name === "stillfail-job.cmd" || name === RUNNER_DLL))) {
-      rmSync(join(binDir, name), { force: true }); // sync: once, as Jobs is made, before the station serves
+      removeIfFree(join(binDir, name));
     }
   }
   const path = join(binDir, "stillfail-job");

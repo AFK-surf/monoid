@@ -165,11 +165,12 @@ its condition, never the rule.
 
 ## Linux checks
 
-Use the Pion revision pinned for `std/net` in `pion.lock`. From the repository root:
+Use the Pion revision `pion.lock` pins for `std/net`. From the repository root:
 
 ```sh
-node scripts/native.ts ensure shell-station:linux-x64
+node scripts/native.ts ensure shell-station:linux-x64 cli:linux-x64
 export LIBRARY_PATH="$(node scripts/native.ts path shell-station linux-x64)"
+export STILLFAIL_CLI="$(node scripts/native.ts file cli linux-x64)"
 python3 pion/station-host/host_sessions/codecs.py check
 pionc fmt --check pion/station-host
 pionc check --json pion/station-host
@@ -177,10 +178,10 @@ pionc test --json pion/station-host
 pionc run pion/station-host/tests/runtime
 pionc run pion/station-host/tests/streams
 pionc build pion/station-host/host_main -o /tmp/stillfail-station-host-linux-x64
-bash pion/station-host/scripts/build.sh linux-x64   # the portable release build (also linux-arm64, darwin-arm64, win32-x64, win32-arm64)
+bash pion/station-host/scripts/build.sh linux-x64   # release build (all 5 targets)
 ```
 
-Releases ship this build as `stillfail-station-pion` on every platform (`scripts/native.ts` `station-pion`). Its
+Releases ship it as `stillfail-station-pion` (`scripts/native.ts` `station-pion`). Its
 pion.lock pins the compiler revision of `pion/station/TOOLCHAIN`. `tests/windows_lifecycle.mjs` runs it where Windows
 runs it (`pipeline.yml`'s `ui-windows` on x64, `station-win-arm64` on ARM64).
 

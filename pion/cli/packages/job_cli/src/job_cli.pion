@@ -225,10 +225,73 @@ pub fn code_of(st : proc::ExitStatus) -> Int {
   }
 }
 
-/// Runs `cmd` on this process's own stdio to its end: its code, or 127 when it could not be started.
-fn run_inherit(w : World, cmd : Array[String]) -> Int {
-  match proc::exec_inherit(w, cmd, proc::spawn_options()) {
-    Ok(st) => code_of(st)
+/// Splits `s` at `;`, leaving out empty parts and the quotes around one (`"C:\Program Files\x"`).
+fn semi_parts(s : String) -> Array[String] {
+  let out : Array[String] = []
+  for part in s.split(";") {
+    let p = if part.length() >= 2 && part.starts_with("\"") && part.ends_with("\"") {
+      part.slice(1, part.length() - 1)
+    } else {
+      part
+    }
+    if p.length() > 0 {
+      out.push(p)
+    }
+  }
+  out
+}
+
+/// The program Windows runs for `prog` as cmd and the shells find it: a name with no extension is looked for with
+/// each of PATHEXT's (`.COM;.EXE;.BAT;.CMD` when unset) where it is (a path) or in each PATH directory, never as the
+/// bare name: npm's and pnpm's directories hold both a POSIX `npm` script, which CreateProcess cannot run, and the
+/// `npm.cmd` meant for Windows. `prog` as it is when it has an extension or nothing is found (std/proc then looks as
+/// it does).
+pub fn win_program(prog : String, path_env : String, pathext_env : String, is_file : (String) -> Bool) -> String {
+  // (the last `\`, `/` or `:`: where the name begins)
+  let mut last_sep = -1
+  let mut i = 0
+  while i < prog.length() {
+    let c = prog.code_unit_at(i)
+    if c == 92 || c == 47 || c == 58 {
+      last_sep = i
+    }
+    i = i + 1
+  }
+  let name = prog.slice(last_sep + 1, prog.length())
+  if name.length() == 0 || name.contains(".") {
+    return prog
+  }
+  let exts = semi_parts(if pathext_env.length() > 0 { pathext_env } else { ".COM;.EXE;.BAT;.CMD" })
+  if last_sep >= 0 {
+    for ext in exts {
+      if is_file(prog + ext) {
+        return prog + ext
+      }
+    }
+    return prog
+  }
+  for dir in semi_parts(path_env) {
+    let base = if dir.ends_with("\\") || dir.ends_with("/") { dir + prog } else { dir + "\\" + prog }
+    for ext in exts {
+      if is_file(base + ext) {
+        return base + ext
+      }
+    }
+  }
+  prog
+}
+
+/// Runs `cmd` on this process's own stdio to its end, supervised (`supervise`): its code, 128 + the signal this
+/// process was told to stop by, or 127 when it could not be started.
+fn run_supervised(w : World, cmd : Array[String]) -> Int {
+  let argv = cmd.copy()
+  if os::is_windows() {
+    argv[0] = win_program(cmd[0], env_or_empty(w, "PATH"), env_or_empty(w, "PATHEXT"), fn(p : String) -> Bool {
+      fs_exists(w, p) && !fs_is_dir(w, p)
+    })
+  }
+  match proc::child_spawn_inherit(w, argv, proc::spawn_options()) {
+    Ok(child) => supervise(w, child)
     Err(e) => {
       io_eprintln(w, "stillfail-job: " + cmd[0] + ": " + e)
       127
@@ -242,9 +305,14 @@ fn with_screen(w : World, how : String, cmd : Array[String]) -> Int {
     io_eprintln(w, "usage: stillfail-job " + how + " <command>...")
     return 2
   }
+  // (told to stop while waiting or running: the command ended and the screen given back before this process ends)
+  match os::install_terminate_handler(w) {
+    Ok(_) => ()
+    Err(e) => io_eprintln(w, "stillfail-job " + how + ": " + e)
+  }
   let url = env_or_empty(w, "STILLFAIL_JOB_SCREEN")
   if url.length() == 0 {
-    return run_inherit(w, cmd)
+    return run_supervised(w, cmd)
   }
   let token = env_or_empty(w, "STILLFAIL_JOB_TOKEN")
   let at = match parse_endpoint(url) {
@@ -257,11 +325,6 @@ fn with_screen(w : World, how : String, cmd : Array[String]) -> Int {
       io_eprintln(w, "stillfail-job " + how + ": STILLFAIL_JOB_SCREEN is not the station's (" + e + ")")
       return 1
     }
-  }
-  // (told to stop while waiting or running: the screen given back before this process ends)
-  match os::install_terminate_handler(w) {
-    Ok(_) => ()
-    Err(e) => io_eprintln(w, "stillfail-job " + how + ": " + e)
   }
   let pid = os::pid(w)
   let mut told = false
@@ -302,17 +365,9 @@ fn with_screen(w : World, how : String, cmd : Array[String]) -> Int {
   // (show: the screen free, the window put up holding nothing)
   if how == "show" {
     let _ = ask(w, at, token, "give", pid)
-    return run_inherit(w, cmd)
+    return run_supervised(w, cmd)
   }
-  let child = match proc::child_spawn_inherit(w, cmd, proc::spawn_options()) {
-    Ok(c) => c
-    Err(e) => {
-      let _ = ask(w, at, token, "give", pid)
-      io_eprintln(w, "stillfail-job: " + cmd[0] + ": " + e)
-      return 127
-    }
-  }
-  let code = supervise(w, child)
+  let code = run_supervised(w, cmd)
   let _ = ask(w, at, token, "give", pid)
   code
 }
