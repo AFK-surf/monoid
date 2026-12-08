@@ -268,6 +268,13 @@ export const retryAfterMs = (response: Response): number => {
 export type Fetch = (url: string, init: RequestInit) => Promise<Response>;
 export type Sleep = (ms: number) => Promise<void>;
 
+class BudgetExceededError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "BudgetExceededError";
+  }
+}
+
 function remainingBudgetMs(defaultMs: number, deadlineMs: number | undefined, nowMs: () => number): number | null {
   if (deadlineMs === undefined) return defaultMs;
   const remaining = deadlineMs - nowMs();
@@ -292,7 +299,7 @@ export async function apiWithRetry(
   const nowMs = options.nowMs ?? Date.now;
   for (let attempt = 1; ; attempt++) {
     const timeoutMs = remainingBudgetMs(30_000, options.deadlineMs, nowMs);
-    if (timeoutMs === null) throw new Error(`time budget exceeded before requesting ${path}`);
+    if (timeoutMs === null) throw new BudgetExceededError(`time budget exceeded before requesting ${path}`);
     let response: Response;
     try {
       response = await fetchFn(`https://api.cloudflare.com/client/v4${path}`, {
@@ -300,7 +307,10 @@ export async function apiWithRetry(
       });
     } catch (error) {
       const waitMs = 5_000;
-      if (attempt === 3 || (options.deadlineMs !== undefined && nowMs() + waitMs >= options.deadlineMs)) throw error;
+      if (options.deadlineMs !== undefined && nowMs() + waitMs >= options.deadlineMs) {
+        throw new BudgetExceededError(`time budget exceeded retrying ${path}: ${error instanceof Error ? error.message : String(error)}`);
+      }
+      if (attempt === 3) throw error;
       await sleep(waitMs);
       continue;
     }
@@ -308,7 +318,9 @@ export async function apiWithRetry(
     // (the body read and dropped, so that the connection goes back to the pool)
     await response.arrayBuffer().catch(() => {});
     const waitMs = response.status === 429 ? retryAfterMs(response) : 5_000;
-    if (options.deadlineMs !== undefined && nowMs() + waitMs >= options.deadlineMs) return response;
+    if (options.deadlineMs !== undefined && nowMs() + waitMs >= options.deadlineMs) {
+      throw new BudgetExceededError(`time budget exceeded retrying ${path} after HTTP ${response.status}`);
+    }
     await sleep(waitMs);
   }
 }
@@ -338,7 +350,7 @@ export async function listKeys(
     try {
       page = await fetchPage(cursor);
     } catch (error) {
-      if (pages > 0 && options.deadlineMs !== undefined && nowMs() >= options.deadlineMs) {
+      if (pages > 0 && (error instanceof BudgetExceededError || (options.deadlineMs !== undefined && nowMs() >= options.deadlineMs))) {
         truncatedByBudget = true;
         break;
       }
