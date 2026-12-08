@@ -236,6 +236,26 @@ fn ClientCore::jobs_ensure_log_numbers(self : ClientCore, p : JobsPrune, from : 
     Some(next) => effect::pause_k(fn(_ex : effect::Exit[Unit]) -> Unit {
       self.jobs_ensure_log_numbers(p, next)
     })
+    None => self.jobs_backfill_slack_said(p)
+  }
+}
+
+/// Resumable background `slack_said` `bot`/`group`/`comma` backfill, one session per turn after deferred indexes.
+fn ClientCore::jobs_backfill_slack_said(self : ClientCore, p : JobsPrune) -> Unit {
+  if !self.jobs_prune_current(p) {
+    self.jobs_prune_finish(p)
+    return
+  }
+  match store::slack_said_backfill_step(p.db, slack_read_item) {
+    Some((st, sess, changed)) => {
+      if changed {
+        self.transcripts.slack_touched.set(tk(st, sess), (st, sess))
+        self.transcripts.drop_slack_said_cache(tk(st, sess))
+      }
+      effect::pause_k(fn(_ex : effect::Exit[Unit]) -> Unit {
+        self.jobs_backfill_slack_said(p)
+      })
+    }
     None => self.jobs_prune_step(p, 0L)
   }
 }

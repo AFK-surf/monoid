@@ -300,6 +300,32 @@ export class BridgeHost implements Host {
     return null;
   }
 
+  /// The shell's ML-DSA-87 (`crypto.mldsa87Keygen` / `crypto.mldsa87Sign`), until it says it has none.
+  #mldsa87 = true;
+  mldsa87Keygen(seed: Uint8Array): Uint8Array | null {
+    if (!this.#mldsa87) return null;
+    try {
+      const out = this.#bridge.sync("crypto.mldsa87Keygen", { seed: hex(seed) }) as J;
+      if (typeof out?.publicKey === "string") return unhex(out.publicKey);
+    } catch {
+      // A shell from before it.
+    }
+    this.#mldsa87 = false;
+    return null;
+  }
+
+  mldsa87Sign(seed: Uint8Array, message: Uint8Array): Uint8Array | null {
+    if (!this.#mldsa87) return null;
+    try {
+      const out = this.#bridge.sync("crypto.mldsa87Sign", { seed: hex(seed), message: hex(message) }) as J;
+      if (typeof out?.signature === "string") return unhex(out.signature);
+    } catch {
+      // A shell from before it.
+    }
+    this.#mldsa87 = false;
+    return null;
+  }
+
   cloudOrigin(): string {
     return this.#origin;
   }

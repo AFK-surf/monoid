@@ -211,7 +211,7 @@ fn FakeDb::answer(self : FakeDb, op : String, args : base_codec::Json) -> shell:
     if stmt == "BEGIN IMMEDIATE" || stmt == "COMMIT" || stmt == "ROLLBACK" || stmt == sql_md_make() || stmt == sql_ensure_kept() || stmt == sql_ensure_moved() || stmt == sql_ensure_shared_sidecar() || stmt == sql_ensure_sync_tag() {
       return shell::AskResult::Ok(base_codec::json_null())
     }
-    if stmt == sql_budget_indexes() {
+    if stmt == sql_budget_indexes() || stmt == sql_budget_small_indexes() || stmt == sql_budget_said_indexes() || stmt == sql_said_station_at_index() || stmt == sql_said_at_index() || stmt == SLACK_SAID_AT_DDL {
       return shell::AskResult::Ok(base_codec::json_null())
     }
     if stmt == sql_ensure_pending_station() {

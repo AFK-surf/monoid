@@ -4184,11 +4184,17 @@ test("entry_person upgrades in place to covering index, read-only legacy account
     sql.exec("COMMIT");
   } finally { sql.close(); }
 
-  // 1) Reopen with Pion: upgrades entry_person in place to covering index; next cold open writes nothing.
+  // 1) Reopen with Pion: defers stale entry_person upgrade off cold open (0 writes on non-empty entry table),
+  // then upgrades entry_person in place during background maintenance; next cold open writes nothing.
   const upgraded = nodeSql(dbPath);
   try {
     const firstOpen = await pion.call(upgraded, "l5real.initPionDb", {});
-    assert.ok(firstOpen.count.writes > 0, "first open upgrades stale entry_person index");
+    assert.equal(firstOpen.count.writes, 0, `first open defers stale entry_person rebuild off cold start: ${JSON.stringify(firstOpen.count.by)}`);
+    const ddlBefore = String(upgraded.all("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'entry_person'")[0][0]);
+    assert.ok(!ddlBefore.includes("$.at"), `expected legacy entry_person still intact on cold open: ${ddlBefore}`);
+
+    const deferred = await pion.call(upgraded, "l5real.runDeferredUpgrades", {});
+    assert.ok(deferred.ok.indexSteps >= 1, `expected deferred upgrade step for entry_person: ${JSON.stringify(deferred.ok)}`);
     const ddl = String(upgraded.all("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'entry_person'")[0][0]);
     assert.ok(ddl.includes("$.at") && ddl.includes("$.author") && ddl.includes("$.authorKind"), `upgraded DDL: ${ddl}`);
     const plan = upgraded.all(
@@ -4245,4 +4251,116 @@ test("entry_person upgrades in place to covering index, read-only legacy account
     assert.equal(outRo.count.writes, 0);
     assert.equal(outRo.ok.value?.count, 120);
   } finally { ro.close(); }
+});
+
+test("pre-bot slack_said and missing large indexes defer off cold open and backfill resumably", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pion-upgrade-defer-"));
+  const dbPath = path.join(dir, "account.db");
+  const station = "ws/st-up";
+
+  // 1) Create a fresh Pion DB, populate entry/said/transcript/slack_said, then downgrade to pre-#11187 schema.
+  const seed = nodeSql(dbPath);
+  try {
+    await pion.call(seed, "l5real.initPionDb", {});
+    seed.exec("BEGIN");
+    const putEntry = seed.raw.prepare("INSERT INTO entry(station, thread, n, json) VALUES (?, 7, ?, ?)");
+    for (let i = 1; i <= 25; i++) {
+      putEntry.run(station, i, JSON.stringify({
+        thread: 7, n: i, kind: "message", ts: `${i}.0`,
+        authorKind: i % 2 === 0 ? "person" : "agent",
+        author: i % 2 === 0 ? "alice@example.com" : "k1",
+        text: `entry ${i}`, at: 1000 + i,
+      }));
+    }
+    const bigBlob = "x".repeat(32_768);
+    const putTr = seed.raw.prepare("INSERT INTO transcript(station, session, i, json) VALUES (?, ?, ?, ?)");
+    putTr.run(station, "s1", 0, JSON.stringify({ kind: "user", text: '<message via="slack" thread="C1/1.0" from="U_HUMAN" ts="100.0">hi</message>' }));
+    putTr.run(station, "s1", 1, JSON.stringify({ kind: "tool_result", output: bigBlob }));
+    putTr.run(station, "s1", 2, JSON.stringify({ kind: "user", text: '<message via="slack" thread="C1/1.0" from="B_BOT" bot ts="101.0">bot</message>' }));
+    putTr.run(station, "s2", 0, JSON.stringify({ kind: "tool_result", output: bigBlob }));
+    putTr.run(station, "s2", 1, JSON.stringify({ kind: "user", text: '<message via="group" thread="G1/2.0" from="U_GRP" ts="200.0">grp</message>' }));
+    putTr.run(station, "s2", 2, JSON.stringify({ kind: "user", text: '<message via="comma" thread="M1/3.0" from="U_COM" ts="201.0">com</message>' }));
+    putTr.run(station, "s2", 99, "{malformed-json");
+
+    // Downgrade schema: legacy 3-col entry_person, missing said_station_at/said_at/slack_said_at, slack_said without bot.
+    seed.exec(`
+      DROP INDEX IF EXISTS entry_person;
+      CREATE INDEX entry_person ON entry (station, thread, n)
+        WHERE json_extract(json, '$.kind') = 'message' AND json_extract(json, '$.authorKind') = 'person';
+      DROP INDEX IF EXISTS said_station_at;
+      DROP INDEX IF EXISTS said_at;
+      DROP INDEX IF EXISTS slack_said_at;
+      DROP TABLE IF EXISTS slack_said;
+      CREATE TABLE slack_said (
+        station TEXT NOT NULL,
+        session TEXT NOT NULL,
+        i INTEGER NOT NULL,
+        k INTEGER NOT NULL,
+        out INTEGER NOT NULL,
+        call TEXT,
+        user TEXT,
+        who TEXT,
+        at INTEGER NOT NULL,
+        dest TEXT NOT NULL,
+        text TEXT NOT NULL,
+        failed INTEGER NOT NULL DEFAULT 0,
+        refused INTEGER NOT NULL DEFAULT 0,
+        agent_identity TEXT,
+        PRIMARY KEY (station, session, i, k)
+      );
+      INSERT INTO slack_said VALUES ('${station}', 's1', 0, 0, 0, NULL, 'U_HUMAN', NULL, 100000, 'C1/1.0', 'hi', 0, 0, NULL);
+      DELETE FROM meta WHERE key = 'slack_said_bot_backfill';
+    `);
+    seed.exec("COMMIT");
+  } finally { seed.close(); }
+
+  // 2) Cold open: adds bot column + marker atomically without reading transcript rows or building large-table indexes.
+  const upgraded = nodeSql(dbPath);
+  try {
+    const firstOpen = await pion.call(upgraded, "l5real.initPionDb", {});
+    const transcriptReads = Object.entries(firstOpen.count.by).filter(([sql]) => /\bFROM\s+transcript\b/i.test(sql));
+    assert.deepEqual(transcriptReads, [], `cold open must not read transcript rows: ${JSON.stringify(transcriptReads)}`);
+    assert.ok(firstOpen.count.bytes < 60_000, `cold open must not scan 64 KB transcript blobs, read ${firstOpen.count.bytes} B: ${JSON.stringify(firstOpen.count.by)}`);
+    const missingIdx = upgraded.all("SELECT name FROM sqlite_master WHERE type = 'index' AND name IN ('said_station_at', 'said_at', 'slack_said_at')");
+    assert.equal(missingIdx.length, 0, `large-table indexes must be deferred off cold open, got ${JSON.stringify(missingIdx)}`);
+    const epBefore = String(upgraded.all("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'entry_person'")[0][0]);
+    assert.ok(!epBefore.includes("$.at"), `entry_person upgrade must be deferred off cold open: ${epBefore}`);
+    const cols = upgraded.all("PRAGMA table_info(slack_said)").map((r) => String(r[1]));
+    assert.ok(cols.includes("bot"), "bot column added on cold open");
+    const marker = upgraded.all("SELECT value FROM meta WHERE key = 'slack_said_bot_backfill'");
+    assert.deepEqual(marker, [], "done sentinel absent until background backfill finishes");
+
+    // 3) Background maintenance creates all deferred indexes and completes resumable bot/group/comma backfill.
+    const deferred = await pion.call(upgraded, "l5real.runDeferredUpgrades", {});
+    assert.ok(deferred.ok.indexSteps >= 4, `expected >= 4 deferred index steps, got ${JSON.stringify(deferred.ok)}`);
+    assert.equal(deferred.ok.backfillSteps, 2, `expected 2 session backfill steps, got ${JSON.stringify(deferred.ok)}`);
+    const idxs = upgraded
+      .all("SELECT name FROM sqlite_master WHERE type = 'index' AND name IN ('said_station_at', 'said_at', 'slack_said_at') ORDER BY name")
+      .map((r) => String(r[0]));
+    assert.deepEqual(idxs, ["said_at", "said_station_at", "slack_said_at"]);
+    const epAfter = String(upgraded.all("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'entry_person'")[0][0]);
+    assert.ok(epAfter.includes("$.at") && epAfter.includes("$.fromBot"), `upgraded entry_person: ${epAfter}`);
+    assert.deepEqual(upgraded.all("SELECT value FROM meta WHERE key = 'slack_said_bot_backfill'"), [["done"]]);
+    const rows = upgraded.all("SELECT session, i, dest, user, bot FROM slack_said ORDER BY session, i");
+    assert.deepEqual(rows, [
+      ["s1", 0, "C1/1.0", "U_HUMAN", 0],
+      ["s1", 2, "C1/1.0", "B_BOT", 1],
+      ["s2", 1, "G1/2.0", "U_GRP", 0],
+      ["s2", 2, "M1/3.0", "U_COM", 0],
+    ]);
+
+    // 4) Subsequent cold open performs 0 writes and 0 transactions.
+    const steady = await pion.call(upgraded, "l5real.initPionDb", {});
+    assert.equal(steady.count.writes, 0, `steady cold open must write nothing: ${JSON.stringify(steady.count.by)}`);
+    assert.equal(steady.count.transactions, 0);
+
+    // 5) Recovery case: DB already has `bot` column (killed mid-#11187 fill) with missing done sentinel heals in background.
+    upgraded.exec("DELETE FROM slack_said WHERE dest NOT LIKE 'C%'; UPDATE slack_said SET bot = 0; DELETE FROM meta WHERE key = 'slack_said_bot_backfill'");
+    const healOpen = await pion.call(upgraded, "l5real.initPionDb", {});
+    assert.equal(healOpen.count.writes, 0, "cold open on pre-sentinel bot-column DB performs 0 writes");
+    const healed = await pion.call(upgraded, "l5real.runDeferredUpgrades", {});
+    assert.equal(healed.ok.backfillSteps, 2, `expected 2 heal backfill steps: ${JSON.stringify(healed.ok)}`);
+    assert.deepEqual(upgraded.all("SELECT value FROM meta WHERE key = 'slack_said_bot_backfill'"), [["done"]]);
+    assert.deepEqual(upgraded.all("SELECT session, i, dest, user, bot FROM slack_said ORDER BY session, i"), rows);
+  } finally { upgraded.close(); }
 });

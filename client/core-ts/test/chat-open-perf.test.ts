@@ -4,6 +4,7 @@
 // (shownMessage, its words, its links) each time the chat was made. Counted, not timed.
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { Effect } from "effect";
 import { dbName } from "../src/data.ts";
 import { merge } from "../src/entries.ts";
 import { mentions } from "../src/present.ts";
@@ -352,14 +353,19 @@ test("slack_said_at_index_pushes_down_window_and_own_thread_and_caches_across_st
     assert.equal(mentions("plain text without mention", named, []), "plain text without mention");
     assert.equal(mentions("hi <@U1> and <@U2> and <@> and <@u1> and <@U9", named, []), "hi @Alice and @Bob and <@> and <@u1> and <@U9");
 
-    // 7. Upgrading a DB missing slack_said_at creates the index without touching slack_who.
+    // 7. Upgrading a non-empty DB missing slack_said_at defers index creation off cold open, then creates it in
+    // the background without touching slack_who.
     sql.exec("DROP INDEX slack_said_at");
     t.store.runner.shutdown();
     const reopened = setup({ host: t.host });
     try {
-      const idxAgain = sql.all("SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'slack_said_at'");
-      assert.equal(idxAgain.length, 1, "slack_said_at recreated on upgrade");
+      const idxOnOpen = sql.all("SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'slack_said_at'");
+      assert.equal(idxOnOpen.length, 0, "slack_said_at deferred off cold open for non-empty slack_said");
       // Bob's earliest ts (100) precedes Alice's (1000), so ORDER BY first puts U2 before U1.
+      assert.deepEqual(reopened.data.slackNames(ST), [["U2", "Bob"], ["U1", "Alice"]]);
+      await Effect.runPromise(reopened.data.logNumbersEnsured);
+      const idxAgain = sql.all("SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'slack_said_at'");
+      assert.equal(idxAgain.length, 1, "slack_said_at recreated in background after cold open");
       assert.deepEqual(reopened.data.slackNames(ST), [["U2", "Bob"], ["U1", "Alice"]]);
     } finally {
       reopened.store.runner.shutdown();
