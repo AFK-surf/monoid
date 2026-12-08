@@ -92,9 +92,6 @@ export const JOB_TRAMPOLINE = `#!/bin/sh
 STILLFAIL_JOB_MSYS2_ARG_CONV_EXCL="\${MSYS2_ARG_CONV_EXCL-}" MSYS2_ARG_CONV_EXCL='*' exec "\${0}.exe" "$@"
 `;
 
-/// `bytes` at `dst` unless they are there already: written beside and renamed into place, so a job running it
-/// meanwhile finds the one before or this one whole; on Windows, where a running `.exe` cannot be replaced, the one
-/// there is moved aside first (`*.old`, removed when it can be, else as the next install starts).
 /// Removes `path` if it can: on Windows a file a running process holds (`EBUSY`, `EPERM`) stays, to go next time.
 function removeIfFree(path: string) {
   try {
@@ -102,6 +99,9 @@ function removeIfFree(path: string) {
   } catch {}
 }
 
+/// `bytes` at `dst` unless they are there already: written beside and renamed into place, so a job running it
+/// meanwhile finds the one before or this one whole; on Windows, where a running `.exe` cannot be replaced, the one
+/// there is moved aside first (`*.old`, removed when it can be, else as the next install starts).
 function installBytes(bytes: Buffer, dst: string, mode: number) {
   try {
     if (readFileSync(dst).equals(bytes)) return; // sync: once, as Jobs is made, before the station serves

@@ -95,7 +95,11 @@ test("Git Bash runs the trampoline: a /tmp path reaches the .exe as typed, not t
   heard.length = 0;
   const sh = platform.posixShell();
   assert.deepEqual(await run(sh, ["-c", "stillfail-job notify /tmp/out.log ready && MSYS2_ARG_CONV_EXCL= stillfail-job screen sh -c 'exit 6'; echo $? >&2"]), { code: 0, stderr: "6\n" });
-  assert.deepEqual(heard.map((h) => h.split(" ").slice(0, 3).join(" ")), ["/jobs/notify /tmp/out.log ready", "/jobs/screen take", "/jobs/screen give"]);
+  assert.equal(heard.length, 3, heard.join("\n"));
+  assert.equal(heard[0], "/jobs/notify /tmp/out.log ready");
+  const take = /^\/jobs\/screen take (\d+)$/.exec(heard[1] ?? "");
+  assert.ok(take !== null, heard[1]);
+  assert.equal(heard[2], `/jobs/screen give ${take[1]}`);
 });
 
 test("on Windows a name with no extension runs PATHEXT's program, never the POSIX script beside it (npm, pnpm)", { skip: !WINDOWS && "PATHEXT is Windows'" }, async () => {
