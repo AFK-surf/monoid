@@ -285,6 +285,12 @@ fn ClientCore::call_lock(self : ClientCore, req : protocol::CoreRequest, id : In
     // again, so one taken out or made another's meanwhile is never put back.
     "lock.renew" => {
       let device = param("device")
+      // (moved nowhere, one their own lock approved where the chain binds them to it: renewed there, and on the chain too
+      // where it names the same page, `cc_lock_linear_web.pion`)
+      if self.lock_bound_web(ws, device) {
+        self.web_linear_k(fence, device, "web", fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit { self.lock_call_done(id, fence, r) })
+        return None
+      }
       let d = match st.devices.get(device) {
         Some(d) => d
         None => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "invalid_params", message: "no such device in the lock" }))

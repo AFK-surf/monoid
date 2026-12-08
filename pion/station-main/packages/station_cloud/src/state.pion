@@ -2574,8 +2574,9 @@ fn CloudStore::in_force_cached(
 }
 
 /// `ws`'s state where its chain did not move and binds members to their own logs (`persons`; 1:1 with `Cloud.linearOf`
-/// in `station/src/cloud/state.ts`): each bound member's devices as their log kept here says them now, none of the
-/// chain's; a member whose log is not kept let in by none of theirs until it comes. Made again when the chain or a log
+/// in `station/src/cloud/state.ts`): each bound member's app devices as their log kept here says them now, the chain's
+/// copies of them dropped, and the web pages their log approves beside the chain's own, which stay by their entries; a
+/// member whose log is not kept let in by no app device of theirs until it comes. Made again when the chain or a log
 /// kept changed, or the clock passed a bound web page's `at - web_skew_secs` or `exp`. None where it binds nobody.
 fn CloudStore::linear_cached(
   self : CloudStore,
@@ -2733,9 +2734,12 @@ pub fn CloudStore::needs(
   let root = match st.moved {
     Some(r) => r
     None => {
-      // (one that did not move: each log it binds a member by, `linear_cached`)
+      // (one that did not move: each log it binds a member still in the list by, `linear_cached`)
       let keys = st.persons.keys()
       for i in 0..<keys.length() {
+        if !st.members.contains(keys[i]) {
+          continue
+        }
         match st.persons.get(keys[i]) {
           Some(g) => if g.length() > 0 { out.set(g, true) }
           None => ()

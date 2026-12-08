@@ -305,8 +305,9 @@ export function chainSettings(entries: readonly Entry[]): Settings | null {
 
 /// A chain that moved nowhere, as the stations read it (station/src/cloud/state.ts `linearOf`, rules/src/lock/linear.mbt
 /// `resolve_linear_persons`): folded, and where it binds members to their own logs (`person`), each bound member's
-/// app devices those their log held here (`chains`) says at `now` (one they took off it gone), none of the chain's, and
-/// the web pages it approved (gone as taken off there or run out) beside those the chain names; one whose log is not
+/// app devices those their log held here (`chains`) says at `now` (one they took off it gone), the chain's copies of them
+/// dropped, and the web pages it approves (gone as taken off there or run out) beside the chain's own web pages, which
+/// stay by their entries until removed or run out; one whose log is not
 /// held here has no app device listed until it comes. A member bound to none keeps what the chain says of them, as folded. `checked`: that
 /// state as the rules give it for the vaults (vault/lock-check.ts `checkedOf`), as a station's vaults go by it. A chain
 /// that binds nobody, is turned off or does not check out: folded alone, as before.

@@ -442,9 +442,10 @@ export function state4Moved(ws: string, chain: Entry[], chains: unknown[][], bod
 }
 
 /// A chain that did not move (`s`, its fold) read with its members' own logs (rules/src/lock/linear.mbt
-/// `resolve_linear_persons`): each member bound by a `person` entry has the devices their log (`chains`, each log's
-/// active chain, genesis first) says at `now` (this keeper's clock, unix seconds), none of the chain's; one whose log is
-/// not given has none and its genesis hash is in `needs`. `from`/`until`: the span (unix seconds) it stands for by the
+/// `resolve_linear_persons`): each member bound by a `person` entry has the app devices their log (`chains`, each log's
+/// active chain, genesis first) says, the chain's copies of them dropped, and the web pages it approves at `now` (this
+/// keeper's clock, unix seconds) beside the chain's own web pages of theirs, which stay by their entries; one whose log
+/// is not given has no app device and its genesis hash is in `needs`. `from`/`until`: the span (unix seconds) it stands for by the
 /// clock alone. `s` itself where it binds nobody (or is turned off or moved).
 export function linearState(s: LockState, chains: unknown[][], now: number): { state: LockState; needs: string[]; from: number; until: number } {
   if (s.disabled || s.moved !== undefined || s.persons.size === 0) return { state: s, needs: [], from: -Infinity, until: Infinity };

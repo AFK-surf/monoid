@@ -1112,10 +1112,11 @@ export class Cloud {
   }
 
   /// `ws`'s state where its chain `l` did not move and binds members to their own logs (`persons`): each bound member's
-  /// devices as their log kept here says them now, none of the chain's (a device they took off their log is out of
-  /// every workspace that binds them at once, with nothing written on its chain; a web page they approved there counts
-  /// here as after a move), and a member whose log is not kept here let in by none of theirs until it comes (`needs`
-  /// names every bound log: what person-sync.ts and the mesh's person-sync bring). Made again when the chain or a log
+  /// app devices as their log kept here says them now, the chain's copies of them dropped (one they took off their log
+  /// is out of every workspace that binds them at once, with nothing written on its chain), and the web pages their log
+  /// approves counting here as after a move, beside the chain's own web pages of theirs, which stay by their entries
+  /// until removed or run out; a member whose log is not kept here let in by no app device of theirs until it comes
+  /// (`needs` names every log a member is bound by: what person-sync.ts and the mesh's person-sync bring). Made again when the chain or a log
   /// kept changed, or this station's clock passed a bound web page's `at - SKEW` or `exp`, as `forceOf`. Null where it
   /// binds nobody (the chain's state is the state then).
   private linearOf(ws: string | null, l: KeptLock): Linear | null {
@@ -1130,7 +1131,9 @@ export class Cloud {
     const r = linearState(st, personChainsOf(this).every().map(([, es]) => es), now);
     const word = wordOf("linear", r.state);
     sayWord(r.state, word);
-    const made: Linear = { lock: l, ver, from: r.from, until: r.until, out: { state: r.state }, needs: new Set(st.persons.values()), word };
+    // (the logs of members still in the list alone, as the rules read them: a removed member's is not asked for)
+    const needs = new Set([...st.persons].filter(([sub]) => st.members.has(sub)).map(([, g]) => g));
+    const made: Linear = { lock: l, ver, from: r.from, until: r.until, out: { state: r.state }, needs, word };
     linears.set(id, made);
     return made;
   }

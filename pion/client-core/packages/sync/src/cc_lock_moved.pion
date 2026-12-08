@@ -759,8 +759,9 @@ fn ClientCore::moved_make(
 }
 
 /// A chain that moved nowhere (`src/lock-moved.ts` `linearOf`): folded, and where it binds members to their own logs
-/// (`person`), each bound member's devices those their log held here says now (`lock::resolve_linear_persons`), none of
-/// the chain's, a member whose log is not held listed with none; the span it stands for by the clock (`goodFor`). One
+/// (`person`), each bound member's app devices those their log held here says now (`lock::resolve_linear_persons`), the
+/// chain's copies of them dropped, and the web pages it approves beside the chain's own, which stay by their entries; a
+/// member whose log is not held listed with no app device; the span it stands for by the clock (`goodFor`). One
 /// binding nobody, turned off or not folding: folded alone, as before.
 fn ClientCore::linear_make(self : ClientCore, ws : String, entries : Array[form::Json], now_secs : Double, kept : Option[MovedKept]) -> MovedMade {
   let c = self.verified_lock_crypto()

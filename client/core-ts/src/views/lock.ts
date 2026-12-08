@@ -2143,7 +2143,9 @@ function refused(inner: Inner, ws: string, station: string, theirs: unknown, tol
 /// was told for good that the station had not heard of its approval yet (`core-misc.lock.behind`), its page confirmed,
 /// 30 days left (2026-11-14, the locks' end to end, round 16: W taken out on 设置 › 安全).
 function heardOwnOnPage(inner: Inner, ws: string, raw: unknown): void {
-  if (inner.host.appKeys === true || !movedHere(inner, ws) || !Array.isArray(raw)) return;
+  // (moved, or moved nowhere and binding its members to their own logs: its state in force is made of those logs too,
+  // `inForceOf`)
+  if (inner.host.appKeys === true || !(movedHere(inner, ws) || bindsLogs(held(inner, ws)?.entries ?? [])) || !Array.isArray(raw)) return;
   if (keepLogs(inner, ws, raw)) {
     touch(inner, ws);
     keepSafe(inner, ws);
@@ -2371,14 +2373,42 @@ function onOwnLock(inner: Inner, ws: string, id: string): { sub: string; key: st
   return on === undefined ? null : { sub, key: on.key };
 }
 
-/// Whether `id` is a web page of `sub`'s their own log approved, where the chain held moved nowhere and binds them to
-/// that log (the one pinned here): what lets it in is that log, not the chain, which may name no such device.
-function boundWeb(inner: Inner, ws: string, sub: string, id: string): boolean {
+/// Whether the chain held of `ws` moved nowhere and binds `sub` to the lock of their own pinned here, this device on it:
+/// a web page of theirs is then approved, renewed and taken off on that lock (`personal.web`), which lets it into every
+/// workspace that binds them at once (src/lock-moved.ts `linearOf`, as the stations read it).
+export function boundHere(inner: Inner, ws: string, sub: string): boolean {
   const h = held(inner, ws);
-  if (!h?.head) return false;
-  const f = stateOf(inner, ws, h.entries);
-  const d = f.devices.get(id);
-  return d?.kind === "web" && d.sub === sub && f.persons.get(sub) === inner.adb.personal().root(sub) && fold(h.entries).devices.get(id)?.sub !== sub;
+  if (!h?.head || movedHere(inner, ws)) return false;
+  const personal = inner.adb.personal();
+  const root = personal.root(sub);
+  return root !== null && personal.standing(sub) === "member" && fold(h.entries).persons.get(sub) === root;
+}
+
+/// The web pages the lock of `sub`'s own pinned here approves now (`web` not taken off by a `web.remove` since, not run
+/// out by this device's clock), by id.
+function personWebs(inner: Inner, sub: string): Set<string> {
+  const exp = new Map<string, number>();
+  for (const e of inner.adb.personal().entries(sub)) {
+    const id = get(e.body, "id");
+    if (typeof id !== "string") continue;
+    if (e.kind === "web") exp.set(id, Number(get(e.body, "exp")));
+    else if (e.kind === "web.remove") exp.delete(id);
+  }
+  const at = now(inner);
+  return new Set([...exp].filter(([, x]) => Number.isFinite(x) && x > at).map(([id]) => id));
+}
+
+/// Whether `id` is a web page of `sub`'s their own lock approves, where the chain held of `ws` moved nowhere and binds
+/// them to it (`boundHere`): taken off or renewed there, and on the chain too where it names the same page.
+function boundWeb(inner: Inner, ws: string, sub: string, id: string): boolean {
+  return boundHere(inner, ws, sub) && personWebs(inner, sub).has(id);
+}
+
+/// A web page of the person's the chain held of `ws` names too (one approved there before they were bound, or by an app
+/// from before): what `boundWeb`'s change does on the chain as well, so no copy of it is left there.
+function chainWeb(inner: Inner, ws: string, sub: string, id: string): J | undefined {
+  const d = fold(held(inner, ws)?.entries ?? []).devices.get(id);
+  return d?.kind === "web" && d.sub === sub ? d : undefined;
 }
 
 /// How this device signs for its person in workspace `ws` now, where that is in security mode (`locked`): with this
@@ -4661,6 +4691,7 @@ function run(inner: Inner, c: Of, ctx: SpanContext | null): Effect.Effect<unknow
         // chain: taken off there, as it counts here by that log alone, src/lock-moved.ts `linearOf`)
         if (!movedHere(inner, c.workspace) && boundWeb(inner, c.workspace, sub, param("device"))) {
           result = yield* webMoved(inner, sub, c.workspace, param("device"), "web.remove");
+          if (chainWeb(inner, c.workspace, sub, param("device")) !== undefined) yield* lock.append("device.remove", { id: param("device") });
           break;
         }
         // (on the chain, the vaults read first while the device is still in: views/vault.ts `levelVaults`)
@@ -7256,6 +7287,14 @@ export class Lock {
     return Effect.gen(function* () {
       // (where the chain moved its web pages are its people's own logs': a later `web` of the same id there)
       if (movedHere(self.#inner, self.ws)) return yield* webMoved(self.#inner, self.sub, self.ws, device, "web");
+      // (moved nowhere, one their own lock approved where the chain binds them to it: renewed there, and on the chain
+      // too where it names the same page, `boundWeb`)
+      if (boundWeb(self.#inner, self.ws, self.sub, device)) {
+        const out = yield* webMoved(self.#inner, self.sub, self.ws, device, "web");
+        const was = chainWeb(self.#inner, self.ws, self.sub, device);
+        if (was !== undefined) yield* self.append("device", { ...was, exp: now(self.#inner) + WEB_DEVICE_SECS });
+        return out;
+      }
       const d = fold(held(self.#inner, self.ws)?.entries ?? []).devices.get(device);
       if (!d) return yield* Effect.fail(CoreError.invalid("no such device in the lock"));
       // (only a web page's device runs out: #8629 refuses an app's device with `exp`, so reject it here rather than

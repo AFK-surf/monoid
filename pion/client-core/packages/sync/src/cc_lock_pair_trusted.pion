@@ -991,7 +991,8 @@ fn ClientCore::pair_serve_approve(self : ClientCore, s : PairServe, a : PairAski
     return
   }
   self.pair_approve_personal_k(a, fn(pdone : Array[String], pfailed : Array[(String, protocol::CoreError)], pre_box : Option[Bytes]) -> Unit {
-    self.pair_approve_moved_k(a, pdone, pfailed, fn() -> Unit { self.pair_approve_k(a, 0, pdone, pfailed, fn(done : Array[String], failed : Array[(String, protocol::CoreError)]) -> Unit {
+    let via = self.pair_via_log(a)
+    self.pair_approve_moved_k(a, pdone, pfailed, via=via, fn() -> Unit { self.pair_approve_k(a, 0, pdone, pfailed, via=via, fn(done : Array[String], failed : Array[(String, protocol::CoreError)]) -> Unit {
       if s.phase == 3 {
         vault_zero_opt(pre_box)
         s.beat += 1
@@ -1077,15 +1078,17 @@ fn ClientCore::pair_approve_k(
   done : Array[String],
   failed : Array[(String, protocol::CoreError)],
   k : (Array[String], Array[(String, protocol::CoreError)]) -> Unit,
+  via : Map[String, Bool] = Map::new(),
 ) -> Unit {
   if at >= a.places.length() {
     k(done, failed)
     return
   }
   let p = a.places[at]
-  let next = fn() -> Unit { self.pair_approve_k(a, at + 1, done, failed, k) }
-  // (a moved place: approved by its people's own logs, `pair_approve_moved_k`)
-  if p.moved {
+  let next = fn() -> Unit { self.pair_approve_k(a, at + 1, done, failed, k, via=via) }
+  // (a moved place, or a web page of this person's own where a chain that moved nowhere binds them to their own lock:
+  // approved by their own log, `pair_approve_moved_k`)
+  if p.moved || via.contains(p.ws) {
     next()
     return
   }
