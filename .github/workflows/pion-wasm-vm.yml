@@ -65,6 +65,24 @@ jobs:
           path: ~/.cache/pion-web-tools
           key: pion-web-tools-linux-x64-binaryen125-esbuild0.24.2
 
+      - name: Cache compiled wasmi 2.0.5 reference runner
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/wasm-vm-wasmi-ref
+          key: wasm-vm-wasmi-ref-linux-x64-v1-${{ hashFiles('pion/wasm_vm/bench/wasmi_ref/Cargo.toml', 'pion/wasm_vm/bench/wasmi_ref/Cargo.lock', 'pion/wasm_vm/bench/wasmi_ref/src/**') }}
+
+      - name: Build wasmi 2.0.5 reference runner (cache miss only)
+        run: |
+          set -eu
+          OUT="$HOME/.cache/wasm-vm-wasmi-ref/wasm_vm_wasmi_ref"
+          if [ ! -x "$OUT" ]; then
+            mkdir -p "$(dirname "$OUT")"
+            CARGO_TARGET_DIR="$RUNNER_TEMP/wasmi_ref_target" cargo build --release --locked \
+              --manifest-path pion/wasm_vm/bench/wasmi_ref/Cargo.toml
+            install -m 755 "$RUNNER_TEMP/wasmi_ref_target/release/wasm_vm_wasmi_ref" "$OUT"
+          fi
+          echo "WASMI_REF=$OUT" >> "$GITHUB_ENV"
+
       - name: Install wasm-opt (cache miss only)
         run: |
           set -eu
@@ -93,6 +111,10 @@ jobs:
           # and the real runner's checksums (1 sample, fuel on/off) against wasmi 2.0.5's expected.txt.
           "$PIONC" build --release -p wasm_vm_bench -o "$RUNNER_TEMP/vmbench" pion/wasm_vm
           python3 pion/wasm_vm/bench/compare_test.py "$RUNNER_TEMP/vmbench" pion/wasm_vm/bench/bench.wasm
+          # Real interleaved speed regression gate against real wasmi 2.0.5 (fuel on + fuel off).
+          python3 pion/wasm_vm/bench/compare.py pion/wasm_vm/bench/bench.wasm "$RUNNER_TEMP/vmbench" "$WASMI_REF" 3 --samples 3
+          # Multi-dimensional regression gate: f64, call_indirect+br_table, raw hostcall, 20-inst RSS, post-lowering IR ratio.
+          "$RUNNER_TEMP/vmbench" gate pion/wasm_vm/bench/bench.wasm
           # The committed plugin binary is what its source builds to.
           "$PIONC" build --release --target wasm32 --wasm-plugin pion/wasm_vm/bench/plugin -o "$RUNNER_TEMP/bench.wasm"
           cmp "$RUNNER_TEMP/bench.wasm" pion/wasm_vm/bench/bench.wasm

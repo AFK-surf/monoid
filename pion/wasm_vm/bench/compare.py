@@ -39,6 +39,7 @@ def parse_args(argv):
     p.add_argument('vm')
     p.add_argument('wasmi')
     p.add_argument('rounds', nargs='?', type=int, default=5)
+    p.add_argument('--samples', type=int, default=5)
     p.add_argument('--min-geomean', type=float, default=MIN_GEOMEAN)
     p.add_argument('--min-case', type=float, default=MIN_CASE)
     p.add_argument('--wasmi-compilation', choices=['lazy-translation', 'eager'], default='lazy-translation')
@@ -57,11 +58,11 @@ def check_gate(med, min_geomean, min_case):
         for n in REQUIRED:
             r = med[f'wasmi ({side})'][n] / med[f'wasm_vm ({side})'][n]
             ratios.append(r)
-            if r < min_case:
+            if not (math.isfinite(r) and r >= min_case):
                 fails.append(f'{n} ({side}): {r:.2f}x < {min_case:.2f}x')
         g = gm(ratios)
         gms[side] = g
-        if g < min_geomean:
+        if not (math.isfinite(g) and g >= min_geomean):
             fails.append(f'geomean ({side}): {g:.2f}x < {min_geomean:.2f}x')
     return gms, fails
 
@@ -71,11 +72,21 @@ def main(argv):
     if args.rounds < 1:
         print(f'FAILED: rounds must be >= 1, got {args.rounds}', file=sys.stderr)
         return 1
+    if args.samples < 1:
+        print(f'FAILED: samples must be >= 1, got {args.samples}', file=sys.stderr)
+        return 1
+    if not (math.isfinite(args.min_geomean) and args.min_geomean >= 0.0):
+        print(f'FAILED: --min-geomean must be finite and >= 0, got {args.min_geomean}', file=sys.stderr)
+        return 1
+    if not (math.isfinite(args.min_case) and args.min_case >= 0.0):
+        print(f'FAILED: --min-case must be finite and >= 0, got {args.min_case}', file=sys.stderr)
+        return 1
+    samp = str(args.samples)
     runs = {
-        'wasm_vm (fuel)': [args.vm, args.wasm, 'fuel', '5'],
-        'wasm_vm (no fuel)': [args.vm, args.wasm, 'nofuel', '5'],
-        'wasmi (fuel)': [args.wasmi, args.wasm, 'fuel', '5', args.wasmi_compilation],
-        'wasmi (no fuel)': [args.wasmi, args.wasm, 'nofuel', '5', args.wasmi_compilation],
+        'wasm_vm (fuel)': [args.vm, args.wasm, 'fuel', samp],
+        'wasm_vm (no fuel)': [args.vm, args.wasm, 'nofuel', samp],
+        'wasmi (fuel)': [args.wasmi, args.wasm, 'fuel', samp, args.wasmi_compilation],
+        'wasmi (no fuel)': [args.wasmi, args.wasm, 'nofuel', samp, args.wasmi_compilation],
     }
     order = list(runs)
     res = {k: {} for k in runs}
@@ -96,8 +107,16 @@ def main(argv):
                     print(f'FAILED: {k} round {r + 1} malformed line: {line!r}', file=sys.stderr)
                     return 1
                 name, med_s, _mn, cs = parts
+                try:
+                    val = float(med_s)
+                except ValueError:
+                    print(f'FAILED: {k} round {r + 1} invalid timing for {name}: {med_s!r}', file=sys.stderr)
+                    return 1
+                if not (math.isfinite(val) and val > 0.0):
+                    print(f'FAILED: {k} round {r + 1} non-finite or non-positive timing for {name}: {med_s!r}', file=sys.stderr)
+                    return 1
                 seen[name] = seen.get(name, 0) + 1
-                res[k].setdefault(name, []).append(float(med_s))
+                res[k].setdefault(name, []).append(val)
                 sums[k].setdefault(name, set()).add(cs)
             # Every round of every runner reports each required workload exactly once.
             bad = {n: seen.get(n, 0) for n in REQUIRED if seen.get(n, 0) != 1}

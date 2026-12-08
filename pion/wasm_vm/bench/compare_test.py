@@ -41,7 +41,7 @@ class CompareGateTest(unittest.TestCase):
         skip = set(skip or [])
         path = os.path.join(self.td.name, name)
         with open(path, 'w') as f:
-            f.write('#!/usr/bin/env python3\nimport sys\n')
+            f.write('#!/usr/bin/env python3\nimport sys\nnan = float("nan")\ninf = float("inf")\n')
             if fail:
                 f.write('print("boom", file=sys.stderr)\nsys.exit(3)\n')
             else:
@@ -146,6 +146,28 @@ class CompareGateTest(unittest.TestCase):
         self.assertIn('wasmi compilation: eager', out)
         # Default is lazy-translation, so an eager-only stub fails without the flag.
         self.assertEqual(self.compare(vm, self.runner('wasmi2', times(), mode='eager'))[0], 1)
+
+    def test_samples_flag_validation(self):
+        vm = self.runner('vm', times())
+        wasmi = self.runner('wasmi', times())
+        self.assertEqual(self.compare(vm, wasmi, '--samples', '0')[0], 1)
+        code, _out, err = self.compare(vm, wasmi, '--samples', '3')
+        self.assertEqual(code, 0, err)
+
+    def test_invalid_timings_and_thresholds_rejected(self):
+        wasmi = self.runner('wasmi', times())
+        for bad_val in (float('nan'), float('inf'), 0.0, -1.0):
+            bad_table = times()
+            bad_table['fuel']['fib_rec'] = bad_val
+            bad_vm = self.runner(f'vm_bad_{str(bad_val)}', bad_table)
+            code, _out, err = self.compare(bad_vm, wasmi)
+            self.assertEqual(code, 1, err)
+            self.assertIn('non-finite or non-positive', err)
+        good_vm = self.runner('vm_good', times())
+        for flag in ('--min-geomean', '--min-case'):
+            for bad in ('nan', 'inf', '-0.1'):
+                code, _out, _err = self.compare(good_vm, wasmi, flag, bad)
+                self.assertEqual(code, 1)
 
 
 def check_real_runner(vm, wasm):

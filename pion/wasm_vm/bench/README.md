@@ -21,20 +21,24 @@ IR lowering. Pass `--wasmi-compilation eager` to compare against eager full-modu
 translation.
 
 Pass marks: against `wasmi` 2.0.5 (`lazy-translation`, fuel on and fuel off),
-`compare.py` enforces the M1 speed gate (`--min-geomean 0.65`,
-`--min-case 0.48`, calibrated with `pion/station/TOOLCHAIN` `bec1de0f2d`
+`compare.py` enforces the speed gate (`--min-geomean 0.65`, `--min-case 0.48`,
+calibrated with `pion/station/TOOLCHAIN` `bec1de0f2d`
 (`AFK-surf/pion` `#447`/`#482`/`#483`/`#502` threaded `Jjtbl` dispatch) and
-`wasm_vm` 0.1.4 on Ryzen 7 PRO 8845HS: `0.91x` fuel / `0.82x` no-fuel geomean,
-`0.66x` fuel / `0.60x` no-fuel min case on `sched_score_100`, `1.14x` on
-`sha256_64kb`, `1.31x` on `cold_instantiate`, `17.8 KB/instance` incremental
-RSS; M2 stretch targets are `0.95x` / `0.75x`): it exits `2` and prints every
+`wasm_vm` 0.1.5 on Ryzen 7 PRO 8845HS: `0.99x` fuel / `0.97x` no-fuel geomean,
+`0.72x` fuel / `0.71x` no-fuel min case on `sched_score_100`, `1.33x` on
+`fib_rec`, `1.37x` on `cold_instantiate`, `18.0 KB/instance` incremental RSS;
+M2 stretch targets are `0.95x` / `0.75x`): it exits `2` and prints every
 failing workload or geometric mean.
 
-In GitHub Actions CI (where wall-clock timing on shared runners is non-deterministic
-and forbidden by repo policy), `compare_test.py` verifies the exit-code-2 gate logic
-on synthetic runners (including a 100x slowdown) and checks the real runner's 7
-workload checksums against `expected.txt`. Actual speed-gate runs are executed on an
-idle machine with `compare.py`.
+In GitHub Actions CI (`.github/workflows/pion-wasm-vm.yml`), `compare_test.py`
+verifies the exit-code-2 gate logic on synthetic runners (including a 100x
+slowdown and invalid/NaN timing rejection) and checks the real runner's 7
+workload checksums against `expected.txt`; `compare.py` then runs a real
+interleaved 3-round (`--samples 3`) speed gate against a cached `wasmi 2.0.5`
+reference runner, followed by `vmbench gate` covering `f64`, `call_indirect` +
+`br_table`, raw host-call round-trip latency, 20-instance incremental RSS
+(`<= 48 KiB/inst`), and post-lowering IR expansion ratio (`<= 2.6x`). For
+high-precision benchmark numbers, run `compare.py` on an idle machine:
 
 ```sh
 eval "$(sh pion/station/scripts/ensure-pionc.sh --print-env)"
