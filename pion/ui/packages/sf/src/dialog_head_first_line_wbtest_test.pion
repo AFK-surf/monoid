@@ -565,6 +565,12 @@ test "small sheet grabber and modal titles match real iOS 27 geometry and contra
     if !(step_closes.length() == 1) { panic("assert_eq failed at dialog_head_first_line_wbtest.mbt:657: step sheet close button") }
     if !((step_backs[0].rect.0 - (ssx + 16.0)).abs() <= 0.5 && (step_backs[0].rect.1 - (ssy + 16.0)).abs() <= 0.5) { panic("assertion failed at dialog_head_first_line_wbtest.mbt:658: step back at (16, 16)") }
     if !((step_closes[0].rect.0 - (ssx + ssw - 60.0)).abs() <= 0.5 && (step_closes[0].rect.1 - (ssy + 16.0)).abs() <= 0.5) { panic("assertion failed at dialog_head_first_line_wbtest.mbt:659: step close at (sw - 60, 16)") }
+    // Sheet `<` and `×` corner buttons use flat `Color::Tint` circles (no nested 44pt Liquid Glass pills over the sheet)
+    let sheet_key_pills = collections::arr_filter(ts.drawn_glass(), fn(g) { g.4 == 6 && dmath::round_half_up(g.2) == 44.0 && dmath::round_half_up(g.3) == 44.0 })
+    if !(sheet_key_pills.length() == 0) { panic("assert_eq failed: expected 0 nested 44pt Liquid Glass pills on sheet corner keys, got \{sheet_key_pills.length()}") }
+    let tint_bg = ui::tree_theme().color(.Tint)
+    let sheet_key_flats = collections::arr_filter(ts.drawn_rects(), fn(r) { r.4 == tint_bg && dmath::round_half_up(r.2) == 44.0 && dmath::round_half_up(r.3) == 44.0 })
+    if !(sheet_key_flats.length() == 2) { panic("assert_eq failed: expected 2 flat 44pt Tint circles on sheet corner keys, got \{sheet_key_flats.length()}") }
     let step_audit = ts.audit()
     if !(step_audit == []) { panic("assert_eq failed at dialog_head_first_line_wbtest.mbt:661: step sheet audit: \{repr_array(collections::arr_map(step_audit, fn(x) { utf16::debug_quote(x) }))}") }
     if !(ts.corner_faults() == []) { panic("assert_eq failed at dialog_head_first_line_wbtest.mbt:662: step sheet corners") }
