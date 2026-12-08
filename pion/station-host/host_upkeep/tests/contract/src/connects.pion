@@ -465,6 +465,86 @@ fn directory_case(w : World, a : String, b : String) -> Result[Unit,String] {
   if !fs_mkdir_p(w,mv_dir) { return Err("mkdir connects-moving") }
   fs_write(w,mv_dir + "/m1.json","{\"id\":\"f1@A\",\"to\":\"C\",\"ws\":\"w1\",\"localsTo\":\"C\",\"transferId\":\"t1\",\"epoch\":2}")?
   debug_assert(host_upkeep::connect_busy(w,sb_b,"f1@A") && !host_upkeep::connect_busy(w,sb_b,"other"),"connect_busy detects in-flight move")
+
+  // (pause-time edit/delete/disable & asking-busy 409, station/test/connect-directory.test.ts:446-469:
+  // 1) inside pause hook, connect_busy is true (blocking concurrent PUT/DELETE with 409);
+  // 2) an edit landing inside pause hook goes with the move to S;
+  // 3) a connect deleted or disabled inside pause hook returns 409 without dialing S and S never receives it)
+  let pm_h = b + "-pause-h"
+  let pm_s = c + "-pause-s"
+  station_dir(w,pm_h,false)?
+  station_dir(w,pm_s,false)?
+  fs_write(w,pm_h + "/config.json","{\"language\":\"en\",\"connects\":[" + CONNECT + "]}")?
+  let take_s = fn(req : base_codec::Json) -> Result[base_codec::Json,host_upkeep::PeerFail] {
+    match host_upkeep::connect_take(w,pm_s,"S","w1","H","w1",req) { Ok(v) => Ok(v); Err(e) => Err(host_upkeep::PeerFail::Refused(e)) }
+  }
+  let mut busy_during_pause = false
+  let mut resumed = 0
+  let edit_mv = host_upkeep::connect_move_paused(
+    w,pm_h,"H","w1","f1","S",Map::new(),
+    fn() -> Result[Unit,String] {
+      busy_during_pause = host_upkeep::connect_busy(w,pm_h,"f1")
+      host_upkeep::update_config(w,pm_h,fn(f : Array[(String,base_codec::Json)]) -> Result[Bool,String] {
+        match base_codec::json_obj_get(f,"connects") {
+          Some(Arr(cs)) => { match cs[0] { Obj(e) => base_codec::json_obj_set(e,"name",base_codec::json_str("renamed as it stopped")); _ => () }; Ok(true) }
+          _ => Ok(false)
+        }
+      })
+    },
+    fn() -> Unit { resumed = resumed + 1 },
+    take_s,tell,["H","S"],
+  )
+  debug_assert(edit_mv is Ok(_) && busy_during_pause && !host_upkeep::connect_busy(w,pm_h,"f1") && resumed == 1,"pause-time edit moves with connect and busy window opens/closes")
+  debug_assert(connects_of(w,pm_s).contains("renamed as it stopped"),"edited entry moved to S: " + connects_of(w,pm_s))
+  // Deleted inside pause hook: returns 409 without dialing S, S never receives f2@H, and busy is cleared.
+  let f2_json = "{\"id\":\"f2\",\"kind\":\"feishu\",\"enabled\":true,\"name\":\"Bot2\",\"feishu\":{\"appId\":\"cli_f2\",\"appSecret\":\"sec\"}}"
+  fs_write(w,pm_h + "/config.json","{\"language\":\"en\",\"connects\":[" + f2_json + "]}")?
+  let mut del_dialed = 0
+  let del_mv = host_upkeep::connect_move_paused(
+    w,pm_h,"H","w1","f2","S",Map::new(),
+    fn() -> Result[Unit,String] {
+      debug_assert(host_upkeep::connect_busy(w,pm_h,"f2"),"busy during delete pause")
+      fs_write(w,pm_h + "/config.json","{\"language\":\"en\",\"connects\":[]}")
+    },
+    fn() -> Unit { resumed = resumed + 1 },
+    fn(_ : base_codec::Json) -> Result[base_codec::Json,host_upkeep::PeerFail] { del_dialed = del_dialed + 1; Ok(base_codec::json_obj([("ok",base_codec::json_bool(true))])) },
+    tell,["H","S"],
+  )
+  debug_assert((match del_mv { Err((409,_)) => true; _ => false }) && del_dialed == 0 && !connects_of(w,pm_s).contains("f2@H") && !host_upkeep::connect_busy(w,pm_h,"f2"),"deleted during pause returns 409 without dialing")
+  // Disabled inside pause hook: returns 409 without dialing S.
+  let f3_json = "{\"id\":\"f3\",\"kind\":\"feishu\",\"enabled\":true,\"name\":\"Bot3\",\"feishu\":{\"appId\":\"cli_f3\",\"appSecret\":\"sec\"}}"
+  fs_write(w,pm_h + "/config.json","{\"language\":\"en\",\"connects\":[" + f3_json + "]}")?
+  let mut dis_dialed = 0
+  let dis_mv = host_upkeep::connect_move_paused(
+    w,pm_h,"H","w1","f3","S",Map::new(),
+    fn() -> Result[Unit,String] {
+      fs_write(w,pm_h + "/config.json","{\"language\":\"en\",\"connects\":[{\"id\":\"f3\",\"kind\":\"feishu\",\"enabled\":false,\"name\":\"Bot3\",\"feishu\":{\"appId\":\"cli_f3\",\"appSecret\":\"sec\"}}]}")
+    },
+    fn() -> Unit { resumed = resumed + 1 },
+    fn(_ : base_codec::Json) -> Result[base_codec::Json,host_upkeep::PeerFail] { dis_dialed = dis_dialed + 1; Ok(base_codec::json_obj([("ok",base_codec::json_bool(true))])) },
+    tell,["H","S"],
+  )
+  debug_assert((match dis_mv { Err((409,_)) => true; _ => false }) && dis_dialed == 0 && !connects_of(w,pm_s).contains("f3@H") && !host_upkeep::connect_busy(w,pm_h,"f3"),"disabled during pause returns 409 without dialing")
+
+  // (review R5, station/test/connect-directory.test.ts:796-823: if config.json was written by takeover
+  // at epoch 2 but connects-directory.json still holds the pre-takeover epoch-1 claim, a repeat takeover
+  // is refused 409 ("runs here already") and the next directory_refresh persists S@epoch-2 to disk)
+  let r5_s = b + "-r5-s"
+  station_dir(w,r5_s,false)?
+  let _ = host_upkeep::directory_merge(w,r5_s,[base_claim])?
+  let pre_dir = match fs_read(w,r5_s + "/connects-directory.json") { Ok(t) => t; Err(e) => return Err(e) }
+  match host_upkeep::connect_takeover(w,r5_s,"S","w1","w1",ask("cli_a",false),by,down) {
+    Ok((claim,local)) => debug_assert(local == "f1@A" && epoch_said(claim) == "2" && connects_of(w,r5_s).contains("\"epoch\":2"),"takeover wrote config.json at epoch 2")
+    Err((n,e)) => return Err("r5 takeover: " + n.to_string() + " " + e)
+  }
+  // Simulate directory_merge write failure by restoring the pre-takeover directory file on disk.
+  fs_write(w,r5_s + "/connects-directory.json",pre_dir)?
+  match host_upkeep::connect_takeover(w,r5_s,"S","w1","w1",ask("cli_a",false),by,down) {
+    Err((409,_)) => ()
+    _ => return Err("r5 repeat takeover must be refused 409")
+  }
+  let r5_ref = host_upkeep::directory_refresh(w,r5_s,"S","w1",None)?
+  debug_assert(r5_ref.yields.length() == 0 && dir_epoch(w,r5_s,"w1") == "f1@A S 2","directory recovered on next refresh: " + dir_epoch(w,r5_s,"w1"))
   Ok(())
 }
 

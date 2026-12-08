@@ -296,6 +296,8 @@ function auditAction(action: string, detail: string): string {
     case "workspace.added_remove":
     case "workspace.enroll":
     case "workspace.delete":
+    case "workspace.provision_key_create":
+    case "workspace.provision_key_revoke":
     case "workspace.hub":
     case "hub.config":
     case "hub.rotate_key":
@@ -338,7 +340,7 @@ function auditDetail(action: string, detail: string): string {
       return days !== undefined ? t("core-views.admin.audit.detail.days", { n: Number(days) }) : part === "beta" ? channelLabel("beta") : part;
     }).join(" · ");
   }
-  if (action === "key.create") {
+  if (action === "key.create" || action === "workspace.provision_key_create") {
     return detail.split(" · ").map((part) => {
       const days = /^days=([0-9]+)$/.exec(part)?.[1];
       return days !== undefined ? t("core-views.admin.audit.detail.days", { n: Number(days) }) : part === "never" ? t("core-views.admin.key.never_expires") : part;
@@ -369,7 +371,8 @@ function haystack(list: string, v: J): string {
     const action = strOf(v, "action");
     text = `${action} ${auditAction(action, strOf(v, "detail"))} ${strOf(v, "actor")} ${strOf(v, "target")} ${strOf(v, "detail")}`;
   } else if (list === "keys") {
-    text = `${strOf(v, "name")} ${strOf(v, "prefix")} ${strOf(v, "created_by_email")} ${strOf(v, "id")}`;
+    const scopes = Array.isArray(get(v, "scopes")) ? (get(v, "scopes") as unknown[]).filter((s): s is string => typeof s === "string") : [];
+    text = `${strOf(v, "name")} ${strOf(v, "prefix")} ${strOf(v, "created_by_email")} ${strOf(v, "id")} ${scopes.join(" ")}`;
   } else {
     const u = get(v, "used_by");
     const user = u !== undefined ? `${strOf(u, "name")} ${strOf(u, "email")}` : "";
@@ -503,10 +506,12 @@ function row(list: string, v: J, now: number): J {
     if (by !== "") parts.push(by);
     if (num(v, "last_used_at") === null) parts.push(t("core-views.admin.key.never_used"));
     if (num(v, "expires_at") === null) parts.push(t("core-views.admin.key.never_expires"));
+    const scopes = Array.isArray(get(v, "scopes")) ? (get(v, "scopes") as unknown[]).filter((s): s is string => typeof s === "string") : [];
     return {
       id: strOf(v, "id"),
       title: strOf(v, "name"),
       prefix: strOf(v, "prefix"),
+      ...(scopes.length > 0 ? { scopes } : {}),
       line: parts.join(" · "),
       state,
       marks: [mark(keyLabel(state), tone)],

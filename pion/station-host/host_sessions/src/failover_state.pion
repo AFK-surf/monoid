@@ -63,6 +63,8 @@ struct FailoverState {
   cap_queue : CapQueue
   // Per-TurnOwner 1s batching cloud push notifier + 4h billed-fallback cooldown.
   cloud_notifier : CloudNotifier
+  // session_key -> consecutive rate-limit refill failure count (capped at 6 for 60s -> 1h exponential backoff).
+  refill_failures : Map[String, Int]
 }
 
 fn FailoverState::new() -> FailoverState {
@@ -82,11 +84,13 @@ fn FailoverState::new() -> FailoverState {
     sched_signals: None,
     cap_queue: CapQueue::new(),
     cloud_notifier: CloudNotifier::new(host_shim::wall_ms()),
+    refill_failures: Map::new(),
   }
 }
 
-fn FailoverState::note_turn_succeeded(self : FailoverState, profile_id : String) -> Unit {
+fn FailoverState::note_turn_succeeded(self : FailoverState, profile_id : String, key~ : String = "") -> Unit {
   let _ = self.credit_strikes.remove(profile_id)
+  if key != "" { let _ = self.refill_failures.remove(key) }
 }
 
 fn FailoverState::mark_spent(self : FailoverState, account_key : String, is_api : Bool, now_ms : Int64) -> Unit {

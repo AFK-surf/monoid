@@ -232,13 +232,17 @@ export class DirectoryHub {
     return this.adminConfig(publicOrigin);
   }
 
-  /** Rotates the dynamically generated ML-DSA-87 signing seed, keeping the previous public key live for 24 h grace. */
-  rotateKey(by: string, publicOrigin: string): AdminHubConfig {
+  /** Rotates the dynamically generated ML-DSA-87 signing seed, keeping the previous public key live for 24 h grace.
+   * Refuses 409 `rotation_in_progress` if a previous key is still within its grace window unless `force` is true. */
+  rotateKey(by: string, publicOrigin: string, force = false): AdminHubConfig {
     const row = this.#row();
+    const now = nowSeconds();
+    if (!force && row.prev_public_key && row.prev_expires_at !== null && row.prev_expires_at > now) {
+      fail(409, "rotation_in_progress");
+    }
     const prevPub = this.#publicKeyFor(row);
     const nextSeed = generateHubSigningSeed();
     const nextKeyId = `hub-${ulid()}`;
-    const now = nowSeconds();
     const prevExpiresAt = now + HUB_KEY_ROTATION_GRACE_SEC;
     this.#db.run(
       `UPDATE hub_config

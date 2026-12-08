@@ -33,6 +33,18 @@ fn ClientCore::file_exchange_head(self : ClientCore, trace : FileExchangeTrace, 
   trace.server_error = status >= 500
   trace.span.put("http.response.status_code", base_codec::json_int(status))
   trace.span.put("stillfail.head_ms", base_codec::json_int64(self.rt.now() - trace.began))
+  match self.client_reports.span_paths.get(trace.span.span_id) {
+    Some(Some(actual)) => {
+      if actual != "" {
+        trace.span.put("stillfail.path", base_codec::json_str(actual))
+        if actual != "direct" {
+          trace.span.put("stillfail.via", base_codec::json_str(actual))
+        }
+      }
+      return
+    }
+    _ => ()
+  }
   let canon = self.membership.canonicalize(st, fallback_ws=self.workspace)
   let reader = match self.station_host.way_readers.get(st) {
     Some(way) => Some(way)

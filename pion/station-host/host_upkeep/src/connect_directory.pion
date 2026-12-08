@@ -483,8 +483,32 @@ pub fn connect_yield(w : World, data : String, id : String, winner : base_codec:
   Ok(true)
 }
 
-// Whether connect `id` is moving now (its move kept on disk until settled): not edited nor deleted meanwhile (409).
+// Connects currently inside a move's pause/hand-off window (Node workspace.ts `asking`), keyed by `data + "\0" + id`.
+let CONNECT_ASKING : Mutex[Map[String,Bool]] = Mutex::new(Map::new())
+
+pub fn connect_asking_begin(data : String, id : String) -> Bool {
+  let k = data + "\u{0}" + id
+  let m = CONNECT_ASKING.lock()
+  let busy = m.get(k) is Some(true)
+  if !busy { m.set(k,true) }
+  CONNECT_ASKING.unlock()
+  !busy
+}
+
+pub fn connect_asking_end(data : String, id : String) -> Unit {
+  let k = data + "\u{0}" + id
+  let m = CONNECT_ASKING.lock()
+  let _ = m.remove(k)
+  CONNECT_ASKING.unlock()
+}
+
+// Whether connect `id` is moving now (in its pause/hand-off window or kept on disk until settled): not edited nor deleted meanwhile (409).
 pub fn connect_busy(w : World, data : String, id : String) -> Bool {
+  let k = data + "\u{0}" + id
+  let m = CONNECT_ASKING.lock()
+  let asking = m.get(k) is Some(true)
+  CONNECT_ASKING.unlock()
+  if asking { return true }
   for m in moves_kept(w,data,"") { if m.id == id { return true } }
   false
 }
