@@ -2334,9 +2334,9 @@ test("install.sh dl_size() stays numeric and silent when a segment vanishes mid-
   const segFile = join(dir, "seg.1");
   writeFileSync(segFile, "partial-segment");
 
-  const runShell = (shell: string, body: string) =>
+  const runShell = (shell: string, body: string, args: string[]) =>
     new Promise<{ code: number; stdout: string; stderr: string }>((resolve) =>
-      execFile(shell, ["-eu", "-c", body], { timeout: 10_000 }, (e, stdout, stderr) =>
+      execFile(shell, ["-eu", "-c", body, "_", ...args], { timeout: 10_000 }, (e, stdout, stderr) =>
         resolve({ code: e ? ((e as { code?: number }).code ?? 1) : 0, stdout, stderr }),
       ),
     );
@@ -2345,12 +2345,13 @@ test("install.sh dl_size() stays numeric and silent when a segment vanishes mid-
   const shRes = await runShell(
     "sh",
     `${dlSizeFn}
-big=$(dl_size ${JSON.stringify(bigFile)})
-miss=$(dl_size ${JSON.stringify(join(dir, "missing.seg"))})
+big=$(dl_size "$1")
+miss=$(dl_size "$2")
 dl_got=10
-dl_got=$((dl_got + $(dl_size ${JSON.stringify(join(dir, "missing.seg"))})))
+dl_got=$((dl_got + $(dl_size "$2")))
 printf '%s %s %s\n' "$big" "$miss" "$dl_got"
 `,
+    [bigFile, join(dir, "missing.seg")],
   );
   assert.equal(shRes.code, 0, shRes.stderr);
   assert.equal(shRes.stderr, "", "POSIX sh dl_size emitted no stderr");
@@ -2360,7 +2361,7 @@ printf '%s %s %s\n' "$big" "$miss" "$dl_got"
   const bashRes = await runShell(
     "bash",
     `${dlSizeFn}
-f=${JSON.stringify(segFile)}
+f=$1
 [() {
   if test "$1" = "-f" && test "$2" = "$f"; then
     rm -f "$f"
@@ -2373,6 +2374,7 @@ sz=$(dl_size "$f")
 dl_got=$((dl_got + \${sz:-0}))
 printf '%s %s\n' "$sz" "$dl_got"
 `,
+    [segFile],
   );
   assert.equal(bashRes.code, 0, bashRes.stderr);
   assert.equal(bashRes.stderr, "", "vanished segment must not leak shell redirect errors");
