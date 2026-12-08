@@ -30,9 +30,8 @@ enum CwCmd {
   /// The viewer's role in the workspace lowered to a member (`true`: its reads wait to be confirmed again) or raised
   /// back to owner, the station staying on the roster.
   Role(Bool)
-  /// The station admits the viewer's renewed credential (the mesh link's `on_station_admitted_cred_epoch`), answers
-  /// the reads that confirm its chats again with the chats as listed, and its chats are confirmed
-  /// (`confirm_station_auth_key`, what the confirming read's commit calls).
+  /// The station admits the viewer's renewed credential (the mesh link's `on_station_admitted_cred_epoch`) and its
+  /// chats are confirmed (`confirm_station_auth_key`, what the confirming read's commit calls).
   Admit
 }
 
@@ -258,10 +257,9 @@ fn cw_step(core : ClientCore, station : String, st : ChStation, m : CwModel, c :
         m.admitted[0] = ep
         core.on_station_admitted_cred_epoch(station, ep)
         let _ = core.rt.run_ready()
-        cw_answer_confirm(core, st, m)
-        // (the confirming read's commit tells the core as the station's sync does, `set_on_resource_confirmed`:
-        // the stood-in station's snapshot is not taken as a confirming one, its shared rows staged by the events
-        // told before, so the step it ends in is taken here)
+        // (its chats confirmed as the confirming read's commit confirms them, `set_on_resource_confirmed` calling
+        // `confirm_station_auth_key`: what is checked here is how `chatWatch` answers the confirmation; a station's
+        // snapshot confirming it of itself is `downgrade_admission_test.pion`'s)
         match core.membership.pending_auth_confirm_of(CH_WS) {
           Some(p) => { let _ = core.confirm_station_auth_key(CH_WS, "chats:" + station, p.gen, ep) }
           None => ()
@@ -277,27 +275,6 @@ fn cw_step(core : ClientCore, station : String, st : ChStation, m : CwModel, c :
   cw_told(core)
   let _ = core.rt.run_ready()
   let _ = core.drain_pending_wire_events()
-}
-
-/// The reads confirming a station's chats answered (`fetch_snapshot_k`): its marks none, its shared list the chats
-/// listed with their agents.
-fn cw_answer_confirm(core : ClientCore, st : ChStation, m : CwModel) -> Unit {
-  for i in 0..<st.asked.length() {
-    let (method, path, _, k) = st.asked[i]
-    if st.answered[i] || method != "GET" { continue }
-    if path == "/chats?marks=1&own=1" {
-      st.answered[i] = true
-      k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: "{\"chats\":[]}".to_bytes() }))
-    } else if path == "/chats?shared=1" {
-      let rows : Array[String] = []
-      for ch in 0..<CW_CHATS.length() {
-        if m.listed[ch] { rows.push(cw_row(ch, m.agents[ch])) }
-      }
-      st.answered[i] = true
-      k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: ("[" + rows.join(",") + "]").to_bytes() }))
-    }
-    let _ = core.rt.run_ready()
-  }
 }
 
 /// The sources each watched topic follows, the station's union, checked against the model.
@@ -423,20 +400,30 @@ test "pbt chatWatch: a watch kept as another of the same chat ends, let go as th
 }
 
 test "pbt chatWatch: a lowered role lets the watch go until the station confirms the chats again" {
+  // (each of the three moments checked whole by `cw_check`: the watch, the transcripts shown, the stream's `open=`)
   let rt = effect::Runtime::new()
   let admitted : Array[Int64] = [0L]
   let (core, station, sim, st) = cw_rig(rt, admitted)
   let m = CwModel::{ slots: [-1, -1, -1, -1], agents: [[], [], []], listed: [true, true, true], roster: true, lowered: false, confirmed: true, admitted }
-  let said : Array[String] = []
-  for c in [CwCmd::Watch(0, 0), CwCmd::Agents(0, [(1, true), (2, true)]), CwCmd::Role(true)] {
-    cw_step(core, station, st, m, c)
+  let fails : Array[String] = []
+  let at = fn(when : String, i : Int, open : Int) -> Unit {
+    match cw_check(core, station, st, m, i) {
+      Some(f) => fails.push(when + ": " + f.detail)
+      None => ()
+    }
+    if core.transcript_open_keys(station).length() != open || core.chat_watch_open_keys(station).length() != open {
+      fails.push(when + ": open [" + core.transcript_open_keys(station).join(",") + "], " + open.to_string() + " wanted")
+    }
   }
-  let released = core.transcripts.watch_sources.keys().length() == 0 && core.transcript_open_keys(station).length() == 0 && !m.confirmed
-  said.push("lowered: sources " + core.transcripts.watch_sources.keys().length().to_string() + ", open " + core.transcript_open_keys(station).join(","))
+  cw_step(core, station, st, m, CwCmd::Watch(0, 0))
+  cw_step(core, station, st, m, CwCmd::Agents(0, [(1, true), (2, true)]))
+  at("before", 1, 2)
+  cw_step(core, station, st, m, CwCmd::Role(true))
+  if m.confirmed { fails.push("lowered: the chats still read with no confirmation") }
+  at("lowered", 2, 0)
   cw_step(core, station, st, m, CwCmd::Admit)
-  let back = core.chat_watch_open_keys(station).length() == 2 && core.transcript_open_keys(station).length() == 2 && m.confirmed
-  said.push("admitted: open " + core.transcript_open_keys(station).join(","))
-  let checked = cw_check(core, station, st, m, 4)
+  if !m.confirmed { fails.push("admitted: the chats not confirmed") }
+  at("confirmed", 3, 2)
   cw_dispose(core, sim, st, m)
-  if !released || !back || checked.is_some() { panic("the lowered role's watch: " + said.join("; ")) }
+  if fails.length() > 0 { panic("the lowered role's watch: " + fails.join("; ")) }
 }
