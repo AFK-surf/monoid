@@ -250,6 +250,9 @@ pub fn ClientCore::client_mesh_trace(self : ClientCore) -> mesh::Trace {
             "from" | "to" | "way" | "path" => if value is mesh::SpanValue::Str(path) {
               s.put("stillfail." + key, base_codec::json_str(client_path_category(path)))
             }
+            "hub_fallback_code" => if value is mesh::SpanValue::Str(code) {
+              s.put("stillfail.hub_fallback_code", base_codec::json_str(code))
+            }
             "from.score" | "from.missed" | "to.score" | "direct_held_ms" | "onto_ms" |
             "dialled_ms" | "credential_ms" | "bytes" | "ms" | "bps" =>
             if value is mesh::SpanValue::Int(_) { s.put("stillfail." + key, mesh_trace_value(value)) }

@@ -1,6 +1,68 @@
 import "base_codec"
 import "url"
 
+fn hub_trim(raw : String) -> String {
+  let bytes = raw.to_bytes()
+  let mut start = 0
+  let mut end = bytes.length()
+  while start < end && (bytes[start] == b' ' || bytes[start] == b'\t' || bytes[start] == b'\r' || bytes[start] == b'\n') {
+    start += 1
+  }
+  while end > start && (bytes[end - 1] == b' ' || bytes[end - 1] == b'\t' || bytes[end - 1] == b'\r' || bytes[end - 1] == b'\n') {
+    end -= 1
+  }
+  if start == 0 && end == bytes.length() { raw } else { raw.slice(start, end) }
+}
+
+fn hub_is_loopback(host : String) -> Bool {
+  host == "127.0.0.1" || host == "localhost" || host == "[::1]" || host == "::1"
+}
+
+// Cloud supplies a normalized URL, but clients still normalize https/http and default `/v1/hub/ws`
+// (`hub-wire.ts` `normalizeHubUrl`) while rejecting userinfo, fragments, and non-loopback plaintext.
+fn hub_normalize_url(raw : String) -> Option[String] {
+  let trimmed = hub_trim(raw)
+  if trimmed == "" || trimmed.contains("@") || trimmed.contains("#") {
+    return None
+  }
+  let parsed = match url::Url::parse(trimmed) {
+    Ok(u) => u
+    Err(_) => return None
+  }
+  let host = parsed.hostname()
+  if host == "" {
+    return None
+  }
+  let scheme = match parsed.scheme() {
+    "wss" | "https" => "wss"
+    "ws" | "http" => if hub_is_loopback(host) { "ws" } else { return None }
+    _ => return None
+  }
+  let href = parsed.href()
+  let sep = href.index_of("://")
+  if sep < 0 {
+    return None
+  }
+  let rest = href.slice(sep + 3, href.length())
+  let slash = rest.index_of("/")
+  let q = rest.index_of("?")
+  let (authority, path, query) = if slash >= 0 && (q < 0 || slash < q) {
+    let after = rest.slice(slash, rest.length())
+    let aq = after.index_of("?")
+    if aq >= 0 {
+      (rest.slice(0, slash), after.slice(0, aq), after.slice(aq, after.length()))
+    } else {
+      (rest.slice(0, slash), after, "")
+    }
+  } else if q >= 0 {
+    (rest.slice(0, q), "/", rest.slice(q, rest.length()))
+  } else {
+    (rest, "/", "")
+  }
+  let final_path = if path == "" || path == "/" { "/v1/hub/ws" } else { path }
+  Some(scheme + "://" + authority + final_path + query)
+}
+
 // Cloud supplies a normalized URL. Check the parsed host before allowing plaintext loopback.
 fn hub_url_allowed(address : String) -> Bool {
   if address.contains("@") || address.contains("#") {
@@ -9,10 +71,16 @@ fn hub_url_allowed(address : String) -> Bool {
   match url::Url::parse(address) {
     Ok(parsed) => {
       let host = parsed.hostname()
-      host != "" && (parsed.scheme() == "wss" || (parsed.scheme() == "ws"
-        && (host == "127.0.0.1" || host == "localhost" || host == "[::1]" || host == "::1")))
+      host != "" && (parsed.scheme() == "wss" || (parsed.scheme() == "ws" && hub_is_loopback(host)))
     }
     Err(_) => false
+  }
+}
+
+fn hub_non_empty(v : Option[String]) -> Option[String] {
+  match v {
+    Some(s) if hub_trim(s) != "" => Some(s)
+    _ => None
   }
 }
 
@@ -36,8 +104,18 @@ pub fn ClientCore::hub_routes(self : ClientCore) -> Map[String, String] {
           Some(value) => value
           None => continue
         }
-        let address = j_opt_str(row, "hub_url").unwrap_or(j_opt_str(view, "hub_url").unwrap_or(default_hub))
-        if !hub_url_allowed(address) || j_bool(view, "locked") || !self.hub_workspace_allowed(ws) {
+        let raw_address = match hub_non_empty(j_opt_str(row, "hub_url")) {
+          Some(s) => s
+          None => match hub_non_empty(j_opt_str(view, "hub_url")) {
+            Some(s) => s
+            None => default_hub
+          }
+        }
+        let address = match hub_normalize_url(raw_address) {
+          Some(u) => u
+          None => continue
+        }
+        if j_bool(view, "locked") || !self.hub_workspace_allowed(ws) {
           continue
         }
         routes.set(ws, address)

@@ -8,6 +8,8 @@ import "shell"
 let HUB_UNAVAILABLE : String = "hub_unavailable"
 let HUB_REMOTE_EOF : String = "hub_remote_eof"
 let HUB_HANDSHAKE_MS : Int = 10000
+let HUB_TOKEN_MS : Int = 20000
+let HUB_OPEN_MS : Int = 20000
 let HUB_CONNECTOR_MS : Int = 30000
 /// How long one stream waits for its response head before it is given up (`hub-wire.ts` `HUB_REQ_TIMEOUT_MS`).
 let HUB_REQ_TIMEOUT_MS : Int = 30000
@@ -188,6 +190,53 @@ pub fn HubClientPool::close(self : HubClientPool) -> Unit {
   self.configure(Map::new())
   // (what each wrapping holds let go of with the pool: none of them is told again)
   self.watchers.clear()
+}
+
+/// Tells active Hub links about a device wake or network switch (`wake.pion` `runtime_wake`).
+/// On a suspected connection drop (network switch, retry, long sleep), active sockets are closed
+/// and probe backoffs cleared so the Hub reconnects immediately on the new network; on a brief
+/// away (`checks`), welcomed sockets send an immediate liveness probe instead of waiting a full
+/// heartbeat interval.
+pub fn HubClientPool::note_wake(self : HubClientPool, suspect : Bool, checks : Bool) -> Unit {
+  if suspect {
+    let redial : Array[String] = []
+    for url in self.links.keys() {
+      match self.links.get(url) {
+        Some(link) if !link.closed => {
+          self.clear_probe(url)
+          link.close(HUB_UNAVAILABLE)
+          let wss = hub_workspaces(self.routes, url)
+          if wss.length() > 0 && !redial.contains(wss[0]) {
+            redial.push(wss[0])
+          }
+        }
+        _ => ()
+      }
+    }
+    for url in self.probes.keys() {
+      self.clear_probe(url)
+      let wss = hub_workspaces(self.routes, url)
+      if wss.length() > 0 && !redial.contains(wss[0]) {
+        redial.push(wss[0])
+      }
+    }
+    for ws in redial {
+      let _ = self.link(ws)
+    }
+  } else if checks {
+    let now = self.sh.rt.now()
+    for url in self.links.keys() {
+      match self.links.get(url) {
+        Some(link) if !link.closed && link.welcomed => {
+          if link.probe_sent_at < 0L {
+            link.probe_sent_at = now
+          }
+          link.send_probe(now)
+        }
+        _ => ()
+      }
+    }
+  }
 }
 
 fn hub_error(why : String) -> effect::EffectError {
@@ -377,6 +426,35 @@ fn SharedHubLink::net_fields(self : SharedHubLink, today : base_codec::Json, p2p
   base_codec::json_obj(out)
 }
 
+fn SharedHubLink::complete_roster(self : SharedHubLink, ready : effect::Deferred[Unit]) -> Unit {
+  let _ = ready.succeed(())
+  self.pending_rosters -= 1
+  if self.pending_rosters == 0 {
+    match self.deadline {
+      Some(f) => {
+        f.interrupt()
+        self.deadline = None
+      }
+      None => ()
+    }
+    let _ = self.ready.succeed(())
+    (self.probe_ready)()
+    (self.presence)()
+    if self.connectors {
+      for ws in self.workspaces { self.connector_changed(ws, true) }
+    }
+  } else {
+    (self.presence)()
+  }
+}
+
+fn SharedHubLink::roster_failed(self : SharedHubLink, ws : String) -> Unit {
+  match self.rosters.get(ws) {
+    Some(ready) if !ready.is_done() => self.complete_roster(ready)
+    _ => ()
+  }
+}
+
 fn SharedHubLink::roster(self : SharedHubLink, frame : base_codec::Json) -> Unit {
   let ws = j_str(frame, "workspace")
   let ready = match self.rosters.get(ws) {
@@ -406,16 +484,7 @@ fn SharedHubLink::roster(self : SharedHubLink, frame : base_codec::Json) -> Unit
       self.life.remove(key)
     }
   }
-  let _ = ready.succeed(())
-  (self.presence)()
-  self.pending_rosters -= 1
-  if self.pending_rosters == 0 {
-    let _ = self.ready.succeed(())
-    (self.probe_ready)()
-    if self.connectors {
-      for ws in self.workspaces { self.connector_changed(ws, true) }
-    }
-  }
+  self.complete_roster(ready)
 }
 
 fn SharedHubLink::query_k(self : SharedHubLink, index : Int, k : (effect::Exit[Unit]) -> Unit) -> Unit {
@@ -514,10 +583,27 @@ fn SharedHubLink::control_k(
       k(effect::Exit::Succeeded(()))
     }
     "kicked" => k(effect::Exit::Failed(hub_error("hub_kicked")))
+    "error" => {
+      if !self.welcomed {
+        let why = j_str(frame, "error")
+        k(effect::Exit::Failed(hub_error(if why != "" { why } else { HUB_UNAVAILABLE })))
+        return
+      }
+      let id = j_str(frame, "id")
+      if id.starts_with("s:") {
+        self.roster_failed(id.slice(2, id.length()))
+      } else {
+        match self.connector_calls.get(id) {
+          Some(call) => { let _ = call.reply.succeed(frame) }
+          None => self.wake_answered(frame)
+        }
+      }
+      k(effect::Exit::Succeeded(()))
+    }
     // The ongoing receive deadline also covers PONG and any other valid control traffic.
     kind => {
       match self.connector_calls.get(j_str(frame, "id")) {
-        Some(call) if kind == "error" || kind == call.kind + ".ok" => {
+        Some(call) if kind == call.kind + ".ok" => {
           let _ = call.reply.succeed(frame)
         }
         _ => ()
@@ -583,18 +669,6 @@ fn SharedHubLink::start(
       return
     }
   }
-  self.deadline = Some(self.sh.rt.fork_quiet_named("hub-handshake", fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
-    effect::timeout_k(HUB_HANDSHAKE_MS, fn(waited : (effect::Exit[Unit]) -> Unit) -> Unit {
-      self.ready.wait_k(waited)
-    }, fn(ex : effect::Exit[Option[Unit]]) -> Unit {
-      self.deadline = None
-      match ex {
-        effect::Exit::Failed(_) | effect::Exit::Succeeded(None) => self.close(HUB_UNAVAILABLE)
-        _ => ()
-      }
-      k(effect::Exit::Succeeded(()))
-    })
-  }))
   self.reader = Some(self.sh.rt.fork_quiet_named("hub-reader", fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
     let finish = fn(ex : effect::Exit[Unit]) -> Unit {
       hub_wipe_seed(identity.seed)
@@ -606,9 +680,23 @@ fn SharedHubLink::start(
       self.close(if why == HUB_REMOTE_EOF { HUB_UNAVAILABLE } else { why }, remote_eof=why == HUB_REMOTE_EOF)
       k(effect::Exit::Succeeded(()))
     }
+    // Bridge the token fetch onto this hub-reader fiber via a Deferred so ws_open_k and receive_k
+    // always run on the live hub-reader fiber (interruptible by close()), never on an ended cloud fiber.
+    let granted : effect::Deferred[base_codec::Json] = effect::Deferred::new()
     read_token_k(identity.public_hash, fn() -> Bool { !self.closed }, fn(ex : effect::Exit[base_codec::Json]) -> Unit {
       match ex {
-        effect::Exit::Succeeded(grant) => self.open_granted_k(identity, grant, finish)
+        effect::Exit::Succeeded(grant) => { let _ = granted.succeed(grant) }
+        effect::Exit::Failed(e) => { let _ = granted.fail(e) }
+        effect::Exit::Interrupted => { let _ = granted.fail(hub_error(HUB_UNAVAILABLE)) }
+      }
+    })
+    // timer: bound the Cloud Hub token fetch separately from the post-open WebSocket handshake.
+    effect::timeout_k(HUB_TOKEN_MS, fn(waited : (effect::Exit[base_codec::Json]) -> Unit) -> Unit {
+      granted.wait_k(waited)
+    }, fn(ex : effect::Exit[Option[base_codec::Json]]) -> Unit {
+      match ex {
+        effect::Exit::Succeeded(Some(grant)) => self.open_granted_k(identity, grant, finish)
+        effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
         _ => finish(effect::Exit::Failed(hub_error(HUB_UNAVAILABLE)))
       }
     })
@@ -622,7 +710,8 @@ fn SharedHubLink::open_granted_k(
   k : (effect::Exit[Unit]) -> Unit,
 ) -> Unit {
   let allowed = json_strs(grant, "workspaces")
-  if self.closed || j_str(grant, "hub_url") != self.url || j_str(grant, "token") == ""
+  let grant_url = hub_normalize_url(j_str(grant, "hub_url")).unwrap_or("")
+  if self.closed || grant_url != self.url || j_str(grant, "token") == ""
   || j_str(grant, "client_id") == "" {
     k(effect::Exit::Failed(hub_error(HUB_UNAVAILABLE)))
     return
@@ -641,7 +730,7 @@ fn SharedHubLink::open_granted_k(
         _ => ()
       }
       done(ex)
-    }, binary=true, timeout_ms=Some(HUB_HANDSHAKE_MS.to_int64()))
+    }, binary=true, timeout_ms=Some(HUB_OPEN_MS.to_int64()))
   }, fn(ex : effect::Exit[Int64]) -> Unit {
     match ex {
       effect::Exit::Succeeded(handle) => {
@@ -652,6 +741,20 @@ fn SharedHubLink::open_granted_k(
         }
         self.handle = handle
         self.heard_at = self.sh.rt.now()
+        // Bound challenge -> welcome -> rosters alone once the WebSocket is open (`hub-wire.ts` HUB_HANDSHAKE_MS).
+        self.deadline = Some(self.sh.rt.fork_quiet_named("hub-handshake", fn(dk : (effect::Exit[Unit]) -> Unit) -> Unit {
+          // timer: bound one Hub WebSocket's post-open handshake (challenge/welcome/rosters).
+          effect::timeout_k(HUB_HANDSHAKE_MS, fn(waited : (effect::Exit[Unit]) -> Unit) -> Unit {
+            self.ready.wait_k(waited)
+          }, fn(dex : effect::Exit[Option[Unit]]) -> Unit {
+            self.deadline = None
+            match dex {
+              effect::Exit::Failed(_) | effect::Exit::Succeeded(None) => self.close(HUB_UNAVAILABLE)
+              _ => ()
+            }
+            dk(effect::Exit::Succeeded(()))
+          })
+        }))
         self.heartbeat = Some(self.sh.rt.fork_quiet_named("hub-heartbeat", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
           self.heartbeat_k(done)
         }))
