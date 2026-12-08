@@ -14,7 +14,7 @@ This file holds rules only. What each source does, and which `client/core-ts` fi
 - `store`: the account's SQLite (schema, chat list, transcripts, `MdStore`, prefs), byte-compatible with `client/core-ts/src/db/`.
 - `protocol`: `CoreRequest` / `CoreEvent` / `Topic`, the JSON wire codec of `client/core-ts/src/protocol.ts`, keyed deltas, topic policy and the local router.
 - `views`: pure view projections, the safe-mode lock state machine and the rows each page reads.
-- `present`: what `sync` shows, made only of what it is given: no state, database, station or clock of its own. It imports only `base_codec`, `crypto`, `i18n`, `mermaid`, `protocol`, `regex` and `views`; `sync` and `parity_cli` import it, never the other way. Code that needs `ClientCore`, the database or a station stays in `sync`.
+- `present`: what `sync` shows, made only of what it is given: no state, database, station or clock of its own. It imports only `base_codec`, `crypto`, `i18n`, `mermaid`, `protocol`, `qrcode`, `regex` and `views`; `sync` and `parity_cli` import it, never the other way. Code that needs `ClientCore`, the database or a station stays in `sync`.
 - `sync`: `ClientCore`, the sync engine, the optimistic outbox, station transports and every call and topic (`cc_*.pion`).
 - `core_runtime` (standalone, outside the default workspace tests): the real `core_api.h` engine, its natives and the device's storage.
 - `core_abi`: Pion-side bridge types and `packages/core_abi/native/core_pion.c`.

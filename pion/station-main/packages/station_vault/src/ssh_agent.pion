@@ -770,7 +770,7 @@ fn parse_pkcs8_ssh_der(der : Bytes) -> Result[SshEd25519Key, String] {
     return SshEd25519Key::from_seed(seed, "")
   }
   // OID 1.2.840.113549.1.1.1 (rsaEncryption): parse once via `from_pkcs8_der(der)` and extract
-  // public `(n, e)` from the inner PKCS#1 `RSAPrivateKey` SEQUENCE because `crypto-v0.7.1`'s
+  // public `(n, e)` from the inner PKCS#1 `RSAPrivateKey` SEQUENCE because `crypto-v0.8.0`'s
   // `RsaPublicKey.n` and `RsaPublicKey.e` fields are private.
   if der_bytes_eq(oid, [0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x01, 0x01]) {
     let rsa = match crypto::RsaPrivateKey::from_pkcs8_der(der) {
