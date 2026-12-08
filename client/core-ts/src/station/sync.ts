@@ -4403,8 +4403,9 @@ export class StationsSync {
     if (!link || !data.listed(address, "sessions")) return;
     const keys = key !== null ? [key] : this.#core.store.liveTopics().filter((t) => t.topic === "session" && t.station === address && this.#core.store.inUse(t)).map((t) => t.key as string);
     for (const k of keys) {
-      if (data.listedSummary(address, k) !== undefined || link.unlistedRead.has(k)) continue;
-      link.unlistedRead.add(k);
+      const held = data.shared({ topic: "session", station: address, key: k }) !== undefined;
+      if (held && (data.listedSummary(address, k) !== undefined || link.unlistedRead.has(k))) continue;
+      if (data.listedSummary(address, k) === undefined) link.unlistedRead.add(k);
       this.#enqueue(address, `session/${k}`, Priority.shown, this.#session(address, k));
     }
   }
