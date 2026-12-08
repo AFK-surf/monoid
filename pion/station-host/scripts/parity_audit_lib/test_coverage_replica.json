@@ -632,5 +632,90 @@
     ],
     "missing_assertions": [],
     "notes": "Transcript sweep scheduling, backoff & want_transcripts preservation, mid-wait ask_export cancellation, live CopiesHandle::stop() ending hung pass without deadlock or false warning (:859,:899), places resolve/reject race with stop (:968), and in-flight pass resolving after stop (:1022) are all covered."
+  },
+  {
+    "ts_file": "station/test/cloud-archive-bounded.test.ts",
+    "status": "ported_new",
+    "pion_tests": [
+      {
+        "file": "pion/station-host/host_upkeep/src/cloud_archive_bounded_test.pion",
+        "test": "parity(cloud-archive-bounded): all cloud archive SQLite queries seek by index/PK with constant-bounded VM steps across 800 conversations"
+      }
+    ],
+    "bugs_fixed": [],
+    "missing_assertions": [],
+    "notes": "Full parity closed: EXPLAIN QUERY PLAN verifies zero full-table scans on all 12 big tables and bounded SQLITE_STMTSTATUS_VM_STEP across 800 conversations (4,000 entries, 800 turns) for cloud_conversation, cloud_rows, cloud_receipts, cloud_evicted_threads/sessions, transcript_referenced_outside, cloud_archived_sessions, cloud_unreceipted_ws, cloud_stranded, and cloud_evict."
+  },
+  {
+    "ts_file": "station/test/cloud-archive-move.test.ts",
+    "status": "ported_new",
+    "pion_tests": [
+      {
+        "file": "pion/station-host/host_upkeep/src/cloud_archive_test.pion",
+        "test": "parity(cloud-archive-move): sealed & evicted chat brought back whole before handover when reachable, refused cleanly when unreachable"
+      }
+    ],
+    "bugs_fixed": [],
+    "missing_assertions": [],
+    "notes": "Full parity closed: sealed & evicted conversation brought back whole before handover when target is reachable (entries & transcript restored, cloud_evicted_at cleared) and refused cleanly when unreachable (cloud_evicted_at & receipt preserved), alongside host_upkeep/tests/contract/src/handover.pion cloud-archived handover refusal."
+  },
+  {
+    "ts_file": "station/test/cloud-archive.test.ts",
+    "status": "ported_new",
+    "pion_tests": [
+      {
+        "file": "pion/station-host/host_upkeep/src/cloud_back_test.pion",
+        "test": "a conversation let go to its cloud archive by the Node station is read back whole, each piece checked"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/cloud_back_test.pion",
+        "test": "a transcript piece not the one sealed is refused: nothing half-written, still in its archive"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/cloud_back_test.pion",
+        "test": "a target no longer configured says what to do, and a chat let go stays refused, nothing written"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/cloud_back_test.pion",
+        "test": "a station restored from a copy reads what the station it replaced sealed, by the receipt's origin"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/cloud_back_test.pion",
+        "test": "a history read back before the chat: every turn still comes back with the chat, and it is wholly back after both"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/cloud_back_test.pion",
+        "test": "a target holding the only archive of a conversation let go is not removed or pointed elsewhere"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/cloud_archive_test.pion",
+        "test": "parity(cloud-archive): no target / no transcripts / 14d seal / 15d evict / upload & HEAD failures / restore & attachment & re-evict"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/cloud_archive_test.pion",
+        "test": "parity(cloud-archive): shared transcript, continuing thread, derived caches, missing chunk & scoped cache, external uploads, restored recovery & cursor bounds"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/cloud_archive_concurrency_test.pion",
+        "test": "parity(cloud-archive): P1-1 mid-eviction same-anchor ask deferred while unrelated anchor answered immediately, touched_at aborts stale evict, and recover single-flight"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/cloud_archive_concurrency_test.pion",
+        "test": "parity(cloud-archive): CancelToken aborts upkeep immediately, on_evicted notifies changes, and real locate_sources_with_hints discovers Codex rollout + >5 MiB multipart upload"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/cloud_archive_concurrency_test.pion",
+        "test": "parity(cloud-archive): truncated/corrupt chat refused with 0 rows written, restore_session fails closed when unreachable, and Pion-side Node v1 schema verified"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/member_files_test.pion",
+        "test": "member session files: cloud archive fallback reply headers (Whole + Part + 404 + 502)"
+      }
+    ],
+    "bugs_fixed": [
+      "pion/station-main/packages/{station_store,station_replica} + pion/station-host/{host_upkeep,host_sessions,host_main}: implemented CloudArchive sealing (all runtimes via locate_sources_with_hints, bounded streaming Sfb1StreamSealer + S3StreamUploader multipart), HEAD-verified eviction with active_anchor deferral + cloud_evicted_at/touched_at tx guards + change notifications, single-flight restored-station receipt recovery (10-min cooldown, manifest size cap), derived cache cleanup, CancelToken stop, and production GET /sessions/:key/files|/parts cloud_attachment_ask fallback with session_file_headers."
+    ],
+    "missing_assertions": [],
+    "notes": "Covered in Pion host_upkeep & host_sessions: target/includeTranscripts gating, 1-day seal delay & 15-day eviction, upload/HEAD failure safety, stale receipt on continuing thread, shared transcript preservation, real locate_sources_with_hints Codex rollout discovery, >5 MiB streaming multipart upload, chat/transcript/upload restore + cloud_attachment_reply header parity (Whole/Part/404/502) + BACK_KEEP_MS 0-put re-eviction, truncated/corrupt chat refusal, mid-eviction same-anchor deferral vs unrelated-anchor immediate reply + stale touched_at tx abort + CancelToken stop, Antigravity derived cache cleanup, missing-chunk cache invalidation & scoped object cache, single-flight restored-station receipt recovery past 70 unreceipted sessions with 10-min cooldown, default_hidden/pending_cards & external repo protection, Pion-side Node v1 manifest/SFB1 schema verification, and bounded upkeep cursor (RED->GREEN mutation verified)."
   }
 ]
