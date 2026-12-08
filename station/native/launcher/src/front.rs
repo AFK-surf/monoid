@@ -78,8 +78,10 @@ pub const STREAMS: u64 = 8;
 /// 7: that token handed on to its keepers, relay probes and mesh scope endpoints (`iroh_relay::delegate`);
 /// 8: configured `relay_entries` handed on to its keepers and relay probes (`keep::hold`, `keep::probe`);
 /// 9: non-WMI Windows default-route lookup (`vendor/netwatch`), bounded scope bind/close/clear (`Scopes`, `Runtime`),
-/// and bounded keeper/probe `Endpoint::bind` (`keep::hold`, `keep::probe`).
-pub const GENERATION: u64 = 9;
+/// and bounded keeper/probe `Endpoint::bind` (`keep::hold`, `keep::probe`);
+/// 10: vendored `noq-udp` latches `sendmsg_einval` only after retrying without `IP_TOS` succeeds or returns
+/// `WouldBlock`, keeping DSCP marking after destination `EINVAL` on Linux.
+pub const GENERATION: u64 = 10;
 
 /// Metadata stamp of the program, so a timed-out `--version` probe is not run again for the same file within
 /// `PROBE_TIMEOUT_COOLDOWN` (a replaced file gets a new stamp and is probed at once).

@@ -264,7 +264,7 @@ mod tests {
     #[test]
     fn einval_from_bad_destination_does_not_drop_dscp() {
         let to = receiver(IpAddr::V4(Ipv4Addr::LOCALHOST));
-        let from = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let from = UdpSocket::bind("127.0.0.1:0").unwrap();
         let state = UdpSocketState::new((&from).into()).unwrap();
 
         let bad_transmit = Transmit {
