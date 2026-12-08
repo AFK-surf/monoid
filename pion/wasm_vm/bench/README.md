@@ -36,19 +36,19 @@ In GitHub Actions CI (`.github/workflows/pion-wasm-vm.yml`, `timeout-minutes: 3`
 and `--gate-mode`, and invalid/NaN timing rejection) and checks the real runner's
 7 workload checksums against `expected.txt`; `compare.py` then runs:
 
-1. **Same-engine regression gate vs pinned `pion@bec1de0f` + `wasm_vm-v0.1.5` (`8d74be13`)**
+1. **Same-engine regression gate vs pinned `pion@bec1de0f` + `wasm_vm-v0.1.6` (`bce16e28`)**
    (`--ref-label baseline`, `--min-geomean 0.70`, `--min-case 0.60`): interleaves
    the candidate `vmbench` (built with the PR's `pion/station/TOOLCHAIN`) against
    a cached baseline runner built with the fixed `pion@bec1de0f` compiler/QBE/runtime
-   and `wasm_vm@8d74be13` on the same runner across all 6 `bench.wasm` workloads
+   and `wasm_vm@bce16e28` on the same runner across all 6 `bench.wasm` workloads
    and all 3 `--gate-mode` kernels (`f64_100k`, `coremark_1_0`,
    `hostcall_noop_200k`), fuel on and off. Because healthy ratios are ~`1.00x` on
    every CPU, any single-workload 2x regression from either `wasm_vm` or
    `TOOLCHAIN` changes drops to ~`0.50x < 0.60x` and exits `2` without cross-CPU
    `wasmi` drift.
 2. **Cross-engine speed & bit-exactness gate vs cached `wasmi 2.0.5`**:
-   - `bench.wasm` (3 rounds × 3 samples, `--min-geomean 0.65`, `--min-case 0.45`).
-   - `--gate-mode` (3 rounds × 3 samples, `--min-geomean 0.55`, `--min-case 0.35`)
+   - `bench.wasm` (3 rounds × 3 samples, `--min-geomean 0.80`, `--min-case 0.60`).
+   - `--gate-mode` (3 rounds × 3 samples, `--min-geomean 0.65`, `--min-case 0.40`)
      covering `f64_100k` (100k IEEE-754 f64 + sqrt, ground truth
      `3ffc013774c9f853`), `coremark_1_0` (real upstream Apache-2.0
      `coremark.wasm` from
@@ -61,8 +61,8 @@ and `--gate-mode`, and invalid/NaN timing rejection) and checks the real runner'
      `0000000000030d40`), with `--expect` ground-truth enforcement.
 3. `vmbench gate-mem --require-rss` checking deterministic 20-instance
    incremental RSS (`<= 48 KiB/inst`, fail-closed on Linux) and post-lowering
-   IR expansion ratio (`<= 2.6x` across the 62/67 functions / ~90% of code
-   bytes exercised on `bench.wasm`).
+   IR expansion ratio (`<= 1.80x` across the 62/67 functions / ~90% of code
+   bytes exercised on `bench.wasm`; `1.225x` with `wasm_vm-v0.1.6`).
 
 Official >= 10 s real-clock CoreMark 1.0 scoring is run offline on idle
 machines; CI gates the exact same upstream `coremark.wasm` binary at fixed 60
