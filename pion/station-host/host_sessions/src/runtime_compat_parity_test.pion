@@ -668,6 +668,8 @@ test "parity(profilePatch): checkedAt-only changes suppressed, profilePatch=1 se
   let inbox_full = host_mesh::PlaneInbox::new()
   let ev_partial = open_member_events("", db, None)
   let ev_full = open_member_events("", db, None)
+  ev_partial.shared.told = Some(Map::new())
+  ev_full.shared.told = Some(Map::new())
   let ask_partial = host_mesh::MemberAsk::new(viewer, "GET", "/events?noping=1&overviewPatch=1&profilePatch=1", "{}", "", 21L, inbox_partial)
   let ask_full = host_mesh::MemberAsk::new(viewer, "GET", "/events?noping=1&overviewPatch=1", "{}", "", 22L, inbox_full)
   ev_partial.open(ask_partial, fn(_v : host_mesh::Viewer) -> Option[String] { None })
@@ -711,6 +713,7 @@ test "parity(profilePatch): checkedAt-only changes suppressed, profilePatch=1 se
   //    receive the bounce-back correction when p1 reverts to t-410 at t.
   let inbox_mix = host_mesh::PlaneInbox::new()
   let ev_mix = open_member_events("", db, None)
+  ev_mix.shared.told = Some(Map::new())
   let ask_mix1 = host_mesh::MemberAsk::new(viewer, "GET", "/events?noping=1&overviewPatch=1&profilePatch=1", "{}", "", 31L, inbox_mix)
   let ask_mix0 = host_mesh::MemberAsk::new(viewer, "GET", "/events?noping=1&overviewPatch=1", "{}", "", 32L, inbox_mix)
   ev_mix.open(ask_mix1, fn(_v : host_mesh::Viewer) -> Option[String] { None })
@@ -745,6 +748,7 @@ test "parity(profilePatch): checkedAt-only changes suppressed, profilePatch=1 se
   //    `overview-patch` syncing `profiles` with 1800000600504 so both match server at t.
   let inbox_fp = host_mesh::PlaneInbox::new()
   let ev_fp = open_member_events("", db, None)
+  ev_fp.shared.told = Some(Map::new())
   let ask_fp_full = host_mesh::MemberAsk::new(viewer, "GET", "/events?noping=1", "{}", "", 41L, inbox_fp)
   let ask_fp_patch = host_mesh::MemberAsk::new(viewer, "GET", "/events?noping=1&overviewPatch=1&profilePatch=1", "{}", "", 42L, inbox_fp)
   ev_fp.open(ask_fp_full, fn(_v : host_mesh::Viewer) -> Option[String] { None })
