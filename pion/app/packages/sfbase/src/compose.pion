@@ -301,9 +301,13 @@ fn writing_cached(src : Source, key : String) -> Writing {
           signals::untracked(fn() {
             let (generation, fresh) = (src.generation)("composer", ({ let pairs : Array[(String, codec::Json)] = [("key", codec::Json::String(key))]; collections::ordered_map_from_array(pairs) }))
             match writing_adopt(key, state, t.value, t.version, generation, fresh, composing) {
-              Some(flush_words) => match collections::ordered_map_get_mapkey(writings, key) {
-                Some(w_val) if physical_equal(w_val.state, state) => writing_text(src, w_val, flush_words)
-                _ => ()
+              Some(flush_words) => {
+                for cached in writing_cache.v {
+                  if physical_equal(cached.value.state, state) {
+                    writing_text(src, cached.value, flush_words)
+                    break
+                  }
+                }
               }
               Option::None => ()
             }
@@ -576,7 +580,7 @@ pub fn call_said(name : String) -> Bool {
 /// after a cold SQLite read failure). While waiting, blind full-text `composer.text` replacements are deferred so an
 /// unseen persisted draft is never overwritten from an empty field.
 pub fn writing_waiting(src : Source, w : Writing) -> Bool {
-  if w.state.pending_before_adopt is Some(_) && w.state.seen_rev < 0.0 {
+  if w.state.seen_rev < 0.0 && (w.state.pending_before_adopt is Some(_) || w.state.composing_base is Some(_)) {
     return true
   }
   if w.state.adopted >= 0 {
@@ -586,18 +590,22 @@ pub fn writing_waiting(src : Source, w : Writing) -> Bool {
   (src.waits)("composer", params)
 }
 
+fn writing_probe_draft(src : Source, w : Writing) -> Unit {
+  if !w.state.probe_in_flight {
+    w.state.probe_in_flight = true
+    let params = collections::ordered_map_from_array([("key", codec::Json::String(w.key))])
+    (src.call)("draft.get", codec::Json::Object(params), fn(_) {
+      w.state.probe_in_flight = false
+    })
+  }
+}
+
 ///|
 /// What is typed, told to the core as it is typed (`composer.text`).
 pub fn writing_text(src : Source, w : Writing, words : String) -> Unit {
   if writing_waiting(src, w) {
     w.state.pending_before_adopt = Some(words)
-    if !w.state.probe_in_flight {
-      w.state.probe_in_flight = true
-      let params = collections::ordered_map_from_array([("key", codec::Json::String(w.key))])
-      (src.call)("draft.get", codec::Json::Object(params), fn(_) {
-        w.state.probe_in_flight = false
-      })
-    }
+    writing_probe_draft(src, w)
     return
   }
   if words == w.text.get() {
@@ -1117,6 +1125,11 @@ fn mark_core_desynced(w : Writing, kept : Option[(String, Array[codec::Json], Ar
 /// an already-completed restore.
 pub fn writing_take(src : Source, w : Writing, station? : String, words? : String, on_error? : (String) -> Unit, done : (Option[codec::Json]) -> Unit) -> Unit {
   let station = match station { Some(x) => x, None => "" }
+  if words is Option::None && writing_waiting(src, w) {
+    writing_probe_draft(src, w)
+    done(Option::None)
+    return
+  }
 
   let snap = (w.state.text.get(), w.state.quotes.get(), w.state.files.get())
   w.taken = Some(snap)

@@ -1292,9 +1292,23 @@ pub fn ComposerManager::take(
   station_down : Bool = false,
   words : Option[String] = None,
 ) -> Option[base_codec::Json] {
+  let keys = self.alias_keys(key)
+  let canon = keys[0]
   let s = match self.try_state_for(key) {
     Some(s) => s
     None => return None
+  }
+  if words.is_none() && self.unseen_read_err.contains(canon) {
+    let _ = self.unseen_read_err.remove(canon)
+    if s.text != "" || s.files.length() > 0 || s.quotes.length() > 0 {
+      s.rev += 1
+      if !self.telling {
+        self.telling = true
+        (self.on_tell)(keys)
+        self.telling = false
+      }
+      return None
+    }
   }
   let taken_files : Array[ComposerFile] = []
   for i in 0..<s.files.length() {
