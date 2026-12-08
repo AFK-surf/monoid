@@ -27,6 +27,9 @@ export class CoreError extends Error {
   /// say it again in the language then.
   /// (a notice code of client/i18n/notice-code.ts, said structurally: the base imports nothing of the catalog's.)
   coded?: { readonly key: string; readonly args?: object };
+  /// What kind of error it was said from (`TypeError`, `HostError`), where it was no CoreError (`asCoreError`): for this
+  /// device's log (`hostFailedLine`), never in `toJSON()`.
+  fault?: string;
   constructor(code: string, message: string, status?: number) {
     super(message);
     this.code = code;
@@ -129,8 +132,34 @@ const NETWORKISH = /network|connect|connection|dns|resolve|timed? ?out|timeout|s
 /// Any failure as the core's error: a CoreError as it is, a host's as `host`.
 export function asCoreError(error: unknown): CoreError {
   if (error instanceof CoreError) return error;
-  if (error instanceof HostError) return CoreError.host(error);
-  return CoreError.host(error instanceof Error ? error.message : String(error));
+  const said = error instanceof HostError ? CoreError.host(error) : CoreError.host(error instanceof Error ? error.message : String(error));
+  if (error instanceof HostError) said.fault = "HostError";
+  else if (error instanceof Error) said.fault = error.name;
+  return said;
+}
+
+/// What a failure under the core said, fit for a log people send with their feedback: its words and the system's codes
+/// (`os error 123`, `not unsealed (13)`, an HRESULT), on one line of 200 characters at most. What it quotes, addresses,
+/// paths, emails and anything long enough to be a key or a token are left out.
+export function causeLine(cause: string): string {
+  return cause
+    .replace(/\b[a-z][a-z0-9+.-]*:\/\/\S+/gi, "<url>")
+    .replace(/"[^"]*"|'[^']*'|`[^`]*`|“[^”]*”/g, "<…>")
+    .replace(/(?:\b[a-z]:\\|\\\\)[^\r\n:*?"<>|(]*/gi, "<path> ")
+    .replace(/(^|[\s(=])~?\/[^\s:)]+/g, "$1<path>")
+    .replace(/[^\s<>]+@[^\s<>]+/g, "<email>")
+    .replace(/[A-Za-z0-9+/_=-]{16,}/g, (run) => (/^[0-9a-f]+$/i.test(run) || (/[0-9]/.test(run) && /[A-Z]/.test(run)) || run.length >= 40 ? "<…>" : run))
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 200);
+}
+
+/// The line this device's log has of `what` (a call's name, what a failure let go of was doing) failed under the core,
+/// where people are told only that something went wrong on this device (`core-misc.host.failed`); null for any other
+/// failure: one with words of its own, or the network's.
+export function hostFailedLine(what: string, error: CoreError): string | null {
+  if (typeof error.cause !== "string" || error.coded !== undefined || NETWORKISH.test(error.cause)) return null;
+  return `host failed: ${what} code=${error.code} error=${error.fault ?? "Error"} cause=${causeLine(error.cause)}`;
 }
 
 /// `span` failed with `error`: what it was (`error.type`), what the transport said (its `cause`, an attribute of the

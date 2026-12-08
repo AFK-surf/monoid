@@ -5672,6 +5672,31 @@ test("Direction 2A R5: migrate() threads entry snapshot into unsealOwn so mid-un
   r.core.close();
 });
 
+test("vault.ask failed under the core (a storage read): the person told it is this device's, its log told which call, what error and the system's code, nothing of what it read", async (t) => {
+  const d1 = await rig();
+  d1.putLock();
+  await d1.ask("vault.setup", {});
+  const logged: string[] = [];
+  t.mock.method(console, "warn", (...a: unknown[]) => void logged.push(a.map(String).join(" ")));
+  const d2 = await rig(false, false, {}, undefined, { twin: d1, seed: fill(2) });
+  const get = d2.host.storageGet.bind(d2.host);
+  // (a name within what Windows takes: its 123 is no key too long, so the watermark is not taken as none)
+  d2.host.storageGet = (k) => (k.startsWith("vault-box-at-") ? Effect.fail(new HostError(`文件名、目录名或卷标语法不正确。 (os error 123) C:\\Users\\Alice Li\\core: "hunter2" ${"ab".repeat(32)}`)) : get(k));
+  d2.putLock();
+  vaultCome(d2.core.inner, "ws");
+  await d2.host.time.pass(2_000);
+  await assert.rejects(d2.ask("vault.ask", {}), (e: any) => e.code === "host" && /此设备上的操作失败/.test(e.message));
+  const said = (what: string) => `host failed: ${what} code=host error=HostError cause=文件名、目录名或卷标语法不正确。 (os error 123) <path> : <…> <…>`;
+  const lines = logged.filter((l) => l.startsWith("host failed: "));
+  assert.deepEqual([...new Set(lines)], [said("vault set up by itself"), said("vault.ask")]);
+  // Read again as before, it goes through, and nothing more is logged.
+  d2.host.storageGet = get;
+  assert.deepEqual(await d2.ask("vault.ask", {}), { asked: 1 });
+  assert.equal(logged.filter((l) => l.startsWith("host failed: ")).length, lines.length);
+  d1.core.close();
+  d2.core.close();
+});
+
 test("vault.ask & standalone KeyAsk hardening: concurrent asks independent, clock rollback monotonic, already-keyed skipped, invalid/multi-vault omitted rejected, unverified cache & far-future guarded", async () => {
   const d1 = await rig();
   d1.putLock();
