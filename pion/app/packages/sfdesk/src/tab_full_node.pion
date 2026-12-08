@@ -3,6 +3,7 @@ import "hostapi"
 import "paint"
 import "sf"
 import "sfbase"
+import "sfpages"
 import "signals"
 import "ui"
 import "utf16"
@@ -26,7 +27,7 @@ import "view"
 /// Whether tab `tab` goes over the whole window (its 全屏 offered): a file in the viewer (a `.mbui` / `.wasm`
 /// mini-program too), a web service, a visualization.
 fn full_offered(tab : String) -> Bool {
-  sfbase::view_tab_file(tab) is Some(_) || tab_service(tab) is Some(_) || tab_file(tab) is Some(_)
+  sfbase::view_tab_file(tab) is Some(_) || tab_service(tab) is Some(_) || tab_file(tab) is Some(_) || web_tab(tab) is Some(_)
 }
 
 ///|
@@ -219,6 +220,22 @@ fn tab_full_node(n : view::View, src : sfbase::Source, f : sfbase::TabFull) -> U
   |> ignore
   // (a field of the page under it, the composer's, let go of: its keys, Escape too, no longer its)
   n.focus_let_go()
+  // (a page of the open web: its own one bar the window's top row, with 移到侧边, 在新窗口打开 and ×, never a second
+  // over it: web_tab.pion)
+  if web_tab(tab) is Some((_, _, owner)) {
+    // (no longer its chat's account's, or out of its panel: put away)
+    n.reacts(fn() { web_tab_owner(r) == owner && side_now(src, r).0.contains(tab) }, fn(still) {
+      if !still {
+        back()
+      }
+    })
+    n.box(fn(page) {
+      page.grow(.Is(1.0), loc="src/sfdesk/tab_full_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/tab_full_node.pion@stillfail") |> ignore
+      web_tab_page_node(page, src, r, tab, sfpages::WebPageIn::Wide, back, back)
+    }, loc="src/sfdesk/tab_full_node.pion@stillfail")
+    |> ignore
+    return
+  }
   let tips_at : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
   let tips = sf::TipLayer::new(fn() { tips_at.v })
   let room = fn() { (sf::viewer_host().room)() }
@@ -409,6 +426,13 @@ fn tab_window_back(src : sfbase::Source, f : sfbase::TabFull) -> Unit {
 /// under that as the panel draws it. `on_close`: what closes the window.
 pub fn tab_window_node(n : view::View, src : sfbase::Source, f : sfbase::TabFull, top~ : () -> Double, on_close~ : () -> Unit) -> Unit {
   let key = tab_hold_key(f.chat, f.tab)
+  // (a page of the open web's: the window is its page's, closed as its account leaves whatever its chat's workspace
+  // says of its owner meanwhile: sfbase's web_sessions_owner_left)
+  let wid = ui::current_window_id()
+  match web_tab(f.tab) {
+    Some((id, _, _)) if wid > 0 => sfbase::web_tab_window_is(n, id, wid, tabs_key(f.chat))
+    _ => ()
+  }
   n.grow(.Is(1.0), loc="src/sfdesk/tab_full_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/tab_full_node.pion@stillfail") |> ignore
   n.pick(at_once=true, fn() { !held_beside.contains(key) && !held_full.contains(key) }, fn(m, free) {
     if free {
@@ -454,6 +478,12 @@ fn tab_window_body_node(n : view::View, src : sfbase::Source, f : sfbase::TabFul
     }
   }
   let wid = ui::current_window_id()
+  // (a page of the open web: its own one bar the window's, its 移到侧边 at its end, the window's title its page's:
+  // sfpages' web_tab_node, `Lone`)
+  if web_tab(tab) is Some(_) {
+    web_window_tabs_node(n, app_src, src, r, tab, on_close)
+    return
+  }
   n.reacts(title_now, fn(t) { if t != "" { ui::set_window_title_of(wid, t) } })
   // its bar across the top, over `host`: no way back (the window's own close, ⌘W, closes it, as a screen's window
   // alone: sf's viewer_bar_node), the tab's name, a file's keys, 移到侧边

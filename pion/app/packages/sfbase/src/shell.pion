@@ -17,6 +17,7 @@ pub struct Shell {
   pub beside : (String, Bool) -> Option[(String, Bool)]
   pub beside_for : (String, String) -> Option[String]
   pub beside_room : () -> Bool
+  pub web_beside : (String, String, Int) -> Bool
   pub back : () -> Option[() -> Unit]
   pub show : () -> Unit
   pub bring : () -> Unit
@@ -40,6 +41,7 @@ pub fn bare_shell() -> Shell {
     beside: fn(_, _) { Option::None },
     beside_for: fn(_, _) { Option::None },
     beside_room: fn() { false },
+    web_beside: fn(_, _, _) { false },
     back: stack_back,
     show: fn() { },
     bring: fn() { },
