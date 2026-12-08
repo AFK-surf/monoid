@@ -35,7 +35,6 @@ pub fn ClientCore::device_notify_doc(self : ClientCore) -> Option[base_codec::Js
 /// This core no longer told of the generations it shares with the other accounts' cores (`shared_auth`): its account
 /// signed out of here, its core let go of.
 pub fn ClientCore::leave_shared_auth(self : ClientCore) -> Unit {
-  self.auth.clear_call_gens_for_owner(self.call_gen_owner)
   if self.auth_listener >= 0 {
     self.auth.off_boundary(self.auth_listener)
     self.auth_listener = -1

@@ -254,6 +254,11 @@ fn route_request(dev : RuntimeSession, raw : base_codec::Json, req : protocol::C
     }
     protocol::CoreRequest::Call(id, name, params, _) => {
       let s = route_call(dev, name, params)
+      // Admit auth + call_wire_gen once at ingress before any cross-slot fan-out (`tell_other_slots`),
+      // so a rejected call never mutates any other slot's state.
+      if !admit_call(s, raw, id, name, params) {
+        return
+      }
       if !physical_equal(s, dev) {
         note_call(dev, id, slot_sub(s))
       }

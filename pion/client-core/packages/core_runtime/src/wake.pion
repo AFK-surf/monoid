@@ -203,5 +203,5 @@ fn handle_wake_call(sess : RuntimeSession, id : Int64, params : base_codec::Json
   }
   runtime_wake(sess, wake)
   (span.end_fn)()
-  emit_reply(protocol::CoreEvent::Ok(id, base_codec::json_obj([]), None))
+  emit_reply(sess, protocol::CoreEvent::Ok(id, base_codec::json_obj([]), None))
 }

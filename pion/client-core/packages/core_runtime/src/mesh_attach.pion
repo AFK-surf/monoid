@@ -447,7 +447,7 @@ fn handle_station_connect_call(sess : RuntimeSession, id : Int64, params : base_
   if sess.core.membership.is_unauthenticated() || sess.core.membership.is_session_invalidated() {
     let err_code = if sess.core.membership.is_unauthenticated() { "unauthenticated" } else { "access_revoked" }
     let err_msg = if sess.core.membership.is_unauthenticated() { "account not signed in" } else { "workspace access revoked" }
-    emit_call_err(id, err_code, err_msg)
+    emit_call_err(sess, id, err_code, err_msg)
     return
   }
   let raw_target_st = match opt_str_param(params, "station") {
@@ -459,7 +459,7 @@ fn handle_station_connect_call(sess : RuntimeSession, id : Int64, params : base_
     None => ""
   }
   if explicit_ws.length() == 0 && sess.core.membership.is_ambiguous_bare_station(raw_target_st) {
-    emit_call_err(id, "station_workspace_mismatch", "ambiguous bare station requires explicit workspace")
+    emit_call_err(sess, id, "station_workspace_mismatch", "ambiguous bare station requires explicit workspace")
     return
   }
   let target_ws = if explicit_ws.length() > 0 {
@@ -468,17 +468,17 @@ fn handle_station_connect_call(sess : RuntimeSession, id : Int64, params : base_
     sess.core.membership.station_workspace(raw_target_st, fallback_ws=sess.core.workspace)
   }
   if target_ws.length() == 0 {
-    emit_call_err(id, "station_workspace_mismatch", "unresolved workspace for station")
+    emit_call_err(sess, id, "station_workspace_mismatch", "unresolved workspace for station")
     return
   }
   if !sess.core.can_read_workspace(target_ws) || (explicit_ws.length() == 0 && !sess.core.can_read_station(raw_target_st)) {
-    emit_call_err(id, "access_revoked", "workspace access revoked")
+    emit_call_err(sess, id, "access_revoked", "workspace access revoked")
     return
   }
   let target_st = match sess.core.membership.bind_station_checked(target_ws, raw_target_st) {
     Ok(canon) => canon
     Err(msg) => {
-      emit_call_err(id, "station_workspace_mismatch", msg)
+      emit_call_err(sess, id, "station_workspace_mismatch", msg)
       return
     }
   }
@@ -537,7 +537,7 @@ fn handle_station_connect_call(sess : RuntimeSession, id : Int64, params : base_
     ("station", base_codec::json_str(target_st)),
     ("transport", base_codec::json_str(mode)),
   ]), None)
-  emit_reply(ok_ev)
+  emit_reply(sess, ok_ev)
   let _ = drain_and_emit(sess)
 }
 
@@ -567,7 +567,7 @@ fn handle_station_disconnect_call(sess : RuntimeSession, id : Int64, params : ba
     ("disconnected", base_codec::json_bool(true)),
     ("station", base_codec::json_str(lookup_st)),
   ]), None)
-  emit_reply(ok_ev)
+  emit_reply(sess, ok_ev)
   let _ = drain_and_emit(sess)
 }
 

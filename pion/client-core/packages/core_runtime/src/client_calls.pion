@@ -23,13 +23,13 @@ fn handle_delete_account_call(sess : RuntimeSession, id : Int64, params : base_c
   let sub = match opt_str_param(params, "account") {
     Some(s) => s
     None => {
-      emit_call_err(id, "invalid_params", i18n::tr(lang, "core-misc.params.missing", [("field", "account")]))
+      emit_call_err(sess, id, "invalid_params", i18n::tr(lang, "core-misc.params.missing", [("field", "account")]))
       return
     }
   }
   let sign_in = session_now(sess, sub)
   if sign_in.is_none() {
-    emit_reply(protocol::CoreEvent::Err(id, sync::signed_out_error(lang)))
+    emit_reply(sess, protocol::CoreEvent::Err(id, sync::signed_out_error(lang)))
     return
   }
   // (no pre-registration of theirs made or sent until the cloud answered: released where it refused)
@@ -45,7 +45,7 @@ fn handle_delete_account_call(sess : RuntimeSession, id : Int64, params : base_c
       match res {
         Err(e) => {
           sess.core.prereg_unblock(sub)
-          emit_reply(protocol::CoreEvent::Err(id, e))
+          emit_reply(sess, protocol::CoreEvent::Err(id, e))
         }
         Ok(_) => {
           let mut now : Option[AccountInfo] = None
@@ -61,11 +61,11 @@ fn handle_delete_account_call(sess : RuntimeSession, id : Int64, params : base_c
               sess.core.prereg_unblock(sub)
             } else {
               sess.core.prereg_unblock(sub)
-              emit_reply(protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
+              emit_reply(sess, protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
             }
             None => {
               sess.core.prereg_unblock(sub)
-              emit_reply(protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
+              emit_reply(sess, protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
             }
           }
         }
@@ -100,7 +100,7 @@ fn handle_push_key_call(sess : RuntimeSession, id : Int64) -> Unit {
     None => sess.origin
   }
   if origin.length() == 0 {
-    emit_reply(protocol::CoreEvent::Err(id, sync::host_failure(lang, "missing cloud origin")))
+    emit_reply(sess, protocol::CoreEvent::Err(id, sync::host_failure(lang, "missing cloud origin")))
     return
   }
   let base = if origin.ends_with("/") { origin.slice(0, origin.length() - 1) } else { origin }
@@ -119,7 +119,7 @@ fn handle_push_key_call(sess : RuntimeSession, id : Int64) -> Unit {
         effect::Exit::Failed(e) => protocol::CoreEvent::Err(id, sync::host_failure(lang, effect_err_msg(e)))
         effect::Exit::Interrupted => protocol::CoreEvent::Err(id, sync::host_failure(lang, "interrupted"))
       }
-      emit_reply(ev)
+      emit_reply(sess, ev)
       let _ = drain_and_emit(sess)
     })
   })

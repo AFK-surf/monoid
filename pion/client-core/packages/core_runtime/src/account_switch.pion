@@ -217,11 +217,11 @@ fn handle_account_switch_call(sess : RuntimeSession, id : Int64, params : base_c
   if slots_multi(sess) || slot_of(sess, target.sub).is_some() {
     open_account_slot_k(sess, target.sub, fn(s : Option[RuntimeSession]) -> Unit {
       match s {
-        Some(_) => emit_reply(protocol::CoreEvent::Ok(id, base_codec::json_obj([
+        Some(_) => emit_reply(sess, protocol::CoreEvent::Ok(id, base_codec::json_obj([
           ("ok", base_codec::json_bool(true)),
           ("account", account_view_json(target)),
         ]), None))
-        None => emit_call_err(id, "sql_error", "account " + target.sub + " not opened")
+        None => emit_call_err(sess, id, "sql_error", "account " + target.sub + " not opened")
       }
       let _ = drain_and_emit(sess)
     })
@@ -230,11 +230,11 @@ fn handle_account_switch_call(sess : RuntimeSession, id : Int64, params : base_c
   switch_mounted_account_k(sess, target, fn(r : Result[Unit, (String, String)]) -> Unit {
     match r {
       Ok(_) =>
-      emit_reply(protocol::CoreEvent::Ok(id, base_codec::json_obj([
+      emit_reply(sess, protocol::CoreEvent::Ok(id, base_codec::json_obj([
         ("ok", base_codec::json_bool(true)),
         ("account", account_view_json(target)),
       ]), None))
-      Err((code, msg)) => emit_call_err(id, code, msg)
+      Err((code, msg)) => emit_call_err(sess, id, code, msg)
     }
     emit_account_mount_refresh(sess)
   })
@@ -286,7 +286,7 @@ fn handle_sign_out_call(sess : RuntimeSession, id : Int64, params : base_codec::
   let sub = match opt_str_param(params, "account") {
     Some(s) => s
     None => {
-      emit_call_err(id, "invalid_params", i18n::tr(sess_lang(sess), "core-misc.params.missing", [("field", "account")]))
+      emit_call_err(sess, id, "invalid_params", i18n::tr(sess_lang(sess), "core-misc.params.missing", [("field", "account")]))
       return
     }
   }
@@ -299,7 +299,7 @@ fn handle_sign_out_call(sess : RuntimeSession, id : Int64, params : base_codec::
   }
   match found {
     Some(acct) => sign_out_found(sess, id, acct)
-    None => emit_reply(protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
+    None => emit_reply(sess, protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
   }
 }
 
@@ -323,7 +323,7 @@ fn sign_out_found(sess : RuntimeSession, id : Int64, acct : AccountInfo) -> Unit
     // (signed in again while the sign-out was out: the new session is not the one signed out)
     if session_now(sess, sub) != Some(acct.session) {
       k_over()
-      emit_reply(protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
+      emit_reply(sess, protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
       return
     }
     let host = runtime_make_refresh_host(sess, sub, req_session_gen, false, sess.origin)
@@ -335,19 +335,19 @@ fn sign_out_found(sess : RuntimeSession, id : Int64, acct : AccountInfo) -> Unit
       match res {
         Err(msg) => {
           k_over()
-          emit_call_err(id, "storage_error", msg)
+          emit_call_err(sess, id, "storage_error", msg)
           return
         }
         Ok(sync::ForgetOutcome::Replaced) => {
           k_over()
-          emit_reply(protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
+          emit_reply(sess, protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
           return
         }
         Ok(_) => ()
       }
       if session_now(sess, sub) != Some(acct.session) {
         k_over()
-        emit_reply(protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
+        emit_reply(sess, protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
         return
       }
       let former_ws = match account_me_kept(sess, sub) {
@@ -372,7 +372,7 @@ fn sign_out_found(sess : RuntimeSession, id : Int64, acct : AccountInfo) -> Unit
       let forget_db = fn() -> Unit { pool_forget_db(sess, sub) }
       let answered = fn() -> Unit {
         k_over()
-        emit_reply(protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
+        emit_reply(sess, protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
         emit_account_mount_refresh(slot_dev(sess))
       }
       // (one account among several each running in its own slot: its slot alone let go of, the others running on,

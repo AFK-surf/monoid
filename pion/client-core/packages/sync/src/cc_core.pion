@@ -385,8 +385,9 @@ pub struct ClientCore {
   mut slot_peers : Option[SlotPeers]
   // (its own listener on `auth`, let go of as it leaves a tracker it shares, `leave_shared_auth`)
   mut auth_listener : Int
-  // Unique owner id for this `ClientCore` instance's entries in a shared `AuthGenTracker::call_wire_gens`.
-  call_gen_owner : Int64
+  // Per-call outbound `WireOutGen` captured when a call begins on a handshaked connection (`core.ts` `callGen`),
+  // owned privately by this `ClientCore` instance so slots never interfere with one another.
+  call_wire_gens : Map[Int64, protocol::WireOutGen]
   mut auth_seq : Int
   mut lock_state : Option[lock::LockState]
   mut lock_root : Option[String]
@@ -697,7 +698,7 @@ pub fn ClientCore::new(
     workspaces_merge: None,
     slot_peers: None,
     auth_listener: -1,
-    call_gen_owner: alloc_tracker_owner_id(),
+    call_wire_gens: Map::new(),
     auth_seq: 0,
     lock_state: None,
     lock_root: None,

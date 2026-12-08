@@ -417,7 +417,7 @@ test "station.file: handshaked connection stamps conn and authGen on progress, a
   }
   let (a1, b1) = sf_last(evs)
   sx_must(a1.contains("\"ok\":{\"type\":\"image/jpeg\"}") && sf_has(b1, img), "uncached ok + bytes: " + a1)
-  sx_must(core.auth.peek_call_gen(10L).is_none(), "call_wire_gens cleaned after async ok")
+  sx_must(core.peek_call_wire_gen(10L).is_none(), "call_wire_gens cleaned after async ok")
   // 2. Second thumbnail hits file_kept synchronously and still stamps conn + authGen beside bytes.
   let req2 = "{\"id\":11,\"call\":\"station.file\",\"params\":" + sf_params(",\"thumb\":true,\"progress\":true") + "," + auth + "}"
   match core.handle_wire(req2) {
@@ -429,7 +429,7 @@ test "station.file: handshaked connection stamps conn and authGen on progress, a
     None => sx_must(false, "expected synchronous file_kept reply")
   }
   sx_must(st.seen.length() == 1, "cached thumb did not hit station")
-  sx_must(core.auth.peek_call_gen(11L).is_none(), "call_wire_gens cleaned after sync ok")
+  sx_must(core.peek_call_wire_gen(11L).is_none(), "call_wire_gens cleaned after sync ok")
   // 3. Mid-call workspace authGen bump preserves start-time authGen on late replies so app rejects stale frames.
   let req3 = "{\"id\":12,\"call\":\"station.file\",\"params\":" + sf_params(",\"progress\":true") + "," + auth + "}"
   sx_must(core.handle_wire(req3).is_none(), "whole file goes async")
@@ -443,7 +443,7 @@ test "station.file: handshaked connection stamps conn and authGen on progress, a
   let (a3, _) = sf_last(evs3)
   sx_must(sf_json_int64(a3, "conn") == Some(conn), "late reply conn: " + a3)
   sx_must(sf_json_int64(a3, "authGen") == Some(ag.to_int64()), "late reply keeps start-time authGen: " + a3)
-  sx_must(core.auth.peek_call_gen(12L).is_none(), "call_wire_gens cleaned after late error")
+  sx_must(core.peek_call_wire_gen(12L).is_none(), "call_wire_gens cleaned after late error")
   // 4. Preview part request carries bulk header.
   let ag2 = core.auth.workspace_auth_gen(OPS_WS)
   let auth2 = "\"auth\":{\"conn\":" + conn.to_string() + ",\"workspace\":\"" + OPS_WS + "\",\"authGen\":" + ag2.to_string() + "}"
@@ -464,7 +464,7 @@ test "station.file: handshaked connection stamps conn and authGen on progress, a
     Some((j, _)) => sx_must(j.contains("\"auth_stale\"") && sf_json_int64(j, "conn").is_none(), "verify_call_auth err unadorned: " + j)
     None => sx_must(false, "verify_call_auth err answered")
   }
-  sx_must(core.auth.peek_call_gen(15L).is_none(), "no leak on verify_call_auth err")
+  sx_must(core.peek_call_wire_gen(15L).is_none(), "no leak on verify_call_auth err")
 }
 
 test "station.file.part: handshaked stream stamps conn and authGen on progress value and cancel error" {
@@ -487,15 +487,15 @@ test "station.file.part: handshaked stream stamps conn and authGen on progress v
   let _ = rt.run_ready()
   let mid = sf_said(core, 20)
   sx_must(mid.length() >= 1 && sf_json_int64(mid[0].0, "conn") == Some(conn) && sf_json_int64(mid[0].0, "authGen") == Some(ag.to_int64()), "stream progress stamped: " + (if mid.length() > 0 { mid[0].0 } else { "" }))
-  sx_must(core.auth.peek_call_gen(20L).is_some(), "call_wire_gens kept while stream active")
+  sx_must(core.peek_call_wire_gen(20L).is_some(), "call_wire_gens kept while stream active")
   let _ = core.handle_wire("{\"id\":20,\"cancel\":true}")
   let _ = rt.run_ready()
   let fin = sf_said(core, 20)
   sx_must(fin.length() == 1 && fin[0].0.contains("\"cancelled\"") && sf_json_int64(fin[0].0, "conn") == Some(conn) && sf_json_int64(fin[0].0, "authGen") == Some(ag.to_int64()), "cancel err stamped: " + (if fin.length() > 0 { fin[0].0 } else { "" }))
-  sx_must(core.auth.peek_call_gen(20L).is_none(), "call_wire_gens cleaned after cancel")
+  sx_must(core.peek_call_wire_gen(20L).is_none(), "call_wire_gens cleaned after cancel")
 }
 
-test "call_wire_gens: duplicate in-flight id collision fails closed, verify_call_auth preserves active call, slot retirement cleans only its own entries, and table is bounded" {
+test "call_wire_gens: duplicate in-flight id rejected before dispatch, verify_call_auth preserves active call, and slots are strictly isolated" {
   let rt = effect::Runtime::new()
   let st = FileStation::new()
   let core = dl_core(rt, st, KeptSim::new(rt))
@@ -503,69 +503,47 @@ test "call_wire_gens: duplicate in-flight id collision fails closed, verify_call
   let _ = core.drain_pending_wire_events()
   let conn = core.auth.conn_seq()
   let ag1 = core.auth.workspace_auth_gen(OPS_WS)
-  // 1. Overlapping duplicate in-flight id across bumped authGen fails closed (neither borrows the newer gen).
+  // 1. Start call A on id=30.
   let req_a = "{\"id\":30,\"call\":\"station.file\",\"params\":" + sf_params(",\"progress\":true") + ",\"auth\":{\"conn\":" + conn.to_string() + ",\"workspace\":\"" + OPS_WS + "\",\"authGen\":" + ag1.to_string() + "}}"
   sx_must(core.handle_wire(req_a).is_none(), "call A in-flight")
   let _ = rt.run_ready()
-  // Duplicate verify_call_auth failure on the same id must NOT wipe call A's entry.
+  // Duplicate verify_call_auth failure on id=30 must NOT wipe call A's entry.
   core.enforce_call_auth()
   match core.handle_wire("{\"id\":30,\"call\":\"chat.send\",\"params\":{\"station\":\"" + DL_ST + "\",\"thread\":1,\"text\":\"bad\"}}") {
     Some((j, _)) => sx_must(j.contains("\"auth_stale\"") && sf_json_int64(j, "conn").is_none(), "verify err unadorned: " + j)
     None => sx_must(false, "verify err answered")
   }
-  sx_must(core.auth.peek_call_gen(30L).is_some(), "verify_call_auth err preserved call A's entry")
-  // Now bump authGen and reuse id=30 with a second in-flight call: entry becomes collided -> fail-closed (None).
+  sx_must(core.peek_call_wire_gen(30L).is_some(), "verify_call_auth err preserved call A's entry")
+  // Duplicate in-flight call B on id=30 is rejected at ingress before dispatch and preserves call A's start-time authGen.
   let ag2 = core.auth.bump_workspace(OPS_WS)
+  let seen_before = st.seen.length()
   let req_b = "{\"id\":30,\"call\":\"station.file\",\"params\":{\"station\":\"" + DL_ST + "\",\"key\":\"chat:c-2\",\"name\":\"other.png\",\"progress\":true},\"auth\":{\"conn\":" + conn.to_string() + ",\"workspace\":\"" + OPS_WS + "\",\"authGen\":" + ag2.to_string() + "}}"
-  sx_must(core.handle_wire(req_b).is_none(), "call B in-flight on same id")
+  match core.handle_wire(req_b) {
+    Some((j, _)) => sx_must(j.contains("\"invalid_params\"") && sf_json_int64(j, "conn").is_none(), "duplicate id rejected unadorned: " + j)
+    None => sx_must(false, "duplicate in-flight id must fail synchronously at ingress")
+  }
   let _ = rt.run_ready()
-  sx_must(core.auth.peek_call_gen(30L).is_none(), "collided id yields None (fail-closed)")
+  sx_must(st.seen.length() == seen_before, "duplicate in-flight call was never dispatched to station")
+  // Call A still finishes with its exact original start-time authGen (ag1), never ag2.
   st.reply(200, [("content-type", "image/png")], dl_bytes(0L, 16L))
-  st.reply(200, [("content-type", "image/png")], dl_bytes(1L, 16L))
   let _ = rt.run_ready()
   let evs30 = sf_said(core, 30)
-  sx_must(evs30.length() >= 2, "both collided calls finished")
-  for i in 0..<evs30.length() {
-    sx_must(sf_json_int64(evs30[i].0, "authGen").is_none(), "collided frame must not borrow newer authGen: " + evs30[i].0)
-  }
-  sx_must(core.auth.call_gen_count() == 0, "collided entry fully released after both calls finish")
-  // 2. Shared AuthGenTracker across two cores (multi-account slots): retiring slot B (`stop()` + `leave_shared_auth()`)
-  // is idempotent, removes ONLY slot B's entries, and preserves slot A's share even on a cross-slot shared id
-  // including when the first-registered slot finishes before retiring.
+  sx_must(evs30.length() >= 1, "call A finished")
+  let (a30, _) = sf_last(evs30)
+  sx_must(sf_json_int64(a30, "conn") == Some(conn) && sf_json_int64(a30, "authGen") == Some(ag1.to_int64()), "call A kept original authGen: " + a30)
+  sx_must(core.call_wire_gen_count() == 0, "call A entry cleaned after completion")
+  // 2. Two cores sharing AuthGenTracker (multi-account slots) have strictly private call_wire_gens tables.
   let core_b = ClientCore::new(OPS_WS, DL_ST, rt, core.db, st.transport(), fn() -> Unit {}, shared_auth=Some(core.auth))
-  sx_must(core.auth.note_call_gen(core.call_gen_owner, 40L, OPS_WS + "\u{0}", protocol::WireOutGen::{ conn, auth_gen: Some(ag2), vault_gen: None }), "note 40")
-  sx_must(core.auth.note_call_gen(core_b.call_gen_owner, 41L, OPS_WS + "\u{0}", protocol::WireOutGen::{ conn, auth_gen: Some(ag2), vault_gen: None }), "note 41")
-  // Cross-slot shared id=42 (slot B first, slot A second): retiring slot B twice (`stop` + `leave_shared_auth`) leaves slot A's collided record intact.
-  sx_must(core.auth.note_call_gen(core_b.call_gen_owner, 42L, OPS_WS + "\u{0}", protocol::WireOutGen::{ conn, auth_gen: Some(ag2), vault_gen: None }), "note 42 B")
-  sx_must(core.auth.note_call_gen(core.call_gen_owner, 42L, OPS_WS + "\u{0}", protocol::WireOutGen::{ conn, auth_gen: Some(ag2), vault_gen: None }), "note 42 A")
-  // Cross-slot shared id=43 (slot B first, slot A second): slot B finishes FIRST, then slot B retires -> slot A's share MUST survive!
-  sx_must(core.auth.note_call_gen(core_b.call_gen_owner, 43L, OPS_WS + "\u{0}", protocol::WireOutGen::{ conn, auth_gen: Some(ag2), vault_gen: None }), "note 43 B")
-  sx_must(core.auth.note_call_gen(core.call_gen_owner, 43L, OPS_WS + "\u{0}", protocol::WireOutGen::{ conn, auth_gen: Some(ag2), vault_gen: None }), "note 43 A")
-  sx_must(core.auth.take_call_gen(core_b.call_gen_owner, 43L).is_none(), "collided 43 B finishes fail-closed")
+  core.adopt_call_wire_gen(42L, protocol::WireOutGen::{ conn, auth_gen: Some(ag1), vault_gen: None })
+  core_b.adopt_call_wire_gen(42L, protocol::WireOutGen::{ conn, auth_gen: Some(ag2), vault_gen: None })
+  // Finishing and retiring slot B leaves slot A's same-id entry completely untouched.
+  let _ = core_b.take_call_wire_gen(42L)
   core_b.stop()
   core_b.leave_shared_auth()
-  sx_must(core.auth.peek_call_gen(41L).is_none(), "retired slot entry removed")
-  sx_must(core.auth.peek_call_gen(40L).is_some(), "active slot entry preserved")
-  sx_must(core.auth.call_gen_count() == 3, "cross-slot shared ids 42 and 43 both survive slot B's finish + stop()+leave_shared_auth()")
-  sx_must(core.auth.peek_call_gen(42L).is_none() && core.auth.peek_call_gen(43L).is_none(), "cross-slot shared ids stay collided fail-closed")
-  let _ = core.auth.take_call_gen(core.call_gen_owner, 43L)
-  let _ = core.auth.take_call_gen(core.call_gen_owner, 42L)
-  let _ = core.auth.take_call_gen(core.call_gen_owner, 40L)
-  sx_must(core.auth.call_gen_count() == 0, "all slot entries released cleanly")
-  // 3. Capacity cap preserves all already-accepted streams and rejects excess new calls at ingress before dispatch.
-  for i in 0..<MAX_CALL_WIRE_GENS {
-    sx_must(core.auth.note_call_gen(core.call_gen_owner, 1000L + i.to_int64(), OPS_WS + "\u{0}", protocol::WireOutGen::{ conn, auth_gen: Some(ag2), vault_gen: None }), "fill cap")
+  match core.peek_call_wire_gen(42L) {
+    Some(g) => sx_must(g.conn == conn && g.auth_gen == Some(ag1) && g.vault_gen.is_none(), "slot A entry completely isolated from slot B")
+    None => sx_must(false, "slot A entry missing after slot B retired")
   }
-  sx_must(core.auth.call_gen_count() == MAX_CALL_WIRE_GENS, "bounded at MAX_CALL_WIRE_GENS: " + core.auth.call_gen_count().to_string())
-  let seen_before = st.seen.length()
-  let overflow_req = "{\"id\":" + (1000 + MAX_CALL_WIRE_GENS).to_string() + ",\"call\":\"station.file\",\"params\":" + sf_params(",\"progress\":true") + ",\"auth\":{\"conn\":" + conn.to_string() + ",\"workspace\":\"" + OPS_WS + "\",\"authGen\":" + ag2.to_string() + "}}"
-  match core.handle_wire(overflow_req) {
-    Some((j, _)) => sx_must(j.contains("\"too_many_requests\""), "overflow call rejected before dispatch: " + j)
-    None => sx_must(false, "overflow call must fail synchronously at ingress")
-  }
-  let _ = rt.run_ready()
-  sx_must(st.seen.length() == seen_before, "overflow call was never dispatched to station")
-  sx_must(core.auth.peek_call_gen(1000L).is_some(), "oldest accepted stream preserved")
-  sx_must(core.auth.peek_call_gen(1000L + (MAX_CALL_WIRE_GENS - 1).to_int64()).is_some(), "last accepted stream preserved")
-  core.auth.clear_call_gens()
+  let _ = core.take_call_wire_gen(42L)
+  sx_must(core.call_wire_gen_count() == 0, "slot A cleaned")
 }

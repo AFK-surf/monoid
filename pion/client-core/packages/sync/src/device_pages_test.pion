@@ -383,11 +383,11 @@ test "fonts: handshaked fonts.fetch answer stamps conn and authGen" {
     }
     None => panic("fonts.fetch not answered")
   }
-  dp_must(core.auth.peek_call_gen(21L).is_none(), "fonts.fetch cleaned call_wire_gens")
+  dp_must(core.peek_call_wire_gen(21L).is_none(), "fonts.fetch cleaned call_wire_gens")
   // Cancelled fonts.fetch also stamps conn + authGen without retaining call_wire_gens.
   h.answer = fn(_u : String, _h : Array[(String, String)]) -> Option[Result[AskReply, String]] { None }
   dp_must(ak_wire(core, "{\"id\":22,\"call\":\"fonts.fetch\",\"params\":{\"id\":\"inter\"}}").is_none(), "pending fetch")
-  dp_must(core.auth.peek_call_gen(22L).is_none(), "fonts.fetch moved wire_gen onto FontCall immediately")
+  dp_must(core.peek_call_wire_gen(22L).is_none(), "fonts.fetch moved wire_gen onto FontCall immediately")
   let _ = ak_wire(core, "{\"id\":22,\"cancel\":true}")
   match ak_said(core, 22) {
     Some((f, _)) => {

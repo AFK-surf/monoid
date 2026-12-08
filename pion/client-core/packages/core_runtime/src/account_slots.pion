@@ -868,10 +868,14 @@ fn add_account_slot_k(
   let slot = match new_slot_session(dev) {
     Ok(s) => s
     Err(e) => {
-      emit_call_err(id, "sql_error", e)
+      emit_call_err(dev, id, "sql_error", e)
       done()
       return
     }
+  }
+  match dev.core.take_call_wire_gen(id) {
+    Some(g) => slot.core.adopt_call_wire_gen(id, g)
+    None => ()
   }
   dev.slots.opening.set(new_stored.sub, true)
   dev.slots.failed.remove(new_stored.sub)

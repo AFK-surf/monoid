@@ -93,35 +93,43 @@ fn emit_fatal(reason : String) -> Unit {
 }
 
 /// Emit one answer to a call (`ok` / `error`), outside any subscription envelope, stamped with the
-/// call's captured `WireOutGen` when the connection is handshaked.
-fn emit_reply(ev : protocol::CoreEvent) -> Unit {
-  let (out_j, out_b) = match g_session[0] {
-    Some(dev) => {
-      let owner_sess = match ev {
-        protocol::CoreEvent::Ok(id, _, _) | protocol::CoreEvent::Err(id, _) | protocol::CoreEvent::Value(id, _, _) =>
-        match dev.slots.calls.get(id) {
-          Some(sub) => match slot_of(dev, sub) { Some(s) => s; None => dev }
-          None => dev
-        }
-        _ => dev
-      }
-      owner_sess.core.encode_call_event(ev)
-    }
-    None => protocol::encode_core_event(ev)
-  }
+/// call's captured `WireOutGen` on `sess.core` when the connection is handshaked.
+fn emit_reply(sess : RuntimeSession, ev : protocol::CoreEvent) -> Unit {
+  let (out_j, out_b) = sess.core.encode_call_event(ev)
   emit_wire(out_j, payload=out_b)
 }
 
-/// Emit an unadorned call reply (`client.syncAuth` or pre-execution `verify_call_auth` rejection)
+/// Emit an unadorned call reply (`client.syncAuth`, `verify_call_auth`, or ingress rejection)
 /// without consuming or altering any in-flight `call_wire_gens` entry for that id.
 fn emit_plain_reply(ev : protocol::CoreEvent) -> Unit {
   let (out_j, out_b) = protocol::encode_core_event(ev)
   emit_wire(out_j, payload=out_b)
 }
 
-/// Answer call `id` with the error `code` and `message`.
-fn emit_call_err(id : Int64, code : String, message : String) -> Unit {
-  emit_reply(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: code, message: message }))
+/// Answer call `id` on `sess` with the error `code` and `message`.
+fn emit_call_err(sess : RuntimeSession, id : Int64, code : String, message : String) -> Unit {
+  emit_reply(sess, protocol::CoreEvent::Err(id, protocol::CoreError::{ code: code, message: message }))
+}
+
+/// Admit a call on slot `sess` at ingress (before any cross-slot fan-out or dispatch): records its
+/// request auth, checks `verify_call_auth`, and captures its per-call `WireOutGen`.
+fn admit_call(sess : RuntimeSession, raw : base_codec::Json, id : Int64, call_name : String, params : base_codec::Json) -> Bool {
+  sess.core.note_call_auth(raw)
+  match sess.core.verify_call_auth(call_name, params) {
+    Some(e) => {
+      emit_plain_reply(protocol::CoreEvent::Err(id, e))
+      return false
+    }
+    None => ()
+  }
+  match sess.core.begin_call_wire_gen(id, call_name, params) {
+    Some(e) => {
+      emit_plain_reply(protocol::CoreEvent::Err(id, e))
+      return false
+    }
+    None => ()
+  }
+  true
 }
 
 /// Native event-driven wake callback registered via `mb_core_register_wake`:
@@ -242,26 +250,10 @@ pub extern "C" fn pion_core_runtime_send(
 /// One message from the app as slot `sess` answers it (`slot_routing.pion` chose it): the subscriptions and calls the
 /// runtime answers itself by name, everything else by `sess.core` (`dispatch_to_core`).
 fn deliver_request(sess : RuntimeSession, raw : base_codec::Json, req : protocol::CoreRequest) -> Unit {
-  sess.core.note_call_auth(raw)
-  // (what a call says it was asked under, checked as it comes, before anything of it is done: `cc_call_auth.pion`)
   match req {
-    protocol::CoreRequest::Call(id, call_name, params, _) => {
-      match sess.core.verify_call_auth(call_name, params) {
-        Some(e) => {
-          emit_plain_reply(protocol::CoreEvent::Err(id, e))
-          return
-        }
-        None => ()
-      }
-      match sess.core.begin_call_wire_gen(id, call_name, params) {
-        Some(e) => {
-          emit_plain_reply(protocol::CoreEvent::Err(id, e))
-          return
-        }
-        None => ()
-      }
-    }
-    _ => ()
+    // Calls are admitted once in `route_request` (`admit_call`) before any cross-slot fan-out.
+    protocol::CoreRequest::Call(_, _, _, _) => ()
+    _ => sess.core.note_call_auth(raw)
   }
   match req {
     protocol::CoreRequest::Subscribe(id, topic, keyed, from_id, have, gen) => {

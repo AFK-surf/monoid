@@ -79,16 +79,39 @@ test "runtime: handshaked calls stamp conn and authGen on both core and runtime 
   let wake_frames = rsg_frames(50)
   rsg_must(wake_frames.length() == 1, "wake answered once: " + emitted_text())
   rsg_must(wake_frames[0].contains("\"conn\":" + conn.to_string()) && wake_frames[0].contains("\"authGen\":" + g_ag.to_string()), "wake stamped: " + wake_frames[0])
-  rsg_must(sess.core.auth.peek_call_gen(50L).is_none(), "wake cleaned call_wire_gens")
+  rsg_must(sess.core.peek_call_wire_gen(50L).is_none(), "wake cleaned call_wire_gens")
   // 2. Core-answered synchronous call (`prefs.get` via `dispatch_to_core`) with workspace auth gets conn + workspace authGen.
   send(h, sess, "{\"id\":51,\"call\":\"prefs.get\",\"params\":{},\"auth\":{\"conn\":" + conn.to_string() + ",\"workspace\":\"" + IT_WS1 + "\",\"authGen\":" + ag.to_string() + "}}")
   let pref_frames = rsg_frames(51)
   rsg_must(pref_frames.length() == 1, "prefs.get answered once")
   rsg_must(pref_frames[0].contains("\"conn\":" + conn.to_string()) && pref_frames[0].contains("\"authGen\":" + ag.to_string()), "prefs.get stamped: " + pref_frames[0])
-  rsg_must(sess.core.auth.peek_call_gen(51L).is_none(), "prefs.get cleaned call_wire_gens")
+  rsg_must(sess.core.peek_call_wire_gen(51L).is_none(), "prefs.get cleaned call_wire_gens")
   // 3. client.syncAuth itself stays unadorned.
   send(h, sess, "{\"id\":52,\"call\":\"client.syncAuth\",\"params\":{}}")
   let sync_frames = rsg_frames(52)
   rsg_must(sync_frames.length() == 1 && sync_frames[0] == "{\"id\":52,\"ok\":null}", "syncAuth unadorned: " + (if sync_frames.length() > 0 { sync_frames[0] } else { "" }))
+  // 4. Multi-account ingress admission: a rejected device call (`prefs.set` with duplicate in-flight id)
+  // fails BEFORE `tell_other_slots`, so another slot's prefs DB is never partially mutated; and each slot's
+  // `emit_reply(slot, ev)` uses its own private `call_wire_gens` even across retirement.
+  let other = signed_in_session(h, db_name="account-u-b")
+  other.core.adopt_call_wire_gen(61L, protocol::WireOutGen::{ conn, auth_gen: Some(ag + 5), vault_gen: None })
+  sess.slots.others.push(other)
+  sess.core.adopt_call_wire_gen(60L, protocol::WireOutGen::{ conn, auth_gen: Some(ag), vault_gen: None })
+  sess.core.adopt_call_wire_gen(61L, protocol::WireOutGen::{ conn, auth_gen: Some(ag), vault_gen: None })
+  let other_lang_before = other.core.lang
+  send(h, sess, "{\"id\":60,\"call\":\"prefs.set\",\"params\":{\"language\":\"ja\"}}")
+  let dup_frames = rsg_frames(60)
+  rsg_must(dup_frames.length() == 1 && dup_frames[0].contains("\"invalid_params\""), "duplicate id rejected at ingress: " + (if dup_frames.length() > 0 { dup_frames[0] } else { "" }))
+  rsg_must(other.core.lang == other_lang_before, "other slot prefs untouched when rejected before tell_other_slots")
+  rsg_must(sess.core.peek_call_wire_gen(60L).is_some(), "in-flight id=60 preserved on primary")
+  let _ = sess.core.take_call_wire_gen(60L)
+  // Other slot replies on id=61 with its own gen, then stops; primary's id=61 still finishes with primary's gen.
+  emit_reply(other, protocol::CoreEvent::Ok(61L, base_codec::json_null(), None))
+  other.core.stop()
+  emit_reply(sess, protocol::CoreEvent::Ok(61L, base_codec::json_null(), None))
+  let frames61 = rsg_frames(61)
+  rsg_must(frames61.length() == 2, "both slots answered id=61 independently")
+  rsg_must(frames61[0].contains("\"authGen\":" + (ag + 5).to_string()), "other slot stamped its own gen: " + frames61[0])
+  rsg_must(frames61[1].contains("\"authGen\":" + ag.to_string()), "primary slot kept its own gen: " + frames61[1])
   g_session[0] = None
 }
