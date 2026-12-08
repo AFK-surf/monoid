@@ -18,6 +18,7 @@ status: 0 all pass, 1 a runner failed or a checksum differs, 2 the speed gate fa
 import argparse, math, statistics, subprocess, sys
 
 REQUIRED = ['fib_rec', 'sieve_100k', 'sha256_64kb', 'json_filter_1k', 'sched_score_100', 'cold_instantiate']
+GATE_REQUIRED = ['f64_100k', 'coremark_mix', 'hostcall_noop_200k']
 # Reported beside the six, outside the geometric means and the gate.
 EXTRA = ['warm_instantiate']
 # Default regression floor calibrated on the repo's pinned pion/station/TOOLCHAIN
@@ -44,18 +45,20 @@ def parse_args(argv):
     p.add_argument('--min-case', type=float, default=MIN_CASE)
     p.add_argument('--case-floor', action='append', default=[], metavar='NAME=RATIO',
                    help='Per-workload minimum speedup ratio (repeatable; effective floor is max(--min-case, ratio))')
+    p.add_argument('--gate-mode', action='store_true',
+                   help='Compare extra gate kernels (f64_100k, coremark_mix, hostcall_noop_200k) via runner `gate-bench`')
     p.add_argument('--wasmi-compilation', choices=['lazy-translation', 'eager'], default='lazy-translation')
     return p.parse_args(argv)
 
 
-def parse_case_floors(specs):
+def parse_case_floors(specs, required):
     floors = {}
     for spec in specs:
         if '=' not in spec:
             raise ValueError(f'invalid --case-floor {spec!r} (expected NAME=RATIO)')
         name, val_s = spec.split('=', 1)
-        if name not in REQUIRED:
-            raise ValueError(f'unknown workload in --case-floor: {name!r} (expected one of {REQUIRED})')
+        if name not in required:
+            raise ValueError(f'unknown workload in --case-floor: {name!r} (expected one of {required})')
         val = float(val_s)
         if not (math.isfinite(val) and val >= 0.0):
             raise ValueError(f'--case-floor {name} must be finite and >= 0, got {val_s!r}')
@@ -67,13 +70,14 @@ def gm(xs):
     return math.exp(sum(math.log(x) for x in xs) / len(xs))
 
 
-def check_gate(med, min_geomean, min_case, case_floors=None):
+def check_gate(med, min_geomean, min_case, case_floors=None, required=None):
+    req = required if required is not None else REQUIRED
     floors = case_floors or {}
     fails = []
     gms = {}
     for side in SIDES:
         ratios = []
-        for n in REQUIRED:
+        for n in req:
             r = med[f'wasmi ({side})'][n] / med[f'wasm_vm ({side})'][n]
             ratios.append(r)
             floor = max(min_case, floors.get(n, 0.0))
@@ -100,18 +104,27 @@ def main(argv):
     if not (math.isfinite(args.min_case) and args.min_case >= 0.0):
         print(f'FAILED: --min-case must be finite and >= 0, got {args.min_case}', file=sys.stderr)
         return 1
+    required = GATE_REQUIRED if args.gate_mode else REQUIRED
     try:
-        case_floors = parse_case_floors(args.case_floor)
+        case_floors = parse_case_floors(args.case_floor, required)
     except ValueError as e:
         print(f'FAILED: {e}', file=sys.stderr)
         return 1
     samp = str(args.samples)
-    runs = {
-        'wasm_vm (fuel)': [args.vm, args.wasm, 'fuel', samp],
-        'wasm_vm (no fuel)': [args.vm, args.wasm, 'nofuel', samp],
-        'wasmi (fuel)': [args.wasmi, args.wasm, 'fuel', samp, args.wasmi_compilation],
-        'wasmi (no fuel)': [args.wasmi, args.wasm, 'nofuel', samp, args.wasmi_compilation],
-    }
+    if args.gate_mode:
+        runs = {
+            'wasm_vm (fuel)': [args.vm, 'gate-bench', args.wasm, 'fuel', samp],
+            'wasm_vm (no fuel)': [args.vm, 'gate-bench', args.wasm, 'nofuel', samp],
+            'wasmi (fuel)': [args.wasmi, 'gate-bench', args.wasm, 'fuel', samp, args.wasmi_compilation],
+            'wasmi (no fuel)': [args.wasmi, 'gate-bench', args.wasm, 'nofuel', samp, args.wasmi_compilation],
+        }
+    else:
+        runs = {
+            'wasm_vm (fuel)': [args.vm, args.wasm, 'fuel', samp],
+            'wasm_vm (no fuel)': [args.vm, args.wasm, 'nofuel', samp],
+            'wasmi (fuel)': [args.wasmi, args.wasm, 'fuel', samp, args.wasmi_compilation],
+            'wasmi (no fuel)': [args.wasmi, args.wasm, 'nofuel', samp, args.wasmi_compilation],
+        }
     order = list(runs)
     res = {k: {} for k in runs}
     sums = {k: {} for k in runs}
@@ -143,7 +156,7 @@ def main(argv):
                 res[k].setdefault(name, []).append(val)
                 sums[k].setdefault(name, set()).add(cs)
             # Every round of every runner reports each required workload exactly once.
-            bad = {n: seen.get(n, 0) for n in REQUIRED if seen.get(n, 0) != 1}
+            bad = {n: seen.get(n, 0) for n in required if seen.get(n, 0) != 1}
             if bad:
                 print(f'FAILED: {k} round {r + 1} reported {bad}', file=sys.stderr)
                 return 1
@@ -151,7 +164,7 @@ def main(argv):
 
     names = list(res['wasmi (fuel)'])
     for k in runs:
-        lacking = [n for n in REQUIRED if n not in res[k]]
+        lacking = [n for n in required if n not in res[k]]
         if lacking:
             print(f'FAILED: {k} lacks {lacking}', file=sys.stderr)
             return 1
@@ -159,7 +172,7 @@ def main(argv):
     ok = all(sums[k][n] == sums['wasmi (fuel)'][n] for k in runs for n in names if n in sums[k]) and all(
         len(sums[k][n]) == 1 for k in runs for n in sums[k]
     )
-    gms, fails = check_gate(med, args.min_geomean, args.min_case, case_floors)
+    gms, fails = check_gate(med, args.min_geomean, args.min_case, case_floors, required)
 
     print('| workload | wasm_vm fuel (ms) | wasm_vm no-fuel (ms) | wasmi fuel (ms) | wasmi no-fuel (ms) | vs wasmi (fuel) | vs wasmi (no fuel) | checksum |')
     print('|---|---:|---:|---:|---:|---:|---:|---|')
@@ -169,7 +182,7 @@ def main(argv):
         cs = next(iter(sums['wasmi (fuel)'][n]))
         same = all(sums[k][n] == {cs} for k in runs if n in sums[k])
         print(f'| {n} | {a:.3f} | {b:.3f} | {wf:.3f} | {wn:.3f} | {wf / a:.2f}x | {wn / b:.2f}x | `{cs}` {"same x4" if same else "MISMATCH"} |')
-    print(f'| **geomean (6 workloads)** | | | | | **{gms["fuel"]:.2f}x** | **{gms["no fuel"]:.2f}x** | {"all equal" if ok else "MISMATCH"} |')
+    print(f'| **geomean ({len(required)} workloads)** | | | | | **{gms["fuel"]:.2f}x** | **{gms["no fuel"]:.2f}x** | {"all equal" if ok else "MISMATCH"} |')
     missing = [k for k in runs for n in names if n not in res[k]]
     mixed = [f'{k}/{n}' for k in runs for n in names if len(sums[k].get(n, set())) > 1]
     print(

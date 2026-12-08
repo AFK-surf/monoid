@@ -209,10 +209,83 @@ fn e2e(path: &str) {
     }
 }
 
+fn hostcall_noop_wasm() -> Vec<u8> {
+    let mut m: Vec<u8> = vec![0, 97, 115, 109, 1, 0, 0, 0];
+    let push_sec = |out: &mut Vec<u8>, id: u8, body: &[u8]| {
+        out.push(id);
+        out.push(body.len() as u8);
+        out.extend_from_slice(body);
+    };
+    push_sec(&mut m, 1, &[1, 0x60, 1, 0x7f, 1, 0x7f]);
+    push_sec(&mut m, 2, &[1, 3, b'e', b'n', b'v', 4, b'n', b'o', b'o', b'p', 0, 0]);
+    push_sec(&mut m, 3, &[1, 0]);
+    push_sec(&mut m, 7, &[1, 8, b'r', b'u', b'n', b'_', b'n', b'o', b'o', b'p', 0, 1]);
+    let body: &[u8] = &[
+        1, 2, 0x7f,
+        0x03, 0x40,
+        0x20, 1, 0x10, 0, 0x21, 1,
+        0x20, 2, 0x41, 1, 0x6a, 0x22, 2,
+        0x20, 0, 0x48, 0x0d, 0,
+        0x0b,
+        0x20, 1, 0x0b,
+    ];
+    let mut csec = vec![1u8, body.len() as u8];
+    csec.extend_from_slice(body);
+    push_sec(&mut m, 10, &csec);
+    m
+}
+
+fn gate_bench(args: &[String]) {
+    let bytes = std::fs::read(&args[2]).expect("read gate_kernels.wasm");
+    let fuel = args.get(3).map(|s| s == "fuel").unwrap_or(true);
+    let samples: usize = args.get(4).map(|s| s.parse().unwrap()).unwrap_or(5);
+    let host = Host::new(fuel, compilation_mode(args.get(5)));
+    let (mut store, inst) = host.instantiate(&bytes);
+    let report = |name: &str, r: (f64, f64, u64)| {
+        println!("{name}\t{:.4}\t{:.4}\t{:016x}", r.0, r.1, r.2);
+    };
+
+    let f64_fn: TypedFunc<i32, f64> = inst.get_typed_func(&store, "gate_f64").unwrap();
+    report("f64_100k", time(samples, 2, || {
+        if host.fuel {
+            store.set_fuel(FUEL).unwrap();
+        }
+        f64_fn.call(&mut store, 100_000).unwrap().to_bits()
+    }));
+
+    let cm_fn: TypedFunc<i32, i32> = inst.get_typed_func(&store, "gate_coremark").unwrap();
+    report("coremark_mix", time(samples, 1, || {
+        if host.fuel {
+            store.set_fuel(FUEL).unwrap();
+        }
+        cm_fn.call(&mut store, 30).unwrap() as u32 as u64
+    }));
+
+    let hc_mod = Module::new(&host.engine, &hostcall_noop_wasm()).expect("compile hostcall");
+    let mut hc_store = Store::new(&host.engine, ());
+    if host.fuel {
+        hc_store.set_fuel(FUEL).unwrap();
+    }
+    let mut hc_linker = Linker::<()>::new(&host.engine);
+    hc_linker.func_wrap("env", "noop", |x: i32| -> i32 { x.wrapping_add(1) }).unwrap();
+    let hc_inst = hc_linker.instantiate_and_start(&mut hc_store, &hc_mod).expect("inst hostcall");
+    let run_noop: TypedFunc<i32, i32> = hc_inst.get_typed_func(&hc_store, "run_noop").unwrap();
+    report("hostcall_noop_200k", time(samples, 1, || {
+        if host.fuel {
+            hc_store.set_fuel(FUEL).unwrap();
+        }
+        run_noop.call(&mut hc_store, 200_000).unwrap() as u32 as u64
+    }));
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args[1] == "e2e" {
         e2e(&args[2]);
+        return;
+    }
+    if args[1] == "gate-bench" {
+        gate_bench(&args);
         return;
     }
     let bytes = std::fs::read(&args[1]).expect("read wasm");

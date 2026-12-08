@@ -194,6 +194,48 @@ class CompareGateTest(unittest.TestCase):
         self.assertIn('fib_rec (fuel)', err)
         self.assertIn('fib_rec (no fuel)', err)
 
+    def test_gate_mode_2x_regression_rejected(self):
+        # Verify --gate-mode invokes `gate-bench` on both runners and catches a 2x slowdown
+        # in ANY of f64_100k, coremark_mix, or hostcall_noop_200k.
+        gate_names = ['f64_100k', 'coremark_mix', 'hostcall_noop_200k']
+        sums = {'f64_100k': '3ffc0000177cf44a', 'coremark_mix': '000000000000a6fa', 'hostcall_noop_200k': '0000000000030d40'}
+        def make_gate_runner(name, tbl):
+            p = os.path.join(self.td.name, name)
+            with open(p, 'w') as f:
+                f.write('#!/usr/bin/env python3\nimport sys\n')
+                f.write('assert sys.argv[1] == "gate-bench", f"expected gate-bench, got {sys.argv}"\n')
+                f.write(f'tbl = {tbl!r}\nsums = {sums!r}\n')
+                f.write('side = sys.argv[3]\n')
+                f.write('for n, t in tbl[side].items():\n')
+                f.write('    print(f"{n}\\t{t:.4f}\\t{t:.4f}\\t{sums[n]}")\n')
+            os.chmod(p, 0o755)
+            return p
+
+        wasmi_t = {
+            'fuel': {'f64_100k': 0.806, 'coremark_mix': 15.000, 'hostcall_noop_200k': 3.749},
+            'nofuel': {'f64_100k': 0.802, 'coremark_mix': 12.644, 'hostcall_noop_200k': 3.469},
+        }
+        vm_ok = {
+            'fuel': {'f64_100k': 1.395, 'coremark_mix': 14.427, 'hostcall_noop_200k': 2.607},
+            'nofuel': {'f64_100k': 1.368, 'coremark_mix': 14.164, 'hostcall_noop_200k': 2.584},
+        }
+        flags = [
+            '--gate-mode', '--min-geomean', '0.60', '--min-case', '0.38',
+            '--case-floor', 'f64_100k=0.38',
+            '--case-floor', 'coremark_mix=0.60',
+            '--case-floor', 'hostcall_noop_200k=0.80',
+        ]
+        wasmi = make_gate_runner('wasmi_gate', wasmi_t)
+        self.assertEqual(self.compare(make_gate_runner('vm_gate_ok', vm_ok), wasmi, *flags)[0], 0)
+        for target in gate_names:
+            vm_bad = {k: dict(v) for k, v in vm_ok.items()}
+            vm_bad['fuel'][target] *= 2.0
+            vm_bad['nofuel'][target] *= 2.0
+            code, _out, err = self.compare(make_gate_runner(f'vm_gate_2x_{target}', vm_bad), wasmi, *flags)
+            self.assertEqual(code, 2, f'{target} 2x slowdown did not exit 2: {err}')
+            self.assertIn(f'{target} (fuel)', err)
+            self.assertIn(f'{target} (no fuel)', err)
+
 
 def check_real_runner(vm, wasm):
     """One sample of every workload, fuel on and off: checksums as in `expected.txt` (wasmi's)."""

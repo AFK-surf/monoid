@@ -118,8 +118,17 @@ jobs:
             --case-floor sieve_100k=0.60 \
             --case-floor sha256_64kb=0.70 \
             --case-floor cold_instantiate=0.90
-          # Multi-dimensional regression gate: f64, call_indirect+br_table, raw hostcall, 20-inst RSS (required on Linux), post-lowering IR ratio.
-          "$RUNNER_TEMP/vmbench" gate pion/wasm_vm/bench/bench.wasm --require-rss
+          # Multi-dimensional interleaved speed gate vs real wasmi 2.0.5:
+          # f64 arithmetic+sqrt, CoreMark 4-algorithm kernel (CRC-16 + list sort + 16x16 matrix + 8-state FSM),
+          # and raw host-call round-trip (per-kernel floors catch any 2x regression without wall-clock flakes).
+          "$PIONC" build --release --target wasm32 --wasm-plugin pion/wasm_vm/bench/gate_kernels -o "$RUNNER_TEMP/gate_kernels.wasm"
+          python3 pion/wasm_vm/bench/compare.py --gate-mode "$RUNNER_TEMP/gate_kernels.wasm" "$RUNNER_TEMP/vmbench" "$WASMI_REF" 3 --samples 3 \
+            --min-geomean 0.60 --min-case 0.38 \
+            --case-floor f64_100k=0.38 \
+            --case-floor coremark_mix=0.60 \
+            --case-floor hostcall_noop_200k=0.80
+          # Deterministic memory & IR gate: 20-inst incremental RSS (fail-closed on Linux) and post-lowering IR ratio.
+          "$RUNNER_TEMP/vmbench" gate-mem pion/wasm_vm/bench/bench.wasm --require-rss
           # The committed plugin binary is what its source builds to.
           "$PIONC" build --release --target wasm32 --wasm-plugin pion/wasm_vm/bench/plugin -o "$RUNNER_TEMP/bench.wasm"
           cmp "$RUNNER_TEMP/bench.wasm" pion/wasm_vm/bench/bench.wasm

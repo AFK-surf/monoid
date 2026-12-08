@@ -58,9 +58,13 @@ fn ms_since(t0 : Int64, inner : Int) -> Double {
 
 fn main(world : World) -> Unit {
   let argv = world_args(world)
-  if argv.length() >= 3 && argv[1] == "gate" {
+  if argv.length() >= 3 && argv[1] == "gate-bench" {
+    run_gate_bench(world, argv)
+    return
+  }
+  if argv.length() >= 3 && (argv[1] == "gate-mem" || argv[1] == "gate") {
     let require_rss = argv.length() >= 4 && argv[3] == "--require-rss"
-    run_ci_gate(world, argv[2], require_rss)
+    run_gate_mem(world, argv[2], require_rss)
     return
   }
   let bytes = oks(fs_read_bytes(world, argv[1]))
@@ -181,137 +185,38 @@ fn read_rss_kib(world : World) -> Int64 {
   }
 }
 
-///| Multi-dimensional CI regression gate:
-///| 1) f64 arithmetic loop kernel (exact IEEE-754 bit check + throughput floor)
-///| 2) Balanced `call_indirect` + `br_table` kernel (all 4 table slots + 3 arms, exact ground-truth `1868534696`)
-///| 3) Raw host-call round-trip latency (`define_func_raw`)
-///| 4) 20-instance incremental RSS (<= 48 KiB/instance on Linux; fail-closed under `--require-rss`)
-///| 5) Post-lowering IR expansion ratio on `bench.wasm` (<= 2.60x guard; 62/67 funcs / ~90% code bytes exercised)
-fn run_ci_gate(world : World, bench_wasm_path : String, require_rss : Bool) -> Unit {
-  let cfg = wasm_vm::WasmConfig::{ ..wasm_vm::WasmConfig::default(), fuel: true, initial_fuel: 0x3fffffffffffffffL }
+///| Interleaved-comparable extra CI regression kernels (`compare.py --gate-mode`):
+///| 1) `f64_100k`: 100k IEEE-754 f64 arithmetic + sqrt iterations
+///| 2) `coremark_mix`: fixed-iteration CoreMark 4-algorithm kernel (CRC-16, list sort, 16x16 matrix, 8-state FSM)
+///| 3) `hostcall_noop_200k`: 200k `define_func_raw` host-call round-trips
+fn run_gate_bench(world : World, argv : Array[String]) -> Unit {
+  let bytes = oks(fs_read_bytes(world, argv[2]))
+  let fuel = argv.length() < 4 || argv[3] == "fuel"
+  let samples = if argv.length() >= 5 { argv[4].to_int().unwrap_or(5) } else { 5 }
+  let cfg = wasm_vm::WasmConfig::{ ..wasm_vm::WasmConfig::default(), fuel, initial_fuel: 0x3fffffffffffffffL }
   let empty_linker = wasm_vm::HostLinker::new()
+  let m = oks(wasm_vm::compile(bytes, cfg))
+  let inst = oks(wasm_vm::instantiate(m, empty_linker, cfg))
 
-  // 1. f64 kernel: 100k iterations of `x = (x * 1.0000001 + 0.25) / 1.00000005` + `sqrt`
-  let f64_mod : Array[Int] = [0, 97, 115, 109, 1, 0, 0, 0]
-  push_sec_g(f64_mod, 1, [1, 0x60, 1, 0x7f, 1, 0x7c]) // (i32) -> f64
-  push_sec_g(f64_mod, 3, [1, 0])
-  push_sec_g(f64_mod, 7, [1, 4, 102, 54, 52, 107, 0, 0]) // export "f64k"
-  let f64_body : Array[Int] = [
-    2, 1, 0x7c, 1, 0x7f, // local 1: f64 acc, local 2: i32 i
-    // acc = 1.5
-    0x44, 0, 0, 0, 0, 0, 0, 0xf8, 0x3f, 0x21, 1,
-    0x03, 0x40, // loop
-    // acc = sqrt(acc * 1.0000001 + 0.5) + 0.25
-    0x20, 1,
-    0x44, 0x5c, 0x20, 0x41, 0xf1, 0x63, 0x01, 0xf0, 0x3f, // ~1.0000001
-    0xa2, // f64.mul
-    0x44, 0, 0, 0, 0, 0, 0, 0xe0, 0x3f, // 0.5
-    0xa0, // f64.add
-    0x9f, // f64.sqrt
-    0x44, 0, 0, 0, 0, 0, 0, 0xd0, 0x3f, // 0.25
-    0xa0, // f64.add
-    0x21, 1,
-    0x20, 2, 0x41, 1, 0x6a, 0x22, 2, // i += 1
-    0x20, 0, 0x48, 0x0d, 0, // if i < n br 0
-    0x0b,
-    0x20, 1, 0x0b,
-  ]
-  let f64_csec : Array[Int] = [1]
-  push_uleb_g(f64_csec, f64_body.length())
-  for x in f64_body { f64_csec.push(x) }
-  push_sec_g(f64_mod, 10, f64_csec)
-  let fm = oks(wasm_vm::compile(arr_to_bytes_g(f64_mod), cfg))
-  let fi = oks(wasm_vm::instantiate(fm, empty_linker, cfg))
-  let ref_f64 = ok(fi.call("f64k", [100000L]))[0]
-  // Check bit-exact IEEE-754 convergence against V8/wasmi ground truth (0x3ffc013774c9f853 ~= 1.750297...).
-  if ref_f64 != 0x3ffc013774c9f853L {
-    panic("gate f64k bit mismatch: got \{hex16(ref_f64.reinterpret_as_uint64())}, expected 3ffc013774c9f853")
-  }
-  let mut best_f64_us = 0x7fffffffffffffffL
-  for _ in 0..<5 {
-    fi.set_fuel(0x3fffffffffffffffL)
-    let t0 = clock_monotonic_us()
-    let r = ok(fi.call("f64k", [100000L]))[0]
-    let dt = clock_monotonic_us() - t0
-    if r != ref_f64 {
-      panic("gate f64k non-deterministic bits")
-    }
-    if dt < best_f64_us { best_f64_us = dt }
-  }
-  let f64_ms = best_f64_us.to_double() / 1000.0
-  io_println(world, "gate f64_100k: \{f64_ms} ms (bits=\{hex16(ref_f64.reinterpret_as_uint64())})")
-  if f64_ms > 50.0 {
-    panic("gate FAILED: f64_100k took \{f64_ms} ms (> 50 ms floor)")
-  }
+  run_case(world, "f64_100k", samples, 2, fn() -> UInt64 {
+    inst.set_fuel(0x3fffffffffffffffL)
+    ok(inst.call("gate_f64", [100000L]))[0].reinterpret_as_uint64()
+  })
 
-  // 2. Balanced call_indirect + br_table dispatch kernel (100k iterations):
-  //    hits all 4 table slots exactly 25,000 times each (i & 3) and all 3 br_table arms
-  //    (28,452 / 25,237 / 46,311) via `rotl(x, 5) + 1` and `((acc >> 5) ^ i) & 3`.
-  let cm_mod : Array[Int] = [0, 97, 115, 109, 1, 0, 0, 0]
-  push_sec_g(cm_mod, 1, [1, 0x60, 1, 0x7f, 1, 0x7f]) // (i32) -> i32
-  push_sec_g(cm_mod, 3, [4, 0, 0, 0, 0]) // 0:f0, 1:f1, 2:f2, 3:run_ind
-  push_sec_g(cm_mod, 4, [1, 0x70, 1, 4, 4]) // table min 4 max 4
-  push_sec_g(cm_mod, 7, [1, 7, 114, 117, 110, 95, 105, 110, 100, 0, 3]) // export "run_ind"
-  push_sec_g(cm_mod, 9, [1, 0, 0x41, 0, 0x0b, 4, 0, 1, 2, 0]) // elem [0,1,2,0]
-  let cf0 : Array[Int] = [0, 0x20, 0, 0x41, 3, 0x6a, 0x0b] // x + 3
-  let cf1 : Array[Int] = [0, 0x20, 0, 0x41, 5, 0x73, 0x0b] // x ^ 5
-  let cf2 : Array[Int] = [0, 0x20, 0, 0x41, 5, 0x77, 0x41, 1, 0x6a, 0x0b] // rotl(x, 5) + 1
-  let crun : Array[Int] = [
-    1, 2, 0x7f, // local 1: acc, local 2: i
-    0x03, 0x40, // loop
-    // call_indirect(acc, i & 3)
-    0x20, 1, 0x20, 2, 0x41, 3, 0x71, 0x11, 0, 0, 0x21, 1,
-    // br_table over (((acc >>> 5) ^ i) & 3)
-    0x02, 0x40, 0x02, 0x40, 0x02, 0x40,
-    0x20, 1, 0x41, 5, 0x76, 0x20, 2, 0x73, 0x41, 3, 0x71, 0x0e, 2, 0, 1, 2,
-    0x0b, 0x20, 1, 0x41, 7, 0x6a, 0x21, 1, 0x0c, 1,
-    0x0b, 0x20, 1, 0x41, 11, 0x73, 0x21, 1, 0x0c, 0,
-    0x0b,
-    0x20, 2, 0x41, 1, 0x6a, 0x22, 2,
-    0x20, 0, 0x48, 0x0d, 0,
-    0x0b,
-    0x20, 1, 0x0b,
-  ]
-  let cm_csec : Array[Int] = [4]
-  for body in [cf0, cf1, cf2, crun] {
-    push_uleb_g(cm_csec, body.length())
-    for x in body { cm_csec.push(x) }
-  }
-  push_sec_g(cm_mod, 10, cm_csec)
-  let cmm = oks(wasm_vm::compile(arr_to_bytes_g(cm_mod), cfg))
-  let cmi = oks(wasm_vm::instantiate(cmm, empty_linker, cfg))
-  let ref_cm = ok(cmi.call("run_ind", [100000L]))[0]
-  // Ground-truth output verified against Node/V8 is 1868534696 (0x6f5f93a8).
-  if ref_cm != 1868534696L {
-    panic("gate indirect_dispatch output mismatch: got \{ref_cm}, expected 1868534696")
-  }
-  let mut best_cm_us = 0x7fffffffffffffffL
-  for _ in 0..<5 {
-    cmi.set_fuel(0x3fffffffffffffffL)
-    let t0 = clock_monotonic_us()
-    let r = ok(cmi.call("run_ind", [100000L]))[0]
-    let dt = clock_monotonic_us() - t0
-    if r != ref_cm {
-      panic("gate indirect_dispatch non-deterministic result")
-    }
-    if dt < best_cm_us { best_cm_us = dt }
-  }
-  let cm_ms = best_cm_us.to_double() / 1000.0
-  io_println(world, "gate indirect_br_table_100k: \{cm_ms} ms (out=\{ref_cm})")
-  if cm_ms > 50.0 {
-    panic("gate FAILED: indirect_br_table_100k took \{cm_ms} ms (> 50 ms floor)")
-  }
+  run_case(world, "coremark_mix", samples, 1, fn() -> UInt64 {
+    inst.set_fuel(0x3fffffffffffffffL)
+    (ok(inst.call("gate_coremark", [30L]))[0] & 0xffffffffL).reinterpret_as_uint64()
+  })
 
-  // 3. Raw host-call latency (`define_func_raw`, 200k calls)
   let hc_mod : Array[Int] = [0, 97, 115, 109, 1, 0, 0, 0]
-  push_sec_g(hc_mod, 1, [1, 0x60, 1, 0x7f, 1, 0x7f]) // (i32) -> i32
-  push_sec_g(hc_mod, 2, [1, 3, 101, 110, 118, 4, 110, 111, 111, 112, 0, 0]) // import env.noop
-  push_sec_g(hc_mod, 3, [1, 0]) // func 1
-  push_sec_g(hc_mod, 7, [1, 8, 114, 117, 110, 95, 110, 111, 111, 112, 0, 1]) // export "run_noop"
+  push_sec_g(hc_mod, 1, [1, 0x60, 1, 0x7f, 1, 0x7f])
+  push_sec_g(hc_mod, 2, [1, 3, 101, 110, 118, 4, 110, 111, 111, 112, 0, 0])
+  push_sec_g(hc_mod, 3, [1, 0])
+  push_sec_g(hc_mod, 7, [1, 8, 114, 117, 110, 95, 110, 111, 111, 112, 0, 1])
   let hc_body : Array[Int] = [
-    1, 2, 0x7f, // local 1: acc, local 2: i
+    1, 2, 0x7f,
     0x03, 0x40,
-    0x20, 1, 0x10, 0, 0x21, 1, // acc = noop(acc)
+    0x20, 1, 0x10, 0, 0x21, 1,
     0x20, 2, 0x41, 1, 0x6a, 0x22, 2,
     0x20, 0, 0x48, 0x0d, 0,
     0x0b,
@@ -319,7 +224,9 @@ fn run_ci_gate(world : World, bench_wasm_path : String, require_rss : Bool) -> U
   ]
   let hc_csec : Array[Int] = [1]
   push_uleb_g(hc_csec, hc_body.length())
-  for x in hc_body { hc_csec.push(x) }
+  for x in hc_body {
+    hc_csec.push(x)
+  }
   push_sec_g(hc_mod, 10, hc_csec)
   let hcm = oks(wasm_vm::compile(arr_to_bytes_g(hc_mod), cfg))
   let hcl = wasm_vm::HostLinker::new()
@@ -328,27 +235,20 @@ fn run_ci_gate(world : World, bench_wasm_path : String, require_rss : Bool) -> U
     0
   })
   let hci = oks(wasm_vm::instantiate(hcm, hcl, cfg))
-  if ok(hci.call("run_noop", [1000L]))[0] != 1000L {
-    panic("gate hostcall warmup mismatch")
-  }
-  let mut best_hc_us = 0x7fffffffffffffffL
-  for _ in 0..<5 {
+  run_case(world, "hostcall_noop_200k", samples, 1, fn() -> UInt64 {
     hci.set_fuel(0x3fffffffffffffffL)
-    let t0 = clock_monotonic_us()
-    let r = ok(hci.call("run_noop", [200000L]))[0]
-    let dt = clock_monotonic_us() - t0
-    if r != 200000L {
-      panic("gate hostcall result mismatch: \{r}")
-    }
-    if dt < best_hc_us { best_hc_us = dt }
-  }
-  let hc_ns = (best_hc_us.to_double() * 1000.0) / 200000.0
-  io_println(world, "gate hostcall_noop_raw_200k: \{hc_ns} ns/call")
-  if hc_ns > 100.0 {
-    panic("gate FAILED: hostcall_noop_raw took \{hc_ns} ns/call (> 100 ns floor)")
-  }
+    (ok(hci.call("run_noop", [200000L]))[0] & 0xffffffffL).reinterpret_as_uint64()
+  })
+}
 
-  // 4. 20-instance incremental RSS (<= 48 KiB/instance on Linux)
+///| Deterministic memory and IR regression gate:
+///| 1) 20-instance incremental RSS (<= 48 KiB/instance on Linux; fail-closed under `--require-rss`)
+///| 2) Post-lowering IR expansion ratio on `bench.wasm` (<= 2.60x guard; 62/67 funcs / ~90% code bytes exercised)
+fn run_gate_mem(world : World, bench_wasm_path : String, require_rss : Bool) -> Unit {
+  let cfg = wasm_vm::WasmConfig::{ ..wasm_vm::WasmConfig::default(), fuel: true, initial_fuel: 0x3fffffffffffffffL }
+  let empty_linker = wasm_vm::HostLinker::new()
+
+  // 1. 20-instance incremental RSS (<= 48 KiB/instance on Linux)
   let bench_bytes = oks(fs_read_bytes(world, bench_wasm_path))
   let sb_cfg = wasm_vm::WasmConfig::sandbox_4mib()
   let bm = oks(wasm_vm::compile(bench_bytes, sb_cfg))
@@ -378,7 +278,7 @@ fn run_ci_gate(world : World, bench_wasm_path : String, require_rss : Bool) -> U
     io_println(world, "gate rss_20_inst: skipped (/proc/self/status unavailable on non-Linux, kept=\{insts.length()})")
   }
 
-  // 5. Post-lowering IR expansion ratio on bench.wasm (execute active exports so lazy IR lowers).
+  // 2. Post-lowering IR expansion ratio on bench.wasm (execute active exports so lazy IR lowers).
   // `bench.wasm` is `wasm-opt`-compressed; these inputs lower 62/67 functions (~90% of code bytes).
   // 64-bit register IR typically lands ~2.15x here (guard <= 2.6x against accidental IR bloat).
   let ir_m = oks(wasm_vm::compile(bench_bytes, cfg))
@@ -408,8 +308,8 @@ fn run_ci_gate(world : World, bench_wasm_path : String, require_rss : Bool) -> U
     panic("gate FAILED: post-lowering IR ratio \{ratio}x (ir_b=\{ir_b}) out of (0, 2.6x]")
   }
   if rss_checked {
-    io_println(world, "gate: ALL 5 CHECKS PASSED")
+    io_println(world, "gate-mem: ALL 2 CHECKS PASSED (RSS + IR)")
   } else {
-    io_println(world, "gate: 4/5 CHECKS PASSED (RSS check skipped on non-Linux)")
+    io_println(world, "gate-mem: 1/2 CHECKS PASSED (IR ok; RSS check skipped on non-Linux)")
   }
 }
