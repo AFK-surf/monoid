@@ -769,12 +769,9 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                   }),
                 )
               }
-              Some(CommaRpc(rpc)) => {
-                handle_comma_rpc(w, s, engine, db, data, owner, remoting, rpc)
-              }
-              Some(GroupRpc(rpc)) => {
-                handle_group_rpc(w, s, engine, db, data, owner, remoting, connects, plane, connect_pool, waits, stop, rpc)
-              }
+              Some(CommaRpc(rpc)) => handle_comma_rpc(w, s, engine, db, data, owner, remoting, rpc)
+              Some(GroupRpc(rpc)) => handle_group_rpc(w, s, engine, db, data, owner, remoting, connects, plane, connect_pool, waits, stop, rpc)
+              Some(CardPostsPrepared(req_id, res)) => finish_card_posts_prep(req_id, res)
               Some(TarLockAcquired(req_id, res)) => {
                 match take_tar_lock_waiter(owner, req_id) {
                   Some(cb) => cb(res)
@@ -978,7 +975,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                     }
                     _ => reply(400,"invalid settings")
                   }
-                  Message(id,body) => message(w,db,data,id,body,"local",events=Some(remoting.events),owner=Some(owner))
+                  Message(id,body) => match command_message_async(w,s,engine,db,owner,waits,remoting,id,body,done) { Some(r) => r; None => continue }
                   SignInAction(sid,act,viewer_email,raw) => {
                     let ws = home_workspace(w,data).unwrap_or("")
                     site_signin_member_action(
