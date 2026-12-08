@@ -6,6 +6,7 @@
 #   linux-arm64   zig 0.16.0 aarch64-linux-gnu.2.28: the same
 #   win32-x64     zig 0.16.0 x86_64-windows-gnu: Windows' own DLLs alone (the UCRT's api-ms-win-* included)
 #   win32-arm64   zig 0.16.0 aarch64-windows-gnu: the same
+# and one larger than it may grow (200 KiB on win32-x64, 150 KiB elsewhere).
 #
 # Usage: bash pion/cli/scripts/build.sh [target] [out]
 # Environment: ZIG_BIN (zig 0.16.0), PIONC (as ensure-pionc.sh takes it), PION_REQUIRE_PINNED=1 (refuse any compiler
@@ -178,4 +179,10 @@ case "$target" in
     fi
     ;;
 esac
+
+# How large it may be: small enough to start at once and to be copied into every station's jobs/bin.
+most=153600; [ "$target" = "win32-x64" ] && most=204800
+size="$(wc -c < "$out" | tr -d ' ')"
+[ "$size" -le "$most" ] || fail "is $size bytes, more than $target's $most"
+echo "build.sh: $target $size bytes (at most $most)" >&2
 echo "$out"

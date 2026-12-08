@@ -11,7 +11,8 @@
 #                                                          what the installer, bin/stillfail, the desktop app and
 #                                                          services run)
 #   stillfail/station/{main.js, built workers and assets, mesh.node, stillfail-runner,
-#                      stillfail-pion, stillfail-station-pion, stillfail-cli (pion/cli: each job's stillfail-job),
+#                      stillfail-pion, stillfail-station-pion, stillfail-cli (pion/cli: each job's stillfail-job,
+#                      and what bin/stillfail and bin/stillfail.cmd run),
 #                      package.json, pion-rules/ (pion/rules/js)}
 #                                                         (and on darwin-arm64 "still.fail Helper.app": the station's
 #                                                          macOS app for what macOS grants §4;
@@ -25,8 +26,8 @@
 #   stillfail/VERSION, BUILD, BUILT_AT                    (the commit; commits in its history; commit Unix ms timestamp)
 # On darwin-arm64 the native parts are signed when $STILLFAIL_SIGN_STATION is set (the station release job).
 # Its Node is the station's own: the agents' PATH never has it (a runtime installed with it would land there).
-# On win32-x64 and win32-arm64 the executables are .exe, and the command is bin/stillfail.cmd (bin/stillfail.ps1 behind
-# it); its installers are bin/install.{zh,en}.ps1. Every .exe, .dll and .node of it is checked to be for its machine
+# On win32-x64 and win32-arm64 the executables are .exe, and the command is bin/stillfail.cmd (bin/stillfail.ps1 beside
+# it for some); its installers are bin/install.{zh,en}.ps1. Every .exe, .dll and .node of it is checked to be for its machine
 # (x64's or ARM64's) and to need no Visual C++ redistributable (scripts/native.ts check-win), agent-desktop.exe (its
 # upstream's MSVC build) apart. On win32-arm64 the runner's ghostty-vt.dll is beside it (scripts/native.ts withGhosttyVt).
 # STILLFAIL_STATION_BUILT=1: dist/admin and station/dist were built by the caller already (scripts/release.sh, once for

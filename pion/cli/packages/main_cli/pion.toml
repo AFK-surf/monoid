@@ -1,0 +1,11 @@
+[package]
+name = "main_cli"
+version = "0.1.0"
+
+[dependencies]
+os = { workspace = true }
+job_cli = { workspace = true }
+
+[targets]
+"src/become_unix.pion" = ["unix"]
+"src/become_windows.pion" = ["windows"]

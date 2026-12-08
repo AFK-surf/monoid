@@ -309,8 +309,9 @@ if part ts; then
   # util.ts import in error.ts, passed its own check and turned main red at the next change to the web, 8cb036d5)
   web_reads='^client/core-ts/src/'
   # (cloud's lock is shared's, through the rules: cloud/src/lock.ts imports shared/lock.ts and shared/log-keep.ts)
-  # (and the uninstaller's script: test/install-windows.test.ts holds the installer's processes to it)
-  ts_cloud='^cloud/|^shared/(lock|log-keep|rules-runtime)\.ts$|^client/core-ts/src/lock-form\.ts$|^rules/js/|^bin/stillfail\.ps1$'
+  # (and the commands that uninstall: test/install-windows.test.ts holds the installer's processes to Windows', and
+  # test/install.test.ts runs Unix' uninstall and move)
+  ts_cloud='^cloud/|^shared/(lock|log-keep|rules-runtime)\.ts$|^client/core-ts/src/lock-form\.ts$|^rules/js/|^bin/stillfail(\.ps1)?$'
   ts_core='^client/core-ts/|^web/src/core/delta\.ts$'
   # Core tests also run for Rust-only client changes. A fresh CI checkout needs both
   # their JS dependencies and the real wasm package even when no TS file changed.
@@ -323,7 +324,7 @@ if part ts; then
     prep cloud deps cloud
     prep cloud-types after_cloud_types
     if [ $full = 1 ]; then
-      remembered "tests: cloud" "cloud client/i18n shared/lock.ts shared/log-keep.ts shared/rules-runtime.ts client/core-ts/src/lock-form.ts rules/js bin/stillfail.ps1" after cloud sh -c 'cd cloud && pnpm test'
+      remembered "tests: cloud" "cloud client/i18n shared/lock.ts shared/log-keep.ts shared/rules-runtime.ts client/core-ts/src/lock-form.ts rules/js bin/stillfail bin/stillfail.ps1" after cloud sh -c 'cd cloud && pnpm test'
     fi
   fi
   if [ $full = 1 ] && touches '^libs/base/'; then
@@ -925,8 +926,8 @@ if part ts; then
 fi
 
 if [ $full = 1 ]; then
-  # `stillfail admin` (its test is one of those, run alone where only the commands changed).
-  if part ts && [ $tests_ran = 0 ] && touches '^bin/(stillfail|stillfail\.ps1|admin-cli\.ts)$'; then step "stillfail admin wrapper test" node --test test/stillfail-admin-wrapper.test.ts; fi
+  # `stillfail admin`, through stillfail-cli (its test is one of those, run alone where only the commands changed).
+  if part ts && [ $tests_ran = 0 ] && touches_but '^bin/(stillfail|stillfail\.(cmd|ps1)|admin-cli\.ts)$|^pion/cli/' '^pion/cli/.*(_test\.pion|\.md)$'; then step "stillfail admin wrapper test" node scripts/native.ts run cli -- node --test test/stillfail-admin-wrapper.test.ts; fi
   # The TypeScript core's own tests; its mesh tests on a simulated network, a few over the station's addon, prebuilt (its
   # package.json). Its side run's (real relays, networks made up at random) are scripts/side.sh's.
   # Run whenever one of what they read changed (the list `remembered` keys them by): a change to the words alone
@@ -948,7 +949,7 @@ if [ $full = 1 ]; then
   # The station: it and its tests run whenever it, one of its native parts (the Pion reader's sources and the shell's
   # Cargo files among them, as plan.sh's station says them) or the words it says changed (station_paths and
   # station_paths_but: scripts/plan.sh reads them from these lines for CI's check-station).
-  station_paths='^station/|^shared/|^vendor/|^client/i18n/|^client/core-ts/src/features\.ts$|^client/shell/|^libs/mesh-transport/|^rules/(js|src)/|^pion/rules/js/|^rules/moon\.mod$|^scripts/native\.ts$|^scripts/station-slice\.sh$|^scripts/check\.sh$|^client/Cargo\.(toml|lock)$|^pion/station/(packages|pion\.(toml|lock)|TOOLCHAIN|scripts/)|^pion/base/packages/base_codec/|^pion/cli/'
+  station_paths='^station/|^shared/|^vendor/|^client/i18n/|^client/core-ts/src/features\.ts$|^client/shell/|^libs/mesh-transport/|^rules/(js|src)/|^pion/rules/js/|^rules/moon\.mod$|^scripts/native\.ts$|^scripts/station-slice\.sh$|^scripts/check\.sh$|^client/Cargo\.(toml|lock)$|^pion/station/(packages|pion\.(toml|lock)|TOOLCHAIN|scripts/)|^pion/base/packages/base_codec/|^pion/cli/|^bin/stillfail$'
   # (of the Pion reader's sources, its own tests and READMEs, which no station test runs: as plan.sh's station leaves them)
   station_paths_but='^pion/(station|base/packages/base_codec)/(.*_test\.(pion|c)|(.*/)?README\.md)$'
   # Its tests' native parts, prebuilt (mesh addon, runner, the reader, and for darwin-arm64 and linux-x64 the Rust
@@ -972,7 +973,7 @@ if [ $full = 1 ]; then
     # Node --test sorts its file arguments; run-files preserves the slice's longest-first order.
     # (STILLFAIL_NODE_TEST_JOBS: that many files at a time rather than Node's own count)
     # shellcheck disable=SC2016 # the command's own variables, expanded by its shell
-    remembered "tests: station${slice:+ $slice}" "station shared client/i18n client/shell libs/mesh-transport vendor rules/js pion/rules/js rules/src rules/moon.mod scripts/native.ts scripts/station-slice.sh pion/station pion/base/packages/base_codec pion/cli client/Cargo.toml client/Cargo.lock" after station env STATION_SLICE="$slice" STATION_NATIVES="$station_natives" sh -c 'cd station && files=$(sh ../scripts/station-slice.sh "${STATION_SLICE:-0/1}") && [ -n "$files" ] && node ../scripts/native.ts run $STATION_NATIVES -- node ./test/run-files.mjs $files'
+    remembered "tests: station${slice:+ $slice}" "station shared client/i18n client/shell libs/mesh-transport vendor rules/js pion/rules/js rules/src rules/moon.mod scripts/native.ts scripts/station-slice.sh pion/station pion/base/packages/base_codec pion/cli bin/stillfail client/Cargo.toml client/Cargo.lock" after station env STATION_SLICE="$slice" STATION_NATIVES="$station_natives" sh -c 'cd station && files=$(sh ../scripts/station-slice.sh "${STATION_SLICE:-0/1}") && [ -n "$files" ] && node ../scripts/native.ts run $STATION_NATIVES -- node ./test/run-files.mjs $files'
   fi
   # The Pion station's real-process closed loop (G3, station/side/pion-station-sessions-host-e2e.test.ts): the
   # prebuilt stillfail-station-pion (pion/station-host on Linux and macOS, so STILLFAIL_STATION_HOST=1 holds it to
@@ -987,9 +988,10 @@ if [ $full = 1 ]; then
     prep station deps station
     remembered "tests: Pion station sessions host (G3)" "pion/station-main pion/station-host pion/plugin_registry/packages/plugin_registry pion/plugin_sdk/packages/plugin_proto pion/station pion/rules/packages pion/sched/packages/sched_core pion/base/packages/base_codec station/side/pion-station-sessions-host-e2e.test.ts station/native/runner station/native/mesh station/src/mesh/endpoint.ts station/test/setup-env.mjs station/test/left-running.ts station/test/pion-pinned.ts station/test/sessions-host-ops.json client/shell client/Cargo.toml client/Cargo.lock libs/mesh-transport client/i18n vendor scripts/native.ts" after station sh -c 'cd station && tap=$(mktemp) && STILLFAIL_PION_SESSIONS_HOST=1 STILLFAIL_STATION_HOST=1 node ../scripts/native.ts run mesh runner pion-reader station-pion -- node --disable-warning=ExperimentalWarning --import ./test/setup-env.mjs --test --test-reporter=tap --test-timeout=15000 side/pion-station-sessions-host-e2e.test.ts > "$tap" 2>&1; rc=$?; cat "$tap"; grep -qx "# skipped 0" "$tap" || { echo "G3: a case was skipped, none may be"; rc=1; }; rm -f "$tap"; exit $rc'
   fi
-  # stillfail-cli (pion/cli): each job's stillfail-job, built for this machine and driven against a stand-in station.
-  if part station && [ -n "$g3_host" ] && touches '^pion/cli/|^pion/station/(TOOLCHAIN|scripts/ensure-pionc\.sh)$'; then
-    step "pion/cli: stillfail-cli's checks, build and stillfail-job tests" bash pion/cli/scripts/test.sh
+  # stillfail-cli (pion/cli): each job's stillfail-job, built for this machine and driven against a stand-in station, and
+  # `stillfail` through bin/stillfail, held call by call to the sh it was.
+  if part station && [ -n "$g3_host" ] && touches '^pion/cli/|^bin/stillfail$|^pion/station/(TOOLCHAIN|scripts/ensure-pionc\.sh)$'; then
+    step "pion/cli: stillfail-cli's checks, build, stillfail-job and stillfail tests" bash pion/cli/scripts/test.sh
   fi
   # The usage stream exercises the real station reader and the client together. Keep it out of either side's own
   # typecheck and prepare both sides before checking and running it, including on a fresh checkout.

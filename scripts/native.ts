@@ -618,7 +618,7 @@ const PARTS: Record<string, Part> = {
     },
   },
   // `stillfail-cli` (pion/cli), the station's one small native command: each job's `stillfail-job` on every platform
-  // (station/src/platform/processes.ts `installJobCli`). Pure Pion with the pinned pionc and zig (pion/cli/scripts/
+  // (station/src/platform/processes.ts `installJobCli`) and what `stillfail` does (bin/stillfail, bin/stillfail.cmd). Pure Pion with the pinned pionc and zig (pion/cli/scripts/
   // build.sh), on a Mac or a Linux x86-64 machine; it links nothing but the system's, no shell library.
   cli: {
     files: (t) => [exe("stillfail-cli")(t)],
@@ -635,6 +635,8 @@ const PARTS: Record<string, Part> = {
       ":(exclude,glob)pion/cli/**/CLAUDE.md",
       ":(exclude,glob)pion/cli/scripts/test.sh",
       ":(exclude,glob)pion/cli/scripts/fake_station.py",
+      ":(exclude,glob)pion/cli/scripts/parity-stillfail.sh",
+      ":(exclude,glob)pion/cli/scripts/reference-stillfail.sh",
     ],
     recipe: () => ({ pion: "native release" }),
     build(t, out) {
