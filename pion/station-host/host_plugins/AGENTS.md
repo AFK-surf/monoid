@@ -7,9 +7,14 @@ between its full stations, on `pion/plugin_registry` (the model, the approval ch
   its plugins' directory; the serving thread only reads it and hands a winning offer to the box, which keeps one copy
   a workspace and is bounded in workspaces and bytes. Off the mesh (`PlaneInbox::on_mesh`) nothing is asked and
   nothing waited for but the plane's word that the rosters changed or a `Local`: an error said then would be a false
-  alarm, and a deadline then would spin. Every other writer (a member's install or quarantine lifted, a trap a tool
-  call or a schedule plugin's load records in `local-state.json`) goes through the box, never beside it; a plugin's
-  KV lives outside the plugins' directory.
+  alarm, and a deadline then would spin. Every other writer (a member's install or quarantine lifted, what a plugin's
+  runs leave in `local-state.json`) goes through the box, never beside it; a plugin's KV lives outside the plugins'
+  directory.
+- What every surface's runs come to (a tool, hook, connect or provider op, a schedule plugin's load or placement) is
+  one state a plugin, changed in the order the runs end by `local-state.json`'s own steps (`local_traps.pion`): every
+  reckoning reads the disk with it over it (a running connect asks it before every op), the box only marks a workspace
+  due, and its syncing thread writes each plugin's latest state, marked written only once the file is, so no run is
+  let go for room. It is a module's: another module's runs never touch it, and it goes as that module does.
 - A member's install is a whole registry their device made and signed: the station signs nothing, takes it only
   through `commit_from` (`policy_of` deciding) at `expectedEpoch + 1` or as the same body signed again, and answers
   409 for anything else that is not a refusal (an epoch moved on meanwhile, a copy as good here), never a silent 200.
@@ -17,9 +22,12 @@ between its full stations, on `pion/plugin_registry` (the model, the approval ch
   time), each started in a clean instance whose memory is let go after it; no instance is kept. A compiled module is
   kept by the deciding thread alone (`CompiledSchedCache`: not `Send`, never handed to another thread), by its
   module's and manifest's hashes and while `lstat` says its file is unchanged, so a file changed on disk is read and
-  checked again. Every failure is fail-open; only a module failing as it loads while still the one installed and
-  usable is a trap (a trap is kept only while its module is installed): what a plugin does as it runs on a member's
-  world is said in the answer alone, or any member could quarantine it.
+  checked again. Every failure is fail-open. A trap is a module failing as it loads while still the one installed and
+  usable (never a plugin doing more than schedule whose module imports what its other surfaces may: its hooks are left
+  out alone), or a called plugin's first fault in a placement the station acts on (`keep_faults`: a task sent, a
+  connect's chat begun; once for all its decisions, never its shadow's), kept as every surface's runs are and only
+  while its module is installed; what a plugin does in a member's question (explain, simulate, place) or a dry run is
+  said in the answer alone, or any member could quarantine it.
 - A plugin's schedule signals (`EmitSchedSignal`, granted `sched.signal`) live in this process alone (`SignalStore`:
   never on disk, another station or `cloud/`), bounded per run, plugin, target, workspace and in all, each a
   `PreferNoSchedule` taint living `HOST_MAX_SIGNAL_TTL_MS` at most, so no plugin can take a candidate away. The
@@ -69,14 +77,16 @@ between its full stations, on `pion/plugin_registry` (the model, the approval ch
   actor, and what does not fit, or waits as the station stops, is dropped and counted. The pool takes an event as the
   store kept it (a turn's committed declared state, a chat of no workspace of its own the home's only while the home
   is the one the station started with: after a change of home it is told to no one). Two threads take events, so no
-  order across events is kept: a plugin orders them by `atMs`. `chat.created` is a manifest's to name but is not fed
-  yet, nor Comma's silent close of a card by a reply, nor what a restart's take-up (`adopt_turn`) or a failover's
-  recheck writes to the store directly.
+  order across events is kept: a plugin orders them by `atMs`. `chat.created` is fed where a chat is made, once its rows
+  are committed (`chat_made`); Comma's silent close of a card by a reply is not, nor what a restart's take-up
+  (`adopt_turn`) or a failover's recheck writes to the store directly.
 - A tool, hook, connect, provider or schedule plugin runs only at an API version this station speaks (`api_gate.pion`, asked of
   the effective manifest before a module is read): one of another is refused for that surface alone, never a trap (a
   connect of another is not listed to run, so this station never claims it from one that runs it), and `GET /plugins`
-  says why (`apiIssues`); an agent's package none of whose surfaces runs here is not asked, before its module is
-  audited.
+  says why (`apiIssues`, each point the manifest names that this build does not know too); an agent's package none of
+  whose surfaces runs here is not asked, before its module is audited. The experimental points (`connect`,
+  `provider.*`) run only with `STILLFAIL_PLUGIN_ALPHA=1` (`station_alpha_enabled`, off by default), else are refused
+  as `api_alpha_disabled` alike. Each op beginning a surface's work tells the plugin `hostApi` and `capabilities`.
 - A hook is dispatched as a tool is called (one reckoning, `load_entry`, its own instance, `Run` of class `Hook`),
   within one deadline for the whole dispatch (past it no further module is read or started), and is given no secret:
   no session's lease stands behind an event. It is told the least that names what happened, never a message or an

@@ -121,6 +121,8 @@ struct TurnOwner {
   projects_told : Map[String, ProjectsToldState]
   // In-turn failover state: 402 credit strike debounce, spent cooldowns, model_unsupported negative cache.
   failover : FailoverState
+  // Where a chat this station made is told as it is made (the plugins' `chat.created`: plugin_hooks_door.pion).
+  chat_made : Option[(String, Int64) -> Unit]
 }
 
 fn SessionEngine::store(self : SessionEngine, name : String, args : Array[base_codec::Json]) -> Result[Unit,String] {

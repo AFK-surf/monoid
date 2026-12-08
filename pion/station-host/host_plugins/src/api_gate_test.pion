@@ -79,6 +79,7 @@ fn echo_text() -> String {
 }
 
 test "api gate: a connect of another API is neither listed to run nor read, never a trap; its tool beside it runs" {
+  set_station_alpha_for_test(Some(true))
   let data = temp_data("api-connect")
   // (the echo connect with a tool of its own beside it)
   let both = echo_text().replace(
@@ -105,6 +106,7 @@ test "api gate: a connect of another API is neither listed to run nor read, neve
   }
   ck(names(fresh.list(WS, locked(), fn(_n) { false })) == [tool_name("monoid.example.connect-echo", "echo_ping")], "its tool still listed")
   remove_tree(data)
+  set_station_alpha_for_test(None)
 }
 
 /// A plugin of one tool `id`, its module `sha`.
@@ -159,12 +161,14 @@ fn module_importing(tag : String, name : String) -> Bytes {
 }
 
 /// Installs on station `data`, as a newer host's member would, plugin `id` whose manifest (`text`, naming module
-/// `wasm`) this host may not read: approved and signed by owner 1 as any other entry.
+/// `wasm`) this host may not read all of: approved and signed by owner 1 as any other entry, its view's grant of the
+/// slot `text` names.
 fn install_future(data : String, id : String, text : String, wasm : Bytes) -> Unit {
   let ok_wasm = plugin_module("ok-" + id, 16)
   let card = must(reg::build_approval_request(WS, tool_manifest(id, crypto::sha256_hex(ok_wasm)), ok_wasm), "card")
   let future = reg::ApprovalRequest::{
     ..card,
+    granted_caps: if text.contains("future_slot") { card.granted_caps.replace("sidebar_applet", "future_slot") } else { card.granted_caps },
     manifest_json: text,
     manifest_sha256: reg::sha256_text(text),
     wasm_sha256: crypto::sha256_hex(wasm),
@@ -205,14 +209,14 @@ test "api gate: a copy synced from another station keeps the plugins this one ca
     Ok(e) => ck(e.version == "0.2.0", "the sibling upgraded")
     Err(why) => panic(why)
   }
-  // (a manifest it cannot read is invalid here; a module it cannot audit is refused as it loads)
-  ck(rk.usable("acme.future-slot") is Err(_), "the unknown slot is invalid here")
-  for id in ["acme.future-slot", "acme.future-import"] {
-    ck(load_entry(b, rk, id) is Err(_), id + " never loads here")
-  }
+  // (a view of a slot it does not know grants nothing here, its tool beside it runs; a module it cannot audit is
+  // refused as it loads)
+  ck(rk.usable("acme.future-slot") is Ok(_) && load_entry(b, rk, "acme.future-slot") is Ok(_), "the tool beside the unknown slot runs here")
+  ck(names(PluginTools::new(b, SyncBox::new()).list(WS, locked(), fn(_n) { false })).contains(tool_name("acme.future-slot", "ping")), "and is listed")
+  ck(load_entry(b, rk, "acme.future-import") is Err(_), "acme.future-import never loads here")
   let states = must(plugin_states(b, WS, locked()), "states")
   for st in states {
-    ck((st.0 == "acme.future-slot") == (st.1 == "invalid"), st.0 + " " + st.1)
+    ck(st.1 == "ready", st.0 + " " + st.1)
   }
   // (a member's own install here is checked whole)
   ck(commit_from(c, WS, ra, policy_is(locked()), admitted(), BlobCache::new(), ask_disk(a), strict=true) is Err(_), "strict refuses")

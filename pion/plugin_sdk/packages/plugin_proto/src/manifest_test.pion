@@ -223,10 +223,11 @@ test "manifest: namespaces, identities and limits" {
 
 test "manifest: contributions are validated" {
   refused(mut_full("\"hooks\":[\"filter\",\"score\"]", "\"hooks\":[\"rank\"]"), "contributes.sched.hooks#invalid")
-  refused(mut_full("\"slot\":\"sidebar_applet\"", "\"slot\":\"overlay\""), "contributes.views[0].slot#invalid")
+  refused(mut_full("\"slot\":\"sidebar_applet\"", "\"slot\":\"Over Lay\""), "contributes.views[0].slot#invalid")
   refused(mut_full(",\"mime\":\"application/vnd.acme.issue+json\"", ""), "contributes.views[1].mime#missing")
   refused(mut_full("\"name\":\"linear_get_issue\"", "\"name\":\"Linear Get\""), "contributes.tools[0].name#invalid")
-  refused(mut_full("\"events\":[\"turn.completed\"]", "\"events\":[\"vault.opened\"]"), "contributes.hooks.events#invalid")
+  refused(mut_full("\"events\":[\"turn.completed\"]", "\"events\":[\"Vault Opened\"]"), "contributes.hooks.events#invalid")
+  refused(mut_full("\"events\":[\"turn.completed\"]", "\"events\":[]"), "contributes.hooks.events#missing")
   refused(sched_manifest("").replace("{\"sched\":{\"hooks\":[\"score\"],\"protocol\":2}}", "{}"), "contributes#missing")
   let two_tools = mut_full(
     "{\"name\":\"linear_get_issue\",\"description\":\"Read an issue\",\"inputSchema\":{\"type\":\"object\"}}",
@@ -242,4 +243,67 @@ test "manifest: every problem is reported in one pass, malformed JSON is one iss
   refused("{\"schema\":1,", "#json")
   refused("{\"schema\":1,\"schema\":1}", "#json")
   refused("[]", "#type")
+}
+
+fn mf_parsed(text : String) -> Manifest {
+  match parse_manifest(text) {
+    Ok(m) => m
+    Err(xs) => panic(xs[0].path + " [" + xs[0].code + "] " + xs[0].message)
+  }
+}
+
+/// A plugin of one tool (`tools` v1.0) beside `extra` contributions.
+fn mixed_manifest(extra : String) -> String {
+  "{\"schema\":1,\"id\":\"acme.mixed\",\"version\":\"1.0.0\",\"name\":\"Mixed\",\"abi\":\"monoid-plugin-v1\"," +
+  "\"wasm\":{\"file\":\"p.wasm\",\"sha256\":\"" +
+  SHA +
+  "\"},\"apiVersions\":{\"tools\":\"v1.0\"}," +
+  "\"contributes\":{\"tools\":[{\"name\":\"ping\",\"description\":\"Pings.\"}]" +
+  extra +
+  "}}"
+}
+
+test "manifest: a point this build does not know is kept by name alone, granting nothing, the surfaces beside it read" {
+  let m = mf_parsed(mixed_manifest(",\"future_panel\":{\"x\":1}"))
+  ck(m.unknown_points == ["future_panel"], "kept by name")
+  ck(m.contributes.tools.length() == 1 && m.contributes.tools[0].name == "ping", "the tool read as before")
+  let perms = permissions(m)
+  ck(perms.length() == 1 && perms[0].key == "tool", "no permission of the unknown point: " + perms.length().to_string())
+  ck(tier_rank(classify_tier(m)) == tier_rank(Tier::Tier2Networked), "the tier is the tool's")
+  // (a view of a slot this build does not know, and an event it does not know, beside the ones it does)
+  let v = mf_parsed(mixed_manifest(",\"views\":[{\"slot\":\"future_slot\",\"id\":\"x\",\"title\":\"F\",\"size\":\"wide\"},{\"slot\":\"message_card\",\"title\":\"C\",\"mime\":\"application/x-c+json\"}]," +
+    "\"hooks\":{\"events\":[\"turn.completed\",\"chat.archived\"]}"))
+  ck(v.unknown_points == ["views.future_slot", "hooks.chat.archived"], "each kept: " + v.unknown_points.length().to_string())
+  ck(v.contributes.views.length() == 1 && v.contributes.views[0].slot == "message_card", "the known view alone")
+  ck(v.contributes.hook_events == ["turn.completed"], "the known event alone")
+  for p in permissions(v) {
+    ck(!p.params.contains("future_slot") && !p.params.contains("chat.archived"), "nothing asked of them: " + p.key)
+  }
+  // (unknown points alone still make a manifest: it runs nothing here)
+  let only = mf_parsed(sched_manifest("").replace("{\"sched\":{\"hooks\":[\"score\"],\"protocol\":2}}", "{\"future_panel\":{}}"))
+  ck(only.unknown_points == ["future_panel"] && !has_any_surface(only.contributes) && permissions(only).length() == 0, "runs nothing, asks nothing")
+  // (a schedule plugin beside one is no longer schedule-only: a newer host's limits for it hold)
+  let beside = sched_manifest("").replace("\"protocol\":2}}", "\"protocol\":2},\"future_panel\":{}},\"limits\":{\"fuelPerCall\":50000000}")
+  ck(codes(beside).length() == 0, "not held to a schedule-only plugin's limits")
+}
+
+test "manifest: what is not spelled as a point is still refused, and the points are bounded" {
+  refused(mixed_manifest(",\"Future-Panel\":{}"), "contributes.Future-Panel#unknown_key")
+  refused(mixed_manifest(",\"future.panel\":{}"), "contributes.future.panel#unknown_key")
+  refused(mixed_manifest(",\"views\":[{\"slot\":\"Bad Slot\",\"title\":\"F\"}]"), "contributes.views[0].slot#invalid")
+  refused(mixed_manifest(",\"views\":[{\"slot\":7,\"title\":\"F\"}]"), "contributes.views[0].slot#type")
+  refused(mixed_manifest(",\"hooks\":{\"events\":[\"chat..x\"]}"), "contributes.hooks.events#invalid")
+  refused(mixed_manifest(",\"hooks\":{\"events\":[\"turn_completed\"]}"), "contributes.hooks.events#invalid")
+  for bad in ["null", "1", "\"x\"", "true"] {
+    refused(mixed_manifest(",\"future_panel\":" + bad), "contributes.future_panel#type")
+  }
+  ck(mf_parsed(mixed_manifest(",\"future_list\":[1]")).unknown_points == ["future_list"], "a list is a point too")
+  let sb = StringBuilder::new()
+  for i in 0..<(MAX_UNKNOWN_POINTS + 1) {
+    sb.write_string(",\"p" + i.to_string() + "\":{}")
+  }
+  refused(mixed_manifest(sb.to_string()), "contributes.p16#too_many")
+  // (named twice is kept once)
+  let twice = mf_parsed(mixed_manifest(",\"views\":[{\"slot\":\"future_slot\"},{\"slot\":\"future_slot\"}]"))
+  ck(twice.unknown_points == ["views.future_slot"], "once")
 }

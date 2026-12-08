@@ -358,8 +358,18 @@ pub fn api_compat_issue(c : ApiCompat) -> Option[Issue] {
   Some(Issue::{ path: "apiVersions." + p, code, message })
 }
 
+/// The issue a point `m` contributes that this build does not know (`Manifest::unknown_points`) is said as: it runs
+/// nowhere here and is granted nothing, the surfaces beside it running on.
+pub fn unknown_point_issue(point : String) -> Issue {
+  Issue::{
+    path: "contributes." + point,
+    code: api_compat_code(ApiCompat::UnsupportedPoint(point)),
+    message: "`" + point + "` is an extension point this host does not know (a newer host's): it is granted nothing and runs nowhere here, the plugin's other surfaces running on; update the station or app to run it",
+  }
+}
+
 /// Each of `points` that `m` contributes and this build cannot run at the version `m` says (a point `m` does not
-/// contribute, or not in `points`, is not judged).
+/// contribute, or not in `points`, is not judged), then each point `m` contributes that this build does not know.
 pub fn plugin_api_issues(m : Manifest, points : Array[String], allow_alpha : Bool) -> Array[Issue] {
   let out : Array[Issue] = []
   for p in api_points_used(m) {
@@ -369,6 +379,9 @@ pub fn plugin_api_issues(m : Manifest, points : Array[String], allow_alpha : Boo
         None => ()
       }
     }
+  }
+  for p in m.unknown_points {
+    out.push(unknown_point_issue(p))
   }
   out
 }

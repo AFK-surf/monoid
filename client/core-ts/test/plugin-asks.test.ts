@@ -10,7 +10,7 @@ import { ed25519 } from "@noble/curves/ed25519.js";
 import { Effect } from "effect";
 import { CoreError } from "../src/error.ts";
 import { holdLanguage } from "../src/i18n.ts";
-import { type AskRow, MAX_CHUNK, approvedRegistry, askRowOf, entryPayload, installPayload, manifestSays, pieceLength, pieceOk, signedOk } from "../src/plugin-asks.ts";
+import { type AskRow, MAX_CHUNK, approvedRegistry, askRowOf, entryPayload, installPayload, knowsEveryPoint, manifestSays, pieceLength, pieceOk, signedOk } from "../src/plugin-asks.ts";
 import { parsePlugin } from "../src/plugin-parse.ts";
 import { type PluginRegistry, headSignedBy, parseRegistry, registryHeadPayload, signedHead } from "../src/plugin-registry.ts";
 import type { StationAddr } from "../src/station/addr.ts";
@@ -33,7 +33,7 @@ const GRANTS = '[{"key":"sched.hooks","params":["filter","score"]}]';
 /// A module of `size` bytes (three pieces and a bit for the default) and a manifest naming it.
 function packageOf(size = 2 * MAX_CHUNK + 1000) {
   const wasm = Uint8Array.from({ length: size }, (_, i) => (i * 31 + 7) & 255);
-  const manifest = utf8(JSON.stringify({ schema: 1, id: PLUGIN, version: "1.2.0", name: "Ask demo", abi: "monoid-plugin-v1", wasm: { sha256: hex(sha256(wasm)) } }));
+  const manifest = utf8(JSON.stringify({ schema: 1, id: PLUGIN, version: "1.2.0", name: "Ask demo", abi: "monoid-plugin-v1", wasm: { file: "p.wasm", sha256: hex(sha256(wasm)) }, contributes: { sched: { hooks: ["filter", "score"], protocol: 2 } } }));
   return { wasm, manifest };
 }
 
@@ -399,4 +399,36 @@ test("CallAuth: an ask's read is no protected write; its approval and rejection 
   assert.deepEqual(of("plugin.approveInstall", { ...pin, grantedCaps: "[]" }), { protectedWrite: true, workspace: WS });
   assert.deepEqual(of("plugin.rejectInstall", {}), { protectedWrite: true, workspace: WS });
   assert.deepEqual(of("plugin.setEnabled", { id: "dev.example.p001", enabled: true, expectedEpoch: 1 }), { protectedWrite: true, workspace: WS });
+});
+
+test("one whose manifest names a point this core does not know is never approved again here", () => {
+  const pkg = packageOf(5000);
+  const mText = new TextDecoder().decode(pkg.manifest);
+  const base = JSON.parse(mText);
+  // (what this core knows of each point, and what it does not)
+  assert.ok(knowsEveryPoint(mText));
+  for (const c of [{ future_panel: { x: 1 } }, { views: [{ slot: "future_slot" }] }, { hooks: { events: ["chat.archived"] } }, { provider: { kind: "future" } }]) {
+    assert.ok(!knowsEveryPoint(JSON.stringify({ ...base, contributes: { ...base.contributes, ...c } })), JSON.stringify(c));
+  }
+  assert.ok(knowsEveryPoint(JSON.stringify({ ...base, contributes: { ...base.contributes, views: [{ slot: "sidebar_applet" }], hooks: { events: ["chat.created"] }, provider: { kind: "signal" } } })));
+  assert.ok(!knowsEveryPoint("not json") && !knowsEveryPoint("[]") && !knowsEveryPoint(JSON.stringify({ ...base, contributes: 1 })));
+  assert.ok(!knowsEveryPoint(JSON.stringify({ ...base, schema: 2 })) && !knowsEveryPoint(JSON.stringify({ ...base, schema: "1" })), "schema 1 alone");
+  assert.ok(!knowsEveryPoint(JSON.stringify({ ...base, abi: "monoid-plugin-v2" })) && !knowsEveryPoint(JSON.stringify({ ...base, future: 1 })), "its ABI and keys alone");
+  assert.ok(!knowsEveryPoint(JSON.stringify({ ...base, capabilities: { gpu: {} } })) && !knowsEveryPoint(JSON.stringify({ ...base, capabilities: { workspaceRead: ["vault"] } })), "capabilities it knows alone");
+  assert.ok(knowsEveryPoint(JSON.stringify({ ...base, capabilities: { kv: { scope: "workspace", maxBytes: 64 }, workspaceRead: ["chats.meta"] } })), "ones it knows");
+  for (const caps of [{ kv: { scope: "workspace", maxBytes: 64, futureMode: 1 } }, { kv: { scope: "region", maxBytes: 64 } }, { kv: { scope: "station", maxBytes: 0 } }, { http: { outbound: [], hosts: [] } }, { secrets: [{ key: "k", label: "K", mode: "sealed" }] }, { schedSignal: { prefix: "p" } }, { schedSignal: { taintPrefix: 7 } }, { identityClaim: "yes" }]) {
+    assert.ok(!knowsEveryPoint(JSON.stringify({ ...base, capabilities: caps })), JSON.stringify(caps));
+  }
+  assert.ok(!knowsEveryPoint(JSON.stringify({ ...base, limits: { gpuPages: 1 } })) && !knowsEveryPoint(JSON.stringify({ ...base, wasm: { ...base.wasm, arch: "x" } })), "limits and wasm keys it knows alone");
+  // (approved again: refused for its manifest, the same grants and everything else as asked)
+  const future = JSON.stringify({ ...base, contributes: { ...base.contributes, future_panel: { x: 1 } } });
+  const fBytes = utf8(future);
+  const old = { ...entryOf(9, { id: PLUGIN, manifest: future, grants: [["sched.hooks", ["filter", "score"]]], tier: "Tier1PureWorkspace", signed: true }), version: "1.2.0", manifest_sha256: hex(sha256(fBytes)), wasm_sha256: hex(sha256(pkg.wasm)), wasm_size: 5000 };
+  const st = stationOf(registryOf([entryOf(1), old], 3), "reapprove", { wasm: pkg.wasm, manifest: fBytes });
+  const row = askRowOf({ ok: true, workspace: WS, epoch: 3, asks: [st.row] }, WS, ASK) as AskRow;
+  assert.equal(approvedRegistry(st.reg, row, future, { grantedCaps: old.granted_caps, tier: null }, SUB), "plugin_grants");
+  const known = { ...old, manifest_json: mText, manifest_sha256: hex(sha256(pkg.manifest)) };
+  const st2 = stationOf(registryOf([entryOf(1), known], 3), "reapprove", pkg);
+  const row2 = askRowOf({ ok: true, workspace: WS, epoch: 3, asks: [st2.row] }, WS, ASK) as AskRow;
+  assert.notEqual(typeof approvedRegistry(st2.reg, row2, mText, { grantedCaps: known.granted_caps, tier: null }, SUB), "string");
 });

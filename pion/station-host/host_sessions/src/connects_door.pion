@@ -520,7 +520,7 @@ fn bind_single_in(db : sql_db::Db, owner : TurnOwner, data : String, cfg : base_
       let _ = t.run("INSERT OR REPLACE INTO bindings (connect, session_key) VALUES (?1, ?2)",[base_codec::json_str(id),base_codec::json_str(key)])?
       Ok(())
     })
-    match made { Ok(_) => { told_session(owner,key); return Ok(key) }; Err(e) => return Err(e.message) }
+    match made { Ok(_) => { told_session(owner,key); chat_made(owner,key,now_ms); return Ok(key) }; Err(e) => return Err(e.message) }
   }
   let row = match db.first("SELECT runtime, COALESCE(ws, ?2) AS ws FROM sessions WHERE key = ?1",[base_codec::json_str(target),base_codec::json_str(home)]) { Ok(Some(r)) => r; Ok(None) => return Err("unknown session " + target); Err(e) => return Err(e.message) }
   if text_column(row,"runtime") != runtime { return Err("session " + target + " runs " + text_column(row,"runtime") + ", the connect runs " + runtime) }
