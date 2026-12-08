@@ -691,6 +691,11 @@ export class Directory extends DurableObject<Env> {
     return this.#admin.createAdminKey(sub, email, name, days, scopes);
   }
 
+  /** Scoped admin API key creation RPC: absent on older Directory DOs so callers fail closed before writing under version skew. */
+  createScopedAdminKey(sub: string, email: string, name: unknown, days: unknown, scopes: readonly AdminKeyScope[]): Promise<AdminKeyView & { key: string }> {
+    return this.#admin.createAdminKey(sub, email, name, days, scopes);
+  }
+
   revokeAdminKey(id: unknown, auditBy?: string): { id: string; name: string; prefix: string; revoked: boolean } {
     return this.#admin.revokeAdminKey(id, auditBy);
   }
