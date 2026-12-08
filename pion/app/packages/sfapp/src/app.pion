@@ -707,6 +707,8 @@ fn app_looks_told(root : view::View, src : sfbase::Source, words_set? : Bool, ho
     guard a is Some(a) else { return }
     sfbase::appearance_from_prefs(a.0, a.1) |> ignore
     sf::set_shortcuts(sfdesk::tip_keys(src))
+    // (links tapped before the prefs came, opened now: sfbase's open_web_link)
+    sfbase::web_prefs_came(a.0)
   })
   guard words_set else { return }
   // (how text is set as chosen before the core has it too: what the faces are told of it, as of the press)

@@ -167,7 +167,7 @@ fn web_window_tabs_node(n : view::View, app_src : sfbase::Source, src : sfbase::
   let wid = ui::current_window_id()
   let add = fn(tab : String) {
     match web_tab(tab) {
-      Some((id, _, _)) if wid > 0 => sfbase::web_tab_window_is(n, id, wid, tabs_key(r))
+      Some((id, _, _)) if wid > 0 => sfbase::web_tab_window_is(n, id, wid, tabs_key(r), front=fn() { w.front.set(tab) })
       _ => ()
     }
     let now = w.tabs.untracked()
@@ -180,6 +180,11 @@ fn web_window_tabs_node(n : view::View, app_src : sfbase::Source, src : sfbase::
     let now = w.tabs.untracked()
     guard collections::arr_search(now, tab) is Some(i) else { return }
     let next = collections::arr_filter(now, fn(t) { t != tab })
+    // (never looked for in this window again: sfbase's web_tab_window_at)
+    match web_tab(tab) {
+      Some((id, _, _)) if wid > 0 => sfbase::web_tab_window_gone(id, wid)
+      _ => ()
+    }
     // (off its tabs first: the window closing with its last lets go of those still in it alone, never one sent back
     // beside its chat)
     w.tabs.set(next)
@@ -209,6 +214,13 @@ fn web_window_tabs_node(n : view::View, app_src : sfbase::Source, src : sfbase::
     }
     drop(tab)
   }
+  // (⌘T, its +: a tab of the page in front's address)
+  let new_tab = fn() {
+    match web_tab(w.front.untracked()) {
+      Some((id, url, _)) => open_here(sfbase::web_tab_url_now(id, url))
+      None => ()
+    }
+  }
   let step = fn(by : Int) {
     let now = w.tabs.untracked()
     guard now.length() > 1 else { return false }
@@ -234,10 +246,7 @@ fn web_window_tabs_node(n : view::View, app_src : sfbase::Source, src : sfbase::
   n
   .key_context("WebWindow")
   .on_action("web.tab_new", fn(_) {
-    match web_tab(w.front.untracked()) {
-      Some((id, url, _)) => open_here(sfbase::web_tab_url_now(id, url))
-      None => ()
-    }
+    new_tab()
     true
   })
   // (a Mac's ⌘W, offered here before the system closes the window: the one in front alone, the window with its last)
@@ -294,7 +303,7 @@ fn web_window_tabs_node(n : view::View, app_src : sfbase::Source, src : sfbase::
         words_lit: side_tab_words_lit,
         words_rest: side_tab_words,
       })
-      sf::bar_key_node(row, fn() { "plus" }, fn() { sf::t("web-pages.webPage.newTab") }, fn() { ui::view_action("web.tab_new") |> ignore }, tips=tips) |> ignore
+      sf::bar_key_node(row, fn() { "plus" }, fn() { sf::t("web-pages.webPage.newTab") }, new_tab, tips=tips) |> ignore
     })
     col.pick(at_once=true, fn() { w.front.get() }, fn(b, tab) {
       b.grow(.Is(1.0)).min_height(.Is(Some(0.0))) |> ignore

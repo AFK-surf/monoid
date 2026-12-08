@@ -355,7 +355,7 @@ fn web_shown_by(n : view::View, s : sfbase::WebSession, close : Option[() -> Uni
 ///|
 /// The page drawn here, in `parent`: its bar over its stage; on a phone its stage to the status bar and its one bar
 /// floating at its foot, liquid glass.
-fn web_browser_node(parent : view::View, s : sfbase::WebSession, way : WebPageIn, keys : WebKeys, on_back : () -> Unit, _top : () -> Double, foot : () -> Double) -> Unit {
+fn web_browser_node(parent : view::View, s : sfbase::WebSession, way : WebPageIn, keys : WebKeys, on_back : () -> Unit, top : () -> Double, foot : () -> Double) -> Unit {
   let view = s.view
   let at = s.at
   // (the window that draws it, as it is made: its title the page's, as the page says it)
@@ -385,7 +385,7 @@ fn web_browser_node(parent : view::View, s : sfbase::WebSession, way : WebPageIn
     }
     col.box(fn(st) {
       st.grow(.Is(1.0)).min_height(.Is(Some(0.0))).clips(.Is(true)) |> ignore
-      web_stage_node(st, s, tips)
+      web_stage_node(st, s, tips, top)
     })
     |> ignore
     if way == WebPageIn::Narrow {
@@ -704,7 +704,7 @@ let web_title_most : Double = 220.0
 /// own ground the same, as the app's turns light or dark: no white flash); why its last page did not load over it,
 /// with ⟳ and 在系统浏览器中打开 (sfbase's view, its `page_error`); its find bar at its top right (⌘F); the link the
 /// pointer is over at its foot's left, taking no press.
-fn web_stage_node(parent : view::View, s : sfbase::WebSession, tips : sf::TipLayer) -> Unit {
+fn web_stage_node(parent : view::View, s : sfbase::WebSession, tips : sf::TipLayer, top : () -> Double) -> Unit {
   let view = s.view
   let at = s.at
   parent.ground(.By(fn() { if view.shown() { sf::no_ground } else { sf::theme().p.bg } })) |> ignore
@@ -730,7 +730,8 @@ fn web_stage_node(parent : view::View, s : sfbase::WebSession, tips : sf::TipLay
   })
   // ⌘F: its find bar
   parent.show(at_once=true, fn() { s.find_open.get() }, fn(f) {
-    f.over(.Is(true)).lies_along(.Is(.Start)).lines_up(.Is(Some(.End))).padding(.Is((0.0, 8.0, 8.0, 0.0))) |> ignore
+    // (clear of the status bar where the page goes on under it, a phone's: `top`)
+    f.over(.Is(true)).lies_along(.Is(.Start)).lines_up(.Is(Some(.End))).padding(.By(fn() { (8.0, top() + 8.0, 8.0, 0.0) })) |> ignore
     web_find_bar_node(f, s, tips)
   })
 }
@@ -768,6 +769,8 @@ fn web_find_bar_node(parent : view::View, s : sfbase::WebSession, tips : sf::Tip
     .gap(.Is(2.0))
     .padding(.Is((10.0, 3.0, 3.0, 3.0)))
     .width(.Is(Some(web_find_w)))
+    .shrink(.Is(1.0))
+    .min_width(.Is(Some(0.0)))
     .radius(.Is(1.0e6))
     .ground(.By(fn() { sf::theme().p.card }))
     .edge(.By(fn() { (1.0, sf::theme().p.line) }))
@@ -806,7 +809,7 @@ fn web_find_bar_node(parent : view::View, s : sfbase::WebSession, tips : sf::Tip
 }
 
 ///|
-/// How wide the find bar is.
+/// How wide the find bar is, where the page has the room (narrower on a narrow phone's).
 let web_find_w : Double = 320.0
 
 ///|

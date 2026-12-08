@@ -295,3 +295,196 @@ test "web page: its account's browser's data cleared (设置): its pages closed,
   let again = t.browser_partition(wpt_view_id()).unwrap_or("")
   wpt_check(again.starts_with("web:acct-a:") && again != store, "a store of its own: " + again + " after " + store)
 }
+
+///|
+/// 设置 › 通用's 清除内置浏览器数据 pressed: its ask over the page.
+fn wpb_clear_asked(t : ui::Tester) -> Unit {
+  sfbase::open_setting("general")
+  wpt_settle(t)
+  t.click(.Button, label=sf::t("web-pages.general.webData.clear"))
+  wpt_settle(t)
+}
+
+///|
+fn wpb_clear_taken(t : ui::Tester) -> Unit {
+  let keys = t.all(.Button, label=sf::t("web-pages.general.webData.clear"))
+  wpt_check(keys.length() >= 1 && t.query(.Button, label=sf::t("common.cancel")) is Some(_), "its ask open")
+  let k = keys[keys.length() - 1]
+  t.tap(k.rect.0 + k.rect.2 / 2.0, k.rect.1 + k.rect.3 / 2.0)
+  wpt_settle(t)
+}
+
+///|
+test "web page: 清除内置浏览器数据 clears the store of the account it was asked of, and only while that account is the one in view: another's that came in view meanwhile never (60 fps)" {
+  // asked and taken: its store dropped
+  let t = wpt_desk(60.0)
+  let a = sfbase::web_partition("acct-a")
+  wpb_clear_asked(t)
+  wpb_clear_taken(t)
+  wpt_check(t.browser_drops().contains(a), "its store dropped: " + t.browser_drops().join(","))
+  // asked, the workspace's owner another account meanwhile: nothing of either dropped
+  let t2 = wpt_desk(60.0)
+  let a2 = sfbase::web_partition("acct-a")
+  wpb_clear_asked(t2)
+  sfbase::accounts_subs_sync(["acct-a", "acct-b"])
+  sfbase::workspace_owner_set("ws1", "acct-b")
+  wpt_settle(t2)
+  let b2 = sfbase::web_partition("acct-b")
+  wpb_clear_taken(t2)
+  wpt_check(!t2.browser_drops().contains(b2) && !t2.browser_drops().contains(a2), "nothing dropped: " + t2.browser_drops().join(","))
+  wpt_check(sfbase::web_partition("acct-b") == b2, "the other's store named as it was")
+}
+
+///|
+test "web page: a link tapped before the device's prefs came opens once they come, in the store they name; nothing named or written before (60 fps)" {
+  sfapp::new_run()
+  wpt_last.v = Option::None
+  let base = sffixture::fixture("chat-info")
+  // (the app up first, as the core's link to the workspace is: then its prefs not said, as on a cold start's first
+  // moments, where nothing of them is kept yet)
+  let held = signals::signal(false)
+  let writes : signals::Ref[Int] = signals::ref_new(0)
+  let src = sfbase::Source::{
+    ..base,
+    topic_read: fn(name, params) {
+      if name == "prefs" && held.get() {
+        sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
+      } else {
+        (base.topic_read)(name, params)
+      }
+    },
+    call: fn(name, args, done) {
+      if name == "prefs.set" && args.stringify().contains("webPartitions") {
+        writes.v = writes.v + 1
+      }
+      (base.call)(name, args, done)
+    },
+  }
+  wpt_src.v = Some(src)
+  sfbase::open_chat(wpt_chat)
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1440.0, h=900.0, platform=0)
+  t.set_window_opens(true)
+  t.set_windows_in_process(true)
+  t.run_for(ui::move_most_ms)
+  wpt_owned(t)
+  wpt_off_chat(t)
+  held.set(true)
+  wpt_settle(t)
+  sfbase::open_link(wpt_url)
+  wpt_settle(t)
+  wpt_check(sfbase::web_sessions_held() == 0 && wpt_opened(t) == 0, "nothing opened before the prefs came: \{wpt_opened(t)} prefs " + (src.topic("prefs", collections::ordered_map_new()).get().value is Some(_)).to_string() + " top " + sfbase::page_kind(sfbase::app.nav.top()) + " opened " + t.opened().join(","))
+  wpt_check(writes.v == 0, "nothing named before: \{writes.v}")
+  // (the prefs come, with the name its sign-ins are kept under)
+  let kept = "0123456789abcdef0123456789abcdef"
+  (base.call)("prefs.set", codec::Json::Object(collections::ordered_map_from_array([("webPartitions", codec::Json::Object(collections::ordered_map_from_array([("acct-a", codec::Json::String(kept))])))])), sfbase::answer_unread)
+  held.set(false)
+  wpt_settle(t)
+  wpt_settle(t)
+  wpt_check(src.topic("prefs", collections::ordered_map_new()).get().value is Some(_), "prefs came")
+  wpt_took()
+  wpt_check(t.browser_partition(wpt_view_id()) == Some("web:acct-a:" + kept), "the store they name: " + t.browser_partition(wpt_view_id()).unwrap_or(""))
+  wpt_check(writes.v == 0, "none written: \{writes.v}")
+}
+
+///|
+test "web page: a page's new window at its own address, on the stack, a page of its own over it (60 fps)" {
+  let t = wpt_desk(60.0)
+  sfbase::open_link(wpt_url)
+  wpt_settle(t)
+  wpt_took()
+  let first = wpt_at()
+  t.browser_follows(wpt_view_id(), wpt_url, new_window=true, user_gesture=true)
+  wpt_settle(t)
+  match sfbase::app.nav.top() {
+    .WebPage(a) => wpt_check(a.id != first.id && a.url == wpt_url, "a page of its own: " + a.id + " after " + first.id)
+    _ => wpt_check(false, "no page on top")
+  }
+  wpt_check(sfbase::web_sessions_held() == 2 && wpt_opened(t) == 2, "two views: \{wpt_opened(t)}")
+}
+
+///|
+test "web page: a window of its own's tab sent back beside its chat is looked for there no more; a link to a tab behind in it brings that tab to the front (60 fps)" {
+  let t = wpt_side_desk(60.0)
+  sfbase::open_link(wpt_url)
+  wpt_settle(t)
+  let _ = wpt_tab_took()
+  let id = wpt_view_id()
+  wpt_window(t)
+  wpt_settle(t)
+  let wid = t.windows_beside()[0].0
+  t.browser_follows(id, "https://example.com/new", new_window=true, user_gesture=true)
+  wpt_settle(t)
+  let front_now = fn() {
+    let f = signals::ref_new(-1)
+    t.in_window(wid, fn() {
+      let all = t.all(.Tab)
+      for i in 0..<all.length() {
+        if all[i].selected == Some(true) {
+          f.v = i
+        }
+      }
+    })
+    f.v
+  }
+  wpt_check(front_now() == 1, "its new tab in front: \{front_now()}")
+  // the first tab's link again in the chat: the window to the front, that tab in front in it
+  sfbase::open_link(wpt_url)
+  wpt_settle(t)
+  wpt_check(front_now() == 0 && t.windows_beside().length() == 1, "the tab behind in front: \{front_now()}")
+  wpt_check(wpt_tabs().0.length() == 0, "none beside the chat")
+  // 移到侧边: back beside its chat; its link then finds it there, not in the window
+  wpt_check(wpt_tap_in(t, wid, sf::t("web-main.preview.moveBeside")), "移到侧边")
+  wpt_settle(t)
+  wpt_check(t.windows_beside().length() == 1 && wpt_tabs().0.length() == 1, "one back beside its chat")
+  wpt_check(sfbase::web_tab_window_at(wpt_url, "acct-a", sfdesk::tabs_key(wpt_chat)) is Option::None, "looked for in its window no more")
+}
+
+///|
+test "web page: on a 320-wide phone with 1.3x words, 页内查找 from its ⋯ clear of the status bar and within the window (60 fps)" {
+  sfapp::new_run()
+  let src = sffixture::fixture("chat-info")
+  sfbase::open_chat(wpt_chat)
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=320.0, h=640.0, platform=1)
+  t.set_font_scale(1.3)
+  t.run_for(ui::move_most_ms)
+  wpt_owned(t)
+  sfbase::open_link(wpt_url)
+  wpt_settle(t)
+  t.click(.Button, label=sf::t("web-main.menu.more"))
+  wpt_settle(t)
+  t.click(.Button, label=sf::t("web-pages.webPage.find"))
+  wpt_settle(t)
+  match t.query(.TextField, label=sf::t("web-pages.webPage.find")) {
+    Some(f) => wpt_check(f.rect.0 >= 0.0 && f.rect.0 + f.rect.2 <= 320.0, "within the window: \{f.rect.0} \{f.rect.2}")
+    Option::None => wpt_check(false, "no find bar")
+  }
+  wpt_check(t.audit() == [], "audit " + t.audit().join("; "))
+}
+
+///|
+test "web page: on Windows and Linux a window of its own's bar under its tabs keeps no room for the window's buttons, the tabs clear of them (60 fps)" {
+  for plat in [3, 5] {
+    let t = wpt_side_desk(60.0, platform=plat)
+    sfbase::open_link(wpt_url)
+    wpt_settle(t)
+    let _ = wpt_tab_took()
+    let id = wpt_view_id()
+    wpt_window(t)
+    wpt_settle(t)
+    let wid = t.windows_beside()[0].0
+    t.browser_follows(id, "https://example.com/new", new_window=true, user_gesture=true)
+    wpt_settle(t)
+    let end = signals::ref_new(0.0)
+    let faults : signals::Ref[Array[String]] = signals::ref_new([])
+    t.in_window(wid, fn() {
+      faults.v = t.window_keys_faults()
+      for b in t.all(.Button) {
+        if b.rect.1 > 40.0 && b.rect.1 < 90.0 && b.rect.0 + b.rect.2 > end.v {
+          end.v = b.rect.0 + b.rect.2
+        }
+      }
+    })
+    wpt_check(faults.v == [], "\{plat}: window_keys_faults: " + faults.v.join("; "))
+    wpt_check(end.v > 1160.0 - 32.0, "\{plat}: its bar's last key at its right: \{end.v}")
+  }
+}

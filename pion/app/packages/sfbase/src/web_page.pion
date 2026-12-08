@@ -22,10 +22,10 @@ import "view"
 // or the link's account is not known yet. Nothing of the app's is ever given to the page; the clouds' own sites are
 // never loaded in it (`leave_zones`), and what its page leaves by is never opened unasked (web_leave).
 //
-// Each account's pages keep their cookies, storage and cache apart (`partition`, the host's store for that account,
-// kept only while the app runs): its sign-out or a switch from it lets go of its pages at once, their views and windows
-// closed, its store dropped (ui::browser_drop_partition), none of its pages made again (by the app's history either:
-// web_owner_epoch). Android, whose WebView keeps a partition apart only where AndroidX WebKit gives it profiles, opens
+// Each account's pages keep their cookies, storage and cache apart, in a store of its own kept on this device from one
+// run to the next (`partition` web_partition's, `persistent`): its sign-out, a switch from it or its data cleared in
+// 设置 lets go of its pages at once, their views and windows closed, its store dropped (ui::browser_drop_partition) and
+// named anew (web_partition_rotated), none of its pages made again (by the app's history either: web_owner_epoch). Android, whose WebView keeps a partition apart only where AndroidX WebKit gives it profiles, opens
 // links in the system's browser until that is checked there.
 
 ///|
@@ -115,6 +115,13 @@ pub fn web_tap_now() -> Option[WebTap] {
 }
 
 ///|
+/// Whether sign-in `tap` (web_tap_now's) is the one a link would be tapped under now still: the same account, its
+/// workspace's owner now, not left since (what 设置's 清除内置浏览器数据 asked of acts on, never another's).
+pub fn web_tap_holds(tap : WebTap) -> Bool {
+  web_owner_now() == Some(tap.owner) && web_owner_holds(tap.owner, tap.epoch)
+}
+
+///|
 /// How many times each account left (signed out, switched from) in this run: a page opened under an earlier count is
 /// of a sign-in that ended, never made again.
 // kept across runs: put back by web_pages_reset
@@ -170,8 +177,9 @@ fn web_partition_nonce(owner : String) -> String {
   match web_nonces.get(owner) {
     Some(n) => n
     Option::None => {
-      let kept = match link_src.v {
-        Some(src) => settings::text(settings::field(signals::untracked(fn() { src.topic("prefs", collections::ordered_map_new()).get().value }), "webPartitions"), owner)
+      // (never named before the device's prefs came, which may hold its name: web_partition_known)
+      let kept = match web_prefs_now() {
+        Some(prefs) => settings::text(settings::field(Some(prefs), "webPartitions"), owner)
         Option::None => ""
       }
       if web_nonce_ok(kept) {
@@ -183,6 +191,65 @@ fn web_partition_nonce(owner : String) -> String {
     }
   }
 }
+
+///|
+/// The device's prefs as the core last said them; None before it said them (the app just started).
+fn web_prefs_now() -> Option[codec::Json] {
+  match link_src.v {
+    Some(src) => signals::untracked(fn() { src.topic("prefs", collections::ordered_map_new()).get().value })
+    Option::None => Option::None
+  }
+}
+
+///|
+/// Whether account `owner`'s store's name can be known now: named in this run, or the device's prefs (where it is kept)
+/// came. Before they came none is made or written: one made then would be written over the name its sign-ins are
+/// kept under, losing them.
+pub fn web_partition_known(owner : String) -> Bool {
+  web_nonces.get(owner) is Some(_) || web_prefs_now() is Some(_)
+}
+
+///|
+/// The name account `owner`'s store has now, where it has one: named in this run, else kept in the prefs come; none
+/// made for it (web_partition_nonce's).
+fn web_nonce_had(owner : String) -> Option[String] {
+  match web_nonces.get(owner) {
+    Some(n) => Some(n)
+    Option::None =>
+    match web_prefs_now() {
+      Some(prefs) => {
+        let kept = settings::text(settings::field(Some(prefs), "webPartitions"), owner)
+        if web_nonce_ok(kept) { Some(kept) } else { Option::None }
+      }
+      Option::None => Option::None
+    }
+  }
+}
+
+///|
+/// Account `owner`'s store let go of (its sign-out, a switch from it, its data cleared): dropped and named anew where it
+/// has a name; none made where it had none (nothing to drop, a name written for nothing); before the prefs came, held
+/// till they come (web_prefs_came), its name theirs to say.
+fn web_store_let_go(owner : String) -> Unit {
+  if web_nonces.get(owner) is Option::None && web_prefs_now() is Option::None {
+    if !web_stores_waiting.contains(owner) {
+      web_stores_waiting.push(owner)
+    }
+    return
+  }
+  match web_nonce_had(owner) {
+    Some(n) => {
+      ui::browser_drop_partition("web:" + owner + ":" + n)
+      web_partition_rotated(owner) |> ignore
+    }
+    Option::None => ()
+  }
+}
+
+///|
+/// Accounts whose stores were let go of before the device's prefs came (web_store_let_go's), dropped as they come.
+// kept across runs: put back by web_pages_reset
+let web_stores_waiting : Array[String] = []
 
 ///|
 /// Whether `n` is a store's name as web_nonce_new makes them (32 lower-case hex digits).
@@ -200,7 +267,13 @@ fn web_partition_rotated(owner : String) -> String {
   web_nonces.set(owner, n)
   match link_src.v {
     Some(src) =>
-    (src.call)("prefs.set", codec::Json::Object(collections::ordered_map_from_array([("webPartitions", codec::Json::Object(collections::ordered_map_from_array([(owner, codec::Json::String(n))])))])), answer_unread)
+    // (not written down: named again as it is next needed, from the prefs as they are then, never taken as kept)
+    (src.call)("prefs.set", codec::Json::Object(collections::ordered_map_from_array([("webPartitions", codec::Json::Object(collections::ordered_map_from_array([(owner, codec::Json::String(n))])))])), fn(r) {
+      match r {
+        Err(_) => if web_nonces.get(owner) == Some(n) { web_nonces.remove(owner) }
+        Ok(_) => ()
+      }
+    })
     Option::None => ()
   }
   n
@@ -642,7 +715,7 @@ pub fn web_session(at : WebPageAt) -> Option[WebSession] {
   match web_sessions.get(at.id) {
     Some(s) => Some(s)
     Option::None => {
-      if !web_browser_here() || !web_signed_in(at) {
+      if !web_browser_here() || !web_signed_in(at) || !web_partition_known(at.owner) {
         return Option::None
       }
       let zones = web_own_zones.copy()
@@ -845,10 +918,10 @@ pub fn web_sessions_owner_left(who : String) -> Unit {
       web_side_put(k, [], "")
     }
   }
-  // (its store dropped, and named anew: one let go of never taken up again)
+  // (its store dropped, and named anew: one let go of never taken up again; one never named has none to drop, and one
+  // named in the prefs not come yet is dropped as they come)
   if who != "" {
-    ui::browser_drop_partition(web_partition(who))
-    web_partition_rotated(who) |> ignore
+    web_store_let_go(who)
   }
   web_sessions_changed()
 }
@@ -889,7 +962,7 @@ fn web_open_tab(at : WebPageAt, url : String, gesture : Bool) -> Unit {
     WebLink::Inside(u) =>
     match web_openers.get(at.id) {
       Some(open) => open(u)
-      Option::None => open_web_page(u, at.owner, epoch=at.epoch) |> ignore
+      Option::None => open_web_page(u, at.owner, epoch=at.epoch, from=at) |> ignore
     }
     WebLink::Outside => web_leave(at, url, gesture)
     WebLink::Refused => ()
@@ -971,9 +1044,9 @@ pub let web_browser_held_off : signals::Ref[Bool] = signals::ref_new(false)
 /// A page of the open web at `url` opened for account `owner` (a link tapped in its workspace): the page that account
 /// holds at that address now, where a window of this run shows it, that window to the front; where the stack has it,
 /// brought to its top; else a page of its own opened over the page in view. Its asks to leave by asked again: the
-/// person came to it. False where it opens none here (no browser's view on this host): the caller hands the link to the
-/// system.
-pub fn open_web_page(url : String, owner : String, epoch? : Int) -> Bool {
+/// person came to it. `from`: the page whose new window it is (`target="_blank"`), a page of its own always, never one
+/// held. False where it opens none here (no browser's view on this host): the caller hands the link to the system.
+pub fn open_web_page(url : String, owner : String, epoch? : Int, from? : WebPageAt) -> Bool {
   if !web_browser_here() {
     return false
   }
@@ -981,6 +1054,21 @@ pub fn open_web_page(url : String, owner : String, epoch? : Int) -> Bool {
   let epoch = match epoch {
     Some(e) => e
     None => web_owner_epoch(owner)
+  }
+  // (a page's new window: a page of its own on the stack, over the one it came from, whatever page of that address is
+  // held already; of the chat that one was tapped in)
+  match from {
+    Some(f) => {
+      let at = web_page_new_at(url, owner, epoch=epoch)
+      guard web_session(at) is Some(_) else { return false }
+      match web_chats.get(f.id) {
+        Some(r) => web_chats.set(at.id, r)
+        Option::None => ()
+      }
+      open_page(.WebPage(at))
+      return true
+    }
+    Option::None => ()
   }
   // (beside the chat in view, where the frame has the room: its side panel's tab of its own, or its window of its own,
   // Shell's web_beside; never a page of the stack's elsewhere)
@@ -1064,6 +1152,12 @@ pub fn open_web_link(href : String, tap : Option[WebTap], in_app? : Bool) -> Uni
     Some(t) => if !web_owner_holds(t.owner, t.epoch) { return }
     Option::None => ()
   }
+  // (the device's prefs not come yet: where it opens and its account's store are theirs to say, opened as they come,
+  // web_prefs_came)
+  if web_prefs_now() is Option::None && link_src.v is Some(_) {
+    web_links_waiting.push((href, tap, in_app))
+    return
+  }
   match (web_link(href), tap) {
     (WebLink::Inside(url), Some(t)) =>
     if !in_app && web_open_in_system_default() {
@@ -1075,6 +1169,36 @@ pub fn open_web_link(href : String, tap : Option[WebTap], in_app? : Bool) -> Uni
     (WebLink::Outside, _) => open_in_system(href)
     (WebLink::Refused, _) => toast_later(sf::t("web-pages.webPage.refused"))
   }
+}
+
+///|
+/// Links tapped before the device's prefs came (open_web_link's), in order, opened as they come.
+// kept across runs: put back by web_pages_reset
+let web_links_waiting : Array[(String, Option[WebTap], Bool)] = []
+
+///|
+/// The device's prefs came (`prefs`, as the app's tree reads them): the links tapped before opened, each as its sign-in
+/// still holds (open_web_link's).
+pub fn web_prefs_came(prefs : Option[codec::Json]) -> Unit {
+  guard prefs is Some(_) else { return }
+  // (stores let go of before: dropped first, so no link waiting opens in one of them)
+  if !web_stores_waiting.is_empty() {
+    let owners = web_stores_waiting.copy()
+    web_stores_waiting.clear()
+    for o in owners {
+      web_store_let_go(o)
+    }
+  }
+  guard !web_links_waiting.is_empty() else { return }
+  let waiting = web_links_waiting.copy()
+  web_links_waiting.clear()
+  web_stores_waiting.clear()
+  ui::after_frame(fn() {
+    for w in waiting {
+      let (href, tap, in_app) = w
+      open_web_link(href, tap, in_app=in_app)
+    }
+  })
 }
 
 ///|
@@ -1119,12 +1243,14 @@ pub fn web_pages_reset() -> Unit {
   web_owners.clear()
   web_nonces.clear()
   web_nonce_count.v = 0
+  web_links_waiting.clear()
   web_openers.clear()
   for k in web_side_held.keys() {
     web_side_put(k, [], "")
   }
   web_drawn_in.clear()
   web_tab_windows.clear()
+  web_tab_window_fronts.clear()
   web_session_count.v = 0
   web_run_mark.v = ""
   web_sessions_told.set(0)
@@ -1544,16 +1670,31 @@ let web_tab_windows : collections::OrderedMap[String, (Int, String)] = collectio
 ///|
 /// Side tab page `id` of chat `chat` (its key) in window `wid` (a window of its own) while node `n` lives: closed as its
 /// account leaves (web_sessions_owner_left).
-pub fn web_tab_window_is(n : view::View, id : String, wid : Int, chat : String) -> Unit {
+pub fn web_tab_window_is(n : view::View, id : String, wid : Int, chat : String, front? : () -> Unit) -> Unit {
   web_tab_windows.set(id, (wid, chat))
-  n.owns(fn() {
-    match web_tab_windows.get(id) {
-      Some((w, _)) if w == wid => web_tab_windows.remove(id)
-      _ => ()
-    }
-  })
-  |> ignore
+  match front {
+    Some(f) => web_tab_window_fronts.set(id, f)
+    Option::None => web_tab_window_fronts.remove(id)
+  }
+  n.owns(fn() { web_tab_window_gone(id, wid) }) |> ignore
 }
+
+///|
+/// Side tab page `id` no longer in window `wid` (sent back beside its chat, closed there, its window closed): never
+/// looked for there again.
+pub fn web_tab_window_gone(id : String, wid : Int) -> Unit {
+  match web_tab_windows.get(id) {
+    Some((w, _)) if w == wid => {
+      web_tab_windows.remove(id)
+      web_tab_window_fronts.remove(id)
+    }
+    _ => ()
+  }
+}
+
+///|
+/// What puts each side tab page in front among its window of its own's tabs, by id (web_tab_window_is's `front`).
+let web_tab_window_fronts : collections::OrderedMap[String, () -> Unit] = collections::ordered_map_new()
 
 ///|
 /// Where side tab `id`'s page (opened at `url`) is now: held, where it is; let go of while nothing drew it, where it
@@ -1577,12 +1718,19 @@ pub fn web_session_revive(at : WebPageAt) -> Unit {
 
 ///|
 /// The window of its own chat `chat`'s (its key) side tab's page held for account `owner` at `url` (web_url_key's same
-/// page) is in now: another chat's never.
+/// page) is in now, that tab put in front there: another chat's never.
 pub fn web_tab_window_at(url : String, owner : String, chat : String) -> Option[Int] {
   let key = web_url_key(url)
   for s in web_sessions.values() {
     match web_tab_windows.get(s.at.id) {
-      Some((wid, c)) if c == chat && s.at.owner == owner && web_url_key(signals::untracked(fn() { s.view.page_at().0 })) == key => return Some(wid)
+      Some((wid, c)) if c == chat && s.at.owner == owner && web_url_key(signals::untracked(fn() { s.view.page_at().0 })) == key => {
+        // (that tab in front among its window's, as the window comes to the front)
+        match web_tab_window_fronts.get(s.at.id) {
+          Some(f) => f()
+          Option::None => ()
+        }
+        return Some(wid)
+      }
       _ => ()
     }
   }
