@@ -626,5 +626,36 @@ test "parity(profilePatch): checkedAt-only changes suppressed, profilePatch=1 se
     Ok(Some(More(_, text, _))) => debug_assert(text.contains("event: overview-patch\n") && text.contains("1800000600504"), "SSE delivers expiry crossing patch: " + text)
     _ => panic("expected SSE frame on expiry boundary crossing")
   }
+  // Unchanged payload across t3-60s, t3, t3+60.001s emits 0 patches; suppressed jitter at t2-2m still emits at t2.
+  let stable_ov = "{\"profiles\":[{\"id\":\"p1\",\"runtime\":\"claude\",\"quota\":{\"state\":\"ok\",\"checkedAt\":1800000600000,\"windows\":[{\"usedPercent\":100,\"resetsAt\":1800000900000}]}},{\"id\":\"p2\",\"runtime\":\"claude\"}]}"
+  events.tell_member_overviews(fn(_v : host_mesh::Viewer) -> Option[String] { Some(stable_ov) }, now=Some(1800000600000L))
+  match inbox.input.try_recv() {
+    Ok(Some(More(_, text, _))) => debug_assert(text.contains("1800000900000"), "stable baseline delivered: " + text)
+    _ => panic("expected stable baseline frame")
+  }
+  for ts in [1800000840000L, 1800000900000L, 1800000960001L] {
+    events.tell_member_overviews(fn(_v : host_mesh::Viewer) -> Option[String] { Some(stable_ov) }, now=Some(ts))
+    match inbox.input.try_recv() {
+      Ok(Some(_)) => panic("unchanged overview must emit 0 frames at ts=" + ts.to_string())
+      _ => ()
+    }
+  }
+  let suppressed_base = "{\"profiles\":[{\"id\":\"p1\",\"runtime\":\"claude\",\"quota\":{\"state\":\"ok\",\"checkedAt\":1800000900000,\"windows\":[{\"usedPercent\":100,\"resetsAt\":1800001499590}]}},{\"id\":\"p2\",\"runtime\":\"claude\"}]}"
+  let suppressed_jitter = "{\"profiles\":[{\"id\":\"p1\",\"runtime\":\"claude\",\"quota\":{\"state\":\"ok\",\"checkedAt\":1800001380000,\"windows\":[{\"usedPercent\":100,\"resetsAt\":1800001500504}]}},{\"id\":\"p2\",\"runtime\":\"claude\"}]}"
+  events.tell_member_overviews(fn(_v : host_mesh::Viewer) -> Option[String] { Some(suppressed_base) }, now=Some(1800000900000L))
+  match inbox.input.try_recv() {
+    Ok(Some(More(_, text, _))) => debug_assert(text.contains("1800001499590"), "suppressed_base baseline delivered: " + text)
+    _ => panic("expected suppressed_base baseline frame")
+  }
+  events.tell_member_overviews(fn(_v : host_mesh::Viewer) -> Option[String] { Some(suppressed_jitter) }, now=Some(1800001380000L))
+  match inbox.input.try_recv() {
+    Ok(Some(_)) => panic("far-future jitter at t2-2m must be suppressed")
+    _ => ()
+  }
+  events.tell_member_overviews(fn(_v : host_mesh::Viewer) -> Option[String] { Some(suppressed_jitter) }, now=Some(1800001500000L))
+  match inbox.input.try_recv() {
+    Ok(Some(More(_, text, _))) => debug_assert(text.contains("event: overview-patch\n") && text.contains("1800001500504"), "suppressed jitter emits once clock reaches t2: " + text)
+    _ => panic("expected SSE frame once suppressed jitter reaches t2")
+  }
   db.close()
 }

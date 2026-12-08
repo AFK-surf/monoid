@@ -3322,3 +3322,82 @@ test("overview comparable normalization suppresses sub-minute resetsAt/expiry ji
     await stream.close();
   }
 });
+
+test("unchanged profile resetsAt never re-emits when wall clock crosses t-60s, t, and t+60.001s", async () => {
+  const time = testClock();
+  const targetT = 1_800_000_600_000;
+  await time.adjust(targetT - 300_000); // t - 5m
+  const { events } = setup(time.clock);
+  const state: any = {
+    counts: { running: 0 },
+    profiles: [
+      {
+        id: "p1",
+        runtime: "claude",
+        quota: {
+          state: "ok",
+          checkedAt: targetT - 300_000,
+          windows: [{ label: "5 小时", usedPercent: 100, resetsAt: targetT }],
+        },
+      },
+      {
+        id: "p2",
+        runtime: "claude",
+        quota: {
+          state: "ok",
+          checkedAt: targetT - 300_000,
+          windows: [{ label: "5 小时", usedPercent: 20, resetsAt: targetT + 3_600_000 }],
+        },
+      },
+    ],
+  };
+  events.follow({ overview: async () => structuredClone(state) });
+  const stream = reader((await events.open({ ...viewer("a@x"), device: "d-stable" }, "zh", false, [], [], null, false, [], false, null, true, { profilePatch: true })).body as AsyncIterable<Buffer>);
+  try {
+    events.overviewChanged();
+    await settle();
+    assert.equal(stream.got.filter((e) => e.event === "overview").length, 1);
+
+    // Advance clock to t - 60s, t, and t + 60.001s with byte-identical overview: 0 patches at every step.
+    await time.adjust(240_000); // t - 60s
+    assert.equal(time.clock.currentTimeMillisUnsafe(), targetT - 60_000);
+    events.overviewChanged();
+    await settle();
+    assert.equal(stream.got.filter((e) => e.event === "overview-patch").length, 0, "t - 60s must emit 0 patches");
+
+    await time.adjust(60_000); // t
+    assert.equal(time.clock.currentTimeMillisUnsafe(), targetT);
+    events.overviewChanged();
+    await settle();
+    assert.equal(stream.got.filter((e) => e.event === "overview-patch").length, 0, "t must emit 0 patches");
+
+    await time.adjust(60_001); // t + 60.001s
+    assert.equal(time.clock.currentTimeMillisUnsafe(), targetT + 60_001);
+    events.overviewChanged();
+    await settle();
+    assert.equal(stream.got.filter((e) => e.event === "overview-patch").length, 0, "t + 60.001s must emit 0 patches");
+
+    // Also verify suppressed far-future jitter (t2 - 410 -> t2 + 504 at t2 - 2m) still emits once clock reaches t2.
+    const t2 = targetT + 600_000;
+    state.profiles[0].quota.windows[0].resetsAt = t2 - 410;
+    events.overviewChanged();
+    await settle();
+    const afterBaseline2 = stream.got.filter((e) => e.event === "overview-patch").length;
+    assert.equal(afterBaseline2, 1);
+
+    await time.adjust(t2 - 120_000 - time.clock.currentTimeMillisUnsafe()); // t2 - 2m
+    state.profiles[0].quota.windows[0].resetsAt = t2 + 504;
+    events.overviewChanged();
+    await settle();
+    assert.equal(stream.got.filter((e) => e.event === "overview-patch").length, 1, "jitter at t2 - 2m stays suppressed");
+
+    await time.adjust(120_000); // now = t2; client still holds t2 - 410 while server holds t2 + 504
+    events.overviewChanged();
+    await settle();
+    const afterReEval = stream.got.filter((e) => e.event === "overview-patch");
+    assert.equal(afterReEval.length, 2, "client-held t2-410 vs server t2+504 must emit once clock reaches t2");
+    assert.equal(afterReEval.at(-1)!.data.profilesPatch.set[0].quota.windows[0].resetsAt, t2 + 504);
+  } finally {
+    await stream.close();
+  }
+});

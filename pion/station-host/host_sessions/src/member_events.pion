@@ -393,6 +393,7 @@ fn MemberEvents::tell_member_overviews(self : MemberEvents, of : (host_mesh::Vie
     let key = overview_key(c.ask.viewer,c.lang)
     if !made.contains(key) { made.set(key,of(c.ask.viewer)) }
   }
+  let sent : Map[String, Bool] = Map::new()
   for token in self.clients.keys() {
     let c = self.clients[token]
     let key = overview_key(c.ask.viewer,c.lang)
@@ -404,6 +405,7 @@ fn MemberEvents::tell_member_overviews(self : MemberEvents, of : (host_mesh::Vie
             Some(patch_json) => {
               let frame = project_sse_piece(c.compat, "event: overview-patch\ndata: " + patch_json + "\n\n")
               let _ = c.ask.more(frame, false)
+              sent.set(key, true)
             }
             None => ()
           }
@@ -411,18 +413,33 @@ fn MemberEvents::tell_member_overviews(self : MemberEvents, of : (host_mesh::Vie
         _ => {
           let frame = project_sse_piece(c.compat, "event: overview\ndata: " + payload + "\n\n")
           let _ = c.ask.more(frame, false)
+          sent.set(key, true)
         }
       }
       None => ()
     }
   }
-  // (only of the devices whose streams are open: one that comes again reads its overview as it links)
-  self.told_overviews.clear()
+  // Keep only active keys; when a key was suppressed for every client, keep the last payload actually sent so
+  // unsent far-future jitter cannot hide a later expiry-boundary crossing at `now`.
+  let next_told : Map[String, String] = Map::new()
   for key in made.keys() {
     match made[key] {
-      Some(payload) => self.told_overviews.set(key,payload)
+      Some(payload) => {
+        if sent.get(key).unwrap_or(false) {
+          next_told.set(key, payload)
+        } else {
+          match self.told_overviews.get(key) {
+            Some(before) => next_told.set(key, before)
+            None => next_told.set(key, payload)
+          }
+        }
+      }
       None => ()
     }
+  }
+  self.told_overviews.clear()
+  for key in next_told.keys() {
+    self.told_overviews.set(key, next_told[key])
   }
 }
 
