@@ -575,8 +575,8 @@ jobs:
       matrix:
         include:
           # Non-blackbox E2E shards: 44 files (98 passes) balanced across 4 shards for Node's alphabetical
-          # `--test-concurrency=3` scheduler (4-vCPU runner) so every shard sits ~80-85s below the 3m cap
-          # (`faults-0` has 0 skipped tests; `rescue.test.ts` stays in `faults-1` so only one shard fetches rescue).
+          # `--test-concurrency=3` scheduler (4-vCPU runner) so test phases stay ~75-85s (total job ~125-145s,
+          # 35-55s below the 3m cap; `faults-0` has 0 skipped tests; `rescue.test.ts` stays in `faults-1`).
           - shard: faults-0
             pass: 20
             files: >-
