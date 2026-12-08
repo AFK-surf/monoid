@@ -1,8 +1,8 @@
 ///| Golden conformance vectors (`pion/sched/vectors/conformance.json`): `{version: 1, cases: [{name, fn, input,
-///| assert, expect}]}`. Each case runs `fn` ("decide", "validate", "compile_legacy" or "cel_check") on `input`; its
-///| output must equal `expect` byte for byte (as `form::json_stringify` writes it) and satisfy every `assert`
-///| `{path, eq | has | lacks | count}`: `path` is dot-separated object keys, array indexes and `*` (every element), so
-///| what a case is for stays readable beside the frozen bytes. Every implementation of this scheduler (this one,
+///| assert, expect}]}`. Each case runs `fn` ("decide", "validate", "compile_legacy", "compile_default" or
+///| "cel_check") on `input`; its output must equal `expect` byte for byte (as `form::json_stringify` writes it) and
+///| satisfy every `assert` `{path, eq | has | lacks | count}`: `path` is dot-separated object keys, array indexes and
+///| `*` (every element), so what a case is for stays readable beside the frozen bytes. Every implementation of this scheduler (this one,
 ///| the Pion station's, a Gleam port) runs the same file.
 
 import "form"
@@ -28,6 +28,8 @@ pub fn run_vector_fn(name : String, input : form::Json) -> Result[form::Json, St
     Ok(validate_policy_json(input))
   } else if name == "compile_legacy" {
     Ok(compile_legacy_json(input))
+  } else if name == "compile_default" {
+    Ok(compile_default_policy_json(input))
   } else if name == "cel_check" {
     Ok(cel_check_json(jstr(input, "expr", "")))
   } else {

@@ -36902,6 +36902,1396 @@
           "fairShare": null
         }
       }
+    },
+    {
+      "name": "compile-default-is-todays-placement",
+      "fn": "compile_default",
+      "input": {
+        "stations": [
+          {
+            "id": "edge-east-1",
+            "acceptAutoChats": true
+          },
+          {
+            "id": "edge-east-2",
+            "acceptAutoChats": true
+          },
+          {
+            "id": "edge-west-1",
+            "acceptAutoChats": true
+          },
+          {
+            "id": "rig-1",
+            "mode": "tasks",
+            "acceptAutoChats": true
+          }
+        ],
+        "connects": [
+          {
+            "id": "slack-1",
+            "autoStation": true
+          },
+          {
+            "id": "feishu-1",
+            "stations": [
+              "edge-east-1",
+              "edge-west-1"
+            ],
+            "hostStationId": "edge-east-1"
+          }
+        ],
+        "profiles": [
+          {
+            "id": "prover-acct",
+            "billing": "metered",
+            "priority": 1
+          }
+        ]
+      },
+      "assert": [
+        {
+          "path": "ok",
+          "eq": true
+        },
+        {
+          "path": "policy.pools.0.members",
+          "eq": [
+            "edge-east-1",
+            "edge-east-2",
+            "edge-west-1"
+          ]
+        },
+        {
+          "path": "policy.pools.1.name",
+          "eq": "connect:feishu-1"
+        },
+        {
+          "path": "policy.rules.0.id",
+          "eq": "default:connect:slack-1"
+        },
+        {
+          "path": "policy.rules.1.id",
+          "eq": "default:connect:feishu-1"
+        },
+        {
+          "path": "policy.rules.2.id",
+          "eq": "default:chat"
+        },
+        {
+          "path": "policy.rules.3.id",
+          "eq": "default:turn"
+        },
+        {
+          "path": "policy.rules.4.id",
+          "eq": "default:task"
+        },
+        {
+          "path": "policy.rules.*.id",
+          "count": 5
+        },
+        {
+          "path": "policy.rules.2.strictScorerOrder",
+          "eq": true
+        },
+        {
+          "path": "policy.rules.2.stationOnly",
+          "eq": true
+        },
+        {
+          "path": "policy.rules.3.strictScorerOrder",
+          "count": 0
+        }
+      ],
+      "expect": {
+        "ok": true,
+        "policy": {
+          "version": 1,
+          "mode": "enforce",
+          "pools": [
+            {
+              "name": "auto",
+              "members": [
+                "edge-east-1",
+                "edge-east-2",
+                "edge-west-1"
+              ],
+              "labels": {},
+              "expr": ""
+            },
+            {
+              "name": "connect:feishu-1",
+              "members": [
+                "edge-east-1",
+                "edge-west-1"
+              ],
+              "labels": {},
+              "expr": ""
+            }
+          ],
+          "rules": [
+            {
+              "id": "default:connect:slack-1",
+              "match": {
+                "kind": [
+                  "chat_placement"
+                ],
+                "connectId": [
+                  "slack-1"
+                ]
+              },
+              "tolerations": [],
+              "tiers": [
+                {
+                  "name": "auto",
+                  "pool": "auto",
+                  "split": [],
+                  "allowSleeping": false,
+                  "allowMeteredAccounts": true,
+                  "allowBackfill": false,
+                  "constraints": []
+                }
+              ],
+              "scorers": [
+                {
+                  "name": "legacy_not_full",
+                  "weight": 100
+                },
+                {
+                  "name": "legacy_busy_weight",
+                  "weight": 80
+                },
+                {
+                  "name": "free_mem_ratio",
+                  "weight": 20
+                },
+                {
+                  "name": "station_order",
+                  "weight": 10
+                }
+              ],
+              "spilloverOn": [],
+              "strictMeteredPriority": false,
+              "strictScorerOrder": true,
+              "stationOnly": true
+            },
+            {
+              "id": "default:connect:feishu-1",
+              "match": {
+                "kind": [
+                  "chat_placement"
+                ],
+                "connectId": [
+                  "feishu-1"
+                ]
+              },
+              "tolerations": [],
+              "tiers": [
+                {
+                  "name": "explicit",
+                  "pool": "connect:feishu-1",
+                  "split": [],
+                  "allowSleeping": false,
+                  "allowMeteredAccounts": true,
+                  "allowBackfill": false,
+                  "constraints": []
+                }
+              ],
+              "scorers": [
+                {
+                  "name": "legacy_not_full",
+                  "weight": 100
+                },
+                {
+                  "name": "legacy_busy_weight",
+                  "weight": 80
+                },
+                {
+                  "name": "free_mem_ratio",
+                  "weight": 20
+                },
+                {
+                  "name": "station_order",
+                  "weight": 10
+                }
+              ],
+              "spilloverOn": [],
+              "strictMeteredPriority": false,
+              "strictScorerOrder": true,
+              "stationOnly": true
+            },
+            {
+              "id": "default:chat",
+              "match": {
+                "kind": [
+                  "chat_placement"
+                ]
+              },
+              "tolerations": [],
+              "tiers": [
+                {
+                  "name": "auto",
+                  "pool": "auto",
+                  "split": [],
+                  "allowSleeping": false,
+                  "allowMeteredAccounts": true,
+                  "allowBackfill": false,
+                  "constraints": []
+                }
+              ],
+              "scorers": [
+                {
+                  "name": "legacy_not_full",
+                  "weight": 100
+                },
+                {
+                  "name": "legacy_busy_weight",
+                  "weight": 80
+                },
+                {
+                  "name": "avoid_recent_station",
+                  "weight": 20
+                },
+                {
+                  "name": "station_order",
+                  "weight": 10
+                }
+              ],
+              "spilloverOn": [],
+              "strictMeteredPriority": false,
+              "strictScorerOrder": true,
+              "stationOnly": true
+            },
+            {
+              "id": "default:turn",
+              "match": {
+                "kind": [
+                  "turn_account_route"
+                ]
+              },
+              "tolerations": [],
+              "tiers": [
+                {
+                  "name": "route",
+                  "pool": "",
+                  "split": [],
+                  "allowSleeping": false,
+                  "allowMeteredAccounts": true,
+                  "allowBackfill": false,
+                  "constraints": []
+                }
+              ],
+              "scorers": [
+                {
+                  "name": "prefer_prepaid_over_metered",
+                  "weight": 200
+                },
+                {
+                  "name": "account_locality",
+                  "weight": 50
+                },
+                {
+                  "name": "quota_urgency_pace",
+                  "weight": 40
+                },
+                {
+                  "name": "api_key_priority",
+                  "weight": 10
+                }
+              ],
+              "spilloverOn": [
+                "any"
+              ],
+              "strictMeteredPriority": true
+            },
+            {
+              "id": "default:task",
+              "match": {
+                "kind": [
+                  "compute_task"
+                ]
+              },
+              "tolerations": [],
+              "tiers": [
+                {
+                  "name": "default",
+                  "pool": "",
+                  "split": [],
+                  "allowSleeping": false,
+                  "allowMeteredAccounts": true,
+                  "allowBackfill": true,
+                  "constraints": []
+                },
+                {
+                  "name": "default-wake",
+                  "pool": "",
+                  "split": [],
+                  "allowSleeping": true,
+                  "allowMeteredAccounts": true,
+                  "allowBackfill": true,
+                  "constraints": []
+                }
+              ],
+              "scorers": [
+                {
+                  "name": "cache_affinity",
+                  "weight": 50
+                },
+                {
+                  "name": "sticky_station",
+                  "weight": 40
+                },
+                {
+                  "name": "prefer_hot_over_sleeping",
+                  "weight": 30
+                },
+                {
+                  "name": "least_cpu_slot_ratio",
+                  "weight": 20
+                },
+                {
+                  "name": "least_load5m_per_core",
+                  "weight": 20
+                }
+              ],
+              "spilloverOn": [
+                "any"
+              ],
+              "strictMeteredPriority": false
+            }
+          ],
+          "accountResilience": {
+            "neverMoveOnQuotaUnavailable": true,
+            "neverMoveOnCrowdedShortWindow": true,
+            "hostDisconnectGraceMs": 600000,
+            "stickyMinMs": 0,
+            "circuitOpenAfterFailures": 3,
+            "circuitHalfOpenAfterMs": 60000,
+            "circuitCloseAfterSuccesses": 2
+          },
+          "fairShare": {
+            "perRequesterMaxShare": 1,
+            "action": "penalize",
+            "penalty": 100
+          },
+          "accountPolicies": [
+            {
+              "profileId": "prover-acct",
+              "billing": "metered",
+              "priority": 1,
+              "shareScope": {
+                "all": false,
+                "auto": false,
+                "stations": []
+              },
+              "noBorrow": false
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "default-chat-full-last-by-cpu-and-load-per-cpu",
+      "fn": "decide",
+      "input": {
+        "policy": {
+          "version": 1,
+          "pools": [
+            {
+              "name": "auto",
+              "members": [
+                "edge-east-1",
+                "edge-east-2",
+                "edge-west-1",
+                "edge-west-2"
+              ]
+            }
+          ],
+          "rules": [
+            {
+              "id": "default:chat",
+              "match": {
+                "kind": "chat_placement"
+              },
+              "tiers": [
+                {
+                  "name": "auto",
+                  "pool": "auto"
+                }
+              ],
+              "scorers": [
+                {
+                  "name": "legacy_not_full",
+                  "weight": 100
+                },
+                {
+                  "name": "legacy_busy_weight",
+                  "weight": 80
+                },
+                {
+                  "name": "avoid_recent_station",
+                  "weight": 20
+                },
+                {
+                  "name": "station_order",
+                  "weight": 10
+                }
+              ],
+              "spilloverOn": [],
+              "strictScorerOrder": true,
+              "stationOnly": true
+            }
+          ]
+        },
+        "world": {
+          "targets": [
+            {
+              "id": "edge-east-1",
+              "kind": "station",
+              "wakeState": "hot",
+              "acceptAutoChats": true,
+              "cpus": 8,
+              "usage": {
+                "cores": 8,
+                "turns": 0,
+                "cpu": 0.9
+              }
+            },
+            {
+              "id": "edge-east-2",
+              "kind": "station",
+              "wakeState": "hot",
+              "acceptAutoChats": true,
+              "cpus": 8,
+              "usage": {
+                "cores": 8,
+                "turns": 3,
+                "cpu": 0.899
+              }
+            },
+            {
+              "id": "edge-west-1",
+              "kind": "station",
+              "wakeState": "hot",
+              "acceptAutoChats": true,
+              "cpus": 8,
+              "usage": {
+                "cores": 8,
+                "turns": 0,
+                "cpu": 0,
+                "load1m": 12
+              }
+            },
+            {
+              "id": "edge-west-2",
+              "kind": "station",
+              "wakeState": "hot",
+              "acceptAutoChats": true,
+              "cpus": 8,
+              "usage": {
+                "cores": 8,
+                "turns": 4,
+                "cpu": 0,
+                "load1m": 11.92
+              }
+            }
+          ],
+          "accounts": [
+            {
+              "id": "prover-acct",
+              "runtime": "claude",
+              "hostStationId": "edge-west-2",
+              "health": {
+                "globalActiveSessions": 5,
+                "maxConcurrentSessions": 1
+              }
+            }
+          ]
+        },
+        "request": {
+          "kind": "chat_placement",
+          "runtime": "claude",
+          "topK": 10
+        },
+        "nowMs": 1796600000000
+      },
+      "assert": [
+        {
+          "path": "decision.candidates.0.targetId",
+          "eq": "edge-west-2"
+        },
+        {
+          "path": "decision.candidates.1.targetId",
+          "eq": "edge-east-2"
+        },
+        {
+          "path": "decision.candidates.2.targetId",
+          "eq": "edge-west-1"
+        },
+        {
+          "path": "decision.candidates.3.targetId",
+          "eq": "edge-east-1"
+        },
+        {
+          "path": "decision.candidates.*.targetId",
+          "count": 4
+        },
+        {
+          "path": "decision.selected.accountId",
+          "eq": null
+        },
+        {
+          "path": "trace.matchedRuleId",
+          "eq": "default:chat"
+        }
+      ],
+      "expect": {
+        "ok": true,
+        "decision": {
+          "action": "admit_now",
+          "selected": {
+            "targetId": "edge-west-2",
+            "accountId": null,
+            "tier": "auto",
+            "keptCurrent": false,
+            "needsWakeup": false,
+            "assignedCpus": 0
+          },
+          "candidates": [
+            {
+              "targetId": "edge-west-2",
+              "accountId": null,
+              "tier": "auto",
+              "score": 132.3077
+            },
+            {
+              "targetId": "edge-east-2",
+              "accountId": null,
+              "tier": "auto",
+              "score": 128.4211
+            },
+            {
+              "targetId": "edge-west-1",
+              "accountId": null,
+              "tier": "auto",
+              "score": 52
+            },
+            {
+              "targetId": "edge-east-1",
+              "accountId": null,
+              "tier": "auto",
+              "score": 32.3077
+            }
+          ],
+          "why": null
+        },
+        "trace": {
+          "matchedRuleId": "default:chat",
+          "mode": "enforce",
+          "evaluatedTiers": [
+            {
+              "name": "auto",
+              "outcome": "matched"
+            }
+          ],
+          "filteredOut": [],
+          "filteredOutTruncated": false,
+          "scored": [
+            {
+              "targetId": "edge-west-2",
+              "accountId": null,
+              "tier": "auto",
+              "totalScore": 132.3077,
+              "breakdown": {
+                "legacy_not_full": 100,
+                "legacy_busy_weight": 12.3077,
+                "avoid_recent_station": 20,
+                "station_order": 0
+              }
+            },
+            {
+              "targetId": "edge-east-2",
+              "accountId": null,
+              "tier": "auto",
+              "totalScore": 128.4211,
+              "breakdown": {
+                "legacy_not_full": 100,
+                "legacy_busy_weight": 8.4211,
+                "avoid_recent_station": 20,
+                "station_order": 0
+              }
+            },
+            {
+              "targetId": "edge-west-1",
+              "accountId": null,
+              "tier": "auto",
+              "totalScore": 52,
+              "breakdown": {
+                "legacy_not_full": 0,
+                "legacy_busy_weight": 32,
+                "avoid_recent_station": 20,
+                "station_order": 0
+              }
+            },
+            {
+              "targetId": "edge-east-1",
+              "accountId": null,
+              "tier": "auto",
+              "totalScore": 32.3077,
+              "breakdown": {
+                "legacy_not_full": 0,
+                "legacy_busy_weight": 12.3077,
+                "avoid_recent_station": 20,
+                "station_order": 0
+              }
+            }
+          ],
+          "fairShare": null
+        }
+      }
+    },
+    {
+      "name": "default-chat-many-agents-rank-apart-beyond-rounding",
+      "fn": "decide",
+      "input": {
+        "policy": {
+          "version": 1,
+          "pools": [
+            {
+              "name": "auto",
+              "members": [
+                "edge-east-1",
+                "edge-east-2"
+              ]
+            }
+          ],
+          "rules": [
+            {
+              "id": "default:chat",
+              "match": {
+                "kind": "chat_placement"
+              },
+              "tiers": [
+                {
+                  "name": "auto",
+                  "pool": "auto"
+                }
+              ],
+              "scorers": [
+                {
+                  "name": "legacy_not_full",
+                  "weight": 100
+                },
+                {
+                  "name": "legacy_busy_weight",
+                  "weight": 80
+                },
+                {
+                  "name": "avoid_recent_station",
+                  "weight": 20
+                },
+                {
+                  "name": "station_order",
+                  "weight": 10
+                }
+              ],
+              "spilloverOn": [],
+              "strictScorerOrder": true,
+              "stationOnly": true
+            }
+          ]
+        },
+        "world": {
+          "targets": [
+            {
+              "id": "edge-east-1",
+              "kind": "station",
+              "wakeState": "hot",
+              "acceptAutoChats": true,
+              "cpus": 8,
+              "usage": {
+                "cores": 8,
+                "turns": 5001,
+                "cpu": 0
+              }
+            },
+            {
+              "id": "edge-east-2",
+              "kind": "station",
+              "wakeState": "hot",
+              "acceptAutoChats": true,
+              "cpus": 8,
+              "usage": {
+                "cores": 8,
+                "turns": 5000,
+                "cpu": 0
+              }
+            }
+          ],
+          "accounts": []
+        },
+        "request": {
+          "kind": "chat_placement",
+          "topK": 10
+        },
+        "nowMs": 1796600000000
+      },
+      "assert": [
+        {
+          "path": "decision.selected.targetId",
+          "eq": "edge-east-2"
+        },
+        {
+          "path": "trace.scored.0.totalScore",
+          "eq": 120.016
+        },
+        {
+          "path": "trace.scored.1.totalScore",
+          "eq": 120.016
+        }
+      ],
+      "expect": {
+        "ok": true,
+        "decision": {
+          "action": "admit_now",
+          "selected": {
+            "targetId": "edge-east-2",
+            "accountId": null,
+            "tier": "auto",
+            "keptCurrent": false,
+            "needsWakeup": false,
+            "assignedCpus": 0
+          },
+          "candidates": [
+            {
+              "targetId": "edge-east-2",
+              "accountId": null,
+              "tier": "auto",
+              "score": 120.016
+            },
+            {
+              "targetId": "edge-east-1",
+              "accountId": null,
+              "tier": "auto",
+              "score": 120.016
+            }
+          ],
+          "why": null
+        },
+        "trace": {
+          "matchedRuleId": "default:chat",
+          "mode": "enforce",
+          "evaluatedTiers": [
+            {
+              "name": "auto",
+              "outcome": "matched"
+            }
+          ],
+          "filteredOut": [],
+          "filteredOutTruncated": false,
+          "scored": [
+            {
+              "targetId": "edge-east-2",
+              "accountId": null,
+              "tier": "auto",
+              "totalScore": 120.016,
+              "breakdown": {
+                "legacy_not_full": 100,
+                "legacy_busy_weight": 0.016,
+                "avoid_recent_station": 20,
+                "station_order": 0
+              }
+            },
+            {
+              "targetId": "edge-east-1",
+              "accountId": null,
+              "tier": "auto",
+              "totalScore": 120.016,
+              "breakdown": {
+                "legacy_not_full": 100,
+                "legacy_busy_weight": 0.016,
+                "avoid_recent_station": 20,
+                "station_order": 0
+              }
+            }
+          ],
+          "fairShare": null
+        }
+      }
+    },
+    {
+      "name": "default-chat-shown-ahead-unless-just-used",
+      "fn": "decide",
+      "input": {
+        "policy": {
+          "version": 1,
+          "pools": [
+            {
+              "name": "auto",
+              "members": [
+                "edge-east-1",
+                "edge-east-2",
+                "edge-west-1"
+              ]
+            }
+          ],
+          "rules": [
+            {
+              "id": "default:chat",
+              "match": {
+                "kind": "chat_placement"
+              },
+              "tiers": [
+                {
+                  "name": "auto",
+                  "pool": "auto"
+                }
+              ],
+              "scorers": [
+                {
+                  "name": "legacy_not_full",
+                  "weight": 100
+                },
+                {
+                  "name": "legacy_busy_weight",
+                  "weight": 80
+                },
+                {
+                  "name": "avoid_recent_station",
+                  "weight": 20
+                },
+                {
+                  "name": "station_order",
+                  "weight": 10
+                }
+              ],
+              "spilloverOn": [],
+              "strictScorerOrder": true,
+              "stationOnly": true
+            }
+          ]
+        },
+        "world": {
+          "targets": [
+            {
+              "id": "edge-east-1",
+              "kind": "station",
+              "wakeState": "hot",
+              "acceptAutoChats": true,
+              "cpus": 8,
+              "usage": {
+                "cores": 8,
+                "turns": 2,
+                "cpu": 0
+              }
+            },
+            {
+              "id": "edge-east-2",
+              "kind": "station",
+              "wakeState": "hot",
+              "acceptAutoChats": true,
+              "cpus": 8,
+              "usage": {
+                "cores": 8,
+                "turns": 1,
+                "cpu": 0
+              }
+            },
+            {
+              "id": "edge-west-1",
+              "kind": "station",
+              "wakeState": "hot",
+              "acceptAutoChats": true,
+              "cpus": 8,
+              "usage": {
+                "cores": 8,
+                "turns": 1,
+                "cpu": 0
+              }
+            }
+          ],
+          "accounts": []
+        },
+        "request": {
+          "kind": "chat_placement",
+          "topK": 10,
+          "prefer": {
+            "stickyStation": "edge-east-1",
+            "avoidStation": "edge-east-2",
+            "stationOrder": [
+              "edge-west-1",
+              "edge-east-2",
+              "edge-east-1"
+            ]
+          }
+        },
+        "nowMs": 1796600000000
+      },
+      "assert": [
+        {
+          "path": "decision.candidates.0.targetId",
+          "eq": "edge-east-1"
+        },
+        {
+          "path": "decision.candidates.1.targetId",
+          "eq": "edge-west-1"
+        },
+        {
+          "path": "decision.candidates.2.targetId",
+          "eq": "edge-east-2"
+        },
+        {
+          "path": "decision.candidates.*.targetId",
+          "count": 3
+        }
+      ],
+      "expect": {
+        "ok": true,
+        "decision": {
+          "action": "admit_now",
+          "selected": {
+            "targetId": "edge-east-1",
+            "accountId": null,
+            "tier": "auto",
+            "keptCurrent": false,
+            "needsWakeup": false,
+            "assignedCpus": 0
+          },
+          "candidates": [
+            {
+              "targetId": "edge-east-1",
+              "accountId": null,
+              "tier": "auto",
+              "score": 150
+            },
+            {
+              "targetId": "edge-west-1",
+              "accountId": null,
+              "tier": "auto",
+              "score": 152.8571
+            },
+            {
+              "targetId": "edge-east-2",
+              "accountId": null,
+              "tier": "auto",
+              "score": 129.5238
+            }
+          ],
+          "why": null
+        },
+        "trace": {
+          "matchedRuleId": "default:chat",
+          "mode": "enforce",
+          "evaluatedTiers": [
+            {
+              "name": "auto",
+              "outcome": "matched"
+            }
+          ],
+          "filteredOut": [],
+          "filteredOutTruncated": false,
+          "scored": [
+            {
+              "targetId": "edge-east-1",
+              "accountId": null,
+              "tier": "auto",
+              "totalScore": 150,
+              "breakdown": {
+                "legacy_not_full": 100,
+                "legacy_busy_weight": 26.6667,
+                "avoid_recent_station": 20,
+                "station_order": 3.3333
+              }
+            },
+            {
+              "targetId": "edge-west-1",
+              "accountId": null,
+              "tier": "auto",
+              "totalScore": 152.8571,
+              "breakdown": {
+                "legacy_not_full": 100,
+                "legacy_busy_weight": 22.8571,
+                "avoid_recent_station": 20,
+                "station_order": 10
+              }
+            },
+            {
+              "targetId": "edge-east-2",
+              "accountId": null,
+              "tier": "auto",
+              "totalScore": 129.5238,
+              "breakdown": {
+                "legacy_not_full": 100,
+                "legacy_busy_weight": 22.8571,
+                "avoid_recent_station": 0,
+                "station_order": 6.6667
+              }
+            }
+          ],
+          "fairShare": null
+        }
+      }
+    },
+    {
+      "name": "default-connect-unknown-memory-loses-then-round-robin",
+      "fn": "decide",
+      "input": {
+        "policy": {
+          "version": 1,
+          "pools": [
+            {
+              "name": "connect:feishu-1",
+              "members": [
+                "edge-east-1",
+                "edge-east-2",
+                "edge-west-1",
+                "edge-west-2"
+              ]
+            }
+          ],
+          "rules": [
+            {
+              "id": "default:connect:feishu-1",
+              "match": {
+                "kind": "chat_placement",
+                "connectId": "feishu-1"
+              },
+              "tiers": [
+                {
+                  "name": "explicit",
+                  "pool": "connect:feishu-1"
+                }
+              ],
+              "scorers": [
+                {
+                  "name": "legacy_not_full",
+                  "weight": 100
+                },
+                {
+                  "name": "legacy_busy_weight",
+                  "weight": 80
+                },
+                {
+                  "name": "free_mem_ratio",
+                  "weight": 20
+                },
+                {
+                  "name": "station_order",
+                  "weight": 10
+                }
+              ],
+              "spilloverOn": [],
+              "strictScorerOrder": true,
+              "stationOnly": true
+            }
+          ]
+        },
+        "world": {
+          "targets": [
+            {
+              "id": "edge-east-1",
+              "kind": "station",
+              "wakeState": "hot",
+              "acceptAutoChats": true,
+              "cpus": 8,
+              "usage": {
+                "cores": 8,
+                "turns": 1,
+                "cpu": 0.1
+              }
+            },
+            {
+              "id": "edge-east-2",
+              "kind": "station",
+              "wakeState": "hot",
+              "acceptAutoChats": true,
+              "cpus": 8,
+              "usage": {
+                "cores": 8,
+                "turns": 1,
+                "cpu": 0.1,
+                "freeMemRatio": 0
+              }
+            },
+            {
+              "id": "edge-west-1",
+              "kind": "station",
+              "wakeState": "hot",
+              "acceptAutoChats": true,
+              "cpus": 8,
+              "usage": {
+                "cores": 8,
+                "turns": 1,
+                "cpu": 0.1,
+                "freeMemRatio": 0.5
+              }
+            },
+            {
+              "id": "edge-west-2",
+              "kind": "station",
+              "wakeState": "hot",
+              "acceptAutoChats": true,
+              "cpus": 8,
+              "usage": {
+                "cores": 8,
+                "turns": 1,
+                "cpu": 0.1,
+                "freeMemRatio": 0.5
+              }
+            }
+          ],
+          "accounts": []
+        },
+        "request": {
+          "kind": "chat_placement",
+          "connectId": "feishu-1",
+          "topK": 10,
+          "prefer": {
+            "stationOrder": [
+              "edge-west-2",
+              "edge-east-1",
+              "edge-east-2",
+              "edge-west-1"
+            ]
+          }
+        },
+        "nowMs": 1796600000000
+      },
+      "assert": [
+        {
+          "path": "decision.candidates.0.targetId",
+          "eq": "edge-west-2"
+        },
+        {
+          "path": "decision.candidates.1.targetId",
+          "eq": "edge-west-1"
+        },
+        {
+          "path": "decision.candidates.2.targetId",
+          "eq": "edge-east-2"
+        },
+        {
+          "path": "decision.candidates.3.targetId",
+          "eq": "edge-east-1"
+        },
+        {
+          "path": "decision.candidates.*.targetId",
+          "count": 4
+        }
+      ],
+      "expect": {
+        "ok": true,
+        "decision": {
+          "action": "admit_now",
+          "selected": {
+            "targetId": "edge-west-2",
+            "accountId": null,
+            "tier": "explicit",
+            "keptCurrent": false,
+            "needsWakeup": false,
+            "assignedCpus": 0
+          },
+          "candidates": [
+            {
+              "targetId": "edge-west-2",
+              "accountId": null,
+              "tier": "explicit",
+              "score": 142.8571
+            },
+            {
+              "targetId": "edge-west-1",
+              "accountId": null,
+              "tier": "explicit",
+              "score": 135.3571
+            },
+            {
+              "targetId": "edge-east-2",
+              "accountId": null,
+              "tier": "explicit",
+              "score": 127.8571
+            },
+            {
+              "targetId": "edge-east-1",
+              "accountId": null,
+              "tier": "explicit",
+              "score": 130.3571
+            }
+          ],
+          "why": null
+        },
+        "trace": {
+          "matchedRuleId": "default:connect:feishu-1",
+          "mode": "enforce",
+          "evaluatedTiers": [
+            {
+              "name": "explicit",
+              "outcome": "matched"
+            }
+          ],
+          "filteredOut": [],
+          "filteredOutTruncated": false,
+          "scored": [
+            {
+              "targetId": "edge-west-2",
+              "accountId": null,
+              "tier": "explicit",
+              "totalScore": 142.8571,
+              "breakdown": {
+                "legacy_not_full": 100,
+                "legacy_busy_weight": 22.8571,
+                "free_mem_ratio": 10,
+                "station_order": 10
+              }
+            },
+            {
+              "targetId": "edge-west-1",
+              "accountId": null,
+              "tier": "explicit",
+              "totalScore": 135.3571,
+              "breakdown": {
+                "legacy_not_full": 100,
+                "legacy_busy_weight": 22.8571,
+                "free_mem_ratio": 10,
+                "station_order": 2.5
+              }
+            },
+            {
+              "targetId": "edge-east-2",
+              "accountId": null,
+              "tier": "explicit",
+              "totalScore": 127.8571,
+              "breakdown": {
+                "legacy_not_full": 100,
+                "legacy_busy_weight": 22.8571,
+                "free_mem_ratio": 0,
+                "station_order": 5
+              }
+            },
+            {
+              "targetId": "edge-east-1",
+              "accountId": null,
+              "tier": "explicit",
+              "totalScore": 130.3571,
+              "breakdown": {
+                "legacy_not_full": 100,
+                "legacy_busy_weight": 22.8571,
+                "free_mem_ratio": 0,
+                "station_order": 7.5
+              }
+            }
+          ],
+          "fairShare": null
+        }
+      }
+    },
+    {
+      "name": "validate-strict-flags-said-only-when-true",
+      "fn": "validate",
+      "input": {
+        "version": 1,
+        "rules": [
+          {
+            "id": "a",
+            "strictScorerOrder": false,
+            "stationOnly": false
+          },
+          {
+            "id": "b",
+            "strictScorerOrder": true,
+            "stationOnly": true
+          }
+        ]
+      },
+      "assert": [
+        {
+          "path": "ok",
+          "eq": true
+        },
+        {
+          "path": "policy.rules.0.strictScorerOrder",
+          "count": 0
+        },
+        {
+          "path": "policy.rules.0.stationOnly",
+          "count": 0
+        },
+        {
+          "path": "policy.rules.1.strictScorerOrder",
+          "eq": true
+        },
+        {
+          "path": "policy.rules.1.stationOnly",
+          "eq": true
+        }
+      ],
+      "expect": {
+        "ok": true,
+        "policy": {
+          "version": 1,
+          "mode": "enforce",
+          "pools": [],
+          "rules": [
+            {
+              "id": "a",
+              "match": {},
+              "tolerations": [],
+              "tiers": [
+                {
+                  "name": "default",
+                  "pool": "",
+                  "split": [],
+                  "allowSleeping": false,
+                  "allowMeteredAccounts": true,
+                  "allowBackfill": false,
+                  "constraints": []
+                }
+              ],
+              "scorers": [],
+              "spilloverOn": [
+                "any"
+              ],
+              "strictMeteredPriority": false
+            },
+            {
+              "id": "b",
+              "match": {},
+              "tolerations": [],
+              "tiers": [
+                {
+                  "name": "default",
+                  "pool": "",
+                  "split": [],
+                  "allowSleeping": false,
+                  "allowMeteredAccounts": true,
+                  "allowBackfill": false,
+                  "constraints": []
+                }
+              ],
+              "scorers": [],
+              "spilloverOn": [
+                "any"
+              ],
+              "strictMeteredPriority": false,
+              "strictScorerOrder": true,
+              "stationOnly": true
+            }
+          ],
+          "accountResilience": {
+            "neverMoveOnQuotaUnavailable": true,
+            "neverMoveOnCrowdedShortWindow": true,
+            "hostDisconnectGraceMs": 600000,
+            "stickyMinMs": 0,
+            "circuitOpenAfterFailures": 3,
+            "circuitHalfOpenAfterMs": 60000,
+            "circuitCloseAfterSuccesses": 2
+          },
+          "fairShare": {
+            "perRequesterMaxShare": 1,
+            "action": "penalize",
+            "penalty": 100
+          },
+          "accountPolicies": []
+        }
+      }
     }
   ]
 }
