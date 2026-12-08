@@ -3638,12 +3638,14 @@ const certHere = (lock: Checked, h: Held, device: string, sub?: string): BoxCert
 
 /// Whether an encrypted-vault request lacks a key on this device (cannot be approved, saved, renamed or deleted here):
 /// - plain requests never need an encrypted vault key;
-/// - save requests mirror `#keepSaved` (after `setUp` and `notHere`): when the viewer already owns an active trusted
-///   vault, neither `r.vault` nor any active member vault is keyed on this device;
+/// - save requests mirror `#keepSaved` (taking precedence over `setUp` and `notHere` so an unkeyed device is guided to
+///   authorize on the existing personal vault first, then falls back to `notHere` if the station has not re-sealed yet):
+///   when the viewer already owns an active trusted personal vault, neither `r.vault` nor any active personal vault is
+///   keyed on this device;
 /// - use / describe / remove requests: the target vault exists, is not deleted, and is not keyed on this device
 ///   (including when `self === null`);
-/// - when `r` has not synced yet: falls back to whether the viewer's active member vaults (or own vaults for `save`
-///   once `setUp`) exist here with none keyed.
+/// - when `r` has not synced yet: falls back to whether the viewer's active member vaults (or own personal vaults for
+///   `save`) exist here with none keyed.
 function vaultNoKey(
   lock: Checked,
   h: Held,
@@ -3652,7 +3654,6 @@ function vaultNoKey(
   box: string | null | undefined,
   r: Request | undefined,
   save: boolean,
-  isSetUp: () => boolean,
   activeMemberVaults: () => Vault[],
 ): boolean {
   const keyed = (v: Vault): boolean =>
@@ -3660,8 +3661,6 @@ function vaultNoKey(
   if (r !== undefined) {
     if (r.vault === PLAIN) return false;
     if (r.save !== undefined) {
-      if (!isSetUp()) return false;
-      if (notHere(r, self?.device ?? null, box ?? null)) return false;
       const memberVaults = activeMemberVaults();
       const personalVaults = self === null ? [] : memberVaults.filter((v) => v.scope !== "workspace" && v.owner === self.sub);
       if (self === null || personalVaults.length === 0) return false;
@@ -3675,7 +3674,7 @@ function vaultNoKey(
   const memberVaults = activeMemberVaults();
   if (!save) return memberVaults.length > 0 && !memberVaults.some(keyed);
   const personalVaults = self === null ? [] : memberVaults.filter((v) => v.scope !== "workspace" && v.owner === self.sub);
-  return isSetUp() && personalVaults.length > 0 && !personalVaults.some(keyed);
+  return personalVaults.length > 0 && !personalVaults.some(keyed);
 }
 
 export function askAnswers(inner: Inner, ws: string, asks: { request: string; save: boolean; browse?: boolean; crossWs?: string }[]): AskAnswer[] {
@@ -3785,18 +3784,18 @@ export function askAnswers(inner: Inner, ws: string, asks: { request: string; sa
       return save ? { answer: "noKey" } : { answer: "noKey", lasts: lastsOf(r) };
     }
     const noKey = (): boolean =>
-      !plain && !(lock instanceof CoreError) && vaultNoKey(lock, h, self, mineOf(), boxShown(inner, mineOf()), r, save, isSetUp, activeMemberVaults);
+      !plain && !(lock instanceof CoreError) && vaultNoKey(lock, h, self, mineOf(), boxShown(inner, mineOf()), r, save, activeMemberVaults);
     if (save) {
       if (r?.describe !== undefined || r?.remove !== undefined) {
         return { answer: noKey() ? "noKey" : !plain && !isSetUp() ? "setUp" : "approve" };
       }
       const answer =
-        !plain && !isSetUp()
-          ? "setUp"
-          : notHere(r, self?.device ?? null, boxShown(inner, mineOf()) ?? null)
-            ? "notHere"
-            : noKey()
-              ? "noKey"
+        noKey()
+          ? "noKey"
+          : !plain && !isSetUp()
+            ? "setUp"
+            : notHere(r, self?.device ?? null, boxShown(inner, mineOf()) ?? null)
+              ? "notHere"
               : "approve";
       const saveTargets = answer === "approve" ? keyedTargets() : undefined;
       return {
@@ -4988,7 +4987,7 @@ export function vaultsView(inner: Inner, ws: string): J {
       }
       const listing = items(inner, ws, r.vault)[r.item]?.listing;
       const isSave = r.save !== undefined || r.describe !== undefined || r.remove !== undefined;
-      const noKey = !plain && vaultNoKey(lock, h, self, mine, box, r, isSave, () => setUp, activeMemberVaults);
+      const noKey = !plain && vaultNoKey(lock, h, self, mine, box, r, isSave, activeMemberVaults);
       return {
         ...requestRow(r, r.save?.name ?? r.describe?.was.name ?? r.remove?.name ?? listing?.name ?? null, h.vaults[r.vault]?.name ?? personal, listing?.lasts ?? h.vaults[r.vault]?.lasts ?? "chat"),
         ...(notHere(r, self?.device ?? null, box ?? null) ? { notHere: true } : {}),

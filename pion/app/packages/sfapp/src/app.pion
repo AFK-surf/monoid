@@ -243,7 +243,9 @@ fn open_where(src : sfbase::Source, wide : Bool, p : sfbase::Page) -> Unit {
     .Settings => sfdesk::settings_beside(sfdesk::settings_landing)
     // (on the tape from the page in use: over it, as a phone's is, back coming to it again)
     // (on the tape from the page in use: over it, as a phone's is, back coming to it again)
-    _ => if sfdesk::goes_over(p) { sfbase::app.nav.push_over(p) } else { sfbase::app.nav.push(p) }
+    _ => if sfbase::app.nav.top() != p {
+      if sfdesk::goes_over(p) { sfbase::app.nav.push_over(p) } else { sfbase::app.nav.push(p) }
+    }
   }
   if sfdesk::shown_in_page(p) {
     sfdesk::show_page()

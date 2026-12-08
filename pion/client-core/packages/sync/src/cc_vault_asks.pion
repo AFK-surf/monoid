@@ -531,7 +531,7 @@ fn ClientCore::vault_ask_answer(self : ClientCore, ws : String, request : String
       return ans(if self.vault_no_key(here, h, r, true) { "noKey" } else if !here.set_up { "setUp" } else { "approve" }, [])
     }
     let device = match here.me { Some((d, _)) => Some(d); None => None }
-    let a = if !here.set_up { "setUp" } else if vault_not_here(r, device, here.box_key) { "notHere" } else if self.vault_no_key(here, h, r, true) { "noKey" } else { "approve" }
+    let a = if self.vault_no_key(here, h, r, true) { "noKey" } else if !here.set_up { "setUp" } else if vault_not_here(r, device, here.box_key) { "notHere" } else { "approve" }
     let extra : Array[(String, base_codec::Json)] = []
     if a == "approve" {
       match vault_save_targets(here) {
