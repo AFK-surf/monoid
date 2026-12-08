@@ -223,6 +223,7 @@ pub fn Source::owned_by_parkable(src : Source, view : view::View, auto_park? : B
   } }
   owned_ref.v = Some(owned)
   if !view.alive() {
+    owned_ref.v = Option::None
     return (owned, park)
   }
   if auto_park {
@@ -241,7 +242,9 @@ pub fn Source::owned_by_parkable(src : Source, view : view::View, auto_park? : B
   }
   view.owns(fn() {
     owner.live.set(false)
-    match owned_ref.v {
+    let owned_now = owned_ref.v
+    owned_ref.v = Option::None
+    match owned_now {
       Some(owned) => parked_owner_set(owned, owner, false)
       Option::None => ()
     }
@@ -253,7 +256,7 @@ pub fn Source::owned_by_parkable(src : Source, view : view::View, auto_park? : B
     // (its shared topics' followers let go of with it, what still watches them or not (followed_forget_source); what
     // was worked out of what it read, nothing following it, let go of with it where it was ever put by:
     // kept_forget_source)
-    match owned_ref.v {
+    match owned_now {
       Some(owned) => {
         // (after the frame that draws it gone, never at once: a page's view let go between frames (a page popped by
         // home()) keeps what it followed asked till then, as a source let go does (source.mbt's), the frame after
