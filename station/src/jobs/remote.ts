@@ -1119,7 +1119,7 @@ export class Remote {
 
   /// `describe`'s answer: what this station takes, and how busy it is (`load`, LOAD_WAIT_MS at most).
   private async describe(peer = "", workspace = ""): Promise<Json> {
-    const answer: Json = { protocol: 1, version: this.version, os: OS, arch: ARCH, tasks: true, sessions: true, messages: true, reads: true, files: true, chats: true, acceptAutoChats: this.acceptAutoChats?.() === true, sync: 1, smallTasks: 1, fileChunkBytes: CHUNK, maxFileBytes: MAX_FILE };
+    const answer: Json = { protocol: 1, version: this.version, os: OS, arch: ARCH, tasks: true, peerPool: true, sessions: true, messages: true, reads: true, files: true, chats: true, acceptAutoChats: this.acceptAutoChats?.() === true, sync: 1, smallTasks: 1, fileChunkBytes: CHUNK, maxFileBytes: MAX_FILE };
     if (await this.diskGate.isPaused()) answer.diskLow = true;
     if (this.load !== null) answer.load = await this.measuredLoad();
     const ws = workspace || undefined;

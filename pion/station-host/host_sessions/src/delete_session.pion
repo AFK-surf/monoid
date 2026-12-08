@@ -421,6 +421,7 @@ fn finish_delete_local_session_at(
       release_archived_passwords(passwords,key,now)
       if let Some(d) = devices { d.notify_session_archived(key, workspace=orig_ws) }
       tell_removed(copies,db,key,gone)
+      tell_removed_events(owner,db,key,gone)
       reply(200,base_codec::json_stringify(base_codec::json_obj([("ok",base_codec::json_bool(true)),("workspace",base_codec::json_str(outcome))])))
     }
     (_,Err(e)) => if e.starts_with("unknown session") { coded(404,e,"station.refused.chat.gone") } else { said(409,e) }

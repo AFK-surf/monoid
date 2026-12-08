@@ -132,6 +132,18 @@ fn bus_count_connects(p : Plane, peer : String, method : String) -> Int {
       _ => ()
     }
   }
+  for k in p.net.pool.dialing.keys() {
+    match p.net.pool.dialing.get(k) {
+      Some(dial) => {
+        for i in 0..<dial.waiters.length() {
+          let q = dial.waiters[i]
+          if i == 0 && dial.call_id != 0L && p.net.active.contains(dial.call_id) { continue }
+          if q.peer == peer && q.method == method && (q.stage is Step::Connect) { n = n + 1 }
+        }
+      }
+      None => ()
+    }
+  }
   n
 }
 

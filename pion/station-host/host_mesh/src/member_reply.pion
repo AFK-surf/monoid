@@ -188,3 +188,48 @@ pub fn MemberAsk::read_more(self : MemberAsk) -> Bool {
 pub fn member_batch_read(ask : MemberAsk, path : String) -> MemberAsk {
   MemberAsk::{ ..ask, method: "GET", path, body: "", once: None }
 }
+
+// Coalesce adjacent `WriteControl` byte chunks into a single `istream.write` envelope so a
+// pipelined burst of control-stream replies does not multiply shell IPC calls or stall `door.queue`.
+fn coalesce_write_actions(actions : Array[mesh_door::DoorAction]) -> Array[mesh_door::DoorAction] {
+  let out : Array[mesh_door::DoorAction] = []
+  let mut pending : Array[Bytes] = []
+  for a in actions {
+    match a {
+      WriteControl(b) => pending.push(b)
+      _ => {
+        if pending.length() > 0 {
+          let merged = if pending.length() == 1 { pending[0] } else { station_common::bytes_concat_all(pending) }
+          out.push(mesh_door::DoorAction::WriteControl(merged))
+          pending = []
+        }
+        out.push(a)
+      }
+    }
+  }
+  if pending.length() > 0 {
+    let merged = if pending.length() == 1 { pending[0] } else { station_common::bytes_concat_all(pending) }
+    out.push(mesh_door::DoorAction::WriteControl(merged))
+  }
+  out
+}
+
+// Finishes a control-stream write step: flushes any queued envelope, completes a pending close once
+// drained, or resumes the paused `CredentialRead` when an admitted door's write queue empties.
+fn Plane::member_after_control_write(self : Plane, door : Door) -> Unit {
+  door.writing = false
+  self.member_flush(door)
+  if door.writing || door.queue.length() > 0 {
+    return
+  }
+  if self.members.refusal_stopped.contains(door.conn) && door.state.is_pending_close() {
+    let actions = door.state.complete_pending_close()
+    if actions.length() > 0 {
+      self.member_actions(door, actions)
+    }
+    return
+  }
+  if !door.state.is_closed() && !door.state.is_pending_close() && self.members.doors.contains(door.conn) {
+    self.member_issue(door.conn, CredentialRead, mesh_door::direct_istream_read(door.control))
+  }
+}

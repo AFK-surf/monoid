@@ -620,13 +620,13 @@ test "plugin connect fence asked of a station that refuses it (still draining): 
   pcx_ck(pcf_waiting(r) && sv.dialed.length() == 0 && net.unreached.length() == 0, "refused: waits, nothing dialed")
   let _ = net.refused.remove(pcf_pair("st_a", "st_b"))
   pcx_ck(pcf_held(pcf_settle(a, net, 1000L + PLUGIN_FENCE_RETRY_MS)) && sv.dialed == ["st_a"], "answered: started once")
-  let ok = host_mesh::PeerReply::{ token: 0L, result: Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("holds", base_codec::json_bool(false))]), None)), unreached: false, stopped: false }
-  let no = host_mesh::PeerReply::{ token: 0L, result: Err("still draining"), unreached: false, stopped: false }
-  let gone = host_mesh::PeerReply::{ token: 0L, result: Err("unreachable"), unreached: true, stopped: false }
+  let ok = host_mesh::PeerReply::{ token: 0L, result: Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("holds", base_codec::json_bool(false))]), None)), unreached: false, stopped: false, stopping: false, no_bytes: false }
+  let no = host_mesh::PeerReply::{ token: 0L, result: Err("still draining"), unreached: false, stopped: false, stopping: false, no_bytes: false }
+  let gone = host_mesh::PeerReply::{ token: 0L, result: Err("unreachable"), unreached: true, stopped: false, stopping: false, no_bytes: false }
   pcx_ck(plugin_reply_of(ok) is Some(Some(_)) && plugin_reply_of(no) is Some(None) && plugin_reply_of(gone) is None, "an answer, a refusal (reached), not reached")
-  let busy = host_mesh::PeerReply::{ token: 0L, result: Err("peer transport busy"), unreached: true, stopped: false }
-  let off = host_mesh::PeerReply::{ token: 0L, result: Err("peer transport unavailable: the station is not on the mesh yet"), unreached: true, stopped: false }
-  let stopped = host_mesh::PeerReply::{ token: 0L, result: Err("peer transport busy"), unreached: true, stopped: true }
+  let busy = host_mesh::PeerReply::{ token: 0L, result: Err("peer transport busy"), unreached: true, stopped: false, stopping: false, no_bytes: false }
+  let off = host_mesh::PeerReply::{ token: 0L, result: Err("peer transport unavailable: the station is not on the mesh yet"), unreached: true, stopped: false, stopping: false, no_bytes: false }
+  let stopped = host_mesh::PeerReply::{ token: 0L, result: Err("peer transport busy"), unreached: true, stopped: true, stopping: false, no_bytes: false }
   pcx_ck(plugin_reply_of(busy) is Some(None) && plugin_reply_of(off) is Some(None) && plugin_reply_of(stopped) is None, "never sent from here: held back as a refusal, never cut off (unless stopping)")
   let roster = fn(current : Bool) -> base_codec::Json { base_codec::json_obj([("current", base_codec::json_bool(current)), ("stations", base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str("st_b")), ("mode", base_codec::json_str("full"))])]))]) }
   pcx_ck(plugin_roster_stations(roster(true)) is Some(_) && plugin_roster_stations(roster(false)) is None, "a roster not current is none had")

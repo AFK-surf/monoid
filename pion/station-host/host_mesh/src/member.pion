@@ -592,7 +592,7 @@ fn Plane::member_gone(self : Plane, door : Door, secs : Int64) -> mesh_door::Str
 }
 
 fn Plane::member_actions(self : Plane, door : Door, actions : Array[mesh_door::DoorAction]) -> Unit {
-  for a in actions {
+  for a in coalesce_write_actions(actions) {
     match a {
       WriteControl(b) => door.queue.push(mesh_door::direct_istream_write(door.control,b))
       FinishControl => door.queue.push(mesh_door::direct_istream_finish(door.control))
@@ -677,21 +677,14 @@ fn Plane::member_control_done(self : Plane, door : Door, step : MemberStep, d : 
         door.state.rearm_pending_close(clock_monotonic_us()/1000L,REFUSED_CLOSE_CAP_MS)
         self.member_issue(door.conn,CredentialStopped,mesh_door::direct_istream_stopped(door.control))
       }
-      if open && self.members.doors.contains(door.conn) { self.member_issue(door.conn,CredentialRead,mesh_door::direct_istream_read(door.control)) }
+      if open && !door.writing && self.members.doors.contains(door.conn) { self.member_issue(door.conn,CredentialRead,mesh_door::direct_istream_read(door.control)) }
       if self.members.recheck {
         self.members.recheck = false
         self.ask_new_kept_person_locks(secs)
         self.members_changed(secs)
       }
     }
-    CredentialWrite => {
-      door.writing = false
-      self.member_flush(door)
-      if !door.writing && door.queue.length() == 0 && self.members.refusal_stopped.contains(door.conn) && door.state.is_pending_close() {
-        let actions = door.state.complete_pending_close()
-        if actions.length() > 0 { self.member_actions(door,actions) }
-      }
-    }
+    CredentialWrite => self.member_after_control_write(door)
     CredentialStopped => {
       if d.error == "" && door.state.is_pending_close() {
         self.members.refusal_stopped.set(door.conn,true)

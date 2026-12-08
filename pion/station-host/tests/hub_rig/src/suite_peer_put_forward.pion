@@ -122,7 +122,7 @@ fn verify_real_put_and_message_forwarding(w : World) -> Unit {
           Some(host_mesh::PlaneMessage::Roster(_, reply)) => {
             reply.tell(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("stations", base_codec::json_arr([]))]), None)))
           }
-          Some(host_mesh::PlaneMessage::AskFile(_, dest, req_str, handle, size, reply)) => {
+          Some(host_mesh::PlaneMessage::AskFile(_, dest, req_str, handle, size, _, _, reply)) => {
             let ro = station_sys::ReadOnlyFile::{ handle: handle, size: size }
             let raw = match ro.pread(0L, size) { Ok(b) => b.to_string(); Err(_) => "" }
             let _ = ro.close()
