@@ -90,7 +90,7 @@ struct DsStation {
   disk : Array[Option[station_ops::DiskSpace]]
   disk_fn : Array[() -> Option[station_ops::DiskSpace]]
   last_op : Array[String]
-  pending_shell : Array[Int]
+  pending_shell : Map[Int64, String]
 }
 
 struct DsHarness {
@@ -191,7 +191,7 @@ fn ds_open_station(
   let clock_ref0 = clock
   let off = shell_id_offset
   let last_op : Array[String] = [""]
-  let pending_shell : Array[Int] = [0]
+  let pending_shell : Map[Int64, String] = Map::new()
   let base = sessions_core::HostTransport::{
     ..live,
     now_ms: fn() -> Int64 { clock_ref0[0] },
@@ -199,7 +199,7 @@ fn ds_open_station(
     exit_process: fn(_ : Int) -> Unit { () },
     shell_call: fn(id : Int64, op : String, json : String, bytes : Option[Bytes]) -> Unit {
       last_op[0] = op + "#" + id.to_string()
-      pending_shell[0] = pending_shell[0] + 1
+      pending_shell.set(id, op)
       host_shim::shell_call(id + off, op, json, bytes)
     },
   }
@@ -636,10 +636,10 @@ fn DsHarness::pump_shell_events(self : DsHarness, wait_ms : Int64) -> Bool {
         match ev {
           host_shim::HostEvent::ShellDone(d) => {
             if d.id >= 1_000_000L {
-              if self.b.pending_shell[0] > 0 { self.b.pending_shell[0] = self.b.pending_shell[0] - 1 }
+              let _ = self.b.pending_shell.remove(d.id - 1_000_000L)
               self.b.engine.tr.on_shell_done(host_shim::ShellDone::{ id: d.id - 1_000_000L, error: d.error, json: d.json, bytes: d.bytes })
             } else {
-              if self.a.pending_shell[0] > 0 { self.a.pending_shell[0] = self.a.pending_shell[0] - 1 }
+              let _ = self.a.pending_shell.remove(d.id)
               self.a.engine.tr.on_shell_done(d)
             }
           }
@@ -754,21 +754,27 @@ fn DsHarness::wait_task_done(self : DsHarness, session : String, key : String) -
         last_json = base_codec::json_stringify(v)
         if st == "exited" || st == "failed" || st == "stopped" {
           let outgoing_path = ds_outgoing_path(self.a, session, key)
+          let mut settled = false
           for _ in 0..<200 {
             self.drain()
-            let done_delivered = if ds_dir_exists(outgoing_path) {
-              match base_codec::json_get(ds_read_json(outgoing_path), "delivered") {
-                Some(Bool(true)) => true
-                _ => false
-              }
-            } else {
-              true
+            let done_delivered = ds_dir_exists(outgoing_path) && match base_codec::json_get(ds_read_json(outgoing_path), "delivered") {
+              Some(Bool(true)) => true
+              _ => false
             }
-            let in_flight = self.a.pending_shell[0] > 0 || self.b.pending_shell[0] > 0 || self.a.remoting.asks.keys().length() > 0
+            let in_flight = self.a.pending_shell.length() > 0 || self.b.pending_shell.length() > 0 || self.a.remoting.asks.keys().length() > 0
             if done_delivered && !in_flight {
+              settled = true
               break
             }
             let _ = self.pump_shell_events(10L)
+          }
+          if !settled {
+            let deliv_s = if ds_dir_exists(outgoing_path) {
+              base_codec::json_stringify(base_codec::json_get(ds_read_json(outgoing_path), "delivered").unwrap_or(base_codec::json_null()))
+            } else {
+              "missing"
+            }
+            panic("wait_task_done settle timed out for " + key + " delivered=" + deliv_s + " a_shell=" + self.a.pending_shell.length().to_string() + " b_shell=" + self.b.pending_shell.length().to_string() + " a_asks=" + self.a.remoting.asks.keys().length().to_string() + " a_last=" + self.a.last_op[0] + " b_last=" + self.b.last_op[0])
           }
           return v
         }
