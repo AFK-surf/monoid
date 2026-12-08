@@ -175,7 +175,7 @@ test "b6b1 lock-topic-work: unchanged lock and vault pages for 300 members do no
 }
 
 test "b6b1 lock-topic-work: an unchanged handover page does not step its workspace chain again" {
-  let (rt, core, _, _) = ho_world("b6b1-topic-handover", HAND_OVER_FROM + 10.0)
+  let (rt, core, _, _) = ho_world("b6b1-topic-handover", HO_LEGACY_FROM + 10.0)
   let first = core.hand_over_state(LW_WS)
   lw_must(first.is_some(), "this is an actual handover page")
   let count = lock::stepped_count()

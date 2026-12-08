@@ -909,7 +909,7 @@ test("joining a locked workspace: the plane's frame comes before the join's answ
   assert.equal(cloud.leftOut(WS), null);
 });
 
-test("over the stations' own transport: a station the control plane stuffs in is refused, the lock's stations level each other", async () => {
+test("over the stations' own transport: a station the control plane stuffs in is refused, and a station of the lock brings another nothing of a chain that did not move", async () => {
   const { memoryMesh } = await import("./memory-mesh.ts");
   const { PEER_ALPN, peerCall, servePeer } = await import("../src/mesh/peer.ts");
   const { syncWith } = await import("../src/mesh/lock-sync.ts");
@@ -956,11 +956,18 @@ test("over the stations' own transport: a station the control plane stuffs in is
     const sourceCall = peerCall(source!, sourceCloud, at);
     assert.deepEqual(await sourceCall(target!.id(), WS, { method: "describe" }), { ran: "describe", for: source!.id() });
     assert.deepEqual(ran, [source!.id()], "nothing ran for the intruder");
-    // The target is behind: the source brings it level.
+    // The target is behind, and the source does as a station from before did (or one that would put in what the
+    // cloud's CAS never ordered): asked, the target says nothing of its chain, takes nothing put or offered, and its
+    // chain is as it was. The control plane alone brings it that entry (cloud/presence.ts).
     const more = signed(after(sourceCloud.locked()!.state!, "member", { sub: "bob", email: "b@x", role: "member" }), alice.signer);
     sourceCloud.takeLock([more]);
+    assert.deepEqual(await sourceCall(target!.id(), WS, { method: "lock.kept" }), { seq: -1, hash: null, genesis: null, hashes: [] });
+    assert.deepEqual(await sourceCall(target!.id(), WS, { method: "lock.head" }), { seq: -1, hash: null });
+    await assert.rejects(sourceCall(target!.id(), WS, { method: "lock.offer", entries: [more] }), /kept level through the control plane/);
+    await assert.rejects(sourceCall(target!.id(), WS, { method: "lock.put", entries: [more] }), /kept level through the control plane/);
     await syncWith(sourceCloud, sourceCall, target!.id());
-    assert.equal(targetCloud.locked()?.state?.seq, 1);
+    assert.equal(targetCloud.locked()?.state?.seq, 0, "nothing taken from a station");
+    assert.equal(targetCloud.lockKept().length, 1, "nothing kept aside");
   } finally {
     await Promise.all([target!.close(), source!.close(), intruder!.close()]);
   }

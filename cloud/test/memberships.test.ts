@@ -280,7 +280,7 @@ test("a station whose home is locked joins locked workspaces only; each one's lo
 });
 
 test("a workspace whose lock moved, on or off by what its root's log says (never here): joined as a locked one, joined from as the home with no refusal of the cloud's guess", async () => {
-  const h = await harness();
+  const h = await harness({ allowMoved: true });
   try {
     const alice = h.as(await h.login("alice"));
     const [moved, open, locked] = [await create(alice, "M"), await create(alice, "O"), await create(alice, "L")];

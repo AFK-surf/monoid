@@ -20,7 +20,6 @@ const { entryHash: stationHash, fold: stationFold } = await import("../../../sha
 const { MOVED_FROM_BUILD } = await import("../../../shared/moved-from.ts");
 const { Log, dev, ed, signed, viewerOf } = await import("../../../station/test/lock-moved-world.ts");
 const { key, signed: simSigned } = await import("../../../station/test/lock-world-sim.ts");
-const { HAND_OVER_FROM } = await import("../src/lock-handover.ts");
 const { entryHash, next } = await import("../src/lock.ts");
 const { httpError } = await import("../src/station/requests.ts");
 const { hex, utf8 } = await import("../src/util.ts");
@@ -37,7 +36,9 @@ type StationEntry = import("../../../shared/lock.ts").Entry;
 type CoreError = import("../src/error.ts").CoreError;
 
 const DAY = 86400;
-const T0 = HAND_OVER_FROM! + 30 * DAY;
+// (the date chains were handed over by themselves from while HAND_OVER_FROM was one: a host made for tests says
+// `handOverAuto` here, as no app's host hands one over now)
+const T0 = 1794614400 + 30 * DAY;
 const MINE = 7001;
 const seedOf = (n: number) => {
   const s = new Uint8Array(32);
@@ -94,6 +95,7 @@ async function setUp(o: Size) {
     host.advance(T0 * 1000 - host.nowMs());
     signIn(host);
     host.handOverByTests = false;
+    host.handOverAuto = true;
     now = Math.floor(host.nowMs() / 1000);
     host.storage.set(`personal-lock-${hex(utf8("s1"))}`, utf8(JSON.stringify(myLog)));
     host.storage.set("personal-signer-id", utf8(k.id));

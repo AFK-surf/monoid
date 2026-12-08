@@ -101,6 +101,12 @@ export interface Env {
    * member. Unset: they join as members, and a role given there stays. */
   OIDC_ROLE_CLAIM?: string;
   AUTH_SIGNING_KEY: string;
+  /**
+   * "1": a workspace lock's new `moved` entry is taken (src/directory/locks.ts `handover_disabled` otherwise). Only the
+   * tests' cloud says so (test/harness.ts `allowMoved`, test/dev.ts for scripts/e2e-local.sh's moved rounds); never a
+   * deployed cloud's var.
+   */
+  ALLOW_MOVED_FOR_TESTS?: string;
   ADMIN_TOKEN?: string;
   /**
    * Reads the console's bug reports, marks their status and replies to them, and nothing else (POST

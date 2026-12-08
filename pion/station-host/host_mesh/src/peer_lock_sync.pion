@@ -8,6 +8,9 @@ import "station_rules_bridge"
 // Peer-to-peer workspace lock sync over `stillfail/station/2` (`lock.head`, `lock.kept`, `lock.get`,
 // `lock.put`, `lock.offer`), plus bilateral hash-based reconciliation (`followLock`) with reply
 // draining and bounded exponential backoff retry, aligned 1:1 with `station/src/mesh/lock-sync.ts`.
+// Only a chain that moved is kept level so now, with its people's logs and bodies (and one a station has yet to pin):
+// a chain that did not move is the control plane's to keep level (`lock_cloud_level`, state.ts `Cloud.cloudLevel`), so
+// its stations ask each other nothing of it and take nothing of it from one another.
 
 let LOCK_SYNC_RETRY_MS : Int64 = 5000L
 let LOCK_SYNC_RETRY_MOST_MS : Int64 = 600000L
@@ -179,6 +182,9 @@ fn handle_peer_lock_rpc_in_store(
   let method = station_common::json_str_field(req, "method").unwrap_or("")
   if method != "lock.head" && method != "lock.kept" && method != "lock.get" && method != "lock.put" && method != "lock.offer" {
     return None
+  }
+  if lock_cloud_level(store, ws) {
+    return match answer_cloud_level(req) { Some(Ok(v)) => Some(Ok((v, false))); Some(Err(e)) => Some(Err(e)); None => None }
   }
   let ws_opt : Option[String] = if store.is_home(Some(ws)) { None } else { Some(ws) }
   let now_d = secs.to_double()
@@ -412,6 +418,8 @@ fn Plane::sync_locks_look(self : Plane, now : Int64, secs : Int64) -> Unit {
   let mut deferred = false
   for tgt in targets {
     let (ws, ws_opt, roster) = tgt
+    // (a chain that did not move, on or off: the control plane's to keep level, no station or rig of it asked)
+    if lock_cloud_level(store, ws) { continue }
     // One read of what is kept a round: a lock read as broken (it or its `.off` unreadable now) or a `.off` that
     // cannot be read holds every roster peer's retry; nothing below reads the disk again.
     let kept = store.chain(ws=ws_opt)

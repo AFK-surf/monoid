@@ -444,11 +444,29 @@ export function lockRoute(cloud: Cloud, method: string, query: [string, string][
     return [400, { error: "invalid JSON" }];
   }
   if (entries.length === 0 || entries.some((e) => e === null)) return [400, { error: "entries: lock entries" }];
+  // No chain is handed over to its people's logs any more (cloud/src/directory/locks.ts `handover_disabled`): where a
+  // chain that did not move is pinned (`Cloud.cloudLevel`), a `moved` this station does not keep already, on the chain
+  // or aside, is refused before anything is read of it, whoever signed it. Taken, it would make the chain the
+  // stations' own to keep level again and part this station from the cloud, which refuses that entry.
+  // `STILLFAIL_ALLOW_MOVED_FOR_TESTS=1` is scripts/e2e-local.sh's stations' alone, for the moved rounds.
+  if (cloud.cloudLevel?.(ws, false) === true && process.env.STILLFAIL_ALLOW_MOVED_FOR_TESTS !== "1") {
+    const had = new Set(cloud.lockKept(ws).map(hashOf));
+    if ((entries as Entry[]).some((e) => e.kind === "moved" && !had.has(hashOf(e)))) return [403, { error: "handover_disabled", code: "handover_disabled", head: lockHead(cloud, ws) }];
+  }
   try {
     if (cloud.chain(ws) === null) {
       if (viewer.role !== "owner") return [403, { error: "only the workspace's owner turns its lock on" }];
       // A moved chain: by the same door, on the same condition read on its state in force (moved-pin.ts `pinBrought`).
       if ((entries as Entry[]).some((e) => e.kind === "moved")) {
+        // Only one that moved before: the control plane's lock head for this workspace, as its state frame said it,
+        // is that very `moved` (a chain that moved stays at it for good, so a station new to a moved workspace is
+        // still pinned). One the plane never said (it has no lock there, another chain, or said nothing yet) is a
+        // chain handed over round the cloud, which takes none (`handover_disabled`): refused, nothing pinned.
+        if (cloud.provider() === "stillfail" && process.env.STILLFAIL_ALLOW_MOVED_FOR_TESTS !== "1") {
+          const said = cloud.planeLockHashes?.get(ws ?? "");
+          const movedAt = (entries as Entry[]).filter((e) => e.kind === "moved").map(hashOf);
+          if (said === undefined || !movedAt.includes(said)) return [403, { error: "handover_disabled", code: "handover_disabled", head: lockHead(cloud, ws) }];
+        }
         try {
           pinBrought(cloud, ws, viewer.workspace || cloud.home() || "", entries as Entry[], withState.logs, withState.bodies, { sub: viewer.sub, endpoint: viewer.device, base: viewer.lockDevice?.base, proof: viewer.lockDevice?.proof }, cloud.state?.station ?? "");
         } catch (e) {
