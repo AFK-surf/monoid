@@ -416,7 +416,7 @@ test("one whose manifest names a point this core does not know is never approved
   assert.ok(!knowsEveryPoint(JSON.stringify({ ...base, abi: "monoid-plugin-v2" })) && !knowsEveryPoint(JSON.stringify({ ...base, future: 1 })), "its ABI and keys alone");
   assert.ok(!knowsEveryPoint(JSON.stringify({ ...base, capabilities: { gpu: {} } })) && !knowsEveryPoint(JSON.stringify({ ...base, capabilities: { workspaceRead: ["vault"] } })), "capabilities it knows alone");
   assert.ok(knowsEveryPoint(JSON.stringify({ ...base, capabilities: { kv: { scope: "workspace", maxBytes: 64 }, workspaceRead: ["chats.meta"] } })), "ones it knows");
-  for (const caps of [{ kv: { scope: "workspace", maxBytes: 64, futureMode: 1 } }, { kv: { scope: "region", maxBytes: 64 } }, { kv: { scope: "station", maxBytes: 0 } }, { http: { outbound: [], hosts: [] } }, { secrets: [{ key: "k", label: "K", mode: "sealed" }] }, { schedSignal: { prefix: "p" } }, { identityClaim: "yes" }]) {
+  for (const caps of [{ kv: { scope: "workspace", maxBytes: 64, futureMode: 1 } }, { kv: { scope: "region", maxBytes: 64 } }, { kv: { scope: "station", maxBytes: 0 } }, { http: { outbound: [], hosts: [] } }, { secrets: [{ key: "k", label: "K", mode: "sealed" }] }, { schedSignal: { prefix: "p" } }, { schedSignal: { taintPrefix: 7 } }, { identityClaim: "yes" }]) {
     assert.ok(!knowsEveryPoint(JSON.stringify({ ...base, capabilities: caps })), JSON.stringify(caps));
   }
   assert.ok(!knowsEveryPoint(JSON.stringify({ ...base, limits: { gpuPages: 1 } })) && !knowsEveryPoint(JSON.stringify({ ...base, wasm: { ...base.wasm, arch: "x" } })), "limits and wasm keys it knows alone");

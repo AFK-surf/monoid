@@ -643,3 +643,50 @@ test "local traps: three plugins' runs past any queue's length are each kept who
   }
   remove_tree(d)
 }
+
+test "local traps: a new module inherits none of the old one's traps or quarantine, the disk not cleared first" {
+  let w1 = repo_file("pion/sched/packages/sched_plugin/testdata/trap_filter.wasm")
+  let a = crypto::sha256_hex(w1)
+  let b = rep("b", 64)
+  // (two of A's on disk; B in the registry before anything cleared them: B's first trap is its one)
+  let d = trap_filter_installed("lt-inherit")
+  keep_traps(d, WS, [run_of(TRAP_FILTER, a, false, 1L), run_of(TRAP_FILTER, a, false, 1L)])
+  ck(reg::local_of(must(load_local(d, WS), "local"), TRAP_FILTER).wasm_sha256 == a, "the disk names A")
+  let _ = ran_here(d, WS, TRAP_FILTER, b, "trap: x", false, 2L)
+  ck(!is_quarantined_here(d, WS, TRAP_FILTER, b), "B: one trap of its own, not quarantined")
+  // (A quarantined on disk, B installed with nothing cleared: B usable)
+  keep_traps(d, WS, [run_of(TRAP_FILTER, a, false, 3L)])
+  ck(reg::quarantine_of(must(load_local(d, WS), "local"), TRAP_FILTER).is_some(), "A quarantined on disk")
+  let r = must(load_registry(d, WS), "r")
+  let rb = reg::PluginRegistry::{ ..r, entries: [reg::InstalledPlugin::{ ..r.entries[0], wasm_sha256: b }] }
+  let st = local_over(d, must(load_local(d, WS), "local"), rb)
+  ck(reg::quarantine_of(st, TRAP_FILTER).is_none(), "B is not A: usable")
+  remove_tree(d)
+}
+
+test "local traps: a connect's run ends once its plugin is quarantined, and a driver started after it is lifted runs" {
+  let f = FakeWire::new()
+  let c = TestClock::{ now: 1000L }
+  let posted : Array[ConnectMessage] = []
+  let drv = echo_driver("lt-run", f, c, posted)
+  ck(drv.start() is Ok(_), "started")
+  let data = drv.tools.data
+  let sha = crypto::sha256_hex(echo_wasm())
+  for _ in 0..<3 {
+    let _ = ran_here(data, WS, ECHO_ID, sha, "trap: tool", false, host_shim::wall_ms())
+  }
+  let drained : Channel[String] = Channel::new(1)
+  drv.run(ConnectInbox::new(), host_runtime::CancelToken::new(), drained)
+  ck(drv.quarantined && drained.try_recv() == Ok(Some(ECHO_ID)), "ended at once, told drained")
+  // (lifted: a driver started anew takes the next frame)
+  install_tools(data, echo_manifest_text(), echo_wasm(), fn(_k) { true })
+  must(lift_quarantine(data, WS, ECHO_ID), "lifted")
+  let f2 = FakeWire::new()
+  let posted2 : Array[ConnectMessage] = []
+  let env = CallEnv::{ secret: fn(_p, k, h) { token_of(k, h) }, net: FakeNet::new().net(), stop: host_runtime::CancelToken::new(), now_ms: 1L, clock: fn() { c.now } }
+  let again = ConnectDriver::new(PluginTools::new(data, SyncBox::new()), WS, ECHO_ID, echo_manifest(), sha, echo_wasm(), f2.wire(), env, fn(msg) { posted2.push(msg) })
+  ck(again.start() is Ok(_), "started again")
+  server_says(again, 1L, message("alice@example.com", "room-1", "back"))
+  ck(posted2.length() == 1 && !again.quarantined, "it runs")
+  remove_tree(data)
+}

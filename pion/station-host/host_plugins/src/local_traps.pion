@@ -32,11 +32,16 @@ fn kept_key(data : String, ws : String, id : String, sha : String) -> String {
   data + "\n" + ws + "\n" + id + "\n" + sha
 }
 
-// `p` changed by one run (`why`: "" for a clean one) at `at_ms`.
-fn step(ws : String, p : reg::LocalPlugin, why : String, ok : Bool, at_ms : Int64) -> reg::LocalPlugin {
+// `p` changed by one run of module `sha` (`why`: "" for a clean one) at `at_ms`.
+fn step(ws : String, p : reg::LocalPlugin, sha : String, why : String, ok : Bool, at_ms : Int64) -> reg::LocalPlugin {
   let st = reg::LocalState::{ workspace: ws, plugins: [p] }
-  let next = if ok { reg::record_ok(st, p.id) } else { reg::record_trap(st, p.id, at_ms, why) }
+  let next = if ok { reg::record_ok(st, p.id) } else { reg::record_trap(st, p.id, at_ms, why, wasm_sha256=sha) }
   reg::local_of(next, p.id)
+}
+
+// Nothing kept of plugin `id` (module `sha`).
+fn fresh(id : String, sha : String) -> reg::LocalPlugin {
+  reg::LocalPlugin::{ id, traps: [], quarantined: None, wasm_sha256: sha }
 }
 
 fn same_local(a : reg::LocalPlugin, b : reg::LocalPlugin) -> Bool {
@@ -59,9 +64,14 @@ pub fn ran_here(data : String, ws : String, id : String, sha : String, why : Str
   let seed = if had {
     None
   } else {
+    // (what the disk keeps of another module of the plugin is not this one's)
     let p = match load_local(data, ws) {
-      Ok(st) => reg::local_of(st, id)
-      Err(_) => reg::LocalPlugin::{ id, traps: [], quarantined: None }
+      Ok(st) =>
+      match reg::local_of(st, id) {
+        q if q.wasm_sha256 == "" || q.wasm_sha256 == sha => q
+        _ => fresh(id, sha)
+      }
+      Err(_) => fresh(id, sha)
     }
     Some(LocalKept::{ plugin: p, sha, dirty: false, rev: 0 })
   }
@@ -69,10 +79,10 @@ pub fn ran_here(data : String, ws : String, id : String, sha : String, why : Str
   let base = match (m.get(key), seed) {
     (Some(k), _) => k
     (None, Some(k)) => k
-    (None, None) => LocalKept::{ plugin: reg::LocalPlugin::{ id, traps: [], quarantined: None }, sha, dirty: false, rev: 0 }
+    (None, None) => LocalKept::{ plugin: fresh(id, sha), sha, dirty: false, rev: 0 }
   }
   // (runs ending on several threads come in any order: `reg::record_trap` judges the window from the latest of them)
-  let next = step(ws, base.plugin, why, ok, at_ms)
+  let next = step(ws, base.plugin, sha, why, ok, at_ms)
   let changed = !same_local(next, base.plugin)
   let rev = if changed { LOCAL_REV.fetch_add(1) + 1 } else { base.rev }
   m.set(key, LocalKept::{ plugin: next, sha, dirty: base.dirty || changed, rev })
@@ -108,7 +118,13 @@ fn over_held(m : Map[String, LocalKept], data : String, st : reg::LocalState, r 
   for e in r.entries {
     match m.get(kept_key(data, st.workspace, e.id, e.wasm_sha256)) {
       Some(k) => out = with_local(out, k.plugin)
-      None => ()
+      None => {
+        // (what the disk keeps of another module of the plugin is not the installed one's)
+        let p = reg::local_of(out, e.id)
+        if p.wasm_sha256 != "" && p.wasm_sha256 != e.wasm_sha256 {
+          out = with_local(out, fresh(e.id, e.wasm_sha256))
+        }
+      }
     }
   }
   out

@@ -592,7 +592,13 @@ pub fn ConnectDriver::run(self : ConnectDriver, inbox : ConnectInbox, stop : hos
   if !self.started && !host_runtime::cancelled(stop) {
     let _ = self.start()
   }
-  while !host_runtime::cancelled(stop) {
+  // (one quarantined here, by its own traps or another surface's, runs no more: it ends, so that once lifted a new
+  // driver is started for it)
+  while !host_runtime::cancelled(stop) && !self.quarantined {
+    if is_quarantined_here(self.tools.data, self.ws, self.id, self.sha) {
+      self.quarantine()
+      break
+    }
     let due = self.next_due()
     let wait = if due < 0L { -1L } else if due <= self.now() { 0L } else { due - self.now() }
     if wait < 0L {
@@ -619,7 +625,7 @@ pub fn ConnectDriver::run(self : ConnectDriver, inbox : ConnectInbox, stop : hos
       }
       self.take(it)
     }
-    if host_runtime::cancelled(stop) {
+    if host_runtime::cancelled(stop) || self.quarantined {
       break
     }
     self.fire_due(stop=stop)

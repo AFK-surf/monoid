@@ -166,7 +166,8 @@ function knowsCapabilities(caps: Record<string, unknown>): boolean {
   if (!keysIn(caps, CAPABILITY_KEYS) || !keysIn(caps.http, NET_KEYS) || !keysIn(caps.ws, NET_KEYS) || !keysIn(caps.kv, KV_KEYS)) return false;
   if (isObj(caps.kv) && (!["station", "workspace"].includes(caps.kv.scope as string) || !Number.isInteger(caps.kv.maxBytes) || (caps.kv.maxBytes as number) <= 0 || (caps.kv.maxBytes as number) > MAX_KV_BYTES)) return false;
   if (caps.secrets !== undefined && (!Array.isArray(caps.secrets) || !caps.secrets.every((s) => keysIn(s, SECRET_KEYS) && isObj(s) && (s.mode === undefined || s.mode === "inject" || s.mode === "raw") && keysIn(s.inject, INJECT_KEYS)))) return false;
-  if (!keysIn(caps.schedSignal, ["taintPrefix"]) || (caps.identityClaim !== undefined && typeof caps.identityClaim !== "boolean")) return false;
+  if (!keysIn(caps.schedSignal, ["taintPrefix"]) || (isObj(caps.schedSignal) && typeof caps.schedSignal.taintPrefix !== "string")) return false;
+  if (caps.identityClaim !== undefined && typeof caps.identityClaim !== "boolean") return false;
   return caps.workspaceRead === undefined || (Array.isArray(caps.workspaceRead) && caps.workspaceRead.every((w) => typeof w === "string" && WORKSPACE_READ.includes(w)));
 }
 
