@@ -379,7 +379,6 @@ fn ClientCore::wire_station_hooks(
     self.chat_moves_rows(st, rows)
     self.local_outbox.retire_renamed_rows(st, rows)
     let _ = self.local_outbox.activate_restore_guards(st, rows)
-    self.rows_memo.begin_rows_told()
     for row in rows {
       self.rows_memo.row_told(st, row.id, row.before, row.after)
       staged_row_sessions.set(row.id, true)

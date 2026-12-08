@@ -456,6 +456,7 @@ export class AccountDb {
       // the station's chat rows, so none of the rolled-back rows or first-list marker can be announced.
       changes.chats.clear();
       changes.firstChats.clear();
+      changes.rolledBack = true;
       // What was read is not what is kept any more.
       this.#cache.clear();
       this.kept.forget();

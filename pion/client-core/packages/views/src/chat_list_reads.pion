@@ -132,11 +132,6 @@ fn RowsMemo::list_for(self : RowsMemo, key : String) -> ListReads {
   list
 }
 
-// Per-list `told` / `told_seen` accumulate across coalesced bursts and are cleared when consumed by `project_chats`.
-pub fn RowsMemo::begin_rows_told(self : RowsMemo) -> Unit {
-  let _ = self
-}
-
 /// Drop cached list reads for `station` after untracked SQL mutations, viewer mark updates, or incoming moves.
 pub fn RowsMemo::invalidate_station(self : RowsMemo, station : String) -> Unit {
   for key in self.list_keys {
@@ -332,9 +327,18 @@ fn ListReads::row_told(list : ListReads, station : String, id : String, before :
   }
   let f = list.filter
   match (before, after) {
-    (Some(a), Some(b)) => if !row_may_enter_list(a, q, f) && !row_may_enter_list(b, q, f) { return }
-    (Some(a), None) => if !row_may_enter_list(a, q, f) { return }
-    (None, Some(b)) => if !row_may_enter_list(b, q, f) { return }
+    (Some(a), Some(b)) => if !row_may_enter_list(a, q, f) && !row_may_enter_list(b, q, f) {
+      list.told.remove(dk)
+      return
+    }
+    (Some(a), None) => if !row_may_enter_list(a, q, f) {
+      list.told.remove(dk)
+      return
+    }
+    (None, Some(b)) => if !row_may_enter_list(b, q, f) {
+      list.told.remove(dk)
+      return
+    }
     (None, None) => ()
   }
   // A snapshot may contain every record. Hold only a window's worth until its next read, while updating existing entries.

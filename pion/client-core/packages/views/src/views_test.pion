@@ -1528,16 +1528,14 @@ test "ListReads fast-return and window maintenance on ignored, coalesced, cold, 
     sql::SqlResult::Err(e) => panic(e.message)
   }
 
-  // 1) Ignored led=1 and mine=false updates across two coalesced bursts (`begin_rows_told` called between them):
+  // 1) Ignored led=1 and mine=false updates across two coalesced bursts:
   //    must keep `list.body`, `list.window`, `list.counts` intact and run 0 SQL queries!
   let led_b = vt_make_chat_doc("sub-1", "Sub 1 updated", now + 6000L, true, led=true)
   vt_upsert_chat(fake, "ws/st-1", "sub-1", led_b, now + 6000L, true, led=true)
-  memo.begin_rows_told()
   memo.row_told("ws/st-1", "sub-1", Some(led_a), Some(led_b))
 
   let other_b = vt_make_chat_doc("other-1", "Other 1 updated", now + 7000L, false)
   vt_upsert_chat(fake, "ws/st-2", "other-1", other_b, now + 7000L, false)
-  memo.begin_rows_told()
   memo.row_told("ws/st-2", "other-1", Some(other_a), Some(other_b))
 
   fake.ran.clear()
@@ -1557,7 +1555,6 @@ test "ListReads fast-return and window maintenance on ignored, coalesced, cold, 
   let c7_b = vt_make_chat_doc("c-7", "Chat 7 tick", now - 6500L, true)
   docs.set("ws/st-2:c-7", c7_b)
   vt_upsert_chat(fake, "ws/st-2", "c-7", c7_b, now - 6500L, true, ord=7.0)
-  memo.begin_rows_told()
   memo.row_told("ws/st-2", "c-7", Some(c7_a), Some(c7_b))
 
   fake.ran.clear()
@@ -1577,7 +1574,6 @@ test "ListReads fast-return and window maintenance on ignored, coalesced, cold, 
   let c2_b = vt_make_chat_doc("c-2", "Chat 2 active", now + 2000L, true)
   docs.set("ws/st-1:c-2", c2_b)
   vt_upsert_chat(fake, "ws/st-1", "c-2", c2_b, now + 2000L, true, ord=2.0)
-  memo.begin_rows_told()
   memo.row_told("ws/st-1", "c-2", Some(c2_a), Some(c2_b))
 
   fake.ran.clear()
@@ -1603,7 +1599,6 @@ test "ListReads fast-return and window maintenance on ignored, coalesced, cold, 
   let c7_tie = vt_make_chat_doc("c-7", "Chat 7 tie", now - 3000L, true)
   docs.set("ws/st-2:c-7", c7_tie)
   vt_upsert_chat(fake, "ws/st-2", "c-7", c7_tie, now - 3000L, true, ord=0.0)
-  memo.begin_rows_told()
   memo.row_told("ws/st-2", "c-7", Some(c7_b), Some(c7_tie))
 
   let after_tie = match project_chats(
@@ -1624,7 +1619,6 @@ test "ListReads fast-return and window maintenance on ignored, coalesced, cold, 
   let c2_drop = vt_make_chat_doc("c-2", "Chat 2 dropped", now - 9000L, true)
   docs.set("ws/st-1:c-2", c2_drop)
   vt_upsert_chat(fake, "ws/st-1", "c-2", c2_drop, now - 9000L, true, ord=2.0)
-  memo.begin_rows_told()
   memo.row_told("ws/st-1", "c-2", Some(c2_b), Some(c2_drop))
 
   let after_drop = match project_chats(
@@ -1639,6 +1633,33 @@ test "ListReads fast-return and window maintenance on ignored, coalesced, cold, 
     sql::SqlResult::Err(e) => panic(e.message)
   }
   assert(protocol::json_equal(after_drop, fresh_drop))
+
+  // 6) Coalesced bursts where a row leaves the list in burst 1 (recording `told[dk] = after1`) and is
+  //    updated again while excluded in burst 2: early-return must evict stale `told[dk]` so `after1` never lingers.
+  let c0_a = match docs.get("ws/st-1:c-0") { Some(v) => v; None => panic("missing c-0") }
+  let c0_left = vt_make_chat_doc("c-0", "Stale burst 1", now + 3000L, false)
+  let c0_again = vt_make_chat_doc("c-0", "Fresh burst 2", now + 4000L, false)
+  vt_upsert_chat(fake, "ws/st-1", "c-0", c0_again, now + 4000L, false, ord=0.0)
+  memo.row_told("ws/st-1", "c-0", Some(c0_a), Some(c0_left))
+  memo.row_told("ws/st-1", "c-0", Some(c0_left), Some(c0_again))
+  for key in memo.list_keys {
+    match memo.lists.get(key) {
+      Some(list) => assert(!list.told.contains(memo_key("ws/st-1", "c-0")))
+      None => ()
+    }
+  }
+  let after_leave = match project_chats(
+    db, "ws", stations, now, memo, marks, window_limit=4, mine_only=true,
+    changed_keys=Some([("ws/st-1", "c-0")]),
+  ) {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  let fresh_leave = match project_chats(db, "ws", stations, now, RowsMemo::new(), marks, window_limit=4, mine_only=true) {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  assert(protocol::json_equal(after_leave, fresh_leave))
 }
 
 test "ListReads invalidates cached body when an opener chat title changes" {
@@ -1692,7 +1713,6 @@ test "ListReads invalidates cached body when an opener chat title changes" {
   let parent_b = vt_make_chat_doc("p-1", "New Parent", now - 50000L, false)
   parent_titles.set("p-1", "New Parent")
   vt_upsert_chat(fake, "ws/st-1", "p-1", parent_b, now - 50000L, false)
-  memo.begin_rows_told()
   memo.row_told("ws/st-1", "p-1", Some(parent_a), Some(parent_b))
 
   let v2 = match project_chats(
@@ -1770,7 +1790,6 @@ test "ListReads randomized differential fuzz matches fresh RowsMemo on every ste
       let next_doc = vt_make_chat_doc(id, "S" + step.to_string() + "-" + id, next_la, next_mine, led=next_led, pinned=next_pin)
       docs.set(key, (next_doc, next_la, next_mine, next_led, next_pin))
       vt_upsert_chat(fake, st, id, next_doc, next_la, next_mine, led=next_led, pinned_at=next_pin, ord=idx.to_double())
-      memo.begin_rows_told()
       memo.row_told(st, id, Some(prev_doc), Some(next_doc))
       dirty.push((st, id))
     }

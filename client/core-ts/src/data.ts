@@ -12,7 +12,19 @@ import { AccountDb, LIST_OF, MD_SHOWN_EVERY, foundOf, type ChatFound, type Chang
 import type { SharedMarkKind, SharedMarksSnapshot, SharedMeta, SharedSyncTags } from "./db/chats.ts";
 import type { SyncTagRecord } from "./db/docs.ts";
 import { KEPT as BESIDE, type AnyKept, type Kept, type Maker, type Owner } from "./db/kept.ts";
-import { CHAT_READS, chatKeys, type ChatKeys, type ChatRead, type ReadKey } from "./db/chat-reads.ts";
+import {
+  CHAT_READS,
+  chatKeys,
+  chatWindowRowCompare,
+  matchesChatGroupLatest,
+  matchesChatWindow,
+  type ChatGroupLatestMatchSpec,
+  type ChatKeys,
+  type ChatRead,
+  type ChatWindowFilter,
+  type ChatWindowMatchSpec,
+  type ReadKey,
+} from "./db/chat-reads.ts";
 import type { Host, Sql, SqlRow, SqlValue } from "./host.ts";
 import { HostError, SqlError, sqlError } from "./host.ts";
 import { olderMdKeys, type MdStore } from "./markdown.ts";
@@ -27,7 +39,7 @@ import { ofAddress } from "./workspace.ts";
 import { glanced } from "./work.ts";
 
 export { frozen };
-export type { ListKind, RowChange };
+export type { ChatWindowFilter, ListKind, RowChange };
 
 /// Memoizes `{ ...workspace, station_memberships }` by `(workspace, station_memberships)` identity for `Data.held`.
 const workspaceHeldCache = new WeakMap<object, { sm: unknown; value: unknown }>();
@@ -547,34 +559,10 @@ const NAMED_PAIRS_KEPT = 2048;
 
 type NamedBest = { station: string; archived: boolean; id: string; ord: number; title: string | null; thread: number | null; archivedMark: boolean };
 
-/// Filter predicate matching a declared `CHAT_READS.window*` SQL query (`projectMode`: 0 = any, 1 = null or `""`,
-/// 2 = exact `project` including `""`, 3 = `project IS NULL` only for `windowUnclassified`).
-export type ChatWindowFilter = {
-  readonly mine: boolean;
-  readonly hidden: 0 | 1 | 2;
-  readonly watching: boolean;
-  readonly unread: boolean;
-  readonly tag?: string;
-  readonly projectMode: 0 | 1 | 2 | 3;
-  readonly project?: string;
-  readonly threads: readonly string[];
-  readonly sessions: readonly string[];
-  readonly limit: number;
-};
-
-type WindowCacheEntry = {
+type WindowCacheEntry = ChatWindowMatchSpec & {
   readonly db: AccountDb;
   readonly stationSet: ReadonlySet<string>;
   readonly place: ReadonlyMap<string, number>;
-  readonly mine: boolean;
-  readonly hidden: 0 | 1 | 2;
-  readonly watching: boolean;
-  readonly unread: boolean;
-  readonly tag: string | null;
-  readonly projectMode: 0 | 1 | 2 | 3;
-  readonly project: string;
-  readonly apartThreads: ReadonlySet<string>;
-  readonly apartSessions: ReadonlySet<string>;
   readonly limit: number;
   readonly signal: ReactiveSource<number>;
   revision: number;
@@ -582,68 +570,15 @@ type WindowCacheEntry = {
   rows: ChatFound[];
 };
 
-type GroupLatestEntry = {
+type GroupLatestEntry = ChatGroupLatestMatchSpec & {
   readonly db: AccountDb;
   readonly station: string;
-  readonly mine: boolean;
-  readonly hidden: 0 | 1 | 2;
-  readonly watching: boolean;
-  readonly hasNull: boolean;
-  readonly projects: ReadonlySet<string>;
-  readonly apartThreads: ReadonlySet<string>;
-  readonly apartSessions: ReadonlySet<string>;
   readonly signal: ReactiveSource<number>;
   revision: number;
   dirty: boolean;
   maxByProj: Map<string | null, number | null>;
   rows: SqlRow[];
 };
-
-function matchesWindowEntry(c: ChatKeys | undefined, e: WindowCacheEntry): boolean {
-  if (c === undefined || c.archived || c.led) return false;
-  if (e.mine && !c.mine) return false;
-  if (e.hidden !== 2 && (c.hidden ? 1 : 0) !== e.hidden) return false;
-  if (e.watching && !c.watched) return false;
-  if (e.unread && c.record?.unread !== true) return false;
-  if (e.tag !== null && !c.tags.includes(e.tag)) return false;
-  if (e.projectMode === 1) {
-    if (c.project !== null && c.project !== "") return false;
-  } else if (e.projectMode === 2) {
-    if (c.project !== e.project) return false;
-  } else if (e.projectMode === 3) {
-    if (c.project !== null) return false;
-  }
-  if (e.apartThreads.size > 0 && c.thread !== null && e.apartThreads.has(`${c.station}\u0001${c.thread}`)) return false;
-  if (e.apartSessions.size > 0 && c.session !== null && e.apartSessions.has(`${c.station}\u0001${c.session}`)) return false;
-  return true;
-}
-
-function windowRowCompare(a: ChatFound, b: ChatFound, place: ReadonlyMap<string, number>): number {
-  const pa = typeof a.cols[0] === "number";
-  const pb = typeof b.cols[0] === "number";
-  if (pa !== pb) return pa ? -1 : 1;
-  if (pa && a.cols[0] !== b.cols[0]) return (b.cols[0] as number) - (a.cols[0] as number);
-  const la = typeof a.cols[1] === "number" ? a.cols[1] : 0;
-  const lb = typeof b.cols[1] === "number" ? b.cols[1] : 0;
-  if (la !== lb) return lb - la;
-  const sa = place.get(a.station) ?? -1;
-  const sb = place.get(b.station) ?? -1;
-  if (sa !== sb) return sa - sb;
-  const oa = typeof a.cols[2] === "number" ? a.cols[2] : 0;
-  const ob = typeof b.cols[2] === "number" ? b.cols[2] : 0;
-  if (oa !== ob) return oa - ob;
-  return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
-}
-
-function matchesGroupLatestEntry(c: ChatKeys | undefined, e: GroupLatestEntry): boolean {
-  if (c === undefined || c.archived || c.led) return false;
-  if (e.mine && !c.mine) return false;
-  if (e.hidden !== 2 && (c.hidden ? 1 : 0) !== e.hidden) return false;
-  if (e.watching && !c.watched) return false;
-  if (e.apartThreads.size > 0 && c.thread !== null && e.apartThreads.has(`${c.station}\u0001${c.thread}`)) return false;
-  if (e.apartSessions.size > 0 && c.session !== null && e.apartSessions.has(`${c.station}\u0001${c.session}`)) return false;
-  return c.project === null ? e.hasNull : e.projects.has(c.project);
-}
 
 function rebuildGroupLatestRows(maxByProj: Map<string | null, number | null>): SqlRow[] {
   const out: SqlRow[] = [];
@@ -1333,6 +1268,22 @@ export class Data {
       for (const l of this.#logChanged) l(table, station, id);
     }
     for (const station of slackStations) this.#refreshSlackNames(station);
+    // On SQLite rollback (e.g. disk full), `readChats` holds uncommitted before/after diffs: mark all live caches for
+    // `db` dirty so subscribers re-read durable SQLite state instead of applying rolled-back deltas into RAM.
+    if (changes.rolledBack) {
+      for (const entry of this.#chatWindows.values()) {
+        if (entry.db === db) {
+          entry.dirty = true;
+          entry.signal.set((entry.revision = ++this.#revisions));
+        }
+      }
+      for (const entry of this.#chatGroupLatests.values()) {
+        if (entry.db === db) {
+          entry.dirty = true;
+          entry.signal.set((entry.revision = ++this.#revisions));
+        }
+      }
+    }
     // Each declared read told by the keys a written row says, before and after (db/chat-reads.ts `of`), one with `by`
     // only where what of a row its answer reads differs before and after (or the row came or went); the records a read
     // found by their own keys (CHAT_RECORD); whether it is marked worked out only while the station's marks are read.
@@ -1344,7 +1295,7 @@ export class Data {
         told.add(key);
         this.#tellQueryKey(key);
       };
-      const trackLiveCaches = this.#chatWindows.size > 0 || this.#chatGroupLatests.size > 0;
+      const trackLiveCaches = !changes.rolledBack && (this.#chatWindows.size > 0 || this.#chatGroupLatests.size > 0);
       const cachePairs: [ChatKeys | undefined, ChatKeys | undefined][] | null = trackLiveCaches ? [] : null;
       for (const row of rows.values()) {
         tellKey(readKeyStr(CHAT_RECORD, [station, row.archived ? 1 : 0, row.id]));
@@ -1524,8 +1475,8 @@ export class Data {
       let touched = false;
       for (let pi = 0; pi < pairs.length; pi++) {
         const [before, after] = pairs[pi]!;
-        const inBefore = matchesWindowEntry(before, entry);
-        const inAfter = matchesWindowEntry(after, entry);
+        const inBefore = matchesChatWindow(before, entry);
+        const inAfter = matchesChatWindow(after, entry);
         if (!inBefore && !inAfter) continue;
         const id = (after ?? before)!.id;
         let idx = -1;
@@ -1551,7 +1502,7 @@ export class Data {
               const cur = entry.rows[idx]!;
               entry.rows = entry.rows.slice();
               entry.rows[idx] = { station: cur.station, archived: cur.archived, id: cur.id, cols: [a.pinnedAt, a.lastActive, a.ord], record: undefined };
-              entry.rows.sort((x, y) => windowRowCompare(x, y, entry.place));
+              entry.rows.sort((x, y) => chatWindowRowCompare(x, y, entry.place));
               touched = true;
             } else {
               entry.dirty = true;
@@ -1596,8 +1547,8 @@ export class Data {
       let mutated = false;
       for (let pi = 0; pi < pairs.length; pi++) {
         const [before, after] = pairs[pi]!;
-        const inBefore = matchesGroupLatestEntry(before, entry);
-        const inAfter = matchesGroupLatestEntry(after, entry);
+        const inBefore = matchesChatGroupLatest(before, entry);
+        const inAfter = matchesChatGroupLatest(after, entry);
         if (!inBefore && !inAfter) continue;
         if (inBefore && inAfter && before!.project === after!.project) {
           const proj = after!.project;
@@ -2542,7 +2493,7 @@ export class Data {
       const params = read.params(subP);
       const key = `${db.name}${SEP}${read.sql}${SEP}${JSON.stringify(params)}`;
       let entry = this.#chatWindows.get(key);
-      if (entry === undefined) {
+      if (entry === undefined || entry.db !== db) {
         const revision = ++this.#revisions;
         const stationSet = new Set(stations);
         const place = new Map<string, number>();
@@ -2551,7 +2502,7 @@ export class Data {
         for (let i = 0; i < filter.threads.length; i++) apartThreads.add(filter.threads[i]!);
         const apartSessions = new Set<string>();
         for (let i = 0; i < filter.sessions.length; i++) apartSessions.add(filter.sessions[i]!);
-        entry = {
+        const created: WindowCacheEntry = {
           db,
           stationSet,
           place,
@@ -2565,11 +2516,14 @@ export class Data {
           apartThreads,
           apartSessions,
           limit: filter.limit,
-          signal: signal(revision, () => this.#chatWindows.delete(key)),
+          signal: signal(revision, () => {
+            if (this.#chatWindows.get(key) === created) this.#chatWindows.delete(key);
+          }),
           revision,
           dirty: true,
           rows: [],
         };
+        entry = created;
         this.#chatWindows.set(key, entry);
       }
       if (entry.dirty) {
@@ -2597,14 +2551,14 @@ export class Data {
     const params = CHAT_READS.groupLatest.params(p);
     const key = `${db.name}${SEP}${JSON.stringify(params)}`;
     let entry = this.#chatGroupLatests.get(key);
-    if (entry === undefined) {
+    if (entry === undefined || entry.db !== db) {
       const revision = ++this.#revisions;
       const prefix = `${p.station}\u0001`;
       const apartThreads = new Set<string>();
       for (let i = 0; i < p.threads.length; i++) if (p.threads[i]!.startsWith(prefix)) apartThreads.add(p.threads[i]!);
       const apartSessions = new Set<string>();
       for (let i = 0; i < p.sessions.length; i++) if (p.sessions[i]!.startsWith(prefix)) apartSessions.add(p.sessions[i]!);
-      entry = {
+      const created: GroupLatestEntry = {
         db,
         station: p.station,
         mine: p.mine,
@@ -2614,12 +2568,15 @@ export class Data {
         projects: new Set(p.projects),
         apartThreads,
         apartSessions,
-        signal: signal(revision, () => this.#chatGroupLatests.delete(key)),
+        signal: signal(revision, () => {
+          if (this.#chatGroupLatests.get(key) === created) this.#chatGroupLatests.delete(key);
+        }),
         revision,
         dirty: true,
         maxByProj: new Map(),
         rows: [],
       };
+      entry = created;
       this.#chatGroupLatests.set(key, entry);
     }
     if (entry.dirty) {

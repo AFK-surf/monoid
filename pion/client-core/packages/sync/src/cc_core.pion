@@ -803,6 +803,7 @@ fn ClientCore::arm_pending_made_hook(self : ClientCore) -> Unit {
     self.composer_retryable(fid)
   }
   self.local_outbox.on_pending_made = fn(st : String, ckey : String) -> Unit {
+    self.rows_memo.invalidate_station(st)
     let want_sess = if ckey.starts_with("new:") { ckey } else { "new:" + ckey }
     match self.local_outbox.pending_of(want_sess) {
       Some(op) => match op.made {
@@ -835,7 +836,8 @@ fn ClientCore::arm_pending_made_hook(self : ClientCore) -> Unit {
       }
     })
   }
-  self.local_outbox.on_overlay_changed = fn(_st : String) -> Unit {
+  self.local_outbox.on_overlay_changed = fn(st : String) -> Unit {
+    self.rows_memo.invalidate_station(st)
     self.push_subs_where(fn(t : protocol::Topic) -> Bool {
       t.name == "chats" || t.name == "chat" || t.name == "chatRow" || t.name == "archive" || t.name == "search" || t.name == "chatSearch"
     })

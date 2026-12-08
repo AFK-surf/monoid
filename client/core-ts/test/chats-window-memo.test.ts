@@ -9,6 +9,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { CHAT_READS } from "../src/db/chat-reads.ts";
+import { SqlError } from "../src/host.ts";
 import { holdLanguage } from "../src/i18n.ts";
 import { work } from "../src/work.ts";
 import { link, rows, setup, ui, workspace } from "./views-rig.ts";
@@ -415,4 +416,60 @@ test("randomized 100-step differential fuzz matches fresh uncached Views across 
       }
     }
   }
+});
+
+test("SQLite commit rollback invalidates live chatWindow and chatGroupLatest caches instead of retaining uncommitted values", async () => {
+  const t = setup();
+  const u = ui();
+  t.set(workspace(), workspaceOf(["a"], t.nowS()));
+  t.store.watch(link("ws/a"), () => {});
+  t.set(link("ws/a"), { state: "online" });
+
+  const now = t.host.nowMs();
+  const r0 = makeRow("ws/a", "c-0", now - 1000, { mine: true, project: "alpha", title: "Top", thread: 1 });
+  const r1 = makeRow("ws/a", "c-1", now - 2000, { mine: true, project: "beta", title: "Second", thread: 2 });
+  t.set(rows("ws/a"), [r0, r1]);
+
+  const flatTopic = { topic: "chats", scope: "ws", mine: true };
+  const grpTopic = { topic: "chats", scope: "ws", mine: true, groupBy: "project" };
+  t.window(flatTopic, 10);
+  t.window(grpTopic, 10);
+  t.subscribe(1, flatTopic);
+  t.subscribe(2, grpTopic);
+  await t.read(u, 1);
+  await t.read(u, 2);
+
+  const flatBefore = value(t, flatTopic);
+  const grpBefore = value(t, grpTopic);
+  assert.deepEqual(flatBefore.days.flatMap((d: J) => d.items.map((x: J) => x.id)), ["c-0", "c-1"]);
+  assert.deepEqual(grpBefore.groups.map((g: J) => g.project), ["alpha", "beta"]);
+
+  // Inject SQLITE_FULL on the next COMMIT while bumping `c-1` above `c-0` (would move `c-1` to #1 and `beta` above `alpha`).
+  const db = t.data.of("ws/a")!;
+  const origExec = db.sql.exec.bind(db.sql);
+  let failOnce = true;
+  db.sql.exec = (sql: string) => {
+    if (failOnce && sql === "COMMIT") {
+      failOnce = false;
+      throw new SqlError("database or disk is full", "full");
+    }
+    return origExec(sql);
+  };
+  try {
+    t.data.putChat("ws/a", { ...r1, lastActiveAt: now + 50_000, title: "Rolled back" });
+    await db.committed;
+    await t.read(u, 1);
+    await t.read(u, 2);
+  } finally {
+    db.sql.exec = origExec;
+  }
+
+  assert.equal(failOnce, false, "expected injected COMMIT rollback to fire");
+  const flatAfter = value(t, flatTopic);
+  const grpAfter = value(t, grpTopic);
+  assert.deepEqual(flatAfter.days.flatMap((d: J) => d.items.map((x: J) => x.id)), ["c-0", "c-1"]);
+  assert.deepEqual(grpAfter.groups.map((g: J) => g.project), ["alpha", "beta"]);
+  const baseP = { stations: ["ws/a"], mine: true, hidden: 0 as const, watching: false, projectMode: 0 as const, threads: [], sessions: [], limit: 10 };
+  const liveWin = t.data.chatWindow(CHAT_READS.windowMine, baseP, { mine: true, hidden: 0, watching: false, unread: false, projectMode: 0, threads: [], sessions: [], limit: 10 });
+  assert.deepEqual(liveWin.map((r) => [r.id, r.cols[1]]), [["c-0", now - 1000], ["c-1", now - 2000]]);
 });

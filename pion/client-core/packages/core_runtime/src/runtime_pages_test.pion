@@ -461,7 +461,6 @@ test "runtime: live restore removal and pre-drain forget_drawn_chats refresh par
   // 2) Direct pre-drain forget_drawn_chats(station, ["s-two"]) + outbox.tell(ChatsChanged(station, ["s-two"])) also refreshes parent immediately:
   held.remove(station + "\ns-two")
   sess.core.forget_drawn_chats(station, ["s-two"])
-  sess.core.rows_memo.begin_rows_told()
   sess.core.rows_memo.row_told(station, "s-two", None, None)
   pion_rt_test_emitted_clear()
   sess.core.outbox.tell(sync::CoreEvent::ChatsChanged(station, ["s-two"]))

@@ -268,7 +268,10 @@ fn ClientCore::composer_told(self : ClientCore, keys : Array[String]) -> Unit {
   let pairs : Array[(String, String)] = []
   for i in 0..<keys.length() {
     match draft_at_key(keys[i]) {
-      Some(p) => pairs.push(p)
+      Some(p) => {
+        pairs.push(p)
+        self.rows_memo.invalidate_station(p.0)
+      }
       None => ()
     }
   }
