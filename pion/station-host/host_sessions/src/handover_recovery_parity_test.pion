@@ -44,7 +44,7 @@ fn hr_mk_running(turn : String, thread_id : Int64, pending : Option[PendingInput
     prompt: "",
     steerable: false,
     input: inbox,
-    unread: false,
+    unread: false, unread_threads: Map::new(),
     held: Map::new(),
     next_held: 0,
     stop: host_runtime::CancelToken::new(),

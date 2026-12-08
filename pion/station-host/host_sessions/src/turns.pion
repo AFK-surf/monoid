@@ -19,6 +19,7 @@ struct Running {
   steerable : Bool
   input : host_runtime::Mailbox[String]
   mut unread : Bool
+  unread_threads : Map[Int64,Bool]
   held : Map[String,base_codec::Json]
   mut next_held : Int
   stop : host_runtime::CancelToken
@@ -28,6 +29,26 @@ struct Running {
   // True from turn start until `Request::Written` is acknowledged (`acknowledge`); distinguishes in-flight opens
   // aborted by handover from already-running turns (hub.ts `abortedHandoverOpens`).
   mut opening : Bool
+}
+
+fn Running::mark_unread_deliveries(self : Running, deliveries : Array[InputMark]) -> Unit {
+  self.unread = true
+  for m in deliveries {
+    let tid = match m.thread {
+      Num(d, repr) => sql_db::parse_int64_strict(repr).unwrap_or(d.to_int64())
+      _ => 0L
+    }
+    if tid > 0L { self.unread_threads.set(tid, true) }
+  }
+}
+
+fn Running::clear_unread(self : Running) -> Unit {
+  self.unread = false
+  self.unread_threads.clear()
+}
+
+fn Running::has_unread_in(self : Running, thread_id : Int64) -> Bool {
+  self.unread && thread_id > 0L && self.unread_threads.contains(thread_id)
 }
 
 struct TarInflight {
@@ -407,7 +428,7 @@ fn start_runner(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner 
   circuit_turn_started(Some(w),db,owner,key,profile_id,text_column(row,"runtime"),owner.wall_ms(w))
   prior.push(profile_id)
   let steerable = is_steerable_runtime(spec.runtime, text_column(row,"runtime"), compact)
-  let run = Running::{progress_post:false,pending:None,tried:prior,profile:profile_id,prompt:given,steerable:steerable,stop:stop,turn:turn,input:steer,unread:false,held:Map::new(),next_held:0,thread_id:0L,trigger_ts:"",opening:true}
+  let run = Running::{progress_post:false,pending:None,tried:prior,profile:profile_id,prompt:given,steerable:steerable,stop:stop,turn:turn,input:steer,unread:false,unread_threads:Map::new(),held:Map::new(),next_held:0,thread_id:0L,trigger_ts:"",opening:true}
   let skills_dir = if is_external_plugin_session(db, key) { None } else { launch_workspace_skills(owner.data, row, home_workspace(w, owner.data)).unwrap_or(None) }
   let input = RunnerInput::{compact:compact,data:owner.data,profile_home:home,mcp_url:"http://127.0.0.1:"+owner.port.to_string()+"/mcp",credential:text_column(row,"token"),model:asked_model(w,owner.data,row),effort:text_column(row,"effort"),instructions:instructions,skills_dir:skills_dir,resume:resume_id,sessions:owner.box,inbox:steer,events:owner.events,key:key,turn:turn,stop:stop}
   match owner.hooks {

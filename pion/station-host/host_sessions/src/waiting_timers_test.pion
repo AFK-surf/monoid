@@ -212,7 +212,7 @@ test "keep_usage attributes quota to active turn profile even after sessions.pro
     prompt: "",
     steerable: true,
     input: steer,
-    unread: false,
+    unread: false, unread_threads: Map::new(),
     held: Map::new(),
     next_held: 0,
     stop: host_runtime::CancelToken::new(),

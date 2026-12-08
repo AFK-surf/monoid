@@ -389,7 +389,7 @@ fn handle_open_failure_failover(
       prompt: prompt,
       steerable: false,
       input: dummy_box,
-      unread: false,
+      unread: false, unread_threads: Map::new(),
       held: Map::new(),
       next_held: 0,
       stop: host_runtime::CancelToken::new(),

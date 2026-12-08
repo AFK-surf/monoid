@@ -1059,7 +1059,7 @@ fn run_connect_post_job(w : World, job : ConnectPostJob) -> Unit {
 
 // Checks whether a `chat_post` targets a Slack or Feishu connect (existing thread or new Feishu chat).
 // Returns:
-//   None -> normal `chat` surface (caller should handle with `guarded_post`).
+//   None -> normal `chat` surface (handled by `post_state` via `dispatch_chat_post`).
 //   Some(Some(res)) -> immediate synchronous error/reply.
 fn validate_feishu_reply_to(db : sql_db::Db, existing : Option[Map[String, base_codec::Json]], args : base_codec::Json) -> Result[Option[String], String] {
   let reply_to = field(args, "reply_to").trim()

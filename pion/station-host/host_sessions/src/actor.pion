@@ -1101,7 +1101,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               }
               Some(Read(key,turn)) => match owner.active.get(key) {
                 Some(r) if r.turn==turn => {
-                  r.unread=false
+                  r.clear_unread()
                   if r.pending.is_none() && owner.notices.pending.contains(key) { remoting.notified=true }
                 }
                 _ => ()

@@ -126,7 +126,7 @@ test "parity(actor-afresh-source): top-level failover switches profile/runtime_s
     prompt: user_line("continue"),
     steerable: true,
     input: steer,
-    unread: false,
+    unread: false, unread_threads: Map::new(),
     held: Map::new(),
     next_held: 0,
     stop: host_runtime::CancelToken::new(),

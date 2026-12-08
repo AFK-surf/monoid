@@ -678,7 +678,7 @@ fn deliver_pending_with(
           commit_turn_notes(db, key, next_told)
           mark_workspace_projects_told(owner, key, proj_names, proj_tags)
           r.pending = Some(pending)
-          r.unread = true
+          r.mark_unread_deliveries(batch.deliveries)
         }
       }
       None => {

@@ -253,7 +253,7 @@ fn cas_turn(owner : TurnOwner, key : String, profile : String) -> Unit {
   let input : Result[host_runtime::Mailbox[String], String] = host_runtime::Mailbox::new(1)
   owner.active.set(key, Running::{
     progress_post: false, pending: None, tried: [], profile: profile, prompt: "", steerable: false, input: match input { Ok(m) => m; Err(e) => panic(e) },
-    unread: false, held: Map::new(), next_held: 0, stop: host_runtime::CancelToken::new(), turn: "t-" + key, thread_id: 0L, trigger_ts: "", opening: false,
+    unread: false, unread_threads: Map::new(), held: Map::new(), next_held: 0, stop: host_runtime::CancelToken::new(), turn: "t-" + key, thread_id: 0L, trigger_ts: "", opening: false,
   })
 }
 

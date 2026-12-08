@@ -528,13 +528,9 @@ fn mcp_dispatch_tool_call(w : World, workers : Scope, stop : host_runtime::Cance
         text_result("the station is busy; ask again shortly",true)
       }
       "chat_post" => {
-        match check_login_card_live(remoting.logins, remoting.cloud_state(), workspace.unwrap_or(""), coerced) {
-          Err(e) => text_result(e, true)
-          Ok(_) => match try_post_connect_async(w,stop,connect_pool,db,owner,session,workspace,id,coerced,done,plane=plane,stands=Some(remoting.connect_stands)) {
-            Some(Some(res)) => res
-            Some(None) => return None
-            None => guarded_post(w,db,owner,session,coerced)
-          }
+        match dispatch_chat_post(w,stop,connect_pool,db,owner,remoting,session,workspace,id,coerced,done,plane=plane) {
+          Some(res) => res
+          None => return None
         }
       }
       "chat_state" => post_state(w,db,owner,session,coerced,false)

@@ -13,6 +13,7 @@ import "parse_codex"
 import "parse_cursor"
 import "parse_dsh"
 import "parse_pi"
+import "station_sys"
 
 extern "C" fn fopen(path : Ptr, mode : Ptr) -> Ptr
 extern "C" fn fgetc(f : Ptr) -> Int
@@ -43,64 +44,6 @@ fn gc_read_repo_file(rel : String) -> String {
     }
   }
   panic("could not locate repo file: " + rel)
-}
-
-fn gc_ascii_lower(s : String) -> String {
-  let sb = StringBuilder::new()
-  for i in 0..<s.length() {
-    let c = s.code_unit_at(i)
-    let lo = if c >= 65 && c <= 90 { c + 32 } else { c }
-    sb.write_byte(lo.to_byte())
-  }
-  sb.to_string()
-}
-
-fn gc_is_hex(c : Int) -> Bool {
-  (c >= 48 && c <= 57) || (c >= 97 && c <= 102) || (c >= 65 && c <= 70)
-}
-
-fn gc_is_alnum(c : Int) -> Bool {
-  (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122)
-}
-
-fn gc_has_64_hex(content : String) -> Bool {
-  let n = content.length()
-  let mut run = 0
-  for i in 0..<n {
-    let c = content.code_unit_at(i)
-    if gc_is_hex(c) {
-      run += 1
-      if run == 64 {
-        let next_hex = i + 1 < n && gc_is_hex(content.code_unit_at(i + 1))
-        let prev_idx = i - 64
-        let prev_alnum = prev_idx >= 0 && gc_is_alnum(content.code_unit_at(prev_idx))
-        let next_alnum = i + 1 < n && gc_is_alnum(content.code_unit_at(i + 1))
-        if !next_hex && !prev_alnum && !next_alnum { return true }
-      }
-    } else {
-      run = 0
-    }
-  }
-  false
-}
-
-fn gc_assert_sanitized(content : String, label : String) -> Unit {
-  let lo = gc_ascii_lower(content)
-  let forbidden_domains = [
-    "@cue.surf", "@afk.surf", "@toeverything.info", "@gmail.com",
-    "@icloud.com", "@outlook.com", "@hotmail.com", "@yahoo.com",
-    "@proton.me", "@qq.com", "@163.com",
-  ]
-  for dom in forbidden_domains {
-    if lo.contains(dom) { panic("Sanitization violation in " + label + ": matched " + dom) }
-  }
-  let forbidden_prefixes = ["ghp_", "gho_", "ghu_", "ghs_", "ghr_", "xoxb-", "xoxp-", "xoxa-", "xoxr-", "xoxs-", "sk-proj-", "sk-ant-"]
-  for pref in forbidden_prefixes {
-    if content.contains(pref) { panic("Sanitization violation in " + label + ": matched " + pref) }
-  }
-  if gc_has_64_hex(content) {
-    panic("Sanitization violation in " + label + ": matched 64-hex station id")
-  }
 }
 
 fn gc_load_jsonl(rel : String) -> Array[js_json::JValue] {
@@ -142,6 +85,28 @@ fn gc_jbool(v : js_json::JValue, key : String) -> Bool {
   }
 }
 
+fn gc_jint(v : js_json::JValue, key : String) -> Int {
+  match gc_at(v, key) {
+    Some(js_json::JValue::Num(n)) => n.to_int()
+    _ => -1
+  }
+}
+
+fn gc_assert_outcomes(ended : Array[js_json::JValue], want : Array[js_json::JValue], id : String) -> Unit {
+  debug_assert(
+    ended.length() == want.length(),
+    id + ": outcomes len got=" + ended.length().to_string() + " want=" + want.length().to_string(),
+  )
+  for i in 0..<want.length() {
+    let gk = gc_jstr(ended[i], "kind")
+    let wk = gc_jstr(want[i], "kind")
+    let gr = gc_jstr(ended[i], "reason")
+    let wr = gc_jstr(want[i], "reason")
+    debug_assert(gk == wk, id + ": outcome[" + i.to_string() + "].kind got=" + gk + " want=" + wk)
+    debug_assert(gr == wr, id + ": outcome[" + i.to_string() + "].reason got=" + gr + " want=" + wr)
+  }
+}
+
 fn gc_jarr(v : js_json::JValue, key : String) -> Array[js_json::JValue] {
   match gc_at(v, key) {
     Some(js_json::JValue::Arr(xs)) => xs
@@ -156,9 +121,47 @@ fn gc_jobj_val(v : js_json::JValue, key : String) -> js_json::JValue {
   }
 }
 
+fn gc_strip_volatile(raw : js_json::JValue) -> js_json::JValue {
+  match raw {
+    js_json::JValue::Obj(pairs) => {
+      let is_kept = gc_jstr(raw, "type") == "kept"
+      let kept_pairs : Array[(Array[Int], js_json::JValue)] = []
+      for kv in pairs {
+        let k = js_json::text(kv.0)
+        if k == "turn" || k == "requestId" { continue }
+        if is_kept && k == "line" {
+          match kv.1 {
+            js_json::JValue::Obj(lpairs) => {
+              let nl : Array[(Array[Int], js_json::JValue)] = []
+              for lkv in lpairs {
+                let lk = js_json::text(lkv.0)
+                if lk == "startedAt" {
+                  match lkv.1 {
+                    js_json::JValue::Num(_) => nl.push((lkv.0, js_json::JValue::Num(0.0)))
+                    _ => nl.push(lkv)
+                  }
+                } else {
+                  nl.push(lkv)
+                }
+              }
+              kept_pairs.push((kv.0, js_json::JValue::Obj(nl)))
+            }
+            _ => kept_pairs.push(kv)
+          }
+        } else {
+          kept_pairs.push(kv)
+        }
+      }
+      js_json::JValue::Obj(kept_pairs)
+    }
+    _ => raw
+  }
+}
+
 fn gc_normalize_events(events : Array[js_json::JValue]) -> Array[js_json::JValue] {
   let out : Array[js_json::JValue] = []
-  for raw in events {
+  for raw_in in events {
+    let raw = gc_strip_volatile(raw_in)
     let mut is_delta = false
     let mut delta_id = ""
     let mut delta_field = ""
@@ -242,45 +245,33 @@ fn gc_run_acp_case(c : js_json::JValue) -> (Array[js_json::JValue], Array[js_jso
 }
 
 test "parity(golden-corpus): sanitization gate across all corpus files and 11-runtime coverage gate" {
-  let files = [
-    "station/test/golden-corpus/README.md",
-    "station/test/golden-corpus/schema.ts",
-    "station/test/golden-corpus/acp-other.jsonl",
-    "station/test/golden-corpus/agy-acp.jsonl",
-    "station/test/golden-corpus/claude.jsonl",
-    "station/test/golden-corpus/codex.jsonl",
-    "station/test/golden-corpus/cursor-copilot.jsonl",
-    "station/test/golden-corpus/dirsync.jsonl",
-    "station/test/golden-corpus/dsh.jsonl",
-    "station/test/golden-corpus/pi.jsonl",
-    "station/test/golden-corpus/steer-unread.jsonl",
-    "station/test/golden-corpus.test.ts",
-  ]
-  for f in files {
+  let corpus_files = gc_list_corpus_files_with_ext([".jsonl", ".md", ".ts"])
+  debug_assert(corpus_files.length() >= 10, "expected at least 10 corpus files")
+  let targets = corpus_files.copy()
+  targets.push("station/test/golden-corpus.test.ts")
+  let root = gc_find_repo_root()
+  if station_sys::stat_raw(root + "station/side/pion-scale-gate.test.ts").is_some() {
+    targets.push("station/side/pion-scale-gate.test.ts")
+  }
+  for f in targets {
     let content = gc_read_repo_file(f)
-    if f != "station/test/golden-corpus/schema.ts" && f != "station/test/golden-corpus.test.ts" {
-      gc_assert_sanitized(content, f)
-    }
+    gc_assert_sanitized_full(content, f)
   }
 
-  let jsonl_files = [
-    "station/test/golden-corpus/acp-other.jsonl",
-    "station/test/golden-corpus/agy-acp.jsonl",
-    "station/test/golden-corpus/claude.jsonl",
-    "station/test/golden-corpus/codex.jsonl",
-    "station/test/golden-corpus/cursor-copilot.jsonl",
-    "station/test/golden-corpus/dirsync.jsonl",
-    "station/test/golden-corpus/dsh.jsonl",
-    "station/test/golden-corpus/pi.jsonl",
-    "station/test/golden-corpus/steer-unread.jsonl",
-  ]
+  let jsonl_files = gc_list_corpus_jsonl()
+  debug_assert(jsonl_files.length() >= 9, "expected at least 9 jsonl corpus files")
   let dedicated : Map[String, Bool] = Map::new()
   let mut has_steer_unread = false
   for f in jsonl_files {
     for c in gc_load_jsonl(f) {
       let rt = gc_jstr(c, "runtime")
+      let kind = gc_jstr(c, "kind")
+      match kind {
+        "acp-stream" | "agy-open-meta" | "codex-stream" | "codex-errors" | "claude-stream" | "claude-tui-lifecycle" | "cursor-stream" | "dsh-stream" | "pi-stream" | "pi-setup" | "dirsync-rules" | "steer-unread" => ()
+        _ => panic("unknown golden corpus kind: " + kind + " in " + f)
+      }
       if rt != "" && rt != "multi" { dedicated.set(rt, true) }
-      if gc_jstr(c, "kind") == "steer-unread" { has_steer_unread = true }
+      if kind == "steer-unread" { has_steer_unread = true }
     }
   }
   let all_11 = ["claude", "claude-tui", "codex", "dsh", "grok", "cursor", "devin", "hermes", "agy", "pi", "copilot"]
@@ -297,16 +288,20 @@ test "parity(golden-corpus): delta coalescing normalization gate and full 11-run
     match js_json::parse(s) { Ok(v) => v; Err(e) => panic(e) }
   }
   let raw_deltas : Array[js_json::JValue] = [
-    p_json("{\"type\":\"turnStarted\"}"),
+    p_json("{\"type\":\"turnStarted\",\"turn\":17}"),
     p_json("{\"type\":\"live\",\"event\":{\"kind\":\"delta\",\"id\":\"m1\",\"field\":\"text\",\"text\":\"hel\"}}"),
     p_json("{\"type\":\"live\",\"event\":{\"kind\":\"delta\",\"id\":\"m1\",\"field\":\"text\",\"text\":\"lo\"}}"),
     p_json("{\"type\":\"live\",\"event\":{\"kind\":\"delta\",\"id\":\"m1\",\"field\":\"text\",\"text\":\"!\",\"tokens\":5}}"),
-    p_json("{\"type\":\"turnEnded\",\"outcome\":{\"kind\":\"completed\"}}"),
+    p_json("{\"type\":\"kept\",\"line\":{\"kind\":\"tool\",\"startedAt\":1795969008051}}"),
+    p_json("{\"type\":\"turnEnded\",\"turn\":17,\"outcome\":{\"kind\":\"completed\"}}"),
   ]
   let norm_d = gc_normalize_events(raw_deltas)
-  debug_assert(norm_d.length() == 4, "adjacent text deltas coalesce while token-bearing delta stays separate")
+  debug_assert(norm_d.length() == 5, "adjacent text deltas coalesce while token-bearing delta stays separate")
+  debug_assert(gc_at(norm_d[0], "turn").is_none(), "volatile turn counter stripped")
   debug_assert(gc_jstr(gc_jobj_val(norm_d[1], "event"), "text") == "hello", "coalesced delta text == hello")
   debug_assert(gc_jstr(gc_jobj_val(norm_d[2], "event"), "text") == "!", "token-bearing delta preserved")
+  debug_assert(gc_jint(gc_jobj_val(norm_d[3], "line"), "startedAt") == 0, "volatile startedAt zeroed")
+  debug_assert(gc_at(norm_d[4], "turn").is_none(), "turnEnded volatile turn stripped")
 
   // 2. agy ACP golden corpus replay
   for c in gc_load_jsonl("station/test/golden-corpus/agy-acp.jsonl") {
@@ -334,13 +329,30 @@ test "parity(golden-corpus): delta coalescing normalization gate and full 11-run
       debug_assert(gc_jstr(last, "reason") == gc_jstr(exp_te, "reason"), id + ": outcome reason")
       debug_assert(gc_jstr(last, "message").contains(gc_jstr(exp_te, "messageIncludes")), id + ": outcome message")
     }
+    let want_outcomes = gc_jarr(exp, "outcomes")
+    if want_outcomes.length() > 0 {
+      gc_assert_outcomes(ended, want_outcomes, id)
+    }
     if gc_jbool(exp, "resendTriggered") {
       debug_assert(resend_triggered, id + ": ghost replay must trigger loadReplay")
       let mut kept_users = 0
+      let kept_asst : Array[String] = []
       for e in events {
-        if gc_jstr(e, "type") == "kept" && gc_jstr(gc_jobj_val(e, "line"), "type") == "user" { kept_users += 1 }
+        if gc_jstr(e, "type") == "kept" {
+          let line = gc_jobj_val(e, "line")
+          if gc_jstr(line, "type") == "user" { kept_users += 1 }
+          if gc_jstr(line, "type") == "assistant" { kept_asst.push(gc_jstr(line, "text")) }
+        }
       }
-      debug_assert(kept_users == 1, id + ": no duplicate user line on resend")
+      let want_kept_users = gc_jint(exp, "keptUserCount")
+      debug_assert(kept_users == want_kept_users, id + ": keptUserCount got=" + kept_users.to_string() + " want=" + want_kept_users.to_string())
+      let want_asst = gc_jarr(exp, "keptAssistantTexts")
+      debug_assert(kept_asst.length() == want_asst.length(), id + ": keptAssistantTexts len got=" + kept_asst.length().to_string() + " want=" + want_asst.length().to_string())
+      for i in 0..<want_asst.length() {
+        debug_assert(kept_asst[i] == gc_str_of(want_asst[i]), id + ": keptAssistantTexts[" + i.to_string() + "]")
+      }
+      debug_assert(ended.length() > 0, id + ": resend turnEnded")
+      debug_assert(gc_jstr(ended[ended.length() - 1], "kind") == gc_jstr(gc_jobj_val(exp, "turnEnded"), "kind"), id + ": resend turnEnded.kind")
     }
     let want_phases = gc_jarr(exp, "phasesAfterInject")
     if want_phases.length() > 0 {
@@ -354,6 +366,8 @@ test "parity(golden-corpus): delta coalescing normalization gate and full 11-run
       for i in 0..<want_phases.length() {
         debug_assert(got_phases[i] == gc_str_of(want_phases[i]), id + ": phase[" + i.to_string() + "]")
       }
+      debug_assert(ended.length() > 0, id + ": steer turnEnded")
+      debug_assert(gc_jstr(ended[ended.length() - 1], "kind") == gc_jstr(gc_jobj_val(exp, "turnEnded"), "kind"), id + ": steer turnEnded.kind")
     }
   }
 
@@ -362,6 +376,16 @@ test "parity(golden-corpus): delta coalescing normalization gate and full 11-run
     let id = gc_jstr(c, "id")
     let exp = gc_jobj_val(c, "expected")
     let (events, _, _) = gc_run_acp_case(c)
+    let ended : Array[js_json::JValue] = []
+    for e in events { if gc_jstr(e, "type") == "turnEnded" { ended.push(gc_jobj_val(e, "outcome")) } }
+    let want_outcomes = gc_jarr(exp, "outcomes")
+    if want_outcomes.length() > 0 {
+      gc_assert_outcomes(ended, want_outcomes, id)
+    }
+    if gc_at(exp, "turnEnded").is_some() {
+      debug_assert(ended.length() > 0, id + ": expected turnEnded")
+      debug_assert(gc_jstr(ended[ended.length() - 1], "kind") == gc_jstr(gc_jobj_val(exp, "turnEnded"), "kind"), id + ": turnEnded.kind")
+    }
     if gc_jbool(exp, "hasSubagentEvent") {
       let mut found = false
       for e in events { if gc_jstr(e, "type") == "live" && gc_jbool(gc_jobj_val(e, "event"), "subagent") { found = true } }
@@ -413,15 +437,38 @@ test "parity(golden-corpus): delta coalescing normalization gate and full 11-run
     let exp_te = gc_jobj_val(exp, "turnEnded")
     debug_assert(gc_jstr(last, "kind") == gc_jstr(exp_te, "kind"), id + ": codex kind")
     if gc_jstr(exp_te, "reason") != "" { debug_assert(gc_jstr(last, "reason") == gc_jstr(exp_te, "reason"), id + ": codex reason") }
+    if gc_jstr(exp_te, "message") != "" { debug_assert(gc_jstr(last, "message") == gc_jstr(exp_te, "message"), id + ": codex message") }
     if gc_jbool(exp, "toolsLost") {
       let mut found = false
       for e in norm { if gc_jstr(e, "type") == "toolsLost" { found = true } }
       debug_assert(found, id + ": codex toolsLost")
+      let mut direct_match = false
+      for pair_v in gc_jarr(inp, "notices") {
+        let pair = match pair_v { js_json::JValue::Arr(xs) => xs; _ => [] }
+        if parse_codex::tools_lost(gc_str_of(pair[0]), pair[1]).is_some() { direct_match = true }
+      }
+      debug_assert(direct_match, id + ": parse_codex::tools_lost match")
     }
     if gc_jbool(exp, "compacted") {
       let mut found = false
       for e in norm { if gc_jstr(e, "type") == "compacted" { found = true } }
       debug_assert(found, id + ": codex compacted")
+    }
+    let want_step_tools = gc_jarr(exp, "stepTools")
+    if want_step_tools.length() > 0 {
+      let got_step_tools : Array[String] = []
+      for e in norm {
+        if gc_jstr(e, "type") == "live" {
+          let ev = gc_jobj_val(e, "event")
+          if gc_jstr(ev, "kind") == "start" && gc_jstr(ev, "step") == "tool" {
+            got_step_tools.push(gc_jstr(ev, "tool"))
+          }
+        }
+      }
+      debug_assert(got_step_tools.length() == want_step_tools.length(), id + ": codex stepTools len")
+      for i in 0..<want_step_tools.length() {
+        debug_assert(got_step_tools[i] == gc_str_of(want_step_tools[i]), id + ": codex stepTools[" + i.to_string() + "]")
+      }
     }
   }
 
@@ -443,15 +490,26 @@ test "parity(golden-corpus): delta coalescing normalization gate and full 11-run
       let want_phases = gc_jarr(exp, "phases")
       let got_phases : Array[String] = []
       let mut saw_sub = false
+      let mut got_thinking_tokens = -1
+      let want_tool_ended = gc_jstr(exp, "toolEnded")
+      let mut saw_tool_ended = false
       for e in norm {
         let ev = gc_jobj_val(e, "event")
         if gc_jstr(ev, "kind") == "phase" { got_phases.push(gc_jstr(ev, "phase")) }
         if gc_jstr(ev, "kind") == "start" && gc_jbool(ev, "subagent") { saw_sub = true }
+        if gc_jstr(ev, "kind") == "delta" && gc_at(ev, "tokens").is_some() && got_thinking_tokens < 0 {
+          got_thinking_tokens = gc_jint(ev, "tokens")
+        }
+        if gc_jstr(ev, "kind") == "end" && gc_jstr(ev, "id") == want_tool_ended {
+          saw_tool_ended = true
+        }
       }
       debug_assert(got_phases.length() == want_phases.length(), id + ": claude phases len")
       for i in 0..<want_phases.length() {
         debug_assert(got_phases[i] == gc_str_of(want_phases[i]), id + ": claude phase[" + i.to_string() + "]")
       }
+      debug_assert(got_thinking_tokens == gc_jint(exp, "thinkingTokens"), id + ": claude thinkingTokens")
+      debug_assert(saw_tool_ended, id + ": claude toolEnded " + want_tool_ended)
       debug_assert(saw_sub == gc_jbool(exp, "hasSubagentStep"), id + ": claude subagent step")
     } else if kind == "claude-tui-lifecycle" {
       let turn = parse_claude::Turn::new()
@@ -482,8 +540,14 @@ test "parity(golden-corpus): delta coalescing normalization gate and full 11-run
         for e in s.line(step).events { events.push(e) }
       }
     }
+    let norm = gc_normalize_events(events)
+    let ended : Array[js_json::JValue] = []
     let mut saw_lost = false
-    for e in events { if gc_jstr(e, "type") == "toolsLost" { saw_lost = true } }
+    for e in norm {
+      if gc_jstr(e, "type") == "toolsLost" { saw_lost = true }
+      if gc_jstr(e, "type") == "turnEnded" { ended.push(gc_jobj_val(e, "outcome")) }
+    }
+    gc_assert_outcomes(ended, gc_jarr(exp, "outcomes"), id)
     debug_assert(saw_lost == gc_jbool(exp, "toolsLost"), id + ": cursor toolsLost")
   }
 
@@ -500,8 +564,14 @@ test "parity(golden-corpus): delta coalescing normalization gate and full 11-run
         for e in s.line(step).events { events.push(e) }
       }
     }
+    let norm = gc_normalize_events(events)
+    let ended : Array[js_json::JValue] = []
     let mut saw_lost = false
-    for e in events { if gc_jstr(e, "type") == "toolsLost" { saw_lost = true } }
+    for e in norm {
+      if gc_jstr(e, "type") == "toolsLost" { saw_lost = true }
+      if gc_jstr(e, "type") == "turnEnded" { ended.push(gc_jobj_val(e, "outcome")) }
+    }
+    gc_assert_outcomes(ended, gc_jarr(exp, "outcomes"), id)
     debug_assert(saw_lost == gc_jbool(exp, "toolsLost"), id + ": dsh toolsLost")
   }
 
@@ -536,6 +606,9 @@ test "parity(golden-corpus): delta coalescing normalization gate and full 11-run
     }
     let want_tools = gc_jarr(exp, "toolIds")
     debug_assert(got_tools.length() == want_tools.length(), id + ": pi toolIds len")
-    debug_assert(saw_completed, id + ": pi turnEnded completed")
+    for i in 0..<want_tools.length() {
+      debug_assert(got_tools[i] == gc_str_of(want_tools[i]), id + ": pi toolIds[" + i.to_string() + "]")
+    }
+    debug_assert(saw_completed == gc_jbool(exp, "settledClean"), id + ": pi turnEnded completed")
   }
 }
