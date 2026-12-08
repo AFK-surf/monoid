@@ -84,12 +84,12 @@ test "parity(claude-setup-token): isolated empty-dir Haiku subprocess probe, rat
       _ => ()
     }
   }
+  let _ = cp.close()
+  debug_assert(exited && out_eof && err_eof && exit_code == 0, "probe exited 0 and drained stdout/stderr EOF")
   match parts.rest() {
     Some(tail) if found.is_none() => found = probe_line_told(tail.to_string())
     _ => ()
   }
-  let _ = cp.close()
-  debug_assert(exited && exit_code == 0, "probe exited 0")
   match found {
     Some(info) => debug_assert(field(info, "status") == "allowed", "probe_line_told parsed rate_limit_info")
     None => panic("expected rate_limit_info from live probe subprocess")

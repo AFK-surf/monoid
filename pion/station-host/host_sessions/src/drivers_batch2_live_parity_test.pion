@@ -146,7 +146,7 @@ test "parity(dsh-bridge): real station/assets/agents/dsh-bridge.mjs gates open/r
     }
   }
   let _ = cp.close()
-  debug_assert(exited && exit_code == 0 && out_sb.to_string().contains("DSH_BRIDGE_OK"), "dsh-bridge.mjs parity failed (exit=" + exit_code.to_string() + "): " + err_sb.to_string())
+  debug_assert(exited && out_eof && err_eof && exit_code == 0 && out_sb.to_string().contains("DSH_BRIDGE_OK"), "dsh-bridge.mjs parity failed (exit=" + exit_code.to_string() + ", out_eof=" + out_eof.to_string() + ", err_eof=" + err_eof.to_string() + "): " + err_sb.to_string())
   rl_rm_tree(dir)
 }
 
