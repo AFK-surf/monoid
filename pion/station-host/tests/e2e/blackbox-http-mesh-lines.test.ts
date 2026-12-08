@@ -65,8 +65,8 @@ test("blackbox HTTP: mesh member-door hello admits valid JWT and refuses wrong w
       assert.equal(await uReader.chunk(), null, "control stream must finish after refusal line");
       const closedReason = await uConn.closed();
       assert.match(String(closedReason), /credential_refused/, `expected credential_refused close reason, got ${closedReason}`);
-      await given("refusal connection ended logged", () => station.err().includes("connection ended reason=credential_refused"), station.err, 5000);
-      assert.ok(!station.err().includes(`client connected device=${epUntrusted.id().slice(0, 12)}`), "refused device must not log client connected");
+      await given("refusal connection ended logged", () => station.err().includes("connection ended error=credential_refused"), station.err, 5000);
+      assert.ok(!new RegExp(`client connected [^\\n]*device=${epUntrusted.id().slice(0, 12)}`).test(station.err()), "refused device must not log client connected");
     } finally {
       await epUntrusted.close();
     }
@@ -85,8 +85,8 @@ test("blackbox HTTP: mesh member-door hello admits valid JWT and refuses wrong w
     assert.equal(okHello.ok, true, JSON.stringify(okHello));
     const shortDev = okDev.id().slice(0, 12);
     await given(
-      "client connected line with device, trace, via=direct",
-      () => station.err().includes(`client connected device=${shortDev} trace=${TRACE} via=direct`),
+      "client connected line with email, device, trace, via=direct",
+      () => station.err().includes(`client connected email=ok@example.com device=${shortDev} trace=${TRACE} via=direct`),
       station.err,
       5000,
     );
@@ -96,7 +96,7 @@ test("blackbox HTTP: mesh member-door hello admits valid JWT and refuses wrong w
     okConn.close(0, "gone to the background");
     await given(
       "a device's connection ended line with device, trace, why, lasted",
-      () => new RegExp(`a device's connection ended device=${shortDev} trace=${TRACE} why=(?:gone to the background|closed) lasted=\\d+ms`).test(station.err()),
+      () => new RegExp(`a device's connection ended device=${shortDev} trace=${TRACE} why=(?:gone to the background|closed) lasted=\\d+(?:\\s|$)`).test(station.err()),
       station.err,
       5000,
     );

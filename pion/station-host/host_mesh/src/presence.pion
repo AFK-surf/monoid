@@ -736,8 +736,7 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
       match (fs.write_private_text)(path,status) { Ok(_) => p.last=status; Err(e) => io_eprintln(w,e) }
     }
     p.front_drain(w)
-    for line in p.said { io_eprintln(w,line) }
-    p.said.clear()
+    p.drain_mesh_logs(w)
     let delay=if p.opening!=0L { station_cloud::CONNECT_TIMEOUT_MS.to_int64() } else { p.next-now }
     match inbox.input.recv_timeout(if delay<=0L { 1L } else if delay>200L { 200L } else { delay }) {
       Ok(None) => break

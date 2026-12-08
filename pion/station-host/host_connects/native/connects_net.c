@@ -380,7 +380,7 @@ int64_t hc_ws_connect_ex(const char *url, const char *headers_nl, int32_t timeou
   hn_buf j = { 0 };
   hn_puts(&j, "{\"url\":");
   hn_put_str(&j, url, strlen(url));
-  hn_puts(&j, ",\"binary\":true,\"timeoutMs\":");
+  hn_puts(&j, ",\"binary\":true,\"control\":true,\"timeoutMs\":");
   hn_put_int(&j, timeout_ms > 0 ? timeout_ms : 15000);
   char *ca = NULL;
   if (!hn_env_ca(&ca)) { hn_buf_free(&j); return 0; }
@@ -497,12 +497,20 @@ char *hc_ws_read_frame(int64_t handle, int32_t cancel_fd, int32_t timeout_ms, in
       out = malloc(bl + 1);
       if (out) { if (bl) memcpy(out, bytes, bl); out[bl] = '\0'; }
       op = 2;
+    } else if (hn_true(a, n, "pong")) {
+      op = 10;
+    } else if (hn_true(a, n, "ping")) {
+      op = 9;
     } else if (hn_true(a, n, "end")) {
       op = hn_find(a, n, "code", &vl) ? 8 : -2;
     }
     hn_release(c);
-    if (op == 0) continue;  // (a ping or pong)
-    if (op < 0 || op == 8) { if (out_opcode) *out_opcode = op; return NULL; }
+    if (op == 0) continue;
+    if (op < 0 || op == 8 || op == 9 || op == 10) {
+      if (out_opcode) *out_opcode = op;
+      if (out_len) *out_len = 0;
+      return NULL;
+    }
     if (!out) return NULL;
     if (out_opcode) *out_opcode = op;
     if (out_len) *out_len = (int32_t)bl;

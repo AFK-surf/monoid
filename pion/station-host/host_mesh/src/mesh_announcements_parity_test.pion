@@ -542,3 +542,47 @@ test "parity(mesh-announcements): late persisted hydration cannot overwrite newe
   st.dir.db.close()
   mep_cleanup_md_db("hydr")
 }
+
+test "parity(mesh-announcements): live MeshDir::apply_rosters async suspended disk-read hydration race (:217, :237)" {
+  let st = md_station(62, "hydr-live")
+  let sid = workspace_scope(MD_ORIGIN, MD_WS)
+  let node = st.dir.id
+  let rev1 = match sign_announcement(sid, node, 1L, md_descriptor(st.seed, sid, 1234L), st.seed) { Ok(r) => r; Err(e) => panic(e) }
+  let rev2 = match sign_announcement(sid, node, 2L, md_descriptor(st.seed, sid, 1235L), st.seed) { Ok(r) => r; Err(e) => panic(e) }
+
+  // Wire a live HydrateSlot onto MeshDir so apply_rosters() enqueues async hydration without blocking
+  // (coalescing per scope), mirroring Announcements' async off-thread load(scope, allowed).
+  let hyd = HydrateSlot::new(true)
+  let dir = MeshDir::{ ..st.dir, hydrate: hyd }
+
+  // Case 1 (:217): apply_rosters() suspends disk read -> live take_announcements(rev2) arrives -> stale [rev1] completes.
+  dir.last_rosters = md_rosters([node])
+  debug_assert(dir.apply_rosters().is_ok(), "apply_rosters dispatches async hydration")
+  let batch1 = hyd.take_pending()
+  debug_assert(batch1.length() == 1 && batch1[0].0 == sid && batch1[0].1 == node, "hydration queued for (sid, node)")
+  debug_assert(dir.take_announcements(sid, [rev2]).is_ok(), "live take_announcements rev2 while disk read suspended")
+  let _ = hyd.put_done(sid, encode_signed_records([rev1]))
+  dir.drain_hydrated()
+  let recs1 = dir.records(sid)
+  debug_assert(recs1.length() == 1 && recs1[0].number("revision") == 2L, "late disk hydration rev1 must not overwrite live rev2")
+
+  // Case 2 (:237): apply_rosters() suspends disk read -> second apply_rosters() removes scope -> late [rev1] completes.
+  dir.last_rosters = md_rosters([node])
+  debug_assert(dir.apply_rosters().is_ok(), "re-apply roster queues hydration")
+  let _ = hyd.take_pending()
+  dir.last_rosters = base_codec::json_obj([("station", base_codec::json_str(node)), ("current", base_codec::json_bool(true)), ("scopes", base_codec::json_arr([]))])
+  debug_assert(dir.apply_rosters().is_ok(), "remove scope via apply_rosters while hydration suspended")
+  let _ = hyd.put_done(sid, encode_signed_records([rev1]))
+  dir.drain_hydrated()
+  debug_assert(dir.cache.entries.length() == 0, "late disk hydration must not repopulate removed scope")
+  debug_assert(dir.records(sid).length() == 0, "removed scope has no records after late hydration")
+
+  // Case 3 (fail-open): 100 rapid apply_rosters() calls with no consumer never block (coalesced per scope).
+  dir.last_rosters = md_rosters([node])
+  for _ in 0..<100 { debug_assert(dir.apply_rosters().is_ok(), "rapid apply_rosters never blocks") }
+  debug_assert(hyd.take_pending().length() == 1, "100 rapid enqueues coalesce to 1 per scope")
+
+  hyd.close()
+  st.dir.db.close()
+  mep_cleanup_md_db("hydr-live")
+}

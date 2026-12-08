@@ -338,7 +338,6 @@ struct Members {
   // Refused/ending doors waiting for control-stream transport completion (`istream.stopped`).
   refusal_watching : Map[Int64,Bool]
   refusal_stopped : Map[Int64,Bool]
-  // Per-connection (trace_id, connected_at_ms) for connect/disconnect log lines.
   door_meta : Map[Int64,(String,Int64)]
 }
 
@@ -549,7 +548,7 @@ fn Plane::member_line(self : Plane, door : Door, line : base_codec::Json, first 
         let trace = hello_trace_id(asked)
         let via = self.conn_via(door.conn)
         self.members.door_meta.set(door.conn,(trace,clock_now_ms_host()))
-        self.said.push("client connected device=" + short_device_id(door.device) + (if trace != "" { " trace=" + trace } else { "" }) + " via=" + via)
+        self.log_member_connected(viewer.email,door.device,trace,via)
         if self.leaf_available() {
           fields.push(("meshLeaf",base_codec::json_bool(true)))
         }
@@ -623,9 +622,9 @@ fn Plane::member_close(self : Plane, door : Door, code : Int, reason : String) -
     let (trace, since_ms) = match meta { Some(m) => m; None => ("", 0L) }
     let now_ms = clock_now_ms_host()
     let lasted_ms = if since_ms > 0L && now_ms >= since_ms { now_ms - since_ms } else { 0L }
-    self.said.push("a device's connection ended device=" + short_device_id(door.device) + (if trace != "" { " trace=" + trace } else { "" }) + " why=" + reason + " lasted=" + lasted_ms.to_string() + "ms")
+    self.log_member_ended(door.device,trace,reason,lasted_ms,None,None)
   } else {
-    self.said.push("connection ended reason=" + reason)
+    self.log_connection_ended(reason)
   }
   for token in self.members.asked.keys() {
     if self.members.asked[token].conn == door.conn {
