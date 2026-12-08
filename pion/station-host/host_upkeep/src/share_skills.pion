@@ -371,12 +371,12 @@ fn Sharing::share_skill(self : Sharing, w : Option[World], name : String, body :
     let dir = self.skills_root(w,"") + "/" + name
     match entry_kind(dir) {
       "" => return refused(409,"ENOENT: no such file or directory, lstat '" + dir + "'")
-      "link" => return refused(409,"this skill is another station's")
+      "link" => return refused_coded(409,"this skill is another station's","station.refused.share.skillBorrowed")
       _ => ()
     }
     match skill_read(dir,false) {
       Read(_,true,_) => ()
-      Read(_,false,_) => return refused(409,"no SKILL.md in that skill")
+      Read(_,false,_) => return refused_coded(409,"no SKILL.md in that skill","station.refused.share.noSkillMd")
       TooLarge => return refused(409,SKILL_TOO_LARGE)
       Unreadable(e) => return refused(409,e)
     }

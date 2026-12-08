@@ -2,6 +2,7 @@ import "base_codec"
 import "station_cloud"
 import "station_common"
 import "station_mesh"
+import "station_ops"
 
 // Workspace ways (`GET/POST /admin/api/ways`), `<data>/mesh/ways.json` persistence,
 // inbound peer RPC (`ways.get`, `ways.put`), and bidirectional peer reconciliation (`followWays`),
@@ -141,6 +142,44 @@ fn ways_err_json(msg : String) -> String {
   base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(msg))]))
 }
 
+// POST /ways' refusals by their words (ways.ts `waysRefusalCode`): the four the member route says, the limit read from
+// the words of the one that names it (digits only); any other words, and the agent tools' "not added: …" ones, have no code.
+// The member route's four are all the words station_mesh `WaysStore::set_relays`/`set_way` say (one `last relay stays on`
+// sentence, one each of the rest); `member_lock_refusal_test.pion` drives them from there.
+fn ways_refusal_code(msg : String) -> Option[base_codec::Json] {
+  if msg == "not a relay's URL: https://host[:port][/path], with no account, query or fragment" {
+    return Some(station_ops::notice_code("station.refused.relay.badUrl"))
+  }
+  let head = "a workspace has at most "
+  let tail = " relays of its own"
+  if msg.starts_with(head) && msg.ends_with(tail) {
+    let n = msg.slice(head.length(), msg.length() - tail.length())
+    let mut digits = n.length() > 0
+    for i in 0..<n.length() {
+      let c = n[i].to_int()
+      if c < 48 || c > 57 { digits = false }
+    }
+    match if digits { base_codec::parse_int64_str(n) } else { None } {
+      Some(v) => return Some(station_ops::notice_code("station.refused.relay.tooMany", args=[("limit", base_codec::json_int(v.to_int()))]))
+      None => ()
+    }
+  }
+  if msg == "no such way: a registered relay, or ours, lan, tailnet, direct" {
+    return Some(station_ops::notice_code("station.refused.relay.noSuchWay"))
+  }
+  if msg == "the last relay stays on: the web app and a device new to the workspace reach its stations by relays alone" {
+    return Some(station_ops::notice_code("station.refused.relay.lastOn"))
+  }
+  None
+}
+
+fn ways_err_coded_json(msg : String) -> String {
+  match ways_refusal_code(msg) {
+    Some(c) => station_ops::with_error_code(ways_err_json(msg), c)
+    None => ways_err_json(msg)
+  }
+}
+
 fn Plane::save_ways(self : Plane) -> Result[Unit, String] {
   (self.client.store.fs.write_private_text)(
     ways_file_path(self.tools.data_dir),
@@ -227,7 +266,7 @@ fn Plane::ways_route(
     Err(msg) => {
       self.ways.restore_record(ws, prev)
       let status = if msg.contains("the last relay stays on") { 409 } else { 400 }
-      (status, ways_err_json(msg))
+      (status, ways_err_coded_json(msg))
     }
     Ok(rec) => {
       match self.save_ways() {

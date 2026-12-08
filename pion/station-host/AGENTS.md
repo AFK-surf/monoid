@@ -55,8 +55,8 @@ inventory, "not here yet" list or wave's progress.
   workspace. A session, thread or job the member does not see is none for them before anything is read, written or
   answered from a kept key (`unseen`). Read-only members are refused writes by `member_refused`.
 - A member's write with an `idempotency-key` is answered once (`member_once.pion`), after it was checked theirs.
-- A refusal a core words by its code goes through `host_sessions/src/refusal_reply.pion`: the site's `error` words
-  stay, its `station.refused.*` code after them, so an older core still shows the words.
+- A refusal a core words by its code keeps the site's own `error` words and puts its `station.refused.*` code after
+  them (`station_ops` `refusal_body`, `with_error_code`), so an older core shows the words.
 - Peers are admitted by the authenticated mesh station ID. Full stations trust each other for `share.*`, `move.*`,
   `connect.*`, `sched.policy` and `plugin.*`; not task-only stations or rigs. Rig tunnels are
   authorized by peer station ID, partitioned by `(workspace, station)`, cut at once on revoke, detach or leave.

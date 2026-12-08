@@ -746,7 +746,7 @@ fn ClientCore::vault_reanchor_put_k(
       match p {
         Ok(committed) => self.vault_reanchored_k(r, v, key, committed, new_key, failed, item_lock, v_cap, next, k)
         Err(e) => {
-          if e.code == "vault_invalid" && (e.message.contains("not an app device in the lock") || e.message.contains("signed by one of its owner's devices in the lock")) {
+          if e.code == "vault_invalid" && (e.message.contains("not an app device in the lock") || e.message.contains("signed by one of its owner's devices in the lock") || self.said_as(e, ["station.refused.vault.keyDeviceGone", "station.refused.vault.signerGone"])) {
             // (the station has not the root pinned yet: said once the others are gone over)
             vault_core::zero_bytes(key)
             vault_core::zero_bytes(new_key)
