@@ -2,12 +2,13 @@
 # The client core's test files of one slice, I/N (scripts/check.sh's core-tests, CI's check-core), dealt by what each
 # costs a runner's cores: the long files at their seconds below, the longest first, then every other file at one, each
 # onto the slice with the least so far (the lowest among equals). Run in client/core-ts/.
-# Calibrated from the per-file max across post-#11130 live CI `[timing]` runs 48019724096, 48096452692, and
-# 48101083631 on ubuntu-24.04 (2026-12-08, 334 files): after #11130 sped up lock-handover-crowd from 146-174 s to
-# 27-31 s while still weighted at 146 s, slice 1/3 dropped to sum=192-210 s (110 s wall) while slice 0/3 carried
-# topic-work (204 s) plus profile-rows/downloads/station-flows/kept/lock-admits/screens (sum=547 s, 258 s test /
-# 292 s job on 48096452692 and >300 s timeout on 48101083631). Reweighting moves those heavy tests off 0/3 onto 1/3
-# and 2/3 (439 s/slice across 107 / 114 / 113 files on the three-run max weights).
+# Calibrated from the per-file max across post-#11130 live CI `[timing]` runs 48020674493, 48095649158, and
+# 48101083631 (8 completed slices; 48101083631 0/3 timed out) on ubuntu-24.04 (2026-12-08, 334 files): after #11130
+# sped up lock-handover-crowd from 146-174 s to 27-31 s while still weighted at 146 s, slice 1/3 dropped to
+# sum=192-210 s (110 s wall) while slice 0/3 carried topic-work (204 s) plus profile-rows/downloads/station-flows/
+# kept/lock-admits/screens (sum=547 s, 258 s test / 292 s job on 48095649158 and >300 s timeout on 48101083631).
+# Reweighting moves those heavy tests off 0/3 onto 1/3 and 2/3 (442 s/slice across 107 / 114 / 113 files on the
+# three-run max weights, leaving 19 s as the heaviest sibling on 0/3).
 s=${1:-0/1}
 case "$s" in
   *[!/0-9]*|*/*/*|/*|*/) echo "core-slice.sh: invalid slice '$s' (expected I/N with 0 <= I < N)" >&2; exit 2 ;;
@@ -21,19 +22,19 @@ if [ "$n" -lt 1 ] || [ "$i" -ge "$n" ]; then
 fi
 long="test/topic-work.test.ts:204 test/topic-bytes.test.ts:64 test/real-size-app.test.ts:55"
 long="$long test/mesh.test.ts:48 test/profile-rows.test.ts:42 test/downloads.test.ts:32"
-long="$long test/lock-handover-crowd.test.ts:31 test/list-rows.test.ts:29 test/vault.test.ts:28"
+long="$long test/lock-handover-crowd.test.ts:31 test/list-rows.test.ts:30 test/vault.test.ts:28"
 long="$long test/station-flows.test.ts:24 test/kept.test.ts:23 test/fill.test.ts:22"
-long="$long test/lock-admits.test.ts:21 test/rows-changed.test.ts:19 test/screens.test.ts:19"
-long="$long test/view-work.test.ts:19 test/lock-topic-work.test.ts:18 test/lock-moved-state.test.ts:16"
+long="$long test/lock-admits.test.ts:21 test/lock-topic-work.test.ts:19 test/rows-changed.test.ts:19"
+long="$long test/screens.test.ts:19 test/view-work.test.ts:19 test/lock-moved-state.test.ts:16"
 long="$long test/lock-pair-modes-faults.test.ts:16 test/lock-station-states.test.ts:15 test/lock-left-out.test.ts:14"
-long="$long test/lock-pair-faults.test.ts:14 test/lock-handover.test.ts:13 test/personal-calls-answer.test.ts:13"
-long="$long test/views.test.ts:13 test/cold-open.test.ts:12 test/lock-handover-crowd-reads.test.ts:12"
+long="$long test/lock-pair-faults.test.ts:14 test/views.test.ts:14 test/lock-handover.test.ts:13"
+long="$long test/personal-calls-answer.test.ts:13 test/cold-open.test.ts:12 test/lock-handover-crowd-reads.test.ts:12"
 long="$long test/vault-tofu.test.ts:12 test/core-flows.test.ts:11 test/lock-statements.test.ts:11"
 long="$long test/lock-statements-made.test.ts:10 test/cloud-lock-coordination.test.ts:9 test/vault-replace-recovery.test.ts:9"
-long="$long test/composer.test.ts:8 test/answer-timing.test.ts:7 test/chat-told.test.ts:7"
-long="$long test/cold-start-db.test.ts:7 test/lock-adopt-new-root.test.ts:7 test/passwords.test.ts:7"
-long="$long test/chat-open-cost.test.ts:6 test/lock-pair.test.ts:6 test/station-file-preview.test.ts:6"
-long="$long test/data.test.ts:5 test/lock-handover-model.test.ts:5 test/lock-pair-find.test.ts:5"
+long="$long test/answer-timing.test.ts:8 test/composer.test.ts:8 test/lock-adopt-new-root.test.ts:8"
+long="$long test/passwords.test.ts:8 test/chat-told.test.ts:7 test/cold-start-db.test.ts:7"
+long="$long test/lock-pair.test.ts:7 test/chat-open-cost.test.ts:6 test/data.test.ts:6"
+long="$long test/lock-pair-find.test.ts:6 test/station-file-preview.test.ts:6 test/lock-handover-model.test.ts:5"
 long="$long test/lock-pending.test.ts:5 test/lock-signs-again.test.ts:5 test/pick-stations.test.ts:5"
 long="$long test/workspace-vault-join.test.ts:5 test/chat-moved.test.ts:4 test/font-files.test.ts:4"
 long="$long test/history-perf.test.ts:4 test/lock-prompts.test.ts:4 test/lock-state-invariants.test.ts:4"
