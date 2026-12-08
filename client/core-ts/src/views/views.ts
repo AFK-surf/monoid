@@ -2373,66 +2373,8 @@ export class Views implements Owner {
   /// Each station's usage as last read, offline or not: a link that drops for a moment never takes a station's spending
   /// out of the totals (2026-12-01: a phone on a cellular network saw a 38-station workspace's week jump between $50k
   /// and $80k as its links came and went). The view says which are offline (views/usage.ts).
-  #usageSources(stations: StationInfo[], withFallbackOwners = false): Source[] {
-    const sources: Source[] = stations.map((s) => ({ address: s.address, name: s.name, online: s.online, value: this.value({ topic: "stationUsage", station: s.address }) }));
-    if (!withFallbackOwners) return sources;
-    const missing = new Map<string, { source: Source; session: string; thread: number | null }>();
-    const targets: [string, string][] = [];
-    for (const s of sources) {
-      if (s.value === undefined || !("ok" in s.value)) continue;
-      const doc = s.value.ok;
-      if (!isObject(doc) || get(doc, "detailsPreparing") === true) continue;
-      const owners = get(doc, "owners");
-      for (const r of arr(get(doc, "rows"))) {
-        if (get(r, "person") !== "system:auto") continue;
-        const sk = str(get(r, "session"));
-        if (sk === null || sk === "" || sk.startsWith("channel:")) continue;
-        const owned = isObject(owners) ? str(get(owners, sk)) : null;
-        if (owned !== null && owned !== "" && owned !== "system:auto") continue;
-        const k = `${s.address}\u0001${sk}`;
-        const th = u64(get(r, "thread"));
-        const prev = missing.get(k);
-        if (prev === undefined) {
-          missing.set(k, { source: s, session: sk, thread: th });
-          targets.push([s.address, sk]);
-        } else if (prev.thread === null && th !== null) {
-          prev.thread = th;
-        }
-      }
-    }
-    if (targets.length === 0) return sources;
-    const ownerOfChat = (rec: unknown): [string, J] | null => {
-      if (!isObject(rec)) return null;
-      const fromPerson = (p: unknown): [string, J] | null => {
-        if (!isObject(p)) return null;
-        const id = str(get(p, "id"));
-        const email = str(get(p, "email"));
-        const ref = (id !== null && id !== "" ? id : null) ?? (email !== null && email !== "" ? email : null);
-        if (ref === null || ref === "system:auto" || email === "system:auto") return null;
-        return [ref, p];
-      };
-      const direct = fromPerson(get(rec, "creator"));
-      if (direct !== null) return direct;
-      for (const p of arr(get(rec, "people"))) {
-        const hit = fromPerson(p);
-        if (hit !== null) return hit;
-      }
-      return null;
-    };
-    const named = this.#core.data.chatNamedMany(targets);
-    for (const [k, item] of missing) {
-      let found = ownerOfChat(named.get(k)?.row);
-      if (found === null && item.thread !== null) found = ownerOfChat(this.#core.data.chatOfThread(item.source.address, item.thread));
-      if (found === null) found = ownerOfChat(this.#core.data.chatOfAgent(item.source.address, item.session));
-      if (found !== null) {
-        const [ref, person] = found;
-        item.source.fallbackOwners ??= {};
-        item.source.fallbackPeople ??= {};
-        item.source.fallbackOwners[item.session] = ref;
-        item.source.fallbackPeople[ref] = person;
-      }
-    }
-    return sources;
+  #usageSources(stations: StationInfo[]): Source[] {
+    return stations.map((s) => ({ address: s.address, name: s.name, online: s.online, value: this.value({ topic: "stationUsage", station: s.address }) }));
   }
 
   #stationsOr(scope: string): StationInfo[] | Value | undefined {
@@ -3033,7 +2975,7 @@ export class Views implements Owner {
         const scope = view.scope as string;
         const stations = this.#stationsOr(scope);
         if (stations === undefined || !Array.isArray(stations)) return stations as Value | undefined;
-        const sources = this.#usageSources(stations, view.prices !== true);
+        const sources = this.#usageSources(stations);
         const now = this.#core.host.nowMs();
         const offset = this.#core.host.utcOffsetMin(now);
         const days = typeof view.days === "number" ? view.days : 7;

@@ -147,6 +147,31 @@ test("usage resolves automated session owners through home/joined threads, opene
       token: "m", createdAt: 1, lastActiveAt: 1, createdBy: "ivan@x", ws: null });
     rec("channel:cmft:t-1", "m1", 86_400_006, "system:auto", null);
 
+    // 7. Platform thread with bare entries.author and null created_by must never leak a bare platform ID as owner,
+    //    and a bystander's turn in the same shared thread must not be billed for an unowned cron session.
+    store.insertSession({ key: "slack-cron", connect: "slack:T1", runtime: "claude", profile: "cc", workspace: "/w/sc",
+      token: "sc", createdAt: 1, lastActiveAt: 1, createdBy: null, ws: null });
+    store.insertSession({ key: "slack-peer", connect: "slack:T1", runtime: "claude", profile: "cc", workspace: "/w/sp",
+      token: "sp", createdAt: 1, lastActiveAt: 1, createdBy: "slack:T1:U02BOB", ws: null });
+    const tSlack = store.openThread("slack:T1", "C1", "300.1", "Slack shared", null);
+    store.joinThread(tSlack.id, "slack-cron", "slack:T1");
+    store.joinThread(tSlack.id, "slack-peer", "slack:T1");
+    store.db.prepare(
+      "INSERT INTO entries (thread, n, kind, author_kind, author, text, at) VALUES (?, 1, 'message', 'person', 'U01ALICE', 'hello', 100)",
+    ).run(tSlack.id);
+    rec("slack-peer", "sp1", 86_400_007, "slack:T1:U02BOB", tSlack.id);
+    rec("slack-cron", "sc1", 86_400_008, "system:auto", tSlack.id);
+
+    // 8. Cyclic opened_chats graph terminates cleanly without an owner.
+    store.insertSession({ key: "cyc-a", connect: "ember", runtime: "claude", profile: "cc", workspace: "/w/ca",
+      token: "ca", createdAt: 1, lastActiveAt: 1, createdBy: null, ws: null });
+    store.insertSession({ key: "cyc-b", connect: "ember", runtime: "claude", profile: "cc", workspace: "/w/cb",
+      token: "cb", createdAt: 1, lastActiveAt: 1, createdBy: null, ws: null });
+    store.db.prepare(
+      "INSERT INTO opened_chats (child_station, child, parent_station, parent, key, title, link, state, created_at) VALUES ('', 'cyc-a', '', 'cyc-b', 'ka', NULL, NULL, NULL, 1), ('', 'cyc-b', '', 'cyc-a', 'kb', NULL, NULL, NULL, 1)",
+    ).run();
+    rec("cyc-a", "ca1", 86_400_009, "system:auto", null);
+
     const reader = makeStore(store.db, ".");
     const page = usage(reader, "en", 86_400_000n, 2n * 86_400_000n, 0n, false);
     assert.deepEqual(page.owners, {
@@ -160,5 +185,6 @@ test("usage resolves automated session owners through home/joined threads, opene
       assert.ok(who in (page.people as Record<string, unknown>), `${who} added to people`);
     }
     assert.ok(!("ivan@x" in (page.people as Record<string, unknown>)), "managed session excluded from owners");
+    assert.ok(!("U01ALICE" in (page.people as Record<string, unknown>)), "bare platform entry author never leaked into people");
   } finally { store.close(); }
 });

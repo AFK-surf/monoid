@@ -93,7 +93,7 @@ fn b6e3_uv_station(rows : Array[base_codec::Json], extra : Array[(String, base_c
 }
 
 fn b6e3_uv_src(addr : String, name : String, doc : base_codec::Json, online : Bool = true) -> UsageSource {
-  UsageSource::{ address: addr, name, online, value: UsageRead::Said(doc), fallback_owners: None, fallback_people: None }
+  UsageSource::{ address: addr, name, online, value: UsageRead::Said(doc) }
 }
 
 // ── 1. usage.test.ts (all 25 tests) ──
@@ -244,9 +244,7 @@ test "b6e3 usage [8-15]: detailSince, shared accounts, cross-platform person ded
   ], [("people", b6e3_uv_parse("{\"a@x\":{\"id\":\"a@x\",\"name\":\"a@x\",\"email\":\"a@x\",\"via\":\"cloud\"},\"b@x\":{\"id\":\"b@x\",\"name\":\"b@x\",\"email\":\"b@x\",\"via\":\"cloud\"},\"system:auto\":{\"id\":\"system:auto\",\"name\":\"system:auto\",\"email\":\"system:auto\",\"via\":\"cloud\"}}"))])
   let v12 = usage_view([b6e3_uv_src("ws/st", "studio", said12)], 7, now, 480, empty_me, [])
   let pp12 = cj_arr(cj_arr(v12, "lists")[0], "items")
-  b6e3_uv_must(b6e3_uv_str(pp12[1], "key") == "system:auto" && b6e3_uv_str(pp12[1], "title") == "自动任务 / 无人值守" && cj_true(v12, "hasAutoOwner") && b6e3_uv_str(cj_arr(cj_arr(v12, "lists")[1], "items")[0], "sub") == "a@x 等 2 人", "system:auto row")
-  let said12_orphan = b6e3_uv_station([b6e3_uv_row("2026-10-02", Some("system:auto"), 8, "cc", "gpt-6", 2, Some(2.0), session="chat:orphan")])
-  b6e3_uv_must(!cj_true(usage_view([b6e3_uv_src("ws/st", "studio", said12_orphan)], 7, now, 480, empty_me, []), "hasAutoOwner"), "truly ownerless auto row does not advertise toggle")
+  b6e3_uv_must(b6e3_uv_str(pp12[1], "key") == "system:auto" && b6e3_uv_str(pp12[1], "title") == "自动任务 / 无人值守" && !cj_true(v12, "hasAutoOwner") && b6e3_uv_str(cj_arr(cj_arr(v12, "lists")[1], "items")[0], "sub") == "a@x 等 2 人", "system:auto row")
 
   // 12b: auto_to_owner attributes system:auto rows with known session owners to their owners while keeping ownerless rows as system:auto
   let said12b = b6e3_uv_station([
@@ -263,35 +261,6 @@ test "b6e3 usage [8-15]: detailSince, shared accounts, cross-platform person ded
   let pp12b_on = cj_arr(cj_arr(v12b_on, "lists")[0], "items")
   b6e3_uv_must(cj_true(v12b_off, "hasAutoOwner") && cj_true(v12b_on, "hasAutoOwner"), "hasAutoOwner stays true")
   b6e3_uv_must(pp12b_on.length() == 3 && b6e3_uv_str(pp12b_on[0], "key") == "a@x" && b6e3_uv_str(pp12b_on[0], "costText") == "$5.00" && b6e3_uv_str(pp12b_on[1], "key") == "b@x" && b6e3_uv_str(pp12b_on[2], "key") == "system:auto" && b6e3_uv_str(pp12b_on[2], "costText") == "$0.50", "auto_to_owner attributes owned auto turns")
-
-  // 12c: older station without owners resolves via client fallback_owners + fallback_people and 60d row history
-  let said12c = b6e3_uv_station([
-    b6e3_uv_row("2026-09-20", Some("a@x"), 7, "cc", "gpt-6", 1, Some(1.0), session="chat:c-cross"),
-    b6e3_uv_row("2026-10-02", Some("system:auto"), 7, "cc", "gpt-6", 2, Some(4.0), session="chat:c-cross"),
-    b6e3_uv_row("2026-10-02", Some("system:auto"), 8, "cc", "gpt-6", 2, Some(3.0), session="chat:c-sub"),
-    b6e3_uv_row("2026-10-02", Some("b@x"), 9, "cc", "gpt-6", 1, Some(2.0), session="chat:c-main"),
-    b6e3_uv_row("2026-10-02", Some("system:auto"), 9, "cc", "gpt-6", 1, Some(1.0), session="chat:c-helper"),
-    b6e3_uv_row("2026-10-02", Some("system:auto"), 10, "cc", "gpt-6", 1, Some(0.5), session="chat:orphan"),
-  ])
-  let src12c = UsageSource::{
-    address: "ws/old",
-    name: "legacy",
-    online: true,
-    value: UsageRead::Said(said12c),
-    fallback_owners: Some(b6e3_uv_parse("{\"chat:c-sub\":\"c@x\"}")),
-    fallback_people: Some(b6e3_uv_parse("{\"c@x\":{\"id\":\"c@x\",\"name\":\"Carol\",\"email\":\"c@x\",\"via\":\"cloud\"}}")),
-  }
-  let v12c = usage_view([src12c], 7, now, 480, empty_me, [], pick=UsagePick::{ split: None, only: None, day: Some("2026-10-02"), all: false, prices: false, auto_to_owner: true })
-  let pp12c = cj_arr(cj_arr(v12c, "lists")[0], "items")
-  b6e3_uv_must(
-    cj_true(v12c, "hasAutoOwner") &&
-    pp12c.length() == 4 &&
-    b6e3_uv_str(pp12c[0], "key") == "a@x" && b6e3_uv_str(pp12c[0], "costText") == "$4.00" &&
-    b6e3_uv_str(pp12c[1], "key") == "c@x" && b6e3_uv_str(pp12c[1], "title") == "Carol" && b6e3_uv_str(pp12c[1], "costText") == "$3.00" &&
-    b6e3_uv_str(pp12c[2], "key") == "b@x" && b6e3_uv_str(pp12c[2], "costText") == "$3.00" &&
-    b6e3_uv_str(pp12c[3], "key") == "system:auto" && b6e3_uv_str(pp12c[3], "costText") == "$0.50",
-    "fallback_owners and earlier rows attribute auto turns on older stations",
-  )
 
   let said13 = b6e3_uv_station([
     b6e3_uv_row("2026-10-02", Some("a@x"), 7, "cc", "gpt-6", 1, Some(1.0)),
@@ -323,9 +292,9 @@ test "b6e3 usage [16-25]: unread/404/offline notes, money/count/scale, period co
 
   // 16. Unread + 404 + offline notes
   let v16 = usage_view([
-    UsageSource::{ address: "ws/a", name: "alpha", online: true, value: UsageRead::Unread, fallback_owners: None, fallback_people: None },
-    UsageSource::{ address: "ws/b", name: "beta", online: true, value: UsageRead::Refused(404, "no"), fallback_owners: None, fallback_people: None },
-    UsageSource::{ address: "ws/c", name: "gamma", online: false, value: UsageRead::Unread, fallback_owners: None, fallback_people: None },
+    UsageSource::{ address: "ws/a", name: "alpha", online: true, value: UsageRead::Unread },
+    UsageSource::{ address: "ws/b", name: "beta", online: true, value: UsageRead::Refused(404, "no") },
+    UsageSource::{ address: "ws/c", name: "gamma", online: false, value: UsageRead::Unread },
   ], 30, now, 0, empty_me, [])
   b6e3_uv_must(cj_true(cj_at(v16, "wait"), "reading") && cj_true(v16, "empty") && cj_arr(v16, "notes").length() == 2, "unread/404/offline notes")
 

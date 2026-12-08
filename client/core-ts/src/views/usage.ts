@@ -25,16 +25,7 @@ const DAY_MS = 86_400_000;
 const SERIES = 4;
 
 /// A station's usage as read, for the view: `value` as last read, held while the station is offline.
-/// `fallbackOwners` and `fallbackPeople` supply client-cached chat creators for automated rows when a station
-/// did not emit an owner for their session (e.g. older or offline stations).
-export type Source = {
-  address: string;
-  name: string;
-  online: boolean;
-  value: Value | undefined;
-  fallbackOwners?: Record<string, string>;
-  fallbackPeople?: Record<string, J>;
-};
+export type Source = { address: string; name: string; online: boolean; value: Value | undefined };
 
 const okOf = (v: Value | undefined): J => (v !== undefined && "ok" in v ? v.ok : undefined);
 
@@ -370,8 +361,10 @@ export function usageView(sources: Source[], daysAsked: number, now: number, off
   // Who each person is, of all the stations' word together (personRef): a station that has not heard a Slack person's
   // email yet takes it of one that has, so their calls are one person's on every station.
   const heard = new Map<string, J>();
-  const absorbPeople = (people_: unknown) => {
-    if (!isObject(people_)) return;
+  for (const s of sources) {
+    if (!counted(s)) continue;
+    const people_ = get(get(s.value, "ok"), "people");
+    if (!isObject(people_)) continue;
     for (const [ref, p] of Object.entries(people_ as Record<string, J>)) {
       if (!isObject(p)) continue;
       const k = personRef(ref);
@@ -381,15 +374,10 @@ export function usageView(sources: Source[], daysAsked: number, now: number, off
       const score = (x: J) => (said(x, "email") ? 4 : 0) + (said(x, "name") && x.name !== x.id ? 2 : 0) + (said(x, "picture") ? 1 : 0);
       if (was === undefined || score(p) > score(was)) heard.set(k, p);
     }
-  };
-  for (const s of sources) {
-    if (!counted(s)) continue;
-    absorbPeople(get(get(s.value, "ok"), "people"));
-    absorbPeople(s.fallbackPeople);
   }
-  const personOf = (stationPeople: J, fallbackPeople: J, ref: string | null): J | undefined => {
+  const personOf = (stationPeople: J, ref: string | null): J | undefined => {
     if (ref === null) return undefined;
-    const here = isObject(get(stationPeople, ref)) ? stationPeople[ref] : isObject(get(fallbackPeople, ref)) ? fallbackPeople[ref] : undefined;
+    const here = isObject(get(stationPeople, ref)) ? stationPeople[ref] : undefined;
     const there = heard.get(personRef(ref));
     if (here === undefined) return there;
     if (there === undefined || (typeof get(here, "email") === "string" && here.email !== "")) return here;
@@ -449,16 +437,14 @@ export function usageView(sources: Source[], daysAsked: number, now: number, off
     const place = several ? s.name : null;
     const threads = get(value, "threads") ?? null;
     const stationPeople = get(value, "people") ?? null;
-    const fallbackPeople = s.fallbackPeople ?? null;
     const stationProfiles = get(value, "profiles") ?? null;
     const stationOwners = get(value, "owners") ?? null;
-    const fallbackOwners = s.fallbackOwners ?? null;
     // Per-station memo for `personOf` + `present.person` so repeated rows for the same person do O(1) lookup instead of scanning `members`.
     const resolvedPeople = new Map<string | null, { knownPerson: J; person: J; personKey: string; name: string }>();
     const resolvePerson = (reference: string | null) => {
       let hit = resolvedPeople.get(reference);
       if (hit !== undefined) return hit;
-      const knownPerson = personOf(stationPeople, fallbackPeople, reference);
+      const knownPerson = personOf(stationPeople, reference);
       const person = present.person(knownPerson !== undefined ? knownPerson : { id: reference ?? "", name: unknownPersonName, email: null }, me, members);
       const personKey = (typeof person.email === "string" && person.email !== "" ? person.email : reference !== null ? personRef(reference) : typeof person.id === "string" ? person.id : "").toLowerCase();
       const name = typeof person.shown?.display === "string" ? person.shown.display : "";
@@ -473,71 +459,19 @@ export function usageView(sources: Source[], daysAsked: number, now: number, off
       notes.push(t("core-views.usage.note.partial", { name: s.name, month, day }));
     }
     const text = (r: J, k: string): string | null => (typeof get(r, k) === "string" ? r[k] : null);
-    const validOwner = (v: unknown): string | null => (typeof v === "string" && v !== "" && v !== AUTOMATED ? v : null);
-    const stationRows = arr(get(value, "rows"));
-    let rowFallbacks: { bySession: Map<string, string>; byThread: Map<number, string> } | null = null;
-    const ensureRowFallbacks = () => {
-      if (rowFallbacks !== null) return rowFallbacks;
-      const sessionEarliest = new Map<string, string>();
-      const sessionWeights = new Map<string, Map<string, number>>();
-      const threadEarliest = new Map<number, string>();
-      const threadWeights = new Map<number, Map<string, number>>();
-      const record = <K>(earliest: Map<K, string>, weights: Map<K, Map<string, number>>, key: K, d: string, p: string, w: number) => {
-        const prev = earliest.get(key);
-        if (prev === undefined || d < prev) {
-          earliest.set(key, d);
-          weights.set(key, new Map([[p, w]]));
-        } else if (d === prev) {
-          const m = weights.get(key)!;
-          m.set(p, (m.get(p) ?? 0) + w);
-        }
-      };
-      for (const r of stationRows) {
-        const d = typeof get(r, "day") === "string" ? (r.day as string) : "";
-        if (firstDetailDay !== null && d < firstDetailDay) continue;
-        const p = validOwner(text(r, "person"));
-        if (p === null) continue;
-        const sk = text(r, "session") ?? "";
-        if (sk.startsWith(CMFT_SESSION)) continue;
-        const rCost = typeof get(r, "cost") === "number" ? (r.cost as number) : 0;
-        const rCalls = typeof get(r, "calls") === "number" ? (r.calls as number) : 0;
-        const w = rCost > 0 ? rCost : rCalls * 1e-9;
-        if (sk !== "") record(sessionEarliest, sessionWeights, sk, d, p, w);
-        const th = typeof get(r, "thread") === "number" && Number.isInteger(r.thread) && r.thread >= 0 ? (r.thread as number) : null;
-        if (th !== null) record(threadEarliest, threadWeights, th, d, p, w);
-      }
-      const pickBest = <K>(weights: Map<K, Map<string, number>>): Map<K, string> => {
-        const out = new Map<K, string>();
-        for (const [k, m] of weights) {
-          const winner = most(m);
-          if (winner !== null) out.set(k, winner);
-        }
-        return out;
-      };
-      rowFallbacks = { bySession: pickBest(sessionWeights), byThread: pickBest(threadWeights) };
-      return rowFallbacks;
-    };
     const stationProfilePlacesSeen = new Set<string>();
-    for (const row of stationRows) {
+    for (const row of arr(get(value, "rows"))) {
       const day = typeof get(row, "day") === "string" ? row.day : "";
       if (firstDetailDay !== null && day < firstDetailDay) continue;
       const at = byDay.get(day);
       if (!at && !before.has(day)) continue;
       const rawReference = text(row, "person");
       const session = text(row, "session") ?? "";
-      const thread = typeof get(row, "thread") === "number" && Number.isInteger(row.thread) && row.thread >= 0 ? (row.thread as number) : null;
       // (Comma for Teams' managed chats: of no person here, and their chats none the station names)
       const managed = session.startsWith(CMFT_SESSION);
       const rawAutomated = rawReference === AUTOMATED;
-      let resolvedOwner: string | null = null;
-      if (rawAutomated && !managed) {
-        if (session !== "") resolvedOwner = validOwner(text(stationOwners, session)) ?? validOwner(text(fallbackOwners, session));
-        if (resolvedOwner === null) {
-          const fb = ensureRowFallbacks();
-          if (session !== "") resolvedOwner = fb.bySession.get(session) ?? null;
-          if (resolvedOwner === null && thread !== null) resolvedOwner = fb.byThread.get(thread) ?? null;
-        }
-      }
+      const ownerRef = rawAutomated && !managed && session !== "" ? text(stationOwners, session) : null;
+      const resolvedOwner = ownerRef !== null && ownerRef !== "" && ownerRef !== AUTOMATED ? ownerRef : null;
       if (at && resolvedOwner !== null) hasAutoOwner = true;
       const reference = autoToOwner && resolvedOwner !== null ? resolvedOwner : rawReference;
       const automated = reference === AUTOMATED;
@@ -563,6 +497,7 @@ export function usageView(sources: Source[], daysAsked: number, now: number, off
           name = resolved.name;
         }
       }
+      const thread = typeof get(row, "thread") === "number" && Number.isInteger(row.thread) && row.thread >= 0 ? (row.thread as number) : null;
       const known = thread !== null ? get(threads, String(thread)) : undefined;
       const ownChatKey = `${s.address}/${thread !== null ? thread : session}`;
       // (a chat its station names no more: counted with every other such, DELETED_CHATS; a managed one with the

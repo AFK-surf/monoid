@@ -1115,6 +1115,7 @@ fn usage_answer_parts(
   let owners : Array[(String, base_codec::Json)] = []
   if a.metadata {
     let thread_creators : Map[String, String] = Map::new()
+    let thread_own : Map[String, Bool] = Map::new()
     let wanted : Array[base_codec::Json] = []
     let seen_threads : Map[String, Bool] = Map::new()
     for i in 0..<visible.length() {
@@ -1150,6 +1151,9 @@ fn usage_answer_parts(
         Err(e) => return Err(e)
       }
       let own = readops_chats::mb_json_eq(readops_core::field(t, "surface"), base_codec::json_str("chat"))
+      if own {
+        thread_own.set(readops_core::js_text(id), true)
+      }
       let title_null = match readops_core::field(t, "title") {
         base_codec::Json::Null => true
         _ => false
@@ -1226,6 +1230,7 @@ fn usage_answer_parts(
     let owners_map : Map[String, String] = Map::new()
     let owner_sessions : Array[String] = []
     let session_creators : Map[String, Option[String]] = Map::new()
+    let session_homes : Map[String, Option[(base_codec::Json, Bool, Option[String])]] = Map::new()
     let session_thread_creators : Map[String, Option[String]] = Map::new()
     let session_history_owners : Map[String, Option[String]] = Map::new()
     let session_ancestors : Map[String, Array[String]] = Map::new()
@@ -1237,8 +1242,6 @@ fn usage_answer_parts(
     let mut has_entries = false
     let mut has_usage_15m = false
     let mut has_usage = false
-    let mut visible_thread_people_built = false
-    let visible_thread_people : Map[String, String] = Map::new()
     let valid_owner = fn(v : base_codec::Json) -> Option[String] {
       match v {
         base_codec::Json::Str(cb) => if cb != "" && cb != "system:auto" { Some(cb) } else { None }
@@ -1287,23 +1290,42 @@ fn usage_answer_parts(
         }
       }
     }
+    let session_home_of = fn(sk : String) -> Result[Option[(base_codec::Json, Bool, Option[String])], readops_core::ReadError] {
+      match session_homes.get(sk) {
+        Some(cached) => Ok(cached)
+        None => {
+          let looked : Option[(base_codec::Json, Bool, Option[String])] = match readops_core::one(
+            db,
+            "SELECT id, surface, created_by FROM threads WHERE home = ? ORDER BY id ASC LIMIT 1",
+            [base_codec::json_str(sk)],
+          ) {
+            Ok(Some(r)) => {
+              let id = readops_core::field(r, "id")
+              let is_own = readops_chats::mb_json_eq(readops_core::field(r, "surface"), base_codec::json_str("chat"))
+              let cb = valid_owner(readops_core::field(r, "created_by"))
+              Some((id, is_own, cb))
+            }
+            Ok(None) => None
+            Err(e) => return Err(e)
+          }
+          session_homes.set(sk, looked)
+          Ok(looked)
+        }
+      }
+    }
     let session_thread_creator_of = fn(sk : String) -> Result[Option[String], readops_core::ReadError] {
       match session_thread_creators.get(sk) {
         Some(cached) => Ok(cached)
         None => {
-          let mut looked : Option[String] = match readops_core::one(
-            db,
-            "SELECT created_by FROM threads WHERE home = ? AND created_by IS NOT NULL AND created_by != '' AND created_by != 'system:auto' ORDER BY id ASC LIMIT 1",
-            [base_codec::json_str(sk)],
-          ) {
-            Ok(Some(r)) => valid_owner(readops_core::field(r, "created_by"))
+          let mut looked : Option[String] = match session_home_of(sk) {
+            Ok(Some((_, _, cb))) => cb
             Ok(None) => None
             Err(e) => return Err(e)
           }
           if looked.is_none() {
             looked = match readops_core::one(
               db,
-              "SELECT t.created_by FROM thread_sessions ts JOIN threads t ON t.id = ts.thread WHERE ts.session = ? AND t.created_by IS NOT NULL AND t.created_by != '' AND t.created_by != 'system:auto' ORDER BY ts.joined_at ASC, ts.rowid ASC LIMIT 1",
+              "SELECT t.created_by FROM thread_sessions ts JOIN threads t ON t.id = ts.thread WHERE ts.session = ? ORDER BY ts.rowid ASC LIMIT 1",
               [base_codec::json_str(sk)],
             ) {
               Ok(Some(r)) => valid_owner(readops_core::field(r, "created_by"))
@@ -1356,7 +1378,7 @@ fn usage_answer_parts(
         }
       }
     }
-    let entry_owner_of_thread = fn(th : base_codec::Json) -> Result[Option[String], readops_core::ReadError] {
+    let native_entry_owner_of = fn(th : base_codec::Json) -> Result[Option[String], readops_core::ReadError] {
       if !has_entries {
         return Ok(None)
       }
@@ -1366,7 +1388,7 @@ fn usage_answer_parts(
         None => {
           let looked : Option[String] = match readops_core::one(
             db,
-            "SELECT author FROM entries WHERE thread = ? AND kind = 'message' AND author_kind = 'person' AND author != '' AND author != 'system:auto' ORDER BY n ASC LIMIT 1",
+            "SELECT author FROM entries WHERE thread = ? AND kind = 'message' AND author_kind = 'person' ORDER BY n ASC LIMIT 1",
             [th],
           ) {
             Ok(Some(r)) => valid_owner(readops_core::field(r, "author"))
@@ -1386,7 +1408,7 @@ fn usage_answer_parts(
           if has_turns_person {
             looked = match readops_core::one(
               db,
-              "SELECT person FROM turns WHERE session_key = ? AND person IS NOT NULL AND person != '' AND person != 'system:auto' ORDER BY started_at ASC, id ASC LIMIT 1",
+              "SELECT person FROM turns WHERE session_key = ? ORDER BY started_at ASC LIMIT 1",
               [base_codec::json_str(sk)],
             ) {
               Ok(Some(r)) => valid_owner(readops_core::field(r, "person"))
@@ -1395,12 +1417,11 @@ fn usage_answer_parts(
             }
           }
           if looked.is_none() && has_entries {
-            match readops_core::one(db, "SELECT id FROM threads WHERE home = ? ORDER BY id ASC LIMIT 1", [base_codec::json_str(sk)]) {
-              Ok(Some(r)) => {
-                let home_th = readops_core::field(r, "id")
-                match home_th {
+            match session_home_of(sk) {
+              Ok(Some((home_id, true, _))) => {
+                match home_id {
                   base_codec::Json::Num(_, _) => {
-                    looked = match entry_owner_of_thread(home_th) {
+                    looked = match native_entry_owner_of(home_id) {
                       Ok(v) => v
                       Err(e) => return Err(e)
                     }
@@ -1408,25 +1429,37 @@ fn usage_answer_parts(
                   _ => ()
                 }
               }
-              Ok(None) => ()
+              Ok(_) => ()
               Err(e) => return Err(e)
             }
           }
           if looked.is_none() && has_usage_15m {
-            looked = match readops_core::one(
+            match readops_core::one(
               db,
-              "SELECT person FROM usage_15m WHERE session = ? AND person != '' AND person != 'system:auto' ORDER BY quarter ASC, person ASC LIMIT 1",
+              "SELECT scope, quarter FROM usage_15m WHERE session = ? LIMIT 1",
               [base_codec::json_str(sk)],
             ) {
-              Ok(Some(r)) => valid_owner(readops_core::field(r, "person"))
-              Ok(None) => None
+              Ok(Some(first_q)) => {
+                let sc = readops_core::field(first_q, "scope")
+                let q = readops_core::field(first_q, "quarter")
+                looked = match readops_core::one(
+                  db,
+                  "SELECT person FROM usage_15m WHERE session = ? AND scope = ? AND quarter = ? AND person != '' AND person != 'system:auto' LIMIT 1",
+                  [base_codec::json_str(sk), sc, q],
+                ) {
+                  Ok(Some(r)) => valid_owner(readops_core::field(r, "person"))
+                  Ok(None) => None
+                  Err(e) => return Err(e)
+                }
+              }
+              Ok(None) => ()
               Err(e) => return Err(e)
             }
           }
           if looked.is_none() && !has_usage_15m && has_usage {
             looked = match readops_core::one(
               db,
-              "SELECT person FROM usage WHERE session = ? AND person IS NOT NULL AND person != '' AND person != 'system:auto' ORDER BY at ASC, person ASC LIMIT 1",
+              "SELECT person FROM usage WHERE session = ? ORDER BY at ASC LIMIT 1",
               [base_codec::json_str(sk)],
             ) {
               Ok(Some(r)) => valid_owner(readops_core::field(r, "person"))
@@ -1436,79 +1469,6 @@ fn usage_answer_parts(
           }
           session_history_owners.set(sk, looked)
           Ok(looked)
-        }
-      }
-    }
-    let build_visible_thread_people = fn() -> Unit {
-      if visible_thread_people_built {
-        return
-      }
-      visible_thread_people_built = true
-      let earliest_day : Map[String, String] = Map::new()
-      let day_calls : Map[String, (Array[String], Map[String, Double])] = Map::new()
-      let th_keys : Array[String] = []
-      for j in 0..<visible.length() {
-        let g = visible[j]
-        match (g.thread, valid_owner(g.person)) {
-          (base_codec::Json::Num(_, _), Some(p)) => {
-            let tk = readops_core::js_text(g.thread)
-            let prev_day = earliest_day.get(tk)
-            match prev_day {
-              None => {
-                earliest_day.set(tk, g.day)
-                let m : Map[String, Double] = Map::new()
-                m.set(p, g.calls)
-                day_calls.set(tk, ([p], m))
-                th_keys.push(tk)
-              }
-              Some(ed) => {
-                if readops_local::utf8_order(g.day, ed) < 0 {
-                  earliest_day.set(tk, g.day)
-                  let m : Map[String, Double] = Map::new()
-                  m.set(p, g.calls)
-                  day_calls.set(tk, ([p], m))
-                } else if g.day == ed {
-                  match day_calls.get(tk) {
-                    Some((ps, m)) => {
-                      match m.get(p) {
-                        Some(c) => m.set(p, c + g.calls)
-                        None => {
-                          ps.push(p)
-                          m.set(p, g.calls)
-                        }
-                      }
-                    }
-                    None => ()
-                  }
-                }
-              }
-            }
-          }
-          _ => ()
-        }
-      }
-      for j in 0..<th_keys.length() {
-        let tk = th_keys[j]
-        match day_calls.get(tk) {
-          Some((ps, m)) => {
-            let mut best_p = ""
-            let mut best_c = -1.0
-            for k in 0..<ps.length() {
-              let p = ps[k]
-              let c = match m.get(p) {
-                Some(v) => v
-                None => 0.0
-              }
-              if best_p == "" || c > best_c || (c == best_c && readops_local::utf8_order(p, best_p) < 0) {
-                best_p = p
-                best_c = c
-              }
-            }
-            if best_p != "" {
-              visible_thread_people.set(tk, best_p)
-            }
-          }
-          None => ()
         }
       }
     }
@@ -1567,14 +1527,14 @@ fn usage_answer_parts(
                   }
                 }
               }
-              if owner.is_none() && th_key != "" {
-                owner = match entry_owner_of_thread(visible[i].thread) {
+              if owner.is_none() {
+                owner = match history_owner_of(sk) {
                   Ok(v) => v
                   Err(e) => return Err(e)
                 }
               }
-              if owner.is_none() {
-                owner = match history_owner_of(sk) {
+              if owner.is_none() && th_key != "" && thread_own.contains(th_key) {
+                owner = match native_entry_owner_of(visible[i].thread) {
                   Ok(v) => v
                   Err(e) => return Err(e)
                 }
@@ -1589,10 +1549,6 @@ fn usage_answer_parts(
                     break
                   }
                 }
-              }
-              if owner.is_none() && th_key != "" {
-                build_visible_thread_people()
-                owner = visible_thread_people.get(th_key)
               }
             }
             match owner {

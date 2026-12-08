@@ -117,22 +117,27 @@ export function usage(s: Store, lang: Lang, from: bigint, to: bigint, utcOffsetM
   const wanted = includeMetadata ? [...new Set(rows.map((r) => r.thread).filter((t): t is number => t !== null))] : [];
   const threads: Record<string, Json> = {};
   const threadCreators = new Map<number, string>();
+  const threadOwn = new Set<number>();
   for (const [t, first] of usageThreads(s, wanted)) {
     // A Slack channel's name, as far as known (`known_channel`).
-    const title = shownTitleOf(t, first, t.surface === STILLFAIL_SURFACE ? null : knownChannel(s, threadConnect(s, t.id), t.channel));
+    const own = t.surface === STILLFAIL_SURFACE;
+    if (own) threadOwn.add(t.id);
+    const title = shownTitleOf(t, first, own ? null : knownChannel(s, threadConnect(s, t.id), t.channel));
     threads[String(t.id)] = { title, surface: t.surface, home: t.home, archived: t.hiddenAt !== null };
     if (typeof t.createdBy === "string" && t.createdBy !== "" && t.createdBy !== AUTOMATED_PERSON) {
       threadCreators.set(t.id, t.createdBy);
     }
   }
   // Session owners for automated (`system:auto`) rows, so the usage view can attribute automated work to each
-  // session's owner when toggled on: sessions.created_by, thread created_by, local opened_chats ancestors,
-  // earliest human entry/turn/usage history, and visible thread participants.
+  // session's owner when toggled on using bounded provenance-backed lookups: sessions.created_by, thread
+  // created_by (visible, home, or earliest joined), local opened_chats ancestors, and the session's own
+  // earliest turn / native-surface entry / birth-quarter usage history.
   const owners: Record<string, string> = {};
   if (includeMetadata) {
     const validOwner = (v: unknown): string | null => (typeof v === "string" && v !== "" && v !== AUTOMATED_PERSON ? v : null);
     const ownerMap = new Map<string, string>();
     const sessionCreators = new Map<string, string | null>();
+    const sessionHomes = new Map<string, { id: number; own: boolean; createdBy: string | null } | null>();
     const sessionThreadCreators = new Map<string, string | null>();
     const sessionHistoryOwners = new Map<string, string | null>();
     const sessionAncestors = new Map<string, string[]>();
@@ -144,15 +149,14 @@ export function usage(s: Store, lang: Lang, from: bigint, to: bigint, utcOffsetM
     let hasEntries = false;
     let hasUsage15m = false;
     let hasUsage = false;
-    let visibleThreadPeople: Map<number, string> | null = null;
     let sessionCreatorStmt: ReturnType<typeof s.db.prepare> | null = null;
-    let homeThreadCreatorStmt: ReturnType<typeof s.db.prepare> | null = null;
+    let homeThreadStmt: ReturnType<typeof s.db.prepare> | null = null;
     let joinedThreadCreatorStmt: ReturnType<typeof s.db.prepare> | null = null;
     let openedParentStmt: ReturnType<typeof s.db.prepare> | null = null;
     let turnsPersonStmt: ReturnType<typeof s.db.prepare> | null = null;
-    let homeThreadIdStmt: ReturnType<typeof s.db.prepare> | null = null;
     let entryAuthorStmt: ReturnType<typeof s.db.prepare> | null = null;
-    let usage15mPersonStmt: ReturnType<typeof s.db.prepare> | null = null;
+    let usage15mFirstQuarterStmt: ReturnType<typeof s.db.prepare> | null = null;
+    let usage15mQuarterPersonStmt: ReturnType<typeof s.db.prepare> | null = null;
     let usagePersonStmt: ReturnType<typeof s.db.prepare> | null = null;
     const ensureFallbackSchema = () => {
       if (fallbackSchemaChecked) return;
@@ -173,13 +177,21 @@ export function usage(s: Store, lang: Lang, from: bigint, to: bigint, utcOffsetM
       sessionCreators.set(sk, cached);
       return cached;
     };
+    const sessionHomeOf = (sk: string): { id: number; own: boolean; createdBy: string | null } | null => {
+      let cached = sessionHomes.get(sk);
+      if (cached !== undefined) return cached;
+      homeThreadStmt ??= s.db.prepare("SELECT id, surface, created_by FROM threads WHERE home = ? ORDER BY id ASC LIMIT 1");
+      const hit = homeThreadStmt.get(sk) as { id: number; surface: string | null; created_by: string | null } | undefined;
+      cached = hit !== undefined ? { id: hit.id, own: hit.surface === STILLFAIL_SURFACE, createdBy: validOwner(hit.created_by) } : null;
+      sessionHomes.set(sk, cached);
+      return cached;
+    };
     const sessionThreadCreatorOf = (sk: string): string | null => {
       let cached = sessionThreadCreators.get(sk);
       if (cached !== undefined) return cached;
-      homeThreadCreatorStmt ??= s.db.prepare("SELECT created_by FROM threads WHERE home = ? AND created_by IS NOT NULL AND created_by != '' AND created_by != 'system:auto' ORDER BY id ASC LIMIT 1");
-      let looked = validOwner((homeThreadCreatorStmt.get(sk) as { created_by: string | null } | undefined)?.created_by);
+      let looked = sessionHomeOf(sk)?.createdBy ?? null;
       if (looked === null) {
-        joinedThreadCreatorStmt ??= s.db.prepare("SELECT t.created_by FROM thread_sessions ts JOIN threads t ON t.id = ts.thread WHERE ts.session = ? AND t.created_by IS NOT NULL AND t.created_by != '' AND t.created_by != 'system:auto' ORDER BY ts.joined_at ASC, ts.rowid ASC LIMIT 1");
+        joinedThreadCreatorStmt ??= s.db.prepare("SELECT t.created_by FROM thread_sessions ts JOIN threads t ON t.id = ts.thread WHERE ts.session = ? ORDER BY ts.rowid ASC LIMIT 1");
         looked = validOwner((joinedThreadCreatorStmt.get(sk) as { created_by: string | null } | undefined)?.created_by);
       }
       sessionThreadCreators.set(sk, looked);
@@ -205,11 +217,11 @@ export function usage(s: Store, lang: Lang, from: bigint, to: bigint, utcOffsetM
       sessionAncestors.set(sk, out);
       return out;
     };
-    const entryOwnerOfThread = (th: number): string | null => {
+    const nativeEntryOwnerOf = (th: number): string | null => {
       if (!hasEntries) return null;
       let cached = entryThreadOwners.get(th);
       if (cached !== undefined) return cached;
-      entryAuthorStmt ??= s.db.prepare("SELECT author FROM entries WHERE thread = ? AND kind = 'message' AND author_kind = 'person' AND author != '' AND author != 'system:auto' ORDER BY n ASC LIMIT 1");
+      entryAuthorStmt ??= s.db.prepare("SELECT author FROM entries WHERE thread = ? AND kind = 'message' AND author_kind = 'person' ORDER BY n ASC LIMIT 1");
       cached = validOwner((entryAuthorStmt.get(th) as { author: string | null } | undefined)?.author);
       entryThreadOwners.set(th, cached);
       return cached;
@@ -219,55 +231,27 @@ export function usage(s: Store, lang: Lang, from: bigint, to: bigint, utcOffsetM
       if (cached !== undefined) return cached;
       let looked: string | null = null;
       if (hasTurnsPerson) {
-        turnsPersonStmt ??= s.db.prepare("SELECT person FROM turns WHERE session_key = ? AND person IS NOT NULL AND person != '' AND person != 'system:auto' ORDER BY started_at ASC, id ASC LIMIT 1");
+        turnsPersonStmt ??= s.db.prepare("SELECT person FROM turns WHERE session_key = ? ORDER BY started_at ASC LIMIT 1");
         looked = validOwner((turnsPersonStmt.get(sk) as { person: string | null } | undefined)?.person);
       }
       if (looked === null && hasEntries) {
-        homeThreadIdStmt ??= s.db.prepare("SELECT id FROM threads WHERE home = ? ORDER BY id ASC LIMIT 1");
-        const hit = homeThreadIdStmt.get(sk) as { id: number | null } | undefined;
-        if (typeof hit?.id === "number") looked = entryOwnerOfThread(hit.id);
+        const home = sessionHomeOf(sk);
+        if (home !== null && home.own) looked = nativeEntryOwnerOf(home.id);
       }
       if (looked === null && hasUsage15m) {
-        usage15mPersonStmt ??= s.db.prepare("SELECT person FROM usage_15m WHERE session = ? AND person != '' AND person != 'system:auto' ORDER BY quarter ASC, person ASC LIMIT 1");
-        looked = validOwner((usage15mPersonStmt.get(sk) as { person: string | null } | undefined)?.person);
+        usage15mFirstQuarterStmt ??= s.db.prepare("SELECT scope, quarter FROM usage_15m WHERE session = ? LIMIT 1");
+        const firstQ = usage15mFirstQuarterStmt.get(sk) as { scope: string; quarter: number } | undefined;
+        if (firstQ !== undefined) {
+          usage15mQuarterPersonStmt ??= s.db.prepare("SELECT person FROM usage_15m WHERE session = ? AND scope = ? AND quarter = ? AND person != '' AND person != 'system:auto' LIMIT 1");
+          looked = validOwner((usage15mQuarterPersonStmt.get(sk, firstQ.scope, firstQ.quarter) as { person: string | null } | undefined)?.person);
+        }
       }
       if (looked === null && !hasUsage15m && hasUsage) {
-        usagePersonStmt ??= s.db.prepare("SELECT person FROM usage WHERE session = ? AND person IS NOT NULL AND person != '' AND person != 'system:auto' ORDER BY at ASC, person ASC LIMIT 1");
+        usagePersonStmt ??= s.db.prepare("SELECT person FROM usage WHERE session = ? ORDER BY at ASC LIMIT 1");
         looked = validOwner((usagePersonStmt.get(sk) as { person: string | null } | undefined)?.person);
       }
       sessionHistoryOwners.set(sk, looked);
       return looked;
-    };
-    const visibleThreadPeopleMap = (): Map<number, string> => {
-      if (visibleThreadPeople !== null) return visibleThreadPeople;
-      visibleThreadPeople = new Map<number, string>();
-      const earliestDay = new Map<number, string>();
-      const dayCalls = new Map<number, Map<string, number>>();
-      for (const r of rows) {
-        if (r.thread === null) continue;
-        const p = validOwner(r.person);
-        if (p === null) continue;
-        const prevDay = earliestDay.get(r.thread);
-        if (prevDay === undefined || byBytes(r.day, prevDay) < 0) {
-          earliestDay.set(r.thread, r.day);
-          dayCalls.set(r.thread, new Map([[p, r.calls]]));
-        } else if (r.day === prevDay) {
-          const m = dayCalls.get(r.thread)!;
-          m.set(p, (m.get(p) ?? 0) + r.calls);
-        }
-      }
-      for (const [th, m] of dayCalls) {
-        let bestP = "";
-        let bestC = -1;
-        for (const [p, c] of m) {
-          if (bestP === "" || c > bestC || (c === bestC && byBytes(p, bestP) < 0)) {
-            bestP = p;
-            bestC = c;
-          }
-        }
-        if (bestP !== "") visibleThreadPeople.set(th, bestP);
-      }
-      return visibleThreadPeople;
     };
     for (const r of rows) {
       if (r.person !== AUTOMATED_PERSON || !r.session || r.session.startsWith("channel:") || ownerMap.has(r.session)) continue;
@@ -286,15 +270,14 @@ export function usage(s: Store, lang: Lang, from: bigint, to: bigint, utcOffsetM
             if (owner !== null) break;
           }
         }
-        if (owner === null && r.thread !== null) owner = entryOwnerOfThread(r.thread);
         if (owner === null) owner = historyOwnerOf(r.session);
+        if (owner === null && r.thread !== null && threadOwn.has(r.thread)) owner = nativeEntryOwnerOf(r.thread);
         if (owner === null) {
           for (const anc of ancestors) {
             owner = historyOwnerOf(anc);
             if (owner !== null) break;
           }
         }
-        if (owner === null && r.thread !== null) owner = visibleThreadPeopleMap().get(r.thread) ?? null;
       }
       if (owner !== null) ownerMap.set(r.session, owner);
     }
