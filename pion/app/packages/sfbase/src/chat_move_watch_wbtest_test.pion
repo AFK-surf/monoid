@@ -27,16 +27,71 @@ test "chat_move_watch toasts localized reason on newer moveFailed and releases s
     released.push(name)
   }, release: fn(name, _) { released.push(name) } }
   held_build()
-  chat_move_watch(src, "s1", "k1", 100.0)
+  chat_move_watch(src, "s1", "k1", "s2", "Cedar", 100.0)
   // Next frame: stale failure (at <= prev_at) must not toast or release.
   held_build()
-  row.set(Some(codec::Json::Object(collections::ordered_map_from_array([("session", codec::Json::String("k1")), ("moveFailed", codec::Json::Object(collections::ordered_map_from_array([("to", codec::Json::String("s2")), ("toName", codec::Json::String("Cedar")), ("error", codec::Json::String("old error")), ("at", codec::Json::Number(Double::from_bits(0x4059000000000000UL.reinterpret_as_int64()), Option::None))])))]))))
+  row.set(Some(codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("s1")), ("session", codec::Json::String("k1")), ("moveFailed", codec::Json::Object(collections::ordered_map_from_array([("to", codec::Json::String("s2")), ("toName", codec::Json::String("Cedar")), ("error", codec::Json::String("old error")), ("at", codec::Json::Number(Double::from_bits(0x4059000000000000UL.reinterpret_as_int64()), Option::None))])))]))))
   if !(toast_words() == "") { panic("assert_eq failed at chat_move_watch_wbtest.mbt:40") }
   if !(released == []) { panic("assert_eq failed at chat_move_watch_wbtest.mbt:41") }
   // Newer failure (at > prev_at) must toast with localized template + full reason and release subscription.
-  row.set(Some(codec::Json::Object(collections::ordered_map_from_array([("session", codec::Json::String("k1")), ("moveFailed", codec::Json::Object(collections::ordered_map_from_array([("to", codec::Json::String("s2")), ("toName", codec::Json::String("Cedar")), ("error", codec::Json::String("disk full on Cedar")), ("at", codec::Json::Number(Double::from_bits(0x4069000000000000UL.reinterpret_as_int64()), Option::None))])))]))))
+  row.set(Some(codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("s1")), ("session", codec::Json::String("k1")), ("moveFailed", codec::Json::Object(collections::ordered_map_from_array([("to", codec::Json::String("s2")), ("toName", codec::Json::String("Cedar")), ("error", codec::Json::String("disk full on Cedar")), ("at", codec::Json::Number(Double::from_bits(0x4069000000000000UL.reinterpret_as_int64()), Option::None))])))]))))
   if !(toast_words() == "Failed to move to “Cedar”: disk full on Cedar") { panic("assert_eq failed at chat_move_watch_wbtest.mbt:49") }
   if !(released == ["chatRow"]) { panic("assert_eq failed at chat_move_watch_wbtest.mbt:50") }
+  sf::set_language(Option::None)
+  chat_move_watch_reset()
+  held_reset()
+}
+
+///|
+test "chat_move_watch toasts completion and releases subscription when chatRow lands on destination station" {
+  held_reset()
+  chat_move_watch_reset()
+  sf::set_words(fill)
+  sf::set_language(Some("en"))
+  app.toast.set(ToastSaid::{ words: "", n: 0, action: "", run: fn() { } })
+  // Previously moved chat (`ws/s1` -> `ws/s2`) being retried toward `s3`: seeing `ws/s2` must not falsely complete.
+  let row : signals::Signal[Option[codec::Json]] = signals::signal(Some(codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws/s2")), ("stationName", codec::Json::String("Maple")), ("session", codec::Json::String("k3"))]))))
+  let released : Array[String] = []
+  let made = made_source(topic=fn(name, _) {
+    if name == "chatRow" {
+      row.get()
+    } else {
+      Option::None
+    }
+  })
+  let src : Source = Source::{ ..made, leave: fn(name, _, reason) {
+    if reason is TopicLeave::Owned(stop) {
+      stop()
+      return
+    }
+    released.push(name)
+  }, release: fn(name, _) { released.push(name) } }
+  held_build()
+  chat_move_watch(src, "ws/s1", "k3", "s3", "Cedar", 0.0)
+  held_build()
+  if !(toast_words() == "") { panic("intermediate station ws/s2 must not falsely trigger completion toast") }
+  if !(released == []) { panic("watcher must keep watching while still on intermediate station ws/s2") }
+  // Chat finishes moving -> chatRow resolves to destination station `ws/s3`.
+  row.set(Some(codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws/s3")), ("stationName", codec::Json::String("Pine")), ("session", codec::Json::String("k3"))]))))
+  if !(toast_words() == "Moved to “Pine”") { panic("expected completion toast with stationName, got: " + toast_words()) }
+  if !(released == ["chatRow"]) { panic("expected chatRow released after completion") }
+  // Fallback to `to_name` when row omits `stationName`.
+  app.toast.set(ToastSaid::{ words: "", n: 0, action: "", run: fn() { } })
+  let released2 : Array[String] = []
+  let row2 : signals::Signal[Option[codec::Json]] = signals::signal(Some(codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws/s1")), ("session", codec::Json::String("k4"))]))))
+  let made2 = made_source(topic=fn(name, _) { if name == "chatRow" { row2.get() } else { Option::None } })
+  let src2 : Source = Source::{ ..made2, leave: fn(name, _, reason) {
+    if reason is TopicLeave::Owned(stop) {
+      stop()
+      return
+    }
+    released2.push(name)
+  }, release: fn(name, _) { released2.push(name) } }
+  chat_move_watch(src2, "ws/s1", "k4", "s2", "Cedar", 0.0)
+  held_build()
+  row2.set(Some(codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws/s2")), ("session", codec::Json::String("k4"))]))))
+  if !(toast_words() == "Moved to “Cedar”") { panic("expected fallback completion toast, got: " + toast_words()) }
+  if !(released2 == ["chatRow"]) { panic("expected chatRow released after fallback completion") }
   sf::set_language(Option::None)
   chat_move_watch_reset()
   held_reset()
@@ -66,8 +121,8 @@ test "chat_move_watch releases subscription without toasting when chatRow become
     released.push(name)
   }, release: fn(name, _) { released.push(name) } }
   held_build()
-  chat_move_watch(src, "s1", "k2", 0.0)
-  // Next frame: chat moved away -> chatRow becomes Null: stop watching with no toast.
+  chat_move_watch(src, "s1", "k2", "s2", "Cedar", 0.0)
+  // Next frame: chat disappeared -> chatRow becomes Null: stop watching with no toast.
   held_build()
   row.set(Some(codec::Json::Null))
   if !(toast_words() == "") { panic("assert_eq failed at chat_move_watch_wbtest.mbt:90") }

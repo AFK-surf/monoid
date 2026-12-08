@@ -202,9 +202,10 @@ test("a_rows_mark_for_its_viewer_waits_only_on_what_they_decide", () => {
   const need: J = { state: "block", creator: { email: "ana@x.com" }, need: { seq: 7, message: { seq: 7, text: "要 key" } } };
   assert.deepEqual([d.tone(need, ana), d.tone(need, lin)], ["wait", "busy"]);
   assert.equal(d.tone({ ...need, opener: { led: true } }, ana), "busy");
-  // (an agent needing someone where its station says not what: no one the viewer can find, so at work, never 等你处理)
-  assert.equal(d.tone({ state: "block" }, lin), "busy");
-  assert.equal(d.presentRow({ state: "block", mine: true, unread: true }, lin).tone, "busy");
+  // (an agent needing someone where its station says not what, e.g. an external-connect thread with no still.fail chat
+  // thread: not running and nothing the viewer can answer here, so neither 等你处理 nor 工作中)
+  assert.equal(d.tone({ state: "block" }, lin), null);
+  assert.equal(d.presentRow({ state: "block", mine: true, unread: true }, lin).tone, undefined);
   // (a failure is its starter's alone, as the bell tells it: another's lights nothing red)
   // (another's failure whose card a colleague decides: at work for the viewer, as any card of a colleague's)
   assert.equal(d.tone({ state: "failed", card: row.card }, lin), "busy");

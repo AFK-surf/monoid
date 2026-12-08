@@ -6,8 +6,8 @@ import "station_common"
 import "station_store"
 import "station_sys"
 
-fn peer_profile(w : World, data : String, ws : String, home : String, runtime : String, model : Option[String], named : String) -> Result[station_drivers::Profile,sql_db::SqlError] {
-  let cfg = match disk_json(w,data+"/config.json") { Ok(c) => c; Err(e) => return Err(reject(e)) }
+fn peer_profile_at(w_opt : Option[World], data : String, ws : String, home : String, runtime : String, model : Option[String], named : String) -> Result[station_drivers::Profile,sql_db::SqlError] {
+  let cfg = match failover_disk_json(w_opt,data+"/config.json") { Ok(c) => c; Err(e) => return Err(reject(e)) }
   let kind = match station_drivers::runtime_kind_from_str(runtime) { Some(k) => k; None => return Err(reject("unknown runtime "+runtime)) }
   if station_drivers::is_runtime_disabled(kind,string_items(prop(cfg,"disabledRuntimes"))) { return Err(reject("runtime is disabled: "+runtime)) }
   for raw in values(prop(cfg,"profiles")) {
@@ -19,6 +19,10 @@ fn peer_profile(w : World, data : String, ws : String, home : String, runtime : 
     }
   }
   Err(reject("no "+runtime+" profile available in this workspace"))
+}
+
+fn peer_profile(w : World, data : String, ws : String, home : String, runtime : String, model : Option[String], named : String) -> Result[station_drivers::Profile,sql_db::SqlError] {
+  peer_profile_at(Some(w),data,ws,home,runtime,model,named)
 }
 
 fn peer_create_profile(w : World, data : String, ws : String, home : String, runtime : String, model : Option[String], named : String, choose : Bool) -> Result[(String,station_drivers::Profile),sql_db::SqlError] {
@@ -196,7 +200,7 @@ fn peer_notice(r : Remoting, cloud : base_codec::Json, ws : String, peer : Strin
 
 fn peer_configure(w : World, r : Remoting, owner : TurnOwner, cloud : base_codec::Json, ws : String, peer : String, ask : base_codec::Json) -> Result[base_codec::Json,sql_db::SqlError] {
   let now = clock_now_ms(w)
-  let picker = profile_picker(w,r.data,field(cloud,"workspace"))(ws)
+  let picker = profile_picker_at(Some(w),r.db,owner,field(cloud,"workspace"),now)(ws)
   let on_lead = fn(key : String, mode : String, previous : Option[LeadWas]) -> Unit {
     r.lead_changed(ws,key,mode,previous,now,key,skip=peer)
   }

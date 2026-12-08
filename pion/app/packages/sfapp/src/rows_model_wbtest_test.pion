@@ -15,12 +15,18 @@ fn row_json(fields : collections::OrderedMap[String, codec::Json]) -> sfbase::Ch
 }
 
 ///|
-test "a row's mark: the core's tone where it says one; else blocked or failed red (alert), at work yellow (busy), unread blue (done), none" {
+test "a row's mark trusts the core's tone alone and never synthesizes dots from state or unread" {
   if !(sfbase::row_tone(row_json(({ let pairs : Array[(String, codec::Json)] = [("tone", codec::Json::String("wait")), ("state", codec::Json::String("run"))]; collections::ordered_map_from_array(pairs) }))) == "wait") { panic("assert_eq failed at rows_model_wbtest.mbt:14") }
-  if !(sfbase::row_tone(row_json(({ let pairs : Array[(String, codec::Json)] = [("tone", codec::Json::String("other")), ("state", codec::Json::String("block"))]; collections::ordered_map_from_array(pairs) }))) == "alert") { panic("assert_eq failed at rows_model_wbtest.mbt:15") }
-  if !(sfbase::row_tone(row_json(({ let pairs : Array[(String, codec::Json)] = [("state", codec::Json::String("failed"))]; collections::ordered_map_from_array(pairs) }))) == "alert") { panic("assert_eq failed at rows_model_wbtest.mbt:16") }
-  if !(sfbase::row_tone(row_json(({ let pairs : Array[(String, codec::Json)] = [("state", codec::Json::String("run")), ("unread", codec::Json::True)]; collections::ordered_map_from_array(pairs) }))) == "busy") { panic("assert_eq failed at rows_model_wbtest.mbt:17") }
-  if !(sfbase::row_tone(row_json(({ let pairs : Array[(String, codec::Json)] = [("unread", codec::Json::True)]; collections::ordered_map_from_array(pairs) }))) == "done") { panic("assert_eq failed at rows_model_wbtest.mbt:18") }
+  if !(sfbase::row_tone(row_json(({ let pairs : Array[(String, codec::Json)] = [("tone", codec::Json::String("alert")), ("state", codec::Json::String("failed"))]; collections::ordered_map_from_array(pairs) }))) == "alert") { panic("expected alert") }
+  if !(sfbase::row_tone(row_json(({ let pairs : Array[(String, codec::Json)] = [("tone", codec::Json::String("busy")), ("state", codec::Json::String("run"))]; collections::ordered_map_from_array(pairs) }))) == "busy") { panic("expected busy") }
+  if !(sfbase::row_tone(row_json(({ let pairs : Array[(String, codec::Json)] = [("tone", codec::Json::String("done")), ("unread", codec::Json::True)]; collections::ordered_map_from_array(pairs) }))) == "done") { panic("expected done") }
+  // Core omits tone for orphan block (e.g. Slack/Feishu external thread), another's failure, or another's unread:
+  // app must show no mark, never falling back to alert/done/busy.
+  if !(sfbase::row_tone(row_json(({ let pairs : Array[(String, codec::Json)] = [("state", codec::Json::String("block")), ("unread", codec::Json::True)]; collections::ordered_map_from_array(pairs) }))) == "") { panic("orphan block without tone must show no mark") }
+  if !(sfbase::row_tone(row_json(({ let pairs : Array[(String, codec::Json)] = [("tone", codec::Json::String("other")), ("state", codec::Json::String("block"))]; collections::ordered_map_from_array(pairs) }))) == "") { panic("unknown tone with block state must show no mark") }
+  if !(sfbase::row_tone(row_json(({ let pairs : Array[(String, codec::Json)] = [("state", codec::Json::String("failed"))]; collections::ordered_map_from_array(pairs) }))) == "") { panic("another's failure without tone must show no mark") }
+  if !(sfbase::row_tone(row_json(({ let pairs : Array[(String, codec::Json)] = [("state", codec::Json::String("run")), ("unread", codec::Json::True)]; collections::ordered_map_from_array(pairs) }))) == "") { panic("state without tone must show no mark") }
+  if !(sfbase::row_tone(row_json(({ let pairs : Array[(String, codec::Json)] = [("unread", codec::Json::True)]; collections::ordered_map_from_array(pairs) }))) == "") { panic("another's unread without tone must show no mark") }
   if !(sfbase::row_tone(row_json(collections::ordered_map_new())) == "") { panic("assert_eq failed at rows_model_wbtest.mbt:19") }
 }
 

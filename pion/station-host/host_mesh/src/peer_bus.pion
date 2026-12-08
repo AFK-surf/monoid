@@ -1,0 +1,127 @@
+// Pre-attach peer transport queue (mirrors `station/src/mesh/bus.ts` `PeerBus`):
+// uses `PeerTransport.endpoint` as the single source of truth (`>= 0L` attached, `-1L` detached),
+// queues outbound peer asks arriving before attach (up to `wait_ms`, timing out with
+// `"station mesh is not ready"`), and enforces transport handle identity on `detach` so a late
+// detach from a superseded run never removes a newer transport.
+
+import "base_codec"
+import "station_sys"
+
+let MESH_WAIT_MS : Int64 = 30000L
+
+struct PendingAsk {
+  wanted : Option[String]
+  peer : String
+  request : base_codec::Json
+  body : Option[Bytes]
+  listed : Option[String]
+  answer : Reply
+  source : Option[station_sys::ReadOnlyFile]
+  allow_rig : Bool
+  deadline_ms : Int64
+}
+
+struct PeerBus {
+  mut wait_ms : Int64
+  pending : Array[PendingAsk]
+}
+
+fn PeerBus::new(wait_ms : Int64 = MESH_WAIT_MS) -> PeerBus {
+  PeerBus::{
+    wait_ms: wait_ms,
+    pending: [],
+  }
+}
+
+fn PeerBus::enqueue_pending(self : PeerBus, ask : PendingAsk) -> Unit {
+  self.pending.push(ask)
+}
+
+fn PeerBus::drain_on_attach(self : PeerBus) -> Array[PendingAsk] {
+  let queued : Array[PendingAsk] = []
+  for q in self.pending {
+    queued.push(q)
+  }
+  self.pending.clear()
+  queued
+}
+
+/// Fail all queued pre-attach asks whose deadline has elapsed at `now_ms` with `"station mesh is not ready"`.
+fn PeerBus::expire_pending(self : PeerBus, now_ms : Int64) -> Int {
+  if self.pending.length() == 0 {
+    return 0
+  }
+  let kept : Array[PendingAsk] = []
+  let mut expired = 0
+  for q in self.pending {
+    if q.deadline_ms <= now_ms {
+      expired = expired + 1
+      match q.source {
+        Some(f) => {
+          let _ = f.close()
+        }
+        None => ()
+      }
+      q.answer.tell_unreached("station mesh is not ready")
+    } else {
+      kept.push(q)
+    }
+  }
+  if expired > 0 {
+    self.pending.clear()
+    for q in kept {
+      self.pending.push(q)
+    }
+  }
+  expired
+}
+
+/// Fail and drain all queued pre-attach asks (used on shutdown).
+fn PeerBus::fail_all_pending(self : PeerBus, why : String) -> Unit {
+  for q in self.pending {
+    match q.source {
+      Some(f) => {
+        let _ = f.close()
+      }
+      None => ()
+    }
+    q.answer.tell_unreached(why)
+  }
+  self.pending.clear()
+}
+
+fn Plane::attach_transport(self : Plane, handle : Int64, now : Int64, secs : Int64) -> Unit {
+  if handle < 0L {
+    return
+  }
+  self.net.endpoint = handle
+  self.inbox.listening.store(1)
+  let queued = self.net.bus.drain_on_attach()
+  for q in queued {
+    self.ask(q.wanted, q.peer, q.request, q.body, q.listed, q.answer, now, secs, source=q.source, allow_rig=q.allow_rig)
+  }
+}
+
+fn Plane::detach_transport(self : Plane, handle : Int64) -> Bool {
+  if handle < 0L || self.net.endpoint != handle {
+    return false
+  }
+  self.net.endpoint = -1L
+  self.inbox.listening.store(0)
+  true
+}
+
+// Timeout wording by RPC method (`station/src/mesh/peer.ts` `lateWords`):
+// names the task key only for task mutations, marks read-only methods safe to retry, and keeps the timeout prefix.
+pub fn peer_late_words(method : String) -> String {
+  if method == "task.clean" {
+    return "peer request timed out; execution may have happened — check action=\"mirrors\""
+  }
+  match method {
+    "task.list" | "task.mirrors" | "session.read" | "session.list" | "skill.read" | "search.query" | "outflow.read" | "share.get" | "session.size" =>
+    "peer request timed out; it only reads: ask again"
+    "task.prepare" | "task.start" | "task.get" | "task.log" | "task.stop" | "task.release" | "file.put" | "file.get" | "sync.changes" | "sync.put" =>
+    "peer request timed out; execution may have happened — query the same task key"
+    _ => "peer request timed out; execution may have happened"
+  }
+}

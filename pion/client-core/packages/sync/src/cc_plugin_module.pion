@@ -13,7 +13,7 @@
 // else of it is let go (one whose bytes are still being written is not taken as kept: never let go) and it is read
 // again of the station. Not kept, it is read a piece at a time (`plugin_module_k`) and only then kept: a module refused
 // is never kept. Answered `{ path, sha256, size, cached, manifest, granted }` (the entry's manifest text and its grants'
-// (`granted_caps`): the app audits the module against the one cut to the other, `reg::effective_manifest`); a host that keeps no files has `path` null and the bytes beside the answer, as
+// (`granted_caps`): the app audits the module against the one cut to the other, `proto::effective_manifest`); a host that keeps no files has `path` null and the bytes beside the answer, as
 // `fonts.file` gives them, and so does a call asking `bytes: true`.
 //
 // What is kept goes with what it was kept for: an account signed out (`plugin_modules_signed_out`), a workspace left
@@ -25,6 +25,7 @@ import "crypto"
 import "effect"
 import "i18n"
 import "protocol"
+import "plugin_proto" as proto
 import "plugin_registry" as reg
 
 /// What is kept of a module, read back (`ModuleKeep.get`): none, something not as it should be, or its bytes, whether

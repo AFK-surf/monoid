@@ -288,6 +288,8 @@ export const PARAMS: Record<string, string> = {
   "loginSession.revoke": "id:string",
   "account.setPicture": "picture:string",
   "account.removePicture": "",
+  "account.referral": "",
+  "account.claimReferral": "code:string",
   "admin.me": "",
   "admin.createCode": "note?:string days?:number beta?:boolean",
   "admin.revokeCode": "code:string",
@@ -1137,6 +1139,12 @@ function cloudOp(name: string, params: unknown): Request | null {
       return op("PUT", () => "/v1/me/picture", p.pick(["picture"]));
     case "account.removePicture":
       return op("DELETE", () => "/v1/me/picture", null);
+    // The account's referral code, its link and what its referrals came to (made on first ask); someone's code claimed
+    // as this account (cloud directory/referrals.ts), its `/v1/me` read again after (sync/cloud.ts `afterWrite`).
+    case "account.referral":
+      return op("GET", () => "/v1/me/referral", null);
+    case "account.claimReferral":
+      return op("POST", () => "/v1/me/referral/claim", p.pick(["code"]));
     case "admin.me":
       return op("GET", () => "/v1/admin/me", null);
     case "admin.createCode":
