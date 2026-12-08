@@ -495,30 +495,61 @@ pub fn find_in_thread(
   }
   let sb = StringBuilder::new()
   sb.write_string("SELECT s.seq, s.text FROM said s WHERE s.station = ? AND s.thread = ?")
-  let params : Array[base_codec::Json] = [base_codec::json_str(station), base_codec::json_int(thread)]
-  let needs_post = held_append_term_filters(sb, params, terms, post_filter.is_some(), char_groups)
-  sb.write_string(" ORDER BY s.seq")
-  match db.all(sb.to_string(), params=params) {
-    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(rows) => {
-      let out : Array[(Int, String)] = []
-      for r in rows {
-        let text = sql::col_text(r, 1)
-        let ok = if needs_post {
-          match post_filter {
+  let base_params : Array[base_codec::Json] = [base_codec::json_str(station), base_codec::json_int(thread)]
+  let needs_post = held_append_term_filters(sb, base_params, terms, post_filter.is_some(), char_groups)
+  let base_sql = sb.to_string()
+  if !needs_post {
+    return match db.all(base_sql + " ORDER BY s.seq", params=base_params) {
+      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(rows) => {
+        let out : Array[(Int, String)] = []
+        for r in rows {
+          out.push((sql::col_int(r, 0), sql::col_text(r, 1)))
+        }
+        sql::SqlResult::Ok(out)
+      }
+    }
+  }
+  let batch = 256
+  let first_q = base_sql + " ORDER BY s.seq LIMIT ?"
+  let next_q = base_sql + " AND s.seq > ? ORDER BY s.seq LIMIT ?"
+  let out : Array[(Int, String)] = []
+  let mut cursor_seq : Option[Int] = None
+  while true {
+    let params : Array[base_codec::Json] = []
+    for bp in base_params { params.push(bp) }
+    let q = match cursor_seq {
+      Some(cs) => {
+        params.push(base_codec::json_int(cs))
+        params.push(base_codec::json_int(batch))
+        next_q
+      }
+      None => {
+        params.push(base_codec::json_int(batch))
+        first_q
+      }
+    }
+    match db.all(q, params=params) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(rows) => {
+        for r in rows {
+          let text = sql::col_text(r, 1)
+          let ok = match post_filter {
             Some(f) => f(text)
             None => true
           }
-        } else {
-          true
+          if ok {
+            out.push((sql::col_int(r, 0), text))
+          }
         }
-        if ok {
-          out.push((sql::col_int(r, 0), text))
+        if rows.length() < batch {
+          break
         }
+        cursor_seq = Some(sql::col_int(rows[rows.length() - 1], 0))
       }
-      sql::SqlResult::Ok(out)
     }
   }
+  sql::SqlResult::Ok(out)
 }
 
 /// The latest message in each of `targets` whose latest text has every one of `terms` (`findSaidInThreads`), by
@@ -607,7 +638,8 @@ pub fn find_said_in_threads(
             break
           }
           cursor_seq = Some(sql::col_int(rows[rows.length() - 1], 0))
-          page_size = page_size * 4
+          let next_page = page_size * 4
+          page_size = if next_page > 256 { 256 } else { next_page }
         }
         sql::SqlResult::Err(_) => break
       }

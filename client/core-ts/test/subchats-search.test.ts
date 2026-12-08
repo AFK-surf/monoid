@@ -459,3 +459,67 @@ test("findSaid and findInThread reject non-matching Chinese history inside SQLit
     t2.store.runner.shutdown();
   }
 });
+
+test("ensureSaid upgrades legacy database missing both entry_person and said_station_at on first open", async () => {
+  const { DatabaseSync } = await import("node:sqlite");
+  const { ensureSaid } = await import("../src/db/schema.ts");
+  const { LogsStore } = await import("../src/db/logs.ts");
+  const sql = new NodeSql(new DatabaseSync(":memory:"));
+  sql.exec("CREATE TABLE entry (station TEXT, thread INTEGER, n INTEGER, json TEXT NOT NULL, PRIMARY KEY(station,thread,n))");
+  // Simulate pre-entry_person legacy database (has said, entry_edit, said_put, said_drop, but neither entry_person nor said_station_at)
+  sql.exec(`
+    CREATE TABLE said (id INTEGER PRIMARY KEY, station TEXT NOT NULL, thread INTEGER NOT NULL, seq INTEGER NOT NULL, n INTEGER NOT NULL, at INTEGER, text TEXT NOT NULL, UNIQUE (station, thread, seq));
+    CREATE INDEX entry_edit ON entry (station, thread, json_extract(json, '$.target')) WHERE json_extract(json, '$.kind') = 'edit';
+    CREATE TRIGGER said_put AFTER INSERT ON entry WHEN 0 BEGIN SELECT 1; END;
+    CREATE TRIGGER said_drop AFTER DELETE ON entry WHEN 0 BEGIN SELECT 1; END;
+  `);
+  sql.run("INSERT INTO entry VALUES (?,?,?,?)", ["s", 1, 1, JSON.stringify({ at: 100, kind: "message", authorKind: "person", author: "x", text: "hello" })]);
+  ensureSaid(sql);
+  const idxNames = sql.all("SELECT name FROM sqlite_master WHERE type = 'index' AND name IN ('entry_person','said_station_at') ORDER BY name").map((r) => String(r[0]));
+  assert.deepEqual(idxNames, ["entry_person", "said_station_at"]);
+  const logs = new LogsStore({ sql } as never, {} as never);
+  const outline = logs.peopleOutline("s", 1, 1);
+  assert.equal(outline.length, 1);
+  assert.equal(outline[0]!.seq, 1);
+});
+
+test("findSaid and findInThread cap per-batch candidate reads at <=256 for near-miss and equal-key tie histories", async () => {
+  const { DatabaseSync } = await import("node:sqlite");
+  const { LogsStore } = await import("../src/db/logs.ts");
+  const db = new DatabaseSync(":memory:");
+  const sql = new NodeSql(db);
+  db.exec("CREATE TABLE said(id INTEGER PRIMARY KEY,station TEXT NOT NULL,thread INTEGER NOT NULL,seq INTEGER NOT NULL,n INTEGER NOT NULL,at INTEGER,text TEXT NOT NULL, UNIQUE(station,thread,seq)); CREATE INDEX said_station_at ON said(station,at DESC,seq DESC);");
+  const put = db.prepare("INSERT INTO said VALUES(NULL,?,?,?,?,?,?)");
+  const orig = sql.all.bind(sql);
+  let pages: number[] = [];
+  sql.all = (stmt: string, p: readonly unknown[] = []) => {
+    const rows = orig(stmt, p as never);
+    if (stmt.includes("FROM said s")) pages.push(rows.length);
+    return rows;
+  };
+  // 1. 200 vs 600 equal-key ties (at=NULL, seq=1): requesting limit=1 reads constant 16 rows
+  for (const n of [200, 600]) {
+    db.exec("BEGIN;DELETE FROM said");
+    for (let i = 1; i <= n; i++) put.run("s", i, 1, 1, null, "CAFÉ");
+    db.exec("COMMIT");
+    const logs = new LogsStore({ sql } as never, {} as never);
+    logs.openSaid(true);
+    pages = [];
+    const found = logs.findSaid(["s"], ["café"], 1);
+    assert.equal(found.length, 1);
+    const total = pages.reduce((a, b) => a + b, 0);
+    assert.equal(total, 16, `ties(${n}) must read bounded first page (16), got ${total}`);
+  }
+  // 2. Near-miss ("Cafeteria — menu du déjeuner.") at 2000 rows: every batch <= 256 rows for both findSaid and findInThread
+  db.exec("BEGIN;DELETE FROM said");
+  for (let i = 1; i <= 2000; i++) put.run("s", 1, i, 1, i, "Cafeteria — menu du déjeuner. ".repeat(8));
+  db.exec("COMMIT");
+  const logs = new LogsStore({ sql } as never, {} as never);
+  logs.openSaid(true);
+  pages = [];
+  assert.deepEqual(logs.findSaid(["s"], ["café"], 1), []);
+  assert.ok(Math.max(...pages) <= 256, `findSaid max batch must be <= 256, got ${Math.max(...pages)}`);
+  pages = [];
+  assert.deepEqual(logs.findInThread("s", 1, ["café"]), []);
+  assert.ok(Math.max(...pages) <= 256, `findInThread max batch must be <= 256, got ${Math.max(...pages)}`);
+});

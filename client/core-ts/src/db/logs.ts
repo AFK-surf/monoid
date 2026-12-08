@@ -183,21 +183,26 @@ export class LogsStore {
       type SaidHit = { station: string; thread: number; seq: number; at: number | null; text: string; id: number };
       type Cursor = {
         station: string;
-        phase: "nonNull" | "null" | "done";
+        phase: "nonNull" | "nonNullTie" | "null" | "nullTie" | "done";
         pageSize: number;
         cursorAt: number | null;
         cursorSeq: number | null;
+        tieAt: number | null;
+        tieSeq: number;
+        tieId: number;
         buf: SaidHit[];
         idx: number;
       };
+      const MAX_PAGE = 256;
+      const initPage = Math.min(Math.max(limit * 4, 16), MAX_PAGE);
       const uniqueStations = [...new Set(stations)];
       const extraWhere = plan.where.length > 0 ? ` AND ${plan.where.join(" AND ")}` : "";
       const sqlNonNullFirst = `SELECT s.station, s.thread, s.seq, s.at, s.text, s.id FROM said s WHERE s.station = ? AND s.at IS NOT NULL${extraWhere} ORDER BY s.at DESC, s.seq DESC, s.id ASC LIMIT ?`;
       const sqlNonNullNext = `SELECT s.station, s.thread, s.seq, s.at, s.text, s.id FROM said s WHERE s.station = ? AND s.at IS NOT NULL${extraWhere} AND (s.at, s.seq) < (?, ?) ORDER BY s.at DESC, s.seq DESC, s.id ASC LIMIT ?`;
-      const sqlNonNullTie = `SELECT s.station, s.thread, s.seq, s.at, s.text, s.id FROM said s WHERE s.station = ? AND s.at = ? AND s.seq = ?${extraWhere} AND s.id > ? ORDER BY s.id ASC`;
+      const sqlNonNullTie = `SELECT s.station, s.thread, s.seq, s.at, s.text, s.id FROM said s WHERE s.station = ? AND s.at = ? AND s.seq = ?${extraWhere} AND s.id > ? ORDER BY s.id ASC LIMIT ?`;
       const sqlNullFirst = `SELECT s.station, s.thread, s.seq, s.at, s.text, s.id FROM said s WHERE s.station = ? AND s.at IS NULL${extraWhere} ORDER BY s.seq DESC, s.id ASC LIMIT ?`;
       const sqlNullNext = `SELECT s.station, s.thread, s.seq, s.at, s.text, s.id FROM said s WHERE s.station = ? AND s.at IS NULL${extraWhere} AND s.seq < ? ORDER BY s.seq DESC, s.id ASC LIMIT ?`;
-      const sqlNullTie = `SELECT s.station, s.thread, s.seq, s.at, s.text, s.id FROM said s WHERE s.station = ? AND s.at IS NULL AND s.seq = ?${extraWhere} AND s.id > ? ORDER BY s.id ASC`;
+      const sqlNullTie = `SELECT s.station, s.thread, s.seq, s.at, s.text, s.id FROM said s WHERE s.station = ? AND s.at IS NULL AND s.seq = ?${extraWhere} AND s.id > ? ORDER BY s.id ASC LIMIT ?`;
       const matches = (text: string): boolean => {
         const lower = text.toLowerCase();
         return plan.postTerms.every((w) => lower.includes(w));
@@ -223,20 +228,27 @@ export class LogsStore {
               c.phase = "null";
               c.cursorAt = null;
               c.cursorSeq = null;
-              c.pageSize = Math.max(limit * 4, 16);
+              c.pageSize = initPage;
             } else {
               const tail = rows[rows.length - 1]!;
-              const tailAt = Number(tail[3]);
-              const tailSeq = Number(tail[2]);
-              const tailId = Number(tail[5]);
-              // Drain any remaining equal-(at, seq) ties on this station so the strict `(at, seq) < (?, ?)` seek never skips a row.
-              const ties: SqlValue[][] = this.#env.sql.all(sqlNonNullTie, [c.station, tailAt, tailSeq, ...plan.params, tailId]);
-              pushMatches(c.buf, ties);
-              c.cursorAt = tailAt;
-              c.cursorSeq = tailSeq;
-              c.pageSize = c.pageSize * 4;
+              c.tieAt = Number(tail[3]);
+              c.tieSeq = Number(tail[2]);
+              c.tieId = Number(tail[5]);
+              c.phase = "nonNullTie";
+              c.pageSize = Math.min(c.pageSize * 4, MAX_PAGE);
             }
-          } else {
+          } else if (c.phase === "nonNullTie") {
+            const rows: SqlValue[][] = this.#env.sql.all(sqlNonNullTie, [c.station, c.tieAt!, c.tieSeq, ...plan.params, c.tieId, c.pageSize]);
+            pushMatches(c.buf, rows);
+            if (rows.length < c.pageSize) {
+              c.cursorAt = c.tieAt;
+              c.cursorSeq = c.tieSeq;
+              c.phase = "nonNull";
+            } else {
+              c.tieId = Number(rows[rows.length - 1]![5]);
+              c.pageSize = Math.min(c.pageSize * 4, MAX_PAGE);
+            }
+          } else if (c.phase === "null") {
             const rows: SqlValue[][] = c.cursorSeq === null
               ? this.#env.sql.all(sqlNullFirst, [c.station, ...plan.params, c.pageSize])
               : this.#env.sql.all(sqlNullNext, [c.station, ...plan.params, c.cursorSeq, c.pageSize]);
@@ -245,12 +257,20 @@ export class LogsStore {
               c.phase = "done";
             } else {
               const tail = rows[rows.length - 1]!;
-              const tailSeq = Number(tail[2]);
-              const tailId = Number(tail[5]);
-              const ties: SqlValue[][] = this.#env.sql.all(sqlNullTie, [c.station, tailSeq, ...plan.params, tailId]);
-              pushMatches(c.buf, ties);
-              c.cursorSeq = tailSeq;
-              c.pageSize = c.pageSize * 4;
+              c.tieSeq = Number(tail[2]);
+              c.tieId = Number(tail[5]);
+              c.phase = "nullTie";
+              c.pageSize = Math.min(c.pageSize * 4, MAX_PAGE);
+            }
+          } else {
+            const rows: SqlValue[][] = this.#env.sql.all(sqlNullTie, [c.station, c.tieSeq, ...plan.params, c.tieId, c.pageSize]);
+            pushMatches(c.buf, rows);
+            if (rows.length < c.pageSize) {
+              c.cursorSeq = c.tieSeq;
+              c.phase = "null";
+            } else {
+              c.tieId = Number(rows[rows.length - 1]![5]);
+              c.pageSize = Math.min(c.pageSize * 4, MAX_PAGE);
             }
           }
         }
@@ -270,9 +290,12 @@ export class LogsStore {
       const cursors: Cursor[] = uniqueStations.map((station) => ({
         station,
         phase: "nonNull",
-        pageSize: Math.max(limit * 4, 16),
+        pageSize: initPage,
         cursorAt: null,
         cursorSeq: null,
+        tieAt: null,
+        tieSeq: 0,
+        tieId: 0,
         buf: [],
         idx: 0,
       }));
@@ -321,19 +344,37 @@ export class LogsStore {
   }
 
   /// The messages of one thread whose latest text has every one of `terms` (case aside), oldest first, with their
-  /// words (a chat's own find: all of them, as `findSaid` looks). Terms requiring Unicode case folding are verified
-  /// with JS `toLowerCase()`.
+  /// words (a chat's own find: all of them, as `findSaid` looks). Terms requiring Unicode case folding are scanned in
+  /// bounded 256-row indexed batches (`s.seq > ? LIMIT 256`) and verified with JS `toLowerCase()`.
   findInThread(station: string, thread: number, terms: string[]): { seq: number; text: string }[] {
     if (!this.#said || terms.length === 0) return [];
     const plan = planSearchTerms(terms);
     const where = ["s.station = ?", "s.thread = ?", ...plan.where];
-    const params: SqlValue[] = [station, thread, ...plan.params];
-    const rows = this.#env.sql.all(`SELECT s.seq, s.text FROM said s WHERE ${where.join(" AND ")} ORDER BY s.seq`, params).map((r) => ({ seq: Number(r[0]), text: String(r[1]) }));
-    if (plan.postTerms.length === 0) return rows;
-    return rows.filter(({ text }) => {
-      const lower = text.toLowerCase();
-      return plan.postTerms.every((w) => lower.includes(w));
-    });
+    if (plan.postTerms.length === 0) {
+      return this.#env.sql
+        .all(`SELECT s.seq, s.text FROM said s WHERE ${where.join(" AND ")} ORDER BY s.seq`, [station, thread, ...plan.params])
+        .map((r) => ({ seq: Number(r[0]), text: String(r[1]) }));
+    }
+    const BATCH = 256;
+    const firstSql = `SELECT s.seq, s.text FROM said s WHERE ${where.join(" AND ")} ORDER BY s.seq LIMIT ?`;
+    const nextSql = `SELECT s.seq, s.text FROM said s WHERE ${[...where, "s.seq > ?"].join(" AND ")} ORDER BY s.seq LIMIT ?`;
+    const out: { seq: number; text: string }[] = [];
+    let cursorSeq: number | null = null;
+    while (true) {
+      const rows: SqlValue[][] = cursorSeq === null
+        ? this.#env.sql.all(firstSql, [station, thread, ...plan.params, BATCH])
+        : this.#env.sql.all(nextSql, [station, thread, ...plan.params, cursorSeq, BATCH]);
+      for (const r of rows) {
+        const text = String(r[1]);
+        const lower = text.toLowerCase();
+        if (plan.postTerms.every((w) => lower.includes(w))) {
+          out.push({ seq: Number(r[0]), text });
+        }
+      }
+      if (rows.length < BATCH) break;
+      cursorSeq = Number(rows[rows.length - 1]![0]);
+    }
+    return out;
   }
 
   /// The latest matching message in each of `targets` whose latest text has every one of `terms` (case aside), keyed
@@ -379,7 +420,7 @@ export class LogsStore {
         }
         if (matched || rows.length < pageSize) break;
         cursorSeq = Number(rows[rows.length - 1]![0]);
-        pageSize = pageSize * 4;
+        pageSize = Math.min(pageSize * 4, 256);
       }
     }
     return out;

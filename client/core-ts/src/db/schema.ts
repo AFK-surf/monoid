@@ -164,12 +164,15 @@ export function ensureSaid(sql: Sql, snapshot?: SchemaSnapshot): void {
   if (coreReady && personOk && hasStationAt) {
     return;
   }
-  // When `said` is already present and usable, upgrade `entry_person` or add `said_station_at` in a
+  // When `said` is already present and usable, ensure `entry_person` and `said_station_at` in a
   // best-effort transaction so a full disk leaves full-text `said` search working.
-  if (coreReady && (personWas !== undefined || !hasStationAt)) {
+  if (coreReady && (!personOk || !hasStationAt)) {
     try {
       sql.exec("BEGIN IMMEDIATE");
-      if (personWas !== undefined && !personOk) sql.exec(`DROP INDEX entry_person; ${ENTRY_PERSON_INDEX};`);
+      if (!personOk) {
+        if (personWas !== undefined) sql.exec("DROP INDEX entry_person;");
+        sql.exec(`${ENTRY_PERSON_INDEX};`);
+      }
       if (!hasStationAt) sql.exec("CREATE INDEX IF NOT EXISTS said_station_at ON said (station, at DESC, seq DESC);");
       sql.exec("COMMIT");
     } catch {
