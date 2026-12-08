@@ -89,6 +89,11 @@ test("a_links_catching_up_makes_nothing_of_the_chat_list_again_but_what_it_says_
     found++;
     return chatFound(read, p, wants);
   }) as typeof t.data.chatFound;
+  const chatWindow = t.data.chatWindow.bind(t.data);
+  t.data.chatWindow = ((read: J, p: J, filter: J) => {
+    found++;
+    return chatWindow(read, p, filter);
+  }) as typeof t.data.chatWindow;
   const runs = statements(t, ids.map((id) => `ws/${id}`));
   const started = performance.now();
   // Twenty batches of a link catching up, 40 chats behind to none; then another station's link coming back.
@@ -253,6 +258,11 @@ test("volatile_overview_updates_do_not_rebuild_chat_list_rows_while_move_and_sla
     found++;
     return chatFound(read, p, wants);
   }) as typeof t.data.chatFound;
+  const chatWindow = t.data.chatWindow.bind(t.data);
+  t.data.chatWindow = ((read: J, p: J, filter: J) => {
+    found++;
+    return chatWindow(read, p, filter);
+  }) as typeof t.data.chatWindow;
   const runs = statements(t, ids.map((id) => `ws/${id}`));
 
   // Volatile overviewPart fields (`counts.running`, `interrupted`, `features`, `connects`) must only wake `#chatsOf`,
@@ -1092,7 +1102,8 @@ test("chats_mine_isolation_group_latest_streaming_and_quiet_settle_skip_redundan
     t.data.putChat("ws/a", { ...baseA[0], lastActiveAt: nextAt });
     await t.read(u, 1);
     assert.equal(countOf("$chat-group-summary"), 0, "streaming lastActiveAt tick must run 0 groupSummary SQL");
-    assert.ok(countOf("$chat-group-latest") >= 1, "streaming lastActiveAt tick updates via groupLatest");
+    assert.equal(countOf("$chat-group-latest"), 0, "streaming monotonic lastActiveAt tick updates groupLatest in RAM with 0 SQL");
+    assert.equal(countOf("$chat-window"), 0, "streaming monotonic lastActiveAt tick updates window in RAM with 0 SQL");
     assert.equal(listRevReads, 0, "quiet local.settle must run 0 SELECT rev FROM list queries");
     const v = value(t, MINE);
     const alpha = v.groups.find((g: J) => g.key === "project:alpha");

@@ -205,9 +205,6 @@ const GROWS_WRITE: Record<string, Partial<Record<Knob, number>>> = {
   "machine alone": { profiles: 48 },
   "login alone": { profiles: 48 },
   "login held": { profiles: 48 },
-  // (as it reads 15.9 → 21.1 KB with the chats three times, as before; what it writes and sends with them fell from
-  // 22.2 → 34.4 KB (× 1.55) to × 0.93 as 待处理's items went by key, workspaceMarks a keyed list, 2026-11-16)
-  "card held": { stations: 24, chats: 24 },
 };
 
 // ── measuring ──

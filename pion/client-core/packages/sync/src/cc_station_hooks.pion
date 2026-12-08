@@ -369,6 +369,12 @@ fn ClientCore::wire_station_hooks(
   events.on_opened_rows_committed = fn(st : String, rows : Array[RowTold], before_gen : Int64, after_gen : Int64, archived_touched : Bool) -> Unit {
     self.opened_chats_committed(st, rows, before_gen, after_gen, archived_touched)
   }
+  events.on_rows_untracked = fn(st : String) -> Unit {
+    self.rows_memo.invalidate_station(st)
+  }
+  events.on_rows_archived = fn() -> Unit {
+    self.rows_memo.invalidate_openers()
+  }
   events.set_on_rows_changed(fn(st : String, rows : Array[RowTold], first : Bool) -> Unit {
     self.chat_moves_rows(st, rows)
     self.local_outbox.retire_renamed_rows(st, rows)
@@ -1161,6 +1167,7 @@ fn ClientCore::mark_row_dirty(self : ClientCore, station : String, chat_id : Str
   if chat_id.length() == 0 {
     return
   }
+  self.rows_memo.invalidate_station(station)
   for i in 0..<self.pending_dirty_rows.length() {
     if self.pending_dirty_rows[i].0 == station && self.pending_dirty_rows[i].1 == chat_id {
       return

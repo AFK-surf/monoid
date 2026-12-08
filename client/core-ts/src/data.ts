@@ -12,7 +12,7 @@ import { AccountDb, LIST_OF, MD_SHOWN_EVERY, foundOf, type ChatFound, type Chang
 import type { SharedMarkKind, SharedMarksSnapshot, SharedMeta, SharedSyncTags } from "./db/chats.ts";
 import type { SyncTagRecord } from "./db/docs.ts";
 import { KEPT as BESIDE, type AnyKept, type Kept, type Maker, type Owner } from "./db/kept.ts";
-import { CHAT_READS, chatKeys, type ChatRead, type ReadKey } from "./db/chat-reads.ts";
+import { CHAT_READS, chatKeys, type ChatKeys, type ChatRead, type ReadKey } from "./db/chat-reads.ts";
 import type { Host, Sql, SqlRow, SqlValue } from "./host.ts";
 import { HostError, SqlError, sqlError } from "./host.ts";
 import { olderMdKeys, type MdStore } from "./markdown.ts";
@@ -540,12 +540,116 @@ const CHAT_RECORD = "$chat-record";
 /// How many declared reads' answers are kept as their statements gave them, read again only as their keys are told
 /// (a list's counts one a station: `counts`). A workspace of many stations holds several a station at once (`counts`,
 /// `atWork`, `archivedCount`, the chats each names): fewer than those, each write read them all again in turn.
-const CHAT_ANSWERS_KEPT = 512;
+const CHAT_ANSWERS_KEPT = 1024;
 /// How many per-pair `namedMany` winners are cached by `(db, station, req_id)` so growing `opened` lists (`400 -> 401`)
 /// or archiving/renaming 1 sub-chat queries SQLite only for the changed/new pairs rather than all N pairs.
 const NAMED_PAIRS_KEPT = 2048;
 
 type NamedBest = { station: string; archived: boolean; id: string; ord: number; title: string | null; thread: number | null; archivedMark: boolean };
+
+/// Filter predicate matching a declared `CHAT_READS.window*` SQL query (`projectMode`: 0 = any, 1 = null or `""`,
+/// 2 = exact `project` including `""`, 3 = `project IS NULL` only for `windowUnclassified`).
+export type ChatWindowFilter = {
+  readonly mine: boolean;
+  readonly hidden: 0 | 1 | 2;
+  readonly watching: boolean;
+  readonly unread: boolean;
+  readonly tag?: string;
+  readonly projectMode: 0 | 1 | 2 | 3;
+  readonly project?: string;
+  readonly threads: readonly string[];
+  readonly sessions: readonly string[];
+  readonly limit: number;
+};
+
+type WindowCacheEntry = {
+  readonly db: AccountDb;
+  readonly stationSet: ReadonlySet<string>;
+  readonly place: ReadonlyMap<string, number>;
+  readonly mine: boolean;
+  readonly hidden: 0 | 1 | 2;
+  readonly watching: boolean;
+  readonly unread: boolean;
+  readonly tag: string | null;
+  readonly projectMode: 0 | 1 | 2 | 3;
+  readonly project: string;
+  readonly apartThreads: ReadonlySet<string>;
+  readonly apartSessions: ReadonlySet<string>;
+  readonly limit: number;
+  readonly signal: ReactiveSource<number>;
+  revision: number;
+  dirty: boolean;
+  rows: ChatFound[];
+};
+
+type GroupLatestEntry = {
+  readonly db: AccountDb;
+  readonly station: string;
+  readonly mine: boolean;
+  readonly hidden: 0 | 1 | 2;
+  readonly watching: boolean;
+  readonly hasNull: boolean;
+  readonly projects: ReadonlySet<string>;
+  readonly apartThreads: ReadonlySet<string>;
+  readonly apartSessions: ReadonlySet<string>;
+  readonly signal: ReactiveSource<number>;
+  revision: number;
+  dirty: boolean;
+  maxByProj: Map<string | null, number | null>;
+  rows: SqlRow[];
+};
+
+function matchesWindowEntry(c: ChatKeys | undefined, e: WindowCacheEntry): boolean {
+  if (c === undefined || c.archived || c.led) return false;
+  if (e.mine && !c.mine) return false;
+  if (e.hidden !== 2 && (c.hidden ? 1 : 0) !== e.hidden) return false;
+  if (e.watching && !c.watched) return false;
+  if (e.unread && c.record?.unread !== true) return false;
+  if (e.tag !== null && !c.tags.includes(e.tag)) return false;
+  if (e.projectMode === 1) {
+    if (c.project !== null && c.project !== "") return false;
+  } else if (e.projectMode === 2) {
+    if (c.project !== e.project) return false;
+  } else if (e.projectMode === 3) {
+    if (c.project !== null) return false;
+  }
+  if (e.apartThreads.size > 0 && c.thread !== null && e.apartThreads.has(`${c.station}\u0001${c.thread}`)) return false;
+  if (e.apartSessions.size > 0 && c.session !== null && e.apartSessions.has(`${c.station}\u0001${c.session}`)) return false;
+  return true;
+}
+
+function windowRowCompare(a: ChatFound, b: ChatFound, place: ReadonlyMap<string, number>): number {
+  const pa = typeof a.cols[0] === "number";
+  const pb = typeof b.cols[0] === "number";
+  if (pa !== pb) return pa ? -1 : 1;
+  if (pa && a.cols[0] !== b.cols[0]) return (b.cols[0] as number) - (a.cols[0] as number);
+  const la = typeof a.cols[1] === "number" ? a.cols[1] : 0;
+  const lb = typeof b.cols[1] === "number" ? b.cols[1] : 0;
+  if (la !== lb) return lb - la;
+  const sa = place.get(a.station) ?? -1;
+  const sb = place.get(b.station) ?? -1;
+  if (sa !== sb) return sa - sb;
+  const oa = typeof a.cols[2] === "number" ? a.cols[2] : 0;
+  const ob = typeof b.cols[2] === "number" ? b.cols[2] : 0;
+  if (oa !== ob) return oa - ob;
+  return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+}
+
+function matchesGroupLatestEntry(c: ChatKeys | undefined, e: GroupLatestEntry): boolean {
+  if (c === undefined || c.archived || c.led) return false;
+  if (e.mine && !c.mine) return false;
+  if (e.hidden !== 2 && (c.hidden ? 1 : 0) !== e.hidden) return false;
+  if (e.watching && !c.watched) return false;
+  if (e.apartThreads.size > 0 && c.thread !== null && e.apartThreads.has(`${c.station}\u0001${c.thread}`)) return false;
+  if (e.apartSessions.size > 0 && c.session !== null && e.apartSessions.has(`${c.station}\u0001${c.session}`)) return false;
+  return c.project === null ? e.hasNull : e.projects.has(c.project);
+}
+
+function rebuildGroupLatestRows(maxByProj: Map<string | null, number | null>): SqlRow[] {
+  const out: SqlRow[] = [];
+  for (const [proj, max] of maxByProj) out.push([proj, max]);
+  return out;
+}
 
 /// Whether a row `namedMany` found for the id `asked` comes before another as CHAT_READS.named orders them (`ORDER BY
 /// archived, id IS NOT ?, ord, id`): listed first, its id the one asked, its place, its id (compared as SQLite's TEXT).
@@ -613,6 +717,10 @@ export class Data {
   /// Per-pair cache for `chatNamedMany` / `chatLinkedMany`, validated by each pair's `#queryReads` revision and its
   /// station's `$station-reset` revision so incremental growth or 1-chat edits query SQLite only for stale pairs.
   readonly #namedPairs = new Map<string, { rev: number; resetRev: number; best: NamedBest | null }>();
+  /// Per-query live top-K window caches (`chatWindow`), auto-cleaned when no reactive view reads them.
+  readonly #chatWindows = new Map<string, WindowCacheEntry>();
+  /// Per-station live `groupLatest` caches (`chatGroupLatest`), auto-cleaned when no reactive view reads them.
+  readonly #chatGroupLatests = new Map<string, GroupLatestEntry>();
   readonly #listReads = new Map<string, { signal: ReactiveSource<boolean>; station: string; kind: ListKind }>();
   readonly #slackNamesReads = new Map<string, { signal: ReactiveSource<number>; revision: number; names: [string, string][]; sawDifferent: boolean }>();
   readonly #modelEdits = new Map<string, { models?: unknown; disabledModels?: unknown; changed: unknown[] }>();
@@ -1236,6 +1344,8 @@ export class Data {
         told.add(key);
         this.#tellQueryKey(key);
       };
+      const trackLiveCaches = this.#chatWindows.size > 0 || this.#chatGroupLatests.size > 0;
+      const cachePairs: [ChatKeys | undefined, ChatKeys | undefined][] | null = trackLiveCaches ? [] : null;
       for (const row of rows.values()) {
         tellKey(readKeyStr(CHAT_RECORD, [station, row.archived ? 1 : 0, row.id]));
         const keysOf = (value: unknown, ord: number | undefined) => {
@@ -1253,6 +1363,7 @@ export class Data {
         };
         const before = row.before === undefined ? undefined : keysOf(row.before, row.ordBefore);
         const after = row.after === undefined ? undefined : keysOf(row.after, row.ordAfter);
+        if (cachePairs !== null) cachePairs.push([before, after]);
         const between = (row.between ?? []).map((v) => keysOf(v, row.ordAfter));
         for (const read of CHAT_READ_LIST) {
           if (read.by !== undefined && before !== undefined && after !== undefined && equal(read.by(before), read.by(after))) continue;
@@ -1261,6 +1372,7 @@ export class Data {
           }
         }
       }
+      if (cachePairs !== null && cachePairs.length > 0) this.#updateLiveChatCaches(db, station, cachePairs);
     }
     for (const [station, rows] of changes.chats) {
       const list = [...rows.values()];
@@ -1360,6 +1472,14 @@ export class Data {
   #tell(topic: Topic): void {
     if (topic.topic === "*") {
       this.#namedPairs.clear();
+      for (const entry of this.#chatWindows.values()) {
+        entry.dirty = true;
+        entry.signal.set((entry.revision = ++this.#revisions));
+      }
+      for (const entry of this.#chatGroupLatests.values()) {
+        entry.dirty = true;
+        entry.signal.set((entry.revision = ++this.#revisions));
+      }
       for (const read of this.#queryReads.values()) read.signal.set((read.revision = ++this.#revisions));
       for (const read of this.#listReads.values()) read.signal.set(this.of(read.station)?.listed(read.station, read.kind) ?? false);
       for (const station of this.#slackNamesReads.keys()) this.#refreshSlackNames(station);
@@ -1380,7 +1500,154 @@ export class Data {
   }
 
   #tellQuery(topic: Topic): void {
+    if (topic.topic === "$station-reset" && typeof topic.station === "string") {
+      const st = topic.station;
+      for (const entry of this.#chatWindows.values()) {
+        if (entry.stationSet.has(st)) {
+          entry.dirty = true;
+          entry.signal.set((entry.revision = ++this.#revisions));
+        }
+      }
+      for (const entry of this.#chatGroupLatests.values()) {
+        if (entry.station === st) {
+          entry.dirty = true;
+          entry.signal.set((entry.revision = ++this.#revisions));
+        }
+      }
+    }
     this.#tellQueryKey(queryTopicKey(topic));
+  }
+
+  #updateLiveChatCaches(db: AccountDb, station: string, pairs: readonly [ChatKeys | undefined, ChatKeys | undefined][]): void {
+    for (const entry of this.#chatWindows.values()) {
+      if (entry.db !== db || !entry.stationSet.has(station) || entry.dirty || entry.limit <= 0) continue;
+      let touched = false;
+      for (let pi = 0; pi < pairs.length; pi++) {
+        const [before, after] = pairs[pi]!;
+        const inBefore = matchesWindowEntry(before, entry);
+        const inAfter = matchesWindowEntry(after, entry);
+        if (!inBefore && !inAfter) continue;
+        const id = (after ?? before)!.id;
+        let idx = -1;
+        for (let i = 0; i < entry.rows.length; i++) {
+          const r = entry.rows[i]!;
+          if (r.station === station && r.id === id) {
+            idx = i;
+            break;
+          }
+        }
+        if (inBefore && inAfter) {
+          const b = before!;
+          const a = after!;
+          const pinSame = b.pinnedAt === a.pinnedAt;
+          if (idx >= 0) {
+            if (!pinSame) {
+              entry.dirty = true;
+              touched = true;
+              break;
+            }
+            if (a.lastActive === b.lastActive && a.ord === b.ord) continue;
+            if (a.lastActive > b.lastActive || (a.lastActive === b.lastActive && a.ord <= b.ord)) {
+              const cur = entry.rows[idx]!;
+              entry.rows = entry.rows.slice();
+              entry.rows[idx] = { station: cur.station, archived: cur.archived, id: cur.id, cols: [a.pinnedAt, a.lastActive, a.ord], record: undefined };
+              entry.rows.sort((x, y) => windowRowCompare(x, y, entry.place));
+              touched = true;
+            } else {
+              entry.dirty = true;
+              touched = true;
+              break;
+            }
+          } else {
+            if (entry.rows.length === entry.limit && a.pinnedAt === null) {
+              const tail = entry.rows[entry.limit - 1]!;
+              const tailPin = typeof tail.cols[0] === "number";
+              const tailLa = typeof tail.cols[1] === "number" ? tail.cols[1] : 0;
+              if (tailPin || a.lastActive < tailLa) continue;
+            }
+            if (pinSame && a.lastActive === b.lastActive && a.ord === b.ord) continue;
+            entry.dirty = true;
+            touched = true;
+            break;
+          }
+        } else if (!inBefore && inAfter) {
+          const a = after!;
+          if (idx === -1 && entry.rows.length === entry.limit && a.pinnedAt === null) {
+            const tail = entry.rows[entry.limit - 1]!;
+            const tailPin = typeof tail.cols[0] === "number";
+            const tailLa = typeof tail.cols[1] === "number" ? tail.cols[1] : 0;
+            if (tailPin || a.lastActive < tailLa) continue;
+          }
+          entry.dirty = true;
+          touched = true;
+          break;
+        } else {
+          if (idx === -1) continue;
+          entry.dirty = true;
+          touched = true;
+          break;
+        }
+      }
+      if (touched) entry.signal.set((entry.revision = ++this.#revisions));
+    }
+    for (const entry of this.#chatGroupLatests.values()) {
+      if (entry.db !== db || entry.station !== station || entry.dirty) continue;
+      let touched = false;
+      let mutated = false;
+      for (let pi = 0; pi < pairs.length; pi++) {
+        const [before, after] = pairs[pi]!;
+        const inBefore = matchesGroupLatestEntry(before, entry);
+        const inAfter = matchesGroupLatestEntry(after, entry);
+        if (!inBefore && !inAfter) continue;
+        if (inBefore && inAfter && before!.project === after!.project) {
+          const proj = after!.project;
+          const curMax = entry.maxByProj.get(proj);
+          if (typeof curMax !== "number") {
+            entry.dirty = true;
+            touched = true;
+            break;
+          }
+          if (after!.lastActive === before!.lastActive) continue;
+          if (after!.lastActive > curMax) {
+            entry.maxByProj.set(proj, after!.lastActive);
+            mutated = true;
+            touched = true;
+          } else if (before!.lastActive < curMax && after!.lastActive <= curMax) {
+            continue;
+          } else {
+            entry.dirty = true;
+            touched = true;
+            break;
+          }
+        } else if (!inBefore && inAfter) {
+          const proj = after!.project;
+          const curMax = entry.maxByProj.get(proj);
+          if (typeof curMax === "number") {
+            if (after!.lastActive <= curMax) continue;
+            entry.maxByProj.set(proj, after!.lastActive);
+            mutated = true;
+            touched = true;
+          } else {
+            entry.dirty = true;
+            touched = true;
+            break;
+          }
+        } else if (inBefore && !inAfter) {
+          const proj = before!.project;
+          const curMax = entry.maxByProj.get(proj);
+          if (typeof curMax === "number" && before!.lastActive < curMax) continue;
+          entry.dirty = true;
+          touched = true;
+          break;
+        } else {
+          entry.dirty = true;
+          touched = true;
+          break;
+        }
+      }
+      if (mutated && !entry.dirty) entry.rows = rebuildGroupLatestRows(entry.maxByProj);
+      if (touched) entry.signal.set((entry.revision = ++this.#revisions));
+    }
   }
 
   /// Registers a reactive read dependency on `record(name, sub)` without querying SQLite (used when an authoritative
@@ -2256,6 +2523,122 @@ export class Data {
     return this.#chatRead(read, p).flatMap(([, rows]) => rows);
   }
 
+  /// Live-maintained top-K chat list window (`CHAT_READS.window*`): filters below-cutoff and non-matching writes
+  /// without waking subscribers or querying SQLite, and maintains monotonic in-window `lastActive` bumps in RAM.
+  chatWindow<P extends { stations: string[] }>(read: ChatRead<P>, p: P, filter: ChatWindowFilter): ChatFound[] {
+    const by = this.#stationsByDb(p.stations);
+    if (!tracking()) {
+      const out: ChatFound[] = [];
+      for (const [db, stations] of by) out.push(...foundOf(db.chatCounted(read, { ...p, stations })));
+      return out;
+    }
+    for (let i = 0; i < p.stations.length; i++) {
+      const st = p.stations[i]!;
+      if (this.of(st) === undefined) this.#trackKey(stationResetKey(st));
+    }
+    const out: ChatFound[] = [];
+    for (const [db, stations] of by) {
+      const subP = { ...p, stations };
+      const params = read.params(subP);
+      const key = `${db.name}${SEP}${read.sql}${SEP}${JSON.stringify(params)}`;
+      let entry = this.#chatWindows.get(key);
+      if (entry === undefined) {
+        const revision = ++this.#revisions;
+        const stationSet = new Set(stations);
+        const place = new Map<string, number>();
+        for (let i = 0; i < stations.length; i++) if (!place.has(stations[i]!)) place.set(stations[i]!, i);
+        const apartThreads = new Set<string>();
+        for (let i = 0; i < filter.threads.length; i++) apartThreads.add(filter.threads[i]!);
+        const apartSessions = new Set<string>();
+        for (let i = 0; i < filter.sessions.length; i++) apartSessions.add(filter.sessions[i]!);
+        entry = {
+          db,
+          stationSet,
+          place,
+          mine: filter.mine,
+          hidden: filter.hidden,
+          watching: filter.watching,
+          unread: filter.unread,
+          tag: filter.tag ?? null,
+          projectMode: filter.projectMode,
+          project: filter.project ?? "",
+          apartThreads,
+          apartSessions,
+          limit: filter.limit,
+          signal: signal(revision, () => this.#chatWindows.delete(key)),
+          revision,
+          dirty: true,
+          rows: [],
+        };
+        this.#chatWindows.set(key, entry);
+      }
+      if (entry.dirty) {
+        entry.rows = foundOf(db.chatCounted(read, subP, params));
+        entry.dirty = false;
+      }
+      entry.signal.get();
+      for (let i = 0; i < entry.rows.length; i++) {
+        const f = entry.rows[i]!;
+        out.push({ station: f.station, archived: f.archived, id: f.id, cols: f.cols, record: undefined });
+      }
+    }
+    return out;
+  }
+
+  /// Live-maintained per-station `CHAT_READS.groupLatest` cache: ignores below-max and non-matching writes without
+  /// waking subscribers or querying SQLite, and maintains monotonic max increases in RAM.
+  chatGroupLatest(p: { station: string; mine: boolean; hidden: 0 | 1 | 2; watching: boolean; projects: string[]; hasNull: boolean; threads: string[]; sessions: string[] }): SqlRow[] {
+    const db = this.of(p.station);
+    if (db === undefined) {
+      if (tracking()) this.#trackKey(stationResetKey(p.station));
+      return [];
+    }
+    if (!tracking()) return db.chatCounted(CHAT_READS.groupLatest, p);
+    const params = CHAT_READS.groupLatest.params(p);
+    const key = `${db.name}${SEP}${JSON.stringify(params)}`;
+    let entry = this.#chatGroupLatests.get(key);
+    if (entry === undefined) {
+      const revision = ++this.#revisions;
+      const prefix = `${p.station}\u0001`;
+      const apartThreads = new Set<string>();
+      for (let i = 0; i < p.threads.length; i++) if (p.threads[i]!.startsWith(prefix)) apartThreads.add(p.threads[i]!);
+      const apartSessions = new Set<string>();
+      for (let i = 0; i < p.sessions.length; i++) if (p.sessions[i]!.startsWith(prefix)) apartSessions.add(p.sessions[i]!);
+      entry = {
+        db,
+        station: p.station,
+        mine: p.mine,
+        hidden: p.hidden,
+        watching: p.watching,
+        hasNull: p.hasNull,
+        projects: new Set(p.projects),
+        apartThreads,
+        apartSessions,
+        signal: signal(revision, () => this.#chatGroupLatests.delete(key)),
+        revision,
+        dirty: true,
+        maxByProj: new Map(),
+        rows: [],
+      };
+      this.#chatGroupLatests.set(key, entry);
+    }
+    if (entry.dirty) {
+      const raw = db.chatCounted(CHAT_READS.groupLatest, p, params);
+      const maxByProj = new Map<string | null, number | null>();
+      for (let i = 0; i < raw.length; i++) {
+        const r = raw[i]!;
+        const proj = typeof r[0] === "string" ? r[0] : null;
+        const max = typeof r[1] === "number" ? r[1] : null;
+        maxByProj.set(proj, max);
+      }
+      entry.maxByProj = maxByProj;
+      entry.rows = raw;
+      entry.dirty = false;
+    }
+    entry.signal.get();
+    return entry.rows;
+  }
+
   #groupByDb<T>(items: readonly T[], stationOf: (item: T) => string): Map<AccountDb, T[]> {
     const by = new Map<AccountDb, T[]>();
     for (const item of items) {
@@ -2350,7 +2733,12 @@ export class Data {
     const at = revs.join(",");
     const key = `${db.name}${SEP}${read.sql}${SEP}${JSON.stringify(params)}`;
     const kept = this.#chatAnswers.get(key);
-    if (kept !== undefined && kept.at === at) return kept.rows;
+    if (kept !== undefined && kept.at === at) {
+      // Refresh LRU recency so active quiet stations' counts/groupSummary answers are not evicted by unrelated queries.
+      this.#chatAnswers.delete(key);
+      this.#chatAnswers.set(key, kept);
+      return kept.rows;
+    }
     const rows = db.chatCounted(read, p, params);
     this.#chatAnswers.delete(key);
     this.#chatAnswers.set(key, { at, rows });
