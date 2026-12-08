@@ -130,17 +130,38 @@ fn pair_steps_node(col : view::View, core : settings::Core, ws : () -> String, i
       root => settings::lock_call(core, signals::untracked(ws), "adoptNewRoot", label, [("expectedGenesis", root)])
     }
   }
+  // (a try to be approved asked again as that, never turned into the root's verification by asking again)
+  let ask_again = fn(label : String) {
+    if signals::untracked(fn() { reset() != "" && settings::text(pair(), "adoptRoot") == reset() }) {
+      ask(label)
+    } else {
+      settings::lock_call(core, signals::untracked(ws), "pair", label, [])
+    }
+  }
   let checking = fn() { settings::is_doing(core, ["lock.pairCode"], on()) || state() == "checking" }
   // (which step, by the one stand the page's title and words go by, settings' LockStand: a root replaced under this
   // device goes through its own code's steps and never to 是我做的，继续, which is of its person's own lock)
   let stand = fn() { settings::lock_stand(core, ws()) }
+  // (whether its try is the one that verifies the root its stations offer now, the core's `pair.adoptRoot`: a code
+  // asked for by a try to be approved, begun before the root was replaced, is never shown as the root's verification)
+  let adopts = fn() { reset() != "" && settings::text(pair(), "adoptRoot") == reset() }
+  let adopting = fn() { settings::is_doing(core, ["lock.adoptNewRoot"], on()) }
   let shows = fn() {
     match (stand(), state()) {
-      (.NeedsApp, _) | (.Rebound, _) => PairShows::NeedsApp
+      (.NeedsApp, _) => PairShows::NeedsApp
       (.Replaced, _) => PairShows::Replaced
-      (.RootReset, "code") | (.RootReset, "wrong") | (.RootReset, "checking") => PairShows::Typing
-      (.RootReset, "finding") => PairShows::Finding
-      (.RootReset, _) => if asking() { PairShows::Finding } else { PairShows::RootReset }
+      // (a root replaced, also under a device made its person's only one: the root's own try where it is under way,
+      // else the one press that begins it; its warning stays where it was made their only device)
+      (.RootReset, _) | (.Rebound, _) =>
+      if adopts() && (state() == "code" || state() == "wrong" || state() == "checking") {
+        PairShows::Typing
+      } else if (adopts() && state() == "finding") || adopting() {
+        PairShows::Finding
+      } else if stand() == settings::LockStand::Rebound {
+        PairShows::NeedsApp
+      } else {
+        PairShows::RootReset
+      }
       (.Asks, _) if waits.get() is Some(_) => PairShows::Waits
       (.Asks, "code") | (.Asks, "wrong") | (.Asks, "checking") => PairShows::Typing
       (.Asks, "finding") => PairShows::Finding
@@ -205,7 +226,7 @@ fn pair_steps_node(col : view::View, core : settings::Core, ws : () -> String, i
           lock_actions_node(n, in_card, showing, fn(a) {
             sf::button_node(a, fn() { sf::t("web-pages.security.pairAgain") }, fn() {
               typed.set("")
-              ask(sf::t("web-pages.security.pairAgain"))
+              ask_again(sf::t("web-pages.security.pairAgain"))
             }, tone=.Ghost, card_words=in_card, loc="src/sfpages/lock_wait_node.pion@stillfail")
             |> ignore
           })
@@ -221,7 +242,7 @@ fn pair_steps_node(col : view::View, core : settings::Core, ws : () -> String, i
         v.show(fn() { !asking() }, fn(n) {
           lock_actions_node(n, in_card, dialled, fn(a) {
             sf::button_node(a, fn() { sf::t("web-pages.security.pairRetry") }, fn() {
-              ask(sf::t("web-pages.security.pairRetry"))
+              ask_again(sf::t("web-pages.security.pairRetry"))
             }, tone=.Ghost, card_words=in_card, loc="src/sfpages/lock_wait_node.pion@stillfail")
             |> ignore
           })
@@ -244,6 +265,17 @@ fn pair_steps_node(col : view::View, core : settings::Core, ws : () -> String, i
         })
       } else {
         v.show(fn() { settings::text(me(), "reboundText").contains(settings::lock_reset_command()) }, fn(n) { lock_reset_copy_node(n, in_card) }, loc="src/sfpages/lock_wait_node.pion@stillfail")
+        // (its workspace's root replaced since it was made their only device: what was said stays, and the root's
+        // verification is offered under it, the one way in that is left; nothing of the device's pin changes till
+        // the code is checked)
+        v.show(fn() { reset() != "" }, fn(n) {
+          lock_steps_node(n, in_card)
+          lock_note_node(n, fn() { sf::t("web-pages.security.rootResetNote") }, in_card=in_card)
+          lock_actions_node(n, in_card, fn() { [] }, fn(a) {
+            sf::button_node(a, fn() { sf::t("web-pages.security.rootResetGo") }, fn() { ask(sf::t("web-pages.security.rootResetGo")) }, tone=.Primary, busy=adopting, card_words=in_card, loc="src/sfpages/lock_wait_node.pion@stillfail")
+            |> ignore
+          })
+        }, loc="src/sfpages/lock_wait_node.pion@stillfail")
       }
       // (what happened is the page's title and lead; the one press that says it was them, `lock.forgetOwn`, after
       // which it asks to join the lock begun anew)
@@ -263,7 +295,7 @@ fn pair_steps_node(col : view::View, core : settings::Core, ws : () -> String, i
         v.show(fn() { state() == "none" }, fn(n) { lock_note_node(n, fn() { sf::t("web-pages.security.pairNone") }, in_card=in_card) }, loc="src/sfpages/lock_wait_node.pion@stillfail")
         let reset_devices = fn() { if state() == "none" { dialled() } else { [] } }
         lock_actions_node(v, in_card, reset_devices, fn(a) {
-          sf::button_node(a, fn() { sf::t("web-pages.security.rootResetGo") }, fn() { ask(sf::t("web-pages.security.rootResetGo")) }, tone=.Primary, busy=fn() { settings::is_doing(core, ["lock.adoptNewRoot"], on()) }, card_words=in_card, loc="src/sfpages/lock_wait_node.pion@stillfail")
+          sf::button_node(a, fn() { sf::t("web-pages.security.rootResetGo") }, fn() { ask(sf::t("web-pages.security.rootResetGo")) }, tone=.Primary, busy=adopting, card_words=in_card, loc="src/sfpages/lock_wait_node.pion@stillfail")
           |> ignore
         })
         lock_devices_node(v, reset_devices, in_card)

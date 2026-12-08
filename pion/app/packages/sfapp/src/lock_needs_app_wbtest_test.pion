@@ -234,14 +234,16 @@ test "its safe mode reset and begun anew under this device: what happened, no ap
       let at = "\{mode} \{win.0}"
       let words = collections::arr_map(t.words(), fn(w) { w.0 }).join("")
       if !(words.contains(sf::t("web-pages.security.rootResetTitle"))) { panic("\{at}: what happened (\{words})") }
-      if !(words.contains("旧的记录")) { panic("\{at}: what it means for this device (\{words})") }
+      // (its stations' word, not confirmed here: said as that, with whose code alone to type, never as a fact)
+      if !(words.contains("尚未确认") && words.contains("你认识的受信任设备")) { panic("\{at}: a record reported, not confirmed, and whose code to trust (\{words})") }
+      if !(!words.contains("已被重置")) { panic("\{at}: never said as done on an unsigned word (\{words})") }
       if !(!words.contains(sf::t("web-pages.security.waitingTitle"))) { panic("\{at}: not 等待批准此设备 (\{words})") }
       if !(!words.contains(sf::t("web-pages.security.request"))) { panic("\{at}: no approval asked for (\{words})") }
       if mode.ends_with("-security") {
         // (the record it kept is not hidden on its stations' word alone: listed still, said to be verified yet,
         // and never under 安全模式已开启)
         if !(!words.contains("安全模式已开启")) { panic("\{at}: not said to be on by the record of before (\{words})") }
-        if !(words.contains("尚待核实")) { panic("\{at}: its record said to be verified yet (\{words})") }
+        if !(words.contains("不会被采用")) { panic("\{at}: the record reported said not to be used before it is verified (\{words})") }
         if !(words.contains(sf::t("web-pages.security.myDevices"))) { panic("\{at}: its record listed still (\{words})") }
       }
       scroll_seen(t, win, sf::t("web-pages.security.rootResetGo"))
@@ -266,4 +268,65 @@ test "its safe mode reset and begun anew under this device: what happened, no ap
     halt::println((faults.join("\n")).to_string())
   }
   if !(faults == []) { panic("root reset: the audit's faults") }
+}
+
+///|
+test "a try to be approved, its code asked for, with the root replaced since: never shown as the root's verification; 重新验证此设备 offered, the code's field not, on every screen" {
+  let faults : Array[String] = []
+  for mode in ["lock-root-reset-code", "lock-root-reset-code-security"] {
+    for win in corner_windows {
+      let t = screen_in(mode, win, "zh", loc="src/sfapp/lock_needs_app_wbtest.mbt:270:15-270:41@stillfail")
+      let at = "\{mode} \{win.0}"
+      let words = collections::arr_map(t.words(), fn(w) { w.0 }).join("")
+      if !(words.contains(sf::t("web-pages.security.rootResetTitle"))) { panic("\{at}: the record reported said (\{words})") }
+      // (its `pair` names no root: a code typed under this title would approve the device by the record of before,
+      // while its person thinks the new one is verified)
+      if !(!words.contains(sf::t("web-pages.security.pairEnter"))) { panic("\{at}: no code asked for under the root's title (\{words})") }
+      if !(!words.contains(sf::t("web-pages.security.pairAgain"))) { panic("\{at}: none of the other try's steps (\{words})") }
+      scroll_seen(t, win, sf::t("web-pages.security.rootResetGo"))
+      if !(t.find(sf::t("web-pages.security.rootResetGo")) is Some(_)) { panic("\{at}: 重新验证此设备 offered (\{words})") }
+      lock_own_faults(t, at, faults)
+      if mode.ends_with("-security") {
+        continue
+      }
+      // (pressed: the root's own try begun, and only then its code asked for)
+      tap_seen(t, win, sf::t("web-pages.security.rootResetGo"))
+      t.run_for(ui::move_most_ms)
+      let after = collections::arr_map(t.words(), fn(w) { w.0 }).join("")
+      if !(after.contains(sf::t("web-pages.security.pairEnter"))) { panic("\{at}: the root's code asked for once its try began (\{after})") }
+    }
+  }
+  if faults.length() > 0 {
+    halt::println((faults.join("\n")).to_string())
+  }
+  if !(faults == []) { panic("a try to be approved under a replaced root: the audit's faults") }
+}
+
+///|
+test "made its person's only trusted device, the workspace's root replaced since: whom to ask said still, and 重新验证此设备 under it, then its code, on every screen" {
+  let faults : Array[String] = []
+  for mode in ["lock-root-reset-rebound", "lock-root-reset-rebound-security"] {
+    for win in corner_windows {
+      let t = screen_in(mode, win, "zh", loc="src/sfapp/lock_needs_app_wbtest.mbt:300:15-300:41@stillfail")
+      let at = "\{mode} \{win.0}"
+      let words = collections::arr_map(t.words(), fn(w) { w.0 }).join("")
+      if !(words.contains(rebound_piece)) { panic("\{at}: whom to ask said still (\{words})") }
+      if !(words.contains("尚未确认")) { panic("\{at}: the record reported said under it (\{words})") }
+      scroll_seen(t, win, sf::t("web-pages.security.rootResetGo"))
+      if !(t.find(sf::t("web-pages.security.rootResetGo")) is Some(_)) { panic("\{at}: 重新验证此设备 offered, no dead end (\{words})") }
+      if !(!words.contains(sf::t("web-pages.security.request"))) { panic("\{at}: no approval asked for (\{words})") }
+      lock_own_faults(t, at, faults)
+      if mode.ends_with("-security") {
+        continue
+      }
+      tap_seen(t, win, sf::t("web-pages.security.rootResetGo"))
+      t.run_for(ui::move_most_ms)
+      let after = collections::arr_map(t.words(), fn(w) { w.0 }).join("")
+      if !(after.contains(sf::t("web-pages.security.pairEnter"))) { panic("\{at}: the root's code asked for once pressed (\{after})") }
+    }
+  }
+  if faults.length() > 0 {
+    halt::println((faults.join("\n")).to_string())
+  }
+  if !(faults == []) { panic("rebound with a replaced root: the audit's faults") }
 }

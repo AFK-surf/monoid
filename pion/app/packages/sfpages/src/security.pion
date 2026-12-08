@@ -146,7 +146,7 @@ pub fn security_node(v : view::View, core : settings::Core, here : () -> setting
       "pair" => pair_node(b, core, ws, lock)
       "confirm-signer" => confirm_signer_node(b, core, ws, lock)
       "needs-app" => needs_app_node(b, core, ws, lock)
-      "rebound" => rebound_node(b, lock)
+      "rebound" => rebound_node(b, core, ws, lock)
       "replaced" => replaced_node(b, core, ws, lock)
       "upgrade" => sf::section_heading_node(b, fn() { settings::text(settings::field(lock(), "upgrade"), "titleText") }, loc="src/sfpages/security.pion@stillfail")
       k if k.starts_with(upgrade_key) =>
@@ -358,18 +358,13 @@ fn needs_app_node(parent : view::View, core : settings::Core, ws : () -> String,
 /// Made its person's only trusted device (`lock.restartOwn`) while the workspace binds the lock of before (the core's
 /// `me.reboundText`): in the pair's place, 等待批准 and whom to ask to take them out and add them again, with no button
 /// (no approval lets it in till then).
-fn rebound_node(parent : view::View, lock : () -> Option[codec::Json]) -> Unit {
+fn rebound_node(parent : view::View, core : settings::Core, ws : () -> String, lock : () -> Option[codec::Json]) -> Unit {
   sf::page_card_node(parent, fn(k) {
     sf::words_node(k, fn() { sf::t("web-pages.security.waitingTitle") }, fn() { sec_state_lines }, loc="src/sfpages/security.pion@stillfail") |> ignore
     sf::words_node(k, fn() { settings::text(settings::field(lock(), "me"), "reboundText") }, fn() { sec_said }, loc="src/sfpages/security.pion@stillfail") |> ignore
-    // (an owner with nobody to ask: the command their words name, to copy)
-    k.show(fn() { settings::text(settings::field(lock(), "me"), "reboundText").contains(settings::lock_reset_command()) }, fn(c) {
-      c.box(fn(v) {
-        lock_steps_node(v, true)
-        lock_reset_copy_node(v, true)
-      }, loc="src/sfpages/security.pion@stillfail")
-      |> ignore
-    }, loc="src/sfpages/security.pion@stillfail")
+    // (the waiting page's steps of it: an owner with nobody to ask, the command their words name, to copy; and, its
+    // workspace's root replaced since, 重新验证此设备 under what was said, then the code's steps)
+    pair_steps_node(k, core, ws, in_card=true)
   }, loc="src/sfpages/security.pion@stillfail")
 }
 
