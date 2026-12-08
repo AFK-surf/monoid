@@ -459,10 +459,10 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
           seen_bindings_fail_gen = cur_bfail
           auto_timer.on_bindings_failed()
         }
-        if serving && expire_next_at >= 0L && now_tick >= expire_next_at {
+        if serving && ((expire_next_at >= 0L && now_tick >= expire_next_at) || waits.take_empty_finished()) {
           expire_next_at = next_expire_archived_at(
             now_tick,
-            expire_archived_workspaces(w, db, jobs, owner, data, now_tick, expire_cursor),
+            expire_archived_workspaces(w, db, jobs, owner, data, now_tick, expire_cursor, waits),
           )
         }
         let auto_iv = autoarchive_interval_ms(w, data)
@@ -728,7 +728,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 let now_serve = owner.wall_ms(w)
                 expire_next_at = next_expire_archived_at(
                   now_serve,
-                  expire_archived_workspaces(w, db, jobs, owner, data, now_serve, expire_cursor),
+                  expire_archived_workspaces(w, db, jobs, owner, data, now_serve, expire_cursor, waits),
                 )
                 publish_overview(w, db, data, connects, owner, admin, events, member_events=Some(remoting.events), profile_logins=Some(profile_logins), machine_logins=machine_logins, elevation=ops.elevation)
                 maybe_trigger_decisions_sweep(w, db, owner, waits, ops.decisions_sweep)
@@ -1150,7 +1150,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
           Some(ShellDone(d)) => engine.tr.on_shell_done(d)
           Some(ev) => engine.app.host.dispatch_event(ev)
         }
-        upkeep_gate.poll(waits, box, data, jobs, clock_now_ms(w))
+        drain_delete_usage_flushes(Some(w), clock_now_ms(w), db, jobs, owner, connects, passwords, copies, devices=devices); upkeep_gate.poll(waits, box, data, jobs, clock_now_ms(w))
       }
       // (what is under way settled while the store and the sessions' transport still take it, then named for the next
       // process: the runners left running and the turns under way on them)
