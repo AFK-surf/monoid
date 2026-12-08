@@ -843,6 +843,7 @@ fn ClientCore::evaluate_archive_topic(self : ClientCore, id : Int64, topic : pro
     excerpt_of=archive_excerpt,
     search_failed=fn(st) { search_failed.get(st) },
     restoring_of=fn(st) { self.local_outbox.restoring_keys(st) },
+    archive_known=fn(st) { self.archive_listed(st) },
   ) {
     sql::SqlResult::Ok(j) => return Some(protocol::CoreEvent::Value(id, j, None))
     sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))

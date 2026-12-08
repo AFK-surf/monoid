@@ -55,7 +55,7 @@ pub fn board_prefs_seed(mode : String) -> Unit {
   if mode != "board-off" {
     collections::opt_unwrap(collections::ordered_map_get_mapkey(board_prefs, "boardViews")).set("ws1", codec::Json::String("board"))
   }
-  if mode == "board-projects" || mode == "board-projects-grouped" {
+  if mode == "board-projects" || mode == "board-projects-grouped" || mode == "board-projects-filtered" {
     fx_projects_on.v = true
   }
   if mode == "board-projects-grouped" {

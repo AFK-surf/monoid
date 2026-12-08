@@ -221,7 +221,7 @@ export type Call =
   /// (views/presets.ts): on this device at once, carried to the workspace's stations after.
   | { kind: "presets"; name: "add" | "put" | "delete" | "copy" | "setProject"; station: string; scope?: string; params: Record<string, unknown> }
   /// Workspace project & tag classification and management calls (views/projects.ts).
-  | { kind: "projects"; name: "classify" | "resolveProposal" | "updateInfo" | "rename" | "merge"; scope: string; params: Record<string, unknown> }
+  | { kind: "projects"; name: "classify" | "resolveProposal" | "updateInfo" | "rename" | "merge" | "renameTag" | "deleteTag"; scope: string; params: Record<string, unknown> }
   /// The board's drafts of 待派发 in a workspace as it has them now (views/board-drafts.ts): kept on this device at once,
   /// carried to the workspace's stations after.
   | { kind: "boardDrafts"; workspace: string; drafts: unknown; merge?: boolean; remove?: unknown }
@@ -578,6 +578,14 @@ export function parseCall(name: string, params: unknown, bytes?: Uint8Array): Ca
       throw CoreError.invalid(t("core-misc.params.missing", { field: "to" }));
     }
     return { kind: "projects", name: name === "project.rename" ? "rename" : "merge", scope: p.scope as string, params: isObject(params) ? (params as Record<string, unknown>) : {} };
+  }
+  if (name === "tag.rename" || name === "tag.delete") {
+    const p = read(params, [["scope", S, "req"], ["from", S, "req"]]);
+    const toVal = get(params, "to");
+    if (name === "tag.rename" && (typeof toVal !== "string" || toVal.trim() === "")) {
+      throw CoreError.invalid(t("core-misc.params.missing", { field: "to" }));
+    }
+    return { kind: "projects", name: name === "tag.rename" ? "renameTag" : "deleteTag", scope: p.scope as string, params: isObject(params) ? (params as Record<string, unknown>) : {} };
   }
   if (name === "workspace.setRelays" || name === "workspace.setWay") {
     const p = read(params, [["workspace", S, "req"]]);

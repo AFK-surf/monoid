@@ -13,7 +13,7 @@ let FAILS_GONE_KEPT : Int = 200
 let BAR_SIZE : Int = 4
 
 fn is_allowed_pref_field(f : String) -> Bool {
-  f == "onlyMine" || f == "onlyWatching" || f == "listFilter" || f == "listGroups" || f == "groupCollapsed" || f == "boardViews" ||
+  f == "onlyMine" || f == "onlyWatching" || f == "listFilter" || f == "listGroups" || f == "listScope" || f == "groupCollapsed" || f == "boardViews" ||
   f == "boardGroups" || f == "boardShowEmpty" || f == "boardDrafts" || f == "appearance" ||
   f == "accent" || f == "groundTint" || f == "windowZoom" || f == "terminalZoom" || f == "motion" ||
   f == "glass" || f == "glassFrost" || f == "haptics" || f == "dht" || f == "meshDscp" || f == "otherWorkspaces" || f == "appUpdate" ||
@@ -33,7 +33,7 @@ fn is_allowed_pref_field(f : String) -> Bool {
 }
 
 fn is_map_pref_field(f : String) -> Bool {
-  f == "listFilter" || f == "listGroups" || f == "groupCollapsed" || f == "boardViews" || f == "boardGroups" || f == "boardShowEmpty" ||
+  f == "listFilter" || f == "listGroups" || f == "listScope" || f == "groupCollapsed" || f == "boardViews" || f == "boardGroups" || f == "boardShowEmpty" ||
   f == "boardDrafts" || f == "keys" || f == "lastChat" || f == "chatTabs" ||
   f == "dropFiles" || f == "driveViews" || f == "filesTabs" || f == "remoteTabs" ||
   f == "driveFavorites" || f == "driveFavoritesHidden" || f == "hiddenWorkspaces" || f == "resume" ||
@@ -670,6 +670,19 @@ pub fn apply_prefs_patch(
           match entry {
             base_codec::Json::Str("project") => ()
             _ => return Err("invalid:listGroups." + sk)
+          }
+        }
+        // A workspace's list filters on this device (none: the whole list deletes its entry).
+        if field == "listScope" {
+          match list_scope_of(entry) {
+            None => return Err("invalid:listScope." + sk)
+            Some(norm) => {
+              if norm.length() == 0 {
+                map_m.remove(sk)
+                continue
+              }
+              entry = base_codec::json_str(norm)
+            }
           }
         }
         // A workspace's collapsed project groups on this device (the default deletes its entry).

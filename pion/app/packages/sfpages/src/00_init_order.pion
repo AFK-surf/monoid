@@ -2821,6 +2821,15 @@ let station_places_asked : collections::OrderedMap[String, Bool] = collections::
 let refreshing_now : sf::LiveMap[String, Bool] = sf::LiveMap::new()
 
 // origin: files_page_node.mbt:17:5:50:70
+// origin: projects_page.pion (项目与标签's half shown: 项目 0, 标签 1; kept while the app runs, put back by reset)
+pub let projects_tab : signals::Signal[Int] = signals::signal(0)
+
+// origin: projects_page.pion (the tags whose rename or removal is under way: tag_menu)
+let tags_busy : signals::Signal[Array[String]] = signals::signal([])
+
+// origin: workspace.pion (the switcher's 用邀请链接加入: sfapp's invite sheet, said as the app starts)
+pub let invite_link_said : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
+
 pub let files_go_said : signals::Ref[(sfbase::DriveAt) -> Unit] = signals::ref_new(fn(at) { sfbase::open_page(.Drive(at)) })
 
 // origin: files_page_node.mbt:208:1:31:31

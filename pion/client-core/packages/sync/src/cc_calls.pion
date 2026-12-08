@@ -161,6 +161,7 @@ fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : 
     "station.file.part" => return self.call_station_file_part(id, params)
     "drive.read" => return self.call_drive_read(id, params)
     "chat.classify" => return self.call_chat_classify(id, params)
+    "tag.rename" | "tag.delete" => return self.call_tag(id, call_name, params)
     "workspaceSettings.set" => return self.call_workspace_settings_set(id, params)
     "farview.view" => return self.call_farview_view(id, params)
     "farview.send" => return self.call_farview_send(id, params, bytes)

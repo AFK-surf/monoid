@@ -1039,6 +1039,18 @@ export class Local {
     return out;
   }
 
+  /// The tags the changes from here put on a station's chats and its rows do not say yet, by thread, the latest
+  /// asked winning (a chat whose station's tags no longer name what it shows).
+  tagsChanging(station: string): Map<number, string[]> {
+    this.#seen.changing.read(station);
+    const out = new Map<number, string[]>();
+    for (const c of this.#changing) {
+      if (c.station !== station || c.restoreGuard || c.thread === null || !Array.isArray(c.row.tags)) continue;
+      out.set(c.thread, (c.row.tags as unknown[]).filter((x): x is string => typeof x === "string"));
+    }
+    return out;
+  }
+
   /// Whether a chat's page is being taken out of the archive (false) or put in it (true), from here.
   archivedChanging(station: string, thread: number | null, session: string | null): boolean | null {
     this.#seen.changing.read(station);

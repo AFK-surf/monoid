@@ -22,7 +22,7 @@ import { NodeSql } from "../src/hosts/node-sql.ts";
 import { parseClientMessage, parseTopic } from "../src/protocol.ts";
 import { parseCall } from "../src/core/calls.ts";
 import { handlers } from "../src/core/execute.ts";
-import { fetchProjectsInfo, install as installProjects, mergeProjectsInfoMaps, projectsInfoByStationKey, projectsInfoKey } from "../src/views/projects.ts";
+import { fetchProjectsInfo, install as installProjects, mergeProjectsInfoMaps, projectsInfoByStationKey, projectsInfoKey, retagged } from "../src/views/projects.ts";
 import { carryPresetProjects, install as installPresets, presetProjectsKey } from "../src/views/presets.ts";
 import { presetProjectsLacking } from "../src/presets-kept.ts";
 import { diff as jsonDiff } from "../src/delta.ts";
@@ -127,6 +127,9 @@ test("parseTopic and parseClientMessage accept all new chats/projects/project/ta
   assert.equal(parseCall("project.updateInfo", { scope: "ws", name: "monoid", note: "hello" }).kind, "projects");
   assert.equal(parseCall("project.rename", { scope: "ws", from: "a", to: "b" }).kind, "projects");
   assert.equal(parseCall("project.merge", { scope: "ws", from: "a", to: "b" }).kind, "projects");
+  assert.equal(parseCall("tag.rename", { scope: "ws", from: "a", to: "b" }).kind, "projects");
+  assert.equal(parseCall("tag.delete", { scope: "ws", from: "a" }).kind, "projects");
+  assert.throws(() => parseCall("tag.rename", { scope: "ws", from: "a", to: "  " }), "a rename names what it becomes");
 
   const winCall = parseCall("chats.window", { scope: "ws", unread: true, project: "monoid", tag: "bug", groupBy: "project", rows: 40 });
   assert.ok(winCall.kind === "chatsWindow" && winCall.list.unread === true && winCall.list.project === "monoid" && winCall.list.tag === "bug" && winCall.list.groupBy === "project");
@@ -722,6 +725,72 @@ test("projectsInfo multi-station updatedAt merge, generation guard, cross-ws rej
     );
     assert.equal(roRes._tag, "Failure");
     assert.equal((roRes as any).failure.status, 403);
+  } finally {
+    t.store.runner.shutdown();
+  }
+});
+
+test("a_tag_renamed_or_taken_off_goes_so_on_every_chat_this_device_keeps_listed_with_it", async () => {
+  assert.deepEqual(retagged(["bug", "ui", "p1"], "ui", "design"), ["bug", "design", "p1"], "put in its place");
+  assert.deepEqual(retagged(["bug", "ui", "design"], "ui", "design"), ["bug", "design"], "merged into one already there: once");
+  assert.deepEqual(retagged(["bug", "ui"], "ui", null), ["bug"], "taken off");
+  const t = setup();
+  t.router.all = true;
+  try {
+    t.set(workspace(), { id: "ws", name: "W", stations: [{ id: "s1", name: "S1", online: true }, { id: "s2", name: "S2", online: true }], members: [{ sub: "u1", role: "member" }] });
+    t.set(overview("ws/s1"), { connects: [], profiles: [], features: ["projects"] });
+    t.set(overview("ws/s2"), { connects: [], profiles: [], features: ["projects"] });
+    t.set({ topic: "chatRows", station: "ws/s1" }, [
+      { id: "c1", session: "c1", thread: 10, title: "One", lastActiveAt: 1000, mine: true, tags: ["ui", "bug"], agents: [] },
+      { id: "c2", session: "c2", thread: 11, title: "Two", lastActiveAt: 900, mine: true, tags: ["bug"], agents: [] },
+    ]);
+    t.set({ topic: "chatRows", station: "ws/s2" }, [
+      { id: "c3", session: "c3", thread: 20, title: "Three", lastActiveAt: 800, mine: false, tags: ["ui", "design"], agents: [] },
+    ]);
+    const put: [string, string, unknown][] = [];
+    const inner = {
+      provider: { kind: "stillfail" },
+      data: t.data,
+      views: t.views,
+      store: t.store,
+      host: t.host,
+      router: { owners: [] },
+      workspaces: { owner: () => "u1" },
+      accounts: { list: () => [{ sub: "u1", email: "u1@x.com" }] },
+      scheduler: { enqueue: () => {} },
+      stations: {
+        also: [] as any[],
+        link: (a: string) => ({ addr: { toString: () => a } }),
+        reachable: () => true,
+        requests: {
+          call: (addr: { toString(): string }, method: string, path: string, body: any) => {
+            if (method === "PUT" && path.endsWith("/classification")) {
+              put.push([addr.toString(), path, body]);
+              return Effect.succeed({ changed: true });
+            }
+            return Effect.fail(new CoreError("http_404", `no route ${method} ${path}`, 404));
+          },
+        },
+      },
+    } as any;
+    installProjects(inner);
+    const renamed = await Effect.runPromise(handlers.projects!(inner, { kind: "projects", name: "renameTag", scope: "ws", params: { scope: "ws", from: "ui", to: "design" } } as any, (() => {}) as any, ["c", 1] as any, null as any));
+    assert.deepEqual(renamed, { changed: 2, failed: 0 });
+    assert.deepEqual(put.map(([a, p, b]) => [a, p, (b as any).tags]).sort(), [["ws/s1", "/threads/10/classification", ["design", "bug"]], ["ws/s2", "/threads/20/classification", ["design"]]], "only its chats, each as it is put, merged once");
+    assert.equal(t.views.local.asChanging("ws/s1", { id: "c1", thread: 10, tags: ["ui", "bug"] }).tags[0], "design", "shown so at once");
+    put.length = 0;
+    const removed = await Effect.runPromise(handlers.projects!(inner, { kind: "projects", name: "deleteTag", scope: "ws", params: { scope: "ws", from: "bug" } } as any, (() => {}) as any, ["c", 2] as any, null as any));
+    assert.deepEqual(removed, { changed: 2, failed: 0 });
+    assert.deepEqual(put.map(([, p, b]) => [p, (b as any).tags]).sort(), [["/threads/10/classification", ["design"]], ["/threads/11/classification", []]], "the rename before it kept: its tags as they show now");
+    const refused = await Effect.runPromise(Effect.result(handlers.projects!(inner, { kind: "projects", name: "renameTag", scope: "ws", params: { scope: "ws", from: "ui", to: "ui" } } as any, (() => {}) as any, ["c", 3] as any, null as any)));
+    assert.equal(refused._tag, "Failure", "renamed to itself: nothing to do");
+    // renamed again at once: the chats the renames before put it on (their station's rows still saying `ui`), each
+    // as it shows now; a station not reached is not asked, its chat counted as not done
+    put.length = 0;
+    inner.stations.reachable = (a: string) => a !== "ws/s2";
+    const away = await Effect.runPromise(handlers.projects!(inner, { kind: "projects", name: "renameTag", scope: "ws", params: { scope: "ws", from: "design", to: "look" } } as any, (() => {}) as any, ["c", 4] as any, null as any));
+    assert.deepEqual(away, { changed: 1, failed: 1 });
+    assert.deepEqual(put.map(([a, p, b]) => [a, p, (b as any).tags]), [["ws/s1", "/threads/10/classification", ["look"]]], "nothing asked of a station not reached");
   } finally {
     t.store.runner.shutdown();
   }
@@ -1585,6 +1654,17 @@ test("PR 3 Step 0: projects/projectsWritable gating, zero full overview reads, n
     // Clear with null
     prefs.set(t3.data, { listGroups: { wsA: null } }, false, 1002);
     assert.equal(readPrefs().listGroups?.wsA, undefined, "null clears listGroups entry");
+
+    // listScope: the list's filters kept by workspace, written again in one order, none deleting its entry
+    prefs.set(t3.data, { listScope: { wsA: JSON.stringify({ r: true, t: "ui", p: "monoid" }) } }, false, 1010);
+    assert.equal(readPrefs().listScope?.wsA, JSON.stringify({ p: "monoid", t: "ui", r: true }));
+    assert.equal(readPrefs().listScope?.wsB, undefined, "dual-workspace isolation");
+    assert.throws(() => prefs.set(t3.data, { listScope: { wsA: JSON.stringify({ p: "monoid", c: true }) } }, false, 1011), "a project and the unclassified at once");
+    assert.throws(() => prefs.set(t3.data, { listScope: { wsA: JSON.stringify({ t: "x".repeat(49) }) } }, false, 1012));
+    assert.throws(() => prefs.set(t3.data, { listScope: { wsA: "not-json" } }, false, 1013));
+    assert.equal(readPrefs().listScope?.wsA, JSON.stringify({ p: "monoid", t: "ui", r: true }), "a refused one keeps what was");
+    prefs.set(t3.data, { listScope: { wsA: JSON.stringify({}) } }, false, 1014);
+    assert.equal(readPrefs().listScope?.wsA, undefined, "none: the whole list, its entry deleted");
 
     // groupCollapsed persistence, deduplication, default-empty cleanup, dual-workspace isolation, invalid rejection
     const gcPayload = JSON.stringify({ d: false, x: ["project:monoid", "project:monoid", "unclassified"] });

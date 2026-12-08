@@ -14,8 +14,8 @@ import { ofAddress } from "./workspace.ts";
 import { equal, isObject } from "./util.ts";
 import { isBuildStale, ownBuiltAt, setOwnBuild, setOwnBuiltAt, STALE_BUILD_MS } from "./station/oldest.ts";
 
-const FIELDS = ["onlyMine", "onlyWatching", "listFilter", "listGroups", "groupCollapsed", "boardViews", "boardGroups", "boardShowEmpty", "boardDrafts", "appearance", "accent", "groundTint", "profileProviderGroups", "windowZoom", "terminalZoom", "motion", "glass", "glassFrost", "haptics", "dht", "meshDscp", "otherWorkspaces", "appUpdate", "rowPicture", "absoluteTime", "language", "keys", "workspace", "lastChat", "chatTabs", "dropFiles", "dropAs", "openLinks", "archiveHint", "screenTouch", "screenQuality", "screenBitrate", "screenChroma444", "screenGamepadMouse", "screenHoldMenu", "screenAutoFit", "screenFps", "screenCodec", "screenMouse", "screenKeyMap", "screenKeepCtrl", "driveViews", "filesTabs", "remoteTabs", "driveFavorites", "driveFavoritesHidden", "hiddenWorkspaces", "workspaceOrder", "workspaceWindows", "resume", "invite", "badge", "badgeKinds", "reader", "lockNotice", "monoidHintDismissed", "rail", "rails", "bars", "barsBy", "fonts", "typography", "previewSizes", "sidebars", "trouble", "jobsSeen", "failsGone", "fillOff", "fillMax", "shareLook", "cpuDial", "rateOverlay", "sendKey", "moveTo", "saveTo", "webPartitions", "experimental", "reports"];
-const MAPS = ["listFilter", "listGroups", "groupCollapsed", "boardViews", "boardGroups", "boardShowEmpty", "boardDrafts", "keys", "lastChat", "chatTabs", "dropFiles", "driveViews", "filesTabs", "remoteTabs", "driveFavorites", "driveFavoritesHidden", "hiddenWorkspaces", "resume", "lockNotice", "rails", "barsBy", "previewSizes", "sidebars", "trouble", "jobsSeen", "failsGone", "moveTo", "saveTo", "webPartitions", "experimental"];
+const FIELDS = ["onlyMine", "onlyWatching", "listFilter", "listGroups", "listScope", "groupCollapsed", "boardViews", "boardGroups", "boardShowEmpty", "boardDrafts", "appearance", "accent", "groundTint", "profileProviderGroups", "windowZoom", "terminalZoom", "motion", "glass", "glassFrost", "haptics", "dht", "meshDscp", "otherWorkspaces", "appUpdate", "rowPicture", "absoluteTime", "language", "keys", "workspace", "lastChat", "chatTabs", "dropFiles", "dropAs", "openLinks", "archiveHint", "screenTouch", "screenQuality", "screenBitrate", "screenChroma444", "screenGamepadMouse", "screenHoldMenu", "screenAutoFit", "screenFps", "screenCodec", "screenMouse", "screenKeyMap", "screenKeepCtrl", "driveViews", "filesTabs", "remoteTabs", "driveFavorites", "driveFavoritesHidden", "hiddenWorkspaces", "workspaceOrder", "workspaceWindows", "resume", "invite", "badge", "badgeKinds", "reader", "lockNotice", "monoidHintDismissed", "rail", "rails", "bars", "barsBy", "fonts", "typography", "previewSizes", "sidebars", "trouble", "jobsSeen", "failsGone", "fillOff", "fillMax", "shareLook", "cpuDial", "rateOverlay", "sendKey", "moveTo", "saveTo", "webPartitions", "experimental", "reports"];
+const MAPS = ["listFilter", "listGroups", "listScope", "groupCollapsed", "boardViews", "boardGroups", "boardShowEmpty", "boardDrafts", "keys", "lastChat", "chatTabs", "dropFiles", "driveViews", "filesTabs", "remoteTabs", "driveFavorites", "driveFavoritesHidden", "hiddenWorkspaces", "resume", "lockNotice", "rails", "barsBy", "previewSizes", "sidebars", "trouble", "jobsSeen", "failsGone", "moveTo", "saveTo", "webPartitions", "experimental"];
 const TABS_KEPT = 200;
 /// At most this many jobs kept as looked at in one workspace's bell.
 const JOBS_SEEN_KEPT = 200;
@@ -56,6 +56,40 @@ function groupCollapsedOf(v: unknown): string | null {
   if (UTF8.encode(out).length > GROUP_COLLAPSED_BYTES_MAX) return null;
   return out;
 }
+
+/// Validated serialized `listScope` entry per workspace (the chat list's project, tag and unread filters as last chosen
+/// on this device): JSON `{"p"?:string,"c"?:true,"t"?:string,"r"?:true}` (a project by name, or `c` the unclassified;
+/// a tag; unread alone), written again in that order with what is not said left out. Returns `""` where it says none
+/// (the whole list), or `null` when malformed (a project and `c` both, a name too long, anything else).
+export function listScopeOf(v: unknown): string | null {
+  if (typeof v !== "string" || v.length > LIST_SCOPE_MOST) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(v);
+  } catch {
+    return null;
+  }
+  if (!isObject(parsed)) return null;
+  const out: Record<string, unknown> = {};
+  if (parsed.p !== undefined) {
+    if (typeof parsed.p !== "string" || parsed.p === "" || parsed.p.length > 80) return null;
+    out.p = parsed.p;
+  }
+  if (parsed.c !== undefined) {
+    if (parsed.c !== true || out.p !== undefined) return null;
+    out.c = true;
+  }
+  if (parsed.t !== undefined) {
+    if (typeof parsed.t !== "string" || parsed.t === "" || parsed.t.length > 48) return null;
+    out.t = parsed.t;
+  }
+  if (parsed.r !== undefined) {
+    if (parsed.r !== true) return null;
+    out.r = true;
+  }
+  return Object.keys(out).length === 0 ? "" : JSON.stringify(out);
+}
+const LIST_SCOPE_MOST = 512;
 
 /// A workspace's drafts as given, each whole and within its bounds (newest first, the newest kept), or null where one
 /// is not.
@@ -373,6 +407,16 @@ export function set(data: Data, patch: unknown, fill: boolean, now: number): voi
         }
         // A workspace's list grouping: `project` (none: default `time`).
         if (field === "listGroups" && !LIST_GROUPS.includes(entry as string)) throw CoreError.invalid(t("core-misc.params.invalid", { error: `listGroups.${key}` }));
+        // A workspace's list filters on this device (none: the whole list deletes its entry).
+        if (field === "listScope") {
+          const norm = listScopeOf(entry);
+          if (norm === null) throw CoreError.invalid(t("core-misc.params.invalid", { error: `listScope.${key}` }));
+          if (norm === "") {
+            delete map[key];
+            continue;
+          }
+          entry = norm;
+        }
         // A workspace's collapsed project groups on this device: JSON `{"d":bool,"x":[groupKey,...]}` (empty default deletes entry).
         if (field === "groupCollapsed") {
           const norm = groupCollapsedOf(entry);

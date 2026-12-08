@@ -260,6 +260,14 @@ fn home_top_bar_node(v : view::View, src : sfbase::Source, tips : sf::TipLayer, 
         }, loc="src/sfapp/home_node.pion@stillfail")
       }, loc="src/sfapp/home_node.pion@stillfail")
       |> ignore
+      // the search, a key of its own (pulling the list down is not the only way to it): its field up with the keys in
+      // it, the latest chats under it (sfpages' search_pressed)
+      // (the second to leave where the bar has not the room, after the stations' releases: the list pulled down still
+      // shows its field)
+      pill.show(fn() { workspace() is Some(_) && bell() }, fn(k) {
+        k.shrink(.Is(0.0), loc="src/sfapp/home_node.pion@stillfail").drops(.Is(2), loc="src/sfapp/home_node.pion@stillfail") |> ignore
+        sf::round_key_node(k, "search", fn() { sfbase::tr("web-main.switcher.search") }, fn() { sfpages::search_pressed() }, icon_size=20.0, loc="src/sfapp/home_node.pion@stillfail")
+      }, loc="src/sfapp/home_node.pion@stillfail")
       pill.show(keyed, fn(f) {
         let opener = sf::Opener::new()
         let shown = fn(w : sfbase::Workspace) {
@@ -311,11 +319,11 @@ fn home_top_bar_node(v : view::View, src : sfbase::Source, tips : sf::TipLayer, 
         |> ignore
         sfpages::filter_dot_bind(f, narrowed, 23.0, home_bell_dot_at)
       }, loc="src/sfapp/home_node.pion@stillfail")
-      // 列表 | 看板, its own key beside the filter: 看板 on the list, 列表 on the board; 看板 the second to leave where
-      // the bar has not the room (catching up and transfers both beside it on a narrow phone, till they are done), 列表
-      // never (the way back to the list); only while 实验性功能's 对话列表看板视图 is on
+      // 列表 | 看板, its own key beside the filter: 看板 on the list, 列表 on the board; 看板 the last to leave where the
+      // bar has not the room (after the releases and the search key: catching up and transfers beside it on a narrow
+      // phone), 列表 never (the way back to the list); only while 实验性功能's 对话列表看板视图 is on
       pill.show(fn() { sfbase::board_feature.get() && keyed() }, fn(m) {
-        m.drops(.By(fn() { if sfbase::board_on_now(src) { 0 } else { 2 } }), loc="src/sfapp/home_node.pion@stillfail") |> ignore
+        m.drops(.By(fn() { if sfbase::board_on_now(src) { 0 } else { 3 } }), loc="src/sfapp/home_node.pion@stillfail") |> ignore
         // (one key, its icon and words following the mode: nothing made again as it turns)
         let on = fn() { sfbase::board_on_now(src) }
         sf::round_key_node(m, "view-columns", fn() { if on() { sf::t("web-main.board.list") } else { sf::t("web-main.board.board") } }, fn() { sfbase::board_set(src, !signals::untracked(on)) }, icon_size=20.0, icon_now=fn() { if on() { "list" } else { "view-columns" } }, loc="src/sfapp/home_node.pion@stillfail")

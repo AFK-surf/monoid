@@ -78,6 +78,16 @@ test "prefs.set: listGroups and groupCollapsed kept by workspace as prefs.ts kee
   }
 }
 
+test "prefs.set: listScope kept by workspace as prefs.ts listScopeOf keeps it" {
+  let empty = base_codec::json_obj([])
+  let a = ps_ok(empty, "{\"listScope\":{\"ws1\":\"{\\\"r\\\":true,\\\"t\\\":\\\"ui\\\",\\\"p\\\":\\\"monoid\\\"}\"}}")
+  ps_must(ps_field(a, "listScope") == "{\"ws1\":\"{\\\"p\\\":\\\"monoid\\\",\\\"t\\\":\\\"ui\\\",\\\"r\\\":true}\"}", "in its order: " + ps_field(a, "listScope"))
+  ps_must(ps_err(a, "{\"listScope\":{\"ws1\":\"{\\\"p\\\":\\\"a\\\",\\\"c\\\":true}\"}}") == "invalid:listScope.ws1", "a project and the unclassified")
+  ps_must(ps_err(a, "{\"listScope\":{\"ws1\":\"not json\"}}") == "invalid:listScope.ws1", "JSON")
+  let b = ps_ok(a, "{\"listScope\":{\"ws1\":\"{}\"}}")
+  ps_must(ps_field(b, "listScope") == "{}", "none deletes its entry: " + ps_field(b, "listScope"))
+}
+
 test "prefs.set: groundTint, glass and the screen's bitrate, 4:4:4 and gamepad mouse take only what prefs.ts takes" {
   let empty = base_codec::json_obj([])
   let a = ps_ok(empty, "{\"groundTint\":\"off\",\"glass\":\"solid\",\"screenBitrate\":35,\"screenChroma444\":\"on\",\"screenGamepadMouse\":\"on\"}")

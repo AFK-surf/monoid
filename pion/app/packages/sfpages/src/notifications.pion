@@ -226,9 +226,15 @@ fn notify_block_node(b : view::View, core : settings::Core, here : () -> setting
           sf::way_tile_node(r, notice_look(), .BadgeWay, fn() { sf::t("web-pages.notifications.ways.badge") }, fn() { sf::t(if badge("on") { "web-pages.notifications.on" } else { "web-pages.notifications.off" }) }, fn() { badge("on") }, fn() { "" }, fn() { false }, fn() { set_badge_kind(core, "on", !signals::untracked(fn() { badge("on") })) }, loc="src/sfpages/notifications.pion@stillfail")
         }
       }, loc="src/sfpages/notifications.pion@stillfail")
+      // (a browser that refused: how to let it again, as a page can open no settings of the browser's)
+      sec.show(fn() { ui::platform() == 4 && settings::text(notify(), "permission") == "denied" }, fn(n) {
+        sf::page_note_node(n, fn() { sf::t("web-pages.notifications.browserDenied") }, loc="src/sfpages/notifications.pion@stillfail")
+      }, loc="src/sfpages/notifications.pion@stillfail")
     }, loc="src/sfpages/notifications.pion@stillfail")
     "kinds" =>
-    sf::section_node(b, fn() { sf::t("web-pages.notifications.kinds.title") }, fn(sec) {
+    // (what is told of a chat of a Slack, Feishu or Comma thread, said: what waits on its person or went wrong, its
+    // platform telling the rest)
+    sf::section_node(b, fn() { sf::t("web-pages.notifications.kinds.title") }, about=fn() { sf::t("web-pages.notifications.kinds.threads") }, fn(sec) {
       sf::kinds_card_node(sec, fn(k) {
         // (each its row, apart by its room: no line between)
         for kind in notify_kinds_shown {

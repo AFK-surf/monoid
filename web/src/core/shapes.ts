@@ -2053,6 +2053,11 @@ export interface PrefsView {
 	listFilter?: Record<string, ListFilter>;
 	/** How a workspace's chat list is grouped on this device, by workspace (`project`; none: default `time`). */
 	listGroups?: Record<string, ListGroup>;
+	/**
+	 * The chat list's project, tag and unread filters as last chosen on this device, by workspace (JSON
+	 * `{"p"?:project,"c"?:true,"t"?:tag,"r"?:true}`: `c` the unclassified, `r` unread alone; none: the whole list).
+	 */
+	listScope?: Record<string, string>;
 	/** Collapsed project group state on this device, by workspace (JSON `{"d":bool,"x":[groupKey,...]}`: default collapsed flag + exception keys). */
 	groupCollapsed?: Record<string, string>;
 	appearance?: Appearance;
