@@ -112,6 +112,7 @@ enum Job {
   PeerConnectForward(PeerConnectForward)
   PeerConnectRoute(PeerConnectRouteJob)
   PeerConnectBots(PeerConnectBotsBroadcast)
+  RigDelegate(RigDelegateJob)
   RemoteMetaLookup(RemoteMetaLookupJob)
   Tool(StationTool)
   Grant(GrantJob)
@@ -437,6 +438,7 @@ fn WaitPool::start(self : WaitPool, w : World, s : Scope, grants : Option[VaultR
           Some(PeerConnectForward(job)) => job.run(w)
           Some(PeerConnectRoute(job)) => job.run(w, sched_cache)
           Some(PeerConnectBots(job)) => job.run(w)
+          Some(RigDelegate(job)) => run_rig_delegate_job(job)
           Some(RemoteMetaLookup(job)) => run_remote_meta_lookup_job(job)
           Some(Tool(call)) => answer(call.id,call.run(w),call.done)
           Some(Grant(job)) => match grants { Some(g) => g.run(w,job); None => job.refuse("vault unavailable") }
@@ -574,6 +576,7 @@ fn refuse_wait_job(job : Job) -> Unit {
     PeerRead(j) => j.ask.answer(Err("station stopping"))
     PeerConnectCall(j) => { j.ask.discard_spool(); j.ask.answer(Err("station stopping")) }
     PeerConnectForward(_) | PeerConnectBots(_) => ()
+    RigDelegate(j) => j.req.answer(Err("station stopping"))
     RemoteMetaLookup(j) => remote_meta_finish_inflight(j.data, j.connect, j.op, j.arg, j.gen, true, Some(j.box))
     PeerConnectRoute(j) => { let _ = thread_route_finish(j.route_key) }
     Tool(c) => answer(c.id, Err("station stopping"), c.done)

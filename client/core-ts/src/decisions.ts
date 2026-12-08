@@ -326,6 +326,8 @@ function rigAsk(v: J): J | null {
     out.device = device;
     out.deviceName = text("deviceName");
   }
+  const targetStation = trimmed(get(v, "targetStation"));
+  if (targetStation !== null) out.station = targetStation;
   if (typeof get(outcome, "delivered") === "boolean") out.delivered = get(outcome, "delivered");
   if (typeof get(outcome, "until") === "number") out.until = get(outcome, "until");
   const granted = get(outcome, "timeout");

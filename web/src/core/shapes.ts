@@ -2615,6 +2615,8 @@ export interface RigAsk {
 	device?: string;
 	/** That device, as it was named when asked. */
 	deviceName?: string;
+	/** The target chat's station id when delegated for a child chat on another station; absent otherwise. */
+	station?: string;
 }
 
 /**

@@ -183,7 +183,7 @@ fn rig_ask_node(v : view::View, here : MessageNodeHere, core : Option[settings::
         name: a.name,
         reason: a.reason,
         timeout: (a.timeout_kind, a.timeout_seconds),
-        ask: codec::Json::Object(collections::ordered_map_from_array([("rig", codec::Json::String(a.rig)), ("name", codec::Json::String(a.name)), ("session", codec::Json::String(a.session)), ("chat", codec::Json::String(a.chat)), ("title", codec::Json::String(a.title)), ("by", codec::Json::String(a.by)), ("device", codec::Json::String(a.device)), ("deviceName", codec::Json::String(a.device_name))])),
+        ask: codec::Json::Object(collections::ordered_map_from_array([("rig", codec::Json::String(a.rig)), ("name", codec::Json::String(a.name)), ("session", codec::Json::String(a.session)), ("chat", codec::Json::String(a.chat)), ("title", codec::Json::String(a.title)), ("by", codec::Json::String(a.by)), ("device", codec::Json::String(a.device)), ("deviceName", codec::Json::String(a.device_name)), ("station", codec::Json::String(a.station))])),
         mine: mine_to_node(here, assignee()),
         who: who(),
         device: a.device_name,

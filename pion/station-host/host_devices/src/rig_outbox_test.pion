@@ -52,6 +52,8 @@ test "R16 P1-3: reconcile_rig_snapshot rejects cross-rig and cross-workspace for
     told_away: false,
     device: None,
     device_name: None,
+    card_session: None,
+    target_station: None,
   }
   state.reqs.restore(req)
   let forged_ended = base_codec::json_obj([
@@ -818,6 +820,8 @@ test "SessionArchived, RigHeard, and carry tick dispatch rig_outbox via unified 
     told_away: false,
     device: None,
     device_name: None,
+    card_session: None,
+    target_station: None,
   }
   state.reqs.restore(req)
 
@@ -909,6 +913,8 @@ test "carry tick and RigHeard asynchronously deliver undelivered Granted request
       told_away: true,
       device: None,
       device_name: None,
+      card_session: None,
+      target_station: None,
     }
   }
 

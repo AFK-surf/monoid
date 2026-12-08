@@ -22,6 +22,7 @@ export const DEVICE_SHAPES: Record<string, Shape> = {
     ["grantedSeconds", opt("u32")],
     ["device", opt("String"), { doc: "One of the rig's devices alone (its id), not the rig: what is signed names it." }],
     ["deviceName", opt("String"), { said: true, doc: "That device, as it was named when asked." }],
+    ["station", opt("String"), { doc: "The target chat's station id when delegated for a child chat on another station; absent otherwise." }],
   ], { doc: "An agent's request for a rig, or for one of its devices, as its card in the chat says it." }),
   RigGrant: struct([
     ["request", "String"],
@@ -48,6 +49,7 @@ export const DEVICE_SHAPES: Record<string, Shape> = {
     ["timeoutSeconds", "u32"],
     ["at", "i64", { client: "I54" }],
     ["status", "String", { doc: "pending (waits for the rig's person), or granted (approved while the rig was away: not taken there yet)." }],
+    ["targetStation", opt("String"), { doc: "The target chat's station id when delegated for a child chat on another station; absent otherwise." }],
   ], { doc: "A chat's request for a rig still open on its station (the `rigs` topic's `requests`)." }),
   RigRow: struct([
     ["id", "String"],

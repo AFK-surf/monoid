@@ -103,6 +103,8 @@ test "parity(rig-card-deadline): RigRequests::expire_due denies unattended reque
     told_away: false,
     device: None,
     device_name: None,
+    card_session: None,
+    target_station: None,
   }
   let r2 = station_rig::RigRequest::{ ..r1, id: "r2", at: now[0] / 1000L + 100L }
   reqs.restore(r1)
