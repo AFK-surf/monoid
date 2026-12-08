@@ -185,7 +185,7 @@ fn hf_setup(
     members_j.push(form::Json::Obj([("sub", lw_s("r6")), ("email", lw_s("r6@example.com")), ("role", lw_s("member"))]))
   }
 
-  let t0 = HAND_OVER_FROM + 30.0 * 86400.0
+  let t0 = HO_LEGACY_FROM + 30.0 * 86400.0
   let now_init = if early { 1000.0 } else { t0 }
   let g_signer = if mine == "admin" || mine == "second" { s0.app_sign } else if mine == "otherKey" { other_sign } else { k.a1_sign }
   let owner_sub = if mine == "admin" || mine == "second" { "s0" } else { "u-alice" }
@@ -326,7 +326,7 @@ test "b6b1b1 lock-handover [1]-[8]: explicit lock.handOver carries unbound, web,
   // [1] Owner, admin, member, 2 stations + idempotent repeat
   let w1 = hf_setup("hf-1", early=true)
   let before1 = hc_d4_chain(w1.chain, w1.g_me, w1.core.pair_now_secs())
-  ho_advance(w1.rt, HAND_OVER_FROM + 1.0)
+  ho_advance(w1.rt, HO_LEGACY_FROM + 1.0)
   // Disable auto-move on w1 by calling lock.handOver directly and checking idempotent repeat
   let f1 = hf_call_done(w1.rt, w1.core, 1, "lock.handOver", "{\"workspace\":\"" + LW_WS + "\"}")
   ho_must(lw_ok(Some(f1)), "lock.handOver succeeded: " + base_codec::json_stringify(f1))
@@ -340,7 +340,7 @@ test "b6b1b1 lock-handover [1]-[8]: explicit lock.handOver carries unbound, web,
   // [2] Member with signing app and no log bound (`r4`) carried unbound
   let w2 = hf_setup("hf-2", early=true, more_not_ready=true)
   let before2 = hc_d4_chain(w2.chain, w2.g_me, w2.core.pair_now_secs())
-  ho_advance(w2.rt, HAND_OVER_FROM + 1.0)
+  ho_advance(w2.rt, HO_LEGACY_FROM + 1.0)
   ho_must(lw_ok(Some(hf_call_done(w2.rt, w2.core, 1, "lock.handOver", "{\"workspace\":\"" + LW_WS + "\"}"))), "unbound member carried")
   hc_read(w2.rt, w2.core)
   ho_must(rm_d4_diff(before2, hc_d4_core(w2.core)).length() == 0, "r4 carried in D4")
@@ -363,7 +363,7 @@ test "b6b1b1 lock-handover [1]-[8]: explicit lock.handOver carries unbound, web,
 
   // [5] Silent stations: commits immediately via Cloud CAS with 0 pending rows, stations catch up once back
   let w5 = hf_setup("hf-5", early=true)
-  ho_advance(w5.rt, HAND_OVER_FROM + 1.0)
+  ho_advance(w5.rt, HO_LEGACY_FROM + 1.0)
   w5.a.silent_post = true
   w5.b.silent_post = true
   ho_must(lw_ok(Some(hf_call_done(w5.rt, w5.core, 1, "lock.handOver", "{\"workspace\":\"" + LW_WS + "\"}"))), "CAS commit with silent stations")
@@ -386,7 +386,7 @@ test "b6b1b1 lock-handover [1]-[8]: explicit lock.handOver carries unbound, web,
   w6.a.take_lock(w6.chain)
   w6.b.take_lock(w6.chain)
   hc_read(w6.rt, w6.core)
-  ho_advance(w6.rt, HAND_OVER_FROM + 1.0)
+  ho_advance(w6.rt, HO_LEGACY_FROM + 1.0)
   ho_must(lw_ok(Some(hf_call_done(w6.rt, w6.core, 1, "lock.handOver", "{\"workspace\":\"" + LW_WS + "\"}"))), "moved with chain-only phone")
   hc_read(w6.rt, w6.core)
   match w6.core.held_effective_lock(LW_WS) {
@@ -396,7 +396,7 @@ test "b6b1b1 lock-handover [1]-[8]: explicit lock.handOver carries unbound, web,
 
   // [7] Missing bound log (`unbrought_r2`) -> `lock_not_ready` until brought to B
   let w7 = hf_setup("hf-7", early=true, unbrought_r2=true)
-  ho_advance(w7.rt, HAND_OVER_FROM + 1.0)
+  ho_advance(w7.rt, HO_LEGACY_FROM + 1.0)
   let f7_err = hf_call_done(w7.rt, w7.core, 1, "lock.handOver", "{\"workspace\":\"" + LW_WS + "\"}")
   ho_must(lw_err(Some(f7_err)) == "lock_not_ready", "missing log held back: " + lw_err(Some(f7_err)))
   ho_must(w7.a.moved_root().is_none(), "not moved while r2 log missing")
@@ -404,10 +404,10 @@ test "b6b1b1 lock-handover [1]-[8]: explicit lock.handOver carries unbound, web,
   ho_must(lw_ok(Some(hf_call_done(w7.rt, w7.core, 2, "lock.handOver", "{\"workspace\":\"" + LW_WS + "\"}"))), "moved once B keeps r2 log")
 }
 
-test "b6b1b1 lock-handover [9]-[12]: forbidden for admin/otherKey/unpinned, unknown_call before HAND_OVER_FROM, and web-only member first app PAKE" {
+test "b6b1b1 lock-handover [9]-[12]: forbidden for admin/otherKey/unpinned, unknown_call before HO_LEGACY_FROM, and web-only member first app PAKE" {
   for mode in ["admin", "otherKey", "unpinned"] {
     let w = hf_setup("hf-forb-" + mode, early=true, mine=mode)
-    ho_advance(w.rt, HAND_OVER_FROM + 1.0)
+    ho_advance(w.rt, HO_LEGACY_FROM + 1.0)
     let f = hf_call_done(w.rt, w.core, 1, "lock.handOver", "{\"workspace\":\"" + LW_WS + "\"}")
     ho_must(lw_err(Some(f)) == "forbidden", mode + " refused forbidden: " + lw_err(Some(f)))
     ho_must(w.host.asked.length() == 0 && w.a.moved_root().is_none(), mode + " silent & unmoved")
@@ -415,7 +415,7 @@ test "b6b1b1 lock-handover [9]-[12]: forbidden for admin/otherKey/unpinned, unkn
 
   let w_early = hf_setup("hf-early-call", early=true)
   let f_early = hf_call_done(w_early.rt, w_early.core, 1, "lock.handOver", "{\"workspace\":\"" + LW_WS + "\"}")
-  ho_must(lw_err(Some(f_early)) == "unknown_call", "before HAND_OVER_FROM -> unknown_call")
+  ho_must(lw_err(Some(f_early)) == "unknown_call", "before HO_LEGACY_FROM -> unknown_call")
 
   // [12] Carried web-only member `r5` admitted via 1-ask PAKE (`member.remove r5` + `member r5 admin`), web page stays live
   let w12 = hf_setup("hf-12", more_web=true)
@@ -465,7 +465,7 @@ test "b6b1b1 lock-handover [9]-[12]: forbidden for admin/otherKey/unpinned, unkn
 test "b6b1b1 lock-handover [13]: two owners hand over concurrently on split stations, converge on meet, and enforce lock_root_only" {
   for wins in ["bob", "self"] {
     let w = hf_setup("hf-13-" + wins, early=true, bob_owner=true)
-    ho_advance(w.rt, HAND_OVER_FROM + 1.0)
+    ho_advance(w.rt, HO_LEGACY_FROM + 1.0)
     let xph_id = lw_pub_hex(lw_seed(795))
     let xph_sign = lw_seed(796)
     let head0 = w.chain[w.chain.length() - 1]
@@ -532,7 +532,7 @@ test "b6b1b1 lock-handover [15]-[24]: own-build gate, 14-day second-owner hold v
   ho_must(w_old.a.moved_root() == Some(w_old.g_me) && w_old.b.moved_root() == Some(w_old.g_me), "9144 auto-moved")
 
   // [23] Second owner waits 14 days from genesis, then auto-moves
-  let t0 = HAND_OVER_FROM + 30.0 * 86400.0
+  let t0 = HO_LEGACY_FROM + 30.0 * 86400.0
   let w_sec = hf_setup("hf-second", mine="second", genesis_at=t0 - 13.0 * 86400.0)
   ho_must(ho_state(w_sec.core) == "-" && w_sec.a.moved_root().is_none(), "not yet at 13 days")
   ho_advance(w_sec.rt, 86400.0 + 60.0)
@@ -687,7 +687,7 @@ test "b6b1b1 lock-handover [25]-[35]: station gates, upgrade.lines overview stat
   w35.a.take_lock(w35.chain)
   w35.b.take_lock(w35.chain)
   hc_read(w35.rt, w35.core)
-  ho_advance(w35.rt, HAND_OVER_FROM + 1.0)
+  ho_advance(w35.rt, HO_LEGACY_FROM + 1.0)
   ho_must(lw_ok(Some(hf_call_done(w35.rt, w35.core, 1, "lock.handOver", "{\"workspace\":\"" + LW_WS + "\"}"))), "moved")
   hc_read(w35.rt, w35.core)
   let asks_before = w35.host.asked.length()

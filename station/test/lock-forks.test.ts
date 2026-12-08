@@ -68,6 +68,9 @@ function station(w: W, i = 0): Cloud {
     grant_keys: { keys: [] }, peers: w.stations.map((s) => ({ id: s.hex, name: "s" })), revocations: [],
   });
   const c = new Cloud(data, false);
+  // (the stations' own leveling of a chain, which only a chain that moved or another control plane's still has:
+  // `Cloud.cloudLevel` said off, as there; what a chain that did not move does instead is lock-cloud-level.test.ts's)
+  c.cloudLevel = () => false;
   c.takeLock([w.first]);
   return c;
 }

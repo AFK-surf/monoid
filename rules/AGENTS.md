@@ -50,7 +50,9 @@
   counts at once in every workspace that binds them. A member's first binding stands; a rebinding stands only signed by
   an app device live on the log it replaces (never a passkey) or where both logs pin one 24-word key under the
   workspace's tag (`recoveryWsTag`) and the new log's `recovery_succeeds` there names that log's root (a key the new
-  log pinned for itself alone never counts), else the binding before stands (a log not given: fail closed, in `needs`). A chain web page of a bound member said
+  log pinned for itself alone never counts), else the binding before stands (a log not given: fail closed, in `needs`). The signing device must still be live on the
+  old log as each reader replays it: where that log takes the device off afterwards, the rebinding it signed is refused
+  from then on and the binding before stands again (a `recovery_succeeds` rebinding does not depend on any device). A chain web page of a bound member said
   after their binding stands only signed by an app device live on their log; one said before stays until their log says
   `web.remove` of it (`Person.removed_webs`), so a page taken off a person's lock is off in every workspace. Owner and
   admin writes of a workspace (`member.remove`, roles, `settings`) are still checked by the chain's own signers alone, so

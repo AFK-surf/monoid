@@ -222,6 +222,9 @@ export const bodiesPath = (data: string, ws: string) => join(meshDir(data), "loc
 /// What a device is told where a workspace's chain moved to its people's logs and this station has not the root's log
 /// or its `open` in force yet (Cloud `locked`'s `waiting`): nobody is let in until a trusted device or another station
 /// of the workspace brings them, the next one that does mending it.
+/// Why a station answers another's lock write with nothing taken where the lock is the control plane's to keep level
+/// (`Cloud.cloudLevel`).
+export const CLOUD_LEVEL = "this workspace's lock is kept level through the control plane: nothing of it is taken from another station";
 export const NOT_GIVEN = "this station has not yet been given this workspace's settings by a trusted device: connect from a device of the workspace's owner, or wait for another of its stations to bring them";
 
 /// The person logs of each Cloud (mesh/person-chains.ts), made on first use: a Cloud made without its constructor, as
@@ -814,6 +817,41 @@ export class Cloud {
     const locks = (this.joinedLocks ??= new Map());
     if (!locks.has(ws!)) locks.set(ws!, this.data === undefined ? null : readLock(this.data, ws!));
     return locks.get(ws!) ?? null;
+  }
+
+  /// Whether `ws`'s lock is kept level through the control plane alone, never between the stations (mesh/lock-sync.ts,
+  /// mesh/person-sync.ts): a chain kept here, pinned or turned off, that did not move, on still.fail's own plane, whose
+  /// CAS orders every entry of it and whose presence socket brings them and the logs it binds its members by
+  /// (cloud/presence.ts, cloud/person-sync.ts). A station of it neither asks another station for the lock, a person's
+  /// log or a body there nor takes one from it: what a station passed on directly was never held to the cloud's order
+  /// (a station added past its plan's cap, a fork). Not where its chain moved (its logs and bodies are only the
+  /// stations' to keep level, for as long as moved workspaces are read), where the plane offered a moved chain this
+  /// station has yet to pin (mesh/moved-pin.ts), where no chain is kept, nor on another control plane.
+  /// `off` false (the persons' logs and the bodies): only where the chain is pinned. A workspace whose lock was turned
+  /// off is one without safe mode again, where its people's own logs are the stations' to keep level as in any such
+  /// workspace (the plane brings only logs a station keeps already, or a pinned chain binds).
+  cloudLevel(ws: string | null, off = true): boolean {
+    if (this.provider() !== "stillfail") return false;
+    if (!this.isHome(ws) && this.movedOffered?.has(ws!) === true) return false;
+    const kept = this.lockOf(ws) ?? (off ? this.lockOff(ws) : null);
+    return kept !== null && kept.entries.length > 0 && !kept.entries.some((e) => e.kind === "moved");
+  }
+
+  /// The logs the pinned chains the control plane keeps level (`cloudLevel`) bind their members by, as the rules read
+  /// the bindings (`linearOf`, what `needs` names), each with its person and workspace: the ones a station may take
+  /// whole from the control plane though it keeps none of them yet (cloud/person-sync.ts), as nothing else brings a
+  /// station the log of a member whose devices never reach it. The chain's own entry commits to that genesis, signed by
+  /// a device the chain lets bind it, so the plane chooses nothing: it can only give that log or withhold it.
+  boundNeeded(): { sub: string; genesis: string; workspace: string }[] {
+    const out: { sub: string; genesis: string; workspace: string }[] = [];
+    for (const m of this.memberships()) {
+      const ws = m.home ? null : m.workspace;
+      if (!this.cloudLevel(ws, false)) continue;
+      const l = this.lockOf(ws);
+      const persons = l === null ? undefined : this.linearOf(ws, l)?.out.state?.persons;
+      for (const [sub, genesis] of persons ?? []) out.push({ sub, genesis, workspace: m.workspace });
+    }
+    return out;
   }
 
   /// The lock in force in `ws` (the home one when none is named): null when none is pinned (or it was turned off). A

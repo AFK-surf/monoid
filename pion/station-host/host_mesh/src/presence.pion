@@ -436,6 +436,20 @@ fn Plane::ask_new_kept_person_locks(self : Plane, secs : Int64) -> Unit {
   }
 }
 
+// A pinned chain that did not move binds a member by a log not kept here: asked of the plane whole, once a socket
+// (person-sync.ts `personLockAsksNeeded`, presence.ts `neededWord`), as no station brings another such a log.
+fn Plane::ask_needed_person_locks(self : Plane, secs : Int64) -> Unit {
+  if !station_cloud::provider_eq(self.client.store.provider(), station_cloud::Provider::Stillfail) { return }
+  match self.client.ws_handle {
+    Some(id) => {
+      let asks = station_cloud::person_lock_asks_for_needed(self.client.store, self.synced_person_roots, secs.to_double())
+      for f in asks { self.queued.push(base_codec::json_stringify(f)) }
+      if asks.length() > 0 { self.send_next(id) }
+    }
+    None => ()
+  }
+}
+
 fn Plane::rosters_changed(self : Plane) -> Unit {
   for l in self.roster_latches { l.notify() }
   for to in self.watchers { to.tell(Ok(PeerAnswer::of(base_codec::json_obj([("changed",base_codec::json_bool(true))]),None))) }
@@ -556,6 +570,7 @@ fn Plane::completed(self : Plane,w : Option[World],d : host_shim::ShellDone,now 
         self.synced_person_roots=Map::new(); self.person_lock_retries.clear()
         if station_cloud::provider_eq(self.client.store.provider(), station_cloud::Provider::Stillfail) {
           for kv in self.client.store.person_chains { self.synced_person_roots.set(kv.0, true) }
+          for n in self.client.store.bound_needed(secs.to_double()) { self.synced_person_roots.set(n.1, true) }
           let asks = station_cloud::person_lock_asks_all(self.client.store, secs.to_double())
           for f in asks { self.queued.push(base_codec::json_stringify(f)) }
           if asks.length() > 0 { self.send_next(id) }

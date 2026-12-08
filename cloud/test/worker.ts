@@ -190,6 +190,18 @@ export class Directory extends ProductionDirectory {
   seedConsole(admin: { sub: string; email: string }) {
     this.ctx.storage.transactionSync(() => seedConsole(this.ctx.storage.sql, nowSeconds(), admin));
   }
+  /** A workspace's lock chain as kept from before (a chain that moved while the cloud still took `moved`): its rows put as they were. */
+  plantLock(workspace: string, rows: { seq: number; hash: string; entry: string }[]) {
+    this.ctx.storage.transactionSync(() => {
+      this.ctx.storage.sql.exec("DELETE FROM lock_entries WHERE workspace = ?", workspace);
+      for (const r of rows) this.ctx.storage.sql.exec("INSERT INTO lock_entries (workspace, seq, hash, entry) VALUES (?, ?, ?, ?)", workspace, r.seq, r.hash, r.entry);
+    });
+  }
+  /** How many rows `workspace`'s lock keeps on its chain and aside. */
+  lockRowsFor(workspace: string) {
+    const count = (table: string) => Number(this.ctx.storage.sql.exec(`SELECT COUNT(*) AS n FROM ${table} WHERE workspace = ?`, workspace).one().n);
+    return { chain: count("lock_entries"), aside: count("lock_aside") };
+  }
   /** A member left while the Directory still kept their unused rig enrollment tokens. */
   leaveWithRigTokenFromBefore(workspace: string, sub: string) {
     this.ctx.storage.sql.exec("DELETE FROM members WHERE workspace = ? AND sub = ?", workspace, sub);

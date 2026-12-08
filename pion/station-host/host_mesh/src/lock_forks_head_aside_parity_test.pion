@@ -43,7 +43,7 @@ test "lock-forks: head-only device/plane intake, parted plane lock.put keep dedu
 
   // --- 1. Device POST /lock and control-plane `type:"lock"` take only head-extending entries; nothing kept aside ---
   let fs1 = FaultFs::new()
-  fs1.files.set("/f1/mesh/cloud.json", lpc_cloud_json(ws, st0, [st0, st1], "{\"keys\":[]}"))
+  fs1.files.set("/f1/mesh/cloud.json", lpc_cloud_json(ws, st0, [st0, st1], "{\"keys\":[]}", provider="comma"))
   let s1 = station_cloud::CloudStore::open("/f1", fs1.as_fs())
   match s1.keep_lock([g], Some(now_d), ws=None, fork=false) { Ok(_) => (); Err(e) => panic(e) }
   let p1 = lrp_plane(s1, st0_s, st0)
@@ -89,7 +89,7 @@ test "lock-forks: head-only device/plane intake, parted plane lock.put keep dedu
 
   // --- 2. Parted control plane (`type:"state"`) gets `lock.put` keep=true once per head; own branch not kept ---
   let fs2 = FaultFs::new()
-  fs2.files.set("/f2/mesh/cloud.json", lpc_cloud_json(ws, st0, [st0, st1], "{\"keys\":[]}"))
+  fs2.files.set("/f2/mesh/cloud.json", lpc_cloud_json(ws, st0, [st0, st1], "{\"keys\":[]}", provider="comma"))
   let s2 = station_cloud::CloudStore::open("/f2", fs2.as_fs())
   match s2.keep_lock([g], Some(now_d), ws=None, fork=false) { Ok(_) => (); Err(e) => panic(e) }
   let bobs = lpc_sign_ws_entry(ws, 1L, g_h, "member", lrp_member_j("erin", "member"), bob_s)

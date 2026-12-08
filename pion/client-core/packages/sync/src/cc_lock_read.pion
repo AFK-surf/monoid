@@ -806,7 +806,7 @@ fn ClientCore::lock_read_ask_k(
             Some(es) => es
             None => was.entries
           }
-          let owns = self.device_kind == "app" && self.pair_now_secs() >= HAND_OVER_FROM && check_es.length() > 0 && (match lock::fold(check_es, None, self.verified_lock_crypto()) {
+          let owns = self.device_kind == "app" && self.hands_over() && check_es.length() > 0 && (match lock::fold(check_es, None, self.verified_lock_crypto()) {
             Ok(st) => match st.members.get(f.sub) { Some(m) => m.role == "owner"; None => false }
             Err(_) => false
           })

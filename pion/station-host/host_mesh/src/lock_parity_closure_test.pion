@@ -171,9 +171,13 @@ fn lpc_open_door(plane : Plane, conn_id : Int64, ep : String, hello : base_codec
   }
 }
 
-fn lpc_cloud_json(ws : String, st_id : String, peers : Array[String], grant_json : String) -> String {
+// `provider` "comma": another control plane's stations, which still keep a chain that did not move level among
+// themselves (`lock_cloud_level` is still.fail's own plane's; what its stations do instead is lock_cloud_level_test.pion's).
+fn lpc_cloud_json(ws : String, st_id : String, peers : Array[String], grant_json : String, provider : String = "") -> String {
   let sb = StringBuilder::new()
-  sb.write_string("{\"origin\":\"http://127.0.0.1\",\"station\":\"")
+  sb.write_string("{\"origin\":\"http://127.0.0.1\",")
+  if provider != "" { sb.write_string("\"provider\":\"" + provider + "\",") }
+  sb.write_string("\"station\":\"")
   sb.write_string(st_id)
   sb.write_string("\",\"workspace\":\"")
   sb.write_string(ws)
@@ -874,7 +878,7 @@ test "closure lock-forks: ASIDE_MOST cap eviction bound and owner disable losing
   // Part A: ASIDE_MOST (256) cap eviction bound (lock-forks.test.ts:250-271).
   debug_assert(station_cloud::ASIDE_MOST == 256, "ASIDE_MOST must equal 256")
   let fs = FaultFs::new()
-  fs.files.set("/fk/mesh/cloud.json", lpc_cloud_json(ws, st0, [st0, st1], "{\"keys\":[]}"))
+  fs.files.set("/fk/mesh/cloud.json", lpc_cloud_json(ws, st0, [st0, st1], "{\"keys\":[]}", provider="comma"))
   let store = station_cloud::CloudStore::open("/fk", fs.as_fs())
   match store.keep_lock([g], Some(now_d), ws=None, fork=false) { Ok(_) => (); Err(e) => panic(e) }
   let alices = lpc_sign_ws_entry(ws, 1L, g_h, "member", lrp_member_j("fay", "member"), alice_s)
@@ -949,14 +953,14 @@ test "closure lock-forks: ASIDE_MOST cap eviction bound and owner disable losing
     let other = lpc_sign_ws_entry(ws, 1L, gt_h, "member", lrp_member_j("fay", "member"), p2_s)
 
     let fs_a = FaultFs::new()
-    fs_a.files.set("/fa/mesh/cloud.json", lpc_cloud_json(ws, st0, [st0, st1], "{\"keys\":[]}"))
+    fs_a.files.set("/fa/mesh/cloud.json", lpc_cloud_json(ws, st0, [st0, st1], "{\"keys\":[]}", provider="comma"))
     let sa = station_cloud::CloudStore::open("/fa", fs_a.as_fs())
     match sa.keep_lock([gt], Some(now_d), ws=None, fork=false) { Ok(_) => (); Err(e) => panic(e) }
     match sa.keep_lock([disable], Some(now_d), ws=None, fork=true) { Ok(_) => (); Err(e) => panic(e) }
     debug_assert(sa.locked(now_d).is_none(), "station a is off after taking disable")
 
     let fs_b = FaultFs::new()
-    fs_b.files.set("/fb/mesh/cloud.json", lpc_cloud_json(ws, st1, [st0, st1], "{\"keys\":[]}"))
+    fs_b.files.set("/fb/mesh/cloud.json", lpc_cloud_json(ws, st1, [st0, st1], "{\"keys\":[]}", provider="comma"))
     let sb = station_cloud::CloudStore::open("/fb", fs_b.as_fs())
     match sb.keep_lock([gt], Some(now_d), ws=None, fork=false) { Ok(_) => (); Err(e) => panic(e) }
     match sb.keep_lock([other], Some(now_d), ws=None, fork=true) { Ok(_) => (); Err(e) => panic(e) }
