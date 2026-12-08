@@ -3193,6 +3193,18 @@ export class Data {
     return this.of(station)?.peopleEntries(station, thread, upTo) ?? { held: new Map(), edits: new Map() };
   }
 
+  /// People's `(seq, at, author)` metadata in chat `thread` up to `upTo` from covering index `entry_person`.
+  peopleOutline(station: string, thread: number, upTo: number): { seq: number; at: number | null; author: string }[] {
+    this.#readQuery({ topic: "$log", table: "entry", station, id: String(thread) });
+    return this.of(station)?.peopleOutline(station, thread, upTo) ?? [];
+  }
+
+  /// Targeted person messages and their edits for `seqs` up to `upTo` (`chat.outline.rows`, batched `chat.said.mine`).
+  peopleEntriesOf(station: string, thread: number, upTo: number, seqs: readonly number[]): { held: Map<number, unknown>; edits: Map<number, number[]> } {
+    this.#readQuery({ topic: "$log", table: "entry", station, id: String(thread) });
+    return this.of(station)?.peopleEntriesOf(station, thread, upTo, seqs) ?? { held: new Map(), edits: new Map() };
+  }
+
   logRange(table: LogTable, station: string, id: string, from: number, to: number): Map<number, unknown> {
     this.#readQuery({ topic: "$log", table, station, id });
     return this.of(station)?.logRange(table, station, id, from, to) ?? new Map();

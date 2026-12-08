@@ -14,6 +14,20 @@ import "station_store"
 // sessions (including waits whose deadline elapsed while stopped, clamped to 0 ms), strictly checking `outcome`.
 
 let WATCH_WAIT_SECONDS : Int64 = 60L
+let REFILL_MIN_WAIT_MS : Int64 = 60000L
+let REFILL_MAX_BACKOFF_MS : Int64 = 3600000L
+
+// Exponential minimum backoff for rate-limit refill waits (`actor_run_turn.pion` `refill_failure_backoff_ms`):
+// 60s -> 120s -> 240s -> 480s -> 960s -> 1920s -> 3600s (1h cap).
+fn refill_failure_backoff_ms(failures : Int) -> Int64 {
+  let mut ms = REFILL_MIN_WAIT_MS
+  let mut i = 0
+  while i < failures && ms < REFILL_MAX_BACKOFF_MS {
+    ms = ms * 2L
+    i = i + 1
+  }
+  if ms > REFILL_MAX_BACKOFF_MS { REFILL_MAX_BACKOFF_MS } else { ms }
+}
 let RECOVER_WAITS_INDEXED_SQL : String = "SELECT s.key, t.outcome, t.detail, t.declared, t.wait_seconds, t.ended_at, t.wait_watch FROM session_recover_waits w CROSS JOIN sessions s ON s.key = w.session CROSS JOIN turns t ON t.id = (SELECT t2.id FROM turns t2 WHERE t2.session_key = s.key ORDER BY t2.started_at DESC, t2.rowid DESC LIMIT 1) WHERE s.archived_at IS NULL AND COALESCE(s.running, 0) = 0 AND (s.ws IS NULL OR (s.ws NOT LIKE 'handed:%' AND s.ws NOT LIKE 'coming:%')) AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session = s.key) AND t.ended_at IS NOT NULL AND (t.declared = 'waiting' OR (t.outcome = 'failed' AND t.detail LIKE 'rate_limit:%'))"
 
 struct WaitingTimer {
@@ -222,7 +236,7 @@ fn cancel_waiting_for_downgrade(db : sql_db::Db, owner : TurnOwner, due_ws : Arr
 
 // Arms the waiting timer for `key` if `turn` ended with `declared = 'waiting'` and eligible `outcome`
 // (including `watch: true`, which defaults to `WATCH_WAIT_SECONDS` when `wait_seconds` is omitted).
-fn arm_waiting_after_turn(db : sql_db::Db, owner : TurnOwner, key : String, turn : String, now_mono_ms : Int64) -> Unit {
+fn arm_waiting_after_turn(db : sql_db::Db, owner : TurnOwner, key : String, turn : String, now_mono_ms : Int64, w_opt~ : Option[World] = None, now_wall_ms~ : Int64 = 0L) -> Unit {
   cancel_waiting(owner, key)
   if owner.active.contains(key) || has_auth_recheck_waiter(owner, key) { return }
   let k = base_codec::json_str(key)
@@ -233,6 +247,32 @@ fn arm_waiting_after_turn(db : sql_db::Db, owner : TurnOwner, key : String, turn
   let row = match db.first("SELECT * FROM turns WHERE id=?1 AND session_key=?2", [base_codec::json_str(turn), k]) {
     Ok(Some(r)) => r
     _ => return
+  }
+  if is_rate_limit_refill(row) {
+    if text_column(row, "kind") == "compact" { return }
+    let eff_now = if now_wall_ms > 0L { now_wall_ms } else { match w_opt { Some(w) => owner.wall_ms(w); None => 0L } }
+    if eff_now <= 0L { return }
+    let srow = match db.first("SELECT * FROM sessions WHERE key=?1", [k]) { Ok(Some(r)) => r; _ => return }
+    let cfg = match failover_disk_json(w_opt, owner.data + "/config.json") { Ok(c) => c; Err(_) => base_codec::json_obj([]) }
+    let home = failover_home_ws(w_opt, owner.data)
+    let since_ms = match sql_db::row_val(row, "ended_at") { Num(e, _) if e > 0.0 => e.to_int64(); _ => eff_now }
+    let active : Map[String, Int] = Map::new()
+    for ak in owner.active.keys() { let id = owner.active[ak].profile; active.set(id, active.get(id).unwrap_or(0) + 1) }
+    let pinned = match sql_db::row_val(srow, "profile_pinned") { Num(n, _) => n != 0.0; _ => false }
+    let listed = parse_session_profiles(srow)
+    let refill_at = session_refills_at_with_config(
+      db, cfg, active, text_column(srow, "profile"), text_column(srow, "runtime"), optional(text_column(srow, "model")),
+      eff_now, since_ms, fn(_ : String, _ : String) -> Bool { false },
+      owner=Some(owner), listed=listed, pinned=pinned, ws=optional(text_column(srow, "ws")), home=home, w_opt=w_opt,
+    )
+    let prev_failures = owner.failover.refill_failures.get(key).unwrap_or(0)
+    let min_at = eff_now + refill_failure_backoff_ms(prev_failures)
+    let clamped = if refill_at >= min_at { refill_at } else { min_at }
+    owner.failover.refill_failures.set(key, if prev_failures < 6 { prev_failures + 1 } else { 6 })
+    let wait_ms = clamped - eff_now
+    let rsecs = (wait_ms + 999L) / 1000L
+    owner.waiting.set(key, WaitingTimer::{ due_mono_ms: now_mono_ms + wait_ms, seconds: if rsecs < 1L { 1L } else { rsecs } })
+    return
   }
   if text_column(row, "declared") != "waiting" { return }
   if !wait_outcome_eligible(row) { return }
@@ -479,11 +519,16 @@ fn fire_due_waiting(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
     if !refill && secs <= 0L { continue }
     let retrying = is_retrying_wait(last)
     let mut refill_spec : Option[(String, String)] = None
+    let pinned = match sql_db::row_val(srow, "profile_pinned") { Num(n, _) => n != 0.0; _ => false }
     if refill {
       let now_ms = owner.wall_ms(w)
       let cfg = match disk_json(w, owner.data + "/config.json") { Ok(c) => c; Err(_) => base_codec::json_obj([]) }
-      match resolve_due_refill(db, cfg, owner, key, srow, last, now_ms, now_mono_ms, home=home_workspace(w, owner.data), w_opt=Some(w)) {
-        Some(spec) => refill_spec = Some(spec)
+      let home = home_workspace(w, owner.data)
+      match resolve_due_refill(db, cfg, owner, key, srow, last, now_ms, now_mono_ms, home=home, w_opt=Some(w)) {
+        Some(spec) => {
+          refill_spec = Some(spec)
+          let _ = maybe_failover_before_turn_with_config(Some(w), db, owner, cfg, home, now_ms, srow, key, text_column(srow, "runtime"), text_column(srow, "profile"), pinned)
+        }
         None => continue
       }
     } else if !retrying && defer_if_active_watch(db, owner, key, last, secs, now_mono_ms) { continue }
@@ -491,7 +536,9 @@ fn fire_due_waiting(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
     if held > 0L { owner.waiting.set(key, WaitingTimer::{ due_mono_ms: now_mono_ms + held, seconds: if secs > 0L { secs } else { 1L } }); continue }
     let rt = text_column(srow, "runtime")
     if rt != "claude" && rt != "codex" && !is_acp_runtime(rt) && !is_bridge_wire_runtime(rt) { continue }
-    if defer_due_waiting_if_blocked(owner, key, secs, now_mono_ms, owner.borrow.waits(w, owner, text_column(srow, "profile"), rt, text_column(srow, "ws"))) {
+    let prof_now = text_column(srow, "profile")
+    let borrow_blocked = owner.borrow.waits_slot(w, owner, key, prof_now, pinned) || owner.borrow.waits(w, owner, prof_now, rt, text_column(srow, "ws"))
+    if defer_due_waiting_if_blocked(owner, key, secs, now_mono_ms, borrow_blocked) {
       continue
     }
     let cmft_prep = match cmft_prepare_turn(db, owner.cmft, key) {

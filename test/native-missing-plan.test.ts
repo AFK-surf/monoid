@@ -1248,7 +1248,10 @@ test("main-natives-linux.yml push paths cover every watched native input file", 
   const waitShellMainMatch = /if \[ "\$GITHUB_REF" = refs\/heads\/main \]; then\n\s+bash scripts\/with-timeout\.sh @\$\(\(JOB_END - 5\)\) bash scripts\/wait-shell\.sh ([^\n]+)/.exec(mainPion);
   assert.ok(waitShellMainMatch, "pion-station-main.yml wait-shell invokes wait-shell.sh on main");
   assert.deepEqual(waitShellMainMatch[1]!.trim().split(/\s+/), expectedTargets);
-  assert.match(mainPion, /acquire-pipeline-natives\.sh linux-x64 70 "\$RUNNER_TEMP\/natives-other" runner mesh rescue/);
+  assert.match(
+    mainPion,
+    /other_parts=\(runner mesh\)\n\s+\[ "\$NEED_RESCUE" = "true" \] && other_parts\+=\(rescue\)(?:\n\s+\[ "\$[A-Z0-9_]+" = "true" \] && other_parts\+=\([a-z0-9-]+\))*\n\s+bash scripts\/acquire-pipeline-natives\.sh linux-x64 70 "\$RUNNER_TEMP\/natives-other" "\$\{other_parts\[@\]\}"/,
+  );
 });
 
 test("main-natives-linux.yml plan partitions every --linux and --mac part without drops or duplicates", () => {

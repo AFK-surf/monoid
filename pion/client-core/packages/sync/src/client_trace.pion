@@ -109,6 +109,7 @@ fn trace_nanos(ms : Int64) -> base_codec::Json {
 }
 
 fn ClientReports::end_span(r : ClientReports, s : ClientSpan) -> Unit {
+  r.span_paths.remove(s.span_id)
   if s.ended {
     return
   }
@@ -141,6 +142,7 @@ pub fn ClientCore::clear_client_spans(self : ClientCore) -> Unit {
   self.client_reports.spans.clear()
   self.client_reports.calls.clear()
   self.client_reports.file_spans.clear()
+  self.client_reports.span_paths.clear()
   self.client_reports.station_traces.clear()
   self.client_reports.refresh_unanswered = None
 }
@@ -249,6 +251,9 @@ pub fn ClientCore::client_mesh_trace(self : ClientCore) -> mesh::Trace {
             }
             "from" | "to" | "way" | "path" => if value is mesh::SpanValue::Str(path) {
               s.put("stillfail." + key, base_codec::json_str(client_path_category(path)))
+            }
+            "hub_fallback_code" => if value is mesh::SpanValue::Str(code) {
+              s.put("stillfail.hub_fallback_code", base_codec::json_str(code))
             }
             "from.score" | "from.missed" | "to.score" | "direct_held_ms" | "onto_ms" |
             "dialled_ms" | "credential_ms" | "bytes" | "ms" | "bps" =>

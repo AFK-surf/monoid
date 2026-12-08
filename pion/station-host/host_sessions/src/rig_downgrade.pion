@@ -596,27 +596,10 @@ fn apply_rig_downgrade_in_actor(
     // Mixed mode (station/src/sessions/agents.ts#L1004-1007):
     // tag old home sessions, cancel active sessions and hard-terminate warm/left runners of downgraded workspaces.
     for ws in due_ws {
-      let sql_res = db.tx(fn(t : sql_db::Db) -> Result[Array[String], sql_db::SqlError] {
-        if ws == home_ws {
-          let _ = station_store::set_sessions_ws(t, None, Some(ws))?
-        }
-        let rows = t.all(
-          "SELECT key FROM sessions WHERE COALESCE(ws, ?2)=?1",
-          [base_codec::json_str(ws), base_codec::json_str(home_ws)],
-        )?
-        let keys : Array[String] = []
-        for r in rows {
-          let k = text_column(r, "key")
-          if k != "" { keys.push(k) }
-        }
-        let _ = t.run(
-          "UPDATE sessions SET running=0 WHERE COALESCE(ws, ?2)=?1",
-          [base_codec::json_str(ws), base_codec::json_str(home_ws)],
-        )?
-        Ok(keys)
-      })
-      let keys = match sql_res { Ok(ks) => ks; Err(e) => return Err(e.message) }
-      if ws == home_ws { enqueue_usage_maintenance() }
+      let candidates = collect_live_session_candidates(owner)
+      let keys = filter_live_keys_in_workspaces(db, candidates, [ws], home_ws)?
+      let disk_keys = downgrade_disk_runner_keys(db, runners, owner, ws, home_ws)?
+      for dk in disk_keys { if !keys.contains(dk) { keys.push(dk) } }
       for k in keys {
         match owner.active.get(k) { Some(r) => host_runtime::cancel(r.stop); None => () }
         stop_warm_runner_hard(owner, k, wait_chs)
@@ -628,6 +611,20 @@ fn apply_rig_downgrade_in_actor(
       }
     }
     wait_warm_runners_exited(owner, wait_chs, timeout_ms=warm_wait_ms)?
+    for ws in due_ws {
+      let sql_res = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+        if ws == home_ws {
+          let _ = station_store::set_sessions_ws(t, None, Some(ws))?
+        }
+        let _ = t.run(
+          "UPDATE sessions SET running=0 WHERE key IN (SELECT key FROM sessions INDEXED BY sessions_running WHERE running = 1) AND (ws=?1 OR (?1=?2 AND ws IS NULL))",
+          [base_codec::json_str(ws), base_codec::json_str(home_ws)],
+        )?
+        Ok(())
+      })
+      match sql_res { Ok(_) => (); Err(e) => return Err(e.message) }
+      if ws == home_ws { enqueue_usage_maintenance() }
+    }
   }
   for ws in due_ws {
     clear_rig_grants_workspace(data, ws, field(persons, ws))?
