@@ -784,7 +784,7 @@ fn ClientCore::linear_make(self : ClientCore, ws : String, entries : Array[form:
   for i in 0..<chains.length() {
     pcs.push(chains[i].1)
   }
-  let r = lock::resolve_linear_persons(eff.state, pcs, now_secs, self.verified_person_crypto())
+  let r = lock::resolve_linear_persons(eff.state, entries, pcs, now_secs, c)
   let made = views::EffectiveLockState::{ ..eff, state: r.lock, chain: Some(eff.state) }
   MovedMade::{ eff: Some(made), span: if unread { None } else { Some(mv_good_for(pcs, now_secs, r.lock.devices.values(), entries)) }, unread, carried: None, off_statement: None }
 }

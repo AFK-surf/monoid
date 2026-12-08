@@ -11,13 +11,13 @@ import { allFoldedDevices, inForce } from "../src/lock-moved.ts";
 import { held, lockView, read } from "../src/views/lock.ts";
 import { call } from "./helpers.ts";
 import { ME, genesis, grant, rig } from "./lock-rig.ts";
-import { bases } from "../../../station/test/lock-chains.ts";
+import { bases, signers } from "../../../station/test/lock-chains.ts";
 import * as fixture from "../../../station/test/lock-linear.ts";
 
 // (the station's fixtures, signed as the core's entries are: only their types differ)
 const { AT, SUB, WS, bobOld, bobPhone, bobWeb, carolWeb } = fixture;
 const bobLog = (steps: Parameters<typeof fixture.bobLog>[0] = []) => fixture.bobLog(steps) as unknown as Entry[];
-const linearChain = (bound = true) => fixture.linearChain(bound) as unknown as Entry[];
+const linearChain = (bound = true, extra: Parameters<typeof fixture.linearChain>[1] = []) => fixture.linearChain(bound, extra) as unknown as Entry[];
 
 const ids = (f: ReturnType<typeof inForce>["f"]) => allFoldedDevices(f).map((d) => `${d.sub}:${d.kind}:${String(d.id).slice(0, 6)}`).sort();
 const tag = (sub: string, kind: string, k: { hex: string }) => `${sub}:${kind}:${k.hex.slice(0, 6)}`;
@@ -41,6 +41,17 @@ test("a chain that moved nowhere binding a member to their log: their devices ar
   const unbound = inForce(WS, linearChain(false), new Map(), [], (AT + 3600) * 1000);
   assert.equal(unbound.checked, undefined, "binding nobody: the chain folded, as before");
   assert.ok(ids(unbound.f).includes(tag(SUB.bob, "app", bobOld)));
+});
+
+test("a web page both the chain and its member's log name: listed as the log says it now (renewed there, its later exp), as the stations read it", () => {
+  const chainWeb = fixture.after("device", { id: bobWeb.hex, sub: SUB.bob, kind: "web", label: "page", exp: AT + 86400 }, signers[1]!);
+  const chain = linearChain(true, [chainWeb]);
+  const log = bobLog(["phone", "web"]);
+  const exp = (log.at(-1)!.body as { exp: number }).exp;
+  assert.ok(exp > AT + 86400, "the log's later");
+  const made = inForce(WS, chain, new Map([[entryHash(log[0]!), log]]), [], (AT + 3600) * 1000);
+  assert.equal(made.f.devices.get(bobWeb.hex)?.exp, exp, "the log's exp, not the chain's");
+  assert.equal(made.checked?.devices.get(bobWeb.hex)?.exp, exp, "and so for the vaults");
 });
 
 /// The lock's one station.

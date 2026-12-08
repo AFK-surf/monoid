@@ -304,32 +304,33 @@ export function chainSettings(entries: readonly Entry[]): Settings | null {
 }
 
 /// A chain that moved nowhere, as the stations read it (station/src/cloud/state.ts `linearOf`, rules/src/lock/linear.mbt
-/// `resolve_linear_persons`): folded, and where it binds members to their own logs (`person`), each bound member's
-/// app devices those their log held here (`chains`) says at `now` (one they took off it gone), the chain's copies of them
-/// dropped, and the web pages it approves (gone as taken off there or run out) beside the chain's own web pages, which
-/// stay by their entries until removed or run out; one whose log is not
-/// held here has no app device listed until it comes. A member bound to none keeps what the chain says of them, as folded. `checked`: that
-/// state as the rules give it for the vaults (vault/lock-check.ts `checkedOf`), as a station's vaults go by it. A chain
-/// that binds nobody, is turned off or does not check out: folded alone, as before.
+/// `resolve_linear_persons`): folded, and where it binds members to their own logs (`person`, as the rules hold the
+/// bindings: a later one signed by a device their log no longer has counts for nothing), each bound member's devices as
+/// the rules give them: the app devices their log held here (`chains`) says at `now`, none of the chain's copies; the
+/// web pages it approves; and those the chain names that an app device on their log put on (or put on before they were
+/// bound), none their log took off. One whose log is not held here has no app device listed until it comes. A member
+/// bound to none keeps what the chain says of them, as folded. `checked`: that state as the rules give it for the vaults
+/// (vault/lock-check.ts `checkedOf`), as a station's vaults go by it. A chain that binds nobody, is turned off or does not
+/// check out: folded alone, as before.
 function linearOf(ws: string, entries: readonly Entry[], chains: ReadonlyMap<string, readonly Entry[]>, now: number, ownSub: string | null): InForce {
   const folded = fold(entries);
   if (folded.disabled || folded.persons.size === 0) return { said: "chain", root: null, f: folded };
   const held = heldOf(entries);
   if ("error" in held) return { said: "chain", root: null, f: folded };
-  const out = rules.linear_js(held.rules, [...chains.values()], now, crypto) as J;
+  const out = rules.linear_js(held.rules, entries, [...chains.values()], now, crypto) as J;
   if ("error" in out) return { said: "chain", root: null, f: folded };
-  const bound = (sub: unknown) => typeof sub === "string" && folded.persons.has(sub) && folded.members.has(sub);
-  const f: Making = { ...none(), members: new Map(folded.members), stations: new Map(folded.stations), persons: new Map(folded.persons) };
-  // (a web page the chain names stays by its entry, as stations read it)
+  const persons = new Map<string, string>(arr(out.state.persons) as [string, string][]);
+  // (bound as the rules hold it, and anyone the fold binds: the chain's own devices of either go by the rules alone)
+  const bound = (sub: unknown) => typeof sub === "string" && folded.members.has(sub) && (persons.has(sub) || folded.persons.has(sub));
+  const f: Making = { ...none(), members: new Map(folded.members), stations: new Map(folded.stations), persons };
   for (const [id, d] of folded.devices) {
-    if (bound(d?.sub) && d?.kind === "app") continue;
+    if (bound(d?.sub)) continue;
     f.devices.set(id, d);
     if (folded.added.has(id)) f.added.set(id, folded.added.get(id)!);
   }
   const extra: J[] = [];
   const put = (d: J) => {
-    // (a bound member's web page the chain names is there already, by its entry)
-    if (!bound(d?.sub) || typeof d.id !== "string" || (d.kind === "web" && folded.devices.get(d.id)?.sub === d.sub)) return;
+    if (!bound(d?.sub) || typeof d.id !== "string") return;
     const dev = deviceOf(d);
     const had = f.devices.get(d.id);
     if (had === undefined) f.devices.set(d.id, dev);
@@ -341,6 +342,8 @@ function linearOf(ws: string, entries: readonly Entry[], chains: ReadonlyMap<str
   for (const [, d] of arr(out.state.devices)) put(d);
   for (const row of arr(out.state.extraDevices)) put(row?.device);
   if (extra.length > 0) f.extraDevices = extra;
+  // (one of the chain's own kept for them: when the chain put it on)
+  for (const [id, d] of f.devices) if (bound(d?.sub) && !f.added.has(id) && folded.added.has(id) && folded.devices.get(id)?.sub === d.sub) f.added.set(id, folded.added.get(id)!);
   addedOn(f, chains);
   return { said: "chain", root: null, f, checked: checkedOf(out, ownSub) };
 }

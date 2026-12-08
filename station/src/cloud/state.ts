@@ -1128,11 +1128,12 @@ export class Cloud {
     const linears = (this.linears ??= new Map());
     const was = linears.get(id);
     if (was !== undefined && was.lock === l && was.ver === ver && now >= was.from && now < was.until) return was;
-    const r = linearState(st, personChainsOf(this).every().map(([, es]) => es), now);
+    const r = linearState(st, l.entries, personChainsOf(this).every().map(([, es]) => es), now);
     const word = wordOf("linear", r.state);
     sayWord(r.state, word);
-    // (the logs of members still in the list alone, as the rules read them: a removed member's is not asked for)
-    const needs = new Set([...st.persons].filter(([sub]) => st.members.has(sub)).map(([, g]) => g));
+    // (the logs members still in the list stand bound by, as the rules read the bindings: a removed member's, or one a
+    // binding a device off their log signed names, is not asked for)
+    const needs = new Set(r.state.persons.values());
     const made: Linear = { lock: l, ver, from: r.from, until: r.until, out: { state: r.state }, needs, word };
     linears.set(id, made);
     return made;

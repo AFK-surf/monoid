@@ -719,10 +719,10 @@ export function state4_carried_js(ws, h, chains, bodies, now, crypto) {
   return unwrapHeld(callJson("wasm_state4_carried", enc, crypto, h.__pion_carried_handle));
 }
 
-export function linear_js(s, chains, now, crypto) {
+export function linear_js(s, entries, chains, now, crypto) {
   let enc;
   try {
-    enc = `{"chains":${encodeChains(chains)},"now":${encodeStrict(now)}}`;
+    enc = `{"entries":${encodeEntries(entries)},"chains":${encodeChains(chains)},"now":${encodeStrict(now)}}`;
   } catch (e) {
     return { error: e instanceof NotLockValue ? e.message : String(e) };
   }

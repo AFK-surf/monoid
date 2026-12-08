@@ -657,8 +657,13 @@ test("person_fold_js / person_chain_js recovery_pub & recovery_succeeds parity",
 
 test("linear_js (a chain that did not move read with its members' own logs) and `settings` parity", async () => {
   const { endpointProof, sigValid, taggedSigValid, validKeyId } = await import("../../../shared/lock.ts");
-  const { signers } = await import("../../../station/test/lock-chains.ts");
-  const { AT, after, bobLog, linearChain } = await import("../../../station/test/lock-linear.ts");
+  const { passkeys, signers } = await import("../../../station/test/lock-chains.ts");
+  const { AT, SUB, after, bobLog, bobPhone, bobWeb, evilLog, evilWeb, linearChain } = await import("../../../station/test/lock-linear.ts");
+  const { entryHash } = await import("../../../shared/lock.ts");
+  const evilRoot = entryHash(evilLog()[0]);
+  const webOf = (id) => ({ id, sub: SUB.bob, kind: "web", label: "page", exp: AT + 86400 });
+  const putPasskey = after("passkey", { id: "pk-bob", sub: SUB.bob, key: passkeys[0].id, label: "key" }, signers[1]);
+  const phone = after("device", { id: bobPhone.hex, sub: SUB.bob, kind: "app", label: "phone", sign_key: bobPhone.id }, signers[1]);
   const crypto = { sha256Hex: (s) => createHash("sha256").update(s).digest("hex"), sigValid, validKeyId, endpointProof, taggedSigValid };
   const settings = { origins: ["https://app.monoid.build", "https://example.test"], rp_id: "app.monoid.build", cloud_keys: { keys: [{ kid: "k9" }] } };
   const chains = [
@@ -671,8 +676,14 @@ test("linear_js (a chain that did not move read with its members' own logs) and 
     linearChain(true, [after("settings", { origins: ["a"], rp_id: "" }, signers[0])]),
     linearChain(true, [after("member.remove", { sub: "bob" }, signers[0])]),
     linearChain(true, [after("disable", {}, signers[0])]),
+    linearChain(true, [after("device", webOf(evilWeb.hex), signers[1])]),
+    linearChain(true, [after("device", webOf(bobWeb.hex), signers[1])]),
+    linearChain(true, [after("person", { sub: SUB.bob, person: evilRoot }, signers[1])]),
+    linearChain(true, [phone, after("person", { sub: SUB.bob, person: evilRoot }, bobPhone)]),
+    linearChain(true, [putPasskey, after("device", webOf(evilWeb.hex), passkeys[0])]),
+    linearChain(true, [putPasskey, after("person", { sub: SUB.bob, person: evilRoot }, passkeys[0])]),
   ];
-  const logs = [[], [bobLog()], [bobLog(["phone"])], [bobLog(["phone", "web"])], [bobLog(["phone", "web", "web.remove"])], [bobLog(["phone", "laptop.remove"])], [bobLog(["phone"]).slice(0, 1), [{ bogus: 1 }]]];
+  const logs = [[], [bobLog()], [bobLog(["phone"])], [bobLog(["phone", "web"])], [bobLog(["phone", "web", "web.remove"])], [bobLog(["phone", "laptop.remove"])], [bobLog(["phone", "laptop.remove"]), evilLog()], [bobLog(["phone", "web.remove"])], [bobLog(["phone"]).slice(0, 1), [{ bogus: 1 }]]];
   let checks = 0;
   for (const [ci, chain] of chains.entries()) {
     const fMb = mbRules.fold_held_js(chain, null, crypto);
@@ -681,8 +692,8 @@ test("linear_js (a chain that did not move read with its members' own logs) and 
     if ("error" in fMb) continue;
     for (const [li, given] of logs.entries()) {
       for (const now of [AT, AT + 200, AT + 29 * 86400, AT + 31 * 86400]) {
-        const mb = mbRules.linear_js(fMb.rules, given, now, crypto);
-        const pi = pionRules.linear_js(fPi.rules, given, now, crypto);
+        const mb = mbRules.linear_js(fMb.rules, chain, given, now, crypto);
+        const pi = pionRules.linear_js(fPi.rules, chain, given, now, crypto);
         assert.deepEqual(stripHandles(pi), stripHandles(mb), `linear_js chain ${ci} logs ${li} now ${now}`);
         checks++;
       }

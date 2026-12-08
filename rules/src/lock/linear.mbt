@@ -7,6 +7,11 @@
 // approves one on the chain where it moved nowhere). A member bound to a log not given is let in by none of their app
 // devices (fail closed, that member alone) and their log is named in `needs`, so the keeper asks for it. A member bound
 // to none keeps what the chain says of them. Members, roles, passkeys, stations and settings stay the chain's.
+//
+// What this does not close: a bound owner's or admin's device taken off their own log still signs the chain's own
+// changes (members, stations, settings, turning it off) until a `device.remove` of it lands on that chain, as the two
+// logs keep no order between them; a device of theirs that reads their log writes it (client/core-ts `takeOffBound`,
+// `keepToPerson`).
 
 ///|
 pub(all) struct Linear {
@@ -20,26 +25,97 @@ pub(all) struct Linear {
 }
 
 ///|
-/// `s` (a folded chain, its own) with each bound member's devices as their log (`chains`, each log's active chain)
-/// says at `now` (unix seconds, this keeper's clock). A chain turned off or moved, or one binding nobody, is `s` itself.
-/// The maps it does not change are `s`'s own, as a state the rules make is read and never written on.
-pub fn resolve_linear_persons(s : LockState, chains : Array[Array[Json]], now : Double, c : &Crypto) -> Linear {
+/// What the chain's own entries said of a web page of a member's (`device {kind: "web"}`, its genesis's too): whether
+/// it was put on before the member was bound to a log of their own (`pre`), and by what (`key`, `passkey`).
+priv struct ChainWeb {
+  sub : String
+  pre : Bool
+  key : String
+  passkey : Bool
+}
+
+///|
+/// `s` (the chain `entries` folded, its own) with each bound member's devices as their log (`chains`, each log's active
+/// chain) says at `now` (unix seconds, this keeper's clock). A chain turned off or moved, or one binding nobody, is `s`
+/// itself. The maps it does not change are `s`'s own, as a state the rules make is read and never written on.
+///
+/// The chain is walked again for who signed each entry that took effect, so that a device the member's log no longer
+/// has, which may still sign on a chain nobody took it off yet, changes nothing of theirs here:
+/// - a member's first binding stands as it was signed; a later one (`person` to another log) stands only where an app
+///   device on the log they were bound by signed it (never a passkey), or the new log succeeds that one by its 24-word
+///   recovery key (`recovery_succeeds`); else they stay bound to the log before (named in `needs` where not given);
+/// - a web page the chain put on for them after they were bound counts only where an app device on their log signed
+///   it (never a passkey), one put on before stays by its entry, and none their log took off (`web.remove`) counts.
+pub fn resolve_linear_persons(
+  s : LockState,
+  entries : Array[Json],
+  chains : Array[Array[Json]],
+  now : Double,
+  c : &Crypto,
+) -> Linear {
   let inf = 1.0 / 0.0
   if s.disabled || s.moved is Some(_) || s.persons.length() == 0 {
-    return { lock: s, needs: [], from: -inf, until: inf }
+    return { lock: s, needs: [], from: -inf, until: inf, }
   }
-  let bound = fn(sub : String) { s.persons.contains(sub) && s.members.contains(sub) }
-  // (a device of the chain's that goes by the bound log instead: an app, never a web page)
-  let by_log = fn(d : Device) { d.kind == "app" && bound(d.sub) }
+  // (each member's log, folded once: `None` where not given)
+  let logs : Map[String, Person?] = Map([])
+  let log_of = fn(sub : String, root : String) -> Person? {
+    let k = sub + "\u{0}" + root
+    match logs.get(k) {
+      Some(p) => p
+      None => {
+        let p = linear_log(chains, sub, root, c)
+        logs[k] = p
+        p
+      }
+    }
+  }
+  let bound : Map[String, String] = Map([])
+  let webs : Map[String, ChainWeb] = Map([])
+  let walked = entries.length() > 0 && walk(entries, c, log_of, bound, webs)
+  // (a chain that does not fold again as it did: nobody bound is let in by any device of theirs)
+  if !walked {
+    bound.clear()
+    for sub, root in s.persons {
+      bound[sub] = root
+    }
+  }
+  let is_bound = fn(sub : String) {
+    bound.contains(sub) && s.members.contains(sub)
+  }
+  // (a device of the chain's that stays for a bound member: a web page put on before they were bound, or by an app
+  // device on their log since, that their log did not take off)
+  let keeps = fn(d : Device) -> Bool {
+    if !is_bound(d.sub) {
+      return true
+    }
+    guard walked &&
+      d.kind == "web" &&
+      webs.get(d.id) is Some(w) &&
+      w.sub == d.sub else {
+      return false
+    }
+    let p = log_of(d.sub, bound.get(d.sub).unwrap())
+    if p is Some(p) && p.removed_webs.contains(d.id) {
+      return false
+    }
+    w.pre || (p is Some(p) && !w.passkey && live_key(p, w.key))
+  }
   let out : LockState = {
     ..s,
     devices: Map([]),
     sign_keys: Map([]),
     extra_devices: [],
     signed: Map([]),
+    persons: Map([]),
+  }
+  for sub, root in bound {
+    if s.members.contains(sub) {
+      out.persons[sub] = root
+    }
   }
   for id, d in s.devices {
-    if !by_log(d) {
+    if keeps(d) {
       out.devices[id] = d
       if s.sign_keys.get(id) is Some(ks) {
         out.sign_keys[id] = ks
@@ -47,23 +123,20 @@ pub fn resolve_linear_persons(s : LockState, chains : Array[Array[Json]], now : 
     }
   }
   for entry in s.extra_devices {
-    if !by_log(entry.0) {
+    if keeps(entry.0) {
       out.extra_devices.push(entry)
     }
   }
   for sub, _ in s.signed {
-    if !bound(sub) {
+    if !is_bound(sub) {
       out.signed[sub] = ()
     }
   }
   let needs : Array[String] = []
   let mut from = -inf
   let mut until = inf
-  for sub, root in s.persons {
-    if !s.members.contains(sub) {
-      continue
-    }
-    guard linear_log(chains, sub, root, c) is Some(p) else {
+  for sub, root in out.persons {
+    guard log_of(sub, root) is Some(p) else {
       if !needs.contains(root) {
         needs.push(root)
       }
@@ -72,7 +145,17 @@ pub fn resolve_linear_persons(s : LockState, chains : Array[Array[Json]], now : 
     for _, d in p.devices {
       put_member_device(
         out,
-        { id: d.id, sub, kind: "app", label: d.label, sign_key: d.sign_key, endpoints: None, exp: None, by: None, own: true },
+        {
+          id: d.id,
+          sub,
+          kind: "app",
+          label: d.label,
+          sign_key: d.sign_key,
+          endpoints: None,
+          exp: None,
+          by: None,
+          own: true,
+        },
         d.sign_keys,
       )
       if d.sign_key is Some(_) {
@@ -90,28 +173,142 @@ pub fn resolve_linear_persons(s : LockState, chains : Array[Array[Json]], now : 
       if w.at <= now + web_skew_secs && now < w.exp {
         put_member_device(
           out,
-          { id: w.id, sub, kind: "web", label: w.label, sign_key: None, endpoints: None, exp: Some(w.exp), by: None, own: true },
+          {
+            id: w.id,
+            sub,
+            kind: "web",
+            label: w.label,
+            sign_key: None,
+            endpoints: None,
+            exp: Some(w.exp),
+            by: None,
+            own: true,
+          },
           [],
         )
       }
     }
   }
-  { lock: out, needs, from, until }
+  { lock: out, needs, from, until, }
+}
+
+///|
+/// `resolve_linear_persons`' walk of `entries` (none empty): each member's log they stand bound by (`bound`) and what
+/// the chain said of each web page (`webs`), by who signed each entry that took effect. False where the chain does not
+/// fold again as it did.
+fn walk(
+  entries : Array[Json],
+  c : &Crypto,
+  log_of : (String, String) -> Person?,
+  bound : Map[String, String],
+  webs : Map[String, ChainWeb],
+) -> Bool {
+  try {
+    let mut st = genesis(entries[0], c)
+    for _, d in st.devices {
+      if d.kind == "web" {
+        webs[d.id] = { sub: d.sub, pre: true, key: "", passkey: false, }
+      }
+    }
+    for i in 1..<entries.length() {
+      let e = entries[i]
+      let key = sig_key(e)
+      let by = signer(st, key, None)
+      st = step(st, e, None, c, true)
+      guard by is Some(by) && @role.takes_effect(by.own) else { continue }
+      let b = match field(Some(e), "body") {
+        None | Some(Null) => Some(Json::object(Map([])))
+        x => x
+      }
+      match text_of(field(Some(e), "kind")) {
+        Some("person") =>
+          if text_of(field(b, "sub")) is Some(sub) &&
+            text_of(field(b, "person")) is Some(root) {
+            match bound.get(sub) {
+              None => bound[sub] = root
+              Some(cur) if cur != root => {
+                let by_cur = match log_of(sub, cur) {
+                  Some(p) => !by.passkey && live_key(p, key)
+                  None => false
+                }
+                let succeeds = match log_of(sub, root) {
+                  Some(p) =>
+                    p.recovery_succeeds
+                    .values()
+                    .any(fn(xs) { xs.iter().any(fn(x) { x.root == cur }) })
+                  None => false
+                }
+                if by_cur || succeeds {
+                  bound[sub] = root
+                }
+              }
+              _ => ()
+            }
+          }
+        Some("member.remove") =>
+          if text_of(field(b, "sub")) is Some(sub) {
+            bound.remove(sub)
+            for id in webs.keys().collect() {
+              if webs.get(id).unwrap().sub == sub {
+                webs.remove(id)
+              }
+            }
+          }
+        Some("device") =>
+          if text_of(field(b, "id")) is Some(id) {
+            if text_of(field(b, "kind")) == Some("web") &&
+              text_of(field(b, "sub")) is Some(sub) {
+              webs[id] = {
+                sub,
+                pre: !bound.contains(sub),
+                key,
+                passkey: by.passkey,
+              }
+            } else {
+              webs.remove(id)
+            }
+          }
+        Some("device.remove") =>
+          if text_of(field(b, "id")) is Some(id) {
+            webs.remove(id)
+          }
+        _ => ()
+      }
+    }
+    true
+  } catch {
+    _ => false
+  }
+}
+
+///|
+/// Whether `key` is one an app device on log `p` signs with (now or before, while it is on it).
+fn live_key(p : Person, key : String) -> Bool {
+  key != "" &&
+  p.devices
+  .values()
+  .any(fn(d) { d.sign_key == Some(key) || d.sign_keys.contains(key) })
 }
 
 ///|
 /// Member `sub`'s log of genesis hash `root` among `chains`, folded: the first given whose genesis is that and that
 /// folds as `sub`'s; none where none does.
-fn linear_log(chains : Array[Array[Json]], sub : String, root : String, c : &Crypto) -> Person? {
+fn linear_log(
+  chains : Array[Array[Json]],
+  sub : String,
+  root : String,
+  c : &Crypto,
+) -> Person? {
   for chain in chains {
-    if chain.length() == 0 || text_of(field(Some(chain[0]), "ws")) != Some(person_ws(sub)) {
+    if chain.length() == 0 ||
+      text_of(field(Some(chain[0]), "ws")) != Some(person_ws(sub)) {
       continue
     }
     let genesis = entry_hash(chain[0], c) catch { _ => continue }
     if genesis != root {
       continue
     }
-    if (try Ok(fold_person(chain, sub, c)) catch { e => Err(e) }) is Ok(p) {
+    if (Ok(fold_person(chain, sub, c)) catch { e => Err(e) }) is Ok(p) {
       return Some(p)
     }
   }

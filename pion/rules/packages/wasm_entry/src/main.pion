@@ -1443,9 +1443,10 @@ pub extern "C" fn wasm_linear(h : Int) -> Int {
     Ok(v) => Some(v)
     Err(e) => return write_out_json(err_json(e))
   }
+  let entries = j_arr(form::json_field(j, "entries"))
   let chains = j_chains(form::json_field(j, "chains"))
   let now = j_num(form::json_field(j, "now"))
-  let r = lock::resolve_linear_persons(s, chains, now, host_lock_crypto())
+  let r = lock::resolve_linear_persons(s, entries, chains, now, host_lock_crypto())
   let lh = alloc_lock_handle(r.lock)
   let needs : Array[form::Json] = []
   let mut i = 0

@@ -2582,6 +2582,7 @@ fn CloudStore::linear_cached(
   self : CloudStore,
   now_secs : Double,
   ws : Option[String],
+  kl : KeptLock,
   st : lock::LockState,
 ) -> Option[InForceCacheEntry] {
   let moved = match st.moved {
@@ -2605,7 +2606,7 @@ fn CloudStore::linear_cached(
   for i in 0..<self.person_chains.length() {
     chains.push(self.person_chains[i].1)
   }
-  let r = station_rules_bridge::resolve_linear_persons(st, chains, now_secs, verify_fn=self.verify_fn)
+  let r = station_rules_bridge::resolve_linear_persons(st, kl.entries, chains, now_secs, verify_fn=self.verify_fn)
   let word = compute_moved_state_word("linear", r.lock)
   let entry = InForceCacheEntry::{
     lock_head: st.head,
@@ -2637,7 +2638,7 @@ pub fn CloudStore::locked(
     None => return Some(EffectiveLock::{ state: None, waiting: false, word: None })
   }
   match st.moved {
-    None => match self.linear_cached(now_secs, ws, st) {
+    None => match self.linear_cached(now_secs, ws, kl, st) {
       Some(c) => c.eff
       None => Some(EffectiveLock::{ state: Some(st), waiting: false, word: Some(st.head) })
     }
@@ -2702,7 +2703,7 @@ pub fn CloudStore::force_word(
     return ""
   }
   match st.moved {
-    None => match self.linear_cached(now_secs, ws, st) {
+    None => match self.linear_cached(now_secs, ws, kl, st) {
       Some(c) => c.word.unwrap_or("?")
       None => ""
     }
@@ -2734,16 +2735,25 @@ pub fn CloudStore::needs(
   let root = match st.moved {
     Some(r) => r
     None => {
-      // (one that did not move: each log it binds a member still in the list by, `linear_cached`)
-      let keys = st.persons.keys()
-      for i in 0..<keys.length() {
-        if !st.members.contains(keys[i]) {
-          continue
-        }
-        match st.persons.get(keys[i]) {
-          Some(g) => if g.length() > 0 { out.set(g, true) }
+      // (one that did not move: each log a member still in the list stands bound by, as the rules read the bindings,
+      // `linear_cached`)
+      match self.linear_cached(now_secs, ws, kl, st) {
+        Some(c) => match c.eff {
+          Some(eff) => match eff.state {
+            Some(ls) => {
+              let keys = ls.persons.keys()
+              for i in 0..<keys.length() {
+                match ls.persons.get(keys[i]) {
+                  Some(g) => if g.length() > 0 { out.set(g, true) }
+                  None => ()
+                }
+              }
+            }
+            None => ()
+          }
           None => ()
         }
+        None => ()
       }
       return out
     }

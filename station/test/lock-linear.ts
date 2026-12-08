@@ -70,6 +70,16 @@ export function linearChain(bound = true, extra: ((last: Entry) => Entry)[] = []
   return out;
 }
 
-/// An entry after `last` of kind `kind` with `body`, signed by `by`.
-export const after = (kind: string, body: unknown, by: Signs) => (last: Entry): Entry =>
-  signed({ v: 1, ws: last.ws, seq: last.seq + 1, prev: entryHash(last), at: last.at + 10, kind, body }, by);
+/// An entry after `last` of kind `kind` with `body`, signed by `by` (an app's key, or a passkey's).
+export const after = (kind: string, body: unknown, by: { sigOver: (hash: string) => Entry["sig"] }) => (last: Entry): Entry => {
+  const e = { v: 1 as const, ws: last.ws, seq: last.seq + 1, prev: entryHash(last), at: last.at + 10, kind, body };
+  return { ...e, sig: by.sigOver(entryHash(e as Entry)) } as Entry;
+};
+
+/// Someone's log of bob's name begun elsewhere (a thief's, by a device bob took off): its genesis device `evilApp`.
+export const evilKey = key(76);
+export const evilApp = key(77);
+export function evilLog(): Entry[] {
+  return [signed({ v: 1, ws: `person:${SUB.bob}`, seq: 0, prev: null, at: AT, kind: "genesis", body: { sub: SUB.bob, device: { key: evilKey.id, id: evilApp.hex, label: "evil", sign_key: evilApp.id } } }, evilKey)];
+}
+export const evilWeb = key(78);

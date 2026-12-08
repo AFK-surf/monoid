@@ -11,9 +11,10 @@ import { mock, test } from "node:test";
 import { type Entry, LockRefusal, endpointBytes, entryHash } from "../../shared/lock.ts";
 import { Cloud, personChainsOf, writeState } from "../src/cloud/state.ts";
 import { wall } from "../src/ops/fibers.ts";
-import { inLock, stillIn } from "../src/mesh/serve.ts";
-import { bases, key, signers } from "./lock-chains.ts";
-import { AT, SUB, WS, after, bobLog, bobOld, bobPhone, bobWeb, carolWeb, linearChain } from "./lock-linear.ts";
+import { inLock, movedFloor, movedTooOld, stillIn } from "../src/mesh/serve.ts";
+import { SETTINGS_FROM_BUILD } from "../../shared/moved-from.ts";
+import { bases, key, passkeys, signers } from "./lock-chains.ts";
+import { AT, SUB, WS, after, bobLog, bobOld, bobPhone, bobWeb, carolWeb, evilApp, evilLog, evilWeb, linearChain } from "./lock-linear.ts";
 
 const NOW = AT + 3600;
 mock.method(wall, "now", () => NOW * 1000);
@@ -32,6 +33,9 @@ function stationOf(chain: Entry[], logs: Entry[][] = [], ws = WS): Cloud {
   return c;
 }
 const give = (c: Cloud, log: Entry[]) => personChainsOf(c).take(entryHash(log[0]!), SUB.bob, log, null, true);
+/// bob's laptop (bases[1], signing the chain as signers[1]) taken off his own log, the chain not told.
+const revoked = () => bobLog(["phone", "laptop.remove"]);
+const webOf = (id: string) => ({ id, sub: SUB.bob, kind: "web", label: "page", exp: AT + 86400 });
 
 let endpoints = 900;
 const as = (sub: string, base: Base, ws = WS) => {
@@ -139,4 +143,68 @@ test("the lock's settings: an owner's changes its origins, rp_id and the control
     assert.equal(refused.chain()!.state!.seq, 1, `${what}: not taken`);
     assert.deepEqual(refused.chain()!.state!.origins, ["https://app.still.fail"], `${what}: the origins as they were`);
   }
+});
+
+test("a device taken off a bound member's log puts no web page of theirs in by signing one on the chain (PoC-1); an app device on their log still does", () => {
+  const chain = linearChain(true, [after("device", webOf(evilWeb.hex), signers[1]!)]);
+  const c = stationOf(chain, [revoked()]);
+  assert.equal(c.chain()!.state!.devices.get(evilWeb.hex)?.kind, "web", "the chain took the entry");
+  assert.equal(lets(c, SUB.bob, evilWeb), false, "not let in by it");
+  assert.equal(c.locked()!.state!.devices.has(evilWeb.hex), false);
+  const live = stationOf(chain, [bobLog(["phone"])]);
+  assert.equal(lets(live, SUB.bob, evilWeb), true, "signed by an app device still on his log: in");
+});
+
+test("a device taken off a bound member's log does not bind them to another log (PoC-2); one on it, or the new log's recovery, does", () => {
+  const evil = evilLog();
+  const evilRoot = entryHash(evil[0]!);
+  const chain = linearChain(true, [after("person", { sub: SUB.bob, person: evilRoot }, signers[1]!)]);
+  const c = stationOf(chain, [revoked(), evil]);
+  assert.equal(c.chain()!.state!.persons.get(SUB.bob), evilRoot, "the chain took the rebinding");
+  assert.equal(c.locked()!.state!.persons.get(SUB.bob), entryHash(bobLog()[0]!), "bound to his own log still");
+  assert.equal(c.needs(null).has(evilRoot), false, "the other log not asked for");
+  assert.equal(lets(c, SUB.bob, evilApp), false, "its device not let in");
+  assert.equal(lets(c, SUB.bob, bobPhone), true, "his own still in");
+  // (his phone, on his log and put in the chain by his laptop before it was taken off, binds him anew: it counts)
+  const phone = after("device", { id: bobPhone.hex, sub: SUB.bob, kind: "app", label: "phone", sign_key: bobPhone.id }, signers[1]!);
+  const legit = stationOf(linearChain(true, [phone, after("person", { sub: SUB.bob, person: evilRoot }, bobPhone)]), [revoked(), evil]);
+  assert.equal(legit.locked()!.state!.persons.get(SUB.bob), evilRoot, "rebound by an app device on his log");
+});
+
+test("a passkey a taken-off device put in neither puts a web page in nor rebinds its member", () => {
+  const pk = passkeys[0]!;
+  const putPasskey = after("passkey", { id: "pk-bob", sub: SUB.bob, key: pk.id, label: "key" }, signers[1]!);
+  const web = stationOf(linearChain(true, [putPasskey, after("device", webOf(evilWeb.hex), pk)]), [bobLog(["phone"])]);
+  assert.equal(web.chain()!.state!.devices.get(evilWeb.hex)?.kind, "web", "the chain took it");
+  assert.equal(lets(web, SUB.bob, evilWeb), false, "a passkey's web page: not in");
+  const evil = evilLog();
+  const rebind = stationOf(linearChain(true, [putPasskey, after("person", { sub: SUB.bob, person: entryHash(evil[0]!) }, pk)]), [bobLog(["phone"]), evil]);
+  assert.equal(rebind.locked()!.state!.persons.get(SUB.bob), entryHash(bobLog()[0]!), "a passkey's rebinding: nothing");
+});
+
+test("a binding signed by a device since taken off the log stands (retired, not undone); a web page their log took off is out of every workspace, the chain's copy too", () => {
+  const c = stationOf(linearChain(), [revoked()]);
+  assert.equal(c.locked()!.state!.persons.get(SUB.bob), entryHash(bobLog()[0]!), "still bound");
+  assert.equal(lets(c, SUB.bob, bobPhone), true);
+  const WS2 = "01HRULESRULESRULESRULESRU2";
+  const copied = (ws: string) => linearChain(true, [after("device", webOf(bobWeb.hex), signers[1]!)], ws);
+  const a = stationOf(copied(WS), [bobLog(["phone"])]);
+  const b = stationOf(copied(WS2), [bobLog(["phone"])], WS2);
+  assert.equal(a.locked()!.state!.devices.get(bobWeb.hex)?.kind, "web");
+  assert.equal(b.locked()!.state!.devices.get(bobWeb.hex)?.kind, "web");
+  for (const x of [a, b]) give(x, bobLog(["phone", "web.remove"]));
+  assert.equal(a.locked()!.state!.devices.has(bobWeb.hex), false, "out of one, nothing written on its chain");
+  assert.equal(b.locked()!.state!.devices.has(bobWeb.hex), false, "and the other");
+});
+
+test("a chain that did not move holding `settings`: a core under SETTINGS_FROM_BUILD is told to update there (426), at it is not; a chain with none tells nobody", () => {
+  const settings = { origins: ["https://app.monoid.build"], rp_id: "app.monoid.build" };
+  const c = stationOf(linearChain(true, [after("settings", settings, signers[0]!)]), [bobLog()]);
+  const plain = stationOf(linearChain(), [bobLog()]);
+  const v = as(SUB.alice, bases[0]!).viewer as never;
+  assert.equal(movedFloor(c, WS), SETTINGS_FROM_BUILD);
+  assert.equal(movedTooOld(c, v, SETTINGS_FROM_BUILD - 1), true, "one under it: told to update");
+  assert.equal(movedTooOld(c, v, SETTINGS_FROM_BUILD), false, "it");
+  assert.equal(movedFloor(plain, WS), null, "none without one");
+  assert.equal(movedTooOld(plain, v, SETTINGS_FROM_BUILD - 1), false);
 });

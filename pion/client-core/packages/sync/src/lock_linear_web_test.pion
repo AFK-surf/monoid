@@ -145,3 +145,23 @@ test "linear web: a chain binding a member to their log says so (`bindsLogs`), u
   let (core, _) = llw_world("llw-binds", llw_log([]), true)
   llw_must(core.lock_binds_held(LW_WS), "the chain held binds her: a web page's refusal's log taken (`heardOwnOnPage`)")
 }
+
+test "linear web: a web page both the chain and her log name is in force as her log says it now (its exp there), as the stations read it" {
+  let web = lw_pub_hex(lw_seed(83))
+  let exp = llw_now() + 86400.0
+  let log = llw_log([("web", form::Json::Obj([("id", lw_s(web)), ("label", lw_s("Chrome")), ("exp", form::Json::Num(exp))]))])
+  let (core, _) = llw_world("llw-exp", log, true, chain_web=Some(web))
+  let entries = match core.held_lock_of(LW_WS) {
+    Some((_, _, es, _)) => es
+    None => panic("held")
+  }
+  let made = core.moved_made_of(LW_WS, entries, core.rt.now().to_double() / 1000.0)
+  let st = match made.eff {
+    Some(e) => e.state
+    None => panic("a state in force")
+  }
+  match st.devices.get(web) {
+    Some(d) => llw_must(d.exp == Some(exp), "her log's exp, not the chain's")
+    None => panic("the page listed")
+  }
+}

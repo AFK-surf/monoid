@@ -10,7 +10,10 @@
 - A pinned chain that did not move and binds members to their own logs is in force as `Cloud.linearOf` (Pion
   `linear_cached`) reads it: `locked` (admission, `vaultLock`), `needs` (every bound log, which the person syncs bring),
   `forceWord` and `forceChanged` cover it as a moved one, so a bound member's log changing re-checks open connections at
-  once. `logsOf` before a move still gives the bound and tagged logs, never `needs` alone.
+  once. `logsOf` before a move still gives the bound and tagged logs, never `needs` alone. A device taken off a person's
+  lock signs nothing of theirs there, but an owner's or admin's chain writes are checked by the chain alone
+  (`rules/AGENTS.md`). A chain holding `settings` has the floor `SETTINGS_FROM_BUILD` (`movedFloor`, Pion
+  `moved_workspace_floor`): older builds are answered 426.
 
 ## Moved workspaces (`moved {root}`)
 
