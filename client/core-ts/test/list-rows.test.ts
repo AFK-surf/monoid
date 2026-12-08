@@ -31,7 +31,7 @@ const WINDOW = 30;
 
 /// The rows of every station of the workspace made as a list makes them (#listRow) in each language, and their
 /// digest (conform.ts textKey): another whenever a row is made otherwise, when KEPT.listRow.making is to be raised with it.
-const MADE: Record<number, string> = { 1: "1594267.1cilsvl.1jt1vru", 2: "1601311.26vf3x.ccu5lq", 3: "1601171.1d74hgx.1mv6m0q", 4: "1603579.1c7r411.csx3oa", 5: "1608903.18md7hs.y82e3j", 6: "1608847.1hnaefe.1vfmtjn" };
+const MADE: Record<number, string> = { 1: "1594267.1cilsvl.1jt1vru", 2: "1601311.26vf3x.ccu5lq", 3: "1601171.1d74hgx.1mv6m0q", 4: "1603579.1c7r411.csx3oa", 5: "1608903.18md7hs.y82e3j", 6: "1608847.1hnaefe.1vfmtjn", 7: "1608847.1hnaefe.1vfmtjn" };
 
 /// Records whose marks the rules of a row's mark (decisions.ts attention) decide, made beside the real-size workspace's
 /// in the digest: unread of a chat someone else started that the viewer takes no part in, an agent asking with no card
@@ -404,8 +404,7 @@ const CHANGES: Record<string, Record<string, number>> = {
     "INSERT OR REPLACE INTO chat_row (station, id, key, state, wh": 1,
     "INSERT INTO list (station, list, confirmed, rev) VALUES (?, ": 1,
     "COMMIT": 1,
-    "counts": 1,
-    "SELECT rev FROM list WHERE station = ? AND list = 'chats'": 5
+    "counts": 1
   },
   "a new message on the first chat": {
     "BEGIN IMMEDIATE": 1,
@@ -414,8 +413,7 @@ const CHANGES: Record<string, Record<string, number>> = {
     "INSERT OR REPLACE INTO chat_row (station, id, key, state, wh": 1,
     "INSERT INTO list (station, list, confirmed, rev) VALUES (?, ": 1,
     "COMMIT": 1,
-    "window": 1,
-    "SELECT rev FROM list WHERE station = ? AND list = 'chats'": 5
+    "window": 1
   },
   "a new message on a chat outside the window": {
     "BEGIN IMMEDIATE": 1,
@@ -425,8 +423,7 @@ const CHANGES: Record<string, Record<string, number>> = {
     "INSERT OR REPLACE INTO chat_row (station, id, key, state, wh": 1,
     "INSERT INTO list (station, list, confirmed, rev) VALUES (?, ": 1,
     "COMMIT": 1,
-    "window": 1,
-    "SELECT rev FROM list WHERE station = ? AND list = 'chats'": 5
+    "window": 1
   }
 };
 

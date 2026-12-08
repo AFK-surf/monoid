@@ -192,8 +192,7 @@ fn take_local(
     Local::Asks(_) | Local::AskManifest(_, _) | Local::Module(_, _, _, _) | Local::InstallAsk(_, _, _, _) | Local::Reject(_, _) =>
     take_ask(w, data, plane, store, cache, box, ws, l)
     Local::Clear(id, a) => {
-      let lifted = fn() -> Result[Unit, String] { save_local(data, reg::clear_quarantine(load_local(data, ws)?, id)?) }
-      match lifted() {
+      match lift_quarantine(data, ws, id) {
         Ok(_) => tell(a, 200, [("ok", base_codec::json_bool(true)), ("id", base_codec::json_str(id))])
         Err(e) => tell_error(a, if e.ends_with("is not quarantined on this station") { 409 } else { 500 }, e)
       }
@@ -316,7 +315,15 @@ pub fn PluginTools::ask_install(self : PluginTools, ws : String, session : Strin
   asked
 }
 
-/// Records a trap of plugin `id`'s module `sha` here as it loaded, once the box has room (else let go).
+/// Records a trap of plugin `id`'s module `sha` here as it loaded.
 pub fn PluginTools::trap(self : PluginTools, ws : String, id : String, sha : String, why : String) -> Unit {
-  let _ = self.box.trap(ws, TrapRec::{ id, wasm_sha256: sha, at_ms: host_shim::wall_ms(), reason: why, ok: false })
+  self.ran(ws, TrapRec::{ id, wasm_sha256: sha, at_ms: host_shim::wall_ms(), reason: why, ok: false })
+}
+
+/// What a run of a plugin of `ws` came to (`t`), kept at once (`ran_here`) and handed to the syncing thread holding `ws`
+/// to write where it changed anything.
+pub fn PluginTools::ran(self : PluginTools, ws : String, t : TrapRec) -> Unit {
+  if ran_here(self.data, ws, t.id, t.wasm_sha256, t.reason, t.ok, t.at_ms) {
+    self.box.traps_due(ws)
+  }
 }

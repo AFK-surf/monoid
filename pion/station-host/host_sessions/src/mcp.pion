@@ -401,7 +401,12 @@ fn mcp_dispatch_tool_call(w : World, workers : Scope, stop : host_runtime::Cance
           }
         }
         let result = match call_name {
-          "chat_create" => create_chat(w,db,owner.data,session,coerced)
+          "chat_create" => {
+            let made : Array[String] = []
+            let r = create_chat(w,db,owner.data,session,coerced,made~)
+            if r is Ok(_) { for k in made { chat_made(owner,k,clock_now_ms(w)) } }
+            r
+          }
           "chat_archive" => archive_chat_tool(w,db,jobs,owner,remoting.cloud_state(),session,field(coerced,"chat"))
           "chat_leave" => leave_chat(w,db,session,coerced)
           // (and the chats other workspaces share with this one: xshare.pion)

@@ -397,11 +397,18 @@ fn web_browser_node(parent : view::View, s : sfbase::WebSession, way : WebPageIn
     col.box(fn(st) {
       st.grow(.Is(1.0)).min_height(.Is(Some(0.0))).clips(.Is(true)) |> ignore
       web_stage_node(st, s, tips, top)
+      // (a phone's bar floats over the page's foot, the page going on under it to the window's foot as Safari's: no
+      // strip of the app's ground under it; only its capsule takes a press (as the find bar's over its top), the page
+      // around it, its error's too)
+      if way == WebPageIn::Narrow {
+        st.box(fn(o) {
+          o.over(.Is(true)).lies_along(.Is(.End)) |> ignore
+          web_foot_bar_node(o, s, keys, on_back, foot, tips)
+        })
+        |> ignore
+      }
     })
     |> ignore
-    if way == WebPageIn::Narrow {
-      web_foot_bar_node(col, s, keys, on_back, foot, tips)
-    }
   })
   |> ignore
   tips_at.v = Some(parent.box(fn(l) { l.over(.Is(true)).stacked(.Is(1)) |> ignore }))
@@ -563,7 +570,9 @@ fn web_foot_bar_node(parent : view::View, s : sfbase::WebSession, keys : WebKeys
   let view = s.view
   parent.box(fn(b) {
     b.shrink(.Is(0.0)).padding(.By(fn() { (web_foot_in, web_foot_gap, web_foot_in, sf::dmax(web_foot_gap, foot())) })) |> ignore
-    sf::bar_pill_group_node(b, fn(row) {
+    // (all of its capsule a press of the app's, a ground's (sf's ground_node): between its keys too, never the page's
+    // under it, which a host is told covered there (ui's tell_covers))
+    let capsule = sf::bar_pill_group_node(b, fn(row) {
       row.grow(.Is(1.0)).min_width(.Is(Some(0.0))) |> ignore
       sf::bar_key_node(row, fn() { "close" }, fn() { sf::t("common.close") }, on_back, tips=tips) |> ignore
       back_forward_node(row, view, tips)
@@ -586,7 +595,7 @@ fn web_foot_bar_node(parent : view::View, s : sfbase::WebSession, keys : WebKeys
       })
       |> ignore
     }, height=web_foot_h, pad=(web_foot_h - sf::theme().bars.key) / 2.0)
-    |> ignore
+    sf::ground_node(capsule) |> ignore
   })
   |> ignore
 }
@@ -647,6 +656,8 @@ fn web_address_node(parent : view::View, s : sfbase::WebSession, way : WebPageIn
       match sfbase::web_address_or_search(typed) {
         // (one of the clouds' own sites: the system's browser's, where the person is signed in to it)
         Some(url) if sfbase::web_link(url) == sfbase::WebLink::Outside => web_open_url(url)
+        // (plain http Android's app may not load: the system's browser's too, never a page that could only refuse it)
+        Some(url) if sfbase::web_cleartext_refused(url) => web_open_url(url)
         Some(url) => sfbase::web_page_went(s.at, url)
         Option::None => sfbase::toast_later(sf::t("web-pages.webPage.badAddress"))
       }
@@ -807,7 +818,11 @@ fn web_find_bar_node(parent : view::View, s : sfbase::WebSession, tips : sf::Tip
         }
       })
       |> ignore
-      ui::field(w, s.find_field, max_lines=1, enter_sends=true, label=sf::t("web-pages.webPage.find"), placeholder_by=fn() { sf::t("web-pages.webPage.findHint") }, size_by=fn() { sf::theme().t.ui }, submitted=fn(q) { view.find_in_page(q) })
+      ui::field(w, s.find_field, max_lines=1, enter_sends=true, label=sf::t("web-pages.webPage.find"), placeholder_by=fn() { sf::t("web-pages.webPage.findHint") }, size_by=fn() { sf::theme().t.ui }, colors_by=fn() {
+        // (the theme's words, placeholder and caret: a dark page's find bar is no dark text on dark)
+        let k = sf::theme().p
+        (k.text, k.subtle, k.accent)
+      }, submitted=fn(q) { view.find_in_page(q) })
       |> ignore
       w.reacts(fn() { s.find_field.text() }, fn(q) { view.find_in_page(q) }, at_start=false)
     })
@@ -865,4 +880,54 @@ fn web_page_none_node(parent : view::View, at : sfbase::WebPageAt, way : WebPage
   })
   |> ignore
   tips_at.v = Some(parent.box(fn(l) { l.over(.Is(true)).stacked(.Is(1)) |> ignore }))
+}
+
+///|
+/// A window of its own's new tab (sfdesk's web_window_tabs_node: ⌘T, its ＋) in `v`, drawn as `way` has it: no page
+/// yet, so nothing loaded and no browser's view made (its account's store not touched); its bar the place's (`keys`'s
+/// row, as a page's bar stands there) with ← → off and its address, empty to be typed into (`field`: what was typed kept as
+/// it was, its tab put behind and brought back), Enter going as a page's address goes (web_address_or_search: a site
+/// over https, words that are no address searched for; one of the clouds' own sites the system's browser's) by `go`,
+/// which makes its page in its place; its stage the app's page's ground, the web's mark and 新标签页 at its middle.
+pub fn web_blank_node(v : view::View, field : ui::Field, way : WebPageIn, keys : WebKeys, go : (String) -> Unit) -> Unit {
+  v
+  .grow(.Is(1.0))
+  .min_height(.Is(Some(0.0)))
+  .ground(.By(fn() { sf::theme().p.bg }))
+  |> ignore
+  let tips_at : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let tips = sf::TipLayer::new(fn() { tips_at.v })
+  v.owns(fn() { tips_at.v = Option::None }) |> ignore
+  let least = if way == WebPageIn::Narrow { 0.0 } else { window_bar_field_least }
+  sf::page_bar_node(web_bar_row(v, way, keys), fn(row) {
+    row.grow(.Is(1.0)).shrink(.Is(1.0)).min_width(.Is(Some(0.0))).fits(.Is(true)) |> ignore
+    // (← → where a page's are, off: its address where theirs is, as its tabs change)
+    for k in [("arrow-left", "web-main.keymap.nav.back"), ("arrow-right", "web-main.keymap.nav.forward")] {
+      sf::bar_key_node(row, fn() { k.0 }, fn() { sf::t(k.1) }, fn() { }, enabled=fn() { false }, tips=tips) |> ignore
+    }
+    row.box(fn(slot) {
+      slot.grow(.Is(1.0)).shrink(.Is(1.0)).min_width(.Is(Some(least))).row(.Is(true)).lines_up(.Is(Some(.Middle))) |> ignore
+      // (what is typed is its address till it goes: never put back over by one it has not)
+      sf::address_field_node(slot, field, fn() { signals::untracked(fn() { field.text() }) }, fn(typed) {
+        match sfbase::web_address_or_search(typed) {
+          Some(url) if sfbase::web_link(url) == sfbase::WebLink::Outside => web_open_url(url)
+          // (plain http Android's app may not load: the system's browser's too, never a page that could only refuse it)
+          Some(url) if sfbase::web_cleartext_refused(url) => web_open_url(url)
+          Some(url) => go(url)
+          Option::None => sfbase::toast_later(sf::t("web-pages.webPage.badAddress"))
+        }
+      }, fn() { sf::t("web-pages.webPage.address") }, placeholder=fn() { sf::t("web-pages.webPage.addressHint") }, lead=fn(b) {
+        sf::icon_node(b, "web", sf::theme().bars.icon, .By(fn() { sf::theme().p.muted })) |> ignore
+      }, least=least, anywhere=true)
+      |> ignore
+    })
+    |> ignore
+  })
+  |> ignore
+  v.box(fn(st) {
+    st.grow(.Is(1.0)).min_height(.Is(Some(0.0))).lies_along(.Is(.Middle)) |> ignore
+    sf::empty_state_node(st, "web", fn() { sf::t("web-pages.screen.newTab") }, note=fn() { sf::t("web-pages.webPage.addressHint") }) |> ignore
+  })
+  |> ignore
+  tips_at.v = Some(v.box(fn(l) { l.over(.Is(true)).stacked(.Is(1)) |> ignore }))
 }

@@ -116,8 +116,9 @@ fn slack_post_form(
   }
 }
 
-/// Phase 1 of Slack attachment post (Node `slack/surface.ts:467-470,979-991`):
-/// uploads all staged files BEFORE `chat.postMessage` so an upload failure never sends duplicate text.
+/// Phase 1 of Slack attachment post (Node `slack/surface.ts:464-470,979-991`):
+/// uploads all staged files BEFORE `chat.postMessage` so an upload failure never sends duplicate text,
+/// auto-zipping Slack Connect blocked extensions when `channel` is externally shared.
 pub fn slack_upload_external(
   w : World,
   data : String,
@@ -125,26 +126,9 @@ pub fn slack_upload_external(
   want_ws : String,
   home_ws : String,
   files : Array[(String, String, Int64)],
+  channel : String = "",
 ) -> Result[Array[(String, String)], String] {
-  let uploaded : Array[(String, String)] = []
-  for item in files {
-    let (path, name, size) = item
-    let info = slack_post_form(w, data, connect_id, want_ws, home_ws, "files.getUploadURLExternal", [
-      ("filename", base_codec::json_str(name)),
-      ("length", base_codec::json_str(size.to_string())),
-    ])?
-    let upload_url = j_str(info, "upload_url")
-    let file_id = j_str(info, "file_id")
-    if upload_url == "" || file_id == "" {
-      return Err("slack files.getUploadURLExternal: no upload_url")
-    }
-    let (ust, _) = http_upload_file(upload_url, "", name, path, 30000)?
-    if ust < 200 || ust >= 300 {
-      return Err("Slack file upload returned HTTP " + ust.to_string())
-    }
-    uploaded.push((file_id, name))
-  }
-  Ok(uploaded)
+  slack_upload_external_impl(w, data, connect_id, want_ws, home_ws, channel, files)
 }
 
 /// Phase 2 of Slack attachment post (`files.completeUploadExternal`, Node `slack/surface.ts:510-530`).
@@ -175,6 +159,42 @@ pub fn slack_complete_external(
   Ok(j_str(shared, "ts"))
 }
 
+fn slack_edit_message_with(
+  channel : String,
+  ts : String,
+  text : String,
+  blocks : Option[base_codec::Json],
+  post_form : (Array[(String, base_codec::Json)]) -> Result[base_codec::Json, String],
+) -> Result[Bool, String] {
+  let make_params = fn(t : String) -> Array[(String, base_codec::Json)] {
+    let params : Array[(String, base_codec::Json)] = [
+      ("channel", base_codec::json_str(channel)),
+      ("ts", base_codec::json_str(ts)),
+      ("text", base_codec::json_str(t)),
+    ]
+    match blocks {
+      Some(b) => {
+        params.push(("blocks", b))
+        params.push(("unfurl_links", base_codec::json_str("false")))
+      }
+      None => ()
+    }
+    params
+  }
+  let has_blocks = match blocks { Some(Arr(xs)) => xs.length() > 0; _ => false }
+  let first = slack_update_text(text, SLACK_UPDATE_TEXT_BYTES)
+  match post_form(make_params(first)) {
+    Ok(_) => Ok(true)
+    Err(e) if has_blocks && e.contains("msg_too_long") => {
+      let shorter = slack_update_text(text, SLACK_UPDATE_TEXT_FALLBACK_BYTES)
+      if shorter == first { return Err(e) }
+      let _ = post_form(make_params(shorter))?
+      Ok(true)
+    }
+    Err(e) => Err(e)
+  }
+}
+
 /// Edits a Slack message in place (`chat.update`), matching Node `station/src/slack/surface.ts:871-882`.
 pub fn slack_edit_message(
   w : World,
@@ -188,20 +208,9 @@ pub fn slack_edit_message(
   blocks : Option[base_codec::Json] = None,
   stop : Option[host_runtime::CancelToken] = None,
 ) -> Result[Bool, String] {
-  let params : Array[(String, base_codec::Json)] = [
-    ("channel", base_codec::json_str(channel)),
-    ("ts", base_codec::json_str(ts)),
-    ("text", base_codec::json_str(text)),
-  ]
-  match blocks {
-    Some(b) => {
-      params.push(("blocks", b))
-      params.push(("unfurl_links", base_codec::json_str("false")))
-    }
-    None => ()
-  }
-  let _ = slack_post_form(w, data, connect_id, want_ws, home_ws, "chat.update", params, stop=stop)?
-  Ok(true)
+  slack_edit_message_with(channel, ts, text, blocks, fn(params : Array[(String, base_codec::Json)]) -> Result[base_codec::Json, String] {
+    slack_post_form(w, data, connect_id, want_ws, home_ws, "chat.update", params, stop=stop)
+  })
 }
 
 fn parse_slack_ts_double(s : String) -> Option[Double] {

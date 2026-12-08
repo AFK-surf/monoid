@@ -611,22 +611,97 @@ pub fn split_cookies(header : String) -> Array[String] {
 /// Where a redirect goes, as a path of the service: relative to `path`
 /// (its dot segments taken out), or an address of the service itself (localhost, 127.0.0.1); anywhere else refused,
 /// as the Android app's.
+fn svc_has_ascii_prefix_ci(s : String, prefix : String) -> Bool {
+  let chars = utf16::scalars(s)
+  let pchars = utf16::scalars(prefix)
+  if chars.length() < pchars.length() {
+    return false
+  }
+  for i in 0..<pchars.length() {
+    let mut c = chars[i].to_int()
+    if c >= 65 && c <= 90 {
+      c += 32
+    }
+    if c != pchars[i].to_int() {
+      return false
+    }
+  }
+  true
+}
+
+fn svc_valid_port(port : String) -> Bool {
+  if port == "" {
+    return true
+  }
+  let chars = utf16::scalars(port)
+  let mut v = 0
+  for i in 0..<chars.length() {
+    let c = chars[i].to_int()
+    if c < 48 || c > 57 {
+      return false
+    }
+    v = v * 10 + (c - 48)
+    if v > 65535 {
+      return false
+    }
+  }
+  true
+}
+
 pub fn service_redirect(path : String, location : String) -> Result[String, String] {
   let loc = location
   let (base_path, _) = split_query(path)
-  if loc.starts_with("http://") || loc.starts_with("https://") {
-    let rest = utf16::exact_view(loc, start=if loc.starts_with("https://") { 8 } else { 7 })
-    let (host, tail) = match utf16::find(rest, "/") {
-      Some(i) => (utf16::exact_view(rest, end=i), utf16::exact_view(rest, start=i))
-      None =>
-      match utf16::find(rest, "?") {
-        Some(i) => (utf16::exact_view(rest, end=i), "/" + utf16::exact_view(rest, start=i))
-        None => (rest, "/")
+  let scheme_len = if svc_has_ascii_prefix_ci(loc, "https://") {
+    8
+  } else if svc_has_ascii_prefix_ci(loc, "http://") {
+    7
+  } else {
+    0
+  }
+  if scheme_len > 0 {
+    let rest = utf16::exact_view(loc, start=scheme_len)
+    let mut split_at = -1
+    let mut split_is_slash = false
+    match utf16::find(rest, "/") {
+      Some(i) => {
+        split_at = i
+        split_is_slash = true
       }
+      None => ()
+    }
+    match utf16::find(rest, "?") {
+      Some(i) if split_at < 0 || i < split_at => {
+        split_at = i
+        split_is_slash = false
+      }
+      _ => ()
+    }
+    match utf16::find(rest, "#") {
+      Some(i) if split_at < 0 || i < split_at => {
+        split_at = i
+        split_is_slash = false
+      }
+      _ => ()
+    }
+    let (host, tail) = if split_at >= 0 {
+      let h = utf16::exact_view(rest, end=split_at)
+      let t = utf16::exact_view(rest, start=split_at)
+      (h, if split_is_slash { t } else { "/" + t })
+    } else {
+      (rest, "/")
+    }
+    if host.contains("@") {
+      return Err(svc("android-chat.web.offsite", args=[("location", location)]))
     }
     let bare = match utf16::find(host, ":") {
-      Some(i) => utf16::exact_view(host, end=i)
-      None => host
+      Some(i) => {
+        let port = utf16::exact_view(host, start=i + 1)
+        if !svc_valid_port(port) {
+          return Err(svc("android-chat.web.badRedirect", args=[("location", location)]))
+        }
+        ascii_lower(utf16::exact_view(host, end=i))
+      }
+      None => ascii_lower(host)
     }
     if bare != "localhost" && bare != "127.0.0.1" && bare != "preview.stillfail.invalid" && bare != "svc" {
       return Err(svc("android-chat.web.offsite", args=[("location", location)]))

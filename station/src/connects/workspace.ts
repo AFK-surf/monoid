@@ -798,7 +798,7 @@ export class WorkspaceConnects {
         const routes = readRoutes();
         this.#tellHubMove(workspace, id, HUB_PEER, connectId, routes.map((r) => r.station));
         const feishuThreads = kind === "feishu" ? this.d.feishuThreads?.snapshot(id) : null;
-        answer = { id: connectId, localId: id, token: transfer.token, config: hubConfigFromStation(entry, this.d.here()), threads: routes, ...(feishuThreads == null ? {} : { feishuThreads }) };
+        answer = { id: connectId, localId: id, token: transfer.token, config: hubConfigFromStation(entry, this.d.here(), described), threads: routes, ...(feishuThreads == null ? {} : { feishuThreads }) };
         return;
       }
       if (stage === "abort" && pending === undefined && typeof body.token === "string" && entry.hubAbortToken === body.token) {

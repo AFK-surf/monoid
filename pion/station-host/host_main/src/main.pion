@@ -436,7 +436,7 @@ fn serve_station(w : World, data : String, dir : String, ver : String, mcp : Int
 
 fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, api : Int, status : Int, control : Launcher, signals : Int, watch : Int, reader : String, assets : String, app : String, actors : Actors, token : host_runtime::CancelToken, mcp_unix : Int = -1) -> Result[Unit, String] {
   let key = station_cloud::StationKey::from_seed(seed(w,data+"/mesh")?)?
-  let plane = host_mesh::PlaneInbox::new()
+  let plane = host_mesh::PlaneInbox::new(); if control.fd >= 0 && control.carries && control.heartbeats { plane.set_restart_front_fd(control.fd) }
   let db = match sqlite_ffi::Db::open(data + "/stillfail.db", sqlite_ffi::default_rw_flags()) {
     Ok(db) => db
     Err(err) => return Err(err.message)
@@ -655,6 +655,7 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
       let bg = host_sessions::ReadIndexBuilder::start_with_gate(w, owners, data + "/stillfail.db", token, false)
       read_indexes_bg = Some(bg)
       spawn(owners, fn() -> Unit { host_sessions::run_remote_runs_backfill(w, data + "/stillfail.db", token) })
+      spawn(owners, fn() -> Unit { host_upkeep::run_cloud_back(w, data, station_id, token, on_evicted=fn(rows : String) -> Unit { if sessions.try_send(host_sessions::Request::Told("changed", rows, "{}", "")) { host_sessions::wake() } }) })
       // (the managed MCP servers run once this station took over, and follow config.json from then on)
       managed_mcp.config_changed()
       spawn(owners, fn() -> Unit { watch_backup_config(w, data, token, copies, mcp=Some(managed_mcp)) })

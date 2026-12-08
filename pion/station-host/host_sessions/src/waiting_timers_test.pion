@@ -24,7 +24,7 @@ fn wt_test_owner(d : String, told : Option[(Array[base_codec::Json]) -> Unit] = 
     told: told,
     connect_bots: Map::new(),
     projects_told: Map::new(),
-    failover: FailoverState::new(),
+    failover: FailoverState::new(), chat_made: None,
     site_instructions: "",
     rooms: RoomUses::new(),
     inbox_changed: false,
@@ -41,7 +41,7 @@ fn wt_test_owner(d : String, told : Option[(Array[base_codec::Json]) -> Unit] = 
     box: req_box,
     data: d,
     port: 0,
-    nudging: Map::new(), stopping: Map::new(), progress_reminded: Map::new(), active_progress: Map::new(), interrupted: Map::new(), read_back: Map::new(), long_chat_pending: Map::new(), hooks: None,
+    nudging: Map::new(), stopping: Map::new(), suspending: Map::new(), progress_reminded: Map::new(), active_progress: Map::new(), interrupted: Map::new(), read_back: Map::new(), long_chat_pending: Map::new(), hooks: None,
     waiting: Map::new(),
     archived: [],
     borrow: Borrowing::new(None),
@@ -218,7 +218,7 @@ test "keep_usage attributes quota to active turn profile even after sessions.pro
     stop: host_runtime::CancelToken::new(),
     turn: "t-run",
     thread_id: 1L,
-    trigger_ts: "",
+    trigger_ts: "", opening: false,
   })
 
   let tokens = TokenQuotas::new()

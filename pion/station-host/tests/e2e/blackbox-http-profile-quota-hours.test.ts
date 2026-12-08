@@ -4,6 +4,8 @@
 // against `stillfail-station-pion`.
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -21,8 +23,30 @@ test("blackbox HTTP: GET /profiles/pace scopes by workspace, projects profile_qu
     profiles: [
       { id: "p-shared", name: "Shared Claude", runtime: "claude", home: "homes/p-shared", access: { kind: "subscription" }, models: ["claude-opus-5-5"] },
       { id: "p-home-only", name: "Home Only", runtime: "claude", home: "homes/p-home-only", access: { kind: "subscription" }, models: ["claude-opus-5-5"], withheld: ["w2"] },
+      { id: "p-minimax", name: "MiniMax", runtime: "claude", home: "homes/p-minimax", access: { kind: "api-provider", provider: "minimax-cn", key: "sk-cp-fixture-key" } },
+      { id: "p-glm", name: "GLM", runtime: "claude", home: "homes/p-glm", access: { kind: "api-provider", provider: "zai-coding-cn", key: "glm-fixture-key" } },
+      { id: "p-api", name: "API", runtime: "claude", home: "homes/p-api", access: { kind: "anthropic-api", key: "sk-ant-fixture" } },
     ],
   });
+  const quotaMock = createServer((req, res) => {
+    const url = req.url ?? "";
+    res.setHeader("content-type", "application/json");
+    if (url.startsWith("/minimax")) {
+      const now = Date.now();
+      res.writeHead(200);
+      res.end(JSON.stringify({ base_resp: { status_code: 0 }, model_remains: [{ model_name: "general", current_interval_remaining_percent: 75, start_time: now, end_time: now + 300 * 60_000 }] }));
+      return;
+    }
+    if (url.startsWith("/glm")) {
+      res.writeHead(200);
+      res.end(JSON.stringify({ code: 200, data: { limits: [{ type: "TOKENS_LIMIT", percentage: 33, number: 5, unit: 3, nextResetTime: Date.now() + 7200_000 }] } }));
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  await new Promise<void>((resolve) => quotaMock.listen(0, "127.0.0.1", () => resolve()));
+  const quotaOrigin = `http://127.0.0.1:${(quotaMock.address() as AddressInfo).port}`;
   const peers = [{ id: a.id, name: "a", ips: [] as string[] }];
   const membership = {
     workspace: "w1", workspace_name: "Home", name: "a", peers, grant_keys: grantKeys,
@@ -37,6 +61,8 @@ test("blackbox HTTP: GET /profiles/pace scopes by workspace, projects profile_qu
     FAKE_OUT: fresh("out"),
     FAKE_STATION: "a",
     STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0",
+    STILLFAIL_MINIMAX_QUOTA_URL: `${quotaOrigin}/minimax`,
+    STILLFAIL_GLM_QUOTA_URL: `${quotaOrigin}/glm`,
   });
   const addon = loadAddon([process.env.STILLFAIL_MESH_NATIVE!]);
   const bound = () => addon.bind({ secretKey: randomBytes(32), relayUrls: [], alpns: [], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
@@ -117,8 +143,24 @@ test("blackbox HTTP: GET /profiles/pace scopes by workspace, projects profile_qu
     const addedHour = deltaQuotas.find((h) => h.hour === hourMs);
     assert.ok(addedHour, `expected mutated hour ${hourMs} in delta: ${v2After.text}`);
     assert.equal(addedHour.windows?.[0]?.used, 67, v2After.text);
+
+    // 4. Live HTTP POST /profiles/:id/quota polling through real Pion station for MiniMax, GLM, and unsupported API-key.
+    const qMm = await ask(home, "POST", "/profiles/p-minimax/quota");
+    assert.equal(qMm.status, 200, qMm.text);
+    assert.equal(qMm.json.state, "ok", qMm.text);
+    assert.equal(qMm.json.windows?.[0]?.usedPercent, 25, `MiniMax 100-75=25% used: ${qMm.text}`);
+
+    const qGlm = await ask(home, "POST", "/profiles/p-glm/quota");
+    assert.equal(qGlm.status, 200, qGlm.text);
+    assert.equal(qGlm.json.state, "ok", qGlm.text);
+    assert.equal(qGlm.json.windows?.[0]?.usedPercent, 33, `GLM 33% used: ${qGlm.text}`);
+
+    const qApi = await ask(home, "POST", "/profiles/p-api/quota");
+    assert.equal(qApi.status, 200, qApi.text);
+    assert.equal(qApi.json.state, "unsupported", qApi.text);
   } finally {
     await Promise.all(eps.map((e) => e.close()));
     await station.stop();
+    await new Promise<void>((resolve) => quotaMock.close(() => resolve()));
   }
 });

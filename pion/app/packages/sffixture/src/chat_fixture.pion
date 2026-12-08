@@ -323,6 +323,9 @@ pub fn fixture_chat_topic(f : Fixture, name : String, params : collections::Orde
           with_cache_cold(with_message(rich_chat(f.older), screens_answer))
         } else if f.mode == "chat-archived" {
           with_flag(rich_chat(f.older), "archived")
+        } else if f.mode == "chat-muted" {
+          // silenced by the viewer: its page says so beside its title
+          with_flag(rich_chat(f.older), "muted")
         } else if f.mode == "chat-held" || f.mode.starts_with("chat-handoff") {
           // its station not reached: what is sent is held till it is (looks.ts offlineNote); chat-handoff…: so gone
           // on with on Maple (chat_handoff.mbt)

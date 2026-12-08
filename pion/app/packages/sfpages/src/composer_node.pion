@@ -334,7 +334,7 @@ fn composer_node_of(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, m
   let shared : ChatBoxShared = ChatBoxShared::{ extras_alive: extras_alive, morph: morph, sent_over: sent_over }
   // (what stands over its box as tall as its least keeps for it (`over_tall`, its row of capsules); an error
   // under it making it taller than its least, its foot laid out as tall as what it holds: no room over them)
-  let has_extra = fn() { w.error.get() != "" }
+  let has_extra = fn() { composer_wrong(w) != "" }
   let slack_and_morph_at = fn(u : view::View, st : Stand, wide : Double) -> Double {
     if has_extra() || ui::system_tabletop() is Some(_) {
       0.0
@@ -591,9 +591,9 @@ fn composer_node_of(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, m
       drawn_top_said.set(drawn_top_said.untracked() + 1)
     }, fn() { stand.at(fn() { if roomy() { room.width() } else { (stand.composer_w)() } }) }, from_at=from_at, own=made, before_take_in=before_take_in, over_in=over_in, shared=shared)
     // (what went wrong, under it)
-    foot.show(at_once=true, fn() { w.error.get() != "" }, fn(e) {
+    foot.show(at_once=true, fn() { composer_wrong(w) != "" }, fn(e) {
       sf::style_node(e, fn() { error_box() }, loc="src/sfpages/composer_node.pion@stillfail")
-      sf::words_node(e, fn() { w.error.get() }, fn() { composer_error_words }, loc="src/sfpages/composer_node.pion@stillfail") |> ignore
+      sf::words_node(e, fn() { composer_wrong(w) }, fn() { composer_error_words }, loc="src/sfpages/composer_node.pion@stillfail") |> ignore
     }, loc="src/sfpages/composer_node.pion@stillfail")
   }, loc="src/sfpages/composer_node.pion@stillfail")
   |> ignore
@@ -997,7 +997,7 @@ fn composer_box_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRe
     guard foot.cause_at() != reshaped_at.v else { return }
     // (taller than its least, opened or not, only with something under it (what went wrong): its shape moves it then)
     guard spec.chat &&
-    signals::untracked(fn() { w.error.get() != "" }) else {
+    signals::untracked(fn() { composer_wrong(w) != "" }) else {
       return
     }
     reshaped_at.v = foot.cause_at()
@@ -1807,7 +1807,7 @@ fn composer_box_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRe
   // there is over)
   // (its shape as the old one's composer_hint has it: roomy, a box or a capsule, what waits in it, what went wrong)
   let shape_key = fn() {
-    (roomy(), multiline(), w.files.get().length(), w.quotes.get().length(), w.error.get() != "")
+    (roomy(), multiline(), w.files.get().length(), w.quotes.get().length(), composer_wrong(w) != "")
   }
   let hint_shape = signals::ref_new(signals::untracked(shape_key))
   let hint_roomy = signals::ref_new(signals::untracked(roomy))
@@ -2521,7 +2521,7 @@ fn composer_extras_node(box : view::View, src : sfbase::Source, r : sfbase::Chat
                     Some(k) => k
                     None => ""
                   }
-                }, fn() { collections::opt_map(quote_picture_now(src, w, r.station, v()), fn(p) { p.1 }).unwrap_or(false) }, fn() { going_now(settings::field(v(), "own")) }, fn() { gone_up(settings::field(v(), "own")) }, fn() { settings::text(settings::field(v(), "own"), "error") != "" }, fn() { sfbase::writing_retry(src, w, settings::text(settings::field(v(), "own"), "id")) })
+                }, fn() { collections::opt_map(quote_picture_now(src, w, r.station, v()), fn(p) { p.1 }).unwrap_or(false) }, fn() { going_now(settings::field(v(), "own")) }, fn() { gone_up(settings::field(v(), "own")) }, fn() { settings::text(settings::field(v(), "own"), "error") != "" }, fn() { sfbase::writing_retry(src, w, settings::text(settings::field(v(), "own"), "id")) }, retries=fn() { settings::flag(settings::field(v(), "own"), "retryable") })
                 // (its square, for what is sent to fly from: composer_sent_parts)
                 composer_sent_parts_kept(w.key + "\u{1}" + id + "\u{1}picture", tile)
               }, whole=fn(h) {
@@ -2637,7 +2637,9 @@ fn tile_start_crop(key : String) -> Option[(Double, Double)] {
 /// A picture or a video's still waiting in the composer in `parent` (the library's waiting_tile_node): picture `key()`
 /// covering it (a video's still on the words' ink; none yet, the neutral ground), decoded for as many of the device's
 /// pixels as it is drawn at; going up, failed and a video's mark as the library's tile draws them. The tile's node.
-fn waiting_tile_of(parent : view::View, key : () -> String, video : () -> Bool, going : () -> Bool, part : () -> Option[Double], failed : () -> Bool, again : () -> Unit) -> view::View {
+fn waiting_tile_of(parent : view::View, key : () -> String, video : () -> Bool, going : () -> Bool, part : () -> Option[Double], failed : () -> Bool, again : () -> Unit, retries? : () -> Bool) -> view::View {
+  let retries = match retries { Some(v) => v, None => fn() { true } }
+
   sf::waiting_tile_node(parent, fn(p) {
     // (a video's black as a message's video draws it, in either theme; a picture's neutral ground. No picture yet: that
     // ground alone. Once there is one, the ground is its matte, composited into it before the tile's rounded clip cuts
@@ -2669,7 +2671,7 @@ fn waiting_tile_of(parent : view::View, key : () -> String, video : () -> Bool, 
     .image_for(.Is((sf::waiting_tile_side, sf::waiting_tile_side)), loc="src/sfpages/composer_node.pion@stillfail")
     .image_covers(.Is(true), loc="src/sfpages/composer_node.pion@stillfail")
     |> ignore
-  }, going, part, failed, again, fn() { sf::t("web-main.composer.retryUpload") }, video=video, loc="src/sfpages/composer_node.pion@stillfail")
+  }, going, part, failed, again, fn() { sf::t("web-main.composer.retryUpload") }, video=video, retries=retries, loc="src/sfpages/composer_node.pion@stillfail")
 }
 
 ///|
@@ -2768,7 +2770,7 @@ fn composer_file_node(item : view::View, src : sfbase::Source, r : sfbase::ChatR
             Option::None => ""
           }
         }
-        let tile = waiting_tile_of(at, picture, fn() { file_kind(name()) == "video" }, fn() { going_now(v()) }, fn() { gone_up(v()) }, fn() { settings::text(v(), "error") != "" }, fn() { sfbase::writing_retry(src, w, id) })
+        let tile = waiting_tile_of(at, picture, fn() { file_kind(name()) == "video" }, fn() { going_now(v()) }, fn() { gone_up(v()) }, fn() { settings::text(v(), "error") != "" }, fn() { sfbase::writing_retry(src, w, id) }, retries=fn() { settings::flag(v(), "retryable") })
         sf::tip_node(tips, tile, fn() { if settings::text(v(), "error") != "" { settings::text(v(), "error") } else { name() } }) |> ignore
         composer_sent_parts_kept(w.key + "\u{1}" + id, tile)
         // (the end of the preview's flight that stays, by the viewer's id of what it opens: drawn nowhere while the
@@ -2839,7 +2841,9 @@ fn composer_file_node(item : view::View, src : sfbase::Source, r : sfbase::ChatR
             match (settings::field(v(), "ref"), card.v) {
               (Some(.Object(_)), Some(c)) =>
               sf::panel_nodes(sf::t("web-main.composer.refTitle"), fn(pv, close) { ref_panel_body(pv, close, src, w.key, r.station, id, name=name()) }, from=.Node(c))
-              _ => ()
+              // (a file of this device's, a document or code as well as a picture: read before it is sent, in the
+              // viewer, from the bytes held here or as the station keeps it)
+              _ => if as_() is .AnyFile { preview_waiting(r.station, id, name(), "", v()) }
             }
             (ByPath, .Again) | (AnyFile, .Again) => sfbase::writing_retry(src, w, id)
             _ => ()
@@ -2851,7 +2855,7 @@ fn composer_file_node(item : view::View, src : sfbase::Source, r : sfbase::ChatR
             WaitingAs::Pasted => waiting_meta(v())
             .AnyFile => name()
           }
-        }, dir=fn() { settings::field(ref_(), "dir") is Some(codec::Json::True) }, named=fn() { as_() is .ByPath }, fails=fn() { error() != "" }, spins=fn() { going_now(v()) && settings::field(v(), "sent") is Option::None && (match as_() { .AnyFile | WaitingAs::Pasted => true, _ => false }) }, retry=fn() { error() != "" && (as_() is .AnyFile || as_() is WaitingAs::Pasted) }, restore=fn() { as_() is WaitingAs::Pasted && restorable(w, v()) }, opens=fn() { (match as_() { .ByPath | WaitingAs::Link => true, _ => false }) || (as_() is .AnyFile && ref_() is Some(codec::Json::Object(_))) }, loc="src/sfpages/composer_node.pion@stillfail"),)
+        }, dir=fn() { settings::field(ref_(), "dir") is Some(codec::Json::True) }, named=fn() { as_() is .ByPath }, fails=fn() { error() != "" }, spins=fn() { going_now(v()) && settings::field(v(), "sent") is Option::None && (match as_() { .AnyFile | WaitingAs::Pasted => true, _ => false }) }, retry=fn() { error() != "" && settings::flag(v(), "retryable") && (as_() is .AnyFile || as_() is WaitingAs::Pasted) }, restore=fn() { as_() is WaitingAs::Pasted && restorable(w, v()) }, opens=fn() { (match as_() { .ByPath | WaitingAs::Link => true, _ => false }) || (as_() is .AnyFile && (ref_() is Some(codec::Json::Object(_)) || waiting_preview(r.station, id, name(), "", v()) is Some(_))) }, loc="src/sfpages/composer_node.pion@stillfail"),)
         match card.v {
           Some(c) => composer_sent_parts_kept(w.key + "\u{1}" + id, c)
           Option::None => ()
@@ -3437,7 +3441,11 @@ fn skill_menu_node(around : view::View, box : view::View, src : sfbase::Source, 
   let found = fn() -> Option[(Int, String, String, Array[sfbase::SkillOffer], Bool, Bool)] {
     guard at() is Some((start, query)) else { return Option::None }
     let (rt, all, loaded, failed) = sfbase::skills_state(r.station, r.session, runtime(), preset())
-    Some((start, query, rt, sfbase::skills_filter(all, query), loaded, failed))
+    // (a chat's own: `/btw` listed with its agent's skills, there before they are read and where none can be)
+    // (only where its `/` begins the message: `/btw` is read at its start alone, parse_btw_command)
+    let begins = utf16::trim(utf16::clamped_view(w.field.text(), end=start), chars=" \n\t") == ""
+    let listed = if begins && r.session != "" && !w.key.starts_with("new:") { sfbase::skills_with_commands(all) } else { all }
+    Some((start, query, rt, sfbase::skills_filter(listed, query), loaded, failed))
   }
   // Keep the last shown query/rows while closing so the popover leaves smoothly without flashing empty text.
   let kept_found : signals::Ref[Option[(String, String, Array[sfbase::SkillOffer], Bool, Bool)]] = signals::ref_new(Option::None)

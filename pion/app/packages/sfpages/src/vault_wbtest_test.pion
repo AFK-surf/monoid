@@ -2627,7 +2627,7 @@ test "personal lock approval screen says the approvers are the stations' word al
 /// Off its person's own lock with nobody to ask (nothing the stations or the cloud keep of theirs holding by its
 /// signatures, the core's `personal_unheld`): 我的其它设备都不在了 offered at once beside 发送批准请求, never only 开启
 /// into the same refusal; with devices to ask, only once none answered.
-test "personal lock approval screen with nobody to ask offers to begin anew at once" {
+test "personal lock approval screen with nobody to ask offers to begin anew only once an approval was asked for" {
   for with_approvers in [false, true] {
     let approvers : codec::Json = if with_approvers {
       codec::Json::Array([settings::obj([("id", settings::str("d-phone")), ("showing", codec::Json::False), ("kind", settings::str("phone")), ("nameText", settings::str("Pixel 9"))])])
@@ -2649,9 +2649,18 @@ test "personal lock approval screen with nobody to ask offers to begin anew at o
     t.frame()
     t.run_for(ui::move_most_ms)
     if !(t.find("发送批准请求") is Some(_)) { panic("assertion failed at vault_wbtest.mbt:3143: \{with_approvers}: ask offered") }
-    if !((t.find("我的其它设备都不在了") is Some(_)) == (!with_approvers)) { panic("assert_eq failed at vault_wbtest.mbt:3144: \{with_approvers}: begin anew") }
+    // (what nothing undoes is never the page's first sight: only the ask, until one was tried)
+    if !(t.find("我的其它设备都不在了") is Option::None) { panic("\{with_approvers}: begin anew not offered before an approval was asked for") }
     let faults = t.audit()
     if !(faults.is_empty()) { panic("assertion failed at vault_wbtest.mbt:3146: \{with_approvers} 320x640 @1.3: " + faults.join(" | ")) }
+    if !with_approvers {
+      // (asked, nobody there to answer and no try begun: the way out is there to choose, and asks first what it costs)
+      t.click(.Button, label="发送批准请求")
+      t.run_for(ui::move_most_ms)
+      if !(t.find("我的其它设备都不在了") is Some(_)) { panic("begin anew offered once an approval was asked for and none could answer") }
+      let after = t.audit()
+      if !(after.is_empty()) { panic("asked, 320x640 @1.3: " + after.join(" | ")) }
+    }
   }
 }
 
@@ -2777,4 +2786,17 @@ test "vault page unkeyed personal vault with pending save shows noKey note witho
   t_ws.run_for(ui::move_most_ms)
   if !(sfbase::app.nav.depth() == ws_depth) { panic("tapping 开启密钥库 on Vault page must not push Route::Vault") }
   if !(t_ws.find("确认开启") is Some(_)) { panic("tapping 开启密钥库 on Vault page must open setup confirmation dialog") }
+}
+
+///|
+test "the recovery words as a person wrote them down: counted, a line each of either kind, commas of either width, an ideographic space" {
+  let words = ["abandon", "ability", "able"]
+  for typed in ["abandon ability able", " 1. Abandon\r\n2)ability，3：able ", "abandon\tability\u{3000}able", "01.abandon, 02. ability; 3）ABLE", "abandon、ability；able\n"] {
+    if !(recovery_words_of(typed) == words) { panic("read as three words: " + typed + " -> " + recovery_words_of(typed).join("|")) }
+  }
+  if !(recovery_words_of(" 1. 2. \n").is_empty()) { panic("counts alone are no words") }
+  if !(recovery_words_of("1．abandon 2．ability") == ["abandon", "ability"]) { panic("a full-width stop after a count") }
+  // (read once, as the core reads it: what is left after a count is the word)
+  if !(recovery_words_of("1.2.abandon") == ["2.abandon"]) { panic("read once: " + recovery_words_of("1.2.abandon").join("|")) }
+  if !(recovery_words_of("").is_empty()) { panic("nothing typed") }
 }

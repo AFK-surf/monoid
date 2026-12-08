@@ -22,7 +22,7 @@ import { type Entry, Signer, entryHash, next, signedBytes } from "../src/lock.ts
 import { bodyHash, wsTag } from "../src/lock-moved.ts";
 import { base64url, hex, utf8 } from "../src/util.ts";
 import {
-  type BoxCert, type Item, type KeyAsk, type Request, type Vault, TAG, boxPublic, decrypt, encryptWith, fromWords, grantContext, itemContext, keyContext,
+  type BoxCert, type Item, type KeyAsk, type Request, type Vault, TAG, boxPublic, decrypt, encryptWith, fromWords, readWords, wordsOf, grantContext, itemContext, keyContext,
   openSeal, recoveryPair, rulesCrypto, saveContext, sealWith, sign, signedOk, toWords, verifies,
 } from "../src/vault/crypto.ts";
 import { checkLock } from "../src/vault/lock-check.ts";
@@ -135,6 +135,18 @@ test("the formats: the core makes and checks the stations' vectors", () => {
   assert.throws(() => fromWords([...words.slice(0, 23), "abandon"].join(" ")), /do not add up/);
   assert.throws(() => fromWords([...words.slice(0, 23), "notaword"].join(" ")), /not one of/);
   assert.throws(() => fromWords(words.slice(1).join(" ")), /24/);
+  // (as a person wrote them down or pasted them: counted, a line each of either kind, commas, an ideographic space)
+  const whole = unhex(V.recovery[1].entropy);
+  assert.deepEqual(fromWords(words.map((w: string, i: number) => `${i + 1}. ${w}`).join("\r\n")), whole);
+  assert.deepEqual(fromWords(words.map((w: string, i: number) => `${i + 1})${w}`).join("，")), whole);
+  assert.deepEqual(fromWords(words.map((w: string, i: number) => `${String(i + 1).padStart(2, "0")}：${w}`).join("\t")), whole);
+  assert.deepEqual(fromWords(words.join("\u3000, ")), whole);
+  assert.deepEqual(wordsOf(" 1. Abandon\r\n2)ability，3：able 4．about"), ["abandon", "ability", "able", "about"]);
+  // (read once: what is left after a count is the word, counted or not)
+  assert.deepEqual(wordsOf("1.2.abandon"), ["2.abandon"]);
+  assert.deepEqual(readWords(words.slice(2).join(" ")), { count: 22 });
+  assert.deepEqual(readWords(["zzzz", ...words.slice(1)].join(" ")), { stranger: "zzzz" });
+  assert.deepEqual(readWords([...words.slice(0, 23), "abandon"].join(" ")), { sum: false });
 });
 
 /// A lock: s1 the owner (this app, `me`, and a phone), s2 a member (one app device).
@@ -775,6 +787,11 @@ test("vault calls: another device keyed in by the owner, a device keyed back in 
   await r.ask("vault.lock", {});
   await fails(r.ask("vault.putItem", { vault: id, plain: { kind: "token", name: "x", fields: {} } }), "vault_no_key");
   await fails(r.ask("vault.recover", { words: "abandon ".repeat(24) }), "vault_words");
+  // (why they are no recovery code, in the person's language: how many, which word, or their checksum)
+  const said = async (w: string) => r.ask("vault.recover", { words: w }).then(() => "", (e: { message: string }) => e.message);
+  assert.equal(await said("abandon ".repeat(24)), "恢复码校验未通过：有单词写错了，或顺序不对");
+  assert.equal(await said("abandon ability"), "恢复码是 24 个单词，现在是 2 个：请检查有没有漏掉或多出的单词");
+  assert.equal(await said(`zzzz ${"abandon ".repeat(23)}`), "「zzzz」不是恢复码里的单词：请检查拼写");
   const rec = await r.ask("vault.recover", { words });
   assert.deepEqual(rec, { recovered: 1, others: 0 });
   assert.equal(r.st.vaults.get(id)!.seq, 2);

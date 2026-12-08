@@ -6,6 +6,13 @@
 // secret's hosts must be reachable through the declared outbound templates; a schedule signal
 // prefix must sit in the plugin's own namespace). Every problem found is reported, not only the
 // first, so an agent can fix a manifest in one pass.
+//
+// The one exception is an extension point this build does not know (a newer host's): a key of
+// `contributes` (its value an object or a list), a view's `slot`, a hook's event (dotted words) or a provider's `kind`,
+// each spelled as a name. It is kept by its name
+// in `unknown_points` and nothing else of it is read: it asks for no permission, is granted nothing
+// and runs nowhere here, while the surfaces beside it parse and run as they would without it
+// (`surface_api.pion` says each as `UnsupportedPoint`). Anything else unknown is still an error.
 
 pub let SCHEMA_V1 : Int64 = 1L
 pub let ABI_V1 : String = "monoid-plugin-v1"
@@ -49,6 +56,8 @@ pub let HOOK_EVENTS : Array[String] = [
 pub let WORKSPACE_READ : Array[String] = ["projects", "chats.meta", "members.public", "stations.meta"]
 pub let PROVIDER_KINDS : Array[String] = ["credentials", "signal"]
 pub let WASM_FEATURES : Array[String] = ["core1", "bulk", "signext", "satftoi"]
+/// Most extension points this build does not know one manifest may name (`Manifest::unknown_points`).
+pub let MAX_UNKNOWN_POINTS : Int = 16
 
 pub struct Issue {
   pub path : String
@@ -171,6 +180,11 @@ pub struct Manifest {
   /// What `apiVersions` says: each point's version the plugin was built for, as spelled (`surface_api.pion`); a point
   /// it names none for is `api_default_of`, and `sched` is `contributes.sched.protocol` (`v<n>.0`) where only that says it.
   pub api_versions : Map[String, String]
+  /// The extension points this build does not know that the manifest contributes, by name: a `contributes` key
+  /// (`future_panel`), a view's slot (`views.<slot>`), a hook's event (`hooks.<event>`) or a provider's kind
+  /// (`provider.<kind>`). None of them asks for a
+  /// permission or runs here; every host says each (`plugin_api_issues`).
+  pub unknown_points : Array[String]
 }
 
 struct V {
@@ -581,11 +595,70 @@ fn parse_wasm(v : V, j : Json) -> WasmRef {
   WasmRef::{ file, sha256: sha, profile }
 }
 
-fn parse_contributes(v : V, j : Json, sched_said : Option[Int64]) -> Contributes {
+// Whether `s` is one `[a-z][a-z0-9_]{0,31}` word.
+fn is_point_word(s : String) -> Bool {
+  s.index_of(".") < 0 && is_api_point_name(s)
+}
+
+// Whether `s` names an event as a newer host might: two or more dotted words (`chat.archived`, never a misspelled
+// `turn_completed`), at most 64 bytes.
+fn is_event_name(s : String) -> Bool {
+  if s.length() == 0 || s.length() > 64 {
+    return false
+  }
+  let words = s.split(".")
+  if words.length() < 2 {
+    return false
+  }
+  for w in words {
+    if !is_point_word(w) {
+      return false
+    }
+  }
+  true
+}
+
+// Keeps `name`, an extension point this build does not know, at `path`: once, `MAX_UNKNOWN_POINTS` at most.
+fn note_unknown(v : V, unknown : Array[String], name : String, path : String) -> Unit {
+  if unknown.contains(name) {
+    return
+  }
+  if unknown.length() >= MAX_UNKNOWN_POINTS {
+    v.add(path, "too_many", "at most " + MAX_UNKNOWN_POINTS.to_string() + " extension points this host does not know")
+    return
+  }
+  unknown.push(name)
+}
+
+fn parse_contributes(v : V, j : Json, sched_said : Option[Int64], unknown : Array[String]) -> Contributes {
   let path = "contributes"
   let empty = Contributes::{ sched: None, views: [], tools: [], connect: None, hook_events: [], provider: None }
-  if !check_keys(v, j, path, ["sched", "views", "tools", "connect", "hooks", "provider"]) {
-    return empty
+  let known = ["sched", "views", "tools", "connect", "hooks", "provider"]
+  match j {
+    Json::Obj(fields) => {
+      for f in fields {
+        if known.contains(f.0) {
+          continue
+        }
+        // (a newer host's point, spelled as a name and contributed as an object or a list: kept by name, nothing of it
+        // read; anything else is unknown)
+        let shaped = match f.1 {
+          Json::Obj(_) | Json::Arr(_) => true
+          _ => false
+        }
+        if is_point_word(f.0) && shaped {
+          note_unknown(v, unknown, f.0, jp(path, f.0))
+        } else if is_point_word(f.0) {
+          v.add(jp(path, f.0), "type", "an extension point is contributed as an object or a list")
+        } else {
+          v.add(jp(path, f.0), "unknown_key", "unknown key `" + f.0 + "`")
+        }
+      }
+    }
+    _ => {
+      v.add(path, "type", "must be an object")
+      return empty
+    }
   }
   let mut sched : Option[SchedContrib] = None
   match jget(j, "sched") {
@@ -635,6 +708,14 @@ fn parse_contributes(v : V, j : Json, sched_said : Option[Int64]) -> Contributes
       let ids : Map[String, Bool] = Map([])
       for i, x in xs {
         let p = "contributes.views[" + i.to_string() + "]"
+        // (a slot this build does not know, spelled as a name, is a newer host's point: the view is kept by it alone)
+        match jget(x, "slot") {
+          Some(Json::Str(s)) if s.length() > 0 && !contains_str(VIEW_SLOTS, s) && is_point_word(s) => {
+            note_unknown(v, unknown, "views." + s, p + ".slot")
+            continue
+          }
+          _ => ()
+        }
         if check_keys(v, x, p, ["slot", "id", "title", "mime"]) {
           let slot = req_str(v, x, "slot", p)
           if slot.length() > 0 && !contains_str(VIEW_SLOTS, slot) {
@@ -721,16 +802,21 @@ fn parse_contributes(v : V, j : Json, sched_said : Option[Int64]) -> Contributes
     }
     None => ()
   }
-  let mut hook_events : Array[String] = []
+  let hook_events : Array[String] = []
   match jget(j, "hooks") {
     Some(h) =>
     if check_keys(v, h, "contributes.hooks", ["events"]) {
-      hook_events = opt_str_list(v, h, "events", "contributes.hooks", 16)
-      if hook_events.length() == 0 {
+      let named = opt_str_list(v, h, "events", "contributes.hooks", 16)
+      if named.length() == 0 {
         v.add("contributes.hooks.events", "missing", "name at least one event")
       }
-      for e in hook_events {
-        if !contains_str(HOOK_EVENTS, e) {
+      // (an event this build does not know, spelled as one, is a newer host's: kept by name, never subscribed here)
+      for e in named {
+        if contains_str(HOOK_EVENTS, e) {
+          hook_events.push(e)
+        } else if is_event_name(e) {
+          note_unknown(v, unknown, "hooks." + e, "contributes.hooks.events")
+        } else {
           v.add("contributes.hooks.events", "invalid", "unknown event `" + e + "`")
         }
       }
@@ -739,18 +825,24 @@ fn parse_contributes(v : V, j : Json, sched_said : Option[Int64]) -> Contributes
   }
   let mut provider : Option[String] = None
   match jget(j, "provider") {
+    // (a kind this build does not know, spelled as a name, is a newer host's point: kept by name, nothing else of it read)
     Some(pj) =>
-    if check_keys(v, pj, "contributes.provider", ["kind"]) {
-      let k = req_str(v, pj, "kind", "contributes.provider")
-      if k.length() > 0 && !contains_str(PROVIDER_KINDS, k) {
-        v.add("contributes.provider.kind", "invalid", "unknown provider kind `" + k + "`")
+    match jget(pj, "kind") {
+      Some(Json::Str(k)) if k.length() > 0 && !contains_str(PROVIDER_KINDS, k) && is_point_word(k) =>
+      note_unknown(v, unknown, "provider." + k, "contributes.provider.kind")
+      _ =>
+      if check_keys(v, pj, "contributes.provider", ["kind"]) {
+        let k = req_str(v, pj, "kind", "contributes.provider")
+        if k.length() > 0 && !contains_str(PROVIDER_KINDS, k) {
+          v.add("contributes.provider.kind", "invalid", "unknown provider kind `" + k + "`")
+        }
+        provider = Some(k)
       }
-      provider = Some(k)
     }
     None => ()
   }
   let c = Contributes::{ sched, views, tools, connect, hook_events, provider }
-  if !has_any_surface(c) {
+  if !has_any_surface(c) && unknown.length() == 0 {
     v.add("contributes", "missing", "contribute at least one of sched, views, tools, connect, hooks, provider")
   }
   c
@@ -1102,15 +1194,18 @@ pub fn parse_manifest_json(j : Json) -> Result[Manifest, Array[Issue]] {
     }
   }
   let api_versions = parse_api_versions(v, jget(j, "apiVersions"))
+  let unknown_points : Array[String] = []
   let contributes = match jget(j, "contributes") {
-    Some(c) => parse_contributes(v, c, sched_major(api_versions))
+    Some(c) => parse_contributes(v, c, sched_major(api_versions), unknown_points)
     None => {
       v.add("contributes", "missing", "required")
       Contributes::{ sched: None, views: [], tools: [], connect: None, hook_events: [], provider: None }
     }
   }
   let capabilities = parse_capabilities(v, id, jget(j, "capabilities"))
-  let limits = parse_limits(v, jget(j, "limits"), is_sched_only(contributes), contributes.sched.is_some())
+  // (a plugin that also contributes a point this build does not know does more than schedule: held to a schedule-only
+  // plugin's limits here, it would be refused where a host that knows the point takes it)
+  let limits = parse_limits(v, jget(j, "limits"), is_sched_only(contributes) && unknown_points.length() == 0, contributes.sched.is_some())
   match contributes.connect {
     Some(cc) =>
     if cc.identity_mode == "claimed" && !capabilities.identity_claim {
@@ -1127,7 +1222,7 @@ pub fn parse_manifest_json(j : Json) -> Result[Manifest, Array[Issue]] {
       }
     }
   }
-  if capabilities.sched_signal_prefix.is_some() && contributes.hook_events.length() == 0 &&
+  if capabilities.sched_signal_prefix.is_some() && unknown_points.length() == 0 && contributes.hook_events.length() == 0 &&
   contributes.provider.is_none() &&
   contributes.connect.is_none() &&
   contributes.tools.length() == 0 {
@@ -1136,5 +1231,5 @@ pub fn parse_manifest_json(j : Json) -> Result[Manifest, Array[Issue]] {
   if v.issues.length() > 0 {
     return Err(v.issues)
   }
-  Ok(Manifest::{ id, version, name, summary, wasm, contributes, capabilities, limits, api_versions })
+  Ok(Manifest::{ id, version, name, summary, wasm, contributes, capabilities, limits, api_versions, unknown_points })
 }

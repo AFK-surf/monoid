@@ -1,8 +1,9 @@
 // AES-256-CBC with PKCS#7 padding, as `@noble/ciphers` `cbc` runs it for `client/core-ts/src/passwords/bitwarden-crypto.ts`
-// (EncString type 2's cipher), on `crypto-v0.7.0`'s `aes256_cbc_encrypt` / `aes256_cbc_decrypt`: its 64-bit bitsliced
+// (EncString type 2's cipher), on `crypto-v0.8.0`'s `aes256_cbc_encrypt` / `aes256_cbc_decrypt`: its 64-bit bitsliced
 // AES (BearSSL's `aes_ct64`, no table indexed by a secret), its padding checked without a branch on its bytes over the
 // whole last block, its key schedule and every buffer wiped. Only its refusals are said here, in the words this package
-// has always said them in; a caller checks the MAC first (Encrypt-then-MAC) and never says which of the two refused.
+// has always said them in. A caller checks the MAC first (Encrypt-then-MAC, `decrypt_enc_string_bytes` refusing a bad
+// one in words of its own) and decrypts only what passed it, so a padding refusal here comes only after a good MAC.
 
 import "crypto"
 

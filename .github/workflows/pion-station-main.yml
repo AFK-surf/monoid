@@ -6,6 +6,7 @@ on:
     paths:
       - "pion/station-main/**"
       - "pion/station-host/**"
+      - "pion/cli/**"
       - "pion/station/packages/**"
       - "pion/station-test-harness/**"
       - "pion/tools/codecgen/**"
@@ -43,6 +44,7 @@ on:
       - "station/test/mb-station-e2e.test.ts"
       - "station/test/mb-fault-lock-and-mesh.test.ts"
       - "station/test/mb-fault-net-and-backpressure.test.ts"
+      - "pion/client-core/test/fixtures/hub-open.json"
       - "station/side/login-peer-e2e.ts"
       - "station/side/claude-token-e2e.ts"
       - "station/side/multi-workspace-lock-e2e.ts"
@@ -107,7 +109,7 @@ jobs:
         run: |
           set -euo pipefail
           bash scripts/acquire-shell-station.sh linux-x64 70 > "$RUNNER_TEMP/acq-shell.log" 2>&1 & p_shell=$!
-          bash scripts/acquire-pipeline-natives.sh linux-x64 70 "$RUNNER_TEMP/natives-other" runner mesh > "$RUNNER_TEMP/acq-other.log" 2>&1 & p_other=$!
+          bash scripts/acquire-pipeline-natives.sh linux-x64 70 "$RUNNER_TEMP/natives-other" runner mesh cli > "$RUNNER_TEMP/acq-other.log" 2>&1 & p_other=$!
           wait "$p_shell" || { cat "$RUNNER_TEMP/acq-shell.log"; exit 1; }
           wait "$p_other" || { cat "$RUNNER_TEMP/acq-other.log"; exit 1; }
           export STILLFAIL_NATIVE_INBOX="${RUNNER_TEMP:-/tmp}/natives"
@@ -115,11 +117,13 @@ jobs:
           for f in "$RUNNER_TEMP/natives-other"/*.tar.gz; do
             [ -e "$f" ] && cp -n "$f" "$STILLFAIL_NATIVE_INBOX/" || true
           done
-          node scripts/native.ts ensure shell-station:linux-x64 runner:linux-x64 mesh:linux-x64 > "$RUNNER_TEMP/natives.log" 2>&1 || { cat "$RUNNER_TEMP/natives.log"; exit 1; }
+          node scripts/native.ts ensure shell-station:linux-x64 runner:linux-x64 mesh:linux-x64 cli:linux-x64 > "$RUNNER_TEMP/natives.log" 2>&1 || { cat "$RUNNER_TEMP/natives.log"; exit 1; }
           SHELL_DIR="$(node scripts/native.ts path shell-station linux-x64)"
           RUNNER_DIR="$(node scripts/native.ts path runner linux-x64)"
           echo "LIBRARY_PATH=$SHELL_DIR" >> "$GITHUB_ENV"
           echo "STILLFAIL_RUNNER=$RUNNER_DIR/stillfail-runner" >> "$GITHUB_ENV"
+          # (each job's stillfail-job: pion/cli, for the live suites' jobs)
+          echo "STILLFAIL_CLI=$(node scripts/native.ts file cli linux-x64)" >> "$GITHUB_ENV"
       - name: Check, test and build the Linux host
         env:
           PION_TOKEN: ${{ secrets.PION_TOKEN }}
@@ -212,12 +216,9 @@ jobs:
             timeout 20 node pion/station-host/tests/lifecycle.mjs "$binary" & p_lc=$!
             timeout 30 node pion/station-host/tests/slack_cards.mjs "$binary" & p_sc=$!
             timeout 60 node pion/station-host/tests/plugin_mcp.mjs "$binary" & p_pm=$!
-            # Run all host CLI/lifecycle tests that exercise STILLFAIL_MB_STATION_BIN directly
-            # (the combined lifecycle case needs additional MCP tools).
-            # Using --test-skip-pattern ensures any new host test runs by default rather than being skipped.
+            # Run all host CLI/lifecycle tests that exercise STILLFAIL_MB_STATION_BIN directly.
             env -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 \
               STILLFAIL_MB_STATION_BIN="$binary" STILLFAIL_MB_READER="$exporter" node --test --test-reporter=tap \
-              --test-skip-pattern='^run: ready, serving' \
               station/test/mb-admin-cli.test.ts station/test/mb-station-e2e.test.ts \
               pion/station-host/tests/e2e/live-hooks-parity.test.ts > "$RUNNER_TEMP/host.tap" 2>&1 & p_cli=$!
             env -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 \
@@ -251,7 +252,7 @@ jobs:
             cat "$RUNNER_TEMP/rig_tunnel.log"
           fi
           if [ "$rc" -ne 0 ]; then exit "$rc"; fi
-          grep -Fx '# pass 10' "$RUNNER_TEMP/host.tap"
+          grep -Fx '# pass 11' "$RUNNER_TEMP/host.tap"
           grep -Fx '# skipped 0' "$RUNNER_TEMP/host.tap"
           grep -Fx '# fail 0' "$RUNNER_TEMP/host.tap"
           grep -Fx '# fail 0' "$RUNNER_TEMP/live-peers.tap"
@@ -303,7 +304,7 @@ jobs:
         run: |
           set -euo pipefail
           bash scripts/acquire-shell-station.sh linux-x64 70 > "$RUNNER_TEMP/acq-shell.log" 2>&1 & p_shell=$!
-          bash scripts/acquire-pipeline-natives.sh linux-x64 70 "$RUNNER_TEMP/natives-other" runner > "$RUNNER_TEMP/acq-other.log" 2>&1 & p_other=$!
+          bash scripts/acquire-pipeline-natives.sh linux-x64 70 "$RUNNER_TEMP/natives-other" runner cli > "$RUNNER_TEMP/acq-other.log" 2>&1 & p_other=$!
           wait "$p_shell" || { cat "$RUNNER_TEMP/acq-shell.log"; exit 1; }
           wait "$p_other" || { cat "$RUNNER_TEMP/acq-other.log"; exit 1; }
           export STILLFAIL_NATIVE_INBOX="${RUNNER_TEMP:-/tmp}/natives"
@@ -311,11 +312,12 @@ jobs:
           for f in "$RUNNER_TEMP/natives-other"/*.tar.gz; do
             [ -e "$f" ] && cp -n "$f" "$STILLFAIL_NATIVE_INBOX/" || true
           done
-          node scripts/native.ts ensure shell-station:linux-x64 runner:linux-x64 > "$RUNNER_TEMP/natives.log" 2>&1 || { cat "$RUNNER_TEMP/natives.log"; exit 1; }
+          node scripts/native.ts ensure shell-station:linux-x64 runner:linux-x64 cli:linux-x64 > "$RUNNER_TEMP/natives.log" 2>&1 || { cat "$RUNNER_TEMP/natives.log"; exit 1; }
           SHELL_DIR="$(node scripts/native.ts path shell-station linux-x64)"
           RUNNER_DIR="$(node scripts/native.ts path runner linux-x64)"
           echo "LIBRARY_PATH=$SHELL_DIR" >> "$GITHUB_ENV"
           echo "STILLFAIL_RUNNER=$RUNNER_DIR/stillfail-runner" >> "$GITHUB_ENV"
+          echo "STILLFAIL_CLI=$(node scripts/native.ts file cli linux-x64)" >> "$GITHUB_ENV"
       - name: Run hub_rig and host_sessions checks
         env:
           PION_TOKEN: ${{ secrets.PION_TOKEN }}
@@ -563,8 +565,9 @@ jobs:
               pion/station-host/tests/e2e/comma-relay.test.ts pion/station-host/tests/e2e/scheduling-policy-stations.test.ts
               pion/station-host/tests/e2e/whole-move.test.ts pion/station-host/tests/e2e/xshare-workspaces.test.ts
           - shard: faults-1
-            pass: 19
+            pass: 22
             files: >-
+              pion/station-host/tests/e2e/chat-handover-live.test.ts
               pion/station-host/tests/e2e/copies-named-data.test.ts pion/station-host/tests/e2e/fault-replica-retire.test.ts
               pion/station-host/tests/e2e/fault-runtimes-and-lend.test.ts pion/station-host/tests/e2e/group-worker.test.ts
               pion/station-host/tests/e2e/hub-fanout-sleep.test.ts pion/station-host/tests/e2e/managed-mcp.test.ts
@@ -572,33 +575,35 @@ jobs:
               pion/station-host/tests/e2e/plugins-hub-sync.test.ts pion/station-host/tests/e2e/rescue.test.ts
               pion/station-host/tests/e2e/vault-plain.test.ts
           - shard: moves-0
-            pass: 21
+            pass: 23
             files: >-
-              pion/station-host/tests/e2e/cmft-auto-tiers.test.ts pion/station-host/tests/e2e/connect-directory.test.ts
+              pion/station-host/tests/e2e/cmft-auto-tiers.test.ts pion/station-host/tests/e2e/comma-control-plane.test.ts
+              pion/station-host/tests/e2e/comma-worker.test.ts pion/station-host/tests/e2e/connect-directory.test.ts
               pion/station-host/tests/e2e/connect-peer-rpcs.test.ts pion/station-host/tests/e2e/connects-relay.test.ts
               pion/station-host/tests/e2e/connects-routes.test.ts pion/station-host/tests/e2e/drive-transfers-stations.test.ts
               pion/station-host/tests/e2e/fault-move-and-connects.test.ts pion/station-host/tests/e2e/fault-replica-retire-move.test.ts
               pion/station-host/tests/e2e/hub-streams.test.ts station/test/mb-fault-lock-and-mesh.test.ts
               station/test/mb-fault-net-and-backpressure.test.ts
           - shard: moves-1
-            pass: 14
+            pass: 16
             files: >-
-              pion/station-host/tests/e2e/cmft-dispatch.test.ts pion/station-host/tests/e2e/cmft-v2-lifecycle.test.ts pion/station-host/tests/e2e/comma-control-plane.test.ts pion/station-host/tests/e2e/comma-worker.test.ts
+              pion/station-host/tests/e2e/cmft-dispatch.test.ts pion/station-host/tests/e2e/cmft-v2-lifecycle.test.ts
               pion/station-host/tests/e2e/connect-peer-platform.test.ts pion/station-host/tests/e2e/copies-handoff.test.ts
               pion/station-host/tests/e2e/fault-replica-retire-faults.test.ts pion/station-host/tests/e2e/member-parity-final.test.ts
+              pion/station-host/tests/e2e/multi-account-live.test.ts pion/station-host/tests/e2e/multi-workspace-agents-live.test.ts
               pion/station-host/tests/e2e/plugins-install-sched.test.ts pion/station-host/tests/e2e/ways-told.test.ts
           # Black-box HTTP shards: sorted lexicographically (C order), split by idx % 2.
           # Recompute suites/pass by counting top-level test() per file or running all shards locally.
           - shard: blackbox-0
             mode: blackbox
             blackbox_shard: "0/2"
-            suites: 63
-            pass: 81
+            suites: 64
+            pass: 83
           - shard: blackbox-1
             mode: blackbox
             blackbox_shard: "1/2"
-            suites: 63
-            pass: 82
+            suites: 64
+            pass: 83
     name: station-host-e2e (${{ matrix.shard }})
     steps:
       - name: Record job start time
@@ -636,16 +641,17 @@ jobs:
           set -euo pipefail
           NEED_RESCUE=false
           case " ${FILES:-} " in *" rescue.test.ts "*|*"/rescue.test.ts "*) NEED_RESCUE=true ;; esac
+          NEED_CLI=false
+          if [ "${MODE:-}" = "blackbox" ]; then NEED_CLI=true; fi
           p_pnpm=""
           trap 'kill ${p_pnpm:-} 2>/dev/null || true' EXIT
           env -u PION_TOKEN -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 \
             pnpm --dir station install --frozen-lockfile --prefer-offline > "$RUNNER_TEMP/pnpm.log" 2>&1 & p_pnpm=$!
           bash scripts/acquire-shell-station.sh linux-x64 70 > "$RUNNER_TEMP/acq-shell.log" 2>&1 & p_shell=$!
-          if [ "$NEED_RESCUE" = "true" ]; then
-            bash scripts/acquire-pipeline-natives.sh linux-x64 70 "$RUNNER_TEMP/natives-other" runner mesh rescue > "$RUNNER_TEMP/acq-other.log" 2>&1 & p_other=$!
-          else
-            bash scripts/acquire-pipeline-natives.sh linux-x64 70 "$RUNNER_TEMP/natives-other" runner mesh > "$RUNNER_TEMP/acq-other.log" 2>&1 & p_other=$!
-          fi
+          other_parts=(runner mesh)
+          [ "$NEED_RESCUE" = "true" ] && other_parts+=(rescue)
+          [ "$NEED_CLI" = "true" ] && other_parts+=(cli)
+          bash scripts/acquire-pipeline-natives.sh linux-x64 70 "$RUNNER_TEMP/natives-other" "${other_parts[@]}" > "$RUNNER_TEMP/acq-other.log" 2>&1 & p_other=$!
           export PION_TOOLCHAIN_FILE="$RUNNER_TEMP/host-toolchain"
           python3 -c 'import tomllib; print(next(p["rev"] for p in tomllib.load(open("pion/station-host/pion.lock","rb"))["package"] if p["name"] == "net"))' > "$PION_TOOLCHAIN_FILE"
           compiler=$(sh pion/station/scripts/ensure-pionc.sh --print-path)
@@ -663,11 +669,10 @@ jobs:
           for f in "$RUNNER_TEMP/natives-other"/*.tar.gz; do
             [ -e "$f" ] && cp -n "$f" "$STILLFAIL_NATIVE_INBOX/" || true
           done
-          if [ "$NEED_RESCUE" = "true" ]; then
-            node scripts/native.ts ensure shell-station:linux-x64 runner:linux-x64 mesh:linux-x64 rescue:linux-x64 > "$RUNNER_TEMP/natives.log" 2>&1 || { cat "$RUNNER_TEMP/natives.log"; exit 1; }
-          else
-            node scripts/native.ts ensure shell-station:linux-x64 runner:linux-x64 mesh:linux-x64 > "$RUNNER_TEMP/natives.log" 2>&1 || { cat "$RUNNER_TEMP/natives.log"; exit 1; }
-          fi
+          ensure_specs=(shell-station:linux-x64 runner:linux-x64 mesh:linux-x64)
+          [ "$NEED_RESCUE" = "true" ] && ensure_specs+=(rescue:linux-x64)
+          [ "$NEED_CLI" = "true" ] && ensure_specs+=(cli:linux-x64)
+          node scripts/native.ts ensure "${ensure_specs[@]}" > "$RUNNER_TEMP/natives.log" 2>&1 || { cat "$RUNNER_TEMP/natives.log"; exit 1; }
           at "natives ready"
           SHELL_DIR="$(node scripts/native.ts path shell-station linux-x64)"
           export LIBRARY_PATH="$SHELL_DIR"
@@ -681,6 +686,7 @@ jobs:
             if ! STILLFAIL_MB_STATION_BIN="$host_bin" \
               STILLFAIL_RUNNER="$(node scripts/native.ts path runner linux-x64)/stillfail-runner" \
               STILLFAIL_MESH_NATIVE="$(node scripts/native.ts path mesh linux-x64)/mesh.node" \
+              STILLFAIL_CLI="$(node scripts/native.ts file cli linux-x64)" \
               node pion/station-host/tests/run-node-http-blackbox.mjs \
                 --bin "$host_bin" \
                 --shard "$BLACKBOX_SHARD" \

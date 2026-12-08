@@ -1,6 +1,6 @@
 // Lightweight transcript hashing & segmented zstd seek-table reader shared across
 // `locate`, `builders_search`, `builders_usage`, and `builders_replica`.
-// Uses locked `crypto` (`crypto-v0.4.1`) and `builders_core::ShellClient` — never depends on
+// Uses locked `crypto` (`crypto-v0.8.0`) and `builders_core::ShellClient` — never depends on
 // `--builder packed` worker package.
 
 import "base_codec"
@@ -30,17 +30,17 @@ pub struct PackedFrame {
   pub size : Int64
 }
 
-/// SHA-1 hex digest of `s`'s UTF-8 bytes (via locked `crypto-v0.4.1`).
+/// SHA-1 hex digest of `s`'s UTF-8 bytes (via locked `crypto-v0.8.0`).
 pub fn sha1_utf8_hex(s : String) -> String {
   crypto::sha1_hex(js_json::utf8_bytes(s))
 }
 
-/// SHA-256 hex digest of `s`'s UTF-8 bytes (via locked `crypto-v0.4.1`).
+/// SHA-256 hex digest of `s`'s UTF-8 bytes (via locked `crypto-v0.8.0`).
 pub fn sha256_utf8_hex(s : String) -> String {
   crypto::sha256_hex(js_json::utf8_bytes(s))
 }
 
-/// SHA-256 hex digest of raw `Bytes` (via locked `crypto-v0.4.1`).
+/// SHA-256 hex digest of raw `Bytes` (via locked `crypto-v0.8.0`).
 pub fn sha256_bytes_hex(b : Bytes) -> String {
   crypto::sha256_hex(b)
 }

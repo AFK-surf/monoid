@@ -29,20 +29,24 @@ struct SimulatorLogFeed {
   stop : host_runtime::CancelToken
 }
 
-enum SimulatorWork {
+pub enum SimulatorWork {
   FollowLogs(SimulatorLogFeed)
   Record(SimulatorRecording)
 }
 
-struct SimulatorDebug {
+pub struct SimulatorDebug {
   feeds : Mutex[Map[String,SimulatorLogFeed]]
   recordings : Mutex[Map[String,SimulatorRecording]]
-  work : host_runtime::Mailbox[SimulatorWork]
+  pub work : host_runtime::Mailbox[SimulatorWork]
 }
 
-fn SimulatorDebug::new() -> Result[SimulatorDebug,String] {
+pub fn SimulatorDebug::new() -> Result[SimulatorDebug,String] {
   let work : host_runtime::Mailbox[SimulatorWork] = host_runtime::Mailbox::new(32)?
   Ok(SimulatorDebug::{feeds:Mutex::new(Map::new()),recordings:Mutex::new(Map::new()),work})
+}
+
+pub fn SimulatorDebug::clone(self : SimulatorDebug) -> SimulatorDebug {
+  SimulatorDebug::{feeds:self.feeds,recordings:self.recordings,work:self.work}
 }
 
 fn SimulatorDebug::forget_logs(self : SimulatorDebug, udid : String) -> Unit {

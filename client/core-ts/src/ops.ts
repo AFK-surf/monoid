@@ -310,7 +310,7 @@ export const PARAMS: Record<string, string> = {
   "admin.relayTokenRevoke": "id:string",
   "admin.relayPut": "url:string name:string target?:string",
   "admin.relayRemove": "url:string",
-  "admin.createKey": "name:string days?:number",
+  "admin.createKey": "name:string days?:number scopes?:strings",
   "admin.revokeKey": "id:string",
   "admin.hubSet": "url?:string mode?:string",
   "admin.hubRotateKey": "",
@@ -1189,8 +1189,10 @@ function cloudOp(name: string, params: unknown): Request | null {
       return op("POST", () => "/v1/admin/relays/put", p.pick(["url", "name", "target"]));
     case "admin.relayRemove":
       return op("POST", () => "/v1/admin/relays/remove", p.pick(["url"]));
-    case "admin.createKey":
-      return op("POST", () => "/v1/admin/keys", p.pick(["name", "days"]));
+    case "admin.createKey": {
+      const body = p.pick(["name", "days", "scopes"]);
+      return op("POST", () => (body.scopes !== undefined ? "/v1/admin/keys/scoped" : "/v1/admin/keys"), body);
+    }
     case "admin.revokeKey":
       return op("POST", () => `/v1/admin/keys/${p.at("id")}/revoke`, null);
     case "admin.hubSet":

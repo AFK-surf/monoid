@@ -46,6 +46,7 @@ fn relieve_archived_workspaces_with(
   disk_probe : () -> Option[(Int64, Int64)],
   holds_more : (String, String) -> Bool,
   empty_room : (String, String, String) -> Unit,
+  empty_room_async : Option[(String, String, String) -> Bool] = None,
 ) -> Int {
   if days <= 0.0 { return 0 }
   if !relieve_disk_is_low(disk_probe) { return 0 }
@@ -102,17 +103,29 @@ fn relieve_archived_workspaces_with(
       }
       if key == "" || archived_at < 0L { continue }
       if !lease_room(db, jobs, owner, key, archived_at, true) { continue }
+      let mut handed_off = false
       if exclusive_paths(db, key) {
         match session_room_under_data(data, ws) {
           Some(room) => {
             if holds_more(key, room) && relieve_disk_is_low(disk_probe) {
-              empty_room(key, room, ws)
-              emptied += 1
+              match empty_room_async {
+                Some(dispatch) => {
+                  if dispatch(key, room, ws) {
+                    handed_off = true
+                    emptied += 1
+                  }
+                }
+                None => {
+                  empty_room(key, room, ws)
+                  emptied += 1
+                }
+              }
             }
           }
           None => ()
         }
       }
+      if handed_off { return emptied }
       owner.rooms.end(key)
     }
     if rows.length() < RELIEVE_ARCHIVED_PAGE_SIZE || !advanced { break }
@@ -128,7 +141,9 @@ fn relieve_archived_if_low(
   data : String,
   days : Double,
   empty_room : (String, String) -> Unit,
+  empty_room_async : Option[(String, String, String) -> Bool] = None,
 ) -> Int {
+  let _ = w
   relieve_archived_workspaces_with(
     db,
     jobs,
@@ -136,9 +151,8 @@ fn relieve_archived_if_low(
     data,
     days,
     fn() -> Option[(Int64, Int64)] { host_upkeep::disk_space(data) },
-    fn(_key : String, room : String) -> Bool {
-      fs_exists(w, room + "/workspace.tar.zst") || fs_list_dir(w, room + "/workspace").length() > 0
-    },
+    fn(_key : String, room : String) -> Bool { host_upkeep::holds_more(room) },
     fn(_key : String, room : String, ws : String) -> Unit { empty_room(room, ws) },
+    empty_room_async=empty_room_async,
   )
 }

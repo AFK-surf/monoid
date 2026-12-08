@@ -273,6 +273,17 @@ pub fn current_transcripts(_w : World, db : sql_db::Db, data : String, key : Str
 // its transcript copy): only while it is still shown (`onlyIfUnarchived`), under its room's `archive.lock`; its `cold`
 // mark taken away once all of it is back. The caller holds the session's room.
 pub fn restore_session(w : World, t : host_runtime::CancelToken, data : String, key : String) -> Result[Unit,String] {
+  // (what went to its cloud archive first, as hub.ts `restoreArchive` brings it back: one not reached keeps its runtime
+  // from starting, its reason said, never one resumed without what it ran by)
+  if cloud_away(data, [key]) {
+    match cloud_back_ask([], [key], true, t) {
+      Ok(_) => ()
+      Err(e) => {
+        station_log_warn(w, "hub", "an archived conversation not brought back from its cloud archive", [("session", base_codec::json_str(key)), ("error", base_codec::json_str(e))])
+        return Err(e)
+      }
+    }
+  }
   let db = match sql_db::Db::attach(data + "/stillfail.db",wait_ms=5000) { Ok(d) => d; Err(e) => return Err(e.message) }
   let result = fn() -> Result[Unit,String] {
     let row = match db.first("SELECT workspace, archived_at FROM sessions WHERE key=?1",[base_codec::json_str(key)]) {

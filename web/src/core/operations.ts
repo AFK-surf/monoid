@@ -239,7 +239,7 @@ export interface OperationParams {
   "admin.relayTokenRevoke": { id: string };
   "admin.relayPut": { url: string; name: string; target?: string | null | undefined };
   "admin.relayRemove": { url: string };
-  "admin.createKey": { name: string; days?: number | null | undefined };
+  "admin.createKey": { name: string; days?: number | null | undefined; scopes?: string[] | null | undefined };
   "admin.revokeKey": { id: string };
   "admin.hubSet": { url?: string | null | undefined; mode?: string | null | undefined };
   "admin.hubRotateKey": {  };

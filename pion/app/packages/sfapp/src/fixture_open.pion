@@ -240,6 +240,9 @@ pub fn open_drive_fixture(mode : String) -> Unit {
             dir: "",
             name: signals::signal(name),
             bytes: collections::bytes_make(size, 0.to_byte()),
+            held: 0,
+            size: size.to_double(),
+            src: "",
             sent: signals::signal(sent),
             state: signals::signal(state),
             error: signals::signal(error),
@@ -425,7 +428,7 @@ pub fn open_fixture_mode(mode : String) -> Unit {
   // lock-needs-app (a web page nobody can approve: its waiting page saying so),
   // lock-needs-app-security (its security page); lock-out-security (its person taken out: its security page)
   // lock-restart-security, lock-rebound-security, lock-replaced-security (its person's own lock: its security page)
-  if mode == "lock-security" || mode == "lock-upgrade" || mode == "lock-needs-app-security" || mode == "lock-out-security" || mode == "lock-restart-security" || mode == "lock-rebound-security" || mode == "lock-replaced-security" {
+  if mode == "lock-security" || mode == "lock-upgrade" || mode == "lock-needs-app-security" || mode == "lock-out-security" || mode == "lock-restart-security" || mode == "lock-rebound-security" || mode == "lock-replaced-security" || mode == "lock-root-reset-security" || mode == "lock-root-reset-code-security" || mode == "lock-root-reset-rebound-security" || mode == "lock-adopt-stale-security" {
     sfbase::open_setting(settings::fixture_page("settings-security"))
   }
   // the board with its first card's chat (整理发布清单) open beside it, at rest, its edge untouched (board-side:
@@ -775,6 +778,12 @@ pub fn open_mode(mode : String) -> Unit {
   } else if mode == "place-stations-overview" {
     sfbase::app.nav.replace(.Place("stations"))
     sfbase::place_pick.put(sfbase::place_key("ws1", "stations"), settings::Route::StationsOverview)
+  } else if mode.starts_with("place-stations-scheduling") {
+    // the stations' place with the workspace's scheduling policy picked: its page beside the list (settings' fixture
+    // says which policy, as settings-scheduling-<which> does)
+    settings::fixture_page("settings-scheduling" + utf16::substr(mode, start=25, end=utf16::len(mode))) |> ignore
+    sfbase::app.nav.replace(.Place("stations"))
+    sfbase::place_pick.put(sfbase::place_key("ws1", "stations"), settings::Route::Scheduling)
   } else if mode == "place-stations-hub" {
     // the stations' place with the workspace's Monoid Hub picked: its page beside the list
     sfbase::app.nav.replace(.Place("stations"))

@@ -216,7 +216,9 @@ fn sched_task_said(input : base_codec::Json, station : String) -> (Double,Bool) 
 }
 
 fn SchedTaskJob::run(self : SchedTaskJob, w : World, cache : host_plugins::CompiledSchedCache) -> Unit {
-  let plugins = sched_plugins_load(w,self.plugins,self.ws,cache)
+  // (a task placed is sent where it went, its shadow beside it kept once with it; a dry run (`explain`) sends nothing)
+  let explain = match base_codec::json_parse(self.args) { Ok(a) => prop(a,"explain") is Bool(true); Err(_) => false }
+  let plugins = if explain { sched_plugins_load(w,self.plugins,self.ws,cache) } else { sched_plugins_live(w,self.plugins,self.ws,cache) }
   self.run_with(plugins)
   sched_plugins_done(w,plugins)
 }
@@ -234,8 +236,11 @@ fn SchedTaskJob::run_with(self : SchedTaskJob, plugins : Option[host_plugins::Sc
   let placed = sched_task_placed(j(self.policy),self.source,world(j(self.policy)),request,self.now_ms,explain,plugins~)
   if self.shadow_policy != "" && !explain {
     let station = fn(r : Result[String,String]) -> base_codec::Json { match r { Ok(t) => j(t); Err(t) => j(t) } }
-    let shadowed = station(sched_task_placed(j(self.shadow_policy),"workspace",world(j(self.shadow_policy)),request,self.now_ms,false,plugins~))
-    self.shadow.record(self.ws,self.shadow_mark,"task",self.now_ms,field(station(placed),"station"),field(shadowed,"station"),sched_shadow_reason(prop(shadowed,"placement")))
+    // (the shadow's decision keeps nothing of what the plugins did in it: the task is not sent by it)
+    let shadow_plugins = match plugins { Some(p) => Some(p.read_only()); None => None }
+    let judged = world(j(self.shadow_policy))
+    let shadowed = station(sched_task_placed(j(self.shadow_policy),"workspace",judged,request,self.now_ms,false,plugins=shadow_plugins))
+    self.shadow.record(self.ws,self.shadow_mark,"task",self.now_ms,field(station(placed),"station"),field(shadowed,"station"),sched_shadow_reason(prop(shadowed,"placement")),judged=Some((sched_live_world(judged,match plugins { Some(p) => p.soft; None => [] }),request)))
   }
   let (base_busy,local) = match placed { Ok(t) => sched_task_said(input,field(j(t),"station")); Err(_) => (0.0,false) }
   if self.box.send(Request::TaskPlaced(TaskPlaced::{session:self.session,rid:self.rid,args:self.args,placed:placed,done:self.done,now_ms:self.now_ms,base_busy:base_busy,local:local})) { wake() } else { answer(self.rid,Err("station stopping"),self.done) }

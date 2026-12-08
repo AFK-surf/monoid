@@ -211,6 +211,7 @@ fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : 
     "push.unregister" => return self.call_push_unregister(id)
     "push.register" => return self.call_push_register(id, params)
     "drive.upload.part" => return self.call_drive_upload_part(id, params, bytes)
+    "drive.upload.release" => return self.call_drive_upload_release(id, params)
     "cache.usage" => return self.call_cache_usage(id)
     "cache.clear" => return self.call_cache_clear(id, params)
     "cache.file.clear" => return self.call_cache_file_clear(id, params)
@@ -234,6 +235,9 @@ fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : 
   }
   if views::is_words_call(call_name) {
     return self.call_words(id, call_name, params)
+  }
+  if is_scheduling_call(call_name) {
+    return self.call_scheduling(id, call_name, params)
   }
   if is_choose_call(call_name) {
     return self.call_choose(id, call_name, params)
@@ -296,6 +300,7 @@ fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : 
     "composer.error" => self.call_composer_error(req, id, params)
     "composer.remove" => self.call_composer_remove(req, id, params)
     "composer.retry" => self.call_composer_retry(id, params)
+    "composer.attach" => self.call_composer_attach(id, params)
     "composer.restore" => self.call_composer_restore(req, id, params)
     "composer.carry" => self.call_composer_carry(req, id, params)
     "composer.starting" => self.call_composer_starting(req, id, params)

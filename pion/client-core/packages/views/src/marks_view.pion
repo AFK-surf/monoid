@@ -362,7 +362,9 @@ pub fn project_workspace_marks(
           None => None
         }
         let is_watch = row.watch
-        let asked_opt = if unsent_opt.is_some() { Some("alert") } else { row.tone }
+        // (a chat they silenced wants them only for a card or need of theirs and a message of theirs that did not
+        // go: its unread and its failures are not counted, `marks.ts` `muted`)
+        let asked_opt = if unsent_opt.is_some() { Some("alert") } else if row.muted && row.tone != Some("wait") { None } else { row.tone }
         let failure_opt = if unsent_opt.is_none() && asked_opt == Some("alert") { row.failure } else { None }
         let tone_opt : Option[String] = match failure_opt {
           Some(fk) => if fails_gone.get(fk).is_some() { None } else { asked_opt }
@@ -370,7 +372,7 @@ pub fn project_workspace_marks(
         }
 
         // (its agent asking someone, of theirs, said by none but an agent: counted as elsewhere, `rowMade`'s `block`)
-        if !(row.by_person && tone_opt == Some("done")) && row.block {
+        if !(row.by_person && tone_opt == Some("done")) && row.block && !row.muted {
           elsewhere_n += 1
         }
         match tone_opt {

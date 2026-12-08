@@ -342,3 +342,93 @@ test "parity(cold-archive-batches): relieve_archived low-disk sweep snapshot bou
   db.close()
   eab_rm_rf(data)
 }
+
+test "expire_archived_workspaces caps EmptyWorkspace to 1 in-flight on WaitPool and drains remaining rooms across rounds" {
+  let base = station_sys::tmpdir() + "/sf-exp-cap-" + station_sys::random_hex(6).unwrap_or("1")
+  debug_assert(station_sys::mkdir_p(base), "mkdir_p base")
+  let data = station_sys::realpath(base).unwrap_or(base)
+  let db = match sql_db::Db::create(data + "/stillfail.db") {
+    Ok(d) => d
+    Err(e) => panic("create db: " + e.message)
+  }
+  debug_assert(station_store::init_schema(db, 1).is_ok(), "init_schema")
+
+  let day : Int64 = 86400000L
+  let owner = wt_test_owner(data)
+  let jobs = station_jobs::JobManager::new(
+    data,
+    station_jobs::sys_fs(),
+    station_jobs::real_proc_backend(),
+    "http://127.0.0.1:0/jobs/notify",
+    fn(_ : String, _ : String) -> Unit {},
+    fn(_ : station_jobs::JobRecord) -> Unit {},
+  )
+  for i in 0..<3 {
+    let key = "exp-" + i.to_string()
+    let room = data + "/sessions/chat/" + key
+    let ws = room + "/workspace"
+    debug_assert(station_sys::mkdir_p(ws), "mkdir ws")
+    debug_assert(station_sys::write_file_atomic(ws + "/artifact.txt", "x".to_bytes()), "write artifact")
+    debug_assert(
+      db.run(
+        "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,archived_at,archived_by) VALUES(?1,'ember','thread','claude','p1',?2,?3,1,1,?4,'manual')",
+        [base_codec::json_str(key), base_codec::json_str(ws), base_codec::json_str("t-" + key), base_codec::json_int64((i + 1).to_int64() * day)],
+      ).is_ok(),
+      "insert " + key,
+    )
+  }
+
+  let waits = WaitPool::new(2, 4)
+  let cursor = ExpireArchivedCursor::new()
+  let dispatched : Array[String] = []
+  let dispatch_async = fn(key : String, room : String, ws : String) -> Bool {
+    if waits.try_submit_empty_workspace(owner.stop, data, key, room, del_dirname(ws), owner.box, owner.rooms) {
+      dispatched.push(key)
+      true
+    } else {
+      false
+    }
+  }
+  let noop = fn(_r : String, _w : String) -> Unit {}
+
+  // Round 1: 3 rooms are expired, but at most 1 EmptyWorkspace is submitted into WaitPool;
+  // step returns None (never Some(now)!) so next_expire_archived_at never compresses wait_ms to 0.
+  let due1 = expire_archived_workspaces_step_with_days(db, jobs, owner, data, 7.0, 20L * day, cursor, noop, empty_room_async=Some(dispatch_async))
+  debug_assert(due1.is_none() && next_expire_archived_at(20L * day, due1) > 20L * day, "in-flight dispatch returns None so actor never busy-spins")
+  debug_assert(dispatched.length() == 1 && dispatched[0] == "exp-0", "round 1 dispatches only exp-0")
+  debug_assert(waits.empty_inflight.load() == 1 && waits.held.load() == 1 && waits.has_room(), "WaitPool keeps headroom while 1 EmptyWorkspace is in flight")
+  debug_assert(cursor.active && cursor.key == "exp-0", "cursor stops at exp-0")
+  // While exp-0 is still in flight, trying to submit another EmptyWorkspace is refused without saturating WaitPool.
+  debug_assert(!waits.try_submit_empty_workspace(owner.stop, data, "exp-1", data + "/sessions/chat/exp-1", data + "/sessions/chat/exp-1", owner.box, owner.rooms), "second concurrent EmptyWorkspace refused")
+  debug_assert(waits.held.load() == 1, "refused submit does not occupy WaitPool slot")
+
+  // Simulate worker completing exp-0 (setting empty_finished=1 -> take_empty_finished() wakes next round), then exp-1 -> exp-2.
+  for expected in ["exp-1", "exp-2"] {
+    match waits.queue.try_recv() {
+      Ok(Some(Job::EmptyWorkspace(j))) => {
+        let _ = j.inflight.fetch_add(-1)
+        j.finished.store(1)
+        let _ = waits.held.fetch_add(-1)
+        owner.rooms.end(j.key)
+      }
+      _ => panic("expected queued EmptyWorkspaceJob")
+    }
+    debug_assert(waits.take_empty_finished(), "completion sets empty_finished wake flag")
+    debug_assert(!waits.take_empty_finished(), "take_empty_finished consumes flag once")
+    let due_next = expire_archived_workspaces_step_with_days(db, jobs, owner, data, 7.0, 20L * day, cursor, noop, empty_room_async=Some(dispatch_async))
+    debug_assert(due_next.is_none(), "subsequent in-flight dispatch also returns None")
+    debug_assert(dispatched[dispatched.length() - 1] == expected && waits.empty_inflight.load() == 1, "dispatched " + expected)
+  }
+  // Refuse final job (simulating shutdown) -> inflight resets to 0, finished flag set, and room lease released (fail-open).
+  match waits.queue.try_recv() {
+    Ok(Some(job)) => {
+      refuse_wait_job(job)
+      let _ = waits.held.fetch_add(-1)
+    }
+    _ => panic("expected final EmptyWorkspaceJob")
+  }
+  debug_assert(waits.empty_inflight.load() == 0 && waits.take_empty_finished(), "refuse_wait_job resets empty_inflight to 0 and signals finished")
+
+  db.close()
+  eab_rm_rf(data)
+}

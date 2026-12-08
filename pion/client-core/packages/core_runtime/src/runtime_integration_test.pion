@@ -521,6 +521,14 @@ fn Harness::new(
           ("signature", base_codec::json_str(base_codec::hex_encode(Bytes::new(4627)))),
         ]))
       }
+      if op == "fetch.cancel" {
+        let id = match base_codec::json_get(args, "id") {
+          Some(base_codec::Json::Num(n, _)) => n.to_int64()
+          _ => 0L
+        }
+        holder[0].ran.push("fetch.cancel:" + id.to_string())
+        return shell::AskResult::Ok(base_codec::json_bool(true))
+      }
       if op == "crypto.verify" {
         return match verify(args) {
           Some(ok) => shell::AskResult::Ok(base_codec::json_bool(ok))
@@ -1694,4 +1702,50 @@ test "runtime: an empty file's composer.add (bytes beside it, none of them) is t
   // (no bytes at all beside it: refused, its bytes not given)
   send(h, sess, add(72, "e2"))
   runtime_integration_must(emitted("\"id\":72,\"ok\"") == 0 && emitted("\"id\":72") == 1, "a file with no bytes taken: " + emitted_text())
+}
+
+test "runtime: 12 stations concurrently requesting fresh=true member credential coalesce without cred_epoch_changed" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  read_me(h, sess)
+  answer_me(h, [IT_WS1])
+  answer_workspace(h, IT_WS1, [IT_ST1])
+  let epoch_before = sess.core.membership.cred_epoch_of(IT_WS1)
+  sess.core.membership.set_static_credential(IT_WS1, "stale-static-cred")
+  let claim = sync::EndpointClaim::{ device: "dev-12", proof: "proof-12" }
+  let succeeded = [0]
+  let failed : Array[String] = []
+  let acc_epoch = sess.core.account_epoch
+  for i in 0..<12 {
+    let _ = h.rt.fork_quiet_named("cred-12-" + i.to_string(), fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+      runtime_station_get_cred_k(sess, IT_WS1, acc_epoch, "dev-12", true, claim, fn(ex) {
+        match ex {
+          effect::Exit::Succeeded(c) => if c == "fresh-cred-ok" { succeeded[0] += 1 } else { failed.push("wrong:" + c) }
+          effect::Exit::Failed(effect::EffectError::Custom(m)) => failed.push(m)
+          effect::Exit::Failed(_) => failed.push("failed")
+          effect::Exit::Interrupted => failed.push("interrupted")
+        }
+        done(effect::Exit::Succeeded(()))
+      })
+    })
+  }
+  let _ = h.rt.run_ready()
+  runtime_integration_must(sess.core.membership.cred_epoch_of(IT_WS1) == epoch_before,
+    "fresh=true must not bump workspace cred_epoch")
+  runtime_integration_must(sess.core.membership.get_valid_static_credential(IT_WS1).is_none(),
+    "fresh=true still clears rejected static credential")
+  let cred_calls : Array[Int64] = []
+  for f in h.held {
+    if f.op == "fetch" && opt_str_param(f.args, "url").unwrap_or("").contains("/credential") {
+      cred_calls.push(f.id)
+    }
+  }
+  runtime_integration_must(cred_calls.length() == 1,
+    "12 concurrent fresh=true requests must coalesce into 1 Cloud POST, got " + cred_calls.length().to_string())
+  let now_sec = pion_core_wall_now_ms() / 1000L
+  let cred_body = "{\"credential\":\"fresh-cred-ok\",\"issued_at\":" + now_sec.to_string() + ",\"expires_at\":" + (now_sec + 3600L).to_string() + ",\"relay_url\":\"https://relay.example.com\"}"
+  h.sh.answer(cred_calls[0], base_codec::json_obj([("status", base_codec::json_int(200))]), bytes=Some(cred_body.to_bytes()))
+  let _ = h.rt.run_ready()
+  runtime_integration_must(succeeded[0] == 12 && failed.length() == 0,
+    "all 12 concurrent fresh=true callers must succeed (got ok=" + succeeded[0].to_string() + ", failed=" + failed.join(",") + ")")
 }

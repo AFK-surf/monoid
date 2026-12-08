@@ -806,11 +806,14 @@ fn ClientCore::lock_read_ask_k(
             Some(es) => es
             None => was.entries
           }
-          let owns = self.device_kind == "app" && self.pair_now_secs() >= HAND_OVER_FROM && check_es.length() > 0 && (match lock::fold(check_es, None, self.verified_lock_crypto()) {
+          let owns = self.device_kind == "app" && self.hands_over() && check_es.length() > 0 && (match lock::fold(check_es, None, self.verified_lock_crypto()) {
             Ok(st) => match st.members.get(f.sub) { Some(m) => m.role == "owner"; None => false }
             Err(_) => false
           })
-          if owns && (serves.contains("heads") || serves.contains("bodies") || serves.contains("logs")) {
+          // (and of a chain binding members to their own logs: those logs, which its state in force is made of,
+          // `lock.ts` `bindsLogs`, read off the entries as its `fold` reads them, unchecked)
+          let binds = lock_binds_logs(check_es)
+          if (owns || binds) && (serves.contains("heads") || serves.contains("bodies") || serves.contains("logs")) {
             let g_own = match head {
               Some(h) => h.genesis
               None => ""
@@ -1131,4 +1134,24 @@ pub fn ClientCore::lock_station_read_stands(self : ClientCore, address : String)
     Some(h) => same_head_said(h, self.lock_was(ws).head)
     None => false
   }
+}
+
+/// `lock.ts` `bindsLogs`: whether a chain that moved nowhere binds any member to a log of their own (`person`), not
+/// turned off, as its entries say them (unchecked, as `lock-moved.ts` `fold` reads them: the stations check them).
+fn lock_binds_logs(entries : Array[form::Json]) -> Bool {
+  let persons : Map[String, Bool] = Map::new()
+  let mut disabled = false
+  for e in entries {
+    let sub = match form::json_field(form::json_field(Some(e), "body"), "sub") {
+      Some(form::Json::Str(x)) => x
+      _ => ""
+    }
+    match form::json_field(Some(e), "kind") {
+      Some(form::Json::Str("person")) => persons.set(sub, true)
+      Some(form::Json::Str("member.remove")) => persons.remove(sub)
+      Some(form::Json::Str("disable")) => disabled = true
+      _ => ()
+    }
+  }
+  !disabled && persons.length() > 0
 }

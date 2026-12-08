@@ -1,3 +1,4 @@
+import "crypto"
 import "plugin_proto" as proto
 
 fn ck(cond : Bool, msg : String) -> Unit {
@@ -73,4 +74,111 @@ test "cli: a surface no host of this build runs at the version its manifest says
     said = said || proto::jstr_or(i, "code", "") == "api_host_too_old"
   }
   ck(!v.ok && proto::jstr_or(v.report, "stage", "") == "manifest" && said, "refused as too new for this host")
+}
+
+fn leb(out : Array[Int], v : Int) -> Unit {
+  let mut x = v
+  while true {
+    let b = x & 0x7F
+    x = x >> 7
+    if x == 0 {
+      out.push(b)
+      break
+    }
+    out.push(b | 0x80)
+  }
+}
+
+fn section(out : Array[Int], id : Int, body : Array[Int]) -> Unit {
+  out.push(id)
+  leb(out, body.length())
+  for b in body {
+    out.push(b)
+  }
+}
+
+/// A canonical `monoid-plugin-v1` module importing nothing (memory, alloc, free, abi, init, invoke).
+fn canonical_module() -> Bytes {
+  let out = [0, 0x61, 0x73, 0x6D, 1, 0, 0, 0]
+  section(out, 1, [5, 0x60, 1, 0x7F, 1, 0x7F, 0x60, 1, 0x7F, 0, 0x60, 0, 1, 0x7F, 0x60, 2, 0x7F, 0x7F, 1, 0x7E, 0x60, 3, 0x7F, 0x7F, 0x7F, 1, 0x7E])
+  section(out, 3, [5, 0, 1, 2, 3, 4])
+  section(out, 5, [1, 0, 1])
+  let ex : Array[Int] = []
+  leb(ex, 6)
+  for i, n in ["memory", "pion_plugin_alloc", "pion_plugin_free", "monoid_plugin_abi", "monoid_plugin_init", "monoid_plugin_invoke"] {
+    leb(ex, n.length())
+    for k in 0..<n.length() {
+      ex.push(n.code_unit_at(k) & 0xFF)
+    }
+    ex.push(if i == 0 { 2 } else { 0 })
+    leb(ex, if i == 0 { 0 } else { i - 1 })
+  }
+  section(out, 7, ex)
+  section(out, 10, [5, 4, 0, 0x41, 0, 0x0B, 2, 0, 0x0B, 4, 0, 0x41, 1, 0x0B, 4, 0, 0x42, 0, 0x0B, 4, 0, 0x42, 0, 0x0B])
+  let b = Bytes::new(out.length())
+  for i, x in out {
+    b[i] = x as Byte
+  }
+  b
+}
+
+fn api_codes(v : Verdict) -> String {
+  let sb = StringBuilder::new()
+  for i in proto::jarr(v.report, "apiIssues") {
+    sb.write_string(proto::jstr_or(i, "path", "") + "#" + proto::jstr_or(i, "code", "") + " ")
+  }
+  sb.to_string()
+}
+
+test "cli: a mixed package runs as a station runs it: its tools pass, each surface no host here runs is a warning" {
+  let wasm = canonical_module()
+  let text = manifest(crypto::sha256_hex(wasm)).replace(
+    "\"contributes\": { \"sched\": { \"hooks\": [\"score\"], \"protocol\": 2 } }",
+    "\"apiVersions\": { \"tools\": \"v1.0\" }, \"contributes\": { \"tools\": [{ \"name\": \"add\", \"description\": \"Adds.\" }], " +
+    "\"future_panel\": { \"x\": 1 }, \"views\": [{ \"slot\": \"future_slot\", \"title\": \"F\" }] }",
+  )
+  let v = verify(text, wasm)
+  ck(v.ok && proto::jstr_or(v.report, "stage", "") == "audit", "accepted: " + proto::json_text(v.report))
+  ck(api_codes(v) == "contributes.future_panel#api_unsupported_point contributes.views.future_slot#api_unsupported_point ", "each unknown point said: " + api_codes(v))
+  let mut warned = 0
+  for l in v.lines {
+    if l.contains("warning: does not run") {
+      warned = warned + 1
+    }
+  }
+  ck(warned == 2, "two warnings in the text too")
+  // (the unknown point grants nothing: the permissions are the tool's alone)
+  let perms = proto::jarr(v.report, "permissions")
+  ck(perms.length() == 1 && proto::jstr_or(perms[0], "key", "") == "tool", "the tool's permission alone")
+  // (a surface of another API version beside a runnable one: a warning; alone, a refusal)
+  let mixed = text.replace("\"apiVersions\": { \"tools\": \"v1.0\" }", "\"apiVersions\": { \"tools\": \"v1.0\", \"sched\": \"v3.0\" }").replace(
+    "\"future_panel\": { \"x\": 1 }",
+    "\"sched\": { \"hooks\": [\"score\"] }",
+  )
+  let vm = verify(mixed, wasm)
+  ck(vm.ok && api_codes(vm).contains("contributes.sched.protocol#unsupported"), "sched v3.0 beside tools: " + api_codes(vm))
+  let alone = text.replace("\"tools\": \"v1.0\"", "\"tools\": \"v2.0\"")
+  let va = verify(alone, wasm)
+  ck(!va.ok && proto::jstr_or(va.report, "stage", "") == "manifest", "nothing of it runs: refused")
+  // (a manifest a station refuses as malformed is refused here alike: an unknown key is no point)
+  let bad = verify(text.replace("\"future_panel\"", "\"Future-Panel\""), wasm)
+  ck(!bad.ok && proto::json_text(bad.report).contains("unknown_key"), "malformed: refused")
+}
+
+test "cli: a provider of a kind this build does not know beside tools is a warning; the tools pass" {
+  let wasm = canonical_module()
+  let text = manifest(crypto::sha256_hex(wasm)).replace(
+    "\"contributes\": { \"sched\": { \"hooks\": [\"score\"], \"protocol\": 2 } }",
+    "\"apiVersions\": { \"tools\": \"v1.0\" }, \"contributes\": { \"tools\": [{ \"name\": \"add\", \"description\": \"Adds.\" }], " +
+    "\"provider\": { \"kind\": \"calendar\" } }",
+  )
+  let v = verify(text, wasm)
+  ck(v.ok && proto::jstr_or(v.report, "stage", "") == "audit", "accepted: " + proto::json_text(v.report))
+  ck(api_codes(v) == "contributes.provider.calendar#api_unsupported_point ", "the unknown kind said: " + api_codes(v))
+  let perms = proto::jarr(v.report, "permissions")
+  ck(perms.length() == 1 && proto::jstr_or(perms[0], "key", "") == "tool", "the tool's permission alone")
+  // (alone it runs nowhere: refused)
+  let alone = text.replace("\"tools\": [{ \"name\": \"add\", \"description\": \"Adds.\" }], ", "")
+  let va = verify(alone, wasm)
+  ck(!va.ok, "nothing of it runs: refused: " + proto::json_text(va.report))
 }

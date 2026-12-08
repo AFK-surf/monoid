@@ -783,6 +783,20 @@ export function agyUpdate(update: Json): Json {
     const prefix = `Run mcp_${server}_`;
     if (update.title.startsWith(prefix)) return { ...update, title: `mcp__${server}__${update.title.slice(prefix.length)}` };
   }
+  if (update.title.startsWith("MCP Tool ")) {
+    const raw = update.rawInput;
+    if (
+      raw !== null &&
+      typeof raw === "object" &&
+      !Array.isArray(raw) &&
+      typeof raw.ServerName === "string" &&
+      raw.ServerName !== "" &&
+      typeof raw.ToolName === "string" &&
+      raw.ToolName !== ""
+    ) {
+      return { ...update, title: `mcp__${raw.ServerName}__${raw.ToolName}`, rawInput: raw.Arguments ?? {} };
+    }
+  }
   return update;
 }
 /// kiro.ts: Kiro CLI names an MCP tool `Running: @<server>/<tool>`.
@@ -817,25 +831,6 @@ function hasTurnUsage(answer: Json): boolean {
   if (u === null || typeof u !== "object") return false;
   const pos = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && v > 0 ? v : 0);
   return pos(u.inputTokens) + pos(u.cachedReadTokens) + pos(u.cachedWriteTokens) + pos(u.outputTokens) > 0;
-}
-
-/// Core station tools declared in every non-text-only session, including host-isolated (`mcp_only`) sessions where
-/// `HOST_CHAT_TOOLS` are withheld (`station/src/tools/mcp.ts` `CORE` minus `HOST_CHAT_TOOLS`).
-const ALWAYS_DECLARED_STATION_TOOLS = [
-  "chat_state", "chat_history", "chat_read", "job_start", "job_log", "job_list", "job_stop",
-  "station_task", "station_file", "skill_read",
-];
-
-/// Whether a failed ACP station tool call reported that the runtime dropped the `stillfail` MCP server's declarations
-/// (for example `agy`: `Error invalid tool call: unknown tool: "mcp_stillfail_job_list"`). Narrowed to exact quoted
-/// names of tools every non-text-only session declares so invented names, withheld `HOST_CHAT_TOOLS`, and
-/// `station_tool`'s own `unknown tool <name>` replies never restart healthy processes.
-function unknownStationTool(text: string): boolean {
-  const lower = text.toLowerCase();
-  if (!lower.includes('unknown tool: "mcp_')) return false;
-  return ALWAYS_DECLARED_STATION_TOOLS.some(
-    (tool) => lower.includes(`unknown tool: "mcp_stillfail_${tool}"`) || lower.includes(`unknown tool: "mcp_monoid_${tool}"`),
-  );
 }
 
 /// acp.ts `AcpSession` (with agy.ts's, grok.ts's and hermes.ts's own) as it heard a line (`onMessage`) and was given a
@@ -949,7 +944,7 @@ export class AcpReference {
     this.take(update, done, events);
     for (const event of this.live.feed(update)) events.push(live(event));
     if (update?.sessionUpdate === "usage_update") events.push({ type: "usage", update, owner: this.turn.owner });
-    if (done !== null && done.failed && stationTool(done.name) && (unreachable(done.text) || unknownStationTool(done.text))) events.push({ type: "toolsLost", why: chars(done.text, 300) });
+    if (done !== null && done.failed && stationTool(done.name) && unreachable(done.text)) events.push({ type: "toolsLost", why: chars(done.text, 300) });
   }
 
   private unprompted(events: Json[]): boolean {

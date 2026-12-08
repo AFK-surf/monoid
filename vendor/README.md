@@ -91,7 +91,11 @@ the same.
 - **noq-udp 1.3.0** (src/lib.rs, src/unix.rs, src/apple_fast.rs): `set_dscp`, a DSCP every datagram of the process is
   sent with, above its ECN bits in the `IP_TOS` / `IPV6_TCLASS` message each send carries (on Linux that message
   replaces the socket's TOS byte, so a `setsockopt` would be lost). 0, the default, sends the bytes upstream does. The
-  mesh addon sets it from `STILLFAIL_MESH_DSCP` (docs/station-lan-firewall.md); `try_send_with_dscp` is for its tests.
+  mesh addon and `stillfail-rescue` set it from `STILLFAIL_MESH_DSCP` (docs/station-lan-firewall.md);
+  `try_send_with_dscp` is for its tests. `send` in `src/unix.rs` also latches `sendmsg_einval` only after retrying
+  without the `IP_TOS` cmsg succeeds or returns `WouldBlock`, so a destination `EINVAL` (such as port 0 or a
+  route/source mismatch on Mainline DHT sockets) does not disable `IP_TOS` DSCP marking for later datagrams on that
+  socket.
 - **noq-udp 1.3.0** (src/unix.rs, src/apple_fast.rs): `recv_single` resets `msghdr` before each `recvmsg` call and
   checks errors before `MSG_TRUNC` (backport of n0-computer/noq#884, GHSA-6pp4-4cxf-xf88). Before this fix, one
   datagram larger than the receive buffer left `MSG_TRUNC` set on the header. Subsequent `EAGAIN` errors did not clear

@@ -76,6 +76,23 @@ function normalizeTeam(raw: unknown): { id?: string; name?: string } | undefined
   return { ...(id !== undefined ? { id } : {}), ...(name !== undefined ? { name } : {}) };
 }
 
+function normalizeTenantAsTeam(raw: unknown): { id?: string; name?: string } | undefined {
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const tenant = raw as Record<string, unknown>;
+  const id = nonEmptyString(tenant.key) ?? nonEmptyString(tenant.id);
+  const name = nonEmptyString(tenant.name);
+  if (id === undefined && name === undefined) return undefined;
+  return { ...(id !== undefined ? { id } : {}), ...(name !== undefined ? { name } : {}) };
+}
+
+function normalizeDescribedTeam(described?: Described | null): { id?: string; name?: string } | undefined {
+  if (described == null) return undefined;
+  const id = nonEmptyString(described.identity?.teamId) ?? nonEmptyString(described.team);
+  const name = nonEmptyString(described.identity?.team);
+  if (id === undefined && name === undefined) return undefined;
+  return { ...(id !== undefined ? { id } : {}), ...(name !== undefined ? { name } : {}) };
+}
+
 function normalizeBindForHub(raw: unknown): ConnectorConfig {
   const b = raw !== null && typeof raw === "object" && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
   const runtime = runtimeKind(b.runtime) ?? "claude";
@@ -107,7 +124,7 @@ export function describeFromEntry(entry: ConnectorConfig, workspace: string): De
   const requireMention = mode === "multi-session" ? true : entry.requireMention !== false;
   const bind = normalizeBindForHub(entry.bind);
   const botName = nonEmptyString(own.botName) ?? "";
-  const team = kind === "slack" ? (normalizeTeam(own.team)?.id ?? null) : null;
+  const team = kind === "slack" ? (normalizeTeam(own.team)?.id ?? null) : (normalizeTenantAsTeam(own.tenant)?.id ?? null);
   return {
     kind,
     workspace,
@@ -132,14 +149,16 @@ export function describeFromEntry(entry: ConnectorConfig, workspace: string): De
   };
 }
 
-export function hubConfigFromStation(entry: ConnectorConfig, here: string): ConnectorConfig {
+export function hubConfigFromStation(entry: ConnectorConfig, here: string, described?: Described | null): ConnectorConfig {
   const kind = entry.kind === "feishu" ? "feishu" : "slack";
   const own = entry[kind] !== null && typeof entry[kind] === "object" ? (entry[kind] as Record<string, unknown>) : {};
   const isLark = kind === "feishu" && own.domain === "lark";
   const mode = entry.mode === "single-session" ? "single-session" : "multi-session";
-  const botName = nonEmptyString(own.botName);
-  const botImage = nonEmptyString(own.botImage);
-  const team = normalizeTeam(own.team);
+  const botName = nonEmptyString(own.botName) ?? nonEmptyString(described?.identity?.botName) ?? nonEmptyString(described?.botName);
+  const botImage = nonEmptyString(own.botImage) ?? nonEmptyString(described?.identity?.botImage);
+  const team = (kind === "feishu" ? normalizeTenantAsTeam(own.tenant) : undefined)
+    ?? normalizeTeam(own.team)
+    ?? normalizeDescribedTeam(described);
   const settings = kind === "slack"
     ? {
       ...(botName !== undefined ? { botName } : {}),
@@ -151,6 +170,8 @@ export function hubConfigFromStation(entry: ConnectorConfig, here: string): Conn
       threads: own.threads === true,
       directThreads: own.directThreads === true,
       ...(botName !== undefined ? { botName } : {}),
+      ...(botImage !== undefined ? { botImage } : {}),
+      ...(team !== undefined ? { team } : {}),
     };
   return {
     kind: isLark ? "lark" : kind,
@@ -177,6 +198,7 @@ export function stationConfigFromHub(raw: ConnectorConfig | null, id: string, wo
   const botName = nonEmptyString(settings.botName);
   const botImage = nonEmptyString(settings.botImage);
   const team = normalizeTeam(settings.team);
+  const feishuTeam = team ?? normalizeTenantAsTeam(settings.tenant);
   const own = kind === "slack"
     ? {
       appToken: rawNonEmpty(credentials.appToken) ?? "",
@@ -192,6 +214,8 @@ export function stationConfigFromHub(raw: ConnectorConfig | null, id: string, wo
       threads: settings.threads === true,
       directThreads: settings.directThreads === true,
       ...(botName !== undefined ? { botName } : {}),
+      ...(botImage !== undefined ? { botImage } : {}),
+      ...(feishuTeam?.id !== undefined ? { tenant: { key: feishuTeam.id, name: feishuTeam.name ?? "" } } : {}),
     };
   if (!hasRequiredCredentials(kind, own)) throw new Refused(400, "The Hub connector export is missing its credentials");
   const mode = raw.mode === "single-session" ? "single-session" : "multi-session";

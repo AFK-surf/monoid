@@ -374,6 +374,7 @@ fn handle_comma_put(
   let eff_ws = target_ws.unwrap_or(home_ws)
   let models_map = comma_task_models_for_actor(data, eff_ws, home_ws, db)
   let mut delivered_any = false
+  let mut began = false
   let tx_res = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
     // Ensure session row exists and belongs to the connect's current workspace (P0-1)
     let sess_exists = t.first("SELECT key, COALESCE(ws, ?2) AS ws FROM sessions WHERE key=?1 LIMIT 1", [base_codec::json_str(key), base_codec::json_str(home_ws)])?
@@ -382,6 +383,7 @@ fn handle_comma_put(
       _ => ()
     }
     if sess_exists.is_none() {
+      began = true
       let (rt, prof, prof_model) = if req_rt != "" {
         resolve_connect_profile(data, req_rt, "")
       } else {
@@ -529,6 +531,9 @@ fn handle_comma_put(
   match tx_res {
     Err(e) => return Err(e.message)
     Ok(_) => ()
+  }
+  if began {
+    chat_made(owner, key, now)
   }
   if delivered_any {
     match deliver_pending(w, s, engine, db, owner) {

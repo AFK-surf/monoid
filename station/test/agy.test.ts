@@ -677,7 +677,10 @@ test("backgrounded agy tool calls do not disarm the stall watchdog (during turn,
   assert.deepEqual(ended(steered.events), [], "foreground call holds off stall before steering");
   const askedBeforeSteer = time.asked();
   assert.equal(await s4.steer("deaf-silent"), true);
-  await time.begun(askedBeforeSteer + 1);
+  // Wait for both heardHosted()'s synchronous #armStall (acp.ts:375) and its post-settled() .then #armStall
+  // (acp.ts:376, after ending() writes usage to transcript / syncs holding state); injectPrompt() does not arm
+  // while call:bg1 is still in #calls.
+  await time.begun(askedBeforeSteer + 2);
   await time.adjust(AGY_STALL_MS - 1);
   await settle(20);
   assert.deepEqual(ended(steered.events), [], "not stalled before AGY_STALL_MS after steering");
@@ -915,7 +918,12 @@ test("agyFastReset passive wait after assistant text on a backgrounded call is b
   assert.deepEqual(ended(onSteer.events), [], "alive during passive wait before steer");
   const askedBeforeSteer = time.asked();
   assert.equal(await sSteer.steer("deaf-silent"), true);
-  await time.begun(askedBeforeSteer + 1);
+  // Wait for all three #armStall calls triggered by steer("deaf-silent"): (1) injectPrompt() (acp.ts:662, since
+  // call:bg1 is already backgrounded), (2) heardHosted()'s synchronous re-arm on fake/agy.mjs's superseded prompt
+  // reply (acp.ts:375), and (3) heardHosted()'s post-settled() .then re-arm (acp.ts:376) after ending() flushes the
+  // superseded prompt's usage line to the transcript. Without waiting for (3), slow disk I/O lets .then() re-arm
+  // during settle(20) after time.adjust(AGY_STALL_MS - 1) and reset the 4m watchdog.
+  await time.begun(askedBeforeSteer + 3);
   await time.adjust(AGY_STALL_MS - 1);
   await settle(20);
   assert.deepEqual(ended(onSteer.events), [], "not stalled 1 ms before AGY_STALL_MS after steer");

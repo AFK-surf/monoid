@@ -39,7 +39,7 @@ import { CLOSED_CARDS_PENDING } from "../store/legacy-closed-cards.ts";
 import { PEOPLE_TIME_PENDING } from "../store/legacy-people-since.ts";
 import { SESSION_BINDINGS_PENDING } from "../store/session-bindings-index.ts";
 import { OUTFLOW_CHATS_PENDING } from "./outflow.ts";
-import { LAST_MESSAGE_PENDING, LEGACY_EDITS_PENDING, LEGACY_SAID_PENDING, PAGE_LETTER_PENDING, REMOTE_RUNS_PENDING, SAID_PENDING, TURN_COUNT_PENDING, USAGE_CHATS_PENDING } from "./store.ts";
+import { CLOUD_CHAT_PENDING, CLOUD_TRANSCRIPTS_PENDING, LAST_MESSAGE_PENDING, LEGACY_EDITS_PENDING, LEGACY_SAID_PENDING, PAGE_LETTER_PENDING, REMOTE_RUNS_PENDING, SAID_PENDING, TURN_COUNT_PENDING, USAGE_CHATS_PENDING } from "./store.ts";
 import { HttpError } from "./views.ts";
 import { code, validCode } from "../ops/notice-code.ts";
 import { genericRefusal } from "../api/request.ts";
@@ -58,7 +58,14 @@ const IDLE_MS = 60_000;
 export const READS_PENDING = [LEGACY_EDITS_PENDING, LEGACY_SAID_PENDING, PAGE_LETTER_PENDING, LAST_MESSAGE_PENDING, SESSION_BINDINGS_PENDING,
   CC_SESSIONS_PENDING, JOB_NAME_FIRST_PENDING, CARD_POSTS_PENDING, CLOSED_CARDS_PENDING, PEOPLE_TIME_PENDING, TURN_COUNT_PENDING,
   SAID_PENDING, USAGE_CHATS_PENDING, REMOTE_RUNS_PENDING, OUTFLOW_CHATS_PENDING, RECENT_CHAT_PENDING,
-  SESSION_LIST_PENDING, JOB_ENDED_TIME_PENDING];
+  SESSION_LIST_PENDING, JOB_ENDED_TIME_PENDING, CLOUD_CHAT_PENDING, CLOUD_TRANSCRIPTS_PENDING];
+
+/// What brings back what a cloud archive holds before a read refused for it is asked again (replica/cloud-archive.ts):
+/// chats by thread id, histories by session key. Unset: such a read is refused as it came.
+export type CloudBack = {
+  chats: (threads: number[], signal?: AbortSignal) => Promise<void>;
+  transcripts: (sessions: string[], signal?: AbortSignal) => Promise<void>;
+};
 
 /// A read that waited or took longer than this is logged, with what it was.
 const SLOW_MS = 2_000;
@@ -121,14 +128,14 @@ const stopping = () => new HttpError(502, "station stopping", { errorCode: code(
 /// including new kinds not yet classified, leave room for these, and these go before them: a slow transcript or resource
 /// snapshot can block just as a slow aggregate can. A machine sample (api/host.ts), one job, the jobs up without
 /// their chats, live sidebar delta pushes (`sharedOf`), push notification lookups (`turnNotices`, `saidNotices`),
-/// bounded chat-list search (`searchChatList`), and a session's messages waiting for it (`pendingDeliveries`, on the
+/// bounded chat-list pages and search (`recentChatList`, `searchChatList`), and a session's messages waiting for it (`pendingDeliveries`, on the
 /// way of a message to its agent) are interactive too; jobs with their chats (an older device's, the sidebar made for
 /// it) and workload/usage aggregates (`usage`, `usageWorkload`) are bulk reads. So is the mesh's scope directory
 /// (`internalMeshControl`, small and on the way of every other station's exchange): behind a 24 s statistics read it
 /// held ten stations' `meshScopes.exchange` 22–24 s (2026-11-28). On the `places` line (`room: true`), `sessionPlace`
 /// (file preview) and `machineSession` (single-session preview/resume) are interactive so full-disk `machineSessions`
 /// and `memory` walks always leave one slot for them.
-const INTERACTIVE = new Set(["thread", "chats", "sharedChats", "sharedOf", "chatMarks", "session", "summary", "latestMessages", "openedChatSaid", "chatHistoryMessages", "historyPendingCard", "stateQuestion", "statePendingCard", "deliveryCardState", "pendingDeliveries", "turnNotices", "saidNotices", "searchChatList", "job", "internalMeshControl", "sessionPlace", "machineSession"]);
+const INTERACTIVE = new Set(["thread", "chats", "sharedChats", "sharedOf", "chatMarks", "session", "summary", "latestMessages", "openedChatSaid", "chatHistoryMessages", "historyPendingCard", "stateQuestion", "statePendingCard", "deliveryCardState", "pendingDeliveries", "turnNotices", "saidNotices", "recentChatList", "searchChatList", "job", "internalMeshControl", "sessionPlace", "machineSession"]);
 
 /// One thread's current or older page is interactive. An `after` or explicit range can ask for an unbounded amount on
 /// older clients, so it remains in the background until that request is paged end to end.
@@ -256,6 +263,8 @@ export class Readers {
   private inFlightSessionPlace = new Map<string, InFlightRead>();
   /// The station's data directory, whose database they read.
   readonly data: string;
+  /// What a cloud archive brings back (`CloudBack`), set by the copies' part as it starts.
+  cloudBack: CloudBack | null = null;
   /// What answers in a program's place: a test's reference (test/reference.ts).
   private readonly reference: ((data: string) => ReaderLike) | undefined;
   private readonly backfill: BackfillOptions;
@@ -813,6 +822,20 @@ export class Readers {
         }
         if (error.message === JOB_ENDED_TIME_PENDING) {
           await this.prepareJobEndedTime(signal);
+          continue;
+        }
+        if (error.message.startsWith(CLOUD_CHAT_PENDING) && this.cloudBack !== null) {
+          let threads: unknown;
+          try { threads = JSON.parse(error.message.slice(CLOUD_CHAT_PENDING.length)); } catch { throw error; }
+          if (!Array.isArray(threads) || threads.length === 0 || !threads.every((t) => Number.isSafeInteger(t))) throw error;
+          await this.cloudBack.chats(threads as number[], signal);
+          continue;
+        }
+        if (error.message.startsWith(CLOUD_TRANSCRIPTS_PENDING) && this.cloudBack !== null) {
+          let sessions: unknown;
+          try { sessions = JSON.parse(error.message.slice(CLOUD_TRANSCRIPTS_PENDING.length)); } catch { throw error; }
+          if (!Array.isArray(sessions) || sessions.length === 0 || !sessions.every((key) => typeof key === "string")) throw error;
+          await this.cloudBack.transcripts(sessions as string[], signal);
           continue;
         }
         if (error.message.startsWith(PAGE_LETTER_PENDING)) {

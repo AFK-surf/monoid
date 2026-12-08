@@ -8,12 +8,15 @@ import { BETA } from "../channel.ts";
 import { PREVIEW_ORIGIN } from "../previewOrigin.ts";
 import { takeShare } from "./share.ts";
 import { ErrorGate, isNoise, thrownText } from "./client-error.ts";
-import { planLinkHandoff, STAY_IN_WEB_KEY } from "./link-handoff.ts";
+import { LINK_OPENS_APP, LINK_OPENS_KEY, planLinkHandoff, STAY_IN_WEB_KEY } from "./link-handoff.ts";
+import { PageHistory, placeOf } from "./page-history.ts";
+import { signInFrom } from "../login/return-to.ts";
 import { installWebReports } from "./reports.ts";
 import { CoreWorker } from "./core-worker.ts";
 import { PushSubscriber } from "./push.ts";
 import { pageLife } from "./page-life.ts";
-import { bootGoesWithFirstFrame, bootMarkOut, fetchedAhead } from "./boot.ts";
+import { DriveHeld, type DriveCall } from "./drive-held.ts";
+import { bootGoesWithFirstFrame, bootMarkOut, bootWaits, fetchedAhead } from "./boot.ts";
 import { ScreenPeripherals } from "./screen-peripherals.ts";
 import { type KeptIn, ReferralClaimer, taken } from "./referral.ts";
 import { handedOn } from "../login/handed.ts";
@@ -176,7 +179,8 @@ interface MbHostFiles {
 /// host (`blob.hostFile`: the page's File for it, web/host.js H.heldFile), as the native engines' bridge takes them
 /// (client/core-ts/src/hosts/bridge.ts).
 function withFiles(message: unknown, bytes: Uint8Array | null): unknown {
-  const m = message as { call?: unknown; params?: { files?: unknown } } | null;
+  const m = message as { call?: unknown; params?: { files?: unknown; blob?: { hostFile?: unknown } } } | null;
+  if ((m?.call === "drive.upload.part" || m?.call === "drive.upload.release") && typeof m.params?.blob?.hostFile === "number") return withDriveFile(m);
   if (m?.call !== "composer.add" || !Array.isArray(m.params?.files)) return message;
   const out = structuredClone(m) as typeof m & { params: { files: unknown[] } };
   for (const f of out.params.files as { blob?: { hostBytes?: unknown; hostFile?: unknown; type?: unknown } }[]) {
@@ -195,7 +199,16 @@ function withFiles(message: unknown, bytes: Uint8Array | null): unknown {
   return out;
 }
 
+/// The files going up into a drive held by the host, by their ids there (drive-held.ts).
+const driveHeld = new DriveHeld();
+
+/// A drive's `drive.upload.part` or `drive.upload.release` of a file the host holds, as the web's core takes it.
+function withDriveFile(m: DriveCall): unknown {
+  return driveHeld.take(m, (id) => (host() as (MbHost & MbHostFiles) | undefined)?.heldFile?.(id) ?? null);
+}
+
 function stop(): void {
+  driveHeld.clear();
   peripherals.stop();
   cores.stop();
 }
@@ -207,9 +220,10 @@ installWebReports(String(BUILT_AT));
   send,
   stop,
   // Signing in is the web's sign-in page (web/src/login, no core: `url`, the core's own way there, is not taken), which
-  // brings it back here (mbui/core's js.mbt `auth_return_to`) with the account for this page's core (handOver).
+  // brings it back here (mbui/core's js.mbt `auth_return_to`) with the account for this page's core (handOver): to
+  // the address whole, its fragment too (an invitation's token).
   signIn: (_url: string) => {
-    location.assign(`/login?return_to=${encodeURIComponent(location.pathname + location.search)}`);
+    location.assign(signInFrom(location));
     return true;
   },
 };
@@ -266,7 +280,8 @@ const appFetched = fetchedAhead(appScript);
 // (named by this build: a page of a newer build never runs an older app's script from the browser's cache)
 await load(`/mbui/host.js?b=${BUILT_AT}`);
 // mbui.html's mark while the app comes, taken away with the app's first frame (boot.ts)
-bootGoesWithFirstFrame(host() as never);
+let firstFrameDrawn = false;
+bootGoesWithFirstFrame(host() as never, () => { firstFrameDrawn = true; });
 // where a web service's page is shown (cloud/src/preview.ts, the host's site view)
 (host() as { siteFrame?: string } | undefined)!.siteFrame = `${PREVIEW_ORIGIN}/_stillfail/frame`;
 // what /share was given, for the app to take (share.ts), said before the app runs
@@ -278,8 +293,33 @@ await starting;
 await cores.handOver;
 referral.want();
 await appFetched;
-await bootMarkOut();
-await load(appScript);
+// Keep the boot mark visible and `bootWaits()` armed while `app.js` downloads and instantiates the Pion Wasm module,
+// fade the mark right before Wasm `main()` runs, and await full async boot so failures reject into `start.ts`'s
+// `bootFailed()` instead of hanging or registering the Service Worker `stillfailShowing` handler on a dead page.
+let markOut: Promise<void> | null = null;
+const fadeMark = () => (markOut ??= bootMarkOut());
+let appBoot: Promise<unknown> | null = null;
+const bootGlobal = globalThis as {
+  __mbappBoot?: (p: Promise<unknown>) => void;
+  __mbBeforeRun?: () => Promise<void>;
+};
+bootGlobal.__mbappBoot = (p) => { appBoot = p; };
+bootGlobal.__mbBeforeRun = async () => {
+  await fadeMark();
+  bootWaits();
+};
+try {
+  await load(appScript);
+  if (appBoot !== null) {
+    await appBoot;
+  } else {
+    await fadeMark();
+    bootWaits();
+  }
+} finally {
+  delete bootGlobal.__mbappBoot;
+  delete bootGlobal.__mbBeforeRun;
+}
 for (const name of ["jetbrains_mono.ttf", "math_glyphs.gz", "share_400.gz", "share_600.gz"])
   void fetchCarried(name).then(() => (host() as { requestFrame?(): void } | undefined)?.requestFrame?.());
 
@@ -328,10 +368,11 @@ void subscribePush();
 void navigator.permissions?.query({ name: "notifications" }).then((status) => {
   status.addEventListener("change", () => void subscribePush());
 }, () => undefined);
-// The service worker's asks of a notice (public/sw.js), answered once the app runs (a page that has not answered is
-// not taken for the app's): whether this page shows them itself (any answer: its app runs), and a notice tapped opened
-// here.
+// The service worker's asks of a notice (public/sw.js), answered once the app has presented its first frame (a page
+// that has not answered is not taken for the app's): whether this page shows them itself (any answer: its app runs),
+// and a notice tapped opened here.
 navigator.serviceWorker?.addEventListener("message", (event: MessageEvent) => {
+  if (!firstFrameDrawn) return;
   const data = event.data as { stillfailNavigate?: unknown; stillfailShowing?: unknown } | null;
   if (data?.stillfailShowing) {
     event.ports[0]?.postMessage({ showing: document.visibilityState === "visible" });
@@ -344,20 +385,22 @@ navigator.serviceWorker?.addEventListener("message", (event: MessageEvent) => {
   h.noticeTapped(opens);
 });
 
-/// The page's address as a link the app was opened with (mbui's system channel, `{"link": url}`: a chat's
-/// /w/…/chats/… or /o/… page, or /w/…/login/…, as the app takes one the system opens it with), as it loads and as the
-/// browser goes back or forward to another; the app's own page names nothing. On initial load in a desktop browser,
-/// also hands the link to the desktop app via its URL scheme (`stillfail://…`, `stillfail-beta://…`) so a link clicked
-/// in Slack or another app opens the matching desktop app channel (`still.fail` vs `youdid.wtf`), unless the link was
-/// explicitly opened in the browser from the app (`web=1`).
-function tellLink(initial = false): void {
-  let storedStay: string | null = null;
+/// The channel the app hears the page on (pion/app's sfbase web_history.pion `web_page_channel`): the tab's own back
+/// and forward, and the desktop app a link can open in.
+const PAGE_CHANNEL = "stillfail.page";
+const tellApp = (said: unknown) => host()?.post(PAGE_CHANNEL, JSON.stringify(said));
+
+const storedIn = (storage: () => Storage, key: string): string | null => {
   try {
-    storedStay = sessionStorage.getItem(STAY_IN_WEB_KEY);
+    return storage().getItem(key);
   } catch {
-    storedStay = null;
+    return null;
   }
-  const plan = planLinkHandoff({
+};
+
+/// The page's address as the app takes it and as the desktop app would (link-handoff.ts); `initial`: as it loads.
+function planHere(initial: boolean, revisit: boolean) {
+  return planLinkHandoff({
     href: location.href,
     hostname: location.hostname,
     pathname: location.pathname,
@@ -367,8 +410,72 @@ function tellLink(initial = false): void {
     initial,
     webdriver: Boolean(navigator.webdriver),
     userAgent: navigator.userAgent,
-    storedStay,
+    storedStay: storedIn(() => sessionStorage, STAY_IN_WEB_KEY),
+    linkOpens: storedIn(() => localStorage, LINK_OPENS_KEY),
+    revisit,
   });
+}
+
+/// The tab's history and address, the same as the app's (page-history.ts): the app says where it is
+/// (`stillfail.page.place`), the person's own back and forward are told to it.
+const pageHistory = new PageHistory(
+  {
+    state: () => history.state as unknown,
+    here: () => location.pathname + location.search + location.hash,
+    push: (state, to) => history.pushState(state, "", to),
+    replace: (state, to) => history.replaceState(state, "", to),
+    go: (by) => history.go(by),
+  },
+  (went) => tellApp(went),
+  () => planHere(false, true).appLink ?? "",
+);
+
+/// The desktop app's address for the link the page loaded on, where it is only offered (link-handoff.ts).
+let desktopOffer: string | null = null;
+
+/// What the app tells the page by name (hostapi's app_tell, past the host's own `invar.page.*`): the page's own
+/// names taken here, any other left to what the host had (its `said` too).
+const hostCalls = (host() as { appCalls?: { tell?(name: string, arg: string): void; said?(name: string): string } } | undefined)!.appCalls;
+(host() as { appCalls?: unknown } | undefined)!.appCalls = {
+  ...hostCalls,
+  tell(name: string, arg: string): void {
+    if (name === "stillfail.page.place") {
+      const place = placeOf(arg);
+      if (place !== null) {
+        try {
+          pageHistory.place(place);
+        } catch {
+          // An address the page may not set (a browser's limit on how often): the next one puts it right.
+        }
+      }
+      return;
+    }
+    if (name !== "stillfail.page.handoff") {
+      hostCalls?.tell?.(name, arg);
+      return;
+    }
+    // The offer taken: this browser hands its links to the desktop app from now on; or let go of again.
+    try {
+      if (arg === "open") localStorage.setItem(LINK_OPENS_KEY, LINK_OPENS_APP);
+      else localStorage.removeItem(LINK_OPENS_KEY);
+    } catch {
+      // Storage refused: opened this once, not remembered.
+    }
+    if (arg === "open" && desktopOffer !== null) location.assign(desktopOffer);
+  },
+};
+
+/// The page's address as a link the app was opened with (mbui's system channel, `{"link": url}`: a chat's
+/// /w/…/chats/… or /o/… page, or /w/…/login/…, as the app takes one the system opens it with), as it loads; the app's
+/// own page names nothing. The link takes the place of where the app starts (`led`: no entry added for it, so a page
+/// loaded again does not grow the tab's history). A link opened from another app in a desktop browser can also open
+/// in the desktop app (`stillfail://…`, `stillfail-beta://…`, the channel matching `still.fail` vs `youdid.wtf`): the
+/// app offers it, and hands it over at once only where the person chose so before (link-handoff.ts), unless the link
+/// was explicitly opened in the browser from the app (`web=1`).
+function tellLink(): void {
+  const navigation = performance.getEntriesByType?.("navigation")[0] as PerformanceNavigationTiming | undefined;
+  const revisit = pageHistory.known || (navigation !== undefined && navigation.type !== "navigate");
+  const plan = planHere(true, revisit);
   if (plan.appLink === null) return;
   if (plan.saveStay !== null) {
     try {
@@ -384,10 +491,15 @@ function tellLink(initial = false): void {
       // Address replacement refused: continue with the normalized link.
     }
   }
+  tellApp({ led: true });
   host()?.post("system", JSON.stringify({ link: plan.appLink }));
   if (plan.desktopUrl !== null) {
+    tellApp({ handoff: "opened" });
     location.assign(plan.desktopUrl);
+  } else if (plan.offerUrl !== null) {
+    desktopOffer = plan.offerUrl;
+    tellApp({ handoff: "offer" });
   }
 }
-tellLink(true);
-addEventListener("popstate", () => tellLink(false));
+tellLink();
+addEventListener("popstate", () => pageHistory.popped());

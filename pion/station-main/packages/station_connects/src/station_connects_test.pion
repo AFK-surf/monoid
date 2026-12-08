@@ -2,6 +2,7 @@
 // vectors for `station_connects` (covering all Wave 15-B P1 & P2 requirements).
 
 import "base_codec"
+import "crypto"
 import "station_common"
 
 fn str_slice(s : String, start : Int, end : Int) -> String {
@@ -2126,9 +2127,9 @@ test "weixin: thread parsing, origin pinning, markdown/card/cdn parity, bound-us
 
 test "weixin crypto: AES-128-ECB PKCS#7, key parsing, and MD5 vectors" {
   // RFC 1321 MD5 vectors
-  assert_eq_str(weixin_md5_hex("".to_bytes()), "d41d8cd98f00b204e9800998ecf8427e", "md5 empty")
-  assert_eq_str(weixin_md5_hex("abc".to_bytes()), "900150983cd24fb0d6963f7d28e17f72", "md5 abc")
-  assert_eq_str(weixin_md5_hex("message digest".to_bytes()), "f96b697d7cb7938d525a2f31aaf161d0", "md5 message digest")
+  assert_eq_str(crypto::md5_hex("".to_bytes()), "d41d8cd98f00b204e9800998ecf8427e", "md5 empty")
+  assert_eq_str(crypto::md5_hex("abc".to_bytes()), "900150983cd24fb0d6963f7d28e17f72", "md5 abc")
+  assert_eq_str(crypto::md5_hex("message digest".to_bytes()), "f96b697d7cb7938d525a2f31aaf161d0", "md5 message digest")
 
   // AES key parsing: 32-char hex, base64 of 16 raw bytes, base64 of 32-char ASCII hex
   let hex_key = "000102030405060708090a0b0c0d0e0f"

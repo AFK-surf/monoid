@@ -276,7 +276,7 @@ fn decode_remote_post_ts(v : base_codec::Json) -> Result[String, String] {
 /// `account`: a new chat's run and why it is refused where the workspace's scheduling policy is in force
 /// (connect_account_sched.pion `connect_run`, of the event and the connect's bind as its station said it: the hub's
 /// description's, else the one the forwarding station sent), none given: as with no policy.
-fn handle_connect_event_db(db : sql_db::Db, data : String, here : String, home_ws : Option[String], now : Int64, peer : String, workspace : String, request : base_codec::Json, imported : Option[String] = None, account : Option[(host_connects::ConnectInboundEvent, base_codec::Json) -> (Option[InboundRun], String)] = None) -> Result[Bool, String] {
+fn handle_connect_event_db(db : sql_db::Db, data : String, here : String, home_ws : Option[String], now : Int64, peer : String, workspace : String, request : base_codec::Json, imported : Option[String] = None, account : Option[(host_connects::ConnectInboundEvent, base_codec::Json) -> (Option[InboundRun], String)] = None, made~ : Array[String] = []) -> Result[Bool, String] {
   let known = prop(request, "connect")
   let (id, origin) = if peer == station_mesh::HUB_PEER {
     let wire = field(request, "connect")
@@ -368,7 +368,7 @@ fn handle_connect_event_db(db : sql_db::Db, data : String, here : String, home_w
       } else { base_codec::json_null() }
       let bind = prop(if from_hub { desc } else { prop(request,"described") },"bind")
       let (picked, refused) = match account { Some(f) => f(ev, bind); None => (None, "") }
-      handle_connect_inbound_in_db(db,data,home_ws,now,ev,hub_description=desc,picked=picked,refused=refused,quoted=quoted,quoted_text=quoted_text,quoted_files_json=quoted_files_json)
+      handle_connect_inbound_in_db(db,data,home_ws,now,ev,hub_description=desc,picked=picked,refused=refused,quoted=quoted,quoted_text=quoted_text,quoted_files_json=quoted_files_json,made=made)
     }
   }
 }
@@ -537,8 +537,12 @@ fn Remoting::connect_event(self : Remoting, w : World, s : Scope, engine : Sessi
   let account = fn(ev : host_connects::ConnectInboundEvent, bind : base_codec::Json) -> (Option[InboundRun], String) {
     connect_run(Some(w), self.db, owner, if ev.workspace != "" { Some(ev.workspace) } else { home }, None, fn() -> InboundRun { inbound_run(self.data, ev, bind, None) }, owner.wall_ms(w), bound=connect_bound(ev, bind))
   }
-  match handle_connect_event_db(self.db, self.data, here, home, clock_now_ms(w), author, req.workspace, request, imported=imported, account=Some(account)) {
+  let made : Array[String] = []
+  let now = clock_now_ms(w)
+  match handle_connect_event_db(self.db, self.data, here, home, now, author, req.workspace, request, imported=imported, account=Some(account), made~) {
     Ok(deliver) => {
+      // (each chat this event began, its rows committed: the plugins' `chat.created`)
+      for k in made { chat_made(owner, k, now) }
       if deliver {
         match deliver_pending(w, s, engine, self.db, owner) { Err(e) => io_eprintln(w, e); _ => () }
       }
@@ -698,19 +702,10 @@ fn submit_remote_group_live(
       // Local Feishu connect hosted on this station: drive `feishu_working_dispatch` off-actor.
       match local_connect_entry(data, connect_id) {
         Some(c) if c.kind == "feishu" => {
-          let job = Job::LocalFeishuWorking(LocalFeishuWorkingJob::{
-            data: data,
-            local: connect_id,
-            workspace: want_ws,
-            stands: stands,
-            ch: space,
-            tts: thread_ts,
-            mts: trigger_ts,
-            status_text: status_text,
-            page_url: page_url.unwrap_or(""),
-          })
+          let job = Job::LocalFeishuWorking(LocalFeishuWorkingJob::{ data: data, local: connect_id, workspace: want_ws, stands: stands, ch: space, tts: thread_ts, mts: trigger_ts, status_text: status_text, page_url: page_url.unwrap_or("") })
           let _ = submit_routed_forward(connect_pool, waits, job)
         }
+        Some(c) if c.kind == "slack" => submit_local_slack_live(connect_pool, waits, data, connect_id, want_ws, stands, space, thread_ts, SlackLiveAction::Working(status_text, trigger_ts))
         _ => ()
       }
       return

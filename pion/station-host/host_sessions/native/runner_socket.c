@@ -356,6 +356,27 @@ int host_runner_write(int fd, const char *line, long length) {
     return rc;
 }
 
+long host_runner_read_timeout(int fd, char *buf, long cap, long timeout_ms) {
+    if (fd < 0 || !buf || cap <= 0) return -2;
+    SOCKET s = (SOCKET)(uintptr_t)fd;
+    fd_set rfds;
+    FD_ZERO(&rfds);
+    FD_SET(s, &rfds);
+    struct timeval tv;
+    if (timeout_ms < 0) timeout_ms = 0;
+    tv.tv_sec = (long)(timeout_ms / 1000);
+    tv.tv_usec = (long)((timeout_ms % 1000) * 1000);
+    int ready = select(0, &rfds, NULL, NULL, &tv);
+    if (ready == 0) return -1;
+    if (ready < 0) return -2;
+    int n = recv(s, buf, (int)(cap > 65536 ? 65536 : cap), 0);
+    if (n > 0) return (long)n;
+    if (n == 0) return 0;
+    int err = WSAGetLastError();
+    if (err == WSAEWOULDBLOCK) return -1;
+    return -2;
+}
+
 typedef struct {
     HANDLE hproc;
     SOCKET wsock;
@@ -841,6 +862,29 @@ int host_runner_write(int fd, const char *line, long length) {
         length -= n;
     }
     return 0;
+}
+
+long host_runner_read_timeout(int fd, char *buf, long cap, long timeout_ms) {
+    if (fd < 0 || !buf || cap <= 0) return -2;
+    if (timeout_ms < 0) timeout_ms = 0;
+    struct pollfd pfd;
+    pfd.fd = fd;
+    pfd.events = POLLIN;
+    pfd.revents = 0;
+    int rc;
+    do {
+        rc = poll(&pfd, 1, (int)(timeout_ms > 60000 ? 60000 : timeout_ms));
+    } while (rc < 0 && errno == EINTR);
+    if (rc == 0) return -1;
+    if (rc < 0) return -2;
+    ssize_t n;
+    do {
+        n = recv(fd, buf, (size_t)(cap > 65536 ? 65536 : cap), 0);
+    } while (n < 0 && errno == EINTR);
+    if (n > 0) return (long)n;
+    if (n == 0) return 0;
+    if (errno == EAGAIN || errno == EWOULDBLOCK) return -1;
+    return -2;
 }
 
 /* Wait for the authenticated runner to drop its manifest before another

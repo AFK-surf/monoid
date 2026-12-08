@@ -489,6 +489,7 @@ fn Plane::end_exchange(self : Plane,q : Exchange,result : Result[PeerAnswer,Stri
   q.let_go()
   self.on_outbound_freed(q)
   if q.connection>=0L {
+    self.inbox.peer_rtts.on_conn_close(q.connection, q.peer)
     let _=self.issue(mesh_door::direct_conn_close(q.connection,0,"request complete"))
   }
   match q.answer { Some(reply) => { q.answer=None; deliver(reply,result) }; None => () }
@@ -498,6 +499,8 @@ fn deliver(reply : Reply,result : Result[PeerAnswer,String]) -> Unit { reply.tel
 
 // An ask ended because the other station was not reached (its connection failed, timed out, was cut).
 fn Plane::end_unreached(self : Plane,q : Exchange,why : String, stopped : Bool = false) -> Unit {
+  if q.connection>=0L { self.inbox.peer_rtts.on_conn_close(q.connection, q.peer) }
+  else if q.answer.is_some() { self.inbox.peer_rtts.on_dial_failed(q.peer) }
   q.let_go()
   self.on_outbound_freed(q)
   if q.connection>=0L {
@@ -553,6 +556,7 @@ fn Plane::mesh_tick(self : Plane,w : World,now : Int64) -> Unit {
   let env=BindEnv::of(env_get(w,"STILLFAIL_NO_DISCOVERY"),env_get(w,"STILLFAIL_NO_DHT"),env_get(w,"STILLFAIL_MESH_BIND_ADDR"),env_get(w,"STILLFAIL_MESH_DSCP"),no_backup_slow=env_get(w,"STILLFAIL_NO_BACKUP_SLOW_TIMING"))
   self.mesh_tick_bind(env,now,clock_now_ms(w)/1000L)
   self.relay_sample_tick(now)
+  self.relay_watch_tick(now,clock_now_ms(w)/1000L)
   self.active_tick(now)
   self.forwards_tick(now)
   self.members_tick(now,clock_now_ms(w)/1000L)

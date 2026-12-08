@@ -54,9 +54,12 @@ fn signed_out_tree(v : view::View, src : sfbase::Source) -> Unit {
 
 ///|
 /// Signed in with no workspace yet (signed_in's landing) in node `v`: the landing; an invitation's link pasted
-/// (用邀请链接加入: its sheet).
+/// (用邀请链接加入: its sheet), or one the app was opened with (a person new here signs in on its page and comes back to
+/// it: with no workspace no frame of the pages takes it, so it is taken here, its sheet shown; any other link waits
+/// for a workspace, as signed out).
 fn landing_tree(v : view::View, src : sfbase::Source) -> Unit {
   entry_tree(v, fn(body) {
     sfpages::no_workspace_node(body, src, fn() { src.topic("workspaces", collections::ordered_map_new()).get().value }, open_invite_link) |> ignore
   })
+  v.reacts(fn() { sfbase::links_wait() }, fn(waits) { if waits { sfbase::signed_out_links(src) } })
 }

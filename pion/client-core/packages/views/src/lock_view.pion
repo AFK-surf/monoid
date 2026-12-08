@@ -508,6 +508,9 @@ pub struct EffectiveLockState {
   pub root_in : Bool
   pub root_sub : Option[String]
   pub state : lock::LockState
+  /// Where the chain moved nowhere and is read with the logs it binds members by (`views/lock.ts` `linearOf`): the
+  /// chain's own fold, by which this device's own standing goes (`lockView`'s `ownOf`). None otherwise.
+  pub chain : Option[lock::LockState]
 }
 
 /// Compute effective workspace lock state via native `pion/rules`:
@@ -551,6 +554,7 @@ pub fn effective_state(
         root_in: false,
         root_sub: None,
         state: st,
+        chain: None,
       })
     }
   }
@@ -596,6 +600,7 @@ pub fn moved_effective_with_off(
     root_in: s4.root_in,
     root_sub,
     state: s4.lock,
+    chain: None,
   }
   (effective, s4.off_statement)
 }
@@ -1174,14 +1179,20 @@ pub fn project_safe_mode(
       let waiting_for_settings = station_waiting || (ef.on == "waiting" && !station_left)
       let reopened = station_left && ef.on == "off"
       let is_member = st.members.contains(inp.viewer_sub)
-      let mut dev_opt = st.devices.get(inp.device_id)
+      // (this device's own standing: by the chain's own fold where it moved nowhere and its bound members' logs were read
+      // with it, `views/lock.ts` `ownOf`)
+      let own_st = match ef.chain {
+        Some(c) => c
+        None => st
+      }
+      let mut dev_opt = own_st.devices.get(inp.device_id)
       let primary_matches_viewer = match dev_opt {
         Some(d) => d.sub == inp.viewer_sub
         None => false
       }
       if !primary_matches_viewer {
-        for ei in 0..<st.extra_devices.length() {
-          let ed = st.extra_devices[ei].0
+        for ei in 0..<own_st.extra_devices.length() {
+          let ed = own_st.extra_devices[ei].0
           if ed.id == inp.device_id && ed.sub == inp.viewer_sub {
             dev_opt = Some(ed)
             break

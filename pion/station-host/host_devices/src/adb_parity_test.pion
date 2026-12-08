@@ -120,4 +120,18 @@ test "adb parity: is_valid_android_package, adb_pack_msg wire header, and pid cs
   let pids = parse_pid_csv("101, 202, , 303")
   debug_assert(pids.length() == 3 && pids[0] == 101 && pids[1] == 202 && pids[2] == 303, "parsed pids")
   debug_assert(format_pid_csv(pids) == "101,202,303", "formatted pids")
+
+  // sanitize_phone_text matches Node adb/link.ts `text`: strips control chars (Cc) and caps at max code points.
+  debug_assert(sanitize_phone_text("Pixel\n8\r\t", 80) == "Pixel8", "strips ASCII control chars")
+  let sb100 = StringBuilder::new()
+  for _ in 0..<100 { sb100.write_string("x") }
+  debug_assert(sanitize_phone_text(sb100.to_string(), 80).length() == 80, "caps at 80 chars")
+  debug_assert(sanitize_phone_text("中\u{0007}文\n测试", 3) == "中文测", "UTF-8 safe truncation")
+
+  // adb_path_binary resolves dynamically without stale null cache.
+  let mut present = false
+  let exists = fn(p : String) -> Bool { present && p == "/fake-bin/adb" }
+  debug_assert(adb_path_binary("/fake-bin", false, exists) == None, "missing initially None")
+  present = true
+  debug_assert(adb_path_binary("/fake-bin", false, exists) == Some("/fake-bin/adb"), "found once installed")
 }

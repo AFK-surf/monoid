@@ -223,7 +223,12 @@ fn call_devices_or_connects_tool(
         let phones = svc.list_phones_for_workspace_json(ws)
         let rigs = svc.get_rigs(ws).unwrap_or("{\"rigs\":[]}")
         let attached = match registered_devices(db,ws) { Ok(rows) => base_codec::json_stringify(base_codec::json_arr(rows)); Err(e) => return Some(Some(text_result(e,true))) }
-        text_result("{\"devices\":"+attached+",\"phones\":" + phones + ",\"rigs\":" + rigs + "}", false)
+        let note = if attached == "[]" && phones == "[]" && rigs == "{\"rigs\":[]}" {
+          ",\"note\":\"No device is attached and no phone is currently connected. An Android phone with 共享调试 enabled connects only after approval and does not appear here beforehand: call device_use {reason} (or {device: \\\"<owner-email>\\\", reason}) to send an approval card.\""
+        } else {
+          ""
+        }
+        text_result("{\"devices\":" + attached + ",\"phones\":" + phones + ",\"rigs\":" + rigs + note + "}", false)
       }
       "station_use" => {
         let target = field(args, "station").trim()

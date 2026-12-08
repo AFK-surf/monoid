@@ -281,7 +281,13 @@ fn chat_menu_items(src : sfbase::Source, item : sfbase::ChatItem, share_from~ : 
   let items : Array[Option[sf::MenuItem]] = []
   // (a row's own menu, not its page's "…": the chat in a window of its own where windows open in this run, that window
   // to the front where one shows it already: sfbase's window_chat.pion)
-  if page is None && !item.pending && sfbase::chat_window_opens(r) {
+  // (in a browser, which has tabs where the other hosts have windows: the chat in a tab of its own, by its address,
+  // and no window of the page's beside it, which a browser can open too but which goes as its page is closed)
+  if page is None && !item.pending && sfbase::web_tab_opens() {
+    if sfbase::chat_path(r.station, r.session) != "" {
+      items.push(Some(sf::menu_item_of(sf::t("web-pages.chatWindow.openTab"), icon="external", fn() { sfbase::web_tab_open_chat(r.station, r.session) }),))
+    }
+  } else if page is None && !item.pending && sfbase::chat_window_opens(r) {
     items.push(Some(sf::menu_item_of(sf::t("web-pages.chatWindow.open"), icon="external", fn() { sfbase::chat_window_open(src, r) |> ignore }),))
   }
   // a chat asked for here that its station has not made (its first message did not go): its station knows nothing of
@@ -384,7 +390,7 @@ fn chat_menu_items(src : sfbase::Source, item : sfbase::ChatItem, share_from~ : 
   }
   match (item.thread, item.muted) {
     (Some(thread), Some(muted)) =>
-    items.push(Some(sf::menu_item_of(sf::t(if muted { "web-main.chat.unmute" } else { "web-main.chat.mute" }), icon="bell", fn() {
+    items.push(Some(sf::menu_item_of(sf::t(if muted { "web-main.chat.unmute" } else { "web-main.chat.mute" }), icon=if muted { "bell" } else { "bell-off" }, fn() {
       sfbase::act(src, sf::t(if muted { "web-main.chat.unmute" } else { "web-main.chat.mute" }), "", "chat.mute", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(item.station)), ("thread", codec::Json::Number(thread, Option::None)), ("muted", (if (!muted) { codec::Json::True } else { codec::Json::False }))])), done=sf::t(if muted { "web-main.chat.unmutedNotice" } else { "web-main.chat.mutedNotice" }), at_once=true)
     })))
     _ => ()

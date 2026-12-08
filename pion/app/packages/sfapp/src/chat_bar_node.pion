@@ -433,7 +433,7 @@ fn bar_middle_node(row : view::View, src : sfbase::Source, r : sfbase::ChatRef, 
       Some(v) => {
         let people = if v.people.length() > 5 { collections::array_slice_clamp(v.people, 0, 5) } else { v.people }
         let ps = collections::arr_map(people, fn(p) { "\{p.id}\u{1}\{p.display}\u{1}\{p.picture}" }).join("\u{2}")
-        BarMarks::{ key: "read\u{3}" + ps, shown: Some(people) }
+        BarMarks::{ key: "read\u{3}" + ps + (if v.muted { "\u{3}muted" } else { "" }), shown: Some(people) }
       }
       Option::None => BarMarks::{ key: "", shown: Option::None }
     }
@@ -500,6 +500,15 @@ fn bar_middle_node(row : view::View, src : sfbase::Source, r : sfbase::ChatRef, 
         |> ignore
       }, loc="src/sfapp/chat_bar_node.pion@stillfail")
       |> ignore
+      // (silenced by the viewer: marked so after its title, quietly, as its row is; not while the title is opened on
+      // lines of its own. Made with what the bar shows, `marks`, so a chat heard has no node for it)
+      if marks.key.ends_with("\u{3}muted") {
+        mid.box(fn(m) {
+          m.shrink(.Is(0.0), loc="src/sfapp/chat_bar_node.pion@stillfail").laid_nowhere(.By(expanded), loc="src/sfapp/chat_bar_node.pion@stillfail").says(.By(fn() { Some(view::said(.Image, label=sf::t("web-main.chat.mutedMark"))) }), loc="src/sfapp/chat_bar_node.pion@stillfail") |> ignore
+          sf::icon_node(m, "bell-off", 14.0, .By(fn() { sf::theme().p.subtle }), loc="src/sfapp/chat_bar_node.pion@stillfail") |> ignore
+        }, loc="src/sfapp/chat_bar_node.pion@stillfail")
+        |> ignore
+      }
       guard marks.shown is Some(people) else { return }
       if people.length() > 0 {
         let p = sf::avatar_stack_node(mid, stack_faces(src, people, stint), 16.0, fn() { sf::theme().p.bg }, loc="src/sfapp/chat_bar_node.pion@stillfail")

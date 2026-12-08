@@ -348,6 +348,14 @@ fn settings_samples(settings : Settings) -> Unit {
         "{\"items\":[{\"station\":\"hub\",\"stationName\":\"Monoid Hub\",\"hubHosted\":true,\"connect\":{\"id\":\"c-slack\",\"name\":\"Slack on call\",\"placeText\":\"Slack\"}}]}"
       )) |> ignore
     }
+    Route::Scheduling => {
+      settings.receive("stations", decode(
+        "[{\"id\":\"station-a\",\"station\":\"example/station-a\",\"name\":\"Station A\",\"online\":true}]"
+      )) |> ignore
+      settings.answered("scheduling.policy", decode(
+        "{\"supported\":true,\"station\":\"example/station-a\",\"epoch\":3,\"policyHash\":\"3f9a2c71e4b8d05c\",\"policy\":{\"version\":1,\"mode\":\"shadow\",\"pools\":[{\"name\":\"edge\",\"members\":[\"station-a\"]}],\"rules\":[{\"id\":\"general-chat\",\"match\":{\"kind\":\"chat_placement\"},\"tiers\":[{\"name\":\"main\",\"pool\":\"edge\"},{\"name\":\"wake\",\"pool\":\"edge\",\"allowSleeping\":true}]}]},\"shadowStats\":{\"evaluated\":12,\"diverged\":1,\"lastDivergences\":[]}}"
+      ), "") |> ignore
+    }
     Route::StationsOverview | Route::Stations | Route::Archiving | Route::Backup | Route::Memories |
     Route::LocalStation | Route::StationMove(_) | Route::McpServers | Route::AutoDecisions => {
       settings.receive("stations", decode(
@@ -375,7 +383,7 @@ fn settings_samples(settings : Settings) -> Unit {
   }
 }
 
-test "all 56 settings routes and 18 page bindings match the manifest at both sizes" {
+test "all 57 settings routes and 18 page bindings match the manifest at both sizes" {
   let cases = page_cases()
   let manifest = parity_manifest::entries()
   let dimensions = [(140, 42), (80, 24)]
@@ -427,7 +435,7 @@ test "all 56 settings routes and 18 page bindings match the manifest at both siz
       }
     }
   }
-  require(pages == 18 && route_count == 56, "manifest size changed: update the surfaces binding and route list")
+  require(pages == 18 && route_count == 57, "manifest size changed: update the surfaces binding and route list")
 }
 
 test "file peek reissues a numbered line and renders Core ink for CJK text" {
@@ -581,4 +589,25 @@ test "exact integers survive without a decimal text round trip" {
   require(exact_int64(decode("1.5")) is None && exact_int64(decode("\"7\"")) is None, "a fraction or a string was read")
   require(num64(9007199254740993L).stringify() == "9007199254740993", "num64 keeps its digits")
   require(encode_component("a b/é") == "a%20b%2F%C3%A9", "component encoding")
+}
+
+test "the scheduling page asks the policy of the stations up once listed, and says its mode, rules and pools" {
+  let ctx = test_context(140, 42).settings
+  let page = Settings::new(Route::Scheduling, ctx)
+  let asked = page.receive("stations", decode("[{\"id\":\"station-a\",\"station\":\"example/station-a\",\"name\":\"Station A\",\"online\":true},{\"id\":\"station-b\",\"station\":\"example/station-b\",\"name\":\"Station B\",\"online\":false}]"))
+  require(asked.length() == 1 && (match asked[0] { SurfaceEffect::Request(_, "scheduling.policy", _) => true; _ => false }), "asked the policy once listed")
+  require(page.receive("stations", decode("[]")).length() == 0, "asked once")
+  settings_samples(page)
+  let shown = scene_roundtrip(Surface::Configuration(page), 140, 42)
+  require(shown.contains("Shadow") && shown.contains("3f9a2c71") && shown.contains("general-chat") && shown.contains("Pool edge"), "lost the policy: " + shown)
+  let labelled = Settings::new(Route::Scheduling, ctx)
+  labelled.answered("scheduling.policy", decode("{\"supported\":true,\"epoch\":1,\"policyHash\":\"ab\",\"policy\":{\"version\":1,\"mode\":\"enforce\",\"pools\":[{\"name\":\"gpu\",\"labels\":{\"gpu\":\"rtx\"},\"expr\":\"\"},{\"name\":\"all\",\"labels\":{},\"expr\":\"\"}],\"rules\":[]}}"), "") |> ignore
+  labelled.handle(press(106), 140, 42) |> ignore
+  let gpu = scene_roundtrip(Surface::Configuration(labelled), 140, 42)
+  require(gpu.contains("labels gpu=rtx") && !gpu.contains("Every station"), "a pool of labels alone said its labels: " + gpu)
+  labelled.handle(press(106), 140, 42) |> ignore
+  require(scene_roundtrip(Surface::Configuration(labelled), 140, 42).contains("Every station"), "a pool of nothing said every station")
+  let old = Settings::new(Route::Scheduling, ctx)
+  old.answered("scheduling.policy", decode("{\"supported\":false}"), "") |> ignore
+  require(scene_roundtrip(Surface::Configuration(old), 140, 42).contains("cannot show a scheduling policy"), "a station from before said nothing")
 }

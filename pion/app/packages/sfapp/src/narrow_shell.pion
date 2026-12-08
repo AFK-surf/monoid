@@ -255,6 +255,7 @@ fn signed_in_frame(c : ui::Ctx, src : sfbase::Source, w : sfbase::Workspace) -> 
   if host {
     c.after_build("notices", fn() { sfbase::notices_frame(src, w) })
     // the core and the workspace links are opened against, as the frame ends (links.mbt)
+    sfbase::links_follow()
     c.after_build("links", fn() { sfbase::links_frame(src, w) })
     // the number on the app's icon (app_frame.mbt)
     sfbase::badge_frame(c, src)
@@ -850,6 +851,10 @@ fn narrow_made_as(src : sfbase::Source, page : sfbase::Page, place : Bool) -> Op
     .Setting(.Hub) =>
     made("hub", fn(p, core, here, frame, _stint, _acts) {
       sfpages::hub_page_node(p, core, here, on_back=core.pop, frame=frame)
+    })
+    .Setting(.Scheduling) =>
+    made("scheduling", fn(p, core, here, frame, _stint, _acts) {
+      sfpages::scheduling_page_node(p, core, here, on_back=core.pop, frame=frame)
     })
     .Setting(.Profiles("")) =>
     made("profiles/", fn(p, core, here, frame, _stint, acts) {

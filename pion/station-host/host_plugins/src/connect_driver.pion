@@ -12,8 +12,9 @@
 // - Once the last socket of a started connect ends (or a start opens none), its timers go and it is started again
 //   after a backoff (`BACKOFF_FIRST_MS`, doubled each time up to `BACKOFF_MOST_MS`), reset once a socket brings a
 //   message: a plugin redials only as the host starts it, never in a loop of its own.
-// - An op that traps counts towards the plugin's quarantine as a tool's call does (`local-state.json`), and after
-//   `QUARANTINE_THRESHOLD` in a row the connect is stopped here and never started again this run.
+// - An op that traps counts towards the plugin's quarantine as a tool's call does, one state with every surface's runs
+//   (`local_traps.pion`: `reg::QUARANTINE_TRAPS` within `reg::TRAP_WINDOW_MS`, a clean run of any surface clearing
+//   them), and once that quarantines the plugin here the connect is stopped and never started again this run.
 // - A message the plugin posts is the host's to name: its author `plugin:<id>:<uid>` and its thread
 //   `plugin:<id>:thread:<channel>` (`connect_author`, `connect_thread`), never anything the plugin wrote; its id is
 //   the frame's that carried it (a frame given again is the same message), else this run's own.
@@ -28,7 +29,6 @@ import "plugin_registry" as reg
 
 pub let MAX_WS_CONNS : Int = 2
 pub let MAX_TIMERS : Int = 16
-pub let QUARANTINE_THRESHOLD : Int = 3
 pub let BACKOFF_FIRST_MS : Int64 = 500L
 pub let BACKOFF_MOST_MS : Int64 = 60000L
 pub let CONNECT_OP_MS : Int64 = 30000L
@@ -177,7 +177,6 @@ pub struct ConnectDriver {
   mut started : Bool
   mut restart_at : Int64
   mut backoff : Int64
-  mut traps : Int
   pub mut quarantined : Bool
   // (the frame an op runs on, and how many messages it posted: its messages' ids)
   mut frame : String
@@ -194,7 +193,7 @@ pub struct ConnectDriver {
 /// A driver for plugin `id` of workspace `ws` (`m` its effective manifest, `wasm` its module hashing to `sha`).
 pub fn ConnectDriver::new(tools : PluginTools, ws : String, id : String, m : proto::Manifest, sha : String, wasm : Bytes, wire : Wire, env : CallEnv, emit : (ConnectMessage) -> Unit) -> ConnectDriver {
   let signals = signals_alone(m)
-  ConnectDriver::{ signals, tools, ws, id, m, sha, wasm, wire, env, emit, given: [], pinned: Map::new(), conns: [], timers: [], seq: 0L, started: false, restart_at: -1L, backoff: BACKOFF_FIRST_MS, traps: 0, quarantined: false, frame: "", emitted: 0, recent: Map::new(), all_recent: [], said: fn(_s) { () } }
+  ConnectDriver::{ signals, tools, ws, id, m, sha, wasm, wire, env, emit, given: [], pinned: Map::new(), conns: [], timers: [], seq: 0L, started: false, restart_at: -1L, backoff: BACKOFF_FIRST_MS, quarantined: false, frame: "", emitted: 0, recent: Map::new(), all_recent: [], said: fn(_s) { () } }
 }
 
 fn ConnectDriver::now(self : ConnectDriver) -> Int64 {
@@ -223,6 +222,10 @@ pub fn ConnectDriver::next_due(self : ConnectDriver) -> Int64 {
 
 // One op of the plugin; what it came to (a trap counted, the plugin's own error said).
 fn ConnectDriver::op(self : ConnectDriver, op : Int, req : proto::Json, budget : Int64) -> Result[proto::Json, String] {
+  // (quarantined by its own traps here, or by those of the plugin's other surfaces: no op of it runs)
+  if !self.quarantined && is_quarantined_here(self.tools.data, self.ws, self.id, self.sha) {
+    self.quarantine()
+  }
   if self.quarantined {
     return Err("the plugin is quarantined here")
   }
@@ -232,14 +235,13 @@ fn ConnectDriver::op(self : ConnectDriver, op : Int, req : proto::Json, budget :
   let run = Run::{ tools: self.tools, ws: self.ws, id: self.id, m: self.m, cls: proto::OpClass::Connect, op, env: CallEnv::{ ..self.env, now_ms: self.now() }, given: self.given, deadline: self.now() + budget, signalled: 0, fx: Some(fx) }
   match self.tools.kept(self.ws, self.id, self.sha, run.go(self.wasm, req)) {
     Ran::Trapped(why) => {
-      self.traps = self.traps + 1
-      if self.traps >= QUARANTINE_THRESHOLD {
+      // (whether it is quarantined now is the plugin's one state, every surface's runs in it: never a count of its own)
+      if is_quarantined_here(self.tools.data, self.ws, self.id, self.sha) {
         self.quarantine()
       }
       Err("the plugin failed: " + why)
     }
     Ran::Answered(r) => {
-      self.traps = 0
       match r {
         proto::InvokeResult::Done(j) => Ok(j)
         proto::InvokeResult::Err(code, msg) => Err(code + ": " + msg)
@@ -588,7 +590,13 @@ pub fn ConnectDriver::run(self : ConnectDriver, inbox : ConnectInbox, stop : hos
   if !self.started && !host_runtime::cancelled(stop) {
     let _ = self.start()
   }
-  while !host_runtime::cancelled(stop) {
+  // (one quarantined here, by its own traps or another surface's, runs no more: it ends, so that once lifted a new
+  // driver is started for it)
+  while !host_runtime::cancelled(stop) && !self.quarantined {
+    if is_quarantined_here(self.tools.data, self.ws, self.id, self.sha) {
+      self.quarantine()
+      break
+    }
     let due = self.next_due()
     let wait = if due < 0L { -1L } else if due <= self.now() { 0L } else { due - self.now() }
     if wait < 0L {
@@ -615,7 +623,7 @@ pub fn ConnectDriver::run(self : ConnectDriver, inbox : ConnectInbox, stop : hos
       }
       self.take(it)
     }
-    if host_runtime::cancelled(stop) {
+    if host_runtime::cancelled(stop) || self.quarantined {
       break
     }
     self.fire_due(stop=stop)
@@ -685,14 +693,26 @@ pub fn connect_runs(w : World, data : String, ws : String, id : String) -> Bool 
   if !is_full_here(store, ws) {
     return false
   }
-  match load_plugin(data, ws, id, policy_of(store, ws, now_secs())) {
-    Ok((e, _)) =>
+  connect_runs_under(data, ws, id, policy_of(store, ws, now_secs()))
+}
+
+/// `connect_runs` under `policy`: whether the effective manifest's connect runs here (`connect_here`: granted, at a
+/// version this station speaks, experiments on for an alpha) is asked of the registry alone first, so one that does not
+/// has no module read, hashed or audited; then its module is checked (`load_entry`).
+pub fn connect_runs_under(data : String, ws : String, id : String, policy : reg::SafeModePolicy, tally~ : Option[DiskTally] = None) -> Bool {
+  let rk = match reckon(data, ws, policy, tally~) {
+    Ok(rk) => rk
+    Err(_) => return false
+  }
+  let runs = match rk.usable(id) {
+    Ok(e) =>
     match effective_of(e) {
       Some(m) => connect_here(m)
       None => false
     }
     Err(_) => false
   }
+  runs && load_entry(data, rk, id) is Ok(_)
 }
 
 // Woken as anything that decides which connects run here may have changed: a registry or a plugin's local state

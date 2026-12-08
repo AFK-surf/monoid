@@ -69,6 +69,7 @@ pub enum Request {
   CommaRpc(host_connects::CommaInboundRpc)
   GroupRpc(host_connects::GroupInboundRpc)
   TarLockAcquired(Int64, Result[station_sys::FlockHandle, String])
+  CardPostsPrepared(Int64, Result[Unit, String])
   PostProgress(String, Bool)
   PublishOverview
   CatalogRepriced(String)
@@ -103,8 +104,12 @@ pub enum Request {
   IsSessionRunning(String,Channel[Bool])
   // Station rejoined workspace `ws` (hub.ts `backIn`): recover running sessions and kick pending deliveries.
   WorkspaceBack(String)
+  // Station left joined workspace `ws` (hub.ts `leftWorkspace`): suspend its live actors and timers without scanning history.
+  WorkspaceLeft(String)
   // Background `workspace_activity` backfill finished: retry any workspaces waiting on it.
   WorkspaceActivityReady
+  // Background `session_up_jobs` backfill finished (or failed) for a manually archived session: (key, archived_at, stopped_ids_csv).
+  ArchivedSessionUpJobsDone(String, Int64, String)
   // A session_send's files copied (letter_files.pion), its letter to keep.
   LetterFiled(LetterFiled)
   // A new session's tier asked of a decision model (model_tiers.pion): put on it, and let go.
@@ -130,6 +135,8 @@ pub enum Request {
   Renewed(String,String)
   // A chat held for a hand-over: its warm runner ended, no turn starts (false: it is in one).
   Hold(String,Channel[Bool])
+  HoldAllOrWait(String,Channel[HoldOutcome])
+  PruneTurnWaiter(String,Int64)
   // A chat held because it arrived stopped (orthogonal to Hold/Release; idempotent).
   HoldStopped(String,Channel[Bool])
   // Release only the arrived-stopped hold (never clears an active Hold/maintenance lease).

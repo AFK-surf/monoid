@@ -901,6 +901,20 @@ export class Local {
     this.#changed({ kind: "changing", station: change.station });
   }
 
+  /// Whether `station` has any completed local decision/change waiting to settle against `data.rowsRev(station)`.
+  hasPendingSettle(station: string): boolean {
+    if (this.#lettingGo.length === 0 && this.#changing.length === 0) return false;
+    for (let i = 0; i < this.#lettingGo.length; i++) {
+      const l = this.#lettingGo[i]!;
+      if (l.station === station && l.done !== undefined) return true;
+    }
+    for (let i = 0; i < this.#changing.length; i++) {
+      const c = this.#changing[i]!;
+      if (c.station === station && c.done !== undefined) return true;
+    }
+    return false;
+  }
+
   /// Lets go of what is done that its station's rows have had since. A restore with a saved row is settled separately
   /// by a scoped station read, never by an unrelated row's revision.
   settle(station: string, rev: number): void {

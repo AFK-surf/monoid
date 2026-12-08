@@ -87,6 +87,19 @@ fn directory(store : station_cloud::CloudStore,id : String,wanted : Option[Strin
       }
       stations.push(rig_directory_row(r, true))
     }
+    for u in store.unprotected(secs.to_double(), ws=Some(ws)) {
+      let uid = station_common::json_str_field(u, "id").unwrap_or("")
+      let uname = station_common::json_str_field(u, "name").unwrap_or("")
+      if uid == "" { continue }
+      if query != "" && (query == station_common::ascii_lower(uid) || query == station_common::ascii_lower(uname)) {
+        return Err(RESCUE_UNPROTECTED)
+      }
+      stations.push(base_codec::json_obj([
+        ("id", base_codec::json_str(uid)),
+        ("name", base_codec::json_str(uname)),
+        ("unprotected", base_codec::json_str(RESCUE_UNPROTECTED)),
+      ]))
+    }
   }
   if query == "" {
     for sb in config_sandboxes(store.data, store.fs) { stations.push(sb) }

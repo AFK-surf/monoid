@@ -299,7 +299,7 @@ fn working_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHer
         // one of several agents: stopped alone from its row, under the pointer
         // (a mouse over its line or its stop: an old view's row hovered by any of its parts; at once, as the ⋯ at a
         // message's head: shown by where the hand is, no coming or going of its own)
-        area.show(fn() { (here.view)().agents.length() > 1 && sf::lit_in_node(area) }, at_once=true, fn(s) {
+        area.show(fn() { (here.view)().agents.length() > 1 && sf::lit_in_node(area) && !src.read_only && !(here.view)().offline && !(here.view)().archived }, at_once=true, fn(s) {
           working_stop_node(s, src, here, a)
         }, loc="src/sfpages/message_working_node.pion@stillfail")
       }, loc="src/sfpages/message_working_node.pion@stillfail")
@@ -317,7 +317,7 @@ fn working_stop_node(v : view::View, src : sfbase::Source, here : MessageNodeHer
   sf::action_box_node(v, label, fn(_) {
     sfbase::act(src, sf::t("web-pages.chat.stop"), "", "session.stop", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(here.station)), ("key", codec::Json::String(signals::untracked(a).key))])), done=sf::t("web-pages.chat.stopAsked"))
   }, fn(b) {
-    let hot = fn() { sf::hovered_node(b) }
+    let hot = fn() { sf::lit_node(b) }
     sf::style_node(b, fn() { if hot() { activity_stop_hot() } else { activity_stop() } }, loc="src/sfpages/message_working_node.pion@stillfail")
     sf::icon_node(b, "stop", stop_icon, .By(fn() {
       let p = sf::theme().p

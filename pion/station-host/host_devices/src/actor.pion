@@ -3,7 +3,9 @@ import "grant_proto"
 import "rig_proto"
 import "rig_use_proto"
 import "host_runtime"
+import "host_upkeep"
 import "net"
+import "station_ops"
 
 extern "C" fn close(fd : Int) -> Int
 
@@ -32,13 +34,14 @@ struct ActivePhone {
   listen_port : Int
   transport_host : String
   transport_port : Int
-  reverse_handoff : Option[Channel[ReverseTunnelHandoff]]
+  mut reverse_handoff : Option[Channel[ReverseTunnelHandoff]]
   mut state : adb_proto::AdbStateEvent
   state_wake : host_runtime::Mailbox[Int]
   state_queue : Mutex[Array[String]]
   token : host_runtime::CancelToken
   alive : AtomicInt
   tunnel_tokens : Mutex[Array[(String, String, host_runtime::CancelToken)]]
+  link : PhoneLinkState
 }
 
 struct ActiveDoor {
@@ -61,6 +64,8 @@ enum DeviceCommand {
   // ADB / Phone
   SharePhone(Int, String, String, String, String, String, Int, Channel[Result[SharePhoneResult, String]])
   SharePhoneReverse(Int, String, String, String, String, Channel[ReverseTunnelHandoff], Channel[Result[SharePhoneResult, String]])
+  TriggerPhoneConnect(String, String)
+  FinishPhoneConnectProbe(String, Int64, String, String)
   OpenPhoneReverseTunnel(String, String, String, String, String, Bool, Option[host_runtime::CancelToken], Int64, Channel[Result[(Int, host_runtime::CancelToken, Channel[Result[Unit, String]]), String]])
   ResolveAuthorizedPhone(String, String, String, Channel[Result[(String, String), String]])
   PhoneControlOp(String, String, String, String, Channel[PhoneControlReply])
@@ -127,6 +132,7 @@ enum DeviceCommand {
   SetRigHostBridge(Channel[RigHostOp])
   RigHeard(String, String, String)
   RigOutboxEnqueue(String, String, String, String, Channel[Result[Bool, String]])
+  RigOutboxEnqueueRecovery(String, String, String, Option[Channel[Result[Bool, String]]])
   RigOutboxAsyncDone(String, String, ImmArray[Int64], ImmArray[RigGrantDeliveryOutcome], Bool)
   RigWorkspaceSnapshot(String, String, Channel[Result[String, String]])
 }
@@ -590,6 +596,8 @@ fn reject_command(w : World, cmd : DeviceCommand, reason : String) -> Unit {
   match cmd {
     DeviceCommand::SharePhone(conn_fd, _, _, _, _, _, _, reply) => { tcp_close(w, conn_fd); let _ = reply.send(Err(reason)) }
     DeviceCommand::SharePhoneReverse(conn_fd, _, _, _, _, ch, reply) => { tcp_close(w, conn_fd); ch.close(); let _ = reply.send(Err(reason)) }
+    DeviceCommand::TriggerPhoneConnect(_, _) => ()
+    DeviceCommand::FinishPhoneConnectProbe(_, _, _, _) => ()
     DeviceCommand::OpenPhoneReverseTunnel(_, _, _, _, _, _, _, _, reply) => { let _ = reply.send(Err(reason)) }
     DeviceCommand::ResolveAuthorizedPhone(_, _, _, reply) => { let _ = reply.send(Err(reason)) }
     DeviceCommand::PhoneControlOp(_, _, _, _, reply) => { let _ = reply.send(PhoneControlReply::{ status: 503, body: phone_msg_json(reason) }) }
@@ -659,6 +667,7 @@ fn reject_command(w : World, cmd : DeviceCommand, reason : String) -> Unit {
     DeviceCommand::SetRigHostBridge(_) => ()
     DeviceCommand::RigHeard(_, _, _) => ()
     DeviceCommand::RigOutboxEnqueue(_, _, _, _, reply) => { let _ = reply.send(Err(reason)) }
+    DeviceCommand::RigOutboxEnqueueRecovery(_, _, _, reply) => { match reply { Some(ch) => { let _ = ch.send(Err(reason)) }; None => () } }
     DeviceCommand::RigOutboxAsyncDone(_, _, _, _, _) => ()
     DeviceCommand::RigWorkspaceSnapshot(_, _, reply) => { let _ = reply.send(Err(reason)) }
   }
@@ -697,6 +706,8 @@ fn run_devices_actor(
 
   let phones : Map[String, ActivePhone] = Map::new()
   let retired_phones : Map[Int64, ActivePhone] = Map::new()
+  let tcp_asked : Mutex[Map[String, Bool]] = Mutex::new(Map::new())
+  let product = host_upkeep::config_lang(w, parent_dir_of(cfg.db_path)).product
   let doors : Map[String, ActiveDoor] = Map::new()
   let event_subs : Array[DeviceEventsQueue] = []
   let grant_server_pids : Mutex[Map[String, Int]] = Mutex::new(Map::new())
@@ -721,7 +732,8 @@ fn run_devices_actor(
     while !host_runtime::cancelled(token) {
       let wall = now_ms_fn()
       let rig_wait = next_rig_expiry_wait_ms(rigs, rig_tunnels, wall)
-      let phone_wait = if has_active_tunnels { 250 } else { 1000 }
+      let link_wait = next_phone_link_wait_ms(phones, wall)
+      let phone_wait = if has_active_tunnels { 250 } else { link_wait }
       let cap = if rig_wait < phone_wait { rig_wait } else { phone_wait }
       // timer: expire signed rig grants even while no peer is asking this station.
       let wait_ms = match rig_mod.grants.deadline() {
@@ -741,7 +753,7 @@ fn run_devices_actor(
                 None => break
                 Some(cmd) => {
                   next_id = next_id + 1L
-                  handle_command(w, s, cfg, store, mailbox, token, phones, retired_phones, doors, grant_server_pids, grant_servers, phone_displays, sends, rigs, rig_tunnels, rig_mod, rig_reqs, event_subs, next_id, cmd, now_ms_override=Some(now_ms_fn()))
+                  handle_command(w, s, cfg, store, mailbox, token, phones, retired_phones, tcp_asked, product, doors, grant_server_pids, grant_servers, phone_displays, sends, rigs, rig_tunnels, rig_mod, rig_reqs, event_subs, next_id, cmd, now_ms_override=Some(now_ms_fn()))
                 }
               }
             }
@@ -752,11 +764,10 @@ fn run_devices_actor(
       if stop { break }
       let t_ms = now_ms_fn()
       match rig_mod.grants.deadline() { Some(at) if at <= t_ms => rig_mod.grants.tick(); _ => () }
-      if rig_tunnels.length() > 0 {
-        let _ = sweep_expired_rig_tunnels(rigs, rig_tunnels, t_ms / 1000L)
-      }
+      if rig_tunnels.length() > 0 { let _ = sweep_expired_rig_tunnels(rigs, rig_tunnels, t_ms / 1000L) }
       handle_rig_carry_tick_with(store, rig_reqs, t_ms, spawn_rig_outbox_dispatch(s, mailbox))
       if store.card_outcome_heads_count().unwrap_or(0) > 0 { let _ = store.replay_card_outcomes(t_ms) }
+      tick_phone_links(w, s, store, mailbox, phones, retired_phones, event_subs, tcp_asked, product, t_ms)
       has_active_tunnels = sweep_expired_phone_tunnels(store, doors, phones, event_subs, t_ms, t_ms / 1000L, phone_displays=Some(phone_displays), grant_servers=Some(grant_servers))
       phone_displays.idle(t_ms)
     }
@@ -764,35 +775,14 @@ fn run_devices_actor(
     while true {
       match mailbox.try_recv() { Ok(Some(cmd)) => reject_command(w, cmd, "devices actor shutting down"); _ => break }
     }
-    for k in phones.keys() {
-      match phones.get(k) {
-        Some(ph) => { host_runtime::cancel(ph.token); ph.state_wake.stop(); match ph.reverse_handoff { Some(ch) => ch.close(); None => () } }
-        None => ()
-      }
-    }
-    for k in doors.keys() {
-      match doors.get(k) {
-        Some(d) => {
-          host_runtime::cancel(d.token)
-          match d.adb_door_token { Some(t) => host_runtime::cancel(t); None => () }
-          for ct in d.tunnel_tokens { host_runtime::cancel(ct) }
-          for ct in d.internal_tokens { host_runtime::cancel(ct) }
-        }
-        None => ()
-      }
-    }
+    for k in phones.keys() { match phones.get(k) { Some(ph) => { host_runtime::cancel(ph.token); host_runtime::cancel(ph.link.probe_token); if !ph.link.state_wake_released { ph.state_wake.stop() }; match ph.reverse_handoff { Some(ch) => ch.close(); None => () } }; None => () } }
+    for k in doors.keys() { match doors.get(k) { Some(d) => { host_runtime::cancel(d.token); match d.adb_door_token { Some(t) => host_runtime::cancel(t); None => () }; for ct in d.tunnel_tokens { host_runtime::cancel(ct) }; for ct in d.internal_tokens { host_runtime::cancel(ct) } }; None => () } }
     phone_displays.close_all()
     grant_servers.close()
     for k in sends.keys() { match sends.get(k) { Some(st) => host_runtime::cancel(st.token); None => () } }
     for k in rig_tunnels.keys() { match rig_tunnels.get(k) { Some(t) => host_runtime::cancel(t.token); None => () } }
   })
-
-  for k in phones.keys() {
-    match phones.get(k) {
-      Some(ph) => ph.state_wake.release(w)
-      None => ()
-    }
-  }
-  for oid in retired_phones.keys() { match retired_phones.get(oid) { Some(ph) => ph.state_wake.release(w); None => () } }
+  for k in phones.keys() { match phones.get(k) { Some(ph) if !ph.link.state_wake_released => ph.state_wake.release(w); _ => () } }
+  for oid in retired_phones.keys() { match retired_phones.get(oid) { Some(ph) if !ph.link.state_wake_released => ph.state_wake.release(w); _ => () } }
   rig_mod.close(); reactor.close(w); store.close()
 }

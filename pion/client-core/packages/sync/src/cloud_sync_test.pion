@@ -354,7 +354,7 @@ test "shell_http_transport streams real SSE chunks into StationEvents and closes
 
   cloud_sync_must(calls.length() == 1, "stream.open issued")
   let (open_id, open_op, open_args) = calls[0]
-  cloud_sync_must(open_op == "stream.open" && j_str(open_args, "url") == "http://127.0.0.1:9999/events?running=1&views=1&rows=1&shared=1&overviewPatch=1&spare=1", "SSE stream.open url")
+  cloud_sync_must(open_op == "stream.open" && j_str(open_args, "url") == "http://127.0.0.1:9999/events?running=1&views=1&rows=1&shared=1&overviewPatch=1&profilePatch=1&spare=1", "SSE stream.open url")
 
   // Answer stream.open -> stream.read #1
   sh.answer(

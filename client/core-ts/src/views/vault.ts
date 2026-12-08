@@ -96,7 +96,7 @@ import type { SpanContext } from "../trace.ts";
 import { equal, fromUtf8, get, hex, isObject, sha256, utf8 } from "../util.ts";
 import {
   type BoxCert, type BrowseAnswer, type CrossListing, type Deny, type DiscoverableVault, type Grant, type Item, type JoinAsk, type JoinDismiss, type KeyAsk, type Listing, type Plain, type Request, type Save, type Scope, type Vault,
-  SCOPES, TAG, allows, askOk, askOwners, boxPublic, decrypt, encryptWith, fromWords, grantContext, itemContext, joinAskOk, joinDismissOk, keyContext, openSeal, recoveryNextKey, recoveryPair, recoverySignPair, recoveryWsTag, saveContext, rulesCrypto, sealWith, sign, signPersonRecoveryPub, signPersonSucceed, signedOk, toWords, trySealWith, usableBoxKey,
+  SCOPES, TAG, allows, askOk, askOwners, boxPublic, decrypt, encryptWith, fromWords, grantContext, itemContext, joinAskOk, joinDismissOk, keyContext, openSeal, readWords, recoveryNextKey, recoveryPair, recoverySignPair, recoveryWsTag, saveContext, rulesCrypto, sealWith, sign, signPersonRecoveryPub, signPersonSucceed, signedOk, toWords, trySealWith, usableBoxKey,
 } from "../vault/crypto.ts";
 // @ts-ignore: the MoonBit build's JS, untyped
 import * as rules from "../../../../rules/js/rules.js";
@@ -985,6 +985,9 @@ function lockOf(inner: Inner, ws: string): Checked | CoreError {
   if (force.said === "off") return reopenedIn(inner, ws) ? new CoreError("vault_not_signer", t("core-misc.vault.notSigner")) : new CoreError("vault_needs_lock", t("core-misc.vault.needsLock"));
   // (moved: the state in force or, made of nothing the rules give, none that checks out; never the chain at the move)
   if (force.said !== "chain") return force.checked ?? new CoreError("vault_lock_invalid", "the workspace's lock does not check out: no state in force");
+  // (moved nowhere and binding members to their own logs: each bound member's devices as their log says them, as a
+  // station's vaults go by it, src/lock-moved.ts `linearOf`)
+  if (force.checked !== undefined) return force.checked;
   return chainChecked(inner, ws, entries, head);
 }
 
@@ -9027,7 +9030,15 @@ export class Vaults {
     return Effect.gen(function* () {
       const inner = self.#inner;
       const startCap = self.#authCap();
-      const entropy = yield* Effect.try({ try: () => fromWords(words), catch: asCoreError });
+      // (what was typed, read as a person writes it down; why it is no recovery code said in their language)
+      const read = readWords(words);
+      if (!("entropy" in read)) {
+        return yield* Effect.fail(new CoreError("vault_words",
+          "count" in read ? t("core-misc.vault.words.count", { n: read.count })
+            : "stranger" in read ? t("core-misc.vault.words.unknown", { word: read.stranger })
+              : t("core-misc.vault.words.sum")));
+      }
+      const entropy = read.entropy;
       const { priv } = recoveryPair(entropy);
       const recSign = recoverySignPair(entropy);
       const recoveryPubNow = boxPublic(priv);

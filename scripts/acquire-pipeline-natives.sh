@@ -80,10 +80,34 @@ launcher_here() {
     fi
   done
 }
+# stillfail-cli's archive built here, as native.ts unpacks one (pure Pion, a few seconds with the pinned pionc).
+cli_here() {
+  local i spec a tmp
+  for i in "${!missing_specs[@]}"; do
+    spec="${missing_specs[$i]}"
+    [ "${spec%%:*}" = cli ] || continue
+    a="${assets[$i]}"
+    [ -f "$out/$a" ] && continue
+    if [ "$target" != linux-x64 ] || [ "$(uname -s)-$(uname -m)" != Linux-x86_64 ]; then continue; fi
+    echo "cli:$target not published nor handed over: building it here for this job alone"
+    tmp="$out/.$a.tmp.$$"
+    mkdir -p "$tmp.d"
+    # (with the pinned pionc alone, as native.ts builds it)
+    if env -u PIONC -u PION_QBE -u PION_RT_DIR -u PION_REPO_URL -u PION_TOOLCHAIN_FILE -u ZIG_BIN -u CLI_HOST_CC PION_REQUIRE_PINNED=1 \
+         bash pion/cli/scripts/build.sh linux-x64 "$tmp.d/stillfail-cli" && tar -czf "$tmp" -C "$tmp.d" stillfail-cli; then
+      mv -f "$tmp" "$out/$a"
+    else
+      rm -f "$tmp"
+      echo "::warning::cli:$target could not be built here"
+    fi
+    rm -rf "$tmp.d"
+  done
+}
 # Build missing linux-x64 launcher locally right away (~10 s) on both branches and main (on main, wait-shell already
 # waited for published launcher before this job started; if it is still unpublished, building locally avoids stalling
 # 105 s and hitting the 3-minute job cap or missing cargo-zigbuild).
 launcher_here
+cli_here
 lacking || exit 0
 if [ "${GITHUB_REF:-}" = refs/heads/main ]; then
   non_runner=()

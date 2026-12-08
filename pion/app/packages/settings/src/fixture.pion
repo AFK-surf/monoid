@@ -376,6 +376,9 @@ fn fx_git_identity_json(ws : String) -> codec::Json {
 ///|
 /// The made-up settings as a run starts (reset): none changed, no sheet or scroll to put up.
 fn fixture_reset() -> Unit {
+  fx_sched.v = ""
+  fx_sched_on.v = false
+  fx_referral.v = ""
   fx_progress.v = (10.0, "require", false)
   fx_git_identities.clear()
   fx_git_identities.set("ws1", ("Lin", "lin@spark.example.com"))
@@ -1294,7 +1297,8 @@ pub fn fixture_page(mode : String) -> String {
     // of theirs (the one their vault goes by): told so, 发送批准请求 asking those; then the code one of them shows typed
     // this device on lin's own lock and its vault not turned on, their stations keeping another set of trusted devices
     // of theirs (the one their vault goes by): told so, 发送批准请求 asking those; then the code one of them shows typed
-    "settings-vault-own-told" => {
+    // (settings-security-elsewhere: the same told on 安全, where one looking for safe mode looks)
+    "settings-vault-own-told" | "settings-security-elsewhere" => {
       fx.vault_own = "off"
       fx.vault_off = true
       fx.vault_told = true
@@ -1549,9 +1553,14 @@ pub fn fixture_page(mode : String) -> String {
     "settings-connects-motion" => "connects"
     "settings-vault-motion" => "vault-items"
     "settings-local-fonts" | "settings-fonts-advanced" => "fonts"
-    "settings-security-join" | "settings-security-off" | "settings-security-protecting" | "settings-security-pending" | "settings-security-confirm" | "settings-security-root" | "settings-security-root-off" | "settings-security-again" | "settings-security-own-outside" | "settings-security-own-off" | "settings-security-own-off-replaced" | "settings-security-off-owner" | "settings-security-mixed" | "settings-security-mixed-monoid" => "security"
+    "settings-security-elsewhere" | "settings-security-join" | "settings-security-off" | "settings-security-protecting" | "settings-security-pending" | "settings-security-confirm" | "settings-security-root" | "settings-security-root-off" | "settings-security-again" | "settings-security-own-outside" | "settings-security-own-off" | "settings-security-own-off-replaced" | "settings-security-off-owner" | "settings-security-mixed" | "settings-security-mixed-monoid" => "security"
     m if m.starts_with("settings-security-upgrade-") => "security"
     "settings-stations-tasks" | "settings-stations-tasks-outside" | "settings-stations-tasks-theirs" | "settings-stations-tasks-doing" | "settings-stations-devices" => "stations"
+    m if m.starts_with("settings-scheduling") => {
+      fx_sched.v = if utf16::len(m) > 20 { utf16::substr(m, start=20, end=utf16::len(m)) } else { "" }
+      fx_sched_on.v = fx_sched.v != "old"
+      "scheduling"
+    }
     "settings-station-devices" => "station:ws1/st1"
     "settings-station-tasks" | "settings-station-tasks-locked" => "station:ws1/aa11"
     "settings-station-tasks-other" => "station:ws1/bb22"
@@ -1581,6 +1590,12 @@ pub fn fixture_page(mode : String) -> String {
     "settings-profile-account" => "profile-account:ws1/st1/cc"
     "settings-profiles-station" => "profiles:ws1/st1"
     "settings-me-reading" => "me"
+    // (the account's referrals: one of three counted, at the standard plan already, and a cloud from before that
+    // refuses them, as 账号 is everywhere else)
+    "settings-me-referral" | "settings-me-referral-capped" | "settings-me-referral-old" => {
+      fx_referral.v = if m == "settings-me-referral" { "free" } else { utf16::substr(m, start=21, end=utf16::len(m)) }
+      "me"
+    }
     "settings-usage-details-pending" | "settings-usage-real" => "usage"
     // (its prices of the same workspace's: usage_real's)
     // (its prices of the same workspace's: usage_real's)
@@ -3437,8 +3452,23 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
 /// take.
 pub fn fixture_call(name : String, params : codec::Json) -> Option[Result[codec::Json, codec::Json]] {
   let p = Some(params)
+  match fx_scheduling_call(name, params) {
+    Some(r) => return Some(r)
+    Option::None => ()
+  }
   // (a device waiting on its person's own lock: made their only trusted device, or the lock begun anew elsewhere said
   // theirs, as the core then says it: waiting_lock)
+  // (重新验证此设备 on a device whose workspace's safe mode was reset under it: its try begun, a trusted device of
+  // the workspace showing its code, as the core then says it: waiting_lock's `pair`)
+  if name == "lock.adoptNewRoot" {
+    // (begun only for the root its stations keep, in a workspace: asked otherwise, refused as the core refuses it)
+    if text(p, "expectedGenesis") != fixture_replaced_root || text(p, "workspace") == "" {
+      return Some(Err(obj([("code", str("invalid")), ("message", str("expectedGenesis must be a 64-character lowercase hex hash"))])))
+    }
+    fx.own_after = "adopting"
+    fx_changed()
+    return Some(Ok(codec::Json::Null))
+  }
   if name == "lock.restartOwn" || name == "lock.forgetOwn" {
     fx.own_after = if name == "lock.restartOwn" { "rebound" } else { "asked" }
     fx_changed()
@@ -3484,6 +3514,20 @@ pub fn fixture_call(name : String, params : codec::Json) -> Option[Result[codec:
     Option::None => ()
   }
   match name {
+    // (the account's referral code, its link and what its referrals came to: one of three counted and one signed up
+    // without a station yet; at the standard plan already; else refused, as a cloud from before says an unknown route:
+    // cloud directory/referrals.ts)
+    "account.referral" if fx_referral.v != "free" && fx_referral.v != "capped" => Some(Err(obj([("code", str("not_found")), ("message", str("not found"))])))
+    "account.referral" => {
+      let capped = fx_referral.v == "capped"
+      let n = fn(v : Double) { codec::Json::Number(v, Option::None) }
+      let caps = fn(w : Double, m : Double, s : Double, r : Double) { obj([("workspaces", n(w)), ("members", n(m)), ("stations", n(s)), ("rigs", n(r))]) }
+      Some(Ok(obj([("code", str("DEMA42KP")), ("url", str("https://still.fail/?ref=DEMA42KP")), ("activated", n(if capped { 3.0 } else { 1.0 })), ("pending", n(if capped { 0.0 } else { 1.0 })), ("claimed_by_me", codec::Json::False), ("claimed_activated", codec::Json::False), ("steps", n(if capped { 3.0 } else { 1.0 })), ("plan", str(if capped { "standard" } else { "free" })), ("limits", if capped { caps(5.0, 5.0, 10.0, 10.0) } else { caps(3.0, 3.0, 6.0, 6.0) }), ("cap", caps(5.0, 5.0, 10.0, 10.0))])))
+    }
+    // (an invitation by link to whoever opens it first: workspace.invite without an email, cloud directory/members.ts)
+    // (the one made for another role taken back)
+    "workspace.revokeInvitation" => Some(Ok(obj([])))
+    "workspace.invite" if text(p, "email") == "" => Some(Ok(obj([("token", str("demo-token")), ("id", str("01JDEMO0000000000000000000")), ("expires_at", codec::Json::Number(1700604800.0, Option::None)), ("url", str("https://still.fail/invite#demo-token"))])))
     "workspace.renameStation" => {
       // a name, or (the mark picker's) a mark
       match field(p, "icon") {
@@ -4238,16 +4282,25 @@ fn personal_lock_approvers(code : Bool) -> codec::Json {
 /// lock-rebound-security: made their only trusted device, the workspace binding the lock of before, whom to ask
 /// (`reboundText`), nothing to press; lock-replaced, lock-replaced-security: their own lock begun anew on another device,
 /// what happened and 是我做的，继续 (`forgetText`). What a press makes of them: `fx.own_after`.
+/// The root a fixture's stations keep where its safe mode was reset under this device (lock-root-reset): what
+/// `lock.adoptNewRoot` is to be asked with.
+// moved to 00_init_order.pion: fixture_replaced_root
+
+///|
 fn waiting_lock(mode : String) -> codec::Json {
   let mode = if mode.ends_with("-dark") { utf16::substr(mode, start=0, end=utf16::len(mode) - 5) } else { mode }
   let own = if fx.own_after != "" {
     fx.own_after
   } else if mode.starts_with("lock-restart") {
     "restart"
-  } else if mode.starts_with("lock-rebound") {
+  } else if mode.starts_with("lock-rebound") || mode.starts_with("lock-root-reset-rebound") {
+    // (lock-root-reset-rebound: made their only trusted device, and the workspace's root replaced since)
     "rebound"
   } else if mode.starts_with("lock-replaced") {
     "replaced"
+  } else if mode.starts_with("lock-adopt-stale") {
+    // (off its person's own lock, `ownLock`: 发送批准请求 is the page's)
+    "asked"
   } else {
     ""
   }
@@ -4260,6 +4313,17 @@ fn waiting_lock(mode : String) -> codec::Json {
     _ if fx.pair_flow == "retry" =>
     obj([("state", str("wrong")), ("left", codec::Json::Number(3.0, Option::None)), ("error", str(fixture_pair_retry)), ("untilText", str("14:05 前有效"))])
     _ if fx.pair_flow == "done" => obj([("state", str("done"))])
+    // (the root's try: its code asked for, saying which root it verifies, the core's `adoptRoot`)
+    _ if own == "adopting" =>
+    obj([("state", str("code")), ("left", codec::Json::Number(3.0, Option::None)), ("untilText", str("14:05 前有效")), ("approvers", waiting_approvers(true)), ("adoptRoot", str(fixture_replaced_root))])
+    // (lock-root-reset-code: a try to be approved, its code asked for, begun before the root was replaced: no try of
+    // the root's, which its page must not take it for)
+    _ if mode.starts_with("lock-root-reset-code") =>
+    obj([("state", str("code")), ("left", codec::Json::Number(3.0, Option::None)), ("untilText", str("14:05 前有效")), ("approvers", waiting_approvers(true))])
+    // (lock-adopt-stale: a try that verifies a root still under way, its code asked for, the root it was begun for
+    // offered no more: no try of the device's own approval, which its page must not take it for)
+    _ if mode.starts_with("lock-adopt-stale") =>
+    obj([("state", str("code")), ("left", codec::Json::Number(3.0, Option::None)), ("untilText", str("14:05 前有效")), ("approvers", waiting_approvers(true)), ("adoptRoot", str(fixture_replaced_root))])
     _ if own == "restart" => obj([("state", str("none")), ("approvers", waiting_approvers(false))])
     _ if own != "" => codec::Json::Null
     // (the devices it dials, the core's rows; one showing the code, once it does)
@@ -4288,7 +4352,11 @@ fn waiting_lock(mode : String) -> codec::Json {
   let code = if mode == "lock-nocode" { "" } else { "Q4K-7PM" }
   // a web page nobody can approve here: not waiting (nothing to ask), the core's words (core-misc.lock.needsApp)
   let needs_app = mode.starts_with("lock-needs-app")
-  let me : Array[(String, codec::Json)] = [("device", str("d-me")), ("code", str(code)), ("kind", str(if needs_app { "web" } else { "app" })), ("confirmed", (if (upgrade || fx.pair_flow == "done") { codec::Json::True } else { codec::Json::False })), ("waiting", (if (!upgrade && !needs_app && fx.pair_flow != "done") { codec::Json::True } else { codec::Json::False })), ("unsigned", (if upgrade { codec::Json::True } else { codec::Json::False })), ("pair", pair)]
+  // its safe mode reset and begun anew under it (lock-root-reset: not let in by the record it kept either, so it
+  // waits; lock-root-reset-security: trusted by that record, which nothing waits on, as a device back from offline is)
+  let root_reset = mode.starts_with("lock-root-reset")
+  let root_trusted = mode.starts_with("lock-root-reset-security") || mode == "lock-root-reset-rebound-security"
+  let me : Array[(String, codec::Json)] = [("device", str("d-me")), ("code", str(code)), ("kind", str(if needs_app { "web" } else { "app" })), ("confirmed", (if (upgrade || root_trusted || fx.pair_flow == "done") { codec::Json::True } else { codec::Json::False })), ("waiting", (if (!upgrade && !needs_app && !root_trusted && fx.pair_flow != "done") { codec::Json::True } else { codec::Json::False })), ("unsigned", (if upgrade { codec::Json::True } else { codec::Json::False })), ("pair", pair)]
   if mode.starts_with("lock-out") {
     me.push(("outText", str("Ana 于 11月15日 14:05 将你移出了此 workspace 的安全模式。需要继续使用的话，请联系 Ana 或其他管理员重新添加")))
   }
@@ -4314,7 +4382,13 @@ fn waiting_lock(mode : String) -> codec::Json {
     }
     _ => ()
   }
-  obj([("available", codec::Json::True), ("locked", codec::Json::True), ("notice", codec::Json::False), ("role", str("owner")), ("manages", codec::Json::True), ("owner", codec::Json::True), ("canSign", (if (!needs_app) { codec::Json::True } else { codec::Json::False })), ("signs", codec::Json::False), ("signers", codec::Json::Number(5.0, Option::None)), ("protected", codec::Json::Number(4.0, Option::None)), ("attention", codec::Json::Number(0.0, Option::None)), ("me", obj(me)), ("members", codec::Json::Array([obj([("sub", str("u1")), ("email", str("lin@example.com")), ("name", str("林")), ("role", str("owner")), ("you", codec::Json::True), ("nameText", str("林")), ("roleText", str("Owner")), ("groups", codec::Json::Array([obj([("appText", str("still.fail Android")), ("devices", codec::Json::Array([obj([("id", str("d1")), ("kind", str("app")), ("label", str("still.fail Android · OPPO PLP110")), ("signs", codec::Json::True), ("older", codec::Json::False), ("mine", codec::Json::False), ("renewSoon", codec::Json::False), ("recent", codec::Json::False), ("lastSeen", codec::Json::Number(1760000000.0, Option::None)), ("removable", codec::Json::False), ("nameText", str("OPPO PLP110")), ("fullText", str("OPPO PLP110 · still.fail Android")), ("metaText", str("一天内使用过 · 受信任"))])]))])]))])])), ("stations", codec::Json::Array([])), ("renew", codec::Json::Array([]))])
+  // (lock-root-reset, lock-root-reset-security: its safe mode reset and begun anew on its stations while this device
+  // kept the record of before, the core's `replacedGenesis`, the root they keep now)
+  let whole : Array[(String, codec::Json)] = [("available", codec::Json::True), ("locked", codec::Json::True), ("notice", codec::Json::False), ("role", str("owner")), ("manages", codec::Json::True), ("owner", codec::Json::True), ("canSign", (if (!needs_app) { codec::Json::True } else { codec::Json::False })), ("signs", codec::Json::False), ("signers", codec::Json::Number(5.0, Option::None)), ("protected", codec::Json::Number(4.0, Option::None)), ("attention", codec::Json::Number(0.0, Option::None)), ("me", obj(me)), ("members", codec::Json::Array([obj([("sub", str("u1")), ("email", str("lin@example.com")), ("name", str("林")), ("role", str("owner")), ("you", codec::Json::True), ("nameText", str("林")), ("roleText", str("Owner")), ("groups", codec::Json::Array([obj([("appText", str("still.fail Android")), ("devices", codec::Json::Array([obj([("id", str("d1")), ("kind", str("app")), ("label", str("still.fail Android · OPPO PLP110")), ("signs", codec::Json::True), ("older", codec::Json::False), ("mine", codec::Json::False), ("renewSoon", codec::Json::False), ("recent", codec::Json::False), ("lastSeen", codec::Json::Number(1760000000.0, Option::None)), ("removable", codec::Json::False), ("nameText", str("OPPO PLP110")), ("fullText", str("OPPO PLP110 · still.fail Android")), ("metaText", str("一天内使用过 · 受信任"))])]))])]))])])), ("stations", codec::Json::Array([])), ("renew", codec::Json::Array([]))]
+  if root_reset {
+    whole.push(("replacedGenesis", str(fixture_replaced_root)))
+  }
+  obj(whole)
 }
 
 ///|

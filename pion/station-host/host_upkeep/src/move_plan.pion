@@ -96,6 +96,7 @@ fn build_snapshot_core(
     primary_by_session,
     discovered_repos,
     fn(k : String) -> String { failed_outs.get(k).unwrap_or(failed_why_here) },
+    name=name,
     sizes=sizes,
   )?
   // Include connect-bound, service, and pending-host-move profiles via shared `whole_account_entries`.
@@ -118,6 +119,8 @@ fn build_snapshot_core(
     peer_accounts_err=peer_accounts_err,
     share_moves=share_moves,
   )
+  let omitted_accounts = omitted_third_station_account_needs(here, to, profiles, peer_accounts, peer_accounts_err)
+  let chats = prune_dangling_account_needs(chats, omitted_accounts)
   let jobs = job_items(data, db, home, ws, to, primary_by_session=primary_by_session)?
   let connects = connect_items_of(db, here, home, ws, to, last, raw_connects, chats_by_connect=chats_by_connect)?
   let repos = repo_items_from(data, ws, to, discovered_repos)

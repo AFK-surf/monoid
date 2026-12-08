@@ -59,7 +59,14 @@ function toolsPath(): string {
 }
 
 /// An environment with no Node: a PATH of its own with only TOOLS, HOME and TMPDIR as given.
-const noNode = (more: Record<string, string> = {}) => ({ PATH: toolsPath(), HOME: process.env.HOME ?? tmpdir(), TMPDIR: tmpdir(), ...more });
+// (each job's stillfail-job: the station's stillfail-cli, `scripts/native.ts run cli` tells it this process alone)
+const noNode = (more: Record<string, string> = {}) => ({
+  PATH: toolsPath(),
+  HOME: process.env.HOME ?? tmpdir(),
+  TMPDIR: tmpdir(),
+  ...(process.env.STILLFAIL_CLI ? { STILLFAIL_CLI: process.env.STILLFAIL_CLI } : {}),
+  ...more,
+});
 
 type Launched = { child: ChildProcess; said: any[]; next: (what: string, ok: (m: any) => boolean) => Promise<any>; tell: (m: unknown) => void; ended: Promise<number | null>; err: () => string; meshPort: () => number | null };
 

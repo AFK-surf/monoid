@@ -58,12 +58,13 @@ pub fn ClientCore::with_own_build(self : ClientCore, transport : StationTranspor
 
 /// `stream` saying this core's build on its outgoing request (`station_build.pion`).
 pub fn ClientCore::with_own_build_event_stream(self : ClientCore, stream : StationEventStream) -> StationEventStream {
-  stream.with_build(self.build_said).with_client_trace(self.station, self.client_reports)
+  let st = self.station
+  stream.with_build(self.build_said).with_client_trace(st, self.client_reports, way=Some(fn() -> Option[String] { self.station_way_path(st) }))
 }
 
 /// Install the station's streaming HTTP side. Readers add response decoding at the point of use.
 pub fn ClientCore::set_station_streams(self : ClientCore, st : String, streams : StationStreams) -> Unit {
-  self.station_streams.set(st, streams.with_build(self.build_said).with_client_trace(st, self.client_reports))
+  self.station_streams.set(st, streams.with_build(self.build_said).with_client_trace(st, self.client_reports, way=Some(fn() -> Option[String] { self.station_way_path(st) })))
 }
 
 /// Attach a station-specific `StationTransport` to `local_outbox`, `StationEvents`, and `SyncScheduler`,
@@ -99,7 +100,7 @@ pub fn ClientCore::attach_station_transport(
   self.forget_station_contact(station)
   let transport = self.with_station_contact(station, transport.with_build(self.build_said), on_request_done=on_request_done)
   let event_stream = match event_stream {
-    Some(es) => Some(es.with_build(self.build_said).with_client_trace(station, self.client_reports))
+    Some(es) => Some(es.with_build(self.build_said).with_client_trace(station, self.client_reports, way=Some(fn() -> Option[String] { self.station_way_path(station) })))
     None => None
   }
   self.local_outbox.register_station_transport(station, transport)
@@ -785,6 +786,7 @@ pub fn ClientCore::stop(self : ClientCore) -> Unit {
   self.composers.kept_station_of = fn(_ws : String) -> String { "" }
   self.composers.on_tell = fn(_keys : Array[String]) -> Unit { () }
   self.composers.sizes_of = fn(_id : String) -> Option[(Int, Int)] { None }
+  self.composers.retryable_of = fn(_id : String) -> Bool { false }
   self.clear_connection_recorder()
   self.stale_build_armed_for = 0L
   self.station_usage.clear()

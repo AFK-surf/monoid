@@ -181,6 +181,8 @@ pub fn builtin_rule(kind : String) -> Rule {
     scorers: [],
     spillover_on: ["any"],
     strict_metered_priority: kind == "turn_account_route",
+    strict_scorer_order: false,
+    station_only: false,
   }
 }
 
@@ -472,7 +474,11 @@ fn Ctx::place(self : Ctx, matched : Rule, fair : Fair) -> form::Json {
     let mut bi = 0
     while bi < pools.length() {
       self.reset_spill()
-      let found = self.place_in(tier, pools[bi], tols, cs, scorers, fair.penalty, rule.strict_metered_priority)
+      let found = if rule.station_only {
+        self.place_station_in(tier, pools[bi], tols, cs, scorers, fair.penalty, rule)
+      } else {
+        self.place_in(tier, pools[bi], tols, cs, scorers, fair.penalty, rule)
+      }
       if found.length() > 0 {
         self.trace_tier(tier, pools[bi], "matched", "")
         self.skip_rest(rule, ti)
@@ -533,7 +539,8 @@ pub fn Ctx::keep_most(self : Ctx) -> Int {
   if self.req.top_k > max_scored { self.req.top_k } else { max_scored }
 }
 
-fn Ctx::place_in(self : Ctx, tier : Tier, pool : String, tols : Array[Toleration], cs : Array[(String, Program)], scorers : Array[Scorer], fair_penalty : Double, strict : Bool) -> Array[Candidate] {
+///| The live targets of a branch a chat may begin on (`chat_target_ok`), in the world's order.
+fn Ctx::chat_targets(self : Ctx, tier : Tier, pool : String, tols : Array[Toleration]) -> Array[Target] {
   let ok_targets : Array[Target] = []
   let mut i = 0
   while i < self.targets.length() {
@@ -548,6 +555,33 @@ fn Ctx::place_in(self : Ctx, tier : Tier, pool : String, tols : Array[Toleration
     }
     i = i + 1
   }
+  ok_targets
+}
+
+///| A rule's `stationOnly` placement of a chat: its stations alone, each `(target, none)`, filtered by every check of a
+///| station (pool, wakefulness, taints, runtime, sessions cap, the tier's constraints with `account` null) and the
+///| plugin filter, scored and ranked; no account is read, paired or refused, since the station it begins on picks its
+///| own (`pickProfile`), as a chat is placed today.
+fn Ctx::place_station_in(self : Ctx, tier : Tier, pool : String, tols : Array[Toleration], cs : Array[(String, Program)], scorers : Array[Scorer], fair_penalty : Double, rule : Rule) -> Array[Candidate] {
+  let ok_targets = self.chat_targets(tier, pool, tols)
+  let pending : Array[(Target, Option[Account])] = []
+  let mut i = 0
+  while i < ok_targets.length() {
+    let t = ok_targets[i]
+    let (code, detail) = self.constraints_blocker(t, None, cs)
+    if code != "" {
+      self.refuse(t.id, "", tier.name, code, detail)
+    } else {
+      pending.push((t, None))
+    }
+    i = i + 1
+  }
+  self.place_scored([], pending, tier, scorers, tols, fair_penalty, self.keep_most(), rule)
+}
+
+fn Ctx::place_in(self : Ctx, tier : Tier, pool : String, tols : Array[Toleration], cs : Array[(String, Program)], scorers : Array[Scorer], fair_penalty : Double, rule : Rule) -> Array[Candidate] {
+  let ok_targets = self.chat_targets(tier, pool, tols)
+  let mut i = 0
   // An account that lends itself nowhere (`host_only`) is judged where its host is a live target of the branch alone,
   // and paired with it alone: S stations of one such account each make S pairs, not S × S. Every other account is
   // judged and paired everywhere, its own refusals feeding the reason only where a live target may run it at all.
@@ -603,19 +637,19 @@ fn Ctx::place_in(self : Ctx, tier : Tier, pool : String, tols : Array[Toleration
       if self.pair_ok(t, ok_accounts[j], tier, cs) {
         pending.push((t, Some(ok_accounts[j])))
         if pending.length() >= most * 2 {
-          out = self.place_scored(out, pending, tier, scorers, tols, fair_penalty, most, strict)
+          out = self.place_scored(out, pending, tier, scorers, tols, fair_penalty, most, rule)
           pending = []
         }
       }
     }
     i = i + 1
   }
-  self.place_scored(out, pending, tier, scorers, tols, fair_penalty, most, strict)
+  self.place_scored(out, pending, tier, scorers, tols, fair_penalty, most, rule)
 }
 
 ///| `out` and the pairs of `pending` the plugin filter keeps, scored (plugin points included) and ranked, the best
 ///| `most` kept.
-fn Ctx::place_scored(self : Ctx, out : Array[Candidate], pending : Array[(Target, Option[Account])], tier : Tier, scorers : Array[Scorer], tols : Array[Toleration], fair_penalty : Double, most : Int, strict : Bool) -> Array[Candidate] {
+fn Ctx::place_scored(self : Ctx, out : Array[Candidate], pending : Array[(Target, Option[Account])], tier : Tier, scorers : Array[Scorer], tols : Array[Toleration], fair_penalty : Double, most : Int, rule : Rule) -> Array[Candidate] {
   let kept = self.hook_kept(tier, pending)
   let scored : Array[Candidate] = []
   let mut i = 0
@@ -630,5 +664,5 @@ fn Ctx::place_scored(self : Ctx, out : Array[Candidate], pending : Array[(Target
     out.push(more[i])
     i = i + 1
   }
-  keep_best(out, most, strict)
+  keep_best(out, most, rule.strict_metered_priority, ordered=rule.strict_scorer_order)
 }

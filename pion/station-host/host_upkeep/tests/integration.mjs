@@ -206,6 +206,7 @@ for (const [name, what] of [
   ["stopped-show-retry", "handover.show retry after DB commit and save_meta failure stays re-entrant and preserves stopped.log"],
   ["foreign-retired", "a retired chat of the same key is not merged into"],
   ["letter-race", "a letter that comes as a chat goes to a station taking none keeps it here, nothing of it there"],
+  ["cloud-archived", "a chat in its cloud archive that this station cannot read is neither handed over nor started, nothing asked of the other"],
   ["tail-late", "a hand-over's last pages still go a day on, its record let go only once its sender says all came"],
   ["machine-login", "a chat on this machine's own login goes on that station's own login of the same tool, signed in as its CLI says"],
   ["env-key", "a login of an environment of its own is known by Node's key of it on both stations"],
@@ -220,7 +221,7 @@ for (const [name, what] of [
   ["connect-refused", "a connect whose move is refused there stays here, nothing of the move kept"],
   ["connect-unanswered", "a connect's move whose answer was lost is settled by asking whether the other holds it"],
   ["connect-directory", "the connect directory: Node's claim vectors; each add, edit, delete and add again a term past all seen; a move answered lost and moved on is not run again where it began; a takeover refused while its holder holds it, for another bot unless confirmed and where the directory changed meanwhile, a config.json not written leaving the directory as it was, its old holder yielding; nothing a task-only station holds or another pushes as its own merged; threads said of the workspace asked alone; directory and threads a page at a time"],
-  ["connect-plugin-claim", "a connect plugin's claim: the first station to claim it holds it, one told of it yields, two that claimed at once hold one between them once they exchanged"],
+  ["connect-plugin-claim", "a connect plugin's claim: the first station to claim it holds it, one told of it yields; two that see each other claim it once before they exchange, one whose leader left claims it, two cut off from each other hold one between them once they exchanged"],
   ["connect-plugin-hand", "a connect plugin's connect given to another station or taken over: one station holds it at most at every step, and a holder that answers keeps it"],
   ["connect-feishu-threads", "a Feishu connect moved takes where its chats' words go with it, gone here once taken there, one term on each move; an unreadable file on either side or a login it lacks refuses it, never written over; one from before (or proving the hand-over without saying it takes the part) leaves it here"],
   ["lend-recover", "a lend begun as the station stopped is put right by what it changed; a chat's line taken off where the chat is here"],
@@ -320,6 +321,11 @@ test("handover: placings flush before returning, flush failure rolls back cleanl
 test("handover: A->B->A file diffing, NULL-ts edits, live-key collision refusal, usage replay, and O(1) jobs.log append", async (t) => {
   const data = await realpath(await sandbox(t));
   await run(data, "handover", data, "w5-handover-parity");
+});
+
+test("handover: keptSends transfer, move_on=false refusal, handed-copy return, git:true, unflushed settle drop, and #mend/dropOwed", async (t) => {
+  const data = await realpath(await sandbox(t));
+  await run(data, "handover", data, "w18-handover-told-back-flush");
 });
 
 test("disk quota reminders persist and recovery keeps remote station limits", async (t) => {
@@ -670,7 +676,7 @@ test("S3 multipart upload, abort on part failure, and Pace streaming rate limit 
   const objects = new Map();
   const completedUploads = [];
   const abortedUploads = [];
-  let pacedReqMeta = null;
+  const pacedReqs = new Map();
 
   const server = createServer((req, res) => {
     const chunks = [];
@@ -743,12 +749,12 @@ test("S3 multipart upload, abort on part failure, and Pace streaming rate limit 
         return;
       }
       if (req.method === "PUT") {
-        if (key === "p/paced.bin") {
-          pacedReqMeta = {
+        if (key.startsWith("p/paced")) {
+          pacedReqs.set(key, {
             contentLength: req.headers["content-length"],
             transferEncoding: req.headers["transfer-encoding"],
             bytes: body,
-          };
+          });
         }
         objects.set(key, body);
         res.writeHead(200);
@@ -773,10 +779,21 @@ test("S3 multipart upload, abort on part failure, and Pace streaming rate limit 
   assert.deepEqual(objects.get("p/big.bin"), expectedBig, "reassembled multipart bytes match");
   assert.equal(objects.has("p/fail.bin"), false, "aborted multipart object was not committed");
   assert.equal(objects.has("p/cancel.bin"), false, "cancelled multipart object was not committed");
+  const pacedReqMeta = pacedReqs.get("p/paced.bin") ?? null;
   assert.ok(pacedReqMeta !== null, "paced PUT reached local HTTP server");
   assert.equal(pacedReqMeta.contentLength, String(65536 * 5 + 7), "paced PUT sent exact Content-Length");
   assert.equal(pacedReqMeta.transferEncoding, undefined, "paced PUT was not chunked");
   assert.deepEqual(pacedReqMeta.bytes, Buffer.alloc(65536 * 5 + 7, 7), "paced PUT bytes intact");
+  const ledbatBase = pacedReqs.get("p/paced-ledbat-base.bin") ?? null;
+  assert.ok(ledbatBase !== null, "LEDBAT baseline PUT reached local HTTP server");
+  assert.equal(ledbatBase.contentLength, String(65536 * 5 + 7), "LEDBAT baseline PUT sent exact Content-Length");
+  assert.equal(ledbatBase.transferEncoding, undefined, "LEDBAT baseline PUT was not chunked");
+  assert.deepEqual(ledbatBase.bytes, Buffer.alloc(65536 * 5 + 7, 7), "LEDBAT baseline PUT bytes intact");
+  const ledbatHigh = pacedReqs.get("p/paced-ledbat-high.bin") ?? null;
+  assert.ok(ledbatHigh !== null, "LEDBAT high-RTT PUT reached local HTTP server");
+  assert.equal(ledbatHigh.contentLength, String(65536 * 3 + 7), "LEDBAT high-RTT PUT sent exact Content-Length");
+  assert.equal(ledbatHigh.transferEncoding, undefined, "LEDBAT high-RTT PUT was not chunked");
+  assert.deepEqual(ledbatHigh.bytes, Buffer.alloc(65536 * 3 + 7, 9), "LEDBAT high-RTT PUT bytes intact");
 });
 
 test("log-export blocks disabled leaks and cancels an 8s slow collector within the 5s shutdown budget", async (t) => {
@@ -795,7 +812,7 @@ test("run_archive_upkeep_if_due sweeps superseded runtime_sessions segments via 
 });
 
 test("handover-wave7: usage-synced.json checkpoint/paged sync/forwarding and 30 vs 300 bounded A->B->A", async (t) => {
-  await run(await sandbox(t), "w7-handover-usage", await sandbox(t));
-  await run(await sandbox(t), "w7-handover-bounded", await sandbox(t));
+  await exec(binary, ["w7-handover-usage", await sandbox(t)], { env: { ...process.env, TMPDIR: await sandbox(t) }, timeout: 60000 });
+  await exec(binary, ["w7-handover-bounded", await sandbox(t)], { env: { ...process.env, TMPDIR: await sandbox(t) }, timeout: 60000 });
 });
 });

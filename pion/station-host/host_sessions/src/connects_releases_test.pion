@@ -337,8 +337,8 @@ test "P1-1/P1-2/P1-3: rig downgrade kills real warm/left runner without leave, r
   let in1 = match in1_r { Ok(m) => m; Err(e) => panic(e) }
   let in2_r : Result[host_runtime::Mailbox[String], String] = host_runtime::Mailbox::new(4)
   let in2 = match in2_r { Ok(m) => m; Err(e) => panic(e) }
-  active.set("s-home", Running::{ progress_post: false, pending: None, tried: [], profile: "cc", prompt: "", steerable: false, input: in1, unread: false, held: Map::new(), next_held: 0, stop: stop_home, turn: "t1", thread_id: 0L, trigger_ts: "" })
-  active.set("s-b", Running::{ progress_post: false, pending: None, tried: [], profile: "cc", prompt: "", steerable: false, input: in2, unread: false, held: Map::new(), next_held: 0, stop: stop_b, turn: "t2", thread_id: 0L, trigger_ts: "" })
+  active.set("s-home", Running::{ progress_post: false, pending: None, tried: [], profile: "cc", prompt: "", steerable: false, input: in1, unread: false, held: Map::new(), next_held: 0, stop: stop_home, turn: "t1", thread_id: 0L, trigger_ts: "", opening: false})
+  active.set("s-b", Running::{ progress_post: false, pending: None, tried: [], profile: "cc", prompt: "", steerable: false, input: in2, unread: false, held: Map::new(), next_held: 0, stop: stop_b, turn: "t2", thread_id: 0L, trigger_ts: "", opening: false})
   let ev_r : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(4)
   let ev_box = match ev_r { Ok(m) => m; Err(e) => panic(e) }
   let req_r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(4)
@@ -391,12 +391,12 @@ test "P1-1/P1-2/P1-3: rig downgrade kills real warm/left runner without leave, r
     told: None,
     connect_bots: Map::new(),
     projects_told: Map::new(),
-    failover: FailoverState::new(),
+    failover: FailoverState::new(), chat_made: None,
     site_instructions: "",
     rooms: RoomUses::new(), inbox_changed: false, assets: "",
     notices: InboxNotices::new(), failed_input: Map::new(), quota_generation: Map::new(), warm: warm_map, left: left_map,
     warm_count: 0, warm_grace: 0L, accounts: Map::new(), events: ev_box,
-    active: active, box: req_box, data: d1, port: 0, nudging: Map::new(), stopping: Map::new(), progress_reminded: Map::new(), active_progress: Map::new(), interrupted: Map::new(), read_back: Map::new(), long_chat_pending: Map::new(), hooks: None, waiting: Map::new(), archived: [], borrow: Borrowing::new(None),
+    active: active, box: req_box, data: d1, port: 0, nudging: Map::new(), stopping: Map::new(), suspending: Map::new(), progress_reminded: Map::new(), active_progress: Map::new(), interrupted: Map::new(), read_back: Map::new(), long_chat_pending: Map::new(), hooks: None, waiting: Map::new(), archived: [], borrow: Borrowing::new(None),
     comma_bridge: host_connects::CommaBridge::new(), group_bridge: host_connects::GroupBridge::new(), owner_active: OwnerActivity::new(), tar_waiters: Map::new(),
     tar_lock_waiters: Map::new(), next_tar_id: usage_shell_id + 1L, stop: host_runtime::CancelToken::new(), copies: None, once: host_mesh::OnceBook::new(), names: Map::new()
   }

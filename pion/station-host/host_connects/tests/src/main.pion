@@ -589,6 +589,12 @@ pub fn main(w : World) -> Int {
       Err(e) => return fail(w, e)
     }
   }
+  if args.length() >= 2 && args[1] == "--group-parity" {
+    match test_group_connect_parity_e2e(w, base) {
+      Ok(_) => { io_println(w, "PASS: group_connect_parity_e2e"); return 0 }
+      Err(e) => return fail(w, e)
+    }
+  }
   if args.length() >= 2 && args[1] == "--comma-ws" {
     match test_comma_ws_inflight_and_surface_scope(w, base) {
       Ok(_) => { io_println(w, "PASS: comma_ws_inflight_and_surface_scope"); return 0 }
@@ -623,6 +629,7 @@ pub fn main(w : World) -> Int {
       Err(e) => return fail(w, e)
     }
   }
+  if args.length() >= 2 { if let Some(rc) = run_q_parity_flag(w, base, args[1]) { return rc } }
   if args.length() >= 2 && args[1] == "--jobs-actor" {
     match test_jobs_actor_e2e(w, base) {
       Ok(_) => { io_println(w, "PASS: jobs_actor_e2e"); return 0 }
@@ -650,6 +657,10 @@ pub fn main(w : World) -> Int {
     }
   }
   if args.length() >= 2 && args[1] == "--r2-parity" {
+    match test_group_connect_parity_e2e(w, base) {
+      Ok(_) => io_println(w, "PASS: group_connect_parity_e2e")
+      Err(e) => return fail(w, e)
+    }
     match test_r2_parity_e2e_all(w, base) {
       Ok(_) => { io_println(w, "PASS: r2_parity_e2e_all"); return 0 }
       Err(e) => return fail(w, e)
@@ -661,6 +672,7 @@ pub fn main(w : World) -> Int {
       Err(e) => return fail(w, e)
     }
   }
+  if args.length() >= 2 && args[1] == "--wave15" { match test_wave15_slack_e2e_all(w, base) { Ok(_) => { io_println(w, "PASS: wave15_slack_e2e_all"); return 0 }; Err(e) => return fail(w, e) } }
   let hub_only = args.length() >= 2 && args[1] == "--terminal-hub"
   let shares_only = args.length() >= 2 && args[1] == "--shares"
   if !hub_only {
@@ -776,6 +788,10 @@ pub fn main(w : World) -> Int {
     Ok(_) => io_println(w, "PASS: wave7b_cc_feishu_failover_e2e")
     Err(e) => return fail(w, e)
   }
+  match test_group_connect_parity_e2e(w, base) {
+    Ok(_) => io_println(w, "PASS: group_connect_parity_e2e")
+    Err(e) => return fail(w, e)
+  }
   match test_r2_parity_e2e_all(w, base) {
     Ok(_) => io_println(w, "PASS: r2_parity_e2e_all")
     Err(e) => return fail(w, e)
@@ -804,5 +820,7 @@ pub fn main(w : World) -> Int {
     Ok(_) => io_println(w, "PASS: wave10b_r_all")
     Err(e) => return fail(w, e)
   }
+  match test_wave15_slack_e2e_all(w, base) { Ok(_) => io_println(w, "PASS: wave15_slack_e2e_all"); Err(e) => return fail(w, e) }
+  if let Err(e) = run_q_parity_all(w, base) { return fail(w, e) }
   0
 }

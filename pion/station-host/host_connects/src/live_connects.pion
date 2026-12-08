@@ -64,15 +64,7 @@ fn sleep_cancellable(w : World, stop : host_runtime::CancelToken, ms : Int64) ->
   }
 }
 
-fn run_slack_worker(
-  w : World,
-  data : String,
-  cfg : LiveConnectConfig,
-  handle : ConnectsHandle,
-  inbound : Channel[ConnectInboundEvent],
-  on_change : Channel[Bool],
-  stop : host_runtime::CancelToken,
-) -> Unit {
+fn run_slack_worker(w : World, s : Scope, data : String, cfg : LiveConnectConfig, handle : ConnectsHandle, inbound : Channel[ConnectInboundEvent], on_change : Channel[Bool], stop : host_runtime::CancelToken) -> Unit {
   let base = slack_base_url(w)
   let mut backoff = 500L
   while !host_runtime::cancelled(stop) {
@@ -135,134 +127,38 @@ fn run_slack_worker(
       continue
     }
     backoff = 500L
+    let bot_id = slack_bot_id_of(cfg.id)
     let cancel_fd = host_runtime::subscribe(stop)
-    while !host_runtime::cancelled(stop) {
-      let (op, data) = ws_read_once(ws, cancel_fd, 5000)
-      if op == -1 { continue }
-      if op < 0 || op == 8 { break }
-      if op != 1 { continue }
-      let text = data.to_string()
-      match base_codec::json_parse(text) {
-        Ok(msg) => {
-          let mtype = j_str(msg, "type")
-          if mtype == "hello" {
-            let _ = handle.apply_socket_event(cfg.id, SocketEvent::Opened(bot_uid))
-            let _ = on_change.send(true)
-          } else if mtype == "disconnect" {
-            break
-          } else if mtype == "interactive" {
-            // A card's button pressed (surface.ts): acknowledged at once (Slack waits 3 s), then handed on as the
-            // press it is (`slack-press`, its payload whole) for the sessions actor to take as the person's answer.
-            let eid = j_str(msg, "envelope_id")
-            if eid != "" {
-              let ack = base_codec::json_stringify(base_codec::json_obj([("envelope_id", base_codec::json_str(eid))]))
-              let _ = ws_write_bytes(ws, 1, ack.to_bytes())
-            }
-            let payload = base_codec::json_get(msg, "payload").unwrap_or(base_codec::json_null())
-            if j_str(payload, "type") == "block_actions" {
-              let ptid = j_str(base_codec::json_get(payload, "team").unwrap_or(base_codec::json_null()), "id")
-              let ev_item = ConnectInboundEvent::{
-                kind: "slack-press",
-                connect_id: cfg.id,
-                workspace: cfg.workspace,
-                surface: "slack:" + (if ptid != "" { ptid } else { team_id }),
-                channel: "",
-                thread_ts: "",
-                message_ts: "",
-                author: j_str(base_codec::json_get(payload, "user").unwrap_or(base_codec::json_null()), "id"),
-                text: base_codec::json_stringify(payload),
-                attachments: None,
-                is_mention: true,
-                bind_runtime: cfg.bind_runtime,
-                bind_profile: cfg.bind_profile,
-                explicit_runtime: "", explicit_model: "", ack: None,
-                files_json: "",
-                quoted: "",
-              }
-              let _ = inbound.send(move ev_item)
-            }
-          } else if mtype == "events_api" {
-            let eid = j_str(msg, "envelope_id")
-            let payload = base_codec::json_get(msg, "payload").unwrap_or(base_codec::json_null())
-            let ev = base_codec::json_get(payload, "event").unwrap_or(base_codec::json_null())
-            let etype = j_str(ev, "type")
-            if etype == "agent_session_stopped" {
-              let ack_ch : Channel[Bool] = Channel::new(1)
-              let should_ack = match parse_slack_stop_envelope(msg, cfg.id, cfg.workspace, team_id, cfg.bind_runtime, cfg.bind_profile, ack_ch) {
-                Some(stop_ev) => dispatch_slack_stop_and_wait(inbound, stop_ev, ack_ch, 10000L)
-                None => true
-              }
-              if should_ack && eid != "" {
-                let ack = base_codec::json_stringify(base_codec::json_obj([("envelope_id", base_codec::json_str(eid))]))
-                let _ = ws_write_bytes(ws, 1, ack.to_bytes())
-              }
-              continue
-            }
-            if eid != "" {
-              let ack = base_codec::json_stringify(base_codec::json_obj([("envelope_id", base_codec::json_str(eid))]))
-              let _ = ws_write_bytes(ws, 1, ack.to_bytes())
-            }
-            let subtype = j_str(ev, "subtype")
-            let ev_bot = j_str(ev, "bot_id")
-            let ev_user = j_str(ev, "user")
-            let is_talk = subtype == "" || subtype == "file_share" || subtype == "thread_broadcast"
-            if (etype == "app_mention" || etype == "message") && is_talk && ev_bot == "" && ev_user != "" && ev_user != bot_uid {
-              let ch = j_str(ev, "channel")
-              let ts = j_str(ev, "ts")
-              let tts = j_str(ev, "thread_ts")
-              let root_ts = if tts != "" { tts } else { ts }
-              let ev_text = slack_message_text(ev)
-              let ev_files = slack_message_files(ev)
-              let files_json = if ev_files.length() > 0 { base_codec::json_stringify(base_codec::json_arr(ev_files)) } else { "" }
-              let ev_team = j_str(payload, "team_id")
-              let tid = if ev_team != "" { ev_team } else { team_id }
-              let is_at = etype == "app_mention" || (bot_uid != "" && ev_text.contains("<@" + bot_uid + ">"))
-              let ev_model = base_codec::json_get(ev, "model").unwrap_or(base_codec::json_null())
-              let exp_rt = j_str(ev_model, "runtime")
-              let exp_m = j_str(ev_model, "model")
-              let ev_item = ConnectInboundEvent::{
-                kind: "slack",
-                connect_id: cfg.id,
-                workspace: cfg.workspace,
-                surface: "slack:" + tid,
-                channel: ch,
-                thread_ts: root_ts,
-                message_ts: ts,
-                author: ev_user,
-                text: ev_text,
-                attachments: None,
-                is_mention: is_at,
-                bind_runtime: cfg.bind_runtime,
-                bind_profile: cfg.bind_profile,
-                explicit_runtime: exp_rt,
-                explicit_model: exp_m,
-                ack: None,
-                files_json,
-                quoted: "",
-              }
-              let _ = inbound.send(move ev_item)
-            } else if etype == "message" && subtype == "message_changed" {
-              // (a person's message changed on Slack: kept as its edit, never sent on to the agent; surface.ts)
-              let changed = base_codec::json_get(ev, "message").unwrap_or(base_codec::json_null())
-              let ts = j_str(changed, "ts")
-              if ts != "" && j_str(changed, "user") != bot_uid {
-                let tts = j_str(changed, "thread_ts")
-                let ev_team = j_str(payload, "team_id")
-                let edit = ConnectInboundEvent::{
-                  kind: "slack-edit", connect_id: cfg.id, workspace: cfg.workspace,
-                  surface: "slack:" + (if ev_team != "" { ev_team } else { team_id }), channel: j_str(ev, "channel"),
-                  thread_ts: if tts != "" { tts } else { ts }, message_ts: ts, author: j_str(changed, "user"), text: j_str(changed, "text"),
-                  attachments: None, is_mention: false, bind_runtime: cfg.bind_runtime, bind_profile: cfg.bind_profile, explicit_runtime: "", explicit_model: "", ack: None, files_json: "",
-                  quoted: "",
-                }
-                let _ = inbound.send(move edit)
-              }
+    let writer = SlackWsWriter::new(ws)
+    let live = SlackSocketLiveness::new(clock_monotonic_us() / 1000L)
+    scope(w, fn(ws_scope : Scope) -> Unit {
+      let pool = SlackAsyncPool::start(w, ws_scope, stop, writer, base, data, cfg, team_id, bot_uid, bot_id, inbound)
+      while !host_runtime::cancelled(stop) {
+        let (op, frame) = slack_ws_read_live(writer, cancel_fd, stop, live)
+        if op != 1 { break }
+        let text = frame.to_string()
+        match base_codec::json_parse(text) {
+          Ok(msg) => {
+            let mtype = j_str(msg, "type")
+            if mtype == "hello" {
+              let _ = handle.apply_socket_event(cfg.id, SocketEvent::Opened(bot_uid))
+              slack_on_connect_opened(w, s, data, cfg.id, bot_uid, stop)
+              let _ = on_change.send(true)
+            } else if mtype == "disconnect" {
+              break
+            } else if mtype == "slash_commands" {
+              pool.submit_slash(text)
+            } else if mtype == "interactive" {
+              pool.submit_interactive(text)
+            } else if mtype == "events_api" {
+              pool.submit_event(msg, text)
             }
           }
+          Err(_) => ()
         }
-        Err(_) => ()
       }
-    }
+      pool.close()
+    })
     if cancel_fd >= 0 { host_runtime::unsubscribe(w, stop, cancel_fd) }
     hc_ws_close(ws)
     if !host_runtime::cancelled(stop) {
@@ -631,6 +527,7 @@ pub fn start_live_connects(
       for id in registered(handle) { if !now.contains(id) { handle.unregister_channel(id) } }
       // (Comma and Group connects are not among them: their supervisors alone start/reconcile them)
       run_connects(w, s, data, handle, inbound, on_change, kept, held, None)
+      slack_reconcile_upgrades(w, s, data, handle, stop)
       match group_bridge { Some(gb) => gb.reconcile_connects(); None => () }
       let _ = on_change.send(true)
       all_stopped
@@ -803,7 +700,7 @@ fn run_connects(
         let c = cfg
         spawn(s, fn() -> Unit {
           if slack {
-            run_slack_worker(w, data, move c, move h, inbound, on_change, own)
+            run_slack_worker(w, s, data, move c, move h, inbound, on_change, own)
           } else if weixin {
             run_weixin_worker(w, data, move c, move h, inbound, on_change, own)
           } else {

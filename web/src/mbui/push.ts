@@ -24,11 +24,13 @@ export class PushSubscriber {
   #waiting = false;
   #running: Promise<void> | null = null;
   #again = false;
+  #onlineDuringAttempt = false;
 
   constructor(ways: PushWays) {
     this.#ways = ways;
     ways.onOnline(() => {
-      if (this.#waiting) void this.subscribe();
+      if (this.#running) this.#onlineDuringAttempt = true;
+      else if (this.#waiting) void this.subscribe();
     });
   }
 
@@ -45,10 +47,11 @@ export class PushSubscriber {
     }
     this.#running = this.#once().finally(() => {
       this.#running = null;
-      if (this.#again) {
-        this.#again = false;
-        void this.subscribe();
-      }
+      // The browser can come back online before the failed request settles.
+      const retry = this.#again || (this.#waiting && this.#onlineDuringAttempt);
+      this.#again = false;
+      this.#onlineDuringAttempt = false;
+      if (retry) void this.subscribe();
     });
     return this.#running;
   }

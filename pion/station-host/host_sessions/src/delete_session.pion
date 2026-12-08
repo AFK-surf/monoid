@@ -1,5 +1,4 @@
 import "base_codec"
-import "builders_usage"
 import "crypto"
 import "host_connects"
 import "host_devices"
@@ -47,45 +46,6 @@ fn session_room_under_data(data : String, ws : String) -> Option[String] {
   let parts = rel.split("/")
   if parts.length() < 2 || parts[0] == "" || parts[1] == "" { return None }
   Some(base + "/" + parts[0] + "/" + parts[1])
-}
-
-fn remove_room_worktrees(w : World, data : String, room_paths : Array[String]) -> Unit {
-  let real_data = station_sys::realpath(data).unwrap_or(data)
-  let repos = real_data + "/repos"
-  if !fs_exists(w, repos) { return }
-  let queue = [repos]
-  let mut idx = 0
-  let mut visited = 0
-  while idx < queue.length() && visited < 4096 {
-    let dir = queue[idx]
-    idx += 1
-    for name in fs_list_dir(w, dir) {
-      if visited >= 4096 { break }
-      visited += 1
-      if name.starts_with(".") { continue }
-      let p = dir + "/" + name
-      let raw = station_sys::lstat_raw(p).unwrap_or("")
-      if !raw.starts_with("dir|") { continue }
-      let wts = p + "/.git/worktrees"
-      if fs_exists(w, wts) {
-        for wt_name in fs_list_dir(w, wts) {
-          let admin = wts + "/" + wt_name
-          if fs_exists(w, admin + "/locked") { continue }
-          let target = fs_read(w, admin + "/gitdir").unwrap_or("").trim()
-          if target == "" { continue }
-          let mut hit = false
-          for rp in room_paths {
-            if del_within(target, rp) { hit = true; break }
-          }
-          if hit {
-            let _ = host_upkeep::remove_tree_under_root(real_data, admin)
-          }
-        }
-      } else if !fs_exists(w, p + "/.git") {
-        queue.push(p)
-      }
-    }
-  }
 }
 
 fn transcript_used_elsewhere(db : sql_db::Db, runtime : String, id : String, except_key : String) -> Bool {
@@ -187,7 +147,57 @@ fn claude_project_dirs(real_data : String, places : Array[String]) -> Array[Stri
       _ => ()
     }
   }
+  for root in roots {
+    match station_sys::read_dir(root) {
+      Some(names) => {
+        for name in names {
+          if name.starts_with(".") { continue }
+          let p = root + "/" + name
+          let raw = station_sys::lstat_raw(p).unwrap_or("")
+          if raw.starts_with("dir|") {
+            match station_sys::realpath(p) {
+              Some(rp) if del_within(rp, real_data) => add_dir(rp)
+              _ => ()
+            }
+          }
+        }
+      }
+      None => ()
+    }
+  }
   dirs
+}
+
+fn session_has_exclusive_transcripts(db : sql_db::Db, key : String) -> Bool {
+  let row = match db.first("SELECT runtime, profile FROM sessions WHERE key=?1", [base_codec::json_str(key)]) {
+    Ok(Some(r)) => r
+    _ => return false
+  }
+  let rt = text_column(row, "runtime")
+  let prof = text_column(row, "profile")
+  for src in collect_session_sources(db, key, rt, prof) {
+    let (srt, sid, _) = src
+    if !transcript_used_elsewhere(db, srt, sid, key) { return true }
+  }
+  false
+}
+
+fn drain_delete_usage_flushes(
+  w : Option[World],
+  now : Int64,
+  db : sql_db::Db,
+  jobs : station_jobs::JobManager,
+  owner : TurnOwner,
+  connects : Option[host_connects::ConnectsHandle],
+  passwords : Option[host_passwords::PasswordsService],
+  copies : Option[host_upkeep::CopiesHandle],
+  devices : Option[host_devices::DevicesService] = None,
+) -> Unit {
+  if let Some(uc) = owner.cmft.counter {
+    for key in owner.rooms.take_ready_usage_waits(uc) {
+      complete_pending_closes_at(w, now, db, jobs, owner, key, connects, passwords, copies, devices=devices)
+    }
+  }
 }
 
 fn remove_if_inside_data(w : Option[World], path : String, real_data : String, is_dir : Bool) -> Unit {
@@ -431,6 +441,12 @@ fn delete_session_deferred_at(
   devices : Option[host_devices::DevicesService] = None,
 ) -> Option[host_http::Reply] {
   cancel_waiting(owner, key)
+  if let Some(uc) = owner.cmft.counter {
+    if !uc.is_dead() && !owner.rooms.has_usage_wait(key) && session_has_exclusive_transcripts(db, key) {
+      let gen = uc.changed_seq(key)
+      owner.rooms.begin_usage_wait(key, gen)
+    }
+  }
   let ready_now = owner.rooms.begin_close_or_wait(key, waiter)
   if ready_now {
     let r = finish_delete_local_session_at(w, now, db, jobs, owner, key, connects, passwords, copies, devices=devices)
@@ -562,7 +578,7 @@ fn delete_session_locked_at(w : Option[World], now : Int64, db : sql_db::Db, job
       let room_paths = [room]
       let raw_room = del_dirname(ws)
       if raw_room != room { room_paths.push(raw_room) }
-      match w { Some(world) => remove_room_worktrees(world, owner.data, room_paths); None => () }
+      host_upkeep::remove_room_worktrees(owner.data, room_paths)
       let rm_root = if room.starts_with(real_data + "/") { real_data } else { owner.data }
       if host_upkeep::remove_tree_under_root(rm_root, room).is_err() {
         return Err("failed to remove session room " + room)

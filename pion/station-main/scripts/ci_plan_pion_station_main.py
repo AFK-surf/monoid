@@ -171,6 +171,8 @@ HOST_TOKEN_TESTS_EXACT = frozenset({
 HOST_E2E_ONLY_EXACT = frozenset({
     "station/test/mb-fault-lock-and-mesh.test.ts",
     "station/test/mb-fault-net-and-backpressure.test.ts",
+    # (the Hub OPEN contract the client core is held to as well, which hub-streams.test.ts sends the station)
+    "pion/client-core/test/fixtures/hub-open.json",
 })
 
 REAL_E2E_EXACT = frozenset({
@@ -273,6 +275,14 @@ def plan_paths(paths: list[str], force_all: bool = False, main_mode: bool = Fals
             out["test_harness"] = True
             for k in HOST_RUNTIME_KEYS:
                 out[k] = True
+            continue
+
+        if p.startswith("pion/cli/"):
+            # stillfail-cli: the jobs' stillfail-job in the host's own tests (STILLFAIL_CLI); pion/cli's tests are
+            # scripts/check.sh's.
+            if not is_test_source(p):
+                out["host_unit"] = True
+                out["host_upkeep"] = True
             continue
 
         if p == "scripts/acquire-pipeline-natives.sh":

@@ -637,14 +637,33 @@ fn ProfileDoor::crud_route(
       return Some(Some(self.delete_profile_login_route(config_profile(w, self.data, id).is_some(), ask.viewer.read_only(), id, ask.viewer.workspace, publish)))
     }
     ("POST", 4) if parts[1] == "profiles" && parts[2] != "" && parts[3] == "move" => {
-      if !ask.viewer.manages() { return Some(Some(said_json(403, "only the workspace's owners and admins share a profile"))) }
       let id = http::url_decode(parts[2].replace("+", "%2B"))
-      if config_profile(w, self.data, id).is_none() { return Some(Some(said_json(404, "unknown profile " + id))) }
-      let to = field(ask.json(), "station").trim()
-      if !is_hex64_lower(to) { return Some(Some(said_json(400, "station must be a station id"))) }
-      return Some(self.later(MoveProfile(id, to, ask.viewer.workspace), ask))
+      return Some(self.move_profile_route(id, config_profile(w, self.data, id).is_some(), ask))
     }
     _ => None
+  }
+}
+
+// Single authoritative `POST /profiles/:id/move` handler (`station/src/api/routes/accounts.ts:242-258`).
+fn ProfileDoor::move_profile_route(self : ProfileDoor, id : String, has_profile : Bool, ask : host_mesh::MemberAsk) -> Option[host_http::Reply] {
+  if !ask.viewer.manages() { return Some(said_json(403, "only the workspace's owners and admins share a profile")) }
+  if !has_profile { return Some(said_json(404, "unknown profile " + id)) }
+  let to = field(ask.json(), "station").trim()
+  if !is_hex64_lower(to) { return Some(said_json(400, "station must be a station id")) }
+  self.later(MoveProfile(id, to, ask.viewer.workspace), ask)
+}
+
+fn ProfileDoor::finish_profile_move(
+  self : ProfileDoor,
+  token : Int64,
+  res : Result[String, (Int, String)],
+  overview_for : (Option[host_mesh::Viewer]) -> OverviewBuild,
+) -> Bool {
+  match (self.asker(token), res) {
+    (Some(a), Ok(there)) => { self.answer_overview(a, WithTop("movedId", there), overview_for(Some(a.viewer))); true }
+    (Some(a), Err((status, words))) => { answer_refused(Some(a), status, words); false }
+    (None, Ok(_)) => true
+    (None, Err(_)) => false
   }
 }
 

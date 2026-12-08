@@ -4,7 +4,7 @@
   "files": [
     {
       "ts_file": "station/test/comma-relay.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/tests/e2e/comma-relay.test.ts",
@@ -24,12 +24,10 @@
         }
       ],
       "bugs_fixed": [
-        "pion/station-host/host_sessions/src/comma_relay.pion: extracted comma_relayed_download_file from comma_relayed_cmd and verified multi-chunk task.file download, offset validation, and missing-attachment error propagation"
+        "pion/station-host/host_sessions/src/comma_relay.pion: extracted comma_relayed_download_file from comma_relayed_cmd and comma_task_authorize_op from comma_task_here for deterministic unit coverage of multi-chunk task.file download and target-side op/workspace refusal matrix"
       ],
-      "missing_assertions": [
-        "live two-host mesh task.file inbound attachment download E2E (station/test/comma-relay.test.ts:206-210)"
-      ],
-      "notes": "Two-host loopback iroh E2E plus unit tests cover task.invite, comma-tasks.json target restart persistence, local leave/fetched invariants, unreachable target error wording, per-method comma_task_back_authorize refusal matrix, posted_file range serving, and multi-chunk relayed task.file inbound attachment download."
+      "missing_assertions": [],
+      "notes": "Promoted to ported_new: two-host loopback iroh E2E (comma-relay.test.ts) verifies idempotent re-invite and cross-station re-invite refusal, live multi-chunk task.file inbound attachment download via MCP chat_history fetch, outbound shot.png attachment serving via task.posted_file, declared all_done on turn 1, cold target restart restoring relayed connect/surface before any new message (verified by pre-put chat_post) followed by turn-2 need_help via put3, runtime routing matrix (unsupported dsh refusal, omitted default claude, local own-station cnv_5), agent:router author mapping and both-sides fetched=2, alongside unit tests for target-side comma_task_authorize_op refusals, comma_task_back_authorize refusal matrix, and unreachable target leave/status invariants."
     },
     {
       "ts_file": "station/test/config-durable.test.ts",
@@ -46,7 +44,7 @@
     },
     {
       "ts_file": "station/test/connect-directory.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_upkeep/src/connect_directory_test.pion",
@@ -57,15 +55,28 @@
           "test": "a station with no connect of its own serves its overview at once and has the workspace's connects from the others"
         },
         {
+          "file": "pion/station-host/tests/e2e/blackbox-http-connect-directory.test.ts",
+          "test": "blackbox HTTP: /connects/{takeover,drain,:id/move,:id/reconnect,:id/session} enforce RBAC, validation & workspace isolation"
+        },
+        {
           "file": "pion/station-host/host_sessions/src/connect_claims_test.pion",
           "test": "connect-directory parity: MoveHandle::exchanged_at enforces 1s/2s/4s/... exponential backoff capped at RETRY_MOST_MS and clears on whole"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/connect_claims_test.pion",
+          "test": "connect-directory parity: virtual-clock retries_due_with fires at 1s/3s/7s/15s/31s/63s, stops once level, and skips told_whole peers"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/plugin_connect_first_test.pion",
+          "test": "the directory is exchanged again as the rosters change once it changed since a station was told it whole"
         }
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "live multi-station partition/drain/pause-time HTTP E2E and virtual-clock retry loop (station/test/connect-directory.test.ts:446-469,563-575,646-667)"
+      "bugs_fixed": [
+        "pion/station-host/host_upkeep/src/{connect_directory,connects_move}.pion + host_sessions/src/{connects_feishu,move_station,move_tool_plan}.pion: aligned pause-time move semantics with Node workspace.ts (connect_asking_begin/end busy 409 window during pause, post-pause entry re-read so pause-time edits move with the connect, and 409 on pause-time delete/disable)",
+        "pion/station-host/host_sessions/src/connect_claims.pion: extracted MoveHandle::retries_due_with and MoveHandle::maybe_note_heard for deterministic virtual-clock retry loop and heard-from catch-up verification"
       ],
-      "notes": "Claim hash vectors, compare_claims, forged claim rejection, split-brain simultaneous takeover tiebreak + loser yield, connect_busy 409 guard, MoveHandle::exchanged_at exponential backoff (1s/2s/4s/... capped at RETRY_MOST_MS), write-failure rollback, pagination, and two-host E2E all verified."
+      "missing_assertions": [],
+      "notes": "Promoted to ported_new: claim hash vectors, compare_claims, forged claim rejection, split-brain simultaneous takeover tiebreak + loser yield, pause-time edit/delete/disable & asking-busy 409 (host_upkeep/tests/contract/src/connects.pion), H->S->T whole-directory settle gate, config.json write-failure rollback & directory-write-failure takeover completion (connects.pion), pagination, roster-change re-exchange (plugin_connect_first_test.pion), virtual-clock retries_due_with 1s/3s/7s/15s/31s/63s backoff loop & heard-from catch-up (connect_claims_test.pion), and live two-host holder-down takeover/fence-yield/solo fail-open fence/drain/moving-409 HTTP E2E (connect-directory.test.ts) all verified; Node:414 (connect.holds waiting on in-flight connect.take) is guaranteed structurally by MoveHandle's single-threaded h.peers dispatch loop."
     },
     {
       "ts_file": "station/test/default-visibility.test.ts",

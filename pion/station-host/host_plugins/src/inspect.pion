@@ -49,8 +49,8 @@ fn granted_view(e : reg::InstalledPlugin) -> (Array[String], Array[String], Arra
   for s in m.capabilities.secrets {
     secrets.push(s.key)
   }
-  let eff = match proto::granted_keys(e.granted_caps) {
-    Ok(keys) => proto::effective_manifest(m, keys)
+  let eff = match proto::effective_of_grants(m, e.granted_caps) {
+    Ok(eff) => eff
     Err(_) => return ([], [], [], secrets, none)
   }
   let caps : Array[String] = []

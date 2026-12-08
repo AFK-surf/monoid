@@ -4,6 +4,7 @@ import { asOrigin } from "./guests.ts";
 import { asProductOf } from "./here.ts";
 import { appleAccount, appleAuthorizeUrl, appleConfigured, appleIdentity, appleName, sealAppleToken } from "./apple";
 import { mailConfigured, sendCode } from "./mail";
+import { API_KEY_RATE } from "./limits";
 import { passwordAccounts, passwordIdentity } from "./password";
 export { devicePage } from "./page";
 
@@ -809,9 +810,64 @@ export class LoginLimiter extends DurableObject<Env> {
     await this.ctx.storage.setAlarm((day + 1) * 86400 * 1000);
     return true;
   }
+  /**
+   * Checks auth-failure and burst quotas for API keys (`sfa_` / `sfpk_`) in one RPC before hitting the singleton
+   * Directory DO, reusing LOGIN_LIMITS with zero new bindings.
+   */
+  async checkAndConsumeApi(
+    windowSec: number,
+    maxReq: number,
+    failWindowSec: number,
+    maxFail: number,
+  ): Promise<{ ok: boolean; retryAfter: number }> {
+    const now = nowSeconds();
+    const failWin = Math.floor(now / failWindowSec);
+    const failOld = this.ctx.storage.kv.get<{ window: number; count: number }>("api_fail");
+    const failCount = failOld?.window === failWin ? failOld.count : 0;
+    if (failCount >= maxFail) {
+      return { ok: false, retryAfter: Math.max(1, (failWin + 1) * failWindowSec - now) };
+    }
+    const reqWin = Math.floor(now / windowSec);
+    const reqOld = this.ctx.storage.kv.get<{ window: number; count: number }>("api_req");
+    const reqCount = reqOld?.window === reqWin ? reqOld.count : 0;
+    if (reqCount >= maxReq) {
+      return { ok: false, retryAfter: Math.max(1, (reqWin + 1) * windowSec - now) };
+    }
+    this.ctx.storage.kv.put("api_req", { window: reqWin, count: reqCount + 1 });
+    const expireMs = Math.max((reqWin + 2) * windowSec, (failWin + 2) * failWindowSec) * 1000;
+    await this.ctx.storage.setAlarm(expireMs);
+    return { ok: true, retryAfter: 0 };
+  }
+  /** Records a failed API-key authentication (`sfa_` / `sfpk_` 401) in the same per-address limiter bucket. */
+  async recordApiFailure(failWindowSec: number): Promise<void> {
+    const now = nowSeconds();
+    const failWin = Math.floor(now / failWindowSec);
+    const failOld = this.ctx.storage.kv.get<{ window: number; count: number }>("api_fail");
+    const failCount = failOld?.window === failWin ? failOld.count : 0;
+    this.ctx.storage.kv.put("api_fail", { window: failWin, count: failCount + 1 });
+    await this.ctx.storage.setAlarm((failWin + 2) * failWindowSec * 1000);
+  }
   async alarm() {
     await this.ctx.storage.deleteAll();
   }
+}
+
+async function apiKeyLimiter(env: Env, request: Request, kind: "sfa" | "sfpk") {
+  const ip = request.headers.get("cf-connecting-ip") ?? "local";
+  return env.LOGIN_LIMITS.getByName(await digest(`${env.AUTH_SIGNING_KEY}:apikey:${kind}:${ip}`));
+}
+
+export async function checkApiKeyRate(env: Env, request: Request, kind: "sfa" | "sfpk"): Promise<{ ok: boolean; retryAfter: number }> {
+  return (await apiKeyLimiter(env, request, kind)).checkAndConsumeApi(
+    API_KEY_RATE.windowSec,
+    API_KEY_RATE.maxReq,
+    API_KEY_RATE.failWindowSec,
+    API_KEY_RATE.maxFail,
+  );
+}
+
+export async function recordApiKeyFailure(env: Env, request: Request, kind: "sfa" | "sfpk"): Promise<void> {
+  await (await apiKeyLimiter(env, request, kind)).recordApiFailure(API_KEY_RATE.failWindowSec);
 }
 
 export async function googleStart(env: Env, request: Request, provider?: "apple"): Promise<Response> {

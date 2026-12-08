@@ -275,6 +275,7 @@ fn InputBatch::newest(self : InputBatch) -> String {
 }
 
 fn acknowledge(db : sql_db::Db, owner : TurnOwner, key : String, run : Running, at : Int64) -> Result[Unit,sql_db::SqlError] {
+  run.opening = false
   match run.pending {
     Some(pending) => {
       commit_pending_input(db,owner.notices,key,pending,at)?

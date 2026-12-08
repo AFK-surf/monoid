@@ -46,6 +46,7 @@ fn up_test_state(door : host_upkeep::UpdatesDoor, current : String, latest : Opt
     last_setting: "",
     running: 0,
     node_install_lock: Mutex::new(0),
+    runtime_gen: Map::new(),
   }
 }
 

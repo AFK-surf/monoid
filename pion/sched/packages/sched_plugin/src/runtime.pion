@@ -2,9 +2,11 @@
 ///|
 ///| `sched_core` asks the hooks once a batch (`sched_core::HookBatch`: one tier's pairs). Each batch hands every
 ///| plugin that declared the hook one `monoid-plugin-v1` schedule request (`plugin_sdk`'s `SchedRequest`):
-///| `{count, workload, tier, nowMs, request, targets, accounts, candidates}`, where `request` is the scheduling
-///| request as given, `targets` and `accounts` each target and account of the batch once, as given, and
-///| `candidates` the `count` pairs as `[target, account]` indices (`-1`: no account). A filter answers
+///| `{count, workload, tier, nowMs, request, targets, accounts, candidates, hostApi, capabilities}`, where `request`
+///| is the scheduling request as given, `targets` and `accounts` each target and account of the batch once, as given,
+///| `candidates` the `count` pairs as `[target, account]` indices (`-1`: no account), and `hostApi` and
+///| `capabilities` what the plugin runs under (`plugin_proto::handshake_fields`: the schedule API this host speaks of
+///| the plugin's major, and no capability: a schedule hook asks for no effect). A filter answers
 ///| `{keep: [Bool]}`, a scorer `{scores: [{delta, reason}]}`, one per candidate in order, `delta` an integer and
 ///| `reason` a string of at most `MAX_REASON_BYTES` printable bytes.
 ///|
@@ -55,6 +57,15 @@ pub struct HookFault {
 
 pub fn HookFault::kind(self : HookFault) -> String {
   self.kind
+}
+
+///| The plugin that faulted ("" for the host's own note, `candidate_skipped`).
+pub fn HookFault::plugin(self : HookFault) -> String {
+  self.plugin
+}
+
+pub fn HookFault::message(self : HookFault) -> String {
+  self.message
 }
 
 pub fn HookFault::fuel_used(self : HookFault) -> Int64 {
@@ -164,6 +175,20 @@ pub fn SchedPluginRuntime::faults(self : SchedPluginRuntime) -> Array[HookFault]
   self.faults
 }
 
+///| What each plugin came to in the decision under way (or the last one), by id order, whatever `pluginFaults` could
+///| say: whether it was called (or started again for a call), and its first fault (`<kind>: <message>`, "" with
+///| none). Running out of the decision's own fuel is no fault of the plugin's.
+pub fn SchedPluginRuntime::outcomes(self : SchedPluginRuntime) -> Array[(String, Bool, String)] {
+  let out : Array[(String, Bool, String)] = []
+  let mut i = 0
+  while i < self.plugins.length() {
+    let p = self.plugins[i]
+    out.push((p.plugin.id, p.asked, p.first_fault))
+    i = i + 1
+  }
+  out
+}
+
 ///| Fuel the decision under way (or the last one) has not used, all plugins' together.
 pub fn SchedPluginRuntime::fuel_left(self : SchedPluginRuntime) -> Int64 {
   let mut n = 0L
@@ -200,6 +225,8 @@ pub fn SchedPluginRuntime::begin(self : SchedPluginRuntime) -> Unit {
     p.faults_now = 0
     p.fuel_left = fuel
     p.out = false
+    p.asked = false
+    p.first_fault = ""
     if p.ran {
       p.dirty = true
     }
@@ -256,6 +283,7 @@ fn SchedPluginRuntime::invoke(self : SchedPluginRuntime, p : SchedPluginInstance
     self.spend(p, op_name, 0L)
     return None
   }
+  p.asked = true
   if p.dirty {
     let budget = p.budget()
     match p.restart(budget) {
@@ -269,6 +297,9 @@ fn SchedPluginRuntime::invoke(self : SchedPluginRuntime, p : SchedPluginInstance
           return None
         }
         p.out = true
+        if p.first_fault == "" {
+          p.first_fault = "restart_failed: " + cut_utf8(rf.message, MAX_FAULT_MESSAGE_BYTES)
+        }
         self.note(HookFault::{
           plugin: p.plugin.id,
           op: op_name,
@@ -318,6 +349,9 @@ fn SchedPluginRuntime::invoke(self : SchedPluginRuntime, p : SchedPluginInstance
 ///| faulted `FAULTS_PER_DECISION` times this decision.
 fn SchedPluginRuntime::fault(self : SchedPluginRuntime, p : SchedPluginInstance, op_name : String, kind : String, msg : String, used : Int64) -> Unit {
   self.note(HookFault::{ plugin: p.plugin.id, op: op_name, kind, message: msg, fuel_used: used })
+  if p.first_fault == "" {
+    p.first_fault = kind + ": " + cut_utf8(msg, MAX_FAULT_MESSAGE_BYTES)
+  }
   p.faults_now = p.faults_now + 1
   p.dirty = true
   if p.faults_now >= FAULTS_PER_DECISION {
@@ -343,16 +377,21 @@ pub let MAX_WIRE_OBJECT_BYTES : Int = 32768
 
 pub let MAX_REQUEST_BYTES : Int = 1048576
 
-///| A batch as plugins read it: the request's text, which of the batch's pairs it holds (in order), and why any
-///| other is left out.
+///| Most bytes of `hostApi` and `capabilities` a plugin is told beside the batch (a schedule hook is told no
+///| capability, so its handshake is a few dozen), kept within `MAX_REQUEST_BYTES` with the rest.
+pub let MAX_SAID_BYTES : Int = 256
+
+///| A batch as plugins read it: the request's text but its closing brace, which of the batch's pairs it holds (in
+///| order), and why any other is left out.
 pub struct WireBatch {
-  text : String
+  open : String
   asked : Array[Int]
   skipped : Array[String]
 }
 
-pub fn WireBatch::text(self : WireBatch) -> String {
-  self.text
+///| The request plugin `p` is handed: the batch, then what `p` is told it runs under (`hostApi`, `capabilities`).
+pub fn WireBatch::text_for(self : WireBatch, p : CompiledSchedPlugin) -> String {
+  self.open + p.said + "}"
 }
 
 pub fn WireBatch::asked(self : WireBatch) -> Array[Int] {
@@ -433,7 +472,7 @@ pub fn wire_batch(b : sched_core::HookBatch) -> WireBatch {
     ("nowMs", wire_json(sched_core::jfield(ctx, "nowMs"))),
     ("request", wire_json(sched_core::jfield(ctx, "req"))),
   ]
-  let mut bytes = proto::json_text(proto::obj(head)).length() + 64
+  let mut bytes = proto::json_text(proto::obj(head)).length() + 64 + MAX_SAID_BYTES
   let mut cut = false
   let ps = b.pairs()
   let mut k = 0
@@ -490,12 +529,12 @@ pub fn wire_batch(b : sched_core::HookBatch) -> WireBatch {
       ("candidates", proto::Json::Arr(pairs)),
     ]),
   )
-  WireBatch::{ text, asked, skipped }
+  WireBatch::{ open: text.slice(0, text.length() - 1), asked, skipped }
 }
 
-///| The text of `wire_batch(b)`.
-pub fn plugin_request(b : sched_core::HookBatch) -> String {
-  wire_batch(b).text
+///| The text of `wire_batch(b)` as plugin `p` is handed it.
+pub fn plugin_request(b : sched_core::HookBatch, p : CompiledSchedPlugin) -> String {
+  wire_batch(b).text_for(p)
 }
 
 fn join(xs : Array[String], sep : String) -> String {
@@ -565,7 +604,7 @@ pub fn SchedPluginRuntime::filter(self : SchedPluginRuntime, b : sched_core::Hoo
       }
       let m = w.asked.length()
       if m > 0 {
-        match self.invoke(p, proto::OP_SCHED_FILTER, "filter", w.text) {
+        match self.invoke(p, proto::OP_SCHED_FILTER, "filter", w.text_for(p.plugin)) {
           Some((d, used)) => match list_of(d, "keep", m) {
             Some(keep) => {
               let mut all_bools = true
@@ -655,7 +694,7 @@ pub fn SchedPluginRuntime::score(self : SchedPluginRuntime, b : sched_core::Hook
       }
       let m = w.asked.length()
       if m > 0 {
-        match self.invoke(p, proto::OP_SCHED_SCORE, "score", w.text) {
+        match self.invoke(p, proto::OP_SCHED_SCORE, "score", w.text_for(p.plugin)) {
           Some((d, used)) => match list_of(d, "scores", m) {
             Some(scores) => {
               let got : Array[Option[(String, Double)]] = []

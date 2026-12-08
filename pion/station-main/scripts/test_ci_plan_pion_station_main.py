@@ -114,6 +114,13 @@ class TestCiPlanPionStationMain(unittest.TestCase):
         for k in planner.HOST_RUNTIME_KEYS:
             self.assertFalse(res[k], k)
 
+    def test_hub_open_contract_runs_the_station_streams(self) -> None:
+        res = planner.plan_paths(["pion/client-core/test/fixtures/hub-open.json"])
+        self.assertTrue(res["host_e2e"], res)
+        self.assertEqual([k for k, v in res.items() if v], ["host_e2e"])
+        workflow = (REPO_ROOT / ".github/workflows/pion-station-main.yml").read_text(encoding="utf-8")
+        self.assertIn('      - "pion/client-core/test/fixtures/hub-open.json"\n', workflow)
+
     def test_host_e2e_shard_isolation(self) -> None:
         r_eng = planner.plan_paths(["pion/station-host/tests/e2e/cross-engine-front-stall.test.ts"])
         self.assertTrue(r_eng["host_engines"])
@@ -190,6 +197,15 @@ class TestCiPlanPionStationMain(unittest.TestCase):
         r_nat = planner.plan_paths(["scripts/acquire-pipeline-natives.sh"])
         self.assertTrue(r_nat["host_upkeep"])
         self.assertTrue(r_nat["host_unit"])
+
+    def test_cli_runs_the_host_jobs_given_stillfail_cli(self) -> None:
+        res = planner.plan_paths(["pion/cli/packages/job_cli/src/job_cli.pion"])
+        self.assertTrue(res["host_unit"])
+        self.assertTrue(res["host_upkeep"])
+        self.assertFalse(res["host_e2e"])
+        only_test = planner.plan_paths(["pion/cli/packages/job_cli/src/job_cli_test.pion"])
+        self.assertFalse(only_test["host_unit"])
+        self.assertFalse(only_test["host_upkeep"])
 
     def test_launcher_only_runs_x64_real_e2e_token_engines(self) -> None:
         res = planner.plan_paths(["station/native/launcher/src/run.rs"])

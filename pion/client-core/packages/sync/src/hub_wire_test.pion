@@ -89,6 +89,9 @@ struct FakeHub {
   mut opened : Int
   mut closed : Int
   mut refuse_open : Bool
+  mut hold_sends : Bool
+  held_sends : Array[Int64]
+  mut last_open_sid : Int64
   mut unpack_most : Int
   mut held_unpack : Int64
 }
@@ -118,7 +121,7 @@ fn FakeHub::new(
     }
     shell::AskResult::Ok(base_codec::json_obj([]))
   }, fn(n : Int) -> Bytes { Bytes::new(n) })
-  let pool = HubClientPool::new(sh, fn(hash : String, may : () -> Bool, k : (effect::Exit[base_codec::Json]) -> Unit) -> Unit {
+  let pool = HubClientPool::new(sh, fn(hash : String, may : () -> Bool, _on_abort : (() -> Unit) -> Unit, k : (effect::Exit[base_codec::Json]) -> Unit) -> Unit {
     hub_must(may() && hash == crypto::sha256_hex(Bytes::new(2592)), "grant bound to the raw public key")
     k(effect::Exit::Succeeded(hub_test_json("{\"hub_url\":\"wss://hub.example.com/v1/hub/ws\",\"client_id\":\"test-client\",\"token\":\"test-grant\",\"workspaces\":[\"b\",\"" + workspace + "\"]}")))
   })
@@ -163,7 +166,8 @@ fn FakeHub::new(
     rt: rt, sh: sh, pool: pool, station: station, calls: calls, sent: [], text: [],
     credentials: credentials, signed: signed, fallback: fallback, fallback_parents: fallback_parents,
     fallback_codes: fallback_codes, allowed: allowed,
-    scanned: 0, receive: 0L, opened: 0, closed: 0, refuse_open: false, unpack_most: 0, held_unpack: 0L,
+    scanned: 0, receive: 0L, opened: 0, closed: 0, refuse_open: false, hold_sends: false, held_sends: [],
+    last_open_sid: 0L, unpack_most: 0, held_unpack: 0L,
   }
 }
 
@@ -180,6 +184,7 @@ fn FakeHub::drain(self : FakeHub) -> Unit {
             self.sh.refuse(call.id, "dial failed")
           } else {
             self.opened += 1
+            self.last_open_sid = 0L
             hub_must(j_bool(call.args, "binary") && j_bool(call.args, "duplex"), "mixed frames and duplex transport enabled")
             self.sh.answer(call.id, base_codec::json_obj([("id", base_codec::json_int(17))]))
           }
@@ -191,12 +196,22 @@ fn FakeHub::drain(self : FakeHub) -> Unit {
         "ws.send" => {
           match call.bytes {
             Some(bytes) => match hub_decode(bytes) {
-              Some(frame) => self.sent.push(frame)
+              Some(frame) => {
+                if frame.kind == HUB_OPEN {
+                  hub_must(frame.sid > self.last_open_sid, "OPEN stream IDs must be strictly monotonic on wire")
+                  self.last_open_sid = frame.sid
+                }
+                self.sent.push(frame)
+              }
               None => panic("mock peer received invalid bytes")
             }
             None => self.text.push(hub_test_json(j_str(call.args, "text")))
           }
-          self.sh.answer(call.id, base_codec::json_obj([]))
+          if self.hold_sends {
+            self.held_sends.push(call.id)
+          } else {
+            self.sh.answer(call.id, base_codec::json_obj([]))
+          }
         }
         "ws.close" => {
           self.closed += 1
@@ -767,11 +782,11 @@ test "hub wire routes bulk headers to mesh before stripping local routing marks"
 }
 
 test "hub wire accepts plaintext only on a parsed loopback host" {
-  for url in ["ws://127.0.0.1:8000/v1/hub/ws", "ws://localhost/v1/hub/ws", "ws://[::1]:8000/v1/hub/ws", "wss://hub.example/v1/hub/ws"] {
-    hub_must(hub_url_allowed(url), "allows " + url)
+  for url in ["ws://127.0.0.1:8000/v1/hub/ws", "ws://localhost/v1/hub/ws", "ws://[::1]:8000/v1/hub/ws", "wss://hub.example/v1/hub/ws", "wss://hub.example/v1/team@west/ws"] {
+    hub_must(hub_url_allowed(url) && hub_normalize_url(url).is_some(), "allows " + url)
   }
   for url in ["ws://hub.example/v1/hub/ws", "ws://localhost.example", "ws://127.0.0.1@example.com", "ws://localhost\\@example.com", "wss://"] {
-    hub_must(!hub_url_allowed(url), "refuses " + url)
+    hub_must(!hub_url_allowed(url) && hub_normalize_url(url).is_none(), "refuses " + url)
   }
 }
 
@@ -1457,4 +1472,850 @@ test "hub wire: why the Hub fell back is said to the dial alone, never sent" {
   hub_must(hub_fallback_code(effect::Exit::Failed(hub_error("hub_rst:1"))) == "station_offline", "RST 1")
   hub_must(hub_fallback_code(effect::Exit::Failed(hub_error("hub_rst:6"))) == "unsupported", "RST 6")
   hub_must(hub_fallback_code(effect::Exit::Failed(hub_error(HUB_UNAVAILABLE))) == "hub_down", "socket gone")
+}
+
+test "hub wire emits strictly monotonic OPEN stream IDs under high concurrency" {
+  let h = FakeHub::new()
+  let boot : Array[effect::Exit[HttpReply]] = []
+  h.get("/overview", boot)
+  h.welcome()
+  h.frame(hub_test_res(h.sent[0].sid, HUB_FIN, "{\"status\":200,\"headers\":[]}", "ok".to_bytes()))
+  hub_must(hub_test_status(boot, 0) == 200, "initial request succeeds")
+
+  // Hold the first ws.send in flight so 63 sibling requests queue simultaneously on self.outgoing.
+  h.hold_sends = true
+  let out : Array[effect::Exit[HttpReply]] = []
+  let tr = h.station.transport()
+  for i in 0..<64 {
+    let path = "/chats?n=" + i.to_string()
+    let _ = h.rt.fork_quiet_named("conc-" + i.to_string(), fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      (tr.request_k)("GET", path, [], Bytes::new(0), fn(ex : effect::Exit[HttpReply]) -> Unit {
+        out.push(ex)
+        k(effect::Exit::Succeeded(()))
+      })
+    })
+  }
+  h.drain()
+  hub_must(h.held_sends.length() == 1, "exactly one OPEN holds the outgoing permit while 63 wait")
+  h.hold_sends = false
+  let first_send = h.held_sends[0]
+  h.held_sends.clear()
+  h.sh.answer(first_send, base_codec::json_obj([]))
+  h.drain()
+
+  // Every OPEN frame observed on the wire must have strictly increasing sid: 1..65.
+  let mut open_count = 0
+  let mut prev_sid = 0L
+  for f in h.sent {
+    if f.kind == HUB_OPEN {
+      hub_must(f.sid == prev_sid + 1L, "strictly sequential OPEN sid: expected " + (prev_sid + 1L).to_string() + ", got " + f.sid.to_string())
+      prev_sid = f.sid
+      open_count += 1
+    }
+  }
+  hub_must(open_count == 65, "all 65 OPEN frames emitted: " + open_count.to_string())
+  for sid in 2..<66 {
+    h.frame(hub_test_res(sid.to_int64(), HUB_FIN, "{\"status\":200,\"headers\":[]}", "ok".to_bytes()))
+  }
+  hub_must(out.length() == 64 && h.fallback.length() == 0, "all 64 concurrent requests succeed over Hub without fallback")
+  for i in 0..<64 {
+    hub_must(hub_test_status(out, i) == 200, "concurrent reply " + i.to_string() + " is 200")
+  }
+  h.stop()
+}
+
+test "hub wire token fetch slowness does not consume post-open handshake deadline and close interrupts pending token" {
+  let clock : Array[Int64] = [0L]
+  let rt = effect::Runtime::live(fn() -> Int64 { clock[0] })
+  let calls : Array[FakeHubCall] = []
+  let sh = shell::Shell::stood_in(rt, fn(id : Int64, op : String, args : base_codec::Json, bytes : Option[Bytes]) -> Unit {
+    calls.push(FakeHubCall::{ id: id, op: op, args: args, bytes: bytes })
+  }, fn(op : String, _args : base_codec::Json) -> shell::AskResult {
+    if op == "crypto.mldsa87Keygen" {
+      return shell::AskResult::Ok(base_codec::json_obj([
+        ("seed", base_codec::json_str(base_codec::hex_encode(Bytes::new(32)))),
+        ("publicKey", base_codec::json_str(base_codec::hex_encode(Bytes::new(2592)))),
+      ]))
+    }
+    if op == "crypto.mldsa87Sign" {
+      return shell::AskResult::Ok(base_codec::json_obj([
+        ("signature", base_codec::json_str(base_codec::hex_encode(Bytes::new(4627)))),
+      ]))
+    }
+    shell::AskResult::Ok(base_codec::json_obj([]))
+  }, fn(n : Int) -> Bytes { Bytes::new(n) })
+  let token_cbs : Array[(effect::Exit[base_codec::Json]) -> Unit] = []
+  let aborted = [0]
+  let pool = HubClientPool::new(sh, fn(_hash : String, _may : () -> Bool, on_abort : (() -> Unit) -> Unit, k : (effect::Exit[base_codec::Json]) -> Unit) -> Unit {
+    on_abort(fn() -> Unit { aborted[0] += 1 })
+    token_cbs.push(k)
+  })
+  let routes : Map[String, String] = Map::new()
+  routes.set("a", "wss://hub.example.com/v1/hub/ws")
+  pool.configure(routes)
+
+  // Start probing; hold token response for 12s (> HUB_HANDSHAKE_MS=10s, < HUB_TOKEN_MS=20s).
+  pool.probe_connectors("a")
+  let _ = rt.run_ready()
+  hub_must(token_cbs.length() == 1 && calls.length() == 0, "waiting on slow /v1/hub/token")
+  clock[0] = (HUB_HANDSHAKE_MS + 2000).to_int64()
+  rt.tick()
+  let _ = rt.run_ready()
+  hub_must(pool.active_link("a").is_some() && aborted[0] == 0, "12s slow token fetch must NOT be killed by 10s HUB_HANDSHAKE_MS")
+  // Grant arrives normalized from https:// -> wss://.../v1/hub/ws.
+  (token_cbs[0])(effect::Exit::Succeeded(hub_test_json("{\"hub_url\":\"https://hub.example.com\",\"client_id\":\"c\",\"token\":\"tok\",\"workspaces\":[\"a\"]}")))
+  let _ = rt.run_ready()
+  hub_must(calls.length() == 1 && calls[0].op == "ws.open", "ws.open starts after slow token resolves")
+  hub_must(j_int(calls[0].args, "timeoutMs") == HUB_OPEN_MS, "ws.open uses HUB_OPEN_MS")
+  pool.close()
+  let _ = rt.run_ready()
+
+  // Closing while a token fetch is still pending must abort the in-flight fetch immediately and ignore any late grant.
+  let routes2 : Map[String, String] = Map::new()
+  routes2.set("a", "wss://hub.example.com/v1/hub/ws")
+  pool.configure(routes2)
+  pool.probe_connectors("a")
+  let _ = rt.run_ready()
+  hub_must(token_cbs.length() == 2, "second token fetch started")
+  let before_close = calls.length()
+  let aborts_before_close = aborted[0]
+  pool.close()
+  let _ = rt.run_ready()
+  hub_must(aborted[0] == aborts_before_close + 1, "close() aborts pending token HTTP fetch immediately")
+  (token_cbs[1])(effect::Exit::Succeeded(hub_test_json("{\"hub_url\":\"wss://hub.example.com/v1/hub/ws\",\"client_id\":\"c\",\"token\":\"tok\",\"workspaces\":[\"a\"]}")))
+  let _ = rt.run_ready()
+  hub_must(calls.length() == before_close, "late token after close() never dials ws.open")
+
+  // Expiring HUB_TOKEN_MS (20s) must also abort the in-flight HTTP fetch so retries do not stack.
+  let routes3 : Map[String, String] = Map::new()
+  routes3.set("a", "wss://hub.example.com/v1/hub/ws")
+  pool.configure(routes3)
+  pool.probe_connectors("a")
+  let _ = rt.run_ready()
+  hub_must(token_cbs.length() == 3, "third token fetch started")
+  let aborts_before_timeout = aborted[0]
+  clock[0] = clock[0] + HUB_TOKEN_MS.to_int64()
+  rt.tick()
+  let _ = rt.run_ready()
+  hub_must(aborted[0] == aborts_before_timeout + 1, "HUB_TOKEN_MS timeout aborts the in-flight token HTTP fetch")
+  pool.close()
+  let _ = rt.run_ready()
+}
+
+test "hub wire handles error control frames on handshake, roster, and wake" {
+  // 1. Pre-welcome error fails fast instead of waiting 10s for HUB_HANDSHAKE_MS.
+  let h1 = FakeHub::new()
+  let out1 : Array[effect::Exit[HttpReply]] = []
+  h1.get("/overview", out1)
+  h1.drain()
+  h1.control("{\"type\":\"challenge\",\"nonce\":\"n\"}")
+  h1.control("{\"type\":\"error\",\"code\":\"unauthorized\",\"error\":\"invalid signature\"}")
+  hub_must(h1.closed == 1 && h1.fallback == ["/overview"], "pre-welcome error closes immediately and falls back")
+  h1.stop()
+
+  // 2. Error on one workspace roster resolves pending_rosters so the link still becomes ready.
+  let h2 = FakeHub::new()
+  let out2 : Array[effect::Exit[HttpReply]] = []
+  h2.get("/overview", out2)
+  h2.handshake()
+  h2.control("{\"type\":\"client.stations.ok\",\"id\":\"s:a\",\"workspace\":\"a\",\"stations\":[{\"station\":\"station\",\"status\":\"online\"}]}")
+  h2.control("{\"type\":\"error\",\"id\":\"s:b\",\"code\":\"forbidden\",\"error\":\"workspace not permitted\"}")
+  hub_must(h2.closed == 0 && h2.sent.length() == 1, "roster error resolves b without hanging handshake")
+  let status = match h2.pool.hub_status("a") { Some(j) => base_codec::json_stringify(j); None => "" }
+  hub_must(status.contains("\"online\":true"), "Hub becomes online even when one workspace roster returned error: " + status)
+  h2.stop()
+
+  // 3. Error frame for a wake id fails the pending wake immediately instead of waiting 35s.
+  let h3 = FakeHub::new()
+  let out3 : Array[effect::Exit[HttpReply]] = []
+  h3.request("POST", "/sessions", out3, headers=[(WAKE_HEADER, "1")])
+  h3.drain()
+  h3.control("{\"type\":\"challenge\",\"nonce\":\"n\"}")
+  h3.control("{\"type\":\"welcome\",\"caps\":[\"streams-v1\",\"client-wake\"]}")
+  h3.control("{\"type\":\"client.stations.ok\",\"id\":\"s:a\",\"workspace\":\"a\",\"stations\":[{\"station\":\"station\",\"status\":\"sleeping\",\"mode\":\"serverless\"}]}")
+  h3.control("{\"type\":\"client.stations.ok\",\"id\":\"s:b\",\"workspace\":\"b\",\"stations\":[]}")
+  let wake_frame = h3.text[h3.text.length() - 1]
+  hub_must(j_str(wake_frame, "type") == "client.wake", "wake sent")
+  h3.control("{\"type\":\"error\",\"id\":\"" + j_str(wake_frame, "id") + "\",\"code\":\"invalid\",\"error\":\"invalid wake\"}")
+  hub_must(out3.length() == 1, "error frame settles pending wake immediately")
+  match out3[0] {
+    effect::Exit::Failed(effect::EffectError::Custom(code)) => hub_must(code == "station_wake_failed", "wake error code: " + code)
+    _ => panic("expected station_wake_failed")
+  }
+  h3.stop()
+}
+
+test "hub wire normalizes https/http URLs and rejects invalid ones" {
+  hub_must(hub_normalize_url("https://hub.example.com") == Some("wss://hub.example.com/v1/hub/ws"), "https defaults path")
+  hub_must(hub_normalize_url(" https://hub.example.com/ ") == Some("wss://hub.example.com/v1/hub/ws"), "trimmed https root")
+  hub_must(hub_normalize_url("http://127.0.0.1:8000") == Some("ws://127.0.0.1:8000/v1/hub/ws"), "loopback http allowed")
+  hub_must(hub_normalize_url("wss://hub.example.com/custom") == Some("wss://hub.example.com/custom"), "custom path preserved")
+  hub_must(hub_normalize_url("wss://hub.example.com/v1/team@west/ws") == Some("wss://hub.example.com/v1/team@west/ws"), "@ in path preserved")
+  hub_must(hub_normalize_url("https://hub.example.com/v1/team@west/ws") == Some("wss://hub.example.com/v1/team@west/ws"), "https with @ in path normalized")
+  hub_must(hub_normalize_url("ws://hub.example.com/v1/hub/ws").is_none(), "non-loopback plaintext rejected")
+  hub_must(hub_normalize_url("https://user@hub.example.com").is_none(), "userinfo rejected")
+  hub_must(hub_normalize_url("https://user:pass@hub.example.com/v1/hub/ws").is_none(), "user:pass rejected")
+  hub_must(hub_normalize_url("https://hub.example.com#frag").is_none(), "fragment rejected")
+  hub_must(hub_normalize_url("   ").is_none(), "blank rejected")
+}
+
+test "hub wire note_wake probes on check wake and reconnects immediately on suspect wake" {
+  let h = FakeHub::new()
+  let out : Array[effect::Exit[HttpReply]] = []
+  h.get("/overview", out)
+  h.welcome()
+  let before_pings = h.text.length()
+  h.pool.note_wake(false, true)
+  h.drain()
+  hub_must(h.closed == 0 && h.text.length() == before_pings + 1 && j_str(h.text[h.text.length() - 1], "type") == "ping",
+    "check wake probes healthy socket immediately")
+  h.pool.note_wake(true, false)
+  h.drain()
+  hub_must(h.closed == 1 && h.opened == 2, "suspect wake closes active link and immediately dials replacement")
+  h.stop()
+}
+
+test "client mesh trace keeps stillfail.hub_fallback_code" {
+  let h = FakeHub::new()
+  let core = ch_core(h.rt, ChStation::new())
+  core.client_reports.enabled = true
+  core.client_reports.on = Some(true)
+  let trace = core.client_mesh_trace()
+  let span = (trace.start_fn)("mesh.connect", None)
+  (span.own_fn)("hub_fallback_code", mesh::SpanValue::Str("hub_down"))
+  (span.end_fn)()
+  let mut saw_code = false
+  for item in core.client_reports.spans {
+    let text = base_codec::json_stringify(item)
+    if text.contains("\"mesh.connect\"") && text.contains("\"stillfail.hub_fallback_code\":\"hub_down\"") {
+      saw_code = true
+    }
+  }
+  hub_must(saw_code, "client_mesh_trace preserves stillfail.hub_fallback_code")
+  h.stop()
+}
+
+test "hub wire station_trace records actual per-request stillfail.path for Hub, iroh-only P2P, and Hub fallback" {
+  let h = FakeHub::new()
+  let core = ch_core(h.rt, ChStation::new())
+  core.client_reports.enabled = true
+  core.client_reports.on = Some(true)
+  let wrapped = HubWrappedStation::new(
+    h.pool, "a", "station", fn() -> Bool { true },
+    fn(_fresh : Bool, k : (effect::Exit[String]) -> Unit) -> Unit { k(effect::Exit::Succeeded("cred")) },
+    h.station.mesh_transport, h.station.mesh_streams, h.station.mesh_events,
+    mesh_way=Some(fn() -> Option[(Option[String], Option[String])] { Some((Some("direct"), None)) }),
+    on_path=Some(fn(hs, p) { core.note_request_path(hs, p) }),
+  )
+  let traced = wrapped.transport().with_client_trace("a/station", core.client_reports, way=Some(fn() -> Option[String] {
+    match wrapped.way() {
+      Some((path, _)) => path
+      None => None
+    }
+  }))
+  // Bring Hub online via a Hub-routed request.
+  let out : Array[effect::Exit[HttpReply]] = []
+  let _ = h.rt.fork_quiet_named("r-hub", fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    (traced.request_k)("GET", "/overview", [], Bytes::new(0), fn(ex) { out.push(ex); k(effect::Exit::Succeeded(())) })
+  })
+  h.welcome()
+  h.frame(hub_test_res(h.sent[0].sid, HUB_FIN, "{\"status\":200,\"headers\":[]}", "ok".to_bytes()))
+
+  // While Hub is online, an iroh-only /drive/read (with P2P_DIAL_HEADER) MUST record "direct", NOT "hub".
+  let _ = h.rt.fork_quiet_named("r-p2p", fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    (traced.request_k)("GET", "/drive/read", [(P2P_DIAL_HEADER, "1")], Bytes::new(0), fn(ex) { out.push(ex); k(effect::Exit::Succeeded(())) })
+  })
+  h.drain()
+
+  // While Hub is online, a Hub request that resets with STATION_OFFLINE and falls back to mesh MUST record "direct", NOT "hub".
+  let _ = h.rt.fork_quiet_named("r-fb", fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    (traced.request_k)("GET", "/sessions", [], Bytes::new(0), fn(ex) { out.push(ex); k(effect::Exit::Succeeded(())) })
+  })
+  h.drain()
+  h.frame(hub_test_frame(HUB_RST, h.sent[h.sent.length() - 1].sid, 0, hub_number(HUB_STATION_OFFLINE.to_int64(), 2)))
+
+  hub_must(out.length() == 3, "all three requests completed")
+  let mut saw_hub_overview = false
+  let mut saw_direct_drive = false
+  let mut saw_direct_fallback = false
+  for item in core.client_reports.spans {
+    let text = base_codec::json_stringify(item)
+    if text.contains("/admin/api/overview") && text.contains("\"stillfail.path\":\"hub\"") {
+      saw_hub_overview = true
+    }
+    if text.contains("/admin/api/drive/read") && text.contains("\"stillfail.path\":\"direct\"") && !text.contains("\"stillfail.path\":\"hub\"") {
+      saw_direct_drive = true
+    }
+    if text.contains("/admin/api/sessions") && text.contains("\"stillfail.path\":\"direct\"") && !text.contains("\"stillfail.path\":\"hub\"") {
+      saw_direct_fallback = true
+    }
+  }
+  hub_must(saw_hub_overview, "Hub-served request recorded stillfail.path=hub")
+  hub_must(saw_direct_drive, "iroh-only request while Hub online recorded stillfail.path=direct")
+  hub_must(saw_direct_fallback, "Hub fallback request recorded stillfail.path=direct")
+  hub_must(core.client_reports.span_paths.length() == 0, "span_paths cleaned up on end_span")
+  h.stop()
+}
+
+test "hub wire station_trace releases span_paths after P2P events headers and completion" {
+  let h = FakeHub::new()
+  let core = ch_core(h.rt, ChStation::new())
+  core.client_reports.enabled = true
+  core.client_reports.on = Some(true)
+  let wrapped = HubWrappedStation::new(
+    h.pool, "a", "station", fn() -> Bool { false },
+    fn(_fresh, k) { k(effect::Exit::Succeeded("cred")) },
+    h.station.mesh_transport, h.station.mesh_streams,
+    StationEventStream::{
+      open_live_k: None,
+      open_k: fn(_path, _headers, head, _piece, done) {
+        head([])
+        done(effect::Exit::Succeeded(()))
+      },
+    },
+    mesh_way=Some(fn() -> Option[(Option[String], Option[String])] { Some((Some("direct"), None)) }),
+    on_path=Some(fn(hs, path) { core.note_request_path(hs, path) }),
+  )
+  let tr = wrapped.event_stream().with_client_trace("a/station", core.client_reports)
+  let completed = [0]
+  for _ in 0..<3 {
+    let _ = h.rt.fork_quiet_named("review-stream", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+      (tr.open_k)("/events", [], fn(_) {}, fn(_) {}, fn(ex) { completed[0] += 1; done(ex) })
+    })
+    h.drain()
+  }
+  hub_must(completed[0] == 3, "expected three completed event streams")
+  hub_must(core.client_reports.span_paths.length() == 0,
+    "span_paths must not retain ended event streams: " + core.client_reports.span_paths.length().to_string())
+  h.stop()
+}
+
+test "hub wire only marks GET /events with sse=true and HUB_SSE_PRIO, never /resources or /drive/watch" {
+  let h = FakeHub::new()
+  let tr = h.station.transport()
+  let ev = h.station.event_stream()
+  let done_res = [0]
+  let done_dw = [0]
+  let done_ev = [0]
+  let _ = h.rt.fork_quiet_named("hub-ev", fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    (ev.open_k)("/events?running=1", [], fn(_) {}, fn(_) {}, fn(ex) { done_ev[0] += 1; k(ex) })
+  })
+  h.welcome()
+  let _ = h.rt.fork_quiet_named("hub-res", fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    (tr.stream_k)("/resources", [], fn(_) {}, fn(ex) { done_res[0] += 1; k(ex) })
+  })
+  let _ = h.rt.fork_quiet_named("hub-dw", fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    (tr.stream_k)("/drive/watch?root=&path=", [], fn(_) {}, fn(ex) { done_dw[0] += 1; k(ex) })
+  })
+  h.drain()
+  hub_must(h.sent.length() == 3, "expected 3 OPEN frames, got " + h.sent.length().to_string())
+  let mut saw_events = false
+  let mut saw_resources = false
+  let mut saw_drive_watch = false
+  for f in h.sent {
+    if f.kind != HUB_OPEN { continue }
+    let open = match hub_open_payload(f.payload) { Some(p) => p; None => panic("bad OPEN") }
+    let meta = hub_test_json(open.meta.text)
+    let path = j_str(meta, "path")
+    let is_sse = match base_codec::json_get(meta, "sse") { Some(base_codec::Json::Bool(b)) => b; _ => false }
+    let has_prio = (f.flags & HUB_SSE_PRIO) != 0
+    if path.starts_with("/admin/api/events") {
+      hub_must(is_sse && has_prio, "/events must carry sse=true and HUB_SSE_PRIO")
+      saw_events = true
+    } else if path.starts_with("/admin/api/resources") {
+      hub_must(!is_sse && !has_prio, "/resources must NOT carry sse=true or HUB_SSE_PRIO")
+      saw_resources = true
+    } else if path.starts_with("/admin/api/drive/watch") {
+      hub_must(!is_sse && !has_prio, "/drive/watch must NOT carry sse=true or HUB_SSE_PRIO")
+      saw_drive_watch = true
+    }
+  }
+  hub_must(saw_events && saw_resources && saw_drive_watch, "saw all three streaming routes")
+  h.stop()
+}
+
+test "hub wire 30s response head deadline includes outgoing write queueing" {
+  let h = FakeHub::new()
+  // Bring Hub online first.
+  let warm : Array[effect::Exit[HttpReply]] = []
+  h.get("/overview", warm)
+  h.welcome()
+  h.frame(hub_test_res(h.sent[0].sid, HUB_FIN, "{\"status\":200,\"headers\":[]}", "ok".to_bytes()))
+
+  // Hold ws_send acks so 4 concurrent GETs serialize on `outgoing`, each taking 9s (36s total > 30s deadline).
+  h.hold_sends = true
+  let outs : Array[Array[effect::Exit[HttpReply]]] = [[], [], [], []]
+  let completed_at : Array[Int64] = [0L, 0L, 0L, 0L]
+  let t0 = h.rt.now()
+  for i in 0..<4 {
+    let idx = i
+    let _ = h.rt.fork_quiet_named("q-" + idx.to_string(), fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      (h.station.transport().request_k)("GET", "/slow-" + idx.to_string(), [], Bytes::new(0), fn(ex) {
+        completed_at[idx] = h.rt.now() - t0
+        outs[idx].push(ex)
+        k(effect::Exit::Succeeded(()))
+      })
+    })
+  }
+  h.drain()
+  // Release first 3 writes at 9s, 18s, 27s and respond immediately after each write completes.
+  // Note: effect::Semaphore wakeups are non-FIFO, so any 3 of the 4 requests may run first while
+  // the 4th waits past 27s and hits the 30s response head deadline before its 36s write ack.
+  for step in 0..<3 {
+    h.rt.advance(9000)
+    hub_must(h.held_sends.length() == 1, "one write held at step " + step.to_string())
+    let sid = h.sent[h.sent.length() - 1].sid
+    let send_id = h.held_sends[0]
+    h.held_sends.clear()
+    h.sh.answer(send_id, base_codec::json_obj([]))
+    h.drain()
+    h.frame(hub_test_res(sid, HUB_FIN, "{\"status\":200,\"headers\":[]}", "ok".to_bytes()))
+  }
+  // At 27s 3 requests succeeded and 1 is still waiting for its write ack; advance 3s to hit 30s deadline.
+  let mut settled_at_27 = 0
+  let mut remaining = -1
+  for i in 0..<4 {
+    if outs[i].length() == 1 { settled_at_27 += 1 } else { remaining = i }
+  }
+  hub_must(settled_at_27 == 3 && remaining >= 0, "3 settled by 27s, 1 still queued")
+  h.rt.advance(3000)
+  h.drain()
+  hub_must(outs[remaining].length() == 1, "4th request settled at 30s deadline instead of waiting 36s")
+  hub_must(completed_at[remaining] == HUB_REQ_TIMEOUT_MS.to_int64(), "4th settled exactly at 30s: " + completed_at[remaining].to_string())
+  hub_must(h.fallback.contains("/slow-" + remaining.to_string()) && h.fallback_codes.contains(HUB_TIMEOUT), "4th fell back to P2P with hub_timeout")
+  // Release the stale held send at 36s: must not double-deliver or panic.
+  h.hold_sends = false
+  for id in h.held_sends {
+    h.sh.answer(id, base_codec::json_obj([]))
+  }
+  h.held_sends.clear()
+  h.rt.advance(6000)
+  h.drain()
+  hub_must(outs[remaining].length() == 1, "late write ack after 30s timeout never double-calls callback")
+  h.stop()
+}
+
+test "hub wire cold /events semaphore is scoped per SharedHubLink across distinct Hub URLs" {
+  let rt = effect::Runtime::new()
+  let calls : Array[FakeHubCall] = []
+  let scanned = [0]
+  let handles : Map[String, Int64] = Map::new()
+  let url_by_handle : Map[Int64, String] = Map::new()
+  let recv_by_handle : Map[Int64, Int64] = Map::new()
+  let opens_by_url : Map[String, Int] = Map::new()
+  let mut next_h = 100L
+  let sh = shell::Shell::stood_in(rt, fn(id : Int64, op : String, args : base_codec::Json, bytes : Option[Bytes]) -> Unit {
+    calls.push(FakeHubCall::{ id, op, args, bytes })
+  }, fn(op : String, _args : base_codec::Json) -> shell::AskResult {
+    if op == "crypto.mldsa87Keygen" {
+      shell::AskResult::Ok(base_codec::json_obj([
+        ("seed", base_codec::json_str(base_codec::hex_encode(Bytes::new(32)))),
+        ("publicKey", base_codec::json_str(base_codec::hex_encode(Bytes::new(2592)))),
+      ]))
+    } else if op == "crypto.mldsa87Sign" {
+      shell::AskResult::Ok(base_codec::json_obj([("signature", base_codec::json_str(base_codec::hex_encode(Bytes::new(4627))))]))
+    } else {
+      shell::AskResult::Ok(base_codec::json_obj([]))
+    }
+  }, fn(n : Int) -> Bytes { Bytes::new(n) })
+  let drain_calls = fn() -> Unit {
+    let mut progress = true
+    while progress {
+      let _ = rt.run_ready()
+      progress = false
+      while scanned[0] < calls.length() {
+        let call = calls[scanned[0]]
+        scanned[0] += 1
+        progress = true
+        if call.op == "ws.open" {
+          let url = j_str(call.args, "url")
+          next_h += 1L
+          let h = next_h
+          handles.set(url, h)
+          url_by_handle.set(h, url)
+          sh.answer(call.id, base_codec::json_obj([("id", base_codec::json_int64(h))]))
+        } else if call.op == "ws.send" {
+          let h = match base_codec::json_get(call.args, "id") { Some(base_codec::Json::Num(n, _)) => n.to_int64(); _ => 0L }
+          match call.bytes {
+            Some(raw) => match hub_decode(raw) {
+              Some(f) if f.kind == HUB_OPEN => {
+                let u = url_by_handle.get(h).unwrap_or("")
+                opens_by_url.set(u, opens_by_url.get(u).unwrap_or(0) + 1)
+              }
+              _ => ()
+            }
+            None => ()
+          }
+          sh.answer(call.id, base_codec::json_obj([]))
+        } else if call.op == "ws.next" {
+          let h = match base_codec::json_get(call.args, "id") { Some(base_codec::Json::Num(n, _)) => n.to_int64(); _ => 0L }
+          recv_by_handle.set(h, call.id)
+        } else if call.op == "ws.close" {
+          let h = match base_codec::json_get(call.args, "id") { Some(base_codec::Json::Num(n, _)) => n.to_int64(); _ => 0L }
+          match recv_by_handle.get(h) {
+            Some(r) => {
+              recv_by_handle.remove(h)
+              sh.answer(r, base_codec::json_obj([("end", base_codec::json_bool(true))]))
+            }
+            None => ()
+          }
+        }
+      }
+    }
+  }
+  let url_a = "wss://hub-a.example.com/v1/hub/ws"
+  let url_b = "wss://hub-b.example.com/v1/hub/ws"
+  let token_n = [0]
+  let pool = HubClientPool::new(sh, fn(_hash, _may, _on_abort, k) {
+    let u = if token_n[0] == 0 { url_a } else { url_b }
+    token_n[0] += 1
+    k(effect::Exit::Succeeded(hub_test_json("{\"hub_url\":\"" + u + "\",\"client_id\":\"c\",\"token\":\"t\",\"workspaces\":[\"wa\",\"wb\"]}")))
+  })
+  let routes : Map[String, String] = Map::new()
+  routes.set("wa", url_a)
+  routes.set("wb", url_b)
+  pool.configure(routes)
+  let dummy_tr = StationTransport::{
+    request_k: fn(_m, _p, _h, _b, k) { k(effect::Exit::Failed(hub_error("no_mesh"))) },
+    stream_k: fn(_p, _h, _c, k) { k(effect::Exit::Failed(hub_error("no_mesh"))) },
+  }
+  let dummy_sx = StationStreams::{
+    bulk_lanes: fn() -> Int { 1 },
+    read_k: fn(_m, _p, _h, _b, _oh, _op, k) { k(effect::Exit::Failed(hub_error("no_mesh"))) },
+    duplex_k: None,
+    screen_k: None,
+  }
+  let dummy_ev = StationEventStream::{ open_k: fn(_p, _h, _oh, _op, k) { k(effect::Exit::Failed(hub_error("no_mesh"))) }, open_live_k: None }
+  let bring_up = fn(url : String, ws : String, sts : Array[String]) -> Unit {
+    drain_calls()
+    let h = handles.get(url).unwrap_or(0L)
+    hub_must(h != 0L, "ws opened for " + url)
+    let send_ctrl = fn(msg : String) -> Unit {
+      drain_calls()
+      let r = recv_by_handle.get(h).unwrap_or(0L)
+      hub_must(r != 0L, "recv waiting for " + url)
+      recv_by_handle.remove(h)
+      sh.answer(r, base_codec::json_obj([("kind", base_codec::json_str("text")), ("text", base_codec::json_str(msg))]))
+      drain_calls()
+    }
+    send_ctrl("{\"type\":\"challenge\",\"nonce\":\"n1\"}")
+    send_ctrl("{\"type\":\"welcome\",\"caps\":[\"streams-v1\"]}")
+    let items : Array[String] = []
+    for s in sts { items.push("{\"station\":\"" + s + "\",\"status\":\"online\"}") }
+    send_ctrl("{\"type\":\"client.stations.ok\",\"id\":\"s:" + ws + "\",\"workspace\":\"" + ws + "\",\"stations\":[" + items.join(",") + "]}")
+  }
+  let st_names_a : Array[String] = []
+  for i in 0..<8 { st_names_a.push("sa" + i.to_string()) }
+  let ws_a_stations : Array[HubWrappedStation] = []
+  for s in st_names_a {
+    ws_a_stations.push(HubWrappedStation::new(pool, "wa", s, fn() { true }, fn(_f, k) { k(effect::Exit::Succeeded("cred")) }, dummy_tr, dummy_sx, dummy_ev))
+  }
+  let st_b = HubWrappedStation::new(pool, "wb", "sb0", fn() { true }, fn(_f, k) { k(effect::Exit::Succeeded("cred")) }, dummy_tr, dummy_sx, dummy_ev)
+  // Fill all 8 cold /events slots on Hub A (none receive `made`).
+  for i in 0..<8 {
+    let w = ws_a_stations[i]
+    let _ = rt.fork_quiet_named("cold-a-" + i.to_string(), fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      (w.event_stream().open_k)("/events", [], fn(_) {}, fn(_) {}, k)
+    })
+  }
+  bring_up(url_a, "wa", st_names_a)
+  hub_must(opens_by_url.get(url_a).unwrap_or(0) == 8, "Hub A opened all 8 cold /events streams")
+  // Now open a cold /events stream on distinct Hub B: MUST NOT be blocked by Hub A!
+  let _ = rt.fork_quiet_named("cold-b-0", fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    (st_b.event_stream().open_k)("/events", [], fn(_) {}, fn(_) {}, k)
+  })
+  bring_up(url_b, "wb", ["sb0"])
+  hub_must(opens_by_url.get(url_b).unwrap_or(0) == 1,
+    "Hub B opened its cold /events stream immediately while Hub A's 8 slots are full")
+  pool.close()
+  let _ = rt.run_ready()
+}
+
+test "file exchange span records actual per-request direct path while Hub is online" {
+  let h = FakeHub::new(workspace=OPS_WS)
+  let station = FileStation::new()
+  let core = dl_core(h.rt, station, KeptSim::new(h.rt))
+  let mesh_sx = SxStation::new()
+  let wrapped = HubWrappedStation::new(
+    h.pool, OPS_WS, "s1", fn() -> Bool { true },
+    fn(_fresh, k) { k(effect::Exit::Succeeded("cred")) },
+    station.transport(), mesh_sx.streams(), h.station.mesh_events,
+    mesh_way=Some(fn() -> Option[(Option[String], Option[String])] { Some((Some("direct"), None)) }),
+    on_path=Some(fn(hs, path) { core.note_request_path(hs, path) }),
+  )
+  core.attach_station_transport(DL_ST, wrapped.transport(), workspace=OPS_WS, streams=Some(wrapped.streams()))
+  core.set_station_way_reader(DL_ST, fn() -> Option[(Option[String], Option[String])] { wrapped.way() })
+  // Bring Hub online so `wrapped.way()` reports `hub`.
+  let warm : Array[effect::Exit[HttpReply]] = []
+  h.get("/overview", warm)
+  h.welcome()
+  // Start a bulk download (`stillfail-bulk: 1` is iroh-only P2P even while Hub is online).
+  let _ = dl_call(core, 1, "download.start", b6e2a_chat_download("doc.pdf", 1024L))
+  h.drain()
+  hub_must(mesh_sx.reads.length() == 1, "bulk download routed over P2P streams while Hub online")
+  let read = mesh_sx.reads[0]
+  h.rt.advance(15)
+  (read.on_head)(200, [("content-type", "application/pdf"), ("stillfail-total", "1024")])
+  (read.on_piece)(dl_bytes(0L, 1024L))
+  (read.k)(effect::Exit::Succeeded(()))
+  h.drain()
+  let mut saw_direct = false
+  for span in core.take_client_spans() {
+    let text = base_codec::json_stringify(span)
+    if text.contains("/admin/api/sessions/:id/parts") {
+      hub_must(text.contains("\"stillfail.path\":\"direct\"") && !text.contains("\"stillfail.path\":\"hub\""),
+        "file exchange span must record direct path, not hub: " + text)
+      saw_direct = true
+    }
+  }
+  hub_must(saw_direct, "observed file exchange span")
+  hub_must(core.client_reports.span_paths.length() == 0, "span_paths cleaned up after file exchange")
+  core.stop()
+  h.stop()
+}
+
+test "hub wire 30s timeout after slow OPEN releases outgoing write permit for next Hub request" {
+  let h = FakeHub::new()
+  let warm : Array[effect::Exit[HttpReply]] = []
+  h.get("/warm", warm)
+  h.welcome()
+  h.frame(hub_test_res(h.sent[0].sid, HUB_FIN, "{\"status\":200,\"headers\":[]}", Bytes::new(0)))
+  let link0 = match h.pool.link("a") { Some(l) => l; None => panic("link missing") }
+  hub_must(link0.outgoing.try_acquire(), "reserve outgoing for earlier traffic")
+  h.hold_sends = true
+  let out : Array[effect::Exit[HttpReply]] = []
+  h.get("/slow", out)
+  h.rt.advance(24000)
+  link0.outgoing.release()
+  h.drain()
+  hub_must(h.last_open_sid == 2L && h.held_sends.length() == 1, "second OPEN is the unacknowledged write")
+  h.rt.advance(6000)
+  h.drain()
+  hub_must(out.length() == 1 && h.fallback.contains("/slow"), "slow request handed to mesh")
+  let old = h.held_sends[0]
+  h.rt.advance(6000)
+  h.hold_sends = false
+  h.sh.answer(old, base_codec::json_obj([]))
+  h.drain()
+  let after : Array[effect::Exit[HttpReply]] = []
+  h.get("/after", after)
+  let link = match h.pool.link("a") { Some(l) => l; None => panic("link missing") }
+  hub_must(h.last_open_sid == 3L && link.outgoing.available() == 1,
+    "next Hub GET must proceed after delayed write ack: last OPEN=" + h.last_open_sid.to_string() + ", permits=" + link.outgoing.available().to_string())
+  h.stop()
+}
+
+test "hub wire head received before delayed write ack preserves station 201 result" {
+  let h = FakeHub::new()
+  let warm : Array[effect::Exit[HttpReply]] = []
+  h.get("/warm", warm)
+  h.welcome()
+  h.frame(hub_test_res(h.sent[0].sid, HUB_FIN, "{\"status\":200,\"headers\":[]}", Bytes::new(0)))
+  let link0 = match h.pool.link("a") { Some(l) => l; None => panic("link missing") }
+  hub_must(link0.outgoing.try_acquire(), "reserve outgoing for earlier traffic")
+  h.hold_sends = true
+  let out : Array[effect::Exit[HttpReply]] = []
+  h.request("POST", "/jobs", out)
+  h.rt.advance(24000)
+  link0.outgoing.release()
+  h.drain()
+  hub_must(h.last_open_sid == 2L && h.held_sends.length() == 1, "second OPEN is the unacknowledged write")
+  h.frame(hub_test_res(h.last_open_sid, HUB_FIN, "{\"status\":201,\"headers\":[]}", "ok".to_bytes()))
+  h.rt.advance(6000)
+  h.drain()
+  h.rt.advance(6000)
+  h.hold_sends = false
+  h.sh.answer(h.held_sends[0], base_codec::json_obj([]))
+  h.drain()
+  hub_must(hub_test_status(out, 0) == 201, "station sent 201 before deadline, got status " + hub_test_status(out, 0).to_string())
+  h.stop()
+}
+
+test "hub wire 30s timeout runs async P2P fallback on caller fiber and delivers delayed 202 reply" {
+  let h = FakeHub::new()
+  let warm : Array[effect::Exit[HttpReply]] = []
+  h.get("/warm", warm)
+  h.welcome()
+  h.frame(hub_test_res(h.sent[0].sid, HUB_FIN, "{\"status\":200,\"headers\":[]}", Bytes::new(0)))
+  let mesh_reply : effect::Deferred[HttpReply] = effect::Deferred::new()
+  let started = [0]
+  let tr = StationTransport::{
+    request_k: fn(_m, _p, _hs, _b, k) { started[0] += 1; mesh_reply.wait_k(k) },
+    stream_k: h.station.mesh_transport.stream_k,
+  }
+  let wrap = HubWrappedStation::new(h.pool, "a", "station", fn() { true },
+    fn(_f, k) { k(effect::Exit::Succeeded("cred")) }, tr, h.station.mesh_streams, h.station.mesh_events)
+  let link0 = match h.pool.link("a") { Some(l) => l; None => panic("link missing") }
+  hub_must(link0.outgoing.try_acquire(), "reserve outgoing for earlier traffic")
+  h.hold_sends = true
+  let out : Array[effect::Exit[HttpReply]] = []
+  let _ = h.rt.fork_quiet_named("caller", fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    (wrap.transport().request_k)("GET", "/normal-read", [], Bytes::new(0), fn(ex) { out.push(ex); k(effect::Exit::Succeeded(())) })
+  })
+  h.drain()
+  h.rt.advance(24000)
+  link0.outgoing.release()
+  h.drain()
+  hub_must(h.last_open_sid == 2L && h.held_sends.length() == 1, "second OPEN is the unacknowledged write")
+  h.rt.advance(6000)
+  h.drain()
+  hub_must(started[0] == 1, "async fallback started")
+  h.rt.advance(6000)
+  h.hold_sends = false
+  h.sh.answer(h.held_sends[0], base_codec::json_obj([]))
+  h.drain()
+  let _ = mesh_reply.succeed(HttpReply::{ status: 202, headers: [], body: "mesh".to_bytes() })
+  h.drain()
+  hub_must(hub_test_status(out, 0) == 202, "async mesh reply delivered: callbacks=" + out.length().to_string())
+  h.stop()
+}
+
+test "cloud member credential: regular dial during fresh=true flight skips rejected disk cred while preserving other device cache" {
+  let rt = effect::Runtime::new()
+  let sim = SimAccountDb::new(rt)
+  let db = match sql::Sql::open(sim.sh, "credentials") { sql::SqlResult::Ok(d) => d; _ => panic("db") }
+  let requests : Array[(Int64, String, base_codec::Json)] = []
+  let sh = ops_shell(rt, requests)
+  let cloud = CloudSync::new(sh, db, "https://cloud.example", token="access", bound_sub="u", bound_session="session")
+  let raw = "{\"device\":\"a\",\"credential\":\"old\",\"session\":\"session\",\"issued_at\":1000,\"expires_at\":300000,\"relay_url\":\"https://relay.example\",\"relay_token\":\"r\",\"relay_token_expires_at\":300000,\"others\":[{\"device\":\"b\",\"credential\":\"b-ok\",\"session\":\"session\",\"issued_at\":1000,\"expires_at\":300000,\"relay_url\":\"https://relay.example\",\"relay_token\":\"r\",\"relay_token_expires_at\":300000}]}"
+  sim.account_docs.set("cred:" + OPS_WS, raw)
+  let initial : Array[String] = []
+  credential_ask(rt, cloud, "a", 1001L, initial)
+  let _ = rt.run_ready()
+  hub_must(initial == ["old"], "preseeded old credential")
+  let _ = rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    cloud.fetch_member_credential_k(OPS_WS, "a", 1001L, fn(_) { k(effect::Exit::Succeeded(())) }, fresh=true)
+  })
+  let _ = rt.run_ready()
+  hub_must(requests.length() == 1, "fresh flight held")
+  // Regular dial for device a waits on the fresh flight instead of resurrecting disk "old".
+  let follower : Array[String] = []
+  credential_ask(rt, cloud, "a", 1001L, follower)
+  // Regular dial for device b keeps its independent persisted credential without a Cloud POST.
+  let other_dev : Array[String] = []
+  credential_ask(rt, cloud, "b", 1001L, other_dev)
+  let _ = rt.run_ready()
+  hub_must(other_dev == ["b-ok"] && requests.length() == 1, "other device b kept independent cache")
+  credential_reply(sh, requests[0], 200, "new")
+  let _ = rt.run_ready()
+  hub_must(follower == ["new"], "dial racing a 401 refresh received " + follower.join(","))
+}
+
+test "jobLog: late HTTP 500 error cannot erase newer SSE streamed log" {
+  let rt = effect::Runtime::new()
+  let st = HeldStation::new()
+  let core = mlc_core(rt, st)
+  let params = ",\"job\":\"j-retry\",\"lines\":10"
+  let _ = scd_sub(core, 50, "jobLog", params)
+  let _ = rt.run_ready()
+  core.job_log_told(OPS_WS + "/st1", scd_json("{\"id\":\"j-retry\",\"lines\":10,\"text\":\"fresh log\",\"outputAt\":22}"))
+  let before = scd_sub(core, 51, "jobLog", params)
+  hub_must(before.contains("fresh log"), "fresh SSE delivered")
+  rdc_answer(st, "GET /jobs/j-retry/log?lines=10", 0, 500, "{\"error\":\"boom\"}")
+  let _ = rt.run_ready()
+  let after = scd_sub(core, 52, "jobLog", params)
+  hub_must(after.contains("fresh log") && !after.contains("http_500"), "newer SSE must survive late HTTP 500: " + after)
+}
+
+test "hub wire cancelled queued POST never emits OPEN when writer and caller wake together" {
+  let h = FakeHub::new()
+  let warm : Array[effect::Exit[HttpReply]] = []
+  h.get("/warm", warm)
+  h.welcome()
+  h.frame(hub_test_res(h.sent[0].sid, HUB_FIN, "{\"status\":200,\"headers\":[]}", Bytes::new(0)))
+  let link = match h.pool.link("a") { Some(l) => l; None => panic("missing link") }
+  hub_must(link.outgoing.try_acquire(), "hold the previous frame's write permit")
+  let out : Array[effect::Exit[HttpReply]] = []
+  let caller = h.rt.fork_quiet_named("pending station POST", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+    (h.station.transport().request_k)("POST", "/drive/mkdir", [], "{\"root\":\"/data\",\"path\":\"demo\"}".to_bytes(), fn(ex) { out.push(ex); done(effect::Exit::Succeeded(())) })
+  })
+  h.drain()
+  hub_must(h.last_open_sid == 1L && out.length() == 0, "POST is parked before the OPEN")
+  let _ = h.rt.fork_quiet_named("write ack and caller cancellation", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+    link.outgoing.release()
+    caller.interrupt()
+    done(effect::Exit::Succeeded(()))
+  })
+  h.drain()
+  hub_must(out.length() == 1 && out[0] is effect::Exit::Interrupted, "caller observed cancellation")
+  hub_must(h.last_open_sid == 1L && link.outgoing.available() == 1,
+    "cancelled queued POST must never emit OPEN and must release permit: last_open_sid=" + h.last_open_sid.to_string() + ", permits=" + link.outgoing.available().to_string())
+  h.stop()
+}
+
+test "hub wire network wake before OPEN reaches shell never writes to handle 0 and falls back to mesh" {
+  let h = FakeHub::new()
+  let warm : Array[effect::Exit[HttpReply]] = []
+  h.get("/warm", warm)
+  h.welcome()
+  h.frame(hub_test_res(h.sent[0].sid, HUB_FIN, "{\"status\":200,\"headers\":[]}", Bytes::new(0)))
+  let link = match h.pool.link("a") { Some(l) => l; None => panic("missing link") }
+  hub_must(link.outgoing.try_acquire(), "reserve the preceding write turn")
+  let out : Array[effect::Exit[HttpReply]] = []
+  h.get("/drive/list", out)
+  let begin = h.calls.length()
+  let _ = h.rt.fork_quiet_named("prior write ends", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+    link.outgoing.release()
+    let _ = h.rt.fork_quiet_named("network event arrives", fn(queue : (effect::Exit[Unit]) -> Unit) -> Unit {
+      let _ = h.rt.fork_quiet_named("network changed", fn(wake : (effect::Exit[Unit]) -> Unit) -> Unit {
+        h.pool.note_wake(true, true)
+        wake(effect::Exit::Succeeded(()))
+      })
+      queue(effect::Exit::Succeeded(()))
+    })
+    done(effect::Exit::Succeeded(()))
+  })
+  let _ = h.rt.run_ready()
+  let mut bad = false
+  for i in begin..<h.calls.length() {
+    let c = h.calls[i]
+    if c.op == "ws.send" {
+      if j_int(c.args, "id") == 0 {
+        bad = true
+        h.sh.refuse(c.id, "no handle 0")
+      } else {
+        h.sh.answer(c.id, hub_test_json("{}"))
+      }
+    }
+  }
+  let _ = h.rt.run_ready()
+  hub_must(!bad && hub_test_status(out, 0) == 200 && h.fallback.contains("/drive/list"),
+    "sent to handle 0=" + bad.to_string() + ", mesh fallback=" + h.fallback.contains("/drive/list").to_string() + ", status=" + hub_test_status(out, 0).to_string())
+  h.stop()
+}
+
+test "hub wire cancelled Drive POST before shell handoff never reaches wire" {
+  let h = FakeHub::new()
+  let warm : Array[effect::Exit[HttpReply]] = []
+  h.get("/warm", warm)
+  h.welcome()
+  h.frame(hub_test_res(h.sent[0].sid, HUB_FIN, "{\"status\":200,\"headers\":[]}", Bytes::new(0)))
+  let link = match h.pool.link("a") { Some(l) => l; None => panic("missing link") }
+  hub_must(link.outgoing.try_acquire(), "reserve the preceding write turn")
+  let out : Array[effect::Exit[HttpReply]] = []
+  let caller = h.rt.fork_quiet_named("Drive POST", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+    (h.station.transport().request_k)("POST", "/drive/mkdir", [], "{\"root\":\"/data\",\"path\":\"demo\"}".to_bytes(), fn(ex) { out.push(ex); done(effect::Exit::Succeeded(())) })
+  })
+  h.drain()
+  let begin = h.calls.length()
+  let before : Array[Int] = []
+  let _ = h.rt.fork_quiet_named("preceding write ended", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+    link.outgoing.release()
+    let _ = h.rt.fork_quiet_named("cancel event arrives", fn(queue : (effect::Exit[Unit]) -> Unit) -> Unit {
+      let _ = h.rt.fork_quiet_named("cancel the request", fn(stop : (effect::Exit[Unit]) -> Unit) -> Unit {
+        let mut submitted = 0
+        for i in begin..<h.calls.length() { if h.calls[i].op == "ws.send" { submitted += 1 } }
+        before.push(submitted)
+        caller.interrupt()
+        stop(effect::Exit::Succeeded(()))
+      })
+      queue(effect::Exit::Succeeded(()))
+    })
+    done(effect::Exit::Succeeded(()))
+  })
+  h.drain()
+  hub_must(out.length() == 1 && out[0] is effect::Exit::Interrupted, "Drive caller saw cancellation")
+  hub_must(before.length() == 1, "cancel ran")
+  hub_must(!(before[0] == 0 && h.last_open_sid != 1L), "ws.send calls at cancellation=0 must never later emit OPEN")
+  h.stop()
 }

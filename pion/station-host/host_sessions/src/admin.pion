@@ -149,7 +149,13 @@ fn open_local(w : World, db : sql_db::Db, owner : TurnOwner, body : String, crea
     Ok(p) => p
     // (an account out of quota is none a placement counts on, and its first turn would move to another)
     Err(e) if admit.is_some() => return said(400,e)
-    Err(_) => match select_profile(w,db,owner,mode,req.model,ws,wanted,[],false,allow_unhealthy_fallback=true) { Ok(p) => p; Err(e) => return reply(400,e) }
+    Err(_) => match select_profile(w,db,owner,mode,req.model,ws,wanted,[],false,allow_unhealthy_fallback=true) {
+      Ok(p) => p
+      Err(e) => match workspace_profile_refusal(w, owner.data, lang, mode, wanted, ws, home_ws) {
+        Some(rep) => return rep
+        None => return reply(400,e)
+      }
+    }
   }
   let model = match req.model { Some(m) => base_codec::json_str(m); None => match profile.model { Some(m) => base_codec::json_str(m); None => base_codec::json_null() } }
   let effort = match req.effort { Some(s) => base_codec::json_str(s); None => base_codec::json_null() }
@@ -174,6 +180,7 @@ fn open_local(w : World, db : sql_db::Db, owner : TurnOwner, body : String, crea
       let (key,tid) = pair
       register_initial_project(db, events, home_dir, ws_key, initial_project, owner.wall_ms(w))
       told_session(owner,key)
+      chat_made(owner,key,owner.wall_ms(w))
       reply(200,OpenedSession::{key:key,thread:ThreadId::{id:tid}}.to_json())
     }
     Err(e) => reply(500,e.message)

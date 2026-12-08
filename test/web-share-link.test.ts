@@ -15,6 +15,13 @@ test("a link the words already say whole is said once", () => {
   }
 });
 
+test("a shared link in square brackets is said once", () => {
+  const url = "https://example.org/a";
+  for (const text of ["[https://example.org/a]", "Notes [https://example.org/a].", "看这里[https://example.org/a]。"]) {
+    assert.equal(sharedOf(q({ url, text }))?.source, text);
+  }
+});
+
 test("a longer link, a path or a query after it is not the link said", () => {
   for (const text of ["https://example.org/abc", "https://example.org/a/b", "https://example.org/a?q=1", "https://example.org/a#x", "https://example.org/a-b"]) {
     assert.equal(linkSaid(text, "https://example.org/a"), false, text);
@@ -24,7 +31,11 @@ test("a longer link, a path or a query after it is not the link said", () => {
 
 test("a link inside another (an archive's, a redirect's) is not the link said; one after a bracket, a quote or words is", () => {
   const url = "https://example.org/a";
-  for (const text of ["https://web.archive.org/web/2026/https://example.org/a", "https://proxy.example/?next=https://example.org/a"]) {
+  for (const text of [
+    "https://web.archive.org/web/2026/https://example.org/a",
+    "https://proxy.example/?next=https://example.org/a",
+    "https://proxy.example/?next=[https://example.org/a]",
+  ]) {
     assert.equal(linkSaid(text, url), false, text);
     assert.equal(sharedOf(q({ url, text }))?.source, `${text}\n${url}`);
   }

@@ -28,7 +28,13 @@ policy core, the guest SDK, the deterministic test host, the `monoid-plugin` CLI
 ## Policy
 
 - Validation fails closed: unknown manifest keys, ambiguous URLs, unreadable addresses and malformed modules are
-  refusals, never normalised into something else. Report every manifest problem, not only the first.
+  refusals, never normalised into something else. Report every manifest problem, not only the first. The one
+  exception is an extension point this build does not know (a `contributes` key, a view's slot, a hook's event, a
+  provider's kind, each spelled as a name): kept by name in `unknown_points` and nothing else of it read, so it asks
+  for and is granted nothing (`grants_within` passes a newer host's grants of it over; every host reads grants through
+  `granted_keys`, so no such grant passes for a key this build composes) and runs nowhere, while the surfaces beside it run;
+  every host says each as `api_unsupported_point`, and `monoid-plugin verify` refuses only a package none of whose
+  surfaces would run, warning of the rest, as a station runs it.
 - Each extension point has its own API version (`surface_api.pion`, the one table of what a host speaks): Ga
   `v<major>.<minor>` (a minor only adds), `v<major>alpha<n>`/`beta<n>` taken exactly and only with experiments allowed.
   `parse_manifest` reads `apiVersions` for its shape alone, never against a host (a newer version or point never stops a
@@ -37,7 +43,10 @@ policy core, the guest SDK, the deterministic test host, the `monoid-plugin` CLI
   no version is its point's first (`api_default_of`, frozen apart from what hosts speak). Changing a point's wire
   changes its version and `surface_api_test.pion`'s frozen table in the same change; a host speaks an old major beside
   a new one until no plugin needs it. A point no host of this build runs speaks nothing (`UnsupportedPoint`).
-- `surface_api.pion` sorts after `json.pion` on purpose: a guest's string literals are laid out by file, so code added
+- Each operation's top-level request and answer keys, op ids and every effect's wire are `wire.pion`'s one table,
+  frozen by `wire_contract_test.pion`: a key renamed or taken away is a new version of its point. The op that begins a
+  surface's work tells it `hostApi` and `capabilities` (`handshake_fields`), fields a plugin built before ignores.
+- `surface_api.pion` and `wire.pion` sort after `json.pion` on purpose: a guest's string literals are laid out by file, so code added
   in a file before it moves every example module's hash.
 - A change to what a host enforces lands in `plugin_proto` (`net_policy`, `effect_policy`, `wasm_audit`) with
   adversarial tests, and the harness enforces it through the same functions; never a second copy of a rule.

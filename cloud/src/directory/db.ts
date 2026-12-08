@@ -199,6 +199,9 @@ export interface DirectoryHost {
   authorizePersonLockAsks(station: string, raw: string): import("./types").PersonLockAsk[];
   wakePersonLocks(stations: Iterable<string>, subs: Iterable<string>): void;
   adminChanged(...lists: AdminList[]): void;
+  recordAuditRow(actor: string, action: string, target?: string, detail?: string): { at: number; target: string; detail: string };
+  emitAudit(actor: string, action: string, target: string, detail: string, at: number): void;
+  revokeAdminKeysOf(sub: string): number;
   adminSubs(): string[];
   betaTold(sub: string): void;
   setBeta(sub: string, on: boolean): { sub: string; beta: boolean };
@@ -218,6 +221,8 @@ export interface DirectoryHost {
   rigCap(workspace: string): number;
   seats(workspace: string, invited?: boolean): number;
   addEmails(by: string, workspace: string, role: Role, wanted: string[]): { joined: string[]; added: string[]; already: string[]; view: ChangedView | null };
+  addEmailsTx(by: string, workspace: string, role: Role, wanted: string[]): { joined: string[]; joinedSubs: string[]; added: string[]; already: string[] };
+  notifyEmailsAdded(workspace: string, role: Role, joined: string[], joinedSubs: string[]): ChangedView | null;
   toMail(by: string, workspace: string, joined: string[], added: string[], already: string[], reportsSent: boolean): AddedMail;
   forgetMailRetry(workspace: string, email: string): void;
   enrollment(sub: string, workspace: string, name: unknown, rig?: boolean): Promise<{ token: string; expires_at: number }>;

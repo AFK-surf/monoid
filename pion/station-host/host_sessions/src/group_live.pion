@@ -340,6 +340,8 @@ fn handle_group_inbound_message(
   // (a new chat's run where the workspace's scheduling policy is in force, kept to the accounts its connect binds, or
   // why none may run it here: connect_account_sched.pion `connect_account_of`; none given, as with no policy)
   account : Option[(String, Option[String], String, String, Option[String]) -> Result[InboundRun, String]] = None,
+  // (the chat it made, where it made one)
+  made~ : Array[String] = [],
 ) -> Result[Bool, String] {
   let (target_ws, live_mode, live_require_mention) = verify_group_connect_scope(w, data, connect_id, connect_ws, server, key_hex)?
   let (channel, thread_ts) = host_connects::group_thread_of(space, topic)
@@ -508,6 +510,7 @@ fn handle_group_inbound_message(
       if !station_sys::mkdir_p(wd) { return Err(reject("could not create group workspace")) }
       // P2-1: normal thread sessions use scope='thread'; single-session uses scope='all' (hub.ts:1758).
       group_session_made(t, target_key, connect_id, if single { "all" } else { "thread" }, channel, author, run, wd, token, now, ws_json)?
+      made.push(target_key)
       if single {
         let _ = t.run(
           "INSERT OR REPLACE INTO bindings(connect,session_key) VALUES(?1,?2)",
@@ -586,6 +589,7 @@ fn dispatch_group_local_inbound_cb(
   on_delivered : Option[(World) -> Unit] = None,
 ) -> Result[String, String] {
   let (ch, tts) = host_connects::group_thread_of(gl.space, gl.topic)
+  let made : Array[String] = []
   let fwd_ev = host_connects::ConnectInboundEvent::{
     kind: "group", connect_id: gl.connect_id, workspace: gl.cws, surface: "group:" + gl.connect_id,
     channel: ch, thread_ts: tts, message_ts: gl.ts, author: gl.author, text: gl.text, attachments: None,
@@ -595,8 +599,9 @@ fn dispatch_group_local_inbound_cb(
   match maybe_forward_connect_inbound(w, db, data, remoting, connects, plane, connect_pool, waits, stop, fwd_ev, quoted=gl.quoted, quoted_text=gl.q_text, quoted_files_json=gl.q_files_j, owner_box=Some(owner.box), groups=Some(owner.group_bridge), local_override=Some(PendingInboundItem::Group(gl))) {
     Handled => Ok("ok")
     ForwardFailed => Err("routed group forward failed")
-    Local => match handle_group_inbound_message(w, db, data, gl.connect_id, gl.cws, gl.server, gl.key_hex, gl.space, gl.topic, gl.ts, gl.author, gl.text, gl.addressed, gl.files_j, gl.quoted, gl.q_text, gl.q_files_j, gl.brt, gl.bprof, account=Some(connect_account_of(w, db, owner))) {
+    Local => match handle_group_inbound_message(w, db, data, gl.connect_id, gl.cws, gl.server, gl.key_hex, gl.space, gl.topic, gl.ts, gl.author, gl.text, gl.addressed, gl.files_j, gl.quoted, gl.q_text, gl.q_files_j, gl.brt, gl.bprof, account=Some(connect_account_of(w, db, owner)), made~) {
       Ok(delivered) => {
+        for k in made { chat_made(owner, k, clock_now_ms(w)) }
         if delivered {
           match on_delivered { Some(f) => f(w); None => () }
         }
@@ -797,7 +802,7 @@ fn group_notify_live(
       let connect_id = text_column(r, "connect")
       let eff_ws = text_column(r, "eff_ws")
       if space != "" && connect_id != "" {
-        if data != "" && (remote_connect_of(data, connect_id).is_some() || surface.starts_with("feishu:") || surface == "feishu") {
+        if data != "" && (remote_connect_of(data, connect_id).is_some() || surface.starts_with("feishu:") || surface == "feishu" || surface.starts_with("slack:")) {
           let page_url = session_page_for(data, db, session_key, (host_shim::wall_ms() / 1000L).to_double())
           match remote_live { Some(f) => f(connect_id, eff_ws, space, thread_ts, status_text, trigger_ts, page_url); None => () }
         } else if surface.starts_with("group:") {

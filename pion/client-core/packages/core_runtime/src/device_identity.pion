@@ -23,6 +23,7 @@ import "sync"
 
 extern "C" fn pion_core_e2e_device_mode() -> Int
 extern "C" fn pion_core_e2e_handover_auto() -> Int
+extern "C" fn pion_core_e2e_handover_by_tests() -> Int
 
 /// Where the lock's signing seed is kept (src/lock.ts `Signer.KEY`), sealed and, by apps from before, plain.
 pub let SIGNER_KEY : String = "lock-signer"
@@ -851,6 +852,7 @@ fn publish_mesh_device_id(sess : RuntimeSession, dev_id : String) -> Unit {
 /// its place: `make_k` refuses too), said on the log.
 fn start_device_identity(sess : RuntimeSession) -> Unit {
   sync::set_hand_over_auto(pion_core_e2e_handover_auto() != 0)
+  sync::set_hand_over_by_tests(pion_core_e2e_handover_by_tests() != 0)
   let e2e_mode = pion_core_e2e_device_mode()
   let identity = DeviceIdentity::new(runtime_identity_keep(sess.sh))
   sess.identity = Some(identity)

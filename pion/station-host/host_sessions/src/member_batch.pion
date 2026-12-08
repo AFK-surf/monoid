@@ -52,6 +52,23 @@ fn batch_line_at(db : sql_db::Db, data : String, names : Map[String, String], ba
   "{\"status\":" + r.status.to_string() + ",\"body\":" + r.body + "}"
 }
 
+fn member_read_at(db : sql_db::Db, data : String, names : Map[String, String], ask : host_mesh::MemberAsk, path : String, query : String, now_ms : Int64, cancel : Option[host_runtime::CancelToken] = None, etag_out : Option[Array[String]] = None) -> Option[host_http::Reply] {
+  let changed = ask.method == "POST" && path.starts_with("/changed/")
+  if ask.method != "GET" && !changed { return None }
+  let tok = match cancel { Some(c) => c; None => host_runtime::CancelToken::any(ask.cancel, active_read_cancel()) }
+  member_read_view_at(db, data, names, ask.viewer, ask.headers, path, query, now_ms, changed=if changed { Some(ask.body) } else { None }, cancel=Some(tok), etag_out=etag_out)
+}
+
+fn batch_collect_pages(paths : Array[String], cancel : host_runtime::CancelToken, read_one : (String) -> String) -> host_http::Reply {
+  let lines : Array[String] = []
+  for path in paths {
+    if host_runtime::cancelled(cancel) { return generic(503, "read cancelled") }
+    lines.push(read_one(path))
+    if host_runtime::cancelled(cancel) { return generic(503, "read cancelled") }
+  }
+  reply(200, "{\"answers\":[" + lines.join(",") + "]}")
+}
+
 fn batch_open_at(batches : Map[Int64, MemberBatch], db : sql_db::Db, data : String, names : Map[String, String], ask : host_mesh::MemberAsk, now_ms : Int64, moved_text : () -> String) -> Option[host_http::Reply] {
   if ask.body.length() > 1000000 { return Some(generic(413,"request too large")) }
   let paths : Array[String] = []
@@ -61,12 +78,13 @@ fn batch_open_at(batches : Map[Int64, MemberBatch], db : sql_db::Db, data : Stri
     }
     _ => return Some(generic(400,"gets: at most 64 paths to read"))
   }
-  let batch = MemberBatch::{ ask, paths, at: 0, cancel: host_runtime::CancelToken::new() }
+  let batch = MemberBatch::{ ask, paths, at: 0, cancel: host_runtime::CancelToken::any(ask.cancel, active_read_cancel()) }
+  if host_runtime::cancelled(batch.cancel) { return Some(generic(503, "read cancelled")) }
   let kind = member_batch_type(ask.headers)
   if kind == "" {
-    let lines : Array[String] = []
-    for path in paths { lines.push(batch_line_at(db, data, names, batch, path, now_ms, moved_text)) }
-    return Some(reply(200,"{\"answers\":[" + lines.join(",") + "]}"))
+    return Some(batch_collect_pages(paths, batch.cancel, fn(path : String) -> String {
+      batch_line_at(db, data, names, batch, path, now_ms, moved_text)
+    }))
   }
   if ask.stream(200,[("content-type",kind),("cache-control","no-store")],"") {
     batches.set(ask.token(),batch)

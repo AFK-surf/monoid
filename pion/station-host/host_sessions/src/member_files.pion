@@ -412,6 +412,32 @@ fn session_files_route(
   Some(session_file_read(w, s, db, owner, pool, FileAsk::Member(ask), http::url_decode(parts[2].replace("+", "%2B")), action, query))
 }
 
+// Formats the HTTP reply for a cloud-archived attachment read (`GET /sessions/:key/files` & `/parts`),
+// matching hot disk headers (`content-type`, `cache-control`, `stillfail-total`) and part slicing.
+fn cloud_attachment_reply(
+  base : String,
+  kind : SessionFileKind,
+  res : Result[Option[String], String],
+) -> (Int, Array[(String, String)], String) {
+  match res {
+    Ok(Some(body)) => {
+      let total = body.length().to_int64()
+      let hdrs = session_file_headers(base, kind, total)
+      let out = match kind {
+        Whole => body
+        Part(offset, length, _) => {
+          let start = if offset < 0L { 0 } else if offset > total { total.to_int() } else { offset.to_int() }
+          let end = if start.to_int64() + length > total { total.to_int() } else { start + length.to_int() }
+          body.slice(start, end)
+        }
+      }
+      (200, hdrs, out)
+    }
+    Ok(None) => (404, [("content-type", "application/json")], "{\"error\":\"station.files.notFound\",\"code\":\"station.files.notFound\"}")
+    Err(why) => (502, [("content-type", "application/json")], base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(why))])))
+  }
+}
+
 // `GET /sessions/:key/files` or `/parts` (api/routes/sessions.ts, the station's own door's and a member's alike):
 // read on the wait pool from the chat's uploads, else from its archived `workspace.tar.zst`; Some: answered at once.
 fn session_file_read(
@@ -459,8 +485,19 @@ fn session_file_read(
   match comma_session_room_of(owner.data, workspace) {
     Some(room) if station_sys::stat_raw(room + "/workspace.tar.zst").is_some() => {
       read_member_archived_file_async(w, s, owner, pool, room, base, kind, ask)
-      None
+      return None
     }
-    _ => Some(coded(404, "station.files.notFound", "station.files.notFound"))
+    _ => ()
   }
+  // Cloud archive fallback (api/routes/sessions.ts `fromCloud`): direct decrypted read without writing to disk,
+  // carrying the same `session_file_headers` (content-type, cache-control, stillfail-total) as hot disk reads.
+  if host_upkeep::cloud_away(owner.data, [key]) {
+    let stop = owner.stop
+    spawn(s, fn() -> Unit {
+      let (status, hdrs, body) = cloud_attachment_reply(base, kind, host_upkeep::cloud_attachment_ask(key, base, stop))
+      ask.answer_headers(status, hdrs, body)
+    })
+    return None
+  }
+  Some(coded(404, "station.files.notFound", "station.files.notFound"))
 }

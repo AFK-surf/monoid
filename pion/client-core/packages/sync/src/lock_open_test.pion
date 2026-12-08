@@ -647,7 +647,7 @@ test "lock handOver and confirmSigner: no call before its time; moved, done; els
   let cloud = LwCloud::new(rt)
   cloud.wire(core)
   let _ = lw_call(core, 1, "lock.handOver", "{\"workspace\":\"" + LW_WS + "\"}")
-  lw_must(lw_err(lw_frame(lw_frames(core), 1)) == "unknown_call", "before HAND_OVER_FROM: no such call")
+  lw_must(lw_err(lw_frame(lw_frames(core), 1)) == "unknown_call", "before HO_LEGACY_FROM: no such call")
   let rt2 = effect::Runtime::new_at(None, 1794614400000L + 1000L)
   let core2 = lw_core(rt2, "lh-after", k, Some(k.a1_sign), LwStation::new(rt2))
   let cloud2 = LwCloud::new(rt2)

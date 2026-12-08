@@ -14,12 +14,13 @@ struct ListReads {
   mut filter : store::ChatListFilter
   mut window : Option[Array[store::ChatWindowRow]]
   counts : Map[String, (Int, Int)]
+  group_sums : Map[String, Array[store::ChatGroupSum]]
   told : Map[String, Option[base_codec::Json]]
   slack_users : Map[String, Array[String]]
 }
 
 fn ListReads::new() -> ListReads {
-  ListReads::{body: None, moves: base_codec::Json::Null, unknown_runtimes: [], expires: 0L, query: None, filter: store::chat_list_filter_none(), window: None, counts: Map::new(), told: Map::new(), slack_users: Map::new()}
+  ListReads::{body: None, moves: base_codec::Json::Null, unknown_runtimes: [], expires: 0L, query: None, filter: store::chat_list_filter_none(), window: None, counts: Map::new(), group_sums: Map::new(), told: Map::new(), slack_users: Map::new()}
 }
 
 fn same_list_args(a : Array[String], b : Array[String]) -> Bool {
@@ -52,12 +53,14 @@ fn ListReads::begin(self : ListReads, q : store::ChatWindowQuery, f : store::Cha
   }
   if !same || (match keys { Some(ks) => ks.length() == 0; None => true }) {
     self.counts.clear()
+    self.group_sums.clear()
     self.window = None
   } else {
     match keys {
       Some(dirty) => { for k in dirty {
         if !self.told.contains(memo_key(k.0,k.1)) {
           self.counts.remove(k.0)
+          self.group_sums.remove(k.0)
           self.window = None
         }
       } }
@@ -103,13 +106,61 @@ fn row_has_tag(doc : base_codec::Json, want : String) -> Bool {
   false
 }
 
+fn row_explicit_false(doc : base_codec::Json, key : String) -> Bool {
+  match base_codec::json_get(doc, key) {
+    Some(base_codec::Json::Bool(false)) => true
+    Some(base_codec::Json::Num(v, _)) => v == 0.0
+    Some(base_codec::Json::Null) => true
+    _ => false
+  }
+}
+
+fn row_last_active(doc : base_codec::Json) -> Int64 {
+  match j_opt_int64(doc, "lastActiveAt") {
+    Some(v) => v
+    None => j_opt_int64(doc, "lastActive").unwrap_or(0L)
+  }
+}
+
+fn row_is_apart(doc : base_codec::Json, station : String, q : store::ChatWindowQuery) -> Bool {
+  if q.apart_threads.length() > 0 {
+    match j_opt_int(doc, "thread") {
+      Some(th) => if q.apart_threads.contains(station + "\u{01}" + th.to_string()) { return true }
+      None => ()
+    }
+  }
+  if q.apart_sessions.length() > 0 {
+    match j_opt_str(doc, "session") {
+      Some(s) => if q.apart_sessions.contains(station + "\u{01}" + s) { return true }
+      None => ()
+    }
+  }
+  false
+}
+
 fn row_may_enter_list(doc : base_codec::Json, q : store::ChatWindowQuery, f : store::ChatListFilter) -> Bool {
   if is_led_subchat(doc) { return false }
+  if q.mine && row_explicit_false(doc, "mine") { return false }
+  if q.hidden == 0 && j_bool(doc, "hidden") { return false }
+  if q.hidden == 1 && !j_bool(doc, "hidden") { return false }
   if q.watching && !store::has_active_watch(j_arr(doc, "agents")) { return false }
+  if f.unread && row_explicit_false(doc, "unread") { return false }
+  if f.project_mode == 1 {
+    if j_opt_str(doc, "project").unwrap_or("").length() > 0 { return false }
+  } else if f.project_mode == 2 {
+    if j_opt_str(doc, "project") != Some(f.project) { return false }
+  }
   match f.tag {
     Some(want) => if !row_has_tag(doc, want) { return false }
     None => ()
   }
+  true
+}
+
+fn row_definitely_in_list(doc : base_codec::Json, q : store::ChatWindowQuery, f : store::ChatListFilter) -> Bool {
+  if !row_may_enter_list(doc, q, f) { return false }
+  if q.mine && !j_bool(doc, "mine") { return false }
+  if f.unread && !j_bool(doc, "unread") { return false }
   true
 }
 
@@ -138,11 +189,46 @@ fn ListReads::row_told(list : ListReads, station : String, id : String, before :
       if shown || differs("pinned") || differs("pinnedAt") || differs("lastActiveAt") || differs("lastActive") || differs("ord") {
         list.window = None
       }
-      if shown || (store::row_state(j_arr(a,"agents")) == Some("run")) != (store::row_state(j_arr(b,"agents")) == Some("run")) || differs("running") {
+      let state_a = store::row_state(j_arr(a,"agents"))
+      let state_b = store::row_state(j_arr(b,"agents"))
+      if shown || (state_a == Some("run")) != (state_b == Some("run")) || differs("running") {
         list.counts.remove(station)
       }
+      if list.group_sums.contains(station) {
+        let group_meta_changed = shown || differs("project") || state_a != state_b || differs("running") ||
+        differs("tone") || differs("asks") || differs("unread") ||
+        (undecided_of_row(a).length() > 0) != (undecided_of_row(b).length() > 0)
+        if group_meta_changed || row_is_apart(a, station, q) || row_is_apart(b, station, q) {
+          list.group_sums.remove(station)
+        } else if differs("lastActiveAt") || differs("lastActive") {
+          let la_a = row_last_active(a)
+          let la_b = row_last_active(b)
+          if la_b < la_a || !row_definitely_in_list(b, q, f) {
+            list.group_sums.remove(station)
+          } else if la_b > la_a {
+            let proj = j_opt_str(b, "project").unwrap_or("")
+            let is_unclassified = proj.length() == 0
+            let mut matched = false
+            match list.group_sums.get(station) {
+              Some(sums) => {
+                for s in sums {
+                  if (is_unclassified && s.unclassified) || (!is_unclassified && !s.unclassified && s.project == proj) {
+                    if la_b > s.latest { s.latest = la_b }
+                    matched = true
+                    break
+                  }
+                }
+              }
+              None => ()
+            }
+            if !matched {
+              list.group_sums.remove(station)
+            }
+          }
+        }
+      }
     }
-    _ => { list.window = None; list.counts.remove(station) }
+    _ => { list.window = None; list.counts.remove(station); list.group_sums.remove(station) }
   }
 }
 
@@ -166,7 +252,25 @@ fn ListReads::count(self : ListReads, db : sql::Sql, q : store::ChatWindowQuery,
   sql::SqlResult::Ok(total)
 }
 
-fn list_with_header(body : base_codec::Json, stations : Array[StationBrief], list : ListReads, lang : String, syncing : Option[String], out_working : Array[String]) -> base_codec::Json {
+fn ListReads::group_totals(self : ListReads, db : sql::Sql, q : store::ChatWindowQuery, f : store::ChatListFilter, totals : Map[String, GroupCounts]) -> sql::SqlResult[Unit] {
+  let missing : Array[String] = []
+  for station in q.stations { if !self.group_sums.contains(station) { missing.push(station) } }
+  if missing.length() > 0 {
+    match store::read_chat_group_sums_by_station(db, store::ChatWindowQuery::{ ..q, stations: missing }, f, self.group_sums) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => ()
+    }
+  }
+  for station in q.stations {
+    match self.group_sums.get(station) {
+      Some(sums) => group_totals_add_sums(totals, sums)
+      None => ()
+    }
+  }
+  sql::SqlResult::Ok(())
+}
+
+fn list_with_header(body : base_codec::Json, stations : Array[StationBrief], list : ListReads, lang : String, syncing : Option[String], out_working : Array[String], members : Int = 0) -> base_codec::Json {
   // Station states & glyph summary
   let station_states : Array[base_codec::Json] = []
   let mut online_n = 0
@@ -208,6 +312,10 @@ fn list_with_header(body : base_codec::Json, stations : Array[StationBrief], lis
   ])
 
   let view_fields = match body { base_codec::Json::Obj(fs) => fs.copy(); _ => [] }
+  // (how many people the scope has, where its workspace's members are known: `#chatsOf`'s `members`)
+  if members > 0 {
+    view_fields.push(("members", base_codec::json_int(members)))
+  }
   view_fields.push(("leading", base_codec::json_str("agents")))
   view_fields.push(("stations",base_codec::json_arr(station_states)))
   view_fields.push(("glyph",glyph))

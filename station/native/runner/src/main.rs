@@ -21,7 +21,6 @@ use base64::engine::general_purpose::STANDARD as B64;
 use serde_json::{Value, json};
 
 mod ghostty;
-mod job_cli;
 mod job_memory;
 mod shim;
 #[cfg_attr(unix, path = "sys/unix.rs")]
@@ -219,13 +218,6 @@ struct Push {
 }
 
 fn main() {
-    let mut os_args = std::env::args_os();
-    let argv0 = os_args.next();
-    if job_cli::is_invoked_as_job_cli(argv0.as_deref()) {
-        let rest: Vec<std::ffi::OsString> = os_args.collect();
-        std::process::exit(job_cli::run(&rest));
-    }
-
     let raw: Vec<String> = std::env::args().skip(1).collect();
     // A child of a bridge already kept by a runner (its controlling terminal private to the bridge), or a command that
     // reads only from a terminal (a sign-in's on Windows, where there is no `script`: platform/windows.ts terminalSoon),

@@ -255,9 +255,13 @@ pub fn SignalStore::size(self : SignalStore) -> Int {
 
 /// Whether entry `e`'s effective manifest may signal (granted `sched.signal`).
 pub fn signal_granted(e : reg::InstalledPlugin) -> Bool {
-  match (proto::parse_manifest(e.manifest_json), proto::granted_keys(e.granted_caps)) {
-    (Ok(m), Ok(keys)) => proto::effective_manifest(m, keys).capabilities.sched_signal_prefix.is_some()
-    _ => false
+  match proto::parse_manifest(e.manifest_json) {
+    Ok(m) =>
+    match proto::effective_of_grants(m, e.granted_caps) {
+      Ok(eff) => eff.capabilities.sched_signal_prefix.is_some()
+      Err(_) => false
+    }
+    Err(_) => false
   }
 }
 
