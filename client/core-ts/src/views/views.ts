@@ -11,6 +11,7 @@ import { wholeFile } from "../station/whole-file.ts";
 import type { Inner } from "../core.ts";
 import { inWords, type Data } from "../data.ts";
 import type { ChatFound, Derive, HeadRow } from "../db/account.ts";
+import type { PersonMeta } from "../db/logs.ts";
 import { KEPT, type ListRow } from "../db/kept.ts";
 import { CHAT_READS } from "../db/chat-reads.ts";
 import type { Host, SqlValue } from "../host.ts";
@@ -1419,14 +1420,14 @@ export function envOf(core: Inner): ViewsEnv {
   };
 }
 
-/// What people said in a chat as far as it is on the device (`#peopleSaid`), as read at its log's change `rev`: their
-/// messages merged, by seq (`order`, in order), and the entries that edit each message held, by the message.
-/// `changed` counts the times what it holds changed (a message come, gone or edited), so what is made of it is made
-/// again only then.
-type PeopleSaid = { rev: number; changed: number; messages: Map<number, J>; order: number[]; edits: Map<number, number[]> };
+/// Lightweight per-message metadata for a chat's outline (`#peopleMeta`), as read at its log's change `rev`:
+/// `(seq, at, author)` alone from covering index `entry_person` (zero `entry.json` reads, zero `JSON.parse`, zero edits).
+/// `changed` counts the times what it holds changed (a person message come, gone, or its time/author changed), so what is
+/// made of it is made again only then.
+type PeopleMetaKept = { db: unknown; rev: number; of: number; changed: number; bySeq: Map<number, PersonMeta>; order: number[] };
 
 /// A chat's outline as last made (`#chatOutline`): of what, and its days.
-type OutlineIndex = { kept: PeopleSaid; changed: number; mine: unknown; offset: number; today: number; days: J[]; count: number; others: boolean };
+type OutlineIndex = { kept: PeopleMetaKept; changed: number; mine: unknown; offset: number; today: number; days: J[]; count: number; others: boolean };
 
 /// How long a row of a chat's outline says what was said (`chat.outline.rows` `words`), in columns at most (a character
 /// from U+1100 on, Chinese, Japanese, Korean, an emoji, two; then `…`): one line of its panel (420 pt less its margins,
@@ -1537,13 +1538,10 @@ export class Views implements Owner {
   readonly #rateNames = new Map<string, Derived<{ title: string | null; model: string | null; chat: string | null }>>();
   /// A chat's outline's rows (`outlineRows`), by the message each was made of, and what else it was made with.
   readonly #outlineMade = new WeakMap<object, { by: unknown; offset: number; item: J }>();
-  /// A chat's outline's message's day and whether it is the viewer's (`#chatOutline`), by the message, and what else
-  /// it was made with.
-  readonly #outlineDay = new WeakMap<object, { mine: unknown; offset: number; date: string; ms: number | null; viewer: boolean }>();
   /// The chats' outlines last made (`#chatOutline`), by station and thread.
   readonly #outlineKept = new Map<string, OutlineIndex>();
-  /// What people said in the chats whose outlines were made lately (`#peopleSaid`), by station and thread.
-  readonly #peopleKept = new Map<string, PeopleSaid>();
+  /// Lightweight `(seq, at, author)` metadata for people's messages in chats whose outlines or recall were read lately.
+  readonly #peopleMetaKept = new Map<string, PeopleMetaKept>();
   readonly #updateNoticesOpen = new Set<string>();
   /// The threads chats copy what is sent from here to (`ccOn`), by `<station> <thread> <to>`.
   readonly #cc = new Set<string>();
@@ -6083,6 +6081,15 @@ export class Views implements Owner {
     });
   }
 
+  /// The viewer and their station Slack user IDs alone (`#chatOutline`, `saidMine`): skips reading workspace `members`
+  /// and `slack_who` bots when only `isViewer` is needed.
+  #viewerOf(station: string): { viewer: J; slackUsers: string[] } {
+    const scope = ofAddress(station);
+    const viewer = this.me(scope);
+    const slackUsers = arr(get(this.#chatOverview(station), "slackUsers")).filter((u): u is string => typeof u === "string");
+    return { viewer, slackUsers };
+  }
+
   /// Who a chat's messages are told apart by: the viewer, its workspace's members, the Slack names a mention may be.
   #peopleOf(station: string, agents: J[]): { scope: string; viewer: J; slackUsers: string[]; members_: J[]; bots: [string, string][] } {
     const scope = ofAddress(station);
@@ -6410,58 +6417,68 @@ export class Views implements Owner {
     return merge([...held.keys()].sort((a, b) => a - b).map((n) => held.get(n)));
   }
 
-  /// What people said in a chat (`authorKind` person) as far as it is on the device, their messages merged (entries.ts),
-  /// in order. Read whole once; then only the entries put in its log since (`Data.logPutSince`), so an agent's message
-  /// changing as it works costs that entry, not the chat's every one; whole again where what changed is not known.
-  #peopleSaid(station: string, id: number, of: number): PeopleSaid {
+  /// Lightweight `(seq, at, author)` metadata for people's messages (`authorKind` person) in a chat up to `of`.
+  /// Cold/reset reads use covering index `entry_person` (`peopleOutline`, zero `entry.json` reads and zero edit lookups);
+  /// steady-state updates inspect only entries put since (`logPutSince`) and skip edits (which never change `at`/`author`).
+  #peopleMeta(station: string, id: number, of: number): PeopleMetaKept {
+    const bound = Math.max(0, of);
     const key = `${station}/${id}`;
     const data = this.#core.data;
-    let kept = this.#peopleKept.get(key);
-    const since = data.logPutSince("entry", station, String(id), kept?.rev ?? 0);
-    const read = (n: number): J => data.logRange("entry", station, String(id), n, n).get(n);
-    // A message as its entry and its edits held make it; null for one not a person's (or not held).
-    const made = (seq: number, edits: Map<number, number[]>): J | null => {
-      const entry = read(seq);
-      if (get(entry, "kind") !== "message" || get(entry, "authorKind") !== "person") return null;
-      return merge([entry, ...(edits.get(seq) ?? []).map(read)])[0] ?? null;
-    };
-    if (kept === undefined || since.put === null) {
-      // (their messages and the edits of those alone, found by their indexes: not the agents' replies, most of a chat)
-      const { held, edits } = data.peopleEntries(station, id, of);
-      const people = merge([...held.keys()].sort((a, b) => a - b).map((n) => held.get(n))).filter((m) => m.authorKind === "person");
-      kept = { rev: since.rev, changed: (kept?.changed ?? 0) + 1, messages: new Map(people.map((m) => [m.seq as number, m])), order: people.map((m) => m.seq as number), edits };
-    } else if (since.rev !== kept.rev) {
-      const { messages, order, edits } = kept;
-      const again = new Set<number>();
-      for (const n of since.put) {
-        const e = read(n);
-        if (get(e, "kind") === "edit" && typeof get(e, "target") === "number") {
-          const of_ = edits.get(e.target) ?? [];
-          if (!of_.includes(n)) edits.set(e.target, [...of_, n].sort((a, b) => a - b));
-          again.add(e.target);
-        } else again.add(n);
+    const db = data.of(station);
+    let kept = this.#peopleMetaKept.get(key);
+    const since = data.logPutSince("entry", station, String(id), kept !== undefined && kept.db === db ? kept.rev : 0);
+    let coversGrowth = true;
+    if (kept !== undefined && since.put !== null && bound > kept.of) {
+      if (since.put.length < bound - kept.of) {
+        coversGrowth = false;
+      } else {
+        const seen = new Set(since.put);
+        for (let n = kept.of + 1; n <= bound; n++) {
+          if (!seen.has(n)) {
+            coversGrowth = false;
+            break;
+          }
+        }
       }
-      for (const seq of again) {
-        const m = made(seq, edits);
-        const at = lowerBound(order, seq);
-        if (m === null) {
-          if (messages.delete(seq)) {
-            order.splice(at, 1);
+    }
+    if (kept === undefined || kept.db !== db || since.put === null || bound < kept.of || !coversGrowth) {
+      const metas = data.peopleOutline(station, id, bound);
+      const bySeq = new Map<number, PersonMeta>();
+      const order: number[] = [];
+      for (const m of metas) {
+        bySeq.set(m.seq, m);
+        order.push(m.seq);
+      }
+      kept = { db, rev: since.rev, of: bound, changed: (kept?.changed ?? 0) + 1, bySeq, order };
+    } else if (since.rev !== kept.rev || bound > kept.of) {
+      const { bySeq, order } = kept;
+      for (const n of since.put) {
+        if (n < 1 || n > bound) continue;
+        const e = data.logRange("entry", station, String(id), n, n).get(n);
+        if (get(e, "kind") === "edit") continue;
+        const isPerson = get(e, "kind") === "message" && get(e, "authorKind") === "person";
+        const idx = lowerBound(order, n);
+        if (!isPerson) {
+          if (bySeq.delete(n)) {
+            order.splice(idx, 1);
             kept.changed++;
           }
           continue;
         }
-        if (messages.get(seq) === m) continue;
-        if (!messages.has(seq)) order.splice(at, 0, seq);
-        messages.set(seq, m);
+        const at = u64(get(e, "at"));
+        const author = str(get(e, "author")) ?? "";
+        const prev = bySeq.get(n);
+        if (prev !== undefined && prev.at === at && prev.author === author) continue;
+        if (prev === undefined) order.splice(idx, 0, n);
+        bySeq.set(n, { seq: n, at, author });
         kept.changed++;
       }
       kept.rev = since.rev;
+      kept.of = bound;
     }
-    this.#peopleKept.delete(key);
-    this.#peopleKept.set(key, kept);
-    // (a few chats': those open, and the last ones left)
-    for (const k of this.#peopleKept.keys()) if (this.#peopleKept.size > 6) this.#peopleKept.delete(k);
+    this.#peopleMetaKept.delete(key);
+    this.#peopleMetaKept.set(key, kept);
+    for (const k of this.#peopleMetaKept.keys()) if (this.#peopleMetaKept.size > 16) this.#peopleMetaKept.delete(k);
     return kept;
   }
 
@@ -6474,11 +6491,11 @@ export class Views implements Owner {
     const held = this.#core.held?.(station, id);
     const summary = this.#core.data.thread(station, id) as J;
     if (held === undefined || (summary === undefined && held.held === 0)) return undefined;
-    const { viewer, slackUsers } = this.#peopleOf(station, []);
+    const { viewer, slackUsers } = this.#viewerOf(station);
     const mine = this.#steady(`outline\u0001${station}\u0001${id}`, [viewer, slackUsers]);
     const clock = this.#clock();
     const today = format.localDay(clock.now, clock.offsetMin);
-    const kept = this.#peopleSaid(station, id, held.of);
+    const kept = this.#peopleMeta(station, id, held.of);
     const key = `${station}/${id}`;
     let index = this.#outlineKept.get(key);
     if (index === undefined || index.kept !== kept || index.changed !== kept.changed || index.mine !== mine || index.offset !== clock.offsetMin || index.today !== today) {
@@ -6486,19 +6503,15 @@ export class Views implements Owner {
       const byDate = new Map<string, { date: string; day: string; seqs: number[] }>();
       let others = false;
       for (const seq of kept.order) {
-        const raw = kept.messages.get(seq) as J;
-        let d = this.#outlineDay.get(raw);
-        if (d === undefined || d.mine !== mine || d.offset !== clock.offsetMin) {
-          const ms = u64(raw.createdAt);
-          d = { mine, offset: clock.offsetMin, date: ms !== null ? outlineDate(ms, clock.offsetMin) : "", ms, viewer: present.isViewer(viewer, str(raw.author) ?? "", slackUsers) };
-          this.#outlineDay.set(raw, d);
-        }
-        if (!d.viewer) others = true;
+        const meta = kept.bySeq.get(seq)!;
+        const ms = meta.at;
+        const date = ms !== null ? outlineDate(ms, clock.offsetMin) : "";
+        if (!others && !present.isViewer(viewer, meta.author, slackUsers)) others = true;
         // (a day once, though what was said on it came apart: its key is its date)
-        let day = byDate.get(d.date);
+        let day = byDate.get(date);
         if (day === undefined) {
-          day = { date: d.date, day: d.ms !== null ? format.dayLabel(d.ms, clock.now, clock.offsetMin) : "", seqs: [] };
-          byDate.set(d.date, day);
+          day = { date, day: ms !== null ? format.dayLabel(ms, clock.now, clock.offsetMin) : "", seqs: [] };
+          byDate.set(date, day);
           days.push(day);
         }
         day.seqs.push(seq);
@@ -6507,7 +6520,7 @@ export class Views implements Owner {
       index = { kept, changed: kept.changed, mine, offset: clock.offsetMin, today, days: days.map((d) => sharedValue(d)), count: kept.order.length, others };
       this.#outlineKept.delete(key);
       this.#outlineKept.set(key, index);
-      for (const k of this.#outlineKept.keys()) if (this.#outlineKept.size > 6) this.#outlineKept.delete(k);
+      for (const k of this.#outlineKept.keys()) if (this.#outlineKept.size > 16) this.#outlineKept.delete(k);
     }
     return { ok: { days: index.days, count: index.count, others: index.others, ...held } };
   }
@@ -6518,13 +6531,21 @@ export class Views implements Owner {
   /// shown by changes.
   outlineRows(station: string, id: number, seqs: readonly number[]): J {
     const of = this.#core.held?.(station, id).of ?? this.#core.data.logSpan("entry", station, String(id))?.max ?? 0;
-    const kept = this.#peopleSaid(station, id, of);
+    // `#outlineMade` WeakMap reuse relies on `#logCache` keeping parsed entry objects stable so `merge()` hits its
+    // `messageOf`/`editedBy` WeakMaps and returns identical message object references while cached.
+    const { held } = this.#core.data.peopleEntriesOf(station, id, of, seqs);
+    const messages = new Map<number, J>();
+    if (held.size > 0) {
+      for (const m of merge([...held.keys()].sort((a, b) => a - b).map((n) => held.get(n)))) {
+        if (m.authorKind === "person") messages.set(m.seq as number, m);
+      }
+    }
     const summary = this.#core.data.thread(station, id) as J;
     const { viewer, slackUsers, members_, bots } = this.#peopleOf(station, []);
     const by = this.#steady(`outlineRows\u0001${station}\u0001${id}`, [viewer, slackUsers, members_, bots, get(summary, "creator") ?? null]);
     const clock = this.#clock();
     const rows = seqs.flatMap((seq) => {
-      const raw = kept.messages.get(seq);
+      const raw = messages.get(seq);
       if (raw === undefined) return [];
       const was = this.#outlineMade.get(raw);
       if (was !== undefined && was.by === by && was.offset === clock.offsetMin) return [was.item];
@@ -6565,33 +6586,61 @@ export class Views implements Owner {
       else lo = mid + 1;
     }
     const low = lo;
-    const { viewer, slackUsers } = this.#peopleOf(station, []);
+    const { viewer, slackUsers } = this.#viewerOf(station);
     const clock = this.#clock();
     const when = (ms: number | null) => (ms === null ? "" : format.dayClock(ms, clock.now, clock.offsetMin));
-    const all: J[] = [];
-    const kept = top > 0 ? this.#peopleSaid(station, id, held?.of ?? top) : null;
+    const of = Math.max(held?.of ?? 0, top);
+    const kept = top > 0 ? this.#peopleMeta(station, id, of) : null;
+    const candidates: number[] = [];
     for (const seq of kept?.order ?? []) {
       if (seq < low || seq > top || (before !== null && seq >= before)) continue;
-      const raw = kept!.messages.get(seq) as J;
-      const text = str(raw?.text) ?? "";
-      if (text.trim() === "" || !present.isViewer(viewer, str(raw.author) ?? "", slackUsers)) continue;
-      all.push({ key: `s:${seq}`, seq, text, when: when(u64(raw.createdAt)) });
+      const meta = kept!.bySeq.get(seq)!;
+      if (!present.isViewer(viewer, meta.author, slackUsers)) continue;
+      candidates.push(seq);
     }
+    // Walk newest-to-oldest so consecutive duplicate texts keep the latest occurrence and stop as soon as we know
+    // whether more than `SAID_MOST` deduplicated entries exist.
+    const collectedRev: J[] = [];
+    let hasOlder = false;
+    const pushNewestFirst = (item: J): boolean => {
+      if (collectedRev.length > 0 && collectedRev[collectedRev.length - 1].text === item.text) return false;
+      if (collectedRev.length >= SAID_MOST) {
+        hasOlder = true;
+        return true;
+      }
+      collectedRev.push(item);
+      return false;
+    };
     if (before === null) {
-      for (const m of this.local.outbox(station, id)) {
+      const outbox = this.local.outbox(station, id);
+      for (let i = outbox.length - 1; i >= 0; i--) {
+        const m = outbox[i];
         const text = str(get(m, "text")) ?? "";
         if (text.trim() === "" || (get(m, "state") === "failed" && get(m, "final") === true)) continue;
-        all.push({ key: `o:${String(get(m, "id"))}`, text, when: when(u64(get(m, "createdAt"))) });
+        if (pushNewestFirst({ key: `o:${String(get(m, "id"))}`, text, when: when(u64(get(m, "createdAt"))) })) break;
       }
     }
-    // (a run of the same words, one: the latest of them)
-    const items: J[] = [];
-    for (const m of all) {
-      if (items.length > 0 && items[items.length - 1].text === m.text) items[items.length - 1] = m;
-      else items.push(m);
+    const SAID_BATCH = 64;
+    for (let end = candidates.length; end > 0 && !hasOlder; end -= SAID_BATCH) {
+      const start = Math.max(0, end - SAID_BATCH);
+      const batch = candidates.slice(start, end);
+      const { held: batchHeld } = data.peopleEntriesOf(station, id, of, batch);
+      if (batchHeld.size === 0) continue;
+      const bySeq = new Map<number, J>();
+      for (const m of merge([...batchHeld.keys()].sort((a, b) => a - b).map((n) => batchHeld.get(n)))) {
+        if (m.authorKind === "person") bySeq.set(m.seq as number, m);
+      }
+      for (let i = batch.length - 1; i >= 0; i--) {
+        const seq = batch[i]!;
+        const raw = bySeq.get(seq);
+        if (raw === undefined) continue;
+        const text = str(raw.text) ?? "";
+        if (text.trim() === "") continue;
+        if (pushNewestFirst({ key: `s:${seq}`, seq, text, when: when(u64(raw.createdAt)) })) break;
+      }
     }
-    const shown = items.slice(Math.max(0, items.length - SAID_MOST));
-    return { items: shown, first: low <= 1 && shown.length === items.length, ceiling: top, low };
+    const shown = collectedRev.reverse();
+    return { items: shown, first: low <= 1 && !hasOlder, ceiling: top, low };
   }
 
   /// What a chat's outline lists for what was looked for (`chat.outline.find`): the messages `found` (station/topics.ts

@@ -49,6 +49,7 @@ struct StationSearches {
   moved_table_gen : ChatGenCell
   workspace_table_gen : ChatGenCell
   transcript_table_gen : ChatGenCell
+  entry_table_gen : ChatGenCell
   mut observed_db : Option[sql::Sql]
   mut next : Int64
 }
@@ -69,6 +70,7 @@ fn StationSearches::new(wake : () -> Unit) -> StationSearches {
     moved_table_gen: ChatGenCell::{ gen: 0L },
     workspace_table_gen: ChatGenCell::{ gen: 0L },
     transcript_table_gen: ChatGenCell::{ gen: 0L },
+    entry_table_gen: ChatGenCell::{ gen: 0L },
     observed_db: None, next: 0L,
   }
 }
