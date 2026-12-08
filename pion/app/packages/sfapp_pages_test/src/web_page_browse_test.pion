@@ -384,7 +384,7 @@ test "web page: a link tapped before the device's prefs came opens once they com
   wpt_took()
   wpt_check(t.browser_partition(wpt_view_id()) == Some("web:acct-a:" + kept), "the store they name: " + t.browser_partition(wpt_view_id()).unwrap_or(""))
   wpt_check(writes.v == 0, "none written: \{writes.v}")
-  wpt_check(sfbase::web_prefs_seen.get(), "the prefs seen still once the links waiting opened")
+  wpt_check(sfbase::web_partition_known("acct-a") && sfbase::web_partition("acct-a") == "web:acct-a:" + kept, "its name settled still once the links waiting opened")
 }
 
 ///|
@@ -488,4 +488,90 @@ test "web page: on Windows and Linux a window of its own's bar under its tabs ke
     wpt_check(faults.v == [], "\{plat}: window_keys_faults: " + faults.v.join("; "))
     wpt_check(end.v > 1160.0 - 32.0, "\{plat}: its bar's last key at its right: \{end.v}")
   }
+}
+
+///|
+/// The desktop app over the made-up core with its prefs held back while `held` says so and the writes of a store's
+/// name counted (`writes`), answered as `fails` says (an error where it does).
+fn wpb_prefs_desk(held : signals::Signal[Bool], writes : signals::Ref[Int], fails : Bool) -> (ui::Tester, sfbase::Source) {
+  sfapp::new_run()
+  wpt_last.v = Option::None
+  let base = sffixture::fixture("chat-info")
+  let src = sfbase::Source::{
+    ..base,
+    topic_read: fn(name, params) {
+      if name == "prefs" && held.get() {
+        sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
+      } else {
+        (base.topic_read)(name, params)
+      }
+    },
+    call: fn(name, args, done) {
+      if name == "prefs.set" && args.stringify().contains("webPartitions") {
+        writes.v = writes.v + 1
+        if fails {
+          done(Err(codec::Json::String("disk full")))
+          return
+        }
+      }
+      (base.call)(name, args, done)
+    },
+  }
+  wpt_src.v = Some(src)
+  sfbase::open_chat(wpt_chat)
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1440.0, h=900.0, platform=0)
+  t.set_window_opens(true)
+  t.set_windows_in_process(true)
+  t.run_for(ui::move_most_ms)
+  wpt_owned(t)
+  wpt_off_chat(t)
+  (t, base)
+}
+
+///|
+test "web page: its store's name not written down (the prefs' write refused): one name for the account all the same, written once, its pages' data kept in memory alone (60 fps)" {
+  let held = signals::signal(false)
+  let writes : signals::Ref[Int] = signals::ref_new(0)
+  let (t, _) = wpb_prefs_desk(held, writes, true)
+  sfbase::open_link(wpt_url)
+  wpt_settle(t)
+  wpt_took()
+  let first = wpt_view_id()
+  sfbase::open_link("https://example.com/other")
+  wpt_settle(t)
+  wpt_took()
+  let second = wpt_view_id()
+  wpt_check(first != second && wpt_opened(t) == 2, "two views: \{wpt_opened(t)}")
+  wpt_check(writes.v == 1, "written once: \{writes.v}")
+  let p1 = t.browser_partition(first).unwrap_or("")
+  wpt_check(p1.starts_with("web:acct-a:") && t.browser_partition(second) == Some(p1), "one store: " + p1 + " " + t.browser_partition(second).unwrap_or(""))
+  wpt_check(!t.browser_persistent(first) && !t.browser_persistent(second), "kept in memory alone")
+  // (signed out: that store dropped, named anew in memory, nothing written)
+  sfbase::accounts_subs_sync([])
+  sfbase::web_sessions_owner_left("acct-a")
+  wpt_settle(t)
+  wpt_check(t.browser_drops().contains(p1) && writes.v == 1, "dropped, nothing written: \{writes.v}")
+}
+
+///|
+test "web page: a page of the stack opened before the device's prefs came made as they come, in the store they name; no view nor name before (60 fps)" {
+  let held = signals::signal(false)
+  let writes : signals::Ref[Int] = signals::ref_new(0)
+  let (t, base) = wpb_prefs_desk(held, writes, false)
+  held.set(true)
+  wpt_settle(t)
+  let at = sfbase::web_page_new_at(wpt_url, "acct-a")
+  sfbase::open_page(.WebPage(at))
+  wpt_settle(t)
+  wpt_check(wpt_opened(t) == 0 && writes.v == 0, "no view nor name before: \{wpt_opened(t)} \{writes.v}")
+  let kept = "fedcba9876543210fedcba9876543210"
+  (base.call)("prefs.set", codec::Json::Object(collections::ordered_map_from_array([("webPartitions", codec::Json::Object(collections::ordered_map_from_array([("acct-a", codec::Json::String(kept))])))])), sfbase::answer_unread)
+  held.set(false)
+  wpt_settle(t)
+  wpt_settle(t)
+  match sfbase::web_session_of(at) {
+    Some(s) => wpt_check(t.browser_partition(s.view.id()) == Some("web:acct-a:" + kept) && t.browser_persistent(s.view.id()), "the store they name")
+    Option::None => wpt_check(false, "made as they came")
+  }
+  wpt_check(writes.v == 0, "none written: \{writes.v}")
 }

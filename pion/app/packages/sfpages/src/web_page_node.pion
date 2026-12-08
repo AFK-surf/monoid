@@ -91,16 +91,17 @@ pub fn web_page_node(v : view::View, at : sfbase::WebPageAt, way : WebPageIn, ba
   let wid = ui::current_window_id()
   if way != WebPageIn::Lone || wid == 0 {
     signals::untracked(fn() { sfbase::web_session(at) }) |> ignore
-    // (drawn before the device's prefs came, which name its account's store: made as they come)
-    v.reacts(fn() { sfbase::web_prefs_seen.get() }, fn(seen) {
-      if seen && signals::untracked(fn() { sfbase::web_session_of(at) }) is Option::None {
+    // (drawn before its account's store's name was settled (the device's prefs not come, its name being written): made
+    // as it is)
+    v.reacts(fn() { sfbase::web_names_told.get() }, fn(_) {
+      if signals::untracked(fn() { sfbase::web_session_of(at) }) is Option::None {
         signals::untracked(fn() { sfbase::web_session(at) }) |> ignore
       }
     }, at_start=false)
   }
   // (a window of its own whose page was let go of, its account signed out or switched: closed, nothing of it shown)
   if way == WebPageIn::Lone && wid > 0 {
-    v.reacts(fn() { sfbase::web_prefs_seen.get() && sfbase::web_session_of(at) is Option::None }, fn(gone) {
+    v.reacts(fn() { !sfbase::web_page_waits(at.owner) && sfbase::web_session_of(at) is Option::None }, fn(gone) {
       if gone {
         on_back()
       }
@@ -153,18 +154,16 @@ pub fn web_tab_node(v : view::View, id : String, url : String, owner : () -> Str
   v.pick(at_once=true, owner, fn(o, owner) {
     o.grow(.Is(1.0)).min_height(.Is(Some(0.0))) |> ignore
     let at = signals::untracked(fn() { sfbase::web_tab_at(id, url, owner) })
-    // (made where it was let go of, or first: held by the tab till it closes; drawn before the device's prefs came,
-    // which name its account's store, made as they come)
+    // (made where it was let go of, or first: held by the tab till it closes; drawn before its account's store's name was
+    // settled, made as it is)
     signals::untracked(fn() { sfbase::web_session_for_tab(id, url, owner) }) |> ignore
-    o.reacts(fn() { sfbase::web_prefs_seen.get() }, fn(seen) {
-      if seen {
-        signals::untracked(fn() { sfbase::web_session_for_tab(id, url, owner) }) |> ignore
-      }
+    o.reacts(fn() { sfbase::web_names_told.get() }, fn(_) {
+      signals::untracked(fn() { sfbase::web_session_for_tab(id, url, owner) }) |> ignore
     }, at_start=false)
     match at {
       Some(a) => {
         if way == WebPageIn::Lone {
-          o.reacts(fn() { sfbase::web_prefs_seen.get() && sfbase::web_session_of(a) is Option::None }, fn(gone) {
+          o.reacts(fn() { !sfbase::web_page_waits(owner) && sfbase::web_session_of(a) is Option::None }, fn(gone) {
             if gone {
               on_back()
             }

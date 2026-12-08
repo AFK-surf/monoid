@@ -210,3 +210,18 @@ test "web quote: a link to the page by its title, its brackets kept as written; 
   wp_check(web_quote_words("WebKit\n(engine)", "https://en.wikipedia.org/wiki/WebKit_(engine)") == "[WebKit (engine)](https://en.wikipedia.org/wiki/WebKit_%28engine%29)", "its lines one, its parentheses kept in the link")
   wp_check(web_quote_words("", "https://example.com/a b") == "https://example.com/a%20b", "a space in it")
 }
+
+///|
+test "web_partition: no store named before the device's prefs came; as they come (before the app's core is bound for links too), the name they keep taken up" {
+  web_pages_reset()
+  let src_was = link_src.v
+  link_src.v = Option::None
+  wp_check(web_partition("acct-a") == "" && !web_partition_known("acct-a"), "none before the prefs came")
+  wp_check(web_nonces.get("acct-a") is Option::None && web_nonces_pending.is_empty(), "none made nor written")
+  let kept = "0123456789abcdef0123456789abcdef"
+  web_prefs_came(Some(codec::Json::Object(collections::ordered_map_from_array([("webPartitions", codec::Json::Object(collections::ordered_map_from_array([("acct-a", codec::Json::String(kept))])))]))))
+  wp_check(web_partition("acct-a") == "web:acct-a:" + kept, "the kept one: " + web_partition("acct-a"))
+  wp_check(web_nonces.get("acct-a") == Some((kept, true)), "kept on the device")
+  link_src.v = src_was
+  web_pages_reset()
+}

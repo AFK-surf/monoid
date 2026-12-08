@@ -25,7 +25,7 @@ import "view"
 // Each account's pages keep their cookies, storage and cache apart, in a store of its own kept on this device from one
 // run to the next (`partition` web_partition's, `persistent`): its sign-out (on_account_revoked) or its data cleared in
 // 设置 lets go of its pages at once, their views and windows closed, its store dropped (ui::browser_drop_partition) and
-// named anew (web_partition_rotated), none of its pages made again (by the app's history either: web_owner_epoch).
+// named anew (web_store_let_go), none of its pages made again (by the app's history either: web_owner_epoch).
 // Android, whose WebView keeps a partition apart only where AndroidX WebKit gives it profiles, opens links in the
 // system's browser until that is checked there.
 
@@ -153,16 +153,26 @@ fn web_owner_holds(owner : String, epoch : Int) -> Bool {
 }
 
 ///|
-/// The browser's store an account's pages keep their cookies and storage in (NativeView::browser's `partition`).
+/// The browser's store an account's pages keep their cookies and storage in (NativeView::browser's `partition`), ""
+/// where its name is not settled yet (web_partition_of).
 pub fn web_partition(owner : String) -> String {
-  "web:" + owner + ":" + web_partition_nonce(owner)
+  match web_partition_of(owner) {
+    Some((n, _)) => "web:" + owner + ":" + n
+    Option::None => ""
+  }
 }
 
 ///|
-/// Each account's browser's store's name in this run (web_partition_nonce's), by account: what the prefs' `webPartitions`
-/// says, else made now.
+/// Each account's browser's store's name in this run and whether it is kept on the device (written in the prefs'
+/// `webPartitions`, its pages' data kept from one run to the next; else kept in memory alone): one per account a run,
+/// never two (web_partition_of).
 // kept across runs: put back by web_pages_reset
-let web_nonces : collections::OrderedMap[String, String] = collections::ordered_map_new()
+let web_nonces : collections::OrderedMap[String, (String, Bool)] = collections::ordered_map_new()
+
+///|
+/// The names being written in the prefs, by account (web_name_written's): none of its pages made till it is answered.
+// kept across runs: put back by web_pages_reset
+let web_nonces_pending : collections::OrderedMap[String, String] = collections::ordered_map_new()
 
 ///|
 /// How many names were made in this run (web_nonce_new's): what keeps two made in one moment apart.
@@ -170,63 +180,76 @@ let web_nonces : collections::OrderedMap[String, String] = collections::ordered_
 let web_nonce_count : signals::Ref[Int] = signals::ref_new(0)
 
 ///|
-/// The name of account `owner`'s browser's store on this device (its pages' sign-ins kept from one run to the next):
-/// the prefs' `webPartitions`'s, else one made now and kept there. Made anew (web_partition_rotated) as the account
-/// signs out (on_account_revoked) or its browser's data is cleared, so a store let go of is never taken up again, even
-/// where its deletion did not end (a full disk, the app killed).
-fn web_partition_nonce(owner : String) -> String {
-  match web_nonces.get(owner) {
-    Some(n) => n
-    Option::None => {
-      // (never named before the device's prefs came, which may hold its name: web_partition_known)
-      let kept = match web_prefs_now() {
-        Some(prefs) => settings::text(settings::field(Some(prefs), "webPartitions"), owner)
-        Option::None => ""
-      }
-      if web_nonce_ok(kept) {
-        web_nonces.set(owner, kept)
-        kept
-      } else {
-        web_partition_rotated(owner)
-      }
-    }
+/// Account `owner`'s browser's store's name on this device and whether it is kept there (its pages' sign-ins kept from
+/// one run to the next), where it is settled: the one of this run; else the prefs' `webPartitions`'s, kept; else one made
+/// now and written there, settled as the write is answered (kept where it was written, in memory alone where it was not:
+/// never a second name for the account, nor a store kept on the device that no prefs name). None before the device's
+/// prefs came (they may hold its name), or while its name is being written. Made anew (web_store_let_go) as the
+/// account signs out (on_account_revoked) or its browser's data is cleared, so a store let go of is never taken up again.
+fn web_partition_of(owner : String) -> Option[(String, Bool)] {
+  if web_nonces.get(owner) is Some(had) {
+    return Some(had)
   }
+  if web_nonces_pending.contains(owner) {
+    return Option::None
+  }
+  guard web_prefs_now() is Some(prefs) else { return Option::None }
+  let kept = settings::text(settings::field(Some(prefs), "webPartitions"), owner)
+  if web_nonce_ok(kept) {
+    web_nonces.set(owner, (kept, true))
+    return Some((kept, true))
+  }
+  web_name_written(owner, web_nonce_new(owner))
+  web_nonces.get(owner)
 }
 
 ///|
-/// The device's prefs as the core last said them; None before it said them (the app just started).
+/// The device's prefs as the core last said them (the app's core's, else as they came to the app's tree:
+/// web_prefs_came); None before they came (the app just started).
 fn web_prefs_now() -> Option[codec::Json] {
   match link_src.v {
     Some(src) => signals::untracked(fn() { src.topic("prefs", collections::ordered_map_new()).get().value })
-    Option::None => Option::None
+    Option::None => web_prefs_snapshot.v
   }
 }
 
 ///|
-/// Whether account `owner`'s store's name can be known now: named in this run, or the device's prefs (where it is kept)
-/// came. Before they came none is made or written: one made then would be written over the name its sign-ins are
-/// kept under, losing them.
+/// The device's prefs as they last came to the app's tree (web_prefs_came), for web_prefs_now before the app's core is
+/// bound for links.
+// kept across runs: put back by web_pages_reset
+let web_prefs_snapshot : signals::Ref[Option[codec::Json]] = signals::ref_new(Option::None)
+
+///|
+/// Whether account `owner`'s store's name is settled (web_partition_of's, made where it may be): none of its pages made
+/// before, links tapped meanwhile waiting (web_names_settled).
 pub fn web_partition_known(owner : String) -> Bool {
-  web_nonces.get(owner) is Some(_) || web_prefs_seen.untracked() || web_prefs_now() is Some(_)
+  web_partition_of(owner) is Some(_)
 }
 
 ///|
-/// Whether the device's prefs came in this run (web_prefs_came): what a page drawn before them waits for to be made
-/// (sfpages' web_page_node, web_tab_node), never taken as gone meanwhile.
-// kept across runs: put back by web_pages_reset
-pub let web_prefs_seen : signals::Signal[Bool] = signals::signal(false)
+/// Whether a page of account `owner` drawn now waits for its store's name (web_partition_known), read so a page's node
+/// follows it (web_names_told): never taken as gone meanwhile.
+pub fn web_page_waits(owner : String) -> Bool {
+  web_names_told.get() |> ignore
+  !signals::untracked(fn() { web_partition_known(owner) })
+}
 
 ///|
-/// The name account `owner`'s store has now, where it has one: named in this run, else kept in the prefs come; none
-/// made for it (web_partition_nonce's).
-fn web_nonce_had(owner : String) -> Option[String] {
+/// Told each time the prefs come or a store's name is settled: what a page drawn before waits on (sfpages' web_page_node,
+/// web_tab_node), made then.
+// kept across runs: put back by web_pages_reset
+pub let web_names_told : signals::Signal[Int] = signals::signal(0)
+
+///|
+/// The name account `owner`'s store has now, where it has one: of this run, else kept in the prefs come; none made.
+fn web_nonce_had(owner : String) -> Option[(String, Bool)] {
   match web_nonces.get(owner) {
-    Some(n) => Some(n)
+    Some(had) => Some(had)
     Option::None =>
     match web_prefs_now() {
       Some(prefs) => {
         let kept = settings::text(settings::field(Some(prefs), "webPartitions"), owner)
-        if web_nonce_ok(kept) { Some(kept) } else { Option::None }
+        if web_nonce_ok(kept) { Some((kept, true)) } else { Option::None }
       }
       Option::None => Option::None
     }
@@ -235,9 +258,11 @@ fn web_nonce_had(owner : String) -> Option[String] {
 
 ///|
 /// Account `owner`'s store let go of (its sign-out, on_account_revoked; its data cleared): dropped and named anew where it
-/// has a name; none made where it had none (nothing to drop, a name written for nothing); before the prefs came, held
-/// till they come (web_prefs_came), its name theirs to say.
+/// has a name (written in the prefs where it was kept there, in memory alone where it was not); none made where it had
+/// none; one being written forgotten (never settled now); before the prefs came, held till they come (web_prefs_came),
+/// its name theirs to say.
 fn web_store_let_go(owner : String) -> Unit {
+  web_nonces_pending.remove(owner)
   if web_nonces.get(owner) is Option::None && web_prefs_now() is Option::None {
     if !web_stores_waiting.contains(owner) {
       web_stores_waiting.push(owner)
@@ -245,9 +270,14 @@ fn web_store_let_go(owner : String) -> Unit {
     return
   }
   match web_nonce_had(owner) {
-    Some(n) => {
+    Some((n, kept)) => {
       ui::browser_drop_partition("web:" + owner + ":" + n)
-      web_partition_rotated(owner) |> ignore
+      let next = web_nonce_new(owner)
+      if kept {
+        web_name_written(owner, next)
+      } else {
+        web_nonces.set(owner, (next, false))
+      }
     }
     Option::None => ()
   }
@@ -265,25 +295,38 @@ fn web_nonce_ok(n : String) -> Bool {
 }
 
 ///|
-/// A new name for account `owner`'s browser's store, kept (the prefs' `webPartitions`, this device's alone): never one
-/// given before (the account, the moment, how many were made in this run, hashed).
-fn web_partition_rotated(owner : String) -> String {
+/// A new name for account `owner`'s browser's store: never one given before (the account, the moment, how many were
+/// made in this run, hashed).
+fn web_nonce_new(owner : String) -> String {
   web_nonce_count.v = web_nonce_count.v + 1
   let seed = owner + "\u{1}" + ui::wall_ms().to_string() + "\u{1}" + ui::clock_now().to_string() + "\u{1}" + web_nonce_count.v.to_string() + "\u{1}" + web_owner_epoch(owner).to_string()
-  let n = utf16::slice(crypto::sha256_hex(utf16::encode_utf8(seed)), 0, 32)
-  web_nonces.set(owner, n)
-  match link_src.v {
-    Some(src) =>
-    // (not written down: named again as it is next needed, from the prefs as they are then, never taken as kept)
-    (src.call)("prefs.set", codec::Json::Object(collections::ordered_map_from_array([("webPartitions", codec::Json::Object(collections::ordered_map_from_array([(owner, codec::Json::String(n))])))])), fn(r) {
-      match r {
-        Err(_) => if web_nonces.get(owner) == Some(n) { web_nonces.remove(owner) }
-        Ok(_) => ()
-      }
-    })
-    Option::None => ()
+  utf16::slice(crypto::sha256_hex(utf16::encode_utf8(seed)), 0, 32)
+}
+
+///|
+/// Name `n` of account `owner`'s store written in the prefs' `webPartitions` (this device's alone), once: settled as the
+/// write is answered, kept on the device where it was written, in memory alone where it was not (no store kept that no
+/// prefs name); one let go of meanwhile (web_store_let_go) never settled.
+fn web_name_written(owner : String, n : String) -> Unit {
+  guard link_src.v is Some(src) else {
+    // (no core to write to: this run's alone)
+    web_nonces.set(owner, (n, false))
+    return
   }
-  n
+  web_nonces_pending.set(owner, n)
+  (src.call)("prefs.set", codec::Json::Object(collections::ordered_map_from_array([("webPartitions", codec::Json::Object(collections::ordered_map_from_array([(owner, codec::Json::String(n))])))])), fn(r) {
+    guard web_nonces_pending.get(owner) == Some(n) else { return }
+    web_nonces_pending.remove(owner)
+    web_nonces.set(owner, (n, r is Ok(_)))
+    web_names_settled()
+  })
+}
+
+///|
+/// A store's name settled (web_name_written's answer): the pages drawn and the links tapped while it was written made.
+fn web_names_settled() -> Unit {
+  web_names_told.set(web_names_told.untracked() + 1)
+  web_links_flush()
 }
 
 ///|
@@ -722,9 +765,11 @@ pub fn web_session(at : WebPageAt) -> Option[WebSession] {
   match web_sessions.get(at.id) {
     Some(s) => Some(s)
     Option::None => {
-      if !web_browser_here() || !web_signed_in(at) || !web_partition_known(at.owner) {
+      if !web_browser_here() || !web_signed_in(at) {
         return Option::None
       }
+      // (its account's store's name settled first: web_partition_of)
+      guard web_partition_of(at.owner) is Some((name, kept)) else { return Option::None }
       let zones = web_own_zones.copy()
       let origin = web_host_name(link_origin())
       if origin != "" {
@@ -736,7 +781,7 @@ pub fn web_session(at : WebPageAt) -> Option[WebSession] {
         _ => at.url
       }
       let hover : signals::Signal[String] = signals::signal("", same=fn(a, b) { a == b })
-      let view = ui::NativeView::browser(start, leave_gesture=fn(url, gesture) { web_leave(at, url, gesture) }, partition=web_partition(at.owner), leave_zones=zones, persistent=true, open_tab=fn(url, gesture) { web_open_tab(at, url, gesture) }, hover_url=fn(url) { hover.set(url) }, background=signals::untracked(web_ground))
+      let view = ui::NativeView::browser(start, leave_gesture=fn(url, gesture) { web_leave(at, url, gesture) }, partition="web:" + at.owner + ":" + name, leave_zones=zones, persistent=kept, open_tab=fn(url, gesture) { web_open_tab(at, url, gesture) }, hover_url=fn(url) { hover.set(url) }, background=signals::untracked(web_ground))
       if !view.here() {
         view.close()
         return Option::None
@@ -1161,9 +1206,12 @@ pub fn open_web_link(href : String, tap : Option[WebTap], in_app? : Bool) -> Uni
   }
   // (the device's prefs not come yet: where it opens and its account's store are theirs to say, opened as they come,
   // web_prefs_came)
-  if web_prefs_now() is Option::None && link_src.v is Some(_) {
-    web_links_waiting.push((href, tap, in_app))
-    return
+  match tap {
+    Some(t) if link_src.v is Some(_) && web_link(href) is WebLink::Inside(_) && !web_partition_known(t.owner) => {
+      web_links_waiting.push((href, tap, in_app))
+      return
+    }
+    _ => ()
   }
   match (web_link(href), tap) {
     (WebLink::Inside(url), Some(t)) =>
@@ -1188,9 +1236,7 @@ let web_links_waiting : Array[(String, Option[WebTap], Bool)] = []
 /// still holds (open_web_link's).
 pub fn web_prefs_came(prefs : Option[codec::Json]) -> Unit {
   guard prefs is Some(_) else { return }
-  if !web_prefs_seen.untracked() {
-    web_prefs_seen.set(true)
-  }
+  web_prefs_snapshot.v = prefs
   // (stores let go of before: dropped first, so no link waiting opens in one of them)
   if !web_stores_waiting.is_empty() {
     let owners = web_stores_waiting.copy()
@@ -1199,6 +1245,13 @@ pub fn web_prefs_came(prefs : Option[codec::Json]) -> Unit {
       web_store_let_go(o)
     }
   }
+  web_names_settled()
+}
+
+///|
+/// The links tapped while their account's store's name was not settled (open_web_link's), opened now, each as its
+/// sign-in still holds; those whose name is not settled yet waiting on.
+fn web_links_flush() -> Unit {
   guard !web_links_waiting.is_empty() else { return }
   let waiting = web_links_waiting.copy()
   web_links_waiting.clear()
@@ -1251,10 +1304,12 @@ pub fn web_pages_reset() -> Unit {
   web_chats.clear()
   web_owners.clear()
   web_nonces.clear()
+  web_nonces_pending.clear()
+  web_prefs_snapshot.v = Option::None
+  web_names_told.set(0)
   web_nonce_count.v = 0
   web_links_waiting.clear()
   web_stores_waiting.clear()
-  web_prefs_seen.set(false)
   web_openers.clear()
   for k in web_side_held.keys() {
     web_side_put(k, [], "")
