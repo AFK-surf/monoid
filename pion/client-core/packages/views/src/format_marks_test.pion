@@ -225,6 +225,117 @@ test "project_workspace_marks: counts unread and waiting decision cards per work
   }
 }
 
+test "project_workspace_marks: a muted chat counts only what asks its person by name" {
+  let fake = ViewsFakeDb::new()
+  let db = match sql::Sql::open(fake.shell, "acct") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  fake.workspaces.push(("ws-demo", "{\"id\":\"ws-demo\",\"name\":\"Monoid Lab\"}"))
+  fake.stations.push(("ws-demo/st-1", "overview", "{\"id\":\"st-1\",\"name\":\"Tokyo Studio\"}"))
+  let now = 1795460000000L
+  let muted_chat = fn(id : String, thread : Int, unread : Bool, card : Bool) -> Unit {
+    let fields : Array[(String, base_codec::Json)] = [
+      ("id", base_codec::json_str(id)),
+      ("session", base_codec::json_str(id)),
+      ("thread", base_codec::json_int(thread)),
+      ("title", base_codec::json_str("Muted " + id)),
+      ("unread", base_codec::json_bool(unread)),
+      ("mine", base_codec::json_bool(true)),
+      ("muted", base_codec::json_bool(true)),
+      ("lastActiveAt", base_codec::json_int64(now - 500L)),
+      ("agents", base_codec::json_arr([])),
+      ("last", base_codec::json_obj([("seq", base_codec::json_int(10)), ("preview", base_codec::json_str("hi"))])),
+    ]
+    if card {
+      fields.push(("card", base_codec::json_obj([
+        ("seq", base_codec::json_int(4)),
+        ("card", base_codec::json_obj([
+          ("type", base_codec::json_str("options")),
+          ("assignee", base_codec::json_str("alice@still.fail")),
+          ("options", base_codec::json_arr([base_codec::json_obj([("label", base_codec::json_str("OK"))])])),
+        ])),
+      ])))
+    }
+    fake.chats.push(FakeChatEntry::{
+      station: "ws-demo/st-1",
+      archived: 0,
+      id: id,
+      ord: thread.to_double(),
+      thread: Some(thread),
+      session: Some(id),
+      pinned_at: None,
+      last_active: now - 500L,
+      unread: Some(if unread { 1 } else { 0 }),
+      mine: 1,
+      hidden: 0,
+      led: 0,
+      watched: 0,
+      json: base_codec::json_stringify(base_codec::json_obj(fields)),
+    })
+  }
+  // an unread chat they silenced, and a silenced one whose card names them
+  muted_chat("c-1", 1, true, false)
+  muted_chat("c-2", 2, false, true)
+  // one heard, unread: counted as ever
+  add_fake_chat(fake, "ws-demo/st-1", "c-3", 3, "Heard", now - 1000L, None, true)
+  let marks = match project_workspace_marks(db, "alice@still.fail", viewer_id="u-alice", lang="zh") {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  assert_opt_eq(j_opt_int(marks, "badge"), Some(2))
+  let w = match base_codec::json_get(marks, "workspaces") {
+    Some(ws_map) => base_codec::json_get(ws_map, "ws-demo").unwrap_or(base_codec::Json::Null)
+    None => base_codec::Json::Null
+  }
+  assert_opt_eq(j_opt_int(w, "unread"), Some(1))
+  assert_opt_eq(j_opt_int(w, "wait"), Some(1))
+  assert_opt_eq(j_opt_int(w, "badge"), Some(2))
+  let listed : Array[String] = []
+  for item in j_arr(w, "items") { listed.push(j_str(item, "session")) }
+  assert_eq(listed.join(","), "c-2,c-3")
+}
+
+test "project_chats: a chat silenced says so on its row, one heard carries nothing for it" {
+  let fake = ViewsFakeDb::new()
+  let db = match sql::Sql::open(fake.shell, "acct") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  let now = 1795460000000L
+  add_fake_chat(fake, "ws/st-1", "c-1", 1, "Heard", now - 60000L, None, false)
+  add_fake_chat(fake, "ws/st-1", "c-2", 2, "Silenced", now - 120000L, None, false)
+  for i in 0..<fake.chats.length() {
+    if fake.chats[i].id == "c-2" {
+      let c = fake.chats[i]
+      fake.chats[i] = FakeChatEntry::{ ..c, json: base_codec::json_stringify(base_codec::json_obj([
+        ("id", base_codec::json_str("c-2")),
+        ("session", base_codec::json_str("c-2")),
+        ("thread", base_codec::json_int(2)),
+        ("title", base_codec::json_str("Silenced")),
+        ("unread", base_codec::json_bool(false)),
+        ("mine", base_codec::json_bool(true)),
+        ("muted", base_codec::json_bool(true)),
+        ("lastActiveAt", base_codec::json_int64(c.last_active)),
+        ("agents", base_codec::json_arr([])),
+      ])) }
+    }
+  }
+  let st = StationBrief::{
+    address: "ws/st-1", id: "st-1", name: "Tokyo Studio", emoji: None, icon: None,
+    online: true, updating: false, offline_text: None, reconnecting_text: None, running: 0,
+  }
+  let view = match project_chats(db, "ws", [st], now, RowsMemo::new(), ViewerMarks::new("alice@still.fail"), tz_offset_ms=540L * 60000L, lang="zh") {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  let said : Array[String] = []
+  for item in j_arr(j_arr(view, "days")[0], "items") {
+    said.push(j_str(item, "id") + "=" + (match base_codec::json_get(item, "muted") { Some(base_codec::Json::Bool(true)) => "muted"; Some(_) => "said"; None => "none" }))
+  }
+  assert_eq(said.join(","), "c-1=none,c-2=muted")
+}
+
 test "Red-Team Gate #8: RowsMemo refreshes title-only chat JSON update without last_active change and emits keyed delta" {
   let fake = ViewsFakeDb::new()
   let db = match sql::Sql::open(fake.shell, "acct") {

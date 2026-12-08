@@ -73,7 +73,7 @@ const CHAT_ITEM: Parameters<typeof struct>[0] = [
 
 /// Those of a chat's row's fields a row of the `chats` list carries (ListedChat).
 export const LISTED_CHAT: readonly string[] = [
-  "id", "session", "thread", "clientKey", "station", "stationName", "stationEmoji", "stationIcon", "title", "unread", "hidden",
+  "id", "session", "thread", "clientKey", "station", "stationName", "stationEmoji", "stationIcon", "title", "unread", "hidden", "muted",
   "settled", "tone", "state", "connect", "originKind", "originText", "originThread", "opener", "stateText", "stateLead", "stateLeadText",
   "stateRest", "stateAbout", "unsent", "last", "agents", "people", "creator", "peopleText", "pinned", "pending", "swipeArchive",
   "stage", "subchats", "archiveRead", "project", "projectLocked", "tags", "moveFailed",
@@ -341,6 +341,7 @@ export const CHAT_SHAPES: Record<string, Shape> = {
   ChatView: struct([
     ["archived", "bool", { default: true, doc: "The chat is archived; sending a message restores it." }],
     ["pinned", opt("bool"), { doc: "Pinned to the top of the viewer's list. Absent when its station does not know pins (it cannot be pinned)." }],
+    ["muted", opt("bool"), { doc: "The viewer silenced this chat (its row's `muted`): said beside its title. Absent when heard." }],
     ["me", "Me"],
     ["thread", opt("ThreadShown")],
     ["title", "String", { said: true }],

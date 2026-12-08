@@ -1247,7 +1247,13 @@ fn list_empty_node(v : view::View, read : () -> (Option[sfbase::ChatsView], Opti
         sf::style_node(b, fn() { empty_first() }, loc="src/sfpages/sidebar_node.mbt:1456:11-1456:50@stillfail")
         sf::drawable_node(b, if sf::theme().dark { "illus_no_station_dark" } else { "illus_no_station" }, illustration_w, loc="src/sfpages/sidebar_node.mbt:1457:11-1457:124@stillfail") |> ignore
         sf::words_node(b, fn() { sf::t("android-settings.station.first") }, fn() { empty_title }, loc="src/sfpages/sidebar_node.mbt:1458:11-1458:100@stillfail") |> ignore
-        sf::words_node(b, fn() { sf::t("android-settings.station.firstNote") }, fn() { empty_note }, loc="src/sfpages/sidebar_node.mbt:1459:11-1459:103@stillfail") |> ignore
+        sf::words_node(b, fn() { sf::t("android-settings.station.firstNote") }, fn() { empty_note }, loc="src/sfpages/sidebar_node.mbt:1459:11-1459:103@stillfail").words_centered(.Is(true), loc="src/sfpages/sidebar_node.mbt:1459:11-1459:104@stillfail") |> ignore
+        // (the one thing to do about it, pressed here: the stations' page adds the first by who may)
+        b.box(fn(a) {
+          a.padding(.Is((0.0, ui::Space::px(.S2), 0.0, 0.0)), loc="src/sfpages/sidebar_node.mbt:1460:11-1460:40@stillfail") |> ignore
+          sf::button_node(a, fn() { sf::t("web-pages.settings.stations.add") }, fn() { sfbase::open_page(.Place("stations")) }, tone=.Primary, icon="plus", loc="src/sfpages/sidebar_node.mbt:1460:41-1460:90@stillfail") |> ignore
+        }, loc="src/sfpages/sidebar_node.mbt:1460:91-1460:99@stillfail")
+        |> ignore
       }, loc="src/sfpages/sidebar_node.mbt:1455:9-1460:11@stillfail")
       |> ignore
       3 =>

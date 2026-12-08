@@ -122,7 +122,11 @@ let chat_nodes_open_budget : collections::OrderedMap[String, (Int, Int, Int, Int
   // and per-slot lens zoom bindings on Home when a chat opens over it (+8), plus +2 from main's merged chat bubble
   // changes; made/let_go/laid/measured all within prior bar; before it 183)
   // Budget-raise: invar#573 immediately unmounts phone bottom bar (93 nodes) under MBUI_REDUCE_MOTION=1 when Chat opens over Home instead of keeping it alive across a leave timer (+93 let_go in the transition frame; made 4->1, laid 62->50, bindings 193->141)
-  "phone again", (1, 96, 50, 0, 144)), (// (2026-12-07: the real chat's last post a vault item's card still asked of the viewer, 忽略 under it now as under any card asked (sfpages message_decision_node's card_asks): its box, button and words made, bound and measured, and the rows over it a row's height lower as it is scrolled up to; before it (1, 96, 50, 0, 141))
+  // (3 bindings more on a phone, 1 more wide cold and again, 2026-12-08: send's place is its agents' stop while one
+  // is at work and nothing is written (the real chat's is at work), so its label, whether it is pressed and its
+  // icon are worked out again as the chat's view comes, behind one value held with `same`; made, let_go, laid and
+  // measured all within the bars before: phone again before it 144, wide cold 2529, wide again 307)
+  "phone again", (1, 96, 50, 0, 147)), (// (2026-12-07: the real chat's last post a vault item's card still asked of the viewer, 忽略 under it now as under any card asked (sfpages message_decision_node's card_asks): its box, button and words made, bound and measured, and the rows over it a row's height lower as it is scrolled up to; before it (1, 96, 50, 0, 141))
   // (+4 made, +8 laid, +8 bindings, 2026-11-20: #7607's new chat choreography and #7608's hover grounds on the page
   // made as nodes)
   // (+5 made, +44 laid, +4 bindings, -19 measured, 2026-11-20: #7833's desktop side tab strip (sf.tab_strip_node) holds
@@ -147,7 +151,7 @@ let chat_nodes_open_budget : collections::OrderedMap[String, (Int, Int, Int, Int
   // (+1 made, +1 binding, 2026-11-22: the composer-top services, screen and sub-chats buttons segments of one liquid
   // glass capsule of their own (sfdesk chat_bar_wide_node's pill), each with its padding by its neighbours; before it
   // (2457, 498, 1940, 195, 2525))
-  "wide cold", (2459, 498, 1940, 195, 2529)), (// (2026-12-07: the real chat's last post a vault item's card still asked of the viewer, 忽略 under it now as under any card asked (sfpages message_decision_node's card_asks): its box, button and words made, bound and measured, and the rows over it a row's height lower as it is scrolled up to; before it (2459, 498, 1940, 195, 2526))
+  "wide cold", (2459, 498, 1940, 195, 2530)), (// (2026-12-07: the real chat's last post a vault item's card still asked of the viewer, 忽略 under it now as under any card asked (sfpages message_decision_node's card_asks): its box, button and words made, bound and measured, and the rows over it a row's height lower as it is scrolled up to; before it (2459, 498, 1940, 195, 2526))
   // (2026-11-18: a chat's list's keys worked out of each message's JSON, its pieces of the core's tree's shape (sfpages
   // chat_said_keys_raw, sf core_pieces), each message read as a Message only as a row of it shows: wide again 2 made, 2
   // let go, 17 laid and 18 bindings fewer, the same at 60, 120, 24 and 7; before it (899, 134, 870, 121, 1080))
@@ -161,7 +165,7 @@ let chat_nodes_open_budget : collections::OrderedMap[String, (Int, Int, Int, Int
   // 121, 14, 307), its bar (174, 325, 184, 23, 332))
   // (+1 binding, 2026-11-22: the composer-top capsule's segment padding by its neighbours (sfdesk chat_bar_wide_node);
   // before it (149, 309, 119, 14, 306))
-  "wide again", (149, 309, 119, 14, 307)), ("phone up", (543, 380, 606, 87, 0)), (// (2026-12-07: the real chat's last post a vault item's card still asked of the viewer, 忽略 under it now as under any card asked (sfpages message_decision_node's card_asks): its box, button and words made, bound and measured, and the rows over it a row's height lower as it is scrolled up to; before it phone up (543, 354, 606, 87, 0), phone up frame (137, 99, 123, 28, 0), wide up (716, 367, 906, 114, 0), wide up frame (159, 102, 152, 28, 0))
+  "wide again", (149, 309, 119, 14, 308)), ("phone up", (543, 380, 606, 87, 0)), (// (2026-12-07: the real chat's last post a vault item's card still asked of the viewer, 忽略 under it now as under any card asked (sfpages message_decision_node's card_asks): its box, button and words made, bound and measured, and the rows over it a row's height lower as it is scrolled up to; before it phone up (543, 354, 606, 87, 0), phone up frame (137, 99, 123, 28, 0), wide up (716, 367, 906, 114, 0), wide up frame (159, 102, 152, 28, 0))
   // (wide up 2 made and 1 laid more, 2026-11-18: a quote's source that leads somewhere is mbui's headless button, read
   // out and pressed as one (sf button_while_node), the pick that makes it a button only then and the button's own box
   // where a bare box was pressed by hand; before it 724 and 914)

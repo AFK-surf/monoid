@@ -326,7 +326,7 @@ function keptBetween(was: J[], made: (J | null)[], listed: J[], make: (raw: J) =
 const unmade = new WeakMap<object, () => J>();
 /// What a chat's whole row (`chatRow`, views.ts #chatRow `whole` and #rowMenu) says that its list's row is made without:
 /// what is read only as the row is pressed, held, swiped or pointed at (the rest of the two is one: views.test.ts).
-const WHOLE_ONLY = ["watch", "swipeAsk", "decision", "askSeq", "mayShare", "mayPublish", "mayMove", "slackUrl", "slackApp", "feishuUrl", "commaUrl", "commaApp"];
+const WHOLE_ONLY = ["watch", "swipeAsk", "decision", "askSeq", "muted", "mayShare", "mayPublish", "mayMove", "slackUrl", "slackApp", "feishuUrl", "commaUrl", "commaApp"];
 /// What a chat list's row holds (#listRow) besides what its shape declares (schema.ts LISTED_CHAT), each for what reads it
 /// in the core (`store.value`, a row as made): nothing else of its record is copied into it, nor worked out for it.
 /// (A search's, the `@` menu's and a share's chats are a list's rows sent as ChatItem: `search`, `chatSearch`, `shareIn`,
@@ -336,7 +336,6 @@ export const LIST_ROW_READ: Record<string, string> = {
   origin: "share-in.ts open (a Slack or Feishu chat takes nothing shared in from here)",
   xshare: "refs.withOutside (those shared with the workspace first); ChatItem",
   kept: "ChatItem",
-  muted: "ChatItem",
   // (worked out for `settled` anyway; no code reads it of a list's row now, views.test.ts holds it the core's)
   archivable: "whether it goes with one tap whatever the viewer's archiveHint (views.test.ts)",
 };
@@ -4166,6 +4165,9 @@ export class Views implements Owner {
       const v = raw[k];
       if (v !== undefined) row[k] = sharedOrCopied(v);
     }
+    // (silenced by the viewer: said on its list's row only where it is, so a row heard carries nothing for it;
+    // whether its station knows muting at all is its whole row's, WHOLE_ONLY: its menu's, a search's)
+    if (row.muted !== true) delete row.muted;
     Object.assign(row, this.#placeOf(s, raw, mark));
     const agents = arr(raw.agents);
     if (raw.agents !== undefined) row.agents = Array.isArray(raw.agents) ? agents.map((a: J) => present.listedAgent(a)) : sharedOrCopied(raw.agents);
@@ -5950,6 +5952,8 @@ export class Views implements Owner {
     const archived = this.local.archivedChanging(station, id, null);
     if (archived !== null) view.archived = archived;
     if (row !== undefined && row.pinned !== undefined) view.pinned = typeof row.pinned === "number";
+    // (silenced by the viewer, as its row says it: its page says so beside its title)
+    if (row !== undefined && row.muted === true) view.muted = true;
     const overlaid = this.local.asChanging(station, row ?? { thread: id });
     const hasOverlay = overlaid !== (row ?? undefined) && ("project" in overlaid || "projectLocked" in overlaid || "tags" in overlaid);
     // Its classification as its row has it: the row follows the station (`chat-changed` reads it again), the thread is

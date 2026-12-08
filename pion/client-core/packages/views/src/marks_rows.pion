@@ -20,6 +20,8 @@ struct MarkedRow {
   what : String
   /// Theirs, its agent asking someone (`rowMade`'s `block`): what `elsewhere` counts.
   block : Bool
+  /// They silenced it (`chat.mute`): only what asks them by name counts (`marks.ts` `muted`).
+  muted : Bool
 }
 
 fn read_marked_row(station : String, r : Array[base_codec::Json], me : base_codec::Json,
@@ -63,7 +65,7 @@ fn read_marked_row(station : String, r : Array[base_codec::Json], me : base_code
     login, waits: decision.is_some(), mine, watch: has_active_watch(agents), unread,
     by_person: unread && marks_said_by_person(raw), tone,
     failure: if failed { Some(failure_key_of(station, raw)) } else { None }, text: marked_text, what,
-    block: mine && state == Some("block"),
+    block: mine && state == Some("block"), muted: j_bool(raw, "muted"),
   })
 }
 

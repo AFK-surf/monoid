@@ -421,11 +421,27 @@ fn password_ask_node(v : view::View, here : MessageNodeHere, core : Option[setti
       settings::password_card_node(r, core, fn() { settings::workspace_of(here.station) }, fn() { ask().request }, fn() { ask().query }, fn() { ask().uri }, fn() { ask().kind }, fn() { ask().mode }, fn() { ask().reason }, fn() { ask().how_text }, fn() { ask().command }, fn() { (ask().timeout_kind, ask().timeout_seconds) }, fn() { ask().answer }, fn() { ask().matched_item_id }, fn() {
         let a = ask()
         if a.matched_item_name != "" { a.matched_item_name } else { a.matched_name }
-      }, fn() { ask().provider }, fn() { ask().matched_notice_fields }, fn() { ask().matched_env_fields }, fn() { if ask().status != "" { Some((ask().status, ask().matched_name)) } else { Option::None } }, fn() { (ask().scope_, ask().approved_timeout_kind, ask().approved_timeout_seconds) })
+      }, fn() { ask().provider }, fn() { ask().matched_notice_fields }, fn() { ask().matched_env_fields }, fn() { if ask().status != "" { Some((ask().status, ask().matched_name)) } else { Option::None } }, fn() { (ask().scope_, ask().approved_timeout_kind, ask().approved_timeout_seconds) }, mine=fn() { mine_to_node(here, collections::opt_map(open_m().card, fn(c) { c.assignee }).unwrap_or("")) }, who=fn() {
+        // (whose it is in the core's words, else as it names them: never an empty tray)
+        match open_m().card {
+          Some(c) => match c.assignee_text {
+            Some(t) if t != "" => Some(t)
+            _ => if c.assignee != "" { Some(c.assignee) } else { Option::None }
+          }
+          Option::None => Option::None
+        }
+      })
       Option::None => ()
     }
   }, fn(p) {
-    settings::password_outcome_node(p, fn() { ask().status }, fn() { ask().matched_name }, fn() { ask().provider }, fn() { (ask().scope_, ask().approved_timeout_kind, ask().approved_timeout_seconds) }, fn() { message_inline(here) })
+    // (decided: what was asked read again from its line, as a vault item's is)
+    let asked_name = fn() {
+      let a = ask()
+      if a.matched_item_name != "" { a.matched_item_name } else if a.matched_name != "" { a.matched_name } else if a.query != "" { a.query } else { a.uri }
+    }
+    settings::password_outcome_node(p, fn() { ask().status }, fn() { ask().matched_name }, fn() { ask().provider }, fn() { (ask().scope_, ask().approved_timeout_kind, ask().approved_timeout_seconds) }, fn() { message_inline(here) }, history=card_history_in(here, fn(from) {
+      card_history_node(from, fn(b) { settings::password_ask_details_node(b, asked_name, fn() { ask().reason }, fn() { ask().how_text }, fn() { ask().command }) })
+    }))
   })
 }
 

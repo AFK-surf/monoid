@@ -139,7 +139,7 @@ fn link_to_json(l : ComposerLink) -> base_codec::Json {
   base_codec::json_obj(fs)
 }
 
-fn shown_file_json(f : ComposerFile) -> base_codec::Json {
+fn shown_file_json(f : ComposerFile, retryable : Bool = false) -> base_codec::Json {
   let fs : Array[(String, base_codec::Json)] = [
     ("id", base_codec::json_str(f.id)),
     ("name", base_codec::json_str(f.name)),
@@ -150,6 +150,7 @@ fn shown_file_json(f : ComposerFile) -> base_codec::Json {
   match f.height { Some(h) => fs.push(("height", base_codec::json_int(h))); None => () }
   match f.done { Some(d) => fs.push(("done", d)); None => () }
   match f.error { Some(e) => fs.push(("error", base_codec::json_str(e))); None => () }
+  if retryable { fs.push(("retryable", base_codec::json_bool(true))) }
   if f.waits { fs.push(("waits", base_codec::json_bool(true))) }
   match f.pasted { Some(p) => fs.push(("pasted", p)); None => () }
   match f.ref_ { Some(r) => fs.push(("ref", ref_to_json(r))); None => () }
@@ -510,4 +511,51 @@ fn ComposerManager::state_for(self : ComposerManager, raw_key : String) -> Compo
 /// `composer.ts` `made(station, key)`: join any live composers immediately when the creation reply arrives.
 pub fn ComposerManager::made(self : ComposerManager, station : String, pending_key : String) -> Unit {
   let _ = self.state_for(station + ":" + pending_key)
+}
+
+/// `composer.attach` (`attach`): files of a message that did not go, back in what is written as it is taken back to be
+/// written again: each as the station keeps it already (its `path` there), so nothing goes up; one what is written
+/// holds already is not put twice, one the station does not have yet (`upload:<id>`) not at all.
+pub fn ComposerManager::attach(self : ComposerManager, key : String, files : Array[base_codec::Json]) -> Int {
+  let s = self.state_for(key)
+  let held : Map[String, Bool] = Map::new()
+  for i in 0..<s.files.length() {
+    match s.files[i].done {
+      Some(d) => match cm_opt_str(d, "path") { Some(p) => held.set(p, true); None => () }
+      None => ()
+    }
+  }
+  let mut put = false
+  for i in 0..<files.length() {
+    let f = files[i]
+    let path = match f {
+      base_codec::Json::Obj(_) => match cm_opt_str(f, "path") { Some(p) => p; None => "" }
+      _ => ""
+    }
+    if path == "" || path.starts_with("upload:") || held.get(path).is_some() {
+      continue
+    }
+    held.set(path, true)
+    s.files.push(ComposerFile::{
+      id: self.local_id("back"),
+      name: match cm_opt_str(f, "name") { Some(n) => n; None => "" },
+      size: cm_int64(f, "size"),
+      sent: None,
+      width: cm_opt_int(f, "width"),
+      height: cm_opt_int(f, "height"),
+      done: Some(f),
+      error: None,
+      waits: false,
+      pasted: None,
+      ref_: None,
+      drive: None,
+      link: None,
+      quote: None,
+    })
+    put = true
+  }
+  if !put {
+    return s.version
+  }
+  self.changed(key, s, count=true)
 }
