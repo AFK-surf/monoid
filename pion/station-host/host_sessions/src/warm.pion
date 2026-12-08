@@ -122,10 +122,6 @@ enum WarmSessionResult {
   RetryOpen(String,WarmTurn)
 }
 
-fn agy_retryable_open_error(e : String) -> Bool {
-  e == AGY_NO_CATALOG_ERR || e == AGY_NO_EXPERIMENTS_ERR
-}
-
 // Replaces `STILLFAIL_AGY_STATE_DIR` and `--log-file` with a fresh per-attempt directory for retry attempts > 0 so a
 // retried process never reads an earlier attempt's `acp.log` (including on Windows where an open file cannot be
 // unlinked before the old process exits).
@@ -719,6 +715,7 @@ fn warm_start(w : World, s : Scope, owner : TurnOwner, row : Map[String,base_cod
     Err(e) => { box.stop(); box.release(w); return Err(e) }
   }
   owner.warm.set(key,slot)
+  owner.failover.tools.note_warm_process_opened(key, text_column(row, "runtime"), adopted is Adopted(_))
   let data = owner.data
   let profile_id = text_column(row,"profile")
   let stop = slot.stop

@@ -187,7 +187,7 @@ test "parity(fb44-accounts-revoked): ProfileDoor::apply_quota_checked enforces 3
   let mut ask_ticket : Int64 = 0L
   let mut ask_gen : Int64 = 0L
   match ask_jobs[0].work {
-    AskHost(pid, as_check, t, g, _) => {
+    AskHost(pid, as_check, t, g, _, _) => {
       debug_assert(pid == "sh-1" && !as_check, "AskHost payload matches")
       ask_ticket = t
       ask_gen = g

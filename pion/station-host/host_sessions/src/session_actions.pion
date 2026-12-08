@@ -108,6 +108,7 @@ fn stop_session_at(
       let _ = match drop_pending(db, key, now_ms) { Ok(b) => b; Err(e) => return Err((500, e.message)) }
       let _ = owner.failed_input.remove(key)
       let _ = owner.nudging.remove(key)
+      let _ = owner.failover.tools.cancel_retry(key)
       let again = match owner.stopping.get(key) { Some(t) => t == run.turn; None => false }
       owner.stopping.set(key, run.turn)
       host_runtime::cancel(run.stop)
@@ -127,14 +128,19 @@ fn stop_session_at(
         }
       }
       let stopped_wait = stop_waiting_session(db, owner, key)
+      let stopped_tools_retry = owner.failover.tools.cancel_retry(key)
+      if stopped_tools_retry {
+        let _ = db.run("UPDATE sessions SET running=0 WHERE key=?1", [base_codec::json_str(key)])
+        told_session(owner, key)
+      }
       let dropped = match drop_pending(db, key, now_ms) { Ok(b) => b; Err(e) => return Err((500, e.message)) }
       let _ = owner.failed_input.remove(key)
       let _ = owner.nudging.remove(key)
       // (a wait stopped lets its process go too: the actor's `stop_waiting`, its agent disposed)
-      if stopped_wait {
+      if stopped_wait || stopped_tools_retry {
         match owner.warm.get(key) { Some(r) => host_runtime::cancel(r.stop); None => () }
       }
-      if dropped || stopped_wait {
+      if dropped || stopped_wait || stopped_tools_retry {
         post_notice()?
       }
     }

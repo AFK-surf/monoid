@@ -466,6 +466,7 @@ fn start_runner(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner 
   }
   match spec.runtime {
     Dsh | Cursor | Copilot | Pi => {
+      owner.failover.tools.note_process_opened(key, text_column(row, "runtime"))
       if pending_long { owner.long_chat_pending.set(key, turn) }
       owner.active.set(key,run)
       owner.borrow.sync_local_active(owner)
@@ -486,6 +487,7 @@ fn start_runner(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner 
     }
     _ => ()
   }
+  owner.failover.tools.note_process_opened(key, text_column(row, "runtime"))
   if pending_long { owner.long_chat_pending.set(key, turn) }
   owner.active.set(key,run)
   owner.borrow.sync_local_active(owner)

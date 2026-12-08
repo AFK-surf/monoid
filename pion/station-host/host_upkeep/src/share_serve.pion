@@ -98,8 +98,8 @@ fn Sharing::serve(self : Sharing, w : Option[World], req : host_mesh::PeerReques
     "share.copilotLease" => self.serve_copilot_lease(w,req,id,p,jstr(request,"rejected"))
     // (the plane asked again first: nothing is lent on its word from before)
     "share.lend" => self.ask_fresh(Asked(req,id,jstr(request,"rejected")))
-    // What the host knows of the account (its check and allowance), as its sessions actor keeps it (share_status.pion).
-    "share.status" => answer_json(req,self.status_answer(p,recheck=jtrue(request,"recheck")))
+    // What the host knows of the account (its check and allowance), routed async to sessions actor (share_status.pion).
+    "share.status" => self.serve_status(p,req,jtrue(request,"recheck"),jstr(request,"restricted"))
     "share.quotaReset" => match self.handle_quota_reset(w,id,p,request) { Ok(v) => answer_json(req,v); Err(e) => req.answer(Err(e)) }
     _ => req.answer(Err("unknown share request " + method))
   }

@@ -315,6 +315,7 @@ fn follow_left_turn(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, ru
   if lost { owner.nudging.set(key, Nudging::{ count: 0, answer: "", since: base_codec::json_null(), lost: true }) }
   owner.warm.set(key, slot)
   // (the turn asked to stop ends with its process, as `start_runner`'s does: Claude Code's goes on warm)
+  owner.failover.tools.note_warm_process_opened(key, text_column(row, "runtime"), true)
   owner.active.set(key, Running::{ progress_post: false, pending: None, tried: [profile], profile: profile, prompt: "", steerable: true, stop: if kind is Claude { turn_stop } else { slot.stop }, turn: turn, input: steer, unread: false, held: Map::new(), next_held: 0, thread_id: thread, trigger_ts: "", opening: false })
   owner.borrow.adopt_slot(w, owner.data, key, profile)
   owner.borrow.sync_local_active(owner)

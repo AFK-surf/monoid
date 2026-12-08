@@ -206,6 +206,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       }
       restore_arrived_holds(db,jobs,owner,data,fn(m : String) -> Unit { io_eprintln(w,m) })
       let auto_resume_cut_off = handed.found || match launcher_handed_over { Some(flag) => flag.load() != 0; None => false }
+      seed_handed_tools_unheard(owner,handed)
       adopt_left_turns(w,s,engine,db,owner,handed.turns,auto_resume_cut_off=auto_resume_cut_off)
       handed.settle()
       restore_handed(db,owner,handed,owner.wall_ms(w),owner.mono_ms())
@@ -546,13 +547,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
           Some(Sys(id, _)) if id == MESH_WAKE => {
             remoting.drain(w, s, engine, owner, waits, connect_pool)
             drain_archived(w,db,owner,remoting,passwords,connects,devices=devices)
-            owner.borrow.renew(w,s,data,owner)
-            owner.borrow.homes_made(w,data)
-            // (a copy placed anew: shown as it is now, and what its host knows of its account asked again)
-            let placed = owner.borrow.placed()
-            for id in placed { let _ = profiles.submit_ask_host(id,false,None) }
-            if placed.length() > 0 { publish() }
-            if owner.borrow.drain(w) { match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () } }
+            if drain_borrow_wake(w, s, engine, db, owner, profiles, publish) { match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () } }
             while true {
               let ask = match remoting.members_in.try_take() {
                 Some(Asked(a)) => a
@@ -1280,6 +1275,7 @@ fn actor_handle_ended_with(
     }
     let _ = owner.stopping.remove(key)
     let _ = owner.nudging.remove(key)
+    owner.failover.tools.reset_restarts(key)
     on_stopping(run)
     return false
   }
@@ -1300,11 +1296,9 @@ fn actor_handle_ended_with(
   }
   if error.is_some() {
     let _ = owner.nudging.remove(key)
-  } else if !is_compact {
-    match (w_opt, s_opt) {
-      (Some(w), Some(s)) => if nudge_undeclared(w, s, engine, db, owner, key, run) { return true }
-      _ => ()
-    }
+    owner.failover.tools.reset_restarts(key)
+  } else if !is_compact && handle_undeclared_end(w_opt, s_opt, engine, db, owner, key, run, now_ms, now_mono_ms, on_start=on_start) {
+    return true
   }
   match finish_with(w_opt, engine, db, key, turn, error, now_ms, comma_bridge=Some(owner.comma_bridge.clone()), group_bridge=Some(owner.group_bridge.clone()), data=data, s_opt=s_opt, opener=owner.opener, remote_live=owner.remote_live, fail_kind=fail_kind) {
     Err(e) => match w_opt { Some(w) => io_eprintln(w, e); None => () }

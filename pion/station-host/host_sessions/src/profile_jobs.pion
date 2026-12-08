@@ -27,8 +27,8 @@ enum ProfileWork {
   ResetQuota(String,String,String,String)
   // Profile `id`'s allowance probed: its home, its token and that token's generation.
   Probe(String,String,String,String,Int64)
-  // Copy `id`'s check and allowance asked of its host (or local quota refresh); ticket, logical login generation, and recheck flag.
-  AskHost(String,Bool,Int64,Int64,Bool)
+  // Copy `id`'s check and allowance asked of its host (or local quota refresh); ticket, logical login generation, recheck flag, restricted reason.
+  AskHost(String,Bool,Int64,Int64,Bool,String)
   // Profile `id` shared or not: the request's body, who asked.
   Share(String,String,String)
   // A skill of the agents' shared or not: its name, the request's body.
@@ -148,7 +148,13 @@ fn ProfileJob::run(self : ProfileJob, w : World) -> Unit {
     Check(id,home,then,ticket,generation) => self.told(Checked(self.ask,id,base_codec::json_stringify(claude_subscription_check(w,self.stop,self.data,home)),then,ticket,generation,""))
     CheckAny(id,profile_json,recheck,ticket,generation) => {
       let prof = if profile_json == "" {
-        match config_profile(w,self.data,id) { Some(p) => p; None => return }
+        match config_profile(w,self.data,id) {
+          Some(p) => p
+          None => {
+            self.told(Checked(self.ask,id,"{\"state\":\"failed\",\"detail\":\"profile removed\"}",false,ticket,generation,""))
+            return
+          }
+        }
       } else {
         match base_codec::json_parse(profile_json) { Ok(j) => j; Err(_) => base_codec::json_obj([]) }
       }
@@ -184,9 +190,9 @@ fn ProfileJob::run(self : ProfileJob, w : World) -> Unit {
       }
       self.told(Probed(self.ask,id,generation,info,kind,ticket))
     }
-    AskHost(id,as_check,ticket,login_gen,recheck) => {
+    AskHost(id,as_check,ticket,login_gen,recheck,restricted) => {
       // If `id` is a local (non-borrowed) hosted profile (e.g. triggered by host `share.quotaReset`), refresh its local quota.
-      if !as_check {
+      if !as_check && restricted == "" {
         match config_profile(w,self.data,id) {
           Some(p) if !is_borrowed(p) => {
             self.told(QuotaChecked(self.ask,id,base_codec::json_stringify(check_quota_full(w,self.stop,self.data,p)),ticket,login_gen))
@@ -198,7 +204,7 @@ fn ProfileJob::run(self : ProfileJob, w : World) -> Unit {
       let got : Result[String,String] = match self.share {
         Some(sh) => {
           let reply : Channel[Result[String,String]] = Channel::new(1)
-          if sh.send(host_upkeep::ShareMsg::Status(id,recheck,reply)) { reply.recv().unwrap_or(Err("station is stopping")) } else { Err("station is stopping") }
+          if sh.send(host_upkeep::ShareMsg::Status(id,recheck,restricted,reply)) { reply.recv().unwrap_or(Err("station is stopping")) } else { Err("station is stopping") }
         }
         None => Err("this station borrows no profiles")
       }

@@ -331,7 +331,9 @@ fn quota_moved(before : Option[base_codec::Json], after : base_codec::Json) -> B
   let full = fn(q : base_codec::Json) -> Bool {
     match prop(q,"windows") { Arr(ws) => { for w in ws { if prop(w,"usedPercent") is Num(u,_) && u >= 100.0 { return true } }; false }; _ => false }
   }
-  match before { Some(b) if field(b,"state") == "ok" => full(b) != full(after); _ => true }
+  let after_st = field(after, "state")
+  if after_st == "unavailable" { return false }
+  match before { Some(b) if field(b,"state") == "ok" && after_st == "ok" => full(b) != full(after); _ => true }
 }
 
 fn ProfileDoor::status_moved(self : ProfileDoor, id : String) -> Unit {
@@ -549,16 +551,21 @@ fn ProfileDoor::apply_interactive_login_finished_with(
   changed
 }
 
-// How long until the allowances are asked again.
-fn ProfileDoor::round_delay(self : ProfileDoor, now : Int64) -> Int64 { if self.next_round <= now { 0L } else { self.next_round - now } }
+// How long until the allowances are asked again (or a host lent-health 5s gate fires).
+fn ProfileDoor::round_delay(self : ProfileDoor, now : Int64) -> Int64 {
+  let r = if self.next_round <= now { 0L } else { self.next_round - now }
+  let g = self.lent_health_delay(now)
+  if g >= 0L && g < r { g } else { r }
+}
 
 // Every QUOTA_EVERY_MS, while someone follows the station (accounts/index.ts `refreshQuotas`; timer: provider quotas
-// have no push): each local token login's allowance asked as it is due (probed hourly, a login kept from before this
-// run included), each copy's check and allowance asked of its host. Whether any was looked at.
+// have no push): each local token login's allowance asked as it is due, each copy's check and allowance asked of its host.
+// When nobody follows, recheck `borrow_failed` profiles so Slack/Feishu-only stations recover automatically (FB-98).
 fn ProfileDoor::round(self : ProfileDoor, w : World, db : sql_db::Db, owner : TurnOwner, now : Int64, followed : Bool) -> Bool {
   cloud_notify_tick(w, self.stop, self.pool, self.box, self.data, self.share, db, owner, now)
+  if !followed { return self.round_unfollowed(db, now) }
+  let _ = self.tick_lent_health(db, now)
   if now < self.next_round { return false }; self.next_round = now + QUOTA_EVERY_MS
-  if !followed { return false }
   let ps = match disk_json(w,self.data + "/config.json") { Ok(cfg) => match prop(cfg,"profiles") { Arr(ps) => ps; _ => [] }; Err(_) => [] }
   let mut any = false
   for p in ps {
@@ -852,10 +859,10 @@ fn ProfileDoor::done(self : ProfileDoor, w : World, db : sql_db::Db, owner : Tur
       let ask = self.asker(token)
       // (a check asked before another, or of the login before the one kept now, is older news: what stands answers)
       let home = match config_profile(w,self.data,id) { Some(p) => home_of_profile(self.data,p); None => "" }
-      if !self.tokens.check_current(id,ticket) || home == "" || check_generation_stale(w,self.tokens,id,home,generation) {
-        let (kept,_) = status_of(db,id)
-        answer_json(ask,kept.unwrap_or(base_codec::json_null()))
-        return false
+      let gen_stale = home != "" && check_generation_stale(w,self.tokens,id,home,generation)
+      match self.checked_stale_or_missing(db, id, ticket, home, gen_stale, owner.wall_ms(w)) {
+        Some(kept) => { answer_json(ask, kept); return false }
+        None => ()
       }
       let (prev_check,prev_quota) = status_of(db,id)
       let raw_check = match base_codec::json_parse(text) { Ok(j) => j; Err(_) => base_codec::json_null() }
@@ -877,6 +884,7 @@ fn ProfileDoor::done(self : ProfileDoor, w : World, db : sql_db::Db, owner : Tur
         }
       }
       answer_json(ask,check)
+      self.settle_lent_health_for(db, id, true, owner.wall_ms(w))
       if then && next_state == "ok" { let _ = self.token_quota(w,db,owner,id,false,None) }
       true
     }
@@ -898,6 +906,7 @@ fn ProfileDoor::done(self : ProfileDoor, w : World, db : sql_db::Db, owner : Tur
       self.on_explicit_quota_recovery(id, explicit_refresh, prev_q, out)
       match notify_err { Some(e) => io_eprintln(w, e); None => () }
       on_quota_updated(w, db, owner, id)
+      self.settle_lent_health_for(db, id, false, owner.wall_ms(w))
       answer_json(ask, out)
       match self.tokens.quota_waiters.get(ticket) {
         Some(ws) => {
@@ -944,19 +953,6 @@ fn ProfileDoor::done(self : ProfileDoor, w : World, db : sql_db::Db, owner : Tur
     LoginDeviceStarted(id,run_id,res) => self.logins.on_interactive_started(id, run_id, res)
     LoginPolled(id,run_id,outcome) => self.logins.on_interactive_polled(id, run_id, outcome)
     LoginFinished(id,run_id,res) => self.apply_interactive_login_finished(id, run_id, res)
-  }
-}
-
-fn strip_quota_internal(quota : base_codec::Json) -> base_codec::Json {
-  match quota {
-    Obj(fs) => {
-      let clean : Array[(String, base_codec::Json)] = []
-      for kv in fs {
-        if kv.0 != "unanswered" && kv.0 != "recheck" && kv.0 != "signedOut" { clean.push(kv) }
-      }
-      base_codec::json_obj(clean)
-    }
-    _ => quota
   }
 }
 
@@ -1064,13 +1060,13 @@ fn ProfileDoor::apply_quota_checked(
 // A probe ended (accounts/index.ts `#tokenQuota` after its probe): what it told kept where nothing newer came meanwhile.
 fn ProfileDoor::probed(self : ProfileDoor, w : World, db : sql_db::Db, owner : TurnOwner, ask : Option[host_mesh::MemberAsk], id : String, generation : String, info : String, kind : String, ticket : Int64) -> Bool {
   let (_,stored) = status_of(db,id)
-  // (only the probe on its way is settled: one begun since, for a login signed in anew, stays on its way)
-  let (of,count) = match self.tokens.end_probe(id,ticket) { Some(p) => p; None => { answer_json(ask,stored.unwrap_or(base_codec::json_null())); return false } }
-  let p = match config_profile(w,self.data,id) { Some(p) => p; None => { answer_json(ask,base_codec::json_null()); return false } }
-  let now_generation = match setup_token(w,home_of_profile(self.data,p)) { Ok(Some(t)) => crypto::sha256_hex(t.to_bytes()); _ => "" }
-  // (signed in anew meanwhile, or told since by its turns, newer than the probe)
-  if of != generation || now_generation != generation || self.tokens.count(id) != count { answer_json(ask,stored.unwrap_or(base_codec::json_null())); return false }
-  if ask.is_none() && stored_is_restricted_blocked(stored) { return false }
+  let prof_opt = config_profile(w,self.data,id)
+  let now_generation = match prof_opt { Some(p) => match setup_token(w,home_of_profile(self.data,p)) { Ok(Some(t)) => crypto::sha256_hex(t.to_bytes()); _ => "" }; None => "" }
+  match self.probed_early_exit(db, id, ticket, generation, prof_opt.is_some(), now_generation, ask.is_some(), clock_now_ms(w)) {
+    Some(ans) => { match ans { Some(j) => answer_json(ask, j); None => () }; return false }
+    None => ()
+  }
+  let p = match prof_opt { Some(p) => p; None => return false }
   let reading = self.reading(owner,id,generation,stored)
   if kind == "told" {
     match RateLimitInfo::from_json(info) {
@@ -1080,6 +1076,7 @@ fn ProfileDoor::probed(self : ProfileDoor, w : World, db : sql_db::Db, owner : T
           keep_quota(w,db,id,kept)
           self.tokens.told_now(owner,id,generation)
           if quota_moved(stored,kept) { self.status_moved(id) }
+          self.settle_lent_health_for(db, id, false, clock_now_ms(w))
           answer_json(ask,kept)
           return true
         }
@@ -1092,6 +1089,7 @@ fn ProfileDoor::probed(self : ProfileDoor, w : World, db : sql_db::Db, owner : T
   let (check,_) = status_of(db,id)
   if kind == "failed" && (match check { Some(c) => field(c,"state") == "ok"; None => false }) { let _ = self.check(w,id,home_of_profile(self.data,p),false,None) }
   let q = match reading { Some(q) => q; None => self.not_told(w,db,id,stored) }
+  self.settle_lent_health_for(db, id, false, clock_now_ms(w))
   answer_json(ask,q)
   true
 }

@@ -328,6 +328,9 @@ fn waiting_delay_ms(owner : TurnOwner, now_mono_ms : Int64) -> Int64 {
   // (and sessions held for their tier until their deadline: model_tiers.pion)
   let tier = owner.tiers.delay(now_mono_ms)
   if tier >= 0L && (best < 0L || tier < best) { best = tier }
+  // (FB-66: deferred 5s tools-unheard restart backoff: tools_unreachable.pion)
+  let tools_d = owner.failover.tools.next_retry_delay_ms(now_mono_ms, is_held=fn(k : String) -> Bool { owner.rooms.held(k) })
+  if tools_d >= 0L && (best < 0L || tools_d < best) { best = tools_d }
   for key in owner.waiting.keys() {
     if owner.rooms.held(key) { continue }
     let left = owner.waiting[key].due_mono_ms - now_mono_ms
@@ -442,6 +445,7 @@ fn defer_due_waiting_if_blocked(owner : TurnOwner, key : String, secs : Int64, n
 
 fn fire_due_waiting(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, now_mono_ms : Int64) -> Unit {
   let _ = poll_mid_turn_waits(db, owner, now_mono_ms)
+  fire_due_tools_retry(w, s, e, db, owner, now_mono_ms)
   let mut freed = owner.cmft.settle(w, now_mono_ms)
   for rkey in owner.cmft.take_reopen() { cmft_reopen(owner, rkey) }
   if cmft_turns_tick(w, db, owner, now_mono_ms) { freed = true }

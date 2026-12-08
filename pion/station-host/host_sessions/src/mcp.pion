@@ -226,6 +226,7 @@ fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db
   let external = is_external_plugin_session(db,session)
   let no_plugins = isolated || external || cmft_plugins_refused(db,session)
   let params = req.params.unwrap_or(base_codec::json_obj([]))
+  mcp_note_method_heard(owner, session, req.method)
   let result = match req.method {
     "ping" => base_codec::json_obj([])
     "initialize" => {

@@ -114,3 +114,7 @@ fn still_open(w : World, kind : station_drivers::RuntimeKind, home : String, ses
     _ => true
   }
 }
+
+fn agy_retryable_open_error(e : String) -> Bool {
+  e == AGY_NO_CATALOG_ERR || e == AGY_NO_EXPERIMENTS_ERR
+}

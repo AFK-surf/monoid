@@ -97,7 +97,7 @@ test "parity(fb98-borrowed-recovery): per-host 4-cap, unique request tokens for 
     let rest : Array[ProfileJob] = []
     for i in 1..<batch.length() { rest.push(batch[i]) }
     batch = rest
-    let pid = match job.work { AskHost(id, _, _, _, _) => id; _ => panic("expected AskHost") }
+    let pid = match job.work { AskHost(id, _, _, _, _, _) => id; _ => panic("expected AskHost") }
     asked.push(pid)
     let res = door.apply_host_said_core(db, job.ask, pid, true, br_ok_status_json(pid, t0 + 1L), "", false, "", t0 + 1L)
     debug_assert(res.is_ok(), "apply_host_said_core ok for " + pid)

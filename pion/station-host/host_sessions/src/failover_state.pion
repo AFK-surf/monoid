@@ -63,6 +63,8 @@ struct FailoverState {
   cap_queue : CapQueue
   // Per-TurnOwner 1s batching cloud push notifier + 4h billed-fallback cooldown.
   cloud_notifier : CloudNotifier
+  // FB-66: live MCP heard count, 3-miss retry/backoff, and 1h `tools_out` pool pass-over state.
+  tools : ToolsReachState
 }
 
 fn FailoverState::new() -> FailoverState {
@@ -82,6 +84,7 @@ fn FailoverState::new() -> FailoverState {
     sched_signals: None,
     cap_queue: CapQueue::new(),
     cloud_notifier: CloudNotifier::new(host_shim::wall_ms()),
+    tools: ToolsReachState::new(),
   }
 }
 
