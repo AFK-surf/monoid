@@ -76,19 +76,42 @@ fn adopt_left_turns(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
       None => ()
     }
   }
+  adopt_cut_off_turns_with(
+    e,
+    db,
+    owner,
+    handed,
+    auto_resume_cut_off,
+    owner.wall_ms(w),
+    fn(key : String, turn : String, tid : Int64) -> Unit { launch_auto_resume_turn(w, s, e, db, owner, key, turn, tid) },
+    fn(key : String, turn : String) -> Unit { end_cut_off(w, e, db, owner, key, turn) },
+    fn(msg : String) -> Unit { io_eprintln(w, msg) },
+  )
+}
+
+fn adopt_cut_off_turns_with(
+  e : SessionEngine,
+  db : sql_db::Db,
+  owner : TurnOwner,
+  handed : Map[String, String],
+  auto_resume_cut_off : Bool,
+  at : Int64,
+  on_auto_resume : (String, String, Int64) -> Unit,
+  on_end_cut_off : (String, String) -> Unit,
+  log_err : (String) -> Unit,
+) -> Unit {
   // (what no process here runs, whatever its runtime, a handover named or not: the store says what was under way, and
   // its runner, if any was left, is gone or ended by now, warm.pion `end_foreign_runners`)
   let rest : Map[String, Bool] = Map::new()
   for key in handed.keys() { rest.set(key, false) }
   match db.all("SELECT key FROM sessions WHERE running=1 AND archived_at IS NULL", []) {
     Ok(rows) => { for r in rows { rest.set(text_column(r, "key"), true) } }
-    Err(err) => io_eprintln(w, "handover: the sessions marked running not read: " + err.message)
+    Err(err) => log_err("handover: the sessions marked running not read: " + err.message)
   }
   for key in rest.keys() {
     if owner.active.contains(key) { continue }
     match turn_left_under_way(db, key, handed.get(key)) {
       Some(turn) if auto_resume_cut_off => {
-        let at = owner.wall_ms(w)
         let tid = match db.first("SELECT thread FROM turns WHERE id=?1 AND session_key=?2", [base_codec::json_str(turn), base_codec::json_str(key)]) {
           Ok(Some(r)) => int_column(r, "thread")
           _ => 0L
@@ -99,19 +122,19 @@ fn adopt_left_turns(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
             if owner.rooms.held(key) {
               owner.rooms.defer_recovery(key, turn, tid)
             } else {
-              launch_auto_resume_turn(w, s, e, db, owner, key, turn, tid)
+              on_auto_resume(key, turn, tid)
             }
           }
           Ok(false) => ()
-          Err(err) => io_eprintln(w, "handover: a turn cut off not ended: " + err.message)
+          Err(err) => log_err("handover: a turn cut off not ended: " + err.message)
         }
       }
-      Some(turn) => end_cut_off(w, e, db, owner, key, turn)
+      Some(turn) => on_end_cut_off(key, turn)
       // (marked running between a turn and the nudge after it, or mid-compaction crash: nothing runs it now)
       None if rest[key] => {
         match e.store("setRunning", [base_codec::json_str(key), base_codec::json_bool(false)]) {
           Ok(_) => ()
-          Err(why) => io_eprintln(w, "handover: a session left marked running: " + why)
+          Err(why) => log_err("handover: a session left marked running: " + why)
         }
         let _ = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
           let _ = t.run("UPDATE sessions SET context_before=NULL WHERE key=?1 AND context_before IS NOT NULL", [base_codec::json_str(key)])?
@@ -123,15 +146,7 @@ fn adopt_left_turns(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
   }
 }
 
-fn launch_auto_resume_turn(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, key : String, turn : String, tid : Int64) -> Unit {
-  if owner.active.contains(key) || owner.rooms.held(key) { return }
-  let srow = match db.first(
-    "SELECT * FROM sessions WHERE key=?1 AND archived_at IS NULL AND (ws IS NULL OR (ws NOT LIKE 'handed:%' AND ws NOT LIKE 'coming:%' AND ws NOT LIKE 'retired:%')) AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session=sessions.key)",
-    [base_codec::json_str(key)],
-  ) {
-    Ok(Some(r)) => r
-    _ => return
-  }
+fn auto_resume_prompt_for(db : sql_db::Db, owner : TurnOwner, key : String) -> (String, Option[PendingInput]) {
   let mut words = station_drivers::RESUME_AFTER_RESTART
   let mut pending_input : Option[PendingInput] = None
   match pending_batches(db, owner.notices, bots=owner.connect_bots) {
@@ -152,6 +167,19 @@ fn launch_auto_resume_turn(w : World, s : Scope, e : SessionEngine, db : sql_db:
     }
     Err(_) => ()
   }
+  (words, pending_input)
+}
+
+fn launch_auto_resume_turn(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, key : String, turn : String, tid : Int64) -> Unit {
+  if owner.active.contains(key) || owner.rooms.held(key) { return }
+  let srow = match db.first(
+    "SELECT * FROM sessions WHERE key=?1 AND archived_at IS NULL AND (ws IS NULL OR (ws NOT LIKE 'handed:%' AND ws NOT LIKE 'coming:%' AND ws NOT LIKE 'retired:%')) AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session=sessions.key)",
+    [base_codec::json_str(key)],
+  ) {
+    Ok(Some(r)) => r
+    _ => return
+  }
+  let (words, pending_input) = auto_resume_prompt_for(db, owner, key)
   let ok = if tid > 0L {
     match resume_turn(w, s, e, db, owner, srow, key, tid, words, fail_on_plan_err=true, pending=pending_input) {
       Ok(_) => true
@@ -287,7 +315,7 @@ fn follow_left_turn(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, ru
   if lost { owner.nudging.set(key, Nudging::{ count: 0, answer: "", since: base_codec::json_null(), lost: true }) }
   owner.warm.set(key, slot)
   // (the turn asked to stop ends with its process, as `start_runner`'s does: Claude Code's goes on warm)
-  owner.active.set(key, Running::{ progress_post: false, pending: None, tried: [profile], profile: profile, prompt: "", steerable: true, stop: if kind is Claude { turn_stop } else { slot.stop }, turn: turn, input: steer, unread: false, held: Map::new(), next_held: 0, thread_id: thread, trigger_ts: "" })
+  owner.active.set(key, Running::{ progress_post: false, pending: None, tried: [profile], profile: profile, prompt: "", steerable: true, stop: if kind is Claude { turn_stop } else { slot.stop }, turn: turn, input: steer, unread: false, held: Map::new(), next_held: 0, thread_id: thread, trigger_ts: "", opening: false })
   owner.borrow.adopt_slot(w, owner.data, key, profile)
   owner.borrow.sync_local_active(owner)
   let stop = slot.stop

@@ -132,7 +132,7 @@ test "parity(actor-afresh-source): top-level failover switches profile/runtime_s
     stop: host_runtime::CancelToken::new(),
     turn: "turn-1",
     thread_id: 1L,
-    trigger_ts: "1.1",
+    trigger_ts: "1.1", opening: false,
   }
   let mut runtime_rows_read = 0
   let mut runtime_queries = 0

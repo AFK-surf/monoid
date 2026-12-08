@@ -25,6 +25,7 @@ fn w7b_mk_ins(w : World, data : String, here : String) -> host_upkeep::HandIns {
     release: fn(_ : String) -> Unit { () },
     machines: fn() -> Map[String, Bool] { MACHINE.snapshot(w) },
     update_holds: Mutex::new(Map::new()),
+    in_index: Mutex::new(host_upkeep::HandInIndex::new()),
     stop: host_runtime::CancelToken::new(),
   }
 }

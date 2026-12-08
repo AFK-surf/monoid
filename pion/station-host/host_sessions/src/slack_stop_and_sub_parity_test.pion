@@ -37,7 +37,7 @@ test "parity(slack-stop): live local and cross-station forwarded stops honor Dat
     stop: stop_tok,
     turn: "turn-2",
     thread_id: 1L,
-    trigger_ts: "1700000000.000100",
+    trigger_ts: "1700000000.000100", opening: false,
   })
 
   let mut stopped_count = 0

@@ -365,13 +365,47 @@ fn claim_handover_file(run : String) -> (ClaimedHandover, Option[String]) {
   }
 }
 
+// True when an active turn aborted mid-open during handover (`station stopped`, `run.opening == true` before
+// `Request::Written`) has no pending user input/delivery and is unarchived: preserve `running=1` and the open turn
+// so the next station's `adopt_left_turns` resumes it (matching Node `hub.ts:1282-1288` `abortedHandoverOpens`,
+// covering non-input `resume` and `nudge` opens without misclassifying already-running `resume` turns).
+fn is_aborted_recovery_open(db : sql_db::Db, owner : TurnOwner, key : String, run : Running, error : Option[String]) -> Bool {
+  if !run.opening || error != Some("station stopped") || run.pending.is_some() { return false }
+  if has_pending_delivery(db, key, notices=Some(owner.notices)) { return false }
+  match db.first("SELECT archived_at FROM sessions WHERE key=?1", [base_codec::json_str(key)]) {
+    Ok(Some(s)) if sql_db::row_val(s, "archived_at") is Null => ()
+    _ => return false
+  }
+  match db.first("SELECT 1 FROM turns WHERE id=?1 AND session_key=?2 AND ended_at IS NULL", [base_codec::json_str(run.turn), base_codec::json_str(key)]) {
+    Ok(Some(_)) => true
+    _ => false
+  }
+}
+
+fn finish_remaining_active_stopping(w : World, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, left_turns : Map[String, String]) -> Unit {
+  for key in owner.active.keys() {
+    match owner.active.get(key) {
+      Some(run) if left_turns.get(key) != Some(run.turn) => {
+        host_runtime::cancel(run.stop)
+        if is_aborted_recovery_open(db, owner, key, run, Some("station stopped")) {
+          let _ = e.store("setRunning", [base_codec::json_str(key), base_codec::json_bool(true)])
+        } else {
+          let _ = finish(w, e, db, key, run.turn, Some("station stopped"))
+        }
+      }
+      _ => ()
+    }
+  }
+}
+
 // As the station stops, before its handover is written and while the store and the sessions' transport still take
 // writes (hub.ts `handOver` settles its actors first): every warm runner let go, left running (`leave` before `stop`),
 // and waited for a while; what its turn said meanwhile taken in (the input it wrote acknowledged, so the next process
 // gives none twice). A turn under way on a runner left is handed over (returned, key to turn id) for the next
-// process to follow; every other turn under way is ended here, the runner's process ending with it. Returns those turns
-// and what was said of each process let go (its agent snapshot), by session.
-fn settle_for_handover(w : World, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, box : host_runtime::Mailbox[Request]) -> (Map[String, String], Map[String, String]) {
+// process to follow; every other turn under way is ended here, the runner's process ending with it, except a non-input
+// open aborted before `Written`, which preserves `running=1` and its open turn for the next station.
+fn settle_for_handover_at(w_opt : Option[World], e : SessionEngine, db : sql_db::Db, owner : TurnOwner, box : host_runtime::Mailbox[Request], wall_now : () -> Int64, wait_ms~ : Int64 = SETTLE_RUNNERS_MS) -> (Map[String, String], Map[String, String]) {
+  let log_err = fn(msg : String) -> Unit { match w_opt { Some(w) => io_eprintln(w, msg); None => () } }
   let waiting : Array[(String, Channel[Bool])] = []
   for key in owner.warm.keys() {
     let r = owner.warm[key]
@@ -382,7 +416,7 @@ fn settle_for_handover(w : World, e : SessionEngine, db : sql_db::Db, owner : Tu
   let told : Map[String, String] = Map::new()
   // (left: those whose runner may still run; one not told in time may)
   let left : Map[String, Bool] = Map::new()
-  let until = clock_monotonic_us() / 1000L + SETTLE_RUNNERS_MS
+  let until = clock_monotonic_us() / 1000L + wait_ms
   for pair in waiting {
     let (key, ch) = pair
     let ms = until - clock_monotonic_us() / 1000L
@@ -396,7 +430,7 @@ fn settle_for_handover(w : World, e : SessionEngine, db : sql_db::Db, owner : Tu
   while true {
     match followed_taken(owner, box.receive()) {
       Some(Written(key, turn)) => match owner.active.get(key) {
-        Some(r) if r.turn == turn => match acknowledge(db, owner, key, r, clock_now_ms(w)) { Err(err) => io_eprintln(w, err.message); _ => () }
+        Some(r) if r.turn == turn => match acknowledge(db, owner, key, r, wall_now()) { Err(err) => log_err(err.message); _ => () }
         _ => ()
       }
       Some(RuntimeId(key, turn, id)) => match owner.active.get(key) {
@@ -421,13 +455,23 @@ fn settle_for_handover(w : World, e : SessionEngine, db : sql_db::Db, owner : Tu
       None if left.contains(key) => { handed.set(key, run.turn); continue }
       None => { host_runtime::cancel(run.stop); (Some("station stopped"), TurnFailKind::Other) }
     }
-    match finish(w, e, db, key, run.turn, error, group_bridge=Some(owner.group_bridge), data=owner.data, fail_kind=fail_kind, hooks=owner.hooks) {
+    if is_aborted_recovery_open(db, owner, key, run, error) {
+      let _ = owner.active.remove(key)
+      match w_opt { Some(w) => run.input.release(w); None => () }
+      let _ = e.store("setRunning", [base_codec::json_str(key), base_codec::json_bool(true)])
+      continue
+    }
+    match finish_with(w_opt, e, db, key, run.turn, error, wall_now(), group_bridge=Some(owner.group_bridge), data=owner.data, fail_kind=fail_kind) {
       Ok(_) => if error.is_none() { let _ = owner.active.remove(key); arm_waiting_after_turn(db, owner, key, run.turn, owner.mono_ms()) }
-      Err(why) => io_eprintln(w, "handover: a turn under way not ended: " + why)
+      Err(why) => log_err("handover: a turn under way not ended: " + why)
     }
   }
-  settle_auth_recheck_for_handover(w, e, db, owner)
+  match w_opt { Some(w) => settle_auth_recheck_for_handover(w, e, db, owner); None => () }
   (handed, told)
+}
+
+fn settle_for_handover(w : World, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, box : host_runtime::Mailbox[Request]) -> (Map[String, String], Map[String, String]) {
+  settle_for_handover_at(Some(w), e, db, owner, box, fn() -> Int64 { hooks_wall_ms(w, owner.hooks) })
 }
 
 // How long a stopping station waits for its warm runners' threads to let their runners go.

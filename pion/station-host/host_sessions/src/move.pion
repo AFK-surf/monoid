@@ -237,9 +237,9 @@ pub fn MoveHandle::start(w : World, s : Scope, data : String, plane : host_mesh:
       for k in keys { h.note("home:" + k,"") }
     }
     let hooks = hooks_for(data,box)
-    let ins = host_upkeep::HandIns::{data:data,here:"",home:"",lang:host_upkeep::config_lang(w,data),shown:shown,hold:hold_stopped_for(box),release:release_stopped_for(box),machines:fn() -> Map[String,Bool] { h.logins.snapshot(w) },update_holds:Mutex::new(Map::new()),stop:h.stop_token}
+    let ins = host_upkeep::HandIns::{data:data,here:"",home:"",lang:host_upkeep::config_lang(w,data),shown:shown,hold:hold_stopped_for(box),release:release_stopped_for(box),machines:fn() -> Map[String,Bool] { h.logins.snapshot(w) },update_holds:Mutex::new(Map::new()),in_index:Mutex::new(host_upkeep::HandInIndex::new()),stop:h.stop_token}
     ins.settle(w)
-    gate.reset(host_upkeep::hand_ins_taking(w,data))
+    gate.reset(ins.taking_snapshot())
     let fwd_pool = PeerForwardPool::start(s,plane)
     while true {
       let req = match h.peers.recv() { Some(r) => r; None => break }
@@ -277,11 +277,7 @@ pub fn MoveHandle::start(w : World, s : Scope, data : String, plane : host_mesh:
           } else { ins.answer(w,req) }
           // (the gate as the hand-over now stands, before its asker hears: a begin's files come only after its answer, and
           // a begin lets go of older ones of its chats)
-          let id = match base_codec::json_parse(req.request) { Ok(j) => field(j,"id"); Err(_) => "" }
-          if method == "handover.begin" { gate.reset(host_upkeep::hand_ins_taking(w,data)) }
-          else if host_upkeep::valid_handover_id(id) {
-            match host_upkeep::hand_in_taking(w,data,id) { Some((o,ws,t)) => gate.set(o,ws,id,t); None => gate.set(req.peer,req.workspace,id,false) }
-          }
+          for u in ins.drain_gate_updates() { let (o,ws,uid,t) = u; gate.set(o,ws,uid,t) }
           match r { Ok(v) => req.answer(Ok(host_mesh::PeerAnswer::of(v,None))); Err(e) => req.answer(Err(e)) }
         } else if method.starts_with("retire.") {
           // (a preview asks the station picked how it stands: on a thread of its own, the peers' never waiting on it)
