@@ -106,7 +106,46 @@ fn format_search_groups(raw : String, station_id : String = "") -> String {
   sb.to_string()
 }
 
+pub struct PlaceCheckJob {
+  pub token : Int64
+  pub path : String
+  pub data : String
+  pub home : String
+  pub is_mac : Bool
+  pub mounts : Array[String]
+  pub drive_state : Option[host_connects::DriveHttpState]
+  pub flight : host_connects::PlaceFlight
+  pub place_done : Mutex[Array[(Int64, String, String)]]
+  pub box : host_runtime::Mailbox[Request]
+}
+
+fn PlaceCheckJob::deliver(self : PlaceCheckJob, reason : String, msg : String) -> Unit {
+  let q = self.place_done.lock()
+  q.push((self.token, reason, msg))
+  self.place_done.unlock()
+  let _ = self.box.try_send(Request::PlaceDrain)
+  wake()
+}
+
+fn PlaceCheckJob::run(self : PlaceCheckJob, w : World, stop : host_runtime::CancelToken) -> Unit {
+  let places = match self.drive_state {
+    Some(d) => d.places_for(w, stop, self.data, self.home)
+    None => {
+      let ms = if self.mounts.length() > 0 { self.mounts } else { host_connects::platform_mounts_soon(w, stop) }
+      host_connects::Places::new(self.is_mac, self.home, own=self.data, mounts=ms, flight=Some(self.flight))
+    }
+  }
+  let (reason, msg) = match places.directory(self.path, host_connects::PlaceAsker::agent(self_read=true)) {
+    Ok(_) => ("", "")
+    Err(r) => (r.reason, r.message)
+  }
+  self.deliver(reason, msg)
+}
+
 enum Job {
+  PlaceCheck(PlaceCheckJob)
+  DiskLow(DiskLowJob)
+  PostFiles(PostFilesJob)
   PeerRead(PeerRead)
   PeerConnectCall(PeerConnectCall)
   PeerConnectForward(PeerConnectForward)
@@ -312,6 +351,7 @@ struct ConnectPostJob {
   // The mesh, for a post in a thread of a connect another station runs (remote_connects.pion).
   plane : Option[host_mesh::PlaneInbox]
   stands : Option[Mutex[Map[String, String]]]
+  drive_state : Option[host_connects::DriveHttpState]
   data : String
   box : host_runtime::Mailbox[Request]
   comma_bridge : host_connects::CommaBridge
@@ -456,7 +496,10 @@ fn WaitPool::start(self : WaitPool, w : World, s : Scope, grants : Option[VaultR
           Some(Password(job)) => job.run(w)
           Some(PasswordAsked(job)) => job.run(w)
           Some(SettingsAsked(job)) => job.run()
-          Some(LetterFiles(job)) => job.run()
+          Some(PlaceCheck(job)) => job.run(w, stop_tok)
+          Some(DiskLow(job)) => job.run()
+          Some(PostFiles(job)) => job.run(w, stop_tok)
+          Some(LetterFiles(job)) => job.run(w, stop_tok)
           Some(BoardAsked(job)) => job.run()
           Some(BoardCarried(job)) => job.run()
           Some(Infer(job)) => job.run(w)
@@ -594,6 +637,9 @@ fn refuse_wait_job(job : Job) -> Unit {
     Password(j) => j.refuse("station stopping")
     PasswordAsked(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
     SettingsAsked(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
+    PlaceCheck(j) => j.deliver("error", "station stopping")
+    DiskLow(j) => j.deliver(Err("station stopping"))
+    PostFiles(j) => answer(j.rid, Err("the station is stopping; try again shortly"), j.done)
     LetterFiles(j) => answer(j.rid, Err("station stopping"), j.done)
     BoardAsked(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
     BoardCarried(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")

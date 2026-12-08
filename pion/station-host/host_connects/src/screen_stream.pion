@@ -399,26 +399,26 @@ fn screen_frames_loop(w : World, link : SocketStream, views : ScreenViews, view 
   if host_runtime::cancelled(link.stop) { Ok(()) } else { link.write(w,screen_ended("finished")) }
 }
 
-pub fn serve_desktop_screen(w : World, stop : host_runtime::CancelToken, fd : Int, data : String, assets : String, views : ScreenViews, reader : ScreenReader, ask : String, read_only : Bool, simulator : String = "", datagrams : Int64 = 0L, paths : Option[host_mesh::MemberScreenPaths] = None) -> Unit {
+pub fn serve_desktop_screen(w : World, stop : host_runtime::CancelToken, fd : Int, data : String, assets : String, views : ScreenViews, reader : ScreenReader, ask : String, read_only : Bool, simulator : String = "", datagrams : Int64 = 0L, paths : Option[host_mesh::MemberScreenPaths] = None, helper : Option[DesktopHelper] = None) -> Unit {
   let opened : Result[host_runtime::Reactor[Int],String] = host_runtime::Reactor::open(w,stop)
   if let Ok(reactor) = opened {
     if tcp_set_nonblock(w,fd,true) && reactor.add(w,fd,0,net::EV_READ) {
       let link = SocketStream::{fd,reactor,stream:host_runtime::Stream::new(fd),stop,received:"",eof:false}
-      let _ = desktop_screen_link(w,link,data,assets,views,reader,ask,read_only,simulator,datagrams,paths)
+      let _ = desktop_screen_link(w,link,data,assets,views,reader,ask,read_only,simulator,datagrams,paths,helper)
     }
     reactor.close(w)
   }
   tcp_close(w,fd)
 }
 
-fn desktop_screen_link(w : World, link : SocketStream, data : String, assets : String, views : ScreenViews, reader : ScreenReader, ask : String, read_only : Bool, simulator : String, datagrams : Int64, paths : Option[host_mesh::MemberScreenPaths]) -> Result[Unit,String] {
+fn desktop_screen_link(w : World, link : SocketStream, data : String, assets : String, views : ScreenViews, reader : ScreenReader, ask : String, read_only : Bool, simulator : String, datagrams : Int64, paths : Option[host_mesh::MemberScreenPaths], shared_helper : Option[DesktopHelper]) -> Result[Unit,String] {
   let doc = match base_codec::json_parse(ask) { Ok(doc) => doc; Err(_) => base_codec::json_null() }
   let options = desktop_video_options(doc)
   if options.codecs.length() == 0 { return screen_failure(link,w,400,"screen.codecs: one of h265, h264, jpeg") }
   let preview = options.peek
   let asked = !read_only && !preview && station_common::json_bool_field(doc,"control").unwrap_or(false)
   let taken = station_common::json_bool_field(doc,"taken").unwrap_or(false)
-  let helper = DesktopHelper::new(w,data,assets)
+  let helper = match shared_helper { Some(h) => Some(h); None => DesktopHelper::new(w,data,assets) }
   let device = if simulator == "" { None } else { simulator_screen(w,link.stop,simulator) }
   if simulator != "" && device.is_none() { return screen_failure(link,w,404,"no such screen") }
   let allowed = if asked {

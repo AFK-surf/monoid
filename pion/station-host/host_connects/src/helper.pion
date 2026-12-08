@@ -27,19 +27,19 @@ struct HelperInstallResult {
   replaced : Bool
 }
 
-struct HelperRefusal {
-  message : String
-  code : String
-  grant : String
-  state : String
-  top : String
-  pid : Int64
+pub struct HelperRefusal {
+  pub message : String
+  pub code : String
+  pub grant : String
+  pub state : String
+  pub top : String
+  pub pid : Int64
   /// What the answer said is `on` beside its error (the curtain's: a put up refused, said with it as it is); None
   /// where it said none.
-  on : Option[Bool]
+  pub on : Option[Bool]
 }
 
-fn helper_refusal(code : String, message : String) -> HelperRefusal {
+pub fn helper_refusal(code : String, message : String) -> HelperRefusal {
   HelperRefusal::{ message, code, grant: "", state: "", top: "", pid: 0L, on: None }
 }
 
@@ -623,15 +623,15 @@ fn helper_run_stream_write(
   Ok((station_common::json_int64_field(done, "size").unwrap_or(0L), false))
 }
 
-pub fn DesktopHelper::request(self : DesktopHelper, w : World, stop : host_runtime::CancelToken, fields : Array[(String, base_codec::Json)], timeout : Int = 3000) -> Result[base_codec::Json, String] {
-  match self.request_rich(w, stop, fields, timeout=timeout) {
+pub fn DesktopHelper::request(self : DesktopHelper, w : World, stop : host_runtime::CancelToken, fields : Array[(String, base_codec::Json)], timeout : Int = 3000, force : Bool = false) -> Result[base_codec::Json, String] {
+  match self.request_rich(w, stop, fields, timeout=timeout, force=force) {
     Ok(doc) => Ok(doc)
     Err(r) => Err(r.message)
   }
 }
 
-fn DesktopHelper::request_rich(self : DesktopHelper, w : World, stop : host_runtime::CancelToken, fields : Array[(String, base_codec::Json)], timeout : Int = 3000) -> Result[base_codec::Json, HelperRefusal] {
-  match self.ensure(w, stop) { Ok(_) => (); Err(e) => return Err(helper_refusal("EIO", e)) }
+fn DesktopHelper::request_rich(self : DesktopHelper, w : World, stop : host_runtime::CancelToken, fields : Array[(String, base_codec::Json)], timeout : Int = 3000, force : Bool = false) -> Result[base_codec::Json, HelperRefusal] {
+  match self.ensure(w, stop, force=force) { Ok(_) => (); Err(e) => return Err(helper_refusal("EIO", e)) }
   self.endpoint_rich(w, stop, fields, timeout)
 }
 
@@ -657,27 +657,28 @@ fn DesktopHelper::restarted(self : DesktopHelper, w : World, stop : host_runtime
   Err("station stopping")
 }
 
-fn DesktopHelper::ensure(self : DesktopHelper, w : World, stop : host_runtime::CancelToken) -> Result[Unit, String] {
+fn DesktopHelper::ensure_with(
+  self : DesktopHelper,
+  force : Bool,
+  hello : () -> Bool,
+  install : () -> Result[HelperInstallResult, String],
+  quit : () -> Unit,
+  launch : (String) -> Result[Unit, String],
+) -> Result[Unit, String] {
   let attempt = self.launching.lock()
   let inst = self.installed.lock()
-  let hello = fn() -> Bool {
-    match self.endpoint_rich(w, stop, [("op", base_codec::json_str("hello"))], 1000) {
-      Ok(doc) => base_codec::json_get(doc, "ok") is Some(Bool(true))
-      Err(_) => false
-    }
-  }
   let now = self.now_ms()
   let result = if inst[0] != "" {
     if hello() {
       Ok(())
-    } else if now - attempt[0] < HELPER_LAUNCH_BACKOFF_MS {
+    } else if !force && now - attempt[0] < HELPER_LAUNCH_BACKOFF_MS {
       Err("still.fail Helper did not answer")
     } else {
       attempt[0] = now
-      self.launch_installed(w, stop, inst[0], hello)
+      launch(inst[0])
     }
   } else {
-    match install_helper_bundle(w, stop, self.source, self.data + "/helper") {
+    match install() {
       Err(e) => {
         attempt[0] = now
         Err(e)
@@ -686,16 +687,16 @@ fn DesktopHelper::ensure(self : DesktopHelper, w : World, stop : host_runtime::C
         inst[0] = installed.path
         let up = hello()
         if up && installed.replaced {
-          let _ = self.endpoint_rich(w, stop, [("op", base_codec::json_str("quit"))], 1000)
+          quit()
           attempt[0] = now
-          self.launch_installed(w, stop, installed.path, hello)
+          launch(installed.path)
         } else if up {
           Ok(())
-        } else if now - attempt[0] < HELPER_LAUNCH_BACKOFF_MS {
+        } else if !force && now - attempt[0] < HELPER_LAUNCH_BACKOFF_MS {
           Err("still.fail Helper did not answer")
         } else {
           attempt[0] = now
-          self.launch_installed(w, stop, installed.path, hello)
+          launch(installed.path)
         }
       }
     }
@@ -703,6 +704,22 @@ fn DesktopHelper::ensure(self : DesktopHelper, w : World, stop : host_runtime::C
   self.installed.unlock()
   self.launching.unlock()
   result
+}
+
+fn DesktopHelper::ensure(self : DesktopHelper, w : World, stop : host_runtime::CancelToken, force : Bool = false) -> Result[Unit, String] {
+  let hello = fn() -> Bool {
+    match self.endpoint_rich(w, stop, [("op", base_codec::json_str("hello"))], 1000) {
+      Ok(doc) => base_codec::json_get(doc, "ok") is Some(Bool(true))
+      Err(_) => false
+    }
+  }
+  self.ensure_with(
+    force,
+    hello,
+    fn() -> Result[HelperInstallResult, String] { install_helper_bundle(w, stop, self.source, self.data + "/helper") },
+    fn() -> Unit { let _ = self.endpoint_rich(w, stop, [("op", base_codec::json_str("quit"))], 1000) },
+    fn(bundle : String) -> Result[Unit, String] { self.launch_installed(w, stop, bundle, hello) },
+  )
 }
 
 fn DesktopHelper::launch_installed(

@@ -757,6 +757,7 @@ fn wx_path_in(needle : String, haystack : Array[String]) -> Bool {
 
 fn weixin_post_job_message(
   w : World,
+  stop : host_runtime::CancelToken,
   data : String,
   connect_id : String,
   to_user_id : String,
@@ -765,6 +766,7 @@ fn weixin_post_job_message(
   card_raw : Option[String],
   files : Array[String],
   session_workspace : String,
+  drive_state : Option[host_connects::DriveHttpState] = None,
 ) -> host_connects::WeixinSendOutcome {
   if files.length() > LETTER_FILES_MOST {
     return wx_session_failed_outcome("at most 10 files per message")
@@ -799,16 +801,11 @@ fn weixin_post_job_message(
       None => return wx_session_failed_outcome("cannot open the chat's uploads")
       Some(_) => {
         let up = session_workspace + "/uploads"
-        if station_sys::lstat_raw(up) is None && !station_sys::mkdir_p(up) {
-          return wx_session_failed_outcome("cannot open the chat's uploads")
-        }
-        match uploads_of(data, session_workspace) {
-          Some(real) => real
-          None => return wx_session_failed_outcome("cannot open the chat's uploads")
-        }
+        if station_sys::lstat_raw(up) is None && !station_sys::mkdir_p(up) { return wx_session_failed_outcome("cannot open the chat's uploads") }
+        match uploads_of(data, session_workspace) { Some(real) => real; None => return wx_session_failed_outcome("cannot open the chat's uploads") }
       }
     }
-    let copied = match copy_attachments(session_workspace, uploads_real, files, clock_now_ms(w)) {
+    let copied = match copy_attachments(session_workspace, uploads_real, files, clock_now_ms(w), places_for_session(w, stop, data, drive_state)) {
       Ok(xs) => xs
       Err(e) => return wx_session_failed_outcome(e)
     }
@@ -908,45 +905,41 @@ fn run_connect_post_job(w : World, job : ConnectPostJob) -> Unit {
       }
       Some(Err(e)) => text_result(e, true)
       None => {
+        let mut staged_cleanup : Array[(String, String)] = []
         let mut posted_attachments : Option[String] = None
-        let remote = if job.is_plugin { None } else { remote_connect_post(job.stop, job.plane, job.data, job.want_ws, job.connect_id, job.channel, job.reply_ts_opt.unwrap_or(""), job.text, job.card_raw, job.files.to_array(), edit_ts=job.edit_ts_opt, session=job.session, reply_to=job.explicit_reply_to) }
-        let post_res : Result[String, String] = if remote is Some(_) { remote.unwrap_or(Err("")) } else if job.is_plugin {
-          // (through the driver holding it, on this station or another: plugin_connect_peer.pion)
-          if job.files.length() > 0 || job.edit_ts_opt.is_some() { Err("a plugin's connect takes text and cards alone") } else { plugin_post_out(job) }
-        } else if job.is_group {
-          group_post_message(w, job.group_bridge, job.data, job.session, job.identity, job.state, job.connect_id, job.want_ws, job.channel, job.reply_ts_opt.unwrap_or(""), job.text, job.card_raw, job.files.to_array(), edit_ts=job.edit_ts_opt)
-        } else if job.is_comma {
-          let card_opt = match job.card_raw {
-            Some(cr) => match base_codec::json_parse(cr) { Ok(v) => Some(v); Err(_) => None }
-            None => None
-          }
-          comma_post_message(w, job.comma_bridge, job.data, job.connect_id, job.want_ws, job.reply_ts_opt.unwrap_or(""), job.session, job.text, card_opt, job.files.to_array())
-        } else if job.is_weixin {
-          let outcome = weixin_post_job_message(w, job.data, job.connect_id, job.channel, job.reply_ts_opt.unwrap_or(""), job.text, job.card_raw, job.files.to_array(), job.session_workspace)
-          if outcome.ok {
-            posted_attachments = outcome.delivered_attachments_json
-            Ok(outcome.last_id)
-          } else {
-            if outcome.delivered_text || outcome.delivered_attachments_json.is_some() {
-              persist_weixin_partial_outbound(w, job, outcome)
-              if job.box.send(Request::PostProgress(job.session, true)) { wake() }
+        let post_res : Result[String, String] = match stage_connect_files(w, job.stop, job.data, job.session_workspace, job.files.to_array(), job.drive_state) {
+          Err(e) => Err(e)
+          Ok((staged_files, cleanup)) => {
+            staged_cleanup = cleanup
+            let remote = if job.is_plugin { None } else { remote_connect_post(job.stop, job.plane, job.data, job.want_ws, job.connect_id, job.channel, job.reply_ts_opt.unwrap_or(""), job.text, job.card_raw, staged_files, edit_ts=job.edit_ts_opt, session=job.session, reply_to=job.explicit_reply_to) }
+            if remote is Some(_) { remote.unwrap_or(Err("")) } else if job.is_plugin {
+              if staged_files.length() > 0 || job.edit_ts_opt.is_some() { Err("a plugin's connect takes text and cards alone") } else { plugin_post_out(job) }
+            } else if job.is_group {
+              group_post_message(w, job.group_bridge, job.data, job.session, job.identity, job.state, job.connect_id, job.want_ws, job.channel, job.reply_ts_opt.unwrap_or(""), job.text, job.card_raw, staged_files, edit_ts=job.edit_ts_opt)
+            } else if job.is_comma {
+              let card_opt = match job.card_raw { Some(cr) => match base_codec::json_parse(cr) { Ok(v) => Some(v); Err(_) => None }; None => None }
+              comma_post_message(w, job.comma_bridge, job.data, job.connect_id, job.want_ws, job.reply_ts_opt.unwrap_or(""), job.session, job.text, card_opt, staged_files)
+            } else if job.is_weixin {
+              let outcome = weixin_post_job_message(w, job.stop, job.data, job.connect_id, job.channel, job.reply_ts_opt.unwrap_or(""), job.text, job.card_raw, staged_files, job.session_workspace, drive_state=job.drive_state)
+              if outcome.ok { posted_attachments = outcome.delivered_attachments_json; Ok(outcome.last_id) } else {
+                if outcome.delivered_text || outcome.delivered_attachments_json.is_some() {
+                  persist_weixin_partial_outbound(w, job, outcome)
+                  if job.box.send(Request::PostProgress(job.session, true)) { wake() }
+                }
+                Err(outcome.error)
+              }
+            } else if job.is_slack {
+              slack_post_with_files(w, job, staged_files)
+            } else {
+              let card_opt = match job.card_raw { Some(cr) => match base_codec::json_parse(cr) { Ok(v) => Some(v); Err(_) => None }; None => None }
+              let (feishu_reply_ts, feishu_in_thread, feishu_card_ts) = resolve_feishu_reply_target(job.data, job.connect_id, job.reply_ts_opt, job.explicit_reply_to)
+              let res = host_connects::feishu_post_message(w, job.data, job.connect_id, job.want_ws, job.home_ws, job.channel, feishu_reply_ts, job.text, staged_files, card_opt, reply_in_thread=feishu_in_thread, card_thread_ts=feishu_card_ts)
+              if res.is_ok() { feishu_mark_spoke(job.stands, job.connect_id, job.channel, job.reply_ts_opt.unwrap_or("")) }
+              res
             }
-            Err(outcome.error)
           }
-        } else if job.is_slack {
-          slack_post_with_card(w, job)
-        } else {
-          let card_opt = match job.card_raw {
-            Some(cr) => match base_codec::json_parse(cr) { Ok(v) => Some(v); Err(_) => None }
-            None => None
-          }
-          let (feishu_reply_ts, feishu_in_thread, feishu_card_ts) = resolve_feishu_reply_target(job.data, job.connect_id, job.reply_ts_opt, job.explicit_reply_to)
-          let res = host_connects::feishu_post_message(w, job.data, job.connect_id, job.want_ws, job.home_ws, job.channel, feishu_reply_ts, job.text, job.files.to_array(), card_opt, reply_in_thread=feishu_in_thread, card_thread_ts=feishu_card_ts)
-          if res.is_ok() {
-            feishu_mark_spoke(job.stands, job.connect_id, job.channel, job.reply_ts_opt.unwrap_or(""))
-          }
-          res
         }
+        cleanup_connect_staged(staged_cleanup)
         match post_res {
           Err(e) => text_result(e, true)
           Ok(posted_ts) => {
@@ -1103,6 +1096,7 @@ fn try_post_connect_async(
   signin : Option[(String,String)] = None,
   target : Option[Map[String,base_codec::Json]] = None,
   stands : Option[Mutex[Map[String, String]]] = None,
+  drive_state : Option[host_connects::DriveHttpState] = None,
 ) -> Option[Option[base_codec::Json]] {
   let to = field(args, "to").trim()
   if to == "" { return None }
@@ -1206,6 +1200,7 @@ fn try_post_connect_async(
     stop: stop,
     plane: plane,
     stands: stands,
+    drive_state: drive_state,
     data: owner.data,
     box: owner.box,
     comma_bridge: owner.comma_bridge.clone(),

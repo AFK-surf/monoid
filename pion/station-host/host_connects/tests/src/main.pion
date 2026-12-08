@@ -577,23 +577,25 @@ pub fn main(w : World) -> Int {
   }
   let base = station_sys::tmpdir() + "/host_connects_int_" + getpid().to_string() + "_" + clock_monotonic_us().to_string()
   if !fs_mkdir_p(w, base) { return fail(w, "mkdir base") }
+  if args.length() >= 2 && args[1] == "--platform-places-perms" {
+    if let Err(e) = test_platform_places_perms_e2e(w, base) { return fail(w, e) }
+    io_println(w, "PASS: platform_places_perms_e2e")
+    return 0
+  }
   if args.length() >= 2 && args[1] == "--agy-version-probe" {
-    match test_agy_version_probe_deadline(w, base) {
-      Ok(_) => { io_println(w, "PASS: agy_version_probe_deadline"); return 0 }
-      Err(e) => return fail(w, e)
-    }
+    if let Err(e) = test_agy_version_probe_deadline(w, base) { return fail(w, e) }
+    io_println(w, "PASS: agy_version_probe_deadline")
+    return 0
   }
   if args.length() >= 2 && args[1] == "--agy-proxy" {
-    match test_agy_proxy_e2e(w, base) {
-      Ok(_) => { io_println(w, "PASS: agy_proxy_e2e"); return 0 }
-      Err(e) => return fail(w, e)
-    }
+    if let Err(e) = test_agy_proxy_e2e(w, base) { return fail(w, e) }
+    io_println(w, "PASS: agy_proxy_e2e")
+    return 0
   }
   if args.length() >= 2 && args[1] == "--group-parity" {
-    match test_group_connect_parity_e2e(w, base) {
-      Ok(_) => { io_println(w, "PASS: group_connect_parity_e2e"); return 0 }
-      Err(e) => return fail(w, e)
-    }
+    if let Err(e) = test_group_connect_parity_e2e(w, base) { return fail(w, e) }
+    io_println(w, "PASS: group_connect_parity_e2e")
+    return 0
   }
   if args.length() >= 2 && args[1] == "--comma-ws" {
     match test_comma_ws_inflight_and_surface_scope(w, base) {
@@ -816,11 +818,9 @@ pub fn main(w : World) -> Int {
     Ok(_) => io_println(w, "PASS: colab_closed_key_e2e")
     Err(e) => return fail(w, e)
   }
-  match test_wave10b_r_all(w, base) {
-    Ok(_) => io_println(w, "PASS: wave10b_r_all")
-    Err(e) => return fail(w, e)
-  }
-  match test_wave15_slack_e2e_all(w, base) { Ok(_) => io_println(w, "PASS: wave15_slack_e2e_all"); Err(e) => return fail(w, e) }
+  if let Err(e) = test_wave10b_r_all(w, base) { return fail(w, e) }
+  if let Err(e) = test_wave15_slack_e2e_all(w, base) { return fail(w, e) }
+  if let Err(e) = test_platform_places_perms_e2e(w, base) { return fail(w, e) }
   if let Err(e) = run_q_parity_all(w, base) { return fail(w, e) }
   0
 }

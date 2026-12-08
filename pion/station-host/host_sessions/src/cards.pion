@@ -1,26 +1,41 @@
 import "base_codec"
+import "host_connects"
 import "host_http"
 import "host_plugins"
 import "sql_db"
 import "station_drivers"
 import "station_store"
 
-fn guarded_post(w : World, db : sql_db::Db, owner : TurnOwner, session : String, args : base_codec::Json) -> base_codec::Json {
+fn guarded_post(w : World, db : sql_db::Db, owner : TurnOwner, session : String, args : base_codec::Json, drive_state : Option[host_connects::DriveHttpState] = None, pre_staged : Option[PreStagedPost] = None) -> base_codec::Json {
+  let _ = drive_state
+  guarded_post_at(db, owner, session, args, owner.wall_ms(w), now_mono_ms=owner.mono_ms(), places=None, pre_staged=pre_staged)
+}
+
+fn guarded_post_at(db : sql_db::Db, owner : TurnOwner, session : String, args : base_codec::Json, now_ms : Int64, now_mono_ms : Int64 = -1L, places : Option[host_connects::Places] = None, pre_staged : Option[PreStagedPost] = None) -> base_codec::Json {
   let send = field(args,"send")
   match owner.active.get(session) {
     Some(run) => {
       if run.unread {
         // (a held post sent again before the message is read is held again under its own id: conversations.ts
         // `held.id ?? hold`)
-        if send != "" {
-          if !run.held.contains(send) { return text_result("unknown held post",true) }
-          return text_result("Not posted: a new message arrived. Held as "+send+".",false)
+        let eff_send = match pre_staged { Some(ps) if ps.send_id != "" => ps.send_id; _ => send }
+        if eff_send != "" {
+          if !run.held.contains(eff_send) { return text_result("unknown held post",true) }
+          return text_result("Not posted: a new message arrived. Held as "+eff_send+".",false)
         }
         if run.held.length() >= 8 { return text_result("Not posted: read the new message before posting.",false) }
         run.next_held = run.next_held+1
         let id = "held-"+run.next_held.to_string()
         run.held.set(id,args)
         return text_result("Not posted: a new message arrived. Held as "+id+".",false)
+      }
+      if let Some(ps) = pre_staged {
+        if ps.send_id != "" {
+          if !run.held.contains(ps.send_id) { return text_result("unknown held post",true) }
+          let posted = post_state_at(db,owner,session,args,true,now_ms,now_mono_ms=now_mono_ms,places=places,pre_staged=Some(ps))
+          if !(prop(posted,"isError") is Bool(true)) { let _ = run.held.remove(ps.send_id) }
+          return posted
+        }
       }
       if send != "" {
         let original = match run.held.get(send) { Some(a) => a; None => return text_result("unknown held post",true) }
@@ -34,14 +49,14 @@ fn guarded_post(w : World, db : sql_db::Db, owner : TurnOwner, session : String,
             _ => return text_result("send takes only the destination and state of the held post",true)
           }
         } }; _ => return text_result("invalid held post",true) }
-        let posted = post_state(w,db,owner,session,base_codec::json_obj(fields),true)
+        let posted = post_state_at(db,owner,session,base_codec::json_obj(fields),true,now_ms,now_mono_ms=now_mono_ms,places=places)
         if !(prop(posted,"isError") is Bool(true)) { let _ = run.held.remove(send) }
         return posted
       }
     }
     None => if send != "" { return text_result("unknown held post",true) }
   }
-  post_state(w,db,owner,session,args,true)
+  post_state_at(db,owner,session,args,true,now_ms,now_mono_ms=now_mono_ms,places=places,pre_staged=pre_staged)
 }
 
 let SYSTEM_CARD_AT_SQL : String =

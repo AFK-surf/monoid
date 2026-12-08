@@ -65,6 +65,8 @@ struct FailoverState {
   cloud_notifier : CloudNotifier
   // session_key -> consecutive rate-limit refill failure count (capped at 6 for 60s -> 1h exponential backoff).
   refill_failures : Map[String, Int]
+  // session_key -> turn launch waiting for Windows startup runner discovery (`RunnerPending`).
+  deferred_runner_launches : Map[String, DeferredRunnerLaunch]
 }
 
 fn FailoverState::new() -> FailoverState {
@@ -85,6 +87,7 @@ fn FailoverState::new() -> FailoverState {
     cap_queue: CapQueue::new(),
     cloud_notifier: CloudNotifier::new(host_shim::wall_ms()),
     refill_failures: Map::new(),
+    deferred_runner_launches: Map::new(),
   }
 }
 

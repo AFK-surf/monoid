@@ -4,6 +4,7 @@ import "host_runtime"
 import "host_upkeep"
 import "proc"
 import "sql_db"
+import "station_ops"
 import "station_sys"
 
 // The runtimes' lines (updates.ts `readRuntime`, `readSdk`, `updateRuntime`, `uninstallRuntime`; runtimes.ts
@@ -54,25 +55,17 @@ fn last_index(s : String, sub : String) -> Int {
 /// A command as a PATH finds it: where (the entry on PATH) and what it is.
 struct Found { on_path : String; real : String }
 
-fn find_command_for_os(path : String, name : String, os : String) -> Option[Found] {
+fn find_command_for_os(path : String, name : String, os : String, pathext : String = ".COM;.EXE;.BAT;.CMD") -> Option[Found] {
   if os == "win32" {
-    let low = station_common::ascii_lower(name)
-    let has_ext = low.ends_with(".exe") || low.ends_with(".cmd") || low.ends_with(".bat") || low.ends_with(".com")
-    let exts = if has_ext { [""] } else { [".exe", ".cmd", ".bat", ".com"] }
-    for raw_dir in path.split(";") {
-      let mut dir = raw_dir.trim()
-      if dir.length() >= 2 && dir.starts_with("\"") && dir.ends_with("\"") { dir = dir.slice(1, dir.length() - 1) }
-      if dir == "" { continue }
-      let sep = if dir.ends_with("\\") || dir.ends_with("/") { "" } else { "\\" }
-      for ext in exts {
-        let on = dir + sep + name + ext
-        match station_sys::stat_raw_err(on) {
-          Ok(raw) if raw.starts_with("file|") => return Some(Found::{ on_path: on, real: station_sys::realpath(on).unwrap_or(on) })
-          _ => ()
-        }
-      }
+    let env : Map[String, String] = Map::new()
+    env.set("PATH", path)
+    if pathext != "" { env.set("PATHEXT", pathext) }
+    return match station_ops::win_find_command_with(name, env, fn(on : String) -> Bool {
+      match station_sys::stat_raw_err(on) { Ok(raw) => raw.starts_with("file|"); Err(_) => false }
+    }) {
+      Some(on) => Some(Found::{ on_path: on, real: station_sys::realpath(on).unwrap_or(on) })
+      None => None
     }
-    return None
   }
   for dir in path.split(":") {
     let on = (if dir == "" { "." } else { dir }) + "/" + name
@@ -84,8 +77,19 @@ fn find_command_for_os(path : String, name : String, os : String) -> Option[Foun
   None
 }
 
+fn env_pathext() -> String {
+  for entry in station_sys::env_all() {
+    let eq = entry.index_of("=")
+    if eq > 0 && station_common::ascii_lower(entry.slice(0, eq)) == "pathext" {
+      let v = entry.slice(eq + 1, entry.length())
+      if v.trim() != "" { return v }
+    }
+  }
+  ".COM;.EXE;.BAT;.CMD"
+}
+
 fn find_command(path : String, name : String) -> Option[Found] {
-  find_command_for_os(path, name, station_sys::os_name())
+  find_command_for_os(path, name, station_sys::os_name(), pathext=env_pathext())
 }
 
 fn dirname_of(p : String) -> String {

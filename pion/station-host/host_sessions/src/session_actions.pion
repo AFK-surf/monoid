@@ -111,6 +111,9 @@ fn stop_session_at(
       let again = match owner.stopping.get(key) { Some(t) => t == run.turn; None => false }
       owner.stopping.set(key, run.turn)
       host_runtime::cancel(run.stop)
+      if owner.failover.deferred_runner_launches.contains(key) {
+        wake()
+      }
       // (asked again: its process ended now, not after STOP_GRACE_MS: own-process.ts `abort`)
       if again { match owner.warm.get(key) { Some(r) => host_runtime::cancel(r.stop); None => () } }
     }

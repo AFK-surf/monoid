@@ -30,6 +30,9 @@ pub struct DriveHttpState {
   helper_volumes_is : Mutex[Map[String, String]]
   helper_volumes_at : Mutex[Map[String, Int64]]
   helper_root_states : Mutex[Map[String, String]]
+  pending_roots : Mutex[Array[String]]
+  roots_refresh_tx : Mutex[Option[host_runtime::Mailbox[Unit]]]
+  pub places_flight : PlaceFlight
 }
 
 pub fn DriveHttpState::open(data : String, now : Int64) -> DriveHttpState {
@@ -52,7 +55,49 @@ pub fn DriveHttpState::open(data : String, now : Int64) -> DriveHttpState {
     helper_volumes_is: Mutex::new(Map::new()),
     helper_volumes_at: Mutex::new(Map::new()),
     helper_root_states: Mutex::new(Map::new()),
+    pending_roots: Mutex::new([]),
+    roots_refresh_tx: Mutex::new(None),
+    places_flight: PlaceFlight::new(),
   }
+}
+
+pub fn DriveHttpState::attach_dirty(self : DriveHttpState, dirty : Channel[Bool]) -> Unit {
+  let _ = self.helper_dirty.lock()
+  self.helper_dirty.set(Some(dirty))
+  self.helper_dirty.unlock()
+}
+
+fn DriveHttpState::attach_roots_refresher(self : DriveHttpState, tx : host_runtime::Mailbox[Unit]) -> Unit {
+  let _ = self.roots_refresh_tx.lock()
+  self.roots_refresh_tx.set(Some(tx))
+  self.roots_refresh_tx.unlock()
+}
+
+fn DriveHttpState::request_roots_refresh(self : DriveHttpState, roots : Array[String]) -> Unit {
+  if roots.length() == 0 { return }
+  let q = self.pending_roots.lock()
+  for r in roots {
+    if !q.contains(r) { q.push(r) }
+  }
+  self.pending_roots.unlock()
+  let tx = self.roots_refresh_tx.lock()
+  self.roots_refresh_tx.unlock()
+  if let Some(m) = tx { let _ = m.try_send(()) }
+}
+
+fn DriveHttpState::take_pending_roots(self : DriveHttpState) -> Array[String] {
+  let q = self.pending_roots.lock()
+  let out : Array[String] = []
+  for r in q { out.push(r) }
+  while q.length() > 0 { let _ = q.pop() }
+  self.pending_roots.unlock()
+  out
+}
+
+fn DriveHttpState::notify_dirty(self : DriveHttpState) -> Unit {
+  let d = self.helper_dirty.lock()
+  self.helper_dirty.unlock()
+  if let Some(ch) = d { let _ = ch.send(true) }
 }
 
 fn DriveHttpState::attach_helper(self : DriveHttpState, w : World, helper : DesktopHelper, dirty : Channel[Bool]) -> HelperFiles {
@@ -354,9 +399,9 @@ pub fn execute_drive_http(
   let rep = match action {
     "get" => {
       if let Some(files) = hf { let _ = files.mounts_soon(w, stop) }
-      json_ok_reply(drive_view_json(w, data, viewer, helper_files=hf))
+      json_ok_reply(drive_view_json(w, data, viewer, helper_files=hf, drive_state=Some(state)))
     }
-    "put_roots" => match drive_put_roots(w, data, viewer, body_raw, helper_files=hf) { Ok(v) => json_ok_reply(v); Err(e) => reply_drive_err(e) }
+    "put_roots" => match drive_put_roots(w, data, viewer, body_raw, helper_files=hf, drive_state=Some(state)) { Ok(v) => json_ok_reply(v); Err(e) => reply_drive_err(e) }
     "folders" => match drive_folders_json(w, data, viewer, params.get("path").unwrap_or(""), helper_files=hf, stop=stop) { Ok(v) => json_ok_reply(v); Err(e) => reply_drive_err(e) }
     "list" => {
       let root = params.get("root").unwrap_or("")

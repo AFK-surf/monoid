@@ -13,7 +13,6 @@ import "sql_db"
 import "station_store"
 import "station_drivers"
 import "parse_claude"
-
 fn actor_member_stream_note(
   note : host_mesh::MemberNote,
   batches : Map[Int64, MemberBatch],
@@ -75,14 +74,11 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
   remoting.events.status_procs = status_procs
   let store_watch = StoreWatch::new(db)
   match (plane, connects) { (Some(p), Some(c)) => p.busy_terminals(c.open_terminals); _ => () }
-  // (what the process before handed over of its sessions: their runners are taken up as they are found running,
-  // warm.pion `left_runner`, the turns under way on them followed, adopt_turn.pion; let go once they are)
+  // (handover runners are adopted on startup and released once finished)
   let (handed, said) = claim_handover_file(data + "/run")
   match said { Some(x) => io_eprintln(w, x); None => () }
   let site_instructions = launch_site_instructions(fn(name : String) -> Option[String] { env_get(w, name) })
-  // Outer lifecycle scope: open the shell side lane and start both its consumer (`run_shell_side`) and the actor
-  // watchdog (`ActorWatch`) BEFORE signalling `ready`, and keep them alive until the inner worker scope finishes
-  // joining all threads on shutdown.
+  // Outer lifecycle scope: open the shell side lane and start `run_shell_side` + `ActorWatch` before `ready`.
   let side = host_runtime::CancelToken::new()
   let watch = ActorWatch::new()
   let mut startup_err : Option[String] = None
@@ -210,7 +206,9 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       handed.settle()
       restore_handed(db,owner,handed,owner.wall_ms(w),owner.mono_ms())
       if let Some(h) = connects { h.follow_permissions(w,s,remoting.desktop_helper,stop,overview_dirty) }
+      let _ = start_runner_copies(w,s,data,assets,station_sys::os_name() == "win32")
       waits.start(w,s,runs,devices=devices,with_put_fwd=true)
+      remoting.place_waits = Some(waits)
       remote_meta_bind_runtime(data,waits,plane)
       grants.start(w,s,runs)
       connect_pool.start(w,s,runs)
@@ -385,6 +383,24 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       let expire_cursor = ExpireArchivedCursor::new()
       let system_cards = SystemCardsClock::new()
       let mut seen_recheck_seq = SYSTEM_CARDS_RECHECK_SEQ.load()
+      let settle_ended = fn(key : String, turn : String, error : Option[String], fail_kind : TurnFailKind) -> Unit {
+        let _ = actor_handle_ended_with(Some(w),Some(s),engine,db,owner,key,turn,error,data,owner.wall_ms(w),owner.mono_ms(),fail_kind=fail_kind,slack_live=slack_live,on_stopping=fn(run : Running) -> Unit {
+          let usage_gen = counter.changed_seq(key)
+          match finish_stopped(w,engine,db,data,key,turn) { Err(e) => io_eprintln(w,e); _ => slack_post_stopped_notice_on_abort(w,data,db,key,run.thread_id,slack_live) }
+          cmft_turn_ended(w,db,owner,key,turn,usage_gen)
+          group_notify_live(owner.group_bridge,db,home_workspace(w,data).unwrap_or(""),key,run.thread_id,"",data=data,remote_live=owner.remote_live)
+          remoting.events.end_live(key)
+          let _ = try_compact_to_cap(w,s,engine,db,owner,key)
+          match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () }
+        },on_finished=fn() -> Unit {
+          let usage_gen = counter.changed_seq(key)
+          comma_bridge.nudge_index(false)
+          cmft_turn_ended(w,db,owner,key,turn,usage_gen)
+          remoting.events.end_live(key)
+          let _ = try_compact_to_cap(w,s,engine,db,owner,key)
+          match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () }
+        },on_suspended=fn() -> Unit { remoting.events.end_live(key) })
+      }
       while !host_runtime::cancelled(stop) && !engine.app.host.exited && !engine.app.host.flags.failed {
         watch.at(STEP_ROUND)
         if stall_ms > 0L { sleep_ms(w, stall_ms.to_int()); stall_ms = 0L }
@@ -443,7 +459,6 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         if let Some(p) = plane {
           let turns = owner.active.length()
           let up_jobs = running_jobs(jobs)
-          // Keep the original job check, including port services. Also hold for waiting turns.
           let working = !p.hub_sleep_enabled() || owner.waiting.length() > 0 ||
           (turns == 0 && up_jobs == 0 && awake_needs_hold_on_db(db, turns, fn() -> Array[station_jobs::JobRecord] { jobs.list() }, now_tick).unwrap_or(true))
           p.busy_sessions(turns, up_jobs, working)
@@ -818,6 +833,9 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               Some(DeleteConnectFinish(done)) => { directory_soon(moves); publish(); let _ = done.send(admin_get_overview_full(w, db, data, None, connects, owner, profile_logins=Some(profile_logins), machine_logins=machine_logins)) }
               Some(JobUpkeepDone) => upkeep_gate.poll(waits, box, data, jobs, clock_now_ms(w))
               Some(RemoteJobsEndsDone(req_id, res)) => remoting.finish_jobs_ends(req_id, res)
+              Some(PlaceDrain) => remoting.drain_place_checks()
+              Some(PostFiled(pf)) => finish_post_filed(w, db, owner, pf)
+              Some(RunnerReady(key, turn, bin)) => if let Some(err_opt) = handle_runner_ready(w, s, owner, key, turn, bin) { settle_ended(key, turn, err_opt, TurnFailKind::Other) }
               Some(RigDowngrade(due_csv, home_ws, rig_only, persons_json, reply_ch)) => {
                 let due_ws : Array[String] = []
                 for part in due_csv.split(",") { if part != "" { due_ws.push(part) } }
@@ -1106,31 +1124,10 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 }
                 _ => ()
               }
-              Some(Ended(key,turn,error,fail_kind)) => {
-                match actor_handle_ended_with(Some(w),Some(s),engine,db,owner,key,turn,error,data,owner.wall_ms(w),owner.mono_ms(),fail_kind=fail_kind,slack_live=slack_live,on_stopping=fn(run : Running) -> Unit {
-                  let usage_gen = counter.changed_seq(key)
-                  match finish_stopped(w,engine,db,data,key,turn) { Err(e) => io_eprintln(w,e); _ => slack_post_stopped_notice_on_abort(w,data,db,key,run.thread_id,slack_live) }
-                  cmft_turn_ended(w,db,owner,key,turn,usage_gen)
-                  group_notify_live(owner.group_bridge,db,home_workspace(w,data).unwrap_or(""),key,run.thread_id,"",data=data,remote_live=owner.remote_live)
-                  remoting.events.end_live(key)
-                  let _ = try_compact_to_cap(w,s,engine,db,owner,key)
-                  match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () }
-                },on_finished=fn() -> Unit {
-                  let usage_gen = counter.changed_seq(key)
-                  comma_bridge.nudge_index(false)
-                  cmft_turn_ended(w,db,owner,key,turn,usage_gen)
-                  // (followers told the turn is over once the store says so: one that reads it on `clear` finds it ended)
-                  remoting.events.end_live(key)
-                  let _ = try_compact_to_cap(w,s,engine,db,owner,key)
-                  match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () }
-                },on_suspended=fn() -> Unit {
-                  remoting.events.end_live(key)
-                }) {
-                  _ => ()
-                }
-              }
+              Some(Ended(key,turn,error,fail_kind)) => settle_ended(key,turn,error,fail_kind)
               None => ()
             }
+            drain_cancelled_deferred_launches(w, s, owner, settle_ended)
           }
           Some(ShellDone(d)) if d.id==usage_shell_id => { let _ = counter.done.send(UsageCompletion::{error:d.error,json:d.json,bytes:match d.bytes { Some(b) => Some(base_codec::base64_encode(b)); None => None }}) }
           Some(ShellDone(d)) if d.id > usage_shell_id && d.id < -9000000000000000000L => match take_tar_waiter(owner, d.id) { Some(entry) => (entry.on_shell_done)(d, entry.reply); None => () }

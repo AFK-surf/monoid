@@ -679,7 +679,15 @@ pub fn with_connects_with_sink(
       started.store(1)
       let watches = match DriveWatches::start(w, s, stop) { Ok(x) => Some(x); Err(e) => { io_eprintln(w, "drive: folders not watched: " + e); None } }
       let desktop_clipboard = desktop_clipboard_available(w, data_dir, app)
-      run(ConnectsHandle::{ box: box, browser, browser_archives, running_browsers, data_dir: data_dir, next_term_id: AtomicInt::new(1), hub_cmds: hub_cmds, drive: DriveHttpState::open(data_dir, clock_now_ms(w)), screen_views:views, simulator_debug, simulator_types:Mutex::new(Map::new()), simulator_chrome_cache:Mutex::new(Map::new()), android_screens, user_screens:users, open_terminals, screen_service, desktop_clipboard, permission_watch:Mutex::new(None), watches })
+      let drive = DriveHttpState::open(data_dir, clock_now_ms(w))
+      let roots_mb : Result[host_runtime::Mailbox[Unit], String] = host_runtime::Mailbox::new(1)
+      if let Ok(roots_rx) = roots_mb {
+        drive.attach_roots_refresher(roots_rx)
+        let ref_drive = drive
+        let ref_data = own_str(data_dir)
+        spawn(s, fn() -> Unit { run_drive_roots_refresher(w, ref_data, ref_drive, roots_rx, stop) })
+      }
+      run(ConnectsHandle::{ box: box, browser, browser_archives, running_browsers, data_dir: data_dir, next_term_id: AtomicInt::new(1), hub_cmds: hub_cmds, drive: drive, screen_views:views, simulator_debug, simulator_types:Mutex::new(Map::new()), simulator_chrome_cache:Mutex::new(Map::new()), android_screens, user_screens:users, open_terminals, screen_service, desktop_clipboard, permission_watch:Mutex::new(None), watches })
     }
     host_runtime::cancel(stop)
     if let Some(service) = screen_service { service.close() }

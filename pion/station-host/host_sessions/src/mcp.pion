@@ -530,10 +530,14 @@ fn mcp_dispatch_tool_call(w : World, workers : Scope, stop : host_runtime::Cance
       "chat_post" => {
         match check_login_card_live(remoting.logins, remoting.cloud_state(), workspace.unwrap_or(""), coerced) {
           Err(e) => text_result(e, true)
-          Ok(_) => match try_post_connect_async(w,stop,connect_pool,db,owner,session,workspace,id,coerced,done,plane=plane,stands=Some(remoting.connect_stands)) {
+          Ok(_) => match try_post_connect_async(w,stop,connect_pool,db,owner,session,workspace,id,coerced,done,plane=plane,stands=Some(remoting.connect_stands),drive_state=remoting.connects_drive) {
             Some(Some(res)) => res
             Some(None) => return None
-            None => guarded_post(w,db,owner,session,coerced)
+            None => match try_stage_post_files(db,waits,owner,session,coerced,base_codec::json_stringify(id),done,remoting.connects_drive) {
+              Some(Some(res)) => res
+              Some(None) => return None
+              None => guarded_post(w,db,owner,session,coerced,drive_state=remoting.connects_drive)
+            }
           }
         }
       }
@@ -564,7 +568,7 @@ fn mcp_dispatch_tool_call(w : World, workers : Scope, stop : host_runtime::Cance
             match letter_paths(coerced) {
               Err(e) => text_result(e,true)
               Ok(paths) if paths.length() == 0 => send_letter(w,db,session,Letter::{to:local,text:letter.text},caller_ws=ws,target_ws=target_ws,home_ws=home)
-              Ok(paths) => match send_letter_files(db,waits,owner.data,owner.box,session,local,letter.text,paths,base_codec::json_stringify(id),done,now=clock_now_ms(w),caller_ws=ws,target_ws=target_ws,home_ws=home) {
+              Ok(paths) => match send_letter_files(db,waits,owner.data,owner.box,session,local,letter.text,paths,base_codec::json_stringify(id),done,now=clock_now_ms(w),caller_ws=ws,target_ws=target_ws,home_ws=home,drive_state=remoting.connects_drive) {
                 None => return None
                 Some(why) => text_result(why,true)
               }

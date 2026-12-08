@@ -36,14 +36,138 @@ fn has_name(names : Array[String], name : String) -> Bool {
   false
 }
 
-fn runner_binary(w : World, assets : String) -> Option[String] {
-  match env_get(w,"STILLFAIL_RUNNER") { Some(path) if path!="" => return Some(path); _ => () }
-  if fs_exists(w,assets+"/stillfail-runner") { return Some(assets+"/stillfail-runner") }
-  let exe = station_sys::readlink("/proc/self/exe").unwrap_or("")
-  if !exe.starts_with("/") { return None }
-  let parts = exe.split("/")
-  let sibling = exe.slice(0,exe.length()-parts[parts.length()-1].length())+"stillfail-runner"
-  if fs_exists(w,sibling) { Some(sibling) } else { None }
+let RUNNER_COPIES_SLOT : Mutex[Option[RunnerCopies]] = Mutex::new(None)
+let POSIX_RUNNER_CACHE : Mutex[Map[String, Option[String]]] = Mutex::new(Map::new())
+
+fn cached_posix_runner(w : World, assets : String) -> RunnerSourceState {
+  let key = env_get(w, "STILLFAIL_RUNNER").unwrap_or("") + "\u{0}" + assets
+  let m = POSIX_RUNNER_CACHE.lock()
+  let hit = m.get(key)
+  POSIX_RUNNER_CACHE.unlock()
+  let found = match hit {
+    Some(v) => v
+    None => {
+      let v = raw_runner_binary(w, assets)
+      let m2 = POSIX_RUNNER_CACHE.lock()
+      m2.set(key, v)
+      POSIX_RUNNER_CACHE.unlock()
+      v
+    }
+  }
+  match found { Some(src) if src != "" => RunnerSourceState::RunnerFound(src); _ => RunnerSourceState::RunnerMissing }
+}
+
+fn raw_runner_binary(w : World, assets : String) -> Option[String] {
+  match env_get(w,"STILLFAIL_RUNNER") {
+    Some(path) if path!="" => Some(path)
+    _ => if fs_exists(w,assets+"/stillfail-runner") { Some(assets+"/stillfail-runner") }
+    else if fs_exists(w,assets+"/stillfail-runner.exe") { Some(assets+"/stillfail-runner.exe") }
+    else {
+      let exe = station_sys::readlink("/proc/self/exe").unwrap_or("")
+      if !exe.starts_with("/") { None } else {
+        let parts = exe.split("/")
+        let sibling = exe.slice(0,exe.length()-parts[parts.length()-1].length())+"stillfail-runner"
+        if fs_exists(w,sibling) { Some(sibling) } else { None }
+      }
+    }
+  }
+}
+
+pub struct DeferredRunnerLaunch {
+  row : Map[String, base_codec::Json]
+  key : String
+  turn : String
+  profile_id : String
+  spec : station_drivers::DriverLaunchSpec
+  input : RunnerInput
+  prompt : String
+  run : Running
+  steer : host_runtime::Mailbox[String]
+  stop : host_runtime::CancelToken
+  afresh_note : Option[String]
+  pending_long : Bool
+  bin : Option[String]
+}
+
+/// Initializes `RUNNER_COPIES_SLOT` on Windows startup and warms/prunes copies completely off the sessions actor.
+pub fn start_runner_copies(
+  w : World,
+  s : Scope,
+  data : String,
+  assets : String,
+  is_win : Bool,
+  cache_dir : String = "",
+  warmed : Option[Channel[Bool]] = None,
+  discover_gate : Option[Channel[Unit]] = None,
+) -> Option[RunnerCopies] {
+  if !is_win {
+    let worker_assets = assets
+    spawn(s, fn() -> Unit {
+      let _ = cached_posix_runner(w, worker_assets)
+      if let Some(ch) = warmed { let _ = ch.send(true) }
+    })
+    return None
+  }
+  let dir = if cache_dir != "" { cache_dir } else { data + "/runner-copies" }
+  let rc = RunnerCopies::new(dir)
+  let _ = RUNNER_COPIES_SLOT.lock()
+  RUNNER_COPIES_SLOT.set(Some(rc))
+  RUNNER_COPIES_SLOT.unlock()
+  let worker_rc = rc
+  let worker_assets = assets
+  spawn(s, fn() -> Unit { run_runner_copies_startup_warm(w, worker_rc, worker_assets, warmed=warmed, discover_gate=discover_gate) })
+  Some(rc)
+}
+
+pub fn clear_runner_copies_slot() -> Unit {
+  let _ = RUNNER_COPIES_SLOT.lock()
+  RUNNER_COPIES_SLOT.set(None)
+  RUNNER_COPIES_SLOT.unlock()
+  let m = POSIX_RUNNER_CACHE.lock()
+  m.clear()
+  POSIX_RUNNER_CACHE.unlock()
+}
+
+/// Non-blocking runner discovery state on the sessions actor:
+/// reuses cached POSIX discovery or Windows `RunnerCopies` state without repeated `fs_exists`/`readlink`.
+fn runner_binary_state(w : World, assets : String) -> RunnerSourceState {
+  let kept = RUNNER_COPIES_SLOT.lock()
+  RUNNER_COPIES_SLOT.unlock()
+  match kept {
+    Some(rc) => rc.get_source_state()
+    None => cached_posix_runner(w, assets)
+  }
+}
+
+/// Awaits Windows startup runner discovery off-actor (returns immediately if already resolved or non-Windows).
+fn wait_runner_binary_state(w : World, assets : String) -> RunnerSourceState {
+  let kept = RUNNER_COPIES_SLOT.lock()
+  RUNNER_COPIES_SLOT.unlock()
+  match kept {
+    Some(rc) => rc.wait_source_state()
+    None => cached_posix_runner(w, assets)
+  }
+}
+
+/// Non-blocking runner path lookup (returns `None` while Windows cold-start discovery is still pending
+/// or when runner is missing; never blocks the sessions actor on `fs_exists`/`readlink`).
+pub fn runner_binary(w : World, assets : String) -> Option[String] {
+  match runner_binary_state(w, assets) {
+    RunnerSourceState::RunnerFound(src) if src != "" => Some(src)
+    _ => None
+  }
+}
+
+/// Called off-actor inside `warm_start`'s spawned launch fiber right before spawning the runner process:
+/// on Windows, ensures a content-addressed copy exists (cold, hot, or repaired).
+pub fn prepare_runner_binary(_w : World, source : String) -> String {
+  if source == "" { return "" }
+  let kept = RUNNER_COPIES_SLOT.lock()
+  RUNNER_COPIES_SLOT.unlock()
+  match kept {
+    Some(rc) => rc.copy_of(source)
+    None => source
+  }
 }
 
 fn optional(s : String) -> Option[String] { if s == "" { None } else { Some(s) } }

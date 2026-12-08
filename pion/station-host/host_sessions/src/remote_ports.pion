@@ -128,12 +128,87 @@ fn log_tail(path : String, lines : Int) -> String {
   b.slice(cut,end).to_string()
 }
 
+// Fixed 20 GiB low-disk threshold for `node.diskLow(path)` (mirrors Node `remote.ts` `DISK_LOW_BYTES`).
+let NODE_DISK_LOW_BYTES : Int64 = 21474836480L
+
+fn disk_free_below(path : String, threshold : Int64) -> Bool {
+  match station_ops::disk_free(path) { Some(free) => free < threshold; None => false }
+}
+
+struct DiskLowJob {
+  token : Int64
+  path : String
+  threshold : Int64
+  disk_low_done : Mutex[Array[(Int64, Result[Bool, String])]]
+  box : host_runtime::Mailbox[Request]
+}
+
+fn DiskLowJob::deliver(self : DiskLowJob, res : Result[Bool, String]) -> Unit {
+  let q = self.disk_low_done.lock()
+  q.push((self.token, res))
+  self.disk_low_done.unlock()
+  let _ = self.box.try_send(Request::PlaceDrain)
+  wake()
+}
+
+fn DiskLowJob::run(self : DiskLowJob) -> Unit {
+  self.deliver(Ok(disk_free_below(self.path, self.threshold)))
+}
+
+fn Remoting::drain_place_checks(self : Remoting) -> Unit {
+  let done = self.place_done.lock()
+  let items : Array[(Int64, String, String)] = []
+  for item in done { items.push(item) }
+  while done.length() > 0 { let _ = done.pop() }
+  self.place_done.unlock()
+  for item in items {
+    self.finish_place_check(item.0, item.1, item.2)
+  }
+  let dl = self.disk_low_done.lock()
+  let dl_items : Array[(Int64, Result[Bool, String])] = []
+  for item in dl { dl_items.push(item) }
+  while dl.length() > 0 { let _ = dl.pop() }
+  self.disk_low_done.unlock()
+  for item in dl_items {
+    if let Some(cb) = self.disk_low_waiters.get(item.0) {
+      let _ = self.disk_low_waiters.remove(item.0)
+      match item.1 {
+        Ok(low) => cb(Ok(base_codec::json_bool(low)))
+        Err(msg) => cb(Err(rpc_err(msg)))
+      }
+    }
+  }
+}
+
+fn Remoting::finish_place_check(self : Remoting, token : Int64, reason : String, msg : String) -> Unit {
+  let cb = match self.place_waiters.get(token) { Some(f) => f; None => return }
+  let _ = self.place_waiters.remove(token)
+  if reason == "" {
+    cb(Ok(()))
+  } else if reason == "gone" {
+    cb(Err(station_sessions_host::PlaceError::Gone))
+  } else if reason == "not_a_directory" {
+    cb(Err(station_sessions_host::PlaceError::NotADirectory))
+  } else {
+    cb(Err(station_sessions_host::PlaceError::Other(rpc_err(msg))))
+  }
+}
+
 fn Remoting::places(self : Remoting) -> station_sessions_host::PlacesPort {
+  let home = env_get(self.w, "HOME").unwrap_or("")
+  let is_mac = station_sys::os_name() == "darwin"
   station_sessions_host::PlacesPort::{check_directory:fn(path : String, reply : (Result[Unit,station_sessions_host::PlaceError]) -> Unit) -> Unit {
-    match station_sys::stat_raw_err(path) {
-      Err(-2) => reply(Err(station_sessions_host::PlaceError::Gone))
-      Err(_) => reply(Err(station_sessions_host::PlaceError::NotADirectory))
-      Ok(raw) => reply(if raw.starts_with("dir|") { Ok(()) } else { Err(station_sessions_host::PlaceError::NotADirectory) })
+    let waits = match self.place_waits {
+      Some(pool) => pool
+      None => { reply(Err(station_sessions_host::PlaceError::Other(rpc_err("station worker pool unavailable")))); return }
+    }
+    let token = self.next_place
+    self.next_place = token + 1L
+    self.place_waiters.set(token, reply)
+    let job = PlaceCheckJob::{ token, path, data: self.data, home, is_mac, mounts: [], drive_state: self.connects_drive, flight: self.place_flight, place_done: self.place_done, box: self.box }
+    if !waits.submit(Job::PlaceCheck(job)) {
+      let _ = self.place_waiters.remove(token)
+      reply(Err(station_sessions_host::PlaceError::Other(rpc_err("station is busy; try again shortly"))))
     }
   }}
 }
@@ -237,7 +312,16 @@ fn Remoting::remote_node(self : Remoting, op : String, args : Array[base_codec::
         Err(e) => reply(Err(rpc_err(e)))
       }
     })
-    "diskLow" => reply(Ok(base_codec::json_bool(self.disk_low())))
+    "diskLow" => {
+      let path = arg_str(args, 0)
+      if path == "" { reply(Ok(base_codec::json_bool(self.disk_low()))); return }
+      let waits = match self.place_waits { Some(p) => p; None => { reply(Err(rpc_err("station worker pool unavailable"))); return } }
+      let token = self.next_place
+      self.next_place = token + 1L
+      self.disk_low_waiters.set(token, reply)
+      let job = DiskLowJob::{ token, path, threshold: self.disk_low_below, disk_low_done: self.disk_low_done, box: self.box }
+      if !waits.submit(Job::DiskLow(job)) { let _ = self.disk_low_waiters.remove(token); reply(Err(rpc_err("station worker pool busy"))) }
+    }
     "ensureIdentity" => match ensure_sandbox_identity(self.w, self.data) {
       Ok(_) => reply(Ok(base_codec::json_null()))
       Err(e) => reply(Err(rpc_err(e)))

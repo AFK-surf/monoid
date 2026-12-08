@@ -1,15 +1,17 @@
 import "base_codec"
 import "builders_core"
+import "host_connects"
 import "readops_core"
 import "sql_db"
 import "station_store"
 import "station_sys"
 
-fn post_state(w : World, db : sql_db::Db, owner : TurnOwner, key : String, args : base_codec::Json, post : Bool) -> base_codec::Json {
-  post_state_at(db, owner, key, args, post, owner.wall_ms(w), now_mono_ms=owner.mono_ms())
+fn post_state(w : World, db : sql_db::Db, owner : TurnOwner, key : String, args : base_codec::Json, post : Bool, drive_state : Option[host_connects::DriveHttpState] = None, pre_staged : Option[PreStagedPost] = None) -> base_codec::Json {
+  let _ = drive_state
+  post_state_at(db, owner, key, args, post, owner.wall_ms(w), now_mono_ms=owner.mono_ms(), places=None, pre_staged=pre_staged)
 }
 
-fn post_state_at(db : sql_db::Db, owner : TurnOwner, key : String, args : base_codec::Json, post : Bool, now_ms : Int64, now_mono_ms : Int64 = -1L) -> base_codec::Json {
+fn post_state_at(db : sql_db::Db, owner : TurnOwner, key : String, args : base_codec::Json, post : Bool, now_ms : Int64, now_mono_ms : Int64 = -1L, places : Option[host_connects::Places] = None, pre_staged : Option[PreStagedPost] = None) -> base_codec::Json {
   let sender = base_codec::json_str(key)
   let to = field(args,"to")
   let text = field(args,"text")
@@ -102,11 +104,16 @@ fn post_state_at(db : sql_db::Db, owner : TurnOwner, key : String, args : base_c
             }
           }
         }
-        let raw_paths = match letter_paths(args) { Ok(ps) => ps; Err(e) => return Err(reject(e)) }
         let ws_dir = text_column(th, "workspace")
-        let (final_text, final_paths) = match prepare_local_links(text, raw_paths, ws_dir) {
-          Ok(res) => res
-          Err(e) => return Err(reject(e))
+        let (final_text, final_paths) = match pre_staged {
+          Some(ps) => (ps.text, [])
+          None => {
+            let raw_paths = match letter_paths(args) { Ok(ps) => ps; Err(e) => return Err(reject(e)) }
+            match prepare_local_links(text, raw_paths, ws_dir) {
+              Ok(res) => res
+              Err(e) => return Err(reject(e))
+            }
+          }
         }
         if final_paths.length() > LETTER_FILES_MOST {
           return Err(reject("at most 10 files per message"))
@@ -197,29 +204,36 @@ fn post_state_at(db : sql_db::Db, owner : TurnOwner, key : String, args : base_c
         }
       }
       if post {
-        let final_attachments : Option[String] = if post_paths.length() > 0 && post_ws != "" {
-          let uploads_real = match uploads_of(owner.data, post_ws) {
-            Some(u) => {
-              let _ = station_sys::mkdir_p(u)
-              match uploads_of(owner.data, post_ws) {
-                Some(r) => r
-                None => return Err(reject("cannot use chat uploads directory"))
+        let final_attachments : Option[String] = match pre_staged {
+          Some(ps) => if ps.attachments_json != "" { Some(ps.attachments_json) } else { None }
+          None => if post_paths.length() > 0 && post_ws != "" {
+            let uploads_real = match uploads_of(owner.data, post_ws) {
+              Some(u) => {
+                let _ = station_sys::mkdir_p(u)
+                match uploads_of(owner.data, post_ws) {
+                  Some(r) => r
+                  None => return Err(reject("cannot use chat uploads directory"))
+                }
               }
+              None => return Err(reject("cannot use chat uploads directory"))
             }
-            None => return Err(reject("cannot use chat uploads directory"))
-          }
-          match copy_attachments(post_ws, uploads_real, post_paths, now_ms) {
-            Ok(items) => {
-              for item in items {
-                let p = field(item, "path")
-                if p != "" { copied_files.push(p) }
+            let post_places = match places {
+              Some(p) => p
+              None => host_connects::Places::new(station_sys::os_name() == "darwin", "", own=owner.data)
+            }
+            match copy_attachments(post_ws, uploads_real, post_paths, now_ms, post_places) {
+              Ok(items) => {
+                for item in items {
+                  let p = field(item, "path")
+                  if p != "" { copied_files.push(p) }
+                }
+                Some(base_codec::json_stringify(base_codec::json_arr(items)))
               }
-              Some(base_codec::json_stringify(base_codec::json_arr(items)))
+              Err(e) => return Err(reject(e))
             }
-            Err(e) => return Err(reject(e))
+          } else {
+            None
           }
-        } else {
-          None
         }
         let msg = station_store::NewMessage::{thread:post_num,ts:None,author_kind:"agent",author:key,agent_identity:Some(post_identity),text:Some(post_text),attachments:final_attachments,quotes:None,declared:optional(state),client:None,card:post_card,options:None,proposal:None,at:now_ms}
         let (n,_) = station_store::insert_message_in_tx(t,msg)?
@@ -228,7 +242,16 @@ fn post_state_at(db : sql_db::Db, owner : TurnOwner, key : String, args : base_c
         stamp = base_codec::json_str(station_store::format_message_ts(msg.at,n))
       }
       if kind != "" {
-        let id = match turn { Some(r) => sql_db::row_val(r,"id"); None => return Err(reject("no active turn")) }
+        let turn_row = match turn { Some(r) => r; None => return Err(reject("no active turn")) }
+        let id = sql_db::row_val(turn_row, "id")
+        if let Some(ps) = pre_staged {
+          match ps.expected_turn {
+            TurnExpectation::ActiveTurn(exp) => if text_column(turn_row, "id") != exp {
+              return Err(reject("turn already ended"))
+            }
+            TurnExpectation::NoActiveTurn => return Err(reject("no active turn"))
+          }
+        }
         match about_target {
           Some(r) => { thread=sql_db::row_val(r,"thread"); number=sql_db::row_val(r,"n"); stamp=sql_db::row_val(r,"ts") }
           None => ()
@@ -279,7 +302,8 @@ fn post_state_at(db : sql_db::Db, owner : TurnOwner, key : String, args : base_c
       } else if kind == "all_done" || kind == "need_human" {
         cancel_mid_turn_wait(owner, key)
       }
-      if field(args,"withdraw")=="" {
+      let no_turn_staged = match pre_staged { Some(ps) => ps.expected_turn is TurnExpectation::NoActiveTurn; None => false }
+      if !no_turn_staged && field(args,"withdraw")=="" {
         match owner.active.get(key) { Some(run) => run.progress_post = kind==""; None => () }
       }
       text_result(s,false)
