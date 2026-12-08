@@ -1,14 +1,16 @@
 ///| `stillfail`: what the command does on every platform once it is known whose station it is for. `bin/stillfail` (Unix)
 ///| and `bin/stillfail.cmd` (Windows; `bin/stillfail.ps1` for a caller of its own) hand it every command but those that
-///| replace or remove the release they run from. Each command is another program's: the launcher's (`status`,
+///| move or remove the release they run from. Most commands are another program's: the launcher's (`status`,
 ///| `station …`, `lock …`, `heap`, `start`), the Pion station's or Node's (`worktree`), Node's admin CLI (`admin`),
 ///| Windows' screen service. This says which, with which arguments and environment (`plan`, no IO of its own), and hands
-///| over to it (`become`).
+///| over to it (`become`). `update` and `replace --restore` become the installer the launcher names (`install.pion`), a
+///| replacement is done here (`replace.pion`), and on Windows a screen service is installed with the rights it asks for.
 ///|
-///| The environment it reads: `STILLFAIL_CLI_APP` (the release or clone, else from where this program is) and
-///| `STILLFAIL_CLI_ARGV0` (the path the command was called by), the two the scripts give it and no one after it;
-///| `STILLFAIL_DATA`, `STILLFAIL_STATION_BIN`, `STILLFAIL_NODE`, `STILLFAIL_STATION_PION`, `STILLFAIL_STATION_ENGINE`,
-///| `STILLFAIL_CMD`.
+///| The environment it reads: `STILLFAIL_CLI_APP` (the release or clone, else `STILLFAIL_REPLACE_APP`, else from where
+///| this program is) and `STILLFAIL_CLI_ARGV0` (the path the command was called by), the two the scripts give it and no
+///| one after it; `STILLFAIL_DATA`, `STILLFAIL_STATION_BIN`, `STILLFAIL_NODE`, `STILLFAIL_STATION_PION`,
+///| `STILLFAIL_STATION_ENGINE`, `STILLFAIL_CMD`, `STILLFAIL_CONFIG`, and the tests' `STILLFAIL_REPLACE_ALLOW_PID`,
+///| `STILLFAIL_REPLACE_WAIT`, `STILLFAIL_REPLACE_POLL`.
 import "os"
 import "job_cli"
 
@@ -25,10 +27,14 @@ pub struct Machine {
   pub cwd : String
 }
 
-/// A program to become with what is set in its environment, or words for stderr and an exit code.
+/// A program to become with what is set in its environment, or words for stderr (none: "") and an exit code; the
+/// launcher's `update` to run (its whole command line) for the installer it names (`install_plan`: the command as it
+/// says it, the data, the installer's shell); a replacement.
 pub enum Plan {
   Run(Array[String], Array[(String, String)])
   Say(String, Int)
+  Install(Array[String], String, String, Array[String])
+  Swap(Job)
 }
 
 pub let USAGE_UNIX : String = "usage: stillfail start [--port N] | stillfail move <folder> | stillfail status | stillfail update [--beta|--stable] | stillfail station enroll <cloud-origin> <token> [--provider comma] [--lock <hash>] [--join | --stay] | stillfail station id | stillfail lock status | stillfail lock reset [--workspace <id>] | stillfail heap | stillfail [-C <repo>] worktree <args> | stillfail admin <command>"
@@ -223,13 +229,7 @@ fn node_of(m : Machine, app : String) -> String {
     let found = job_cli::win_program("node", path, (m.env)("PATHEXT"), m.is_file)
     return if found == "node" { "" } else { found }
   }
-  for dir in path.split(":") {
-    let at = if dir.length() == 0 { "./node" } else { dir + "/node" }
-    if (m.may_run)(at) {
-      return at
-    }
-  }
-  ""
+  path_node(m)
 }
 
 /// The first of `names` (under `app`) there, "" for none.
@@ -314,17 +314,150 @@ fn admin(m : Machine, app : String, data : String, name : String, rest : Array[S
   Plan::Say("stillfail admin: no Node with admin-cli in " + app + sep + "station or " + app + sep + "bin; update (" + cmd + " update) or reinstall still.fail", 1)
 }
 
-/// `screen-service status` (Windows): the service's own program, the release's, a clone's, or the one installed.
-fn screen_status(m : Machine, app : String) -> Plan {
+/// `screen-service install|uninstall|status` (Windows): the service's own program, the release's, a clone's, or the one
+/// installed.
+fn screen_service(m : Machine, app : String, sub : String) -> Plan {
   let at = first_there(m, app, ["station/stillfail-screen-svc.exe", "station/native/screen/target/release/stillfail-screen-svc.exe"])
   let installed = "C:\\Program Files\\still.fail\\screen-service\\stillfail-screen-svc.exe"
-  if at.length() > 0 {
-    Plan::Run([at, "status"], [])
+  let svc = if at.length() > 0 {
+    at
   } else if (m.is_file)(installed) {
-    Plan::Run([installed, "status"], [])
+    installed
   } else {
-    Plan::Say("stillfail screen-service: stillfail-screen-svc.exe not found in " + app, 1)
+    return Plan::Say("stillfail screen-service: stillfail-screen-svc.exe not found in " + app, 1)
   }
+  if sub == "status" {
+    return Plan::Run([svc, "status"], [])
+  }
+  // (with an administrator's rights, asked of Windows where it runs without them, as bin/stillfail.ps1 did: by Windows
+  // PowerShell, which this program need not link the shell's libraries for; the program and the word as variables,
+  // never in the line PowerShell reads)
+  Plan::Run(plus(windows_powershell(m), ["-Command", ELEVATED]), [("STILLFAIL_SVC_BIN", svc), ("STILLFAIL_SVC_DO", sub)])
+}
+
+/// `screen-service install|uninstall` in Windows PowerShell, `$env:STILLFAIL_SVC_BIN` its program and
+/// `$env:STILLFAIL_SVC_DO` the word.
+pub let ELEVATED : String = "$ErrorActionPreference = 'Stop'; $svc = $env:STILLFAIL_SVC_BIN; $sub = $env:STILLFAIL_SVC_DO; Remove-Item Env:STILLFAIL_SVC_BIN, Env:STILLFAIL_SVC_DO; $me = [Security.Principal.WindowsIdentity]::GetCurrent(); $svcArgs = if ($sub -eq 'install') { @('install', '--user-sid', $me.User.Value) } else { @('uninstall') }; if (([Security.Principal.WindowsPrincipal]$me).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { & $svc @svcArgs; exit $LASTEXITCODE }; $p = Start-Process -FilePath $svc -ArgumentList $svcArgs -Verb RunAs -PassThru -Wait; if ($p.ExitCode -ne 0) { exit $p.ExitCode }; & $svc status; exit 0"
+
+/// The launcher's `update` (`STILLFAIL_STATION_BIN`, else the release's): Ok(the program and what comes before
+/// `update`), or Err(the launcher looked for). A clone with no launcher built has Node's station, where it has a Node
+/// (`STILLFAIL_NODE`, else the release's; the PATH's where that is no program).
+fn station_of(m : Machine, app : String) -> Result[Array[String], String] {
+  let named = (m.env)("STILLFAIL_STATION_BIN")
+  let station = if named.length() > 0 {
+    named
+  } else if m.windows {
+    app + "\\mesh\\target\\release\\stillfail-station.exe"
+  } else {
+    app + "/mesh/target/release/stillfail-station"
+  }
+  if m.windows {
+    return if (m.is_file)(station) { Ok([station]) } else { Err(station) }
+  }
+  if (m.may_run)(station) {
+    return Ok([station])
+  }
+  let given = (m.env)("STILLFAIL_NODE")
+  let own = if given.length() > 0 { given } else { app + "/node/bin/node" }
+  let node = if (m.may_run)(own) { own } else { path_node(m) }
+  let entry = app + "/station/main.js"
+  if node.length() > 0 && (m.is_file)(entry) {
+    Ok([node, entry])
+  } else {
+    Err(station)
+  }
+}
+
+/// `command -v node`: the first `node` on PATH to run, "" for none.
+fn path_node(m : Machine) -> String {
+  for dir in (m.env)("PATH").split(":") {
+    let at = if dir.length() == 0 { "./node" } else { dir + "/node" }
+    if (m.may_run)(at) {
+      return at
+    }
+  }
+  ""
+}
+
+/// Windows PowerShell's own (not whichever `powershell` PATH finds first), with nothing of the person's.
+fn windows_powershell(m : Machine) -> Array[String] {
+  let root = (m.env)("SystemRoot")
+  [
+    (if root.length() > 0 { root } else { "C:\\Windows" }) + "\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+    "-NoLogo",
+    "-NoProfile",
+    "-NonInteractive",
+    "-ExecutionPolicy",
+    "Bypass",
+  ]
+}
+
+/// What the installer runs under: `sh`, or Windows PowerShell's `-File`.
+fn installer_shell(m : Machine) -> Array[String] {
+  if m.windows {
+    plus(windows_powershell(m), ["-File"])
+  } else {
+    ["sh"]
+  }
+}
+
+/// `update [--beta|--stable]`.
+fn update(m : Machine, app : String, data : String, args : Array[String]) -> Plan {
+  let flag = if args.length() > 1 { if m.windows { ascii_lower(args[1]) } else { args[1] } } else { "" }
+  if args.length() > 2 || args.length() == 2 && flag != "--beta" && flag != "--stable" {
+    return Plan::Say("usage: stillfail update [--beta|--stable]", 2)
+  }
+  match station_of(m, app) {
+    Ok(station) => {
+      let argv = plus(station, ["update"])
+      if flag.length() > 0 {
+        argv.push(flag)
+      }
+      argv.extend(["--app", app, "--data", data])
+      Plan::Install(argv, "stillfail update", data, installer_shell(m))
+    }
+    Err(at) => Plan::Say("stillfail update: " + app + " is not an installed release (no " + at + ")", 1)
+  }
+}
+
+/// `replace <args>`: the station's `--status` and `--wait`, `--restore`'s installer, or a replacement.
+fn replace_plan(m : Machine, app : String, data : String, args : Array[String]) -> Plan {
+  let r = match replace_args(tail(args, 1), m.windows) {
+    Ok(r) => r
+    Err(said) => return Plan::Say(said.0, said.1)
+  }
+  let station = match station_of(m, app) {
+    Ok(s) => s
+    Err(at) => return Plan::Say("stillfail: " + app + " is not an installed release (no " + at + ")", 1)
+  }
+  if r.mode == "status" {
+    return Plan::Run(plus(station, ["update", "--replace-status", "--app", app, "--data", data]), [])
+  }
+  if r.mode == "restore" {
+    return Plan::Install(plus(station, ["update", "--app", app, "--data", data]), "stillfail replace --restore", data, installer_shell(m))
+  }
+  if r.mode == "wait" {
+    return Plan::Run(plus(station, wait_args(r, data)), [])
+  }
+  let config = (m.env)("STILLFAIL_CONFIG")
+  let looks = whole((m.env)("STILLFAIL_REPLACE_WAIT"))
+  Plan::Swap(Job::{
+    windows: m.windows,
+    app: app,
+    data: data,
+    station: station,
+    args: r,
+    allow_pid: (m.env)("STILLFAIL_REPLACE_ALLOW_PID").length() > 0,
+    looks: if looks < 0 { 180 } else { looks },
+    poll_ms: seconds_ms((m.env)("STILLFAIL_REPLACE_POLL"), 1000),
+    config: if config.length() > 0 {
+      config
+    } else if m.windows {
+      data + "\\config.json"
+    } else {
+      data + "/config.json"
+    },
+  })
 }
 
 /// What `stillfail <args>` does, called as `argv0`, for the release or clone `app`.
@@ -383,15 +516,19 @@ pub fn plan(m : Machine, app : String, argv0 : String, args : Array[String]) -> 
     return admin(m, app, data, if m.windows { dots_off(leaf(own, true)) } else { leaf(argv0, false) }, tail(args, 1))
   }
   if m.windows && first == "screen-service" {
-    if second == "status" {
-      return screen_status(m, app)
-    }
-    if second != "install" && second != "uninstall" {
+    if second != "install" && second != "uninstall" && second != "status" {
       return Plan::Say("usage: stillfail screen-service install|uninstall|status", 2)
     }
+    return screen_service(m, app, second)
   }
-  // Those the scripts keep: they replace or remove the release this program is in, or ask Windows for more rights.
-  if first == "update" || first == "replace" || first == "uninstall" || first == "move" && !m.windows || first == "screen-service" && m.windows {
+  if first == "update" {
+    return update(m, app, data, args)
+  }
+  if first == "replace" {
+    return replace_plan(m, app, data, args)
+  }
+  // Those the scripts keep: they move or remove the release this program is in.
+  if first == "uninstall" || first == "move" && !m.windows {
     let script = if m.windows { app + "\\bin\\stillfail.cmd" } else { app + "/bin/stillfail" }
     return Plan::Say("stillfail " + first + ": run it as " + script + " " + first, 2)
   }
@@ -415,7 +552,7 @@ fn env_of(w : World, key : String) -> String {
 }
 
 /// `stillfail <args>` (`args` without the program's name), this program called as `argv0` and running from `exe`: its
-/// exit code, where it did not become another program.
+/// exit code, where it did not become another program. (`STILLFAIL_REPLACE_APP` is this call's alone too.)
 pub fn run(w : World, argv0 : String, exe : String, args : Array[String]) -> Int {
   let windows = os::is_windows()
   let told = env_of(w, "STILLFAIL_CLI_APP")
@@ -444,19 +581,37 @@ pub fn run(w : World, argv0 : String, exe : String, args : Array[String]) -> Int
     },
   }
   let called = env_of(w, "STILLFAIL_CLI_ARGV0")
-  match plan(machine, if windows { clean(app, true) } else { app }, if called.length() > 0 { called } else { argv0 }, args) {
+  let root = if windows { clean(app, true) } else { app }
+  let planned = plan(machine, root, if called.length() > 0 { called } else { argv0 }, args)
+  // (this call's own: a command one of its children runs is called by a path of its own)
+  let _ = os::env_unset(w, "STILLFAIL_CLI_APP")
+  let _ = os::env_unset(w, "STILLFAIL_CLI_ARGV0")
+  let _ = os::env_unset(w, "STILLFAIL_REPLACE_APP")
+  match planned {
+    Plan::Install(argv, who, data, shell) => {
+      let (code, out) = capture(w, argv)
+      carry_out(w, install_plan(code, out, who, data, shell))
+    }
+    Plan::Swap(job) => replace(real_sys(w), job)
+    p => carry_out(w, p)
+  }
+}
+
+/// A plan's words said, or its program become.
+fn carry_out(w : World, p : Plan) -> Int {
+  match p {
     Plan::Say(words, code) => {
-      io_eprintln(w, words)
+      if words.length() > 0 {
+        io_eprintln(w, words)
+      }
       code
     }
     Plan::Run(argv, sets) => {
-      // (this call's own: a command one of its children runs is called by a path of its own)
-      let _ = os::env_unset(w, "STILLFAIL_CLI_APP")
-      let _ = os::env_unset(w, "STILLFAIL_CLI_ARGV0")
       for kv in sets {
         let _ = os::env_set(w, kv.0, kv.1)
       }
       become(w, argv)
     }
+    _ => 2
   }
 }

@@ -85,6 +85,8 @@ pub fn PlaneInbox::set_host_task_slots(self : PlaneInbox, busy : Int, queued : I
   said
 }
 
+let HOST_SCHEDULING_COUNTED : Array[String] = ["accountSummary","activeSessions","busyCpuSlots","freeCpuSlots","queuedTasks","activeInWorkspace","activeByRequesterHash"]
+
 // `scheduling` as `describe` says it in `workspace`: config.json's (labels, taints, the egress group, slots, caps and
 // screen) with, where it gives task CPU slots and the sessions actor read its queue, those held and free now
 // (`busyCpuSlots`, `freeCpuSlots`: none fewer than 0) and the tasks waiting for them (`queuedTasks`), and, once the
@@ -96,7 +98,8 @@ pub fn PlaneInbox::host_scheduling_in(self : PlaneInbox, workspace : String) -> 
   let fields : Array[(String,base_codec::Json)] = []
   let mut any = false
   match self.host_scheduling() {
-    Obj(sched) => { any = true; for kv in sched { if kv.0 != "accountSummary" && kv.0 != "activeSessions" { fields.push(kv) } } }
+    // (never a count this describe says itself below: a config.json that says one too would say it twice)
+    Obj(sched) => { any = true; for kv in sched { if !HOST_SCHEDULING_COUNTED.contains(kv.0) { fields.push(kv) } } }
     _ => ()
   }
   let held = self.task_slots.lock()

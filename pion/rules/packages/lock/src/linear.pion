@@ -32,10 +32,30 @@ pub fn resolve_linear_persons(
   if s.disabled || moved || s.persons.length() == 0 {
     return Linear::{ lock: s, needs: [], from: -inf, until: inf }
   }
+  // Index chains by their genesis `ws` once (O(K)) so per-member lookups never scan all K chains (O(N*K)),
+  // preserving original order within each `ws` bucket.
+  let by_ws : Map[String, Array[Array[form::Json]]] = Map::new()
+  let mut ci = 0
+  while ci < chains.length() {
+    let chain = chains[ci]
+    ci = ci + 1
+    if chain.length() == 0 {
+      continue
+    }
+    match text_of(field(Some(chain[0]), "ws")) {
+      Some(ws) => {
+        match by_ws.get(ws) {
+          Some(xs) => xs.push(chain)
+          None => by_ws.set(ws, [chain])
+        }
+      }
+      None => ()
+    }
+  }
   let logs : Map[String, Option[Person]] = Map::new()
   let bound : form::OrderedMap[String] = form::OrderedMap::new()
   let webs : Map[String, ChainWeb] = Map::new()
-  let walked = entries.length() > 0 && linear_walk(entries, chains, c, logs, bound, webs)
+  let walked = entries.length() > 0 && linear_walk(entries, by_ws, c, logs, bound, webs)
   if !walked {
     let ks = bound.keys()
     for k in ks {
@@ -77,7 +97,7 @@ pub fn resolve_linear_persons(
   let mut i = 0
   while i < devs.length() {
     let (id, d) = devs[i]
-    if linear_keeps(d, walked, persons, webs, logs, chains, c) {
+    if linear_keeps(d, walked, persons, webs, logs, by_ws, c) {
       out.devices.set(id, d)
       match s.sign_keys.get(id) {
         Some(ks) => out.sign_keys.set(id, ks)
@@ -89,7 +109,7 @@ pub fn resolve_linear_persons(
   i = 0
   while i < s.extra_devices.length() {
     let entry = s.extra_devices[i]
-    if linear_keeps(entry.0, walked, persons, webs, logs, chains, c) {
+    if linear_keeps(entry.0, walked, persons, webs, logs, by_ws, c) {
       out.extra_devices.push(entry)
     }
     i = i + 1
@@ -111,7 +131,7 @@ pub fn resolve_linear_persons(
     let (sub, root) = ps[i]
     i = i + 1
     // (a chain that does not fold again: every bound member waits on their log, none of their devices let in)
-    let given = if walked { linear_log_of(logs, chains, sub, root, c) } else { None }
+    let given = if walked { linear_log_of(logs, by_ws, sub, root, c) } else { None }
     let p = match given {
       Some(p) => p
       None => {
@@ -170,7 +190,7 @@ pub fn resolve_linear_persons(
 /// each entry that took effect. False where the chain does not fold again as it did.
 fn linear_walk(
   entries : Array[form::Json],
-  chains : Array[Array[form::Json]],
+  by_ws : Map[String, Array[Array[form::Json]]],
   c : Crypto,
   logs : Map[String, Option[Person]],
   bound : form::OrderedMap[String],
@@ -215,11 +235,11 @@ fn linear_walk(
               None => bound.set(sub, root)
               Some(cur) => {
                 if cur != root {
-                  let by_cur = match linear_log_of(logs, chains, sub, cur, c) {
+                  let by_cur = match linear_log_of(logs, by_ws, sub, cur, c) {
                     Some(p) => !b.passkey && linear_live_key(p, key)
                     None => false
                   }
-                  let succeeds = match (linear_log_of(logs, chains, sub, cur, c), linear_log_of(logs, chains, sub, root, c)) {
+                  let succeeds = match (linear_log_of(logs, by_ws, sub, cur, c), linear_log_of(logs, by_ws, sub, root, c)) {
                     (Some(was), Some(p)) => linear_succeeds(was, p, sub, st.ws, cur, c)
                     _ => false
                   }
@@ -282,7 +302,7 @@ fn linear_keeps(
   persons : form::OrderedMap[String],
   webs : Map[String, ChainWeb],
   logs : Map[String, Option[Person]],
-  chains : Array[Array[form::Json]],
+  by_ws : Map[String, Array[Array[form::Json]]],
   c : Crypto,
 ) -> Bool {
   let root = match persons.get(d.sub) {
@@ -296,7 +316,7 @@ fn linear_keeps(
     Some(w) => if w.sub == d.sub { w } else { return false }
     None => return false
   }
-  let p = linear_log_of(logs, chains, d.sub, root, c)
+  let p = linear_log_of(logs, by_ws, d.sub, root, c)
   match p {
     Some(pp) => if pp.removed_webs.contains(d.id) { return false }
     None => ()
@@ -351,27 +371,28 @@ fn linear_succeeds(was : Person, p : Person, sub : String, ws : String, cur : St
 }
 
 /// Member `sub`'s log of genesis `root`, folded once a reading (`linear.mbt` `log_of`).
-fn linear_log_of(logs : Map[String, Option[Person]], chains : Array[Array[form::Json]], sub : String, root : String, c : Crypto) -> Option[Person] {
+fn linear_log_of(logs : Map[String, Option[Person]], by_ws : Map[String, Array[Array[form::Json]]], sub : String, root : String, c : Crypto) -> Option[Person] {
   let k = sub + "\u{0}" + root
   match logs.get(k) {
     Some(p) => p
     None => {
-      let p = linear_log(chains, sub, root, c)
+      let p = linear_log(by_ws, sub, root, c)
       logs.set(k, p)
       p
     }
   }
 }
 
-/// Member `sub`'s log of genesis hash `root` among `chains`, folded: the first given that is that log and folds.
-fn linear_log(chains : Array[Array[form::Json]], sub : String, root : String, c : Crypto) -> Option[Person] {
+/// Member `sub`'s log of genesis hash `root` among `by_ws[person_ws(sub)]`, folded: the first given that is that log and folds.
+fn linear_log(by_ws : Map[String, Array[Array[form::Json]]], sub : String, root : String, c : Crypto) -> Option[Person] {
+  let candidates = match by_ws.get(person_ws(sub)) {
+    Some(xs) => xs
+    None => return None
+  }
   let mut i = 0
-  while i < chains.length() {
-    let chain = chains[i]
+  while i < candidates.length() {
+    let chain = candidates[i]
     i = i + 1
-    if chain.length() == 0 || !opt_str_eq(text_of(field(Some(chain[0]), "ws")), person_ws(sub)) {
-      continue
-    }
     match entry_hash(chain[0], c) {
       Ok(g) => {
         if g != root {

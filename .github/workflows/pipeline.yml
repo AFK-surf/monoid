@@ -1647,6 +1647,11 @@ jobs:
             if clang -fobjc-arc -Wall -Wextra -Werror -Wno-unused-parameter -Wno-unused-function -fsanitize=address,undefined -framework Foundation pion/app/packages/stillfail_host/native/stillfail_reports_apple_test.m -o "$RUNNER_TEMP/stillfail_reports_apple_test" > "$RUNNER_TEMP/apple-reports.log" 2>&1 && "$RUNNER_TEMP/stillfail_reports_apple_test" >> "$RUNNER_TEMP/apple-reports.log" 2>&1; then echo "· Apple memory runaway reports test … ok"
             else echo "· Apple memory runaway reports test … FAILED"; sed 's/^/    /' "$RUNNER_TEMP/apple-reports.log"; status=1; fi
           fi
+          # (macOS Move to Applications decision, localization & atomic install: Foundation+AppKit + ASan/UBSan)
+          if touches '^pion/app/packages/stillfail_host/native/stillfail_move_applications_mac(_test)?\.m$'; then
+            if clang -fobjc-arc -Wall -Wextra -Werror -Wno-unused-parameter -Wno-unused-function -fsanitize=address,undefined -framework Foundation -framework AppKit pion/app/packages/stillfail_host/native/stillfail_move_applications_mac_test.m -o "$RUNNER_TEMP/stillfail_move_applications_mac_test" > "$RUNNER_TEMP/apple-move.log" 2>&1 && "$RUNNER_TEMP/stillfail_move_applications_mac_test" >> "$RUNNER_TEMP/apple-move.log" 2>&1; then echo "· macOS Move to Applications test … ok"
+            else echo "· macOS Move to Applications test … FAILED"; sed 's/^/    /' "$RUNNER_TEMP/apple-move.log"; status=1; fi
+          fi
           exit $status
 
   # The part of the full check that needs no Mac (ts) on a Linux runner of its own,

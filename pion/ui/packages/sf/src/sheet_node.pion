@@ -787,6 +787,19 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
         match collections::ordered_map_get_mapkey(ways, n) {
           Some(w) => {
             let (pos, vel) = way_state_at(w.untracked(), at)
+            if (to - pos).abs() < 1.0e-6 && vel.abs() < 1.0e-6 {
+              match collections::ordered_map_get_mapkey(dues, n) {
+                Some(d) => d()
+                Option::None => ()
+              }
+              dues.remove(n)
+              w.set((to, to, at, 0.0, 0.0))
+              match collections::ordered_map_get_mapkey(aways, n) {
+                Some(a) => a.set(to != 0.0)
+                Option::None => ()
+              }
+              return
+            }
             let v0 = dclamp(vel, -0.02, 0.02)
             let sw = dmax(layer.window_w(), 1.0)
             let way_dur = if v0 * (to - pos) < 0.0 {

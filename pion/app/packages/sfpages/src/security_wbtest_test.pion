@@ -1016,6 +1016,15 @@ test "安全, at each width and with either hand: none of its person's devices a
       scrolled_to(t, w, label)
       t.click(.Button, label=label)
       t.run_for(ui::move_most_ms)
+      // (我的其它设备都不在了 never at one press: what it costs asked first, nothing done till 确认重置)
+      if call == "lock.restartOwn" {
+        if !(asked == []) { panic("lock.restartOwn asked before it was confirmed: " + at) }
+        if !(t.find(sf::t("android-misc.personal.restart.confirmTitle")) is Some(_) && t.find(sf::t("android-misc.personal.restart.confirmRetry")) is Some(_)) { panic("what it costs asked first: " + at) }
+        let dialog_faults = t.audit()
+        if !(dialog_faults.is_empty()) { panic("the restart's dialog: " + at + ": " + dialog_faults.join(" | ")) }
+        t.click(.Button, label=sf::t("android-misc.personal.restart.confirmGo"))
+        t.run_for(ui::move_most_ms)
+      }
       if !(asked == [call]) { panic("assert_eq failed at security_wbtest.mbt:1050: " + at) }
       if drawn_whole(t, label) { panic("assertion failed at security_wbtest.mbt:1051: " + at) }
       let shown = collections::arr_map(collections::arr_filter(t.words(), fn(x) { x.5 > 0.5 }), fn(x) { x.0 }).join("")
@@ -1279,7 +1288,7 @@ fn own_off_tester(mode : String, w : Double, platform : Int, asked : Array[(Stri
 }
 
 ///|
-test "安全 with safe mode off, this device off its person's own lock and none of theirs to ask: 发送批准请求 and 我的其它设备都不在了 over the off card, at each width and with either hand (FB-99)" {
+test "安全 with safe mode off, this device off its person's own lock and none of theirs to ask: 发送批准请求 over the off card, 我的其它设备都不在了 only once that was asked, at each width and with either hand (FB-99)" {
   for pair in page_cases { let (w, platform) = pair;
     let asked : Array[(String, codec::Json)] = []
     let read : Array[String] = []
@@ -1290,7 +1299,8 @@ test "安全 with safe mode off, this device off its person's own lock and none 
     if !(drawn_whole(t, "此设备尚未获批")) { panic("assertion failed at security_wbtest.mbt:1377: " + at) }
     if !(lock_said_from(t, "在你的受信任设备上批准这台设备后")) { panic("assertion failed at security_wbtest.mbt:1378: " + at) }
     if !(t.find("发送批准请求") is Some(_)) { panic("assertion failed at security_wbtest.mbt:1379: " + at) }
-    if !(t.find("我的其它设备都不在了") is Some(_)) { panic("assertion failed at security_wbtest.mbt:1380: " + at) }
+    // (what nothing undoes is never the page's first sight: there once an approval was asked for)
+    if !(t.find("我的其它设备都不在了") is Option::None) { panic("assertion failed at security_wbtest.mbt:1380: " + at) }
     let faults = t.audit()
     if !(faults.is_empty()) { panic("assertion failed at security_wbtest.mbt:1382: " + at + ": " + faults.join(" | ")) }
     scrolled_to(t, w, "发送批准请求")
@@ -1300,6 +1310,11 @@ test "安全 with safe mode off, this device off its person's own lock and none 
     if !(asked[0].1 == codec::Json::Object(collections::ordered_map_from_array([("sub", codec::Json::String("s"))]))) { panic("assert_eq failed at security_wbtest.mbt:1387: " + at) }
     scrolled_to(t, w, "我的其它设备都不在了")
     (match tap_words(t, "我的其它设备都不在了") { Ok(v) => v, Err(e) => panic((e).to_string()) })
+    t.run_for(ui::move_most_ms)
+    // (never at one press: what it costs asked first, nothing done till 确认重置)
+    if !(collections::arr_map(asked, fn(a) { a.0 }) == ["adb.personalJoin"]) { panic("adb.personalRestart asked before it was confirmed: " + at) }
+    if !(t.find(sf::t("android-misc.personal.restart.confirmTitle")) is Some(_)) { panic("what it costs asked first: " + at) }
+    t.click(.Button, label=sf::t("android-misc.personal.restart.confirmGo"))
     t.run_for(ui::move_most_ms)
     if !(collections::arr_map(asked, fn(a) { a.0 }) == ["adb.personalJoin", "adb.personalRestart"]) { panic("assert_eq failed at security_wbtest.mbt:1391: " + at) }
   }
@@ -1391,4 +1406,71 @@ test "安全: mixed-brand card shows on still.fail with guide button and on mono
   if !(drawn_whole(big, "检测到混用 still.fail 与 monoid")) { panic("assertion failed at security_wbtest.mbt:1478: expected true") }
   let big_faults = big.audit()
   if !(big_faults.is_empty()) { panic("assertion failed at security_wbtest.mbt:1480: " + big_faults.join(" | ")) }
+}
+
+///|
+test "a device's stand in safe mode is one at a time where the core says several at once: what cannot be changed here first, then the root replaced under it, then its person's own lock begun anew" {
+  let lock = fn(top : Array[(String, codec::Json)], me : Array[(String, codec::Json)]) -> Option[codec::Json] {
+    Some(settings::obj(collections::arr_concat(top, [("me", settings::obj(me))])))
+  }
+  let root = ("replacedGenesis", settings::str(utf16::str_repeat("ab", 32)))
+  let forget = ("forgetText", settings::str("是我做的，继续"))
+  let rebound = ("reboundText", settings::str("已将这台设备设为你唯一的受信任设备"))
+  let needs = ("needsAppText", settings::str("请先安装客户端"))
+  let cases : Array[(String, Option[codec::Json], settings::LockStand)] = [
+    ("nothing said", lock([], []), settings::LockStand::Asks),
+    ("the root replaced alone", lock([root], []), settings::LockStand::RootReset),
+    ("its person's lock begun anew alone", lock([], [forget]), settings::LockStand::Replaced),
+    // (the two at once: verified against the workspace's root first, never 是我做的，继续 under its title)
+    ("the root replaced and its person's lock begun anew", lock([root], [forget]), settings::LockStand::RootReset),
+    // (what was said of it stays the page's; the root's verification is offered under it all the same: the pages'
+    // own test, lock_needs_app_wbtest's lock-root-reset-rebound)
+    ("the root replaced, made their only trusted device", lock([root], [rebound]), settings::LockStand::Rebound),
+    ("the root replaced, a web page nobody can approve", lock([root], [needs]), settings::LockStand::NeedsApp),
+    ("a web page and made their only device", lock([], [needs, rebound, forget]), settings::LockStand::NeedsApp),
+    ("not read", Option::None, settings::LockStand::Asks),
+  ]
+  for c in cases {
+    if !(settings::lock_stand_of(c.1) == c.2) { panic("its stand: " + c.0) }
+  }
+}
+
+///|
+test "the reset's command is this product's: monoid lock reset on monoid, stillfail lock reset on still.fail" {
+  let was = sf::product()
+  sf::set_product("monoid")
+  if !(settings::lock_reset_command() == "monoid lock reset") { panic("on monoid: " + settings::lock_reset_command()) }
+  sf::set_product("still.fail")
+  if !(settings::lock_reset_command() == "stillfail lock reset") { panic("on still.fail: " + settings::lock_reset_command()) }
+  sf::set_product(was)
+}
+
+///|
+test "安全, at each width and with either hand, the workspace's root replaced under a device trusted by the record it kept: 重新验证此设备 pressed asks lock.adoptNewRoot of the root its stations keep, once, then its code is asked for" {
+  for pair in page_cases { let (w, platform) = pair;
+    let asked : Array[(String, codec::Json)] = []
+    let t = setting_tester(.Security, w, platform=platform, mode="lock-root-reset-security", over=fn(base) {
+      sfbase::Source::{ ..base, call: fn(name, params, done) {
+        if name.starts_with("lock.") {
+          asked.push((name, params))
+        }
+        (base.call)(name, params, done)
+      } }
+    })
+    t.run_for(ui::move_most_ms)
+    let at = "\{dmath::format_double_shortest(w)} platform \{platform}"
+    let label = sf::t("web-pages.security.rootResetGo")
+    if !(drawn_whole(t, label)) { panic("重新验证此设备 drawn whole: " + at) }
+    if !(t.find(sf::t("web-pages.security.pairEnter")) is Option::None) { panic("no code asked for before it is pressed: " + at) }
+    let faults = t.audit()
+    if !(faults.is_empty()) { panic(at + ": " + faults.join(" | ")) }
+    scrolled_to(t, w, label)
+    t.click(.Button, label=label)
+    t.run_for(ui::move_most_ms)
+    if !(collections::arr_map(asked, fn(a) { a.0 }) == ["lock.adoptNewRoot"]) { panic("lock.adoptNewRoot asked once: " + at + ": " + collections::arr_map(asked, fn(a) { a.0 }).join(",")) }
+    if !(utf16::len(settings::text(Some(asked[0].1), "expectedGenesis")) == 64 && settings::text(Some(asked[0].1), "workspace") != "") { panic("of the root its stations keep, in its workspace: " + at) }
+    if !(t.find(sf::t("web-pages.security.pairEnter")) is Some(_)) { panic("its code asked for once the try began: " + at) }
+    let after = t.audit()
+    if !(after.is_empty()) { panic(at + " pressed: " + after.join(" | ")) }
+  }
 }

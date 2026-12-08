@@ -139,6 +139,7 @@ fn relay_people_of(w : World, groups : host_connects::GroupBridge, v : RelayVia,
           let fs : Array[(String,base_codec::Json)] = [("id",base_codec::json_str(id)),("name",base_codec::json_str(shown))]
           let squash = fn(s : String) -> String { station_common::ascii_lower(s.replace(" ","").replace("\t","")) }
           if full != "" && squash(full) != squash(shown) { fs.push(("aka",base_codec::json_str(full))) }
+          if field(p,"image_72") != "" { fs.push(("picture",base_codec::json_str(field(p,"image_72")))) }
           people.set(id,base_codec::json_obj(fs))
         }
         cursor = field(prop(d,"response_metadata"),"next_cursor")

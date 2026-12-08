@@ -70,8 +70,18 @@ function keep(storage: KeptIn, p: Pending): void {
   }
 }
 
-function forget(storage: KeptIn): void {
+function isKept(storage: KeptIn, expected: Pending): boolean {
   try {
+    return storage.getItem(PENDING) === JSON.stringify(expected);
+  } catch {
+    return false;
+  }
+}
+
+function forget(storage: KeptIn, expected?: Pending): void {
+  try {
+    // Claim replies may clear only the exact entry that claimCall wrote.
+    if (expected && !isKept(storage, expected)) return;
     storage.removeItem(PENDING);
   } catch {
     // Nothing kept to take away.
@@ -109,7 +119,11 @@ export function claimer(p: Pending, handed: readonly { sub: string }[]): string 
 /** The claim call for the code kept, as `account` (the core's `account.claimReferral`), remembered as tried by it. */
 export function claimCall(storage: KeptIn, p: Pending, account: string): { id: number; call: string; params: { account: string; code: string } } {
   keep(storage, { code: p.code, at: p.at, account });
-  return { id: REFERRAL_CLAIM, call: "account.claimReferral", params: { account, code: p.code } };
+  return claimRequest(p.code, account);
+}
+
+function claimRequest(code: string, account: string) {
+  return { id: REFERRAL_CLAIM, call: "account.claimReferral", params: { account, code } };
 }
 
 /** How many times a claim the core refused as asked under an older authorization (`auth_stale`) is asked again. */
@@ -126,7 +140,7 @@ const STALE_AGAIN = 2;
 export class ReferralClaimer {
   #auth = new ClientAuthTracker();
   #wanted = false;
-  #sent = false;
+  #sent: (Pending & { account: string }) | null = null;
   #again = STALE_AGAIN;
   readonly #storage: () => KeptIn | null;
   readonly #handed: readonly { sub: string }[];
@@ -149,7 +163,7 @@ export class ReferralClaimer {
   /** The core this page talks to is another (`rejoin`, a worker started again): its authorization heard anew. */
   reset(): void {
     this.#auth = new ClientAuthTracker();
-    this.#sent = false;
+    this.#sent = null;
   }
 
   /**
@@ -169,24 +183,32 @@ export class ReferralClaimer {
     }
     if (d.id !== REFERRAL_CLAIM) return false;
     if (d.error?.code === "auth_stale" && this.#again > 0) {
-      this.#again--;
-      this.#sent = false;
-      this.#try();
+      const storage = this.#storage();
+      const sent = this.#sent;
+      if (storage && sent && this.#now() - sent.at < KEPT_MS && isKept(storage, sent)) {
+        this.#again--;
+        // Retry the original claim. Another tab may save a new entry at any time.
+        this.#postClaim(claimRequest(sent.code, sent.account));
+      }
       return true;
     }
-    claimAnswered(this.#storage(), data);
+    claimAnswered(this.#storage(), data, this.#sent);
     return true;
   }
 
   #try(): void {
-    if (!this.#wanted || this.#sent || !this.#auth.ready) return;
+    if (!this.#wanted || this.#sent !== null || !this.#auth.ready) return;
     const storage = this.#storage();
     const p = pending(storage, this.#now());
     if (!storage || !p) return;
     const account = claimer(p, this.#handed);
     if (account === null) return;
     const call = claimCall(storage, p, account);
-    this.#sent = true;
+    this.#sent = { code: p.code, at: p.at, account };
+    this.#postClaim(call);
+  }
+
+  #postClaim(call: ReturnType<typeof claimRequest>): void {
     this.#post({ ...call, auth: this.#auth.callAuth(call.call, call.params) });
   }
 }
@@ -202,13 +224,12 @@ export function refusedForGood(error: unknown): boolean {
 
 /**
  * The core's answer to the claim (`data` what the worker said): true where it was that answer. Claimed, or refused for
- * good, the code goes; else it stays for the next page.
+ * good, remove only the pending entry that this request claimed. Another tab can save a new entry while it waits.
  */
-export function claimAnswered(storage: KeptIn | null, data: unknown): boolean {
+export function claimAnswered(storage: KeptIn | null, data: unknown, sent: Pending | null): boolean {
   if (typeof data !== "object" || data === null) return false;
   const d = data as { id?: unknown; ok?: unknown; error?: unknown };
   if (d.id !== REFERRAL_CLAIM) return false;
-  if (!storage) return true;
-  if ("ok" in d || refusedForGood(d.error)) forget(storage);
+  if (storage && sent && ("ok" in d || refusedForGood(d.error))) forget(storage, sent);
   return true;
 }

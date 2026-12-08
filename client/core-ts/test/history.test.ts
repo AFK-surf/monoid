@@ -6,7 +6,7 @@ import { args, doing } from "../src/activity.ts";
 import { activity, hint, parsePrompt, parseTasks, presentHistory, type Context } from "../src/history.ts";
 import { holdLanguage } from "../src/i18n.ts";
 import { markdown } from "../src/markdown.ts";
-import { heardFiles, readItem } from "../src/elsewhere.ts";
+import { heardFiles, readItem, sending } from "../src/elsewhere.ts";
 import { sentHead } from "../src/sent-from.ts";
 
 holdLanguage();
@@ -1168,4 +1168,74 @@ test("windows backslash paths show basenames in history attachments and step sum
   assert.equal(step.rows[0].content.said, "D:\\Work\\src\\app.ts");
   assert.ok(String(step.summary).includes("（app.ts、main.ts）"), `expected basenames in summary, got ${String(step.summary)}`);
   assert.ok(!String(step.summary).includes("D:\\Work"), `expected no full Windows path in summary, got ${String(step.summary)}`);
+});
+
+test("agy 1.5.26+ MCP Tool calls unwrap in elsewhere, history, and activity", () => {
+  const feishuCall = JSON.stringify({
+    Arguments: { to: "oc_67c6/om_x100", text: "plain L1 masking rule" },
+    ServerName: "stillfail",
+    ToolName: "chat_post",
+  });
+  assert.deepEqual(sending("MCP Tool chat_post", feishuCall), { to: "oc_67c6/om_x100", text: "plain L1 masking rule" });
+  const read = readItem(7, {
+    at: "2026-12-08T05:45:00.000Z",
+    kind: "tool_call",
+    tool: "MCP Tool chat_post",
+    callId: "c-feishu",
+    text: feishuCall,
+  });
+  assert.ok(read !== null && "said" in read && read.said.length === 1);
+  assert.equal(read.said[0]!.to, "oc_67c6/om_x100");
+  assert.equal(read.said[0]!.text, "plain L1 masking rule");
+
+  // Third-party MCP tool named chat_post must not be mistaken for stillfail chat_post.
+  const thirdPartyCall = JSON.stringify({
+    Arguments: { to: "oc_67c6/om_x100", text: "not stillfail" },
+    ServerName: "github",
+    ToolName: "chat_post",
+  });
+  assert.equal(sending("MCP Tool chat_post", thirdPartyCall), null);
+
+  // Truncated before ServerName/ToolName when Arguments is the sole parsed key.
+  const truncatedCall = '{"Arguments":{"to":"oc_67c6/om_x100","text":"kept"}\n… (40 more characters)';
+  assert.deepEqual(sending("MCP Tool chat_post", truncatedCall), { to: "oc_67c6/om_x100", text: "kept" });
+
+  // History renders unwrapped MCP Tool chat_post, chat_state, and skill_read cleanly.
+  const h = presentHistory(
+    {
+      timeline: [
+        { kind: "user", text: '<message via="feishu" thread="oc_67c6/om_x100" from="Lin (lin@example.com)" ts="1.0">what is L1</message>' },
+        {
+          kind: "tool_call",
+          tool: "MCP Tool skill_read",
+          callId: "sk1",
+          text: JSON.stringify({ Arguments: { name: "stillfail" }, ServerName: "stillfail", ToolName: "skill_read" }),
+        },
+        { kind: "tool_result", callId: "sk1", ok: true, text: "ok" },
+        { kind: "tool_call", tool: "MCP Tool chat_post", callId: "p1", text: feishuCall },
+        { kind: "tool_result", callId: "p1", ok: true, text: "Posted to oc_67c6/om_x100." },
+        {
+          kind: "tool_call",
+          tool: "MCP Tool chat_state",
+          callId: "st1",
+          text: JSON.stringify({ Arguments: { kind: "need_human", need: "confirm public key" }, ServerName: "stillfail", ToolName: "chat_state" }),
+        },
+        { kind: "tool_result", callId: "st1", ok: true, text: "Recorded state need_human." },
+      ],
+    },
+    cx([], [], []),
+  );
+  assert.deepEqual(
+    h.items.map((it: J) => it.body.kind),
+    ["received", "group", "post", "mark"],
+  );
+  assert.equal(h.items[1].body.content.rows[0].content.said, "读取技能 stillfail");
+  assert.equal(h.items[2].body.content.text, "plain L1 masking rule");
+  assert.equal(h.items[3].body.content.ends, "human");
+  assert.equal(
+    activity({
+      steps: [{ step: "tool", tool: "MCP Tool chat_post", input: feishuCall, ended: false }],
+    }).now.key,
+    "reply",
+  );
 });

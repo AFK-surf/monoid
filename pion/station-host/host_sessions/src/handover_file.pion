@@ -457,12 +457,13 @@ fn settle_for_handover_at(w_opt : Option[World], e : SessionEngine, db : sql_db:
     }
     if is_aborted_recovery_open(db, owner, key, run, error) {
       let _ = owner.active.remove(key)
+      wake_turn_waiters(owner, key)
       match w_opt { Some(w) => run.input.release(w); None => () }
       let _ = e.store("setRunning", [base_codec::json_str(key), base_codec::json_bool(true)])
       continue
     }
     match finish_with(w_opt, e, db, key, run.turn, error, wall_now(), group_bridge=Some(owner.group_bridge), data=owner.data, fail_kind=fail_kind) {
-      Ok(_) => if error.is_none() { let _ = owner.active.remove(key); arm_waiting_after_turn(db, owner, key, run.turn, owner.mono_ms()) }
+      Ok(_) => if error.is_none() { let _ = owner.active.remove(key); wake_turn_waiters(owner, key); arm_waiting_after_turn(db, owner, key, run.turn, owner.mono_ms()) }
       Err(why) => log_err("handover: a turn under way not ended: " + why)
     }
   }

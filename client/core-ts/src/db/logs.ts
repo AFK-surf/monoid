@@ -1,6 +1,7 @@
 // Thread entries, letters, session transcripts, log caches/spans/revisions, room eviction, and message search (account.ts).
 import type { SqlValue } from "../host.ts";
 import { lowerBound, upperBound } from "../ordered.ts";
+import { get } from "../util.ts";
 import { work } from "../work.ts";
 import { Cache, type DbEnv, type J, K, type LogTable, frozen, like, logColumns, logId, parse } from "./collection.ts";
 import { LogIndex, LogIndices } from "./log-index.ts";
@@ -21,6 +22,10 @@ const saidKey = (stations: string[], terms: string[], limit: number) => JSON.str
 /// How many changes of a log are kept said (`logPutSince`), and of how many logs.
 const LOG_PUTS_KEPT = 64;
 const LOG_PUTS_LOGS = 512;
+
+/// Lightweight per-message metadata for a chat's outline (`peopleOutline`): read solely from covering `entry_person`
+/// without touching `entry.json`, edits, or JSON.parse.
+export type PersonMeta = { seq: number; at: number | null; author: string };
 
 export class LogsStore {
   readonly #env: DbEnv;
@@ -377,6 +382,91 @@ export class LogsStore {
       out.set(n, this.#logItem(table, station, id, n, r[1]));
     }
     return out;
+  }
+
+  /// People's messages in a chat up to entry `upTo`, returning only `(seq, at, author)` from covering index
+  /// `entry_person` (zero `entry` table reads, zero `JSON.parse`, zero edit lookups).
+  peopleOutline(station: string, thread: number, upTo: number): PersonMeta[] {
+    if (upTo <= 0) return [];
+    const rows = this.#env.sql.all(
+      "SELECT n, json_extract(json, '$.at'), json_extract(json, '$.author') FROM entry INDEXED BY entry_person WHERE station = ? AND thread = ? AND n BETWEEN 1 AND ? AND json_extract(json, '$.kind') = 'message' AND json_extract(json, '$.authorKind') = 'person' ORDER BY n",
+      [station, thread, upTo],
+    );
+    work.logNumbers += rows.length;
+    const out: PersonMeta[] = [];
+    for (const r of rows) {
+      const seq = r[0] as number;
+      const rawAt = r[1];
+      const at = typeof rawAt === "number" && Number.isInteger(rawAt) && rawAt >= 0 && rawAt <= Number.MAX_SAFE_INTEGER ? rawAt : null;
+      const author = typeof r[2] === "string" ? r[2] : "";
+      out.push({ seq, at, author });
+    }
+    return out;
+  }
+
+  /// Targeted person messages and their edits for a bounded set of `seqs` up to entry `upTo` (`chat.outline.rows` and
+  /// batched `chat.said.mine`), reading only the requested entries by PK and their edits via `entry_edit` (no temp B-tree).
+  peopleEntriesOf(station: string, thread: number, upTo: number, seqs: readonly number[]): { held: Map<number, J>; edits: Map<number, number[]> } {
+    const held = new Map<number, J>();
+    const edits = new Map<number, number[]>();
+    if (upTo <= 0 || seqs.length === 0) return { held, edits };
+    const id = String(thread);
+    const unique: number[] = [];
+    const seen = new Set<number>();
+    for (const s of seqs) {
+      if (Number.isInteger(s) && s >= 1 && s <= upTo && !seen.has(s)) {
+        seen.add(s);
+        unique.push(s);
+      }
+    }
+    if (unique.length === 0) return { held, edits };
+    const missing: number[] = [];
+    const candidates = new Map<number, J>();
+    for (const n of unique) {
+      const item = this.#logCache.get(K("entry", station, id, n));
+      if (item === undefined) missing.push(n);
+      else candidates.set(n, item);
+    }
+    for (let i = 0; i < missing.length; i += PEOPLE_READ_AT_ONCE) {
+      const some = missing.slice(i, i + PEOPLE_READ_AT_ONCE);
+      const rows = this.#env.sql.all(
+        "SELECT e.n, e.json FROM json_each(?) AS k CROSS JOIN entry AS e WHERE e.station = ? AND e.thread = ? AND e.n = k.value AND e.n BETWEEN 1 AND ? AND json_extract(e.json, '$.kind') = 'message' AND json_extract(e.json, '$.authorKind') = 'person'",
+        [JSON.stringify(some), station, thread, upTo],
+      );
+      work.logRows += rows.length;
+      for (const r of rows) candidates.set(r[0] as number, this.#logItem("entry", station, id, r[0] as number, r[1]));
+    }
+    const personSeqs: number[] = [];
+    for (const n of unique) {
+      const item = candidates.get(n);
+      if (item !== undefined && get(item, "kind") === "message" && get(item, "authorKind") === "person") {
+        held.set(n, item);
+        personSeqs.push(n);
+      }
+    }
+    if (personSeqs.length === 0) return { held, edits };
+    for (let i = 0; i < personSeqs.length; i += PEOPLE_READ_AT_ONCE) {
+      const some = personSeqs.slice(i, i + PEOPLE_READ_AT_ONCE);
+      const rows = this.#env.sql.all(
+        "SELECT e.n, e.json FROM json_each(?) AS k CROSS JOIN entry AS e INDEXED BY entry_edit WHERE e.station = ? AND e.thread = ? AND json_extract(e.json, '$.kind') = 'edit' AND json_extract(e.json, '$.target') = k.value AND e.n BETWEEN 1 AND ?",
+        [JSON.stringify(some), station, thread, upTo],
+      );
+      work.logRows += rows.length;
+      for (const r of rows) {
+        const n = r[0] as number;
+        const item = this.#logItem("entry", station, id, n, r[1]);
+        const target = get(item, "target");
+        if (typeof target !== "number") continue;
+        const list = edits.get(target);
+        if (list === undefined) edits.set(target, [n]);
+        else if (!list.includes(n)) list.push(n);
+        held.set(n, item);
+      }
+    }
+    for (const list of edits.values()) {
+      if (list.length > 1) list.sort((a, b) => a - b);
+    }
+    return { held, edits };
   }
 
   /// What people said in a chat up to entry `upTo`, as its outline reads it (views.ts #peopleSaid): its people's messages

@@ -31,9 +31,17 @@ pub struct ScreenService {
   notices : Mutex[Option[Channel[Bool]]]
 }
 
-fn ScreenService::new() -> ScreenService {
+pub fn ScreenService::new() -> ScreenService {
   let probe = ScreenServiceProbe::{binary:"",elevated:false,admin:false,sid:"",installed:false,running:false}
   ScreenService::{state:Mutex::new(ScreenServiceState::{probe,queued:false,want:false,step:"",failed:""}),commands:Channel::new(1),notices:Mutex::new(None)}
+}
+
+pub fn ScreenService::close(self : ScreenService) -> Unit {
+  self.commands.close()
+}
+
+pub fn ScreenService::clone(self : ScreenService) -> ScreenService {
+  ScreenService::{state:self.state,commands:self.commands,notices:self.notices}
 }
 
 pub fn ScreenService::notify_overview(self : ScreenService, dirty : Channel[Bool]) -> Unit {
@@ -166,7 +174,7 @@ fn ScreenService::step_command(
   self.set_probe(after,screen_service_failure(result,timed_out,after.installed == on),done=true)
 }
 
-fn ScreenService::run(self : ScreenService, w : World, stop : host_runtime::CancelToken, app : String) -> Unit {
+pub fn ScreenService::run(self : ScreenService, w : World, stop : host_runtime::CancelToken, app : String, timeout_ms : Int = SCREEN_SERVICE_TIMEOUT) -> Unit {
   self.set_probe(screen_service_probe(w,stop,app),"")
   while let Some((on,answer)) = self.commands.recv() {
     self.step_command(
@@ -174,8 +182,8 @@ fn ScreenService::run(self : ScreenService, w : World, stop : host_runtime::Canc
       answer,
       fn(script : String) -> (Result[String,String], Bool) {
         let started = clock_monotonic_us()
-        let result = service_ps(w,stop,script,SCREEN_SERVICE_TIMEOUT)
-        let timed_out = clock_monotonic_us()-started >= SCREEN_SERVICE_TIMEOUT.to_int64()*1000L
+        let result = service_ps(w,stop,script,timeout_ms)
+        let timed_out = clock_monotonic_us()-started >= timeout_ms.to_int64()*1000L
         (result, timed_out)
       },
       fn() -> ScreenServiceProbe { screen_service_probe(w,stop,app) },

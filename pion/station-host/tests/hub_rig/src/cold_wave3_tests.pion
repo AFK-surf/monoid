@@ -31,6 +31,10 @@ fn suite_wave3_state_question_reader(w : World) -> Unit {
       let _ = db.exec("COMMIT")
       let _ = host_sessions::read_indexes(db)
       let _ = db.run("DELETE FROM card_post_scopes WHERE thread=1", [])
+      // `wave3_fresh_db` runs `init_schema` on an empty store, which eagerly creates `entries_edits`.
+      // Drop edit indexes so `state_question` actually hits `LEGACY_EDITS_PENDING` and waits on the
+      // handover-gated `LegacyEditsCoordinator` rather than answering immediately before `cancel(c_ab)`.
+      rig_assert(db.exec("DROP INDEX IF EXISTS entries_edits; DROP INDEX IF EXISTS entries_target;").is_ok(), "drop edit indexes")
 
       // The pending legacy edits are prepared by the coordinator, held until the handover: without one a reader
       // prepares them itself and may answer before it is cancelled.

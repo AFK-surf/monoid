@@ -64,7 +64,7 @@ try {
   const ovRes = await fetch(`http://127.0.0.1:${mcpPort}/admin-api/overview`, { signal: AbortSignal.timeout(5000) });
   assert.equal(ovRes.status, 200);
   const ov = await ovRes.json();
-  assert.deepEqual(ov.features, ["terminal", "projects", "stationMove"]);
+  assert.deepEqual(ov.features, ["terminal", "projects", "stationMove", "scheduling"]);
   assert.deepEqual(ov.disabledRuntimes, ["dsh", "pi"]);
   const live = await event(first, null);
   assert.equal(live.name, "health");

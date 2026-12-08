@@ -323,6 +323,11 @@ test("handover: A->B->A file diffing, NULL-ts edits, live-key collision refusal,
   await run(data, "handover", data, "w5-handover-parity");
 });
 
+test("handover: keptSends transfer, move_on=false refusal, handed-copy return, git:true, unflushed settle drop, and #mend/dropOwed", async (t) => {
+  const data = await realpath(await sandbox(t));
+  await run(data, "handover", data, "w18-handover-told-back-flush");
+});
+
 test("disk quota reminders persist and recovery keeps remote station limits", async (t) => {
   const data = await sandbox(t);
   const ws = join(data,"workspace");
@@ -671,7 +676,7 @@ test("S3 multipart upload, abort on part failure, and Pace streaming rate limit 
   const objects = new Map();
   const completedUploads = [];
   const abortedUploads = [];
-  let pacedReqMeta = null;
+  const pacedReqs = new Map();
 
   const server = createServer((req, res) => {
     const chunks = [];
@@ -744,12 +749,12 @@ test("S3 multipart upload, abort on part failure, and Pace streaming rate limit 
         return;
       }
       if (req.method === "PUT") {
-        if (key === "p/paced.bin") {
-          pacedReqMeta = {
+        if (key.startsWith("p/paced")) {
+          pacedReqs.set(key, {
             contentLength: req.headers["content-length"],
             transferEncoding: req.headers["transfer-encoding"],
             bytes: body,
-          };
+          });
         }
         objects.set(key, body);
         res.writeHead(200);
@@ -774,10 +779,21 @@ test("S3 multipart upload, abort on part failure, and Pace streaming rate limit 
   assert.deepEqual(objects.get("p/big.bin"), expectedBig, "reassembled multipart bytes match");
   assert.equal(objects.has("p/fail.bin"), false, "aborted multipart object was not committed");
   assert.equal(objects.has("p/cancel.bin"), false, "cancelled multipart object was not committed");
+  const pacedReqMeta = pacedReqs.get("p/paced.bin") ?? null;
   assert.ok(pacedReqMeta !== null, "paced PUT reached local HTTP server");
   assert.equal(pacedReqMeta.contentLength, String(65536 * 5 + 7), "paced PUT sent exact Content-Length");
   assert.equal(pacedReqMeta.transferEncoding, undefined, "paced PUT was not chunked");
   assert.deepEqual(pacedReqMeta.bytes, Buffer.alloc(65536 * 5 + 7, 7), "paced PUT bytes intact");
+  const ledbatBase = pacedReqs.get("p/paced-ledbat-base.bin") ?? null;
+  assert.ok(ledbatBase !== null, "LEDBAT baseline PUT reached local HTTP server");
+  assert.equal(ledbatBase.contentLength, String(65536 * 5 + 7), "LEDBAT baseline PUT sent exact Content-Length");
+  assert.equal(ledbatBase.transferEncoding, undefined, "LEDBAT baseline PUT was not chunked");
+  assert.deepEqual(ledbatBase.bytes, Buffer.alloc(65536 * 5 + 7, 7), "LEDBAT baseline PUT bytes intact");
+  const ledbatHigh = pacedReqs.get("p/paced-ledbat-high.bin") ?? null;
+  assert.ok(ledbatHigh !== null, "LEDBAT high-RTT PUT reached local HTTP server");
+  assert.equal(ledbatHigh.contentLength, String(65536 * 3 + 7), "LEDBAT high-RTT PUT sent exact Content-Length");
+  assert.equal(ledbatHigh.transferEncoding, undefined, "LEDBAT high-RTT PUT was not chunked");
+  assert.deepEqual(ledbatHigh.bytes, Buffer.alloc(65536 * 3 + 7, 9), "LEDBAT high-RTT PUT bytes intact");
 });
 
 test("log-export blocks disabled leaks and cancels an 8s slow collector within the 5s shutdown budget", async (t) => {

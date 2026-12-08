@@ -1,6 +1,7 @@
 import "base_codec"
 import "i18n"
 import "lock"
+import "protocol"
 
 // lock-own-outside.test.ts:19. Workspace signing survives while the personal lock awaits approval.
 test "b6b2b own outside: a workspace signer can join their personal lock from Security" {
@@ -49,6 +50,26 @@ test "b6b2b own outside: a workspace signer can join their personal lock from Se
   let me = base_codec::json_get(value, "me").unwrap_or(base_codec::json_null())
   lw_must(pt_js(me, "confirmed") == "true" && pt_js(me, "waiting") == "false" && pt_js(value, "signs") == "true", "this device remains admitted and signing")
   lw_must(pt_js(me, "ownLock") == "true" && base_codec::json_get(me, "ownStep").is_none(), "Security offers the personal approval within safe mode")
+  // A try to verify a replaced workspace root begun meanwhile (`lock.adoptNewRoot`, `lockView`'s `adoptingRoot`): the
+  // device stays what it is by itself (confirmed by the root it kept, off its person's own lock), only its `pair` is
+  // that try's, saying which root it verifies, and nothing is offered to begin anew while it goes.
+  let other_root = lw_hash(person)
+  w.fresh.adopt_begin_k(PairAdopt::{ ws: PT_WS, expected: other_root, old_genesis: lw_hash(genesis), old_hash: lw_hash(genesis) }, [], fn(_ : Result[Unit, protocol::CoreError]) -> Unit { })
+  pt_settle(w.rt)
+  pt_call(w.fresh, 9111, "lock.state", ws)
+  pt_settle(w.rt)
+  let adopting_me = base_codec::json_get(base_codec::json_get(pt_or_null(pt_answer(w.fresh, 9111)), "ok").unwrap_or(base_codec::json_null()), "me").unwrap_or(base_codec::json_null())
+  let adopting_pair = base_codec::json_get(adopting_me, "pair").unwrap_or(base_codec::json_null())
+  lw_must(pt_js(adopting_me, "ownLock") == "true" && pt_js(adopting_me, "confirmed") == "true" && pt_js(adopting_me, "waiting") == "false", "what the device is by itself kept while a root is verified: " + base_codec::json_stringify(adopting_me))
+  lw_must(proto_str(adopting_pair, "adoptRoot") == Some(other_root) && proto_str(adopting_pair, "state").is_some(), "its pair the root's try, naming the root: " + base_codec::json_stringify(adopting_pair))
+  lw_must(base_codec::json_get(adopting_me, "restartText").is_none() && base_codec::json_get(adopting_me, "restartNoteText").is_none(), "nothing begun anew while a root is verified")
+  // (the try let go of: its person's own lock's ask is the device's `pair` again, naming no root)
+  w.fresh.pair_cancel()
+  pt_settle(w.rt)
+  pt_call(w.fresh, 9112, "lock.state", ws)
+  pt_settle(w.rt)
+  let let_go_me = base_codec::json_get(base_codec::json_get(pt_or_null(pt_answer(w.fresh, 9112)), "ok").unwrap_or(base_codec::json_null()), "me").unwrap_or(base_codec::json_null())
+  lw_must(pt_js(let_go_me, "ownLock") == "true" && !base_codec::json_stringify(let_go_me).contains("adoptRoot"), "no root named once its try is let go of: " + base_codec::json_stringify(let_go_me))
 
   pt_call(w.fresh, 912, "rig.setMode", mode)
   pt_settle(w.rt)

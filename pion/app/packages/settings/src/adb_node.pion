@@ -296,16 +296,26 @@ pub fn personal_lock_node(b : view::View, core : Core, p : () -> Option[codec::J
       "outside" => {
         let state = fn() { text(field(p(), "pair"), "state") }
         let approvers = fn() { items(p(), "approvers") }
+        // (an approval asked for on this page, however it ended: a refusal that began no try, the core's
+        // `personal_unheld`, leaves no state, and what it tells the person to choose must be there to choose)
+        let asked : signals::Signal[Bool] = signals::signal(false)
         sf::waiting_page_node(w, "shield-check", fn() { tr("android-misc.adb.lock.join") }, outside_note, fn(col) {
           col.show(fn() { state() != "" && state() != "done" }, fn(j) { personal_join_node(j, core, p) }, loc="src/sfapp/settings/adb_node.pion@stillfail")
           col.show(fn() { state() == "" || state() == "none" || state() == "failed" || state() == "done" }, fn(s) {
-            primary(s, tr("web-pages.security.request"), "adb.personalJoin")
+            sf::button_node(s, fn() { tr("web-pages.security.request") }, fn() {
+              asked.set(true)
+              act(core, tr("web-pages.security.request"), "adb.personalJoin", signals::untracked(said))
+            }, tone=.Primary, busy=doing, disabled=doing, loc="src/sfapp/settings/adb_node.pion@stillfail")
+            |> ignore
           }, loc="src/sfapp/settings/adb_node.pion@stillfail")
-          // (no device of theirs to be found: only then, or where there is none to ask at all, nothing kept of theirs
-          // holding by its signatures, the core's `personal_unheld`)
-          col.show(fn() { state() == "none" || state() == "failed" || (state() == "" && approvers().length() == 0) }, fn(s) {
+          // (no device of theirs to be found, once asked: never before an ask was tried, the page's first sight being
+          // the request alone, nor after an ask that failed for a moment while there are devices to ask; what it
+          // costs asked first, with the ask again beside it: restart_own_dialog)
+          col.show(fn() { state() == "none" || state() == "failed" || (state() == "" && approvers().length() == 0 && asked.get() && !doing()) }, fn(s) {
             sf::button_node(s, fn() { tr("android-misc.personal.restart") }, fn() {
-              act(core, tr("android-misc.personal.restart"), "adb.personalRestart", signals::untracked(said))
+              restart_own_dialog(fn() { act(core, tr("android-misc.personal.restart"), "adb.personalRestart", signals::untracked(said)) }, fn() {
+                act(core, tr("web-pages.security.request"), "adb.personalJoin", signals::untracked(said))
+              })
             }, tone=.Ghost, disabled=doing, loc="src/sfapp/settings/adb_node.pion@stillfail")
             |> ignore
             sf::words_node(s, restart_note, fn() { personal_note_centred }, loc="src/sfapp/settings/adb_node.pion@stillfail")

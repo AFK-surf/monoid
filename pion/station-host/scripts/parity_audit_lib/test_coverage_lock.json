@@ -655,5 +655,42 @@
     "bugs_fixed": [],
     "missing_assertions": [],
     "notes": "Full parity closed: crypto/canonical/role/admission, pending-pin reload, joined-to-home promotion via succeed(), and live per-workspace `lock reset --workspace` + CloudStore::reload_lock_if_changed (lock.test.ts:677-706) all ported."
+  },
+  {
+    "ts_file": "station/test/lock-linear.test.ts",
+    "status": "ported_new",
+    "pion_tests": [
+      {
+        "file": "pion/station-main/packages/station_cloud/src/linear_lock_test.pion",
+        "test": "a bound member's devices are their log's in a lock that did not move; the log not kept fails closed for them; settings an owner's"
+      },
+      {
+        "file": "pion/station-main/packages/station_cloud/src/linear_lock_test.pion",
+        "test": "a device not on its member's log signs no web page of theirs into force, nor a binding of them to another log (PoC-1, PoC-2)"
+      },
+      {
+        "file": "pion/station-main/packages/station_cloud/src/linear_lock_test.pion",
+        "test": "a rebinding counts by recovery only where both logs pin the same 24-word key under the workspace's tag"
+      },
+      {
+        "file": "pion/station-host/host_mesh/src/member_builds_settings_test.pion",
+        "test": "parity(device-builds): a chain that did not move holding `settings` tells a core under SETTINGS_FROM_BUILD to update; one without tells nobody"
+      },
+      {
+        "file": "pion/station-host/host_mesh/src/lock_linear_parity_test.pion",
+        "test": "parity(lock-linear): bound member devices, live revocation via lock_role_in, cross-workspace web approval/removal/expiry, unbound members, needs and logs_of_ws"
+      },
+      {
+        "file": "pion/station-host/host_mesh/src/lock_linear_parity_test.pion",
+        "test": "parity(lock-linear): settings cloud_keys + owner-only, PoC-1/PoC-2 live vs revoked signer, retired binding & removed_webs revoking chain web copies"
+      },
+      {
+        "file": "pion/station-host/host_mesh/src/lock_linear_parity_test.pion",
+        "test": "parity(lock-linear): a passkey put in by a member's device neither puts a web page in nor rebinds its member (lock-linear.test.ts:191)"
+      }
+    ],
+    "bugs_fixed": [],
+    "missing_assertions": [],
+    "notes": "Full parity closed: linear workspace lock personal-log device/web resolution, live revocation via host_mesh lock_role_in/member_gone, cross-workspace web approval/removal/expiry, unbound members, fail-closed needs & logs_of_ws, owner-only settings + grant_keys + SETTINGS_FROM_BUILD 426 floor, PoC-1/PoC-2 live vs revoked signers, passkey signer refusal (lock-linear.test.ts:191), 24-word recovery succession, and Person.removed_webs revoking chain web copies all verified (RED->GREEN mutation verified)."
   }
 ]

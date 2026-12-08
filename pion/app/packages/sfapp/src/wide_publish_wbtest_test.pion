@@ -39,6 +39,15 @@ test "wide: 分享图片 from the chat's info: the picture as it would be over t
   if !(t.find("已允许使用 Axiom 查询 token") is Some(_)) { panic("assertion failed at wide_publish_wbtest.mbt:33: expected true") }
   // each message's box to tick in a column of its own before them (and before their pictures out in the margin)
   if !(ticks_before_words(t, sf::message_avatar_reach)) { panic("assertion failed at wide_publish_wbtest.mbt:35: " + repr_array(collections::arr_map(collections::arr_map(t.all(.Checkbox, label="放进图片"), fn(n) { n.rect }), fn(x) { repr_tuple([dmath::format_double_shortest(x.0), dmath::format_double_shortest(x.1), dmath::format_double_shortest(x.2), dmath::format_double_shortest(x.3)]) })).to_string()) }
+  let ticks = t.all(.Checkbox, label="放进图片")
+  if !(collections::arr_all(ticks, fn(tick) { tick.check == Some(.Off) })) { panic("Share as image must open with no messages selected") }
+  if !(collections::opt_unwrap(t.query(.Button, label="复制图片")).disabled) { panic("Copy must be disabled with no selection") }
+  t.click(.Button, label="全选")
+  if !(collections::arr_all(t.all(.Checkbox, label="放进图片"), fn(tick) { tick.check == Some(.On) })) { panic("Select All must select every message") }
+  t.click(.Button, label="取消全选")
+  if !(collections::arr_all(t.all(.Checkbox, label="放进图片"), fn(tick) { tick.check == Some(.Off) })) { panic("Deselect All must clear every message") }
+  if !(collections::opt_unwrap(t.query(.Button, label="复制图片")).disabled) { panic("Copy must be disabled after Deselect All") }
+  t.click(.Button, label="全选")
   t.click(.Button, label="复制图片")
   t.frame()
   if !(t.shots().length() == 1) { panic("assert_eq failed at wide_publish_wbtest.mbt:38") }

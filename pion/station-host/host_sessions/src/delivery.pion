@@ -52,30 +52,47 @@ fn person_thread_entry_json(thread : Int64, n : Int64, ts : String, author : Str
   ])
 }
 
-fn message(w : World, db : sql_db::Db, data : String, id : String, body : String, author : String, events : Option[MemberEvents] = None, owner : Option[TurnOwner] = None) -> host_http::Reply {
+fn message(w : World, db : sql_db::Db, data : String, id : String, body : String, author : String, events : Option[MemberEvents] = None, owner : Option[TurnOwner] = None, lang : String = "", viewer_ws : String = "") -> host_http::Reply {
   let thread = match sql_db::parse_int64_strict(id) { Some(i) if i > 0L => i; _ => return reply(400,"invalid thread") }
+  let parsed = match base_codec::json_parse(body) { Ok(j) => j; Err(_) => base_codec::json_null() }
   let text = match IncomingMessage::from_json(body) { Ok(v) => v.text.trim(); _ => "" }
   // (a chat handed to another station and shown there: said where it went, run nothing here)
   match moved_from_thread(db,thread) {
-    Some(m) => return reply(409,base_codec::json_stringify(base_codec::json_obj([("error",base_codec::json_str(host_upkeep::config_lang(w,data).tr("station.move.movedThere",[]))),("moved",m)])))
+    Some(m) => return reply(409,base_codec::json_stringify(base_codec::json_obj([("error",base_codec::json_str(host_upkeep::config_lang(w,data).in_lang(lang).tr("station.move.movedThere",[]))),("moved",m)])))
     None => ()
   }
   // (its files moved into the chat's uploads before its message goes in, as hub.ts `attachments` does)
-  let given = match base_codec::json_parse(body) { Ok(j) => base_codec::json_get(j,"attachments").unwrap_or(base_codec::json_null()); Err(_) => base_codec::json_null() }
+  let given = base_codec::json_get(parsed,"attachments").unwrap_or(base_codec::json_null())
   let files = match message_attachments(db,data,thread,given) { Ok(f) => f; Err(e) => return reply(400,e) }
-  if text == "" && files.is_none() { return reply(400,"a message needs text") }
+  let raw_quotes = base_codec::json_get(parsed,"quotes").unwrap_or(base_codec::json_null())
+  let (quotes_json, quotes_count) = parse_message_quotes(w, data, raw_quotes)
+  if text == "" && files.is_none() && quotes_count == 0 { return reply(400,"a message needs text") }
+  let answered_card : Option[Int64] = match check_quoted_card_option(w, data, lang, db, thread, text, files.is_some(), raw_quotes) {
+    Ok(QuotedCardCheck::Allow(ans)) => ans
+    Ok(QuotedCardCheck::Conflict(rep)) => return rep
+    Ok(QuotedCardCheck::NeedPrep(_)) => return said(503, "card lookup is not ready")
+    Err(e) => return reply(500, e.message)
+  }
+  let client = sanitize_client_header(base_codec::json_get(parsed, "client").unwrap_or(base_codec::json_null()))
   let at = clock_now_ms(w)
-  let result = db.tx(fn(t : sql_db::Db) -> Result[Int64,sql_db::SqlError] {
+  let result = db.tx(fn(t : sql_db::Db) -> Result[(Int64, Option[base_codec::Json]),sql_db::SqlError] {
     let tid = sql_db::int64_to_json(thread)
     let row = match t.first("SELECT hidden_by,created_by FROM threads WHERE id=?1",[tid])? { Some(r) => r; None => return Err(reject("unknown thread")) }
     if text_column(row,"hidden_by") == "manual" { return Err(reject("that chat was archived by hand")) }
     let targets = recipients(t,tid,None)?
-    let msg = station_store::NewMessage::{thread:thread,ts:None,author_kind:"person",author:author,agent_identity:None,text:Some(text),attachments:files,quotes:None,declared:None,client:None,card:None,options:None,proposal:None,at:at}
+    let msg = station_store::NewMessage::{thread:thread,ts:None,author_kind:"person",author:author,agent_identity:None,text:Some(text),attachments:files,quotes:quotes_json,declared:None,client:client,card:None,options:None,proposal:None,at:at}
     let (n,_) = station_store::insert_message_in_tx(t,msg,deliver_to=targets)?
-    Ok(n)
+    let read_n : Option[base_codec::Json] = match answered_card {
+      Some(card_n) => match t.first("INSERT INTO reads(viewer,thread,n,at) VALUES(?1,?2,?3,?4) ON CONFLICT(viewer,thread) DO UPDATE SET n=MAX(n,excluded.n),at=excluded.at RETURNING n", [base_codec::json_str(author), tid, sql_db::int64_to_json(card_n), sql_db::int64_to_json(at)])? {
+        Some(r) => Some(sql_db::row_val(r, "n"))
+        None => None
+      }
+      None => None
+    }
+    Ok((n, read_n))
   })
   match result {
-    Ok(n) => {
+    Ok((n, read_n)) => {
       if events.is_some() || owner.is_some() {
         let ts = station_store::format_message_ts(at, n)
         let entry = person_thread_entry_json(thread, n, ts, author, text, files, at)
@@ -87,6 +104,18 @@ fn message(w : World, db : sql_db::Db, data : String, id : String, body : String
             ])
             ev.tell("thread", payload, base_codec::json_obj([("sees", base_codec::json_obj([("thread", sql_db::int64_to_json(thread))]))]), None)
             ev.changed([base_codec::json_obj([("type", base_codec::json_str("thread")), ("id", sql_db::int64_to_json(thread))])])
+            match read_n {
+              Some(rn) => {
+                let viewer_j = base_codec::json_str(author)
+                ev.tell(
+                  "read",
+                  base_codec::json_obj([("thread", sql_db::int64_to_json(thread)), ("n", rn), ("viewer", viewer_j)]),
+                  base_codec::json_obj([("email", viewer_j), ("workspace", base_codec::json_str(viewer_ws))]),
+                  None,
+                )
+              }
+              None => ()
+            }
           }
           None => ()
         }
