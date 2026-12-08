@@ -128,13 +128,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     // (each home's transcripts in the one shared place, before a turn writes any: agenthome/module.ts)
     link_transcripts(data,fs_read(w,data + "/config.json").unwrap_or(""),fn(said : String) -> Unit { io_eprintln(w,said) })
     let counter = UsageCounter::new()
-    let traces_cfg = match base_codec::json_parse(fs_read(w, data + "/config.json").unwrap_or("")) {
-      Ok(doc) => match base_codec::json_get(doc, "telemetry") {
-        Some(t) => base_codec::json_get(t, "traces")
-        None => None
-      }
-      Err(_) => None
-    }
+    let lengths = TranscriptLengthsGatherer::new()
+    let traces_cfg = telemetry_traces_cfg(w, data)
     let traces_enabled = !(traces_cfg is Some(Bool(false)))
     let traces_tail = !(traces_cfg is Some(Bool(true)))
     let traces = host_mesh::Traces::new(
@@ -429,6 +424,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         slack_shown.look(w, db, data, connect_pool, slack_answered)
         let now_tick = owner.wall_ms(w)
         let now_mono = owner.mono_ms()
+        lengths.tick(db, now_mono, w=Some(w))
         let _ = consume_undelivered_session_counts(data + "/stillfail.db", profiles.pending_overviews, overview_for, publish)
         profiles.pending_overviews.expire_local(now_mono)
         if profiles.round(w,db,owner,now_tick,remoting.events.followed()) { publish() }
@@ -530,8 +526,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
           if wait_timer_ms >= 0L && (wait_ms < 0L || wait_timer_ms < wait_ms) { wait_ms = wait_timer_ms }
         }
         if serving && (wait_ms < 0L || system_cards.delay(now_tick) < wait_ms) { wait_ms = system_cards.delay(now_tick) }
-        let trace_ms = traces.next_flush_delay_ms()
-        if trace_ms >= 0L && (wait_ms < 0L || trace_ms < wait_ms) { wait_ms = trace_ms }
+        wait_ms = actor_trace_and_lengths_wait_ms(wait_ms, traces, lengths, owner.mono_ms())
         watch.at(STEP_WAITING)
         let ev = engine.wait(wait_ms)
         watch.at(match ev {
@@ -697,6 +692,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               Some(LiveEvent(session, payload)) => {
                 let now_wall = clock_now_ms(w)
                 remoting.events.tell_live(session, payload)
+                lengths.note_live_payload(db, session, payload, owner.mono_ms(), w=Some(w))
                 owner.cmft.live(owner, session, payload, now_wall)
                 active_progress_live(db, owner, session, fn() -> String { home_workspace(w, owner.data).unwrap_or("") }, payload, now_wall)
               }
@@ -1186,6 +1182,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       counter.wake.close()
       counter.done.close()
       auto_timer.stop()
+      lengths.flush(db, owner.mono_ms(), blocking=true, w=Some(w))
       counter.cache_wake.ch.close()
       awake.release(w)
       jobs.detach_all_for_handover()

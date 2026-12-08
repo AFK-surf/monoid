@@ -561,12 +561,28 @@ fn MemberEvents::sees(self : MemberEvents, viewer : host_mesh::Viewer, of : base
     }
     _ => ()
   }
-  let (sql,arg) = match (base_codec::json_get(of,"session"),base_codec::json_get(of,"job")) {
-    (Some(Str(key)),_) => ("SELECT ws FROM sessions WHERE key=?1",base_codec::json_str(key))
-    (_,Some(Str(id))) => ("SELECT s.ws FROM jobs j JOIN sessions s ON s.key=j.session_key WHERE j.id=?1",base_codec::json_str(id))
-    _ => return false
+  match base_codec::json_get(of,"session") {
+    Some(Str(key)) => {
+      match self.samples.session_ws.get(key) {
+        Some(ws) => return sees_ws(viewer, ws)
+        None => {
+          return match self.db.first("SELECT ws FROM sessions WHERE key=?1",[base_codec::json_str(key)]) {
+            Ok(Some(row)) => {
+              let ws = sql_db::row_val(row,"ws")
+              self.samples.session_ws.set(key, ws)
+              sees_ws(viewer, ws)
+            }
+            _ => false
+          }
+        }
+      }
+    }
+    _ => ()
   }
-  match self.db.first(sql,[arg]) { Ok(Some(row)) => sees_ws(viewer,sql_db::row_val(row,"ws")); _ => false }
+  match base_codec::json_get(of,"job") {
+    Some(Str(id)) => match self.db.first("SELECT s.ws FROM jobs j JOIN sessions s ON s.key=j.session_key WHERE j.id=?1",[base_codec::json_str(id)]) { Ok(Some(row)) => sees_ws(viewer,sql_db::row_val(row,"ws")); _ => false }
+    _ => false
+  }
 }
 
 // What the sessions program says changed in the store (store/rows.ts `StoreChange`), told as Node's streams tell it
@@ -588,6 +604,7 @@ fn MemberEvents::changed(self : MemberEvents, rows : Array[base_codec::Json]) ->
         }
       }
       Some(Str("sessionRemoved")) => {
+        let _ = self.samples.session_ws.remove(field(c, "key"))
         if let Some(sp) = self.status_procs {
           let k = field(c, "key")
           if k != "" { sp.note_session_removed(k) }
@@ -596,7 +613,7 @@ fn MemberEvents::changed(self : MemberEvents, rows : Array[base_codec::Json]) ->
       }
       Some(Str("thread")) => self.tell("chat-changed",base_codec::json_obj([("thread",str(c,"id"))]),sees("thread",str(c,"id")),None)
       Some(Str("threadRemoved")) => self.tell("thread-removed",base_codec::json_obj([("id",str(c,"id"))]),sees("ws",str(c,"ws")),None)
-      Some(Str("moved")) => self.tell("chat-moved",base_codec::json_obj([("session",str(c,"key")),("station",str(c,"station")),("thread",str(c,"thread")),("there",str(c,"there"))]),sees("ws",str(c,"ws")),None)
+      Some(Str("moved")) => { let _ = self.samples.session_ws.remove(field(c, "key")); self.tell("chat-moved",base_codec::json_obj([("session",str(c,"key")),("station",str(c,"station")),("thread",str(c,"thread")),("there",str(c,"there"))]),sees("ws",str(c,"ws")),None) }
       Some(Str("read")) => self.tell("read",base_codec::json_obj([("viewer",str(c,"viewer")),("thread",str(c,"thread")),("n",str(c,"n"))]),base_codec::json_obj([("email",str(c,"viewer")),("sees",base_codec::json_obj([("thread",str(c,"thread"))]))]),None)
       Some(Str("hidden")) => self.tell("hidden",base_codec::json_obj([("thread",str(c,"thread")),("hidden",str(c,"hidden"))]),base_codec::json_obj([("email",str(c,"viewer")),("sees",base_codec::json_obj([("thread",str(c,"thread"))]))]),None)
       Some(Str("muted")) => self.tell("muted",base_codec::json_obj([("thread",str(c,"thread")),("muted",str(c,"muted"))]),base_codec::json_obj([("email",str(c,"viewer")),("sees",base_codec::json_obj([("thread",str(c,"thread"))]))]),None)

@@ -611,17 +611,17 @@ fn deliver_pending_with(
   on_widget_prep : (Array[Int64]) -> Unit,
   on_start_turn : (InputBatch, Map[String, base_codec::Json], String, base_codec::Json, Option[String], String, PendingInput, String) -> Result[Bool, String],
   now_ms : Int64,
+  on_files_kick~ : Option[(Map[String, base_codec::Json]) -> Bool] = None,
 ) -> Result[Unit, String] {
   let batches = cap_order_batches(db, owner, deliver_pending_prepare(db, owner, on_legacy_prep)?)
   for batch in batches {
     let row = batch.session
     let key = text_column(row, "key")
     match only_keys { Some(ks) if !ks.contains(key) => continue; _ => () }
+    match on_files_kick { Some(kick) if !owner.active.contains(key) && kick(row) => continue; _ => () }
     if owner.rooms.held(key) || owner.tiers.holds(key) || has_auth_recheck_waiter(owner, key) || !on_cmft_ready(key) { continue }
     let newest = batch.newest()
     if owner.failed_input.get(key) == Some(newest) { continue }
-    let thawing = if owner.active.contains(key) { None } else { on_files_wait(row) }
-    if thawing == Some("") { continue }
     let running = owner.active.get(key)
     match running { Some(r) if r.pending.is_some() || r.unread || !r.steerable => continue; _ => () }
     let rt = text_column(row, "runtime")
@@ -682,8 +682,9 @@ fn deliver_pending_with(
         }
       }
       None => {
-        let delivered = on_start_turn(batch, row, key, keyarg, thawing, prompt, pending, newest)?
-        if delivered {
+        let thawing = on_files_wait(row)
+        if thawing == Some("") { continue }
+        if on_start_turn(batch, row, key, keyarg, thawing, prompt, pending, newest)? {
           commit_turn_notes(db, key, next_told)
           mark_workspace_projects_told(owner, key, proj_names, proj_tags)
         }
@@ -737,14 +738,10 @@ fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
     db,
     owner,
     only_keys,
-    fn(db_path : String, stop : host_runtime::CancelToken, box : host_runtime::Mailbox[Request]) -> Unit {
-      start_legacy_edits_prep(w, s, db_path, stop, box)
-    },
+    fn(db_path : String, stop : host_runtime::CancelToken, box : host_runtime::Mailbox[Request]) -> Unit { start_legacy_edits_prep(w, s, db_path, stop, box) },
     fn(key : String) -> Bool { cmft_ready(db, owner, key, owner.mono_ms()) },
     fn(row : Map[String, base_codec::Json]) -> Option[String] { files_wait(w, s, owner, row) },
-    fn(row : Map[String, base_codec::Json], key : String, rt_in : String, prof_in : String, pinned : Bool) -> Bool {
-      preturn_prepare_turn(Some(w), db, owner, row, key, rt_in, prof_in, pinned, owner.wall_ms(w))
-    },
+    fn(row : Map[String, base_codec::Json], key : String, rt_in : String, prof_in : String, pinned : Bool) -> Bool { preturn_prepare_turn(Some(w), db, owner, row, key, rt_in, prof_in, pinned, owner.wall_ms(w)) },
     fn(tids : Array[Int64]) -> Unit { start_widget_sources_prep(w, s, owner.data + "/stillfail.db", tids, owner.stop, owner.box) },
     fn(batch : InputBatch, row : Map[String, base_codec::Json], key : String, keyarg : base_codec::Json, thawing : Option[String], prompt : String, pending : PendingInput, newest : String) -> Result[Bool, String] {
       let cmft_prep = match deliver_pending_cmft_prepare(db, owner, key, owner.mono_ms()) {
@@ -795,5 +792,6 @@ fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
       Ok(true)
     },
     owner.wall_ms(w),
+    on_files_kick=Some(fn(row : Map[String, base_codec::Json]) -> Bool { files_kick(w, s, owner, row) }),
   )
 }

@@ -336,6 +336,7 @@ struct ConnectPostJob {
   text : String
   files : ImmArray[String]
   card_raw : Option[String]
+  slack_card_raw : Option[String]
   kind : String
   state : String
   why : String
@@ -358,6 +359,7 @@ struct ConnectFetchJob {
   session : String
   to_thread : String
   file_ids : ImmArray[String]
+  on_restore_wait : Option[Channel[String]]
   rid : String
   done : host_http::Pending
 }

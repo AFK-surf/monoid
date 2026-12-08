@@ -10,7 +10,7 @@ test "mono-clock unification: warm/left runners, TierJob, mid-turn slide, and ov
   let owner = TurnOwner::{
     ..base_owner,
     warm_grace: 30000L,
-    hooks: Some(ActorHooks::{ clock: Some(clock), runner_launches: None }),
+    hooks: Some(ActorHooks::{ clock: Some(clock), runner_launches: None, on_restore_attempt: None, on_restore_wait: None }),
   }
   debug_assert(owner.mono_ms() == base_mono, "owner.mono_ms uses injected virtual clock")
 

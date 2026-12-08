@@ -70,6 +70,8 @@ pub struct ActorRunnerRequest {
 pub struct ActorHooks {
   pub clock : Option[ActorClock]
   pub runner_launches : Option[Channel[ActorRunnerRequest]]
+  pub on_restore_attempt : Option[Channel[String]]
+  pub on_restore_wait : Option[Channel[String]]
 }
 
 fn hooks_wall_ms(w : World, hooks : Option[ActorHooks]) -> Int64 {

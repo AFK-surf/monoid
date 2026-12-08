@@ -387,7 +387,7 @@ fn Remoting::login_route(self : Remoting, pool : WaitPool, stop : host_runtime::
     if !already { g.set(id,true) }
     self.logins.relayed_gate.unlock()
     if already { return no(409,"this login's callback was relayed already") }
-    let root_pid = match self.logins.procs.get(id) { Some(p) => p.child.pid; None => 0 }
+    let root_pid = match self.logins.procs.get(id) { Some(p) => p.child.pid(); None => 0 }
     let decoded_body = match cb_body_b64 { Some(b64) if b64 != "" => match base_codec::base64_decode(b64) { Some(b) => b.to_string(); None => "" }; _ => "" }
     let job = LoginCallbackJob::{stop:stop,box:box,login_id:id,by:by,root_pid:root_pid,relayed_gate:self.logins.relayed_gate,port:back.port,method:if back.post { "POST" } else { "GET" },path:cb_path,headers:ImmArray::from_array(filtered),body:decoded_body,ask:ask}
     if !pool.submit(Job::LoginCallback(job)) {

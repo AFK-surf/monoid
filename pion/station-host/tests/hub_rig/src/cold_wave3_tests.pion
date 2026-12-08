@@ -85,7 +85,14 @@ fn suite_wave3_state_question_reader(w : World) -> Unit {
     // (b) External writer inserts answer before chat_state(need_human, about=ts) -> rejected as no longer pending,
     // AND stale turn 1 credential cannot declare turn 2 after turn 1 ends!
     {
-      let rig = HubTestRig::start(w, s)
+      let restore_attempt_ch : Channel[String] = Channel::new(8)
+      let restore_wait_ch : Channel[String] = Channel::new(8)
+      let rig = HubTestRig::start(
+        w,
+        s,
+        on_restore_attempt=Some(restore_attempt_ch),
+        on_restore_wait=Some(restore_wait_ch),
+      )
       let (key, tid) = rig.open_chat(runtime="claude", title="sq-race")
       rig_assert(rig.send_message(tid, "please do this").status == 200, "send please do this")
       let t1 = rig.wait_turn()
@@ -152,7 +159,14 @@ fn suite_wave3_state_question_reader(w : World) -> Unit {
 // and survives edits without touching primary store pendingCard lookup.
 fn suite_wave3_review_pending_card_reader(w : World) -> Unit {
   scope(w, fn(s : Scope) -> Unit {
-    let rig = HubTestRig::start(w, s)
+    let restore_attempt_ch : Channel[String] = Channel::new(8)
+    let restore_wait_ch : Channel[String] = Channel::new(8)
+    let rig = HubTestRig::start(
+      w,
+      s,
+      on_restore_attempt=Some(restore_attempt_ch),
+      on_restore_wait=Some(restore_wait_ch),
+    )
     let (key, tid) = rig.open_chat(runtime="claude", title="rev-card")
     let card_json = "{\"type\":\"options\",\"options\":[{\"label\":\"Yes\"}]}"
     let db = rig.db()
@@ -397,7 +411,15 @@ fn suite_wave3_conversation_archive(w : World) -> Unit {
 // Quoted-message edit preservation before deferred fetch + cold workspace restore barrier.
 fn suite_wave3_manual_archive_mention(w : World) -> Unit {
   scope(w, fn(s : Scope) -> Unit {
-    let rig = HubTestRig::start(w, s)
+    let restore_attempt_ch : Channel[String] = Channel::new(8)
+    let restore_wait_ch : Channel[String] = Channel::new(8)
+    let rig = HubTestRig::start(
+      w,
+      s,
+      on_restore_attempt=Some(restore_attempt_ch),
+      on_restore_wait=Some(restore_wait_ch),
+    )
+    rig_install_counts(rig)
     let (key, tid) = rig.open_chat(runtime="claude", title="man-arch-w3")
     let db = rig.db()
     // (a) Message with quoted prefix edited before fetch preserves edited text in merged view.
@@ -431,6 +453,185 @@ fn suite_wave3_manual_archive_mention(w : World) -> Unit {
     rig_assert(host_upkeep::restore_session(w, stop, rig.data, key).is_ok(), "restore_session restores cold workspace")
     let restored = match station_sys::read_file_strict(ws + "/note.txt") { Ok(b) => b.to_string(); Err(_) => panic("read restored note") }
     rig_assert(restored == "before-cold", "restored workspace file matches")
+
+    // (c) End-to-end mention triggering cold workspace restore + real run_connect_fetch_job zero-download barrier (manual-archive-mention.test.ts:419-453):
+    // Start a real loopback HTTP server as STILLFAIL_SLACK_API to count real Slack file downloads.
+    let listener = tcp_listen(w, "127.0.0.1", 0)
+    rig_assert(listener >= 0, "tcp_listen loopback slack file server")
+    let port = tcp_local_port(w, listener)
+    let downloads : Mutex[Array[String]] = Mutex::new([])
+    let routes = host_http::Routes::new()
+    routes.add("GET", "/F1", host_http::Route::Handle(fn(_req : host_http::Request) -> host_http::Handler {
+      host_http::Handler::Text(fn(_raw : String) -> host_http::Reply {
+        let cur = downloads.lock(); cur.push("F1"); downloads.unlock()
+        host_http::Reply::{ status: 200, body: "content-F1" }
+      })
+    }))
+    routes.add("GET", "/F2", host_http::Route::Handle(fn(_req : host_http::Request) -> host_http::Handler {
+      host_http::Handler::Text(fn(_raw : String) -> host_http::Reply {
+        let cur = downloads.lock(); cur.push("F2"); downloads.unlock()
+        host_http::Reply::{ status: 200, body: "content-F2" }
+      })
+    }))
+    let pub_res : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(8)
+    let pub_box = match pub_res { Ok(b) => b; Err(e) => panic("mailbox: " + e) }
+    let http_ready : Channel[Bool] = Channel::new(1)
+    let http_stop = host_runtime::CancelToken::new()
+    spawn(s, fn() -> Unit {
+      let _ = host_http::serve_routes(w, None, http_stop, listener, host_http::Door::Admin, pub_box, fn() -> String { "{}" }, http_ready, move routes)
+    })
+    rig_assert(match http_ready.recv_timeout(5000L) { Ok(Some(true)) => true; _ => false }, "loopback slack server ready")
+    let base_url = "http://127.0.0.1:" + port.to_string()
+    let prev_slack_api = station_sys::env_get("STILLFAIL_SLACK_API")
+    let _ = setenv("STILLFAIL_SLACK_API".as_cstr(), base_url.as_cstr(), 1)
+
+    // Register single-session Slack connect "team" with botToken so real slack_download_private hits our loopback server.
+    let put_team = rig.http(host_sessions::Command::Connects(
+      "PUT",
+      "/connects/team",
+      "",
+      "en",
+      base_codec::json_stringify(base_codec::json_obj([
+        ("kind", base_codec::json_str("slack")),
+        ("enabled", base_codec::json_bool(true)),
+        ("slack", base_codec::json_obj([("botToken", base_codec::json_str("xoxb-test-token"))])),
+        ("mode", base_codec::json_str("single-session")),
+        ("bind", base_codec::json_obj([("runtime", base_codec::json_str("claude")), ("profile", base_codec::json_str("cc"))])),
+      ])),
+    ))
+    rig_assert(put_team.status == 200, "PUT /connects/team status=" + put_team.status.to_string() + " body=" + put_team.body)
+
+    // Initial mention creates single-session team binding; finish its turn, write note.txt, pack cold, and manually archive.
+    let ack0 : Channel[Bool] = Channel::new(1)
+    rig.send_connect_inbound(host_connects::ConnectInboundEvent::{
+      ..mk_slack_inbound("team", "slack:T1", "C1", "960.1", "960.1", "U1", "<@UTEAM> build A", is_mention=true, ack=Some(ack0)),
+      workspace: "",
+    })
+    rig_assert(match ack0.recv_timeout(5000L) { Ok(Some(true)) => true; _ => false }, "initial team mention acked")
+    let t_init = rig.wait_turn()
+    let team_key = t_init.key
+    let team_cred = t_init.credential
+    t_init.mark_written()
+    let _ = rig.mcp(team_cred, "chat_state", base_codec::json_obj([("kind", base_codec::json_str("all_done")), ("done", base_codec::json_str("done"))]))
+    t_init.complete()
+    rig.wait_idle(team_key)
+
+    let db2 = rig.db()
+    let team_ws = match db2.first("SELECT workspace FROM sessions WHERE key=?1", [base_codec::json_str(team_key)]) {
+      Ok(Some(r)) => match sql_db::row_val(r, "workspace") { Str(v) => v; _ => "" }
+      _ => ""
+    }
+    rig_assert(team_ws != "" && station_sys::mkdir_p(team_ws), "team workspace exists")
+    rig_assert(station_sys::write_file_atomic(team_ws + "/cold-check.txt", "kept-in-cold".to_bytes()), "write cold-check.txt")
+    rig_assert(host_upkeep::pack_workspace(w, stop, rig.data, team_ws, fn() -> Bool { true }).is_ok(), "pack team workspace cold")
+    rig_assert(station_sys::lstat_raw(team_ws + "/cold-check.txt").is_none(), "cold-check.txt removed when cold")
+    rig_assert(db2.run("UPDATE sessions SET archived_at=1500, archived_by='manual' WHERE key=?1", [base_codec::json_str(team_key)]).is_ok(), "manual archive team")
+    db2.close()
+
+    // Lease the room path via real Request::LeasePath so mention-triggered `begin_restore` stays deterministically in flight.
+    let lease_ch : Channel[Bool] = Channel::new(1)
+    rig_assert(rig.box.send(host_sessions::Request::LeasePath(team_key, lease_ch)), "send LeasePath")
+    host_sessions::wake()
+    rig_assert(match lease_ch.recv_timeout(5000L) { Ok(Some(true)) => true; _ => false }, "room lease acquired")
+
+    // Drain any prior attempt events before mentions, then send two mentions from two channels (C1 with F1, C2 with F2).
+    while restore_attempt_ch.recv_timeout(0L) is Ok(Some(_)) {}
+    let f1_json = "[{\"id\":\"F1\",\"name\":\"F1.txt\",\"size\":10,\"url\":\"" + base_url + "/F1\"}]"
+    let f2_json = "[{\"id\":\"F2\",\"name\":\"F2.txt\",\"size\":10,\"url\":\"" + base_url + "/F2\"}]"
+    let ack1 : Channel[Bool] = Channel::new(1)
+    let ack2 : Channel[Bool] = Channel::new(1)
+    rig.send_connect_inbound(host_connects::ConnectInboundEvent::{
+      ..mk_slack_inbound("team", "slack:T1", "C1", "960.1", "960.2", "U1", "<@UTEAM> the first file", is_mention=true, ack=Some(ack1)),
+      workspace: "",
+      files_json: f1_json,
+    })
+    rig_assert(match ack1.recv_timeout(5000L) { Ok(Some(true)) => true; _ => false }, "C1 mention acked")
+    rig.send_connect_inbound(host_connects::ConnectInboundEvent::{
+      ..mk_slack_inbound("team", "slack:T1", "C2", "961.1", "961.1", "U1", "<@UTEAM> the second file", is_mention=true, ack=Some(ack2)),
+      workspace: "",
+      files_json: f2_json,
+    })
+    rig_assert(match ack2.recv_timeout(5000L) { Ok(Some(true)) => true; _ => false }, "C2 mention acked")
+
+    // Shown at once even while cold restore is still in flight, with all archive columns cleared.
+    let db3 = rig.db()
+    let shown_now = match db3.first("SELECT archived_at, archived_by FROM sessions WHERE key=?1", [base_codec::json_str(team_key)]) {
+      Ok(Some(r)) => sql_db::row_val(r, "archived_at") is Null && sql_db::row_val(r, "archived_by") is Null
+      _ => false
+    }
+    db3.close()
+    rig_assert(shown_now, "session archived_at and archived_by both cleared at once on mention before cold restore finishes")
+
+    // Concurrently call real MCP `chat_history { fetch }` on both threads while restore is blocked.
+    let fetch1_done : Channel[host_http::Reply] = Channel::new(1)
+    let fetch2_done : Channel[host_http::Reply] = Channel::new(1)
+    let mcp_req = fn(rid : Int, to : String, fid : String) -> String {
+      base_codec::json_stringify(base_codec::json_obj([
+        ("jsonrpc", base_codec::json_str("2.0")),
+        ("id", base_codec::json_int(rid)),
+        ("method", base_codec::json_str("tools/call")),
+        ("params", base_codec::json_obj([
+          ("name", base_codec::json_str("chat_history")),
+          ("arguments", base_codec::json_obj([
+            ("to", base_codec::json_str(to)),
+            ("fetch", base_codec::json_arr([base_codec::json_str(fid)])),
+          ])),
+        ])),
+      ]))
+    }
+    rig_assert(rig.box.send(host_sessions::Request::Http(host_sessions::Command::Mcp("Bearer " + team_cred, mcp_req(1, "C1/960.1", "F1")), host_http::Pending::waiting(fetch1_done))), "send fetch1")
+    host_sessions::wake()
+    rig_assert(rig.box.send(host_sessions::Request::Http(host_sessions::Command::Mcp("Bearer " + team_cred, mcp_req(2, "C2/961.1", "F2")), host_http::Pending::waiting(fetch2_done))), "send fetch2")
+    host_sessions::wake()
+    // Event-driven wait (zero polling): wait for both ConnectFetchJob workers to park inside wait_session_restore.
+    rig_assert(restore_wait_ch.recv_timeout(5000L) == Ok(Some(team_key)), "fetch worker 1 parked on restore barrier")
+    rig_assert(restore_wait_ch.recv_timeout(5000L) == Ok(Some(team_key)), "fetch worker 2 parked on restore barrier")
+    rig_assert(rig.try_wait_turn(timeout_ms=0L).is_none(), "no agent turn opens before cold restore finishes")
+    let dl_early = downloads.lock()
+    let early_cnt = dl_early.length()
+    downloads.unlock()
+    rig_assert(early_cnt == 0, "early downloads must be 0 while cold restore is in flight, got " + early_cnt.to_string())
+    rig_assert(fetch1_done.recv_timeout(0L) is Err(_) && fetch2_done.recv_timeout(0L) is Err(_), "both fetches blocked on restore barrier")
+
+    // Release the room lease: single-flight restore unpacks workspace and unblocks both fetches and the turn.
+    rig_assert(rig.box.send(host_sessions::Request::Release(team_key)), "release room lease")
+    host_sessions::wake()
+
+    let fr1 = match fetch1_done.recv_timeout(15000L) { Ok(Some(r)) => r; _ => panic("fetch1 timed out") }
+    let fr2 = match fetch2_done.recv_timeout(15000L) { Ok(Some(r)) => r; _ => panic("fetch2 timed out") }
+    rig_assert(fr1.status == 200 && fr1.body.contains("Fetched files:"), "C1 fetch ok: " + fr1.body)
+    rig_assert(fr2.status == 200 && fr2.body.contains("Fetched files:"), "C2 fetch ok: " + fr2.body)
+
+    let dl_after = downloads.lock()
+    let got_dls : Array[String] = []
+    for d in dl_after { got_dls.push(d) }
+    downloads.unlock()
+    got_dls.sort()
+    rig_assert(got_dls == ["F1", "F2"], "both F1 and F2 downloaded after restore")
+    let mut attempts = 0
+    while restore_attempt_ch.recv_timeout(0L) is Ok(Some(k)) {
+      if k == team_key { attempts += 1 }
+    }
+    rig_assert(attempts == 1, "single-flight restore attempted exactly once, got " + attempts.to_string())
+    let cold_back = match station_sys::read_file_strict(team_ws + "/cold-check.txt") { Ok(b) => b.to_string(); Err(_) => panic("missing cold-check.txt") }
+    rig_assert(cold_back == "kept-in-cold", "cold workspace file restored before fetches")
+
+    // Agent turn wakes after restore with both messages delivered exactly once.
+    let t_back = rig.wait_turn()
+    rig_assert(t_back.key == team_key, "restored turn key matches")
+    let c1_hits = t_back.prompt.split("the first file").length() - 1
+    let c2_hits = t_back.prompt.split("the second file").length() - 1
+    rig_assert(c1_hits == 1 && c2_hits == 1, "each file message delivered exactly once (c1=" + c1_hits.to_string() + ", c2=" + c2_hits.to_string() + "): " + t_back.prompt)
+    t_back.mark_written()
+    let _ = rig.mcp(t_back.credential, "chat_state", base_codec::json_obj([("kind", base_codec::json_str("all_done")), ("done", base_codec::json_str("done"))]))
+    t_back.complete()
+    rig.wait_idle(team_key)
+
+    host_runtime::cancel(http_stop)
+    match prev_slack_api {
+      Some(v) => { let _ = setenv("STILLFAIL_SLACK_API".as_cstr(), v.as_cstr(), 1) }
+      None => { let _ = setenv("STILLFAIL_SLACK_API".as_cstr(), "".as_cstr(), 1) }
+    }
     rig.close()
   })
 }

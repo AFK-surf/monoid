@@ -545,7 +545,7 @@ test "local connect inbound with enforce policy uses owner's virtual wall clock 
   let now : Int64 = 1700000000000L
   let _ = db.run("INSERT OR REPLACE INTO profile_status(profile, check_json, checked_at, quota_json, quota_at) VALUES('acct-east-1', '{\"state\":\"ok\"}', ?1, '{\"state\":\"ok\",\"windows\":[{\"usedPercent\":10,\"minutes\":300}],\"checkedAt\":0}', ?1)", [sql_db::int64_to_json(now)])
   let _ = db.run("INSERT OR REPLACE INTO profile_status(profile, check_json, checked_at, quota_json, quota_at) VALUES('acct-east-2', '{\"state\":\"ok\"}', ?1, '{\"state\":\"ok\",\"windows\":[{\"usedPercent\":20,\"minutes\":300}],\"checkedAt\":0}', ?1)", [sql_db::int64_to_json(now)])
-  let owner = TurnOwner::{ ..base_owner, hooks: Some(ActorHooks::{ clock: Some(ActorClock::new(now, 1000L)), runner_launches: None }) }
+  let owner = TurnOwner::{ ..base_owner, hooks: Some(ActorHooks::{ clock: Some(ActorClock::new(now, 1000L)), runner_launches: None, on_restore_attempt: None, on_restore_wait: None }) }
   owner.failover.mark_spent("acct-east-1", false, now)
   let deliver = handle_connect_inbound(None, db, owner, cas_event("950.1"), dir)
   sched_must(deliver, "local connect inbound accepted on healthy east account")

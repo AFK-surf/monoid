@@ -487,12 +487,9 @@ fn connect_picked(w : Option[World], db : sql_db::Db, owner : TurnOwner, cfg : b
 fn handle_connect_inbound(w : Option[World], db : sql_db::Db, owner : TurnOwner, ev : host_connects::ConnectInboundEvent, quoted : String = "", quoted_text : String = "", quoted_files_json : String = "", refusal : Option[Array[String]] = None) -> Bool {
   let data = owner.data
   let ack = ev.ack
-  let cfg = match w {
-    Some(world) => disk_json(world, data + "/config.json").unwrap_or(base_codec::json_null())
-    None => match station_sys::read_file_strict(data + "/config.json") {
-      Ok(raw) => match base_codec::json_parse(raw.to_string()) { Ok(j) => j; Err(_) => base_codec::json_null() }
-      Err(_) => base_codec::json_null()
-    }
+  let (cfg, local_desc) = match read_local_connect_config(w, data, ev.connect_id) {
+    Ok(pair) => pair
+    Err(e) => return refuse_connect_inbound(w, ack, ev.connect_id, e)
   }
   let auto = resolve_inbound_auto(cfg, ev)
   let home = match w {
@@ -517,7 +514,7 @@ fn handle_connect_inbound(w : Option[World], db : sql_db::Db, owner : TurnOwner,
   let made : Array[String] = []
   let begun : Array[Int64] = []
   let eff_quoted = if quoted != "" { quoted } else { ev.quoted }
-  match handle_connect_inbound_in_db(db, data, home, now, ev, auto=auto, made=made, picked=picked, begun=begun, refused=refused, quoted=eff_quoted, quoted_text=quoted_text, quoted_files_json=quoted_files_json) {
+  match handle_connect_inbound_in_db(db, data, home, now, ev, hub_description=local_desc, auto=auto, made=made, picked=picked, begun=begun, refused=refused, quoted=eff_quoted, quoted_text=quoted_text, quoted_files_json=quoted_files_json) {
     Ok(v) => {
       match ack { Some(ch) => { let _ = ch.send(true) }; None => () }
       for key in made { chat_made(owner, key, now) }
@@ -1103,6 +1100,8 @@ fn try_post_connect_async(
   signin : Option[(String,String)] = None,
   target : Option[Map[String,base_codec::Json]] = None,
   stands : Option[Mutex[Map[String, String]]] = None,
+  logins : Option[Logins] = None,
+  own_station : String = "",
 ) -> Option[Option[base_codec::Json]] {
   let to = field(args, "to").trim()
   if to == "" { return None }
@@ -1230,6 +1229,7 @@ fn try_post_connect_async(
     text: text,
     files: files_imm,
     card_raw: card_raw,
+    slack_card_raw: if is_slack { slack_login_card_display(logins, own_station, want_ws, home_ws, card_raw) } else { None },
     kind: kind,
     state: state,
     why: why,
@@ -1251,7 +1251,7 @@ fn run_connect_fetch_job(w : World, job : ConnectFetchJob) -> Unit {
   let body = if host_runtime::cancelled(job.stop) {
     text_result("station stopping", true)
   } else {
-    match wait_session_restore(job.stop, job.session) {
+    match wait_session_restore(job.stop, job.session, on_wait=job.on_restore_wait) {
       Err(e) => text_result("restoring the archived workspace: " + e, true)
       Ok(_) => {
         let dl = if job.surface.starts_with("group:") && !is_remote_thread_connect(job.data, job.session, job.to_thread) {

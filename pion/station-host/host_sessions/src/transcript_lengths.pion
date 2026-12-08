@@ -1,0 +1,172 @@
+import "base_codec"
+import "sql_db"
+import "station_store"
+
+// Coalesced writer for `transcript_lengths` (sessions/hub.ts `LENGTHS_GATHER_MS`, `noteLength`, `writeLengths`):
+// each session's first length in this process is written at once so summaries show it immediately; subsequent
+// updates coalesce into a single non-blocking multi-row `json_each` upsert every `LENGTHS_GATHER_MS` (exact 4
+// SQLite statements via `try_now_db`). When another connection holds the SQLite write lock (`SQLITE_BUSY`),
+// deferred entries not superseded by newer updates are re-queued and retried on the next gather tick.
+
+let LENGTHS_GATHER_MS : Int64 = 5000L
+
+struct TranscriptLengthsGatherer {
+  pending : Map[String, Int64]
+  written_once : Map[String, Bool]
+  counts : Map[String, Int64]
+  seen_steps : Map[String, Map[String, Bool]]
+  mut due_at : Option[Int64]
+  mut last_error : Option[String]
+}
+
+fn TranscriptLengthsGatherer::new() -> TranscriptLengthsGatherer {
+  TranscriptLengthsGatherer::{ pending: Map::new(), written_once: Map::new(), counts: Map::new(), seen_steps: Map::new(), due_at: None, last_error: None }
+}
+
+fn write_transcript_lengths(db : sql_db::Db, pairs : Array[(String, Int64)], try_write : Bool) -> Result[Unit, sql_db::SqlError] {
+  if pairs.length() == 0 { return Ok(()) }
+  let arr : Array[base_codec::Json] = []
+  for pair in pairs {
+    arr.push(base_codec::json_arr([base_codec::json_str(pair.0), sql_db::int64_to_json(pair.1)]))
+  }
+  let payload = base_codec::json_stringify(base_codec::json_arr(arr))
+  let sql = "INSERT INTO transcript_lengths (session, n) SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]') FROM json_each(?1) WHERE true ON CONFLICT(session) DO UPDATE SET n = excluded.n"
+  if try_write {
+    station_store::try_now_db(db, fn() -> Result[Unit, sql_db::SqlError] {
+      let _ = db.run(sql, [base_codec::json_str(payload)])?
+      Ok(())
+    })
+  } else {
+    let _ = db.run(sql, [base_codec::json_str(payload)])?
+    Ok(())
+  }
+}
+
+fn TranscriptLengthsGatherer::schedule(self : TranscriptLengthsGatherer, now_mono : Int64) -> Unit {
+  if self.due_at.is_none() {
+    self.due_at = Some(now_mono + LENGTHS_GATHER_MS)
+  }
+}
+
+fn TranscriptLengthsGatherer::report_write_error(self : TranscriptLengthsGatherer, w : Option[World], e : sql_db::SqlError) -> Unit {
+  let msg = "transcripts' lengths not written: " + e.message
+  self.last_error = Some(msg)
+  match w { Some(world) => io_eprintln(world, msg); None => () }
+}
+
+fn TranscriptLengthsGatherer::note(self : TranscriptLengthsGatherer, db : sql_db::Db, key : String, n : Int64, now_mono : Int64, w~ : Option[World] = None) -> Unit {
+  self.pending.set(key, n)
+  self.counts.set(key, n)
+  if !self.written_once.contains(key) {
+    self.written_once.set(key, true)
+    let _ = self.pending.remove(key)
+    match write_transcript_lengths(db, [(key, n)], true) {
+      Ok(_) => self.last_error = None
+      Err(e) if sql_db::is_busy(e) => {
+        if !self.pending.contains(key) { self.pending.set(key, n) }
+        self.schedule(now_mono)
+      }
+      Err(e) => self.report_write_error(w, e)
+    }
+    return
+  }
+  self.schedule(now_mono)
+}
+
+fn TranscriptLengthsGatherer::flush(self : TranscriptLengthsGatherer, db : sql_db::Db, now_mono : Int64, blocking~ : Bool = false, w~ : Option[World] = None) -> Unit {
+  self.due_at = None
+  if self.pending.length() == 0 { return }
+  let pairs : Array[(String, Int64)] = []
+  for k in self.pending.keys() {
+    match self.pending.get(k) { Some(n) => pairs.push((k, n)); None => () }
+  }
+  self.pending.clear()
+  match write_transcript_lengths(db, pairs, !blocking) {
+    Ok(_) => self.last_error = None
+    Err(e) if !blocking && sql_db::is_busy(e) => {
+      for pair in pairs {
+        if !self.pending.contains(pair.0) { self.pending.set(pair.0, pair.1) }
+      }
+      self.schedule(now_mono)
+    }
+    Err(e) => self.report_write_error(w, e)
+  }
+}
+
+fn TranscriptLengthsGatherer::tick(self : TranscriptLengthsGatherer, db : sql_db::Db, now_mono : Int64, w~ : Option[World] = None) -> Unit {
+  match self.due_at {
+    Some(at) if now_mono >= at => self.flush(db, now_mono, blocking=false, w=w)
+    _ => ()
+  }
+}
+
+fn TranscriptLengthsGatherer::delay(self : TranscriptLengthsGatherer, now_mono : Int64) -> Option[Int64] {
+  match self.due_at {
+    Some(at) => Some(if at > now_mono { at - now_mono } else { 0L })
+    None => None
+  }
+}
+
+fn TranscriptLengthsGatherer::note_live_payload(self : TranscriptLengthsGatherer, db : sql_db::Db, session : String, payload : String, now_mono : Int64, w~ : Option[World] = None) -> Unit {
+  match base_codec::json_parse(payload) {
+    Ok(j) => {
+      let kind = field(j, "type")
+      if kind == "length" {
+        match station_store::json_i64(prop(j, "n")) {
+          Some(n) => self.note(db, session, n, now_mono, w=w)
+          None => ()
+        }
+      } else if kind == "step" {
+        // Real production `LiveEvent` emitted by `runner.pion` and `bridge_common.pion`:
+        // `{type:"step", event:{kind:"start"|"delta"|"end"|"phase", id:...}, key:...}`.
+        // Only a genuinely new transcript entry (`kind == "start"` with an unseen `id`) increments length;
+        // streaming `delta` chunks, `phase`, and `end` updates never inflate entry count.
+        let ev = prop(j, "event")
+        if field(ev, "kind") != "start" { return }
+        let ev_id = field(ev, "id")
+        if ev_id != "" {
+          let seen = match self.seen_steps.get(session) {
+            Some(m) => m
+            None => {
+              let m : Map[String, Bool] = Map::new()
+              self.seen_steps.set(session, m)
+              m
+            }
+          }
+          if seen.contains(ev_id) { return }
+          seen.set(ev_id, true)
+        }
+        let prev = match self.counts.get(session) {
+          Some(c) => c
+          None => match db.first("SELECT n FROM transcript_lengths WHERE session=?1", [base_codec::json_str(session)]) {
+            Ok(Some(r)) => int_column(r, "n")
+            _ => 0L
+          }
+        }
+        self.note(db, session, prev + 1L, now_mono, w=w)
+      }
+    }
+    Err(_) => ()
+  }
+}
+
+fn actor_trace_and_lengths_wait_ms(wait_ms : Int64, traces : host_mesh::Traces, lengths : TranscriptLengthsGatherer, now_mono : Int64) -> Int64 {
+  let mut best = wait_ms
+  let trace_ms = traces.next_flush_delay_ms()
+  if trace_ms >= 0L && (best < 0L || trace_ms < best) { best = trace_ms }
+  match lengths.delay(now_mono) {
+    Some(d) if best < 0L || d < best => best = d
+    _ => ()
+  }
+  best
+}
+
+fn telemetry_traces_cfg(w : World, data : String) -> Option[base_codec::Json] {
+  match base_codec::json_parse(fs_read(w, data + "/config.json").unwrap_or("")) {
+    Ok(doc) => match base_codec::json_get(doc, "telemetry") {
+      Some(t) => base_codec::json_get(t, "traces")
+      None => None
+    }
+    Err(_) => None
+  }
+}

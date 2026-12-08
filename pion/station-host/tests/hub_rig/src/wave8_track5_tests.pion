@@ -269,7 +269,7 @@ fn suite_wave8_system_cards_live(w : World) -> Unit {
   let launch_ch : Channel[host_sessions::ActorRunnerRequest] = Channel::new(32)
   let notify_r : Result[host_runtime::Mailbox[Unit], String] = host_runtime::Mailbox::new(4)
   let notify_ch = match notify_r { Ok(b) => b; Err(e) => panic(e) }
-  let hooks = host_sessions::ActorHooks::{ clock: Some(clock), runner_launches: Some(launch_ch) }
+  let hooks = host_sessions::ActorHooks::{ clock: Some(clock), runner_launches: Some(launch_ch), on_restore_attempt: None, on_restore_wait: None }
 
   let vault_res = host_vault::with_vault(w, db_path, fn(vault_actor : host_vault::VaultActor) -> Unit {
     let vault_door = host_vault::VaultDoor::{ actor: vault_actor, station: "st-w8", stop: stop, data: data }
@@ -433,7 +433,7 @@ fn suite_wave8_handover_late_carried(w : World) -> Unit {
   let launch_ch : Channel[host_sessions::ActorRunnerRequest] = Channel::new(16)
   let notify_r : Result[host_runtime::Mailbox[Unit], String] = host_runtime::Mailbox::new(4)
   let notify_ch = match notify_r { Ok(b) => b; Err(e) => panic(e) }
-  let hooks = host_sessions::ActorHooks::{ clock: Some(clock), runner_launches: Some(launch_ch) }
+  let hooks = host_sessions::ActorHooks::{ clock: Some(clock), runner_launches: Some(launch_ch), on_restore_attempt: None, on_restore_wait: None }
 
   // Start with previous_gone=false (takeover expecting --launcher-carries "carried").
   let vault_res = host_vault::with_vault(w, db_path, fn(vault_actor : host_vault::VaultActor) -> Unit {
@@ -563,7 +563,7 @@ fn suite_wave8_chat_handover_cards(w : World) -> Unit {
   let launch_ch : Channel[host_sessions::ActorRunnerRequest] = Channel::new(16)
   let notify_r : Result[host_runtime::Mailbox[Unit], String] = host_runtime::Mailbox::new(4)
   let notify_ch = match notify_r { Ok(b) => b; Err(e) => panic(e) }
-  let hooks = host_sessions::ActorHooks::{ clock: Some(clock), runner_launches: Some(launch_ch) }
+  let hooks = host_sessions::ActorHooks::{ clock: Some(clock), runner_launches: Some(launch_ch), on_restore_attempt: None, on_restore_wait: None }
 
   let vault_res = host_vault::with_vault(w, db_path, fn(vault_actor : host_vault::VaultActor) -> Unit {
     let vault_door = host_vault::VaultDoor::{ actor: vault_actor, station: "st-w8", stop: stop, data: data }

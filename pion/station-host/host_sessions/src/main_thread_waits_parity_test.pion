@@ -1,95 +1,236 @@
-// Parity tests for `station/test/main-thread-waits.test.ts` (real multi-connection SQLite
-// write-lock yield via production `station_store::try_now_db` and `PRAGMA busy_timeout` restoration).
-
 import "base_codec"
-import "host_shim"
+import "host_mesh"
 import "sql_db"
 import "station_store"
 import "station_sys"
 
+// Parity tests for `station/test/main-thread-waits.test.ts` (PR #9152 / #9392):
+// verifies non-blocking `try_now_db` SQLITE_BUSY yield + busy_timeout restoration, production
+// `TranscriptLengthsGatherer` driven by real `runner.pion`/`bridge_common.pion` `{"type":"step",...}`
+// payloads, actor 5s deadline scheduling (`actor_trace_and_lengths_wait_ms`), non-busy error reporting,
+// 50-update 0-SQL coalescing, exact 4-statement flush, and 50 viewer-mark updates with 0 SQL.
+
 fn mtw_assert(cond : Bool, msg : String) -> Unit {
-  if !cond { panic(msg) }
+  if !cond {
+    debug_assert(false, msg)
+    panic(msg)
+  }
 }
 
-fn mtw_lengths_rows(db : sql_db::Db) -> Array[(String, Int64)] {
+fn mtw_read_lengths(db : sql_db::Db) -> Map[String, Int64] {
   let rows = db.all("SELECT session, n FROM transcript_lengths ORDER BY session", []).unwrap_or([])
-  let out : Array[(String, Int64)] = []
+  let out : Map[String, Int64] = Map::new()
   for r in rows {
-    out.push((text_column(r, "session"), station_store::json_i64(sql_db::row_val(r, "n")).unwrap_or(0L)))
+    let k = text_column(r, "session")
+    let n = int_column(r, "n")
+    out.set(k, n)
   }
   out
 }
 
-fn mtw_pairs_eq(a : Array[(String, Int64)], b : Array[(String, Int64)]) -> Bool {
-  if a.length() != b.length() { return false }
-  for i in 0..<a.length() {
-    if a[i].0 != b[i].0 || a[i].1 != b[i].1 { return false }
+fn mtw_busy_timeout(db : sql_db::Db) -> Int64 {
+  match db.first("PRAGMA busy_timeout", []) {
+    Ok(Some(r)) => match sql_db::row_val(r, "timeout") {
+      Num(v, _) => v.to_int64()
+      _ => match sql_db::row_val(r, "busy_timeout") {
+        Num(v, _) => v.to_int64()
+        _ => -1L
+      }
+    }
+    _ => -1L
   }
-  true
-}
-
-fn mtw_upsert_try(db : sql_db::Db, pairs : Array[(String, Int64)]) -> Result[Unit, sql_db::SqlError] {
-  let arr : Array[base_codec::Json] = []
-  for pair in pairs {
-    arr.push(base_codec::json_arr([base_codec::json_str(pair.0), sql_db::int64_to_json(pair.1)]))
-  }
-  let payload = base_codec::json_stringify(base_codec::json_arr(arr))
-  station_store::try_now_db(db, fn() -> Result[Unit, sql_db::SqlError] {
-    let _ = db.run(
-      "INSERT INTO transcript_lengths (session, n) SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]') FROM json_each(?1) WHERE true ON CONFLICT(session) DO UPDATE SET n = excluded.n",
-      [base_codec::json_str(payload)],
-    )?
-    Ok(())
-  })
 }
 
 test "parity(main-thread-waits): try_now_db yields immediately with SQLITE_BUSY under external write lock and succeeds once unlocked" {
-  let dir = station_sys::tmpdir() + "/mtw-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()
-  mtw_assert(station_sys::mkdir_p(dir), "mkdir tmp")
-  let path = dir + "/store.sqlite"
-
-  let store = match station_store::Store::open(path) {
+  let tmp = station_sys::tmpdir() + "/sf-mtw-" + station_sys::random_hex(6).unwrap_or("0")
+  mtw_assert(station_sys::mkdir_p(tmp), "mkdir tmp")
+  let db_path = tmp + "/stillfail.db"
+  let store = match station_store::Store::open(db_path) {
     Ok(s) => s
-    Err(e) => panic("open: " + e.message)
+    Err(e) => panic("Store::open failed: " + e.message)
   }
-  let locker = match sql_db::Db::attach(path, wait_ms=5000) {
-    Ok(d) => d
-    Err(e) => panic("attach locker: " + e.message)
+  let db = store.db
+  let _ = db.run("PRAGMA busy_timeout = 5000", [])
+  let before_to = mtw_busy_timeout(db)
+  mtw_assert(before_to == 5000L, "baseline busy_timeout=5000, got " + before_to.to_string())
+
+  // Open a second real SQLite connection and hold an external write lock (`BEGIN IMMEDIATE`).
+  let locker_store = match station_store::Store::open(db_path) {
+    Ok(s) => s
+    Err(e) => panic("locker open failed: " + e.message)
   }
+  let locker = locker_store.db
+  mtw_assert(locker.run("BEGIN IMMEDIATE", []).is_ok(), "locker BEGIN IMMEDIATE")
 
-  // 1. Seed initial lengths while unlocked.
-  mtw_assert(mtw_upsert_try(store.db, [("s0", 1L), ("s1", 1L)]).is_ok(), "initial flush succeeds")
-  mtw_assert(mtw_pairs_eq(mtw_lengths_rows(store.db), [("s0", 1L), ("s1", 1L)]), "seeded s0=1, s1=1")
+  // Attempt production `write_transcript_lengths(..., try_write=true)` while locked: MUST yield immediately with SQLITE_BUSY.
+  let t0 = clock_monotonic_us()
+  let busy_res = write_transcript_lengths(db, [("s1", 10L), ("s2", 20L)], true)
+  let elapsed_ms = (clock_monotonic_us() - t0) / 1000L
+  mtw_assert(match busy_res { Err(e) => sql_db::is_busy(e); Ok(_) => false }, "try_now_db must return SQLITE_BUSY when locked")
+  mtw_assert(elapsed_ms < 2000L, "try_now_db must yield immediately without waiting on busy_timeout=5000ms, took " + elapsed_ms.to_string() + "ms")
 
-  // 2. Hold SQLite write lock from second connection (`locker.tx` holds BEGIN IMMEDIATE).
-  let locked_ok = locker.tx(fn(lt : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-    match mtw_upsert_try(store.db, [("s0", 10L), ("s1", 20L)]) {
-      Err(e) => mtw_assert(sql_db::is_busy(e), "try_now_db returns SQLITE_BUSY under lock")
-      Ok(_) => panic("expected SQLITE_BUSY under external write lock")
-    }
-    mtw_assert(mtw_pairs_eq(mtw_lengths_rows(lt), [("s0", 1L), ("s1", 1L)]), "DB unchanged while locked")
-    Ok(())
-  })
-  mtw_assert(locked_ok.is_ok(), "locker tx committed cleanly")
+  // busy_timeout MUST be restored to 5000ms even after the busy error.
+  let after_busy_to = mtw_busy_timeout(db)
+  mtw_assert(after_busy_to == 5000L, "busy_timeout must be restored after busy yield, got " + after_busy_to.to_string())
 
-  // 3. After locker releases write lock, retry persists all lengths cleanly.
-  mtw_assert(mtw_upsert_try(store.db, [("s0", 55L), ("s1", 49L), ("s2", 7L)]).is_ok(), "retry flush succeeds after unlock")
-  mtw_assert(
-    mtw_pairs_eq(mtw_lengths_rows(store.db), [("s0", 55L), ("s1", 49L), ("s2", 7L)]),
-    "all deferred lengths persisted",
+  // Nothing was written while locked.
+  mtw_assert(mtw_read_lengths(db).length() == 0, "no rows written while locked")
+
+  // Release the external write lock; retry with superseding update ("s1" -> 15) + original ("s2" -> 20) succeeds cleanly.
+  mtw_assert(locker.run("ROLLBACK", []).is_ok(), "locker ROLLBACK")
+  mtw_assert(write_transcript_lengths(db, [("s1", 15L), ("s2", 20L)], true).is_ok(), "retry after unlock must succeed")
+
+  let rows = mtw_read_lengths(db)
+  mtw_assert(rows.get("s1") == Some(15L), "s1 persisted with latest value 15")
+  mtw_assert(rows.get("s2") == Some(20L), "s2 persisted with carried value 20")
+  mtw_assert(mtw_busy_timeout(db) == 5000L, "busy_timeout restored after ok path")
+
+  let _ = locker.close()
+  let _ = db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(tmp)
+}
+
+test "parity(main-thread-waits): TranscriptLengthsGatherer real step payloads, 50-update 0-SQL coalescing, 5s actor deadline, SQLITE_BUSY retry, and error reporting" {
+  let tmp = station_sys::tmpdir() + "/sf-mtw-g-" + station_sys::random_hex(6).unwrap_or("0")
+  mtw_assert(station_sys::mkdir_p(tmp), "mkdir tmp")
+  let db_path = tmp + "/stillfail.db"
+  let store = match station_store::Store::open(db_path) {
+    Ok(s) => s
+    Err(e) => panic("Store::open failed: " + e.message)
+  }
+  let db = store.db
+  let _ = db.run("PRAGMA busy_timeout = 5000", [])
+
+  let gather = TranscriptLengthsGatherer::new()
+  let mut t = 10000L
+
+  // 1) First real production `{"type":"step","event":{"kind":"start","id":"e1"},...}` writes immediately (`n = 1`).
+  gather.note_live_payload(db, "s1", "{\"type\":\"step\",\"event\":{\"kind\":\"start\",\"id\":\"e1\",\"step\":\"text\"},\"key\":\"s1\"}", t)
+  mtw_assert(mtw_read_lengths(db).get("s1") == Some(1L), "first step writes immediately")
+  mtw_assert(gather.delay(t).is_none(), "no pending timer after immediate first write")
+
+  // 1b) Streaming text deltas, duplicate start id, phase, and end events MUST NOT increment entry count or schedule SQL!
+  let mut delta_sql = 0
+  db.set_query_observer(Some(fn(_sql : String, _args : Array[base_codec::Json], _rows : Int, _steps : Int) -> Unit { delta_sql += 1 }))
+  for i in 0..<20 {
+    let _ = i
+    gather.note_live_payload(db, "s1", "{\"type\":\"step\",\"event\":{\"kind\":\"delta\",\"id\":\"e1\",\"text\":\"chunk\"},\"key\":\"s1\"}", t)
+  }
+  gather.note_live_payload(db, "s1", "{\"type\":\"step\",\"event\":{\"kind\":\"start\",\"id\":\"e1\",\"step\":\"text\"},\"key\":\"s1\"}", t)
+  gather.note_live_payload(db, "s1", "{\"type\":\"step\",\"event\":{\"kind\":\"end\",\"id\":\"e1\"},\"key\":\"s1\"}", t)
+  db.set_query_observer(None)
+  mtw_assert(delta_sql == 0 && gather.delay(t).is_none() && mtw_read_lengths(db).get("s1") == Some(1L), "streaming deltas/end/dup-start must not inflate transcript length")
+
+  // 2) Next 50 distinct new entries (`kind:start`, unique `id`) coalesce in memory with ZERO SQL statements until LENGTHS_GATHER_MS (5000ms).
+  let mut sql_count = 0
+  db.set_query_observer(Some(fn(_sql : String, _args : Array[base_codec::Json], _rows : Int, _steps : Int) -> Unit { sql_count += 1 }))
+  for i in 2..<52 {
+    t += 50L
+    gather.note_live_payload(db, "s1", "{\"type\":\"step\",\"event\":{\"kind\":\"start\",\"id\":\"e" + i.to_string() + "\",\"step\":\"text\"},\"key\":\"s1\"}", t)
+  }
+  // Tick just before the 5000ms deadline: still 0 SQL!
+  gather.tick(db, 10050L + LENGTHS_GATHER_MS - 1L)
+  mtw_assert(sql_count == 0, "50 coalesced updates + pre-deadline tick must run 0 SQL statements, got " + sql_count.to_string())
+  mtw_assert(gather.delay(10050L) == Some(LENGTHS_GATHER_MS), "delay schedules exact LENGTHS_GATHER_MS=5000ms")
+
+  // Verify actor_trace_and_lengths_wait_ms incorporates the 5s gatherer deadline into engine.wait(wait_ms)!
+  let traces = host_mesh::Traces::new(false)
+  let actor_wait = actor_trace_and_lengths_wait_ms(60000L, traces, gather, 10050L)
+  mtw_assert(actor_wait == LENGTHS_GATHER_MS, "actor wait_ms must clamp to LENGTHS_GATHER_MS=5000ms, got " + actor_wait.to_string())
+
+  // 3) Advance past LENGTHS_GATHER_MS: exact 4 SQLite statements (`PRAGMA busy_timeout=0`, `BEGIN IMMEDIATE`, `INSERT ... json_each`, `COMMIT` + restore).
+  gather.tick(db, 10050L + LENGTHS_GATHER_MS)
+  db.set_query_observer(None)
+  mtw_assert(sql_count == 4, "coalesced flush via try_now_db must execute exact 4 SQL statements, got " + sql_count.to_string())
+  mtw_assert(mtw_read_lengths(db).get("s1") == Some(51L), "s1 updated to 51 on gather tick")
+  mtw_assert(gather.delay(10050L + LENGTHS_GATHER_MS).is_none(), "timer cleared after flush")
+
+  // 4) Real 2-connection SQLITE_BUSY during tick re-queues deferred entries, preserves superseding updates, and retries cleanly.
+  gather.note(db, "s2", 10L, 20000L) // immediate first write for s2
+  gather.note(db, "s1", 60L, 20100L)
+  gather.note(db, "s2", 20L, 20100L)
+  let locker_store = match station_store::Store::open(db_path) { Ok(s) => s; Err(e) => panic("locker: " + e.message) }
+  let locker = locker_store.db
+  mtw_assert(locker.run("BEGIN IMMEDIATE", []).is_ok(), "lock db")
+  gather.tick(db, 20100L + LENGTHS_GATHER_MS)
+  // Deferred entries re-queued and rescheduled; superseding update on s1 (65) overrides 60 while s2 stays 20.
+  mtw_assert(gather.delay(20100L + LENGTHS_GATHER_MS) == Some(LENGTHS_GATHER_MS), "busy tick rescheduled")
+  gather.note(db, "s1", 65L, 20200L + LENGTHS_GATHER_MS)
+  mtw_assert(locker.run("ROLLBACK", []).is_ok(), "unlock db")
+  gather.tick(db, 20100L + LENGTHS_GATHER_MS * 2L)
+  let rows2 = mtw_read_lengths(db)
+  mtw_assert(rows2.get("s1") == Some(65L) && rows2.get("s2") == Some(20L), "superseding s1=65 and deferred s2=20 flushed after unlock")
+
+  // 5) Explicit `{"type":"length","n":...}` payload + blocking shutdown flush.
+  gather.note_live_payload(db, "s1", "{\"type\":\"length\",\"n\":99}", 40000L)
+  gather.flush(db, 40001L, blocking=true)
+  mtw_assert(mtw_read_lengths(db).get("s1") == Some(99L), "blocking shutdown flush wrote 99")
+
+  // 6) Non-busy SQLite write error is reported (never silently dropped).
+  mtw_assert(db.run("DROP TABLE transcript_lengths", []).is_ok(), "drop table to trigger non-busy error")
+  gather.note(db, "s3", 7L, 50000L)
+  mtw_assert(match gather.last_error { Some(m) => m.contains("transcripts' lengths not written:"); None => false }, "non-busy write error must be reported, not swallowed")
+
+  let _ = locker.close()
+  let _ = db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(tmp)
+}
+
+test "parity(main-thread-waits): 50 viewer mark changes run 0 SQL and told_resume_lost stays within bounded SQL budget" {
+  let tmp = station_sys::tmpdir() + "/sf-mtw-b-" + station_sys::random_hex(6).unwrap_or("0")
+  mtw_assert(station_sys::mkdir_p(tmp), "mkdir tmp")
+  let store = match station_store::Store::open(tmp + "/stillfail.db") {
+    Ok(s) => s
+    Err(e) => panic("Store::open failed: " + e.message)
+  }
+  let db = store.db
+  let _ = db.run(
+    "INSERT INTO sessions(key, connect, scope, runtime, profile, workspace, token, created_at, last_active_at) VALUES('s1', 'chat', 'chat', 'claude', 'cc', '/tmp/w', 'tok', 1000, 1000)",
+    [],
   )
+  let _ = db.run(
+    "INSERT INTO threads(surface, channel, thread_ts, created_by, created_at) VALUES('chat', 'CHAT', '1.1', 'lin@example.com', 1000)",
+    [],
+  )
+  let _ = db.run("INSERT INTO thread_sessions(thread, session, connect, joined_at) VALUES(1, 's1', 'chat', 1000)", [])
 
-  // Verify PRAGMA busy_timeout was restored after try_now_db.
-  let bt = match store.db.first("PRAGMA busy_timeout", []) {
-    Ok(Some(r)) => station_store::json_i64(sql_db::row_val(r, "timeout")).unwrap_or(-1L)
-    _ => -1L
+  // 1) Register a REAL viewer on `MemberEvents` (`open_local`) and send 50 `session` changes WITH `pending: true`:
+  // after the initial workspace lookup is cached in `events.session_ws`, all 50 viewer-visible SSE deliveries run ZERO SQL!
+  let events = open_member_events(tmp, db, None)
+  let out_res : Result[host_runtime::Mailbox[String], String] = host_runtime::Mailbox::new(128)
+  let out_box = match out_res { Ok(b) => b; Err(e) => panic(e) }
+  let tok = events.open_local("", None, out_box)
+  let change_row = base_codec::json_obj([
+    ("type", base_codec::json_str("session")),
+    ("key", base_codec::json_str("s1")),
+    ("pending", base_codec::json_bool(true)),
+  ])
+  // Warm up session workspace cache with 1 event.
+  events.changed([change_row])
+  let mut delivered = 0
+  while out_box.try_recv().is_ok() { delivered += 1 }
+  mtw_assert(delivered >= 1, "initial viewer session-pending delivered")
+
+  let mut mark_sql = 0
+  db.set_query_observer(Some(fn(_sql : String, _args : Array[base_codec::Json], _rows : Int, _steps : Int) -> Unit { mark_sql += 1 }))
+  for i in 1..<51 {
+    let _ = i
+    events.changed([change_row])
   }
-  mtw_assert(bt > 0L, "PRAGMA busy_timeout restored after try_now_db")
+  db.set_query_observer(None)
+  let mut burst_delivered = 0
+  while out_box.try_recv().is_ok() { burst_delivered += 1 }
+  events.gone_local(tok)
+  mtw_assert(burst_delivered == 50, "all 50 session-pending events must reach registered viewer, got " + burst_delivered.to_string())
+  mtw_assert(mark_sql == 0, "50 viewer session-pending deliveries must run 0 SQL statements, got " + mark_sql.to_string())
 
-  locker.close()
-  store.close()
-  let _ = station_sys::unlink(path)
-  let _ = station_sys::unlink(path + "-wal")
-  let _ = station_sys::unlink(path + "-shm")
-  let _ = station_sys::rmdir(dir)
+  // 2) told_resume_lost executes bounded SQL (<= 5 statements) without scanning unrelated rows.
+  let mut resume_sql = 0
+  db.set_query_observer(Some(fn(_sql : String, _args : Array[base_codec::Json], _rows : Int, _steps : Int) -> Unit { resume_sql += 1 }))
+  let _ = told_resume_lost(db, "s1")
+  db.set_query_observer(None)
+  mtw_assert(resume_sql > 0 && resume_sql <= 5, "told_resume_lost SQL budget <= 5, got " + resume_sql.to_string())
+
+  let _ = db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(tmp)
 }

@@ -224,6 +224,8 @@ fn HubTestRig::start_in_dir(
   ops~ : host_sessions::MemberOps = host_sessions::MemberOps::none(),
   real_runners~ : Bool = false,
   with_devices~ : Bool = false,
+  on_restore_attempt~ : Option[Channel[String]] = None,
+  on_restore_wait~ : Option[Channel[String]] = None,
 ) -> HubTestRig {
   let admin_res : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(256)
   let admin = match admin_res {
@@ -332,6 +334,8 @@ fn HubTestRig::start_in_dir(
   let hooks = host_sessions::ActorHooks::{
     clock: Some(clock),
     runner_launches: if real_runners { None } else { Some(launch_ch) },
+    on_restore_attempt: on_restore_attempt,
+    on_restore_wait: on_restore_wait,
   }
 
   let devices_opt : Option[host_devices::DevicesService] = if with_devices {
@@ -410,6 +414,8 @@ fn HubTestRig::start(
   ops~ : host_sessions::MemberOps = host_sessions::MemberOps::none(),
   real_runners~ : Bool = false,
   with_devices~ : Bool = false,
+  on_restore_attempt~ : Option[Channel[String]] = None,
+  on_restore_wait~ : Option[Channel[String]] = None,
 ) -> HubTestRig {
   let seq = HUB_RIG_SEQ.fetch_add(1)
   let data = station_sys::tmpdir() + "/sf-hub-rig-" + station_sys::random_hex(6).unwrap_or("0") + "-" + seq.to_string()
@@ -448,6 +454,8 @@ fn HubTestRig::start(
     ops=ops,
     real_runners=real_runners,
     with_devices=with_devices,
+    on_restore_attempt=on_restore_attempt,
+    on_restore_wait=on_restore_wait,
   )
 }
 
