@@ -56,9 +56,10 @@ fn steps_centred_node(parent : view::View, open : () -> Bool, x : PanelOf, close
         |> ground_node
         |> ignore
         // (another step put on or taken off: the dialog from as tall as it is now to as tall as the one that shows makes
-        // it, one way down the column it stands in (View::resizes), the window's middle following it; said before the
-        // step changes, while it is laid out as it was: steps_reshaping)
-        steps_reshaping.set(keyed.serial, fn() { d.resizes(loc="src/controls/panel_steps_node.pion@ui") |> ignore })
+        // it, one way down the column it stands in (View::resizes), the window's middle following it; `uncut=true` keeps
+        // `d`'s own liquid glass and `shadow_outside` outer drop shadow unclipped while `d.clips(true)` still clips the
+        // sliding step pages to `d`'s live animated height; said before the step changes: steps_reshaping)
+        steps_reshaping.set(keyed.serial, fn() { d.resizes(uncut=true, loc="src/controls/panel_steps_node.pion@ui") |> ignore })
         d.owns(fn() { steps_reshaping.remove(keyed.serial) }) |> ignore
         // (each page's slide: where it is off to the dialog's side, in its widths (0 in place, -0.28 covered under the
         // step over it, 1 off to its end), from where, to where, from when, how long and initial velocity
@@ -112,6 +113,19 @@ fn steps_centred_node(parent : view::View, open : () -> Bool, x : PanelOf, close
             match collections::ordered_map_get_mapkey(ways, n) {
               Some(wy) => {
                 let (pos, vel) = way_state_at(wy.untracked(), at)
+                if (to - pos).abs() < 1.0e-6 && vel.abs() < 1.0e-6 {
+                  match collections::ordered_map_get_mapkey(dues, n) {
+                    Some(f) => f()
+                    Option::None => ()
+                  }
+                  dues.remove(n)
+                  wy.set((to, to, at, 0.0, 0.0))
+                  match collections::ordered_map_get_mapkey(aways, n) {
+                    Some(a) => a.set(to != 0.0)
+                    Option::None => ()
+                  }
+                  return
+                }
                 let v0 = dclamp(vel, -0.02, 0.02)
                 let way_dur = if v0 * (to - pos) < 0.0 {
                   ui::come_way_ms(pos * sw, v0 * sw, to * sw)
@@ -141,8 +155,67 @@ fn steps_centred_node(parent : view::View, open : () -> Bool, x : PanelOf, close
             go(n, if i + 1 == ids.length() { 0.0 } else { -0.28 })
           }
         })
+        // (whether any visible higher page `j > k` is currently sliding over page `k`, and its leftmost live edge
+        // `split` in dialog-widths [0, 1]; also evaluates page `k`'s own position at the exact same animation clock `t`)
+        let cover_split_for = fn(node : view::View, k : Int, my_way : signals::Signal[(Double, Double, Double, Double, Double)]) -> Option[(Double, Double)] {
+          pages() |> ignore
+          let mut end_t = 0.0
+          let mut has_higher = false
+          let iter0 = collections::ordered_map_iter_lazy(ways)
+          while true {
+            match (iter0.next)() {
+              Some((j, wy_sig)) =>
+              if j > k {
+                let is_away = match collections::ordered_map_get_mapkey(aways, j) {
+                  Some(a) => a.get()
+                  Option::None => true
+                }
+                if !is_away {
+                  has_higher = true
+                  let wy = wy_sig.get()
+                  if wy.3 > 0.0 && wy.2 + wy.3 > end_t {
+                    end_t = wy.2 + wy.3
+                  }
+                }
+              }
+              Option::None => break
+            }
+          }
+          if !has_higher {
+            return Option::None
+          }
+          let my_wy = my_way.get()
+          if my_wy.3 > 0.0 && my_wy.2 + my_wy.3 > end_t {
+            end_t = my_wy.2 + my_wy.3
+          }
+          let t = node.drawn_while(fn(at) { end_t > 0.0 && at < end_t })
+          let my_pos = if t == dmath::inf() || my_wy.3 <= 0.0 || t >= my_wy.2 + my_wy.3 { my_wy.1 } else { way_at(my_wy, t) }
+          let mut split = 1.0
+          let iter1 = collections::ordered_map_iter_lazy(ways)
+          while true {
+            match (iter1.next)() {
+              Some((j, wy_sig)) =>
+              if j > k {
+                let is_away = match collections::ordered_map_get_mapkey(aways, j) {
+                  Some(a) => a.untracked()
+                  Option::None => true
+                }
+                if !is_away {
+                  let wy = wy_sig.untracked()
+                  let p = if t == dmath::inf() || wy.3 <= 0.0 || t >= wy.2 + wy.3 { wy.1 } else { way_at(wy, t) }
+                  if p < split {
+                    split = p
+                  }
+                }
+              }
+              Option::None => break
+            }
+          }
+          Some((split, my_pos))
+        }
         // (its pages: the one that shows in its column, as tall as it makes the dialog; the rest over it, off to its sides
-        // (cut off by it), kept as they were left)
+        // (cut off by it), kept as they were left; all steps share `d`'s single continuous liquid glass surface, with any
+        // covered step clipped horizontally at the sliding step's left edge via `cut_across` instead of an opaque backing)
         d.box(fn(stack) {
           // (d itself clips and resizes smoothly; clipping on stack would snap its own height on mid-slide interrupt)
           stack.shrink(.Is(1.0), loc="src/controls/panel_steps_node.pion@ui").min_height(.Is(Some(0.0)), loc="src/controls/panel_steps_node.pion@ui") |> ignore
@@ -181,6 +254,19 @@ fn steps_centred_node(parent : view::View, open : () -> Bool, x : PanelOf, close
             .laid_nowhere(.By(fn() { away.get() }), loc="src/controls/panel_steps_node.pion@ui")
             // (none of it seen while it is away)
             .alpha(.By(fn() { if away.get() { 0.0 } else { 1.0 } }), loc="src/controls/panel_steps_node.pion@ui")
+            .clips(.By(fn() { !away.get() && cover_split_for(page, k, way) is Some(_) }), loc="src/controls/panel_steps_node.pion@ui")
+            .cut_across(.By(fn() {
+              if away.get() {
+                return Option::None
+              }
+              match cover_split_for(page, k, way) {
+                Some((split, my_pos)) => {
+                  let sw = w()
+                  Some((0.0, dclamp((split - my_pos) * sw, 0.0, sw)))
+                }
+                Option::None => Option::None
+              }
+            }), loc="src/controls/panel_steps_node.pion@ui")
             .shrink(.Is(1.0), loc="src/controls/panel_steps_node.pion@ui")
             .min_height(.Is(Some(0.0)), loc="src/controls/panel_steps_node.pion@ui")
             .presses(.By(shows))
@@ -190,50 +276,7 @@ fn steps_centred_node(parent : view::View, open : () -> Bool, x : PanelOf, close
               wy.2 + wy.3
             }, holds_leaving=true, loc="src/controls/panel_steps_node.pion@ui")
             |> ignore
-            let under_shown = fn() -> Bool {
-              let mut any = false
-              { let iter = collections::ordered_map_iter_lazy(aways); while true { match (iter.next)() { Some((id, a)) => {
-                if id != k && !a.get() {
-                  any = true
-                }
-              }, None => break } } }
-              any
-            }
-            // (opaque backing tracking `d`'s live animated height while sliding over the step beneath;
-            // 0L at rest and on covered steps so `d` draws its own ground with zero overdraw or height snap)
-            page.box(fn(bg) {
-              bg
-              .over(.Is(true), from_top=true, loc="src/controls/panel_steps_node.pion@ui")
-              .points(.Is(false))
-              .height(.Is(Some(1.0)), loc="src/controls/panel_steps_node.pion@ui")
-              .ground(.By(fn() {
-                let wy = way.get()
-                let t = bg.drawn_while(fn(at) { wy.3 > 0.0 && at < wy.2 + wy.3 })
-                let pos = if t == dmath::inf() { wy.1 } else { way_at(wy, t) }
-                if pos > 0.0 || wy.1 > 0.0 || (shows() && under_shown()) { panel_ground() } else { 0L }
-              }), loc="src/controls/panel_steps_node.pion@ui")
-              .shown_by(d, fn(dh) { view::GroundShape::{ ..view::ground_as_laid, dh: dmax(0.0, dh - 1.0) } })
-              |> ignore
-            }, loc="src/controls/panel_steps_node.pion@ui")
-            |> ignore
-            step_page_node(page, px, k, shows, close, keyed, look, words_in, fn() { back() |> ignore }, loc="src/controls/panel_steps_node.pion@ui")
-            // (covered history step: continuously dimmed as it recedes under the incoming page; 0 at rest)
-            page.box(fn(dim) {
-              dim
-              .over(.Is(true), from_top=true, loc="src/controls/panel_steps_node.pion@ui")
-              .points(.Is(false))
-              .height(.Is(Some(1.0)), loc="src/controls/panel_steps_node.pion@ui")
-              .ground(.By(fn() {
-                let wy = way.get()
-                let t = dim.drawn_while(fn(at) { wy.3 > 0.0 && at < wy.2 + wy.3 })
-                let pos = if t == dmath::inf() { wy.1 } else { way_at(wy, t) }
-                let cover = dclamp(-pos / 0.28, 0.0, 1.0)
-                if cover <= 0.0 { 0L } else { alpha(0x000000FFL, 0.08 * cover) }
-              }), loc="src/controls/panel_steps_node.pion@ui")
-              .shown_by(d, fn(dh) { view::GroundShape::{ ..view::ground_as_laid, dh: dmax(0.0, dh - 1.0) } })
-              |> ignore
-            }, loc="src/controls/panel_steps_node.pion@ui")
-            |> ignore
+            step_page_node(page, px, k, shows, close, keyed, look, words_in, loc="src/controls/panel_steps_node.pion@ui")
             // (incoming/leaving top step: subtle 1px left edge hairline while sliding over the page beneath; 0 at rest)
             page.box(fn(edge) {
               edge
@@ -254,6 +297,192 @@ fn steps_centred_node(parent : view::View, open : () -> Bool, x : PanelOf, close
             |> ignore
           }, loc="src/controls/panel_steps_node.pion@ui")
           made_with.v = false
+        }, loc="src/controls/panel_steps_node.pion@ui")
+        |> ignore
+        // (covered history step dimming: spans only [0, x_split] down to `d`'s live animated height so the dimming
+        // stays strictly over the receding page and never spills onto the sliding page or stops short of `d`; 0 at rest)
+        let dim_state : signals::Ref[(Double, Double)] = signals::ref_new((0.0, 0.0))
+        d.box(fn(dim) {
+          dim
+          .over(.Is(true), from_top=true, loc="src/controls/panel_steps_node.pion@ui")
+          .points(.Is(false))
+          .width(.Is(Some(1.0)), loc="src/controls/panel_steps_node.pion@ui")
+          .height(.Is(Some(1.0)), loc="src/controls/panel_steps_node.pion@ui")
+          .ground(.By(fn() {
+            pages() |> ignore
+            let mut end_t = 0.0
+            let mut has_under = false
+            let mut has_over = false
+            let iter0 = collections::ordered_map_iter_lazy(ways)
+            while true {
+              match (iter0.next)() {
+                Some((_, wy_sig)) => {
+                  let wy = wy_sig.get()
+                  if wy.3 > 0.0 && wy.2 + wy.3 > end_t {
+                    end_t = wy.2 + wy.3
+                  }
+                }
+                Option::None => break
+              }
+            }
+            let iter_a = collections::ordered_map_iter_lazy(aways)
+            while true {
+              match (iter_a.next)() {
+                Some((_, a)) => a.get() |> ignore
+                Option::None => break
+              }
+            }
+            let t = dim.drawn_while(fn(at) { end_t > 0.0 && at < end_t })
+            let mut cover = 0.0
+            let mut split = 1.0
+            let iter1 = collections::ordered_map_iter_lazy(ways)
+            while true {
+              match (iter1.next)() {
+                Some((j, wy_sig)) => {
+                  let is_away = match collections::ordered_map_get_mapkey(aways, j) {
+                    Some(a) => a.untracked()
+                    Option::None => true
+                  }
+                  if !is_away {
+                    let wy = wy_sig.untracked()
+                    let p = if t == dmath::inf() || wy.3 <= 0.0 || t >= wy.2 + wy.3 { wy.1 } else { way_at(wy, t) }
+                    if p < 0.0 {
+                      has_under = true
+                      let c = dclamp(-p / 0.28, 0.0, 1.0)
+                      if c > cover {
+                        cover = c
+                      }
+                    } else if p > 0.0 {
+                      has_over = true
+                      if p < split {
+                        split = p
+                      }
+                    }
+                  }
+                }
+                Option::None => break
+              }
+            }
+            if !has_under || !has_over || cover <= 0.0 || split <= 0.0 {
+              dim_state.v = (0.0, 0.0)
+              0L
+            } else {
+              dim_state.v = (cover, split)
+              alpha(0x000000FFL, 0.08 * cover)
+            }
+          }), loc="src/controls/panel_steps_node.pion@ui")
+          .shown_by(d, fn(dh) {
+            let (cover, split) = dim_state.v
+            let dw = if cover <= 0.0 || split <= 0.0 { -1.0 } else { dmax(0.0, split * signals::untracked(w) - 1.0) }
+            view::GroundShape::{ ..view::ground_as_laid, dw: dw, dh: dmax(0.0, dh - 1.0) }
+          })
+          |> ignore
+        }, loc="src/controls/panel_steps_node.pion@ui")
+        |> ignore
+        // (stationary top-left back button over steps past the first, mirroring the top-right close button so `<` stays
+        // pinned in the concentric corner across deeper step transitions and fades cleanly on 1<->2 without ever
+        // crossing or colliding with `×`)
+        let has_back = fn() { top() != 0 || keyed.under is Some(_) }
+        let back_mounted = fn() {
+          if has_back() {
+            return true
+          }
+          pages() |> ignore
+          let iter = collections::ordered_map_iter_lazy(aways)
+          while true {
+            match (iter.next)() {
+              Some((j, a)) =>
+              if j != 0 && !a.get() {
+                return true
+              }
+              Option::None => break
+            }
+          }
+          false
+        }
+        let back_alpha = fn(node : view::View) -> Double {
+          let base = look().words
+          if keyed.under is Some(_) {
+            return base
+          }
+          let step0_away = match collections::ordered_map_get_mapkey(aways, 0) {
+            Some(a) => a.get()
+            Option::None => true
+          }
+          if step0_away {
+            return if has_back() { base } else { 0.0 }
+          }
+          pages() |> ignore
+          let mut end_t = 0.0
+          let mut has_upper = false
+          let iter0 = collections::ordered_map_iter_lazy(ways)
+          while true {
+            match (iter0.next)() {
+              Some((j, wy_sig)) =>
+              if j != 0 {
+                let is_away = match collections::ordered_map_get_mapkey(aways, j) {
+                  Some(a) => a.get()
+                  Option::None => true
+                }
+                if !is_away {
+                  has_upper = true
+                  let wy = wy_sig.get()
+                  if wy.3 > 0.0 && wy.2 + wy.3 > end_t {
+                    end_t = wy.2 + wy.3
+                  }
+                }
+              }
+              Option::None => break
+            }
+          }
+          if !has_upper {
+            return if has_back() { base } else { 0.0 }
+          }
+          let t = node.drawn_while(fn(at) { end_t > 0.0 && at < end_t })
+          let mut split = 1.0
+          let iter1 = collections::ordered_map_iter_lazy(ways)
+          while true {
+            match (iter1.next)() {
+              Some((j, wy_sig)) =>
+              if j != 0 {
+                let is_away = match collections::ordered_map_get_mapkey(aways, j) {
+                  Some(a) => a.untracked()
+                  Option::None => true
+                }
+                if !is_away {
+                  let wy = wy_sig.untracked()
+                  let p = if t == dmath::inf() || wy.3 <= 0.0 || t >= wy.2 + wy.3 { wy.1 } else { way_at(wy, t) }
+                  if p < split {
+                    split = p
+                  }
+                }
+              }
+              Option::None => break
+            }
+          }
+          base * dclamp((0.35 - split) / 0.35, 0.0, 1.0)
+        }
+        d.box(fn(bo) {
+          let d_in = paint::capsule_in(dialog_r, dialog_corner_key_side)
+          bo
+          .over(.Is(true), from_top=true, loc="src/controls/panel_steps_node.pion@ui")
+          .width(.Is(Some(d_in + dialog_corner_key_side)), loc="src/controls/panel_steps_node.pion@ui")
+          |> ignore
+          bo.show(at_once=true, back_mounted, fn(holder) {
+            holder
+            .presses(.By(fn() { has_back() && back_alpha(holder) > 0.02 }))
+            .hides(.By(fn() { !has_back() }), loc="src/controls/panel_steps_node.pion@ui")
+            .alpha(.By(fn() { back_alpha(holder) }), loc="src/controls/panel_steps_node.pion@ui")
+            |> ignore
+            holder.box(fn(at) {
+              style_node(at, fn() {
+                let drop = head_line_drop(at, .Xl2, leading=.L7, h=dialog_corner_key_side, row=dialog_corner_key_side)
+                ui::style(ml=room(d_in), mt=room(d_in + drop))
+              }, loc="src/controls/panel_steps_node.pion@ui")
+              dialog_step_back_node(at, fn() { back() |> ignore }, loc="src/controls/panel_steps_node.pion@ui") |> ignore
+            }, loc="src/controls/panel_steps_node.pion@ui")
+            |> ignore
+          }, loc="src/controls/panel_steps_node.pion@ui")
         }, loc="src/controls/panel_steps_node.pion@ui")
         |> ignore
         // (its close button over its steps, in its corner concentric with it, laid after them: a step sliding in or away
@@ -287,7 +516,7 @@ fn steps_centred_node(parent : view::View, open : () -> Bool, x : PanelOf, close
 /// past the first; its title, under the close button over the dialog's corner), what it says, what it holds (a share of the window tall
 /// where `px` says one, as tall as what it holds up to it where it `hugs`) and its foot, on the dialog's words' line.
 
-fn step_page_node(page : view::View, px : PanelOf, k : Int, shows : () -> Bool, close : () -> Unit, keyed : Presented, look : () -> ui::Look, words_in : Double, back : () -> Unit, loc~ : String = "") -> Unit {
+fn step_page_node(page : view::View, px : PanelOf, k : Int, shows : () -> Bool, close : () -> Unit, keyed : Presented, look : () -> ui::Look, words_in : Double, loc~ : String = "") -> Unit {
   let now = fn() {
     match px.live {
       Some(f) => f()
@@ -299,7 +528,7 @@ fn step_page_node(page : view::View, px : PanelOf, k : Int, shows : () -> Bool, 
     // the stationary top-right 36pt close button)
     style_node(part, fn() { centred_part_in(dialog_pad, 0.0) }, loc="src/controls/panel_steps_node.pion@ui")
     part.alpha(.By(fn() { look().words }), loc="src/controls/panel_steps_node.pion@ui") |> ignore
-    // (its head: top-left 36pt Liquid Glass back key past its first step concentric with the 38pt corner, then its
+    // (its head: reserves exact 36pt top-left clearance for the stationary back button past the first step, then its
     // title aligned on its first line, clearing the stationary close button on the right)
     part.box(fn(line) {
       style_node(line, fn() {
@@ -309,8 +538,9 @@ fn step_page_node(page : view::View, px : PanelOf, k : Int, shows : () -> Bool, 
         line.box(fn(key) {
           style_node(key, fn() {
             dialog_back_at(drop=head_line_drop(key, .Xl2, leading=.L7, h=dialog_corner_key_side, row=dialog_corner_key_side))
+            .then(ui::style(w=.Fixed(dialog_corner_key_side), h=.Fixed(dialog_corner_key_side)))
           }, in_row=true, loc="src/controls/panel_steps_node.pion@ui")
-          dialog_step_back_node(key, back, loc="src/controls/panel_steps_node.pion@ui") |> ignore
+          key.points(.Is(false)) |> ignore
         }, loc="src/controls/panel_steps_node.pion@ui")
         |> ignore
       }

@@ -110,3 +110,162 @@ test "大屏居中多步弹窗步进途中反向打断，位置与速度连续�
   if !(t.find("第二步内容") is Option::None) { panic("assertion failed at panel_steps_motion_wbtest.mbt:111: expected true") }
   if !(t.audit() == []) { panic("assert_eq failed at panel_steps_motion_wbtest.mbt:112") }
 }
+
+///|
+/// A centred 3-step panel on 大屏 with tall step 1 -> short step 2 -> short step 3, mirroring the connect wizard.
+fn steps_three_dialog_tester() -> ui::Tester {
+  let t = presenting_tester(desk, fn(_) {
+    panel_nodes("选择平台", from=.Unanchored, steps=true, fn(v, _) {
+      v.box(fn(col) {
+        col.gap(.Is(16.0), loc="src/controls/panel_steps_motion_wbtest_test.pion@ui") |> ignore
+        words_node(col, fn() { "第一步选项一" }, fn() { paragraph }, loc="src/controls/panel_steps_motion_wbtest_test.pion@ui") |> ignore
+        words_node(col, fn() { "第一步选项二" }, fn() { paragraph }, loc="src/controls/panel_steps_motion_wbtest_test.pion@ui") |> ignore
+        words_node(col, fn() { "第一步选项三" }, fn() { paragraph }, loc="src/controls/panel_steps_motion_wbtest_test.pion@ui") |> ignore
+        words_node(col, fn() { "第一步选项四" }, fn() { paragraph }, loc="src/controls/panel_steps_motion_wbtest_test.pion@ui") |> ignore
+        words_node(col, fn() { "第一步选项五" }, fn() { paragraph }, loc="src/controls/panel_steps_motion_wbtest_test.pion@ui") |> ignore
+        button_node(col, fn() { "去第二步" }, fn() {
+          panel_go_nodes("绑定模型", fn(v2, _) {
+            v2.box(fn(c2) {
+              c2.gap(.Is(12.0), loc="src/controls/panel_steps_motion_wbtest_test.pion@ui") |> ignore
+              words_node(c2, fn() { "第二步模型" }, fn() { paragraph }, loc="src/controls/panel_steps_motion_wbtest_test.pion@ui") |> ignore
+              button_node(c2, fn() { "去第三步" }, fn() {
+                panel_go_nodes("连接完成", fn(v3, _) {
+                  words_node(v3, fn() { "第三步表单" }, fn() { paragraph }, loc="src/controls/panel_steps_motion_wbtest_test.pion@ui") |> ignore
+                })
+              }, loc="src/controls/panel_steps_motion_wbtest_test.pion@ui")
+              |> ignore
+            }, loc="src/controls/panel_steps_motion_wbtest_test.pion@ui")
+            |> ignore
+          })
+        }, loc="src/controls/panel_steps_motion_wbtest_test.pion@ui")
+        |> ignore
+      }, loc="src/controls/panel_steps_motion_wbtest_test.pion@ui")
+      |> ignore
+    })
+  })
+  open_it(t)
+  t.run_for(ui::move_most_ms)
+  t
+}
+
+///|
+/// Count full-height opaque `panel_ground()` slabs drawn inside `box` (old solid-backing regression check).
+fn opaque_panel_slabs_in(t : ui::Tester, box : (Double, Double, Double, Double)) -> Int {
+  let (bx, by, bw, bh) = box
+  let pg = panel_ground()
+  let mut count = 0
+  for r in t.drawn_rects() {
+    if r.4 == pg && r.2 >= bw * 0.5 && r.3 >= bh * 0.5 && r.0 >= bx - 2.0 && r.1 >= by - 2.0 && r.0 + r.2 <= bx + bw + 2.0 {
+      count += 1
+    }
+  }
+  count
+}
+
+///|
+test "大屏多步弹窗三步切换：不复活历史页、无纯白不透明遮板、resize保留外投影且返回钮不撞关闭钮" {
+  let t = steps_three_dialog_tester()
+  let dlg1 = t.get(.Dialog, label="选择平台").rect
+  let close_label = t("common.close")
+  let back_label = t("common.back")
+  let close_btn = t.get(.Button, label=close_label).rect
+  if !(t.query(.Button, label=back_label) is Option::None) { panic("step 1 must not mount back button") }
+
+  // 1 -> 2 (tall -> short): no opaque backing slab, back button never collides with close, outer drop shadow intact
+  t.tap_text("去第二步")
+  if !ui::test_at_a_rate() {
+    let mut saw_resizing = false
+    for _ in [0, 1, 2, 3, 4, 5, 6, 7] {
+      t.frame()
+      let dlg_mid = t.get(.Dialog, label="选择平台").rect
+      if opaque_panel_slabs_in(t, dlg_mid) != 0 {
+        panic("opaque panel_ground slab must not cover liquid glass during 1->2 slide")
+      }
+      if dlg_mid.3 < dlg1.3 - 4.0 {
+        saw_resizing = true
+      }
+      match t.query(.Button, label=back_label) {
+        Some(b) =>
+        if b.rect.0 + b.rect.2 >= close_btn.0 - 20.0 {
+          panic("back button collided with close button during 1->2 slide")
+        }
+        Option::None => ()
+      }
+    }
+    if !saw_resizing {
+      panic("expected dialog to resize smoothly from tall step 1 toward short step 2")
+    }
+  }
+  t.run_for(ui::move_most_ms)
+  if !(t.find("第二步模型") is Some(_)) { panic("expected step 2 settled") }
+  if !(t.find("第一步选项一") is Option::None) { panic("step 1 must be away at rest on step 2") }
+  let dlg2 = t.get(.Dialog, label="选择平台").rect
+  let back_rest2 = t.get(.Button, label=back_label).rect
+  let back_dx = back_rest2.0 - dlg2.0
+  let back_dy = back_rest2.1 - dlg2.1
+  if !(back_rest2.0 + back_rest2.2 < close_btn.0 - 100.0) { panic("back button must rest in top-left corner") }
+
+  // 2 -> 3: settled step 1 must NEVER resurrect mid-slide, no opaque slab, back button stays pinned to dialog corner
+  t.tap_text("去第三步")
+  if !ui::test_at_a_rate() {
+    for _ in [0, 1, 2, 3, 4, 5, 6, 7] {
+      t.frame()
+      if t.find("第一步选项一") is Some(_) || t.find("第一步选项二") is Some(_) {
+        panic("already-away step 1 must NEVER resurrect during 2->3 slide")
+      }
+      let dlg_mid = t.get(.Dialog, label="选择平台").rect
+      if opaque_panel_slabs_in(t, dlg_mid) != 0 {
+        panic("opaque panel_ground slab must not cover liquid glass during 2->3 slide")
+      }
+      let back_mid = t.get(.Button, label=back_label).rect
+      if (back_mid.0 - dlg_mid.0 - back_dx).abs() > 0.5 || (back_mid.1 - dlg_mid.1 - back_dy).abs() > 0.5 {
+        panic("back button must stay stationary in dialog corner across 2->3 slide")
+      }
+    }
+  }
+  t.run_for(ui::move_most_ms)
+  if !(t.find("第三步表单") is Some(_)) { panic("expected step 3 settled") }
+  if !(t.find("第一步选项一") is Option::None && t.find("第二步模型") is Option::None) { panic("earlier steps must stay away at rest on step 3") }
+
+  // 3 -> 2: step 1 must still stay away, no opaque slab, back button stays pinned to dialog corner
+  let b3 = t.get(.Button, label=back_label).rect
+  t.tap(b3.0 + b3.2 / 2.0, b3.1 + b3.3 / 2.0)
+  if !ui::test_at_a_rate() {
+    for _ in [0, 1, 2, 3, 4, 5] {
+      t.frame()
+      if t.find("第一步选项一") is Some(_) {
+        panic("step 1 must not resurrect during 3->2 pop")
+      }
+      let dlg_mid = t.get(.Dialog, label="选择平台").rect
+      if opaque_panel_slabs_in(t, dlg_mid) != 0 {
+        panic("opaque panel_ground slab must not cover liquid glass during 3->2 pop")
+      }
+      let back_mid = t.get(.Button, label=back_label).rect
+      if (back_mid.0 - dlg_mid.0 - back_dx).abs() > 0.5 || (back_mid.1 - dlg_mid.1 - back_dy).abs() > 0.5 {
+        panic("back button must stay stationary in dialog corner across 3->2 pop")
+      }
+    }
+  }
+  t.run_for(ui::move_most_ms)
+  if !(t.find("第二步模型") is Some(_)) { panic("expected step 2 after 3->2 pop") }
+
+  // 2 -> 1 (short -> tall): no opaque slab, back button immediately stops taking presses and unmounts at rest
+  let b2 = t.get(.Button, label=back_label).rect
+  t.tap(b2.0 + b2.2 / 2.0, b2.1 + b2.3 / 2.0)
+  if !ui::test_at_a_rate() {
+    for _ in [0, 1, 2, 3, 4, 5] {
+      t.frame()
+      let dlg_mid = t.get(.Dialog, label="选择平台").rect
+      if opaque_panel_slabs_in(t, dlg_mid) != 0 {
+        panic("opaque panel_ground slab must not cover liquid glass during 2->1 pop")
+      }
+      if !(t.query(.Button, label=back_label) is Option::None) {
+        panic("back button must release semantics immediately on 2->1 pop")
+      }
+    }
+  }
+  t.run_for(ui::move_most_ms)
+  if !(t.find("第一步选项一") is Some(_)) { panic("expected step 1 restored") }
+  if !(t.query(.Button, label=back_label) is Option::None) { panic("back button must be unmounted on step 1") }
+  if !(t.audit() == []) { panic("expected zero audit faults after 3-step round trip") }
+}
