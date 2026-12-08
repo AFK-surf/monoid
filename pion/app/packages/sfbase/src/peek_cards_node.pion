@@ -493,7 +493,7 @@ pub fn peek_file_picture_node(parent : view::View, picture : () -> String) -> Un
   parent.by_room(fn(g, room) {
     g
     .height(.Is(Some(peek_file_image_h)), loc="src/sfbase/peek_cards_node.pion@stillfail")
-    .radius(.Is(peek_file_image_r), loc="src/sfbase/peek_cards_node.pion@stillfail")
+    .radius(.Is(sf::look_corner(peek_file_image_r)), loc="src/sfbase/peek_cards_node.pion@stillfail")
     .ground(.By(fn() {
       let w = room.width()
       let side = if w > peek_file_image_h { w } else { peek_file_image_h }

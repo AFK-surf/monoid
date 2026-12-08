@@ -88,7 +88,7 @@ pub fn station_peek_part_node(v : view::View, address : String, stint : () -> In
         w.box(fn(h) {
           sf::style_node(h, fn() { peek_part_head() }, loc="src/sfapp/settings/station_peek_cards_node.pion@stillfail")
           h.box(fn(q) {
-            sf::style_node(q, fn() { peek_part_square().then(ui::style(radius=sf::small_radius)) }, loc="src/sfapp/settings/station_peek_cards_node.pion@stillfail")
+            sf::style_node(q, fn() { peek_part_square().then(ui::style(radius=sf::look_radius(sf::small_radius))) }, loc="src/sfapp/settings/station_peek_cards_node.pion@stillfail")
             q.pick(fn() { sf::has_station_mark(text((st.s)(), "emoji"), text((st.s)(), "icon")) }, fn(m, marked) {
               if marked {
                 sf::station_mark_node(m, fn() { text((st.s)(), "emoji") }, fn() { text((st.s)(), "icon") }, peek_card_mark, fn() {

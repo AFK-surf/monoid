@@ -99,7 +99,7 @@ pub fn pick_bar_node(parent : view::View, items : Array[PickBarItem], compact? :
   // (it floats over what was picked: a wheel turned over it scrolls what is under it, as over the words themselves)
   .wheel_passes()
   |> ignore
-  bar
+  comma_group_round(bar)
 }
 
 ///|
@@ -189,7 +189,7 @@ pub fn pick_bar_desk_node(parent : view::View, actions : Array[PickBarAction], l
   floating_host_lend(bar)
   // (it floats over what was picked: a wheel turned over it scrolls what is under it, as over the words themselves)
   bar.wheel_passes() |> ignore
-  bar
+  comma_group_round(bar)
 }
 
 ///|

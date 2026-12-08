@@ -148,7 +148,7 @@ fn key_ask_sheet(core : Core, r : codec::Json) -> Unit {
       if has_info {
         col.box(fn(info) {
           sf::style_node(info, fn() { key_ask_info().then(sf::panel_card_out_node(info)) }, loc="src/sfapp/settings/vault_prompts.pion@stillfail")
-          info.radius(.Is(sf::quiet_card_corner), loc="src/sfapp/settings/vault_prompts.pion@stillfail") |> ignore
+          info.radius(.Is(sf::look_corner(sf::quiet_card_corner)), loc="src/sfapp/settings/vault_prompts.pion@stillfail") |> ignore
           if device_text != "" {
             info.box(fn(block) {
               sf::style_node(block, fn() { key_ask_field() }, loc="src/sfapp/settings/vault_prompts.pion@stillfail")

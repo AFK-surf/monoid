@@ -679,7 +679,7 @@ fn pl_account_row_node(r : view::View, core : settings::Core, ev : () -> Option[
   r.box(fn(row) {
     row.transitions_only() |> ignore
     sf::style_node(row, fn() { pl_row_multi() }, loc="src/sfpages/profiles_list.pion@stillfail")
-    row.radius(.Is(sf::row_corner), loc="src/sfpages/profiles_list.pion@stillfail") |> ignore
+    row.radius(.Is(sf::look_corner(sf::row_corner)), loc="src/sfpages/profiles_list.pion@stillfail") |> ignore
     row.alpha(.By(fn() { if usable() { 1.0 } else { pl_away } }), loc="src/sfpages/profiles_list.pion@stillfail") |> ignore
     if !sample {
       match (lit, key_now) {
@@ -892,7 +892,7 @@ fn pl_station_row_node(r : view::View, core : settings::Core, station : String, 
   r.box(fn(row) {
     row.transitions_only() |> ignore
     sf::style_node(row, fn() { pl_row_multi() }, loc="src/sfpages/profiles_list.pion@stillfail")
-    row.radius(.Is(sf::row_corner), loc="src/sfpages/profiles_list.pion@stillfail") |> ignore
+    row.radius(.Is(sf::look_corner(sf::row_corner)), loc="src/sfpages/profiles_list.pion@stillfail") |> ignore
     match (lit, key_now) {
       (Some(g), Some(k)) => g.bind_top_now(k, row)
       _ => ()

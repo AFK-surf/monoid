@@ -633,7 +633,7 @@ fn wide_group_node(parent : view::View, at : PartAt, rows : (view::View) -> Unit
         let (pad, corner) = list_card_in(k)
         // (in a panel's card its words 24 in from its edges, over and under too: desk_list_pane)
         let ends = if in_pane_node(k) { card_pad - wide_row_over } else { pad }
-        k.padding(.Is((pad, ends, pad, ends)), loc="src/controls/page_wide_node.pion@ui").gap(.Is(desk_list_gap), loc="src/controls/page_wide_node.pion@ui").radius(.Is(corner), loc="src/controls/page_wide_node.pion@ui")
+        k.padding(.Is((pad, ends, pad, ends)), loc="src/controls/page_wide_node.pion@ui").gap(.Is(desk_list_gap), loc="src/controls/page_wide_node.pion@ui").radius(.Is(look_corner(corner)), loc="src/controls/page_wide_node.pion@ui")
         |> ignore
         corner_card_node(k, fn() { corner }, inset=fn() { pad })
       }

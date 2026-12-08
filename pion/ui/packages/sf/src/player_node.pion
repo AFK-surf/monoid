@@ -1042,7 +1042,7 @@ fn night_card_node(parent : view::View, ink : () -> MediaInk, title : () -> Stri
     .max_width(.Is(Some(confirm_w)), loc="src/controls/player_node.pion@ui")
     .padding(.Is((card_pad, card_pad, card_pad, card_pad)), loc="src/controls/player_node.pion@ui")
     .gap(.Is(ask_card_gap), loc="src/controls/player_node.pion@ui")
-    .radius(.Is(card_corner), loc="src/controls/player_node.pion@ui")
+    .radius(.Is(look_corner(card_corner)), loc="src/controls/player_node.pion@ui")
     |> ignore
     if embedded {
       card.ground(.By(fn() { ink().ground }), loc="src/controls/player_node.pion@ui") |> ignore

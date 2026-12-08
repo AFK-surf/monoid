@@ -104,7 +104,7 @@ fn bar_places_sections_node(host : view::View, core : settings::Core, flat : () 
           |> ignore
           let at = fn() { collections::arr_search(signals::untracked(flat), key).unwrap_or(0) }
           sf::style_node(slot, fn() { bar_row() }, loc="src/sfpages/bars.pion@stillfail")
-          slot.radius(.Is(bar_slot_corner), loc="src/sfpages/bars.pion@stillfail") |> ignore
+          slot.radius(.Is(sf::look_corner(bar_slot_corner)), loc="src/sfpages/bars.pion@stillfail") |> ignore
           slot.alpha(.By(fn() { if held_key() == Some(key) { 0.0 } else { 1.0 } }), loc="src/sfpages/bars.pion@stillfail") |> ignore
           sf::list_row_face_node(slot, fn(m) { bar_place_mark_node(m, key) }, fn() { bar_place_name(key) }, make=fn(face) {
             face.says(.Is(Some(view::said(.Group, label=bar_place_name(key), actions=[.Decrement, .Increment]))), loc="src/sfpages/bars.pion@stillfail") |> ignore
@@ -215,7 +215,7 @@ fn bar_places_sections_node(host : view::View, core : settings::Core, flat : () 
     o.pick(fn() { held_key().unwrap_or("") }, fn(slot, key) {
       sf::style_node(slot, fn() { bar_row_held() }, loc="src/sfpages/bars.pion@stillfail")
       let raised = sf::held_raised
-      slot.radius(.Is(bar_slot_corner), loc="src/sfpages/bars.pion@stillfail").shadow(.Is((raised.sigma, raised.dy, raised.color)), loc="src/sfpages/bars.pion@stillfail") |> ignore
+      slot.radius(.Is(sf::look_corner(bar_slot_corner)), loc="src/sfpages/bars.pion@stillfail").shadow(.Is((raised.sigma, raised.dy, raised.color)), loc="src/sfpages/bars.pion@stillfail") |> ignore
       slot
       .width(.By(fn() { collections::opt_map(held.get(), fn(h) { Some(h.w) }).unwrap_or(None) }), loc="src/sfpages/bars.pion@stillfail")
       .offset(.By(fn() { collections::opt_map(held.get(), fn(h) { (h.x, h.y + h.dy) }).unwrap_or((0.0, 0.0)) }), loc="src/sfpages/bars.pion@stillfail")

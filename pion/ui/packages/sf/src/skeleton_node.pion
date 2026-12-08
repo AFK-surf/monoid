@@ -43,7 +43,7 @@ pub fn skeleton_rect_node(parent : view::View, h : Double, w? : Option[Double], 
 
   parent.box(made_for=loc, fn(b) {
     skeleton_bone(b)
-    b.height(.Is(Some(h)), loc="src/controls/skeleton_node.pion@ui").radius(.Is(corner), loc="src/controls/skeleton_node.pion@ui") |> ignore
+    b.height(.Is(Some(h)), loc="src/controls/skeleton_node.pion@ui").radius(.Is(look_corner(corner)), loc="src/controls/skeleton_node.pion@ui") |> ignore
     match w {
       Some(w) => b.width(.Is(Some(w)), loc="src/controls/skeleton_node.pion@ui") |> ignore
       Option::None => b.width_share(.Is(1.0), loc="src/controls/skeleton_node.pion@ui") |> ignore

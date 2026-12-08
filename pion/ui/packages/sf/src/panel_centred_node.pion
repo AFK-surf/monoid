@@ -118,7 +118,7 @@ fn panel_centred_node(parent : view::View, open : () -> Bool, x : PanelOf, close
       .max_height(.By(fn() { Some(dmax(0.0, over_room(layer).1 - panel_centred_room(layer, w()))) }), loc="src/controls/panel_centred_node.pion@ui")
       // (dialog_box: 24 over its title, 24 in at its sides; each part out to them, the padding inside it)
       .padding(.Is(if top_share > 0.0 { (top_pad, top_pad, top_pad, top_pad) } else { (dialog_pad, dialog_pad, dialog_pad, 0.0) }), loc="src/controls/panel_centred_node.pion@ui")
-      .radius(.Is(dialog_r), loc="src/controls/panel_centred_node.pion@ui")
+      .radius(.Is(look_corner(dialog_r)), loc="src/controls/panel_centred_node.pion@ui")
       |> ignore
       if x.solid_panel {
         floating_host_lend(d)
@@ -416,7 +416,7 @@ fn panel_centred_node(parent : view::View, open : () -> Bool, x : PanelOf, close
         corner()
       }
       // (another dialog over it: dimmed over all of itself, its corners its own)
-      d.box(fn(v) { v.over(.Is(true), loc="src/controls/panel_centred_node.pion@ui").radius(.Is(dialog_r), loc="src/controls/panel_centred_node.pion@ui").ground(.By(veil), loc="src/controls/panel_centred_node.pion@ui") |> ignore }, loc="src/controls/panel_centred_node.pion@ui") |> ignore
+      d.box(fn(v) { v.over(.Is(true), loc="src/controls/panel_centred_node.pion@ui").radius(.Is(look_corner(dialog_r)), loc="src/controls/panel_centred_node.pion@ui").ground(.By(veil), loc="src/controls/panel_centred_node.pion@ui") |> ignore }, loc="src/controls/panel_centred_node.pion@ui") |> ignore
     }, loc="src/controls/panel_centred_node.pion@ui")
     |> ignore
     // (the focus on its own ground as it opens, back to what had it as it goes: on the field it opens to be typed in, or

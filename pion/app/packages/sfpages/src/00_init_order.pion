@@ -300,7 +300,7 @@ fn run_name_column() -> ui::Style {
 
 // origin: agent_card_node.mbt:249:1:41:41
 fn agent_card_head_round() -> ui::Style {
-  style_kept(29, fn() { ui::style(radius=sf::row_radius) })
+  style_kept(29, fn() { ui::style(radius=sf::look_radius(sf::row_radius)) })
 }
 
 // origin: agent_card_node.mbt:339:1:41:41
@@ -1968,7 +1968,7 @@ fn pick_row() -> ui::Style {
   style_kept(141, fn() {
     ui::css((
       #|row w=Full min_h=S10 px=S2_5 py=S1_5 gap=S2_5 align=ACenter hovered{bg=Hover}
-    )).then(ui::style(radius=sf::row_radius))
+    )).then(ui::style(radius=sf::look_radius(sf::row_radius)))
   })
 }
 
@@ -2313,7 +2313,7 @@ fn entry_capsule() -> ui::Style {
 
 // origin: drive_row_node.mbt:653:1:30:30
 fn entry_held() -> ui::Style {
-  style_kept(178, fn() { ui::style(radius=sf::row_radius) })
+  style_kept(178, fn() { ui::style(radius=sf::look_radius(sf::row_radius)) })
 }
 
 // origin: drive_row_node.mbt:657:1:31:31
@@ -3823,7 +3823,7 @@ fn h_place_mark() -> ui::Style {
 
 // origin: history_steps_node.mbt:4995:1:32:32
 fn h_place_link() -> ui::Style {
-  style_kept(350, fn() { h_place().then(ui::css("px=S1_5")).then(ui::style(radius=sf::row_radius)) })
+  style_kept(350, fn() { h_place().then(ui::css("px=S1_5")).then(ui::style(radius=sf::look_radius(sf::row_radius))) })
 }
 
 // origin: history_steps_node.mbt:4999:1:31:31
@@ -4283,7 +4283,7 @@ let agent_card_mark : Double = 28.0
 
 // origin: agent_card_node.mbt:282:1:40:40
 fn agent_card_mark_tile() -> ui::Style {
-  style_kept(408, fn() { ui::style(w=.Fixed(agent_card_mark), h=.Fixed(agent_card_mark), radius=sf::small_radius) })
+  style_kept(408, fn() { ui::style(w=.Fixed(agent_card_mark), h=.Fixed(agent_card_mark), radius=sf::look_radius(sf::small_radius)) })
 }
 
 // origin: hover.mbt:60:1:37:37
@@ -4553,7 +4553,7 @@ fn ls_head() -> ui::Style {
 fn ls_more_at() -> ui::Style {
   style_kept(439, fn() {
     ui::css("w=S8 h=S8 align=ACenter justify=JCenter")
-    .then(ui::style(radius=sf::small_radius))
+    .then(ui::style(radius=sf::look_radius(sf::small_radius)))
     .then(sf::card_top_end_out)
   })
 }
@@ -8313,7 +8313,7 @@ let again_soft_words : ui::TextStyle = ui::text_style(size=.Ui, weight=.Semibold
 
 // origin: screen_styles.mbt:397:1:29:29
 fn drops_box() -> ui::Style {
-  style_kept(790, fn() { ui::style(w=ui::Len::Full, radius=sf::card_radius, clip=true) })
+  style_kept(790, fn() { ui::style(w=ui::Len::Full, radius=sf::look_radius(sf::card_radius), clip=true) })
 }
 
 // origin: screen_styles.mbt:438:1:30:30
@@ -17272,7 +17272,7 @@ fn st_offline_note() -> ui::Style {
 
 // origin: station_page.mbt:553:1:35:35
 fn st_profile_mark() -> ui::Style {
-  style_kept(1426, fn() { ui::css("w=S9 h=S9 bg=Neutral align=ACenter justify=JCenter").then(ui::style(radius=sf::small_radius)) })
+  style_kept(1426, fn() { ui::css("w=S9 h=S9 bg=Neutral align=ACenter justify=JCenter").then(ui::style(radius=sf::look_radius(sf::small_radius))) })
 }
 
 // origin: station_page.mbt:559:1:35:35

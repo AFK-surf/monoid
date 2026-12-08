@@ -373,7 +373,7 @@ fn sl_station_row_node(b : view::View, core : settings::Core, s : () -> Option[c
     card.box(fn(row) {
       row.transitions_only() |> ignore
       sf::style_node(row, fn() { sl_row_multi() }, loc="src/sfpages/stations_list.pion@stillfail")
-      row.radius(.Is(sf::row_corner), loc="src/sfpages/stations_list.pion@stillfail") |> ignore
+      row.radius(.Is(sf::look_corner(sf::row_corner)), loc="src/sfpages/stations_list.pion@stillfail") |> ignore
       if !sample {
         match lit {
           Some(g) => g.bind_top(key, row)
@@ -526,7 +526,7 @@ fn sl_station_row_node(b : view::View, core : settings::Core, s : () -> Option[c
       }, fn(btn, live) {
         btn.transitions_only() |> ignore
         sf::style_node(btn, fn() { sl_protect_row() }, loc="src/sfpages/stations_list.pion@stillfail")
-        btn.radius(.Is(sf::row_corner), loc="src/sfpages/stations_list.pion@stillfail") |> ignore
+        btn.radius(.Is(sf::look_corner(sf::row_corner)), loc="src/sfpages/stations_list.pion@stillfail") |> ignore
         match lit {
           Some(g) => g.bind_bot(key, btn, live)
           Option::None => ()
@@ -853,7 +853,7 @@ fn sl_rig_row_node(b : view::View, r : () -> Option[codec::Json], piece : () -> 
     card.box(fn(row) {
       row.transitions_only() |> ignore
       sf::style_node(row, fn() { sl_row_multi() }, loc="src/sfpages/stations_list.pion@stillfail")
-      row.radius(.Is(sf::row_corner), loc="src/sfpages/stations_list.pion@stillfail") |> ignore
+      row.radius(.Is(sf::look_corner(sf::row_corner)), loc="src/sfpages/stations_list.pion@stillfail") |> ignore
       match lit {
         Some(g) => g.bind_top(key, row)
         Option::None => ()
@@ -899,7 +899,7 @@ fn sl_device_row_node(b : view::View, d : () -> Option[codec::Json], piece : () 
     card.box(fn(row) {
       row.transitions_only() |> ignore
       sf::style_node(row, fn() { sl_row_multi() }, loc="src/sfpages/stations_list.pion@stillfail")
-      row.radius(.Is(sf::row_corner), loc="src/sfpages/stations_list.pion@stillfail") |> ignore
+      row.radius(.Is(sf::look_corner(sf::row_corner)), loc="src/sfpages/stations_list.pion@stillfail") |> ignore
       match lit {
         Some(g) => g.bind_top(key, row)
         Option::None => ()

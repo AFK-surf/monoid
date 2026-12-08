@@ -258,7 +258,7 @@ fn kept_parts_node(b : view::View, core : Core) -> Unit {
             // (as high as a press's room at least, the native input's)
             sf::style_node(cell, fn() { (if goes { kept_part_lit() } else { kept_part_room() }).then(sf::row_least_h()) }, in_row=true, loc="src/sfapp/settings/kept_node.pion@stillfail")
             // (round as a row's ripple is, its ground lit under the hand)
-            cell.radius(.Is(sf::row_corner), loc="src/sfapp/settings/kept_node.pion@stillfail") |> ignore
+            cell.radius(.Is(sf::look_corner(sf::row_corner)), loc="src/sfapp/settings/kept_node.pion@stillfail") |> ignore
             if what == "" {
               return
             }

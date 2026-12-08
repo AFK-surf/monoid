@@ -948,6 +948,31 @@ pub fn row_least() -> Double {
 // moved to 00_init_order.pion: current
 
 ///|
+/// Comma's look from now on, or still.fail's own (实验性功能's `commaLook`): its colours, sizes of words and corners.
+pub fn set_comma_look(on : Bool) -> Unit {
+  comma_look_set.set(on)
+}
+
+///|
+/// Whether the app is drawn in Comma's look, not followed: what a kept style or a node being made asks once.
+pub fn comma_look_now() -> Bool {
+  comma_look_set.untracked()
+}
+
+///|
+/// A style made as the app started (a `let`, in still.fail's own corner `own`) in the look the app is drawn in now:
+/// as it is, or in Comma's look with the corner Comma's scale has for `own` (look_corner).
+pub fn look_style(st : ui::Style, own : Double) -> ui::Style {
+  if comma_look_set.untracked() { st.then(ui::style(radius=.Exact(look_corner(own)))) } else { st }
+}
+
+///|
+/// Whether the app is drawn in Comma's look (read as a signal).
+pub fn comma_look() -> Bool {
+  comma_look_set.get()
+}
+
+///|
 /// Light or dark from now on (None: as the system, which hosts don't tell
 /// yet: light).
 pub fn set_dark(dark : Option[Bool]) -> Unit {
@@ -1318,24 +1343,25 @@ fn theme_of(dark : Bool, more : Bool) -> Theme {
   let touch = native_input() is .Finger
   let accent = resolved_accent_key(accent_set.untracked())
   let plain = grounds_plain.untracked()
+  let comma = comma_look_set.untracked()
   // (one of each: the same whenever it is asked, what is made of it kept as long as it is)
-  match themes_made.get(ThemeCacheKey::{ dark, touch, accent, more, plain }) {
+  match themes_made.get(ThemeCacheKey::{ dark, touch, accent, more, plain, comma }) {
     Some(t) => return t
     Option::None => ()
   }
   let t : Theme = Theme::{
     dark: dark,
     touch: touch,
-    p: contrasted(accented(if dark { dark_palette } else { light_palette }, dark, accent, plain=plain), more),
-    t: if touch { narrow_type } else { wide_type },
+    p: contrasted(if comma { comma_palette(dark) } else { accented(if dark { dark_palette } else { light_palette }, dark, accent, plain=plain) }, more),
+    t: if touch { narrow_type } else if comma { comma_wide_type } else { wide_type },
     rows: if touch { narrow_rows } else { wide_rows },
     control_h: if touch { narrow_control_h } else { wide_control_h },
     bars: bars_drawn,
     round: if touch { narrow_round } else { wide_round },
     items: if touch { narrow_items } else { wide_items },
-    chat_list: if touch { touch_chat_list } else { mouse_chat_list },
+    chat_list: if touch { touch_chat_list } else if comma { comma_mouse_chat_list } else { mouse_chat_list },
   }
-  themes_made.set(ThemeCacheKey::{ dark, touch, accent, more, plain }, t)
+  themes_made.set(ThemeCacheKey::{ dark, touch, accent, more, plain, comma }, t)
   t
 }
 
@@ -1355,6 +1381,7 @@ struct ThemeCacheKey {
   accent : String
   more : Bool
   plain : Bool
+  comma : Bool
 }
 impl collections::Hash for ThemeCacheKey {
   fn hash_combine(self : ThemeCacheKey, hasher : collections::Hasher) -> Unit {
@@ -1363,6 +1390,7 @@ impl collections::Hash for ThemeCacheKey {
     self.accent.hash_combine(hasher)
     self.more.hash_combine(hasher)
     self.plain.hash_combine(hasher)
+    self.comma.hash_combine(hasher)
   }
 }
 
@@ -1417,14 +1445,58 @@ pub fn theme() -> Theme {
   }
   // (and the grounds tinted or not: followed as it is set)
   grounds_plain.get() |> ignore
+  // (and Comma's look or still.fail's own)
+  comma_look_set.get() |> ignore
   // (and the system asking for more contrast: @ui.more_contrast, followed as it changes)
   let more = ui::more_contrast()
   theme_of(dark, more)
 }
 
 ///|
+/// Comma's xs shadow under a raised control (blur, down, colour), light or dark as the theme.
+pub fn comma_shadow_xs() -> (Double, Double, Int64) {
+  if theme().dark { (2.0, 1.0, 0x00000052L) } else { (2.0, 1.0, 0x1018280DL) }
+}
+
+///|
+/// Comma's lg shadow under what floats (a menu, a toast).
+pub fn comma_shadow_lg() -> (Double, Double, Int64) {
+  if theme().dark { (16.0, 12.0, 0x00000066L) } else { (16.0, 12.0, 0x10182814L) }
+}
+
+///|
+/// A surface's corner in the look the app is drawn in as it is made: its own, or in Comma's look the step of Comma's
+/// scale for it (a pane's 16, a card's or a menu's 12, a row's 8, a small box's 6); a capsule's stays a capsule's.
+/// Read once as the node is made (not followed): a surface made before the look changed keeps its corner till it is
+/// made again.
+pub fn look_corner(own : Double) -> Double {
+  if !comma_look_set.untracked() || own >= 1000.0 {
+    own
+  } else if own >= 30.0 {
+    comma_card_corner
+  } else if own >= 20.0 {
+    comma_float_corner
+  } else if own >= 12.0 {
+    comma_control_corner
+  } else if own >= 8.0 {
+    6.0
+  } else {
+    own
+  }
+}
+
+///|
+/// Comma's palette, light or dark: its own accent and grounds, whatever colour theme is chosen.
+fn comma_palette(dark : Bool) -> Palette {
+  if dark { comma_dark_palette } else { comma_light_palette }
+}
+
+///|
 /// The palette, light or dark (what a page drawn apart from the frame's own is told: a visualization's, viz_file.mbt).
 pub fn palette_of(dark : Bool) -> Palette {
+  if comma_look_set.get() {
+    return comma_palette(dark)
+  }
   let a = accent_set.get()
   let key = if a == rainbow_accent_key {
     "custom:" + rainbow_hue.get().to_string()
@@ -1610,7 +1682,7 @@ fn ui_theme_of(t : Theme) -> ui::Theme {
   let base = if t.dark { ui::Theme::narrow_dark() } else { ui::Theme::narrow_light() }
   // a link's ink: the accent's ink (the darker one on paper, the lighter in the dark), which reads in words; the
   // accent itself in the dark was 4.3 to 1 on a raised ground (mbui ui/contrast.mbt)
-  ui::Theme::{ ..base, fg: t.p.text, hover: t.p.hover, positive: t.p.green, neutral: t.p.neutral_bg, text: text_roles(t.t), leading: leading_scale, radii: radii, link: t.p.accent_text, accent: t.p.accent, focus: {
+  ui::Theme::{ ..base, fg: t.p.text, hover: t.p.hover, positive: t.p.green, neutral: t.p.neutral_bg, text: text_roles(t.t), leading: leading_scale, radii: if comma_look_set.untracked() { comma_radii } else { radii }, link: t.p.accent_text, accent: t.p.accent, focus: {
     let more = ui::more_contrast()
     if t.dark {
       alpha(t.p.accent_text, if more { 0.92 } else { 0.78 })
@@ -1618,6 +1690,7 @@ fn ui_theme_of(t : Theme) -> ui::Theme {
       alpha(t.p.accent, if more { 0.88 } else { 0.68 })
     }
   }, bg: t.p.bg, surface: t.p.canvas, raised: t.p.raised, card: t.p.card, list: t.p.list, line: t.p.line, faint: match (if t.dark { accent_now().dark_grounds } else { accent_now().light_grounds }) {
+    _ if comma_look_set.untracked() => t.p.chip
     _ if grounds_plain.untracked() => grey_of(t.p.chip)
     Some(g) => g.faint
     Option::None => t.p.chip
@@ -2474,7 +2547,17 @@ fn room(x : Double) -> ui::Space {
 ///|
 /// A corner off the scale, as a style's: align.mbt's.
 fn rounded(x : Double) -> ui::Radius {
-  .Exact(x)
+  .Exact(look_corner(x))
+}
+
+///|
+/// A style's corner in the look the app is drawn in as the style is made (look_corner's of an exact one; any other as
+/// it is).
+pub fn look_radius(r : ui::Radius) -> ui::Radius {
+  match r {
+    .Exact(x) => .Exact(look_corner(x))
+    _ => r
+  }
 }
 
 ///|
@@ -2630,7 +2713,20 @@ pub fn pane_composer_corner() -> Double {
 /// How far in from the composer's box its round controls stand in its foot corners (concentric with its corner as round
 /// ones are: capsule_in; below its padding where they are larger than it leaves room for: a phone's 36).
 pub fn composer_round_in() -> Double {
-  paint::capsule_in(composer_corner(), theme().round.side)
+  composer_capsule_in(composer_corner(), theme().round.side)
+}
+
+///|
+/// How far in a round control `side` across stands in the foot corner of a composer `corner` round: concentric with it
+/// (capsule_in); in Comma's look the composer's padding, its box's corner being smaller than its round controls.
+pub fn composer_capsule_in(corner : Double, side : Double) -> Double {
+  if comma_look_set.untracked() { composer_pad } else { paint::capsule_in(corner, side) }
+}
+
+///|
+/// A composer's box's corner in the look the app is drawn in: its place's own, or Comma's card corner.
+pub fn composer_box_corner(own : Double) -> Double {
+  if comma_look_set.untracked() { comma_card_corner } else { own }
 }
 
 ///|

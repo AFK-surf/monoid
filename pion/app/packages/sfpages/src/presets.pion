@@ -164,7 +164,7 @@ fn preset_picker_row_node(parent : view::View, name : () -> String, summary : ()
         base.then(ui::style(min_h=.Fixed(sf::theme().items.least)))
       }, in_row=true, loc="src/sfpages/presets.pion@stillfail")
       if action is Some(_) {
-        btn.radius(.Is(split_corner), loc="src/sfpages/presets.pion@stillfail") |> ignore
+        btn.radius(.Is(sf::look_corner(split_corner)), loc="src/sfpages/presets.pion@stillfail") |> ignore
       }
       btn.grow(.Is(1.0), loc="src/sfpages/presets.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/presets.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/presets.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/presets.pion@stillfail") |> ignore
       sf::hover_ground_node(btn, extra=highlighted)
@@ -1584,7 +1584,7 @@ fn preset_action_tile(v : view::View, icon : String) -> Unit {
     t
     .width(.Is(Some(preset_dir_mark)), loc="src/sfpages/presets.pion@stillfail")
     .height(.Is(Some(preset_dir_mark)), loc="src/sfpages/presets.pion@stillfail")
-    .radius(.Is(preset_tile_corner), loc="src/sfpages/presets.pion@stillfail")
+    .radius(.Is(sf::look_corner(preset_tile_corner)), loc="src/sfpages/presets.pion@stillfail")
     .row(.Is(true), loc="src/sfpages/presets.pion@stillfail")
     .lines_up(.Is(Some(.Middle)), loc="src/sfpages/presets.pion@stillfail")
     .lies_along(.Is(.Middle), loc="src/sfpages/presets.pion@stillfail")

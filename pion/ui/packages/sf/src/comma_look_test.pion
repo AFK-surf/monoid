@@ -1,0 +1,57 @@
+import "ui"
+
+///| The Comma look (set_comma_look): its palette, its corners and the kept styles follow the switch, and still.fail's
+///| own come back whole as it is turned off.
+
+fn comma_look_must(ok : Bool, what : String) -> Unit {
+  if !ok {
+    panic("comma look: " + what)
+  }
+}
+
+test "comma look: palette, sizes of words and corners are Comma's while it is on, still.fail's own again once off" {
+  set_comma_look(false)
+  let own = theme().p
+  comma_look_must(!comma_look_now(), "off as it begins")
+  comma_look_must(look_corner(card_corner) == card_corner, "own corners kept while off")
+  set_comma_look(true)
+  for dark in [false, true] {
+    set_dark(Some(dark))
+    let p = theme().p
+    comma_look_must(p.primary == 0x205BFFFFL && p.on_primary == 0xFFFFFFFFL, "Comma's primary button, dark \{dark}")
+    comma_look_must(p.accent != own.accent && p.bg != own.bg, "Comma's accent and ground, dark \{dark}")
+    comma_look_must(ui_theme().radii.xl2 == 16.0, "Comma's corner scale, dark \{dark}")
+  }
+  set_dark(Option::None)
+  comma_look_must(look_corner(pane_corner) == comma_card_corner, "a pane's corner Comma's card's")
+  comma_look_must(look_corner(card_corner) == comma_float_corner, "a card's corner Comma's floating one")
+  comma_look_must(look_corner(row_corner) == comma_control_corner, "a row's corner Comma's control's")
+  comma_look_must(look_corner(1.0e6) == 1.0e6, "a capsule stays a capsule")
+  comma_look_must(field_round() == comma_control_corner, "a field no capsule")
+  set_comma_look(false)
+  let back = theme().p
+  comma_look_must(back.accent == own.accent && back.bg == own.bg && back.primary == own.primary, "still.fail's own palette again")
+  comma_look_must(field_round() == theme().control_h / 2.0, "a field a capsule again")
+}
+
+test "comma look: a kept style is made again in the look's corner as the look changes" {
+  set_comma_look(false)
+  let made : FixedArray[Int] = FixedArray::make(1, 0)
+  let make = fn() -> ui::Style {
+    made[0] += 1
+    ui::style(radius=rounded(card_corner))
+  }
+  let slot = styles_kept.length() - 1
+  let was = styles_kept[slot]
+  styles_kept[slot] = Option::None
+  style_kept(slot, make) |> ignore
+  style_kept(slot, make) |> ignore
+  comma_look_must(made[0] == 1, "kept while the look stands")
+  set_comma_look(true)
+  style_kept(slot, make) |> ignore
+  comma_look_must(made[0] == 2, "made again in Comma's look")
+  set_comma_look(false)
+  style_kept(slot, make) |> ignore
+  comma_look_must(made[0] == 3, "and again in still.fail's own")
+  styles_kept[slot] = was
+}

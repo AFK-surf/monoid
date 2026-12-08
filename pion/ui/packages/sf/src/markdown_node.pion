@@ -1458,7 +1458,7 @@ pub fn code_block_node(p : view::View, code : () -> String, lang : () -> String,
   p
   .row(.Is(false), loc="src/controls/markdown_node.pion@ui")
   .lines_up(.Is(Option::None), loc="src/controls/markdown_node.pion@ui")
-  .radius(.Is(row_corner), loc="src/controls/markdown_node.pion@ui")
+  .radius(.Is(look_corner(row_corner)), loc="src/controls/markdown_node.pion@ui")
   .clips(.Is(true), loc="src/controls/markdown_node.pion@ui")
   .ground(.By(fn() { theme().p.code_ground }), loc="src/controls/markdown_node.pion@ui")
   |> ignore
@@ -1648,7 +1648,7 @@ pub fn code_block_node(p : view::View, code : () -> String, lang : () -> String,
         let key = fn(icon : String, said : () -> String, press : () -> Unit, icon_now : () -> String, on : () -> Bool) {
           t.box(fn(k) {
             style_node(k, fn() { code_tray_key_look() }, loc="src/controls/markdown_node.pion@ui")
-            k.radius(.Is(small_corner), loc="src/controls/markdown_node.pion@ui") |> ignore
+            k.radius(.Is(look_corner(small_corner)), loc="src/controls/markdown_node.pion@ui") |> ignore
             icon_button_node(k, icon, said, press, size=side, icon_size=code_tray_icon, icon_now=icon_now, grounded=false, on=on, loc="src/controls/markdown_node.pion@ui") |> ignore
           }, loc="src/controls/markdown_node.pion@ui")
           |> ignore
@@ -1921,7 +1921,7 @@ pub fn command_tabs_node(
   }
   parent.box(fn(card) {
     card
-    .radius(.Is(row_corner), loc=l)
+    .radius(.Is(look_corner(row_corner)), loc=l)
     .clips(.Is(true), loc=l)
     .ground(.By(fn() { if theme().dark { alpha(0x000000FFL, 0.24) } else { theme().p.card } }), loc=l)
     .edge(.By(fn() { (1.0, theme().p.line) }), loc=l)
@@ -1947,7 +1947,7 @@ pub fn command_tabs_node(
         .padding(.Is((10.0, 0.0, 10.0, 0.0)), loc=l)
         .gap(.Is(4.0), loc=l)
         .lines_up(.Is(Some(.Middle)), loc=l)
-        .radius(.Is(small_corner), loc=l)
+        .radius(.Is(look_corner(small_corner)), loc=l)
         .ground(.By(fn() { if copied.get() { theme().p.green_bg } else { 0L } }), loc=l)
         |> ignore
         hover_ground_node(k, on=fn() { !copied.get() })
@@ -1989,7 +1989,7 @@ pub fn command_tabs_node(
               .height(.Is(Some(key_h)), loc=l)
               .padding(.Is((10.0, 0.0, 10.0, 0.0)), loc=l)
               .lines_up(.Is(Some(.Middle)), loc=l)
-              .radius(.Is(small_corner), loc=l)
+              .radius(.Is(look_corner(small_corner)), loc=l)
               .ground(.By(fn() { if on() { theme().p.secondary_bg } else { 0L } }), loc=l)
               |> ignore
               hover_ground_node(pill, on=fn() { !on() })

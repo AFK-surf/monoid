@@ -611,7 +611,10 @@ pub fn key_caps(keys : String) -> Array[String] {
 /// a glare of a block) but what floats lifted `tip_lift` toward the words, a step over a menu's (panel_ground).
 pub fn tip_ground() -> Int64 {
   let t = theme()
-  if t.dark {
+  if comma_look() {
+    // (Comma's tooltip: its own dark ground in both themes)
+    0x26282BFFL
+  } else if t.dark {
     mix(t.p.text, tip_lift, t.p.raised)
   } else {
     t.p.primary

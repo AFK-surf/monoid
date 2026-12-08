@@ -327,7 +327,7 @@ fn attach_chevron_node(parent : view::View) -> Unit {
 fn attach_menu_card_node(parent : view::View, files : () -> Unit, st_name : () -> String, station : () -> Unit) -> Unit {
   parent.box(fn(card) {
     sf::style_node(card, fn() { attach_card() }, loc="src/sfpages/attach.pion@stillfail")
-    card.radius(.Is(attach_card_r), loc="src/sfpages/attach.pion@stillfail").width(.By(fn() { Some(sf::node_sp(card, attach_card_w)) }), loc="src/sfpages/attach.pion@stillfail") |> ignore
+    card.radius(.Is(sf::look_corner(attach_card_r)), loc="src/sfpages/attach.pion@stillfail").width(.By(fn() { Some(sf::node_sp(card, attach_card_w)) }), loc="src/sfpages/attach.pion@stillfail") |> ignore
     sf::glass_capsule_node(card, radius=Some(attach_card_r)) |> ignore
     attach_card_row(card, "android-chat.attach.files", "file", files)
     card.box(fn(r) { sf::style_node(r, fn() { attach_card_rule() }, loc="src/sfpages/attach.pion@stillfail") }, loc="src/sfpages/attach.pion@stillfail") |> ignore

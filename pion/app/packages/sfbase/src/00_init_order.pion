@@ -3872,11 +3872,11 @@ let login_step_none : LoginStep = LoginStep::{
 }
 
 // origin: login_step_card_node.mbt:419:5:39:39
-pub let login_card_body : ui::Style = ui::style(w=.Cut, p=sf::inset_room, gap=.S0_5, radius=sf::login_card_corner, bg=.A(.Fg, .O5), align=.AStart)
+pub let login_card_body : ui::Style = ui::style(w=.Cut, p=sf::inset_room, gap=.S0_5, radius=sf::look_radius(sf::login_card_corner), bg=.A(.Fg, .O5), align=.AStart)
 
 // origin: login_step_card_node.mbt:425:1:41:41
 fn login_card_body_glass() -> ui::Style {
-  style_kept(9, fn() { ui::style(w=.Cut, p=sf::inset_room, gap=.S0_5, radius=sf::login_card_corner, align=.AStart) })
+  style_kept(9, fn() { ui::style(w=.Cut, p=sf::inset_room, gap=.S0_5, radius=sf::look_radius(sf::login_card_corner), align=.AStart) })
 }
 
 // origin: login_step_card_node.mbt:429:1:48:48
@@ -4287,7 +4287,7 @@ let peek_thumb_out : Double = sf::r_menu - sf::small_corner - sf::panel_pad - pe
 
 // origin: peek_cards_node.mbt:820:1:36:36
 fn peek_thumb_under() -> ui::Style {
-  style_kept(25, fn() { ui::css("w=S9 h=S9 bg=Hover align=ACenter justify=JCenter clip=true").then(ui::style(radius=sf::small_radius, ml=sf::room_of(peek_thumb_out))) })
+  style_kept(25, fn() { ui::css("w=S9 h=S9 bg=Hover align=ACenter justify=JCenter clip=true").then(ui::style(radius=sf::look_radius(sf::small_radius), ml=sf::room_of(peek_thumb_out))) })
 }
 
 // origin: peek_cards_node.mbt:815:1:30:30
@@ -6242,42 +6242,42 @@ fn viz_root_col() -> ui::Style {
 
 // origin: viz_mbui_node.mbt:203:1:32:32
 fn viz_card_box() -> ui::Style {
-  style_kept(80, fn() { ui::style(w=.Full, p=.S4_5, gap=.S2_5, radius=sf::row_radius, bg=.Card) })
+  style_kept(80, fn() { ui::style(w=.Full, p=.S4_5, gap=.S2_5, radius=sf::look_radius(sf::row_radius), bg=.Card) })
 }
 
 // origin: viz_mbui_node.mbt:207:1:38:38
 fn viz_inner_card_box() -> ui::Style {
-  style_kept(81, fn() { ui::style(w=.Full, p=.S3, gap=.S2, radius=sf::small_radius, bg=.Neutral) })
+  style_kept(81, fn() { ui::style(w=.Full, p=.S3, gap=.S2, radius=sf::look_radius(sf::small_radius), bg=.Neutral) })
 }
 
 // origin: viz_mbui_node.mbt:211:1:32:32
 fn viz_stat_box() -> ui::Style {
-  style_kept(82, fn() { ui::style(w=.Full, p=.S3_5, gap=.S1, radius=sf::small_radius, bg=.Card) })
+  style_kept(82, fn() { ui::style(w=.Full, p=.S3_5, gap=.S1, radius=sf::look_radius(sf::small_radius), bg=.Card) })
 }
 
 // origin: viz_mbui_node.mbt:215:1:38:38
 fn viz_inner_stat_box() -> ui::Style {
-  style_kept(83, fn() { ui::style(w=.Full, p=.S3, gap=.S1, radius=sf::small_radius, bg=.Neutral) })
+  style_kept(83, fn() { ui::style(w=.Full, p=.S3, gap=.S1, radius=sf::look_radius(sf::small_radius), bg=.Neutral) })
 }
 
 // origin: viz_mbui_node.mbt:219:1:37:37
 fn viz_flow_node_box() -> ui::Style {
-  style_kept(84, fn() { ui::style(p=.S3, gap=.S0_5, radius=sf::small_radius, bg=.Card) })
+  style_kept(84, fn() { ui::style(p=.S3, gap=.S0_5, radius=sf::look_radius(sf::small_radius), bg=.Card) })
 }
 
 // origin: viz_mbui_node.mbt:223:1:43:43
 fn viz_inner_flow_node_box() -> ui::Style {
-  style_kept(85, fn() { ui::style(p=.S3, gap=.S0_5, radius=sf::small_radius, bg=.Neutral) })
+  style_kept(85, fn() { ui::style(p=.S3, gap=.S0_5, radius=sf::look_radius(sf::small_radius), bg=.Neutral) })
 }
 
 // origin: viz_mbui_node.mbt:227:1:32:32
 fn viz_code_box() -> ui::Style {
-  style_kept(86, fn() { ui::style(w=.Full, p=.S3, gap=.S1, radius=sf::small_radius, bg=.Card) })
+  style_kept(86, fn() { ui::style(w=.Full, p=.S3, gap=.S1, radius=sf::look_radius(sf::small_radius), bg=.Card) })
 }
 
 // origin: viz_mbui_node.mbt:231:1:38:38
 fn viz_inner_code_box() -> ui::Style {
-  style_kept(87, fn() { ui::style(w=.Full, p=.S3, gap=.S1, radius=sf::small_radius, bg=.Neutral) })
+  style_kept(87, fn() { ui::style(w=.Full, p=.S3, gap=.S1, radius=sf::look_radius(sf::small_radius), bg=.Neutral) })
 }
 
 // origin: viz_mbui_node.mbt:235:1:33:33
@@ -6312,7 +6312,7 @@ fn viz_row_between_start_s2() -> ui::Style {
 
 // origin: viz_mbui_node.mbt:259:1:36:36
 fn viz_details_head() -> ui::Style {
-  style_kept(92, fn() { ui::style(row=true, w=.Full, px=.S2_5, py=.S2, gap=.S2, align=.AStart, radius=sf::small_radius, hovered=ui::patch(bg=.Hover)) })
+  style_kept(92, fn() { ui::style(row=true, w=.Full, px=.S2_5, py=.S2, gap=.S2, align=.AStart, radius=sf::look_radius(sf::small_radius), hovered=ui::patch(bg=.Hover)) })
 }
 
 // origin: viz_mbui_node.mbt:271:1:32:32
@@ -8107,7 +8107,7 @@ let invite_line_email : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted,
 
 // origin: workspace_row_node.mbt:293:1:34:34
 fn provider_badge() -> ui::Style {
-  style_kept(100, fn() { ui::css("w=S8 h=S8 bg=Neutral align=ACenter justify=JCenter").then(ui::style(radius=sf::small_radius)).then(sf::card_mark_out) })
+  style_kept(100, fn() { ui::css("w=S8 h=S8 bg=Neutral align=ACenter justify=JCenter").then(ui::style(radius=sf::look_radius(sf::small_radius))).then(sf::card_mark_out) })
 }
 
 // origin: workspace_switch.mbt:22:5:35:35

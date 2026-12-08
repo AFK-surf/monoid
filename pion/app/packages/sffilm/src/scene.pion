@@ -2,6 +2,7 @@
 // Builds the exact same application fixture `sfbase::Source` for Metal/Linux offscreen stills and 60fps films.
 
 import "film"
+import "hostapi"
 import "sf"
 import "sfapp"
 import "sfbase"
@@ -150,6 +151,15 @@ pub fn source(arg : (String) -> String) -> () -> sfbase::Source {
           sf::set_dark(Some(true))
         }
         sf::give_faces()
+        // (MBUI_FACE_UI, MBUI_FACE_CODE: a font file each for the words, as Comma's look carries its own)
+        for face in [(hostapi::face_ui, "MBUI_FACE_UI"), (hostapi::face_code, "MBUI_FACE_CODE")] {
+          if arg(face.1) != "" {
+            match film::read_file_bytes(arg(face.1)) {
+              Some(bytes) => ignore(ui::face_add_bytes(face.0, bytes))
+              None => ()
+            }
+          }
+        }
         src.v = Some(s6)
         s6
       }

@@ -133,7 +133,7 @@ fn Stand::place(self : Stand) -> ComposerPlace {
 /// `f` worked out as where it stands has it: in its panel (pane_round), its box's corner its place's (composer_round),
 /// what stands in its corners following them (composer_inner, composer_round_in).
 fn Stand::at[T](self : Stand, f : () -> T) -> T {
-  let corner = self.place().corner
+  let corner = sf::composer_box_corner(self.place().corner)
   sf::with_pane((self.pane)(), fn() {
     let was = sf::composer_round.v
     sf::composer_round.v = corner
@@ -1440,8 +1440,9 @@ fn composer_box_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRe
     // (round as a capsule is, or as its box's corner; from one to the other as its height goes its way: drawn, as a
     // control answering, never laid out again for it)
     .radius(.By(fn() {
-      let pill = sf::theme().round.side / 2.0 + stand.place().capsule_pad + node_capsule_extra(scale())
-      let k = stand.place().corner
+      let k = sf::composer_box_corner(stand.place().corner)
+      // (Comma's look: its box's corner whatever its height, never a capsule)
+      let pill = if sf::comma_look() { k } else { sf::theme().round.side / 2.0 + stand.place().capsule_pad + node_capsule_extra(scale()) }
       let p = shape.shown(box)
       pill + (k - pill) * p
     }), loc="src/sfpages/composer_node.pion@stillfail")
@@ -1901,8 +1902,8 @@ fn composer_box_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRe
 /// makes them concentric with its corner), 12 over it and its foot's room under it.
 fn node_open_room(stand : Stand, wide : Double) -> Double {
   let t = sf::theme()
-  let corner = stand.place().corner
-  sf::composer_pad + (8.0 + node_field_line((stand.scale)())) + 10.0 + t.round.side + paint::capsule_in(corner, t.round.side) +
+  let corner = sf::composer_box_corner(stand.place().corner)
+  sf::composer_pad + (8.0 + node_field_line((stand.scale)())) + 10.0 + t.round.side + sf::composer_capsule_in(corner, t.round.side) +
   12.0 +
   composer_foot_at(wide)
 }

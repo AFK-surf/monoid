@@ -338,7 +338,7 @@ fn motion_stories(tips : sf::TipLayer) -> Array[Story] {
           col.box(fn(row) {
             row
             .padding(.Is((12.0, 10.0, 12.0, 10.0)), loc="src/sfstorybook/stories_motion.mbt:407:17-408:55@stillfail")
-            .radius(.Is(sf::row_corner), loc="src/sfstorybook/stories_motion.mbt:407:17-409:44@stillfail")
+            .radius(.Is(sf::look_corner(sf::row_corner)), loc="src/sfstorybook/stories_motion.mbt:407:17-409:44@stillfail")
             .ground(.By(fn() { sf::theme().p.card }), loc="src/sfstorybook/stories_motion.mbt:407:17-410:57@stillfail")
             .edge(.By(fn() { (1.0, sf::theme().p.line) }), loc="src/sfstorybook/stories_motion.mbt:407:17-411:62@stillfail")
             |> ignore
@@ -350,7 +350,7 @@ fn motion_stories(tips : sf::TipLayer) -> Array[Story] {
           col.box(fn(row) {
             row
             .padding(.Is((12.0, 10.0, 12.0, 10.0)), loc="src/sfstorybook/stories_motion.mbt:419:17-420:55@stillfail")
-            .radius(.Is(sf::row_corner), loc="src/sfstorybook/stories_motion.mbt:419:17-421:44@stillfail")
+            .radius(.Is(sf::look_corner(sf::row_corner)), loc="src/sfstorybook/stories_motion.mbt:419:17-421:44@stillfail")
             .ground(.By(fn() { sf::theme().p.card }), loc="src/sfstorybook/stories_motion.mbt:419:17-422:57@stillfail")
             .edge(.By(fn() { (1.0, sf::theme().p.line) }), loc="src/sfstorybook/stories_motion.mbt:419:17-423:62@stillfail")
             |> ignore
@@ -363,7 +363,7 @@ fn motion_stories(tips : sf::TipLayer) -> Array[Story] {
             let p = motion::hover_fade(row, fn() { row.pointed() }, duration_ms=140.0, loc="src/sfstorybook/stories_motion.mbt:431:25-431:91@stillfail")
             row
             .padding(.Is((12.0, 10.0, 12.0, 10.0)), loc="src/sfstorybook/stories_motion.mbt:432:17-433:55@stillfail")
-            .radius(.Is(sf::row_corner), loc="src/sfstorybook/stories_motion.mbt:432:17-434:44@stillfail")
+            .radius(.Is(sf::look_corner(sf::row_corner)), loc="src/sfstorybook/stories_motion.mbt:432:17-434:44@stillfail")
             .ground(.By(fn() { sf::theme().p.card }), loc="src/sfstorybook/stories_motion.mbt:432:17-435:57@stillfail")
             .ground_over(.By(fn() {
               let a = p()
@@ -418,7 +418,7 @@ fn motion_stories(tips : sf::TipLayer) -> Array[Story] {
           let _ = shake.shakes(b, loc="src/sfstorybook/stories_motion.mbt:511:23-511:38@stillfail")
           b
           .padding(.Is((12.0, 10.0, 12.0, 10.0)), loc="src/sfstorybook/stories_motion.mbt:512:15-513:53@stillfail")
-          .radius(.Is(sf::small_corner), loc="src/sfstorybook/stories_motion.mbt:512:15-514:44@stillfail")
+          .radius(.Is(sf::look_corner(sf::small_corner)), loc="src/sfstorybook/stories_motion.mbt:512:15-514:44@stillfail")
           .ground(.By(fn() { sf::theme().p.canvas }), loc="src/sfstorybook/stories_motion.mbt:512:15-515:57@stillfail")
           .edge(.By(fn() { (1.0, sf::theme().p.line) }), loc="src/sfstorybook/stories_motion.mbt:512:15-516:60@stillfail")
           |> ignore
@@ -658,7 +658,7 @@ fn motion_stories(tips : sf::TipLayer) -> Array[Story] {
           box_ref.v = Some(b)
           b
           .padding(.Is((12.0, 10.0, 12.0, 10.0)), loc="src/sfstorybook/stories_motion.mbt:937:15-938:53@stillfail")
-          .radius(.Is(sf::small_corner), loc="src/sfstorybook/stories_motion.mbt:937:15-939:44@stillfail")
+          .radius(.Is(sf::look_corner(sf::small_corner)), loc="src/sfstorybook/stories_motion.mbt:937:15-939:44@stillfail")
           .ground(.By(fn() { sf::theme().p.canvas }), loc="src/sfstorybook/stories_motion.mbt:937:15-940:57@stillfail")
           .spatial_reveal(.By(fn() { reveal_at.get() }), salt=.By(fn() { salt.get() }), loc="src/sfstorybook/stories_motion.mbt:937:15-941:90@stillfail")
           |> ignore
@@ -682,7 +682,7 @@ fn motion_stories(tips : sf::TipLayer) -> Array[Story] {
         let img_seq = kept(0)
         let img_key = kept("")
         card.box(fn(frame) {
-          frame.radius(.Is(sf::small_corner), loc="src/sfstorybook/stories_motion.mbt:976:15-976:49@stillfail").clips(.Is(true), loc="src/sfstorybook/stories_motion.mbt:976:15-976:65@stillfail") |> ignore
+          frame.radius(.Is(sf::look_corner(sf::small_corner)), loc="src/sfstorybook/stories_motion.mbt:976:15-976:49@stillfail").clips(.Is(true), loc="src/sfstorybook/stories_motion.mbt:976:15-976:65@stillfail") |> ignore
           sf::image_reveal_node(frame, fn() { img_key.get() }, fn() { "" }, fn() { 240.0 }, fn() { 150.0 }, comes=fn() { true }, loc="src/sfstorybook/stories_motion.mbt:977:15-984:16@stillfail")
           |> ignore
         }, loc="src/sfstorybook/stories_motion.mbt:975:13-986:15@stillfail")
@@ -704,7 +704,7 @@ fn motion_stories(tips : sf::TipLayer) -> Array[Story] {
           let lit = motion::flash_way(b, fn() { seq.get() }, loc="src/sfstorybook/stories_motion.mbt:1011:25-1011:65@stillfail")
           b
           .padding(.Is((12.0, 10.0, 12.0, 10.0)), loc="src/sfstorybook/stories_motion.mbt:1012:15-1013:53@stillfail")
-          .radius(.Is(sf::small_corner), loc="src/sfstorybook/stories_motion.mbt:1012:15-1014:44@stillfail")
+          .radius(.Is(sf::look_corner(sf::small_corner)), loc="src/sfstorybook/stories_motion.mbt:1012:15-1014:44@stillfail")
           .ground(.By(fn() { sf::theme().p.canvas }), loc="src/sfstorybook/stories_motion.mbt:1012:15-1015:57@stillfail")
           .ground_over(.By(fn() {
             let p = lit()
@@ -747,7 +747,7 @@ fn motion_stories(tips : sf::TipLayer) -> Array[Story] {
             let id = k.untracked()
             row
             .padding(.Is((10.0, 8.0, 10.0, 8.0)), loc="src/sfstorybook/stories_motion.mbt:1073:17-1074:53@stillfail")
-            .radius(.Is(sf::small_corner), loc="src/sfstorybook/stories_motion.mbt:1073:17-1075:46@stillfail")
+            .radius(.Is(sf::look_corner(sf::small_corner)), loc="src/sfstorybook/stories_motion.mbt:1073:17-1075:46@stillfail")
             .ground(.By(fn() { sf::theme().p.canvas }), loc="src/sfstorybook/stories_motion.mbt:1073:17-1076:59@stillfail")
             .edge(.By(fn() { (1.0, sf::theme().p.line) }), loc="src/sfstorybook/stories_motion.mbt:1073:17-1077:62@stillfail")
             |> ignore
@@ -760,7 +760,7 @@ fn motion_stories(tips : sf::TipLayer) -> Array[Story] {
         card.box(fn(frame) {
           frame
           .padding(.Is((14.0, 12.0, 14.0, 12.0)), loc="src/sfstorybook/stories_motion.mbt:1090:15-1091:53@stillfail")
-          .radius(.Is(sf::small_corner), loc="src/sfstorybook/stories_motion.mbt:1090:15-1092:44@stillfail")
+          .radius(.Is(sf::look_corner(sf::small_corner)), loc="src/sfstorybook/stories_motion.mbt:1090:15-1092:44@stillfail")
           .ground(.By(fn() { sf::theme().p.canvas }), loc="src/sfstorybook/stories_motion.mbt:1090:15-1093:57@stillfail")
           .edge(.By(fn() { (1.0, sf::theme().p.line) }), loc="src/sfstorybook/stories_motion.mbt:1090:15-1094:60@stillfail")
           .clips(.Is(true), loc="src/sfstorybook/stories_motion.mbt:1090:15-1095:31@stillfail")
@@ -856,7 +856,7 @@ fn motion_stories(tips : sf::TipLayer) -> Array[Story] {
               b
               .width(.Is(Some(136.0)), loc="src/sfstorybook/stories_motion.mbt:1218:19-1219:42@stillfail")
               .height(.Is(Some(28.0)), loc="src/sfstorybook/stories_motion.mbt:1218:19-1220:42@stillfail")
-              .radius(.Is(sf::small_corner), loc="src/sfstorybook/stories_motion.mbt:1218:19-1221:48@stillfail")
+              .radius(.Is(sf::look_corner(sf::small_corner)), loc="src/sfstorybook/stories_motion.mbt:1218:19-1221:48@stillfail")
               .ground(.By(fn() { sf::theme().p.chip }), loc="src/sfstorybook/stories_motion.mbt:1218:19-1222:59@stillfail")
               .alpha(.By(a), loc="src/sfstorybook/stories_motion.mbt:1218:19-1223:32@stillfail")
               |> ignore
@@ -872,7 +872,7 @@ fn motion_stories(tips : sf::TipLayer) -> Array[Story] {
               b
               .width(.Is(Some(136.0)), loc="src/sfstorybook/stories_motion.mbt:1234:19-1235:42@stillfail")
               .height(.Is(Some(28.0)), loc="src/sfstorybook/stories_motion.mbt:1234:19-1236:42@stillfail")
-              .radius(.Is(sf::small_corner), loc="src/sfstorybook/stories_motion.mbt:1234:19-1237:48@stillfail")
+              .radius(.Is(sf::look_corner(sf::small_corner)), loc="src/sfstorybook/stories_motion.mbt:1234:19-1237:48@stillfail")
               .ground(.By(fn() { sf::theme().p.chip }), loc="src/sfstorybook/stories_motion.mbt:1234:19-1238:59@stillfail")
               .alpha(.By(a), loc="src/sfstorybook/stories_motion.mbt:1234:19-1239:32@stillfail")
               |> ignore
@@ -974,7 +974,7 @@ fn motion_stories(tips : sf::TipLayer) -> Array[Story] {
         card.box(fn(stage) {
           stage
           .height(.Is(Some(196.0)), loc="src/sfstorybook/stories_motion.mbt:1365:15-1366:39@stillfail")
-          .radius(.Is(sf::small_corner), loc="src/sfstorybook/stories_motion.mbt:1365:15-1367:44@stillfail")
+          .radius(.Is(sf::look_corner(sf::small_corner)), loc="src/sfstorybook/stories_motion.mbt:1365:15-1367:44@stillfail")
           .edge(.By(fn() { (1.0, sf::theme().p.line) }), loc="src/sfstorybook/stories_motion.mbt:1365:15-1368:60@stillfail")
           .clips(.Is(true), loc="src/sfstorybook/stories_motion.mbt:1365:15-1369:31@stillfail")
           |> ignore
@@ -1047,7 +1047,7 @@ fn motion_stories(tips : sf::TipLayer) -> Array[Story] {
             motion::shared(b, "motion-story-flight-task", spec=motion::moved(), loc="src/sfstorybook/stories_motion.mbt:1472:19-1472:86@stillfail") |> ignore
             b
             .padding(.Is((12.0, 10.0, 12.0, 10.0)), loc="src/sfstorybook/stories_motion.mbt:1473:19-1474:57@stillfail")
-            .radius(.Is(sf::small_corner), loc="src/sfstorybook/stories_motion.mbt:1473:19-1475:48@stillfail")
+            .radius(.Is(sf::look_corner(sf::small_corner)), loc="src/sfstorybook/stories_motion.mbt:1473:19-1475:48@stillfail")
             .ground(.By(fn() { sf::theme().p.paper }), loc="src/sfstorybook/stories_motion.mbt:1473:19-1476:60@stillfail")
             .edge(.By(fn() { (1.0, sf::theme().p.accent) }), loc="src/sfstorybook/stories_motion.mbt:1473:19-1477:66@stillfail")
             .gap(.Is(4.0), loc="src/sfstorybook/stories_motion.mbt:1473:19-1478:32@stillfail")
@@ -1069,7 +1069,7 @@ fn motion_stories(tips : sf::TipLayer) -> Array[Story] {
               .min_height(.Is(Some(112.0)), loc="src/sfstorybook/stories_motion.mbt:1491:19-1495:47@stillfail")
               .pad(.Is(10.0), loc="src/sfstorybook/stories_motion.mbt:1491:19-1496:33@stillfail")
               .gap(.Is(8.0), loc="src/sfstorybook/stories_motion.mbt:1491:19-1497:32@stillfail")
-              .radius(.Is(sf::small_corner), loc="src/sfstorybook/stories_motion.mbt:1491:19-1498:48@stillfail")
+              .radius(.Is(sf::look_corner(sf::small_corner)), loc="src/sfstorybook/stories_motion.mbt:1491:19-1498:48@stillfail")
               .ground(.By(fn() { sf::theme().p.canvas }), loc="src/sfstorybook/stories_motion.mbt:1491:19-1499:61@stillfail")
               .edge(.By(fn() { (1.0, sf::theme().p.line) }), loc="src/sfstorybook/stories_motion.mbt:1491:19-1500:64@stillfail")
               |> ignore
@@ -1093,7 +1093,7 @@ fn motion_stories(tips : sf::TipLayer) -> Array[Story] {
         card.box(fn(track) {
           track
           .height(.Is(Some(52.0)), loc="src/sfstorybook/stories_motion.mbt:1529:15-1530:38@stillfail")
-          .radius(.Is(sf::small_corner), loc="src/sfstorybook/stories_motion.mbt:1529:15-1531:44@stillfail")
+          .radius(.Is(sf::look_corner(sf::small_corner)), loc="src/sfstorybook/stories_motion.mbt:1529:15-1531:44@stillfail")
           .ground(.By(fn() { sf::theme().p.canvas }), loc="src/sfstorybook/stories_motion.mbt:1529:15-1532:57@stillfail")
           .edge(.By(fn() { (1.0, sf::theme().p.line) }), loc="src/sfstorybook/stories_motion.mbt:1529:15-1533:60@stillfail")
           .lines_up(.Is(Some(.Middle)), loc="src/sfstorybook/stories_motion.mbt:1529:15-1534:42@stillfail")
@@ -1175,7 +1175,7 @@ fn motion_stories(tips : sf::TipLayer) -> Array[Story] {
         card.box(fn(stage) {
           stage
           .height(.Is(Some(220.0)), loc="src/sfstorybook/stories_motion.mbt:1641:15-1642:39@stillfail")
-          .radius(.Is(sf::small_corner), loc="src/sfstorybook/stories_motion.mbt:1641:15-1643:44@stillfail")
+          .radius(.Is(sf::look_corner(sf::small_corner)), loc="src/sfstorybook/stories_motion.mbt:1641:15-1643:44@stillfail")
           .ground(.By(fn() { sf::theme().p.canvas }), loc="src/sfstorybook/stories_motion.mbt:1641:15-1644:57@stillfail")
           .edge(.By(fn() { (1.0, sf::theme().p.line) }), loc="src/sfstorybook/stories_motion.mbt:1641:15-1645:60@stillfail")
           .clips(.Is(true), loc="src/sfstorybook/stories_motion.mbt:1641:15-1646:31@stillfail")
@@ -1404,7 +1404,7 @@ fn motion_stories(tips : sf::TipLayer) -> Array[Story] {
         card.box(fn(stage) {
           stage
           .padding(.Is((12.0, 10.0, 12.0, 10.0)), loc="src/sfstorybook/stories_motion.mbt:1923:15-1924:53@stillfail")
-          .radius(.Is(sf::small_corner), loc="src/sfstorybook/stories_motion.mbt:1923:15-1925:44@stillfail")
+          .radius(.Is(sf::look_corner(sf::small_corner)), loc="src/sfstorybook/stories_motion.mbt:1923:15-1925:44@stillfail")
           .ground(.By(fn() { sf::theme().p.canvas }), loc="src/sfstorybook/stories_motion.mbt:1923:15-1926:57@stillfail")
           .edge(.By(fn() { (1.0, sf::theme().p.line) }), loc="src/sfstorybook/stories_motion.mbt:1923:15-1927:60@stillfail")
           .clips(.Is(true), loc="src/sfstorybook/stories_motion.mbt:1923:15-1928:31@stillfail")
@@ -1503,7 +1503,7 @@ fn motion_stories(tips : sf::TipLayer) -> Array[Story] {
           r.box(fn(badge) {
             badge
             .padding(.Is((14.0, 8.0, 14.0, 8.0)), loc="src/sfstorybook/stories_motion.mbt:2040:17-2041:53@stillfail")
-            .radius(.Is(sf::small_corner), loc="src/sfstorybook/stories_motion.mbt:2040:17-2042:46@stillfail")
+            .radius(.Is(sf::look_corner(sf::small_corner)), loc="src/sfstorybook/stories_motion.mbt:2040:17-2042:46@stillfail")
             .ground(.By(fn() { sf::theme().p.canvas }), loc="src/sfstorybook/stories_motion.mbt:2040:17-2043:59@stillfail")
             .edge(.By(fn() { (1.0, sf::theme().p.line) }), loc="src/sfstorybook/stories_motion.mbt:2040:17-2044:62@stillfail")
             |> ignore
@@ -1554,7 +1554,7 @@ fn motion_stories(tips : sf::TipLayer) -> Array[Story] {
         card.box(fn(stage) {
           stage
           .height(.Is(Some(64.0)), loc="src/sfstorybook/stories_motion.mbt:2118:15-2119:38@stillfail")
-          .radius(.Is(sf::small_corner), loc="src/sfstorybook/stories_motion.mbt:2118:15-2120:44@stillfail")
+          .radius(.Is(sf::look_corner(sf::small_corner)), loc="src/sfstorybook/stories_motion.mbt:2118:15-2120:44@stillfail")
           .ground(.By(fn() { sf::theme().p.canvas }), loc="src/sfstorybook/stories_motion.mbt:2118:15-2121:57@stillfail")
           .edge(.By(fn() { (1.0, sf::theme().p.line) }), loc="src/sfstorybook/stories_motion.mbt:2118:15-2122:60@stillfail")
           .lines_up(.Is(Some(.Middle)), loc="src/sfstorybook/stories_motion.mbt:2118:15-2123:42@stillfail")
@@ -1650,7 +1650,7 @@ fn motion_stories(tips : sf::TipLayer) -> Array[Story] {
         card.box(fn(stage) {
           stage
           .height(.Is(Some(stage_h)), loc="src/sfstorybook/stories_motion.mbt:2251:15-2252:41@stillfail")
-          .radius(.Is(sf::small_corner), loc="src/sfstorybook/stories_motion.mbt:2251:15-2253:44@stillfail")
+          .radius(.Is(sf::look_corner(sf::small_corner)), loc="src/sfstorybook/stories_motion.mbt:2251:15-2253:44@stillfail")
           .ground(.By(fn() { sf::theme().p.canvas }), loc="src/sfstorybook/stories_motion.mbt:2251:15-2254:57@stillfail")
           .edge(.By(fn() { (1.0, sf::theme().p.line) }), loc="src/sfstorybook/stories_motion.mbt:2251:15-2255:60@stillfail")
           .clips(.Is(true), loc="src/sfstorybook/stories_motion.mbt:2251:15-2256:31@stillfail")
@@ -1750,7 +1750,7 @@ fn motion_stories(tips : sf::TipLayer) -> Array[Story] {
         card.box(fn(stage) {
           stage
           .height(.Is(Some(stage_h)), loc="src/sfstorybook/stories_motion.mbt:2364:15-2365:41@stillfail")
-          .radius(.Is(sf::small_corner), loc="src/sfstorybook/stories_motion.mbt:2364:15-2366:44@stillfail")
+          .radius(.Is(sf::look_corner(sf::small_corner)), loc="src/sfstorybook/stories_motion.mbt:2364:15-2366:44@stillfail")
           .ground(.By(fn() { sf::theme().p.canvas }), loc="src/sfstorybook/stories_motion.mbt:2364:15-2367:57@stillfail")
           .edge(.By(fn() { (1.0, sf::theme().p.line) }), loc="src/sfstorybook/stories_motion.mbt:2364:15-2368:60@stillfail")
           .lines_up(.Is(Some(.Middle)), loc="src/sfstorybook/stories_motion.mbt:2364:15-2369:42@stillfail")
@@ -1871,7 +1871,7 @@ fn motion_stories(tips : sf::TipLayer) -> Array[Story] {
         card.box(fn(stage) {
           stage
           .height(.Is(Some(stage_h)), loc="src/sfstorybook/stories_motion.mbt:2522:15-2523:41@stillfail")
-          .radius(.Is(sf::small_corner), loc="src/sfstorybook/stories_motion.mbt:2522:15-2524:44@stillfail")
+          .radius(.Is(sf::look_corner(sf::small_corner)), loc="src/sfstorybook/stories_motion.mbt:2522:15-2524:44@stillfail")
           .ground(.By(fn() { sf::theme().p.canvas }), loc="src/sfstorybook/stories_motion.mbt:2522:15-2525:57@stillfail")
           .edge(.By(fn() { (1.0, sf::theme().p.line) }), loc="src/sfstorybook/stories_motion.mbt:2522:15-2526:60@stillfail")
           .clips(.Is(true), loc="src/sfstorybook/stories_motion.mbt:2522:15-2527:31@stillfail")
@@ -1982,7 +1982,7 @@ fn motion_stories(tips : sf::TipLayer) -> Array[Story] {
           choreo_ref.v = Some(panel)
           panel
           .padding(.Is((12.0, 10.0, 12.0, 10.0)), loc="src/sfstorybook/stories_motion.mbt:2662:15-2663:53@stillfail")
-          .radius(.Is(sf::small_corner), loc="src/sfstorybook/stories_motion.mbt:2662:15-2664:44@stillfail")
+          .radius(.Is(sf::look_corner(sf::small_corner)), loc="src/sfstorybook/stories_motion.mbt:2662:15-2664:44@stillfail")
           .ground(.By(fn() { sf::theme().p.canvas }), loc="src/sfstorybook/stories_motion.mbt:2662:15-2665:57@stillfail")
           .edge(.By(fn() { (1.0, sf::theme().p.line) }), loc="src/sfstorybook/stories_motion.mbt:2662:15-2666:60@stillfail")
           .gap(.Is(8.0), loc="src/sfstorybook/stories_motion.mbt:2662:15-2667:28@stillfail")
@@ -2072,7 +2072,7 @@ fn motion_stories(tips : sf::TipLayer) -> Array[Story] {
           q_ref.v = Some(qpanel)
           qpanel
           .padding(.Is((12.0, 10.0, 12.0, 10.0)), loc="src/sfstorybook/stories_motion.mbt:2756:15-2757:53@stillfail")
-          .radius(.Is(sf::small_corner), loc="src/sfstorybook/stories_motion.mbt:2756:15-2758:44@stillfail")
+          .radius(.Is(sf::look_corner(sf::small_corner)), loc="src/sfstorybook/stories_motion.mbt:2756:15-2758:44@stillfail")
           .ground(.By(fn() { sf::theme().p.canvas }), loc="src/sfstorybook/stories_motion.mbt:2756:15-2759:57@stillfail")
           .edge(.By(fn() { (1.0, sf::theme().p.line) }), loc="src/sfstorybook/stories_motion.mbt:2756:15-2760:60@stillfail")
           .gap(.Is(6.0), loc="src/sfstorybook/stories_motion.mbt:2756:15-2761:28@stillfail")

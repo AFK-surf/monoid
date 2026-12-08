@@ -2267,6 +2267,16 @@ fn fixture_experimental_items_json(test_channel : Bool, on : collections::Ordere
 /// The experimental switches a fixture of `mode` begins with on: the board's in the board's modes (a test's of the
 /// board sees it).
 fn fixture_experimental(mode : String) -> collections::OrderedMap[String, Bool] {
+  let on = fixture_experimental_of(mode)
+  // (MBUI_LOOK=comma: a picture or film of any mode in Comma's look)
+  if ui::env("MBUI_LOOK") == "comma" {
+    on.set("commaLook", true)
+  }
+  on
+}
+
+///|
+fn fixture_experimental_of(mode : String) -> collections::OrderedMap[String, Bool] {
   if board_mode(mode) {
     ({ let pairs : Array[(String, Bool)] = [("board", true)]; collections::ordered_map_from_array(pairs) })
   } else if fix_plugins_on(mode) || (plugin_mode(mode) && mode != "chat-plugin-off") {

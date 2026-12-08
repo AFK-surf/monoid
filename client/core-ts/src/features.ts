@@ -27,6 +27,7 @@ export const FEATURES = {
   cmdQuote: { stage: "experimental" },
   plugins: { stage: "experimental" },
   rateOverlay: { stage: "experimental" },
+  commaLook: { stage: "experimental" },
   backupSlowTiming: { stage: "beta" },
   stationBackupSlowTiming: { stage: "beta", station: true },
 } as const satisfies Record<string, FeatureSpec>;

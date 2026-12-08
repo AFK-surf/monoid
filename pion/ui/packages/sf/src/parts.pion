@@ -665,7 +665,8 @@ fn dialog_foot_room(footed : Bool) -> Double {
 /// A field's corner, one for all of them: half its controls' height (Theme::control_h), so a one-line field is a
 /// capsule and lines to type in (textarea) are one grown taller, its corners its ends'.
 pub fn field_round() -> Double {
-  theme().control_h / 2.0
+  // (Comma's look: a field's corner its controls', not a capsule's)
+  if comma_look() { comma_control_corner } else { theme().control_h / 2.0 }
 }
 
 ///|

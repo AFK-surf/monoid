@@ -457,7 +457,7 @@ fn excerpt_card_node(parent : view::View, plan : () -> ExcerptPlan, page_idx : (
     .ground(.Is(ex_paper), loc="src/sfpages/share_excerpt_card.pion@stillfail")
     |> ignore
     if !flat {
-      card.radius(.Is(sf::row_corner), loc="src/sfpages/share_excerpt_card.pion@stillfail").clips(.Is(true), loc="src/sfpages/share_excerpt_card.pion@stillfail") |> ignore
+      card.radius(.Is(sf::look_corner(sf::row_corner)), loc="src/sfpages/share_excerpt_card.pion@stillfail").clips(.Is(true), loc="src/sfpages/share_excerpt_card.pion@stillfail") |> ignore
     }
     // The card is an exported poster image (its own Swiss paper, intentionally faded surrounding context, and QR plate).
     card.says(.By(fn() { Some(view::said(.Image, label=sf::t("web-main.chat.shareExcerpt.title"))) }), loc="src/sfpages/share_excerpt_card.pion@stillfail") |> ignore
@@ -635,7 +635,7 @@ fn excerpt_card_node(parent : view::View, plan : () -> ExcerptPlan, page_idx : (
           .padding(.Is((ex_qr_plate_pad, ex_qr_plate_pad, ex_qr_plate_pad, ex_qr_plate_pad)), loc="src/sfpages/share_excerpt_card.pion@stillfail")
           .ground(.Is(ex_plate), loc="src/sfpages/share_excerpt_card.pion@stillfail")
           .edge(.Is((0.5, ex_plate_line)), loc="src/sfpages/share_excerpt_card.pion@stillfail")
-          .radius(.Is(sf::small_corner), loc="src/sfpages/share_excerpt_card.pion@stillfail")
+          .radius(.Is(sf::look_corner(sf::small_corner)), loc="src/sfpages/share_excerpt_card.pion@stillfail")
           .lines_up(.Is(Some(.Middle)), loc="src/sfpages/share_excerpt_card.pion@stillfail")
           .gap(.Is(5.0), loc="src/sfpages/share_excerpt_card.pion@stillfail")
           |> ignore
