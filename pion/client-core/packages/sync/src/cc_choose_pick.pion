@@ -671,13 +671,87 @@ fn ClientCore::evaluate_pick_topic(self : ClientCore, id : Int64, topic : protoc
   self.with_overview_read_scope(fn() -> Option[protocol::CoreEvent] {
     match self.timed_part("pick.make", fn() -> Result[Option[base_codec::Json], protocol::CoreError] { self.choose_pick_view(station, of_name) }) {
       Ok(Some(v)) => {
+        // (as it went out last while what it shows but its accounts' allowances is the same and the minute clock is not
+        // making it again: `choose.ts` `#pick` reads the accounts' allowances untracked since #10986, so an allowance
+        // that moved, or anything else told that it does not show, makes it no more, its words and figures as they were)
+        let key = protocol::topic_key(topic)
+        let stable = pick_stable_of(v)
+        match self.pick_kept(key, stable) {
+          Some(out) => return Some(protocol::CoreEvent::Value(id, out, None))
+          None => ()
+        }
         // (its accounts' words of the moment they were made in this minute while they and its station's accounts' part
         // are the same: `views.ts` `#stationShownOf`'s `profile` through `present.ts` `made`, and `output.ts` `kept`)
-        let c = self.made_clock("pick", protocol::topic_key(topic), base_codec::json_stringify(v) + "\u{1}" + self.profiled_made_of(station))
-        Some(protocol::CoreEvent::Value(id, present::as_shaped("PickView", present::present_times(v, c), tolerant=true), None))
+        let c = self.made_clock("pick", key, base_codec::json_stringify(v) + "\u{1}" + self.profiled_made_of(station))
+        let out = present::as_shaped("PickView", present::present_times(v, c), tolerant=true)
+        self.pick_keep(key, stable, out)
+        Some(protocol::CoreEvent::Value(id, out, None))
       }
       Ok(None) => Some(protocol::CoreEvent::Waiting(id))
       Err(e) => Some(protocol::CoreEvent::Err(id, e))
     }
   })
+}
+
+/// What a model control shows but its accounts' allowances (`evaluate_pick_topic`): each `quota` only as whether each
+/// window is used up and when such a one refills (`choose.ts` `projectBorrowQuota`), and what is said of the allowances
+/// (`quotaLine`, `accountWarn`, `accountNote`) left out, as text.
+fn pick_stable_of(v : base_codec::Json) -> String {
+  base_codec::json_stringify(pick_stable_part(v))
+}
+
+fn pick_stable_part(v : base_codec::Json) -> base_codec::Json {
+  match v {
+    base_codec::Json::Obj(fields) => {
+      let out : Array[(String, base_codec::Json)] = []
+      for f in fields {
+        let (k, x) = f
+        if k == "quotaLine" || k == "accountWarn" || k == "accountNote" { continue }
+        out.push((k, if k == "quota" { pick_stable_quota(x) } else { pick_stable_part(x) }))
+      }
+      base_codec::json_obj(out)
+    }
+    base_codec::Json::Arr(items) => {
+      let out : Array[base_codec::Json] = []
+      for x in items { out.push(pick_stable_part(x)) }
+      base_codec::json_arr(out)
+    }
+    _ => v
+  }
+}
+
+fn pick_stable_quota(q : base_codec::Json) -> base_codec::Json {
+  let windows : Array[base_codec::Json] = []
+  for w in present::cj_arr(q, "windows") {
+    let used = match present::cj_num(w, "usedPercent") { Some(u) => u >= 100.0; None => present::cj_num(w, "left") == Some(0.0) }
+    let fields : Array[(String, base_codec::Json)] = [("mark", present::cj_opt_str(present::cj_string(w, "mark"))), ("scope", present::cj_opt_str(present::cj_string(w, "scope"))), ("full", base_codec::Json::Bool(used))]
+    if used { fields.push(("resetsAt", present::cj_get(w, "resetsAt").unwrap_or(base_codec::Json::Null))) }
+    windows.push(base_codec::json_obj(fields))
+  }
+  base_codec::json_obj([("state", present::cj_opt_str(present::cj_string(q, "state"))), ("windows", base_codec::json_arr(windows))])
+}
+
+/// The control `key` as it went out last, where what it shows but its allowances (`stable`) is the same, in the same
+/// language and offset, and the minute clock is not making it again.
+fn ClientCore::pick_kept(self : ClientCore, key : String, stable : String) -> Option[base_codec::Json] {
+  if self.minute_clock.remaking { return None }
+  match self.made.entries.get("pickv\u{1}" + key) {
+    Some(e) if e.holds == made_holds(0L, false, self.utc_offset_min, self.lang) && e.of.starts_with(stable + "\u{2}") =>
+    match base_codec::json_parse(e.of.slice(stable.length() + 1, e.of.length())) {
+      base_codec::JsonParseResult::Ok(v) => Some(v)
+      _ => None
+    }
+    _ => None
+  }
+}
+
+fn ClientCore::pick_keep(self : ClientCore, key : String, stable : String, out : base_codec::Json) -> Unit {
+  let at = "pickv\u{1}" + key
+  self.made.entries.remove(at)
+  let _ = self.made.made(at, stable + "\u{2}" + base_codec::json_stringify(out), made_holds(0L, false, self.utc_offset_min, self.lang), false, 0L)
+}
+
+/// The control `key` asked anew (`handle_wire`'s subscribe): what went out of it is not kept for it.
+fn ClientCore::pick_forget(self : ClientCore, key : String) -> Unit {
+  self.made.entries.remove("pickv\u{1}" + key)
 }
