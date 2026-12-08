@@ -1,3 +1,5 @@
+import "host_shim"
+
 // Parity tests for `station/test/drive-watch.test.ts`:
 // 1) Deterministic virtual-clock WatchTable 250ms burst coalescing, 1500ms poll timeout, kept-between-polls change,
 //    60s quiet follow window, and gone/error (n < 0) notification + close.
@@ -121,7 +123,14 @@ test "parity(drive-watch): real OS watch descriptor detects file write and folde
   debug_assert(ifd >= 0, "hc_watch_open succeeded")
   debug_assert(hc_watch_add(ifd, dir.as_cstr()) >= 0, "hc_watch_add succeeded")
   debug_assert(write_atomic_bytes(dir + "/a.txt", "hi".to_bytes()), "write file in watched dir")
-  let n1 = hc_watch_drain(ifd)
+  // On macOS, hc_watch_open() bridges kqueue to an O_NONBLOCK socketpair via a background pthread,
+  // so the byte may arrive a few milliseconds after write_atomic_bytes returns.
+  let mut n1 = hc_watch_drain(ifd)
+  let deadline = host_shim::now_ms() + 2000L
+  while n1 <= 0 && host_shim::now_ms() < deadline {
+    let _ = usleep(5000)
+    n1 = hc_watch_drain(ifd)
+  }
   debug_assert(n1 > 0, "OS watcher observed file write")
   let _ = remove_path_tree_strict(dir, [])
   let n2 = hc_watch_drain(ifd)
