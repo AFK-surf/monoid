@@ -53,6 +53,11 @@ test "the large settings sidebar keeps its way back visible and usable while its
               t.wheel(x, 215.0, 3000.0)
             }
             t.run_for(ui::move_most_ms)
+            // (a finger's fling glides on past that over the longer, grouped list: a tap while it glides only stops it)
+            let end = ui::rest_of("a list's")
+            if end > t.time() {
+              t.run_for(end - t.time())
+            }
             let (_, after, _, row_h) = collections::opt_unwrap(t.rect_of("本机缓存"))
             if !(after < before && after + row_h <= 430.0) { panic("assertion failed at settings_list_test.mbt:50: the settings rows scrolled") }
             let (sx, sy, sw, sh) = collections::opt_unwrap(t.shown_of("返回会话"))
@@ -117,7 +122,9 @@ test "the settings' list: Station, 连接, Profile and 用量 among its rows whi
   }
   t.key(ui::key_of_char(','), mods=ui::mod_cmd)
   t.run_for(ui::move_most_ms)
-  t.tap_text("连接")
+  // (the row, below its group's heading 运行与连接)
+  let (cx, cy) = collections::opt_unwrap(t.find_last("连接"))
+  t.tap(cx, cy)
   t.run_for(ui::move_most_ms)
   if !(sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::Connects(""))) { panic("assertion failed at settings_list_test.mbt:111: expected true") }
   if !(sfdesk::lit_place() == "settings") { panic("assertion failed at settings_list_test.mbt:112: still in the settings") }

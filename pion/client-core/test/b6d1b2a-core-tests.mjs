@@ -545,7 +545,7 @@ export function registerCoreTests(openDb, getPion, putChat, writes) {
       const first = await pion.call(sql, "core.wire", { msg: { id: 1, subscribe: { topic: "profiles", scope: workspace } } });
       assert.equal(first.value.items[0].profile.id, "c1");
       assert.equal(first.value.items[0].profile.quota.windows[0].minutes, undefined);
-      assert.equal(first.value.items[0].profile.quota.windows[0].kind, undefined);
+      assert.equal(first.value.items[0].profile.quota.windows[0].kind, "weekly");
       const kept = sql.all("SELECT key, rows FROM profile_row WHERE address=?", [station]);
       assert.equal(kept.length, 1);
       const sourceReads = [];
@@ -713,9 +713,10 @@ export function registerCoreTests(openDb, getPion, putChat, writes) {
         const window = v => v.items[0].profile.quota.windows[0];
         assert.equal(typeof window(before).refills, "string");
         assert.equal(window(before).left, 20);
-        assert.equal(window(before).kind, undefined);
+        // (its kind and refill moment sent as the app reads them, its length never: `RowQuotaWindow`)
+        assert.equal(window(before).kind, "rolling");
         assert.equal(window(before).minutes, undefined);
-        assert.equal(window(before).resetsAt, undefined);
+        assert.equal(window(before).resetsAt, 300_000);
         const stored = sql.all("SELECT key,rows FROM profile_row WHERE address=?", [station]);
         assert.deepEqual(stored.map(r => r[0]), [`pion/1/${lang}/accounts-v3`]);
         const raw = JSON.parse(stored[0][1])[0].row.quota.windows[0];
@@ -788,7 +789,7 @@ export function registerCoreTests(openDb, getPion, putChat, writes) {
           const sent = list.items[0].profile.quota.windows;
           assert.equal(sent.length, 2);
           for (const window of sent) {
-            assert.equal("kind" in window, false);
+            assert.equal("kind" in window, mode === "kind");
             assert.equal("minutes" in window, false);
           }
           const [[key, rows]] = sql.all("SELECT key, rows FROM profile_row WHERE address=?", [station]);
@@ -1072,7 +1073,7 @@ export function registerCoreTests(openDb, getPion, putChat, writes) {
       const first = await pion.call(sql, "core.wire", { msg: { id: 1, subscribe: { topic: "profiles", scope: workspace } } });
       assert.equal(first.value.items[0].profile.id, "c1");
       assert.equal(first.value.items[0].profile.quota.windows[0].minutes, undefined);
-      assert.equal(first.value.items[0].profile.quota.windows[0].kind, undefined);
+      assert.equal(first.value.items[0].profile.quota.windows[0].kind, "weekly");
       const reads = [];
       const observed = { ...sql, all(q, params) { reads.push(q); return sql.all(q, params); } };
       await pion.call(observed, "budget.advance", { ms: 60000 });
@@ -1107,7 +1108,7 @@ export function registerCoreTests(openDb, getPion, putChat, writes) {
       const first = await pion.call(sql, "core.wire", { msg: { id: 1, subscribe: { topic: "profiles", scope: workspace } } });
       assert.equal(first.value.items[0].profile.id, "c1");
       assert.equal(first.value.items[0].profile.quota.windows[0].minutes, undefined);
-      assert.equal(first.value.items[0].profile.quota.windows[0].kind, undefined);
+      assert.equal(first.value.items[0].profile.quota.windows[0].kind, "weekly");
       const m = await pion.call(sql, "core.wire", { msg: { id: 5, subscribe: { topic: "workspaceMarks" } } });
       assert.equal(m.value.workspaces[workspace].items.length, 0);
       const o = await pion.call(sql, "core.wire", { msg: { id: 6, subscribe: { topic: "profilesOverview", scope: workspace } } });
