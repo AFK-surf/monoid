@@ -744,35 +744,6 @@
       ],
       "missing_assertions": [],
       "notes": "Full model-choice parity wired into real production chat_create/peer_create/connector_models paths and verified on real SQLite sessions_models index."
-    },
-    {
-      "ts_file": "station/test/model-servers.test.ts",
-      "status": "partial",
-      "pion_tests": [
-        {
-          "file": "pion/station-host/host_sessions/src/model_servers_test.pion",
-          "test": "model_servers: discovers Ollama, llama.cpp, LM Studio, and Portato with platform and greeting checks"
-        },
-        {
-          "file": "pion/station-host/host_sessions/src/model_servers_test.pion",
-          "test": "model_servers: strict timeout bounds probe against stalled loopback socket"
-        },
-        {
-          "file": "pion/station-host/host_sessions/src/model_servers_test.pion",
-          "test": "model_servers: mock HTTP server real probe covers Ollama /api/version+/api/tags, OpenAI /v1/models, LM Studio greeting, redirect/error rejection, and model merge"
-        },
-        {
-          "file": "pion/station-main/packages/station_drivers/src/served_profile_test.pion",
-          "test": "served source: a Portato profile keeps no address or key, runs Claude Code alone, and no session is put on it here"
-        }
-      ],
-      "bugs_fixed": [
-        "pion/station-host/host_sessions/src/profile_check.pion: parse_model_ids now falls back from `id` to `name` so Ollama `/api/tags` model entries parse cleanly"
-      ],
-      "missing_assertions": [
-        "Managed child-process server lifecycle (station/test/model-servers.test.ts:111-1157: 5-minute idle teardown, 3x crash restart backoff, memory-pressure eviction, and runner handover adoption)"
-      ],
-      "notes": "In-process mock HTTP probe (Ollama /api/version + /api/tags, OpenAI /v1/models, LM Studio greeting + real config file read, 302 redirect/500 error rejection, model merge), platform discovery, real loopback stalled-socket timeout, apiProviders overview projection, and Portato served-source rules verified; managed child-process server lifecycle remains partial."
     }
   ]
 }

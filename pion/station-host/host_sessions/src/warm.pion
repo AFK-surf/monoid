@@ -111,8 +111,7 @@ fn evict_all_idle(w : World, owner : TurnOwner) -> Int {
       evicted = evicted + 1
     }
   }
-  for _ in 0..<evicted { io_eprintln(w,"evicting idle session process") }
-  evicted
+  evict_idle_and_model_servers(w, owner, evicted)
 }
 
 let AGY_CATALOG_RETRY_MS : Array[Int] = [1000, 2000, 4000]
@@ -309,7 +308,7 @@ fn handle_warm_closed(owner : TurnOwner, key : String, stamp : String, retry_lef
   match owner.warm.get(key) {
     Some(r) if r.stamp == stamp => {
       let _ = owner.warm.remove(key)
-      if retry_left { owner.leave_runner(r.id, key, owner.mono_ms()) }
+      finish_warm_closed(owner, r.id, key, retry_left)
     }
     _ => ()
   }

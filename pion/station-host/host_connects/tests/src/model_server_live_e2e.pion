@@ -1,0 +1,99 @@
+import "host_sessions"
+import "station_sys"
+
+// Real-process closed-loop test for managed model-server lifecycle (`host_sessions::run_model_server_live_e2e`):
+// creates a fake `llama-server` executable on PATH, runs `start_model_servers_actor` with real `stillfail-runner`,
+// verifies `EnsureAsync` -> `Ready(Ok(addr))` + `/health` 200 -> `EvictIdle` clean exit -> 2nd instance `Close` detach.
+
+fn ms_rm_tree(path : String) -> Unit {
+  match station_sys::read_dir(path) {
+    Some(names) => {
+      for n in names { ms_rm_tree(path + "/" + n) }
+      let _ = station_sys::rmdir(path)
+    }
+    None => { let _ = station_sys::unlink(path) }
+  }
+}
+
+fn test_model_server_live_process_e2e(w : World) -> Result[Unit, String] {
+  let suffix = station_sys::random_hex(4).unwrap_or("0000")
+  // Keep data path short (< 40 bytes) so runner Unix socket paths stay < 60 bytes on macOS/Linux.
+  let root = "/tmp/ms-e2e-" + suffix
+  let bin_dir = root + "/bin"
+  let data = root + "/d"
+  if !station_sys::mkdir_p(bin_dir) || !station_sys::mkdir_p(data) {
+    return Err("cannot create temp dirs under " + root)
+  }
+  let script = "#!/usr/bin/env python3\n" +
+  "import http.server, json, os, signal, sys\n" +
+  "signal.signal(signal.SIGTERM, lambda *_: os._exit(0))\n" +
+  "port = 0\n" +
+  "for i, a in enumerate(sys.argv):\n" +
+  "  if a == '--port' and i + 1 < len(sys.argv):\n" +
+  "    port = int(sys.argv[i + 1])\n" +
+  "ports_file = '" + data + "/run/model-runner-ports.json'\n" +
+  "ok = False\n" +
+  "if os.path.exists(ports_file):\n" +
+  "  try:\n" +
+  "    d = json.load(open(ports_file))\n" +
+  "    ok = port in d.values()\n" +
+  "  except Exception:\n" +
+  "    ok = False\n" +
+  "open('" + data + "/precheck.txt', 'w').write('ok' if ok else 'missing')\n" +
+  "class H(http.server.BaseHTTPRequestHandler):\n" +
+  "  def do_GET(self):\n" +
+  "    if self.path == '/health':\n" +
+  "      self.send_response(200)\n" +
+  "      self.end_headers()\n" +
+  "      self.wfile.write(b'{\"status\":\"ok\"}')\n" +
+  "    else:\n" +
+  "      self.send_response(404)\n" +
+  "      self.end_headers()\n" +
+  "  def log_message(self, *args):\n" +
+  "    pass\n" +
+  "http.server.HTTPServer(('127.0.0.1', port), H).serve_forever()\n"
+  let bin_path = bin_dir + "/llama-server"
+  if !station_sys::write_file_atomic(bin_path, script.to_bytes(), 493) {
+    return Err("cannot write fake llama-server")
+  }
+  let old_path = env_get(w, "PATH").unwrap_or("/usr/bin:/bin")
+  let new_path = bin_dir + ":" + old_path
+  let _ = setenv("PATH".as_cstr(), new_path.as_cstr(), 1)
+  let res = host_sessions::run_model_server_live_e2e(w, data)
+  let _ = setenv("PATH".as_cstr(), old_path.as_cstr(), 1)
+  ms_rm_tree(root)
+  res
+}
+
+fn run_tail_e2e_flag(w : World, base : String, args : Array[String]) -> Option[Int] {
+  if args.length() >= 2 && args[1] == "--wave15" {
+    return Some(match test_wave15_slack_e2e_all(w, base) {
+      Ok(_) => { io_println(w, "PASS: wave15_slack_e2e_all"); 0 }
+      Err(e) => fail(w, e)
+    })
+  }
+  if args.length() >= 2 && args[1] == "--model-server" {
+    return Some(match test_model_server_live_process_e2e(w) {
+      Ok(_) => { io_println(w, "PASS: model_server_live_process_e2e"); 0 }
+      Err(e) => fail(w, e)
+    })
+  }
+  None
+}
+
+fn run_tail_e2e_suite(w : World, base : String) -> Int {
+  match test_wave10b_r_all(w, base) {
+    Ok(_) => io_println(w, "PASS: wave10b_r_all")
+    Err(e) => return fail(w, e)
+  }
+  match test_wave15_slack_e2e_all(w, base) {
+    Ok(_) => io_println(w, "PASS: wave15_slack_e2e_all")
+    Err(e) => return fail(w, e)
+  }
+  if let Err(e) = run_q_parity_all(w, base) { return fail(w, e) }
+  match test_model_server_live_process_e2e(w) {
+    Ok(_) => io_println(w, "PASS: model_server_live_process_e2e")
+    Err(e) => return fail(w, e)
+  }
+  0
+}

@@ -267,11 +267,19 @@ fn check_api_provider_core(
   http_fn : (String, String, Array[(String, String)], String, Int) -> Result[(Int, String), String],
   kimi_api_override : Option[String] = None,
 ) -> base_codec::Json {
-  let at = match station_drivers::resolve_endpoints(source, endpoint, protocol) {
+  let effective_endpoint = if source.served && endpoint.is_none() {
+    match active_model_servers() {
+      Some(ms) => ms.running(source.id)
+      None => None
+    }
+  } else {
+    endpoint
+  }
+  let at = match station_drivers::resolve_endpoints(source, effective_endpoint, protocol) {
     Some(e) => e
     None => return check_result_at(now, "failed", words.tr("station.profile.addressNeeded", []), None, None)
   }
-  if source.served && endpoint.is_none() {
+  if source.served && effective_endpoint.is_none() {
     return check_result_at(now, "ok", words.tr("station.profile.servedCold", [("provider", source.name)]), None, None)
   }
   if is_login && key == "" {

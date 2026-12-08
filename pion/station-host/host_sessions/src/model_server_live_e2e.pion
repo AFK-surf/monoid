@@ -1,0 +1,227 @@
+import "base_codec"
+import "host_runtime"
+import "station_sys"
+
+// Real-process closed-loop E2E driver for `start_model_servers_actor` + `run_prepared_model_server_runner`
+// + `attach_model_runner` using a real `stillfail-runner` binary and a fake `llama-server` on PATH.
+// Invoked from `pion/station-host/host_connects/tests` (which already runs in Linux CI with `STILLFAIL_RUNNER`).
+
+fn live_wait_ready(
+  sessions_box : host_runtime::Mailbox[Request],
+  target_id : String,
+  timeout_ms : Int64,
+) -> Result[String, String] {
+  let deadline = clock_monotonic_us() / 1000L + timeout_ms
+  while true {
+    let now = clock_monotonic_us() / 1000L
+    let rem = deadline - now
+    if rem <= 0L { return Err("timed out waiting for Ready(" + target_id + ")") }
+    match sessions_box.recv_timeout(rem) {
+      Ok(Some(Request::ModelServerEvent(ModelServerEvent::Ready(id, res)))) if id == target_id => return res
+      Ok(Some(_)) => continue
+      Ok(None) => return Err("sessions mailbox closed before Ready(" + target_id + ")")
+      Err(_) => return Err("timed out waiting for Ready(" + target_id + ")")
+    }
+  }
+  Err("unreachable")
+}
+
+fn live_wait_query_users(
+  sessions_box : host_runtime::Mailbox[Request],
+  target_id : String,
+  timeout_ms : Int64,
+) -> Result[Int64, String] {
+  let deadline = clock_monotonic_us() / 1000L + timeout_ms
+  while true {
+    let now = clock_monotonic_us() / 1000L
+    let rem = deadline - now
+    if rem <= 0L { return Err("timed out waiting for QueryUsers(" + target_id + ")") }
+    match sessions_box.recv_timeout(rem) {
+      Ok(Some(Request::ModelServerEvent(ModelServerEvent::QueryUsers(id, req_id)))) if id == target_id => return Ok(req_id)
+      Ok(Some(_)) => continue
+      Ok(None) => return Err("sessions mailbox closed before QueryUsers(" + target_id + ")")
+      Err(_) => return Err("timed out waiting for QueryUsers(" + target_id + ")")
+    }
+  }
+  Err("unreachable")
+}
+
+fn live_wait_cold(
+  sessions_box : host_runtime::Mailbox[Request],
+  h : ModelServersHandle,
+  target_id : String,
+  timeout_ms : Int64,
+) -> Result[Unit, String] {
+  let deadline = clock_monotonic_us() / 1000L + timeout_ms
+  while true {
+    if h.running(target_id).is_none() && field(h.view_json(target_id, "en"), "state") == "cold" {
+      return Ok(())
+    }
+    let now = clock_monotonic_us() / 1000L
+    let rem = deadline - now
+    if rem <= 0L { return Err("timed out waiting for server to reach cold state") }
+    match sessions_box.recv_timeout(rem) {
+      Ok(Some(_)) => continue
+      Ok(None) => return Err("sessions mailbox closed before cold")
+      Err(_) => {
+        if h.running(target_id).is_none() && field(h.view_json(target_id, "en"), "state") == "cold" {
+          return Ok(())
+        }
+        return Err("timed out waiting for Changed/cold after EvictIdle")
+      }
+    }
+  }
+  Err("unreachable")
+}
+
+fn live_force_cleanup_proc(pgid : Int, runner_pid : Int) -> Unit {
+  if pgid > 1 {
+    let _ = station_sys::proc_kill(pgid, station_sys::SIG_TERM, true)
+    let _ = station_sys::proc_kill(pgid, station_sys::SIG_KILL, true)
+  }
+  if runner_pid > 1 {
+    let _ = station_sys::proc_kill(runner_pid, station_sys::SIG_TERM, false)
+    let _ = station_sys::proc_kill(runner_pid, station_sys::SIG_KILL, false)
+  }
+}
+
+/// Exercises the real production `start_model_servers_actor` -> `run_prepared_model_server_runner`
+/// -> `attach_model_runner` closed loop against a real `stillfail-runner` and a fake `llama-server` on PATH.
+pub fn run_model_server_live_e2e(w : World, data : String) -> Result[Unit, String] {
+  let box_res : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(64)
+  let sessions_box = match box_res { Ok(b) => b; Err(e) => return Err(e) }
+  let probe_stop = host_runtime::CancelToken::new()
+  let mut err_out : Option[String] = None
+  let mut handover_pgid = 0
+  let mut handover_runner = 0
+  let mut handover_addr = ""
+
+  scope(w, fn(s : Scope) -> Unit {
+    let h = match start_model_servers_actor(w, s, data, data, sessions_box) {
+      Ok(v) => v
+      Err(e) => { err_out = Some("start_model_servers_actor failed: " + e); return }
+    }
+    h.settled()
+
+    // 1. EnsureAsync("llama-cpp") -> spawns real stillfail-runner + fake llama-server -> Ready(Ok(addr)).
+    if !h.box.send(ModelServerCmd::EnsureAsync("llama-cpp", None, "en", sessions_box)) {
+      err_out = Some("failed to send EnsureAsync")
+      h.close()
+      return
+    }
+    let addr1 = match live_wait_ready(sessions_box, "llama-cpp", 15000L) {
+      Ok(a) => a
+      Err(e) => { err_out = Some("1st EnsureAsync failed: " + e); h.close(); return }
+    }
+
+    // 2. Assert runner record exists under <data>/run/model-runners/, model-runner-ports.json was written BEFORE spawn,
+    //    and GET <addr>/health returns 200 OK over real loopback HTTP.
+    let live1 = list_live_model_runners(data)
+    if live1.length() != 1 || !live1[0].id.starts_with("model-llama-cpp-") {
+      err_out = Some("expected 1 live model-llama-cpp-* runner, got " + live1.length().to_string())
+      h.close()
+      return
+    }
+    let pgid1 = live1[0].pgid
+    let rpid1 = live1[0].runner_pid
+    let kept_ports = read_runner_ports(data)
+    if kept_ports.get(live1[0].id).is_none() {
+      err_out = Some("model-runner-ports.json missing runner id " + live1[0].id)
+      live_force_cleanup_proc(pgid1, rpid1)
+      h.close()
+      return
+    }
+    let precheck = match station_sys::read_file_strict(data + "/precheck.txt") {
+      Ok(b) => b.to_string().trim()
+      Err(_) => ""
+    }
+    if precheck != "ok" {
+      err_out = Some("model-runner-ports.json was NOT written before llama-server spawned (precheck=" + precheck + ")")
+      live_force_cleanup_proc(pgid1, rpid1)
+      h.close()
+      return
+    }
+    match probe_at_http(w, probe_stop, addr1 + "/health", timeout_ms=2000) {
+      Some((true, _)) => ()
+      _ => {
+        err_out = Some("GET " + addr1 + "/health did not return 200 OK")
+        live_force_cleanup_proc(pgid1, rpid1)
+        h.close()
+        return
+      }
+    }
+
+    // 3. EvictIdle -> QueryUsers -> UsersReply(0) -> server exits cleanly with zero leftover process group.
+    h.evict_idle()
+    let req_id = match live_wait_query_users(sessions_box, "llama-cpp", 5000L) {
+      Ok(id) => id
+      Err(e) => {
+        err_out = Some("EvictIdle QueryUsers failed: " + e)
+        live_force_cleanup_proc(pgid1, rpid1)
+        h.close()
+        return
+      }
+    }
+    let _ = h.box.send(ModelServerCmd::UsersReply("llama-cpp", req_id, 0))
+    match live_wait_cold(sessions_box, h, "llama-cpp", 10000L) {
+      Ok(()) => ()
+      Err(e) => {
+        err_out = Some(e)
+        live_force_cleanup_proc(pgid1, rpid1)
+        h.close()
+        return
+      }
+    }
+    if !station_sys::proc_kill_is_esrch(station_sys::proc_kill(pgid1, station_sys::SIG_PROBE, true)) {
+      err_out = Some("process group " + pgid1.to_string() + " still alive after EvictIdle")
+      live_force_cleanup_proc(pgid1, rpid1)
+      h.close()
+      return
+    }
+
+    // 4. Start a 2nd instance and call Close (handover detach): process MUST stay alive!
+    if !h.box.send(ModelServerCmd::EnsureAsync("llama-cpp", None, "en", sessions_box)) {
+      err_out = Some("failed to send 2nd EnsureAsync")
+      h.close()
+      return
+    }
+    handover_addr = match live_wait_ready(sessions_box, "llama-cpp", 15000L) {
+      Ok(a) => a
+      Err(e) => { err_out = Some("2nd EnsureAsync failed: " + e); h.close(); return }
+    }
+    let live2 = list_live_model_runners(data)
+    if live2.length() != 1 {
+      err_out = Some("expected 1 live runner on 2nd start, got " + live2.length().to_string())
+      for item in live2 { live_force_cleanup_proc(item.pgid, item.runner_pid) }
+      h.close()
+      return
+    }
+    handover_pgid = live2[0].pgid
+    handover_runner = live2[0].runner_pid
+    h.close()
+  })
+
+  sessions_box.stop()
+  sessions_box.release(w)
+
+  match err_out {
+    Some(e) => {
+      live_force_cleanup_proc(handover_pgid, handover_runner)
+      return Err(e)
+    }
+    None => ()
+  }
+
+  // After actor scope has fully exited via Close (handover), the 2nd instance MUST still be alive & healthy!
+  let still_alive = !station_sys::proc_kill_is_esrch(station_sys::proc_kill(handover_pgid, station_sys::SIG_PROBE, true))
+  let still_healthy = match probe_at_http(w, probe_stop, handover_addr + "/health", timeout_ms=2000) {
+    Some((true, _)) => true
+    _ => false
+  }
+  // Explicitly terminate the detached fake server and its runner so zero orphan processes remain.
+  live_force_cleanup_proc(handover_pgid, handover_runner)
+  if !still_alive || !still_healthy {
+    return Err("Close (handover detach) killed the running model server instead of detaching")
+  }
+  Ok(())
+}

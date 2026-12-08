@@ -122,7 +122,7 @@ test "parity(sessions-handover): double handover within one turn preserves turn 
     told: None,
     connect_bots: Map::new(),
     projects_told: Map::new(),
-    failover: FailoverState::new(), chat_made: None,
+    failover: FailoverState::new(), chat_made: None, model_servers: ModelServersHub::new(),
     site_instructions: "",
     rooms: RoomUses::new(),
     inbox_changed: false,

@@ -579,7 +579,7 @@
     },
     {
       "ts_file": "station/test/claude.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/claude_launch_test.pion",
@@ -600,16 +600,19 @@
         {
           "file": "pion/station-host/host_sessions/src/claude_codex_batch4_live_parity_test.pion",
           "test": "parity(claude): live stream_turn_with real OAuth refresh success, two-step abort interrupt, mid-turn steer, warm follow, and claudeArtifacts:false"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/model_server_routing_test.pion",
+          "test": "parity(claude & model-servers): Portato profile create/check/view, Claude build_planned_launch_spec routing, and TurnOwner hub state"
         }
       ],
       "bugs_fixed": [
         "host_sessions/src/runner.pion: extracted World-optional stream_turn_with from stream_turn for live subprocess testing.",
-        "host_sessions/src/{launch,runner}.pion: extracted setup_token_at/setup_access_at over station_sys::read_file_strict so stream_turn_with exercises real .credentials.json OAuth token refresh without requiring World."
+        "host_sessions/src/{launch,runner}.pion: extracted setup_token_at/setup_access_at over station_sys::read_file_strict so stream_turn_with exercises real .credentials.json OAuth token refresh without requiring World.",
+        "host_sessions/src/{launch,pending_turns,model_server_hub}.pion + station_drivers/src/{providers,profile_models}.pion: wired Portato model-server process manager routing into Claude launch planning and non-blocking turn preflight."
       ],
-      "missing_assertions": [
-        "station/test/claude.test.ts:750-803: Portato model server process manager routing (Pion station-host does not yet implement the model-server process manager)"
-      ],
-      "notes": "Core launch instructions, UUID fallback, cleared terminal context, parse_claude, live subprocess stream_turn_with (init, status, rate_limit_event hash, OAuth redaction, compact_boundary, real OAuth refresh success & refusal, two-step interrupt abort, mid-turn inbox steer, warm follow, stderr rate_limit_error, is_error), and claudeArtifacts:false verified; Portato model server process manager remains partial."
+      "missing_assertions": [],
+      "notes": "Promoted to ported_new: core launch instructions, UUID fallback, cleared terminal context, parse_claude, live subprocess stream_turn_with (init, status, rate_limit_event hash, OAuth redaction, compact_boundary, real OAuth refresh success & refusal, two-step interrupt abort, mid-turn inbox steer, warm follow, stderr rate_limit_error, is_error), claudeArtifacts:false, and Portato model-server routing (--model fallback, ANTHROPIC_BASE_URL, ANTHROPIC_AUTH_TOKEN=none, HAIKU/SMALL_FAST env, TurnOwner non-blocking gating) all verified."
     },
     {
       "ts_file": "station/test/cli-lock-code.test.ts",

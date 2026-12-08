@@ -88,6 +88,7 @@ pub fn profile_view(w : World, data : String, p : base_codec::Json, check : base
     data, p, check, quota, share, connects, joined, home,
     fn(path : String) -> Result[base_codec::Json, String] { disk_json(w, path) },
     fn(path : String) -> Bool { fs_exists(w, path) },
+    lang=station_lang_code(w, data),
   )
 }
 
@@ -102,6 +103,7 @@ fn profile_view_with(
   home : Option[String],
   read_json_fn : (String) -> Result[base_codec::Json, String],
   exists_fn : (String) -> Bool,
+  lang~ : String = "en",
 ) -> base_codec::Json {
   let id = field(p,"id")
   let runtime = field(p,"runtime")
@@ -204,6 +206,7 @@ fn profile_view_with(
   out.push(("shareable",base_codec::json_bool(!is_borrowed(p) && !(subscription && (runtime == "grok" || runtime == "cursor" || runtime == "devin")))))
   out.push(("workspaces",base_codec::json_arr([])))
   out.push(("serves",base_codec::json_bool(serves)))
+  match profile_serving_view_json(p, lang) { Some(sv) => out.push(("serving", sv)); None => () }
   base_codec::json_obj(out)
 }
 

@@ -60,6 +60,7 @@ fn login_of(w : World, data : String, profile : String) -> (String, Option[Strin
 // As the station starts, after the runners left were found (`take_up_left`): each turn left under way on one is
 // followed; every other turn left under way (one `handed` names, or a running session's) is ended as cut off.
 fn adopt_left_turns(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, handed : Map[String, String], auto_resume_cut_off~ : Bool = false) -> Unit {
+  register_adopted_served_sessions(w, db, owner)
   let runners = station_drivers::runners_dir(owner.data, "/")
   let ids : Array[String] = []
   for id in owner.left.keys() { ids.push(id) }
@@ -87,6 +88,7 @@ fn adopt_left_turns(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
     fn(key : String, turn : String) -> Unit { end_cut_off(w, e, db, owner, key, turn) },
     fn(msg : String) -> Unit { io_eprintln(w, msg) },
   )
+  register_adopted_served_sessions(w, db, owner)
 }
 
 fn adopt_cut_off_turns_with(
@@ -283,7 +285,7 @@ fn follow_left_turn(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, ru
   let (home, token, planned) = match kind {
     station_drivers::RuntimeKind::Claude => { let (h, t) = login_of(w, owner.data, profile); (h, t, None) }
     _ => {
-      let (spec, h, _) = plan(w, db, owner.data, owner.assets, owner.port, owner.site_instructions, row_on(row, profile), None)?
+      let (spec, h, _) = plan(w, db, owner.data, owner.assets, owner.port, owner.site_instructions, row_on(row, profile), None, served_endpoint=model_server_endpoint_for_session(owner, key))?
       (h, None, Some(spec))
     }
   }

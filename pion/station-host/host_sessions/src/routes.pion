@@ -162,6 +162,7 @@ pub enum Request {
   PluginClaimsChanged
   // The station's Linux cgroup job fence probe finished off the actor thread (`job_fence_probe.pion`).
   JobFenceReady
+  ModelServerEvent(ModelServerEvent)
   // This one paused to run again as config.json says, the others staying paused (a connect's own move ended).
   ConnectsResumeOne(String)
   // Local-admin HTTP SSE stream opened/closed on `/admin-api/events`.

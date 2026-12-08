@@ -672,7 +672,7 @@ pub fn main(w : World) -> Int {
       Err(e) => return fail(w, e)
     }
   }
-  if args.length() >= 2 && args[1] == "--wave15" { match test_wave15_slack_e2e_all(w, base) { Ok(_) => { io_println(w, "PASS: wave15_slack_e2e_all"); return 0 }; Err(e) => return fail(w, e) } }
+  match run_tail_e2e_flag(w, base, args) { Some(rc) => return rc; None => () }
   let hub_only = args.length() >= 2 && args[1] == "--terminal-hub"
   let shares_only = args.length() >= 2 && args[1] == "--shares"
   if !hub_only {
@@ -816,11 +816,5 @@ pub fn main(w : World) -> Int {
     Ok(_) => io_println(w, "PASS: colab_closed_key_e2e")
     Err(e) => return fail(w, e)
   }
-  match test_wave10b_r_all(w, base) {
-    Ok(_) => io_println(w, "PASS: wave10b_r_all")
-    Err(e) => return fail(w, e)
-  }
-  match test_wave15_slack_e2e_all(w, base) { Ok(_) => io_println(w, "PASS: wave15_slack_e2e_all"); Err(e) => return fail(w, e) }
-  if let Err(e) = run_q_parity_all(w, base) { return fail(w, e) }
-  0
+  run_tail_e2e_suite(w, base)
 }

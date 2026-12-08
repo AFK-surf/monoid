@@ -210,6 +210,7 @@ fn hand_over(w : World, data : String, db : sql_db::Db, owner : TurnOwner, hande
     Ok(_) => ()
     Err(e) => io_eprintln(w, "handover: " + e)
   }
+  owner.model_servers.close()
 }
 
 // The handover the process before left, claimed: the turn each session had under way by it (key to turn id), and what
@@ -295,6 +296,12 @@ fn take_up_notices(db : sql_db::Db, owner : TurnOwner, notices : Map[String, Arr
 fn restore_handed(db : sql_db::Db, owner : TurnOwner, handed : ClaimedHandover, now : Int64, now_mono : Int64) -> Unit {
   restore_waiting_timers(db, owner, handed.waiting, now, now_mono)
   take_up_notices(db, owner, handed.notices, now)
+  owner.model_servers.settled()
+}
+
+fn settle_and_restore_handed(db : sql_db::Db, owner : TurnOwner, handed : ClaimedHandover, now : Int64, now_mono : Int64) -> Unit {
+  handed.settle()
+  restore_handed(db, owner, handed, now, now_mono)
 }
 
 // The waiting timers each handed-over idle session names (key -> (waitingMs, waitingSeconds)).

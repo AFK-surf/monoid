@@ -21,6 +21,8 @@ enum ProfileWork {
   Check(String,String,Bool,Int64,String)
   // Any profile checked across all runtimes/access kinds: id, profile JSON, recheck, ticket, generation.
   CheckAny(String,String,Bool,Int64,String)
+  // Person-initiated check (`POST /profiles/:id/check` with `byPerson: true`): starts/retries served model servers.
+  CheckAnyByPerson(String,String,Bool,Int64,String)
   // Any profile's quota probed across all runtimes/access kinds: id, profile JSON, ticket, logical login generation.
   QuotaAny(String,String,Int64,Int64)
   // Redeem one rate-limit reset (`POST /profiles/:id/reset-quota`): id, profile JSON, idempotency key, kind.
@@ -119,6 +121,27 @@ fn ProfileJob::told(self : ProfileJob, done : ProfileDone) -> Unit {
   if self.box.send(Request::Profiled(done)) { wake() }
 }
 
+fn ProfileJob::run_check_any(self : ProfileJob, w : World, id : String, profile_json : String, recheck : Bool, ticket : Int64, generation : String, by_person : Bool) -> Unit {
+  let prof = if profile_json == "" {
+    match config_profile(w,self.data,id) { Some(p) => p; None => return }
+  } else {
+    match base_codec::json_parse(profile_json) { Ok(j) => j; Err(_) => base_codec::json_obj([]) }
+  }
+  let (check,quota0) = check_profile_with_quota_person(w,self.stop,self.data,prof,recheck,by_person)
+  let rt = field(prof,"runtime")
+  let is_quota_rt = rt == "claude" || rt == "codex" || rt == "agy" || rt == "cursor" || rt == "grok"
+  let is_sub = field(prop(prof, "access"), "kind") == "subscription"
+  let quota = match quota0 {
+    Some(_) => quota0
+    None => if recheck && is_sub && !is_borrowed(prof) && is_quota_rt && field(check,"state") == "ok" {
+      Some(check_quota_full(w,self.stop,self.data,prof))
+    } else {
+      None
+    }
+  }
+  self.told(Checked(self.ask,id,base_codec::json_stringify(check),false,ticket,generation,match quota { Some(q) => base_codec::json_stringify(q); None => "" }))
+}
+
 fn ProfileJob::refused(self : ProfileJob, status : Int, words : String) -> Unit { self.told(Refused(self.ask,status,words)) }
 
 fn ProfileJob::run(self : ProfileJob, w : World) -> Unit {
@@ -146,26 +169,8 @@ fn ProfileJob::run(self : ProfileJob, w : World) -> Unit {
       }
     }
     Check(id,home,then,ticket,generation) => self.told(Checked(self.ask,id,base_codec::json_stringify(claude_subscription_check(w,self.stop,self.data,home)),then,ticket,generation,""))
-    CheckAny(id,profile_json,recheck,ticket,generation) => {
-      let prof = if profile_json == "" {
-        match config_profile(w,self.data,id) { Some(p) => p; None => return }
-      } else {
-        match base_codec::json_parse(profile_json) { Ok(j) => j; Err(_) => base_codec::json_obj([]) }
-      }
-      let (check,quota0) = check_profile_with_quota(w,self.stop,self.data,prof,recheck)
-      let rt = field(prof,"runtime")
-      let is_quota_rt = rt == "claude" || rt == "codex" || rt == "agy" || rt == "cursor" || rt == "grok"
-      let is_sub = field(prop(prof, "access"), "kind") == "subscription"
-      let quota = match quota0 {
-        Some(_) => quota0
-        None => if recheck && is_sub && !is_borrowed(prof) && is_quota_rt && field(check,"state") == "ok" {
-          Some(check_quota_full(w,self.stop,self.data,prof))
-        } else {
-          None
-        }
-      }
-      self.told(Checked(self.ask,id,base_codec::json_stringify(check),false,ticket,generation,match quota { Some(q) => base_codec::json_stringify(q); None => "" }))
-    }
+    CheckAny(id,profile_json,recheck,ticket,generation) => self.run_check_any(w,id,profile_json,recheck,ticket,generation,false)
+    CheckAnyByPerson(id,profile_json,recheck,ticket,generation) => self.run_check_any(w,id,profile_json,recheck,ticket,generation,true)
     QuotaAny(id,profile_json,ticket,login_gen) => {
       let prof = match base_codec::json_parse(profile_json) { Ok(j) => j; Err(_) => base_codec::json_obj([]) }
       self.told(QuotaChecked(self.ask,id,base_codec::json_stringify(check_quota_full(w,self.stop,self.data,prof)),ticket,login_gen))

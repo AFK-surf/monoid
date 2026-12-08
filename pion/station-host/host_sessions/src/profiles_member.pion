@@ -413,8 +413,7 @@ fn ProfileDoor::route(self : ProfileDoor, w : World, db : sql_db::Db, owner : Tu
       }
       if claude_subscription(p) && !(prop(p,"machine") is Bool(true)) { return Some(if self.check(w,id,home_of_profile(self.data,p),false,Some(ask)) { None } else { Some(said_json(503,"the station is busy; try again shortly")) }) }
       let (ticket,before) = self.tokens.begin_check(id)
-      let recheck = prop(body,"recheck") is Bool(true)
-      if self.submit(CheckAny(id,base_codec::json_stringify(p),recheck,ticket,""),Some(ask)) { return Some(None) }
+      if self.submit(profile_check_work_from_body(id,p,body,ticket),Some(ask)) { return Some(None) }
       self.tokens.undo_check(id,before)
       Some(Some(said_json(503,"the station is busy; try again shortly")))
     }

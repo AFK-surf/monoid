@@ -331,10 +331,26 @@ pub fn agy_proxy_for_profile(w : World, data : String, assets : String, profile_
   Ok(agy_proxy_eligible(w, data, assets, "/", profile, agent_env, false, false).is_some())
 }
 
-fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, site : String, row : Map[String,base_codec::Json], lent : Option[String], in_process_runner : Bool = false) -> Result[(station_drivers::DriverLaunchSpec,String,String),String] {
+fn resolve_served_profile(base_profile : station_drivers::Profile, served_endpoint : Option[String]) -> station_drivers::Profile {
+  match station_drivers::served_by(base_profile) {
+    Some(sid) => {
+      let resolved = match served_endpoint {
+        Some(ep) => Some(ep)
+        None => match active_model_servers() {
+          Some(ms) => match ms.running(sid) { Some(a) => Some(a); None => ms.address(sid) }
+          None => None
+        }
+      }
+      match resolved { Some(addr) => station_drivers::served_at(base_profile, addr); None => base_profile }
+    }
+    None => base_profile
+  }
+}
+
+fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, site : String, row : Map[String,base_codec::Json], lent : Option[String], in_process_runner : Bool = false, served_endpoint~ : Option[String] = None) -> Result[(station_drivers::DriverLaunchSpec,String,String),String] {
   let runtime = text_column(row,"runtime")
   let profile_id = text_column(row,"profile")
-  let profile = profile_config(w,data,profile_id,runtime)?
+  let profile = resolve_served_profile(profile_config(w,data,profile_id,runtime)?, served_endpoint)
   let raw_profile = profile_entry_json(w,data,profile_id)
   let home = home_workspace(w,data)
   if !session_member(w,data,optional(text_column(row,"ws"))) { return Err("station is not a member of the session workspace") }

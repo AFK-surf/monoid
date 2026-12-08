@@ -726,6 +726,7 @@ fn preturn_prepare_turn(
       }
       if owner.borrow.waits_slot(w, owner, key, prof_id, pinned) { return false }
       if owner.borrow.waits(w, owner, prof_id, rt, text_column(row, "ws")) { return false }
+      if model_server_waits_for_turn(w, db, owner, cfg, key, rt, prof_id, optional(text_column(row, "model"))) { return false }
     }
     None => ()
   }
