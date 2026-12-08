@@ -1298,7 +1298,7 @@ pub fn ComposerManager::take(
     Some(s) => s
     None => return None
   }
-  if words.is_none() && self.unseen_read_err.contains(canon) {
+  if self.unseen_read_err.contains(canon) {
     let _ = self.unseen_read_err.remove(canon)
     if s.text != "" || s.files.length() > 0 || s.quotes.length() > 0 {
       s.rev += 1

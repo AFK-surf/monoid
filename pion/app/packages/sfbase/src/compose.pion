@@ -1125,7 +1125,7 @@ fn mark_core_desynced(w : Writing, kept : Option[(String, Array[codec::Json], Ar
 /// an already-completed restore.
 pub fn writing_take(src : Source, w : Writing, station? : String, words? : String, on_error? : (String) -> Unit, done : (Option[codec::Json]) -> Unit) -> Unit {
   let station = match station { Some(x) => x, None => "" }
-  if words is Option::None && writing_waiting(src, w) {
+  if writing_waiting(src, w) {
     writing_probe_draft(src, w)
     done(Option::None)
     return

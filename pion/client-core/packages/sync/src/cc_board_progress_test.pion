@@ -851,6 +851,22 @@ test "C-P1-5 cold composer and draft subscriptions wait on SQLite read error ins
     _ => "<missing>"
   }
   bp_must(!taken_reply.contains("kept words") && kept_after_take.contains("kept words"), "blind take must be refused: take=" + taken_reply + " disk=" + kept_after_take)
+  // 2c. Recalled composer.take with explicit text while unseen draft has attachment must NOT sweep/delete prior.png.
+  let rt_rec = effect::Runtime::new()
+  let sim_rec = SimAccountDb::new(rt_rec)
+  let (core_rec, st_rec, _, _) = b6e1a_cm_open(rt_rec, sim_rec, KeptSim::new(rt_rec), B6CmNet::new(), "recall-take-after-wait")
+  let _ = store::put_draft(core_rec.db, st_rec, "c-rec", "{\"text\":\"kept words\",\"files\":[{\"id\":\"f1\",\"name\":\"prior.png\",\"size\":12,\"done\":true}]}")
+  let key_rec = st_rec + ":c-rec"
+  sim_rec.fail_sql_contains = "SELECT station, chat, json FROM draft"
+  let wait_rec = b6e1a_cm_wire(core_rec, "{\"id\":32,\"subscribe\":{\"topic\":\"composer\",\"key\":\"" + key_rec + "\"}}")
+  bp_must(wait_rec.contains("\"waiting\":true") && !wait_rec.contains("\"value\""), wait_rec)
+  sim_rec.fail_sql_contains = ""
+  let rec_reply = bp_call(core_rec, 33, "composer.take", "{\"key\":\"" + key_rec + "\",\"text\":\"recalled history\"}")
+  let kept_after_rec = match store::get_draft(core_rec.db, st_rec, "c-rec") {
+    sql::SqlResult::Ok(Some(r)) => r.json
+    _ => "<missing>"
+  }
+  bp_must(!rec_reply.contains("prior.png") && kept_after_rec.contains("prior.png"), "recall take during unseen wait must not strip disk attachment: reply=" + rec_reply + " disk=" + kept_after_rec)
   // 3. Second subscriber recovering after a cold Waiting wakes up the original Waiting subscriber too.
   let rt2 = effect::Runtime::new()
   let sim2 = SimAccountDb::new(rt2)

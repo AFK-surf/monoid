@@ -203,4 +203,42 @@ test "writing_text defers composer.text while composer topic is Waiting and merg
   if !sent_ime_merged || w3.field.text() != "kept words!候选" {
     panic("expected kept words!候选 after IME commit, got field=" + w3.field.text())
   }
+
+  // 5. Recall send (explicit words=Some(...)) while Waiting must NOT call composer.take (would sweep unseen attachments).
+  writings_reset()
+  let comp_sig4 : signals::Signal[Topic] = signals::signal(Topic::{ value: Option::None, error: Option::None, version: 0 })
+  let waiting_ref4 : signals::Ref[Bool] = signals::ref_new(true)
+  let calls4 : Array[(String, String)] = []
+  let base4 = made_source(call=fn(name, params, k) {
+    calls4.push((name, params.stringify()))
+    k(Ok(codec::Json::Object(collections::ordered_map_from_array([]))))
+  })
+  let src4 = Source::{
+    ..base4,
+    topic_read: fn(name, _params) {
+      if name == "composer" { comp_sig4.get() } else { Topic::{ value: Option::None, error: Option::None, version: 0 } }
+    },
+    waits: fn(name, _params) { name == "composer" && waiting_ref4.v },
+  }
+  let w4 = writing(src4, "ws1/st1:c-recall")
+  let took_none : signals::Ref[Bool] = signals::ref_new(false)
+  writing_take(src4, w4, words="recalled history", fn(res) {
+    took_none.v = res is Option::None
+  })
+  if !took_none.v {
+    panic("writing_take with explicit words while Waiting must return None")
+  }
+  let mut saw_take4 = false
+  let mut saw_probe4 = false
+  for c in calls4 {
+    if c.0 == "composer.take" {
+      saw_take4 = true
+    }
+    if c.0 == "draft.get" {
+      saw_probe4 = true
+    }
+  }
+  if saw_take4 || !saw_probe4 {
+    panic("writing_take while Waiting must probe draft.get and never call composer.take")
+  }
 }
