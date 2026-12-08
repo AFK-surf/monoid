@@ -881,7 +881,8 @@ fn publish_message_block(parent : view::View, src : sfbase::Source, here : Messa
     parent.padding(.By(fn() { (0.0, gap(), 0.0, 0.0) }), loc="src/sfpages/publish.pion@stillfail") |> ignore
   }
   let on = fn() { !publish_message_left_out(m.seq) }
-  let out = motion::eased_on(parent, fn() { !on() }, motion::tween(sf::dur_ms, ease=.Out))
+  // Keep the whole preview readable until a message is selected.
+  let out = motion::eased_on(parent, fn() { !on() && !publishing.selected.is_empty() }, motion::tween(sf::dur_ms, ease=.Out))
   parent.box(fn(band) {
     band.row(.Is(true), loc="src/sfpages/publish.pion@stillfail").fills_across(.Is(true), loc="src/sfpages/publish.pion@stillfail") |> ignore
     // (the band across the paper, from edge to edge, half the room between messages over and under it)
