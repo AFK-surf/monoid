@@ -82,7 +82,6 @@ const OVER_DELTA: Record<string, number> = {
   "chatThings q/thing": 16,
   "driveBrowse phone/file": 16,
   "driveBrowse columns/file": 16,
-  "archive/down": 16,
   "notices/card": 16,
   "longJobs/job": 16,
   "resources/sample": 8,

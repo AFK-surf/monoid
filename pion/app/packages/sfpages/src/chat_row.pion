@@ -358,7 +358,7 @@ fn chat_menu_items(src : sfbase::Source, item : sfbase::ChatItem, share_from~ : 
     _ => ()
   }
   // its project and tags, set from its row (the pickers its page's ⓘ has), where its workspace keeps them
-  if item.thread is Some(_) && sfbase::workspace_projects_on(src, settings::workspace_of(item.station)) {
+  if item.thread is Some(_) && !src.read_only && sfbase::workspace_projects_writable(src, settings::workspace_of(item.station)) {
     let anchor = fn() -> sf::Anchor {
       match share_from() {
         .Node(v) => sf::Anchor::Node(v)

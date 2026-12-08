@@ -167,7 +167,7 @@ function lastSeq(row: J): number {
 function noticed(row: J, thenSeen: Seen | undefined, me: J, slackUsers: string[], members: J[]): [string, string] | null {
   if (get(row, "mine") !== true) return null;
   // (a chat of a connect's thread (Slack, Feishu, Comma) is told in its platform as it goes: here only what waits on its
-  // person or went wrong for them, as the badge and 待处理 count it)
+  // person or went wrong for them, as the badge and the attention list count it)
   const connected = get(row, "connect") !== undefined && row.connect !== null;
   // (a chat an agent leads tells its leader, not its people: decisions.led)
   if (decisions.led(row)) return null;

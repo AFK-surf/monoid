@@ -417,21 +417,11 @@ pub fn project_archive(
   for i in 0..<day_labels.length() {
     days_out.push(base_codec::json_obj([("label", base_codec::json_str(day_labels[i])), ("items", base_codec::json_arr(day_items[i]))]))
   }
-  let note : Option[String] = if online.length() == 0 && kept.length() == 0 {
-    Some(i18n::tr(lang, "core-views.archive.none_online"))
-  } else if kept.length() > 0 {
-    let names : Array[String] = []
-    for b in kept {
-      names.push(b.name)
-    }
-    Some(i18n::tr(lang, "core-views.archive.cached", [("names", names.join("、"))])) // non-ui: separator used by archive.ts
-  } else if days_out.length() == 0 && loading {
-    Some(i18n::tr(lang, "core-views.archive.reading"))
-  } else if days_out.length() == 0 && errors.length() == 0 {
-    Some(if words.length() > 0 { i18n::tr(lang, "core-views.archive.no_match") } else { i18n::tr(lang, "core-views.archive.empty") })
-  } else {
-    None
+  let kept_names : Array[String] = []
+  for b in kept {
+    kept_names.push(b.name)
   }
+  let note = archive_note(lang, online.length(), kept_names, days_out.length(), loading, errors.length(), words.length() > 0)
   let _ = ws_scope
   // (`looks.ts` `waitNote`)
   let wait_text = if waiting.length() == 0 {
@@ -594,4 +584,22 @@ fn archive_row_before(a : Array[base_codec::Json], b : Array[base_codec::Json]) 
     return ao < bo
   }
   sql::col_text(a, 0) < sql::col_text(b, 0)
+}
+
+///|
+/// What the archive page says over its list (`archive.ts` `archiveNote`): of an empty or still coming list first (no
+/// station reached and none kept here, still reading, nothing found or nothing archived); with something shown, that
+/// some of it is this device's cache of the stations not reached (`kept`, their names).
+pub fn archive_note(lang : String, online : Int, kept : Array[String], days : Int, loading : Bool, errors : Int, searched : Bool) -> Option[String] {
+  if online == 0 && kept.length() == 0 {
+    Some(i18n::tr(lang, "core-views.archive.none_online"))
+  } else if days == 0 && loading {
+    Some(i18n::tr(lang, "core-views.archive.reading"))
+  } else if days == 0 && errors == 0 {
+    Some(if searched { i18n::tr(lang, "core-views.archive.no_match") } else { i18n::tr(lang, "core-views.archive.empty") })
+  } else if kept.length() > 0 {
+    Some(i18n::tr(lang, "core-views.archive.cached", [("names", kept.join("、"))])) // non-ui: separator used by archive.ts
+  } else {
+    None
+  }
 }

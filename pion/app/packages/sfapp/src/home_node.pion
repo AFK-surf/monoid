@@ -233,7 +233,6 @@ fn home_top_bar_node(v : view::View, src : sfbase::Source, tips : sf::TipLayer, 
       }
     }
     let has_left = fn() {
-      workspace() is Some(_) ||
       bell() ||
       keyed() ||
       stations_said() != "" ||
@@ -265,7 +264,7 @@ fn home_top_bar_node(v : view::View, src : sfbase::Source, tips : sf::TipLayer, 
       // it, the latest chats under it (sfpages' search_pressed)
       // (the second to leave where the bar has not the room, after the stations' releases: the list pulled down still
       // shows its field)
-      pill.show(fn() { workspace() is Some(_) }, fn(k) {
+      pill.show(fn() { workspace() is Some(_) && bell() }, fn(k) {
         k.shrink(.Is(0.0), loc="src/sfapp/home_node.pion@stillfail").drops(.Is(2), loc="src/sfapp/home_node.pion@stillfail") |> ignore
         sf::round_key_node(k, "search", fn() { sfbase::tr("web-main.switcher.search") }, fn() { sfpages::search_pressed() }, icon_size=20.0, loc="src/sfapp/home_node.pion@stillfail")
       }, loc="src/sfapp/home_node.pion@stillfail")

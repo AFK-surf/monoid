@@ -554,11 +554,15 @@ fn chats_view_panel(src : sfbase::Source, ws : String, from : sf::Anchor, shown 
               if i == 1 {
                 signals::start_batch()
                 let was = sfbase::project_filter_of(ws)
+                let group_was = sfbase::list_group_by(src, ws)
                 if was != sfbase::ProjectFilter::All {
                   sfbase::set_project_filter(ws, sfbase::ProjectFilter::All)
-                  // (the filter it let go of said, and given back on 撤销)
+                  // (the filter it let go of said, and given back on 撤销 with the grouping as it was)
                   sfbase::toast_later(sf::t("web-main.projects.filter_cleared_for_group"), action=sf::t("android-chat.marks.undo"), run=fn() {
+                    signals::start_batch()
+                    sfbase::set_list_group_by(src, ws, group_was)
                     sfbase::set_project_filter(ws, was)
+                    signals::end_batch()
                   })
                 }
                 sfbase::set_list_group_by(src, ws, "project")

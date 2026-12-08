@@ -192,7 +192,11 @@ fn sign_out(src : sfbase::Source, account : () -> Option[codec::Json]) -> Unit {
 /// 退出此账号 in `body`, of `account` as it is then (blocked_page's: the way out of every landing), why it failed
 /// under it where it did.
 fn sign_out_node(body : view::View, src : sfbase::Source, account : () -> Option[codec::Json]) -> Unit {
-  sf::button_node(body, fn() { sf::t("android-misc.account.signOut") }, fn() { sign_out(src, account) }, tone=.Ghost, busy=fn() { landing.leaving.get() }, loc="src/sfpages/landing_node.pion@stillfail")
+  // (which account goes, said: the way in may hold another's invitation)
+  sf::button_node(body, fn() {
+    let email = settings::text(account(), "email")
+    if email != "" { sf::t("android-misc.account.signOutOf", args=[("email", email)]) } else { sf::t("android-misc.account.signOut") }
+  }, fn() { sign_out(src, account) }, tone=.Ghost, busy=fn() { landing.leaving.get() }, loc="src/sfpages/landing_node.pion@stillfail")
   |> ignore
   landing_error_node(body, fn() { landing.leave_error.get() })
 }

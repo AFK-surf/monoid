@@ -887,18 +887,26 @@ export function install(inner: Inner): void {
           const from = str(p.from);
           const to = c.name === "renameTag" ? (typeof p.to === "string" ? p.to.trim() : "") : null;
           if (from === null || to === "" || to === from) return yield* Effect.fail(CoreError.invalid(t("core-misc.projects.invalidParams")));
-          if (viewerRoleIn(core, ws) === "viewer") return yield* Effect.fail(new CoreError("http_403", t("core-misc.presets.readOnly"), 403));
+          if (viewerRoleIn(core, ws) === "viewer") return yield* Effect.fail(new CoreError("http_403", t("core-misc.projects.readOnly"), 403));
           // (each chat this device keeps listed with it, of every full station of the workspace, newest first: its tags
-          // put as they are with `from` taken off or put as `to`, one chat after another, as its row's picker puts them)
+          // as they show now, a change asked from here and not yet the station's over them (local.ts asChanging), put
+          // with `from` taken off or put as `to`, one chat after another, as its row's picker puts them; a station not
+          // reached now is not asked, its chats counted as not done)
           const stations = stationsOf(core, ws).filter((s) => !s.rig && core.data.listed(s.address, "chats")).map((s) => s.address);
           const found = stations.length === 0 ? [] : core.data.chatFound(CHAT_READS.windowTag, { stations, mine: false, hidden: 2 as const, watching: false, threads: [], sessions: [], limit: TAG_CHATS_MOST, tag: from, projectMode: 0 as const });
           let changed = 0;
           let failed = 0;
           for (const f of found) {
-            const thread = get(f.record, "thread");
+            const row = core.views.local.asChanging(f.station, f.record);
+            const thread = get(row, "thread");
             if (typeof thread !== "number") continue;
-            const tags = retagged(arr(get(f.record, "tags")).filter((x): x is string => typeof x === "string"), from, to);
-            const out = yield* Effect.result(classifyOne(core, f.station, thread, { tags }));
+            const was = arr(get(row, "tags")).filter((x): x is string => typeof x === "string");
+            if (!was.includes(from)) continue;
+            if (!reached(core, f.station)) {
+              failed++;
+              continue;
+            }
+            const out = yield* Effect.result(classifyOne(core, f.station, thread, { tags: retagged(was, from, to) }));
             if (out._tag === "Failure") failed++;
             else changed++;
           }

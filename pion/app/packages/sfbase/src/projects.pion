@@ -171,6 +171,7 @@ pub fn projects_reset() -> Unit {
   tag_filters.clear()
   unread_filters.clear()
   scope_chosen.clear()
+  scope_src.v = Option::None
   group_collapse_overrides.clear()
   group_collapse_inflight.clear()
   group_collapse_queued.clear()
@@ -312,37 +313,62 @@ pub fn set_list_group_by(src : Source, ws : String, group : String) -> Unit {
 
 ///|
 /// What a workspace's `listScope` entry says, as the core keeps it (prefs.ts `listScopeOf`): its project filter, tag,
-/// unread alone.
-fn scope_kept_of(ws : String) -> (ProjectFilter, Option[String], Bool) {
-  let none = (ProjectFilter::All, Option::None, false)
+/// unread alone; None while the prefs are not read yet (or there is no source to read them of).
+fn scope_kept_of(ws : String) -> Option[(ProjectFilter, Option[String], Bool)] {
   let src = match scope_src.v {
     Some(s) => s
-    Option::None => return none
+    Option::None => return Option::None
   }
   let prefs = src.topic("prefs", collections::ordered_map_new()).get().value
+  if prefs is Option::None {
+    return Option::None
+  }
+  let none = (ProjectFilter::All, Option::None, false)
   let text = settings::text(settings::field(prefs, "listScope"), ws)
   if text == "" {
-    return none
+    return Some(none)
   }
   let j = match codec::parse_json(text) {
     Ok(v) => Some(v)
-    Err(_) => return none
+    Err(_) => return Some(none)
   }
   let p = settings::text(j, "p")
   let project = if p != "" { ProjectFilter::Named(p) } else if settings::flag(j, "c") { ProjectFilter::Unclassified } else { ProjectFilter::All }
   let t = settings::text(j, "t")
-  (project, if t != "" { Some(t) } else { Option::None }, settings::flag(j, "r"))
+  Some((project, if t != "" { Some(t) } else { Option::None }, settings::flag(j, "r")))
 }
 
 ///|
-/// Workspace `ws`'s filters as this window shows them: chosen in it this run, else as the prefs keep them.
+/// Workspace `ws`'s filters as this window shows them: chosen in it this run, else as the prefs keep them, taken as
+/// this window's own the first time they are read (another window's later choice is that window's).
 fn scope_of(ws : String) -> (ProjectFilter, Option[String], Bool) {
   projects_filter_tick.get() |> ignore
-  if collections::ordered_map_get_mapkey(scope_chosen, ws) is Some(_) {
-    (collections::ordered_map_get_mapkey(project_filters, ws).unwrap_or(ProjectFilter::All), collections::ordered_map_get_mapkey(tag_filters, ws), collections::ordered_map_get_mapkey(unread_filters, ws).unwrap_or(false))
-  } else {
-    scope_kept_of(ws)
+  if collections::ordered_map_get_mapkey(scope_chosen, ws) is Option::None {
+    match scope_kept_of(ws) {
+      Some((project, tag, unread)) => {
+        scope_chosen.set(ws, true)
+        match project {
+          ProjectFilter::All => ()
+          f => project_filters.set(ws, f)
+        }
+        match tag {
+          Some(t) => tag_filters.set(ws, t)
+          Option::None => ()
+        }
+        if unread {
+          unread_filters.set(ws, true)
+        }
+      }
+      Option::None => return (ProjectFilter::All, Option::None, false)
+    }
   }
+  (collections::ordered_map_get_mapkey(project_filters, ws).unwrap_or(ProjectFilter::All), collections::ordered_map_get_mapkey(tag_filters, ws), collections::ordered_map_get_mapkey(unread_filters, ws).unwrap_or(false))
+}
+
+///|
+/// The source the list's filters are kept through: the app's (said as its first window's tree is made).
+pub fn list_scope_source(src : Source) -> Unit {
+  scope_src.v = Some(src)
 }
 
 ///|
@@ -455,7 +481,6 @@ pub fn has_active_list_filters(ws : String) -> Bool {
 /// Unified query constructor for a workspace's chat list pane (`sidebar_node.mbt` & `rows.mbt` `list_opens`).
 /// Single-project filters automatically fall back to time grouping so there are no redundant single-group headers.
 pub fn pane_list_query(src : Source, ws : String, filter : String) -> ListQuery {
-  scope_src.v = Some(src)
   if projects_cap(src, ws) != On {
     return default_list_query(filter)
   }
@@ -489,7 +514,6 @@ pub fn pane_scroll_key(src : Source, ws : String, filter : String) -> String {
 /// Active `ListQuery` for workspace `ws`'s board view (inherits unread/project/tag filters without `groupBy`
 /// so `board_items` always preserves global pinned-first / newest-active order across wide and narrow layouts).
 pub fn board_list_query(src : Source, ws : String) -> ListQuery {
-  scope_src.v = Some(src)
   let filter = board_filter_of(src, ws)
   if projects_cap(src, ws) != On {
     return default_list_query(filter)
@@ -1311,10 +1335,16 @@ pub fn TagListChain::new(scope_ : String, q? : String) -> TagListChain {
 }
 
 ///|
-pub fn TagListChain::bind(self : TagListChain, view : view::View, src : Source) -> Unit {
+/// `shown`: whether its list is in view (a page's other tab: nothing asked of the core until it is).
+pub fn TagListChain::bind(self : TagListChain, view : view::View, src : Source, shown? : () -> Bool) -> Unit {
   view.on_rest(fn() { self.park() }, wake=fn() { self.wake() }) |> ignore
   view.owns(fn() { self.release() }) |> ignore
-  view.reacts(fn() { self.plan(src) }, fn(act) { self.apply_plan(src, act) })
+  view.reacts(fn() {
+    match shown {
+      Some(f) if !f() => ChainAction::Noop
+      _ => self.plan(src)
+    }
+  }, fn(act) { self.apply_plan(src, act) })
 }
 
 ///|

@@ -671,9 +671,10 @@ fn ClientCore::evaluate_pick_topic(self : ClientCore, id : Int64, topic : protoc
   self.with_overview_read_scope(fn() -> Option[protocol::CoreEvent] {
     match self.timed_part("pick.make", fn() -> Result[Option[base_codec::Json], protocol::CoreError] { self.choose_pick_view(station, of_name) }) {
       Ok(Some(v)) => {
-        // (its accounts' words of the moment they were made in this minute while they and its station's accounts' part
-        // are the same: `views.ts` `#stationShownOf`'s `profile` through `present.ts` `made`, and `output.ts` `kept`)
-        let c = self.made_clock("pick", protocol::topic_key(topic), base_codec::json_stringify(v) + "\u{1}" + self.profiled_made_of(station))
+        // (its accounts' words of the moment they were made in this minute while it is the same: `output.ts` `kept`, the
+        // very value going out again; what of its station's accounts it does not show, a session's count, a check's time,
+        // leaves it as it was, as `choose.ts` projects it)
+        let c = self.made_clock("pick", protocol::topic_key(topic), base_codec::json_stringify(v))
         Some(protocol::CoreEvent::Value(id, present::as_shaped("PickView", present::present_times(v, c), tolerant=true), None))
       }
       Ok(None) => Some(protocol::CoreEvent::Waiting(id))

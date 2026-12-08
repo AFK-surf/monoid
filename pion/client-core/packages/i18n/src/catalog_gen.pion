@@ -26,7 +26,7 @@ pub fn branded_products() -> Array[BrandedProduct] {
   ]
 }
 
-pub let CATALOG_COUNT : Int = 3394
+pub let CATALOG_COUNT : Int = 3395
 
 pub fn catalog_entries(key : String) -> Option[LangEntries] {
   match key {
@@ -1030,6 +1030,7 @@ pub fn catalog_entries(key : String) -> Option[LangEntries] {
     "core-misc.presets.signedOut" => Some(LangEntries::{ zh: CatalogEntry::Plain("没有能进入这个工作区的已登录账号：先登录再改预设"), zh_tw: CatalogEntry::Plain("沒有能進入這個工作區的已登入帳號：先登入再改預設"), en: CatalogEntry::Plain("No signed-in account reaches this workspace: sign in to change presets"), ja: CatalogEntry::Plain("このワークスペースにアクセスできるサインイン済みアカウントがありません。プリセットを変更するにはサインインしてください"), ko: CatalogEntry::Plain("이 워크스페이스에 접근할 수 있는 로그인된 계정이 없습니다. 프리셋을 변경하려면 먼저 로그인하세요") })
     "core-misc.projects.invalidParams" => Some(LangEntries::{ zh: CatalogEntry::Plain("项目参数无效"), zh_tw: CatalogEntry::Plain("專案參數無效"), en: CatalogEntry::Plain("Invalid project parameters"), ja: CatalogEntry::Plain("プロジェクトのパラメーターが無効です"), ko: CatalogEntry::Plain("잘못된 프로젝트 매개변수입니다") })
     "core-misc.projects.noStation" => Some(LangEntries::{ zh: CatalogEntry::Plain("该工作区当前没有在线的 station"), zh_tw: CatalogEntry::Plain("該工作區目前沒有線上的 station"), en: CatalogEntry::Plain("No online station is available in this workspace"), ja: CatalogEntry::Plain("このワークスペースには現在オンラインの station がありません"), ko: CatalogEntry::Plain("이 워크스페이스에 현재 온라인 상태인 station이 없습니다") })
+    "core-misc.projects.readOnly" => Some(LangEntries::{ zh: CatalogEntry::Plain("只读成员不能修改项目或标签"), zh_tw: CatalogEntry::Plain("唯讀成員不能修改專案或標籤"), en: CatalogEntry::Plain("Read-only members can't change projects or tags"), ja: CatalogEntry::Plain("閲覧のみのメンバーはプロジェクトやタグを変更できません"), ko: CatalogEntry::Plain("읽기 전용 멤버는 프로젝트나 태그를 변경할 수 없습니다") })
     "core-misc.projects.stationMismatch" => Some(LangEntries::{ zh: CatalogEntry::Plain("所选 station 不在该工作区或不在线"), zh_tw: CatalogEntry::Plain("所選 station 不在該工作區或未上線"), en: CatalogEntry::Plain("The chosen station is not online in this workspace"), ja: CatalogEntry::Plain("選択した station はこのワークスペースに属していないか、オフラインです"), ko: CatalogEntry::Plain("선택한 station이 이 워크스페이스에 없거나 오프라인 상태입니다") })
     "core-misc.reader.gone" => Some(LangEntries::{ zh: CatalogEntry::Plain("这本书已经不在了，请重新打开"), zh_tw: CatalogEntry::Plain("這本書已經不在了，請重新開啟"), en: CatalogEntry::Plain("That book is no longer open; open it again"), ja: CatalogEntry::Plain("このブックは閉じられました。もう一度開いてください"), ko: CatalogEntry::Plain("이 책은 더 이상 열려 있지 않습니다. 다시 열어 주세요") })
     "core-misc.reader.markdown" => Some(LangEntries::{ zh: CatalogEntry::Plain("Markdown 文件暂时不能在阅读器中打开，请用文件预览打开它"), zh_tw: CatalogEntry::Plain("Markdown 檔案暫時無法在閱讀器中開啟，請用檔案預覽開啟它"), en: CatalogEntry::Plain("Markdown files can't be opened in the reader yet; open it in the file preview instead"), ja: CatalogEntry::Plain("Markdown ファイルはまだリーダーで開けません。ファイルのプレビューで開いてください"), ko: CatalogEntry::Plain("Markdown 파일은 아직 리더에서 열 수 없습니다. 파일 미리 보기로 여세요") })
@@ -1429,7 +1430,6 @@ pub fn catalog_entries(key : String) -> Option[LangEntries] {
     "core-views.passwords.apiKeyRequired" => Some(LangEntries::{ zh: CatalogEntry::Plain("请同时输入 Bitwarden API 的 client_id 与 client_secret。"), zh_tw: CatalogEntry::Plain("請同時輸入 Bitwarden API 的 client_id 與 client_secret。"), en: CatalogEntry::Plain("Enter both Bitwarden API client_id and client_secret."), ja: CatalogEntry::Plain("Bitwarden API の client_id と client_secret の両方を入力してください。"), ko: CatalogEntry::Plain("Bitwarden API client_id와 client_secret을 모두 입력하세요.") })
     "core-views.passwords.approveReason" => Some(LangEntries::{ zh: CatalogEntry::Plain("确认从 Bitwarden 提供「{name}」"), zh_tw: CatalogEntry::Plain("確認從 Bitwarden 提供「{name}」"), en: CatalogEntry::Plain("Approve \"{name}\" from Bitwarden"), ja: CatalogEntry::Plain("Bitwarden から「{name}」を提供"), ko: CatalogEntry::Plain("Bitwarden에서 \"{name}\" 제공 승인") })
     "core-views.passwords.authMissing" => Some(LangEntries::{ zh: CatalogEntry::Plain("缺少 Bitwarden 登录凭据。请前往「设置 › 插件 › Bitwarden」重新连接。"), zh_tw: CatalogEntry::Plain("缺少 Bitwarden 登入憑證。請前往「設定 › 外掛 › Bitwarden」重新連線。"), en: CatalogEntry::Plain("Bitwarden credentials are missing. Reconnect in Settings > Plugins > Bitwarden."), ja: CatalogEntry::Plain("Bitwarden の認証情報がありません。「設定 › プラグイン › Bitwarden」で再接続してください。"), ko: CatalogEntry::Plain("Bitwarden 자격 증명이 없습니다. 설정 > 플러그인 > Bitwarden에서 다시 연결하세요.") })
-    "core-views.passwords.biometricReason" => Some(LangEntries::{ zh: CatalogEntry::Plain("解锁 Bitwarden 插件"), zh_tw: CatalogEntry::Plain("解鎖 Bitwarden 外掛"), en: CatalogEntry::Plain("Unlock Bitwarden plugin"), ja: CatalogEntry::Plain("Bitwarden プラグインのロックを解除"), ko: CatalogEntry::Plain("Bitwarden 플러그인 잠금 해제") })
     _ => catalog_entries_2(key)
   }
 }

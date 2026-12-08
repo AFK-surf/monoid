@@ -282,17 +282,19 @@ export function archive(views: Views, local: Local, scope: string, host: Host, q
     if (last && last[0] === label) last[1].push(item);
     else days.push([label, [item]]);
   }
-  const note =
-    online.length === 0 && kept.length === 0
-      ? t("core-views.archive.none_online")
-      : kept.length > 0
-        ? t("core-views.archive.cached", { names: kept.map((s) => s.name).join("、") })
-      : days.length === 0 && loading
-        ? t("core-views.archive.reading")
-        : days.length === 0 && errors.length === 0
-          ? t(needle ? "core-views.archive.no_match" : "core-views.archive.empty")
-          : null;
+  const note = archiveNote(online.length, kept.map((s) => s.name), days.length, loading, errors.length, needle !== "");
   return { ok: { days: days.map(([label, list]) => ({ label, items: list })), errors, note, total, more: shown.length < total, wait: waitNote(waiting, failing, total === 0) } };
+}
+
+/// What the archive page says over its list: of an empty or still coming list first (no station reached and none
+/// kept here, still reading, nothing found or nothing archived); with something shown, that some of it is this
+/// device's cache of the stations not reached (`kept`, their names).
+export function archiveNote(online: number, kept: string[], days: number, loading: boolean, errors: number, searched: boolean): string | null {
+  if (online === 0 && kept.length === 0) return t("core-views.archive.none_online");
+  if (days === 0 && loading) return t("core-views.archive.reading");
+  if (days === 0 && errors === 0) return t(searched ? "core-views.archive.no_match" : "core-views.archive.empty");
+  if (kept.length > 0) return t("core-views.archive.cached", { names: kept.join("、") });
+  return null;
 }
 
 /// The chat list's day headings, with the year before this one's.
