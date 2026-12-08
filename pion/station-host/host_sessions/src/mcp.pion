@@ -87,20 +87,20 @@ fn mcp_reply_is_error(body : String) -> Bool {
 struct TraceExportQueue {
   cap : Int
   queued : AtomicInt
-  tx : Channel[(String, Int64)]
+  tx : Channel[(String, Int, Int64)]
 }
 
 fn TraceExportQueue::new(cap : Int) -> TraceExportQueue {
   TraceExportQueue::{ cap, queued: AtomicInt::new(0), tx: Channel::new(cap + 1) }
 }
 
-fn TraceExportQueue::try_push(self : TraceExportQueue, spans_json : String, ts_ms : Int64) -> Bool {
+fn TraceExportQueue::try_push(self : TraceExportQueue, spans_json : String, count : Int, ts_ms : Int64) -> Bool {
   let prev = self.queued.fetch_add(1)
   if prev >= self.cap {
     let _ = self.queued.fetch_add(-1)
     return false
   }
-  if self.tx.send((spans_json, ts_ms)) {
+  if self.tx.send((spans_json, count, ts_ms)) {
     true
   } else {
     let _ = self.queued.fetch_add(-1)
@@ -108,7 +108,7 @@ fn TraceExportQueue::try_push(self : TraceExportQueue, spans_json : String, ts_m
   }
 }
 
-fn TraceExportQueue::recv(self : TraceExportQueue) -> Option[(String, Int64)] {
+fn TraceExportQueue::recv(self : TraceExportQueue) -> Option[(String, Int, Int64)] {
   match self.tx.recv() {
     None => None
     Some(v) => {
@@ -118,8 +118,65 @@ fn TraceExportQueue::recv(self : TraceExportQueue) -> Option[(String, Int64)] {
   }
 }
 
+fn TraceExportQueue::recv_timeout(self : TraceExportQueue, ms : Int64) -> Result[Option[(String, Int, Int64)], String] {
+  match self.tx.recv_timeout(ms) {
+    Ok(Some(v)) => {
+      let _ = self.queued.fetch_add(-1)
+      Ok(Some(v))
+    }
+    Ok(None) => Ok(None)
+    Err(_) => Err("timeout")
+  }
+}
+
 fn TraceExportQueue::close(self : TraceExportQueue) -> Unit {
   self.tx.close()
+}
+
+fn run_trace_export_loop(w : World, data : String, trace_tx : TraceExportQueue, stop : host_runtime::CancelToken) -> Unit {
+  let bg = host_mesh::Traces::new(
+    true,
+    wall_ms=fn() -> Int64 { clock_now_ms(w) },
+    on_drop=fn(d : host_mesh::TraceDropLog) -> Unit { io_eprintln(w, "WARN telemetry: traces dropped count=" + d.count.to_string() + " error=" + d.error) },
+  )
+  bg.export_to(fn(batch : Array[base_codec::Json]) -> Result[Unit, String] {
+    if host_runtime::cancelled(stop) { return Ok(()) }
+    host_mesh::post_cloud_traces_json(data, base_codec::json_stringify(base_codec::json_arr(batch)), "", clock_now_ms(w))
+  })
+  while !host_runtime::cancelled(stop) {
+    let wait_ms = bg.next_flush_delay_ms()
+    let next_item = if wait_ms >= 0L {
+      // timer: retry deferred trace batch at next 3s flush interval (traces.ts)
+      let cap = if wait_ms > 200L { 200L } else { wait_ms }
+      match trace_tx.recv_timeout(cap) {
+        Ok(None) => break
+        Ok(Some(v)) => Some(v)
+        Err(_) => {
+          if !host_runtime::cancelled(stop) { let _ = bg.flush_if_due() }
+          None
+        }
+      }
+    } else {
+      match trace_tx.recv() {
+        None => break
+        Some(v) => Some(v)
+      }
+    }
+    if host_runtime::cancelled(stop) { break }
+    match next_item {
+      None => ()
+      Some((spans_json, _, _)) => {
+        match base_codec::json_parse(spans_json) {
+          Ok(Arr(items)) => {
+            for item in items { bg.push_span(item) }
+            if bg.spans.length() > 0 && !host_runtime::cancelled(stop) { bg.flush() }
+          }
+          _ => ()
+        }
+      }
+    }
+  }
+  bg.close()
 }
 
 fn drain_mcp_traces(traces : host_mesh::Traces, obs : host_http::TraceObserver) -> Unit {
@@ -268,7 +325,15 @@ fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db
   Some(reply(200,RpcResult::{jsonrpc:"2.0",id:id,result:result}.to_json()))
 }
 
+fn mcp_request_stop(owner_stop : host_runtime::CancelToken, done : host_http::Pending) -> host_runtime::CancelToken {
+  match done.cancel_token() {
+    Some(req_tok) => host_runtime::CancelToken::any(owner_stop, req_tok)
+    None => owner_stop
+  }
+}
+
 fn mcp_dispatch_tool_call(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db::Db, jobs : station_jobs::JobManager, schedule : JobSchedule, owner : TurnOwner, session : String, token : String, workspace : Option[String], isolated : Bool, id : base_codec::Json, call_name : String, coerced : base_codec::Json, plane : Option[host_mesh::PlaneInbox], upkeep : Option[host_upkeep::UpkeepHandle], vault : Option[host_vault::VaultDoor], remoting : Remoting, waits : WaitPool, grants : WaitPool, connect_pool : WaitPool, devices : Option[host_devices::DevicesService], connects : Option[host_connects::ConnectsHandle], moves : Option[MoveHandle], done : host_http::Pending, passwords : Option[host_passwords::PasswordsService] = None, app : String = "", runs : Option[VaultRuns] = None, on_compact : Option[(String) -> Unit] = None) -> Option[host_http::Reply] {
+  let req_stop = mcp_request_stop(owner.stop, done)
   let ctx = station_tools::CallContext::{session:session,unbound_reason:if !session_member(w,owner.data,workspace) { Some(station_tools::UNBOUND_REFUSAL) } else { None },host_isolated:isolated}
   let tool_out = match station_tools::check_call_guard(ctx,call_name,false,coerced) {
     Some(why) => text_result(why,true)
@@ -281,17 +346,17 @@ fn mcp_dispatch_tool_call(w : World, workers : Scope, stop : host_runtime::Cance
             _ => ()
           }
         }
-        let call = StationTool::{name:call_name,stop:owner.stop,data:owner.data,assets:owner.assets,session:session,workspace:workspace,plane:plane,upkeep:upkeep,xshare:remoting.xshare,id:base_codec::json_stringify(id),args:base_codec::json_stringify(base_codec::json_obj(fields)),done:done}
+        let call = StationTool::{name:call_name,stop:req_stop,data:owner.data,assets:owner.assets,session:session,workspace:workspace,plane:plane,upkeep:upkeep,xshare:remoting.xshare,id:base_codec::json_stringify(id),args:base_codec::json_stringify(base_codec::json_obj(fields)),done:done}
         if waits.submit(Tool(call)) { return None }
         text_result("the station is busy; ask again shortly",true)
       }
       "session_history" | "chat_read" | "chat_archive" | "chat_configure" if call_name=="session_history" || remote_chat_reference(field(coerced,"chat"),field(remoting.cloud_state(),"station")).is_some() || (["chat_read","chat_configure"].contains(call_name) && moved_read(db,session,workspace,remoting.cloud_state(),field(coerced,"chat"))) => {
-        let call = StationTool::{name:call_name,stop:owner.stop,data:owner.data,assets:owner.assets,session:session,workspace:workspace,plane:plane,upkeep:upkeep,xshare:remoting.xshare,id:base_codec::json_stringify(id),args:base_codec::json_stringify(coerced),done:done}
+        let call = StationTool::{name:call_name,stop:req_stop,data:owner.data,assets:owner.assets,session:session,workspace:workspace,plane:plane,upkeep:upkeep,xshare:remoting.xshare,id:base_codec::json_stringify(id),args:base_codec::json_stringify(coerced),done:done}
         if waits.submit(Tool(call)) { return None }
         text_result("the station is busy; ask again shortly",true)
       }
       "chat_create" if field(coerced,"station").trim()!="" && !is_here_station(remoting.cloud_state(),field(coerced,"station")) => {
-        let call = StationTool::{name:call_name,stop:owner.stop,data:owner.data,assets:owner.assets,session:session,workspace:workspace,plane:plane,upkeep:upkeep,xshare:remoting.xshare,id:base_codec::json_stringify(id),args:base_codec::json_stringify(coerced),done:done}
+        let call = StationTool::{name:call_name,stop:req_stop,data:owner.data,assets:owner.assets,session:session,workspace:workspace,plane:plane,upkeep:upkeep,xshare:remoting.xshare,id:base_codec::json_stringify(id),args:base_codec::json_stringify(coerced),done:done}
         if waits.submit(Tool(call)) { return None }
         text_result("the station is busy; ask again shortly",true)
       }
@@ -353,7 +418,7 @@ fn mcp_dispatch_tool_call(w : World, workers : Scope, stop : host_runtime::Cance
       "job_start" if owner.rooms.held(session) => text_result("workspace maintenance in progress",true)
       "job_start" | "job_list" | "job_log" | "job_stop" => match mcp_dispatch_job_tool(clock_now_ms(w), fn(p : Int) -> Bool { probe_port_ready(w, p) }, db, jobs, schedule, owner.rooms, session, call_name, coerced, id, done, waits=Some(waits)) { Some(v) => v; None => return None }
       "search" => {
-        let call = StationTool::{name:call_name,stop:owner.stop,data:owner.data,assets:owner.assets,session:session,workspace:workspace,plane:plane,upkeep:upkeep,xshare:remoting.xshare,id:base_codec::json_stringify(id),args:base_codec::json_stringify(coerced),done:done}
+        let call = StationTool::{name:call_name,stop:req_stop,data:owner.data,assets:owner.assets,session:session,workspace:workspace,plane:plane,upkeep:upkeep,xshare:remoting.xshare,id:base_codec::json_stringify(id),args:base_codec::json_stringify(coerced),done:done}
         if waits.submit(Tool(call)) { return None }
         text_result("the station is busy searching; ask again shortly",true)
       }
@@ -373,7 +438,7 @@ fn mcp_dispatch_tool_call(w : World, workers : Scope, stop : host_runtime::Cance
       }
       "feedback_send" | "feedback_reply" if !remoting.feedback => return Some(failure(id, -32602, "unknown tool: " + call_name))
       "workspace_limit" | "skill_read" | "session_usage" | "feedback_send" | "feedback_reply" => {
-        let call = StationTool::{name:call_name,stop:owner.stop,data:owner.data,assets:owner.assets,session:session,workspace:workspace,plane:plane,upkeep:upkeep,xshare:remoting.xshare,id:base_codec::json_stringify(id),args:base_codec::json_stringify(coerced),done:done}
+        let call = StationTool::{name:call_name,stop:req_stop,data:owner.data,assets:owner.assets,session:session,workspace:workspace,plane:plane,upkeep:upkeep,xshare:remoting.xshare,id:base_codec::json_stringify(id),args:base_codec::json_stringify(coerced),done:done}
         if waits.submit(Tool(call)) { return None }
         text_result("the station is busy; ask again shortly",true)
       }
@@ -381,7 +446,7 @@ fn mcp_dispatch_tool_call(w : World, workers : Scope, stop : host_runtime::Cance
         // (who changed the relays: the chat's name, as its messages are headed, messages.ts `sender`)
         let fields = match coerced { Obj(f) => f; _ => [] }
         base_codec::json_obj_set(fields,"by",base_codec::json_str(sender_name(db,session)))
-        let call = StationTool::{name:call_name,stop:owner.stop,data:owner.data,assets:owner.assets,session:session,workspace:workspace,plane:plane,upkeep:upkeep,xshare:remoting.xshare,id:base_codec::json_stringify(id),args:base_codec::json_stringify(base_codec::json_obj(fields)),done:done}
+        let call = StationTool::{name:call_name,stop:req_stop,data:owner.data,assets:owner.assets,session:session,workspace:workspace,plane:plane,upkeep:upkeep,xshare:remoting.xshare,id:base_codec::json_stringify(id),args:base_codec::json_stringify(base_codec::json_obj(fields)),done:done}
         if waits.submit(Tool(call)) { return None }
         text_result("the station is busy; ask again shortly",true)
       }
@@ -389,7 +454,7 @@ fn mcp_dispatch_tool_call(w : World, workers : Scope, stop : host_runtime::Cance
         match parse_rescue_params(coerced) {
           Err(e) => text_result(e,true)
           Ok(_) => {
-            let call = StationTool::{name:call_name,stop:owner.stop,data:owner.data,assets:owner.assets,session:session,workspace:workspace,plane:plane,upkeep:upkeep,xshare:remoting.xshare,id:base_codec::json_stringify(id),args:base_codec::json_stringify(coerced),done:done}
+            let call = StationTool::{name:call_name,stop:req_stop,data:owner.data,assets:owner.assets,session:session,workspace:workspace,plane:plane,upkeep:upkeep,xshare:remoting.xshare,id:base_codec::json_stringify(id),args:base_codec::json_stringify(coerced),done:done}
             if waits.submit(Tool(call)) { return None }
             text_result("the station is busy; ask again shortly",true)
           }
@@ -484,7 +549,7 @@ fn mcp_dispatch_tool_call(w : World, workers : Scope, stop : host_runtime::Cance
           if remote {
             let fields = match coerced { Obj(f) => f; _ => [] }
             base_codec::json_obj_set(fields,"to",base_codec::json_str(local))
-            let call = StationTool::{name:call_name,stop:owner.stop,data:owner.data,assets:owner.assets,session:session,workspace:workspace,plane:plane,upkeep:upkeep,xshare:remoting.xshare,id:base_codec::json_stringify(id),args:base_codec::json_stringify(base_codec::json_obj(fields)),done:done}
+            let call = StationTool::{name:call_name,stop:req_stop,data:owner.data,assets:owner.assets,session:session,workspace:workspace,plane:plane,upkeep:upkeep,xshare:remoting.xshare,id:base_codec::json_stringify(id),args:base_codec::json_stringify(base_codec::json_obj(fields)),done:done}
             if waits.submit(Tool(call)) { return None }
             text_result("the station is busy; ask again shortly",true)
           } else {

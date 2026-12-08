@@ -198,6 +198,10 @@ fn Logins::on_sys(self : Logins, event : Int64, bytes : Bytes) -> Bool {
 }
 
 // How long until a login is due to be looked at again (-1: none).
+fn Logins::deadline_of(self : Logins, id : String) -> Option[Int64] {
+  match self.manager.get_run(id) { Some(r) if r.active() => Some(r.expires_at); _ => None }
+}
+
 fn Logins::delay(self : Logins, now : Int64) -> Int64 {
   let mut best = -1L
   let at = fn(due : Int64) { let left = if due - now < 0L { 0L } else { due - now }; if best < 0L || left < best { best = left } }

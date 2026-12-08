@@ -65,6 +65,12 @@ fn cloud_error_key(code : String) -> Option[String] {
     "too_many_rigs" => Some("core-misc.cloud.too_many_rigs")
     "invalid_session" => Some("core-misc.cloud.invalid_session")
     "rate_limited" => Some("core-misc.cloud.rate_limited")
+    "owner_invitation_needs_email" => Some("core-misc.cloud.owner_invitation_needs_email")
+    "referral_invalid" => Some("core-misc.cloud.referral_invalid")
+    "referral_self" => Some("core-misc.cloud.referral_self")
+    "referral_already_claimed" => Some("core-misc.cloud.referral_already_claimed")
+    "referral_cycle" => Some("core-misc.cloud.referral_cycle")
+    "referral_ineligible" => Some("core-misc.cloud.referral_ineligible")
     "not_beta" => Some("core-misc.cloud.not_beta")
     _ => None
   }

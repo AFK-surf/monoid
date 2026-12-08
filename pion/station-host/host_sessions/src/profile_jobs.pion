@@ -37,6 +37,11 @@ enum ProfileWork {
   MoveProfile(String,String,String)
   // Manager push notifications for expired/restricted profile logins (posted off-actor to `/v1/stations/notify`).
   PushLoginNotices(Array[(Option[String],base_codec::Json)])
+  // Gathered 1s cloud push batches (turn/said/billed notices) posted off-actor to `/v1/stations/notify`.
+  PushCloudBatches(Array[(Option[String],String)])
+  // Off-actor `turn_notices` / `said_notices` computation on `WaitPool` (never blocks sessions actor).
+  GatherTurnNotices(String,Int64,Int64,String)
+  GatherSaidNotices(Int64,String,Int64,Int64,String)
   // Periodic Kimi Code OAuth scan + renewal (off-actor on `WaitPool`: never reads disk on sessions actor).
   ScanRenewKimis(Int64,String)
   // Interactive HTTP/OAuth device-code login steps (Console, Kimi, Copilot, Cursor).
@@ -91,6 +96,8 @@ pub enum ProfileDone {
   SessionCountsReady(Int64,String)
   // Periodic Kimi scan results encoded as JSON array of `{id, status, err}` (keeps `ProfileDone` Send).
   KimiScanDone(String)
+  // Off-actor `turn_notices`/`said_notices` JSON array + `now_ms` ready to apply login deadlines and enqueue.
+  CloudNoticesReady(String,Int64)
   // Interactive HTTP/OAuth login results.
   LoginDeviceStarted(String,Int64,Result[(String,String,String,Int64,Int64,String),String])
   LoginPolled(String,Int64,InteractivePollOutcome)
@@ -209,6 +216,34 @@ fn ProfileJob::run(self : ProfileJob, w : World) -> Unit {
       match post_profile_login_notices(w,self.stop,self.data,batches) {
         Ok(_) => ()
         Err(e) => io_eprintln(w,"notify: profile login notices dropped: " + e)
+      }
+    }
+    PushCloudBatches(batches) => {
+      match post_cloud_notify_batches_json(w,self.stop,self.data,batches) {
+        Ok(_) => ()
+        Err(e) => io_eprintln(w,"notify: cloud batches dropped: " + e)
+      }
+    }
+    GatherTurnNotices(key,since_ms,now_ms,lang_str) => {
+      if host_runtime::cancelled(self.stop) { return }
+      match sql_db::Db::attach(self.data + "/stillfail.db") {
+        Ok(ro) => {
+          let raw = cloud_notify_gather_turn_notices_json(ro, self.data, key, since_ms, lang_str)
+          ro.close()
+          if raw != "" { self.told(CloudNoticesReady(raw, now_ms)) }
+        }
+        Err(_) => ()
+      }
+    }
+    GatherSaidNotices(thread_id,entries_json,since_ms,now_ms,lang_str) => {
+      if host_runtime::cancelled(self.stop) { return }
+      match sql_db::Db::attach(self.data + "/stillfail.db") {
+        Ok(ro) => {
+          let raw = cloud_notify_gather_said_notices_json(ro, self.data, thread_id, entries_json, since_ms, lang_str)
+          ro.close()
+          if raw != "" { self.told(CloudNoticesReady(raw, now_ms)) }
+        }
+        Err(_) => ()
       }
     }
     ScanRenewKimis(now_ms,skip_json) => {

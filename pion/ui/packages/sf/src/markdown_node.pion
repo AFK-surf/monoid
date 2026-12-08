@@ -1444,9 +1444,12 @@ pub fn code_block_node(p : view::View, code : () -> String, lang : () -> String,
   // (wrapped as the message it is of has it, where its block of a list is taken for another's: the list's)
   let wrapped = p.reused_bool()
   let copied_off : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
+  // (which code the block shows: raised as it is taken for another's, so a copy answered after says nothing of it)
+  let copy_gen : signals::Ref[Int] = signals::ref_new(0)
   p.owns(fn() { (copied_off.v)() }) |> ignore
   // (taken for another message's: copied said of none of it, the moment that would have said so no more)
   p.on_reused(fn() {
+    copy_gen.v += 1
     (copied_off.v)()
     copied_off.v = fn() { }
     copied.set(false)
@@ -1501,6 +1504,21 @@ pub fn code_block_node(p : view::View, code : () -> String, lang : () -> String,
     // (copied as the block of code it is: @ui.picked_html)
     ui::words_shaped(w, fn() { ui::WordsShape::Code(p.id()) }) |> ignore
   }
+  // (the code copied, said so copied_ms on `at`'s timeline only where the system took it and the block shows that code
+  // still; refused, said so: copy_failed)
+  let copy_code = fn(at : view::View) {
+    let gen = copy_gen.v
+    ui::clipboard_set_then(signals::untracked(code), fn(ok : Bool) {
+      guard ok else {
+        copy_failed()
+        return
+      }
+      guard copy_gen.v == gen else { return }
+      (copied_off.v)()
+      copied.set(true)
+      copied_off.v = at.at_moment(at.logic_at() + copied_ms, fn() { copied.set(false) }, loc="src/controls/markdown_node.pion@ui")
+    })
+  }
   // (its copy key: copies the code and says so copied_ms)
   let copy_key = fn(b : view::View) {
     b.box(fn(k) {
@@ -1513,13 +1531,8 @@ pub fn code_block_node(p : view::View, code : () -> String, lang : () -> String,
       .radius(.Is(code_key_h / 2.0), loc="src/controls/markdown_node.pion@ui")
       .ground(.By(fn() { alpha(theme().p.canvas, 0.8) }), loc="src/controls/markdown_node.pion@ui")
       |> ignore
-      pressed_node(k, fn() {
-        ui::clipboard_set(signals::untracked(code))
-        // (pressed again while it says so: from then)
-        (copied_off.v)()
-        copied.set(true)
-        copied_off.v = k.at_moment(k.logic_at() + copied_ms, fn() { copied.set(false) }, loc="src/controls/markdown_node.pion@ui")
-      }, .Is(code_key_h / 2.0), .Button, fn() { md_copy_words(copied.get()) }, loc="src/controls/markdown_node.pion@ui")
+      // (pressed again while it says so: from then)
+      pressed_node(k, fn() { copy_code(k) }, .Is(code_key_h / 2.0), .Button, fn() { md_copy_words(copied.get()) }, loc="src/controls/markdown_node.pion@ui")
       icon_node(k, "copy", 12.0, .By(fn() { web().muted }), name_now=fn() { if copied.get() { "check" } else { "copy" } }, loc="src/controls/markdown_node.pion@ui") |> ignore
       k.box(fn(n) {
         let look = signals::untracked(fn() { md_plain_look(theme().t.caption, 0.0) })
@@ -1641,12 +1654,7 @@ pub fn code_block_node(p : view::View, code : () -> String, lang : () -> String,
           |> ignore
         }
         key("wrap", fn() { md_wrap_words(wrapped.get()) }, fn() { wrapped.set(!wrapped.get()) }, fn() { "wrap" }, fn() { wrapped.get() })
-        key("copy", fn() { md_copy_words(copied.get()) }, fn() {
-          ui::clipboard_set(signals::untracked(code))
-          (copied_off.v)()
-          copied.set(true)
-          copied_off.v = p.at_moment(p.logic_at() + copied_ms, fn() { copied.set(false) }, loc="src/controls/markdown_node.pion@ui")
-        }, fn() { if copied.get() { "check" } else { "copy" } }, fn() { false })
+        key("copy", fn() { md_copy_words(copied.get()) }, fn() { copy_code(p) }, fn() { if copied.get() { "check" } else { "copy" } }, fn() { false })
       }, loc="src/controls/markdown_node.pion@ui")
     }, loc="src/controls/markdown_node.pion@ui")
     |> ignore
@@ -1896,8 +1904,11 @@ pub fn command_tabs_node(
   }
   let copied = signals::signal(false)
   let copied_off : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
+  // (which command is shown: raised as another tab is picked, so a copy answered after says nothing of it)
+  let copy_gen : signals::Ref[Int] = signals::ref_new(0)
   parent.owns(fn() { (copied_off.v)() }) |> ignore
   let clear_copied = fn() {
+    copy_gen.v += 1
     (copied_off.v)()
     copied_off.v = fn() { }
     copied.set(false)
@@ -1917,10 +1928,18 @@ pub fn command_tabs_node(
     |> ignore
     let copy_button = fn(v : view::View) {
       action_box_node(v, fn() { md_copy_words(copied.get()) }, fn(_) {
-        ui::clipboard_set(signals::untracked(current_cmd))
-        (copied_off.v)()
-        copied.set(true)
-        copied_off.v = v.at_moment(v.logic_at() + copied_ms, fn() { copied.set(false) }, loc=l)
+        // (said copied only where the system took it and the tab copied is shown still; refused, said so)
+        let gen = copy_gen.v
+        ui::clipboard_set_then(signals::untracked(current_cmd), fn(ok : Bool) {
+          guard ok else {
+            copy_failed()
+            return
+          }
+          guard copy_gen.v == gen else { return }
+          (copied_off.v)()
+          copied.set(true)
+          copied_off.v = v.at_moment(v.logic_at() + copied_ms, fn() { copied.set(false) }, loc=l)
+        })
       }, fn(k) {
         k
         .row(.Is(true), loc=l)

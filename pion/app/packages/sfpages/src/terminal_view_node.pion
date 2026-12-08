@@ -666,8 +666,7 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
       "/w/" + ws + "/s/" + st + "/terminal/" + tid
     }
     let origin = sfbase::cloud_origin()
-    ui::clipboard_set(if origin != "" { origin + path } else { path })
-    sfbase::toast_later(sf::t("web-pages.remote.linkCopied"))
+    sfbase::copy_then(if origin != "" { origin + path } else { path }, fn() { sfbase::toast_later(sf::t("web-pages.remote.linkCopied")) })
   }
   let open_url_in_station_browser = fn(url : String) {
     let sr = signals::untracked(fn() { screens_topic.get() })

@@ -195,33 +195,32 @@ fn permission_words(words : host_upkeep::Words) -> base_codec::Json {
   base_codec::json_obj(fields)
 }
 
-fn helper_mounts(w : World, stop : host_runtime::CancelToken) -> Array[base_codec::Json] {
+fn helper_mounts_from(volumes_dir : String, extra_mounts : Array[String]) -> Array[base_codec::Json] {
   let paths : Array[String] = []
-  for name in fs_list_dir(w, "/Volumes") {
-    let path = "/Volumes/" + name
-    if !station_sys::is_dir_symlink(path) { paths.push(path) }
+  for name in read_dir_names(volumes_dir).unwrap_or([]) {
+    let path = volumes_dir + "/" + name
+    match stat_nofollow(path) {
+      Ok(st) if !st.is_symlink => paths.push(path)
+      _ => ()
+    }
   }
-  let mounts = host_upkeep::command(w, stop, ["/sbin/mount"], 1500).unwrap_or("")
-  for line in mounts.split("\n") {
-    let at = line.index_of(" on ")
-    if at < 0 { continue }
-    let with_options = line.slice(at + 4, line.length())
-    let end = with_options.index_of(" (")
-    if end < 0 { continue }
-    let path = with_options.slice(0, end)
-    if path == "/" || path == "/dev" || path.starts_with("/System/Volumes/") || path.starts_with("/Volumes/") || paths.contains(path) { continue }
-    paths.push(path)
+  for path in extra_mounts {
+    if !paths.contains(path) { paths.push(path) }
   }
   let out : Array[base_codec::Json] = []
   for path in paths { out.push(base_codec::json_str(path)) }
   out
 }
 
-fn DesktopHelper::volume_for(self : DesktopHelper, w : World, stop : host_runtime::CancelToken, grant : String) -> Option[String] {
-  let paths = helper_mounts(w, stop)
+fn volume_for_with(
+  volumes_dir : String,
+  extra_mounts : Array[String],
+  grant : String,
+  ask_access : (Array[base_codec::Json]) -> Result[base_codec::Json, String],
+) -> Option[String] {
+  let paths = helper_mounts_from(volumes_dir, extra_mounts)
   if paths.length() == 0 { return None }
-  let answer = self.endpoint(w, stop, [("op", base_codec::json_str("files.access")), ("paths", base_codec::json_arr(paths))], 3000)
-  if answer is Ok(doc) {
+  if ask_access(paths) is Ok(doc) {
     for row in parse_files_access_rows(doc) {
       if row.1 == grant { return Some(row.0) }
     }
@@ -229,18 +228,26 @@ fn DesktopHelper::volume_for(self : DesktopHelper, w : World, stop : host_runtim
   None
 }
 
+fn DesktopHelper::volume_for(self : DesktopHelper, w : World, stop : host_runtime::CancelToken, grant : String) -> Option[String] {
+  let mounts = host_upkeep::command(w, stop, ["/sbin/mount"], 1500).unwrap_or("")
+  volume_for_with("/Volumes", parse_mount_output(mounts), grant, fn(paths : Array[base_codec::Json]) -> Result[base_codec::Json, String] {
+    self.endpoint(w, stop, [("op", base_codec::json_str("files.access")), ("paths", base_codec::json_arr(paths))], 3000)
+  })
+}
+
 /// Shows the helper permission window for `grant`, respecting `AGAIN_MS` (3 min) cooldown and `asking` dedup.
 /// Returns `("up" | "closed" | "none", latest_status)`.
-fn DesktopHelper::show_grant_window(
+fn DesktopHelper::show_grant_window_with(
   self : DesktopHelper,
-  w : World,
-  stop : host_runtime::CancelToken,
   grant : String,
   words_json : base_codec::Json,
   path : Option[String],
   user_requested : Bool,
+  fetch_status : () -> Result[base_codec::Json, String],
+  send_show : (Array[(String, base_codec::Json)]) -> Result[base_codec::Json, String],
+  poll_shown : (base_codec::Json) -> base_codec::Json,
 ) -> (String, base_codec::Json) {
-  let current = self.status(w, stop)
+  let current = fetch_status()
   let status_ok = current.is_ok()
   let status = match current {
     Ok(doc) => {
@@ -268,36 +275,69 @@ fn DesktopHelper::show_grant_window(
     Some(p) if p != "" => fields.push(("paths", base_codec::json_obj([(grant, base_codec::json_str(p))])))
     _ => ()
   }
-  if self.request(w, stop, fields, timeout=3000).is_err() {
+  if send_show(fields).is_err() {
     return ("none", status)
   }
-  let mut most_recent = status
-  let deadline = clock_monotonic_us() + 2000000L
-  while clock_monotonic_us() < deadline && !host_runtime::cancelled(stop) {
-    match self.endpoint(w, stop, [("op", base_codec::json_str("status"))], 300) {
-      Ok(doc) => {
-        most_recent = doc
-        let _ = self.record_grants_ok(doc)
-        if desktop_grant_asking(doc, grant) { break }
-      }
-      Err(_) => break
-    }
-    // timer: wait for the external AppKit main thread to show the requested grant.
-    sleep_ms(w, 100)
-  }
-  ("up", most_recent)
+  ("up", poll_shown(status))
 }
 
-pub fn DesktopHelper::request_grant(self : DesktopHelper, w : World, stop : host_runtime::CancelToken, grant : String, words : host_upkeep::Words, user_requested : Bool) -> Result[HelperGrantOutcome, String] {
+fn DesktopHelper::show_grant_window(
+  self : DesktopHelper,
+  w : World,
+  stop : host_runtime::CancelToken,
+  grant : String,
+  words_json : base_codec::Json,
+  path : Option[String],
+  user_requested : Bool,
+) -> (String, base_codec::Json) {
+  self.show_grant_window_with(
+    grant,
+    words_json,
+    path,
+    user_requested,
+    fn() -> Result[base_codec::Json, String] { self.status(w, stop) },
+    fn(fields : Array[(String, base_codec::Json)]) -> Result[base_codec::Json, String] { self.request(w, stop, fields, timeout=3000) },
+    fn(initial : base_codec::Json) -> base_codec::Json {
+      let mut most_recent = initial
+      let deadline = clock_monotonic_us() + 2000000L
+      while clock_monotonic_us() < deadline && !host_runtime::cancelled(stop) {
+        match self.endpoint(w, stop, [("op", base_codec::json_str("status"))], 300) {
+          Ok(doc) => {
+            most_recent = doc
+            let _ = self.record_grants_ok(doc)
+            if desktop_grant_asking(doc, grant) { break }
+          }
+          Err(_) => break
+        }
+        // timer: wait for the external AppKit main thread to show the requested grant.
+        sleep_ms(w, 100)
+      }
+      most_recent
+    },
+  )
+}
+
+fn DesktopHelper::request_grant_with(
+  self : DesktopHelper,
+  grant : String,
+  words : host_upkeep::Words,
+  user_requested : Bool,
+  fetch_status : () -> Result[base_codec::Json, String],
+  find_volume : (String) -> Option[String],
+  show_window : (String, base_codec::Json, Option[String], Bool) -> (String, base_codec::Json),
+  lan_state : (base_codec::Json) -> String,
+  open_local_network : (String) -> Result[Unit, String],
+) -> Result[HelperGrantOutcome, String] {
   if !DESKTOP_GRANTS.contains(grant) { return Err("station.permissions.unknown") }
   if !self.grants_folders_enabled() && grant != "capture" && grant != "control" && grant != "localNetwork" {
     return Err("station.permissions.unknown")
   }
-  let current = self.status(w, stop)
+  let current = fetch_status()
   if current.is_err() && grant != "localNetwork" { return Err("station.permissions.noHelper") }
   let status = current.unwrap_or(base_codec::json_null())
   let answer = fn(window : String) -> Result[HelperGrantOutcome, String] { Ok(HelperGrantOutcome::{ window, status }) }
-  if desktop_grant_state(status, grant) == "granted" { return answer("granted") }
+  let grant_state = if grant == "localNetwork" { lan_state(status) } else { desktop_grant_state(status, grant) }
+  if grant_state == "granted" { return answer("granted") }
   if grant == "localNetwork" {
     let now = self.now_ms()
     let asked = self.requests.lock()
@@ -308,16 +348,31 @@ pub fn DesktopHelper::request_grant(self : DesktopHelper, w : World, stop : host
     if !soon { asked.set(grant, now) }
     self.requests.unlock()
     if soon { return answer("closed") }
-    if host_upkeep::command(w, stop, ["/usr/bin/open", HELPER_LOCAL_NETWORK], 3000).is_err() { return Err("station.permissions.none") }
+    if open_local_network(HELPER_LOCAL_NETWORK).is_err() { return Err("station.permissions.none") }
     return answer("up")
   }
   if desktop_grant_asking(status, grant) { return answer("up") }
   let path = if grant == "removable" || grant == "network" {
-    let disk = self.volume_for(w, stop, grant)
+    let disk = find_volume(grant)
     if disk.is_none() { return Err(if grant == "removable" { "station.permissions.noDisk" } else { "station.permissions.noNetworkDisk" }) }
     disk
   } else { None }
-  let (window, most_recent) = self.show_grant_window(w, stop, grant, permission_words(words), path, user_requested)
+  let (window, most_recent) = show_window(grant, permission_words(words), path, user_requested)
   if window == "none" { return Err("station.permissions.none") }
   Ok(HelperGrantOutcome::{ window, status: most_recent })
+}
+
+pub fn DesktopHelper::request_grant(self : DesktopHelper, w : World, stop : host_runtime::CancelToken, grant : String, words : host_upkeep::Words, user_requested : Bool) -> Result[HelperGrantOutcome, String] {
+  self.request_grant_with(
+    grant,
+    words,
+    user_requested,
+    fn() -> Result[base_codec::Json, String] { self.status(w, stop) },
+    fn(g : String) -> Option[String] { self.volume_for(w, stop, g) },
+    fn(g : String, wj : base_codec::Json, p : Option[String], u : Bool) -> (String, base_codec::Json) { self.show_grant_window(w, stop, g, wj, p, u) },
+    fn(st : base_codec::Json) -> String { desktop_grant_state(st, "localNetwork") },
+    fn(url : String) -> Result[Unit, String] {
+      match host_upkeep::command(w, stop, ["/usr/bin/open", url], 3000) { Ok(_) => Ok(()); Err(e) => Err(e) }
+    },
+  )
 }

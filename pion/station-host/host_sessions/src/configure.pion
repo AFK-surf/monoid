@@ -10,24 +10,40 @@ let MODEL_CHANGE_KEYS : Array[String] = ["runtime","model","effort","speed","fas
 // `runtimes` says the runtimes the workspace's logins run a model on (chat-configure.ts `applyHere`'s `matching`).
 struct Picker {
   run : (String,Option[String],String) -> Result[station_drivers::Profile,sql_db::SqlError]
+  repick_in : (String,Option[String],Array[String]) -> Result[station_drivers::Profile,sql_db::SqlError]
   runtimes : (String) -> Array[String]
 }
 
-// The logins of this station's config.json a chat of workspace `ws` may run on (peer_profile).
-fn profile_picker(w : World, data : String, home : String) -> (String) -> Picker {
+// Health- and quota-aware picker for configure / repick: explicit `named` pins validate via `peer_profile_at`,
+// while unpinned picks / repicks consult `select_profile_at` so spent/unreachable/quota-unavailable accounts
+// follow `station/src/sessions/accounts.ts` (`pick` / `repick`).
+fn profile_picker_at(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, home : String, now_ms : Int64) -> (String) -> Picker {
+  let data = owner.data
   fn(ws : String) -> Picker {
     Picker::{
-      run:fn(runtime : String, model : Option[String], named : String) -> Result[station_drivers::Profile,sql_db::SqlError] { peer_profile(w,data,ws,home,runtime,model,named) },
-      runtimes:fn(model : String) -> Array[String] { model_runtimes(w,data,ws,home,model) },
+      run:fn(runtime : String, model : Option[String], named : String) -> Result[station_drivers::Profile,sql_db::SqlError] {
+        if named != "" { return peer_profile_at(w_opt,data,ws,home,runtime,model,named) }
+        match select_profile_at(w_opt,db,owner,runtime,model,Some(ws),[],[],false,now_ms,allow_unhealthy_fallback=true) {
+          Ok(p) => Ok(p)
+          Err(e) => Err(reject(e))
+        }
+      },
+      repick_in:fn(runtime : String, model : Option[String], pool : Array[String]) -> Result[station_drivers::Profile,sql_db::SqlError] {
+        match select_profile_at(w_opt,db,owner,runtime,model,Some(ws),pool,[],false,now_ms,allow_unhealthy_fallback=true) {
+          Ok(p) => Ok(p)
+          Err(e) => Err(reject(e))
+        }
+      },
+      runtimes:fn(model : String) -> Array[String] { model_runtimes_at(w_opt,data,ws,home,model) },
     }
   }
 }
 
 // The runtimes of the logins workspace `ws` may run on that run `model` (`hub.profilesIn(ws)` `runs`), each once, in
 // config.json's order.
-fn model_runtimes(w : World, data : String, ws : String, home : String, model : String) -> Array[String] {
+fn model_runtimes_at(w_opt : Option[World], data : String, ws : String, home : String, model : String) -> Array[String] {
   let out : Array[String] = []
-  let cfg = match disk_json(w,data + "/config.json") { Ok(c) => c; Err(_) => return out }
+  let cfg = match failover_disk_json(w_opt,data + "/config.json") { Ok(c) => c; Err(_) => return out }
   let disabled = string_items(prop(cfg,"disabledRuntimes"))
   for raw in values(prop(cfg,"profiles")) {
     let id = field(raw,"id")
@@ -47,6 +63,12 @@ fn model_runtimes(w : World, data : String, ws : String, home : String, model : 
 // that is of them and `keep`, else the first that serves it (lifecycle.ts `configure`: a chat that left its pool is
 // picked again in it, `repick`).
 fn pick_in(pick : Picker, runtime : String, model : Option[String], pool : Array[String], current : String, keep : Bool) -> Result[station_drivers::Profile,sql_db::SqlError] {
+  if !keep {
+    match (pick.repick_in)(runtime,model,pool) {
+      Ok(found) => return Ok(found)
+      Err(_) => ()
+    }
+  }
   let order : Array[String] = []
   if keep && pool.contains(current) { order.push(current) }
   for p in pool { if !order.contains(p) { order.push(p) } }
@@ -427,7 +449,7 @@ fn configure(w : World, db : sql_db::Db, owner : TurnOwner, remoting : Remoting,
   }
   if has_classification(args) { return classified_here(w,db,owner,cloud,workspace,caller,args) }
   let now = clock_now_ms(w)
-  let (target,out,led) = configure_here(db,cloud,workspace,caller,args,now,fn() -> Array[base_codec::Json] { workspace_presets(w,owner.data,workspace) },profile_picker(w,owner.data,field(cloud,"workspace")))?
+  let (target,out,led) = configure_here(db,cloud,workspace,caller,args,now,fn() -> Array[base_codec::Json] { workspace_presets(w,owner.data,workspace) },profile_picker_at(Some(w),db,owner,field(cloud,"workspace"),now))?
   match led {
     Some(was) => remoting.lead_changed(workspace.unwrap_or(field(cloud,"workspace")),target,field(args,"for"),was,now,caller)
     None => ()
@@ -444,14 +466,14 @@ fn configure(w : World, db : sql_db::Db, owner : TurnOwner, remoting : Remoting,
 }
 
 // A person's change of a chat's runs from the app (lifecycle.ts `configure`, POST /sessions/:key/settings).
-fn configure_settings(w : World, db : sql_db::Db, owner : TurnOwner, key : String, args : base_codec::Json) -> Result[base_codec::Json,sql_db::SqlError] {
+fn configure_settings_at(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, key : String, args : base_codec::Json, now_ms : Int64) -> Result[base_codec::Json,sql_db::SqlError] {
   let k = base_codec::json_str(key)
-  let home = home_workspace(w,owner.data).unwrap_or("")
+  let home = failover_home_ws(w_opt,owner.data).unwrap_or("")
   let ws = match db.first("SELECT ws FROM sessions WHERE key=?",[k])? { Some(r) => optional(text_column(r,"ws")).unwrap_or(home); None => return Err(reject("unknown chat")) }
   let change = parse_peer_change(args)?
   let out = db.tx(fn(t : sql_db::Db) -> Result[base_codec::Json,sql_db::SqlError] {
     let before = describe(t,k)?
-    match change { Some(c) => apply_session_change(t,key,c,clock_now_ms(w),profile_picker(w,owner.data,home)(ws))?; None => () }
+    match change { Some(c) => apply_session_change(t,key,c,now_ms,profile_picker_at(w_opt,t,owner,home,now_ms)(ws))?; None => () }
     let after = describe(t,k)?
     Ok(base_codec::json_obj([("ok",base_codec::json_bool(true)),("profile",prop(after,"profile")),("updated",base_codec::json_bool(change.is_some())),("before",before),("after",after)]))
   })?
@@ -464,4 +486,8 @@ fn configure_settings(w : World, db : sql_db::Db, owner : TurnOwner, key : Strin
     told_session(owner,key)
   }
   Ok(out)
+}
+
+fn configure_settings(w : World, db : sql_db::Db, owner : TurnOwner, key : String, args : base_codec::Json) -> Result[base_codec::Json,sql_db::SqlError] {
+  configure_settings_at(Some(w),db,owner,key,args,clock_now_ms(w))
 }

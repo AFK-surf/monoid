@@ -4007,6 +4007,9 @@ let ring_hole : Double = 1.0
 // origin: picture.mbt:300:1:27:27
 let ring_apart : Double = 0.2
 
+// copy_failed.pion: what the app says of a copy the system refused (set_copy_failed), nothing till it says
+let copy_failed_by : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
+
 // origin: picture_out.mbt:27:5:60:79
 pub let picture_out_now_by : signals::Ref[(Option[Bytes], Bool) -> Bool] = signals::ref_new(fn(png, _) {
   match png {

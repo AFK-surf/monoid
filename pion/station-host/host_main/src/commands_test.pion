@@ -111,6 +111,15 @@ test "resolve_external_builder_reader: skips self symlink, honors cross-bundle s
   let _ = unlink(reader_a.as_cstr())
   let _ = station_sys::write_file_atomic(reader_a, "custom-reader".to_bytes())
   debug_assert(is_distinct_external_reader(reader_a, host_a), "standalone replaced reader must be honored")
+  // 4) Precedence & uncached miss (packed-builder.test.ts:84-122): missing STILLFAIL_PION_READER -> None;
+  //    once created -> found; explicit STILLFAIL_PION_READER wins over STILLFAIL_MB_READER and bundled.
+  let deferred = dir + "/deferred-pion"
+  debug_assert(resolve_external_builder_reader_with(deferred, "", dir + "/a", host_a, "linux") is None, "missing explicit reader returns None")
+  let _ = station_sys::write_file_atomic(deferred, "deferred".to_bytes())
+  debug_assert(resolve_external_builder_reader_with(deferred, reader_b, dir + "/a", host_a, "linux") == Some(deferred), "created STILLFAIL_PION_READER found and beats STILLFAIL_MB_READER & bundled")
+  debug_assert(resolve_external_builder_reader_with("", reader_b, dir + "/a", host_a, "linux") == Some(reader_b), "STILLFAIL_MB_READER beats bundled when STILLFAIL_PION_READER empty")
+  debug_assert(resolve_external_builder_reader_with("", "", dir + "/a", host_a, "linux") == Some(reader_a), "bundled standalone reader used when envs empty")
+  let _ = unlink(deferred.as_cstr())
   let _ = unlink(reader_a.as_cstr())
   let _ = unlink(host_a.as_cstr())
   let _ = unlink(reader_b.as_cstr())

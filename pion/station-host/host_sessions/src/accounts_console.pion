@@ -1,6 +1,7 @@
 import "base_codec"
 import "host_connects"
 import "host_runtime"
+import "station_ops"
 import "station_sys"
 
 // OpenCode Console token renewal and write-race-safe config update
@@ -30,8 +31,29 @@ struct ConsoleToken {
 }
 
 enum ConsoleRenewErr {
-  Refused(Int, String)
+  Refused(Int, String, base_codec::Json)
   Transient(String)
+}
+
+/// Whether `s` matches `/^HTTP \d+$/` (Node `accounts/console.ts:130`).
+fn is_http_status_err(s : String) -> Bool {
+  if !s.starts_with("HTTP ") || s.length() <= 5 { return false }
+  for i in 5..<s.length() {
+    let c = s.code_unit_at(i)
+    if c < 48 || c > 57 { return false }
+  }
+  true
+}
+
+/// Notice code for a refused token renewal (Node `accounts/console.ts:130` `renewAnswer`):
+/// bare `HTTP <status>` uses `station.quota.signInExpired`; provider words (`invalid_grant`, etc.)
+/// quote them into `station.quota.signInExpiredSaying`.
+fn console_renew_refused_code(err : String) -> base_codec::Json {
+  if is_http_status_err(err) {
+    station_ops::notice_code("station.quota.signInExpired")
+  } else {
+    station_ops::notice_code("station.quota.signInExpiredSaying", args=[("said", base_codec::json_str(station_ops::notice_quote(err)))])
+  }
 }
 
 fn console_origin(w : World) -> String {
@@ -164,7 +186,7 @@ fn console_renew_token(
   }
   let err = console_error_of(status, body)
   if status == 400 || status == 401 || status == 403 {
-    return Err(ConsoleRenewErr::Refused(status, err))
+    return Err(ConsoleRenewErr::Refused(status, err, console_renew_refused_code(err)))
   }
   Err(ConsoleRenewErr::Transient(err))
 }
@@ -240,7 +262,7 @@ fn renew_console_profile_core(
   if !found { return Ok(false) }
   let prev = match read_console(home) {
     Some(c) => c
-    None => return Err(ConsoleRenewErr::Refused(0, "missing " + CONSOLE_FILE))
+    None => return Err(ConsoleRenewErr::Refused(0, "missing " + CONSOLE_FILE, station_ops::notice_code("station.quota.signInExpired")))
   }
   let tok = console_renew_token(base, prev.refresh, http_fn)?
   let next_login = ConsoleLogin::{
@@ -281,8 +303,8 @@ fn maybe_renew_console_before_check_core(
   now_ms : Int64,
   http_fn : (String, String, Array[(String, String)], String) -> Result[(Int, String), String],
   update_fn : ((Array[(String, base_codec::Json)]) -> Result[Bool, String]) -> Result[Unit, String],
-) -> String {
-  let login = match read_console(home) { Some(l) => l; None => return raw_key }
+) -> Result[String, ConsoleRenewErr] {
+  let login = match read_console(home) { Some(l) => l; None => return Ok(raw_key) }
   if login.expires_at - now_ms > CONSOLE_RENEW_BEFORE_MS {
     if login.access != "" && login.access != raw_key {
       let mut synced = false
@@ -290,15 +312,17 @@ fn maybe_renew_console_before_check_core(
         synced = apply_console_renewal_to_config(cfg, profile_id, raw_key, login.access)
         Ok(synced)
       }) {
-        Ok(_) if synced => return login.access
-        _ => return raw_key
+        Ok(_) if synced => return Ok(login.access)
+        _ => return Ok(raw_key)
       }
     }
-    return raw_key
+    return Ok(raw_key)
   }
   match renew_console_profile_core(data, profile_id, base, now_ms, http_fn, update_fn) {
-    Ok(true) => match read_console(home) { Some(fresh) => fresh.access; None => raw_key }
-    _ => raw_key
+    Ok(true) => Ok(match read_console(home) { Some(fresh) => fresh.access; None => raw_key })
+    Ok(false) => Ok(raw_key)
+    Err(ConsoleRenewErr::Refused(st, msg, code)) => Err(ConsoleRenewErr::Refused(st, msg, code))
+    Err(ConsoleRenewErr::Transient(_)) => Ok(raw_key)
   }
 }
 
@@ -311,7 +335,7 @@ fn maybe_renew_console_before_check(
   profile_id : String,
   home : String,
   raw_key : String,
-) -> String {
+) -> Result[String, ConsoleRenewErr] {
   let now = clock_now_ms(w)
   let http_fn = fn(method : String, url : String, hdrs : Array[(String, String)], body : String) -> Result[(Int, String), String] {
     let (st, text, _) = host_connects::http_request_cancel(w, stop, method, url, hdrs, body, 20000)?

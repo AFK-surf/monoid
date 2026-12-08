@@ -479,7 +479,7 @@ fn desktop_screen_link(w : World, link : SocketStream, data : String, assets : S
   }
   let result = match device {
     Some(device) => match helper { Some(helper) => with_simulator_frames(w,link.stop,helper,options,device,use); None => Err("still.fail Helper is not installed on this Mac") }
-    None => with_desktop_video(w,link.stop,helper,assets,options,use)
+    None => with_desktop_video(w,link.stop,helper,data,assets,options,use)
   }
   match result {
     Ok(_) => Ok(())

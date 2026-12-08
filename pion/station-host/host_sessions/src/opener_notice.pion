@@ -2,6 +2,8 @@ import "base_codec"
 import "host_mesh"
 import "host_upkeep"
 import "sql_db"
+import "station_ops"
+import "station_store"
 
 let OPENER_MOVED_HOPS : Int = 4
 
@@ -198,10 +200,16 @@ fn Remoting::follow_opener(self : Remoting, turn : String, note : OpenerNotice, 
   )
 }
 
+fn opener_not_told_payload(words : host_upkeep::Words, error : String) -> (String, station_store::EntryNotice) {
+  let text = words.tr("station.session.openerNotTold",[("error",error)])
+  let code = station_ops::notice_code("station.session.openerNotTold", args=[("error", station_ops::notice_reason_of(error, None))])
+  (text, station_store::EntryNotice::coded(code))
+}
+
 fn Remoting::opener_not_told(self : Remoting, turn : String, child : String, error : String) -> Unit {
   io_eprintln(self.w,"the opener of "+child+" was not told: "+error)
-  let text = host_upkeep::config_lang(self.w,self.data).tr("station.session.openerNotTold",[("error",error)])
-  let _ = turn_notice(self.w,self.db,child,turn,text,bind_retry=false)
+  let (text, notice) = opener_not_told_payload(host_upkeep::config_lang(self.w,self.data), error)
+  let _ = turn_notice(self.w,self.db,child,turn,text,bind_retry=false,notice=Some(notice))
 }
 
 fn chat_named(surface : String, title : String, link : Option[String]) -> String {
