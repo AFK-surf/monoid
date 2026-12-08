@@ -287,6 +287,12 @@ fn acknowledge(db : sql_db::Db, owner : TurnOwner, key : String, run : Running, 
   Ok(())
 }
 
+// After `Written` clears `run.pending` or `Read` clears `run.unread`, re-trigger `deliver_pending` whenever the
+// running turn can be steered and `key` has queued input (a message, letter, or notice) that was skipped while busy.
+fn should_deliver_after_turn_ack(db : sql_db::Db, owner : TurnOwner, key : String, run : Running) -> Bool {
+  run.steerable && run.pending.is_none() && !run.unread && has_pending_delivery(db, key, notices=Some(owner.notices))
+}
+
 fn commit_pending_input(db : sql_db::Db, notices : InboxNotices, key : String, pending : PendingInput, at : Int64) -> Result[Unit,sql_db::SqlError] {
   let now = sql_db::int64_to_json(at)
   let k = base_codec::json_str(key)

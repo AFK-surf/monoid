@@ -1094,7 +1094,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                   Ok(_) => {
                     let _ = owner.failed_input.remove(key)
                     if owner.long_chat_pending.get(key) == Some(turn) { let _ = owner.long_chat_pending.remove(key) }
-                    if !r.unread && owner.notices.pending.contains(key) { remoting.notified=true }
+                    if should_deliver_after_turn_ack(db,owner,key,r) { remoting.notified=true }
                   }
                 }
                 _ => ()
@@ -1102,7 +1102,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               Some(Read(key,turn)) => match owner.active.get(key) {
                 Some(r) if r.turn==turn => {
                   r.unread=false
-                  if r.pending.is_none() && owner.notices.pending.contains(key) { remoting.notified=true }
+                  if should_deliver_after_turn_ack(db,owner,key,r) { remoting.notified=true }
                 }
                 _ => ()
               }
