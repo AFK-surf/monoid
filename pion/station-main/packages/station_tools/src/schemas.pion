@@ -759,14 +759,14 @@ fn append_ui_and_net_tools(out : Array[ToolDecl]) -> Unit {
   out.push(
     make_tool_decl(
       "device_list",
-      "List workspace devices (adb, tcp, serial, airplay, android_tv) attached to stations or lent Android phones, with owner, access, and thisChat status. Whole-station devices are open to every chat; rig devices and phones need owner approval via device_use.",
+      "List workspace devices (adb, tcp, serial, airplay, android_tv) on stations and active lent phones. Phones connect only after approval: request one directly with device_use (omit device for starter, or pass owner email).",
       s_obj([], []),
     ),
   )
   out.push(
     make_tool_decl(
       "device_use",
-      "Open or request a device from device_list. Open devices bind a 127.0.0.1 port here at once; rig devices and phones post an approval card to their owner (call again once granted). Skill stillfail-jobs (Devices).",
+      "Open or request a device from device_list, or request a person's Android phone directly (even if unlisted). Open devices bind 127.0.0.1 at once; rig devices and phones post an approval card. Skill stillfail-jobs (Devices).",
       s_obj(
         [
           ("device", s_str("Device name or id from device_list; person's email for their phone (omit for starter's phone).")),

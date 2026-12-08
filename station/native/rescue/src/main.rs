@@ -206,12 +206,20 @@ fn main() {
                 } else {
                     None
                 };
+                let dscp = match mesh::parse_dscp_env(std::env::var_os("STILLFAIL_MESH_DSCP").as_deref()) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        eprintln!("stillfail-rescue: invalid STILLFAIL_MESH_DSCP: {e}");
+                        std::process::exit(1);
+                    }
+                };
                 let (endpoint, relay_state) = match mesh::bind_endpoint(
                     mesh::MeshConfig {
                         secret_key,
                         bind_addr,
                         disable_relays: test_no_relays,
                         relay_token: identity::read_relay_token(&data),
+                        dscp,
                     },
                     &trust,
                 )
@@ -390,6 +398,7 @@ mod tests {
                 bind_addr: Some("127.0.0.1:0".parse().unwrap()),
                 disable_relays: true,
                 relay_token: None,
+                dscp: None,
             },
             &trust,
         )
@@ -418,6 +427,7 @@ mod tests {
                 bind_addr: Some("127.0.0.1:0".parse().unwrap()),
                 disable_relays: true,
                 relay_token: None,
+                dscp: None,
             },
             &trust,
         )
