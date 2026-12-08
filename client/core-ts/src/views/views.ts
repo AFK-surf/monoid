@@ -3821,26 +3821,27 @@ export class Views implements Owner {
     // each row's record or kept row is taken by its own key, so a chat that changes and moves nothing is told by its key)
     const wantUnassigned = filter.unclassified === true || filter.project === "";
     const projectMode: 0 | 1 | 2 = wantUnassigned ? 1 : filter.project !== undefined ? 2 : 0;
+    const wfBase = { mine, hidden: p.hidden, watching, threads, sessions, limit: first } as const;
     const found = filter.unread === true
       ? filter.tag !== undefined
-        ? data.chatFound(CHAT_READS.windowTagUnread, { ...p, tag: filter.tag, projectMode, ...(projectMode === 2 ? { project: filter.project } : {}) }, () => false)
-        : data.chatFound(CHAT_READS.windowUnread, { ...p, projectMode, ...(projectMode === 2 ? { project: filter.project } : {}) }, () => false)
+        ? data.chatWindow(CHAT_READS.windowTagUnread, { ...p, tag: filter.tag, projectMode, ...(projectMode === 2 ? { project: filter.project } : {}) }, { ...wfBase, unread: true, tag: filter.tag, projectMode, ...(projectMode === 2 ? { project: filter.project } : {}) })
+        : data.chatWindow(CHAT_READS.windowUnread, { ...p, projectMode, ...(projectMode === 2 ? { project: filter.project } : {}) }, { ...wfBase, unread: true, projectMode, ...(projectMode === 2 ? { project: filter.project } : {}) })
       : filter.tag !== undefined
-        ? data.chatFound(CHAT_READS.windowTag, { ...p, tag: filter.tag, projectMode, ...(projectMode === 2 ? { project: filter.project } : {}) }, () => false)
+        ? data.chatWindow(CHAT_READS.windowTag, { ...p, tag: filter.tag, projectMode, ...(projectMode === 2 ? { project: filter.project } : {}) }, { ...wfBase, unread: false, tag: filter.tag, projectMode, ...(projectMode === 2 ? { project: filter.project } : {}) })
         : watching === true
-          ? data.chatFound(CHAT_READS.windowWatched, { ...p, projectMode, ...(projectMode === 2 ? { project: filter.project } : {}) }, () => false)
+          ? data.chatWindow(CHAT_READS.windowWatched, { ...p, projectMode, ...(projectMode === 2 ? { project: filter.project } : {}) }, { ...wfBase, unread: false, projectMode, ...(projectMode === 2 ? { project: filter.project } : {}) })
           : visibility === "hidden"
-            ? data.chatFound(CHAT_READS.windowHidden, { ...p, projectMode, ...(projectMode === 2 ? { project: filter.project } : {}) }, () => false)
+            ? data.chatWindow(CHAT_READS.windowHidden, { ...p, projectMode, ...(projectMode === 2 ? { project: filter.project } : {}) }, { ...wfBase, unread: false, projectMode, ...(projectMode === 2 ? { project: filter.project } : {}) })
             : projectMode === 2
-              ? data.chatFound(CHAT_READS.windowProject, { ...p, project: filter.project! }, () => false)
+              ? data.chatWindow(CHAT_READS.windowProject, { ...p, project: filter.project! }, { ...wfBase, unread: false, projectMode: 2, project: filter.project! })
               : mine === true
-                ? data.chatFound(CHAT_READS.windowMine, { ...p, projectMode }, () => false)
+                ? data.chatWindow(CHAT_READS.windowMine, { ...p, projectMode }, { ...wfBase, unread: false, projectMode })
                 : projectMode === 1
                   ? [
-                      ...data.chatFound(CHAT_READS.windowUnclassified, p, () => false),
-                      ...data.chatFound(CHAT_READS.windowProject, { ...p, project: "" }, () => false),
+                      ...data.chatWindow(CHAT_READS.windowUnclassified, p, { ...wfBase, unread: false, projectMode: 3 }),
+                      ...data.chatWindow(CHAT_READS.windowProject, { ...p, project: "" }, { ...wfBase, unread: false, projectMode: 2, project: "" }),
                     ]
-                  : data.chatFound(CHAT_READS.window, p, () => false);
+                  : data.chatWindow(CHAT_READS.window, p, { ...wfBase, unread: false, projectMode: 0 });
     const place = new Map(addresses.map((a, i) => [a, i]));
     const shown = [...found].sort((a, b) => {
       const pa = typeof a.cols[0] === "number";
@@ -3957,7 +3958,7 @@ export class Views implements Owner {
               acc.unreadCount += Number(gr[4] ?? 0);
               acc.alertCount += Number(gr[5] ?? 0);
             }
-            const latestRows = data.chatCounted(CHAT_READS.groupLatest, { station, mine, hidden: p.hidden, watching, projects, hasNull, threads, sessions });
+            const latestRows = data.chatGroupLatest({ station, mine, hidden: p.hidden, watching, projects, hasNull, threads, sessions });
             for (const lr of latestRows) {
               const proj = typeof lr[0] === "string" ? lr[0] : "";
               const gKey = proj === "" ? "unclassified" : `project:${proj}`;

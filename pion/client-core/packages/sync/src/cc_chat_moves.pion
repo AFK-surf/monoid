@@ -165,6 +165,7 @@ fn ClientCore::keep_chat_move(self : ClientCore, st : String, session : String, 
   match store::put_moved(self.db, st, session, dest) {
     sql::SqlResult::Ok(changed) => {
       if changed {
+        self.rows_memo.invalidate_station(st)
         let thread = match prior { sql::SqlResult::Ok(Some(value)) => value.thread; _ => None }
         self.chat_move_changed(st, session, dest, thread)
       }
@@ -344,6 +345,7 @@ fn ClientCore::incoming_chat_move(self : ClientCore, dest : String, session : St
 }
 
 fn ClientCore::note_chat_move_came(self : ClientCore, origin : String, session : String) -> Unit {
+  self.rows_memo.invalidate_station(origin)
   match self.chat_move_reads.get(origin) {
     Some(read) if !read.rows.contains(session) => read.newer.set(session, true)
     _ => ()

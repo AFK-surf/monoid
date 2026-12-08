@@ -707,12 +707,18 @@ pub fn project_chats(
   let whole_sig = workspace + "|" + marks.me + "|" + marks.members_key + "|" + multi_station.to_string() + "|" + stations.length().to_string() + "|" + lang + "|" + utc_offset_min.to_string() + "|" + archive_hint
   let body_key = list_body_key(whole_sig,stations,filter,mine_only,hidden_mode,watching_only,window_limit,local_day_index(now_ms,tz_offset_ms))
   let list = memo.list_for(body_key)
+  let outbox_empty = failed_sends.length() == 0 && going_firsts.length() == 0 && made_here.length() == 0
   let slack_changed = list.note_slack_users(station_addrs, marks.slack_by_station)
-  if header_only && !slack_changed && protocol::json_equal(list.moves, moves) && (list.expires == 0L || now_ms < list.expires) {
-    match (changed_keys,list.body) {
-      (Some(ks),Some(body)) if ks.length() == 0 => {
+  if !slack_changed && protocol::json_equal(list.moves, moves) && (list.expires == 0L || now_ms < list.expires) {
+    match (changed_keys, list.body) {
+      (Some(ks), Some(body)) if header_only && ks.length() == 0 => {
         for runtime in list.unknown_runtimes { out_unknown_runtimes.push(runtime) }
-        return sql::SqlResult::Ok(list_with_header(body,stations,list,lang,syncing,out_working,members=marks.members.length()))
+        return sql::SqlResult::Ok(list_with_header(body, stations, list, lang, syncing, out_working, members=marks.members.length()))
+      }
+      (Some(ks), Some(body)) if ks.length() > 0 && outbox_empty && !list.had_outbox && !list.has_pending && !list.has_changing && list.all_keys_told(ks, station_addrs) => {
+        list.clear_told()
+        for runtime in list.unknown_runtimes { out_unknown_runtimes.push(runtime) }
+        return sql::SqlResult::Ok(list_with_header(body, stations, list, lang, syncing, out_working, members=marks.members.length()))
       }
       _ => ()
     }
@@ -908,7 +914,7 @@ pub fn project_chats(
       _ => read_rows.push(wr)
     }
   }
-  list.told.clear()
+  list.clear_told()
   store::kept_for_language(db, lang)
   let mut need = read_rows
   if read_rows.length() > 0 && db.verified_tables.contains("chat_row") {
@@ -1325,12 +1331,26 @@ pub fn project_chats(
   }
   let more = total - projected.length()
   chat_rows_failed_sends(projected, failed_sends, lang)
+  list.opener_keys.clear()
   match row_openers {
     Some(resolve) => {
       let rows : Array[base_codec::Json] = []
       for item in projected { rows.push(item.row) }
       let linked = resolve(rows)
-      for i in 0..<projected.length() { projected[i] = ProjectedItem::{ ..projected[i], row: linked[i] } }
+      for i in 0..<projected.length() {
+        let linked_row = linked[i]
+        projected[i] = ProjectedItem::{ ..projected[i], row: linked_row }
+        match base_codec::json_get(linked_row, "opener") {
+          Some(op) => {
+            let op_st = j_str(op, "station")
+            let op_sess = j_str(op, "session")
+            if op_st.length() > 0 && op_sess.length() > 0 {
+              list.opener_keys.set(memo_key(op_st, op_sess), true)
+            }
+          }
+          None => ()
+        }
+      }
     }
     None => ()
   }
@@ -1412,6 +1432,10 @@ pub fn project_chats(
   let (body, unknown) = match prepare_body { Some(prepare) => prepare(raw); None => (raw, []) }
   list.body = Some(body)
   list.moves = moves
+  list.group_by_project = filter.group_by_project
+  list.had_outbox = !outbox_empty
+  list.has_pending = pending.length() > 0
+  list.has_changing = changing_by_station.length() > 0
   list.unknown_runtimes = unknown
   for runtime in unknown { out_unknown_runtimes.push(runtime) }
   list.expires = 0L

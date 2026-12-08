@@ -709,6 +709,8 @@ pub struct StationEvents {
   mut on_overview_written : (String, Array[String], Array[base_codec::Json]) -> Unit
   // the chat rows a burst changed, each before and after, once committed (`data.onChats`; `notices.ts` hears them)
   mut on_rows_changed : (String, Array[RowTold], Bool) -> Unit
+  mut on_rows_untracked : (String) -> Unit
+  mut on_rows_archived : () -> Unit
   mut on_search_rows_committed : (String, Array[RowTold], Int64, Int64) -> Unit
   mut on_opened_rows_committed : (String, Array[RowTold], Int64, Int64, Bool) -> Unit
   mut chat_gen_of : Option[() -> Int64]
@@ -860,6 +862,8 @@ pub fn StationEvents::new(
     on_memory_event: fn(_n : String, _d : base_codec::Json) -> Unit {},
     on_overview_written: fn(_st : String, _cols : Array[String], _updates : Array[base_codec::Json]) -> Unit {},
     on_rows_changed: fn(_st : String, _rows : Array[RowTold], _first : Bool) -> Unit {},
+    on_rows_untracked: fn(_st : String) -> Unit {},
+    on_rows_archived: fn() -> Unit {},
     on_search_rows_committed: fn(_st : String, _rows : Array[RowTold], _before : Int64, _after : Int64) -> Unit {},
     on_opened_rows_committed: fn(_st : String, _rows : Array[RowTold], _before : Int64, _after : Int64, _archived : Bool) -> Unit {},
     chat_gen_of: None,

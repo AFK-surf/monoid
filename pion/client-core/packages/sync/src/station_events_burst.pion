@@ -232,11 +232,16 @@ fn StationEvents::take_rows_told(self : StationEvents, first : Bool) -> Unit {
     let ocb = self.on_opened_rows_committed
     ocb(self.station, rows, gen_before, gen_after, archived_touched)
   }
-  if rows.length() == 0 {
-    return
+  let bad_writes = untracked || (gen_before >= 0L && observed_writes > 0L && observed_writes != tracked_writes)
+  if rows.length() > 0 {
+    let cb = self.on_rows_changed
+    cb(self.station, rows, first)
   }
-  let cb = self.on_rows_changed
-  cb(self.station, rows, first)
+  if bad_writes {
+    (self.on_rows_untracked)(self.station)
+  } else if archived_touched {
+    (self.on_rows_archived)()
+  }
 }
 
 fn StationEvents::publish_changed_rows(self : StationEvents, ids : Array[String], first : Bool) -> Unit {

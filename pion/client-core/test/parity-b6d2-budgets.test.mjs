@@ -1646,7 +1646,7 @@ test("one chat changes only its own row text, indexed window and station counts"
     assert.deepEqual(ids(busy.value), ids(first));
     const firstRow = row(0);
     const top = await change({ ...firstRow, lastActiveAt: now + 1000 });
-    assert.ok(top.windows.length > 0);
+    assert.equal(top.windows.length, 0);
     assert.deepEqual(ids(top.value), ids(first));
     const promoted = await change({ ...running, lastActiveAt: now + 2000 });
     assert.ok(promoted.windows.length > 0);

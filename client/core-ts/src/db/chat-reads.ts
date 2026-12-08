@@ -839,3 +839,95 @@ export type StationArchivedCount = { station: string; from: number; offset: numb
 export type StationArchivedSearch = { station: string; p1: string; p2: string; p3: string; limit: number } & Apart;
 export type StationArchivedByIds = { station: string; ids: readonly string[] } & Apart;
 export type StationArchivedByThreads = { station: string; threadIds: readonly number[] } & Apart;
+
+/// Filter predicate matching a declared `CHAT_READS.window*` SQL query (`projectMode`: 0 = any, 1 = null or `""`,
+/// 2 = exact `project` including `""`, 3 = `project IS NULL` only for `windowUnclassified`).
+/// Co-located with `CHAT_READS` so any SQL predicate change updates the live `Data.chatWindow` matcher together;
+/// verified 1:1 against raw SQLite by `client/core-ts/test/chats-window-memo.test.ts`.
+export type ChatWindowFilter = {
+  readonly mine: boolean;
+  readonly hidden: 0 | 1 | 2;
+  readonly watching: boolean;
+  readonly unread: boolean;
+  readonly tag?: string;
+  readonly projectMode: 0 | 1 | 2 | 3;
+  readonly project?: string;
+  readonly threads: readonly string[];
+  readonly sessions: readonly string[];
+  readonly limit: number;
+};
+
+export type ChatWindowMatchSpec = {
+  readonly mine: boolean;
+  readonly hidden: 0 | 1 | 2;
+  readonly watching: boolean;
+  readonly unread: boolean;
+  readonly tag: string | null;
+  readonly projectMode: 0 | 1 | 2 | 3;
+  readonly project: string;
+  readonly apartThreads: ReadonlySet<string>;
+  readonly apartSessions: ReadonlySet<string>;
+};
+
+export type ChatGroupLatestMatchSpec = {
+  readonly mine: boolean;
+  readonly hidden: 0 | 1 | 2;
+  readonly watching: boolean;
+  readonly hasNull: boolean;
+  readonly projects: ReadonlySet<string>;
+  readonly apartThreads: ReadonlySet<string>;
+  readonly apartSessions: ReadonlySet<string>;
+};
+
+/// Exact JS equivalent of the `WHERE` predicates in `CHAT_READS.window*` (minus station membership).
+export function matchesChatWindow(c: ChatKeys | undefined, e: ChatWindowMatchSpec): boolean {
+  if (c === undefined || c.archived || c.led) return false;
+  if (e.mine && !c.mine) return false;
+  if (e.hidden !== 2 && (c.hidden ? 1 : 0) !== e.hidden) return false;
+  if (e.watching && !c.watched) return false;
+  if (e.unread && c.record?.unread !== true) return false;
+  if (e.tag !== null && !c.tags.includes(e.tag)) return false;
+  if (e.projectMode === 1) {
+    if (c.project !== null && c.project !== "") return false;
+  } else if (e.projectMode === 2) {
+    if (c.project !== e.project) return false;
+  } else if (e.projectMode === 3) {
+    if (c.project !== null) return false;
+  }
+  if (e.apartThreads.size > 0 && c.thread !== null && e.apartThreads.has(`${c.station}\u0001${c.thread}`)) return false;
+  if (e.apartSessions.size > 0 && c.session !== null && e.apartSessions.has(`${c.station}\u0001${c.session}`)) return false;
+  return true;
+}
+
+/// Exact JS equivalent of the `ORDER BY c.pinned_at DESC, c.last_active DESC, station_place, c.ord, c.id` in `CHAT_READS.window*`.
+export function chatWindowRowCompare(
+  a: { readonly station: string; readonly id: string; readonly cols: readonly SqlValue[] },
+  b: { readonly station: string; readonly id: string; readonly cols: readonly SqlValue[] },
+  place: ReadonlyMap<string, number>,
+): number {
+  const pa = typeof a.cols[0] === "number";
+  const pb = typeof b.cols[0] === "number";
+  if (pa !== pb) return pa ? -1 : 1;
+  if (pa && a.cols[0] !== b.cols[0]) return (b.cols[0] as number) - (a.cols[0] as number);
+  const la = typeof a.cols[1] === "number" ? a.cols[1] : 0;
+  const lb = typeof b.cols[1] === "number" ? b.cols[1] : 0;
+  if (la !== lb) return lb - la;
+  const sa = place.get(a.station) ?? -1;
+  const sb = place.get(b.station) ?? -1;
+  if (sa !== sb) return sa - sb;
+  const oa = typeof a.cols[2] === "number" ? a.cols[2] : 0;
+  const ob = typeof b.cols[2] === "number" ? b.cols[2] : 0;
+  if (oa !== ob) return oa - ob;
+  return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+}
+
+/// Exact JS equivalent of the `WHERE` predicate in `CHAT_READS.groupLatest` (minus station membership).
+export function matchesChatGroupLatest(c: ChatKeys | undefined, e: ChatGroupLatestMatchSpec): boolean {
+  if (c === undefined || c.archived || c.led) return false;
+  if (e.mine && !c.mine) return false;
+  if (e.hidden !== 2 && (c.hidden ? 1 : 0) !== e.hidden) return false;
+  if (e.watching && !c.watched) return false;
+  if (e.apartThreads.size > 0 && c.thread !== null && e.apartThreads.has(`${c.station}\u0001${c.thread}`)) return false;
+  if (e.apartSessions.size > 0 && c.session !== null && e.apartSessions.has(`${c.station}\u0001${c.session}`)) return false;
+  return c.project === null ? e.hasNull : e.projects.has(c.project);
+}

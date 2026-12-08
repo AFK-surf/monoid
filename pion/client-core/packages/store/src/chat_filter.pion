@@ -270,7 +270,7 @@ fn b01(b : Bool) -> base_codec::Json {
 
 /// Whether `a` comes before `b` in the list's order (`#window`'s sort): the pinned by when, then the latest active,
 /// then the station's place among `place`, its own order, its id.
-fn window_before(a : ChatWindowRow, b : ChatWindowRow, place : Map[String, Int]) -> Bool {
+pub fn window_before(a : ChatWindowRow, b : ChatWindowRow, place : Map[String, Int]) -> Bool {
   match (a.pinned_at, b.pinned_at) {
     (Some(pa), Some(pb)) => if pa != pb { return pa > pb }
     (Some(_), None) => return true
