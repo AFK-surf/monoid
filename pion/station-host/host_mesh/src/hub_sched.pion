@@ -119,7 +119,7 @@ fn Plane::hub_publish_sched(self : Plane, ws : String, secs : Int64) -> Unit {
   if kept.refused || kept.put == kept.mark() || !self.hub.machine.welcomed || !self.hub.announced.contains(ws) { return }
   match self.client.store.membership(ws,secs.to_double()) { Some(m) if m.rig.is_none() => (); _ => return }
   let deadline = clock_monotonic_us() / 1000L + HUB_REQUEST_MS
-  match self.hub_state_put_tracked(ws,HUB_SCHED_KIND,self.client.key.id,decoded(kept.value),deadline,0L,None) {
+  match self.hub_state_put_tracked(ws,HUB_SCHED_KIND,self.client.key.id,decoded(kept.value),deadline,0L,HubPutConfirm::NoConfirm) {
     Some(_) => kept.put = kept.mark()
     None => kept.wait()
   }

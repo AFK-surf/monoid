@@ -255,7 +255,7 @@ jobs:
           grep -Fx '# skipped 0' "$RUNNER_TEMP/host.tap"
           grep -Fx '# fail 0' "$RUNNER_TEMP/host.tap"
           grep -Fx '# fail 0' "$RUNNER_TEMP/live-peers.tap"
-          grep -Fx '# pass 25' "$RUNNER_TEMP/live-peers.tap"
+          grep -Fx '# pass 26' "$RUNNER_TEMP/live-peers.tap"
           grep -Fx '# skipped 1' "$RUNNER_TEMP/live-peers.tap"
           echo "STILLFAIL_MB_STATION_BIN=$binary" >> "$GITHUB_ENV"
       - if: always() && !cancelled()
@@ -581,9 +581,9 @@ jobs:
               pion/station-host/tests/e2e/hub-streams.test.ts station/test/mb-fault-lock-and-mesh.test.ts
               station/test/mb-fault-net-and-backpressure.test.ts
           - shard: moves-1
-            pass: 11
+            pass: 14
             files: >-
-              pion/station-host/tests/e2e/cmft-dispatch.test.ts pion/station-host/tests/e2e/comma-worker.test.ts
+              pion/station-host/tests/e2e/cmft-dispatch.test.ts pion/station-host/tests/e2e/cmft-v2-lifecycle.test.ts pion/station-host/tests/e2e/comma-control-plane.test.ts pion/station-host/tests/e2e/comma-worker.test.ts
               pion/station-host/tests/e2e/connect-peer-platform.test.ts pion/station-host/tests/e2e/copies-handoff.test.ts
               pion/station-host/tests/e2e/fault-replica-retire-faults.test.ts pion/station-host/tests/e2e/member-parity-final.test.ts
               pion/station-host/tests/e2e/plugins-install-sched.test.ts pion/station-host/tests/e2e/ways-told.test.ts

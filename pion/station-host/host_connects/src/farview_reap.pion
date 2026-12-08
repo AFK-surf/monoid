@@ -59,6 +59,18 @@ fn inherited_farview_record(data : String, root : String, relative : String, ses
   }
 }
 
+fn farview_remove_clean_dir(data : String, rel : String) -> Unit {
+  for entry in station_sys::read_dir_under_nofollow(data, rel).unwrap_or([]) {
+    let child = rel + "/" + entry.0
+    if entry.1 == "dir" {
+      farview_remove_clean_dir(data, child)
+    } else {
+      let _ = station_sys::unlink_under_nofollow(data, child)
+    }
+  }
+  let _ = station_sys::rmdir_under_nofollow(data, rel)
+}
+
 fn BrowserManager::reap_inherited_farview(self : BrowserManager, w : World, session : String) -> Result[Unit,String] {
   let root = "browser/farview/"+browser_chat_dir_name(session)
   let config = chrome_browser_setting(self.data_dir)
@@ -69,7 +81,11 @@ fn BrowserManager::reap_inherited_farview(self : BrowserManager, w : World, sess
   let exe = match install { Some(known) => known.host; None => "" }
   reap_farview_record(self.data_dir,root,root,session,exe)?
   for name in farview_tab_directories(self.data_dir,root) {
-    reap_farview_record(self.data_dir,root,root+"/tabs/"+name,session,exe)?
+    let rel = root+"/tabs/"+name
+    reap_farview_record(self.data_dir,root,rel,session,exe)?
+    if name.starts_with(".clean-") {
+      farview_remove_clean_dir(self.data_dir, rel)
+    }
   }
   Ok(())
 }
@@ -93,6 +109,12 @@ fn BrowserManager::adopt_farview_tabs(self : BrowserManager, w : World, children
   if names.contains("0") { ordered.push("0") }
   for name in names { if name != "0" { ordered.push(name) } }
   for name in ordered {
+    if name.starts_with(".clean-") {
+      let rel = root+"/tabs/"+name
+      reap_farview_record(self.data_dir,root,rel,session,install.host)?
+      farview_remove_clean_dir(self.data_dir, rel)
+      continue
+    }
     let number = base_codec::parse_int64_str(name).unwrap_or(-1L)
     if number < 0L || number >= 2147483647L || name != number.to_string() || numbers.contains(number.to_int()) { continue }
     let relative = root+"/tabs/"+name

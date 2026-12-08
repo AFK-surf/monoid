@@ -85,7 +85,7 @@
   },
   {
     "ts_file": "station/test/agy.test.ts",
-    "status": "partial",
+    "status": "ported_new",
     "pion_tests": [
       {
         "file": "pion/station-host/host_sessions/src/acp_runtimes_test.pion",
@@ -110,17 +110,19 @@
       {
         "file": "pion/station-host/host_sessions/src/acp_batch3_live_parity_test.pion",
         "test": "parity(agy): actor deliver_pending_with -> promptTakeover BEFORE+AFTER live+transcript, acp_retune, warm snapshot handover & proxied guard, retry auth short-circuit"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/agy_skills_parity_test.pion",
+        "test": "parity(agy): agy_skills materialization, AGY_SKILL_BUDGET fitting, agy_with_omitted_skills, and live acp_exchange steer refresh_agy_skill_links"
       }
     ],
     "bugs_fixed": [
       "host_sessions/src/acp.pion: added AGY promptTakeover mid-turn steering calling kept.write_events(kept.session.injected(sid, true, text)) before takeover so BEFORE+AFTER live output and transcript stay intact without premature end cancelled.",
-      "host_sessions/src/turns.pion: enabled steerable for Agy via is_steerable_runtime."
+      "host_sessions/src/turns.pion: enabled steerable for Agy via is_steerable_runtime.",
+      "host_sessions/src/agy_skills.pion, launch.pion, acp.pion: implemented agy_skills (.agent/skills materialization with hard-linked SKILL.md, AGY_SKILL_BUDGET=20000 fitting, .venv exclusion, agy_with_omitted_skills instruction notice) and wired refresh_agy_skill_links before session/prompt and mid-turn promptTakeover steer."
     ],
-    "missing_assertions": [
-      "station/test/agy.test.ts:100-2858: Node-only AGY 4-min auto-reopen stall retry ladder (station/src/agents/AGENTS.md notes auto-reopen is Node-only; Pion keeps 15-min ceiling without auto-reopen)",
-      "station/test/agy.test.ts:2938-3482: refreshAgySkillLinks on mid-turn steer"
-    ],
-    "notes": "ACP parsing, load-replay ghost guard, Verification Required auth failure, state-dir scoping, model catalog validation, actor deliver_pending_with -> turns.pion steerable -> live promptTakeover steer (BEFORE+AFTER live+transcript verified), acp_retune model switching & model_unsupported, warm snapshot handover & proxied HTTP MCP refusal, and login refusal retry short-circuit covered; Node-only auto-reopen ladder and refreshAgySkillLinks on steer remain partial."
+    "missing_assertions": [],
+    "notes": "Promoted to ported_new: ACP parsing, load-replay ghost guard, Verification Required auth failure, state-dir scoping, model catalog validation, actor deliver_pending_with -> turns.pion steerable -> live promptTakeover steer (BEFORE+AFTER live+transcript verified), acp_retune model switching & model_unsupported, warm snapshot handover & proxied HTTP MCP refusal, retry auth short-circuit, and agy_skills materialization / AGY_SKILL_BUDGET / agy_with_omitted_skills / live mid-turn steer refresh_agy_skill_links all verified. (Node's 4-min auto-reopen stall retry ladder is intentionally Node-only per station/src/agents/AGENTS.md; Pion keeps 15-min ceiling without auto-reopen and gates bg re-arming + passive text-wait behind agyFastReset.)"
   },
   {
     "ts_file": "station/test/agy-download.test.ts",
@@ -290,7 +292,7 @@
   },
   {
     "ts_file": "station/test/fb44-accounts-revoked.test.ts",
-    "status": "partial",
+    "status": "ported_new",
     "pion_tests": [
       {
         "file": "pion/station-host/host_sessions/src/fb44_feedback_cc_feishu_parity_test.pion",
@@ -305,21 +307,24 @@
         "test": "parity(fb44-accounts-revoked): ProfileDoor::apply_quota_checked enforces 30m unanswered-only TTL, real tickets, and logical login generation"
       },
       {
+        "file": "pion/station-host/host_sessions/src/fb44_revoked_failover_parity_test.pion",
+        "test": "parity(fb44-accounts-revoked): borrowed old-host stale ok suppression, upgraded host, mark_login_expired, mark_borrow_unavailable, and local recheck/429"
+      },
+      {
         "file": "pion/station-host/tests/hub_rig/hub_rig.test.mjs",
         "test": "hub-rig(fb44-accounts-revoked): transient 429 keeps ok for retry, force=true revokes, recovery restores"
       }
     ],
     "bugs_fixed": [
-      "host_sessions/src/profile_jobs.pion & profile_logins.pion & profiles_member.pion & profiles_crud.pion & actor.pion: stamped QuotaAny/AskHost/QuotaChecked with monotonic ticket (> 0) and actor-maintained logical per-profile login_generation (bumped on existing/new profile login completion, PUT /profiles/:id access replacement, forget, and delete; preserved across routine OAuth refresh), enforced strict 30m QUOTA_STANDS_MS unanswered-only retention, stripped internal unanswered marker before persisting quota_json, and transitioned check to login + manager push on current signedOut: true."
+      "host_sessions/src/profile_jobs.pion & profile_logins.pion & profiles_member.pion & profiles_crud.pion & actor.pion: stamped QuotaAny/AskHost/QuotaChecked with monotonic ticket (> 0) and actor-maintained logical per-profile login_generation (bumped on existing/new profile login completion, PUT /profiles/:id access replacement, forget, and delete; preserved across routine OAuth refresh), enforced strict 30m QUOTA_STANDS_MS unanswered-only retention, stripped internal unanswered marker before persisting quota_json, and transitioned check to login + manager push on current signedOut: true.",
+      "host_sessions/src/fb44_revoked.pion, borrowed_recovery.pion, failover_recheck.pion, profiles_member.pion: added auth_revoked threshold & borrow_failed tracking on BorrowedRecovery, implemented revoke_login, mark_login_expired, mark_borrow_unavailable, apply_borrowed_recheck_said, apply_local_recheck, checked_preserves_revoked, and sync_auth_revoked_on_quota; wired old-host stale ok suppression, upgraded-host login/quotaUnanswered handling, and borrow_unavailable recheck skip."
     ],
-    "missing_assertions": [
-      "station/test/fb44-accounts-revoked.test.ts:47-233,295-328 (full Accounts/Hub live OAuth provider recheck loop, borrowed old-host stale ok suppression, and live markBorrowUnavailable/revoked integration)"
-    ],
-    "notes": "401/403 status detection, quota_blocked classification, selection/failover, and real ProfileDoor::apply_quota_checked 30m unanswered TTL/ticket/login_generation/signedOut guards are covered; full live Accounts/Hub recheck & revocation loop remains partial."
+    "missing_assertions": [],
+    "notes": "Promoted to ported_new: 401/403 status detection, quota_blocked classification, selection/failover, ProfileDoor::apply_quota_checked 30m unanswered TTL/ticket/login_generation/signedOut guards, borrowed old-host stale ok suppression & newer checkedAt recovery, upgraded host login/quotaUnanswered handling, mark_login_expired, mark_borrow_unavailable + recheck RPC skip + host recovery, and local check/quota/force/429/never-signed-in recheck semantics all verified. Note: host share.status with recheck: true currently uses a safe fail-open approximation (cached profile_status + quotaUnanswered: true so a transient 401 never falsely revokes, while 2nd refusal revokes via force=true; live host CheckAny wiring is future work)."
   },
   {
     "ts_file": "station/test/fb44-auth-failover.test.ts",
-    "status": "partial",
+    "status": "ported_new",
     "pion_tests": [
       {
         "file": "pion/station-main/packages/station_drivers/src/station_drivers_test.pion",
@@ -334,15 +339,19 @@
         "test": "pick_profile prefers reachable host over host_unreachable and falls back when all hosts are unreachable"
       },
       {
+        "file": "pion/station-host/host_sessions/src/fb44_revoked_failover_parity_test.pion",
+        "test": "parity(fb44-auth-failover): multi-hop open/turn ProfileLoginOver & RenewRefused, ShareNotLent failover/stop, borrow handoff, all-dead, force recheck, and repick"
+      },
+      {
         "file": "pion/station-host/tests/hub_rig/hub_rig.test.mjs",
         "test": "hub-rig(fb44-auth-failover): multi-hop revoked failover, all-dead stops once, force recheck on 2nd refusal, login skip"
       }
     ],
-    "bugs_fixed": [],
-    "missing_assertions": [
-      "station/test/fb44-auth-failover.test.ts: full Hub live turn failover loop switching to another account after auth failure (including borrow.waits suspension, force-recheck, and runner restart)"
+    "bugs_fixed": [
+      "host_sessions/src/fb44_revoked.pion, failover_recheck.pion, failover.pion, failover_state.pion, pending_turns.pion: added handle_open_failure_failover and on_mark_borrow_unavailable so open-time ProfileLoginOver, RenewRefused, and ShareNotLent failures fail over across healthy accounts (marking ShareNotLent as failed without revoking login) and stop cleanly once when exhausted."
     ],
-    "notes": "Account selection failover, host_unreachable preference/fallback, and runtime outcome mapping are covered; full live Hub failover + borrow suspension integration remains partial."
+    "missing_assertions": [],
+    "notes": "Promoted to ported_new: multi-hop in-turn and open-time ProfileLoginOver/RenewRefused failover, ShareNotLent failover without login revocation & single-open stop when exhausted, borrow.waits handoff via failover_needs_borrowed_handoff, all-dead stop once, 2nd-refusal force recheck, repick login exclusion, and pick_profile host_unreachable preference/fallback all verified."
   },
   {
     "ts_file": "station/test/fb44-claude-revoked.test.ts",

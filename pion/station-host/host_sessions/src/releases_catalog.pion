@@ -199,18 +199,15 @@ fn parse_wait_spec_json(spec : String) -> Result[base_codec::Json, String] {
   Err("invalid wait condition: " + s + " (expected pr:N, fix:FB-N, commit:SHA, version:0.x.y, or after:0.x.y)")
 }
 
-fn read_auto_update_when(w : World, data : String) -> Option[base_codec::Json] {
-  match fs_read(w, data + "/config.json") {
-    Ok(text) => match base_codec::json_parse(text) {
-      Ok(cfg) => match base_codec::json_get(cfg, "autoUpdateWhen") {
-        Some(Obj(fs)) => Some(base_codec::json_obj(fs))
-        _ => None
-      }
-      Err(_) => None
-    }
-    Err(_) => None
+fn format_auto_when_labels(aw : base_codec::Json) -> Option[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  match base_codec::json_get(aw, "wait") {
+    Some(Arr(ws)) => { for w in ws { let (k, v) = (field(w, "kind"), match base_codec::json_get(w, "value") { Some(Str(s)) => s; Some(Num(n, _)) => n.to_int64().to_string(); _ => "" }); if v != "" { out.push(base_codec::json_str(if k == "pr" { "#" + v } else if k == "fix" { "FB-" + v } else if k == "commit" { "commit " + (if v.length() > 12 { v.slice(0, 12) } else { v }) } else if k == "version" { ">= " + v } else if k == "after" { "> " + v } else { v })) } } }
+    _ => ()
   }
+  if out.length() > 0 { Some(base_codec::json_arr(out)) } else { None }
 }
+fn read_auto_update_when(w : World, data : String) -> Option[base_codec::Json] { match fs_read(w, data + "/config.json") { Ok(t) => match base_codec::json_parse(t) { Ok(c) => match base_codec::json_get(c, "autoUpdateWhen") { Some(aw) => format_auto_when_labels(aw); _ => None }; _ => None }; _ => None } }
 
 // P1-6: Read the real `OVERRIDE` file written in the app directory (station/src/updates/override.ts:79, update.pion:773).
 fn read_release_override_json(app_dir : String) -> Option[base_codec::Json] {

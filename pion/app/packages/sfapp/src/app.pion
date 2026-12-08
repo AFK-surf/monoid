@@ -170,6 +170,13 @@ fn pages_shell(src : sfbase::Source, wide : Bool, window_width : Double, now : (
       }
     },
     beside_room: fn() { wide && sfbase::app.nav.top() is .Chat(_) },
+    // (a page of the open web tapped in the chat in view: its side panel's tab, sfdesk's web_page_beside)
+    web_beside: fn(url, owner, epoch) {
+      match sfbase::app.nav.top() {
+        .Chat(r) if wide => sfdesk::web_page_beside(src, r, url, owner, epoch)
+        _ => false
+      }
+    },
     back: fn() { back_where(src, wide, now) },
     show: fn() {
       if wide {
@@ -702,6 +709,8 @@ fn app_looks_told(root : view::View, src : sfbase::Source, words_set? : Bool, ho
     guard a is Some(a) else { return }
     sfbase::appearance_from_prefs(a.0, a.1) |> ignore
     sf::set_shortcuts(sfdesk::tip_keys(src))
+    // (links tapped before the prefs came, opened now: sfbase's open_web_link)
+    sfbase::web_prefs_came(a.0)
   })
   guard words_set else { return }
   // (how text is set as chosen before the core has it too: what the faces are told of it, as of the press)

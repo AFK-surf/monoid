@@ -21,6 +21,8 @@ pub enum MemoryMsg {
   // A directory of the agents' home changed, by where it is in it.
   Changed(String)
   Rosters
+  // The Hub mirror's memory state for `ws` changed (remote state.event or CAS mismatch).
+  HubChanged(String)
   // A person's edit: the workspace ("": the home's), the path, the text, the base hash ("\u{0}": none) and where the
   // answer (`[status, body]` as JSON) goes.
   Edit(String, String, String, String, Channel[String])
@@ -37,6 +39,7 @@ pub struct MemoryHandle {
   peers : host_mesh::PeerQueue
   answers : host_mesh::ReplyQueue
   latch : host_mesh::RosterLatch
+  hub_mem : host_mesh::HubMemoryLatch
   stop : host_runtime::CancelToken
   // Each workspace whose `PROJECTS.jsonl` changed here or came from a station (`onProjectsChanged`), told on as it
   // changes (`projects_told`).
@@ -76,10 +79,22 @@ struct Levels {
 }
 
 pub fn MemoryHandle::start(w : World, s : Scope, data : String, program : String, plane : host_mesh::PlaneInbox) -> MemoryHandle {
-  let h = MemoryHandle::{ input: Channel::new(0), peers: host_mesh::PeerQueue::new(), answers: host_mesh::ReplyQueue::new(), latch: host_mesh::RosterLatch::new(), stop: host_runtime::CancelToken::new(), projects: Channel::new(0) }
+  let h = MemoryHandle::{ input: Channel::new(0), peers: host_mesh::PeerQueue::new(), answers: host_mesh::ReplyQueue::new(), latch: host_mesh::RosterLatch::new(), hub_mem: host_mesh::HubMemoryLatch::new(), stop: host_runtime::CancelToken::new(), projects: Channel::new(0) }
   spawn(s, fn() -> Unit { while true { match h.peers.recv() { Some(r) => if r.is_cancelled() { r.discard_spool() } else if !h.input.send(MemoryMsg::Peer(r)) { break }; None => break } } })
   spawn(s, fn() -> Unit { while true { match h.answers.recv() { Some(r) => if !h.input.send(MemoryMsg::Heard(r)) { break }; None => break } } })
   spawn(s, fn() -> Unit { while h.latch.wait() { if !h.input.send(MemoryMsg::Rosters) { break } } })
+  spawn(s, fn() -> Unit {
+    while true {
+      match h.hub_mem.wait() {
+        Some(workspaces) => {
+          for ws in workspaces {
+            if !h.input.send(MemoryMsg::HubChanged(ws)) { return }
+          }
+        }
+        None => break
+      }
+    }
+  })
   spawn(s, fn() -> Unit { run_memory_watch(w, data, h.input, h.stop) })
   spawn(s, fn() -> Unit {
     let prog = MemoryProgram::new(program, data + "/share/memory")
@@ -97,6 +112,7 @@ pub fn MemoryHandle::start(w : World, s : Scope, data : String, program : String
   })
   let _ = plane.serve(["memory."], base_codec::json_obj([("memory", base_codec::json_int(1))]), h.peers, 0L)
   let _ = plane.watch_rosters_latch(h.latch)
+  plane.watch_hub_memory(h.hub_mem)
   h
 }
 
@@ -104,6 +120,7 @@ pub fn MemoryHandle::stop(self : MemoryHandle) -> Unit {
   host_runtime::cancel(self.stop)
   let _ = self.input.send(MemoryMsg::Halt)
   self.latch.close()
+  self.hub_mem.close()
   self.projects.close()
   self.peers.close()
   self.answers.close()
@@ -155,6 +172,10 @@ fn Memory::run(self : Memory, w : World, l : Levels, h : MemoryHandle, plane : h
       }
       Ok(Some(Heard(r))) => self.heard(w, l, h, plane, r)
       Ok(Some(Rosters)) => self.look_all(w, l, h, plane)
+      Ok(Some(HubChanged(ws))) => {
+        self.hub_changed_on(l, ws)
+        self.look_all(w, l, h, plane)
+      }
       Ok(Some(Changed(rel))) => self.changed(l, rel)
       Ok(Some(Edit(ws, path, text, base, reply))) => {
         let (status, body) = self.edit(ws, path, text, if base == "\u{0}" { None } else { Some(base) })
@@ -258,20 +279,45 @@ fn before(e : String) -> Bool {
   l.contains("unsupported peer method") || l.contains("unknown memory method") || l.contains("session and task key are required") || l.contains("unsupported peer request") || l.contains("unknown method")
 }
 
+fn Memory::hub_changed_on(self : Memory, l : Levels, ws : String) -> Unit {
+  let _ = self
+  let key = ws + "|" + host_mesh::hub_peer_id()
+  let _ = l.level_at.remove(key)
+  let _ = l.retries.remove(key)
+}
+
 // `#lookAll`: each workspace's files looked at, and each station of it brought level where it is not yet.
 fn Memory::look_all(self : Memory, w : World, l : Levels, h : MemoryHandle, plane : host_mesh::PlaneInbox) -> Unit {
+  self.look_all_on(clock_now_ms(w), l, plane, fn(rws : String, rpeer : String, token : Int64, request : base_codec::Json) -> Unit {
+    let _ = plane.ask_to(Some(rws), rpeer, request, None, host_mesh::Reply::{ queue: h.answers, token: token, wake: 0L })
+  }, on_err=fn(line : String) -> Unit { log_memory(w, line) })
+}
+
+fn Memory::look_all_on(
+  self : Memory,
+  now_ms : Int64,
+  l : Levels,
+  plane : host_mesh::PlaneInbox,
+  send_req : (String, String, Int64, base_codec::Json) -> Unit,
+  on_err : (String) -> Unit = fn(_ : String) -> Unit { () },
+) -> Unit {
   let store = self.store()
   let st = match store.state { Some(s) => s; None => return }
   if st.rig.is_some() { return }
-  for m in store.full_memberships(clock_now_ms(w).to_double() / 1000.0) {
+  for m in store.full_memberships(now_ms.to_double() / 1000.0) {
     let ws = m.workspace
+    let via_hub = plane.hub_carries_ws(ws)
     let peers : Array[String] = []
-    for p in m.peers { match base_codec::json_get(p, "id") { Some(Str(id)) if memory_hex64(id) && id != st.station => peers.push(id); _ => () } }
-    if !self.kept.contains(ws) || self.dirty.contains(ws) {
-      match self.look(ws) { Err(e) => { log_memory(w, "the memory's files not read: " + e); continue }; Ok(_) => () }
+    if via_hub {
+      peers.push(host_mesh::hub_peer_id())
+    } else {
+      for p in m.peers { match base_codec::json_get(p, "id") { Some(Str(id)) if memory_hex64(id) && id != st.station => peers.push(id); _ => () } }
     }
-    // (none asked before the mesh listens: the plane's roster watch says when it does)
-    if plane.on_mesh() { for p in peers { self.bring(w, l, h, plane, p, ws) } }
+    if !self.kept.contains(ws) || self.dirty.contains(ws) {
+      match self.look(ws) { Err(e) => { on_err("the memory's files not read: " + e); continue }; Ok(_) => () }
+    }
+    // (none asked before the mesh listens unless the hub carries this workspace)
+    if via_hub || plane.on_mesh() { for p in peers { self.bring_on(l, p, ws, send_req) } }
   }
 }
 
@@ -328,10 +374,10 @@ fn Memory::heard_on(
 ) -> Unit {
   let run = match l.runs.get(token) { Some(x) => x; None => return }
   match result {
-    Err(e) => self.level_failed_on(l, token, e, stopping, on_err)
+    Err(e) => self.level_failed_on(l, token, e, stopping, on_done, on_err)
     Ok(got) => match self.step_on(l, token, run, got, send_req, on_done) {
       Ok(_) => ()
-      Err(e) => self.level_failed_on(l, token, e, stopping, on_err)
+      Err(e) => self.level_failed_on(l, token, e, stopping, on_done, on_err)
     }
   }
 }
@@ -476,7 +522,7 @@ fn Memory::put_next_on(
   Ok(())
 }
 
-fn Memory::level_failed_on(self : Memory, l : Levels, token : Int64, e : String, stopping : Bool, on_err : (String) -> Unit) -> Unit {
+fn Memory::level_failed_on(self : Memory, l : Levels, token : Int64, e : String, stopping : Bool, on_done : () -> Unit, on_err : (String) -> Unit) -> Unit {
   let run = match l.runs.get(token) { Some(r) => r; None => return }
   let key = run.ws + "|" + run.peer
   let _ = l.runs.remove(token)
@@ -484,6 +530,12 @@ fn Memory::level_failed_on(self : Memory, l : Levels, token : Int64, e : String,
   if before(e) {
     l.level_at.set(key, match self.kept.get(run.ws) { Some(k) => k.word(); None => "" })
     let _ = l.retries.remove(key)
+    return
+  }
+  // (the hub kept another station's version written meanwhile, now taken: brought level again at once, merging it)
+  if e == "cas_mismatch" || e.starts_with("cas_mismatch:") {
+    let _ = l.retries.remove(key)
+    if !stopping { on_done() }
     return
   }
   on_err("the memory was not brought level with a station " + (if run.peer.length() > 12 { run.peer.slice(0, 12) } else { run.peer }) + " of " + run.ws + ": " + e)

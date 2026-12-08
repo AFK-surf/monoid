@@ -83,6 +83,11 @@ fn tab_let_go(src : sfbase::Source, r : sfbase::ChatRef, tab : String, closing_t
     Some(("terminal", station, terminal)) => sfpages::terminal_left(station, terminal)
     _ => ()
   }
+  // (a page of the open web: its view closed, unless the stack or a window has it)
+  match web_tab(tab) {
+    Some((id, _, _)) => sfbase::web_tab_left(id)
+    Option::None => ()
+  }
   // (a file in the viewer: what it read)
   sfbase::tab_viewer_let_go(tabs_key(r), tab)
   match tab_job(tab) {
