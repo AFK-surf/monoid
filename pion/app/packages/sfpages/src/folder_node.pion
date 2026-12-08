@@ -472,8 +472,8 @@ pub fn folder_head_node(parent : view::View, src : sfbase::Source, f : FolderOf,
         }
       }, loc="src/sfpages/folder_node.pion@stillfail")
     }, loc="src/sfpages/folder_node.pion@stillfail")
-    // what the folder is filtered by, where it can be read
-    h.show(fn() { match drive_folder(src, at.station, root, at.path) { (None, Some(_)) => false, _ => true } }, at_once=true, fn(fl) {
+    // what the folder is filtered by, once its 搜索 is pressed, where it can be read
+    h.show(fn() { b.filter_shown() && (match drive_folder(src, at.station, root, at.path) { (None, Some(_)) => false, _ => true }) }, at_once=true, fn(fl) {
       folder_filter_node(fl, b)
     }, loc="src/sfpages/folder_node.pion@stillfail")
   }, loc="src/sfpages/folder_node.pion@stillfail")
@@ -574,6 +574,13 @@ pub fn folder_actions_node(parent : view::View, src : sfbase::Source, f : Folder
         []
       }
     }))
+    // (搜索: the folder's filter put out under its head, or away and emptied; lit while it is out)
+    let search = row.box(fn(p) {
+      p.drops(.Is(folder_drop_search), loc="src/sfpages/folder_node.pion@stillfail") |> ignore
+      sf::icon_button_node(p, "search", fn() { sf::t("common.search") }, fn() { b.show_filter(!signals::untracked(fn() { b.filter_shown() })) }, tips?=tips, ink=fn() { lit(b.filter_shown()) }, on=fn() { b.filter_shown() }, loc="src/sfpages/folder_node.pion@stillfail")
+      |> ignore
+    }, loc="src/sfpages/folder_node.pion@stillfail")
+    parts.push((search, fn() { [Some(sf::menu_item_of(sf::t("common.search"), fn() { b.show_filter(!b.filter_shown()) }, icon="search"))] }))
     let up = row.box(fn(p) {
       p.drops(.Is(folder_drop_upload), loc="src/sfpages/folder_node.pion@stillfail").laid_nowhere(.By(fn() { !write() }), loc="src/sfpages/folder_node.pion@stillfail") |> ignore
       sf::icon_button_node(p, "upload", fn() { sf::t("web-pages.drive.upload") }, upload, tips?=tips, loc="src/sfpages/folder_node.pion@stillfail") |> ignore
@@ -842,25 +849,38 @@ fn upload_size(u : sfbase::DvUpload) -> Double {
 
 ///|
 /// What the folder shown is filtered by (its rows and the keys over them: only the entries whose names have it), in
-/// `parent`: the library's line, a search's mark before what is typed, × to empty it while it holds something; as wide
-/// as its words need on a wide page, across a phone's.
+/// `parent`, out once the folder's 搜索 is pressed: the library's line taking the keys as it comes, a search's mark
+/// before what is typed, × after it (emptying what is typed; with nothing typed, putting it away); as wide as its words
+/// need on a wide page, across a phone's.
 fn folder_filter_node(parent : view::View, b : Browse) -> Unit {
   // (a field of its own: the place's filter is shown by each tree it is in, an old one leaving as the next comes)
   let field = ui::Field::new()
   parent.box(fn(fb) {
     fb.reacts(fn() { b.filter_typed() }, fn(words) { if signals::untracked(fn() { field.text() }) != words { field.set(words) } })
-    fb.reacts(fn() { field.text() }, fn(words) { b.set_filter(words) }, at_start=false)
     sf::style_node(fb, fn() { if sf::look_node(fb) is .Narrow { folder_filter_across() } else { folder_filter_at() } }, loc="src/sfpages/folder_node.pion@stillfail")
-    sf::input_node(fb, field, placeholder=sf::t("web-pages.drive.filter"), small=true, lead=fn(l) { sf::icon_node(l, "search", picker_search_icon, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/folder_node.pion@stillfail") |> ignore }, end=fn(e) {
-      e.show(fn() { field.text() != "" }, at_once=true, fn(x) {
-        // (concentric with the capsule's end: as far in from it as from its top)
+    sf::input_node(fb, field, placeholder=sf::t("web-pages.drive.filter"), small=true, edited=fn(words) { b.set_filter(words) }, lead=fn(l) { sf::icon_node(l, "search", picker_search_icon, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/folder_node.pion@stillfail") |> ignore }, end=fn(e) {
+      // (concentric with the capsule's end: as far in from it as from its top; 清除 while something is typed, 关闭 else)
+      e.pick(fn() { field.text() != "" }, at_once=true, fn(x, typed) {
         x.box(fn(c) {
           sf::style_node(c, fn() { folder_filter_clear_at() }, loc="src/sfpages/folder_node.pion@stillfail")
-          sf::icon_button_node(c, "close", fn() { sf::t("web-pages.drive.pickClear") }, fn() { b.set_filter("") }, size=picker_clear, icon_size=picker_clear_icon, loc="src/sfpages/folder_node.pion@stillfail")
+          sf::icon_button_node(c, "close", fn() { sf::t(if typed { "web-pages.drive.pickClear" } else { "common.close" }) }, fn() {
+            if typed {
+              b.set_filter("")
+            } else {
+              b.show_filter(false)
+            }
+          }, size=picker_clear, icon_size=picker_clear_icon, loc="src/sfpages/folder_node.pion@stillfail")
           |> ignore
         }, loc="src/sfpages/folder_node.pion@stillfail")
         |> ignore
       }, loc="src/sfpages/folder_node.pion@stillfail")
+    })
+    |> ignore
+    // (put out by its 搜索: what is typed goes in it at once, asked as the node is made, not in its making)
+    fb.reacts(fn() { b.filter_shown() }, fn(out) {
+      if out && b.filter_focus_taken() {
+        field.focus()
+      }
     })
     |> ignore
   }, loc="src/sfpages/folder_node.pion@stillfail")

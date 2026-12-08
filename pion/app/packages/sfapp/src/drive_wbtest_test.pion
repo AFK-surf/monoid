@@ -272,3 +272,47 @@ test "a folder's buttons said to a screen reader: 上传文件, 新建文件夹,
   if !(t.query(.Button, label="新建文件夹") is Some(_)) { panic("assertion failed at drive_wbtest.mbt:258: expected true") }
   if !(t.query(.Button, label="更多操作") is Some(_)) { panic("assertion failed at drive_wbtest.mbt:259: expected true") }
 }
+
+///|
+test "a folder's 搜索 puts its filter out under its head, taking the keys; × with nothing typed or 搜索 again puts it away" {
+  let t = drive_tester("drive")
+  // (none till it is asked for: the rows right under the head)
+  if t.find("筛选此文件夹") is Some(_) { panic("no filter before 搜索 is pressed") }
+  let (_, row_before) = collections::opt_unwrap(t.find("设计稿"))
+  t.click(.Button, label="搜索")
+  t.draw()
+  if !(t.find("筛选此文件夹") is Some(_)) { panic("搜索 puts the filter out") }
+  let (_, row_open) = collections::opt_unwrap(t.find("设计稿"))
+  if !(row_open > row_before) { panic("the rows under the filter while it is out") }
+  // what is typed goes in it, a while after it came out too: × then empties it (清除), the filter staying out
+  t.run_for(600.0)
+  t.type_text("稿")
+  t.draw()
+  if !(t.query(.Button, label="清除") is Some(_)) { panic("typed in as it came out: × empties it") }
+  // (what the core answers of it, and what it draws anew for it, keep what is typed)
+  t.run_for(1000.0)
+  if !(t.query(.Button, label="清除") is Some(_)) { panic("what is typed kept as the core answers it") }
+  t.click(.Button, label="清除")
+  t.draw()
+  if !(t.find("筛选此文件夹") is Some(_)) || !(t.query(.Button, label="关闭") is Some(_)) { panic("emptied, still out") }
+  // × with nothing typed: put away
+  t.click(.Button, label="关闭")
+  t.draw()
+  if t.find("筛选此文件夹") is Some(_) { panic("× with nothing typed puts it away") }
+  let (_, row_shut) = collections::opt_unwrap(t.find("设计稿"))
+  if row_shut != row_before { panic("the rows back where they were") }
+  // 搜索 again and again: out, then away
+  t.click(.Button, label="搜索")
+  t.draw()
+  if !(t.find("筛选此文件夹") is Some(_)) { panic("out again") }
+  t.click(.Button, label="搜索")
+  t.draw()
+  if t.find("筛选此文件夹") is Some(_) { panic("搜索 pressed again puts it away") }
+  // another folder: its own page, no filter out
+  t.click(.Button, label="搜索")
+  t.draw()
+  t.tap_text("设计稿")
+  nav_rested(t)
+  if !(t.find("配色说明.md") is Some(_)) { panic("in the folder") }
+  if t.find("筛选此文件夹") is Some(_) { panic("another folder shows no filter") }
+}

@@ -32,7 +32,8 @@ pub struct BrowseDoes {
 /// are two), where it last told the core it is, what the core last said of it (kept while another folder is read, as
 /// columns keep the choice that opened it), the row whose name is being changed (`folder\nname`) and its field, the row
 /// to bring into view (told as it is asked, taken once by the list that shows it), what its folder is filtered by and
-/// the folder it was typed in (`filter_at`: let go as another folder is shown).
+/// the folder it was typed in (`filter_at`: let go as another folder is shown), whether its field is out (`filter_open`:
+/// the folder's 搜索 pressed) and whether it is to take the keys as it comes (`filter_focus`).
 struct BrowsePlace {
   name : String
   mut told : String
@@ -43,6 +44,8 @@ struct BrowsePlace {
   show : signals::Signal[Option[String]]
   filter : signals::Signal[String]
   mut filter_at : String
+  filter_open : signals::Signal[Bool]
+  mut filter_focus : Bool
 }
 
 ///|
@@ -66,6 +69,8 @@ fn browse_place(key : String) -> BrowsePlace {
         show: signals::signal(Option::None),
         filter: signals::signal(""),
         filter_at: "",
+        filter_open: signals::signal(false),
+        filter_focus: false,
       }
       browse_places.set(key, p)
       p
@@ -125,6 +130,38 @@ fn filter_folder(at : sfbase::DriveAt) -> String {
 /// a place's two kept the same by it).
 pub fn Browse::filter_typed(self : Browse) -> String {
   browse_place(self.key).filter.get()
+}
+
+///|
+/// Whether the filter of the folder shown is out (its field under the folder's head), read as it changes.
+pub fn Browse::filter_shown(self : Browse) -> Bool {
+  browse_place(self.key).filter_open.get()
+}
+
+///|
+/// The filter of the folder shown put out, its field taking the keys as it comes; or put away, emptied.
+pub fn Browse::show_filter(self : Browse, on : Bool) -> Unit {
+  let p = browse_place(self.key)
+  if on {
+    p.filter_focus = true
+  } else {
+    p.filter_focus = false
+    if p.filter.untracked() != "" {
+      p.filter.set("")
+    }
+  }
+  if p.filter_open.untracked() != on {
+    p.filter_open.set(on)
+  }
+}
+
+///|
+/// Whether the filter's field is to take the keys as it comes, taken once (the field just put out).
+pub fn Browse::filter_focus_taken(self : Browse) -> Bool {
+  let p = browse_place(self.key)
+  let was = p.filter_focus
+  p.filter_focus = false
+  was
 }
 
 ///|
@@ -192,6 +229,7 @@ pub fn Browse::follow(self : Browse, v : view::View, src : sfbase::Source) -> Un
       p.filter_at = here
       if had {
         p.filter.set("")
+        p.filter_open.set(false)
       }
     }
   })
