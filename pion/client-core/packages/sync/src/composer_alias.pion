@@ -397,20 +397,21 @@ fn ComposerManager::before_draft_json(self : ComposerManager, key : String) -> (
   }
 }
 
-fn ComposerManager::read_state_checked(self : ComposerManager, key : String) -> Option[ComposerState] {
+fn ComposerManager::read_state_checked(self : ComposerManager, key : String, allow_uncommitted : Bool = false) -> (Option[ComposerState], Bool) {
   match self.kept_draft_read(key) {
-    DraftRead::Found(j) => Some(self.state_from_draft(j))
-    DraftRead::ReadErr => None
+    DraftRead::Found(j) => (Some(self.state_from_draft(j)), true)
+    DraftRead::ReadErr => (None, false)
     DraftRead::Missing => match self.before_draft_json(key) {
-      (Some(b), true) => Some(self.state_from_draft(b))
-      (None, true) => Some(self.state_from_draft(base_codec::json_null()))
-      (_, false) => None
+      (Some(b), true) => (Some(self.state_from_draft(b)), true)
+      (Some(b), false) => if allow_uncommitted { (Some(self.state_from_draft(b)), false) } else { (None, false) }
+      (None, true) => (Some(self.state_from_draft(base_codec::json_null())), true)
+      (None, false) => (None, false)
     }
   }
 }
 
 fn ComposerManager::read_state(self : ComposerManager, key : String) -> ComposerState {
-  match self.read_state_checked(key) {
+  match self.read_state_checked(key, allow_uncommitted=true).0 {
     Some(s) => s
     None => self.state_from_draft(base_codec::json_null())
   }
@@ -428,7 +429,7 @@ fn ComposerManager::forget_key(self : ComposerManager, key : String) -> Unit {
 /// `composer.ts` `#state(key)`: joins `[original, made]` aliases keeping the latest actual user edit
 /// (`edited`), falling back to persisted canonical `alias` draft on reload, and consolidating atomically in SQLite.
 /// Returns `None` if SQLite fails while loading either key so callers never mutate or overwrite an unreadable draft.
-fn ComposerManager::try_state_for(self : ComposerManager, raw_key : String) -> Option[ComposerState] {
+fn ComposerManager::try_state_for(self : ComposerManager, raw_key : String, allow_uncommitted : Bool = false) -> Option[ComposerState] {
   let keys = self.alias_keys(raw_key)
   let key = keys[0]
   let before = self.states.get(key)
@@ -438,13 +439,15 @@ fn ComposerManager::try_state_for(self : ComposerManager, raw_key : String) -> O
         self.touch_state_lru(key)
         return Some(existing)
       }
-      None => match self.read_state_checked(key) {
-        Some(s) => {
-          self.states.set(key, s)
-          self.touch_state_lru(key)
+      None => match self.read_state_checked(key, allow_uncommitted=allow_uncommitted) {
+        (Some(s), cache_ok) => {
+          if cache_ok {
+            self.states.set(key, s)
+            self.touch_state_lru(key)
+          }
           return Some(s)
         }
-        None => return None
+        (None, _) => return None
       }
     }
   }
@@ -473,7 +476,7 @@ fn ComposerManager::try_state_for(self : ComposerManager, raw_key : String) -> O
         }
         _ => match before {
           Some(b) => b
-          None => match self.read_state_checked(key) {
+          None => match self.read_state_checked(key, allow_uncommitted=allow_uncommitted).0 {
             Some(st_read) => st_read
             None => return None
           }
@@ -518,7 +521,7 @@ fn ComposerManager::try_state_for(self : ComposerManager, raw_key : String) -> O
     s.rev = was_rev
     s.version = was_ver
     s.joined = was_joined
-    return None
+    return if allow_uncommitted { Some(s) } else { None }
   }
   self.draft_saves.remove(key)
   self.draft_saves.remove(alias)
@@ -534,9 +537,10 @@ fn ComposerManager::try_state_for(self : ComposerManager, raw_key : String) -> O
   Some(s)
 }
 
-/// Read-only view accessor: returns an uncached empty state when SQLite cannot read the draft.
+/// Read-only view accessor: preserves uncommitted alias state on consolidation TX failure, and falls back to an
+/// uncached empty state when SQLite cannot read the draft.
 fn ComposerManager::state_for(self : ComposerManager, raw_key : String) -> ComposerState {
-  match self.try_state_for(raw_key) {
+  match self.try_state_for(raw_key, allow_uncommitted=true) {
     Some(s) => s
     None => self.state_from_draft(base_codec::json_null())
   }
