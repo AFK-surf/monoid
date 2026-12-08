@@ -84,6 +84,8 @@ test("the releases bucket serves the station's releases and the apps' builds, an
   assert.equal(releaseType("node/other.tar.gz"), null);
   assert.equal(releaseType("desktop/stillfail-mac.yml"), "text/yaml; charset=utf-8");
   assert.equal(releaseType("desktop/stillfail-0.1.1092-arm64-mac.zip"), "application/zip");
+  assert.equal(releaseType("desktop/stillfail-0.1.1092-arm64-mac.dmg"), "application/x-apple-diskimage");
+  assert.equal(releaseType("desktop/monoid-beta-0.1.1092-arm64-mac.dmg"), "application/x-apple-diskimage");
   assert.equal(releaseType("desktop/stillfail-0.1.1092-arm64-mac.zip.blockmap"), "application/octet-stream");
   // The Mac app's own updater's feeds (mbui's, in the Electron app's place), naming the zips above.
   assert.equal(releaseType("mac/latest.json"), "application/json");

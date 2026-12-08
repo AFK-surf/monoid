@@ -268,7 +268,13 @@ mac() {
   # (UNSIGNED=1, as scripts/release.sh's: trying it out, signed ad hoc; never put)
   grep -q '^codesign: Authority=' "$C/mac-sign.log" || [ -n "${UNSIGNED:-}" ] || { echo "beta: the app is not signed with an identity" >&2; exit 1; }
   cp "$zip" "$RELEASE_DIR/mac/app-$variant.zip"
-  summary "- macOS app ($variant) 0.1.$n: $(wc -c < "$zip" | tr -d ' ') bytes, $(grep '^codesign: Authority=' "$C/mac-sign.log" | head -1 | sed 's/^codesign: //'); built in $tb s, signed and zipped in $(secs $t0) s"
+  local dmg="${zip%.zip}.dmg"
+  local dmg_note=""
+  if [ -f "$dmg" ]; then
+    cp "$dmg" "$RELEASE_DIR/mac/app-$variant.dmg"
+    dmg_note=", dmg $(wc -c < "$dmg" | tr -d ' ') bytes"
+  fi
+  summary "- macOS app ($variant) 0.1.$n: $(wc -c < "$zip" | tr -d ' ') bytes${dmg_note}, $(grep '^codesign: Authority=' "$C/mac-sign.log" | head -1 | sed 's/^codesign: //'); built in $tb s, signed and packaged in $(secs $t0) s"
 }
 
 # The Windows app's installer as win.sh setup made it (windows/setup.c: the program, the engine's and the shell's DLLs

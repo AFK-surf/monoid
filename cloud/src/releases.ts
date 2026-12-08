@@ -323,8 +323,11 @@ function feedFile(feed: string, text: string): string | null {
     return file ? `desktop/${file}` : null;
   }
   try {
-    const file = (JSON.parse(text) as { file?: unknown }).file;
-    return typeof file === "string" ? file : null;
+    const parsed = JSON.parse(text) as { dmg?: unknown; file?: unknown };
+    // Prefer the macOS drag-to-Applications DMG for first-time website downloads when offered;
+    // in-app self-updaters read `file` (.zip) directly from the feed JSON.
+    if (feed.startsWith("mac/") && typeof parsed.dmg === "string" && parsed.dmg.length > 0) return parsed.dmg;
+    return typeof parsed.file === "string" ? parsed.file : null;
   } catch {
     return null;
   }
