@@ -252,6 +252,12 @@ function jwtHubWorkspaces(token: string): string[] | null {
   return null;
 }
 
+function jwtHubReadOnly(token: string | undefined): boolean | undefined {
+  if (token === undefined) return undefined;
+  const parsed = decodeHubJwtPayload(token);
+  return parsed !== null && typeof parsed.readOnly === "boolean" ? parsed.readOnly : undefined;
+}
+
 /// Whether `nextToken` grants the exact same effective Hub identity and permissions for `negotiatedWorkspaces`
 /// as `prevToken` while `prevToken` is still well within its validity window (so an online socket does not need
 /// to tear down in-flight streams solely because Cloud re-signed a fresh JWT with identical claims).
@@ -336,7 +342,7 @@ class SharedHubLink {
   readonly #connectorsChanged: NonNullable<HubStationWireEnv["connectorsChanged"]>;
   readonly #accountKey: string | undefined;
   readonly #sessionKey: string | undefined;
-  readonly #beforeRetry?: () => Effect.Effect<{ token?: string; tokenExpiresAt?: number; workspaces?: string[] } | null, CoreError>;
+  readonly #beforeRetry?: () => Effect.Effect<{ token?: string; tokenExpiresAt?: number; workspaces?: string[]; readOnly?: boolean } | null, CoreError>;
   #retired = false;
   #workspaces: string[];
   #token: string | undefined;
@@ -384,7 +390,7 @@ class SharedHubLink {
     workspaces: string[],
     opts: { token?: string; tokenExpiresAt?: number; account?: string; session?: string; readOnly?: boolean },
     rosterChanged: () => void,
-    beforeRetry?: () => Effect.Effect<{ token?: string; tokenExpiresAt?: number; workspaces?: string[] } | null, CoreError>,
+    beforeRetry?: () => Effect.Effect<{ token?: string; tokenExpiresAt?: number; workspaces?: string[]; readOnly?: boolean } | null, CoreError>,
   ) {
     this.#rosterChanged = rosterChanged;
     this.#beforeRetry = beforeRetry;
@@ -484,6 +490,9 @@ class SharedHubLink {
               const next = [...new Set(prep.success.workspaces)].sort();
               for (const ws of this.#life.keys()) if (!next.includes(ws)) this.#life.delete(ws);
               this.#workspaces = next;
+            }
+            if (prep.success.readOnly !== undefined) {
+              this.#readOnly = prep.success.readOnly;
             }
           }
         }
@@ -1108,10 +1117,31 @@ export class HubStationWire implements StationWire {
             this.syncOnDemand();
             this.#env.hubChanged?.();
           } else {
-            link.updateConfig(covered, { token: cached.token, tokenExpiresAt: cached.expiresAt });
+            link.updateConfig(covered, {
+              token: cached.token,
+              tokenExpiresAt: cached.expiresAt,
+              readOnly: this.#linkReadOnlyFor(covered, cached.token),
+            });
           }
         } else {
-          link.updateConfig(workspaces, {});
+          const sampleCfg = this.#env.hubFor(workspaces[0]!);
+          const tokenGated = this.#env.fetchHubToken !== undefined && sampleCfg?.token === undefined;
+          if (tokenGated) {
+            // Without a cached grant, never expand the live link ahead of a confirmed token; only prune ineligible workspaces.
+            const retained = link.workspaces().filter((ws) => workspaces.includes(ws));
+            if (retained.length === 0) {
+              this.#links.delete(key);
+              link.retire();
+              this.syncOnDemand();
+              this.#env.hubChanged?.();
+            } else {
+              link.updateConfig(retained, {});
+            }
+          } else {
+            link.updateConfig(workspaces, {
+              readOnly: this.#linkReadOnlyFor(workspaces, sampleCfg?.token),
+            });
+          }
         }
       }
     }
@@ -1484,13 +1514,22 @@ export class HubStationWire implements StationWire {
     }
   }
 
+  /// Connection-level `readOnly` flag for a shared Hub link: follows the granted Cloud JWT's account-level
+  /// `readOnly` claim when present (matching `cloud/src/directory/hub.ts`), otherwise the union across the link's
+  /// negotiated workspaces so alternating between member and viewer workspaces never flaps the shared socket.
+  #linkReadOnlyFor(workspaces: readonly string[], token: string | undefined): boolean {
+    const grantReadOnly = jwtHubReadOnly(token);
+    if (grantReadOnly !== undefined) return grantReadOnly;
+    return workspaces.some((ws) => this.#env.hubFor(ws)?.readOnly === true);
+  }
+
   #beforeLinkRetry(
     key: string,
     normalized: string,
     account: string | undefined,
     session: string | undefined,
     linkRef: () => SharedHubLink | undefined,
-  ): Effect.Effect<{ token?: string; tokenExpiresAt?: number; workspaces?: string[] } | null, CoreError> {
+  ): Effect.Effect<{ token?: string; tokenExpiresAt?: number; workspaces?: string[]; readOnly?: boolean } | null, CoreError> {
     const self = this;
     return Effect.gen(function* () {
       const link = linkRef();
@@ -1510,12 +1549,21 @@ export class HubStationWire implements StationWire {
         return yield* Effect.fail(new CoreError("auth_stale", t("core-misc.auth.stale")));
       }
       if (cfg.token !== undefined || self.#env.fetchHubToken === undefined) {
-        return { ...(cfg.token !== undefined ? { token: cfg.token } : {}), workspaces };
+        return {
+          ...(cfg.token !== undefined ? { token: cfg.token } : {}),
+          workspaces,
+          readOnly: self.#linkReadOnlyFor(workspaces, cfg.token),
+        };
       }
       const nowSec = Math.floor(self.#env.host.nowMs() / 1000);
       const cached = self.#tokens.get(key)?.grant;
       if (cached !== undefined && hubTokenCovers(cached, normalized, workspaces, nowSec)) {
-        return { token: cached.token, tokenExpiresAt: cached.expiresAt, workspaces };
+        return {
+          token: cached.token,
+          tokenExpiresAt: cached.expiresAt,
+          workspaces,
+          readOnly: self.#linkReadOnlyFor(workspaces, cached.token),
+        };
       }
       const pqKey = yield* self.#getPqKey();
       const outcome: { joined: boolean; cancelled: boolean; result: HubTokenFetchResult } = yield* self.#fetchTokenSingleFlight(
@@ -1546,7 +1594,12 @@ export class HubStationWire implements StationWire {
           return yield* Effect.fail(new CoreError("hub_down", "hub token does not cover workspaces"));
         }
         self.#tokens.set(key, { grant: fetched, url: normalized, account, session, sampleWorkspace: ws });
-        return { token: fetched.token, tokenExpiresAt: fetched.expiresAt, workspaces: covered };
+        return {
+          token: fetched.token,
+          tokenExpiresAt: fetched.expiresAt,
+          workspaces: covered,
+          readOnly: self.#linkReadOnlyFor(covered, fetched.token),
+        };
       }
       if (result._tag === "Failure" && isHubTokenRefused(result.failure)) {
         self.#evictHubKey(key);
@@ -1559,7 +1612,12 @@ export class HubStationWire implements StationWire {
           const granted = grantWorkspacesOf(cachedAfter);
           const covered = granted === null ? workspacesAfter : workspacesAfter.filter((w) => granted.includes(w));
           if (covered.length > 0) {
-            return { token: cachedAfter.token, tokenExpiresAt: cachedAfter.expiresAt, workspaces: covered };
+            return {
+              token: cachedAfter.token,
+              tokenExpiresAt: cachedAfter.expiresAt,
+              workspaces: covered,
+              readOnly: self.#linkReadOnlyFor(covered, cachedAfter.token),
+            };
           }
         }
       }
@@ -1661,6 +1719,7 @@ export class HubStationWire implements StationWire {
           }
         }
       }
+      const linkReadOnly = self.#linkReadOnlyFor(workspaces, token);
       let link = self.#links.get(key);
       if (link === undefined) {
         let created: SharedHubLink | undefined;
@@ -1674,7 +1733,7 @@ export class HubStationWire implements StationWire {
             ...(tokenExpiresAt !== undefined ? { tokenExpiresAt } : {}),
             ...(cfg.account !== undefined ? { account: cfg.account } : {}),
             ...(cfg.session !== undefined ? { session: cfg.session } : {}),
-            ...(cfg.readOnly !== undefined ? { readOnly: cfg.readOnly } : {}),
+            readOnly: linkReadOnly,
           },
           () => {
             self.syncOnDemand();
@@ -1689,7 +1748,7 @@ export class HubStationWire implements StationWire {
           ...(token !== undefined ? { token } : {}),
           ...(tokenExpiresAt !== undefined ? { tokenExpiresAt } : {}),
           ...(cfg.account !== undefined ? { account: cfg.account } : {}),
-          ...(cfg.readOnly !== undefined ? { readOnly: cfg.readOnly } : {}),
+          readOnly: linkReadOnly,
         });
       }
       return link;

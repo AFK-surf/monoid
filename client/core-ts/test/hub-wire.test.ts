@@ -2144,3 +2144,134 @@ test("shared membership: role boundary on ws-a invalidates acc-b cached grant wi
   assert.equal(bFetches, 2, "acc-b cached grant containing ws-a was invalidated and refreshed");
   assert.equal(hub.frames("in", "hello"), hellosBefore, "acc-b live ws-b socket did not re-handshake on unchanged ws-b claims");
 });
+
+test("alternating member and viewer workspaces on the same account keeps one shared Hub handshake", async (t) => {
+  const hub = new MockHub();
+  const runner = new Runner();
+  const hellos: { readOnly?: boolean; workspaces?: string[] }[] = [];
+  let tokenFetches = 0;
+  const host = {
+    nowMs: Date.now,
+    monotonicMs: () => 0,
+    websocketDuplex: () => Effect.gen(function* () {
+      const inbox = yield* Queue.unbounded<WsFrame | null>();
+      const socket = yield* Effect.acquireRelease(
+        Effect.sync(() => hub.dial(URL, {
+          open() {},
+          message: (frame) => { Queue.offerUnsafe(inbox, frame); },
+          close: () => { Queue.offerUnsafe(inbox, null); },
+        })),
+        (s) => Effect.sync(() => s.close()),
+      );
+      return {
+        take: Queue.take(inbox),
+        send: (frame: WsFrame) => Effect.sync(() => {
+          if (typeof frame === "string") {
+            try {
+              const parsed = JSON.parse(frame);
+              if (parsed.type === "hello") hellos.push({ readOnly: parsed.readOnly, workspaces: parsed.workspaces });
+            } catch {}
+          }
+          socket.send(frame);
+        }),
+      };
+    }),
+    storageGet: () => Effect.succeed(null),
+    storageSet: () => Effect.void,
+    randomBytes: (out: Uint8Array) => out.fill(27),
+  } as unknown as Host;
+
+  const exp = Math.floor(Date.now() / 1000) + 3600;
+  const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");
+  const readOnlyGrant = {
+    hubUrl: URL,
+    token: `${encode({ alg: "ML-DSA-87" })}.${encode({ iss: "cloud", sub: "client", role: "client", account: "acc-mix", pk_sha256: "fixture", workspaces: ["ws-member", "ws-viewer"], admin_workspaces: [], readOnly: true, exp })}.sig`,
+    workspaces: ["ws-member", "ws-viewer"],
+    expiresAt: exp,
+  };
+  const viaIroh: StationWire = { request: () => Effect.succeed({ status: 204, headers: [], body: { take: Effect.succeed(null) }, via: "iroh" }) };
+  const wire = new HubStationWire(viaIroh, {
+    host,
+    runner,
+    pqKey: makeClientHubPqKey(new Uint8Array(32).fill(27)),
+    hubFor: (ws) => ({ url: URL, account: "acc-mix", session: "s-mix", readOnly: ws === "ws-viewer" }),
+    workspacesForUrl: () => ["ws-member", "ws-viewer"],
+    fetchHubToken: () => {
+      tokenFetches++;
+      return Effect.succeed(readOnlyGrant);
+    },
+  });
+  t.after(() => {
+    wire.closeAll();
+    runner.shutdown();
+  });
+
+  for (const ws of ["ws-member", "ws-viewer", "ws-member", "ws-viewer"]) {
+    await Effect.runPromise(wire.probeConnectors(ws, () => true));
+  }
+  assert.equal(tokenFetches, 1);
+  assert.equal(hellos.length, 1, "switching between member and viewer workspaces must not tear down the shared link");
+  assert.equal(hellos[0]!.readOnly, true, "handshake readOnly follows the granted JWT's account-level readOnly");
+});
+
+test("reconcileWorkspaces after shared-workspace authBoundary does not expand unconfirmed workspaces or drop live link", async (t) => {
+  const hub = new MockHub();
+  const runner = new Runner();
+  let bRoutes = ["ws-x"];
+  let fetches = 0;
+  const host = {
+    nowMs: Date.now,
+    monotonicMs: () => 0,
+    websocketDuplex: () => Effect.gen(function* () {
+      const inbox = yield* Queue.unbounded<WsFrame | null>();
+      const socket = yield* Effect.acquireRelease(
+        Effect.sync(() => hub.dial(URL, {
+          open() {},
+          message: (frame) => { Queue.offerUnsafe(inbox, frame); },
+          close: () => { Queue.offerUnsafe(inbox, null); },
+        })),
+        (s) => Effect.sync(() => s.close()),
+      );
+      return {
+        take: Queue.take(inbox),
+        send: (frame: WsFrame) => Effect.sync(() => socket.send(frame)),
+      };
+    }),
+    storageGet: () => Effect.succeed(null),
+    storageSet: () => Effect.void,
+    randomBytes: (out: Uint8Array) => out.fill(28),
+  } as unknown as Host;
+
+  const viaIroh: StationWire = { request: () => Effect.succeed({ status: 204, headers: [], body: { take: Effect.succeed(null) }, via: "iroh" }) };
+  const wire = new HubStationWire(viaIroh, {
+    host,
+    runner,
+    pqKey: makeClientHubPqKey(new Uint8Array(32).fill(28)),
+    hubFor: (ws) => ws === "ws-shared"
+      ? { url: URL, account: "acc-a", session: "s-a" }
+      : bRoutes.includes(ws) ? { url: URL, account: "acc-b", session: "s-b" } : null,
+    workspacesForUrl: (_url, account) => account === "acc-a" ? ["ws-shared"] : bRoutes,
+    fetchHubToken: (_ws, _pk, account) => {
+      fetches++;
+      const workspaces = account === "acc-a" ? ["ws-shared"] : ["ws-x", "ws-shared"];
+      return Effect.succeed({ token: fakeHubJwt(account!, workspaces), expiresAt: Math.floor(Date.now() / 1000) + 3600, workspaces, hubUrl: URL });
+    },
+  });
+  t.after(() => {
+    wire.closeAll();
+    runner.shutdown();
+  });
+
+  await Effect.runPromise(wire.probeConnectors("ws-x", () => true));
+  assert.equal(wire.hubStatus("ws-x")?.online, true);
+  // Shared-workspace boundary clears acc-b's cached grant while keeping acc-b's live ws-x socket online.
+  wire.authBoundary("ws-shared");
+  assert.equal(wire.hubStatus("ws-x")?.online, true);
+
+  // Adding unconfirmed ws-y and reconciling must keep ws-x online without expanding or closing the socket.
+  bRoutes = ["ws-x", "ws-y"];
+  wire.reconcileWorkspaces();
+  assert.equal(fetches, 1);
+  assert.equal(wire.hubStatus("ws-x")?.online, true, "ws-x must remain online while ws-y awaits grant confirmation");
+  assert.equal(wire.hubStatus("ws-y")?.online, false, "unconfirmed ws-y must not report Hub online");
+});
