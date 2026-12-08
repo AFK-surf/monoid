@@ -546,6 +546,19 @@ fn cursor_entry(r : js_json::JValue, out : Array[Entry]) -> Result[Unit, String]
         }
         _ => ()
       }
+    } else if name.starts_with("MCP Tool ") {
+      match (jv_string_of(jv_get(Some(input), "ServerName")), jv_string_of(jv_get(Some(input), "ToolName"))) {
+        (Some(server), Some(tool)) => {
+          if server != "" && tool != "" {
+            name = "mcp__" + server + "__" + tool
+            input = match jv_get(Some(input), "Arguments") {
+              None | Some(js_json::JValue::Null) => js_json::JValue::Obj([])
+              Some(v) => v
+            }
+          }
+        }
+        _ => ()
+      }
     }
     let args = js_json::stringify_pretty(input)
     let id = jv_string_of(jv_get(rj, "id"))

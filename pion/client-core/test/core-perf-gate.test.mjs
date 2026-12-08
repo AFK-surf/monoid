@@ -48,7 +48,6 @@ const KNOWN_PLAN_GAPS = {
   "cache_usage.pion:SELECT station, session, thread FROM thread_member ORDER BY station, ses #9b7858": "SCAN thread_member USING COVERING INDEX sqlite_autoindex_thread_member_1",
   "cache_usage.pion:SELECT station, session, sum(size) FROM file_kept GROUP BY station, sess #5ce83b": "SCAN file_kept USING INDEX sqlite_autoindex_file_kept_1",
   "cache_usage.pion:SELECT station, of, sum(size) FROM md_kept GROUP BY station, of #1920b2": "SCAN md_kept USING INDEX md_kept_of",
-  "chat_held.pion:SELECT n, json FROM entry INDEXED BY entry_person WHERE station = ?1 AND #fa30e9": "USE TEMP B-TREE FOR ORDER BY",
   "chat_list.pion:SELECT station, thread, json FROM outbox ORDER BY station, thread #baa373": "SCAN outbox USING INDEX sqlite_autoindex_outbox_1",
   "chat_list.pion:SELECT key, station, json FROM pending ORDER BY station, key #ac1f3a": "SCAN pending USING INDEX pending_station",
   "chat_list.pion:SELECT station, id, json FROM changing ORDER BY station, id #4943c2": "SCAN changing USING INDEX sqlite_autoindex_changing_1",

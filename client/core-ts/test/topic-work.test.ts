@@ -108,9 +108,8 @@ const OVER_READ: Record<string, number> = {
   // (merged #7744 acceptAutoChats + #7730 startsOnStations on station 0's c-slack-1 crossed 176.0 KB, 2026-11-20)
   search: 184,
   chatSearch: 128,
-  // (its people's messages and their edits alone read, account.ts peopleEntries: 672 before, 2026-11-18; +39 B
-  // startsOnStations on station 0's c-slack-1 crossed 224.0 KB, 2026-11-20)
-  chatOutline: 232,
+  // (covering index entry_person + #viewerOf: 672 -> 232 -> 16 KB, 2026-12-08)
+  chatOutline: 16,
   "driveBrowse phone": 40,
   "driveBrowse columns": 40,
   // (the vault of the workspace with no safe mode its person's own, encrypted, its items' records read beside it; the

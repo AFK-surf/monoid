@@ -485,8 +485,15 @@ fn ClientCore::call_outline_rows(self : ClientCore, id : Int64, params : base_co
     return Some(protocol::CoreEvent::Err(id, ClientCore::pending_confirm_err()))
   }
   let (_, of, _) = self.chat_held(st, th)
+  let req_seqs : Array[Int] = []
+  for s in seqs {
+    match s {
+      base_codec::Json::Num(n, _) if n == n.floor() && n >= 1.0 && n <= 2147483647.0 => req_seqs.push(n.to_int())
+      _ => ()
+    }
+  }
   let messages : Map[Int, base_codec::Json] = Map::new()
-  match store::people_entries(self.db, st, th, of) {
+  match store::people_entries_of(self.db, st, th, of, req_seqs) {
     sql::SqlResult::Ok(rows) => {
       let xs : Array[(Int, base_codec::Json)] = []
       for r in rows {

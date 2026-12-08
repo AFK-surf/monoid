@@ -678,27 +678,9 @@ fn dispatch_slack_login_code_local(
   }
 }
 
-// A post to Slack (surface.ts `post`): a question is one message with its buttons, what is too long for it going
-// before it as a message of its own.
+// A post to Slack (surface.ts `post`): unified through `slack_call_post` (file upload + auto-zip + 3500-char split + cards).
 fn slack_post_with_card(w : World, job : ConnectPostJob) -> Result[String, String] {
-  let reply = job.reply_ts_opt.unwrap_or("")
-  let card = match job.card_raw { Some(cr) => match base_codec::json_parse(cr) { Ok(v) if slack_asks(v) => Some(v); _ => None }; None => None }
-  let question = match card { Some(c) => c; None => return host_connects::slack_post_message(w, job.data, job.connect_id, job.want_ws, job.home_ws, job.channel, reply, job.text) }
-  // (words too long for one message with its buttons go before it in parts, the last part asking: surface.ts `post`)
-  let mut asking = job.text
-  if slack_points(job.text) > SLACK_QUESTION_CHARS {
-    let parts : Array[String] = []
-    for p in station_connects::split_for_slack(job.text, 3500) { if p != "" { parts.push(p) } }
-    asking = if parts.length() > 0 { parts[parts.length() - 1] } else { "" }
-    for i in 0..<(parts.length() - 1) {
-      let _ = host_connects::slack_post_message(w, job.data, job.connect_id, job.want_ws, job.home_ws, job.channel, reply, parts[i])?
-    }
-  }
-  let shown = slack_login_card_shown(w, job.data, job.connect_id, job.want_ws, job.home_ws, job.channel, question)
-  let blocks = slack_question_blocks(asking, question, host_upkeep::config_lang(w, job.data), shown=shown)
-  // (the card's entry is its buttons' message, whatever went before it: a press, a reply, a withdrawal and its close
-  // all name that one, as surface.ts's `questions` maps a card's first part to it)
-  host_connects::slack_post_message(w, job.data, job.connect_id, job.want_ws, job.home_ws, job.channel, reply, if asking == "" { "…" } else { asking }, blocks=Some(base_codec::json_arr(blocks)))
+  slack_post_job_via_call_post(w, job)
 }
 
 // Whether the card posted as `asked` in a Slack thread still waits for its answer (store.ts `pendingCard`).

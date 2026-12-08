@@ -429,6 +429,12 @@ fn test_phone_reverse_tunnel_control_plane_revokes_and_fd_hygiene(w : World) -> 
     let r_pair_ok = svc.handle_phone_control(w, phone_key, "lin@example.com", "ws-1", "{\"adb\":{\"op\":\"pair\",\"code\":\"123-456\"}}", req_tok)
     debug_assert(r_pair_ok.status == 200 && r_pair_ok.body.contains("已配对"), "real adb pair 200: " + r_pair_ok.body)
     debug_assert(saw_peer_frame.load() == 1, "trailing PEER frame reached phone over tunnel:pair")
+    // Paired, it reconnects in the background (1:1 with Node `station/test/adb.test.ts:603-606`):
+    // wait deterministically on the offer NDJSON stream for `connecting` -> `connected` before proceeding.
+    let st_pair_1 = read_line_blocking(w, share_client_fd)
+    debug_assert(st_pair_1.contains("\"adb\":\"connecting\""), "post-pair reconnect emits connecting: " + st_pair_1)
+    let st_pair_2 = read_line_blocking(w, share_client_fd)
+    debug_assert(st_pair_2.contains("\"adb\":\"connected\""), "post-pair reconnect settles to connected: " + st_pair_2)
 
     let r_grant_refused = svc.handle_phone_control(w, phone_key, "lin@example.com", "ws-1", "{\"adb\":{\"op\":\"grant\"}}", req_tok)
     debug_assert(r_grant_refused.status == 422 && r_grant_refused.body.contains("adb_grant_refused"), "real ADB shell grant refused: " + r_grant_refused.body)

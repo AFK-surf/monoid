@@ -84,6 +84,16 @@ fn person_needed_here(store : station_cloud::CloudStore, genesis : String, sub :
   person_bound_in(store, ws_opt, genesis, sub, now_d)
 }
 
+fn person_kept_count(store : station_cloud::CloudStore, sub : String) -> Int {
+  let mut n = 0
+  for kv in store.person_chains {
+    if person_sub_of(kv.1) == Some(sub) {
+      n = n + 1
+    }
+  }
+  n
+}
+
 fn person_countable(store : station_cloud::CloudStore, sub : String, now_d : Double) -> Int {
   let mut n = 0
   for kv in store.person_chains {
@@ -187,7 +197,7 @@ fn store_save_person_chain(
   for kv in prev_chains { if kv.0 == genesis { already_kept = true; break } }
   if !already_kept && !uncapped {
     match person_sub_of(kept.entries) {
-      Some(sub) => if !person_needed_here(store, genesis, sub, ws, now_d) && person_countable(store, sub, now_d) >= PERSON_CHAINS_A_PERSON {
+      Some(sub) => if person_kept_count(store, sub) >= PERSON_CHAINS_A_PERSON && !person_needed_here(store, genesis, sub, ws, now_d) && person_countable(store, sub, now_d) >= PERSON_CHAINS_A_PERSON {
         let room = store.person_room_of(sub)
         if room == 0 || !spend_room { return Err((409, PERSON_FULL)) }
         store.set_person_room(sub, room - 1)
