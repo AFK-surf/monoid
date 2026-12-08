@@ -17,10 +17,13 @@ trap 'rm -rf "$work"' EXIT
 home="$work/home"
 mkdir -p "$home/.local/bin" "$home/a dir" "$work/tools" "$work/path" "$work/out/old" "$work/out/new"
 # (no Node but the stand-ins')
-for tool in sh readlink dirname basename env grep sort sed cat; do ln -s "$(command -v "$tool")" "$work/tools/$tool"; done
+# (and what the sh's `replace` copied itself out of the release with)
+for tool in sh readlink dirname basename env grep sort sed cat mktemp cp rm; do ln -s "$(command -v "$tool")" "$work/tools/$tool"; done
 
 cat > "$work/fake" <<'FAKE'
 #!/bin/sh
+# (a launcher's `update`: what it was asked on stderr, its plan for the installer on stdout)
+[ -z "${FAKE_PLAN:-}" ] || { for a in "$@"; do printf 'asked=<%s>\n' "$a" >&2; done; cat "$FAKE_PLAN"; }
 echo "ran $0"
 for a in "$@"; do printf 'arg=<%s>\n' "$a"; done
 env | grep '^STILLFAIL_' | sort
@@ -39,6 +42,10 @@ cp "$work/fake" "$work/other-node"
 cp "$work/fake" "$work/other-station"
 cp "$work/fake" "$work/other-pion"
 printf '#!/bin/sh\n' > "$work/not-executable"
+# What a launcher's `update` says to run: the installer (the stand-in, run by sh), what it must hash to and the like,
+# and a variable the installer is never told.
+printf 'script=%s\nSTILLFAIL_ORIGIN=https://cloud.example.test\nSTILLFAIL_CHANNEL=beta\nSTILLFAIL_RELEASE_SHA256=aa11\nSTILLFAIL_NODE_SHA256=bb22\nSTILLFAIL_INSTALL_LANG=zh\nSTILLFAIL_ARCHIVE=%s\nSTILLFAIL_EVIL=1\nPATH=/nowhere\n' "$work/fake" "$work/a b.tar" > "$work/plan"
+printf 'STILLFAIL_CHANNEL=beta\n' > "$work/plan-none"
 
 # release <app>: one whole, as station-bundle.sh lays it out.
 release() {
@@ -61,9 +68,10 @@ release "$home/.no-pion/app"; rm "$home/.no-pion/app/station/stillfail-station-p
 release "$home/.no-node/app"; rm -r "$home/.no-node/app/node" "$home/.no-node/app/station/stillfail-station-pion"
 release "$home/.no-entry/app"; rm "$home/.no-entry/app/station/"{main.js,admin-cli.js,stillfail-station-pion}
 release "$home/.no-station/app"; rm "$home/.no-station/app/mesh/target/release/stillfail-station"
+release "$home/.bare/app"; rm -r "$home/.bare/app/node" "$home/.bare/app/mesh/target/release/stillfail-station"
 release "$home/a clone"; rm -r "$home/a clone/node" "$home/a clone/station/"{main.js,admin-cli.js,stillfail-station-pion}
 mkdir -p "$home/a clone/station/src"; : > "$home/a clone/station/src/main.ts"; : > "$home/a clone/bin/admin-cli.ts"
-apps=("$home/.stillfail/app" "$home/.monoid/app" "$work/disk/acme/app" "$home/plain/app" "$home/.deep/er/app" "$home/.../app" "$home/.no-pion/app" "$home/.no-node/app" "$home/.no-entry/app" "$home/.no-station/app" "$home/a clone")
+apps=("$home/.stillfail/app" "$home/.monoid/app" "$work/disk/acme/app" "$home/plain/app" "$home/.deep/er/app" "$home/.../app" "$home/.no-pion/app" "$home/.no-node/app" "$home/.no-entry/app" "$home/.no-station/app" "$home/.bare/app" "$home/a clone")
 bin="$home/.local/bin"
 ln -s "$home/.stillfail/app/bin/stillfail" "$bin/stillfail"
 ln -s "$home/.stillfail/app/bin/stillfail" "$bin/ember"
@@ -167,6 +175,46 @@ cases() {
   c "admin with no Node" -- "$home/.no-node/app/bin/stillfail" admin whoami
   c "admin with no Node, STILLFAIL_CMD" STILLFAIL_CMD=acme -- "$home/.no-node/app/bin/stillfail" admin whoami
   c "admin with no admin CLI" -- "$home/.no-entry/app/bin/stillfail" admin whoami
+  # update: the launcher's word for the installer, which it becomes, told the data and what the launcher said.
+  c "update" FAKE_PLAN="$work/plan" -- "$sf" update
+  c "update --beta" FAKE_PLAN="$work/plan" -- "$sf" update --beta
+  c "update --stable, monoid's" FAKE_PLAN="$work/plan" -- "$bin/monoid" update --stable
+  c "update, STILLFAIL_DATA and STILLFAIL_STATION_BIN" FAKE_PLAN="$work/plan" "STILLFAIL_DATA=$work/d" "STILLFAIL_STATION_BIN=$work/other-station" -- "$sf" update
+  c "update, the launcher's exit code" FAKE_PLAN="$work/plan" FAKE_EXIT=7 -- "$sf" update
+  c "update, no installer named" FAKE_PLAN="$work/plan-none" -- "$sf" update
+  c "update, a clone with no launcher: Node's station" FAKE_PLAN="$work/plan" -- "$home/.no-station/app/bin/stillfail" update
+  c "update, STILLFAIL_NODE" FAKE_PLAN="$work/plan" "STILLFAIL_NODE=$work/other-node" -- "$home/.no-station/app/bin/stillfail" update
+  path="$work/path:" c "update, the PATH's Node" FAKE_PLAN="$work/plan" -- "$home/.bare/app/bin/stillfail" update
+  c "update with neither launcher nor Node" -- "$home/.bare/app/bin/stillfail" update
+  c "update --nightly" -- "$sf" update --nightly
+  c "update --Beta" -- "$sf" update --Beta
+  c "update --beta and more" -- "$sf" update --beta x
+  c "update ''" -- "$sf" update ''
+  # replace: the launcher's --status and --wait (a child of the sh's, the program itself now), --restore's installer, and
+  # what is wrong with what it was given.
+  c "child: replace --status" -- "$sf" replace --status
+  c "child: replace --status, its exit code" FAKE_EXIT=4 -- "$sf" replace --status
+  c "child: replace --wait" -- "$sf" replace --wait --until-pr 8270 --until-fix FB-1 --until-commit abc --until-version 1.2 --until-after 1.1 --hold --clear
+  c "child: replace --status, monoid's, STILLFAIL_DATA" "STILLFAIL_DATA=$work/d" -- "$bin/monoid" replace --status
+  c "child: replace --status, Node's station" -- "$home/.no-station/app/bin/stillfail" replace --status
+  c "replace --status with neither launcher nor Node" -- "$home/.bare/app/bin/stillfail" replace --status
+  c "replace --wait alone" -- "$sf" replace --wait
+  c "replace --wait --no-hold" -- "$sf" replace --wait --no-hold
+  c "replace --restore" FAKE_PLAN="$work/plan" -- "$sf" replace --restore
+  c "replace --restore, no installer named" FAKE_PLAN="$work/plan-none" -- "$sf" replace --restore
+  c "replace --status --bogus" -- "$sf" replace --status --bogus
+  c "replace --dist with no directory" -- "$sf" replace --dist
+  c "replace --main with no file" -- "$sf" replace --main
+  c "replace --reader with no file" -- "$sf" replace --reader
+  c "replace --note with no text" -- "$sf" replace --note
+  c "replace --until-pr with no number" -- "$sf" replace --until-pr
+  c "replace --until-fix with nothing" -- "$sf" replace x --until-fix
+  c "replace --until-commit with nothing" -- "$sf" replace --until-commit
+  c "replace --until-version with nothing" -- "$sf" replace --until-version
+  c "replace --until-after with nothing" -- "$sf" replace --until-after
+  c "replace --until-what" -- "$sf" replace --until-what 1
+  c "replace, two sources" -- "$sf" replace a b
+  c "replace --" -- "$sf" replace --
   # What is no command: the usage, 2.
   c "nothing" -- "$sf"
   c "an unknown word" -- "$sf" frobnicate
@@ -200,6 +248,10 @@ for i in $(seq 1 "$count"); do
       [ "$(cat "$new.code")" = "$posix" ] || { echo "FAIL: ${names[i]}: is $(cat "$new.code")" >&2; failed=1; }
       for f in "$old" "$new"; do grep -o "$work/[^:]*" "$f.stderr" | grep -v '/bin/stillfail$' | head -1 > "$f.named"; done
       what="stdout named"; [ -s "$new.named" ] || { echo "FAIL: ${names[i]}: the file is not named" >&2; failed=1; } ;;
+    "child: "*)
+      # (run by the sh as its child, become now: all but which process it is)
+      for f in "$old" "$new"; do grep -v '^the process started$\|^another process$' "$f.stdout" > "$f.stdout-pid" || true; done
+      what="code stdout-pid stderr" ;;
     *) what="code stdout stderr" ;;
   esac
   for part in $what; do
@@ -213,6 +265,9 @@ done
 # (a case that ran nothing the same way on both sides proves nothing)
 ran="$(grep -l '^ran ' "$work"/out/new/*.stdout | wc -l | tr -d ' ')"
 grep -L 'the process started' $(grep -l '^ran ' "$work"/out/new/*.stdout) | grep . >&2 && { echo "FAIL: not the process started" >&2; failed=1; }
+# (and each launcher's `update` asked the same of it)
+asked="$(cat "$work"/out/new/*.stderr | grep -c '^asked=<update>$' || true)"
+[ "$asked" -ge 10 ] || { echo "FAIL: the launcher's update asked $asked times" >&2; failed=1; }
 [ "$failed" = 0 ] || exit 1
 [ "$count" -ge 40 ] && [ "$ran" -ge 40 ] || { echo "FAIL: $count cases, $ran of them run" >&2; exit 1; }
 echo "[PASS] bin/stillfail and stillfail-cli: $count calls as they were ($ran run a program, the others answer by themselves)"

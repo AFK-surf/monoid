@@ -3,7 +3,8 @@
 # driven as a job drives it, against a stand-in station door (scripts/fake_station.py): notify (words, stdin's raw
 # bytes, cmd.exe's and the shell's special characters), screen and show (waiting, the order of take/run/give, an
 # error, exit codes passed on, the screen given back when told to stop), the usage, and the names it answers to. Then
-# `stillfail` through bin/stillfail, call by call as the sh it was (scripts/parity-stillfail.sh).
+# `stillfail` through bin/stillfail, call by call as the sh it was (scripts/parity-stillfail.sh), and a replacement and
+# its revert for real, each handed over to a running launcher's stand-in.
 set -euo pipefail
 
 CLI_DIR="$(cd "$(dirname "$0")/.." && pwd)"
@@ -205,6 +206,49 @@ said() { env -i HOME="$home" PATH="/usr/bin:/bin" "$@" 2>&1 || true; }
 [ "$(said "$app/station/stillfail-cli" monoid heap)" = "heap --data $home/.monoid" ] || fail "stillfail-cli monoid"
 [ "$(said "$home/bin/stillfail" status)" = "status --data $home/.monoid" ] || fail "a link named stillfail"
 [ "$(said "$home/bin/ember" status)" = "status --data $home/.monoid" ] || fail "a link named ember"
-[ "$(said "$app/station/stillfail-cli" update)" = "stillfail update: run it as $app/bin/stillfail update" ] || fail "stillfail-cli update: $(said "$app/station/stillfail-cli" update)"
+[ "$(said "$app/station/stillfail-cli" move /x)" = "stillfail move: run it as $app/bin/stillfail move" ] || fail "stillfail-cli move: $(said "$app/station/stillfail-cli" move /x)"
 [ "$(said env STILLFAIL_REPLACE_APP=/x STILLFAIL_STATION_BIN=/bin/echo "$app/station/stillfail-cli" start)" = "run --app /x --data $home/.monoid" ] || fail "STILLFAIL_REPLACE_APP"
+
+# A replacement for real, and --revert: a launcher's `update` (the stage made from the bundle, the hold and the revert
+# written down) and a launcher running that takes each handover (SIGUSR2: a new start in station.json).
+r="$work/replace"
+mkdir -p "$r/data/app/station" "$r/data/run" "$r/bundle/bin" "$r/bundle/station"
+echo old > "$r/data/app/station/main.js"
+echo new > "$r/bundle/station/main.js"
+: > "$r/bundle/bin/stillfail"
+cat > "$r/update" <<'UPDATE'
+#!/bin/sh
+echo "$*" >> "$LOG"
+stage="" source=""
+while [ $# -gt 0 ]; do
+  case "$1" in --stage) stage=$2; shift ;; --source) source=$2; shift ;; esac
+  shift
+done
+[ -z "$stage" ] || { rm -rf "$stage"; cp -R "$source" "$stage"; echo '{}' > "$stage/OVERRIDE"; }
+UPDATE
+cat > "$r/stillfail-station" <<'LAUNCHER'
+n=1000
+said() { printf '{"pid":%s,"startedAt":%s,"version":"0.1.1","handoff":1,"drain":1}\n' "$$" "$n" > "$DATA/run/station.json"; }
+trap 'n=$((n + 1)); said' USR2
+said
+while :; do sleep 0.05; done
+LAUNCHER
+chmod +x "$r/update"
+DATA="$r/data" sh "$r/stillfail-station" &
+launcher=$!
+for _ in $(seq 1 100); do [ -s "$r/data/run/station.json" ] && break; sleep 0.05; done
+rp() { env -i HOME="$home" PATH="/usr/bin:/bin" LOG="$r/log" STILLFAIL_STATION_BIN="$r/update" STILLFAIL_DATA="$r/data" \
+  STILLFAIL_REPLACE_APP="$r/data/app" STILLFAIL_REPLACE_POLL=0.05 STILLFAIL_REPLACE_WAIT=100 "$work/stillfail-cli" stillfail replace "$@"; }
+rp "$r/bundle" --until-pr 9 > "$r/out" 2>&1 || { kill "$launcher"; fail "replace: $(cat "$r/out")"; }
+[ "$(cat "$r/data/app/station/main.js")" = new ] && [ "$(cat "$r/data/app.before-replace/station/main.js")" = old ] \
+  && [ ! -e "$r/data/app.old" ] && [ ! -e "$r/data/app.new" ] && [ ! -e "$r/data/run/install.lock" ] || { kill "$launcher"; fail "replace left $(ls "$r/data")"; }
+grep -q '"startedAt":1001' "$r/data/run/station.json" || { kill "$launcher"; fail "replace: no handover"; }
+rp --revert > "$r/out" 2>&1 || { kill "$launcher"; fail "revert: $(cat "$r/out")"; }
+kill "$launcher"
+[ "$(cat "$r/data/app/station/main.js")" = old ] && [ ! -e "$r/data/app.before-replace" ] && [ ! -e "$r/data/app.old" ] || fail "revert left $(ls "$r/data")"
+grep -q '"startedAt":1002' "$r/data/run/station.json" || fail "revert: no handover"
+[ "$(cat "$r/log")" = "update --replace-prepare --app $r/data/app --data $r/data --stage $r/data/app.new --source $r/bundle
+update --replace-wait --direct --app $r/data/app --data $r/data --until pr:9
+update --replace-reconcile-revert --data $r/data" ] || fail "the launcher was asked: $(cat "$r/log")"
+[ "$(cat "$r/out")" = "stillfail replace: reverted to official backup" ] || fail "revert said: $(cat "$r/out")"
 echo "[PASS] pion/cli"
