@@ -77,6 +77,13 @@ fn mac_take_ask(q : MemberQueue) -> MemberAsk {
   }
 }
 
+fn mac_take_gone(q : MemberQueue, want_token : Int64) -> Unit {
+  match q.try_take() {
+    Some(MemberNote::Gone(t)) if t == want_token => ()
+    _ => panic("expected MemberNote::Gone(" + want_token.to_string() + ") in MemberQueue")
+  }
+}
+
 fn mac_key(fill : Int) -> Bytes {
   let b = Bytes::new(32)
   for i in 0..<32 { b[i] = fill as Byte }
@@ -134,6 +141,7 @@ test "parity(reader-cancel): AskStopped cancels in-flight GET and POST /batch re
   debug_assert(host_runtime::cancelled(ask_get.cancel), "GET ask.cancel must be cancelled on AskStopped")
   debug_assert(!p.members.asked.contains(ask_get.token()), "cancelled GET removed from asked")
   debug_assert(p.members.doors.contains(77L), "parent door stays open after per-stream cancel")
+  mac_take_gone(q, ask_get.token())
 
   // 2. In-flight POST /admin/api/batch -> AskStopped cancels ask.cancel while door stays open.
   p.member_ask(door, 102L, mac_frame("POST", "/admin/api/batch", body="{\"gets\":[\"/threads/1/entries\"]}"), 1002L)
@@ -146,6 +154,7 @@ test "parity(reader-cancel): AskStopped cancels in-flight GET and POST /batch re
   debug_assert(host_runtime::cancelled(ask_batch.cancel), "POST /batch ask.cancel must be cancelled on AskStopped")
   debug_assert(!p.members.asked.contains(ask_batch.token()), "cancelled batch removed from asked")
   debug_assert(p.members.doors.contains(77L), "parent door stays open after batch stream cancel")
+  mac_take_gone(q, ask_batch.token())
 
   // 3. In-flight write POST /admin/api/threads/1/messages -> MUST NOT issue AskStopped.
   p.member_ask(door, 103L, mac_frame("POST", "/admin/api/threads/1/messages", body="{\"text\":\"hi\"}"), 1004L)
@@ -188,6 +197,60 @@ test "parity(reader-cancel): AskStopped cancels in-flight GET and POST /batch re
   debug_assert(p.member_completed(None, host_shim::ShellDone::{ id: stopped_eof_id, error: "", json: "{}", bytes: None }, 1009L, 10L), "AskStopped from AskRead EOF handled")
   debug_assert(host_runtime::cancelled(ask_eof.cancel), "AskRead EOF request cancelled on AskStopped")
   debug_assert(!p.members.asked.contains(ask_eof.token()), "AskRead EOF request removed from asked")
+  mac_take_gone(q, ask_eof.token())
+}
+
+fn mac_drain_streamed(p : Plane) -> Unit {
+  match p.inbox.input.try_recv() {
+    Ok(Some(Streamed(token, status, kind, first, gone))) => p.stream_open(token, status, kind, first, gone=gone)
+    _ => panic("expected PlaneMessage::Streamed in PlaneInbox")
+  }
+}
+
+test "parity(reader-cancel): late stream_open after AskStopped or ask deadline emits MemberNote::Gone only once" {
+  let p = stream_test_plane("/member-ask-late-stream", "", false)
+  let (door, q) = mac_setup_door(p, 78L)
+
+  // 1. AskStopped followed by 1025 intervening request cancellations and a late Streamed(T)
+  //    must still emit MemberNote::Gone(T) only once (no bounded-ring eviction).
+  p.member_ask(door, 106L, mac_frame("GET", "/admin/api/events"), 1010L)
+  let ask_sse = mac_take_ask(q)
+  let stopped_sse_id = match mac_find_ask_stopped(p, ask_sse.token()) {
+    Some(id) => id
+    None => panic("expected AskStopped issued for GET /events")
+  }
+  debug_assert(p.member_completed(None, host_shim::ShellDone::{ id: stopped_sse_id, error: "", json: "{}", bytes: None }, 1011L, 10L), "AskStopped for GET /events handled")
+  mac_take_gone(q, ask_sse.token())
+
+  for i in 0..<1025 {
+    let sid = 2000L + i.to_int64()
+    p.member_ask(door, sid, mac_frame("GET", "/admin/api/events"), 1020L + i.to_int64())
+    let other = mac_take_ask(q)
+    let other_stopped = match mac_find_ask_stopped(p, other.token()) {
+      Some(id) => id
+      None => panic("expected AskStopped for intervening GET")
+    }
+    debug_assert(p.member_completed(None, host_shim::ShellDone::{ id: other_stopped, error: "", json: "{}", bytes: None }, 1020L + i.to_int64(), 10L), "intervening AskStopped handled")
+    mac_take_gone(q, other.token())
+  }
+
+  debug_assert(ask_sse.stream(200, [("content-type", "text/event-stream")], ""), "late ask_sse.stream enqueued")
+  mac_drain_streamed(p)
+  debug_assert(q.try_take() is None, "late stream_open after AskStopped + 1025 cancellations must not emit duplicate Gone")
+
+  // 2. Ask deadline followed by late Streamed -> exactly one MemberNote::Gone(token).
+  p.member_ask(door, 107L, mac_frame("GET", "/admin/api/events"), 3012L)
+  let ask_exp = mac_take_ask(q)
+  p.members_tick(3012L + ASKED_MS, 11L)
+  debug_assert(ask_exp.stream(200, [("content-type", "text/event-stream")], ""), "late ask_exp.stream enqueued")
+  mac_drain_streamed(p)
+  mac_take_gone(q, ask_exp.token())
+  debug_assert(q.try_take() is None, "late stream_open after ask deadline must not emit duplicate Gone")
+
+  // 3. Unknown token with no prior asked entry still emits one MemberNote::Gone(token).
+  p.stream_open(-99999L, 200, "text/event-stream", "")
+  mac_take_gone(q, -99999L)
+  debug_assert(q.try_take() is None, "unknown stream_open emits exactly one Gone")
 }
 
 test "parity(reader-cancel): live QUIC stream.reset(0) cancels in-flight GET and POST /batch via istream.stopped while connection stays open" {
@@ -281,6 +344,7 @@ test "parity(reader-cancel): live QUIC stream.reset(0) cancels in-flight GET and
     debug_assert(host_runtime::cancelled(ask.cancel), "live QUIC stream.reset(0) must cancel ask.cancel for " + method + " " + path)
     debug_assert(!p.members.asked.contains(ask.token()), "cancelled token removed from asked")
     debug_assert(p.members.doors.contains(srv_conn), "parent QUIC door stays open")
+    mac_take_gone(q, ask.token())
 
     // Late reply after cancel must be silently dropped, and server-side `srv_sid` handle must be reset & released now
     // (never leaked until parent connection close).

@@ -94,6 +94,7 @@ fn Plane::members_tick(self : Plane, now : Int64, secs : Int64) -> Unit {
     if a.deadline <= now {
       host_runtime::cancel(a.cancel)
       self.member_told(token, 504, "application/json", "{\"error\":\"the station did not answer in time; try again\"}")
+      self.emit_ask_gone(token, a.gone)
     }
   }
 }
@@ -122,8 +123,9 @@ fn Plane::member_dispatch_ask(self : Plane, door : Door, sid : Int64, viewer : V
   self.serial -= 1L
   let token = self.serial
   let cancel = host_runtime::CancelToken::new()
-  self.members.asked.set(token, MemberAsked::{ conn: door.conn, stream: sid, deadline: now + ASKED_MS, key: viewer_key(viewer), zstd: want_zstd, cancel: cancel })
-  let ask = MemberAsk::{ viewer: viewer, method: method, path: api, headers: headers, body: body, token: token, inbox: self.inbox, once: None, cancel: cancel }
+  let gone = AtomicInt::new(0)
+  self.members.asked.set(token, MemberAsked::{ conn: door.conn, stream: sid, deadline: now + ASKED_MS, key: viewer_key(viewer), zstd: want_zstd, cancel: cancel, gone: gone })
+  let ask = MemberAsk::{ viewer: viewer, method: method, path: api, headers: headers, body: body, token: token, inbox: self.inbox, once: None, cancel: cancel, gone: gone }
   let note = MemberNote::Asked(ask)
   if queue.put(note) {
     if wake != 0L { sth_push_sys(wake, ptr_null(), 0L) }
@@ -147,6 +149,7 @@ fn Plane::member_ask_stopped(self : Plane, door : Door, token : Int64) -> Unit {
       let _ = self.members.asked.remove(token)
       let _ = self.issue(mesh_door::direct_istream_reset(asked.stream, 0))
       door.state.finish_request_stream(asked.stream)
+      self.emit_ask_gone(token, asked.gone)
     }
     None => ()
   }

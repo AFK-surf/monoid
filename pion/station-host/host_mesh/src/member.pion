@@ -64,11 +64,14 @@ pub struct MemberAsk {
   once : Option[(String, OnceBook)]
   // Cancelled when the member's connection/stream closes or times out before the answer is sent.
   pub cancel : host_runtime::CancelToken
+  // Shared per-request flag set once `MemberNote::Gone` has been emitted for this ask,
+  // so an already-enqueued late `Streamed` message never emits a duplicate `Gone`.
+  gone : AtomicInt
 }
 
 // Who asked: the device's door the plane told a stream of theirs went with (`MemberNote::Gone`).
 pub fn MemberAsk::new(viewer : Viewer, method : String, path : String, headers : String, body : String, token : Int64, inbox : PlaneInbox) -> MemberAsk {
-  MemberAsk::{ viewer: viewer, method: method, path: path, headers: headers, body: body, token: token, inbox: inbox, once: None, cancel: host_runtime::CancelToken::new() }
+  MemberAsk::{ viewer: viewer, method: method, path: path, headers: headers, body: body, token: token, inbox: inbox, once: None, cancel: host_runtime::CancelToken::new(), gone: AtomicInt::new(0) }
 }
 
 pub fn MemberAsk::token(self : MemberAsk) -> Int64 { self.token }
@@ -289,6 +292,7 @@ struct MemberAsked {
   // Whether the client asked for zstd compression (`accept-encoding: zstd`) and the path permits it.
   zstd : Bool
   cancel : host_runtime::CancelToken
+  gone : AtomicInt
 }
 
 // Who a member is to what is told them: their person, workspace and role (a renewal or a check that changes any of
@@ -630,9 +634,10 @@ fn Plane::member_close(self : Plane, door : Door, code : Int, reason : String) -
   }
   for token in self.members.asked.keys() {
     if self.members.asked[token].conn == door.conn {
-      host_runtime::cancel(self.members.asked[token].cancel)
+      let asked = self.members.asked[token]
+      host_runtime::cancel(asked.cancel)
       let _ = self.members.asked.remove(token)
-      self.stream_gone(token)
+      self.emit_ask_gone(token, asked.gone)
     }
   }
   for sid in self.members.frame_conns.keys() { if self.members.frame_conns[sid] == door.conn { self.drop_frame(sid) } }
