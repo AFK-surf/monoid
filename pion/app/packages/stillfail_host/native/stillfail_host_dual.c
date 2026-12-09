@@ -99,6 +99,9 @@ static char *dual_platform_build(void);
 static int dual_platform_beta(void);
 /* Whether the app is in front (a hang is counted only then), for the watchdog's thread; NULL: always. */
 static core_mode_front_fn dual_platform_front(void);
+/* Whether this process was started ahead of the person (iOS's prewarm, `ActivePrewarm=1`): it may be taken away before
+ * any core starts, so its `pending` waits for the core's first start (`core_mode_rt_choose_ex`). */
+static int dual_platform_prewarm(void);
 
 /* A build's name as kept (`core_mode_switch.h`: letters, digits, `.`, `_`, `-`) from `n` bytes of `text`, its
  * whitespace around it trimmed, into `out`: 1, or 0 where none is there or it is not one (`out` then ""). */
@@ -158,6 +161,14 @@ static char *dual_platform_build(void) {
 }
 static int dual_platform_beta(void) { return dual_env_beta(); }
 static core_mode_front_fn dual_platform_front(void) { return stillfail_host_apple_front; }
+#if TARGET_OS_IPHONE
+static int dual_platform_prewarm(void) {
+  const char *p = getenv("ActivePrewarm");
+  return p && strcmp(p, "1") == 0;
+}
+#else
+static int dual_platform_prewarm(void) { return 0; }
+#endif
 
 #elif defined(_WIN32)
 /* invar's Windows host (`win_life.h`): the app's own environment (its resources' RCDATA MBUI_ENV over the process's). */
@@ -183,6 +194,7 @@ static int dual_win_front(void) {
   return pid == GetCurrentProcessId();
 }
 static core_mode_front_fn dual_platform_front(void) { return dual_win_front; }
+static int dual_platform_prewarm(void) { return 0; }
 
 #else
 extern const char *hermes_mb_core_data_dir(void);
@@ -209,8 +221,28 @@ static char *dual_platform_build(void) {
 }
 static int dual_platform_beta(void) { return dual_env_beta(); }
 static core_mode_front_fn dual_platform_front(void) { return NULL; }
+static int dual_platform_prewarm(void) { return 0; }
 #endif
 #endif
+
+/* Whether `len` bytes of what a core said are its `fatal` (DUAL_FATAL), the data directory another process owns
+ * (`{"fatal": "data_dir_locked…"}`, DUAL_FATAL_LOCKED), or neither (0). Read within `len` alone. */
+#define DUAL_FATAL 1
+#define DUAL_FATAL_LOCKED 2
+int stillfail_host_dual_fatal_of(const char *json, size_t len) {
+  static const char head[] = "{\"fatal\"";
+  static const char locked[] = "data_dir_locked";
+  if (!json || len < sizeof head - 1 || memcmp(json, head, sizeof head - 1) != 0) return 0;
+  size_t at = sizeof head - 1;
+  while (at < len && (json[at] == ' ' || json[at] == '\t')) at++;
+  if (at >= len || json[at] != ':') return DUAL_FATAL;
+  at++;
+  while (at < len && (json[at] == ' ' || json[at] == '\t')) at++;
+  if (at >= len || json[at] != '"') return DUAL_FATAL;
+  at++;
+  return len - at >= sizeof locked - 1 && memcmp(json + at, locked, sizeof locked - 1) == 0 ? DUAL_FATAL_LOCKED
+                                                                                          : DUAL_FATAL;
+}
 
 /* ── The choice ── */
 
@@ -236,7 +268,7 @@ core_engine stillfail_host_dual_engine(void) {
   const char *over = getenv("STILLFAIL_CORE_RUNTIME");
   if (over && (strcmp(over, "ts") == 0 || strcmp(over, "pion") == 0)) return core_mode_rt_choose(NULL, NULL, beta, over);
   char *build = dual_platform_build();
-  core_engine chosen = core_mode_rt_choose(dual_platform_dir(), build, beta, over);
+  core_engine chosen = core_mode_rt_choose_ex(dual_platform_dir(), build, beta, over, dual_platform_prewarm());
   free(build);
   if (chosen == CORE_ENGINE_TS) fprintf(stderr, "[core] this process runs the Hermes core\n");
   return chosen;
@@ -277,13 +309,16 @@ static void dual_set_app(mb_core_message_fn fn, void *ctx) {
 }
 
 /* What the Pion core says (its thread), to the app's; a `fatal` before it was healthy falls back to Hermes from the next
- * start. */
+ * start. One that says another process owns the data directory (`data_dir_locked`: a second instance of the app) says
+ * nothing of this core: never a fallback, and this process's `pending` let go of as a clean stop lets it go, so the
+ * running instance's health is left as it is. */
 static void dual_pion_said(const char *json, size_t len, const uint8_t *bytes, size_t blen, void *ctx) {
   (void)ctx;
-  static const char fatal[] = "{\"fatal\"";
-  if (json && len >= sizeof fatal - 1 && memcmp(json, fatal, sizeof fatal - 1) == 0) {
+  int fatal = stillfail_host_dual_fatal_of(json, len);
+  if (fatal) {
     __atomic_store_n(&g_dual_dead, 1, __ATOMIC_RELEASE);
-    core_mode_rt_fatal();
+    if (fatal == DUAL_FATAL_LOCKED) core_mode_rt_stopped();
+    else core_mode_rt_fatal();
   }
   mb_core_message_fn app = __atomic_load_n(&g_dual_app, __ATOMIC_ACQUIRE);
   if (app) app(json, len, bytes, blen, __atomic_load_n(&g_dual_app_ctx, __ATOMIC_ACQUIRE));

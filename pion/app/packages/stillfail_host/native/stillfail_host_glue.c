@@ -469,6 +469,12 @@ void pion_stillfail_host_attach(void) {
     /* Prompt to move into /Applications before entering MT mode, starting the core, or opening the window. */
     stillfail_host_mac_maybe_move_to_applications();
 #endif
+#if !defined(__GNUC__) && !defined(__clang__)
+    /* Plain MSVC lacks `__attribute__((constructor))`: fallback init before the core is chosen or started. */
+#if defined(_WIN32)
+    host_win_init_env();
+#endif
+#endif
 #if defined(STILLFAIL_CORE_DUAL) && defined(__ANDROID__)
     /* (the core chosen as the app started: invar_main. Over Hermes, Pion stays single-threaded, as `ts` keeps it) */
     stillfail_host_android_init();
@@ -489,13 +495,6 @@ void pion_stillfail_host_attach(void) {
      * pure-C `mb_post`, and any future Pion `spawn` calls `pion_enter_mt()` automatically), so
      * staying single-threaded preserves inline RC and slab fast paths. */
     pion_enter_mt();
-#endif
-
-#if !defined(__GNUC__) && !defined(__clang__)
-    /* Plain MSVC lacks `__attribute__((constructor))`: fallback init before starting the core thread. */
-#if defined(_WIN32)
-    host_win_init_env();
-#endif
 #endif
 
 #if defined(__APPLE__) && TARGET_OS_IPHONE

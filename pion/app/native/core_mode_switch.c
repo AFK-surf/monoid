@@ -266,6 +266,11 @@ static void core_mode_fall(core_mode_state *s, const char *build, core_reason wh
 }
 
 core_engine core_mode_decide(const char *dir, const char *build, int is_beta, const char *env_override, int *forced) {
+  return core_mode_decide_ex(dir, build, is_beta, env_override, forced, 0);
+}
+
+core_engine core_mode_decide_ex(const char *dir, const char *build, int is_beta, const char *env_override, int *forced,
+                                int defer_pending) {
   if (forced) *forced = 0;
   if (env_override && strcmp(env_override, "ts") == 0) {
     if (forced) *forced = 1;
@@ -299,7 +304,9 @@ core_engine core_mode_decide(const char *dir, const char *build, int is_beta, co
     (void)core_mode_store(dir, &s);
     return CORE_ENGINE_TS;
   }
-  /* (none left, or another build's, which says nothing of this one: this build tries) */
+  /* (none left, or another build's, which says nothing of this one: this build tries; deferred, its `pending` is written
+   * as its core first starts) */
+  if (defer_pending) return CORE_ENGINE_PION;
   core_mode_pend(&s, build);
   return core_mode_store(dir, &s) == 0 ? CORE_ENGINE_PION : CORE_ENGINE_TS;
 }
@@ -535,15 +542,20 @@ static void core_mode_rt_wake(void) {
 }
 
 core_engine core_mode_rt_choose(const char *dir, const char *build, int is_beta, const char *env_override) {
+  return core_mode_rt_choose_ex(dir, build, is_beta, env_override, 0);
+}
+
+core_engine core_mode_rt_choose_ex(const char *dir, const char *build, int is_beta, const char *env_override,
+                                   int defer_pending) {
   core_mode_lock();
   if (R.chosen < 0) {
     snprintf(R.dir, sizeof R.dir, "%s", dir ? dir : "");
     snprintf(R.build, sizeof R.build, "%s", build ? build : "");
     R.is_beta = is_beta;
     int forced = 0;
-    R.chosen = (int)core_mode_decide(dir, build, is_beta, env_override, &forced);
+    R.chosen = (int)core_mode_decide_ex(dir, build, is_beta, env_override, &forced, defer_pending);
     R.forced = forced;
-    R.pending_on = R.chosen == CORE_ENGINE_PION && !forced;
+    R.pending_on = R.chosen == CORE_ENGINE_PION && !forced && !defer_pending;
   }
   core_engine e = (core_engine)R.chosen;
   core_mode_unlock();

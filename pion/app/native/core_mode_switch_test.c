@@ -623,6 +623,72 @@ static void test_off_killed_on(void) {
   assert(core_mode_rt_status() == (CORE_MODE_SUPPORTED | CORE_MODE_FELL_BACK | CORE_MODE_NOTICE));
 }
 
+/* iOS's prewarmed launch (`ActivePrewarm=1`, `defer_pending`): Pion chosen with no `pending` written, so a prewarmed
+ * process the system takes away unseen is no crash; once its core starts (the app in front, or a push) it is watched
+ * as any; a crash left by the process before still falls back. */
+static void test_prewarm(void) {
+  /* taken away before any core started: nothing kept, the next start runs Pion */
+  new_process();
+  const char *d = fresh_dir();
+  put(d, CORE_WANT_PION, 0, "", CORE_REASON_NONE, 0);
+  assert(core_mode_rt_choose_ex(d, "8123", 1, NULL, 1) == CORE_ENGINE_PION);
+  assert(kept(d).pending == 0);
+  assert(core_mode_rt_status() & CORE_MODE_ACTIVE_PION);
+  new_process();
+  assert(core_mode_rt_choose(d, "8123", 1, NULL) == CORE_ENGINE_PION);
+  assert(kept(d).pending == 1 && kept(d).fallback_ver[0] == '\0');
+
+  /* brought to the front, its core started, killed before healthy: the next start falls back */
+  new_process();
+  d = fresh_dir();
+  put(d, CORE_WANT_PION, 0, "", CORE_REASON_NONE, 0);
+  assert(core_mode_rt_choose_ex(d, "8123", 1, NULL, 1) == CORE_ENGINE_PION);
+  assert(kept(d).pending == 0);
+  core_mode_rt_foreground_enter();
+  core_mode_rt_pion_started(1);
+  core_mode_state s = kept(d);
+  assert(s.pending == 1 && strcmp(s.pending_ver, "8123") == 0);
+  new_process();
+  assert(core_mode_rt_choose(d, "8123", 1, NULL) == CORE_ENGINE_TS);
+  assert(kept(d).fallback_reason == CORE_REASON_CRASH);
+
+  /* ...its core started by a push instead (no front): kept pending the same, cleared as it answers */
+  new_process();
+  d = fresh_dir();
+  put(d, CORE_WANT_PION, 0, "", CORE_REASON_NONE, 0);
+  assert(core_mode_rt_choose_ex(d, "8123", 1, NULL, 1) == CORE_ENGINE_PION);
+  core_mode_rt_pion_started(0);
+  assert(kept(d).pending == 1);
+  core_mode_rt_background_ready();
+  assert(kept(d).pending == 0);
+
+  /* ...healthy in front: kept so */
+  new_process();
+  d = fresh_dir();
+  put(d, CORE_WANT_PION, 0, "", CORE_REASON_NONE, 0);
+  assert(core_mode_rt_choose_ex(d, "8123", 1, NULL, 1) == CORE_ENGINE_PION);
+  core_mode_rt_foreground_enter();
+  core_mode_rt_pion_started(1);
+  g_now = 1000;
+  core_mode_rt_boot_ready();
+  assert(core_mode_rt_tick(11000) == -1);
+  assert(kept(d).pending == 0 && kept(d).fallback_ver[0] == '\0');
+
+  /* the process before crashed: a prewarmed one falls back all the same */
+  new_process();
+  d = fresh_dir();
+  put(d, CORE_WANT_PION, 1, "", CORE_REASON_NONE, 0);
+  assert(core_mode_rt_choose_ex(d, "8123", 1, NULL, 1) == CORE_ENGINE_TS);
+  s = kept(d);
+  assert(s.fallback_reason == CORE_REASON_CRASH && strcmp(s.fallback_ver, "8123") == 0 && s.pending == 0);
+
+  /* the switch off: Hermes, as without it */
+  new_process();
+  d = fresh_dir();
+  assert(core_mode_decide_ex(d, "8123", 1, NULL, NULL, 1) == CORE_ENGINE_TS);
+  assert(!file_exists(d));
+}
+
 /* The watchdog's own thread: started as the app's core starts, stopped and joined (no test clock). */
 static void test_thread(void) {
   core_mode_rt_reset();
@@ -671,6 +737,7 @@ int main(void) {
   test_watchdog();
   test_switch();
   test_off_killed_on();
+  test_prewarm();
   test_thread();
   core_mode_rt_reset();
   char rm[400];

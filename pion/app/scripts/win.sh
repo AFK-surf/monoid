@@ -576,7 +576,7 @@ case ${1:-build} in
       "$dir/$obj.obj" "$MBUI_WIN_RES" -L"$(cygpath -m "$engine")" -L"$(cygpath -m "$shell")" || exit 1
     # (both cores and the switch, read from what it was linked of: a PE program keeps no symbol table)
     if [ "$STILLFAIL_CORE" = dual ]; then
-      ui_lib=${STILLFAIL_UI_LIB:-$dir/libstillfail_ui_dual_win_$ARCH.a}
+      ui_lib=${STILLFAIL_UI_LIB:-${STILLFAIL_UI_WORK:-$dir}/libstillfail_ui_dual_win_$ARCH.a}
       sh "$AD/check-dual-symbols.sh" "$ui_lib" "$dir/$obj.obj" llvm-nm || exit 1
     fi
     cp "$engine/stillfail_engine.dll" "$shell/stillfail_shell.dll" "$dir/" || exit 1

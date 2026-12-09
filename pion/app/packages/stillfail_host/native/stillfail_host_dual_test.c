@@ -35,11 +35,20 @@
 static char g_dir[512];
 static const char *g_build = "100";
 static int g_front = 1;
+static int g_prewarm = 0;
+/* (a copy of `s`, malloc'd: Windows' CRT calls strdup deprecated) */
+static char *test_dup(const char *s) {
+  size_t n = strlen(s) + 1;
+  char *out = (char *)malloc(n);
+  if (out) memcpy(out, s, n);
+  return out;
+}
 static int test_front(void) { return g_front; }
 static const char *dual_platform_dir(void) { return g_dir; }
-static char *dual_platform_build(void) { return g_build ? strdup(g_build) : NULL; }
+static char *dual_platform_build(void) { return g_build ? test_dup(g_build) : NULL; }
 static int dual_platform_beta(void) { return 1; }
 static core_mode_front_fn dual_platform_front(void) { return test_front; }
+static int dual_platform_prewarm(void) { return g_prewarm; }
 
 #include "stillfail_host_dual.c"
 
@@ -161,7 +170,7 @@ static int64_t base_tell(const void *what, int64_t what_len, const void *a, int6
 static char *base_detail(const void *what, int64_t what_len) {
   (void)what, (void)what_len;
   base_detail_asked++;
-  return strdup("{\"crash\":1}");
+  return test_dup("{\"crash\":1}");
 }
 
 static int64_t say(const char *what, int64_t n) {
@@ -188,6 +197,7 @@ static void new_process(void) {
   base_boot_ready = base_other = base_detail_asked = 0;
   g_now = 0;
   g_front = 1;
+  g_prewarm = 0;
 }
 
 /* What the app does as it starts (`stillfail_host_glue.c`): the engine chosen and readied, the core started. */
@@ -389,6 +399,75 @@ static void test_runtime_override(void) {
   stillfail_host_dual_core_stop();
 }
 
+/* The switch on as the settings leave it, nothing pending, nothing fallen back. */
+static void switch_on(void) {
+  core_mode_state st;
+  core_mode_state_default(&st);
+  st.want = CORE_WANT_PION;
+  CHECK(core_mode_store(g_dir, &st) == 0, "the switch kept on");
+}
+
+/* A second instance of the app on the same data directory (`data_dir_locked`): no fallback, its `pending` let go of, the
+ * running one's choice and health as they were; the next start runs Pion. */
+static void test_data_dir_locked(void) {
+  CHECK(stillfail_host_dual_fatal_of("{\"fatal\":\"data_dir_locked: another core\"}", 41) == DUAL_FATAL_LOCKED, "locked");
+  CHECK(stillfail_host_dual_fatal_of("{\"fatal\" : \"data_dir_locked\"}", 31) == DUAL_FATAL_LOCKED, "locked, spaced");
+  CHECK(stillfail_host_dual_fatal_of("{\"fatal\":\"boom\"}", 16) == DUAL_FATAL, "another fatal");
+  CHECK(stillfail_host_dual_fatal_of("{\"fatal\":\"data_dir_lock", 24) == DUAL_FATAL, "cut short: a fatal");
+  CHECK(stillfail_host_dual_fatal_of("{\"id\":1,\"ok\":{}}", 16) == 0, "no fatal");
+  CHECK(stillfail_host_dual_fatal_of("{\"fatal\"", 7) == 0, "cut before its key: none");
+  switch_on();
+  new_process();
+  app_starts();
+  CHECK(core_mode_rt_engine() == CORE_ENGINE_PION && kept().pending == 1, "Pion, pending");
+  static const char locked[] = "{\"fatal\":\"data_dir_locked: another core instance already owns this data directory\"}";
+  P.said(locked, sizeof locked - 1, NULL, 0, P.ctx);
+  core_mode_state s = kept();
+  CHECK(app_fatal == 1, "the app hears it");
+  CHECK(s.want == CORE_WANT_PION && s.pending == 0 && s.fallback_ver[0] == '\0' && s.fallback_reason == CORE_REASON_NONE,
+        "nothing fallen back, its pending let go of (want %d pending %d reason %s)", (int)s.want, s.pending,
+        core_mode_reason_name(s.fallback_reason));
+  /* (started again by the app, locked again: never watched as the app's own) */
+  stillfail_host_dual_core_start(g_dir, "https://app.still.fail", 1, app_said, &app_heard);
+  P.said(locked, sizeof locked - 1, NULL, 0, P.ctx);
+  CHECK(core_mode_rt_tick(60000) == -1 && kept().fallback_reason == CORE_REASON_NONE, "no hang counted");
+  stillfail_host_dual_core_stop();
+  new_process();
+  app_starts();
+  CHECK(core_mode_rt_engine() == CORE_ENGINE_PION, "the next start: Pion");
+  stillfail_host_dual_core_stop();
+}
+
+/* iOS's prewarmed launch (`ActivePrewarm=1`): Pion chosen, `pending` written only as its core starts. */
+static void test_prewarm(void) {
+  switch_on();
+  /* taken away before any core started: nothing kept, the next start runs Pion */
+  new_process();
+  g_prewarm = 1;
+  CHECK(stillfail_host_dual_engine() == CORE_ENGINE_PION && kept().pending == 0, "prewarmed: Pion, nothing pending");
+  new_process();
+  app_starts();
+  CHECK(core_mode_rt_engine() == CORE_ENGINE_PION && kept().fallback_ver[0] == '\0', "no crash of it");
+  stillfail_host_dual_core_stop();
+  /* its core started as the app came up, killed before healthy: the next start falls back */
+  new_process();
+  g_prewarm = 1;
+  app_starts();
+  CHECK(core_mode_rt_engine() == CORE_ENGINE_PION && kept().pending == 1, "its core started: pending");
+  new_process();
+  app_starts();
+  CHECK(core_mode_rt_engine() == CORE_ENGINE_TS && kept().fallback_reason == CORE_REASON_CRASH, "then a crash: Hermes");
+  /* a crash left before: prewarmed, Hermes all the same */
+  switch_on();
+  new_process();
+  app_starts();
+  CHECK(core_mode_rt_engine() == CORE_ENGINE_PION && kept().pending == 1, "Pion, pending, then killed");
+  new_process();
+  g_prewarm = 1;
+  CHECK(stillfail_host_dual_engine() == CORE_ENGINE_TS && kept().fallback_reason == CORE_REASON_CRASH,
+        "prewarmed after a crash: Hermes");
+}
+
 int main(void) {
 #ifdef _WIN32
   char tmp[MAX_PATH];
@@ -407,6 +486,8 @@ int main(void) {
   test_crash_falls_back();
   test_fatal_and_hang();
   test_runtime_override();
+  test_data_dir_locked();
+  test_prewarm();
   core_mode_rt_reset();
   char path[600];
   snprintf(path, sizeof path, "%s/%s", g_dir, CORE_MODE_FILE);

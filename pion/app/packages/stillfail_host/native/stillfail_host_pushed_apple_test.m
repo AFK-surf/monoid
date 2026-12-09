@@ -34,8 +34,8 @@
 // ── the app's switch: the real one, its directory the test's own ──
 
 static char mode_dir[256];
-static int pion_readies, hermes_pushes;
-core_engine stillfail_host_dual_engine(void) { return core_mode_rt_choose(mode_dir, "100", 0, NULL); }
+static int pion_readies, hermes_pushes, prewarm;
+core_engine stillfail_host_dual_engine(void) { return core_mode_rt_choose_ex(mode_dir, "100", 0, NULL, prewarm); }
 void stillfail_host_dual_pion_ready(void) { pion_readies++; }
 void hermes_mb_core_pushed(NSString *workspace, NSString *station, NSString *session, NSString *seq, double away,
                            void (^finish)(BOOL)) {
@@ -370,6 +370,22 @@ int main(void) {
           "fatal: fallen back (%s)", core_mode_reason_name(mode_kept().fallback_reason));
     core_mode_rt_reset();
     CHECK(stillfail_host_dual_engine() == CORE_ENGINE_TS, "the next start: Hermes");
+
+    // a prewarmed process (ActivePrewarm=1): nothing pending till a core starts; a push's core then kept and cleared as
+    // it answers; the app's start kept again
+    reset();
+    mode_fresh(CORE_WANT_PION);
+    prewarm = 1;
+    CHECK(stillfail_host_dual_engine() == CORE_ENGINE_PION && mode_kept().pending == 0, "prewarmed: Pion, nothing pending");
+    finished = 0;
+    mb_core_pushed(@"ws", @"st", @"p1", @"1", -1, ^(BOOL x) { finished++, brought = x; });
+    run_until(^BOOL { return finished > 0; });
+    CHECK(finished == 1 && brought && mode_kept().pending == 0, "a push over it: brought, its pending cleared");
+    stillfail_host_ios_core_start(data_dir, "https://app.still.fail", 0, app_said, NULL);
+    CHECK(mode_kept().pending == 1, "the app's start: pending");
+    stillfail_host_ios_core_stop();
+    CHECK(mode_kept().pending == 0, "stopped: cleared");
+    prewarm = 0;
 
     // a process that runs Hermes: the push is apple_core.mm's, the Pion core never started or entered
     reset();

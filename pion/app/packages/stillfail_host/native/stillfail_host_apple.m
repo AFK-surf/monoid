@@ -125,19 +125,29 @@ void stillfail_host_apple_watch_front(void) {
   watching = 1;
   NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
 #if TARGET_OS_IPHONE
-  NSNotificationName on = UIApplicationDidBecomeActiveNotification, off = UIApplicationWillResignActiveNotification;
+  NSArray<NSNotificationName> *on = @[ UIApplicationDidBecomeActiveNotification ];
+  NSArray<NSNotificationName> *off = @[ UIApplicationWillResignActiveNotification, UIApplicationDidEnterBackgroundNotification ];
+  UIApplication *app = UIApplication.sharedApplication;
+  if (app != nil && app.applicationState == UIApplicationStateActive) {
+    atomic_store_explicit(&g_apple_front, 1, memory_order_release);
+  }
 #else
-  NSNotificationName on = NSApplicationDidBecomeActiveNotification, off = NSApplicationDidResignActiveNotification;
+  NSArray<NSNotificationName> *on = @[ NSApplicationDidBecomeActiveNotification ];
+  NSArray<NSNotificationName> *off = @[ NSApplicationDidResignActiveNotification ];
   if (NSApp != nil && NSApp.isActive) atomic_store_explicit(&g_apple_front, 1, memory_order_release);
 #endif
-  [nc addObserverForName:on object:nil queue:nil usingBlock:^(NSNotification *n) {
-    (void)n;
-    atomic_store_explicit(&g_apple_front, 1, memory_order_release);
-  }];
-  [nc addObserverForName:off object:nil queue:nil usingBlock:^(NSNotification *n) {
-    (void)n;
-    atomic_store_explicit(&g_apple_front, 0, memory_order_release);
-  }];
+  for (NSNotificationName name in on) {
+    [nc addObserverForName:name object:nil queue:nil usingBlock:^(NSNotification *n) {
+      (void)n;
+      atomic_store_explicit(&g_apple_front, 1, memory_order_release);
+    }];
+  }
+  for (NSNotificationName name in off) {
+    [nc addObserverForName:name object:nil queue:nil usingBlock:^(NSNotification *n) {
+      (void)n;
+      atomic_store_explicit(&g_apple_front, 0, memory_order_release);
+    }];
+  }
 }
 #endif
 

@@ -84,6 +84,12 @@ int core_mode_store(const char *dir, const core_mode_state *s);
  * chosen is cleared too, so a switch turned on later never reads it as a crash. `*forced` (may be NULL) set where
  * `env_override` chose. */
 core_engine core_mode_decide(const char *dir, const char *build, int is_beta, const char *env_override, int *forced);
+/* The same, `defer_pending` set: Pion chosen as above (a `pending` found still falls back) but its own `pending=1` not
+ * written yet, left to the core's first start (`core_mode_rt_pion_started`, `core_mode_rt_foreground_enter`). For a
+ * process that may end before it starts any core, unseen: iOS's prewarmed launch (`ActivePrewarm=1`), which the system
+ * takes away before the app ever comes up and which is no crash. */
+core_engine core_mode_decide_ex(const char *dir, const char *build, int is_beta, const char *env_override, int *forced,
+                                int defer_pending);
 
 /* ── The process's choice and watchdog (one a process; every call takes one lock, every write is under it) ── */
 
@@ -93,6 +99,9 @@ typedef int (*core_mode_front_fn)(void);
 
 /* Chosen once (later calls answer the first's choice). */
 core_engine core_mode_rt_choose(const char *dir, const char *build, int is_beta, const char *env_override);
+/* The same, with `core_mode_decide_ex`'s `defer_pending` (Pion's `pending` written as its core first starts). */
+core_engine core_mode_rt_choose_ex(const char *dir, const char *build, int is_beta, const char *env_override,
+                                   int defer_pending);
 /* -1 until chosen, else the engine. */
 int core_mode_rt_engine(void);
 /* Where the switch is kept and this build's name, for a process the environment chose for (chosen with neither, so
