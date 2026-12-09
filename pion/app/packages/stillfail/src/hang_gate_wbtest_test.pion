@@ -1,6 +1,8 @@
 import "codec"
 import "collections"
 import "dmath"
+import "sfbase"
+import "signals"
 import "ui"
 
 ///|
@@ -245,4 +247,134 @@ test "hang_summary_metric_params reports scroll bands, gpu counters, and worst_p
   if collections::ordered_map_get_mapkey(oattrs, "gpu_max_ms") is Some(_) {
     panic("gpu_max_ms > 60s outlier must be omitted")
   }
+}
+
+///|
+test "active_core_kind resolves static entrypoints and dual-core fallback, and worst_frame correlates 4 buckets to one frame" {
+  let prev_kind = core_kind_ref.v
+  let prev_host = signals::untracked(fn() { sfbase::core_mode_host.get() })
+  let prev_wf = worst_frame.v
+  sfbase::core_mode_host.set(Option::None)
+  set_core_kind("")
+  if active_core_kind() != "" {
+    panic("unknown core_kind must stay empty")
+  }
+  set_core_kind("pion")
+  if active_core_kind() != "pion" {
+    panic("static pion core_kind failed")
+  }
+  set_core_kind("ts")
+  if active_core_kind() != "ts" {
+    panic("static ts core_kind failed")
+  }
+  // Dual build without core_mode_host must not emit literal "dual".
+  set_core_kind("dual")
+  if active_core_kind() != "" {
+    panic("unresolved dual core_kind must be omitted")
+  }
+  // Dual build with core_mode_host: bit 2 set => pion, cleared (fallback to Hermes) => ts.
+  let dual_bits = signals::ref_new(3)
+  sfbase::core_mode_host.set(Some(sfbase::CoreModeHost::{ status: fn() { dual_bits.v }, set: fn(_) { true } }))
+  if active_core_kind() != "pion" {
+    panic("dual active pion must report pion")
+  }
+  dual_bits.v = 9
+  if active_core_kind() != "ts" {
+    panic("dual fallback to Hermes must report ts")
+  }
+
+  // Same-frame correlation: pick heaviest Frame contributor, ignore non-Frame and >60s outliers.
+  worst_frame.v = Option::None
+  let make_frame_done = fn(tree : Double, msgs : Double, paint : Double) -> ui::FrameDone {
+    ui::FrameDone::{
+      tree: tree,
+      messages: msgs,
+      build: tree,
+      layout: 0.0,
+      paint: paint,
+      nodes: 100,
+      insts: 50,
+      made: 10,
+      let_go: 0,
+      laid: 10,
+      measured: 10,
+      passes: 1,
+      again: "",
+      bindings: 10,
+      why: "",
+    }
+  }
+  let h1 = ui::Hang::{
+    ..gate_hang(.LateFrame, 1000.0, 20.0),
+    contributors: [
+      ui::Worked::{ what: .Frame(make_frame_done(11.0, 6.0, 2.0)), start: 980.0, end: 1000.0, notes: [] },
+      ui::Worked::{ what: .Present, start: 900.0, end: 990.0, notes: [] },
+    ],
+  }
+  let h2 = ui::Hang::{
+    ..gate_hang(.Stall, 2000.0, 32.5),
+    contributors: [
+      ui::Worked::{ what: .Frame(make_frame_done(24.15, 2.25, 6.1)), start: 1967.5, end: 2000.0, notes: [] },
+      ui::Worked::{ what: .Frame(make_frame_done(90000.0, 1.0, 1.0)), start: 0.0, end: 90000.0, notes: [] },
+    ],
+  }
+  record_hang_worst_frame(h1)
+  record_hang_worst_frame(h2)
+  let summary = ui::HangSummary::{
+    shown_ms: 10_000.0,
+    work_ms: 500.0,
+    frames: 600,
+    stalls: 1,
+    late: 1,
+    blocking: 0,
+    still: [600],
+    still_laid: [],
+    moved: [600],
+    moved_laid: [],
+    by_page: [("Chat", 600, 1, 1, 0)],
+    gpu: ui::GpuFrames::{ timed: 600, over_120: 0, over_60: 0, over_hang: 0, dropped: 0, worst_ms: 0.0 },
+  }
+  guard hang_summary_metric_params(summary, 32.5, worst=worst_frame.v, decode_ms=Some(1.846)) is codec::Json::Object(top) else {
+    panic("expected object")
+  }
+  guard collections::ordered_map_get_mapkey(top, "attrs") is Some(codec::Json::Object(attrs)) else {
+    panic("expected attrs")
+  }
+  if !(collections::ordered_map_get_mapkey(attrs, "core_kind") == Some(codec::Json::String("ts"))) {
+    panic("expected core_kind=ts")
+  }
+  if !(collections::ordered_map_get_mapkey(attrs, "core_decode_ms") == Some(codec::Json::Number(1.85, Option::None))) {
+    panic("expected core_decode_ms=1.85")
+  }
+  if !(collections::ordered_map_get_mapkey(attrs, "worst_frame_ms") == Some(codec::Json::Number(32.5, Option::None))) {
+    panic("expected worst_frame_ms=32.5")
+  }
+  if !(collections::ordered_map_get_mapkey(attrs, "worst_tree_ms") == Some(codec::Json::Number(24.15, Option::None))) {
+    panic("expected worst_tree_ms=24.15")
+  }
+  if !(collections::ordered_map_get_mapkey(attrs, "worst_msgs_ms") == Some(codec::Json::Number(2.25, Option::None))) {
+    panic("expected worst_msgs_ms=2.25 from same winning frame (not 6.0 from h1)")
+  }
+  if !(collections::ordered_map_get_mapkey(attrs, "worst_paint_ms") == Some(codec::Json::Number(6.1, Option::None))) {
+    panic("expected worst_paint_ms=6.1")
+  }
+
+  // Omitted when absent (never faked as 0).
+  guard hang_summary_metric_params(summary, 10.0) is codec::Json::Object(top_none) else {
+    panic("expected object")
+  }
+  guard collections::ordered_map_get_mapkey(top_none, "attrs") is Some(codec::Json::Object(attrs_none)) else {
+    panic("expected attrs")
+  }
+  if collections::ordered_map_get_mapkey(attrs_none, "worst_frame_ms") is Some(_) {
+    panic("worst_frame_ms must be omitted when no frame hang observed")
+  }
+  if collections::ordered_map_get_mapkey(attrs_none, "core_decode_ms") is Some(_) {
+    panic("core_decode_ms must be omitted when absent")
+  }
+
+  // Restore globals.
+  core_kind_ref.v = prev_kind
+  sfbase::core_mode_host.set(prev_host)
+  worst_frame.v = prev_wf
 }

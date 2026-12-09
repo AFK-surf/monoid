@@ -5,6 +5,7 @@ import "dmath"
 import "hostapi"
 import "sfapp"
 import "sfbase"
+import "signals"
 import "ui"
 import "view"
 
@@ -88,7 +89,60 @@ fn hang_summary_should_send(s : ui::HangSummary) -> Bool {
 }
 
 ///|
-fn hang_summary_metric_params(s : ui::HangSummary, peak_ms : Double) -> codec::Json {
+/// Same-frame breakdown of the heaviest `Worked::Frame(f)` contributor seen in the current foreground window.
+struct WorstFrame {
+  total_ms : Double
+  tree_ms : Double
+  msgs_ms : Double
+  paint_ms : Double
+}
+
+///|
+/// Sets the entrypoint core label ("pion", "ts", or "dual" resolved dynamically via `sfbase::core_mode_host`).
+pub fn set_core_kind(kind : String) -> Unit {
+  core_kind_ref.v = kind
+}
+
+///|
+/// Active core runtime for this process ("pion" | "ts", or "" when unknown); on dual builds resolves dynamically
+/// through `sfbase::core_mode_host` so fallback from Pion to Hermes truthfully reports "ts".
+fn active_core_kind() -> String {
+  match signals::untracked(fn() { sfbase::core_mode_host.get() }) {
+    Some(h) => if sfbase::core_mode_active_pion((h.status)()) { "pion" } else { "ts" }
+    Option::None => {
+      let k = core_kind_ref.v
+      if k == "pion" || k == "ts" { k } else { "" }
+    }
+  }
+}
+
+///|
+/// Captures the heaviest single non-outlier `Worked::Frame(f)` contributor in `h` so all four worst-frame buckets
+/// (`worst_frame_ms`, `worst_tree_ms`, `worst_msgs_ms`, `worst_paint_ms`) stay correlated to one frame.
+fn record_hang_worst_frame(h : ui::Hang) -> Unit {
+  for w in h.contributors {
+    if w.what is .Frame(f) {
+      let total = w.ms()
+      if total >= 0.0 && total <= hang_outlier_ms && f.tree >= 0.0 && f.tree <= hang_outlier_ms && f.messages >= 0.0 && f.messages <= hang_outlier_ms && f.paint >= 0.0 && f.paint <= hang_outlier_ms {
+        let replace = match worst_frame.v {
+          Some(cur) => total > cur.total_ms
+          Option::None => true
+        }
+        if replace {
+          worst_frame.v = Some(WorstFrame::{
+            total_ms: total,
+            tree_ms: f.tree,
+            msgs_ms: f.messages,
+            paint_ms: f.paint,
+          })
+        }
+      }
+    }
+  }
+}
+
+///|
+fn hang_summary_metric_params(s : ui::HangSummary, peak_ms : Double, worst : Option[WorstFrame] = Option::None, decode_ms : Option[Double] = Option::None) -> codec::Json {
   let hangs = s.stalls + s.late + s.blocking
   let attrs : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([
     ("shown_s", codec::Json::Number(dmath::round_half_up(s.shown_ms / 1000.0), Option::None)),
@@ -126,6 +180,23 @@ fn hang_summary_metric_params(s : ui::HangSummary, peak_ms : Double) -> codec::J
   let worst_page = hang_summary_worst_page(s.by_page)
   if worst_page != "" {
     attrs.set("worst_page", codec::Json::String(worst_page))
+  }
+  let kind = active_core_kind()
+  if kind != "" {
+    attrs.set("core_kind", codec::Json::String(kind))
+  }
+  match decode_ms {
+    Some(d) if d >= 0.0 && d <= hang_outlier_ms => attrs.set("core_decode_ms", codec::Json::Number(bar_round2(d), Option::None))
+    _ => ()
+  }
+  match worst {
+    Some(w) => {
+      attrs.set("worst_frame_ms", codec::Json::Number(bar_round2(w.total_ms), Option::None))
+      attrs.set("worst_tree_ms", codec::Json::Number(bar_round2(w.tree_ms), Option::None))
+      attrs.set("worst_msgs_ms", codec::Json::Number(bar_round2(w.msgs_ms), Option::None))
+      attrs.set("worst_paint_ms", codec::Json::Number(bar_round2(w.paint_ms), Option::None))
+    }
+    Option::None => ()
   }
   codec::Json::Object(collections::ordered_map_from_array([
     ("kind", codec::Json::String("ui_hang_summary")),
@@ -188,13 +259,10 @@ fn hang_keep_local(h : ui::Hang) -> Unit {
 // moved to 00_init_order.pion: android_bar_placed
 
 ///|
-/// Extracts allowlisted metrics from `bar_switch` JSON and forwards them to `client.metric` for Cloud Trace.
-fn emit_bar_switch_metric(json : String) -> Unit {
-  if !reporting_allowed() {
-    return
-  }
-  let parsed = match codec::parse_json(json) { Ok(v) => v, Err(_) => return }
-  guard parsed is codec::Json::Object(m) else { return }
+/// Builds the allowlisted `client.metric` payload for a `bar_switch` JSON record (returns None on invalid JSON).
+fn bar_switch_metric_params(json : String) -> Option[codec::Json] {
+  let parsed = match codec::parse_json(json) { Ok(v) => v, Err(_) => return Option::None }
+  guard parsed is codec::Json::Object(m) else { return Option::None }
   let attrs : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
   match collections::ordered_map_get_mapkey(m, "from") {
     Some(codec::Json::String(s)) if s != "" => attrs.set("from", codec::Json::String(s))
@@ -216,6 +284,19 @@ fn emit_bar_switch_metric(json : String) -> Unit {
   }
   match collections::ordered_map_get_mapkey(m, "topics_count") {
     Some(codec::Json::Number(n, _)) => attrs.set("topics_count", codec::Json::Number(n, Option::None))
+    _ => ()
+  }
+  match collections::ordered_map_get_mapkey(m, "core_kind") {
+    Some(codec::Json::String(s)) if s != "" => attrs.set("core_kind", codec::Json::String(s))
+    _ => {
+      let kind = active_core_kind()
+      if kind != "" {
+        attrs.set("core_kind", codec::Json::String(kind))
+      }
+    }
+  }
+  match collections::ordered_map_get_mapkey(m, "core_decode_ms") {
+    Some(codec::Json::Number(n, _)) if n >= 0.0 && n <= hang_outlier_ms => attrs.set("core_decode_ms", codec::Json::Number(n, Option::None))
     _ => ()
   }
   let mut composed_ms = 0.0
@@ -259,7 +340,19 @@ fn emit_bar_switch_metric(json : String) -> Unit {
     attrs.set("failed", codec::Json::True)
   }
   let duration_ms = if max_tap_ms > 0.0 { max_tap_ms } else { composed_ms }
-  core::call("client.metric", params=codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("bar_switch")), ("duration_ms", codec::Json::Number(duration_ms, Option::None)), ("attrs", codec::Json::Object(attrs))])))
+  Some(codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("bar_switch")), ("duration_ms", codec::Json::Number(duration_ms, Option::None)), ("attrs", codec::Json::Object(attrs))])))
+}
+
+///|
+/// Extracts allowlisted metrics from `bar_switch` JSON and forwards them to `client.metric` for Cloud Trace.
+fn emit_bar_switch_metric(json : String) -> Unit {
+  if !reporting_allowed() {
+    return
+  }
+  match bar_switch_metric_params(json) {
+    Some(params) => core::call("client.metric", params=params)
+    Option::None => ()
+  }
 }
 
 ///|
@@ -277,7 +370,18 @@ fn emit_bar_switch(json : Option[String]) -> Unit {
 /// Flushes any timed-out `bar_switch` (3000 ms) when MoonBit owns the state machine.
 fn report_bar_tick() -> Unit {
   if use_mb_bar.v && bar_tracker.has_pending() {
-    emit_bar_switch(bar_tracker.tick(core::monotonic_ms()))
+    emit_bar_switch(bar_tracker.tick(core::monotonic_ms(), decode_ms=core::decode_ms_total()))
+  }
+}
+
+///|
+/// Reports cumulative `codec::parse_json` ms since the active Android `bar_switch` began to `BarTiming.java`.
+fn android_tell_bar_decode() -> Unit {
+  if android_bar_decode_start.v >= 0.0 {
+    let d = core::decode_ms_total() - android_bar_decode_start.v
+    if d >= 0.0 && d <= hang_outlier_ms {
+      host_tell("bar_decode", "", "", dmath::round_half_up(d * 100.0).to_int(), 0) |> ignore
+    }
   }
 }
 
@@ -351,7 +455,14 @@ fn reports_start() -> Unit {
   }
   sfbase::on_list_query_pref.v = Some(fn(q) { host_tell("set_last_list_query", q, "", 0, 0) |> ignore })
   max_hang_ms.v = 0.0
+  worst_frame.v = Option::None
+  hang_decode_start_ms.v = core::decode_ms_total()
   android_bar_placed.v = Option::None
+  android_bar_decode_start.v = -1.0
+  let init_core_kind = active_core_kind()
+  if has_host && init_core_kind != "" {
+    host_tell("core_kind", init_core_kind, "", 0, 0) |> ignore
+  }
   core::on_restarted.v = Some(fn() {
     match pending_core_failed.v {
       Some(reason) => {
@@ -366,13 +477,27 @@ fn reports_start() -> Unit {
   // (how long the first page took from the splash: what a start slow to show says, beside the core's core.start)
   sfapp::first_page_timing.v = Some(fn(shown_ms, in_view_ms, waited, expired) {
     if reporting_allowed() {
-      core::call("client.metric", params=codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("first_page")), ("duration_ms", codec::Json::Number(dmath::round_half_up(shown_ms), Option::None)), ("attrs", codec::Json::Object(collections::ordered_map_from_array([("in_view_ms", codec::Json::Number(dmath::round_half_up(in_view_ms), Option::None)), ("waited", (if waited { codec::Json::True } else { codec::Json::False })), ("expired", (if expired { codec::Json::True } else { codec::Json::False }))])))])))
+      let attrs = collections::ordered_map_from_array([
+        ("in_view_ms", codec::Json::Number(dmath::round_half_up(in_view_ms), Option::None)),
+        ("waited", (if waited { codec::Json::True } else { codec::Json::False })),
+        ("expired", (if expired { codec::Json::True } else { codec::Json::False })),
+      ])
+      let kind = active_core_kind()
+      if kind != "" {
+        attrs.set("core_kind", codec::Json::String(kind))
+      }
+      core::call("client.metric", params=codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("first_page")), ("duration_ms", codec::Json::Number(dmath::round_half_up(shown_ms), Option::None)), ("attrs", codec::Json::Object(attrs))])))
     }
   })
   // (a first page let in by first_page_ms before what it shows was there: how long till it was, beside app.first_page)
   sfapp::first_page_ready_timing.v = Some(fn(ready_ms, in_view_ms) {
     if reporting_allowed() {
-      core::call("client.metric", params=codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("first_page_ready")), ("duration_ms", codec::Json::Number(dmath::round_half_up(ready_ms), Option::None)), ("attrs", codec::Json::Object(collections::ordered_map_from_array([("in_view_ms", codec::Json::Number(dmath::round_half_up(in_view_ms), Option::None))])))])))
+      let attrs = collections::ordered_map_from_array([("in_view_ms", codec::Json::Number(dmath::round_half_up(in_view_ms), Option::None))])
+      let kind = active_core_kind()
+      if kind != "" {
+        attrs.set("core_kind", codec::Json::String(kind))
+      }
+      core::call("client.metric", params=codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("first_page_ready")), ("duration_ms", codec::Json::Number(dmath::round_half_up(ready_ms), Option::None)), ("attrs", codec::Json::Object(attrs))])))
     }
   })
   // (a chat opened, from its page entered till its words show or it is left: ui.chat_open; cold, the process's first
@@ -383,7 +508,18 @@ fn reports_start() -> Unit {
       let cold = o.first || core::monotonic_ms() - o.duration_ms - reports_from < chat_open_cold_ms
       let flag = fn(b : Bool) { if b { codec::Json::True } else { codec::Json::False } }
       let ms = fn(d : Double) { codec::Json::Number(dmath::round_half_up(d), Option::None) }
-      core::call("client.metric", params=codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("chat_open")), ("duration_ms", ms(o.duration_ms)), ("attrs", codec::Json::Object(collections::ordered_map_from_array([("cold_start", flag(cold)), ("wait_core_ms", ms(o.wait_core_ms)), ("wait_ws_ms", ms(o.wait_ws_ms)), ("waiting_seen", flag(o.waiting_seen)), ("cancelled", flag(o.cancelled))])))])))
+      let attrs = collections::ordered_map_from_array([
+        ("cold_start", flag(cold)),
+        ("wait_core_ms", ms(o.wait_core_ms)),
+        ("wait_ws_ms", ms(o.wait_ws_ms)),
+        ("waiting_seen", flag(o.waiting_seen)),
+        ("cancelled", flag(o.cancelled)),
+      ])
+      let kind = active_core_kind()
+      if kind != "" {
+        attrs.set("core_kind", codec::Json::String(kind))
+      }
+      core::call("client.metric", params=codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("chat_open")), ("duration_ms", ms(o.duration_ms)), ("attrs", codec::Json::Object(attrs))])))
     }
   })
   if !has_host {
@@ -393,6 +529,7 @@ fn reports_start() -> Unit {
       if h.stall_ms <= hang_outlier_ms && h.stall_ms > max_hang_ms.v {
         max_hang_ms.v = h.stall_ms
       }
+      record_hang_worst_frame(h)
       if h.stall_ms >= hang_severe_ms && reporting_allowed() {
         core::call("client.error", params=codec::Json::Object(collections::ordered_map_from_array([("source", codec::Json::String("ui_hang")), ("message", codec::Json::String(safe_hang_summary(h)))])))
       }
@@ -400,8 +537,13 @@ fn reports_start() -> Unit {
     ui::hang_summary_told(Some(fn(s) {
       let peak_ms = max_hang_ms.v
       max_hang_ms.v = 0.0
+      let wf = worst_frame.v
+      worst_frame.v = Option::None
+      let decode_now = core::decode_ms_total()
+      let decode_ms = if decode_now >= hang_decode_start_ms.v { decode_now - hang_decode_start_ms.v } else { 0.0 }
+      hang_decode_start_ms.v = decode_now
       if hang_summary_should_send(s) && reporting_allowed() {
-        core::call("client.metric", params=hang_summary_metric_params(s, peak_ms))
+        core::call("client.metric", params=hang_summary_metric_params(s, peak_ms, worst=wf, decode_ms=Some(decode_ms)))
       }
     }))
     // (no host's error report: what the UI could not do as asked goes as the core's `client.error` span, to Cloud Trace
@@ -445,6 +587,7 @@ fn reports_start() -> Unit {
     if h.stall_ms <= hang_outlier_ms && h.stall_ms > max_hang_ms.v {
       max_hang_ms.v = h.stall_ms
     }
+    record_hang_worst_frame(h)
     for s in hang_gate.offer(h) {
       host_tell("hang", s.json().stringify(), "", 0, 0) |> ignore
     }
@@ -457,10 +600,16 @@ fn reports_start() -> Unit {
     report_memory_runaway_live()
     let peak_ms = max_hang_ms.v
     max_hang_ms.v = 0.0
+    let wf = worst_frame.v
+    worst_frame.v = Option::None
+    let decode_now = core::decode_ms_total()
+    let decode_ms = if decode_now >= hang_decode_start_ms.v { decode_now - hang_decode_start_ms.v } else { 0.0 }
+    hang_decode_start_ms.v = decode_now
     let (held, unsent, unsent_by) = hang_gate.flush()
     for h in held {
       host_tell("hang", h.json().stringify(), "", 0, 0) |> ignore
     }
+    let kind = active_core_kind()
     let json = match s.json() {
       codec::Json::Object(m) => {
         m.set("hangs_unsent", codec::Json::Number(unsent.to_double(), Option::None))
@@ -480,32 +629,51 @@ fn reports_start() -> Unit {
         if !unheld.is_empty() {
           m.set("unheld", codec::Json::Object(unheld))
         }
+        if kind != "" {
+          m.set("core_kind", codec::Json::String(kind))
+        }
+        if decode_ms >= 0.0 && decode_ms <= hang_outlier_ms {
+          m.set("core_decode_ms", codec::Json::Number(bar_round2(decode_ms), Option::None))
+        }
+        match wf {
+          Some(w) => {
+            m.set("worst_frame_ms", codec::Json::Number(bar_round2(w.total_ms), Option::None))
+            m.set("worst_tree_ms", codec::Json::Number(bar_round2(w.tree_ms), Option::None))
+            m.set("worst_msgs_ms", codec::Json::Number(bar_round2(w.msgs_ms), Option::None))
+            m.set("worst_paint_ms", codec::Json::Number(bar_round2(w.paint_ms), Option::None))
+          }
+          Option::None => ()
+        }
         codec::Json::Object(m)
       }
       j => j
     }
     host_tell("hang_summary", json.stringify(), "", 0, 0) |> ignore
     if hang_summary_should_send(s) && reporting_allowed() {
-      core::call("client.metric", params=hang_summary_metric_params(s, peak_ms))
+      core::call("client.metric", params=hang_summary_metric_params(s, peak_ms, worst=wf, decode_ms=Some(decode_ms)))
     }
   }))
   use_mb_bar.v = host_tell("bar_switch_ready", "", "", 0, 0) != 0
   let on_placed = fn(from : String, to : String) {
+    let decode_now = core::decode_ms_total()
     if use_mb_bar.v {
       timed.clear()
-      emit_bar_switch(bar_tracker.placed(from, to, core::monotonic_ms()))
+      emit_bar_switch(bar_tracker.placed(from, to, core::monotonic_ms(), decode_ms=decode_now, core_kind=active_core_kind()))
     } else {
-      android_bar_placed.v = Some((from, to, core::monotonic_ms()))
+      android_tell_bar_decode()
+      android_bar_decode_start.v = decode_now
+      android_bar_placed.v = Some((from, to, core::monotonic_ms(), decode_now))
       host_tell("placed", from, to, 0, 0) |> ignore
     }
   }
   let on_built = fn(place : String) {
     if use_mb_bar.v {
-      emit_bar_switch(bar_tracker.built(place, core::monotonic_ms()))
+      emit_bar_switch(bar_tracker.built(place, core::monotonic_ms(), decode_ms=core::decode_ms_total()))
     } else {
+      android_tell_bar_decode()
       host_tell("built", place, "", 0, 0) |> ignore
       match android_bar_placed.v {
-        Some((from, to, placed_at)) if to == place => {
+        Some((from, to, placed_at, decode_start)) if to == place => {
           android_bar_placed.v = Option::None
           if reporting_allowed() {
             let now = core::monotonic_ms()
@@ -516,6 +684,14 @@ fn reports_start() -> Unit {
             }
             attrs.set("to", codec::Json::String(to))
             attrs.set("composed_ms", codec::Json::Number(composed_ms, Option::None))
+            let kind = active_core_kind()
+            if kind != "" {
+              attrs.set("core_kind", codec::Json::String(kind))
+            }
+            let decode_delta = core::decode_ms_total() - decode_start
+            if decode_delta >= 0.0 && decode_delta <= hang_outlier_ms {
+              attrs.set("core_decode_ms", codec::Json::Number(bar_round2(decode_delta), Option::None))
+            }
             core::call("client.metric", params=codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("bar_switch")), ("duration_ms", codec::Json::Number(composed_ms, Option::None)), ("attrs", codec::Json::Object(attrs))])))
           }
         }
@@ -555,8 +731,9 @@ fn reports_start() -> Unit {
         Option::None => (-1, "")
       }
       if use_mb_bar.v {
-        emit_bar_switch(bar_tracker.decoded(id, bytes, parts, core::monotonic_ms()))
+        emit_bar_switch(bar_tracker.decoded(id, bytes, parts, core::monotonic_ms(), decode_ms=core::decode_ms_total()))
       } else {
+        android_tell_bar_decode()
         host_tell("decoded", topic, parts, id, bytes) |> ignore
       }
     }

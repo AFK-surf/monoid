@@ -351,7 +351,17 @@ fn receive_taken(text : String, bytes : Option[Bytes], t0 : Double, name : signa
       parsed_left.v = Option::None
       m
     }
-    _ => match codec::parse_json(text) { Ok(x) => x, Err(_) => return }
+    _ => {
+      let parse_t0 = if t0 >= 0.0 { t0 } else { ffi_now() }
+      let parsed = codec::parse_json(text)
+      if parse_t0 >= 0.0 {
+        let dt = ffi_now() - parse_t0
+        if dt > 0.0 {
+          decode_total_ms.v = decode_total_ms.v + dt
+        }
+      }
+      match parsed { Ok(x) => x, Err(_) => return }
+    }
   }
   let what = client.perf_name(msg)
   name.v = what
@@ -359,6 +369,12 @@ fn receive_taken(text : String, bytes : Option[Bytes], t0 : Double, name : signa
   if t0 >= 0.0 {
     perf_in(what, text, bytes, ffi_now() - t0)
   }
+}
+
+///|
+/// Cumulative monotonic milliseconds spent parsing and applying incoming core wire messages on the UI thread.
+pub fn decode_ms_total() -> Double {
+  decode_total_ms.v
 }
 
 ///|
@@ -591,18 +607,26 @@ fn receive_said_now(text : String, bytes : Option[Bytes]) -> Bool {
   if unheld(text, bytes) {
     return true
   }
-  let t0 = if perf_counts() { ffi_now() } else { -1.0 }
+  let counts = perf_counts()
+  let t0 = ffi_now()
   // (how long it took, parsed and taken, by what it was, for a hang it is in: @hostapi.work_part; one left for
   // `receive` is said parsed: taken there, read here)
   let name = signals::ref_new("parsed")
   hostapi::work_part(fn() { "core " + name.v }, fn() {
-    let msg = match codec::parse_json(text) { Ok(x) => x, Err(_) => return false }
+    let parsed = codec::parse_json(text)
+    if t0 >= 0.0 {
+      let dt = ffi_now() - t0
+      if dt > 0.0 {
+        decode_total_ms.v = decode_total_ms.v + dt
+      }
+    }
+    let msg = match parsed { Ok(x) => x, Err(_) => return false }
     match msg {
       codec::Json::Object(m) if !collections::ordered_map_contains_mapkey(m, "mbui_auth") && !collections::ordered_map_contains_mapkey(m, "clocked") && (client.topic_said(m) || client.call_said(m)) => {
         let what = client.perf_name(msg)
         name.v = what
         take(msg, bytes)
-        if t0 >= 0.0 {
+        if counts {
           perf_in(what, text, bytes, ffi_now() - t0)
         }
         true

@@ -70,6 +70,9 @@ let perf_ins : collections::OrderedMap[String, (Int, Int, Double)] = collections
 // origin: core.mbt:396:1:36:55
 let perf_outs : collections::OrderedMap[String, Int] = collections::ordered_map_new()
 
+/// Cumulative monotonic ms spent parsing and applying incoming core messages on the UI thread (non-truncated counter).
+let decode_total_ms : signals::Ref[Double] = signals::ref_new(0.0)
+
 // origin: core.mbt:519:1:42:42
 let ahead_void : Array[(String, Bool)] = []
 

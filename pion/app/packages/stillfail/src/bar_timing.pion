@@ -32,6 +32,8 @@ struct BarSwitch {
   first : Bool
   away_ms : Option[Double]
   placed_at : Double
+  decode_start_ms : Double
+  core_kind : String
   mut built_at : Double
   topics : collections::OrderedMap[Int, BarTopic]
   topic_order : Array[Int]
@@ -60,7 +62,7 @@ fn bar_round2(ms : Double) -> Double {
 }
 
 ///|
-fn BarSwitchTracker::finish(self : BarSwitchTracker, cut : Bool) -> Option[String] {
+fn BarSwitchTracker::finish(self : BarSwitchTracker, cut : Bool, decode_ms : Double = -1.0) -> Option[String] {
   guard self.current is Some(s) else { return Option::None }
   self.current = Option::None
   let obj : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
@@ -73,6 +75,15 @@ fn BarSwitchTracker::finish(self : BarSwitchTracker, cut : Bool) -> Option[Strin
   match s.away_ms {
     Some(away) => obj.set("away_ms", codec::Json::Number(away.floor(), Option::None))
     Option::None => ()
+  }
+  if s.core_kind != "" {
+    obj.set("core_kind", codec::Json::String(s.core_kind))
+  }
+  if s.decode_start_ms >= 0.0 && decode_ms >= s.decode_start_ms {
+    let delta = decode_ms - s.decode_start_ms
+    if delta <= hang_outlier_ms {
+      obj.set("core_decode_ms", codec::Json::Number(bar_round2(delta), Option::None))
+    }
   }
   obj.set("composed_ms", if s.built_at >= 0.0 {
     codec::Json::Number(bar_round2(s.built_at - s.placed_at), Option::None)
@@ -120,7 +131,7 @@ fn BarSwitchTracker::finish(self : BarSwitchTracker, cut : Bool) -> Option[Strin
 }
 
 ///|
-fn BarSwitchTracker::settle(self : BarSwitchTracker) -> Option[String] {
+fn BarSwitchTracker::settle(self : BarSwitchTracker, decode_ms : Double = -1.0) -> Option[String] {
   guard self.current is Some(s) else { return Option::None }
   if s.built_at < 0.0 {
     return Option::None
@@ -131,14 +142,14 @@ fn BarSwitchTracker::settle(self : BarSwitchTracker) -> Option[String] {
       _ => ()
     }
   }
-  self.finish(false)
+  self.finish(false, decode_ms=decode_ms)
 }
 
 ///|
 /// A place's page put on the stack in place of `from`'s ("" none) at `now` (monotonic ms).
 /// If a previous switch is still in flight, returns its JSON with `cut: true`.
-fn BarSwitchTracker::placed(self : BarSwitchTracker, from : String, to : String, now : Double) -> Option[String] {
-  let prev = self.finish(true)
+fn BarSwitchTracker::placed(self : BarSwitchTracker, from : String, to : String, now : Double, decode_ms : Double = -1.0, core_kind : String = "") -> Option[String] {
+  let prev = self.finish(true, decode_ms=decode_ms)
   let was = if from == "" { None } else { Some(from) }
   match was {
     Some(w) => {
@@ -159,6 +170,8 @@ fn BarSwitchTracker::placed(self : BarSwitchTracker, from : String, to : String,
     first: first,
     away_ms: away_ms,
     placed_at: now,
+    decode_start_ms: decode_ms,
+    core_kind: core_kind,
     built_at: -1.0,
     topics: collections::ordered_map_new(),
     topic_order: [],
@@ -169,13 +182,13 @@ fn BarSwitchTracker::placed(self : BarSwitchTracker, from : String, to : String,
 ///|
 /// The first frame build containing `place` completed at `now` (monotonic ms).
 /// Returns the switch JSON if no tracked topics are still pending.
-fn BarSwitchTracker::built(self : BarSwitchTracker, place : String, now : Double) -> Option[String] {
+fn BarSwitchTracker::built(self : BarSwitchTracker, place : String, now : Double, decode_ms : Double = -1.0) -> Option[String] {
   guard self.current is Some(s) else { return Option::None }
   if s.to != place || s.built_at >= 0.0 {
     return Option::None
   }
   s.built_at = now
-  self.settle()
+  self.settle(decode_ms=decode_ms)
 }
 
 ///|
@@ -203,7 +216,7 @@ fn BarSwitchTracker::followed(self : BarSwitchTracker, id : Int, topic : String,
 ///|
 /// First message decoded for subscription `id` at `now` (monotonic ms): `bytes` (-1 on failure) and optional `parts` JSON.
 /// Returns the switch JSON once `built` has completed and all tracked topics have arrived.
-fn BarSwitchTracker::decoded(self : BarSwitchTracker, id : Int, bytes : Int, parts : String, now : Double) -> Option[String] {
+fn BarSwitchTracker::decoded(self : BarSwitchTracker, id : Int, bytes : Int, parts : String, now : Double, decode_ms : Double = -1.0) -> Option[String] {
   guard self.current is Some(s) else { return Option::None }
   guard collections::ordered_map_get_mapkey(s.topics, id) is Some(t) else { return Option::None }
   if t.arrived >= 0.0 {
@@ -213,15 +226,15 @@ fn BarSwitchTracker::decoded(self : BarSwitchTracker, id : Int, bytes : Int, par
   t.bytes = bytes
   t.parts = parts
   t.failed = bytes < 0
-  self.settle()
+  self.settle(decode_ms=decode_ms)
 }
 
 ///|
 /// Timeout fallback: emits the active switch with `cut: true` once `bar_switch_longest_ms` (3000 ms) have elapsed.
-fn BarSwitchTracker::tick(self : BarSwitchTracker, now : Double) -> Option[String] {
+fn BarSwitchTracker::tick(self : BarSwitchTracker, now : Double, decode_ms : Double = -1.0) -> Option[String] {
   guard self.current is Some(s) else { return Option::None }
   if now - s.placed_at >= bar_switch_longest_ms {
-    self.finish(true)
+    self.finish(true, decode_ms=decode_ms)
   } else {
     Option::None
   }

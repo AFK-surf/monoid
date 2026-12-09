@@ -435,6 +435,12 @@ const METRIC_ATTR_ALLOWLIST = new Set([
   "wait_ws_ms",
   "waiting_seen",
   "cancelled",
+  "core_kind",
+  "core_decode_ms",
+  "worst_frame_ms",
+  "worst_tree_ms",
+  "worst_msgs_ms",
+  "worst_paint_ms",
 ]);
 
 function form(name: string, params: unknown, prefix: string, actions: string[]): { topic: Topic; action: string; patch: unknown } | null {

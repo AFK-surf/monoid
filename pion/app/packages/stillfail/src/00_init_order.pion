@@ -214,6 +214,15 @@ let hang_gate : HangGate = HangGate::new()
 // origin: reports.mbt:25:1:33:45
 let max_hang_ms : signals::Ref[Double] = signals::ref_new(0.0)
 
+/// Static core entrypoint label ("pion", "ts", or "dual" resolved dynamically via `sfbase::core_mode_host`).
+let core_kind_ref : signals::Ref[String] = signals::ref_new("")
+
+/// Worst single `Worked::Frame(f)` contributor seen during the current foreground summary window (same-frame correlated).
+let worst_frame : signals::Ref[Option[WorstFrame]] = signals::ref_new(Option::None)
+
+/// `core::decode_ms_total()` snapshot at the start of the current foreground hang summary window.
+let hang_decode_start_ms : signals::Ref[Double] = signals::ref_new(0.0)
+
 // origin: reports.mbt:29:1:30:30
 let hang_local_ms : Double = 500.0
 
@@ -237,7 +246,10 @@ let use_mb_bar : signals::Ref[Bool] = signals::ref_new(false)
 let bar_tracker : BarSwitchTracker = BarSwitchTracker::new()
 
 // origin: reports.mbt:92:1:59:78
-let android_bar_placed : signals::Ref[Option[(String, String, Double)]] = signals::ref_new(Option::None)
+let android_bar_placed : signals::Ref[Option[(String, String, Double, Double)]] = signals::ref_new(Option::None)
+
+/// `core::decode_ms_total()` snapshot at the active Android `bar_switch` start (-1.0 when none started yet).
+let android_bar_decode_start : signals::Ref[Double] = signals::ref_new(-1.0)
 
 // origin: reports.mbt:220:1:42:61
 let pending_core_failed : signals::Ref[Option[String]] = signals::ref_new(Option::None)
