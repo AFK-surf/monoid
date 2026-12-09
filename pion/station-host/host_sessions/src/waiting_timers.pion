@@ -314,9 +314,11 @@ fn wait_seconds_of(row : Map[String, base_codec::Json]) -> Int64 {
   }
 }
 
-// True when a failed turn is an overloaded-backoff retry wait (sessions_actors `actor_base.pion` `retrying`).
+// True when a failed turn waits to be tried again: at capacity, or its model not reached (sessions_actors
+// `actor_base.pion` `retrying`, `net_retrying`), as a Node station left it.
 fn is_retrying_wait(row : Map[String, base_codec::Json]) -> Bool {
-  text_column(row, "outcome") == "failed" && text_column(row, "declared") == "waiting" && text_column(row, "detail").starts_with("overloaded")
+  let detail = text_column(row, "detail")
+  text_column(row, "outcome") == "failed" && text_column(row, "declared") == "waiting" && (detail.starts_with("overloaded") || detail.starts_with("network:"))
 }
 
 // True when a failed turn hit a rate limit and should recover its refill check on restart (`hub.ts` `takeRefill`).
@@ -721,7 +723,7 @@ fn fire_due_waiting(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
     }
     let body = match refill_spec {
       Some((_, r_body)) => r_body
-      None => if retrying { station_drivers::GO_ON_AFTER_OVERLOADED } else {
+      None => if retrying && text_column(last, "detail").starts_with("network:") { station_drivers::GO_ON_AFTER_NETWORK } else if retrying { station_drivers::GO_ON_AFTER_OVERLOADED } else {
         // (how it goes asked of one that keeps waiting without posting: silent_progress.pion)
         let now_wall = owner.wall_ms(w)
         match silent_progress(db, key, home_workspace(w, owner.data).unwrap_or(""), now_wall, owner.progress_reminded.get(key).unwrap_or(0L)) {

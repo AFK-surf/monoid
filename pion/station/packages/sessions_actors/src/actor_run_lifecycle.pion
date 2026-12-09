@@ -63,6 +63,7 @@ pub fn ActorsGen::on_timer_k(
     }
     ActorTimerAction::FireRefill(refill) => self.fire_refill_k(a, refill, k)
     ActorTimerAction::FireToolsRetry(id) => self.fire_tools_retry_k(a, id, k)
+    ActorTimerAction::FireOpenRetry => self.fire_open_retry_k(a, k)
     ActorTimerAction::OpenTimeout(_) => k(effect::Exit::Succeeded(()))
     ActorTimerAction::Named(_, _) => k(effect::Exit::Succeeded(()))
   }
@@ -2440,8 +2441,10 @@ pub fn ActorsGen::stop_waiting_k(
   let refill = is_some(a.refill)
   let waited = is_some(a.waiting) || refill
   a.waiting = None
+  a.net_waiting = false
   a.refill = None
   a.refill_failures = 0
+  self.cancel_actor_timer(a, "open_retry")
   a.paused_cap = false
   a.cap_wait_notified = false
   a.force_session_cap = false
@@ -2540,8 +2543,9 @@ pub fn ActorsGen::stop_waiting_k(
             }
           }
         }
-        if !is_json_null(last) && retrying(last) {
+        if !is_json_null(last) && (retrying(last) || net_retrying(last)) {
           a.overloads = 0
+          a.net_failures = 0
           a.stall_retries = 0
           a.stall_reopens = 0
           after_jobs(effect::Exit::Succeeded(()))
@@ -2973,7 +2977,7 @@ pub fn ActorsGen::called_k(
             effect::Exit::Interrupted => tk(effect::Exit::Interrupted)
             effect::Exit::Failed(e) => tk(effect::Exit::Failed(e))
             effect::Exit::Succeeded(last) => {
-              if is_some(a.turn) || is_json_null(last) || !retrying(last) || !about_is(last, thread, seq) {
+              if is_some(a.turn) || is_json_null(last) || !(retrying(last) || net_retrying(last)) || !about_is(last, thread, seq) {
                 tk(effect::Exit::Succeeded(()))
                 return
               }
@@ -3168,6 +3172,8 @@ pub fn ActorsGen::called_k(
                         effect::Exit::Succeeded(last) => {
                           let wk = if !is_json_null(last) && retrying(last) {
                             "GO_ON_AFTER_OVERLOADED"
+                          } else if !is_json_null(last) && net_retrying(last) {
+                            "GO_ON_AFTER_NETWORK"
                           } else {
                             "GO_ON_AFTER_SPENT"
                           }
@@ -3176,6 +3182,7 @@ pub fn ActorsGen::called_k(
                               effect::Exit::Interrupted => tk(effect::Exit::Interrupted)
                               effect::Exit::Failed(e) => tk(effect::Exit::Failed(e))
                               effect::Exit::Succeeded(words) => {
+                                a.net_resume = wk == "GO_ON_AFTER_NETWORK"
                                 self.start_turn_k(a, "resume", words, turn_for_nobody(), None, false, 0, false, tk)
                               }
                             }
@@ -3388,7 +3395,10 @@ pub fn ActorsGen::called_k(
                         match ex_ww {
                           effect::Exit::Interrupted => tk(effect::Exit::Interrupted)
                           effect::Exit::Failed(e2) => tk(effect::Exit::Failed(e2))
-                          effect::Exit::Succeeded(true) => tk(effect::Exit::Failed(e))
+                          effect::Exit::Succeeded(true) => {
+                            self.after_open_timeout(a, e)
+                            tk(effect::Exit::Failed(e))
+                          }
                           effect::Exit::Succeeded(false) => {
                             self.log(a, "warn", "warming session process failed", [
                               ("error", sessions_core::jstr(sessions_core::error_message(e))),

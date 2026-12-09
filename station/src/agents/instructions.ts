@@ -340,6 +340,8 @@ export const GO_ON_AFTER_SPENT = `Your last turn was cut off: the account it ran
 
 export const GO_ON_AFTER_OVERLOADED = `Your last turn was cut off: the model was at capacity (the provider's side, not your account), and the station waited a while before trying again. Check where you were, then continue the work. Post only if people need to know.`;
 
+export const GO_ON_AFTER_NETWORK = `Your last turn was cut off: the station could not reach the model service (the connection, not your account), and it tried again by itself once it could. Check where you were, then continue the work. First check the transcript, files and any operations already started; do not repeat completed actions. Post only if people need to know.`;
+
 export const GO_ON_AFTER_STALL = `Your last turn stopped because the model sent no response. The station restarted the runtime and reopened this conversation. Continue the unfinished work from this conversation. First check the transcript, files, and any started operations. Do not repeat completed actions. If an action's outcome is uncertain, verify it before you retry. Post only if people need to know.`;
 
 export const GO_ON_AFTER_FAILED = `Your last turn failed (the model service or the connection to it went wrong), and a person asked to try again. Check where you were, then continue the work. Post only if people need to know.`;

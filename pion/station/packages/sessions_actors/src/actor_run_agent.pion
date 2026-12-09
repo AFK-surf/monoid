@@ -374,9 +374,12 @@ pub fn ActorsGen::rpc_open_k(
                       self.log(a, "warn", "agent startup timed out", [
                         ("ms", sessions_core::jnum(OPEN_TIMEOUT_MS)),
                       ])
+                      // (tried again by itself while it has tries left: actor_run_transient.pion `after_open_timeout`)
+                      let open_retry = a.open_retries < OPEN_RETRY_MOST
+                      let said_key = if open_retry { "station.notice.openTimedOutRetrying" } else { "station.notice.openTimedOut" }
                       self.t_k(
                         a,
-                        "station.notice.openTimedOut",
+                        said_key,
                         base_codec::json_null(),
                         fn(ex_t : effect::Exit[String]) -> Unit {
                           match ex_t {
@@ -387,8 +390,9 @@ pub fn ActorsGen::rpc_open_k(
                                 ("message", sessions_core::jstr(msg)),
                                 ("said", sessions_core::jbool(true)),
                                 // (its code, as Node's `Said` errors carry theirs: `cannotStartWords` nests it)
-                                ("code", notice_code("station.notice.openTimedOut", base_codec::json_null())),
+                                ("code", notice_code(said_key, base_codec::json_null())),
                                 ("openTimeout", sessions_core::jbool(true)),
+                                ("openRetry", sessions_core::jbool(open_retry)),
                               ])
                               k(effect::Exit::Failed(sessions_core::AskedError::new(cause).to_effect_error()))
                             }
@@ -403,7 +407,10 @@ pub fn ActorsGen::rpc_open_k(
               k(effect::Exit::Failed(sessions_core::AskedError::new(err).to_effect_error()))
             }
           }
-          None => k(effect::Exit::Succeeded(sessions_core::field_of(answer, "value")))
+          None => {
+            a.open_retries = 0
+            k(effect::Exit::Succeeded(sessions_core::field_of(answer, "value")))
+          }
         }
       }
     }

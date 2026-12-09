@@ -736,6 +736,7 @@ test("agy defaults to 15-minute ACP_STALL_MS without auto-reopen or backgrounded
   if (out1?.kind === "failed") {
     assert.equal(out1.reason, "network");
     assert.equal("stalled" in out1, false, "default agy must not set stalled: true");
+    assert.equal(out1.silent, true, "default agy stall is left to a person, never tried again by itself");
     assert.match(out1.message, /15 minutes/);
   }
 
@@ -848,6 +849,7 @@ test("agyFastReset passive wait after assistant text on a backgrounded call is b
       kind: "failed",
       reason: "network",
       message: `Antigravity CLI heard nothing from its model for ${ACP_STALL_MS / 60_000} minutes while waiting on a backgrounded call: its process was ended`,
+      silent: true,
     },
   };
 
@@ -1053,7 +1055,7 @@ test("agyFastReset passive wait after assistant text on a backgrounded call is b
   await until(() => closed(hoF2tLater));
   assert.deepEqual(
     ended(hoF2tLater),
-    [{ type: "turnEnded", outcome: { kind: "failed", reason: "network", message: "Antigravity CLI heard nothing from its model for 15 minutes with no tool running: its process was ended" } }],
+    [{ type: "turnEnded", outcome: { kind: "failed", reason: "network", message: "Antigravity CLI heard nothing from its model for 15 minutes with no tool running: its process was ended", silent: true } }],
     "false->true handover stalls at 15m without stalled: true after bg1 ends",
   );
 });
@@ -1103,6 +1105,7 @@ test("non-agy ACP session keeps 15-minute stall timeout and omits stalled flag s
     assert.equal(outcome.kind, "failed");
     assert.equal(outcome.reason, "network");
     assert.equal("stalled" in outcome, false, "non-agy stall must not set stalled: true");
+    assert.equal(outcome.kind === "failed" && outcome.silent, true, "left to a person, never tried again by itself");
     assert.match(outcome.message, /15 minutes/);
   } finally {
     await plainDriver.shutdown();

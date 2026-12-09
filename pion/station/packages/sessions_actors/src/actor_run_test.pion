@@ -45,6 +45,8 @@ struct NodeScript {
   pub returned : Array[base_codec::Json]
   pub mut quiet_count : Int
   pub mut now : Double
+  /// The actor of the RPC being answered (its `actor`), for responders keeping several sessions apart.
+  pub mut rpc_actor : String
 }
 
 fn NodeScript::new(
@@ -63,6 +65,7 @@ fn NodeScript::new(
     returned: [],
     quiet_count: 0,
     now: 1000.0,
+    rpc_actor: "",
   }
 }
 
@@ -116,6 +119,7 @@ fn NodeScript::drive(
             _ => []
           }
           self.rpcs.push((id, f, args))
+          self.rpc_actor = str_or(sessions_core::str_of(sessions_core::jget(msg, "actor")), "")
           match respond(f, args) {
             Some(Ok(v)) => {
               let ans = base_codec::json_obj([
@@ -5088,7 +5092,7 @@ test "stall_retry: exhausts STALL_RETRY_MOST and posts failure notice; non-stall
   s.actors.heard("{\"event\":{\"type\":\"closed\"},\"generation\":3,\"actor\":\"s1\",\"now\":4010}", s.disp)
   s.drive(responder)
 
-  // Non-stalled network failure must NOT auto-retry
+  // Non-stalled network failure is not reopened as a stall: it waits to be tried again (actor_run_transient.pion)
   pending_left = true
   s.actors.heard("{\"call\":2,\"actor\":\"s1\",\"runtime\":\"agy\",\"method\":\"kick\",\"args\":[],\"now\":5000}", s.disp)
   s.drive(responder)
@@ -5098,8 +5102,9 @@ test "stall_retry: exhausts STALL_RETRY_MOST and posts failure notice; non-stall
     s.disp,
   )
   s.drive(responder)
-  assert_run(open_calls == 4, "non-stalled network error does not auto-retry")
-  assert_run(notices == 2, "non-stalled network error posts failure notice immediately")
+  assert_run(open_calls == 4, "non-stalled network error is not reopened at once")
+  assert_run(notices == 2, "non-stalled network error is told at once")
+  assert_run(get_actor(s.actors, "s1").net_waiting, "non-stalled network error waits to be tried again")
   assert_run(s.actors.current.gen.counters.active == 0, "active == 0")
   assert_run_rt_clean(s.actors.host.rt)
 }
