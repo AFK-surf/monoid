@@ -1271,4 +1271,80 @@ test("chosen() breaks vault/box ties only by cryptographic supersede and stays f
   const cRealEq = real.cert(4000);
   const lockBoxIncumbent = personalVaultLock({}, WS, sources([real, forged], { alice: "alice@x.com" }), held([], [cRealEq]));
   assert.equal(lockBoxIncumbent.persons.get("alice"), real.genesis, "forged root without supersede must not hijack incumbent via box cert");
+
+  // 4. Three-root competition `[stale, forgedOnStale, active]` (and other orders where `stale` or `active` leads):
+  //    advancing along strict supersede edges from `matched[0]` must pick `active` and NEVER jump to unrelated `forgedOnStale`.
+  const forged3Log = ed(), forged3AttackerBase = ed(), forged3AttackerSigner = ed();
+  const f3g0: Omit<Entry, "sig"> = {
+    v: 1, ws: "person:alice", seq: 0, prev: null, at: 9999, kind: "genesis",
+    body: { sub: "alice", device: { key: forged3Log.id, id: stale.base.hex, label: "forged3", sign_key: stale.signer.id } },
+  };
+  const f3s0 = { ...f3g0, sig: { key: forged3Log.id, alg: "Ed25519" as const, sig: forged3Log.sign(lockBytes(entryHash(f3g0 as Entry))) } } as Entry;
+  const f3g1: Omit<Entry, "sig"> = {
+    v: 1, ws: "person:alice", seq: 1, prev: entryHash(f3s0), at: 10000, kind: "device",
+    body: { key: ed().id, id: forged3AttackerBase.hex, label: "attacker3", sign_key: forged3AttackerSigner.id },
+  };
+  const f3s1 = { ...f3g1, sig: { key: forged3Log.id, alg: "Ed25519" as const, sig: forged3Log.sign(lockBytes(entryHash(f3g1 as Entry))) } } as Entry;
+  const forgedOnStale: Person = {
+    sub: "alice", log: forged3Log, base: stale.base, signer: stale.signer, box: stale.box,
+    chain: [f3s0, f3s1], genesis: entryHash(f3s0),
+    cert: (boxAt = 1000): BoxCert => signed({ v: 1 as const, ws: WS, device: stale.base.hex, box: stale.box.pub, at: boxAt }, TAG.box, stale.signer),
+  };
+  for (const order of [[stale, forgedOnStale, active], [stale, active, forgedOnStale], [active, forgedOnStale, stale], [active, stale, forgedOnStale]]) {
+    const lock3 = personalVaultLock({}, WS, sources(order, { alice: "alice@x.com" }), held([sharedVault], []));
+    assert.equal(lock3.persons.get("alice"), active.genesis, "three-root competition must advance to active, never jump to unrelated forged root");
+    assert.equal(lock3.devices.has(forged3AttackerBase.hex), false, "unrelated forged root's attacker device must not be admitted");
+  }
+
+  // 5. Revocation non-rollback: stale chain `oldChain` has `{D1, D2}` (both D1 and D2 active; D1 signed on `oldChain`),
+  //    while current chain `curChain` also had `{D1, D2}` and D1 explicitly revoked compromised `D2` (`device.remove`).
+  //    Shrinking `curChain.activeLogKeys` to `{D1}` must NOT let `oldChain` supersede `curChain` and re-admit `D2`.
+  const d1Log = ed(), d1Base = ed(), d1Signer = ed(), d1Box = newBoxPair();
+  const d2Log = ed(), d2Base = ed(), d2Signer = ed();
+  const ox0: Omit<Entry, "sig"> = {
+    v: 1, ws: "person:alice", seq: 0, prev: null, at: 1000, kind: "genesis",
+    body: { sub: "alice", device: { key: d1Log.id, id: d1Base.hex, label: "d1-old", sign_key: d1Signer.id } },
+  };
+  const os0 = { ...ox0, sig: { key: d1Log.id, alg: "Ed25519" as const, sig: d1Log.sign(lockBytes(entryHash(ox0 as Entry))) } } as Entry;
+  const ox1: Omit<Entry, "sig"> = {
+    v: 1, ws: "person:alice", seq: 1, prev: entryHash(os0), at: 1100, kind: "device",
+    body: { key: d2Log.id, id: d2Base.hex, label: "d2-compromised", sign_key: d2Signer.id },
+  };
+  const os1 = { ...ox1, sig: { key: d1Log.id, alg: "Ed25519" as const, sig: d1Log.sign(lockBytes(entryHash(ox1 as Entry))) } } as Entry;
+  const oldChain: Person = {
+    sub: "alice", log: d1Log, base: d1Base, signer: d1Signer, box: d1Box,
+    chain: [os0, os1], genesis: entryHash(os0),
+    cert: (boxAt = 1000): BoxCert => signed({ v: 1 as const, ws: WS, device: d1Base.hex, box: d1Box.pub, at: boxAt }, TAG.box, d1Signer),
+  };
+
+  const cy0: Omit<Entry, "sig"> = {
+    v: 1, ws: "person:alice", seq: 0, prev: null, at: 2000, kind: "genesis",
+    body: { sub: "alice", device: { key: d1Log.id, id: d1Base.hex, label: "d1-cur", sign_key: d1Signer.id } },
+  };
+  const cs0 = { ...cy0, sig: { key: d1Log.id, alg: "Ed25519" as const, sig: d1Log.sign(lockBytes(entryHash(cy0 as Entry))) } } as Entry;
+  const cy1: Omit<Entry, "sig"> = {
+    v: 1, ws: "person:alice", seq: 1, prev: entryHash(cs0), at: 2100, kind: "device",
+    body: { key: d2Log.id, id: d2Base.hex, label: "d2-compromised", sign_key: d2Signer.id },
+  };
+  const cs1 = { ...cy1, sig: { key: d1Log.id, alg: "Ed25519" as const, sig: d1Log.sign(lockBytes(entryHash(cy1 as Entry))) } } as Entry;
+  const cy2: Omit<Entry, "sig"> = {
+    v: 1, ws: "person:alice", seq: 2, prev: entryHash(cs1), at: 2200, kind: "device.remove",
+    body: { key: d2Log.id },
+  };
+  const cs2 = { ...cy2, sig: { key: d1Log.id, alg: "Ed25519" as const, sig: d1Log.sign(lockBytes(entryHash(cy2 as Entry))) } } as Entry;
+  const curChain: Person = {
+    sub: "alice", log: d1Log, base: d1Base, signer: d1Signer, box: d1Box,
+    chain: [cs0, cs1, cs2], genesis: entryHash(cs0),
+    cert: (boxAt = 2000): BoxCert => signed({ v: 1 as const, ws: WS, device: d1Base.hex, box: d1Box.pub, at: boxAt }, TAG.box, d1Signer),
+  };
+  const d1Vault: Vault = signed(
+    {
+      v: 1 as const, ws: WS, id: VAULT, seq: 0, owner: "alice", name: "Personal", members: ["alice"], epoch: 0,
+      keys: [{ cert: curChain.cert(2000), wrapped: seal(d1Box.pub, fill(5), keyContext(WS, VAULT, 0)) }], at: 2000,
+    },
+    TAG.vault, d1Signer,
+  );
+  const lockAfterRevoke = personalVaultLock({}, WS, sources([curChain, oldChain], { alice: "alice@x.com" }), held([d1Vault], []));
+  assert.equal(lockAfterRevoke.persons.get("alice"), curChain.genesis, "revoking D2 on curChain must not silently roll back to oldChain");
+  assert.equal(lockAfterRevoke.devices.has(d2Base.hex), false, "revoked compromised device D2 must not be re-admitted");
 });

@@ -52,6 +52,7 @@ struct FoldedPerson {
   chain : Array[form::Json]
   devices : Array[lock::PersonDevice]
   active_log_keys : Array[String]
+  removed_log_keys : Array[String]
   signed_log_keys : Array[String]
   recovery_pubs : form::OrderedMap[String]
   recovery_succeeds : form::OrderedMap[Array[lock::PersonSucceed]]
@@ -95,13 +96,23 @@ fn fold_one_person(
   // outrank a newer replacement root in the no-vault/no-box fallback.
   let mut non_removal_at : Int64 = genesis_at
   let signed_log_keys : Array[String] = []
+  let raw_removed_keys : Array[String] = []
   let mut ei = 0
   while ei < chain.length() {
     let is_remove = match form::json_field(Some(chain[ei]), "kind") {
       Some(form::Json::Str("device.remove")) => true
       _ => false
     }
-    if !is_remove {
+    if is_remove {
+      match form::json_field(form::json_field(Some(chain[ei]), "body"), "key") {
+        Some(form::Json::Str(rk)) => {
+          if rk != "" && !raw_removed_keys.contains(rk) {
+            raw_removed_keys.push(rk)
+          }
+        }
+        _ => ()
+      }
+    } else {
       match form::json_field(Some(chain[ei]), "at") {
         Some(form::Json::Num(n)) => {
           let t = n.to_int64()
@@ -132,6 +143,15 @@ fn fold_one_person(
     }
     di = di + 1
   }
+  let removed_log_keys : Array[String] = []
+  let mut ri = 0
+  while ri < raw_removed_keys.length() {
+    let rk = raw_removed_keys[ri]
+    if !active_log_keys.contains(rk) {
+      removed_log_keys.push(rk)
+    }
+    ri = ri + 1
+  }
   Some(FoldedPerson::{
     genesis: genesis,
     head: p.head,
@@ -140,6 +160,7 @@ fn fold_one_person(
     chain: chain,
     devices: devs,
     active_log_keys: active_log_keys,
+    removed_log_keys: removed_log_keys,
     signed_log_keys: signed_log_keys,
     recovery_pubs: p.recovery_pubs,
     recovery_succeeds: p.recovery_succeeds,
@@ -533,32 +554,52 @@ fn person_supersedes(x : FoldedPerson, y : FoldedPerson) -> Bool {
     }
     i = i + 1
   }
-  true
+  let mut r = 0
+  while r < y.removed_log_keys.length() {
+    if x.active_log_keys.contains(y.removed_log_keys[r]) {
+      return false
+    }
+    r = r + 1
+  }
+  let mut has_new_active_signer = false
+  let mut j = 0
+  while j < x.active_log_keys.length() {
+    let k = x.active_log_keys[j]
+    if x.signed_log_keys.contains(k) && !y.signed_log_keys.contains(k) {
+      has_new_active_signer = true
+      break
+    }
+    j = j + 1
+  }
+  has_new_active_signer
 }
 
 fn pick_matched_person_log(matched : Array[FoldedPerson]) -> FoldedPerson {
+  let mut cur = matched[0]
   if matched.length() == 1 {
-    return matched[0]
+    return cur
   }
-  let mut yi = 0
-  while yi < matched.length() {
-    let y = matched[yi]
-    let mut dominated = false
-    let mut xi = 0
-    while xi < matched.length() {
-      let x = matched[xi]
-      if person_supersedes(x, y) && !person_supersedes(y, x) {
-        dominated = true
+  let visited : Array[String] = [cur.genesis]
+  while true {
+    let mut found : Option[FoldedPerson] = None
+    let mut i = 0
+    while i < matched.length() {
+      let cand = matched[i]
+      if !visited.contains(cand.genesis) && person_supersedes(cand, cur) && !person_supersedes(cur, cand) {
+        found = Some(cand)
         break
       }
-      xi = xi + 1
+      i = i + 1
     }
-    if !dominated {
-      return y
+    match found {
+      Some(next) => {
+        visited.push(next.genesis)
+        cur = next
+      }
+      None => break
     }
-    yi = yi + 1
   }
-  matched[0]
+  cur
 }
 
 fn newest_person_log(candidates : Array[FoldedPerson]) -> FoldedPerson {

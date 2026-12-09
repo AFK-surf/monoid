@@ -49,6 +49,7 @@ type Folded = {
   chain: unknown[];
   devices: { id: string; label: string; sign_key?: string; sign_keys: string[] }[];
   activeLogKeys: Set<string>;
+  removedLogKeys: Set<string>;
   signedLogKeys: Set<string>;
   recoveryPubs: Record<string, string>;
   recoverySucceeds: Record<string, PersonSucceed[]>;
@@ -68,19 +69,29 @@ function fold(genesis: string, chain: unknown[], sub: string): Folded | null {
     // outrank a newer replacement root in the no-vault/no-box fallback.
     let nonRemovalAt = genesisAt;
     const signedLogKeys = new Set<string>();
+    const rawRemovedKeys = new Set<string>();
     for (const raw of chain) {
-      const e = raw as { kind?: unknown; at?: unknown; sig?: { key?: unknown } } | undefined;
-      if (e?.kind !== "device.remove" && typeof e?.at === "number" && e.at > nonRemovalAt) nonRemovalAt = e.at;
+      const e = raw as { kind?: unknown; at?: unknown; body?: { key?: unknown }; sig?: { key?: unknown } } | undefined;
+      if (e?.kind === "device.remove") {
+        if (typeof e?.body?.key === "string" && e.body.key !== "") rawRemovedKeys.add(e.body.key);
+      } else if (typeof e?.at === "number" && e.at > nonRemovalAt) {
+        nonRemovalAt = e.at;
+      }
       if (typeof e?.sig?.key === "string" && e.sig.key !== "") signedLogKeys.add(e.sig.key);
     }
     const activeLogKeys = new Set<string>();
     for (const d of p.devices) {
       if (typeof d.key === "string" && d.key !== "") activeLogKeys.add(d.key);
     }
+    const removedLogKeys = new Set<string>();
+    for (const k of rawRemovedKeys) {
+      if (!activeLogKeys.has(k)) removedLogKeys.add(k);
+    }
     return {
       genesis, head: p.head, nonRemovalAt, genesisAt, chain,
       devices: p.devices.map((d) => ({ id: d.id, label: d.label, ...(typeof d.sign_key === "string" ? { sign_key: d.sign_key } : {}), sign_keys: Array.isArray(d.sign_keys) ? d.sign_keys : [] })),
       activeLogKeys,
+      removedLogKeys,
       signedLogKeys,
       recoveryPubs: p.recovery_pubs ?? {},
       recoverySucceeds: p.recovery_succeeds ?? {},
@@ -231,25 +242,44 @@ function advanceBySuccession(ws: string, sub: string, logs: Folded[], base: Fold
   return successionResult(ws, sub, logs, base).winner;
 }
 
-/// Cryptographic supersede rule (#9639): `x` supersedes `y` iff every active device log key of `y`
-/// has cryptographically signed at least one entry in `x` (verified by `personFold`).
-/// A self-signed forged genesis copying `y`'s public `sign_key` or setting a future `at` cannot satisfy this.
+/// Cryptographic supersede rule (#9639): `x` supersedes `y` iff:
+/// 1. Every active device log key of `y` has cryptographically signed at least one entry in `x`.
+/// 2. `x` does not keep active any device log key that `y` explicitly revoked (`device.remove` and still inactive).
+/// 3. `x` has at least one active device log key that signed on `x` and never signed on `y` (prevents an older
+///    chain with an unrevoked dormant device from superseding a chain whose active set shrank after a revocation).
 function supersedes(x: Folded, y: Folded): boolean {
   if (x.genesis === y.genesis || y.activeLogKeys.size === 0) return false;
   for (const k of y.activeLogKeys) {
     if (!x.signedLogKeys.has(k)) return false;
   }
-  return true;
+  for (const r of y.removedLogKeys) {
+    if (x.activeLogKeys.has(r)) return false;
+  }
+  let hasNewActiveSigner = false;
+  for (const k of x.activeLogKeys) {
+    if (x.signedLogKeys.has(k) && !y.signedLogKeys.has(k)) {
+      hasNewActiveSigner = true;
+      break;
+    }
+  }
+  return hasNewActiveSigner;
 }
 
 /// Resolve ties among candidate logs that matched a vault or box certificate:
-/// eliminate any log strictly superseded by another matched log; if multiple non-superseded logs
-/// remain (no cryptographic proof between them), keep the incumbent (`matched[0]`) fail-closed
-/// rather than trusting self-reported chain timestamps.
+/// starting from `matched[0]` (the existing storage-order fallback when no supersede relation exists),
+/// advance only along strict cryptographic supersede edges so an unrelated forged root in `matched`
+/// can never be jumped to when a real root is superseded by its successor.
 function pickMatched(matched: readonly Folded[]): Folded {
-  if (matched.length === 1) return matched[0]!;
-  const kept = matched.filter((y) => !matched.some((x) => supersedes(x, y) && !supersedes(y, x)));
-  return kept[0] ?? matched[0]!;
+  let cur = matched[0]!;
+  if (matched.length === 1) return cur;
+  const visited = new Set<string>([cur.genesis]);
+  for (;;) {
+    const next = matched.find((cand) => !visited.has(cand.genesis) && supersedes(cand, cur) && !supersedes(cur, cand));
+    if (!next) break;
+    visited.add(next.genesis);
+    cur = next;
+  }
+  return cur;
 }
 
 /// Fallback ordering when no vault or box certificate matches: `(nonRemovalAt, genesisAt, genesis)` descending.
@@ -270,8 +300,9 @@ function newestLog(candidates: readonly Folded[]): Folded {
 
 /// Which of `sub`'s logs is theirs here: the one an own vault of theirs (active first, then tombstones) is signed by,
 /// else the one their newest box certificate checks against, else the newest — breaking vault/box ties only by
-/// cryptographic supersede (and otherwise keeping the incumbent root fail-closed) — then advanced along verified
-/// 24-word recovery succession edges on `person:<sub>` for `(sub, ws)`.
+/// following strict cryptographic supersede edges from `matched[0]` (preserving existing storage-order fallback when
+/// no supersede relation exists) — then advanced along verified 24-word recovery succession edges on `person:<sub>`
+/// for `(sub, ws)`.
 function chosen(ws: string, sub: string, logs: Folded[], vaults: Vault[] | null, boxes: BoxCert[] | null, certOk: (lock: LockState, cert: BoxCert) => boolean): Folded {
   if (logs.length === 1) return logs[0]!;
   const hasKey = (l: Folded, key: string | undefined): boolean =>

@@ -1066,10 +1066,11 @@ test "choose_person_log breaks vault/box ties only by cryptographic supersede an
   let dev1_pub = ps_pub_of(ps_dev1_seed)
   let dev2_pub = ps_pub_of(ps_dev2_seed)
   let dev3_pub = ps_pub_of(ps_dev3_seed)
+  let attacker_pub = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
   let sk_dev1 = "ed25519:" + dev1_pub
 
   // 1. Adversarial P0: forged independent root (different log key `ps_dev2_seed`) copies `sk_dev1` as its
-  //    `sign_key` and sets a much larger self-reported timestamp `9000.0`, adding an attacker device `dev3_pub`.
+  //    `sign_key` and sets a much larger self-reported timestamp `9000.0`, adding an attacker device `attacker_pub`.
   //    Without cryptographic supersede, incumbent `real` MUST stay selected.
   let real0 = ps_make_genesis("alice", ps_dev1_seed, 1000.0, "real")
   let g_real = hash_of_entry(real0)
@@ -1091,7 +1092,7 @@ test "choose_person_log breaks vault/box ties only by cryptographic supersede an
     ])),
   ])
   let g_forged = hash_of_entry(forged0)
-  let forged1 = ps_make_add_device("alice", ps_dev2_seed, 1.0, g_forged, 9500.0, dev3_pub, "attacker")
+  let forged1 = ps_make_add_device("alice", ps_dev2_seed, 1.0, g_forged, 9500.0, attacker_pub, "attacker")
   let real_vault = VaultRecordSummary::{ owner: "alice", deleted: false, sig_key: sk_dev1, members: ["alice"] }
   let src_forged = PersonalLockSources::{
     chains: [(g_real, [real0]), (g_forged, [forged0, forged1])],
@@ -1103,7 +1104,7 @@ test "choose_person_log breaks vault/box ties only by cryptographic supersede an
   }
   let lock_forged = personal_vault_lock(ws, src_forged)
   assert_true(lock_forged.persons.get("alice") == Some(g_real))
-  assert_true(!lock_forged.devices.contains(dev3_pub))
+  assert_true(!lock_forged.devices.contains(attacker_pub))
 
   // 2. Cryptographic supersede: `stale` (only `dev1`, higher self-reported `at = 5000.0`) vs `active` (genesis by
   //    `dev2` at `at = 2000.0`, adds `dev1` with `sign_key = sk_dev1`, and `dev1` cryptographically signs entry 2
@@ -1143,11 +1144,43 @@ test "choose_person_log breaks vault/box ties only by cryptographic supersede an
     assert_true(st.devices.contains(dev3_pub))
   }
 
-  // 3. Box-cert tie-break: equal `at` selects cryptographically superseding root regardless of order;
-  //    without supersede, incumbent `real` stays selected.
-  let b_stale_eq = BoxCertSummary::{ device: dev1_pub, at: 4000L, raw: form::Json::Null }
-  let b_active_eq = BoxCertSummary::{ device: dev2_pub, at: 4000L, raw: form::Json::Null }
-  let cert_fn = fn(l : lock::LockState, c : BoxCertSummary) -> Bool { l.devices.contains(c.device) }
+  // 3. Box-cert tie-break using real Ed25519 signature verification against `l.devices.get(c.device).sign_key`:
+  //    equal `at` selects cryptographically superseding root regardless of order; without supersede, incumbent stays.
+  let sign_box = fn(seed_hex : String, dev_id : String, at : Int64) -> BoxCertSummary {
+    let payload = dev_id + ":" + at.to_string()
+    let sig_hex = match crypto::ed25519_sign(must_hex(seed_hex), payload.to_bytes()) {
+      Ok(s) => crypto::bytes_to_hex(s)
+      Err(_) => panic("ed25519_sign box")
+    }
+    BoxCertSummary::{
+      device: dev_id,
+      at: at,
+      raw: form::Json::Obj([
+        ("payload", form::Json::Str(payload)),
+        ("sig", form::Json::Str(sig_hex)),
+      ]),
+    }
+  }
+  let cert_fn = fn(l : lock::LockState, c : BoxCertSummary) -> Bool {
+    match l.devices.get(c.device) {
+      Some(dev) => {
+        match (dev.sign_key, form::json_field(Some(c.raw), "payload"), form::json_field(Some(c.raw), "sig")) {
+          (Some(sk), Some(form::Json::Str(payload)), Some(form::Json::Str(sig_hex))) => {
+            if sk.starts_with("ed25519:") {
+              let pub_hex = sk.slice(8, sk.length())
+              crypto::ed25519_verify(must_hex(pub_hex), payload.to_bytes(), must_hex(sig_hex))
+            } else {
+              false
+            }
+          }
+          _ => false
+        }
+      }
+      None => false
+    }
+  }
+  let b_stale_eq = sign_box(ps_dev1_seed, dev1_pub, 4000L)
+  let b_active_eq = sign_box(ps_dev2_seed, dev2_pub, 4000L)
   for chain_pair in [[c_stale, c_active], [c_active, c_stale]] {
     for box_pair in [[b_stale_eq, b_active_eq], [b_active_eq, b_stale_eq]] {
       let src = PersonalLockSources::{
@@ -1170,4 +1203,49 @@ test "choose_person_log breaks vault/box ties only by cryptographic supersede an
     cert_ok: cert_fn,
   }
   assert_true(personal_vault_lock(ws, src_box_forged).persons.get("alice") == Some(g_real))
+
+  // 4. Three-root competition `[stale, forged, active]` (and other orders where `stale` or `active` leads):
+  //    advancing along strict supersede edges from `matched[0]` picks `active` and never jumps to unrelated `forged`.
+  let c_forged = (g_forged, [forged0, forged1])
+  for three in [
+    [c_stale, c_forged, c_active],
+    [c_stale, c_active, c_forged],
+    [c_active, c_forged, c_stale],
+    [c_active, c_stale, c_forged],
+  ] {
+    let src3 = PersonalLockSources::{
+      chains: three,
+      member_emails: members,
+      member_roles: roles,
+      vaults: [real_vault],
+      boxes: [],
+      cert_ok: fn(_l : lock::LockState, _c : BoxCertSummary) -> Bool { false },
+    }
+    let st3 = personal_vault_lock(ws, src3)
+    assert_true(st3.persons.get("alice") == Some(g_active))
+    assert_true(st3.devices.contains(dev3_pub))
+    assert_true(!st3.devices.contains(attacker_pub))
+  }
+
+  // 5. Revocation non-rollback: stale `old_c` has `{dev1, dev2}` (`dev1` signed on `old_c`), while current `cur_c`
+  //    had `{dev1, dev2}` and `dev1` explicitly revoked compromised `dev2` (`device.remove`). Shrinking `cur_c`
+  //    active devices to `{dev1}` must NOT roll back to `old_c` and re-admit `dev2`.
+  let old0 = ps_make_genesis("alice", ps_dev1_seed, 1000.0, "d1-old")
+  let g_old = hash_of_entry(old0)
+  let old1 = ps_make_add_device("alice", ps_dev1_seed, 1.0, g_old, 1100.0, dev2_pub, "d2-compromised")
+  let cur0 = ps_make_genesis("alice", ps_dev1_seed, 2000.0, "d1-cur")
+  let g_cur = hash_of_entry(cur0)
+  let cur1 = ps_make_add_device("alice", ps_dev1_seed, 1.0, g_cur, 2100.0, dev2_pub, "d2-compromised")
+  let cur2 = ps_make_remove_device("alice", ps_dev1_seed, 2.0, hash_of_entry(cur1), 2200.0, dev2_pub)
+  let src_revoke = PersonalLockSources::{
+    chains: [(g_cur, [cur0, cur1, cur2]), (g_old, [old0, old1])],
+    member_emails: members,
+    member_roles: roles,
+    vaults: [real_vault],
+    boxes: [],
+    cert_ok: fn(_l : lock::LockState, _c : BoxCertSummary) -> Bool { false },
+  }
+  let st_revoke = personal_vault_lock(ws, src_revoke)
+  assert_true(st_revoke.persons.get("alice") == Some(g_cur))
+  assert_true(!st_revoke.devices.contains(dev2_pub))
 }
