@@ -3,8 +3,10 @@ import "host_connects"
 import "host_upkeep"
 import "http"
 import "sql_db"
+import "station_common"
 import "station_store"
 import "station_sys"
+import "station_tools"
 
 // Sessions-side RPC handler and outbound helpers for Comma real-time WS workers.
 // Single source of truth for task cursors remains `<data>/comma-tasks.json` (in `host_connects`).
@@ -721,6 +723,10 @@ fn handle_comma_rpc(
         Ok(_) => Ok("{}")
         Err(e) => Err(e)
       }
+    }
+    SetConnectMcp(cws, dial_server, dial_token, mcp_json) => {
+      handle_comma_set_connect_mcp(w, data, owner, rpc.connect_id, cws, dial_server, dial_token, mcp_json)
+      Ok("{}")
     }
     CmftDispatch(cws, server, params) => match verify_comma_connect_scope(w, data, rpc.connect_id, cws) {
       Ok(_) => cmft_dispatch(w, s, engine, db, owner, rpc.connect_id, cws, server, params)

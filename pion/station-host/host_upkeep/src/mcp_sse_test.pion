@@ -111,6 +111,7 @@ test "ManagedMcp failed bumps gen so duplicate same-generation Exited counts onl
     data: "",
     input: Channel::new(0),
     slots: Mutex::new(Map::new()),
+    dynamic: Mutex::new(Map::new()),
     running: AtomicInt::new(1),
     stop: host_runtime::CancelToken::new(),
     plane: None,
@@ -121,6 +122,7 @@ test "ManagedMcp failed bumps gen so duplicate same-generation Exited counts onl
   let slot = Slot::{
     name: "stream",
     cfg_raw: "{\"type\":\"sse\",\"url\":\"http://127.0.0.1:9999/sse\"}",
+    workspace: None,
     enabled: true,
     shared: false,
     key: "k",

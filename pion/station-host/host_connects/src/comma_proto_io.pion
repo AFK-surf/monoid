@@ -45,6 +45,8 @@ pub enum CommaRpcKind {
   Capabilities(String, String, String)
   // (dial_server, dial_token, product, tenant_name, group_name) -> persisted via host_upkeep::update_config
   PersistPeerInfo(String, String, Option[String], Option[String], Option[String])
+  // (connect_ws, dial_server, dial_token, mcp_json_opt) -> registers/clears ephemeral workspace-scoped MCP server
+  SetConnectMcp(String, String, String, Option[String])
   // (connect_ws, task_ref, after, limit)
   RouterRead(String, String, Int64, Int)
   // (connect_ws, task_ref, seq, file, offset)
