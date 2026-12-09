@@ -92,6 +92,17 @@ pub fn fixture_search(f : Fixture, params : collections::OrderedMap[String, code
         }
       }
     }
+    // (with words, unless told not to (`elsewhere: false`), the viewer's other workspace's chats whose titles have them,
+    // after this one's: 个人's, as the core's `#outsideFound` says whose)
+    if words != "" && collections::ordered_map_get_mapkey(params, "elsewhere") != Some(codec::Json::False) {
+      for o in [("x1", "发布节奏复盘", "1 天前"), ("x2", "发布前的检查清单", "3 天前")] {
+        if utf16::to_lower(o.1).contains(words) {
+          chats.push(row(o.0, o.1, "ws2/st9", o.2, collections::ordered_map_from_array([
+            ("outside", codec::Json::String("个人")), ("outsideEmoji", codec::Json::String("🏠")), ("outsideWorkspace", codec::Json::String("ws2")),
+          ])))
+        }
+      }
+    }
     Some(codec::Json::Object(collections::ordered_map_from_array([("items", codec::Json::Array(chats)), ("words", codec::Json::Array(if words == "" { [] } else { [codec::Json::String(words)] })), ("messages", codec::Json::Array([])), ("groups", codec::Json::Array([])), ("wait", none)])))
   }
 }

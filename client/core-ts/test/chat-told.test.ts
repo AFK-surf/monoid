@@ -67,7 +67,7 @@ const TOLD_SAME: Record<string, number> = {
   marked: 2,
   archived: 82,
   archivedCount: 10,
-  stationArchivedSearch: 82,
+  stationArchivedSearch: 26,
   stationArchivedByIds: 10,
   stationArchivedByThreads: 12,
 };
@@ -99,7 +99,7 @@ function asked(row: J, station: string, archived: boolean): J[] {
     projectMode: 2 as const,
     tag: Array.isArray(row.tags) && typeof row.tags[0] === "string" ? row.tags[0] : "bug",
     pairs: [[station, String(row.id)]],
-    p1: "%chat%",
+    p1: "chat",
     p2: "",
     p3: "",
     ids: [String(row.id)],

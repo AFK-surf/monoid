@@ -43,6 +43,8 @@ struct StationSearches {
   subchats : Map[String, Array[protocol::Topic]]
   readers : Map[String, Int]
   local : Map[String, LocalSearch]
+  /// What a search found of each of the viewer's other workspaces' chats (`elsewhere`), by workspace.
+  outside : Map[String, OutsideHits]
   ready : outbox::FrameOutbox[SearchReply]
   chat_table_gen : ChatGenCell
   session_table_gen : ChatGenCell
@@ -63,7 +65,7 @@ struct SearchReply {
 
 fn StationSearches::new(wake : () -> Unit) -> StationSearches {
   StationSearches::{
-    held: Map::new(), subchats: Map::new(), readers: Map::new(), local: Map::new(),
+    held: Map::new(), subchats: Map::new(), readers: Map::new(), local: Map::new(), outside: Map::new(),
     ready: outbox::FrameOutbox::new(wake),
     chat_table_gen: ChatGenCell::{ gen: 0L },
     session_table_gen: ChatGenCell::{ gen: 0L },

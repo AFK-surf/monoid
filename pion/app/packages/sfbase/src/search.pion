@@ -9,7 +9,9 @@ import "utf16"
 
 ///|
 /// A chat the words found (SearchView.items): as Home lists it, and the part of it that has them when its title
-/// shows them late or not at all (`foundText`, `foundMarks`), and whether it was found in its station's archive.
+/// shows them late or not at all (`foundText`, `foundMarks`), and whether it was found in its station's archive; one of
+/// the viewer's other workspaces (`elsewhere`) says whose (`outside`: its name, `outside_emoji` its mark, and
+/// `outside_icon` its picture, `outside_workspace` its id, switched to before it opens: open_found_chat), "" for the workspace's own.
 
 #derive(Eq)
 pub struct FoundChat {
@@ -17,6 +19,10 @@ pub struct FoundChat {
   pub found : Option[String]
   pub marks : Array[(Int, Int)]
   pub archived : Bool
+  pub outside : String
+  pub outside_emoji : String
+  pub outside_icon : String
+  pub outside_workspace : String
 }
 
 ///|
@@ -114,6 +120,10 @@ pub fn search_view(v : codec::Json) -> SearchView {
         found: settings::opt_text(Some(c), "foundText"),
         marks: marks_of(Some(c), "foundMarks"),
         archived: settings::flag(Some(c), "archived"),
+        outside: settings::text(Some(c), "outside"),
+        outside_emoji: settings::text(Some(c), "outsideEmoji"),
+        outside_icon: settings::text(Some(c), "outsideIcon"),
+        outside_workspace: settings::text(Some(c), "outsideWorkspace"),
       }
     }),
     chats_more: settings::flag(s, "chatsMore"),
@@ -187,6 +197,17 @@ pub fn search_view(v : codec::Json) -> SearchView {
 /// The chat a row lists, as a page opens it.
 pub fn chat_ref_of(item : ChatItem) -> ChatRef {
   ChatRef::{ station: item.station, session: item.session, title: item.title, station_name: item.station_name }
+}
+
+///|
+/// A chat the words found opened: in its own workspace, the one of the viewer's others it is of (`outside_workspace`)
+/// put in view first.
+pub fn open_found_chat(src : Source, ch : FoundChat) -> Unit {
+  // (one of another workspace: that workspace in view first, as a link to it does, then the chat in it)
+  if ch.outside_workspace != "" {
+    pick_workspace(src, ch.outside_workspace)
+  }
+  open_page(Page::Chat(chat_ref_of(ch.item)))
 }
 
 ///|

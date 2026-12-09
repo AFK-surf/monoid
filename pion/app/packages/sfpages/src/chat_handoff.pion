@@ -41,8 +41,13 @@ fn handoff_stations(src : sfbase::Source, r : sfbase::ChatRef) -> Array[sfbase::
 fn open_chat_handoff(src : sfbase::Source, r : sfbase::ChatRef, thread : Double, from~ : sf::Beside) -> Unit {
   let others = handoff_stations(src, r)
   let choices = collections::arr_map(others, fn(s) {
-    let away = s.via == "offline"
-    sfbase::station_choice(s.address, s.name, s.emoji, s.icon, note=if away { sf::t("web-pages.stations.offline") } else { "" }, disabled=away)
+    // (one gone for its update is away too, said so: it comes back by itself)
+    let note = match s.via {
+      "offline" => sf::t("web-pages.stations.offline")
+      "updating" => sf::t("web-main.stationUpdate.updating")
+      _ => ""
+    }
+    sfbase::station_choice(s.address, s.name, s.emoji, s.icon, note=note, disabled=note != "")
   })
   sf::pick(sf::t("web-pages.chat.handoff.pick"), choices, "", fn(address) {
     match collections::arr_iter(others).find_first(fn(s) { s.address == address }) {

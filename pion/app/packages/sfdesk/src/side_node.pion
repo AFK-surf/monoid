@@ -467,16 +467,19 @@ fn lists_band_node(o : view::View, src : sfbase::Source, tips : sf::TipLayer, wo
         let projects_on = fn() {
           collections::opt_map(workspace(), fn(w) { sfbase::workspace_projects_on(src, w.id) }).unwrap_or(false)
         }
+        let archive_panel_on = fn() {
+          shown() == "archive" && collections::opt_map(workspace(), fn(w) { archive_side_has_filters(w.id) }).unwrap_or(false)
+        }
         let narrowed = fn() {
           match workspace() {
-            Some(w) => sfpages::filter_narrowed(src, w.id, shown())
+            Some(w) => sfpages::filter_narrowed(src, w.id, shown(), archive_filtered=archive_side_filtered())
             Option::None => false
           }
         }
         sidebar_glass_node(k, "sidebar/filter", fn() {
           match workspace() {
             Some(w) => {
-              let summary = sfpages::filter_summary(src, w.id, shown())
+              let summary = sfpages::filter_summary(src, w.id, shown(), archive_project=archive_side.project.get(), archive_tag=archive_side.tag.get())
               if summary != "" {
                 sf::t("web-main.filter.chats.named", args=[("named", summary)])
               } else {
@@ -485,7 +488,7 @@ fn lists_band_node(o : view::View, src : sfbase::Source, tips : sf::TipLayer, wo
             }
             Option::None => sf::t("web-main.filter.chats.named", args=[("named", filter_named(shown()))])
           }
-        }, "filter", fn() { if projects_on() { [] } else { filter_glass_rows(shown()) } }, dot=narrowed)
+        }, "filter", fn() { if projects_on() || archive_panel_on() { [] } else { filter_glass_rows(shown()) } }, dot=narrowed)
       }, loc="src/sfdesk/side_node.pion@stillfail")
       // the filter: its menu (sfpages' filter_menu), a filter its list, 已归档 the archive's list; coming and going
       // along the row (a workspace switched to one with no stations: 新建对话 widening over its room, not at once)
@@ -499,7 +502,7 @@ fn lists_band_node(o : view::View, src : sfbase::Source, tips : sf::TipLayer, wo
         let shown = fn() { shown_sig.get() }
         let narrowed_sig = signals::computed(fn(_) {
           match workspace() {
-            Some(w) => sfpages::filter_narrowed(src, w.id, shown())
+            Some(w) => sfpages::filter_narrowed(src, w.id, shown(), archive_filtered=archive_side_filtered())
             Option::None => false
           }
         }, loc="src/sfdesk/side_node.pion@stillfail")
@@ -507,7 +510,7 @@ fn lists_band_node(o : view::View, src : sfbase::Source, tips : sf::TipLayer, wo
         let tip_text = fn() {
           match workspace() {
             Some(w) => {
-              let summary = sfpages::filter_summary(src, w.id, shown())
+              let summary = sfpages::filter_summary(src, w.id, shown(), archive_project=archive_side.project.get(), archive_tag=archive_side.tag.get())
               if summary != "" {
                 sf::t("web-main.filter.chats.named", args=[("named", summary)])
               } else {
@@ -522,7 +525,7 @@ fn lists_band_node(o : view::View, src : sfbase::Source, tips : sf::TipLayer, wo
         sf::action_box_node(k, fn() {
           match workspace() {
             Some(w) => {
-              let summary = sfpages::filter_summary(src, w.id, shown())
+              let summary = sfpages::filter_summary(src, w.id, shown(), archive_project=archive_side.project.get(), archive_tag=archive_side.tag.get())
               if summary != "" {
                 sf::t("web-main.filter.chats.named", args=[("named", summary)])
               } else {
@@ -540,7 +543,7 @@ fn lists_band_node(o : view::View, src : sfbase::Source, tips : sf::TipLayer, wo
           let now = signals::untracked(shown)
           sfpages::filter_menu(.Node(f), if now == "chats" { "all" } else { now }, fn(pick) {
             rail_go_told(src, w, if pick == "all" { "chats" } else { pick }, fn(_, g) { g() })
-          }, src=Some(src), ws=w.id)
+          }, src=Some(src), ws=w.id, archive=Some(archive_side_filter(src, w.id)))
           opener.mark()
         }, expanded=fn() { opener.open() }, fn(f) {
           let hot = motion::hover_fade(f, fn() { sf::lit_node(f) || sfpages::filter_menu_open() }, duration_ms=sf::dur_ms, loc="src/sfdesk/side_node.pion@stillfail")

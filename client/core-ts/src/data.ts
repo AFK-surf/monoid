@@ -677,6 +677,10 @@ export class Data {
   readonly #chatGroupLatests = new Map<string, GroupLatestEntry>();
   /// Per-station live `marked` caches (`markedOf`), auto-cleaned when no reactive view reads them.
   readonly #markedStations = new Map<string, MarkedStationEntry>();
+  /// Per-station cached archived project & tag counts (`archiveFiltersOf`), shared between the reactive `archive`
+  /// topic and non-reactive `archive.filters` calls so repeated search/pagination executes 0 `GROUP BY` queries.
+  /// `projects` and `tags` invalidate independently so untagged writes never re-run `$chat-station-archived-tags`.
+  readonly #archiveFilters = new Map<string, { db: AccountDb; rev: number; projects?: readonly [string, number][]; tags?: readonly [string, number][] }>();
   readonly #listReads = new Map<string, { signal: ReactiveSource<boolean>; station: string; kind: ListKind }>();
   readonly #slackNamesReads = new Map<string, { signal: ReactiveSource<number>; revision: number; names: [string, string][]; sawDifferent: boolean }>();
   readonly #modelEdits = new Map<string, { models?: unknown; disabledModels?: unknown; changed: unknown[] }>();
@@ -1310,6 +1314,9 @@ export class Data {
           entry.signal.set((entry.revision = ++this.#revisions));
         }
       }
+      for (const [st, entry] of this.#archiveFilters) {
+        if (entry.db === db) this.#archiveFilters.delete(st);
+      }
     }
     // Each declared read told by the keys a written row says, before and after (db/chat-reads.ts `of`), one with `by`
     // only where what of a row its answer reads differs before and after (or the row came or went); the records a read
@@ -1360,8 +1367,21 @@ export class Data {
         const between = (row.between ?? []).map((v) => keysOf(v, row.ordAfter));
         for (const read of CHAT_READ_LIST) {
           if (read.by !== undefined && before !== undefined && after !== undefined && equal(read.by(before), read.by(after))) continue;
+          const isArchProj = read === CHAT_READS.stationArchivedProjects;
+          const isArchTag = read === CHAT_READS.stationArchivedTags;
           for (const c of read.by !== undefined ? [before, after] : [before, after, ...between]) {
-            if (c !== undefined) for (const k of read.of(c)) tellKey(readKeyStr(read.name, k));
+            if (c !== undefined) {
+              for (const k of read.of(c)) {
+                if (isArchProj || isArchTag) {
+                  const hit = this.#archiveFilters.get(station);
+                  if (hit !== undefined) {
+                    if (isArchProj) hit.projects = undefined;
+                    if (isArchTag) hit.tags = undefined;
+                  }
+                }
+                tellKey(readKeyStr(read.name, k));
+              }
+            }
           }
         }
       }
@@ -1481,6 +1501,7 @@ export class Data {
         entry.dirty = true;
         entry.signal.set((entry.revision = ++this.#revisions));
       }
+      this.#archiveFilters.clear();
       for (const read of this.#queryReads.values()) read.signal.set((read.revision = ++this.#revisions));
       for (const read of this.#listReads.values()) read.signal.set(this.of(read.station)?.listed(read.station, read.kind) ?? false);
       for (const station of this.#slackNamesReads.keys()) this.#refreshSlackNames(station);
@@ -1521,6 +1542,7 @@ export class Data {
           entry.signal.set((entry.revision = ++this.#revisions));
         }
       }
+      this.#archiveFilters.delete(st);
     }
     this.#tellQueryKey(queryTopicKey(topic));
   }
@@ -2528,6 +2550,44 @@ export class Data {
   /// What a declared read of counts or columns answers (db/chat-reads.ts), across the databases as chatFound's.
   chatCounted<P extends { station: string } | { stations: string[] }>(read: ChatRead<P>, p: P): SqlRow[] {
     return this.#chatRead(read, p).flatMap(([, rows]) => rows);
+  }
+
+  /// Cached per-station archived project & tag counts (`stationArchivedProjects` + `stationArchivedTags`), shared
+  /// between the reactive `archive` topic and non-reactive `archive.filters` calls so live typing and pagination
+  /// execute 0 repeated `GROUP BY` queries while tracking invalidation accurately.
+  archiveFiltersOf(station: string): { rev: number; projects: readonly [string, number][]; tags: readonly [string, number][] } {
+    const db = this.of(station);
+    if (tracking()) {
+      this.#trackKey(readKeyStr(CHAT_READS.stationArchivedProjects.name, [station]));
+      this.#trackKey(readKeyStr(CHAT_READS.stationArchivedTags.name, [station]));
+      if (db === undefined) this.#trackKey(stationResetKey(station));
+    }
+    if (db === undefined) return { rev: 0, projects: [], tags: [] };
+    let entry = this.#archiveFilters.get(station);
+    if (entry === undefined || entry.db !== db) {
+      entry = { db, rev: 0 };
+      this.#archiveFilters.set(station, entry);
+    }
+    let refreshed = false;
+    if (entry.projects === undefined) {
+      const projects: [string, number][] = [];
+      for (const r of db.chatCounted(CHAT_READS.stationArchivedProjects, { station })) {
+        projects.push([String(r[0] ?? ""), Number(r[1])]);
+      }
+      entry.projects = projects;
+      refreshed = true;
+    }
+    if (entry.tags === undefined) {
+      const tags: [string, number][] = [];
+      for (const r of db.chatCounted(CHAT_READS.stationArchivedTags, { station })) {
+        const name = String(r[0] ?? "");
+        if (name !== "") tags.push([name, Number(r[1])]);
+      }
+      entry.tags = tags;
+      refreshed = true;
+    }
+    if (refreshed) entry.rev = ++this.#revisions;
+    return { rev: entry.rev, projects: entry.projects, tags: entry.tags };
   }
 
   /// Live-maintained top-K chat list window (`CHAT_READS.window*`): filters below-cutoff and non-matching writes

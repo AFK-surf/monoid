@@ -572,6 +572,8 @@ pub fn open_fixture_src(mode : String, src : sfbase::Source) -> Unit {
     sfpages::monoid_hint_dialog()
   }
   if mode == "new-workspace" {
+    // (its words said as it opens: the panel's title and lead are taken then)
+    sf::set_words(sfbase::fill)
     sfpages::new_workspace_put(src, name="", code="", error_code="")
   }
   if mode == "new-workspace-code" {
@@ -769,7 +771,7 @@ pub fn open_mode(mode : String) -> Unit {
     bar_open_wanted.v = true
   } else if mode == "place" {
     sfbase::app.nav.replace(.Files)
-  } else if mode == "archived" {
+  } else if mode == "archived" || mode == "archived-filter" || mode == "archived-filter-many" {
     // 已归档: on the wide frame the sidebar's list of them, the newest beside it (lists.mbt archive_pane); laid out
     // Small its page
     sfbase::app.nav.push(.Archived)
@@ -916,13 +918,14 @@ pub fn open_mode(mode : String) -> Unit {
   } else if mode == "rail-menu" {
     // the rail's menu, as a right click on 对话 opens it (rail.mbt rail_menu: the places not in it, each its ＋)
     sfdesk::open_rail_menu("chats")
-  } else if mode == "switcher" || mode == "switcher-found" || mode == "switcher-settings" || mode == "switcher-workspace" {
+  } else if mode == "switcher" || mode == "switcher-found" || mode == "switcher-settings" || mode == "switcher-workspace" || mode == "switcher-outside" {
     // ⌘K in the wide frame (sfdesk/switcher.mbt): with nothing typed, and with 签名 typed (what the search finds); 通知
     // (the settings' pages and what is on them, as their own search finds them); 个人 (another workspace, switched to)
     sfdesk::switcher_open_with(match mode {
       "switcher-found" => "签名"
       "switcher-settings" => "通知"
       "switcher-workspace" => "个人"
+      "switcher-outside" => "发布"
       _ => ""
     })
   } else if mode == "home-sheet" || mode == "home-accounts" {

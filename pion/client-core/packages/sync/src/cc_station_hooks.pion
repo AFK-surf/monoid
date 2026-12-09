@@ -372,8 +372,10 @@ fn ClientCore::wire_station_hooks(
   events.on_rows_untracked = fn(st : String) -> Unit {
     self.rows_memo.invalidate_station(st)
   }
-  events.on_rows_archived = fn() -> Unit {
+  events.on_rows_archived = fn(st : String, projects_changed : Bool, tags_changed : Bool) -> Unit {
     self.rows_memo.invalidate_openers()
+    if projects_changed { self.rows_memo.archive_filters.invalidate_projects(st) }
+    if tags_changed { self.rows_memo.archive_filters.invalidate_tags(st) }
   }
   events.set_on_rows_changed(fn(st : String, rows : Array[RowTold], first : Bool) -> Unit {
     self.chat_moves_rows(st, rows)

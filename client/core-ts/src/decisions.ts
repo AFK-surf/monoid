@@ -366,6 +366,12 @@ function pluginAsk(v: J): J | null {
   return out;
 }
 
+/// Whom a card asks by name (its assignee; an agent's need, the person its station says it answered): none where it
+/// names no one, never whoever started its chat (`decider`'s fallback).
+export function named(card: J): string | null {
+  return trimmed(get(card, "assignee"));
+}
+
 /// Who decides a card: its assignee, else whoever started its chat.
 export function decider(card: J, creator: J): string | null {
   return trimmed(get(card, "assignee")) ?? trimmed(get(creator, "email")) ?? trimmed(get(creator, "id"));

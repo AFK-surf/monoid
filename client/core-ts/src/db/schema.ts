@@ -646,16 +646,18 @@ const chatAgentsOf = (row: "new" | "old") => `INSERT INTO chat_agent (station, s
         FROM json_each(CASE json_type(${row}.json, '$.agents') WHEN 'array' THEN ${row}.json ELSE '{"agents":[]}' END, '$.agents') AS a
         WHERE json_type(CASE a.type WHEN 'object' THEN a.value ELSE '{}' END, '$.key') = 'text'
           AND NOT EXISTS (SELECT 1 FROM chat_agent WHERE station = ${row}.station AND session = json_extract(a.value, '$.key') AND archived = ${row}.archived AND id = ${row}.id);`;
-const chatTagsOf = (row: "new" | "old") => `INSERT OR REPLACE INTO chat_tag (tag, pinned_at, last_active, station, ord, id, archived, mine, hidden, led, watched, thread, session, project, state, tone, asks, unread)
+const chatTagsOf = (row: "new" | "old") => `INSERT OR REPLACE INTO chat_tag (tag, pinned_at, last_active, station, ord, id, archived, mine, hidden, led, watched, thread, session, project, state, tone, asks, unread, archived_at, archived_mark)
         SELECT DISTINCT t.value, ${row}.pinned_at, ${row}.last_active, ${row}.station, ${row}.ord, ${row}.id, ${row}.archived, ${row}.mine,
           coalesce(${row}.hidden, 0), coalesce(${row}.led, 0), coalesce(${row}.watched, 0),
-          ${row}.thread, ${row}.session, ${row}.project, ${row}.state, ${row}.tone, coalesce(${row}.asks, 0), ${row}.unread
+          ${row}.thread, ${row}.session, ${row}.project, ${row}.state, ${row}.tone, coalesce(${row}.asks, 0), ${row}.unread,
+          ${row}.archived_at, coalesce(${row}.archived_mark, 0)
         FROM json_each(CASE json_type(${row}.json, '$.tags') WHEN 'array' THEN ${row}.json ELSE '{"tags":[]}' END, '$.tags') AS t
         WHERE t.type = 'text' AND t.value <> '';`;
-const chatTagsDerived = (row: "new" | "old") => `INSERT OR REPLACE INTO chat_tag (tag, pinned_at, last_active, station, ord, id, archived, mine, hidden, led, watched, thread, session, project, state, tone, asks, unread)
+const chatTagsDerived = (row: "new" | "old") => `INSERT OR REPLACE INTO chat_tag (tag, pinned_at, last_active, station, ord, id, archived, mine, hidden, led, watched, thread, session, project, state, tone, asks, unread, archived_at, archived_mark)
         SELECT DISTINCT t.value, ${row}.pinned_at, ${row}.last_active, ${row}.station, ${row}.ord, ${row}.id, ${row}.archived, ${row}.mine,
           (json_type(${row}.json, '$.hidden') IS 'true'), (json_type(${row}.json, '$.opener.led') IS 'true'), coalesce(${row}.watched, 0),
-          ${row}.thread, ${row}.session, (CASE json_type(${row}.json, '$.project') WHEN 'text' THEN json_extract(${row}.json, '$.project') END), ${row}.state, ${row}.tone, coalesce(${row}.asks, 0), ${row}.unread
+          ${row}.thread, ${row}.session, (CASE json_type(${row}.json, '$.project') WHEN 'text' THEN json_extract(${row}.json, '$.project') END), ${row}.state, ${row}.tone, coalesce(${row}.asks, 0), ${row}.unread,
+          ${CHAT_COLUMNS.find(([c]) => c === "archived_at")![1](`${row}.json`)}, (json_type(${row}.json, '$.archived') IS 'object')
         FROM json_each(CASE json_type(${row}.json, '$.tags') WHEN 'array' THEN ${row}.json ELSE '{"tags":[]}' END, '$.tags') AS t
         WHERE t.type = 'text' AND t.value <> '';`;
 const chatTriggers = (): [string, string][] => [
@@ -680,13 +682,14 @@ const chatTriggers = (): [string, string][] => [
         DELETE FROM chat_tag WHERE station = new.station AND archived = new.archived AND id = new.id;
         ${chatTagsOf("new")}
       END`],
-  ["chat_tag_set", `CREATE TRIGGER chat_tag_set AFTER UPDATE OF station, archived, id, pinned_at, last_active, ord, mine, hidden, led, watched, thread, session, project, state, tone, asks, unread, json ON chat
+  ["chat_tag_set", `CREATE TRIGGER chat_tag_set AFTER UPDATE OF station, archived, id, pinned_at, last_active, ord, mine, hidden, led, watched, thread, session, project, state, tone, asks, unread, archived_at, archived_mark, json ON chat
       WHEN (old.made IS NOT new.made OR old.json IS new.json)
         AND (old.station IS NOT new.station OR old.archived IS NOT new.archived OR old.id IS NOT new.id
         OR old.pinned_at IS NOT new.pinned_at OR old.last_active IS NOT new.last_active OR old.ord IS NOT new.ord
         OR old.mine IS NOT new.mine OR old.hidden IS NOT new.hidden OR old.led IS NOT new.led OR old.watched IS NOT new.watched
         OR old.thread IS NOT new.thread OR old.session IS NOT new.session OR old.project IS NOT new.project OR old.state IS NOT new.state
         OR old.tone IS NOT new.tone OR old.asks IS NOT new.asks OR old.unread IS NOT new.unread
+        OR old.archived_at IS NOT new.archived_at OR old.archived_mark IS NOT new.archived_mark
         OR (old.json -> '$.tags') IS NOT (new.json -> '$.tags'))
       BEGIN
         DELETE FROM chat_tag WHERE station = old.station AND archived = old.archived AND id = old.id;
@@ -739,7 +742,7 @@ export function ensureChatColumns(sql: Sql, derive: (agents: unknown) => { state
   const unmadeSql = snap.indexes.get("chat_unmade");
   const sessionSql = snap.indexes.get("chat_session");
   const marksSql = snap.indexes.get("chat_marks");
-  const requiredIndexes = ["chat_named_id", "chat_project", "chat_mine", "chat_group", "chat_unread", "chat_watched", "chat_hidden", "chat_archived_at", "chat_station_archive", "chat_marks", "chat_client", "chat_origin_thread", "chat_agent_row", "chat_tag_window", "chat_tag_unread", "chat_tag_station", "chat_tag_row"];
+  const requiredIndexes = ["chat_named_id", "chat_project", "chat_mine", "chat_group", "chat_unread", "chat_watched", "chat_hidden", "chat_archived_at", "chat_station_archive", "chat_station_archive_project", "chat_marks", "chat_client", "chat_origin_thread", "chat_agent_row", "chat_tag_window", "chat_tag_unread", "chat_tag_station", "chat_tag_row", "chat_tag_archive"];
   const legacyIndexes = ["chat_made", "chat_marked", "chat_running", "chat_desk"];
   const triggers = chatTriggers();
   if (
@@ -770,7 +773,16 @@ export function ensureChatColumns(sql: Sql, derive: (agents: unknown) => { state
     const has = new Set(sql.all("PRAGMA table_info(chat)").map((r) => String(r[1])));
     const tagCols = new Set(sql.all("PRAGMA table_info(chat_tag)").map((r) => String(r[1])));
     const chatColsOk = ["state", "watched", "made", ...CHAT_COLUMNS.map(([c]) => c)].every((c) => has.has(c));
-    if (chatColsOk && tagCols.has("unread") && sql.all(`SELECT 1 FROM chat WHERE ${unmade} LIMIT 1`).length === 0) {
+    const tagArchiveSql = snap.indexes.get("chat_tag_archive");
+    if (
+      chatColsOk &&
+      tagCols.has("unread") &&
+      tagCols.has("archived_at") &&
+      tagCols.has("archived_mark") &&
+      tagArchiveSql !== undefined &&
+      /\barchived_mark\b/.test(tagArchiveSql) &&
+      sql.all(`SELECT 1 FROM chat WHERE ${unmade} LIMIT 1`).length === 0
+    ) {
       return { rows: 0, read: 0, bytes: 0 };
     }
   }
@@ -794,9 +806,12 @@ export function ensureChatColumns(sql: Sql, derive: (agents: unknown) => { state
     }
     const tagCols = new Set(sql.all("PRAGMA table_info(chat_tag)").map((r) => String(r[1])));
     let tagTableDropped = false;
-    if (tagCols.size > 0 && !tagCols.has("unread")) {
+    if (tagCols.size > 0 && (!tagCols.has("unread") || !tagCols.has("archived_at") || !tagCols.has("archived_mark"))) {
       sql.exec("DROP TABLE chat_tag");
       tagTableDropped = true;
+    } else {
+      const tagArchiveWas = sql.all("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'chat_tag_archive'");
+      if (tagArchiveWas.length > 0 && !/\barchived_mark\b/.test(String(tagArchiveWas[0]![0]))) sql.exec("DROP INDEX chat_tag_archive");
     }
     // (`chat_recent`, the window's walk, as the first schema made it: of every row, archived too, and no column the
     // window filters by, so each row it walked past (another station's, one an agent leads, not the viewer's) read the
@@ -840,6 +855,7 @@ export function ensureChatColumns(sql: Sql, derive: (agents: unknown) => { state
       CREATE INDEX IF NOT EXISTS chat_archived_at ON chat (station, archived, archived_mark, archived_at DESC, thread, session) WHERE archived_mark = 1;
       CREATE INDEX IF NOT EXISTS chat_archive ON chat (archived, archived_mark, coalesce(archived_at, 0) DESC, station, ord, id, thread, session) WHERE archived = 1 AND archived_mark = 1;
       CREATE INDEX IF NOT EXISTS chat_station_archive ON chat (station, archived, archived_mark, coalesce(archived_at, 0) DESC, ord, id) WHERE archived = 1 AND archived_mark = 1;
+      CREATE INDEX IF NOT EXISTS chat_station_archive_project ON chat (station, archived, archived_mark, coalesce(project, ''), coalesce(archived_at, 0) DESC, ord, id, thread, session, project) WHERE archived = 1 AND archived_mark = 1;
       CREATE INDEX IF NOT EXISTS chat_listed ON chat (station, archived, state, mine, hidden, led, watched, last_active, thread, session, id, project, pinned_at, tone, asks, unread) WHERE archived = 0;
       CREATE INDEX IF NOT EXISTS chat_marks ON chat (station, archived, id, tone, asks) WHERE archived = 0 AND coalesce(led, 0) = 0 AND (tone IS NOT NULL OR asks = 1);
       CREATE INDEX IF NOT EXISTS chat_origin_thread ON chat (station, origin_thread, archived, ord, id, thread) WHERE thread IS NULL AND origin_thread IS NOT NULL;
@@ -857,12 +873,14 @@ export function ensureChatColumns(sql: Sql, derive: (agents: unknown) => { state
         station TEXT NOT NULL, ord REAL NOT NULL DEFAULT 0, id TEXT NOT NULL, archived INTEGER NOT NULL,
         mine INTEGER NOT NULL DEFAULT 0, hidden INTEGER NOT NULL DEFAULT 0, led INTEGER NOT NULL DEFAULT 0, watched INTEGER NOT NULL DEFAULT 0,
         thread INTEGER, session TEXT, project TEXT, state TEXT, tone TEXT, asks INTEGER NOT NULL DEFAULT 0, unread INTEGER,
+        archived_at INTEGER, archived_mark INTEGER NOT NULL DEFAULT 0,
         PRIMARY KEY (tag, archived, station, id)
       ) WITHOUT ROWID;
       CREATE INDEX IF NOT EXISTS chat_tag_window ON chat_tag (archived, tag, pinned_at DESC, last_active DESC, station, ord, id, mine, hidden, led, watched, thread, session, project) WHERE archived = 0;
       CREATE INDEX IF NOT EXISTS chat_tag_unread ON chat_tag (archived, unread, tag, pinned_at DESC, last_active DESC, station, ord, id, mine, hidden, led, watched, thread, session, project) WHERE archived = 0 AND unread = 1;
       CREATE INDEX IF NOT EXISTS chat_tag_station ON chat_tag (station, archived, tag, hidden, led, mine, watched, thread, session, project, state, pinned_at, last_active, tone, asks, unread) WHERE archived = 0;
       CREATE INDEX IF NOT EXISTS chat_tag_row ON chat_tag (station, archived, id);
+      CREATE INDEX IF NOT EXISTS chat_tag_archive ON chat_tag (station, archived, archived_mark, tag, coalesce(archived_at, 0) DESC, ord, id, project, thread, session) WHERE archived = 1;
     `);
     const had = new Map(sql.all("SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'chat'").map((r) => [String(r[0]), String(r[1])]));
     let remade = tagTableDropped;
@@ -897,10 +915,11 @@ export function ensureChatColumns(sql: Sql, derive: (agents: unknown) => { state
         FROM chat AS c, json_each(CASE json_type(c.json, '$.agents') WHEN 'array' THEN c.json ELSE '{"agents":[]}' END, '$.agents') AS a
         WHERE json_type(CASE a.type WHEN 'object' THEN a.value ELSE '{}' END, '$.key') = 'text'`);
       sql.exec("DELETE FROM chat_tag");
-      sql.exec(`INSERT OR REPLACE INTO chat_tag (tag, pinned_at, last_active, station, ord, id, archived, mine, hidden, led, watched, thread, session, project, state, tone, asks, unread)
+      sql.exec(`INSERT OR REPLACE INTO chat_tag (tag, pinned_at, last_active, station, ord, id, archived, mine, hidden, led, watched, thread, session, project, state, tone, asks, unread, archived_at, archived_mark)
         SELECT DISTINCT t.value, c.pinned_at, c.last_active, c.station, c.ord, c.id, c.archived, c.mine,
           coalesce(c.hidden, 0), coalesce(c.led, 0), coalesce(c.watched, 0),
-          c.thread, c.session, c.project, c.state, c.tone, coalesce(c.asks, 0), c.unread
+          c.thread, c.session, c.project, c.state, c.tone, coalesce(c.asks, 0), c.unread,
+          c.archived_at, coalesce(c.archived_mark, 0)
         FROM chat AS c, json_each(CASE json_type(c.json, '$.tags') WHEN 'array' THEN c.json ELSE '{"tags":[]}' END, '$.tags') AS t
         WHERE t.type = 'text' AND t.value <> ''`);
     }

@@ -66,6 +66,28 @@ test "the workspaces' sheet: 新建 workspace, named, made by the account (works
 }
 
 ///|
+test "on a phone, whose workspaces' sheet has no row for it, 新建 workspace's page joins by an invitation's link" {
+  let calls : Array[(String, codec::Json)] = []
+  let t = ws_sheet_core(calls)
+  presented_rested(t)
+  // (the sheet's own rows on a phone: no third, which would grow it past its share as it rises)
+  if !(t.find("用邀请链接加入") is Option::None) { panic("the phone's sheet keeps its two rows") }
+  let asked : Array[Int] = []
+  let was = sfpages::invite_link_said.v
+  sfpages::invite_link_said.v = fn() { asked.push(1) }
+  t.tap_text("新建 workspace")
+  t.frame()
+  presented_rested(t)
+  t.tap_text("用邀请链接加入")
+  t.frame()
+  sfpages::invite_link_said.v = was
+  if !(asked.length() == 1) { panic("the link's way in asked once: \{asked.length()}") }
+  if !(calls.length() == 0) { panic("nothing made") }
+  presented_rested(t)
+  if !(t.find("workspace 是一组人和他们共用的 station。你会成为它的 owner。") is Option::None) { panic("its page closed for the link's") }
+}
+
+///|
 test "the workspaces' sheet: an invitation waiting, 加入 joins it, 忽略 ignores it" {
   let calls : Array[(String, codec::Json)] = []
   let t = ws_sheet_core(calls, invited=true)

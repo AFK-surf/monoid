@@ -274,3 +274,184 @@ test "small screen 320px at 1.3x font scale with 80-char project name has zero f
   cleanup()
   result
 }
+
+///|
+test "wide archive mode opens funnel filter panel even without workspace_projects_on, steps to 更多…, and clears" {
+  new_run()
+  let src = sffixture::fixture("archived-filter-many")
+  open_fixture_over("archived-filter-many", src)
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp/filter_panel_app_wbtest.pion:290@stillfail")
+  t.run_for(ui::move_most_ms)
+  // Default archive sidebar shows NO persistent chips
+  if t.find("monoid") is Some(_) || t.find("#ui-review") is Some(_) {
+    panic("archive sidebar must not show persistent chips by default")
+  }
+  // Open funnel in archive mode -> opens chats_view_panel with scope + archive project/tag filters + 更多…
+  t.click(.Button, label=sf::t("web-main.filter.chats.named", args=[("named", sf::t("web-main.filter.archived"))]))
+  t.run_for(ui::move_most_ms)
+  if !sfpages::filter_menu_open() { panic("archive funnel panel did not open") }
+  // Pick project monoid from quick picks -> stays open, shows Clear, lights funnel summary
+  t.click(.Button, label="monoid")
+  t.run_for(ui::move_most_ms)
+  if sfdesk::archive_side.project.untracked() != Some("monoid") { panic("archive project filter not applied") }
+  if t.query(.Button, label=sf::t("web-main.projects.filter_clear")) is Option::None { panic("clear filters button missing in archive panel") }
+  // Step into 更多… -> depth 2, pick #design (beyond top 4) -> returns to depth 1
+  t.click(.Button, label=sf::t("web-pages.archive.filterMore"))
+  t.run_for(ui::move_most_ms)
+  if sf::panel_depth() != 2 { panic("expected archive 更多… subpanel at depth 2") }
+  t.tap_text("#design")
+  t.run_for(ui::move_most_ms)
+  if sfdesk::archive_side.tag.untracked() != Some("design") { panic("archive tag filter #design not applied") }
+  if sf::panel_depth() != 1 { panic("expected return to chats_view_panel depth 1") }
+  // Close via Escape -> funnel button carries active filter summary and active pills show below search
+  t.key(ui::key_escape)
+  t.run_for(ui::move_most_ms)
+  let expected_label = sf::t("web-main.filter.chats.named", args=[("named", sf::t("web-main.filter.archived") + ", monoid, #design")])
+  if t.query(.Button, label=expected_label) is Option::None { panic("archive funnel button missing active filter summary") }
+  if t.query(.Button, label=sf::t("web-main.projects.clear_project_filter")) is Option::None { panic("active archive project pill missing") }
+  if t.query(.Button, label=sf::t("web-main.projects.clear_tag_filter")) is Option::None { panic("active archive tag pill missing") }
+  // Reopen and one-click clear all
+  t.click(.Button, label=expected_label)
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label=sf::t("web-main.projects.filter_clear"))
+  t.run_for(ui::move_most_ms)
+  t.key(ui::key_escape)
+  t.run_for(ui::move_most_ms)
+  if sfdesk::archive_side.project.untracked() is Some(_) || sfdesk::archive_side.tag.untracked() is Some(_) {
+    panic("archive filters not cleared")
+  }
+}
+
+///|
+test "native sidebar/filter in archive mode sends menu=[] and syncs dot with archive filters" {
+  new_run()
+  let src = sffixture::fixture("archived-filter-many")
+  open_fixture_over("archived-filter-many", src)
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=951.0, h=669.0, platform=1, nav_able=true, loc="src/sfapp/filter_panel_app_wbtest.pion:340@stillfail")
+  t.post(hostapi::system_channel, "{\"bars\":{\"top\":0,\"bottom\":20,\"left\":0,\"right\":84}}")
+  t.run_for(ui::move_most_ms)
+  let filter_item = fn(raw : String) -> Option[codec::Json] {
+    let parsed : Option[codec::Json] = match codec::parse_json(raw) { Ok(v) => Some(v), Err(_) => Option::None }
+    match parsed {
+      Some(codec::Json::Object(m)) =>
+      match collections::ordered_map_get_mapkey(m, "floating") {
+        Some(codec::Json::Array(arr)) => {
+          for entry in arr {
+            let item = settings::field(Some(entry), "item")
+            if settings::text(item, "id") == "sidebar/filter" {
+              return item
+            }
+          }
+          Option::None
+        }
+        _ => Option::None
+      }
+      _ => Option::None
+    }
+  }
+  let f0 = filter_item(t.nav_said())
+  if !(f0 is Some(_)) { panic("missing sidebar/filter in archive native nav_said") }
+  if settings::items(f0, "menu").length() != 0 { panic("native sidebar/filter must send menu=[] in archive mode with filter candidates") }
+  if settings::flag(f0, "dot") { panic("native sidebar/filter dot must be false when archive unfiltered") }
+  // Open native sidebar/filter -> opens chats_view_panel with archive filters
+  t.post(hostapi::system_channel, "{\"nav\":\"sidebar/filter\"}")
+  t.run_for(ui::move_most_ms)
+  if !sfpages::filter_menu_open() { panic("native archive sidebar/filter failed to open panel") }
+  t.click(.Button, label="monoid")
+  t.run_for(ui::move_most_ms)
+  t.post(hostapi::system_channel, "{\"nav\":\"sidebar/filter\"}")
+  t.run_for(ui::move_most_ms)
+  let f1 = filter_item(t.nav_said())
+  if !settings::flag(f1, "dot") { panic("native sidebar/filter dot must turn true when archive filter is active") }
+}
+
+///|
+fn count_buttons_by_label(t : ui::Tester, label : String) -> Int {
+  collections::arr_filter(t.semantics(), fn(s) { s.role == .Button && s.label == label && !s.hidden }).length()
+}
+
+///|
+fn assert_archive_route_funnel_flow(t : ui::Tester, route_name : String) -> Unit {
+  let title = sf::t("web-pages.archive.filterTitle")
+  let clear_project = sf::t("web-main.projects.clear_project_filter")
+  let active_label = sf::t("web-main.filter.chats.named", args=[("named", "monoid")])
+  // Single funnel button present (no missing, no duplicate), no persistent chips by default.
+  let n0 = count_buttons_by_label(t, title)
+  if n0 != 1 { panic("\{route_name}: expected 1 funnel button, got \{n0}") }
+  if t.find("monoid") is Some(_) || t.find("#ui-review") is Some(_) {
+    panic("\{route_name}: archive route must not show persistent chips by default")
+  }
+  if t.find("整理上个月的发票") is Option::None || t.find("试一下新的图标尺寸") is Option::None {
+    panic("\{route_name}: expected full archive list before filtering")
+  }
+  // Open funnel -> picker shows monoid -> pick monoid -> list filtered & active pill appears.
+  t.click(.Button, label=title)
+  t.run_for(ui::move_most_ms)
+  if t.query(.Button, label="monoid") is Option::None {
+    panic("\{route_name}: funnel click did not open archive filter picker")
+  }
+  t.click(.Button, label="monoid")
+  t.run_for(ui::move_most_ms)
+  if t.find("试一下新的图标尺寸") is Option::None {
+    panic("\{route_name}: matching monoid chat missing after filtering")
+  }
+  if t.find("整理上个月的发票") is Some(_) {
+    panic("\{route_name}: non-monoid chat should be filtered out")
+  }
+  if t.query(.Button, label=clear_project) is Option::None {
+    panic("\{route_name}: active project filter pill missing")
+  }
+  let n1 = count_buttons_by_label(t, active_label)
+  if n1 != 1 { panic("\{route_name}: expected 1 active funnel button, got \{n1}") }
+  if count_buttons_by_label(t, title) != 0 {
+    panic("\{route_name}: duplicate unfiltered funnel button remained after filtering")
+  }
+  // Click active pill x -> clears filter and restores full list.
+  t.click(.Button, label=clear_project)
+  t.run_for(ui::move_most_ms)
+  if t.find("整理上个月的发票") is Option::None {
+    panic("\{route_name}: full archive list not restored after clearing filter")
+  }
+  if t.query(.Button, label=clear_project) is Some(_) {
+    panic("\{route_name}: active filter pill should disappear after clearing")
+  }
+  let n2 = count_buttons_by_label(t, title)
+  if n2 != 1 { panic("\{route_name}: expected 1 funnel button after clearing, got \{n2}") }
+  let faults = collections::arr_filter(t.audit(), fn(f) {
+    f.contains("archive_node.pion") || f.contains("archive_filter") || f.contains("narrow_shell.pion") || f.contains("pane_bar_node.pion") || f.contains("tape_page.pion")
+  })
+  if faults != [] {
+    panic("\{route_name}: unexpected audit faults: \{repr_array(faults)}")
+  }
+}
+
+///|
+test "archive funnel works end-to-end across phone pushed, phone bottom-bar root, and medium split-pane routes" {
+  // 1. Phone pushed page (named: false)
+  new_run()
+  let src1 = sffixture::fixture("archived-filter-many")
+  open_fixture_over("archived-filter-many", src1)
+  let t1 = ui::Tester::new(fn(c) { view(c, src1) }, tree=app_tree(src1), w=390.0, h=844.0, platform=1, loc="src/sfapp/filter_panel_app_wbtest.pion:phone_pushed@stillfail")
+  t1.run_for(ui::move_most_ms)
+  assert_archive_route_funnel_flow(t1, "phone-pushed")
+
+  // 2. Phone bottom-bar root (.Place("archive"), named: true -> place_top_bar_glass)
+  go_place(0.0, "archive", [["chats", "archive"]], 0)
+  t1.run_for(ui::move_most_ms)
+  if sfbase::app.nav.top() != .Place("archive") {
+    panic("phone-bottom-bar: bottom bar did not reach .Place(\"archive\")")
+  }
+  assert_archive_route_funnel_flow(t1, "phone-bottom-bar")
+
+  // 3. Medium split-pane (.Setting(.Archive) -> tape_page outer pane_bar_node)
+  new_run()
+  let src2 = sffixture::fixture("archived-filter-many")
+  open_fixture_over("archived-filter-many", src2)
+  let t2 = ui::Tester::new(fn(c) { view(c, src2) }, tree=app_tree(src2), w=760.0, h=800.0, platform=0, loc="src/sfapp/filter_panel_app_wbtest.pion:medium_tape@stillfail")
+  t2.run_for(ui::move_most_ms)
+  sfbase::open_page(.Setting(.Archive))
+  t2.run_for(ui::move_most_ms)
+  page_over(t2, 760.0)
+  t2.run_for(ui::move_most_ms)
+  assert_archive_route_funnel_flow(t2, "medium-split-pane")
+}

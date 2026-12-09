@@ -440,6 +440,14 @@ fn ClientCore::merge_search(
     if x > y { -1 } else if x < y { 1 } else { 0 }
   })
   let recent = views::js_sort(messages, fn(a : base_codec::Json, b : base_codec::Json) -> Int { search_latest(a, b, "createdAt") })
+  // (with `elsewhere`, the viewer's other workspaces' chats among this one's, as the `@` menu has them: `search.ts`
+  // `outside`)
+  let ranked = if search_wants(kind, "chat") && search_found_elsewhere(topic, words) {
+    let outside = self.outside_found(self.search_scope(topic), topic_text(topic, "query"), words, active)
+    if outside.length() > 0 { with_outside(ranked, outside, words, self.search_scope(topic), None) } else { ranked }
+  } else {
+    ranked
+  }
   let shown = search_take(ranked, chat_limit)
   for i in 0..<shown.length() {
     shown[i] = search_title_excerpt(shown[i], said.get(search_chat_key(shown[i])).unwrap_or(""), words)
@@ -460,7 +468,7 @@ fn ClientCore::merge_search(
   ])
   let fields = [
     ("items", base_codec::json_arr(shown)),
-    ("chatsMore", base_codec::json_bool(items.length() > chat_limit || present::cj_true(local, "chatsMore") || more.get("chat").is_some())),
+    ("chatsMore", base_codec::json_bool(ranked.length() > chat_limit || present::cj_true(local, "chatsMore") || more.get("chat").is_some())),
     ("words", present::cj_at(local, "words")),
     ("messages", base_codec::json_arr(search_take(recent, limit))),
     ("messagesMore", base_codec::json_bool(messages.length() > limit || present::cj_true(local, "messagesMore") || more.get("message").is_some())),

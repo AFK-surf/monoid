@@ -350,7 +350,7 @@ fn station_info_item_node(parent : view::View, item : StationInfoItem, loc~ : St
           sf::style_node(right, fn() { si_state_row() }, loc="src/sfpages/station_info_node.pion@stillfail")
           right.shrink(.Is(0.0), loc="src/sfpages/station_info_node.pion@stillfail") |> ignore
           sf::words_node(loc=loc, right, state_text, fn() { si_state_words }) |> ignore
-          sf::state_dot_node(right, fn() { if online() { "up" } else { "offline" } }, size=station_dot_side, loc="src/sfpages/station_info_node.pion@stillfail")
+          station_up_mark_node(right, row)
         }, loc="src/sfpages/station_info_node.pion@stillfail")
       }
     }, loc="src/sfpages/station_info_node.pion@stillfail")

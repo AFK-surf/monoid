@@ -298,6 +298,10 @@ export function install(): void {
     const c = call as Extract<Call, { kind: "chatOutlineRows" }>;
     return Effect.andThen(parse(c.station), Effect.sync(() => inner.views.outlineRows(c.station, c.thread, c.seqs, c.keys)));
   };
+  handlers.archiveFilters = (inner, call) => {
+    const c = call as Extract<Call, { kind: "archiveFilters" }>;
+    return Effect.sync(() => inner.views.archiveFilters(c.scope, c.q, c.limit, c.offset, c.version));
+  };
   handlers.chatSaidMine = (inner, call) => {
     const c = call as Extract<Call, { kind: "chatSaidMine" }>;
     // (what is older than the log holds whole read onto the device a page at a time, till some of the viewer's is found

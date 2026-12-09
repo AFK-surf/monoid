@@ -245,6 +245,7 @@ fn search_hold(src : sfbase::Source, params : collections::OrderedMap[String, co
     Option::None => ()
   }
   finder.held = Some(params)
+  finder_src.v = Some(src)
   finder_leave.v = Some(fn() { (src.leave)("search", params, sfbase::TopicLeave::Legacy) })
 }
 
@@ -390,7 +391,11 @@ fn finder_go(line : FindLine, close : () -> Unit) -> Unit {
     }
     FindLine::Chat(ch) => {
       close()
-      sfbase::open_page(sfbase::Page::Chat(sfbase::chat_ref_of(ch.item)))
+      // (one of another workspace: its workspace put in view first, by the source the search was asked of)
+      match finder_src.v {
+        Some(src) => sfbase::open_found_chat(src, ch)
+        Option::None => sfbase::open_page(sfbase::Page::Chat(sfbase::chat_ref_of(ch.item)))
+      }
     }
     .Message(m) => {
       close()
@@ -980,7 +985,15 @@ fn found_line_node(b : view::View, combo : sf::SearchCombo, first : FindLine, li
   let parts = signals::computed(fn(_) {
     let all : Array[String] = match now() {
       FindLine::Chat(ch) =>
-      [if ch.archived { sf::t("web-main.switcher.archived") } else { "" }, if ch.item.hidden == Some(true) { sf::t("web-main.filter.hidden") } else { "" }, if several.get() { ch.item.station_name } else { "" }, ch.item.ago]
+      // (one of the viewer's other workspaces (the core's search has them with words typed): whose first, its mark
+      // before it (found_outside_mark), whatever the stations)
+      [
+        if ch.outside != "" { sf::t("web-main.switcher.outside", args=[("name", ch.outside)]) } else { "" },
+        if ch.archived { sf::t("web-main.switcher.archived") } else { "" },
+        if ch.item.hidden == Some(true) { sf::t("web-main.filter.hidden") } else { "" },
+        if several.get() && ch.outside == "" { ch.item.station_name } else { "" },
+        ch.item.ago,
+      ]
       .Message(m) => [m.by, m.ago]
       FindLine::Item(it) => [if it.kind != "station" && several.get() { it.station_name } else { "" }, it.ago]
       .Command(_, o) => [o.keys]
@@ -1145,6 +1158,16 @@ fn found_line_node(b : view::View, combo : sf::SearchCombo, first : FindLine, li
               }
             }
             e.drops(.By(fn() { if i + 1 < parts.get().length() { 1 } else { 0 } }), loc="src/sfpages/switcher.pion@stillfail") |> ignore
+            // (whose, of a chat of another workspace: its mark before it, emoji or picture, else its initial, as the
+            // `@` menu's chip draws it)
+            if i == 0 {
+              found_outside_mark_node(e, fn() {
+                match now() {
+                  FindLine::Chat(ch) if ch.outside != "" => Some(ch)
+                  _ => Option::None
+                }
+              })
+            }
             sf::words_node(e, words, fn() { f().meta }, loc="src/sfpages/switcher.pion@stillfail") |> ignore
           }, loc="src/sfpages/switcher.pion@stillfail")
         }, loc="src/sfpages/switcher.pion@stillfail")
@@ -1276,3 +1299,21 @@ fn name_words_node(parent : view::View, words : () -> String, style : () -> ui::
 /// A line of what is found in a side column (found_row_in's, as nodes: its corner the node's own, a row's).
 // kept across runs: a value (no field of it changes)
 // moved to 00_init_order.pion: found_side_in_node
+
+///|
+/// The mark of the workspace a found chat of another is of, in `e` before what says whose (found_line_node's first
+/// part): as the `@` menu's chip draws it (@sf.workspace_badge_node: its emoji, its picture, else its initial on a tile),
+/// in a line with the words; nothing for one of this workspace's.
+fn found_outside_mark_node(e : view::View, ch : () -> Option[sfbase::FoundChat]) -> Unit {
+  e.row(.Is(true), loc="src/sfpages/switcher.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/switcher.pion@stillfail").gap(.Is(4.0), loc="src/sfpages/switcher.pion@stillfail") |> ignore
+  e.show(fn() { ch() is Some(_) }, at_once=true, fn(m) {
+    m.shrink(.Is(0.0), loc="src/sfpages/switcher.pion@stillfail") |> ignore
+    let of = fn(f : (sfbase::FoundChat) -> String) {
+      match ch() {
+        Some(c) => f(c)
+        Option::None => ""
+      }
+    }
+    sf::workspace_badge_node(m, fn() { of(fn(c) { c.outside }) }, fn() { of(fn(c) { c.outside_emoji }) }, fn() { of(fn(c) { c.outside_icon }) }, ref_chip_icon, loc="src/sfpages/switcher.pion@stillfail")
+  }, loc="src/sfpages/switcher.pion@stillfail")
+}

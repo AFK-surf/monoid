@@ -365,6 +365,8 @@ fn topic_spec_fields(name : String) -> Option[Array[(String, ParamKind, ParamHow
       ("scope", ParamKind::PStr, ParamHow::HReq),
       ("q", ParamKind::PStr, ParamHow::HSkip),
       ("limit", ParamKind::PU32, ParamHow::HSkip),
+      ("project", ParamKind::PStr, ParamHow::HSkip),
+      ("tag", ParamKind::PStr, ParamHow::HSkip),
     ])
   }
   if name == "search" {
@@ -373,6 +375,7 @@ fn topic_spec_fields(name : String) -> Option[Array[(String, ParamKind, ParamHow
       ("query", ParamKind::PStr, ParamHow::HDef),
       ("kind", ParamKind::PStr, ParamHow::HSkip),
       ("limit", ParamKind::PU32, ParamHow::HSkip),
+      ("elsewhere", ParamKind::PBool, ParamHow::HSkip),
     ])
   }
   if name == "stationSearch" {

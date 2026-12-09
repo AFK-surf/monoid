@@ -887,7 +887,7 @@ fn rail_native_taps(c : ui::Ctx, src : sfbase::Source, w : sfbase::Workspace) ->
         }
         sfpages::filter_menu(from, if now == "chats" { "all" } else { now }, fn(pick) {
           rail_go_told(src, w, if pick == "all" { "chats" } else { pick }, fn(_, g) { g() })
-        }, src=Some(src), ws=w.id)
+        }, src=Some(src), ws=w.id, archive=Some(archive_side_filter(src, w.id)))
         native_filter_opener.v.mark()
       }
     } else if id.starts_with("sidebar/filter/") {
