@@ -24,7 +24,7 @@ import "view"
 
 ///|
 /// 已归档 made once in node `v`, as wide as `width` says (narrow where none is given).
-pub fn archive_node(v : view::View, core : settings::Core, here : () -> settings::Here, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, said? : (sf::PageSaid) -> Unit, width? : () -> Double, tips? : sf::TipLayer) -> Unit {
+pub fn archive_node(v : view::View, core : settings::Core, here : () -> settings::Here, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, said? : (sf::PageSaid) -> Unit, width? : () -> Double, tips? : sf::TipLayer, bar_actions? : ((view::View) -> Unit, (sf::Look) -> Double) -> Unit) -> Unit {
   // (the words looked for and how many are asked: the page's own, as the old view's were while it was on the stack)
   let q : signals::Signal[String] = signals::signal("")
   let limit : signals::Signal[Int] = signals::signal(archive_page_size)
@@ -142,7 +142,7 @@ pub fn archive_node(v : view::View, core : settings::Core, here : () -> settings
       sf::t("web-pages.archive.filterTitle")
     }
   }
-  sf::page_node(v, fn() { sf::t("android-misc.bar.place.archive") }, on_back=on_back, frame=frame, actions=fn(a) {
+  let make_funnel = fn(a : view::View) {
     a.show(at_once=true, has_filters, fn(k) {
       let btn_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
       let btn = sf::icon_button_node(
@@ -163,6 +163,14 @@ pub fn archive_node(v : view::View, core : settings::Core, here : () -> settings
       btn_ref.v = Some(btn)
       filter_dot_bind(btn, filtered, 23.0, 5.0)
     }, loc="src/sfpages/archive_node.pion@stillfail")
+  }
+  match bar_actions {
+    Some(f) => f(make_funnel, fn(_) { sf::button_height() })
+    Option::None => ()
+  }
+  sf::page_node(v, fn() { sf::t("android-misc.bar.place.archive") }, on_back=on_back, frame=frame, actions?=match bar_actions {
+    Some(_) => Option::None
+    Option::None => Some(make_funnel)
   }, said?=said, width?=width, tips?=tips, near_foot=(1.5, more, ask_more), blocks, fn(b, key) {
     match key {
       "search" => archive_search_node(b, q, fn() { limit.set(archive_page_size) })
