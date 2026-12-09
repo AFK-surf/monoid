@@ -189,14 +189,16 @@ pub fn run_host_load(w : World, data : String, plane : host_mesh::PlaneInbox, st
       let statuses = match db { Some(d) => statuses_kept(d); None => Map::new() }
       connector_models(cfg, cloud, statuses)
     } else { base_codec::json_null() }
-    plane.set_host_description(info,disk_low,accepts,boxes,pressure,connector_models=models,scheduling=scheduling,read_at=read_at)
+    // (the machine as members read it, made here as GET /host makes it: the elastic VM's dom0 asked on this thread)
+    let host = sampled_host_json(w,stop,data,match sample.cpu_busy { Some(b) => Some(b.share); None => None })
+    plane.set_host_description(info,disk_low,accepts,boxes,pressure,connector_models=models,scheduling=scheduling,read_at=read_at,host=host)
     gpus = host_upkeep::probe_host_gpus(w,stop)
     match info { Obj(fields) => base_codec::json_obj_set(fields,"gpus",gpus); _ => () }
     // (read again after the probe, which takes its time; one said meanwhile by PUT /scheduling/station is never said over,
     // `read_at`)
     let read_at = plane.scheduling_read_at()
     let scheduling = host_upkeep::station_scheduling_of(disk_json(w,data+"/config.json").unwrap_or(base_codec::json_null()))
-    plane.set_host_description(info,disk_low,accepts,boxes,pressure,connector_models=models,scheduling=scheduling,read_at=read_at)
+    plane.set_host_description(info,disk_low,accepts,boxes,pressure,connector_models=models,scheduling=scheduling,read_at=read_at,host=host)
     // timer: sample changes to the local machine at the same cadence as the Node host.
     match poll.wait(w,sample_ms) { Ok(_) => (); Err(_) => break }
   }
