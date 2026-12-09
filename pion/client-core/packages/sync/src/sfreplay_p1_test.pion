@@ -271,6 +271,12 @@ test "sfreplay_p1: prefs, client.device (string build), notify.set persistence &
     tone=Some("done"),
   )
   let wm = sf_sub_val(core, 4L, "workspaceMarks", [])
+  sfreplay_p1_must(!topic_ticks("workspaceMarks"), "workspaceMarks must be in NO_TICK")
+  let wm_shaped = present::as_shaped("WorkspaceMarksView", wm)
+  sfreplay_p1_must(
+    base_codec::json_stringify(wm) == base_codec::json_stringify(wm_shaped),
+    "workspaceMarks must emit canonical WorkspaceMarksView matching as_shaped byte-for-byte",
+  )
   match base_codec::json_get(wm, "badgeKinds") {
     Some(bk) => sf_expect_bool(bk, "on", false)
     None => sfreplay_p1_must(false, "missing badgeKinds in workspaceMarks")

@@ -580,6 +580,25 @@ type GroupLatestEntry = ChatGroupLatestMatchSpec & {
   rows: SqlRow[];
 };
 
+type MarkedStationEntry = {
+  readonly db: AccountDb;
+  readonly station: string;
+  readonly signal: ReactiveSource<number>;
+  revision: number;
+  dirty: boolean;
+  rows: Map<string, any>;
+  list: any[];
+};
+
+const EMPTY_MARKED: readonly any[] = Object.freeze([]);
+
+function rebuildMarkedList(rows: Map<string, any>): any[] {
+  const keys = [...rows.keys()].sort();
+  const out = new Array<any>(keys.length);
+  for (let i = 0; i < keys.length; i++) out[i] = rows.get(keys[i]!);
+  return out;
+}
+
 function rebuildGroupLatestRows(maxByProj: Map<string | null, number | null>): SqlRow[] {
   const out: SqlRow[] = [];
   for (const [proj, max] of maxByProj) out.push([proj, max]);
@@ -656,6 +675,8 @@ export class Data {
   readonly #chatWindows = new Map<string, WindowCacheEntry>();
   /// Per-station live `groupLatest` caches (`chatGroupLatest`), auto-cleaned when no reactive view reads them.
   readonly #chatGroupLatests = new Map<string, GroupLatestEntry>();
+  /// Per-station live `marked` caches (`markedOf`), auto-cleaned when no reactive view reads them.
+  readonly #markedStations = new Map<string, MarkedStationEntry>();
   readonly #listReads = new Map<string, { signal: ReactiveSource<boolean>; station: string; kind: ListKind }>();
   readonly #slackNamesReads = new Map<string, { signal: ReactiveSource<number>; revision: number; names: [string, string][]; sawDifferent: boolean }>();
   readonly #modelEdits = new Map<string, { models?: unknown; disabledModels?: unknown; changed: unknown[] }>();
@@ -1283,12 +1304,20 @@ export class Data {
           entry.signal.set((entry.revision = ++this.#revisions));
         }
       }
+      for (const entry of this.#markedStations.values()) {
+        if (entry.db === db) {
+          entry.dirty = true;
+          entry.signal.set((entry.revision = ++this.#revisions));
+        }
+      }
     }
     // Each declared read told by the keys a written row says, before and after (db/chat-reads.ts `of`), one with `by`
     // only where what of a row its answer reads differs before and after (or the row came or went); the records a read
     // found by their own keys (CHAT_RECORD); whether it is marked worked out only while the station's marks are read.
     for (const [station, rows] of changes.readChats) {
-      const markedRead = this.#queryReads.has(readKeyStr(CHAT_READS.marked.name, [station]));
+      const markedEntry = !changes.rolledBack ? this.#markedStations.get(`${db.name}${SEP}${station}`) : undefined;
+      const trackMarked = markedEntry !== undefined && markedEntry.db === db && !markedEntry.dirty;
+      const markedRead = this.#queryReads.has(readKeyStr(CHAT_READS.marked.name, [station])) || trackMarked;
       const told = new Set<string>();
       const tellKey = (key: string) => {
         if (told.has(key)) return;
@@ -1297,6 +1326,7 @@ export class Data {
       };
       const trackLiveCaches = !changes.rolledBack && (this.#chatWindows.size > 0 || this.#chatGroupLatests.size > 0);
       const cachePairs: [ChatKeys | undefined, ChatKeys | undefined][] | null = trackLiveCaches ? [] : null;
+      let markedTouched = false;
       for (const row of rows.values()) {
         tellKey(readKeyStr(CHAT_RECORD, [station, row.archived ? 1 : 0, row.id]));
         const keysOf = (value: unknown, ord: number | undefined) => {
@@ -1315,6 +1345,18 @@ export class Data {
         const before = row.before === undefined ? undefined : keysOf(row.before, row.ordBefore);
         const after = row.after === undefined ? undefined : keysOf(row.after, row.ordAfter);
         if (cachePairs !== null) cachePairs.push([before, after]);
+        if (trackMarked && !row.archived) {
+          const inAfter = after !== undefined && !after.led && after.marked;
+          if (inAfter) {
+            const rec = after!.record;
+            if (markedEntry!.rows.get(row.id) !== rec) {
+              markedEntry!.rows.set(row.id, rec);
+              markedTouched = true;
+            }
+          } else if (markedEntry!.rows.delete(row.id)) {
+            markedTouched = true;
+          }
+        }
         const between = (row.between ?? []).map((v) => keysOf(v, row.ordAfter));
         for (const read of CHAT_READ_LIST) {
           if (read.by !== undefined && before !== undefined && after !== undefined && equal(read.by(before), read.by(after))) continue;
@@ -1322,6 +1364,10 @@ export class Data {
             if (c !== undefined) for (const k of read.of(c)) tellKey(readKeyStr(read.name, k));
           }
         }
+      }
+      if (markedTouched && markedEntry !== undefined) {
+        markedEntry.list = rebuildMarkedList(markedEntry.rows);
+        markedEntry.signal.set((markedEntry.revision = ++this.#revisions));
       }
       if (cachePairs !== null && cachePairs.length > 0) this.#updateLiveChatCaches(db, station, cachePairs);
     }
@@ -1431,6 +1477,10 @@ export class Data {
         entry.dirty = true;
         entry.signal.set((entry.revision = ++this.#revisions));
       }
+      for (const entry of this.#markedStations.values()) {
+        entry.dirty = true;
+        entry.signal.set((entry.revision = ++this.#revisions));
+      }
       for (const read of this.#queryReads.values()) read.signal.set((read.revision = ++this.#revisions));
       for (const read of this.#listReads.values()) read.signal.set(this.of(read.station)?.listed(read.station, read.kind) ?? false);
       for (const station of this.#slackNamesReads.keys()) this.#refreshSlackNames(station);
@@ -1460,6 +1510,12 @@ export class Data {
         }
       }
       for (const entry of this.#chatGroupLatests.values()) {
+        if (entry.station === st) {
+          entry.dirty = true;
+          entry.signal.set((entry.revision = ++this.#revisions));
+        }
+      }
+      for (const entry of this.#markedStations.values()) {
         if (entry.station === st) {
           entry.dirty = true;
           entry.signal.set((entry.revision = ++this.#revisions));
@@ -3187,6 +3243,54 @@ export class Data {
       else by.set(db, [s]);
     }
     return [...by].flatMap(([db, list]) => db.marked(list));
+  }
+
+  /// Live-maintained per-station marked rows (`CHAT_READS.marked`): queries SQLite once per station, then applies
+  /// committed non-led marked row diffs in RAM without waking subscribers on unmarked or agent-led writes.
+  markedOf(station: string): readonly any[] {
+    void this.listed(station, "chats");
+    const db = this.of(station);
+    if (db === undefined) {
+      if (tracking()) this.#trackKey(stationResetKey(station));
+      return EMPTY_MARKED;
+    }
+    if (!tracking()) {
+      const rows = new Map<string, any>();
+      for (const [, rec] of db.marked([station])) {
+        const id = typeof rec?.id === "string" ? rec.id : String(rec?.id ?? "");
+        if (id !== "") rows.set(id, rec);
+      }
+      return rebuildMarkedList(rows);
+    }
+    const key = `${db.name}${SEP}${station}`;
+    let entry = this.#markedStations.get(key);
+    if (entry === undefined || entry.db !== db) {
+      const revision = ++this.#revisions;
+      const created: MarkedStationEntry = {
+        db,
+        station,
+        signal: signal(revision, () => {
+          if (this.#markedStations.get(key) === created) this.#markedStations.delete(key);
+        }),
+        revision,
+        dirty: true,
+        rows: new Map(),
+        list: [],
+      };
+      entry = created;
+      this.#markedStations.set(key, entry);
+    }
+    if (entry.dirty) {
+      entry.rows.clear();
+      for (const [, rec] of db.marked([station])) {
+        const id = typeof rec?.id === "string" ? rec.id : String(rec?.id ?? "");
+        if (id !== "") entry.rows.set(id, rec);
+      }
+      entry.list = rebuildMarkedList(entry.rows);
+      entry.dirty = false;
+    }
+    entry.signal.get();
+    return entry.list;
   }
 
   /// The messages of one thread that have all of `terms`, oldest first (AccountDb.findInThread).

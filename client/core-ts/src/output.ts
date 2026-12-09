@@ -150,6 +150,8 @@ export class Output {
             (itemTy === undefined || shapedAs.get(item) === undefined || shapedAs.get(item) === itemTy)
           ) {
             m = { raw: item, key, out: null, lists: EMPTY_LISTS, still: { out: item } };
+          } else if (!present.ticks(topic) && itemTy !== undefined && keptShape(item, itemTy) !== undefined) {
+            m = { raw: item, key, out: null, lists: EMPTY_LISTS, still: { out: keptShape(item, itemTy) } };
           } else m = { raw: item, key, out: this.#made(topic, () => item, itemTy, here, onDrop), lists: new Map() };
         }
         memos[i] = m;
