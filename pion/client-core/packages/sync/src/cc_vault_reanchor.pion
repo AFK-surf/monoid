@@ -614,7 +614,7 @@ fn ClientCore::vault_reanchored_next(self : ClientCore, r : VaultRecovering, v :
   }
   let seal = fn(to : String) -> Option[String] {
     let eph = self.vault_random(32)
-    let w = vault_core::try_seal_with(to, new_key, ctx, eph)
+    let w = vault_core::try_seal_with(to, new_key, ctx, eph, kem=self.vault_kem())
     vault_core::zero_bytes(eph)
     w
   }
@@ -768,7 +768,7 @@ fn ClientCore::vault_reanchor_put_k(
               Some(c) =>
               if self.vault_trusted(r.lock, c) && vj_num(c, "epoch") >= next_epoch {
                 match vj_field(c, "recovery") {
-                  Some(seal) => match vault_core::open_seal(r.rpriv, seal, vault_core::key_context(r.ws, id, vj_num(c, "epoch"))) { Ok(x) => Some((c, x)); Err(_) => None }
+                  Some(seal) => match vault_core::open_seal(r.rpriv, seal, vault_core::key_context(r.ws, id, vj_num(c, "epoch")), kem=self.vault_kem()) { Ok(x) => Some((c, x)); Err(_) => None }
                   None => None
                 }
               } else {
@@ -941,7 +941,7 @@ fn ClientCore::vault_migrate_earlier_k(
   let open = fn(bv : base_codec::Json) -> Option[Bytes] {
     match vj_field(bv, "recovery") {
       Some(seal) =>
-      match vault_core::open_seal(r.rpriv, seal, vault_core::key_context(ws, id, vj_num(bv, "epoch"))) {
+      match vault_core::open_seal(r.rpriv, seal, vault_core::key_context(ws, id, vj_num(bv, "epoch")), kem=self.vault_kem()) {
         Ok(x) => {
           opened.push(x)
           Some(x)
@@ -1289,7 +1289,7 @@ fn ClientCore::vault_keep_seen_predecessors(self : ClientCore, r : VaultRecoveri
       continue
     }
     match vj_field(before, "recovery") {
-      Some(seal) => match vault_core::open_seal(r.rpriv, seal, vault_core::key_context(r.ws, id, epoch)) {
+      Some(seal) => match vault_core::open_seal(r.rpriv, seal, vault_core::key_context(r.ws, id, epoch), kem=self.vault_kem()) {
         Ok(key) => {
           vault_core::zero_bytes(key)
           fresh.push(f)

@@ -133,7 +133,7 @@ fn ClientCore::vault_seal_to(self : ClientCore, certs : Array[(base_codec::Json,
       continue
     }
     let eph = self.vault_random(32)
-    let w = vault_core::try_seal_with(vj_text(c.0, "box"), key, context, eph)
+    let w = vault_core::try_seal_with(vj_text(c.0, "box"), key, context, eph, kem=self.vault_kem())
     vault_core::zero_bytes(eph)
     match w {
       Some(wrapped) => {
@@ -1205,7 +1205,7 @@ fn ClientCore::vault_carry_on_k(self : ClientCore, ws : String, vid : String, de
         return
       }
     }
-    let pub_key = match vault_core::box_public(priv_key) { Ok(p) => p; Err(_) => "" }
+    let pub_key = match vault_core::box_public(priv_key, kem=self.vault_kem()) { Ok(p) => p; Err(_) => "" }
     for x in needs {
       if self.vault_kept_key(ws, x).is_some() {
         continue
@@ -1213,7 +1213,7 @@ fn ClientCore::vault_carry_on_k(self : ClientCore, ws : String, vid : String, de
       match vault_key_of_device(x, device) {
         Some(mine) =>
         if match base_codec::json_get(mine, "cert") { Some(c) => vj_text(c, "box") == pub_key; None => false } {
-          match vault_core::open_seal(priv_key, vj_text(mine, "wrapped"), vault_core::key_context(ws, vid, vj_num(x, "epoch"))) {
+          match vault_core::open_seal(priv_key, vj_text(mine, "wrapped"), vault_core::key_context(ws, vid, vj_num(x, "epoch")), kem=self.vault_kem()) {
             Ok(key) =>
             if self.vault_keep_key(ws, x, key, cap) {
               known.push((vj_num(x, "epoch"), key))

@@ -84,6 +84,58 @@ fn vault_verified_store(sh : shell::Shell, tables : DeviceWrites, read : Storage
   })
 }
 
+fn kem_json_hex_field(fields : Array[(String, base_codec::Json)], name : String) -> Option[Bytes] {
+  for f in fields {
+    if f.0 == name {
+      return match f.1 {
+        base_codec::Json::Str(h) => base_codec::hex_decode(h)
+        _ => None
+      }
+    }
+  }
+  None
+}
+
+fn vault_host_kem(sh : shell::Shell) -> vault_core::HostKem {
+  vault_core::HostKem::{
+    public_of: fn(seed : Bytes) -> Option[Bytes] {
+      match sh.ask("crypto.mlkem768Public", base_codec::json_obj([
+        ("seed", base_codec::json_str(base_codec::hex_encode(seed))),
+      ])) {
+        shell::AskResult::Ok(base_codec::Json::Obj(fields)) => kem_json_hex_field(fields, "publicKey")
+        _ => None
+      }
+    },
+    encapsulate: fn(ek : Bytes, coins : Option[Bytes]) -> Option[(Bytes, Bytes)] {
+      let args : Array[(String, base_codec::Json)] = [
+        ("publicKey", base_codec::json_str(base_codec::hex_encode(ek))),
+      ]
+      match coins {
+        Some(c) => args.push(("coins", base_codec::json_str(base_codec::hex_encode(c))))
+        None => ()
+      }
+      match sh.ask("crypto.mlkem768Encapsulate", base_codec::json_obj(args)) {
+        shell::AskResult::Ok(base_codec::Json::Obj(fields)) => {
+          match (kem_json_hex_field(fields, "ciphertext"), kem_json_hex_field(fields, "sharedSecret")) {
+            (Some(ct), Some(ss)) => Some((ct, ss))
+            _ => None
+          }
+        }
+        _ => None
+      }
+    },
+    decapsulate: fn(seed : Bytes, ct : Bytes) -> Option[Bytes] {
+      match sh.ask("crypto.mlkem768Decapsulate", base_codec::json_obj([
+        ("seed", base_codec::json_str(base_codec::hex_encode(seed))),
+        ("ciphertext", base_codec::json_str(base_codec::hex_encode(ct))),
+      ])) {
+        shell::AskResult::Ok(base_codec::Json::Obj(fields)) => kem_json_hex_field(fields, "sharedSecret")
+        _ => None
+      }
+    },
+  }
+}
+
 /// The one strict cache handed to `core`, and returned for every other account's core signed in here
 /// (`account_slots.pion`).
 fn wire_vault_verification(core : sync::ClientCore, sh : shell::Shell, tables : DeviceWrites, read : StorageRead) -> Option[vault_core::VerifiedKept] {
@@ -91,5 +143,6 @@ fn wire_vault_verification(core : sync::ClientCore, sh : shell::Shell, tables : 
   core.set_vault_verification(store, vault_core::HostCheck::{
     check: fn(alg : String, key : Bytes, sig : Bytes, msg : Bytes) -> Option[Bool] { vault_host_verify(sh, alg, key, sig, msg) },
   })
+  core.set_vault_kem(Some(vault_host_kem(sh)))
   store
 }

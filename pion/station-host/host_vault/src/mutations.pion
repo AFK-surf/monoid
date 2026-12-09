@@ -319,7 +319,7 @@ fn seal_save_for_devices(
     }
     if !owns_dev { continue }
     let box_key = field(body, "box")
-    if !box_key.starts_with("x25519:") { continue }
+    if !station_vault::usable_box_key(box_key) { continue }
     let at_val = match base_codec::json_get(body, "at") {
       Some(Num(d, _)) => d.to_int64()
       _ => 0L

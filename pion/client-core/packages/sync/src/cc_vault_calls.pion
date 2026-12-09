@@ -466,12 +466,12 @@ fn ClientCore::vault_key_k(
       Some(c) => vj_text(c, "box")
       None => ""
     }
-    let opened = match vault_core::box_public(priv_key) {
+    let opened = match vault_core::box_public(priv_key, kem=self.vault_kem()) {
       Ok(p) =>
       if p != cert_box {
         Err(no_key)
       } else {
-        match vault_core::open_seal(priv_key, vj_text(mine_key, "wrapped"), vault_core::key_context(ws, vj_text(v, "id"), vj_num(v, "epoch"))) {
+        match vault_core::open_seal(priv_key, vj_text(mine_key, "wrapped"), vault_core::key_context(ws, vj_text(v, "id"), vj_num(v, "epoch")), kem=self.vault_kem()) {
           Ok(key) => Ok(key)
           Err(e) => Err(vault_err("vault_invalid", e))
         }
@@ -716,7 +716,7 @@ fn ClientCore::vault_create_k(
           let keys : Array[base_codec::Json] = []
           for c in recipients {
             let eph = self.vault_random(32)
-            match vault_core::try_seal_with(vj_text(c, "box"), key, context, eph) {
+            match vault_core::try_seal_with(vj_text(c, "box"), key, context, eph, kem=self.vault_kem()) {
               Some(w) => keys.push(base_codec::json_obj([("cert", vault_bare_cert(c)), ("wrapped", base_codec::json_str(w))]))
               None => if exact.is_some() {
                 vault_core::zero_bytes(eph)
@@ -742,7 +742,7 @@ fn ClientCore::vault_create_k(
           match recovery {
             Some(r) => {
               let eph = self.vault_random(32)
-              match vault_core::try_seal_with(r, key, context, eph) {
+              match vault_core::try_seal_with(r, key, context, eph, kem=self.vault_kem()) {
                 Some(w) => {
                   fields.push(("recovery", base_codec::json_str(w)))
                   fields.push(("recoveryPub", base_codec::json_str(r)))

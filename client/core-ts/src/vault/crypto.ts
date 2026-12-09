@@ -5,7 +5,21 @@ import { chacha20poly1305 } from "@noble/ciphers/chacha.js";
 import { ed25519, x25519 } from "@noble/curves/ed25519.js";
 import { hkdf } from "@noble/hashes/hkdf.js";
 import { sha256 } from "@noble/hashes/sha2.js";
+import { ml_kem768 } from "@noble/post-quantum/ml-kem.js";
 import { wordlist } from "@scure/bip39/wordlists/english.js";
+import {
+  CLASSICAL_SEAL_OVERHEAD,
+  HYBRID_BOX_PRIV_BYTES,
+  HYBRID_SEAL_OVERHEAD,
+  MLKEM768_CT_BYTES,
+  X25519_KEY_BYTES,
+  formatHybridBoxKey,
+  hybridSealInfo,
+  isBoxKeyShape,
+  isCanonicalX25519,
+  isValidMlKem768EkEncoding,
+  parseBoxKey,
+} from "../../../../shared/box-keys.ts";
 import { CoreError } from "../error.ts";
 import { canonical } from "../lock.ts";
 import { ed25519Ok, p256Ok } from "./verified.ts";
@@ -94,32 +108,18 @@ function sigShapeOk(sig: unknown): sig is Sig {
   return false;
 }
 
-/// Whether a 32-byte little-endian X25519 u-coordinate is in canonical range `[0, 2^255 - 19)`.
-function isCanonicalX25519(raw: Uint8Array): boolean {
-  if (raw.length !== 32) return false;
-  if ((raw[31]! & 0x80) !== 0) return false;
-  if (raw[31] === 0x7f) {
-    let allFF = true;
-    for (let i = 1; i <= 30; i++) {
-      if (raw[i] !== 0xff) {
-        allFF = false;
-        break;
-      }
-    }
-    if (allFF && raw[0]! >= 0xed) return false;
-  }
-  return true;
-}
-
-/// Whether `pub` is a usable canonical X25519 box public key (rejecting malformed or non-canonical encodings and
-/// low-order/all-zero shared points so HKDF binds the exact public key bytes used by `openSeal`).
+/// Whether `pub` is a usable canonical classical (`x25519:`) or hybrid (`x25519-mlkem768:`) box public key
+/// (rejecting malformed/non-canonical encodings, low-order X25519 points, and invalid FIPS 203 ML-KEM-768 keys).
 export function usableBoxKey(pub: string): boolean {
-  if (!BOX.test(pub)) return false;
-  const raw = unhex(pub.slice(7));
-  if (!isCanonicalX25519(raw)) return false;
+  const parsed = parseBoxKey(pub);
+  if (!parsed) return false;
+  if (!isCanonicalX25519(parsed.x25519)) return false;
+  if (parsed.alg === "x25519-mlkem768" && !isValidMlKem768EkEncoding(parsed.mlkem768)) return false;
   try {
-    const shared = x25519.getSharedSecret(new Uint8Array(32).fill(9), raw);
-    return shared.some((b) => b !== 0);
+    const shared = x25519.getSharedSecret(new Uint8Array(32).fill(9), parsed.x25519);
+    const ok = shared.some((b) => b !== 0);
+    shared.fill(0);
+    return ok;
   } catch {
     return false;
   }
@@ -141,7 +141,7 @@ export function askOk(lock: AskLockView, raw: unknown, ever = false): string | n
   if (a.v !== 1 || a.ws !== lock.ws) return "a key ask is {v: 1, ws, vault, device, box, to?, at, sig} of this workspace";
   if (typeof a.vault !== "string" || !VAULT_ID_RE.test(a.vault)) return "a key ask's vault is v_<ULID>";
   if (typeof a.device !== "string" || !HEX32_RE.test(a.device)) return "a key ask's device is a 32-byte hex id";
-  if (typeof a.box !== "string" || !BOX.test(a.box)) return "a key ask's box is an x25519 key";
+  if (typeof a.box !== "string" || !isBoxKeyShape(a.box)) return "a key ask's box is an x25519 key";
   if (a.to !== undefined && (typeof a.to !== "string" || a.to === "" || a.to.length > 200)) return "a key ask's to is invalid";
   if (typeof a.at !== "number" || !Number.isSafeInteger(a.at) || a.at < 0) return "a key ask's at is a whole number";
   if (!sigShapeOk(a.sig)) return "a key ask's sig is invalid";
@@ -436,42 +436,133 @@ export function boxBytes(pub: string): Uint8Array {
   return unhex(pub.slice(7));
 }
 
-/// The public half of a raw X25519 private key, as `x25519:<hex>`.
-export const boxPublic = (priv: Uint8Array) => `x25519:${hex(x25519.getPublicKey(priv))}`;
+/// The public half of a box private key: 32-byte X25519 (`x25519:<hex>`) or
+/// 96-byte hybrid X25519 || ML-KEM-768 seed (`x25519-mlkem768:<base64url>`).
+export function boxPublic(priv: Uint8Array): string {
+  if (priv.length === X25519_KEY_BYTES) {
+    return `x25519:${hex(x25519.getPublicKey(priv))}`;
+  }
+  if (priv.length === HYBRID_BOX_PRIV_BYTES) {
+    const xPub = x25519.getPublicKey(priv.subarray(0, X25519_KEY_BYTES));
+    const { publicKey: kemEk, secretKey: kemSk } = ml_kem768.keygen(priv.subarray(X25519_KEY_BYTES));
+    kemSk.fill(0);
+    return formatHybridBoxKey(xPub, kemEk);
+  }
+  throw new CoreError("vault_invalid", "invalid box private key length");
+}
 
-const SEAL_INFO = utf8("stillfail-vault-seal/1");
+const SEAL_INFO_TEXT = "stillfail-vault-seal/1";
+const SEAL_INFO = utf8(SEAL_INFO_TEXT);
+const HYBRID_SEAL_INFO = utf8(hybridSealInfo(SEAL_INFO_TEXT));
 const NONCE0 = new Uint8Array(12);
 
-/// `plain` sealed to the box key `pub` under `context`, with this ephemeral private key (32 random bytes).
-export function sealWith(pub: string, plain: Uint8Array, context: string, eph: Uint8Array): string {
-  const to = boxBytes(pub);
+/// `plain` sealed to a classical (`x25519:`) or hybrid (`x25519-mlkem768:`) box key `pub` under `context`,
+/// with this ephemeral X25519 private key (32 random bytes; optional 32-byte `kemCoins` for deterministic tests).
+export function sealWith(pub: string, plain: Uint8Array, context: string, eph: Uint8Array, kemCoins?: Uint8Array): string {
+  const parsed = parseBoxKey(pub);
+  if (!parsed) throw new CoreError("vault_invalid", "not an x25519 key");
   const ephPub = x25519.getPublicKey(eph);
-  const key = hkdf(sha256, x25519.getSharedSecret(eph, to), concat(ephPub, to), SEAL_INFO, 32);
-  return base64url(concat(ephPub, chacha20poly1305(key, NONCE0, utf8(context)).encrypt(plain)));
+  const shared = x25519.getSharedSecret(eph, parsed.x25519);
+  if (!shared.some((b) => b !== 0)) {
+    shared.fill(0);
+    throw new CoreError("vault_invalid", "invalid box key");
+  }
+  if (parsed.alg === "x25519") {
+    const key = hkdf(sha256, shared, concat(ephPub, parsed.x25519), SEAL_INFO, 32);
+    try {
+      return base64url(concat(ephPub, chacha20poly1305(key, NONCE0, utf8(context)).encrypt(plain)));
+    } finally {
+      shared.fill(0);
+      key.fill(0);
+    }
+  }
+  if (!isValidMlKem768EkEncoding(parsed.mlkem768)) {
+    shared.fill(0);
+    throw new CoreError("vault_invalid", "invalid ml-kem-768 box key");
+  }
+  const { cipherText: kemCt, sharedSecret: kemSs } = kemCoins
+    ? ml_kem768.encapsulate(parsed.mlkem768, kemCoins)
+    : ml_kem768.encapsulate(parsed.mlkem768);
+  const ikm = concat(kemSs, shared);
+  const salt = concat(ephPub, parsed.x25519, kemCt, parsed.mlkem768);
+  const key = hkdf(sha256, ikm, salt, HYBRID_SEAL_INFO, 32);
+  try {
+    return base64url(concat(ephPub, kemCt, chacha20poly1305(key, NONCE0, utf8(context)).encrypt(plain)));
+  } finally {
+    shared.fill(0);
+    kemSs.fill(0);
+    ikm.fill(0);
+    key.fill(0);
+  }
 }
 
 /// Fault-isolating variant of `sealWith` that validates `usableBoxKey(pub)` and returns null if sealing fails
 /// (so a single corrupted or low-order device certificate never blocks sealing keys for other devices).
-export function trySealWith(pub: string, plain: Uint8Array, context: string, eph: Uint8Array): string | null {
+export function trySealWith(pub: string, plain: Uint8Array, context: string, eph: Uint8Array, kemCoins?: Uint8Array): string | null {
   if (!usableBoxKey(pub)) return null;
   try {
-    return sealWith(pub, plain, context, eph);
+    return sealWith(pub, plain, context, eph, kemCoins);
   } catch {
     return null;
   }
 }
 
-/// What `sealWith` sealed to `priv`'s public half under `context`; throws when it is not.
+/// What `sealWith` sealed to `priv`'s public half (32B classical or 96B hybrid) under `context`; throws when it is not.
 export function openSeal(priv: Uint8Array, sealed: string, context: string): Uint8Array {
   const b = b64(sealed, "a seal");
-  if (b.length < 48) throw new CoreError("vault_invalid", "not a seal");
-  const ephPub = b.subarray(0, 32);
-  const key = hkdf(sha256, x25519.getSharedSecret(priv, ephPub), concat(ephPub, x25519.getPublicKey(priv)), SEAL_INFO, 32);
-  try {
-    return chacha20poly1305(key, NONCE0, utf8(context)).decrypt(b.subarray(32));
-  } catch {
-    throw new CoreError("vault_unsealed", "this key does not open it");
+  if (priv.length === X25519_KEY_BYTES) {
+    if (b.length < CLASSICAL_SEAL_OVERHEAD) throw new CoreError("vault_invalid", "not a seal");
+    const ephPub = b.subarray(0, X25519_KEY_BYTES);
+    const shared = x25519.getSharedSecret(priv, ephPub);
+    if (!shared.some((v) => v !== 0)) {
+      shared.fill(0);
+      throw new CoreError("vault_unsealed", "this key does not open it");
+    }
+    const key = hkdf(sha256, shared, concat(ephPub, x25519.getPublicKey(priv)), SEAL_INFO, 32);
+    try {
+      return chacha20poly1305(key, NONCE0, utf8(context)).decrypt(b.subarray(X25519_KEY_BYTES));
+    } catch {
+      throw new CoreError("vault_unsealed", "this key does not open it");
+    } finally {
+      shared.fill(0);
+      key.fill(0);
+    }
   }
+  if (priv.length === HYBRID_BOX_PRIV_BYTES) {
+    if (b.length < HYBRID_SEAL_OVERHEAD) throw new CoreError("vault_invalid", "not a seal");
+    const ephPub = b.subarray(0, X25519_KEY_BYTES);
+    const kemCt = b.subarray(X25519_KEY_BYTES, X25519_KEY_BYTES + MLKEM768_CT_BYTES);
+    const ctTag = b.subarray(X25519_KEY_BYTES + MLKEM768_CT_BYTES);
+    const xPriv = priv.subarray(0, X25519_KEY_BYTES);
+    const kemSeed = priv.subarray(X25519_KEY_BYTES);
+    const shared = x25519.getSharedSecret(xPriv, ephPub);
+    if (!shared.some((v) => v !== 0)) {
+      shared.fill(0);
+      throw new CoreError("vault_unsealed", "this key does not open it");
+    }
+    let kemSk: Uint8Array | undefined;
+    let kemSs: Uint8Array | undefined;
+    let ikm: Uint8Array | undefined;
+    let key: Uint8Array | undefined;
+    try {
+      const kp = ml_kem768.keygen(kemSeed);
+      kemSk = kp.secretKey;
+      kemSs = ml_kem768.decapsulate(kemCt, kemSk);
+      ikm = concat(kemSs, shared);
+      const salt = concat(ephPub, x25519.getPublicKey(xPriv), kemCt, kp.publicKey);
+      key = hkdf(sha256, ikm, salt, HYBRID_SEAL_INFO, 32);
+      return chacha20poly1305(key, NONCE0, utf8(context)).decrypt(ctTag);
+    } catch {
+      throw new CoreError("vault_unsealed", "this key does not open it");
+    } finally {
+      shared.fill(0);
+      kemSk?.fill(0);
+      kemSs?.fill(0);
+      ikm?.fill(0);
+      key?.fill(0);
+    }
+  }
+  throw new CoreError("vault_invalid", "invalid box private key length");
 }
 
 /// An item's ciphertext: a 12-byte nonce, then ChaCha20-Poly1305 under the vault key with `context` as additional data.
@@ -489,9 +580,19 @@ export function decrypt(key: Uint8Array, ct: string, context: string): Uint8Arra
   }
 }
 
-/// The recovery key pair from the 32 bytes the recovery words hold.
+/// The classical recovery key pair from the 32 bytes the recovery words hold.
 export function recoveryPair(entropy: Uint8Array): { pub: string; priv: Uint8Array } {
   const priv = hkdf(sha256, entropy, new Uint8Array(0), utf8("stillfail-vault-recovery/1"), 32);
+  return { pub: boxPublic(priv), priv };
+}
+
+/// The hybrid X25519 + ML-KEM-768 recovery key pair derived from the same 32-byte 24-word recovery entropy.
+export function hybridRecoveryPair(entropy: Uint8Array): { pub: string; priv: Uint8Array } {
+  const xPriv = hkdf(sha256, entropy, new Uint8Array(0), utf8("stillfail-vault-recovery/1"), 32);
+  const kemSeed = hkdf(sha256, entropy, new Uint8Array(0), utf8("stillfail-vault-recovery-mlkem768/1"), 64);
+  const priv = concat(xPriv, kemSeed);
+  xPriv.fill(0);
+  kemSeed.fill(0);
   return { pub: boxPublic(priv), priv };
 }
 
