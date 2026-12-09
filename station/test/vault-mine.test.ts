@@ -25,6 +25,8 @@ const SHARED_ITEM = "i_01HZZZZZZZZZZZZZZZZZZZZZZW";
 const TOKEN = "ghp_0123456789abcdefghijklmnopqrstuvwxyz";
 /// Unix seconds when each test begins.
 const T0 = 1_000_000;
+/// What a vault store tells of a write has been heard (VaultStore `onChange`, told in a microtask).
+const told = () => new Promise<void>((resolve) => queueMicrotask(resolve));
 
 function ed() {
   const key = generateKeyPairSync("ed25519").privateKey;
@@ -62,8 +64,9 @@ function world() {
 }
 type World = ReturnType<typeof world>;
 
-/// Who started each chat and who wrote in it; archived or not.
-type Chat = { starter: string; people: string[]; archived?: boolean };
+/// Who started each chat and who wrote in it; archived or not; the session that opened it (`station`: another station's,
+/// at whose asking it was made here); the other sessions whose agents wrote in it (letters, posts).
+type Chat = { starter: string; people: string[]; archived?: boolean; opener?: { station?: string; parent: string }; agents?: string[] };
 
 /// A station's vault with chats of its own: each chat its own thread in the still.fail app, what is said in it kept.
 function station(w: World, o: { lock?: boolean } = {}) {
@@ -81,6 +84,11 @@ function station(w: World, o: { lock?: boolean } = {}) {
     getSession: (k: string) => (chats.has(k) ? { key: k, ws: null, workspace: "/tmp", archivedAt: chats.get(k)!.archived ? 1 : null } : null),
     starter: (k: string) => chats.get(k)?.starter ?? null,
     participants: (k: string) => new Map(chats.has(k) ? [[k, chats.get(k)!.people]] : []),
+    openerOf: (k: string) => {
+      const o = chats.get(k)?.opener;
+      return o === undefined ? null : { parentStation: o.station ?? "", parent: o.parent };
+    },
+    agentAuthors: (k: string, most: number) => (chats.get(k)?.agents ?? []).slice(0, most),
     latestThread: (k: string) => (chats.has(k) ? threadOf(k) : null),
     sessionThreadById: (k: string) => threadOf(k),
     withdrawCard: () => true,
@@ -295,20 +303,111 @@ test("the item no longer shared: reused grants end, none is reused, the approved
     const source = await approved(w, s);
     s.open("s2", { starter: "alice@x.com", people: ["alice@x.com"] });
     const second = /grant (r_[0-9A-Z]+)/.exec(await s.secrets.ask("s2", { item: "GitHub", reason: "x" }))![1]!;
-    s.vaults.putItem(w.itemOf(VAULT, ITEM, { ...w.listing, mine: undefined }, 1));
-    assert.deepEqual(s.secrets.keeper.recheck(WS).map((h) => h.request.id), [second]);
-    assert.match(s.secrets.keeper.usable("s2", second) as string, /no such grant/);
-    assert.equal(typeof s.secrets.keeper.usable("s1", source.id), "object");
     s.open("s3", { starter: "alice@x.com", people: ["alice@x.com"] });
-    assert.match(await s.secrets.ask("s3", { item: "GitHub", reason: "x" }), /^Asked for/);
-    assert.equal(s.pendingOf("s3").mine, undefined);
-    // Shared again: the approval the owner gave for all their chats is a source again.
-    s.vaults.putItem(w.itemOf(VAULT, ITEM, w.listing, 2));
+    const third = /grant (r_[0-9A-Z]+)/.exec(await s.secrets.ask("s3", { item: "GitHub", reason: "x" }))![1]!;
+    // Turned off: the reused grants end at once, as the item changes (no use, no recheck asked for).
+    s.vaults.putItem(w.itemOf(VAULT, ITEM, { ...w.listing, mine: undefined }, 1));
+    await told();
+    assert.deepEqual(s.secrets.keeper.recheck(WS), [], "already ended");
+    assert.match(s.secrets.keeper.usable("s2", second) as string, /no such grant/);
+    assert.match(s.secrets.keeper.usable("s3", third) as string, /no such grant/);
+    const kept = s.secrets.keeper.usable("s1", source.id);
+    assert.ok(typeof kept !== "string" && kept.grant.mine === undefined, "the approved one goes on for its own chat alone");
     s.open("s4", { starter: "alice@x.com", people: ["alice@x.com"] });
-    assert.match(await s.secrets.ask("s4", { item: "GitHub", reason: "x" }), /^Granted at once/);
-    // A vault that became a shared one ends them too.
+    assert.match(await s.secrets.ask("s4", { item: "GitHub", reason: "x" }), /^Asked for/);
+    assert.equal(s.pendingOf("s4").mine, undefined);
+    // Shared again: the approval given before is not a source again, here or after a handover; a fresh one is asked.
+    s.vaults.putItem(w.itemOf(VAULT, ITEM, w.listing, 2));
+    s.open("s5", { starter: "alice@x.com", people: ["alice@x.com"] });
+    assert.match(await s.secrets.ask("s5", { item: "GitHub", reason: "x" }), /^Asked for/);
+    assert.equal(s.pendingOf("s5").mine, true, "offered again, for a fresh approval");
+    const carried = JSON.parse(JSON.stringify(s.secrets.carried())) as { keeper: { held: { request: Request; grant: Grant }[] } };
+    assert.equal(carried.keeper.held.find((h) => h.request.id === source.id)!.grant.mine, undefined, "carried as an ordinary grant");
+    const next = s.make();
+    next.carry(carried as never);
+    s.open("s6", { starter: "alice@x.com", people: ["alice@x.com"] });
+    assert.match(await next.ask("s6", { item: "GitHub", reason: "x" }), /^Asked for/);
+  } finally { s.close(); }
+});
+
+test("a vault that became a shared one ends the reused grants at once", async () => {
+  const w = world();
+  const s = station(w);
+  try {
+    const source = await approved(w, s);
+    s.open("s2", { starter: "alice@x.com", people: ["alice@x.com"] });
+    const second = /grant (r_[0-9A-Z]+)/.exec(await s.secrets.ask("s2", { item: "GitHub", reason: "x" }))![1]!;
     s.vaults.putVault({ ...w.vault, seq: 1, scope: "workspace" });
-    assert.equal(s.secrets.keeper.recheck(WS).length, 1);
+    await told();
+    assert.deepEqual(s.secrets.keeper.recheck(WS), [], "already ended");
+    assert.match(s.secrets.keeper.usable("s2", second) as string, /no such grant/);
+    const kept = s.secrets.keeper.usable("s1", source.id);
+    assert.ok(typeof kept !== "string" && kept.grant.mine === undefined);
+  } finally { s.close(); }
+});
+
+test("the item's lasts, modes or hosts tightened: reused grants end and the approval is no source", async () => {
+  for (const [why, tightened] of [
+    ["lasts once", { lasts: "once" }], ["lasts an hour", { lasts: "hour" }], ["no longer by proxy", { modes: ["env"] }], ["fewer hosts", { hosts: ["api.github.com"] }],
+  ] as [string, Partial<Listing>][]) {
+    const w = world();
+    const s = station(w);
+    try {
+      const source = await approved(w, s);
+      s.open("s2", { starter: "alice@x.com", people: ["alice@x.com"] });
+      const second = /grant (r_[0-9A-Z]+)/.exec(await s.secrets.ask("s2", { item: "GitHub", reason: "x" }))![1]!;
+      s.vaults.putItem(w.itemOf(VAULT, ITEM, { ...w.listing, ...tightened }, 1));
+      await told();
+      assert.match(s.secrets.keeper.usable("s2", second) as string, /no such grant/, why);
+      s.open("s3", { starter: "alice@x.com", people: ["alice@x.com"] });
+      const mode = tightened.modes?.[0];
+      assert.match(await s.secrets.ask("s3", { item: "GitHub", reason: "x", ...(mode ? { mode } : {}) }), /^Asked for/, why);
+      assert.equal(typeof s.secrets.keeper.usable("s1", source.id), "object", `${why}: the approved one is its own chat's still`);
+    } finally { s.close(); }
+  }
+});
+
+test("another person writes in a chat after it reused: its next use is refused and its grant ended", async () => {
+  const w = world();
+  const s = station(w);
+  try {
+    await approved(w, s);
+    s.open("s2", { starter: "alice@x.com", people: ["alice@x.com"] });
+    const second = /grant (r_[0-9A-Z]+)/.exec(await s.secrets.ask("s2", { item: "GitHub", reason: "x" }))![1]!;
+    assert.equal(typeof s.secrets.keeper.usable("s2", second), "object");
+    s.chats.get("s2")!.people.push("bob@x.com");
+    assert.match(s.secrets.keeper.usable("s2", second) as string, /ended or changed: ask again/);
+    assert.match(s.secrets.keeper.usable("s2", second) as string, /no such grant/, "ended, not kept for later");
+    // So too a letter from a chat bob wrote in.
+    s.open("group", { starter: "alice@x.com", people: ["alice@x.com", "bob@x.com"] });
+    s.open("s3", { starter: "alice@x.com", people: ["alice@x.com"] });
+    const third = /grant (r_[0-9A-Z]+)/.exec(await s.secrets.ask("s3", { item: "GitHub", reason: "x" }))![1]!;
+    s.chats.get("s3")!.agents = ["group"];
+    assert.match(s.secrets.keeper.usable("s3", third) as string, /ended or changed/);
+  } finally { s.close(); }
+});
+
+test("only the owner's own chats and those their agents open or write to from them reuse: not a sub-chat or letter from a chat another person wrote in, nor another station's", async () => {
+  const w = world();
+  const s = station(w);
+  try {
+    await approved(w, s);
+    const ask = async (session: string, chat: Partial<Chat>) => {
+      s.open(session, { starter: "alice@x.com", people: [], ...chat });
+      return s.secrets.ask(session, { item: "GitHub", reason: "x" });
+    };
+    s.open("group", { starter: "alice@x.com", people: ["alice@x.com", "bob@x.com"] });
+    assert.match(await ask("sub", { opener: { parent: "group" } }), /^Asked for/, "a sub-chat a chat of two people opened");
+    assert.equal(s.pendingOf("sub").mine, undefined, "not even offered");
+    assert.match(await ask("lettered", { people: ["alice@x.com"], agents: ["group"] }), /^Asked for/, "a letter from a chat of two people");
+    assert.match(await ask("peer", { opener: { station: "st-other", parent: "theirs" } }), /^Asked for/, "opened at another station's asking");
+    assert.match(await ask("far", { people: ["alice@x.com"], agents: ["st-other/theirs"] }), /^Asked for/, "a letter from another station's chat");
+    assert.match(await ask("deep", { opener: { parent: "sub" } }), /^Asked for/, "opened by a chat that is not hers alone");
+    // Opened by, or written to from, her own chat alone: reused.
+    assert.match(await ask("mine-sub", { opener: { parent: "s1" } }), /^Granted at once/, "a sub-chat her own chat opened");
+    assert.match(await ask("mine-letter", { people: ["alice@x.com"], agents: ["s1", "mine-sub"] }), /^Granted at once/, "letters from her own chats");
+    s.chats.get("s1")!.agents = ["mine-sub"];
+    assert.match(await ask("mine-sub2", { opener: { parent: "s1" } }), /^Granted at once/, "its opener heard from its sub-chat");
   } finally { s.close(); }
 });
 

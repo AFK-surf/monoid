@@ -1,12 +1,14 @@
 import "base_codec"
+import "lock"
 import "sql_db"
 import "station_vault"
 
 // A vault item's grant shared by its owner's own chats (`mine`; secrets.ts `#mineOf`, `#reuse`, keeper.ts
 // `prepareAccept`, `source`, `reuse`): offered only for an item its owner shares so, in their personal vault, in a chat
-// they alone started and wrote in; approved for all their chats only as offered, for the chat with a timeout, by the
-// vault's owner; then used by another chat of theirs at once, with no card, until the item is no longer shared or the
-// grant ends.
+// of theirs alone (mine_chat.pion `own_chat`); approved for all their chats only as offered, for the chat with a
+// timeout, by the vault's owner; then used by another such chat at once, with no card, while the item is shared so and
+// allows it and the chat stays theirs alone. Sharing turned off ends what was reused and leaves the approval its own
+// chat's for good.
 
 // A grant's fixed timeout's seconds where it is approved for all its owner's chats (0: idle, or not such a grant).
 fn mine_fixed_sec(g : base_codec::Json) -> Int64 {
@@ -48,22 +50,32 @@ fn mine_refused(g : base_codec::Json, r : base_codec::Json, item : Item, vault_s
   }
 }
 
-// Whether a grant reused from another chat's (`reused`) has ended because its item is no longer shared with its owner's
-// chats: `listing.mine` gone, the item or its vault deleted, or the vault a shared one (secrets.ts `current`).
-fn reused_ended(db : sql_db::Db, ws : String, g : Lease) -> Bool {
-  if g.reused == "" { return false }
+// Whether item `item` of `vault` is shared with its owner's chats now: `listing.mine`, neither it nor its vault deleted,
+// the vault a personal one.
+fn mine_shared(db : sql_db::Db, ws : String, vault : String, item : String) -> Bool {
   let shared = "SELECT 1 AS ok FROM vault_items i JOIN vaults v ON v.ws=i.ws AND v.id=i.vault WHERE i.ws=? AND i.vault=? AND i.id=? " +
   "AND json_type(i.body,'$.listing.mine')='true' AND json_type(i.body,'$.deleted') IS NOT 'true' " +
   "AND json_type(v.body,'$.deleted') IS NOT 'true' AND COALESCE(json_extract(v.body,'$.scope'),'')<>'workspace'"
-  match db.first(shared, [text(ws), text(g.vault), text(g.item)]) {
-    Ok(Some(_)) => false
-    _ => true
+  match db.first(shared, [text(ws), text(vault), text(item)]) {
+    Ok(Some(_)) => true
+    _ => false
+  }
+}
+
+// Whether a grant reused from another chat's (`reused`) has ended (secrets.ts `current`): its item no longer shared with
+// its owner's chats, or its chat no longer its starter's own (`own_chat`). Its item as listed now is `current_listing`'s.
+fn reused_ended(db : sql_db::Db, ws : String, g : Lease) -> Bool {
+  if g.reused == "" { return false }
+  if !mine_shared(db, ws, g.vault, g.item) { return true }
+  match listing_owner(db, g.session, "") {
+    Ok(owner) => !own_chat(db, g.session, owner, [])
+    Err(_) => true
   }
 }
 
 // The vault owner's sub where a use of `found` may be approved for all the chats they start here (`#mineOf`), else "":
 // its item shared so, in a personal vault of this workspace (not the plain library or another workspace's item); the
-// chat started by that owner (an email, not a platform's name), who decides it (`owner`), and no one else wrote in it.
+// chat started by that owner, who decides it (`owner`), and theirs alone (`own_chat`).
 fn mine_of(db : sql_db::Db, ws : String, session : String, owner : String, member_sub : String, found : FoundListing) -> Result[String, GrantError] {
   if found.cross.is_some() || found.vault == "" || found.vault == "plain" || member_sub == "" { return Ok("") }
   if !(base_codec::json_get(listing_of(db, ws, found.vault, found.item), "mine") is Some(Bool(true))) { return Ok("") }
@@ -75,19 +87,12 @@ fn mine_of(db : sql_db::Db, ws : String, session : String, owner : String, membe
   if base_codec::json_get(vault, "deleted") is Some(Bool(true)) || field(vault, "scope") == "workspace" { return Ok("") }
   if field(vault, "owner") != member_sub || !arr(vault, "members").contains(member_sub) { return Ok("") }
   let starter = listing_owner(db, session, "")?
-  if starter != owner || is_platform_starter(starter) || !starter.contains("@") { return Ok("") }
-  let other = "SELECT 1 AS other FROM entries e JOIN thread_sessions ts ON ts.thread=e.thread JOIN threads t ON t.id=e.thread " +
-  "WHERE ts.session=?1 AND e.kind='message' AND e.author_kind='person' AND e.author IS NOT NULL AND e.author<>'' " +
-  "AND (t.surface<>'chat' OR LOWER(e.author)<>?2) LIMIT 1"
-  match db.first(other, [text(session), text(starter)]) {
-    Ok(None) => Ok(member_sub)
-    Ok(Some(_)) => Ok("")
-    Err(_) => Err(Storage)
-  }
+  if starter != owner { return Ok("") }
+  Ok(if own_chat(db, session, starter, []) { member_sub } else { "" })
 }
 
 // What a use granted at once by another chat's grant is: the request (`q`, `hosts` as asked) of `session` for `item` of
-// `vault` by `mode`, for the chats `sub` starts.
+// `vault` by `mode`, for the chats `sub` starts, as the workspace's lock (`lock`, none: no reuse) has its devices now.
 struct MineAsk {
   session : String
   vault : String
@@ -95,17 +100,19 @@ struct MineAsk {
   hosts : Array[String]
   sub : String
   q : UseRequest
+  lock : Option[lock::LockState]
 }
 
 // Holds for `a` what a grant approved for all its owner's chats holds for another chat of theirs (keeper.ts `source`,
 // `reuse`; secrets.ts `#reuse`): of this workspace's `vault` and `item`, by `mode` to all of `hosts`, signed by `sub`'s
-// device, still good (its chat not archived, not run out, its item as listed now); of several, the one that lasts
+// device still on the lock, still good (its chat not archived, not run out, its item as listed now); of several, the one that lasts
 // longest. The request is written granted (`reused`, no box, no card) with its audit; the grant keeps the source's
 // opened secret and signer, for the chat with its timeout: idle, its timeout from now; fixed, until the source's end;
 // never past 30 days. The source's request id, or None (then the card is asked for).
 fn VaultActor::reuse_mine(self : VaultActor, ws : String, a : MineAsk, now : Int64) -> Option[String] {
   let res = with_held(self, fn(db : sql_db::Db, entries : Map[String, Held]) -> Result[Option[String], GrantError] {
     self.handover_frozen_err()?
+    let ls = match a.lock { Some(l) => l; None => return Ok(None) }
     expire_held(entries, now)
     let mut best : Option[(String, Lease, Int64)] = None
     let gone : Array[(String, String)] = []
@@ -122,6 +129,8 @@ fn VaultActor::reuse_mine(self : VaultActor, ws : String, a : MineAsk, now : Int
             if !granted.contains(h) && (h.starts_with("*.") || !station_vault::host_allowed(h, granted)) { within = false }
           }
           if !within || until <= now { continue }
+          // (signed by a device still on the lock, keeper.ts `current`: one revoked since is no source, and a card follows)
+          if !lock_device_active_for_lease(ls, g) { continue }
           // (an archived chat's grant is let go as the source is looked for, `active`)
           match db.first("SELECT 1 AS live FROM sessions WHERE key=? AND archived_at IS NULL", [text(g.session)]) {
             Ok(Some(_)) => ()

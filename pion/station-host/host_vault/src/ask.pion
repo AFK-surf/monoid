@@ -190,7 +190,7 @@ fn VaultDoor::ask_with(
   let mine = mine_sub != "" && run_on.is_none() && mode != "browser"
   if mine {
     let asked_hosts = if hosts.length() > 0 { hosts } else if mode == "proxy" { found.hosts } else { [] }
-    match self.actor.reuse_mine(caller.workspace, MineAsk::{ session: resolved_session, vault: vault, item: item, hosts: asked_hosts, sub: mine_sub, q: q }, now / 1000L) {
+    match self.actor.reuse_mine(caller.workspace, MineAsk::{ session: resolved_session, vault: vault, item: item, hosts: asked_hosts, sub: mine_sub, q: q, lock: lock_fn() }, now / 1000L) {
       Some(source) => {
         let granted = match sql_db::Db::attach(self.actor.path) {
           Ok(rdb) => {

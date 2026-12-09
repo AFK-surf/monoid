@@ -35,6 +35,7 @@ import { hold } from "../updates/holds.ts";
 import { stateOf } from "../browser/signins.ts";
 import { ABOUT_MOST, type BoxCert, type BrowseAnswer, type CrossListing, type Deny, type Grant, type Item, type Kind, type Listing, type Mode, type Request, type Save, type Scope, type Sealed, type Vault, SCOPES, TAG, allows, certOk, certOwners, listingOk, saveContext, seal, signedOk, signersOf } from "./crypto.ts";
 import { type Carried, type Held, Keeper, accountOf, hostAllowed, valueOf } from "./keeper.ts";
+import { ownChat } from "./mine.ts";
 import { FILE_MOST, KINDS, MODES, PLAIN, type PlainItem, type PlainStore, OPEN_REFUSED, openToWorkspace, plainOk } from "./plain.ts";
 import { Proxy, placeholder } from "../secret-run/proxy.ts";
 import { CAPTURE_MS, Incoming, RUN_MS, baseEnv } from "./incoming.ts";
@@ -400,10 +401,11 @@ export class Secrets {
             if (h.request.cross === undefined) {
               const v = d.vaults.vault(h.request.ws, h.request.vault);
               if (v === null || v.deleted || !v.members.includes(h.signer!.sub)) return false;
-              // One reused from another chat's (`mine`) ends as its item is no longer shared with its owner's chats.
-              if (h.request.reused !== undefined) {
-                const item = d.vaults.item(h.request.ws, h.request.vault, h.request.item);
-                if (v.scope === "workspace" || item === null || item.deleted || item.listing?.mine !== true) return false;
+              // One reused from another chat's (`mine`) ends as its item is no longer shared with its owner's chats, no
+              // longer allows it, or its chat is no longer its owner's own; one approved so is never shared again then.
+              if (h.grant.mine === true && !(this.#mineShared(h) && (h.request.reused === undefined || this.#mineFits(h) && this.#mineChat(h)))) {
+                if (h.request.reused !== undefined) return false;
+                delete h.grant.mine;
               }
               if (h.grant.mode === "browser") {
                 const item = d.vaults.item(h.request.ws, h.request.vault, h.request.item);
@@ -1586,7 +1588,7 @@ export class Secrets {
     const id = `r_${ulid(now)}`;
     const mine = cross === undefined && !plain && runOn === null && mode !== "browser" ? this.#mineOf(session, ws, lock, found, decider) : null;
     if (mine !== null) {
-      const source = this.keeper.source({ ws, vault: found.vault, item: found.item, mode, hosts, sub: mine });
+      const source = this.keeper.source({ ws, vault: found.vault, item: found.item, mode, hosts, sub: mine, fits: (h) => this.#mineFits(h) });
       if (source !== null) {
         const reused = await this.#reuse(session, thread, source, {
           id, ws, vault: found.vault, item: found.item, session, chat: thread === null ? "" : threadAddress(thread.thread.channel, thread.thread.threadTs), mode, reason: a.reason.trim(),
@@ -1630,8 +1632,28 @@ export class Secrets {
     if (starter === null || isPlatformName(starter) || !starter.includes("@") || decider !== starter) return null;
     const sub = this.#memberOf(lock, starter);
     if (sub === null || sub !== vault.owner) return null;
-    const people = this.#d.hub.store.participants(session).get(session) ?? [];
-    return people.every((p) => p.toLowerCase() === starter) ? sub : null;
+    return ownChat(this.#d.hub, session, starter) ? sub : null;
+  }
+
+  /// Whether held grant `h`'s item is shared with its owner's chats now (`mine`, in a personal vault).
+  #mineShared(h: Held): boolean {
+    const v = this.#d.vaults.vault(h.request.ws, h.request.vault);
+    const item = this.#d.vaults.item(h.request.ws, h.request.vault, h.request.item);
+    return v !== null && !v.deleted && v.scope !== "workspace" && item !== null && !item.deleted && item.listing?.mine === true;
+  }
+
+  /// Whether held grant `h`'s item as listed now gives it for the chat, by its mode, to its hosts.
+  #mineFits(h: Held): boolean {
+    const v = this.#d.vaults.vault(h.request.ws, h.request.vault);
+    const l = this.#d.vaults.item(h.request.ws, h.request.vault, h.request.item)?.listing;
+    return v !== null && l !== undefined && allows(l.lasts ?? v.lasts, "chat") && l.modes.includes(h.grant.mode)
+      && h.grant.hosts.every((host) => l.hosts.includes(host) || (!host.startsWith("*.") && hostAllowed(host, l.hosts)));
+  }
+
+  /// Whether held grant `h`'s chat is still its starter's own (mine.ts `ownChat`).
+  #mineChat(h: Held): boolean {
+    const owner = this.#starter(h.request.session);
+    return owner !== null && ownChat(this.#d.hub, h.request.session, owner);
   }
 
   /// `request` granted at once by what its owner approved for all their chats (`source`, held for another chat of
@@ -1658,6 +1680,7 @@ export class Secrets {
       const said = code("station.notice.vaultReused", { name: l.name });
       await postNotice(this.#d.hub.deps, session, render(said), null, null, undefined, undefined, said).catch(() => false);
     }
+    // non-ui: the tool's answer to the agent
     return `Granted at once, with no card: its owner approved 「${l.name}」 for all the chats they start on this station. ${this.#said(request, l)}`;
   }
 

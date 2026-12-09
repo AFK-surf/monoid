@@ -264,8 +264,8 @@ export class Keeper {
 
   /// A grant its owner approved for all their chats (`mine`) that another of their chats may use as it is now: of `ws`'s
   /// `vault` and `item`, given by `mode` to all of `hosts`, signed by `sub`'s device, still good (not ended, revoked or run
-  /// out); of several, the one that lasts longest. Any chat's, one itself reused too.
-  source(d: { ws: string; vault: string; item: string; mode: Mode; hosts: string[]; sub: string }): Held | null {
+  /// out) and as its item is listed now (`fits`); of several, the one that lasts longest. Any chat's, one itself reused too.
+  source(d: { ws: string; vault: string; item: string; mode: Mode; hosts: string[]; sub: string; fits(h: Held): boolean }): Held | null {
     let best: Held | null = null;
     for (const h of [...this.#held.values()]) {
       const g = h.grant;
@@ -273,7 +273,7 @@ export class Keeper {
       if (h.request.ws !== d.ws || h.request.vault !== d.vault || h.request.item !== d.item || g.mode !== d.mode) continue;
       if (h.request.runOn !== undefined || h.request.cross !== undefined) continue;
       if (!d.hosts.every((x) => g.hosts.includes(x) || (!x.startsWith("*.") && hostAllowed(x, g.hosts)))) continue;
-      if (!this.active(h.request.session, h.request.id)) continue;
+      if (!this.active(h.request.session, h.request.id) || h.grant.mine !== true || !d.fits(h)) continue;
       if (best === null || (h.until ?? g.exp) > (best.until ?? best.grant.exp)) best = h;
     }
     return best;

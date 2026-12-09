@@ -961,3 +961,8 @@ export const COMPACTED_FROM = 50_000;
 /// Who wrote in a thread, each with when they first did: as the database keeps them (schema.ts LIST_STATE
 /// thread_people), each's first message's time.
 export const PEOPLE_AT = "SELECT p.author, e.at FROM thread_people p JOIN entries e ON e.thread = p.thread AND e.n = p.first_n WHERE p.thread = ?";
+
+/// The sessions other than ?1 whose agents wrote in ?1's chats (what is said there, its letters), ?2 of them at most
+/// (vault/mine.ts `ownChat`; Pion host_vault mine_chat.pion `AGENT_AUTHORS`, the same words): its threads first, by
+/// thread_sessions_session, then each thread's by entries_agent_at and letters' key.
+export const AGENT_AUTHORS = "SELECT author FROM (SELECT e.author AS author FROM thread_sessions ts CROSS JOIN entries e WHERE ts.session = ?1 AND e.thread = ts.thread AND e.kind = 'message' AND e.author_kind = 'agent' AND e.author <> ?1 UNION SELECT l.author AS author FROM thread_sessions ts CROSS JOIN letters l WHERE ts.session = ?1 AND l.thread = ts.thread AND l.author_kind = 'agent' AND l.author <> ?1) ORDER BY author LIMIT ?2";
