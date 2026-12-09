@@ -93,6 +93,8 @@ fn notices_reset() -> Unit {
   notice_state.synced = false
   notice_state.token = ""
   notice_cancelled_by.clear()
+  notice_targets.clear()
+  notice_target_order.clear()
   notice_state.src = Option::None
   notice_host.v = host_notices()
 }
@@ -217,6 +219,38 @@ pub fn notices_said_node(v : view::View, src : Source, host? : () -> Bool) -> Un
 }
 
 ///|
+/// A tapped notification consumed reactively (between frames via `outside_notice`, or at frame start in
+/// `view_arrived`) ahead of `first_page_node`, so a cold-start or background tap routes straight to its target
+/// without waiting for legacy `after_build` or queueing startup `notify.permission` / `push.register` calls first.
+pub fn notices_opened_node(v : view::View, src : Source, host? : () -> Bool) -> Unit {
+  let host = match host { Some(v) => v, None => fn() { true } }
+  let pending_opened : Array[String] = []
+  let opened_seq : signals::Ref[Int] = signals::ref_new(0)
+  v.reacts(fn() {
+    match workspace_in_view(src).0 {
+      Some(_) if host() && !src.read_only => {
+        let o = (notice_host.v.opened)()
+        if o != "" {
+          pending_opened.push(o)
+          opened_seq.v += 1
+        }
+        opened_seq.v
+      }
+      _ => opened_seq.v
+    }
+  }, fn(_) {
+    while !pending_opened.is_empty() {
+      let batch = pending_opened.copy()
+      pending_opened.clear()
+      for opens in batch {
+        notice_state.src = Some(src)
+        open_notice(src, opens)
+      }
+    }
+  })
+}
+
+///|
 /// Each frame, signed in, the workspace `w` in view.
 pub fn notices_frame(src : Source, w : Workspace) -> Unit {
   if src.read_only {
@@ -271,11 +305,7 @@ pub fn notices_frame(src : Source, w : Workspace) -> Unit {
   } else {
     leave_notices(src)
   }
-  // a notification tapped
-  match (h.opened)() {
-    "" => ()
-    opens => open_notice(src, opens)
-  }
+  // Tapped notifications are handled reactively in notices_opened_node.
 }
 
 ///|
@@ -354,18 +384,66 @@ fn leave_notices(src : Source) -> Unit {
   }
 }
 
+fn remember_notice_target(opens : String, target : LinkTarget) -> Unit {
+  if !collections::ordered_map_contains_mapkey(notice_targets, opens) {
+    notice_target_order.push(opens)
+  }
+  notice_targets.set(opens, target)
+  if notice_target_order.length() > 128 {
+    let drop = notice_target_order.length() - 128
+    for i in 0..<drop {
+      notice_targets.remove(notice_target_order[i])
+    }
+    let kept : Array[String] = []
+    for i in drop..<notice_target_order.length() {
+      kept.push(notice_target_order[i])
+    }
+    notice_target_order.clear()
+    for k in kept {
+      notice_target_order.push(k)
+    }
+  }
+}
+
 ///|
 /// A notice shown (Notifier.show): its chat's tag, its title and words; tapped, it opens its `url` at its `seq`.
 fn show_notice(n : codec::Json) -> Unit {
+  let url = settings::text(Some(n), "url")
   let seq = match settings::field(Some(n), "seq") {
     Some(codec::Json::Number(s, _)) if s > 0.0 => s.to_int().to_string()
     _ => ""
+  }
+  let opens = url + "\n" + seq
+  let ws = settings::text(Some(n), "workspace")
+  let st = settings::text(Some(n), "stationId")
+  let sess = settings::text(Some(n), "session")
+  // Core already resolved the chat item target in `notify.show` (`workspace`, `stationId`, `session`, `seq`).
+  // Keep it keyed by `opens` so tapping routes synchronously inside `MB_OUTSIDE_NOTICE` without duplicating
+  // core's URL parser or waiting for an async `link.parse` round-trip.
+  if ws != "" && st != "" && sess != "" && !url.contains("service=") && !url.contains("history=") {
+    remember_notice_target(opens, LinkTarget::{
+      opens: "item",
+      token: "",
+      workspace: ws,
+      station: st,
+      chat: "",
+      session: sess,
+      service: "",
+      history: "",
+      entry: Option::None,
+      message: match seq_of(seq) {
+        m if m > 0.0 => Some(m)
+        _ => Option::None
+      },
+      screen: "",
+      login: "",
+    })
   }
   (notice_host.v.show)(
     settings::text(Some(n), "tag"),
     settings::text(Some(n), "title"),
     settings::text(Some(n), "body"),
-    settings::text(Some(n), "url") + "\n" + seq,
+    opens,
   )
 }
 
@@ -390,15 +468,18 @@ fn open_notice(src : Source, opens : String) -> Unit {
     hostapi::log("notice tapped settings:\{name}")
     match settings::route_of(name) {
       Some(route) => {
-        if app.nav.top() != Setting(route) {
-          (shell.v.close_overlays)()
-          (shell.v.home)()
-          if app.nav.top() != Home {
-            app.nav.replace(Home)
+        history_act(fn() {
+          if app.nav.top() != Setting(route) {
+            (shell.v.close_overlays)()
+            (shell.v.home)()
+            if app.nav.top() != Home {
+              app.nav.replace(Home)
+            }
+            open_page(Page::Setting(route))
+            mark_notice_immediate_stay()
           }
-          open_page(Page::Setting(route))
-        }
-        bring_chosen()
+          bring_chosen()
+        })
       }
       _ => ()
     }
@@ -412,10 +493,20 @@ fn open_notice(src : Source, opens : String) -> Unit {
     n if n > 0.0 => Some(n)
     _ => None
   }
-  hostapi::log("notice tapped \{url} at \{seq}")
-  open_link_in(src, trim_slash(cloud_origin()) + url, outside=true, at=at, notice=true, or_else=fn() {
-    hostapi::log("notice: the link opens nothing here: " + url)
-  })
+  match notice_targets.get(opens) {
+    Some(target) => {
+      hostapi::log("notice tapped \{url} at \{seq} (direct)")
+      if !open_target(src, target, true, at, notice=true) {
+        hostapi::log("notice: the link opens nothing here: " + url)
+      }
+    }
+    None => {
+      hostapi::log("notice tapped \{url} at \{seq}")
+      open_link_in(src, trim_slash(cloud_origin()) + url, outside=true, at=at, notice=true, or_else=fn() {
+        hostapi::log("notice: the link opens nothing here: " + url)
+      })
+    }
+  }
 }
 
 ///|

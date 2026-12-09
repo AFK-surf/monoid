@@ -1141,6 +1141,7 @@ jobs:
           T0="$(date +%s)"
           python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfapp \
             --shard 1/1 \
+            --include-file-substr notice_jump_wbtest \
             --include-file-substr menu_node_wbtest \
             --include-file-substr daily_paths \
             --include-file-substr home_wbtest \

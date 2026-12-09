@@ -4154,6 +4154,9 @@ pub let notice_state : NoticeState = NoticeState::{
 // origin: open_links.mbt:73:1:36:48
 let link_workspace : signals::Ref[String] = signals::ref_new("")
 
+// origin: open_links.pion: per-shell nav stay opened directly by a notification (desktop pane shows without 1s old-chat PageWait hold)
+let notice_immediate_stay : signals::Ref[Option[(Int, Int)]] = signals::ref_new(Option::None)
+
 // origin: open_links.mbt:77:5:35:54
 pub let link_src : signals::Ref[Option[Source]] = signals::ref_new(Option::None)
 
@@ -8252,6 +8255,11 @@ let ws_window_waiting : collections::OrderedMap[Int, Array[() -> Unit]] = collec
 // (notices_window_frame)
 let notice_cancelled_by : collections::OrderedMap[Int, String] = collections::ordered_map_new()
 
+// notices.pion's: core-authored chat item targets remembered from `notify.show` keyed by `opens`,
+// so tapping a shown notification routes synchronously without duplicating core's URL parser.
+let notice_targets : collections::OrderedMap[String, LinkTarget] = collections::ordered_map_new()
+let notice_target_order : Array[String] = []
+
 // (the library's copy keys say a copy the system refused in the toast, as the app's own do: act.pion's copy_then)
 let init_copy_failed : Unit = sf::set_copy_failed(copy_failed_said)
 
@@ -8330,6 +8338,7 @@ let init_window_shell : Unit = {
   shell_kept_ref(switch_hand_at, fn() { signals::signal(-1.0, same=fn(a, b) { a == b }) })
   // (what the workspace in view opens on, declared ahead: workspace_switch.pion's opens_ahead_node)
   shell_kept_ref(opens_declared, fn() { Option::None })
+  shell_kept_ref(notice_immediate_stay, fn() { Option::None })
   shell_kept_ref(shelf_workspace, fn() { Option::None })
   shell_kept_ref(opens_declared_round, fn() { signals::signal(0) })
   shell_kept_ref(opens_more, fn() { [] })

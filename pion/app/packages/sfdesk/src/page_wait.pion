@@ -54,7 +54,8 @@ fn PageWait::shows(self : PageWait, stay : (Int, Int)) -> Unit {
 /// moment) or `most()` past the moment it came (a moment of the tree's timeline), whichever comes first, once. Another
 /// come on top in the while calls this one's wait off; the node let go, its wait too, the stack drawn as the frames say
 /// again.
-fn PageWait::follow(self : PageWait, v : view::View, ready : (sfbase::Page) -> Bool, most : () -> Double) -> Unit {
+fn PageWait::follow(self : PageWait, v : view::View, ready : (sfbase::Page) -> Bool, most : () -> Double, immediate? : ((Int, Int)) -> Bool) -> Unit {
+  let immediate = match immediate { Some(f) => f, None => fn(_) { false } }
   sfbase::app.nav.flat_owned(true)
   self.reset()
   // Both reactions read the same tracked readiness. The first callback is untracked, so asking the source there
@@ -67,8 +68,9 @@ fn PageWait::follow(self : PageWait, v : view::View, ready : (sfbase::Page) -> B
     if before == stay {
       return
     }
-    // (one pushed over the one in place: shown over it as it slides in, its wait the stack's, Nav::held_by)
-    if sfbase::app.nav.top_over() || current.get().1 {
+    // (one pushed over the one in place: shown over it as it slides in, its wait the stack's, Nav::held_by;
+    // a notification-opened page shows immediately without holding the previous chat for up to WAITING_MOST_MS)
+    if sfbase::app.nav.top_over() || current.get().1 || immediate(stay) {
       self.shown.set(stay)
       sfbase::app.nav.flat_keep(Option::None)
       return
