@@ -68,6 +68,16 @@ fn trigger_became_rig_stop(w : World, data : String, stop : host_runtime::Cancel
   true
 }
 
+fn sync_rig_person_chains_if_changed(
+  read_snapshot : () -> Option[String],
+  last_seen : Option[Option[String]],
+  sync : () -> Result[Int, String],
+) -> Option[Option[String]] {
+  let cur = read_snapshot()
+  if last_seen == Some(cur) { return last_seen }
+  if sync().is_ok() { Some(cur) } else { last_seen }
+}
+
 fn run_rig_cloud_sync_watcher(
   w : World,
   data : String,
@@ -95,7 +105,8 @@ fn run_rig_cloud_sync_watcher(
   if !plane.watch_rosters_latch(latch) { return }
   let authority_latch = host_mesh::RosterLatch::new()
   let watching_authority = plane.watch_member_authority(authority_latch)
-  let _ = devices.sync_rigs_from_cloud_json(data)
+  let pre_sync_person = read_optional_snapshot(w, person_chains_path)
+  let initial_person_seen : Option[Option[String]] = if devices.sync_rigs_from_cloud_json(data).is_ok() { Some(pre_sync_person) } else { None }
   scope(w, fn(s : Scope) -> Unit {
     if watching_authority {
       let dev_auth = devices.clone()
@@ -103,14 +114,13 @@ fn run_rig_cloud_sync_watcher(
       let p_path = person_chains_path
       spawn(s, fn() -> Unit {
         let dev = move dev_auth
-        let mut seen_person = read_optional_snapshot(w, p_path)
+        let mut seen_person = initial_person_seen
+        let read_p = fn() -> Option[String] { read_optional_snapshot(w, p_path) }
+        let do_sync = fn() -> Result[Int, String] { dev.sync_rigs_from_cloud_json(data_auth) }
+        seen_person = sync_rig_person_chains_if_changed(read_p, seen_person, do_sync)
         while !host_runtime::cancelled(stop) && authority_latch.wait() {
           if host_runtime::cancelled(stop) { break }
-          let cur = read_optional_snapshot(w, p_path)
-          if cur != seen_person {
-            seen_person = cur
-            let _ = dev.sync_rigs_from_cloud_json(data_auth)
-          }
+          seen_person = sync_rig_person_chains_if_changed(read_p, seen_person, do_sync)
         }
       })
     }
