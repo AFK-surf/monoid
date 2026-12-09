@@ -368,14 +368,15 @@ fn test_delete_session_worktrees_transcripts_and_usage_flush(w : World, base : S
       let (mq, mq_wid) = match mq_opt { Some(pair) => pair; None => return Err("phase 2 missing MemberQueue") }
       let viewer = host_mesh::Viewer::{ sub: "u1", email: "lin@example.com", name: "Lin", role: "owner", workspace: "ws1", device: "d1", home: true, lock_base: None, lock_proof: None }
       let hdrs = "{\"stillfail-lang\":\"en\"}"
-      // Verify the sessions actor stays responsive on GET /sessions while EmptyWorkspace runs on WaitPool.
-      let ping = host_mesh::MemberAsk::new(viewer, "GET", "/sessions", hdrs, "", 900L, plane2)
+      // Verify the sessions actor stays responsive on a synchronous actor route (GET /tools/access,
+      // independent of background list-index builders or external CLI probes) while EmptyWorkspace runs on WaitPool.
+      let ping = host_mesh::MemberAsk::new(viewer, "GET", "/tools/access", hdrs, "", 900L, plane2)
       let _ = mq.put(host_mesh::MemberNote::Asked(ping))
       w7b_wake_mesh(mq_wid)
       match ssr_await_member_told(plane2, 900L) {
         Some((st_code, _)) if st_code == 200 => ()
-        Some((st_code, b)) => return Err("phase 2 GET /sessions returned " + st_code.to_string() + ": " + b)
-        None => return Err("phase 2 GET /sessions timed out")
+        Some((st_code, b)) => return Err("phase 2 GET /tools/access returned " + st_code.to_string() + ": " + b)
+        None => return Err("phase 2 GET /tools/access timed out")
       }
       // Event-driven wait for exp-packed EmptyWorkspace completion (no polling or race with worker speed).
       let mut got_exp = false
