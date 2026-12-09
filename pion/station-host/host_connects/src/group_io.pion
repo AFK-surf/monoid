@@ -233,9 +233,11 @@ pub fn GroupBridge::close_and_unregister_worker(self : GroupBridge, connect_id :
 }
 
 fn group_cfg_matches(data : String, id : String, sig : String) -> Bool {
-  match find_live_group_cfg(data, id) {
-    Some(latest) => latest.enabled && group_scope_signature(data, latest) == sig
-    None => false
+  match find_live_group_cfg_strict(data, id) {
+    Ok(Some(latest)) => latest.enabled && group_scope_signature(data, latest) == sig
+    Ok(None) => false
+    // Transient torn/partial config.json read: keep the live connection until the next tick parses cleanly.
+    Err(_) => true
   }
 }
 

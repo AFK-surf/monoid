@@ -75,11 +75,12 @@ fn sleep_worker_cancellable(w : World, stop : host_runtime::CancelToken, worker_
   }
 }
 
-fn find_live_group_cfg(data : String, id : String) -> Option[LiveConnectConfig] {
-  for c in read_connects_config_path(data) {
-    if c.id == id && c.kind == "group" { return Some(c) }
+fn find_live_group_cfg_strict(data : String, id : String) -> Result[Option[LiveConnectConfig], String] {
+  let xs = read_connects_config_path_strict(data)?
+  for c in xs {
+    if c.id == id && c.kind == "group" { return Ok(Some(c)) }
   }
-  None
+  Ok(None)
 }
 
 fn drain_fail_aux(aux_in : Channel[GroupAuxTask], aux_out : Channel[GroupAuxDone], reason : String) -> Unit {
@@ -235,12 +236,28 @@ pub fn run_group_worker(
   let worker_ended : Channel[Bool] = Channel::new(1)
   bridge.register_worker(initial_cfg.id, out_ch, worker_stop, worker_ended)
   let mut backoff = INITIAL_BACKOFF_MS
+  let mut cfg_err_backoff = 100L
+  let mut cfg_err_logged = false
   let ping_iv = group_ping_ms(w)
   let stale_iv = group_stale_ms(w)
   let live_iv = group_live_again_ms(w)
   while !host_runtime::cancelled(stop) && !host_runtime::cancelled(worker_stop) {
-    let cfg = match find_live_group_cfg(data, initial_cfg.id) {
-      Some(c) if c.enabled && group_has_credentials(c) => c
+    let cfg = match find_live_group_cfg_strict(data, initial_cfg.id) {
+      Ok(Some(c)) if c.enabled && group_has_credentials(c) => {
+        cfg_err_backoff = 100L
+        cfg_err_logged = false
+        c
+      }
+      Err(e) => {
+        if !cfg_err_logged {
+          io_eprintln(w, "group: config.json unreadable; retrying (" + initial_cfg.id + "): " + e)
+          cfg_err_logged = true
+        }
+        // timer: backoff on persistent unreadable config.json
+        sleep_worker_cancellable(w, stop, worker_stop, cfg_err_backoff)
+        cfg_err_backoff = if cfg_err_backoff * 2L <= 5000L { cfg_err_backoff * 2L } else { 5000L }
+        continue
+      }
       _ => break
     }
     let sig = group_scope_signature(data, cfg)
@@ -559,6 +576,7 @@ pub fn run_group_worker(
         })
 
         let mut last_cfg_check = clock_monotonic_us()
+        let mut conn_cfg_err_logged = false
         let standing_live : Map[String, (String, String, String, Option[String], Int64)] = Map::new()
         while !host_runtime::cancelled(stop) && !host_runtime::cancelled(worker_stop) && !host_runtime::cancelled(conn_stop) {
           let mut did_work = false
@@ -759,9 +777,16 @@ pub fn run_group_worker(
           }
           if now_us - last_cfg_check >= 200000L {
             last_cfg_check = now_us
-            match find_live_group_cfg(data, cfg.id) {
-              None => { permanent_stop = true; host_runtime::cancel(conn_stop); break }
-              Some(latest) => {
+            match find_live_group_cfg_strict(data, cfg.id) {
+              Err(e) => {
+                if !conn_cfg_err_logged {
+                  io_eprintln(w, "group: config.json unreadable; keeping live worker (" + cfg.id + "): " + e)
+                  conn_cfg_err_logged = true
+                }
+              }
+              Ok(None) => { permanent_stop = true; host_runtime::cancel(conn_stop); break }
+              Ok(Some(latest)) => {
+                conn_cfg_err_logged = false
                 if !latest.enabled { permanent_stop = true; host_runtime::cancel(conn_stop); break }
                 let new_sig = group_scope_signature(data, latest)
                 if new_sig != sig { scope_changed = true; host_runtime::cancel(conn_stop); break }
