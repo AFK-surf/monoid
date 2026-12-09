@@ -29,6 +29,7 @@ test "vault refusals are coded by their legacy code and exact words" {
   want_vault("vault_invalid", "member user-kai is not in the lock", "vault.memberNotInLock")
   want_vault("vault_invalid", "the key ask's device is not an app device in the lock", "vault.deviceNotAdmitted")
   want_vault("vault_invalid", "the join ask's device is not an app device of that member in the lock", "vault.deviceNotAdmitted")
+  want_vault("vault_invalid", "an item is signed by a vault member's device in the lock", "vault.deviceNotAdmitted")
   want_vault("vault_invalid", "only a managing member of the vault may dismiss join requests", "vault.notAdmin")
   want_vault("vault_invalid", "only a workspace owner or admin may dismiss join requests", "workspace.managersOnly")
 }

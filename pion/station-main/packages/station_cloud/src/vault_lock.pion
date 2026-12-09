@@ -10,6 +10,7 @@ pub struct VaultRecordSummary {
   pub deleted : Bool
   pub sig_key : String
   pub members : Array[String]
+  pub key_certs : Array[BoxCertSummary]
 }
 
 pub struct BoxCertSummary {
@@ -54,6 +55,7 @@ struct FoldedPerson {
   active_log_keys : Array[String]
   removed_log_keys : Array[String]
   signed_log_keys : Array[String]
+  ever_device_keys : Array[String]
   recovery_pubs : form::OrderedMap[String]
   recovery_succeeds : form::OrderedMap[Array[lock::PersonSucceed]]
 }
@@ -97,13 +99,14 @@ fn fold_one_person(
   let mut non_removal_at : Int64 = genesis_at
   let signed_log_keys : Array[String] = []
   let raw_removed_keys : Array[String] = []
+  let ever_device_keys : Array[String] = []
   let mut ei = 0
   while ei < chain.length() {
-    let is_remove = match form::json_field(Some(chain[ei]), "kind") {
-      Some(form::Json::Str("device.remove")) => true
-      _ => false
+    let kind_str = match form::json_field(Some(chain[ei]), "kind") {
+      Some(form::Json::Str(k)) => k
+      _ => ""
     }
-    if is_remove {
+    if kind_str == "device.remove" {
       match form::json_field(form::json_field(Some(chain[ei]), "body"), "key") {
         Some(form::Json::Str(rk)) => {
           if rk != "" && !raw_removed_keys.contains(rk) {
@@ -122,6 +125,33 @@ fn fold_one_person(
         }
         _ => ()
       }
+      if kind_str == "genesis" {
+        let dev_obj = form::json_field(form::json_field(Some(chain[ei]), "body"), "device")
+        match (form::json_field(dev_obj, "id"), form::json_field(dev_obj, "sign_key")) {
+          (Some(form::Json::Str(did)), Some(form::Json::Str(sk))) => {
+            if did != "" && sk != "" {
+              let pair = did + "\x00" + sk
+              if !ever_device_keys.contains(pair) {
+                ever_device_keys.push(pair)
+              }
+            }
+          }
+          _ => ()
+        }
+      } else if kind_str == "device" {
+        let body_obj = form::json_field(Some(chain[ei]), "body")
+        match (form::json_field(body_obj, "id"), form::json_field(body_obj, "sign_key")) {
+          (Some(form::Json::Str(did)), Some(form::Json::Str(sk))) => {
+            if did != "" && sk != "" {
+              let pair = did + "\x00" + sk
+              if !ever_device_keys.contains(pair) {
+                ever_device_keys.push(pair)
+              }
+            }
+          }
+          _ => ()
+        }
+      }
     }
     match form::json_field(form::json_field(Some(chain[ei]), "sig"), "key") {
       Some(form::Json::Str(sk)) => {
@@ -137,9 +167,32 @@ fn fold_one_person(
   let active_log_keys : Array[String] = []
   let mut di = 0
   while di < devs.length() {
-    let dk = devs[di].key
+    let d = devs[di]
+    let dk = d.key
     if dk != "" && !active_log_keys.contains(dk) {
       active_log_keys.push(dk)
+    }
+    match d.sign_key {
+      Some(sk) => {
+        if d.id != "" && sk != "" {
+          let pair = d.id + "\x00" + sk
+          if !ever_device_keys.contains(pair) {
+            ever_device_keys.push(pair)
+          }
+        }
+      }
+      None => ()
+    }
+    let mut ski = 0
+    while ski < d.sign_keys.length() {
+      let sk = d.sign_keys[ski]
+      if d.id != "" && sk != "" {
+        let pair = d.id + "\x00" + sk
+        if !ever_device_keys.contains(pair) {
+          ever_device_keys.push(pair)
+        }
+      }
+      ski = ski + 1
     }
     di = di + 1
   }
@@ -162,6 +215,7 @@ fn fold_one_person(
     active_log_keys: active_log_keys,
     removed_log_keys: removed_log_keys,
     signed_log_keys: signed_log_keys,
+    ever_device_keys: ever_device_keys,
     recovery_pubs: p.recovery_pubs,
     recovery_succeeds: p.recovery_succeeds,
   })
@@ -244,6 +298,34 @@ fn lock_of_one(ws : String, sub : String, f : FoldedPerson) -> lock::LockState {
   }
   let persons : form::OrderedMap[String] = form::OrderedMap::new()
   persons.set(sub, f.genesis)
+  bare_lock_state(ws, members, devices, sign_keys, persons)
+}
+
+fn lock_of_one_with_key(
+  ws : String,
+  sub : String,
+  genesis : String,
+  device_id : String,
+  sign_key : String,
+) -> lock::LockState {
+  let members : form::OrderedMap[lock::Member] = form::OrderedMap::new()
+  members.set(sub, lock::Member::{ sub: sub, email: "", role: "member" })
+  let devices : form::OrderedMap[lock::Device] = form::OrderedMap::new()
+  devices.set(device_id, lock::Device::{
+    id: device_id,
+    sub: sub,
+    kind: "app",
+    label: "",
+    sign_key: Some(sign_key),
+    endpoints: None,
+    exp: None,
+    by: None,
+    own: true,
+  })
+  let sign_keys : form::OrderedMap[Array[String]] = form::OrderedMap::new()
+  sign_keys.set(device_id, [sign_key])
+  let persons : form::OrderedMap[String] = form::OrderedMap::new()
+  persons.set(sub, genesis)
   bare_lock_state(ws, members, devices, sign_keys, persons)
 }
 
@@ -574,12 +656,11 @@ fn person_supersedes(x : FoldedPerson, y : FoldedPerson) -> Bool {
   has_new_active_signer
 }
 
-fn pick_matched_person_log(matched : Array[FoldedPerson]) -> FoldedPerson {
+fn pick_matched_with_removed(
+  matched : Array[FoldedPerson],
+  extra_removed : Array[String],
+) -> (FoldedPerson, Array[String]) {
   let mut cur = matched[0]
-  if matched.length() == 1 {
-    return cur
-  }
-  let visited : Array[String] = [cur.genesis]
   let accumulated_removed : Array[String] = []
   let mut ri = 0
   while ri < cur.removed_log_keys.length() {
@@ -588,6 +669,17 @@ fn pick_matched_person_log(matched : Array[FoldedPerson]) -> FoldedPerson {
     }
     ri = ri + 1
   }
+  let mut ei = 0
+  while ei < extra_removed.length() {
+    if !accumulated_removed.contains(extra_removed[ei]) {
+      accumulated_removed.push(extra_removed[ei])
+    }
+    ei = ei + 1
+  }
+  if matched.length() == 1 {
+    return (cur, accumulated_removed)
+  }
+  let visited : Array[String] = [cur.genesis]
   while true {
     let nexts : Array[FoldedPerson] = []
     let mut i = 0
@@ -651,7 +743,11 @@ fn pick_matched_person_log(matched : Array[FoldedPerson]) -> FoldedPerson {
       None => break
     }
   }
-  cur
+  (cur, accumulated_removed)
+}
+
+fn pick_matched_person_log(matched : Array[FoldedPerson]) -> FoldedPerson {
+  pick_matched_with_removed(matched, []).0
 }
 
 fn newest_person_log(candidates : Array[FoldedPerson]) -> FoldedPerson {
@@ -689,14 +785,17 @@ fn choose_person_log(
   while pass < 2 && base_opt is None {
     let want_del = pass == 1
     let matched : Array[FoldedPerson] = []
+    let mut first_vault : Option[VaultRecordSummary] = None
     let mut vi = 0
     while vi < vaults.length() {
       let v = vaults[vi]
       if v.owner == sub && v.deleted == want_del && v.sig_key != "" {
+        let mut hit = false
         let mut li = 0
         while li < logs.length() {
           let l = logs[li]
           if log_has_key(l, v.sig_key) {
+            hit = true
             let mut seen = false
             let mut mi = 0
             while mi < matched.length() {
@@ -712,11 +811,110 @@ fn choose_person_log(
           }
           li = li + 1
         }
+        if hit && first_vault is None {
+          first_vault = Some(v)
+        }
       }
       vi = vi + 1
     }
     if matched.length() > 0 {
-      base_opt = Some(pick_matched_person_log(matched))
+      let (picked_base, picked_removed) = pick_matched_with_removed(matched, [])
+      let mut resolved = picked_base
+      match first_vault {
+        Some(fv) if !want_del && fv.members.length() == 1 && fv.members[0] == sub && matched.length() > 1 && log_has_key(resolved, fv.sig_key) && fv.key_certs.length() > 0 => {
+          let count_covered = fn(l : FoldedPerson) -> Int {
+            let seen_pairs : Array[String] = []
+            let mut ki = 0
+            while ki < fv.key_certs.length() {
+              let kc = fv.key_certs[ki]
+              let sk = match form::json_field(form::json_field(Some(kc.raw), "sig"), "key") {
+                Some(form::Json::Str(s)) => s
+                _ => ""
+              }
+              if kc.device != "" && sk != "" {
+                let pair = kc.device + "\x00" + sk
+                if !seen_pairs.contains(pair) && l.ever_device_keys.contains(pair) {
+                  if cert_ok(lock_of_one_with_key(ws, sub, l.genesis, kc.device, sk), kc) {
+                    seen_pairs.push(pair)
+                  }
+                }
+              }
+              ki = ki + 1
+            }
+            seen_pairs.length()
+          }
+          let base_cov = count_covered(resolved)
+          let mut best_cov = base_cov
+          let mut top : Array[FoldedPerson] = []
+          let mut ci = 0
+          while ci < matched.length() {
+            let cand = matched[ci]
+            if cand.genesis != resolved.genesis && log_has_key(cand, fv.sig_key) {
+              let mut resurrects = false
+              let mut ar = 0
+              while ar < picked_removed.length() {
+                if cand.active_log_keys.contains(picked_removed[ar]) {
+                  resurrects = true
+                  break
+                }
+                ar = ar + 1
+              }
+              if !resurrects {
+                let cov = count_covered(cand)
+                if cov > best_cov {
+                  best_cov = cov
+                  top = [cand]
+                } else if cov == best_cov && best_cov > base_cov {
+                  top.push(cand)
+                }
+              }
+            }
+            ci = ci + 1
+          }
+          let winner_opt : Option[FoldedPerson] = if top.length() == 1 {
+            Some(top[0])
+          } else if top.length() > 1 {
+            let dominators : Array[FoldedPerson] = []
+            let mut ui = 0
+            while ui < top.length() {
+              let u = top[ui]
+              let mut dom_all = true
+              let mut vi2 = 0
+              while vi2 < top.length() {
+                let v2 = top[vi2]
+                if v2.genesis != u.genesis && !(person_supersedes(u, v2) && !person_supersedes(v2, u)) {
+                  dom_all = false
+                  break
+                }
+                vi2 = vi2 + 1
+              }
+              if dom_all {
+                dominators.push(u)
+              }
+              ui = ui + 1
+            }
+            if dominators.length() == 1 { Some(dominators[0]) } else { None }
+          } else {
+            None
+          }
+          match winner_opt {
+            Some(w) => {
+              let reordered : Array[FoldedPerson] = [w]
+              let mut mi = 0
+              while mi < matched.length() {
+                if matched[mi].genesis != w.genesis {
+                  reordered.push(matched[mi])
+                }
+                mi = mi + 1
+              }
+              resolved = pick_matched_with_removed(reordered, picked_removed).0
+            }
+            None => ()
+          }
+        }
+        _ => ()
+      }
+      base_opt = Some(resolved)
     }
     pass = pass + 1
   }

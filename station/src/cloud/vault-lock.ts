@@ -51,6 +51,7 @@ type Folded = {
   activeLogKeys: Set<string>;
   removedLogKeys: Set<string>;
   signedLogKeys: Set<string>;
+  everDeviceKeys: Set<string>;
   recoveryPubs: Record<string, string>;
   recoverySucceeds: Record<string, PersonSucceed[]>;
 };
@@ -70,18 +71,40 @@ function fold(genesis: string, chain: unknown[], sub: string): Folded | null {
     let nonRemovalAt = genesisAt;
     const signedLogKeys = new Set<string>();
     const rawRemovedKeys = new Set<string>();
+    const everDeviceKeys = new Set<string>();
     for (const raw of chain) {
-      const e = raw as { kind?: unknown; at?: unknown; body?: { key?: unknown }; sig?: { key?: unknown } } | undefined;
+      const e = raw as {
+        kind?: unknown;
+        at?: unknown;
+        body?: { key?: unknown; id?: unknown; sign_key?: unknown; device?: { id?: unknown; sign_key?: unknown } };
+        sig?: { key?: unknown };
+      } | undefined;
       if (e?.kind === "device.remove") {
         if (typeof e?.body?.key === "string" && e.body.key !== "") rawRemovedKeys.add(e.body.key);
-      } else if (typeof e?.at === "number" && e.at > nonRemovalAt) {
-        nonRemovalAt = e.at;
+      } else {
+        if (typeof e?.at === "number" && e.at > nonRemovalAt) nonRemovalAt = e.at;
+        if (e?.kind === "genesis") {
+          const dev = e.body?.device;
+          if (typeof dev?.id === "string" && dev.id !== "" && typeof dev?.sign_key === "string" && dev.sign_key !== "") {
+            everDeviceKeys.add(`${dev.id}\0${dev.sign_key}`);
+          }
+        } else if (e?.kind === "device") {
+          if (typeof e.body?.id === "string" && e.body.id !== "" && typeof e.body?.sign_key === "string" && e.body.sign_key !== "") {
+            everDeviceKeys.add(`${e.body.id}\0${e.body.sign_key}`);
+          }
+        }
       }
       if (typeof e?.sig?.key === "string" && e.sig.key !== "") signedLogKeys.add(e.sig.key);
     }
     const activeLogKeys = new Set<string>();
     for (const d of p.devices) {
       if (typeof d.key === "string" && d.key !== "") activeLogKeys.add(d.key);
+      if (typeof d.sign_key === "string" && d.sign_key !== "") everDeviceKeys.add(`${d.id}\0${d.sign_key}`);
+      if (Array.isArray(d.sign_keys)) {
+        for (const sk of d.sign_keys) {
+          if (typeof sk === "string" && sk !== "") everDeviceKeys.add(`${d.id}\0${sk}`);
+        }
+      }
     }
     const removedLogKeys = new Set<string>();
     for (const k of rawRemovedKeys) {
@@ -93,6 +116,7 @@ function fold(genesis: string, chain: unknown[], sub: string): Folded | null {
       activeLogKeys,
       removedLogKeys,
       signedLogKeys,
+      everDeviceKeys,
       recoveryPubs: p.recovery_pubs ?? {},
       recoverySucceeds: p.recovery_succeeds ?? {},
     };
@@ -118,6 +142,14 @@ function lockOfOne(ws: string, sub: string, f: Folded): LockState {
     signKeys.set(d.id, prev.length === 0 ? d.sign_keys : [...new Set([...prev, ...d.sign_keys])]);
   }
   return bare(ws, new Map([[sub, { sub, email: "", role: "member" }]]), devices, signKeys, new Map([[sub, f.genesis]]));
+}
+
+/// Minimal single-device `LockState` for verifying a historical `(deviceId, signKey)` box certificate recorded in
+/// a single-member personal vault's `keys` against a candidate personal chain's `everDeviceKeys`.
+function lockOfOneWithKey(ws: string, sub: string, genesis: string, deviceId: string, signKey: string): LockState {
+  const devices = new Map<string, Device>([[deviceId, { id: deviceId, sub, kind: "app", label: "", sign_key: signKey, own: true }]]);
+  const signKeys = new Map<string, string[]>([[deviceId, [signKey]]]);
+  return bare(ws, new Map([[sub, { sub, email: "", role: "member" }]]), devices, signKeys, new Map([[sub, genesis]]));
 }
 
 function bare(
@@ -271,11 +303,17 @@ function supersedes(x: Folded, y: Folded): boolean {
 /// - accumulating every `removedLogKeys` seen along the path (so multi-hop `A -> B -> C` cannot resurrect a key
 ///   revoked on `A`), and
 /// - stopping fail-closed on `cur` whenever multiple incomparable strict successors exist (no unique dominator).
-function pickMatched(matched: readonly Folded[]): Folded {
+function pickMatchedWithRemoved(
+  matched: readonly Folded[],
+  extraRemoved?: ReadonlySet<string>,
+): { picked: Folded; removed: Set<string> } {
   let cur = matched[0]!;
-  if (matched.length === 1) return cur;
-  const visited = new Set<string>([cur.genesis]);
   const accumulatedRemoved = new Set<string>(cur.removedLogKeys);
+  if (extraRemoved !== undefined) {
+    for (const r of extraRemoved) accumulatedRemoved.add(r);
+  }
+  if (matched.length === 1) return { picked: cur, removed: accumulatedRemoved };
+  const visited = new Set<string>([cur.genesis]);
   const resurrectsRemoved = (cand: Folded): boolean => {
     for (const r of accumulatedRemoved) {
       if (cand.activeLogKeys.has(r)) return true;
@@ -306,7 +344,11 @@ function pickMatched(matched: readonly Folded[]): Folded {
     for (const r of next.removedLogKeys) accumulatedRemoved.add(r);
     cur = next;
   }
-  return cur;
+  return { picked: cur, removed: accumulatedRemoved };
+}
+
+function pickMatched(matched: readonly Folded[]): Folded {
+  return pickMatchedWithRemoved(matched).picked;
 }
 
 /// Fallback ordering when no vault or box certificate matches: `(nonRemovalAt, genesisAt, genesis)` descending.
@@ -337,14 +379,84 @@ function chosen(ws: string, sub: string, logs: Folded[], vaults: Vault[] | null,
   let base: Folded | null = null;
   for (const deletedPass of [false, true]) {
     const matched: Folded[] = [];
+    let firstVault: Vault | null = null;
     for (const v of vaults ?? []) {
       if (v.owner !== sub || Boolean(v.deleted) !== deletedPass) continue;
+      let hit = false;
       for (const l of logs) {
-        if (hasKey(l, v.sig?.key) && !matched.some((m) => m.genesis === l.genesis)) matched.push(l);
+        if (hasKey(l, v.sig?.key)) {
+          hit = true;
+          if (!matched.some((m) => m.genesis === l.genesis)) matched.push(l);
+        }
       }
+      if (hit && firstVault === null) firstVault = v;
     }
     if (matched.length > 0) {
-      base = pickMatched(matched);
+      const picked = pickMatchedWithRemoved(matched);
+      base = picked.picked;
+      // Single-member personal vault self-healing: when `base` is an older chain sharing `firstVault.sig.key`
+      // (e.g. a station previously flipped `[OLD, NEW]` before in-place `PersonChains` ordering), prefer a unique
+      // candidate (or unique supersede-dominator) that strictly covers more distinct verified `(device, sign_key)`
+      // box certificates in `firstVault.keys` via `everDeviceKeys` without resurrecting any revoked log key.
+      // Because an incumbent chain that wrote `firstVault` already covers 100% of its `keys` in `everDeviceKeys`,
+      // no forged chain can ever achieve strictly higher coverage than a real incumbent.
+      if (
+        !deletedPass &&
+        firstVault !== null &&
+        firstVault.members.length === 1 &&
+        firstVault.members[0] === sub &&
+        matched.length > 1 &&
+        hasKey(base, firstVault.sig?.key) &&
+        Array.isArray(firstVault.keys) &&
+        firstVault.keys.length > 0
+      ) {
+        const covered = (l: Folded): number => {
+          const seen = new Set<string>();
+          for (const k of firstVault.keys) {
+            const dev = k?.cert?.device;
+            const sk = k?.cert?.sig?.key;
+            if (typeof dev !== "string" || typeof sk !== "string" || dev === "" || sk === "") continue;
+            const pair = `${dev}\0${sk}`;
+            if (seen.has(pair) || !l.everDeviceKeys.has(pair)) continue;
+            if (certOk(lockOfOneWithKey(ws, sub, l.genesis, dev, sk), k.cert)) seen.add(pair);
+          }
+          return seen.size;
+        };
+        const baseCov = covered(base);
+        const resurrects = (cand: Folded): boolean => {
+          for (const r of picked.removed) {
+            if (cand.activeLogKeys.has(r)) return true;
+          }
+          return false;
+        };
+        let bestCov = baseCov;
+        let top: Folded[] = [];
+        for (const cand of matched) {
+          if (cand.genesis === base.genesis || !hasKey(cand, firstVault.sig?.key) || resurrects(cand)) continue;
+          const cov = covered(cand);
+          if (cov > bestCov) {
+            bestCov = cov;
+            top = [cand];
+          } else if (cov === bestCov && bestCov > baseCov) {
+            top.push(cand);
+          }
+        }
+        let winner: Folded | undefined;
+        if (top.length === 1) {
+          winner = top[0];
+        } else if (top.length > 1) {
+          const dominators = top.filter((u) =>
+            top.every((v) => v.genesis === u.genesis || (supersedes(u, v) && !supersedes(v, u))),
+          );
+          if (dominators.length === 1) winner = dominators[0];
+        }
+        if (winner !== undefined) {
+          base = pickMatchedWithRemoved(
+            [winner, ...matched.filter((m) => m.genesis !== winner.genesis)],
+            picked.removed,
+          ).picked;
+        }
+      }
       break;
     }
   }

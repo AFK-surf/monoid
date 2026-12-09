@@ -119,7 +119,7 @@ fn personal_lock_sources_from(
   let boxes_out : Array[station_cloud::BoxCertSummary] = []
   match db {
     Some(d) => {
-      match d.all("SELECT body FROM vaults WHERE ws = ?", [text(ws)]) {
+      match d.all("SELECT body FROM vaults WHERE ws = ? ORDER BY id", [text(ws)]) {
         Ok(rows) => {
           for r in rows {
             match base_codec::json_parse(row_text(r, "body")) {
@@ -131,8 +131,29 @@ fn personal_lock_sources_from(
                   None => ""
                 }
                 let members = arr(body, "members")
+                let key_certs : Array[station_cloud::BoxCertSummary] = []
+                match base_codec::json_get(body, "keys") {
+                  Some(Arr(ks)) => {
+                    for k in ks {
+                      match base_codec::json_get(k, "cert") {
+                        Some(c) => {
+                          let dev = field(c, "device")
+                          if dev != "" {
+                            key_certs.push(station_cloud::BoxCertSummary::{
+                              device: dev,
+                              at: integer(c, "at").unwrap_or(0L),
+                              raw: station_rules_bridge::base_to_form(c),
+                            })
+                          }
+                        }
+                        None => ()
+                      }
+                    }
+                  }
+                  _ => ()
+                }
                 if owner != "" {
-                  vaults_out.push(station_cloud::VaultRecordSummary::{ owner, deleted, sig_key, members })
+                  vaults_out.push(station_cloud::VaultRecordSummary::{ owner, deleted, sig_key, members, key_certs })
                 }
               }
               Err(_) => ()

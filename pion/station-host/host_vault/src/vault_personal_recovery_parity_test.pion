@@ -94,7 +94,25 @@ fn pr_vault_summaries(store : station_vault::VaultStore, ws : String) -> Array[s
       }
       _ => ()
     }
-    out.push(station_cloud::VaultRecordSummary::{ owner: owner, deleted: deleted, sig_key: sig_key, members: members })
+    let key_certs : Array[station_cloud::BoxCertSummary] = []
+    match form::json_field(Some(v), "keys") {
+      Some(form::Json::Arr(ks)) => {
+        for k in ks {
+          match form::json_field(Some(k), "cert") {
+            Some(c) => {
+              let dev = match form::json_field(Some(c), "device") { Some(form::Json::Str(s)) => s; _ => "" }
+              let at = match form::json_field(Some(c), "at") { Some(form::Json::Num(n)) => n.to_int64(); _ => 0L }
+              if dev != "" {
+                key_certs.push(station_cloud::BoxCertSummary::{ device: dev, at: at, raw: c })
+              }
+            }
+            None => ()
+          }
+        }
+      }
+      _ => ()
+    }
+    out.push(station_cloud::VaultRecordSummary::{ owner: owner, deleted: deleted, sig_key: sig_key, members: members, key_certs: key_certs })
   }
   out
 }
@@ -305,7 +323,7 @@ test "parity(vault-personal-lock): multi-log precedence (vault > box > newest), 
   debug_assert(l_box.devices.get(d1_dev).is_some(), "box cert selects g1")
   let l_vault = station_cloud::personal_vault_lock(ws_a, station_cloud::PersonalLockSources::{
     chains: [(g1, [e1]), (g2, [e2])], member_emails: emails, member_roles: roles,
-    vaults: [station_cloud::VaultRecordSummary::{ owner: "alice", deleted: false, sig_key: "ed25519:" + d1_dev, members: ["alice"] }],
+    vaults: [station_cloud::VaultRecordSummary::{ owner: "alice", deleted: false, sig_key: "ed25519:" + d1_dev, members: ["alice"], key_certs: [] }],
     boxes: [station_cloud::BoxCertSummary::{ device: d2_dev, at: 3000L, raw: cert2 }], cert_ok: cert_ok_fn,
   })
   let alice_role = match l_vault.members.get("alice") { Some(m) => m.role; None => "" }
@@ -375,6 +393,54 @@ test "parity(vault-personal-lock): multi-log precedence (vault > box > newest), 
   let wsb_sub = match lock_wsb.devices.get(shared_dev) { Some(d) => d.sub; None => "" }
   debug_assert(wsa_sub == "acct_a" && !lock_wsa.members.contains("acct_b"), "WS_A isolated from WS_B")
   debug_assert(wsb_sub == "acct_b" && !lock_wsb.members.contains("acct_a"), "WS_B isolated from WS_A")
+
+  // 5. End-to-end SQLite `personal_lock_sources_from` extraction of `key_certs`:
+  //    `[g1 (d1 only), g2 (d2 + d1 signed by d2)]` with single-member personal vault signed by d1 carrying `[cert1, cert2]`
+  //    must self-heal to `g2` via real `vault::cert_ok`!
+  let heal_db = fc_ok(sql_db::Db::create(""), "pl_heal_db")
+  let heal_store = match station_vault::VaultStore::new(heal_db) { Ok(s) => s; Err(e) => panic(e) }
+  let d1_pub = "ed25519:" + d1_dev
+  let d2_pub = "ed25519:" + d2_dev
+  let u_e2_add = form::Json::Obj([
+    ("v", form::Json::Num(1.0)), ("ws", form::Json::Str("person:alice")),
+    ("seq", form::Json::Num(1.0)), ("prev", form::Json::Str(g2)), ("at", form::Json::Num(2100.0)),
+    ("kind", form::Json::Str("device")),
+    ("body", form::Json::Obj([
+      ("key", form::Json::Str(d1_pub)), ("id", form::Json::Str(d1_dev)),
+      ("label", form::Json::Str("desktop-on-new")), ("sign_key", form::Json::Str(d1_pub)),
+    ])),
+  ])
+  let h_e2_add = match station_rules_bridge::entry_hash(u_e2_add) { Ok(v) => v; Err(e) => panic(e) }
+  let e2_add = form::Json::Obj([
+    ("v", form::Json::Num(1.0)), ("ws", form::Json::Str("person:alice")),
+    ("seq", form::Json::Num(1.0)), ("prev", form::Json::Str(g2)), ("at", form::Json::Num(2100.0)),
+    ("kind", form::Json::Str("device")),
+    ("body", form::Json::Obj([
+      ("key", form::Json::Str(d1_pub)), ("id", form::Json::Str(d1_dev)),
+      ("label", form::Json::Str("desktop-on-new")), ("sign_key", form::Json::Str(d1_pub)),
+    ])),
+    ("sig", form::Json::Obj([("key", form::Json::Str(d2_pub)), ("alg", form::Json::Str("Ed25519")), ("sig", form::Json::Str(cg_lock_sig_hex(d2_seed, h_e2_add)))])),
+  ])
+  let heal_vid = "v_01HZZZZZZZZZZZZZZZZZZZZZZH"
+  let heal_vault = station_rules_bridge::base_to_form(test_sign_vault_record(form::Json::Obj([
+    ("v", form::Json::Num(1.0)), ("ws", form::Json::Str(ws_a)), ("id", form::Json::Str(heal_vid)), ("seq", form::Json::Num(0.0)),
+    ("owner", form::Json::Str("alice")), ("name", form::Json::Str("Personal")),
+    ("members", form::Json::Arr([form::Json::Str("alice")])), ("epoch", form::Json::Num(0.0)),
+    ("keys", form::Json::Arr([
+      form::Json::Obj([("cert", cert1), ("wrapped", form::Json::Str(cg_repeat("A", 80)))]),
+      form::Json::Obj([("cert", cert2), ("wrapped", form::Json::Str(cg_repeat("B", 80)))]),
+    ])),
+    ("at", form::Json::Num(2200.0)),
+  ]), station_vault::TAG_VAULT, d1_seed))
+  let _ = match heal_store.put_vault_if(heal_vault, None) { station_vault::VaultWriteResult::Saved => (); _ => panic("save heal vault") }
+  let mem_fs = test_mem_cloud_fs(Map::new())
+  let cs = station_cloud::CloudStore::open("/heal", mem_fs)
+  cs.set_person_chains([(g1, [e1]), (g2, [e2, e2_add])])
+  let heal_sources = personal_lock_sources_from("/heal", ws_a, cs, mem_fs, db=Some(heal_db))
+  let heal_lock = station_cloud::personal_vault_lock(ws_a, heal_sources)
+  debug_assert(heal_lock.persons.get("alice") == Some(g2), "personal_lock_sources_from must extract key_certs and self-heal [OLD, NEW] to NEW")
+  debug_assert(heal_lock.devices.get(d2_dev).is_some(), "healed lock includes d2")
+  heal_db.close()
 
   safe_db.close()
   db.close()

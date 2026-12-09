@@ -64,7 +64,7 @@ pub fn vault_refusal_code(legacy : String, text : String) -> Option[base_codec::
       return match text {
         "the box certificate's device is not an app device in the lock" => vault_key("station.refused.vault.keyDeviceGone")
         "a vault is signed by one of its owner's devices in the lock" => vault_key("station.refused.vault.signerGone")
-        "the key ask's device is not an app device in the lock" | "the join ask's device is not an app device of that member in the lock" => vault_key("station.refused.vault.deviceNotAdmitted")
+        "the key ask's device is not an app device in the lock" | "the join ask's device is not an app device of that member in the lock" | "an item is signed by a vault member's device in the lock" => vault_key("station.refused.vault.deviceNotAdmitted")
         "only a managing member of the vault may dismiss join requests" => vault_key("station.refused.vault.notAdmin")
         "only a workspace owner or admin may dismiss join requests" => vault_key("station.refused.workspace.managersOnly")
         _ => None
@@ -134,6 +134,7 @@ pub fn classified_texts() -> Array[String] {
     "this device is no longer admitted to the workspace", "only an existing managing admin of this workspace vault may update it",
     "the box certificate's device is not an app device in the lock", "a vault is signed by one of its owner's devices in the lock",
     "the key ask's device is not an app device in the lock", "the join ask's device is not an app device of that member in the lock",
+    "an item is signed by a vault member's device in the lock",
     "only a managing member of the vault may dismiss join requests", "only a workspace owner or admin may dismiss join requests",
   ]
 }
