@@ -457,6 +457,8 @@ fn agy_proxy_eligible(
   agent_env : Array[(String, String)],
   text_only : Bool,
   probe : Bool,
+  clock~ : AgyProxyClock = AgyProxyClock::real(),
+  on_poll~ : Option[(Bool, Bool) -> Unit] = None,
 ) -> Option[String] {
   if !(profile.runtime is Some(station_drivers::RuntimeKind::Agy)) ||
   !profile.agy_fast_reset ||
@@ -478,17 +480,31 @@ fn agy_proxy_eligible(
     Ok(raw) => station_drivers::agy_is_consumer_token(raw.to_string())
     Err(_) => false
   }
-  if is_consumer && probe_agy_proxy_version(w, agent_env, station_drivers::profile_env(profile, station_drivers::RuntimeKind::Agy, sep)) {
+  if is_consumer &&
+  probe_agy_proxy_version_with_clock(
+    w,
+    agent_env,
+    station_drivers::profile_env(profile, station_drivers::RuntimeKind::Agy, sep),
+    clock=clock,
+    on_poll=on_poll,
+  ) {
     Some(proxy_bin)
   } else {
     None
   }
 }
 
-pub fn agy_proxy_for_profile(w : World, data : String, assets : String, profile_id : String) -> Result[Bool, String] {
+pub fn agy_proxy_for_profile(
+  w : World,
+  data : String,
+  assets : String,
+  profile_id : String,
+  clock~ : AgyProxyClock = AgyProxyClock::real(),
+  on_poll~ : Option[(Bool, Bool) -> Unit] = None,
+) -> Result[Bool, String] {
   let profile = profile_config(w, data, profile_id, "agy")?
   let agent_env = agent_env_of(disk_json(w, data + "/config.json").unwrap_or(base_codec::json_null()))
-  Ok(agy_proxy_eligible(w, data, assets, "/", profile, agent_env, false, false).is_some())
+  Ok(agy_proxy_eligible(w, data, assets, "/", profile, agent_env, false, false, clock=clock, on_poll=on_poll).is_some())
 }
 
 fn resolve_served_profile(base_profile : station_drivers::Profile, served_endpoint : Option[String]) -> station_drivers::Profile {
