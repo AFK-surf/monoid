@@ -218,13 +218,20 @@ fn Plane::peer_completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs 
       }
       return true
     }
-    if q.pooled { self.pool_note_heard(q.connection, now) }
+    if q.pooled {
+      match d.bytes { Some(b) if b.length() > 0 => self.pool_note_heard(q.connection, now); _ => () }
+    }
     match q.came(d.bytes, now) { Err(e) => { self.remove_active(q); self.end_exchange(q, Err(e), now); return true }; Ok(_) => () }
     let complete = q.frame.head.is_some() && (q.frame.eof || !q.frame.wants_body())
     if !complete {
       if q.frame.eof {
         self.remove_active(q)
+        if !q.write_done {
+          match q.source { Some(f) => { let _ = f.close(); q.source = None }; None => () }
+          q.body = None
+        }
         if q.source_err != "" { self.end_exchange(q, Err(q.source_err), now) }
+        else if q.pooled { self.pool_handle_stream_error(q, "the other station answered nothing", now, false) }
         else { self.end_unreached(q, "the other station answered nothing", now, stopped=true) }
         return true
       }
@@ -316,7 +323,9 @@ fn Plane::peer_completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs 
     AcceptStream => { q.stream=handle; q.deadline=now+ANSWER_MS; self.exchange(q,Read,mesh_door::direct_istream_read(handle)) }
     Read => {
       let inbound = q.answer.is_none() && q.listed.is_none()
-      if !inbound && q.pooled { self.pool_note_heard(q.connection, now) }
+      if !inbound && q.pooled {
+        match d.bytes { Some(b) if b.length() > 0 => self.pool_note_heard(q.connection, now); _ => () }
+      }
       if inbound && host_runtime::cancelled(q.cancel) {
         q.let_go()
         let why = if q.cancel_reason != "" { q.cancel_reason } else { "not taken here: not begun, or no longer coming" }
@@ -364,7 +373,11 @@ fn Plane::peer_completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs 
       }
       let complete=q.frame.head.is_some() && (q.frame.eof || !q.frame.wants_body())
       if !complete {
-        if q.frame.eof { self.end_unreached(q, "the other station answered nothing", now, stopped=true); return true }
+        if q.frame.eof {
+          if !inbound && q.pooled { self.pool_handle_stream_error(q, "the other station answered nothing", now, false) }
+          else { self.end_unreached(q, "the other station answered nothing", now, stopped=true) }
+          return true
+        }
         self.exchange(q,Read,mesh_door::direct_istream_read(q.stream))
         return true
       }

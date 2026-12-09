@@ -2278,8 +2278,16 @@ jobs:
           t_p2=$(date +%s)
           echo "station-host-macos-build: phase1 build in $(( t_p2 - t_p1 ))s"
           # Phase 2: run all 6 contract/integration suites with zero compilers competing.
-          "$rt_bin" & p_rt=$!
-          "$st_bin" & p_st=$!
+          # Chain the 4 short suites (~20s combined, well inside hub_rig/upkeep's ~70-125s) so Phase 2
+          # starts 8 processes instead of 11 at t=0 and host_connects/tests runs after the initial SQLite burst.
+          (
+            rc_fast=0
+            "$rt_bin" || { echo "FAILED: tests/runtime"; rc_fast=1; }
+            "$st_bin" || { echo "FAILED: tests/streams"; rc_fast=1; }
+            "$pt_bin" --presence-tools || { echo "FAILED: host_mesh presence tools"; rc_fast=1; }
+            "$hc_bin" --terminal-hub || { echo "FAILED: host_connects/tests"; rc_fast=1; }
+            exit "$rc_fast"
+          ) & p_fast=$!
           (
             set -o pipefail
             rc_hr=0
@@ -2293,15 +2301,10 @@ jobs:
             wait "$p_hr3" || rc_hr=1
             exit "$rc_hr"
           ) & p_hr=$!
-          "$hc_bin" --terminal-hub & p_hc=$!
-          "$pt_bin" --presence-tools & p_pt=$!
           node pion/station-host/host_upkeep/tests/integration.mjs "$upkeep_bin" & p_up=$!
           rc=0
-          wait "$p_rt" || { echo "FAILED: tests/runtime"; rc=1; }
-          wait "$p_st" || { echo "FAILED: tests/streams"; rc=1; }
+          wait "$p_fast" || { echo "FAILED: fast contract suites"; rc=1; }
           wait "$p_hr" || { echo "FAILED: tests/hub_rig"; rc=1; }
-          wait "$p_hc" || { echo "FAILED: host_connects/tests"; rc=1; }
-          wait "$p_pt" || { echo "FAILED: host_mesh presence tools"; rc=1; }
           wait "$p_up" || { echo "FAILED: host_upkeep contract/integration"; rc=1; }
           echo "station-host-macos-build: phase2 tests in $(( $(date +%s) - t_p2 ))s"
           if [ "$rc" -ne 0 ]; then exit "$rc"; fi
