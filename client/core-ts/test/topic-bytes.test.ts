@@ -140,11 +140,15 @@ const OLDER = "on the chat's earlier pages, not its last (its six pages' hold it
 const LETTER = "what a letter, an agent's words to another chat, does not have";
 const ASKED_SO = "not made for the way the app asks it here";
 const NEVER = "the core never makes it, whatever the workspace";
+/// A Google Colab account's machines running now (present.ts presentMachine): no account of the fixture's is one, none
+/// a chat's agent runs on, nor a machine's own login.
+const COLAB = "a Google Colab account's machines, and the workspace of real size has no Colab account";
 const KIND = "another kind's: of a pull request (labels, its time), a text file (lines), a folder (entries)";
 /// A chat's paths EMPTY lists, as each way of asking it has them: the chat at its last page (`older`), compact.
 const chatEmpty = (older: boolean, compact: boolean): Record<string, string> => ({
   // (QuotaWindow's `time`: present.ts `times` makes a quota's windows anew, never into each; `refills` says `resetsAt`)
   "agents[].profile.quota.windows[].time": NEVER, "agents[].account.quota.windows[].time": NEVER,
+  "agents[].profile.quota.machines": COLAB, "agents[].account.quota.machines": COLAB,
   // (kept to a multi-account subset: the chat weighed runs unrestricted)
   "agents[].session.profiles": STATE,
   // (a Slack message given to the agent with files)
@@ -176,11 +180,13 @@ const EMPTY: Record<string, Record<string, string>> = {
     "overview.copies.offers": STATE, "overview.copies.formerly": NONE, "overview.copies.taking": STATE,
     "overview.copies.retire.steps": STATE,
     "overview.updates[].autoWhen": STATE,
+    "overview.profiles[].quota.machines": COLAB, "overview.machineLogins[].quota.machines": COLAB,
   },
   // (no module open: its items are the open one's alone, move.ts)
   "stationMove station": { "modules[].items": ASKED_SO },
   "stationMove": { "modules[].items": ASKED_SO },
-  "stationPart profiles": { "[].modelsSaving": SAVING, "[].quota.windows[].time": NEVER, "[].decisionModels": NONE, "[].workspaces": NONE },
+  "stationPart profiles": { "[].modelsSaving": SAVING, "[].quota.windows[].time": NEVER, "[].decisionModels": NONE, "[].workspaces": NONE, "[].quota.machines": COLAB },
+  "stationPart machineLogins": { "[].quota.machines": COLAB },
   // (a sign-in under way: Willow's)
   "stationPart logins": { "(whole)": STATE },
   "stationPart updates": { "[].autoWhen": STATE },
@@ -197,12 +203,12 @@ const EMPTY: Record<string, Record<string, string>> = {
     "decision.card.passwordAsk.matchedItem.noticeFields": STATE, "decision.card.passwordAsk.matchedItem.envFields": STATE,
   },
   // (profiles.ts gives its note no failing)
-  "profiles": { "wait.failing": NEVER },
+  "profiles": { "wait.failing": NEVER, "machineLogins[].logins[].quota.machines": COLAB },
   // (a ChatGPT account's allowance: a count of resets and when each ends, no kinds, as a station tells Codex's,
   // accounts/quota.ts withCodexCredits; the Claude one asked by its station holds them)
   // (the Claude one used by no chat; the ChatGPT one by three)
-  "profile": { "profile.usedBy": NONE },
-  "profile key": { "profile.quota.resets": NONE },
+  "profile": { "profile.usedBy": NONE, "profile.quota.machines": COLAB },
+  "profile key": { "profile.quota.resets": NONE, "profile.quota.machines": COLAB },
   "connects": { "wait.failing": ERROR, "items[].connect.bind.profiles": STATE },
   "connects mine": { "items[].connect.group.relays": "the viewer made no group connect (another member made the one there is)", "wait.failing": ERROR, "items[].connect.bind.profiles": STATE },
   // (asked for its last line alone, a job's row: no lines, jobs.ts log)

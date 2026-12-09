@@ -28,6 +28,7 @@ SUBDIR_PION_MAP: dict[str, dict[str, Any]] = {
             "pion/station-host/host_sessions/src/accounts_interactive_login.pion",
             "pion/station-host/host_sessions/src/accounts_kimi.pion",
             "pion/station-host/host_sessions/src/colab_service.pion",
+            "pion/station-host/host_sessions/src/colab_machines.pion",
             "pion/station-host/host_upkeep/src/accounts_of.pion",
             "pion/station-host/host_upkeep/src/machine_logins.pion",
         ],
