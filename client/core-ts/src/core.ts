@@ -419,8 +419,12 @@ export class Core {
       inner.data.onSignedOut = (sub, me) => {
         inner.cloudSync?.signedOut(sub, me);
         pluginModules.forgetAccount(inner, sub);
+        vaultCalls.forgetAccount(inner);
       };
-      inner.data.onWorkspaceDropped = (sub, ws) => pluginModules.forgetWorkspace(inner, sub, ws);
+      inner.data.onWorkspaceDropped = (sub, ws) => {
+        pluginModules.forgetWorkspace(inner, sub, ws);
+        vaultCalls.forgetWorkspace(inner, ws);
+      };
       inner.data.onNote = () => inner.status.setDb(inner.data.notes);
       inner.data.onRoomAgain = (kept) => inner.stations?.roomAgain(kept);
       inner.data.onReplay = (affected) => inner.stations?.replayWrites(affected);

@@ -25,6 +25,8 @@ import { type Act, CLOUD_WRITE_MS, PENDING_MOST, cloudSilent, type Pending, type
 // deno-lint-ignore no-explicit-any
 type J = any;
 
+const EMPTY_PINNED: readonly Entry[] = Object.freeze([]);
+
 /// A lock's name in its entries (and among what a new device asks to be let into).
 export const personOf = (sub: string) => `person:${sub}`;
 export const isPerson = (where: string) => where.startsWith("person:");
@@ -671,7 +673,7 @@ export class PersonalLock {
 
   /// The chain pinned here as read so far, its entries from the genesis (read only).
   pinnedOf(sub: string): readonly Entry[] {
-    return this.#pinned.get(sub) ?? [];
+    return this.#pinned.get(sub) ?? EMPTY_PINNED;
   }
 
   /// The chain pinned here as read so far, what it says.

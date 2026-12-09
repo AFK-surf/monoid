@@ -2,10 +2,10 @@
 // in), for the viewer: a row's card and line (待处理 · …), how each card in a chat's messages stands, the options in the
 // order they are shown (the recommended one last). Dismissing one is kept by the station for the viewer.
 import * as format from "./format.ts";
-import { t } from "./i18n.ts";
+import { current as lang, t } from "./i18n.ts";
 import * as present from "./present.ts";
 import { aboutText, describeText, howText } from "./vault-words.ts";
-import { arr as arrU, get as getU, isObject, str, u64 } from "./util.ts";
+import { arr as arrU, equal, get as getU, isObject, sharedValue, str, u64 } from "./util.ts";
 
 // deno-lint-ignore no-explicit-any
 type J = any;
@@ -558,28 +558,53 @@ export function presentRow(row: J, me?: J): J {
   return out;
 }
 
+const inMessagesKept = new WeakMap<object, { lang: string; rawCard: unknown; rawOpts: unknown; stripped: boolean; decision: J; out: J }>();
+
+function rawCardOf(m: J): J | null {
+  const card = get(m, "card");
+  if (card !== undefined && typeof get(card, "type") === "string") return card;
+  if (isObject(card) && isObject(get(card, "password"))) return { type: "password", ...card };
+  const options = get(m, "options");
+  return Array.isArray(options) && options.length > 0 ? optionsCard(options) : null;
+}
+
 /// Where each card in a chat's messages stands. `pending`: undefined when the row is not known; null when none waits.
 /// `sending`: what the viewer sent into the chat that has not come back as its entries yet (the outbox, not failed): it
 /// answers the last card at once, as the chat shows it sent, rather than when the station has it.
 export function inMessages(messages: J[], pendingOf: [number, boolean] | null | undefined, sending: J[] = []): J[] {
-  const out = [...messages];
   const cards: [number, J][] = [];
   for (let i = 0; i < messages.length; i++) {
-    const c = ofMessage(messages[i]);
+    const c = rawCardOf(messages[i]);
     if (c !== null) cards.push([i, c]);
+  }
+  if (cards.length === 0) return messages;
+  const out = [...messages];
+  const curLang = lang();
+  // Precompute shown cards once and mark earlier duplicate live asks in O(N) backward pass (instead of O(N^2)).
+  const shownCards: J[] = new Array(cards.length);
+  const strippedFlags: boolean[] = new Array(cards.length).fill(false);
+  const laterAsks = new Set<string>();
+  for (let at = cards.length - 1; at >= 0; at--) {
+    const s = cardShown(cards[at]![1]);
+    shownCards[at] = s;
+    const ask = liveAsk(s);
+    if (ask !== null) {
+      if (laterAsks.has(ask)) strippedFlags[at] = true;
+      else laterAsks.add(ask);
+    }
   }
   cards.forEach(([i, card], at) => {
     const seq = u64(get(messages[i], "seq")) ?? 0;
     const ts = str(get(messages[i], "ts")) ?? "";
-    const s = cardShown(card);
+    const s = shownCards[at]!;
     const options: J[] = s.options ?? [];
     const replaced = at + 1 < cards.length;
     // Whatever a card asks that lives beyond it (a login, a vault request, a sign-in, a phone request) asked again in a
     // later post is that post's card alone: the ask is one card on screen, its field (a login's code, a secret typed in)
     // one editor, and this post says how it went as any replaced card does. Not one kind at a time: #3798 took a login
     // alone and a vault request asked again (secret_reask) still drew two cards of one field (2026-11-04).
-    const ask = liveAsk(s);
-    if (ask !== null && cards.slice(at + 1).some(([, c]) => liveAsk(cardShown(c)) === ask)) {
+    const stripped = strippedFlags[at]!;
+    if (stripped) {
       for (const field of LIVE_ASK_FIELDS) delete s[field];
     }
     const answer = messages.slice(i + 1).find((m) => get(m, "authorKind") === "person")
@@ -622,8 +647,17 @@ export function inMessages(messages: J[], pendingOf: [number, boolean] | null | 
     }
     const m = messages[i];
     if (!isObject(m)) return;
+    const rawCard = get(m, "card");
+    const rawOpts = get(m, "options");
+    const kept = inMessagesKept.get(m);
+    if (kept !== undefined && kept.lang === curLang && kept.rawCard === rawCard && kept.rawOpts === rawOpts && kept.stripped === stripped && equal(kept.decision, decision)) {
+      out[i] = kept.out;
+      return;
+    }
     const { options: _options, ...rest } = m as J;
-    out[i] = { ...rest, ...(kind(card) === "options" ? { options } : {}), card: s, decision };
+    const next = sharedValue({ ...rest, ...(kind(card) === "options" ? { options } : {}), card: s, decision });
+    inMessagesKept.set(m, { lang: curLang, rawCard, rawOpts, stripped, decision, out: next });
+    out[i] = next;
   });
   return out;
 }
