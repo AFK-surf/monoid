@@ -201,8 +201,8 @@ test "device local tools: exec exit code, cwd, env, 1 MiB truncation, timeout ki
   let bg_pid_file = home + "/bg.pid"
   let bg_pid_tmp = bg_pid_file + ".tmp"
   let exec_clock = AtomicInt::new(1000)
-  // [0]=step, [1]=bg_pid, [2]=bg_t0
-  let bg_state : Array[Int64] = [0L, 0L, 0L]
+  // [0]=step, [1]=bg_pid
+  let bg_state : Array[Int64] = [0L, 0L]
   let tools_clk = PresenceTools::new(
     data,
     home=home,
@@ -219,7 +219,6 @@ test "device local tools: exec exit code, cwd, env, 1 MiB truncation, timeout ki
           exec_clock.store(1199)
           bg_state[0] = 1L
         } else if bg_state[0] == 1L {
-          bg_state[2] = clock_monotonic_us() / 1000L
           // Advance to exact 200 ms deadline: triggers PGID SIGKILL.
           exec_clock.store(1200)
           bg_state[0] = 2L
@@ -227,13 +226,14 @@ test "device local tools: exec exit code, cwd, env, 1 MiB truncation, timeout ki
       }
     }),
   )
+  let bg_t0 = clock_monotonic_us() / 1000L
   let bg_timeout_res = dt_assert_ok(
     tools_clk.handle(cloud, dt_req("exec", base_codec::json_obj([("command", base_codec::json_str("sleep 60 2>/dev/null & p=$!; printf '%s\\n' \"$p\" > " + bg_pid_tmp + " && mv " + bg_pid_tmp + " " + bg_pid_file)), ("timeout_ms", base_codec::json_int(200))]))),
     "exec bg child timeout after parent exits",
   )
   debug_assert(bg_state[0] == 2L, "bg child must survive +199 ms before +200 ms timeout fires")
   let bg_pid = bg_state[1].to_int()
-  let bg_elapsed = clock_monotonic_us() / 1000L - bg_state[2]
+  let bg_elapsed = clock_monotonic_us() / 1000L - bg_t0
   debug_assert(station_common::json_bool_field(bg_timeout_res, "timed_out") == Some(true), "bg child holding pipe timed out")
   debug_assert(bg_elapsed < 3000L, "bg child process group killed promptly: " + bg_elapsed.to_string() + " ms")
   // Verify the same-PGID descendant is genuinely dead (ESRCH), not left orphaned after parent exit.
