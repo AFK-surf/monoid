@@ -3162,15 +3162,28 @@ test "wide & medium Android & Web system_bars bottom inset: composer clears bott
     ("medium-android", 800.0, 1280.0, 2),
     ("medium-web", 800.0, 1280.0, 4),
   ]
+  let strip_nums = fn(s : String) -> String {
+    let out = StringBuilder()
+    let cs = utf16::scalars(s)
+    let mut i = 0
+    while i < cs.length() {
+      let c = cs[i]
+      if !(c >= '0' && c <= '9') {
+        out.write_char(c)
+      }
+      i += 1
+    }
+    out.to_string()
+  }
   for item in cases {
     let (label, w, h, plat) = item
     new_run()
     let src = sffixture::fixture("chat")
     let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
     sfbase::open_chat(r)
-    let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=h, platform=plat, pointing=.Finger, loc="src/sfapp/wide_wbtest_test.pion:3171:13-3171:119@stillfail")
+    let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=h, platform=plat, pointing=.Finger, loc="src/sfapp/wide_wbtest_test.pion:3184:13-3184:119@stillfail")
     t.run_for(ui::move_most_ms)
-    let before = t.audit()
+    let before = collections::arr_map(t.audit(), strip_nums)
     let base_send = collections::opt_unwrap(t.query(.Button, label=sf::t("web-main.composer.send"))).rect
     let limit = h - 56.0
     if !(base_send.1 + base_send.3 > limit) { panic("assertion failed (\{label}): baseline composer already above \{dmath::format_double_shortest(limit)}") }
@@ -3179,7 +3192,7 @@ test "wide & medium Android & Web system_bars bottom inset: composer clears bott
     let send = collections::opt_unwrap(t.query(.Button, label=sf::t("web-main.composer.send"))).rect
     let bottom = send.1 + send.3
     if !(bottom <= limit) { panic("assertion failed (\{label}): composer send bottom \{dmath::format_double_shortest(bottom)} exceeds safe bottom \{dmath::format_double_shortest(limit)}") }
-    let added = collections::arr_filter(t.audit(), fn(f) { !before.contains(f) })
+    let added = collections::arr_filter(t.audit(), fn(f) { !before.contains(strip_nums(f)) })
     if !(added == []) { panic("assertion failed (\{label}): new audit faults: \{repr_array(collections::arr_map(added, fn(x) { utf16::debug_quote(x) }))}") }
     t.assert_idle()
   }

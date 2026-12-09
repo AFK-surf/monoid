@@ -751,7 +751,13 @@ fn tape_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
         // foot, keep the composer clear of the remaining bottom bar height)
         n.box(fn(bar) {
           bar
-          .height(.By(fn() { Some(sf::dmax(0.0, ui::system_bars().bottom - tape_room_now().foot - bar_in_now())) }), loc="src/sfdesk/tape_page.pion@stillfail")
+          .height(.By(fn() {
+            if sf::native_side() {
+              Some(0.0)
+            } else {
+              Some(sf::dmax(0.0, ui::system_bars().bottom - tape_room_now().foot - bar_in_now()))
+            }
+          }), loc="src/sfdesk/tape_page.pion@stillfail")
           .points(.Is(false))
           |> ignore
         }, loc="src/sfdesk/tape_page.pion@stillfail")
