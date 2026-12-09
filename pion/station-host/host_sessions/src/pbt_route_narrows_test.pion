@@ -44,7 +44,7 @@ fn rn_profile(t : prop::Tape, id : String) -> String {
     _ => ()
   }
   match t.draw(4) {
-    0 => more.write_string(",\"models\":[\"claude-opus-5-5\"]")
+    0 => more.write_string(",\"models\":[\"" + prop::pick(t, ["claude-opus-5-5", "claude-sonnet-5-5"]) + "\"]")
     1 => more.write_string(",\"disabledModels\":[\"claude-opus-5-5\"]")
     _ => ()
   }
@@ -150,6 +150,22 @@ fn rn_check(c : RnCase) -> Option[prop::PropFailure] {
       Err(_) => ()
     }
   }
+  // (listed alone, an account not keeping to the model asked for is taken by the pick's fallback, which the station's
+  // own pick over them all takes only where none keeps to it: `pick_profile`)
+  if c.model != "" {
+    let serving : Array[String] = []
+    for p in wire_candidates(cfg, owner0.data, alone) {
+      if station_drivers::profile_serves_model(p, Some(c.model)) {
+        serving.push(p.id)
+      }
+    }
+    if serving.length() > 0 {
+      alone.clear()
+      for id in serving {
+        alone.push(id)
+      }
+    }
+  }
   db0.close()
   // The policy's pick among them all.
   let (db1, owner1) = summary_station("pbt-route-policy", cfg)
@@ -176,6 +192,39 @@ fn rn_check(c : RnCase) -> Option[prop::PropFailure] {
 
 test "pbt route: a policy in force picks only an account the station would run on without it" {
   prop::check_tape("route_policy_only_narrows", prop::config(RN_CASES), rn_case, rn_check, rn_show)
+}
+
+test "pbt route: a policy picks only an account keeping to the model asked for where one does" {
+  // A keeps to Opus, B to Sonnet, Opus asked: a policy taking only B refuses; one taking only A picks A.
+  let profiles = [
+    "{\"id\":\"acct-a\",\"runtime\":\"claude\",\"home\":\"homes/acct-a\",\"access\":{\"kind\":\"subscription\"},\"models\":[\"claude-opus-5-5\"],\"labels\":{\"tier\":\"silver\"}}",
+    "{\"id\":\"acct-b\",\"runtime\":\"claude\",\"home\":\"homes/acct-b\",\"access\":{\"kind\":\"subscription\"},\"models\":[\"claude-sonnet-5-5\"],\"labels\":{\"tier\":\"gold\"}}",
+  ]
+  for tier in ["gold", "silver"] {
+    let c = RnCase::{ profiles, status: [0, 0], policy: rn_only(tier), station_egress: "", model: "claude-opus-5-5" }
+    let cfg = rn_cfg(c)
+    let (db, owner) = summary_station("pbt-route-model", cfg)
+    sched_must(sched_policy_merge(db, "w1", SchedPolicy::{ ..sched_kept(c.policy), epoch: 1L }) is Ok(_), "the policy kept")
+    let got = rn_pick(db, owner, cfg, [], c.model)
+    db.close()
+    if tier == "gold" {
+      sched_must(got is Err(_), "a policy taking only the Sonnet account picked " + got.unwrap_or(""))
+    } else {
+      match got {
+        Ok(id) => sched_must(id == "acct-a", "a policy taking only acct-a picked " + id)
+        Err(e) => panic("a policy taking only acct-a refused: " + e)
+      }
+    }
+    match rn_check(c) {
+      Some(f) => panic(f.property_id + ": " + f.detail)
+      None => ()
+    }
+  }
+}
+
+/// A policy in force whose one route tier takes only accounts labelled `tier`.
+fn rn_only(tier : String) -> String {
+  "{\"version\":1,\"mode\":\"enforce\",\"pools\":[],\"rules\":[{\"id\":\"route\",\"match\":{\"kind\":\"turn_account_route\"},\"tiers\":[{\"name\":\"t0\",\"constraints\":[\"account.labels[\\\"tier\\\"] == \\\"" + tier + "\\\"\"]}]}]}"
 }
 
 test "pbt route: a policy picks only among accounts signed in, never one asked to sign in again" {
