@@ -876,11 +876,11 @@ fn try_fold_opening(w : World, job : ConnectPostJob, pending : PendingOpening, r
 }
 
 fn run_connect_post_job(w : World, job : ConnectPostJob) -> Unit {
-  let body = if host_runtime::cancelled(job.stop) {
-    text_result("station stopping", true)
+  let (body, committed_opt) : (base_codec::Json, Option[ConnectPostCommitted]) = if host_runtime::cancelled(job.stop) {
+    (text_result("station stopping", true), None)
   } else {
     match connect_post_check_about_off_actor(job) {
-      Err(e) => text_result(e, true)
+      Err(e) => (text_result(e, true), None)
       Ok(saw_pending_card) => {
         // Claim opening-fold only AFTER pre-send validation passes so rejected or queue-full posts never consume it.
         let folded = if job.can_fold_opening {
@@ -892,13 +892,10 @@ fn run_connect_post_job(w : World, job : ConnectPostJob) -> Unit {
           None
         }
         match folded {
-          Some(Ok(committed)) => {
-            notify_connect_post_committed(job, committed)
-            text_result(committed.text, false)
-          }
-          Some(Err(e)) => text_result(e, true)
+          Some(Ok(committed)) => (text_result(committed.text, false), Some(committed))
+          Some(Err(e)) => (text_result(e, true), None)
           None => match (if job.can_fold_opening { connect_post_check_about_off_actor(job) } else { match connect_post_verify_before_send(job) { Ok(()) => Ok(saw_pending_card); Err(e) => Err(e) } }) {
-            Err(e) => text_result(e, true)
+            Err(e) => (text_result(e, true), None)
             Ok(eff_saw_card) => {
               let mut staged_cleanup : Array[(String, String)] = []
               let mut posted_attachments : Option[String] = None
@@ -926,7 +923,7 @@ fn run_connect_post_job(w : World, job : ConnectPostJob) -> Unit {
                     } else {
                       if outcome.delivered_text || outcome.delivered_attachments_json.is_some() {
                         let pseq = persist_weixin_partial_outbound(w, job, outcome)
-                        if job.turn_id != "" && job.box.send(Request::StateWriteDone(job.session, job.turn_id, "", 0L, false, true, 0L, pseq)) { wake() }
+                        if job.turn_id != "" && job.box.send(Request::StateWriteDone(job.session, job.turn_id, "", 0L, false, true, 0L, pseq, None)) { wake() }
                       }
                       Err(outcome.error)
                     }
@@ -948,7 +945,7 @@ fn run_connect_post_job(w : World, job : ConnectPostJob) -> Unit {
               }
               cleanup_connect_staged(staged_cleanup)
               match post_res {
-                Err(e) => text_result(e, true)
+                Err(e) => (text_result(e, true), None)
                 Ok(posted_ts) => {
                   let parsed_args = match base_codec::json_parse(job.args_str) { Ok(v) => v; Err(_) => base_codec::json_obj([]) }
                   let now = clock_now_ms(w)
@@ -963,11 +960,8 @@ fn run_connect_post_job(w : World, job : ConnectPostJob) -> Unit {
                     }
                   }
                   match db_res {
-                    Ok(committed) => {
-                      notify_connect_post_committed(job, committed)
-                      text_result(committed.text, false)
-                    }
-                    Err(e) => text_result(e, true)
+                    Ok(committed) => (text_result(committed.text, false), Some(committed))
+                    Err(e) => (text_result(e, true), None)
                   }
                 }
               }
@@ -991,7 +985,11 @@ fn run_connect_post_job(w : World, job : ConnectPostJob) -> Unit {
     id: match base_codec::json_parse(job.rid) { Ok(v) => v; Err(_) => base_codec::json_null() },
     result,
   }
-  let _ = job.done.send(reply(200, rpc.to_json()))
+  let rep = reply(200, rpc.to_json())
+  match committed_opt {
+    Some(committed) => notify_connect_post_committed(job, committed, done_rep=Some((job.done, rep)))
+    None => { let _ = job.done.send(rep) }
+  }
 }
 
 // Checks whether a `chat_post` targets a Slack or Feishu connect (existing thread or new Feishu chat).
