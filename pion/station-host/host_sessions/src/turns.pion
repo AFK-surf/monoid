@@ -500,7 +500,7 @@ fn start_runner(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner 
   let steerable = is_steerable_runtime(spec.runtime, text_column(row,"runtime"), compact)
   let run = Running::{progress_post:false, progress_seq: 0L,pending:None,tried:prior,profile:profile_id,prompt:given,steerable:steerable,stop:stop,turn:turn,input:steer,unread:false,unread_threads:Map::new(),held:Map::new(),next_held:0,thread_id:0L,trigger_ts:"",opening:true}
   let skills_dir = if is_external_plugin_session(db, key) { None } else { launch_workspace_skills(owner.data, row, home_workspace(w, owner.data)).unwrap_or(None) }
-  let input = RunnerInput::{compact:compact,data:owner.data,profile_home:home,mcp_url:"http://127.0.0.1:"+owner.port.to_string()+"/mcp",credential:text_column(row,"token"),model:asked_model(w,owner.data,row),effort:text_column(row,"effort"),instructions:instructions,skills_dir:skills_dir,resume:resume_id,sessions:owner.box,inbox:steer,events:owner.events,key:key,turn:turn,stop:stop}
+  let input = RunnerInput::{compact:compact,data:owner.data,profile_home:home,mcp_url:"http://127.0.0.1:"+owner.port.to_string()+"/mcp",credential:text_column(row,"token"),model:asked_model(w,db,owner.data,row),effort:text_column(row,"effort"),instructions:instructions,skills_dir:skills_dir,resume:resume_id,sessions:owner.box,inbox:steer,events:owner.events,key:key,turn:turn,stop:stop}
   match owner.hooks {
     Some(h) => match h.runner_launches {
       Some(launch_ch) => {

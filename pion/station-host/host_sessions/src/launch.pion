@@ -196,11 +196,24 @@ pub fn prepare_runner_binary(_w : World, source : String) -> String {
 fn optional(s : String) -> Option[String] { if s == "" { None } else { Some(s) } }
 
 // The model a session's turn asks of its runtime: the chat's, else (Antigravity CLI: agy.ts `options.model ??
-// profileModel`) its profile's.
-fn asked_model(w : World, data : String, row : Map[String,base_codec::Json]) -> String {
+// profileModel`) its profile's effective default after live check.models filtering.
+fn asked_model_with_config(cfg : base_codec::Json, db : sql_db::Db, data : String, row : Map[String,base_codec::Json]) -> String {
   let own = text_column(row,"model")
   if own != "" || text_column(row,"runtime") != "agy" { return own }
-  match profile_config(w,data,text_column(row,"profile"),"agy") { Ok(p) => p.model.unwrap_or(""); Err(_) => "" }
+  let pid = text_column(row,"profile")
+  match parse_profile_config(cfg,data,pid,"agy") {
+    Ok(p) => apply_agy_live_catalog(p, "agy", candidate_health(db, pid).check).model.unwrap_or("")
+    Err(_) => ""
+  }
+}
+
+fn asked_model(w : World, db : sql_db::Db, data : String, row : Map[String,base_codec::Json]) -> String {
+  let own = text_column(row,"model")
+  if own != "" || text_column(row,"runtime") != "agy" { return own }
+  match disk_json(w,data + "/config.json") {
+    Ok(cfg) => asked_model_with_config(cfg,db,data,row)
+    Err(_) => ""
+  }
 }
 
 fn profile_config(w : World, data : String, id : String, runtime : String) -> Result[station_drivers::Profile,String] {
@@ -497,7 +510,15 @@ fn resolve_served_profile(base_profile : station_drivers::Profile, served_endpoi
 fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, site : String, row : Map[String,base_codec::Json], lent : Option[String], in_process_runner : Bool = false, served_endpoint~ : Option[String] = None) -> Result[(station_drivers::DriverLaunchSpec,String,String),String] {
   let runtime = text_column(row,"runtime")
   let profile_id = text_column(row,"profile")
-  let profile = resolve_served_profile(profile_config(w,data,profile_id,runtime)?, served_endpoint)
+  let raw_profile = profile_config(w,data,profile_id,runtime)?
+  let check = candidate_health(db, profile_id).check
+  let row_pinned = match sql_db::row_val(row, "profile_pinned") { Num(n, _) => n != 0.0; _ => false }
+  match agy_live_catalog_launch_refusal(raw_profile, runtime, check, optional(text_column(row, "model")), row_pinned) {
+    Some(why) => return Err(why)
+    None => ()
+  }
+  let live_profile = apply_agy_live_catalog(raw_profile, runtime, check)
+  let profile = resolve_served_profile(live_profile, served_endpoint)
   let raw_profile = profile_entry_json(w,data,profile_id)
   let home = home_workspace(w,data)
   if !session_member(w,data,optional(text_column(row,"ws"))) { return Err("station is not a member of the session workspace") }

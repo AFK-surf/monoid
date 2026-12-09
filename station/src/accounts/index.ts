@@ -2985,7 +2985,7 @@ export class Accounts {
   refreshModels(id: string): void {
     const profile = this.profile(id);
     if (!profile || profile.enabled === false) return;
-    if (borrowed(profile) && this.deps.shared) {
+    if (borrowed(profile) && accessKind(profile) === "subscription" && this.deps.shared) {
       this.background.spawn(() => this.checkBorrowed(profile, stationLang()).catch(() => undefined));
     } else {
       this.background.spawn(() => this.askedCheck(profile.id, stationLang()).catch(() => undefined));
