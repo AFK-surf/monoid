@@ -328,7 +328,7 @@ fn handle_auth_failure_ended(
       }
       match res {
         Ok(_) => true
-        Err(open_err) => handle_open_failure_failover(w_opt, group_opt, engine, db, owner, row, key, run.turn, run.prompt, open_err, run.pending, run.thread_id, run.trigger_ts, now_ms, on_start=on_start, prior_tried=next_tried)
+        Err(open_err) => handle_open_failure_failover(w_opt, group_opt, engine, db, owner, row, key, run.turn, run.prompt, open_err, run.relaunch_pending(), run.thread_id, run.trigger_ts, now_ms, on_start=on_start, prior_tried=next_tried)
       }
     }
     AuthAwaitCheck => {
@@ -528,7 +528,7 @@ fn settle_auth_recheck_failed_switch(
   match on_start(updated, wt.run.turn, wt.run.prompt, next_tried) {
     Ok(_) => {
       if owner.active.contains(wt.key) {
-        owner.active[wt.key].pending = wt.run.pending
+        owner.active[wt.key].pending = wt.run.relaunch_pending()
         owner.active[wt.key].thread_id = wt.run.thread_id
         owner.active[wt.key].trigger_ts = wt.run.trigger_ts
       }
@@ -589,7 +589,7 @@ fn settle_auth_recheck_waiters(
     retry_tried.push(wt.run.profile)
     match start_runner(w, s, engine, db, owner, row, wt.key, wt.run.turn, wt.run.prompt, false, retry_tried) {
       Ok(_) => if owner.active.contains(wt.key) {
-        owner.active[wt.key].pending = wt.run.pending
+        owner.active[wt.key].pending = wt.run.relaunch_pending()
         owner.active[wt.key].thread_id = wt.run.thread_id
         owner.active[wt.key].trigger_ts = wt.run.trigger_ts
       }

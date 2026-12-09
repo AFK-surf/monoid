@@ -21,7 +21,6 @@ struct PendingToolsRetry {
   due_ms : Int64
   thread_id : Int64
   trigger_ts : String
-  pending : Option[PendingInput]
 }
 
 struct ToolsReachState {
@@ -306,6 +305,10 @@ fn tools_unreachable_switch(
   }
 }
 
+// The turn that starts the process again for its tools, its prompt `TOOLS_LOST` alone. What the turn before was given and
+// never wrote (a steer still in its input when it ended) is not carried: the new turn's `Written` acknowledges only its
+// own prompt, and those deliveries, still undelivered, are given to it as steers or to the next turn (as actor_run_turn's
+// resume turn starts with no input).
 fn start_tools_resume_turn(
   w_opt : Option[World],
   s_opt : Option[Scope],
@@ -317,7 +320,6 @@ fn start_tools_resume_turn(
   thread_val : base_codec::Json,
   thread_id : Int64,
   trigger_ts : String,
-  pending : Option[PendingInput],
   now_ms : Int64,
   finish_prev : Bool,
   on_start~ : Option[(Map[String, base_codec::Json], String, String, Array[String]) -> Result[Unit, String]] = None,
@@ -357,7 +359,6 @@ fn start_tools_resume_turn(
       if owner.active.contains(key) {
         owner.active[key].thread_id = thread_id
         owner.active[key].trigger_ts = trigger_ts
-        owner.active[key].pending = pending
       }
       true
     }
@@ -470,7 +471,7 @@ fn handle_tools_unheard_turn_end(
   let restarts = owner.failover.tools.restarts.get(key).unwrap_or(0)
   if restarts == 0 {
     owner.failover.tools.restarts.set(key, 1)
-    if start_tools_resume_turn(w_opt, s_opt, engine, db, owner, key, run.turn, sql_db::row_val(row, "thread"), run.thread_id, run.trigger_ts, run.pending, now_ms, true, on_start=on_start) {
+    if start_tools_resume_turn(w_opt, s_opt, engine, db, owner, key, run.turn, sql_db::row_val(row, "thread"), run.thread_id, run.trigger_ts, now_ms, true, on_start=on_start) {
       return ToolsHandled
     }
     return ToolsGiveUp
@@ -483,7 +484,6 @@ fn handle_tools_unheard_turn_end(
       due_ms: now_mono_ms + TOOLS_RETRY_DELAY_MS,
       thread_id: run.thread_id,
       trigger_ts: run.trigger_ts,
-      pending: run.pending,
     })
     return ToolsHandled
   }
@@ -491,7 +491,7 @@ fn handle_tools_unheard_turn_end(
   match tools_unreachable_switch(w_opt, db, owner, key, run.profile, runtime, now_ms) {
     Some(_) => {
       let _ = owner.nudging.remove(key)
-      if start_tools_resume_turn(w_opt, s_opt, engine, db, owner, key, run.turn, sql_db::row_val(row, "thread"), run.thread_id, run.trigger_ts, run.pending, now_ms, true, on_start=on_start) {
+      if start_tools_resume_turn(w_opt, s_opt, engine, db, owner, key, run.turn, sql_db::row_val(row, "thread"), run.thread_id, run.trigger_ts, now_ms, true, on_start=on_start) {
         return ToolsHandled
       }
       ToolsGiveUp
@@ -519,7 +519,7 @@ fn fire_due_tools_retry_with(
   for item in due {
     if owner.active.contains(item.key) { continue }
     let thread_val = if item.thread_id > 0L { sql_db::int64_to_json(item.thread_id) } else { base_codec::json_null() }
-    if start_tools_resume_turn(w_opt, s_opt, engine, db, owner, item.key, "", thread_val, item.thread_id, item.trigger_ts, item.pending, now_ms, false, on_start=on_start) {
+    if start_tools_resume_turn(w_opt, s_opt, engine, db, owner, item.key, "", thread_val, item.thread_id, item.trigger_ts, now_ms, false, on_start=on_start) {
       fired += 1
     }
   }

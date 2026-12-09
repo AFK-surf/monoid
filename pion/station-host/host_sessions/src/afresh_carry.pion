@@ -385,7 +385,7 @@ fn resume_rate_limit_switch(
             row: row,
             turn: run.turn,
             tried: run.tried,
-            pending: run.pending,
+            pending: run.relaunch_pending(),
             thread_id: run.thread_id,
             trigger_ts: run.trigger_ts,
             now_ms: now_ms,
@@ -407,7 +407,7 @@ fn resume_rate_limit_switch(
   }
   match res {
     Ok(_) => true
-    Err(open_err) => handle_open_failure_failover(w_opt, group_opt, engine, db, owner, row, key, run.turn, prompt, open_err, run.pending, run.thread_id, run.trigger_ts, now_ms, on_start=on_start, prior_tried=run.tried)
+    Err(open_err) => handle_open_failure_failover(w_opt, group_opt, engine, db, owner, row, key, run.turn, prompt, open_err, run.relaunch_pending(), run.thread_id, run.trigger_ts, now_ms, on_start=on_start, prior_tried=run.tried)
   }
 }
 
