@@ -61,7 +61,9 @@
   without trusting the cloud: devices and stations verify signatures locally and pin monotonically. Once a personal
   lock receives a `cas: true` or `replace` write, it latches into strict linear CAS mode (`personal-lock-strict`):
   conflicting writes return 409 with `{ head, entries }`, and replacing an existing genesis requires explicit
-  `replace: <currentGenesis>`. `Account` DO pushes `personal_lock` on `/v1/events` and sends a stateless
+  `replace: <currentGenesis>`. A write with `reconcile: true` that does not extend the kept chain replaces it only with
+  the chain `personChain` chooses among both, where that holds every entry written, hangs off the kept genesis or an
+  entry kept, and differs from it (`tryReconcile`): a fork from before the CAS settled by the rules, never by the cloud. `Account` DO pushes `personal_lock` on `/v1/events` and sends a stateless
   `person_lock` wakeup hint to member workspaces' stations (which read authoritative chains from `Account` DO via
   `person_lock.get`; when an Account DO stays unreachable past inline retries, Cloud replies with
   `{ type: "person_lock_retry", sub, root }` instead of closing the socket so stations back off per root). Workspace locks latch into strict linear CAS (`workspaces.lock_strict = 1`) on their first

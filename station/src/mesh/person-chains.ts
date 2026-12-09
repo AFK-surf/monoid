@@ -285,19 +285,21 @@ export class PersonChains {
 
   /// Serialized durable-before-publish commit for cloud presence sync: shares `#evalTake` and the single `#writing`
   /// serialization slot with `#flush`, so a candidate write NEVER races with or overwrites a newer acknowledged `take`,
-  /// and a disk failure leaves memory and listeners untouched at the durable head.
+  /// and a disk failure leaves memory and listeners untouched at the durable head. `fork` as `take`'s: what the cloud's
+  /// CAS ordered is another keeper's (cloud/person-sync.ts), chosen among with all kept, so nothing kept is lost.
   takeDurable(
     genesis: string,
     sub: string,
     brought: unknown[],
     ws: string | null = null,
     write: (path: string, data: string) => Promise<void> = writePrivateSoon,
+    fork = false,
   ): Promise<{ took: PersonTook; changed: boolean }> {
     const run = async (): Promise<{ took: PersonTook; changed: boolean }> => {
       for (;;) {
         if (this.#writing !== null) await this.#writing.catch(() => {});
         const versionBefore = this.#version;
-        const { had, past, t, on } = this.#evalTake(genesis, sub, brought, ws, false, false);
+        const { had, past, t, on } = this.#evalTake(genesis, sub, brought, ws, fork, false);
         if (t.kept.entries.length === 0) return { took: { chain: had ?? [], taken: 0, off: t.off, on: false }, changed: false };
         if (past) throw new PersonFull(sub);
         const heardSet = new Set(this.#heard.get(genesis) ?? []);

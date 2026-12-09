@@ -58,9 +58,12 @@ fn pp_settle(a : Plane, b : Plane, legacy : Bool, now : Int64, secs : Int64) -> 
   debug_assert(false, "the two stations kept exchanging")
 }
 
-fn pp_store(dir : String, me : String, other : String, ws : String) -> station_cloud::CloudStore {
+// The stations of these tests are on another control plane (`provider` comma) unless `comma` is false: on still.fail's
+// own plane a workspace whose chain did not move has its people's logs kept level by the plane alone
+// (`person_cloud_level`), never by its stations.
+fn pp_store(dir : String, me : String, other : String, ws : String, comma : Bool = true) -> station_cloud::CloudStore {
   let fs = FaultFs::new()
-  fs.files.set(dir + "/mesh/cloud.json", "{\"origin\":\"http://127.0.0.1\",\"station\":\"" + me + "\",\"workspace\":\"" + ws + "\",\"workspace_name\":\"T\",\"name\":\"x\",\"relay_url\":\"\",\"relay_urls\":[],\"grant_keys\":{\"keys\":[]},\"peers\":[{\"id\":\"" + me + "\",\"name\":\"me\",\"ips\":[]},{\"id\":\"" + other + "\",\"name\":\"other\",\"ips\":[]}],\"revocations\":[]}")
+  fs.files.set(dir + "/mesh/cloud.json", "{\"origin\":\"http://127.0.0.1\",\"provider\":\"" + (if comma { "comma" } else { "stillfail" }) + "\",\"station\":\"" + me + "\",\"workspace\":\"" + ws + "\",\"workspace_name\":\"T\",\"name\":\"x\",\"relay_url\":\"\",\"relay_urls\":[],\"grant_keys\":{\"keys\":[]},\"peers\":[{\"id\":\"" + me + "\",\"name\":\"me\",\"ips\":[]},{\"id\":\"" + other + "\",\"name\":\"other\",\"ips\":[]}],\"revocations\":[]}")
   let store = station_cloud::CloudStore::open(dir, fs.as_fs())
   store.peers_current = true
   store
@@ -276,7 +279,7 @@ test "parity(person-carry): restart persistence preserves chains and workspaces 
   let ws2 = "ws-pc-2"
   let fs_a = FaultFs::new()
   fs_a.files.set("/a/mesh/cloud.json",
-    "{\"origin\":\"http://127.0.0.1\",\"station\":\"" + st_a + "\",\"workspace\":\"" + ws1 + "\",\"workspace_name\":\"T1\",\"name\":\"a\"," +
+    "{\"origin\":\"http://127.0.0.1\",\"provider\":\"comma\",\"station\":\"" + st_a + "\",\"workspace\":\"" + ws1 + "\",\"workspace_name\":\"T1\",\"name\":\"a\"," +
     "\"relay_url\":\"\",\"relay_urls\":[],\"grant_keys\":{\"keys\":[]},\"peers\":[{\"id\":\"" + st_a + "\",\"name\":\"a\",\"ips\":[]},{\"id\":\"" + st_b + "\",\"name\":\"b\",\"ips\":[]}],\"revocations\":[]," +
     "\"joined\":[{\"workspace\":\"" + ws2 + "\",\"workspace_name\":\"T2\",\"name\":\"a\",\"grant_keys\":{\"keys\":[]},\"peers\":[{\"id\":\"" + st_a + "\",\"name\":\"a\",\"ips\":[]}],\"revocations\":[]}]}")
   let store_a1 = station_cloud::CloudStore::open("/a", fs_a.as_fs())
@@ -314,7 +317,7 @@ test "parity(person-forks): two stations exchanging diverging personal-lock fork
   let fs_a = FaultFs::new()
   let fs_b = FaultFs::new()
   let mk_cloud = fn(me : String, other : String) -> String {
-    "{\"origin\":\"http://127.0.0.1\",\"station\":\"" + me + "\",\"workspace\":\"" + ws + "\",\"workspace_name\":\"T\",\"name\":\"s\"," +
+    "{\"origin\":\"http://127.0.0.1\",\"provider\":\"comma\",\"station\":\"" + me + "\",\"workspace\":\"" + ws + "\",\"workspace_name\":\"T\",\"name\":\"s\"," +
     "\"relay_url\":\"\",\"relay_urls\":[],\"grant_keys\":{\"keys\":[]},\"peers\":[{\"id\":\"" + me + "\",\"name\":\"me\",\"ips\":[]},{\"id\":\"" + other + "\",\"name\":\"other\",\"ips\":[]}],\"revocations\":[]}"
   }
   fs_a.files.set("/a/mesh/cloud.json", mk_cloud(st_a, st_b))
@@ -370,7 +373,7 @@ test "parity(person-presence-sync): Plane presence open batches person_lock.get 
   let form_of = fn(j : base_codec::Json) -> form::Json { match form::parse_json(base_codec::json_stringify(j)) { Ok(f) => f; Err(_) => form::Json::Null } }
 
   // 1) Stillfail provider: real Plane::completed WS-open branch queues initial person_lock.get for kept root, and wakeup triggers person_lock.get.
-  let store_sf = pp_store("/sf", st_a, st_a, ws)
+  let store_sf = pp_store("/sf", st_a, st_a, ws, comma=false)
   match take_person_chain(store_sf, "alice", ws, [form_of(e0)], true, secs.to_double()) { Ok(_) => (); Err((_, why)) => panic(why) }
   let p_sf = lo_plane(store_sf, 310, st_a, false)
   p_sf.sending = -99L

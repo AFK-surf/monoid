@@ -238,7 +238,8 @@ test "person_sync: malicious cloud refused on unpinned genesis, forgery, rollbac
     None => assert_true(false)
   }
 
-  // 4. Fork / aside injection at seq=1 signed by dev1 -> REFUSED (head unchanged, zero aside).
+  // 4. A fork at seq=1 signed by dev1: taken as another keeper's, the rules' fork choice between the two children of
+  // one signer deciding (by their hashes), the other kept aside; nothing lost, nothing rolled back.
   let fork_e1 = ps_make_add_device("alice", ps_dev1_seed, 1.0, g0_h, 1700000099.0, dev3_pub, "forked")
   let fork_frame = form::json_stringify(form::Json::Obj([
     ("type", form::Json::Str("person_lock")),
@@ -247,13 +248,24 @@ test "person_sync: malicious cloud refused on unpinned genesis, forgery, rollbac
     ("entries", form::Json::Arr([g0_e0, fork_e1])),
   ]))
   let r_fork = apply_text_frame(store, fork_frame, 1700000103L)
-  assert_true(r_fork.person_changed.length() == 0)
-  assert_true(r_fork.person_reply_root == None)
-  match store.person_chain_by_genesis(g0_h) {
-    Some(kept) => assert_true(kept.length() == 2 && hash_of_entry(kept[1]) == g0_h1)
-    None => assert_true(false)
+  let fork_h = hash_of_entry(fork_e1)
+  let on_kept = match store.person_chain_by_genesis(g0_h) {
+    Some(kept) => {
+      assert_true(kept.length() == 2)
+      hash_of_entry(kept[1])
+    }
+    None => ""
   }
-  assert_true(store.person_chains_aside is None)
+  assert_true(on_kept == g0_h1 || on_kept == fork_h)
+  let other_h = if on_kept == g0_h1 { fork_h } else { g0_h1 }
+  match form::json_field(store.person_chains_aside, g0_h) {
+    Some(form::Json::Arr(xs)) => assert_true(xs.length() == 1 && hash_of_entry(xs[0]) == other_h)
+    _ => assert_true(false)
+  }
+  assert_true(r_fork.person_reply_root == (if on_kept == fork_h { Some(("alice", g0_h)) } else { None }))
+  // (the rest of this test as on the chain dev1 began: put back to it, aside cleared)
+  store.set_person_chains([(g0_h, [g0_e0, g0_e1])])
+  store.person_chains_aside = None
 
   // 5. Valid duplicate reply whose last entry is already on the active chain still clears retry state.
   let dup_frame = form::json_stringify(form::Json::Obj([
@@ -1055,4 +1067,102 @@ test "person recovery succession advances chosen() across A->B->C, chainPaths, a
   }
   assert_true(personal_vault_lock(ws, src_from_a).persons.get("alice") == Some(ge))
   assert_true(personal_vault_lock(ws, src_from_b).persons.get("alice") == Some(ge))
+}
+
+fn ps_reply(sub : String, head_seq : Double, head_hash : String, genesis : String, entries : Array[form::Json]) -> String {
+  form::json_stringify(form::Json::Obj([
+    ("type", form::Json::Str("person_lock")),
+    ("sub", form::Json::Str(sub)),
+    ("head", form::Json::Obj([("seq", form::Json::Num(head_seq)), ("hash", form::Json::Str(head_hash)), ("genesis", form::Json::Str(genesis))])),
+    ("entries", form::Json::Arr(entries)),
+  ]))
+}
+
+fn ps_kept_hashes(store : CloudStore, genesis : String) -> Array[String] {
+  let out : Array[String] = []
+  match store.person_chain_by_genesis(genesis) {
+    Some(ch) => { for e in ch { out.push(hash_of_entry(e)) } }
+    None => ()
+  }
+  out
+}
+
+test "person_sync: a station on the losing branch of a fork from before the cloud's CAS asks the whole once and goes over to the winning branch; a lying head asks once for each pair of heads, never in a loop" {
+  let mem = MemCloudFs::new()
+  let fs = mem.as_fs()
+  let _ = write_state("/d", sample_cloud_state("ws_fork"), fs)
+  let store = CloudStore::open("/d", fs)
+  let retries = PersonLockRetries::new()
+  // dev1 begins alice's log and adds dev2; at seq 2 dev1 takes dev2 off (`win2`, a removal: the branch the rules
+  // prefer) while dev2 adds dev3 (`lose2`); `win3` goes on from `win2`.
+  let g = ps_make_genesis("alice", ps_dev1_seed, 1700000000.0, "dev-1")
+  let gh = hash_of_entry(g)
+  let dev2_pub = ps_pub_of(ps_dev2_seed)
+  let dev3_pub = ps_pub_of(ps_dev3_seed)
+  let add_b = ps_make_add_device("alice", ps_dev1_seed, 1.0, gh, 1700000010.0, dev2_pub, "dev-2")
+  let add_h = hash_of_entry(add_b)
+  let win2 = ps_make_remove_device("alice", ps_dev1_seed, 2.0, add_h, 1700000020.0, dev2_pub)
+  let win3 = ps_make_add_device("alice", ps_dev1_seed, 3.0, hash_of_entry(win2), 1700000030.0, dev3_pub, "dev-3")
+  let lose2 = ps_make_add_device("alice", ps_dev2_seed, 2.0, add_h, 1700000021.0, dev3_pub, "dev-3")
+  store.set_person_chains([(gh, [g, add_b, lose2])])
+  let _ = store.save_person_chains()
+
+  // Asked after its head, the cloud says nothing more, its head `win2`: the whole asked, once.
+  let r1 = apply_text_frame(store, ps_reply("alice", 2.0, hash_of_entry(win2), gh, []), 1700000100L)
+  assert_true(r1.person_changed.length() == 0)
+  let ask = retries.whole_ask(r1.person_whole)
+  match ask {
+    Some(f) => {
+      let t = base_codec::json_stringify(f)
+      assert_true(t.contains("\"type\":\"person_lock.get\"") && t.contains("\"after\":-1") && t.contains(gh))
+    }
+    None => assert_true(false)
+  }
+  let r1b = apply_text_frame(store, ps_reply("alice", 2.0, hash_of_entry(win2), gh, []), 1700000101L)
+  assert_true(retries.whole_ask(r1b.person_whole) is None)
+
+  // A delta it cannot join (`win3`, its parent not here): nothing taken, the whole still wanted but asked no more.
+  let r2 = apply_text_frame(store, ps_reply("alice", 3.0, hash_of_entry(win3), gh, [win3]), 1700000102L)
+  assert_true(r2.person_changed.length() == 0)
+  assert_true(ps_kept_hashes(store, gh) == [gh, add_h, hash_of_entry(lose2)])
+  match retries.whole_ask(r2.person_whole) {
+    Some(_) => ()
+    None => assert_true(false)
+  }
+  let r2b = apply_text_frame(store, ps_reply("alice", 3.0, hash_of_entry(win3), gh, [win3]), 1700000103L)
+  assert_true(retries.whole_ask(r2b.person_whole) is None)
+
+  // The whole: the winning branch taken, on disk, the losing one aside.
+  let r3 = apply_text_frame(store, ps_reply("alice", 3.0, hash_of_entry(win3), gh, [g, add_b, win2, win3]), 1700000104L)
+  assert_true(r3.person_changed.length() == 1)
+  assert_true(r3.person_whole is None)
+  assert_true(ps_kept_hashes(store, gh) == [gh, add_h, hash_of_entry(win2), hash_of_entry(win3)])
+  match form::json_field(store.person_chains_aside, gh) {
+    Some(form::Json::Arr(xs)) => assert_true(xs.length() == 1 && hash_of_entry(xs[0]) == hash_of_entry(lose2))
+    _ => assert_true(false)
+  }
+  let reread = CloudStore::open("/d", fs)
+  assert_true(ps_kept_hashes(reread, gh) == [gh, add_h, hash_of_entry(win2), hash_of_entry(win3)])
+
+  // The losing branch from the cloud now moves nothing back; a made-up head asks the whole once a pair of heads.
+  let r4 = apply_text_frame(store, ps_reply("alice", 2.0, hash_of_entry(lose2), gh, [g, add_b, lose2]), 1700000105L)
+  assert_true(r4.person_changed.length() == 0)
+  assert_true(ps_kept_hashes(store, gh) == [gh, add_h, hash_of_entry(win2), hash_of_entry(win3)])
+  let fake = "abababababababababababababababababababababababababababababababab"
+  let mut asked = 0
+  for i in 0..<5 {
+    let r = apply_text_frame(store, ps_reply("alice", 9.0, fake, gh, []), 1700000110L + i.to_int64())
+    match retries.whole_ask(r.person_whole) { Some(_) => asked = asked + 1; None => () }
+  }
+  assert_true(asked == 1)
+  // Not for a genesis not kept, nor another person's.
+  let other = ps_make_genesis("bob", ps_dev3_seed, 1700000000.0, "bob-1")
+  let r5 = apply_text_frame(store, ps_reply("bob", 0.0, fake, hash_of_entry(other), []), 1700000120L)
+  assert_true(r5.person_whole is None)
+  let r6 = apply_text_frame(store, ps_reply("mallory", 0.0, fake, gh, []), 1700000121L)
+  assert_true(r6.person_whole is None)
+  // A closed socket (`clear`) lets the same heads ask again.
+  retries.clear()
+  let r7 = apply_text_frame(store, ps_reply("alice", 9.0, fake, gh, []), 1700000130L)
+  match retries.whole_ask(r7.person_whole) { Some(_) => (); None => assert_true(false) }
 }

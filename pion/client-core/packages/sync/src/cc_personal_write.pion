@@ -5,7 +5,8 @@
 // cloud's linear CAS first (`POST /v1/me/personal-lock {entries, cas: true}` within `CLOUD_WRITE_MS`; a `409`'s chain
 // checked and pinned only where it goes on from the chain pinned, never another root's; the cloud behind on this chain
 // caught up; a lost answer read back; on a root the cloud replaced only `device.remove` goes on, against the root
-// pinned), pinned only after (`personal_pin_k`), then brought to the person's stations (`POST /lock/person {chain}`)
+// pinned; a fork from before the cloud's CAS whose branch the cloud holds loses by the rules to the one pinned: the
+// pinned branch from where they part put to it once with `reconcile`, `settleFork`), pinned only after (`personal_pin_k`), then brought to the person's stations (`POST /lock/person {chain, keep}`)
 // without waiting on one that does not answer. One entry at a time (`in_personal_turn`); one that lost its place signed
 // again only as `again_of` says.
 
@@ -284,6 +285,8 @@ fn ClientCore::personal_commit_k(
   once : Bool,
   k : (PersonalCommit) -> Unit,
   stands : Option[() -> Bool] = None,
+  reconciled : Bool = false,
+  deadline_at : Int64 = 0L,
 ) -> Unit {
   let sub = fence.sub
   let c = native_lock_crypto()
@@ -292,7 +295,8 @@ fn ClientCore::personal_commit_k(
     return
   }
   let prefix_len = lock_entry_seq(adding[0])
-  let deadline : Int64 = self.rt.now() + CLOUD_WRITE_MS.to_int64()
+  // (one deadline for the whole commit, a fork settled on the way (`reconciled`) included)
+  let deadline : Int64 = if deadline_at > 0L { deadline_at } else { self.rt.now() + CLOUD_WRITE_MS.to_int64() }
   let remaining = fn() -> Int {
     let left = deadline - self.rt.now()
     if left <= 0L { 0 } else if left > CLOUD_WRITE_MS.to_int64() { CLOUD_WRITE_MS } else { left.to_int() }
@@ -319,7 +323,7 @@ fn ClientCore::personal_commit_k(
   let all_present = fn(entries : Array[form::Json], wanted : Array[form::Json]) -> Bool { lock_all_present(entries, wanted, c) }
   // One POST, sent again where the cloud limited it (`rate_limited`), within the deadline, room kept for the read that
   // finds out what a lost answer did.
-  let post = fn(entries : Array[form::Json], root : Option[String], pk : (CloudLockStep) -> Unit) -> Unit {
+  let post = fn(entries : Array[form::Json], root : Option[String], reconcile : Bool, pk : (CloudLockStep) -> Unit) -> Unit {
     let arr : Array[base_codec::Json] = []
     for i in 0..<entries.length() {
       arr.push(form_to_codec(entries[i]))
@@ -327,7 +331,7 @@ fn ClientCore::personal_commit_k(
     let fields : Array[(String, base_codec::Json)] = [("entries", base_codec::json_arr(arr)), ("cas", base_codec::json_bool(true))]
     match root {
       Some(r) => fields.push(("root", base_codec::json_str(r)))
-      None => ()
+      None => if reconcile { fields.push(("reconcile", base_codec::json_bool(true))) }
     }
     let body = base_codec::json_obj(fields)
     self.personal_post_try(PersonalPostTry::{ sub, body, once, remaining, may, send_stale, pk }, 0)
@@ -375,7 +379,7 @@ fn ClientCore::personal_commit_k(
   }
   // The commit on one root (`runOnRoot`): None for the cloud's active root, Some(root) for one it replaced.
   let run_on_root = fn(root : Option[String], rk : (Result[PersonalCommit, protocol::CoreError]) -> Unit) -> Unit {
-    post(adding, root, fn(first : CloudLockStep) -> Unit {
+    post(adding, root, false, fn(first : CloudLockStep) -> Unit {
       match stale() {
         Some(e) => {
           rk(Ok(PersonalCommit::Failed(e, true)))
@@ -433,9 +437,10 @@ fn ClientCore::personal_commit_k(
                 return
               }
               self.personal_advance_k(fence, cloud_entries, fn(adv : Result[PersonalAdvance, protocol::CoreError]) -> Unit {
-                let moved = match adv {
-                  Ok(PersonalAdvance::Advanced) => true
-                  Ok(_) => false
+                let (moved, same) = match adv {
+                  Ok(PersonalAdvance::Advanced) => (true, false)
+                  Ok(PersonalAdvance::SameOrBehind) => (false, true)
+                  Ok(_) => (false, false)
                   Err(e) => {
                     rk(Ok(PersonalCommit::Failed(e, true)))
                     return
@@ -444,9 +449,23 @@ fn ClientCore::personal_commit_k(
                 let after = self.personal_pinned()
                 if moved || (after.length() > prefix_len && personal_root_of(after) == personal_root_of(cloud_entries)) {
                   rk(Ok(PersonalCommit::Conflict(err2)))
-                } else {
-                  rk(Ok(PersonalCommit::Failed(err2, false)))
+                  return
                 }
+                // (the pinned branch beats the cloud's, a fork from before its CAS: settled once, then `adding`
+                // committed linearly after it as ever, `settleFork`)
+                let tail = if same && root.is_none() && !reconciled { personal_fork_tail(after, cloud_entries, c) } else { [] }
+                if tail.length() == 0 {
+                  rk(Ok(PersonalCommit::Failed(err2, false)))
+                  return
+                }
+                let settled = fn(ok : Bool) -> Unit {
+                  if !ok || stale().is_some() {
+                    rk(Ok(PersonalCommit::Failed(err2, false)))
+                    return
+                  }
+                  self.personal_commit_k(fence, chain, adding, once, k, stands=stands, reconciled=true, deadline_at=deadline)
+                }
+                self.personal_settle_step(PersonalSettle::{ chunks: chunk_lock_entries(tail), post, verify_committed, done: settled }, 0)
               })
             }
             // The cloud behind on this very chain (it kept less of it, all of it this one's): caught up, the prefix in
@@ -546,7 +565,7 @@ fn ClientCore::personal_catch_up_step(self : ClientCore, a : PersonalCatchUp, i 
     rk(Ok(PersonalCommit::Committed))
     return
   }
-  post(steps[i], root, fn(st : CloudLockStep) -> Unit {
+  post(steps[i], root, false, fn(st : CloudLockStep) -> Unit {
     match stale() {
       Some(e) => {
         rk(Ok(PersonalCommit::Failed(e, true)))
@@ -580,13 +599,64 @@ struct PersonalCatchUp {
   steps : Array[Array[form::Json]]
   root : Option[String]
   rk : (Result[PersonalCommit, protocol::CoreError]) -> Unit
-  post : (Array[form::Json], Option[String], (CloudLockStep) -> Unit) -> Unit
+  post : (Array[form::Json], Option[String], Bool, (CloudLockStep) -> Unit) -> Unit
   stale : () -> Option[protocol::CoreError]
   verify_committed : (protocol::CoreError, Int, Array[form::Json], Option[String], (Result[Bool, protocol::CoreError]) -> Unit) -> Unit
   remaining : () -> Int
   fence : PersonalFence
   may : () -> Bool
   after_conflict : (protocol::CoreError, Option[Array[form::Json]]) -> Unit
+}
+
+/// Where the chain pinned (`pinned`) and the cloud's (`cloud`) of one root part (`settleFork`'s `forkSeq`, after a
+/// common entry and before either ends): the pinned branch from there, nothing unpinned; none where they do not so part.
+fn personal_fork_tail(pinned : Array[form::Json], cloud : Array[form::Json], c : lock::Crypto) -> Array[form::Json] {
+  let mut at = 0
+  while at < pinned.length() && at < cloud.length() && lock_entry_hash(pinned[at], c) == lock_entry_hash(cloud[at], c) {
+    at = at + 1
+  }
+  let out : Array[form::Json] = []
+  if at == 0 || at >= pinned.length() || at >= cloud.length() {
+    return out
+  }
+  for i in at..<pinned.length() {
+    out.push(pinned[i])
+  }
+  out
+}
+
+/// What `personal_settle_step` carries write to write.
+struct PersonalSettle {
+  chunks : Array[Array[form::Json]]
+  post : (Array[form::Json], Option[String], Bool, (CloudLockStep) -> Unit) -> Unit
+  verify_committed : (protocol::CoreError, Int, Array[form::Json], Option[String], (Result[Bool, protocol::CoreError]) -> Unit) -> Unit
+  done : (Bool) -> Unit
+}
+
+/// The pinned branch put to the cloud from where it parts (`settleFork`): the `i`-th chunk posted, the first with
+/// `reconcile` (cloud/src/personal-lock.ts `tryReconcile` takes it only where the rules choose it over its own), the
+/// rest linearly after it; past the last, settled; a refusal, not settled.
+fn ClientCore::personal_settle_step(self : ClientCore, a : PersonalSettle, i : Int) -> Unit {
+  if i >= a.chunks.length() {
+    (a.done)(true)
+    return
+  }
+  (a.post)(a.chunks[i], None, i == 0, fn(st : CloudLockStep) -> Unit {
+    match st {
+      CloudLockStep::Done(_) => self.personal_settle_step(a, i + 1)
+      CloudLockStep::Refused(e, status, _) =>
+      if is_personal_conflict(e.code) {
+        (a.done)(false)
+      } else {
+        (a.verify_committed)(e, status, a.chunks[i], None, fn(ok : Result[Bool, protocol::CoreError]) -> Unit {
+          match ok {
+            Ok(true) => self.personal_settle_step(a, i + 1)
+            _ => (a.done)(false)
+          }
+        })
+      }
+    }
+  })
 }
 
 /// One POST of `personal_commit_k`'s, sent again where the cloud limited it (`rate_limited`), within the deadline.
@@ -1052,7 +1122,7 @@ struct PersonalBrought {
   refused : Option[protocol::CoreError]
 }
 
-/// `chain` brought to the person's stations (`personalStations` `bring`: `POST /lock/person {chain}`), each on its own,
+/// `chain` brought to the person's stations (`personalStations` `bring`: `POST /lock/person {chain, keep: true}`), each on its own,
 /// LOCK_ASKED_MS at most (`answersOf` with `tookOrRefused`): answered once all answered, or OTHERS_MS after the first
 /// took or refused it; those still out are brought it all the same, and what they say comes to nothing. Nothing is
 /// asked for an account let go of.
@@ -1066,7 +1136,8 @@ fn ClientCore::personal_bring_k(self : ClientCore, fence : PersonalFence, chain 
   for i in 0..<chain.length() {
     arr.push(form_to_codec(chain[i]))
   }
-  let payload = base_codec::json_stringify(base_codec::json_obj([("chain", base_codec::json_arr(arr))])).to_bytes()
+  // (committed to the cloud's CAS before it is brought: another keeper's, `keep`, `bringPerson`)
+  let payload = base_codec::json_stringify(base_codec::json_obj([("chain", base_codec::json_arr(arr)), ("keep", base_codec::json_bool(true))])).to_bytes()
   // (those gone silent on a read before not waited on, `answersOf`'s `at`)
   let keys : Array[String] = []
   for i in 0..<stations.length() {

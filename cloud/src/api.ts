@@ -524,7 +524,7 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
       const lock = env.ACCOUNTS.getByName(sub);
       const replace = typeof input.replace === "string" ? input.replace : undefined;
       const root = typeof input.root === "string" ? input.root : undefined;
-      const said = await lock.appendPersonalLock(sub, input.entries, { cas: input.cas === true, replace, root });
+      const said = await lock.appendPersonalLock(sub, input.entries, { cas: input.cas === true, replace, root, reconcile: input.reconcile === true });
       if ("refused" in said) {
         return said.current
           ? reply({ error: said.refused, head: said.current.head, entries: said.current.entries }, said.status)

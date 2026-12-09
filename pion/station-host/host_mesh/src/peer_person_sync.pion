@@ -246,9 +246,10 @@ fn bootstrap_promote(store : station_cloud::CloudStore, ws : String, now_d : Dou
 // heads kept (`fork: false`), only the logs that lock binds kept, the others aside until a body binds them.
 fn handle_peer_person_rpc_in_store(store : station_cloud::CloudStore, ws : String, peer : String, req : base_codec::Json, secs : Int64, bootstrap : Bool = false) -> Option[Result[(base_codec::Json, Bool), String]] {
   let method = station_common::json_str_field(req, "method").unwrap_or("")
-  // (a workspace whose chain is pinned and did not move: its people's logs are the control plane's to bring,
-  // `lock_cloud_level`; a bootstrap is a moved chain's, never one)
-  if (method.starts_with("lock.person.") || method.starts_with("lock.bodies.")) && lock_cloud_level(store, ws, off=false) {
+  // (a person's log: wherever the chain did not move, `person_cloud_level`; a body: only where the chain is pinned and
+  // did not move, `lock_cloud_level`; a bootstrap is a moved chain's, never one)
+  let is_person = method.starts_with("lock.person.")
+  if (is_person && person_cloud_level(store, ws)) || (method.starts_with("lock.bodies.") && lock_cloud_level(store, ws, off=false)) {
     return match answer_cloud_level(req) { Some(Ok(v)) => Some(Ok((v, false))); Some(Err(e)) => Some(Err(e)); None => Some(Err("unknown lock method")) }
   }
   let now_d = secs.to_double()
@@ -607,9 +608,10 @@ fn Plane::sync_persons_look(self : Plane, now : Int64, secs : Int64) -> Unit {
   let mut capped = false
   for t in targets {
     let (ws, roster) = t
-    // (a workspace whose chain did not move: its lock and the logs it binds its members by are the control plane's to
-    // keep level, `lock_cloud_level`; no station of it is asked a person's log or a body there)
-    if lock_cloud_level(store, ws, off=false) { continue }
+    // (a workspace whose chain did not move, safe mode on or not: its people's logs are the control plane's to keep
+    // level, `person_cloud_level`, and where its chain is pinned its bodies too, `lock_cloud_level`; no station of it
+    // is asked a person's log or a body there)
+    if person_cloud_level(store, ws) || lock_cloud_level(store, ws, off=false) { continue }
     let word = persons_word(store, ws, now_d)
     let ws_opt : Option[String] = if store.is_home(Some(ws)) { None } else { Some(ws) }
     let peers : Array[(String, Bool)] = []

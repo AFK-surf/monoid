@@ -1015,3 +1015,56 @@ test("no new handover: a `moved` the cloud does not keep is refused 403 handover
     await h.close();
   }
 });
+
+test("a same-root fork the cloud holds the losing branch of is settled by `reconcile`: written, pushed and woken; a losing one is refused and nothing moves", async () => {
+  const h = await harness();
+  try {
+    const aliceTok = await h.login("alice");
+    const alice = h.as(aliceTok);
+    const sub = aliceTok.subject;
+    const ws1 = ((await (await alice("POST", "/v1/workspaces", { name: "AliceWS" })).json()) as any).id as string;
+    const st1 = await enrollAndConnectStation(h, alice, ws1, "st1");
+    const events = await openEvents(h, aliceTok.access_token);
+    await events.take();
+    await st1.drain();
+
+    const a = edKey(), b = edKey(), c = edKey(), d = edKey();
+    const g = pEntry(sub, a, 0, null, "genesis", { sub, device: pDevice(a, "11".repeat(32)) });
+    const addB = pEntry(sub, a, 1, pHash(g), "device", pDevice(b, "22".repeat(32)));
+    const removal = pEntry(sub, a, 2, pHash(addB), "device.remove", { key: b.id });
+    const added = pEntry(sub, b, 2, pHash(addB), "device", pDevice(c, "33".repeat(32)));
+    // The cloud took the branch that loses (b adding c); the devices and stations hold the one that wins (a taking b off).
+    assert.equal((await alice("POST", "/v1/me/personal-lock", { entries: [g, addB, added], cas: true })).status, 200);
+    await events.take();
+    await st1.drain();
+
+    const plain = await alice("POST", "/v1/me/personal-lock", { entries: [removal], cas: true });
+    assert.equal(plain.status, 409, "without reconcile the write stays strictly linear");
+    assert.equal(((await plain.json()) as any).error, "lock_conflict");
+
+    const settled = await alice("POST", "/v1/me/personal-lock", { entries: [removal], cas: true, reconcile: true });
+    assert.equal(settled.status, 200);
+    const body = (await settled.json()) as any;
+    assert.deepEqual(body.entries.map(pHash), [g, addB, removal].map(pHash));
+    assert.equal(body.head.hash, pHash(removal));
+    assert.ok((await events.take()).some((e) => e.type === "personal_lock" && e.head?.hash === pHash(removal)), "devices are told");
+    assert.ok((await st1.drain()).some((f) => f.type === "person_lock" && f.sub === sub), "member stations are woken");
+
+    // The losing branch reconciled back, by the device taken off, is refused with the kept chain, which stays.
+    const back = await alice("POST", "/v1/me/personal-lock", { entries: [added], cas: true, reconcile: true });
+    assert.equal(back.status, 409);
+    const refused = (await back.json()) as any;
+    assert.equal(refused.error, "lock_conflict");
+    assert.equal(refused.head.hash, pHash(removal));
+    // Another root is never reached by reconcile.
+    const other = pEntry(sub, d, 0, null, "genesis", { sub, device: pDevice(d, "44".repeat(32)) });
+    const cross = await alice("POST", "/v1/me/personal-lock", { entries: [other], cas: true, reconcile: true });
+    assert.equal(cross.status, 409);
+    assert.equal(((await cross.json()) as any).error, "lock_exists");
+    const now = (await (await alice("GET", "/v1/me/personal-lock")).json()) as any;
+    assert.deepEqual(now.entries.map(pHash), [g, addB, removal].map(pHash));
+    assert.equal((await events.take()).filter((e) => e.type === "personal_lock").length, 0, "refusals tell nobody");
+  } finally {
+    await h.close();
+  }
+});

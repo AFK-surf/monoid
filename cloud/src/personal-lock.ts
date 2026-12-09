@@ -3,7 +3,7 @@
 // not fork and a second genesis never silently overwrites an active lock, while still never being trusted for safety:
 // every entry must be signed by a device on the lock (`personFold`), and devices and stations verify entries locally
 // and pin monotonically.
-import { type Entry, entryHash, personFold } from "../../shared/lock.ts";
+import { type Entry, entryHash, personChain, personFold } from "../../shared/lock.ts";
 import type { LockHead } from "./types.ts";
 
 export type PersonalEntry = { v: 1; ws: string; seq: number; prev: string | null; at: number; kind: string; body: any; sig: any };
@@ -101,12 +101,58 @@ function tryLinearAppend(sub: string, chain: PersonalEntry[], adding: PersonalEn
 }
 
 /**
+ * A same-root fork settled by the rules' own fork choice (`personChain`), never by the cloud: `adding` hangs off an entry
+ * of `kept` (its genesis, or a `prev` kept), and the chain the rules choose among both holds every entry of `adding` and
+ * differs from `kept`. Returns that chain, or null where `adding` does not beat `kept` (a lower branch, a device taken
+ * off coming back, another root), so the caller keeps `kept` and answers 409. Every device and station chooses the same
+ * chain from the same entries, so the cloud only stops holding a branch they all leave: it chooses nothing.
+ */
+function tryReconcile(sub: string, kept: PersonalEntry[], adding: PersonalEntry[], keptRoot: string): PersonalEntry[] | null {
+  const first = adding[0]!;
+  let keptHashes: Set<string>;
+  try {
+    keptHashes = new Set(kept.map(hashOf));
+    if (first.seq === 0 ? hashOf(first) !== keptRoot : first.prev === null || !keptHashes.has(first.prev)) return null;
+  } catch {
+    return null;
+  }
+  const ws = `person:${sub}`;
+  if (adding.some((e) => e.ws !== ws)) return null;
+  const all: PersonalEntry[] = [...kept];
+  const addingHashes: string[] = [];
+  try {
+    for (const e of adding) {
+      const h = hashOf(e);
+      addingHashes.push(h);
+      if (!keptHashes.has(h)) all.push(e);
+    }
+  } catch {
+    return null;
+  }
+  let chosen: { at: number[]; hashes: string[] };
+  try {
+    chosen = personChain(all, keptRoot);
+  } catch {
+    return null;
+  }
+  const win = chosen.at.map((i) => all[i]!);
+  if (win.length === 0 || win.length > MAX_ENTRIES || chosen.hashes[0] !== keptRoot) return null;
+  const on = new Set(chosen.hashes);
+  if (!addingHashes.every((h) => on.has(h))) return null;
+  if (win.length === kept.length && chosen.hashes.every((h, i) => keptHashes.has(h) && hashOf(kept[i]!) === h)) return null;
+  checkPersonFold(win, sub);
+  return win;
+}
+
+/**
  * Coordinates a personal lock write against `state`:
  * - Strict mode (`state.strict || opts.cas || opts.replace !== undefined`):
  *   - `seq === 0`: starts when empty, matches active idempotently, or replaces active ONLY when
  *     `opts.replace === activeGenesis`. Otherwise throws `409 lock_exists` (`conflict: true`).
  *   - `seq > 0` (or same-genesis continuation): strictly linear CAS against `state.entries`. Stale entries on an old
  *     replaced root or forked sequence return `409 lock_conflict` (`conflict: true`) without flipping active roots.
+ * - `opts.reconcile` (only where the strict linear append fails on a kept chain): a same-root branch that the rules'
+ *   fork choice prefers over the kept one (`tryReconcile`) replaces it; anything else is the same 409 as without it.
  * - Legacy pre-CAS mode (`!state.strict && !opts.cas && opts.replace === undefined`):
  *   - Keeps backward-compatible behavior for un-updated clients before the account latches (`seq === 0` overwrite for
  *     old `restart()`, `409 lock_refused` on non-matching `seq > 0`).
@@ -115,7 +161,7 @@ export function coordinatePersonal(
   sub: string,
   state: PersonalState,
   raw: unknown,
-  opts: { cas?: boolean; replace?: string } = {},
+  opts: { cas?: boolean; replace?: string; reconcile?: boolean } = {},
 ): ExtendPersonalResult {
   const adding = parseAdding(raw);
   const strict = state.strict || opts.cas === true || opts.replace !== undefined;
@@ -139,6 +185,8 @@ export function coordinatePersonal(
       if (linear !== null) {
         return { entries: linear.entries, strict, changed: linear.changed, replaced: false };
       }
+      const settled = opts.reconcile === true ? tryReconcile(sub, kept, adding, keptRoot) : null;
+      if (settled !== null) return { entries: settled, strict, changed: true, replaced: false };
       throw new PersonalLockRefused(409, strict ? "lock_conflict" : "lock_refused", strict);
     }
     if (!strict) {
@@ -156,6 +204,8 @@ export function coordinatePersonal(
   if (linear !== null) {
     return { entries: linear.entries, strict, changed: linear.changed, replaced: false };
   }
+  const settled = opts.reconcile === true && keptRoot !== null ? tryReconcile(sub, kept, adding, keptRoot) : null;
+  if (settled !== null) return { entries: settled, strict, changed: true, replaced: false };
   throw new PersonalLockRefused(409, strict ? "lock_conflict" : "lock_refused", strict);
 }
 

@@ -827,14 +827,27 @@ export class Cloud {
   /// (a station added past its plan's cap, a fork). Not where its chain moved (its logs and bodies are only the
   /// stations' to keep level, for as long as moved workspaces are read), where the plane offered a moved chain this
   /// station has yet to pin (mesh/moved-pin.ts), where no chain is kept, nor on another control plane.
-  /// `off` false (the persons' logs and the bodies): only where the chain is pinned. A workspace whose lock was turned
-  /// off is one without safe mode again, where its people's own logs are the stations' to keep level as in any such
-  /// workspace (the plane brings only logs a station keeps already, or a pinned chain binds).
+  /// `off` false (the bodies): only where the chain is pinned. The persons' logs go by `personCloudLevel`.
   cloudLevel(ws: string | null, off = true): boolean {
     if (this.provider() !== "stillfail") return false;
     if (!this.isHome(ws) && this.movedOffered?.has(ws!) === true) return false;
     const kept = this.lockOf(ws) ?? (off ? this.lockOff(ws) : null);
     return kept !== null && kept.entries.length > 0 && !kept.entries.some((e) => e.kind === "moved");
+  }
+
+  /// Whether the persons' own logs heard in `ws` are kept level through the control plane alone, never between the
+  /// stations (`lock.person.*`, mesh/person-sync.ts, lock-sync.ts `answerLock`): on still.fail's own plane, whose CAS
+  /// orders every entry of a person's log (cloud/src/personal-lock.ts) and whose presence socket brings it
+  /// (cloud/person-sync.ts), in every workspace whose chain did not move, safe mode on, off or never turned on. A
+  /// station passing another a log the plane never ordered is how a fork of it was carried round for ever and brought
+  /// back to a station that had let it go. Not where the chain moved (its logs are only the stations' to keep level
+  /// for as long as moved workspaces are read), where the plane offered a moved chain this station has yet to pin, nor
+  /// on another control plane. The workspace lock itself and the bodies still go by `cloudLevel`.
+  personCloudLevel(ws: string | null): boolean {
+    if (this.provider() !== "stillfail") return false;
+    if (!this.isHome(ws) && this.movedOffered?.has(ws!) === true) return false;
+    const kept = this.lockOf(ws) ?? this.lockOff(ws);
+    return kept === null || !kept.entries.some((e) => e.kind === "moved");
   }
 
   /// The logs the pinned chains the control plane keeps level (`cloudLevel`) bind their members by, as the rules read

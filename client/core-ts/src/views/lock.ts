@@ -3344,7 +3344,9 @@ function personRefusal(e: CoreError): CoreError {
 }
 
 /// `sub`'s own lock brought to station `at` (POST /lock/person): its `person_full` said with that station named, as
-/// the answers a call gathers are not in the stations' order (`answersOf` leaves out those that did not answer).
+/// the answers a call gathers are not in the stations' order (`answersOf` leaves out those that did not answer). What
+/// is brought is pinned only once the cloud's CAS took it, so it is always brought as another keeper's (`keep`): a
+/// station on a branch the rules put below it goes over to it in the same answer instead of refusing it at odds.
 function bringPerson(inner: Inner, sub: string, at: StationAddr, body: unknown): Effect.Effect<unknown, CoreError> {
   return Effect.mapError(inner.stations.requests.call(at, "POST", "/lock/person", body, { quiet: true }), (e) => {
     if (e.code !== "person_full") return e;
@@ -3455,10 +3457,10 @@ function bringStated(inner: Inner, sub: string, chain: Entry[], within: Asked | 
   const mine = new Set(ids);
   for (const other of personStations(inner, sub)) {
     if (other.workspace === stated.ws && mine.has(other.station)) continue;
-    inner.runner.fork(Effect.ignore(inner.stations.requests.call(other, "POST", "/lock/person", { chain }, { quiet: true }), { log: "Unhandled", message: "personal lock brought to a station of another workspace" }));
+    inner.runner.fork(Effect.ignore(inner.stations.requests.call(other, "POST", "/lock/person", { chain, keep: true }, { quiet: true }), { log: "Unhandled", message: "personal lock brought to a station of another workspace" }));
   }
   const hashes = new Set(stated.bodies.map((b) => bodyHash(b)));
-  const answering = answersOf(inner, at.map((a) => bringPerson(inner, sub, a, { chain, bodies: stated.bodies })), tookOrRefused, at.map(String));
+  const answering = answersOf(inner, at.map((a) => bringPerson(inner, sub, a, { chain, keep: true, bodies: stated.bodies })), tookOrRefused, at.map(String));
   const decide = (answers: Result.Result<unknown, CoreError>[]): Effect.Effect<number | null, CoreError> => {
     const took = answers.filter((r) => r._tag === "Success" && !arr(get(r.success, "refused")).some((x) => hashes.has(get(x, "hash") as string))).length;
     if (took > 0) {
@@ -3735,7 +3737,7 @@ export function personalStations(inner: Inner): NonNullable<PersonalEnv["station
       const asked = personStations(inner, sub);
       const answering = answersOf(
         inner,
-        asked.map((at) => Effect.map(bringPerson(inner, sub, at, { chain }), () => at.toString())),
+        asked.map((at) => Effect.map(bringPerson(inner, sub, at, { chain, keep: true }), () => at.toString())),
         tookOrRefused,
         asked.map(String),
       );
@@ -3757,7 +3759,7 @@ export function personalStations(inner: Inner): NonNullable<PersonalEnv["station
       if (stated !== undefined) return bringStated(inner, sub, chain, within, stated);
       const asked = personStations(inner, sub);
       // (done once one took it: the others are brought it all the same, and keep each other level)
-      const answering = answersOf(inner, asked.map((at) => bringPerson(inner, sub, at, { chain })), tookOrRefused, asked.map(String));
+      const answering = answersOf(inner, asked.map((at) => bringPerson(inner, sub, at, { chain, keep: true })), tookOrRefused, asked.map(String));
       const decide = (answers: Result.Result<unknown, CoreError>[]): Effect.Effect<number | null, CoreError> => {
         const took = answers.filter((r) => r._tag === "Success").length;
         if (took > 0) {
