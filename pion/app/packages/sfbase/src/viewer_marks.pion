@@ -247,7 +247,7 @@ pub struct Marking {
   pub mut picked : Int
   pub mut drag : Option[MarkDrag]
   pub mut writing : Option[(Int, Double, Double, Double, Int64)]
-  pub comments : collections::OrderedMap[Int, String]
+  pub mut comments : collections::OrderedMap[Int, String]
   pub mut note : Int
   pub mut popped : Int
   pub mut busy : Bool
@@ -256,8 +256,68 @@ pub struct Marking {
   pub mut job : Option[ui::MarkedImage]
   pub mut to_draft : Bool
   pub mut job_name : String
-  pub write_field : ui::Field
-  pub note_field : ui::Field
+  pub mut write_field : ui::Field
+  pub mut note_field : ui::Field
+}
+
+///|
+/// Per-shell snapshot/restore for `marking` (`shell_kept`).
+fn marking_take() -> () -> Unit {
+  let (on, tool, color, palette) = (marking.on, marking.tool, marking.color, marking.palette)
+  let (shapes, past, future) = (marking.shapes, marking.past, marking.future)
+  let (picked, drag, writing, comments) = (marking.picked, marking.drag, marking.writing, marking.comments)
+  let (note, popped, busy, error, next_id) = (marking.note, marking.popped, marking.busy, marking.error, marking.next_id)
+  let (job, to_draft, job_name) = (marking.job, marking.to_draft, marking.job_name)
+  let (write_field, note_field) = (marking.write_field, marking.note_field)
+  fn() {
+    marking.on = on
+    marking.tool = tool
+    marking.color = color
+    marking.palette = palette
+    marking.shapes = shapes
+    marking.past = past
+    marking.future = future
+    marking.picked = picked
+    marking.drag = drag
+    marking.writing = writing
+    marking.comments = comments
+    marking.note = note
+    marking.popped = popped
+    marking.busy = busy
+    marking.error = error
+    marking.next_id = next_id
+    marking.job = job
+    marking.to_draft = to_draft
+    marking.job_name = job_name
+    marking.write_field = write_field
+    marking.note_field = note_field
+  }
+}
+
+///|
+/// Fresh `marking` state for a newly created window shell (`shell_kept`).
+fn marking_fresh() -> Unit {
+  marking.on = false
+  marking.tool = .Rect
+  marking.color = 0xE5704AFFL
+  marking.palette = false
+  marking.shapes = []
+  marking.past = []
+  marking.future = []
+  marking.picked = -1
+  marking.drag = Option::None
+  marking.writing = Option::None
+  marking.comments = collections::ordered_map_new()
+  marking.note = -1
+  marking.popped = -1
+  marking.busy = false
+  marking.error = ""
+  marking.next_id = 1
+  marking.job = Option::None
+  marking.to_draft = false
+  marking.job_name = ""
+  marking.write_field = ui::Field::new()
+  marking.note_field = ui::Field::new()
 }
 
 ///|

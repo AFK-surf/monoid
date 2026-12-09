@@ -6,7 +6,8 @@ import "ui"
 
 // A window's shell (WindowShell): what a window that is the app whole keeps of its own, apart from every other such
 // window of the run: the stack and the workspace in view (app's), the frame's shell, a workspace switch waiting, the
-// history, what the frame opens ahead (here), the wide frame, the archive's list and the right click's menu (sfdesk's).
+// history, what the frame opens ahead, the full-window viewer and its marking state (here), the wide frame, the
+// archive's list and the right click's menu (sfdesk's).
 // The first window is shell 0; a window of its own (a page alone: window.pion) is the shell of the window it was opened
 // from, acting on that one's stack as it always did; a window opened as the app whole for a workspace (a workspace's own
 // window, window_shell_begin) is a shell of its own, its id the window's.
@@ -59,6 +60,42 @@ pub fn shell_kept_ref[T](r : signals::Ref[T], fresh : () -> T) -> Unit {
 }
 
 ///|
+/// A signal kept apart for each shell (`shell_kept_signal`), exposing the same `get`/`set`/`untracked` surface as
+/// `signals::Signal[T]` so callers read and write the shell in place's own signal directly.
+pub struct ShellSignal[T] {
+  mut cur : signals::Signal[T]
+}
+
+///|
+pub fn ShellSignal::new[T](cur : signals::Signal[T]) -> ShellSignal[T] {
+  ShellSignal::{ cur: cur }
+}
+
+///|
+pub fn ShellSignal::get[T](self : ShellSignal[T]) -> T {
+  self.cur.get()
+}
+
+///|
+pub fn ShellSignal::set[T](self : ShellSignal[T], v : T) -> Unit {
+  self.cur.set(v)
+}
+
+///|
+pub fn ShellSignal::untracked[T](self : ShellSignal[T]) -> T {
+  self.cur.untracked()
+}
+
+///|
+/// A `ShellSignal` kept apart for each shell, a shell made anew starting with `fresh()`.
+pub fn shell_kept_signal[T](s : ShellSignal[T], fresh : () -> signals::Signal[T]) -> Unit {
+  shell_kept(fn() {
+    let cur = s.cur
+    fn() { s.cur = cur }
+  }, fn() { s.cur = fresh() })
+}
+
+///|
 /// The shell whose state the globals hold now (0, the first window's, but in a workspace's own window or a binding of
 /// its tree).
 pub fn current_shell() -> Int {
@@ -80,6 +117,34 @@ pub fn window_shell_of(wid : Int) -> Int {
 /// Whether shell `sid` is open (the first window's always).
 fn shell_live(sid : Int) -> Bool {
   sid == 0 || shells_open.contains(sid)
+}
+
+///|
+/// Whether `f` holds in any live shell (0 and every open workspace shell), restoring the shell in place before
+/// returning. Fast-paths directly when no extra shells are open.
+fn any_live_shell(f : () -> Bool) -> Bool {
+  if shells_open.is_empty() {
+    return f()
+  }
+  let from = shell_in.v
+  if f() {
+    return true
+  }
+  let sids : Array[Int] = []
+  if from != 0 {
+    sids.push(0)
+  }
+  { let it = collections::ordered_map_iter_lazy(shells_open); while true { match (it.next)() { Some((sid, _)) => { if sid != from { sids.push(sid) } }, None => break } } }
+  let mut hit = false
+  for sid in sids {
+    shell_use(sid)
+    if f() {
+      hit = true
+      break
+    }
+  }
+  shell_use(from)
+  hit
 }
 
 ///|
@@ -214,10 +279,11 @@ fn window_shell_inherit(wid : Int) -> Unit {
 fn window_shell_gone(wid : Int) -> Unit {
   match collections::ordered_map_get_mapkey(window_shells, wid) {
     Some(sid) if sid == wid => {
-      if shell_in.v == sid {
-        shell_use(0)
-      }
+      let back = if shell_in.v == sid { 0 } else { shell_in.v }
+      shell_use(sid)
+      close_now()
       shells_open.remove(sid)
+      shell_use(back)
       shell_slots.remove(sid)
       shell_enters.remove(sid)
       shell_leaves.remove(sid)
