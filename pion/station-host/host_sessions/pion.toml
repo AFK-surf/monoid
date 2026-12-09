@@ -81,6 +81,10 @@ nodepath = { path = "../../station/packages/nodepath" }
 locate = { path = "../../station/packages/locate" }
 live_wire = { path = "../../station/packages/live_wire" }
 
+
+[dev-dependencies]
+prop = { workspace = true }
+
 [link.linux]
 c_sources = ["native/runner_socket.c", "native/skill_file.c", "native/refresh_lock.c", "native/login_pty.c"]
 libs = ["pthread", "util"]

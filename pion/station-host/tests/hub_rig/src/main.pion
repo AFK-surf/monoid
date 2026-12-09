@@ -306,6 +306,7 @@ pub fn main(w : World) -> Int {
     ("open-stuck-actor-live", suite_open_stuck_actor_live),
     ("updates-cancel-and-registry-live", suite_updates_cancel_and_registry_live),
     ("worktree-cow-reclaim", suite_worktree_cow_reclaim),
+    ("steer-ack", suite_steer_ack),
   ]
   let shim_dir = setup_offline_shims(w)
   let mut matched = 0
