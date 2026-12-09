@@ -1426,7 +1426,7 @@ function personalChecked(
     const out = timed("vault.personal", () => rules.person_fold_js(entries, sub, personCrypto)) as J;
     if ("error" in out) return new CoreError("vault_lock_invalid", `the person's own lock does not check out: ${out.error}`);
     head = String(out.head);
-    const ds = out.devices as { id: string; sign_key?: string; sign_keys?: string[] }[];
+    const ds = out.retired === true ? [] : (out.devices as { id: string; sign_key?: string; sign_keys?: string[] }[]);
     for (const d of ds) {
       const had = devices.get(d.id);
       const prev = signKeys.get(d.id) ?? [];
@@ -1448,7 +1448,7 @@ function personalChecked(
       if (mSub === sub || !Array.isArray(mChain) || mChain.length === 0) continue;
       try {
         const mout = timed("vault.personal", () => rules.person_fold_js(mChain, mSub, personCrypto)) as J;
-        if (!("error" in mout) && Array.isArray(mout.devices)) {
+        if (!("error" in mout) && mout.retired !== true && Array.isArray(mout.devices)) {
           for (const d of mout.devices as { id: string; sign_key?: string; sign_keys?: string[] }[]) {
             if (typeof d?.id !== "string") continue;
             const nextKeys = Array.isArray(d.sign_keys) ? d.sign_keys : [];

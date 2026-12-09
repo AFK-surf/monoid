@@ -949,7 +949,7 @@ test("chain.retire parity: person_fold_js, person_chain_js, admit_person_js, lin
     assert.deepEqual(mbDom.at, want, `recovery retire globally beats higher-level stolen removal (${label})`);
   }
 
-  // 3) Multiple valid recovery retires converge deterministically maximizing (ws_count, seq) then minimizing hash in BOTH orders
+  // 3) Multiple valid recovery retires converge deterministically maximizing seq then minimizing hash in BOTH orders
   for (const [label, list, want] of [
     ["shorter-first", [gA, eRetRecAt1, eAddD2, eAddD3, eRetRecAt3], [0, 2, 3, 4]],
     ["longer-first", [gA, eAddD2, eAddD3, eRetRecAt3, eRetRecAt1], [0, 1, 2, 3]],
@@ -959,17 +959,20 @@ test("chain.retire parity: person_fold_js, person_chain_js, admit_person_js, lin
     assert.deepEqual(piTie, mbTie, `multi-recovery tie-break parity (${label})`);
     assert.deepEqual(mbTie.at, want, `longer head-attached recovery retire wins deterministically (${label})`);
   }
-  // 3b) Recovery retire preserving a moved-workspace `ws` commitment beats a longer recovery retire with fewer `ws` entries
-  const eWs1 = d1.signEntry({ v: 1, ws, seq: 1, prev: rootA, at: 1005, kind: "ws", body: { t: "ab".repeat(32), h: "cd".repeat(32) }, sig: { key: d1.id, alg: "Ed25519", sig: "" } });
-  const eRetRecWs = rec.signEntry({ v: 1, ws, seq: 2, prev: entryHash(eWs1), at: 1006, kind: "chain.retire", body: { by: "recovery" }, sig: { key: rec.id, alg: "Ed25519", sig: "" } });
+  // 3b) Opus R5 P1: a compromised device injecting a `ws` commitment (same parent OR higher fork) never blocks
+  //     genesis recovery retirement; both runtimes select the recovery-retired chain in BOTH arrival orders.
+  const eThiefWsSame = d2.signEntry({ v: 1, ws, seq: 2, prev: entryHash(eAddD2), at: 1005, kind: "ws", body: { t: "ab".repeat(32), h: "cd".repeat(32) }, sig: { key: d2.id, alg: "Ed25519", sig: "" } });
+  const eRetRecAt2 = rec.signEntry({ v: 1, ws, seq: 2, prev: entryHash(eAddD2), at: 1006, kind: "chain.retire", body: { by: "recovery" }, sig: { key: rec.id, alg: "Ed25519", sig: "" } });
   for (const [label, list, want] of [
-    ["ws-first", [gA, eWs1, eRetRecWs, eAddD2, eAddD3, eRetRecAt3], [0, 1, 2]],
-    ["longer-no-ws-first", [gA, eAddD2, eAddD3, eRetRecAt3, eWs1, eRetRecWs], [0, 4, 5]],
+    ["same-parent ws-first", [gA, eAddD2, eThiefWsSame, eRetRecAt2], [0, 1, 3]],
+    ["same-parent retire-first", [gA, eAddD2, eRetRecAt2, eThiefWsSame], [0, 1, 2]],
+    ["higher-level ws-first", [gA, eAddD2, eThiefWsSame, eAddD3, eRetRecAt3], [0, 1, 3, 4]],
+    ["higher-level retire-first", [gA, eAddD2, eAddD3, eRetRecAt3, eThiefWsSame], [0, 1, 2, 3]],
   ]) {
-    const mbWsTie = mbRules.person_chain_js(list, rootA, realCrypto);
-    const piWsTie = pionRules.person_chain_js(list, rootA, realCrypto);
-    assert.deepEqual(piWsTie, mbWsTie, `ws_count recovery tie-break parity (${label})`);
-    assert.deepEqual(mbWsTie.at, want, `recovery retire with higher ws_count wins deterministically (${label})`);
+    const mbWs = mbRules.person_chain_js(list, rootA, realCrypto);
+    const piWs = pionRules.person_chain_js(list, rootA, realCrypto);
+    assert.deepEqual(piWs, mbWs, `thief ws vs recovery retire parity (${label})`);
+    assert.deepEqual(mbWs.at, want, `recovery retire beats thief ws (${label})`);
   }
 
   // 4) admit_person_js refuses retired chain

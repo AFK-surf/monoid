@@ -33,7 +33,6 @@ struct Node[S] {
   at : Int
   hash : String
   seq : Int
-  ws_count : Int
   state : S
 }
 
@@ -216,7 +215,7 @@ fn active[S](entries : Array[form::Json], genesis_hash : String, log : LogOps[S]
     }
     bi = bi + 1
   }
-  let first = fn(h : String, seq : Int, parent_ws : Int, take : (form::Json, String) -> Result[S, LockError]) -> Option[Node[S]] {
+  let first = fn(h : String, seq : Int, take : (form::Json, String) -> Result[S, LockError]) -> Option[Node[S]] {
     let mut got : Option[Node[S]] = None
     let idxs = match by_hash.get(h) {
       Some(xs) => xs
@@ -234,8 +233,7 @@ fn active[S](entries : Array[form::Json], genesis_hash : String, log : LogOps[S]
       } else {
         match take(entries[idx], h) {
           Ok(st) => {
-            let ws_count = parent_ws + (if opt_str_eq(text_of(field(Some(entries[idx]), "kind")), "ws") { 1 } else { 0 })
-            got = Some(Node::{ at: idx, hash: h, seq: seq, ws_count: ws_count, state: st })
+            got = Some(Node::{ at: idx, hash: h, seq: seq, state: st })
           }
           Err(err) => off.set(idx, Off::NotValid(error_msg(err)))
         }
@@ -247,7 +245,7 @@ fn active[S](entries : Array[form::Json], genesis_hash : String, log : LogOps[S]
   if !by_hash.contains(genesis_hash) {
     return Err(LockError::Refused("no lock"))
   }
-  let root = match first(genesis_hash, 0, 0, log.start) {
+  let root = match first(genesis_hash, 0, log.start) {
     Some(r) => r
     None => {
       let g_idxs = match by_hash.get(genesis_hash) {
@@ -293,7 +291,7 @@ fn active[S](entries : Array[form::Json], genesis_hash : String, log : LogOps[S]
           (log.next)(p.state, e, eh)
         }
       }
-      match first(h, p.seq + 1, p.ws_count, take_fn) {
+      match first(h, p.seq + 1, take_fn) {
         Some(n) => {
           nodes.set(h, n)
           parent.set(h, p.hash)
@@ -315,7 +313,7 @@ fn active[S](entries : Array[form::Json], genesis_hash : String, log : LogOps[S]
       match dom {
         None => dom = Some(n)
         Some(best) => {
-          if n.ws_count > best.ws_count || (n.ws_count == best.ws_count && (n.seq > best.seq || (n.seq == best.seq && form::mbt_str_cmp(n.hash, best.hash) < 0))) {
+          if n.seq > best.seq || (n.seq == best.seq && form::mbt_str_cmp(n.hash, best.hash) < 0) {
             dom = Some(n)
           }
         }

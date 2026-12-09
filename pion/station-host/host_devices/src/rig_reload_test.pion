@@ -160,3 +160,174 @@ test "R7 P1: ReloadRigGrants does not install undelivered grant into verified_gr
   let _ = host_native::remove_file_strict(grants_path)
   store.close()
 }
+
+test "chain.retire Phase 1 (Astra R5 P1-2): host_devices advance_person_chain & handle_decide_station_use reconcile shorter recovery retire fork and return empty keys" {
+  let c = make_lock_crypto()
+  let mk_seed = fn(tag : Int) -> Bytes {
+    let s = Bytes::new(32)
+    for i in 0..<32 { s[i] = ((tag * 41 + i * 11 + 5) & 0xFF).to_byte() }
+    s
+  }
+  let d1_seed = mk_seed(11)
+  let d2_seed = mk_seed(12)
+  let rec_seed = mk_seed(13)
+  let d1_pub = match crypto::ed25519_public_key(d1_seed) { Ok(b) => crypto::bytes_to_hex(b); Err(_) => panic("pk") }
+  let d2_pub = match crypto::ed25519_public_key(d2_seed) { Ok(b) => crypto::bytes_to_hex(b); Err(_) => panic("pk") }
+  let rec_pub = match crypto::ed25519_public_key(rec_seed) { Ok(b) => crypto::bytes_to_hex(b); Err(_) => panic("pk") }
+  let d1_key = "ed25519:" + d1_pub
+  let d2_key = "ed25519:" + d2_pub
+  let rec_key = "ed25519:" + rec_pub
+
+  let sign_entry = fn(seed : Bytes, key_id : String, body_obj : form::Json) -> form::Json {
+    let h = match lock::entry_hash(body_obj, c) { Ok(x) => x; Err(_) => panic("hash") }
+    let hb = match crypto::hex_to_bytes(h) { Some(b) => b; None => panic("hex") }
+    let pfx = "stillfail-lock/1 sig\u{0000}".to_bytes()
+    let msg = Bytes::new(pfx.length() + hb.length())
+    for i in 0..<pfx.length() { msg[i] = pfx[i] }
+    for j in 0..<hb.length() { msg[pfx.length() + j] = hb[j] }
+    let sig_hex = match crypto::ed25519_sign(seed, msg) { Ok(s) => crypto::bytes_to_hex(s); Err(_) => panic("sign") }
+    match body_obj {
+      form::Json::Obj(fs) => {
+        let out : Array[(String, form::Json)] = []
+        for f in fs { out.push(f) }
+        out.push(("sig", form::Json::Obj([("key", form::Json::Str(key_id)), ("alg", form::Json::Str("Ed25519")), ("sig", form::Json::Str(sig_hex))])))
+        form::Json::Obj(out)
+      }
+      _ => panic("obj")
+    }
+  }
+  let gen_rec_canon = match form::canonical(form::Json::Obj([
+    ("device", form::Json::Str(d1_key)), ("pub", form::Json::Str(rec_key)),
+    ("sub", form::Json::Str("user-lin")), ("v", form::Json::Num(1.0)),
+  ])) { Ok(s) => s; Err(_) => panic("canon") }
+  let pop_digest = match crypto::hex_to_bytes((c.sha256_hex)(gen_rec_canon)) { Some(b) => b; None => panic("hex") }
+  let pop_pfx = "stillfail-person-recovery-genesis/1\u{0000}".to_bytes()
+  let pop_msg = Bytes::new(pop_pfx.length() + pop_digest.length())
+  for i in 0..<pop_pfx.length() { pop_msg[i] = pop_pfx[i] }
+  for j in 0..<pop_digest.length() { pop_msg[pop_pfx.length() + j] = pop_digest[j] }
+  let pop_sig = match crypto::ed25519_sign(rec_seed, pop_msg) { Ok(s) => crypto::bytes_to_hex(s); Err(_) => panic("pop") }
+
+  let g0 = sign_entry(d1_seed, d1_key, form::Json::Obj([
+    ("v", form::Json::Num(1.0)), ("ws", form::Json::Str("person:user-lin")), ("seq", form::Json::Num(0.0)),
+    ("prev", form::Json::Null), ("at", form::Json::Num(1700000000.0)), ("kind", form::Json::Str("genesis")),
+    ("body", form::Json::Obj([
+      ("sub", form::Json::Str("user-lin")),
+      ("device", form::Json::Obj([("key", form::Json::Str(d1_key)), ("id", form::Json::Str(d1_pub)), ("label", form::Json::Str("d1"))])),
+      ("recovery_pub", form::Json::Obj([("pub", form::Json::Str(rec_key)), ("sig", form::Json::Str(pop_sig))])),
+    ])),
+  ]))
+  let root = match lock::entry_hash(g0, c) { Ok(h) => h; Err(_) => panic("root") }
+  let add2 = sign_entry(d1_seed, d1_key, form::Json::Obj([
+    ("v", form::Json::Num(1.0)), ("ws", form::Json::Str("person:user-lin")), ("seq", form::Json::Num(1.0)),
+    ("prev", form::Json::Str(root)), ("at", form::Json::Num(1700000001.0)), ("kind", form::Json::Str("device")),
+    ("body", form::Json::Obj([("key", form::Json::Str(d2_key)), ("id", form::Json::Str(d2_pub)), ("label", form::Json::Str("d2"))])),
+  ]))
+  let h2 = match lock::entry_hash(add2, c) { Ok(h) => h; Err(_) => panic("h2") }
+  let thief_ws = sign_entry(d2_seed, d2_key, form::Json::Obj([
+    ("v", form::Json::Num(1.0)), ("ws", form::Json::Str("person:user-lin")), ("seq", form::Json::Num(2.0)),
+    ("prev", form::Json::Str(h2)), ("at", form::Json::Num(1700000002.0)), ("kind", form::Json::Str("ws")),
+    ("body", form::Json::Obj([
+      ("t", form::Json::Str("abababababababababababababababababababababababababababababababab")),
+      ("h", form::Json::Str("cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd")),
+    ])),
+  ]))
+  let ret_rec = sign_entry(rec_seed, rec_key, form::Json::Obj([
+    ("v", form::Json::Num(1.0)), ("ws", form::Json::Str("person:user-lin")), ("seq", form::Json::Num(1.0)),
+    ("prev", form::Json::Str(root)), ("at", form::Json::Num(1700000003.0)), ("kind", form::Json::Str("chain.retire")),
+    ("body", form::Json::Obj([("by", form::Json::Str("recovery"))])),
+  ]))
+  let to_arr = fn(es : Array[form::Json]) -> String { form::json_stringify(form::Json::Arr(es)) }
+
+  let rig_id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  let peer_st = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  let now_secs = 1700000350L
+  let now_ms = now_secs * 1000L
+  let tmp_dir = "/tmp/r6_hd_retire_" + os_self_pid().to_string()
+  let rig_dir = tmp_dir + "/rig"
+  let grants_path = rig_dir + "/grants.json"
+  debug_assert(hd_mkdir_p(rig_dir.as_cstr()) == 0, "mkdir")
+  let _ = host_native::remove_file_strict(grants_path)
+  let cfg = DevicesConfig::{ db_path: tmp_dir + "/stillfail.db", home_workspace: "ws-ret", self_pid: 1 }
+  let store = match DevicesStore::open(":memory:", "ws-ret", station_id=rig_id) { Ok(s) => s; Err(e) => panic(e) }
+  let rigs : Map[String, RigState] = Map::new()
+  rigs.set(rig_map_key("ws-ret", rig_id), RigState::new(rig_id, "ws-ret", "user-lin", root, rig_proto::StationMode::Tasks, false))
+  let reqs = build_host_rig_requests(store, fn() -> Int64 { now_ms }, [0L])
+  let subs : Array[DeviceEventsQueue] = [DeviceEventsQueue::new()]
+  let gdeps = station_rig::GrantsDeps::{
+    read_text: fn() -> Option[String] { match read_optional_file_strict(grants_path) { Ok(v) => v; Err(_) => None } },
+    write_text: fn(text : String) -> Result[Unit, String] { fs_write_atomic_bytes(grants_path, text.to_bytes()) },
+    now_ms: fn() -> Int64 { now_ms },
+    self_for: fn(ws : String) -> Option[station_rig::RigWs] {
+      match find_rig_for_workspace(rigs, ws) {
+        Some(r) => Some(station_rig::RigWs::{ id: r.rig_id, workspace: r.workspace, owner: r.owner, person: r.person })
+        None => None
+      }
+    },
+    workspaces: fn() -> Array[station_rig::RigWs] { [station_rig::RigWs::{ id: rig_id, workspace: "ws-ret", owner: "user-lin", person: root }] },
+    busy: fn(_ws : String, _st : String, _sess : String) -> Bool { false },
+    stop: fn(_ws : String, _st : String, _sess : String) -> Unit { () },
+    running: fn() -> Array[station_rig::RunningChat] { [] },
+    ended: fn(_ev : station_rig::Ended) -> Unit { () },
+    cut: fn(_ws : String, _dev : String, _st : Option[String], _sess : Option[String]) -> Unit { () },
+    changed: fn(ws : String) -> Unit { push_rig_device_event(subs, ws, "rig.changed", now_ms) },
+    held: false,
+    crypto: station_rig::default_rig_crypto(),
+  }
+  let log_backend = station_rig::LogBackend::{
+    ensure_dir: fn(_p : String) -> Bool { true }, stat_size: fn(_p : String) -> Int64 { 0L },
+    rename: fn(_a : String, _b : String) -> Bool { true }, append: fn(_p : String, _d : Bytes) -> Bool { true },
+    read_tail: fn(_p : String, _m : Int64) -> Option[(Bytes, Int64)] { None },
+  }
+  let mdeps = station_rig::RigModuleDeps::{
+    boot: "b-ret", now_ms: fn() -> Int64 { now_ms }, is_rig_workspace: fn(ws : String) -> Bool { ws == "ws-ret" },
+    owner_meta: fn(_ws : String) -> Option[station_rig::RigOwnerMeta] { None },
+    on_pending_lock: fn(_ws : String, _h : String) -> Result[Unit, String] { Ok(()) },
+    on_full_pending: fn(_ws : String, _at : Int64) -> Result[Unit, String] { Ok(()) },
+    on_join: fn(_t : String, _p : String, _l : Option[String], _ws : String) -> Result[station_rig::JoinResult, String] { Err("unused") },
+    reach_device: fn(_d : station_rig::Device) -> Result[() -> Unit, String] { Err("unused") },
+    stop_session: fn(_ws : String, _st : String, _sess : String) -> Unit { () }, running: fn() -> Array[station_rig::RunningChat] { [] },
+  }
+  let rig_mod = station_rig::Rig::new(station_rig::RigGrants::new(gdeps), station_rig::CommandLog::new("/tmp/unused.log", log_backend), mdeps)
+
+  // 1. Seed 3-entry chain [g0, add2, thief_ws] into host_devices SQLite + rig_mod
+  let vc_live = match store.advance_person_chain(root, "user-lin", to_arr([g0, add2, thief_ws]), now_secs) {
+    Ok(v) => v
+    Err(e) => panic("seed live: " + e)
+  }
+  debug_assert(vc_live.keys.length() == 2, "live chain has 2 active keys")
+
+  // 2. Real handle_decide_station_use carrying shorter 2-entry recovery retirement fork [g0, ret_rec]:
+  //    host_devices MUST accept and persist the shorter fork, return 0 auth_keys, sync to rig_mod, and refuse the grant!
+  let (sg_old, _) = sign_test_rig_grant(d2_seed, d2_key, "ws-ret", rig_id, peer_st, "rigreq-ret-1", "fixed", 3600L, 1700000300L, 1700003900L)
+  let pending = rig_use_proto::StationUseRecord::{
+    id: "rigreq-ret-1", ws: "ws-ret", session: "sess-ret", chat: Some("CHAT/ret"),
+    station: Some(peer_st), rig: rig_id, rig_name: Some("Ret Rig"), owner: "user-lin",
+    owner_email: Some("lin@example.com"), reason: "retire fork test",
+    timeout: Some(rig_use_proto::UseTimeout::{ kind: "fixed", seconds: 3600L }),
+    status: rig_use_proto::UseStatus::Pending, at: 1700000300L, exp: Some(1700003900L),
+    until: None, delivered: Some(false), device: None, why: None, signed: None, chain: None,
+  }
+  debug_assert(store.create_rig_request(pending).is_ok(), "create pending")
+  let dec = rig_use_proto::StationUseDecision::{
+    request_id: "rigreq-ret-1", workspace: "ws-ret", approve: true, exp: None, thread: None, card_n: None,
+    viewer: "user-lin", signed_grant: Some(sg_old), chain_json: Some(to_arr([g0, ret_rec])),
+  }
+  let reply : Channel[Result[String, String]] = Channel::new(1)
+  handle_decide_station_use(cfg, store, rigs, reqs, rig_mod, subs, now_ms, now_secs, dec, "user-lin", reply)
+  match reply.recv() {
+    Some(Err(_)) => ()
+    _ => panic("grant signed by d2 on retired chain MUST be refused")
+  }
+  // Persisted SQLite chain MUST now be the shorter 2-entry recovery retirement with 0 active keys!
+  match store.load_verified_person_chain(root, "user-lin") {
+    Ok(Some(vc_after)) => {
+      debug_assert(vc_after.entries.length() == 2, "shorter recovery retire fork persisted in SQLite")
+      debug_assert(vc_after.keys.length() == 0, "retired chain exposes 0 active keys")
+    }
+    _ => panic("expected persisted retired chain")
+  }
+  // Bringing back thief's 3-entry branch is refused
+  debug_assert(store.advance_person_chain(root, "user-lin", to_arr([g0, add2, thief_ws]), now_secs).is_err(), "thief branch cannot undo recovery retire")
+  let _ = host_native::remove_file_strict(grants_path)
+  store.close()
+}

@@ -15,7 +15,7 @@ import type { Device, GrantBody, Signed, Timeout } from "../../../client/core-ts
 import { wellFormed } from "../../../client/core-ts/src/rig-form.ts";
 import { grantChatTitle } from "../adb/title.ts";
 import { threadAddress } from "../agents/instructions.ts";
-import { personFold, shortCode } from "../../../shared/lock.ts";
+import { activePersonKeys, shortCode } from "../../../shared/lock.ts";
 import { RIG_ADD_NEEDS_PIN } from "../rig/grants.ts";
 import { type Cloud, NOT_GIVEN, type Rig } from "../cloud/state.ts";
 import { Refused as PeerRefused } from "../mesh/bus.ts";
@@ -64,14 +64,7 @@ export function verifyDelegateParent(
 /// Find the owner's personal lock chain kept on this station that actually contains `sigKey`, preferring the
 /// workspace-bound genesis when it matches and falling back across all of `owner`'s kept personal logs.
 export function chainForRigAdd(chains: PersonChains, owner: string, sigKey: string, boundGenesis?: string): unknown[] | null {
-  const matches = (chain: unknown[] | null): boolean => {
-    if (chain === null || chain.length === 0) return false;
-    try {
-      return personFold(chain, owner).devices.some((d) => d.key === sigKey);
-    } catch {
-      return false;
-    }
-  };
+  const matches = (chain: unknown[] | null): boolean => activePersonKeys(chain, owner).has(sigKey);
   if (boundGenesis !== undefined) {
     const bound = chains.kept(boundGenesis);
     if (matches(bound)) return bound;

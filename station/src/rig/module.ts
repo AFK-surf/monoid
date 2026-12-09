@@ -15,7 +15,7 @@ import { pendingLock } from "../cloud/presence.ts";
 import { writePrivateSoon } from "../ops/files.ts";
 import { BOOTSTRAP_PEER, Refused, type PeerBus } from "../mesh/bus.ts";
 import { personChainsOf } from "../mesh/serve.ts";
-import { personFold } from "../../../shared/lock.ts";
+import { activePersonKeys } from "../../../shared/lock.ts";
 import { addRefusal } from "../rigs/adds.ts";
 import { Fibers } from "../ops/fibers.ts";
 import { log } from "../ops/log.ts";
@@ -106,15 +106,7 @@ export class Rig {
         const lock = deps.cloud.locked(w)?.state ?? null;
         if (lock === null) return null;
         const chains = personChainsOf(deps.cloud);
-        const personKeys = (genesis: string, sub: string): Set<string> => {
-          const chain = chains.kept(genesis);
-          if (chain === null) return new Set();
-          try {
-            return new Set(personFold(chain, sub).devices.map((d) => d.key));
-          } catch {
-            return new Set();
-          }
-        };
+        const personKeys = (genesis: string, sub: string): Set<string> => activePersonKeys(chains.kept(genesis), sub);
         const rigInfo = { id: self.id, name: "", owner: self.owner, owner_email: "", owner_name: "" };
         return addRefusal(signed, workspace, rigInfo, lock, personKeys, Math.floor(this.#fibers.now() / 1000)) === null;
       },

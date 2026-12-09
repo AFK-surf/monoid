@@ -1970,30 +1970,31 @@ test "chain.retire Phase 1 (Refs #11352): global recovery dominance & preserves_
   ])
   assert_true(preserves_revocations([g, dev_ret], [g, add2]))
 
-  // Astra R4 P1-2: moved-workspace `ws` commitments preserved across recovery retirement & win in person_chain
-  let ws_e = make_signed_entry(ps_dev1_seed, d1_pub, [
-    ("v", form::Json::Num(1.0)), ("ws", form::Json::Str("person:alice")), ("seq", form::Json::Num(1.0)),
-    ("prev", form::Json::Str(gh)), ("at", form::Json::Num(1001.0)), ("kind", form::Json::Str("ws")),
+  // Opus R5 P1 + Astra R5 P1-3: a compromised device injecting a `ws` commitment (same parent OR higher fork)
+  // MUST NOT block genesis recovery retirement; preserves_revocations and person_chain converge identically in both orders.
+  let thief_ws = make_signed_entry(ps_dev2_seed, d2_pub, [
+    ("v", form::Json::Num(1.0)), ("ws", form::Json::Str("person:alice")), ("seq", form::Json::Num(2.0)),
+    ("prev", form::Json::Str(hash_of_entry(add2))), ("at", form::Json::Num(1002.0)), ("kind", form::Json::Str("ws")),
     ("body", form::Json::Obj([
       ("t", form::Json::Str("abababababababababababababababababababababababababababababababab")),
       ("h", form::Json::Str("cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd")),
     ])),
   ])
-  let ret_drop_ws = make_signed_entry(rec_seed, rec_pub_hex, [
-    ("v", form::Json::Num(1.0)), ("ws", form::Json::Str("person:alice")), ("seq", form::Json::Num(1.0)),
-    ("prev", form::Json::Str(gh)), ("at", form::Json::Num(1002.0)), ("kind", form::Json::Str("chain.retire")),
-    ("body", form::Json::Obj([("by", form::Json::Str("recovery"))])),
-  ])
-  let ret_keep_ws = make_signed_entry(rec_seed, rec_pub_hex, [
+  let ret_same_parent = make_signed_entry(rec_seed, rec_pub_hex, [
     ("v", form::Json::Num(1.0)), ("ws", form::Json::Str("person:alice")), ("seq", form::Json::Num(2.0)),
-    ("prev", form::Json::Str(hash_of_entry(ws_e))), ("at", form::Json::Num(1003.0)), ("kind", form::Json::Str("chain.retire")),
+    ("prev", form::Json::Str(hash_of_entry(add2))), ("at", form::Json::Num(1003.0)), ("kind", form::Json::Str("chain.retire")),
     ("body", form::Json::Obj([("by", form::Json::Str("recovery"))])),
   ])
-  assert_true(!preserves_revocations([g, ws_e], [g, ret_drop_ws]))
-  assert_true(preserves_revocations([g, ws_e], [g, ws_e, ret_keep_ws]))
-  assert_true(preserves_revocations([g, ret_drop_ws], [g, ws_e, ret_keep_ws]))
-  match station_rules_bridge::person_chain([g, ret_drop_ws, ws_e, ret_keep_ws], gh) {
-    Ok(ch) => assert_true(ch.entries.length() == 3 && entry_kind(ch.entries[1]) == "ws" && entry_kind(ch.entries[2]) == "chain.retire")
+  assert_true(preserves_revocations([g, add2, thief_ws], [g, add2, ret_same_parent]))
+  assert_true(!preserves_revocations([g, add2, ret_same_parent], [g, add2, thief_ws]))
+  assert_true(preserves_revocations([g, add2, thief_ws], rec_branch))
+  assert_true(!preserves_revocations(rec_branch, [g, add2, thief_ws]))
+  match station_rules_bridge::person_chain([g, add2, thief_ws, ret_same_parent], gh) {
+    Ok(ch) => assert_true(ch.entries.length() == 3 && entry_kind(ch.entries[2]) == "chain.retire")
+    Err(_) => assert_true(false)
+  }
+  match station_rules_bridge::person_chain([g, add2, thief_ws, add3, rec_ret], gh) {
+    Ok(ch) => assert_true(ch.entries.length() == 4 && entry_kind(ch.entries[3]) == "chain.retire")
     Err(_) => assert_true(false)
   }
 }

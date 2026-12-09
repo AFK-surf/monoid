@@ -1870,40 +1870,41 @@ test("chain.retire Phase 1 (Refs #11352): PersonChains quota exclusion, unseen-r
   assert.equal(stCycle.persons.has("alice"), false, "cyclic succession A <-> B_retired must fail closed (0 devices)");
   assert.equal(stCycle.devices.size, 0);
 
-  // 3. Astra R4 P1-2: moved-workspace `ws {t, h}` commitments are preserved across recovery retirement:
-  //    earlier-fork recovery retire dropping `ws` is refused by preservesRevocations; head-attached recovery retire
-  //    preserving `ws` is accepted AND beats the earlier-fork retire in personChain so stations converge!
+  // 3. Opus R5 P1 + Astra R5 P1-3: a compromised device injecting a `ws {t, h}` commitment (at the same parent
+  //    OR higher fork depth) MUST NOT block genesis recovery retirement or cause arrival-order divergence across stations.
   const wsSolo = mkSolo("eve", "E1", 2000, rec);
   const wsD2 = ed();
-  const wsEntryU: Omit<Entry, "sig"> = {
-    v: 1, ws: "person:eve", seq: 1, prev: wsSolo.genesis, at: 2010, kind: "ws",
-    body: { t: "ab".repeat(32), h: "cd".repeat(32) },
-  };
-  const wsEntry = { ...wsEntryU, sig: { key: wsSolo.log.id, alg: "Ed25519" as const, sig: wsSolo.log.sign(lockBytes(entryHash(wsEntryU as Entry))) } } as Entry;
   const wsAdd2U: Omit<Entry, "sig"> = {
-    v: 1, ws: "person:eve", seq: 2, prev: entryHash(wsEntry), at: 2020, kind: "device",
+    v: 1, ws: "person:eve", seq: 1, prev: wsSolo.genesis, at: 2010, kind: "device",
     body: { key: wsD2.id, id: ed().hex, label: "E2" },
   };
   const wsAdd2 = { ...wsAdd2U, sig: { key: wsSolo.log.id, alg: "Ed25519" as const, sig: wsSolo.log.sign(lockBytes(entryHash(wsAdd2U as Entry))) } } as Entry;
-  const retDropWsU: Omit<Entry, "sig"> = {
-    v: 1, ws: "person:eve", seq: 1, prev: wsSolo.genesis, at: 2030, kind: "chain.retire",
+  const thiefWsU: Omit<Entry, "sig"> = {
+    v: 1, ws: "person:eve", seq: 2, prev: entryHash(wsAdd2), at: 2020, kind: "ws",
+    body: { t: "ab".repeat(32), h: "cd".repeat(32) },
+  };
+  const thiefWs = { ...thiefWsU, sig: { key: wsD2.id, alg: "Ed25519" as const, sig: wsD2.sign(lockBytes(entryHash(thiefWsU as Entry))) } } as Entry;
+  const retSameParentU: Omit<Entry, "sig"> = {
+    v: 1, ws: "person:eve", seq: 2, prev: entryHash(wsAdd2), at: 2025, kind: "chain.retire",
     body: { by: "recovery" },
   };
-  const retDropWs = { ...retDropWsU, sig: { key: rec.id, alg: "Ed25519" as const, sig: rec.sign(lockBytes(entryHash(retDropWsU as Entry))) } } as Entry;
-  const retKeepWsU: Omit<Entry, "sig"> = {
-    v: 1, ws: "person:eve", seq: 3, prev: entryHash(wsAdd2), at: 2040, kind: "chain.retire",
-    body: { by: "recovery" },
-  };
-  const retKeepWs = { ...retKeepWsU, sig: { key: rec.id, alg: "Ed25519" as const, sig: rec.sign(lockBytes(entryHash(retKeepWsU as Entry))) } } as Entry;
-  const keptWithWs = [wsSolo.g0, wsEntry, wsAdd2];
-  const retiredDropWs = [wsSolo.g0, retDropWs];
-  const retiredKeepWs = [wsSolo.g0, wsEntry, wsAdd2, retKeepWs];
-  assert.equal(preservesRevocations(keptWithWs, retiredDropWs, entryHash), false, "earlier-fork recovery retire must NOT drop moved-workspace ws commitment");
-  assert.equal(preservesRevocations(keptWithWs, retiredKeepWs, entryHash), true, "head-attached recovery retire preserving ws is accepted");
-  assert.equal(preservesRevocations(retiredDropWs, retiredKeepWs, entryHash), true, "station holding earlier retire converges to ws-preserving retire");
-  const wsPool = [wsSolo.g0, retDropWs, wsEntry, wsAdd2, retKeepWs];
-  const mergedWs = personChain(wsPool, wsSolo.genesis).at.map((i) => wsPool[i]!);
-  assert.equal(mergedWs.length, 4, "personChain picks ws-preserving recovery retire over earlier-fork one");
-  assert.equal(mergedWs[1]!.kind, "ws");
-  assert.equal(mergedWs[3]!.kind, "chain.retire");
+  const retSameParent = { ...retSameParentU, sig: { key: rec.id, alg: "Ed25519" as const, sig: rec.sign(lockBytes(entryHash(retSameParentU as Entry))) } } as Entry;
+  const thiefBranch = [wsSolo.g0, wsAdd2, thiefWs];
+  const retireBranch = [wsSolo.g0, wsAdd2, retSameParent];
+  assert.equal(preservesRevocations(thiefBranch, retireBranch, entryHash), true, "recovery retire overrides thief ws branch");
+  assert.equal(preservesRevocations(retireBranch, thiefBranch, entryHash), false, "thief ws branch cannot undo recovery retire");
+  const stWsFirst = new PersonChains(null);
+  stWsFirst.take(wsSolo.genesis, "eve", [wsSolo.g0, wsAdd2], WS, true);
+  stWsFirst.take(wsSolo.genesis, "eve", thiefBranch, WS, true);
+  stWsFirst.take(wsSolo.genesis, "eve", retireBranch, WS, true);
+  const stRetFirst = new PersonChains(null);
+  stRetFirst.take(wsSolo.genesis, "eve", [wsSolo.g0, wsAdd2], WS, true);
+  stRetFirst.take(wsSolo.genesis, "eve", retireBranch, WS, true);
+  stRetFirst.take(wsSolo.genesis, "eve", thiefBranch, WS, true);
+  assert.deepEqual(
+    stWsFirst.kept(wsSolo.genesis)?.map((e) => entryHash(e as Entry)),
+    stRetFirst.kept(wsSolo.genesis)?.map((e) => entryHash(e as Entry)),
+    "stations converge identically regardless of thief-ws vs recovery-retire arrival order",
+  );
+  assert.equal((stWsFirst.kept(wsSolo.genesis)?.at(-1) as Entry | undefined)?.kind, "chain.retire");
 });

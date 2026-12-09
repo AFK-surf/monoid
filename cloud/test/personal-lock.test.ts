@@ -253,4 +253,14 @@ test("chain.retire Phase 1 reconcile (Opus R3 P1): genesis recovery retire overr
     () => extendReplacedRevoke(SUB, archived, [stolenRmD1], { reconcile: true }),
     (err: unknown) => err instanceof PersonalLockRefused && err.code === "lock_conflict",
   );
+
+  // Opus R5 P1: a compromised device injecting a `ws` entry at same parent OR higher level MUST NOT block recovery retire reconcile
+  const thiefWs = entry(d2, 2, hashOf(addD2), "ws", { t: "ab".repeat(32), h: "cd".repeat(32) });
+  const retSame = entry(rec, 2, hashOf(addD2), "chain.retire", { by: "recovery" });
+  const wonOverWsSame = coordinatePersonal(SUB, { entries: [g, addD2, thiefWs], strict: true }, [retSame], { cas: true, reconcile: true });
+  assert.equal(wonOverWsSame.changed, true);
+  assert.equal(personFold(wonOverWsSame.entries, SUB).retired_by, "recovery");
+  const wonOverWsHigh = coordinatePersonal(SUB, { entries: [g, addD2, thiefWs], strict: true }, [addD3, recRetire], { cas: true, reconcile: true });
+  assert.equal(wonOverWsHigh.changed, true);
+  assert.equal(personFold(wonOverWsHigh.entries, SUB).retired_by, "recovery");
 });

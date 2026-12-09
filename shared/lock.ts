@@ -386,6 +386,18 @@ export function personFold(entries: unknown[], sub: string): Person {
   return out;
 }
 
+/// Current active device log keys authorized by a personal lock chain: empty when retired or invalid.
+export function activePersonKeys(entries: unknown[] | null | undefined, sub: string): Set<string> {
+  if (!Array.isArray(entries) || entries.length === 0) return new Set();
+  try {
+    const p = personFold(entries, sub);
+    if (p.retired) return new Set();
+    return new Set(p.devices.map((d) => d.key));
+  } catch {
+    return new Set();
+  }
+}
+
 /// Why an entry given is off a log's active chain, as the rules say it (rules/src/lock/chain.mbt `Off`; `at` its place
 /// among those given): refused by the log's rules after its parent (`refusal` why); no parent among those that follow;
 /// beaten at its parent by the child chosen (`winner` its hash, by `step`); below a child not chosen (`under` its hash);

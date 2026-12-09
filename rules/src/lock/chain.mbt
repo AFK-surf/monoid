@@ -82,7 +82,6 @@ priv struct Node[S] {
   at : Int
   hash : String
   seq : Int
-  ws_count : Int
   state : S
 }
 
@@ -129,7 +128,7 @@ fn[S] active(entries : Array[Json], genesis : String, log : Log[S], c : &Crypto)
     xs.sort_by(fn(a, b) { sig_text(a).compare(sig_text(b)) })
   }
   // The first of `h`'s entries the rules take (`take`), the others again; none taken, each refused why.
-  let first = fn(h : String, seq : Int, parent_ws : Int, take : (Json) -> S raise LockError) -> Node[S]? {
+  let first = fn(h : String, seq : Int, take : (Json) -> S raise LockError) -> Node[S]? {
     let mut got : Node[S]? = None
     for i in by_hash.get(h).unwrap() {
       if got is Some(_) {
@@ -137,17 +136,14 @@ fn[S] active(entries : Array[Json], genesis : String, log : Log[S], c : &Crypto)
         continue
       }
       match (try Ok(take(entries[i])) catch { e => Err(e) }) {
-        Ok(s) => {
-          let ws_count = parent_ws + (if text_of(field(Some(entries[i]), "kind")) == Some("ws") { 1 } else { 0 })
-          got = Some({ at: i, hash: h, seq, ws_count, state: s })
-        }
+        Ok(s) => got = Some({ at: i, hash: h, seq, state: s })
         Err(Refused(why)) | Err(Refusal(why)) => off[i] = NotValid(why)
       }
     }
     got
   }
   guard by_hash.contains(genesis) else { raise Refused("no lock") }
-  let root = match first(genesis, 0, 0, log.start) {
+  let root = match first(genesis, 0, log.start) {
     Some(r) => r
     None =>
       match off.get(by_hash.get(genesis).unwrap()[0]) {
@@ -170,7 +166,7 @@ fn[S] active(entries : Array[Json], genesis : String, log : Log[S], c : &Crypto)
     // each from the parent's state as it was.)
     let alone = hs.length() == 1 && by_hash.get(hs[0]).unwrap().length() == 1
     for h in hs {
-      if first(h, p.seq + 1, p.ws_count, fn(e) { if alone { (log.next_in)(p.state, e) } else { (log.next)(p.state, e) } }) is Some(n) {
+      if first(h, p.seq + 1, fn(e) { if alone { (log.next_in)(p.state, e) } else { (log.next)(p.state, e) } }) is Some(n) {
         nodes[h] = n
         parent[h] = p.hash
         ks.push(n)
@@ -181,17 +177,15 @@ fn[S] active(entries : Array[Json], genesis : String, log : Log[S], c : &Crypto)
   }
   // Global dominance (e.g. genesis-key `chain.retire { by: "recovery" }`): any valid dominating leaf in the DAG
   // beats all non-dominating branches regardless of fork depth or arrival order; among multiple dominating leaves,
-  // pick the unique deterministic winner maximizing `(ws_count, seq)` then minimizing `hash` so a head-attached
-  // recovery retirement preserving moved-workspace `ws` commitments and `successor` beats any earlier-fork one.
+  // pick the unique deterministic winner maximizing `seq` then minimizing `hash` so a head-attached recovery
+  // retirement beats any earlier-fork one.
   let mut dom : Node[S]? = None
   for _, n in nodes {
     if (log.dominates)(n.state, entries[n.at]) {
       match dom {
         None => dom = Some(n)
         Some(best) =>
-          if n.ws_count > best.ws_count ||
-            (n.ws_count == best.ws_count &&
-            (n.seq > best.seq || (n.seq == best.seq && n.hash < best.hash))) {
+          if n.seq > best.seq || (n.seq == best.seq && n.hash < best.hash) {
             dom = Some(n)
           }
       }

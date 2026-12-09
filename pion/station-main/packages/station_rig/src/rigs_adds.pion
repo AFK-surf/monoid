@@ -247,7 +247,7 @@ fn RigAdds::person_has_key(self : RigAdds, genesis : String, sub : String, key_i
     None => return false
   }
   match lock::fold_person(chain, sub, self.deps.crypto.lock_crypto) {
-    Ok(p) => p.devices.contains(key_id)
+    Ok(p) => !p.retired && p.devices.contains(key_id)
     Err(_) => false
   }
 }

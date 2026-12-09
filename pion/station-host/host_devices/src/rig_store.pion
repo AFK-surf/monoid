@@ -60,12 +60,25 @@ pub fn DevicesStore::advance_person_chain(
       None => None
       Some(prev_json) => Some(merge_person_lock_chain(None, prev_json, owner_sub, genesis)?)
     }
-    let prev_len = match kept {
-      Some(p) => p.entries.length()
-      None => 0
-    }
     let merged = merge_person_lock_chain(kept, brought_json, owner_sub, genesis)?
-    if merged.entries.length() > prev_len {
+    let changed = match kept {
+      None => true
+      Some(prev) => {
+        if merged.entries.length() != prev.entries.length() {
+          true
+        } else {
+          let mut diff = false
+          for i in 0..<merged.entries.length() {
+            if merged.entries[i] != prev.entries[i] {
+              diff = true
+              break
+            }
+          }
+          diff
+        }
+      }
+    }
+    if changed {
       let stmt = match self.db.prepare(
         "INSERT INTO rig_person_chains (genesis, owner, chain_json, updated_at) VALUES (?1, ?2, ?3, ?4) ON CONFLICT(genesis) DO UPDATE SET owner = excluded.owner, chain_json = excluded.chain_json, updated_at = excluded.updated_at",
       ) {

@@ -169,7 +169,25 @@ fn make_lock_crypto() -> lock::Crypto {
       }
     },
     endpoint_proof: fn(_ws : String, _base : String, _ep : String, _proof : String) -> Bool { false },
-    tagged_sig_valid: fn(_key : String, _sig : String, _tag : String, _dig : String) -> Bool { false },
+    tagged_sig_valid: fn(key : String, sig : String, tag : String, dig : String) -> Bool {
+      let pubkey = match ed25519_pubkey_from_key_id(key) {
+        Some(pk) => pk
+        None => return false
+      }
+      if !is_hex_lower(sig, 128) || !is_hex_lower(dig, 64) {
+        return false
+      }
+      let sig_bytes = match hex_decode(sig) {
+        Some(sb) => sb
+        None => return false
+      }
+      let dig_bytes = match hex_decode(dig) {
+        Some(db) => db
+        None => return false
+      }
+      let msg = concat_bytes(str_to_bytes_with_nul(tag), dig_bytes)
+      crypto::ed25519_verify(pubkey, msg, sig_bytes)
+    },
   }
 }
 
@@ -197,46 +215,33 @@ pub fn merge_person_lock_chain(
     return Err("the lock brought is empty")
   }
   let c = make_lock_crypto()
-  let genesis = match lock::entry_hash(entries[0], c) {
-    Ok(h) => h
-    Err(e) => return Err("the lock brought is malformed: " + lock::error_msg(e))
-  }
-  if genesis != expected_genesis {
-    return Err("the lock brought is not the one this rig's person pinned on it")
-  }
-  let brought_canon : Array[String] = []
-  for i in 0..<entries.length() {
-    match form::canonical(entries[i]) {
-      Ok(cs) => brought_canon.push(cs)
-      Err(e) => return Err("the lock brought is malformed: " + e)
-    }
-  }
+  let kept_json : Array[form::Json] = []
   match kept {
     Some(prev) => {
-      if brought_canon.length() <= prev.entries.length() {
-        for i in 0..<brought_canon.length() {
-          if brought_canon[i] != prev.entries[i] {
-            return Err("the lock brought is at odds with the one this rig has of its person")
-          }
-        }
-        return Ok(prev)
-      }
       for i in 0..<prev.entries.length() {
-        if brought_canon[i] != prev.entries[i] {
-          return Err("the lock brought is at odds with the one this rig has of its person")
+        match form::parse_json(prev.entries[i]) {
+          Ok(j) => kept_json.push(j)
+          Err(e) => return Err("the lock kept is malformed: " + e)
         }
       }
     }
     None => ()
   }
-  let person = match lock::fold_person(entries, owner_sub, c) {
-    Ok(p) => p
-    Err(e) => return Err("the lock brought does not hold: " + lock::error_msg(e))
+  let (chosen, _, active_keys) = match station_rig::reconcile_person_chain(kept_json, entries, expected_genesis, owner_sub, c) {
+    Ok(r) => r
+    Err(refusal) => return Err(refusal.message)
+  }
+  let chosen_canon : Array[String] = []
+  for i in 0..<chosen.length() {
+    match form::canonical(chosen[i]) {
+      Ok(cs) => chosen_canon.push(cs)
+      Err(e) => return Err("the lock brought is malformed: " + e)
+    }
   }
   Ok(VerifiedPersonChain::{
-    genesis: genesis,
-    entries: brought_canon,
-    keys: person.devices.keys(),
+    genesis: expected_genesis,
+    entries: chosen_canon,
+    keys: active_keys,
   })
 }
 
