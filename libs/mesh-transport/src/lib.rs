@@ -1,4 +1,12 @@
 //! On-demand routes for encrypted endpoint packets.
+pub use pq_tls;
+
+/// Canonical `iroh::Endpoint` builder pre-configured with [`pq_tls::provider()`]
+/// (`X25519MLKEM768` preferred, with `SECP384R1`/`X25519`/`SECP256R1` fallback).
+pub fn pq_endpoint_builder() -> iroh::endpoint::Builder {
+    iroh::Endpoint::builder(iroh::endpoint::presets::Empty).crypto_provider(pq_tls::provider())
+}
+
 mod fragments;
 pub mod routing;
 pub mod runtime;

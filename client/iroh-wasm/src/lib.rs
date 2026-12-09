@@ -19,7 +19,7 @@ use std::sync::Arc;
 
 use futures::channel::oneshot;
 use futures::lock::Mutex;
-use iroh::endpoint::{Connection as IrohConnection, QuicTransportConfig, RecvStream, SendStream, presets::Minimal};
+use iroh::endpoint::{Connection as IrohConnection, QuicTransportConfig, RecvStream, SendStream};
 use iroh::{Endpoint as IrohEndpoint, EndpointAddr, EndpointId, RelayMode, RelayUrl, SecretKey, Watcher};
 use js_sys::{Promise, Uint8Array};
 use serde::{Deserialize, Serialize};
@@ -122,7 +122,7 @@ pub fn bind(options: JsValue) -> Promise {
         mesh.set_relay_token(&SecretKey::from_bytes(&bytes), relay_token.clone()).await;
         let transport_config = transport(options.congestion.as_deref().unwrap_or("bbr"))?;
         let backup_timing = mesh_transport::backup_timing::backup_timing(options.backup_keep_alive_ms, options.backup_idle_ms).map_err(failed)?;
-        let mut builder = IrohEndpoint::builder(Minimal)
+        let mut builder = mesh_transport::pq_endpoint_builder()
             .add_custom_transport(mesh.hub.clone())
             .path_selector(Arc::new(mesh_transport::selection::Selector::new(mesh.hub.clone())))
             .secret_key(SecretKey::from_bytes(&bytes))

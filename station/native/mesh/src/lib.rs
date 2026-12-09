@@ -22,7 +22,9 @@ use std::sync::{Arc, Mutex as StdMutex, RwLock as StdRwLock};
 use std::time::{Duration, Instant};
 
 use iroh::address_lookup::{AddressLookup, AddressLookupBuilder, AddressLookupBuilderError, EndpointData, Error as AddressLookupError, Item as AddressLookupItem};
-use iroh::endpoint::{Connection as IrohConnection, QuicTransportConfig, RecvStream, SendStream, presets::Minimal};
+use iroh::endpoint::{Connection as IrohConnection, QuicTransportConfig, RecvStream, SendStream};
+#[cfg(test)]
+use iroh::endpoint::presets::Minimal;
 use iroh::{Endpoint as IrohEndpoint, EndpointAddr, EndpointId, RelayMode, RelayUrl, SecretKey, Watcher};
 use n0_future::boxed::BoxStream;
 use napi::bindgen_prelude::{Buffer, Promise};
@@ -326,7 +328,7 @@ async fn bind_with(options: Options, #[allow(unused_variables)] insecure: bool) 
     let mesh = mesh::Scopes::default();
     // (its mesh scopes' endpoints carry its relay token too, handed on to their own keys)
     mesh.set_relay_token(&key, relay_token.clone()).await;
-    let mut builder = IrohEndpoint::builder(Minimal)
+    let mut builder = mesh_transport::pq_endpoint_builder()
         .add_custom_transport(mesh.hub.clone())
         .path_selector(Arc::new(mesh_transport::selection::Selector::new(mesh.hub.clone())))
         .secret_key(key.clone())

@@ -4,7 +4,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
-use iroh::endpoint::{Connection, QuicTransportConfig, presets::Minimal};
+use iroh::endpoint::{Connection, QuicTransportConfig};
+#[cfg(test)]
+use iroh::endpoint::presets::Minimal;
 use iroh::{Endpoint, EndpointAddr, EndpointId, RelayMode, RelayUrl, SecretKey, Watcher};
 use serde_json::{Value, json};
 
@@ -711,7 +713,7 @@ impl Inner {
             let key = key.clone();
             let key_again = key.clone();
             let lookup_relays = lookup_relays.clone();
-            let mut builder = Endpoint::builder(Minimal)
+            let mut builder = mesh_transport::pq_endpoint_builder()
                 .add_custom_transport(kept.mesh.hub.clone())
                 .path_selector(Arc::new(mesh_transport::selection::Selector::new(kept.mesh.hub.clone())))
                 .secret_key(key)
@@ -1629,5 +1631,78 @@ mod tests {
             .await
             .unwrap();
         ep.close().await;
+    }
+
+    #[tokio::test]
+    async fn pq_iroh_endpoints_connect_to_pq_and_classical_peers() {
+        const ALPN: &[u8] = b"stillfail/pq-kex-test/1";
+        let local: std::net::SocketAddr = "127.0.0.1:0".parse().unwrap();
+
+        let pq_server = mesh_transport::pq_endpoint_builder()
+            .alpns(vec![ALPN.to_vec()])
+            .relay_mode(RelayMode::Disabled)
+            .bind_addr(local)
+            .unwrap()
+            .bind()
+            .await
+            .unwrap();
+        let pq_client = mesh_transport::pq_endpoint_builder()
+            .relay_mode(RelayMode::Disabled)
+            .bind_addr(local)
+            .unwrap()
+            .bind()
+            .await
+            .unwrap();
+
+        let server_addr = pq_server.addr();
+        let accept = tokio::spawn({
+            let s = pq_server.clone();
+            async move {
+                let conn = s.accept().await.unwrap().accept().unwrap().await.unwrap();
+                let mut recv = conn.accept_uni().await.unwrap();
+                let data = recv.read_to_end(64).await.unwrap();
+                assert_eq!(data, b"pq-ok");
+                conn
+            }
+        });
+        let client_conn = pq_client.connect(server_addr, ALPN).await.unwrap();
+        let mut send = client_conn.open_uni().await.unwrap();
+        send.write_all(b"pq-ok").await.unwrap();
+        send.finish().unwrap();
+        let server_conn = accept.await.unwrap();
+        client_conn.close(0u32.into(), b"done");
+        server_conn.close(0u32.into(), b"done");
+
+        // Backwards compatibility: PQ client connecting to a legacy classical-only (ring Minimal) server.
+        let legacy_server = Endpoint::builder(Minimal)
+            .alpns(vec![ALPN.to_vec()])
+            .relay_mode(RelayMode::Disabled)
+            .bind_addr(local)
+            .unwrap()
+            .bind()
+            .await
+            .unwrap();
+        let legacy_addr = legacy_server.addr();
+        let legacy_accept = tokio::spawn({
+            let s = legacy_server.clone();
+            async move {
+                let conn = s.accept().await.unwrap().accept().unwrap().await.unwrap();
+                let mut recv = conn.accept_uni().await.unwrap();
+                let data = recv.read_to_end(64).await.unwrap();
+                assert_eq!(data, b"fallback-ok");
+                conn
+            }
+        });
+        let fallback_conn = pq_client.connect(legacy_addr, ALPN).await.unwrap();
+        let mut send = fallback_conn.open_uni().await.unwrap();
+        send.write_all(b"fallback-ok").await.unwrap();
+        send.finish().unwrap();
+        let legacy_conn = legacy_accept.await.unwrap();
+        fallback_conn.close(0u32.into(), b"done");
+        legacy_conn.close(0u32.into(), b"done");
+
+        pq_client.close().await;
+        pq_server.close().await;
+        legacy_server.close().await;
     }
 }

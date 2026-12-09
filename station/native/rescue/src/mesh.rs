@@ -6,7 +6,9 @@ use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use iroh::endpoint::{QuicTransportConfig, presets::Minimal};
+use iroh::endpoint::QuicTransportConfig;
+#[cfg(test)]
+use iroh::endpoint::presets::Minimal;
 use iroh::{Endpoint, RelayConfig, RelayMap, RelayMode, RelayUrl, SecretKey, Watcher};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
 
@@ -365,7 +367,8 @@ pub async fn bind_endpoint(
 ) -> Result<(Endpoint, RelayState), String> {
     apply_dscp(cfg.dscp)?;
     let (relay_mode, relay_state) = build_relay_mode(trust, cfg.disable_relays, cfg.relay_token);
-    let mut builder = Endpoint::builder(Minimal)
+    let mut builder = Endpoint::builder(iroh::endpoint::presets::Empty)
+        .crypto_provider(pq_tls::provider())
         .secret_key(cfg.secret_key)
         .alpns(vec![RESCUE_ALPN.to_vec()])
         .relay_mode(relay_mode)

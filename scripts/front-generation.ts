@@ -44,6 +44,8 @@ const SHELL_PATHS = [
   ...SHELL_UNUSED.map((f) => `:(exclude)client/shell/src/${f}`),
   "libs/mesh-transport/Cargo.toml",
   "libs/mesh-transport/src",
+  "libs/pq-tls/Cargo.toml",
+  "libs/pq-tls/src",
   // scripts/native.ts VENDORED: the shell's patched iroh and noq crates.
   "vendor/iroh/Cargo.toml",
   "vendor/iroh/src",
