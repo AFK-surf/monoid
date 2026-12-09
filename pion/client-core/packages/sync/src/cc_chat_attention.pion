@@ -42,34 +42,35 @@ fn json_obj_equal_ignoring(a : base_codec::Json, b : base_codec::Json, skip : St
       }
       let mut a_count = 0
       for i in 0..<af.length() {
-        let (k, av) = af[i]
-        if k == skip { continue }
-        a_count += 1
-        match base_codec::json_obj_get(bf, k) {
-          Some(bv) => if !protocol::json_equal(av, bv) { return false }
-          None => return false
-        }
+        if af[i].0 != skip { a_count += 1 }
       }
       let mut b_count = 0
       for i in 0..<bf.length() {
-        let (k, bv) = bf[i]
-        if k == skip { continue }
-        b_count += 1
-        match base_codec::json_obj_get(af, k) {
-          Some(av) => if !protocol::json_equal(av, bv) { return false }
-          None => return false
-        }
-        let mut ca = 0
-        let mut cb = 0
-        for j in 0..<af.length() {
-          if af[j].0 == k { ca += 1 }
-        }
-        for j in 0..<bf.length() {
-          if bf[j].0 == k { cb += 1 }
-        }
-        if ca != cb { return false }
+        if bf[i].0 != skip { b_count += 1 }
       }
-      a_count == b_count
+      if a_count != b_count { return false }
+      for i in 0..<af.length() {
+        let k = af[i].0
+        if k == skip { continue }
+        let mut occ = 0
+        for p in 0..<i {
+          if af[p].0 == k { occ += 1 }
+        }
+        let mut seen = 0
+        let mut matched = false
+        for j in 0..<bf.length() {
+          if bf[j].0 == k {
+            if seen == occ {
+              if !protocol::json_equal(af[i].1, bf[j].1) { return false }
+              matched = true
+              break
+            }
+            seen += 1
+          }
+        }
+        if !matched { return false }
+      }
+      true
     }
     _ => protocol::json_equal(a, b)
   }

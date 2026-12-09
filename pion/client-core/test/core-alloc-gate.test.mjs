@@ -37,7 +37,7 @@ const ALLOC_BUDGET = {
   json: { count: 1410340, bytes: 70630920, backing: 27463348, rc: 8105227 },
   shape: { count: 839248, bytes: 35584832, backing: 6525424, rc: 6801208 },
   share: { count: 195300, bytes: 9246072, backing: 2585248, rc: 6611934 },
-  present: { count: 258294, bytes: 11518664, backing: 2133378, rc: 3446092 },
+  present: { count: 258294, bytes: 11518664, backing: 2133378, rc: 3446172 },
 };
 /// The shape a topic's value is sent through (`client/core-ts/src/shapes` `TOPIC_SHAPES`, its struct alone where it is
 /// an option of one); a topic not here is not shaped.

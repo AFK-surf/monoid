@@ -362,6 +362,19 @@ test "made_now_json, chat_page_equal_ignoring_attention, and chat_shown_out lazy
   let ign_mb = base_codec::json_obj([("b", base_codec::json_int(1)), ("a", base_codec::json_int(1)), ("a", base_codec::json_int(1))])
   mm_must(!json_obj_equal_ignoring(ign_ma, ign_mb, "attention"), "ignoring comparator rejects duplicate multiplicity mismatch (A->B)")
   mm_must(!json_obj_equal_ignoring(ign_mb, ign_ma, "attention"), "ignoring comparator rejects duplicate multiplicity mismatch (B->A)")
+  let ign_rel_a = base_codec::json_obj([("attention", base_codec::json_int(9)), ("a", base_codec::json_int(1)), ("b", base_codec::json_int(1)), ("b", base_codec::json_int(2))])
+  let ign_rel_b = base_codec::json_obj([("b", base_codec::json_int(1)), ("b", base_codec::json_int(2)), ("a", base_codec::json_int(1))])
+  mm_must(json_obj_equal_ignoring(ign_rel_a, ign_rel_b, "attention"), "ignoring comparator accepts same per-key occurrence sequence (A->B)")
+  mm_must(json_obj_equal_ignoring(ign_rel_b, ign_rel_a, "attention"), "ignoring comparator accepts same per-key occurrence sequence (B->A)")
+  let mut deep_ia = base_codec::json_int(7)
+  let mut deep_ib = base_codec::json_int(7)
+  for _ in 0..<26 {
+    deep_ia = base_codec::json_obj([("k1", deep_ia), ("k2", base_codec::json_int(1))])
+    deep_ib = base_codec::json_obj([("k2", base_codec::json_int(1)), ("k1", deep_ib)])
+  }
+  let top_ia = base_codec::json_obj([("attention", base_codec::json_int(1)), ("k1", deep_ia), ("k2", base_codec::json_int(2))])
+  let top_ib = base_codec::json_obj([("k2", base_codec::json_int(2)), ("k1", deep_ib)])
+  mm_must(json_obj_equal_ignoring(top_ia, top_ib, "attention"), "ignoring comparator stays linear on deep reordered trees")
 
   // chat_shown_out lazy CoW: no-card/no-attachment messages keep exact array without mutating; card/placed still applied
   let msg_plain = base_codec::json_obj([("seq", base_codec::json_int(1)), ("authorKind", base_codec::json_str("user")), ("text", base_codec::json_str("hello"))])

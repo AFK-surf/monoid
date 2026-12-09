@@ -558,26 +558,31 @@ pub fn json_equal(a : base_codec::Json, b : base_codec::Json) -> Bool {
       if same_order {
         return true
       }
+      // Bijection on (key, occurrence-index): because xf.length() == yf.length(), every (k, occ) in xf matching
+      // the occ-th occurrence of k in yf is automatically 1-to-1 and onto, recursing each child value exactly once.
       for i in 0..<n {
-        let (k, xv) = xf[i]
-        match base_codec::json_obj_get(yf, k) {
-          Some(yv) => if !json_equal(xv, yv) { return false }
-          None => return false
+        let k = xf[i].0
+        let mut occ = 0
+        for p in 0..<i {
+          if xf[p].0 == k {
+            occ += 1
+          }
         }
-      }
-      for i in 0..<n {
-        let (k, yv) = yf[i]
-        match base_codec::json_obj_get(xf, k) {
-          Some(xv) => if !json_equal(xv, yv) { return false }
-          None => return false
-        }
-        let mut cx = 0
-        let mut cy = 0
+        let mut seen = 0
+        let mut matched = false
         for j in 0..<n {
-          if xf[j].0 == k { cx += 1 }
-          if yf[j].0 == k { cy += 1 }
+          if yf[j].0 == k {
+            if seen == occ {
+              if !json_equal(xf[i].1, yf[j].1) {
+                return false
+              }
+              matched = true
+              break
+            }
+            seen += 1
+          }
         }
-        if cx != cy {
+        if !matched {
           return false
         }
       }
