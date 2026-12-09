@@ -473,6 +473,89 @@ test "Antigravity warm retry loop handles cold retries, pre-warmed warm_only tur
     Ok(_) => debug_assert(false, "leave cancel must fail retry")
   }
   debug_assert(active3.input.turn == "turn-leaving", "cancelled retry reports Ended on real req, never stale warm_only first")
+
+  // 4a. Handover (`leave` + `stop`) during `probe_no_catalog` when probe returns `None`:
+  //     must surface `"station stopped"` (not `AGY_NO_CATALOG_ERR`) on the real turn so handover recovery preserves it.
+  let warm_first4 = warm_turn_for_test(data, key, "", true)
+  let resume_b = warm_turn_for_test(data, key, "resume-B", false)
+  let mut leaving4 = false
+  let mut stopped4 = false
+  let mut retries4 = 0
+  let (res4, ex4, active4) = run_agy_spawn_retries(
+    spec0,
+    data,
+    key,
+    warm_first4,
+    fn() -> Bool { stopped4 },
+    fn() -> Bool { leaving4 },
+    fn() -> String { "44444444-4444-4444-8444-444444444445" },
+    fn(_ms : Int) -> Bool { true },
+    fn(_a : Int, _e : String, _w : Int, _s : station_drivers::DriverLaunchSpec, _ex : Bool) -> Unit { retries4 = retries4 + 1 },
+    fn(_attempt : Int, _turn : WarmTurn, _s : station_drivers::DriverLaunchSpec, _can_retry : Bool) -> (WarmSessionResult, Bool) {
+      (WarmSessionResult::RetryOpen(AGY_NO_CATALOG_ERR, resume_b), true)
+    },
+    fn() -> Option[String] {
+      leaving4 = true
+      stopped4 = true
+      None
+    },
+    sep="/",
+  )
+  match res4 {
+    Err(e) => debug_assert(e == "station stopped", "handover during probe reports station stopped: " + e)
+    Ok(_) => debug_assert(false, "handover during probe must fail retry")
+  }
+  debug_assert(ex4 && retries4 == 0 && active4.input.turn == "resume-B", "handover during probe preserves resume-B and skips retry")
+
+  // 4b. Non-handover stop (`stop` without `leave`) during `probe_no_catalog` returning `None` reports `"agent stopped"`.
+  let stop_b = warm_turn_for_test(data, key, "stop-B", false)
+  let mut stopped4b = false
+  let (res4b, ex4b, active4b) = run_agy_spawn_retries(
+    spec0,
+    data,
+    key,
+    warm_first4,
+    fn() -> Bool { stopped4b },
+    fn() -> Bool { false },
+    fn() -> String { "44444444-4444-4444-8444-444444444446" },
+    fn(_ms : Int) -> Bool { true },
+    fn(_a : Int, _e : String, _w : Int, _s : station_drivers::DriverLaunchSpec, _ex : Bool) -> Unit {},
+    fn(_attempt : Int, _turn : WarmTurn, _s : station_drivers::DriverLaunchSpec, _can_retry : Bool) -> (WarmSessionResult, Bool) {
+      (WarmSessionResult::RetryOpen(AGY_NO_CATALOG_ERR, stop_b), true)
+    },
+    fn() -> Option[String] { stopped4b = true; None },
+    sep="/",
+  )
+  match res4b {
+    Err(e) => debug_assert(e == "agent stopped", "stop during probe reports agent stopped: " + e)
+    Ok(_) => debug_assert(false, "stop during probe must fail retry")
+  }
+  debug_assert(ex4b && active4b.input.turn == "stop-B", "stop during probe preserves stop-B")
+
+  // 4c. Confirmed login refusal from `probe_no_catalog` (`Some(said)`) keeps the refusal error even if leave tripped.
+  let auth_b = warm_turn_for_test(data, key, "auth-B", false)
+  let mut leaving4c = false
+  let (res4c, _, active4c) = run_agy_spawn_retries(
+    spec0,
+    data,
+    key,
+    warm_first4,
+    fn() -> Bool { leaving4c },
+    fn() -> Bool { leaving4c },
+    fn() -> String { "44444444-4444-4444-8444-444444444447" },
+    fn(_ms : Int) -> Bool { true },
+    fn(_a : Int, _e : String, _w : Int, _s : station_drivers::DriverLaunchSpec, _ex : Bool) -> Unit {},
+    fn(_attempt : Int, _turn : WarmTurn, _s : station_drivers::DriverLaunchSpec, _can_retry : Bool) -> (WarmSessionResult, Bool) {
+      (WarmSessionResult::RetryOpen(AGY_NO_CATALOG_ERR, auth_b), true)
+    },
+    fn() -> Option[String] { leaving4c = true; Some("Authentication required") },
+    sep="/",
+  )
+  match res4c {
+    Err(e) => debug_assert(e == "Authentication required", "confirmed probe refusal preserved: " + e)
+    Ok(_) => debug_assert(false, "confirmed refusal must fail")
+  }
+  debug_assert(active4c.input.turn == "auth-B", "confirmed refusal preserves auth-B")
 }
 
 // A first opening of a subscription whose `agy acp` offered no models asks `agy -p /usage` (agy.ts `AgyDriver.begin`):

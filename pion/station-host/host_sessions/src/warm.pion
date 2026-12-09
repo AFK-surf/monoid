@@ -223,12 +223,16 @@ fn run_agy_spawn_retries(
           }
           None => ()
         }
-        if can_retry && agy_retryable_open_error(e) && !is_stopped() && !is_leaving() {
+        if is_stopped() || is_leaving() {
+          final_res = (Err(warm_unstarted_stop_reason(is_leaving())), ex, retry_turn)
+          break
+        }
+        if can_retry && agy_retryable_open_error(e) {
           active_turn = retry_turn
           let wait_ms = retry_ms[attempt]
           on_retry(attempt,e,wait_ms,attempt_spec,ex)
           if !wait_retry(wait_ms) || is_stopped() || is_leaving() {
-            final_res = (Err(if is_leaving() { "station stopped" } else { "agent stopped" }), ex, active_turn)
+            final_res = (Err(warm_unstarted_stop_reason(is_leaving())), ex, active_turn)
             break
           }
           attempt = attempt + 1
