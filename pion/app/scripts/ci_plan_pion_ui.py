@@ -5,7 +5,8 @@ Given newline-separated changed repo-relative paths on stdin (or `--all` for
 `refs/heads/main`, `workflow_dispatch`, `workflow_call`, or git diff errors),
 emits `key=true|false` lines for `GITHUB_OUTPUT`:
 
-  ui_check             pion-ui-check (static gates, pionc check, pion/ui + core app tests + sf motion, wasm32)
+  ui_check             pion-ui-check (static gates incl. the three-way shell contract, pionc check, pion/ui + core app
+                       tests + sf motion, wasm32)
   ui_suites            9 pure-UI/app Linux test/build jobs (no pion/client-core, base or rules; the plugins' protocol and
                        registry, which settings links, are theirs)
   host                 pion-app-host-build (Linux sffilm + stillfail_host + stillfail_host_ts + Android arm64)
@@ -163,6 +164,12 @@ def plan_paths(paths: list[str], force_all: bool = False) -> dict[str, bool]:
         elif p.startswith(".github/actions/node/"):
             out["client_core_test"] = True
             out["client_core_contract"] = True
+        elif p.startswith("client/shell/src/") or p == "client/core-ts/src/hosts/bridge.ts":
+            # (the shell's ops and the TypeScript core's calls of them: pion-ui-check's three-way shell contract,
+            # `pion/client-core/test/shell-contract-parity.test.mjs`, beside net_ops.pion's own core changes above)
+            out["ui_check"] = True
+            if p.startswith("client/core-ts/src/"):
+                out["client_core_test"] = True
         elif p == "scripts/native.ts":
             out["client_core_contract"] = True
         elif p.startswith(("client/core-ts/src/", "client/i18n/")):

@@ -221,10 +221,15 @@ fn test_events_pool_box() -> (WaitPool, host_runtime::Mailbox[Request]) {
 }
 
 fn pop_shared_job(pool : WaitPool) -> SharedOfJob {
-  match pool.queue.try_recv() {
-    Ok(Some(Job::SharedOf(j))) => j
-    _ => panic("expected queued SharedOfJob")
+  // (a changed session's summary read queued beside it is not what these cases follow: member_events_sessions.pion's own do)
+  for _ in 0..<8 {
+    match pool.queue.try_recv() {
+      Ok(Some(Job::SharedOf(j))) => return j
+      Ok(Some(Job::SessionsOf(_))) => continue
+      _ => break
+    }
   }
+  panic("expected queued SharedOfJob")
 }
 
 test "shared chat moving between workspaces emits removal to old workspace and addition to new workspace on replay" {
@@ -795,5 +800,133 @@ test "parity(served-programs): MemberEvents automatically coalesces 4 interleave
     }
     _ => debug_assert(false, "msg[3] must be done More on stream 10")
   }
+  db.close()
+}
+
+test "a changed session is told as its summary off the actor while a stream may come back for it, replayed to its workspace on ?since=" {
+  let dir = scratch("events-session-summary")
+  let st = match station_store::Store::open(dir + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
+  let db = st.db
+  debug_assert(host_native::acquire_shell(dir), "acquire_shell")
+  debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('home','chat','c1','claude','cc','/w/h','t1',1,1,NULL)", []).is_ok(), "seed session")
+  // (its read indexes, as the station's store has them made by its first read)
+  debug_assert(read_indexes(db).is_ok(), "read indexes")
+  let ev = open_member_events(dir, db, None)
+  let (pool, box) = test_events_pool_box()
+  ev.attach_pool(pool, box)
+  let changed = [to([("type", base_codec::json_str("session")), ("key", base_codec::json_str("home"))])]
+  // (nobody listened yet: nothing asked, as events.ts tells nothing before `listening`)
+  ev.changed(changed)
+  debug_assert(!ev.shared.sessions.reading && !(pool.queue.try_recv() is Ok(Some(_))), "no stream ever: no summary asked")
+  // (the stream gone a moment ago, within EVENTS_KEPT_MS: what changes now is kept for it to come back to)
+  ev.listened = events_now()
+  debug_assert(ev.clients.length() == 0 && ev.local_clients.length() == 0, "no stream open now")
+  let gone_at = ev.log.at()
+  ev.changed(changed)
+  // (a change while the read is out waits for it: one read at a time, told in order)
+  ev.changed(changed)
+  debug_assert(ev.shared.sessions.reading && ev.shared.sessions.pending == ["home"], "one read out, the next change waiting for it")
+  let job = match pool.queue.try_recv() { Ok(Some(Job::SessionsOf(j))) => j; _ => panic("expected a SessionsOfJob") }
+  job.execute(events_now())
+  match box.try_recv() {
+    Ok(Some(Request::SessionsOfRead(done))) => ev.sessions_read_done(done)
+    _ => panic("expected SessionsOfRead")
+  }
+  let told = ev.log.after(gone_at)
+  debug_assert(told.length() == 1 && told[0].text.contains("event: session\n") && told[0].text.contains("\"key\":\"home\""), "the session's summary kept as `session`")
+  debug_assert(ev.shared.sessions.reading, "the change that waited is asked after")
+  // (`?since=` from before it: the home's member is told it again, a joined workspace's member is not)
+  let home = viewer_of("w1", true, "member")
+  let joined = viewer_of("w2", false, "member")
+  debug_assert(ev.replays(home, "zh", told[0]) && !ev.replays(joined, "zh", told[0]), "replayed to the session's workspace alone")
+  host_native::release_shell()
+  db.close()
+}
+
+/// A store with session `home`, its events with a pool and someone just gone (within the log's keep).
+fn session_events(name : String) -> (MemberEvents, WaitPool, host_runtime::Mailbox[Request], sql_db::Db, String) {
+  let dir = scratch(name)
+  let st = match station_store::Store::open(dir + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
+  let db = st.db
+  debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('home','chat','c1','claude','cc','/w/h','t1',1,1,NULL)", []).is_ok(), "seed session")
+  debug_assert(read_indexes(db).is_ok(), "read indexes")
+  let ev = open_member_events(dir, db, None)
+  let (pool, box) = test_events_pool_box()
+  ev.attach_pool(pool, box)
+  ev.listened = events_now()
+  (ev, pool, box, db, dir)
+}
+
+fn session_job(pool : WaitPool) -> SessionsOfJob {
+  match pool.queue.try_recv() { Ok(Some(Job::SessionsOf(j))) => j; _ => panic("expected a SessionsOfJob") }
+}
+
+fn session_done(ev : MemberEvents, box : host_runtime::Mailbox[Request]) -> Unit {
+  match box.try_recv() {
+    Ok(Some(Request::SessionsOfRead(done))) => ev.sessions_read_done(done)
+    _ => panic("expected SessionsOfRead")
+  }
+}
+
+fn session_changed(key : String) -> Array[base_codec::Json] {
+  [to([("type", base_codec::json_str("session")), ("key", base_codec::json_str(key))])]
+}
+
+test "a reset of the shared state cancels the session read out and drops what it brings back" {
+  debug_assert(host_native::acquire_shell(scratch("events-session-reset-shell")), "acquire_shell")
+  let (ev, pool, box, db, _) = session_events("events-session-reset")
+  ev.changed(session_changed("home"))
+  debug_assert(ev.shared.sessions.reading && ev.shared.sessions.inflight_cancel.is_some(), "a read out")
+  let job = session_job(pool)
+  let at = ev.log.at()
+  ev.reset_shared()
+  debug_assert(!ev.shared.sessions.reading && ev.shared.sessions.inflight_cancel.is_none() && ev.shared.sessions.pending.length() == 0, "reset lets the read go")
+  job.execute(events_now())
+  session_done(ev, box)
+  debug_assert(ev.log.after(at).length() == 0, "what the cancelled read brought back is never told")
+  host_native::release_shell()
+  db.close()
+}
+
+test "a station handing over with a session read out or waiting writes no events.json to go on from" {
+  debug_assert(host_native::acquire_shell(scratch("events-session-handover-shell")), "acquire_shell")
+  let (ev, pool, _, db, dir) = session_events("events-session-handover")
+  let file = dir + "/run/events.json"
+  debug_assert(station_sys::mkdir_p(dir + "/run") && station_sys::write_file_atomic(file, "{}".to_bytes()), "an events.json from before")
+  ev.changed(session_changed("home"))
+  let _ = session_job(pool)
+  debug_assert(ev.shared.sessions.reading, "a read out")
+  ev.hand_over()
+  debug_assert(station_sys::read_file_strict(file).is_err(), "no log written while a session's summary is not in it (fail closed)")
+  host_native::release_shell()
+  db.close()
+}
+
+test "a session removed while its read is out keeps its session-removed: what the read brings back is dropped" {
+  debug_assert(host_native::acquire_shell(scratch("events-session-removed-shell")), "acquire_shell")
+  let (ev, pool, box, db, _) = session_events("events-session-removed")
+  ev.changed(session_changed("home"))
+  let job = session_job(pool)
+  // (read before it went, answered after)
+  job.execute(events_now())
+  let at = ev.log.at()
+  ev.changed([to([("type", base_codec::json_str("sessionRemoved")), ("key", base_codec::json_str("home")), ("ws", base_codec::json_null())])])
+  session_done(ev, box)
+  let told = ev.log.after(at)
+  debug_assert(told.length() == 1 && told[0].text.contains("event: session-removed\n"), "session-removed stands, no session after it")
+  debug_assert(ev.shared.sessions.removed_inflight.length() == 0 && !ev.shared.sessions.reading, "nothing left of it")
+  host_native::release_shell()
+  db.close()
+}
+
+test "a session read the pool refuses fails the shared state closed: every stream read afresh, nothing let drift" {
+  debug_assert(host_native::acquire_shell(scratch("events-session-refused-shell")), "acquire_shell")
+  let (ev, pool, _, db, _) = session_events("events-session-refused")
+  pool.stopped.store(1)
+  let at = ev.log.at()
+  ev.changed(session_changed("home"))
+  debug_assert(!ev.shared.sessions.reading && ev.shared.sessions.pending.length() == 0, "no read out, none waiting")
+  debug_assert(ev.listened == 0L && ev.log.after(at).length() == 0, "the log let go, so no stream goes on from it")
+  host_native::release_shell()
   db.close()
 }

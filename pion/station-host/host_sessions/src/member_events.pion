@@ -663,7 +663,8 @@ fn MemberEvents::hand_over(self : MemberEvents) -> Unit {
   self.drain_pending_opens_503()
   let now = events_now()
   let file = self.data + "/run/events.json"
-  let dirty_shared = self.shared.reading || self.shared_has_work()
+  // (a session's summary being read or waiting to be: its `session` not in the log yet, so none is written)
+  let dirty_shared = self.shared.reading || self.shared_has_work() || self.shared.sessions.reading || self.shared.sessions.pending.length() > 0
   if dirty_shared || (self.clients.length() == 0 && self.local_clients.length() == 0 && (self.listened == 0L || now - self.listened > host_http::EVENTS_KEPT_MS)) {
     self.log.clear()
     self.reset_shared()

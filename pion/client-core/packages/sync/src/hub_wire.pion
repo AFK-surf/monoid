@@ -134,7 +134,8 @@ pub fn HubClientPool::new(
   }
 }
 
-/// Override stream head / keepalive timers for subsequent links (primarily for fast live-shell tests).
+/// Override stream head / keepalive timers for subsequent links (a value not above 0 keeps the one before):
+/// `core_runtime`'s `hub_client_pool` gives what an end-to-end build's `pion_core_e2e_hub_timeout_ms` says (0 in apps).
 pub fn HubClientPool::set_timeouts(
   self : HubClientPool,
   req_timeout_ms : Int = HUB_REQ_TIMEOUT_MS,
