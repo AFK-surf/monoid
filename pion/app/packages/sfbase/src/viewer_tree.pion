@@ -2150,10 +2150,10 @@ fn Viewer::outer_stage(self : Viewer) -> OuterStage {
     OuterStage::Hosted
   } else if v.told_of() {
     .Facts
-  } else if (v.kind is Option::None && v.sniffed.get() is Option::None) || (v.bytes.get() is Option::None && v.error.get() is Option::None) {
-    OuterStage::Coming
   } else if v.error.get() is Some(_) {
     OuterStage::Failed
+  } else if (v.kind is Option::None && v.sniffed.get() is Option::None) || v.bytes.get() is Option::None {
+    OuterStage::Coming
   } else {
     OuterStage::Hosted
   }

@@ -446,3 +446,146 @@ test "drive_viewer_file read streams mid-chunk progress via drive.read progress:
   if !(seen.length() >= 3 && seen[0] == (0.0, 1048576.0) && seen[1] == (262144.0, 1048576.0)) { panic("drive_read_all must emit mid-chunk Got before chunk completes") }
   ignore(vf)
 }
+
+///|
+test "normal-sized preview retains decoded image and offers original retry when original fetch fails" {
+  let (t, _, asked, v, _, finish, _) = preview_opened_async(3_000_000.0, 390.0, 844.0, 2)
+  (finish.v)(Ok((codec::Json::Object(collections::ordered_map_from_array([("type", codec::Json::String("image/png")), ("preview", codec::Json::True)])), sffixture::fixture_png(300, 200))))
+  t.run_for(ui::move_most_ms)
+  zoom_in(t, v)
+  t.run_for(ui::move_most_ms)
+  if asked != [true, false] { panic("expected preview then original request") }
+  // Original fetch fails: decoded preview MUST stay visible (picture_flat == true), error stays None,
+  // and 查看原图 (whole_offered) is offered to retry the original.
+  (finish.v)(Err(codec::Json::Object(collections::ordered_map_from_array([("message", codec::Json::String("连接已断开"))]))))
+  t.run_for(ui::move_most_ms)
+  if !v.previewed.get() || v.bytes.get() is Option::None { panic("decoded preview bytes must be retained") }
+  if !v.picture_flat() { panic("original fetch failure must not hide already-decoded preview") }
+  if v.error.get() is Some(_) { panic("preview upgrade failure must toast instead of setting fatal error") }
+  if !v.whole_offered() { panic("failed original upgrade must offer 查看原图 retry pill") }
+  // Tapping 查看原图 retries fetching the original and upgrades cleanly on success.
+  let (ox, oy) = collections::opt_unwrap(t.find("查看原图"))
+  t.tap(ox, oy)
+  t.draw()
+  if asked != [true, false, false] { panic("tapping 查看原图 must retry original request") }
+  (finish.v)(Ok((codec::Json::Object(collections::ordered_map_from_array([("type", codec::Json::String("image/png"))])), sffixture::fixture_png(600, 400))))
+  t.run_for(ui::move_most_ms)
+  if v.previewed.get() || v.whole_offered() { panic("retry success must upgrade to full original and clear offer") }
+}
+
+///|
+test "extensionless file sniff disconnect shows Retry and recovers to text, while unsupported station falls back to facts" {
+  // 1) Transient disconnect during 8192-byte sniff -> error + Retry -> recovers as text
+  let held = signals::ref_new(None)
+  let parts = signals::ref_new([])
+  let a = sfbase::Attachment::{ name: "备忘", path: "uploads/fx/备忘", size: 3000000.0, width: 0.0, height: 0.0, thumbhash: "", owner: "s-c1", upload: "", duration: 0.0, frames: 0, held: false }
+  let t = outer_viewer("none", held, made=Some(a), parts=parts)
+  if parts.v.length() != 1 || parts.v[0].1 != 8192 { panic("expected initial 8192 sniff request") }
+  let (_, _, d1) = collections::arr_remove(parts.v, 0)
+  d1(Err(codec::Json::Object(collections::ordered_map_from_array([("message", codec::Json::String("连接已断开"))]))))
+  t.run_for(ui::move_most_ms)
+  let v = collections::opt_unwrap(sfbase::viewer.get())
+  if v.told_of() { panic("transient sniff disconnect must not fall back to unsupported file facts") }
+  if !(t.find("无法读取：连接已断开") is Some(_)) { panic("sniff disconnect must display failure reason") }
+  if !outer_buttons(t).contains("重试") { panic("sniff disconnect must offer Retry button") }
+  t.click(view::Role::Button, label="重试")
+  t.draw()
+  if parts.v.length() != 1 || parts.v[0].1 != 8192 { panic("clicking Retry must re-issue 8192 sniff request") }
+  let txt = utf16::encode_utf8("重试后的正文\n")
+  outer_part(t, parts, 0.0, 8192, txt, 3000000.0)
+  outer_part(t, parts, 0.0, sfbase::flow_part, txt, 3000000.0)
+  t.run_for(ui::move_most_ms)
+  if v.sniffed.get() != Some(true) || !(t.find("重试后的正文") is Some(_)) { panic("sniff retry must open file as text") }
+
+  // 2) Older station returning unknown_call -> keeps backward-compatible fallback to file facts
+  let held2 = signals::ref_new(None)
+  let parts2 = signals::ref_new([])
+  let t2 = outer_viewer("none", held2, made=Some(a), parts=parts2)
+  let (_, _, d2) = collections::arr_remove(parts2.v, 0)
+  d2(Err(codec::Json::Object(collections::ordered_map_from_array([("code", codec::Json::String("unknown_call")), ("message", codec::Json::String("not supported"))]))))
+  t2.run_for(ui::move_most_ms)
+  let v2 = collections::opt_unwrap(sfbase::viewer.get())
+  if !v2.told_of() { panic("old station unknown_call sniff error must keep file facts fallback") }
+}
+
+///|
+test "adjacent prefetched image preserves failure reason when stepped to" {
+  sfapp::new_run()
+  let base = sffixture::fixture("chat-preview-step")
+  let first = signals::ref_new("")
+  let src = sfbase::Source::{ ..base, read_going: fn(name, p, on_value, done) {
+    let file = settings::text(Some(p), "name")
+    if first.v == "" && name == "station.file" { first.v = file }
+    if name == "station.file" && file != first.v {
+      done(Err(codec::Json::Object(collections::ordered_map_from_array([("message", codec::Json::String("连接已断开"))]))))
+    } else {
+      (base.read_going)(name, p, on_value, done)
+    }
+  } }
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp_pages_test/viewer_outer_test.pion@stillfail")
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  let v = collections::opt_unwrap(sfbase::viewer.get())
+  let (prev, next) = v.near(src)
+  let dir = if next is Some(_) { 1 } else { -1 }
+  let target = collections::opt_unwrap(if dir == 1 { next } else { prev })
+  if target.error.get() != Some("连接已断开") { panic("prefetched neighbor must preserve failure reason, got " + target.error.get().unwrap_or("<none>")) }
+  v.go(ui::current(), src, dir, 0.0)
+  t.run_for(ui::move_most_ms)
+  if !(t.find("无法读取：连接已断开") is Some(_)) { panic("stepping to failed neighbor must show non-empty reason") }
+  if !(t.find("重试") is Some(_)) { panic("stepping to failed neighbor must show Retry button") }
+}
+
+///|
+test "drive_read_all keeps confirmed response total across subsequent chunks instead of regressing to stale listed size" {
+  sfapp::new_run()
+  let base = sffixture::fixture("drive")
+  let seen : Array[(Double, Double)] = []
+  let src = sfbase::Source::{ ..base, read_going: fn(_, p, on_value, done) {
+    let off = settings::number(Some(p), "offset")
+    on_value(codec::Json::Object(collections::ordered_map_from_array([("loaded", codec::Json::Number(100.0, Option::None))])))
+    let len = if off == 0.0 { 4194304 } else { 1048576 }
+    let buf = collections::bytes_buf_new_with_capacity(len)
+    for _i in 0..<len { buf.write_byte(0.to_byte()) }
+    done(Ok((codec::Json::Object(collections::ordered_map_from_array([("total", codec::Json::Number(5242880.0, Option::None))])), buf.to_bytes())))
+  } }
+  sfbase::drive_read_all(src, "ws1/st1", "~", "novel.txt", -1, "file", listed=Some((10.0, 8388608.0)), progress=fn(g) { seen.push((g.loaded, g.total)) }, fn(_) { })
+  if seen.length() != 5 { panic("expected five progress events, got " + seen.length().to_string()) }
+  if seen[2] != (4194304.0, 5242880.0) { panic("chunk 1 end must use confirmed total 5242880") }
+  if seen[3] != (4194404.0, 5242880.0) { panic("chunk 2 mid-chunk progress must keep confirmed total 5242880, got " + seen[3].1.to_string()) }
+  if seen[4] != (5242880.0, 5242880.0) { panic("final chunk must finish at 5242880/5242880") }
+  // Also verify Viewer__read_whole_next (Drive image multi-chunk path in viewer.pion) retains confirmed total
+  sfapp::new_run()
+  let img_seen : Array[(Double, Option[Double])] = []
+  let img_base = sffixture::fixture("drive")
+  let img_src = sfbase::Source::{ ..img_base, read_going: fn(name, p, on_value, done) {
+    if name == "drive.read" {
+      let off = settings::number(Some(p), "offset")
+      if off == 0.0 {
+        let buf = collections::bytes_buf_new_with_capacity(4194304)
+        for _i in 0..<4194304 { buf.write_byte(0.to_byte()) }
+        done(Ok((codec::Json::Object(collections::ordered_map_from_array([("total", codec::Json::Number(5242880.0, Option::None)), ("mtime", codec::Json::Number(10.0, Option::None))])), buf.to_bytes())))
+      } else {
+        on_value(codec::Json::Object(collections::ordered_map_from_array([("loaded", codec::Json::Number(100.0, Option::None))])))
+        match sfbase::viewer.get() {
+          Some(dv) => match dv.got.untracked() {
+            Some(g) => img_seen.push(g)
+            Option::None => ()
+          }
+          Option::None => ()
+        }
+        let buf = collections::bytes_buf_new_with_capacity(1048576)
+        for _i in 0..<1048576 { buf.write_byte(0.to_byte()) }
+        done(Ok((codec::Json::Object(collections::ordered_map_from_array([("total", codec::Json::Number(5242880.0, Option::None)), ("mtime", codec::Json::Number(10.0, Option::None))])), buf.to_bytes())))
+      }
+    } else {
+      (img_base.read_going)(name, p, on_value, done)
+    }
+  } }
+  let att = sfbase::Attachment::{ name: "photo.png", path: "photo.png", size: 8388608.0, width: 0.0, height: 0.0, thumbhash: "", owner: "", upload: "", duration: 0.0, frames: 0, held: false }
+  sfbase::open_preview("ws1/st1", "", att, drive=Some(sfbase::DriveFile::{ station: "ws1/st1", root: "~", path: "photo.png", name: "photo.png", size: 8388608.0, mtime: 10.0, kind: "file", mime: "image/png" }))
+  let dv = collections::opt_unwrap(sfbase::viewer.get())
+  dv.fetch(img_src)
+  if img_seen.length() != 1 { panic("expected Viewer__read_whole_next chunk 2 mid-chunk progress, got " + img_seen.length().to_string()) }
+  if !(img_seen[0] == (4194404.0, Some(5242880.0))) { panic("Viewer__read_whole_next chunk 2 regressed total from 5242880") }
+}

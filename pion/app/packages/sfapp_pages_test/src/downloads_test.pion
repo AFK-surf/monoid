@@ -55,6 +55,9 @@ fn downloads_src(mode : String, list : Array[codec::Json], calls : Array[(String
       let to = if from + part > bytes.length() { bytes.length() } else { from + part }
       let got = collections::bytes_makei(to - from, fn(i) { bytes[from + i] })
       done(Ok((codec::Json::Object(collections::ordered_map_from_array([("type", codec::Json::String("application/zip")), ("total", codec::Json::Number(bytes.length().to_double(), Option::None))])), got)))
+    } else if name == "station.file.part" && settings::text(Some(params), "name") == "dist.zip" {
+      let zip_head = collections::bytes_makei(8, fn(i) { if i < bytes.length() { bytes[i] } else { 0.to_byte() } })
+      done(Ok((codec::Json::Object(collections::ordered_map_from_array([("type", codec::Json::String("application/zip")), ("total", codec::Json::Number(52428800.0, Option::None))])), zip_head)))
     } else {
       (base.read_bytes)(name, params, done)
     }

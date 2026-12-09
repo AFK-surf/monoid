@@ -202,6 +202,7 @@ pub struct Viewer {
   pub previewed : signals::Signal[Bool]
   pub zoomed_in : signals::Signal[Bool]
   pub whole_wanted : signals::Signal[Bool]
+  pub whole_failed : signals::Signal[Bool]
   pub no_preview : signals::Signal[Bool]
   pub fetching : signals::Signal[Bool]
   pub got : signals::Signal[Option[(Double, Option[Double])]]
@@ -869,6 +870,7 @@ pub fn new_viewer(station : String, key : String, a : Attachment, drive : Option
     previewed: signals::signal(false),
     zoomed_in: signals::signal(false),
     whole_wanted: signals::signal(false),
+    whole_failed: signals::signal(false),
     no_preview: signals::signal(false),
     fetching: signals::signal(false),
     got: signals::signal(Option::None),
@@ -1480,7 +1482,7 @@ fn previewed_kind(name : String) -> Bool {
 /// offered again, Viewer::whole_failed).
 pub fn Viewer::whole_offered(self : Viewer) -> Bool {
   self.asked_told.get() |> ignore
-  self.big_previewed() && self.previewed.get() && !self.whole_wanted.get() && !self.asked
+  (self.big_previewed() || self.whole_failed.get()) && self.previewed.get() && !self.whole_wanted.get() && !self.asked
 }
 
 ///|
@@ -1488,6 +1490,7 @@ pub fn Viewer::whole_offered(self : Viewer) -> Bool {
 pub fn Viewer::want_whole(self : Viewer) -> Unit {
   signals::start_batch()
   self.error.set(Option::None)
+  self.whole_failed.set(false)
   self.whole_wanted.set(true)
   signals::end_batch()
 }
@@ -1899,6 +1902,7 @@ pub fn Viewer::read_whole(self : Viewer, src : Source, done : (Result[Bytes, cod
     // (a read that failed changes nothing of what is shown: a preview's still a preview)
     if r is Ok(_) {
       self.previewed.set(previewed.v)
+      self.whole_failed.set(false)
     }
     done(r)
     signals::end_batch()
@@ -1961,7 +1965,9 @@ pub fn Viewer::read_whole(self : Viewer, src : Source, done : (Result[Bytes, cod
     Some(_) => {
       let parts : Array[Bytes] = []
       let got : signals::Ref[Int] = signals::ref_new(0)
-      Viewer__read_whole_next(done, got, parts, self, src)
+      let init_listed = self.listed_size()
+      let known_total : signals::Ref[Option[Double]] = signals::ref_new(if init_listed > 0.0 { Some(init_listed) } else { Option::None })
+      Viewer__read_whole_next(done, got, known_total, parts, self, src)
     }
   }
 }
@@ -1972,16 +1978,29 @@ pub fn Viewer::read_whole(self : Viewer, src : Source, done : (Result[Bytes, cod
 pub fn Viewer::fetch(self : Viewer, src : Source) -> Unit {
   let v = self
   // (each asked once a viewer, by its file: nothing a build changes)
-  if v.kind is Option::None && v.sniffed.get() is Option::None && !v.sniffing.get() {
+  if v.kind is Option::None && v.sniffed.get() is Option::None && !v.sniffing.get() && v.error.get() is Option::None {
     v.sniffing.set(true)
     v.read_part(src, 0.0, 8192, "file", fn(r) {
+      signals::start_batch()
       v.sniffing.set(false)
-      v.sniffed.set(Some(match r {
-        Ok((_, bytes)) => codec::looks_like_text(bytes)
-        // a station from before parts cannot say: told of, as anything else not shown
-        // a station from before parts cannot say: told of, as anything else not shown
-        Err(_) => false
-      },))
+      match r {
+        Ok((_, bytes)) => v.sniffed.set(Some(codec::looks_like_text(bytes)))
+        Err(e) => {
+          // a station from before parts cannot say: told of, as anything else not shown;
+          // transient read/connection errors stay retryable via Viewer::retry.
+          let code = settings::text(Some(e), "code")
+          if code == "unknown_call" || code == "unsupported" || code == "not_implemented" || code == "invalid_params" {
+            v.sniffed.set(Some(false))
+          } else {
+            let said = match settings::text(Some(e), "message") {
+              "" => e.stringify()
+              m => m
+            }
+            v.error.set(Some(said))
+          }
+        }
+      }
+      signals::end_batch()
     })
     return
   }
@@ -2123,9 +2142,12 @@ fn Viewer::read_failed(self : Viewer, e : codec::Json) -> Unit {
   signals::start_batch()
   if settings::text(Some(e), "code") == "no_preview" && self.big_previewed() {
     self.no_preview.set(true)
-  } else if self.previewed.untracked() && self.bytes.untracked() is Some(_) && self.big_previewed() {
-    // (nothing of what was asked of the image itself done: asked again only as it is asked again)
+  } else if self.previewed.untracked() && self.bytes.untracked() is Some(_) {
+    // (nothing of what was asked of the image itself done: keep the decoded preview visible,
+    // clear zoom/whole trigger so fetch does not loop, toast why, and offer 查看原图 to retry)
     self.whole_wanted.set(false)
+    self.zoomed_in.set(false)
+    self.whole_failed.set(true)
     self.asked = false
     self.save_after = false
     self.share_after = false
@@ -3175,7 +3197,16 @@ pub fn Viewer::read_near(self : Viewer, src : Source, before : Option[Viewer], a
                   keep_read(n.id(), b)
                 }
               }
-              Err(e) => if settings::text(Some(e), "code") == "no_preview" { n.no_preview.set(true) } else { n.error.set(Some("")) }
+              Err(e) =>
+              if settings::text(Some(e), "code") == "no_preview" {
+                n.no_preview.set(true)
+              } else {
+                let said = match settings::text(Some(e), "message") {
+                  "" => e.stringify()
+                  m => m
+                }
+                n.error.set(Some(said))
+              }
             }
           })
         }
@@ -3905,10 +3936,9 @@ fn Viewer::copy_natural_side(self : Viewer) -> Double {
     0.0
   }
 }
-fn Viewer__read_whole_next(done : (Result[Bytes, codec::Json]) -> Unit, got_ : signals::Ref[Int], parts : Array[Bytes], self_ : Viewer, src : Source) -> Unit {
+fn Viewer__read_whole_next(done : (Result[Bytes, codec::Json]) -> Unit, got_ : signals::Ref[Int], known_total : signals::Ref[Option[Double]], parts : Array[Bytes], self_ : Viewer, src : Source) -> Unit {
   let p = self_.part_params(got_.v.to_double(), drive_part, "file")
   p.set("progress", codec::Json::True)
-  let listed = self_.listed_size()
   let chunk_done : signals::Ref[Bool] = signals::ref_new(false)
   (src.read_going)(
     self_.part_call(),
@@ -3918,7 +3948,10 @@ fn Viewer__read_whole_next(done : (Result[Bytes, codec::Json]) -> Unit, got_ : s
       match settings::field(Some(v), "loaded") {
         Some(codec::Json::Number(n, _)) if n >= 0.0 => {
           let cur = got_.v.to_double() + n
-          let tot = if listed > 0.0 { Some(if cur > listed { cur } else { listed }) } else { Option::None }
+          let tot = match known_total.v {
+            Some(t) => Some(if cur > t { cur } else { t })
+            Option::None => Option::None
+          }
           match self_.got.untracked() {
             Some((prev, _)) if cur < prev => ()
             _ => self_.got.set(Some((cur, tot)))
@@ -3935,6 +3968,9 @@ fn Viewer__read_whole_next(done : (Result[Bytes, codec::Json]) -> Unit, got_ : s
             Some(codec::Json::Number(n, _)) => n.to_int()
             _ => got_.v + bytes.length()
           }
+          if total > 0 {
+            known_total.v = Some(total.to_double())
+          }
           parts.push(bytes)
           got_.v += bytes.length()
           self_.got.set(Some((got_.v.to_double(), Some(total.to_double()))))
@@ -3945,7 +3981,7 @@ fn Viewer__read_whole_next(done : (Result[Bytes, codec::Json]) -> Unit, got_ : s
             }
             done(Ok(all.to_bytes()))
           } else {
-            Viewer__read_whole_next(done, got_, parts, self_, src)
+            Viewer__read_whole_next(done, got_, known_total, parts, self_, src)
           }
         }
         Err(e) => done(Err(e))

@@ -150,12 +150,15 @@ pub fn drive_read_all(src : Source, station : String, root : String, path : Stri
 
   let parts : Array[Bytes] = []
   let got : signals::Ref[Int] = signals::ref_new(0)
-  match listed {
-    Some((_, size)) if size > 0.0 => progress(sf::Got::{ loaded: 0.0, total: size })
-    _ => ()
+  let known_total : signals::Ref[Double] = signals::ref_new(match listed {
+    Some((_, size)) if size > 0.0 => size
+    _ => 0.0
+  })
+  if known_total.v > 0.0 {
+    progress(sf::Got::{ loaded: 0.0, total: known_total.v })
   }
   let path_ = path; let progress_ = progress; let root_ = root; let src_ = src; let station_ = station; ()
-  drive_read_all_next(done, got, keep, limit, listed, parts, path_, progress_, root_, src_, station_, want_progress)
+  drive_read_all_next(done, got, keep, known_total, limit, listed, parts, path_, progress_, root_, src_, station_, want_progress)
 }
 
 ///|
@@ -261,7 +264,7 @@ fn drive_player_native(n : view::View, at : DriveAt, file : sf::ViewerFile, m : 
 pub fn reader_left(at : DriveAt) -> Unit {
   sf::reader_let_go(reader_key(at))
 }
-fn drive_read_all_next(done : (Result[Bytes, codec::Json]) -> Unit, got : signals::Ref[Int], keep : String, limit : Int, listed : Option[(Double, Double)], parts : Array[Bytes], path : String, progress : (sf::Got) -> Unit, root : String, src : Source, station : String, want_progress : Bool) -> Unit {
+fn drive_read_all_next(done : (Result[Bytes, codec::Json]) -> Unit, got : signals::Ref[Int], keep : String, known_total : signals::Ref[Double], limit : Int, listed : Option[(Double, Double)], parts : Array[Bytes], path : String, progress : (sf::Got) -> Unit, root : String, src : Source, station : String, want_progress : Bool) -> Unit {
   let left = if limit < 0 { drive_part } else { limit - got.v }
   let want = if left < drive_part { left } else { drive_part }
   let p = drive_params(station, root, path)
@@ -270,19 +273,21 @@ fn drive_read_all_next(done : (Result[Bytes, codec::Json]) -> Unit, got : signal
   if want_progress {
     p.set("progress", codec::Json::True)
   }
-  let listed_size = match listed {
-    Some((mtime, size)) => {
-      drive_keep(p, keep, mtime, size)
-      size
-    }
-    Option::None => 0.0
+  match listed {
+    Some((mtime, size)) => drive_keep(p, keep, mtime, size)
+    Option::None => ()
   }
+  let chunk_done : signals::Ref[Bool] = signals::ref_new(false)
   let on_chunk = fn(r : Result[(codec::Json, Bytes), codec::Json]) {
+    chunk_done.v = true
     match r {
       Ok((answer, bytes)) => {
         let total = match settings::field(Some(answer), "total") {
           Some(codec::Json::Number(n, _)) => n.to_int()
           _ => got.v + bytes.length()
+        }
+        if total > 0 {
+          known_total.v = total.to_double()
         }
         parts.push(bytes)
         got.v += bytes.length()
@@ -294,7 +299,7 @@ fn drive_read_all_next(done : (Result[Bytes, codec::Json]) -> Unit, got : signal
           }
           done(Ok(all.to_bytes()))
         } else {
-          drive_read_all_next(done, got, keep, limit, listed, parts, path, progress, root, src, station, want_progress)
+          drive_read_all_next(done, got, keep, known_total, limit, listed, parts, path, progress, root, src, station, want_progress)
         }
       }
       Err(e) => done(Err(e))
@@ -302,12 +307,14 @@ fn drive_read_all_next(done : (Result[Bytes, codec::Json]) -> Unit, got : signal
   }
   if want_progress {
     (src.read_going)("drive.read", codec::Json::Object(p), fn(v) {
-      if listed_size > 0.0 {
+      guard !chunk_done.v else { return }
+      let total = known_total.v
+      if total > 0.0 {
         match settings::field(Some(v), "loaded") {
           Some(codec::Json::Number(n, _)) if n > 0.0 => {
             let total_loaded = got.v.to_double() + n
-            let clamped = if total_loaded > listed_size { listed_size } else { total_loaded }
-            progress(sf::Got::{ loaded: clamped, total: listed_size })
+            let clamped = if total_loaded > total { total } else { total_loaded }
+            progress(sf::Got::{ loaded: clamped, total: total })
           }
           _ => ()
         }
