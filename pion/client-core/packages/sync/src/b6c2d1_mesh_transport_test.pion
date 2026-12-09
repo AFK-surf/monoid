@@ -237,3 +237,37 @@ test "bulk transport request_k selects fastest bulk link for BULK_HEADER uploads
   let _ = net.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit { ctrl.close_k(k) })
   net.settle()
 }
+
+test "bulk upload: request_wrote_k reports monotonic wrote progress and records completion speed" {
+  let relay = "https://upload.example.test/"
+  let (net, ctrl, m, _link) = bulk_fixture([relay])
+  let body_len = mesh::speed_min_bytes
+  let wrote_seen : Array[Int] = []
+  let got : Array[effect::Exit[HttpReply]] = []
+  let _ = net.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    ctrl.request_wrote_k("POST", "/uploads/parts?id=u2&name=big.bin&size=" + body_len.to_string() + "&offset=0",
+      [("content-type", "application/octet-stream"), (BULK_HEADER, "1")], Bytes::new(body_len),
+      fn(n : Int) -> Unit { wrote_seen.push(n) },
+      fn(ex : effect::Exit[HttpReply]) -> Unit { got.push(ex); k(effect::Exit::Succeeded(())) })
+  })
+  net.settle()
+  let mut found : Option[LfReq] = None
+  for req in net.reqs {
+    if req.path.starts_with("/admin/api/uploads/parts?id=u2") {
+      found = Some(req)
+    }
+  }
+  let req = match found { Some(r) => r; None => panic("upload did not reach mesh") }
+  lf_must(wrote_seen.length() > 0 && wrote_seen[wrote_seen.length() - 1] == body_len,
+    "wrote callback reported upload bytes up to body_len")
+  for i in 1..<wrote_seen.length() {
+    lf_must(wrote_seen[i] >= wrote_seen[i - 1], "wrote progress must be monotonic")
+  }
+  net.rt.advance(500)
+  net.answer(req, 200, "{\"have\":" + body_len.to_string() + ",\"file\":{\"path\":\"/up/big.bin\",\"size\":" + body_len.to_string() + "}}")
+  net.settle()
+  lf_must(got.length() == 1 && got[0] is effect::Exit::Succeeded(_), "request_wrote_k succeeded")
+  lf_must(m.fast_bulk_links(LF_B, link_scope=LF_WS).length() == 1, "completion note_speed recorded throughput for bulk upload")
+  let _ = net.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit { ctrl.close_k(k) })
+  net.settle()
+}

@@ -54,10 +54,13 @@ export class CoreWorker<W extends WorkerLike> {
     this.#handover.gone();
   }
 
-  /** The page's core asked again (shown again from the back/forward cache): the accounts still waiting handed again. */
+  /** The page's core asked again (shown again from the back/forward cache): reconnect and hand any waiting accounts again. */
   rejoined(): void {
     const w = this.#current;
-    if (w) this.#handover.rejoin((m) => w.postMessage(m));
+    if (w) {
+      w.postMessage({ join: true });
+      this.#handover.rejoin((m) => w.postMessage(m));
+    }
   }
 
   /** Stopped by the app: said goodbye to, ended, let go of. */

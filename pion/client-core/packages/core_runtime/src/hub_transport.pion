@@ -18,7 +18,7 @@ fn hub_client_pool(sess : RuntimeSession) -> sync::HubClientPool {
         let (origin, _, auth) = match runtime_cloud_auth(sess, account, fence=Some(current)) {
           Some(values) => values
           None => {
-            k(effect::Exit::Failed(effect::EffectError::Custom("hub_unavailable")))
+            k(effect::Exit::Failed(effect::EffectError::Custom(sync::HUB_TOKEN_REFUSED)))
             return
           }
         }
@@ -30,6 +30,10 @@ fn hub_client_pool(sess : RuntimeSession) -> sync::HubClientPool {
             } else {
               match result {
                 Ok(reply) if reply.status == 200 => k(effect::Exit::Succeeded(reply.body))
+                Ok(reply) if reply.status == 401 || reply.status == 403 || reply.status == 404 =>
+                k(effect::Exit::Failed(effect::EffectError::Custom(sync::HUB_TOKEN_REFUSED)))
+                Err(err) if err.code == "signed_out" || err.code == "unauthorized" || err.code == "forbidden" || err.code == "not_found" =>
+                k(effect::Exit::Failed(effect::EffectError::Custom(sync::HUB_TOKEN_REFUSED)))
                 _ => k(effect::Exit::Failed(effect::EffectError::Custom("hub_unavailable")))
               }
             }
@@ -158,6 +162,9 @@ fn wrap_hub_station(
   mesh_standby=Some(fn() -> Bool { ctrl.standby() }),
   mesh_hold_k=Some(fn(reason : String, body : ((effect::Exit[Unit]) -> Unit) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
     ctrl.with_hold_k(reason, body, k)
+  }),
+  mesh_wrote_k=Some(fn(method_name : String, path : String, headers : Array[(String, String)], body : Bytes, wrote : (Int) -> Unit, k : (effect::Exit[sync::HttpReply]) -> Unit) -> Unit {
+    ctrl.request_wrote_k(method_name, path, headers, body, wrote, k)
   }),
   trace_fence=fn(headers) { ctrl.trace_fence(headers) },
   on_path=Some(fn(headers, path) { sess.core.note_request_path(headers, path) }),

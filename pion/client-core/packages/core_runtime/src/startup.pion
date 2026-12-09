@@ -658,6 +658,11 @@ fn wire_core_session_hooks(sess : RuntimeSession) -> Unit {
   core.set_on_workspace_refresh_k(fn(ws : String, done : () -> Unit) -> Unit {
     trigger_workspace_confirm_fetch(sess, ws, done=Some(done))
   })
+  core.set_on_xshare_hold_changed(fn() -> Unit {
+    if !sess.stopped {
+      let _ = reconcile_station_autodial(sess)
+    }
+  })
   core.set_on_station_admission_needed(fn(st : String) -> Unit {
     match sess.mesh_transports.get(st) {
       Some(ctrl) => {

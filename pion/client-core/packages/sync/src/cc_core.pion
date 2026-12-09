@@ -237,6 +237,8 @@ pub struct ClientCore {
   mut on_workspace_refresh : Option[(String) -> Unit]
   /// `on_workspace_refresh` whose end is told (`refresh_workspaces_k`).
   mut on_workspace_refresh_k : Option[(String, () -> Unit) -> Unit]
+  xshare_held_workspaces : Map[String, Int]
+  mut on_xshare_hold_changed : Option[() -> Unit]
   mut on_station_admission_needed : Option[(String) -> Unit]
   mut on_workspace_lock_changed : Option[(String) -> Unit]
   mut on_workspace_dropped : Option[(String, Array[String]) -> Unit]
@@ -292,6 +294,8 @@ pub struct ClientCore {
   station_files : StationFiles
   /// What each station's transport carries beside whole answers, as it was attached (`station_streams.pion`).
   station_streams : Map[String, StationStreams]
+  /// Optional per-station upload request sender reporting monotonic request-body bytes written (`wrote`).
+  station_upload_writers : Map[String, (String, String, Array[(String, String)], Bytes, (Int) -> Unit, (effect::Exit[HttpReply]) -> Unit) -> Unit]
   /// The calls that hold something open for the page, which it may cancel (`cc_calls_open.pion`).
   open_calls : OpenCalls
   /// Classifications asked from here, by their `changing` id (`cc_calls_classify.pion`).
@@ -598,6 +602,8 @@ pub fn ClientCore::new(
     on_credential_refresh: None,
     on_workspace_refresh: None,
     on_workspace_refresh_k: None,
+    xshare_held_workspaces: Map::new(),
+    on_xshare_hold_changed: None,
     on_station_admission_needed: None,
     on_workspace_lock_changed: None,
     on_workspace_dropped: None,
@@ -634,6 +640,7 @@ pub fn ClientCore::new(
     composer_uploads: ComposerUploads::new(),
     station_files: StationFiles::new(),
     station_streams: Map::new(),
+    station_upload_writers: Map::new(),
     open_calls: OpenCalls::new(),
     classify_changes: Map::new(),
     downloads: Downloads::new(),

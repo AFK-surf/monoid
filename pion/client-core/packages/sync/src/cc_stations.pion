@@ -85,6 +85,7 @@ pub fn ClientCore::attach_station_transport(
   on_request_done : Option[(String, String, HttpReply, Int64) -> Unit] = None,
   // (whether the Hub carrying it is heard now, where a Hub wraps it: `HubWrappedStation::hub_alive`)
   hub_alive : Option[() -> Bool] = None,
+  upload_wrote_k : Option[(String, String, Array[(String, String)], Bytes, (Int) -> Unit, (effect::Exit[HttpReply]) -> Unit) -> Unit] = None,
 ) -> Unit {
   let target_ws = self.resolve_station_workspace(station, explicit_ws=workspace)
   if !self.membership.is_workspace_readable(target_ws) {
@@ -107,6 +108,30 @@ pub fn ClientCore::attach_station_transport(
   match streams {
     Some(x) => self.set_station_streams(station, x)
     None => self.station_streams.remove(station)
+  }
+  match upload_wrote_k {
+    Some(writer) => {
+      let own = self.build_said
+      let stream_k = transport.stream_k
+      self.station_upload_writers.set(station, fn(
+        method_name : String,
+        path : String,
+        headers : Array[(String, String)],
+        body : Bytes,
+        wrote : (Int) -> Unit,
+        k : (effect::Exit[HttpReply]) -> Unit,
+      ) -> Unit {
+        let single_tr = StationTransport::{
+          request_k: fn(m : String, p : String, h : Array[(String, String)], b : Bytes, k2 : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+            writer(m, p, h, b, wrote, k2)
+          },
+          stream_k: stream_k,
+        }
+        let wrapped = self.with_station_contact(station, single_tr.with_build(own), on_request_done=on_request_done)
+        (wrapped.request_k)(method_name, path, headers, body, k)
+      })
+    }
+    None => self.station_upload_writers.remove(station)
   }
   if station == self.station {
     let was_running = self.events.is_running()
@@ -640,6 +665,7 @@ pub fn ClientCore::detach_station_transport(self : ClientCore, station : String)
   }
   self.local_outbox.unregister_station_transport(station)
   self.station_streams.remove(station)
+  self.station_upload_writers.remove(station)
   self.station_admitted_epochs.remove(station)
   self.clear_inflight_confirm_for_station(station)
   // (its link's memory and how it was reached go with it: `link.ts`)

@@ -195,7 +195,11 @@ function share(inner: Inner, a: Asking, ctx: J): Effect.Effect<unknown, CoreErro
         targets.push({ workspace: id, name: was?.name ?? id, stations: [] });
         continue;
       }
-      const workspace = inner.data.shared({ topic: "workspace", workspace: id });
+      let workspace = inner.data.shared({ topic: "workspace", workspace: id });
+      if (!isObject(workspace) || !Array.isArray(workspace.stations)) {
+        yield* inner.cloudSync.readWorkspaceNow(id);
+        workspace = inner.data.shared({ topic: "workspace", workspace: id });
+      }
       if (!isObject(workspace) || !Array.isArray(workspace.stations)) return yield* Effect.fail(new CoreError("not_ready", t("core-misc.xshare.notRead", { name: place.name })));
       const stations = workspace.stations.flatMap((s) => {
         const sid = str(get(s, "id"));
@@ -252,23 +256,26 @@ function share(inner: Inner, a: Asking, ctx: J): Effect.Effect<unknown, CoreErro
           owe(inner, station, key, arr(owedHeld(inner, station)[key]).filter((w: string) => shared.has(w)));
         }
         const stationName = inner.views.stationName(station);
-        for (const target of tell) {
-          const body = { workspace: addr.workspace, name: here?.name ?? addr.workspace, station: addr.station, stationName };
-          const rank = (s: { id: string }) => (`${target.workspace}/${s.id}` === a.prefer ? 0 : inner.stations.reachable(`${target.workspace}/${s.id}`) ? 1 : 2);
-          const order = [...target.stations].sort((x, y) => rank(x) - rank(y));
-          let told = false;
-          for (const s of order) {
-            const r = yield* Effect.result(inner.stations.requests.call(new StationAddr(target.workspace, s.id), "PUT", "/xshare/hosts", body, { ctx }));
-            if (r._tag === "Success") {
-              told = true;
-              break;
+        const releases = tell.map((t) => inner.stations.holdWorkspace(t.workspace));
+        return yield* Effect.gen(function* () {
+          for (const target of tell) {
+            const body = { workspace: addr.workspace, name: here?.name ?? addr.workspace, station: addr.station, stationName };
+            const rank = (s: { id: string }) => (`${target.workspace}/${s.id}` === a.prefer ? 0 : inner.stations.reachable(`${target.workspace}/${s.id}`) ? 1 : 2);
+            const order = [...target.stations].sort((x, y) => rank(x) - rank(y));
+            let told = false;
+            for (const s of order) {
+              const r = yield* Effect.result(inner.stations.requests.call(new StationAddr(target.workspace, s.id), "PUT", "/xshare/hosts", body, { ctx }));
+              if (r._tag === "Success") {
+                told = true;
+                break;
+              }
+              if (!unreached(r.failure)) return yield* Effect.fail(r.failure);
             }
-            if (!unreached(r.failure)) return yield* Effect.fail(r.failure);
+            if (!told) return yield* Effect.fail(new CoreError("unreached", t("core-misc.xshare.noStation", { name: target.name })));
+            owe(inner, station, key, arr(owedHeld(inner, station)[key]).filter((w: string) => w !== target.workspace));
           }
-          if (!told) return yield* Effect.fail(new CoreError("unreached", t("core-misc.xshare.noStation", { name: target.name })));
-          owe(inner, station, key, arr(owedHeld(inner, station)[key]).filter((w: string) => w !== target.workspace));
-        }
-        return answer;
+          return answer;
+        }).pipe(Effect.ensuring(Effect.sync(() => { for (const release of releases) release(); })));
       }),
     );
     // (only its own asking let go: one asked after it, still on its way, stays shown)

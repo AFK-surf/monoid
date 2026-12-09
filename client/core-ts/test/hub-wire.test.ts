@@ -2666,3 +2666,58 @@ test("adding a second viewer workspace preserves an already read-only Hub link, 
     }
   }
 });
+
+test("client.stations error preserves buffered and subsequent client.life events instead of wedging #lifeDuringRoster", async (t) => {
+  const host = new FakeHost();
+  const runner = new Runner(host.time.clock);
+  t.after(() => runner.shutdown());
+  const st1 = new StationAddr("ws-err", "s1");
+  const st2 = new StationAddr("ws-err", "s2");
+  let inbox: Queue.Queue<WsFrame | null> | null = null;
+  let stationsReqId = "";
+  const tell = (frame: object) => {
+    if (inbox !== null) Queue.offerUnsafe(inbox, JSON.stringify(frame));
+  };
+  (host as unknown as { websocketDuplex: unknown }).websocketDuplex = () => Effect.gen(function* () {
+    const q = yield* Queue.unbounded<WsFrame | null>();
+    inbox = q;
+    Queue.offerUnsafe(q, JSON.stringify({ type: "challenge", nonce: "n" }));
+    return {
+      take: Queue.take(q),
+      send: (frame: WsFrame) => Effect.sync(() => {
+        if (typeof frame !== "string") return;
+        const msg = JSON.parse(frame) as Record<string, unknown>;
+        if (msg.type === "hello") Queue.offerUnsafe(q, JSON.stringify({ type: "welcome", caps: ["streams-v1"] }));
+        if (msg.type === "client.stations") stationsReqId = String(msg.id ?? "");
+      }),
+    };
+  });
+  const viaIroh: StationWire = { request: () => Effect.die("no iroh") };
+  const wire = new HubStationWire(viaIroh, {
+    host,
+    runner,
+    hubFor: () => ({ url: URL, fallback: false }),
+    pqKey: makeClientHubPqKey(new Uint8Array(32).fill(21)),
+    credential: () => undefined,
+  });
+  t.after(() => wire.closeAll());
+
+  // Kick off Hub connection (starts client.stations request).
+  const probe = runner.fork(Effect.ignore(wire.hubOnline(st1)));
+  assert.ok(await host.time.passUntil(1_000, () => stationsReqId !== ""), "client.stations sent");
+
+  // Buffer a live client.life event while client.stations is still in flight, then fail client.stations with an error frame.
+  tell({ type: "client.life", workspace: "ws-err", station: "s1", status: "online", at: 10 });
+  tell({ type: "error", id: stationsReqId, code: "rate_limited", message: "try later" });
+  await host.time.pass(50);
+  void probe;
+
+  // Buffered client.life must be applied, and subsequent client.life events must not be swallowed.
+  assert.equal(wire.hubAlive(st1), true, "buffered client.life must be flushed when client.stations returns error");
+  tell({ type: "client.life", workspace: "ws-err", station: "s2", status: "online", at: 11 });
+  await host.time.pass(50);
+  assert.equal(wire.hubAlive(st2), true, "subsequent client.life events must remain active after client.stations error");
+  tell({ type: "client.life", workspace: "ws-err", station: "s1", status: "offline", at: 12 });
+  await host.time.pass(50);
+  assert.equal(wire.hubAlive(st1), false, "offline transition must apply");
+});

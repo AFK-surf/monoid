@@ -465,6 +465,7 @@ export class StationsSync {
     // Ignore targeted background wakes (e.g. iOS push fetch for one station) so they do not clobber a global look.
     if (wake.target !== null) return;
     this.#fresh.onWake(wake.away, wake.network, wake.retry, this.#core.host.monotonicMs(), this.#core.host.nowMs());
+    this.requests.wire.noteWake?.(wake.network || wake.retry, wake.checksConnections() || wake.suspectsConnections());
   }
 
   areActiveStationsFresh(): boolean {
@@ -678,10 +679,37 @@ export class StationsSync {
     this.#links.openEvents(address, anew, keepHandover);
   }
 
+  /// Workspaces temporarily held linked for an in-flight cross-workspace action (e.g. `xshare` under `otherWorkspaces: "off"`).
+  readonly #heldWorkspaces = new Map<string, number>();
+
+  /// Temporarily keeps `workspace` linked while an active cross-workspace operation talks to its stations.
+  holdWorkspace(workspace: string): () => void {
+    const prev = this.#heldWorkspaces.get(workspace) ?? 0;
+    this.#heldWorkspaces.set(workspace, prev + 1);
+    if (prev === 0 && !prefs.otherWorkspacesOn(this.#core.data)) {
+      this.reconcile();
+    }
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      const cur = this.#heldWorkspaces.get(workspace) ?? 0;
+      if (cur <= 1) {
+        this.#heldWorkspaces.delete(workspace);
+        if (!prefs.otherWorkspacesOn(this.#core.data)) {
+          this.reconcile();
+        }
+      } else {
+        this.#heldWorkspaces.set(workspace, cur - 1);
+      }
+    };
+  }
+
   /// Whether `workspace`'s stations are linked: every workspace's, unless the device follows only those in view
   /// (`prefs.otherWorkspaces` off), then those the UIs show (the one last open while none says).
   linksWorkspace(workspace: string): boolean {
     if (prefs.otherWorkspacesOn(this.#core.data)) return true;
+    if ((this.#heldWorkspaces.get(workspace) ?? 0) > 0) return true;
     const current = this.#core.attention?.attend.currentWorkspaces() ?? null;
     if (current !== null) return current.has(workspace);
     const last = prefs.lastWorkspace(this.#core.data);

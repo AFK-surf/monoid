@@ -127,7 +127,7 @@ pub fn ClientCore::tally_station_event(self : ClientCore, s : StationTally, t : 
       true
     }
     CoreEvent::OverlayRolledBack(at, target, kind, code, _) => {
-      if kind == "session.new" || kind.starts_with("chat.") || kind == "rename" || kind == "pin" || kind == "archive" {
+      if kind == "session.new" || kind.starts_with("chat.") || kind == "rename" || kind == "pin" || kind == "archive" || kind == "decision.dismiss" || kind == "decision.close" {
         if kind == "session.new" && code == "pending_gone" {
           s.watches.push((at, target))
         }
@@ -221,7 +221,7 @@ fn ClientCore::tally_overlay(self : ClientCore, s : StationTally, t : ChatTally,
     // `uploadChanged`)
     t.chat = true
     t.chat_all = true
-  } else if kind.starts_with("chat.") || kind == "rename" || kind == "pin" || kind == "archive" {
+  } else if kind.starts_with("chat.") || kind == "rename" || kind == "pin" || kind == "archive" || kind == "decision.dismiss" || kind == "decision.close" {
     t.chats = true
     t.all_dirty = true
     t.chat = true

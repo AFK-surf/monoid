@@ -1277,6 +1277,127 @@ pub fn MeshStationTransport::trace_fence(self : MeshStationTransport, headers : 
   }
 }
 
+fn MeshStationTransport::request_k_inner(
+  self : MeshStationTransport,
+  method_name : String,
+  path : String,
+  headers : Array[(String, String)],
+  body : Bytes,
+  k0 : (effect::Exit[HttpReply]) -> Unit,
+  may : () -> Bool,
+  wrote : Option[(Int) -> Unit],
+) -> Unit {
+  self.note_request(method_name, headers)
+  // (a whole reply: its head is read with its end, so a transfer goes as it does)
+  let k = released_k(self.hold_transfer(method_name, headers), k0)
+  let trace = self.trace_fence(headers)
+  let furthest = [0]
+  let told : Option[(Int) -> Unit] = match wrote {
+    Some(cb) =>
+    Some(fn(n : Int) -> Unit {
+      if n > furthest[0] {
+        furthest[0] = n
+        cb(n)
+      }
+    })
+    None => None
+  }
+  self.connect_k(fn(cex : effect::Exit[mesh::Link]) -> Unit {
+    match cex {
+      effect::Exit::Interrupted => k(effect::Exit::Interrupted)
+      effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
+      effect::Exit::Succeeded(link) => {
+        if !may() { k(effect::Exit::Interrupted); return }
+        let send_on = fn(active : mesh::Link) -> Unit {
+          if !may() { k(effect::Exit::Interrupted); return }
+          let payload = if path == "/adb" && method_name == "POST" {
+            match (base_codec::json_parse(bytes_to_str(body)), self.device_id()) {
+              (base_codec::JsonParseResult::Ok(j), Some(phone)) => match base_codec::json_get(j, "adb") {
+                Some(ask) => base_codec::json_stringify(base_codec::json_obj([("adb", j_set_field(ask, "phone", base_codec::json_str(phone)))])).to_bytes()
+                None => body
+              }
+              _ => body
+            }
+          } else { body }
+          let times_body = payload.length() >= mesh::speed_min_bytes
+          let asked_at = self.sh.rt.now()
+          let way_key = if times_body { active.speed_key() } else { None }
+          let early = [false]
+          let on_sent : Option[(Int) -> Unit] = match (self.mesh_inst, way_key) {
+            (Some(m), Some(wk)) =>
+            Some(fn(n : Int) -> Unit {
+              match told { Some(f) => f(n); None => () }
+              if !early[0] && n >= mesh::speed_min_bytes {
+                let elapsed = (self.sh.rt.now() - asked_at).to_int()
+                if elapsed >= 1000 && n.to_double() / elapsed.to_double() * 1000.0 < mesh::bulk_slow_bps {
+                  early[0] = true
+                  m.note_speed(self.config.peer_id, wk, n, elapsed)
+                }
+              }
+            })
+            _ => told
+          }
+          let done_k = match (self.mesh_inst, way_key) {
+            (Some(m), Some(wk)) =>
+            fn(ex : effect::Exit[HttpReply]) -> Unit {
+              match ex {
+                effect::Exit::Succeeded(_) => {
+                  let raw_ms = (self.sh.rt.now() - asked_at).to_int()
+                  let ms = if raw_ms < 1 { 1 } else { raw_ms }
+                  m.note_speed(self.config.peer_id, wk, payload.length(), ms)
+                }
+                _ => ()
+              }
+              k(ex)
+            }
+            _ => k
+          }
+          let tr = StationTransport::from_link(active, trace=trace, may=may, wrote=on_sent)
+          (tr.request_k)(method_name, path, wire_only_stripped(headers), payload, done_k)
+        }
+        match (self.mesh_inst, header_said(headers, BULK_HEADER)) {
+          (Some(m), Some(_)) => {
+            let lane = match header_said(headers, BULK_LANE_HEADER) {
+              Some(value) => match base_codec::parse_int64_str(value) {
+                Some(n) if n >= 0L && n <= 2147483647L => Some(n.to_int())
+                _ => None
+              }
+              None => None
+            }
+            let chosen = m.bulk_link_at(link, lane)
+            if chosen.uid == link.uid {
+              send_on(link)
+            } else {
+              chosen.admitted_k(fn(admitted : effect::Exit[base_codec::Json]) -> Unit {
+                match admitted {
+                  effect::Exit::Succeeded(_) => send_on(chosen)
+                  effect::Exit::Interrupted => k(effect::Exit::Interrupted)
+                  effect::Exit::Failed(e) => if link.usable() { send_on(link) } else { k(effect::Exit::Failed(e)) }
+                }
+              })
+            }
+          }
+          _ => send_on(link)
+        }
+      }
+    }
+  }, traceparent=header_said(headers, "traceparent").unwrap_or(""), trace_fence=trace, said=hub_fallback_said(headers))
+}
+
+/// Send one HTTP request over this mesh transport while reporting monotonic request-body bytes written (`wrote`).
+pub fn MeshStationTransport::request_wrote_k(
+  self : MeshStationTransport,
+  method_name : String,
+  path : String,
+  headers : Array[(String, String)],
+  body : Bytes,
+  wrote : (Int) -> Unit,
+  k : (effect::Exit[HttpReply]) -> Unit,
+  may : () -> Bool = fn() -> Bool { true },
+) -> Unit {
+  self.request_k_inner(method_name, path, headers, body, k, may, Some(wrote))
+}
+
 /// Expose this `MeshStationTransport` as a standard `StationTransport` backed by
 /// `StationTransport::from_link(link)` (with real `reply.cancel()` on interruption/error).
 pub fn MeshStationTransport::transport(self : MeshStationTransport, may : () -> Bool = fn() -> Bool { true }) -> StationTransport {
@@ -1288,57 +1409,7 @@ pub fn MeshStationTransport::transport(self : MeshStationTransport, may : () -> 
       body : Bytes,
       k0 : (effect::Exit[HttpReply]) -> Unit,
     ) -> Unit {
-      self.note_request(method_name, headers)
-      // (a whole reply: its head is read with its end, so a transfer goes as it does)
-      let k = released_k(self.hold_transfer(method_name, headers), k0)
-      let trace = self.trace_fence(headers)
-      self.connect_k(fn(cex : effect::Exit[mesh::Link]) -> Unit {
-        match cex {
-          effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-          effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
-          effect::Exit::Succeeded(link) => {
-            if !may() { k(effect::Exit::Interrupted); return }
-            let send_on = fn(active : mesh::Link) -> Unit {
-              if !may() { k(effect::Exit::Interrupted); return }
-              let tr = StationTransport::from_link(active, trace=trace, may=may)
-              let payload = if path == "/adb" && method_name == "POST" {
-                match (base_codec::json_parse(bytes_to_str(body)), self.device_id()) {
-                  (base_codec::JsonParseResult::Ok(j), Some(phone)) => match base_codec::json_get(j, "adb") {
-                    Some(ask) => base_codec::json_stringify(base_codec::json_obj([("adb", j_set_field(ask, "phone", base_codec::json_str(phone)))])).to_bytes()
-                    None => body
-                  }
-                  _ => body
-                }
-              } else { body }
-              (tr.request_k)(method_name, path, wire_only_stripped(headers), payload, k)
-            }
-            match (self.mesh_inst, header_said(headers, BULK_HEADER)) {
-              (Some(m), Some(_)) => {
-                let lane = match header_said(headers, BULK_LANE_HEADER) {
-                  Some(value) => match base_codec::parse_int64_str(value) {
-                    Some(n) if n >= 0L && n <= 2147483647L => Some(n.to_int())
-                    _ => None
-                  }
-                  None => None
-                }
-                let chosen = m.bulk_link_at(link, lane)
-                if chosen.uid == link.uid {
-                  send_on(link)
-                } else {
-                  chosen.admitted_k(fn(admitted : effect::Exit[base_codec::Json]) -> Unit {
-                    match admitted {
-                      effect::Exit::Succeeded(_) => send_on(chosen)
-                      effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-                      effect::Exit::Failed(e) => if link.usable() { send_on(link) } else { k(effect::Exit::Failed(e)) }
-                    }
-                  })
-                }
-              }
-              _ => send_on(link)
-            }
-          }
-        }
-      }, traceparent=header_said(headers, "traceparent").unwrap_or(""), trace_fence=trace, said=hub_fallback_said(headers))
+      self.request_k_inner(method_name, path, headers, body, k0, may, None)
     },
     stream_k: fn(
       path : String,

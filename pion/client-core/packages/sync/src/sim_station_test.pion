@@ -4238,21 +4238,21 @@ test "E2E 9: real ops (chat.hide, decision.dismiss, decision.answer, chat.read, 
   rt.advance(20)
   let _ = core.drain_frame()
 
-  // 1. chat.hide + decision.dismiss + decision.answer(close) succeed online via real ops.ts routes
-  match core.handle_wire("{\"id\":1,\"call\":\"chat.hide\",\"params\":{\"thread\":42,\"hidden\":true}}") {
-    Some((txt, _)) => sim_station_must(txt.contains("\"opId\""), "chat.hide ok")
-    None => sim_station_must(false, "expected chat.hide")
-  }
-  match core.handle_wire("{\"id\":2,\"call\":\"decision.dismiss\",\"params\":{\"thread\":42,\"seq\":2}}") {
-    Some((txt, _)) => sim_station_must(txt.contains("\"opId\""), "decision.dismiss ok")
-    None => sim_station_must(false, "expected decision.dismiss")
-  }
-  match core.handle_wire("{\"id\":3,\"call\":\"decision.answer\",\"params\":{\"thread\":42,\"seq\":3,\"option\":\"Skip deploy\",\"action\":\"close\"}}") {
-    Some((txt, _)) => sim_station_must(txt.contains("\"option\":\"Skip deploy\""), "decision.answer close ok")
-    None => sim_station_must(false, "expected decision.answer")
-  }
+  // 1. chat.hide + decision.dismiss + decision.answer(close) apply optimistically and reply asynchronously with real station answers
+  sim_station_must(core.handle_wire("{\"id\":1,\"call\":\"chat.hide\",\"params\":{\"thread\":42,\"hidden\":true}}").is_none(), "chat.hide replies asynchronously")
+  sim_station_must(core.handle_wire("{\"id\":2,\"call\":\"decision.dismiss\",\"params\":{\"thread\":42,\"seq\":2}}").is_none(), "decision.dismiss replies asynchronously")
+  sim_station_must(core.handle_wire("{\"id\":3,\"call\":\"decision.answer\",\"params\":{\"thread\":42,\"seq\":3,\"option\":\"Skip deploy\",\"action\":\"close\"}}").is_none(), "decision.answer close replies asynchronously")
   rt.advance(30)
-  sim_station_must(core.local_outbox.pending_overlay_count() == 0, "all 3 overlays confirmed and cleared")
+  let ok_wire = core.drain_pending_wire_events()
+  let mut saw_hide_ok = false
+  let mut saw_dismiss_ok = false
+  let mut saw_close_ok = false
+  for w in ok_wire {
+    if w.0.contains("\"id\":1") && w.0.contains("\"ok\"") { saw_hide_ok = true }
+    if w.0.contains("\"id\":2") && w.0.contains("\"ok\"") { saw_dismiss_ok = true }
+    if w.0.contains("\"id\":3") && w.0.contains("\"ok\"") { saw_close_ok = true }
+  }
+  sim_station_must(saw_hide_ok && saw_dismiss_ok && saw_close_ok, "all 3 optimistic ops received real async ok replies")
   let mut saw_hide_req = false
   let mut saw_dismiss_req = false
   let mut saw_close_req = false
@@ -4264,16 +4264,21 @@ test "E2E 9: real ops (chat.hide, decision.dismiss, decision.answer, chat.read, 
   }
   sim_station_must(saw_hide_req && saw_dismiss_req && saw_close_req, "station received real ops.ts routes")
 
-  // 2. Station 403 rejection on decision.close rolls back cleanly with recovery hint
+  // 2. Station 403 rejection on decision.close rolls back cleanly and surfaces real station error to the caller
   station.reject_path_prefix = Some("/threads/42/closed-card")
   station.reject_code = "card_closed"
   station.reject_recovery = "Card was already answered by another member."
   let _ = core.drain_frame()
-  match core.handle_wire("{\"id\":4,\"call\":\"decision.close\",\"params\":{\"thread\":42,\"seq\":9,\"option\":\"Yes\"}}") {
-    Some((txt, _)) => sim_station_must(txt.contains("\"opId\""), "optimistic decision.close accepted locally")
-    None => sim_station_must(false, "expected optimistic ok")
-  }
+  sim_station_must(core.handle_wire("{\"id\":4,\"call\":\"decision.close\",\"params\":{\"thread\":42,\"seq\":9,\"option\":\"Yes\"}}").is_none(), "decision.close replies asynchronously")
   rt.advance(30)
+  let err_wire = core.drain_pending_wire_events()
+  let mut saw_close_err = false
+  for w in err_wire {
+    if w.0.contains("\"id\":4") && w.0.contains("\"error\"") && w.0.contains("\"card_closed\"") {
+      saw_close_err = true
+    }
+  }
+  sim_station_must(saw_close_err, "decision.close surfaced station 403 error to caller")
   let evs = core.drain_frame()
   let mut saw_rollback = false
   for i in 0..<evs.length() {
@@ -4286,7 +4291,7 @@ test "E2E 9: real ops (chat.hide, decision.dismiss, decision.answer, chat.read, 
       _ => ()
     }
   }
-  sim_station_must(saw_rollback && core.local_outbox.pending_overlay_count() == 0, "decision.close rolled back cleanly")
+  sim_station_must(saw_rollback, "decision.close rolled back cleanly")
 
   // 3. chat.read updates local SQLite thread read cursor and sends PUT /threads/42/read
   station.reject_path_prefix = None

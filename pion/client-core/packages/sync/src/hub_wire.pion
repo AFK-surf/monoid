@@ -6,6 +6,7 @@ import "mesh"
 import "shell"
 
 let HUB_UNAVAILABLE : String = "hub_unavailable"
+pub let HUB_TOKEN_REFUSED : String = "hub_token_refused"
 let HUB_REMOTE_EOF : String = "hub_remote_eof"
 let HUB_HANDSHAKE_MS : Int = 10000
 pub let HUB_TOKEN_MS : Int = 20000
@@ -32,6 +33,7 @@ pub struct HubClientPool {
   mut draining : Array[SharedHubLink]
   probes : Map[String, HubProbe]
   probe_auth_gens : Map[String, Int]
+  refused_urls : Map[String, Bool]
   mut routes : Map[String, String]
   mut connector_changed : (String, Bool) -> Unit
   // each station wrapped, by `ws/station`: told as the Hub's presence of a station may have moved (`watch`)
@@ -75,13 +77,14 @@ struct SharedHubLink {
   // its stations' presence may have moved (`HubClientPool::presence_moved`)
   presence : () -> Unit
   probe_ready : () -> Unit
-  disconnected : () -> Unit
+  disconnected : (Bool) -> Unit
   stream_ended : () -> Unit
   mut next_connector : Int64
   mut pending_rosters : Int
   mut handle : Int64
   mut next_sid : Int64
   mut closed : Bool
+  mut token_refused : Bool
   mut hello_sent : Bool
   mut welcomed : Bool
   mut connectors : Bool
@@ -114,6 +117,7 @@ pub fn HubClientPool::new(
     draining: [],
     probes: Map::new(),
     probe_auth_gens: Map::new(),
+    refused_urls: Map::new(),
     routes: Map::new(),
     connector_changed: fn(_, _) {},
     watchers: Map::new(),
@@ -164,6 +168,9 @@ pub fn HubClientPool::configure(self : HubClientPool, routes : Map[String, Strin
   for url in self.probes.keys() {
     if hub_workspaces(routes, url) != hub_workspaces(self.routes, url) { self.clear_probe(url) }
   }
+  for url in self.refused_urls.keys() {
+    if hub_workspaces(routes, url) != hub_workspaces(self.routes, url) { self.refused_urls.remove(url) }
+  }
   self.routes = routes
   let draining = self.draining
   self.draining = []
@@ -199,10 +206,10 @@ pub fn HubClientPool::retire(self : HubClientPool) -> Unit {
 }
 
 /// Tells active Hub links about a device wake or network switch (`wake.pion` `runtime_wake`).
-/// On a suspected connection drop (network switch, retry, long sleep), active sockets are closed
-/// and probe backoffs cleared so the Hub reconnects immediately on the new network; on a brief
-/// away (`checks`), welcomed sockets send an immediate liveness probe instead of waiting a full
-/// heartbeat interval.
+/// On an explicit network change or user-requested retry (`suspect`), active sockets are closed
+/// and probe backoffs cleared so the Hub reconnects immediately on the new network; when returning
+/// after being away (`checks`, including long sleeps), welcomed sockets send an immediate liveness
+/// probe instead of closing on silence alone or waiting a full heartbeat interval.
 pub fn HubClientPool::note_wake(self : HubClientPool, suspect : Bool, checks : Bool) -> Unit {
   if suspect {
     let redial : Array[String] = []
@@ -212,7 +219,7 @@ pub fn HubClientPool::note_wake(self : HubClientPool, suspect : Bool, checks : B
           self.clear_probe(url)
           link.close(HUB_UNAVAILABLE)
           let wss = hub_workspaces(self.routes, url)
-          if wss.length() > 0 && !redial.contains(wss[0]) {
+          if wss.length() > 0 && !self.refused_urls.contains(url) && !redial.contains(wss[0]) {
             redial.push(wss[0])
           }
         }
@@ -222,7 +229,7 @@ pub fn HubClientPool::note_wake(self : HubClientPool, suspect : Bool, checks : B
     for url in self.probes.keys() {
       self.clear_probe(url)
       let wss = hub_workspaces(self.routes, url)
-      if wss.length() > 0 && !redial.contains(wss[0]) {
+      if wss.length() > 0 && !self.refused_urls.contains(url) && !redial.contains(wss[0]) {
         redial.push(wss[0])
       }
     }
@@ -284,7 +291,7 @@ fn SharedHubLink::close(self : SharedHubLink, why : String, remote_eof : Bool = 
     self.connectors = false
     for ws in self.workspaces { self.connector_changed(ws, false) }
   }
-  (self.disconnected)()
+  (self.disconnected)(self.token_refused)
   for id in self.connector_calls.keys() {
     match self.connector_calls.get(id) {
       Some(call) => { let _ = call.reply.fail(hub_error(why)) }
@@ -737,6 +744,11 @@ fn SharedHubLink::start(
           cancel_token()
           finish(effect::Exit::Interrupted)
         }
+        effect::Exit::Failed(effect::EffectError::Custom(why)) if why == HUB_TOKEN_REFUSED => {
+          cancel_token()
+          self.token_refused = true
+          finish(effect::Exit::Failed(hub_error(HUB_TOKEN_REFUSED)))
+        }
         _ => {
           cancel_token()
           finish(effect::Exit::Failed(hub_error(HUB_UNAVAILABLE)))
@@ -931,10 +943,18 @@ fn HubClientPool::retry_probe(self : HubClientPool, url : String) -> Unit {
 
 pub fn HubClientPool::probe_connectors(self : HubClientPool, workspace : String, auth_gen : Int = 0) -> Unit {
   guard self.routes.get(workspace) is Some(url) else { return }
-  if self.probe_auth_gens.get(workspace) is Some(previous) && previous != auth_gen {
+  let auth_changed = match self.probe_auth_gens.get(workspace) {
+    Some(previous) => previous != auth_gen
+    None => auth_gen > 0
+  }
+  if auth_changed {
     self.clear_probe(url)
+    self.refused_urls.remove(url)
   }
   self.probe_auth_gens.set(workspace, auth_gen)
+  if self.refused_urls.contains(url) {
+    return
+  }
   match self.probes.get(url) {
     Some(probe) if probe.retry.is_some() => ()
     _ => { let _ = self.link(workspace) }
@@ -1017,6 +1037,9 @@ fn HubClientPool::link(self : HubClientPool, workspace : String) -> Option[Share
     Some(value) => value
     None => return None
   }
+  if self.refused_urls.contains(url) {
+    return None
+  }
   let life = match self.links.get(url) {
     Some(link) => {
       if !link.closed { return Some(link) }
@@ -1051,9 +1074,17 @@ fn HubClientPool::link(self : HubClientPool, workspace : String) -> Option[Share
     connector_calls: Map::new(),
     connector_changed: self.connector_changed,
     presence: fn() { self.presence_moved() },
-    probe_ready: fn() { self.clear_probe(url) },
-    disconnected: fn() {
-      if hub_workspaces(self.routes, url) == workspaces { self.retry_probe(url) }
+    probe_ready: fn() {
+      self.clear_probe(url)
+      self.refused_urls.remove(url)
+    },
+    disconnected: fn(refused : Bool) {
+      if refused {
+        self.clear_probe(url)
+        self.refused_urls.set(url, true)
+      } else if hub_workspaces(self.routes, url) == workspaces {
+        self.retry_probe(url)
+      }
     },
     stream_ended: fn() {
       if self.draining.length() == 0 { return }
@@ -1068,6 +1099,7 @@ fn HubClientPool::link(self : HubClientPool, workspace : String) -> Option[Share
     handle: 0L,
     next_sid: 0L,
     closed: false,
+    token_refused: false,
     hello_sent: false,
     welcomed: false,
     connectors: false,
@@ -1108,8 +1140,8 @@ pub fn HubClientPool::hub_status(self : HubClientPool, workspace : String) -> Op
     Some(l) => l.welcomed && l.pending_rosters == 0
     None => false
   }
-  // (no link yet: the connectors' probe dials it; one closed: its probe's retry, if any, brings it back)
-  let reconnecting = if online {
+  // (no link yet: the connectors' probe dials it unless permanently refused; one closed: its probe's retry, if any, brings it back)
+  let reconnecting = if online || self.refused_urls.contains(url) {
     false
   } else {
     match known {

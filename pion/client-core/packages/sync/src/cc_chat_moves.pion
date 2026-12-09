@@ -182,24 +182,47 @@ fn ClientCore::refresh_chat_moves(self : ClientCore, st : String) -> Unit {
   })
 }
 
-fn ClientCore::aim_chat_write(self : ClientCore, params : base_codec::Json) -> base_codec::Json {
-  let st = j_str(params, "station", fallback=self.station)
-  if st.length() == 0 || !self.can_read_station(st) {
+/// Aim any call's params where its moved chat now lives (`views/moved.ts` `aimed`):
+/// by `(station, thread)` -> `(dest.station, dest.thread)`; otherwise by `"session"`, `"chat"`, or
+/// (only when recorded in `moved`) `"key"` -> `dest.station`.
+fn ClientCore::aim_moved_call(self : ClientCore, params : base_codec::Json) -> base_codec::Json {
+  let st = match cj_string(params, "station") {
+    Some(s) if s.length() > 0 => s
+    _ => return params
+  }
+  if !self.can_read_station(st) {
     return params
   }
-  let thread = moved_thread(params, "thread")
-  let session = cj_string(params, "session")
-  let (where_now, there, _) = self.resolve_moved_chat_target(st, thread, session)
-  if where_now == st || !self.can_read_station(where_now) {
-    return params
-  }
-  if thread.is_some() && there.is_none() {
-    return params
-  }
-  let aimed = j_set_field(params, "station", base_codec::json_str(where_now))
-  match (thread, there) {
-    (Some(_), Some(n)) => j_set_field(aimed, "thread", base_codec::json_int(n))
-    _ => aimed
+  match moved_thread(params, "thread") {
+    Some(th) => {
+      let (where_now, there, _) = self.resolve_moved_chat_target(st, Some(th), cj_string(params, "session"))
+      if where_now == st || !self.can_read_station(where_now) {
+        return params
+      }
+      match there {
+        Some(n) => j_set_field(j_set_field(params, "station", base_codec::json_str(where_now)), "thread", base_codec::json_int(n))
+        None => params
+      }
+    }
+    None => {
+      for field in ["session", "chat", "key"] {
+        let session = match cj_string(params, field) {
+          Some(s) if s.length() > 0 => s
+          _ => continue
+        }
+        if field == "key" {
+          match store::get_moved(self.db, st, session) {
+            sql::SqlResult::Ok(Some(_)) => ()
+            _ => continue
+          }
+        }
+        let (where_now, _, _) = self.resolve_moved_chat_target(st, None, Some(session))
+        if where_now != st && self.can_read_station(where_now) {
+          return j_set_field(params, "station", base_codec::json_str(where_now))
+        }
+      }
+      params
+    }
   }
 }
 

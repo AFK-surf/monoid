@@ -71,8 +71,9 @@ fn ClientCore::call_chat_send(self : ClientCore, req : protocol::CoreRequest, id
     Ok(s) => s
     Err(e) => return Some(protocol::CoreEvent::Err(id, e))
   }
-  if !self.can_read_station(target_st) {
-    return Some(protocol::CoreEvent::Err(id, self.gate_err()))
+  match self.write_refused(target_st) {
+    Some(e) => return Some(protocol::CoreEvent::Err(id, e))
+    None => ()
   }
   let ck = match proto_str(params, "idem") {
     Some(s) => s
@@ -195,8 +196,9 @@ fn ClientCore::call_decision_answer(self : ClientCore, req : protocol::CoreReque
     Ok(s) => s
     Err(e) => return Some(protocol::CoreEvent::Err(id, e))
   }
-  if !self.can_read_station(target_st) {
-    return Some(protocol::CoreEvent::Err(id, self.gate_err()))
+  match self.write_refused(target_st) {
+    Some(e) => return Some(protocol::CoreEvent::Err(id, e))
+    None => ()
   }
   let seq = match proto_int(params, "seq") {
     Some(s) => s
@@ -246,17 +248,11 @@ fn ClientCore::call_decision_answer(self : ClientCore, req : protocol::CoreReque
       None => ()
     }
     let close_params = base_codec::json_obj(close_fields)
-    match self.perform_op("decision.close", close_params, chat_id="thread:" + th.to_string()) {
-      Ok(op_id) =>
-      return Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([
-        ("station", base_codec::json_str(target_st)),
-        ("opId", base_codec::json_int(op_id)),
-        ("thread", base_codec::json_int(th)),
-        ("seq", base_codec::json_int(seq)),
-        ("option", base_codec::json_str(picked.label)),
-        ("action", base_codec::json_str("close")),
-      ]), None))
-      Err(msg) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "op_error", message: msg }))
+    match ops_request("decision.close", close_params) {
+      OpResult::Ok(close_req) =>
+      return self.call_overlay_op(id, "decision.close", "decision.answer", params, close_req, target_st, "thread:" + th.to_string())
+      OpResult::Invalid(msg) => return Some(protocol::CoreEvent::Err(id, invalid_params(msg)))
+      OpResult::Unknown => return Some(protocol::CoreEvent::Err(id, invalid_params("unknown op: decision.close")))
     }
   }
   let quote = match card_quote(asked) {
@@ -270,7 +266,8 @@ fn ClientCore::call_decision_answer(self : ClientCore, req : protocol::CoreReque
     None => "card-" + th.to_string() + "-" + seq.to_string() + "-" + id.to_string()
   }
   let author = if self.viewer_marks.me.length() > 0 { self.viewer_marks.me } else { "me" }
-  let as_file = self.agy_as_file(option, None, self.agy_target(target_st, Some(th), None))
+  let cc_opt = self.cc_of_send(target_st, th)
+  let as_file = self.agy_as_file(option, cc_opt, self.agy_target(target_st, Some(th), None))
   match self.local_outbox.send_message(
     self.rt,
     th,
@@ -281,7 +278,9 @@ fn ClientCore::call_decision_answer(self : ClientCore, req : protocol::CoreReque
     station=Some(target_st),
     quotes=quotes_opt,
     client=self.message_client(None),
+    cc=cc_opt,
     extra=as_file,
+    restore=self.local_outbox.restore_target(target_st, Some(th), None),
     on_kept=fn() -> Unit { self.start_send_trace(target_st, ck, Some(th), None) },
   ) {
     sql::SqlResult::Ok(_) =>
@@ -322,8 +321,9 @@ fn ClientCore::call_chat_read(self : ClientCore, req : protocol::CoreRequest, id
     Ok(s) => s
     Err(e) => return Some(protocol::CoreEvent::Err(id, e))
   }
-  if !self.can_read_station(target_st) {
-    return Some(protocol::CoreEvent::Err(id, self.gate_err()))
+  match self.write_refused(target_st) {
+    Some(e) => return Some(protocol::CoreEvent::Err(id, e))
+    None => ()
   }
   let read_seq = match proto_int(params, "seq") {
     Some(s) => s

@@ -620,9 +620,26 @@ struct XshareTarget {
   stations : Array[(String, String)]
 }
 
+fn ClientCore::xshare_workspace_has_stations(self : ClientCore, ws : String) -> Bool {
+  match store::get_workspace(self.core_of_workspace(ws).db, ws) {
+    sql::SqlResult::Ok(Some(row)) =>
+    match base_codec::json_parse(row.json) {
+      base_codec::JsonParseResult::Ok(j) =>
+      match base_codec::json_get(j, "stations") {
+        Some(base_codec::Json::Arr(_)) => true
+        _ => false
+      }
+      base_codec::JsonParseResult::Err(_) => false
+    }
+    _ => false
+  }
+}
+
 /// Shares a chat with the workspaces asked (with those it is shared with that the viewer is not in, kept): its station
 /// told, then each workspace newly given it told to trust that station, through one of its own that answers (`prefer`
 /// first). Shown so at once (`share`). `k` is called once.
+/// When `otherWorkspaces: "off"` leaves a target workspace unread on disk, fetches its `/v1/workspaces/<ws>` first
+/// before building targets, and temporarily holds newly shared target workspaces linked while sending `/xshare/hosts`.
 fn ClientCore::xshare_share(self : ClientCore, a : XshareAskingOf, k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
   let lang = self.lang
   let station = a.station
@@ -633,6 +650,60 @@ fn ClientCore::xshare_share(self : ClientCore, a : XshareAskingOf, k : (Result[b
     }
     None => ()
   }
+  let addr_ws = xshare_ws_of(station)
+  let all = self.xshare_places()
+  let missing : Array[(ClientCore, String)] = []
+  let seen_missing : Map[String, Bool] = Map::new()
+  for i in 0..<a.to.length() {
+    let id = a.to[i]
+    if id == addr_ws || seen_missing.contains(id) {
+      continue
+    }
+    if xshare_place(all, id).is_some() && !self.xshare_workspace_has_stations(id) {
+      let owner = self.core_of_workspace(id)
+      if owner.on_workspace_refresh_k.is_some() {
+        seen_missing.set(id, true)
+        missing.push((owner, id))
+      }
+    }
+  }
+  if missing.length() == 0 {
+    self.xshare_share_ready(a, k)
+    return
+  }
+  let epoch = self.account_epoch
+  let left = [missing.length()]
+  for i in 0..<missing.length() {
+    let (owner, ws) = missing[i]
+    match owner.on_workspace_refresh_k {
+      Some(refresh_k) =>
+      refresh_k(ws, fn() -> Unit {
+        left[0] = left[0] - 1
+        if left[0] == 0 {
+          if self.account_epoch != epoch {
+            k(Err(signed_out_error(lang)))
+          } else {
+            self.xshare_share_ready(a, k)
+          }
+        }
+      })
+      None => {
+        left[0] = left[0] - 1
+        if left[0] == 0 {
+          if self.account_epoch != epoch {
+            k(Err(signed_out_error(lang)))
+          } else {
+            self.xshare_share_ready(a, k)
+          }
+        }
+      }
+    }
+  }
+}
+
+fn ClientCore::xshare_share_ready(self : ClientCore, a : XshareAskingOf, k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
+  let lang = self.lang
+  let station = a.station
   let addr_ws = xshare_ws_of(station)
   let addr_st = station.slice(addr_ws.length() + 1, station.length())
   let all = self.xshare_places()
@@ -760,7 +831,15 @@ fn ClientCore::xshare_share(self : ClientCore, a : XshareAskingOf, k : (Result[b
   self.xshare.last_seq.set(key, seq)
   self.xshare.asked.set(key, XshareAsked::{ to, write: a.write, seq })
   self.xshare_told(station, thread)
+  let held_releases : Array[() -> Unit] = []
+  let release_holds = fn() -> Unit {
+    for rel in held_releases {
+      rel()
+    }
+    held_releases.clear()
+  }
   let done = fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+    release_holds()
     // (only its own asking let go: one asked after it, still on its way, stays shown)
     let own = match self.xshare.asked.get(key) {
       Some(was) => was.seq == seq
@@ -858,6 +937,14 @@ fn ClientCore::xshare_share(self : ClientCore, a : XshareAskingOf, k : (Result[b
         let _ = self.xshare_owe(station, key, kept)
       }
       _ => ()
+    }
+    // Hold newly shared target workspaces linked while telling their stations to trust the chat's station
+    // (required when `prefs.otherWorkspaces == "off"` so their transports are mounted).
+    for t in newly {
+      match self.xshare_owner_of(t.workspace) {
+        Some(owner) => held_releases.push(owner.hold_workspace_for_xshare(t.workspace))
+        None => ()
+      }
     }
     self.xshare_tell_hosts(key, newly, 0, told_body, a.prefer, epoch, fn(e : Option[protocol::CoreError]) -> Unit {
       match e {

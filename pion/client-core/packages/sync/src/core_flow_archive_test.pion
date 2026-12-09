@@ -6,7 +6,7 @@ import "wire"
 
 fn flow_archive(core : ClientCore, id : Int, station : String, archived : Bool) -> Unit {
   let params = "{\"station\":\"" + station + "\",\"session\":\"k1\",\"thread\":7,\"archived\":" + archived.to_string() + "}"
-  let _ = ch_ok(core, id, "chat.archive", params)
+  ch_start(core, id, "chat.archive", params)
 }
 
 fn flow_answer_restore_read(station : ChStation, path : String, index : Int, body : String) -> Unit {
@@ -131,7 +131,7 @@ test "core-flows: an unsent pending chat is archived locally and an in-flight on
   let _ = rt.run_ready()
   let chats = "{\"topic\":\"chats\",\"scope\":\"" + CH_WS + "\"}"
   ch_must(base_codec::json_stringify(ch_topic(core, 14, chats)).contains(first), "failed creation still shows its pending row")
-  let _ = ch_ok(core, 15, "chat.archive", lose + ",\"archived\":true}")
+  ch_start(core, 15, "chat.archive", lose + ",\"archived\":true}")
   let _ = rt.run_ready()
   ch_must(!base_codec::json_stringify(ch_topic(core, 16, chats)).contains(first) &&
     station.count("POST", "/sessions/" + encode_uri_component(first) + "/archive") == 0, "discarded pending archive only removes the local row")
@@ -211,20 +211,20 @@ test "core-flows: a refused undo rolls back and can be tried from either archive
       )
     }
     let params = "{\"station\":\"" + address + "\",\"session\":\"" + session + "\"" + (if threaded { ",\"thread\":7" } else { "" }) + ",\"archived\":"
-    let _ = ch_ok(core, 1, "chat.archive", params + "true}")
+    ch_start(core, 1, "chat.archive", params + "true}")
     let _ = rt.run_ready()
     station.answer("POST", route, 200, "{}")
     let _ = rt.run_ready()
     let none = wire::Event::{ id: None, name: "chat-shared-removed", data: "{\"id\":\"" + session + "\"}" }
     let _ = core.events.apply_sse_batch([none])
     ch_must(b6e1a_cc_chats_row(core, CH_WS, session).is_none(), "the shared removal makes the archive visible")
-    let _ = ch_ok(core, 2, "chat.archive", params + "false}")
+    ch_start(core, 2, "chat.archive", params + "false}")
     ch_must(b6e1a_cc_chats_row(core, CH_WS, session).is_some(), "undo brings back the row while the request is held")
     let _ = rt.run_ready()
     station.answer("DELETE", route, 409, "{\"error\":\"refused\"}")
     let _ = rt.run_ready()
     ch_must(b6e1a_cc_chats_row(core, CH_WS, session).is_none(), "a refused undo rolls the row back")
-    let _ = ch_ok(core, 3, "chat.archive", params + "false}")
+    ch_start(core, 3, "chat.archive", params + "false}")
     ch_must(b6e1a_cc_chats_row(core, CH_WS, session).is_some(), "retry still has the saved row after refusal")
     let _ = rt.run_ready()
     station.answer("DELETE", route, 200, "{}")

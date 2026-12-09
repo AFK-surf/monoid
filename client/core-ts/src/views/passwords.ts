@@ -62,6 +62,7 @@ import {
   normalizeBitwardenUrls,
   prelogin,
   refreshAccessToken,
+  type SyncResult,
   syncVault,
 } from "../passwords/bitwarden.ts";
 import { openForExternalSave } from "./vault.ts";
@@ -618,6 +619,39 @@ function fetchAccessToken(
       };
     }
     return yield* fail("password_auth_expired", t("core-views.passwords.sessionExpired"));
+  });
+}
+
+function clearCachedAccessToken(m: MemState, expectedToken?: string): void {
+  if (expectedToken !== undefined && m.accessToken !== expectedToken) return;
+  m.accessToken = null;
+  m.tokenServerUrl = null;
+  m.tokenEmail = null;
+  m.tokenExpiresAt = 0;
+}
+
+function syncVaultWithRetry(
+  inner: Inner,
+  config: BitwardenConfig,
+  urls: BitwardenUrls,
+  userKey: SymmetricKey,
+  checkFence: () => Effect.Effect<void, CoreError>,
+): Effect.Effect<{ tok: { accessToken: string; expiresAt: number }; synced: SyncResult }, CoreError> {
+  return Effect.gen(function* () {
+    yield* checkFence();
+    const hadCached = hasValidCachedToken(mem(inner), config, inner.host.nowMs());
+    const tok1 = yield* fetchAccessToken(inner, config, urls, checkFence);
+    const first = yield* Effect.result(syncVault(inner.host, urls, tok1.accessToken, userKey));
+    if (first._tag === "Success") return { tok: tok1, synced: first.success };
+    if (first.failure.code !== "password_auth_expired") return yield* Effect.fail(first.failure);
+    clearCachedAccessToken(mem(inner), tok1.accessToken);
+    if (!hadCached) return yield* Effect.fail(first.failure);
+    yield* checkFence();
+    const tok2 = yield* fetchAccessToken(inner, config, urls, checkFence);
+    const second = yield* Effect.result(syncVault(inner.host, urls, tok2.accessToken, userKey));
+    if (second._tag === "Success") return { tok: tok2, synced: second.success };
+    if (second.failure.code === "password_auth_expired") clearCachedAccessToken(mem(inner), tok2.accessToken);
+    return yield* Effect.fail(second.failure);
   });
 }
 
@@ -1528,7 +1562,8 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext, outerEntry?: CallEntr
                 return yield* fail("password_unlock_password", t("core-views.passwords.pinUnavailable"));
               }
               const blob = yield* loadPinBlob(inner);
-              if (!blob) {
+              if (!blob || blob.failures >= MAX_PIN_FAILURES) {
+                if (blob) yield* Effect.ignore(inner.host.secureDelete!(PIN_USER_KEY));
                 mem(inner).pinLockedOut = true;
                 notifyChanged(inner, null);
                 return yield* fail("password_unlock_password", t("core-views.passwords.pinUnavailable"));
@@ -1547,7 +1582,10 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext, outerEntry?: CallEntr
               if (unwrapped._tag === "Failure") {
                 const failures = blob.failures + 1;
                 if (failures >= MAX_PIN_FAILURES) {
-                  yield* Effect.ignore(inner.host.secureDelete!(PIN_USER_KEY));
+                  const del = yield* Effect.result(inner.host.secureDelete!(PIN_USER_KEY));
+                  if (del._tag === "Failure") {
+                    yield* Effect.ignore(savePinBlob(inner, { ...blob, failures }));
+                  }
                   mem(inner).pinLockedOut = true;
                   notifyChanged(inner, null);
                   return yield* fail("password_pin_lockout", t("core-views.passwords.pinLockout"));
@@ -1567,8 +1605,7 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext, outerEntry?: CallEntr
             const urls = normalizeBitwardenUrls(config.serverUrl);
             const syncRes = yield* Effect.result(
               Effect.gen(function* () {
-                const tok = yield* fetchAccessToken(inner, config, urls, checkUnlockFence);
-                const synced = yield* syncVault(inner.host, urls, tok.accessToken, userKey);
+                const { tok, synced } = yield* syncVaultWithRetry(inner, config, urls, userKey, checkUnlockFence);
                 yield* checkUnlockFence();
                 let nextConfig = config;
                 if (synced.protectedKey && synced.protectedKey !== config.protectedKey) {
@@ -1643,8 +1680,7 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext, outerEntry?: CallEntr
                 }
               });
             const urls = normalizeBitwardenUrls(config.serverUrl);
-            const tok = yield* fetchAccessToken(inner, config, urls, checkSyncFence);
-            const synced = yield* syncVault(inner.host, urls, tok.accessToken, userKey);
+            const { tok, synced } = yield* syncVaultWithRetry(inner, config, urls, userKey, checkSyncFence);
             yield* checkSyncFence();
             let nextConfig = config;
             if (synced.protectedKey && synced.protectedKey !== config.protectedKey) {

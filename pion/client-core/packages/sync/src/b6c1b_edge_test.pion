@@ -39,7 +39,7 @@ test "edgeR2 draft follows 409" {
   core.start()
   rt.advance(10)
   ch_must(source.count("GET", "/moved?after=&limit=500") == 1, "snapshot in progress")
-  let _ = ch_ok(core, 1, "chat.hide", b6b_params(st, fields=",\"thread\":7,\"hidden\":true"))
+  ch_start(core, 1, "chat.hide", b6b_params(st, fields=",\"thread\":7,\"hidden\":true"))
   let _ = rt.run_ready()
   source.answer("PUT", "/threads/7/hidden", 409, "{\"moved\":" + b6b_moved_row("chat", "st2", 7, 42) + "}")
   let _ = rt.run_ready()

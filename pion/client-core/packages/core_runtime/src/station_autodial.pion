@@ -192,6 +192,9 @@ fn autodial_same_link(was : String, now : String) -> Bool {
 /// (`ClientCore::workspace_later`: the device follows the others too, and the one in view, `client.focus`'s, else
 /// `prefs.workspace`'s, is another).
 fn autodial_later(sess : RuntimeSession, ws : String) -> Bool {
+  if sess.core.is_xshare_held(ws) {
+    return false
+  }
   // (the core's one word on it, `client.focus` and the prefs alike: never another reading of the prefs here)
   sess.core.workspace_later(ws)
 }
