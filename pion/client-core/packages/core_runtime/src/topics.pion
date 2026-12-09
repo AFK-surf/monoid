@@ -39,7 +39,13 @@ fn emit_me_changes(sess : RuntimeSession) -> Unit {
   }
   // (another account's workspaces moved: their owners decided again, `recomputeOwners`)
   slots_changed(sess)
-  if changes.workspaces.length() == 0 { return }
+  if changes.workspaces.length() == 0 {
+    // (the list is said `loaded` once a `/v1/me` of the account committed, whatever it held: an account in no
+    // workspace, or one whose list came the same as kept, is said loaded now, never left loading; `workspaces.ts`
+    // reads `me` as it changes)
+    emit_topic_refresh(sess, "workspaces")
+    return
+  }
   for name in sync::topics_for_refresh(sync::RefreshCause::CloudCommit) {
     emit_topic_refresh(sess, name, only=fn(topic : protocol::Topic) -> Bool {
       if topic.name == "joinable" || topic.name == "workspaces" { return true }
@@ -50,6 +56,9 @@ fn emit_me_changes(sess : RuntimeSession) -> Unit {
       }
     })
   }
+  // (the workspace switcher's marks are made of the workspace list too: `views.ts` `#marksSourcesMap` watches
+  // `workspaces`, so a workspace joined, left or renamed by `/v1/me` is said there at once, not at its view's next read)
+  emit_topic_refresh(sess, "workspaceMarks")
 }
 
 /// One turn of the former records' import, for every account's database the pool holds (once a wake, by the primary):

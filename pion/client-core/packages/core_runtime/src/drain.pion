@@ -141,6 +141,15 @@ fn drain_slot_frame(sess : RuntimeSession, captured_epoch : Int64) -> Bool {
   for name in sess.core.take_device_touched() {
     emit_topic_refresh(sess, name)
   }
+  // the stations whose down cause moved as the cloud's socket went or came (`recause_station_links`): their pages told
+  // as a link moving tells them, so none goes on blaming the station or its relays while it is this device that is
+  // offline (`link.ts` `recause`, read by every view of `link`)
+  for st in sess.core.take_links_recaused() {
+    for told in sess.core.link_surface_refresh(st) {
+      let (name, only) = told
+      emit_topic_refresh(sess, name, only=only)
+    }
+  }
   let focus_targets = sess.core.take_focus_chats_touched()
   if focus_targets.length() > 0 {
     emit_topic_refresh(sess, "chat", focus_targets=Some(focus_targets))

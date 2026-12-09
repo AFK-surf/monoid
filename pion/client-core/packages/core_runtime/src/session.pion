@@ -646,7 +646,11 @@ fn persist_accounts_doc(db : sql::Sql, core : sync::ClientCore) -> Unit {
   )
 }
 
-/// Refresh every runtime topic an account mount, switch or sign-out changes.
+/// Refresh every runtime topic an account mount, switch or sign-out changes: with them the device's prefs and the
+/// vaults, which are read of the database mounted, so a sign-out the cloud forced (a `401`, the session gone) that
+/// leaves the signed-out database in its place says them again as a mount does.
 fn emit_account_switch_refresh(sess : RuntimeSession) -> Unit {
   emit_refresh_for(sess, sync::RefreshCause::AccountSwitch)
+  emit_topic_refresh(sess, "prefs")
+  emit_topic_refresh(sess, "vaults")
 }

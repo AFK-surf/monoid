@@ -363,6 +363,9 @@ fn runtime_make_refresh_host(
         slot_dev(sess).core.adb_account_left(inv_sub)
         persist_accounts_doc(sess.db, sess.core)
         emit_topic_refresh(sess, "accounts")
+        // (and the list of every account's workspaces, which names each account signed in here: `merge_workspaces`,
+        // as a call's `accounts` is followed by `workspaces`)
+        emit_topic_refresh(sess, "workspaces")
         // (its sign-ins' page told it is signed out, `routing.ts`)
         emit_topic_refresh(sess, "loginSessions")
       }

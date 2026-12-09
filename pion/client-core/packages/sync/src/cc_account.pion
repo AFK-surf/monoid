@@ -290,6 +290,14 @@ pub fn ClientCore::clear_account_scoped_runtime_state(self : ClientCore) -> Unit
   self.router.invalidate_sub_cache_where(fn(_ : protocol::Topic) -> Bool { true })
 }
 
+/// The viewer's role in the workspace in view as the membership says it, `member` where it says none or an unknown one.
+fn ClientCore::viewer_role_now(self : ClientCore) -> String {
+  match self.membership.role_of(self.workspace) {
+    Some(r) => if is_valid_workspace_role(r) { r } else { "member" }
+    None => "member"
+  }
+}
+
 pub fn ClientCore::viewer_role(self : ClientCore) -> String {
   self.viewer_role
 }
@@ -529,10 +537,7 @@ pub fn ClientCore::switch_account_db(
   self.outbox.clear()
   self.restore_lock_state()
   self.restore_notify_state()
-  self.viewer_role = match self.membership.role_of(self.workspace) {
-    Some(r) => if is_valid_workspace_role(r) { r } else { "member" }
-    None => "member"
-  }
+  self.viewer_role = self.viewer_role_now()
   if emit_auth_boundary {
     let _ = self.auth.bump_all()
   }

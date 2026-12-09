@@ -187,11 +187,10 @@ fn switch_stage_k(sess : RuntimeSession, target : AccountInfo, expired : () -> B
   })
 }
 
-/// Every runtime topic a mounted account's change changes.
+/// Every runtime topic a mounted account's change changes (`emit_account_switch_refresh`, its prefs and vaults among
+/// them).
 fn emit_account_mount_refresh(sess : RuntimeSession) -> Unit {
   emit_account_switch_refresh(sess)
-  emit_topic_refresh(sess, "prefs")
-  emit_topic_refresh(sess, "vaults")
 }
 
 /// `account.switch` of an account signed in here but not mounted: its database mounted (`switch_mounted_account_k`),

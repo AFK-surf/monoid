@@ -52,6 +52,8 @@ This file holds rules only. What each source does, and which `client/core-ts` fi
 - `chatWatch` follows at most three running agents of the watched chat even while the app is hidden, over the existing transcript stream; its watch is let go as the last subscription ends, the chat leaves the list or access is lost, and a chat is declared absent only after the workspace roster and the first chat list came.
 - Last contact writes use the account's delayed SQLite commit. A station's cadence timer saves its latest observation. Link teardown, account switch and stop commit pending contact writes.
 - A connection shares one bounded kept-value store between the router and the runtime topics. A first reply consumes the saved delta base. Tokens for objects identify a value in this connection's run.
+- `core_runtime` holds the app's subscriptions itself: a change `sync` tells only through `self.router` reaches none of them, so it is also handed to the runtime's drain (a `take_*` it reads) and said with `emit_topic_refresh`. Whatever changes which database is mounted says again every topic read of it (`emit_account_switch_refresh`).
+- The prefs are the device's one record (`prefs.ts`): mounting an account, or the signed-out database, puts the device's over that database's, but its own workspace in view.
 
 ### Pion
 
