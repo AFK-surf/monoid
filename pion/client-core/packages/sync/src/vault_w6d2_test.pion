@@ -741,7 +741,7 @@ test "vault W6D-2 R3: a re-anchoring's leftovers asked of a vault record that ca
   let r = VaultRecovering::{
     ws: LW_WS, sub: W2_SUB, device: "d", lock, here: None, start: w.core.auth.capture(), epoch: w.core.account_epoch, rpub, rpriv: lw_seed(653),
     spub, sseed, entropy: lw_seed(651), tag: w2_tag(), ids: [], recovered: 0, others: 0, root: w.core.vault_person_root(LW_WS, W2_SUB), waited: None,
-    roots: [], succession: VAULT_SUCCESSION_UNSAID, cert: None, at_base: 0L, unrecoverable: 0, incomplete: 0, root_missing: false, unverified: 0,
+    roots: [], succession: VAULT_SUCCESSION_UNSAID, cert: None, at_base: 0L, unrecoverable: 0, incomplete: 0, root_missing: false, unverified: 0, key_err: None,
   }
   let _ = store::put_workspace_pref(w.core.db, LW_WS, "vault", "{not json")
   match w.core.vault_resumable(r, v) {

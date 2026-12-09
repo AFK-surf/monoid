@@ -27,7 +27,31 @@ struct JobsOwn {
 // moved to 00_init_order.pion: jobs_own
 
 ///|
+/// The window whose tree asks it (@ui.current_window_id)'s own jobs_own: the first's, else a chat's window of its own
+/// (sfbase's window_chat.pion), its jobs tab selection and output toggle isolated per window.
+fn jobs_own_for(wid : Int) -> JobsOwn {
+  guard wid > 0 else { return jobs_own }
+  match collections::ordered_map_get_mapkey(windows_jobs_own, wid) {
+    Some(o) => o
+    Option::None => {
+      let o = JobsOwn::{
+        open: signals::signal("", same=fn(a, b) { a == b }),
+        picked: signals::signal("", same=fn(a, b) { a == b }),
+        output: signals::signal(false, same=fn(a, b) { a == b }),
+      }
+      windows_jobs_own.set(wid, o)
+      o
+    }
+  }
+}
+
+fn jobs_own_here() -> JobsOwn {
+  jobs_own_for(ui::current_window_id())
+}
+
+///|
 fn jobs_reset() -> Unit {
+  windows_jobs_own.clear()
   jobs_own.open.set("")
   jobs_own.picked.set("")
   jobs_own.output.set(false)
@@ -36,13 +60,13 @@ fn jobs_reset() -> Unit {
 ///|
 /// The job picked in the 任务 tab (a row of the popover, a search's find).
 pub fn pick_job(id : String) -> Unit {
-  jobs_own.picked.set(id)
+  jobs_own_here().picked.set(id)
 }
 
 ///|
 /// The job opened in the popover (a screen's fixture).
 pub fn open_job_pop(id : String) -> Unit {
-  jobs_own.open.set(id)
+  jobs_own_here().open.set(id)
 }
 
 ///|

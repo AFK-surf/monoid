@@ -393,6 +393,44 @@ fn code_of(ch : Char) -> String {
 }
 
 ///|
+/// Maximum UTF-16 code units per `screen.input` `{t: "text"}` message (`SCREEN_TEXT_MAX`).
+let screen_text_max : Int = 16384
+
+///|
+/// Split `line` into chunks of at most `limit` UTF-16 code units without cutting a surrogate pair.
+fn split_screen_text(line : String, limit : Int) -> Array[String] {
+  let n = utf16::len(line)
+  if n == 0 {
+    return []
+  }
+  if limit <= 0 || n <= limit {
+    return [line]
+  }
+  let out : Array[String] = []
+  let mut start = 0
+  let mut at = 0
+  while at < n {
+    let (_, next) = utf16::cursor_step(line, at)
+    if next - start > limit {
+      if at > start {
+        out.push(utf16::slice(line, start, at))
+        start = at
+      } else {
+        out.push(utf16::slice(line, start, next))
+        start = next
+        at = next
+        continue
+      }
+    }
+    at = next
+  }
+  if start < n {
+    out.push(utf16::slice(line, start, n))
+  }
+  out
+}
+
+///|
 /// Words typed (committed by the keyboard: KeyCatcher.type): lines as text, Enter between them; with a modifier held
 /// on the keys row, each character as its key with it (⌘ then c: ⌘C).
 fn type_words(send : (codec::Json) -> Unit, held : sf::KeyPadMods, words : String) -> Unit {
@@ -412,7 +450,9 @@ fn type_words(send : (codec::Json) -> Unit, held : sf::KeyPadMods, words : Strin
       stroke(send, "Enter", "Enter", 0)
     }
     if utf16::len(line) > 0 {
-      send(text_input(line))
+      for part in split_screen_text(line, screen_text_max) {
+        send(text_input(part))
+      }
     }
   }
 }

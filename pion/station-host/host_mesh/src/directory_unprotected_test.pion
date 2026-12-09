@@ -76,3 +76,50 @@ test "directory lists safe-mode unprotected peers with reason and refuses them b
     }
   }
 }
+
+test "directory detail refuses ambiguous duplicate station names listing candidate IDs and resolves exact ID" {
+  let now_d = 1700002000.0
+  let ws = "w-dup"
+  let id_st = lp_pub_hex(lp_seed(3201))
+  let id_a = lp_pub_hex(lp_seed(3202))
+  let id_b = lp_pub_hex(lp_seed(3203))
+  let fs = FaultFs::new()
+  let peers_list : Array[base_codec::Json] = [
+    base_codec::json_obj([("id", base_codec::json_str(id_st)), ("name", base_codec::json_str("host"))]),
+    base_codec::json_obj([("id", base_codec::json_str(id_a)), ("name", base_codec::json_str("office"))]),
+    base_codec::json_obj([("id", base_codec::json_str(id_b)), ("name", base_codec::json_str("Office"))]),
+  ]
+  let cloud_j = base_codec::json_obj([
+    ("origin", base_codec::json_str("https://still.fail")),
+    ("station", base_codec::json_str(id_st)),
+    ("workspace", base_codec::json_str(ws)),
+    ("workspace_name", base_codec::json_str("Dup")),
+    ("name", base_codec::json_str("host")),
+    ("relay_url", base_codec::json_str("")),
+    ("relay_urls", base_codec::json_arr([])),
+    ("grant_keys", base_codec::json_obj([("keys", base_codec::json_arr([]))])),
+    ("peers", base_codec::json_arr(peers_list)),
+    ("revocations", base_codec::json_arr([])),
+  ])
+  fs.files.set("/st/mesh/cloud.json", base_codec::json_stringify(cloud_j))
+  let store = station_cloud::CloudStore::open("/st", fs.as_fs())
+  store.commit_home_roster(Some(ws), Some(peers_list), Some([]), now_d)
+
+  // Querying by duplicate name (case-insensitive) must fail and list both candidate IDs.
+  match directory(store, id_st, Some(ws), "office", 1700002000L) {
+    Err(e) => {
+      debug_assert(e.contains("2 stations are named"), "expected duplicate count: " + e)
+      debug_assert(e.contains(id_a) && e.contains(id_b), "expected both candidate IDs in error: " + e)
+    }
+    Ok(v) => panic("ambiguous name query must fail, got: " + v)
+  }
+
+  // Querying by exact ID resolves unambiguously.
+  match directory(store, id_st, Some(ws), id_b, 1700002000L) {
+    Ok(raw) => {
+      let j = match base_codec::json_parse(raw) { Ok(v) => v; Err(e) => panic(e) }
+      debug_assert(station_common::json_str_field(j, "id") == Some(id_b), "exact ID resolved")
+    }
+    Err(e) => panic("exact ID query failed: " + e)
+  }
+}

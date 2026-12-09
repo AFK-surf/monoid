@@ -1790,8 +1790,14 @@ fn paste_key_sent(s : ScreenSess, key : String, mods : Int) -> Unit {
 fn type_into(s : ScreenSess, u : ScreenUi, words : String) -> Unit {
   let sent : Array[codec::Json] = []
   type_words(fn(j) { sent.push(j) }, u.held, words)
+  let toasted = signals::ref_new(false)
   for j in sent {
-    s.input(s.src, j)
+    s.input_or(s.src, j, fn(e) {
+      if !toasted.v {
+        toasted.v = true
+        sfbase::toast_later(sfbase::dv_error(e))
+      }
+    })
   }
   // (no paste on Xcode 27's yet, the keys; said when it is what was just typed)
   if s.simulator() && settings::text(s.state, "title").contains("iOS 27") && collections::str_iter(words).any(fn(ch) { ch.to_int() > 0x7e }) {

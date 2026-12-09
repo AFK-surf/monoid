@@ -55,6 +55,7 @@ impl collections::MapKey for JobsTabRow {
 /// the job picked under it, a card laid across its foot as `foot_card` says (in the panel's corners). A service pressed
 /// opens its own tab (`service`, by its job's id). Its tips in `tips`.
 fn jobs_tab_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, tips : sf::TipLayer, foot_card : () -> ui::Style, service : (String) -> Unit) -> Unit {
+  let own = jobs_own_here()
   let station = r.station
   let view = fn() { src.topic("chatJobs", sfbase::chat_params(r)).get().value }
   let jobs = fn() { settings::items(view(), "jobs") }
@@ -62,10 +63,10 @@ fn jobs_tab_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, tips
   let of_kind = fn(services : Bool) {
     collections::arr_map(collections::arr_filter(jobs(), fn(j) { settings::flag(Some(j), "service") == services }), fn(j) { settings::text(Some(j), "id") })
   }
-  // (the job picked: the one jobs_own says where it is one of the jobs, else the first)
+  // (the job picked: the one this window's own says where it is one of the jobs, else the first)
   let picked = signals::computed(fn(_) {
     let plain = of_kind(false)
-    let p = jobs_own.picked.get()
+    let p = own.picked.get()
     if plain.contains(p) {
       p
     } else {
@@ -148,7 +149,7 @@ fn jobs_tab_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, tips
             }
             .JobsJob(_) =>
             jobs_tab_row(row, job, fn() { "" }, selected=fn() { picked.get() == id() }, fn() { true }, fn() {
-              jobs_own.picked.set(id())
+              own.picked.set(id())
             })
           }
         }, est=job_row_h, slop=ui::touch_slop(), bar=ui::tree_scroll_bar(), head=fn(h) { h.height(.Is(Some(jobs_list_over)), loc="src/sfdesk/jobs_tab_node.pion@stillfail") |> ignore }, foot=fn(f) { f.height(.Is(Some(jobs_list_under)), loc="src/sfdesk/jobs_tab_node.pion@stillfail") |> ignore })
@@ -159,7 +160,7 @@ fn jobs_tab_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, tips
       tab.pick(fn() { picked.get() }, fn(d, id) {
         d.grow(.Is(1.0), loc="src/sfdesk/jobs_tab_node.pion@stillfail").shrink(.Is(0.0), loc="src/sfdesk/jobs_tab_node.pion@stillfail").min_height_share(.Is(Some(1.0 - jobs_list_most)), loc="src/sfdesk/jobs_tab_node.pion@stillfail") |> ignore
         if id != "" {
-          job_detail_node(d, src, station, id, fn() { job_of(id) }, tips, foot_card)
+          job_detail_node(d, src, station, id, fn() { job_of(id) }, tips, foot_card, own)
         }
       }, loc="src/sfdesk/jobs_tab_node.pion@stillfail")
     }, loc="src/sfdesk/jobs_tab_node.pion@stillfail")
@@ -224,7 +225,7 @@ fn jobs_tab_row(row : view::View, job : () -> Option[codec::Json], end : () -> S
 /// the tab's foot (in its corners), its dot, name and state, the choice of what it said and its output, its stop while it
 /// runs (round, in its corner, concentric with it); its command under them, whole in its tip; then what it said with the
 /// time of day and its last output, or its output as it grows.
-fn job_detail_node(v : view::View, src : sfbase::Source, station : String, id : String, job : () -> Option[codec::Json], tips : sf::TipLayer, foot_card : () -> ui::Style) -> Unit {
+fn job_detail_node(v : view::View, src : sfbase::Source, station : String, id : String, job : () -> Option[codec::Json], tips : sf::TipLayer, foot_card : () -> ui::Style, own : JobsOwn) -> Unit {
   let running = fn() { settings::text(job(), "state") == "running" }
   v.box(fn(card) {
     sf::style_node(card, fn() { job_detail_box().then(foot_card()).then(job_detail_at(running())) }, loc="src/sfdesk/jobs_tab_node.pion@stillfail")
@@ -245,7 +246,7 @@ fn job_detail_node(v : view::View, src : sfbase::Source, station : String, id : 
         choice.min_width(.Is(Some(0.0)), loc="src/sfdesk/jobs_tab_node.pion@stillfail") |> ignore
         choice.box(fn(slot) {
           // (the web's Segmented, as wide as its options, whatever the panel's width: as the old view's)
-          sf::seg_node(slot, fn() { [sf::t("web-main.jobs.notices"), sf::t("web-main.jobs.output")] }, fn() { if jobs_own.output.get() { 1 } else { 0 } }, fn(i) { jobs_own.output.set(i == 1) }, loc="src/sfdesk/jobs_tab_node.pion@stillfail")
+          sf::seg_node(slot, fn() { [sf::t("web-main.jobs.notices"), sf::t("web-main.jobs.output")] }, fn() { if own.output.get() { 1 } else { 0 } }, fn(i) { own.output.set(i == 1) }, loc="src/sfdesk/jobs_tab_node.pion@stillfail")
           |> ignore
         }, loc="src/sfdesk/jobs_tab_node.pion@stillfail")
         |> ignore
@@ -289,7 +290,7 @@ fn job_detail_node(v : view::View, src : sfbase::Source, station : String, id : 
       |> ignore
       sf::tip_node(tips, c, fn() { settings::text(job(), "command") }, within=true, repeats=true) |> ignore
     }, loc="src/sfdesk/jobs_tab_node.pion@stillfail")
-    card.pick(fn() { jobs_own.output.get() }, fn(p, output) {
+    card.pick(fn() { own.output.get() }, fn(p, output) {
       p.grow(.Is(1.0), loc="src/sfdesk/jobs_tab_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/jobs_tab_node.pion@stillfail") |> ignore
       if output {
         job_output_node(p, src, station, id)
