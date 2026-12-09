@@ -68,6 +68,12 @@ fn spooled(root : String, f : station_sys::ReadOnlyFile) -> Option[host_mesh::Sp
   Some(host_mesh::Spooled::{path:root + "/" + rel,sha256:h.finalize_hex(),error:""})
 }
 
+// Non-flush handover contract cases inject a no-op flush hook so parallel macOS CI tests do not
+// storm Darwin's host-wide `sync()` syscall; real OS `flush_once` is verified in `host_upkeep`
+// unit tests (`chat_handover_upkeep_parity_test.pion`) and flush-before-place ordering is verified
+// in `w7b-handover-flush`.
+fn contract_noop_flush(_dir : String) -> Result[Unit, String] { Ok(()) }
+
 // `cut`: the request whose method it names fails as a connection lost in the middle would; `again`: each rows page
 // asked twice, as one whose answer was lost.
 fn hand(w : World, a : String, b : String, cut : String, again : Bool) -> Result[Unit,String] {
@@ -81,12 +87,12 @@ fn hand(w : World, a : String, b : String, cut : String, again : Bool) -> Result
     let method = match base_codec::json_get(req,"method") { Some(Str(m)) => m; _ => "" }
     if method == cut || (cut == "done-show" && base_codec::json_stringify(req).contains("\"done\":true")) { return Err("peer connection lost") }
     // (taken there, only its answer lost)
-    if cut == "done-answer" && base_codec::json_stringify(req).contains("\"done\":true") { let _ = ins.answer_from(w,"A","w1",base_codec::json_stringify(req),bytes); return Err("peer connection lost") }
+    if cut == "done-answer" && base_codec::json_stringify(req).contains("\"done\":true") { let _ = ins.answer_from(w,"A","w1",base_codec::json_stringify(req),bytes,flushing=Some(contract_noop_flush)); return Err("peer connection lost") }
     let text = base_codec::json_stringify(req)
-    if again && method == "handover.rows" { let _ = ins.answer_from(w,"A","w1",text,bytes) }
-    ins.answer_from(w,"A","w1",text,bytes)
+    if again && method == "handover.rows" { let _ = ins.answer_from(w,"A","w1",text,bytes,flushing=Some(contract_noop_flush)) }
+    ins.answer_from(w,"A","w1",text,bytes,flushing=Some(contract_noop_flush))
   },fn(req : base_codec::Json, f : station_sys::ReadOnlyFile) -> Result[base_codec::Json,String] {
-    ins.answer_from(w,"A","w1",base_codec::json_stringify(req),None,spool=spooled(b,f))
+    ins.answer_from(w,"A","w1",base_codec::json_stringify(req),None,spool=spooled(b,f),flushing=Some(contract_noop_flush))
   })
   ins.release_all_update_holds()
   debug_assert(saw_active_hold, "hand_over held UpdateHold during execution")
@@ -430,10 +436,10 @@ pub fn handover_case(w : World, root : String, case : String) -> Result[Unit,Str
       if method == "handover.counts" {
         match sql_db::Db::attach(a + "/stillfail.db") { Ok(db) => { let t = said(one(a,"SELECT t.id v FROM threads t WHERE t.home=?1")); let _ = db.exec("INSERT INTO letters(thread,n,ts,author_kind,author,text,at,letter) VALUES(" + t + ",1,'t1','agent','peer/s','late',1,'{}'); INSERT INTO letter_deliveries(thread,n,session) VALUES(" + t + ",1,'" + KEY + "')"); db.close() }; Err(_) => () }
       }
-      let answer = ins.answer_from(w,"A","w1",base_codec::json_stringify(req),bytes)?
+      let answer = ins.answer_from(w,"A","w1",base_codec::json_stringify(req),bytes,flushing=Some(contract_noop_flush))?
       Ok(if method == "handover.begin" { match answer { Obj(f) => { let c : Array[(String,base_codec::Json)] = []; for x in f { let (k,_) = x; if k != "letterDeliveries" { c.push(x) } }; base_codec::json_obj(c) }; o2 => o2 } } else { answer })
     },fn(req : base_codec::Json, f : station_sys::ReadOnlyFile) -> Result[base_codec::Json,String] {
-      ins.answer_from(w,"A","w1",base_codec::json_stringify(req),None,spool=spooled(b,f))
+      ins.answer_from(w,"A","w1",base_codec::json_stringify(req),None,spool=spooled(b,f),flushing=Some(contract_noop_flush))
     })
     match r { Ok(_) => return Err("went without the letter that came as it went"); Err(e) => debug_assert(e.contains("goes on here"),e) }
     debug_assert(said(one(a,"SELECT COUNT(*) v FROM letter_deliveries WHERE session=?1 AND delivered_at IS NULL")) == "1","the letter still to be taken here")
@@ -507,8 +513,8 @@ pub fn handover_case(w : World, root : String, case : String) -> Result[Unit,Str
     let ins_a = host_upkeep::HandIns::{data:a,here:"A",home:"w1",lang:host_upkeep::config_lang(w,a),shown:fn(_ : Array[String]) -> Unit { () },hold:fn(_ : String) -> Bool { true },release:fn(_ : String) -> Unit { () },machines:fn() -> Map[String,Bool] { MACHINE.snapshot(w) },update_holds:Mutex::new(Map::new()),in_index:Mutex::new(host_upkeep::HandInIndex::new()),stop:host_runtime::CancelToken::new()}
     let hooks = host_upkeep::HandoverHooks::{hold:fn(_ : String) -> Bool { true },release:fn(_ : String) -> Unit { () },release_stopped:fn(_ : String) -> Unit { () },changed:fn(_ : Array[String]) -> Unit { () }}
     let o = host_upkeep::HandOut::{data:b,here:"B",home:"w1",id:"h-back",to:"A",to_name:"alpha",ws:"w1",keys:[KEY],lang:host_upkeep::config_lang(w,b),stopped_for:"",no_history:false}
-    host_upkeep::hand_over(w,o,hooks,fn(req : base_codec::Json, bytes : Option[String]) -> Result[base_codec::Json,String] { ins_a.answer_from(w,"B","w1",base_codec::json_stringify(req),bytes) },fn(req : base_codec::Json, f : station_sys::ReadOnlyFile) -> Result[base_codec::Json,String] {
-      ins_a.answer_from(w,"B","w1",base_codec::json_stringify(req),None,spool=spooled(a,f))
+    host_upkeep::hand_over(w,o,hooks,fn(req : base_codec::Json, bytes : Option[String]) -> Result[base_codec::Json,String] { ins_a.answer_from(w,"B","w1",base_codec::json_stringify(req),bytes,flushing=Some(contract_noop_flush)) },fn(req : base_codec::Json, f : station_sys::ReadOnlyFile) -> Result[base_codec::Json,String] {
+      ins_a.answer_from(w,"B","w1",base_codec::json_stringify(req),None,spool=spooled(a,f),flushing=Some(contract_noop_flush))
     })?
     debug_assert(!fs_exists(w,a + "/sessions/chat/c-1/workspace/notes.md"),"a file removed there stays removed when it comes back")
     // (a file git ignores in its checkout here is no file of the copy's: it never went, and stays)
@@ -575,9 +581,9 @@ pub fn handover_case(w : World, root : String, case : String) -> Result[Unit,Str
     let o_show_fail = host_upkeep::HandOut::{data:a,here:"A",home:"w1",id:"h-show-fail",to:"B",to_name:"beta",ws:"w1",keys:[KEY],lang:host_upkeep::config_lang(w,a),stopped_for:"",no_history:false}
     let fail_res = host_upkeep::hand_over(w,o_show_fail,hooks,fn(req : base_codec::Json, bytes : Option[String]) -> Result[base_codec::Json,String] {
       match base_codec::json_get(req,"method") { Some(Str("handover.show")) => return Err("peer dropped before show"); _ => () }
-      ins.answer_from(w,"A","w1",base_codec::json_stringify(req),bytes)
+      ins.answer_from(w,"A","w1",base_codec::json_stringify(req),bytes,flushing=Some(contract_noop_flush))
     },fn(req : base_codec::Json, f : station_sys::ReadOnlyFile) -> Result[base_codec::Json,String] {
-      ins.answer_from(w,"A","w1",base_codec::json_stringify(req),None,spool=spooled(b,f))
+      ins.answer_from(w,"A","w1",base_codec::json_stringify(req),None,spool=spooled(b,f),flushing=Some(contract_noop_flush))
     })
     debug_assert(fail_res.is_err(),"hand_over fails when handover.show fails")
     debug_assert(hold_calls == 1 && release_calls == 1 && !move_held,"orthogonal move hold acquired and released")
@@ -596,9 +602,9 @@ pub fn handover_case(w : World, root : String, case : String) -> Result[Unit,Str
     let _ = ins.answer_from(w,"A","w1",ask_b("h-show-fail","\"method\":\"handover.drop\""),None)
     let o_ok = host_upkeep::HandOut::{data:a,here:"A",home:"w1",id:"h-held-ok",to:"B",to_name:"beta",ws:"w1",keys:[KEY],lang:host_upkeep::config_lang(w,a),stopped_for:"",no_history:false}
     host_upkeep::hand_over(w,o_ok,hooks,fn(req : base_codec::Json, bytes : Option[String]) -> Result[base_codec::Json,String] {
-      ins.answer_from(w,"A","w1",base_codec::json_stringify(req),bytes)
+      ins.answer_from(w,"A","w1",base_codec::json_stringify(req),bytes,flushing=Some(contract_noop_flush))
     },fn(req : base_codec::Json, f : station_sys::ReadOnlyFile) -> Result[base_codec::Json,String] {
-      ins.answer_from(w,"A","w1",base_codec::json_stringify(req),None,spool=spooled(b,f))
+      ins.answer_from(w,"A","w1",base_codec::json_stringify(req),None,spool=spooled(b,f),flushing=Some(contract_noop_flush))
     })?
     debug_assert(hold_calls == 2 && release_calls == 2 && !move_held,"move hold acquired and released on success")
     debug_assert(release_stopped_calls == 1 && !stopped_held,"release_stopped called once after peer show succeeded")

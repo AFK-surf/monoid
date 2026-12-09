@@ -57,10 +57,10 @@ fn w18_handover_case(w : World, root : String) -> Result[Unit, String] {
   let r1 = host_upkeep::hand_over(
     w, o1, w7b_mk_hooks(),
     fn(req : base_codec::Json, bytes : Option[String]) -> Result[base_codec::Json, String] {
-      ins_b1.answer_from(w, "A", "w1", base_codec::json_stringify(req), bytes, keep_sends=Some(keep_cb))
+      ins_b1.answer_from(w, "A", "w1", base_codec::json_stringify(req), bytes, keep_sends=Some(keep_cb), flushing=Some(contract_noop_flush))
     },
     fn(req : base_codec::Json, f : station_sys::ReadOnlyFile) -> Result[base_codec::Json, String] {
-      ins_b1.answer_from(w, "A", "w1", base_codec::json_stringify(req), None, spool=spooled(b1, f), keep_sends=Some(keep_cb))
+      ins_b1.answer_from(w, "A", "w1", base_codec::json_stringify(req), None, spool=spooled(b1, f), keep_sends=Some(keep_cb), flushing=Some(contract_noop_flush))
     },
     kept_sends=Some(kept_cb),
   )
@@ -110,14 +110,14 @@ fn w18_handover_case(w : World, root : String) -> Result[Unit, String] {
   let r2 = host_upkeep::hand_over(
     w, o2, w7b_mk_hooks(),
     fn(req : base_codec::Json, bytes : Option[String]) -> Result[base_codec::Json, String] {
-      let ans = ins_b2.answer_from(w, "A", "w1", base_codec::json_stringify(req), bytes)?
+      let ans = ins_b2.answer_from(w, "A", "w1", base_codec::json_stringify(req), bytes, flushing=Some(contract_noop_flush))?
       if jstr(req, "method") == "handover.begin" {
         saw_git.push(base_codec::json_get(ans, "git") is Some(Bool(true)))
       }
       Ok(ans)
     },
     fn(req : base_codec::Json, f : station_sys::ReadOnlyFile) -> Result[base_codec::Json, String] {
-      ins_b2.answer_from(w, "A", "w1", base_codec::json_stringify(req), None, spool=spooled(b2, f))
+      ins_b2.answer_from(w, "A", "w1", base_codec::json_stringify(req), None, spool=spooled(b2, f), flushing=Some(contract_noop_flush))
     },
   )
   ins_b2.release_all_update_holds()
