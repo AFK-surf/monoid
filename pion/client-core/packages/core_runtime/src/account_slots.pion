@@ -269,6 +269,7 @@ fn new_slot_session(dev : RuntimeSession) -> Result[RuntimeSession, String] {
     None => StorageRead::ReadError("not read")
   }
   wire_places_and_prefs(core, dev.sh, dev.prefs, dev.device_writes, place, prefs_unread=dev.prefs_unread)
+  core.copy_pending_device_meta_from(dev.core)
   core.membership.set_host_pending_purges_async_writer(fn(key : String, doc : base_codec::Json, done : (Result[Unit, String]) -> Unit) -> Unit {
     write_storage_json_k(dev.sh, key, doc, done)
   })

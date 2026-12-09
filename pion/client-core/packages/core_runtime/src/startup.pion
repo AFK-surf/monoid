@@ -398,8 +398,9 @@ fn json_value_equal(a : base_codec::Json, b : base_codec::Json) -> Bool {
 /// `startup_device_conn_seq`'s drain or asynchronously after startup): clears `prefs_unread`,
 /// re-seeds prefs, rebinds default workspace/station when authenticated, syncs sibling slots,
 /// and refreshes the `prefs` topic.
-fn apply_late_device_prefs(sess : RuntimeSession, got : sync::HostStorageRead) -> Unit {
-  if !sess.prefs_unread[0] {
+fn apply_late_device_prefs(raw_sess : RuntimeSession, got : sync::HostStorageRead) -> Unit {
+  let sess = slot_dev(raw_sess)
+  if !sess.prefs_unread[0] || sess.stopped {
     return
   }
   let late_read = match got {
@@ -450,7 +451,12 @@ fn apply_late_device_prefs(sess : RuntimeSession, got : sync::HostStorageRead) -
   }
   for other in all_slots(sess) {
     if !physical_equal(other, sess) {
-      let _ = sync_device_prefs_into_account_db(other.db, sess.prefs, core_opt=Some(other.core), preserve_unmentioned_ws=true)
+      let other_prefs = sync_device_prefs_into_account_db(other.db, sess.prefs, core_opt=Some(other.core), preserve_unmentioned_ws=true)
+      other.core.flush_pending_device_meta()
+      if sess.prefs.get("reports") is Some(base_codec::Json::Str("off")) {
+        other.core.stop_client_reporting()
+      }
+      other.core.asks_follow_app(startup_own_app(sess.prefs, other.db, cached=Some(other_prefs)))
       if !other.core.membership.is_unauthenticated() {
         let other_ws = resolve_account_default_workspace(other.db, sess.prefs, core_opt=Some(other.core))
         if other_ws.length() > 0 && other_ws != "ws-default" && other_ws != other.core.workspace {

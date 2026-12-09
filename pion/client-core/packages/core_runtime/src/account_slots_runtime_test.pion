@@ -849,3 +849,48 @@ test "review R26 remaining account can save its appearance while workspace owner
 test "review R26 remaining account can select a different workspace before the roster arrives" {
   review_r26_account_handoff("select")
 }
+
+fn review_r27_device_after_handoff(read_before_sign_out : Bool) -> Unit {
+  let h = Harness::new()
+  let p = sl_account("personal")
+  let c = sl_account("company")
+  let dev = sl_session(h, p, [p, c])
+  let company = sl_open(h, dev, c.sub)
+  sl_me_came(h, dev, p, [SL_WP], [SL_STP])
+  sl_me_came(h, company, c, [SL_WC], [SL_STC])
+  dev.prefs_unread[0] = true
+  wire_places_and_prefs(dev.core, h.sh, dev.prefs, dev.device_writes, StorageRead::Absent, prefs_unread=dev.prefs_unread)
+  let boot = start_boot_reads(h.sh, p.sub)
+  boot.prefs_late = Some(fn(got : sync::HostStorageRead) -> Unit { apply_late_device_prefs(dev, got) })
+  let read = match h.take_storage_get("device/prefs") { Some(r) => r; None => panic("missing boot read") }
+  h.rt.advance(2100)
+  let original = "{\"device\":{\"lang\":\"zh\",\"reports\":\"off\"}}"
+  send(h, dev, "{\"id\":2701,\"call\":\"client.device\",\"params\":{\"app\":\"android\",\"locale\":\"en-US\"}}")
+  sl_must(emitted("\"id\":2701,\"ok\"") == 1, emitted_text())
+  let answer = fn() -> Unit {
+    h.sh.answer(read.id, base_codec::json_obj([]), bytes=Some(original.to_bytes()))
+    let _ = h.rt.run_ready()
+  }
+  if read_before_sign_out { answer() }
+  send(h, dev, "{\"id\":2700,\"call\":\"auth.signOut\",\"params\":{\"account\":\"" + p.sub + "\"}}")
+  h.reply(so_logout(h), 204, "")
+  let _ = h.rt.run_ready()
+  sl_must(dev.stopped && is_primary_slot(company), "remaining account takes over")
+  if !read_before_sign_out { answer() }
+  let disk : Map[String, Bytes] = Map::new()
+  disk.set("device/prefs", original.to_bytes())
+  for _ in 0..<40 {
+    let _ = h.rt.run_ready()
+    rat_storage_one(h, disk)
+  }
+  let raw = rv_text(disk, "device/prefs")
+  sl_must(company.core.lang == "en" && raw.contains("\"locale\":\"en-US\"") && raw.contains("\"lang\":\"en\""), "remaining language=" + company.core.lang + " host=" + raw)
+}
+
+test "review R27 an acknowledged Android locale survives a prefs read before account handoff" {
+  review_r27_device_after_handoff(true)
+}
+
+test "review R27 an acknowledged Android locale survives a prefs read after account handoff" {
+  review_r27_device_after_handoff(false)
+}

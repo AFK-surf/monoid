@@ -714,6 +714,10 @@ fn ClientCore::notify_set_answer(self : ClientCore, id : Int64) -> protocol::Cor
 }
 
 /// Apply any `client.device` metadata acknowledged before `device/prefs` became readable.
+pub fn ClientCore::copy_pending_device_meta_from(self : ClientCore, other : ClientCore) -> Unit {
+  self.pending_device_meta = other.pending_device_meta
+}
+
 pub fn ClientCore::flush_pending_device_meta(self : ClientCore) -> Unit {
   match self.pending_device_meta {
     None => ()
