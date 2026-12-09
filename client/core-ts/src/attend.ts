@@ -119,6 +119,15 @@ function workspaceOf(f: Focus): string | null {
   return f.workspace ?? (f.chat ? ofAddress(f.chat.station) : null);
 }
 
+/// The workspaces a window looks at: the one it says and that of the chat it shows, which may be another's (a chat
+/// opened from a link, a search of every workspace or a leader's sub-chat): its stations are followed while it is shown
+/// (`StationsSync.linksWorkspace` with `prefs.otherWorkspaces` off), or its execution history is never read.
+function workspacesOf(f: Focus): string[] {
+  const said = workspaceOf(f);
+  const ofChat = f.chat ? ofAddress(f.chat.station) : null;
+  return [...(said !== null ? [said] : []), ...(ofChat !== null && ofChat !== said ? [ofChat] : [])];
+}
+
 /// A chat shown: from when, and up to where it had been read then.
 type Visit = {
   at: number;
@@ -315,7 +324,7 @@ export class Attend {
 
   /// The workspaces the viewer is in, without recording a reactive read; null while no UI says.
   currentWorkspaces(): Set<string> | null {
-    const ofUis = (inView: boolean) => new Set(this.#windows().filter((f) => f.visible || !inView).flatMap((f) => (workspaceOf(f) !== null ? [workspaceOf(f)!] : [])));
+    const ofUis = (inView: boolean) => new Set(this.#windows().filter((f) => f.visible || !inView).flatMap(workspacesOf));
     const shown = ofUis(true);
     const all = shown.size === 0 ? ofUis(false) : shown;
     return all.size > 0 ? all : null;
