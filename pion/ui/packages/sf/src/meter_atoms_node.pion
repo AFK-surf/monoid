@@ -187,6 +187,12 @@ pub fn dials_node(parent : view::View, dials : () -> Array[Dial], details? : () 
     }
     r.each(fn() { collections::arr_makei(dials().length(), fn(i) { i }) }, fn(i) { i }, fn(d, i) {
       dial(d, i.untracked(), short, false)
+      // (narrow, each kept as wide as its words, so the line is left for the next way where one of them has not the
+      // room in its share of it, not only where all of them together have not: 总磁盘 607 GB was cut beside two
+      // shorter ones)
+      if narrow {
+        d.keeps_held(.Is(true), loc="src/controls/meter_atoms_node.pion@ui") |> ignore
+      }
     }, loc="src/controls/meter_atoms_node.pion@ui")
   }
   // (a line `per` of them, the last one's room kept where it has fewer)
@@ -212,20 +218,20 @@ pub fn dials_node(parent : view::View, dials : () -> Array[Dial], details? : () 
     } else if narrow && lines > 0 {
       in_lines(b, lines, true)
     } else if narrow {
-      // all of them in their full words where the line has the room for all, else all in their short ones: the full
-      // line left out of its row where it has not the room, the short one there only while it is (View::drops)
+      // all of them in their full words where the line has the room for each, else all in their short ones where it
+      // has for those, else two a line, their words going on under themselves where they are longer than their dial:
+      // the first of them the line has the room for laid out whole (View::one_of), so none of their words is ever cut
+      // short (one way for all)
       let ways = fn() { collections::arr_iter(dials()).any(fn(d) { d.label_short != "" || d.note_short != "" }) }
       style_node(b, fn() { dl_row_ways() }, loc="src/controls/meter_atoms_node.pion@ui")
-      b.fits(.Is(true), loc="src/controls/meter_atoms_node.pion@ui") |> ignore
-      b.box(fn(r) {
-        r.drops(.By(fn() { if ways() { 1 } else { 0 } }), loc="src/controls/meter_atoms_node.pion@ui") |> ignore
-        line(r, false)
+      b.one_of(.Is(true), loc="src/controls/meter_atoms_node.pion@ui") |> ignore
+      b.box(fn(r) { line(r, false) }, loc="src/controls/meter_atoms_node.pion@ui") |> ignore
+      b.show(ways, fn(s) { line(s, true) }, loc="src/controls/meter_atoms_node.pion@ui")
+      b.box(fn(l) {
+        style_node(l, fn() { dl_row_ways() }, loc="src/controls/meter_atoms_node.pion@ui")
+        l.box(fn(x) { in_lines(x, 2, true) }, loc="src/controls/meter_atoms_node.pion@ui") |> ignore
       }, loc="src/controls/meter_atoms_node.pion@ui")
       |> ignore
-      b.show(ways, fn(s) {
-        s.drops(.Is(-1), loc="src/controls/meter_atoms_node.pion@ui") |> ignore
-        line(s, true)
-      }, loc="src/controls/meter_atoms_node.pion@ui")
     } else {
       line(b, false)
     }
