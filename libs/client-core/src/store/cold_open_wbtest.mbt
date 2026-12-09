@@ -218,14 +218,14 @@ test "after a flush the same store reads back what it wrote: no statement for a 
 
 ///|
 test "a text's key is the TypeScript core's (markdown.ts mdKey)" {
-  // (each printed by markdown.ts's mdKey in Node, 2026-11-18; MD_READING=15)
-  assert_eq(md_key(""), "15.0.ztntfp.9zloz")
-  assert_eq(md_key("hello"), "15.5.m3bicr.1nhy8oo")
-  assert_eq(md_key("中文 **粗体**\n```js\nx\n```"), "15.21.1g3pc5c.13brcon")
-  assert_eq(md_key("😀 emoji"), "15.8.vhhzna.4gxozi")
-  assert_eq(older_md_keys("15.5.a.b"), [
-    "14.5.a.b", "13.5.a.b", "12.5.a.b", "11.5.a.b", "10.5.a.b", "9.5.a.b", "8.5.a.b", "7.5.a.b", "6.5.a.b",
-    "5.5.a.b", "4.5.a.b", "3.5.a.b", "2.5.a.b", "1.5.a.b",
+  // (each printed by markdown.ts's mdKey in Node, 2026-11-18; MD_READING=16)
+  assert_eq(md_key(""), "16.0.ztntfp.9zloz")
+  assert_eq(md_key("hello"), "16.5.m3bicr.1nhy8oo")
+  assert_eq(md_key("中文 **粗体**\n```js\nx\n```"), "16.21.1g3pc5c.13brcon")
+  assert_eq(md_key("😀 emoji"), "16.8.vhhzna.4gxozi")
+  assert_eq(older_md_keys("16.5.a.b"), [
+    "15.5.a.b", "14.5.a.b", "13.5.a.b", "12.5.a.b", "11.5.a.b", "10.5.a.b", "9.5.a.b", "8.5.a.b", "7.5.a.b",
+    "6.5.a.b", "5.5.a.b", "4.5.a.b", "3.5.a.b", "2.5.a.b", "1.5.a.b",
   ])
 }
 

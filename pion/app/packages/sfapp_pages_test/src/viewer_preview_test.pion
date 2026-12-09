@@ -480,8 +480,41 @@ test "markdown preview renders mermaid diagrams via mermaid.chart instead of raw
   if mermaid_calls.length() < 1 {
     panic("expected markdown preview to call mermaid.chart, got 0 calls")
   }
+  if !mermaid_calls[0].contains("#f6f4f0") {
+    panic("expected markdown preview mermaid.chart to use reader paper ground #f6f4f0, got: " + mermaid_calls[0])
+  }
   let words = collections::arr_map(t.words(), fn(w) { w.0 }).join(" ")
   if words.contains("flowchart LR") {
     panic("expected mermaid diagram to render as chart instead of raw code, got words: " + words)
   }
+  // Clicking the rendered Mermaid chart opens the full-screen SVG viewer, and closing it restores the Markdown document.
+  let charts = collections::arr_filter(t.semantics(), fn(s) { s.label == "Mermaid.svg" && !s.hidden })
+  if charts.length() < 1 {
+    panic("expected rendered Mermaid.svg semantic button in markdown preview")
+  }
+  let chart_btn = charts[0]
+  t.tap(chart_btn.rect.0 + chart_btn.rect.2 / 2.0, chart_btn.rect.1 + chart_btn.rect.3 / 2.0)
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  match sfbase::viewer.get() {
+    Some(v) => {
+      if !v.file.path.starts_with("draft:mermaid/") {
+        panic("expected clicking mermaid chart to open draft:mermaid/ viewer, got: " + v.file.path)
+      }
+      v.shut(t.ctx())
+      t.draw()
+      t.run_for(ui::move_most_ms)
+      match sfbase::viewer.get() {
+        Some(restored) => {
+          if restored.file.path != path {
+            panic("expected closing mermaid chart to restore markdown viewer, got: " + restored.file.path)
+          }
+        }
+        Option::None => panic("expected closing mermaid chart to restore markdown viewer, got None")
+      }
+    }
+    Option::None => panic("expected clicking mermaid chart to open viewer")
+  }
+  sfbase::close_now()
+  t.draw()
 }

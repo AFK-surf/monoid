@@ -141,7 +141,7 @@ pub fn viewer_stage_node(n : view::View, src : Source, vw : Viewer, width : () -
             Some(fn() { vw.set_source(true) })
           } else {
             Option::None
-          }, code=viz_mermaid_code(src, vw.station, fn() { sf::theme().p.subtle }, tips), loc="src/sfbase/viewer_stage_node.pion@stillfail")
+          }, code=viz_mermaid_code(src, vw.station, fn() { sf::theme().p.subtle }, tips, ground=fn() { sf::reader_paper((sf::viewer_host().reader_style)().paper).ground }), loc="src/sfbase/viewer_stage_node.pion@stillfail")
           |> ignore
           if notes {
             md_pick_bar_node(n, vw, side)

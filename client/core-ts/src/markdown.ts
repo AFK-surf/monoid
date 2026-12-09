@@ -40,7 +40,7 @@ export type MdStore = { has(key: string): boolean; hasMany?(keys: readonly strin
 
 /// How the trees kept are read: another number whenever what `parse` makes of a text changes (a test holds it to the
 /// trees of a set of texts: markdown.test.ts). A drawable older tree can be shown while it is read again in the background.
-export const MD_READING = 15;
+export const MD_READING = 16;
 
 /// Earlier readings whose tree format this core can still draw while they are read again. Raise this independently of
 /// MD_READING if a future change makes an old tree impossible to draw; a change in interpretation alone need not.
@@ -283,7 +283,7 @@ function block(n: Node, cx: Cx): MdNode[] {
       // Existing code nodes keep TeX readable on clients without a formula renderer.
       if (n.type !== "code") return [["pre", { code, math: true, drawing: mathDrawing(value, true) }]];
       if (!n.lang) return [["pre", { code }]];
-      if (n.lang.toLowerCase() === "math") {
+      if (n.lang.toLowerCase() === "math" && value.trim().length > 0) {
         const drawing = mathDrawing(value, true);
         if (drawing !== null) return [["pre", { code, math: true, drawing }]];
       }

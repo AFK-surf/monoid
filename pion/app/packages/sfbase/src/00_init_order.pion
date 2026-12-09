@@ -5694,6 +5694,9 @@ pub let viewer : ShellSignal[Option[Viewer]] = ShellSignal::new(signals::signal_
 // origin: viewer.mbt:842:5:49:56
 pub let pv_leaving : ShellSignal[Option[Viewer]] = ShellSignal::new(signals::signal_ref(Option::None))
 
+// Viewer parked underneath an overlay viewer (e.g. a full-screen Mermaid chart opened from a full-window Markdown preview).
+let pv_under : ShellSignal[Option[Viewer]] = ShellSignal::new(signals::signal_ref(Option::None))
+
 // origin: viewer.mbt:1101:5:65:103
 pub let rows_sent_as : collections::OrderedMap[String, () -> collections::OrderedMap[String, String]] = collections::ordered_map_new()
 
