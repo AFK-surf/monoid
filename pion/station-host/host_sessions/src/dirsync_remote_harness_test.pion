@@ -106,7 +106,7 @@ fn ds_must(ok : Bool, msg : String) -> Unit {
 }
 
 fn ds_tmp(tag : String) -> String {
-  let d = "/tmp/pion-dirsync-r-" + tag + "-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()
+  let d = station_sys::tmpdir() + "/pion-dirsync-r-" + tag + "-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()
   let _ = station_sys::mkdir_p(d)
   d
 }
