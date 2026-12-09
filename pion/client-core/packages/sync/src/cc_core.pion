@@ -377,7 +377,7 @@ pub struct ClientCore {
   station_workloads_pending : Map[String, Bool]
   station_workloads_seq : Map[String, Int]
   station_usage : StationUsageState
-  mut on_prefs_saved : Option[(base_codec::Json) -> Result[Unit, String]]
+  mut on_prefs_saved : Option[(base_codec::Json, Bool) -> Result[Unit, String]]
   mut prefs_override : Option[base_codec::Json]
   mut pending_device_meta : Option[(base_codec::Json, String)]
   // (the other accounts signed in here beside this one, each with its own core: their `workspaces` entries put in

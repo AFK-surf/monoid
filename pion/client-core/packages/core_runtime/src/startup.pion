@@ -906,21 +906,45 @@ fn wire_places_and_prefs(core : sync::ClientCore, sh : shell::Shell, prefs_map :
     tables.queue(sh, "device/drive_place", doc)
     Ok(())
   })
-  core.set_on_prefs_saved(fn(next_prefs : base_codec::Json) -> Result[Unit, String] {
+  core.set_on_prefs_saved_with_explicit(fn(next_prefs : base_codec::Json, ws_explicit : Bool) -> Result[Unit, String] {
     if prefs_unread[0] {
       return Err("device/prefs unreadable")
     }
+    let prev_dev_ws = match prefs_map.get("workspace") {
+      Some(base_codec::Json::Str(s)) => s
+      _ => ""
+    }
+    let mut host_prefs = next_prefs
     match next_prefs {
       base_codec::Json::Obj(pairs) => {
         prefs_map.clear()
+        let host_pairs : Array[(String, base_codec::Json)] = []
+        let mut wrote_ws = false
         for i in 0..<pairs.length() {
           let (k, v) = pairs[i]
-          prefs_map.set(k, v)
+          if k == "workspace" && !ws_explicit && prev_dev_ws.length() > 0 {
+            let kept = base_codec::json_str(prev_dev_ws)
+            prefs_map.set(k, kept)
+            host_pairs.push((k, kept))
+            wrote_ws = true
+          } else {
+            if k == "workspace" {
+              wrote_ws = true
+            }
+            prefs_map.set(k, v)
+            host_pairs.push((k, v))
+          }
         }
+        if !ws_explicit && !wrote_ws && prev_dev_ws.length() > 0 {
+          let kept = base_codec::json_str(prev_dev_ws)
+          prefs_map.set("workspace", kept)
+          host_pairs.push(("workspace", kept))
+        }
+        host_prefs = base_codec::json_obj(host_pairs)
       }
       _ => ()
     }
-    tables.queue(sh, "device/prefs", device_prefs_table_doc(tables.prefs_siblings, next_prefs))
+    tables.queue(sh, "device/prefs", device_prefs_table_doc(tables.prefs_siblings, host_prefs))
     Ok(())
   })
 }

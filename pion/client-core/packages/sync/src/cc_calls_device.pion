@@ -68,7 +68,7 @@ fn ClientCore::commit_prefs_doc(self : ClientCore, next_prefs : base_codec::Json
     None => next_prefs
   }
   match self.on_prefs_saved {
-    Some(hook) => match hook(next_prefs) {
+    Some(hook) => match hook(next_prefs, ws_explicit) {
       Err(msg) => return Err(msg)
       Ok(_) => ()
     }

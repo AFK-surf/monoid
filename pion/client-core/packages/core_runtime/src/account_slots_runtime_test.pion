@@ -738,3 +738,62 @@ test "review R24 restoring a saved company workspace after the roster arrives" {
 test "review R24 restoring a saved company workspace before the roster arrives" {
   review_r24_company_roster(false)
 }
+
+fn review_r25_pending_workspace(edit : String) -> Unit {
+  let h = Harness::new()
+  let p = sl_account("personal")
+  let dev = sl_session(h, p, [p])
+  sl_me_came(h, dev, p, [SL_WP], [SL_STP])
+  let _ = store::put_account_doc(dev.db, "prefs", "{\"workspace\":\"" + SL_WP + "\",\"otherWorkspaces\":\"off\"}")
+  dev.prefs_unread[0] = true
+  wire_places_and_prefs(dev.core, h.sh, dev.prefs, dev.device_writes, StorageRead::Absent, prefs_unread=dev.prefs_unread)
+  let boot = start_boot_reads(h.sh, p.sub)
+  boot.prefs_late = Some(fn(got : sync::HostStorageRead) -> Unit { apply_late_device_prefs(dev, got) })
+  let read = match h.take_storage_get("device/prefs") { Some(r) => r; None => panic("missing prefs read") }
+  h.rt.advance(2100)
+  let original = "{\"device\":{\"workspace\":\"" + SL_WS + "\",\"otherWorkspaces\":\"off\"}}"
+  h.sh.answer(read.id, base_codec::json_obj([]), bytes=Some(original.to_bytes()))
+  let _ = h.rt.run_ready()
+  sl_must((match dev.prefs.get("workspace") { Some(base_codec::Json::Str(ws)) => ws == SL_WS; _ => false }), "saved choice before edit")
+  if edit == "android" {
+    send(h, dev, "{\"id\":2501,\"call\":\"client.device\",\"params\":{\"client\":\"still.fail mbui\",\"app\":\"android\",\"model\":\"\"}}")
+    sl_must(emitted("\"id\":2501,\"ok\"") == 1, emitted_text())
+  } else if edit != "none" {
+    let params = if edit == "select" { "{\"workspace\":\"" + SL_WP + "\"}" } else { "{\"appearance\":\"dark\"}" }
+    send(h, dev, "{\"id\":2501,\"call\":\"prefs.set\",\"params\":" + params + "}")
+    sl_must(emitted("\"id\":2501,\"ok\"") == 1, emitted_text())
+  }
+  sl_me_came(h, dev, p, [SL_WP, SL_WS], [SL_STP, SL_STS])
+  sl_must(slot_owns_workspace(dev.db, SL_WS), "both workspaces confirmed")
+  let wanted = if edit == "select" { SL_WP } else { SL_WS }
+  let disk : Map[String, Bytes] = Map::new()
+  disk.set("device/prefs", original.to_bytes())
+  for _ in 0..<40 {
+    let _ = h.rt.run_ready()
+    rat_storage_one(h, disk)
+  }
+  let raw = rv_text(disk, "device/prefs")
+  if edit == "android" { sl_must(raw.contains("\"app\":\"android\""), "Android identity stored: " + raw) }
+  if edit == "appearance" { sl_must(raw.contains("\"appearance\":\"dark\""), "appearance stored: " + raw) }
+  let doc = match base_codec::json_parse(raw) { Ok(j) => j; Err(_) => panic("invalid device/prefs") }
+  let persisted = match device_prefs_map(Some(doc)).get("workspace") { Some(base_codec::Json::Str(ws)) => ws; _ => "" }
+  sl_must(persisted == wanted, "device/prefs after " + edit + ": " + raw)
+  sl_must(dev.core.links_workspace_now(wanted) && (match dev.prefs.get("workspace") { Some(base_codec::Json::Str(ws)) => ws == wanted; _ => false }),
+    "after " + edit + ": restored=" + dev.core.workspace + " device=" + base_codec::json_stringify(prefs_map_to_json(dev.prefs)))
+}
+
+test "review R25 membership resolves a saved workspace without an intervening edit" {
+  review_r25_pending_workspace("none")
+}
+
+test "review R25 an appearance edit preserves the workspace awaiting membership" {
+  review_r25_pending_workspace("appearance")
+}
+
+test "review R25 an explicit workspace edit supersedes the choice awaiting membership" {
+  review_r25_pending_workspace("select")
+}
+
+test "review R25 Android startup identification preserves the workspace awaiting membership" {
+  review_r25_pending_workspace("android")
+}
