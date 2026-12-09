@@ -211,6 +211,75 @@ class CoreProc {
   }
 }
 
+/// Verify one delta op fits `value` before `applyKeyed` applies it (production `applyKeyed` skips ops that do not fit,
+/// so the bench checks applicability explicitly rather than silently accepting dropped updates).
+function keyText(v) {
+  return typeof v === "string" ? v : String(v);
+}
+
+function itemKey(item, key) {
+  if (!item || typeof item !== "object") return undefined;
+  return Array.isArray(key) ? key.map((k) => keyText(item[k])).join("\0") : item[key];
+}
+
+function checkDeltaOp(value, op) {
+  if (!op || typeof op !== "object" || !Array.isArray(op.path)) throw new Error("malformed delta op");
+  let node = value;
+  for (let d = 0; d < op.path.length; d++) {
+    const seg = op.path[d];
+    const last = d === op.path.length - 1;
+    if (Array.isArray(node)) {
+      if (typeof seg !== "number" || !Number.isInteger(seg) || seg < 0 || seg >= node.length) {
+        throw new Error(`index ${String(seg)} out of range at depth ${d}`);
+      }
+      node = node[seg];
+      continue;
+    }
+    if (!node || typeof node !== "object" || typeof seg !== "string") {
+      throw new Error(`cannot traverse ${String(seg)} at depth ${d}`);
+    }
+    if (last && "remove" in op) {
+      if (!(seg in node)) throw new Error(`remove missing key ${seg}`);
+      return;
+    }
+    if (last && "set" in op) return;
+    if (!(seg in node)) throw new Error(`missing key ${seg} at depth ${d}`);
+    node = node[seg];
+  }
+  if ("key" in op) {
+    if (!Array.isArray(node)) throw new Error("keyed op target is not an array");
+    const find = (k) => {
+      const want = keyText(k);
+      return node.findIndex((item) => keyText(itemKey(item, op.key)) === want);
+    };
+    if ("drop" in op) {
+      if (find(op.drop) < 0) throw new Error(`keyed drop missing ${keyText(op.drop)}`);
+    } else if ("patch" in op) {
+      const idx = find(op.patch);
+      if (idx < 0) throw new Error(`keyed patch missing ${keyText(op.patch)}`);
+      applyDeltaStrict(node[idx], op.ops);
+    } else if ("move" in op) {
+      if (find(op.move) < 0) throw new Error(`keyed move missing ${keyText(op.move)}`);
+    } else if (!("put" in op)) {
+      throw new Error("unknown keyed delta op");
+    }
+  } else if ("append" in op) {
+    if (!Array.isArray(node) || !Array.isArray(op.append)) throw new Error("append target or payload is not an array");
+  } else if (!("set" in op)) {
+    throw new Error("unknown delta op");
+  }
+}
+
+function applyDeltaStrict(value, ops) {
+  if (!Array.isArray(ops)) throw new Error("delta is not an array");
+  let cur = value;
+  for (const op of ops) {
+    checkDeltaOp(cur, op);
+    cur = applyKeyed(cur, [op]);
+  }
+  return cur;
+}
+
 /// One line the core wrote: kept, its subscription's value made current (a delta applied to the value held), and every
 /// wait it ends ended. A line that is not JSON, or a delta that cannot be applied, is noted as unreadable, never dropped.
 function ingest(core, line, at) {
@@ -231,7 +300,7 @@ function ingest(core, line, at) {
       if (!core.state.has(m.id)) core.unreadable.push(`delta for ${m.id} with no value before it`);
       else {
         try {
-          core.state.set(m.id, applyKeyed(structuredClone(core.state.get(m.id)), m.delta));
+          core.state.set(m.id, applyDeltaStrict(structuredClone(core.state.get(m.id)), m.delta));
         } catch (e) {
           core.unreadable.push(`delta for ${m.id} does not apply (${e.message})`);
         }
@@ -703,10 +772,21 @@ function reportFailures(report) {
   return out;
 }
 
+function finishReport(report, { writeJson = false } = {}) {
+  if (writeJson) process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
+  else process.stdout.write(`${markdown(report)}\n`);
+  const fails = reportFailures(report);
+  if (fails.length > 0) {
+    log(`${fails.length} figure(s) not measured:`);
+    for (const f of fails) log(`  ${f}`);
+    process.exitCode = 1;
+  }
+}
+
 async function main() {
   // (`--from=<report.json>`: a report written with `--json`, said again as Markdown)
   const from = arg("from", null);
-  if (typeof from === "string") return void process.stdout.write(`${markdown(JSON.parse(fs.readFileSync(from, "utf8")))}\n`);
+  if (typeof from === "string") return finishReport(JSON.parse(fs.readFileSync(from, "utf8")));
   ({ BIG, ST, WS, makeWorkspace, overviewOf, startLoopback } = await import("./core-perf-station.mjs"));
   const root = OUT ? path.resolve(OUT) : fs.mkdtempSync(path.join(os.tmpdir(), "core-perf-bench-"));
   fs.mkdirSync(root, { recursive: true });
@@ -738,14 +818,7 @@ async function main() {
   }
   for (const k of kinds) report[k] = { seed: { ...seeds[k], dir: undefined }, summary: summarize(runs[k]), runs: runs[k] };
   if (!KEEP && !OUT) fs.rmSync(root, { recursive: true, force: true });
-  if (JSON_OUT) process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
-  else process.stdout.write(`${markdown(report)}\n`);
-  const fails = reportFailures(report);
-  if (fails.length > 0) {
-    log(`${fails.length} figure(s) not measured:`);
-    for (const f of fails) log(`  ${f}`);
-    process.exitCode = 1;
-  }
+  finishReport(report, { writeJson: JSON_OUT });
 }
 
 /// The bench's own checks, with no core run: a sample that is not a number, an error frame, an unreadable line, a
@@ -788,13 +861,16 @@ async function selfTest() {
   const report = { ts: { runs: [good] }, pion: { seed: { failures: ["cold sync showed no chats rows"] }, runs: [{ ...good, liveMs: NaN }] } };
   assert(reportFailures(report).length === 2, `report failures: ${reportFailures(report)}`);
   assert(failuresOf({ ...good, moreOpenMs: [4, NaN] }, "linux").length === 1, "one of the twenty not opened passes");
-  // (a delta naming the reply whose path the value has not: applied, it brings nothing, so the reply has not come)
+  // (a delta naming the reply whose path the value has not: both rejected as unreadable and brings no reply)
   let replied = null;
   const said = "bench reply 1-0 ";
   core.waiters.push({ pred: (m, c) => m.m.id === 11 && holdsText(c.state.get(11), said), resolve: (r) => (replied = r), timer: null });
   ingest(core, '{"id":11,"value":{"messages":[]}}', 10);
+  const unreadableBefore = core.unreadable.length;
   ingest(core, JSON.stringify({ id: 11, delta: [{ path: ["absent"], append: [{ text: `${said}x` }] }] }), 11);
   assert(replied === null && msgsOf(core.state.get(11)) === 0, "a reply only a frame names has come");
+  assert(core.unreadable.length === unreadableBefore + 1, "a delta for a missing path was accepted silently");
+  assert(failuresOf({ ...good, unreadable: core.unreadable.slice(unreadableBefore) }, "linux").length === 1, "a non-applicable delta did not fail the run");
   ingest(core, JSON.stringify({ id: 11, delta: [{ path: ["messages"], append: [{ seq: 1, text: `${said}x` }] }] }), 12);
   assert(replied !== null, "a reply the value holds has not come");
   // (a core that keeps saying something is never quiet: the wait runs out, is noted, and its time is no number)
@@ -827,6 +903,45 @@ async function selfTest() {
   assert(mt.args[0] === "--mt" && mt.env.PION_CORE_MT === "1", "--mt not asked");
   assert(failuresOf({ ...good, runtimeMode: "MT" }, "linux").length === 1, "a runtime in another mode passes");
   assert(failuresOf({ ...good, runtimeMode: null }, "linux").length === 1, "a runtime that never said its mode passes");
+  // (`--from` exits non-zero when the loaded report has failures and 0 when clean)
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "core-perf-bench-selftest-"));
+  try {
+    const scriptPath = fileURLToPath(import.meta.url);
+    const badPath = path.join(tmpDir, "bad.json");
+    const okPath = path.join(tmpDir, "ok.json");
+    const baseReport = {
+      runs: 1,
+      size: { chats: 10, big: 100, transcript: 50 },
+      entries: 200,
+      pionMode: "ST",
+      machine: "Test ×4, 16 GB, linux-x64, Node v24.0.0",
+    };
+    const fakeSeed = {
+      syncedMs: 10,
+      allRows: 10,
+      asked: 2,
+      stationKb: 12,
+      sentKb: 10,
+      mem: { rssMb: 40, hwmMb: 40 },
+      disk: { dbBytes: 1024, tables: { chat: 10, entry: 200, transcript: 50, md_kept: 0 } },
+      failures: [],
+    };
+    const badRun = { ...good, coldOpenMs: null };
+    fs.writeFileSync(badPath, JSON.stringify({ ...baseReport, pion: { seed: fakeSeed, summary: summarize([badRun]), runs: [badRun] } }));
+    fs.writeFileSync(okPath, JSON.stringify({ ...baseReport, pion: { seed: fakeSeed, summary: summarize([good]), runs: [good] } }));
+    let badStatus = 0;
+    let badErr = "";
+    try {
+      execFileSync(process.execPath, [scriptPath, `--from=${badPath}`], { stdio: "pipe" });
+    } catch (e) {
+      badStatus = e.status ?? 1;
+      badErr = String(e.stderr ?? "");
+    }
+    assert(badStatus === 1 && badErr.includes("1 figure(s) not measured"), `--from on a failed report exited ${badStatus}: ${badErr}`);
+    execFileSync(process.execPath, [scriptPath, `--from=${okPath}`], { stdio: "pipe" });
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
   log("core-perf-bench self-test: ok");
 }
 

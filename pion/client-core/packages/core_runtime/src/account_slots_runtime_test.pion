@@ -741,4 +741,65 @@ test "multi-account: auth.deleteAccount and auth.signOut still answer null when 
   let _ = h3.rt.run_ready()
   let _ = drain_and_emit(sess3)
   sl_must(emitted("\"id\":5105,\"ok\":null") == 1, "case 3: auth.signOut answered null after slot retirement: " + emitted_text())
+
+  // Case 4: target account c has no open slot (deferred) so primary a handles auth.signOut/auth.deleteAccount for c;
+  // primary a retires via concurrent 401 eviction (promoting b to primary) while c's cloud call is in flight.
+  // Sign-out/delete MUST still remove c from memory and disk on the new primary b, leave b intact, and reply once.
+  let h4 = Harness::new()
+  let a4 = sl_account("a")
+  let b4 = sl_account("b")
+  let c4 = sl_account("c")
+  let sess4 = sl_session(h4, a4, [a4, b4, c4])
+  let bs4 = sl_open(h4, sess4, b4.sub)
+  sl_me_came(h4, sess4, a4, [SL_WP], [SL_STP])
+  sl_me_came(h4, bs4, b4, [SL_WC], [SL_STC])
+  sl_must(slot_of(sess4, c4.sub).is_none(), "case 4: c has no slot of its own")
+  send(h4, sess4, "{\"id\":5107,\"call\":\"auth.signOut\",\"params\":{\"account\":\"" + c4.sub + "\"}}")
+  let out4 = so_logout(h4)
+  // Concurrent 401 eviction retires primary a and promotes b to primary while c's logout is in flight.
+  send(h4, sess4, "{\"id\":5108,\"call\":\"auth.refresh\",\"params\":{\"sub\":\"" + a4.sub + "\"}}")
+  match h4.take_fetch(IT_ORIGIN + "/v1/auth/refresh") {
+    Some(f) => h4.reply(f, 401, "{\"error\":\"invalid_session\"}")
+    None => panic("case 4: no refresh asked for primary a")
+  }
+  let _ = h4.rt.run_ready()
+  let _ = drain_and_emit(bs4)
+  sl_must(sess4.stopped && is_primary_slot(bs4) && !bs4.stopped && session_now(bs4, c4.sub) == Some(c4.session), "case 4: a retired, b promoted, c still signed in before logout returns")
+  h4.reply(out4, 200, "{}")
+  let _ = h4.rt.run_ready()
+  let _ = drain_and_emit(bs4)
+  sl_must(emitted("\"id\":5107,\"ok\":null") == 1, "case 4: auth.signOut replied once: " + emitted_text())
+  sl_must(session_now(bs4, c4.sub).is_none() && bs4.accounts.length() == 1 && bs4.accounts[0].sub == b4.sub, "case 4: c removed from memory, b intact")
+  sl_must(!so_disk_text().contains(c4.sub) && so_disk_text().contains(b4.sub), "case 4: c removed from disk, b intact: " + so_disk_text())
+
+  // Case 5: same primary-delegated handoff for auth.deleteAccount when primary a retires while DELETE /v1/me is in flight.
+  let h5 = Harness::new()
+  let a5 = sl_account("a")
+  let b5 = sl_account("b")
+  let c5 = sl_account("c")
+  let sess5 = sl_session(h5, a5, [a5, b5, c5])
+  let bs5 = sl_open(h5, sess5, b5.sub)
+  sl_me_came(h5, sess5, a5, [SL_WP], [SL_STP])
+  sl_me_came(h5, bs5, b5, [SL_WC], [SL_STC])
+  send(h5, sess5, "{\"id\":5109,\"call\":\"auth.deleteAccount\",\"params\":{\"account\":\"" + c5.sub + "\"}}")
+  let del5 = match rcc_take(h5, "DELETE", IT_ORIGIN + "/v1/me") {
+    Some(f) => f
+    None => panic("case 5: no DELETE /v1/me held")
+  }
+  send(h5, sess5, "{\"id\":5110,\"call\":\"auth.refresh\",\"params\":{\"sub\":\"" + a5.sub + "\"}}")
+  match h5.take_fetch(IT_ORIGIN + "/v1/auth/refresh") {
+    Some(f) => h5.reply(f, 401, "{\"error\":\"invalid_session\"}")
+    None => panic("case 5: no refresh asked for primary a")
+  }
+  let _ = h5.rt.run_ready()
+  let _ = drain_and_emit(bs5)
+  sl_must(sess5.stopped && is_primary_slot(bs5) && session_now(bs5, c5.sub) == Some(c5.session), "case 5: a retired, b promoted, c still signed in before DELETE /v1/me returns")
+  h5.reply(del5, 200, "{\"deleted\":true}")
+  let out5 = so_logout(h5)
+  h5.reply(out5, 200, "{}")
+  let _ = h5.rt.run_ready()
+  let _ = drain_and_emit(bs5)
+  sl_must(emitted("\"id\":5109,\"ok\":null") == 1, "case 5: auth.deleteAccount replied once: " + emitted_text())
+  sl_must(session_now(bs5, c5.sub).is_none() && bs5.accounts.length() == 1 && bs5.accounts[0].sub == b5.sub, "case 5: c removed from memory, b intact")
+  sl_must(!so_disk_text().contains(c5.sub) && so_disk_text().contains(b5.sub), "case 5: c removed from disk, b intact: " + so_disk_text())
 }
