@@ -1183,3 +1183,291 @@ test("R4 (Astra P1-1 & P1-3): signer-isolated vault_box_signers/vault_ask_signer
     db.close();
   }
 });
+
+test("chosen() breaks vault/box ties only by cryptographic supersede and stays fail-closed against forged roots (Refs #9639)", () => {
+  // 1. Adversarial P0: a forged independent root with a different log key copies the victim's public vault signer
+  //    and sets a much larger self-reported timestamp `at`, adding an attacker device. Without cryptographic supersede
+  //    or recovery succession, the incumbent real root MUST NOT be hijacked.
+  const real = person("alice", 1000);
+  const forgedLog = ed(), attackerBase = ed(), attackerSigner = ed();
+  const fg0: Omit<Entry, "sig"> = {
+    v: 1, ws: "person:alice", seq: 0, prev: null, at: 9000, kind: "genesis",
+    body: { sub: "alice", device: { key: forgedLog.id, id: real.base.hex, label: "forged", sign_key: real.signer.id } },
+  };
+  const fs0 = { ...fg0, sig: { key: forgedLog.id, alg: "Ed25519" as const, sig: forgedLog.sign(lockBytes(entryHash(fg0 as Entry))) } } as Entry;
+  const fg1: Omit<Entry, "sig"> = {
+    v: 1, ws: "person:alice", seq: 1, prev: entryHash(fs0), at: 9500, kind: "device",
+    body: { key: ed().id, id: attackerBase.hex, label: "attacker", sign_key: attackerSigner.id },
+  };
+  const fs1 = { ...fg1, sig: { key: forgedLog.id, alg: "Ed25519" as const, sig: forgedLog.sign(lockBytes(entryHash(fg1 as Entry))) } } as Entry;
+  const forged: Person = {
+    sub: "alice", log: forgedLog, base: real.base, signer: real.signer, box: real.box,
+    chain: [fs0, fs1], genesis: entryHash(fs0),
+    cert: (boxAt = 1000): BoxCert => signed({ v: 1 as const, ws: WS, device: real.base.hex, box: real.box.pub, at: boxAt }, TAG.box, real.signer),
+  };
+  const realVault: Vault = signed(
+    {
+      v: 1 as const, ws: WS, id: VAULT, seq: 0, owner: "alice", name: "Personal", members: ["alice"], epoch: 0,
+      keys: [{ cert: real.cert(1000), wrapped: seal(real.box.pub, fill(4), keyContext(WS, VAULT, 0)) }], at: 1000,
+    },
+    TAG.vault, real.signer,
+  );
+  const lockIncumbent = personalVaultLock({}, WS, sources([real, forged], { alice: "alice@x.com" }), held([realVault], []));
+  assert.equal(lockIncumbent.persons.get("alice"), real.genesis, "forged root without supersede must not hijack incumbent real root");
+  assert.equal(lockIncumbent.devices.has(attackerBase.hex), false, "attacker device must not be admitted");
+
+  // 2. Cryptographic supersede: `stale` (only `devA`, higher self-reported `at = 5000`) and `active` (genesis by `devB`
+  //    at `at = 2000`, adds `devA`, and `devA` signs an entry on `active` with its own log key `devA.log`).
+  //    Every active device log key of `stale` has cryptographically signed on `active`, while `devB` never signed on `stale`.
+  //    In BOTH storage orders, `active` MUST win deterministically.
+  const stale = person("alice", 5000);
+  const devBLog = ed(), devBBase = ed(), devBSigner = ed(), devBBox = newBoxPair();
+  const ag0: Omit<Entry, "sig"> = {
+    v: 1, ws: "person:alice", seq: 0, prev: null, at: 2000, kind: "genesis",
+    body: { sub: "alice", device: { key: devBLog.id, id: devBBase.hex, label: "iphone", sign_key: devBSigner.id } },
+  };
+  const as0 = { ...ag0, sig: { key: devBLog.id, alg: "Ed25519" as const, sig: devBLog.sign(lockBytes(entryHash(ag0 as Entry))) } } as Entry;
+  const ag1: Omit<Entry, "sig"> = {
+    v: 1, ws: "person:alice", seq: 1, prev: entryHash(as0), at: 2100, kind: "device",
+    body: { key: stale.log.id, id: stale.base.hex, label: "desktop", sign_key: stale.signer.id },
+  };
+  const as1 = { ...ag1, sig: { key: devBLog.id, alg: "Ed25519" as const, sig: devBLog.sign(lockBytes(entryHash(ag1 as Entry))) } } as Entry;
+  const tabletBase = ed(), tabletSigner = ed();
+  const ag2: Omit<Entry, "sig"> = {
+    v: 1, ws: "person:alice", seq: 2, prev: entryHash(as1), at: 2200, kind: "device",
+    body: { key: ed().id, id: tabletBase.hex, label: "tablet", sign_key: tabletSigner.id },
+  };
+  // Signed by `stale.log` (devA's own log private key) on `active` -> cryptographically proves `active` supersedes `stale`.
+  const as2 = { ...ag2, sig: { key: stale.log.id, alg: "Ed25519" as const, sig: stale.log.sign(lockBytes(entryHash(ag2 as Entry))) } } as Entry;
+  const active: Person = {
+    sub: "alice", log: devBLog, base: devBBase, signer: devBSigner, box: devBBox,
+    chain: [as0, as1, as2], genesis: entryHash(as0),
+    cert: (boxAt = 2000): BoxCert => signed({ v: 1 as const, ws: WS, device: devBBase.hex, box: devBBox.pub, at: boxAt }, TAG.box, devBSigner),
+  };
+
+  const sharedVault: Vault = signed(
+    {
+      v: 1 as const, ws: WS, id: VAULT, seq: 0, owner: "alice", name: "Personal", members: ["alice"], epoch: 0,
+      keys: [{ cert: stale.cert(1000), wrapped: seal(stale.box.pub, fill(4), keyContext(WS, VAULT, 0)) }], at: 1000,
+    },
+    TAG.vault, stale.signer,
+  );
+  for (const order of [[stale, active], [active, stale]]) {
+    const lock = personalVaultLock({}, WS, sources(order, { alice: "alice@x.com" }), held([sharedVault], []));
+    assert.equal(lock.persons.get("alice"), active.genesis, "cryptographically superseding root must win regardless of chain order or timestamps");
+    assert.ok(lock.devices.has(tabletBase.hex), "active root's newly enrolled tablet must be admitted");
+  }
+
+  // 3. Box-cert tie-break: equal `at` box certs select the cryptographically superseding root regardless of order,
+  //    while without supersede proof an unverified root does not hijack the incumbent root.
+  const cStaleEq = stale.cert(4000);
+  const cActiveEq = active.cert(4000);
+  for (const chainOrder of [[stale, active], [active, stale]]) {
+    for (const boxOrder of [[cStaleEq, cActiveEq], [cActiveEq, cStaleEq]]) {
+      const lock = personalVaultLock({}, WS, sources(chainOrder, { alice: "alice@x.com" }), held([], boxOrder));
+      assert.equal(lock.persons.get("alice"), active.genesis);
+    }
+  }
+  const cRealEq = real.cert(4000);
+  const lockBoxIncumbent = personalVaultLock({}, WS, sources([real, forged], { alice: "alice@x.com" }), held([], [cRealEq]));
+  assert.equal(lockBoxIncumbent.persons.get("alice"), real.genesis, "forged root without supersede must not hijack incumbent via box cert");
+
+  // 4. Three-root competition `[stale, forgedOnStale, active]` (and other orders where `stale` or `active` leads):
+  //    advancing along strict supersede edges from `matched[0]` must pick `active` and NEVER jump to unrelated `forgedOnStale`.
+  //    (Note: when an unrelated forged/old root is already at `matched[0]` with no supersede edge out of it, `main`'s
+  //    existing storage-order fallback keeps `matched[0]`.)
+  const forged3Log = ed(), forged3AttackerBase = ed(), forged3AttackerSigner = ed();
+  const f3g0: Omit<Entry, "sig"> = {
+    v: 1, ws: "person:alice", seq: 0, prev: null, at: 9999, kind: "genesis",
+    body: { sub: "alice", device: { key: forged3Log.id, id: stale.base.hex, label: "forged3", sign_key: stale.signer.id } },
+  };
+  const f3s0 = { ...f3g0, sig: { key: forged3Log.id, alg: "Ed25519" as const, sig: forged3Log.sign(lockBytes(entryHash(f3g0 as Entry))) } } as Entry;
+  const f3g1: Omit<Entry, "sig"> = {
+    v: 1, ws: "person:alice", seq: 1, prev: entryHash(f3s0), at: 10000, kind: "device",
+    body: { key: ed().id, id: forged3AttackerBase.hex, label: "attacker3", sign_key: forged3AttackerSigner.id },
+  };
+  const f3s1 = { ...f3g1, sig: { key: forged3Log.id, alg: "Ed25519" as const, sig: forged3Log.sign(lockBytes(entryHash(f3g1 as Entry))) } } as Entry;
+  const forgedOnStale: Person = {
+    sub: "alice", log: forged3Log, base: stale.base, signer: stale.signer, box: stale.box,
+    chain: [f3s0, f3s1], genesis: entryHash(f3s0),
+    cert: (boxAt = 1000): BoxCert => signed({ v: 1 as const, ws: WS, device: stale.base.hex, box: stale.box.pub, at: boxAt }, TAG.box, stale.signer),
+  };
+  for (const order of [[stale, forgedOnStale, active], [stale, active, forgedOnStale], [active, forgedOnStale, stale], [active, stale, forgedOnStale]]) {
+    const lock3 = personalVaultLock({}, WS, sources(order, { alice: "alice@x.com" }), held([sharedVault], []));
+    assert.equal(lock3.persons.get("alice"), active.genesis, "three-root competition must advance to active, never jump to unrelated forged root");
+    assert.equal(lock3.devices.has(forged3AttackerBase.hex), false, "unrelated forged root's attacker device must not be admitted");
+  }
+
+  // 5. Revocation non-rollback: stale chain `oldChain` has `{D1, D2}` (both D1 and D2 active; D1 signed on `oldChain`),
+  //    while current chain `curChain` also had `{D1, D2}` and D1 explicitly revoked compromised `D2` (`device.remove`).
+  //    Shrinking `curChain.activeLogKeys` to `{D1}` must NOT let `oldChain` supersede `curChain` and re-admit `D2`.
+  const d1Log = ed(), d1Base = ed(), d1Signer = ed(), d1Box = newBoxPair();
+  const d2Log = ed(), d2Base = ed(), d2Signer = ed();
+  const ox0: Omit<Entry, "sig"> = {
+    v: 1, ws: "person:alice", seq: 0, prev: null, at: 1000, kind: "genesis",
+    body: { sub: "alice", device: { key: d1Log.id, id: d1Base.hex, label: "d1-old", sign_key: d1Signer.id } },
+  };
+  const os0 = { ...ox0, sig: { key: d1Log.id, alg: "Ed25519" as const, sig: d1Log.sign(lockBytes(entryHash(ox0 as Entry))) } } as Entry;
+  const ox1: Omit<Entry, "sig"> = {
+    v: 1, ws: "person:alice", seq: 1, prev: entryHash(os0), at: 1100, kind: "device",
+    body: { key: d2Log.id, id: d2Base.hex, label: "d2-compromised", sign_key: d2Signer.id },
+  };
+  const os1 = { ...ox1, sig: { key: d1Log.id, alg: "Ed25519" as const, sig: d1Log.sign(lockBytes(entryHash(ox1 as Entry))) } } as Entry;
+  const oldChain: Person = {
+    sub: "alice", log: d1Log, base: d1Base, signer: d1Signer, box: d1Box,
+    chain: [os0, os1], genesis: entryHash(os0),
+    cert: (boxAt = 1000): BoxCert => signed({ v: 1 as const, ws: WS, device: d1Base.hex, box: d1Box.pub, at: boxAt }, TAG.box, d1Signer),
+  };
+
+  const cy0: Omit<Entry, "sig"> = {
+    v: 1, ws: "person:alice", seq: 0, prev: null, at: 2000, kind: "genesis",
+    body: { sub: "alice", device: { key: d1Log.id, id: d1Base.hex, label: "d1-cur", sign_key: d1Signer.id } },
+  };
+  const cs0 = { ...cy0, sig: { key: d1Log.id, alg: "Ed25519" as const, sig: d1Log.sign(lockBytes(entryHash(cy0 as Entry))) } } as Entry;
+  const cy1: Omit<Entry, "sig"> = {
+    v: 1, ws: "person:alice", seq: 1, prev: entryHash(cs0), at: 2100, kind: "device",
+    body: { key: d2Log.id, id: d2Base.hex, label: "d2-compromised", sign_key: d2Signer.id },
+  };
+  const cs1 = { ...cy1, sig: { key: d1Log.id, alg: "Ed25519" as const, sig: d1Log.sign(lockBytes(entryHash(cy1 as Entry))) } } as Entry;
+  const cy2: Omit<Entry, "sig"> = {
+    v: 1, ws: "person:alice", seq: 2, prev: entryHash(cs1), at: 2200, kind: "device.remove",
+    body: { key: d2Log.id },
+  };
+  const cs2 = { ...cy2, sig: { key: d1Log.id, alg: "Ed25519" as const, sig: d1Log.sign(lockBytes(entryHash(cy2 as Entry))) } } as Entry;
+  const curChain: Person = {
+    sub: "alice", log: d1Log, base: d1Base, signer: d1Signer, box: d1Box,
+    chain: [cs0, cs1, cs2], genesis: entryHash(cs0),
+    cert: (boxAt = 2000): BoxCert => signed({ v: 1 as const, ws: WS, device: d1Base.hex, box: d1Box.pub, at: boxAt }, TAG.box, d1Signer),
+  };
+  const d1Vault: Vault = signed(
+    {
+      v: 1 as const, ws: WS, id: VAULT, seq: 0, owner: "alice", name: "Personal", members: ["alice"], epoch: 0,
+      keys: [{ cert: curChain.cert(2000), wrapped: seal(d1Box.pub, fill(5), keyContext(WS, VAULT, 0)) }], at: 2000,
+    },
+    TAG.vault, d1Signer,
+  );
+  const lockAfterRevoke = personalVaultLock({}, WS, sources([curChain, oldChain], { alice: "alice@x.com" }), held([d1Vault], []));
+  assert.equal(lockAfterRevoke.persons.get("alice"), curChain.genesis, "revoking D2 on curChain must not silently roll back to oldChain");
+  assert.equal(lockAfterRevoke.devices.has(d2Base.hex), false, "revoked compromised device D2 must not be re-admitted");
+
+  // 6. Multi-hop revocation non-rollback (`curChain` [revokes D2] -> `hopB` [no D2, supersedes curChain]
+  //    -> `hopC` [has D2 active, supersedes hopB]): accumulating removedLogKeys along the path must block `hopC`
+  //    so `D2` is never resurrected.
+  const bLog = ed(), bBase = ed(), bSigner = ed(), bBox = newBoxPair();
+  const hb0: Omit<Entry, "sig"> = {
+    v: 1, ws: "person:alice", seq: 0, prev: null, at: 3000, kind: "genesis",
+    body: { sub: "alice", device: { key: bLog.id, id: bBase.hex, label: "b-dev", sign_key: bSigner.id } },
+  };
+  const hbs0 = { ...hb0, sig: { key: bLog.id, alg: "Ed25519" as const, sig: bLog.sign(lockBytes(entryHash(hb0 as Entry))) } } as Entry;
+  const hb1: Omit<Entry, "sig"> = {
+    v: 1, ws: "person:alice", seq: 1, prev: entryHash(hbs0), at: 3100, kind: "device",
+    body: { key: d1Log.id, id: d1Base.hex, label: "d1-on-b", sign_key: d1Signer.id },
+  };
+  const hbs1 = { ...hb1, sig: { key: bLog.id, alg: "Ed25519" as const, sig: bLog.sign(lockBytes(entryHash(hb1 as Entry))) } } as Entry;
+  const hb2: Omit<Entry, "sig"> = {
+    v: 1, ws: "person:alice", seq: 2, prev: entryHash(hbs1), at: 3200, kind: "device",
+    body: { key: d1Log.id, id: d1Base.hex, label: "d1-on-b-signed", sign_key: d1Signer.id },
+  };
+  const hbs2 = { ...hb2, sig: { key: d1Log.id, alg: "Ed25519" as const, sig: d1Log.sign(lockBytes(entryHash(hb2 as Entry))) } } as Entry;
+  const hopB: Person = {
+    sub: "alice", log: bLog, base: bBase, signer: bSigner, box: bBox,
+    chain: [hbs0, hbs1, hbs2], genesis: entryHash(hbs0),
+    cert: (boxAt = 3000): BoxCert => signed({ v: 1 as const, ws: WS, device: bBase.hex, box: bBox.pub, at: boxAt }, TAG.box, bSigner),
+  };
+
+  const cLog = ed(), cBase = ed(), cSigner = ed(), cBox = newBoxPair();
+  const hc0: Omit<Entry, "sig"> = {
+    v: 1, ws: "person:alice", seq: 0, prev: null, at: 4000, kind: "genesis",
+    body: { sub: "alice", device: { key: cLog.id, id: cBase.hex, label: "c-dev", sign_key: cSigner.id } },
+  };
+  const hcs0 = { ...hc0, sig: { key: cLog.id, alg: "Ed25519" as const, sig: cLog.sign(lockBytes(entryHash(hc0 as Entry))) } } as Entry;
+  const hc1: Omit<Entry, "sig"> = {
+    v: 1, ws: "person:alice", seq: 1, prev: entryHash(hcs0), at: 4100, kind: "device",
+    body: { key: bLog.id, id: bBase.hex, label: "b-on-c", sign_key: bSigner.id },
+  };
+  const hcs1 = { ...hc1, sig: { key: cLog.id, alg: "Ed25519" as const, sig: cLog.sign(lockBytes(entryHash(hc1 as Entry))) } } as Entry;
+  const hc2: Omit<Entry, "sig"> = {
+    v: 1, ws: "person:alice", seq: 2, prev: entryHash(hcs1), at: 4200, kind: "device",
+    body: { key: d1Log.id, id: d1Base.hex, label: "d1-on-c", sign_key: d1Signer.id },
+  };
+  const hcs2 = { ...hc2, sig: { key: bLog.id, alg: "Ed25519" as const, sig: bLog.sign(lockBytes(entryHash(hc2 as Entry))) } } as Entry;
+  const hc3: Omit<Entry, "sig"> = {
+    v: 1, ws: "person:alice", seq: 3, prev: entryHash(hcs2), at: 4300, kind: "device",
+    body: { key: d2Log.id, id: d2Base.hex, label: "d2-resurrected", sign_key: d2Signer.id },
+  };
+  const hcs3 = { ...hc3, sig: { key: d1Log.id, alg: "Ed25519" as const, sig: d1Log.sign(lockBytes(entryHash(hc3 as Entry))) } } as Entry;
+  const hopC: Person = {
+    sub: "alice", log: cLog, base: cBase, signer: cSigner, box: cBox,
+    chain: [hcs0, hcs1, hcs2, hcs3], genesis: entryHash(hcs0),
+    cert: (boxAt = 4000): BoxCert => signed({ v: 1 as const, ws: WS, device: cBase.hex, box: cBox.pub, at: boxAt }, TAG.box, cSigner),
+  };
+  const lockMultiHop = personalVaultLock({}, WS, sources([curChain, hopB, hopC], { alice: "alice@x.com" }), held([d1Vault], []));
+  assert.equal(lockMultiHop.persons.get("alice"), hopB.genesis, "multi-hop supersede must stop at hopB and reject hopC that resurrects D2");
+  assert.equal(lockMultiHop.devices.has(d2Base.hex), false, "D2 revoked on curChain must not be resurrected via hopB -> hopC");
+
+  // 7. Incomparable strict successors: `branch1` and `branch2` both strictly supersede `stale`, and neither
+  //    supersedes the other. Both `[stale, branch1, branch2]` and `[stale, branch2, branch1]` must stay fail-closed on `stale`.
+  const makeBranch = (label: string, at: number): Person => {
+    const bL = ed(), bB = ed(), bS = ed(), bBx = newBoxPair();
+    const g0: Omit<Entry, "sig"> = {
+      v: 1, ws: "person:alice", seq: 0, prev: null, at, kind: "genesis",
+      body: { sub: "alice", device: { key: bL.id, id: bB.hex, label, sign_key: bS.id } },
+    };
+    const s0 = { ...g0, sig: { key: bL.id, alg: "Ed25519" as const, sig: bL.sign(lockBytes(entryHash(g0 as Entry))) } } as Entry;
+    const g1: Omit<Entry, "sig"> = {
+      v: 1, ws: "person:alice", seq: 1, prev: entryHash(s0), at: at + 100, kind: "device",
+      body: { key: stale.log.id, id: stale.base.hex, label: "stale-on-" + label, sign_key: stale.signer.id },
+    };
+    const s1 = { ...g1, sig: { key: bL.id, alg: "Ed25519" as const, sig: bL.sign(lockBytes(entryHash(g1 as Entry))) } } as Entry;
+    const g2: Omit<Entry, "sig"> = {
+      v: 1, ws: "person:alice", seq: 2, prev: entryHash(s1), at: at + 200, kind: "device",
+      body: { key: stale.log.id, id: stale.base.hex, label: "stale-signed-" + label, sign_key: stale.signer.id },
+    };
+    const s2 = { ...g2, sig: { key: stale.log.id, alg: "Ed25519" as const, sig: stale.log.sign(lockBytes(entryHash(g2 as Entry))) } } as Entry;
+    return {
+      sub: "alice", log: bL, base: bB, signer: bS, box: bBx,
+      chain: [s0, s1, s2], genesis: entryHash(s0),
+      cert: (boxAt = at): BoxCert => signed({ v: 1 as const, ws: WS, device: bB.hex, box: bBx.pub, at: boxAt }, TAG.box, bS),
+    };
+  };
+  const branch1 = makeBranch("branch1", 2500);
+  const branch2 = makeBranch("branch2", 2600);
+  for (const order of [[stale, branch1, branch2], [stale, branch2, branch1]]) {
+    const lockFork = personalVaultLock({}, WS, sources(order, { alice: "alice@x.com" }), held([sharedVault], []));
+    assert.equal(lockFork.persons.get("alice"), stale.genesis, "incomparable strict successors must fail-closed on cur regardless of order");
+    assert.equal(lockFork.devices.has(branch1.base.hex), false);
+    assert.equal(lockFork.devices.has(branch2.base.hex), false);
+  }
+
+  // 8. Multi-vault loop order parity with `main`: with vaults `[vA, vB]` and chains `[logB, logA]` in reverse order,
+  //    vault-outer iteration keeps `matched[0] = logA` when no supersede relation exists, and advances to `logB`
+  //    when `logB` strictly supersedes `logA`.
+  const logA = person("alice", 1000);
+  const logB = person("alice", 2000);
+  const vA: Vault = signed(
+    {
+      v: 1 as const, ws: WS, id: "v_01HZZZZZZZZZZZZZZZZZZZZZ1", seq: 0, owner: "alice", name: "VA", members: ["alice"], epoch: 0,
+      keys: [{ cert: logA.cert(1000), wrapped: seal(logA.box.pub, fill(6), keyContext(WS, "v_01HZZZZZZZZZZZZZZZZZZZZZ1", 0)) }], at: 1000,
+    },
+    TAG.vault, logA.signer,
+  );
+  const vB: Vault = signed(
+    {
+      v: 1 as const, ws: WS, id: "v_01HZZZZZZZZZZZZZZZZZZZZZ2", seq: 0, owner: "alice", name: "VB", members: ["alice"], epoch: 0,
+      keys: [{ cert: logB.cert(2000), wrapped: seal(logB.box.pub, fill(7), keyContext(WS, "v_01HZZZZZZZZZZZZZZZZZZZZZ2", 0)) }], at: 2000,
+    },
+    TAG.vault, logB.signer,
+  );
+  const lockMultiVaultNoProof = personalVaultLock({}, WS, sources([logB, logA], { alice: "alice@x.com" }), held([vA, vB], []));
+  assert.equal(lockMultiVaultNoProof.persons.get("alice"), logA.genesis, "vault-outer order must preserve logA baseline when no supersede proof exists");
+
+  const vActive: Vault = signed(
+    {
+      v: 1 as const, ws: WS, id: "v_01HZZZZZZZZZZZZZZZZZZZZZ3", seq: 0, owner: "alice", name: "VActive", members: ["alice"], epoch: 0,
+      keys: [{ cert: active.cert(2000), wrapped: seal(active.box.pub, fill(8), keyContext(WS, "v_01HZZZZZZZZZZZZZZZZZZZZZ3", 0)) }], at: 2000,
+    },
+    TAG.vault, active.signer,
+  );
+  const lockMultiVaultSupersede = personalVaultLock({}, WS, sources([active, stale], { alice: "alice@x.com" }), held([sharedVault, vActive], []));
+  assert.equal(lockMultiVaultSupersede.persons.get("alice"), active.genesis, "vault-outer order still advances from stale to strictly superseding active");
+});

@@ -218,6 +218,14 @@ fn pane_top() -> Double {
 }
 
 ///|
+/// How far up from the window's foot the frame off the tape stops (the system's bottom bar / taskbar / soft keyboard):
+/// the page's stack, the sidebar's drag edge, and the full-height sidebar's inner content each clear it, while the
+/// window and sidebar grounds extend edge to edge behind it (the pane's room's `foot`).
+fn pane_foot() -> Double {
+  if sf::native_side() { cards_foot } else { ui::system_bars().bottom }
+}
+
+///|
 fn pane_room_now(src : sfbase::Source, w : sfbase::Workspace, ww : Double) -> PaneRoom {
   let gated = lit_place() != "settings" && settings::lock_waiting(sfbase::settings_core(src, w), w.id)
   let bare = place_bare_now(lit_place())
@@ -229,7 +237,7 @@ fn pane_room_now(src : sfbase::Source, w : sfbase::Workspace, ww : Double) -> Pa
   let on_fold = if folded { None } else { side_on_fold() }
   let bar = (own && folded) || bare
   let s = if gated { 0.0 } else { on_fold.unwrap_or(wide.side_w.get()) }
-  let foot = if sf::native_side() { cards_foot } else { ui::system_bars().bottom }
+  let foot = pane_foot()
   PaneRoom::{
     gated: gated,
     bare: bare,
@@ -306,8 +314,8 @@ fn fold_look_of(r : PaneRoom, shift : Double) -> FoldLook {
     rail_w: if bar { rail_closed_w } else { rail_shown_w + rail_extra },
     rail_pl: if bar { rail_closed_pad } else { rail_in_px + rail_extra },
     rail_pt: if bar { rail_closed_pad } else { 0.0 },
-    rail_pb: if bar { rail_closed_pad } else { rail_in_px + rail_extra },
-    rail_top: rail_top_h(bar),
+    rail_pb: if bar { rail_closed_pad } else { rail_in_px + rail_extra + (if side_full_height(bar) { r.foot } else { 0.0 }) },
+    rail_top: rail_top_h(bar) + (if side_full_height(bar) && !keys_left { r.top } else { 0.0 }),
     edge: if !bar {
       rail_left() + s - edge_half
     } else if peek {
@@ -692,8 +700,9 @@ pub fn pane_view(v : view::View, src : sfbase::Source, ready~ : (sfbase::Page) -
       |> ignore
     }, loc="src/sfdesk/pane_view.pion@stillfail")
     |> ignore
-    // the page's pane in what the column leaves, its stack under the bars at the top (pane_top: a margin, as what is
-    // laid over what holds it takes none of that one's padding)
+    // the page's pane in what the column leaves, its stack between the top and bottom system bars (pane_top /
+    // pane_foot: a margin, as what is laid over what holds it takes none of that one's padding; the window's own bg
+    // ground already runs edge to edge behind both bars)
     row.box(fn(pane) {
       fold_goes.parts.push(pane)
       let pane_clips = fn() { pane_fold_locked(fold_drawn_at(pane)) }
@@ -704,7 +713,7 @@ pub fn pane_view(v : view::View, src : sfbase::Source, ready~ : (sfbase::Page) -
       .bounds_input(.By(pane_clips), loc="src/sfdesk/pane_view.pion@stillfail")
       |> ignore
       pane.box(fn(page) {
-        page.grow(.Is(1.0), loc="src/sfdesk/pane_view.pion@stillfail").over(.Is(true), loc="src/sfdesk/pane_view.pion@stillfail").margin(.By(fn() { (0.0, pane_top(), 0.0, 0.0) }), loc="src/sfdesk/pane_view.pion@stillfail") |> ignore
+        page.grow(.Is(1.0), loc="src/sfdesk/pane_view.pion@stillfail").over(.Is(true), loc="src/sfdesk/pane_view.pion@stillfail").margin(.By(fn() { (0.0, pane_top(), 0.0, pane_foot()) }), loc="src/sfdesk/pane_view.pion@stillfail") |> ignore
         // (the stack the tree's, each page its island: page_pane.mbt)
         pane_pages(page, src, tips)
       }, loc="src/sfdesk/pane_view.pion@stillfail")
@@ -1049,7 +1058,7 @@ fn pane_edge(n : view::View, holder : view::View, src : sfbase::Source, tips : s
   let fold = fn() { wide.folded.set(!wide.folded.get()) }
   n
   .width(.Is(Some(ui::Space::px(.S3))), loc="src/sfdesk/pane_view.pion@stillfail")
-  .height(.By(fn() { Some(sf::dmax(0.0, n.window_h() - pane_top())) }), loc="src/sfdesk/pane_view.pion@stillfail")
+  .height(.By(fn() { Some(sf::dmax(0.0, n.window_h() - pane_top() - pane_foot())) }), loc="src/sfdesk/pane_view.pion@stillfail")
   .offset(.By(fn() {
     match sfbase::workspace_in_view(src).0 {
       Some(w) => {

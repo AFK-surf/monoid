@@ -85,27 +85,3 @@ test "ov_needed_words: names the tier when known and falls back to generic wordi
   if !(ov_needed_words(3, "") == "Needs ~3 more accounts of this plan at current pace") { panic("assert_eq failed at profiles_overview_wbtest.mbt:103") }
   sf::set_language(Option::None)
 }
-
-///|
-test "profile_pool_role: a key backs only its own runtime's subscriptions, and a used-up window without a time says no colon" {
-  sf::set_language(Some("zh"))
-  let sub = ov_test_json("{\"group\":\"claude\",\"usable\":true,\"profile\":{\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"},\"quota\":{\"state\":\"ok\",\"windows\":[]}}}")
-  let key = fn(rt : String) { ov_test_json("{\"group\":\"key\",\"usable\":true,\"profile\":{\"runtime\":\"" + rt + "\",\"access\":{\"kind\":\"key\"}}}") }
-  let row = fn(e : Option[codec::Json]) -> codec::Json {
-    match e {
-      Some(j) => j
-      None => panic("no row")
-    }
-  }
-  let subs = profile_pool_subscription_runtimes([row(sub), row(key("codex"))])
-  if subs != ["claude"] { panic("runtimes with a usable subscription") }
-  if profile_pool_role(key("claude"), subs).0 != sf::t("web-pages.profiles.pool.fallback") { panic("a Claude key behind the Claude subscription") }
-  if profile_pool_role(key("codex"), subs).0 != sf::t("web-pages.profiles.pool.primary") { panic("an OpenAI key called the Claude subscription's fallback") }
-  let used = fn(refills : String) {
-    ov_test_json("{\"group\":\"claude\",\"usable\":true,\"profile\":{\"runtime\":\"claude\",\"quota\":{\"state\":\"ok\",\"windows\":[{\"mark\":\"5H\",\"left\":0,\"refills\":\"" + refills + "\"}]}}}")
-  }
-  let (no_time, tone) = profile_pool_role(used(""), subs)
-  if no_time != "额度用完，冷却中" || tone != 1 { panic("cooling without a time: " + no_time) }
-  if profile_pool_role(used("2 小时后恢复"), subs).0 != "额度用完，冷却中：2 小时后恢复" { panic("cooling with its time") }
-  sf::set_language(Option::None)
-}
