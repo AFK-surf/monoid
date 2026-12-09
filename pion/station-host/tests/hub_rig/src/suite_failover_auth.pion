@@ -444,9 +444,12 @@ fn suite_fb44_auth_failover(w : World) -> Unit {
     )
     host_sessions::wake()
     // B's ORIGINAL turn MUST resume first (NOT raced by b2 queued!), and then deferred `deliver_pending`
-    // delivers the queued message `msg b2 queued` as a steer into the resumed turn `tgb1_retry`!
+    // delivers the queued message `msg b2 queued` as a steer into the resumed turn `tgb1_retry`, once its prompt was
+    // written (a turn is steered only after: what it holds before is its prompt's, which a relaunch carries)!
     let tgb1_retry = rig_g.wait_turn()
     rig_assert(tgb1_retry.key == kb_g && tgb1_retry.turn == tgb1.turn, "fb44-g B resumed original turn first, got key=" + tgb1_retry.key + " turn=" + tgb1_retry.turn)
+    rig_assert(tgb1_retry.take_steer(w, timeout_ms=100L).is_none(), "fb44-g resumed B turn is not steered before its prompt is written")
+    tgb1_retry.mark_written()
     let steered_b2 = tgb1_retry.take_steer(w, timeout_ms=2000L).unwrap_or("")
     rig_assert(steered_b2.contains("msg b2 queued"), "fb44-g deferred deliver_pending steered queued msg into resumed B turn: " + steered_b2)
     tgb1_retry.mark_written()

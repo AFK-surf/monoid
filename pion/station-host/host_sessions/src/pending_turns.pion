@@ -291,7 +291,7 @@ fn acknowledge(db : sql_db::Db, owner : TurnOwner, key : String, run : Running, 
 // After `Written` clears `run.pending` or `Read` clears `run.unread`, re-trigger `deliver_pending` whenever the
 // running turn can be steered and `key` has queued input (a message, letter, or notice) that was skipped while busy.
 fn should_deliver_after_turn_ack(db : sql_db::Db, owner : TurnOwner, key : String, run : Running) -> Bool {
-  run.steerable && run.pending.is_none() && !run.unread && has_pending_delivery(db, key, notices=Some(owner.notices))
+  run.steerable && run.pending.is_none() && !run.opening && !run.unread && has_pending_delivery(db, key, notices=Some(owner.notices))
 }
 
 // Handles `Request::Written(key, turn)`: acknowledges pending input for the active turn, clears failure/long-chat
@@ -656,7 +656,9 @@ fn deliver_pending_with(
     match on_files_kick { Some(kick) if !owner.active.contains(key) && kick(row) => continue; _ => () }
     if owner.rooms.held(key) || owner.tiers.holds(key) || has_auth_recheck_waiter(owner, key) || !on_cmft_ready(key) { continue }
     let running = owner.active.get(key)
-    match running { Some(r) if r.pending.is_some() || r.unread || !r.steerable => continue; _ => () }
+    // (a turn is steered only once its prompt was written: until then what it holds as given is its prompt's alone,
+    // which a relaunch of it carries: `Running::relaunch_pending`)
+    match running { Some(r) if r.pending.is_some() || r.opening || r.unread || !r.steerable => continue; _ => () }
     let rt = text_column(row, "runtime")
     if rt != "claude" && rt != "codex" && !is_acp_runtime(rt) && !is_bridge_wire_runtime(rt) { continue }
     let prof_id = text_column(row, "profile")

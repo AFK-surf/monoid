@@ -187,7 +187,7 @@ jobs:
           # parallel in station-host-e2e's shards.)
           # Provide a self-contained replica-export protocol stub (places, an empty pass, close) instead of downloading the
           # reader from pipeline.yml.
-          p_sm1="" p_sm2="" p_cli="" p_live="" p_rig="" p_peers=""
+          p_sm="" p_cli="" p_live="" p_rig="" p_peers=""
           if [ "$bin_ok" -eq 1 ]; then
             exporter="$RUNNER_TEMP/replica-export-stub"
             {

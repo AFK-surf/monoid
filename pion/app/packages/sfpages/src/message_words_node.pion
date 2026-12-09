@@ -38,13 +38,19 @@ fn person_words_node(v : view::View, m : () -> sfbase::Message, found? : () -> A
   // (worked out once as what they are worked out of changes, what reads them many times over reading that)
   let runs_now = signals::computed(fn(_) {
     let now = m()
-    sf::found_weight(sfbase::person_runs(now.text, now.words, sf::theme().p.accent, chat_title=chat_title_of(now), service_inline=service_inline), found())
+    let p = sf::theme().p
+    let on_p = on_primary && sf::comma_look()
+    let ref_ink = if on_p { p.on_primary } else { p.accent }
+    sf::found_weight(sfbase::person_runs(now.text, now.words, ref_ink, chat_title=chat_title_of(now), service_inline=service_inline, on_primary=on_p), found())
   }, loc="src/sfpages/message_words_node.pion@stillfail")
   let runs = fn() { runs_now.get() }
   // (what a find marks of them: found_marks; and the passage lit where they have it: passage_marks)
   let found_now = fn() {
     match found_at() {
-      Some(at) => sf::found_marks(runs(), found(), at)
+      Some(at) => {
+        let line = if on_primary && sf::comma_look() { Some(sf::theme().p.on_primary) } else { Option::None }
+        sf::found_marks(runs(), found(), at, line?=line)
+      }
       Option::None => []
     }
   }
@@ -61,7 +67,16 @@ fn person_words_node(v : view::View, m : () -> sfbase::Message, found? : () -> A
       []
     } else {
       let now = runs()
-      collections::arr_concat(collections::arr_concat(found_now(), collections::arr_flatten(collections::arr_map(ls, fn(k) { sf::passage_marks(now, (k.0, k.1), before?=k.2) }))), sf::passage_marks(now, l))
+      let on_p = on_primary && sf::comma_look()
+      let tint_on_primary = fn(c : Int64) -> Int64 {
+        if on_p && (c & 0xFFL) != 0L {
+          (sf::theme().p.on_primary & 0xFFFFFF00L) | (c & 0xFFL)
+        } else {
+          c
+        }
+      }
+      let lit_now = (l.0, tint_on_primary(l.1))
+      collections::arr_concat(collections::arr_concat(found_now(), collections::arr_flatten(collections::arr_map(ls, fn(k) { sf::passage_marks(now, (k.0, tint_on_primary(k.1)), before?=k.2) }))), sf::passage_marks(now, lit_now))
     }
   }
   let words = v.box(fn(w) {
@@ -81,7 +96,16 @@ fn person_words_node(v : view::View, m : () -> sfbase::Message, found? : () -> A
       } else {
         view::WordsLook::{ ..base, size: base.size * ps, line: base.line * ps * ls }
       }
-      (look, view::RunsLook::{ ..view::runs_plain, link: if on_primary && sf::comma_look() { t.p.on_primary } else { t.p.blue }, words: true }, if on_primary && sf::comma_look() { t.p.on_primary } else { ui::style_ink(t.t.words) })
+      let on_p = on_primary && sf::comma_look()
+      let rlook = view::RunsLook::{
+        ..view::runs_plain,
+        link: if on_p { t.p.on_primary } else { t.p.blue },
+        pressed: if on_p { sf::alpha(t.p.on_primary, 0.22) } else { view::runs_plain.pressed },
+        code_ink: if on_p { t.p.on_primary } else { view::runs_plain.code_ink },
+        code_ground: if on_p { 0x00000024L } else { view::runs_plain.code_ground },
+        words: true,
+      }
+      (look, rlook, if on_p { t.p.on_primary } else { ui::style_ink(t.t.words) })
     }, fn(s) { w.words_look(.Is(s.0), loc="src/sfpages/message_words_node.pion@stillfail").runs_look(.Is(s.1), loc="src/sfpages/message_words_node.pion@stillfail").ink(.Is(s.2), loc="src/sfpages/message_words_node.pion@stillfail") |> ignore })
     |> ignore
   }, loc="src/sfpages/message_words_node.pion@stillfail")

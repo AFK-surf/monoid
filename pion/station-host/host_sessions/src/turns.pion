@@ -32,6 +32,15 @@ struct Running {
   mut opening : Bool
 }
 
+// What a relaunch of this turn (its `prompt` again: on another account, afresh, after a recheck) acknowledges once
+// that prompt is written: the prompt's own input while it was never written (`opening`: no steer is given before,
+// `deliver_pending`), else none. After it was written `pending` holds only steers the runner never wrote, which the
+// prompt given again does not carry: they stay undelivered and are given again, never marked delivered by the
+// relaunch's `Written`.
+fn Running::relaunch_pending(self : Running) -> Option[PendingInput] {
+  if self.opening { self.pending } else { None }
+}
+
 fn Running::mark_unread_deliveries(self : Running, deliveries : Array[InputMark]) -> Unit {
   self.unread = true
   for m in deliveries {
@@ -341,7 +350,9 @@ fn finish_with(w_opt : Option[World], e : SessionEngine, db : sql_db::Db, key : 
 
 // `keep_running`: a nudge turn follows at once (nudge.pion), so the session does not show stopped between them.
 fn finish(w : World, e : SessionEngine, db : sql_db::Db, key : String, turn : String, error : Option[String], comma_bridge : Option[host_connects::CommaBridge] = None, group_bridge : Option[host_connects::GroupBridge] = None, data : String = "", s_opt : Option[Scope] = None, keep_running : Bool = false, opener : Option[(String,String,String,String) -> Unit] = None, remote_live : Option[(String,String,String,String,String,Option[String],Option[String]) -> Unit] = None, fail_kind : TurnFailKind = TurnFailKind::Other, hooks : Option[ActorHooks] = None, owner : Option[TurnOwner] = None) -> Result[Unit,String] {
-  finish_with(Some(w), e, db, key, turn, error, hooks_wall_ms(w, hooks), comma_bridge=comma_bridge, group_bridge=group_bridge, data=data, s_opt=s_opt, keep_running=keep_running, opener=opener, remote_live=remote_live, fail_kind=fail_kind, owner=owner)
+  // (the turn's end at the actor's clock: its owner's, a test's virtual one too, where no hooks are given)
+  let clock = match hooks { Some(_) => hooks; None => match owner { Some(o) => o.hooks; None => None } }
+  finish_with(Some(w), e, db, key, turn, error, hooks_wall_ms(w, clock), comma_bridge=comma_bridge, group_bridge=group_bridge, data=data, s_opt=s_opt, keep_running=keep_running, opener=opener, remote_live=remote_live, fail_kind=fail_kind, owner=owner)
 }
 
 // Resolve whether this turn starts a fresh runtime conversation (actor.ts:545-556):

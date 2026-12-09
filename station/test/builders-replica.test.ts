@@ -101,11 +101,17 @@ function resolveDualBinaries(t: { skip: (msg: string) => void }): { mb: string; 
 async function mapConcurrent<T, R>(items: readonly T[], limit: number, fn: (item: T, index: number) => Promise<R>): Promise<R[]> {
   const out = new Array<R>(items.length);
   let next = 0;
+  let failed = false;
   await Promise.all(
     Array.from({ length: Math.min(limit, items.length) }, async () => {
-      while (next < items.length) {
+      while (!failed && next < items.length) {
         const idx = next++;
-        out[idx] = await fn(items[idx]!, idx);
+        try {
+          out[idx] = await fn(items[idx]!, idx);
+        } catch (err) {
+          failed = true;
+          throw err;
+        }
       }
     }),
   );
