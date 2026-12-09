@@ -141,3 +141,82 @@ test "what was let be and is not undone after all is taken first, in the order i
   if !(s.version == 3) { panic("assert_eq failed at voided_wbtest.mbt:138") }
   serve_end()
 }
+
+///|
+test "receive_supersede matches receive_ahead coalescing, barriers, first-value, and trace rules with zero voided state" {
+  serve(fn(_) { }) |> ignore
+  let (_, a) = (match voided_sub("chats") { Ok(x) => x, Err(e) => panic((e).to_string()) })
+  let (_, b) = (match voided_sub("stations") { Ok(x) => x, Err(e) => panic((e).to_string()) })
+  // Chained deltas + two wholes: every earlier item points directly to the latest whole at index 3.
+  let plan1 = receive_supersede([
+    Some((voided_delta(a, "x"), Option::None)),
+    Some((voided_delta(a, "y"), Option::None)),
+    Some((voided_whole(a), Option::None)),
+    Some((voided_whole(a), Option::None)),
+  ])
+  if !(plan1 == [3, 3, 3, -1]) { panic("expected chained supersede targets [3, 3, 3, -1]") }
+  if !(voided.length() == 0 && ahead_void.length() == 0) { panic("receive_supersede must keep zero voided state") }
+
+  // Interleaving another reads_no_other topic preserves supersession across index 1.
+  let plan2 = receive_supersede([
+    Some((voided_unreadable(a), Option::None)),
+    Some((voided_delta(b, "z"), Option::None)),
+    Some((voided_whole(a), Option::None)),
+  ])
+  if !(plan2 == [2, -1, -1]) { panic("expected cross-topic supersede [2, -1, -1]") }
+
+  // Error, other-channel None, or bytes attachment acts as a strict barrier.
+  let err = "{\"id\":\{a},\"error\":{\"code\":\"x\"}}"
+  let plan_err = receive_supersede([
+    Some((voided_unreadable(a), Option::None)),
+    Some((err, Option::None)),
+    Some((voided_whole(a), Option::None)),
+  ])
+  if !(plan_err == [-1, -1, -1]) { panic("error must act as supersede barrier") }
+  let plan_none = receive_supersede([
+    Some((voided_unreadable(a), Option::None)),
+    Option::None,
+    Some((voided_whole(a), Option::None)),
+  ])
+  if !(plan_none == [-1, -1, -1]) { panic("other-channel None must act as supersede barrier") }
+
+  // First value before subscription is voidable must never be skipped.
+  let fresh = client.subscribe("usage")
+  let first = "{\"id\":\{fresh.id},\"value\":{\"n\":0,\"items\":[]}}"
+  let plan_first = receive_supersede([
+    Some((first, Option::None)),
+    Some((voided_whole(fresh.id), Option::None)),
+  ])
+  if !(plan_first == [-1, -1]) { panic("non-voidable first value must not be superseded") }
+
+  // Tracer / replay receive_hook disables supersession completely.
+  tracer.v = Some(fn(_) { })
+  let plan_tr = receive_supersede([
+    Some((voided_delta(a, "t"), Option::None)),
+    Some((voided_whole(a), Option::None)),
+  ])
+  tracer.v = Option::None
+  if !(plan_tr == [-1, -1]) { panic("tracer must disable receive_supersede") }
+
+  receive_hook.v = Some(fn() { () })
+  let plan_rh = receive_supersede([
+    Some((voided_delta(a, "r"), Option::None)),
+    Some((voided_whole(a), Option::None)),
+  ])
+  receive_hook.v = Option::None
+  if !(plan_rh == [-1, -1]) { panic("receive_hook must disable receive_supersede") }
+
+  // notify_stopped clears buffered legacy state and invokes on_stopped hook.
+  let stopped_calls = signals::ref_new(0)
+  let prev_stopped = on_stopped.v
+  on_stopped.v = Some(fn() { stopped_calls.v += 1 })
+  voided.push((a, voided_delta(a, "stale")))
+  ahead_void.push(("x", true))
+  ahead_at.v = 1
+  notify_stopped()
+  on_stopped.v = prev_stopped
+  if !(stopped_calls.v == 1 && voided.length() == 0 && ahead_void.length() == 0 && ahead_at.v == 0) {
+    panic("notify_stopped must clear buffered state and invoke on_stopped")
+  }
+  serve_end()
+}

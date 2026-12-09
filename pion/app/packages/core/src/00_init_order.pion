@@ -100,6 +100,10 @@ pub let on_failed : signals::Ref[Option[(String) -> Unit]] = signals::ref_new(Op
 // origin: core.mbt:663:5:45:62
 pub let on_restarted : signals::Ref[Option[() -> Unit]] = signals::ref_new(Option::None)
 
+/// Told after the core engine stops (`stop()` or before restart's `ffi_start()`), so hosts can drop
+/// any pre-stop messages still buffered in the UI queue (`ui::invalidate_channel("core")`).
+pub let on_stopped : signals::Ref[Option[() -> Unit]] = signals::ref_new(Option::None)
+
 // origin: delta.mbt:1142:1:28:28
 let keyed_at_least : Int = 32
 

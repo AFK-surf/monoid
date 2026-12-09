@@ -64,6 +64,10 @@ pub fn serve(send : (String) -> Unit) -> Int {
   transport.v = fn(s, _) { send(s) }
   wall_override.v = Option::None
   receive_hook.v = Option::None
+  ahead_void.clear()
+  ahead_at.v = 0
+  voided.clear()
+  parsed_left.v = Option::None
   client.reset()
   serving.v
 }
@@ -81,6 +85,10 @@ pub fn serve_end() -> Unit {
   if serving.v != 0 {
     serving.v = 0
     transport.v = engine_send
+    ahead_void.clear()
+    ahead_at.v = 0
+    voided.clear()
+    parsed_left.v = Option::None
   }
 }
 
@@ -114,11 +122,26 @@ pub fn cloud() -> String {
 }
 
 ///|
+/// Clear per-generation inbound buffering state and notify the UI host (`on_stopped`) after the
+/// core worker thread has been joined by `ffi_stop()` and before any replacement worker starts.
+fn notify_stopped() -> Unit {
+  ahead_void.clear()
+  ahead_at.v = 0
+  voided.clear()
+  parsed_left.v = Option::None
+  match on_stopped.v {
+    Some(f) => f()
+    Option::None => ()
+  }
+}
+
+///|
 /// Ends the core (waits for its thread); nothing comes from it after.
 pub fn stop() -> Unit {
   if engine.started {
     ffi_stop()
     engine.started = false
+    notify_stopped()
   }
 }
 
@@ -511,6 +534,42 @@ pub fn receive_said(text : String, bytes : Option[Bytes]) -> Bool {
 }
 
 ///|
+/// Pure supersession planner for `ui::on_messages_supersede("core", core::receive_supersede)`.
+/// Returns an `Array[Int]` parallel to `came` where `out[k] = target_idx > k` means message `k` is
+/// superseded by a later whole value of the same voidable subscription at `target_idx` with no
+/// intervening barrier (error, call reply, bytes attachment, other channel `None`, or a topic that
+/// reads another), and `-1` means message `k` must be delivered. Keeps zero `voided` state so
+/// frame-budgeted dispatch can pause cleanly between independent messages without leaking stale
+/// values across frames or core restarts.
+pub fn receive_supersede(came : Array[Option[(String, Option[Bytes])]]) -> Array[Int] {
+  let n = came.length()
+  let out = Array::make(n, -1)
+  if tracer.v is Some(_) || receive_hook.v is Some(_) {
+    return out
+  }
+  let whole_after : collections::OrderedMap[Int, Int] = collections::ordered_map_new()
+  for let mut k = n - 1; k >= 0; k = k - 1 {
+    match came[k] {
+      Some((text, None)) =>
+      match head_of(text) {
+        Some((id, whole)) if client.reads_no_other(id) =>
+        if client.voidable(id) {
+          match collections::ordered_map_get_mapkey(whole_after, id) {
+            Some(target) => out[k] = target
+            Option::None => if whole {
+              whole_after.set(id, k)
+            }
+          }
+        }
+        _ => whole_after.clear()
+      }
+      _ => whole_after.clear()
+    }
+  }
+  out
+}
+
+///|
 /// What the core said in one take of mbui's (all that came between two frames, or as a frame begins), as the core's
 /// channel sees it (another channel's message None), before any of it is offered to `receive_said`
 /// (@ui.on_messages_ahead, "core"): each of the core's messages a whole value of its topic undoes, later in the take, is
@@ -731,6 +790,7 @@ fn restart() -> Unit {
   }
   engine.restarts.push(now)
   ffi_stop()
+  notify_stopped()
   engine.started = ffi_start(engine.data_dir, engine.cloud, if engine.beta {
     1
   } else {
