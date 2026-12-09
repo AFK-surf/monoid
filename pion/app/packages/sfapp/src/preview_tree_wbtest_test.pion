@@ -4620,6 +4620,10 @@ test "viewer on the tree: iPhone Duo system bars show floating image load & upgr
   if !(init_bars.length() == 1 && init_bars[0].value == "" && init_bars[0].range == None && t.find(sf::t("common.opening")) is Some(_)) {
     panic("Duo initial load must show floating 正在打开 + sweeping bar before first bytes arrive")
   }
+  let (_, iy, _, ih) = init_bars[0].rect
+  if !(iy > 550.0 && iy + ih <= 669.0 - 20.0) {
+    panic("Duo initial pill must sit above bottom safe inset, got y=" + iy.to_string())
+  }
   if !(t.audit() == []) { panic("audit failed during Duo initial indeterminate pill") }
   // Partial bytes arrive on Duo initial load
   let fn_init_said = match init_said.v { Some(x) => x; None => panic("init_said none") }
@@ -4644,8 +4648,13 @@ test "viewer on the tree: iPhone Duo system bars show floating image load & upgr
   // Upgrade to whole image (查看原图) on Duo -> pill reappears pre-header -> determinate -> clears
   vw.want_whole()
   t.draw()
-  if !(vw.upgrading() && vw.image_loading() && t.find(sf::t("common.opening")) is Some(_) && t.all(.ProgressBar).length() == 1) {
+  let up_bars = t.all(.ProgressBar)
+  if !(vw.upgrading() && vw.image_loading() && t.find(sf::t("common.opening")) is Some(_) && up_bars.length() == 1) {
     panic("Duo upgrade must show floating 正在打开 pill before first bytes arrive")
+  }
+  let (_, uy, _, uh) = up_bars[0].rect
+  if !(uy > 550.0 && uy + uh <= 669.0 - 20.0) {
+    panic("Duo upgrade pill must sit above bottom safe inset (matching 查看原图), got y=" + uy.to_string())
   }
   if !(t.audit() == []) { panic("audit failed during Duo upgrade indeterminate pill") }
   let fn_up_said = match up_said.v { Some(x) => x; None => panic("up_said none") }

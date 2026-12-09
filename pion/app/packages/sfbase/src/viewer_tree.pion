@@ -665,6 +665,7 @@ fn image_layer(n : view::View, src : Source, vw : Viewer, stage : () -> (Double,
     marks_said()
     !marking.on && !vw.own_bar() && vw.shown_kind() == Some(KImage) && vw.image_loading()
   }, fn(h) {
+    h.over(.Is(true), loc="src/sfbase/viewer_tree.pion@stillfail") |> ignore
     sf::viewer_coming_pill_node(h, fn() { vw.got.get() }, fn() { vw.file.size }, fn() { sf::page_viewer_ink() }, fn() { sf::viewer_page_glass() }, fn() { (sf::viewer_host().room)().1 }, fn(node) { vw.shown_on(node) }, loc="src/sfbase/viewer_tree.pion@stillfail") |> ignore
   }, loc="src/sfbase/viewer_tree.pion@stillfail")
   // (the ways to the pictures beside it, its nodes, while it is not marked: a picture's, one too big to show too)
