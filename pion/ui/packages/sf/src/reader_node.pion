@@ -103,7 +103,7 @@ pub fn reader_node(parent : view::View, key : String, file : ViewerFile, markdow
       reader_keys(root, r, back)
     }
     // (what the text shows: coming, failed, empty, the column; nothing while where it was left is waited on)
-    root.pick(fn() {
+    let stage = signals::computed(fn(_) {
       match (r.book.get(), r.failed.get()) {
         (Some(b), _) =>
         if !r.started.get() {
@@ -116,13 +116,24 @@ pub fn reader_node(parent : view::View, key : String, file : ViewerFile, markdow
         (None, Some(_)) => ReaderFailed
         (None, None) => ReaderComing
       }
-    }, fn(p, now) {
+    }, loc="src/controls/reader_node.pion@ui")
+    root.owns(fn() { stage.dispose() }) |> ignore
+    let stage_now = fn() { stage.get() }
+    root.pick(stage_now, fn(p, now) {
       p.over(.Is(true), loc="src/controls/reader_node.pion@ui") |> ignore
       match now {
         ReaderWaits => ()
-        ReaderComing => reader_coming_node(p, r, paper, loc="src/controls/reader_node.pion@ui")
+        ReaderComing => {
+          if !beside {
+            p.box(fn(g) {
+              g.over(.Is(true), loc="src/controls/reader_node.pion@ui").presses(.By(small)).on_press(fn() { reader_tapped(r) }).cursor(.Is(Some(view::Cursor::Arrow)), loc="src/controls/reader_node.pion@ui").as_ground() |> ignore
+            }, loc="src/controls/reader_node.pion@ui")
+            |> ignore
+          }
+          reader_coming_node(p, r, paper, loc="src/controls/reader_node.pion@ui")
+        }
         ReaderFailed =>
-        reader_note_node(p, fn() { t("web-pages.drive.reader.failed", args=[("error", r.failed.get().unwrap_or(""))]) }, paper, loc="src/controls/reader_node.pion@ui")
+        reader_note_node(p, fn() { t("web-pages.drive.reader.failed", args=[("error", r.failed.get().unwrap_or(""))]) }, paper, action=Some((fn() { t("common.retry") }, fn() { reader_retry(r, file, markdown) })), loc="src/controls/reader_node.pion@ui")
         ReaderEmpty => reader_note_node(p, fn() { t("web-pages.drive.reader.empty") }, paper, loc="src/controls/reader_node.pion@ui")
         ReaderReads =>
         match r.book.untracked() {
@@ -140,9 +151,9 @@ pub fn reader_node(parent : view::View, key : String, file : ViewerFile, markdow
       root.each(fn() { [small()] }, fn(k) { k }, keeps=fn() { [true, false] }, at_once=true, fn(c, phone) {
         c.over(.Is(true), loc="src/controls/reader_node.pion@ui") |> ignore
         if phone.untracked() {
-          reader_narrow_chrome(c, r, file, back_label, back, source, paper, tab_w, loc="src/controls/reader_node.pion@ui")
+          reader_narrow_chrome(c, r, file, back_label, back, source, paper, tab_w, stage_now, loc="src/controls/reader_node.pion@ui")
         } else {
-          reader_desk_chrome(c, r, file, back_label, back, move_beside, source, window, back_to_main, paper, tab_w, loc="src/controls/reader_node.pion@ui")
+          reader_desk_chrome(c, r, file, back_label, back, move_beside, source, window, back_to_main, paper, tab_w, stage_now, loc="src/controls/reader_node.pion@ui")
         }
       }, loc="src/controls/reader_node.pion@ui")
     }
@@ -296,13 +307,19 @@ fn reader_tapped(r : Reading) -> Unit {
 ///|
 /// A note in `parent` on the paper (`paper`), 30% of the way down its room: `words` as they change, in the middle.
 
-fn reader_note_node(parent : view::View, words : () -> String, paper : () -> ReaderPaper, loc~ : String = "") -> Unit {
+fn reader_note_node(parent : view::View, words : () -> String, paper : () -> ReaderPaper, action? : Option[(() -> String, () -> Unit)], loc~ : String = "") -> Unit {
+  let action = match action { Some(v) => v, None => Option::None }
   parent.box(made_for=loc, fn(col) {
     col.over(.Is(true), loc="src/controls/reader_node.pion@ui") |> ignore
     col.box(fn(g) { g.grow(.Is(desk_note_down), loc="src/controls/reader_node.pion@ui").basis(.Is(Some(0.0)), loc="src/controls/reader_node.pion@ui") |> ignore }, loc="src/controls/reader_node.pion@ui") |> ignore
     col.box(fn(n) {
       style_node(n, fn() { desk_note_box() }, loc="src/controls/reader_node.pion@ui")
       words_node(n, words, fn() { desk_note_words.then(ui::text_style(color=.Data(paper().muted))) }, loc="src/controls/reader_node.pion@ui") |> ignore
+      match action {
+        Some((label, press)) =>
+        chip_node(n, label, press, icon="retry", ink=fn() { paper().ink }, loc="src/controls/reader_node.pion@ui") |> ignore
+        Option::None => ()
+      }
     }, loc="src/controls/reader_node.pion@ui")
     |> ignore
     col.box(fn(g) { g.grow(.Is(desk_whole - desk_note_down), loc="src/controls/reader_node.pion@ui").basis(.Is(Some(0.0)), loc="src/controls/reader_node.pion@ui") |> ignore }, loc="src/controls/reader_node.pion@ui") |> ignore
@@ -644,7 +661,7 @@ fn reader_chunk_node(row : view::View, r : Reading, book : Book, k : Int, ems : 
 /// search's panel docked at the right under the bar (the layout's: reader_layout_nodes). The pointer at the window's
 /// top brings the bar back. The bar's middle by how wide the reader is laid out (`width`, reader_node's).
 
-fn reader_desk_chrome(parent : view::View, r : Reading, file : ViewerFile, back_label : () -> String, back : () -> Unit, move_beside : Option[(() -> Bool, () -> Unit)], source : Option[() -> Unit], window : Option[(() -> Bool, () -> Unit)], back_to_main : Option[() -> Unit], paper : () -> ReaderPaper, width : () -> Double, loc~ : String = "") -> Unit {
+fn reader_desk_chrome(parent : view::View, r : Reading, file : ViewerFile, back_label : () -> String, back : () -> Unit, move_beside : Option[(() -> Bool, () -> Unit)], source : Option[() -> Unit], window : Option[(() -> Bool, () -> Unit)], back_to_main : Option[() -> Unit], paper : () -> ReaderPaper, width : () -> Double, stage : () -> ReaderShows, loc~ : String = "") -> Unit {
   let ink = fn() { paper_viewer_ink(paper()) }
   let share = fn() {
     match r.book.get() {
@@ -687,7 +704,7 @@ fn reader_desk_chrome(parent : view::View, r : Reading, file : ViewerFile, back_
   let tips_at : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
   let tips = TipLayer::new(fn() { tips_at.v })
   viewer_bar_backdrop_lend(parent, fn() { .ScrollEdge })
-  viewer_bar_node(parent, back_label, fn() { file.name }, meta, fn() { file.title }, fn() { r.bar_hidden.get() && r.panel.get() == NoPanel }, fn(_) { 1.0 }, fn() { (viewer_host().room)().0 }, width, ink, fn(row, corner) {
+  viewer_bar_node(parent, back_label, fn() { file.name }, meta, fn() { file.title }, fn() { r.bar_hidden.get() && r.panel.get() == NoPanel && stage() == ReaderReads }, fn(_) { 1.0 }, fn() { (viewer_host().room)().0 }, width, ink, fn(row, corner) {
     let tool = fn(icon : String, label : String, panel : ReaderPanel) {
       tool_node(row, fn() { ToolSaid::{ icon: icon, label: t(label), on: r.panel.get() == panel, disabled: false } }, ink, corner, fn() { reader_toggle_panel(r, panel) }, tip=tips, loc="src/controls/reader_node.pion@ui")
       |> ignore
@@ -1148,13 +1165,26 @@ fn reader_beside_chrome(parent : view::View, r : Reading, paper : () -> ReaderPa
 /// search: sheets from the window's foot, on the page's own ground (the layout's: reader_layout_nodes). The bars as wide
 /// as the reader is laid out (`width`, reader_node's: clear of the column of the system's bars) leaves them.
 
-fn reader_narrow_chrome(parent : view::View, r : Reading, file : ViewerFile, back_label : () -> String, back : () -> Unit, source : Option[() -> Unit], paper : () -> ReaderPaper, width : () -> Double, loc~ : String = "") -> Unit {
+fn reader_narrow_chrome(parent : view::View, r : Reading, file : ViewerFile, back_label : () -> String, back : () -> Unit, source : Option[() -> Unit], paper : () -> ReaderPaper, width : () -> Double, stage : () -> ReaderShows, loc~ : String = "") -> Unit {
   let room = fn() { (viewer_host().room)() }
-  let bars = motion::NodeWay::new(if r.chrome.untracked() { 1.0 } else { 0.0 })
-  parent.reacts(fn() { r.chrome.get() }, fn(on) {
-    bars.go_ms(parent, if on { 1.0 } else { 0.0 }, if on { narrow_bars_in_ms } else { reader_bars_ms }, loc="src/controls/reader_node.pion@ui")
+  let needs_top = fn() {
+    match stage() {
+      ReaderFailed | ReaderEmpty => true
+      _ => false
+    }
+  }
+  let top_on = fn() { r.chrome.get() || needs_top() }
+  let foot_on = fn() { r.chrome.get() && !needs_top() }
+  let top_bars = motion::NodeWay::new(if signals::untracked(top_on) { 1.0 } else { 0.0 })
+  parent.reacts(top_on, fn(on) {
+    top_bars.go_ms(parent, if on { 1.0 } else { 0.0 }, if on { narrow_bars_in_ms } else { reader_bars_ms }, loc="src/controls/reader_node.pion@ui")
   })
-  let shown = fn(n : view::View) { bars.shown(n) }
+  let foot_bars = motion::NodeWay::new(if signals::untracked(foot_on) { 1.0 } else { 0.0 })
+  parent.reacts(foot_on, fn(on) {
+    foot_bars.go_ms(parent, if on { 1.0 } else { 0.0 }, if on { narrow_bars_in_ms } else { reader_bars_ms }, loc="src/controls/reader_node.pion@ui")
+  })
+  let top_shown = fn(n : view::View) { top_bars.shown(n) }
+  let shown = fn(n : view::View) { foot_bars.shown(n) }
   let chapters = fn() {
     match r.book.get() {
       Some(b) => b.chapters
@@ -1182,14 +1212,14 @@ fn reader_narrow_chrome(parent : view::View, r : Reading, file : ViewerFile, bac
       b
       .height(.By(fn() { Some(room().0) }), loc="src/controls/reader_node.pion@ui")
       .ground(.By(fn() { paper().ground }), loc="src/controls/reader_node.pion@ui")
-      .alpha(.By(fn() { desk_whole - shown(b) }), loc="src/controls/reader_node.pion@ui")
+      .alpha(.By(fn() { desk_whole - top_shown(b) }), loc="src/controls/reader_node.pion@ui")
       |> ignore
     }, loc="src/controls/reader_node.pion@ui")
     |> ignore
   }, loc="src/controls/reader_node.pion@ui")
   |> ignore
   // how far through it is while they are away (made as they go, let go once they are whole)
-  parent.show(fn() { !r.chrome.get() }, leave=reader_bars_ms, fn(o) {
+  parent.show(fn() { !foot_on() && stage() == ReaderReads }, leave=reader_bars_ms, fn(o) {
     o.over(.Is(true), loc="src/controls/reader_node.pion@ui") |> ignore
     reader_hairline(o, paper, share, fn(n) { desk_whole - shown(n) }, loc="src/controls/reader_node.pion@ui")
   }, loc="src/controls/reader_node.pion@ui")
@@ -1199,17 +1229,17 @@ fn reader_narrow_chrome(parent : view::View, r : Reading, file : ViewerFile, bac
     o.box(fn(top) { top.height(.By(fn() { Some(room().0 + narrow_bar_off) }), loc="src/controls/reader_node.pion@ui") |> ignore }, loc="src/controls/reader_node.pion@ui") |> ignore
     o.box(fn(row) {
       style_node(row, fn() { narrow_bar_row() }, loc="src/controls/reader_node.pion@ui")
-      row.offset(.By(fn() { (0.0, narrow_found_down * shown(row)) }), loc="src/controls/reader_node.pion@ui") |> ignore
+      row.offset(.By(fn() { (0.0, narrow_found_down * top_shown(row)) }), loc="src/controls/reader_node.pion@ui") |> ignore
       reader_found_node(row, r, paper, loc="src/controls/reader_node.pion@ui")
     }, loc="src/controls/reader_node.pion@ui")
     |> ignore
   }, loc="src/controls/reader_node.pion@ui")
   // the top bar (made as they come, let go once they are gone)
-  parent.show(fn() { r.chrome.get() }, leave=reader_bars_ms, fn(o) {
+  parent.show(top_on, leave=reader_bars_ms, fn(o) {
     o.over(.Is(true), loc="src/controls/reader_node.pion@ui") |> ignore
     let top_edge_h = fn(_ : view::View) { room().0 + narrow_bar_off + ui::Space::px(.S12) + 12.0 }
     glass::liquid_scroll_edge_node(o, top_edge_h, top_edge_h, side=glass::ScrollEdgeSide::Top, bg=fn() { paper().ground }, shield=false, loc="src/controls/reader_node.pion@ui")
-    .alpha(.By(fn() { shown(o) }), loc="src/controls/reader_node.pion@ui")
+    .alpha(.By(fn() { top_shown(o) }), loc="src/controls/reader_node.pion@ui")
     |> ignore
     o.box(fn(top) { top.height(.By(fn() { Some(room().0 + narrow_bar_off) }), loc="src/controls/reader_node.pion@ui") |> ignore }, loc="src/controls/reader_node.pion@ui") |> ignore
     o.box(fn(row) {
@@ -1218,10 +1248,10 @@ fn reader_narrow_chrome(parent : view::View, r : Reading, file : ViewerFile, bac
         style_node(bar, fn() { narrow_top_box() }, loc="src/controls/reader_node.pion@ui")
         bar.width(.By(fn() { Some(dmin(width() - narrow_bar_side, narrow_top_most)) }), loc="src/controls/reader_node.pion@ui") |> ignore
         glass::liquid_capsule_decorate(bar, tone=.BarPill, sharing=true, glass=fn(_) { narrow_pill_glass(paper()) }, shadow=glass_control_shadow, solid_edge=glass::liquid_solid_edge, clips=true)
-        .alpha(.By(fn() { shown(bar) }), loc="src/controls/reader_node.pion@ui")
-        .offset(.By(fn() { (0.0, -narrow_bars_step * (desk_whole - shown(bar))) }), loc="src/controls/reader_node.pion@ui")
+        .alpha(.By(fn() { top_shown(bar) }), loc="src/controls/reader_node.pion@ui")
+        .offset(.By(fn() { (0.0, -narrow_bars_step * (desk_whole - top_shown(bar))) }), loc="src/controls/reader_node.pion@ui")
         // (gone or going, it takes no press: what is under it does)
-        .presses(.By(fn() { r.chrome.get() }))
+        .presses(.By(top_on))
         |> ignore
         // the way back (its words only on a wide screen)
         bar.box(fn(start) {
@@ -1239,7 +1269,7 @@ fn reader_narrow_chrome(parent : view::View, r : Reading, file : ViewerFile, bac
           words_node(title, fn() {
             match r.book.get() {
               Some(b) => b.title
-              Option::None => ""
+              Option::None => file.name
             }
           }, fn() { narrow_title_words.then(ui::text_style(color=.Data(paper().ink))) }, loc="src/controls/reader_node.pion@ui")
           |> ignore
@@ -1294,7 +1324,7 @@ fn reader_narrow_chrome(parent : view::View, r : Reading, file : ViewerFile, bac
     |> ignore
   }, loc="src/controls/reader_node.pion@ui")
   // the foot (as the top bar)
-  parent.show(fn() { r.chrome.get() }, leave=reader_bars_ms, fn(o) {
+  parent.show(foot_on, leave=reader_bars_ms, fn(o) {
     style_node(o, fn() { narrow_foot_place() }, loc="src/controls/reader_node.pion@ui")
     o.over(.Is(true), loc="src/controls/reader_node.pion@ui") |> ignore
     let foot_edge_h = fn(_ : view::View) { room().1 + narrow_bar_off + 72.0 }
@@ -1312,7 +1342,7 @@ fn reader_narrow_chrome(parent : view::View, r : Reading, file : ViewerFile, bac
         glass::liquid_capsule_decorate(card, tone=glass::LiquidCapsuleTone::Panel, sharing=false, glass=fn(_) { narrow_panel_glass(paper()) }, shadow=glass_overlay_shadow, solid_edge=glass::liquid_overlay_solid_edge, clips=true)
         .alpha(.By(fn() { shown(card) }), loc="src/controls/reader_node.pion@ui")
         .offset(.By(fn() { (0.0, narrow_bars_step * (desk_whole - shown(card))) }), loc="src/controls/reader_node.pion@ui")
-        .presses(.By(fn() { r.chrome.get() }))
+        .presses(.By(foot_on))
         |> ignore
         // its chapter, with 上一章 and 下一章
         card.show(fn() { chapters().length() > 0 }, fn(c) {
