@@ -51,6 +51,10 @@ pub fn PlaneInbox::recv_next(self : PlaneInbox, delay_ms : Int64) -> Result[Opti
 }
 
 fn Plane::dispatch_probe_ask(self : Plane, w : World, inbox : PlaneInbox) -> Unit {
+  self.dispatch_probe_ask_at(inbox, clock_monotonic_us() / 1000L, clock_now_ms(w) / 1000L)
+}
+
+fn Plane::dispatch_probe_ask_at(self : Plane, inbox : PlaneInbox, now : Int64, secs : Int64) -> Unit {
   let pending = inbox.probe_ask.lock()
   if pending.is_none() {
     inbox.probe_ask.unlock()
@@ -60,7 +64,9 @@ fn Plane::dispatch_probe_ask(self : Plane, w : World, inbox : PlaneInbox) -> Uni
   inbox.probe_ask.unlock()
   match pending {
     Some(Ask(ws, peer, request, bytes, allow_rig, reply)) => {
-      self.ask(ws, peer, decoded(request), match bytes { Some(b) => Some(b.to_bytes()); None => None }, None, reply, clock_monotonic_us() / 1000L, clock_now_ms(w) / 1000L, allow_rig=allow_rig)
+      // Low-priority health probes use the background per-peer slot budget so they never crowd out
+      // foreground user/agent RPCs during startup or load spikes.
+      self.ask(ws, peer, decoded(request), match bytes { Some(b) => Some(b.to_bytes()); None => None }, None, reply, now, secs, allow_rig=allow_rig, background=true)
     }
     _ => ()
   }

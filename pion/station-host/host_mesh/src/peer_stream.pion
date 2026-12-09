@@ -480,6 +480,7 @@ fn refuse_left(message : PlaneMessage) -> Unit {
   match message {
     AskFile(_,_,_,handle,size,_,_,reply) => { let _ = station_sys::ReadOnlyFile::{handle:handle,size:size}.close(); reply.tell(gone) }
     Ask(_,_,_,_,_,reply) => reply.tell(gone)
+    AskBackground(_,_,_,_,_,reply) => reply.tell(gone)
     ConnectorStream(_,_,_,body,_,reply) => { close_connector_body(body); reply.tell(gone) }
     List(_,_,reply) => reply.tell(gone)
     Fanout(_,_,_,reply) => reply.tell(gone)

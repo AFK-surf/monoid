@@ -15,6 +15,8 @@ pub enum PlaneMessage {
   Completion(Int64,String,String,Option[String])
   List(Option[String],String,Reply)
   Ask(Option[String],String,String,Option[String],Bool,Reply)
+  // Background-budget ask (same wire/semantics as `Ask`, counted against `MAX_BACKGROUND_PER_PEER`).
+  AskBackground(Option[String],String,String,Option[String],Bool,Reply)
   // An ask with a file's bytes after its head (peer_stream.pion `ask_file`): handle, size, allow_rig, keep_on_no_bytes.
   AskFile(Option[String],String,String,Int64,Int64,Bool,Bool,Reply)
   // Methods, `describe`, the queue and its wake; those of the methods whose bytes are written into a file, where, and
@@ -218,6 +220,16 @@ pub fn PlaneInbox::list(self : PlaneInbox, ws : Option[String], name : String) -
 pub fn PlaneInbox::ask_to(self : PlaneInbox, ws : Option[String], peer : String, request : base_codec::Json, bytes : Option[Bytes], to : Reply, allow_rig : Bool = false) -> Bool {
   let raw=match bytes { Some(b) => Some(b.to_string()); None => None }
   let message=PlaneMessage::Ask(ws,peer,base_codec::json_stringify(request),raw,allow_rig,to)
+  if self.input.send(move message) { return true }
+  to.tell(Err("station mesh stopped"))
+  false
+}
+
+// Same as `ask_to`, but accounted against the per-peer background sync budget (`MAX_BACKGROUND_PER_PEER`)
+// so periodic/startup syncs never saturate ordinary foreground slots for user or agent requests.
+pub fn PlaneInbox::ask_background_to(self : PlaneInbox, ws : Option[String], peer : String, request : base_codec::Json, bytes : Option[Bytes], to : Reply, allow_rig : Bool = false) -> Bool {
+  let raw=match bytes { Some(b) => Some(b.to_string()); None => None }
+  let message=PlaneMessage::AskBackground(ws,peer,base_codec::json_stringify(request),raw,allow_rig,to)
   if self.input.send(move message) { return true }
   to.tell(Err("station mesh stopped"))
   false
@@ -773,6 +785,7 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
       }
       Ok(Some(List(ws,name,reply))) => p.lookup(ws,name,reply,clock_monotonic_us()/1000L,clock_now_ms(w)/1000L)
       Ok(Some(Ask(ws,peer,request,bytes,allow_rig,reply))) => p.ask(ws,peer,decoded(request),match bytes { Some(b) => Some(b.to_bytes()); None => None },None,reply,clock_monotonic_us()/1000L,clock_now_ms(w)/1000L,allow_rig=allow_rig)
+      Ok(Some(AskBackground(ws,peer,request,bytes,allow_rig,reply))) => p.ask(ws,peer,decoded(request),match bytes { Some(b) => Some(b.to_bytes()); None => None },None,reply,clock_monotonic_us()/1000L,clock_now_ms(w)/1000L,allow_rig=allow_rig,background=true)
       Ok(Some(AskFile(ws,peer,request,handle,size,allow_rig,keep_nb,reply))) => p.ask(ws,peer,decoded(request),None,None,reply,clock_monotonic_us()/1000L,clock_now_ms(w)/1000L,source=Some(station_sys::ReadOnlyFile::{handle:handle,size:size}),allow_rig=allow_rig,keep_on_no_bytes=keep_nb)
       Ok(Some(Serve(methods,describe,queue,wake,spooled,dir,gate))) => p.serve(methods.split(","),decoded(describe),queue,wake,if spooled=="" { [] } else { spooled.split(",") },dir,gate)
       Ok(Some(Answered(token,result,chat))) => p.answered(token,result,chat)

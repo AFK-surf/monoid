@@ -56,7 +56,7 @@ test "Hub mailbox sends the workspace and its own message ID" {
   p.hub_peer_tell(HubAsk::{
     ws: "w1", peer: "peer-test", request, listed: None,
     answer: Reply::{ queue: ReplyQueue::new(2), token: 0L, wake: 0L },
-    fallback: true, telling: false, deadline: 0L,
+    fallback: true, telling: false, background: true, deadline: 0L,
   }, 0L)
   let frame = match p.hub.outbox[0] { HubText(t) => decoded(t); _ => panic("expected mailbox frame") }
   debug_assert(hub_text(frame, "workspace") == "w1", "the workspace is the admitted workspace")

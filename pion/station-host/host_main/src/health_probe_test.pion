@@ -244,6 +244,85 @@ test "parity(ops-health): peer probe filters formerly alias, times out on real d
   let parsed = match base_codec::json_parse(raw_json) { Ok(j) => j; Err(e) => panic(e) }
   let lp = match base_codec::json_get(parsed, "loopLag") { Some(j) => j; None => panic("loopLag missing") }
   debug_assert(match base_codec::json_get(lp, "maxMs") { Some(base_codec::Json::Num(v, _)) => v >= 200.0; _ => false }, "loopLag.maxMs reflects 200ms between-heartbeat event stall")
+
+  // 7) Fake-clock scheduler test (`advance_peer_probe_heartbeat` + `run_live_peer_probe_once`):
+  //    (a) Failed probe records ok=false (including closed-fallback Hub `"the Hub is not connected"`);
+  //    (b) Mesh disconnects and reconnects while local background slots return `PEER_TRANSPORT_BUSY`:
+  //        scheduler clears `pending_reprobe` and advances `next_probe_ms` by 5m, worker leaves existing
+  //        `peerProbe` untouched, restores `last_probe_at`, and arms bounded `PEER_PROBE_BUSY_RETRY_MS`;
+  //    (c) Before `PEER_PROBE_BUSY_RETRY_MS` elapses, heartbeat does NOT hot-spin;
+  //    (d) Once `PEER_PROBE_BUSY_RETRY_MS` elapses (298s before 5m heartbeat) and slots drain, heartbeat
+  //        re-triggers the probe, recovers `peerProbe.ok=true`, clears `busy_retry_at`, and settles back
+  //        to the 5m cadence.
+  let sched_mon = HealthMonitor::new()
+  let mut sched_clock = 100000L
+  let sched_now = fn() -> Int64 { sched_clock }
+  let sched_mode : Array[String] = ["hub_disconnected"]
+  let sched_tp = ProbeTransport::{
+    on_mesh: fn() -> Bool { true },
+    sample_peer_rtts: fn() -> Array[(String, Double)] { [] },
+    ask_describe: fn(_ws : String, _peer : String, q : host_mesh::ReplyQueue, tok : Int64) -> Bool {
+      if sched_mode[0] == "hub_disconnected" {
+        let _ = q.send(host_mesh::PeerReply::{ token: tok, result: Err("the Hub is not connected"), unreached: true, stopped: false, stopping: false, no_bytes: false })
+      } else if sched_mode[0] == "busy" {
+        let _ = q.send(host_mesh::PeerReply::{ token: tok, result: Err(host_mesh::PEER_TRANSPORT_BUSY), unreached: true, stopped: false, stopping: false, no_bytes: false })
+      } else {
+        sched_clock += 7L
+        let ans = host_mesh::PeerAnswer::of(base_codec::json_obj([("ok", base_codec::json_bool(true))]), None)
+        let _ = q.send(host_mesh::PeerReply::{ token: tok, result: Ok(ans), unreached: false, stopped: false, stopping: false, no_bytes: false })
+      }
+      true
+    },
+  }
+  let mut s_last_on = false
+  let mut s_pending = false
+  let mut s_next = 0L
+  // (a) Initial attach while Hub is genuinely disconnected -> records ok=false with disconnect reason.
+  let (f0, a0, p0, n0) = advance_peer_probe_heartbeat(true, s_last_on, s_pending, sched_clock, sched_mon, s_next)
+  s_last_on = true; s_pending = p0; s_next = n0
+  debug_assert(f0 && a0 && !s_pending && s_next == 100000L + station_ops::PEER_PROBE_HEARTBEAT_MS, "initial attach schedules probe")
+  match run_live_peer_probe_once(dir, sched_tp, stop, sched_mon, sched_now, a0) {
+    Some(pr) => debug_assert(!pr.ok && pr.error == Some("the Hub is not connected"), "disconnected Hub failure is preserved")
+    None => panic("expected disconnect probe failure")
+  }
+  debug_assert(sched_mon.busy_retry_at_ms() == 0L, "real disconnect does not arm busy retry")
+  // (b) Mesh drops at +10s, then reconnects at +20s while background slots are busy.
+  sched_clock = 110000L
+  let (fd, _, pd, nd) = advance_peer_probe_heartbeat(false, s_last_on, s_pending, sched_clock, sched_mon, s_next)
+  s_last_on = false; s_pending = pd; s_next = nd
+  debug_assert(!fd, "offline heartbeat does not fire")
+  sched_clock = 120000L
+  let (fr, ar, pr_pend, nr) = advance_peer_probe_heartbeat(true, s_last_on, s_pending, sched_clock, sched_mon, s_next)
+  s_last_on = true; s_pending = pr_pend; s_next = nr
+  debug_assert(fr && !ar && !s_pending && s_next == 120000L + station_ops::PEER_PROBE_HEARTBEAT_MS, "reconnect fires and advances next_probe_ms by 5m")
+  sched_mode[0] = "busy"
+  debug_assert(run_live_peer_probe_once(dir, sched_tp, stop, sched_mon, sched_now, ar) is None, "busy probe returns None")
+  debug_assert(sched_mon.last_probe_at_ms() == 100000L, "busy probe restored previous last_probe_at")
+  debug_assert(sched_mon.busy_retry_at_ms() == 120000L + PEER_PROBE_BUSY_RETRY_MS, "busy probe armed bounded retry timestamp")
+  match sched_mon.current_peer_probe() {
+    Some(pr) => debug_assert(!pr.ok && pr.error == Some("the Hub is not connected"), "busy refusal did not overwrite prior peerProbe")
+    None => panic("prior peerProbe lost")
+  }
+  // (c) Heartbeat at +1s (before PEER_PROBE_BUSY_RETRY_MS) does not fire.
+  sched_clock = 121000L
+  let (f_wait, _, p_wait, n_wait) = advance_peer_probe_heartbeat(true, s_last_on, s_pending, sched_clock, sched_mon, s_next)
+  s_pending = p_wait; s_next = n_wait
+  debug_assert(!f_wait, "heartbeat respects bounded busy retry interval")
+  // (d) Background slots drain; heartbeat at +2s (298s before 5m next_probe_ms!) re-triggers and recovers ok=true!
+  sched_mode[0] = "ok"
+  sched_clock = 120000L + PEER_PROBE_BUSY_RETRY_MS
+  let (f_retry, a_retry, p_retry, n_retry) = advance_peer_probe_heartbeat(true, s_last_on, s_pending, sched_clock, sched_mon, s_next)
+  s_pending = p_retry; s_next = n_retry
+  debug_assert(f_retry && !a_retry && !s_pending, "heartbeat re-triggers after bounded busy retry without waiting 5m")
+  match run_live_peer_probe_once(dir, sched_tp, stop, sched_mon, sched_now, a_retry) {
+    Some(pr) => debug_assert(pr.ok && pr.rtt_ms == Some(7L), "recovered meshReachable ok=true right after busy retry")
+    None => panic("expected recovery probe to succeed")
+  }
+  debug_assert(sched_mon.busy_retry_at_ms() == 0L, "recovery clears busy_retry_at")
+  sched_clock += 1000L
+  let (f_settled, _, _, _) = advance_peer_probe_heartbeat(true, s_last_on, s_pending, sched_clock, sched_mon, s_next)
+  debug_assert(!f_settled, "scheduler settled back to 5m cadence after recovery")
+
   let _ = station_sys::unlink(dir + "/mesh/cloud.json")
   let _ = station_sys::unlink(dir + "/replica/formerly.json")
 }
