@@ -3,6 +3,8 @@
 // times at once from a station, each at a fifteenth of the line (2026-10-28).
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { Effect } from "effect";
+import { chatKeptId } from "../src/drive-kept.ts";
 import type { HttpResponse } from "../src/host.ts";
 import { call } from "./helpers.ts";
 import { base, started, stationLater } from "./station-fixture.ts";
@@ -123,4 +125,35 @@ test("station.file progress frames and terminal ok carry conn/authGen and emit i
   }
 
   core.close();
+});
+
+test("station.file keep: a cached prefix stays counted when the resumed range header arrives", async () => {
+  const { host, core } = await started(base());
+  try {
+    const ui = core.connect();
+    const args = { station: "ws/st", key: "k1", name: "resume.png", keep: true, progress: true, size: 10_000 };
+    const prefix = 6_000;
+    const id = chatKeptId(args.station, args.key, args.name);
+    await Effect.runPromise(core.inner.driveKept.keep(id, "chat", 0, args.size, "image/png", 0, new Uint8Array(prefix)));
+    stationLater(host, (request) => {
+      const url = new URL(request.url);
+      if (!url.pathname.endsWith("/sessions/k1/parts") || url.searchParams.get("name") !== args.name) return undefined;
+      assert.equal(url.searchParams.get("offset"), String(prefix));
+      return Promise.resolve({
+        status: 200,
+        headers: [["content-type", "image/png"], ["stillfail-total", String(args.size)]],
+        body: new Uint8Array(args.size - prefix),
+      });
+    });
+
+    call(core, ui, 10, "station.file", args);
+    await host.settle();
+    const frames = host.takeEmitted().map(([, m]) => m as { id?: number; value?: { loaded: number; total?: number | null }; bytes?: Uint8Array }).filter((m) => m.id === 10);
+    assert.equal(frames.at(-1)?.bytes?.length, args.size);
+    const loaded = frames.flatMap((m) => m.value ? [m.value.loaded] : []);
+    assert.equal(loaded[0], prefix);
+    assert.deepEqual(loaded, [...loaded].sort((a, b) => a - b));
+  } finally {
+    core.close();
+  }
 });

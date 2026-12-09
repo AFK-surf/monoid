@@ -34,7 +34,7 @@ fn ClientCore::chat_part_k(
   no_hedge : Bool = false,
   heard : Option[(Int64) -> Unit] = None,
   sink : Option[(Bytes) -> Unit] = None,
-  on_head : Option[(PartHead) -> Unit] = None,
+  on_head : Option[(PartHead, Int64) -> Unit] = None,
   lane : Option[Int] = None,
   foreground : Option[() -> Option[Int]] = None,
 ) -> Unit {
@@ -47,7 +47,7 @@ fn ClientCore::chat_part_k(
               Ok(got) => k(Ok((got.head, got.bytes)))
               Err(f) => k(Err(f))
             }
-          }, quiet=quiet, no_hedge=no_hedge, heard=heard, sink=sink, said=on_head, lane=file_attempt_lane(lane, foreground, 0))
+          }, quiet=quiet, no_hedge=no_hedge, heard=heard, sink=sink, said=match on_head { Some(f) => Some(fn(h : PartHead) -> Unit { f(h, 0L) }); None => None }, lane=file_attempt_lane(lane, foreground, 0))
         })
       }
       Some(listed) => {
@@ -68,7 +68,7 @@ fn ClientCore::chat_part_k(
             let on_part_head = fn(h : PartHead) -> Unit {
               said(h)
               match on_head {
-                Some(f) => f(h)
+                Some(f) => f(h, before)
                 None => ()
               }
             }

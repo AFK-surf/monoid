@@ -2651,7 +2651,7 @@ pub fn Viewer::upgrading(self : Viewer) -> Bool {
 ///|
 /// An image loading its initial bytes or upgrading from its preview to its whole image.
 pub fn Viewer::image_loading(self : Viewer) -> Bool {
-  self.coming() || self.upgrading()
+  (self.coming() && !self.told_of()) || self.upgrading()
 }
 
 ///|

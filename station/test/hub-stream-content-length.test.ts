@@ -62,6 +62,8 @@ async function runBridgeCase(answer: Answer): Promise<HubStreamFrame[]> {
     const cloud = new Cloud(data, false);
     const sent: HubStreamFrame[] = [];
     let onBinary: ((b: Uint8Array) => void) | null = null;
+    let onRes!: () => void;
+    const resSeen = new Promise<void>((resolve) => { onRes = resolve; });
     const fakeHub = {
       station: STATION,
       onBinaryFrame(fn: (b: Uint8Array) => void) {
@@ -71,7 +73,10 @@ async function runBridgeCase(answer: Answer): Promise<HubStreamFrame[]> {
       onDisconnected() { return () => {}; },
       sendBinary(bytes: Uint8Array) {
         const f = decodeHubStream(bytes);
-        if (f) sent.push(f);
+        if (f) {
+          sent.push(f);
+          if (f.kind === "RES" || f.kind === "RST") onRes();
+        }
         return true;
       },
     } as unknown as HubClient;
@@ -97,10 +102,7 @@ async function runBridgeCase(answer: Answer): Promise<HubStreamFrame[]> {
       },
       body: EMPTY_HUB_BODY,
     }));
-    // Wait for async answer + optional compression to flush RES frame(s).
-    for (let i = 0; i < 50 && !sent.some((f) => f.kind === "RES"); i++) {
-      await new Promise((r) => setTimeout(r, 10));
-    }
+    await resSeen;
     bridge.stop();
     return sent;
   } finally {

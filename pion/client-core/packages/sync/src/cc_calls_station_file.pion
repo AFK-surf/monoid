@@ -387,12 +387,12 @@ fn ClientCore::station_file_parts(
   }, heard=Some(fn(loaded : Int64) -> Unit {
     let t = if head_total[0] > 0L { Some(head_total[0]) } else if size[0] > 0L { Some(size[0]) } else { None }
     progress(from + loaded, t)
-  }), on_head=Some(fn(h : PartHead) -> Unit {
+  }), on_head=Some(fn(h : PartHead, before : Int64) -> Unit {
     if h.total > 0L {
       let was_known = head_total[0] > 0L
       head_total[0] = h.total
-      if from == 0L || !was_known {
-        progress(from, Some(h.total))
+      if (from == 0L && before == 0L) || !was_known {
+        progress(from + before, Some(h.total))
       }
     }
   }))

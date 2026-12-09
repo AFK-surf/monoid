@@ -4509,7 +4509,7 @@ test "viewer on the tree, Android phone: upgrading from preview to full image im
     t.draw()
     t.run_for(ui::move_most_ms)
   }
-  let vw = collections::opt_unwrap(sfbase::viewer.get())
+  let vw = match sfbase::viewer.get() { Some(x) => x; None => panic("vw none") }
   if !(vw.previewed.get() && !vw.coming() && !vw.upgrading()) {
     panic("expected previewed state before upgrade")
   }
@@ -4562,4 +4562,120 @@ test "viewer on the tree, Android phone: upgrading from preview to full image im
     panic("expected download tool restored after upgrade completes")
   }
   if !(t.audit() == []) { panic("audit failed after Android upgrade completion") }
+}
+
+///|
+test "viewer on the tree: iPhone Duo system bars show floating image load & upgrade progress, while too-big idle GIF stays silent" {
+  new_run()
+  let base = sffixture::fixture("chat-preview-step")
+  let init_said : signals::Ref[Option[(codec::Json) -> Unit]] = signals::ref_new(Option::None)
+  let init_done : signals::Ref[Option[() -> Unit]] = signals::ref_new(Option::None)
+  let up_said : signals::Ref[Option[(codec::Json) -> Unit]] = signals::ref_new(Option::None)
+  let up_done : signals::Ref[Option[() -> Unit]] = signals::ref_new(Option::None)
+  let src : sfbase::Source = sfbase::Source::{ ..base, read_going: fn(name, params, on_value, done) {
+    if name == "station.file" {
+      let is_preview = match params {
+        codec::Json::Object(m) => collections::ordered_map_get_mapkey(m, "preview") == Some(codec::Json::True)
+        _ => false
+      }
+      if is_preview {
+        init_said.v = Some(on_value)
+        init_done.v = Some(fn() {
+          (base.read_going)(name, params, on_value, fn(res) {
+            match res {
+              Ok((_, b)) => done(Ok((codec::Json::Object(collections::ordered_map_from_array([("type", codec::Json::String("image/png")), ("preview", codec::Json::True)])), b)))
+              Err(e) => done(Err(e))
+            }
+          })
+        })
+      } else {
+        up_said.v = Some(on_value)
+        up_done.v = Some(fn() { (base.read_going)(name, params, on_value, done) })
+      }
+    } else {
+      (base.read_going)(name, params, on_value, done)
+    }
+  } }
+  // 1) iPhone Duo with native system bars: initial load (pre-header -> partial bytes) & preview -> whole upgrade
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=951.0, h=669.0, platform=1, nav_able=true, loc="src/sfapp/preview_tree_wbtest.mbt:duo_progress@stillfail")
+  t.post(hostapi::system_channel, "{\"bars\":{\"top\":0,\"bottom\":20,\"left\":0,\"right\":84}}")
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  let v0 = match sfbase::viewer.get() { Some(x) => x; None => panic("v0 none") }
+  // Ensure we test the preview->whole path on a fresh big image if chat-preview-step's first file was small
+  if init_said.v is Option::None {
+    sfbase::viewer.set(Option::None)
+    t.draw()
+    let big = sfbase::Attachment::{ ..v0.file, size: 4096000.0 }
+    sfbase::open_preview("ws1/st1", "s-c1", big)
+    t.draw()
+    t.run_for(ui::move_most_ms)
+  }
+  let vw = match sfbase::viewer.get() { Some(x) => x; None => panic("vw none") }
+  if !(sf::native_on() && vw.image_loading() && !sfbase::bar_as_nodes(vw, 951.0)) {
+    panic("Duo initial load must use native bars and report image_loading")
+  }
+  let init_bars = t.all(.ProgressBar)
+  if !(init_bars.length() == 1 && init_bars[0].value == "" && init_bars[0].range == None && t.find(sf::t("common.opening")) is Some(_)) {
+    panic("Duo initial load must show floating 正在打开 + sweeping bar before first bytes arrive")
+  }
+  if !(t.audit() == []) { panic("audit failed during Duo initial indeterminate pill") }
+  // Partial bytes arrive on Duo initial load
+  let fn_init_said = match init_said.v { Some(x) => x; None => panic("init_said none") }
+  fn_init_said(codec::Json::Object(collections::ordered_map_from_array([
+    ("loaded", codec::Json::Number(1024.0, Option::None)),
+    ("total", codec::Json::Number(4096.0, Option::None)),
+  ])))
+  t.draw()
+  let init_det = t.all(.ProgressBar)
+  if !(init_det.length() == 1 && init_det[0].value == "25%" && t.find("1 KB / 4 KB") is Some(_)) {
+    panic("Duo initial load must show determinate 25% + 1 KB / 4 KB once progress arrives")
+  }
+  if !(t.audit() == []) { panic("audit failed during Duo initial determinate pill") }
+  // Preview settles -> pill clears
+  let fn_init_done = match init_done.v { Some(x) => x; None => panic("init_done none") }
+  fn_init_done()
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  if !(vw.previewed.get() && !vw.image_loading() && t.all(.ProgressBar).length() == 0) {
+    panic("Duo preview settled must hide floating progress pill")
+  }
+  // Upgrade to whole image (查看原图) on Duo -> pill reappears pre-header -> determinate -> clears
+  vw.want_whole()
+  t.draw()
+  if !(vw.upgrading() && vw.image_loading() && t.find(sf::t("common.opening")) is Some(_) && t.all(.ProgressBar).length() == 1) {
+    panic("Duo upgrade must show floating 正在打开 pill before first bytes arrive")
+  }
+  if !(t.audit() == []) { panic("audit failed during Duo upgrade indeterminate pill") }
+  let fn_up_said = match up_said.v { Some(x) => x; None => panic("up_said none") }
+  fn_up_said(codec::Json::Object(collections::ordered_map_from_array([
+    ("loaded", codec::Json::Number(2048.0, Option::None)),
+    ("total", codec::Json::Number(8192.0, Option::None)),
+  ])))
+  t.draw()
+  if !(t.find("2 KB / 8 KB") is Some(_)) {
+    panic("Duo upgrade must show determinate 2 KB / 8 KB")
+  }
+  let fn_up_done = match up_done.v { Some(x) => x; None => panic("up_done none") }
+  fn_up_done()
+  t.draw()
+  t.run_for(motion::progress_known_ms)
+  if !(!vw.upgrading() && !vw.image_loading() && t.all(.ProgressBar).length() == 0) {
+    panic("Duo upgrade completion must clear floating progress pill")
+  }
+  if !(t.audit() == []) { panic("audit failed after Duo upgrade completion") }
+
+  // 2) Android narrow phone: 17 MiB GIF (too big, no preview -> told_of) must NOT show 正在打开 while idle
+  new_run()
+  let t2 = ui::Tester::new(fn(c) { view(c, base) }, tree=app_tree(base), w=390.0, h=844.0, platform=2, loc="src/sfapp/preview_tree_wbtest.mbt:idle_big_gif@stillfail")
+  t2.draw()
+  let big_gif = sfbase::Attachment::{ ..v0.file, name: "huge.gif", path: "huge.gif", size: sfbase::big_file * 2.0 }
+  sfbase::open_preview("ws1/st1", "s-c1", big_gif)
+  t2.draw()
+  t2.run_for(ui::move_most_ms)
+  let vw2 = match sfbase::viewer.get() { Some(x) => x; None => panic("vw2 none") }
+  if !(vw2.told_of() && !vw2.image_loading() && t2.find(sf::t("common.opening")) is Option::None && t2.all(.ProgressBar).length() == 0) {
+    panic("idle too-big GIF must not report image_loading or show 正在打开")
+  }
 }

@@ -659,6 +659,14 @@ fn image_layer(n : view::View, src : Source, vw : Viewer, stage : () -> (Double,
     marks_said()
     !marking.on && vw.whole_offered() && !vw.image_loading() && vw.bars_shown()
   }, fn(h) { whole_offer_node(h, vw, fn() { (sf::viewer_host().room)().1 }, fn() { vw.shown_on(h) }) })
+  // (beside system bars such as iPhone Duo, no own floating/top bar is mounted: show image load & upgrade progress
+  // in a centered floating Liquid Glass capsule above the bottom inset, sharing the same foot slot as 查看原图)
+  n.show(fn() {
+    marks_said()
+    !marking.on && !vw.own_bar() && vw.shown_kind() == Some(KImage) && vw.image_loading()
+  }, fn(h) {
+    sf::viewer_coming_pill_node(h, fn() { vw.got.get() }, fn() { vw.file.size }, fn() { sf::page_viewer_ink() }, fn() { sf::viewer_page_glass() }, fn() { (sf::viewer_host().room)().1 }, fn(node) { vw.shown_on(node) }, loc="src/sfbase/viewer_tree.pion@stillfail") |> ignore
+  }, loc="src/sfbase/viewer_tree.pion@stillfail")
   // (the ways to the pictures beside it, its nodes, while it is not marked: a picture's, one too big to show too)
   n.show(fn() {
     marks_said()
