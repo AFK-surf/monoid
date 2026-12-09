@@ -535,7 +535,7 @@ pub fn start_live_connects(
         Ok(xs) => xs
         Err(e) => {
           io_eprintln(w, "connects: config.json unreadable during reload; keeping running workers: " + e)
-          return true
+          return false
         }
       }
       let now : Array[String] = []
