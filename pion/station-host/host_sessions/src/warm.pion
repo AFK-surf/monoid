@@ -553,16 +553,37 @@ fn end_foreign_runners(runners : String) -> Array[String] {
 /// Reaps every live `stillfail-runner` recorded under `<data>/run/runners` and `<data>/run/model-runners`
 /// via its runner socket (`signal(KILL, group=true)` + `done` + exit wait). Intended for test harness
 /// teardown before removing `<data>` so detached warm/handover/model runners never survive as CI orphans.
-pub fn reap_left_runners_in_dir(data : String) -> Unit {
-  if station_sys::os_name() == "win32" { return }
+/// Returns any non-self reap failure descriptions (empty when all runners exited cleanly).
+pub fn reap_left_runners_in_dir(data : String) -> Array[String] {
+  let failures : Array[String] = []
+  if station_sys::os_name() == "win32" { return failures }
+  let self_pid = host_shim::pid()
   for runners in [station_drivers::runners_dir(data, "/"), model_runners_dir(data)] {
     let names = match read_runners_dir_strict(runners) { Ok(v) => v; Err(_) => continue }
     for name in names {
       if !name.ends_with(".json") { continue }
       let id = name.slice(0, name.length() - 5)
-      let _ = end_left_runner_hard(runners, id)
+      match end_left_runner_hard(runners, id) {
+        Ok(()) => ()
+        Err(e) => {
+          // In-process mock runners in tests record `runner: getpid()` and tear down their own socket.
+          let mut is_self = false
+          match station_sys::read_file_strict(runners + "/" + name) {
+            Ok(b) => match base_codec::json_parse(b.to_string()) {
+              Ok(doc) => match base_codec::json_get(doc, "runner") {
+                Some(Num(n, _)) if self_pid > 1 && n.to_int() == self_pid => { is_self = true }
+                _ => ()
+              }
+              Err(_) => ()
+            }
+            Err(_) => ()
+          }
+          if !is_self { failures.push(id + ": " + e) }
+        }
+      }
     }
   }
+  failures
 }
 
 let RUNNER_TAKEUP_DIRTY_LIMIT : Int = 64

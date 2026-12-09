@@ -28,7 +28,8 @@ fn msl_rm_tree(path : String) -> Unit {
 }
 
 fn msl_cleanup_runners(data : String) -> Unit {
-  host_sessions::reap_left_runners_in_dir(data)
+  let errs = host_sessions::reap_left_runners_in_dir(data)
+  rig_assert(errs.length() == 0, "reap model-server runners cleanly: " + errs.join("; "))
 }
 
 fn msl_read_live_runners(data : String) -> Array[(String, Int, Int)] {
@@ -206,6 +207,7 @@ fn suite_model_server_live_e2e(w : World) -> Unit {
 
   msl_cleanup_runners(data)
   rig_assert(station_sys::proc_kill_is_esrch(station_sys::proc_kill(first_rpid, station_sys::SIG_PROBE, false)), "model-server stillfail-runner pid exited after cleanup")
+  rig_assert(station_sys::proc_kill_is_esrch(station_sys::proc_kill(first_pgid, station_sys::SIG_PROBE, true)), "model-server child process group exited after cleanup")
   let _ = setenv("PATH".as_cstr(), old_path.as_cstr(), 1)
   msl_rm_tree(root)
 }

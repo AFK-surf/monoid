@@ -792,6 +792,7 @@ fn HubTestRig::close(self : HubTestRig) -> Unit {
   self.box.release(self.w)
   // Reap any warm/detached stillfail-runner daemons before deleting self.data so
   // test runs leave zero orphan stillfail-runner processes for CI Post job cleanup.
-  host_sessions::reap_left_runners_in_dir(self.data)
+  let reap_errs = host_sessions::reap_left_runners_in_dir(self.data)
+  rig_assert(reap_errs.length() == 0, "reap_left_runners_in_dir failed: " + reap_errs.join("; "))
   let _ = (station_jobs::sys_fs().remove_dir_all)(self.data)
 }
