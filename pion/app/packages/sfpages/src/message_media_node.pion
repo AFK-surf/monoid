@@ -303,14 +303,27 @@ fn image_coming_node(parent : view::View, src : sfbase::Source, place : MessageF
         coming_room()
       } else if corner == sf::message_file_corner {
         coming_room().then(ui::style(p=sf::room_of(paint::capsule_in(sf::message_file_corner, h))))
+      } else if corner < h / 2.0 + 4.0 {
+        // Outer corner (e.g. quote_picture_corner = 10) is too square for an h-tall pill/circle in its corner; center cleanly.
+        ui::style(w=.Full, h=.Full, justify=.JCenter, align=.ACenter)
       } else {
         coming_room().then(ui::style(p=sf::capsule_fit_room(corner, h, coming_alone_in)))
       }
     }, loc="src/sfpages/message_media_node.pion@stillfail")
-    room.show(at_once=true, fn() { shown.get() && how_far() is Some(_) }, fn(pill) {
+    room.show(at_once=true, fn() { shown.get() && which() != 0 }, fn(pill) {
+      let mode = fn() {
+        match how_far() {
+          Some((_, Some(_))) => 2
+          Some((_, Option::None)) => 1
+          Option::None => 0
+        }
+      }
       sf::style_node(pill, fn() {
         let h = coming_pill_high(pill.words_scale())
-        if h == coming_pill_h {
+        if mode() == 0 {
+          // Waiting past coming_after_ms before first response headers arrive: compact 24x24 circular badge with centered spinner.
+          coming_pill().then(ui::style(w=.Fixed(h), h=.Fixed(h), pl=.S0, pr=.S0, justify=.JCenter))
+        } else if h == coming_pill_h {
           coming_pill()
         } else {
           let (pl, pr) = sf::media_badge_pad_for(h)
@@ -318,10 +331,10 @@ fn image_coming_node(parent : view::View, src : sfbase::Source, place : MessageF
         }
       }, loc="src/sfpages/message_media_node.pion@stillfail")
       pill.alpha(.By(fn() { fade.shown(pill) }), loc="src/sfpages/message_media_node.pion@stillfail") |> ignore
-      pill.pick(at_once=true, fn() { collections::opt_map_or(how_far(), false, fn(c) { c.1 is Some(_) }) }, fn(q, known) {
+      pill.pick(at_once=true, mode, fn(q, kind) {
         // (its ring and its words along the pill, as the pill lays them)
         sf::style_node(q, fn() { coming_pill_row() }, loc="src/sfpages/message_media_node.pion@stillfail")
-        if known {
+        if kind == 2 {
           let part = fn() {
             match how_far() {
               Some((n, Some(total))) => sf::dmax(0.0, sf::dmin(1.0, n / total))
@@ -341,8 +354,10 @@ fn image_coming_node(parent : view::View, src : sfbase::Source, place : MessageF
           .radius(.Is(coming_ring / 2.0), loc="src/sfpages/message_media_node.pion@stillfail")
           .edge(.Is((sf::media_badge_stroke, coming_track)), loc="src/sfpages/message_media_node.pion@stillfail")
           |> ignore
-          sf::words_node(q, fn() { sf::file_size(collections::opt_map_or(how_far(), 0.0, fn(c) { c.0 })) }, fn() { coming_words }, loc="src/sfpages/message_media_node.pion@stillfail")
-          |> ignore
+          if kind == 1 {
+            sf::words_node(q, fn() { sf::file_size(collections::opt_map_or(how_far(), 0.0, fn(c) { c.0 })) }, fn() { coming_words }, loc="src/sfpages/message_media_node.pion@stillfail")
+            |> ignore
+          }
         }
       }, loc="src/sfpages/message_media_node.pion@stillfail")
       |> ignore

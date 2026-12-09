@@ -387,8 +387,18 @@ export function install(): void {
           let type = "";
           for (let at = 0; !size || at < size;) {
             const from = at;
+            let headTotal = size;
             const part: Extract<Call, { kind: "stationFilePart" }> = { kind: "stationFilePart", station: c.station, key: c.key, name: c.name, offset: at, length: size ? Math.min(DOWNLOAD_PART, size - at) : DOWNLOAD_PART, progress: true, stream: false, keep: size, ...(c.from !== undefined ? { from: c.from } : {}) };
-            const got = yield* Effect.result(handlers.stationFilePart!(inner, part, (v) => progress({ loaded: from + ((v as { loaded: number }).loaded ?? 0), total: size }), at_, ctx));
+            const got = yield* Effect.result(runChatPart(inner, part, (v) => {
+              const t = headTotal > 0 ? headTotal : size > 0 ? size : null;
+              progress({ loaded: from + ((v as { loaded: number }).loaded ?? 0), total: t });
+            }, ctx, (h, before) => {
+              if (h.total > 0) {
+                const wasKnown = headTotal > 0;
+                headTotal = h.total;
+                if ((from === 0 && before === 0) || !wasKnown) progress({ loaded: from + before, total: headTotal });
+              }
+            }));
             if (got._tag === "Failure") {
               if (at === 0 && got.failure.code === "unsupported") return yield* whole;
               return yield* Effect.fail(got.failure);
@@ -453,9 +463,11 @@ export function install(): void {
             const got = yield* Effect.result(inner.stations.requests.previewPart(addr, c.key, c.name, from, total > 0 ? Math.min(DOWNLOAD_PART, total - from) : DOWNLOAD_PART, ctx, (piece) => {
               came.push(piece);
               cameBytes += piece.length;
-              progress({ loaded: from + cameBytes, total: head?.total ?? total });
+              const t = head?.total ?? total;
+              progress({ loaded: from + cameBytes, total: t > 0 ? t : null });
             }, (h) => {
               head = h;
+              if (h.total > 0 && (from === 0 || total === 0)) progress({ loaded: from, total: h.total });
             }));
             const said = got._tag === "Success" ? got.success : (head as { type: string; total: number; version: number | null } | null);
             const bytes = joined(came);
@@ -541,13 +553,13 @@ export function install(): void {
   // With `keep`: as `drive.read`'s, a chat's file kept by its size alone (a file sent never changes).
   // With `keep`, one a viewer opened (`from`: where) and let go of before all of it was kept is brought all the same
   // (fill.ts), unless `quiet` (that bringing itself).
-  handlers.stationFilePart = (inner, call, progress, _a, ctx) => {
-    const c = call as Extract<Call, { kind: "stationFilePart" }>;
+  const runChatPart = (inner: Inner, c: Extract<Call, { kind: "stationFilePart" }>, progress: Progress, ctx: SpanContext, onHead?: (head: { type: string; total: number }, before: number) => void) => {
     // (where it was opened, written down beside what is kept of it)
     if (c.keep !== null && c.from !== undefined) inner.runner.fork(inner.driveKept.noteFrom(chatKeptId(c.station, c.key, c.name), c.from));
-    return c.keep !== null && c.quiet !== true ? Effect.ensuring(chatPart(inner, c, progress, ctx), Effect.sync(() => inner.fill.poke())) : chatPart(inner, c, progress, ctx);
+    return c.keep !== null && c.quiet !== true ? Effect.ensuring(chatPart(inner, c, progress, ctx, onHead), Effect.sync(() => inner.fill.poke())) : chatPart(inner, c, progress, ctx, onHead);
   };
-  const chatPart = (inner: Inner, c: Extract<Call, { kind: "stationFilePart" }>, progress: Progress, ctx: SpanContext) => {
+  handlers.stationFilePart = (inner, call, progress, _a, ctx) => runChatPart(inner, call as Extract<Call, { kind: "stationFilePart" }>, progress, ctx);
+  const chatPart = (inner: Inner, c: Extract<Call, { kind: "stationFilePart" }>, progress: Progress, ctx: SpanContext, onHead?: (head: { type: string; total: number }, before: number) => void) => {
     const quiet = c.quiet === true;
     const noHedge = c.noHedge === true;
     const [heard, sink] = partProgress(c, progress);
@@ -562,7 +574,7 @@ export function install(): void {
         return Effect.flatMap(parse(c.station), (addr) => {
           const acquired = acquireAutoLane(inner, addr, c.lane, quiet, c.stream, c.length);
           return Effect.map(
-            inner.stations.requests.filePart(addr, c.key, c.name, c.offset, c.length, ctx, heard, sink, undefined, quiet, noHedge, acquired.lane),
+            inner.stations.requests.filePart(addr, c.key, c.name, c.offset, c.length, ctx, heard, sink, onHead ? (h) => onHead(h, 0) : undefined, quiet, noHedge, acquired.lane),
             (got) => partAnswer(c, { type: got.type, total: got.total }, got.bytes),
           ).pipe(Effect.ensuring(Effect.sync(acquired.release)));
         });
@@ -587,7 +599,8 @@ export function install(): void {
             Effect.flatMap(parse(c.station), (addr) => {
               if (acquired === null) acquired = acquireAutoLane(inner, addr, c.lane, quiet, c.stream, c.length);
               const lane = acquired.lane !== undefined ? acquired.lane + (attempt ?? 0) : (attempt ?? 0) > 0 ? attempt : undefined;
-              return inner.stations.requests.filePart(addr, c.key, c.name, at, length, ctx, heard && ((loaded) => heard(before + loaded)), take, said, quiet, noHedge, lane);
+              const onPartHead = onHead ? (h: { type: string; total: number }) => { said(h); onHead(h, before); } : said;
+              return inner.stations.requests.filePart(addr, c.key, c.name, at, length, ctx, heard && ((loaded) => heard(before + loaded)), take, onPartHead, quiet, noHedge, lane);
             }),
           (head, at, bytes) => ((!size || head.total === size) && at + bytes.length <= head.total ? inner.driveKept.keep(id, "chat", 0, head.total, head.type, at, bytes) : Effect.void),
           (head) => head.total === size,

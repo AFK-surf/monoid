@@ -48,6 +48,10 @@ fn Plane::member_reply(self : Plane, door : Door, sid : Int64, status : Int, kin
     self.member_issue(door.conn, ZstdWhole(sid, status, hdr_str, body), mesh_door::ShellEnvelope::{ op: "zstd.compress", args: args, bytes: Some(raw) })
     return
   }
+  // A whole uncompressed body says its length (`wire.ts` `send`): a chat's picture shows how far it has come by it.
+  if !headers_has_ci(headers, "content-length") && !headers_has_ci(headers, "content-encoding") {
+    base_codec::json_obj_set(headers, "content-length", base_codec::json_str(raw.length().to_string()))
+  }
   let head = mesh_wire::encode_line(base_codec::json_obj([("status", base_codec::json_int(status)), ("headers", base_codec::json_obj(headers))]))
   self.member_issue(door.conn, AnswerWrite(sid), mesh_door::direct_istream_write(sid, station_common::bytes_concat_all([head, raw])))
 }
