@@ -2,8 +2,9 @@
 // one on a station only with that station; a shared subscription whose host is away, unusable and first.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { holdLanguage } from "../src/i18n.ts";
-import { profile as shownProfile } from "../src/present.ts";
+import { conform } from "../src/conform.ts";
+import { holdLanguage, setCurrent } from "../src/i18n.ts";
+import { profile as shownProfile, times } from "../src/present.ts";
 import { choices, models, runtimes, runnableOn, servingIn } from "../src/views/models.ts";
 import { stationProfileSummary, workspaceProfiles } from "../src/views/profiles.ts";
 import { profilesOverview } from "../src/views/profiles-overview.ts";
@@ -712,6 +713,87 @@ test("colab service profile is its own group apart from Google, without merging 
   // Neither ok nor expired (needsFix) Colab profiles enter the Gemini overview pool.
   const ov = profilesOverview(view.items, () => null, 1_900_000_000_000, 480);
   assert.equal(ov.pools.find((p) => p.title === "Gemini"), undefined);
+});
+
+test("a Colab account's machines: a row each in words on its page (its GPU's model, the rest of it, what it has cost until the quota was read), none where its station tells none", () => {
+  const now = 1_900_000_000_000;
+  const c = { now, offsetMin: 0 };
+  // (the quota read 10 minutes ago: a machine's time runs to then, never to now)
+  const checkedAt = now - 600_000;
+  const quota = (machines?: unknown[]) => ({
+    state: "ok",
+    windows: [],
+    credits: { hasCredits: true, unlimited: false, balance: "2500.00 CU" },
+    detail: "2 台运行中 · 24.70 CU/h",
+    checkedAt,
+    ...(machines !== undefined ? { machines } : {}),
+  });
+  const minute = 60_000;
+  const told = [
+    // (all three: its time, about what it used, its rate)
+    { id: "gpu-g4-s-a1", gpu: "G4", highRam: false, rateHourly: 12.35, pool: { startedAt: checkedAt - 125 * minute } },
+    // (its time alone: a station that cannot tell one machine's rate of mixed types)
+    { id: "gpu-l4-s-b2", gpu: "L4", highRam: false, pool: { startedAt: checkedAt - 45 * minute } },
+    { id: "gpu-l4-s-b3", gpu: "L4", highRam: false, pool: { startedAt: checkedAt - 20_000 } },
+    // (its rate alone: not this station's, so no time)
+    { id: "gpu-a100-s-c4", gpu: "A100", highRam: false, rateHourly: 7.5 },
+    // (none of it: not this station's, no rate)
+    { id: "gpu-t4-s-d5", gpu: "T4", highRam: true },
+    // (started after the quota was read: no time, as none can be said)
+    { id: "gpu-h100-s-e6", gpu: "H100", highRam: true, rateHourly: 25.1, pool: { startedAt: checkedAt + minute } },
+    // (in this station's pool with no start told, a rate of none)
+    { id: "gpu-x-s-f7", gpu: "B200", highRam: false, rateHourly: 0, pool: {} },
+    { id: "tpu-s-g8", gpu: "V6E1", highRam: false },
+    { id: "cpu-s-h9", gpu: null, highRam: true },
+    { id: "cpu-s-i0", gpu: null, highRam: false },
+  ];
+  // (what the page reads: the account's quota through ProfileQuota, a row's words alone)
+  const page = (q: unknown) => (conform("ProfileQuota", times(q, c)) as { ok: any }).ok;
+  const rows = (lang: "zh" | "en") => {
+    setCurrent(lang);
+    try {
+      return page(quota(told)).machines;
+    } finally {
+      setCurrent("zh");
+    }
+  };
+  assert.deepEqual(rows("zh"), [
+    { id: "gpu-g4-s-a1", title: "NVIDIA RTX PRO 6000 Blackwell", note: "G4 · 显存 96 GB", usage: "已运行 2 小时 5 分 · 约 25.73 CU · 12.35 CU/h" },
+    { id: "gpu-l4-s-b2", title: "NVIDIA L4", note: "L4 · 显存 24 GB", usage: "已运行 45 分钟" },
+    { id: "gpu-l4-s-b3", title: "NVIDIA L4", note: "L4 · 显存 24 GB", usage: "已运行不到 1 分钟" },
+    // (Colab gives A100s of 40 GB and of 80 GB: no memory said)
+    { id: "gpu-a100-s-c4", title: "NVIDIA A100", note: "A100 · 不是这台 station 启动的", usage: "7.50 CU/h" },
+    { id: "gpu-t4-s-d5", title: "NVIDIA Tesla T4", note: "T4 · 显存 16 GB · 高内存 · 不是这台 station 启动的", usage: "" },
+    { id: "gpu-h100-s-e6", title: "NVIDIA H100", note: "H100 · 显存 80 GB · 高内存", usage: "25.10 CU/h" },
+    // (a key the core does not know: Colab's word for it, nothing said of it)
+    { id: "gpu-x-s-f7", title: "B200 GPU", note: "", usage: "" },
+    { id: "tpu-s-g8", title: "v6e-1 TPU", note: "不是这台 station 启动的", usage: "" },
+    { id: "cpu-s-h9", title: "CPU", note: "高内存 · 不是这台 station 启动的", usage: "" },
+    { id: "cpu-s-i0", title: "CPU", note: "不是这台 station 启动的", usage: "" },
+  ]);
+  assert.deepEqual(rows("en").map((m: any) => [m.title, m.note, m.usage]), [
+    ["NVIDIA RTX PRO 6000 Blackwell", "G4 · 96 GB VRAM", "Running 2h 5m · about 25.73 CU · 12.35 CU/h"],
+    ["NVIDIA L4", "L4 · 24 GB VRAM", "Running 45m"],
+    ["NVIDIA L4", "L4 · 24 GB VRAM", "Running <1m"],
+    ["NVIDIA A100", "A100 · Not started by this station", "7.50 CU/h"],
+    ["NVIDIA Tesla T4", "T4 · 16 GB VRAM · High-RAM · Not started by this station", ""],
+    ["NVIDIA H100", "H100 · 80 GB VRAM · High-RAM", "25.10 CU/h"],
+    ["B200 GPU", "", ""],
+    ["v6e-1 TPU", "Not started by this station", ""],
+    ["CPU", "High-RAM · Not started by this station", ""],
+    ["CPU", "Not started by this station", ""],
+  ]);
+  // Read again later (its clock on), a quota read at the same time says the same time: nothing of it ticks.
+  assert.deepEqual(
+    (conform("ProfileQuota", times(quota(told), { now: now + 3_600_000, offsetMin: 0 })) as { ok: any }).ok.machines,
+    rows("zh"),
+  );
+  // Worded again (a quota put again as it goes out again), it says the same.
+  const once = times(quota(told), c);
+  assert.deepEqual(page(once).machines, page(times(once, c)).machines);
+  // A station of before, another provider, a list that could not be read: no machines, the page as it was.
+  assert.equal("machines" in page(quota()), false);
+  assert.deepEqual(page(quota([])).machines, []);
 });
 
 test("workspaceProfiles emits machine: true only for machine login profiles", () => {

@@ -4,6 +4,7 @@ import "dmath"
 import "sfbase"
 import "signals"
 import "ui"
+import "view"
 
 ///|
 fn gate_hang(trigger : ui::HangTrigger, end : Double, stall : Double) -> ui::Hang {
@@ -325,4 +326,87 @@ test "active_core_kind resolves static entrypoints and dual-core fallback, and h
   // Restore globals.
   core_kind_ref.v = prev_kind
   sfbase::core_mode_host.set(prev_host)
+}
+
+///|
+test "hang_summary_metric_params emits real invar worst_frame 4-bucket telemetry and frame_budget_ms_for_hz scales by Hz" {
+  // Verify refresh-rate scaling table for foreground frame work budget.
+  if !(frame_budget_ms_for_hz(144.0) == 4.5) { panic("144 Hz -> 4.5 ms") }
+  if !(frame_budget_ms_for_hz(120.0) == 4.5) { panic("120 Hz -> 4.5 ms") }
+  if !(frame_budget_ms_for_hz(90.0) == 6.5) { panic("90 Hz -> 6.5 ms") }
+  if !(frame_budget_ms_for_hz(60.0) == 8.0) { panic("60 Hz -> 8.0 ms") }
+  if !(frame_budget_ms_for_hz(0.0) == 8.0) { panic("unknown Hz -> 8.0 ms") }
+
+  // Produce a real invar HangSummary with worst_frame populated via Tester::tree + work clock + hide.
+  let now_ms : signals::Ref[Double] = signals::ref_new(100.0)
+  let label_sig : signals::Signal[String] = signals::signal("init")
+  let got_summary : signals::Ref[Option[ui::HangSummary]] = signals::ref_new(Option::None)
+  ui::set_work_clock(Some(fn() { now_ms.v }))
+  ui::on_message("stillfail_wf_probe", fn(_, _) {
+    now_ms.v = now_ms.v + 6.75
+  })
+  let t = ui::Tester::tree(
+    fn(root) {
+      root.box(fn(b) {
+        b.words(view::Live::By(fn() {
+          let s = label_sig.get()
+          if s == "heavy" {
+            now_ms.v = now_ms.v + 14.25
+          }
+          s
+        }))
+        |> ignore
+      })
+      |> ignore
+    },
+    begun=fn() {
+      ui::journal_shows("Chat")
+      ui::hang_summary_told(Some(fn(s) { got_summary.v = Some(s) }))
+    },
+  )
+  // Dirty the reactive view tree before the frame (measured in `tree_ms`) AND post an inbound
+  // message handled inside the same frame (measured in `msgs_ms`).
+  label_sig.set("heavy")
+  t.post("stillfail_wf_probe", "heavy")
+  t.frame()
+  // Advance past hide threshold and hide app to flush HangSummary through the real journal path.
+  now_ms.v = now_ms.v + 50.0
+  t.app_state(false, false)
+  ui::set_work_clock(Option::None)
+  t.dispose()
+
+  guard got_summary.v is Some(summary) else {
+    panic("expected Some(summary) flushed on app hide")
+  }
+  guard summary.worst_frame() is Some(wf) else {
+    panic("expected worst_frame() from real invar HangSummary")
+  }
+  if !(wf.total_ms >= 20.99 && wf.tree_ms >= 14.24 && wf.msgs_ms >= 6.74 && wf.paint_ms >= 0.0) {
+    panic("unexpected worst_frame buckets: total=\{wf.total_ms} tree=\{wf.tree_ms} msgs=\{wf.msgs_ms} paint=\{wf.paint_ms}")
+  }
+
+  guard hang_summary_metric_params(summary, wf.total_ms) is codec::Json::Object(top) else {
+    panic("expected object")
+  }
+  guard collections::ordered_map_get_mapkey(top, "attrs") is Some(codec::Json::Object(attrs)) else {
+    panic("expected attrs")
+  }
+  if !(collections::ordered_map_get_mapkey(attrs, "worst_frame_ms") == Some(codec::Json::Number(bar_round2(wf.total_ms), Option::None))) {
+    panic("expected worst_frame_ms in Cloud Trace attrs")
+  }
+  if !(collections::ordered_map_get_mapkey(attrs, "worst_tree_ms") == Some(codec::Json::Number(bar_round2(wf.tree_ms), Option::None))) {
+    panic("expected worst_tree_ms in Cloud Trace attrs")
+  }
+  if !(collections::ordered_map_get_mapkey(attrs, "worst_msgs_ms") == Some(codec::Json::Number(bar_round2(wf.msgs_ms), Option::None))) {
+    panic("expected worst_msgs_ms in Cloud Trace attrs")
+  }
+  if !(collections::ordered_map_get_mapkey(attrs, "worst_paint_ms") == Some(codec::Json::Number(bar_round2(wf.paint_ms), Option::None))) {
+    panic("expected worst_paint_ms in Cloud Trace attrs")
+  }
+
+  // Also verify PostHog HangSummary::json() carries all 4 buckets.
+  let ph = summary.json().stringify()
+  if !ph.contains("\"worst_frame_ms\":") || !ph.contains("\"worst_tree_ms\":") || !ph.contains("\"worst_msgs_ms\":") || !ph.contains("\"worst_paint_ms\":") {
+    panic("expected PostHog summary.json() to contain 4-bucket worst_frame fields: \{ph}")
+  }
 }

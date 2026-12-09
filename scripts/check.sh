@@ -311,7 +311,7 @@ if part ts; then
   # (cloud's lock is shared's, through the rules: cloud/src/lock.ts imports shared/lock.ts and shared/log-keep.ts)
   # (and the commands that uninstall: test/install-windows.test.ts holds the installer's processes to Windows', and
   # test/install.test.ts runs Unix' uninstall and move)
-  ts_cloud='^cloud/|^shared/(lock|log-keep|rules-runtime)\.ts$|^client/core-ts/src/lock-form\.ts$|^rules/js/|^bin/stillfail(\.ps1)?$'
+  ts_cloud='^cloud/|^shared/(lock|log-keep|release-keys|rules-runtime)\.ts$|^client/core-ts/src/lock-form\.ts$|^rules/js/|^bin/stillfail(\.ps1)?$'
   ts_core='^client/core-ts/|^web/src/core/delta\.ts$'
   # Core tests also run for Rust-only client changes. A fresh CI checkout needs both
   # their JS dependencies and the real wasm package even when no TS file changed.
@@ -379,6 +379,13 @@ if part ts; then
   if [ $tests_ran = 0 ] && touches '^scripts/pq-tls-guard\.ts$|^test/pq-tls-guard\.test\.ts$'; then
     step "pq-tls guard test" node --test test/pq-tls-guard.test.ts
   fi
+  # Release signing keys mirror SSOT cleanly across TS/Pion/Rust and Pion station release checks wire ML-DSA-87 verify_fn.
+  if touches '^shared/release-keys\.ts$|^pion/client-core/packages/vault/src/app_release\.pion$|^pion/station-main/packages/station_cli/src/update_signed\.pion$|^pion/updater/packages/updater_core/src/manifest\.pion$|^station/native/rescue/src/lifecycle\.rs$|^pion/station-host/.*\.pion$|^scripts/pq-release-guard\.ts$|^test/pq-release-guard\.test\.ts$'; then
+    step "pq-release: key parity and ML-DSA-87 verifier wiring" node scripts/pq-release-guard.ts
+  fi
+  if [ $tests_ran = 0 ] && touches '^scripts/pq-release-guard\.ts$|^test/pq-release-guard\.test\.ts$'; then
+    step "pq-release guard test" node --test test/pq-release-guard.test.ts
+  fi
   # A front is kept across updates: a change to its source closure raises GENERATION in
   # station/native/launcher/src/front.rs, or says it need not, in scripts/front-generation.json (scripts/front-generation.ts).
   # Any change may reach the closure (a package the front comes to depend on), and it reads it in a fraction of a second.
@@ -434,6 +441,9 @@ if part ts; then
   fi
   if [ $tests_ran = 0 ] && touches '^scripts/native\.ts$|^test/native-cache-retention\.test\.ts$'; then
     step "natives: cache retention keeps each slot's latest copy ahead of superseded versions" node --test test/native-cache-retention.test.ts
+  fi
+  if [ $tests_ran = 0 ] && touches '^scripts/native\.ts$|^test/native-darwin-macho\.test\.ts$'; then
+    step "natives: darwin-arm64 Mach-O LINKEDIT alignment and ld-strip workaround" node --test test/native-darwin-macho.test.ts
   fi
   if touches '^\.github/(actions/setup-mac/upkeep\.sh|test_setup_mac_upkeep\.sh)$'; then
     step "CI: macos-ci disk upkeep removes stale Pion caches and timed-out sft-* dirs" sh .github/test_setup_mac_upkeep.sh

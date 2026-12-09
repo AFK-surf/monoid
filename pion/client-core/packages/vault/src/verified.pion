@@ -51,6 +51,14 @@ pub fn VerifiedCache::check_with(self : VerifiedCache, check : Option[HostCheck]
   self.host_check = check
 }
 
+/// Calls the host verifier directly (e.g. for `"ML-DSA-87"` release manifest verification), none when unset.
+pub fn VerifiedCache::verify_host(self : VerifiedCache, alg : String, key : Bytes, sig : Bytes, msg : Bytes) -> Option[Bool] {
+  match self.host_check {
+    Some(h) => (h.check)(alg, key, sig, msg)
+    None => None
+  }
+}
+
 /// Lets go of what was found this run (`forgetVerifiedHere`); what is kept stays.
 pub fn VerifiedCache::forget_here(self : VerifiedCache) -> Unit {
   self.here.clear()

@@ -43,7 +43,7 @@ test("routes hide ids", () => {
 const PARENT = parseParent("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01");
 
 /// The monotonic clock spans are timed by, the batching wait's TestClock and what the traces said, the test's.
-async function clocked(f: (o: { hr: { ns: bigint }; clock: TestClock.TestClock; flush: () => Promise<void>; said: () => [string, string, unknown][] }) => Promise<void>) {
+async function clocked(f: (o: { hr: { ns: bigint }; clock: TestClock.TestClock; flush: (ms?: number) => Promise<void>; said: () => [string, string, unknown][] }) => Promise<void>) {
   const hr = { ns: 1_000n };
   const hrtime = mock.method(process.hrtime, "bigint", () => hr.ns);
   const logged: [string, string, unknown][] = [];
@@ -51,8 +51,8 @@ async function clocked(f: (o: { hr: { ns: bigint }; clock: TestClock.TestClock; 
   const warn = mock.method(log, "warn", (at: string, words: string, fields?: unknown) => void (at === "telemetry" && logged.push(["warn", words, fields])));
   const scope = Effect.runSync(Scope.make());
   const clock = Effect.runSync(Scope.provide(TestClock.make(), scope));
-  const flush = async () => {
-    await Effect.runPromise(clock.adjust(3_000));
+  const flush = async (ms = 3_000) => {
+    await Effect.runPromise(clock.adjust(ms));
     for (let i = 0; i < 6; i++) await new Promise<void>((r) => setImmediate(r));
   };
   try {
@@ -122,40 +122,135 @@ test("a batch sent is not said; one that fails once goes at the next flush", asy
   });
 });
 
-test("a batch that fails again is dropped, said once in 10 min; a 4xx is not sent again", async () => {
+test("a batch retries with exponential backoff across transient failures, drops on permanent 4xx, and retries 429 with rate-limit delay", async () => {
   await clocked(async ({ hr, clock, flush, said }) => {
     const traces = new Traces(true, { clock });
     let calls = 0;
-    let error = "still.fail cloud answered 503";
+    let err: Error = new Error("still.fail cloud answered 503");
     traces.exportTo(async () => {
       calls++;
-      throw new Error(error);
+      throw err;
     });
     spanOf(traces, hr, 5, false);
-    await flush();
-    await flush();
-    assert.equal(calls, 2);
-    assert.equal(traces.spans.length, 0);
-    assert.deepEqual(said(), [["warn", "traces dropped", { error, count: 1 }]]);
-    // (within 10 min: dropped, not said)
-    spanOf(traces, hr, 5, false);
-    await flush();
-    await flush();
-    assert.equal(calls, 4);
+    // Initial attempt at 3s, then 4 exponential backoff retries at +3s, +6s, +12s, +24s (5 attempts total).
+    await flush(3_000);
+    assert.equal(calls, 1);
+    assert.equal(traces.spans.length, 1);
     assert.deepEqual(said(), []);
-    // a 4xx: dropped at once
-    error = "still.fail cloud answered 413";
-    spanOf(traces, hr, 5, false);
-    spanOf(traces, hr, 5, false);
-    await flush();
+    await flush(3_000);
+    assert.equal(calls, 2);
+    // Not due yet at +3s into the 6s backoff window; newly arriving spans must not shorten backoff.
+    await flush(3_000);
+    assert.equal(calls, 2);
+    await flush(3_000);
+    assert.equal(calls, 3);
+    await flush(12_000);
+    assert.equal(calls, 4);
+    await flush(24_000);
     assert.equal(calls, 5);
     assert.equal(traces.spans.length, 0);
-    assert.deepEqual(said(), []);
-    hr.ns += 600_000_000_000n;
+    assert.deepEqual(said(), [["warn", "traces dropped", { error: "still.fail cloud answered 503", count: 1 }]]);
+
+    // Within 10 min: dropped after retries, not said again.
     spanOf(traces, hr, 5, false);
-    await flush();
-    assert.equal(calls, 6);
-    assert.deepEqual(said(), [["warn", "traces dropped", { error, count: 1 }]]);
+    for (const ms of [3_000, 3_000, 6_000, 12_000, 24_000]) await flush(ms);
+    assert.equal(calls, 10);
+    assert.deepEqual(said(), []);
+
+    // HTTP 429 is NOT a permanent 4xx refusal: it backs off by retryAfterMs (or 60s default) and succeeds on retry.
+    let rateLimits = 1;
+    const delivered: number[] = [];
+    traces.exportTo(async (batch) => {
+      calls++;
+      if (rateLimits-- > 0) {
+        throw Object.assign(new Error("still.fail cloud answered 429"), { status: 429, retryAfterMs: 60_000 });
+      }
+      delivered.push(batch.length);
+    });
+    spanOf(traces, hr, 5, false);
+    await flush(3_000);
+    assert.equal(calls, 11);
+    assert.equal(traces.spans.length, 1, "429 keeps batch for retry");
+    await flush(30_000);
+    assert.equal(calls, 11, "429 honors 60s retry-after backoff");
+    await flush(30_000);
+    assert.equal(calls, 12);
+    assert.deepEqual(delivered, [1]);
+    assert.equal(traces.spans.length, 0);
+
+    // Permanent 4xx (413): dropped at once without retry.
+    err = Object.assign(new Error("still.fail cloud answered 413"), { status: 413 });
+    traces.exportTo(async () => {
+      calls++;
+      throw err;
+    });
+    spanOf(traces, hr, 5, false);
+    spanOf(traces, hr, 5, false);
+    await flush(3_000);
+    assert.equal(calls, 13);
+    assert.equal(traces.spans.length, 0);
+    assert.deepEqual(said(), []);
+
+    // After 10 min: drop warning fires again and preserves error.cause on fetch failures.
+    hr.ns += 600_000_000_000n;
+    const cause = Object.assign(new Error("Connect Timeout Error"), { code: "UND_ERR_CONNECT_TIMEOUT" });
+    err = new TypeError("fetch failed", { cause });
+    spanOf(traces, hr, 5, false);
+    for (const ms of [3_000, 3_000, 6_000, 12_000, 24_000]) await flush(ms);
+    assert.equal(calls, 18);
+    assert.deepEqual(said(), [["warn", "traces dropped", { error: "fetch failed: UND_ERR_CONNECT_TIMEOUT Connect Timeout Error", count: 1 }]]);
+    await traces.close();
+  });
+});
+
+test("in-flight flush prevents overlapping flush fibers when new spans arrive", async () => {
+  await clocked(async ({ hr, clock, flush }) => {
+    const traces = new Traces(true, { clock });
+    let active = 0;
+    let maxActive = 0;
+    let releaseFirst!: () => void;
+    const delivered: number[] = [];
+    traces.exportTo(async (batch) => {
+      active++;
+      maxActive = Math.max(maxActive, active);
+      try {
+        if (delivered.length === 0) {
+          await new Promise<void>((r) => { releaseFirst = r; });
+        }
+        delivered.push(batch.length);
+      } finally {
+        active--;
+      }
+    });
+    spanOf(traces, hr, 5, false, "first");
+    await flush(3_000);
+    assert.equal(active, 1);
+    // New span arrives while first sink call is in flight; advancing clock must not start a second concurrent flush.
+    spanOf(traces, hr, 5, false, "second");
+    await flush(3_000);
+    assert.equal(active, 1);
+    assert.equal(maxActive, 1);
+    releaseFirst();
+    for (let i = 0; i < 6; i++) await new Promise<void>((r) => setImmediate(r));
+    assert.deepEqual(delivered, [1, 1]);
+    assert.equal(maxActive, 1);
+    await traces.close();
+  });
+});
+
+test("buffer overflow during backoff is reported in traces dropped count", async () => {
+  await clocked(async ({ hr, clock, flush, said }) => {
+    const traces = new Traces(true, { clock });
+    let fail = true;
+    traces.exportTo(async () => {
+      if (fail) throw new Error("still.fail cloud answered 503");
+    });
+    for (let i = 0; i < 2_005; i++) spanOf(traces, hr, 5, false);
+    assert.equal(traces.spans.length, 2_000);
+    await flush(3_000);
+    fail = false;
+    await flush(3_000);
+    assert.deepEqual(said(), [["warn", "traces dropped", { error: "trace buffer full", count: 5 }]]);
     await traces.close();
   });
 });
