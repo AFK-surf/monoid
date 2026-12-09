@@ -377,13 +377,28 @@ pub fn start_live_connects(
       let sup_hi = comma_host.unwrap_or(CommaHostInfo::default())
       spawn(s, fn() -> Unit {
         let mut seen_ver = sup_b.reconcile_ver.load()
+        let mut cfg_err_backoff = 100L
+        let mut cfg_err_logged = false
         scope(w, fn(inner : Scope) -> Unit {
           while !host_runtime::cancelled(stop) {
             let cur_ver = sup_b.reconcile_ver.load()
             if cur_ver != seen_ver {
               let latest = match read_connects_config_path_strict(data) {
-                Ok(xs) => xs
-                Err(_) => { sleep_cancellable(w, stop, 100L); continue }
+                Ok(xs) => {
+                  cfg_err_backoff = 100L
+                  cfg_err_logged = false
+                  xs
+                }
+                Err(e) => {
+                  if !cfg_err_logged {
+                    io_eprintln(w, "comma supervisor: config.json unreadable; retrying: " + e)
+                    cfg_err_logged = true
+                  }
+                  // timer: backoff on persistent unreadable config.json
+                  sleep_cancellable(w, stop, cfg_err_backoff)
+                  cfg_err_backoff = if cfg_err_backoff * 2L <= 5000L { cfg_err_backoff * 2L } else { 5000L }
+                  continue
+                }
               }
               seen_ver = cur_ver
               for c in latest {
@@ -426,14 +441,29 @@ pub fn start_live_connects(
         // Start with seen_ver = -1 so initial connects are reconciled immediately on startup,
         // and track per-connect `(enabled, sig)` so unchanged connects keep their live state (P2-1).
         let mut seen_ver = -1
+        let mut cfg_err_backoff = 100L
+        let mut cfg_err_logged = false
         let seen_state : Map[String, String] = Map::new()
         scope(w, fn(inner : Scope) -> Unit {
           while !host_runtime::cancelled(stop) {
             let cur_ver = sup_gb.reconcile_ver.load()
             if cur_ver != seen_ver {
               let latest = match read_connects_config_path_strict(data) {
-                Ok(xs) => xs
-                Err(_) => { sleep_cancellable(w, stop, 100L); continue }
+                Ok(xs) => {
+                  cfg_err_backoff = 100L
+                  cfg_err_logged = false
+                  xs
+                }
+                Err(e) => {
+                  if !cfg_err_logged {
+                    io_eprintln(w, "group supervisor: config.json unreadable; retrying: " + e)
+                    cfg_err_logged = true
+                  }
+                  // timer: backoff on persistent unreadable config.json
+                  sleep_cancellable(w, stop, cfg_err_backoff)
+                  cfg_err_backoff = if cfg_err_backoff * 2L <= 5000L { cfg_err_backoff * 2L } else { 5000L }
+                  continue
+                }
               }
               seen_ver = cur_ver
               let present : Map[String, Bool] = Map::new()
@@ -501,9 +531,16 @@ pub fn start_live_connects(
     // (config.json read again: one gone from it or whose identity/config changed stopped and restarted; those paused stay so)
     let reload = fn(wait_removed : Bool) -> Bool {
       let mut all_stopped = true
+      let parsed_cfgs = match read_connects_config_path_strict(data) {
+        Ok(xs) => xs
+        Err(e) => {
+          io_eprintln(w, "connects: config.json unreadable during reload; keeping running workers: " + e)
+          return true
+        }
+      }
       let now : Array[String] = []
       let fps : Map[String, String] = Map::new()
-      for cfg in read_connects_config(w, data) {
+      for cfg in parsed_cfgs {
         now.push(cfg.id)
         fps.set(cfg.id, connect_worker_fingerprint(data, cfg))
       }

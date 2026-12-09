@@ -514,7 +514,7 @@ fn Plane::request_head(self : Plane,q : Exchange,head : base_codec::Json,now : I
   }
   q.detach_gate()
   let req_cancelled = AtomicInt::new(0)
-  let eff_req = if is_v1_peer_alpn(self.conn_value(q.connection, "alpn")) { strip_whole_field(env.request) } else { env.request }
+  let eff_req = if is_v1_peer_alpn(self.conn_value(q.connection, "alpn")) { strip_v2_only_fields(env.request) } else { env.request }
   let asked = PeerRequest::{workspace:env.workspace,peer:q.peer,request:base_codec::json_stringify(eff_req),raw:raw,spool:spool,allow_rig:req_is_rig,bootstrap_peer:req_bootstrap,outside:false,token:token,inbox:self.inbox,cancelled:req_cancelled}
   match dispatch_peer_request(self.net.sinks, method, move asked) {
     Queued => {
@@ -541,7 +541,7 @@ fn Plane::request_head(self : Plane,q : Exchange,head : base_codec::Json,now : I
   self.reply(q,station_mesh::encode_peer_answer_err("unsupported peer request",true),None)
 }
 
-fn strip_whole_field(req : base_codec::Json) -> base_codec::Json {
+fn strip_v2_only_fields(req : base_codec::Json) -> base_codec::Json {
   match req {
     Obj(fs) => {
       let out : Array[(String, base_codec::Json)] = []

@@ -20,6 +20,11 @@ fn peer_file(db : sql_db::Db, data : String, cloud : base_codec::Json, ws : Stri
 // A file of conversation `row` read for another station (peer-files.ts), a piece at a time.
 // Clients that pass `"binary": true` receive raw QUIC payload bytes (up to 1 MiB/chunk, zero base64/JSON string
 // overhead); legacy clients omit `"binary"` and continue to receive 256 KiB base64 chunks in `"data"`.
+// Why `"binary"` instead of Node's `"whole"` (peer-files.ts:204): Node expects `"whole": true` to stream the entire
+// remaining file in a single answer and errors if truncated, whereas Pion's non-spooled `PeerAnswer` is bounded by
+// `MAX_BODY` (17 MiB) while explicit `chat_read(fetch)` supports attachments up to 50 MiB. A distinct opt-in field
+// gives Pion-to-Pion bounded 1 MiB raw chunks while keeping two-way compatibility with Node (`whole: true` from Node
+// still receives 256 KiB base64 chunks, and Pion-to-Node falls back to base64).
 fn peer_file_in(db : sql_db::Db, data : String, cloud : base_codec::Json, ws : String, row : Map[String,base_codec::Json], request : base_codec::Json) -> Result[host_mesh::PeerAnswer,sql_db::SqlError] {
   let path = field(request,"path")
   let rooms = db.all("SELECT s.workspace FROM thread_sessions m JOIN sessions s ON s.key=m.session WHERE m.thread=?1 AND COALESCE(s.ws,?2)=?3 AND NOT EXISTS (SELECT 1 FROM handed_over WHERE session=s.key)",[
