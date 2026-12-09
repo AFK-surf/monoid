@@ -321,6 +321,7 @@ fn FsStation::close(self : FsStation) -> Unit {
   for l in self.listeners {
     l.live = false
   }
+  self.reader.close()
   self.store.close()
 }
 

@@ -7,6 +7,7 @@ import "present"
 import "sql"
 import "store"
 import "sync"
+import "wire"
 
 fn rp_must(cond : Bool, msg : String) -> Unit {
   if !cond {
@@ -494,4 +495,55 @@ test "runtime: opening a chat migrates its former host place into the account da
   let _ = h.rt.run_ready()
   rp_must(store::get_workspace_pref(sess.core.db, IT_WS1, pref) is sql::SqlResult::Ok(Some("{\"at\":2,\"offset\":null}")), "place committed to the account")
   rp_must(pr_held(h, "storage.delete", legacy) == 1, "old file removed after commit")
+}
+
+test "runtime: a read the station tells (another device's) says the chat's page at once, asked by its thread or its session" {
+  let h = Harness::new()
+  let (sess, _, station) = rgn_session(h)
+  let read = [1]
+  h.extra_sql.push(fn(stmt, p) {
+    if stmt == "SELECT read, last FROM thread WHERE station = ? AND id = ?" {
+      return Some([base_codec::json_arr([base_codec::json_int(read[0]), base_codec::json_int(3)])])
+    }
+    if stmt == "UPDATE thread SET read = ?, unread = 0 WHERE station = ? AND id = ?" {
+      rp_must(sql::col_int(p, 2) == 42, "only thread 42 read")
+      read[0] = sql::col_int(p, 0)
+      return Some([])
+    }
+    if stmt == "SELECT id, last, read, unread, sort_at, created_at, surface, first_member, json FROM thread WHERE station = ? AND id = ?" {
+      return Some([base_codec::json_arr([
+        base_codec::json_int(42), base_codec::json_int(3), base_codec::json_int(read[0]), base_codec::json_int(3 - read[0]), base_codec::json_int(1), base_codec::json_int(1),
+        base_codec::json_str("chat"), base_codec::json_null(), base_codec::json_str("{\"title\":\"Lead\"}"),
+      ])])
+    }
+    // (its chat, found by its session: thread 42)
+    if stmt == store::sql_chat_by_key() && sql::col_text(p, 2) == "k42" {
+      return Some([base_codec::json_arr([
+        base_codec::json_str(station), base_codec::json_int(0), base_codec::json_str("k42"),
+        base_codec::json_str("{\"id\":\"k42\",\"session\":\"k42\",\"thread\":42,\"title\":\"Lead\"}"), base_codec::json_int(1),
+      ])])
+    }
+    None
+  })
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":50,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + station + "\",\"thread\":42}}")
+  send(h, sess, "{\"id\":51,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + station + "\",\"session\":\"k42\"}}")
+  rgn_settle(h, sess)
+  let by_thread = emitted_view(50L)
+  let by_session = emitted_view(51L)
+  rp_must(base_codec::json_stringify(by_thread).contains("\"unread\":2"), "unread before, by its thread: " + emitted_text())
+  rp_must(base_codec::json_stringify(by_session).contains("\"unread\":2"), "unread before, by its session: " + emitted_text())
+  pion_rt_test_emitted_clear()
+  // (read to its end on another device, as the station's stream tells it)
+  let ev = match sess.core.station_events(station) { Some(e) => e; None => panic("no station") }
+  match ev.apply_sse_batch([wire::Event::{ id: None, name: "read", data: "{\"thread\":42,\"n\":3}" }]) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic(e.to_string())
+  }
+  rgn_settle(h, sess)
+  rp_must(read[0] == 3, "read kept")
+  let after_thread = base_codec::json_stringify(emitted_view(50L, previous=by_thread))
+  let after_session = base_codec::json_stringify(emitted_view(51L, previous=by_session))
+  rp_must(emitted("\"id\":50,") > 0 && after_thread.contains("\"unread\":0"), "the page by its thread said read at once: " + after_thread)
+  rp_must(emitted("\"id\":51,") > 0 && after_session.contains("\"unread\":0"), "the page by its session said read at once: " + after_session)
 }

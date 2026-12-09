@@ -352,6 +352,7 @@ pub fn StationEvents::apply_sse_batch(self : StationEvents, events : Array[wire:
   let marks_dirty : Array[(String, base_codec::Json)] = []
   let newly_dirty : Array[Int] = []
   self.partial_reads.clear()
+  self.told_reads.clear()
   let lock_payloads : Array[base_codec::Json] = []
   let staged_job_ops : Array[StagedJobOp] = []
   let workload_flag : Array[Bool] = [false]
@@ -556,6 +557,7 @@ pub fn StationEvents::apply_sse_batch(self : StationEvents, events : Array[wire:
     sql::SqlResult::Err(e) => {
       self.burst_rolled_back()
       self.partial_reads.clear()
+      self.told_reads.clear()
       self.clear_overview_baselines()
       self.cursor.put_back(cursor_was)
       self.rows_told_clear()

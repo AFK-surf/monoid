@@ -32,6 +32,8 @@ pub struct SqliteShell {
   pub ran : Array[String]
   /// Asks to fail with `message` while `Some`, by op (`sql.run`): a disk that refuses writes, say.
   pub refuse : Map[String, String]
+  // (where its shell's asks find it: itself, let go of as it is disposed, the one loop of it)
+  holder : Array[SqliteShell]
 }
 
 let SHELLS_MADE : Array[Int] = [0]
@@ -58,6 +60,7 @@ pub fn SqliteShell::new(
     },
     fn(op : String, args : base_codec::Json) -> shell::AskResult {
       if op.starts_with("sql.") {
+        if holder.length() == 0 { return shell_err("sqlite shell disposed") }
         return holder[0].answer(op, args)
       }
       match asks {
@@ -70,7 +73,7 @@ pub fn SqliteShell::new(
       None => fn(n : Int) -> Bytes { Bytes::new(n) }
     },
   )
-  let s = SqliteShell::{ sh, conns: Map::new(), kept: Map::new(), next_id: 1, serial: SHELLS_MADE[0], ran: [], refuse: Map::new() }
+  let s = SqliteShell::{ sh, conns: Map::new(), kept: Map::new(), next_id: 1, serial: SHELLS_MADE[0], ran: [], refuse: Map::new(), holder }
   holder.push(s)
   s
 }
@@ -91,6 +94,7 @@ pub fn SqliteShell::dispose(self : SqliteShell) -> Unit {
     }
   }
   self.kept.clear()
+  self.holder.clear()
 }
 
 /// The URI of database `name` for this shell (one shell's databases never meet another's).

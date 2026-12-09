@@ -292,9 +292,9 @@ fn ClientCore::wire_station_hooks(
   // (a read the station told: the page of its thread says how far it is read now; its row and the marks go by the
   // read's own `ThreadReadChanged`)
   events.set_read_told_hook(fn(th : Int) -> Unit {
-    self.push_subs_where(fn(t : protocol::Topic) -> Bool {
-      t.name == "chat" && topic_text(t, "station") == station && (match t.param("thread") { Some(base_codec::Json::Num(n, _)) => n.to_int() == th; _ => false })
-    })
+    // (as a page's focus moving tells it: the router's pages and, through the drain, the runtime's own, a chat's page
+    // asked by its thread, its session or its key alike)
+    self.focus_chats_told([(station, Some(th), None)])
   })
   // (read to its middle on another device: its summary read again, as a read here to its middle is: `putRead`)
   events.set_read_partial_hook(fn(th : Int) -> Unit {
