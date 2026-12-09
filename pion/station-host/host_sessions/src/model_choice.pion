@@ -65,8 +65,9 @@ fn model_candidates(
       subscription,
       p,
       explicit_model,
-      string_items(prop(check, "models")),
-      string_items(prop(check, "allowedModels")),
+      station_sessions::check_listed_models(check),
+      station_sessions::check_allowed_models(check),
+      runtimes=Some(resolved_profile_runtimes(p)),
     )
     let runs : Array[String] = if leads {
       match explicit_model {
@@ -120,8 +121,9 @@ fn model_named_candidates(
       subscription,
       p,
       optional(field(p, "model")),
-      string_items(prop(check, "models")),
-      string_items(prop(check, "allowedModels")),
+      station_sessions::check_listed_models(check),
+      station_sessions::check_allowed_models(check),
+      runtimes=Some(resolved_profile_runtimes(p)),
     )
     for r in resolved_profile_runtimes(p) {
       if disabled.contains(r) { continue }

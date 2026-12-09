@@ -16,6 +16,35 @@ fn is_rate_limit_failure(fail_kind : TurnFailKind, msg : String) -> Bool {
   }
 }
 
+// The reasons a failed turn's `detail` begins with (`<reason>: <message>`, sessions_actors `actor_run_turn.pion`),
+// as the cores' `failureText` and `station_sessions` `is_failed_again` / `is_failed_continue` read them.
+let FAILURE_DETAIL_REASONS : Array[String] = ["auth", "refused", "blocked", "denied", "rate_limit", "overloaded", "network", "context", "model", "model_unsupported", "exited", "other", "limit"]
+
+// A failed turn's `detail` as the Node station keeps it (sessions_actors `actor_run_turn.pion`): `<reason>: <message>`.
+// One its runtime ended (`ran`) leads with its failure's kind, else what the message says (`station_drivers::failure_of`,
+// `runtime.ts` `failureOf`); one the station failed itself (its process not opened, its files not restored) with
+// `other`, as the actor's `start_turn_handle_error` says it, but for a limit, which waits for its refill. One already
+// led by a reason is kept as it came.
+fn failure_detail(fail_kind : TurnFailKind, msg : String, ran~ : Bool = true) -> String {
+  let colon = msg.index_of(":")
+  if colon > 0 && FAILURE_DETAIL_REASONS.contains(msg.slice(0, colon)) { return msg }
+  let reason = if is_rate_limit_failure(fail_kind, msg) {
+    "rate_limit"
+  } else if !ran {
+    "other"
+  } else if upstream_failed(fail_kind, msg) {
+    "overloaded"
+  } else {
+    match fail_kind {
+      TurnFailKind::Auth => "auth"
+      TurnFailKind::ModelUnsupported => "model_unsupported"
+      TurnFailKind::Model => "model"
+      _ => station_drivers::failure_reason_to_str(station_drivers::failure_of(msg, station_drivers::FailureWords::empty()))
+    }
+  }
+  reason + ": " + msg
+}
+
 fn insert_station_notice(db : sql_db::Db, key : String, said : String, notice : station_store::EntryNotice, now_ms : Int64) -> Unit {
   let _ = db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
     let thread = match session_notice_thread(t, key)? { Some(id) => id; None => return Ok(false) }
