@@ -4978,6 +4978,8 @@ export function vaultsView(inner: Inner, ws: string): J {
     ...(r.remove ? { remove: true } : {}),
     ...(r.browse !== undefined ? { browse: r.browse } : {}),
     ...(r.cross !== undefined ? { cross: r.cross } : {}),
+    // The station offers sharing its grant with the owner's other chats there (`vault.approve` with `mine`).
+    ...(mineOffered(r) ? { mine: true } : {}),
   });
   const personal = t("core-misc.vault.personal");
   // Security mode on and its lock not checking out here: no plain library and nothing signed (a lock that does not
@@ -5383,6 +5385,7 @@ export function itemsView(inner: Inner, ws: string, id: string): J {
         name: str(plain?.name) ?? i.listing?.name ?? null, kind: str(plain?.kind) ?? i.listing?.kind ?? null,
         ...((str(plain?.notes) || i.listing?.about) ? { about: str(plain?.notes) || i.listing?.about } : {}),
         listed: i.listing !== undefined, modes: i.listing?.modes ?? [], hosts: i.listing?.hosts ?? [], env: i.listing?.env ?? null, lasts: i.listing?.lasts ?? null,
+        ...(i.listing?.mine === true ? { mine: true } : {}),
         ...(last.has(i.id) ? { lastUse: last.get(i.id) } : {}),
       };
     })
@@ -5545,7 +5548,8 @@ function run(inner: Inner, c: Of, ctx: SpanContext | null): Effect.Effect<unknow
               isObject(x) && typeof x.workspace === "string" && typeof x.vault === "string" && typeof x.item === "string",
           )
         : undefined;
-      return v.approve(p("request"), (str(c.params.scope) ?? "once") as Scope, c.params.typed, c.params.timeout, str(c.params.vault) ?? undefined, selected);
+      if (c.params.mine !== undefined && typeof c.params.mine !== "boolean") return Effect.fail(CoreError.invalid("mine: a boolean"));
+      return v.approve(p("request"), (str(c.params.scope) ?? "once") as Scope, c.params.typed, c.params.timeout, str(c.params.vault) ?? undefined, selected, c.params.mine === true);
     }
     case "deny":
       return v.deny(p("request"));
@@ -5591,7 +5595,16 @@ function listingOf(v: unknown): Listing | undefined {
   const lasts = SCOPES.find((s) => s === v.lasts);
   const about = typeof v.about === "string" ? v.about.trim() : "";
   if (about.length > ABOUT_MOST) throw new CoreError("vault_about_long", t("core-misc.vault.aboutTooLong", { most: String(ABOUT_MOST) }));
-  return { name: v.name, kind: v.kind as Listing["kind"], modes, hosts: arr(v.hosts).filter((x) => typeof x === "string"), ...(typeof v.env === "string" ? { env: v.env } : {}), ...(lasts ? { lasts } : {}), ...(about ? { about } : {}) };
+  // `mine`: exactly true, or left out (false or absent: cleared).
+  if (v.mine !== undefined && v.mine !== null && typeof v.mine !== "boolean") throw CoreError.invalid("listing: mine is true or absent");
+  return { name: v.name, kind: v.kind as Listing["kind"], modes, hosts: arr(v.hosts).filter((x) => typeof x === "string"), ...(typeof v.env === "string" ? { env: v.env } : {}), ...(lasts ? { lasts } : {}), ...(about ? { about } : {}), ...(v.mine === true ? { mine: true as const } : {}) };
+}
+
+/// Whether the station offers sharing a request's grant with its owner's other chats (Request `mine`): a use of an
+/// item of an encrypted vault of this workspace, never the plain library's, another workspace's, or one to keep, rename,
+/// delete or browse.
+function mineOffered(r: Request): boolean {
+  return r.mine === true && r.vault !== PLAIN && r.cross === undefined && r.browse === undefined && !r.save && !r.describe && !r.remove && r.mode !== "browse";
 }
 
 /// What the person typed in for a secret an agent asked to keep (`typed: {secret, username?}`; a file picked, `{secret:
@@ -9062,6 +9075,8 @@ export class Vaults {
       const { lock, signer, self: who } = yield* self.#ready();
       const v = yield* self.#writable(lock, vault, who, vaultCap);
       if (!v.members.includes(who.sub)) return yield* fail("vault_unknown", t("core-misc.vault.unknown"));
+      // (one approval shared by its owner's chats: a personal vault's item alone)
+      if (body.listing?.mine && (v.scope === "workspace" || v.owner !== who.sub)) return yield* fail("vault_mine_shared", t("core-misc.vault.mineShared"));
       const key = yield* self.#key(v, who, false, t("core-misc.vault.reason.unlock", { name: v.name }), false, undefined, vaultCap);
       yield* vaultCap.assertValid();
       const item = id ?? `i_${ulid(inner.host)}`;
@@ -9984,7 +9999,10 @@ export class Vaults {
   /// An agent's request granted: the item's plaintext sealed to the keeper's key for this request, signed by this
   /// device (the person asked each time, whether the vault is unlocked or not). One to keep a secret: kept, with what
   /// the person `typed` where it is theirs to type in.
-  approve(id: string, scope: Scope, typed?: unknown, timeoutValue?: unknown, targetVault?: string, selectedItems?: { workspace: string; vault: string; item: string }[]): Effect.Effect<unknown, CoreError> {
+  /// `mine`: the grant shared by the chats its owner starts on that station (Grant `mine`): only where the station
+  /// offers it (`mineOffered`), for the chat, with a timeout, of a personal vault of the approver's own, of an item
+  /// whose own listing (as this device verified it) says `mine`; refused otherwise, never dropped.
+  approve(id: string, scope: Scope, typed?: unknown, timeoutValue?: unknown, targetVault?: string, selectedItems?: { workspace: string; vault: string; item: string }[], mine = false): Effect.Effect<unknown, CoreError> {
     const self = this;
     return Effect.gen(function* () {
       const inner = self.#inner;
@@ -9992,6 +10010,7 @@ export class Vaults {
       const wsCap = startCap.workspace(self.ws, { trackVaultGlobal: true });
       const asked = yield* self.#request(id);
       yield* wsCap.assertValid();
+      if (mine && (!mineOffered(asked.r) || scope !== "chat" || timeoutValue === undefined)) return yield* Effect.fail(CoreError.invalid("mine: only where its request offers it, for the chat, with a timeout"));
       if (asked.r.browse !== undefined) return yield* self.#approveBrowse(asked.r, asked.station, selectedItems, startCap);
       if (!["once", "hour", "chat"].includes(scope)) return yield* Effect.fail(CoreError.invalid("scope: once, hour or chat"));
       const timeout = timeoutValue as { kind?: unknown; seconds?: unknown } | undefined;
@@ -10017,8 +10036,11 @@ export class Vaults {
       // lock that took the vault; the sign-in's newer cookies are not written into it meanwhile, below)
       const { v, as } = yield* self.#readable(lock, r.vault, who);
       if (!v.members.includes(who.sub)) return yield* fail("vault_unknown", t("core-misc.vault.unknown"));
+      if (mine && (v.scope === "workspace" || v.owner !== who.sub || !mineOffered(r))) return yield* Effect.fail(CoreError.invalid("mine: a personal vault of the approver's own"));
       const found = items(inner, self.ws, v.id)[r.item];
       if (!found || found.deleted) return yield* fail("vault_unknown", t("core-misc.vault.unknownItem"));
+      // (shared only where the item's own listing, as this device verified it, says so: never on the station's word alone)
+      if (mine && found.listing?.mine !== true) return yield* Effect.fail(CoreError.invalid("mine: only an item whose listing shares it"));
       let item: Item = found;
       if (!allows(item.listing?.lasts ?? v.lasts, scope)) return yield* fail("vault_scope", t("core-misc.vault.scopeTooLong"));
       // (this device's box key, as it was unsealed for it: a sign-in's newer cookies the request carries are opened with it)
@@ -10032,6 +10054,11 @@ export class Vaults {
         yield* Effect.ignore(self.carryOn(v.id, null, new Map([[keyOf(self.ws, v), key]]), unsealed.priv ? { priv: unsealed.priv } : {}, cap), { log: "Unhandled", message: "vault items carried on" });
         item = items(inner, self.ws, v.id)[r.item] ?? item;
       }
+      // (the item as it is signed now, carried on or not: what it lists is checked again on it, never only on the version
+      // first read)
+      if (item.deleted) return yield* fail("vault_unknown", t("core-misc.vault.unknownItem"));
+      if (mine && item.listing?.mine !== true) return yield* Effect.fail(CoreError.invalid("mine: only an item whose listing shares it"));
+      if (!allows(item.listing?.lasts ?? v.lasts, scope)) return yield* fail("vault_scope", t("core-misc.vault.scopeTooLong"));
       let bytes = yield* self.#plain(as, v, item, key);
       // A sign-in's newer cookies ( 登录态 写回): written as its next version, and granted (not into a vault waiting
       // to be keyed anew: the cookies it holds granted).
@@ -10066,7 +10093,7 @@ export class Vaults {
         inner.host.randomBytes(eph);
         const now = nowS(inner);
         return sign(
-          { v: 1 as const, ws: self.ws, request: r.id, vault: v.id, item: item.id, mode, hosts: r.hosts ?? item.listing?.hosts ?? [], scope, exp: now + (timeout ? timeout.seconds as number : GRANT_SECS[scope]), ...(timeout ? { timeout: timeout as { kind: "idle" | "fixed"; seconds: number } } : {}), secret: sealWith(box, bytes, grantContext(self.ws, r.id), eph), at: now },
+          { v: 1 as const, ws: self.ws, request: r.id, vault: v.id, item: item.id, mode, hosts: r.hosts ?? item.listing?.hosts ?? [], scope, exp: now + (timeout ? timeout.seconds as number : GRANT_SECS[scope]), ...(timeout ? { timeout: timeout as { kind: "idle" | "fixed"; seconds: number } } : {}), ...(mine ? { mine: true as const } : {}), secret: sealWith(box, bytes, grantContext(self.ws, r.id), eph), at: now },
           TAG.grant,
           signer,
         );

@@ -101,6 +101,7 @@ fn migration_notes() -> Array[(Int, String)] {
     (206, "password_use/password_run now carry Bitwarden custom fields: visible custom fields appear in the approval notice and as STILLFAIL_FIELD_<NAME>; hidden custom fields are exported as STILLFAIL_FIELD_<NAME> (and redacted in output) only in env mode when at least 4 UTF-8 bytes long, never in proxy/ssh/file modes."),
     (207, "Messages can come from personal WeChat (ClawBot / iLink) chats, via=\"weixin\": a direct chat's thread is its user id twice (<user>@im.wechat/<user>@im.wechat); options cards show there as numbered plain text, and attachments appear under Unfetched files for chat_history fetch."),
     (208, "Inside long jobs, scripts in Node, Python, Go, etc. can invoke stillfail-job directly (native stillfail-job.exe on Windows alongside the POSIX script) or POST plain text to $STILLFAIL_JOB_NOTIFY with Authorization: Bearer $STILLFAIL_JOB_TOKEN (see skill stillfail-jobs)."),
+    (209, "secret_use may answer Granted at once, with no card, when the item's owner approved it for all the chats they start on this station: use the grant as any other."),
   ]
 }
 

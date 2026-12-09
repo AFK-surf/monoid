@@ -18,7 +18,9 @@ const SLACK = 60;
 /// An item's secret as the app seals it into a grant: its kind, name and fields.
 export type Secret = { kind: string; name: string; fields: Record<string, string> };
 
-export type Held = { request: Request; grant: Grant; secret: Secret; uses: number; until?: number; signer?: { sub: string; device: string; signKey: string } };
+/// `mineRev`: of a grant approved for all its owner's chats (`grant.mine`, one reused from it too), the last row of
+/// `vault_mine_ended` there was as it was approved (store.ts MINE_ENDED_SCHEMA); none: shared with no other chat.
+export type Held = { request: Request; grant: Grant; secret: Secret; uses: number; until?: number; signer?: { sub: string; device: string; signKey: string }; mineRev?: number };
 
 /// What a keeper holds, as it goes over to the next station process at a handover: the boxes of the requests still
 /// waiting (their private halves, base64) and the grants held.
@@ -27,7 +29,7 @@ export type Carried = { boxes: [string, string][]; held: Held[] };
 /// What a keeper is told of: whether a session's chat is over (archived or gone), where its grants are kept
 /// across restarts (`save` each grant taken or used, `forget` each one gone), and when a held grant is actively
 /// revoked (failed `current` check or session ended on recheck, distinct from normal expiry).
-export type KeeperDeps = { ended?(session: string): boolean; revoked?(h: Held): void; kept?: {
+export type KeeperDeps = { ended?(session: string): boolean; revoked?(h: Held): void; mineRev?(): number | null; kept?: {
   save(h: Held): void; forget(h: Held): void; spendOnce?(h: Held): boolean | null;
   spendAgain?(h: Held): boolean | null; renew?(h: Held, until: number): number | false | null;
   current?(h: Held): { uses: number; until?: number } | false | null;
@@ -211,6 +213,9 @@ export class Keeper {
   prepareAccept(lock: LockState, vault: Vault, item: Item, request: Request, grant: Grant, expectedSub?: string): string | (() => string | null) {
     const g = grant as any;
     if (g === null || typeof g !== "object" || g.v !== 1) return "a grant is {v: 1, …}";
+    // (approved for all its owner's chats: shared from the revocations there are before its item is read on, so one
+    // written meanwhile ends it; none where they cannot be read)
+    const rev = g.mine === true ? (this.#d.mineRev?.() ?? null) : null;
     if (request.status !== "pending") return `the request is ${request.status}`;
     if (g.ws !== request.ws || g.request !== request.id || g.vault !== request.vault || g.item !== request.item || g.mode !== request.mode) return "the grant is not for this request as asked";
     if (vault.id !== request.vault || item.id !== request.item || item.deleted || item.listing === undefined) return "the item is not one agents may ask for";
@@ -232,6 +237,15 @@ export class Keeper {
       ? (vault.members.includes(expectedSub) ? by.find((s) => s.sub === expectedSub) : undefined)
       : by.find((s) => vault.members.includes(s.sub));
     if (matched === undefined) return "a grant is signed by a vault member's device in the lock";
+    // For all its owner's chats on this station (`mine`): only as the station offered it, for the item its owner shares
+    // so, for the chat with a timeout, and approved by the vault's owner.
+    if (g.mine !== undefined) {
+      if (g.mine !== true) return "mine is true or absent";
+      if (request.mine !== true) return "this request was not offered for all your chats; approve it for this chat";
+      if (item.listing.mine !== true || vault.scope === "workspace") return "the item is not shared with its owner's chats";
+      if (g.scope !== "chat" || g.timeout === undefined) return "an approval for all your chats is for the chat, with a timeout";
+      if (matched.sub !== vault.owner) return "only the vault's owner approves for all their chats";
+    }
     if (!signedOk(g, TAG.grant)) return "the grant's signature is invalid";
     const box = this.#boxes.get(request.id);
     if (box === undefined) return "this station no longer holds the request's box (it restarted): ask again";
@@ -248,9 +262,42 @@ export class Keeper {
       if (this.#boxes.get(request.id) !== box) return "this station no longer holds the request's box (it restarted): ask again";
       if (checked.exp <= this.#now()) return "the grant's expiry is out of range for its scope";
       this.#boxes.delete(request.id);
-      this.#hold({ request: { ...request, status: "granted" }, grant: checked, secret, uses: 0, signer });
+      this.#hold({ request: { ...request, status: "granted" }, grant: checked, secret, uses: 0, signer, ...(rev !== null ? { mineRev: rev } : {}) });
       return null;
     };
+  }
+
+  /// A grant its owner approved for all their chats (`mine`) that another of their chats may use as it is now: of `ws`'s
+  /// `vault` and `item`, given by `mode` to all of `hosts`, signed by `sub`'s device, still good (not ended, revoked or run
+  /// out) and as its item is listed now (`fits`); of several, the one that lasts longest. Any chat's, one itself reused too.
+  source(d: { ws: string; vault: string; item: string; mode: Mode; hosts: string[]; sub: string; fits(h: Held): boolean }): Held | null {
+    let best: Held | null = null;
+    for (const h of [...this.#held.values()]) {
+      const g = h.grant;
+      if (g.mine !== true || g.scope !== "chat" || g.timeout === undefined || h.signer?.sub !== d.sub) continue;
+      if (h.request.ws !== d.ws || h.request.vault !== d.vault || h.request.item !== d.item || g.mode !== d.mode) continue;
+      if (h.request.runOn !== undefined || h.request.cross !== undefined) continue;
+      if (!d.hosts.every((x) => g.hosts.includes(x) || (!x.startsWith("*.") && hostAllowed(x, g.hosts)))) continue;
+      if (!this.active(h.request.session, h.request.id) || h.grant.mine !== true || !d.fits(h)) continue;
+      if (best === null || (h.until ?? g.exp) > (best.until ?? best.grant.exp)) best = h;
+    }
+    return best;
+  }
+
+  /// Holds for `request` (a chat of the same owner, `mine`) what `source` holds: its opened secret, its signer (so a
+  /// revoked device or vault ends it as it ends the source), for the chat with the source's timeout. No signature and no
+  /// seal: it was never sent. Idle, it lasts its timeout from now; fixed, until the source's end; never past 30 days.
+  reuse(source: Held, request: Request): string | null {
+    const s = source.grant;
+    if (s.mine !== true || s.timeout === undefined || source.signer === undefined) return "not a grant for all its owner's chats";
+    if (request.mode === "browse" || request.mode !== s.mode) return "not the grant's mode";
+    const now = this.#now();
+    const end = s.timeout.kind === "idle" ? now + s.timeout.seconds : (source.until ?? s.exp);
+    const exp = Math.min(end, now + LASTS.chat);
+    if (exp <= now) return "the grant ran out";
+    const grant = { v: 1, ws: request.ws, request: request.id, vault: request.vault, item: request.item, mode: s.mode, hosts: request.hosts ?? [], scope: "chat", exp, timeout: { ...s.timeout }, mine: true, secret: "", at: now } as unknown as Grant;
+    this.#hold({ request: { ...request, status: "granted" }, grant, secret: structuredClone(source.secret), uses: 0, signer: { ...source.signer }, ...(source.mineRev !== undefined ? { mineRev: source.mineRev } : {}) });
+    return null;
   }
 
   /// Takes `grant` for `request` (of `item` in `vault`, as the lock has it now); why not, or null when taken.
@@ -264,6 +311,14 @@ export class Keeper {
   prepareAcceptCross(lock: LockState, entry: CrossListing, request: Request, grant: Grant, expectedSub: string): string | (() => string | null) {
     const g = grant as any;
     if (g === null || typeof g !== "object" || g.v !== 1) return "a grant is {v: 1, …}";
+    // (never for all its owner's chats across workspaces: refused here, as the Pion station does (host_vault locked.pion
+    // `mine_refused` with no vault owner), not taken and stripped later)
+    if (g.mine !== undefined && g.mine !== true) return "mine is true or absent";
+    if (g.mine === true) {
+      return request.mine !== true
+        ? "this request was not offered for all your chats; approve it for this chat"
+        : "only the vault's owner approves for all their chats";
+    }
     if (request.status !== "pending") return `the request is ${request.status}`;
     if (request.cross === undefined) return "not a cross-workspace request";
     if (g.ws !== request.ws || g.request !== request.id || g.vault !== request.vault || g.item !== request.item || g.mode !== request.mode) return "the grant is not for this request as asked";

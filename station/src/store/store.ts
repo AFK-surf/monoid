@@ -28,7 +28,7 @@ import {
   type SessionBusy, type SessionRow, type SessionStats, type SessionThread, type StoreChange, type ThreadRow, type ThreadSummary,
   type CardChoice, type TurnFor, AUTOMATED_PERSON, AUTOMATED_TURN_KINDS, type TurnRow, type TurnSummary, type WidgetModel, type InWorkspace, type ProjectProposal, AUTO, XSHARE_IDLE_MS, I64_MAX, MANUAL, STATION_AUTHOR, STILLFAIL_SURFACE, ownName, attachment, handedWs,
   byBytes, cardOf, entryColumns, jsonList, letterEntry, letterMessage, mergeEntries, mergeProposalOutcome, normalizeProject, normalizeTags, optionsCard, parseThreadTags, parsed, proposalOf, stored, takeChars, toEntry, toJob, toMembership,
-  LAST_MESSAGE, LEGACY_LAST_MESSAGE, LEGACY_MESSAGES_BEFORE, MESSAGES_BEFORE, MESSAGE_PAGE_ENTRIES, isLetter, liveShare, shareLive, toChatShare, toMessage, toOpened, toSession, toSessionThread, toThread, toTurnSummary, JOBS_RUNNING, JOBS_UP, JOB_AT_PORT, LAST_JOBS_OF, LIVE_ON_PROFILE, LIVE_PROFILE_OF_SESSION, LIVE_WITNESSES_ON_PROFILES, SESSION_JOBS, CARD_BEFORE, OPTIONS_BEFORE, SESSION_OF_RUNTIME, PEOPLE_AT,
+  LAST_MESSAGE, LEGACY_LAST_MESSAGE, LEGACY_MESSAGES_BEFORE, MESSAGES_BEFORE, MESSAGE_PAGE_ENTRIES, isLetter, liveShare, shareLive, toChatShare, toMessage, toOpened, toSession, toSessionThread, toThread, toTurnSummary, JOBS_RUNNING, JOBS_UP, JOB_AT_PORT, LAST_JOBS_OF, LIVE_ON_PROFILE, LIVE_PROFILE_OF_SESSION, LIVE_WITNESSES_ON_PROFILES, SESSION_JOBS, CARD_BEFORE, OPTIONS_BEFORE, SESSION_OF_RUNTIME, PEOPLE_AT, LED_CHILDREN,
 } from "./rows.ts";
 import { SCHEMA, SCHEMA_VERSION, safeUploadName, addArchiveColumns, addConvColumn, addProjectColumns, addDeferredFileColumns, addEditIndex, repairMergedEditLookup, addRuntimeSessionRuntime, hasRuntimeOrderIndex, addCardOutcomes, addListState, addLetters, addPendingCards, addPendingSystemCards, addSessionTurns, addSessionWork, addTellIndexes, addThreadIndexes, addUsageCompactions, addAutoTitleColumns, addThreadLinksColumn, addDefaultHidden, addClientColumn, addLetterColumn, addQueueColumns, addSizeColumn, addSmallJobColumn, addJobRanAtColumn, addUsageColumns, addUsageTotals, addWaitWatchColumn, addWatchColumn, addWorkspaceColumns, addOpenerTitle, addLedColumn, addLeftColumn, addShareThreadColumn, renameOwnChats } from "./schema.ts";
 import { type CloudConversation, type CloudEvictPlan, type CloudReceipt, type CloudRow, addCloudArchive, cloudConversation, cloudEvictInTx, cloudEvictedSession, cloudEvictedThreads, cloudObjectHeld, cloudObjectPut, cloudReceipts, cloudRestoreInTx, putCloudReceipt, transcriptReferencedOutside } from "./cloud-archive.ts";
@@ -57,6 +57,7 @@ import { activeRemoteJobsAvailable, REMOTE_QUEUE_PREPARED } from "./active-jobs-
 import { installJobEnds, type JobEnd, jobEndsReady, JOBS_ENDS, JOBS_ENDS_BEFORE_BACKFILL, readJobsEnds } from "./job-ends.ts";
 import { installJobEndedTime } from "./job-ended-time.ts";
 import { installUsageFilesSession } from "./usage-files-session.ts";
+import { agentWriters, installAgentWriters } from "./agent-writers.ts";
 import { installWorkspaceActivity, workspaceActivityReady, WORKSPACE_ACTIVITY } from "./workspace-activity.ts";
 import { installRecoverWaits, recoverWaitsReady, RECOVER_AWAKE_WAITS, RECOVER_WAITS } from "./recover-waits.ts";
 import { AWAKE_WAIT_STATUS, awakeWaitsReady, exactAwakeTime } from "./awake-waits.ts";
@@ -958,6 +959,7 @@ export class Store {
       installRemoteRuns(db);
       addListState(db);
       addLetters(db);
+      installAgentWriters(db);
       installPostBlocks(db);
       installWorkspaceActivity(db);
       installRecoverWaits(db);
@@ -2485,6 +2487,26 @@ export class Store {
   openerOf(child: string): Opened | null {
     const r = this.#one("SELECT * FROM opened_chats WHERE child_station = '' AND child = ?", child);
     return r ? toOpened(r) : null;
+  }
+
+  /// The sessions other than `session` whose agents wrote in its chats (a letter, an opener's first message, a post
+  /// there), as each wrote it (another station's as `<station>/<session>`); `most` of them at most.
+  agentAuthors(session: string, most: number): string[] | null {
+    return agentWriters(this.db, session, most);
+  }
+
+  /// Whether session `key` came here from another station (`came_from`), began on one (`began_on`) or was ever put in
+  /// here by a hand-over or move (`moved_in_sessions`, which nothing clears): a chat moved.
+  movedHere(key: string): boolean {
+    return this.#one("SELECT 1 AS moved FROM sessions WHERE key = ? AND (COALESCE(came_from, '') <> '' OR COALESCE(began_on, '') <> '')", key) !== undefined
+      || this.#one("SELECT 1 AS moved FROM moved_in_sessions WHERE session = ?", key) !== undefined;
+  }
+
+  /// The chats session `parent` of this station opened, each with its station ('' this one) and whether `parent` is told
+  /// of it as it ends its turns or ever was (`heard`, rows.ts LED_CHILDREN); `most` of them at most.
+  ledChildren(parent: string, most: number): { childStation: string; child: string; heard: boolean }[] {
+    return (this.#all(LED_CHILDREN, parent, most) as { child_station: string; child: string; heard: number }[])
+      .map((r) => ({ childStation: r.child_station, child: r.child, heard: Number(r.heard) === 1 }));
   }
 
   /// Says the station the opener of session `child` of this station is on ('' this one): it was handed there since.

@@ -54,6 +54,10 @@ pub fn listing_ok(v : Option[base_codec::Json]) -> Option[String] {
     Some(Str(s)) if scopes().contains(s) => ()
     Some(_) => return Some("lasts is once, hour or chat")
   }
+  match base_codec::json_get(l, "mine") {
+    None | Some(Bool(true)) => ()
+    Some(_) => return Some("mine is true or absent")
+  }
   match base_codec::json_get(l, "about") {
     None => ()
     Some(a) => if !is_str(Some(a), max=2000) { return Some("about is at most 2000 characters of text") }

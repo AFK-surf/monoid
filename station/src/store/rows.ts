@@ -961,3 +961,10 @@ export const COMPACTED_FROM = 50_000;
 /// Who wrote in a thread, each with when they first did: as the database keeps them (schema.ts LIST_STATE
 /// thread_people), each's first message's time.
 export const PEOPLE_AT = "SELECT p.author, e.at FROM thread_people p JOIN entries e ON e.thread = p.thread AND e.n = p.first_n WHERE p.thread = ?";
+
+/// The chats ?1 of this station opened, ?2 of them at most, each with whether ?1 is told of it as its turns end (`heard`:
+/// led, or from before `led`, or one it was ever told of, `state` written by a notice, its words in ?1's agent's context
+/// even after it was handed to a person), by opened_chats_by_key alone (parent_station, parent, key, child_station: no
+/// sort, ?2 rows at most read whatever they are) (vault/mine.ts `ownChat`; Pion host_vault mine_chat.pion
+/// `LED_CHILDREN`, the same words).
+export const LED_CHILDREN = "SELECT child_station, child, (led IS NOT 0 OR state IS NOT NULL) AS heard FROM opened_chats WHERE parent_station = '' AND parent = ?1 ORDER BY key, child_station LIMIT ?2";

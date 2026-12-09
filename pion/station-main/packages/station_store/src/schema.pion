@@ -1046,6 +1046,9 @@ fn run_v13_migrations(db : sql_db::Db, now_ms : Int64) -> Result[Unit, sql_db::S
   match install_workspace_up_jobs(db) { Ok(_) => (), Err(e) => return Err(e) }
   match install_job_name_first(db) { Ok(_) => (), Err(e) => return Err(e) }
   install_usage_files_session(db)?
+  install_agent_writers(db)?
+  // (the chats put in here by a hand-over or move, never cleared: core_ddl's, made here on a store from before it)
+  db.exec("CREATE TABLE IF NOT EXISTS moved_in_sessions (session TEXT PRIMARY KEY) WITHOUT ROWID")?
   match add_column_if_missing(db, "rig_adds", "pin", "TEXT") { Ok(_) => (), Err(e) => return Err(e) }
   match rename_own_chats(db) { Ok(_) => (), Err(e) => return Err(e) }
   match repair_conversations(db) { Ok(_) => (), Err(e) => return Err(e) }

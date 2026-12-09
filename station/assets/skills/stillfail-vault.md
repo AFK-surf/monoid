@@ -8,7 +8,8 @@ description: "Keep and use credentials through the person's still.fail vault (se
 The person's vault keeps their secrets encrypted to their own devices (in a workspace without security mode, in their
 library on the station). You never see a value: you ask to keep one (`secret_save`), ask to use one (`secret_use`) and
 run a command with it (`secret_run`). Each is approved by the person on a card in the still.fail app (to keep one: what
-it is, your reason, where it came from; to use one: your reason, the command, the timeout and where it goes).
+it is, your reason, where it came from; to use one: your reason, the command, the timeout and where it goes). A use may
+be granted at once, with no card, when the item's owner approved it for all the chats they start on the station.
 
 Whose vault: whoever started the chat, unless you name another with `person` (their email) on `secret_list`,
 `secret_use` and `secret_save`: someone who wrote in this chat from the still.fail app. Name the one who asked for the

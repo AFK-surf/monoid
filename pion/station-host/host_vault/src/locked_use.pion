@@ -11,6 +11,7 @@ fn current_listing(db : sql_db::Db, ws : String, g : Lease) -> Result[Item, Gran
   } else {
     let (local, members) = locked_item(db, ws, g.vault, g.item)?
     if !members.contains(g.signer) { return Err(Refused(403,"vault membership changed")) }
+    if reused_ended(db, ws, g) { return Err(Refused(403,"this grant was ended: its item is no longer shared with its owner's chats, or this chat is no longer theirs alone; ask again")) }
     local
   }
   if item.lasts != "" && scope_rank(item.lasts) < scope_rank(g.scope_name) {
@@ -39,7 +40,17 @@ pub fn VaultActor::claim_locked(self : VaultActor, caller : Caller, home : Strin
     if browser_resume {
       if mode != "browser" || uses == 0 { return Err(Refused(403, "the browser grant has no use to resume")) }
     } else if record.once && uses != 0 { return Err(Refused(403, "once grant already used")) }
-    let item = current_listing(db, caller.workspace, record)?
+    let item = match current_listing(db, caller.workspace, record) {
+      Ok(i) => i
+      Err(e) => {
+        // (one reused from another chat's grant ends as it no longer holds: keeper.ts `usable`)
+        if record.reused != "" {
+          entries.remove(key)
+          self.unindex_held_grant(key, record.session)
+        }
+        return Err(e)
+      }
+    }
     let variable = field(item.listing,"env")
     if variable != "" && !station_vault::is_valid_env_name(variable) { return Err(Refused(400,"invalid item environment variable")) }
     let next = if !browser_resume && record.idle_sec > 0L { now + record.idle_sec } else { until }
