@@ -85,15 +85,6 @@ let decode_clock_override : signals::Ref[Option[() -> Double]] = signals::ref_ne
 /// Single-parse outlier cap (ms): a single JSON parse exceeding 60 s reflects OS sleep / clock jump.
 let decode_single_outlier_ms : Double = 60000.0
 
-// origin: core.mbt:519:1:42:42
-let ahead_void : Array[(String, Bool)] = []
-
-// origin: core.mbt:523:1:27:39
-let ahead_at : signals::Ref[Int] = signals::ref_new(0)
-
-// origin: core.mbt:529:1:37:37
-let voided : Array[(Int, String)] = []
-
 // origin: core.mbt:658:5:48:65
 pub let on_failed : signals::Ref[Option[(String) -> Unit]] = signals::ref_new(Option::None)
 

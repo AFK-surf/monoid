@@ -434,6 +434,8 @@ fn main() -> Unit {
   sync_frame_budget()
   let boot_ready_sent : signals::Ref[Bool] = signals::ref_new(false)
   ui::run_legacy_ctx(run_title(), fn(c) {
+    // Relies on `run_legacy_ctx`'s callback running each frame (same invariant as `report_bar_tick`)
+    // so display refresh-rate updates after window creation (0 Hz -> 60/90/120 Hz) adjust the budget.
     sync_frame_budget()
     // (what the core said since the last frame is handed to @core.receive as the frame begins, before this:
     // sfcore.start)
