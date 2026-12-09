@@ -401,6 +401,9 @@ fn fixture_reset() -> Unit {
   fx_many_kept.v = false
   fx_memory_texts.clear()
   fx_memory_conflict.v = false
+  fx_memory_copies.clear()
+  fx_memory_made.clear()
+  fx_memory_gone.clear()
   fx_station_many_profiles.v = false
   fx_station_update_failed.v = false
   fx_station_updated.v = false
@@ -1486,6 +1489,11 @@ pub fn fixture_page(mode : String) -> String {
     // the global memory edited while an agent changes it: its save refused (409), the agent's version read after it
     // the global memory edited while an agent changes it: its save refused (409), the agent's version read after it
     "settings-memory-conflict" => fx_memory_conflict.v = true
+    // two copies kept beside 发布流程's SKILL.md, another station's versions written at the same time
+    "settings-memory-copies" | "settings-memory-doc-copies" | "settings-memories-copies" => {
+      fx_memory_copies.set("SKILL.conflict-laptop-studio.md", true)
+      fx_memory_copies.set("SKILL.conflict-work-station.md", true)
+    }
     // the fonts page at code's faces
     // the fonts page at code's faces
     "settings-fonts-code" => fixture_open.desk = "fonts-code"
@@ -1584,7 +1592,9 @@ pub fn fixture_page(mode : String) -> String {
     "settings-stations-unprotected" => "stations"
     "settings-station-offline" => "station:ws1/st2"
     "settings-memory" => "memory:ws1/st1"
-    "settings-memory-doc" => "memory-doc:ws1/st1#发布流程"
+    "settings-memory-doc" | "settings-memory-doc-copies" => "memory-doc:ws1/st1#发布流程"
+    "settings-memory-copies" => "memory:ws1/st1"
+    "settings-memories-copies" => "memories"
     "settings-memory-conflict" => "memory-doc:ws1/st1#"
     "settings-profile" | "settings-profile-old-models" | "settings-profile-workspaces" | "settings-profile-workspaces-off" | "settings-profile-workspaces-off-home-only" | "settings-profile-workspaces-disabled" | "settings-profile-hosts" | "settings-profile-hosts-one" | "settings-profile-hosts-away" | "settings-profile-hosts-pending" | "settings-profile-hosts-cutoff" | "settings-profile-quota-failed" | "settings-profile-verify" | "settings-profile-blocked" | "settings-profile-signin" | "settings-profile-fable" | "settings-profile-own3" | "settings-profile-week-fable" =>
     "profile:ws1/st1#cc"
@@ -3120,6 +3130,53 @@ fn fx_usage_workload(days : Int, day? : String, station? : String, details_pendi
 
 ///|
 fn fx_memory() -> codec::Json {
+  let base = fx_memory_made_up()
+  let skills : Array[codec::Json] = []
+  for k in items(Some(base), "skills") {
+    let name = text(Some(k), "name")
+    if fx_memory_gone.get(name).unwrap_or(false) {
+      continue
+    }
+    // (发布流程's copies kept beside it, as the core shows them: looks.ts)
+    let copies = collections::arr_filter(fx_memory_copy_list(), fn(c) { fx_memory_copies.get(text(Some(c), "name")).unwrap_or(false) })
+    skills.push(if name == "发布流程" && copies.length() > 0 { set_field(k, "conflicts", codec::Json::Array(copies)) } else { k })
+  }
+  for name in fx_memory_made.keys() {
+    let t = fx_memory_made.get(name).unwrap_or("")
+    skills.push(obj([("name", str(name)), ("description", str("")), ("project", codec::Json::False), ("builtin", codec::Json::False), ("text", str(t)), ("size", str("1 KB")), ("group", str("skill")), ("kindText", str("Skill")), ("whenText", str("")), ("line", str("")), ("pages", codec::Json::Array([obj([("key", str("")), ("label", str("总览")), ("text", str(t))])]))]))
+  }
+  set_field(base, "skills", codec::Json::Array(skills))
+}
+
+///|
+/// The copies another station kept beside 发布流程's SKILL.md (settings-memory-copies), as looks.ts shows them.
+fn fx_memory_copy_list() -> Array[codec::Json] {
+  let diff = fn(rows : Array[(String, String)]) { codec::Json::Array(collections::arr_map(rows, fn(r) { codec::Json::Array([str(r.0), str(r.1)]) })) }
+  [
+    obj([("name", str("SKILL.conflict-laptop-studio.md")), ("text", str("---\nname: 发布流程\ndescription: 项目记忆：发布新版本时\n---\n\n## 步骤\n\n1. 改版本号\n2. 写更新说明，附上改前改后的截图\n3. 打包并上传\n4. 在发版群里同步\n")), ("source", str("laptop-studio")), ("size", str("188 B")), ("diff", diff([(" ", "1. 改版本号"), ("-", "2. 写更新说明"), ("+", "2. 写更新说明，附上改前改后的截图"), ("+", "4. 在发版群里同步")])), ("body", str("## 步骤\n\n1. 改版本号\n2. 写更新说明，附上改前改后的截图\n3. 打包并上传\n4. 在发版群里同步"))]),
+    obj([("name", str("SKILL.conflict-work-station.md")), ("text", str(fx_memory_text("skills/发布流程/SKILL.md"))), ("source", str("work-station")), ("size", str("128 B")), ("diff", codec::Json::Array([])), ("body", str("## 步骤\n\n1. 改版本号\n2. 写更新说明\n3. 打包并上传"))]),
+  ]
+}
+
+///|
+/// `j` with its field `key` set to `v` (added at its end where it has none).
+fn set_field(j : codec::Json, key : String, v : codec::Json) -> codec::Json {
+  match j {
+    codec::Json::Object(m) => {
+      let out : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+      for k in m.keys() {
+        out.set(k, m.get(k).unwrap_or(codec::Json::Null))
+      }
+      out.set(key, v)
+      codec::Json::Object(out)
+    }
+    _ => j
+  }
+}
+
+///|
+/// The memory as the fixture made it up, before what a person made, deleted or settled since the run started.
+fn fx_memory_made_up() -> codec::Json {
   obj([("global", obj([("path", str("~/.stillfail/agent/MEMORY.md")), ("text", str(fx_memory_text("MEMORY.md"))), ("size", str("4 KB")), ("whenChanged", str("15 分钟前 · Willow")), ("sections", codec::Json::Array([obj([("title", str("开头")), ("text", str("这台机器上的 agent 共用的记忆。")), ("note", str("1 KB"))]), obj([("title", str("习惯")), ("text", str("- 提交前先跑测试\n- 说明写成完整的句子")), ("note", str("2 条")), ("whenChanged", str("15 分钟前 · Willow")), ("diff", codec::Json::Array([codec::Json::Array([str("-"), str("- UI 改动先本地出图发用户确认再提 PR")]), codec::Json::Array([str("+"), str("- 复杂的活和 UI 设计先让用户确认方案和预览效果再动手；干活中有新变化先确认方案")])]))])]))])), ("skills", codec::Json::Array([obj([("name", str("发布流程")), ("description", str("项目记忆：发布新版本时")), ("project", codec::Json::True), ("builtin", codec::Json::False), ("text", str(fx_memory_text("skills/发布流程/SKILL.md"))), ("body", str("## 步骤\n\n1. 改版本号\n2. 写更新说明\n3. 打包并上传")), ("about", str("发布新版本时")), ("size", str("3 KB")), ("whenChanged", str(if fx.skills_shared.get("发布流程").unwrap_or(true) { "25 分钟前 · Willow" } else { "" })), ("diff", codec::Json::Array([codec::Json::Array([str("-"), str("2. 手工整理更新说明")]), codec::Json::Array([str("+"), str("2. 写更新说明")])])), ("files", codec::Json::Array([obj([("name", str("checklist.md")), ("text", str(fx_memory_text("skills/发布流程/checklist.md"))), ("label", str("checklist")), ("size", str("1 KB"))])])), // (the core's words of it: looks.ts)
     ("group", str("project")), ("kindText", str("项目记忆")), ("whenText", str("发布新版本时")), ("line", str("发布新版本时")), ("pages", codec::Json::Array([obj([("key", str("")), ("label", str("总览")), ("text", str("## 步骤\n\n1. 改版本号\n2. 写更新说明\n3. 打包并上传"))]), obj([("key", str("checklist.md")), ("label", str("checklist")), ("size", str("1 KB")), ("text", str("- 签名\n- 截图"))])])), ("share", if fx.skills_shared.get("发布流程").unwrap_or(true) {
       obj([("id", str("sh1")), ("role", str("host")), ("host", str("st1")), ("conflicts", codec::Json::Array([codec::Json::String("SKILL.md")])), ("users", codec::Json::Array([codec::Json::String("st2")])), ("missing", codec::Json::Array([]))])
@@ -3900,8 +3957,32 @@ pub fn fixture_call(name : String, params : codec::Json) -> Option[Result[codec:
     // a file of the memory as a person wrote it: refused where it changed since it was read (an agent's change made
     // meanwhile where settings-memory-conflict says so: the station tells nothing of it, the page asks for it), else
     // kept as written
+    // a team skill made: refused where one of its name is there in any case
+    "memory.create" => {
+      let name = text(p, "name")
+      let taken = collections::arr_iter(items(Some(fx_memory()), "skills")).any(fn(k) { utf16::to_lower(text(Some(k), "name")) == utf16::to_lower(name) })
+      if taken {
+        return Some(Err(obj([("code", str("http_409")), ("status", codec::Json::Number(409.0, Option::None)), ("message", str("a skill of that name is there already"))])))
+      }
+      fx_memory_made.set(name, text(p, "text"))
+      fx_changed()
+      Some(Ok(obj([("ok", codec::Json::True), ("path", str("skills/" + name + "/SKILL.md"))])))
+    }
+    // a team skill deleted, or a copy kept beside one dropped
+    "memory.delete" => {
+      let parts = text(p, "path").split("/")
+      if parts.length() == 3 {
+        fx_memory_copies.set(parts[2], false)
+      } else if parts.length() == 2 {
+        fx_memory_gone.set(parts[1], true)
+        let _ = fx_memory_made.remove(parts[1])
+      }
+      fx_changed()
+      Some(Ok(obj([("ok", codec::Json::True)])))
+    }
     "memory.put" => {
       let path = text(p, "path")
+      let settles = text(p, "resolveConflict")
       if fx_memory_conflict.v {
         fx_memory_conflict.v = false
         fx_memory_texts.set(path, fx_memory_text(path) + "- agent 刚补的一条：发版前先跑全量测试\n")
@@ -3911,6 +3992,9 @@ pub fn fixture_call(name : String, params : codec::Json) -> Option[Result[codec:
         return Some(Err(obj([("code", str("http_409")), ("status", codec::Json::Number(409.0, Option::None)), ("message", str("the file changed since it was read"))])))
       }
       fx_memory_texts.set(path, text(p, "text"))
+      if settles != "" {
+        fx_memory_copies.set(settles.split("/")[2], false)
+      }
       fx_changed()
       Some(Ok(obj([("ok", codec::Json::True)])))
     }

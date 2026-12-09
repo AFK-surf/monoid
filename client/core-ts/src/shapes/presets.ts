@@ -152,7 +152,16 @@ export const PRESET_SHAPES: Record<string, Shape> = {
     ["whenText", "String", { default: true, doc: "When it is read, for its page (`about`, else that it does not say)." }],
     ["line", "String", { default: true, doc: "Its row's line (`brief`, else that it does not say when it is used)." }],
     ["pages", vec("MemoryPage"), { default: true, doc: "Its pages to pick between: its SKILL.md (总览), then each other file." }],
+    ["conflicts", opt(vec("SkillConflict")), { doc: "The copies kept beside its SKILL.md (SKILL.conflict-<station>.md), each a version another station\nmade at the same time; absent where there are none." }],
   ], { doc: "A skill: `body` its text as people read it (no frontmatter), `about` when it applies (a project's without its\n项目记忆：); both absent from a core before them." }),
+  SkillConflict: struct([
+    ["name", "String", { doc: "SKILL.conflict-laptop-studio.md." }],
+    ["text", "String", { doc: "Its whole text, front matter and all." }],
+    ["source", "String", { default: true, doc: "The station whose version it is, as its name says: laptop-studio (the core's)." }],
+    ["size", "String", { default: true, doc: "How long it is: 4.2 KB (the core's)." }],
+    ["diff", vec(vec("String")), { default: true, doc: "The lines it changes of the SKILL.md (`[mark, line]`; none: the same, the core's)." }],
+    ["body", "String", { default: true, doc: "Its text as people read it, without front matter (the core's)." }],
+  ], { doc: "A copy kept beside a skill's SKILL.md: what another station wrote at the same time, not merged." }),
   MemoryPage: struct([
     ["key", "String", { doc: "\"\" its SKILL.md; else the file's name." }],
     ["label", "String"],

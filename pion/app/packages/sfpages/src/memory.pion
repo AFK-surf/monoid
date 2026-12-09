@@ -67,6 +67,8 @@ struct MemoryRow {
   skill : String
   section_idx : Int
   piece : sf::CardPiece
+  // How many copies are kept beside its skill's SKILL.md, in words ("" none): its row's badge.
+  conflict : String
 }
 
 ///|
@@ -80,6 +82,7 @@ fn empty_memory_row() -> MemoryRow {
     skill: "",
     section_idx: 0,
     piece: sf::CardWhole,
+    conflict: "",
   }
 }
 
@@ -96,6 +99,8 @@ struct MemoryParsed {
   other_skills : Array[(String, MemoryRow)]
   builtin_skills : Array[(String, MemoryRow)]
   builtin_names : Array[String]
+  // The skills with copies kept beside them, at the page's head as well (待合并的冲突).
+  conflict_rows : Array[(String, MemoryRow)]
 }
 
 ///|
@@ -113,8 +118,12 @@ struct MemoryPageModel {
 fn memory_skill_row(k : codec::Json) -> (String, MemoryRow) {
   let kv = Some(k)
   let name = settings::text(kv, "name")
-  let diff = parse_memory_diff(settings::items(kv, "diff"))
+  let n = settings::items(kv, "conflicts").length()
+  let conflict = if n > 0 { sf::t("web-main.memory.conflict.count", args=[("n", n.to_string())]) } else { "" }
+  // (a row with copies beside it says so in its badge, its recent change on its page)
+  let diff = if n > 0 { [] } else { parse_memory_diff(settings::items(kv, "diff")) }
   (name, MemoryRow::{
+    conflict: conflict,
     title: name,
     sub: if diff.length() > 0 { "" } else { settings::text(kv, "line") },
     value: settings::text(kv, "size"),
@@ -138,6 +147,7 @@ fn parse_memory_value(m : Option[codec::Json]) -> MemoryParsed {
       other_skills: [],
       builtin_skills: [],
       builtin_names: [],
+      conflict_rows: [],
     }
     Some(_) => {
       let global = settings::field(m, "global")
@@ -174,12 +184,15 @@ fn parse_memory_value(m : Option[codec::Json]) -> MemoryParsed {
           skill: "",
           section_idx: i,
           piece: sf::card_piece_of(i, g_total),
+          conflict: "",
         }))
       }
       let proj_raw : Array[(String, MemoryRow)] = []
       let other_raw : Array[(String, MemoryRow)] = []
       let builtin_raw : Array[(String, MemoryRow)] = []
       let builtin_names : Array[String] = []
+      let conflict_raw : Array[(String, MemoryRow)] = []
+      let seen_c : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
       let seen_p : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
       let seen_s : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
       let seen_b : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
@@ -200,14 +213,22 @@ fn parse_memory_value(m : Option[codec::Json]) -> MemoryParsed {
         }
         base
       }
+      // (a row's key says how it is made: `c` with its badge, `d` with its recent change, neither plain)
+      let prefix = fn(group : String, row : MemoryRow) { group + (if row.conflict != "" { "c/" } else if row.diff.is_empty() { "/" } else { "d/" }) }
       for k in settings::items(m, "skills") {
         let grp = settings::text(Some(k), "group")
         if grp == "project" {
           let (name, row) = memory_skill_row(k)
-          proj_raw.push((unique_key(seen_p, if row.diff.is_empty() { "p/" } else { "pd/" }, name), row))
+          proj_raw.push((unique_key(seen_p, prefix("p", row), name), row))
+          if row.conflict != "" {
+            conflict_raw.push((unique_key(seen_c, "x/", name), row))
+          }
         } else if grp == "skill" {
           let (name, row) = memory_skill_row(k)
-          other_raw.push((unique_key(seen_s, if row.diff.is_empty() { "s/" } else { "sd/" }, name), row))
+          other_raw.push((unique_key(seen_s, prefix("s", row), name), row))
+          if row.conflict != "" {
+            conflict_raw.push((unique_key(seen_c, "x/", name), row))
+          }
         } else if grp == "builtin" {
           let (name, row) = memory_skill_row(k)
           builtin_names.push(name)
@@ -219,6 +240,8 @@ fn parse_memory_value(m : Option[codec::Json]) -> MemoryParsed {
       for i, item in proj_raw {
         project_rows.push((item.0, MemoryRow::{ ..item.1, piece: sf::card_piece_of(i, p_total) }))
       }
+      let c_total = conflict_raw.length()
+      let conflict_rows = collections::arr_mapi(conflict_raw, fn(i, item) { (item.0, MemoryRow::{ ..item.1, piece: sf::card_piece_of(i, c_total) }) })
       MemoryParsed::{
         loaded: true,
         global_size: global_size,
@@ -227,6 +250,7 @@ fn parse_memory_value(m : Option[codec::Json]) -> MemoryParsed {
         other_skills: other_raw,
         builtin_skills: builtin_raw,
         builtin_names: builtin_names,
+        conflict_rows: conflict_rows,
       }
     }
   }
@@ -239,6 +263,14 @@ fn build_memory_page_model(p : MemoryParsed, builtin_open : Bool) -> MemoryPageM
   }
   let keys : Array[String] = []
   let rows : collections::OrderedMap[String, MemoryRow] = collections::ordered_map_new()
+  // (copies kept beside skills first: what asks something of the person)
+  if !p.conflict_rows.is_empty() {
+    keys.push("conflicts_head")
+    for item in p.conflict_rows {
+      keys.push(item.0)
+      rows.set(item.0, item.1)
+    }
+  }
   if p.global_rows.is_empty() {
     keys.push("global_empty")
   } else {
@@ -289,7 +321,9 @@ fn build_memory_page_model(p : MemoryParsed, builtin_open : Bool) -> MemoryPageM
 
 ///|
 fn memory_is_reused_row(key : String) -> Option[Int] {
-  if key.starts_with("g/") || key.starts_with("p/") || key.starts_with("s/") || key.starts_with("b/") {
+  if key.starts_with("x/") || key.starts_with("pc/") || key.starts_with("sc/") {
+    Some(2)
+  } else if key.starts_with("g/") || key.starts_with("p/") || key.starts_with("s/") || key.starts_with("b/") {
     Some(0)
   } else if key.starts_with("gd/") || key.starts_with("pd/") || key.starts_with("sd/") || key.starts_with("bd/") {
     Some(1)
@@ -301,8 +335,9 @@ fn memory_is_reused_row(key : String) -> Option[Int] {
 ///|
 /// One virtualized memory row block (reused across global sections, project skills, other skills, and unfolded
 /// built-in skills): reads `key()` reactively so off-screen rows recycle cleanly without rebuilding nodes.
-/// Plain rows (`has_diff == false`, reuse kind 0) omit the `below` diff container and its bindings entirely.
-fn memory_virtual_row_node(b : view::View, core : settings::Core, address : () -> String, model : signals::Computed[MemoryPageModel], key : () -> String, has_diff : Bool) -> Unit {
+/// Plain rows (reuse `kind` 0) omit the `below` diff container and its bindings entirely; rows of a skill with copies
+/// kept beside it (kind 2) carry their badge in its place.
+fn memory_virtual_row_node(b : view::View, core : settings::Core, address : () -> String, model : signals::Computed[MemoryPageModel], key : () -> String, kind : Int) -> Unit {
   let row = signals::computed(fn(prev : Option[MemoryRow]) {
     match collections::ordered_map_get_mapkey(model.get().rows, key()) {
       Some(r) => r
@@ -315,7 +350,9 @@ fn memory_virtual_row_node(b : view::View, core : settings::Core, address : () -
     (core.push)(.MemoryDoc(signals::untracked(address), r.skill, r.section_idx))
   }
   sf::card_piece_node(b, fn() { row.get().piece }, wide_group=true, fn(card) {
-    if has_diff {
+    if kind == 2 {
+      memory_row_node(card, fn() { row.get().title }, fn() { row.get().sub }, fn() { row.get().value }, conflict=fn() { row.get().conflict }, press)
+    } else if kind == 1 {
       memory_row_node(card, fn() { row.get().title }, fn() { "" }, fn() { row.get().value }, changed=fn() { row.get().changed }, diff=fn() { row.get().diff }, press)
     } else {
       memory_row_node(card, fn() { row.get().title }, fn() { row.get().sub }, fn() { row.get().value }, changed=fn() { row.get().changed }, press)
@@ -327,7 +364,7 @@ fn memory_virtual_row_node(b : view::View, core : settings::Core, address : () -
 /// Shared virtualized page implementation for `memories_node` and `memory_node`: one block per section heading or card
 /// row (`@sf.card_piece_node`), with off-screen row block reuse (`reused` / `make_reused`) so workspaces with dozens
 /// of skills and inline diffs open in O(viewport) time instead of laying out every skill synchronously.
-fn memory_page_node(v : view::View, core : settings::Core, title : () -> String, address : () -> String, read : () -> settings::MemoryRead, error : () -> String, writable : () -> Bool, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, lead? : () -> String, about? : () -> String, said? : (sf::PageSaid) -> Unit, width? : () -> Double, tips? : sf::TipLayer) -> Unit {
+fn memory_page_node(v : view::View, core : settings::Core, title : () -> String, address : () -> String, read : () -> settings::MemoryRead, error : () -> String, writable : () -> Bool, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, lead? : () -> String, about? : () -> String, said? : (sf::PageSaid) -> Unit, width? : () -> Double, tips? : sf::TipLayer, bar_actions? : ((view::View) -> Unit, (sf::Look) -> Double) -> Unit) -> Unit {
   let parsed = signals::computed(fn(_) { parse_memory_value(read().value) }, loc="src/sfpages/memory.pion@stillfail")
   let model = signals::computed(fn(_) {
     let p = parsed.get()
@@ -338,7 +375,23 @@ fn memory_page_node(v : view::View, core : settings::Core, title : () -> String,
     }
     build_memory_page_model(p, open)
   }, loc="src/sfpages/memory.pion@stillfail")
-  sf::page_node(v, title, on_back=on_back, frame=frame, lead?=lead, about?=about, said?=said, width?=width, tips?=tips, fn() { model.get().keys }, fn(b, key) {
+  // 新建 Skill where the viewer may write the memory: its page opened once made
+  let create = fn() {
+    let a = signals::untracked(address)
+    let names = collections::arr_map(settings::items(signals::untracked(fn() { read().value }), "skills"), fn(k) { settings::text(Some(k), "name") })
+    memory_create_open(core, a, names, fn(name) { (core.push)(.MemoryDoc(a, name, 0)) })
+  }
+  let actions = fn(a : view::View) {
+    a.show(fn() { writable() && parsed.get().loaded }, fn(s) {
+      sf::head_actions_node(s, [("plus", fn() { sf::t("web-main.memory.create.action") }, create)], loc="src/sfpages/memory.pion@stillfail")
+    }, loc="src/sfpages/memory.pion@stillfail")
+  }
+  // (where the frame's bar names the page, 新建 Skill is in the bar: the tape's)
+  match bar_actions {
+    Some(f) => f(actions, fn(_) { sf::button_height() })
+    Option::None => ()
+  }
+  sf::page_node(v, title, on_back=on_back, frame=frame, lead?=lead, about?=about, said?=said, width?=width, tips?=tips, actions=actions, fn() { model.get().keys }, fn(b, key) {
     match key {
       "waiting" =>
       sf::waiting_node(b, fn(s) { memory_body_node(s, core.quiet(), fn() { "sample" }, fn() { Some(memory_sample()) }) }, error=error, loc="src/sfpages/memory.pion@stillfail")
@@ -383,16 +436,18 @@ fn memory_page_node(v : view::View, core : settings::Core, title : () -> String,
           }, folds=open, fn() { settings::builtin_turn(signals::untracked(address)) })
         }, loc="src/sfpages/memory.pion@stillfail")
       }
-      _ => memory_virtual_row_node(b, core, address, model, fn() { key }, memory_is_reused_row(key) == Some(1))
+      "conflicts_head" =>
+      sf::section_heading_node(b, fn() { sf::t("web-main.memory.conflict.head") }, note=fn() { sf::t("web-main.memory.conflict.headNote") }, loc="src/sfpages/memory.pion@stillfail")
+      _ => memory_virtual_row_node(b, core, address, model, fn() { key }, memory_is_reused_row(key).unwrap_or(0))
     }
-  }, reused=memory_is_reused_row, make_reused=fn(b, kind, key) { memory_virtual_row_node(b, core, address, model, key, kind == 1) })
+  }, reused=memory_is_reused_row, make_reused=fn(b, kind, key) { memory_virtual_row_node(b, core, address, model, key, kind) })
 }
 
 ///|
 /// 记忆 made once as nodes (page_node, laid out by the `width` its frame gives it, narrow where none is given) in node
 /// `v`: the workspace's shared memory (its global memory by its parts, its projects', the other skills with the
 /// built-in ones folded in a row), each row opening its page.
-pub fn memories_node(v : view::View, core : settings::Core, here : () -> settings::Here, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, said? : (sf::PageSaid) -> Unit, width? : () -> Double) -> Unit {
+pub fn memories_node(v : view::View, core : settings::Core, here : () -> settings::Here, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, said? : (sf::PageSaid) -> Unit, width? : () -> Double, bar_actions? : ((view::View) -> Unit, (sf::Look) -> Double) -> Unit) -> Unit {
   let topic = fn() { settings::stations_of(core, here()) }
   let stations = fn() {
     match topic().value {
@@ -422,7 +477,7 @@ pub fn memories_node(v : view::View, core : settings::Core, here : () -> setting
         Option::None => ""
       }
     }
-  }, fn() { address() != "" && memory_writable(core, here, address()) }, on_back=on_back, frame=frame, lead=fn() { sf::t("android-misc.memory.note") }, said?=said, width?=width)
+  }, fn() { address() != "" && memory_writable(core, here, address()) }, on_back=on_back, frame=frame, lead=fn() { sf::t("android-misc.memory.note") }, said?=said, width?=width, bar_actions?=bar_actions)
 }
 
 ///|
@@ -592,7 +647,26 @@ fn memory_diff_node(v : view::View, diff : () -> Array[MemoryDiffLine]) -> Unit 
 ///|
 /// A row of the workspace's memory made once: its name, an optional recent-change tag after its title, a line under it
 /// cut short (or its recent diff block below it), how much is in it at its end; `folds` what follows it where it says so.
-fn memory_row_node(parent : view::View, title : () -> String, sub : () -> String, value : () -> String, changed? : () -> String, diff? : () -> Array[MemoryDiffLine], folds? : () -> Bool, press : () -> Unit) -> Unit {
+fn memory_row_node(parent : view::View, title : () -> String, sub : () -> String, value : () -> String, changed? : () -> String, diff? : () -> Array[MemoryDiffLine], folds? : () -> Bool, conflict? : () -> String, press : () -> Unit) -> Unit {
+  // (copies kept beside its skill: a badge after its title, across its first line's middle, as a filled pill is)
+  match conflict {
+    Some(cf) => {
+      sf::row_box_node(parent, title, press=press, fn(r) {
+        r.title(after=fn(a) {
+          a.box(fn(x) {
+            sf::style_node(x, fn() { mm_conflict_badge() }, loc="src/sfpages/memory.pion@stillfail")
+            memory_conflict_badge_node(x, cf)
+          }, loc="src/sfpages/memory.pion@stillfail")
+          |> ignore
+        }, after_shown=fn() { cf() != "" })
+        r.value(value)
+        r.note(sub, cut=true)
+        r.chevron()
+      }, loc="src/sfpages/memory.pion@stillfail")
+      return
+    }
+    Option::None => ()
+  }
   match (changed, diff) {
     (Some(ch), Some(df)) =>
     sf::row_box_node(parent, title, press=press, fn(r) {

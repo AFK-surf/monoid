@@ -168,7 +168,9 @@ export interface OperationParams {
   "signin.self": { id: string; done?: boolean | null | undefined };
   "signin.deny": { id: string };
   "memory.get": {  };
-  "memory.put": { path: string; text: string; baseHash?: string | null | undefined };
+  "memory.put": { path: string; text: string; baseHash?: string | null | undefined; resolveConflict?: string | null | undefined };
+  "memory.create": { name: string; text: string };
+  "memory.delete": { path: string; baseHash?: string | null | undefined };
   "process.end": { pid: number; session: string };
   "software.update": { id?: string | null | undefined; repair?: boolean | null | undefined; to?: string | null | undefined };
   "software.uninstall": { id: string };
@@ -421,6 +423,8 @@ export function bindStationOperations(call: Call) {
     signinDeny: <T = unknown>(params: OperationParams["signin.deny"]) => call("signin.deny", params) as Promise<T>,
     memoryGet: <T = unknown>(params: OperationParams["memory.get"] = {}) => call("memory.get", params) as Promise<T>,
     memoryPut: <T = unknown>(params: OperationParams["memory.put"]) => call("memory.put", params) as Promise<T>,
+    memoryCreate: <T = unknown>(params: OperationParams["memory.create"]) => call("memory.create", params) as Promise<T>,
+    memoryDelete: <T = unknown>(params: OperationParams["memory.delete"]) => call("memory.delete", params) as Promise<T>,
     processEnd: <T = unknown>(params: OperationParams["process.end"]) => call("process.end", params) as Promise<T>,
     softwareUpdate: <T = unknown>(params: OperationParams["software.update"] = {}) => call("software.update", params) as Promise<T>,
     softwareUninstall: <T = unknown>(params: OperationParams["software.uninstall"]) => call("software.uninstall", params) as Promise<T>,

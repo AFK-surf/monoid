@@ -21,6 +21,12 @@ test("a_skill_comes_with_its_other_files", () => {
   assert.equal(read.global.text, "# memory\n");
   assert.equal(read.skills[0].project, true);
   assert.deepEqual(read.skills[0].files, [{ name: "design.md", text: "设计\n" }, { name: "verify.md", text: "验证\n" }]);
+  // (the copy kept beside it, said apart, only where there is one)
+  assert.deepEqual(read.skills[0].conflicts, [{ name: "SKILL.conflict-mini.md", text: "冲突\n" }]);
+  mkdirSync(join(data, "agent/skills/plain"), { recursive: true });
+  writeFileSync(join(data, "agent/skills/plain/SKILL.md"), "---\nname: plain\n---\n");
+  const again = memory(data) as any;
+  assert.equal("conflicts" in again.skills.find((s: any) => s.name === "plain"), false);
 });
 
 test("memory_includes_version_metadata_and_previous_blob_when_kept", () => {

@@ -314,25 +314,50 @@ fn sharing(
   )
 }
 
-/// memory.ts `skillFiles`: the Markdown files beside a SKILL.md excluding conflict files, sorted by UTF-8 bytes.
+/// memory.ts `skillFiles` and `skillConflicts`: the Markdown files beside a SKILL.md excluding conflict files, and the
+/// copies kept beside it (`is_conflict`, a team skill's alone: none of a built-in one's), each sorted by UTF-8 bytes.
 fn skill_files(
   client : builders_core::ShellClient,
   sep : String,
   dir : String,
-) -> Result[Array[base_codec::Json], readops_core::ReadError] {
+  builtin : Bool,
+) -> Result[(Array[base_codec::Json], Array[base_codec::Json]), readops_core::ReadError] {
   let names = match readops_core::read_dir(client, dir) {
     Ok(Some(ns)) => ns
-    Ok(None) => return Ok([])
+    Ok(None) => return Ok(([], []))
     Err(e) => return Err(e)
   }
   let picked : Array[String] = []
+  let kept_beside : Array[String] = []
   for i in 0..<names.length() {
     let n = names[i]
     if n.ends_with(".md") && n != "SKILL.md" && !n.starts_with("SKILL.conflict-") {
       picked.push(n)
+    } else if !builtin && is_conflict(n) {
+      kept_beside.push(n)
     }
   }
-  let sorted = readops_core::stable_sort(picked, readops_core::by_bytes)
+  let out = match named_texts(client, sep, dir, picked) {
+    Ok(o) => o
+    Err(e) => return Err(e)
+  }
+  if kept_beside.length() == 0 {
+    return Ok((out, []))
+  }
+  match named_texts(client, sep, dir, kept_beside) {
+    Ok(cs) => Ok((out, cs))
+    Err(e) => Err(e)
+  }
+}
+
+/// `{name, text}` of each of `names` in `dir` that reads as UTF-8, sorted by UTF-8 bytes.
+fn named_texts(
+  client : builders_core::ShellClient,
+  sep : String,
+  dir : String,
+  names : Array[String],
+) -> Result[Array[base_codec::Json], readops_core::ReadError] {
+  let sorted = readops_core::stable_sort(names, readops_core::by_bytes)
   let out : Array[base_codec::Json] = []
   for i in 0..<sorted.length() {
     let name = sorted[i]
@@ -624,7 +649,7 @@ fn list_skills(
     }
     let builtin = is_builtin_skill(name)
     let project = description.starts_with(PROJECT_PREFIX)
-    let files = match skill_files(client, sep, skill_dir) {
+    let (files, conflicts) = match skill_files(client, sep, skill_dir, builtin) {
       Ok(fs) => fs
       Err(e) => return Err(e)
     }
@@ -673,6 +698,10 @@ fn list_skills(
       ("files", base_codec::json_arr(files)),
       ("share", share),
     ]
+    // (the copies kept beside it, only where there are any: a skill with none says nothing of them)
+    if conflicts.length() > 0 {
+      obj.push(("conflicts", base_codec::json_arr(conflicts)))
+    }
     match latest {
       Some(lat) => {
         obj.push(("at", base_codec::json_num(lat.at)))

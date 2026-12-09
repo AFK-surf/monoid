@@ -18948,3 +18948,52 @@ let sc_arrow_side : Double = 16.0
 
 // origin: scheduling_page.pion
 let sc_shadow_bar_h : Double = 4.0
+
+// origin: memory_conflict.pion: a skill's copies kept beside it, on its card under its head: 16 under it (md_under_head's)
+fn mc_out() -> ui::Style {
+  css_kept(1625, "w=Full mb=S4")
+}
+
+// origin: memory_conflict.pion: the copies' head, its words and how many there are, 8 apart across its middle
+fn mc_head() -> ui::Style {
+  css_kept(1626, "row w=Full gap=S2 align=ACenter")
+}
+
+// origin: memory_conflict.pion: the copies' pills (memory_doc's md_chips without its foot)
+fn mc_chips() -> ui::Style {
+  css_kept(1627, "row w=Full")
+}
+
+// origin: memory_conflict.pion: a copy's whole text, opened
+fn mc_text() -> ui::Style {
+  css_kept(1628, "w=Full")
+}
+
+// origin: memory.pion: a row's badge of the copies kept beside its skill, after its title
+fn mm_conflict_badge() -> ui::Style {
+  css_kept(1629, "row align=ACenter")
+}
+
+// origin: memory_create.pion: the new skill's form, its fields 16 apart
+fn mm_form() -> ui::Style {
+  css_kept(1630, "w=Full gap=S4")
+}
+
+// origin: memory_conflict.pion: the copies' head
+let mc_title : ui::TextStyle = ui::text_style(size=.Ui, leading=.L5, weight=.Medium, color=.Fg, wrap=false)
+
+// origin: memory_conflict.pion: whose the copy in view is
+let mc_from : ui::TextStyle = ui::text_style(size=.Ui, leading=.L5, color=.Fg, w=ui::Len::Full)
+
+// origin: memory_conflict.pion: its quiet actions (查看全文, 手动合并) in a row, 16 apart across their middle
+fn mc_quiet() -> ui::Style {
+  css_kept(1631, "row w=Full gap=S4 align=ACenter")
+}
+
+// origin: memory_conflict.pion: a badge of the copies kept beside a skill (its room: memory_badge_room)
+fn mm_badge() -> ui::Style {
+  css_kept(1632, "row align=ACenter radius=Base")
+}
+
+// origin: memory_conflict.pion: its words, one compact line in the warning's ink
+let mm_badge_words : ui::TextStyle = ui::text_style(size=.Caption, leading=.Font, weight=ui::Weight::Medium, color=.WarnInk, wrap=false)

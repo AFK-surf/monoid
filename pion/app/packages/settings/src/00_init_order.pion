@@ -373,6 +373,16 @@ let fx_memory_texts : collections::OrderedMap[String, String] = collections::ord
 // origin: fixture.mbt:7438:1:38:50
 let fx_memory_conflict : signals::Ref[Bool] = signals::ref_new(false)
 
+// origin: fixture.pion: the copies kept beside 发布流程's SKILL.md (MBUI_FIXTURE=settings-memory-copies, -doc-copies), by
+// their file's name; one settled (kept or taken) goes
+let fx_memory_copies : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
+
+// origin: fixture.pion: the skills a person made (`memory.create`) since the run started, by name, and those deleted
+let fx_memory_made : collections::OrderedMap[String, String] = collections::ordered_map_new()
+
+// origin: fixture.pion
+let fx_memory_gone : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
+
 // origin: fixture_scheduling.pion
 // (which of the made-up workspace's scheduling policies its stations answer: fixture_scheduling.pion)
 let fx_sched : signals::Ref[String] = signals::ref_new("")

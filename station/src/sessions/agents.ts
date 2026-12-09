@@ -895,6 +895,10 @@ export const AgentsLive = (control: Control) =>
         data, cloud,
         ask: (station, workspace, request) => remote.ask(station, { workspace, ...request }),
         agentHome: () => settings().agentHome,
+        sharedSkill: (name) => {
+          const shared = config.raw()?.sharedSkills;
+          return shared !== null && typeof shared === "object" && Object.hasOwn(shared, name);
+        },
         onProjectsChanged: (ws) => {
           events.projectsChanged(ws);
           hub.invalidateProjectsCache(ws);
