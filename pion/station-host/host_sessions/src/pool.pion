@@ -422,6 +422,7 @@ struct EmptyWorkspaceJob {
   rooms : RoomUses
   inflight : AtomicInt
   finished : AtomicInt
+  on_done : Option[Channel[String]]
 }
 
 struct WaitPool {
@@ -430,6 +431,7 @@ struct WaitPool {
   stopped : AtomicInt
   empty_inflight : AtomicInt
   empty_finished : AtomicInt
+  on_empty_done : Option[Channel[String]]
   stop_tok : host_runtime::CancelToken
   threads : Int
   most : Int
@@ -440,7 +442,7 @@ struct WaitPool {
 }
 
 // `threads` taking at most `most` calls at once (those past `threads` wait for one of them).
-fn WaitPool::new(threads : Int, most : Int, assets~ : String = "") -> WaitPool { WaitPool::{queue:Channel::new(most),held:AtomicInt::new(0),stopped:AtomicInt::new(0),empty_inflight:AtomicInt::new(0),empty_finished:AtomicInt::new(0),stop_tok:host_runtime::CancelToken::new(),threads:threads,most:most,assets:assets,upload_parts:UploadPartsBook::new(),poster_flight:PosterFlight::new(),put_fwd:PeerPutForwardPool::new()} }
+fn WaitPool::new(threads : Int, most : Int, assets~ : String = "", on_empty_done : Option[Channel[String]] = None) -> WaitPool { WaitPool::{queue:Channel::new(most),held:AtomicInt::new(0),stopped:AtomicInt::new(0),empty_inflight:AtomicInt::new(0),empty_finished:AtomicInt::new(0),on_empty_done:on_empty_done,stop_tok:host_runtime::CancelToken::new(),threads:threads,most:most,assets:assets,upload_parts:UploadPartsBook::new(),poster_flight:PosterFlight::new(),put_fwd:PeerPutForwardPool::new()} }
 
 fn WaitPool::take_empty_finished(self : WaitPool) -> Bool {
   if self.empty_finished.load() == 0 { return false }
@@ -453,7 +455,7 @@ fn WaitPool::try_submit_empty_workspace(self : WaitPool, stop : host_runtime::Ca
     let _ = self.empty_inflight.fetch_add(-1)
     return false
   }
-  let job = EmptyWorkspaceJob::{ stop: stop, data: data, key: key, room: room, raw_room: raw_room, box: box, rooms: rooms, inflight: self.empty_inflight, finished: self.empty_finished }
+  let job = EmptyWorkspaceJob::{ stop: stop, data: data, key: key, room: room, raw_room: raw_room, box: box, rooms: rooms, inflight: self.empty_inflight, finished: self.empty_finished, on_done: self.on_empty_done }
   if !self.submit(Job::EmptyWorkspace(job)) {
     let _ = self.empty_inflight.fetch_add(-1)
     return false
@@ -585,6 +587,7 @@ fn WaitPool::start(self : WaitPool, w : World, s : Scope, grants : Option[VaultR
             let _ = j.inflight.fetch_add(-1)
             j.finished.store(1)
             release_room(j.box, j.rooms, j.key)
+            if let Some(ch) = j.on_done { let _ = ch.send(j.key) }
           }
           Some(JobLogRead(log_path, lines, rid, done)) => {
             let res = read_job_log_tail_ro(log_path, lines)

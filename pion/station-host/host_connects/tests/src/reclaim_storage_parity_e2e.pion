@@ -160,6 +160,7 @@ fn test_delete_session_worktrees_transcripts_and_usage_flush(w : World, base : S
   let _ = fs_write(w, ws_exp + "/uploads/keep-async.txt", "keep-async")
   let _ = fs_write(w, ws_exp + "/scratch.txt", "drop-async")
   let _ = host_upkeep::pack_workspace(w, host_runtime::CancelToken::new(), data, ws_exp, fn() -> Bool { true })?
+  let _ = fs_write(w, exp_room + "/cold", "1")
   if !fs_exists(w, exp_room + "/workspace.tar.zst") { return Err("exp-packed workspace.tar.zst missing") }
 
   let db_path = data + "/stillfail.db"
@@ -319,8 +320,8 @@ fn test_delete_session_worktrees_transcripts_and_usage_flush(w : World, base : S
         }
         _ => return Err("unread .jsonl.zst usage tail was not flushed before transcript deletion")
       }
-      // Under archivedWorkspaceDays=0, exp-packed must stay untouched during Phase 1.
-      if !fs_exists(w, exp_room + "/workspace.tar.zst") {
+      // Under archivedWorkspaceDays=0, exp-packed (archive and cold marker) must stay untouched during Phase 1.
+      if !fs_exists(w, exp_room + "/workspace.tar.zst") || !fs_exists(w, exp_room + "/cold") {
         return Err("exp-packed was emptied while archivedWorkspaceDays=0")
       }
       Ok(())
@@ -345,6 +346,7 @@ fn test_delete_session_worktrees_transcripts_and_usage_flush(w : World, base : S
   let ready2 : Channel[Bool] = Channel::new(1)
   let stop_actor2 = host_runtime::CancelToken::new()
   let plane2 = host_mesh::PlaneInbox::new()
+  let empty_done : Channel[String] = Channel::new(8)
   let outcome2 : Channel[Result[Unit, String]] = Channel::new(1)
   scope(w, fn(s : Scope) -> Unit {
     let data_c = data
@@ -354,8 +356,9 @@ fn test_delete_session_worktrees_transcripts_and_usage_flush(w : World, base : S
     let ready_c = ready2
     let stop_c = stop_actor2
     let plane_c = plane2
+    let empty_done_c = empty_done
     spawn(s, fn() -> Unit {
-      let _ = host_sessions::run(w, data_c, "", 0, admin_c, events_c, req_c, ready_c, stop_c, plane=Some(plane_c))
+      let _ = host_sessions::run(w, data_c, "", 0, admin_c, events_c, req_c, ready_c, stop_c, plane=Some(plane_c), on_empty_done=Some(empty_done_c))
     })
     let res2 : Result[Unit, String] = (fn() -> Result[Unit, String] {
       if ready2.recv() != Some(true) { return Err("host_sessions::run phase 2 not ready") }
@@ -365,17 +368,28 @@ fn test_delete_session_worktrees_transcripts_and_usage_flush(w : World, base : S
       let (mq, mq_wid) = match mq_opt { Some(pair) => pair; None => return Err("phase 2 missing MemberQueue") }
       let viewer = host_mesh::Viewer::{ sub: "u1", email: "lin@example.com", name: "Lin", role: "owner", workspace: "ws1", device: "d1", home: true, lock_base: None, lock_proof: None }
       let hdrs = "{\"stillfail-lang\":\"en\"}"
-      let mut tok = 900L
-      for _ in 0..<200 {
-        if !fs_exists(w, exp_room + "/workspace.tar.zst") && !fs_exists(w, ws_exp + "/scratch.txt") && !fs_exists(w, exp_room + "/cold") { break }
-        let t = tok
-        tok += 1L
-        let ping = host_mesh::MemberAsk::new(viewer, "GET", "/overview", hdrs, "", t, plane2)
-        let _ = mq.put(host_mesh::MemberNote::Asked(ping))
-        w7b_wake_mesh(mq_wid)
-        let _ = ssr_await_member_told(plane2, t)
+      // Verify the sessions actor stays responsive on GET /sessions while EmptyWorkspace runs on WaitPool.
+      let ping = host_mesh::MemberAsk::new(viewer, "GET", "/sessions", hdrs, "", 900L, plane2)
+      let _ = mq.put(host_mesh::MemberNote::Asked(ping))
+      w7b_wake_mesh(mq_wid)
+      match ssr_await_member_told(plane2, 900L) {
+        Some((st_code, _)) if st_code == 200 => ()
+        Some((st_code, b)) => return Err("phase 2 GET /sessions returned " + st_code.to_string() + ": " + b)
+        None => return Err("phase 2 GET /sessions timed out")
       }
-      if fs_exists(w, exp_room + "/workspace.tar.zst") || fs_exists(w, ws_exp + "/scratch.txt") {
+      // Event-driven wait for exp-packed EmptyWorkspace completion (no polling or race with worker speed).
+      let mut got_exp = false
+      for _ in 0..<8 {
+        match empty_done.recv_timeout(15000L) {
+          Ok(Some(k)) if k == "exp-packed" => { got_exp = true; break }
+          Ok(Some(_)) => continue
+          _ => break
+        }
+      }
+      if !got_exp {
+        return Err("async WaitPool expire_archived_workspaces did not signal completion for exp-packed")
+      }
+      if fs_exists(w, exp_room + "/workspace.tar.zst") || fs_exists(w, ws_exp + "/scratch.txt") || fs_exists(w, exp_room + "/cold") {
         return Err("async WaitPool expire_archived_workspaces did not empty exp-packed")
       }
       if fs_read(w, ws_exp + "/uploads/keep-async.txt").unwrap_or("") != "keep-async" {

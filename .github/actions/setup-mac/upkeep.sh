@@ -33,10 +33,10 @@ if [ -f "$checkout/scripts/native.ts" ]; then
   fi
 fi
 
-# Pion CAS (~/.cache/pion/cas): delegate exclusively to pionc's own lock- and pin-aware `cache prune`
-# (never delete files directly under cas/, which breaks index.tsv.lock flock coordination and live pins).
-pion_cas="$HOME/.cache/pion/cas"
-if [ -d "$pion_cas" ]; then
+# Pion cache (~/.cache/pion/{cas,git}): delegate exclusively to pionc's own lock- and pin-aware `cache prune`
+# with PION_CACHE_DIR unset so pionc prunes BOTH cas/ (incl. ssa_tmp) and the sibling git/ (incl. git/trash)
+# under their `.gc.lock` protocol; never directly unlink files under cas/ or git/.
+if [ -d "$HOME/.cache/pion" ]; then
   pionc_bin=""
   if [ -n "${UPKEEP_PIONC:-}" ] && [ -x "${UPKEEP_PIONC}" ]; then
     pionc_bin="$UPKEEP_PIONC"
@@ -70,17 +70,8 @@ if [ -d "$pion_cas" ]; then
     fi
   fi
   if [ -n "$pionc_bin" ] && [ -x "$pionc_bin" ]; then
-    PION_CACHE_DIR="$pion_cas" PION_CACHE_MAX_MB="${UPKEEP_PION_CACHE_MAX_MB:-2048}" "$pionc_bin" cache prune >/dev/null 2>&1 || true
+    env -u PION_CACHE_DIR PION_CACHE_MAX_MB="${UPKEEP_PION_CACHE_MAX_MB:-2048}" "$pionc_bin" cache prune >/dev/null 2>&1 || true
   fi
-  # Clean abandoned compiler staging directories older than 4 h; never touch obj/, sig/, pins/, or index.tsv.lock.
-  for stg in "$pion_cas/ssa_tmp" "$pion_cas/ws_stage"; do
-    [ -d "$stg" ] || continue
-    find "$stg" -mindepth 1 -maxdepth 1 -mmin +240 -exec rm -rf {} + 2>/dev/null || true
-  done
-fi
-# Clean already-trashed Pion git staging entries older than 1 h; shared checkouts/ and sparse/ stay untouched.
-if [ -d "$HOME/.cache/pion/git/trash" ]; then
-  find "$HOME/.cache/pion/git/trash" -mindepth 1 -maxdepth 1 -mmin +60 -exec rm -rf {} + 2>/dev/null || true
 fi
 
 # Abandoned `mktemp -d "$cache.XXXXXX"` staging dirs from interrupted hermes_apple downloads (> 4 h old).
