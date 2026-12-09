@@ -878,3 +878,75 @@ test "peer-probe-queue: requests arriving while conn.answers probe is in flight 
   let _ = p7.dispatch_endpoint_done(host_shim::ShellDone::{ id: pp_active_call_for_token(p7, 102L), error: "", json: "", bytes: Some("{\"result\":{\"ok\":102}}\n".to_bytes()) }, 7010L + ANSWER_MS + 10L, PP_SECS)
   debug_assert(zz_replied(rq7) == "ok 102", "request 102 succeeds transparently after no-stream redial")
 }
+
+test "zz12b: pooled Read clean 0-byte EOF before STOPPING resolves with PEER_STOPPING_ERR and invalidates mux_capable" {
+  let h = pp_make("zz12b-eof-stopping"); let p = h.plane; let rq = ReplyQueue::new(8)
+  zz_ask(p, rq, 1L, 1000L)
+  let _ = p.dispatch_endpoint_done(zz_done(pp_active_call_for_token(p, 1L), "", "{\"id\":511}"), 1000L, PP_SECS)
+  zz_to_read(p, 1L, 611L, 1000L)
+  let pc = match p.net.pool.conns.get(pool_key("w1", PP_PEER, false)) { Some(v) => v; None => panic("pc") }
+  // Clean EOF (`bytes: None`) arrives before CloseConn(STOPPING) (quinn/iroh FIN race on conn.close(0, STOPPING)).
+  let _ = p.dispatch_endpoint_done(host_shim::ShellDone::{ id: pp_active_call_for_token(p, 1L), error: "", json: "", bytes: None }, 1005L, PP_SECS)
+  debug_assert(rq.try_recv() is Err(_), "pooled EOF must wait in waiting_close for imminent STOPPING/probe")
+  debug_assert(pc.waiting_close.length() == 1, "exchange queued in waiting_close")
+  let _ = p.dispatch_endpoint_done(zz_done(pc.closed_call_id, "", "{\"kind\":\"application\",\"reason\":\"station stopping\"}"), 1010L, PP_SECS)
+  match rq.try_recv() {
+    Ok(Some(r)) => {
+      debug_assert(r.stopping && r.stopped && r.unreached, "STOPPING after clean EOF must set typed PeerReply.stopping=true")
+      debug_assert(!p.net.pool.can_mux(PP_PEER), "STOPPING must invalidate mux_capable")
+      match r.result { Err(e) => debug_assert(e.contains("is stopping"), "expected STOPPING wording, got: " + e); Ok(_) => panic("ok?") }
+    }
+    _ => panic("expected STOPPING reply after clean EOF")
+  }
+}
+
+test "zz12c: pooled Read clean 0-byte EOF on alive connection preserves answered-nothing error and mux_capable" {
+  let h = pp_make("zz12c-eof-alive"); let p = h.plane; let rq = ReplyQueue::new(8)
+  zz_ask(p, rq, 1L, 1000L)
+  let _ = p.dispatch_endpoint_done(zz_done(pp_active_call_for_token(p, 1L), "", "{\"id\":512}"), 1000L, PP_SECS)
+  zz_to_read(p, 1L, 612L, 1000L)
+  let pc = match p.net.pool.conns.get(pool_key("w1", PP_PEER, false)) { Some(v) => v; None => panic("pc") }
+  let _ = p.dispatch_endpoint_done(host_shim::ShellDone::{ id: pp_active_call_for_token(p, 1L), error: "", json: "", bytes: None }, 1005L, PP_SECS)
+  debug_assert(pc.check_call_id != 0L, "clean EOF starts liveness probe")
+  let _ = p.dispatch_endpoint_done(zz_done(pc.check_call_id, "", "true"), 1010L, PP_SECS)
+  match rq.try_recv() {
+    Ok(Some(r)) => {
+      debug_assert(!r.stopping && r.stopped && r.unreached, "alive-conn clean EOF must not set stopping=true")
+      debug_assert(p.net.pool.can_mux(PP_PEER), "alive-conn clean EOF keeps mux_capable")
+      match r.result { Err(e) => debug_assert(e == "the other station answered nothing", "unexpected err: " + e); Ok(_) => panic("ok?") }
+    }
+    _ => panic("expected answered-nothing reply on alive conn")
+  }
+}
+
+test "zz12d: pooled duplex-body Read clean 0-byte EOF before STOPPING resolves with PEER_STOPPING_ERR" {
+  let h = pp_make("zz12d-duplex-eof-stopping"); let p = h.plane; let rq = ReplyQueue::new(8)
+  match p.ask_start(Some("w1"), PP_PEER, pp_req("file.put"), Some("hello".to_bytes()), None, Reply::{ queue: rq, token: 1L, wake: 0L }, 1000L, PP_SECS) {
+    Ok(_) => ()
+    Err((e, _)) => panic(e)
+  }
+  let _ = p.dispatch_endpoint_done(zz_done(pp_active_call_for_token(p, 1L), "", "{\"id\":513}"), 1000L, PP_SECS)
+  let _ = p.dispatch_endpoint_done(zz_done(pp_active_call_for_token(p, 1L), "", "{\"id\":613}"), 1000L, PP_SECS)
+  let _ = p.dispatch_endpoint_done(zz_done(pp_active_call_for_token(p, 1L), "", ""), 1000L, PP_SECS)
+  // Now in duplex mode (`read_call_id` + `write_call_id` both active). Find read_call_id.
+  let mut read_cid = 0L
+  for k in p.net.active.keys() {
+    match p.net.active.get(k) {
+      Some(q) if q.read_call_id == k => read_cid = k
+      _ => ()
+    }
+  }
+  debug_assert(read_cid != 0L, "duplex read_call_id active")
+  let pc = match p.net.pool.conns.get(pool_key("w1", PP_PEER, false)) { Some(v) => v; None => panic("pc") }
+  let _ = p.dispatch_endpoint_done(host_shim::ShellDone::{ id: read_cid, error: "", json: "", bytes: None }, 1005L, PP_SECS)
+  debug_assert(rq.try_recv() is Err(_), "pooled duplex EOF must wait for STOPPING")
+  debug_assert(pc.waiting_close.length() == 1, "duplex exchange queued in waiting_close")
+  let _ = p.dispatch_endpoint_done(zz_done(pc.closed_call_id, "", "{\"kind\":\"application\",\"reason\":\"station stopping\"}"), 1010L, PP_SECS)
+  match rq.try_recv() {
+    Ok(Some(r)) => {
+      debug_assert(r.stopping && r.stopped && r.unreached, "duplex EOF followed by STOPPING sets stopping=true")
+      match r.result { Err(e) => debug_assert(e.contains("is stopping"), "expected STOPPING wording, got: " + e); Ok(_) => panic("ok?") }
+    }
+    _ => panic("expected STOPPING reply after duplex EOF")
+  }
+}

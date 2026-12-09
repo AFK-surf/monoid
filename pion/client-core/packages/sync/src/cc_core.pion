@@ -91,6 +91,9 @@ pub struct ClientCore {
   // what searches shown found on each station (`stationSearch`, cc_station_search.pion)
   station_searches : StationSearches
   mut cloud_me_changes : CloudMeChanges
+  // the stations whose down cause moved as the cloud's socket went or came (`recause_station_links`), for the runtime's
+  // own subscriptions to be told as a link moving tells them (`take_links_recaused`)
+  links_recaused : Array[String]
   archives : Map[String, ArchiveSlot]
   view_refresh : ViewRefresh
   archives_unconfirmed : Map[String, String]
@@ -383,6 +386,7 @@ pub struct ClientCore {
   station_workloads_pending : Map[String, Bool]
   station_workloads_seq : Map[String, Int]
   station_usage : StationUsageState
+  usage_memo : UsageMemoState
   mut on_prefs_saved : Option[(base_codec::Json, Bool) -> Result[Unit, String]]
   mut prefs_override : Option[base_codec::Json]
   mut pending_device_meta : Option[(base_codec::Json, String)]
@@ -515,6 +519,7 @@ pub fn ClientCore::new(
     chat_peeks: ChatPeekStore::new(),
     station_searches: StationSearches::new(on_frame_wake),
     cloud_me_changes: CloudMeChanges::{ account: false, workspaces: [] },
+    links_recaused: [],
     archives: Map::new(),
     view_refresh: ViewRefresh::new(),
     archives_unconfirmed: Map::new(),
@@ -707,6 +712,7 @@ pub fn ClientCore::new(
     station_workloads_pending: Map::new(),
     station_workloads_seq: Map::new(),
     station_usage: StationUsageState::new(),
+    usage_memo: UsageMemoState::new(),
     on_prefs_saved: None,
     prefs_override: None,
     pending_device_meta: None,

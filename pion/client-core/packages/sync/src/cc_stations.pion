@@ -758,6 +758,7 @@ pub fn ClientCore::start(self : ClientCore) -> Unit {
 pub fn ClientCore::stop(self : ClientCore) -> Unit {
   self.minute_clock.on = false
   self.minute_clock.let_go()
+  self.hub_samplers_let_go()
   self.composers.flush_draft_saves()
   self.adb_end_offers()
   self.view_refresh.clear()
@@ -819,6 +820,7 @@ pub fn ClientCore::stop(self : ClientCore) -> Unit {
   self.clear_connection_recorder()
   self.stale_build_armed_for = 0L
   self.station_usage.clear()
+  self.usage_memo.clear()
   self.local_outbox.rollback_staged_pending()
   // (what the password manager unlocked wiped as the session stops, nothing said)
   self.passwords_let_go(publish=false)

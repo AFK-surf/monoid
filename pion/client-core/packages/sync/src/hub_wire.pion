@@ -227,6 +227,17 @@ pub fn HubClientPool::retire(self : HubClientPool) -> Unit {
   self.configure(Map::new())
 }
 
+/// The cloud's grant refusals let go of (a `/v1/me` read again from the network: the cloud's word on the account's
+/// Hub, as `hub-wire.ts` asks `/v1/hub/token` again for the next request after `isHubTokenRefused`). True where one was
+/// held, so the caller probes again; nothing is dialled here.
+pub fn HubClientPool::forget_refusals(self : HubClientPool) -> Bool {
+  if self.refused_urls.keys().length() == 0 {
+    return false
+  }
+  self.refused_urls.clear()
+  true
+}
+
 /// Tells active Hub links about a device wake or network switch (`wake.pion` `runtime_wake`).
 /// On an explicit network change or user-requested retry (`suspect`), active sockets are closed
 /// and probe backoffs cleared so the Hub reconnects immediately on the new network; when returning

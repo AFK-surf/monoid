@@ -307,7 +307,8 @@ fn switcher_offered(src : sfbase::Source, w : sfbase::Workspace, wide_frame : Bo
           }
           let chat = src.topic("chat", sfbase::chat_params(r)).get().value
           let open = !v.archived && !v.offline
-          if open {
+          // (its station offline too: the core holds the archive till it is reached)
+          if !v.archived {
             offer(action_offered("chat.archive", "archive", fn() { archive_asked(src, w, r, v, chat) }))
           }
           if v.agents.length() > 0 {

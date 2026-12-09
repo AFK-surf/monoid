@@ -762,6 +762,7 @@ pub struct FeishuInbound {
   pub p2p : Bool
   pub files : Array[InboundFile]
   pub create_time_ms : Int64
+  pub from_bot : Bool
 }
 
 fn is_new_session_command(s : String) -> Bool {
@@ -775,6 +776,26 @@ fn strip_at_tokens(s : String) -> String {
   let mut i = 0
   let n = raw.length()
   while i < n {
+    if i + 7 <= n && s.slice(i, i + 7) == "(<at id" {
+      let mut j = i + 7
+      while j + 6 <= n && s.slice(j, j + 6) != "</at>)" {
+        j = j + 1
+      }
+      if j + 6 <= n {
+        i = j + 6
+        continue
+      }
+    }
+    if i + 6 <= n && s.slice(i, i + 6) == "<at id" {
+      let mut j = i + 6
+      while j + 5 <= n && s.slice(j, j + 5) != "</at>" {
+        j = j + 1
+      }
+      if j + 5 <= n {
+        i = j + 5
+        continue
+      }
+    }
     if (raw[i].to_int() & 0xFF) == 64 {
       i = i + 1
       while i < n && !is_ascii_ws(raw[i].to_int() & 0xFF) {
@@ -786,6 +807,18 @@ fn strip_at_tokens(s : String) -> String {
     }
   }
   station_common::trim_ascii(sb.to_string())
+}
+
+fn feishu_mention_text(name : String, open_id : String, bot_open_id : String) -> String {
+  if open_id != "" && open_id != bot_open_id && open_id != "all" {
+    if name != "" {
+      "@" + name + " (<at id=" + open_id + "></at>)"
+    } else {
+      "<at id=" + open_id + "></at>"
+    }
+  } else {
+    "@" + (if name != "" { name } else { open_id })
+  }
 }
 
 fn has_style(styles : Array[base_codec::Json], target : String) -> Bool {
@@ -826,18 +859,44 @@ fn unwrap_post_body(content : base_codec::Json) -> base_codec::Json {
 
 /// Parses an `im.message.receive_v1` event payload, substituting `@_user_N`
 /// mentions and `<at>` tags, handling language-wrapped `post` + styles +
-/// `code_block` + `emotion`, extracting attachments, and computing `addressed`
-/// and `fresh`.
+/// `code_block` + `emotion`, extracting attachments, and computing `addressed`,
+/// `fresh`, and `from_bot`.
 pub fn feishu_parse_message(
   event : base_codec::Json,
   bot_open_id : String,
 ) -> Option[FeishuInbound] {
+  feishu_parse_message_for_app(event, bot_open_id, "")
+}
+
+/// Same as `feishu_parse_message`, also filtering out this app's own echoes by `app_id`.
+pub fn feishu_parse_message_for_app(
+  event : base_codec::Json,
+  bot_open_id : String,
+  app_id : String,
+) -> Option[FeishuInbound] {
   let sender = base_codec::json_get(event, "sender")?
-  if json_str_or(sender, "sender_type") != "user" {
+  let sender_type = json_str_or(sender, "sender_type")
+  if sender_type != "user" && sender_type != "app" {
     return None
   }
+  let from_bot = sender_type == "app"
   let sender_id = base_codec::json_get(sender, "sender_id")?
-  let user = json_str_or(sender_id, "open_id")
+  let open_id = json_str_or(sender_id, "open_id")
+  let sender_app_id = json_str_or(sender_id, "app_id")
+  if from_bot {
+    if bot_open_id == "" && app_id == "" {
+      return None
+    }
+    if (bot_open_id != "" && open_id == bot_open_id) ||
+    (app_id != "" && (sender_app_id == app_id || open_id == app_id)) {
+      return None
+    }
+  }
+  let user = if from_bot {
+    if open_id != "" { open_id } else { sender_app_id }
+  } else {
+    open_id
+  }
   let m = base_codec::json_get(event, "message")?
   let msg_id = json_str_or(m, "message_id")
   let chat_id = json_str_or(m, "chat_id")
@@ -875,8 +934,7 @@ pub fn feishu_parse_message(
         addressed = true
       }
       let name = json_str_or(mn, "name")
-      let label = if name != "" { name } else { open_id }
-      out = str_replace_all(out, key, "@" + label)
+      out = str_replace_all(out, key, feishu_mention_text(name, open_id, bot_open_id))
     }
     said = out
   } else if msg_type == "post" {
@@ -926,7 +984,7 @@ pub fn feishu_parse_message(
                     addressed = true
                   }
                   let uname = json_str_or(el, "user_name")
-                  sb.write_string("@" + (if uname != "" { uname } else { id }))
+                  sb.write_string(feishu_mention_text(uname, id, bot_open_id))
                 } else if tag == "img" {
                   let k = json_str_or(el, "image_key")
                   if k != "" {
@@ -1045,7 +1103,7 @@ pub fn feishu_parse_message(
       bare = str_replace_all(bare, key, "")
     }
   }
-  let fresh = (addressed || p2p) && is_new_session_command(strip_at_tokens(bare))
+  let fresh = !from_bot && (addressed || p2p) && is_new_session_command(strip_at_tokens(bare))
 
   let topic_raw = json_str_or(m, "thread_id")
   let root_raw = json_str_or(m, "root_id")
@@ -1066,6 +1124,7 @@ pub fn feishu_parse_message(
       p2p: p2p,
       files: files,
       create_time_ms: create_ms,
+      from_bot: from_bot,
     },
   )
 }
@@ -1479,7 +1538,7 @@ pub fn FeishuConnector::handle_frame(
 
       self.last_event_create_time_ms = 0.to_int64()
       if ev_type == "im.message.receive_v1" {
-        match feishu_parse_message(ev_body, self.bot_open_id) {
+        match feishu_parse_message_for_app(ev_body, self.bot_open_id, self.tokens.app_id) {
           None => FeishuStep::IgnoredFrame(pb)
           Some(m) => {
             let dedupe_key = "feishu:" + m.chat_id + "#" + m.message_id
@@ -1505,7 +1564,7 @@ pub fn FeishuConnector::handle_frame(
                   addressed: m.addressed,
                   files: m.files,
                   quoted: m.parent_id,
-                  from_bot: false,
+                  from_bot: m.from_bot,
                 },
               ),
             )
@@ -2829,6 +2888,13 @@ pub fn FeishuConnector::catch_up_async(
               None => base_codec::json_obj([])
             }
             let sender_id = json_str_or(sender, "id")
+            let sender_type = json_str_or(sender, "sender_type")
+            let sender_id_type = json_str_or(sender, "id_type")
+            let sender_id_obj = if sender_type == "app" && (sender_id_type == "app_id" || (sender_id.length() >= 4 && sender_id.slice(0, 4) == "cli_")) {
+              base_codec::json_obj([("app_id", base_codec::json_str(sender_id))])
+            } else {
+              base_codec::json_obj([("open_id", base_codec::json_str(sender_id))])
+            }
             let body_obj = match base_codec::json_get(item, "body") {
               Some(b) => b
               None => base_codec::json_obj([])
@@ -2837,8 +2903,8 @@ pub fn FeishuConnector::catch_up_async(
               (
                 "sender",
                 base_codec::json_obj([
-                  ("sender_type", base_codec::json_str(json_str_or(sender, "sender_type"))),
-                  ("sender_id", base_codec::json_obj([("open_id", base_codec::json_str(sender_id))])),
+                  ("sender_type", base_codec::json_str(sender_type)),
+                  ("sender_id", sender_id_obj),
                 ]),
               ),
               (
@@ -2861,7 +2927,7 @@ pub fn FeishuConnector::catch_up_async(
                 ]),
               ),
             ])
-            match feishu_parse_message(ev_body, self.bot_open_id) {
+            match feishu_parse_message_for_app(ev_body, self.bot_open_id, self.tokens.app_id) {
               Some(m) => {
                 if m.create_time_ms > read.since {
                   self.was_said(m.message_id)
@@ -2879,7 +2945,7 @@ pub fn FeishuConnector::catch_up_async(
                       addressed: m.addressed,
                       files: m.files,
                       quoted: m.parent_id,
-                      from_bot: false,
+                      from_bot: m.from_bot,
                     },
                   )
                   queued_msgs[r_idx].push((ev, m.chat_id, m.message_id, m.create_time_ms))

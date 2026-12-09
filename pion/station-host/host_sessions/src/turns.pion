@@ -97,6 +97,12 @@ struct TurnOwner {
   nudging : Map[String,Nudging]
   // The turns a person stopped (hub.ts `stop`), by session: each ends as stopped, not failed.
   stopping : Map[String,String]
+  // The clears a person asked while a turn waited (session_context.pion `clear_session`), by session: that turn and
+  // `readBack`, done only as that same turn ends stopped.
+  clearing : Map[String,(String,Bool)]
+  // The turn each session's last state write said it waits (post.pion `apply_state_write_post_commit`): one leaving
+  // its wait is told as its session's change too.
+  waited : Map[String,String]
   // The turns suspended by `WorkspaceLeft` (`hub.ts` `leftWorkspace`), by session: end as `aborted / cut_off` with `running=1` and no failure notice.
   suspending : Map[String,String]
   // When each session was last reminded to post how it goes (silent_progress.pion), wall ms.
@@ -235,7 +241,7 @@ fn compact_failed_notice_payload(words : host_upkeep::Words, msg : String, fail_
   (text, station_store::EntryNotice::coded(code))
 }
 
-fn finish_turn_core(e : SessionEngine, db : sql_db::Db, key : String, turn : String, error : Option[String], now_ms : Int64, keep_running : Bool = false, fail_kind : TurnFailKind = TurnFailKind::Other, words : Option[host_upkeep::Words] = None, owner : Option[TurnOwner] = None, w_opt : Option[World] = None, data : String = "") -> Result[Option[Map[String, base_codec::Json]], String] {
+fn finish_turn_core(e : SessionEngine, db : sql_db::Db, key : String, turn : String, error : Option[String], now_ms : Int64, keep_running : Bool = false, fail_kind : TurnFailKind = TurnFailKind::Other, ran : Bool = false, words : Option[host_upkeep::Words] = None, owner : Option[TurnOwner] = None, w_opt : Option[World] = None, data : String = "") -> Result[Option[Map[String, base_codec::Json]], String] {
   e.app.gen().counters.now = now_ms.to_double()
   let id = base_codec::json_str(turn)
   let row = match db.first("SELECT kind,thread,declared,need,wait_seconds,about_thread FROM turns WHERE id=? AND session_key=? AND ended_at IS NULL",[id,base_codec::json_str(key)]) {
@@ -288,12 +294,8 @@ fn finish_turn_core(e : SessionEngine, db : sql_db::Db, key : String, turn : Str
   }
   let detail = match error {
     Some(msg) => {
-      let stored = if !is_compact && is_rate_limit_failure(fail_kind, msg) && !msg.starts_with("rate_limit:") {
-        "rate_limit: " + msg
-      } else {
-        msg
-      }
-      base_codec::json_str(stored)
+      // A compaction's failure is said by its own notice and never waits for a refill (`waiting_timers.pion`).
+      base_codec::json_str(if is_compact { msg } else { failure_detail(fail_kind, msg, ran=ran) })
     }
     None => base_codec::json_null()
   }
@@ -303,12 +305,12 @@ fn finish_turn_core(e : SessionEngine, db : sql_db::Db, key : String, turn : Str
   Ok(Some(row))
 }
 
-fn finish_with(w_opt : Option[World], e : SessionEngine, db : sql_db::Db, key : String, turn : String, error : Option[String], now_ms : Int64, comma_bridge : Option[host_connects::CommaBridge] = None, group_bridge : Option[host_connects::GroupBridge] = None, data : String = "", s_opt : Option[Scope] = None, keep_running : Bool = false, opener : Option[(String,String,String,String) -> Unit] = None, remote_live : Option[(String,String,String,String,String,Option[String],Option[String]) -> Unit] = None, fail_kind : TurnFailKind = TurnFailKind::Other, slack_live : Option[(String,String,String,String,SlackLiveAction) -> Unit] = None, owner : Option[TurnOwner] = None) -> Result[Unit,String] {
+fn finish_with(w_opt : Option[World], e : SessionEngine, db : sql_db::Db, key : String, turn : String, error : Option[String], now_ms : Int64, ran : Bool = false, comma_bridge : Option[host_connects::CommaBridge] = None, group_bridge : Option[host_connects::GroupBridge] = None, data : String = "", s_opt : Option[Scope] = None, keep_running : Bool = false, opener : Option[(String,String,String,String) -> Unit] = None, remote_live : Option[(String,String,String,String,String,Option[String],Option[String]) -> Unit] = None, fail_kind : TurnFailKind = TurnFailKind::Other, slack_live : Option[(String,String,String,String,SlackLiveAction) -> Unit] = None, owner : Option[TurnOwner] = None) -> Result[Unit,String] {
   let words = match w_opt {
     Some(w) if data != "" => Some(host_upkeep::config_lang(w, data))
     _ => None
   }
-  let row = match finish_turn_core(e, db, key, turn, error, now_ms, keep_running=keep_running, fail_kind=fail_kind, words=words, owner=owner, w_opt=w_opt, data=data)? {
+  let row = match finish_turn_core(e, db, key, turn, error, now_ms, keep_running=keep_running, fail_kind=fail_kind, ran=ran, words=words, owner=owner, w_opt=w_opt, data=data)? {
     Some(r) => r
     None => return Ok(())
   }

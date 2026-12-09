@@ -1270,6 +1270,29 @@ pub fn ClientCore::session_detail_read(self : ClientCore, st : String, key : Str
   }
 }
 
+/// A session's detail's threads kept as its station says them, listed as they were (`setDetail`'s `#upsertThread`), in
+/// one transaction. Whether it named any.
+fn ClientCore::session_detail_threads_put(self : ClientCore, st : String, body : base_codec::Json) -> Bool {
+  match base_codec::json_get(body, "threads") {
+    Some(base_codec::Json::Arr(views)) =>
+    if views.length() > 0 {
+      let _ = sql::Burst::new(self.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+        for v in views {
+          match put_thread_in_burst(b, st, v, None) {
+            sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+            sql::SqlResult::Ok(_) => ()
+          }
+        }
+        sql::SqlResult::Ok(())
+      })
+      true
+    } else {
+      false
+    }
+    _ => false
+  }
+}
+
 /// `#took` of a session's detail as its station answered it: kept with the turns its summary said as it was read; a
 /// refusal while none is held its error.
 fn ClientCore::session_detail_took(self : ClientCore, st : String, key : String, status : Int, body : base_codec::Json) -> Unit {
@@ -1282,24 +1305,7 @@ fn ClientCore::session_detail_took(self : ClientCore, st : String, key : String,
     }
     self.transcripts.detail_turns.set(tkey, turns)
     let changed = store::session_detail_put(self.db, st, key, body)
-    let mut threads_changed = false
-    // (its threads kept as it says them, listed as they were: `setDetail`'s `#upsertThread`)
-    match base_codec::json_get(body, "threads") {
-      Some(base_codec::Json::Arr(views)) =>
-      if views.length() > 0 {
-        threads_changed = true
-        let _ = sql::Burst::new(self.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
-          for v in views {
-            match put_thread_in_burst(b, st, v, None) {
-              sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-              sql::SqlResult::Ok(_) => ()
-            }
-          }
-          sql::SqlResult::Ok(())
-        })
-      }
-      _ => ()
-    }
+    let threads_changed = self.session_detail_threads_put(st, body)
     let anchor = views::conversation_of_session(self.db, st, key)
     if anchor != key && store::session_summary(self.db, st, anchor).is_none() && store::session_detail(self.db, st, anchor).is_none() && self.transcripts.detail_turns.get(tk(st, anchor)).is_none() {
       self.session_detail_read(st, anchor)

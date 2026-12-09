@@ -127,6 +127,9 @@ pub fn float_shadow_ink() -> Int64 {
 /// external contour and bevel refraction; always pair with `.shadow_outside(Is(true))` and never reuse opaque
 /// `float_shadow()` or `sheet_raised`.
 pub fn glass_control_shadow() -> (Double, Double, Int64) {
+  if comma_look() {
+    return comma_shadow_xs()
+  }
   if theme().dark {
     (6.0, 2.0, 0x00000038L)
   } else {

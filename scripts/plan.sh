@@ -101,7 +101,7 @@ decide() {
   windows_natives=false
   if has '^(client/shell/|libs/mesh-transport/|client/Cargo\.(toml|lock)$|vendor/|client/hermes-host/engine/|scripts/native\.ts$)'; then windows_natives=true; fi
   # Standalone workflows that never affect launcher-windows, check-station, check-core, or check-mac.
-  local standalone_wf='^\.github/workflows/(mbui-|preview\.yml$|cache-prune\.yml$|side\.yml$|main-natives-linux\.yml$|monoid-ci-r2-signer\.yml$|pion-(ui|station|station-main|updater|tui)\.yml$)'
+  local standalone_wf='^\.github/workflows/(mbui-|preview\.yml$|cache-prune\.yml$|side\.yml$|main-natives-linux\.yml$|macos-pion-cache\.yml$|monoid-ci-r2-signer\.yml$|pion-(ui|station|station-main|updater|tui)\.yml$)'
   # The launcher's and the screen's tests on Windows (launcher-windows: the launcher's own code there, a renew under
   # stillfail-station-w; the screen's service pipe and view), for a change to either, to the Windows installer that
   # hands over through the launcher, or to CI's own files.

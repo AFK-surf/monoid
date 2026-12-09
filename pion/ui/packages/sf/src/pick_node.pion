@@ -38,7 +38,7 @@ pub fn pick_node(parent : view::View, open : () -> Bool, anchor : (view::View) -
     }
     layer.reacts(fn() { layer.leaving() }, fn(going) {
       if going {
-        way.go_ms(layer, 0.0, motion::pop_out_ms, ease=signals::untracked(fn() { pop_out_ease_for(layer) }), loc="src/controls/pick_node.pion@ui")
+        way.go_ms(layer, 0.0, pop_out_ms_for(), ease=signals::untracked(fn() { pop_out_ease_for(layer) }), loc="src/controls/pick_node.pion@ui")
       } else {
         way.go_ms(layer, 1.0, motion::pop_ms, loc="src/controls/pick_node.pion@ui")
       }
@@ -194,7 +194,7 @@ pub fn pick_node(parent : view::View, open : () -> Bool, anchor : (view::View) -
       |> ignore
     }, loc="src/controls/pick_node.pion@ui")
     |> ignore
-  }, leave=motion::pop_out_ms, loc="src/controls/pick_node.pion@ui")
+  }, leave=pop_out_ms_for(), loc="src/controls/pick_node.pion@ui")
 }
 
 ///|

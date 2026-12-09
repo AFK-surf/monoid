@@ -3804,3 +3804,10 @@ test "install_job_command: the cli as stillfail-job on POSIX; on Windows the .ex
   expect((fs.read_file)("/w/jobs/bin/stillfail-job.exe") == Some("cli-v2"), "upgraded")
   expect(!install_job_command("/w/jobs", fs, "/rel/missing.exe", true), "a missing cli is refused")
 }
+
+test "parity(load): the CPUs said are those the station may run on (load.ts takes Host.cpus, os.availableParallelism())" {
+  let four = "{\"cpus\":[{\"model\":\"m\"},{\"model\":\"m\"},{\"model\":\"m\"},{\"model\":\"m\"}]"
+  expect(parse_machine_stats(four + ",\"parallelism\":2}").cpus == Some(2), "2 of 4 CPUs by the affinity mask")
+  expect(parse_machine_stats(four + "}").cpus == Some(4), "none said: every CPU listed")
+  expect(parse_machine_stats(four + ",\"parallelism\":0}").cpus == Some(4), "below 1: every CPU listed")
+}

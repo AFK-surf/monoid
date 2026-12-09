@@ -86,11 +86,6 @@ void *host_cli_fetch(const char *method, const char *url, const char *headers, c
 #include <sys/sysctl.h>
 #endif
 
-int32_t host_cpu_count(void) {
-  long n = sysconf(_SC_NPROCESSORS_ONLN);
-  return (n > 0) ? (int32_t)n : 1;
-}
-
 int64_t host_mem_total(void) {
 #ifdef __linux__
   struct sysinfo si;
@@ -476,11 +471,6 @@ static BOOL CALLBACK admin_wsa_start(PINIT_ONCE once, PVOID param, PVOID *ctx) {
   return WSAStartup(MAKEWORD(2, 2), &wsa) == 0;
 }
 static int admin_wsa(void) { return InitOnceExecuteOnce(&admin_wsa_once, admin_wsa_start, NULL, NULL) != 0; }
-
-int32_t host_cpu_count(void) {
-  DWORD n = GetActiveProcessorCount(ALL_PROCESSOR_GROUPS);
-  return n > 0 ? (int32_t)n : 1;
-}
 
 static int admin_memory(MEMORYSTATUSEX *m) {
   memset(m, 0, sizeof *m);

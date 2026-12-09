@@ -423,6 +423,24 @@ test("a_sessions_context_is_compacted_or_cleared_by_hand_between_turns_once_it_h
   assert.deepEqual(can({ process: "warm", runtimeSessionId: "r1" }), [false, false]);
 });
 
+test("a_sessions_context_is_cleared_by_hand_while_a_turn_that_said_it_waits_has_not_ended", () => {
+  const can = (s: J) => { const v = p.session(s); return [v.canCompact, v.canClear]; };
+  const both = ["compact", "clear"];
+  const waits = { declared: "waiting", outcome: null, endedAt: null, waitSeconds: 600 };
+  // The station stops that turn first, then clears: compacting still waits for the turn to end.
+  assert.deepEqual(can({ process: "running", running: true, runtimeSessionId: "r1", contextActions: both, lastTurn: waits }), [false, true]);
+  assert.deepEqual(can({ process: "running", running: true, runtimeSessionId: "r1", contextActions: ["clear"], lastTurn: waits }), [false, true]);
+  // A turn whose end is not said yet is not ended either.
+  assert.deepEqual(can({ process: "running", running: true, runtimeSessionId: "r1", contextActions: ["clear"], lastTurn: { declared: "waiting" } }), [false, true]);
+  // A turn at work saying nothing, or that said another state, is busy; so is one with no context, or a station that cannot.
+  assert.deepEqual(can({ process: "running", running: true, runtimeSessionId: "r1", contextActions: both, lastTurn: { ...waits, declared: null } }), [false, false]);
+  assert.deepEqual(can({ process: "running", running: true, runtimeSessionId: "r1", contextActions: both, lastTurn: { ...waits, declared: "final" } }), [false, false]);
+  assert.deepEqual(can({ process: "running", running: true, runtimeSessionId: null, contextActions: both, lastTurn: waits }), [false, false]);
+  assert.deepEqual(can({ process: "running", running: true, runtimeSessionId: "r1", contextActions: ["compact"], lastTurn: waits }), [false, false]);
+  // Ended waiting: between turns as ever.
+  assert.deepEqual(can({ process: "warm", runtimeSessionId: "r1", contextActions: both, lastTurn: { ...waits, outcome: "completed", endedAt: 5 } }), [true, true]);
+});
+
 test("an_account_its_provider_refuses_says_so_whatever_its_check_found", () => {
   let q: J = { check: { state: "ok" }, quota: { state: "blocked", windows: [] } };
   q = p.profile(q);

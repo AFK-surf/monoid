@@ -252,7 +252,7 @@ struct ProfileRowsKept {
 
 fn ClientCore::profile_rows_db_gen(self : ClientCore) -> (Int64, Int64, Int64, Int64) {
   (
-    self.db.table_generation("station"),
+    store::station_overview_gen_sync(self.db),
     self.db.table_generation("station_part_profiles"),
     self.db.table_generation("profile_row"),
     self.db.table_generation("workspace"),

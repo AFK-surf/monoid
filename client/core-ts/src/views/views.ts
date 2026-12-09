@@ -64,7 +64,7 @@ import { relayHost, type PeerDiag } from "../mesh.ts";
 import { type StationSafeGuard, safeModeBlockFor, stationsGuard } from "./lock.ts";
 import * as marks from "./marks.ts";
 import { lineForViewer, noTurnBegun, stageFields } from "../chat-stage.ts";
-import { usagePricesView, usageView, type Source } from "./usage.ts";
+import { localDay, usageAccountMetaSig, usageAllowances, usagePricesView, usageView, usageViewCore, type Source, type UsageViewCore } from "./usage.ts";
 import { usageCsv } from "./usage-csv.ts";
 import { usageSummary } from "./usage-summary.ts";
 import { usageWorkloadView, workloadWindow } from "./usage-workload.ts";
@@ -1661,6 +1661,30 @@ export class Views implements Owner {
     listed: ReturnType<typeof workspaceProfiles>;
     rows: Map<string, { src: J; out: J; shaped: J | null; refills: (string | null | undefined)[] }>;
   }>();
+  /// Memoized `usageSummary` per workspace scope (independent of `days`/`split`/`only`/`day`/`all`/`autoToOwner`/`accounts`).
+  readonly #usageSummaryKept = new Map<string, {
+    today: string;
+    offset: number;
+    title: string;
+    lang: string;
+    brand: string;
+    entries: { name: string; ok: unknown }[];
+    summary: J | null;
+  }>();
+  /// Memoized `usageViewCore` per usage topic key (decoupled from `accounts` quota/pace churn).
+  readonly #usageViewKept = new Map<string, {
+    scope: string;
+    days: number;
+    today: string;
+    offset: number;
+    lang: string;
+    meId: unknown;
+    meEmail: unknown;
+    members: J[];
+    accountMetaSig: string;
+    sources: Source[];
+    core: UsageViewCore;
+  }>();
   readonly #core: ViewsEnv;
   readonly local: Local;
   /// The device's data, as the views read it (archive.ts).
@@ -1923,6 +1947,14 @@ export class Views implements Owner {
     if (view.topic === "chats" && ![...this.#views.values()].some((l) => l.topic.topic === "chats" && windowKey(l.topic) === windowKey(view))) this.#windows.delete(windowKey(view));
     if (view.topic === "profilesOverview") this.#profilesOverviewListed.delete(String(view.scope));
     if (view.topic === "profiles") this.#profileRowsListed.delete(String(view.scope));
+    if (view.topic === "usage") {
+      const scope = String(view.scope);
+      this.#usageViewKept.delete(key);
+      if (![...this.#views.values()].some((l) => l.topic.topic === "usage" && String(l.topic.scope) === scope)) {
+        this.#usageSummaryKept.delete(scope);
+        for (const [k, kept] of [...this.#usageViewKept]) if (kept.scope === scope) this.#usageViewKept.delete(k);
+      }
+    }
     // (nor the chat: its page tells its first window again before it asks it again; another topic of it still held, a
     // `compact` one beside it, keeps it)
     if (view.topic === "chat") {
@@ -2562,6 +2594,120 @@ export class Views implements Owner {
     return stations.map((s) => ({ address: s.address, name: s.name, online: s.online, value: this.value({ topic: "stationUsage", station: s.address }) }));
   }
 
+  #usageSummaryCached(scope: string, sources: Source[], now: number, today: string, offset: number, title: string, curLang: string): J | null {
+    const curBrand = brand.name();
+    const kept = this.#usageSummaryKept.get(scope);
+    if (
+      kept !== undefined &&
+      kept.today === today &&
+      kept.offset === offset &&
+      kept.title === title &&
+      kept.lang === curLang &&
+      kept.brand === curBrand &&
+      kept.entries.length === sources.length
+    ) {
+      let same = true;
+      for (let i = 0; i < sources.length; i++) {
+        const s = sources[i]!;
+        const e = kept.entries[i]!;
+        const ok = s.value !== undefined && "ok" in s.value ? s.value.ok : undefined;
+        if (s.name !== e.name || ok !== e.ok || (ok !== undefined && ok !== null && typeof ok === "object" && !Object.isFrozen(ok))) {
+          same = false;
+          break;
+        }
+      }
+      if (same) {
+        this.#usageSummaryKept.delete(scope);
+        this.#usageSummaryKept.set(scope, kept);
+        return kept.summary;
+      }
+    }
+    const summary = usageSummary(sources, now, offset, title);
+    const entries = sources.map((s) => ({ name: s.name, ok: s.value !== undefined && "ok" in s.value ? s.value.ok : undefined }));
+    if (this.#usageSummaryKept.has(scope)) this.#usageSummaryKept.delete(scope);
+    else if (this.#usageSummaryKept.size >= 8) {
+      const oldest = this.#usageSummaryKept.keys().next().value;
+      if (oldest !== undefined) this.#usageSummaryKept.delete(oldest);
+    }
+    this.#usageSummaryKept.set(scope, { today, offset, title, lang: curLang, brand: curBrand, entries, summary });
+    return summary;
+  }
+
+  #usageViewCached(view: Topic, scope: string, sources: Source[], days: number, now: number, today: string, offset: number, curLang: string, me: J, members: J[], accounts: J[]): J {
+    const key = topicKey(view);
+    const accountMetaSig = usageAccountMetaSig(accounts);
+    const kept = this.#usageViewKept.get(key);
+    const membersMatch = kept !== undefined && ((members.length === 0 && kept.members.length === 0) || (members === kept.members && Object.isFrozen(members)));
+    if (
+      kept !== undefined &&
+      kept.scope === scope &&
+      kept.days === days &&
+      kept.today === today &&
+      kept.offset === offset &&
+      kept.lang === curLang &&
+      kept.meId === (get(me, "id") ?? get(me, "sub")) &&
+      kept.meEmail === get(me, "email") &&
+      membersMatch &&
+      kept.accountMetaSig === accountMetaSig &&
+      kept.sources.length === sources.length
+    ) {
+      let same = true;
+      for (let i = 0; i < sources.length; i++) {
+        const a = sources[i]!;
+        const b = kept.sources[i]!;
+        if (a.address !== b.address || a.name !== b.name || a.online !== b.online) {
+          same = false;
+          break;
+        }
+        const av = a.value;
+        const bv = b.value;
+        if (av === undefined && bv === undefined) continue;
+        if (av !== undefined && bv !== undefined && "ok" in av && "ok" in bv) {
+          if (av.ok !== bv.ok || (av.ok !== null && typeof av.ok === "object" && !Object.isFrozen(av.ok))) {
+            same = false;
+            break;
+          }
+          continue;
+        }
+        if (av !== undefined && bv !== undefined && "err" in av && "err" in bv) {
+          if (av.err.status !== bv.err.status || av.err.message !== bv.err.message) {
+            same = false;
+            break;
+          }
+          continue;
+        }
+        same = false;
+        break;
+      }
+      if (same) {
+        this.#usageViewKept.delete(key);
+        this.#usageViewKept.set(key, kept);
+        return { ...kept.core.view, accounts: usageAllowances(accounts, kept.core.spentBy) };
+      }
+    }
+    const core = usageViewCore(sources, days, now, offset, me, members, { split: view.split, only: view.only, day: view.day, all: view.all, autoToOwner: view.autoToOwner }, accounts);
+    const allowances = usageAllowances(accounts, core.spentBy);
+    if (this.#usageViewKept.has(key)) this.#usageViewKept.delete(key);
+    else if (this.#usageViewKept.size >= 8) {
+      const oldest = this.#usageViewKept.keys().next().value;
+      if (oldest !== undefined) this.#usageViewKept.delete(oldest);
+    }
+    this.#usageViewKept.set(key, {
+      scope,
+      days,
+      today,
+      offset,
+      lang: curLang,
+      meId: get(me, "id") ?? get(me, "sub"),
+      meEmail: get(me, "email"),
+      members,
+      accountMetaSig,
+      sources,
+      core,
+    });
+    return { ...core.view, accounts: allowances };
+  }
+
   #stationsOr(scope: string): StationInfo[] | Value | undefined {
     const v = this.value({ topic: "workspace", workspace: scope });
     if (v === undefined) return undefined;
@@ -3185,11 +3331,16 @@ export class Views implements Owner {
         const offset = this.#core.host.utcOffsetMin(now);
         const days = typeof view.days === "number" ? view.days : 7;
         if (view.prices === true) return { ok: usagePricesView(sources, days, now, offset) };
-        const members_ = arr(get(this.ok({ topic: "workspace", workspace: scope }), "members"));
+        const wsOk = this.ok({ topic: "workspace", workspace: scope });
+        const members_ = arr(get(wsOk, "members"));
         const listed = this.#profilesView(scope);
         const accounts = listed !== undefined && "ok" in listed ? arr(get(listed.ok, "items")) : [];
-        const summary = usageSummary(sources, now, offset, String(get(this.ok({ topic: "workspace", workspace: scope }), "name") ?? ""));
-        return { ok: { ...usageView(sources, days, now, offset, this.me(scope), members_, { split: view.split, only: view.only, day: view.day, all: view.all, autoToOwner: view.autoToOwner }, accounts), ...(summary !== null ? { summary } : {}) } };
+        const today = localDay(now, offset);
+        const curLang = lang();
+        const title = String(get(wsOk, "name") ?? "");
+        const summary = this.#usageSummaryCached(scope, sources, now, today, offset, title, curLang);
+        const base = this.#usageViewCached(view, scope, sources, days, now, today, offset, curLang, this.me(scope), members_, accounts);
+        return { ok: { ...base, ...(summary !== null ? { summary } : {}) } };
       }
       case "usageWorkload": {
         const scope = view.scope as string;

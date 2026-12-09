@@ -6,6 +6,12 @@ import "sql"
 import "store"
 import "views"
 
+/// A watched chat of a workspace no account signed in here reaches: watched no more (`views.ts` `#chatWatch` of a
+/// `workspaceError`), what a phone's live notification is let go of by.
+pub fn chat_watch_refused() -> base_codec::Json {
+  chat_watch_empty(false, false, false)
+}
+
 fn chat_watch_empty(authorized : Bool, exists : Bool, preview : Bool) -> base_codec::Json {
   base_codec::json_obj([
     ("authorized", base_codec::json_bool(authorized)),

@@ -841,7 +841,7 @@ fn bar_small_breadcrumb_node(s : view::View, openers : () -> Array[sfbase::Opene
         .padding(.Is((6.0, 2.0, 6.0, 2.0)), loc="src/sfapp/chat_bar_node.pion@stillfail")
         .lines_up(.Is(Some(.Middle)), loc="src/sfapp/chat_bar_node.pion@stillfail")
         .lies_along(.Is(.Middle), loc="src/sfapp/chat_bar_node.pion@stillfail")
-        .radius(.Is(999.0), loc="src/sfapp/chat_bar_node.pion@stillfail")
+        .radius(.Is(if sf::comma_look_now() { sf::comma_control_corner } else { 999.0 }), loc="src/sfapp/chat_bar_node.pion@stillfail")
         |> ignore
         sf::hover_ground_node(b)
         sf::focus_ring_node(b)
@@ -891,7 +891,7 @@ fn bar_small_breadcrumb_node(s : view::View, openers : () -> Array[sfbase::Opene
         .padding(.Is((6.0, 2.0, 6.0, 2.0)), loc="src/sfapp/chat_bar_node.pion@stillfail")
         .lines_up(.Is(Some(.Middle)), loc="src/sfapp/chat_bar_node.pion@stillfail")
         .lies_along(.Is(.Middle), loc="src/sfapp/chat_bar_node.pion@stillfail")
-        .radius(.Is(999.0), loc="src/sfapp/chat_bar_node.pion@stillfail")
+        .radius(.Is(if sf::comma_look_now() { sf::comma_control_corner } else { 999.0 }), loc="src/sfapp/chat_bar_node.pion@stillfail")
         |> ignore
         sf::hover_ground_node(b)
         sf::focus_ring_node(b)

@@ -56,7 +56,7 @@ fn panel_node(parent : view::View, open : () -> Bool, anchor : (view::View) -> v
           leave_from.v = p
           leave_look.v = signals::untracked(fn() { pop_in_for(layer) }).at(p, p)
         }
-        way.go_ms(layer, 0.0, motion::pop_out_ms, ease=signals::untracked(fn() { pop_out_ease_for(layer) }), loc="src/controls/panel_node.pion@ui")
+        way.go_ms(layer, 0.0, pop_out_ms_for(), ease=signals::untracked(fn() { pop_out_ease_for(layer) }), loc="src/controls/panel_node.pion@ui")
       } else {
         gate.go(layer, fn() {
           way.go_ms(layer, 1.0, motion::pop_ms, loc="src/controls/panel_node.pion@ui")
@@ -368,7 +368,7 @@ fn panel_node(parent : view::View, open : () -> Bool, anchor : (view::View) -> v
       }
     })
     |> ignore
-  }, leave=motion::pop_out_ms, loc="src/controls/panel_node.pion@ui")
+  }, leave=pop_out_ms_for(), loc="src/controls/panel_node.pion@ui")
 }
 
 ///|

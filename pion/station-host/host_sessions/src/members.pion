@@ -328,7 +328,7 @@ fn member_route(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, j
       match warm_now(w,s,db,owner,key) { Err(e) => io_eprintln(w,"warming " + key + " failed: " + e); Ok(_) => () }
       reply(202,"{\"ok\":true}")
     }
-    ("POST",4) if key != "" && parts[3] == "clear" => match clear_session(w,db,owner,key,ask.body,ask_lang(ask)) {
+    ("POST",4) if key != "" && parts[3] == "clear" => match clear_session(w,db,owner,key,ask.body,ask_lang(ask),fn() -> Result[Unit,(Int,String)] { stop_session(w,db,owner,key,jobs) }) {
       Ok(_) => {
         match lengths { Some(l) => { let _ = l.request_refresh(key) }; None => () }
         reply(200,"{\"ok\":true}")

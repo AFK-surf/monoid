@@ -39,6 +39,7 @@ fn su_ask(args : Array[(String, base_codec::Json)]) -> base_codec::Json {
 
 fn su_open_db(path : String) -> sql_db::Db {
   let db = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic("create db: " + e.message) }
+  if path != ":memory:" { let _ = db.exec("PRAGMA synchronous = OFF;") }
   debug_assert(station_store::init_schema(db, 1).is_ok(), "init_schema")
   debug_assert(read_indexes(db).is_ok(), "read_indexes")
   let _ = db.exec(

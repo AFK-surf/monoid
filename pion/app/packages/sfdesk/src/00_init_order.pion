@@ -1310,7 +1310,7 @@ let side_tab_mark_side : Double = 14.0
 
 // origin: panel.mbt:543:1:34:34
 fn side_tab_shape() -> ui::Style {
-  style_kept(104, fn() { ui::style(row=true, h=sf::side_tab_h, pl=sf::capsule_end_room(sf::side_tab_side, side_tab_mark_side), pr=.S1_25, gap=.S1_5, align=.ACenter, radius=.Full) })
+  style_kept(104, fn() { ui::style(row=true, h=sf::side_tab_h, pl=sf::capsule_end_room(sf::side_tab_side, side_tab_mark_side), pr=.S1_25, gap=.S1_5, align=.ACenter, radius=if sf::comma_look_now() { .Exact(sf::comma_control_corner) } else { .Full }) })
 }
 
 // origin: panel.mbt:557:5:41:41

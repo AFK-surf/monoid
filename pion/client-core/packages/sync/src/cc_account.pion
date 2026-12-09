@@ -283,11 +283,20 @@ pub fn ClientCore::clear_account_scoped_runtime_state(self : ClientCore) -> Unit
   self.station_workloads_seq.clear()
   self.stale_build_armed_for = 0L
   self.station_usage.clear()
+  self.usage_memo.clear()
   self.local_outbox.rollback_staged_pending()
   self.doing.clear()
   self.clear_all_md_stores()
   self.router.invalidate_kept_where(fn(_ : protocol::Topic) -> Bool { true })
   self.router.invalidate_sub_cache_where(fn(_ : protocol::Topic) -> Bool { true })
+}
+
+/// The viewer's role in the workspace in view as the membership says it, `member` where it says none or an unknown one.
+fn ClientCore::viewer_role_now(self : ClientCore) -> String {
+  match self.membership.role_of(self.workspace) {
+    Some(r) => if is_valid_workspace_role(r) { r } else { "member" }
+    None => "member"
+  }
 }
 
 pub fn ClientCore::viewer_role(self : ClientCore) -> String {
@@ -314,16 +323,18 @@ pub fn ClientCore::rebind_default_station(
   let eff_st = if new_station.length() > 0 { new_station } else { "st-local" }
   let prev_email = prev_events.viewer_email
   let prev_selves = prev_events.viewer_selves
+  // (a station's own events and sync are of the workspace it is bound to, whatever workspace is in view:
+  // `switch_workspace` moves `self.workspace` alone. The default kept where it is already of `eff_st` and `eff_ws`, and
+  // one let go of as default kept as another attached station where it is still of its own workspace)
   let keep_same = preserve_attached &&
   prev_st == eff_st &&
-  prev_ws == eff_ws &&
   prev_events.workspace == eff_ws &&
   prev_sync.workspace == eff_ws &&
   self.local_outbox.transport_for(eff_st).is_some()
   let keep_prev = preserve_attached && preserve_prev &&
   prev_st != eff_st &&
-  prev_events.workspace == prev_ws &&
-  prev_sync.workspace == prev_ws &&
+  prev_events.workspace != "ws-default" &&
+  prev_sync.workspace == prev_events.workspace &&
   self.local_outbox.transport_for(prev_st).is_some()
   if keep_prev {
     match self.extra_events.get(prev_st) {
@@ -529,10 +540,7 @@ pub fn ClientCore::switch_account_db(
   self.outbox.clear()
   self.restore_lock_state()
   self.restore_notify_state()
-  self.viewer_role = match self.membership.role_of(self.workspace) {
-    Some(r) => if is_valid_workspace_role(r) { r } else { "member" }
-    None => "member"
-  }
+  self.viewer_role = self.viewer_role_now()
   if emit_auth_boundary {
     let _ = self.auth.bump_all()
   }

@@ -25,7 +25,8 @@ import "view"
 /// at of them, -1 none; None not marked), the passage `lit` says lit where they have it (passage_marks: a quote's that
 /// led here, as it flashes); each link's card while a mouse rests on it where `cards` says
 /// them (drawn in its layer: a chat's link_peeks, message_link_card). The words' node.
-fn person_words_node(v : view::View, m : () -> sfbase::Message, found? : () -> Array[String], found_at? : () -> Option[Int], lit? : () -> (String, Int64), cards? : (sf::TipLayer, (sf::LinkOf) -> Option[sf::LinkCard]), src? : sfbase::Source) -> view::View {
+fn person_words_node(v : view::View, m : () -> sfbase::Message, found? : () -> Array[String], found_at? : () -> Option[Int], lit? : () -> (String, Int64), cards? : (sf::TipLayer, (sf::LinkOf) -> Option[sf::LinkCard]), src? : sfbase::Source, on_primary? : Bool) -> view::View {
+  let on_primary = match on_primary { Some(x) => x, None => false }
   let found = match found { Some(x) => x, None => fn() { [] } }
   let found_at = match found_at { Some(x) => x, None => fn() { Option::None } }
   let lit = match lit { Some(x) => x, None => fn() { ("", 0L) } }
@@ -80,7 +81,7 @@ fn person_words_node(v : view::View, m : () -> sfbase::Message, found? : () -> A
       } else {
         view::WordsLook::{ ..base, size: base.size * ps, line: base.line * ps * ls }
       }
-      (look, view::RunsLook::{ ..view::runs_plain, link: t.p.blue, words: true }, ui::style_ink(t.t.words))
+      (look, view::RunsLook::{ ..view::runs_plain, link: if on_primary && sf::comma_look() { t.p.on_primary } else { t.p.blue }, words: true }, if on_primary && sf::comma_look() { t.p.on_primary } else { ui::style_ink(t.t.words) })
     }, fn(s) { w.words_look(.Is(s.0), loc="src/sfpages/message_words_node.pion@stillfail").runs_look(.Is(s.1), loc="src/sfpages/message_words_node.pion@stillfail").ink(.Is(s.2), loc="src/sfpages/message_words_node.pion@stillfail") |> ignore })
     |> ignore
   }, loc="src/sfpages/message_words_node.pion@stillfail")
@@ -200,9 +201,21 @@ fn mine_bubble_node(v : view::View, src : sfbase::Source, here : MessageNodeHere
   }
   v.box(fn(b) {
     let bubble_max_w = fn() { Some(mine_most_of((here.width)())) }
+    let comma_bubble = sf::comma_look_now()
+    let comma_bubble_max_w = fn() { Some(sf::dmin(500.0, mine_most_of((here.width)()))) }
     if !embedded_at_start {
-      b.padding(.Is((bubble_side, bubble_top, bubble_side, bubble_top)), loc="src/sfpages/message_words_node.pion@stillfail") |> ignore
-      glass::neutral_bubble_decorate(b, outgoing=true, tail, max_w=bubble_max_w) |> ignore
+      if comma_bubble {
+        b
+        .padding(.Is((13.0, 10.0, 13.0, 10.0)), loc="src/sfpages/message_words_node.pion@stillfail")
+        .min_width(.Is(Some(50.0)), loc="src/sfpages/message_words_node.pion@stillfail")
+        .max_width(.By(comma_bubble_max_w), loc="src/sfpages/message_words_node.pion@stillfail")
+        .radius(.Is(20.0), loc="src/sfpages/message_words_node.pion@stillfail")
+        .ground(.By(fn() { if sf::comma_look() { sf::theme().p.primary } else { sf::theme().p.neutral_bg } }), loc="src/sfpages/message_words_node.pion@stillfail")
+        |> ignore
+      } else {
+        b.padding(.Is((bubble_side, bubble_top, bubble_side, bubble_top)), loc="src/sfpages/message_words_node.pion@stillfail") |> ignore
+        glass::neutral_bubble_decorate(b, outgoing=true, tail, max_w=bubble_max_w) |> ignore
+      }
       // (sent from here a moment ago: plain text bubble flies as one from the composer field)
       match flies_from {
         Some((x, y)) => {
@@ -219,7 +232,13 @@ fn mine_bubble_node(v : view::View, src : sfbase::Source, here : MessageNodeHere
       }
     } else if !outbox_at_start {
       b.padding(.Is((6.0, 6.0, 6.0, 6.0)), loc="src/sfpages/message_words_node.pion@stillfail").gap(.Is(5.0), loc="src/sfpages/message_words_node.pion@stillfail") |> ignore
-      if may_fly {
+      if comma_bubble {
+        b
+        .max_width(.By(bubble_max_w), loc="src/sfpages/message_words_node.pion@stillfail")
+        .radius(.Is(sf::comma_card_corner), loc="src/sfpages/message_words_node.pion@stillfail")
+        .ground(.By(fn() { if sf::comma_look() { sf::theme().p.primary } else { sf::theme().p.neutral_bg } }), loc="src/sfpages/message_words_node.pion@stillfail")
+        |> ignore
+      } else if may_fly {
         glass::neutral_bubble_decorate(b, outgoing=true, tail, strength=fly_strength, max_w=bubble_max_w) |> ignore
       } else {
         glass::neutral_bubble_decorate(b, outgoing=true, tail, max_w=bubble_max_w) |> ignore
@@ -229,7 +248,14 @@ fn mine_bubble_node(v : view::View, src : sfbase::Source, here : MessageNodeHere
         let pad = if has_embedded() { bubble_embedded_pad() } else { bubble() }
         pad.then(ui::style(max_w=.Fixed(mine_most_of((here.width)()))))
       }, loc="src/sfpages/message_words_node.pion@stillfail")
-      glass::neutral_bubble_decorate(b, outgoing=true, tail, strength=fly_strength) |> ignore
+      if comma_bubble {
+        b
+        .radius(.Is(sf::comma_card_corner), loc="src/sfpages/message_words_node.pion@stillfail")
+        .ground(.By(fn() { if sf::comma_look() { sf::theme().p.primary } else { sf::theme().p.neutral_bg } }), loc="src/sfpages/message_words_node.pion@stillfail")
+        |> ignore
+      } else {
+        glass::neutral_bubble_decorate(b, outgoing=true, tail, strength=fly_strength) |> ignore
+      }
     }
     // (on the page's way to a wider column (a side panel sliding out), laid out as wide as where it goes, as long as it
     // is wider than it may be at the width the column is drawn at: drawn in from the column's right by as much, its words'
@@ -267,7 +293,7 @@ fn mine_bubble_node(v : view::View, src : sfbase::Source, here : MessageNodeHere
       })
     }
     if !embedded_at_start {
-      person_words_node(b, m, found=found, found_at=found_at, lit=lit, cards?=cards, src=src) |> ignore
+      person_words_node(b, m, found=found, found_at=found_at, lit=lit, cards?=cards, src=src, on_primary=comma_bubble) |> ignore
     } else if !outbox_at_start {
       if signals::untracked(embed_quote) is Some(_) {
         let eq = fn() -> sfbase::Quote {
@@ -325,7 +351,7 @@ fn mine_bubble_node(v : view::View, src : sfbase::Source, here : MessageNodeHere
           }
           Option::None => ()
         }
-        person_words_node(wbox, m, found=found, found_at=found_at, lit=lit, cards?=cards, src=src) |> ignore
+        person_words_node(wbox, m, found=found, found_at=found_at, lit=lit, cards?=cards, src=src, on_primary=comma_bubble) |> ignore
       }, loc="src/sfpages/message_words_node.pion@stillfail")
       |> ignore
     } else {
@@ -406,7 +432,7 @@ fn mine_bubble_node(v : view::View, src : sfbase::Source, here : MessageNodeHere
           }
           Option::None => ()
         }
-        person_words_node(wbox, m, found=found, found_at=found_at, lit=lit, cards?=cards, src=src) |> ignore
+        person_words_node(wbox, m, found=found, found_at=found_at, lit=lit, cards?=cards, src=src, on_primary=comma_bubble) |> ignore
       }, loc="src/sfpages/message_words_node.pion@stillfail")
       |> ignore
     }
@@ -978,7 +1004,11 @@ fn sent_far(from : (Double, Double, Double, Double), to : (Double, Double, Doubl
 /// sent_up_late late (flight_across, flight_up), setting out `delay` after it was sent; sf/motion.mbt kind 4.
 fn sent_flight(delay : Double) -> view::Flight {
   // det-ok(motion-length): words sent's own, the old page's flight by how far (sfbase's flight_way_ms), kind 4
-  motion::flight_scaled(sent_far_ms, ease=.Flight, delay=delay)
+  if sf::comma_look_now() {
+    motion::flight_scaled(sent_far_ms, ease=.Out, delay=delay + 20.0)
+  } else {
+    motion::flight_scaled(sent_far_ms, ease=.Flight, delay=delay)
+  }
 }
 
 ///|
@@ -992,6 +1022,8 @@ fn sent_flight(delay : Double) -> view::Flight {
 fn sent_far_ms(far : Double) -> Double {
   if far <= 0.5 {
     0.0
+  } else if sf::comma_look_now() {
+    440.0
   } else {
     sf::dmin(sfbase::flight_way_ms(true, far), sfbase::flight_desk_ms)
   }
