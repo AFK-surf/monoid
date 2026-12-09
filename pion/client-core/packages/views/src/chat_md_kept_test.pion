@@ -107,3 +107,58 @@ test "chat-md: a current tree is drawn again without the store after it let it g
   if mk_md_of(fifth, 0) != base_codec::json_stringify(parse_md_ast(edited)) { panic("the edited words drawn: " + mk_md_of(fifth, 0)) }
   if mk_md_of(fifth, 0) == current_tree { panic("not the tree of the words before") }
 }
+
+test "chat-memo: expanded agy attachment message hits memo while un-fetched agy attachment bypasses until loaded" {
+  let fake = ViewsFakeDb::new()
+  let db = match sql::Sql::open(fake.shell, "acct") { sql::SqlResult::Ok(d) => d; sql::SqlResult::Err(e) => panic(e.message) }
+  let st = "ws/a"
+  let md = store::MdStore::new(db, st)
+  let memo = ChatMessages::new()
+  let agy_msg = (1, base_codec::json_obj([
+    ("kind", base_codec::json_str("message")),
+    ("authorKind", base_codec::json_str("person")),
+    ("author", base_codec::json_str("lin@example.com")),
+    ("ts", base_codec::json_str("1.000001")),
+    ("text", base_codec::json_str("")),
+    ("at", base_codec::json_int64(1000L)),
+    ("attachments", base_codec::json_arr([
+      base_codec::json_obj([
+        ("kind", base_codec::json_str("file")),
+        ("name", base_codec::json_str("pasted-text-a9f10000-1111-4222-8333-444444444444.txt")),
+        ("path", base_codec::json_str("/tmp/pasted-text-a9f10000-1111-4222-8333-444444444444.txt")),
+        ("mime", base_codec::json_str("text/plain")),
+      ]),
+    ])),
+  ]))
+  let meta = Some(base_codec::json_obj([
+    ("agents", base_codec::json_arr([
+      base_codec::json_obj([("id", base_codec::json_str("a1")), ("runtime", base_codec::json_str("agy"))]),
+    ])),
+  ]))
+  let loaded : Array[Option[String]] = [None]
+  let reads = ChatReads::{
+    ..ChatReads::none(),
+    agy_text: fn(_path : String) -> Option[String] { loaded[0] },
+  }
+  let run = fn() -> base_codec::Json {
+    match project_chat(db, md, st, 7, "lin@example.com", 2000L, page_entries=Some([agy_msg]), message_memo=Some(memo), chat_meta=meta, reads=reads) {
+      sql::SqlResult::Ok(v) => v
+      sql::SqlResult::Err(e) => panic(e.message)
+    }
+  }
+  // 1. Before agy_text arrives: message is uncached (agy_waiting) so subsequent pass rebuilds it.
+  let _ = run()
+  let made1 = memo.made
+  let _ = run()
+  if memo.made <= made1 { panic("un-fetched agy attachment message must bypass memo while waiting") }
+
+  // 2. Once agy_text arrives: expanded text is rendered and memoized; next pass reuses memoized entry.
+  loaded[0] = Some("expanded agy message body")
+  let expanded = run()
+  let got_text = j_str(j_arr(expanded, "messages")[0], "text")
+  if got_text != "expanded agy message body" { panic("expected expanded agy text, got: " + got_text) }
+  let made_after_expand = memo.made
+  let cached = run()
+  if memo.made != made_after_expand { panic("expanded agy message must hit memo on repeat render, made=" + memo.made.to_string() + " vs " + made_after_expand.to_string()) }
+  if j_str(j_arr(cached, "messages")[0], "text") != "expanded agy message body" { panic("cached text mismatch") }
+}

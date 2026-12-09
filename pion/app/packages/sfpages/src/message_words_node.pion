@@ -841,7 +841,7 @@ fn message_share_of(src : sfbase::Source, here : MessageNodeHere, m : () -> sfba
     Some(thread) =>
     Some(MessageShare::{
       key: fn() { "m:" + m().ts },
-      link: fn() { sfbase::message_link(here.station, here.session, m().seq) },
+      link: fn() { sfbase::message_link(here.station, sfbase::chat_public_session(src, message_node_ref(here)), m().seq) },
       words: fn() { m().text },
       go: fn() { open_publish(src, message_node_ref(here), thread, picked=Some(signals::untracked(m).seq)) },
     })

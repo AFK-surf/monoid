@@ -297,12 +297,12 @@ fn sl_first_node(b : view::View, core : settings::Core, here : () -> settings::H
       sf::style_node(a, fn() { sl_first_in() }, loc="src/sfpages/stations_list.pion@stillfail")
       // (its managers add it here, step by step; a member one that only runs tasks, in 添加 station's panel; else they
       // wait for those who may, said on a warm ground)
-      a.pick(fn() { if ws().value is Option::None { None } else { Some((settings::manages(core, here()) == Some(true), add())) } }, fn(e, can) {
+      a.pick(fn() { if ws().value is Option::None { None } else { Some((here().workspace, settings::manages(core, here()) == Some(true), add())) } }, fn(e, can) {
         match can {
-          Some((true, _)) => settings::first_station_steps_node(e, core, signals::untracked(here))
-          Some((false, true)) =>
+          Some((_, true, _)) => settings::first_station_steps_node(e, core, signals::untracked(here))
+          Some((_, false, true)) =>
           sf::button_opens_node(e, fn() { sf::t("web-pages.settings.stations.add") }, adding, tone=.Primary, icon="plus", loc="src/sfpages/stations_list.pion@stillfail") |> ignore
-          Some((false, false)) =>
+          Some((_, false, false)) =>
           e.box(fn(w) {
             sf::style_node(w, fn() { sl_wait_box() }, loc="src/sfpages/stations_list.pion@stillfail")
             w.ground(.By(fn() { sf::alpha(sl_warn, 0.12) }), loc="src/sfpages/stations_list.pion@stillfail") |> ignore

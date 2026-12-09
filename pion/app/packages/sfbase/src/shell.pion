@@ -14,6 +14,7 @@ pub struct Shell {
   pub open : (Page) -> Unit
   pub open_over : (Page) -> Unit
   pub detail : (Source, ChatRef, String) -> Unit
+  pub open_job : (Source, ChatRef, String) -> Unit
   pub beside : (String, Bool) -> Option[(String, Bool)]
   pub beside_for : (String, String) -> Option[String]
   pub beside_room : () -> Bool
@@ -38,6 +39,7 @@ pub fn bare_shell() -> Shell {
     open: stack_open,
     open_over: stack_open,
     detail: fn(_, _, _) { },
+    open_job: fn(_, _, _) { },
     beside: fn(_, _) { Option::None },
     beside_for: fn(_, _) { Option::None },
     beside_room: fn() { false },

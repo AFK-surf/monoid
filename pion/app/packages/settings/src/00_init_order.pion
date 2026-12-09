@@ -917,6 +917,7 @@ let keyed_fields : collections::OrderedMap[String, ui::Field] = collections::ord
 
 // origin: station_add.mbt:38:1:23:23
 let adding : Adding = Adding::{
+  workspace: signals::signal("", same=fn(a, b) { a == b }),
   existing: signals::signal(false, same=fn(a, b) { a == b }),
   tasks: signals::signal(false, same=fn(a, b) { a == b }),
   made: signals::signal(Option::None),

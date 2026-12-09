@@ -171,7 +171,8 @@ fn ScreenSess::still_going(self : ScreenSess, d : ScreenDropItem) -> Bool {
 /// One part of a file up from `have` (doubling while parts go through): the
 /// station answers with what it has (`have`), the last part in with the entry it now has; a name taken refuses the
 /// first part (409 `exists`), and the file goes up again under the next free name.
-fn ScreenSess::drop_part(self : ScreenSess, d : ScreenDropItem, have : Int, planned : Int) -> Unit {
+fn ScreenSess::drop_part(self : ScreenSess, d : ScreenDropItem, have : Int, planned : Int, rewinds? : Int) -> Unit {
+  let rewinds = match rewinds { Some(v) => v, None => 0 }
   if !self.is_active_principal() {
     return
   }
@@ -204,8 +205,13 @@ fn ScreenSess::drop_part(self : ScreenSess, d : ScreenDropItem, have : Int, plan
             self.pump()
           }
         } else if next <= have {
-          // nothing more taken: a part the station could not take
-          self.drop_failed(d, sf::t("android-chat.file.uploadFailed"))
+          if next >= 0 && next < size && rewinds < 3 {
+            d.sent.set(next)
+            self.drop_part(d, next, sfbase::dv_part_first, rewinds=rewinds + 1)
+          } else {
+            // nothing more taken: a part the station could not take
+            self.drop_failed(d, sf::t("android-chat.file.uploadFailed"))
+          }
         } else {
           d.sent.set(next)
           let more = if next == have + len {
@@ -217,11 +223,12 @@ fn ScreenSess::drop_part(self : ScreenSess, d : ScreenDropItem, have : Int, plan
           } else {
             sfbase::dv_part_first
           }
-          self.drop_part(d, next, more)
+          self.drop_part(d, next, more, rewinds=0)
         }
       }
       Err(e) => {
-        let taken = settings::number(Some(e), "status") == 409.0 || settings::text(Some(e), "code") == "exists"
+        let code = settings::text(Some(e), "code")
+        let taken = code == "exists" || (settings::number(Some(e), "status") == 409.0 && code != "is_a_directory")
         if taken && d.tried.length() < drop_tries {
           // a name taken there: the next one beside it, from the first one asked, as the station keeps both (putFree)
           d.tried.push(d.name.get(), loc="src/sfpages/screen_drops.pion@stillfail")

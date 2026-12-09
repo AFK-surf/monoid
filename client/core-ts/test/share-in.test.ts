@@ -267,3 +267,18 @@ test("a_shared_things_site_and_message", () => {
   assert.equal(messageOf("https://a.com/x", "A 的标题", null), "A 的标题\nhttps://a.com/x");
   assert.equal(messageOf("A 的标题 https://a.com/x", "A 的标题", " 说一句 "), "说一句\n\nA 的标题 https://a.com/x");
 });
+
+test("a_shared_link_stops_before_cjk_and_fullwidth_punctuation_and_keeps_trailing_words", () => {
+  assert.deepEqual(splitShared("资料在 https://example.org/guide。明天讨论", null), {
+    link: { url: "https://example.org/guide", site: "example.org" },
+    words: "资料在 。明天讨论",
+  });
+  assert.deepEqual(splitShared("看这个（https://example.org/doc），再回复", "文档"), {
+    link: { url: "https://example.org/doc", title: "文档", site: "example.org" },
+    words: "看这个（），再回复",
+  });
+  assert.deepEqual(splitShared("参考「https://example.org/spec」和《说明》", null), {
+    link: { url: "https://example.org/spec", site: "example.org" },
+    words: "参考「」和《说明》",
+  });
+});
