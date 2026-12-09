@@ -13,6 +13,7 @@ import "station_sys"
 extern "C" fn open(path : Ptr, flags : Int) -> Int
 extern "C" fn write(fd : Int, buf : Ptr, len : Int) -> Int
 extern "C" fn close(fd : Int) -> Int
+extern "C" fn hc_signal_fifo(path : Ptr, buf : Ptr, len : Int) -> Int
 
 fn ldm_set_env(k : String, v : String) -> Unit {
   let _ = setenv(k.as_cstr(), v.as_cstr(), 1)
@@ -310,17 +311,26 @@ fn test_linux_portal_subprocess_e2e(w : World, base : String) -> Result[Unit, St
       return
     }
     let ver_before = connects.screen_views.version()
-    // Open consent gate (O_WRONLY unblocks parked helper's open(go_fifo, 'r')).
-    let gfd = open(go_fifo.as_cstr(), 1)
-    if gfd >= 0 { let _ = write(gfd, "ok\n".as_cstr(), 3); let _ = close(gfd) }
+    // Open consent gate (O_WRONLY with EINTR retry unblocks parked helper's open(go_fifo, 'r')).
+    let sig_rc = hc_signal_fifo(go_fifo.as_cstr(), "ok\n".as_cstr(), 3)
+    if sig_rc < 0 {
+      err_g2 = Some("1b signal go_fifo failed rc=" + sig_rc.to_string())
+      return
+    }
     // P2-1 & P2-2: BEFORE 2nd open, background watcher MUST bump ScreenViews version (push to subscribers)
     // and clear linuxPortalConsent + record 800x600 without polling desktop_screens!
     let mut pushed = false
     let r_poll : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, host_runtime::CancelToken::new())
-    if let Ok(rp) = r_poll {
-      let poll_until = clock_monotonic_us() + 3000000L
-      while clock_monotonic_us() < poll_until { if connects.screen_views.version() > ver_before { pushed = true; break }; let _ = rp.wait(w, 25) }
-      rp.close(w)
+    match r_poll {
+      Ok(rp) => {
+        let poll_until = clock_monotonic_us() + 3000000L
+        while clock_monotonic_us() < poll_until { if connects.screen_views.version() > ver_before { pushed = true; break }; let _ = rp.wait(w, 25) }
+        rp.close(w)
+      }
+      Err(e) => {
+        err_g2 = Some("1b reactor open failed: " + e)
+        return
+      }
     }
     let listing2 = base_codec::json_stringify(connects.desktop_screens())
     if !pushed || listing2.contains("linuxPortalConsent") || !listing2.contains("\"width\":800") || !listing2.contains("\"height\":600") {
@@ -350,14 +360,23 @@ fn test_linux_portal_subprocess_e2e(w : World, base : String) -> Result[Unit, St
       let _ = ldm_read_all(w, cfd_f1); tcp_close(w, cfd_f1)
     })
     let ver_fail = connects.screen_views.version()
-    let ffd = open(fail_fifo.as_cstr(), 1)
-    if ffd >= 0 { let _ = write(ffd, "go\n".as_cstr(), 3); let _ = close(ffd) }
+    let fail_sig_rc = hc_signal_fifo(fail_fifo.as_cstr(), "go\n".as_cstr(), 3)
+    if fail_sig_rc < 0 {
+      err_g2 = Some("1b signal fail_fifo failed rc=" + fail_sig_rc.to_string())
+      return
+    }
     let mut fail_pushed = false
     let r_pf : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, host_runtime::CancelToken::new())
-    if let Ok(rp) = r_pf {
-      let until_f = clock_monotonic_us() + 3000000L
-      while clock_monotonic_us() < until_f { if connects.screen_views.version() > ver_fail { fail_pushed = true; break }; let _ = rp.wait(w, 25) }
-      rp.close(w)
+    match r_pf {
+      Ok(rp) => {
+        let until_f = clock_monotonic_us() + 3000000L
+        while clock_monotonic_us() < until_f { if connects.screen_views.version() > ver_fail { fail_pushed = true; break }; let _ = rp.wait(w, 25) }
+        rp.close(w)
+      }
+      Err(e) => {
+        err_g2 = Some("1b fail reactor open failed: " + e)
+        return
+      }
     }
     let listing_fail = base_codec::json_stringify(connects.desktop_screens())
     if !fail_pushed || !listing_fail.contains("\"reason\":\"linuxPortalUnavailable\"") || listing_fail.contains("linuxPortalConsent") {

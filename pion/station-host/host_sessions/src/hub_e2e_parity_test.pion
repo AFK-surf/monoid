@@ -197,7 +197,8 @@ test "parity(hub-e2e): Codex handover mid-write & pre-takeup deltas over live st
     }
     rl_send(fd2, RunnerCommand::{ op: "done", signal: None, group: None }.to_json() + "\n")
     let _ = close(fd2)
-    debug_assert(wait_pid_exited(ready.runner, 3000L).is_ok(), "codex handover runner exited after done")
+    let exited = wait_pid_exited(ready.runner, 3000L)
+    debug_assert(exited.is_ok(), "codex handover runner exited after done")
     debug_assert(lines2.length() == 2 && lines2[0].contains("\"d2 \""), "station 2 received exact remaining deltas with zero duplicates")
     let mut saw_end = false
     for r in rdl_drain_requests(sessions) {
@@ -289,7 +290,8 @@ test "parity(hub-e2e): DSH & Grok handover and crash (no handover.json) runner a
     }
     rl_send(fd2, RunnerCommand::{ op: "done", signal: None, group: None }.to_json() + "\n")
     let _ = close(fd2)
-    debug_assert(wait_pid_exited(ready.runner, 3000L).is_ok(), tag + " runner exited after done")
+    let exited = wait_pid_exited(ready.runner, 3000L)
+    debug_assert(exited.is_ok(), tag + " runner exited after done")
     let mut done_count = 0
     for l in lines2 { if l.contains("\"ev\":\"done\"") && l.contains("go on") { done_count += 1 } }
     debug_assert(done_count == 1 && (crashed || lines2.length() == 1), tag + " station 2 steered to completion once")
