@@ -260,6 +260,11 @@ fn bar_switch_metric_params(json : String) -> Option[codec::Json] {
     }
     _ => ()
   }
+  let mut frame_ms = 0.0
+  match collections::ordered_map_get_mapkey(m, "frame_ms") {
+    Some(codec::Json::Number(n, _)) if n > 0.0 => frame_ms = n
+    _ => ()
+  }
   let mut total_bytes = 0.0
   let mut has_bytes = false
   let mut any_failed = false
@@ -292,7 +297,13 @@ fn bar_switch_metric_params(json : String) -> Option[codec::Json] {
   if any_failed {
     attrs.set("failed", codec::Json::True)
   }
-  let duration_ms = if max_tap_ms > 0.0 { max_tap_ms } else { composed_ms }
+  let mut duration_ms = composed_ms
+  if frame_ms > duration_ms {
+    duration_ms = frame_ms
+  }
+  if max_tap_ms > duration_ms {
+    duration_ms = max_tap_ms
+  }
   Some(codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("bar_switch")), ("duration_ms", codec::Json::Number(duration_ms, Option::None)), ("attrs", codec::Json::Object(attrs))])))
 }
 
@@ -312,9 +323,7 @@ fn emit_bar_switch_metric(json : String) -> Unit {
 fn emit_bar_switch(json : Option[String]) -> Unit {
   match json {
     Some(j) => {
-      if use_mb_bar.v {
-        host_tell("bar_switch", j, "", 0, 0) |> ignore
-      }
+      host_tell("bar_switch", j, "", 0, 0) |> ignore
       emit_bar_switch_metric(j)
     }
     Option::None => ()
@@ -322,9 +331,9 @@ fn emit_bar_switch(json : Option[String]) -> Unit {
 }
 
 ///|
-/// Flushes any timed-out `bar_switch` (3000 ms) so Cloud Trace (and non-Android PostHog) settles cut switches.
+/// Flushes any timed-out `bar_switch` (3000 ms) when Pion owns the state machine (non-Android hosts).
 fn report_bar_tick() -> Unit {
-  if bar_tracker.has_pending() {
+  if use_mb_bar.v && bar_tracker.has_pending() {
     emit_bar_switch(bar_tracker.tick(core::monotonic_ms(), decode_ms=core::decode_ms_total()))
   }
 }
@@ -412,7 +421,7 @@ fn reports_start() -> Unit {
   }
   sfbase::on_list_query_pref.v = Some(fn(q) { host_tell("set_last_list_query", q, "", 0, 0) |> ignore })
   max_hang_ms.v = 0.0
-  core::set_decode_foreground(fn() { !hostapi::frame_hidden() && sfbase::app_in_front() })
+  core::set_decode_foreground(fn() { !hostapi::frame_hidden() && sfbase::any_window_in_front() })
   hang_decode_start_ms.v = core::decode_fg_ms_total()
   android_bar_decode_start.v = -1.0
   let init_core_kind = active_core_kind()
@@ -595,12 +604,19 @@ fn reports_start() -> Unit {
     }
   }))
   use_mb_bar.v = host_tell("bar_switch_ready", "", "", 0, 0) != 0
+  if !use_mb_bar.v {
+    // On Android, BarTiming.java owns the single completion lifecycle (placed -> built -> Choreographer frame ->
+    // followed -> decoded / cut / timeout) and posts each finished bar_switch JSON back here so PostHog/logcat and
+    // Cloud Trace consume the exact same settled record.
+    ui::on_message("native:bar.switch", fn(json, _) { emit_bar_switch_metric(json) })
+  }
   let on_placed = fn(from : String, to : String) {
     let now = core::monotonic_ms()
     let decode_now = core::decode_ms_total()
-    timed.clear()
-    emit_bar_switch(bar_tracker.placed(from, to, now, decode_ms=decode_now, core_kind=active_core_kind()))
-    if !use_mb_bar.v {
+    if use_mb_bar.v {
+      timed.clear()
+      emit_bar_switch(bar_tracker.placed(from, to, now, decode_ms=decode_now, core_kind=active_core_kind()))
+    } else {
       android_tell_bar_decode()
       android_bar_decode_start.v = decode_now
       host_tell("placed", from, to, 0, 0) |> ignore
@@ -609,8 +625,9 @@ fn reports_start() -> Unit {
   let on_built = fn(place : String) {
     let now = core::monotonic_ms()
     let decode_now = core::decode_ms_total()
-    emit_bar_switch(bar_tracker.built(place, now, decode_ms=decode_now))
-    if !use_mb_bar.v {
+    if use_mb_bar.v {
+      emit_bar_switch(bar_tracker.built(place, now, decode_ms=decode_now))
+    } else {
       android_tell_bar_decode()
       host_tell("built", place, "", 0, 0) |> ignore
     }
@@ -620,11 +637,13 @@ fn reports_start() -> Unit {
   { let r = sfbase::open_timing; r.v = (Some(sfbase::OpenTiming::{ asked: fn(to) { on_placed("", to) }, opened: on_built })) }
   core::time_topics(Some(fn(id, topic, value, first) {
     if !first {
-      // (the host or MoonBit tracker says whether a switch is being timed: a value's size is counted only then)
-      let now = core::monotonic_ms()
-      let take_mb = bar_tracker.followed(id, topic, now)
-      let take_host = if use_mb_bar.v { false } else { host_tell("followed", topic, "", id, 0) != 0 }
-      if take_mb || take_host {
+      // (the host or Pion tracker says whether a switch is being timed: a value's size is counted only then)
+      let take = if use_mb_bar.v {
+        bar_tracker.followed(id, topic, core::monotonic_ms())
+      } else {
+        host_tell("followed", topic, "", id, 0) != 0
+      }
+      if take {
         timed.set(id, true)
       }
     } else if collections::ordered_map_contains_mapkey(timed, id) {
@@ -644,10 +663,9 @@ fn reports_start() -> Unit {
         }
         Option::None => (-1, "")
       }
-      let now = core::monotonic_ms()
-      let decode_now = core::decode_ms_total()
-      emit_bar_switch(bar_tracker.decoded(id, bytes, parts, now, decode_ms=decode_now))
-      if !use_mb_bar.v {
+      if use_mb_bar.v {
+        emit_bar_switch(bar_tracker.decoded(id, bytes, parts, core::monotonic_ms(), decode_ms=core::decode_ms_total()))
+      } else {
         android_tell_bar_decode()
         host_tell("decoded", topic, parts, id, bytes) |> ignore
       }

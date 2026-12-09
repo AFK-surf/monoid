@@ -176,4 +176,23 @@ test "BarSwitchTracker carries core_kind and cumulative core_decode_ms across bu
   if !(collections::ordered_map_get_mapkey(attrs, "core_kind") == Some(codec::Json::String("pion"))) { panic("expected forwarded core_kind") }
   if !(collections::ordered_map_get_mapkey(attrs, "core_decode_ms") == Some(codec::Json::Number(8.0, Option::None))) { panic("expected forwarded core_decode_ms=8.0") }
   if !(collections::ordered_map_get_mapkey(attrs, "composed_ms") == Some(codec::Json::Number(20.0, Option::None))) { panic("expected forwarded composed_ms=20.0") }
+
+  // Reverse order: fast topic decode (20 ms) + slow UI build (300 ms) must report duration_ms = max(composed_ms, max_tap_ms) = 300.
+  let rev = BarSwitchTracker::new()
+  if !(rev.placed("chats", "files", 100.0, decode_ms=5.0, core_kind="pion") == Option::None) { panic("expected none") }
+  if !(rev.followed(1, "drive.list", 101.0) == true) { panic("expected followed") }
+  if !(rev.decoded(1, 1024, "", 120.0, decode_ms=6.25) == Option::None) { panic("must wait for built") }
+  let raw_rev = match rev.built("files", 400.0, decode_ms=6.25) {
+    Some(s) => s
+    Option::None => panic("expected settled bar_switch json on built")
+  }
+  guard bar_switch_metric_params(raw_rev) is Some(codec::Json::Object(rev_top)) else {
+    panic("expected rev metric params object")
+  }
+  if !(collections::ordered_map_get_mapkey(rev_top, "duration_ms") == Some(codec::Json::Number(300.0, Option::None))) { panic("slow build must not be reported as fast switch") }
+  guard collections::ordered_map_get_mapkey(rev_top, "attrs") is Some(codec::Json::Object(rev_attrs)) else {
+    panic("expected rev metric attrs")
+  }
+  if !(collections::ordered_map_get_mapkey(rev_attrs, "composed_ms") == Some(codec::Json::Number(300.0, Option::None))) { panic("expected composed_ms=300.0") }
+  if !(collections::ordered_map_get_mapkey(rev_attrs, "core_decode_ms") == Some(codec::Json::Number(1.25, Option::None))) { panic("expected core_decode_ms=1.25") }
 }

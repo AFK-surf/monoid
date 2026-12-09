@@ -281,7 +281,12 @@ final class BarTiming {
                     ts.put(j);
                 }
                 e.put("topics", ts);
-                android.util.Log.i(TAG, "bar_switch " + e);
+                String payload = e.toString();
+                android.util.Log.i(TAG, "bar_switch " + payload);
+                try {
+                    dev.invar.Native.post("native:bar.switch", payload);
+                } catch (Throwable ignored) {
+                }
                 send(at, e);
             } catch (Exception ignored) {
             }
