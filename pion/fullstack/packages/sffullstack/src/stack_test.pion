@@ -1,0 +1,254 @@
+// One process, one runtime: the station (`station_sim_test.pion`), the device's real core (`sync::ClientCore` on real
+// SQLite, `sqlite_shell`), the app's real client of it (`core::Client`, the app's own `core::serve` in the engine's
+// place) and the app drawn by a `ui::Tester`.
+
+import "base_codec"
+import "codec"
+import "collections"
+import "core"
+import "effect"
+import "sfapp"
+import "sfbase"
+import "sql"
+import "sqlite_shell"
+import "store"
+import "sync"
+import "ui"
+import "utf16"
+
+/// `f` run `ms` from now in a task of the runtime's own, as what comes over a network is taken in the engine.
+fn fs_in_task(rt : effect::Runtime, ms : Int, f : () -> Unit) -> Unit {
+  rt.after(ms, fn() -> Unit {
+    let _ = rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      f()
+      k(effect::Exit::Succeeded(()))
+    })
+  })
+}
+
+/// When every run begins, on the wall.
+let FS_EPOCH : Int64 = 1_700_000_000_000L
+
+struct Fs {
+  rt : effect::Runtime
+  st : FsStation
+  sh : sqlite_shell::SqliteShell
+  core : sync::ClientCore
+  t : ui::Tester
+  /// What the app told the core and the core the app, in order (`>` and `<`).
+  wire : Array[String]
+  hub : DstHub
+  p2p : FsP2p
+  wrapped : sync::HubWrappedStation
+}
+
+/// The P2P link to the station: each request answered `ms` late, refused while `down`.
+struct FsP2p {
+  mut ms : Int
+  mut down : Bool
+  /// Requests it carried (`METHOD path`).
+  carried : Array[String]
+}
+
+fn fs_p2p(rt : effect::Runtime, st : FsStation, p2p : FsP2p) -> sync::StationTransport {
+  sync::StationTransport::{
+    request_k: fn(m : String, p : String, _h : Array[(String, String)], body : Bytes, k : (effect::Exit[sync::HttpReply]) -> Unit) -> Unit {
+      p2p.carried.push(rt.now().to_string() + " " + m + " " + p)
+      fs_in_task(rt, p2p.ms, fn() -> Unit {
+        if p2p.down {
+          k(effect::Exit::Failed(effect::EffectError::Custom("unreachable")))
+          return
+        }
+        let (status, headers, b) = st.answer(m, p, body)
+        st.log.push("  -> " + status.to_string() + " " + fs_head(b.to_string(), 300))
+        k(effect::Exit::Succeeded(sync::HttpReply::{ status, headers, body: b }))
+      })
+    },
+    stream_k: fn(p : String, _h : Array[(String, String)], piece : (Bytes) -> Unit, _k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      p2p.carried.push("SSE " + p)
+      let _ = st.listen(p, piece)
+    },
+  }
+}
+
+/// The station's `/events` over the P2P link: its head, then each piece told.
+fn fs_p2p_events(st : FsStation, p2p : FsP2p) -> sync::StationEventStream {
+  sync::StationEventStream::{
+    open_live_k: None,
+    open_k: fn(p : String, _hs : Array[(String, String)], head : (Array[(String, String)]) -> Unit, piece : (Bytes) -> Unit, _k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      p2p.carried.push("EVENTS " + p)
+      head([])
+      let _ = st.listen(p, piece)
+    },
+  }
+}
+
+fn Fs::new(seed : Int, w : Double = 390.0, h : Double = 844.0) -> Fs {
+  // (the run's clock is the wall's, as a device's is: what the station writes is dated by it too)
+  let rt = effect::Runtime::new_at(Some(seed), FS_EPOCH)
+  let st = FsStation::new()
+  st.clock = Some(fn() -> Int64 { rt.now() })
+  st.deliver = fn(f : () -> Unit) -> Unit { fs_in_task(rt, 1, f) }
+  let hub = DstHub::new(rt, st)
+  let sh = sqlite_shell::SqliteShell::new(rt, asks=Some(hub_asks), calls=Some(fn(id : Int64, op : String, args : base_codec::Json, bytes : Option[Bytes]) -> Unit { hub.call(id, op, args, bytes) }), draws=Some(fn(n : Int) -> Bytes {
+    // (the device's random bytes, of the run's seed: a run says the same each time)
+    let b = Bytes::new(n)
+    for i in 0..<n { b[i] = rt.rng.below(256).to_byte() }
+    b
+  }))
+  hub.sh = Some(sh.sh)
+  let h_db = match store::open_account_db(sh.sh, "account-u-alice") {
+    sql::SqlResult::Ok(h) => h
+    sql::SqlResult::Err(e) => panic("fullstack: account db: " + e.message)
+  }
+  let _ = store::upsert_workspace(h_db.db, FS_WS, "{\"id\":\"" + FS_WS + "\",\"name\":\"W\",\"rev\":1,\"members\":[],\"stations\":[{\"id\":\"st1\",\"name\":\"Tokyo\",\"online\":true}]}", confirmed=Some(1000L))
+  let _ = store::put_account_doc(h_db.db, "accounts", "[{\"sub\":\"" + FS_SUB + "\",\"email\":\"" + FS_ME + "\",\"name\":\"Alice\"}]")
+  let p2p = FsP2p::{ ms: 20, down: false, carried: [] }
+  let tr = fs_p2p(rt, st, p2p)
+  // (the Hub's pool and the station wrapped by it as the core's runtime wraps one: core_runtime's `wrap_hub_station`)
+  let pool = sync::HubClientPool::new(sh.sh, fn(_hash : String, _may : () -> Bool, _abort : (() -> Unit) -> Unit, k : (effect::Exit[base_codec::Json]) -> Unit) -> Unit {
+    k(effect::Exit::Succeeded(base_codec::json_obj([
+      ("hub_url", base_codec::json_str("wss://hub.example.com/v1/hub/ws")), ("client_id", base_codec::json_str("c-1")),
+      ("token", base_codec::json_str("t-1")), ("workspaces", base_codec::json_arr([base_codec::json_str(FS_WS)])),
+    ])))
+  })
+  let routes : Map[String, String] = Map::new()
+  routes.set(FS_WS, "wss://hub.example.com/v1/hub/ws")
+  pool.configure(routes)
+  let wrapped = sync::HubWrappedStation::new(pool, FS_WS, "st1", fn() -> Bool { true }, fn(_fresh : Bool, k : (effect::Exit[String]) -> Unit) -> Unit {
+    k(effect::Exit::Succeeded("cred-alice"))
+  }, tr, sync::streams_over(tr), fs_p2p_events(st, p2p))
+  let core = sync::ClientCore::new(FS_WS, FS_ST, rt, h_db.db, wrapped.transport(), fn() -> Unit { }, conn_seq=Some(7L))
+  let _ = core.set_db_account_sub(FS_SUB)
+  // (who the account is, as the runtime says it once signed in: core_runtime's `auth_complete`)
+  core.set_viewer(FS_ME, sub=FS_SUB, role="owner")
+  core.attach_station_transport(
+    FS_ST,
+    wrapped.transport(),
+    workspace=FS_WS,
+    streams=Some(wrapped.streams()),
+    event_stream=Some(wrapped.event_stream()),
+    hub_alive=Some(fn() -> Bool { wrapped.hub_alive() }),
+    upload_wrote_k=Some(fn(m : String, path : String, hs : Array[(String, String)], body : Bytes, wrote : (Int) -> Unit, k : (effect::Exit[sync::HttpReply]) -> Unit) -> Unit {
+      wrapped.request_wrote_k(m, path, hs, body, wrote, k)
+    }),
+  )
+  sfapp::new_run()
+  ui::on_message("core", core::receive)
+  ui::on_message_said("core", core::receive_said)
+  let src = fs_source()
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=w, h=h, platform=1, corners_held=false, env=[("MBUI_LOCALE", "en"), ("MBUI_REDUCE_MOTION", "1")], loc="src/sffullstack/stack_test.pion:1")
+  // (what moves is judged by the app's own tests; these judge what the whole stack comes to)
+  t.motion_unjudged(true)
+  let wire : Array[String] = []
+  core.set_wire_sink(fn(text : String, bytes : Option[Bytes]) -> Unit {
+    wire.push("< " + text)
+    match bytes {
+      Some(b) => t.post("core", text, bytes=b)
+      None => t.post("core", text)
+    }
+  })
+  // (what the app says is taken on the core's runtime in the order it was said, one message at a time, as the engine
+  // takes its queue on its own thread)
+  let inbox : Array[String] = []
+  let draining = [false]
+  let _ = core::serve(fn(s : String) -> Unit {
+    wire.push("> " + s)
+    inbox.push(s)
+    if draining[0] { return }
+    draining[0] = true
+    fs_in_task(rt, 0, fn() -> Unit {
+      while inbox.length() > 0 {
+        let next = inbox[0]
+        let rest : Array[String] = []
+        for i in 1..<inbox.length() { rest.push(inbox[i]) }
+        inbox.clear()
+        for x in rest { inbox.push(x) }
+        match core.handle_wire(next) {
+          Some((reply, bytes)) => {
+            wire.push("< " + reply)
+            match bytes {
+              Some(b) => t.post("core", reply, bytes=b)
+              None => t.post("core", reply)
+            }
+          }
+          None => ()
+        }
+      }
+      draining[0] = false
+    })
+  })
+  let _ = core.emit_auth_handshake()
+  core.start()
+  Fs::{ rt, st, sh, core, t, wire, hub, p2p, wrapped }
+}
+
+/// `ms` of the run, the runtime's clock and the app's together: a frame drawn every `frame_ms` (each frame takes what
+/// the core said since, as a host's does), the clock moved in between with none drawn.
+fn Fs::run(self : Fs, ms : Int, frame_ms : Int = 16) -> Unit {
+  let mut left = ms
+  let mut since = 0
+  while left > 0 {
+    let step = if left > 16 { 16 } else { left }
+    self.rt.advance(step)
+    since += step
+    left -= step
+    if since >= frame_ms || left == 0 {
+      self.t.run_for(since.to_double())
+      since = 0
+    } else {
+      self.t.advance(step.to_double())
+    }
+  }
+}
+
+fn Fs::close(self : Fs) -> Unit {
+  core::serve_end()
+  self.core.stop()
+  self.st.close()
+  self.sh.dispose()
+}
+
+fn fs_head(s : String, n : Int) -> String {
+  if s.length() > n { s.slice(0, n) } else { s }
+}
+
+/// The app's source of the core as the app's own (`stillfail`'s `core_source`, 00_init_order.pion) makes it for what a
+/// chat's page asks: its calls, its bytes and its streams through `core`'s client, and a chat's images as `chat_file`
+/// and `chat_poster` ask them (`station.file` with `thumb`, `station.poster`). What only a host has (its log, its
+/// read-only runs, its screens) is left as `sfapp::core_base_source` has it.
+fn fs_source() -> sfbase::Source {
+  let images = sfbase::ChatImages::new()
+  let base = sfapp::core_base_source()
+  sfbase::shell_answers(sfbase::Source::{ ..base, call_bytes: fn(name, params, bytes, done) {
+    core::call(name, params=params, bytes=Some(bytes), on_done=done)
+  }, read_bytes: fn(name, params, done) {
+    core::call_bytes(name, params=params, on_done=fn(r) {
+      match r {
+        Ok((v, bytes)) => done(Ok((v, bytes.unwrap_or(Bytes::new(0)))))
+        Err(e) => done(Err(e))
+      }
+    })
+  }, read_going: fn(name, params, on_value, done) {
+    core::stream_bytes(name, params=params, on_value=fn(v, _) { on_value(v) }, on_done=fn(r) {
+      match r {
+        Ok((v, bytes)) => done(Ok((v, bytes.unwrap_or(Bytes::new(0)))))
+        Err(e) => done(Err(e))
+      }
+    }) |> ignore
+  }, stream: fn(name, params, bytes, on_value, done) {
+    core::stream(name, params=params, bytes=bytes, on_value=fn(v, b) { on_value(v, b) }, on_done=done)
+  }, cancel: fn(id) { core::cancel(id) }, file: fn(station, key, name) {
+    let id = sfbase::file_image_id(station, key, name)
+    let params = codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(station)), ("key", codec::Json::String(key)), ("name", codec::Json::String(name)), ("thumb", codec::Json::True), ("progress", codec::Json::True)]))
+    images.get(station, id, "mem:chat-file/" + ui::stable_hash(id).to_string() + "/" + utf16::len(id).to_string() + "/" + name, fn(heard, done) {
+      core::stream_bytes("station.file", params=params, on_value=fn(v, _) { heard(v) }, on_done=done) |> ignore
+    })
+  }, poster: fn(station, key, name) {
+    let id = sfbase::poster_image_id(station, key, name)
+    let params = codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(station)), ("key", codec::Json::String(key)), ("name", codec::Json::String(name))]))
+    images.get(station, id, "mem:chat-poster/" + ui::stable_hash(id).to_string() + "/" + utf16::len(id).to_string() + "/" + name, fn(_, done) {
+      core::call_bytes("station.poster", params=params, on_done=done)
+    })
+  }, images, now: fn() { ui::wall_ms() } })
+}

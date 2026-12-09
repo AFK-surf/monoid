@@ -164,8 +164,9 @@ pub struct ReportingHost {
 // moved to 00_init_order.pion: reporting_host
 
 ///|
-/// Which core an app carrying both runs (Android's `STILLFAIL_CORE=dual`: the pure-Pion core, or Hermes to fall back
-/// to), as its host keeps it (`pion/app/native/core_mode_switch.h`); None where the app carries one core (no row then).
+/// Which core an app carrying both runs (`STILLFAIL_CORE=dual`, every native app: the pure-Pion core, or Hermes to
+/// fall back to), as its host keeps it (`pion/app/native/core_mode_switch.h`); None where the app carries one core (no
+/// row then).
 /// `status` is the host's bits (`CORE_MODE_*`), `set` keeps the switch for the next start (false: not kept).
 pub struct CoreModeHost {
   pub status : () -> Int

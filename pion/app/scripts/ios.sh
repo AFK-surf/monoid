@@ -1,6 +1,7 @@
 #!/bin/bash
-# The iOS app: the pure-Pion UI (pion/app/packages/stillfail_host_ts) on still.fail's core in Hermes, linked by
-# link-stillfail-ts.sh with the core's engine (client/hermes-host/apple_core.mm as out/core/<target>/libmbui_core.a),
+# The iOS app: the pure-Pion UI carrying both cores (pion/app/packages/stillfail_host_dual, STILLFAIL_CORE=dual: still.fail's
+# core in Hermes unless the person turns 纯 Pion 核心 on, falling back to it by itself), linked by link-stillfail.sh with
+# the Hermes core's engine (client/hermes-host/apple_core.mm built -DSTILLFAIL_CORE_DUAL as libmbui_core_dual.a),
 # the shell's .a and Hermes (scripts/core.sh apple: the simulator's aarch64-apple-ios-sim, a device's aarch64-apple-ios),
 # packed as still.fail's (ios/Info.plist), with its share extension (ios/ios_share.m as PlugIns/Share.appex: what another
 # app shares, kept for the app in the app group the two share, group.<its id>, MBUIAppGroup in both Info.plists), its
@@ -19,19 +20,20 @@
 #                   and the cloud and product its Info.plist's MBUIEnvironment says before the core starts)
 # STILLFAIL_POSTHOG {host, key}: PostHog's project its crash reports go to (Info.plist StillfailPosthogHost/Key, read by
 #                   pion/app/packages/stillfail_host/native/stillfail_reports_apple.m); none, it sends nothing.
-# STILLFAIL_CORE    ts (the default, what ships: the Hermes core above) or pion: the app on pion/client-core's core
-#                   (packages/stillfail_host's library, link-stillfail.sh, with the shell's .a alone: core.sh
-#                   shell-apple), carrying no Hermes framework and no core.hbc, held to that by check-zero-hermes.sh;
-#                   its files where apple_core.mm keeps the Hermes core's (Application Support/<its id>/core); in
-#                   out/ios-pion (out/ios-device-pion), apart from the Hermes core's app
+# STILLFAIL_CORE    dual (the default, what ships: both cores above, one a process), ts (the Hermes core alone:
+#                   packages/stillfail_host_ts, link-stillfail-ts.sh, libmbui_core.a; the same out/ios) or pion: the app
+#                   on pion/client-core's core alone (packages/stillfail_host's library, link-stillfail.sh, with the
+#                   shell's .a alone: core.sh shell-apple), carrying no Hermes framework and no core.hbc, held to that
+#                   by check-zero-hermes.sh; its files where apple_core.mm keeps the Hermes core's (Application
+#                   Support/<its id>/core); in out/ios-pion (out/ios-device-pion), apart from the Hermes core's app
 set -eE
 trap 'echo "ios.sh: line $LINENO: \`$BASH_COMMAND\` failed ($?)" >&2' ERR
 D="$(cd "$(dirname "$0")" && pwd)"
 . "$D/env.sh"
 case ${1:-build} in build | run | log | stop) ;; *) echo "ios.sh: build, run, log or stop, not $1" >&2; exit 1 ;; esac
 case ${STILLFAIL_UI:-pion} in pion) ;; *) echo "ios.sh: the UI is pion's alone, not $STILLFAIL_UI" >&2; exit 1 ;; esac
-export STILLFAIL_CORE=${STILLFAIL_CORE:-ts}
-case $STILLFAIL_CORE in ts | pion) ;; *) echo "ios.sh: STILLFAIL_CORE is ts or pion, not $STILLFAIL_CORE" >&2; exit 1 ;; esac
+export STILLFAIL_CORE=${STILLFAIL_CORE:-dual}
+case $STILLFAIL_CORE in ts | pion | dual) ;; *) echo "ios.sh: STILLFAIL_CORE is ts, pion or dual, not $STILLFAIL_CORE" >&2; exit 1 ;; esac
 cd "$A"
 IOS_SDK=${MBUI_IOS_SDK:-iphonesimulator}
 case $IOS_SDK in
@@ -43,8 +45,9 @@ case $IOS_SDK in
     HERMES_SLICE=out/core/hermes/Library/Frameworks/universal/hermes.xcframework/ios-arm64 ;;
   *) echo "ios.sh: MBUI_IOS_SDK $IOS_SDK: iphonesimulator or iphoneos" >&2; exit 1 ;;
 esac
-# (the Pion core's app apart from the Hermes core's, so `run` never takes the other's left there)
-[ "$STILLFAIL_CORE" = ts ] || OUT=$OUT-pion
+# (the Pion core's app apart from the Hermes core's, so `run` never takes the other's left there; dual's is the app
+# that ships, where testflight.sh takes it)
+[ "$STILLFAIL_CORE" != pion ] || OUT=$OUT-pion
 APPDIR=$OUT/MBUI.app
 BID=${MBUI_IOS_ID:-fail.still.mbui.debug}
 if [ -z "${MBUI_IOS_BUILD:-}" ] && n=$(git -C "$A" rev-list --count HEAD 2>/dev/null); then MBUI_IOS_BUILD=$n; fi
@@ -120,6 +123,8 @@ rm -rf $APPDIR && mkdir -p $APPDIR
 # shell's .a alone)
 if [ "$STILLFAIL_CORE" = pion ]; then
   bash "$D/core.sh" shell-apple $CORE_TARGET > $OUT.core.log 2>&1 || { cat $OUT.core.log; exit 1; }
+elif [ "$STILLFAIL_CORE" = dual ]; then
+  bash "$D/core.sh" apple-dual $CORE_TARGET > $OUT.core.log 2>&1 || { cat $OUT.core.log; exit 1; }
 else
   bash "$D/core.sh" apple $CORE_TARGET > $OUT.core.log 2>&1 || { cat $OUT.core.log; exit 1; }
 fi
@@ -139,6 +144,14 @@ if [ "$STILLFAIL_CORE" = pion ]; then
   # shellcheck disable=SC2086 # the shell's link line, a word each; SECT the entitlements', none or one
   STILLFAIL_CORE=pion STILLFAIL_UI_WORK=out/pion-ui/$PLAT-pion sh "$D/link-stillfail.sh" $PLAT $APPDIR/mbui \
     out/core/$CORE_TARGET/libstillfail_shell.a $shell_libs "${SYSTEM[@]}" $SECT
+elif [ "$STILLFAIL_CORE" = dual ]; then
+  shell_libs=$(bash "$D/core.sh" shell-libs $CORE_TARGET)
+  # shellcheck disable=SC2086 # the shell's link line, a word each; SECT the entitlements', none or one
+  STILLFAIL_CORE=dual STILLFAIL_UI_WORK=out/pion-ui/$PLAT sh "$D/link-stillfail.sh" $PLAT $APPDIR/mbui \
+    out/core/$CORE_TARGET/libmbui_core_dual.a out/core/$CORE_TARGET/libstillfail_shell.a $shell_libs \
+    -F$HERMES_SLICE -framework hermes -Wl,-rpath,@executable_path/Frameworks -lc++ "${SYSTEM[@]}" $SECT
+  # (both cores in the program, and the switch that chooses)
+  sh "$D/check-dual-symbols.sh" $APPDIR/mbui nm
 else
   # shellcheck disable=SC2086 # the core's link flags; SECT the entitlements', none or one
   STILLFAIL_UI_WORK=out/pion-ui/$PLAT sh "$D/link-stillfail-ts.sh" $PLAT $APPDIR/mbui \
@@ -174,7 +187,7 @@ for p in $APPDIR/Info.plist $EXT/Info.plist; do plutil -replace MBUIAppGroup -st
 . "$D/ios-bundle.sh"
 app_bundle
 # the Pion core's app: nothing of Hermes in the bundle, its program (and its extension's) loading and naming none
-[ "$STILLFAIL_CORE" = ts ] || sh "$D/check-zero-hermes.sh" ios "$APPDIR" "$APPDIR/mbui" "$EXT/Share"
+[ "$STILLFAIL_CORE" != pion ] || sh "$D/check-zero-hermes.sh" ios "$APPDIR" "$APPDIR/mbui" "$EXT/Share"
 # what the app carries signed first, then the app (ad hoc: the simulator asks no more; a device's: the packer's)
 if [ $IOS_SDK = iphonesimulator ]; then
   for f in $APPDIR/Frameworks/*; do [ -e "$f" ] && codesign -s - --force "$f" >/dev/null 2>&1; done

@@ -18,7 +18,8 @@ import { type Kind as RigKind, type Signed as RigSigned, signedBytes as rigBytes
 import type { Runner } from "./runtime.ts";
 import { fromUtf8, hex, isObject, parseJson, sha256, utf8 } from "./util.ts";
 import { signTofuKeyPop, tofuGenesisBaseBytes, tofuLockCode, tofuLockCodeDigest, verifyTofuGenesisBaseSig } from "./tofu.ts";
-import { ed25519Ok } from "./vault/verified.ts";
+import { MLDSA87_ALG, isMlDsa87KeyId, parseMlDsa87KeyId, parseMlDsa87Sig } from "../../../shared/pq-sig.ts";
+import { ed25519Ok, mldsa87Ok } from "./vault/verified.ts";
 import type { Asked } from "./views/lock.ts";
 import { preservesRevocations } from "../../../shared/revocations.ts";
 import { type Act, CLOUD_WRITE_MS, PENDING_MOST, cloudSilent, type Pending, type PendingRow, bounded, chunkLockEntries, isUncertainCloudTransport, pastBound, pendingFields, pendingRow, repeats } from "./lock-pending.ts";
@@ -214,14 +215,29 @@ function isValidRetired(entries: readonly Entry[], sub: string): boolean {
 }
 
 /// What the rules are given to hash and check signatures with, here and in src/lock-moved.ts.
+function verifiesMlDsa87(keyId: string, sigB64: string, bytes: Uint8Array): boolean {
+  const pk = parseMlDsa87KeyId(keyId);
+  const sig = parseMlDsa87Sig(sigB64);
+  return pk !== null && sig !== null && mldsa87Ok(sig, bytes, pk);
+}
+
 export const crypto = {
   sha256Hex: (text: string) => hex(sha256(utf8(text))),
-  sigValid: (sig: J, hash: string) => sig?.alg === "Ed25519" && typeof sig.key === "string" && typeof sig.sig === "string" && verifies(sig.key, sig.sig, signedBytes(hash)),
-  validKeyId: (id: string) => /^ed25519:[0-9a-f]{64}$/.test(id),
+  sigValid: (sig: J, hash: string) => {
+    if (typeof sig?.key !== "string" || typeof sig?.sig !== "string") return false;
+    if (sig.alg === "Ed25519") return verifies(sig.key, sig.sig, signedBytes(hash));
+    if (sig.alg === MLDSA87_ALG) return verifiesMlDsa87(sig.key, sig.sig, signedBytes(hash));
+    return false;
+  },
+  validKeyId: (id: string) => /^ed25519:[0-9a-f]{64}$/.test(id) || isMlDsa87KeyId(id),
   endpointProof: () => false,
   /// (a form a device's signer signs under a tag of its own: `tag`, a NUL, the 32 bytes of `digest`; a moved
   /// workspace's `bind`, rules/src/lock/roster.mbt `bind_tag`)
-  taggedSigValid: (key: string, sig: string, tag: string, digest: string) => /^[0-9a-f]{64}$/.test(digest) && verifies(key, sig, concatBytes(utf8(`${tag}\0`), unhex(digest))),
+  taggedSigValid: (key: string, sig: string, tag: string, digest: string) => {
+    if (!/^[0-9a-f]{64}$/.test(digest)) return false;
+    const msg = concatBytes(utf8(`${tag}\0`), unhex(digest));
+    return isMlDsa87KeyId(key) ? verifiesMlDsa87(key, sig, msg) : verifies(key, sig, msg);
+  },
 };
 
 const concatBytes = (a: Uint8Array, b: Uint8Array) => {

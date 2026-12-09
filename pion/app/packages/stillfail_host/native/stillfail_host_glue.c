@@ -13,9 +13,10 @@
  *         (`client/core-ts` in Hermes: `apps/mbui/src/host/{apple_core.mm,linux_core.c,win_core.c,android_core.c}`),
  *         `pion_mbc_attach_core_api`, bound as `apps/mbui/src/sfcore/{apple,linux,win,android}_engine.c` bind it
  *         (that core's own data directory, and its screen calls except on Linux, whose core has none).
- *       - `STILLFAIL_CORE_DUAL` (`STILLFAIL_CORE=dual`, Android alone): both, the one this process runs chosen once
- *         (`stillfail_host_android.c`, `pion/app/native/core_mode_switch.h`) and every call bound to its dispatch;
- *         Pion's MT mode only where it runs the Pion core.
+ *       - `STILLFAIL_CORE_DUAL` (`STILLFAIL_CORE=dual`, every native app): both, the one this process runs chosen once
+ *         (`stillfail_host_android.c` on Android, `stillfail_host_dual.c` on macOS, iOS, Linux and Windows,
+ *         `pion/app/native/core_mode_switch.h`) and every call bound to its dispatch; Pion's MT mode only where it runs
+ *         the Pion core.
  *   - `invar/packages/host` (`mb_post`, `mb_post_drop`, and routed media/auth hooks).
  *   - `host_tell` reports: `stillfail_reports_{apple.m,win.c,android.c}` (Linux has none, as `apps/mbui`).
  */
@@ -223,7 +224,38 @@ extern void stillfail_host_android_core_stop(void);
 #endif
 #endif
 
-#if !defined(__APPLE__) && !defined(_WIN32) && !defined(__ANDROID__) && !defined(STILLFAIL_CORE_TS)
+#if defined(STILLFAIL_CORE_DUAL) && !defined(__ANDROID__)
+/* `stillfail_host_dual.c`: the core this process runs (chosen once), every `core_api.h` call to it, and the switch's
+ * `host_tell` / `host_detail` before the platform's own. */
+extern void stillfail_host_dual_pion_ready(void);
+extern const char *stillfail_host_dual_data_dir(void);
+extern void stillfail_host_dual_core_start(
+    const char *data_dir, const char *cloud_origin, int beta, mb_core_message_fn on_message, void *ctx);
+extern void stillfail_host_dual_core_send(const char *json, size_t len, const uint8_t *bytes, size_t blen);
+extern void stillfail_host_dual_core_stop(void);
+extern int stillfail_host_dual_screen_ack(double call, double ts);
+extern int stillfail_host_dual_screen_ack_wait(double call, double ts, uint32_t wait_us);
+extern int stillfail_host_dual_screen_input(double call, const uint8_t *json, size_t len);
+extern void stillfail_host_dual_route_media(mb_core_media_fn take);
+extern void stillfail_host_dual_set_base(pion_stillfail_tell_fn tell, pion_stillfail_detail_fn detail);
+extern int64_t stillfail_host_dual_tell(
+    const void *what,
+    int64_t what_len,
+    const void *a,
+    int64_t a_len,
+    const void *b,
+    int64_t b_len,
+    int64_t n,
+    int64_t m);
+extern char *stillfail_host_dual_detail(const void *what, int64_t what_len);
+#if defined(__APPLE__)
+/* `stillfail_host_apple.m`: whether the app is active, heard on the main thread for the watchdog's. */
+extern void stillfail_host_apple_watch_front(void);
+#endif
+#endif
+
+#if !defined(__APPLE__) && !defined(_WIN32) && !defined(__ANDROID__) && !defined(STILLFAIL_CORE_TS) && \
+    !defined(STILLFAIL_CORE_DUAL)
 #include "../../../../client-core/packages/core_runtime/native/core_data_dir.h"
 
 static void host_mkdir_p(const char *path) {
@@ -300,7 +332,7 @@ static void host_posix_init_env(void) {
 }
 #endif
 
-#if defined(_WIN32) && !defined(STILLFAIL_CORE_TS)
+#if defined(_WIN32) && !defined(STILLFAIL_CORE_TS) && !defined(STILLFAIL_CORE_DUAL)
 #include <shlobj.h>
 #include "stillfail_host_win_dir.h"
 
@@ -398,8 +430,11 @@ static void host_win_init_env(void) {
 #endif
 
 static const char *stillfail_host_data_dir(void) {
-#if defined(STILLFAIL_CORE_DUAL)
+#if defined(STILLFAIL_CORE_DUAL) && defined(__ANDROID__)
     return stillfail_host_android_core_data_dir();
+#elif defined(STILLFAIL_CORE_DUAL)
+    /* (both cores' files in one place: the Hermes core's, `ts`'s, with the switch's) */
+    return stillfail_host_dual_data_dir();
 #elif defined(__APPLE__)
     return stillfail_host_apple_data_dir();
 #elif defined(STILLFAIL_CORE_TS)
@@ -434,25 +469,32 @@ void pion_stillfail_host_attach(void) {
     /* Prompt to move into /Applications before entering MT mode, starting the core, or opening the window. */
     stillfail_host_mac_maybe_move_to_applications();
 #endif
-#if defined(STILLFAIL_CORE_DUAL)
+#if !defined(__GNUC__) && !defined(__clang__)
+    /* Plain MSVC lacks `__attribute__((constructor))`: fallback init before the core is chosen or started. */
+#if defined(_WIN32)
+    host_win_init_env();
+#endif
+#endif
+#if defined(STILLFAIL_CORE_DUAL) && defined(__ANDROID__)
     /* (the core chosen as the app started: invar_main. Over Hermes, Pion stays single-threaded, as `ts` keeps it) */
     stillfail_host_android_init();
     if (stillfail_host_android_runs_pion()) {
         pion_enter_mt();
     }
+#elif defined(STILLFAIL_CORE_DUAL)
+#if defined(__APPLE__)
+    stillfail_host_apple_watch_front();
+#endif
+    /* The core chosen now, on the main thread, before either starts: over Pion its MT mode entered and its driver
+     * bound here (before `mb_core_start()` spawns its worker); over Hermes, Pion stays single-threaded, as `ts` keeps
+     * it. */
+    stillfail_host_dual_pion_ready();
 #elif !defined(STILLFAIL_CORE_TS)
     /* Must run on main thread before `mb_core_start()` spawns the Pion core's worker thread.
      * Under `STILLFAIL_CORE_TS` the Hermes core never executes Pion code (its worker only calls
      * pure-C `mb_post`, and any future Pion `spawn` calls `pion_enter_mt()` automatically), so
      * staying single-threaded preserves inline RC and slab fast paths. */
     pion_enter_mt();
-#endif
-
-#if !defined(__GNUC__) && !defined(__clang__)
-    /* Plain MSVC lacks `__attribute__((constructor))`: fallback init before starting the core thread. */
-#if defined(_WIN32)
-    host_win_init_env();
-#endif
 #endif
 
 #if defined(__APPLE__) && TARGET_OS_IPHONE
@@ -465,7 +507,7 @@ void pion_stillfail_host_attach(void) {
 #define SF_HOST_WEB_AUTH NULL
 #define SF_HOST_AUTH_SCHEME NULL
 #endif
-#if defined(STILLFAIL_CORE_DUAL)
+#if defined(STILLFAIL_CORE_DUAL) && defined(__ANDROID__)
     /* (the Pion core's driver bound as it was chosen: stillfail_host_android.c's host_android_pion_core_ready) */
     pion_mbc_attach_core_api(
         stillfail_host_data_dir,
@@ -478,6 +520,19 @@ void pion_stillfail_host_attach(void) {
     g_pion_core_api_engine.start = stillfail_host_android_core_start;
     g_pion_core_api_engine.send = stillfail_host_android_core_send;
     g_pion_core_api_engine.stop = stillfail_host_android_core_stop;
+#elif defined(STILLFAIL_CORE_DUAL)
+    /* (the Pion core's driver bound as it was chosen, above: stillfail_host_dual_pion_ready) */
+    pion_mbc_attach_core_api(
+        stillfail_host_data_dir,
+        mb_post,
+        mb_post_drop,
+        SF_HOST_WEB_AUTH,
+        SF_HOST_AUTH_SCHEME,
+        stillfail_host_dual_screen_ack,
+        stillfail_host_dual_screen_input);
+    g_pion_core_api_engine.start = stillfail_host_dual_core_start;
+    g_pion_core_api_engine.send = stillfail_host_dual_core_send;
+    g_pion_core_api_engine.stop = stillfail_host_dual_core_stop;
 #elif !defined(STILLFAIL_CORE_TS)
 #if defined(__ANDROID__)
     /* Bind `dev.mbui.CoreHost` on the UI/GL thread before `mb_core_start()` spawns the core worker:
@@ -514,7 +569,25 @@ void pion_stillfail_host_attach(void) {
 
     pion_stillfail_set_core_linked(1);
 
+#if defined(STILLFAIL_CORE_DUAL) && !defined(__ANDROID__)
+    /* (the switch's `core_mode_*` and `boot_ready` heard first, everything, `boot_ready` too, then the platform's) */
 #if defined(__APPLE__)
+    stillfail_host_dual_set_base(pion_sf_apple_tell, pion_sf_apple_detail);
+#elif defined(_WIN32)
+    stillfail_host_dual_set_base(pion_sf_win_tell, pion_sf_win_detail);
+#else
+    stillfail_host_dual_set_base(pion_sf_linux_tell, NULL);
+#endif
+    pion_stillfail_set_tell_fn(stillfail_host_dual_tell);
+    pion_stillfail_set_detail_fn(stillfail_host_dual_detail);
+#if defined(__APPLE__) && !TARGET_OS_IPHONE
+    stillfail_host_station_apple_init();
+#elif defined(__linux__)
+    stillfail_host_station_linux_init();
+#elif defined(_WIN32)
+    stillfail_host_station_win_init();
+#endif
+#elif defined(__APPLE__)
     pion_stillfail_set_tell_fn(pion_sf_apple_tell);
     pion_stillfail_set_detail_fn(pion_sf_apple_detail);
 #if !TARGET_OS_IPHONE
@@ -534,10 +607,16 @@ void pion_stillfail_host_attach(void) {
     pion_stillfail_set_tell_fn(pion_sf_android_tell);
 #endif
 
-#if defined(STILLFAIL_CORE_DUAL)
+#if defined(STILLFAIL_CORE_DUAL) && defined(__ANDROID__)
     stillfail_host_android_route_media(mb_stream_route_take);
     mb_stream_route_acks(stillfail_host_android_screen_ack);
     mb_stream_route_acks_wait(stillfail_host_android_screen_ack_wait);
+#elif defined(STILLFAIL_CORE_DUAL) && (defined(__APPLE__) || defined(_WIN32))
+    stillfail_host_dual_route_media(mb_stream_route_take);
+    mb_stream_route_acks(stillfail_host_dual_screen_ack);
+    mb_stream_route_acks_wait(stillfail_host_dual_screen_ack_wait);
+#elif defined(STILLFAIL_CORE_DUAL)
+    /* (Linux: no remote screen's media routed, as either core alone) */
 #elif defined(__APPLE__) || defined(_WIN32) || defined(__ANDROID__)
     mb_core_route_media(mb_stream_route_take);
     mb_stream_route_acks(mb_core_screen_ack);

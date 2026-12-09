@@ -161,6 +161,17 @@ static int sf_utf8_is(const void *p, int64_t len, const char *w) {
   return p && len >= 0 && (uint64_t)len == (uint64_t)n && memcmp(p, w, n) == 0;
 }
 
+// The event a `host_tell` of JSON goes up as at once (`sf_win_hang`, Android's Crashes.hang): the window thread's hang
+// and its summary, the bar's switch, and an app carrying both cores falling back to Hermes (`core_pion_fallback`, its
+// reason and build: `pion/app/packages/stillfail/src/core_mode.pion`); NULL for anything else.
+static const char *sf_win_said_event(const char *what) {
+  if (strcmp(what, "hang") == 0) return "ui_hang";
+  if (strcmp(what, "hang_summary") == 0) return "ui_hang_summary";
+  if (strcmp(what, "bar_switch") == 0) return "bar_switch";
+  if (strcmp(what, "core_pion_fallback") == 0) return "core_pion_fallback";
+  return NULL;
+}
+
 // ── pure helpers: UTF-8 truncation, UUID v4, ISO-8601 UTC, JSON object slicing ──
 
 static size_t sf_utf8_trunc_len(const char *s, size_t max_bytes) {
@@ -2609,20 +2620,12 @@ int64_t pion_sf_win_tell(
     }
     return 0;
   }
-  if (strcmp(what, "hang") == 0) {
+  const char *event = sf_win_said_event(what);
+  if (event) {
     free(what);
     char *json = sf_utf8_dup(a_ptr, a_len);
     if (json) {
-      sf_win_hang(json, "ui_hang");
-      free(json);
-    }
-    return 0;
-  }
-  if (strcmp(what, "hang_summary") == 0) {
-    free(what);
-    char *json = sf_utf8_dup(a_ptr, a_len);
-    if (json) {
-      sf_win_hang(json, "ui_hang_summary");
+      sf_win_hang(json, event);
       free(json);
     }
     return 0;
@@ -2630,15 +2633,6 @@ int64_t pion_sf_win_tell(
   if (strcmp(what, "bar_switch_ready") == 0) {
     free(what);
     return sf_win_has_key() ? 1 : 0;
-  }
-  if (strcmp(what, "bar_switch") == 0) {
-    free(what);
-    char *json = sf_utf8_dup(a_ptr, a_len);
-    if (json) {
-      sf_win_hang(json, "bar_switch");
-      free(json);
-    }
-    return 0;
   }
   if (strcmp(what, "crash_pending") == 0) {
     free(what);

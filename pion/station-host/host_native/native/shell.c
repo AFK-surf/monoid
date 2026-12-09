@@ -21,7 +21,7 @@ int host_acquire_shell(const char *dir) {
         if (shell_directory && sth_start(dir, 0)) ok = 1;
         else { free(shell_directory); shell_directory = NULL; }
     } else {
-        ok = strcmp(dir, shell_directory) == 0;
+        ok = shell_directory != NULL && strcmp(dir, shell_directory) == 0;
     }
     if (ok) ++owners;
     sth_unlock(&owners_lock);
@@ -30,7 +30,7 @@ int host_acquire_shell(const char *dir) {
 
 void host_release_shell(void) {
     sth_lock(&owners_lock);
-    if (--owners == 0) {
+    if (owners > 0 && --owners == 0) {
         sth_stop();
         free(shell_directory);
         shell_directory = NULL;
@@ -61,6 +61,7 @@ int upkeep_search_signals(void) {
 }
 
 void upkeep_search_close(void) {
+    if (notices < 0) return;
     notices = -1;
     host_release_shell();
 }

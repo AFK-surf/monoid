@@ -192,11 +192,11 @@ test "parity(dsh): live dsh_exchange inbox steer delivery, cancel/abort, and fol
 
   // 2. Live cancel/abort returns Err("agent stopped").
   let stop2 = host_runtime::CancelToken::new()
-  let (cp2, io2) = rdl_spawn_script_io(970003L, dir, "fake-dsh-abort.sh", "#!/bin/sh\nsleep 30\n", stop2)
+  let (cp2, io2) = rdl_spawn_script_io(970003L, dir, "fake-dsh-abort.sh", "#!/bin/sh\nexec sleep 30\n", stop2)
   let (input2, _, _) = rdl_make_input(dir, "k-dsh", "t-2", "", "", "", "", false, stop2)
   host_runtime::cancel(stop2)
   let res2 = dsh_exchange(DshProcess::new(io2, false), spec, rdl_prompt_json("abort me"), stop2, input2)
-  let _ = cp2.close()
+  rdl_kill_and_close(cp2)
   debug_assert(res2 == Err("agent stopped"), "dsh abort returned agent stopped")
 
   // 3. Followed reattach turn (`opened=true`, `prompt=""`): consumes output without resending open/prompt.
@@ -259,11 +259,11 @@ test "parity(cursor): live cursor_bridge_exchange steer, abort, toolsLost, and s
 
   // 2. Live abort returns Err("agent stopped").
   let stop2 = host_runtime::CancelToken::new()
-  let (cp2, io2) = rdl_spawn_script_io(970006L, dir, "fake-cursor-abort.sh", "#!/bin/sh\nsleep 30\n", stop2)
+  let (cp2, io2) = rdl_spawn_script_io(970006L, dir, "fake-cursor-abort.sh", "#!/bin/sh\nexec sleep 30\n", stop2)
   let (input2, _, _) = rdl_make_input(dir, "k-cur", "t-2", "", "", "", "", false, stop2)
   host_runtime::cancel(stop2)
   let res2 = cursor_bridge_exchange(io2, spec, rdl_prompt_json("abort"), stop2, input2, "Cursor")
-  let _ = cp2.close()
+  rdl_kill_and_close(cp2)
   debug_assert(res2 == Err("agent stopped"), "cursor abort returned agent stopped")
 
   // 3. toolsLost event propagated on failure.
@@ -373,11 +373,11 @@ test "parity(pi): build_pi_launch argv/env, live pi_exchange per-delta events, s
 
   // 3. Live abort returns Err("agent stopped").
   let stop2 = host_runtime::CancelToken::new()
-  let (cp2, io2) = rdl_spawn_script_io(970009L, dir, "fake-pi-abort.sh", "#!/bin/sh\nsleep 30\n", stop2)
+  let (cp2, io2) = rdl_spawn_script_io(970009L, dir, "fake-pi-abort.sh", "#!/bin/sh\nexec sleep 30\n", stop2)
   let (input2, _, _) = rdl_make_input(home, "k-pi", "t-2", "", "", "", "", false, stop2)
   host_runtime::cancel(stop2)
   let res2 = pi_exchange(io2, built, rdl_prompt_json("abort"), stop2, input2)
-  let _ = cp2.close()
+  rdl_kill_and_close(cp2)
   debug_assert(res2 == Err("agent stopped"), "pi abort returned agent stopped")
   rl_rm_tree(dir)
 }
@@ -448,11 +448,11 @@ test "parity(copilot): credential isolation, tool restrictions, and live cursor_
   debug_assert(saw_rt, "copilot reported resume RuntimeId")
 
   let stop2 = host_runtime::CancelToken::new()
-  let (cp2, io2) = rdl_spawn_script_io(970011L, dir, "fake-cop-abort.sh", "#!/bin/sh\nsleep 30\n", stop2)
+  let (cp2, io2) = rdl_spawn_script_io(970011L, dir, "fake-cop-abort.sh", "#!/bin/sh\nexec sleep 30\n", stop2)
   let (input2, _, _) = rdl_make_input(home, "k-cop", "t-2", "", "", "", "", false, stop2)
   host_runtime::cancel(stop2)
   let res2 = cursor_bridge_exchange(io2, spec_b, rdl_prompt_json("abort"), stop2, input2, "Copilot")
-  let _ = cp2.close()
+  rdl_kill_and_close(cp2)
   debug_assert(res2 == Err("agent stopped"), "copilot cancel returned agent stopped")
   rl_rm_tree(dir)
 }

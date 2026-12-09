@@ -431,14 +431,22 @@ function groupFaults(g: J): { server: string | null; relays: string | null; code
 // (Comma shows its connector's address, `wss://…` in production: the station takes either and connects the same way.)
 const commaLineReady = (line: string) => /^comma\s+(https?|wss?):\/\/\S+\s+[A-Za-z0-9_-]{8,512}$/.test(line.trim());
 
+/// Each platform's first step of its own (the step after the platform's): where a wizard opened with its platform
+/// chosen already (`input.platform`, the app's choice of it before a station) begins.
+const PLATFORM_FIRST: Record<string, string> = { slack: "team", feishu: "feishuBind", weixin: "weixinBind", comma: "commaBind", group: "groupBind" };
+
 function initial(input: J): J {
   const name = brand.name();
   const resume = typeof get(input, "resume") === "string";
   const rebindWeixin = typeof get(input, "rebindWeixin") === "string" && (get(input, "rebindWeixin") as string).trim() !== "" ? (get(input, "rebindWeixin") as string).trim() : null;
+  // (its platform chosen before it opened: begun on that platform's own first step, the platform's never in its steps;
+  // never with a Slack app made already or a WeChat bot bound again, which say their own)
+  const asked = get(input, "platform");
+  const preset = !resume && rebindWeixin === null && typeof asked === "string" && Object.hasOwn(PLATFORM_FIRST, asked) ? asked : null;
   return {
     // Where the station has additional platforms, the platform first (value: a station with only Slack starts at Slack).
-    step: rebindWeixin !== null ? "weixinScan" : resume ? "install" : "platform",
-    platform: rebindWeixin !== null ? "weixin" : resume ? "slack" : null,
+    step: rebindWeixin !== null ? "weixinScan" : resume ? "install" : preset !== null ? PLATFORM_FIRST[preset] : "platform",
+    platform: rebindWeixin !== null ? "weixin" : resume ? "slack" : preset,
     feishu: feishuBlank(),
     weixin: weixinBlank(rebindWeixin),
     comma: { line: "", error: null },
@@ -462,6 +470,8 @@ function initial(input: J): J {
     mode: "multi-session",
     requireMention: true,
     threads: false,
+    // (said only where it is chosen: a wizard opened as before says what it said before)
+    ...(preset !== null ? { presetPlatform: true } : {}),
   };
 }
 
@@ -591,6 +601,15 @@ export class ConnectFlows {
       d.value.weixin ??= weixinBlank();
       if (typeof weixin.code === "string") Object.assign(d.value.weixin, { code: weixin.code, error: null });
     }
+    // (a platform picked on the platform's step shown for one chosen before it opened that the station does not offer,
+    // as value says: the platform's step it is, so the platform picked never lands on the one asked for's first step)
+    if (platform !== undefined && d.value.presetPlatform === true) {
+      const offered = present.connectPlatforms(this.#store.get({ topic: "overview", station: topic.station as string }) as J);
+      if (!offered.includes(d.value.platform) && d.value.step === PLATFORM_FIRST[str(d.value.platform)]) {
+        d.value.presetPlatform = false;
+        d.value.step = "platform";
+      }
+    }
     for (const field of ["team", "adding", "settings", "icon", "iconError", "config", "mode", "requireMention", "threads", "platform"]) if (get(patch, field) !== undefined) d.value[field] = patch[field];
     if (typeof get(patch, "config") === "string") d.value.config = patch.config.trim();
     this.#store.invalidate(topic);
@@ -617,6 +636,11 @@ export class ConnectFlows {
     if (!allowed) throw CoreError.invalid(t("core-misc.connect.not_ready"));
     const d = this.#own(topic, owner);
     if (d.pending) throw CoreError.invalid(t("core-misc.connect.busy"));
+    // (a platform chosen before it opened that the station does not offer: the platform's step after all, as value says)
+    if (d.value.presetPlatform === true && view.presetPlatform !== true) {
+      d.value.presetPlatform = false;
+      d.value.platform = null;
+    }
     if (step === "platform") d.value.platform = target === "team" ? "slack" : target === "weixinBind" ? "weixin" : target === "commaBind" ? "comma" : target === "groupBind" ? "group" : "feishu";
     d.value.step = target;
     this.#store.invalidate(topic);
@@ -636,21 +660,18 @@ export class ConnectFlows {
     const p = this.#pick(pickOf(station, form));
     if (p !== undefined && "err" in p) throw p.err;
     const picked = p !== undefined ? p.ok : null;
-    // A station without the Feishu connect (one from before it) says no `feishuRegistrations`: Slack's at once.
-    const feishuOffered = Array.isArray(get(overview, "feishuRegistrations"));
-    // One with the WeChat connect says `weixin` or `weixinRegistrations` in its overview.
-    const weixinOffered = get(overview, "weixin") === true || Array.isArray(get(overview, "weixinRegistrations"));
-    // One with the Comma connect says `comma` in its overview.
-    // One with the group connect says `group`.
-    v.platforms = [
-      "slack",
-      ...(feishuOffered ? ["feishu"] : []),
-      ...(weixinOffered ? ["weixin"] : []),
-      ...(get(overview, "comma") === true ? ["comma"] : []),
-      ...(get(overview, "group") === true ? ["group"] : []),
-    ];
+    // (a station from before the Feishu connect says no `feishuRegistrations`: Slack's at once)
+    v.platforms = present.connectPlatforms(overview);
     const multiPlatform = v.platforms.length > 1;
     let step = str(v.step, "team");
+    // Its platform chosen before it opened, one the station does not offer (an overview read since, or one that says
+    // less): the platform's step after all, as one opened without it, so it never holds on a step it cannot go on from.
+    if (v.presetPlatform === true && !v.platforms.includes(v.platform) && step === PLATFORM_FIRST[str(v.platform)]) {
+      v.presetPlatform = false;
+      v.platform = null;
+      step = "platform";
+    }
+    const preset = v.presetPlatform === true;
     if (step === "platform" && !multiPlatform) step = "team";
     v.step = step;
     const feishu = v.platform === "feishu" && (FEISHU_STEPS.includes(step) || step === "done");
@@ -675,27 +696,30 @@ export class ConnectFlows {
               ? `core-misc.connect.title.${step}`
               : "core-misc.connect.title.bind";
     const slackOrder = step === "manual" || (step === "bind" && (v.madeId === null || v.madeId === undefined)) ? ["manual", "bind"] : ["team", "app", "install", "bind"];
+    // (its platform chosen before it opened: no step of the platform's, and back from the platform's first step closes
+    // it, to where it was chosen)
+    const head = preset ? [] : ["platform"];
     const order = comma
-      ? ["platform", ...COMMA_STEPS]
+      ? [...head, ...COMMA_STEPS]
       : group
-      ? ["platform", ...GROUP_STEPS]
+      ? [...head, ...GROUP_STEPS]
       : weixinRebind
       ? ["weixinScan"]
       : weixin
-      ? ["platform", ...WEIXIN_STEPS]
+      ? [...head, ...WEIXIN_STEPS]
       : feishu
-      ? ["platform", "feishuBind", "feishuWay", step === "feishuApp" ? "feishuApp" : "feishuScan"]
-      : multiPlatform && typeof v.resume !== "string" ? ["platform", ...slackOrder] : slackOrder;
+      ? [...head, "feishuBind", "feishuWay", step === "feishuApp" ? "feishuApp" : "feishuScan"]
+      : multiPlatform && typeof v.resume !== "string" && !preset ? ["platform", ...slackOrder] : slackOrder;
     const back =
       step === "platform" ? "close"
-        : step === "feishuBind" || step === "weixinBind" || step === "commaBind" || step === "groupBind" ? "platform"
+        : step === "feishuBind" || step === "weixinBind" || step === "commaBind" || step === "groupBind" ? (preset ? "close" : "platform")
         : step === "weixinScan" ? (weixinRebind ? "close" : "weixinBind")
         : step === "commaLine" ? "commaBind"
         : step === "groupForm" ? "groupBind"
         : step === "feishuWay" ? "feishuBind"
         : step === "feishuScan" || step === "feishuApp" ? "feishuWay"
         : step === "team"
-        ? multiPlatform && typeof v.resume !== "string" ? "platform" : "close"
+        ? multiPlatform && typeof v.resume !== "string" && !preset ? "platform" : "close"
         : step === "token" || step === "app" || step === "manual"
           ? "team"
           : step === "install" && typeof v.resume === "string"

@@ -16,16 +16,19 @@
 #                   core (`client/core-ts` in Hermes: apple_core.mm, linux_core.c, win_core.c, android_core.c). It
 #                   leaves only `core_api.h`'s names (and `mb_core_data_dir` off Apple) undefined, and defines no
 #                   `mb_core_*`, `pion_core_runtime_*` or `sf_shell_*`. The web always uses the page's core.
-#   dual            Android alone: `packages/stillfail_host_dual`, the Pion core's library (as `pion`) with its host
-#                   compiled `-DSTILLFAIL_CORE_DUAL`, for `android-pion.sh` to link beside the Hermes core
-#                   (`client/hermes-host/android_core.c` built `-DSTILLFAIL_CORE_DUAL`): each process runs one of them.
+#   dual            every native platform: `packages/stillfail_host_dual`, the Pion core's library (as `pion`) with its
+#                   host compiled `-DSTILLFAIL_CORE_DUAL`, always a static library (default
+#                   out/libstillfail_ui_dual_<platform>.a), for the platform's script to link beside the Hermes core
+#                   (`client/hermes-host/{android_core.c,apple_core.mm,linux_core.c,win_core.c}` built
+#                   `-DSTILLFAIL_CORE_DUAL`: `link-stillfail.sh`): each process runs one of them. The web has no Hermes:
+#                   it runs the page's core whatever this says.
 #
 # Environment overrides:
 #   PIONC              Path to pionc binary (default: pionc on PATH or ~/.pion/bin/pionc)
 #   STILLFAIL_SHELL_DIR Directory containing prebuilt libstillfail_shell.{a,so,lib}
 #   BUILD_MODE         --release (default) or --dev
 #   PIONC_JOBS         pionc --jobs (default: pionc's own)
-#   STILLFAIL_CORE     pion (default), ts or dual (Android alone) (above)
+#   STILLFAIL_CORE     pion (default), ts or dual (above)
 #   STILLFAIL_STATICLIB 1: macOS and Linux build the Pion core's app as a static library too (link-stillfail.sh)
 #   PION_WASM_OPT      web: the wasm-opt pionc runs on the release wasm (else `wasm-opt`/`moon-wasm-opt` on PATH or
 #                      ~/.moon/bin). A release web build without one fails: unoptimized it is ~6 MB larger raw.
@@ -74,14 +77,11 @@ case "$STILLFAIL_CORE" in
   dual) HOST_PKG="$APP_DIR/packages/stillfail_host_dual"; LIB_TAG="_ui_dual"; CORE_LINK="libstillfail_shell.so and the Hermes core (STILLFAIL_CORE=dual)" ;;
   *) echo "build-stillfail.sh: STILLFAIL_CORE must be pion, ts or dual, not $STILLFAIL_CORE" >&2; exit 2 ;;
 esac
-[ "$STILLFAIL_CORE" != dual ] || [ "$PLATFORM" = android ] || {
-  echo "build-stillfail.sh: STILLFAIL_CORE=dual is Android's alone, not $PLATFORM's" >&2
-  exit 2
-}
 
-# STILLFAIL_CORE=ts on macOS and Linux: the UI's static library, for the app to link with its own core; and with
-# STILLFAIL_STATICLIB=1 (link-stillfail.sh's) the Pion core's app as one (STILLFAIL_CORE=pion), which the platform's
-# script links with the shell as the app's own way of linking says (mac-app.sh, linux.sh), never pionc's executable.
+# STILLFAIL_CORE=ts or dual on macOS and Linux: the UI's static library, for the app to link with its own core (both
+# cores' for dual); and with STILLFAIL_STATICLIB=1 (link-stillfail.sh's) the Pion core's app as one
+# (STILLFAIL_CORE=pion), which the platform's script links with the shell as the app's own way of linking says
+# (mac-app.sh, linux.sh), never pionc's executable.
 build_ts_staticlib() {
   out="${OUT_ARG:-$OUT_ROOT/libstillfail${LIB_TAG}_$1.a}"
   mkdir -p "$(dirname "$out")"
@@ -101,7 +101,7 @@ resolve_shell_dir() {
 
 case "$PLATFORM" in
   macos)
-    if [ "$STILLFAIL_CORE" = ts ] || [ "${STILLFAIL_STATICLIB:-}" = 1 ]; then
+    if [ "$STILLFAIL_CORE" != pion ] || [ "${STILLFAIL_STATICLIB:-}" = 1 ]; then
       build_ts_staticlib macos
       exit 0
     fi
@@ -143,7 +143,7 @@ case "$PLATFORM" in
     ;;
 
   linux)
-    if [ "$STILLFAIL_CORE" = ts ] || [ "${STILLFAIL_STATICLIB:-}" = 1 ]; then
+    if [ "$STILLFAIL_CORE" != pion ] || [ "${STILLFAIL_STATICLIB:-}" = 1 ]; then
       build_ts_staticlib linux
       exit 0
     fi

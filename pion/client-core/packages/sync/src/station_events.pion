@@ -702,6 +702,10 @@ pub struct StationEvents {
   /// burst is written (`partial_reads`, those of the burst under way).
   mut on_read_partial : (Int) -> Unit
   partial_reads : Array[Int]
+  /// A thread the station told read (another device's read, `read`): its page says how far now, once its burst is
+  /// written (`told_reads`, those of the burst under way).
+  mut on_read_told : (Int) -> Unit
+  told_reads : Array[Int]
   mut on_admission_needed : (String) -> Unit
   mut on_workload_changed : () -> Unit
   // what the station tells of what it holds in memory alone (`drive-transfers`, `screens`, `terminals`), by name
@@ -863,6 +867,8 @@ pub fn StationEvents::new(
     on_thread_dirty: fn(_th : Int) -> Unit {},
     on_read_partial: fn(_th : Int) -> Unit {},
     partial_reads: [],
+    on_read_told: fn(_th : Int) -> Unit {},
+    told_reads: [],
     on_admission_needed: fn(_st : String) -> Unit {},
     on_workload_changed: fn() -> Unit {},
     on_memory_event: fn(_n : String, _d : base_codec::Json) -> Unit {},
@@ -1193,6 +1199,7 @@ pub fn StationEvents::dispose(self : StationEvents) -> Unit {
   self.on_marks_applied = fn(_j : base_codec::Json, _whole : Bool, _affected : Array[String], _sessions : Array[String], _threads : Array[Int]) -> Unit { }
   self.on_thread_dirty = fn(_th : Int) -> Unit { }
   self.on_read_partial = fn(_th : Int) -> Unit { }
+  self.on_read_told = fn(_th : Int) -> Unit { }
   self.on_admission_needed = fn(_st : String) -> Unit { }
   self.on_workload_changed = fn() -> Unit { }
   self.on_memory_event = fn(_n : String, _d : base_codec::Json) -> Unit { }
@@ -1269,6 +1276,10 @@ pub fn StationEvents::notify_lock_payload(self : StationEvents, payload : base_c
 
 pub fn StationEvents::set_read_partial_hook(self : StationEvents, cb : (Int) -> Unit) -> Unit {
   self.on_read_partial = cb
+}
+
+pub fn StationEvents::set_read_told_hook(self : StationEvents, cb : (Int) -> Unit) -> Unit {
+  self.on_read_told = cb
 }
 
 pub fn StationEvents::set_thread_dirty_hook(self : StationEvents, cb : (Int) -> Unit) -> Unit {

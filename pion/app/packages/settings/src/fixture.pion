@@ -1530,6 +1530,8 @@ pub fn fixture_page(mode : String) -> String {
     // a new Slack app's step: its name, its look
     "settings-new-connect-app" => fx_connect_step.v = "app"
     "settings-connects" | "settings-connects-hub" | "settings-connects-offline" => fx_connects_waiting.v = true
+    // (连接 with Maple up beside Willow, the Hub too or not: where a new connect may run, its platform chosen first)
+    "settings-connects-stations" | "settings-connects-stations-hub" => fx.mba_online = true
     "settings-workspace-git-outdated" => fx_git_outdated.v = ["Maple"]
     "settings-workspace-git-unset" => fx_git_identities.set("ws1", ("", ""))
     _ => fx_connect_step.v = "team"
@@ -1647,7 +1649,7 @@ pub fn fixture_page(mode : String) -> String {
     "settings-connect" | "settings-connect-borrow" => "connect:ws1/st1#k1"
     "settings-connect-hub-source" => "connect:ws1/st1#k1"
     "settings-connect-hub-hosted" => "connect:hub#k1"
-    "settings-connects-hub" => "connects"
+    "settings-connects-hub" | "settings-connects-stations" | "settings-connects-stations-hub" => "connects"
     // (实验性功能 where the app carries both cores: sfapp's fixture_open says the host's switch)
     "settings-experimental-core" | "settings-experimental-core-saved" | "settings-experimental-core-fallback" => "experimental"
     _ =>
@@ -3453,6 +3455,13 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
     fixture_offline_connects(fixture_hub_connects(fixture_topic("settings-connects", name, params), "settings-connects-hub"))
     "connects" if mode == "settings-new-connect-platform-hub" || mode == "settings-connects-hub" || mode == "settings-connect-hub-source" || mode == "settings-connect-hub-hosted" =>
     fixture_hub_connects(fixture_topic("settings-connects", name, params), mode)
+    // (Maple offering WeChat's, Comma's and the group's besides, Willow Slack's and Feishu's alone)
+    "connects" if mode == "settings-connects-stations" || mode == "settings-connects-stations-hub" =>
+    fixture_station_platforms(if mode == "settings-connects-stations-hub" {
+      fixture_hub_connects(fixture_topic("settings-connects", name, params), "settings-connects-hub")
+    } else {
+      fixture_topic("settings-connects", name, params)
+    })
     // connect k1's new conversations' visibility (settings-connect-visibility: no decision model, hidden; -auto: with
     // decision models, on auto; settings-connect-comma-visibility: a Comma connect's Workers' hidden)
     "connects" if mode == "settings-connect-visibility" => match fixture_topic("settings-connect", name, params) {

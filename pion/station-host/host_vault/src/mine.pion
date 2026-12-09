@@ -85,12 +85,29 @@ fn mine_shared(db : sql_db::Db, ws : String, vault : String, item : String) -> B
   }
 }
 
+// Whether a grant approved for all its owner's chats itself (`mine`, not `reused`) no longer is so: its item no longer
+// shared with its owner's chats now or at some time since its approval. It goes on for its own chat alone, held,
+// carried and stored as an ordinary grant from then on (`mine_lapsed`; secrets.ts `current` deleting `grant.mine`).
+fn mine_lapses(db : sql_db::Db, ws : String, g : Lease) -> Bool {
+  g.mine && g.reused == "" && (!mine_shared(db, ws, g.vault, g.item) || mine_revoked(db, ws, g))
+}
+
+fn mine_lapsed(g : Lease) -> Lease { Lease::{ ..g, mine: false, mine_rev: -1L } }
+
+// Whether grant `g`'s item as listed now gives it for the chat, by its mode, to its hosts (secrets.ts `#mineFits`).
+fn mine_fits(db : sql_db::Db, ws : String, g : Lease) -> Bool {
+  match locked_item(db, ws, g.vault, g.item) {
+    Ok((item, _)) => (item.lasts == "" || scope_rank(item.lasts) >= scope_rank("chat")) && check_listing(item, g.mode, g.hosts.to_array()).is_ok()
+    Err(_) => false
+  }
+}
+
 // Whether a grant reused from another chat's (`reused`) has ended (secrets.ts `current`): its item no longer shared with
-// its owner's chats now or at some time since its approval (`mine_revoked`), or its chat no longer its starter's own
-// (`own_chat`). Its item as listed now is `current_listing`'s.
+// its owner's chats now or at some time since its approval (`mine_revoked`), no longer listed for it (`mine_fits`, so a
+// recheck ends it at once), or its chat no longer its starter's own (`own_chat`).
 fn reused_ended(db : sql_db::Db, ws : String, g : Lease) -> Bool {
   if g.reused == "" { return false }
-  if !mine_shared(db, ws, g.vault, g.item) || mine_revoked(db, ws, g) { return true }
+  if !mine_shared(db, ws, g.vault, g.item) || mine_revoked(db, ws, g) || !mine_fits(db, ws, g) { return true }
   match listing_owner(db, g.session, "") {
     Ok(owner) => !own_chat(db, g.session, owner, [])
     Err(_) => true

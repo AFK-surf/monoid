@@ -6,15 +6,14 @@
 // those rows, the bytes of text bound to those that write, by statement as well; and, printed only, the core's `work`
 // counters (work.ts).
 import { isMainThread, parentPort, workerData } from "node:worker_threads";
-import { holds } from "../src/data.ts";
 import { NodeSql } from "../src/hosts/node-sql.ts";
 import { holdLanguage } from "../src/i18n.ts";
-import { parseTopic, type Topic } from "../src/protocol.ts";
+import { parseTopic, topicKey, type Topic } from "../src/protocol.ts";
 import { EVICT_AFTER_MS } from "../src/store.ts";
 import { FakeHost } from "../src/testing.ts";
 import { work, workSince, type Work } from "../src/work.ts";
-import { CHAT, PLAIN_WORKSPACE, SIZE, fixture, more, type Size } from "./real-size.ts";
-import { AGAIN, ASKED, CAUSES, LONG, WINDOWS, held, topicOf, type Cause } from "./real-size-asked.ts";
+import { CHAT, PLAIN_WORKSPACE, SIZE, type Size } from "./real-size.ts";
+import { AGAIN, ASKED, CAUSES, LONG, WINDOWS, held, liveOf, topicOf, type Cause } from "./real-size-asked.ts";
 
 // deno-lint-ignore no-explicit-any
 type J = any;
@@ -35,6 +34,7 @@ export type Found = { size: Size; asked: { name: string; cold: Measured; warm: M
 // ── the instrument ──
 
 const count = { statements: 0, rows: 0, read: 0, written: 0 };
+let measuring = false;
 let by = new Map<string, Statement>();
 const utf8 = (s: string) => Buffer.byteLength(s, "utf8");
 const statementOf = (sql: string): Statement => {
@@ -59,6 +59,8 @@ const wrote = (s: Statement, sql: string, params: unknown[]) => {
   const all = proto.all, run = proto.run, exec = proto.exec;
   proto.all = function (sql: string, params: unknown[] = []) {
     const rows = all.call(this, sql, params) as unknown[][];
+    count.statements++;
+    if (!measuring) return rows;
     let bytes = 0;
     for (const row of rows) for (const v of row) bytes += textOf(v);
     const s = statementOf(sql);
@@ -66,21 +68,22 @@ const wrote = (s: Statement, sql: string, params: unknown[]) => {
     s.runs++;
     s.rows += rows.length;
     s.bytes += bytes;
-    count.statements++;
     count.rows += rows.length;
     count.read += bytes;
     return rows;
   };
   proto.run = function (sql: string, params: unknown[] = []) {
-    const s = statementOf(sql);
-    s.runs++;
-    wrote(s, sql, params);
     count.statements++;
+    if (measuring) {
+      const s = statementOf(sql);
+      s.runs++;
+      wrote(s, sql, params);
+    }
     return run.call(this, sql, params);
   };
   proto.exec = function (sql: string) {
-    statementOf(sql).runs++;
     count.statements++;
+    if (measuring) statementOf(sql).runs++;
     return exec.call(this, sql);
   };
 }
@@ -90,6 +93,7 @@ type Snap = { count: typeof count; by: Statement[]; work: Work };
 const snap = (): Snap => ({ count: { ...count }, by: [...by.values()].map((s) => ({ ...s })), work: { ...work } });
 /// Where measuring begins: each statement's counted afresh from here.
 const mark = (): Snap => {
+  measuring = true;
   by = new Map();
   return snap();
 };
@@ -116,11 +120,21 @@ let sentOnce = 0;
   const proto = FakeHost.prototype as J;
   const emit = proto.emit;
   proto.emit = function (client: number, message: J) {
+    // Client 9 is this harness's synthetic live-topic keeper; its emissions are discarded by `rest()` without inspection,
+    // so skip FakeHost's deep JSON round-trip for client 9 while keeping `emitted.length` accurate for `rest()`.
+    if (client === 9) {
+      this.emitted.push([client, message]);
+      return;
+    }
     emit.call(this, client, message);
-    if (client === 1) sentAll += bytes(message);
-    if (client === 1 && !(typeof message?.id === "number" && message.id > AGAIN)) sentOnce += bytes(message);
-    const id = message?.id;
-    if (client === 1 && typeof id === "number" && !answered.has(id) && ("value" in message || "error" in message)) answered.set(id, { message, at: snap(), n: answered.size });
+    if (!measuring) return;
+    if (client === 1) {
+      const n = bytes(message);
+      sentAll += n;
+      if (!(typeof message?.id === "number" && message.id > AGAIN)) sentOnce += n;
+      const id = message?.id;
+      if (typeof id === "number" && !answered.has(id) && ("value" in message || "error" in message)) answered.set(id, { message, at: snap(), n: answered.size });
+    }
   };
 }
 const enc = new TextEncoder();
@@ -149,14 +163,18 @@ async function rest(h: Started): Promise<void> {
 
 /// A core started anew on `host` (cold: nothing of it kept in memory), with what comes of the network as the sync keeps
 /// it while the app runs (the station topics no table holds, watched and set), at rest, nothing of the app's asked yet.
-async function started(host: FakeHost, long: boolean): Promise<Started> {
+/// Only topics in `preShape` need client 9's UI-shaped subscription cache; the rest stay watched internally so views
+/// read their exact values without shaping and emitting every unused live topic on every cold start.
+async function started(host: FakeHost, long: boolean, preShape: "all" | ReadonlySet<string>): Promise<Started> {
+  measuring = false;
   const h = await held(long, { host, cold: true });
-  const live = [...fixture(h.base, h.chat), ...more(h.base)].filter(([topic]) => !holds(topic));
-  live.forEach(([topic], i) => h.t.store.subscribe(9, i + 1, topic, false));
-  for (let round = 0; round < 2; round++) {
-    h.setLive();
-    await h.t.host.time.pass(100);
-  }
+  const live = liveOf(h.base, h.chat);
+  live.forEach(([topic], i) => {
+    if (preShape === "all" || preShape.has(topicKey(topic))) h.t.store.subscribe(9, i + 1, topic, false);
+    else h.t.store.watch(topic, () => {});
+  });
+  h.setLive();
+  await h.t.host.time.pass(200);
   await rest(h);
   return h;
 }
@@ -183,13 +201,14 @@ async function askedAll(skip: Set<string>): Promise<Found["asked"]> {
   for (const long of [false, true]) {
     const host = await device(long);
     for (const name of Object.keys(ASKED).filter((n) => LONG.has(n) === long && !skip.has(n))) {
-      const h = await started(host, long);
       const topic = topicOf(name);
+      const h = await started(host, long, new Set([topicKey(topic)]));
       answered.clear();
       let m = mark();
       h.t.store.subscribe(1, 1, topic, true);
       await answers(h, [1]);
       const c = toAnswer(m, 1);
+      measuring = false;
       h.t.store.unsubscribe(1, 1);
       await h.t.host.time.pass(EVICT_AFTER_MS + 2000, 1000);
       await rest(h);
@@ -199,6 +218,7 @@ async function askedAll(skip: Set<string>): Promise<Found["asked"]> {
       h.t.store.subscribe(1, 2, topic, true);
       await answers(h, [2]);
       const w = toAnswer(m, 2);
+      measuring = false;
       out.push({ name, cold: c, warm: w });
       h.t.store.runner.shutdown();
     }
@@ -273,7 +293,8 @@ async function interactionsAll(): Promise<Interaction[]> {
   const host = await device(false);
   const out: Interaction[] = [];
   for (const [name, x] of Object.entries(INTERACTIONS)) {
-    const h = await started(host, false);
+    const pre = new Set([...x.before, ...x.asks].map(([t]) => topicKey(parseTopic(t) as Topic)));
+    const h = await started(host, false, pre);
     const ask = (asks: Ask[], from: number) =>
       asks.map(([topic, waited, window], i) => {
         const t = parseTopic(topic) as Topic;
@@ -296,6 +317,7 @@ async function interactionsAll(): Promise<Interaction[]> {
     await answers(h, asked.map((a) => a.id));
     await rest(h);
     const idle = between(m, snap(), sentAll - sentFrom);
+    measuring = false;
     const unanswered = asked.filter((a) => !answered.has(a.id)).map((a) => a.name);
     out.push({ name, waited, idle, unanswered });
     h.t.store.runner.shutdown();
@@ -318,7 +340,9 @@ async function change(h: Started, cause: Cause): Promise<Measured> {
   } catch (e) {
     error = String((e as Error)?.stack ?? e);
   }
-  return between(m, snap(), sentOnce - sentFrom, error);
+  const out = between(m, snap(), sentOnce - sentFrom, error);
+  measuring = false;
+  return out;
 }
 
 /// Each cause of `CAUSES` (again with the chat's six pages loaded where it says `long`), one after another in its order:
@@ -330,9 +354,10 @@ async function changesAll(): Promise<Changed[]> {
     const causes = Object.entries(CAUSES).filter(([, c]) => (long ? c.long === true : true));
     const name = (cause: string) => (long ? `${cause} six pages` : cause);
     const alone = new Map<string, Measured>();
-    const a = await started(await device(long), long);
+    const a = await started(await device(long), long, "all");
     for (const [cause, c] of causes) alone.set(name(cause), await change(a, c));
     a.t.store.runner.shutdown();
+    measuring = false;
     const h = await held(long);
     for (const [cause, c] of causes) out.push({ name: name(cause), alone: alone.get(name(cause))!, held: await change(h, c) });
     h.t.store.runner.shutdown();

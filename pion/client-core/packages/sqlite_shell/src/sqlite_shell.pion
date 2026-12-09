@@ -1,0 +1,384 @@
+// A shell's `sql.*` asks answered on real SQLite, in memory, as `client/shell/src/sql.rs` answers them: for tests that
+// run the cores' real statements on a real engine (the schema, its triggers and indexes, constraints, a value's
+// storage class, what a broken row reads as) instead of a stand-in that only recognises the statements it was written
+// for. Test support only (`[dev-dependencies]`).
+//
+// A named database lives as long as the test's `SqliteShell`: each one is a shared in-memory database a connection of
+// the shell's own keeps open, so a database closed and opened again by its name (an app started again on the same
+// account) finds what was written, until `sql.delete` or `dispose`. `:memory:` is one of its own, gone as it is closed.
+// What sql.rs does with a file (WAL, an exclusive lock, a busy wait) has no meaning in memory and is left out.
+
+import "base_codec"
+import "effect"
+import "shell"
+import "sqlite_ffi"
+
+/// One connection the shell gave out: its handle and the database's name.
+struct Conn {
+  db : sqlite_ffi::Db
+  name : String
+}
+
+/// The shell's databases.
+pub struct SqliteShell {
+  /// The shell to hand a core (`sql.*` answered here; `more` answers every other ask, `calls` every call).
+  pub sh : shell::Shell
+  conns : Map[Int, Conn]
+  // (each named database's keeping connection, and the URI it is opened by)
+  kept : Map[String, (sqlite_ffi::Db, String)]
+  mut next_id : Int
+  mut serial : Int
+  /// Every statement asked, in order (`sql.exec`, `sql.run`, `sql.all`), for tests that count them.
+  pub ran : Array[String]
+  /// Asks to fail with `message` while `Some`, by op (`sql.run`): a disk that refuses writes, say.
+  pub refuse : Map[String, String]
+  // (where its shell's asks find it: itself, let go of as it is disposed, the one loop of it)
+  holder : Array[SqliteShell]
+}
+
+let SHELLS_MADE : Array[Int] = [0]
+
+fn shell_err(message : String) -> shell::AskResult {
+  shell::AskResult::Err(shell::ShellError::{ message, })
+}
+
+/// A shell over real in-memory SQLite. `asks` answers what is not `sql.*` (None: refused, as a shell with no such
+/// operation), `calls` the shell's calls (none answered by default), `draws` its random bytes (zeros by default).
+pub fn SqliteShell::new(
+  rt : effect::Runtime,
+  asks : Option[(String, base_codec::Json) -> shell::AskResult] = None,
+  calls : Option[(Int64, String, base_codec::Json, Option[Bytes]) -> Unit] = None,
+  draws : Option[(Int) -> Bytes] = None,
+) -> SqliteShell {
+  SHELLS_MADE[0] += 1
+  let holder : Array[SqliteShell] = []
+  let sh = shell::Shell::stood_in(
+    rt,
+    match calls {
+      Some(f) => f
+      None => fn(_id : Int64, _op : String, _a : base_codec::Json, _b : Option[Bytes]) -> Unit { }
+    },
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      if op.starts_with("sql.") {
+        if holder.length() == 0 { return shell_err("sqlite shell disposed") }
+        return holder[0].answer(op, args)
+      }
+      match asks {
+        Some(f) => f(op, args)
+        None => shell_err("no operation " + op)
+      }
+    },
+    match draws {
+      Some(f) => f
+      None => fn(n : Int) -> Bytes { Bytes::new(n) }
+    },
+  )
+  let s = SqliteShell::{ sh, conns: Map::new(), kept: Map::new(), next_id: 1, serial: SHELLS_MADE[0], ran: [], refuse: Map::new(), holder }
+  holder.push(s)
+  s
+}
+
+/// Every database closed and forgotten.
+pub fn SqliteShell::dispose(self : SqliteShell) -> Unit {
+  for id in self.conns.keys() {
+    match self.conns.get(id) {
+      Some(c) => { let _ = c.db.close() }
+      None => ()
+    }
+  }
+  self.conns.clear()
+  for name in self.kept.keys() {
+    match self.kept.get(name) {
+      Some((db, _)) => { let _ = db.close() }
+      None => ()
+    }
+  }
+  self.kept.clear()
+  self.holder.clear()
+}
+
+/// The URI of database `name` for this shell (one shell's databases never meet another's).
+fn SqliteShell::uri_of(self : SqliteShell, name : String) -> String {
+  "file:sqlite-shell-" + self.serial.to_string() + "-" + name + "?mode=memory&cache=shared"
+}
+
+/// A connection to `name`, its database kept from now on.
+fn SqliteShell::connect(self : SqliteShell, name : String) -> Result[sqlite_ffi::Db, String] {
+  let flags = sqlite_ffi::OPEN_READWRITE | sqlite_ffi::OPEN_CREATE | sqlite_ffi::OPEN_URI | sqlite_ffi::OPEN_NO_MUTEX
+  if name == ":memory:" {
+    return match sqlite_ffi::Db::open(":memory:", flags, busy_timeout_ms=0) {
+      Ok(db) => Ok(db)
+      Err(e) => Err(e.message)
+    }
+  }
+  let uri = self.uri_of(name)
+  if self.kept.get(name).is_none() {
+    match sqlite_ffi::Db::open(uri, flags, busy_timeout_ms=0) {
+      Ok(keeper) => self.kept.set(name, (keeper, uri))
+      Err(e) => return Err(e.message)
+    }
+  }
+  match sqlite_ffi::Db::open(uri, flags, busy_timeout_ms=0) {
+    Ok(db) => Ok(db)
+    Err(e) => Err(e.message)
+  }
+}
+
+/// Whether database `name` holds anything this shell kept (it was opened and not deleted since).
+pub fn SqliteShell::has(self : SqliteShell, name : String) -> Bool {
+  self.kept.get(name).is_some()
+}
+
+/// The open connection `id`, for a test's own statements beside the core's.
+pub fn SqliteShell::db_of(self : SqliteShell, id : Int) -> Option[sqlite_ffi::Db] {
+  match self.conns.get(id) {
+    Some(c) => Some(c.db)
+    None => None
+  }
+}
+
+/// A connection of the test's own to database `name` (kept as the core's are), to plant or read rows beside the core.
+pub fn SqliteShell::open_beside(self : SqliteShell, name : String) -> Result[sqlite_ffi::Db, String] {
+  self.connect(name)
+}
+
+fn str_arg(args : base_codec::Json, key : String) -> Option[String] {
+  match base_codec::json_get(args, key) {
+    Some(base_codec::Json::Str(s)) => Some(s)
+    _ => None
+  }
+}
+
+fn id_arg(args : base_codec::Json) -> Option[Int] {
+  match base_codec::json_get(args, "id") {
+    Some(base_codec::Json::Num(n, _)) => Some(n.to_int())
+    _ => None
+  }
+}
+
+/// `sql.*` op `op` with `args`, as sql.rs `Inner::sql` answers it.
+pub fn SqliteShell::answer(self : SqliteShell, op : String, args : base_codec::Json) -> shell::AskResult {
+  match self.refuse.get(op) {
+    Some(m) => return shell_err(m)
+    None => ()
+  }
+  if op == "sql.open" {
+    let name = match str_arg(args, "name") {
+      Some(n) => n
+      None => return shell_err("missing name")
+    }
+    if name != ":memory:" && (name.contains("/") || name.contains("\\") || name.starts_with(".")) {
+      return shell_err("not a database name: " + name)
+    }
+    return match self.connect(name) {
+      Ok(db) => {
+        let id = self.next_id
+        self.next_id += 1
+        self.conns.set(id, Conn::{ db, name })
+        shell::AskResult::Ok(base_codec::json_obj([("id", base_codec::json_int(id))]))
+      }
+      Err(m) => shell_err(m)
+    }
+  }
+  if op == "sql.delete" {
+    let name = match str_arg(args, "name") {
+      Some(n) => n
+      None => return shell_err("missing name")
+    }
+    let gone : Array[Int] = []
+    for id in self.conns.keys() {
+      match self.conns.get(id) {
+        Some(c) if c.name == name => gone.push(id)
+        _ => ()
+      }
+    }
+    for id in gone {
+      match self.conns.get(id) {
+        Some(c) => { let _ = c.db.close() }
+        None => ()
+      }
+      self.conns.remove(id)
+    }
+    match self.kept.get(name) {
+      Some((db, _)) => { let _ = db.close() }
+      None => ()
+    }
+    self.kept.remove(name)
+    return shell::AskResult::Ok(base_codec::json_null())
+  }
+  let id = match id_arg(args) {
+    Some(i) => i
+    None => return shell_err("missing id")
+  }
+  if op == "sql.close" {
+    match self.conns.get(id) {
+      Some(c) => { let _ = c.db.close() }
+      None => ()
+    }
+    self.conns.remove(id)
+    return shell::AskResult::Ok(base_codec::json_null())
+  }
+  let db = match self.conns.get(id) {
+    Some(c) => c.db
+    None => return shell_err("no database " + id.to_string())
+  }
+  if op == "sql.inTransaction" {
+    return shell::AskResult::Ok(base_codec::json_bool(!db.autocommit()))
+  }
+  let sql = match str_arg(args, "sql") {
+    Some(s) => s
+    None => return shell_err("missing sql")
+  }
+  self.ran.push(sql)
+  let params = match base_codec::json_get(args, "params") {
+    Some(base_codec::Json::Arr(a)) => a
+    _ => []
+  }
+  if op == "sql.exec" {
+    return match db.exec(sql) {
+      Ok(_) => shell::AskResult::Ok(base_codec::json_null())
+      Err(e) => shell_err(e.message)
+    }
+  }
+  if op == "sql.run" {
+    return match run_rows(db, sql, params, false) {
+      Ok(_) => shell::AskResult::Ok(base_codec::json_int(db.changes()))
+      Err(m) => shell_err(m)
+    }
+  }
+  if op == "sql.all" {
+    let named = match base_codec::json_get(args, "named") {
+      Some(base_codec::Json::Bool(b)) => b
+      _ => false
+    }
+    return match run_rows(db, sql, params, true) {
+      Ok((cols, rows)) =>
+      if named {
+        let names : Array[base_codec::Json] = []
+        for c in cols {
+          names.push(base_codec::json_str(c))
+        }
+        shell::AskResult::Ok(base_codec::json_obj([("columns", base_codec::json_arr(names)), ("rows", base_codec::json_arr(rows))]))
+      } else {
+        shell::AskResult::Ok(base_codec::json_arr(rows))
+      }
+      Err(m) => shell_err(m)
+    }
+  }
+  shell_err("no operation " + op)
+}
+
+/// A parameter as sql.rs `sql_params` binds it: whole numbers as integers, others as reals, text, null, `true` as 1,
+/// bytes (an array of numbers) as a blob, an object as its JSON text.
+fn bind_param(st : sqlite_ffi::Stmt, i : Int, p : base_codec::Json) -> Int {
+  match p {
+    base_codec::Json::Null => st.bind_null(i)
+    base_codec::Json::Bool(b) => st.bind_int64(i, if b { 1L } else { 0L })
+    base_codec::Json::Num(d, repr) =>
+    if repr.length() > 0 {
+      match base_codec::parse_int64_str(repr) {
+        Some(v) => st.bind_int64(i, v)
+        None => st.bind_double(i, d)
+      }
+    } else if d == d && d >= -9223372036854775808.0 && d < 9223372036854775808.0 && d.to_int64().to_double() == d {
+      st.bind_int64(i, d.to_int64())
+    } else {
+      st.bind_double(i, d)
+    }
+    base_codec::Json::Str(s) => st.bind_text(i, s)
+    base_codec::Json::Arr(items) => {
+      let b = Bytes::new(items.length())
+      for k in 0..<items.length() {
+        b[k] = match items[k] {
+          base_codec::Json::Num(n, _) if n >= 0.0 => (n.to_int64() & 255L).to_int().to_byte()
+          _ => 0 as Byte
+        }
+      }
+      st.bind_blob(i, b)
+    }
+    base_codec::Json::Obj(_) => st.bind_text(i, base_codec::json_stringify(p))
+  }
+}
+
+/// A column as sql.rs reads it into JSON.
+fn column_json(st : sqlite_ffi::Stmt, i : Int) -> base_codec::Json {
+  let t = st.column_type(i)
+  if t == sqlite_ffi::COL_INTEGER {
+    base_codec::json_int64(st.column_int64(i))
+  } else if t == sqlite_ffi::COL_FLOAT {
+    base_codec::json_num(st.column_double(i))
+  } else if t == sqlite_ffi::COL_TEXT {
+    base_codec::json_str(st.column_text(i))
+  } else if t == sqlite_ffi::COL_BLOB {
+    let b = st.column_blob(i)
+    let out : Array[base_codec::Json] = []
+    for k in 0..<b.length() {
+      out.push(base_codec::json_int(b[k].to_int()))
+    }
+    base_codec::json_arr(out)
+  } else {
+    base_codec::json_null()
+  }
+}
+
+/// `sql` prepared, bound and stepped to its end: its columns' names and rows (`rows`: kept; else a statement giving
+/// a row is refused, as rusqlite's `execute` refuses one).
+fn run_rows(
+  db : sqlite_ffi::Db,
+  sql : String,
+  params : Array[base_codec::Json],
+  rows : Bool,
+) -> Result[(Array[String], Array[base_codec::Json]), String] {
+  let st = match db.prepare(sql) {
+    Ok(s) => s
+    Err(e) => return Err(e.message)
+  }
+  if st.handle == 0L {
+    return Ok(([], []))
+  }
+  let want = st.bind_parameter_count()
+  if want != params.length() {
+    let _ = st.finalize()
+    return Err("Wrong number of parameters passed to query. Got " + params.length().to_string() + ", needed " + want.to_string())
+  }
+  for i in 0..<params.length() {
+    let rc = bind_param(st, i + 1, params[i])
+    if rc != sqlite_ffi::SQLITE_OK {
+      let _ = st.finalize()
+      return Err(db.errmsg())
+    }
+  }
+  let n = st.column_count()
+  let cols : Array[String] = []
+  for i in 0..<n {
+    let nb = st.column_name_bytes(i)
+    let sb = StringBuilder::new()
+    for k in 0..<nb.length() {
+      sb.write_byte(nb[k])
+    }
+    cols.push(sb.to_string())
+  }
+  let out : Array[base_codec::Json] = []
+  while true {
+    let rc = st.step()
+    if rc == sqlite_ffi::SQLITE_ROW {
+      if !rows {
+        let _ = st.finalize()
+        return Err("Execute returned results - did you mean to call query?")
+      }
+      let row : Array[base_codec::Json] = []
+      for i in 0..<n {
+        row.push(column_json(st, i))
+      }
+      out.push(base_codec::json_arr(row))
+    } else if rc == sqlite_ffi::SQLITE_DONE {
+      break
+    } else {
+      let m = db.errmsg()
+      let _ = st.finalize()
+      return Err(m)
+    }
+  }
+  let _ = st.finalize()
+  Ok((cols, out))
+}

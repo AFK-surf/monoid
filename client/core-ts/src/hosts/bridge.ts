@@ -248,9 +248,27 @@ export class BridgeHost implements Host {
     return null;
   }
 
-  /// The shell's signature check (`crypto.verify`: libcrux), until it says it has none.
+  /// The shell's signature check (`crypto.verify`: libcrux, `crypto.mldsa87Verify`: FIPS 204), until it says it has none.
   #verifies = true;
-  verify(alg: "Ed25519" | "ES256" | "ES256-der", key: Uint8Array, signature: Uint8Array, message: Uint8Array): boolean | null {
+  #verifiesMlDsa87 = true;
+  verify(alg: "Ed25519" | "ES256" | "ES256-der" | "ML-DSA-87", key: Uint8Array, signature: Uint8Array, message: Uint8Array): boolean | null {
+    if (alg === "ML-DSA-87") {
+      if (!this.#verifiesMlDsa87) return null;
+      try {
+        const out = this.#bridge.sync("crypto.mldsa87Verify", {
+          publicKey: hex(key),
+          signature: hex(signature),
+          message: hex(message),
+        });
+        if (typeof out === "object" && out !== null && typeof (out as { ok?: unknown }).ok === "boolean") {
+          return (out as { ok: boolean }).ok;
+        }
+      } catch {
+        // A shell from before crypto.mldsa87Verify: fall back to @noble/post-quantum.
+      }
+      this.#verifiesMlDsa87 = false;
+      return null;
+    }
     if (!this.#verifies) return null;
     try {
       const out = this.#bridge.sync("crypto.verify", { alg, key: hex(key), signature: hex(signature), message: hex(message) });

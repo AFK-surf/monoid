@@ -890,6 +890,12 @@ int32_t pion_core_e2e_handover_auto(void) { return 0; }
 int32_t pion_core_e2e_handover_by_tests(void) { return 0; }
 int32_t pion_core_e2e_trace_requests(void) { return 0; }
 int32_t pion_core_e2e_use_mesh(void) { return 0; }
+// The Hub's stream head / keepalive / probe grace timers in ms (`which` 0, 1, 2) a test shortens; 0 keeps the
+// production one (`hub_wire.pion` `HubClientPool::set_timeouts`).
+int32_t pion_core_e2e_hub_timeout_ms(int32_t which) {
+    (void)which;
+    return 0;
+}
 void pion_core_e2e_emit_trace_line(const char *line, int64_t len) {
     (void)line;
     (void)len;

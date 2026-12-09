@@ -445,7 +445,8 @@ fn credential_member(line : base_codec::Json, accepted : station_cloud::Accepted
   if parts.length() != 3 { return Err(("malformed credential","credential_refused")) }
   let head = match base_codec::base64url_decode(parts[0]) { Some(b) => decoded(b.to_string()); None => return Err(("malformed credential","credential_refused")) }
   let claims = match base_codec::base64url_decode(parts[1]) { Some(b) => decoded(b.to_string()); None => return Err(("malformed credential","credential_refused")) }
-  if station_common::json_str_field(head,"alg") != Some("EdDSA") || !accepted.types.contains(station_common::json_str_field(head,"typ").unwrap_or("")) {
+  let alg = station_common::json_str_field(head,"alg").unwrap_or("")
+  if (alg != "EdDSA" && alg != "ML-DSA-87") || !accepted.types.contains(station_common::json_str_field(head,"typ").unwrap_or("")) {
     return Err(("not a member's credential","credential_refused"))
   }
   let ws = station_common::json_str_field(claims,"ws").unwrap_or("")
@@ -455,17 +456,38 @@ fn credential_member(line : base_codec::Json, accepted : station_cloud::Accepted
   let home = home_ws == Some(ws)
   let keys = keys_of(ws,home)
   let kid = station_common::json_str_field(head,"kid")
-  let mut x = ""
   let jwks = match base_codec::json_get(keys,"keys") { Some(Arr(a)) => a; _ => [] }
-  for jwk in jwks {
-    match kid { Some(k) if station_common::json_str_field(jwk,"kid") != Some(k) => continue; _ => () }
-    x = station_common::json_str_field(jwk,"x").unwrap_or("")
-    break
+  let signing_input = (parts[0] + "." + parts[1]).to_bytes()
+  if alg == "ML-DSA-87" {
+    let mut pub_b64 = ""
+    for jwk in jwks {
+      if station_common::json_str_field(jwk,"kty") != Some("AKP") || station_common::json_str_field(jwk,"alg") != Some("ML-DSA-87") { continue }
+      match kid { Some(k) if station_common::json_str_field(jwk,"kid") != Some(k) => continue; _ => () }
+      pub_b64 = station_common::json_str_field(jwk,"pub").unwrap_or("")
+      break
+    }
+    if pub_b64.length() != 3456 { return Err(("unknown credential key","credential_refused")) }
+    let key = match base_codec::base64url_decode(pub_b64) { Some(b) if b.length() == 2592 => b; _ => return Err(("unknown credential key","credential_refused")) }
+    let sig_s = parts[2]
+    if sig_s.length() != 6170 { return Err(("credential signature invalid","credential_refused")) }
+    let last = sig_s.code_unit_at(6169)
+    if !(last == 65 || last == 81 || last == 103 || last == 119) { return Err(("credential signature invalid","credential_refused")) }
+    let sig = match base_codec::base64url_decode(sig_s) { Some(b) if b.length() == 4627 => b; _ => return Err(("credential signature invalid","credential_refused")) }
+    if !verify_release_signature("ML-DSA-87",key,sig,signing_input) { return Err(("credential signature invalid","credential_refused")) }
+  } else {
+    let mut x = ""
+    for jwk in jwks {
+      let kty = station_common::json_str_field(jwk,"kty")
+      if kty.is_some() && kty != Some("OKP") { continue }
+      match kid { Some(k) if station_common::json_str_field(jwk,"kid") != Some(k) => continue; _ => () }
+      x = station_common::json_str_field(jwk,"x").unwrap_or("")
+      if x != "" { break }
+    }
+    if x == "" { return Err(("unknown credential key","credential_refused")) }
+    let key = match base_codec::base64url_decode(x) { Some(b) if b.length() == 32 => b; _ => return Err(("unknown credential key","credential_refused")) }
+    let sig = match base_codec::base64url_decode(parts[2]) { Some(b) if b.length() == 64 => b; _ => return Err(("credential signature invalid","credential_refused")) }
+    if !crypto::ed25519_verify(key,signing_input,sig) { return Err(("credential signature invalid","credential_refused")) }
   }
-  if x == "" { return Err(("unknown credential key","credential_refused")) }
-  let key = match base_codec::base64url_decode(x) { Some(b) if b.length() == 32 => b; _ => return Err(("unknown credential key","credential_refused")) }
-  let sig = match base_codec::base64url_decode(parts[2]) { Some(b) if b.length() == 64 => b; _ => return Err(("credential signature invalid","credential_refused")) }
-  if !crypto::ed25519_verify(key,(parts[0] + "." + parts[1]).to_bytes(),sig) { return Err(("credential signature invalid","credential_refused")) }
   let text = fn(k : String) -> String { station_common::json_str_field(claims,k).unwrap_or("") }
   if !accepted.issuers.contains(text("iss")) { return Err(("credential not issued by still.fail cloud","credential_refused")) }
   if device == "" || text("device") != device { return Err(("credential is for another device","credential_refused")) }

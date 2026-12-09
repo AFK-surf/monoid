@@ -294,6 +294,26 @@ class TestCiPlanPionStationMain(unittest.TestCase):
         self.assertFalse(res["test_harness"])
         self.assertFalse(res["host_portable_arm64"])
 
+    def test_client_core_runs_the_core_against_the_host_alone(self) -> None:
+        # (tests/e2e/core-station.test.ts in station-host-token builds the real client core from these)
+        for p in (
+            "pion/client-core/packages/sync/src/hub_wire.pion",
+            "pion/client-core/packages/core_runtime/native/core_runtime_bridge.c",
+            "pion/client-core/pion.lock",
+            "pion/base/packages/shell/src/net_ops.pion",
+            "pion/base/packages/mesh/src/link.pion",
+            "client/hermes-host/core_api.h",
+            "pion/station-host/tests/e2e/core-station.test.ts",
+            "pion/station-host/tests/e2e/core-station-harness.ts",
+        ):
+            res = planner.plan_paths([p])
+            self.assertEqual(res, {k: k == "host_token" for k in planner.ALL_BOOL_KEYS}, p)
+        # (its tests are pion-ui.yml's, not the host's)
+        for p in ("pion/client-core/packages/sync/src/hub_wire_test.pion", "pion/client-core/test/live-contract-hub.mjs"):
+            self.assertFalse(any(planner.plan_paths([p]).values()), p)
+        # (base_codec, which the station links too, keeps running everything it did)
+        self.assertTrue(planner.plan_paths(["pion/base/packages/base_codec/src/json.pion"])["main_unit"])
+
     def test_docs_and_unrelated_paths_are_noops(self) -> None:
         res = planner.plan_paths(["pion/station-host/AGENTS.md", "docs/development.md"])
         self.assertFalse(any(res.values()))

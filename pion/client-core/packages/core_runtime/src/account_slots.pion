@@ -365,6 +365,9 @@ fn new_slot_session(dev : RuntimeSession) -> Result[RuntimeSession, String] {
           keep_foreign_ws=d.accounts.length() > 1 || slots_multi(d),
         )
         d.device_writes.queue(d.sh, "device/prefs", device_prefs_table_doc(d.device_writes.prefs_siblings, dev_doc))
+        // (the device's prefs topic is the primary's: said again as a slot's write changed them, `drain_and_emit`
+        // draining every slot)
+        d.core.device_touch("prefs")
       }
       return Ok(())
     }

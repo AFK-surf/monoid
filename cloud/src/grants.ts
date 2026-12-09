@@ -8,6 +8,14 @@
 // credentials remain valid until expiry or revocation.
 import { ml_dsa87 } from "@noble/post-quantum/ml-dsa.js";
 import { importJWK, SignJWT, type JWK } from "jose";
+import {
+  GRANT_MLDSA87_ALG,
+  GRANT_MLDSA87_KID,
+  GRANT_MLDSA87_KTY,
+  MLDSA87_SEED_BYTES,
+  decodeBase64UrlStrict,
+  encodeBase64Url,
+} from "../../shared/pq-sig.ts";
 import { nowSeconds } from "./auth";
 import type { Env } from "./env";
 
@@ -32,18 +40,102 @@ function privateJwk(env: Env): JWK & { kid: string } {
   return { ...jwk, kid: jwk.kid ?? "grant-1" };
 }
 
-/** The public half, as stations fetch it. */
-export function grantKeys(env: Env): { keys: JWK[] } {
-  const { d: _secret, ...rest } = privateJwk(env);
-  return { keys: [{ ...rest, alg: "EdDSA", use: "sig" }] };
+export type GrantAlg = "EdDSA" | typeof GRANT_MLDSA87_ALG;
+
+export interface GrantMldsa87Jwk {
+  kty: typeof GRANT_MLDSA87_KTY;
+  alg: typeof GRANT_MLDSA87_ALG;
+  kid: string;
+  use: "sig";
+  pub: string;
 }
 
-export async function signCredential(env: Env, claims: MemberClaims): Promise<{ credential: string; issued_at: number; expires_at: number }> {
-  const jwk = privateJwk(env);
-  const key = await importJWK(jwk, "EdDSA");
+let cachedPqSeed: string | null = null;
+let cachedPqPub: string | null = null;
+
+function mldsa87GrantKeyPair(env: Env): { publicKey: Uint8Array; secretKey: Uint8Array; kid: string } | null {
+  const rawSeed = env.GRANT_MLDSA87_SEED?.trim();
+  if (!rawSeed) return null;
+  const seed = decodeBase64UrlStrict(rawSeed);
+  if (!seed || seed.length !== MLDSA87_SEED_BYTES) throw new Error("grant ml-dsa-87 seed misconfigured");
+  try {
+    const kp = ml_dsa87.keygen(seed);
+    cachedPqSeed = rawSeed;
+    cachedPqPub = encodeBase64Url(kp.publicKey);
+    return { ...kp, kid: GRANT_MLDSA87_KID };
+  } finally {
+    seed.fill(0);
+  }
+}
+
+function mldsa87GrantPublicB64(env: Env): string | null {
+  const rawSeed = env.GRANT_MLDSA87_SEED?.trim();
+  if (!rawSeed) return null;
+  if (cachedPqSeed === rawSeed && cachedPqPub !== null) return cachedPqPub;
+  const kp = mldsa87GrantKeyPair(env);
+  if (!kp) return null;
+  try {
+    return cachedPqPub!;
+  } finally {
+    kp.secretKey.fill(0);
+  }
+}
+
+function signMldsa87Jwt(
+  env: Env,
+  typ: string,
+  payload: Record<string, unknown>,
+): string {
+  const kp = mldsa87GrantKeyPair(env);
+  if (!kp) throw new Error("grant ml-dsa-87 key not configured");
+  try {
+    const enc = new TextEncoder();
+    const head = encodeBase64Url(enc.encode(JSON.stringify({ alg: GRANT_MLDSA87_ALG, typ, kid: kp.kid })));
+    const body = encodeBase64Url(enc.encode(JSON.stringify(payload)));
+    const sig = ml_dsa87.sign(enc.encode(`${head}.${body}`), kp.secretKey);
+    return `${head}.${body}.${encodeBase64Url(sig)}`;
+  } finally {
+    kp.secretKey.fill(0);
+  }
+}
+
+/** The public half, as stations fetch it (Ed25519 OKP JWK, plus ML-DSA-87 AKP JWK when configured). */
+export function grantKeys(env: Env): { keys: (JWK | GrantMldsa87Jwk)[] } {
+  const { d: _secret, ...rest } = privateJwk(env);
+  const keys: (JWK | GrantMldsa87Jwk)[] = [{ ...rest, alg: "EdDSA", use: "sig" }];
+  const pqPub = mldsa87GrantPublicB64(env);
+  if (pqPub !== null) {
+    keys.push({
+      kty: GRANT_MLDSA87_KTY,
+      alg: GRANT_MLDSA87_ALG,
+      kid: GRANT_MLDSA87_KID,
+      use: "sig",
+      pub: pqPub,
+    });
+  }
+  return { keys };
+}
+
+export async function signCredential(
+  env: Env,
+  claims: MemberClaims,
+  alg: GrantAlg = "EdDSA",
+): Promise<{ credential: string; issued_at: number; expires_at: number }> {
   const now = nowSeconds();
   const expires = now + MEMBER_TTL_SEC;
   const { sub, ...rest } = claims;
+  if (alg === GRANT_MLDSA87_ALG) {
+    const credential = signMldsa87Jwt(env, "stillfail-member+jwt", {
+      ...rest,
+      iss: CREDENTIAL_ISSUER,
+      sub,
+      iat: now,
+      exp: expires,
+    });
+    return { credential, issued_at: now, expires_at: expires };
+  }
+  const jwk = privateJwk(env);
+  const key = await importJWK(jwk, "EdDSA");
   const credential = await new SignJWT(rest)
     .setProtectedHeader({ alg: "EdDSA", typ: "stillfail-member+jwt", kid: jwk.kid })
     .setIssuer(CREDENTIAL_ISSUER)
@@ -66,11 +158,15 @@ export async function signCredential(env: Env, claims: MemberClaims): Promise<{ 
 export const RELAY_TOKEN_TYPE = "stillfail-relay+jwt";
 export const RELAY_TOKEN_TTL_SEC = 30 * 24 * 60 * 60;
 
-export async function signRelayToken(env: Env, endpoint: string, whose: { acc: string } | { st: string }): Promise<{ token: string; expires_at: number }> {
-  const jwk = privateJwk(env);
-  const key = await importJWK(jwk, "EdDSA");
+export async function signRelayToken(
+  env: Env,
+  endpoint: string,
+  whose: { acc: string } | { st: string },
+): Promise<{ token: string; expires_at: number }> {
   const now = nowSeconds();
   const expires = now + RELAY_TOKEN_TTL_SEC;
+  const jwk = privateJwk(env);
+  const key = await importJWK(jwk, "EdDSA");
   const token = await new SignJWT({ ...whose })
     .setProtectedHeader({ alg: "EdDSA", typ: RELAY_TOKEN_TYPE, kid: jwk.kid })
     .setIssuer(CREDENTIAL_ISSUER)

@@ -410,7 +410,7 @@ pub fn open_fixture_mode(mode : String) -> Unit {
     (sfbase::made().update_goes)("0.1.5283", "downloading", 40, true)
     sfbase::reporting_host.set(Some(sfbase::ReportingHost::{ get: fn() { true }, set: fn(_) { } }))
   }
-  // 实验性功能's 纯 Pion 核心 on an app carrying both cores (Android's dual), as its host says it: on and running
+  // 实验性功能's 纯 Pion 核心 on an app carrying both cores (STILLFAIL_CORE=dual), as its host says it: on and running
   // (-core), switched off this run (-saved: the next start's), this build fallen back to the classic core (-fallback)
   let core_bits = match mode {
     "settings-experimental-core" => 1 + 2 + 4

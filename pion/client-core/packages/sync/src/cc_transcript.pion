@@ -327,8 +327,10 @@ pub fn ClientCore::transcript_watched(self : ClientCore, st : String, key : Stri
   self.slack_said_read(st, key) || self.chat_watch_open_keys(st).contains(key)
 }
 
-/// `#transcriptWhole`: only when a chat shown reads what its agent said in Slack (`slackSaidRead`). History pages and
-/// agent cards bring their latest page and load older pages on demand via `history.older`.
+/// `#transcriptWhole`: only when a chat shown reads what its agent said in Slack (`slackSaidRead`): its holes and what
+/// came after what is held are read, and a bring that finds it not behind goes back a page (`transcript_next`), never
+/// down to its first in one go. History pages and agent cards bring their latest page and load older pages on demand
+/// via `history.older`.
 pub fn ClientCore::transcript_whole(self : ClientCore, st : String, key : String) -> Bool {
   self.slack_said_read(st, key)
 }
@@ -447,12 +449,12 @@ pub fn ClientCore::transcript_next(self : ClientCore, st : String, key : String)
   if !self.transcript_watched(st, key) {
     return None
   }
-  let held = self.session_numbers(st, key)
-  if held.length() == 0 {
-    return Some(TRead::Latest)
-  }
   let head0 = self.transcript_head(st, key)
   if !self.transcript_whole(st, key) {
+    let held = self.session_numbers(st, key)
+    if held.length() == 0 {
+      return Some(TRead::Latest)
+    }
     let top = held[held.length() - 1]
     let head = if head0 > top { head0 } else { top }
     let window = transcript_window(held, head)
@@ -461,12 +463,31 @@ pub fn ClientCore::transcript_next(self : ClientCore, st : String, key : String)
     }
     return if fill_behind(window, head) { fill_next(window, head, TRANSCRIPT_PAGE) } else { None }
   }
-  match fill_next(held, head0, TRANSCRIPT_PAGE) {
-    Some(TRead::Range(f, t, w)) => if !(t < held[0]) { return Some(TRead::Range(f, t, w)) }
-    Some(r) => return Some(r)
-    None => ()
+  // (from its span where what is held has no hole, `channels.ts` `#fillNext`: its every number read only where it has
+  // one. Read each page, every number of a transcript held of 277,000 items took the core's one thread for minutes)
+  let (lo, hi, held_n) = match store::transcript_span(self.db, st, key) {
+    Some(span) => span
+    None => return Some(TRead::Latest)
   }
-  if held[0] > 0 { Some(TRead::Before(held[0])) } else { None }
+  if head0 > hi {
+    return Some(TRead::After(hi))
+  }
+  if held_n != hi - lo + 1 {
+    match fill_next(self.session_numbers(st, key), head0, TRANSCRIPT_PAGE) {
+      Some(TRead::Range(f, t, w)) => if !(t < lo) { return Some(TRead::Range(f, t, w)) }
+      Some(r) => return Some(r)
+      None => ()
+    }
+  }
+  if lo > 0 { Some(TRead::Before(lo)) } else { None }
+}
+
+/// How many items of a transcript are held (`span.count`, `channels.ts` `#page`).
+fn ClientCore::transcript_held_count(self : ClientCore, st : String, key : String) -> Int {
+  match store::transcript_span(self.db, st, key) {
+    Some((_, _, held_n)) => held_n
+    None => 0
+  }
 }
 
 /// `channels.ts` `behind` of a transcript.
@@ -474,10 +495,14 @@ pub fn ClientCore::transcript_behind(self : ClientCore, st : String, key : Strin
   if !self.transcript_watched(st, key) {
     return false
   }
-  let held = self.session_numbers(st, key)
   if self.transcript_whole(st, key) {
-    return fill_behind(held, self.transcript_head(st, key))
+    // (from its span alone, `channels.ts` `behind`: it goes further than the highest held, or a hole in what is held)
+    return match store::transcript_span(self.db, st, key) {
+      Some((lo, hi, held_n)) => self.transcript_head(st, key) > hi || held_n < hi - lo + 1
+      None => false
+    }
   }
+  let held = self.session_numbers(st, key)
   if held.length() == 0 {
     return false
   }
@@ -627,7 +652,7 @@ pub fn ClientCore::transcript_bring(self : ClientCore, st : String, key : String
     return
   }
   self.transcripts.running.set(tkey, true)
-  let before = self.session_numbers(st, key).length()
+  let before = self.transcript_held_count(st, key)
   let fence = self.tr_fence(st)
   self.transcript_read_k(st, key, read, false, fn(r : Result[Int, protocol::CoreError]) -> Unit {
     if !self.tr_stands(st, fence) {
@@ -638,7 +663,7 @@ pub fn ClientCore::transcript_bring(self : ClientCore, st : String, key : String
     self.transcripts.again.remove(tkey)
     match r {
       Ok(_) => {
-        let brought = self.session_numbers(st, key).length() > before
+        let brought = self.transcript_held_count(st, key) > before
         let more = if whole { self.transcript_next(st, key).is_some() } else { self.transcript_behind(st, key) }
         if brought && more {
           self.transcript_bring(st, key, whole || asked == Some(true))
@@ -1081,7 +1106,7 @@ pub fn ClientCore::transcript_stream_opened(self : ClientCore, st : String) -> U
     let key = topic_text(t, "key")
     if (t.name == "live" || t.name == "history" || t.name == "agentCard") && !seen.contains(key) {
       seen.push(key)
-      self.transcript_bring(st, key, self.transcript_whole(st, key))
+      self.transcript_bring(st, key, false)
     }
     // (a detail or a list whose first read may have failed while it was away)
     if (t.name == "session" || t.name == "history" || t.name == "agentCard") && store::session_detail(self.db, st, key).is_none() {
@@ -1092,11 +1117,11 @@ pub fn ClientCore::transcript_stream_opened(self : ClientCore, st : String) -> U
       self.sessions_read(st)
     }
   }
-  // (what the chats shown read of it: what was said in Slack, read whole)
+  // (what the chats shown read of it: what was said in Slack, as a `live` topic shown is read: sync.ts `#catchUpShown`)
   for p in self.chat_watched_pairs() {
     if p.0 == st && !seen.contains(p.1) {
       seen.push(p.1)
-      self.transcript_bring(st, p.1, true)
+      self.transcript_bring(st, p.1, false)
     }
   }
   for key in self.chat_watch_open_keys(st) {

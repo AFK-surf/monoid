@@ -10,7 +10,7 @@ const plan = (file: string, env: Record<string, string> = {}): Record<string, st
   );
 
 test("the APK's packer and the tools it is built with release Android's beta", () => {
-  for (const f of ["pion/app/tools/apk/main.mbt", "pion/app/tools/sys/sys.mbt", "pion/app/tools/rjson/rjson.mbt", "pion/app/tools/moon.mod"]) {
+  for (const f of ["pion/tools/apptools/packages/apk/src/build.pion", "pion/tools/apptools/packages/apk/src/sys.pion", "pion/tools/apptools/pion.toml", "pion/tools/apptools/pion.lock"]) {
     assert.equal(plan(f).android_beta, "true", f);
   }
 });

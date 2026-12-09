@@ -347,6 +347,10 @@ fn sh_walk_struct(fs : Array[(String, base_codec::Json)], fields : Array[SchFiel
 /// `sh_walk_struct` of `v`, the object `fs` is: `v` itself where the walk would make it again (its keys the struct's,
 /// once each, in its order, each value walked to itself, none left out or put in), nothing made of it.
 fn sh_walk_struct_of(v : base_codec::Json, fs : Array[(String, base_codec::Json)], fields : Array[SchField], all_default : Bool, tolerant : Bool) -> Walked {
+  match sh_walk_struct_ordered(v, fs, fields, all_default, tolerant) {
+    Some(w) => return w
+    None => ()
+  }
   let nf = fields.length()
   let mut same = true
   let mut last = -1
@@ -448,6 +452,95 @@ fn sh_walk_struct_of(v : base_codec::Json, fs : Array[(String, base_codec::Json)
     }
   }
   Walked::Fits(base_codec::json_obj(out))
+}
+
+/// `sh_walk_struct_of` where the object's keys are each a field of the struct, in the struct's order, once (what the
+/// core sends, as each shape lays it out): the same answer, of one pass over the fields beside the object's, nothing
+/// kept of each field found (the general walk's `found`) and nothing made while each walks to itself. None where the
+/// keys are otherwise (out of order, again, one no field has): the general walk's.
+fn sh_walk_struct_ordered(v : base_codec::Json, fs : Array[(String, base_codec::Json)], fields : Array[SchField], all_default : Bool, tolerant : Bool) -> Option[Walked] {
+  let mut last = -1
+  let mut guess = 0
+  for i in 0..<fs.length() {
+    let j = sh_field_at(fields, fs[i].0, guess)
+    if j <= last {
+      return None
+    }
+    last = j
+    guess = j + 1
+  }
+  let nf = fields.length()
+  // (what is made once one field does not walk to itself, the fields before it as they were; `p` the next of the
+  // object's keys)
+  let mut out : Option[Array[(String, base_codec::Json)]] = None
+  let mut failed : Option[(String, Walked)] = None
+  let mut missing = false
+  let mut p = 0
+  for j in 0..<nf {
+    let f = fields[j]
+    if p < fs.length() && fs[p].0 == f.name {
+      let x = fs[p].1
+      match sh_walk(x, f.ty, tolerant) {
+        Walked::Fits(y) => {
+          let left_out = f.skip_none && y is base_codec::Json::Null
+          if out is None && (left_out || !physical_equal(y, x)) {
+            out = Some(sh_out_upto(fs, p, nf))
+          }
+          match out {
+            Some(o) => if !left_out { o.push((f.name, y)) }
+            None => ()
+          }
+        }
+        other =>
+        match failed {
+          Some((first, _)) if first < f.name => ()
+          _ => failed = Some((f.name, other))
+        }
+      }
+      p += 1
+    } else {
+      // (left out as it is: an option of no default; anything else absent puts a value in or refuses)
+      if out is None && (f.dflt || all_default || !f.skip_none || !(f.ty is SchTy::Opt(_))) {
+        out = Some(sh_out_upto(fs, p, nf))
+      }
+      match out {
+        Some(o) =>
+        if f.dflt || all_default {
+          let value = sch_default(f.ty)
+          if !(f.skip_none && value is base_codec::Json::Null) {
+            o.push((f.name, value))
+          }
+        } else {
+          match f.ty {
+            SchTy::Opt(_) => if !f.skip_none { o.push((f.name, base_codec::Json::Null)) }
+            _ => missing = true
+          }
+        }
+        None => ()
+      }
+    }
+  }
+  match failed {
+    Some((_, other)) => return Some(other)
+    None => ()
+  }
+  if missing {
+    return Some(Walked::Wrong)
+  }
+  match out {
+    Some(o) => Some(Walked::Fits(base_codec::json_obj(o)))
+    None => Some(Walked::Fits(v))
+  }
+}
+
+/// What a struct's walk makes once a field does not walk to itself: the object's first `upto` keys as they were (each
+/// walked to itself), room for all `nf` of its fields.
+fn sh_out_upto(fs : Array[(String, base_codec::Json)], upto : Int, nf : Int) -> Array[(String, base_codec::Json)] {
+  let o : Array[(String, base_codec::Json)] = Array::with_capacity(nf)
+  for q in 0..<upto {
+    o.push(fs[q])
+  }
+  o
 }
 
 /// `conformTy`: `value` through shape `ty`, or none where it does not fit (an unknown word with nothing to leave out

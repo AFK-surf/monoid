@@ -4,10 +4,20 @@
 // what is kept and when it is told is cloud/state.ts's.
 import { createHash, createPublicKey, verify } from "node:crypto";
 import * as form from "../client/core-ts/src/lock-form.ts";
+import {
+  MLDSA87_ALG,
+  MLDSA87_KEY_PREFIX,
+  MLDSA87_SPKI_PREFIX_HEX,
+  SIGN_KEY_ID_MAX_LEN,
+  parseMlDsa87KeyId,
+  parseMlDsa87Sig,
+} from "./pq-sig.ts";
 import * as rules from "./rules-runtime.ts";
 
+const MLDSA87_SPKI_PREFIX = Buffer.from(MLDSA87_SPKI_PREFIX_HEX, "hex");
+
 export type Sig =
-  | { key: string; alg: "Ed25519" | "ES256"; sig: string }
+  | { key: string; alg: "Ed25519" | "ES256" | "ML-DSA-87"; sig: string }
   | { key: string; alg: "webauthn"; authenticator_data: string; client_data: string; sig: string };
 
 export type Entry = { v: 1; ws: string; seq: number; prev: string | null; at: number; kind: string; body: any; sig: Sig };
@@ -97,9 +107,11 @@ export const endpointBytes = (ws: string, endpoint: string) => Buffer.from(`stil
 /// Keys already made, by id: a chain's few keys check every entry they signed (a lock folded again, each device's
 /// hello), and making node's key object from its JWK costs more than the check itself. Bounded: cleared when full.
 const made = new Map<string, ReturnType<typeof makePublicKey>>();
+const madeMlDsa87Key = new Map<string, ReturnType<typeof createPublicKey>>();
 const MADE_MAX = 1024;
 
-/// A signing key's public half by its id: `ed25519:<hex>` or `p256:<base64url of the uncompressed point>`.
+/// A signing key's public half by its id: `ed25519:<hex>`, `p256:<base64url of the uncompressed point>`,
+/// or `ml-dsa-87:<3456-char base64url of the 2592-byte raw FIPS 204 public key>`.
 export function publicKey(id: string) {
   const known = made.get(id);
   if (known !== undefined) return known;
@@ -118,11 +130,18 @@ function makePublicKey(id: string) {
     if (point.length !== 65 || point[0] !== 4) throw new Error("not a P-256 key");
     return { alg: "ES256" as const, key: createPublicKey({ key: { kty: "EC", crv: "P-256", x: point.subarray(1, 33).toString("base64url"), y: point.subarray(33).toString("base64url") }, format: "jwk" }) };
   }
+  if (id.startsWith(MLDSA87_KEY_PREFIX)) {
+    const raw = parseMlDsa87KeyId(id);
+    if (!raw) throw new Error("not an ML-DSA-87 key");
+    return { alg: MLDSA87_ALG, raw };
+  }
   throw new Error("unknown key kind");
 }
 
 export const validKeyId = (id: unknown): id is string => {
-  if (typeof id !== "string" || id.length > 200) return false;
+  if (typeof id !== "string") return false;
+  const maxLen = id.startsWith(MLDSA87_KEY_PREFIX) ? SIGN_KEY_ID_MAX_LEN : 200;
+  if (id.length > maxLen) return false;
   try {
     publicKey(id);
     return true;
@@ -140,9 +159,29 @@ export function verifyWith(v: Verify | null): void {
   native = v;
 }
 
+/// Optional FIPS 204 ML-DSA-87 verifier override for runtimes whose `node:crypto` does not implement ML-DSA-87 SPKI
+/// (e.g. Cloudflare workerd via `@noble/post-quantum`). When unset, Node 24 OpenSSL 3.5 `node:crypto` is used.
+export type MlDsa87Verify = (publicKey: Uint8Array, signature: Uint8Array, message: Uint8Array) => boolean;
+let mldsa87Native: MlDsa87Verify | null = null;
+export function verifyMlDsa87With(v: MlDsa87Verify | null): void {
+  mldsa87Native = v;
+}
+
 /// Whether `signature` is the key `id`'s over `message` (`der`: a P-256 one DER-encoded, as WebAuthn gives it).
 export function signatureOk(id: string, signature: Buffer, message: Buffer, der = false): boolean {
-  const { alg, key } = publicKey(id);
+  const parsed = publicKey(id);
+  if (parsed.alg === MLDSA87_ALG) {
+    if (der) return false;
+    if (mldsa87Native !== null) return mldsa87Native(parsed.raw, signature, message);
+    let key = madeMlDsa87Key.get(id);
+    if (key === undefined) {
+      key = createPublicKey({ key: Buffer.concat([MLDSA87_SPKI_PREFIX, parsed.raw]), format: "der", type: "spki" });
+      if (madeMlDsa87Key.size >= MADE_MAX) madeMlDsa87Key.clear();
+      madeMlDsa87Key.set(id, key);
+    }
+    return verify(null, message, key, signature);
+  }
+  const { alg, key } = parsed;
   if (native !== null) return native(alg === "Ed25519" ? "Ed25519" : der ? "ES256-der" : "ES256", Buffer.from(alg === "Ed25519" ? id.slice(8) : id.slice(5), alg === "Ed25519" ? "hex" : "base64url"), signature, message);
   if (alg === "Ed25519") return verify(null, message, key, signature);
   return verify("sha256", message, { key, dsaEncoding: der ? "der" : "ieee-p1363" }, signature);
@@ -163,6 +202,10 @@ export function sigValid(sig: Sig, hash: string, origins: string[], rp_id: strin
       return signatureOk(sig.key, Buffer.from(sig.sig, "base64url"), Buffer.concat([auth, sha256(client)]), true);
     }
     if (sig.alg !== alg || passkey) return false;
+    if (alg === MLDSA87_ALG) {
+      const rawSig = parseMlDsa87Sig(sig.sig);
+      return rawSig !== null && signatureOk(sig.key, Buffer.from(rawSig), signedBytes(hash));
+    }
     return signatureOk(sig.key, Buffer.from(sig.sig, alg === "Ed25519" ? "hex" : "base64url"), signedBytes(hash));
   } catch {
     return false;
@@ -543,7 +586,7 @@ export function asEntry(v: any): Entry | null {
   if (!(v.prev === null || (typeof v.prev === "string" && HEX32.test(v.prev))) || !Number.isSafeInteger(v.at) || typeof v.kind !== "string") return null;
   const s = v.sig;
   if (s === null || typeof s !== "object" || typeof s.key !== "string" || typeof s.sig !== "string") return null;
-  if (s.alg === "webauthn" ? typeof s.authenticator_data !== "string" || typeof s.client_data !== "string" : s.alg !== "Ed25519" && s.alg !== "ES256") return null;
+  if (s.alg === "webauthn" ? typeof s.authenticator_data !== "string" || typeof s.client_data !== "string" : s.alg !== "Ed25519" && s.alg !== "ES256" && s.alg !== MLDSA87_ALG) return null;
   try {
     canonical(v.body ?? null);
   } catch {
