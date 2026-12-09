@@ -1058,7 +1058,7 @@ class SharedHubLink {
             catch: () => new CoreError("hub_protocol", "cannot encode Hub stream frame"),
           }).pipe(Effect.flatMap((bytes) => self.#send(sock, bytes)));
           const inbound = yield* Queue.unbounded<HubInbound>();
-          const stream = new HubTransfer(id, events !== null, events?.cold === true, send, yield* Queue.unbounded<Uint8Array | null, CoreError>(), inbound);
+          const stream = new HubTransfer(id, events !== null, events?.cold === true, send, yield* Queue.unbounded<Uint8Array | null, CoreError>(), inbound, (effect) => { self.#runner.fork(effect); });
           yield* Effect.forkScoped(stream.receiveFrames(self.#host, self.#decoder).pipe(
             Effect.ensuring(Effect.sync(() => self.#draining.delete(stream))),
           ));
