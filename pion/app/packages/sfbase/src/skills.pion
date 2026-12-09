@@ -143,6 +143,15 @@ pub fn skills_edited(src : Source, key : String, input : ui::Field, e : ui::Fiel
     return
   }
   let asked = ref_key(now, caret)
+  // (the `/` whose menu was closed changed or written before: another `/` may stand there now, refs_reopen_from's)
+  if now != e.was {
+    let (start, _, _) = e.span()
+    let closed = f.closed.get()
+    if closed >= 0 && start <= closed {
+      f.closed.set(-1)
+      f.at.set(Option::None)
+    }
+  }
   if !skills_may_be_at(now, caret) {
     f.closed.set(-1)
     f.at.set(Option::None)

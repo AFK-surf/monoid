@@ -219,6 +219,10 @@ pub fn refs_edited(src : Source, key : String, input : ui::Field, here : String,
     return
   }
   let (start, took, put) = e.span()
+  // the `@` whose menu was closed (a pick, Escape) changed or written before: it is no more the `@` it was closed
+  // for. Words the app put in (a message sent, a mark taken out) ask the core nothing, so the next `@` typed where it
+  // stood (a new chat's draft, another message's) would else be taken for it and open no menu
+  refs_reopen_from(f, start)
   // one character taken just before the caret: a mark ending there goes whole
   let one_back = wa == wc && anchor == caret && caret == wc - 1 && start == wc - 1 && took == wc && put == start
   let mut mark : Option[Int] = Option::None
@@ -263,6 +267,17 @@ pub fn refs_edited(src : Source, key : String, input : ui::Field, here : String,
   }
   if anchor == caret {
     refs_ask_at(src, key, now, caret)
+  }
+}
+
+///|
+/// The `@` menu of `f` let open again if what was closed is at `start` or after it (an edit beginning there), its
+/// `@words` read again of the core.
+fn refs_reopen_from(f : RefField, start : Int) -> Unit {
+  let closed = f.closed.get()
+  if closed >= 0 && start <= closed {
+    f.closed.set(-1)
+    f.at.set(Option::None)
   }
 }
 
