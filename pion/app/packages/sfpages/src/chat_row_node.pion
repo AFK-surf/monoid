@@ -242,7 +242,11 @@ pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLa
       // (the show's own box its slot: a box a part, no box round one)
       h.show(fn() { tone() != "" && !renaming() }, along_row=true, fn(m) {
         sf::style_node(m, fn() { mark_slot() }, in_row=true, loc="src/sfpages/chat_row_node.pion@stillfail")
-        chat_mark_node(m, tone)
+        // (its second line led by the waiting arc says it waits already: the ring beside the title stands still, unread)
+        chat_mark_node(m, tone, echoed=fn() {
+          let x = item()
+          sfbase::row_lead(x) == "wait" && (x.state_text is Some(_) || x.decision_text is Some(_))
+        })
       }, loc="src/sfpages/chat_row_node.pion@stillfail")
       h.pick(renaming, fn(n, on) {
         // (what is left of the line, from none: its title cut short in it, what stands at its end kept whole)

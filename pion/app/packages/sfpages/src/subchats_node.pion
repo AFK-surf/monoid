@@ -1,5 +1,4 @@
 import "collections"
-import "motion"
 import "sf"
 import "sfbase"
 import "signals"
@@ -249,17 +248,7 @@ pub fn subchats_summary_mark_node(parent : view::View, tone : () -> String) -> U
           d.shrink(.Is(0.0), loc="src/sfpages/subchats_node.pion@stillfail") |> ignore
           sf::spokes_node(d, 10.0, sf::mark_yellow, loc="src/sfpages/subchats_node.pion@stillfail") |> ignore
         }
-        4 => {
-          d
-          .width(.Is(Some(6.0)), loc="src/sfpages/subchats_node.pion@stillfail")
-          .height(.Is(Some(6.0)), loc="src/sfpages/subchats_node.pion@stillfail")
-          .radius(.Is(1.0e6), loc="src/sfpages/subchats_node.pion@stillfail")
-          .edge(.By(fn() { (proj_mark_ring, sf::mark_yellow()) }), loc="src/sfpages/subchats_node.pion@stillfail")
-          .shrink(.Is(0.0), loc="src/sfpages/subchats_node.pion@stillfail")
-          |> ignore
-          let breathe = motion::breathe_alpha(d, period_ms=sf::breath_ms, low=0.35, resident=true)
-          d.alpha(.By(breathe), loc="src/sfpages/subchats_node.pion@stillfail") |> ignore
-        }
+        4 => waiting_ring_node(d, 6.0, proj_mark_ring)
         _ => ()
       }
     }, loc="src/sfpages/subchats_node.pion@stillfail")
@@ -721,7 +710,7 @@ pub fn subchat_row_body_node(row : view::View, item : () -> Option[sfbase::Opene
   }, corner_shown=fn() { !agents().is_empty() }, corner_w=fn() { row_agents_w_node(row, agents()) }, end_slot=kind_slot_w, corner_end=fn() { row_agents_end_w_node(row, agents()) }, fn(h) {
     h.show(fn() { tone() != "" }, along_row=true, fn(m) {
       sf::style_node(m, fn() { mark_slot() }, in_row=true, loc="src/sfpages/subchats_node.pion@stillfail")
-      chat_mark_node(m, tone)
+      chat_mark_node(m, tone, echoed=fn() { line_kind() == 2 && lead() == "wait" })
     }, loc="src/sfpages/subchats_node.pion@stillfail")
     h.box(fn(n) {
       n.grow(.Is(1.0), loc="src/sfpages/subchats_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/subchats_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/subchats_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/subchats_node.pion@stillfail") |> ignore
