@@ -782,3 +782,150 @@ test "parity(state-question-reader): expired waiting timer does not clobber comm
   store.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
+
+test "parity(v13-turn-seq): legacy v13 turns without state_seq/progress_seq auto-migrate across post, retry, connect, and waiting restore" {
+  let dir = "/tmp/sq-legacy-v13-tseq-" + clock_monotonic_us().to_string()
+  let _ = (station_jobs::sys_fs().mkdir_p)(dir)
+  let db_path = dir + "/stillfail.db"
+  let store = match station_store::Store::open(db_path) { Ok(s) => s; Err(e) => panic(e.message) }
+  let db = match sql_db::Db::attach(db_path, wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+  let key = "chat:sq-legacy-v13"
+  debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,running,created_at,last_active_at,ws) VALUES(?1,'ember',?1,'claude','cc','/w','tok',1,1,1,'ws1')", [base_codec::json_str(key)]).is_ok(), "session")
+  debug_assert(db.run("INSERT INTO threads(id,surface,channel,thread_ts,home,created_at) VALUES(1,'chat','CHAT','100.1',?1,1)", [base_codec::json_str(key)]).is_ok(), "chat thread")
+  debug_assert(db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,?1,'ember',1)", [base_codec::json_str(key)]).is_ok(), "chat ts")
+  debug_assert(db.run("INSERT INTO threads(id,surface,channel,thread_ts,home,created_at) VALUES(2,'slack','C123','200.1',?1,1)", [base_codec::json_str(key)]).is_ok(), "slack thread")
+  debug_assert(db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(2,?1,'slack:1',1)", [base_codec::json_str(key)]).is_ok(), "slack ts")
+
+  let reset_legacy_turns = fn(turn_id : String, declared_sql : String) -> Unit {
+    let sql =
+    "PRAGMA foreign_keys = OFF;" +
+    "DROP TABLE IF EXISTS turns;" +
+    "CREATE TABLE turns (" +
+    "id TEXT PRIMARY KEY, session_key TEXT NOT NULL, kind TEXT NOT NULL, started_at INTEGER NOT NULL," +
+    "ended_at INTEGER, outcome TEXT, detail TEXT, declared TEXT, wait_seconds INTEGER, wait_for TEXT," +
+    "need TEXT, about_thread INTEGER, about_n INTEGER, about_ts TEXT, wait_watch INTEGER," +
+    "profile TEXT, person TEXT, thread INTEGER);" +
+    "INSERT INTO turns(id,session_key,thread,kind,started_at,declared) VALUES('" + turn_id + "','" + key + "',1,'input',1000," + declared_sql + ");" +
+    "PRAGMA foreign_keys = ON;"
+    debug_assert(db.exec(sql).is_ok(), "reset legacy turns without state_seq/progress_seq")
+  }
+
+  let owner = wt_test_owner(dir)
+  let steer_r : Result[host_runtime::Mailbox[String], String] = host_runtime::Mailbox::new(8)
+  let steer = match steer_r { Ok(m) => m; Err(e) => panic(e) }
+  owner.active.set(key, Running::{
+    progress_post: false, progress_seq: 0L, pending: None, tried: [], profile: "cc", prompt: "", steerable: true,
+    input: steer, unread: false, unread_threads: Map::new(), held: Map::new(), next_held: 0,
+    stop: host_runtime::CancelToken::new(), turn: "turn-legacy-wait", thread_id: 1L, trigger_ts: "", opening: false,
+  })
+
+  // 1. restore_mid_turn_waits on legacy turns (missing state_seq) must NOT silently drop the timer.
+  reset_legacy_turns("turn-legacy-wait", "'waiting'")
+  let handed : Map[String, (String, Int64, Int64)] = Map::new()
+  handed.set(key, ("turn-legacy-wait", 5000L, 5L))
+  restore_mid_turn_waits(db, owner, handed, 10000L)
+  debug_assert(poll_mid_turn_waits(db, owner, 16000L) == 1, "restored waiting timer fires on legacy v13 turns")
+  debug_assert(steer.try_recv() is Ok(Some(_)), "steer delivered from restored legacy waiting timer")
+  let decl_cleared = match db.first("SELECT COALESCE(declared,'') AS d FROM turns WHERE id='turn-legacy-wait'", []) { Ok(Some(r)) => text_column(r, "d"); _ => "err" }
+  debug_assert(decl_cleared == "", "declared cleared on legacy v13 turns: " + decl_cleared)
+
+  // 2. Non-blocking actor path (`allow_sync_prep=false`) yields PENDING_PREP:ENSURE_TURN_SEQ_COLS
+  //    and off-actor StateWriteRetryJob migrates & commits cleanly.
+  reset_legacy_turns("turn-legacy-retry", "NULL")
+  let post_done_args = base_codec::json_obj([
+    ("to", base_codec::json_str("CHAT/100.1")),
+    ("text", base_codec::json_str("retry ok")),
+    ("kind", base_codec::json_str("all_done")),
+    ("done", base_codec::json_str("done via retry")),
+  ])
+  let fast_res = post_state_core(db, Some(owner), dir, key, post_done_args, true, 20000L, now_mono_ms=20000L, try_now=true, expected_turn="turn-legacy-retry", allow_sync_prep=false)
+  debug_assert(match fast_res { Err(w) => w == "PENDING_PREP:ENSURE_TURN_SEQ_COLS"; _ => false }, "actor fast-path yields PENDING_PREP:ENSURE_TURN_SEQ_COLS")
+  let reply_ch : Channel[host_http::Reply] = Channel::new(1)
+  let retry_job = StateWriteRetryJob::{
+    stop: host_runtime::CancelToken::new(),
+    data: dir,
+    session: key,
+    turn_id: "turn-legacy-retry",
+    post: true,
+    args_str: base_codec::json_stringify(post_done_args),
+    rid: "42",
+    box: owner.box,
+    done: host_http::Pending::waiting(reply_ch),
+    busy_wait_ms: 5000,
+    deadline_ms: 5000L,
+    on_busy: None,
+  }
+  retry_job.run_with_clock(fn() -> Int64 { clock_monotonic_us() / 1000L })
+  let rep = match reply_ch.recv_timeout(1000L) { Ok(Some(r)) => r; _ => panic("missing retry reply") }
+  debug_assert(!rep.body.contains("isError") && rep.body.contains("recorded state all_done"), "StateWriteRetryJob migrated & committed: " + rep.body)
+  let seq_row = match db.first("SELECT declared, state_seq, progress_seq FROM turns WHERE id='turn-legacy-retry'", []) { Ok(Some(r)) => r; _ => panic("turn-legacy-retry missing") }
+  debug_assert(text_column(seq_row, "declared") == "all_done" && int_column(seq_row, "state_seq") == 1L && int_column(seq_row, "progress_seq") == 1L, "retry wrote declared + seq=1")
+
+  // 3. Synchronous post_state_at (`allow_sync_prep=true`) auto-migrates and commits in a single call.
+  reset_legacy_turns("turn-legacy-sync", "NULL")
+  let sync_res = post_state_at(db, owner, key, post_done_args, true, 30000L, now_mono_ms=30000L)
+  debug_assert(!(prop(sync_res, "isError") is Bool(true)), "post_state_at auto-migrated legacy turns")
+  let sync_row = match db.first("SELECT declared, state_seq, progress_seq FROM turns WHERE id='turn-legacy-sync'", []) { Ok(Some(r)) => r; _ => panic("turn-legacy-sync missing") }
+  debug_assert(text_column(sync_row, "declared") == "all_done" && int_column(sync_row, "state_seq") == 1L && int_column(sync_row, "progress_seq") == 1L, "post_state_at wrote declared + seq=1")
+
+  // 4. External connect commit (`with_turn_seq_tx` + `connect_post_commit_in_tx`) rolls back cleanly,
+  //    auto-migrates, and commits exactly 1 entry row (zero duplicates).
+  reset_legacy_turns("turn-legacy-ext", "NULL")
+  let dummy_ch : Channel[host_http::Reply] = Channel::new(1)
+  let empty_files : Array[String] = []
+  let ext_job = ConnectPostJob::{
+    stop: host_runtime::CancelToken::new(),
+    plane: None,
+    stands: None,
+    drive_state: None,
+    data: dir,
+    box: owner.box,
+    comma_bridge: host_connects::CommaBridge::new(),
+    group_bridge: host_connects::GroupBridge::new(),
+    session: key,
+    connect_id: "slack:1",
+    want_ws: "",
+    home_ws: "",
+    is_slack: true,
+    is_comma: false,
+    is_group: false,
+    is_weixin: false,
+    is_plugin: false,
+    session_workspace: dir,
+    channel: "C123",
+    reply_ts_opt: Some("200.1"),
+    explicit_reply_to: None,
+    edit_ts_opt: None,
+    can_fold_opening: false,
+    existing_tid: 2L,
+    to: "C123/200.1",
+    text: "ext legacy ok",
+    files: empty_files.to_imm(),
+    card_raw: None,
+    slack_card_raw: None,
+    kind: "all_done",
+    state: "all_done",
+    why: "ext done",
+    about: None,
+    turn_id: "turn-legacy-ext",
+    identity: "{}",
+    is_progress: false,
+    args_str: "{}",
+    signin: None,
+    rid: "43",
+    done: host_http::Pending::waiting(dummy_ch),
+  }
+  let ext_committed = match with_turn_seq_tx(db, fn(t : sql_db::Db) -> Result[ConnectPostCommitted, sql_db::SqlError] {
+    connect_post_commit_in_tx(t, ext_job, base_codec::json_obj([]), "200.2", None, 40000L)
+  }) {
+    Ok(c) => c
+    Err(e) => panic("with_turn_seq_tx failed: " + e.message)
+  }
+  debug_assert(ext_committed.state_recorded && ext_committed.decl_seq == 1L && ext_committed.progress_seq == 1L, "external commit recorded state + seq=1")
+  let ext_cnt = match db.first("SELECT COUNT(*) AS n FROM entries WHERE thread=2 AND text='ext legacy ok'", []) { Ok(Some(r)) => int_column(r, "n"); _ => -1L }
+  debug_assert(ext_cnt == 1L, "external commit rolled back before retry and inserted exactly 1 entry: " + ext_cnt.to_string())
+
+  db.close()
+  store.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}

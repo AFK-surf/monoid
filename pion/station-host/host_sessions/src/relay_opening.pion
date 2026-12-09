@@ -309,7 +309,7 @@ fn fold_relay_opening(w : World, job : ConnectPostJob, pending : PendingOpening,
   let db_res : Result[ConnectPostCommitted, String] = match sql_db::Db::attach(db_path, wait_ms=5000) {
     Err(e) => Err("The first message was updated on the platform, but could not be recorded here: " + e.message)
     Ok(wdb) => {
-      let tx_out = wdb.tx(fn(t : sql_db::Db) -> Result[ConnectPostCommitted, sql_db::SqlError] {
+      let tx_out = with_turn_seq_tx(wdb, fn(t : sql_db::Db) -> Result[ConnectPostCommitted, sql_db::SqlError] {
         let orig_n = match edit_opening_in_tx(t, job.existing_tid, pending.ts, whole, notice_opt, now)? {
           Some(n) => n
           None => return Err(reject("opening message not found"))
