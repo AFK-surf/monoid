@@ -1677,8 +1677,6 @@ jobs:
       - uses: actions/checkout@v5
       - run: bash scripts/git-history.sh main
       - uses: ./.github/actions/setup
-      # (MoonBit for the base's checks, libs/base and libs/client-core, when they changed)
-      - uses: ./.github/actions/moonbit
       - uses: ./.github/actions/natives
         with: { manifests: "${{ needs.plan.outputs.branch_manifests }}" }
       - uses: actions/cache/restore@v4
@@ -1956,7 +1954,6 @@ jobs:
       - uses: actions/checkout@v5
       - run: bash scripts/git-history.sh
       - uses: ./.github/actions/setup
-      - uses: ./.github/actions/moonbit
       - uses: ./.github/actions/natives
         with: { harness: 'true', manifests: "${{ needs.plan.outputs.branch_manifests }}" }
       - name: side (${{ matrix.part }})

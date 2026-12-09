@@ -216,6 +216,8 @@ function vaultAsk(v: J): J | null {
   }
   const command = trimmed(get(v, "command"));
   if (command !== null) out.command = command;
+  // The station offers sharing the grant with its owner's other chats there (a use only).
+  if (get(v, "mine") === true && get(v, "save") === undefined && get(v, "describe") === undefined && get(v, "remove") === undefined && get(v, "browse") === undefined && get(v, "cross") === undefined) out.mine = true;
   // Another station its commands run on (or a secret to keep was read on), by name.
   const station = trimmed(get(v, "station"));
   if (station !== null) out.station = station;

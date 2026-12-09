@@ -488,7 +488,7 @@ fn Mesh::dial_hedged_k(
         st.cancelled = true
         st.settled = true
         let _ = abort.succeed(())
-        let _ = won.fail(failed("dial cancelled"))
+        let _ = won.fail(under_str("unreached", "dial cancelled"))
         let under_way = st.fibers
         st.fibers = []
         for f in under_way {

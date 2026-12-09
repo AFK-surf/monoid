@@ -2814,3 +2814,161 @@ test "the recovery words as a person wrote them down: counted, a line each of ei
   if !(recovery_words_of("1.2.abandon") == ["2.abandon"]) { panic("read once: " + recovery_words_of("1.2.abandon").join("|")) }
   if !(recovery_words_of("").is_empty()) { panic("nothing typed") }
 }
+
+///|
+/// GitHub token's page (it1 of 林的库) alone, wide or narrow (`w`), its vault's items' `mine` the viewer's to change
+/// where `editable` (its vault's row the viewer's own personal vault's; else another's), its own `mine` as `mine`
+/// says; `vault.putItem` kept in `puts` (and answered as the fixture does).
+fn mine_item_tester(pending : Array[(Result[codec::Json, codec::Json]) -> Unit], puts : Array[codec::Json], editable~ : Bool, mine~ : Bool, w~ : Double) -> ui::Tester {
+  vault_isolation_tester(pending, w=w, over=fn(base) {
+    sfbase::Source::{ ..base, call: fn(name, params, done) {
+      if name == "vault.putItem" {
+        puts.push(params)
+      }
+      (base.call)(name, params, done)
+    }, topic_read: fn(name, params) {
+      let read = (base.topic_read)(name, params)
+      match (name, read.value) {
+        ("vaultItems", Some(codec::Json::Object(m))) => {
+          let out = collections::ordered_map_from_iter(collections::ordered_map_iter_lazy(m))
+          out.set("items", codec::Json::Array(collections::arr_map(settings::items(Some(codec::Json::Object(m)), "items"), fn(it) {
+            match it {
+              codec::Json::Object(f) if mine && settings::text(Some(it), "id") == "it1" => {
+                let g = collections::ordered_map_from_iter(collections::ordered_map_iter_lazy(f))
+                g.set("mine", codec::Json::True)
+                codec::Json::Object(g)
+              }
+              _ => it
+            }
+          })))
+          sfbase::Topic::{ ..read, value: Some(codec::Json::Object(out)) }
+        }
+        // (whose `mine` it is to change: its vault's row, the viewer's own or another's)
+        ("vaults", Some(codec::Json::Object(m))) if !editable => {
+          let out = collections::ordered_map_from_iter(collections::ordered_map_iter_lazy(m))
+          out.set("vaults", codec::Json::Array(collections::arr_map(settings::items(Some(codec::Json::Object(m)), "vaults"), fn(row) {
+            match row {
+              codec::Json::Object(f) if settings::text(Some(row), "id") == "v1" => {
+                let g = collections::ordered_map_from_iter(collections::ordered_map_iter_lazy(f))
+                g.set("mine", codec::Json::False)
+                codec::Json::Object(g)
+              }
+              _ => row
+            }
+          })))
+          sfbase::Topic::{ ..read, value: Some(codec::Json::Object(out)) }
+        }
+        _ => read
+      }
+    } }
+  }, fn(root, core) {
+    let here = fn() { settings::here_of(core, rig_workspace.id, rig_workspace.name) }
+    let frame = fn() -> sf::PageFrame { sf::PageFrame::{ back: Option::None, top: 0.0, foot: 0.0, named: false } }
+    root.grow(.Is(1.0), loc="src/sfpages/vault_wbtest.mbt@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/vault_wbtest.mbt@stillfail") |> ignore
+    vault_item_node(root, core, here, "v1", "it1", on_back=fn() { }, frame=frame, width=fn() { w })
+  })
+}
+
+///|
+/// GitHub token as `vault.open` gives it: its value, no notes.
+fn mine_opened() -> Result[codec::Json, codec::Json] {
+  Ok(settings::obj([("plain", settings::obj([("kind", settings::str("token")), ("name", settings::str("GitHub token")), ("fields", settings::obj([("value", settings::str("ghp_mine"))])), ("domains", codec::Json::Array([])), ("notes", settings::str(""))])), ("shown", codec::Json::Array([settings::obj([("key", settings::str("value")), ("label", settings::str("值")), ("value", settings::str("ghp_mine")), ("secret", codec::Json::True), ("mono", codec::Json::True)])]))]),)
+}
+
+///|
+/// The listing of the one `vault.putItem` in `puts` (its params' `listing`).
+fn mine_listing(puts : Array[codec::Json], at : String) -> Option[codec::Json] {
+  if !(puts.length() == 1) { panic("assert_eq failed at vault_wbtest.mbt: one vault.putItem, " + at) }
+  settings::field(Some(puts[0]), "listing")
+}
+
+///|
+test "an item of the viewer's own personal vault, listed for agents: 我的对话共用授权 in its editor, wide and narrow; turned on, 保存 writes its whole listing with mine" {
+  for w in [1100.0, 390.0] {
+    let at = dmath::format_double_shortest(w)
+    let pending : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+    let puts : Array[codec::Json] = []
+    let t = mine_item_tester(pending, puts, editable=true, mine=false, w=w)
+    t.click(.Button, label="编辑")
+    t.draw()
+    pending[0](mine_opened())
+    t.draw()
+    presented_in(t)
+    for words in ["我的对话共用授权", "批准一次后，这台 station 上由你发起的其他对话直接使用，不再逐个确认"] {
+      if !(t.find(words) is Some(_)) { panic("assertion failed at vault_wbtest.mbt: \{at}: \{words}") }
+    }
+    t.click(.Switch, label="我的对话共用授权")
+    t.draw()
+    t.click(.Button, label="保存")
+    t.run_for(ui::move_most_ms)
+    let listing = mine_listing(puts, at)
+    if !(settings::field(listing, "mine") is Some(codec::Json::True)) { panic("assertion failed at vault_wbtest.mbt: \{at}: listing mine true") }
+    // (the rest of its listing as it was: its name, how, where)
+    if !(settings::text(listing, "name") == "GitHub token" && settings::strings(listing, "modes") == ["proxy"] && settings::strings(listing, "hosts") == ["api.github.com"]) { panic("assertion failed at vault_wbtest.mbt: \{at}: the whole listing") }
+  }
+}
+
+///|
+test "an item's 说明 written keeps its mine; turned off agents' asking, 我的对话共用授权 goes" {
+  let pending : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+  let puts : Array[codec::Json] = []
+  let t = mine_item_tester(pending, puts, editable=true, mine=true, w=1100.0)
+  t.click(.Button, label="说明")
+  t.draw()
+  pending[0](mine_opened())
+  t.draw()
+  presented_in(t)
+  t.click(.Button, label="保存")
+  t.run_for(ui::move_most_ms)
+  if !(settings::field(mine_listing(puts, "说明"), "mine") is Some(codec::Json::True)) { panic("assertion failed at vault_wbtest.mbt: 说明 keeps mine") }
+  // its editor: on as it is, gone with agents' asking
+  t.click(.Button, label="编辑")
+  t.draw()
+  presented_in(t)
+  if !(t.find("我的对话共用授权") is Some(_)) { panic("assertion failed at vault_wbtest.mbt: 我的对话共用授权 while listed") }
+  t.click(.Switch, label="允许 agent 申请")
+  t.run_for(ui::move_most_ms)
+  if !(t.find("我的对话共用授权") is Option::None) { panic("assertion failed at vault_wbtest.mbt: no 我的对话共用授权 unlisted") }
+}
+
+///|
+test "an item of a vault whose mine is not the viewer's to change: no 我的对话共用授权, its listing written without mine" {
+  let pending : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+  let puts : Array[codec::Json] = []
+  let t = mine_item_tester(pending, puts, editable=false, mine=false, w=1100.0)
+  t.click(.Button, label="编辑")
+  t.draw()
+  pending[0](mine_opened())
+  t.draw()
+  presented_in(t)
+  if !(t.find("允许 agent 申请") is Some(_)) { panic("assertion failed at vault_wbtest.mbt: the editor open") }
+  if !(t.find("我的对话共用授权") is Option::None) { panic("assertion failed at vault_wbtest.mbt: no 我的对话共用授权") }
+  t.click(.Button, label="保存")
+  t.run_for(ui::move_most_ms)
+  if !(settings::field(mine_listing(puts, "not editable"), "mine") is Option::None) { panic("assertion failed at vault_wbtest.mbt: listing without mine") }
+}
+
+///|
+test "settings-vault-item-mine and settings-vault-mine, as their screens are driven: 编辑 shows 我的对话共用授权; r1's 授权时限 offers 我在这台 station 上的对话都可用" {
+  for w in [1100.0, 390.0] {
+    let at = dmath::format_double_shortest(w)
+    let t = setting_tester(settings::Route::VaultItem("v1", "it1"), w, platform=if w < 600.0 { 2 } else { 0 }, mode="settings-vault-item-mine")
+    t.run_for(ui::move_most_ms)
+    t.click(.Button, label="编辑")
+    t.run_for(ui::move_most_ms)
+    presented_in(t)
+    if !(t.find("我的对话共用授权") is Some(_)) { panic("assertion failed at vault_wbtest.mbt: \{at}: settings-vault-item-mine 编辑") }
+    let c = setting_tester(settings::Route::Vault, w, platform=if w < 600.0 { 2 } else { 0 }, mode="settings-vault-mine")
+    c.run_for(ui::move_most_ms)
+    scrolled_to(c, w, "闲置 1 小时后失效")
+    c.tap_text("闲置 1 小时后失效")
+    c.frame()
+    presented_in(c)
+    let (x, y, bw, bh) = collections::opt_unwrap(c.query(.Button, label="时长: 1 小时")).rect
+    c.tap(x + bw / 2.0, y + bh / 2.0)
+    c.frame()
+    presented_in(c)
+    if !(c.find("我在这台 station 上的对话都可用") is Some(_)) { panic("assertion failed at vault_wbtest.mbt: \{at}: settings-vault-mine's choice") }
+    if c.find("搜索") is Some(_) { panic("assertion failed at vault_wbtest.mbt: \{at}: settings-vault-mine duration menu should not show search") }
+  }
+}

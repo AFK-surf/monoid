@@ -540,6 +540,8 @@ test "parity(vault-cross-workspace): cross-workspace secret_use card includes so
     scopes: ["once", "hour"],
     timeout: ("idle", 3600),
     cross: Some((ws_a, "Work A", "Personal A")),
+    mine: false,
+    reused: "",
     reply: "Asked",
   }
   let (cross_text, cross_card) = vault_use_card_payload(words, cross_asked)
@@ -559,10 +561,15 @@ test "parity(vault-cross-workspace): cross-workspace secret_use card includes so
     scopes: ["once", "hour", "chat"],
     timeout: ("idle", 3600),
     cross: None,
+    mine: false,
+    reused: "",
     reply: "Asked",
   }
   let (_, local_card) = vault_use_card_payload(words, local_asked)
   vsp_assert(!base_codec::json_stringify(local_card).contains("\"cross\":"), "local card omits card.vault.cross")
+  vsp_assert(!base_codec::json_stringify(local_card).contains("\"mine\":"), "a card not offered for all the owner's chats says no mine")
+  let (_, mine_card) = vault_use_card_payload(words, host_vault::UseAsked::{ ..local_asked, mine: true })
+  vsp_assert(base_codec::json_stringify(mine_card).contains("\"mine\":true"), "the card offered for all the owner's chats says vault.mine")
 }
 
 fn vsp_ready_req(session : String, site : String, reason : String, tab : String) -> SiteSigninReady {

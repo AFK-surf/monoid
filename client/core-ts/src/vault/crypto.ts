@@ -264,8 +264,9 @@ export type Scope = "once" | "hour" | "chat";
 /// The scopes, shortest first.
 export const SCOPES: Scope[] = ["once", "hour", "chat"];
 /// How agents may ask for an item; `lasts`: the longest grant its owner gives (absent: as its vault says); `about`: what
-/// it is and how it is used, the item's notes as agents are shown them beside its name (never a secret).
-export type Listing = { name: string; kind: Kind; modes: Mode[]; hosts: string[]; env?: string; lasts?: Scope; about?: string };
+/// it is and how it is used, the item's notes as agents are shown them beside its name (never a secret); `mine`: its
+/// owner lets one approval be shared by the chats they start on the same station (a personal vault's item only).
+export type Listing = { name: string; kind: Kind; modes: Mode[]; hosts: string[]; env?: string; lasts?: Scope; about?: string; mine?: true };
 /// Whether a grant may last as long as `scope` for an item that allows `lasts` at most (none: any).
 export const allows = (lasts: Scope | null | undefined, scope: Scope): boolean =>
   SCOPES.indexOf(scope) >= 0 && SCOPES.indexOf(scope) <= SCOPES.indexOf(lasts ?? "chat");
@@ -319,12 +320,18 @@ export type Request = {
   browse?: { workspace?: string; workspaces?: number; items?: number };
   /// An agent asking to use a personal secret from another workspace.
   cross?: { workspace: string; workspaceName: string; vaultName: string };
+  /// The station offers sharing its grant with the owner's other chats on that station (the item's listing says
+  /// `mine`, its vault personal, the chat its owner's alone): approved so with `Grant.mine`.
+  mine?: true;
+  /// Granted by the station reusing the grant of this request (one its owner approved with `mine`): no card.
+  reused?: string;
 };
 /// `typed`: its secret is what the person types in on its card (nothing sealed: the app writes what was typed); with
 /// `oauth`, the token they sign in to that service for on the card (vault/oauth.ts) instead.
 export type Save = { kind: Kind; name: string; modes: Mode[]; hosts: string[]; env?: string; username?: string; public_key?: string; filename?: string; typed?: true; oauth?: string; about?: string; vaultName?: string; shared?: true };
 export type Timeout = { kind: "idle" | "fixed"; seconds: number };
-export type Grant = { v: 1; ws: string; request: string; vault: string; item: string; mode: Mode; hosts: string[]; scope: Scope; exp: number; timeout?: Timeout; sourceWs?: string; secret: string; at: number; sig: Sig };
+/// `mine`: shared by the chats its signer starts on the station (scope `chat`, with a timeout; Request `mine`).
+export type Grant = { v: 1; ws: string; request: string; vault: string; item: string; mode: Mode; hosts: string[]; scope: Scope; exp: number; timeout?: Timeout; sourceWs?: string; mine?: true; secret: string; at: number; sig: Sig };
 export type Deny = { v: 1; ws: string; request: string; at: number; sig: Sig };
 
 export const TAG = {

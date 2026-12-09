@@ -15,6 +15,7 @@ import { signedBytes as rigSignedBytes } from "../../client/core-ts/src/rig-form
 import { addRefusal } from "../src/rigs/adds.ts";
 import { personalVaultChains, personalVaultLock } from "../src/cloud/vault-lock.ts";
 import { Cloud, personChainsOf, seenDevicesOf, writeState } from "../src/cloud/state.ts";
+import { PersonChains } from "../src/mesh/person-chains.ts";
 import { routes as requestRoutes } from "../src/api/routes/vault-requests.ts";
 import { routes as vaultRoutes } from "../src/api/routes/vault.ts";
 import { type BoxCert, type Deny, type Grant, type Item, type Sig, type Vault, TAG, certOk, grantContext, keyContext, newBoxPair, openSeal, saveContext, seal, signedBytes, vaultOk } from "../src/vault/crypto.ts";
@@ -1470,4 +1471,135 @@ test("chosen() breaks vault/box ties only by cryptographic supersede and stays f
   );
   const lockMultiVaultSupersede = personalVaultLock({}, WS, sources([active, stale], { alice: "alice@x.com" }), held([sharedVault, vActive], []));
   assert.equal(lockMultiVaultSupersede.persons.get("alice"), active.genesis, "vault-outer order still advances from stale to strictly superseding active");
+});
+
+test("PersonChains preserves first-seen order on take() and takeDurable() updates and chosen() stays fail-closed against forged v.keys copies", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "sf-person-chains-order-"));
+  try {
+    const appendDev = (chain: Entry[], signer: Key, devLog: Key, devBase: Key, devSigner: Key, label: string, at: number): Entry => {
+      const prev = entryHash(chain[chain.length - 1]!);
+      const u: Omit<Entry, "sig"> = {
+        v: 1, ws: "person:alice", seq: chain.length, prev, at, kind: "device",
+        body: { key: devLog.id, id: devBase.hex, label, sign_key: devSigner.id },
+      };
+      return { ...u, sig: { key: signer.id, alg: "Ed25519", sig: signer.sign(lockBytes(entryHash(u as Entry))) } } as Entry;
+    };
+
+    // 1. Live incident repro: incumbent chain B `[phone, desktop]` at index 0, stale chain A `[desktop]` at index 1,
+    //    sharing `desktop.signer.id` which signed the personal vault (and desktop never signed on B).
+    //    Appending a new device to B via `take()` AND via `takeDurable()` MUST keep order `[B, A]`
+    //    both in memory and across reload from disk, and `personalVaultLock` MUST stay on B.
+    const desktopLog = ed(), desktopBase = ed(), desktopSigner = ed(), desktopBox = newBoxPair();
+    const phone = person("alice", 1000);
+    const b1 = appendDev(phone.chain, phone.log, desktopLog, desktopBase, desktopSigner, "desktop", 1100);
+    const chainB = [...phone.chain, b1];
+    const genB = phone.genesis;
+
+    const a0u: Omit<Entry, "sig"> = {
+      v: 1, ws: "person:alice", seq: 0, prev: null, at: 900, kind: "genesis",
+      body: { sub: "alice", device: { key: desktopLog.id, id: desktopBase.hex, label: "desktop-stale", sign_key: desktopSigner.id } },
+    };
+    const a0 = { ...a0u, sig: { key: desktopLog.id, alg: "Ed25519" as const, sig: desktopLog.sign(lockBytes(entryHash(a0u as Entry))) } } as Entry;
+    const genA = entryHash(a0);
+
+    const desktopCert: BoxCert = signed({ v: 1 as const, ws: WS, device: desktopBase.hex, box: desktopBox.pub, at: 1150 }, TAG.box, desktopSigner);
+    const sharedVault: Vault = signed(
+      {
+        v: 1 as const, ws: WS, id: VAULT, seq: 0, owner: "alice", name: "Personal", members: ["alice"], epoch: 0,
+        keys: [
+          { cert: desktopCert, wrapped: seal(desktopBox.pub, fill(21), keyContext(WS, VAULT, 0)) },
+          { cert: phone.cert(1160), wrapped: seal(phone.box.pub, fill(21), keyContext(WS, VAULT, 0)) },
+        ],
+        at: 1200,
+      },
+      TAG.vault, desktopSigner,
+    );
+
+    const pcPath = join(dir, "person-chains.json");
+    const pc = new PersonChains(pcPath);
+    pc.take(genB, "alice", chainB, WS);
+    pc.take(genA, "alice", [a0], WS);
+    await pc.written();
+    assert.deepEqual(pc.every().map(([g]) => g), [genB, genA], "initial order is [B, A]");
+
+    // Append Android device via `take()` (admin HTTP POST /lock/person path)
+    const androidLog = ed(), androidBase = ed(), androidSigner = ed();
+    const b2 = appendDev(chainB, phone.log, androidLog, androidBase, androidSigner, "android", 1300);
+    pc.take(genB, "alice", [...chainB, b2], WS);
+    await pc.written();
+    assert.deepEqual(pc.every().map(([g]) => g), [genB, genA], "take() update must preserve [B, A] order in memory");
+
+    // Append a 4th device via `takeDurable()` (presence sync path)
+    const tabletLog = ed(), tabletBase = ed(), tabletSigner = ed();
+    const b3 = appendDev([...chainB, b2], phone.log, tabletLog, tabletBase, tabletSigner, "tablet", 1400);
+    await pc.takeDurable(genB, "alice", [...chainB, b2, b3], WS);
+    assert.deepEqual(pc.every().map(([g]) => g), [genB, genA], "takeDurable() update must preserve [B, A] order in memory");
+
+    // Reload from disk and verify persisted JSON key order AND `personalVaultLock` selection
+    const reloaded = new PersonChains(pcPath);
+    assert.deepEqual(reloaded.every().map(([g]) => g), [genB, genA], "persisted person-chains.json must preserve [B, A] order");
+    const known = new Map([["alice", "alice@x.com"]]);
+    const st = personalVaultLock({}, WS, {
+      chains: reloaded,
+      members: { version: () => 0, members: () => known },
+    }, held([sharedVault], []));
+    assert.equal(st.persons.get("alice"), genB, "personalVaultLock must stay on incumbent B after appending devices");
+    assert.equal(st.devices.has(androidBase.hex), true);
+    assert.equal(st.devices.has(tabletBase.hex), true);
+
+    // 2. P0 security repro: `[REAL, EVIL]` where EVIL copies victim's `sign_key` and public `v.keys` device certs;
+    //    victim appending a device to REAL must NEVER move REAL behind EVIL, AND even when an incumbent chain only
+    //    covers a subset of `v.keys` (`[OLD, EVIL]` before NEW arrives or after recovery), EVIL copying all public
+    //    `v.keys` pairs MUST NOT hijack `personalVaultLock`.
+    const dirSec = mkdtempSync(join(tmpdir(), "sf-person-chains-sec-"));
+    try {
+      const evilLog = ed(), evilBase = ed(), evilSigner = ed();
+      const e0u: Omit<Entry, "sig"> = {
+        v: 1, ws: "person:alice", seq: 0, prev: null, at: 9000, kind: "genesis",
+        body: { sub: "alice", device: { key: evilLog.id, id: desktopBase.hex, label: "evil-desktop", sign_key: desktopSigner.id } },
+      };
+      const e0 = { ...e0u, sig: { key: evilLog.id, alg: "Ed25519" as const, sig: evilLog.sign(lockBytes(entryHash(e0u as Entry))) } } as Entry;
+      const e1 = appendDev([e0], evilLog, ed(), phone.base, phone.signer, "evil-phone-copy", 9100);
+      const e2 = appendDev([e0, e1], evilLog, ed(), evilBase, evilSigner, "attacker-dev", 9200);
+      const genEvil = entryHash(e0);
+      const chainEvil = [e0, e1, e2];
+
+      // 2a. `[OLD, EVIL]` where OLD only has `desktop` while `sharedVault.keys` has `[desktop, phone]`:
+      //     EVIL copies BOTH public certs plus adds `attacker-dev`. Must stay fail-closed on OLD!
+      const pcSubset = new PersonChains(join(dirSec, "subset.json"));
+      pcSubset.take(genA, "alice", [a0], WS);
+      pcSubset.take(genEvil, "alice", chainEvil, WS);
+      await pcSubset.written();
+      const stSubset = personalVaultLock({}, WS, {
+        chains: pcSubset,
+        members: { version: () => 0, members: () => known },
+      }, held([sharedVault], []));
+      assert.equal(stSubset.persons.get("alice"), genA, "forged chain copying public v.keys certs MUST NOT hijack incumbent root");
+      assert.equal(stSubset.devices.has(evilBase.hex), false);
+
+      // 2b. `[REAL, EVIL]` where victim appends a new device to REAL via `takeDurable()`:
+      //     REAL must stay at index 0 ahead of EVIL and never lose `personalVaultLock` to EVIL.
+      const pcSecPath = join(dirSec, "person-chains.json");
+      const pcSec = new PersonChains(pcSecPath);
+      pcSec.take(genB, "alice", chainB, WS);
+      pcSec.take(genEvil, "alice", chainEvil, WS);
+      await pcSec.written();
+
+      const legLog = ed(), legBase = ed(), legSigner = ed();
+      const r1 = appendDev(chainB, phone.log, legLog, legBase, legSigner, "laptop", 2000);
+      await pcSec.takeDurable(genB, "alice", [...chainB, r1], WS);
+      const pcSecReload = new PersonChains(pcSecPath);
+      assert.deepEqual(pcSecReload.every().map(([g]) => g), [genB, genEvil], "REAL must remain before EVIL after update");
+      const stSec = personalVaultLock({}, WS, {
+        chains: pcSecReload,
+        members: { version: () => 0, members: () => known },
+      }, held([sharedVault], []));
+      assert.equal(stSec.persons.get("alice"), genB, "EVIL must never hijack incumbent REAL on append");
+      assert.equal(stSec.devices.has(evilBase.hex), false);
+    } finally {
+      rmSync(dirSec, { recursive: true, force: true });
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
