@@ -691,7 +691,7 @@ jobs:
 
   pion-app-web-build:
     needs: [plan]
-    if: ${{ !cancelled() && (needs.plan.result == 'skipped' || (needs.plan.result == 'success' && (needs.plan.outputs.ui_suites == 'true' || needs.plan.outputs.fullstack == 'true'))) }}
+    if: ${{ !cancelled() && (needs.plan.result == 'skipped' || (needs.plan.result == 'success' && needs.plan.outputs.ui_suites == 'true')) }}
     runs-on: ${{ github.repository == 'AFK-surf/monoid' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != '' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != 'off' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) || 'ubuntu-24.04' }}
     timeout-minutes: 3
     env:
@@ -717,12 +717,6 @@ jobs:
             pion/plugin_sdk/packages/plugin_proto
             pion/base
             pion/rules
-            pion/fullstack
-            pion/station/packages
-            pion/station-main/packages/station_store
-            pion/station-main/packages/station_ops
-            pion/station-main/packages/station_common
-            pion/station-main/packages/station_sys
 
       - name: Read the pinned Pion toolchain from pion/app/TOOLCHAIN
         id: pin
@@ -762,14 +756,12 @@ jobs:
       # Both are pinned release binaries checked by SHA-256 and kept in the Actions cache.
       - name: Restore web build tools (binaryen wasm-opt, esbuild)
         id: web-tools-cache
-        if: needs.plan.result != 'success' || needs.plan.outputs.ui_suites == 'true'
         uses: actions/cache/restore@v4
         with:
           path: ~/.cache/pion-web-tools
           key: pion-web-tools-linux-x64-binaryen125-esbuild0.24.2
 
       - name: Install web build tools (cache miss only)
-        if: needs.plan.result != 'success' || needs.plan.outputs.ui_suites == 'true'
         run: |
           set -eu
           T="$HOME/.cache/pion-web-tools"
@@ -795,7 +787,7 @@ jobs:
           echo "STILLFAIL_WEB_JS_MINIFY=1" >> "$GITHUB_ENV"
 
       - name: Save web build tools (main / workflow_dispatch)
-        if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && (needs.plan.result != 'success' || needs.plan.outputs.ui_suites == 'true') && steps.web-tools-cache.outputs.cache-hit != 'true'
+        if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.web-tools-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         timeout-minutes: 1
         continue-on-error: true
@@ -841,7 +833,6 @@ jobs:
 
       - name: Restore Pion CAS
         id: cas-cache
-        if: needs.plan.result != 'success' || needs.plan.outputs.ui_suites == 'true'
         uses: actions/cache/restore@v4
         with:
           path: ~/.cache/pion/cas
@@ -852,7 +843,6 @@ jobs:
             pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-
 
       - name: Build the stillfail_web wasm32 bundle and run test-stillfail-web.mjs
-        if: needs.plan.result != 'success' || needs.plan.outputs.ui_suites == 'true'
         run: |
           set -euo pipefail
           "$PIONC" fetch pion/app >/dev/null
@@ -878,7 +868,7 @@ jobs:
 
       - name: Check web cache save budget (main / workflow_dispatch)
         id: save-budget
-        if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && (needs.plan.result != 'success' || needs.plan.outputs.ui_suites == 'true')
+        if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
         run: |
           left=$(( JOB_END - $(date +%s) ))
           if [ "$left" -ge 25 ]; then
@@ -890,66 +880,13 @@ jobs:
           fi
 
       - name: Save web CAS (main / workflow_dispatch)
-        if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && (needs.plan.result != 'success' || needs.plan.outputs.ui_suites == 'true') && steps.cas-cache.outputs.cache-hit != 'true' && steps.save-budget.outputs.ok == 'true'
+        if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.cas-cache.outputs.cache-hit != 'true' && steps.save-budget.outputs.ok == 'true'
         uses: actions/cache/save@v4
         timeout-minutes: 1
         continue-on-error: true
         with:
           path: ~/.cache/pion/cas
           key: pion-ui-cas-web-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
-
-      # (kept after Save web CAS and in its own PION_CACHE_DIR so pion-ui-cas-web-linux-x64-v1 stays pure wasm32 for
-      # pipeline.yml and stable.yml; moved here from pion-app-pages-test to keep both jobs well under the 3m cap)
-      - uses: ./.github/actions/ensure-sqlite-dev
-        if: needs.plan.result != 'success' || needs.plan.outputs.fullstack == 'true'
-
-      - name: Restore Pion CAS (fullstack)
-        id: fullstack-cas-cache
-        if: needs.plan.result != 'success' || needs.plan.outputs.fullstack == 'true'
-        uses: actions/cache/restore@v4
-        with:
-          path: ~/.cache/pion/cas-fullstack
-          key: pion-ui-cas-fullstack-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock', 'pion/fullstack/pion.lock') }}
-          restore-keys: |
-            pion-ui-cas-fullstack-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
-            pion-ui-cas-pages-test-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
-            pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-
-
-      # (the app over the real core over the station's own store and reads, one process on one seeded runtime: what a
-      # person does while the Hub's socket is half-dead, judged on what the app draws, 20 seeds each)
-      - name: Run sffullstack (the whole stack's journeys)
-        if: needs.plan.result != 'success' || needs.plan.outputs.fullstack == 'true'
-        run: |
-          set -euo pipefail
-          export MBUI_APP_MOD="$PWD/pion/app"
-          export PION_CACHE_DIR="$HOME/.cache/pion/cas-fullstack"
-          mkdir -p "$PION_CACHE_DIR"
-          "$PIONC" fetch pion/fullstack >/dev/null
-          T0="$(date +%s)"
-          "$PIONC" test --release pion/fullstack
-          echo "Phase sffullstack: $(( $(date +%s) - T0 ))s"
-
-      - name: Check fullstack cache save budget (main / workflow_dispatch)
-        id: fullstack-save-budget
-        if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && (needs.plan.result != 'success' || needs.plan.outputs.fullstack == 'true')
-        run: |
-          left=$(( JOB_END - $(date +%s) ))
-          if [ "$left" -ge 25 ]; then
-            rm -rf ~/.cache/pion/cas-fullstack/testbin ~/.cache/pion/cas-fullstack/bin ~/.cache/pion/cas-fullstack/ssa \
-              ~/.cache/pion/cas-fullstack/pins ~/.cache/pion/cas-fullstack/ssa_tmp ~/.cache/pion/cas-fullstack/ws_stage 2>/dev/null || true
-            echo "ok=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "ok=false" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Save fullstack CAS (main / workflow_dispatch)
-        if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && (needs.plan.result != 'success' || needs.plan.outputs.fullstack == 'true') && steps.fullstack-cas-cache.outputs.cache-hit != 'true' && steps.fullstack-save-budget.outputs.ok == 'true'
-        uses: actions/cache/save@v4
-        timeout-minutes: 1
-        continue-on-error: true
-        with:
-          path: ~/.cache/pion/cas-fullstack
-          key: pion-ui-cas-fullstack-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock', 'pion/fullstack/pion.lock') }}
 
       - name: Warn if job exceeded 60s budget
         if: always()
@@ -1111,7 +1048,7 @@ jobs:
 
   pion-app-sfapp-smoke:
     needs: [plan]
-    if: ${{ !cancelled() && (needs.plan.result == 'skipped' || (needs.plan.result == 'success' && needs.plan.outputs.ui_suites == 'true')) }}
+    if: ${{ !cancelled() && (needs.plan.result == 'skipped' || (needs.plan.result == 'success' && (needs.plan.outputs.ui_suites == 'true' || needs.plan.outputs.fullstack == 'true'))) }}
     runs-on: ${{ github.repository == 'AFK-surf/monoid' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != '' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != 'off' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) || 'ubuntu-24.04' }}
     timeout-minutes: 3
     env:
@@ -1137,6 +1074,12 @@ jobs:
             pion/plugin_sdk/packages/plugin_proto
             pion/base
             pion/rules
+            pion/fullstack
+            pion/station/packages
+            pion/station-main/packages/station_store
+            pion/station-main/packages/station_ops
+            pion/station-main/packages/station_common
+            pion/station-main/packages/station_sys
 
       - name: Read the pinned Pion toolchain from pion/app/TOOLCHAIN
         id: pin
@@ -1211,13 +1154,17 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ~/.cache/pion/cas
-          key: pion-ui-cas-sfapp-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+          key: pion-ui-cas-sfapp-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock', 'pion/fullstack/pion.lock') }}
           restore-keys: |
             pion-ui-cas-sfapp-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
             pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
             pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-
 
+      - uses: ./.github/actions/ensure-sqlite-dev
+        if: needs.plan.result != 'success' || needs.plan.outputs.fullstack == 'true'
+
       - name: Run sfapp smoke + stillfail (11) + sfstorybook (32, 0 upstream-red sig gate)
+        if: needs.plan.result != 'success' || needs.plan.outputs.ui_suites == 'true'
         run: |
           set -euo pipefail
           export MBUI_APP_MOD="$PWD/pion/app"
@@ -1233,6 +1180,7 @@ jobs:
           echo "Phase sfapp smoke + stillfail + sfstorybook: $((T1 - T0))s"
 
       - name: Run sfapp core UI craftsmanship suites (1/1)
+        if: needs.plan.result != 'success' || needs.plan.outputs.ui_suites == 'true'
         run: |
           set -euo pipefail
           export MBUI_APP_MOD="$PWD/pion/app"
@@ -1256,6 +1204,19 @@ jobs:
             --chunk-size 4 --jobs 4
           echo "Phase sfapp ui-craft (1/1): $(( $(date +%s) - T0 ))s"
 
+      # (the app over the real core over the station's own store and reads, one process on one seeded runtime: what a
+      # person does while the Hub's socket is half-dead, judged on what the app draws, 20 seeds each; runs here after
+      # sfapp so both share the same native x64 Pion CAS and keep pion-app-pages-test well under the 3m cap)
+      - name: Run sffullstack (the whole stack's journeys)
+        if: needs.plan.result != 'success' || needs.plan.outputs.fullstack == 'true'
+        run: |
+          set -euo pipefail
+          export MBUI_APP_MOD="$PWD/pion/app"
+          "$PIONC" fetch pion/fullstack >/dev/null
+          T0="$(date +%s)"
+          "$PIONC" test --release pion/fullstack
+          echo "Phase sffullstack: $(( $(date +%s) - T0 ))s"
+
       - name: Check sfapp cache save budget (main / workflow_dispatch)
         id: save-budget
         if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
@@ -1276,7 +1237,7 @@ jobs:
         continue-on-error: true
         with:
           path: ~/.cache/pion/cas
-          key: pion-ui-cas-sfapp-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+          key: pion-ui-cas-sfapp-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock', 'pion/fullstack/pion.lock') }}
 
       - name: Warn if job exceeded 60s budget
         if: always()
