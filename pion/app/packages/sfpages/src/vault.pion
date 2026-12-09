@@ -502,6 +502,7 @@ fn vault_request_asked(rv : Option[codec::Json]) -> settings::Asked {
     cross_vault_name: settings::text(settings::field(rv, "cross"), "vaultName"),
     hosts: settings::strings(rv, "hosts"),
     save_plain: settings::text(rv, "vault") == "plain",
+    mine: settings::flag(rv, "mine"),
   }
 }
 

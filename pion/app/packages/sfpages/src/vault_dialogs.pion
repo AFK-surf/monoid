@@ -127,7 +127,8 @@ fn clear_vault_editors_for(ws : String, vault : String) -> Unit {
 ///|
 /// An item written (Editor): a new one (`editing` None; its kind picked unless `kinds` is false and `kind` says it), or
 /// one opened changed (its row and what it holds); its name and fields, whether agents may ask for it (then how it is
-/// given, where to, under which variable, its longest grant); `vault.putItem`, the dialog staying while it is saved
+/// given, where to, under which variable, its longest grant, and in a personal vault of the viewer's one approval shared
+/// by the chats they start on a station); `vault.putItem`, the dialog staying while it is saved
 /// (refused, why under it); 删除 for one there, asked first. `plain`: the library is not locked, said first.
 pub fn vault_editor_dialog(core : settings::Core, ws : String, vault : String, editing : Option[(codec::Json, codec::Json)], kind? : String, plain? : Bool, kinds? : Bool, targets? : Array[(String, String)], revoked? : signals::Signal[Bool], on_clear_handle? : (() -> Unit) -> Unit, can_pop? : () -> Bool, on_gone? : () -> Unit) -> Unit {
   let kind = match kind { Some(v2) => v2, None => "" }
@@ -167,6 +168,9 @@ pub fn vault_editor_dialog(core : settings::Core, ws : String, vault : String, e
     None => "proxy"
   })
   let lasts : signals::Signal[Int] = signals::signal(collections::arr_search(settings::vault_lasts, settings::text(row, "lasts")).unwrap_or(0))
+  let mine : signals::Signal[Bool] = signals::signal(settings::flag(row, "mine"))
+  // (whether it may be changed here: the vault it goes to a personal one, the viewer its owner)
+  let mine_editable = fn() { vd_mine_editable(core, ws, target_vault()) }
   let error : signals::Signal[String] = signals::signal("")
   let saving : signals::Signal[Bool] = signals::signal(false)
   let file : signals::Signal[(String, String)] = signals::signal((settings::text(settings::field(was, "fields"), "content"), settings::text(settings::field(was, "fields"), "filename")))
@@ -235,7 +239,7 @@ pub fn vault_editor_dialog(core : settings::Core, ws : String, vault : String, e
       shut()
     }))
     v.owns(fn() { active_vault_editors.remove(editor_id) }) |> ignore
-    v.reacts(at_start=false, fn() { (chosen_kind.get(), agent.get(), mode.get(), error.get() != "", file.get().0 != "") }, fn(_) { sf::panel_reshaped_node(v) })
+    v.reacts(at_start=false, fn() { (chosen_kind.get(), agent.get(), mode.get(), error.get() != "", file.get().0 != "", mine_editable()) }, fn(_) { sf::panel_reshaped_node(v) })
     if plain {
       sf::words_node(v, said("web-pages.vault.risk.editor"), fn() { vt_warn_lines }, loc="src/sfpages/vault_dialogs.pion@stillfail") |> ignore
     }
@@ -363,6 +367,10 @@ pub fn vault_editor_dialog(core : settings::Core, ws : String, vault : String, e
           |> ignore
         }, loc="src/sfpages/vault_dialogs.pion@stillfail")
         sf::words_node(o, said("web-pages.vault.editor.lastsNote"), fn() { sf::list_note }, loc="src/sfpages/vault_dialogs.pion@stillfail") |> ignore
+        // (one approval shared by the chats its owner starts on a station: a personal vault's, its owner's alone)
+        o.show(mine_editable, fn(m) {
+          sf::switch_row_node(m, said("web-pages.vault.editor.mine"), fn() { mine.get() }, fn(on) { mine.set(on) }, note=said("web-pages.vault.editor.mineNote"), in_words=true, loc="src/sfpages/vault_dialogs.pion@stillfail")
+        }, loc="src/sfpages/vault_dialogs.pion@stillfail")
       }, loc="src/sfpages/vault_dialogs.pion@stillfail")
     }, loc="src/sfpages/vault_dialogs.pion@stillfail")
     |> ignore
@@ -403,7 +411,7 @@ pub fn vault_editor_dialog(core : settings::Core, ws : String, vault : String, e
       saving.set(true)
       error.set("")
       v.focus_let_go()
-      settings::vault_act(core, ws, "putItem", settings::vault_put_params(signals::untracked(target_vault), row, was, k(), words(), agent.get(), mode.get(), settings::vault_lasts[lasts.get()]), sf::t("web-pages.vault.saveWhat"), done=sf::t("web-pages.vault.saved"), then=fn(_) {
+      settings::vault_act(core, ws, "putItem", settings::vault_put_params(signals::untracked(target_vault), row, was, k(), words(), agent.get(), mode.get(), settings::vault_lasts[lasts.get()], mine?=if signals::untracked(mine_editable) { Some(mine.get()) } else { Option::None }), sf::t("web-pages.vault.saveWhat"), done=sf::t("web-pages.vault.saved"), then=fn(_) {
         saving.set(false)
         dismiss_editor()
       }, failed=fn(err) {
@@ -422,6 +430,13 @@ pub fn vault_editor_dialog(core : settings::Core, ws : String, vault : String, e
     clear_fields()
     on_gone()
   })
+}
+
+///|
+/// Whether an item's `mine` may be changed in vault `vault` of workspace `ws` (`vaultItems`' `mineEditable`: a personal
+/// vault, the viewer its owner), as the core says it now.
+fn vd_mine_editable(core : settings::Core, ws : String, vault : String) -> Bool {
+  settings::flag((core.topic)("vaultItems", collections::ordered_map_from_array([("workspace", settings::str(ws)), ("vault", settings::str(vault))])).get().value, "mineEditable")
 }
 
 ///|
@@ -493,9 +508,11 @@ pub fn vault_about_dialog(core : settings::Core, ws : String, vault : String, ro
     words.set("about", typed.text())
     let mode = if settings::strings(rv, "modes").contains("env") { "env" } else { "proxy" }
     let lasts = if settings::text(rv, "lasts") == "" { "default" } else { settings::text(rv, "lasts") }
+    // (its own approval shared as it was, where the viewer may change it)
+    let mine = if vd_mine_editable(core, ws, vault) { Some(settings::flag(rv, "mine")) } else { Option::None }
     saving.set(true)
     error.set("")
-    settings::vault_act(core, ws, "putItem", settings::vault_put_params(vault, rv, was, k, words, settings::flag(rv, "listed"), mode, lasts), sf::t("web-pages.vault.saveWhat"), done=sf::t("web-pages.vault.saved"), then=fn(_) {
+    settings::vault_act(core, ws, "putItem", settings::vault_put_params(vault, rv, was, k, words, settings::flag(rv, "listed"), mode, lasts, mine?=mine), sf::t("web-pages.vault.saveWhat"), done=sf::t("web-pages.vault.saved"), then=fn(_) {
       saving.set(false)
       shut()
     }, failed=fn(err) {

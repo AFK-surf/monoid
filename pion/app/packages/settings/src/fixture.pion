@@ -49,6 +49,9 @@ struct SettingsFixture {
   mut vault_recover_replaced : Bool
   mut plain_left : Int
   mut vault_waits : Bool
+  /// settings-vault-mine (密钥) and settings-vault-item-mine (GitHub token's page): lin's own items' `mine` changed by
+  /// lin, and r1 offering one approval for lin's chats.
+  mut vault_mine : Bool
   mut vault_own : String
   mut vault_told : Bool
   mut vault_told_again : Bool
@@ -466,6 +469,7 @@ fn fixture_reset() -> Unit {
   fx.vault_recover_replaced = false
   fx.plain_left = 0
   fx.vault_waits = false
+  fx.vault_mine = false
   fx.vault_own = ""
   fx.vault_told = false
   fx.vault_told_again = false
@@ -586,6 +590,32 @@ fn fx_moved(v : codec::Json, add : codec::Json, gone : (codec::Json) -> Bool) ->
       }
       _ => ()
     }
+    _ => ()
+  }
+  v
+}
+
+///|
+/// A request as settings-vault-mine has it: the station offering one approval for lin's own chats there, asked for an
+/// hour idle (as a station asks by default); as it is otherwise.
+fn fx_mine_request(r : codec::Json) -> codec::Json {
+  match r {
+    codec::Json::Object(m) if fx.vault_mine => {
+      m.set("timeoutKind", str("idle"))
+      m.set("timeoutSeconds", codec::Json::Number(3600.0, Option::None))
+      m.set("mine", codec::Json::True)
+    }
+    _ => ()
+  }
+  r
+}
+
+///|
+/// lin's own vault's items as settings-vault-mine has them: their `mine` lin's to change (`mineEditable`); as they
+/// are otherwise.
+fn fx_mine_items(v : codec::Json) -> codec::Json {
+  match v {
+    codec::Json::Object(m) if fx.vault_mine => m.set("mineEditable", codec::Json::True)
     _ => ()
   }
   v
@@ -1244,6 +1274,7 @@ pub fn fixture_page(mode : String) -> String {
     }
     "settings-vault-plain" => fx.plain_left = 2
     "settings-vault-waits" => fx.vault_waits = true
+    "settings-vault-mine" | "settings-vault-item-mine" => fx.vault_mine = true
     // 密钥 with no safe mode: the vault its person's own (not turned on yet, turned on with secrets from before still in
     // plain text, this device to be approved by another trusted device of theirs: its code typed, or their devices set
     // up again elsewhere)
@@ -1546,9 +1577,9 @@ pub fn fixture_page(mode : String) -> String {
     // the page of a connect of another kind, none of its sessions yet
     "settings-connect-comma" | "settings-connect-feishu" | "settings-connect-group" | "settings-connect-auto" | "settings-connect-auto-on" | "settings-connect-comma-auto" | "settings-connect-comma-auto-worker" | "settings-connect-visibility" | "settings-connect-visibility-auto" | "settings-connect-comma-visibility" => "connect:ws1/st1#k1"
     "settings-new-connect" | "settings-new-connect-platform" | "settings-new-connect-platform-hub" | "settings-new-connect-scan" | "settings-new-connect-app" | "settings-new-connect-comma" | "settings-new-connect-platform-group" | "settings-new-connect-group" => "connects"
-    "settings-vault-off" | "settings-vault-elsewhere" | "settings-vault-recover-replaced" | "settings-vault-no-key-code" | "settings-vault-words" | "settings-vault-recover" | "settings-vault-plain" | "settings-vault-waits" | "settings-vault-workspace-create" | "settings-vault-workspace" | "settings-vault-workspace-save-picked" | "settings-vault-workspace-members" | "settings-vault-workspace-requests" | "settings-vault-discover" | "settings-vault-discover-pending" | "settings-vault-devices-dialog" | "settings-vault-own-off" | "settings-vault-own-off-dialog" | "settings-vault-own-tofu-setup" | "settings-vault-own-tofu-setup-dialog" | "settings-vault-own-tofu-confirm" | "settings-vault-own-tofu-confirm-multi" | "settings-vault-own-on" | "settings-vault-own-outside" | "settings-vault-own-finding" | "settings-vault-own-code" | "settings-vault-own-replaced" | "settings-vault-own-told" | "settings-vault-own-told-code" | "settings-vault-own-told-again" | "settings-vault-own-replaced-undo" | "settings-vault-confirm" | "settings-vault-syncing" | "settings-vault-waiting" | "settings-vault-waiting-was" | "settings-vault-replaced" | "settings-vault-replaced-was" => "vault"
+    "settings-vault-off" | "settings-vault-elsewhere" | "settings-vault-recover-replaced" | "settings-vault-no-key-code" | "settings-vault-words" | "settings-vault-recover" | "settings-vault-plain" | "settings-vault-waits" | "settings-vault-mine" | "settings-vault-workspace-create" | "settings-vault-workspace" | "settings-vault-workspace-save-picked" | "settings-vault-workspace-members" | "settings-vault-workspace-requests" | "settings-vault-discover" | "settings-vault-discover-pending" | "settings-vault-devices-dialog" | "settings-vault-own-off" | "settings-vault-own-off-dialog" | "settings-vault-own-tofu-setup" | "settings-vault-own-tofu-setup-dialog" | "settings-vault-own-tofu-confirm" | "settings-vault-own-tofu-confirm-multi" | "settings-vault-own-on" | "settings-vault-own-outside" | "settings-vault-own-finding" | "settings-vault-own-code" | "settings-vault-own-replaced" | "settings-vault-own-told" | "settings-vault-own-told-code" | "settings-vault-own-told-again" | "settings-vault-own-replaced-undo" | "settings-vault-confirm" | "settings-vault-syncing" | "settings-vault-waiting" | "settings-vault-waiting-was" | "settings-vault-replaced" | "settings-vault-replaced-was" => "vault"
     "settings-vault-items" | "settings-vault-add" | "settings-vault-editor" | "settings-vault-workspace-editor" => "vault-items"
-    "settings-vault-item" | "settings-vault-item-cross" => "vault-item:v1#it1"
+    "settings-vault-item" | "settings-vault-item-cross" | "settings-vault-item-mine" => "vault-item:v1#it1"
     "settings-decisions" => "decisions-settings"
     "settings-completion" => "completion"
     "settings-policy" | "settings-policy-text" | "settings-policy-option" => "policy:ws1/st1"
@@ -3450,7 +3481,7 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
       codec::Json::Array([])
     } else {
       let reqs = [
-        obj([("id", str("r1")), ("vault", str("v1")), ("vaultName", str("林的库")), ("item", str("it1")), ("itemName", str("GitHub token")), ("session", str("s-c1")), ("station", str("st1")), ("chat", str("c1")), ("mode", str("proxy")), ("reason", str("要把发布清单推到仓库")), ("command", str("git push origin main")), ("hosts", codec::Json::Array([codec::Json::String("api.github.com")])), ("howText", str("代理 · 限 api.github.com")), ("at", codec::Json::Number(0.0, Option::None))]),
+        fx_mine_request(obj([("id", str("r1")), ("vault", str("v1")), ("vaultName", str("林的库")), ("item", str("it1")), ("itemName", str("GitHub token")), ("session", str("s-c1")), ("station", str("st1")), ("chat", str("c1")), ("mode", str("proxy")), ("reason", str("要把发布清单推到仓库")), ("command", str("git push origin main")), ("hosts", codec::Json::Array([codec::Json::String("api.github.com")])), ("howText", str("代理 · 限 api.github.com")), ("at", codec::Json::Number(0.0, Option::None))])),
       ]
       if fx.vault_workspace == "has" {
         reqs.push(obj([("id", str("r-ws-save")), ("vault", str("v1")), ("vaultName", str("林的库")), ("item", str("")), ("itemName", str("Sentry DSN")), ("session", str("s-c1")), ("station", str("st1")), ("chat", str("c1")), ("mode", str("env")), ("reason", str("存入错误上报配置")), ("howText", str("环境变量 · SENTRY_DSN")), ("save", obj([("kind", str("token"))])), ("at", codec::Json::Number(0.0, Option::None))]))
@@ -3484,7 +3515,7 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
     })))),)
 
     "vaultItems" =>
-    Some(fx_moved(obj([("vault", str("v1")), ("name", str("林的库")), ("open", codec::Json::False), ("items", codec::Json::Array([obj([("id", str("it1")), ("version", codec::Json::Number(1.0, Option::None)), ("at", codec::Json::Number(0.0, Option::None)), ("name", str("GitHub token")), ("kind", str("token")), ("listed", codec::Json::True), ("modes", codec::Json::Array([codec::Json::String("proxy")])), ("hosts", codec::Json::Array([codec::Json::String("api.github.com")])), ("lastUse", obj([("at", stamp_of("昨天")), ("session", str("s-c1")), ("chatTitle", str("修 CI")), ("mode", str("proxy")), ("hosts", codec::Json::Array([]))])), ("kindText", str("Token")), ("shut", codec::Json::Array([obj([("key", str("value")), ("label", str("值")), ("value", str("••••••••••••••••••••")), ("secret", codec::Json::True), ("mono", codec::Json::True)])])), ("agentText", str("允许 agent 申请 · 代理 · api.github.com")), ("lineText", str("代理 · api.github.com · 昨天在「修 CI」用过")), ("howText", str("代理 · 限 api.github.com")), ("lastsText", str("跟随默认 · 直到对话归档"))]), obj([("id", str("it2")), ("version", codec::Json::Number(1.0, Option::None)), ("at", codec::Json::Number(0.0, Option::None)), ("name", str("部署机")), ("kind", str("ssh_key")), ("listed", codec::Json::True), ("modes", codec::Json::Array([codec::Json::String("ssh")])), ("hosts", codec::Json::Array([])), ("kindText", str("SSH 密钥")), ("shut", codec::Json::Array([obj([("key", str("private_key")), ("label", str("私钥")), ("value", str("••••••••••••••••••••")), ("secret", codec::Json::True), ("mono", codec::Json::True)])])), ("agentText", str("允许 agent 申请 · ssh-agent")), ("lineText", str("ssh-agent")), ("howText", str("ssh-agent")), ("lastsText", str("跟随默认 · 直到对话归档"))]), obj([("id", str("it3")), ("version", codec::Json::Number(1.0, Option::None)), ("at", codec::Json::Number(0.0, Option::None)), ("kind", str("login")), ("listed", codec::Json::False), ("modes", codec::Json::Array([])), ("hosts", codec::Json::Array([])), ("kindText", str("登录")), ("shut", codec::Json::Array([obj([("key", str("username")), ("label", str("用户名")), ("value", str("••••••••••")), ("secret", codec::Json::False), ("mono", codec::Json::False)]), obj([("key", str("password")), ("label", str("密码")), ("value", str("••••••••••••")), ("secret", codec::Json::True), ("mono", codec::Json::True)])])), ("agentText", str("仅自己可见")), ("lineText", str("仅自己可见")), ("howText", str("")), ("lastsText", str("跟随默认 · 直到对话归档"))])]))]), obj([("id", str("it4")), ("version", codec::Json::Number(1.0, Option::None)), ("at", codec::Json::Number(0.0, Option::None)), ("name", str("OpenAI key")), ("kind", str("token")), ("listed", codec::Json::True), ("modes", codec::Json::Array([codec::Json::String("proxy")])), ("hosts", codec::Json::Array([codec::Json::String("api.openai.com")])), ("kindText", str("Token")), ("shut", codec::Json::Array([])), ("agentText", str("允许 agent 申请 · 代理 · api.openai.com")), ("lineText", str("代理 · api.openai.com")), ("howText", str("代理 · 限 api.openai.com")), ("lastsText", str("跟随默认 · 直到对话归档"))]), fn(x) { text(Some(x), "id") == "it1" }),)
+    Some(fx_mine_items(fx_moved(obj([("vault", str("v1")), ("name", str("林的库")), ("open", codec::Json::False), ("items", codec::Json::Array([obj([("id", str("it1")), ("version", codec::Json::Number(1.0, Option::None)), ("at", codec::Json::Number(0.0, Option::None)), ("name", str("GitHub token")), ("kind", str("token")), ("listed", codec::Json::True), ("modes", codec::Json::Array([codec::Json::String("proxy")])), ("hosts", codec::Json::Array([codec::Json::String("api.github.com")])), ("lastUse", obj([("at", stamp_of("昨天")), ("session", str("s-c1")), ("chatTitle", str("修 CI")), ("mode", str("proxy")), ("hosts", codec::Json::Array([]))])), ("kindText", str("Token")), ("shut", codec::Json::Array([obj([("key", str("value")), ("label", str("值")), ("value", str("••••••••••••••••••••")), ("secret", codec::Json::True), ("mono", codec::Json::True)])])), ("agentText", str("允许 agent 申请 · 代理 · api.github.com")), ("lineText", str("代理 · api.github.com · 昨天在「修 CI」用过")), ("howText", str("代理 · 限 api.github.com")), ("lastsText", str("跟随默认 · 直到对话归档"))]), obj([("id", str("it2")), ("version", codec::Json::Number(1.0, Option::None)), ("at", codec::Json::Number(0.0, Option::None)), ("name", str("部署机")), ("kind", str("ssh_key")), ("listed", codec::Json::True), ("modes", codec::Json::Array([codec::Json::String("ssh")])), ("hosts", codec::Json::Array([])), ("kindText", str("SSH 密钥")), ("shut", codec::Json::Array([obj([("key", str("private_key")), ("label", str("私钥")), ("value", str("••••••••••••••••••••")), ("secret", codec::Json::True), ("mono", codec::Json::True)])])), ("agentText", str("允许 agent 申请 · ssh-agent")), ("lineText", str("ssh-agent")), ("howText", str("ssh-agent")), ("lastsText", str("跟随默认 · 直到对话归档"))]), obj([("id", str("it3")), ("version", codec::Json::Number(1.0, Option::None)), ("at", codec::Json::Number(0.0, Option::None)), ("kind", str("login")), ("listed", codec::Json::False), ("modes", codec::Json::Array([])), ("hosts", codec::Json::Array([])), ("kindText", str("登录")), ("shut", codec::Json::Array([obj([("key", str("username")), ("label", str("用户名")), ("value", str("••••••••••")), ("secret", codec::Json::False), ("mono", codec::Json::False)]), obj([("key", str("password")), ("label", str("密码")), ("value", str("••••••••••••")), ("secret", codec::Json::True), ("mono", codec::Json::True)])])), ("agentText", str("仅自己可见")), ("lineText", str("仅自己可见")), ("howText", str("")), ("lastsText", str("跟随默认 · 直到对话归档"))])]))]), obj([("id", str("it4")), ("version", codec::Json::Number(1.0, Option::None)), ("at", codec::Json::Number(0.0, Option::None)), ("name", str("OpenAI key")), ("kind", str("token")), ("listed", codec::Json::True), ("modes", codec::Json::Array([codec::Json::String("proxy")])), ("hosts", codec::Json::Array([codec::Json::String("api.openai.com")])), ("kindText", str("Token")), ("shut", codec::Json::Array([])), ("agentText", str("允许 agent 申请 · 代理 · api.openai.com")), ("lineText", str("代理 · api.openai.com")), ("howText", str("代理 · 限 api.openai.com")), ("lastsText", str("跟随默认 · 直到对话归档"))]), fn(x) { text(Some(x), "id") == "it1" })),)
     "profiles" => {
       let row = fn(p : codec::Json) -> codec::Json {
         // how it is, as the core says it (views/profiles.ts stateOf): its trouble, in its check's words where the check
@@ -3883,6 +3914,9 @@ pub fn fixture_call(name : String, params : codec::Json) -> Option[Result[codec:
       Some(Ok(obj([("cancelled", codec::Json::True)])))
     }
     "vault.putItem" => Some(Ok(obj([("id", str("it-new"))])))
+    // (GitHub token opened, so its editor comes: settings-vault-item-mine's 编辑)
+    "vault.open" if fx.vault_mine =>
+    Some(Ok(obj([("plain", obj([("kind", str("token")), ("name", str("GitHub token")), ("fields", obj([("value", str("ghp_fixture"))])), ("domains", codec::Json::Array([])), ("notes", str(""))])), ("shown", codec::Json::Array([obj([("key", str("value")), ("label", str("值")), ("value", str("ghp_fixture")), ("secret", codec::Json::True), ("mono", codec::Json::True)])]))])))
     // the new device turned away, or its prompt closed: no longer shown
     // the new device turned away, or its prompt closed: no longer shown
     "lockPrompt.deny" | "lockPrompt.hide" => {

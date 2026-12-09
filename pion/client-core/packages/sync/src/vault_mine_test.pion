@@ -1,0 +1,167 @@
+// One approval shared by the chats its owner starts on a station (`mine`), 1:1 with `client/core-ts/test/vault.test.ts`'s
+// tests of it, through the public `handle_wire` entry on `vault_flow_test.pion`'s stand-in station and host: an item's
+// listing marked so and signed, cleared by its key going, refused where it is not `true` or its vault is shared; a
+// request the station offers it for shown so and approved so for the chat with a timeout (inside what is signed),
+// refused otherwise, never dropped. Every check is a `panic` of its own (`vt_must`).
+
+import "base_codec"
+import "effect"
+import "i18n"
+import "vault_core"
+
+fn vm_listing(mine : String) -> String {
+  "{\"name\":\"gh\",\"kind\":\"token\",\"modes\":[\"env\"],\"hosts\":[\"api.github.com\"]" + mine + "}"
+}
+
+fn vm_put(core : ClientCore, n : Int, vid : String, id : String, mine : String) -> base_codec::Json {
+  vt_call(core, n, "vault.putItem", "{" + vt_ws() + ",\"vault\":\"" + vid + "\"" + id + ",\"plain\":{\"kind\":\"token\",\"name\":\"GitHub\",\"fields\":{\"value\":\"ghp_x\"}},\"listing\":" + vm_listing(mine) + "}")
+}
+
+/// The rows under `key` anywhere in `j`, by their `id`.
+fn vm_rows(j : base_codec::Json, key : String, out : Array[base_codec::Json]) -> Unit {
+  match j {
+    base_codec::Json::Obj(fs) => {
+      for f in fs {
+        let (k, v) = f
+        match v {
+          base_codec::Json::Arr(xs) => {
+            for x in xs {
+              if k == key {
+                out.push(x)
+              } else {
+                vm_rows(x, key, out)
+              }
+            }
+          }
+          _ => vm_rows(v, key, out)
+        }
+      }
+    }
+    base_codec::Json::Arr(xs) => {
+      for x in xs {
+        vm_rows(x, key, out)
+      }
+    }
+    _ => ()
+  }
+}
+
+fn vm_parse(t : String) -> base_codec::Json {
+  match base_codec::json_parse(t) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(_) => panic("not JSON: " + t)
+  }
+}
+
+fn vm_items(core : ClientCore, n : Int, vid : String) -> String {
+  let _ = vt_topic(core, n, "vaultItems", ",\"vault\":\"" + vid + "\"")
+  let _ = core.rt.run_ready()
+  vt_topic(core, n + 1, "vaultItems", ",\"vault\":\"" + vid + "\"")
+}
+
+test "vault mine: an item its owner shares across their own chats is listed so and signed, cleared by its key going; a request the station offers it for approved so for the chat with a timeout, refused otherwise" {
+  let rt = effect::Runtime::new()
+  let st = VtStation::new()
+  let h = VtHost::new()
+  let core = vt_core(rt, "vm-mine", st, h)
+  let _ = vt_topic(core, 1, "vaults", "")
+  let _ = rt.run_ready()
+  let vid = vt_made(core, st)
+  let item = vj_text(vt_ok(vm_put(core, 11, vid, "", ",\"mine\":true")), "id")
+  let marked = vk_station_item(st, vid)
+  vt_must(vault_core::signed_ok(codec_to_form(marked), vault_core::tag_item), "signed")
+  vt_must(vj_true(vj_or_null(base_codec::json_get(marked, "listing")), "mine"), "its listing says it: " + base_codec::json_stringify(marked))
+  let shown = vm_items(core, 12, vid)
+  vt_must(shown.contains("\"mine\":true") && shown.contains("\"mineEditable\":true"), "the item says it, its owner may change it: " + shown)
+  // Cleared: the listing's key goes, signed as any version.
+  let _ = vt_ok(vm_put(core, 14, vid, ",\"id\":\"" + item + "\"", ",\"mine\":false"))
+  let cleared = vk_station_item(st, vid)
+  vt_must(vault_core::signed_ok(codec_to_form(cleared), vault_core::tag_item), "signed again")
+  vt_must(vj_num(cleared, "version") == 1L && base_codec::json_get(vj_or_null(base_codec::json_get(cleared, "listing")), "mine").is_none(), "its key gone: " + base_codec::json_stringify(cleared))
+  let again = vm_items(core, 15, vid)
+  vt_must(!again.contains("\"mine\":true") && again.contains("\"mineEditable\":true"), "not shown once cleared: " + again)
+  let bad = vm_put(core, 17, vid, ",\"id\":\"" + item + "\"", ",\"mine\":\"yes\"")
+  vt_must(vt_code(bad) == "invalid_params" && base_codec::json_stringify(bad).contains("listing: mine is true or absent"), "not a boolean: " + base_codec::json_stringify(bad))
+  let _ = vt_ok(vm_put(core, 18, vid, ",\"id\":\"" + item + "\"", ",\"mine\":true"))
+
+  // The request row says what the station offered, only where it did.
+  let timeout = base_codec::json_obj([("kind", base_codec::json_str("idle")), ("seconds", base_codec::json_int(3600))])
+  let request = fn(rid : String, mine : Bool) -> base_codec::Json {
+    let extra : Array[(String, base_codec::Json)] = [("timeout", timeout), ("hosts", base_codec::json_arr([base_codec::json_str("api.github.com")]))]
+    if mine {
+      extra.push(("mine", base_codec::json_bool(true)))
+    }
+    vault_merge(b6b3c_request(rid, vid, item, []), extra)
+  }
+  for q in [request("r_m", true), request("r_n", false), request("r_o", true)] {
+    st.requests.push(q)
+    core.station_memory_told(vt_addr(), "vault-request", q)
+  }
+  let _ = rt.run_ready()
+  let rows : Array[base_codec::Json] = []
+  let page = vt_topic(core, 20, "vaults", "")
+  vm_rows(vm_parse(page), "requests", rows)
+  let mut said = ""
+  for id in ["r_m", "r_n", "r_o"] {
+    for r in rows {
+      if vj_text(r, "id") == id {
+        said = said + id + "=" + base_codec::json_stringify(vj_or_null(base_codec::json_get(r, "mine"))) + ","
+      }
+    }
+  }
+  vt_must(said == "r_m=true,r_n=null,r_o=true,", "offered where it was: " + said + " / " + page)
+
+  // Refused, never dropped: a request not offering it, another scope, no timeout, not a boolean.
+  let t = ",\"timeout\":{\"kind\":\"idle\",\"seconds\":3600}"
+  let args = "{" + vt_ws() + ",\"request\":"
+  let refusals = [
+    vt_call(core, 21, "vault.approve", args + "\"r_n\",\"scope\":\"chat\"" + t + ",\"mine\":true}"),
+    vt_call(core, 22, "vault.approve", args + "\"r_m\",\"scope\":\"hour\"" + t + ",\"mine\":true}"),
+    vt_call(core, 23, "vault.approve", args + "\"r_m\",\"scope\":\"chat\",\"mine\":true}"),
+    vt_call(core, 24, "vault.approve", args + "\"r_m\",\"scope\":\"chat\"" + t + ",\"mine\":\"yes\"}"),
+  ]
+  for r in refusals {
+    vt_must(vt_code(r) == "invalid_params", "refused: " + base_codec::json_stringify(r))
+  }
+  vt_must(base_codec::json_stringify(refusals[3]).contains("mine: a boolean") && base_codec::json_stringify(refusals[0]).contains("mine: only where its request offers it, for the chat, with a timeout"), "in the TypeScript core's words")
+  vt_must(st.count("POST /vault/grants") == 0, "nothing granted")
+
+  let _ = vt_ok(vt_call(core, 25, "vault.approve", args + "\"r_m\",\"scope\":\"chat\"" + t + ",\"mine\":true}"))
+  let grant = vs_body(st, "POST /vault/grants")
+  vt_must(vault_core::signed_ok(codec_to_form(grant), vault_core::tag_grant), "mine is inside what is signed: " + base_codec::json_stringify(grant))
+  vt_must(vj_text(grant, "request") == "r_m" && vj_text(grant, "scope") == "chat" && vj_true(grant, "mine") && vj_num(grant, "exp") - vj_num(grant, "at") == 3600L, "granted so: " + base_codec::json_stringify(grant))
+  vt_must(base_codec::json_stringify(vj_or_null(base_codec::json_get(grant, "timeout"))) == base_codec::json_stringify(timeout), "with its timeout")
+  let kept : Array[(String, base_codec::Json)] = []
+  for f in vj_fields(Some(grant)) {
+    if f.0 != "mine" {
+      kept.push(f)
+    }
+  }
+  let without = base_codec::json_obj(kept)
+  vt_must(!vault_core::signed_ok(codec_to_form(without), vault_core::tag_grant), "taken out, the signature no longer holds")
+  vt_must(vs_granted(grant, "r_m").contains("ghp_x"), "sealed to the request's box")
+
+  // Offered but not chosen: approved as before, with no `mine`.
+  let _ = vt_ok(vt_call(core, 26, "vault.approve", args + "\"r_o\",\"scope\":\"chat\"" + t + "}"))
+  let plain = vs_body(st, "POST /vault/grants")
+  vt_must(vault_core::signed_ok(codec_to_form(plain), vault_core::tag_grant) && vj_text(plain, "request") == "r_o" && base_codec::json_get(plain, "mine").is_none(), "no mine: " + base_codec::json_stringify(plain))
+}
+
+test "vault mine: a shared workspace vault's item is never shared across a person's chats: refused in their words, not offered as changeable" {
+  let rt = effect::Runtime::new()
+  let st = VtStation::new()
+  let h = VtHost::new()
+  let core = vt_core(rt, "vm-team", st, h)
+  let _ = vt_topic(core, 1, "vaults", "")
+  let _ = rt.run_ready()
+  let _ = vt_made(core, st)
+  let team = vj_text(vt_ok(vt_call(core, 30, "vault.create", "{" + vt_ws() + ",\"name\":\"Team\",\"scope\":\"workspace\",\"members\":[\"u-alice\"]}")), "id")
+  let before = st.count("PUT /vault/items")
+  let refused = vm_put(core, 31, team, "", ",\"mine\":true")
+  let err = vj_or_null(base_codec::json_get(refused, "error"))
+  vt_must(vt_code(refused) == "vault_mine_shared" && vj_text(err, "message") == i18n::tr(core.lang, "core-misc.vault.mineShared"), "refused in their words: " + base_codec::json_stringify(refused))
+  vt_must(st.count("PUT /vault/items") == before, "nothing written")
+  let _ = vt_ok(vm_put(core, 32, team, "", ""))
+  let shown = vm_items(core, 33, team)
+  vt_must(shown.contains("\"items\":[{") && !shown.contains("mineEditable") && !shown.contains("\"mine\":true"), "not offered as changeable: " + shown)
+}

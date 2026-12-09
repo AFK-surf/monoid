@@ -232,6 +232,15 @@ export class Keeper {
       ? (vault.members.includes(expectedSub) ? by.find((s) => s.sub === expectedSub) : undefined)
       : by.find((s) => vault.members.includes(s.sub));
     if (matched === undefined) return "a grant is signed by a vault member's device in the lock";
+    // For all its owner's chats on this station (`mine`): only as the station offered it, for the item its owner shares
+    // so, for the chat with a timeout, and approved by the vault's owner.
+    if (g.mine !== undefined) {
+      if (g.mine !== true) return "mine is true or absent";
+      if (request.mine !== true) return "this request was not offered for all your chats; approve it for this chat";
+      if (item.listing.mine !== true || vault.scope === "workspace") return "the item is not shared with its owner's chats";
+      if (g.scope !== "chat" || g.timeout === undefined) return "an approval for all your chats is for the chat, with a timeout";
+      if (matched.sub !== vault.owner) return "only the vault's owner approves for all their chats";
+    }
     if (!signedOk(g, TAG.grant)) return "the grant's signature is invalid";
     const box = this.#boxes.get(request.id);
     if (box === undefined) return "this station no longer holds the request's box (it restarted): ask again";
@@ -251,6 +260,39 @@ export class Keeper {
       this.#hold({ request: { ...request, status: "granted" }, grant: checked, secret, uses: 0, signer });
       return null;
     };
+  }
+
+  /// A grant its owner approved for all their chats (`mine`) that another of their chats may use as it is now: of `ws`'s
+  /// `vault` and `item`, given by `mode` to all of `hosts`, signed by `sub`'s device, still good (not ended, revoked or run
+  /// out); of several, the one that lasts longest. Any chat's, one itself reused too.
+  source(d: { ws: string; vault: string; item: string; mode: Mode; hosts: string[]; sub: string }): Held | null {
+    let best: Held | null = null;
+    for (const h of [...this.#held.values()]) {
+      const g = h.grant;
+      if (g.mine !== true || g.scope !== "chat" || g.timeout === undefined || h.signer?.sub !== d.sub) continue;
+      if (h.request.ws !== d.ws || h.request.vault !== d.vault || h.request.item !== d.item || g.mode !== d.mode) continue;
+      if (h.request.runOn !== undefined || h.request.cross !== undefined) continue;
+      if (!d.hosts.every((x) => g.hosts.includes(x) || (!x.startsWith("*.") && hostAllowed(x, g.hosts)))) continue;
+      if (!this.active(h.request.session, h.request.id)) continue;
+      if (best === null || (h.until ?? g.exp) > (best.until ?? best.grant.exp)) best = h;
+    }
+    return best;
+  }
+
+  /// Holds for `request` (a chat of the same owner, `mine`) what `source` holds: its opened secret, its signer (so a
+  /// revoked device or vault ends it as it ends the source), for the chat with the source's timeout. No signature and no
+  /// seal: it was never sent. Idle, it lasts its timeout from now; fixed, until the source's end; never past 30 days.
+  reuse(source: Held, request: Request): string | null {
+    const s = source.grant;
+    if (s.mine !== true || s.timeout === undefined || source.signer === undefined) return "not a grant for all its owner's chats";
+    if (request.mode === "browse" || request.mode !== s.mode) return "not the grant's mode";
+    const now = this.#now();
+    const end = s.timeout.kind === "idle" ? now + s.timeout.seconds : (source.until ?? s.exp);
+    const exp = Math.min(end, now + LASTS.chat);
+    if (exp <= now) return "the grant ran out";
+    const grant = { v: 1, ws: request.ws, request: request.id, vault: request.vault, item: request.item, mode: s.mode, hosts: request.hosts ?? [], scope: "chat", exp, timeout: { ...s.timeout }, mine: true, secret: "", at: now } as unknown as Grant;
+    this.#hold({ request: { ...request, status: "granted" }, grant, secret: structuredClone(source.secret), uses: 0, signer: { ...source.signer } });
+    return null;
   }
 
   /// Takes `grant` for `request` (of `item` in `vault`, as the lock has it now); why not, or null when taken.

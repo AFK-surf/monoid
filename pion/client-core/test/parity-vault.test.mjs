@@ -895,3 +895,104 @@ test("views/vault.ts: grants' times, an approval's timeout, a request gone, what
   }
   counts.decide = n;
 });
+
+test("views/vault.ts and decisions.ts: one approval shared by its owner's chats (mine): a listing given, a request's offer and row, the approval's checks, the card, and a grant signed with it, as the TypeScript core has them", async () => {
+  const vaultTs = fs.readFileSync(path.join(repoRoot, "client/core-ts/src/views/vault.ts"), "utf8");
+  const take = (start, endMark) => {
+    const at = vaultTs.indexOf(start);
+    assert.ok(at >= 0, `${start} found`);
+    return vaultTs.slice(at, vaultTs.indexOf(endMark, at) + endMark.length);
+  };
+  // `approve`'s two `mine` checks as they are written there, their conditions run over the same values
+  const condOf = (line) => line.slice(line.indexOf("if (") + 4, line.lastIndexOf(") return yield*"));
+  const asked = condOf(take("      if (mine && (!mineOffered(", "with a timeout\"));"));
+  const own = condOf(take("      if (mine && (v.scope === \"workspace\"", "of the approver's own\"));"));
+  const src = [
+    "const PLAIN = \"plain\";",
+    take("const KINDS =", ";\n"),
+    take("const ABOUT_MOST =", ";\n"),
+    take("const MODES =", ";\n"),
+    take("function listingOf(", "\n}\n"),
+    take("function mineOffered(", "\n}\n"),
+    `function mineRefused(mine, asked, scope, timeoutValue) { return ${asked}; }`,
+    `function mineNotOwn(mine, v, who, r) { return ${own}; }`,
+  ].join("\n");
+  class CoreError { constructor(code, message) { this.code = code; this.message = message; } static invalid(m) { return new CoreError("invalid_params", m); } }
+  const js = `${module.stripTypeScriptTypes(`type J = any; type Listing = any; type Request = any;\n${src}\n`)}\nreturn { listingOf, mineOffered, mineRefused, mineNotOwn };`;
+  const ts = new Function("CoreError", "t", "isObject", "arr", "SCOPES", js)(
+    CoreError,
+    (k, p) => (p ? `${k} ${JSON.stringify(p)}` : k),
+    (v) => typeof v === "object" && v !== null && !Array.isArray(v),
+    (v) => (Array.isArray(v) ? v : []),
+    crypto.SCOPES,
+  );
+  let n = 0;
+  // A listing given: `mine` kept where exactly true, dropped where false, null or absent, refused otherwise.
+  const listing = { name: "gh", kind: "token", modes: ["proxy", "x"], hosts: ["api.github.com", 3], env: "GH_TOKEN", lasts: "chat", about: " notes " };
+  for (const mine of [undefined, true, false, null, "yes", 1, 0, {}, []]) {
+    const given = mine === undefined ? listing : { ...listing, mine };
+    const want = tsTry(() => ts.listingOf(given));
+    const r = await rpc.raw("vc.listingOf", { listing: given });
+    if ("err" in want) assert.equal(r.err, `${want.err.code}: ${want.err.message}`, `listing mine ${JSON.stringify(mine)}`);
+    else assert.deepEqual(r.ok, want.ok ?? null, `listing mine ${JSON.stringify(mine)}`);
+    n++;
+  }
+  // A request's offer: the row says it where `mineOffered` does, and the approval's checks refuse as `approve` does.
+  const base = { id: "r1", ws: "w1", vault: "v_1", item: "i_1", session: "s", chat: "c", mode: "proxy", reason: "r", hosts: ["a.com"], box: "x", at: 1, status: "pending", mine: true };
+  const requests = [base, { ...base, mine: false }, { ...base, mine: "true" }, { ...base, mine: undefined }, { ...base, vault: "plain" }, { ...base, mode: "browse" }, { ...base, mode: "env" },
+    { ...base, cross: { workspace: "w2", workspaceName: "Two", vaultName: "T" } }, { ...base, cross: null }, { ...base, browse: {} }, { ...base, save: { kind: "token" } }, { ...base, save: null },
+    { ...base, save: false }, { ...base, describe: { name: "n", about: "", was: { name: "o" } } }, { ...base, describe: "" }, { ...base, remove: { name: "n" } }, { ...base, remove: 0 }, { ...base, remove: 1 }];
+  const vaults = [{ id: "v_1", owner: "u-a" }, { id: "v_1", owner: "u-a", scope: "workspace" }, { id: "v_1", owner: "u-b" }, { id: "v_1" }];
+  for (const r of requests) {
+    const offered = ts.mineOffered(r);
+    assert.equal(await rpc.ok("vc.mineOffered", { r }), offered, `offered ${JSON.stringify(r)}`);
+    assert.equal(await rpc.ok("vc.requestRowMine", { r }), offered ? true : null, `row ${JSON.stringify(r)}`);
+    for (const scope of ["once", "hour", "chat"]) {
+      for (const timeout of [undefined, null, { kind: "idle", seconds: 60 }]) {
+        const refused = ts.mineRefused(true, { r }, scope, timeout);
+        assert.equal(await rpc.ok("vc.mineApprovable", { r, scope, ...(timeout !== undefined ? { timeout } : {}) }), !refused, `approvable ${scope} ${JSON.stringify(timeout)} ${JSON.stringify(r)}`);
+        n++;
+      }
+    }
+    for (const v of vaults) {
+      assert.equal(await rpc.ok("vc.mineOwnVault", { v, sub: "u-a", r }), !ts.mineNotOwn(true, v, { sub: "u-a" }, r), `own ${JSON.stringify(v)} ${JSON.stringify(r)}`);
+      n++;
+    }
+    n += 2;
+  }
+  // The card: `mine` passes on only for a use, as `cardShown`'s `vaultAsk` says it.
+  setCurrent("en");
+  const { cardShown } = await import("../../../client/core-ts/src/decisions.ts");
+  const card = { request: "r1", name: "gh", reason: "deploy", mode: "proxy", hosts: ["api.github.com"], timeout: { kind: "idle", seconds: 600 } };
+  const extras = [{}, { mine: true }, { mine: false }, { mine: "yes" }, { mine: true, save: { kind: "token" } }, { mine: true, describe: { name: "n", about: "" } }, { mine: true, remove: {} },
+    { mine: true, browse: {} }, { mine: true, cross: { workspace: "w2", workspaceName: "Two", vaultName: "T" } }, { mine: true, save: null }, { mine: true, station: "Box", command: "gh pr" }];
+  for (const extra of extras) {
+    const vault = { ...card, ...extra };
+    const want = cardShown({ type: "options", vault }).vaultAsk ?? null;
+    const got = await rpc.ok("vc.vaultAsk", { vault });
+    assert.equal(got?.mine ?? null, want?.mine ?? null, `card mine ${JSON.stringify(extra)}`);
+    if (extra.save === undefined && extra.describe === undefined && extra.remove === undefined && extra.browse === undefined && extra.cross === undefined) assert.deepEqual(got, want, `card ${JSON.stringify(extra)}`);
+    n++;
+  }
+  // A grant with `mine` inside what is signed: signed by each core, checked by the other, the bytes the same.
+  const rng = makeRng(11294);
+  for (let i = 0; i < 6; i++) {
+    const seed = rng.bytes(32);
+    const signer = { id: `ed25519:${toHex(ed25519.getPublicKey(seed))}`, signBytes: (b) => toHex(ed25519.sign(b, seed)) };
+    const timeout = { kind: rng.pick(["idle", "fixed"]), seconds: rng.int(1, 2592000) };
+    const grant = { v: 1, ws: `w${i}`, request: `r_${i}`, vault: "v_1", item: "i_1", mode: "proxy", hosts: ["api.github.com"], scope: "chat", exp: 1000 + timeout.seconds, timeout, mine: true, secret: "s", at: 1000 };
+    const tsSigned = crypto.sign(grant, crypto.TAG.grant, signer);
+    const piSigned = await rpc.ok("vc.signRecord", { seedHex: toHex(seed), tag: crypto.TAG.grant, record: grant });
+    assert.deepEqual(piSigned, tsSigned, "the same grant signed the same");
+    assert.equal(await rpc.ok("vc.signedBytes", { record: tsSigned, tag: crypto.TAG.grant }), toHex(crypto.signedBytes(tsSigned, crypto.TAG.grant)));
+    assert.equal(await rpc.ok("vc.signedOk", { record: tsSigned, tag: crypto.TAG.grant }), true, "the TypeScript core's grant checks out here");
+    assert.equal(crypto.signedOk(piSigned, crypto.TAG.grant), true, "this core's grant checks out there");
+    const { mine: _, ...without } = tsSigned;
+    for (const r of [without, { ...tsSigned, mine: false }]) {
+      assert.equal(await rpc.ok("vc.signedOk", { record: r, tag: crypto.TAG.grant }), crypto.signedOk(r, crypto.TAG.grant));
+      assert.equal(crypto.signedOk(r, crypto.TAG.grant), false, "mine changed, the signature no longer holds");
+    }
+    n += 6;
+  }
+  counts.mine = n;
+});

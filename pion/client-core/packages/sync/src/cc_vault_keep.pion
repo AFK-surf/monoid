@@ -429,7 +429,7 @@ fn ClientCore::vault_keep_saved_in(
     }
     let grant = if vj_text(r, "box").length() > 0 {
       let t = if grant_scope == "hour" { Some(base_codec::json_obj([("kind", base_codec::json_str("idle")), ("seconds", base_codec::json_int(3600))])) } else { None }
-      match self.vault_grant(ws, r, vid, iid, mode, hosts, grant_scope, t, None, text, vj_text(r, "box")) {
+      match self.vault_grant(ws, r, vid, iid, mode, hosts, grant_scope, t, None, false, text, vj_text(r, "box")) {
         Ok(g) => Some(g)
         Err(e) => {
           k(Err(e))

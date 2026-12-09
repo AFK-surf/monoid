@@ -11,6 +11,7 @@ fn current_listing(db : sql_db::Db, ws : String, g : Lease) -> Result[Item, Gran
   } else {
     let (local, members) = locked_item(db, ws, g.vault, g.item)?
     if !members.contains(g.signer) { return Err(Refused(403,"vault membership changed")) }
+    if reused_ended(db, ws, g) { return Err(Refused(403,"the item is no longer shared with its owner's chats")) }
     local
   }
   if item.lasts != "" && scope_rank(item.lasts) < scope_rank(g.scope_name) {

@@ -14,6 +14,7 @@ import { apply as applyOps } from "../src/delta.ts";
 import { CoreError, HostError } from "../src/error.ts";
 import { jsonResponse } from "../src/testing.ts";
 import { t } from "../src/i18n.ts";
+import { codeWords } from "../src/notice-code.ts";
 import type { HttpRequest, HttpResponse } from "../src/host.ts";
 import type { StationAddr } from "../src/station/addr.ts";
 import { HostWire, type RequestHead, type StationWire } from "../src/station/wire.ts";
@@ -6390,4 +6391,89 @@ test("FB-106: web host (!appKeys) does not falsely report signerUnsaid when sign
   assert.equal(v.available, false);
   assert.equal(v.confirmText, undefined);
   s.core.close();
+});
+
+test("an item its owner shares across their own chats (mine): listed so and signed, cleared by its key going; a request the station offers it for approved so for the chat with a timeout, refused otherwise", async () => {
+  const r = await rig();
+  r.putLock();
+  const { made: id } = await r.ask("vault.setup", {});
+  const listing = { name: "gh", kind: "token", modes: ["proxy"], hosts: ["api.github.com"] };
+  const plain = { kind: "token", name: "GitHub", fields: { value: "ghp_x" } };
+  const put = await r.ask("vault.putItem", { vault: id, plain, listing: { ...listing, mine: true } });
+  const marked = r.st.items.get(put.id)!;
+  assert.ok(signedOk(marked, TAG.item));
+  assert.equal(marked.listing?.mine, true);
+  const shown = await r.watch(1, { topic: "vaultItems", workspace: "ws", vault: id });
+  assert.deepEqual([shown().items[0].mine, shown().mineEditable], [true, true], "the item says it, its owner may change it");
+  // Cleared: the listing's key goes, signed as any version.
+  await r.ask("vault.putItem", { vault: id, id: put.id, plain, listing: { ...listing, mine: false } });
+  const cleared = r.st.items.get(put.id)!;
+  assert.ok(signedOk(cleared, TAG.item));
+  assert.deepEqual([cleared.version, "mine" in cleared.listing!], [1, false]);
+  await r.host.time.pass(500);
+  assert.equal(shown().items[0].mine, undefined);
+  await fails(r.ask("vault.putItem", { vault: id, id: put.id, plain, listing: { ...listing, mine: "yes" } }), "invalid_params");
+  await r.ask("vault.putItem", { vault: id, id: put.id, plain, listing: { ...listing, mine: true } });
+
+  // The request row says what the station offered, only where it did.
+  const keeper = fill(5);
+  const timeout = { kind: "idle" as const, seconds: 3600 };
+  const request = (rid: string, more: Partial<Request> = {}): Request => ({ id: rid, ws: "ws", vault: id, item: put.id, session: "k1", chat: "7", mode: "proxy", reason: "list PRs", hosts: ["api.github.com"], box: boxPublic(keeper), at: 1, status: "pending", timeout, ...more });
+  for (const q of [request("r_m", { mine: true }), request("r_n"), request("r_o", { mine: true })]) {
+    r.st.requests.push(q);
+    r.push("vault-request", q);
+  }
+  const vaults = await r.watch(2, { topic: "vaults", workspace: "ws" });
+  await r.host.time.pass(500);
+  const rows = Object.fromEntries(vaults().requests.map((q: any) => [q.id, q.mine ?? null]));
+  assert.deepEqual(rows, { r_m: true, r_n: null, r_o: true });
+
+  // Refused, never dropped: a request not offering it, another scope, no timeout, not a boolean.
+  await fails(r.ask("vault.approve", { request: "r_n", scope: "chat", timeout, mine: true }), "invalid_params");
+  await fails(r.ask("vault.approve", { request: "r_m", scope: "hour", timeout, mine: true }), "invalid_params");
+  await fails(r.ask("vault.approve", { request: "r_m", scope: "chat", mine: true }), "invalid_params");
+  await fails(r.ask("vault.approve", { request: "r_m", scope: "chat", timeout, mine: "yes" }), "invalid_params");
+  assert.equal(r.st.grants.length, 0, "nothing granted");
+
+  await r.ask("vault.approve", { request: "r_m", scope: "chat", timeout, mine: true });
+  const grant = r.st.grants[0] as any;
+  assert.ok(signedOk(grant, TAG.grant), "mine is inside what is signed");
+  assert.deepEqual([grant.request, grant.scope, grant.timeout, grant.mine, grant.exp - grant.at], ["r_m", "chat", timeout, true, 3600]);
+  assert.equal(signedOk({ ...grant, mine: undefined }, TAG.grant), false, "taken out, the signature no longer holds");
+  assert.equal(JSON.parse(new TextDecoder().decode(openSeal(keeper, grant.secret, grantContext("ws", "r_m")))).fields.value, "ghp_x");
+
+  // Offered but not chosen: approved as before, with no `mine`.
+  await r.ask("vault.approve", { request: "r_o", scope: "chat", timeout });
+  const plainGrant = r.st.grants[1] as any;
+  assert.ok(signedOk(plainGrant, TAG.grant));
+  assert.deepEqual([plainGrant.request, "mine" in plainGrant], ["r_o", false]);
+  r.core.close();
+});
+
+test("a shared workspace vault's item is never shared across a person's chats (mine): refused in their words, not offered as changeable", async () => {
+  const r = await rig();
+  r.putLock();
+  await r.ask("vault.setup", {});
+  const team = (await r.ask("vault.create", { name: "Team", scope: "workspace" })) as { id: string };
+  const listing = { name: "gh", kind: "token", modes: ["proxy"], hosts: ["api.github.com"] };
+  const plain = { kind: "token", name: "GitHub", fields: { value: "ghp_x" } };
+  const before = r.st.items.size;
+  await fails(r.ask("vault.putItem", { vault: team.id, plain, listing: { ...listing, mine: true } }), "vault_mine_shared");
+  assert.equal(r.st.items.size, before, "nothing written");
+  await r.ask("vault.putItem", { vault: team.id, plain, listing });
+  const shown = await r.watch(1, { topic: "vaultItems", workspace: "ws", vault: team.id });
+  assert.equal(shown().mineEditable, undefined);
+  assert.equal(shown().items[0].mine, undefined);
+  r.core.close();
+});
+
+test("the notice of a grant reused for the person's own chats is said in each language", () => {
+  const code = { key: "station.notice.vaultReused", args: { name: "gh" } };
+  assert.equal(codeWords(code, "zh"), "已按你对自己对话的授权使用「gh」");
+  assert.equal(codeWords(code, "en"), "Used \"gh\" with your approval for your own chats");
+  for (const lang of ["ja", "ko", "zh-TW"] as const) {
+    const words = codeWords(code, lang);
+    assert.ok(words !== null && words.includes("gh") && !words.includes("{name}"), `${lang}: ${words}`);
+  }
+  assert.equal(codeWords({ key: "station.notice.vaultReused", args: {} }, "en"), null, "its name is needed");
 });

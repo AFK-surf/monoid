@@ -298,7 +298,8 @@ fn ClientCore::vault_items_view(self : ClientCore, ws : String, id : String) -> 
   }
   let sub = self.membership.effective_sub()
   // (one waiting to be keyed anew too, where this device holds a key of it: `readAs`)
-  let me = match self.vault_me_shown(ws, lock) { Some((d, _)) => Some(d); None => None }
+  let who = self.vault_me_shown(ws, lock)
+  let me = match who { Some((d, _)) => Some(d); None => None }
   let read_by = match self.vault_read_as(ws, lock, v, me) {
     Some(l) => l
     None => return Ok(none)
@@ -351,12 +352,18 @@ fn ClientCore::vault_items_view(self : ClientCore, ws : String, id : String) -> 
   for r in rows {
     out.push(r.2)
   }
-  Ok(base_codec::json_obj([
+  let fs : Array[(String, base_codec::Json)] = [
     ("vault", base_codec::json_str(id)),
     ("name", base_codec::json_str(vj_text(v, "name"))),
     ("open", base_codec::json_bool(key.is_some())),
     ("items", base_codec::json_arr(out)),
-  ]))
+  ]
+  // (whether its items' `mine` may be changed here: a personal vault, its owner viewing)
+  match who {
+    Some((_, me_sub)) => if vj_field(v, "scope") != Some("workspace") && Some(me_sub) == vj_field(v, "owner") { fs.push(("mineEditable", base_codec::json_bool(true))) }
+    None => ()
+  }
+  Ok(base_codec::json_obj(fs))
 }
 
 /// An item's plaintext opened with its vault's key, none where it does not open (its bytes wiped once read).

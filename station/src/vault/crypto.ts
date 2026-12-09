@@ -61,8 +61,10 @@ export type Vault = {
   deleted?: true;
 };
 /// How agents may ask for an item; `lasts`: the longest grant its owner gives (absent: as its vault says); `about`: what
-/// it is and how it is used, in its owner's words (the item's notes, shown to agents with its name; never a secret).
-export type Listing = { name: string; kind: Kind; modes: Mode[]; hosts: string[]; env?: string; lasts?: Scope; about?: string };
+/// it is and how it is used, in its owner's words (the item's notes, shown to agents with its name; never a secret);
+/// `mine`: its owner lets the chats they start on a station share one approval of it (an item of a personal vault only;
+/// absent: each chat asks, as before).
+export type Listing = { name: string; kind: Kind; modes: Mode[]; hosts: string[]; env?: string; lasts?: Scope; about?: string; mine?: true };
 /// The most an item's `about` may be (its characters).
 export const ABOUT_MOST = 2000;
 export type Item = {
@@ -132,6 +134,11 @@ export type Request = {
   browse?: { workspace?: string; workspaces?: number; items?: number };
   /// An agent asking to use a personal secret from another workspace (`vault` and `item` are from `cross.workspace`).
   cross?: { workspace: string; workspaceName: string; vaultName: string };
+  /// Its owner may approve it for all the chats they start on this station (the item's listing says `mine`, the chat is
+  /// theirs alone): its card offers that choice.
+  mine?: true;
+  /// Granted at once by a grant held for another of its owner's chats (`mine`): that request's id. No box, no card.
+  reused?: string;
 };
 export type Describe = { name: string; about: string; was: { name: string; about: string } };
 /// What an agent asks to keep: the item's listing, and the fields of it that are not secret (a login's account name, an
@@ -143,6 +150,9 @@ export type Sealed = { device: string; box: string; secret: string };
 export type Grant = {
   v: 1; ws: string; request: string; vault: string; item: string; mode: Mode; hosts: string[]; scope: Scope; exp: number; timeout?: Timeout;
   sourceWs?: string;
+  /// Approved for all the chats its owner starts on this station (scope `chat`, with a timeout): other chats of theirs
+  /// use it without a card.
+  mine?: true;
   secret: string; at: number; sig: Sig;
 };
 export type Deny = { v: 1; ws: string; request: string; at: number; sig: Sig };
@@ -398,6 +408,7 @@ export function listingOk(v: unknown): string | null {
     return "env is a variable's name";
   }
   if (l.lasts !== undefined && !SCOPES.includes(l.lasts as Scope)) return "lasts is once, hour or chat";
+  if (l.mine !== undefined && l.mine !== true) return "mine is true or absent";
   if (l.about !== undefined && !(typeof l.about === "string" && l.about.length <= ABOUT_MOST)) {
     return `about is at most ${ABOUT_MOST} characters of text`;
   }

@@ -29,6 +29,11 @@ pub struct Lease {
   run_on_name : String
   at : Int64
   exp : Int64
+  // Approved for all the chats its owner starts here (`Grant.mine`); `reused`: the request whose grant this one reuses
+  // (`Request.reused`, none for one approved itself); `fixed_sec`: such a grant's fixed timeout (0: idle).
+  mine : Bool
+  reused : String
+  fixed_sec : Int64
 }
 pub enum Held {
   Pending(String, Int64)
@@ -113,7 +118,7 @@ fn cross_item(tx : sql_db::Db, ws : String, session : String, v : String, id : S
   })
 }
 
-pub fn VaultActor::request_locked(self : VaultActor, caller : Caller, home : String, v : String, q : UseRequest, now : Int64, listing_visible : (String, String, String) -> Bool, cross : Option[(String, String, String)] = None, cross_owner : String = "", run_on : Option[(String, String)] = None) -> Result[String, GrantError] {
+pub fn VaultActor::request_locked(self : VaultActor, caller : Caller, home : String, v : String, q : UseRequest, now : Int64, listing_visible : (String, String, String) -> Bool, cross : Option[(String, String, String)] = None, cross_owner : String = "", run_on : Option[(String, String)] = None, mine : Bool = false) -> Result[String, GrantError] {
   with_held(self, fn(db : sql_db::Db, entries : Map[String, Held]) -> Result[String, GrantError] {
     self.handover_frozen_err()?
     expire_held(entries, now)
@@ -138,7 +143,7 @@ pub fn VaultActor::request_locked(self : VaultActor, caller : Caller, home : Str
           local
         }
       }
-      insert_request(tx, ws, session, v, item, q, pk, now, cross=cross, run_on=run_on)
+      insert_request(tx, ws, session, v, item, q, pk, now, cross=cross, run_on=run_on, mine=mine)
     }, storage)?
     entries.set(held_key(caller.workspace, q.id), Held::Pending(private_key.to_string(), now + 86400L))
     Ok(pk)
@@ -272,6 +277,7 @@ pub fn VaultActor::approve_locked(self : VaultActor, ws : String, home : String,
           None => return Err(Refused(403, "signer no longer available"))
         }
         let item = cross_item(tx, ws, field(r, "session"), v, field(r, "item"), cws, req_owner)?
+        match mine_refused(g, r, item, "", "", signer) { Some(why) => return Err(Refused(409, why)); None => () }
         let checked = verify_grant(g, r, box, item, now)?
         match write_request(tx, "UPDATE vault_requests SET status='granted',body=json_set(body,'$.status','granted') WHERE ws=? AND id=? AND status='pending'", [text(ws), text(id)]) {
           Ok(1) => ()
@@ -289,6 +295,8 @@ pub fn VaultActor::approve_locked(self : VaultActor, ws : String, home : String,
           Some(pair) => pair
           None => return Err(Refused(403, "signer no longer available"))
         }
+        let (vault_scope, vault_owner) = vault_scope_owner(tx, ws, v)?
+        match mine_refused(g, r, item, vault_scope, vault_owner, signer) { Some(why) => return Err(Refused(409, why)); None => () }
         let checked = verify_grant(g, r, box, item, now)?
         if field(g,"mode") == "browser" {
           consume_browser_renewal(tx,ws,field(g,"item"),r,checked.secret.value().unwrap_or(""))?
@@ -302,7 +310,8 @@ pub fn VaultActor::approve_locked(self : VaultActor, ws : String, home : String,
       }
     }, storage)?
     let lease = Lease::{signer:signer,device:device,sign_key:sign_key,
-      vault: v, item: field(g, "item"), cross_ws: cross_ws, cross_owner: cross_owner, scope_name: field(g, "scope"), session: grant.session, mode: field(g, "mode"), hosts: grant.hosts.to_imm(), filename: grant.secret.fields.get("filename").unwrap_or(""), username: grant.secret.fields.get("username").unwrap_or(""), secret: grant.secret.value().unwrap_or(""), once: field(g, "scope") == "once", idle_sec: grant.idle_sec, run_on: run_on_id, run_on_name: run_on_name, at: integer(g, "at").unwrap_or(0L), exp: integer(g, "exp").unwrap_or(grant.expires_sec)
+      vault: v, item: field(g, "item"), cross_ws: cross_ws, cross_owner: cross_owner, scope_name: field(g, "scope"), session: grant.session, mode: field(g, "mode"), hosts: grant.hosts.to_imm(), filename: grant.secret.fields.get("filename").unwrap_or(""), username: grant.secret.fields.get("username").unwrap_or(""), secret: grant.secret.value().unwrap_or(""), once: field(g, "scope") == "once", idle_sec: grant.idle_sec, run_on: run_on_id, run_on_name: run_on_name, at: integer(g, "at").unwrap_or(0L), exp: integer(g, "exp").unwrap_or(grant.expires_sec),
+      mine: base_codec::json_get(g, "mine") is Some(Bool(true)), reused: "", fixed_sec: mine_fixed_sec(g),
     }
     self.store_held_grant(entries, key, lease, grant.expires_sec, 0)
     Ok(())

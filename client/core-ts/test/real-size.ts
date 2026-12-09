@@ -1692,7 +1692,7 @@ function vaultOf(now: number): J {
   });
   const request = (i: number): J => ({
     id: `vr-${i}`, ws: PLAIN_WORKSPACE, vault: PERSONAL_VAULT, item: itemId(i), session: keyOf(i % 4, i * 5 + 3), chat: pick(TITLES, i * 5 + 3), mode: "proxy", reason: "推送 PR 并打开 review", command: "gh pr create --fill",
-    hosts: ["api.github.com", "github.com"], box: VAULT_BOX, at: Math.floor((now - (i + 1) * 9 * MIN) / 1000), status: "pending", timeout: { kind: "idle", seconds: 3600 },
+    hosts: ["api.github.com", "github.com"], box: VAULT_BOX, at: Math.floor((now - (i + 1) * 9 * MIN) / 1000), status: "pending", timeout: { kind: "idle", seconds: 3600 }, mine: true,
   });
   return {
     vaults: { [PERSONAL_VAULT]: vault, [WORKSPACE_VAULT]: wsVault },

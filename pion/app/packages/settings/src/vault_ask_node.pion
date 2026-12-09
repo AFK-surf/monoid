@@ -56,8 +56,9 @@ let BITWARDEN_TARGET : String = "bitwarden:"
 /// there is none to give here, each made in `v` as the old one's are in what holds it (its gap between them). `foot`:
 /// last on its card, in the card's foot corners (@sf.foot_reach), its words where the card's are. Pressed, the one
 /// pressed turns and neither takes a press till the core has it; what was typed goes with 允许 and is let go once it
-/// went, the keyboard with it.
-pub fn vault_foot_node(v : view::View, core : Core, ws : () -> String, request : () -> String, answer : () -> Option[Answer], save : () -> Bool, typed : () -> Option[Typed], timeout : () -> (String, Int), foot~ : Bool, describe? : () -> Bool, remove? : () -> Bool, browse? : () -> Bool, targets? : () -> Array[(String, String, Bool)], extra? : (view::View) -> Unit, extra_shown? : () -> Bool, bitwarden_save? : () -> Option[(String, String, String, String)], default_vault? : () -> String, on_vault? : Bool, on_set_up? : () -> Unit) -> Unit {
+/// went, the keyboard with it. `shares()`: the station offers one approval shared by the chats its owner starts there
+/// (one more choice of how long, where the item may be given for the chat).
+pub fn vault_foot_node(v : view::View, core : Core, ws : () -> String, request : () -> String, answer : () -> Option[Answer], save : () -> Bool, typed : () -> Option[Typed], timeout : () -> (String, Int), foot~ : Bool, describe? : () -> Bool, remove? : () -> Bool, browse? : () -> Bool, targets? : () -> Array[(String, String, Bool)], extra? : (view::View) -> Unit, extra_shown? : () -> Bool, bitwarden_save? : () -> Option[(String, String, String, String)], default_vault? : () -> String, on_vault? : Bool, on_set_up? : () -> Unit, shares? : () -> Bool) -> Unit {
   let describe = match describe { Some(v2) => v2, None => fn() { false } }
   let remove = match remove { Some(v2) => v2, None => fn() { false } }
   let browse = match browse { Some(v2) => v2, None => fn() { false } }
@@ -66,6 +67,7 @@ pub fn vault_foot_node(v : view::View, core : Core, ws : () -> String, request :
   let bitwarden_save = match bitwarden_save { Some(v2) => v2, None => fn() { Option::None } }
   let default_vault = match default_vault { Some(v2) => v2, None => fn() { "" } }
   let on_vault = match on_vault { Some(v2) => v2, None => false }
+  let shares = match shares { Some(v2) => v2, None => fn() { false } }
 
   let lasts = fn() {
     match answer() {
@@ -74,12 +76,16 @@ pub fn vault_foot_node(v : view::View, core : Core, ws : () -> String, request :
     }
   }
   let timed = fn() { !save() && !browse() && timeout().1 > 0 }
+  // (for all the chats its owner starts on its station: offered by the station, for the chat, the request's own timeout)
+  let offers_mine = fn() { shares() && timed() && vault_scopes_up_to(lasts()).contains("chat") }
   let scopes = fn() {
     if save() || browse() {
       ["once"]
     } else if timed() {
       if lasts() == "once" {
         ["once"]
+      } else if offers_mine() {
+        ["once", "idle", "fixed", "mine"]
       } else {
         ["once", "idle", "fixed"]
       }
@@ -108,7 +114,7 @@ pub fn vault_foot_node(v : view::View, core : Core, ws : () -> String, request :
   }
   let valid_time = fn() {
     let m = minutes()
-    !timed() || scope_() == "once" || (m > 0 && m <= max_minutes())
+    !timed() || scope_() == "once" || scope_() == "mine" || (m > 0 && m <= max_minutes())
   }
   // (what is typed in for each request, kept by it: the one kept from before, else one of its own here till something
   // is typed in it, then kept)
@@ -268,7 +274,7 @@ pub fn vault_foot_node(v : view::View, core : Core, ws : () -> String, request :
       let t = timed()
       let m = minutes()
       let what = tr(if b { "android-settings.vault.act.allowBrowseWhat" } else if remove() { "android-settings.vault.act.removeWhat" } else if describe() { "android-settings.vault.act.changeWhat" } else if s { "android-settings.vault.act.saveWhat" } else { "android-settings.vault.act.allowWhat" })
-      let chosen = if b { "once" } else if !t || sc == "once" { if s { "once" } else { sc } } else if m <= 60 { "hour" } else { "chat" }
+      let chosen = if b { "once" } else if !t || sc == "once" { if s { "once" } else { sc } } else if sc == "mine" || m > 60 { "chat" } else { "hour" }
       let params : Array[(String, codec::Json)] = [("workspace", str(ws())), ("request", str(request())), ("scope", str(chosen))]
       if b {
         match vault_browse_picked.get(request()) {
@@ -279,7 +285,12 @@ pub fn vault_foot_node(v : view::View, core : Core, ws : () -> String, request :
           Option::None => ()
         }
       }
-      if t && sc != "once" {
+      if t && sc == "mine" {
+        // (the grant shared by its owner's chats there: for the chat, as long as the request asked)
+        let (kind, seconds) = timeout()
+        params.push(("timeout", obj([("kind", str(kind)), ("seconds", codec::Json::Number(seconds.to_double(), Option::None))])))
+        params.push(("mine", codec::Json::True))
+      } else if t && sc != "once" {
         params.push(("timeout", obj([("kind", str(sc)), ("seconds", codec::Json::Number((m * 60).to_double(), Option::None))])))
       }
       if typed() is Some(_) {
@@ -496,14 +507,14 @@ pub fn vault_foot_node(v : view::View, core : Core, ws : () -> String, request :
       } else if mode == 1 {
         // (how long in words, pressed for 授权时限)
         let words = fn() {
-          if scope_() == "once" {
-            tr("android-settings.vault.scope.once")
+          if scope_() == "once" || scope_() == "mine" {
+            tr("android-settings.vault.scope." + scope_())
           } else {
             fill("android-settings.vault.timeout.button." + scope_(), [("time", vault_minutes_words(minutes()))])
           }
         }
         let open = fn() {
-          signals::untracked(fn() { vault_timeout_open(request(), minutes(), max_minutes(), scope_()) })
+          signals::untracked(fn() { vault_timeout_open(request(), minutes(), max_minutes(), scope_(), mine=offers_mine()) })
         }
         if foot {
           sf::foot_chooser_node(p, words, fn() { [] }, fn() { "" }, fn(_) { }, press=open, disabled=under, loc="src/sfapp/settings/vault_ask_node.pion@stillfail") |> ignore
@@ -670,7 +681,7 @@ pub fn vault_actions_node(v : view::View, core : Core, ws : () -> String, reques
   vault_foot_node(v, core, ws, request, fn() { collections::opt_map(said(), fn(s) { s.0 }) }, fn() { collections::opt_map(said(), fn(s) { s.1 }).unwrap_or(false) }, fn() { collections::opt_bind(said(), fn(s) { s.2 }) }, fn() {
     let r = row()
     (text(r, "timeoutKind"), count(r, "timeoutSeconds"))
-  }, foot=false, describe=fn() { field(row(), "describe") is Some(_) }, remove=fn() { flag(row(), "remove") }, browse=fn() { field(row(), "browse") is Some(_) }, targets=fn() { vault_save_targets(core, ws()) })
+  }, foot=false, describe=fn() { field(row(), "describe") is Some(_) }, remove=fn() { flag(row(), "remove") }, browse=fn() { field(row(), "browse") is Some(_) }, targets=fn() { vault_save_targets(core, ws()) }, shares=fn() { flag(row(), "mine") })
 }
 
 ///|
@@ -1129,7 +1140,7 @@ pub fn vault_card_node(v : view::View, core : Core, ws : () -> String, request :
     vault_asked_node(k, ask, false, request=request, dismiss=fn(h) { vault_top_deny_node(h, core, ws, request, ask, can_deny) }, chosen=fn() { vault_save_chosen(core, ws(), request(), ask().save_targets) })
     answered_in_place_node(k, fn() { collections::opt_map(ended(), fn(e) { (e.0 == "granted", vault_outcome_words(ask(), e.0, e.1)) }) }, fn(a) {
       ask_tray_node(a, fn(tray) {
-        vault_foot_node(tray, core, ws, request, fn() { Some(answer()) }, fn() { ask().writes() }, fn() { ask().typed_in() }, fn() { (ask().timeout_kind, ask().timeout_seconds) }, foot=true, describe=fn() { ask().describe }, remove=fn() { ask().remove }, browse=fn() { ask().browse }, targets=fn() { ask().save_targets }, bitwarden_save=bw_save_meta, default_vault=fn() { ask().save_vault_name })
+        vault_foot_node(tray, core, ws, request, fn() { Some(answer()) }, fn() { ask().writes() }, fn() { ask().typed_in() }, fn() { (ask().timeout_kind, ask().timeout_seconds) }, foot=true, describe=fn() { ask().describe }, remove=fn() { ask().remove }, browse=fn() { ask().browse }, targets=fn() { ask().save_targets }, bitwarden_save=bw_save_meta, default_vault=fn() { ask().save_vault_name }, shares=fn() { ask().mine })
       })
     })
   })
@@ -1190,7 +1201,7 @@ pub fn vault_request_node(v : view::View, core : Core, ws : () -> String, reques
   vault_pass_card_node(v, fn(k) {
     vault_asked_node(k, ask, false, request=request, dismiss=fn(h) { vault_top_deny_node(h, core, ws, request, ask, can_deny) }, chosen=fn() { vault_save_chosen(core, ws(), request(), vault_save_targets(core, ws())) })
     ask_tray_node(k, fn(tray) {
-      vault_foot_node(tray, core, ws, request, fn() { collections::opt_map(said(), fn(s) { s.0 }) }, fn() { collections::opt_map(said(), fn(s) { s.1 }).unwrap_or(false) }, fn() { collections::opt_bind(said(), fn(s) { s.2 }) }, fn() { (ask().timeout_kind, ask().timeout_seconds) }, foot=true, describe=fn() { ask().describe }, remove=fn() { ask().remove }, browse=fn() { ask().browse }, targets=fn() { vault_save_targets(core, ws()) }, extra?=extra, extra_shown?=extra_shown, bitwarden_save=bw_save_meta, default_vault=fn() { ask().save_vault_name }, on_vault=true, on_set_up?=on_set_up)
+      vault_foot_node(tray, core, ws, request, fn() { collections::opt_map(said(), fn(s) { s.0 }) }, fn() { collections::opt_map(said(), fn(s) { s.1 }).unwrap_or(false) }, fn() { collections::opt_bind(said(), fn(s) { s.2 }) }, fn() { (ask().timeout_kind, ask().timeout_seconds) }, foot=true, describe=fn() { ask().describe }, remove=fn() { ask().remove }, browse=fn() { ask().browse }, targets=fn() { vault_save_targets(core, ws()) }, extra?=extra, extra_shown?=extra_shown, bitwarden_save=bw_save_meta, default_vault=fn() { ask().save_vault_name }, on_vault=true, on_set_up?=on_set_up, shares=fn() { ask().mine })
     })
   })
 }

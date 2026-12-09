@@ -2771,6 +2771,11 @@ export interface VaultAsk {
 	answer?: string;
 	/** With answer approve, a use: the longest it may be given for (once | hour | chat). */
 	lasts?: string;
+	/**
+	 * The station offers sharing the grant with the chats its owner starts on that station (its card's `mine`): one
+	 * more choice, `vault.approve` with scope `chat`, the card's timeout and `mine: true`. Absent otherwise.
+	 */
+	mine?: boolean;
 	/** With answer approve, a save when more than one keyed vault exists: personal vaults first, workspace vaults after. */
 	saveTargets?: VaultTarget[];
 	/** With a secret_save card: true when the request is against a legacy plaintext vault without typed user input (client cannot unseal it for an external password manager). */

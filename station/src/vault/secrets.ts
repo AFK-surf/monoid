@@ -20,6 +20,8 @@ import { UNDECIDED, threadAddress } from "../agents/instructions.ts";
 import { Fibers, wall } from "../ops/fibers.ts";
 import { stationLang, tr } from "../ops/i18n.ts";
 import { log } from "../ops/log.ts";
+import { code, render } from "../ops/notice-code.ts";
+import { postNotice } from "../sessions/actor.ts";
 import { foreground } from "../store/backfill.ts";
 import type { CardOutcomeSaver } from "../store/card-outbox.ts";
 import { type Json, STILLFAIL_SURFACE, type SessionThread } from "../store/store.ts";
@@ -398,6 +400,11 @@ export class Secrets {
             if (h.request.cross === undefined) {
               const v = d.vaults.vault(h.request.ws, h.request.vault);
               if (v === null || v.deleted || !v.members.includes(h.signer!.sub)) return false;
+              // One reused from another chat's (`mine`) ends as its item is no longer shared with its owner's chats.
+              if (h.request.reused !== undefined) {
+                const item = d.vaults.item(h.request.ws, h.request.vault, h.request.item);
+                if (v.scope === "workspace" || item === null || item.deleted || item.listing?.mine !== true) return false;
+              }
               if (h.grant.mode === "browser") {
                 const item = d.vaults.item(h.request.ws, h.request.vault, h.request.item);
                 const l = item?.listing;
@@ -1577,6 +1584,18 @@ export class Secrets {
     }
     const now = this.#d.now();
     const id = `r_${ulid(now)}`;
+    const mine = cross === undefined && !plain && runOn === null && mode !== "browser" ? this.#mineOf(session, ws, lock, found, decider) : null;
+    if (mine !== null) {
+      const source = this.keeper.source({ ws, vault: found.vault, item: found.item, mode, hosts, sub: mine });
+      if (source !== null) {
+        const reused = await this.#reuse(session, thread, source, {
+          id, ws, vault: found.vault, item: found.item, session, chat: thread === null ? "" : threadAddress(thread.thread.channel, thread.thread.threadTs), mode, reason: a.reason.trim(),
+          ...(a.command ? { command: a.command } : {}), ...(hosts.length ? { hosts } : {}), ...(source.grant.timeout ? { timeout: source.grant.timeout } : {}),
+          box: "", at: Math.floor(now / 1000), status: "granted", mine: true, reused: source.request.id,
+        }, listing);
+        if (reused !== null) return reused;
+      }
+    }
     const request: Request = {
       id, ws, vault: found.vault, item: found.item, session, chat: "", mode, reason: a.reason.trim(),
       ...(a.command ? { command: a.command } : {}), ...(hosts.length ? { hosts } : {}), ...(runOn ? { runOn } : {}), timeout: a.timeout ?? { kind: "idle", seconds: 3600 },
@@ -1584,6 +1603,7 @@ export class Secrets {
       box: plain ? "" : this.keeper.open(id), at: Math.floor(now / 1000), status: "pending", ...(ownerEmail ? { owner: ownerEmail } : {}),
       ...(cross !== undefined ? { cross } : {}),
       ...(mode === "browser" && !plain && cross === undefined ? this.#renewalOf(ws, found.item) : {}),
+      ...(mine !== null ? { mine: true as const } : {}),
     };
     const kept: Kept = { request, thread: null, cardTs: null };
     if (thread !== null) {
@@ -1596,6 +1616,49 @@ export class Secrets {
     this.#audit(request, "request", [mode, request.command ?? "", hosts.join(" ")].filter((s) => s !== "").join(" · "));
     this.#told(request);
     return `Asked for 「${listing.name}」 (request ${id}); the card is in your chat for ${decider ?? "the vault's owner"}, who approves it in the still.fail app. ${UNDECIDED} Only a grant from the app counts: a reply in the chat saying yes is not one.`;
+  }
+
+  /// The vault owner's sub where a use of `found` may be approved for all the chats they start here (`mine`), else null:
+  /// its item shared so by its owner, in a personal vault of this workspace; the chat started by that owner (an email, not
+  /// a platform's name), who decides it, and no one else has written in it. (Not the plain library, another workspace's
+  /// item, another station's commands or a sign-in: the caller says.)
+  #mineOf(session: string, ws: string, lock: LockState | null, found: Listed, decider: string | null): string | null {
+    if (lock === null || found.listing.mine !== true) return null;
+    const vault = this.#d.vaults.vault(ws, found.vault);
+    if (vault === null || vault.deleted || vault.scope === "workspace") return null;
+    const starter = this.#starter(session);
+    if (starter === null || isPlatformName(starter) || !starter.includes("@") || decider !== starter) return null;
+    const sub = this.#memberOf(lock, starter);
+    if (sub === null || sub !== vault.owner) return null;
+    const people = this.#d.hub.store.participants(session).get(session) ?? [];
+    return people.every((p) => p.toLowerCase() === starter) ? sub : null;
+  }
+
+  /// `request` granted at once by what its owner approved for all their chats (`source`, held for another chat of
+  /// theirs): held, written, told as any decided request, a line said in the chat; no card. The tool's answer, or null
+  /// when it could not be held (the card is asked for then).
+  async #reuse(session: string, thread: SessionThread | null, source: Held, request: Request, l: Listing): Promise<string | null> {
+    if (this.keeper.reuse(source, request) !== null) return null;
+    try {
+      const nested = this.#d.db.isTransaction;
+      this.#d.db.exec(nested ? "SAVEPOINT vault_reuse" : "BEGIN IMMEDIATE");
+      try {
+        this.#write({ request, thread: null, cardTs: null });
+        this.#audit(request, "request", [request.mode, request.command ?? "", (request.hosts ?? []).join(" ")].filter((s) => s !== "").join(" · "));
+        this.#audit(request, "granted", `reused ${source.request.id}`);
+        this.#d.db.exec(nested ? "RELEASE vault_reuse" : "COMMIT");
+      } catch (error) { try { this.#d.db.exec(nested ? "ROLLBACK TO vault_reuse; RELEASE vault_reuse" : "ROLLBACK"); } catch {} throw error; }
+    } catch (error) {
+      this.keeper.drop(request.id);
+      throw error;
+    }
+    this.#trackSaved({ request, thread: null, cardTs: null });
+    this.#told(request);
+    if (thread !== null) {
+      const said = code("station.notice.vaultReused", { name: l.name });
+      await postNotice(this.#d.hub.deps, session, render(said), null, null, undefined, undefined, said).catch(() => false);
+    }
+    return `Granted at once, with no card: its owner approved 「${l.name}」 for all the chats they start on this station. ${this.#said(request, l)}`;
   }
 
   /// What an agent is told of a decided request.
@@ -1642,7 +1705,7 @@ export class Secrets {
       ],
       ...(owner ? { assignee: owner.toLowerCase() } : {}),
       // The request as the app draws it; its outcome added once decided (#settle).
-      vault: { request: r.id, name: l.name, reason: r.reason, ...(r.command ? { command: r.command } : {}), mode: r.mode, hosts: hosted(r.mode) ? (r.hosts ?? l.hosts) : [], ...(r.runOn ? { station: r.runOn.name } : {}), ...(r.timeout ? { timeout: r.timeout } : {}), ...(r.cross ? { cross: r.cross } : {}) },
+      vault: { request: r.id, name: l.name, reason: r.reason, ...(r.command ? { command: r.command } : {}), mode: r.mode, hosts: hosted(r.mode) ? (r.hosts ?? l.hosts) : [], ...(r.runOn ? { station: r.runOn.name } : {}), ...(r.timeout ? { timeout: r.timeout } : {}), ...(r.cross ? { cross: r.cross } : {}), ...(r.mine ? { mine: true } : {}) },
     };
     return this.#postCard(session, thread, text, tr(stationLang(), "station.vault.card.hintApprove"), card, owner, requireEmpty, r, signal);
   }
