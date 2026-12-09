@@ -105,21 +105,18 @@ fn prepare_memory_list_diff(raw : Array[MemoryDiffLine]) -> Array[MemoryDiffLine
     raw
   }
   let lines = collections::arr_map(kept, fn(l) { (l.mark, l.line) })
-  let outs = collections::arr_filter(lines, fn(l) { l.0 == "-" })
-  let ins = collections::arr_filter(lines, fn(l) { l.0 == "+" })
-  if outs.length() > 0 && outs.length() == ins.length() {
-    let mut o = 0
-    let out_at : Array[Int] = []
-    let in_at : Array[Int] = []
-    for i, l in lines {
-      if l.0 == "-" { out_at.push(i) } else if l.0 == "+" { in_at.push(i) }
-    }
-    while o < out_at.length() {
-      let (a, b) = memory_focus_pair(lines[out_at[o]].1, lines[in_at[o]].1)
-      lines[out_at[o]] = ("-", a)
-      lines[in_at[o]] = ("+", b)
-      o += 1
-    }
+  let out_at : Array[Int] = []
+  let in_at : Array[Int] = []
+  for i, l in lines {
+    if l.0 == "-" { out_at.push(i) } else if l.0 == "+" { in_at.push(i) }
+  }
+  let pairs = if out_at.length() < in_at.length() { out_at.length() } else { in_at.length() }
+  let mut o = 0
+  while o < pairs {
+    let (a, b) = memory_focus_pair(lines[out_at[o]].1, lines[in_at[o]].1)
+    lines[out_at[o]] = ("-", a)
+    lines[in_at[o]] = ("+", b)
+    o += 1
   }
   let total = if lines.length() > 4 { 4 } else { lines.length() }
   collections::arr_makei(total, fn(i) { MemoryDiffLine::{ index: i, mark: lines[i].0, line: lines[i].1, is_first: i == 0, is_last: i + 1 == total } })

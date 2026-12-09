@@ -61,6 +61,16 @@ test "lines that part near their start, short ones, and a lone change stay as th
 }
 
 ///|
+test "one line out and two in: the first two paired and shown from where they part, the line left over as it is" {
+  let base = mdiff_long("规则二：", 300)
+  let got = prepare_memory_list_diff(mdiff_lines([("-", base + "旧的结尾。"), ("+", base + "新的结尾。"), ("+", "另加一条规则。")]))
+  mdiff_must(got.length() == 3, "three lines")
+  mdiff_must(got[0].line.starts_with("\u{2026}") && got[0].line.ends_with("旧的结尾。"), got[0].line)
+  mdiff_must(got[1].line.starts_with("\u{2026}") && got[1].line.ends_with("新的结尾。"), got[1].line)
+  mdiff_must(got[2].mark == "+" && got[2].line == "另加一条规则。", got[2].line)
+}
+
+///|
 test "three changed lines or more: no unchanged line around them, at most two out and two in" {
   let l = fn(n : String) { mdiff_long("规则" + n + "：", 260) }
   let got = prepare_memory_list_diff(mdiff_lines([(" ", "开头"), ("-", l("一")), ("-", l("二")), ("-", l("三")), ("+", l("一") + "补"), ("+", l("二") + "补"), ("+", l("三") + "补"), (" ", "结尾")]))
