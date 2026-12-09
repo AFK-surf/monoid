@@ -1915,10 +1915,10 @@ test("a device this one took out of the lock at the person's asking, two vaults 
 /// The rig's own vault, one item in it, the phone given its key and then taken out of the lock: keyed anew by this
 /// device, the station refusing the item's write under the new key once (`also`: what else is put in the vault
 /// first). The item left under the earlier key, as the station and this device hold it.
-async function keyedAnewHalfWay(r: Awaited<ReturnType<typeof rig>>, also?: (id: string) => Promise<void>) {
+async function keyedAnewHalfWay(r: Awaited<ReturnType<typeof rig>>, also?: (id: string) => Promise<void>, more: Record<string, unknown> = {}) {
   r.putLock();
   const { made: id, words } = await r.ask("vault.setup", {});
-  const put = await r.ask("vault.putItem", { vault: id, plain: { kind: "token", name: "GitHub", fields: { value: "ghp_x" } }, listing: { name: "gh", kind: "token", modes: ["proxy"], hosts: ["api.github.com"] } });
+  const put = await r.ask("vault.putItem", { vault: id, plain: { kind: "token", name: "GitHub", fields: { value: "ghp_x" } }, listing: { name: "gh", kind: "token", modes: ["proxy"], hosts: ["api.github.com"], ...more } });
   await also?.(id);
   const phoneCert = sign({ v: 1 as const, ws: "ws", device: r.phone.hex, box: boxPublic(fill(7)), at: 2000 }, TAG.box, r.phone);
   r.st.boxes.set(r.phone.hex, phoneCert);
@@ -6477,6 +6477,24 @@ test("a shared workspace vault's item is never shared across a person's chats (m
   assert.equal(shown().items[0].mine, undefined);
   const rows = await r.watch(9, { topic: "vaults", workspace: "ws" });
   assert.equal(rows().vaults.find((v: any) => v.id === team.id).scope, "workspace", "not offered as changeable: a shared vault");
+  r.core.close();
+});
+
+test("an approval shared by its owner's chats (mine) is checked again on the item as it is signed: one carried on from an earlier key whose newer version no longer shares it is refused, nothing granted", async () => {
+  const r = await rig();
+  const { id, item, fresh } = await keyedAnewHalfWay(r, undefined, { mine: true });
+  assert.equal(r.st.items.get(item)!.listing?.mine, true, "shared as first read, under the earlier key");
+  // Another of the person's devices carried it on meanwhile and stopped sharing it: its next version, under the new key.
+  const plain = { kind: "token", name: "GitHub", fields: { value: "ghp_x" }, domains: [], notes: "" };
+  const newer = sign({ v: 1 as const, ws: "ws", vault: id, id: item, version: 1, epoch: 1, ct: encryptWith(fresh, utf8(JSON.stringify(plain)), itemContext("ws", id, item, 1, 1), fill(3, 12)), listing: { name: "gh", kind: "token", modes: ["proxy"], hosts: ["api.github.com"] }, at: 3000 }, TAG.item, r.me.signer!);
+  r.st.items.set(item, newer);
+  const timeout = { kind: "idle" as const, seconds: 3600 };
+  const q: Request = { id: "r_c", ws: "ws", vault: id, item, session: "k1", chat: "7", mode: "proxy", reason: "list PRs", hosts: ["api.github.com"], box: boxPublic(fill(5)), at: 1, status: "pending", timeout, mine: true };
+  r.st.requests.push(q);
+  r.push("vault-request", q);
+  await r.host.time.pass(500);
+  await fails(r.ask("vault.approve", { request: "r_c", scope: "chat", timeout, mine: true }), "invalid_params");
+  assert.equal(r.st.grants.length, 0, "nothing granted of the version that no longer shares it");
   r.core.close();
 });
 

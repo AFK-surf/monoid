@@ -524,6 +524,27 @@ fn ClientCore::vault_approve_item_k(self : ClientCore, ws : String, r : base_cod
       }
     }
     let grant_with = fn(item : base_codec::Json) -> Unit {
+      // (the item as it is signed now, carried on or not: what it lists is checked again on it, never only on the
+      // version first read)
+      if vj_true(item, "deleted") {
+        vault_core::zero_bytes(priv_key)
+        k(Err(unknown_item))
+        return
+      }
+      if mine && !vault_core::mine_listed(item) {
+        vault_core::zero_bytes(priv_key)
+        k(Err(vault_err("invalid_params", "mine: only an item whose listing shares it")))
+        return
+      }
+      let signed_lasts = match base_codec::json_get(item, "listing") {
+        Some(l) => match vj_field(l, "lasts") { Some(x) => Some(x); None => vj_field(v, "lasts") }
+        None => vj_field(v, "lasts")
+      }
+      if !views::vault_allows_scope(signed_lasts, grant_scope) {
+        vault_core::zero_bytes(priv_key)
+        k(Err(vault_err("vault_scope", i18n::tr(self.lang, "core-misc.vault.scopeTooLong", []))))
+        return
+      }
       // (opened as the stations take it, written under the key it is opened with: `#plain`)
       if !self.vault_item_trusted(read_lock, v, item) || vj_num(item, "epoch") != vj_num(v, "epoch") {
         vault_core::zero_bytes(priv_key)

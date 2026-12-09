@@ -191,3 +191,49 @@ test "vault mine: a shared workspace vault's item is never shared across a perso
   vt_must(shown.contains("\"items\":[{") && !shown.contains("\"mine\":true"), "not shown: " + shown)
   vt_must(vj_text(vm_row(core, 35, team), "scope") == "workspace", "not offered as changeable: a shared vault")
 }
+
+test "vault mine: an approval shared by its owner's chats is checked again on the item as it is signed: one carried on from an earlier key whose newer version no longer shares it is refused, nothing granted" {
+  let rt = effect::Runtime::new()
+  let st = VtStation::new()
+  let h = VtHost::new()
+  let (core, cloud, vid) = vk_world(rt, "vm-carried", st, h)
+  let item = vj_text(vt_ok(vm_put(core, 11, vid, "", ",\"mine\":true")), "id")
+  let old = match st.items.get(vid + "/" + item) { Some(i) => i; None => panic("no item") }
+  vt_must(vj_true(vj_or_null(base_codec::json_get(old, "listing")), "mine") && vj_num(old, "epoch") == 0L, "shared as first written: " + base_codec::json_stringify(old))
+  // (keyed anew, the phone taken out, while the station refuses every item's write: its item left under the earlier key)
+  st.refuse_items = true
+  let _ = vk_remove_phone(core, cloud, 13)
+  st.refuse_items = false
+  vt_must(vj_num(vk_station_vault(st, vid), "epoch") == 1L, "keyed anew: " + base_codec::json_stringify(vk_station_vault(st, vid)))
+  // (the station answers the item carried on with the version it holds of it, signed by the person's device again,
+  // its listing no longer sharing it: another of the person's devices stopped sharing it)
+  st.tomb.push(fn(body : base_codec::Json) -> base_codec::Json {
+    let unshared : Array[(String, base_codec::Json)] = []
+    for f in vj_fields(base_codec::json_get(body, "listing")) {
+      if f.0 != "mine" {
+        unshared.push(f)
+      }
+    }
+    match vault_core::sign_record(lw_keys().a1_sign, vault_core::tag_item, codec_to_form(vault_merge(body, [("listing", base_codec::json_obj(unshared))]))) {
+      Ok(value) => form_to_codec(value)
+      Err(e) => panic(e)
+    }
+  })
+  // (here as first read: shared, under the earlier key)
+  let _ = core.vault_change_items(LW_WS, vid, fn(all : Array[(String, base_codec::Json)]) -> Bool {
+    base_codec::json_obj_set(all, item, old)
+    true
+  })
+  let timeout = base_codec::json_obj([("kind", base_codec::json_str("idle")), ("seconds", base_codec::json_int(3600))])
+  let q = vault_merge(b6b3c_request("r_c", vid, item, []), [("timeout", timeout), ("hosts", base_codec::json_arr([base_codec::json_str("api.github.com")])), ("mine", base_codec::json_bool(true))])
+  st.requests.push(q)
+  core.station_memory_told(vt_addr(), "vault-request", q)
+  let _ = rt.run_ready()
+  let r = vt_call(core, 20, "vault.approve", "{" + vt_ws() + ",\"request\":\"r_c\",\"scope\":\"chat\",\"timeout\":{\"kind\":\"idle\",\"seconds\":3600},\"mine\":true}")
+  vt_must(vt_code(r) == "invalid_params" && base_codec::json_stringify(r).contains("mine: only an item whose listing shares it"), "refused on the version signed: " + base_codec::json_stringify(r))
+  vt_must(st.count("POST /vault/grants") == 0, "nothing granted of the version that no longer shares it")
+  match st.items.get(vid + "/" + item) {
+    Some(x) => vt_must(vj_num(x, "epoch") == 1L, "carried on first: " + base_codec::json_stringify(x))
+    None => panic("item gone")
+  }
+}

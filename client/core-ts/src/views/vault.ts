@@ -9846,6 +9846,11 @@ export class Vaults {
         yield* Effect.ignore(self.carryOn(v.id, null, new Map([[keyOf(self.ws, v), key]]), unsealed.priv ? { priv: unsealed.priv } : {}, cap), { log: "Unhandled", message: "vault items carried on" });
         item = items(inner, self.ws, v.id)[r.item] ?? item;
       }
+      // (the item as it is signed now, carried on or not: what it lists is checked again on it, never only on the version
+      // first read)
+      if (item.deleted) return yield* fail("vault_unknown", t("core-misc.vault.unknownItem"));
+      if (mine && item.listing?.mine !== true) return yield* Effect.fail(CoreError.invalid("mine: only an item whose listing shares it"));
+      if (!allows(item.listing?.lasts ?? v.lasts, scope)) return yield* fail("vault_scope", t("core-misc.vault.scopeTooLong"));
       let bytes = yield* self.#plain(as, v, item, key);
       // A sign-in's newer cookies ( 登录态 写回): written as its next version, and granted (not into a vault waiting
       // to be keyed anew: the cookies it holds granted).
