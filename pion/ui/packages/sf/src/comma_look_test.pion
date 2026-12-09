@@ -1,4 +1,5 @@
 import "ui"
+import "view"
 
 ///| The Comma look (set_comma_look): its palette, its corners and the kept styles follow the switch, and still.fail's
 ///| own come back whole as it is turned off.
@@ -54,4 +55,47 @@ test "comma look: a kept style is made again in the look's corner as the look ch
   style_kept(slot, make) |> ignore
   comma_look_must(made[0] == 3, "and again in still.fail's own")
   styles_kept[slot] = was
+}
+
+///|
+/// The shadows drawn now, whatever they are under.
+fn comma_shadows_drawn(t : ui::Tester) -> Int {
+  let mut n = 0
+  for a in t.drawn_instances() {
+    if a.length() > 13 && a[5] == 2.0 {
+      n += 1
+    }
+  }
+  n
+}
+
+test "comma look: a field and a button made in it lose its shadow and hairline as it is switched off; a button made before it is on takes neither" {
+  // (a Tester begins in still.fail's own look: the look is switched on as the tree is made, or after it)
+  let make = fn(on : Bool) {
+    fn(root : view::View) {
+      set_comma_look(on)
+      root.box(fn(b) {
+        b.width(.Is(Some(300.0)), loc="src/comma_look_test.pion@ui") |> ignore
+        input_node(b, ui::Field::new(), placeholder="名字") |> ignore
+        button_node(b, fn() { "好" }, fn() { }, loc="src/comma_look_test.pion@ui") |> ignore
+      }, loc="src/comma_look_test.pion@ui")
+      |> ignore
+    }
+  }
+  let t = edge_case(false, make(true))
+  comma_look_must(comma_shadows_drawn(t) == 2, "the field's and the button's shadow while on, \{comma_shadows_drawn(t)}")
+  comma_look_must(edged(t, w=0.0).length() == 2, "the field's and the button's hairline while on, \{edges_said(t)}")
+  set_comma_look(false)
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  comma_look_must(comma_shadows_drawn(t) == 0, "no shadow left once off, \{comma_shadows_drawn(t)}")
+  comma_look_must(edged(t, w=0.0).length() == 1, "the field's own hairline alone once off, \{edges_said(t)}")
+  let own = edge_case(false, make(false))
+  comma_look_must(comma_shadows_drawn(own) == 0 && edged(own, w=0.0).length() == 1, "still.fail's own as made off, \{edges_said(own)}")
+  set_comma_look(true)
+  own.draw()
+  own.run_for(ui::move_most_ms)
+  comma_look_must(comma_shadows_drawn(own) == 0, "a button made before takes no shadow, \{comma_shadows_drawn(own)}")
+  comma_look_must(edged(own, w=0.0).length() == 1, "nor a hairline, \{edges_said(own)}")
+  set_comma_look(false)
 }
