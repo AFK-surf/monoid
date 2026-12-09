@@ -169,3 +169,27 @@ test("a person's lock of more than 256 KiB is one write: reconciled whole within
   const out = coordinatePersonal(SUB, { entries: [g, addB, lose], strict: true }, branch, { cas: true, reconcile: true });
   assert.equal(out.entries.length, 2 + branch.length);
 });
+
+test("every web page the kept chain says taken off stays said so: a branch that drops a `web.remove` is refused, one keeping it before the fork settles", () => {
+  const a = key(), b = key();
+  const w1 = "77".repeat(32);
+  const g = entry(a, 0, null, "genesis", { sub: SUB, device: device(a, "aa".repeat(32)) });
+  const addB = entry(a, 1, hashOf(g), "device", device(b, "bb".repeat(32)));
+  const web = entry(a, 2, hashOf(addB), "web", { id: w1, label: "w", exp: 1000 });
+  const off = entry(a, 3, hashOf(web), "web.remove", { id: w1 });
+  const kept = [g, addB, web, off];
+  // a branch from before the page came, which wins at its parent (a removal), never says it taken off
+  const removeB = entry(a, 2, hashOf(addB), "device.remove", { key: b.id });
+  assert.equal(personChain([...kept, removeB], hashOf(g)).hashes.at(-1), hashOf(removeB), "the fork choice alone would take it");
+  assert.equal(preservesRevocations(kept, [g, addB, removeB], hashOf), false);
+  assert.throws(() => coordinatePersonal(SUB, { entries: kept, strict: true }, [removeB], { cas: true, reconcile: true }), conflict("lock_conflict"));
+  // the page taken off before the fork: kept said so on both branches, the fork settles
+  const web2 = entry(a, 1, hashOf(g), "web", { id: w1, label: "w", exp: 1000 });
+  const off2 = entry(a, 2, hashOf(web2), "web.remove", { id: w1 });
+  const addB2 = entry(a, 3, hashOf(off2), "device", device(b, "bb".repeat(32)));
+  const removeB2 = entry(a, 3, hashOf(off2), "device.remove", { key: a.id });
+  assert.equal(preservesRevocations([g, web2, off2, addB2], [g, web2, off2, removeB2], hashOf), true);
+  // put on again after it was taken off: no longer said so (as the rules keep `removed_webs`)
+  const again = entry(a, 4, hashOf(off), "web", { id: w1, label: "w", exp: 1000 });
+  assert.equal(preservesRevocations([...kept, again], [g, addB, removeB], hashOf), true);
+});

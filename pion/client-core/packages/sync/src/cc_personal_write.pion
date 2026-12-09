@@ -697,7 +697,11 @@ fn personal_standing(chain : Array[form::Json]) -> PersonalStanding {
       }
     } else if kind == "web" {
       match form::json_field(body, "id") {
-        Some(form::Json::Str(id)) => st.webs.set(id, true)
+        Some(form::Json::Str(id)) => {
+          // (as `rules/src/lock/person.mbt` keeps `removed_webs`: put on again, it is no longer said taken off)
+          st.webs.set(id, true)
+          let _ = st.removed_webs.remove(id)
+        }
         _ => ()
       }
     } else if kind == "web.remove" {
@@ -749,8 +753,9 @@ fn personal_preserves_revocations(kept : Array[form::Json], next : Array[form::J
       None => ()
     }
   }
-  for id in now.webs.keys() {
-    if was.removed_webs.contains(id) && !was.webs.contains(id) {
+  // (every web page the kept chain says taken off still said so: a workspace binding the person goes by it, `linear.mbt`)
+  for id in was.removed_webs.keys() {
+    if !now.removed_webs.contains(id) {
       return false
     }
   }

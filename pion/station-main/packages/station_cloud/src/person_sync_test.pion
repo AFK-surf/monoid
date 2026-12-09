@@ -1259,3 +1259,25 @@ test "person_sync: past its budget a root is asked whole again only after PERSON
   assert_true(r.whole_once("root", "x2", "local", 1000L + PERSON_WHOLE_COOLDOWN_MS))
   assert_true(r.whole_once("other", "x", "local", 0L))
 }
+
+test "person_sync: a branch dropping a web page's web.remove is refused; put on again after, the page is no longer said taken off" {
+  let dev1_pub = ps_pub_of(ps_dev1_seed)
+  let dev2_pub = ps_pub_of(ps_dev2_seed)
+  let w1 = "7777777777777777777777777777777777777777777777777777777777777777"
+  let by1 = fn(seq : Double, prev : String, kind : String, body : form::Json) -> form::Json {
+    make_signed_entry(ps_dev1_seed, dev1_pub, [
+      ("v", form::Json::Num(1.0)), ("ws", form::Json::Str("person:alice")), ("seq", form::Json::Num(seq)), ("prev", form::Json::Str(prev)),
+      ("at", form::Json::Num(1700000000.0 + seq)), ("kind", form::Json::Str(kind)), ("body", body),
+    ])
+  }
+  let g = ps_make_genesis("alice", ps_dev1_seed, 1700000000.0, "dev-1")
+  let gh = hash_of_entry(g)
+  let add_b = ps_make_add_device("alice", ps_dev1_seed, 1.0, gh, 1700000001.0, dev2_pub, "dev-2")
+  let web = by1(2.0, hash_of_entry(add_b), "web", form::Json::Obj([("id", form::Json::Str(w1)), ("label", form::Json::Str("w")), ("exp", form::Json::Num(1700086400.0))]))
+  let off = by1(3.0, hash_of_entry(web), "web.remove", form::Json::Obj([("id", form::Json::Str(w1))]))
+  let kept = [g, add_b, web, off]
+  let remove_b = ps_make_remove_device("alice", ps_dev1_seed, 2.0, hash_of_entry(add_b), 1700000002.0, dev2_pub)
+  assert_true(!preserves_revocations(kept, [g, add_b, remove_b]))
+  let again = by1(4.0, hash_of_entry(off), "web", form::Json::Obj([("id", form::Json::Str(w1)), ("label", form::Json::Str("w")), ("exp", form::Json::Num(1700086400.0))]))
+  assert_true(preserves_revocations([g, add_b, web, off, again], [g, add_b, remove_b]))
+}

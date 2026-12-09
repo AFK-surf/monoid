@@ -123,3 +123,17 @@ test "personal fork reconcile: a station's read bringing a branch a device taken
   let _ = w.read()
   pr_must(lw_hash(w.core.personal_pinned()[2]) == lw_hash(mine[2]), "a station's read: not pinned")
 }
+
+test "personal fork: a branch dropping a web page's web.remove is never pinned over the chain saying it" {
+  let seed = lw_seed(181)
+  let other = lw_seed(182)
+  let genesis = pl_genesis(seed, None)
+  let second = pr_device(seed, "u-alice", 1, lw_hash(genesis), other, 183)
+  let w1 = "7777777777777777777777777777777777777777777777777777777777777777"
+  let web = lw_entry(seed, "person:u-alice", 2, Some(lw_hash(second)), 2.0, "web", form::Json::Obj([("id", lw_s(w1)), ("label", lw_s("w")), ("exp", form::Json::Num(86400.0))]))
+  let off = lw_entry(seed, "person:u-alice", 3, Some(lw_hash(web)), 3.0, "web.remove", form::Json::Obj([("id", lw_s(w1))]))
+  let rm = pr_device_entry(seed, 2, lw_hash(second), "device.remove", other)
+  let c = native_lock_crypto()
+  pr_must(!personal_preserves_revocations([genesis, second, web, off], [genesis, second, rm], c), "the tombstone dropped")
+  pr_must(personal_preserves_revocations([genesis, second, web, off], [genesis, second, web, off, rm], c), "going on from it")
+}
