@@ -5,7 +5,6 @@
 import "base_codec"
 import "effect"
 import "i18n"
-import "protocol"
 import "shell"
 import "shell_native"
 import "sql"
@@ -521,58 +520,12 @@ fn to_host_storage_read(sr : StorageRead) -> sync::HostStorageRead {
   }
 }
 
-/// The device's prefs (`sess.prefs`, what `device/prefs` keeps) put over `db`'s `prefs` record (`put_device_prefs`),
-/// the workspace in view staying `db`'s own.
+/// The device's prefs (`sess.prefs`, what `device/prefs` keeps) put over `db`'s `prefs` record as every mount puts
+/// them (`sync_device_prefs_into_account_db`), the workspace in view staying `db`'s own; nothing while `device/prefs`
+/// could not be read.
 fn put_device_prefs_over(sess : RuntimeSession, db : sql::Sql) -> Unit {
-  let _ = put_device_prefs(sess.prefs, db)
-}
-
-/// `device`'s prefs put in place of `db`'s `prefs` record, the one rule every mount follows (the account mounted at
-/// start, one switched to, another account's slot opened beside it, the signed-out database): `prefs.ts` keeps one
-/// record for the device whichever account is signed in (`data.ts` `shared`/`set` of `prefs` read `device`), and the
-/// device's copy is that whole record (`wire_places_and_prefs` writes it whole as each is saved), so what it no longer
-/// holds was taken off and is not brought back from `db`. The workspace in view alone stays `db`'s own: an account's
-/// database is never told another account's workspace; where `db` keeps none, the device's is taken only with
-/// `device_workspace` (the account the device last showed, at start). Nothing is written where `db`'s record could not
-/// be read, the device keeps no record (one from before it kept any keeps `db`'s), or the two already agree. The
-/// record as it stands after, none where it could not be read.
-fn put_device_prefs(device : Map[String, base_codec::Json], db : sql::Sql, device_workspace : Bool = false) -> Option[base_codec::Json] {
-  let existing = match store::get_device_prefs(db) {
-    sql::SqlResult::Ok(base_codec::Json::Obj(fs)) => fs
-    sql::SqlResult::Ok(other) => return Some(other)
-    sql::SqlResult::Err(_) => return None
-  }
-  let dks = device.keys()
-  if dks.length() == 0 {
-    return Some(base_codec::json_obj(existing))
-  }
-  let pairs : Array[(String, base_codec::Json)] = []
-  for k in dks {
-    if k == "workspace" {
-      continue
-    }
-    match device.get(k) {
-      Some(v) => pairs.push((k, v))
-      None => ()
-    }
-  }
-  match base_codec::json_obj_get(existing, "workspace") {
-    Some(w) => pairs.push(("workspace", w))
-    None => if device_workspace {
-      match device.get("workspace") {
-        Some(w) => pairs.push(("workspace", w))
-        None => ()
-      }
-    }
-  }
-  let merged = base_codec::json_obj(pairs)
-  if protocol::json_equal(merged, base_codec::json_obj(existing)) {
-    return Some(base_codec::json_obj(existing))
-  }
-  match store::put_account_doc(db, "prefs", base_codec::json_stringify(merged)) {
-    sql::SqlResult::Ok(_) => Some(merged)
-    // (not written: what `db` keeps is what it reads)
-    sql::SqlResult::Err(_) => Some(base_codec::json_obj(existing))
+  if !sess.prefs_unread[0] {
+    let _ = sync_device_prefs_into_account_db(db, sess.prefs, preserve_unmentioned_ws=true)
   }
 }
 

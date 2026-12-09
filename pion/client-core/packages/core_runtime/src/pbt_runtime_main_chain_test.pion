@@ -389,6 +389,9 @@ struct Mcx {
   scope_gen : Map[String, Int]
   // (each write sent, by its id: what it was answered, `""` none yet)
   writes : Map[Int64, String]
+  // (an account whose `/v1/hub/token` the cloud refused, 401, 403 or 404: its workspaces then, by sub. The Hub is
+  // not asked again till they or its Hub move, `hub_wire.pion` `refused_urls`; a grant since lets go of it)
+  hub_refused : Map[String, String]
 }
 
 fn mc_account(sub : String, session : String, tok : String) -> AccountInfo {
@@ -427,7 +430,7 @@ fn Mcx::new() -> Mcx {
   let signed : Map[String, Bool] = Map::new()
   signed.set("u-a", true)
   signed.set("u-b", true)
-  Mcx::{ h, sess, w, socks: Map::new(), next_sock: 500, subs: [], next_id: 1000, sessions, signed_in: signed, visible: true, unchecked: [], streams: [], global_gen: 0, scope_gen: Map::new(), writes: Map::new() }
+  Mcx::{ h, sess, w, socks: Map::new(), next_sock: 500, subs: [], next_id: 1000, sessions, signed_in: signed, visible: true, unchecked: [], streams: [], global_gen: 0, scope_gen: Map::new(), writes: Map::new(), hub_refused: Map::new() }
 }
 
 /// The untaken held calls `ok` takes, in the order made.
@@ -492,6 +495,14 @@ fn Mcx::answer_fetch(self : Mcx, c : HeldCall, fault : Int) -> Unit {
   let url = call_url(c)
   let sub = self.account_of(c)
   let path = if url.starts_with(IT_ORIGIN) { url.slice(IT_ORIGIN.length(), url.length()) } else { url }
+  if path == "/v1/hub/token" && sub != "" {
+    let refused = fault == 2 || fault == 3 || self.signed_in.get(sub) != Some(true) || (fault == 0 && !self.w.hub.get(sub).unwrap_or(false))
+    if refused {
+      self.hub_refused.set(sub, self.w.workspaces_of(sub).join(","))
+    } else if fault == 0 {
+      self.hub_refused.remove(sub)
+    }
+  }
   if fault == 1 {
     self.h.reply(c, 503, "{\"error\":\"unavailable\"}")
   } else if fault == 2 {
@@ -1149,6 +1160,7 @@ fn Mcx::step(self : Mcx, c : Mc) -> Unit {
       } else {
         let sub = if a % 2 == 0 { "u-a" } else { "u-b" }
         self.w.hub.set(sub, !self.w.hub.get(sub).unwrap_or(false))
+        self.hub_refused.remove(sub)
       }
     }
     Mc::Open(p, ok) => {
@@ -1485,6 +1497,10 @@ fn mc_stations_told(x : Mcx) -> Option[String] {
     let ws = mc_all_ws()[wi]
     let owner = mc_owner(ws)
     if x.signed_in.get(owner) != Some(true) || !x.w.member.get(ws).unwrap_or(false) || !x.w.hub.get(owner).unwrap_or(false) {
+      continue
+    }
+    // (the cloud refused its Hub grant, and nothing it reads moved since: the Hub is not asked again, P1-7)
+    if x.hub_refused.get(owner) == Some(x.w.workspaces_of(owner).join(",")) {
       continue
     }
     match slot_of(dev, owner) {
@@ -1852,4 +1868,12 @@ test "pbt main chain replay: a workspace's vaults page names its stations as the
 
 test "pbt main chain replay: a page waiting for a workspace's owner is taken up as the workspace's view names its account again" {
   prop::replay_commands("rejoined_by_view", [Mc::OpenSlots, Mc::Open(0, true), Mc::Sub(4, 1), Mc::Fetch(0, 1), Mc::World(0, 7), Mc::Event(0, 0, 0), Mc::Fetch(0, 0), Mc::Fetch(0, 0), Mc::World(0, 4), Mc::Fetch(0, 0), Mc::Fetch(0, 0), Mc::Event(0, 1, 1), Mc::Fetch(0, 0), Mc::Fetch(0, 0), Mc::Probe(0)], mc_run, mc_show)
+}
+
+test "pbt main chain replay: a Hub grant the cloud refused is not asked again till the account's Hub moves, then it is" {
+  // (`/v1/hub/token` answered 403: the Hub is let be, `hub_wire.pion` `refused_urls`, till the account's workspaces or
+  // its Hub move; its Hub off and on again in `/v1/me` brings it back, and the station's `/events` through it)
+  prop::replay_commands("hub_refused", [Mc::World(0, 6), Mc::ReadMe, Mc::Fetch(0, 0), Mc::ReadMe, Mc::Fetch(4, 2)], mc_run, mc_show)
+  prop::replay_commands("hub_refused_then_moved", [Mc::World(0, 6), Mc::ReadMe, Mc::Fetch(0, 0), Mc::ReadMe, Mc::Fetch(4, 2), Mc::World(2, 0),
+    Mc::ReadMe, Mc::Fetch(0, 0), Mc::Fetch(0, 0), Mc::Fetch(0, 0), Mc::World(2, 0)], mc_run, mc_show)
 }
