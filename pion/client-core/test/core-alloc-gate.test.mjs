@@ -34,10 +34,10 @@ const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../
 /// Each work's managed objects made (`count`) and their bytes, the bytes of buffers grown (`backing`), and references
 /// counted up and down (`rc`), at most.
 const ALLOC_BUDGET = {
-  json: { count: 1358875, bytes: 67730560, backing: 27430772, rc: 8074934 },
-  shape: { count: 663029, bytes: 28173040, backing: 5929928, rc: 6624825 },
-  share: { count: 195237, bytes: 9243264, backing: 2584048, rc: 6611329 },
-  present: { count: 258294, bytes: 11518664, backing: 2133378, rc: 3220578 },
+  json: { count: 1356042, bytes: 67618200, backing: 27384276, rc: 8072257 },
+  shape: { count: 644878, bytes: 27401784, backing: 4724800, rc: 5481498 },
+  share: { count: 177555, bytes: 8251888, backing: 2564896, rc: 6594577 },
+  present: { count: 258294, bytes: 11518664, backing: 2133378, rc: 3173334 },
 };
 /// The shape a topic's value is sent through (`client/core-ts/src/shapes` `TOPIC_SHAPES`, its struct alone where it is
 /// an option of one); a topic not here is not shaped.

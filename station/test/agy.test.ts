@@ -506,6 +506,20 @@ test("cancel, a signed-out account, an expired sign-in and a spent quota", async
 // turn held the session's queue for good.
 const heardDelta = (events: RuntimeEvent[], text: string) => events.some((e) => e.type === "live" && e.event.kind === "delta" && e.event.text === text);
 const closed = (events: RuntimeEvent[]) => events.some((e) => e.type === "closed");
+const transcriptUsageCount = (home: string, id: string) => {
+  const path = transcriptPath("agy", home, id);
+  if (path === null || !existsSync(path)) return 0;
+  const raw = readFileSync(path, "utf8");
+  const lines = raw.endsWith("\n") ? raw.slice(0, -1).split("\n") : raw.split("\n").slice(0, -1);
+  let count = 0;
+  for (const line of lines) {
+    if (line.length === 0) continue;
+    try {
+      if (JSON.parse(line)?.type === "usage") count++;
+    } catch {}
+  }
+  return count;
+};
 const keptEnd = (home: string, id: string) => {
   const lines = readFileSync(transcriptPath("agy", home, id)!, "utf8").trim().split("\n").map((line) => JSON.parse(line));
   return lines.filter((l) => l.type === "end").at(-1);
@@ -675,21 +689,21 @@ test("backgrounded agy tool calls do not disarm the stall watchdog (during turn,
   await time.adjust(AGY_STALL_MS * 2);
   await settle(20);
   assert.deepEqual(ended(steered.events), [], "foreground call holds off stall before steering");
-  const eventsBeforeSteer = steered.events.length;
+  const usageBeforeSteer = transcriptUsageCount(steered.options.profile.home, s4.id());
   assert.equal(await s4.steer("deaf-silent"), true);
-  // Wait for fake/agy.mjs's full steer reply (superseded reply + user_message_chunk -> phase "requesting"),
-  // then drain HostedProcess so every heardHosted() and post-settled() #armStall has finished regardless of
-  // whether the two stdout lines arrived in one or two read batches.
-  await until(() =>
-    steered.events
-      .slice(eventsBeforeSteer)
-      .some((e) => e.type === "live" && e.event.kind === "phase" && e.event.phase === "requesting"),
-  );
+  // Wait for fake/agy.mjs's superseded prompt reply (`reply(prev)` -> `AgySession.ignored` -> transcript `usage`
+  // record) rather than `phase: "requesting"` (which `acpInject` emits immediately before `fake/agy.mjs` replies),
+  // then drain HostedProcess so `AcpSession.#watch` and post-settled `#armStall` have finished.
+  await until(() => transcriptUsageCount(steered.options.profile.home, s4.id()) > usageBeforeSteer);
   await s4.hostedProc().drained();
   await settle(5);
   await time.adjust(AGY_STALL_MS - 1);
   await settle(20);
   assert.deepEqual(ended(steered.events), [], "not stalled before AGY_STALL_MS after steering");
+  // An empty offset-ack batch (e.g. from an ignored `user_message_chunk` arriving before the prior batch's ack)
+  // must not reset the stall watchdog or defer the deadline past AGY_STALL_MS.
+  await (s4 as unknown as { heardHosted(h: { to: number; events: unknown[]; lines?: unknown[] }): unknown }).heardHosted({ to: 999_999, events: [], lines: [] });
+  await settle(5);
   await time.adjust(1);
   await until(() => closed(steered.events));
   assert.deepEqual(ended(steered.events), [expectedStall], "superseded prompt answer clears backgrounded call and arms stall");
@@ -922,17 +936,12 @@ test("agyFastReset passive wait after assistant text on a backgrounded call is b
   await time.adjust(AGY_STALL_MS * 2);
   await settle(20);
   assert.deepEqual(ended(onSteer.events), [], "alive during passive wait before steer");
-  const eventsBeforeSteer = onSteer.events.length;
+  const usageBeforeSteer = transcriptUsageCount(onSteer.options.profile.home, sSteer.id());
   assert.equal(await sSteer.steer("deaf-silent"), true);
-  // Wait for fake/agy.mjs's full steer reply (superseded reply + user_message_chunk -> phase "requesting"),
-  // then drain HostedProcess so every heardHosted() and post-settled() #armStall has finished regardless of
-  // whether the two stdout lines arrived in one or two read batches (waiting on a fixed askedBeforeSteer + 3
-  // races when user_message_chunk arrives in a second batch after time.adjust and re-arms the 4m watchdog).
-  await until(() =>
-    onSteer.events
-      .slice(eventsBeforeSteer)
-      .some((e) => e.type === "live" && e.event.kind === "phase" && e.event.phase === "requesting"),
-  );
+  // Wait for fake/agy.mjs's superseded prompt reply (`reply(prev)` -> `AgySession.ignored` -> transcript `usage`
+  // record) rather than `phase: "requesting"` (which `acpInject` emits immediately before `fake/agy.mjs` replies),
+  // then drain HostedProcess so `AcpSession.#watch` and post-settled `#armStall` have finished.
+  await until(() => transcriptUsageCount(onSteer.options.profile.home, sSteer.id()) > usageBeforeSteer);
   await sSteer.hostedProc().drained();
   await settle(5);
   await time.adjust(AGY_STALL_MS - 1);

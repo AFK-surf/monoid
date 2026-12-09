@@ -332,7 +332,7 @@ fn job_output_node(v : view::View, src : sfbase::Source, station : String, id : 
     b.height(.Is(Option::None), loc="src/sfdesk/jobs_tab_node.pion@stillfail").grow(.Is(1.0), loc="src/sfdesk/jobs_tab_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfdesk/jobs_tab_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/jobs_tab_node.pion@stillfail") |> ignore
     b.pick(fn() {
       match lines.get() {
-        Option::None => 0
+        Option::None => if log.get().error is Some(_) { 3 } else { 0 }
         Some(l) if l.lines.is_empty() => 1
         Some(_) => 2
       }
@@ -341,6 +341,15 @@ fn job_output_node(v : view::View, src : sfbase::Source, station : String, id : 
       match what {
         0 => sf::wait_line_node(p, fn() { "" }, loc="src/sfdesk/jobs_tab_node.pion@stillfail") |> ignore
         1 => sf::words_node(p, fn() { sf::t("web-main.jobs.noOutput") }, fn() { job_output_none }, loc="src/sfdesk/jobs_tab_node.pion@stillfail") |> ignore
+        3 => sf::words_node(p, fn() {
+          match log.get().error {
+            Some(err) => {
+              let msg = settings::error_text(err)
+              if msg != "" { msg } else { sf::t("web-main.jobs.noOutput") }
+            }
+            Option::None => sf::t("web-main.jobs.noOutput")
+          }
+        }, fn() { job_output_none }, loc="src/sfdesk/jobs_tab_node.pion@stillfail") |> ignore
         _ =>
         // (a line's block taken by the next line to show as it no more does, its number that one's: hundreds of
         // lines scrolled through a screen's few blocks)

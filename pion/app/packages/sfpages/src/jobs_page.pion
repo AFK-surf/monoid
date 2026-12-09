@@ -54,6 +54,7 @@ pub fn jobs_page_node(v : view::View, core : settings::Core, here : () -> settin
   let own = fn() { groups_of("groups") }
   let others = fn() { groups_of("otherGroups") }
   let read = fn() { topic().value is Some(_) }
+  let failed = fn() { !read() && topic().error is Some(_) }
   // (the others' fold: the core's words while they count all it sent, else said again of those left)
   let others_text = fn() {
     let n = collections::arr_fold(others(), 0, fn(n, g) { n + settings::items(Some(g), "jobs").length() })
@@ -107,7 +108,20 @@ pub fn jobs_page_node(v : view::View, core : settings::Core, here : () -> settin
     }, loc="src/sfpages/jobs_page.pion@stillfail")
   }
   sf::page_node(v, fn() { sf::t("web-pages.jobs.title") }, on_back=on_back, frame=frame, said?=said, width?=width, lead=fn() { sf::t("web-pages.jobs.lead") }, fn() { ["jobs"] }, fn(b, _) {
-    b.show(fn() { !read() }, fn(w) { sf::wait_line_node(w, fn() { sf::t("common.reading") }) |> ignore }, loc="src/sfpages/jobs_page.pion@stillfail")
+    b.show(fn() { !read() && !failed() }, fn(w) { sf::wait_line_node(w, fn() { sf::t("common.reading") }) |> ignore }, loc="src/sfpages/jobs_page.pion@stillfail")
+    b.show(failed, fn(n) {
+      sf::page_empty_room_node(n, fn(e) {
+        sf::empty_state_node(e, "alert-circle", fn() {
+          match topic().error {
+            Some(err) => {
+              let msg = settings::error_text(err)
+              if msg != "" { msg } else { sf::t("web-pages.jobs.none") }
+            }
+            Option::None => sf::t("web-pages.jobs.none")
+          }
+        }, loc="src/sfpages/jobs_page.pion@stillfail") |> ignore
+      }, loc="src/sfpages/jobs_page.pion@stillfail")
+    }, loc="src/sfpages/jobs_page.pion@stillfail")
     b.show(fn() { read() && own().is_empty() && others().is_empty() }, fn(n) {
       sf::page_empty_room_node(n, fn(e) { sf::empty_state_node(e, "wait", fn() { sf::t("web-pages.jobs.none") }, loc="src/sfpages/jobs_page.pion@stillfail") |> ignore }, loc="src/sfpages/jobs_page.pion@stillfail")
     }, loc="src/sfpages/jobs_page.pion@stillfail")

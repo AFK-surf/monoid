@@ -65,6 +65,7 @@ import { type StationSafeGuard, safeModeBlockFor, stationsGuard } from "./lock.t
 import * as marks from "./marks.ts";
 import { lineForViewer, noTurnBegun, stageFields } from "../chat-stage.ts";
 import { usagePricesView, usageView, type Source } from "./usage.ts";
+import { usageCsv } from "./usage-csv.ts";
 import { usageSummary } from "./usage-summary.ts";
 import { usageWorkloadView, workloadWindow } from "./usage-workload.ts";
 import { agentRates } from "./agent-rates.ts";
@@ -2535,6 +2536,23 @@ export class Views implements Owner {
       if (Array.isArray(formerly) && formerly.includes(id)) return s.address;
     }
     return address;
+  }
+
+  /// Local read-only CSV export for `usage.csv` matching the current `usage` filter without Top-N truncation.
+  usageCsv(scope: string, days: number, day: string | undefined, only: unknown, autoToOwner: boolean): { filename: string; csv: string } {
+    const stations = this.#stationsOr(scope);
+    if (stations === undefined) throw new CoreError("unavailable", t("core-views.usage.note.reading"));
+    if (!Array.isArray(stations)) {
+      if ("err" in stations) throw stations.err;
+      throw new CoreError("unavailable", t("core-views.usage.note.reading"));
+    }
+    const sources = this.#usageSources(stations);
+    const now = this.#core.host.nowMs();
+    const offset = this.#core.host.utcOffsetMin(now);
+    const members_ = arr(get(this.ok({ topic: "workspace", workspace: scope }), "members"));
+    const listed = this.#profilesView(scope);
+    const accounts = listed !== undefined && "ok" in listed ? arr(get(listed.ok, "items")) : [];
+    return usageCsv(sources, scope, days, now, offset, this.me(scope), members_, { only, day, autoToOwner }, accounts);
   }
 
   /// Each station's usage as last read, offline or not: a link that drops for a moment never takes a station's spending

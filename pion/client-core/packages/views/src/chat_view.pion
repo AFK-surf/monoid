@@ -951,8 +951,17 @@ pub fn project_chat(
     if author_kind == "person" || author_kind == "agent" {
       text = (reads.expand_mentions)(text, chat_agents_out)
     }
-    let has_atts = j_arr(raw, "attachments").length() > 0
-    let cacheable = !system_flag && message_card(raw).is_none() && !(has_atts && (author_kind == "person" || agy_agents.length() > 0))
+    // (a message's words sent as a file shown as its words: `#agyWords`; evaluate before memo check so
+    // expanded agy messages compare their resolved text and reuse memoized entries cleanly)
+    let raw_atts = j_arr(raw, "attachments")
+    let agy_expanded = agy_words_of(raw, agy_agents, reads)
+    match agy_expanded {
+      Some((words, _)) =>
+      text = if author_kind == "person" || author_kind == "agent" { (reads.expand_mentions)(words, chat_agents_out) } else { words }
+      None => ()
+    }
+    let agy_waiting = agy_expanded.is_none() && agy_agents.length() > 0 && find_agy_file_input_attachment(raw_atts).is_some()
+    let cacheable = !system_flag && message_card(raw).is_none() && !agy_waiting
     if cacheable {
       match message_memo {
         Some(m) => match m.items.get(n) {
@@ -974,12 +983,8 @@ pub fn project_chat(
       Some(s) => s
       None => n.to_string()
     }
-    // (a message's words sent as a file shown as its words: `#agyWords`)
-    let atts = match agy_words_of(raw, agy_agents, reads) {
-      Some((words, rest)) => {
-        text = if author_kind == "person" || author_kind == "agent" { (reads.expand_mentions)(words, chat_agents_out) } else { words }
-        sanitize_attachments(base_codec::json_obj([("attachments", base_codec::json_arr(rest))]))
-      }
+    let atts = match agy_expanded {
+      Some((_, rest)) => sanitize_attachments(base_codec::json_obj([("attachments", base_codec::json_arr(rest))]))
       None => sanitize_attachments(raw)
     }
     let quotes = j_arr(raw, "quotes")

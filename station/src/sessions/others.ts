@@ -610,9 +610,11 @@ function resolveCreator(hub: Hub, key: string, raw: string): string {
     if (key === "") return "";
     let creator: string | null = null;
     try {
-      creator = sessionThreadOf(hub, key).thread.createdBy;
+      const fromThread = sessionThreadOf(hub, key).thread.createdBy;
+      if (fromThread !== null && fromThread !== "" && fromThread !== key) creator = fromThread;
     } catch {}
-    creator ??= hub.store.getSession(key)?.createdBy ?? null;
+    const fromSession = hub.store.getSession(key)?.createdBy ?? null;
+    creator ??= fromSession !== null && fromSession !== "" && fromSession !== key ? fromSession : null;
     if (!creator) throw new Error("cannot determine who started this chat: pass an email in created_by");
     return creator;
   }

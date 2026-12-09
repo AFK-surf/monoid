@@ -43,14 +43,14 @@ fn resolve_chat_opener(db : sql_db::Db, session : String, fallback_created_by : 
     Some(tid) => match db.first("SELECT created_by FROM threads WHERE id=?1",[sql_db::int64_to_json(tid)])? {
       Some(r) => {
         let by = text_column(r,"created_by")
-        if by != "" { return Ok(by) }
+        if by != "" && by != session { return Ok(by) }
       }
       None => ()
     }
     None => ()
   }
   match fallback_created_by {
-    Str(s) if s != "" => Ok(s)
+    Str(s) if s != "" && s != session => Ok(s)
     _ => Ok("local")
   }
 }

@@ -380,9 +380,11 @@ fn pt_dispatch_local_off_actor(
   has_sessions : Bool,
   workspace : String,
   station_id : String,
+  exec_clock_ms : Option[AtomicInt] = None,
+  exec_on_tick : Option[(Bool, Bool) -> Unit] = None,
 ) -> Option[base_codec::Json] {
   if op == "exec" {
-    return Some(pt_exec(args, home, data_dir, env_override, protect_extra, stopping))
+    return Some(pt_exec(args, home, data_dir, env_override, protect_extra, stopping, exec_clock_ms=exec_clock_ms, exec_on_tick=exec_on_tick))
   }
   match pt_dispatch_fs(op, args, home, data_dir, env_override, protect_extra) {
     Some(resp) => return Some(resp)

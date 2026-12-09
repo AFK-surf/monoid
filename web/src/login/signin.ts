@@ -12,8 +12,10 @@ type Pending = { verifier: string; state: string; returnTo: string; redirectUri:
 
 /** Why a sign-in did not finish: its words' key (web-login.*), or what the cloud said. */
 export class SignInError extends Error {
-  constructor(readonly key: "cancelled" | "failed" | "expired" | "stateMismatch" | "wrongPassword", message = key) {
+  readonly key: "cancelled" | "failed" | "expired" | "stateMismatch" | "wrongPassword";
+  constructor(key: "cancelled" | "failed" | "expired" | "stateMismatch" | "wrongPassword", message = key) {
     super(message);
+    this.key = key;
   }
 }
 
@@ -54,17 +56,24 @@ export async function begin(to: string, name: string): Promise<void> {
 export async function complete(query: string): Promise<string> {
   const params = new URLSearchParams(query);
   const raw = sessionStorage.getItem(PENDING);
-  // A sign-in is good for one try, whatever its outcome.
-  sessionStorage.removeItem(PENDING);
   const error = params.get("error");
-  if (error) throw new SignInError(error === "login_cancelled" ? "cancelled" : "failed");
+  if (error) {
+    sessionStorage.removeItem(PENDING);
+    throw new SignInError(error === "login_cancelled" ? "cancelled" : "failed");
+  }
   let pending: Pending | null = null;
   try { pending = raw ? JSON.parse(raw) as Pending : null; } catch { /* not ours */ }
-  if (!pending || params.get("state") !== pending.state) throw new SignInError("stateMismatch");
+  if (!pending || params.get("state") !== pending.state) {
+    sessionStorage.removeItem(PENDING);
+    throw new SignInError("stateMismatch");
+  }
+  // Keep PENDING while /v1/auth/token is still in flight so reloading on a slow response retries cleanly
+  // instead of immediately failing with stateMismatch; consume it once the cloud responds.
   const answer = await fetch("/v1/auth/token", {
     method: "POST", headers: { "content-type": "application/json" },
     body: JSON.stringify({ code: params.get("code"), code_verifier: pending.verifier, redirect_uri: pending.redirectUri }),
   });
+  sessionStorage.removeItem(PENDING);
   if (!handTokens(answer.ok ? await answer.json() : null)) throw new SignInError("expired");
   return pending.returnTo;
 }

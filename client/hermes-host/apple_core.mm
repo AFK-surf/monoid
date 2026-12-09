@@ -211,6 +211,7 @@ struct Core {
   std::atomic<bool> dead{false};  // set from any thread (fatalNoThrow)
   std::atomic<mb_core_message_fn> on_message{nullptr};  // set after ctx: a core started for a push is taken while it runs
   bool alone = false;  // started for a push (mb_core_start_alone), no app's yet; under alone_mutex
+  int alone_users = 0; // active push leases holding the core; under alone_mutex
   void *ctx = nullptr;
   std::string dataDir, cloud;
   bool beta = false;
@@ -1896,17 +1897,23 @@ extern "C" int mb_core_start_alone(const char *data_dir, const char *cloud_origi
       core_start_now(data_dir, cloud_origin, beta, nullptr, nullptr);
       C.alone = C.running;
     }
-    runs = C.running ? 1 : 0;
+    if (C.running) {
+      C.alone_users++;
+      runs = 1;
+    }
   }, [](const char *what) { fprintf(stderr, "[core] start for a push: %s\n", what); });
   return runs;
 }
 
-// The push handled: the core started for it stopped, unless the app has taken it.
+// The push handled: the core started for it stopped once the last push lease releases, unless the app has taken it.
 extern "C" void mb_core_stop_alone(void) {
   sf_guard([] {
     std::lock_guard<std::mutex> alone_lock(alone_mutex);
-    if (C.running && C.alone) core_stop_now();
-    C.alone = false;
+    if (C.alone_users > 0) C.alone_users--;
+    if (C.alone_users == 0 && C.running && C.alone) {
+      core_stop_now();
+      C.alone = false;
+    }
   }, [](const char *what) { fprintf(stderr, "[core] stop after a push: %s\n", what); });
 }
 
@@ -1997,8 +2004,7 @@ static const char *ios_core_data_dir(void) {
 
 // How long a push's work may take: iOS gives a woken app about 30 s, and suspends or ends one that has not said it is done.
 static const int64_t PUSH_BRING_NS = 25 * NSEC_PER_SEC;
-// Pushes being brought (main thread): the core started for them goes once the last is done.
-static int pushes_bringing;
+// Push notifications bring one session's latest updates while the app is not open (active leases counted in C.alone_users under alone_mutex).
 
 // Whether the core's files can be read: not before the device's first unlock, when a core started would find its
 // database and Keychain closed and take them for empty. An empty directory has no account to bring anything for.
@@ -2043,7 +2049,6 @@ extern "C" void mb_core_pushed(NSString *workspace, NSString *station, NSString 
     finish(NO);
     return;
   }
-  pushes_bringing++;
   uint64_t began = clock_gettime_nsec_np(CLOCK_MONOTONIC);
   __block BOOL ended = NO;
   void (^end)(BOOL, const char *) = ^(BOOL brought, const char *how) {
@@ -2052,10 +2057,9 @@ extern "C" void mb_core_pushed(NSString *workspace, NSString *station, NSString 
     char line[80];
     snprintf(line, sizeof line, "push: bring %s %.0f ms", how, (clock_gettime_nsec_np(CLOCK_MONOTONIC) - began) / 1e6);
     mb_perf_note(line);
-    BOOL last = --pushes_bringing == 0;
     // (stopping waits for the core's thread: off the main thread, the handler called once its files are let go)
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
-      if (last) mb_core_stop_alone();
+      mb_core_stop_alone();
       dispatch_async(dispatch_get_main_queue(), ^{ finish(brought); });
     });
   };

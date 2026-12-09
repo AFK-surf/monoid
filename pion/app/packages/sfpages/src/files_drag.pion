@@ -407,7 +407,12 @@ fn ndrag_send(src : sfbase::Source, item : sfbase::Dragged, into : sfbase::Drive
       (src.call)(
         "drive.remove",
         codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(into.station)), ("root", codec::Json::String(into_root)), ("path", codec::Json::String(sfbase::dv_join(into.path, item.name)))])),
-        fn(_) { named(to) },
+        fn(r) {
+          match r {
+            Ok(_) => named(to)
+            Err(e) => (act_said(what))(Err(e))
+          }
+        },
       )
       Some("keep") =>
       (src.call)(

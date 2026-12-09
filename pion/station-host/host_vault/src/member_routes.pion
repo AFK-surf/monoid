@@ -166,17 +166,17 @@ fn VaultDoor::route_with(
     ("POST", "/plain/saves") => {
       let rid = field(body, "request").trim()
       let extra = base_codec::json_get(body, "fields").unwrap_or(base_codec::json_obj([]))
-      let res = approve_plain_save(db, m.workspace, home, m.email, rid, extra, now_ms / 1000L, plain_fn, Some(self.actor.unsaved))
+      let res = approve_plain_save(db, m.workspace, home, m.email, rid, extra, now_ms / 1000L, plain_fn, Some(self.actor.unsaved), told=told)
       return match res { Ok(ok_body) => (200, ok_body); Err(e) => said_grant(e) }
     }
     ("POST", "/plain/described") => {
       let rid = field(body, "request").trim()
-      let res = approve_plain_describe(db, m.workspace, home, m.email, rid, now_ms / 1000L, plain_fn)
+      let res = approve_plain_describe(db, m.workspace, home, m.email, rid, now_ms / 1000L, plain_fn, told=told)
       return match res { Ok(ok_body) => (200, ok_body); Err(e) => said_grant(e) }
     }
     ("POST", "/plain/removed") => {
       let rid = field(body, "request").trim()
-      let res = approve_plain_delete(db, m.workspace, home, m.email, rid, now_ms / 1000L, plain_fn)
+      let res = approve_plain_delete(db, m.workspace, home, m.email, rid, now_ms / 1000L, plain_fn, told=told)
       return match res { Ok(ok_body) => (200, ok_body); Err(e) => said_grant(e) }
     }
     ("POST", "/plain/grants") => {

@@ -333,10 +333,10 @@ fn Plane::peer_relays_completed(self : Plane, d : host_shim::ShellDone, secs : I
         }
         for q in matched {
           self.remove_active(q)
-          self.end_unreached(q, "relay disabled", now, stopped=true, relay_disabled=true)
+          self.end_unreached(q, "relay disabled", now, stopped=true, relay_disabled=true, secs=secs)
         }
         if self.net.pool.by_conn.contains(conn_id) {
-          self.pool_evict_conn(conn_id, "its relay turned off")
+          self.pool_evict_conn(conn_id, "its relay turned off", now=now, secs=secs)
         }
       }
       return true

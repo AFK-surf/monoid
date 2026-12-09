@@ -4,6 +4,10 @@ import "store"
 
 struct MarkedRow {
   id : String
+  /// Its agent's session (its id where none), and its thread or, before it has one, its origin's: what a change asked
+  /// from here names it by (`local.ts` `#matchesRow`).
+  session : String
+  change_thread : Option[Int]
   title : String
   at : Int64
   thread : Option[Int]
@@ -59,9 +63,11 @@ fn read_marked_row(station : String, r : Array[base_codec::Json], me : base_code
     }
     None => (None, text, said)
   }
+  let id = sql::col_text(r, 0)
+  let thread = j_opt_int(raw, "thread")
   Some(MarkedRow::{
-    id: sql::col_text(r, 0), title: j_opt_str_any(raw, "title").unwrap_or(""),
-    at: j_opt_int64(raw, "lastActiveAt").unwrap_or(sql::col_int64(r, 1)), thread: j_opt_int(raw, "thread"),
+    id, session: j_opt_str(raw, "session").unwrap_or(id), change_thread: marks_change_thread(raw, thread), title: j_opt_str_any(raw, "title").unwrap_or(""),
+    at: j_opt_int64(raw, "lastActiveAt").unwrap_or(sql::col_int64(r, 1)), thread,
     decision_seq: j_opt_int(decision.unwrap_or(base_codec::Json::Null), "seq"), last_seq: j_opt_int(last, "seq"),
     login, waits: decision.is_some(), mine, watch: has_active_watch(agents), unread,
     by_person: unread && marks_said_by_person(raw), tone,
@@ -82,6 +88,10 @@ struct MarksStationSlice {
   bk : MarksBadgeKinds
   fails_gone : Array[String]
   unsent : Array[(Int, base_codec::Json)]
+  /// What its changes asked from here archive (`MarksChanging.fp`), and its chats whose message did not go as their
+  /// records are (`marks_unsent_fp`): the slice is made again as either is another.
+  changing_fp : String
+  unsent_fp : String
   logins : Array[(String, String, Option[Int64])]
   alert : Int
   wait : Int
@@ -124,9 +134,13 @@ pub struct MarksMemo {
   workspaces : Map[String, MarksWorkspace]
   outbox_by_station : Map[String, Array[(Int, base_codec::Json)]]
   empty_unsent : Array[(Int, base_codec::Json)]
+  changing_by_station : Map[String, MarksChanging]
+  empty_changing : MarksChanging
   mut db_id : Int
   mut outbox_gen : Int64
   mut outbox_loaded : Bool
+  mut changing_gen : Int64
+  mut changing_loaded : Bool
   mut prefs_gen : Int64
   mut prefs_loaded : Bool
   mut prefs_doc : base_codec::Json
@@ -142,9 +156,13 @@ pub fn MarksMemo::new() -> MarksMemo {
     workspaces: Map::new(),
     outbox_by_station: Map::new(),
     empty_unsent: [],
+    changing_by_station: Map::new(),
+    empty_changing: marks_changing_none(),
     db_id: -1,
     outbox_gen: -1L,
     outbox_loaded: false,
+    changing_gen: -1L,
+    changing_loaded: false,
     prefs_gen: -1L,
     prefs_loaded: false,
     prefs_doc: base_codec::Json::Null,
@@ -161,6 +179,9 @@ pub fn MarksMemo::clear(self : MarksMemo) -> Unit {
   self.outbox_by_station.clear()
   self.outbox_gen = -1L
   self.outbox_loaded = false
+  self.changing_by_station.clear()
+  self.changing_gen = -1L
+  self.changing_loaded = false
   self.prefs_gen = -1L
   self.prefs_loaded = false
   self.prefs_doc = base_codec::Json::Null
@@ -175,6 +196,10 @@ pub fn MarksMemo::forget_workspace(self : MarksMemo, ws : String, stations : Arr
   for st in self.stations.keys() {
     if st.starts_with(ws + "/") || stations.contains(st) { self.stations.remove(st) }
   }
+  // (what is being archived is read of every station at once: read again whole, never kept for some alone)
+  self.changing_by_station.clear()
+  self.changing_gen = -1L
+  self.changing_loaded = false
 }
 
 /// An empty key list means the station must be read anew.
@@ -238,6 +263,173 @@ fn MarksMemo::failed_outbox_map(self : MarksMemo, db : sql::Sql) -> sql::SqlResu
   self.outbox_gen = gen
   self.outbox_loaded = true
   sql::SqlResult::Ok(self.outbox_by_station)
+}
+
+/// A station's changes asked from here (`changing`) as the marks read them (`local.ts` `beingArchived`): its overlays
+/// by id or session and by thread (`collect_changing_overlays`), and what of them archive or take back, by what they
+/// name (`fp`), which its slice and its workspace are made with.
+struct MarksChanging {
+  by_id : Map[String, ChatChangeOverlay]
+  by_thread : Map[Int, ChatChangeOverlay]
+  fp : String
+}
+
+fn marks_changing_none() -> MarksChanging {
+  MarksChanging::{ by_id: Map::new(), by_thread: Map::new(), fp: "" }
+}
+
+/// Whether a chat (its id, its session, its thread or, before it has one, its origin's) is being archived from here:
+/// the latest of the changes naming it that archives or takes back says, as `chats_view.pion` puts its overlays over
+/// a row (by id, then session, then thread).
+fn MarksChanging::being_archived(self : MarksChanging, id : String, session : String, thread : Option[Int]) -> Bool {
+  if self.fp.length() == 0 { return false }
+  let mut archived : Option[Bool] = None
+  match self.by_id.get(id) {
+    Some(ov) => if ov.archive_override.is_some() { archived = ov.archive_override }
+    None => ()
+  }
+  if session != id {
+    match self.by_id.get(session) {
+      Some(ov) => if ov.archive_override.is_some() { archived = ov.archive_override }
+      None => ()
+    }
+  }
+  match thread {
+    Some(th) => match self.by_thread.get(th) {
+      Some(ov) => if ov.archive_override.is_some() { archived = ov.archive_override }
+      None => ()
+    }
+    None => ()
+  }
+  archived == Some(true)
+}
+
+/// The thread a change asked from here names a chat by: its own, else its origin's (`local.ts` `#matchesRow`).
+fn marks_change_thread(raw : base_codec::Json, thread : Option[Int]) -> Option[Int] {
+  match thread {
+    Some(th) => Some(th)
+    None => match base_codec::json_get(raw, "origin") {
+      Some(o) => j_opt_int(o, "thread")
+      None => None
+    }
+  }
+}
+
+/// Every station's changes asked from here (`changing`, none waiting on a restore: `restoreGuard`), read again only as
+/// the table is written (`table_generation`): no statement while none is.
+fn MarksMemo::changing_map(self : MarksMemo, db : sql::Sql) -> sql::SqlResult[Map[String, MarksChanging]] {
+  let gen = db.table_generation("changing")
+  if self.changing_loaded && self.changing_gen == gen && self.db_id == db.id {
+    return sql::SqlResult::Ok(self.changing_by_station)
+  }
+  let rows = match store::list_all_changing(db) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rs) => rs
+  }
+  let by_station : Map[String, Array[store::ChangingRow]] = Map::new()
+  let order : Array[String] = []
+  for row in rows {
+    if j_bool(parse_json_or_null(row.json), "restoreGuard") { continue }
+    match by_station.get(row.station) {
+      Some(list) => list.push(row)
+      None => {
+        by_station.set(row.station, [row])
+        order.push(row.station)
+      }
+    }
+  }
+  self.changing_by_station.clear()
+  for st in order {
+    let (by_id, by_thread) = collect_changing_overlays(by_station.get(st).unwrap_or([]))
+    let named : Array[String] = []
+    for key in by_id.keys() {
+      match by_id.get(key) {
+        Some(ov) => match ov.archive_override {
+          Some(b) => named.push("i\u{1}" + key + "\u{1}" + b.to_string())
+          None => ()
+        }
+        None => ()
+      }
+    }
+    for th in by_thread.keys() {
+      match by_thread.get(th) {
+        Some(ov) => match ov.archive_override {
+          Some(b) => named.push("t\u{1}" + th.to_string() + "\u{1}" + b.to_string())
+          None => ()
+        }
+        None => ()
+      }
+    }
+    // (only what archives or takes back: a rename or a pin asked from here changes no mark)
+    if named.length() == 0 { continue }
+    named.sort()
+    self.changing_by_station.set(st, MarksChanging::{ by_id, by_thread, fp: named.join("\u{2}") })
+  }
+  self.db_id = db.id
+  self.changing_gen = gen
+  self.changing_loaded = true
+  sql::SqlResult::Ok(self.changing_by_station)
+}
+
+/// A chat whose message did not go, not among the marked, as its record is (`marks.ts` `chatOfThread` of each of
+/// `failedOutboxes`): what its 待处理 item and the counts say of it.
+struct MarksUnsentChat {
+  id : String
+  title : String
+  at : Int64
+  mine : Bool
+  watch : Bool
+}
+
+/// The chats of `st` whose message did not go (`unsent`), each as its record listed now is (`store::get_chat_by_thread`,
+/// `archived = 0`): none archived, led by an agent (`decisions.led`) or being archived from here (`changing`), as
+/// `marks.ts` passes them over; and what they are, in words (`fp`, empty where none is), that the marks are made again
+/// as any is archived, gone, renamed or comes. One statement for each, and none for a station with nothing unsent.
+fn marks_unsent_chats(
+  db : sql::Sql,
+  st : String,
+  unsent : Array[(Int, base_codec::Json)],
+  changing : MarksChanging,
+) -> sql::SqlResult[(Map[Int, MarksUnsentChat], String)] {
+  let out : Map[Int, MarksUnsentChat] = Map::new()
+  if unsent.length() == 0 { return sql::SqlResult::Ok((out, "")) }
+  let fp : Array[base_codec::Json] = []
+  for pair in unsent {
+    let th = pair.0
+    if out.contains(th) { continue }
+    let rec = match store::get_chat_by_thread(db, st, th) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(r) => r
+    }
+    let raw = match rec {
+      Some(r) => parse_json_or_null(r.json)
+      None => base_codec::Json::Null
+    }
+    let id = match rec { Some(r) => r.id; None => "" }
+    let live = rec.is_some() && !j_bool(raw, "archived") && !is_led_subchat(raw) &&
+    !changing.being_archived(id, j_opt_str(raw, "session").unwrap_or(id), Some(j_opt_int(raw, "thread").unwrap_or(th)))
+    if !live {
+      fp.push(base_codec::json_int(th))
+      continue
+    }
+    let chat = MarksUnsentChat::{
+      id,
+      title: j_opt_str_any(raw, "title").unwrap_or(""),
+      at: j_opt_int64(raw, "lastActiveAt").unwrap_or(0L),
+      mine: j_bool(raw, "mine"),
+      watch: has_active_watch(j_arr(raw, "agents")),
+    }
+    out.set(th, chat)
+    fp.push(base_codec::json_arr([
+      base_codec::json_int(th),
+      base_codec::json_str(chat.id),
+      base_codec::json_str(chat.title),
+      base_codec::json_int64(chat.at),
+      base_codec::json_bool(chat.mine),
+      base_codec::json_bool(chat.watch),
+    ]))
+  }
+  sql::SqlResult::Ok((out, base_codec::json_stringify(base_codec::json_arr(fp))))
 }
 
 /// Minimal normalized prefs needed by `project_workspace_marks` (`badgeKinds`, `failsGone`, `openChat`, `lastChat`),

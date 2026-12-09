@@ -330,13 +330,15 @@ fn pt_present_reset(r : base_codec::Json, c : PresentClock) -> base_codec::Json 
 }
 
 /// The fields `times` says in words: kept in seconds (still.fail cloud's) and in milliseconds (the station's).
-fn pt_seconds_key(k : String) -> Bool {
-  k == "created_at" || k == "expires_at" || k == "used_at" || k == "last_used_at" || k == "revoked_at" || k == "last_seen" ||
-  k == "lastSeen" || k == "updated_at" || k == "delivered_at" || k == "added_at"
-}
-
-fn pt_millis_key(k : String) -> Bool {
-  k == "createdAt" || k == "lastActiveAt" || k == "lastUsedAt" || k == "checkedAt" || k == "resetsAt" || k == "seenAt"
+fn pt_time_kind(k : String) -> Int {
+  if k == "created_at" || k == "expires_at" || k == "used_at" || k == "last_used_at" || k == "revoked_at" || k == "last_seen" ||
+  k == "lastSeen" || k == "updated_at" || k == "delivered_at" || k == "added_at" {
+    1
+  } else if k == "createdAt" || k == "lastActiveAt" || k == "lastUsedAt" || k == "checkedAt" || k == "resetsAt" || k == "seenAt" {
+    2
+  } else {
+    0
+  }
 }
 
 /// Whether any of a list's windows says how much of it is used.
@@ -415,8 +417,8 @@ fn pt_times_obj(obj : base_codec::Json, from : Array[(String, base_codec::Json)]
     match from[i].1 {
       base_codec::Json::Num(num, _) => {
         if num > 0.0 {
-          let key = from[i].0
-          if pt_seconds_key(key) {
+          let kind = pt_time_kind(from[i].0)
+          if kind != 0 {
             let st = match stamps {
               Some(s) => s
               None => {
@@ -425,17 +427,7 @@ fn pt_times_obj(obj : base_codec::Json, from : Array[(String, base_codec::Json)]
                 s
               }
             }
-            base_codec::json_obj_set(st, key, present_stamp(num * 1000.0, c))
-          } else if pt_millis_key(key) {
-            let st = match stamps {
-              Some(s) => s
-              None => {
-                let s : Array[(String, base_codec::Json)] = []
-                stamps = Some(s)
-                s
-              }
-            }
-            base_codec::json_obj_set(st, key, present_stamp(num, c))
+            base_codec::json_obj_set(st, from[i].0, present_stamp(if kind == 1 { num * 1000.0 } else { num }, c))
           }
         }
         continue

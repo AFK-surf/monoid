@@ -1225,22 +1225,8 @@ pub fn project_chats(
         continue
       }
       let pj = parse_json_or_null(pr.json)
-      if j_bool(pj, "listed") {
-        continue
-      }
-      let made : Option[(String, Int)] = match base_codec::json_get(pj, "made") {
-        Some(base_codec::Json::Arr(xs)) if xs.length() == 2 =>
-        match (xs[0], xs[1]) {
-          (base_codec::Json::Str(s), base_codec::Json::Num(n, _)) if s.length() > 0 => Some((s, n.to_int()))
-          _ => None
-        }
-        _ => None
-      }
-      let ask_opt : Option[base_codec::Json] = match base_codec::json_get(pj, "ask") {
-        Some(base_codec::Json::Obj(fs)) => Some(base_codec::Json::Obj(fs))
-        _ => None
-      }
-      if ask_opt.is_some() && made.is_none() && j_arr(pj, "queue").length() == 0 {
+      let made = pending_made_of(pj)
+      if pending_unshown(pj, made) {
         continue
       }
       match made {
@@ -1256,49 +1242,7 @@ pub fn project_chats(
         sql::SqlResult::Ok(Some(_)) => continue
         sql::SqlResult::Ok(None) => ()
       }
-      let p_title = match j_opt_str_any(pj, "title") {
-        Some(t) => if t.length() > 0 { t } else { i18n::tr(lang, "core-views.new_chat") }
-        None => i18n::tr(lang, "core-views.new_chat")
-      }
-      let p_at = match j_opt_int64(pj, "createdAt") {
-        Some(v) => v
-        None => match j_opt_int64(pj, "at") {
-          Some(v) => v
-          None => now_ms
-        }
-      }
-      let (row_id, row_thread, is_pending) = match made {
-        Some((ms, mth)) => (ms, Some(mth), false)
-        None => (pr.key, None, true)
-      }
-      let fields : Array[(String, base_codec::Json)] = [
-        ("id", base_codec::json_str(row_id)),
-        ("session", base_codec::json_str(row_id)),
-        ("clientKey", base_codec::json_str(pr.key)),
-        ("station", base_codec::json_str(st_brief.address)),
-        ("stationName", base_codec::json_str(st_brief.name)),
-        ("title", base_codec::json_str(p_title)),
-        ("unread", base_codec::json_bool(false)),
-        ("agents", base_codec::json_arr([])),
-      ]
-      push_opt_int(fields, "thread", row_thread)
-      if is_pending {
-        fields.push(("pending", base_codec::json_bool(true)))
-      } else {
-        fields.push(("swipeArchive", base_codec::json_bool(true)))
-      }
-      match ask_opt {
-        Some(ask) => match j_opt_str(ask, "project") {
-          Some(proj) if proj.length() > 0 => fields.push(("project", base_codec::json_str(proj)))
-          _ => ()
-        }
-        None => ()
-      }
-      if multi_station {
-        push_opt_str(fields, "stationEmoji", st_brief.emoji)
-        push_opt_str(fields, "stationIcon", st_brief.icon)
-      }
-      let row = base_codec::json_obj(fields)
+      let (row_id, is_pending, p_at, row) = pending_list_row(st_brief, multi_station, pr.key, pj, made, lang, now_ms)
       // (none of the hidden or watched: a chat asked for here is neither, `#chatsMade`'s `make`)
       if hidden_mode == 1 || watching_only || !chat_row_matches(row, filter) {
         continue
@@ -1312,7 +1256,9 @@ pub fn project_chats(
         id: row_id,
         pinned_at: None,
         last_active: p_at,
-        row,
+        // (its first message that did not go, as the station's rows' are said after they are counted:
+        // `chat_rows_failed_sends`)
+        row: pending_row_unsent(row, pj, is_pending, lang),
         place: station_place(stations, st_brief.address),
         ord: 0.0,
       })

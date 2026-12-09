@@ -389,6 +389,20 @@ test "redirects resolved as a browser does: dot segments out, a fragment never a
   if !(sfbase::service_redirect("/", "http://localhost#tab/1") == Ok("/")) { panic("localhost#tab/1 must strip fragment and resolve locally") }
   if !(sfbase::service_redirect("/", "http://evil.com?next=http://localhost/") is Err(_)) { panic("evil.com?next=http://localhost/ must stay rejected as offsite") }
   if !(sfbase::service_redirect("/", "mailto:a@b.c") is Err(_)) { panic("assertion failed at service_link_test.mbt:381: expected true") }
+  // [Neon P2-11] IPv6 loopback [::1] and cross-port loopback isolation when service port is known
+  if !(sfbase::service_redirect("/", "http://[::1]/dash") == Ok("/dash")) { panic("[::1] loopback must be accepted") }
+  if !(sfbase::service_redirect("/", "http://[::1]:3000/dash?k=1", port=3000) == Ok("/dash?k=1")) { panic("same-port [::1]:3000 must be accepted") }
+  if !(sfbase::service_redirect("/", "http://[::1]:9999/secret", port=3000) is Err(_)) { panic("cross-port [::1]:9999 must be rejected when service port is 3000") }
+  if !(sfbase::service_redirect("/", "http://localhost:9999/secret", port=3000) is Err(_)) { panic("cross-port localhost:9999 must be rejected when service port is 3000") }
+  if !(sfbase::service_redirect("/", "http://localhost:3000/ok", port=3000) == Ok("/ok")) { panic("same-port localhost:3000 must be accepted") }
+  // [Neon P2-11] page_script_served reflects active sf::language() instead of hardcoded "zh"
+  let prev_lang = sf::language()
+  sf::set_language(Some("en"))
+  let en_js = sfbase::page_script_served(true)
+  sf::set_language(Some(prev_lang))
+  if !en_js.starts_with("self.__stillfailLang = \"en\";\n") {
+    panic("expected page_script_served to emit active language en")
+  }
 }
 
 ///|

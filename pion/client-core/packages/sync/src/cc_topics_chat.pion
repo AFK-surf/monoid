@@ -1029,12 +1029,7 @@ fn ClientCore::evaluate_chat_row_topic(self : ClientCore, id : Int64, topic : pr
   if sess.starts_with("new:") {
     match self.resolve_made_pending_session(st, sess) {
       Some((made_sess, _)) => sess = made_sess
-      None => {
-        if !self.can_read_station(st) {
-          return Some(protocol::CoreEvent::Value(id, base_codec::json_null(), None))
-        }
-        return Some(protocol::CoreEvent::Value(id, base_codec::json_null(), None))
-      }
+      None => return Some(self.pending_chat_row_event(id, st, sess))
     }
   }
   let mut final_st = st
@@ -1061,8 +1056,42 @@ fn ClientCore::evaluate_chat_row_topic(self : ClientCore, id : Int64, topic : pr
     return Some(protocol::CoreEvent::Waiting(id))
   }
   match self.chat_whole_row_shown(st, sess, final_st, dest_ws) {
-    sql::SqlResult::Ok(row) => Some(protocol::CoreEvent::Value(id, row, None))
+    // (with a message sent here that did not go, as the list's row says it: `views.ts` `#wholeRow`'s `#unsentRow`)
+    sql::SqlResult::Ok(row) => Some(protocol::CoreEvent::Value(id, self.chat_row_unsent(final_st, row), None))
     sql::SqlResult::Err(e) => Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
+  }
+}
+
+/// `row` (a `chatRow` of `station`) with the first message sent here into its thread that did not go said.
+fn ClientCore::chat_row_unsent(self : ClientCore, station : String, row : base_codec::Json) -> base_codec::Json {
+  let thread = match present::cj_get(row, "thread") {
+    Some(base_codec::Json::Num(n, _)) => n.to_int()
+    _ => return row
+  }
+  match self.local_outbox.failed_send_of(station, thread) {
+    Some(text) => present::as_shaped("ChatItem", views::chat_row_failed_send(row, text, self.lang), tolerant=true)
+    None => row
+  }
+}
+
+/// The `chatRow` of a chat asked for here by its key (`new:`) and not made yet (`views.ts` `#wholeRow` of
+/// `pendingRows`): as the list has it, its first message that did not go said, so its menu archives it; null where its
+/// station may not be read or it is none, none yet while its station's chats were never listed.
+fn ClientCore::pending_chat_row_event(self : ClientCore, id : Int64, st : String, key : String) -> protocol::CoreEvent {
+  self.chat_row_dest_ws.remove(id)
+  if !self.can_read_station(st) {
+    return protocol::CoreEvent::Value(id, base_codec::json_null(), None)
+  }
+  if !self.can_read_station_key(st, "chats:" + st) {
+    self.ensure_confirmed_station_refresh(st, "chats:" + st)
+    return protocol::CoreEvent::Waiting(id)
+  }
+  let briefs = self.station_briefs_for_scope(self.membership.station_workspace(st, fallback_ws=self.workspace))
+  match views::project_pending_chat_row(self.db, st, key, briefs, self.rt.now(), self.lang) {
+    sql::SqlResult::Ok(base_codec::Json::Null) => protocol::CoreEvent::Value(id, base_codec::json_null(), None)
+    sql::SqlResult::Ok(row) =>
+    protocol::CoreEvent::Value(id, present::as_shaped("ChatItem", present::present_times(row, self.station_clock()), tolerant=true), None)
+    sql::SqlResult::Err(e) => protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() })
   }
 }
 

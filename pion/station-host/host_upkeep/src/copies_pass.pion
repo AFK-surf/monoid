@@ -105,7 +105,7 @@ fn Copies::retry_after_failure_at(self : Copies, now : Int64) -> Unit {
 }
 
 fn Copies::retry_after_failure(self : Copies, w : World) -> Unit {
-  self.retry_after_failure_at(clock_now_ms(w))
+  self.retry_after_failure_at(self.now_ms(w))
 }
 
 fn Copies::pass_export_with(
@@ -153,7 +153,7 @@ fn Copies::pass_export_with(
 fn Copies::pass_export(self : Copies, w : World) -> Option[Array[String]] {
   self.read_backup(w)
   self.pass_export_with(
-    fn() -> Int64 { clock_now_ms(w) },
+    fn() -> Int64 { self.now_ms(w) },
     fn(ask : base_codec::Json) -> Result[base_codec::Json, String] { self.export(ask) },
     fn(msg : String) -> Unit { io_eprintln(w, msg) },
   )

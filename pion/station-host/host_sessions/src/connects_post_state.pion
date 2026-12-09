@@ -411,13 +411,14 @@ fn connect_post_commit_in_tx(
   if tid == 0L {
     created_new = true
     let at = sql_db::int64_to_json(now)
+    let creator = session_thread_creator_in_tx(t, job.session)?
     let th_row = match t.first(
       "INSERT INTO threads(surface,channel,thread_ts,title,created_by,created_at,home) VALUES('feishu',?1,?2,?3,?4,?5,?6) RETURNING id",
       [
         base_codec::json_str(job.channel),
         base_codec::json_str(posted_ts),
         base_codec::json_str(field(parsed_args, "title")),
-        base_codec::json_str(job.session),
+        creator,
         at,
         base_codec::json_str(job.session),
       ],

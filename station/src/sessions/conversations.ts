@@ -547,7 +547,7 @@ export async function chatPost(hub: Hub, key: string, args: Args, held: Held = {
       }
     } else {
       if (paths.length > 0) text = placeFigures(text, files);
-      const row = store.openThread(surface, begun.thread.channel, begun.thread.threadTs, null, key);
+      const row = store.openThread(surface, begun.thread.channel, begun.thread.threadTs, null, sessionThreadCreator(store, key));
       store.joinThread(row.id, key, connect);
       thread = { thread: row, connect };
       posted = begun.ts;
@@ -1058,7 +1058,7 @@ export async function slackApi(hub: Hub, key: string, method: string, params: Re
     // (a new message's channel as Slack says it: a person's id given opens their direct message, where replies come)
     const where = threadTs === null && typeof result?.channel === "string" && result.channel !== "" ? (result.channel as string) : channel;
     if (root !== null) {
-      const thread = store.openThread(surface, where, root, null, key);
+      const thread = store.openThread(surface, where, root, null, sessionThreadCreator(store, key));
       if (store.joinThread(thread.id, key, connect)) log.info("hub", "session took part in a thread through slack_api", { session: key, channel, threadTs: root, method });
       if (resultTs !== null && method === "chat.postMessage") {
         const [n] = store.insertMessage({ thread: thread.id, ts: resultTs, authorKind: "agent", author: key, text: postedText, agentIdentity: identity });
@@ -1070,4 +1070,10 @@ export async function slackApi(hub: Hub, key: string, method: string, params: Re
   const text = JSON.stringify(saved === null ? result : { saved_files: saved.attachments.map(({ name, path, size }) => ({ name, path, size })), not_saved: saved.text, ...result });
   const chars = Array.from(text);
   return chars.length > 60_000 ? `${chars.slice(0, 60_000).join("")}… (cut at 60000 characters; ask for less, e.g. a smaller limit)` : text;
+}
+
+/// The human starter to record on a new platform thread opened by agent session `key` (never `key` itself).
+function sessionThreadCreator(store: Hub["store"], key: string): string | null {
+  const by = store.getSession(key)?.createdBy ?? null;
+  return by !== null && by !== "" && by !== key ? by : null;
 }

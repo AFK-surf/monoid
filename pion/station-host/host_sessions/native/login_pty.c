@@ -690,7 +690,13 @@ int32_t hs_login_pty_echo(int64_t handle) {
   if (fd < 0) return -1;
   struct termios tios;
   if (tcgetattr(fd, &tios) != 0) return -1;
-  return (tios.c_lflag & ECHO) != 0 ? 1 : 0;
+  // Canonical mode with ECHO clear (e.g. `stty -echo`, getpass) is always a secret prompt (0).
+  // ECHO set is definitely echoing (1).
+  // Raw mode (-icanon -echo) is used by both interactive menus and raw-mode password prompts:
+  // return -1 (None) so `LoginRun::on_settled` defers to `!secret_asked(line)`.
+  if ((tios.c_lflag & ECHO) != 0) return 1;
+  if ((tios.c_lflag & ICANON) != 0) return 0;
+  return -1;
 }
 
 int32_t hs_login_pty_secret_helper(int64_t handle) {

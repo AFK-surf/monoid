@@ -34,6 +34,7 @@ struct TermSess {
   mut src : sfbase::Source
   station : String
   mut terminal_id : String
+  mut session_key : String
   mut mounted : Int
 }
 
@@ -406,8 +407,10 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
     }
     _ => {
       terminal_views.v += 1
+      let view_name = "terminal-" + terminal_views.v.to_string()
+      let sess_key = if is_new_ask { term_sess_key(at.station, view_name) } else { term_sess_key(at.station, at.terminal) }
       let fresh : TermSess = TermSess::{
-        view: "terminal-" + terminal_views.v.to_string(),
+        view: view_name,
         kept: signals::ref_new(Option::None),
         cur_size: signals::ref_new((80, 24)),
         call_ref: signals::ref_new(Option::None),
@@ -418,9 +421,10 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
         src: src,
         station: at.station,
         terminal_id: at.terminal,
+        session_key: sess_key,
         mounted: 1,
       }
-      terminal_sessions.set(term_sess_key(at.station, at.terminal), fresh)
+      terminal_sessions.set(sess_key, fresh)
       fresh
     }
   }
@@ -560,6 +564,7 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
       Option::None => reopen_vt(c, r, px_cw, px_ch)
     }
   }
+  let kept_size : signals::Ref[Option[(Int, Int)]] = signals::ref_new(Option::None)
   let resize_cancel : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
   let alive : signals::Ref[Bool] = signals::ref_new(true)
   let in_open : signals::Ref[Bool] = signals::ref_new(false)
@@ -590,12 +595,13 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
           state.set(st)
           let real_id = settings::text(st, "id")
           if real_id != "" && real_id != "new" && real_id != sess.terminal_id {
-            let old_k = term_sess_key(sess.station, sess.terminal_id)
+            let old_k = sess.session_key
             let new_k = term_sess_key(sess.station, real_id)
-            if collections::ordered_map_get_mapkey(terminal_sessions, old_k) is Some(_) {
+            if collections::ordered_map_get_mapkey(terminal_sessions, old_k) is Some(prev) && physical_equal(prev, sess) {
               terminal_sessions.remove(old_k)
             }
             sess.terminal_id = real_id
+            sess.session_key = new_k
             terminal_sessions.set(new_k, sess)
             on_resolved(real_id, settings::text(st, "cwd"))
           }
@@ -604,6 +610,7 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
             let sr = settings::number(st, "rows").to_int()
             if sc > 0 && sr > 0 && (sc, sr) != cur_size.v {
               let (_, _, cw, ch) = signals::untracked(dims_now)
+              kept_size.v = Option::None
               resize_vt(sc, sr, cw, ch)
               bump_drawn()
             }
@@ -676,7 +683,9 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
       }
       if !keep_open() && !sfbase::window_has_terminal(at.station, tid) && !still_on_top {
         sess.close()
-        terminal_sessions.remove(term_sess_key(at.station, tid))
+        if collections::ordered_map_get_mapkey(terminal_sessions, sess.session_key) is Some(prev) && physical_equal(prev, sess) {
+          terminal_sessions.remove(sess.session_key)
+        }
       }
     }
   })
@@ -760,6 +769,9 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
       return
     }
     cur_watch.v = !control
+    if control {
+      kept_size.v = Option::None
+    }
     (src.call)("terminal.take", settings::obj([("view", settings::str(sess.view)), ("control", (if control { codec::Json::True } else { codec::Json::False }))]), sfbase::answer_unread)
   }
   let take = fn() {
@@ -767,6 +779,7 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
       return
     }
     cur_watch.v = false
+    kept_size.v = Option::None
     (src.call)("terminal.take", settings::obj([("view", settings::str(sess.view))]), sfbase::answer_unread)
   }
   let raw_send = fn(said : String) {
@@ -805,8 +818,8 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
       Option::None => ()
     }
   }
-  // Clipboard reading state (poll on frame or immediate in Tester)
-  let clip_reading : signals::Ref[Option[ui::ClipboardRead]] = signals::ref_new(Option::None)
+  // Clipboard reading state (reactive Signal so async Web clipboard completion triggers v.reacts)
+  let clip_reading : signals::Signal[Option[ui::ClipboardRead]] = signals::signal_ref(Option::None)
   let finish_paste = fn(words : String) {
     let modes = sync_modes()
     if (modes & hostapi::term_mode_viewport_active) == 0 {
@@ -820,20 +833,20 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
       Some(r) =>
       match r.got() {
         Some(got) => finish_paste(got.text)
-        Option::None => clip_reading.v = Some(r)
+        Option::None => clip_reading.set(Some(r))
       }
       Option::None => ()
     }
   }
   v.reacts(fn() {
-    match clip_reading.v {
+    match clip_reading.get() {
       Some(r) => r.got()
       Option::None => None
     }
   }, fn(got) {
     match got {
       Some(c) => {
-        clip_reading.v = Option::None
+        clip_reading.set(Option::None)
         finish_paste(c.text)
       }
       None => ()
@@ -871,8 +884,8 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
       return
     }
     guard signals::untracked(types) && !signals::untracked(ended) else { return }
-    if clip_reading.v is Some(r) && r.got() is Some(got) {
-      clip_reading.v = Option::None
+    if clip_reading.untracked() is Some(r) && r.got() is Some(got) {
+      clip_reading.set(Option::None)
       finish_paste(got.text)
     }
     if terminal_paste_key(k) {
@@ -1259,7 +1272,6 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
       }, fn() { if typing() != "" { sf::t("android-misc.screen.takeOver") } else { sf::t("web-pages.screen.control") } }, take, keys_shown=fn() { types() && !ended() }, keys_on=fn() { keys_open.get() }, keys=fn(_) { keys_open.set(!keys_open.untracked()) }, paste=paste_clipboard, back_to_main=back_to_main, loc="src/sfpages/terminal_view_node.pion@stillfail")
     }
   }, loc="src/sfpages/terminal_view_node.pion@stillfail")
-  let kept_size : signals::Ref[Option[(Int, Int)]] = signals::ref_new(Option::None)
   let last_kb : signals::Ref[Double] = signals::ref_new(signals::untracked(fn() { v.keyboard_inset() }))
   v.reacts(fn() {
     (dims_now(), types(), v.keyboard_inset())

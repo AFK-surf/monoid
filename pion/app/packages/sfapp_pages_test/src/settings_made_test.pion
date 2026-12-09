@@ -717,9 +717,13 @@ test "用量 made once in a window 220 wide at words twice as large, as it is re
     Some(i) => made.semantics()[i].rect
     None => { panic("abort: fail at settings_made_test.mbt:757: 分享 read out") }
   }
+  let export_btn = match collections::arr_search_by(made.semantics(), fn(n) { n.role == .Button && n.label == sf::t("web-main.usage.exportCsv") }) {
+    Some(i) => made.semantics()[i].rect
+    None => { panic("abort: fail: 导出 CSV read out at w=220") }
+  }
   let day = collections::opt_unwrap(at(words, "7 天"))
-  // (each within the window; 分享 sits inline in the floating top bar beside the title, and the days sit full-width below the bar)
-  for p in [("title", (title.1, title.2, title.3, title.4)), ("分享", share), ("7 天", (day.1, day.2, day.3, day.4))] {
+  // (each within the window; 分享 sits inline in the floating top bar beside the title, 导出 CSV moves into the overview card header on ultra-narrow windows, and the days sit full-width below the bar)
+  for p in [("title", (title.1, title.2, title.3, title.4)), ("分享", share), ("导出 CSV", export_btn), ("7 天", (day.1, day.2, day.3, day.4))] {
     let (x, y, w, h) = p.1
     if !(x >= 0.0 && x + w <= 220.0 + 0.01 && y >= 0.0 && w > 0.0 && h > 0.0) { panic("assertion failed at settings_made_test.mbt:763: \{p.0} within the window: \{""}") }
   }

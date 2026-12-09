@@ -46,6 +46,45 @@ pub fn profiles_list_node(v : view::View, core : settings::Core, here : () -> se
     }
   }, same=json_opt_same, loc="src/sfpages/profiles_list.pion@stillfail")
   let one = fn() { one_now.get() }
+  let only_ws = settings::workspace_of(only)
+  let stations_online_by_id = signals::computed(fn(_) {
+    let out : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
+    if only != "" {
+      match stations_topic().value {
+        Some(codec::Json::Array(a)) =>
+        { for st in a {
+          let sid = settings::text(Some(st), "id")
+          if sid != "" {
+            out.set(sid, settings::flag(Some(st), "online"))
+          }
+        } }
+        _ => ()
+      }
+    }
+    out
+  }, same=fn(a, b) { a == b }, loc="src/sfpages/profiles_list.pion@stillfail")
+  let station_usable = fn(p : Option[codec::Json]) -> Bool {
+    pl_station_profile_usable(p, one(), only_ws, stations_online_by_id.get())
+  }
+  let station_states_now = signals::computed(fn(_) {
+    if only != "" {
+      settings::field(settings::station_of(core, here(), only), "profileStates")
+    } else {
+      Option::None
+    }
+  }, same=json_opt_same, loc="src/sfpages/profiles_list.pion@stillfail")
+  let has_station_states = fn() -> Bool {
+    station_states_now.get() is Some(codec::Json::Object(_))
+  }
+  let station_states_by : signals::KeyedList[String, (String, codec::Json)] = v.keyed_by(fn() {
+    match station_states_now.get() {
+      Some(codec::Json::Object(m)) => m.to_array()
+      _ => []
+    }
+  }, fn(e) { e.0 }, same=fn(a, b) { a.0 == b.0 && json_same(a.1, b.1) })
+  let station_state = fn(id : String) -> Option[codec::Json] {
+    collections::opt_map(station_states_by.get(id), fn(e) { e.1 })
+  }
   let stations_map = signals::computed(fn(_) {
     let out : collections::OrderedMap[String, PlStationInfo] = collections::ordered_map_new()
     if only == "" {
@@ -117,7 +156,11 @@ pub fn profiles_list_node(v : view::View, core : settings::Core, here : () -> se
             Option::None
           }
         } else {
-          settings::field(Some(r), "quota")
+          if station_usable(Some(r)) {
+            settings::field(Some(r), "quota")
+          } else {
+            Option::None
+          }
         }
       }))
       let key_sortable = g.0 == "key" && g.2.length() >= 2 && can_manage
@@ -386,7 +429,7 @@ pub fn profiles_list_node(v : view::View, core : settings::Core, here : () -> se
         }
       }
       k if k.starts_with("p/") || k.starts_with("pk/") =>
-      pl_row_block(b, core, only, parts, tips, fn() { k }, row_lit, station_of=station_of, sortable_key=k.starts_with("pk/"), sorting_keys=fn() { sorting_keys.get() }, can_sort_keys=can_sort_keys, key_keys=key_keys, move_key=move_key, pool_subs=fn() { pool_subs_now.get() })
+      pl_row_block(b, core, only, parts, tips, fn() { k }, row_lit, station_of=station_of, station_state=station_state, has_station_states=has_station_states, station_usable=station_usable, sortable_key=k.starts_with("pk/"), sorting_keys=fn() { sorting_keys.get() }, can_sort_keys=can_sort_keys, key_keys=key_keys, move_key=move_key, pool_subs=fn() { pool_subs_now.get() })
       k if k.starts_with("o/") => {
         let station = utf16::exact_view(k, start=2)
         let sv = signals::computed(fn(_) {
@@ -408,7 +451,7 @@ pub fn profiles_list_node(v : view::View, core : settings::Core, here : () -> se
       _ => ()
     }
   }, on_back=on_back, frame=frame, actions=actions, said?=said, width?=width, tips=tips, back_as=fn() { if only == "" { "" } else { settings::text(one(), "name") } }, reused=fn(k) { if k.starts_with("p/") { Some(0) } else { Option::None } }, make_reused=fn(b, _, key) {
-    pl_row_block(b, core, only, parts, tips, key, row_lit, station_of=station_of, sorting_keys=fn() { sorting_keys.get() }, can_sort_keys=can_sort_keys, key_keys=key_keys, move_key=move_key, pool_subs=fn() { pool_subs_now.get() })
+    pl_row_block(b, core, only, parts, tips, key, row_lit, station_of=station_of, station_state=station_state, has_station_states=has_station_states, station_usable=station_usable, sorting_keys=fn() { sorting_keys.get() }, can_sort_keys=can_sort_keys, key_keys=key_keys, move_key=move_key, pool_subs=fn() { pool_subs_now.get() })
   })
 }
 
@@ -527,8 +570,11 @@ fn pl_apply_key_order(rows : Array[codec::Json], only : String, order : Option[A
 ///|
 /// Block `key()` of the profiles' list ("p/<group>/<key>"), the key it shows now: an account's row, a piece of its
 /// section's card, as it is now (as it was last, while it goes).
-fn pl_row_block(b : view::View, core : settings::Core, only : String, parts : signals::KeyedList[String, (String, PlPart)], tips : sf::TipLayer, key : () -> String, row_lit : sf::CardRowLit, station_of? : (String) -> Option[PlStationInfo], sortable_key? : Bool, sorting_keys~ : () -> Bool, can_sort_keys~ : () -> Bool, key_keys~ : () -> Array[String], move_key~ : (Int, Int) -> Unit, pool_subs? : () -> Array[String]) -> Unit {
+fn pl_row_block(b : view::View, core : settings::Core, only : String, parts : signals::KeyedList[String, (String, PlPart)], tips : sf::TipLayer, key : () -> String, row_lit : sf::CardRowLit, station_of? : (String) -> Option[PlStationInfo], station_state? : (String) -> Option[codec::Json], has_station_states? : () -> Bool, station_usable? : (Option[codec::Json]) -> Bool, sortable_key? : Bool, sorting_keys~ : () -> Bool, can_sort_keys~ : () -> Bool, key_keys~ : () -> Array[String], move_key~ : (Int, Int) -> Unit, pool_subs? : () -> Array[String]) -> Unit {
   let station_of = match station_of { Some(v2) => v2, None => fn(_) { Option::None } }
+  let station_state = match station_state { Some(v2) => v2, None => fn(_) { Option::None } }
+  let has_station_states = match has_station_states { Some(v2) => v2, None => fn() { false } }
+  let station_usable = match station_usable { Some(v2) => v2, None => fn(_) { true } }
   let sortable_key = match sortable_key { Some(v2) => v2, None => false }
 
   let last : signals::Ref[Option[(codec::Json, sf::CardPiece, Option[String], sfbase::QuotaCompactGroup)]] = signals::ref_new(Option::None)
@@ -560,7 +606,7 @@ fn pl_row_block(b : view::View, core : settings::Core, only : String, parts : si
     if only == "" {
       pl_account_row_node(card, core, fn() { row_now.get() }, tips, group=group, station_of=station_of, lit=row_lit, key_now=key, sortable_key=sortable_key, sorting_keys=sorting_keys, can_sort_keys=can_sort_keys, key_keys=key_keys, move_key=move_key, pool_subs?=pool_subs)
     } else {
-      pl_station_row_node(card, core, only, fn() { row_now.get() }, tips, group=group, lit=row_lit, key_now=key, sortable_key=sortable_key, sorting_keys=sorting_keys, can_sort_keys=can_sort_keys, key_keys=key_keys, move_key=move_key)
+      pl_station_row_node(card, core, only, fn() { row_now.get() }, tips, group=group, station_state=station_state, has_station_states=has_station_states, station_usable=station_usable, lit=row_lit, key_now=key, sortable_key=sortable_key, sorting_keys=sorting_keys, can_sort_keys=can_sort_keys, key_keys=key_keys, move_key=move_key)
     }
   }, loc="src/sfpages/profiles_list.pion@stillfail")
 }
@@ -841,11 +887,44 @@ fn pl_account_row_node(r : view::View, core : settings::Core, ev : () -> Option[
 }
 
 ///|
+/// Whether a profile on station `st` is usable in workspace `ws`, matching `views/profiles.ts`
+/// (`profileAvailability` + `profileServes` + `enabled`).
+fn pl_station_profile_usable(p : Option[codec::Json], st : Option[codec::Json], ws : String, by_id : collections::OrderedMap[String, Bool]) -> Bool {
+  if settings::has(p, "enabled") && !settings::flag(p, "enabled") {
+    return false
+  }
+  let serves = match settings::field(p, "serves") {
+    Some(codec::Json::True) => true
+    Some(codec::Json::False) => false
+    _ => !settings::flag(st, "joined") || settings::strings(p, "workspaces").contains(ws)
+  }
+  if !serves {
+    return false
+  }
+  if st is Some(_) && !settings::flag(st, "online") {
+    return false
+  }
+  let share = settings::field(p, "share")
+  if settings::text(share, "role") == "user" && settings::text(settings::field(p, "access"), "kind") == "subscription" {
+    let host_online = collections::ordered_map_get_mapkey(by_id, settings::text(share, "host")).unwrap_or(false)
+    let reachable = !(settings::field(share, "reachable") is Some(codec::Json::False))
+    if !host_online || !reachable {
+      return false
+    }
+  }
+  true
+}
+
+///|
 /// Compact station profile row (`only != ""`), matching `pl_account_row_node`:
-/// - Line 1: 20x20 mark box, account name + droppable plan tag, right-aligned doing/error mark.
-/// - Line 2: compact quota slots when available, else independent silent metadata nodes (no `·`).
-/// - Optional trouble + `seeFix` block underneath only when a trouble/quota block exists.
-fn pl_station_row_node(r : view::View, core : settings::Core, station : String, pv : () -> Option[codec::Json], tips : sf::TipLayer, group? : () -> sfbase::QuotaCompactGroup, lit? : sf::CardRowLit, key_now? : () -> String, sortable_key? : Bool, sorting_keys? : () -> Bool, can_sort_keys? : () -> Bool, key_keys? : () -> Array[String], move_key? : (Int, Int) -> Unit) -> Unit {
+/// - Line 1: 20x20 mark box (18pt provider mark), single-line account name + droppable plan tag,
+///   and right-aligned sort controls, doing/error mark, or silent compact state dot when abnormal/unusable.
+/// - Line 2 (only when abnormal/status text exists): single colored state line from core's `profileStates`.
+/// - Line 3 (or Line 2 when healthy): compact quota slots, credits + detail, or non-window explanation.
+fn pl_station_row_node(r : view::View, core : settings::Core, station : String, pv : () -> Option[codec::Json], tips : sf::TipLayer, group? : () -> sfbase::QuotaCompactGroup, station_state? : (String) -> Option[codec::Json], has_station_states? : () -> Bool, station_usable? : (Option[codec::Json]) -> Bool, lit? : sf::CardRowLit, key_now? : () -> String, sortable_key? : Bool, sorting_keys? : () -> Bool, can_sort_keys? : () -> Bool, key_keys? : () -> Array[String], move_key? : (Int, Int) -> Unit) -> Unit {
+  let station_state = match station_state { Some(v) => v, None => fn(_) { Option::None } }
+  let has_station_states = match has_station_states { Some(v) => v, None => fn() { false } }
+  let station_usable = match station_usable { Some(v) => v, None => fn(_) { true } }
   let sortable_key = match sortable_key { Some(v) => v, None => false }
   let sorting_keys = match sorting_keys { Some(v) => v, None => fn() { false } }
   let can_sort_keys = match can_sort_keys { Some(v) => v, None => fn() { false } }
@@ -854,6 +933,7 @@ fn pl_station_row_node(r : view::View, core : settings::Core, station : String, 
 
   let id = fn() { settings::text(pv(), "id") }
   let name = fn() { settings::text(pv(), "name") }
+  let usable = fn() { station_usable(pv()) }
   let is_key = fn() { settings::text(pv(), "group") == "key" }
   let rank = fn() -> (Int, Int) {
     if !is_key() {
@@ -873,31 +953,72 @@ fn pl_station_row_node(r : view::View, core : settings::Core, station : String, 
   let on = fn() { [("station", station), ("id", id())] }
   let calls = ["profile.check", "profile.quota"]
   let quota = fn() { settings::field(pv(), "quota") }
-  let has_trouble_obj = fn() { settings::field(pv(), "trouble") is Some(codec::Json::Object(_)) }
-  let trouble_title = fn() {
-    match settings::field(pv(), "trouble") {
-      t if (match t { Some(codec::Json::Object(_)) => true, _ => false }) => settings::text(t, "title")
-      _ => ""
+  let windows = fn() { usable() && sfbase::has_quota(quota()) }
+  let tone_num = fn(t : String) -> Int {
+    match t {
+      "red" => 2
+      "neutral" | "" => 0
+      _ => 1
     }
   }
-  let trouble_detail = fn() {
+  // Prefer core's `StationView.profileStates` (computed by `views/profiles.ts` `stateOf`); fall back to the
+  // profile's own check/trouble fields only before the `station` topic arrives.
+  let state_pair = fn() -> (String, Int) {
+    if has_station_states() {
+      let st = station_state(id())
+      let txt = settings::text(st, "text")
+      return (txt, if txt == "" { 0 } else { tone_num(settings::text(st, "tone")) })
+    }
+    let check_text = settings::text(pv(), "checkText")
+    let check_tone = settings::text(pv(), "checkTone")
+    let green = check_tone == "green"
     match settings::field(pv(), "trouble") {
-      t if (match t { Some(codec::Json::Object(_)) => true, _ => false }) => settings::text(t, "detail")
+      t if (match t { Some(codec::Json::Object(_)) => true, _ => false }) =>
+      if green {
+        (settings::text(t, "title"), 1)
+      } else {
+        let txt = if check_text != "" { check_text } else { settings::text(t, "title") }
+        (txt, tone_num(check_tone))
+      }
       _ =>
-      match settings::text(quota(), "state") {
-        "blocked" | "unavailable" | "unsupported" => settings::text(quota(), "detail")
-        _ => ""
+      if green || check_text == "" {
+        ("", 0)
+      } else {
+        (check_text, tone_num(check_tone))
       }
     }
   }
-  let uses_or_kind = fn() {
-    if settings::flag(pv(), "machine") {
-      settings::text(pv(), "kindText")
-    } else {
-      match settings::text(pv(), "usesText") {
-        "" => settings::text(pv(), "kindText")
-        u => u
+  let state_text = fn() { state_pair().0 }
+  let state_tone = fn() { state_pair().1 }
+  let state_style = fn() {
+    match state_tone() {
+      2 => pl_meta_red_cut
+      1 => pl_meta_amber_cut
+      _ => pl_meta_muted_cut
+    }
+  }
+  let fallback_text = fn() {
+    if !usable() {
+      ""
+    } else if (match settings::text(pv(), "group") { "key" | "local" => true, _ => false }) {
+      if settings::flag(pv(), "machine") {
+        settings::text(pv(), "kindText")
+      } else {
+        match settings::text(pv(), "usesText") {
+          "" => settings::text(pv(), "kindText")
+          u => u
+        }
       }
+    } else if (match quota() { Option::None | Some(codec::Json::Null) => true, _ => false }) {
+      sf::t("web-main.quota.unchecked")
+    } else if settings::text(quota(), "detail") != "" {
+      settings::text(quota(), "detail")
+    } else if settings::text(quota(), "state") == "unsupported" {
+      sf::t("android-settings.quota.none")
+    } else if settings::text(quota(), "state") != "ok" {
+      sf::t("web-main.quota.unknown")
+    } else {
+      ""
     }
   }
   let press = fn() {
@@ -925,8 +1046,11 @@ fn pl_station_row_node(r : view::View, core : settings::Core, station : String, 
       pl_menu(press, settings::text(signals::untracked(pv), "name"), m, rank=rk, move_key=move_key)
     })
     |> ignore
-    // Line 1: mark, name + droppable plan tag, right-aligned sort controls or doing mark
+    // Line 1: mark, name + droppable plan tag, right-aligned sort controls, doing mark, or state dot
     let is_key_row = sortable_key
+    let doing_or_failed = fn() {
+      settings::is_doing(core, calls, on()) || settings::failed_of(core, calls, on()) is Some(_)
+    }
     row.box(fn(head) {
       sf::style_node(head, fn() { pl_head() }, loc="src/sfpages/profiles_list.pion@stillfail")
       head.box(fn(m) {
@@ -946,7 +1070,7 @@ fn pl_station_row_node(r : view::View, core : settings::Core, station : String, 
       head.box(fn(n) {
         sf::style_node(n, fn() { pl_name_row() }, loc="src/sfpages/profiles_list.pion@stillfail")
         n.grow(.Is(1.0), loc="src/sfpages/profiles_list.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/profiles_list.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/profiles_list.pion@stillfail").fits(.Is(true), loc="src/sfpages/profiles_list.pion@stillfail") |> ignore
-        sf::words_node(n, name, fn() { pl_name }, loc="src/sfpages/profiles_list.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/profiles_list.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/profiles_list.pion@stillfail") |> ignore
+        sf::words_node(n, name, fn() { if usable() { pl_name } else { pl_name_off } }, loc="src/sfpages/profiles_list.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/profiles_list.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/profiles_list.pion@stillfail") |> ignore
         n.show(at_once=true, fn() { (!is_key_row || !sorting_this()) && plan_tag() != "" }, fn(a) {
           a.drops(.Is(pl_drop_plan), loc="src/sfpages/profiles_list.pion@stillfail") |> ignore
           sf::row_tag_node(a, plan_tag, loc="src/sfpages/profiles_list.pion@stillfail")
@@ -975,42 +1099,68 @@ fn pl_station_row_node(r : view::View, core : settings::Core, station : String, 
           |> ignore
         }, loc="src/sfpages/profiles_list.pion@stillfail")
       }
-      head.show(at_once=true, fn() { (!is_key_row || !sorting_this()) && (settings::is_doing(core, calls, on()) || settings::failed_of(core, calls, on()) is Some(_)) }, fn(t) {
+      head.show(at_once=true, fn() { (!is_key_row || !sorting_this()) && doing_or_failed() }, fn(t) {
         sf::style_node(t, fn() { pl_tail() }, in_row=true, loc="src/sfpages/profiles_list.pion@stillfail")
         doing_mark_node(t, fn() { settings::is_doing(core, calls, on()) }, fn() { settings::failed_of(core, calls, on()) }, tips=tips)
       }, loc="src/sfpages/profiles_list.pion@stillfail")
+      head.show(at_once=true, fn() { (!is_key_row || !sorting_this()) && !doing_or_failed() && (state_tone() >= 1 || (!usable() && state_text() == "")) }, fn(dot) {
+        sf::state_dot_node(dot, fn() {
+          if state_tone() == 2 {
+            "error"
+          } else if state_tone() == 1 {
+            "busy"
+          } else {
+            "offline"
+          }
+        }, size=pl_dot_side, loc="src/sfpages/profiles_list.pion@stillfail")
+      }, loc="src/sfpages/profiles_list.pion@stillfail")
     }, loc="src/sfpages/profiles_list.pion@stillfail")
     |> ignore
-    // Line 2: compact quota slots if available, else independent silent metadata nodes (no `·`)
-    row.pick(fn() { sfbase::has_quota(quota()) }, at_once=true, fn(sub, has_q) {
-      if has_q {
-        sfbase::quota_compact_node(sub, quota, group?=group, at_foot=fn() { trouble_title() == "" && trouble_detail() == "" }, tips=tips, loc="src/sfpages/profiles_list.pion@stillfail")
-      } else {
-        sf::style_node(sub, fn() { pl_sub_row() }, loc="src/sfpages/profiles_list.pion@stillfail")
-        sub.show(at_once=true, fn() { settings::text(pv(), "checkText") != "" }, fn(x) {
-          sf::words_node(x, fn() { settings::text(pv(), "checkText") }, fn() { pl_meta_muted }, loc="src/sfpages/profiles_list.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/profiles_list.pion@stillfail") |> ignore
-        }, loc="src/sfpages/profiles_list.pion@stillfail")
-        sub.show(at_once=true, fn() { uses_or_kind() != "" }, fn(x) {
-          x.shrink(.Is(1.0), loc="src/sfpages/profiles_list.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/profiles_list.pion@stillfail") |> ignore
-          sf::words_node(x, uses_or_kind, fn() { pl_meta_muted_cut }, loc="src/sfpages/profiles_list.pion@stillfail") |> ignore
-        }, loc="src/sfpages/profiles_list.pion@stillfail")
-        sub.show(at_once=true, fn() { settings::text(pv(), "modelsText") != "" }, fn(x) {
-          x.shrink(.Is(1.0), loc="src/sfpages/profiles_list.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/profiles_list.pion@stillfail") |> ignore
-          sf::words_node(x, fn() { settings::text(pv(), "modelsText") }, fn() { pl_meta_muted_cut }, loc="src/sfpages/profiles_list.pion@stillfail") |> ignore
-        }, loc="src/sfpages/profiles_list.pion@stillfail")
-      }
+    // Line 2: single inline abnormal/status text when present
+    row.show(at_once=true, fn() { state_text() != "" }, fn(meta) {
+      sf::style_node(meta, fn() { pl_sub_row() }, loc="src/sfpages/profiles_list.pion@stillfail")
+      sf::words_node(meta, state_text, state_style, loc="src/sfpages/profiles_list.pion@stillfail")
+      .shrink(.Is(1.0), loc="src/sfpages/profiles_list.pion@stillfail")
+      .min_width(.Is(Some(0.0)), loc="src/sfpages/profiles_list.pion@stillfail")
+      |> ignore
     }, loc="src/sfpages/profiles_list.pion@stillfail")
-    // Trouble + seeFix when present
-    row.show(at_once=true, fn() { trouble_title() != "" || trouble_detail() != "" }, fn(c) {
-      sf::style_node(c, fn() { pl_trouble() }, loc="src/sfpages/profiles_list.pion@stillfail")
-      c.show(at_once=true, fn() { trouble_title() != "" }, fn(tt) {
-        sf::words_node(tt, trouble_title, fn() { pl_offer_note }, loc="src/sfpages/profiles_list.pion@stillfail") |> ignore
-      }, loc="src/sfpages/profiles_list.pion@stillfail")
-      c.show(at_once=true, fn() { trouble_detail() != "" }, fn(td) {
-        sf::words_node(td, trouble_detail, fn() { pl_offer_note }, loc="src/sfpages/profiles_list.pion@stillfail") |> ignore
-      }, loc="src/sfpages/profiles_list.pion@stillfail")
-      c.show(at_once=true, has_trouble_obj, fn(f) {
-        sf::words_node(f, fn() { sf::t("android-settings.profile.seeFix") }, fn() { pl_see_fix }, loc="src/sfpages/profiles_list.pion@stillfail") |> ignore
+    // Line 3: quota/detail line (compact quota windows, or credits + detail / non-window explanation)
+    let sub_foot_kind = fn() -> Int {
+      if windows() || state_text() != "" {
+        0
+      } else if usable() && settings::text(quota(), "state") == "ok" && settings::text(quota(), "creditsText") != "" {
+        1
+      } else if fallback_text() != "" {
+        2
+      } else {
+        0
+      }
+    }
+    row.show(at_once=true, windows, fn(q) {
+      q.width_share(.Is(1.0), loc="src/sfpages/profiles_list.pion@stillfail") |> ignore
+      sfbase::quota_compact_node(q, quota, group?=group, at_foot=fn() { true }, tips=tips, loc="src/sfpages/profiles_list.pion@stillfail")
+    }, loc="src/sfpages/profiles_list.pion@stillfail")
+    row.show(at_once=true, fn() { sub_foot_kind() != 0 }, fn(q) {
+      q.width_share(.Is(1.0), loc="src/sfpages/profiles_list.pion@stillfail") |> ignore
+      q.pick(sub_foot_kind, at_once=true, fn(sub, mode) {
+        match mode {
+          1 => {
+            sf::style_node(sub, fn() { pl_sub_row() }, loc="src/sfpages/profiles_list.pion@stillfail")
+            sf::words_node(sub, fn() { settings::text(quota(), "creditsText") }, fn() { pl_meta_muted_cut }, loc="src/sfpages/profiles_list.pion@stillfail")
+            .shrink(.Is(1.0), loc="src/sfpages/profiles_list.pion@stillfail")
+            .min_width(.Is(Some(0.0)), loc="src/sfpages/profiles_list.pion@stillfail")
+            |> ignore
+            sub.show(at_once=true, fn() { settings::text(quota(), "detail") != "" }, fn(dt) {
+              dt.basis(.Is(Some(0.0)), loc="src/sfpages/profiles_list.pion@stillfail").grow(.Is(1.0), loc="src/sfpages/profiles_list.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/profiles_list.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/profiles_list.pion@stillfail") |> ignore
+              sf::words_node(dt, fn() { settings::text(quota(), "detail") }, fn() { pl_meta_muted_cut }, loc="src/sfpages/profiles_list.pion@stillfail") |> ignore
+            }, loc="src/sfpages/profiles_list.pion@stillfail")
+          }
+          2 => {
+            sf::style_node(sub, fn() { pl_sub_row() }, loc="src/sfpages/profiles_list.pion@stillfail")
+            sf::words_node(sub, fallback_text, fn() { pl_meta_muted_cut }, loc="src/sfpages/profiles_list.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/profiles_list.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/profiles_list.pion@stillfail") |> ignore
+          }
+          _ => ()
+        }
       }, loc="src/sfpages/profiles_list.pion@stillfail")
     }, loc="src/sfpages/profiles_list.pion@stillfail")
   }, loc="src/sfpages/profiles_list.pion@stillfail")
@@ -1364,10 +1514,6 @@ fn pa_member_row_node(r : view::View, core : settings::Core, mv : () -> Option[c
 
 ///|
 // kept across runs: a value (no field of it changes)
-// moved to 00_init_order.pion: pl_meta_muted
-
-///|
-// kept across runs: a value (no field of it changes)
 // moved to 00_init_order.pion: pl_meta_muted_cut
 
 ///|
@@ -1425,16 +1571,6 @@ fn pa_member_row_node(r : view::View, core : settings::Core, mv : () -> Option[c
 ///|
 // kept across runs: a value (no field of it changes)
 // moved to 00_init_order.pion: pl_offer_bad_note
-
-///|
-/// Why a station's profile cannot be used, and how to mend it: 2 apart.
-// kept across runs: a value (no field of it changes)
-// moved to 00_init_order.pion: pl_trouble
-
-///|
-/// How to mend it, in the link's ink.
-// kept across runs: a value (no field of it changes)
-// moved to 00_init_order.pion: pl_see_fix
 
 ///|
 /// A wait said on a card: its words a row's room in.

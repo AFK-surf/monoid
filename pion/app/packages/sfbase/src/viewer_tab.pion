@@ -1305,7 +1305,7 @@ fn tab_picture_node(s : view::View, src : Source, vw : Viewer, chat : String, ta
           }), loc="src/sfbase/viewer_tab.pion@stillfail")
           .shrink(.Is(1.0), loc="src/sfbase/viewer_tab.pion@stillfail")
           .min_height(.Is(Some(0.0)), loc="src/sfbase/viewer_tab.pion@stillfail")
-          .image(.By(fn() { if vw.picture_failed() { Option::None } else { vw.picture_shown(src) } }), loc="src/sfbase/viewer_tab.pion@stillfail")
+          .image(.By(fn() { if vw.picture_failed() || vw.error.get() is Some(_) { Option::None } else { vw.picture_shown(src) } }), loc="src/sfbase/viewer_tab.pion@stillfail")
           .image_contains(.Is(true), loc="src/sfbase/viewer_tab.pion@stillfail")
           .scale(.By(fn() { placed(p).0 }), loc="src/sfbase/viewer_tab.pion@stillfail")
           .offset(.By(fn() {
@@ -1340,9 +1340,9 @@ fn tab_picture_node(s : view::View, src : Source, vw : Viewer, chat : String, ta
       |> ignore
     }, loc="src/sfbase/viewer_tab.pion@stillfail")
     |> ignore
-    // (its read failed, or no picture in it: why)
+    // (its read failed, or no picture in it: why, with Retry on read failure)
     stage.show(fn() { vw.picture_failed() || vw.error.get() is Some(_) }, fn(f) {
-      f.over(.Is(true), loc="src/sfbase/viewer_tab.pion@stillfail").padding(.Is((24.0, 24.0, 24.0, 24.0)), loc="src/sfbase/viewer_tab.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfbase/viewer_tab.pion@stillfail") |> ignore
+      f.over(.Is(true), loc="src/sfbase/viewer_tab.pion@stillfail").padding(.Is((24.0, 24.0, 24.0, 24.0)), loc="src/sfbase/viewer_tab.pion@stillfail").gap(.Is(14.0), loc="src/sfbase/viewer_tab.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfbase/viewer_tab.pion@stillfail") |> ignore
       f.box(fn(g) { g.grow(.Is(1.0), loc="src/sfbase/viewer_tab.pion@stillfail") |> ignore }, loc="src/sfbase/viewer_tab.pion@stillfail") |> ignore
       f.box(fn(w) {
         w
@@ -1356,10 +1356,14 @@ fn tab_picture_node(s : view::View, src : Source, vw : Viewer, chat : String, ta
           let size = sf::theme().t.body
           view::WordsLook::{ size: size, weight: 400, line: ui::tree_theme().text_line * size, wrap: true, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, tabular: Option::None }
         }), loc="src/sfbase/viewer_tab.pion@stillfail")
+        .words_centered(.Is(true), loc="src/sfbase/viewer_tab.pion@stillfail")
         .ink(.By(fn() { sf::theme().p.muted }), loc="src/sfbase/viewer_tab.pion@stillfail")
         |> ignore
       }, loc="src/sfbase/viewer_tab.pion@stillfail")
       |> ignore
+      f.show(fn() { vw.error.get() is Some(_) }, fn(b) {
+        sf::button_node(b, fn() { sf::t("common.retry") }, fn() { vw.retry(src) }, loc="src/sfbase/viewer_tab.pion@stillfail") |> ignore
+      }, loc="src/sfbase/viewer_tab.pion@stillfail")
       f.box(fn(g) { g.grow(.Is(1.0), loc="src/sfbase/viewer_tab.pion@stillfail") |> ignore }, loc="src/sfbase/viewer_tab.pion@stillfail") |> ignore
     }, loc="src/sfbase/viewer_tab.pion@stillfail")
     tips_at.v = Some(stage.box(fn(l) { l.over(.Is(true), loc="src/sfbase/viewer_tab.pion@stillfail") |> ignore }, loc="src/sfbase/viewer_tab.pion@stillfail"))
@@ -1564,6 +1568,7 @@ fn Viewer::hand_to(self : Viewer, to : Viewer) -> Unit {
   to.sniffed.set(self.sniffed.untracked())
   to.previewed.set(self.previewed.untracked())
   to.whole_wanted.set(self.whole_wanted.untracked())
+  to.whole_failed.set(self.whole_failed.untracked())
   to.no_preview.set(self.no_preview.untracked())
   to.got.set(self.got.untracked())
   to.error.set(self.error.untracked())

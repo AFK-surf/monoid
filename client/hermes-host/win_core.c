@@ -253,14 +253,37 @@ static WCHAR *desktop_app_data(void) {
 
 // ── secure.* ──
 
+static SRWLOCK secure_dir_lock = SRWLOCK_INIT;
+
+static WCHAR *secure_dir_dup(void) {
+  AcquireSRWLockShared(&secure_dir_lock);
+  WCHAR *copy = W.secure_dir ? _wcsdup(W.secure_dir) : NULL;
+  ReleaseSRWLockShared(&secure_dir_lock);
+  return copy;
+}
+
+static WCHAR *secure_tombstone_path(const WCHAR *path) {
+  if (!path) return NULL;
+  size_t n = wcslen(path);
+  WCHAR *t = malloc((n + 9) * sizeof(WCHAR));
+  if (!t) return NULL;
+  swprintf(t, n + 9, L"%ls.deleted", path);
+  return t;
+}
+
 // <data>\secure\<the key's UTF-8 in hex>, `.user` after a `user` one's
 // (NULL when it cannot be allocated)
 static WCHAR *secure_path(const char *key, int user) {
-  if (!W.secure_dir) return NULL;
-  size_t n = wcslen(W.secure_dir), k = strlen(key);
+  WCHAR *dir = secure_dir_dup();
+  if (!dir) return NULL;
+  size_t n = wcslen(dir), k = strlen(key);
   WCHAR *p = malloc((n + 7 + 2 * k) * sizeof(WCHAR));
-  if (!p) return NULL;
-  memcpy(p, W.secure_dir, n * sizeof(WCHAR));
+  if (!p) {
+    free(dir);
+    return NULL;
+  }
+  memcpy(p, dir, n * sizeof(WCHAR));
+  free(dir);
   p[n] = L'\\';
   for (size_t i = 0; i < k; i++) swprintf(p + n + 1 + 2 * i, 3, L"%02x", (unsigned char)key[i]);
   wcscpy_s(p + n + 1 + 2 * k, 6, user ? L".user" : L"");
@@ -326,7 +349,11 @@ static int secure_get(const char *key, int user, uint8_t **out, size_t *len, cha
 }
 
 static int secure_set(const char *key, int user, const uint8_t *bytes, size_t blen, char *why, size_t wl) {
-  SHCreateDirectoryExW(NULL, W.secure_dir, NULL);
+  WCHAR *dir = secure_dir_dup();
+  if (dir) {
+    SHCreateDirectoryExW(NULL, dir, NULL);
+    free(dir);
+  }
   DATA_BLOB in = {(DWORD)blen, (BYTE *)bytes}, sealed = {0}, e = entropy();
   if (!CryptProtectData(&in, L"still.fail mbui core", &e, NULL, NULL, CRYPTPROTECT_UI_FORBIDDEN, &sealed)) {
     snprintf(why, wl, "secure.set: not sealed (%lu)", GetLastError());
@@ -348,7 +375,12 @@ static int secure_set(const char *key, int user, const uint8_t *bytes, size_t bl
   if (f != INVALID_HANDLE_VALUE) ok = FlushFileBuffers(f) && ok, CloseHandle(f);
   // whole or not at all
   ok = ok && MoveFileExW(tmp, path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
-  if (!ok) snprintf(why, wl, "secure.set: not written (%lu)", GetLastError()), DeleteFileW(tmp);
+  if (ok) {
+    WCHAR *tomb = secure_tombstone_path(path);
+    if (tomb) DeleteFileW(tomb), free(tomb);
+  } else {
+    snprintf(why, wl, "secure.set: not written (%lu)", GetLastError()), DeleteFileW(tmp);
+  }
   LocalFree(sealed.pbData);
   free(tmp);
   free(path);
@@ -356,8 +388,14 @@ static int secure_set(const char *key, int user, const uint8_t *bytes, size_t bl
 }
 
 // Both values under `key`, whichever there is. Missing files are idempotent; real deletion failures propagate.
+// Writes a `.deleted` tombstone so legacy Electron migration in `secure_read` never resurrects deleted credentials.
 static int secure_delete(const char *key, char *why, size_t wl) {
   int ok = 1;
+  WCHAR *dir = secure_dir_dup();
+  if (dir) {
+    SHCreateDirectoryExW(NULL, dir, NULL);
+    free(dir);
+  }
   for (int user = 0; user < 2; user++) {
     WCHAR *path = secure_path(key, user);
     if (!path) {
@@ -372,6 +410,14 @@ static int secure_delete(const char *key, char *why, size_t wl) {
         ok = 0;
       }
     }
+    WCHAR *tomb = secure_tombstone_path(path);
+    if (tomb) {
+      HANDLE tf = CreateFileW(tomb, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+      if (tf != INVALID_HANDLE_VALUE) {
+        CloseHandle(tf);
+      }
+      free(tomb);
+    }
     free(path);
   }
   return ok;
@@ -381,6 +427,14 @@ static int secure_delete(const char *key, char *why, size_t wl) {
 // again here: 1 and the bytes, 0 none, -1 failed (why in `why`).
 static int secure_read(const char *key, int user, uint8_t **out, size_t *len, char *why, size_t wl) {
   int got = secure_get(key, user, out, len, why, wl);
+  if (got == 0) {
+    WCHAR *path = secure_path(key, user);
+    WCHAR *tomb = secure_tombstone_path(path);
+    BOOL deleted = tomb != NULL && GetFileAttributesW(tomb) != INVALID_FILE_ATTRIBUTES;
+    free(tomb);
+    free(path);
+    if (deleted) return 0;
+  }
   WCHAR *desktop = got == 0 ? desktop_app_data() : NULL;
   if (desktop && electron_sealed_get(desktop, key, user, out, len)) {
     char set_why[200] = "";
@@ -1176,8 +1230,11 @@ void mb_core_start(const char *data_dir, const char *cloud_origin, int beta, mb_
   SHCreateDirectoryExW(NULL, dir, NULL);
   swprintf(secure, wcslen(dir) + 10, L"%ls\\secure", dir);
   free(dir);
-  free(W.secure_dir);
+  AcquireSRWLockExclusive(&secure_dir_lock);
+  WCHAR *old_secure = W.secure_dir;
   W.secure_dir = secure;
+  ReleaseSRWLockExclusive(&secure_dir_lock);
+  free(old_secure);
   if (getenv("MBUI_SECURE_TEST")) secure_test();
   WCHAR *path = script_path();
   size_t len = 0;
