@@ -1900,12 +1900,15 @@ export class PersonalLock {
   }
 
   /// The lock pinned with `brought` kept (src/lock-keep.ts): the chain the rules choose among it, what is aside and
-  /// what was brought; null where they find none (the chain pinned does not hold by them).
+  /// what was brought; null where they find none (the chain pinned does not hold by them), or where it would go over to
+  /// a branch reviving what the pinned chain took off (shared/revocations.ts), whoever brought it.
   #chosen(sub: string, brought: Entry[]): ReturnType<typeof keep> | null {
     const pinned = this.#pinned.get(sub) ?? [];
     if (pinned.length === 0) return null;
     try {
-      return keep({ entries: pinned, aside: this.#aside.get(sub) ?? [] }, brought, personRules(sub, entryHash(pinned[0]!)));
+      const t = keep({ entries: pinned, aside: this.#aside.get(sub) ?? [] }, brought, personRules(sub, entryHash(pinned[0]!)));
+      // (never over to a branch bringing back a device or web page the pinned chain took off: shared/revocations.ts)
+      return t.moved && !preservesRevocations(pinned, t.kept.entries, (e) => entryHash(e as Entry)) ? null : t;
     } catch {
       return null;
     }
@@ -2646,8 +2649,7 @@ export class PersonalLock {
       const behindOrEqual = entries.length <= latest.length && entries.every((e, i) => entryHash(e) === entryHash(latest[i]!));
       if (!behindOrEqual) {
         const t = this.#chosen(sub, entries);
-        // (never over to a branch bringing back a device or web page the pinned chain took off: shared/revocations.ts)
-        if (t !== null && t.changed && (!t.moved || preservesRevocations(latest, t.kept.entries, (e) => entryHash(e as Entry)))) {
+        if (t !== null && t.changed) {
           yield* this.#pin(sub, t.kept.entries, t.kept.aside);
           this.#cloudSeen.delete(sub);
           this.#env.changed();

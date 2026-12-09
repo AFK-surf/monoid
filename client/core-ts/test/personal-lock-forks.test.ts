@@ -333,6 +333,10 @@ test("a cloud answer whose branch a device taken off signed from before its remo
   st.say.chains = [[g, addN, off]];
   await a.runner.run(a.lock.refresh(SUB));
   assert.deepEqual(a.lock.entries(SUB).map(entryHash), [g, addN, off].map(entryHash), "pinned: it took the device off");
+  // a station's read bringing it (`#heard`): never pinned either
+  st.say.chains = [[g, addN, evil]];
+  await a.runner.run(a.lock.refresh(SUB));
+  assert.deepEqual(a.lock.entries(SUB).map(entryHash), [g, addN, off].map(entryHash), "a station's read: not pinned");
   c.kept.entries = [g, addN, evil];
   const out = await a.runner.run(Effect.result(a.lock.addDevice(SUB, other("66"), "why")));
   assert.equal(out._tag, "Failure");

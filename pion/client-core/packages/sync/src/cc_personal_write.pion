@@ -195,6 +195,10 @@ fn ClientCore::personal_chosen(self : ClientCore, brought : Array[form::Json]) -
     }
   }
   let changed = !lock_same_hash_seq(ch.entries, pinned, c)
+  // (never over to a branch bringing back a device or web page the pinned chain took off: shared/revocations.ts)
+  if changed && !personal_preserves_revocations(pinned, ch.entries, c) {
+    return None
+  }
   Some((ch.entries, next_aside, changed))
 }
 
@@ -229,8 +233,7 @@ fn ClientCore::personal_advance_k(
   let behind = entries.length() <= latest.length() && lock_prefix_of(entries, latest, c)
   if !behind {
     match self.personal_chosen(entries) {
-      // (never over to a branch bringing back a device or web page the pinned chain took off: shared/revocations.ts)
-      Some((chain, aside, true)) if personal_preserves_revocations(latest, chain, c) => {
+      Some((chain, aside, true)) => {
         self.personal_pin_k(fence, chain, Some(aside), fn(r : Result[Unit, protocol::CoreError]) -> Unit {
           match r {
             Ok(_) => k(Ok(PersonalAdvance::Advanced))
@@ -646,10 +649,11 @@ fn personal_fork_tail(pinned : Array[form::Json], cloud : Array[form::Json], c :
   out
 }
 
-/// The devices (by `key`, with the `sign_key` each said) and web pages (by `id`) a chain leaves on, and every device
-/// key, `sign_key` and web id it took off, as its entries say in order (shared/revocations.ts `standing`).
+/// The devices (by `key`, with every `sign_key` each said, as `rules/src/lock/person.mbt` keeps them: a device said
+/// again with the same `id` keeps those it said before) and web pages (by `id`) a chain leaves on, and every device key,
+/// `sign_key` and web id it took off, as its entries say in order (shared/revocations.ts `standing`).
 struct PersonalStanding {
-  devices : Map[String, String]
+  devices : Map[String, (String, Map[String, Bool])]
   webs : Map[String, Bool]
   removed_keys : Map[String, Bool]
   removed_sign_keys : Map[String, Bool]
@@ -665,8 +669,17 @@ fn personal_standing(chain : Array[form::Json]) -> PersonalStanding {
       let d = if kind == "genesis" { form::json_field(body, "device") } else { body }
       match form::json_field(d, "key") {
         Some(form::Json::Str(key)) => {
-          let sk = match form::json_field(d, "sign_key") { Some(form::Json::Str(x)) => x; _ => "" }
-          st.devices.set(key, sk)
+          let id = match form::json_field(d, "id") { Some(form::Json::Str(x)) => x; _ => "" }
+          let sks : Map[String, Bool] = Map::new()
+          match st.devices.get(key) {
+            Some((was, had)) if was == id => { for k in had.keys() { sks.set(k, true) } }
+            _ => ()
+          }
+          match form::json_field(d, "sign_key") {
+            Some(form::Json::Str(sk)) => sks.set(sk, true)
+            _ => ()
+          }
+          st.devices.set(key, (id, sks))
         }
         _ => ()
       }
@@ -675,8 +688,8 @@ fn personal_standing(chain : Array[form::Json]) -> PersonalStanding {
         Some(form::Json::Str(key)) => {
           st.removed_keys.set(key, true)
           match st.devices.get(key) {
-            Some(sk) if sk != "" => st.removed_sign_keys.set(sk, true)
-            _ => ()
+            Some((_, sks)) => { for sk in sks.keys() { st.removed_sign_keys.set(sk, true) } }
+            None => ()
           }
           let _ = st.devices.remove(key)
         }
@@ -701,8 +714,8 @@ fn personal_standing(chain : Array[form::Json]) -> PersonalStanding {
 }
 
 /// shared/revocations.ts `preservesRevocations`: true where `next` goes on from `kept`, or, branching off it, brings
-/// back no device or web page `kept` took off and is not on again, and holds no entry after the fork signed by such a
-/// device. The chain pinned never goes over to a branch that fails it (`personal_advance_k`).
+/// back no device, `sign_key` or web page `kept` took off and is not on again, and holds no entry after the fork signed
+/// by such a device. The chain pinned never goes over to a branch that fails it (`personal_chosen`).
 fn personal_preserves_revocations(kept : Array[form::Json], next : Array[form::Json], c : lock::Crypto) -> Bool {
   let mut fork = 0
   while fork < kept.length() && fork < next.length() && lock_entry_hash(kept[fork], c) == lock_entry_hash(next[fork], c) {
@@ -716,8 +729,8 @@ fn personal_preserves_revocations(kept : Array[form::Json], next : Array[form::J
   let live_sign : Map[String, Bool] = Map::new()
   for key in was.devices.keys() {
     match was.devices.get(key) {
-      Some(sk) if sk != "" => live_sign.set(sk, true)
-      _ => ()
+      Some((_, sks)) => { for sk in sks.keys() { live_sign.set(sk, true) } }
+      None => ()
     }
   }
   let revoked = fn(key : String) -> Bool { was.removed_keys.contains(key) && !was.devices.contains(key) }
@@ -726,8 +739,14 @@ fn personal_preserves_revocations(kept : Array[form::Json], next : Array[form::J
       return false
     }
     match now.devices.get(key) {
-      Some(sk) if sk != "" && was.removed_sign_keys.contains(sk) && !live_sign.contains(sk) => return false
-      _ => ()
+      Some((_, sks)) => {
+        for sk in sks.keys() {
+          if was.removed_sign_keys.contains(sk) && !live_sign.contains(sk) {
+            return false
+          }
+        }
+      }
+      None => ()
     }
   }
   for id in now.webs.keys() {

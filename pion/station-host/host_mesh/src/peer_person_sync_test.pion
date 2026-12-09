@@ -399,3 +399,27 @@ test "parity(person-presence-sync): Plane presence open batches person_lock.get 
   let applied = p_cm.client.on_text_frame("{\"type\":\"person_lock\",\"sub\":\"alice\"}", secs)
   debug_assert(applied.outbound.length() == 0, "comma ignores inbound person_lock wakeup")
 }
+
+test "a device's chain brought with keep, or a station's offer, that revives a device taken off is no take: the chain and its file as they were" {
+  let st_a = lp_pub_hex(lp_seed(320))
+  let ws = "ws-pf-revoked"
+  let store = pp_store("/r", st_a, lp_pub_hex(lp_seed(321)), ws)
+  let secs = 1800000000L
+  let (sa, sb, sc) = (lp_seed(322), lp_seed(323), lp_seed(324))
+  let (ka, da) = device_of(sa)
+  let (kb, db) = device_of(sb)
+  let (kc, dc) = device_of(sc)
+  let (h0, e0) = person_entry(0L, None, "genesis", "{\"sub\":\"alice\",\"device\":{\"key\":\"" + ka + "\",\"id\":\"" + da + "\",\"label\":\"a\"}}", sa)
+  let (h1, e1) = person_entry(1L, Some(h0), "device", "{\"key\":\"" + kb + "\",\"id\":\"" + db + "\",\"label\":\"b\"}", sa)
+  let (h2, e2) = person_entry(2L, Some(h1), "device", "{\"key\":\"" + kc + "\",\"id\":\"" + dc + "\",\"label\":\"c\"}", sa)
+  let (h3, e3) = person_entry(3L, Some(h2), "device.remove", "{\"key\":\"" + kb + "\"}", sa)
+  // b, taken off at seq 3, signs at seq 2 a removal of a
+  let (_, evil) = person_entry(2L, Some(h1), "device.remove", "{\"key\":\"" + ka + "\"}", sb)
+  let form_of = fn(j : base_codec::Json) -> form::Json { match form::parse_json(base_codec::json_stringify(j)) { Ok(f) => f; Err(_) => form::Json::Null } }
+  match take_person_chain(store, "alice", ws, [form_of(e0), form_of(e1), form_of(e2), form_of(e3)], true, secs.to_double()) { Ok(_) => (); Err((_, why)) => panic(why) }
+  debug_assert(pp_chain(store) == [h0, h1, h2, h3], "kept: b taken off")
+  let _ = take_person_chain(store, "alice", ws, [form_of(e0), form_of(e1), form_of(evil)], true, secs.to_double())
+  debug_assert(pp_chain(store) == [h0, h1, h2, h3], "a device's keep: still the chain that took b off")
+  let _ = take_person_entries(store, h0, [e0, e1, evil], ws, true, secs.to_double())
+  debug_assert(pp_chain(store) == [h0, h1, h2, h3], "a station's offer: still the chain that took b off")
+}

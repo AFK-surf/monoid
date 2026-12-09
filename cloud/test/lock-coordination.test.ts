@@ -1068,3 +1068,27 @@ test("a same-root fork the cloud holds the losing branch of is settled by `recon
     await h.close();
   }
 });
+
+test("a person's lock write of more than 256 KiB is taken whole (the personal lock's own body limit), a workspace lock's stays 256 KiB", async () => {
+  const h = await harness();
+  try {
+    const aliceTok = await h.login("alice");
+    const alice = h.as(aliceTok);
+    const sub = aliceTok.subject;
+    const a = edKey(), b = edKey(), c = edKey();
+    const g = pEntry(sub, a, 0, null, "genesis", { sub, device: pDevice(a, "11".repeat(32)) });
+    const addB = pEntry(sub, a, 1, pHash(g), "device", pDevice(b, "22".repeat(32)));
+    const lose = pEntry(sub, b, 2, pHash(addB), "device", pDevice(c, "33".repeat(32)));
+    assert.equal((await alice("POST", "/v1/me/personal-lock", { entries: [g, addB, lose], cas: true })).status, 200);
+    const branch: PersonalEntry[] = [pEntry(sub, a, 2, pHash(addB), "device.remove", { key: b.id })];
+    while (JSON.stringify(branch).length < 300 * 1024) {
+      const last = branch.at(-1)!;
+      branch.push(pEntry(sub, a, last.seq + 1, pHash(last), "web", { id: branch.length.toString(16).padStart(4, "0").repeat(16), label: "w".repeat(100), exp: 2000 + last.seq }, 1000 + last.seq + 1));
+    }
+    const settled = await alice("POST", "/v1/me/personal-lock", { entries: branch, cas: true, reconcile: true });
+    assert.equal(settled.status, 200, await settled.clone().text());
+    assert.equal(((await settled.json()) as any).entries.length, 2 + branch.length);
+  } finally {
+    await h.close();
+  }
+});

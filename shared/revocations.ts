@@ -13,10 +13,11 @@ export type RevocationEntry = { kind: string; body?: unknown; sig?: { key?: unkn
 const field = (v: unknown, k: string): unknown => (v !== null && typeof v === "object" ? (v as Record<string, unknown>)[k] : undefined);
 const str = (v: unknown): string | null => (typeof v === "string" ? v : null);
 
-/// The devices (by `key`, with the `sign_key` each said) and web pages (by `id`) a chain leaves on, and every device
-/// key, `sign_key` and web id it took off, as its entries say in order.
+/// The devices (by `key`, with every `sign_key` each said, as `rules/src/lock/person.mbt` keeps them: a device said
+/// again with the same `id` keeps those it said before) and web pages (by `id`) a chain leaves on, and every device key,
+/// `sign_key` and web id it took off, as its entries say in order.
 function standing(chain: readonly RevocationEntry[]) {
-  const devices = new Map<string, string | null>();
+  const devices = new Map<string, { id: string | null; signKeys: Set<string> }>();
   const webs = new Set<string>();
   const removedKeys = new Set<string>();
   const removedSignKeys = new Set<string>();
@@ -25,13 +26,18 @@ function standing(chain: readonly RevocationEntry[]) {
     if (e.kind === "genesis" || e.kind === "device") {
       const d = e.kind === "genesis" ? field(e.body, "device") : e.body;
       const key = str(field(d, "key"));
-      if (key !== null) devices.set(key, str(field(d, "sign_key")));
+      if (key === null) continue;
+      const id = str(field(d, "id"));
+      const had = devices.get(key);
+      const signKeys = had !== undefined && had.id === id ? new Set(had.signKeys) : new Set<string>();
+      const sk = str(field(d, "sign_key"));
+      if (sk !== null) signKeys.add(sk);
+      devices.set(key, { id, signKeys });
     } else if (e.kind === "device.remove") {
       const key = str(field(e.body, "key"));
       if (key === null) continue;
       removedKeys.add(key);
-      const sk = devices.get(key);
-      if (sk !== undefined && sk !== null) removedSignKeys.add(sk);
+      for (const sk of devices.get(key)?.signKeys ?? []) removedSignKeys.add(sk);
       devices.delete(key);
     } else if (e.kind === "web") {
       const id = str(field(e.body, "id"));
@@ -55,10 +61,13 @@ export function preservesRevocations(kept: readonly RevocationEntry[], next: rea
   const was = standing(kept);
   const now = standing(next);
   const revokedKeys = new Set([...was.removedKeys].filter((k) => !was.devices.has(k)));
-  const liveSignKeys = new Set([...was.devices.values()].filter((k): k is string => k !== null));
+  const liveSignKeys = new Set([...was.devices.values()].flatMap((d) => [...d.signKeys]));
   const revokedSignKeys = new Set([...was.removedSignKeys].filter((k) => !liveSignKeys.has(k)));
   const revokedWebs = new Set([...was.removedWebs].filter((id) => !was.webs.has(id)));
-  for (const [key, sk] of now.devices) if (revokedKeys.has(key) || (sk !== null && revokedSignKeys.has(sk))) return false;
+  for (const [key, d] of now.devices) {
+    if (revokedKeys.has(key)) return false;
+    for (const sk of d.signKeys) if (revokedSignKeys.has(sk)) return false;
+  }
   for (const id of now.webs) if (revokedWebs.has(id)) return false;
   for (const e of next.slice(fork)) {
     const by = str(field(e.sig, "key"));

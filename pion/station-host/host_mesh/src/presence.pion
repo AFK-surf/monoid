@@ -641,7 +641,7 @@ fn Plane::completed(self : Plane,w : Option[World],d : host_shim::ShellDone,now 
         }
         // (the cloud's head none of this station's entries of that log: its whole asked once, person-sync.ts
         // `askWholeIfApart`)
-        match self.person_lock_retries.whole_ask(applied.person_whole) {
+        match self.person_lock_retries.whole_ask(applied.person_whole, now) {
           Some(f) => self.queued.push(base_codec::json_stringify(f))
           None => ()
         }

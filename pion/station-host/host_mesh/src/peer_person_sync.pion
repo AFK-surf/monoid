@@ -102,12 +102,14 @@ fn take_person_entries(store : station_cloud::CloudStore, genesis : String, raw 
   let had_aside = person_aside_for(store.person_chains_aside, genesis)
   let expected = "person:" + sub
   let line = if fork { entries } else { person_on_head(had_active, had_aside, entries).0 }
-  let took = station_cloud::keep_entries(
-    station_cloud::Kept::{ entries: had_active, aside: had_aside },
+  let was = station_cloud::Kept::{ entries: had_active, aside: had_aside }
+  // (never over to a branch reviving what the chain gone by took off: `person_took_keeping`)
+  let took = station_cloud::person_took_keeping(was, station_cloud::keep_entries(
+    was,
     line,
     fn(all : Array[form::Json]) -> Result[lock::Chain, lock::LockError] { lock::person_chain(all, genesis, c) },
     pre_fn=Some(fn(e : form::Json) -> Option[String] { if station_cloud::entry_ws(e) != expected { Some("an entry of another lock") } else { None } }),
-  )?
+  )?)
   if took.kept.entries.length() == 0 { return Ok((0, had_active)) }
   match store_save_person_chain(store, genesis, took.kept, ws, took.changed, now_d) { Ok(_) => (); Err((_, why)) => return Err(why) }
   Ok((took.taken, took.kept.entries))

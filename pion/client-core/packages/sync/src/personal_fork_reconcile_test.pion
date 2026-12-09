@@ -113,3 +113,13 @@ test "personal carry: a station keeping none of the person's lock is carried it 
   }
   pr_must(posted, "the empty station carried the chain without keep")
 }
+
+test "personal fork reconcile: a station's read bringing a branch a device taken off signed is never pinned" {
+  let (w, mine, _) = pfr_setup("personal-fork-revoked-heard")
+  let evil = pr_device_entry(lw_seed(172), 2, lw_hash(mine[1]), "device.remove", lw_seed(171))
+  for station in [w.s1, w.s2] {
+    station.routes.set("GET /lock/person", (200, pr_chains([[mine[0], mine[1], evil]])))
+  }
+  let _ = w.read()
+  pr_must(lw_hash(w.core.personal_pinned()[2]) == lw_hash(mine[2]), "a station's read: not pinned")
+}

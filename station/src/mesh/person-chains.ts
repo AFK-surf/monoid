@@ -12,7 +12,8 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { readFile, rename, rm } from "node:fs/promises";
 import { type Entry, LockRefusal, asEntry, personChain } from "../../../shared/lock.ts";
-import { type Kept, type LogRules, type OffChain, hashOf, keep, rechoose } from "../../../shared/log-keep.ts";
+import { type Kept, type LogRules, type OffChain, type Took, hashOf, keep, rechoose } from "../../../shared/log-keep.ts";
+import { preservesRevocations } from "../../../shared/revocations.ts";
 import { writePrivateSoon } from "../ops/files.ts";
 import { log } from "../ops/log.ts";
 
@@ -32,6 +33,15 @@ export const AT_ODDS = "this device brought a lock at odds with the one its pers
 /// The refusal of a chain of a person past `CHAINS_A_PERSON` here: told to their device as `person_full` (their core's
 /// words, with the step: `stillfail lock reset --person <sub>` on this station).
 export const PERSON_FULL = "this station keeps as many locks of this person's as it keeps; its owner can grant room for one more with `stillfail lock reset --person`";
+
+/// `keep` for a person's log, never over to a branch that brings back a device or web page the chain gone by took off
+/// (shared/revocations.ts): such a take is no take, the chain and its aside as they were, whoever brought it (the
+/// cloud, a device with `keep`, another station).
+function keepRevoked(was: Kept, brought: Entry[], rules: LogRules): Took {
+  const t = keep(was, brought, rules);
+  if (!t.changed || was.entries.length === 0 || preservesRevocations(was.entries, t.kept.entries, (e) => hashOf(e as Entry))) return t;
+  return { kept: was, taken: 0, off: t.off, moved: false, changed: false };
+}
 export class PersonFull extends LockRefusal {
   readonly sub: string;
   constructor(sub: string) {
@@ -213,7 +223,7 @@ export class PersonChains {
     const entries = entriesOf(brought);
     if (entries === null) throw new LockRefusal(AT_ODDS);
     const { line } = this.#onHead(genesis, entries);
-    const t = keep({ entries: had, aside: this.#aside.get(genesis) ?? [] }, line, personRules(genesis, `person:${sub}`));
+    const t = keepRevoked({ entries: had, aside: this.#aside.get(genesis) ?? [] }, line, personRules(genesis, `person:${sub}`));
     if (!onChain(t.kept.entries, entries)) throw new LockRefusal(AT_ODDS);
     return t.kept.entries;
   }
@@ -242,7 +252,7 @@ export class PersonChains {
   /// The chain the rules choose among what is kept and `brought`, nothing kept (none: the rules find none).
   chosen(genesis: string, sub: string, brought: unknown[]): Entry[] {
     const { line } = this.#onHead(genesis, entriesOf(brought) ?? []);
-    return keep({ entries: this.#kept.get(genesis) ?? [], aside: this.#aside.get(genesis) ?? [] }, line, personRules(genesis, `person:${sub}`)).kept.entries;
+    return keepRevoked({ entries: this.#kept.get(genesis) ?? [], aside: this.#aside.get(genesis) ?? [] }, line, personRules(genesis, `person:${sub}`)).kept.entries;
   }
 
   /// `brought` (a chain, or entries in any order of the log of genesis `genesis`) taken, as heard in `ws` when said:
@@ -265,7 +275,7 @@ export class PersonChains {
     const was: Kept = { entries: had ?? [], aside: this.#aside.get(genesis) ?? [] };
     const all = entriesOf(brought) ?? brought.map(asEntry).filter((e): e is Entry => e !== null);
     const { line, stop } = fork ? { line: all, stop: null } : this.#onHead(genesis, all);
-    const t = keep(was, line, personRules(genesis, `person:${sub}`));
+    const t = keepRevoked(was, line, personRules(genesis, `person:${sub}`));
     if (stop !== null) t.off.push(stop);
     return { had, past, t, on: onChain(t.kept.entries, all) && all.length === brought.length };
   }
@@ -286,8 +296,7 @@ export class PersonChains {
   /// Serialized durable-before-publish commit for cloud presence sync: shares `#evalTake` and the single `#writing`
   /// serialization slot with `#flush`, so a candidate write NEVER races with or overwrites a newer acknowledged `take`,
   /// and a disk failure leaves memory and listeners untouched at the durable head. `fork` as `take`'s: what the cloud's
-  /// CAS ordered is another keeper's (cloud/person-sync.ts), chosen among with all kept, so nothing kept is lost; `keeps`
-  /// may refuse the chain it would go to (shared/revocations.ts), which leaves everything as it was.
+  /// CAS ordered is another keeper's (cloud/person-sync.ts), chosen among with all kept, so nothing kept is lost.
   takeDurable(
     genesis: string,
     sub: string,
@@ -295,7 +304,6 @@ export class PersonChains {
     ws: string | null = null,
     write: (path: string, data: string) => Promise<void> = writePrivateSoon,
     fork = false,
-    keeps?: (had: Entry[], next: Entry[]) => boolean,
   ): Promise<{ took: PersonTook; changed: boolean }> {
     const run = async (): Promise<{ took: PersonTook; changed: boolean }> => {
       for (;;) {
@@ -303,8 +311,6 @@ export class PersonChains {
         const versionBefore = this.#version;
         const { had, past, t, on } = this.#evalTake(genesis, sub, brought, ws, fork, false);
         if (t.kept.entries.length === 0) return { took: { chain: had ?? [], taken: 0, off: t.off, on: false }, changed: false };
-        // (a change of branch `keeps` refuses: nothing taken, the chain, its aside and the file as they were)
-        if (had !== undefined && keeps !== undefined && !keeps(had, t.kept.entries)) return { took: { chain: had, taken: 0, off: t.off, on: false }, changed: false };
         if (past) throw new PersonFull(sub);
         const heardSet = new Set(this.#heard.get(genesis) ?? []);
         const newlyHeard = ws !== null && !heardSet.has(ws);

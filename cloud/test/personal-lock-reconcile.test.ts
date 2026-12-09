@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { generateKeyPairSync, sign } from "node:crypto";
 import test from "node:test";
 import { entryHash, personChain, signedBytes, type Entry } from "../../shared/lock.ts";
+import { preservesRevocations } from "../../shared/revocations.ts";
 import { coordinatePersonal, PersonalLockRefused, type PersonalEntry } from "../src/personal-lock.ts";
 
 const SUB = "alice";
@@ -135,4 +136,36 @@ test("a fork that brings back nobody taken off still settles: two additions, or 
   assert.deepEqual(out.entries.map(hashOf), [r.g, r.addB, removeB, addD].map(hashOf));
   // a reconcile write latches strict mode, as `cas` does
   assert.equal(coordinatePersonal(SUB, { entries: [], strict: false }, [r.g], { reconcile: true }).strict, true);
+});
+
+test("every sign_key a device said counts as taken off with it: a branch putting on a device with the one it said first comes back by none", () => {
+  const a = key(), b = key(), x = key();
+  const s1 = "ed25519:" + "51".repeat(32), s2 = "ed25519:" + "52".repeat(32);
+  const g = entry(a, 0, null, "genesis", { sub: SUB, device: device(a, "aa".repeat(32)) });
+  const addB = entry(a, 1, hashOf(g), "device", { ...device(b, "bb".repeat(32)), sign_key: s1 });
+  const again = entry(a, 2, hashOf(addB), "device", { ...device(b, "bb".repeat(32)), sign_key: s2 });
+  const removeB = entry(a, 3, hashOf(again), "device.remove", { key: b.id });
+  const kept = [g, addB, again, removeB];
+  // a device of another key put on with b's first signer, from before b said its second
+  const reuse = entry(a, 2, hashOf(addB), "device", { ...device(x, "cc".repeat(32)), sign_key: s1 });
+  assert.equal(preservesRevocations(kept, [g, addB, reuse], hashOf), false, "its first sign_key is taken off too");
+  assert.equal(preservesRevocations(kept, [g, addB, again, removeB, entry(a, 4, hashOf(removeB), "device", device(x, "cc".repeat(32)))], hashOf), true, "going on from it is no revival");
+  // b itself said again with its first signer: refused by its key
+  const back = entry(a, 2, hashOf(addB), "device", { ...device(b, "bb".repeat(32)), sign_key: s1 });
+  assert.equal(preservesRevocations(kept, [g, addB, back], hashOf), false);
+});
+
+test("a person's lock of more than 256 KiB is one write: reconciled whole within the personal lock's own body limit", () => {
+  const a = key(), b = key(), c = key();
+  const g = entry(a, 0, null, "genesis", { sub: SUB, device: device(a, "aa".repeat(32)) });
+  const addB = entry(a, 1, hashOf(g), "device", device(b, "bb".repeat(32)));
+  const lose = entry(b, 2, hashOf(addB), "device", device(c, "cc".repeat(32)));
+  const branch: PersonalEntry[] = [entry(a, 2, hashOf(addB), "device.remove", { key: b.id })];
+  while (JSON.stringify(branch).length < 300 * 1024) {
+    const last = branch.at(-1)!;
+    branch.push(entry(a, last.seq + 1, hashOf(last), "web", { id: (branch.length.toString(16).padStart(4, "0")).repeat(16), label: "w".repeat(100), exp: 1000 + last.seq + 1 }));
+  }
+  assert.ok(branch.length < 1024 && JSON.stringify({ entries: branch, cas: true, reconcile: true }).length > 256 * 1024);
+  const out = coordinatePersonal(SUB, { entries: [g, addB, lose], strict: true }, branch, { cas: true, reconcile: true });
+  assert.equal(out.entries.length, 2 + branch.length);
 });

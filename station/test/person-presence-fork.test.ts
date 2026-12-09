@@ -10,8 +10,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { type Entry, entryHash, personChain, signedBytes } from "../../shared/lock.ts";
-import { PERSON_WHOLE_PER_ROOT_MAX, PersonLockRetries, applyPersonLockFrame, applyPersonLockRetryFrame } from "../src/cloud/person-sync.ts";
+import { PERSON_WHOLE_COOLDOWN_MS, PERSON_WHOLE_PER_ROOT_MAX, PersonLockRetries, applyPersonLockFrame, applyPersonLockRetryFrame } from "../src/cloud/person-sync.ts";
 import { Cloud, personChainsOf, writeState } from "../src/cloud/state.ts";
+import { lockPartRoute } from "../src/mesh/serve.ts";
 
 const WS = "01HPERSONFORKPERSONFORKPER";
 const SUB = "alice";
@@ -218,4 +219,54 @@ test("the whole asked again once the cloud could read the root again (`person_lo
   await chains.written();
   await apart("c6".repeat(32));
   assert.equal(w.whole().length, PERSON_WHOLE_PER_ROOT_MAX + 1);
+});
+
+test("one branch reviving a device taken off (by the sign_key it said first), refused alike by every way into a station: the cloud's answer and a device's `POST /lock/person` with `keep`", async () => {
+  const a = ed(), b = ed(), x = ed();
+  const s1 = ed().id, s2 = ed().id;
+  const g = entry(0, null, "genesis", { sub: SUB, device: dev(a) }, a);
+  const addB = entry(1, h(g), "device", { ...dev(b), id: "bb".repeat(32), sign_key: s1 }, a);
+  const again = entry(2, h(addB), "device", { ...dev(b), id: "bb".repeat(32), sign_key: s2 }, a);
+  const removeB = entry(3, h(again), "device.remove", { key: b.id }, a);
+  const kept = [g, addB, again, removeB];
+  const killA = entry(2, h(addB), "device.remove", { key: a.id }, b);
+  const reuse = entry(2, h(addB), "device", { ...dev(x), sign_key: s1 }, a);
+  for (const branch of [[g, addB, killA], [g, addB, reuse]]) {
+    const s = station();
+    const chains = personChainsOf(s);
+    chains.take(h(g), SUB, kept, WS, true);
+    await chains.written();
+    const before = onDisk(s);
+    // the cloud's answer
+    await wire(s).reply(branch.at(-1)!, branch, h(g));
+    await chains.durableWritten();
+    assert.deepEqual(keptOf(s, h(g)), kept.map(h), "presence: still the chain that took b off");
+    // a device's, said taken by another keeper
+    const viewer = { sub: SUB, email: "alice@example.com", name: SUB, role: "member", workspace: WS, device: "ee".repeat(32) } as never;
+    const [status] = lockPartRoute(s, "person", "POST", Buffer.from(JSON.stringify({ chain: branch, keep: true })), viewer);
+    assert.equal(status, 409, "POST /lock/person with keep: refused at odds");
+    await chains.written();
+    assert.deepEqual(keptOf(s, h(g)), kept.map(h), "keep: still the chain that took b off");
+    assert.equal(JSON.parse(onDisk(s)).chains[h(g)].length, JSON.parse(before).chains[h(g)].length, "the file's chain as it was");
+  }
+});
+
+test("past its budget a root is asked whole again only after PERSON_WHOLE_COOLDOWN_MS, then with a budget anew", async () => {
+  const f = forked();
+  const s = station();
+  const chains = personChainsOf(s);
+  chains.take(f.genesis, SUB, [f.g, f.addB, f.win2], WS, true);
+  await chains.written();
+  let now = 1_000_000;
+  const retries = new PersonLockRetries(() => () => {}, () => now);
+  const sent: any[] = [];
+  const apart = (hash: string) => applyPersonLockFrame(s, { type: "person_lock", sub: SUB, head: { seq: 9, hash, genesis: f.genesis }, entries: [] }, (fr) => void sent.push(fr), { retries });
+  for (let i = 0; i < 8; i++) await apart(`d${i}`.repeat(32));
+  assert.equal(sent.length, PERSON_WHOLE_PER_ROOT_MAX, "the budget");
+  now += PERSON_WHOLE_COOLDOWN_MS - 1;
+  await apart("e0".repeat(32));
+  assert.equal(sent.length, PERSON_WHOLE_PER_ROOT_MAX, "still cooling");
+  now += 1;
+  await apart("e1".repeat(32));
+  assert.equal(sent.length, PERSON_WHOLE_PER_ROOT_MAX + 1, "a new head taken after the cooldown");
 });
