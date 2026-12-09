@@ -22,10 +22,17 @@ import {
 } from "../../../../shared/box-keys.ts";
 import { CoreError } from "../error.ts";
 import { canonical } from "../lock.ts";
-import { ed25519Ok, p256Ok } from "./verified.ts";
+import { ed25519Ok, mldsa87Ok, p256Ok } from "./verified.ts";
 import { base64url, hex, utf8 } from "../util.ts";
+import {
+  MLDSA87_ALG,
+  isMlDsa87KeyId,
+  isMlDsa87SigEncoding,
+  parseMlDsa87KeyId,
+  parseMlDsa87Sig,
+} from "../../../../shared/pq-sig.ts";
 
-export type Sig = { key: string; alg: "Ed25519" | "ES256"; sig: string };
+export type Sig = { key: string; alg: "Ed25519" | "ES256" | "ML-DSA-87"; sig: string };
 /// A device's box key, signed by that device's lock `sign_key`; `recovery`: its person's recovery key (what any of
 /// their devices seals a new vault's key to).
 export type BoxCert = { v: 1; ws: string; device: string; box: string; recovery?: string; at: number; sig: Sig };
@@ -102,7 +109,9 @@ function sigShapeOk(sig: unknown): sig is Sig {
   const sigKeys = Object.keys(sig);
   if (sigKeys.length !== SIG_KEYS.size || !sigKeys.every((k) => SIG_KEYS.has(k))) return false;
   const s = sig as Partial<Sig>;
-  if (typeof s.key !== "string" || s.key.length > 200 || typeof s.sig !== "string" || s.sig.length > 256) return false;
+  if (typeof s.key !== "string" || typeof s.sig !== "string") return false;
+  if (s.alg === MLDSA87_ALG) return isMlDsa87KeyId(s.key) && isMlDsa87SigEncoding(s.sig);
+  if (s.key.length > 200 || s.sig.length > 256) return false;
   if (s.alg === "Ed25519") return ED_KEY_RE.test(s.key) && ED_SIG_RE.test(s.sig);
   if (s.alg === "ES256") return s.key.startsWith("p256:") && B64URL_RE.test(s.key.slice(5)) && s.key.slice(5).length % 4 !== 1 && B64URL_RE.test(s.sig) && s.sig.length % 4 !== 1;
   return false;
@@ -413,6 +422,11 @@ function sigOver(sig: Sig, bytes: Uint8Array): boolean {
   try {
     if (sig === null || typeof sig !== "object" || typeof sig.key !== "string" || typeof sig.sig !== "string") return false;
     if (sig.alg === "Ed25519" && /^ed25519:[0-9a-f]{64}$/.test(sig.key) && /^[0-9a-f]{128}$/.test(sig.sig)) return ed25519Ok(unhex(sig.sig), bytes, unhex(sig.key.slice(8)));
+    if (sig.alg === MLDSA87_ALG) {
+      const pub = parseMlDsa87KeyId(sig.key);
+      const raw = parseMlDsa87Sig(sig.sig);
+      return pub !== null && raw !== null && mldsa87Ok(raw, bytes, pub);
+    }
     if (sig.alg === "ES256" && sig.key.startsWith("p256:")) {
       const point = fromB64url(sig.key.slice(5)), s = fromB64url(sig.sig);
       return point !== null && s !== null && point.length === 65 && p256Ok(s, bytes, point);

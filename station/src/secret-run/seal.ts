@@ -20,10 +20,11 @@ import {
   parseBoxKey,
 } from "../../../shared/box-keys.ts";
 import { canonical, publicKey, signatureOk, type LockState } from "../../../shared/lock.ts";
+import { MLDSA87_ALG, isMlDsa87KeyId, isMlDsa87SigEncoding, parseMlDsa87Sig } from "../../../shared/pq-sig.ts";
 import * as rules from "../../../shared/rules-runtime.ts";
 
-/// A signature as the lock's (no passkeys here): Ed25519 in hex, ES256 as base64url P1363.
-export type Sig = { key: string; alg: "Ed25519" | "ES256"; sig: string };
+/// A signature as the lock's (no passkeys here): Ed25519 in hex, ES256 as base64url P1363, or ML-DSA-87 in strict base64url.
+export type Sig = { key: string; alg: "Ed25519" | "ES256" | "ML-DSA-87"; sig: string };
 
 const sha256 = (b: Uint8Array | string) => createHash("sha256").update(b).digest();
 
@@ -39,6 +40,10 @@ export function sigOver(sig: Sig, bytes: Uint8Array): boolean {
     if (sig === null || typeof sig !== "object" || typeof sig.sig !== "string") return false;
     const { alg } = publicKey(sig.key);
     if (sig.alg !== alg) return false;
+    if (alg === MLDSA87_ALG) {
+      const raw = parseMlDsa87Sig(sig.sig);
+      return raw !== null && signatureOk(sig.key, Buffer.from(raw), Buffer.from(bytes));
+    }
     return signatureOk(sig.key, Buffer.from(sig.sig, alg === "Ed25519" ? "hex" : "base64url"), Buffer.from(bytes));
   } catch {
     return false;
@@ -75,7 +80,11 @@ export function sigShapeOk(sig: unknown): sig is Sig {
   const sigKeys = Object.keys(sig);
   if (sigKeys.length !== SIG_KEYS.size || !sigKeys.every((k) => SIG_KEYS.has(k))) return false;
   const s = sig as Partial<Sig>;
-  if (typeof s.key !== "string" || s.key.length > 200 || typeof s.sig !== "string" || s.sig.length > 256) return false;
+  if (typeof s.key !== "string" || typeof s.sig !== "string") return false;
+  if (s.alg === MLDSA87_ALG) {
+    return isMlDsa87KeyId(s.key) && isMlDsa87SigEncoding(s.sig);
+  }
+  if (s.key.length > 200 || s.sig.length > 256) return false;
   if (s.alg === "Ed25519") {
     return ED_KEY.test(s.key) && ED_SIG.test(s.sig);
   }

@@ -1,0 +1,68 @@
+fn pqv_assert(ok : Bool, msg : String) -> Unit {
+  if !ok {
+    panic(msg)
+  }
+}
+
+fn pqv_repeat(ch : String, n : Int) -> String {
+  let sb = StringBuilder::new()
+  for _ in 0..<n {
+    sb.write_string(ch)
+  }
+  sb.to_string()
+}
+
+test "vault_core ML-DSA-87 key IDs, record sig shape, sig_over, entry_sig_valid, and fail-closed host check" {
+  let key_id = "ml-dsa-87:" + pqv_repeat("A", 3456)
+  let good_sig = pqv_repeat("A", 6169) + "Q"
+  let bad_trail_sig = pqv_repeat("A", 6169) + "B"
+
+  pqv_assert(valid_key_id(key_id), "valid ml-dsa-87 key id must be accepted")
+  pqv_assert(!valid_key_id("ml-dsa-87:" + pqv_repeat("A", 3455)), "short ml-dsa-87 key id must be rejected")
+  pqv_assert(mldsa87_sig_bytes(good_sig).is_some(), "canonical 6170-char ML-DSA-87 sig must decode")
+  pqv_assert(mldsa87_sig_bytes(bad_trail_sig).is_none(), "non-canonical trailing bits must be rejected")
+
+  let sig_json = form::Json::Obj([
+    ("key", form::Json::Str(key_id)),
+    ("alg", form::Json::Str("ML-DSA-87")),
+    ("sig", form::Json::Str(good_sig)),
+  ])
+  pqv_assert(sig_shape_ok(sig_json), "sig_shape_ok must accept ML-DSA-87")
+  pqv_assert(record_sig_shape_ok(sig_json), "record_sig_shape_ok must accept ML-DSA-87")
+
+  let bad_sig_json = form::Json::Obj([
+    ("key", form::Json::Str(key_id)),
+    ("alg", form::Json::Str("ML-DSA-87")),
+    ("sig", form::Json::Str(bad_trail_sig)),
+  ])
+  pqv_assert(!sig_shape_ok(bad_sig_json), "sig_shape_ok must reject non-canonical trailing bits")
+
+  let msg = "hello-pq".to_bytes()
+  let hash = pqv_repeat("a", 64)
+
+  // Fail closed when cache=None or host_check=None
+  pqv_assert(!sig_over(sig_json, msg), "sig_over must fail closed with cache=None")
+  pqv_assert(!entry_sig_valid(sig_json, hash, [], "app.still.fail", false), "entry_sig_valid must fail closed with cache=None")
+
+  let empty_cache = VerifiedCache::new()
+  pqv_assert(!sig_over(sig_json, msg, cache=Some(empty_cache)), "sig_over must fail closed with host_check=None")
+
+  // Host verifier wired -> accepts exact 2592B pk & 4627B sig, caches result, and never accepts passkey=true
+  let mut calls = 0
+  let cache = VerifiedCache::new()
+  cache.check_with(Some(HostCheck::{
+    check: fn(alg : String, pk : Bytes, sig : Bytes, _m : Bytes) -> Option[Bool] {
+      if alg == "ML-DSA-87" && pk.length() == 2592 && sig.length() == 4627 {
+        calls += 1
+        Some(true)
+      } else {
+        Some(false)
+      }
+    },
+  }))
+  pqv_assert(sig_over(sig_json, msg, cache=Some(cache)), "sig_over must succeed with ML-DSA-87 host verifier")
+  pqv_assert(sig_over(sig_json, msg, cache=Some(cache)), "cached sig_over must succeed")
+  pqv_assert(calls == 1, "ML-DSA-87 verification result must be cached")
+  pqv_assert(entry_sig_valid(sig_json, hash, [], "app.still.fail", false, cache=Some(cache)), "entry_sig_valid must succeed for app device")
+  pqv_assert(!entry_sig_valid(sig_json, hash, [], "app.still.fail", true, cache=Some(cache)), "ML-DSA-87 must never verify as passkey")
+}

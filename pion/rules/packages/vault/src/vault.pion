@@ -306,7 +306,7 @@ fn sig_shape(s : Option[form::Json]) -> Bool {
     None => false
   }
   let alg = text_of(field(s, "alg"))
-  has_key && has_sig && (opt_str_eq(alg, "Ed25519") || opt_str_eq(alg, "ES256"))
+  has_key && has_sig && (opt_str_eq(alg, "Ed25519") || opt_str_eq(alg, "ES256") || opt_str_eq(alg, "ML-DSA-87"))
 }
 
 fn without_sig(o : form::Json) -> form::Json {

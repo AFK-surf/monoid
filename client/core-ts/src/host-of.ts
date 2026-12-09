@@ -149,7 +149,7 @@ export interface HostOf<Message> extends BaseHost {
   /// Whether `signature` is `key`'s over `message`: Ed25519, or ECDSA P-256 over SHA-256 (`ES256` r‖s, `ES256-der`),
   /// where the host checks it by a formally verified implementation of its own (a native app's shell: libcrux, HACL*'s
   /// proved in F*). None, or null for a host that cannot: the core's own, noble's (vault/verified.ts).
-  verify?(alg: "Ed25519" | "ES256" | "ES256-der", key: Uint8Array, signature: Uint8Array, message: Uint8Array): boolean | null;
+  verify?(alg: "Ed25519" | "ES256" | "ES256-der" | "ML-DSA-87", key: Uint8Array, signature: Uint8Array, message: Uint8Array): boolean | null;
 
   /// Argon2id key derivation (Bitwarden KDF type 1), where the host runs it natively (a native app's shell: Rust
   /// `argon2` crate, off Hermes' interpreter). None or null falls back to JS (`@noble/hashes/argon2.js`).
