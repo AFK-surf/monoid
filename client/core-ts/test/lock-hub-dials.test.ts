@@ -1187,3 +1187,81 @@ for (const ackMs of [0, 25_000]) test(`review R20 a complete Hub thumbnail is de
     core.close();
   }
 });
+
+for (const ackMs of [0, 61_000]) test(`review R21 a thumbnail spanning three receive windows completes with first WIN acknowledged after ${ackMs}ms`, async () => {
+  const path = "/sessions/k/files?name=thumbnail.png&thumb=1";
+  const s = stationHost(base());
+  const chunk = new Uint8Array(32_768).fill(3);
+  const total = 24 * chunk.length;
+  let meshReads = 0;
+  let grants = 0;
+  let credit = 262_144;
+  let sent = 0;
+  let feed = () => {};
+  let receivedFin = false;
+  stationReplies(s.host, (req) => {
+    if (!req.url.endsWith(path)) return undefined;
+    meshReads++;
+    return new Raw({ status: 503, headers: [], body: new Uint8Array() });
+  });
+  Object.assign(s.host, { websocketDuplex: () => Effect.gen(function* () {
+    const q = yield* Queue.unbounded<WsFrame | null>();
+    const tell = (m: object) => Queue.offerUnsafe(q, JSON.stringify(m));
+    tell({ type: "challenge", nonce: "n" });
+    let imageId = -1;
+    return {
+      take: Effect.tap(Queue.take(q), (raw) => Effect.sync(() => {
+        if (!(raw instanceof Uint8Array)) return;
+        const frame = decodeHubStream(raw);
+        if (frame?.kind === "DATA" && frame.id === imageId && (frame.flags & FLAG_FIN) !== 0) receivedFin = true;
+      })),
+      send: (frame: WsFrame) => Effect.gen(function* () {
+        if (typeof frame === "string") {
+          const m = JSON.parse(frame);
+          if (m.type === "hello") tell({ type: "welcome", caps: ["streams-v1"] });
+          if (m.type === "client.stations") tell({ type: "client.stations.ok", id: m.id, workspace: "ws", stations: [{ station: "st", status: "online" }] });
+          if (m.type === "ping") tell({ type: "pong", id: m.id });
+          return;
+        }
+        const f = decodeHubStream(frame);
+        if (f?.kind === "OPEN" && f.meta.path.endsWith(path)) {
+          imageId = f.id;
+          Queue.offerUnsafe(q, encodeHubStream({ kind: "RES", id: imageId, flags: 0, meta: { status: 200, headers: [["content-type", "image/png"], ["content-length", String(total)]] }, body: new Uint8Array() }));
+          feed = () => {
+            if (sent === total || credit < chunk.length) return;
+            credit -= chunk.length;
+            sent += chunk.length;
+            Queue.offerUnsafe(q, encodeHubStream({ kind: "DATA", id: imageId, flags: sent === total ? FLAG_FIN : 0, body: chunk }));
+          };
+          for (let i = 0; i < 4; i++) feed();
+        } else if (f?.kind === "WIN" && f.id === imageId) {
+          grants++;
+          credit += f.credit;
+          if (grants === 1) yield* Effect.sleep(ackMs);
+        } else if (f?.kind === "OPEN") {
+          Queue.offerUnsafe(q, encodeHubStream({ kind: "RST", id: f.id, flags: f.flags & FLAG_SSE_PRIO, code: HUB_RESET.UNSUPPORTED, reason: "" }));
+        }
+      }),
+    };
+  }) });
+  const core = await Core.create(s.host, {
+    clock: s.host.time.clock,
+    wire: (inner) => new HubStationWire(new HostWire(s.host), {
+      host: s.host, runner: inner.runner, hubFor: () => ({ url: "ws://127.0.0.1/v1/hub/ws", fallback: true }),
+      pqKey: makeClientHubPqKey(new Uint8Array(32)), credential: () => "credential",
+    }),
+  });
+  try {
+    const result = core.inner.runner.run(Effect.result(core.inner.stations.requests.file(StationAddr.parse("ws/st"), "k", "thumbnail.png", true, () => {}, null)));
+    for (let i = 0; i < 26; i++) {
+      await s.host.time.pass(6_000, 500);
+      feed();
+    }
+    const reply = await result;
+    assert.ok(grants > 1);
+    assert.equal(receivedFin, true, "the client read the final frame from the socket");
+    assert.deepEqual({ received: reply._tag === "Success" ? reply.success[1].length : reply.failure.code, meshReads }, { received: total, meshReads: 0 });
+  } finally {
+    core.close();
+  }
+});

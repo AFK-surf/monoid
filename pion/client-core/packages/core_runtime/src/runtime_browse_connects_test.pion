@@ -237,3 +237,38 @@ test "runtime: the connects list follows all its online stations and keeps the m
   let mine = present::cj_arr(emitted_view(83L), "items")
   rbc_must(mine.length() == 1 && present::hw_s(present::cj_at(mine[0], "connect"), "id") == "a1", "the mine filter uses the connect owner")
 }
+
+fn review_r21_restored_job(late : Bool) -> Unit {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  sess.core.rebind_default_station(IT_WS1 + "/" + IT_ST1, IT_WS1)
+  sess.prefs_unread[0] = true
+  read_me(h, sess)
+  answer_me(h, [IT_WS1, IT_WS2])
+  answer_workspace(h, IT_WS1, [IT_ST1])
+  answer_workspace(h, IT_WS2, [IT_ST2])
+  let station = IT_WS2 + "/" + IT_ST2
+  let st = rlh_station()
+  sess.core.attach_station_transport(station, st.transport(), workspace=IT_WS2)
+  sess.station_online.set(station, true)
+  let _ = h.rt.run_ready()
+  if late {
+    let doc = base_codec::json_obj([("device", base_codec::json_obj([("workspace", base_codec::json_str(IT_WS2))]))])
+    apply_late_device_prefs(sess, sync::HostStorageRead::Found(doc))
+    rbc_must(sess.core.station == station, "restored station: " + sess.core.station)
+  }
+  let _ = reconcile_station_autodial(sess)
+  sess.core.note_station_link(station, sync::ConnectionState::Connected)
+  send(h, sess, "{\"id\":2102,\"subscribe\":{\"topic\":\"job\",\"station\":\"" + station + "\",\"id\":\"test-job\"}}")
+  let _ = h.rt.run_ready()
+  let path = "/jobs?chats=0"
+  rbc_must(st.count(path) == 1, "job list reads: " + st.count(path).to_string() + " frames: " + emitted_text())
+}
+
+test "review R21 an attached station serves a job card before preferences arrive" {
+  review_r21_restored_job(false)
+}
+
+test "review R21 an attached station serves a job card after it becomes the restored default" {
+  review_r21_restored_job(true)
+}

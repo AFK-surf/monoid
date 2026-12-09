@@ -301,35 +301,116 @@ pub fn ClientCore::rebind_default_station(
   self : ClientCore,
   new_station : String,
   new_ws : String,
+  preserve_attached : Bool = true,
+  preserve_prev : Bool = false,
 ) -> Unit {
   let off = core_offline_transport()
   let prev_events = self.events
-  self.events.stop()
-  self.events.reset_state()
-  self.events.set_transport(off)
-  self.sync.bump_epoch()
-  self.sync.set_transport(off)
+  let prev_sync = self.sync
   let prev_ws = self.workspace
+  let prev_st = self.station
   let eff_ws = if new_ws.length() > 0 { new_ws } else { "ws-default" }
   let eff_st = if new_station.length() > 0 { new_station } else { "st-local" }
-  let prev_email = self.events.viewer_email
-  let prev_selves = self.events.viewer_selves
+  let prev_email = prev_events.viewer_email
+  let prev_selves = prev_events.viewer_selves
+  let keep_same = preserve_attached &&
+  prev_st == eff_st &&
+  prev_ws == eff_ws &&
+  prev_events.workspace == eff_ws &&
+  prev_sync.workspace == eff_ws &&
+  self.local_outbox.transport_for(eff_st).is_some()
+  let keep_prev = preserve_attached && preserve_prev &&
+  prev_st != eff_st &&
+  prev_events.workspace == prev_ws &&
+  prev_sync.workspace == prev_ws &&
+  self.local_outbox.transport_for(prev_st).is_some()
+  if keep_prev {
+    match self.extra_events.get(prev_st) {
+      Some(stale_ev) => {
+        if !physical_equal(stale_ev, prev_events) {
+          stale_ev.stop()
+          stale_ev.reset_state()
+          stale_ev.dispose()
+        }
+      }
+      None => ()
+    }
+    self.extra_events.set(prev_st, prev_events)
+    self.extra_sync.set(prev_st, prev_sync)
+  } else if !keep_same {
+    prev_events.stop()
+    prev_events.reset_state()
+    prev_events.set_transport(off)
+    prev_sync.bump_epoch()
+    prev_sync.set_transport(off)
+  }
   self.workspace = eff_ws
   self.station = eff_st
   self.md_stores.set_default_station(eff_st)
   self.local_outbox.set_station(eff_st)
   self.router.workspace = eff_ws
-  let next_events = StationEvents::new(eff_ws, eff_st, self.db, self.outbox, off)
-  if !self.membership.is_unauthenticated() && prev_email.length() > 0 {
-    next_events.set_viewer_email(prev_email)
-    next_events.set_viewer_selves(prev_selves)
+  if !keep_same {
+    let promoted = if preserve_attached {
+      match (self.extra_events.get(eff_st), self.extra_sync.get(eff_st)) {
+        (Some(ev), Some(sy)) => {
+          self.extra_events.remove(eff_st)
+          self.extra_sync.remove(eff_st)
+          if ev.workspace == eff_ws && sy.workspace == eff_ws {
+            Some((ev, sy))
+          } else {
+            ev.stop()
+            ev.reset_state()
+            sy.bump_epoch()
+            ev.dispose()
+            None
+          }
+        }
+        _ => {
+          match self.extra_events.get(eff_st) {
+            Some(ev) => {
+              self.extra_events.remove(eff_st)
+              ev.stop()
+              ev.reset_state()
+              ev.dispose()
+            }
+            None => ()
+          }
+          self.extra_sync.remove(eff_st)
+          None
+        }
+      }
+    } else {
+      None
+    }
+    match promoted {
+      Some((next_events, next_sync)) => {
+        if !self.membership.is_unauthenticated() && prev_email.length() > 0 {
+          next_events.set_viewer_email(prev_email)
+          next_events.set_viewer_selves(prev_selves)
+        }
+        self.events = next_events
+        self.sync = next_sync
+        if !keep_prev {
+          prev_events.dispose()
+        }
+      }
+      None => {
+        let next_events = StationEvents::new(eff_ws, eff_st, self.db, self.outbox, off)
+        if !self.membership.is_unauthenticated() && prev_email.length() > 0 {
+          next_events.set_viewer_email(prev_email)
+          next_events.set_viewer_selves(prev_selves)
+        }
+        let next_sync = SyncScheduler::new(eff_ws, eff_st, next_events, off)
+        self.events = next_events
+        self.sync = next_sync
+        if !keep_prev {
+          // (the one it replaces let go of for good)
+          prev_events.dispose()
+        }
+        self.wire_station_hooks(eff_st, next_events, next_sync)
+      }
+    }
   }
-  let next_sync = SyncScheduler::new(eff_ws, eff_st, next_events, off)
-  self.events = next_events
-  self.sync = next_sync
-  // (the one it replaces let go of for good)
-  prev_events.dispose()
-  self.wire_station_hooks(eff_st, next_events, next_sync)
   self.auth.ensure_workspace(eff_ws)
   if eff_ws != prev_ws {
     self.lock_state = None
@@ -443,7 +524,7 @@ pub fn ClientCore::switch_account_db(
     Some(s) => if s.length() > 0 { s } else { "st-local" }
     None => self.station
   }
-  self.rebind_default_station(next_st, next_ws)
+  self.rebind_default_station(next_st, next_ws, preserve_attached=false)
   self.outbox.clear()
   self.restore_lock_state()
   self.restore_notify_state()
@@ -508,7 +589,7 @@ pub fn ClientCore::switch_to_unauthenticated_db(self : ClientCore, new_mem_db : 
   self.db_account_sub = None
   self.membership.reset_for_db_switch()
   self.membership.set_unauthenticated(true)
-  self.rebind_default_station("st-local", "ws-default")
+  self.rebind_default_station("st-local", "ws-default", preserve_attached=false)
   self.outbox.clear()
   let _ = self.auth.bump_all()
 }

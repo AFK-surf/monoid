@@ -443,7 +443,7 @@ fn apply_late_device_prefs(sess : RuntimeSession, got : sync::HostStorageRead) -
     let next_ws = resolve_account_default_workspace(sess.db, sess.prefs, core_opt=Some(sess.core), ws_rows_opt=Some(ws_rows))
     if next_ws.length() > 0 && next_ws != "ws-default" && next_ws != sess.core.workspace {
       let next_st = resolve_default_station_for_ws(sess.db, next_ws)
-      sess.core.rebind_default_station(next_st, next_ws)
+      sess.core.rebind_default_station(next_st, next_ws, preserve_prev=true)
     }
   }
   for other in all_slots(sess) {
