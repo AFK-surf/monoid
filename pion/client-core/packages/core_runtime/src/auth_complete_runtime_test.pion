@@ -218,3 +218,103 @@ test "B10b R2 runtime: a second account signed in on a slot of its own is given 
   }
   ac_must(bearers.contains("Bearer acc-b1"), "u-b given the registration: " + bearers.join(","))
 }
+
+test "R2-G2 runtime: auth.begin persists PKCE login state to host storage and cold-start auth.complete recovers and deletes it single-use" {
+  // Process 1: user taps Sign in -> auth.begin writes PKCE state under host storage key "login".
+  let h1 = Harness::new()
+  let sess1 = signed_in_session(h1)
+  pion_rt_test_emitted_clear()
+  send(h1, sess1, "{\"id\":301,\"call\":\"auth.begin\",\"params\":{\"redirect_uri\":\"stillfail://auth/callback\",\"return_to\":\"/w/ws-1\"}}")
+  let mut saved_login : Option[Bytes] = None
+  for c in h1.held {
+    if !c.taken && c.op == "storage.set" && base_codec::json_stringify(c.args).contains("\"key\":\"login\"") {
+      c.taken = true
+      saved_login = c.bytes
+      h1.sh.answer(c.id, base_codec::json_obj([]))
+      let _ = h1.rt.run_ready()
+    }
+  }
+  let persisted_bytes = match saved_login {
+    Some(b) => b
+    None => panic("auth.begin did not persist PKCE login state under host storage key \"login\"")
+  }
+  let persisted_json = match base_codec::json_parse(bytes_to_str(persisted_bytes)) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => panic("persisted login not JSON: " + e)
+  }
+  let st = match base_codec::json_get(persisted_json, "state") { Some(base_codec::Json::Str(s)) => s; _ => panic("missing state") }
+  let ver = match base_codec::json_get(persisted_json, "verifier") { Some(base_codec::Json::Str(s)) => s; _ => panic("missing verifier") }
+  let redir = match base_codec::json_get(persisted_json, "redirect_uri") { Some(base_codec::Json::Str(s)) => s; _ => panic("missing redirect_uri") }
+  let ret = match base_codec::json_get(persisted_json, "return_to") { Some(base_codec::Json::Str(s)) => s; _ => panic("missing return_to") }
+  ac_must(st.length() == 43 && ver.length() == 43 && redir == "stillfail://auth/callback" && ret == "/w/ws-1", "persisted TS-compatible PendingLogin fields")
+  ac_must(!emitted_text().contains("\"verifier\""), "auth.begin must never leak verifier field in wire output: " + emitted_text())
+
+  // Process 2 (cold start): fresh RuntimeSession with Idle login_flow receives auth.complete callback.
+  let h2 = Harness::new()
+  let sess2 = signed_in_session(h2)
+  pion_rt_test_emitted_clear()
+  send(h2, sess2, "{\"id\":302,\"call\":\"auth.complete\",\"params\":{\"query\":\"state=" + st + "&code=cold-code-1\"}}")
+  // Must read "login" from host storage, delete it unconditionally, then exchange code with persisted verifier.
+  reply_storage(h2, LOGIN_STORAGE_KEY, Some(persisted_bytes))
+  let mut deleted_login = false
+  for c in h2.held {
+    if !c.taken && c.op == "storage.delete" && base_codec::json_stringify(c.args).contains("\"key\":\"login\"") {
+      c.taken = true
+      deleted_login = true
+      h2.sh.answer(c.id, base_codec::json_obj([]))
+      let _ = h2.rt.run_ready()
+    }
+  }
+  ac_must(deleted_login, "cold-start auth.complete must delete persisted login single-use")
+  match h2.take_fetch(IT_ORIGIN + "/v1/auth/token") {
+    Some(c) => {
+      let body = match c.bytes { Some(b) => bytes_to_str(b); None => "" }
+      ac_must(body.contains("\"code\":\"cold-code-1\"") && body.contains("\"code_verifier\":\"" + ver + "\"") && body.contains("\"redirect_uri\":\"stillfail://auth/callback\""), "token exchange must use persisted PKCE verifier and redirect_uri: " + body)
+      h2.reply(c, 200, ac_token_b())
+    }
+    None => panic("cold-start auth.complete did not POST /v1/auth/token")
+  }
+  ac_stage_b(h2)
+  match h2.take_fetch(IT_ORIGIN + "/v1/me") {
+    Some(c) => h2.reply(c, 200, "{\"user\":{}}")
+    None => panic("no /v1/me during cold-start sign-in")
+  }
+  ac_must(emitted("\"id\":302,\"ok\"") > 0 && emitted("\"sub\":\"u-b\"") > 0, "cold-start auth.complete succeeded: " + emitted_text())
+  ac_must(emitted(ver) == 0 && emitted("cold-code-1") == 0 && emitted("acc-b1") == 0 && emitted("ref-b1") == 0, "zero secret leak")
+}
+
+test "R2-G2 runtime: auth.cancel serializes deletion of persisted PKCE login state after in-flight set" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  send(h, sess, "{\"id\":310,\"call\":\"auth.begin\",\"params\":{\"redirect_uri\":\"stillfail://auth/callback\",\"return_to\":\"/\"}}")
+  send(h, sess, "{\"id\":311,\"call\":\"auth.cancel\",\"params\":{}}")
+  // While the in-flight storage.set("login") has not answered yet, delete must wait (strict serialization).
+  let mut premature_delete = false
+  for c in h.held {
+    if !c.taken && c.op == "storage.delete" && base_codec::json_stringify(c.args).contains("\"key\":\"login\"") {
+      premature_delete = true
+    }
+  }
+  ac_must(!premature_delete, "storage.delete(login) must wait for in-flight storage.set(login)")
+  // Answer storage.set("login") -> queued storage.delete("login") fires immediately.
+  let mut answered_set = false
+  for c in h.held {
+    if !c.taken && c.op == "storage.set" && base_codec::json_stringify(c.args).contains("\"key\":\"login\"") {
+      c.taken = true
+      answered_set = true
+      h.sh.answer(c.id, base_codec::json_obj([]))
+      let _ = h.rt.run_ready()
+    }
+  }
+  ac_must(answered_set, "expected in-flight storage.set(login)")
+  let mut deleted = false
+  for c in h.held {
+    if !c.taken && c.op == "storage.delete" && base_codec::json_stringify(c.args).contains("\"key\":\"login\"") {
+      c.taken = true
+      deleted = true
+      h.sh.answer(c.id, base_codec::json_obj([]))
+      let _ = h.rt.run_ready()
+    }
+  }
+  ac_must(deleted, "auth.cancel must delete persisted login state once in-flight set finishes")
+}

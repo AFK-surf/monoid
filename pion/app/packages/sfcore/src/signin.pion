@@ -208,6 +208,7 @@ pub fn frame(accounts : core::Sub) -> Unit {
         take_account(account)
       } } else { () } }, _ => () }
     }
+    pending_web_auth_back()
     if state.auto {
       state.auto = false
       state.web_auto = false
@@ -388,6 +389,50 @@ fn loopback_sign_in(done : (Result[String, String]) -> Unit) -> Unit {
     state.busy = false
     state.waiting = true
     told()
+  })
+}
+
+///|
+/// Consumes a cold-start OAuth callback URL buffered by the host before `core::start` (e.g. Android
+/// `MainActivity.onCreate` after OS process death during Custom Tab sign-in) once per launch, and
+/// completes sign-in via `auth.complete` without logging the callback URL or `code`.
+fn pending_web_auth_back() -> Unit {
+  if pending_web_auth_checked.v {
+    return
+  }
+  pending_web_auth_checked.v = true
+  pending_web_auth_back_with(core::take_pending_web_auth())
+}
+
+fn pending_web_auth_back_with(url : String) -> Unit {
+  if url == "" {
+    return
+  }
+  let prefix = core::app_scheme() + "://auth/callback?"
+  if !url.starts_with(prefix) {
+    return
+  }
+  let query = core::query_of(url)
+  if query == "" {
+    return
+  }
+  // Suppress competing auto sign-in when finishing a cold-start OAuth return.
+  state.auto = false
+  state.web_auto = false
+  hostapi::log("Cold-start OAuth callback: auth.complete")
+  state.busy = true
+  state.waiting = false
+  state.verifying = true
+  state.failed = ""
+  told()
+  let params : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("query", codec::Json::String(query))])
+  core::call("auth.complete", params=codec::Json::Object(params), on_done=fn(r) {
+    ended(match r {
+      Ok(codec::Json::Object(m)) => Ok(str(collections::ordered_map_get_mapkey(m, "account"), "email"))
+      Ok(_) => Ok("")
+      Err(e) if str(Some(e), "code") == "login_cancelled" => Err("cancelled")
+      Err(e) => Err(str(Some(e), "message"))
+    })
   })
 }
 

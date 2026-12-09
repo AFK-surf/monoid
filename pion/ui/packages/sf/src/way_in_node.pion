@@ -124,7 +124,7 @@ fn way_in_art_aspect(name : String) -> Double {
 /// The words of a way-in page's part, as `size`, `weight` and `line` say in the window's theme (None: the size's own
 /// line; the font's: none said, the font's own, as an old view's text sets it), wrapping or not.
 fn way_in_words(size : ui::TextSize, weight : Int, line : Option[ui::Leading], wrap : Bool) -> view::WordsLook {
-  let th = ui::tree_theme()
+  let th = signals::untracked(ui::tree_theme)
   let (px, own) = th.text_size(size)
   let line = match line {
     Option::None => own
@@ -314,7 +314,12 @@ pub fn way_in_node(parent : view::View, art : () -> String, title : () -> String
     room.width_share(.Is(1.0), loc="src/controls/way_in_node.pion@ui") |> ignore
     if !bare {
       col.box(fn(f) {
-        f.words(.By(foot), look=way_in_words(.Meta, 400, Some(.Font), false), loc="src/controls/way_in_node.pion@ui").ink(.By(fn() { ui::tree_theme().color(.Muted) }), loc="src/controls/way_in_node.pion@ui") |> ignore
+        f
+        .width_share(.Is(1.0), loc="src/controls/way_in_node.pion@ui")
+        .words(.By(foot), look=way_in_words(.Meta, 400, Some(.Font), true), loc="src/controls/way_in_node.pion@ui")
+        .words_centered(.Is(true), loc="src/controls/way_in_node.pion@ui")
+        .ink(.By(fn() { ui::tree_theme().color(.Muted) }), loc="src/controls/way_in_node.pion@ui")
+        |> ignore
       }, loc="src/controls/way_in_node.pion@ui")
       |> ignore
     }

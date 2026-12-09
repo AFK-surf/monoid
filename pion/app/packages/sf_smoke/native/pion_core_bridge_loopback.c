@@ -126,6 +126,7 @@ static const pion_mbc_engine g_loopback_engine = {
     loop_screen_ack,
     loop_auth_scheme,
     loop_screen_input,
+    NULL,
 };
 
 void pion_mbc_test_install_loopback(void) {

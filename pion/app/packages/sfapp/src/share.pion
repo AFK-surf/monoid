@@ -42,16 +42,30 @@ fn sh(key : String, args? : Array[(String, String)]) -> String {
 }
 
 ///|
-/// A file shared in: its name and bytes; a picture's key once added (`mem:share-in/…`), else "".
+/// A file shared in: its name, in-memory bytes (empty when `held > 0` — staged on disk by the host),
+/// a picture's key once added (`mem:share-in/…`), else "", optional `held` handle for streaming large
+/// files (`hostapi::picked_read`/`picked_release`), and byte `size`.
 
 struct SharedFile {
   name : String
   bytes : Bytes
   image : String
+  held : Int
+  size : Double
 }
 impl Eq for SharedFile {
   fn equal(self : SharedFile, other : SharedFile) -> Bool {
-    (self.name == other.name) && ({ let __ba_1 = self.bytes; let __bb_1 = other.bytes; let __bl_1 = __ba_1.length(); let mut __beq_1 = __bl_1 == __bb_1.length(); if __beq_1 { let mut __bi_1 = 0; while __bi_1 < __bl_1 { if __ba_1[__bi_1] != __bb_1[__bi_1] { __beq_1 = false; break }; __bi_1 = __bi_1 + 1 } }; __beq_1 }) && (self.image == other.image)
+    (self.name == other.name) && ({ let __ba_1 = self.bytes; let __bb_1 = other.bytes; let __bl_1 = __ba_1.length(); let mut __beq_1 = __bl_1 == __bb_1.length(); if __beq_1 { let mut __bi_1 = 0; while __bi_1 < __bl_1 { if __ba_1[__bi_1] != __bb_1[__bi_1] { __beq_1 = false; break }; __bi_1 = __bi_1 + 1 } }; __beq_1 }) && (self.image == other.image) && (self.held == other.held) && (self.size == other.size)
+  }
+}
+
+///|
+/// Releases any host-held staged file handles owned by `files` (when a share sheet is dismissed without sending).
+fn release_shared_files(src : sfbase::Source, files : Array[SharedFile]) -> Unit {
+  for f in files {
+    if f.held > 0 {
+      sfbase::release_held_file(src, f.held, f.name, f.size)
+    }
   }
 }
 
@@ -126,12 +140,13 @@ fn over_view(c : ui::Ctx, src : sfbase::Source) -> Unit {
 // moved to 00_init_order.pion: searched_from
 
 ///|
-/// What the host's share says of its files (`files`, each read by `read` at its place), read: each file with its bytes,
-/// and the names of what did not come. A file is one when it says its `size` and that is its bytes' (an empty file
-/// too), or, saying none (a host from before), when it has bytes; what the share says was not kept (`missing`, the
-/// iOS extension's) is named first.
-fn shared_files_read(v : Option[codec::Json], read : (Int) -> Bytes) -> (Array[(codec::Json, Bytes)], Array[String]) {
-  let got : Array[(codec::Json, Bytes)] = []
+/// What the host's share says of its files (`files`, each read by `read` at its place unless it carries a
+/// host-held streaming handle `held > 0`): each file with its bytes, `held` handle (0 when buffered in memory),
+/// byte `size`, and the names of what did not come. A buffered file is valid when it says its `size` and that
+/// matches its bytes' length (an empty file too), or, saying none (an older host), when it has bytes; what the
+/// share says was not kept (`missing`, iOS extension / Android unreadable share items) is named first.
+fn shared_files_read(v : Option[codec::Json], read : (Int) -> Bytes) -> (Array[(codec::Json, Bytes, Int, Double)], Array[String]) {
+  let got : Array[(codec::Json, Bytes, Int, Double)] = []
   let missing : Array[String] = []
   for m in settings::items(v, "missing") {
     if m is codec::Json::String(name) && name != "" {
@@ -139,21 +154,33 @@ fn shared_files_read(v : Option[codec::Json], read : (Int) -> Bytes) -> (Array[(
     }
   }
   for i, f in settings::items(v, "files") {
-    let bytes = read(i)
+    let held = match settings::field(Some(f), "held") {
+      Some(codec::Json::Number(n, _)) if n > 0.0 => n.to_int()
+      _ => 0
+    }
     let size = match settings::field(Some(f), "size") {
       Some(codec::Json::Number(n, _)) => Some(n)
       _ => Option::None
     }
-    let came = match size {
-      Some(n) => bytes.length().to_double() == n
-      Option::None => bytes.length() > 0
-    }
-    if came {
-      got.push((f, bytes))
+    if held > 0 {
+      let sz = match size {
+        Some(n) if n >= 0.0 => n
+        _ => 0.0
+      }
+      got.push((f, Bytes::new(0), held, sz))
     } else {
-      let name = settings::text(Some(f), "name")
-      if name != "" {
-        missing.push(name)
+      let bytes = read(i)
+      let came = match size {
+        Some(n) => bytes.length().to_double() == n
+        Option::None => bytes.length() > 0
+      }
+      if came {
+        got.push((f, bytes, 0, bytes.length().to_double()))
+      } else {
+        let name = settings::text(Some(f), "name")
+        if name != "" {
+          missing.push(name)
+        }
       }
     }
   }
@@ -162,7 +189,7 @@ fn shared_files_read(v : Option[codec::Json], read : (Int) -> Bytes) -> (Array[(
 
 ///|
 /// Each frame once signed in: what another app shared since, its sheet raised; let go once its sheet closed.
-fn share_in_frame(c : ui::Ctx) -> Unit {
+fn share_in_frame(c : ui::Ctx, src : sfbase::Source) -> Unit {
   // (what the host says was shared, taken once: the same whichever build takes it)
   if share_in.shared.get() is Option::None {
     let said = ui::shared_in()
@@ -175,19 +202,23 @@ fn share_in_frame(c : ui::Ctx) -> Unit {
       got = Some((settings::text(v, "text"), if title == "" { Option::None } else { Some(title) }))
       let read = shared_files_read(v, ui::shared_in_file)
       missing = read.1
-      for pair in read.0 {
-        let (f, bytes) = pair
+      for entry in read.0 {
+        let (f, bytes, held, size) = entry
         let name = settings::text(Some(f), "name")
-        let image = match pixels::image_size(bytes) {
-          Some(_) => {
-            share_files_made.v += 1
-            let key = "mem:share-in/\{share_files_made.v}"
-            ui::add_image(key, bytes)
-            key
+        let image = if held > 0 {
+          ""
+        } else {
+          match pixels::image_size(bytes) {
+            Some(_) => {
+              share_files_made.v += 1
+              let key = "mem:share-in/\{share_files_made.v}"
+              ui::add_image(key, bytes)
+              key
+            }
+            Option::None => ""
           }
-          Option::None => ""
         }
-        files.push(SharedFile::{ name: name, bytes: bytes, image: image })
+        files.push(SharedFile::{ name: name, bytes: bytes, image: image, held: held, size: size })
       }
       // (the host's words are these: the scripted run's are not taken again)
       share_in.env_taken.set(true)
@@ -204,6 +235,7 @@ fn share_in_frame(c : ui::Ctx) -> Unit {
       // (nothing come of it but what did not: put up all the same, naming it, never let go of without a word)
       Some((words, title)) if words.trim() != "" || files.length() > 0 || !missing.is_empty() => {
         hostapi::log("share in: \{utf16::len(words)} characters, \{files.length()} files")
+        share_files_handed.v = false
         share_in.shared.set(Some((words, title)))
         share_in.files.set(files)
         share_in.raised.set(false)
@@ -236,6 +268,10 @@ fn share_in_frame(c : ui::Ctx) -> Unit {
     }
   }
   if share_sinking.v && !sf::presented_drawn() {
+    if !share_files_handed.v {
+      release_shared_files(src, share_in.files.untracked())
+    }
+    share_files_handed.v = false
     share_sinking.v = false
     share_in.shared.set(Option::None)
     share_in.files.set([])
@@ -357,6 +393,9 @@ fn share_open(src : sfbase::Source, scope_ : String, station : String, id : Opti
   }
   (src.call)("shareIn.open", codec::Json::Object(params), fn(r) {
     share_in.opening.set(Option::None)
+    if share_in.shared.get() is Option::None || share_sinking.v {
+      return
+    }
     match r {
       Ok(a) => {
         let key = settings::text(Some(a), "key")
@@ -377,7 +416,8 @@ fn share_opened(station : String, session : String, title : String, files : Arra
     Option::None => if session == "" { "new:" + settings::workspace_of(station) } else { station + ":" + session }
   }
   if files.length() > 0 {
-    sfbase::draft_give(key, .Shared(collections::arr_map(files, fn(f) { hostapi::Picked::{ name: f.name, bytes: f.bytes, held: 0, size: f.bytes.length().to_double(), src: "" } })))
+    sfbase::draft_give(key, .Shared(collections::arr_map(files, fn(f) { hostapi::Picked::{ name: f.name, bytes: f.bytes, held: f.held, size: f.size, src: "" } })))
+    share_files_handed.v = true
   }
   // (what the sheet shows kept as it was while it sinks away, let go of once it has: share_in_frame)
   share_in.raised.set(false)
@@ -727,7 +767,7 @@ fn share_app_mark_node(k : view::View) -> Unit {
 fn shared_head_node(v : view::View, site : Option[() -> String], look : ShareLook) -> Unit {
   v.pick(fn() {
     let (source, title) = share_in.shared.get().unwrap_or(("", Option::None))
-    let files = collections::arr_map(share_in.files.get(), fn(f) { (f.name, f.image, f.bytes.length()) })
+    let files = collections::arr_map(share_in.files.get(), fn(f) { (f.name, f.image, f.held, f.size) })
     let head = match (title, site) {
       (Some(_), _) | (_, None) => title
       (None, Some(s)) => if s() == "" { Option::None } else { Some(s()) }
@@ -853,12 +893,12 @@ fn shared_files_head_node(h : view::View, files : Array[SharedFile], words : Str
     |> ignore
   }
   let one = files.length() == 1
-  let mut size = 0
+  let mut size = 0.0
   for f in files {
-    size += f.bytes.length()
+    size += f.size
   }
   let head = if one { files[0].name } else { sh("android-settings.files.count", args=[("n", "\{files.length()}")]) }
-  let under = if one { sf::file_size(size.to_double()) } else { collections::arr_map(files, fn(f) { f.name }).join(sfbase::tr("web-main.list.separator")) }
+  let under = if one { sf::file_size(size) } else { collections::arr_map(files, fn(f) { f.name }).join(sfbase::tr("web-main.list.separator")) }
   let said = match title {
     Some(x) => x
     Option::None => words.trim()

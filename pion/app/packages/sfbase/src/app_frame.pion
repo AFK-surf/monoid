@@ -532,6 +532,14 @@ fn system_said(json : String) -> Unit {
       // whether the default network is cellular: kept so startup reports before attend are sent once a source exists
       // whether the default network is cellular: kept so startup reports before attend are sent once a source exists
       .Cellular(on) => cellular_pending.v = Some(on)
+      // outgoing file share failed asynchronously (Web navigator.share / Android ActivityNotFoundException)
+      hostapi::SystemSaid::ShareFailed(_, _) =>
+      toast_later(sf::t(if ui::platform() == 4 { "android-misc.drive.shareUseDownload" } else { "android-misc.drive.noApp" }))
+      // one or more files in a multi-select or folder drop were unreadable or exceeded the size cap
+      hostapi::SystemSaid::PickSkipped(_, names) =>
+      if !names.is_empty() {
+        toast_later(sf::t("android-misc.pick.skipped", args=[("names", names.join(", "))]))
+      }
       // (how far the bars reach in over the view: mbui keeps it, @ui.system_bars, bars.mbt)
       // (how far the bars reach in over the view: mbui keeps it, @ui.system_bars, bars.mbt)
       _ => ()

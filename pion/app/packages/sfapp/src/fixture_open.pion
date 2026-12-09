@@ -1011,7 +1011,7 @@ fn open_share_fixture(mode : String) -> Unit {
     // files from another app's share sheet (ACTION_SEND_MULTIPLE): two pictures (the chat fixture's) and a document
     "share-in-files" => {
       share_in.shared.set(Some(("", Option::None)))
-      share_in.files.set([SharedFile::{ name: "home-after.png", bytes: collections::bytes_make(182345, 0.to_byte()), image: (sfbase::made().file)("home-after.png") }, SharedFile::{ name: "compare.png", bytes: collections::bytes_make(96512, 0.to_byte()), image: (sfbase::made().file)("compare.png") }, SharedFile::{ name: "季度数据.csv", bytes: collections::bytes_make(23110, 0.to_byte()), image: "" }])
+      share_in.files.set([SharedFile::{ name: "home-after.png", bytes: collections::bytes_make(182345, 0.to_byte()), image: (sfbase::made().file)("home-after.png"), held: 0, size: 182345.0 }, SharedFile::{ name: "compare.png", bytes: collections::bytes_make(96512, 0.to_byte()), image: (sfbase::made().file)("compare.png"), held: 0, size: 96512.0 }, SharedFile::{ name: "季度数据.csv", bytes: collections::bytes_make(23110, 0.to_byte()), image: "", held: 0, size: 23110.0 }])
       share_in.env_taken.set(true)
     }
     _ => ()

@@ -187,6 +187,7 @@ extern void mb_host_web_auth(
     pion_mbc_auth_done_fn done,
     void *ctx);
 extern const char *mb_host_app_scheme(void);
+extern char *mb_host_web_auth_take_pending(void);
 #if defined(STILLFAIL_CORE_DUAL)
 /* `stillfail_host_android.c`: the core this process runs (chosen once), and every `core_api.h` call to it. */
 extern void stillfail_host_android_init(void);
@@ -507,6 +508,9 @@ void pion_stillfail_host_attach(void) {
 #endif
 #undef SF_HOST_WEB_AUTH
 #undef SF_HOST_AUTH_SCHEME
+#if defined(__ANDROID__)
+    g_pion_core_api_engine.web_auth_take_pending = mb_host_web_auth_take_pending;
+#endif
 
     pion_stillfail_set_core_linked(1);
 
