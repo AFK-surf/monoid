@@ -128,7 +128,8 @@ test "stationNet: sampled while shown, its rates of two readings, null where sam
   core.set_station_net_reader(station, fn() -> Option[base_codec::Json] { if readings.length() > 0 { Some(readings[readings.length() - 1]) } else { None } })
   core.set_station_way_reader(station, fn() -> Option[(Option[String], Option[String])] { Some((Some("relay"), Some("r1.example"))) })
   let first = scd_sub(core, 1, "stationNet", "")
-  scd_must(first.contains("\"waiting\":true"), "not sampled yet: " + first)
+  // (not sampled yet: none, as `views.ts` `stationNet` says it)
+  scd_must(first.contains("\"value\":null"), "not sampled yet: " + first)
   core.way_sample(station)
   let v = scd_sub(core, 2, "stationNet", "")
   // (sampled as it was shown, and again now: a sample of the two, nothing moved)
@@ -503,7 +504,7 @@ test "stationNet: subscribing before way/net readers attach samples immediately 
   let station = OPS_WS + "/st1"
   // Subscribe BEFORE way_reader and net_reader exist (startup attach-order race).
   let before = scd_sub(core, 30, "stationNet", "")
-  scd_must(before.contains("\"waiting\":true"), "waiting before readers exist: " + before)
+  scd_must(before.contains("\"value\":null"), "none before readers exist: " + before)
   // Now install readers and reconcile (as mesh_attach.pion:414-424 does) WITHOUT advancing 2000ms.
   let reading = scd_json("{\"path\":\"direct\",\"rttMs\":18.0,\"rxBytes\":2048,\"txBytes\":512,\"packets\":null,\"today\":[2048,512]}")
   core.set_station_way_reader(station, fn() -> Option[(Option[String], Option[String])] { Some((Some("direct"), None)) })

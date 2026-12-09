@@ -5,6 +5,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
+import { t } from "../src/i18n.ts";
 import { TOPICS } from "../src/protocol.ts";
 import { call, subscribe } from "./helpers.ts";
 import { base, started } from "./station-fixture.ts";
@@ -42,7 +43,11 @@ test("each page of a workspace no account reaches is told what the fixture says"
       const name = names.get(msg.id as number);
       if (name === undefined || told.has(name)) continue;
       if ("value" in msg) told.set(name, "value");
-      else if ("error" in msg) told.set(name, (msg.error as { code: string }).code);
+      // (`not_listed`: refused as a station not on the workspace's list refuses it, not as the workspace is)
+      else if ("error" in msg) {
+        const error = msg.error as { code: string; message: string };
+        told.set(name, error.code === "not_found" && error.message === t("core-views.station.not_listed") ? "not_listed" : error.code);
+      }
     }
     const wrong = scoped.filter((name) => (told.get(name) ?? "waits") !== fixture.topics[name]!.ts).map((name) => `${name}: ${told.get(name) ?? "waits"}, not ${fixture.topics[name]!.ts}`);
     assert.deepEqual(wrong, []);

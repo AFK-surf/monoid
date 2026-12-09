@@ -363,6 +363,8 @@ struct McSub {
   ask : String
   mut view : base_codec::Json
   mut err : String
+  // (what its error said, in the words the person reads)
+  mut err_words : String
   mut waiting : Bool
   mut framed : Bool
 }
@@ -387,6 +389,13 @@ struct Mcx {
   // (the authorization generations the host was told, as the app keeps them: `client.pion` `take_auth`)
   mut global_gen : Int
   scope_gen : Map[String, Int]
+  // (the connection the host was told it is on, and the generations an aggregate list and the vaults are under: a
+  // frame of another connection, or of an older generation, is dropped as the app drops it, `client.pion`
+  // `msg_stale_fields_resolved`)
+  mut conn : Int64
+  mut aggregate_gen : Int
+  mut vault_global : Int
+  vault_gens : Map[String, Int]
   // (each write sent, by its id: what it was answered, `""` none yet)
   writes : Map[Int64, String]
 }
@@ -427,7 +436,11 @@ fn Mcx::new() -> Mcx {
   let signed : Map[String, Bool] = Map::new()
   signed.set("u-a", true)
   signed.set("u-b", true)
-  Mcx::{ h, sess, w, socks: Map::new(), next_sock: 500, subs: [], next_id: 1000, sessions, signed_in: signed, visible: true, unchecked: [], streams: [], global_gen: 0, scope_gen: Map::new(), writes: Map::new() }
+  // (the connection's handshake, `{ id: 0, auth }`, as `startup.pion` says it first: what the host's frames are held to)
+  let _ = sess.core.emit_auth_handshake()
+  let x = Mcx::{ h, sess, w, socks: Map::new(), next_sock: 500, subs: [], next_id: 1000, sessions, signed_in: signed, visible: true, unchecked: [], streams: [], global_gen: 0, scope_gen: Map::new(), conn: 0L, aggregate_gen: 0, vault_global: 0, vault_gens: Map::new(), writes: Map::new() }
+  let _ = x.take_frames()
+  x
 }
 
 /// The untaken held calls `ok` takes, in the order made.
@@ -915,6 +928,10 @@ fn Mcx::take_frames(self : Mcx) -> String {
           if s.id != id {
             continue
           }
+          // (one of another connection or an older generation is dropped unapplied, as the app drops it)
+          if (base_codec::json_get(frame, "value").is_some() || base_codec::json_get(frame, "delta").is_some()) && self.frame_stale(s, frame) {
+            continue
+          }
           match base_codec::json_get(frame, "value") {
             Some(v) => {
               s.view = v
@@ -935,6 +952,10 @@ fn Mcx::take_frames(self : Mcx) -> String {
                   s.err = match base_codec::json_get(e, "code") {
                     Some(base_codec::Json::Str(code)) => code
                     _ => base_codec::json_stringify(e)
+                  }
+                  s.err_words = match base_codec::json_get(e, "message") {
+                    Some(base_codec::Json::Str(m)) => m
+                    _ => ""
                   }
                   s.waiting = false
                   s.framed = true
@@ -968,6 +989,46 @@ fn Mcx::take_auth(self : Mcx, frame : base_codec::Json) -> Unit {
   }
   let dropped : Array[String] = []
   let mut all = false
+  match base_codec::json_get(auth, "conn") {
+    Some(base_codec::Json::Num(n, _)) => if n.to_int64() < self.conn { return } else { self.conn = n.to_int64() }
+    _ => ()
+  }
+  let agg = num(auth, "aggregate")
+  if agg > self.aggregate_gen {
+    self.aggregate_gen = agg
+  }
+  let vg = num(auth, "vaultGlobal")
+  if vg > self.vault_global {
+    self.vault_global = vg
+  }
+  let vault_up = fn(key : String, g : Int) -> Unit {
+    if g > self.vault_gens.get(key).unwrap_or(0) {
+      self.vault_gens.set(key, g)
+    }
+  }
+  for field in ["vaults", "vaultsAll"] {
+    match base_codec::json_get(auth, field) {
+      Some(base_codec::Json::Obj(fs)) => {
+        for kv in fs {
+          match kv.1 { base_codec::Json::Num(n, _) => vault_up(kv.0, n.to_int()); _ => () }
+        }
+      }
+      _ => ()
+    }
+  }
+  match (base_codec::json_get(auth, "workspace"), base_codec::json_get(auth, "vault"), base_codec::json_get(auth, "vaultGen")) {
+    (Some(base_codec::Json::Str(ws)), Some(base_codec::Json::Str(v)), Some(base_codec::Json::Num(n, _))) => {
+      vault_up(ws + "/" + v, n.to_int())
+      vault_up(ws, n.to_int())
+    }
+    _ => ()
+  }
+  if base_codec::json_get(auth, "vaultAll") is Some(base_codec::Json::Bool(true)) {
+    let all_vg = num(auth, "vaultGen")
+    if all_vg > self.vault_global {
+      self.vault_global = all_vg
+    }
+  }
   let g = num(auth, "global")
   if g > self.global_gen {
     all = !first
@@ -1015,6 +1076,58 @@ fn Mcx::take_auth(self : Mcx, frame : base_codec::Json) -> Unit {
   }
 }
 
+/// Whether the app drops `frame` for `s` as stale (`client.pion` `msg_stale_fields_resolved`, its masks aside): once
+/// the host was told its connection, a frame of another, one under no generation or an older one than the host holds
+/// for its topic's scope (a vault's, for a vault's page).
+fn Mcx::frame_stale(self : Mcx, s : McSub, frame : base_codec::Json) -> Bool {
+  if self.conn <= 0L {
+    return false
+  }
+  match base_codec::json_get(frame, "conn") {
+    Some(base_codec::Json::Num(n, _)) if n.to_int64() == self.conn => ()
+    _ => return true
+  }
+  let topic = match base_codec::json_parse(s.ask) {
+    base_codec::JsonParseResult::Ok(j) => match protocol::parse_topic(j) { Some(t) => t; None => return false }
+    _ => return false
+  }
+  let name = topic.name
+  if protocol::is_device_global_topic(name) {
+    return false
+  }
+  let ws = match protocol::topic_scope_of(topic) {
+    protocol::TopicScope::Workspace(w) => w
+    protocol::TopicScope::VaultWorkspace(w) => w
+    protocol::TopicScope::Vault(w, _) => w
+    _ => ""
+  }
+  let cur = if name == "workspaces" || name == "lockPrompts" || name == "downloads" {
+    if self.aggregate_gen > self.global_gen { self.aggregate_gen } else { self.global_gen }
+  } else if ws.length() > 0 {
+    let w = self.scope_gen.get(ws).unwrap_or(0)
+    if w > self.global_gen { w } else { self.global_gen }
+  } else {
+    self.global_gen
+  }
+  match base_codec::json_get(frame, "authGen") {
+    Some(base_codec::Json::Num(n, _)) => if cur > 0 && n.to_int() < cur { return true }
+    _ => return true
+  }
+  if name == "vaults" || name == "vaultItems" || name == "vaultUses" {
+    let key = match protocol::topic_scope_of(topic) {
+      protocol::TopicScope::Vault(w, v) => w + "/" + v
+      _ => ws
+    }
+    let g = self.vault_gens.get(key).unwrap_or(0)
+    let cur_v = if g > self.vault_global { g } else { self.vault_global }
+    match base_codec::json_get(frame, "vaultGen") {
+      Some(base_codec::Json::Num(n, _)) => if cur_v > 0 && n.to_int() < cur_v { return true }
+      _ => return true
+    }
+  }
+  false
+}
+
 /// The frames taken since the last check, taken.
 fn Mcx::take_unchecked(self : Mcx) -> String {
   let text = self.unchecked.join("\n")
@@ -1035,7 +1148,7 @@ fn mc_shown(s : McSub) -> String {
 
 fn Mcx::subscribe(self : Mcx, ask : String) -> McSub {
   let id = self.new_id()
-  let s = McSub::{ id: id.to_int64(), ask, view: base_codec::Json::Null, err: "", waiting: false, framed: false }
+  let s = McSub::{ id: id.to_int64(), ask, view: base_codec::Json::Null, err: "", err_words: "", waiting: false, framed: false }
   self.subs.push(s)
   self.send("{\"id\":" + id.to_string() + ",\"subscribe\":" + ask + ",\"keyed\":true}")
   s

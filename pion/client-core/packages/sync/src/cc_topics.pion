@@ -36,6 +36,7 @@ fn ClientCore::evaluate_view_topic_value(self : ClientCore, id : Int64, topic : 
     "jobLog" => self.evaluate_job_log_topic(id, topic)
     "stationNet" | "net" => self.evaluate_station_net_topic(id, topic)
     "hub" => self.evaluate_hub_topic(id, topic)
+    "hubNet" => self.evaluate_hub_net_topic(id, topic)
     "previewLoad" => self.evaluate_preview_load_topic(id, topic)
     "workspaces" => self.evaluate_workspaces_topic(id, topic)
     "workspace" => self.evaluate_workspace_topic(id, topic)

@@ -842,14 +842,14 @@ fn slots_changed_now(sess : RuntimeSession) -> Unit {
 }
 
 /// The pages of a workspace refused `not_found` once every account answered and none reaches it, as `client/core-ts`
-/// refuses them: those it makes of the workspace's own view (`cloudSync.workspaceError` through `#stationsOr`), and a
-/// job's and a station's sign-ins. A watched chat says it is watched no more (`refusal_event`); every other page of
+/// refuses them: those it makes of the workspace's own view (`cloudSync.workspaceError` through `#stationsOr`). A job's
+/// card and a station's sign-ins are refused by the primary as a station not on the list refuses them. A watched chat says it is watched no more (`refusal_event`); every other page of
 /// it is the primary's to answer as one account running answers it (a value of its own, or nothing yet). Held to what
 /// the TypeScript core answers for each topic by `unreached_topics_test.pion` over
 /// `pion/client-core/test/fixtures/unreached-topics.json`.
 let UNREACHED_NOT_FOUND : Array[String] = [
   "agentRates", "archive", "chatRow", "chatSearch", "chats", "connect", "connectCandidates", "connects", "fleet",
-  "job", "longJobs", "machineLogin", "machineLogins", "modelCache", "profile", "profiles", "profilesOverview",
+  "longJobs", "modelCache", "profile", "profiles", "profilesOverview",
   "project", "projects", "resources", "search", "settings", "station", "stationPart", "stationUpdates", "stations",
   "tags", "usage", "usageWorkload", "workspace",
 ]

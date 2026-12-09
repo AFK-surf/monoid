@@ -3,9 +3,12 @@
 // `client/core-ts/test/unreached-topics.test.ts` holds the TypeScript core to): routing refuses what it refuses
 // (`UNREACHED_NOT_FOUND`), and the primary answers the rest, one account running or both.
 
-/// What `s` was told: `value`, `waits` (nothing yet, or `waiting`), or an error's code.
-fn unreached_class(s : McSub) -> String {
-  if s.err.length() > 0 {
+/// What `s` was told: `value`, `waits` (nothing yet, or `waiting`), `not_listed` (`not_found` as a station not on the list
+/// says it), or an error's code.
+fn unreached_class(x : Mcx, s : McSub) -> String {
+  if s.err == "not_found" && s.err_words == i18n::tr(sess_lang(x.dev()), "core-views.station.not_listed") {
+    "not_listed"
+  } else if s.err.length() > 0 {
     s.err
   } else if s.waiting || !s.framed {
     "waits"
@@ -45,7 +48,7 @@ fn unreached_told_all(x : Mcx, how : String) -> Unit {
     let _ = x.take_frames()
     x.settle_all(1)
     let _ = x.take_frames()
-    let got = unreached_class(s)
+    let got = unreached_class(x, s)
     if got != want {
       wrong.push(name + " " + got + " (not " + want + ")")
     }

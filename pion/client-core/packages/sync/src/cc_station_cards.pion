@@ -638,8 +638,10 @@ fn ClientCore::evaluate_station_net_topic(self : ClientCore, id : Int64, topic :
   if self.membership.is_unauthenticated() || self.membership.is_session_invalidated() || st.length() == 0 || !self.can_read_station(st) {
     return Some(protocol::CoreEvent::Err(id, self.gate_err()))
   }
+  // (a station's page shows its connection as last sampled, none yet as `null`: `views.ts` `stationNet`; its raw `net`
+  // waits for the first sample, `station/topics.ts` `net`)
   if !self.station_read_open(st) {
-    return Some(protocol::CoreEvent::Waiting(id))
+    return Some(if topic.name == "stationNet" { protocol::CoreEvent::Value(id, base_codec::Json::Null, None) } else { protocol::CoreEvent::Waiting(id) })
   }
   match self.net_last_value(st) {
     Some(v) if topic.name == "net" => Some(protocol::CoreEvent::Value(id, v, None))
@@ -647,8 +649,18 @@ fn ClientCore::evaluate_station_net_topic(self : ClientCore, id : Int64, topic :
       let shown = present::present_net(v, fn(h : String) -> Option[String] { self.relay_name(h) }, self.lang)
       Some(protocol::CoreEvent::Value(id, match shown { base_codec::Json::Null => shown; _ => present::as_shaped("StationNet", shown) }, None))
     }
-    None => Some(protocol::CoreEvent::Waiting(id))
+    None => Some(if topic.name == "stationNet" { protocol::CoreEvent::Value(id, base_codec::Json::Null, None) } else { protocol::CoreEvent::Waiting(id) })
   }
+}
+
+/// A workspace's Hub link as its row samples it (`station/hub-shown.ts`): `null` where no Hub carries the workspace (its
+/// `hubStatus` none). The figures of a Hub link up are not sampled here yet: that page waits for them.
+fn ClientCore::evaluate_hub_net_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
+  let ws = topic_text(topic, "workspace")
+  if ws.length() == 0 || !self.hub_routes().contains(ws) {
+    return Some(protocol::CoreEvent::Value(id, base_codec::Json::Null, None))
+  }
+  None
 }
 
 // ── previewLoad ──
