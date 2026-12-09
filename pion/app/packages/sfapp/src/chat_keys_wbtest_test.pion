@@ -315,6 +315,17 @@ test "⌘⇧E on a chat keeping watch asks first, in the core's words: 取消 ke
 }
 
 ///|
+test "⌘⇧E on a chat whose station is offline still puts it in the archive (the core holds it till the station is reached)" {
+  let calls : Array[Made] = []
+  let t = keyed_chat(calls, mode="chat-held")
+  t.key(ui::key_of_char('e'), mods=ui::mod_cmd | ui::mod_shift_key)
+  t.run_for(ui::move_most_ms)
+  let made = named(calls, "chat.archive")
+  if !(made.length() == 1) { panic("assert_eq failed: offline chat archived by its key, \{made.length()}") }
+  if !(settings::text(Some(made[0].params), "session") == "s-c1") { panic("assert_eq failed: offline chat's session") }
+}
+
+///|
 test "⌘⇧E on a chat already in the archive asks the core nothing" {
   let calls : Array[Made] = []
   let t = keyed_chat(calls, mode="chat-archived")
