@@ -628,7 +628,9 @@ fn row_watch(agents : Array[base_codec::Json], lang : String) -> Option[base_cod
   ]))
 }
 
-fn chat_row_failed_send(row : base_codec::Json, text : String, lang : String) -> base_codec::Json {
+/// `row` with a message sent here that did not go said (`views.ts` `#unsentRow`): drawn red, its second line saying
+/// which, waiting on the viewer.
+pub fn chat_row_failed_send(row : base_codec::Json, text : String, lang : String) -> base_codec::Json {
   let words = plain_text_preview(text, lang=lang)
   let shown = if words == "" { i18n::tr(lang, "core-views.file") } else { words }
   let fields = cl_without(row, ["tone", "unsent", "stage", "stateText", "stateAbout", "stateLead", "stateLeadText", "stateRest"])

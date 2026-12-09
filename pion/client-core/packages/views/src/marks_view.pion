@@ -253,6 +253,9 @@ fn build_station_mark_slice(
   st_unsent : Array[(Int, base_codec::Json)],
   st_logins : Array[(String, String, Option[Int64])],
   lang : String,
+  changing : MarksChanging,
+  unsent_chats : Map[Int, MarksUnsentChat],
+  unsent_fp : String,
 ) -> MarksStationSlice {
   let mut alert_n = 0
   let mut wait_n = 0
@@ -276,6 +279,8 @@ fn build_station_mark_slice(
   for entry in st_logins { login_map.set(entry.0, (entry.1, entry.2)) }
 
   for row in marked {
+    // (one being archived from here: `marks.ts` `local.beingArchived`)
+    if changing.being_archived(row.id, row.session, row.change_thread) { continue }
     let is_mine = row.mine
     let is_unread = row.unread
     let thread_opt = row.thread
@@ -388,28 +393,32 @@ fn build_station_mark_slice(
     }
   }
 
+  // (a chat whose message did not go and that asks nothing else, unread or not, as its record listed now is: none
+  // archived, gone, led by an agent or being archived from here, `marks.ts` `chatOfThread`)
   for ui in 0..<st_unsent.length() {
     let (ob_th, m) = st_unsent[ui]
     if seen_unsent.get(ob_th).is_some() { continue }
     seen_unsent.set(ob_th, true)
+    let chat = match unsent_chats.get(ob_th) {
+      Some(c) => c
+      None => continue
+    }
     alert_n += 1
-    mine_alert += 1
+    if chat.mine { mine_alert += 1 }
+    if chat.watch { watch_alert += 1 }
     if !bk.failed { continue }
     let preview = plain_text_preview(j_str(m, "text"), lang=lang)
     let what = if preview.length() > 0 { preview } else { i18n::tr(lang, "core-views.file") }
-    let at_ms = match j_opt_int64(m, "at") {
-      Some(v) => v
-      None => 0L
-    }
+    let at_ms = chat.at
     let u_fields : Array[(String, base_codec::Json)] = [
       ("kind", base_codec::json_str("alert")),
       ("workspace", base_codec::json_str(ws_id)),
       ("station", base_codec::json_str(st_addr)),
       ("stationName", base_codec::json_str(sname)),
-      ("session", base_codec::json_str("thread:" + ob_th.to_string())),
+      ("session", base_codec::json_str(chat.id)),
     ]
     if ob_th >= 0 { u_fields.push(("thread", base_codec::json_int(ob_th))) }
-    u_fields.push(("title", base_codec::json_str("")))
+    u_fields.push(("title", base_codec::json_str(chat.title)))
     u_fields.push(("what", base_codec::json_str(what)))
     u_fields.push(("at", base_codec::json_int64(at_ms)))
     unsent_items.push((0, at_ms, base_codec::json_obj(u_fields)))
@@ -421,6 +430,8 @@ fn build_station_mark_slice(
     bk,
     fails_gone: st_fg,
     unsent: st_unsent,
+    changing_fp: changing.fp,
+    unsent_fp,
     logins: st_logins,
     alert: alert_n,
     wait: wait_n,
@@ -524,6 +535,10 @@ pub fn project_workspace_marks(
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(m) => m
   }
+  let changing_map = match kept.changing_map(db) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(m) => m
+  }
   let ws_built : Array[(String, MarksWorkspace)] = []
   let active : Map[String, Bool] = Map::new()
   let mut total_badge = 0
@@ -567,6 +582,8 @@ pub fn project_workspace_marks(
     let rows : Array[Array[MarkedRow]] = []
     let st_logins_all : Array[Array[(String, String, Option[Int64])]] = []
     let st_unsent_all : Array[Array[(Int, base_codec::Json)]] = []
+    let st_changing_all : Array[MarksChanging] = []
+    let st_unsent_chats_all : Array[(Map[Int, MarksUnsentChat], String)] = []
     let dismissed : Array[base_codec::Json] = []
     let fg_keys = fails_gone.keys()
     fg_keys.sort()
@@ -585,6 +602,19 @@ pub fn project_workspace_marks(
       st_unsent_all.push(st_unsent)
       for pair in st_unsent {
         inputs.push(base_codec::json_arr([base_codec::json_str(st), base_codec::json_int(pair.0), pair.1]))
+      }
+      let st_changing = changing_map.get(st).unwrap_or(kept.empty_changing)
+      st_changing_all.push(st_changing)
+      if st_changing.fp.length() > 0 {
+        inputs.push(base_codec::json_arr([base_codec::json_str(st), base_codec::json_str(st_changing.fp)]))
+      }
+      let unsent_chats = match marks_unsent_chats(db, st, st_unsent, st_changing) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(made) => made
+      }
+      st_unsent_chats_all.push(unsent_chats)
+      if unsent_chats.1.length() > 0 {
+        inputs.push(base_codec::json_arr([base_codec::json_str(st), base_codec::json_str(unsent_chats.1)]))
       }
       match kept.of_station(db, st, me_json, lang) {
         sql::SqlResult::Ok(marked) => {
@@ -646,6 +676,8 @@ pub fn project_workspace_marks(
       let marked = rows[si]
       let st_unsent = st_unsent_all[si]
       let st_logins = st_logins_all[si]
+      let st_changing = st_changing_all[si]
+      let (unsent_chats, unsent_fp) = st_unsent_chats_all[si]
       let prefix = st_addr + "/"
       let st_fg : Array[String] = []
       for fk in fg_keys {
@@ -655,9 +687,10 @@ pub fn project_workspace_marks(
       let slice = match kept.slices.get(slice_key) {
         Some(prev) if physical_equal(prev.rows, marked) && prev.station_name == sname &&
         marks_bk_eq(prev.bk, bk) && marks_strings_eq(prev.fails_gone, st_fg) &&
-        ((prev.unsent.length() == 0 && st_unsent.length() == 0) || physical_equal(prev.unsent, st_unsent)) && marks_logins_eq(prev.logins, st_logins) => prev
+        ((prev.unsent.length() == 0 && st_unsent.length() == 0) || physical_equal(prev.unsent, st_unsent)) && marks_logins_eq(prev.logins, st_logins) &&
+        prev.changing_fp == st_changing.fp && prev.unsent_fp == unsent_fp => prev
         _ => {
-          let built_slice = build_station_mark_slice(ws_id, st_addr, sname, marked, bk, st_fg, st_unsent, st_logins, lang)
+          let built_slice = build_station_mark_slice(ws_id, st_addr, sname, marked, bk, st_fg, st_unsent, st_logins, lang, st_changing, unsent_chats, unsent_fp)
           kept.slices.set(slice_key, built_slice)
           built_slice
         }
