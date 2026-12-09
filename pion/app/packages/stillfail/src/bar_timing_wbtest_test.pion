@@ -1,5 +1,7 @@
 import "codec"
 import "collections"
+import "signals"
+import "ui"
 
 ///|
 fn parse_bar_json(s : Option[String]) -> collections::OrderedMap[String, codec::Json] {
@@ -195,4 +197,44 @@ test "BarSwitchTracker carries core_kind and cumulative core_decode_ms across bu
   }
   if !(collections::ordered_map_get_mapkey(rev_attrs, "composed_ms") == Some(codec::Json::Number(300.0, Option::None))) { panic("expected composed_ms=300.0") }
   if !(collections::ordered_map_get_mapkey(rev_attrs, "core_decode_ms") == Some(codec::Json::Number(1.25, Option::None))) { panic("expected core_decode_ms=1.25") }
+}
+
+///|
+test "bind_android_bar_switch_channel causes zero rebuilds alone and delivers once behind a frame-bound message" {
+  let received : Array[String] = []
+  let other_calls = signals::ref_new(0)
+  let builds = signals::ref_new(0)
+  bind_android_bar_switch_channel(fn(j) { received.push(j) })
+  ui::on_message("test:frame.bound", fn(_, _) { other_calls.v = other_calls.v + 1 })
+  let t = ui::Tester::new(fn(c) {
+    builds.v = builds.v + 1
+    c.text("Home", size=15.0, color=0xFFFFFFFFL) |> ignore
+  }, keeps_sources=false)
+  t.check_looks(false)
+  t.run_for(200.0)
+
+  // 1. Arriving alone: consumed by on_message_said with 0 UI rebuilds.
+  let b1 = builds.v
+  let p1 = "{\"to\":\"home\",\"composed_ms\":20,\"frame_ms\":32,\"core_decode_ms\":8}"
+  t.post("native:bar.switch", p1)
+  t.frame()
+  if builds.v != b1 {
+    panic("native:bar.switch arriving alone must cause 0 rebuilds, got " + (builds.v - b1).to_string())
+  }
+  if received.length() != 1 || received[0] != p1 {
+    panic("expected 1 delivered bar_switch payload")
+  }
+
+  // 2. Queued behind a frame-bound message in the same FIFO batch: delivered exactly once via on_message fallback.
+  let p2 = "{\"to\":\"files\",\"composed_ms\":18,\"frame_ms\":24,\"core_decode_ms\":3}"
+  t.post("test:frame.bound", "{}")
+  t.post("native:bar.switch", p2)
+  t.frame()
+  if other_calls.v != 1 {
+    panic("expected frame-bound message delivered once")
+  }
+  if received.length() != 2 || received[1] != p2 {
+    panic("expected bar_switch behind frame-bound message delivered exactly once, got " + received.length().to_string())
+  }
+  t.dispose()
 }

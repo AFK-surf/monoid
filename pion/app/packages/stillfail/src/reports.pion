@@ -308,6 +308,18 @@ fn bar_switch_metric_params(json : String) -> Option[codec::Json] {
 }
 
 ///|
+/// Registers the Android settled `bar_switch` channel (`native:bar.switch`): consumes immediately via `on_message_said`
+/// (returning `true` so telemetry never triggers a UI rebuild on an idle screen) while keeping `on_message` as the FIFO
+/// fallback when an earlier message in the same host batch stayed for the frame.
+fn bind_android_bar_switch_channel(on_switch : (String) -> Unit) -> Unit {
+  ui::on_message_said("native:bar.switch", fn(json, _) {
+    on_switch(json)
+    true
+  })
+  ui::on_message("native:bar.switch", fn(json, _) { on_switch(json) })
+}
+
+///|
 /// Extracts allowlisted metrics from `bar_switch` JSON and forwards them to `client.metric` for Cloud Trace.
 fn emit_bar_switch_metric(json : String) -> Unit {
   if !reporting_allowed() {
@@ -607,8 +619,8 @@ fn reports_start() -> Unit {
   if !use_mb_bar.v {
     // On Android, BarTiming.java owns the single completion lifecycle (placed -> built -> Choreographer frame ->
     // followed -> decoded / cut / timeout) and posts each finished bar_switch JSON back here so PostHog/logcat and
-    // Cloud Trace consume the exact same settled record.
-    ui::on_message("native:bar.switch", fn(json, _) { emit_bar_switch_metric(json) })
+    // Cloud Trace consume the exact same settled record without rebuilding an idle screen.
+    bind_android_bar_switch_channel(emit_bar_switch_metric)
   }
   let on_placed = fn(from : String, to : String) {
     let now = core::monotonic_ms()
