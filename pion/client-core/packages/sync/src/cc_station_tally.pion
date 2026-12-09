@@ -135,9 +135,13 @@ pub fn ClientCore::tally_station_event(self : ClientCore, s : StationTally, t : 
         t.all_dirty = true
         t.chat = true
         t.chat_all = true
-      } else if kind == "chat.send" {
-        t.chat = true
-        t.chat_all = true
+        // (a message that did not go, an archive taken back: the 待处理 of its workspace, `marks.ts` `failedOutboxes`,
+        // `beingArchived`)
+        t.marks = true
+        // (its row whole says it did not go, its menu then offered: `views.ts` `#wholeRow`'s `#unsentRow`)
+        if kind == "chat.send" || kind == "session.new" {
+          s.now.push(("chatRow", fn(topic : protocol::Topic) -> Bool { topic_text(topic, "station") == at }))
+        }
       }
       true
     }
@@ -226,6 +230,10 @@ fn ClientCore::tally_overlay(self : ClientCore, s : StationTally, t : ChatTally,
     t.all_dirty = true
     t.chat = true
     t.chat_all = true
+    // (one archived from here leaves the 待处理 at once, taken back comes again: `marks.ts` `beingArchived`)
+    if kind == "archive" || kind == "chat.archive" || kind == "chat.unarchive" {
+      t.marks = true
+    }
   }
 }
 

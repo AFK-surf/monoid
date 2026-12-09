@@ -858,7 +858,9 @@ fn ClientCore::arm_pending_made_hook(self : ClientCore) -> Unit {
   self.local_outbox.on_overlay_changed = fn(st : String) -> Unit {
     self.rows_memo.invalidate_station(st)
     self.push_subs_where(fn(t : protocol::Topic) -> Bool {
-      t.name == "chats" || t.name == "chat" || t.name == "chatRow" || t.name == "archive" || t.name == "search" || t.name == "chatSearch"
+      // (`workspaceMarks`: a chat being archived from here leaves the 待处理 at once, `marks.ts` `beingArchived`)
+      t.name == "chats" || t.name == "chat" || t.name == "chatRow" || t.name == "archive" || t.name == "search" || t.name == "chatSearch" ||
+      t.name == "workspaceMarks"
     })
   }
   self.local_outbox.on_restore_done = fn(st : String, op_id : Int) -> Unit {

@@ -718,6 +718,15 @@ fn LocalOutbox::failed_chat_sends(self : LocalOutbox) -> Map[String, Map[Int, St
   failed
 }
 
+/// The words of the first message sent here into `station`'s `thread` that did not go (`views/local.ts` `unsent` by
+/// its thread): what its row says while it waits to be sent again or dropped.
+pub fn LocalOutbox::failed_send_of(self : LocalOutbox, station : String, thread : Int) -> Option[String] {
+  for msg in self.queued_messages {
+    if msg.state == "failed" && msg.station == station && msg.thread == thread { return Some(msg.text) }
+  }
+  None
+}
+
 /// Count of unacknowledged messages still awaiting delivery, including transient failures.
 pub fn LocalOutbox::pending_message_count(self : LocalOutbox) -> Int {
   let mut count = 0

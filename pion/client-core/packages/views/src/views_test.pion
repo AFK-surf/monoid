@@ -88,6 +88,9 @@ struct ViewsFakeDb {
   workspaces : Array[(String, String)]
   stations : Array[(String, String, String)]
   account_docs : Map[String, String]
+  /// Chats asking nothing (`tone IS NULL AND asks = 0`), by `station + "\u{1}" + id`: none of the marked
+  /// (`chat_marked`) though active.
+  quiet : Map[String, Bool]
   ran : Array[String]
 }
 
@@ -118,6 +121,7 @@ fn ViewsFakeDb::new() -> ViewsFakeDb {
     workspaces: [],
     stations: [],
     account_docs: Map::new(),
+    quiet: Map::new(),
     ran: [],
   }
   holder.push(db)
@@ -208,7 +212,7 @@ fn ViewsFakeDb::answer(self : ViewsFakeDb, op : String, args : base_codec::Json)
     let st = vt_param_str(p, 0)
     for i in 0..<self.chats.length() {
       let c = self.chats[i]
-      if c.station == st && c.archived == 0 && c.led == 0 {
+      if c.station == st && c.archived == 0 && c.led == 0 && !self.quiet.contains(c.station + "\u{1}" + c.id) {
         let u_j = match c.unread { Some(u) => base_codec::json_int(u); None => base_codec::json_null() }
         rows.push(base_codec::json_arr([
           base_codec::json_str(c.id),
@@ -566,6 +570,32 @@ fn ViewsFakeDb::answer(self : ViewsFakeDb, op : String, args : base_codec::Json)
     for i in 0..<self.pending.length() {
       let (pk, pst, pj) = self.pending[i]
       if stations.contains(pst) {
+        rows.push(base_codec::json_arr([base_codec::json_str(pk), base_codec::json_str(pst), base_codec::json_str(pj)]))
+      }
+    }
+  } else if stmt == store::sql_chat_by_thread() {
+    let st = vt_param_str(p, 0)
+    let th = vt_param_int(p, 1)
+    for c in self.chats {
+      if c.station == st && c.archived == 0 && c.thread == Some(th) {
+        let unread_j = match c.unread { Some(u) => base_codec::json_int(u); None => base_codec::json_null() }
+        rows.push(base_codec::json_arr([
+          base_codec::json_str(c.station), base_codec::json_int(c.archived), base_codec::json_str(c.id), base_codec::json_str(c.json), unread_j,
+        ]))
+        break
+      }
+    }
+  } else if stmt == store::sql_changing_all() {
+    for i in 0..<self.changing.length() {
+      let (cst, cid, cj) = self.changing[i]
+      rows.push(base_codec::json_arr([base_codec::json_str(cst), base_codec::json_int(cid), base_codec::json_str(cj)]))
+    }
+  } else if stmt == store::sql_pending_one() {
+    let key = vt_param_str(p, 0)
+    let st = vt_param_str(p, 1)
+    for i in 0..<self.pending.length() {
+      let (pk, pst, pj) = self.pending[i]
+      if pk == key && pst == st {
         rows.push(base_codec::json_arr([base_codec::json_str(pk), base_codec::json_str(pst), base_codec::json_str(pj)]))
       }
     }
