@@ -419,7 +419,9 @@ fn sign_out_found(
         Some(Some(other)) => {
           switch_mounted_account_k(act, other, fn(r : Result[Unit, (String, String)]) -> Unit {
             match r {
-              Ok(_) => ()
+              // (its own slot, opening beside the primary as the sign-out began, opened meanwhile: one session an
+              // account, that one let go of)
+              Ok(_) => retire_mounted_beside(slot_dev(act), other.sub)
               Err((code, msg)) => log_runtime_warn("auth.signOut: " + other.sub + " not mounted (" + code + "): " + msg)
             }
             answered()

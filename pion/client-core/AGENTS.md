@@ -54,6 +54,7 @@ This file holds rules only. What each source does, and which `client/core-ts` fi
 - A connection shares one bounded kept-value store between the router and the runtime topics. A first reply consumes the saved delta base. Tokens for objects identify a value in this connection's run.
 - `core_runtime` holds the app's subscriptions itself: a change `sync` tells only through `self.router` reaches none of them, so it is also handed to the runtime's drain (a `take_*` it reads) and said with `emit_topic_refresh`. Whatever changes which database is mounted says again every topic read of it (`emit_account_switch_refresh`).
 - The prefs are the device's one record (`prefs.ts`): mounting an account, or the signed-out database, puts the device's over that database's, but its own workspace in view.
+- Routing a page to an account's slot (`slot_routing.pion`) answers as `cloudSync.workspaceError` does whatever the number of accounts running: once every account answered and none reaches the workspace, the pages that read its `workspace` topic are refused `not_found`, and what was refused or waiting is said again after each authorization boundary (the app drops what a boundary covers). An account runs in one slot at a time.
 
 ### Pion
 

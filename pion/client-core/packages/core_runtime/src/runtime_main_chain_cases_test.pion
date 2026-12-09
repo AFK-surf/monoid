@@ -1,0 +1,66 @@
+// Fixed cases of the main chain's run (`pbt_runtime_main_chain_test.pion`'s `Mcx`): the device's prefs at a cold start
+// and in a slot opened beside the primary, a Hub socket's account by its `hello`, two accounts' slots shown together.
+
+import "base_codec"
+import "store"
+import "sql"
+
+test "main chain case: a cold start takes the device's appearance over what the account's database kept" {
+  let x = Mcx::new()
+  x.send("{\"id\":1,\"call\":\"prefs.set\",\"params\":{\"appearance\":\"dark\"}}")
+  let map : Map[String, base_codec::Json] = Map::new()
+  map.set("appearance", base_codec::json_str("light"))
+  let got = seed_core_prefs(x.sess.db, map, x.sess.core)
+  if opt_str_param(got, "appearance") != Some("light") {
+    panic("cold boot saw: " + base_codec::json_stringify(got))
+  }
+}
+
+test "main chain case: an account's slot opened beside the primary keeps its own workspace in view" {
+  let x = Mcx::new()
+  x.send("{\"id\":1,\"call\":\"prefs.set\",\"params\":{\"appearance\":\"light\",\"workspace\":\"" + MC_WA1 + "\"}}")
+  let name = encode_account_db_name("u-b")
+  let docs = match x.h.own_docs.get(name) { Some(d) => d; None => panic("missing B db") }
+  docs.set("prefs","{\"workspace\":\"" + MC_WB1 + "\"}")
+  let b = sl_open(x.h, x.sess, "u-b")
+  match store::get_device_prefs(b.db) {
+    sql::SqlResult::Ok(v) => if opt_str_param(v,"workspace") != Some(MC_WB1) {
+      panic("B mounted with " + base_codec::json_stringify(v))
+    }
+    _ => panic("could not read")
+  }
+}
+
+test "main chain case: a Hub socket is the account its hello's grant names" {
+  let x = Mcx::new()
+  x.step(Mc::ReadMe)
+  x.settle_all(8)
+  for key in x.socks.keys() {
+    let s = match x.socks.get(key) { Some(v) => v; None => panic("missing socket") }
+    if s.hub && s.welcomed {
+      if s.sub != "u-a" { panic("welcomed hub account=[" + s.sub + "]") }
+      return
+    }
+  }
+  panic("no welcomed Hub socket: " + x.state())
+}
+
+test "main chain case: two accounts running at once are each shown in the workspaces, neither taken for the other's" {
+  let x = Mcx::new()
+  open_startup_slots(x.sess, false)
+  sl_stage(x.h, "u-b")
+  let sb = match slot_of(x.sess, "u-b") { Some(b) => b; None => panic("no B slot") }
+  x.step(Mc::ReadMe)
+  match sb.cloud { Some(cs) => cs.trigger_me_reconcile(); None => panic("no B cloud") }
+  x.run_ready()
+  x.settle_all(4)
+  let s = x.subscribe("{\"topic\":\"workspaces\"}")
+  let frames = x.take_frames()
+  if !mc_shown(s).contains(MC_WB1) {
+    panic("B workspace missing from real aggregate: " + mc_shown(s))
+  }
+  match x.check(1, frames) {
+    Some(f) => panic("valid aggregate rejected: " + f.detail)
+    None => ()
+  }
+}

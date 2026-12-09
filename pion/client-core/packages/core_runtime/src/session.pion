@@ -653,4 +653,7 @@ fn emit_account_switch_refresh(sess : RuntimeSession) -> Unit {
   emit_refresh_for(sess, sync::RefreshCause::AccountSwitch)
   emit_topic_refresh(sess, "prefs")
   emit_topic_refresh(sess, "vaults")
+  // (the pages of a workspace no account reaches now refused, those one reaches again taken up: `workspaceError` read
+  // again as the accounts change, one running or several)
+  slots_accounts_moved(sess)
 }
