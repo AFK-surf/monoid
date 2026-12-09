@@ -241,10 +241,12 @@ fn v13_table_cols(db : sql_db::Db, table : String) -> Array[String] {
   out
 }
 
-// Frozen v13 legacy baseline DDL (66 core tables (incl. 4 mesh_* tables) minus jobs.ran_at and turns.{state_seq,progress_seq},
-// plus the 5 non-core v13 business tables, intentionally omitting card_outcomes and signin_asks).
-// Updating core_ddl.pion without bumping SCHEMA_VERSION or adding a fast-path migration in open_schema_db
-// will fail parity(v13-fast-path) below.
+// Frozen v13 legacy baseline DDL (66 core tables incl. 4 mesh_* tables, minus jobs.ran_at and
+// turns.{state_seq,progress_seq}, plus the 7 non-core persistent v13 tables: letters, letter_deliveries,
+// entry_proposals, pending_proposals, open_proposals, cloud_archives, cloud_archive_objects;
+// intentionally omitting startup-installed card_outcomes, signin_asks, and signin_save_*).
+// Updating core_ddl.pion, init_schema, or startup DDL without bumping SCHEMA_VERSION or adding a
+// fast-path migration in open_schema_db will fail parity(v13-fast-path) below.
 fn v13_legacy_baseline_ddl() -> String {
   let stmts : Array[String] = [
     "CREATE TABLE IF NOT EXISTS archive_suggestions ( thread INTEGER PRIMARY KEY, version INTEGER NOT NULL, at INTEGER NOT NULL)",
@@ -317,38 +319,33 @@ fn v13_legacy_baseline_ddl() -> String {
     "CREATE TABLE IF NOT EXISTS mesh_relay_registrations (scope TEXT NOT NULL, node TEXT NOT NULL, issuer TEXT NOT NULL, generation INTEGER NOT NULL, name TEXT NOT NULL, made_by TEXT NOT NULL, revoked INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(scope, node))",
     "CREATE TABLE IF NOT EXISTS mesh_announcements (scope TEXT NOT NULL, node TEXT NOT NULL, revision INTEGER NOT NULL, body TEXT NOT NULL, signature TEXT NOT NULL, PRIMARY KEY(scope, node))",
     "CREATE TABLE IF NOT EXISTS mesh_relay_records (scope TEXT NOT NULL, node TEXT NOT NULL, issuer TEXT NOT NULL, generation INTEGER NOT NULL, body TEXT NOT NULL, signature TEXT NOT NULL, PRIMARY KEY(scope, node))",
+    "CREATE TABLE IF NOT EXISTS cloud_archives (conversation_key TEXT NOT NULL, target_id TEXT NOT NULL, ws TEXT NOT NULL, archive_id TEXT NOT NULL, manifest_key TEXT NOT NULL, manifest_sha256 TEXT NOT NULL, max_archived_at INTEGER NOT NULL, max_entry_n_json TEXT NOT NULL, has_chat INTEGER NOT NULL, has_transcripts INTEGER NOT NULL, uploaded_at INTEGER NOT NULL, evicted_at INTEGER, touched_at INTEGER, bytes_chat INTEGER NOT NULL DEFAULT 0, bytes_transcripts INTEGER NOT NULL DEFAULT 0, bytes_uploads INTEGER NOT NULL DEFAULT 0, origin TEXT NOT NULL DEFAULT '', PRIMARY KEY (conversation_key, target_id))",
+    "CREATE TABLE IF NOT EXISTS cloud_archive_objects (target_id TEXT NOT NULL, key TEXT NOT NULL, sha256 TEXT NOT NULL, size INTEGER NOT NULL DEFAULT 0, uploaded_at INTEGER NOT NULL, PRIMARY KEY (target_id, key)) WITHOUT ROWID",
     "CREATE TABLE IF NOT EXISTS open_proposals (thread INTEGER NOT NULL, proposer TEXT NOT NULL, name TEXT NOT NULL, n INTEGER NOT NULL, PRIMARY KEY (thread, proposer, name, n))",
   ]
   stmts.join(";\n") + ";"
 }
 
-fn v13_expected_business_tables() -> Array[String] {
-  let mem = match sql_db::Db::create(":memory:", wait_ms=0) {
-    Ok(d) => d
-    Err(e) => panic("create :memory: core_schema_ddl db: " + e.message)
-  }
-  debug_assert(mem.exec(station_store::core_schema_ddl()).is_ok(), "exec core_schema_ddl")
-  let rows = match mem.all("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name", []) {
+fn v13_fresh_tables_except(fresh_db : sql_db::Db, lazy_derived : Array[String]) -> Array[String] {
+  let rows = match fresh_db.all("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name", []) {
     Ok(rs) => rs
-    Err(e) => panic("list core_schema_ddl tables: " + e.message)
+    Err(e) => panic("list fresh_db tables: " + e.message)
   }
-  mem.close()
   let out : Array[String] = []
   for r in rows {
     match sql_db::row_val(r, "name") {
-      Str(name) => out.push(name)
-      _ => ()
-    }
-  }
-  for extra in ["card_outcomes", "signin_asks", "letters", "letter_deliveries", "entry_proposals", "pending_proposals", "open_proposals"] {
-    let mut seen = false
-    for existing in out {
-      if existing == extra {
-        seen = true
+      Str(name) => {
+        let mut skip = false
+        for ex in lazy_derived {
+          if ex == name {
+            skip = true
+          }
+        }
+        if !skip {
+          out.push(name)
+        }
       }
-    }
-    if !seen {
-      out.push(extra)
+      _ => ()
     }
   }
   out
@@ -379,7 +376,7 @@ fn v13_find_schema_drift(legacy_db : sql_db::Db, fresh_db : sql_db::Db, tables :
   drift
 }
 
-test "parity(v13-fast-path): open_schema_db on frozen full v13 baseline matches fresh DB across all business tables and catches drift" {
+test "parity(v13-fast-path): open_schema_db on frozen full v13 baseline matches fresh DB across all non-derived tables and catches drift" {
   let ts = host_shim::wall_ms().to_string() + "-" + clock_monotonic_us().to_string()
   let legacy_path = "/tmp/sf-v13-parity-legacy-" + ts + ".sqlite"
   let fresh_path = "/tmp/sf-v13-parity-fresh-" + ts + ".sqlite"
@@ -407,14 +404,138 @@ test "parity(v13-fast-path): open_schema_db on frozen full v13 baseline matches 
     Ok(d) => d
     Err(e) => panic("attach legacy db: " + e.message)
   }
-  let tables = v13_expected_business_tables()
-  debug_assert(tables.length() >= 73, "expected >= 73 business tables, got " + tables.length().to_string())
+  // Enumerate every table created by open_schema_db on a fresh DB and exclude ONLY the
+  // explicit derived/builder/index tables that init_schema / fresh_schema installs lazily
+  // (existing v13 DBs rebuild these on demand via read_indexes / background builders).
+  // Any new persistent table added to core_ddl.pion, init_schema, or open_schema_db
+  // (such as signin_save_pending / signin_asks / card_outcomes) is automatically checked.
+  let lazy_derived : Array[String] = [
+    "_project_index_meta",
+    "active_other_jobs",
+    "active_other_replaced",
+    "active_thread_index",
+    "active_thread_tags",
+    "active_watch_jobs",
+    "archive_keep_replaced",
+    "archive_keep_rows",
+    "archive_mark_meta",
+    "archive_pin_replaced",
+    "archive_pin_rows",
+    "cc_index_meta",
+    "cc_order_dispatch",
+    "cc_order_turn",
+    "cc_session_dirty",
+    "cc_session_rows",
+    "cc_sessions",
+    "job_ended_by_time",
+    "job_ended_time_by_id",
+    "job_ended_time_meta",
+    "job_ended_time_replaced",
+    "job_ends",
+    "job_ends_meta",
+    "job_ends_replaced",
+    "job_name_first",
+    "job_name_first_meta",
+    "latest_thread_change_ids",
+    "latest_thread_changed",
+    "latest_thread_members",
+    "latest_thread_meta",
+    "latest_thread_rows",
+    "latest_thread_scopes",
+    "latest_thread_updating",
+    "login_card_keys",
+    "login_card_meta",
+    "pending_cards",
+    "pending_cards_from",
+    "pending_system_cards",
+    "post_blocks",
+    "post_blocks_coverage",
+    "post_blocks_meta",
+    "post_blocks_replaced",
+    "remote_run_by_job",
+    "remote_run_by_time",
+    "remote_run_counts",
+    "remote_run_lookup",
+    "remote_run_progress",
+    "remote_run_total",
+    "said_state_guard",
+    "session_awake_deadlines",
+    "session_awake_wait_meta",
+    "session_chat_meta",
+    "session_chat_rows",
+    "session_chat_scopes",
+    "session_count_groups",
+    "session_count_meta",
+    "session_count_replaced",
+    "session_count_seen",
+    "session_count_totals",
+    "session_first",
+    "session_recover_session_stage",
+    "session_recover_turn_stage",
+    "session_recover_wait_meta",
+    "session_recover_waits",
+    "session_turns",
+    "session_turns_guard",
+    "session_up_job_meta",
+    "session_up_job_replaced",
+    "session_up_job_rows",
+    "session_up_job_scopes",
+    "session_work",
+    "session_work_from",
+    "thread_people",
+    "thread_state",
+    "usage_15m",
+    "usage_15m_meta",
+    "usage_15m_replace",
+    "usage_cache_15m",
+    "usage_cache_dirty",
+    "usage_cache_fill",
+    "usage_chat_cards",
+    "usage_chat_dirty",
+    "usage_chat_dirty_scope",
+    "usage_chat_members",
+    "usage_chat_progress",
+    "usage_chat_scopes",
+    "usage_chat_stats",
+    "usage_chat_totals",
+    "usage_compactions",
+    "usage_contexts",
+    "usage_files_by_session",
+    "usage_files_session_by_path",
+    "usage_files_session_meta",
+    "usage_minute_scope",
+    "usage_quarter_totals",
+    "usage_scope_totals",
+    "usage_span",
+    "usage_totals",
+    "widget_source_changed",
+    "widget_source_invalid",
+    "widget_source_meta",
+    "widget_source_rows",
+    "widget_source_scopes",
+    "workspace_activity",
+    "workspace_activity_meta",
+    "workspace_activity_replaced",
+    "workspace_up_meta",
+    "workspace_up_session_replaced",
+    "workspace_up_sessions",
+  ]
+  let tables = v13_fresh_tables_except(fresh_db, lazy_derived)
+  debug_assert(tables.length() >= 78, "expected >= 78 business/startup tables, got " + tables.length().to_string())
+  let mut has_signin_pending = false
+  for t in tables {
+    if t == "signin_save_pending" {
+      has_signin_pending = true
+    }
+  }
+  debug_assert(has_signin_pending, "fresh_db enumeration must include startup-installed signin_save_pending")
   let drift = v13_find_schema_drift(legacy_db, fresh_db, tables)
   debug_assert(drift.length() == 0, "v13 fast-path schema drift: " + drift.join("; "))
   legacy_db.close()
 
-  // Negative proof: an unmigrated column missing on a non-jobs/non-turns table (sessions.began_on)
-  // and a missing table (rig_adds) must both be reported by v13_find_schema_drift.
+  // Negative proof: an unmigrated column missing on a core table (sessions.began_on),
+  // a startup-installed persistent queue table (signin_save_pending.status),
+  // and a missing table (rig_adds) must all be reported by v13_find_schema_drift.
   let dseed = match sql_db::Db::create(drifted_path, wait_ms=0) {
     Ok(d) => d
     Err(e) => panic("create drifted parity db: " + e.message)
@@ -423,6 +544,10 @@ test "parity(v13-fast-path): open_schema_db on frozen full v13 baseline matches 
   debug_assert(dseed.exec(v13_legacy_baseline_ddl()).is_ok(), "seed drifted baseline DDL")
   debug_assert(dseed.exec("ALTER TABLE sessions DROP COLUMN began_on").is_ok(), "drop sessions.began_on")
   debug_assert(dseed.exec("DROP TABLE rig_adds").is_ok(), "drop rig_adds")
+  debug_assert(
+    dseed.exec("CREATE TABLE signin_save_pending (session TEXT NOT NULL, save TEXT NOT NULL, PRIMARY KEY (session, save)) WITHOUT ROWID").is_ok(),
+    "seed legacy signin_save_pending without status",
+  )
   dseed.close()
   debug_assert(open_schema_db(drifted_path, 1000L).is_ok(), "open_schema_db on drifted v13 db")
   let drifted_db = match sql_db::Db::attach(drifted_path, wait_ms=0) {
@@ -434,6 +559,10 @@ test "parity(v13-fast-path): open_schema_db on frozen full v13 baseline matches 
   debug_assert(
     neg_joined.contains("missing column sessions.began_on"),
     "expected sessions.began_on drift, got: " + neg_joined,
+  )
+  debug_assert(
+    neg_joined.contains("missing column signin_save_pending.status"),
+    "expected signin_save_pending.status drift, got: " + neg_joined,
   )
   debug_assert(
     neg_joined.contains("missing table rig_adds"),
