@@ -88,7 +88,6 @@ export const PREF_SHAPES: Record<string, Shape> = {
     ["cpuDial", opt("String"), { doc: "How a machine's CPU dial says it on this device (its page's 资源, the dial pressed to turn it): `busy`, how much\nof it is used; or (none) how much is idle." }],
     ["rateOverlay", opt("String"), { doc: "Live rate overlay layout on this device (`<mini|compact|expanded>,<tl|tr|bl|br>`); none defaults to `mini,br`." }],
     ["dropAs", opt("String"), { doc: "How files dragged into a chat go unless the chat says otherwise (`dropFiles`): file, or (none) path." }],
-    ["openLinks", opt("String"), { doc: "Where external http(s) links open on this device when an in-app browser is available: `system` for the system browser, or `app` / (none) for the built-in browser." }],
     ["pokeModel", opt("String"), { doc: "The model Poke (the selection-intent helper) asks on this device: `<runtime> <model>` as the `pick` view names them (runtime `claude`,\n`codex`, `agy` or `dsh`, one space, the model's id), or (none) a small one the station chooses." }],
     ["sendKey", opt("String"), { doc: "How the composer sends on this device (快捷键): `mod`, ⌘Enter (Ctrl+Enter elsewhere), Enter and ⇧Enter a new\nline; or (none) Enter, ⇧Enter a new line. A screen's keyboard's Enter is a new line whatever this says." }],
     ["reports", opt("String"), { doc: "Whether what people use is counted and sent from this device, and its traces, where its host keeps no\nswitch of its own (设置 → 关于 → 发送使用统计和错误报告: macOS, Windows, Linux, the web; use-counts.ts, trace.ts): `off`,\nor none for on." }],

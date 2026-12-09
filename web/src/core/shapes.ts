@@ -2244,8 +2244,6 @@ export interface PrefsView {
 	rateOverlay?: string;
 	/** How files dragged into a chat go unless the chat says otherwise (`dropFiles`): file, or (none) path. */
 	dropAs?: string;
-	/** Where external http(s) links open on this device when an in-app browser is available: `system` for the system browser, or `app` / (none) for the built-in browser. */
-	openLinks?: string;
 	/**
 	 * The model Poke (the selection-intent helper) asks on this device: `<runtime> <model>` as the `pick` view names them (runtime `claude`,
 	 * `codex`, `agy` or `dsh`, one space, the model's id), or (none) a small one the station chooses.
