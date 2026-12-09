@@ -98,6 +98,23 @@ fn ClientCore::hub_sample_later(self : ClientCore, ws : String, turn : Int64) ->
   }, true, "hub:" + ws)
 }
 
+/// Every Hub row's sampler let go of with the core (`ClientCore::stop`): its watcher, its turn (a timer due finds none),
+/// what waited for a page shown, and what was sampled.
+fn ClientCore::hub_samplers_let_go(self : ClientCore) -> Unit {
+  let held = self.hub_connects
+  for ws in held.hub_samplers.keys() {
+    match held.pool {
+      Some(pool) => pool.unwatch("hub-row:" + ws)
+      None => ()
+    }
+  }
+  held.hub_samplers.clear()
+  held.hub_paused.clear()
+  held.hub_values.clear()
+  held.hub_last.clear()
+  held.hub_samples.clear()
+}
+
 /// A page shown again (`client.focus`): each Hub row that waited for it sampled at once and every `NET_EVERY_MS` after,
 /// as `hub-shown.ts`'s sampler goes on past `untilShown`.
 pub fn ClientCore::hub_shown_again(self : ClientCore) -> Unit {
@@ -236,8 +253,12 @@ fn ClientCore::evaluate_hub_topic(self : ClientCore, id : Int64, topic : protoco
     return Some(protocol::CoreEvent::Err(id, self.gate_err()))
   }
   // (its first value as it is first shown, as `HubShown`'s `start` reads it before the topic is made: the sampler
-  // that keeps it after begins as the subscriptions move, `hub_samplers_again`)
+  // that keeps it after begins as the subscriptions move, `hub_samplers_again`; while every page is hidden, none
+  // before one is shown, as `evaluate_hub_net_topic` waits)
   if self.hub_connects.hub_values.get(ws).is_none() {
+    if !self.attend_shown() && self.hub_workspace_allowed(ws) {
+      return Some(protocol::CoreEvent::Waiting(id))
+    }
     self.hub_sample(ws)
   }
   let raw = match self.hub_connects.hub_values.get(ws) {
