@@ -60,6 +60,18 @@ fn vm_items(core : ClientCore, n : Int, vid : String) -> String {
   vt_topic(core, n + 1, "vaultItems", ",\"vault\":\"" + vid + "\"")
 }
 
+/// Vault `vid`'s row on the `vaults` topic.
+fn vm_row(core : ClientCore, n : Int, vid : String) -> base_codec::Json {
+  let rows : Array[base_codec::Json] = []
+  vm_rows(vm_parse(vt_topic(core, n, "vaults", "")), "vaults", rows)
+  for r in rows {
+    if vj_text(r, "id") == vid {
+      return r
+    }
+  }
+  panic("no row of " + vid)
+}
+
 test "vault mine: an item its owner shares across their own chats is listed so and signed, cleared by its key going; a request the station offers it for approved so for the chat with a timeout, refused otherwise" {
   let rt = effect::Runtime::new()
   let st = VtStation::new()
@@ -73,14 +85,17 @@ test "vault mine: an item its owner shares across their own chats is listed so a
   vt_must(vault_core::signed_ok(codec_to_form(marked), vault_core::tag_item), "signed")
   vt_must(vj_true(vj_or_null(base_codec::json_get(marked, "listing")), "mine"), "its listing says it: " + base_codec::json_stringify(marked))
   let shown = vm_items(core, 12, vid)
-  vt_must(shown.contains("\"mine\":true") && shown.contains("\"mineEditable\":true"), "the item says it, its owner may change it: " + shown)
+  vt_must(shown.contains("\"mine\":true") && !shown.contains("mineEditable"), "the item says it: " + shown)
+  // (who may change it is read of the vault's row: its own personal vault, `mine` and `scope`)
+  let own = vm_row(core, 13, vid)
+  vt_must(vj_true(own, "mine") && vj_text(own, "scope") == "personal", "its owner may change it: " + base_codec::json_stringify(own))
   // Cleared: the listing's key goes, signed as any version.
   let _ = vt_ok(vm_put(core, 14, vid, ",\"id\":\"" + item + "\"", ",\"mine\":false"))
   let cleared = vk_station_item(st, vid)
   vt_must(vault_core::signed_ok(codec_to_form(cleared), vault_core::tag_item), "signed again")
   vt_must(vj_num(cleared, "version") == 1L && base_codec::json_get(vj_or_null(base_codec::json_get(cleared, "listing")), "mine").is_none(), "its key gone: " + base_codec::json_stringify(cleared))
   let again = vm_items(core, 15, vid)
-  vt_must(!again.contains("\"mine\":true") && again.contains("\"mineEditable\":true"), "not shown once cleared: " + again)
+  vt_must(!again.contains("\"mine\":true"), "not shown once cleared: " + again)
   let bad = vm_put(core, 17, vid, ",\"id\":\"" + item + "\"", ",\"mine\":\"yes\"")
   vt_must(vt_code(bad) == "invalid_params" && base_codec::json_stringify(bad).contains("listing: mine is true or absent"), "not a boolean: " + base_codec::json_stringify(bad))
   let _ = vt_ok(vm_put(core, 18, vid, ",\"id\":\"" + item + "\"", ",\"mine\":true"))
@@ -173,5 +188,6 @@ test "vault mine: a shared workspace vault's item is never shared across a perso
   vt_must(st.count("PUT /vault/items") == before, "nothing written")
   let _ = vt_ok(vm_put(core, 32, team, "", ""))
   let shown = vm_items(core, 33, team)
-  vt_must(shown.contains("\"items\":[{") && !shown.contains("mineEditable") && !shown.contains("\"mine\":true"), "not offered as changeable: " + shown)
+  vt_must(shown.contains("\"items\":[{") && !shown.contains("\"mine\":true"), "not shown: " + shown)
+  vt_must(vj_text(vm_row(core, 35, team), "scope") == "workspace", "not offered as changeable: a shared vault")
 }

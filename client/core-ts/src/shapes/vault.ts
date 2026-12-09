@@ -271,6 +271,5 @@ export const VAULT_SHAPES: Record<string, Shape> = {
     ["name", "String", { said: true }],
     ["open", "bool"],
     ["items", vec("VaultItemRow")],
-    ["mineEditable", opt("bool"), { doc: "Its items' `mine` may be changed by the viewer (a personal vault, theirs). Absent: not." }],
   ], { doc: "A vault's items (the `vaultItems` topic)." }),
 };

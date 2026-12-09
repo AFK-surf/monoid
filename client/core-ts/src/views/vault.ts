@@ -5172,8 +5172,7 @@ export function itemsView(inner: Inner, ws: string, id: string): J {
   const v = held(inner, ws).vaults[id];
   const lock = lockOf(inner, ws);
   // (one waiting to be keyed anew too, where this device holds a key of it: readAs)
-  const who = lock instanceof CoreError ? null : me(lock, signerShown(inner));
-  if (!v || lock instanceof CoreError || readAs(inner, ws, lock, v, who) === null) return { vault: id, name: "", open: false, items: [] };
+  if (!v || lock instanceof CoreError || readAs(inner, ws, lock, v, me(lock, signerShown(inner))) === null) return { vault: id, name: "", open: false, items: [] };
   const key = keptKey(inner, ws, v);
   const list = Object.values(items(inner, ws, id))
     .filter((i) => !i.deleted)
@@ -5197,8 +5196,7 @@ export function itemsView(inner: Inner, ws: string, id: string): J {
     })
     .map((r) => ({ ...r, ...itemWords(r, v.lasts) }))
     .sort((a, b) => ((a.name ?? "") < (b.name ?? "") ? -1 : (a.name ?? "") > (b.name ?? "") ? 1 : a.id < b.id ? -1 : 1));
-  // (whether its items' `mine` may be changed here: a personal vault, its owner viewing)
-  return { vault: id, name: v.name, open: key !== null, items: list, ...(v.scope !== "workspace" && who !== null && who.sub === v.owner ? { mineEditable: true } : {}) };
+  return { vault: id, name: v.name, open: key !== null, items: list };
 }
 
 // ── what a person does ──

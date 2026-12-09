@@ -6404,7 +6404,11 @@ test("an item its owner shares across their own chats (mine): listed so and sign
   assert.ok(signedOk(marked, TAG.item));
   assert.equal(marked.listing?.mine, true);
   const shown = await r.watch(1, { topic: "vaultItems", workspace: "ws", vault: id });
-  assert.deepEqual([shown().items[0].mine, shown().mineEditable], [true, true], "the item says it, its owner may change it");
+  assert.equal(shown().items[0].mine, true, "the item says it");
+  assert.equal("mineEditable" in shown(), false, "who may change it is read of the vault's row (vaults: mine, scope), not said here");
+  const own = await r.watch(9, { topic: "vaults", workspace: "ws" });
+  const ownRow = own().vaults.find((v: any) => v.id === id);
+  assert.deepEqual([ownRow.mine, ownRow.scope], [true, "personal"], "its owner may change it: their own personal vault");
   // Cleared: the listing's key goes, signed as any version.
   await r.ask("vault.putItem", { vault: id, id: put.id, plain, listing: { ...listing, mine: false } });
   const cleared = r.st.items.get(put.id)!;
@@ -6470,8 +6474,9 @@ test("a shared workspace vault's item is never shared across a person's chats (m
   assert.equal(r.st.items.size, before, "nothing written");
   await r.ask("vault.putItem", { vault: team.id, plain, listing });
   const shown = await r.watch(1, { topic: "vaultItems", workspace: "ws", vault: team.id });
-  assert.equal(shown().mineEditable, undefined);
   assert.equal(shown().items[0].mine, undefined);
+  const rows = await r.watch(9, { topic: "vaults", workspace: "ws" });
+  assert.equal(rows().vaults.find((v: any) => v.id === team.id).scope, "workspace", "not offered as changeable: a shared vault");
   r.core.close();
 });
 

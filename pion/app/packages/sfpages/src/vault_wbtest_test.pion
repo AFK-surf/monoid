@@ -2817,7 +2817,8 @@ test "the recovery words as a person wrote them down: counted, a line each of ei
 
 ///|
 /// GitHub token's page (it1 of 林的库) alone, wide or narrow (`w`), its vault's items' `mine` the viewer's to change
-/// where `editable`, its own `mine` as `mine` says; `vault.putItem` kept in `puts` (and answered as the fixture does).
+/// where `editable` (its vault's row the viewer's own personal vault's; else another's), its own `mine` as `mine`
+/// says; `vault.putItem` kept in `puts` (and answered as the fixture does).
 fn mine_item_tester(pending : Array[(Result[codec::Json, codec::Json]) -> Unit], puts : Array[codec::Json], editable~ : Bool, mine~ : Bool, w~ : Double) -> ui::Tester {
   vault_isolation_tester(pending, w=w, over=fn(base) {
     sfbase::Source::{ ..base, call: fn(name, params, done) {
@@ -2830,9 +2831,6 @@ fn mine_item_tester(pending : Array[(Result[codec::Json, codec::Json]) -> Unit],
       match (name, read.value) {
         ("vaultItems", Some(codec::Json::Object(m))) => {
           let out = collections::ordered_map_from_iter(collections::ordered_map_iter_lazy(m))
-          if editable {
-            out.set("mineEditable", codec::Json::True)
-          }
           out.set("items", codec::Json::Array(collections::arr_map(settings::items(Some(codec::Json::Object(m)), "items"), fn(it) {
             match it {
               codec::Json::Object(f) if mine && settings::text(Some(it), "id") == "it1" => {
@@ -2841,6 +2839,21 @@ fn mine_item_tester(pending : Array[(Result[codec::Json, codec::Json]) -> Unit],
                 codec::Json::Object(g)
               }
               _ => it
+            }
+          })))
+          sfbase::Topic::{ ..read, value: Some(codec::Json::Object(out)) }
+        }
+        // (whose `mine` it is to change: its vault's row, the viewer's own or another's)
+        ("vaults", Some(codec::Json::Object(m))) if !editable => {
+          let out = collections::ordered_map_from_iter(collections::ordered_map_iter_lazy(m))
+          out.set("vaults", codec::Json::Array(collections::arr_map(settings::items(Some(codec::Json::Object(m)), "vaults"), fn(row) {
+            match row {
+              codec::Json::Object(f) if settings::text(Some(row), "id") == "v1" => {
+                let g = collections::ordered_map_from_iter(collections::ordered_map_iter_lazy(f))
+                g.set("mine", codec::Json::False)
+                codec::Json::Object(g)
+              }
+              _ => row
             }
           })))
           sfbase::Topic::{ ..read, value: Some(codec::Json::Object(out)) }

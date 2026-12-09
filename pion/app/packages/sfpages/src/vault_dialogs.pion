@@ -433,10 +433,14 @@ pub fn vault_editor_dialog(core : settings::Core, ws : String, vault : String, e
 }
 
 ///|
-/// Whether an item's `mine` may be changed in vault `vault` of workspace `ws` (`vaultItems`' `mineEditable`: a personal
-/// vault, the viewer its owner), as the core says it now.
+/// Whether an item's `mine` may be changed in vault `vault` of workspace `ws`: a personal vault, the viewer its owner,
+/// as its row on the `vaults` topic says now (`mine` and `scope`).
 fn vd_mine_editable(core : settings::Core, ws : String, vault : String) -> Bool {
-  settings::flag((core.topic)("vaultItems", collections::ordered_map_from_array([("workspace", settings::str(ws)), ("vault", settings::str(vault))])).get().value, "mineEditable")
+  let rows = settings::items((core.topic)("vaults", collections::ordered_map_from_array([("workspace", settings::str(ws))])).get().value, "vaults")
+  match collections::arr_iter(rows).find_first(fn(x) { settings::text(Some(x), "id") == vault }) {
+    Some(row) => settings::flag(Some(row), "mine") && !vault_is_workspace(Some(row))
+    None => false
+  }
 }
 
 ///|
