@@ -345,3 +345,73 @@ test "大屏: a page alone opened from a workspace's own window is of that windo
   t.close_window_beside(alone)
   t.run_for(ui::move_most_ms)
 }
+
+///|
+test "大屏: opening an image preview in one workspace window does not show it in another; each shell keeps its own viewer" {
+  new_run()
+  let calls : Array[(String, String)] = []
+  let src = ws_calls(sffixture::fixture("home"), calls)
+  let t = ws_tester(src, 60.0)
+  let wid = sfbase::open_workspace_window("ws2")
+  if wid <= 0 { panic("no window opened") }
+  t.run_for(ui::move_most_ms)
+  let img_a = sfbase::Attachment::{
+    name: "a.png",
+    path: "/tmp/a.png",
+    size: 1024.0,
+    width: 640.0,
+    height: 480.0,
+    thumbhash: "",
+    owner: "",
+    upload: "",
+    duration: 0.0,
+    frames: 0,
+    held: false,
+  }
+  let img_b = sfbase::Attachment::{
+    name: "b.png",
+    path: "/tmp/b.png",
+    size: 2048.0,
+    width: 800.0,
+    height: 600.0,
+    thumbhash: "",
+    owner: "",
+    upload: "",
+    duration: 0.0,
+    frames: 0,
+    held: false,
+  }
+  let viewer_name = fn(w : Int) -> String {
+    let out = signals::ref_new("")
+    t.in_window(w, fn() {
+      out.v = match sfbase::viewer.get() {
+        Some(v) => v.file.name
+        Option::None => ""
+      }
+    })
+    out.v
+  }
+  // Open in window 0: window `wid` must stay without a viewer.
+  sfbase::open_preview("ws1/st1", "s-c1", img_a, beside=false)
+  t.run_for(ui::move_most_ms)
+  if viewer_name(0) != "a.png" { panic("first window did not open a.png") }
+  if viewer_name(wid) != "" { panic("second window leaked first window's viewer: \{viewer_name(wid)}") }
+  // Open a different image in window `wid`: both windows keep their own viewer independently.
+  t.in_window(wid, fn() { sfbase::open_preview("ws2/st1", "s-c2", img_b, beside=false) })
+  t.run_for(ui::move_most_ms)
+  if viewer_name(0) != "a.png" { panic("opening viewer in second window overwrote first window's viewer") }
+  if viewer_name(wid) != "b.png" { panic("second window did not open b.png") }
+  // Closing in window `wid` leaves window 0's viewer intact.
+  t.in_window(wid, fn() { sfbase::close_now() })
+  t.run_for(ui::move_most_ms)
+  if viewer_name(wid) != "" { panic("second window viewer did not close") }
+  if viewer_name(0) != "a.png" { panic("closing second window viewer closed first window's viewer") }
+  // Closing window `wid` while it holds a viewer does not disturb window 0.
+  t.in_window(wid, fn() { sfbase::open_preview("ws2/st1", "s-c2", img_b, beside=false) })
+  t.run_for(ui::move_most_ms)
+  t.close_window_beside(wid)
+  t.run_for(ui::move_most_ms)
+  if viewer_name(0) != "a.png" { panic("closing second window disturbed first window's viewer") }
+  sfbase::close_now()
+  t.run_for(ui::move_most_ms)
+}

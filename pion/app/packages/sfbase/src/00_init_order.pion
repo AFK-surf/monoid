@@ -5684,10 +5684,10 @@ pub let pv_fade_ms : Double = 140.0
 pub let bars_from : Double = 0.9
 
 // origin: viewer.mbt:827:5:45:52
-pub let viewer : signals::Signal[Option[Viewer]] = signals::signal_ref(Option::None)
+pub let viewer : ShellSignal[Option[Viewer]] = ShellSignal::new(signals::signal_ref(Option::None))
 
 // origin: viewer.mbt:842:5:49:56
-pub let pv_leaving : signals::Signal[Option[Viewer]] = signals::signal_ref(Option::None)
+pub let pv_leaving : ShellSignal[Option[Viewer]] = ShellSignal::new(signals::signal_ref(Option::None))
 
 // origin: viewer.mbt:1101:5:65:103
 pub let rows_sent_as : collections::OrderedMap[String, () -> collections::OrderedMap[String, String]] = collections::ordered_map_new()
@@ -5723,7 +5723,7 @@ pub let preview_small : Double = 300.0 * 1024.0
 pub let viewer_step_zone_w : Double = 84.0
 
 // origin: viewer.mbt:2310:1:43:43
-let pv_info_open : signals::Signal[Int] = signals::signal(0, same=fn(a, b) { a == b })
+let pv_info_open : ShellSignal[Int] = ShellSignal::new(signals::signal(0, same=fn(a, b) { a == b }))
 
 // origin: viewer.mbt:2316:1:32:44
 let pv_info_panel : signals::Ref[Int] = signals::ref_new(0)
@@ -8284,6 +8284,27 @@ let init_window_shell : Unit = {
   })
   // (each window's own list filters: projects.pion)
   shell_kept(list_scope_take, list_scope_fresh)
+  // (each shell's own full-window preview overlay: viewer.pion)
+  shell_kept_signal(viewer, fn() { signals::signal_ref(Option::None) })
+  shell_kept_signal(pv_leaving, fn() { signals::signal_ref(Option::None) })
+  shell_kept_signal(pv_info_open, fn() { signals::signal(0, same=fn(a, b) { a == b }) })
+  shell_kept_ref(pv_info_panel, fn() { 0 })
+  shell_kept(fn() {
+    let (way, leaving, pinned, near, wheel) = (pv_strip.way, pv_strip.leaving, pv_strip.pinned, pv_strip.near, pv_strip.wheel)
+    fn() {
+      pv_strip.way = way
+      pv_strip.leaving = leaving
+      pv_strip.pinned = pinned
+      pv_strip.near = near
+      pv_strip.wheel = wheel
+    }
+  }, fn() {
+    pv_strip.way = motion::Way::new(0.0)
+    pv_strip.leaving = Option::None
+    pv_strip.pinned = Option::None
+    pv_strip.near = collections::ordered_map_new()
+    pv_strip.wheel = StripWheel::new()
+  })
   shell_kept_ref(window_ws_pin, fn() { "" })
   shell_kept_ref(shell, bare_shell)
   shell_kept_ref(window_tall, fn() { window_tall.v })

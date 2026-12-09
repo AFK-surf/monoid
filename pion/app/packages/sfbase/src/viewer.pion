@@ -1195,11 +1195,11 @@ pub fn StripWheel::reset(self : StripWheel) -> Unit {
 
 ///|
 pub struct Strip {
-  pub way : motion::Way
+  pub mut way : motion::Way
   pub mut leaving : Option[Leaving]
   pub mut pinned : Option[Double]
-  pub near : collections::OrderedMap[String, Viewer]
-  pub wheel : StripWheel
+  pub mut near : collections::OrderedMap[String, Viewer]
+  pub mut wheel : StripWheel
 }
 
 ///|

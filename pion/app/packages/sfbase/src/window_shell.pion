@@ -59,6 +59,42 @@ pub fn shell_kept_ref[T](r : signals::Ref[T], fresh : () -> T) -> Unit {
 }
 
 ///|
+/// A signal kept apart for each shell (`shell_kept_signal`), exposing the same `get`/`set`/`untracked` surface as
+/// `signals::Signal[T]` so callers read and write the shell in place's own signal directly.
+pub struct ShellSignal[T] {
+  mut cur : signals::Signal[T]
+}
+
+///|
+pub fn ShellSignal::new[T](cur : signals::Signal[T]) -> ShellSignal[T] {
+  ShellSignal::{ cur: cur }
+}
+
+///|
+pub fn ShellSignal::get[T](self : ShellSignal[T]) -> T {
+  self.cur.get()
+}
+
+///|
+pub fn ShellSignal::set[T](self : ShellSignal[T], v : T) -> Unit {
+  self.cur.set(v)
+}
+
+///|
+pub fn ShellSignal::untracked[T](self : ShellSignal[T]) -> T {
+  self.cur.untracked()
+}
+
+///|
+/// A `ShellSignal` kept apart for each shell, a shell made anew starting with `fresh()`.
+pub fn shell_kept_signal[T](s : ShellSignal[T], fresh : () -> signals::Signal[T]) -> Unit {
+  shell_kept(fn() {
+    let cur = s.cur
+    fn() { s.cur = cur }
+  }, fn() { s.cur = fresh() })
+}
+
+///|
 /// The shell whose state the globals hold now (0, the first window's, but in a workspace's own window or a binding of
 /// its tree).
 pub fn current_shell() -> Int {
@@ -214,10 +250,11 @@ fn window_shell_inherit(wid : Int) -> Unit {
 fn window_shell_gone(wid : Int) -> Unit {
   match collections::ordered_map_get_mapkey(window_shells, wid) {
     Some(sid) if sid == wid => {
-      if shell_in.v == sid {
-        shell_use(0)
-      }
+      let back = if shell_in.v == sid { 0 } else { shell_in.v }
+      shell_use(sid)
+      close_now()
       shells_open.remove(sid)
+      shell_use(back)
       shell_slots.remove(sid)
       shell_enters.remove(sid)
       shell_leaves.remove(sid)
