@@ -1,7 +1,8 @@
 // What a chat's agents said in Slack and heard from it, 1:1 with `client/core-ts/src/db/logs.ts` `putLog` /
 // `forgetLog` (`slack_said` kept with the transcript it is read of, in the same transaction), `client/core-ts/src/data.ts`
 // `slackSaid`, `slackSaidRead`, `slackNames` and `client/core-ts/src/views/views.ts` `#heardElsewhere`, `#sentElsewhere`,
-// `#sources` (the transcripts of the agents a chat shows this of read whole while it is shown) and `#peopleOf`'s `bots`.
+// `#sources` (the transcripts of the agents a chat shows this of read while it is shown, a page at a time: `#transcriptWhole`)
+// and `#peopleOf`'s `bots`.
 // The words are read by `present`'s `elsewhere.pion` and shown by its `elsewhere_shown.pion`; kept by `store`'s
 // `slack_said.pion`.
 
@@ -232,7 +233,8 @@ pub fn ClientCore::chat_watched_pairs(self : ClientCore) -> Array[(String, Strin
   out
 }
 
-/// Whether a chat shown reads what a session said in Slack (`slackSaidRead`): its transcript is then read whole.
+/// Whether a chat shown reads what a session said in Slack (`slackSaidRead`): its transcript is then kept whole from its
+/// lowest item held on, and gone back a page each time it is brought (`transcript_whole`).
 pub fn ClientCore::slack_said_read(self : ClientCore, st : String, key : String) -> Bool {
   self.chat_watched_pairs().contains((st, key))
 }
