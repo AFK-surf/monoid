@@ -76,9 +76,9 @@ export type QuotaWindow = {
 /// additional budget), so a used-up window does not stop it; the provider's own refusal does, as for credits.
 export type QuotaCredits = { hasCredits: boolean; unlimited: boolean; balance: string | null; overage?: boolean };
 /// One machine an account runs (a Google Colab VM, accounts/colab.ts): `id` the provider's name for it, `gpu` its
-/// accelerator as the provider names it (null: none), `pool` where this station's own pool started it: whether a live
-/// task holds it now (else it is kept warm, to be stopped).
-export type QuotaMachine = { id: string; gpu: string | null; highRam: boolean; pool?: { busy: boolean } };
+/// accelerator as the provider names it (null: none), `rateHourly` what it uses an hour where that can be told,
+/// `pool` where this station's own pool started it: when (epoch ms).
+export type QuotaMachine = { id: string; gpu: string | null; highRam: boolean; rateHourly?: number; pool?: { startedAt: number } };
 
 /// How much of a profile's allowance is used, where the provider says.
 export type ProfileQuota = {

@@ -686,8 +686,8 @@ fn colab_check_with(
   colab_check_ask(home, urls, words, now_ms, colab_http_ask(w, stop))
 }
 
-/// `pool`: this station's Colab pool (`<data>/colab`; "": not read), `account`: the profile's id there, `alive`: whether
-/// a process lives (tests give their own), `list_ask`: how Colab's list of machines is asked (none: as `ask`).
+/// `pool`: this station's Colab pool (`host_upkeep::colab_pool`; "": not read), `account`: the profile's id there,
+/// `list_ask`: how Colab's list of machines is asked (none: as `ask`).
 fn colab_quota_ask(
   home : String,
   urls : ColabUrls,
@@ -696,7 +696,6 @@ fn colab_quota_ask(
   ask : (String, String, Array[(String, String)], String) -> Result[(Int, String), String],
   pool~ : String = "",
   account~ : String = "",
-  alive~ : Option[(Int) -> Bool] = None,
   list_ask~ : Option[(String, String, Array[(String, String)], String) -> Result[(Int, String), String]] = None,
 ) -> base_codec::Json {
   match query_ccu_with_refresh(home, urls, now_ms, ask) {
@@ -733,11 +732,12 @@ fn colab_quota_ask(
         match fetch_colab_assignments_with(urls, auth.token, list_ask.unwrap_or(ask)) {
           Some(listed) => {
             let pooled = if listed.length() > 0 && pool != "" {
-              colab_pool_vms(pool, account, alive.unwrap_or(colab_pid_alive))
+              colab_pool_vms(pool, account)
             } else {
               []
             }
-            fs.push(("machines", colab_machines_json(listed, pooled)))
+            let rate = colab_machine_rate(listed, info.assignments_count, info.consumption_rate_hourly)
+            fs.push(("machines", colab_machines_json(listed, pooled, rate)))
           }
           None => ()
         }
@@ -763,7 +763,7 @@ fn colab_quota_with(
     words,
     now_ms,
     colab_http_ask(w, stop),
-    pool=data + "/colab",
+    pool=host_upkeep::colab_pool(data),
     account=account,
     list_ask=Some(colab_http_ask(w, stop, most=COLAB_ASSIGNMENTS_MOST_BYTES)),
   )

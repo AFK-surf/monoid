@@ -52,11 +52,6 @@ fn fetch_colab_assignments_with(
   Some(out)
 }
 
-/// Whether process `pid` lives (one of another user's counts: colab-sandbox.mjs `realIo().alive`).
-fn colab_pid_alive(pid : Int) -> Bool {
-  pid > 0 && !station_sys::proc_kill_is_esrch(station_sys::proc_kill(pid, 0, false))
-}
-
 /// Names colab-sandbox.mjs gives its VMs (`<gpu>-<hex>`): nothing else is read as a file name under the pool.
 fn colab_pool_vm_name_ok(vm : String) -> Bool {
   if vm.length() == 0 || vm.length() > 64 { return false }
@@ -75,12 +70,17 @@ fn colab_small_file(path : String, most : Int64) -> Option[String] {
   }
 }
 
+/// A number as JavaScript writes it, for one that is whole (an epoch's milliseconds).
+fn colab_js_number(d : Double) -> base_codec::Json {
+  if d == d.to_int64().to_double() && d < 9007199254740992.0 { base_codec::json_int64(d.to_int64()) } else { base_codec::json_num(d) }
+}
+
 /// The VMs this station's Colab pool (`pool`: colab-sandbox.mjs's state.json and the CLI's `vms/<vm>.json`, whose
-/// `endpoint` is the name Colab lists) started on `account`, by endpoint: whether a live task holds each now. Not the
-/// chat it is held for: a quota is one answer for every viewer of the profile, in each workspace it serves, and that
-/// chat may be another station's or another workspace's.
-fn colab_pool_vms(pool : String, account : String, alive : (Int) -> Bool) -> Array[(String, Bool)] {
-  let out : Array[(String, Bool)] = []
+/// `endpoint` is the name Colab lists) started on `account`, by endpoint: when it started each (one with no time of its
+/// own is left out). Not the chat it is held for: a quota is one answer for every viewer of the profile, in each
+/// workspace it serves, and that chat may be another station's or another workspace's.
+fn colab_pool_vms(pool : String, account : String) -> Array[(String, Double)] {
+  let out : Array[(String, Double)] = []
   let raw = match colab_small_file(pool + "/state.json", COLAB_POOL_STATE_MOST_BYTES) { Some(t) => t; None => return out }
   let st = match base_codec::json_parse(raw) { Ok(j) => j; Err(_) => return out }
   let vms = match prop(st, "vms") { Obj(fields) => fields; _ => return out }
@@ -90,35 +90,64 @@ fn colab_pool_vms(pool : String, account : String, alive : (Int) -> Bool) -> Arr
     let (vm, v) = entry
     if !colab_pool_vm_name_ok(vm) || field(v, "account") != account { continue }
     read = read + 1
+    let started = match base_codec::json_get(v, "started") {
+      Some(Num(d, _)) if d > 0.0 && d < 1.0e300 => d
+      _ => continue
+    }
     let record = match colab_small_file(pool + "/vms/" + vm + ".json", COLAB_VM_RECORD_MOST_BYTES) { Some(t) => t; None => continue }
     let endpoint = match base_codec::json_parse(record) {
       Ok(j) => field(prop(j, vm), "endpoint")
       Err(_) => continue
     }
     if endpoint == "" { continue }
-    let busy = match base_codec::json_get(v, "holder") {
-      Some(Num(d, _)) if d > 0.0 && d == d.to_int().to_double() => alive(d.to_int())
-      _ => false
-    }
-    out.push((endpoint, busy))
+    out.push((endpoint, started))
   }
   out
 }
 
+/// A listed machine's accelerator as Colab names it; None for none (`NONE`).
+fn colab_gpu(a : ColabAssignment) -> Option[String] {
+  if a.accelerator == "" || a.accelerator == "NONE" { None } else { Some(a.accelerator) }
+}
+
+/// What each listed machine uses an hour, where it can be told from the account's total alone: the list holds every
+/// machine the total counts (as many as `count`) and all of one kind, so each takes an even share. Hundredths, written
+/// as JavaScript writes them (Math.round(x * 100) / 100).
+fn colab_machine_rate(listed : Array[ColabAssignment], count : Int, total_hourly : Double) -> Option[base_codec::Json] {
+  // (a total past any real one is taken as none, as no machine's share of it can be written in hundredths)
+  if listed.length() == 0 || listed.length() != count || !(total_hourly > 0.0 && total_hourly <= 1.0e15) { return None }
+  let first = listed[0]
+  for a in listed {
+    if colab_gpu(a) != colab_gpu(first) || (a.machine_shape == 1) != (first.machine_shape == 1) { return None }
+  }
+  let cents = (total_hourly / listed.length().to_double() * 100.0 + 0.5).to_int64()
+  let whole = cents / 100L
+  let frac = cents % 100L
+  let repr = if frac == 0L {
+    whole.to_string()
+  } else if frac % 10L == 0L {
+    whole.to_string() + "." + (frac / 10L).to_string()
+  } else {
+    whole.to_string() + "." + (if frac < 10L { "0" } else { "" }) + frac.to_string()
+  }
+  Some(base_codec::Json::Num(cents.to_double() / 100.0, repr))
+}
+
 /// The account's machines for its quota: Colab's list, each matched to this station's pool where it started it.
-fn colab_machines_json(listed : Array[ColabAssignment], pooled : Array[(String, Bool)]) -> base_codec::Json {
+fn colab_machines_json(listed : Array[ColabAssignment], pooled : Array[(String, Double)], rate : Option[base_codec::Json]) -> base_codec::Json {
   let out : Array[base_codec::Json] = []
   for a in listed {
     if out.length() >= COLAB_MACHINES_MOST { break }
     let fs : Array[(String, base_codec::Json)] = [
       ("id", base_codec::json_str(a.endpoint)),
-      ("gpu", if a.accelerator == "" || a.accelerator == "NONE" { base_codec::json_null() } else { base_codec::json_str(a.accelerator) }),
+      ("gpu", match colab_gpu(a) { Some(g) => base_codec::json_str(g); None => base_codec::json_null() }),
       ("highRam", base_codec::json_bool(a.machine_shape == 1)),
     ]
+    match rate { Some(r) => fs.push(("rateHourly", r)); None => () }
     for p in pooled {
-      let (endpoint, busy) = p
+      let (endpoint, started) = p
       if endpoint == a.endpoint {
-        fs.push(("pool", base_codec::json_obj([("busy", base_codec::json_bool(busy))])))
+        fs.push(("pool", base_codec::json_obj([("startedAt", colab_js_number(started))])))
         break
       }
     }

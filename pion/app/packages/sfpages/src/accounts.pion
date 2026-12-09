@@ -291,10 +291,19 @@ fn profile_found_node(v : view::View, core : settings::Core, here : () -> settin
   // the account it is, on whichever stations have it: its own topic (`profile`), never the workspace's list
   let entry = fn() -> Option[codec::Json] { settings::profile_of(core, here(), address, id) }
   let open = profile_open()
+  // (a Colab account's machines' room only on a page whose account has told of any, and kept once told so it closes on
+  // its way: an account that tells none builds nothing of it, not even its room)
+  let machines_told = signals::computed(fn(was) {
+    was == Some(true) || settings::items(settings::field(p(), "quota"), "machines").length() > 0
+  }, loc="src/sfpages/accounts.pion@stillfail")
   sf::page_node(v, fn() { sf::t("android-misc.bar.place.profiles") }, on_back=on_back, frame=frame, said?=said, width?=width, tips?=tips, head=fn(h) { profile_head_node(h, core, here, address, id, s, p, entry, open, stint, tips) }, actions=fn(a) { profile_more_node(a, core, here, address, s, p, open, stint) }, // (every block it may have, in their order, each in a room that opens as profile_keys comes to name it and closes
     // as it stops naming it, on its way, as the old page's `keys` did: none come or gone at once over what is under them)
     fn() {
-      ["sign-in", "trouble", "protection", "quota", "machines", "station", "settings"]
+      if machines_told.get() {
+        ["sign-in", "trouble", "protection", "quota", "machines", "station", "settings"]
+      } else {
+        ["sign-in", "trouble", "protection", "quota", "station", "settings"]
+      }
     }, fn(b, key) {
       b.show(fn() { profile_keys(core, here, o, p, entry).contains(key) }, fn(r) {
         profile_block_node(r, core, here, address, id, s, o, p, entry, open, stint, tips, key)
@@ -2000,8 +2009,9 @@ fn profile_quota_node(b : view::View, core : settings::Core, address : String, i
 
 ///|
 /// The machines a Colab account runs now (its quota's `machines`, as the core words them) in node `b`: a section of their
-/// own under its allowance, a row each: what it runs on, the rest of it under that, and as its value whether a task holds
-/// it; only to be seen, nothing on it pressed.
+/// own under its allowance, a row each: what it runs on, the rest of it under that, and as its value what it has cost
+/// (how long it ran, about how much it used, its rate), on a line of its own under its title where the row has not the
+/// room, never cut; only to be seen, nothing on it pressed.
 fn profile_machines_node(b : view::View, p : () -> Option[codec::Json]) -> Unit {
   sf::section_node(b, fn() { sf::t("android-settings.quota.machines") }, fn(sec) {
     sf::group_node(sec, fn(g) {
@@ -2009,7 +2019,7 @@ fn profile_machines_node(b : view::View, p : () -> Option[codec::Json]) -> Unit 
         // (this machine alone: another's change wakes nothing of it)
         let mv_now = signals::computed(fn(_) { Some(ms.get()) }, same=json_opt_same, loc="src/sfpages/accounts.pion@stillfail")
         let mv = fn() { mv_now.get() }
-        sf::link_row_node(x, fn() { settings::text(mv(), "title") }, fn() { }, note=fn() { settings::text(mv(), "note") }, value=fn() { settings::text(mv(), "state") }, goes=false, loc="src/sfpages/accounts.pion@stillfail")
+        sf::link_row_node(x, fn() { settings::text(mv(), "title") }, fn() { }, note=fn() { settings::text(mv(), "note") }, value=fn() { settings::text(mv(), "usage") }, goes=false, value_wraps=true, loc="src/sfpages/accounts.pion@stillfail")
       }, loc="src/sfpages/accounts.pion@stillfail")
     }, loc="src/sfpages/accounts.pion@stillfail")
   }, loc="src/sfpages/accounts.pion@stillfail")

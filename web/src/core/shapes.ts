@@ -807,8 +807,8 @@ export interface QuotaReset {
 }
 
 export interface QuotaMachinePool {
-	/** A task holds it now (else it is kept warm a few minutes, then stopped). */
-	busy: boolean;
+	/** When the pool started it (ms). */
+	startedAt?: number;
 }
 
 /** A machine a Google Colab account runs now, as its station tells it, with its words. */
@@ -818,14 +818,16 @@ export interface QuotaMachine {
 	/** Its accelerator as Colab names it (T4, L4, G4, A100, H100, V5E1, V6E1); none: CPU only. */
 	gpu?: string;
 	highRam?: boolean;
+	/** Compute units an hour of this machine; absent where its station cannot tell (machines of different types on the account). */
+	rateHourly?: number;
 	/** Present only where the station's own Colab pool holds it (that station started it). */
 	pool?: QuotaMachinePool;
 	/** What it runs on: its GPU's model (NVIDIA L4), a TPU (v5e-1 TPU), CPU. */
 	title?: string;
-	/** The rest of it in words: Colab's key of a GPU its title names, its memory, more memory of the machine's own (empty: nothing to say). */
+	/** The rest of it in words: Colab's key of a GPU its title names, its memory, more memory of the machine's own, and that this station did not start it (empty: nothing to say). */
 	note?: string;
-	/** Whether a task holds it, in words, or that another started it. */
-	state?: string;
+	/** What it has cost, in words: how long it ran until the quota was read, about how much that used, its rate (empty: none can be told). */
+	usage?: string;
 }
 
 /** How full something is. */
@@ -1213,7 +1215,7 @@ export interface ProfileMachine {
 	/** As QuotaMachine's. */
 	note: string;
 	/** As QuotaMachine's. */
-	state: string;
+	usage: string;
 }
 
 /** A moment as a page says it: 3 分钟前. (A Stamp's other parts no page of a profile reads.) */
@@ -1236,7 +1238,7 @@ export interface ProfileQuota {
 	resetCount?: number;
 	/** As Quota's. */
 	resets?: QuotaReset[];
-	/** As Quota's: a row each under its credits on its page. */
+	/** As Quota's: a row each in a section of their own on its page. */
 	machines?: ProfileMachine[];
 	/** When it was read (`checkedAt`), in words. */
 	time?: Record<string, Ago>;

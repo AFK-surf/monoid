@@ -224,16 +224,28 @@ const COLAB_GPUS: Record<string, [string, string | null]> = {
   H100: ["NVIDIA H100", "80"],
 };
 
+/// A span of whole minutes in words, as an agent's work says it (views/brief.ts): 5 分钟, 2 小时 5 分.
+export function minutesWords(minutes: number): string {
+  return minutes < 60
+    ? t("core-views.agent.minutes", { m: minutes })
+    : t("core-views.agent.hours", { h: Math.trunc(minutes / 60), m: minutes % 60 });
+}
+
+const finite = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
+
 /// A machine of a Colab account as its page's row says it: what it runs on (`title`: its GPU's model, a TPU "v5e-1
 /// TPU" (Colab's key V5E1), else Colab's key, none "CPU"), what else of it (`note`: Colab's key of a GPU it names, its
-/// memory, more of the machine's own), and whether a task holds it (`state`) where this station's pool started it, else
-/// that it did not. What its words are made from stays in it, as a reset's does (`presentReset`): a quota is put again
+/// memory, more of the machine's own, and that this station did not start it where its pool does not hold it), and
+/// what it has cost (`usage`: how long it has run, about how much that used, its rate; each only where it can be
+/// told). Its time runs to when the quota was read (`checkedAt`), never to now: a quota read long ago says no time
+/// that grows. What its words are made from stays in it, as a reset's does (`presentReset`): a quota is put again
 /// where it goes out again.
-function presentMachine(m: Record<string, unknown>): Record<string, unknown> {
+function presentMachine(m: Record<string, unknown>, checkedAt: unknown): Record<string, unknown> {
   const gpu = str(m.gpu) ?? null;
   const highRam = m.highRam === true;
   const pool = isObject(m.pool) ? m.pool : null;
-  const busy = pool !== null && pool.busy === true;
+  const startedAt = pool !== null && finite(pool.startedAt) ? pool.startedAt : null;
+  const rate = finite(m.rateHourly) && m.rateHourly > 0 ? m.rateHourly : null;
   const known = gpu !== null && Object.prototype.hasOwnProperty.call(COLAB_GPUS, gpu) ? COLAB_GPUS[gpu]! : null;
   const tpu = gpu === null ? null : /^V(\d+)E(\d+)$/.exec(gpu);
   const title = known !== null
@@ -247,18 +259,26 @@ function presentMachine(m: Record<string, unknown>): Record<string, unknown> {
     ...(known !== null ? [gpu!] : []),
     ...(known !== null && known[1] !== null ? [t("core-views.present.machine.vram", { gb: known[1] })] : []),
     ...(highRam ? [t("core-views.present.machine.highRam")] : []),
+    ...(pool === null ? [t("core-views.present.machine.notOurs")] : []),
   ].join(" · ");
-  const state = pool === null
-    ? t("core-views.present.machine.notOurs")
-    : busy ? t("core-views.present.machine.busy") : t("core-views.present.machine.idle");
+  const ran = startedAt !== null && finite(checkedAt) && checkedAt > startedAt ? checkedAt - startedAt : null;
+  const minutes = ran === null ? 0 : Math.round(ran / 60_000);
+  const usage = [
+    ...(ran === null
+      ? []
+      : [minutes < 1 ? t("core-views.present.machine.ranUnderMinute") : t("core-views.present.machine.ran", { time: minutesWords(minutes) })]),
+    ...(ran !== null && rate !== null ? [t("core-views.present.machine.used", { cu: ((rate * ran) / 3_600_000).toFixed(2) })] : []),
+    ...(rate !== null ? [t("core-views.present.machine.rate", { cu: rate.toFixed(2) })] : []),
+  ].join(" · ");
   return {
     id: str(m.id) ?? "",
     gpu,
     highRam,
-    ...(pool !== null ? { pool: { busy } } : {}),
+    ...(finite(m.rateHourly) ? { rateHourly: m.rateHourly } : {}),
+    ...(pool !== null ? { pool: startedAt !== null ? { startedAt } : {} } : {}),
     title,
     note,
-    state,
+    usage,
   };
 }
 
@@ -328,7 +348,10 @@ export function times(value: unknown, c: Clock): unknown {
     }
     // (a Colab account's machines running now; none told by a station from before, or of another provider)
     const machines = (map ?? from).machines;
-    if (Array.isArray(machines)) (map ??= { ...from }).machines = machines.filter(isObject).map(presentMachine);
+    if (Array.isArray(machines)) {
+      const checkedAt = (map ?? from).checkedAt;
+      (map ??= { ...from }).machines = machines.filter(isObject).map((m) => presentMachine(m, checkedAt));
+    }
   }
   if (stamps !== null) {
     map ??= { ...from };

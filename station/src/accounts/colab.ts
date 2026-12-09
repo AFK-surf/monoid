@@ -436,25 +436,19 @@ async function readSmallFile(path: string, most: number): Promise<string | null>
   }
 }
 
-/// Whether process `pid` lives (one of another user's counts: colab-sandbox.mjs `realIo().alive`).
-function pidAlive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (e) {
-    return (e as NodeJS.ErrnoException).code === "EPERM";
-  }
-}
-
 /// Names colab-sandbox.mjs gives its VMs (`<gpu>-<hex>`): nothing else is read as a file name under the pool.
 const POOL_VM_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
 
-/// The VMs this station's Colab pool (`pool`, agents/sandbox.ts `colabPool`; colab-sandbox.mjs's state.json and the
-/// CLI's `vms/<vm>.json`, whose `endpoint` is the name Colab lists) started on `account`, by endpoint: whether a live
-/// task holds each now. Not the chat it is held for: a quota is one answer for every viewer of the profile, in each
+/// Where the station keeps its Colab pool (colab-sandbox.mjs: its CLI venv, synced CLI homes and VM records;
+/// bounded-ephemeral, no authoritative credentials), for the sandboxes (agents/sandbox.ts) and the quota alike.
+export const colabPool = (data: string) => join(data, "colab");
+
+/// The VMs this station's Colab pool (`pool`: colab-sandbox.mjs's state.json and the CLI's `vms/<vm>.json`, whose
+/// `endpoint` is the name Colab lists) started on `account`, by endpoint: when it started each (one with no time of
+/// its own is left out). Not the chat it is held for: a quota is one answer for every viewer of the profile, in each
 /// workspace it serves, and that chat may be another station's or another workspace's.
-export async function colabPoolVms(pool: string, account: string, alive: (pid: number) => boolean = pidAlive): Promise<Map<string, { busy: boolean }>> {
-  const out = new Map<string, { busy: boolean }>();
+export async function colabPoolVms(pool: string, account: string): Promise<Map<string, number>> {
+  const out = new Map<string, number>();
   const raw = await readSmallFile(join(pool, "state.json"), POOL_STATE_MOST_BYTES);
   if (raw === null) return out;
   let vms: Record<string, any>;
@@ -469,6 +463,8 @@ export async function colabPoolVms(pool: string, account: string, alive: (pid: n
     if (read >= COLAB_MACHINES_MOST) break;
     if (!POOL_VM_RE.test(vm) || v?.account !== account) continue;
     read++;
+    const started = v.started;
+    if (typeof started !== "number" || !Number.isFinite(started) || started <= 0) continue;
     const record = await readSmallFile(join(pool, "vms", `${vm}.json`), VM_RECORD_MOST_BYTES);
     if (record === null) continue;
     let endpoint: unknown;
@@ -478,21 +474,34 @@ export async function colabPoolVms(pool: string, account: string, alive: (pid: n
       continue;
     }
     if (typeof endpoint !== "string" || endpoint === "") continue;
-    const holder = v.holder;
-    out.set(endpoint, { busy: typeof holder === "number" && Number.isInteger(holder) && holder > 0 && alive(holder) });
+    out.set(endpoint, started);
   }
   return out;
 }
 
+/// A listed machine's accelerator as Colab names it; null for none (`NONE`).
+const colabGpu = (a: ColabAssignment): string | null => (a.accelerator === "" || a.accelerator === "NONE" ? null : a.accelerator);
+
+/// What each listed machine uses an hour, where it can be told from the account's total alone: the list holds every
+/// machine the total counts (as many as `count`) and all of one kind, so each takes an even share. Hundredths.
+export function colabMachineRate(listed: readonly ColabAssignment[], count: number, totalHourly: number): number | undefined {
+  // (a total past any real one is taken as none, as no machine's share of it can be written in hundredths)
+  if (listed.length === 0 || listed.length !== count || !(totalHourly > 0 && totalHourly <= 1e15)) return undefined;
+  const kind = (a: ColabAssignment) => `${colabGpu(a)}|${a.machineShape === 1}`;
+  if (listed.some((a) => kind(a) !== kind(listed[0]!))) return undefined;
+  return Math.round((totalHourly / listed.length) * 100) / 100;
+}
+
 /// The account's machines for its quota: Colab's list, each matched to this station's pool where it started it.
-export function colabMachines(listed: readonly ColabAssignment[], pooled: ReadonlyMap<string, { busy: boolean }>): QuotaMachine[] {
+export function colabMachines(listed: readonly ColabAssignment[], pooled: ReadonlyMap<string, number>, rateHourly?: number): QuotaMachine[] {
   return listed.slice(0, COLAB_MACHINES_MOST).map((a) => {
-    const held = pooled.get(a.endpoint);
+    const startedAt = pooled.get(a.endpoint);
     return {
       id: a.endpoint,
-      gpu: a.accelerator === "" || a.accelerator === "NONE" ? null : a.accelerator,
+      gpu: colabGpu(a),
       highRam: a.machineShape === 1,
-      ...(held !== undefined ? { pool: { busy: held.busy } } : {}),
+      ...(rateHourly !== undefined ? { rateHourly } : {}),
+      ...(startedAt !== undefined ? { pool: { startedAt } } : {}),
     };
   });
 }
@@ -525,8 +534,7 @@ async function queryCcuWithRefresh(
   return { ok: false, missingScope: false, signedOut: res.signedOut, detail: res.detail };
 }
 
-/// `alive`: whether a process lives (tests give their own).
-export function makeColabServiceAdapter(urls?: ColabUrls, alive: (pid: number) => boolean = pidAlive): ServiceProfileAdapter {
+export function makeColabServiceAdapter(urls?: ColabUrls): ServiceProfileAdapter {
   const resolved = () => urls ?? COLAB_URLS;
   return {
     id: "colab",
@@ -577,7 +585,7 @@ export function makeColabServiceAdapter(urls?: ColabUrls, alive: (pid: number) =
       // Each machine, where Colab lists them: none asked for when it says it runs none, and a list it does not give
       // leaves the quota as it is.
       const listed = assignmentsCount > 0 ? await fetchColabAssignments(resolved(), res.token) : null;
-      const pooled = listed !== null && listed.length > 0 && data !== undefined ? await colabPoolVms(join(data, "colab"), profile.id, alive) : new Map();
+      const pooled = listed !== null && listed.length > 0 && data !== undefined ? await colabPoolVms(colabPool(data), profile.id) : new Map<string, number>();
       return {
         state: "ok",
         windows: [],
@@ -586,7 +594,7 @@ export function makeColabServiceAdapter(urls?: ColabUrls, alive: (pid: number) =
           unlimited: false,
           balance: `${currentBalance.toFixed(2)} CU`,
         },
-        ...(listed !== null ? { machines: colabMachines(listed, pooled) } : {}),
+        ...(listed !== null ? { machines: colabMachines(listed, pooled, colabMachineRate(listed, assignmentsCount, consumptionRateHourly)) } : {}),
         detail,
         checkedAt: 0,
       };
