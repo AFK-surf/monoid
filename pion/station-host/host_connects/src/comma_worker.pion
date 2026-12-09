@@ -680,7 +680,7 @@ pub fn run_comma_worker(
           Some(Obj(fs)) => Some(base_codec::json_stringify(base_codec::json_obj(fs)))
           _ => None
         }
-        let _ = bridge.call_rpc(cfg.id, CommaRpcKind::SetConnectMcp(eff_ws, cfg.comma_server, cfg.comma_token, mcp_json))
+        bridge.notify_rpc(cfg.id, CommaRpcKind::SetConnectMcp(eff_ws, cfg.comma_server, cfg.comma_token, mcp_json))
         // Fail-closed: never send an empty/incomplete task.hello if comma-tasks.json or legacy verification fails.
         let store_path = data + "/comma-tasks.json"
         let mut hello_verify_err : Option[String] = None
@@ -760,7 +760,9 @@ pub fn run_comma_worker(
     }
     if cancel_fd >= 0 { host_runtime::unsubscribe(w, stop, cancel_fd) }
     index_unfollow_all(bridge, eff_ws, follows)
-    let _ = bridge.call_rpc(cfg.id, CommaRpcKind::SetConnectMcp(eff_ws, cfg.comma_server, cfg.comma_token, None))
+    if !host_runtime::cancelled(stop) {
+      bridge.notify_rpc(cfg.id, CommaRpcKind::SetConnectMcp(eff_ws, cfg.comma_server, cfg.comma_token, None))
+    }
     hc_ws_close(ws)
     fail_all_pending(pending, posting, "comma websocket disconnected")
     conn_gen = conn_gen + 1L

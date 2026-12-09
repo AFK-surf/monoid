@@ -450,7 +450,7 @@ export class McpEndpoint {
           reached ??
           scoped.tools.find((t) => t.name === name) ??
           (this.isShadowedGlobal(name, scoped.shadowedServers) || scoped.withheld?.has(name) === true ? undefined : this.tools().find((t) => t.name === name));
-        if (!tool && this.dynamicTools && !this.isShadowedGlobal(name, scoped.shadowedServers) && scoped.withheld?.has(name) !== true) {
+        if (!tool && this.dynamicTools && name.includes("__") && !this.isShadowedGlobal(name, scoped.shadowedServers) && scoped.withheld?.has(name) !== true) {
           const extra = await this.dynamicTools(session).catch(() => []);
           tool = extra.find((t) => t.name === name);
         }

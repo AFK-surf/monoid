@@ -150,3 +150,62 @@ test "ManagedMcp failed bumps gen so duplicate same-generation Exited counts onl
   debug_assert(after.failures == 1, "duplicate same-gen Exited counted once, got " + after.failures.to_string())
   debug_assert(after.gen == 8, "gen bumped to invalidate stale callbacks")
 }
+
+test "ManagedMcp shared_list and shared_call bind workspace isolation to authenticated mesh workspace" {
+  let mgr = ManagedMcp::{
+    data: "",
+    input: Channel::new(0),
+    slots: Mutex::new(Map::new()),
+    dynamic: Mutex::new(Map::new()),
+    running: AtomicInt::new(1),
+    stop: host_runtime::CancelToken::new(),
+    plane: None,
+    peers: host_mesh::PeerQueue::new(),
+    remote: Mutex::new(Map::new()),
+    calls: AtomicInt::new(0),
+  }
+  let http_client = HttpMcp::new("open-loop", "http://127.0.0.1:1/mcp", [])
+  let ws1_slot = Slot::{
+    name: "open-loop",
+    cfg_raw: "{\"type\":\"http\",\"url\":\"http://127.0.0.1:1/mcp\",\"shared\":true}",
+    workspace: Some("ws-1"),
+    enabled: true,
+    shared: true,
+    key: "k1",
+    status: "ready",
+    tools_raw: "[{\"name\":\"loop_list\",\"description\":\"list\",\"inputSchema\":{\"type\":\"object\"}}]",
+    error: None,
+    failures: 0,
+    connected_at: 100L,
+    gen: 1,
+    retry_at: 0L,
+    stdio: None,
+    http: Some(http_client),
+    sse: None,
+  }
+  let held = mgr.slots.lock()
+  held.set("open-loop", ws1_slot)
+  mgr.slots.unlock()
+
+  // Only ws-1 sees the workspace-scoped dynamic slot; ws-2 and None do not.
+  let list_ws1 = base_codec::json_stringify(mgr.shared_list(ws=Some("ws-1")))
+  let list_ws2 = base_codec::json_stringify(mgr.shared_list(ws=Some("ws-2")))
+  let list_none = base_codec::json_stringify(mgr.shared_list(ws=None))
+  debug_assert(list_ws1.contains("open-loop"), "ws-1 should list its dynamic server: " + list_ws1)
+  debug_assert(!list_ws2.contains("open-loop"), "ws-2 must not list ws-1 server: " + list_ws2)
+  debug_assert(!list_none.contains("open-loop"), "unscoped list must not include ws-1 server: " + list_none)
+
+  // Spoofed body workspace="ws-1" from a ws-2 or unauthenticated mesh peer is rejected.
+  let spoof = base_codec::json_obj([
+    ("method", base_codec::json_str("mcp.call")),
+    ("workspace", base_codec::json_str("ws-1")),
+    ("server", base_codec::json_str("open-loop")),
+    ("tool", base_codec::json_str("loop_list")),
+    ("arguments", base_codec::json_obj([])),
+  ])
+  let w = World::system()
+  let res_mismatch = base_codec::json_stringify(mgr.shared_call(w, spoof, auth_ws=Some("ws-2")))
+  debug_assert(res_mismatch.contains("mismatch") && res_mismatch.contains("\"isError\":true"), "mismatched auth_ws rejected: " + res_mismatch)
+  let res_no_auth = base_codec::json_stringify(mgr.shared_call(w, spoof, auth_ws=None))
+  debug_assert(res_no_auth.contains("not shared or not ready") && res_no_auth.contains("\"isError\":true"), "missing auth_ws rejected: " + res_no_auth)
+}

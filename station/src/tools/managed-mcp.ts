@@ -324,9 +324,21 @@ export class ManagedMcp {
   }
 
   /// Handles inbound mesh peer RPCs (`mcp.list` and `mcp.call`) from other stations in the same workspace.
-  async handlePeer(_peer: string, request: Record<string, unknown>): Promise<unknown> {
-    const reqWs = typeof request.workspace === "string" && request.workspace !== "" ? request.workspace : null;
-    const visibleInWs = (entry: ServerEntry): boolean => entry.workspace === null || (reqWs !== null && entry.workspace === reqWs);
+  /// Workspace isolation is bound strictly to `authWorkspace` (verified by the mesh transport); a self-reported
+  /// `request.workspace` that disagrees with `authWorkspace` is rejected.
+  async handlePeer(_peer: string, request: Record<string, unknown>, authWorkspace?: string): Promise<unknown> {
+    const authedWs = typeof authWorkspace === "string" && authWorkspace !== "" ? authWorkspace : null;
+    const bodyWs = typeof request.workspace === "string" && request.workspace !== "" ? request.workspace : null;
+    if (authedWs !== null && bodyWs !== null && bodyWs !== authedWs) {
+      if (request?.method === "mcp.list") return { servers: [] };
+      if (request?.method === "mcp.call") {
+        return {
+          content: [{ type: "text", text: "MCP workspace mismatch with authenticated mesh peer." }],
+          isError: true,
+        };
+      }
+    }
+    const visibleInWs = (entry: ServerEntry): boolean => entry.workspace === null || (authedWs !== null && entry.workspace === authedWs);
     if (request?.method === "mcp.list") {
       const servers: { name: string; tools: UpstreamTool[] }[] = [];
       for (const name of [...this.servers.keys()].sort()) {

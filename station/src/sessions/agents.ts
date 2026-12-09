@@ -772,7 +772,7 @@ export const AgentsLive = (control: Control) =>
         },
         ask: (station, req) => remote.ask(station, req),
       });
-      remote.setMcp((peer, req) => managedMcp.handlePeer(peer, req as Record<string, unknown>));
+      remote.setMcp((peer, req, workspace) => managedMcp.handlePeer(peer, req as Record<string, unknown>, workspace));
       const mcpAsks = new ManagedMcpAsks({
         managedMcp,
         config,

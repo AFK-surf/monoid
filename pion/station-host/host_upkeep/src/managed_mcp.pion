@@ -553,13 +553,20 @@ pub fn ManagedMcp::shared_list(self : ManagedMcp, ws : Option[String] = None) ->
 }
 
 // `handlePeer`'s `mcp.call`: a shared server's tool run for another station.
-pub fn ManagedMcp::shared_call(self : ManagedMcp, w : World, request : base_codec::Json) -> base_codec::Json {
-  let req_ws = match station_common::json_str_field(request, "workspace") { Some(s) if s != "" => Some(s); _ => None }
+// Workspace isolation is bound strictly to `auth_ws` (authenticated by the mesh layer);
+// a body `workspace` field that disagrees with `auth_ws` is rejected.
+pub fn ManagedMcp::shared_call(self : ManagedMcp, w : World, request : base_codec::Json, auth_ws : Option[String] = None) -> base_codec::Json {
+  let authed_ws = match auth_ws { Some(s) if s != "" => Some(s); _ => None }
+  let body_ws = match station_common::json_str_field(request, "workspace") { Some(s) if s != "" => Some(s); _ => None }
+  match (authed_ws, body_ws) {
+    (Some(aws), Some(bws)) if bws != aws => return error_reply_json("MCP workspace mismatch with authenticated mesh peer.")
+    _ => ()
+  }
   let server = station_common::json_str_field(request, "server").unwrap_or("")
   let tool = station_common::json_str_field(request, "tool").unwrap_or("")
   let args = match base_codec::json_get(request, "arguments") { Some(Obj(fs)) => base_codec::json_obj(fs); _ => base_codec::json_obj([]) }
   let held = self.slots.lock()
-  let ok = match held.get(server) { Some(slot) => slot_visible_in_ws(slot, req_ws) && slot.enabled && slot.shared && slot.status == "ready" && (slot.stdio.is_some() || slot.http.is_some() || slot.sse.is_some()); None => false }
+  let ok = match held.get(server) { Some(slot) => slot_visible_in_ws(slot, authed_ws) && slot.enabled && slot.shared && slot.status == "ready" && (slot.stdio.is_some() || slot.http.is_some() || slot.sse.is_some()); None => false }
   self.slots.unlock()
   if !ok { return error_reply_json("MCP server " + server + " is not shared or not ready on this station.") }
   self.call_tool(w, server, tool, args)
@@ -569,11 +576,16 @@ fn ManagedMcp::serve_peers(self : ManagedMcp, w : World, callers : Scope) -> Uni
   while true {
     let req = match self.peers.recv() { Some(r) => r; None => break }
     if req.is_cancelled() { req.discard_spool(); continue }
+    let authed_ws : Option[String] = if req.workspace != "" { Some(req.workspace) } else { None }
     match req.method() {
       "mcp.list" => {
         let request = match base_codec::json_parse(req.request) { Ok(v) => v; Err(_) => base_codec::json_obj([]) }
-        let req_ws = match station_common::json_str_field(request, "workspace") { Some(s) if s != "" => Some(s); _ => None }
-        req.answer(Ok(host_mesh::PeerAnswer::of(self.shared_list(ws=req_ws), None)))
+        let body_ws = match station_common::json_str_field(request, "workspace") { Some(s) if s != "" => Some(s); _ => None }
+        let body = match (authed_ws, body_ws) {
+          (Some(aws), Some(bws)) if bws != aws => base_codec::json_obj([("servers", base_codec::json_arr([]))])
+          _ => self.shared_list(ws=authed_ws)
+        }
+        req.answer(Ok(host_mesh::PeerAnswer::of(body, None)))
       }
       "mcp.call" => {
         if self.calls.fetch_add(1) >= PEER_CALLS_MOST {
@@ -584,7 +596,7 @@ fn ManagedMcp::serve_peers(self : ManagedMcp, w : World, callers : Scope) -> Uni
         let calls = self.calls
         spawn(callers, fn() -> Unit {
           let request = match base_codec::json_parse(req.request) { Ok(v) => v; Err(_) => base_codec::json_obj([]) }
-          req.answer(Ok(host_mesh::PeerAnswer::of(self.shared_call(w, request), None)))
+          req.answer(Ok(host_mesh::PeerAnswer::of(self.shared_call(w, request, auth_ws=authed_ws), None)))
           let _ = calls.fetch_add(-1)
         })
       }

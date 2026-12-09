@@ -90,12 +90,23 @@ test("ManagedMcp dynamic servers respect workspace isolation, explicit config pr
   const ws2Tools = await mgr.exposedFor("ws2");
   assert.equal(ws2Tools.length, 0);
 
-  const peerWs1 = (await mgr.handlePeer("peer-a", { method: "mcp.list", workspace: "ws1" })) as { servers: Array<{ name: string }> };
+  const peerWs1 = (await mgr.handlePeer("peer-a", { method: "mcp.list", workspace: "ws1" }, "ws1")) as { servers: Array<{ name: string }> };
   assert.deepEqual(peerWs1.servers.map((s) => s.name), ["open-loop"]);
-  const peerWs2 = (await mgr.handlePeer("peer-a", { method: "mcp.list", workspace: "ws2" })) as { servers: Array<{ name: string }> };
+  const peerWs2 = (await mgr.handlePeer("peer-a", { method: "mcp.list", workspace: "ws2" }, "ws2")) as { servers: Array<{ name: string }> };
   assert.deepEqual(peerWs2.servers, []);
-  const peerCallWs2 = (await mgr.handlePeer("peer-a", { method: "mcp.call", workspace: "ws2", server: "open-loop", tool: "loop_list", arguments: {} })) as { isError?: boolean };
+  const peerCallWs2 = (await mgr.handlePeer("peer-a", { method: "mcp.call", workspace: "ws2", server: "open-loop", tool: "loop_list", arguments: {} }, "ws2")) as { isError?: boolean };
   assert.equal(peerCallWs2.isError, true);
+
+  // Spoofed body workspace="ws1" from a ws2-authenticated peer or without authWorkspace must be rejected
+  const spoofList = (await mgr.handlePeer("peer-evil", { method: "mcp.list", workspace: "ws1" }, "ws2")) as { servers: Array<{ name: string }> };
+  assert.deepEqual(spoofList.servers, []);
+  const spoofCall = (await mgr.handlePeer("peer-evil", { method: "mcp.call", workspace: "ws1", server: "open-loop", tool: "loop_list", arguments: {} }, "ws2")) as { isError?: boolean; content?: Array<{ text: string }> };
+  assert.equal(spoofCall.isError, true);
+  assert.match(spoofCall.content?.[0]?.text ?? "", /mismatch/i);
+  const unauthedList = (await mgr.handlePeer("peer-unauthed", { method: "mcp.list", workspace: "ws1" })) as { servers: Array<{ name: string }> };
+  assert.deepEqual(unauthedList.servers, []);
+  const unauthedCall = (await mgr.handlePeer("peer-unauthed", { method: "mcp.call", workspace: "ws1", server: "open-loop", tool: "loop_list", arguments: {} })) as { isError?: boolean };
+  assert.equal(unauthedCall.isError, true);
 
   // Direct McpEndpoint tools/call reaches dynamic workspace-scoped tool in ws1, denied in ws2
   const endpoint = new McpEndpoint(
