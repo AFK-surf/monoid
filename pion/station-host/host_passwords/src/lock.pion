@@ -40,33 +40,11 @@ fn load_vault_summaries(db : sql_db::Db, ws : String) -> Result[(Array[station_c
         let deleted = base_codec::json_get(j, "deleted") is Some(Bool(true))
         let sig_key = box_sig_key(j)
         let members = jstr_arr(j, "members")
-        let key_certs : Array[station_cloud::BoxCertSummary] = []
-        match base_codec::json_get(j, "keys") {
-          Some(Arr(ks)) => {
-            for k in ks {
-              match base_codec::json_get(k, "cert") {
-                Some(c) => {
-                  let dev = jstr(c, "device")
-                  if dev != "" {
-                    key_certs.push(station_cloud::BoxCertSummary::{
-                      device: dev,
-                      at: ji64_opt(c, "at").unwrap_or(0L),
-                      raw: station_rules_bridge::base_to_form(c),
-                    })
-                  }
-                }
-                None => ()
-              }
-            }
-          }
-          _ => ()
-        }
         vaults.push(station_cloud::VaultRecordSummary::{
           owner: owner,
           deleted: deleted,
           sig_key: sig_key,
           members: members,
-          key_certs: key_certs,
         })
       }
     }

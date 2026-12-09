@@ -562,7 +562,7 @@ test "person_sync: late device.remove on retired root does not outrank newer roo
 
   // Active vault signed by G0's active device still selects G0 (Step 1 unchanged).
   let g0_vaults : Array[VaultRecordSummary] = [
-    VaultRecordSummary::{ owner: "alice", deleted: false, sig_key: "ed25519:" + dev1_pub, members: [], key_certs: [] },
+    VaultRecordSummary::{ owner: "alice", deleted: false, sig_key: "ed25519:" + dev1_pub, members: [] },
   ]
   let vl_v = personal_vault_lock("ws_v", PersonalLockSources::{ ..PersonalLockSources::empty(), chains: sv.person_chains, member_emails: v_members, vaults: g0_vaults })
   assert_true(vl_v.persons.get("alice") == Some(g0_h))
@@ -966,7 +966,7 @@ test "person recovery succession advances chosen() across A->B->C, chainPaths, a
     chains: [(g_a, [e_a0, e_a1]), (g_b, [e_b0])],
     member_emails: members,
     member_roles: roles,
-    vaults: [VaultRecordSummary::{ owner: "alice", deleted: false, sig_key: sk_a, members: ["alice"], key_certs: [] }],
+    vaults: [VaultRecordSummary::{ owner: "alice", deleted: false, sig_key: sk_a, members: ["alice"] }],
     boxes: [],
     cert_ok: fn(_l : lock::LockState, _c : BoxCertSummary) -> Bool { false },
   }
@@ -977,7 +977,7 @@ test "person recovery succession advances chosen() across A->B->C, chainPaths, a
     chains: [(g_a, [e_a0, e_a1]), (g_b, [e_b0, e_b1])],
     member_emails: members,
     member_roles: roles,
-    vaults: [VaultRecordSummary::{ owner: "alice", deleted: false, sig_key: sk_a, members: ["alice"], key_certs: [] }],
+    vaults: [VaultRecordSummary::{ owner: "alice", deleted: false, sig_key: sk_a, members: ["alice"] }],
     boxes: [],
     cert_ok: fn(_l : lock::LockState, _c : BoxCertSummary) -> Bool { false },
   }
@@ -990,8 +990,8 @@ test "person recovery succession advances chosen() across A->B->C, chainPaths, a
     member_emails: members,
     member_roles: roles,
     vaults: [
-      VaultRecordSummary::{ owner: "alice", deleted: true, sig_key: sk_a, members: [], key_certs: [] },
-      VaultRecordSummary::{ owner: "alice", deleted: false, sig_key: sk_b, members: ["alice"], key_certs: [] },
+      VaultRecordSummary::{ owner: "alice", deleted: true, sig_key: sk_a, members: [] },
+      VaultRecordSummary::{ owner: "alice", deleted: false, sig_key: sk_b, members: ["alice"] },
     ],
     boxes: [],
     cert_ok: fn(_l : lock::LockState, _c : BoxCertSummary) -> Bool { false },
@@ -1041,7 +1041,7 @@ test "person recovery succession advances chosen() across A->B->C, chainPaths, a
     chains: comp_chains,
     member_emails: members,
     member_roles: roles,
-    vaults: [VaultRecordSummary::{ owner: "alice", deleted: false, sig_key: sk_a, members: ["alice"], key_certs: [] }],
+    vaults: [VaultRecordSummary::{ owner: "alice", deleted: false, sig_key: sk_a, members: ["alice"] }],
     boxes: [],
     cert_ok: fn(_l : lock::LockState, _c : BoxCertSummary) -> Bool { false },
   }
@@ -1049,7 +1049,7 @@ test "person recovery succession advances chosen() across A->B->C, chainPaths, a
     chains: comp_chains,
     member_emails: members,
     member_roles: roles,
-    vaults: [VaultRecordSummary::{ owner: "alice", deleted: false, sig_key: sk_b, members: ["alice"], key_certs: [] }],
+    vaults: [VaultRecordSummary::{ owner: "alice", deleted: false, sig_key: sk_b, members: ["alice"] }],
     boxes: [],
     cert_ok: fn(_l : lock::LockState, _c : BoxCertSummary) -> Bool { false },
   }
@@ -1093,7 +1093,7 @@ test "choose_person_log breaks vault/box ties only by cryptographic supersede an
   ])
   let g_forged = hash_of_entry(forged0)
   let forged1 = ps_make_add_device("alice", ps_dev2_seed, 1.0, g_forged, 9500.0, attacker_pub, "attacker")
-  let real_vault = VaultRecordSummary::{ owner: "alice", deleted: false, sig_key: sk_dev1, members: ["alice"], key_certs: [] }
+  let real_vault = VaultRecordSummary::{ owner: "alice", deleted: false, sig_key: sk_dev1, members: ["alice"] }
   let src_forged = PersonalLockSources::{
     chains: [(g_real, [real0]), (g_forged, [forged0, forged1])],
     member_emails: members,
@@ -1395,8 +1395,8 @@ test "choose_person_log breaks vault/box ties only by cryptographic supersede an
   let g_va = hash_of_entry(va_root)
   let vb_root = ps_make_genesis("alice", ps_dev2_seed, 2000.0, "vb-root")
   let g_vb = hash_of_entry(vb_root)
-  let v_a = VaultRecordSummary::{ owner: "alice", deleted: false, sig_key: "ed25519:" + dev1_pub, members: ["alice"], key_certs: [] }
-  let v_b = VaultRecordSummary::{ owner: "alice", deleted: false, sig_key: "ed25519:" + dev2_pub, members: ["alice"], key_certs: [] }
+  let v_a = VaultRecordSummary::{ owner: "alice", deleted: false, sig_key: "ed25519:" + dev1_pub, members: ["alice"] }
+  let v_b = VaultRecordSummary::{ owner: "alice", deleted: false, sig_key: "ed25519:" + dev2_pub, members: ["alice"] }
   let src_mv_noproof = PersonalLockSources::{
     chains: [(g_vb, [vb_root]), (g_va, [va_root])],
     member_emails: members,
@@ -1418,7 +1418,7 @@ test "choose_person_log breaks vault/box ties only by cryptographic supersede an
   assert_true(personal_vault_lock(ws, src_mv_sup).persons.get("alice") == Some(g_active))
 }
 
-test "persist_person_chain preserves first-seen order on updates and choose_person_log self-heals single-member key_certs" {
+test "persist_person_chain preserves first-seen order on updates and stays fail-closed against forged roots" {
   let ws = "01HZZZZZZZZZZZZZZZZZZZZZZZ"
   let members : Map[String, String] = Map::new()
   members.set("alice", "alice@x.com")
@@ -1466,62 +1466,20 @@ test "persist_person_chain preserves first-seen order on updates and choose_pers
   let reloaded = CloudStore::open("/ord", fs)
   assert_true(reloaded.person_chains.length() == 2 && reloaded.person_chains[0].0 == g_b && reloaded.person_chains[1].0 == g_a)
 
-  // 2. Single-member personal vault `key_certs` self-heals already-flipped `[OLD, NEW]` where desktop never signed on NEW,
-  //    while staying fail-closed against forged roots after revocation, ambiguous `[OLD, EVIL, NEW]`, and multi-member vaults.
-  let sign_kc = fn(seed_hex : String, dev_id : String, at : Int64) -> BoxCertSummary {
-    let payload = ws + ":" + dev_id + ":" + at.to_string()
-    let sig_hex = match crypto::ed25519_sign(must_hex(seed_hex), payload.to_bytes()) {
-      Ok(s) => crypto::bytes_to_hex(s)
-      Err(_) => panic("ed25519_sign kc")
-    }
-    BoxCertSummary::{
-      device: dev_id,
-      at: at,
-      raw: form::Json::Obj([
-        ("device", form::Json::Str(dev_id)),
-        ("payload", form::Json::Str(payload)),
-        ("sig", form::Json::Obj([
-          ("key", form::Json::Str("ed25519:" + dev_id)),
-          ("alg", form::Json::Str("Ed25519")),
-          ("sig", form::Json::Str(sig_hex)),
-        ])),
-      ]),
-    }
-  }
-  let kc_ok = fn(l : lock::LockState, c : BoxCertSummary) -> Bool {
-    match l.devices.get(c.device) {
-      Some(dev) => {
-        let sig_obj = form::json_field(Some(c.raw), "sig")
-        match (dev.sign_key, form::json_field(Some(c.raw), "payload"), form::json_field(sig_obj, "key"), form::json_field(sig_obj, "sig")) {
-          (Some(dsk), Some(form::Json::Str(payload)), Some(form::Json::Str(csk)), Some(form::Json::Str(sig_hex))) => {
-            if dsk == csk && csk.starts_with("ed25519:") {
-              let pub_hex = csk.slice(8, csk.length())
-              crypto::ed25519_verify(must_hex(pub_hex), payload.to_bytes(), must_hex(sig_hex))
-            } else {
-              false
-            }
-          }
-          _ => false
-        }
-      }
-      None => false
-    }
-  }
-
-  let kc_desktop = sign_kc(ps_dev1_seed, desktop_pub, 1150L)
-  let kc_phone = sign_kc(ps_dev2_seed, phone_pub, 1160L)
   let personal_v = VaultRecordSummary::{
-    owner: "alice", deleted: false, sig_key: sk_desktop, members: ["alice"], key_certs: [kc_desktop, kc_phone],
+    owner: "alice", deleted: false, sig_key: sk_desktop, members: ["alice"],
   }
-
-  // [OLD, NEW] -> self-heals to NEW (`g_b`)
-  let src_heal = PersonalLockSources::{
-    chains: [(g_a, [a0]), (g_b, [b0, b1])],
-    member_emails: members, member_roles: roles, vaults: [personal_v], boxes: [], cert_ok: kc_ok,
+  let src_kept = PersonalLockSources::{
+    chains: reloaded.person_chains,
+    member_emails: members, member_roles: roles, vaults: [personal_v], boxes: [],
+    cert_ok: fn(_l : lock::LockState, _c : BoxCertSummary) -> Bool { false },
   }
-  assert_true(personal_vault_lock(ws, src_heal).persons.get("alice") == Some(g_b))
+  let lock_kept = personal_vault_lock(ws, src_kept)
+  assert_true(lock_kept.persons.get("alice") == Some(g_b))
+  assert_true(lock_kept.devices.contains(android_pub))
 
-  // Forged EVIL copying both desktop and phone public keys + adding attacker device
+  // 2. Adversarial fail-closed: `[OLD, EVIL]` where EVIL copies both desktop + phone public keys and adds an attacker device.
+  //    Without cryptographic supersede, `choose_person_log` MUST stay on OLD and never admit attacker device.
   let evil_seed = "6162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f80"
   let evil_pub = ps_pub_of(evil_seed)
   let attacker_pub = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
@@ -1546,37 +1504,12 @@ test "persist_person_chain preserves first-seen order on updates and choose_pers
     ])),
   ])
   let ev2 = ps_make_add_device("alice", evil_seed, 2.0, hash_of_entry(ev1), 5200.0, android_pub, "attacker")
-
-  // Revocation non-rollback: REAL revoked phone -> REAL still covers 2 in `ever_device_keys`, EVIL blocked
-  let b_rev = make_signed_entry(ps_dev1_seed, desktop_pub, [
-    ("v", form::Json::Num(1.0)), ("ws", form::Json::Str("person:alice")), ("seq", form::Json::Num(2.0)),
-    ("prev", form::Json::Str(hash_of_entry(b1))), ("at", form::Json::Num(1300.0)), ("kind", form::Json::Str("device.remove")),
-    ("body", form::Json::Obj([("key", form::Json::Str(sk_phone))])),
-  ])
-  let src_rev = PersonalLockSources::{
-    chains: [(g_b, [b0, b1, b_rev]), (g_evil, [ev0, ev1, ev2])],
-    member_emails: members, member_roles: roles, vaults: [personal_v], boxes: [], cert_ok: kc_ok,
+  let src_evil = PersonalLockSources::{
+    chains: [(g_a, [a0]), (g_evil, [ev0, ev1, ev2])],
+    member_emails: members, member_roles: roles, vaults: [personal_v], boxes: [],
+    cert_ok: fn(_l : lock::LockState, _c : BoxCertSummary) -> Bool { false },
   }
-  let lock_rev = personal_vault_lock(ws, src_rev)
-  assert_true(lock_rev.persons.get("alice") == Some(g_b))
-  assert_true(!lock_rev.devices.contains(android_pub))
-
-  // Ambiguous tie `[OLD, EVIL, NEW]` -> fail-closed on OLD (`g_a`)
-  let src_amb = PersonalLockSources::{
-    chains: [(g_a, [a0]), (g_evil, [ev0, ev1, ev2]), (g_b, [b0, b1])],
-    member_emails: members, member_roles: roles, vaults: [personal_v], boxes: [], cert_ok: kc_ok,
-  }
-  let lock_amb = personal_vault_lock(ws, src_amb)
-  assert_true(lock_amb.persons.get("alice") == Some(g_a))
-  assert_true(!lock_amb.devices.contains(android_pub))
-
-  // Multi-member vault (`["alice", "bob"]`) -> coverage jump disabled
-  let multi_v = VaultRecordSummary::{
-    owner: "alice", deleted: false, sig_key: sk_desktop, members: ["alice", "bob"], key_certs: [kc_desktop, kc_phone],
-  }
-  let src_multi = PersonalLockSources::{
-    chains: [(g_a, [a0]), (g_b, [b0, b1])],
-    member_emails: members, member_roles: roles, vaults: [multi_v], boxes: [], cert_ok: kc_ok,
-  }
-  assert_true(personal_vault_lock(ws, src_multi).persons.get("alice") == Some(g_a))
+  let lock_evil = personal_vault_lock(ws, src_evil)
+  assert_true(lock_evil.persons.get("alice") == Some(g_a))
+  assert_true(!lock_evil.devices.contains(android_pub))
 }

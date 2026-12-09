@@ -38,6 +38,7 @@ fn vault_decision_code(text : String) -> Option[base_codec::Json] {
     "the item does not say so here: bring its copy first" | "the item is not deleted here: bring its copy first" | "the item is not in that vault here: bring its copy first" => vault_key("station.refused.vault.copyFirst")
     "the cross-workspace secret is no longer listed for this chat" => vault_key("station.refused.vault.crossGone")
     "the item is gone, or not one agents may ask for" | "item unavailable" | "item deleted" | "item no longer exists" => vault_key("station.refused.vault.itemGone")
+    "a grant is signed by a vault member's device in the lock" | "a cross-workspace grant is signed by its owner's device in the lock" => vault_key("station.refused.vault.deviceNotAdmitted")
     "secrets now go into the encrypted vault" => vault_key("station.refused.vault.nowEncrypted")
     _ => None
   }
@@ -127,6 +128,7 @@ pub fn classified_texts() -> Array[String] {
     "the item does not say so here: bring its copy first", "the item is not deleted here: bring its copy first",
     "the item is not in that vault here: bring its copy first", "the cross-workspace secret is no longer listed for this chat",
     "the item is gone, or not one agents may ask for", "item unavailable", "item deleted", "item no longer exists",
+    "a grant is signed by a vault member's device in the lock", "a cross-workspace grant is signed by its owner's device in the lock",
     "secrets now go into the encrypted vault",
     "the vault needs the workspace's security mode (its lock) pinned on this station",
     "publish this device's box certificate before requesting to join", "that join request was cancelled or superseded before approval",
