@@ -668,14 +668,32 @@ test("macos-pion-cache.yml stays in sync with pipeline.yml hosted macOS station-
   assert.ok(warmer.includes(toolchainKey), "macos-pion-cache.yml must warm exact macOS host toolchain key");
   assert.match(warmer, /runs-on:\s*macos-26/);
   assert.match(warmer, /timeout-minutes:\s*5/);
-  assert.match(warmer, /if: always\(\) && !cancelled\(\) && steps\.install\.outputs\.ready == 'true'/);
+  assert.match(warmer, /if: steps\.install\.outputs\.ready == 'true' && steps\.warm\.outcome == 'success'/);
   assert.match(warmer, /github\.ref == 'refs\/heads\/main'/);
 
-  // Key expressions in the Ubuntu lookup-only pre-check must match pion-cas/action.yml verbatim.
+  // Key expressions and lookup-only paths in the Ubuntu pre-check must match pion-cas/action.yml and pipeline.yml verbatim
+  // because actions/cache hashes the literal path string into its cache version.
   const hostSourcesLine = pionCas.split("\n").find((l) => l.includes("HOST_SOURCES:"))?.trim();
   const hostGitLocksLine = pionCas.split("\n").find((l) => l.includes("HOST_GIT_LOCKS:"))?.trim();
   assert.ok(hostSourcesLine && warmer.includes(hostSourcesLine), "macos-pion-cache.yml HOST_SOURCES must match pion-cas/action.yml");
   assert.ok(hostGitLocksLine && warmer.includes(hostGitLocksLine), "macos-pion-cache.yml HOST_GIT_LOCKS must match pion-cas/action.yml");
+  assert.ok(pionCas.includes("git_key=pion-station-git-host-v1-$HOST_GIT_LOCKS") && warmer.includes("git_key=pion-station-git-host-v1-$HOST_GIT_LOCKS"));
+  assert.ok(pionCas.includes("key=pion-cas-v2-$SLOT-$tc-$sources") && warmer.includes("pion-cas-v2-pipeline-station-host-macos-$tc-$HOST_SOURCES"));
+  const lookupBlocks = warmer.split(/\n(?= {6}- id: hit-)/).slice(1);
+  assert.equal(lookupBlocks.length, 5, "expected 5 lookup-only cache probes in check job");
+  const expectedLookupPaths: Record<string, string> = {
+    "hit-git": "~/.cache/pion/git",
+    "hit-tc": "~/.cache/pion-station-toolchain",
+    "hit-macos": "~/.cache/pion/cas",
+    "hit-sessions": "~/.cache/pion/cas",
+    "hit-build": "~/.cache/pion/cas",
+  };
+  for (const blk of lookupBlocks) {
+    const id = blk.match(/id: (hit-[a-z]+)/)?.[1] ?? "";
+    const path = blk.match(/path: ([^\n]+)/)?.[1]?.trim() ?? "";
+    assert.equal(path, expectedLookupPaths[id], `lookup-only step ${id} must use verbatim save path`);
+    assert.match(blk, /lookup-only: true/);
+  }
 
   // Keep macos-build pionc build targets in exact lockstep with pipeline.yml's station-host-macos-build.
   const buildJobStart = pipeline.indexOf("\n  station-host-macos-build:\n");

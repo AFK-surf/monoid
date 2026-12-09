@@ -74,31 +74,31 @@ jobs:
       - id: hit-git
         uses: actions/cache/restore@v4
         with:
-          path: /tmp/pion-cache-lookup
+          path: ~/.cache/pion/git
           key: ${{ steps.keys.outputs.git_key }}
           lookup-only: true
       - id: hit-tc
         uses: actions/cache/restore@v4
         with:
-          path: /tmp/pion-cache-lookup
+          path: ~/.cache/pion-station-toolchain
           key: ${{ steps.keys.outputs.tc_key }}
           lookup-only: true
       - id: hit-macos
         uses: actions/cache/restore@v4
         with:
-          path: /tmp/pion-cache-lookup
+          path: ~/.cache/pion/cas
           key: ${{ steps.keys.outputs.cas_macos }}
           lookup-only: true
       - id: hit-sessions
         uses: actions/cache/restore@v4
         with:
-          path: /tmp/pion-cache-lookup
+          path: ~/.cache/pion/cas
           key: ${{ steps.keys.outputs.cas_sessions }}
           lookup-only: true
       - id: hit-build
         uses: actions/cache/restore@v4
         with:
-          path: /tmp/pion-cache-lookup
+          path: ~/.cache/pion/cas
           key: ${{ steps.keys.outputs.cas_build }}
           lookup-only: true
       - id: plan
@@ -260,7 +260,7 @@ jobs:
         with:
           path: ~/.cache/pion-station-toolchain
           key: pion-station-host-toolchain-${{ runner.os }}-${{ hashFiles('pion/station-host/pion.lock') }}
-      - if: always() && !cancelled() && steps.install.outputs.ready == 'true'
+      - if: steps.install.outputs.ready == 'true' && steps.warm.outcome == 'success'
         uses: ./.github/actions/pion-cas
         timeout-minutes: 1
         with:
