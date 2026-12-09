@@ -1,22 +1,22 @@
-// Writes libs/base/src/wire/sse_made_test.mbt: streams of an event stream's text, and beside each the events the
-// device base's reader in TypeScript gives for it (client/core-ts/src/sse.ts, run here as it is, by Node: so with the
-// WHATWG's TextDecoder). The reader in MoonBit (libs/base/src/wire/sse.mbt) reads as that one does, to the byte, and
-// they stay two (the core is not switched to the one in MoonBit: the user, 2026-11-14), so this is what holds one to
-// the other: the base's tests feed each stream whole, a byte at a time and cut in two, natively and on js.
-// `--check` fails when the file is not what the streams below and that reader make (scripts/check.sh runs it for a
-// change to either reader or to this): a change to what the reader in TypeScript gives fails here until the cases
-// are made again, and they then fail the base's tests until the reader in MoonBit gives the same.
+// Writes pion/base/packages/wire/src/sse_made_test.pion: streams of an event stream's text, and beside each the events
+// the device base's reader in TypeScript gives for it (client/core-ts/src/sse.ts, run here as it is, by Node: so with
+// the WHATWG's TextDecoder). The reader in Pion (pion/base/packages/wire/src/sse.pion) reads as that one does, to the
+// byte, and they stay two, so this is what holds one to the other: the base's tests feed each stream whole, a byte at a
+// time and cut in two. `--check` fails when the file is not what the streams below and that reader make
+// (scripts/check.sh runs it for a change to either side or to this): a change to what the reader in TypeScript gives
+// fails here until the cases are made again, and they then fail the base's tests until the reader in Pion gives the
+// same.
 //
 // The streams are written out by kind (KINDS), and some more are put together of the same pieces by a generator
 // seeded here, so that the file is the same each time it is made.
 //
-//   node scripts/mb-base-sse.ts [--check]
+//   node scripts/pion-base-sse.ts [--check]
 import { readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { SseParser } from "../client/core-ts/src/sse.ts";
 
 const FROM = "client/core-ts/src/sse.ts";
-const out = fileURLToPath(new URL("../libs/base/src/wire/sse_made_test.mbt", import.meta.url));
+const out = fileURLToPath(new URL("../pion/base/packages/wire/src/sse_made_test.pion", import.meta.url));
 
 const encoder = new TextEncoder();
 /// The bytes of the parts one after another: a string's as UTF-8, bytes as they are.
@@ -132,37 +132,45 @@ function read(bytes: Uint8Array, cuts: number[]): Events {
   return events;
 }
 
-/// A MoonBit literal of bytes and of a string: what prints in ASCII as it is, the rest by its number.
-const escapes = new Map([["\n", "\\n"], ["\r", "\\r"], ["\t", "\\t"], ['"', '\\"'], ["\\", "\\\\"]]);
-const plain = (code: number) => code >= 0x20 && code < 0x7f;
-const bytesOf = (bytes: Uint8Array) => `b"${Array.from(bytes, (b) => escapes.get(char(b)) ?? (plain(b) ? char(b) : `\\x${b.toString(16).padStart(2, "0")}`)).join("")}"`;
-const stringOf = (text: string) => `"${Array.from(text, (c) => escapes.get(c) ?? (plain(c.codePointAt(0)!) ? c : `\\u{${c.codePointAt(0)!.toString(16)}}`)).join("")}"`;
+/// Bytes as Pion's tests take them: in hex, two digits a byte (`w_hex`, wire_test.pion).
+const hexOf = (bytes: Uint8Array) => Buffer.from(bytes).toString("hex");
+/// A string as UTF-8 in hex, made a string again in the test (`utf8_str_hex`).
+const textOf = (text: string) => `utf8_str_hex(${JSON.stringify(hexOf(encoder.encode(text)))})`;
 
-let made = `// Made by scripts/mb-base-sse.ts: do not edit. Each case is a stream and the events the device base's reader in
-// TypeScript (${FROM}, run by Node, with the WHATWG's TextDecoder) gives for it. The reader here is
-// to give the same, the stream fed whole, a byte at a time and cut in two (\`fed\`: wire_test.mbt), on each target. A
-// reading meant to change is changed in both readers; a stream is added in the script; then this is made again:
-// node scripts/mb-base-sse.ts.
+let made = `// Made by scripts/pion-base-sse.ts: do not edit. Each case is a stream and the events the device base's reader in
+// TypeScript (${FROM}, run by Node, with the WHATWG's TextDecoder) gives for it. The reader here is to give the same,
+// the stream fed whole, a byte at a time and cut in two (\`fed\`: wire_test.pion). A reading meant to change is
+// changed in both readers; a stream is added in the script; then this is made again: node scripts/pion-base-sse.ts.
 
-///|
-/// \`stream\` reads as \`want\` however it is fed; \`n\` says which case did not.
-fn made(n : Int, stream : Bytes, want : Array[@wire.Event]) -> Unit raise {
-  let ways : Array[(String, Array[Int])] = [
-    ("whole", []),
-    ("a byte at a time", Array::makei(stream.length() - 1, i => i + 1)),
-    ("cut in two", [stream.length() / 2]),
-  ]
-  for way in ways {
-    if fed(stream, way.1) != want {
-      fail("case \\{n}, fed \\{way.0}: \\{stream}")
+fn utf8_str_hex(h : String) -> String {
+  let b = w_hex(h)
+  let sb = StringBuilder::new()
+  for i in 0..<b.length() {
+    sb.write_byte(b[i])
+  }
+  sb.to_string()
+}
+
+fn made(n : Int, hex_stream : String, want : Array[Event]) -> Unit {
+  let stream = w_hex(hex_stream)
+  let whole = fed(stream, [])
+  debug_assert(evs_eq(whole, want), "made case " + n.to_string() + " whole")
+  let one_cuts : Array[Int] = []
+  if stream.length() > 1 {
+    for i in 1..<stream.length() {
+      one_cuts.push(i)
     }
+  }
+  debug_assert(evs_eq(fed(stream, one_cuts), want), "made case " + n.to_string() + " byte")
+  if stream.length() > 1 {
+    debug_assert(evs_eq(fed(stream, [stream.length() / 2]), want), "made case " + n.to_string() + " half")
   }
 }
 `;
 const seen = new Set<string>();
 let n = 0;
 for (const [kind, streams] of KINDS) {
-  made += `\n///|\ntest ${stringOf(`made: ${kind}`)} {\n`;
+  made += `\ntest ${JSON.stringify(`made: ${kind}`)} {\n`;
   for (const bytes of streams) {
     const key = bytes.join();
     if (bytes.length === 0 || seen.has(key)) continue;
@@ -170,10 +178,10 @@ for (const [kind, streams] of KINDS) {
     const want = read(bytes, []);
     // (the reader in TypeScript itself reads a stream the same however it is cut: else it is no case)
     for (const cuts of [Array.from({ length: bytes.length - 1 }, (_, i) => i + 1), [bytes.length >> 1]]) {
-      if (JSON.stringify(read(bytes, cuts)) !== JSON.stringify(want)) throw new Error(`${FROM} reads ${bytesOf(bytes)} otherwise cut at ${cuts.join()}`);
+      if (JSON.stringify(read(bytes, cuts)) !== JSON.stringify(want)) throw new Error(`${FROM} reads ${hexOf(bytes)} otherwise cut at ${cuts.join()}`);
     }
-    const events = want.map(([name, data, id]) => `{ name: ${stringOf(name)}, data: ${stringOf(data)}, id: ${id === undefined ? "None" : `Some(${stringOf(id)})`} }`);
-    made += `  made(${++n}, ${bytesOf(bytes)}, [${events.join(", ")}])\n`;
+    const events = want.map(([name, data, id]) => `ev(${textOf(name)}, ${textOf(data)}, ${id === undefined ? "None" : `Some(${textOf(id)})`})`);
+    made += `  made(${++n}, ${JSON.stringify(hexOf(bytes))}, [${events.join(", ")}])\n`;
   }
   made += "}\n";
 }
@@ -181,7 +189,7 @@ for (const [kind, streams] of KINDS) {
 if (process.argv.includes("--check")) {
   let was = "";
   try { was = readFileSync(out, "utf8"); } catch {}
-  if (was !== made) { console.error(`not what ${FROM} gives for the streams of scripts/mb-base-sse.ts: ${out} — run node scripts/mb-base-sse.ts, and where the base's tests then fail, the reader in MoonBit (libs/base/src/wire/sse.mbt) is to read as the one in TypeScript`); process.exit(1); }
+  if (was !== made) { console.error(`not what ${FROM} gives for the streams of scripts/mb-base-sse.ts: ${out} — run node scripts/pion-base-sse.ts, and where the base's tests then fail, the reader in Pion (pion/base/packages/wire/src/sse.pion) is to read as the one in TypeScript`); process.exit(1); }
 } else {
   writeFileSync(out, made);
   console.log(`${n} cases`);

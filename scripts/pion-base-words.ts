@@ -1,22 +1,23 @@
-// Writes libs/base/src/mesh/words_made.mbt from the device base's own words (client/core-ts/src/lang.zh.json and
-// lang.en.json: of no program, the peer "the server"), the keys the mesh says (`core-logic.mesh.*`), so the mesh in
-// MoonBit says what the one in TypeScript says and no word is written twice by hand. The two files are read as what
-// they are written, nothing of the core loaded. `--check` fails when the file is not what the two make
-// (scripts/check.sh runs it for a change to either side).
+// Writes pion/base/packages/mesh/src/words_made.pion from the device base's own words (client/core-ts/src/lang.zh.json
+// and lang.en.json: of no program, the peer "the server"), the keys the mesh says (`core-logic.mesh.*`), so the mesh in
+// Pion says what the one in TypeScript says and no word is written twice by hand. The two files are read as what they
+// are written, nothing of the core loaded. `--check` fails when the file is not what the two make (scripts/check.sh
+// runs it for a change to either side).
 //
 // And the other way, in either mode: every key the mesh says has words. `say` gives a key it has no words for back as
 // the key itself, so one renamed or taken out of the two files would be shown to people as `no_reply`, and nothing
-// would fail. The mesh says a key as the first argument of `say`, `failed` or `under` (libs/base/src/mesh/words.mbt,
-// error.mbt), written out as a string: each must be a key of both files, and one that is not written out is refused
-// (but the two helpers handing their own `key` on to `say`), since it cannot be held.
+// would fail. The mesh says a key as the first argument of `say`, `failed` or `under` (words.pion, error.pion), written
+// out as a string: each must be a key of both files, and one that is not written out is refused (but the helpers of
+// error.pion handing their own `key` on to `say`), since it cannot be held.
 //
-//   node scripts/mb-base-words.ts [--check]
+//   node scripts/pion-base-words.ts [--check]
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 const FROM = "client/core-ts/src";
+const MESH = "pion/base/packages/mesh/src";
 const at = (path: string) => fileURLToPath(new URL(`../${path}`, import.meta.url));
-const out = at("libs/base/src/mesh/words_made.mbt");
+const out = at(`${MESH}/words_made.pion`);
 /// The words of a language as they are written: the keys in the file's order.
 const read = new Map<string, Record<string, string>>();
 function saidIn(lang: string): Record<string, string> {
@@ -24,33 +25,34 @@ function saidIn(lang: string): Record<string, string> {
   return read.get(lang)!;
 }
 
-/// A MoonBit string of `text`.
+/// A Pion string of `text`.
 const literal = (text: string) => `"${text.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\n/g, "\\n")}"`;
-const table = (name: string, words: Record<string, string>) =>
-  `///|\nlet ${name} : Map[String, String] = {\n${Object.entries(words)
+const table = (name: string, words: Record<string, string>) => {
+  const arms = Object.entries(words)
     .filter(([key]) => key.startsWith("core-logic.mesh."))
-    .map(([key, text]) => `  ${literal(key)}: ${literal(text)},\n`)
-    .join("")}}\n`;
+    .map(([key, text], i) => `  ${i === 0 ? "if" : "} else if"} key == ${literal(key)} {\n    Some(${literal(text)})\n`)
+    .join("");
+  return `fn ${name}(key : String) -> Option[String] {\n${arms}  } else {\n    None\n  }\n}\n`;
+};
 const made =
-  `// Made by scripts/mb-base-words.ts from ${FROM}/lang.zh.json and lang.en.json (the device base's own words):\n// do not edit.\n\n` +
+  `// Made by scripts/pion-base-words.ts from ${FROM}/lang.zh.json and lang.en.json (the device base's own words):\n// do not edit.\n\n` +
   `${table("made_zh", saidIn("zh"))}\n${table("made_en", saidIn("en"))}`;
 
 if (process.argv.includes("--check")) {
   let was = "";
   try { was = readFileSync(out, "utf8"); } catch {}
-  if (was !== made) { console.error(`not what ${FROM}/lang.zh.json and lang.en.json make: ${out} — run node scripts/mb-base-words.ts`); process.exit(1); }
+  if (was !== made) { console.error(`not what ${FROM}/lang.zh.json and lang.en.json make: ${out} — run node scripts/pion-base-words.ts`); process.exit(1); }
 } else writeFileSync(out, made);
 
 // ── every key the mesh says has words ──
 
-const MESH = "libs/base/src/mesh";
 /// The one file whose functions hand a key they were given on to `say`: `failed` and `under`, their parameter `key`.
-const HANDS_ON = "error.mbt";
+const HANDS_ON = "error.pion";
 const lacking: string[] = [];
-for (const file of readdirSync(at(MESH)).filter((name) => name.endsWith(".mbt") && name !== "words_made.mbt").sort()) {
+for (const file of readdirSync(at(MESH)).filter((name) => name.endsWith(".pion") && name !== "words_made.pion").sort()) {
   // (comments blanked, each character but a newline a space, so that a place in it is the same place in the file)
-  const code = readFileSync(at(`${MESH}/${file}`), "utf8").replace(/^\s*\/\/.*$/gm, (comment) => comment.replace(/./g, " "));
-  for (const call of code.matchAll(/(\bfn\s+)?\b(say|failed|under)\(\s*("(?:[^"\\\n]|\\.)*"|[^\s,)]*)/g)) {
+  const code = readFileSync(at(`${MESH}/${file}`), "utf8").replace(/\/\/.*$/gm, (comment) => comment.replace(/./g, " "));
+  for (const call of code.matchAll(/(\bfn\s+)?(?<![\w.:])(say|failed|under)\(\s*("(?:[^"\\\n]|\\.)*"|[^\s,)]*)/g)) {
     // (its own declaration, `fn say(key : String, …`)
     if (call[1] !== undefined) continue;
     const where = `${MESH}/${file}:${code.slice(0, call.index).split("\n").length}`;
