@@ -129,6 +129,85 @@ fn failover_borrowed_serves(w : Option[World], cfg : base_codec::Json, data : St
   }
 }
 
+// Effective profile catalog after intersecting a closed-catalog `agy` profile with its last successful live check's
+// `models` (mirroring Node `sessions/config.ts` `hubConfig`). Preserves configured `agy` spellings (including thinking
+// tier variants such as `gemini-4-neon-high`) whose base family is offered by `check.models`, appends newly offered
+// check models not yet listed in `config.json`, removes `disabledModels` entries while preserving `disabled_models`
+// (so disabling every offered model trips `profile_all_models_disabled`), and clears stale or disabled `prof.model`.
+fn apply_agy_live_catalog(prof : station_drivers::Profile, runtime : String, check : Option[station_drivers::ProfileCheck]) -> station_drivers::Profile {
+  if runtime != "agy" { return prof }
+  match check {
+    Some(c) if c.state == "ok" && c.models.length() > 0 => {
+      let check_probe = station_drivers::Profile::{ ..prof, runtime: Some(station_drivers::RuntimeKind::Agy), model: None, models: c.models, disabled_models: [] }
+      let merged : Array[String] = []
+      for m in prof.models {
+        if m != "" && !merged.contains(m) && !station_drivers::profile_model_disabled_for(prof, "agy", m) && station_drivers::profile_serves_model(check_probe, Some(m)) {
+          merged.push(m)
+        }
+      }
+      for m in c.models {
+        if m != "" && !merged.contains(m) && !station_drivers::profile_model_disabled_for(prof, "agy", m) {
+          let mut seen = false
+          for kept in merged {
+            if station_sessions::same_model(kept, m) { seen = true; break }
+          }
+          if !seen { merged.push(m) }
+        }
+      }
+      let eff_model = match prof.model {
+        Some(m) if m != "" && !station_drivers::profile_model_disabled_for(prof, "agy", m) && station_drivers::profile_serves_model(check_probe, Some(m)) => Some(m)
+        _ => None
+      }
+      station_drivers::Profile::{ ..prof, model: eff_model, models: merged }
+    }
+    _ => prof
+  }
+}
+
+fn agy_all_live_models_disabled(prof_raw : station_drivers::Profile, runtime : String, check : Option[station_drivers::ProfileCheck]) -> Bool {
+  if runtime != "agy" { return false }
+  match check {
+    Some(c) if c.state == "ok" && c.models.length() > 0 =>
+    apply_agy_live_catalog(prof_raw, runtime, check).models.length() == 0
+    _ => false
+  }
+}
+
+fn agy_live_catalog_launch_refusal(
+  prof_raw : station_drivers::Profile,
+  runtime : String,
+  check : Option[station_drivers::ProfileCheck],
+  model : Option[String],
+  pinned : Bool,
+) -> Option[String] {
+  if agy_all_live_models_disabled(prof_raw, runtime, check) {
+    return Some("profile \"" + prof_raw.id + "\" has all models disabled; enable a model first")
+  }
+  if !pinned {
+    match model {
+      Some(m) if m != "" && live_check_omits_model(prof_raw, runtime, check, Some(m)) =>
+      return Some("no profile runs \"" + m + "\" on Antigravity; choose another model or account")
+      _ => ()
+    }
+  }
+  None
+}
+
+fn live_check_omits_model(prof : station_drivers::Profile, runtime : String, check : Option[station_drivers::ProfileCheck], model : Option[String], force~ : Bool = false) -> Bool {
+  if !(force || runtime == "agy") { return false }
+  match (check, model) {
+    (Some(c), Some(m)) if c.state == "ok" && c.models.length() > 0 && m != "" => {
+      let probe = if runtime == "agy" {
+        station_drivers::Profile::{ ..prof, model: None, models: c.models }
+      } else {
+        station_drivers::Profile::{ ..prof, models: c.models }
+      }
+      !station_drivers::profile_serves_model(probe, Some(m))
+    }
+    _ => false
+  }
+}
+
 fn select_profile_with_config(
   w_opt : Option[World],
   db : sql_db::Db,
@@ -173,24 +252,26 @@ fn select_profile_with_config(
   for entry in raw {
     let id = field(entry, "id")
     if id == "" || has_name(tried, id) || (listed.length() > 0 && !has_name(listed, id)) { continue }
-    let prof = match failover_profile_config(w_opt, cfg, owner.data, id, runtime) { Ok(p) => p; Err(_) => continue }
-    if !profile_allowed_in(entry, prof, ws, home) || !failover_borrowed_serves(w_opt, cfg, owner.data, id, ws, home) || (strict && !station_drivers::profile_serves_model(prof, model)) { continue }
-    if only_paid && station_drivers::billed_per_use(prof) { continue }
+    let prof_raw = match failover_profile_config(w_opt, cfg, owner.data, id, runtime) { Ok(p) => p; Err(_) => continue }
+    if !profile_allowed_in(entry, prof_raw, ws, home) || !failover_borrowed_serves(w_opt, cfg, owner.data, id, ws, home) { continue }
+    if only_paid && station_drivers::billed_per_use(prof_raw) { continue }
     if !allow_unhealthy_fallback && owner.failover.tools.is_tools_out(id, runtime, now_ms) { continue }
     let remote = match w_opt { Some(world) => owner.borrow.remote_active(world, owner.data, id); None => 0 }
     let remote_cap = match w_opt { Some(world) => owner.borrow.remote_cap(world, owner.data, id); None => None }
-    let eff_cap = match (prof.max_concurrent_sessions, remote_cap) {
+    let eff_cap = match (prof_raw.max_concurrent_sessions, remote_cap) {
       (Some(a), Some(b)) => Some(if a < b { a } else { b })
       (Some(a), None) => Some(a)
       (None, Some(b)) => Some(b)
       (None, None) => None
     }
-    if !uncapped && admit.is_none() && station_drivers::is_session_capped(prof, eff_cap, active.get(id).unwrap_or(0) + remote) { continue }
+    if !uncapped && admit.is_none() && station_drivers::is_session_capped(prof_raw, eff_cap, active.get(id).unwrap_or(0) + remote) { continue }
     let host_down = owner.borrow.is_host_unreachable(borrowed_host_of(entry))
     if host_down { down.set(id, true) }
-    let acc_key = resolve_account_key(db, prof)
+    let acc_key = resolve_account_key(db, prof_raw)
     accounts.set(id, acc_key)
     let health = candidate_health_at(db, id, Some(owner), now_ms, host_unreachable=host_down, account_key=acc_key)
+    let prof = apply_agy_live_catalog(prof_raw, runtime, health.check)
+    if strict && !station_drivers::profile_serves_model(prof, model) { continue }
     let eff_model = match model { Some(m) if m != "" => Some(m); _ => prof.model }
     let eff_model_str = eff_model.unwrap_or("")
     eff_models.set(id, eff_model_str)
@@ -202,9 +283,9 @@ fn select_profile_with_config(
       circuits.set(id, if unopened { CIRCUIT_CLOSED } else { circuit })
       match health.check {
         Some(check) if check.state == "login" || check.state == "failed" => continue
-        Some(check) if (strict || skip_known_missing) && check.state == "ok" && check.models.length() > 0 && model.is_some() && !station_drivers::profile_serves_model(station_drivers::Profile::{ ..prof, models: check.models }, model) => continue
         _ => ()
       }
+      if live_check_omits_model(prof, runtime, health.check, model, force=strict || skip_known_missing) { continue }
       let eff_quota = station_drivers::quota_for_model(health.quota, eff_model)
       if quota_is_blocked_for(health, eff_model) { continue }
       if station_drivers::quota_unavailable(health) { continue }
@@ -212,9 +293,9 @@ fn select_profile_with_config(
     } else {
       match health.check {
         Some(check) if check.state == "login" || check.state == "failed" => continue
-        Some(check) if (strict || skip_known_missing) && check.state == "ok" && check.models.length() > 0 && model.is_some() && !station_drivers::profile_serves_model(station_drivers::Profile::{ ..prof, models: check.models }, model) => continue
         _ => ()
       }
+      if live_check_omits_model(prof, runtime, health.check, model, force=strict || skip_known_missing) { continue }
       if quota_is_blocked_for(health, eff_model) { continue }
     }
     match eff_cap { Some(maximum) => caps.set(id, maximum); None => () }
@@ -333,7 +414,7 @@ fn select_profile_across_with_config(
         let mut rts = string_items(prop(entry, "runtimes"))
         if rts.length() == 0 {
           let r = field(entry, "runtime")
-          if r != "" { rts = [r] }
+          if r != "" { rts = [r] } else { rts = resolved_profile_runtimes(entry) }
         }
         for other_rt in rts {
           if other_rt == "" || has_name(seen_rt, other_rt) { continue }
@@ -368,17 +449,19 @@ fn select_profile_across(
 }
 
 fn profile_needs_preturn_failover_with_config(db : sql_db::Db, owner : TurnOwner, cfg : base_codec::Json, now_ms : Int64, rt : String, prof_id : String, model : Option[String]) -> Bool {
-  let prof = match parse_profile_config(cfg, owner.data, prof_id, rt) {
+  let prof_raw = match parse_profile_config(cfg, owner.data, prof_id, rt) {
     Ok(p) => p
     Err(_) => return true
   }
   if owner.failover.tools.is_tools_out(prof_id, rt, now_ms) { return true }
-  let health = candidate_health_at(db, prof_id, Some(owner), now_ms, account_key=resolve_account_key(db, prof))
+  let health = candidate_health_at(db, prof_id, Some(owner), now_ms, account_key=resolve_account_key(db, prof_raw))
   if health.spent { return true }
   match health.check {
     Some(check) if check.state == "login" || check.state == "failed" => return true
     _ => ()
   }
+  let prof = apply_agy_live_catalog(prof_raw, rt, health.check)
+  if agy_all_live_models_disabled(prof_raw, rt, health.check) || live_check_omits_model(prof, rt, health.check, model) { return true }
   let eff_model = match model { Some(m) if m != "" => Some(m); _ => prof.model }
   let eff_quota = station_drivers::quota_for_model(health.quota, eff_model)
   match eff_quota { Some(q) if q.state == "blocked" => return true; _ => () }
@@ -503,7 +586,7 @@ fn switch_unsupported_target(w : Option[World], db : sql_db::Db, owner : TurnOwn
     model
   } else {
     match failover_profile_config(w, cfg, owner.data, failed_profile, runtime) {
-      Ok(p) => p.model.unwrap_or("")
+      Ok(p) => apply_agy_live_catalog(p, runtime, candidate_health(db, failed_profile).check).model.unwrap_or("")
       Err(_) => ""
     }
   }
@@ -877,7 +960,10 @@ fn config_profile_for_refill(cfg : base_codec::Json, entry : base_codec::Json, d
   let mut rts = string_items(prop(entry, "runtimes"))
   if rts.length() == 0 {
     let rt_s = field(entry, "runtime")
-    if rt_s != "" { rts = [rt_s] } else { rts = [fallback_rt] }
+    if rt_s != "" { rts = [rt_s] } else {
+      let resolved = resolved_profile_runtimes(entry)
+      rts = if resolved.length() > 0 { resolved } else { [fallback_rt] }
+    }
   }
   let rt_name = if has_name(rts, fallback_rt) { fallback_rt } else { rts[0] }
   match parse_profile_config(cfg, data_dir, id, rt_name) {
@@ -921,36 +1007,65 @@ fn session_refills_at_with_config(
       let id = field(entry, "id")
       if id == "" || id == own_profile { continue }
       if listed.length() > 0 && !has_name(listed, id) { continue }
-      let prof = match config_profile_for_refill(cfg, entry, data_dir, own_runtime) {
+      let prof_raw = match config_profile_for_refill(cfg, entry, data_dir, own_runtime) {
         Some(p) => p
         None => continue
       }
-      if !profile_allowed_in(entry, prof, ws, eff_home) { continue }
+      if !profile_allowed_in(entry, prof_raw, ws, eff_home) { continue }
       if !failover_borrowed_serves(w_opt, cfg, data_dir, id, ws, eff_home) { continue }
-      if !station_drivers::profile_serves_model(prof, model) { continue }
       let remote = match (w_opt, owner) { (Some(world), Some(o)) => o.borrow.remote_active(world, o.data, id); _ => 0 }
       let remote_cap = match (w_opt, owner) { (Some(world), Some(o)) => o.borrow.remote_cap(world, o.data, id); _ => None }
-      let eff_cap = match (prof.max_concurrent_sessions, remote_cap) {
+      let eff_cap = match (prof_raw.max_concurrent_sessions, remote_cap) {
         (Some(a), Some(b)) => Some(if a < b { a } else { b })
         (Some(a), None) => Some(a)
         (None, Some(b)) => Some(b)
         (None, None) => None
       }
-      if station_drivers::is_session_capped(prof, eff_cap, active.get(id).unwrap_or(0) + remote) { continue }
+      if station_drivers::is_session_capped(prof_raw, eff_cap, active.get(id).unwrap_or(0) + remote) { continue }
       let host_down = match owner { Some(o) => o.borrow.is_host_unreachable(borrowed_host_of(entry)); None => false }
       if host_down { down.set(id, true) }
-      accounts.set(id, resolve_account_key(db, prof))
+      let account = resolve_account_key(db, prof_raw)
+      accounts.set(id, account)
       match eff_cap { Some(c) => caps.set(id, c); None => () }
       let mut rts = string_items(prop(entry, "runtimes"))
       if rts.length() == 0 {
         let rt_s = field(entry, "runtime")
-        if rt_s != "" { rts = [rt_s] } else { rts = [own_runtime] }
+        if rt_s != "" { rts = [rt_s] } else {
+          let resolved = resolved_profile_runtimes(entry)
+          rts = if resolved.length() > 0 { resolved } else { [own_runtime] }
+        }
       }
+      let mut prof = prof_raw
+      let has_agy = has_name(rts, "agy")
+      let mut agy_ok = false
+      if has_agy {
+        let health = candidate_health_at(db, id, owner, now_ms, host_unreachable=host_down, account_key=account)
+        let agy_prof = apply_agy_live_catalog(station_drivers::Profile::{ ..prof_raw, runtime: Some(station_drivers::RuntimeKind::Agy) }, "agy", health.check)
+        agy_ok = station_drivers::profile_serves_model(agy_prof, model) && !live_check_omits_model(agy_prof, "agy", health.check, model)
+        if agy_ok { prof = agy_prof }
+      }
+      let has_non_agy = rts.length() > (if has_agy { 1 } else { 0 })
+      let non_agy_ok = if has_non_agy { station_drivers::profile_serves_model(prof_raw, model) } else { false }
+      if !agy_ok && !non_agy_ok { continue }
+      let kept_rts : Array[String] = []
+      for r in rts {
+        if r == "agy" {
+          if agy_ok { kept_rts.push(r) }
+        } else if non_agy_ok {
+          kept_rts.push(r)
+        }
+      }
+      rts = kept_rts
+      if rts.length() == 0 { continue }
       rts_map.set(id, rts)
       if has_name(rts, own_runtime) {
         same.push(prof)
       } else if listed.length() == 0 {
-        across.push(prof)
+        let mut any_enabled_other = false
+        for r in rts {
+          if r != own_runtime && !has_name(disabled, r) { any_enabled_other = true; break }
+        }
+        if any_enabled_other { across.push(prof) }
       }
     }
   }

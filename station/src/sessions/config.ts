@@ -225,15 +225,27 @@ export function hubConfig(
     const service = profileService(base);
     if (allRuntimes[0] === undefined) delete base.runtime;
     const listed = allRuntimes.length > 0 ? found(String(p.id)) : null;
-    // A subscription's check lists what its account's tier runs now (Free or Pro): a model config.json names that the
-    // tier does not run (named before a downgrade) is left out, or the pool picks the account for it and its start
-    // fails. Only a check that listed models says so: an API key's or gateway's list, or none yet (not checked, or the
-    // check failed), says nothing of what it leaves out, so those still run every model named.
-    const subscription = p.access !== null && typeof p.access === "object" && p.access.kind === "subscription";
+    // A subscription's check lists what its account's tier runs now (Free or Pro), and a closed-catalog agy-only
+    // profile's check (e.g. Google Vertex AI via `agy acp`) lists the exact models available to that credential:
+    // a model config.json names that the check omits is left out, or the pool picks the account for it and its start
+    // fails. Only a check that listed models says so: other API keys' or gateways' lists, or none yet (not checked,
+    // or the check failed), say nothing of what they leave out, so those still run every model named.
+    const closedCatalog =
+      (p.access !== null && typeof p.access === "object" && p.access.kind === "subscription") ||
+      (allRuntimes.length === 1 && allRuntimes[0] === "agy");
+    const isAgy = allRuntimes.includes("agy");
+    const isDevin = allRuntimes.includes("devin");
     const allowedList = allowed(String(p.id));
-    const offered =
-      subscription && listed !== null && listed.length > 0 ? new Set((allowedList ?? listed).map(baseModelKey)) : null;
-    const named = offered === null ? models : models.filter((m) => offered.has(baseModelKey(m)));
+    const offeredSource = closedCatalog && listed !== null && listed.length > 0 ? (allowedList ?? listed) : null;
+    const offered = offeredSource !== null ? new Set(offeredSource.map(baseModelKey)) : null;
+    const offeredAgyBases = isAgy && offeredSource !== null ? new Set(offeredSource.map((m) => baseModelKey(agyBaseModel(m).model))) : null;
+    const isOffered = (m: string): boolean => {
+      if (offered === null) return true;
+      if (offered.has(baseModelKey(m))) return true;
+      if (offeredAgyBases !== null && offeredAgyBases.has(baseModelKey(agyBaseModel(m).model))) return true;
+      return false;
+    };
+    const named = offered === null ? models : models.filter(isOffered);
     const allOffered = new Map<string, string>();
     for (const m of named) {
       const k = modelKey(m);
@@ -256,8 +268,6 @@ export function hubConfig(
     }
     const disableableBases = new Set<string>();
     const disableableAgyBases = new Set<string>();
-    const isAgy = allRuntimes.includes("agy");
-    const isDevin = allRuntimes.includes("devin");
     for (const m of disableable.values()) {
       disableableBases.add(baseModelKey(m));
       if (isAgy) disableableAgyBases.add(baseModelKey(agyBaseModel(m).model));
@@ -309,7 +319,7 @@ export function hubConfig(
     // Its own default too: a session started without a model would otherwise ask the tier or a disabled model for it.
     const model = nonEmpty(p.model);
     const ownModel =
-      model !== undefined && ((offered !== null && !offered.has(baseModelKey(model))) || isDisabledEntry(model))
+      model !== undefined && (!isOffered(model) || isDisabledEntry(model))
         ? undefined
         : model;
     const runs: string[] = [];
