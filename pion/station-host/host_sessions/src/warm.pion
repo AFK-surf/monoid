@@ -255,6 +255,18 @@ fn warm_spawn_params(binary : String, runners : String, id : String, spec : stat
   (argv, options)
 }
 
+fn warm_unstarted_stop_reason(leaving : Bool) -> String {
+  if leaving { "station stopped" } else { "agent stopped" }
+}
+
+fn warm_queued_drain_reason(leaving : Bool) -> String {
+  if leaving { "station stopped" } else { "runner closed" }
+}
+
+fn warm_attach_cancel_error(raw : String, leaving : Bool) -> String {
+  if leaving && raw == "agent stopped" { "station stopped" } else { raw }
+}
+
 fn warm_session_run(
   stop : host_runtime::CancelToken,
   leave : host_runtime::CancelToken,
@@ -263,11 +275,12 @@ fn warm_session_run(
   told : Channel[String],
   wait_next : () -> Bool,
   recv_next : () -> Option[WarmTurn],
+  stop_box : () -> Unit,
   release_inbox : (host_runtime::Mailbox[String]) -> Unit,
   leave_link : () -> Unit,
   close_link : () -> Bool,
   retry_open~ : Bool = false,
-) -> (WarmSessionResult, Bool) {
+) -> (WarmSessionResult, Bool, Bool) {
   let mut unstarted : Option[WarmTurn] = Some(first)
   let mut first_turn = true
   while !host_runtime::cancelled(stop) {
@@ -291,7 +304,7 @@ fn warm_session_run(
       Err(e) if retry_open && first_turn && agy_retryable_open_error(e) && !(agent.leavable)() && !host_runtime::cancelled(stop) && !host_runtime::cancelled(leave) => {
         let _ = (agent.close)(false)
         let exited = close_link()
-        return (WarmSessionResult::RetryOpen(e, t), exited)
+        return (WarmSessionResult::RetryOpen(e, t), false, exited)
       }
       _ => ()
     }
@@ -310,33 +323,43 @@ fn warm_session_run(
     if !wait_next() || host_runtime::cancelled(stop) { break }
     match recv_next() { Some(req) => unstarted = Some(req); None => break }
   }
-  // If `stop` tripped before `first` (or a turn just popped from `box`) began, always report `Request::Ended` so the
-  // session never stays stuck at `running=1` with an open turn row.
+  stop_box()
+  // If `stop` tripped before `first` or any turn queued in `box` began, always report `Request::Ended` so the
+  // session never stays stuck at `running=1` with an open turn row, and never leave the runner alive when an
+  // unstarted turn was aborted on handover (else a successor adopting the left runner would follow that open
+  // turn with an empty prompt on an idle process that never received it).
   let mut had_unstarted_turn = false
-  match unstarted {
-    Some(t) => {
-      t.input.inbox.stop()
-      if t.warm_only {
-        release_inbox(t.input.inbox)
-      } else {
-        had_unstarted_turn = true
-        let why = if host_runtime::cancelled(leave) { "station stopped" } else { "agent stopped" }
-        let _ = t.input.report(Request::Ended(t.input.key, t.input.turn, Some(why), TurnFailKind::Other))
-      }
+  let finish_unstarted = fn(t : WarmTurn) -> Unit {
+    t.input.inbox.stop()
+    if t.warm_only {
+      release_inbox(t.input.inbox)
+    } else {
+      had_unstarted_turn = true
+      let why = warm_unstarted_stop_reason(host_runtime::cancelled(leave))
+      let _ = t.input.report(Request::Ended(t.input.key, t.input.turn, Some(why), TurnFailKind::Other))
     }
+  }
+  match unstarted {
+    Some(t) => finish_unstarted(t)
     None => ()
   }
-  let left = host_runtime::cancelled(leave) && (agent.leavable)() && !(had_unstarted_turn && first_turn)
+  while true {
+    match recv_next() {
+      Some(t) => finish_unstarted(t)
+      None => break
+    }
+  }
+  let left = host_runtime::cancelled(leave) && (agent.leavable)() && !had_unstarted_turn
   let said = (agent.close)(left)
   if left { let _ = told.send(said) }
   let exited = if left { leave_link(); false } else { close_link() }
-  (WarmSessionResult::Done(Ok(())), exited)
+  (WarmSessionResult::Done(Ok(())), left, exited)
 }
 
-fn warm_session(w : World, link : RunnerSocket, stop : host_runtime::CancelToken, leave : host_runtime::CancelToken, box : host_runtime::Mailbox[WarmTurn], first : WarmTurn, agent : WarmAgent, told : Channel[String], retry_open~ : Bool = false) -> (WarmSessionResult, Bool) {
+fn warm_session(w : World, link : RunnerSocket, stop : host_runtime::CancelToken, leave : host_runtime::CancelToken, box : host_runtime::Mailbox[WarmTurn], first : WarmTurn, agent : WarmAgent, told : Channel[String], retry_open~ : Bool = false) -> (WarmSessionResult, Bool, Bool) {
   let reactor : Result[host_runtime::Reactor[Int],String] = host_runtime::Reactor::open(w,stop)
-  let wait = match reactor { Ok(r) => r; Err(err) => { let _ = (agent.close)(false); let exited = link.close(w); return (WarmSessionResult::Done(Err(err)), exited) } }
-  if !wait.add(w,box.fd,1,net::EV_READ) { wait.close(w); let _ = (agent.close)(false); let exited = link.close(w); return (WarmSessionResult::Done(Err("cannot register warm runner")), exited) }
+  let wait = match reactor { Ok(r) => r; Err(err) => { let _ = (agent.close)(false); let exited = link.close(w); return (WarmSessionResult::Done(Err(err)), false, exited) } }
+  if !wait.add(w,box.fd,1,net::EV_READ) { wait.close(w); let _ = (agent.close)(false); let exited = link.close(w); return (WarmSessionResult::Done(Err("cannot register warm runner")), false, exited) }
   let res = warm_session_run(
     stop,
     leave,
@@ -345,6 +368,7 @@ fn warm_session(w : World, link : RunnerSocket, stop : host_runtime::CancelToken
     told,
     fn() -> Bool { wait.wait(w, -1).is_ok() },
     fn() -> Option[WarmTurn] { box.receive() },
+    fn() -> Unit { box.stop() },
     fn(inbox : host_runtime::Mailbox[String]) -> Unit { inbox.release(w) },
     fn() -> Unit { link.leave(w) },
     fn() -> Bool { link.close(w) },
@@ -412,6 +436,7 @@ fn read_runners_dir_strict(runners : String) -> Result[Array[String], String] {
 
 enum SpawnedOutcome {
   AttachedLink(Bool)
+  LeftLink
   NaturalEof
   ForcedKill
 }
@@ -420,6 +445,8 @@ fn finalize_spawned_exit(outcome : SpawnedOutcome, child_waited : Bool, runners 
   match outcome {
     // Never overwrite real daemon exit confirmation with launcher `child_wait` status.
     AttachedLink(link_exited) => link_exited
+    // Warm runner intentionally left alive for the successor station on handover.
+    LeftLink => false
     // Handshaking parent exited naturally before emitting `ready`: confirm child waited and no residual `.json`.
     NaturalEof => child_waited && end_left_runner_hard(runners, id).is_ok()
     // Forced-killed a stuck non-ready parent: fail closed (`false`) so `owner.left` + disk scan catch any delayed `.json`.
@@ -436,32 +463,30 @@ fn spawned(w : World, runners : String, id : String, argv : Array[String], optio
   let (ran, outcome) = match runner_attach_ex(w,child,stop) {
     Attached(link) => match agent_of(link) {
       Ok(agent) => {
-        let (r, ex) = warm_session(w,link,stop,leave,box,first,agent,told,retry_open=retry_open)
-        (r, SpawnedOutcome::AttachedLink(ex))
+        let (r, left, ex) = warm_session(w,link,stop,leave,box,first,agent,told,retry_open=retry_open)
+        (r, if left { SpawnedOutcome::LeftLink } else { SpawnedOutcome::AttachedLink(ex) })
       }
-      Err(e) => { let ex = link.close(w); (WarmSessionResult::Done(Err(e)), SpawnedOutcome::AttachedLink(ex)) }
+      Err(e) => {
+        let ex = link.close(w)
+        (WarmSessionResult::Done(Err(warm_attach_cancel_error(e, host_runtime::cancelled(leave)))), SpawnedOutcome::AttachedLink(ex))
+      }
     }
     CancelledAttached(link) => {
       // Cancel drain received `ready`: immediately close the real daemon and use its exit confirmation!
       let ex = link.close(w)
-      (WarmSessionResult::Done(Err("agent stopped")), SpawnedOutcome::AttachedLink(ex))
+      (WarmSessionResult::Done(Err(warm_unstarted_stop_reason(host_runtime::cancelled(leave)))), SpawnedOutcome::AttachedLink(ex))
     }
     NaturalEof(e) => (WarmSessionResult::Done(Err(e)), SpawnedOutcome::NaturalEof)
-    TimedOut(e) => (WarmSessionResult::Done(Err(e)), SpawnedOutcome::ForcedKill)
+    TimedOut(e) => (WarmSessionResult::Done(Err(warm_attach_cancel_error(e, host_runtime::cancelled(leave)))), SpawnedOutcome::ForcedKill)
   }
   // (left running as the station stops, for the next process: neither ended nor waited for)
   let mut child_waited = false
-  let ran_ok = match ran { Done(Ok(_)) => true; _ => false }
-  if !host_runtime::cancelled(leave) || !ran_ok {
+  if !(outcome is LeftLink) {
     let _ = proc::child_kill_tree(w,child)
     child_waited = proc::child_wait(w,child).is_ok()
   }
   proc::child_close(w,child)
-  let exited = if host_runtime::cancelled(leave) && ran_ok {
-    false
-  } else {
-    finalize_spawned_exit(outcome, child_waited, runners, id)
-  }
+  let exited = finalize_spawned_exit(outcome, child_waited, runners, id)
   (ran, exited)
 }
 
@@ -812,16 +837,19 @@ fn warm_start(w : World, s : Scope, owner : TurnOwner, row : Map[String,base_cod
         let why = if !prev_ok { "previous runner did not exit" } else if host_runtime::cancelled(leave) { "station stopped" } else { "agent stopped" }
         let _ = first.input.report(Request::Ended(key,first.input.turn,Some(why),TurnFailKind::Other))
       }
-      match box.receive() {
-        Some(left) => {
-          left.input.inbox.stop()
-          if left.warm_only {
-            left.input.inbox.release(w)
-          } else {
-            let _ = left.input.report(Request::Ended(key,left.input.turn,Some("runner closed"),TurnFailKind::Other))
+      let drain_why = warm_queued_drain_reason(host_runtime::cancelled(leave))
+      while true {
+        match box.receive() {
+          Some(left) => {
+            left.input.inbox.stop()
+            if left.warm_only {
+              left.input.inbox.release(w)
+            } else {
+              let _ = left.input.report(Request::Ended(key,left.input.turn,Some(drain_why),TurnFailKind::Other))
+            }
           }
+          None => break
         }
-        None => ()
       }
       box.release(w)
       let retry_left = !early_exited && !host_runtime::cancelled(leave)
@@ -837,13 +865,13 @@ fn warm_start(w : World, s : Scope, owner : TurnOwner, row : Map[String,base_cod
         let r_proxied = if spec.runtime is Agy { agy_runner_transport(json_under(runners,id + ".json"), spec) } else { None }
         match warm_agent(w,spec,id,link,first,stop,leave,true,said,env,true,runner_proxied=r_proxied,profile_id=profile_id) {
           Ok(agent) => {
-            let (ws, ex) = warm_session(w,link,stop,leave,box,first,agent,told)
+            let (ws, _left, ex) = warm_session(w,link,stop,leave,box,first,agent,told)
             match ws {
               Done(r) => (r, ex, first)
               RetryOpen(e, rt) => (Err(e), ex, rt)
             }
           }
-          Err(e) => { let ex = link.close(w); (Err(e), ex, first) }
+          Err(e) => { let ex = link.close(w); (Err(warm_attach_cancel_error(e, host_runtime::cancelled(leave))), ex, first) }
         }
       }
       SpawnFresh => run_agy_spawn_retries(
@@ -878,8 +906,31 @@ fn warm_start(w : World, s : Scope, owner : TurnOwner, row : Map[String,base_cod
     if exited { forget_who(runners,id) }
     host_runtime::cancel(stop)
     box.stop()
-    match result { Err(e) => { let _ = active_turn.input.report(Request::Ended(key,active_turn.input.turn,Some(e),if refused[0] { agy_open_fail_kind(e) } else { TurnFailKind::Other })) }; Ok(_) => () }
-    match box.receive() { Some(left) => { let _ = left.input.report(Request::Ended(key,left.input.turn,Some("runner closed"),TurnFailKind::Other)) }; None => () }
+    match result {
+      Err(e) => {
+        active_turn.input.inbox.stop()
+        if active_turn.warm_only {
+          active_turn.input.inbox.release(w)
+        } else {
+          let _ = active_turn.input.report(Request::Ended(key,active_turn.input.turn,Some(e),if refused[0] { agy_open_fail_kind(e) } else { TurnFailKind::Other }))
+        }
+      }
+      Ok(_) => ()
+    }
+    let drain_why = warm_queued_drain_reason(host_runtime::cancelled(leave))
+    while true {
+      match box.receive() {
+        Some(left) => {
+          left.input.inbox.stop()
+          if left.warm_only {
+            left.input.inbox.release(w)
+          } else {
+            let _ = left.input.report(Request::Ended(key,left.input.turn,Some(drain_why),TurnFailKind::Other))
+          }
+        }
+        None => break
+      }
+    }
     box.release(w)
     let retry_left = !exited && !host_runtime::cancelled(leave)
     let _ = joined.send(exited)
