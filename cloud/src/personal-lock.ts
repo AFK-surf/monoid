@@ -3,18 +3,8 @@
 // not fork and a second genesis never silently overwrites an active lock, while still never being trusted for safety:
 // every entry must be signed by a device on the lock (`personFold`), and devices and stations verify entries locally
 // and pin monotonically.
-import { ml_dsa87 } from "@noble/post-quantum/ml-dsa.js";
-import { type Entry, entryHash, personFold, verifyMlDsa87With } from "../../shared/lock.ts";
+import { type Entry, entryHash, personFold } from "../../shared/lock.ts";
 import type { LockHead } from "./types.ts";
-
-// Cloudflare workerd's `node:crypto` does not implement OpenSSL 3.5 ML-DSA-87 SPKI; verify with audited `@noble/post-quantum`.
-verifyMlDsa87With((publicKey, signature, message) => {
-  try {
-    return ml_dsa87.verify(signature, message, publicKey);
-  } catch {
-    return false;
-  }
-});
 
 export type PersonalEntry = { v: 1; ws: string; seq: number; prev: string | null; at: number; kind: string; body: any; sig: any };
 

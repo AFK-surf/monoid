@@ -11,20 +11,10 @@
 // different entries at one place while the cloud took the one that lost, the cloud follows them once one of them gives
 // it theirs: its head is theirs again, and what comes after it is taken (before, it refused every entry after their
 // head for good, and the core, which reads a lock again as the cloud's view of it moves, never did).
-import { ml_dsa87 } from "@noble/post-quantum/ml-dsa.js";
 export { apply, canonical, fold, genesis, lockResetMessage, parseLockResetReceipt, shortCode, type Entry, type LockResetReceipt, type LockState } from "../../shared/lock.ts";
-import { apply, asEntry as stationAsEntry, entryHash as stationEntryHash, genesis, lockChain, signer, verifyMlDsa87With, type Entry, type LockState } from "../../shared/lock.ts";
+import { apply, asEntry as stationAsEntry, entryHash as stationEntryHash, genesis, lockChain, signer, type Entry, type LockState } from "../../shared/lock.ts";
 import { type Kept, type LogRules, keep } from "../../shared/log-keep.ts";
 export { ASIDE_MOST } from "../../shared/log-keep.ts";
-
-// Cloudflare workerd's `node:crypto` does not implement OpenSSL 3.5 ML-DSA-87 SPKI; verify with audited `@noble/post-quantum`.
-verifyMlDsa87With((publicKey, signature, message) => {
-  try {
-    return ml_dsa87.verify(signature, message, publicKey);
-  } catch {
-    return false;
-  }
-});
 
 export type LockEntry = { v: 1; ws: string; seq: number; prev: string | null; at: number; kind: string; body: unknown; sig: unknown };
 
