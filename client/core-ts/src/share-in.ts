@@ -31,7 +31,7 @@ export type Target = { station: string; id?: string };
 /// A link in what is shared: parentheses in the address stay, but an unmatched closer or CJK/full-width
 /// sentence punctuation belongs to the words around it.
 function sharedLink(source: string): { url: string; index: number } | null {
-  const m = /https?:\/\/[^\s<>"'（(）)【】「」『』《》〈〉。，、；：！？“”‘’][^\s<>"'（）【】「」『』《》〈〉。，、；：！？“”‘’]*/i.exec(source);
+  const m = /https?:\/\/[^\s<>"'（(）)【】「」『』《》〈〉。，、；：！？“”‘’][^\s<>"'（）【】「」『』《》〈〉。，、；：！？“”‘’]*/i.exec(source); // non-ui: URL punctuation boundary matcher
   if (m === null) return null;
   let depth = 0, url = m[0];
   for (let i = 0; i < url.length; i++) {

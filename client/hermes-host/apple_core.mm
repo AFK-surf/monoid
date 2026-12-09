@@ -1884,7 +1884,6 @@ void mb_core_stop(void) {
     std::lock_guard<std::mutex> alone_lock(alone_mutex);
     core_stop_now();
     C.alone = false;
-    C.alone_users = 0;
   }, [](const char *what) { fprintf(stderr, "[core] stop: %s\n", what); });
 }
 
@@ -1897,7 +1896,6 @@ extern "C" int mb_core_start_alone(const char *data_dir, const char *cloud_origi
     if (!C.running) {
       core_start_now(data_dir, cloud_origin, beta, nullptr, nullptr);
       C.alone = C.running;
-      C.alone_users = 0;
     }
     if (C.running) {
       C.alone_users++;
@@ -2006,8 +2004,7 @@ static const char *ios_core_data_dir(void) {
 
 // How long a push's work may take: iOS gives a woken app about 30 s, and suspends or ends one that has not said it is done.
 static const int64_t PUSH_BRING_NS = 25 * NSEC_PER_SEC;
-// Pushes being brought (main thread): the core started for them goes once the last is done.
-// Push notifications bring one session's latest updates while the app is not open.
+// Push notifications bring one session's latest updates while the app is not open (active leases counted in C.alone_users under alone_mutex).
 
 // Whether the core's files can be read: not before the device's first unlock, when a core started would find its
 // database and Keychain closed and take them for empty. An empty directory has no account to bring anything for.

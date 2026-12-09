@@ -167,34 +167,60 @@ fn hub_new_dialog(core : settings::Core, here : settings::Here) -> Unit {
             // latest answer's ask goes out (`poll_gen`), quietly: the dialog's buttons are not held for it; `poll_tick`
             // re-arms the timer even when the Hub returns the same waiting payload or hits a transient error)
             let poll_tick : signals::Signal[Int] = signals::signal(0, same=fn(a, b) { a == b })
+            let err_streak : signals::Ref[Int] = signals::ref_new(0)
+            let last_reg : signals::Ref[String] = signals::ref_new("")
             b.reacts(fn() { (registration.get(), poll_tick.get()) }, fn(pair) {
               let r = pair.0
               poll_gen.set(poll_gen.untracked() + 1)
               if r is Some(_) && hub_scan_waits(settings::text(r, "state")) && settings::text(r, "error") == "" {
                 let at = settings::text(r, "id")
+                if at != last_reg.v {
+                  last_reg.v = at
+                  err_streak.v = 0
+                }
                 let gen = poll_gen.untracked()
-                b.at_moment(b.logic_at() + hub_scan_poll_ms, fn() {
-                  if reg_id() == at && poll_gen.untracked() == gen && !busy.untracked() && !polling.untracked() {
-                    polling.set(true)
-                    (core.call)("connect.hubAdmin", hub_params(here.workspace, "", [
-                      ("kind", settings::str(kind.untracked())), ("action", settings::str("register.status")),
-                      ("params", settings::obj([("id", settings::str(at))])),
-                    ]), fn(res) {
-                      polling.set(false)
-                      if reg_id() != at || poll_gen.untracked() != gen {
-                        return
-                      }
-                      match res {
-                        Ok(result) => {
-                          registration.set(Some(result))
-                          if hub_scan_waits(settings::text(Some(result), "state")) && settings::text(Some(result), "error") == "" {
-                            poll_tick.set(poll_tick.untracked() + 1)
-                          }
-                        }
-                        Err(_) => poll_tick.set(poll_tick.untracked() + 1)
-                      }
-                    })
+                let mut delay = hub_scan_poll_ms
+                let mut step = 0
+                while step < err_streak.v && delay < 30000.0 {
+                  delay = delay * 2.0
+                  step = step + 1
+                }
+                if delay > 30000.0 {
+                  delay = 30000.0
+                }
+                b.at_moment(b.logic_at() + delay, fn() {
+                  if reg_id() != at || poll_gen.untracked() != gen {
+                    return
                   }
+                  if busy.untracked() || polling.untracked() {
+                    poll_tick.set(poll_tick.untracked() + 1)
+                    return
+                  }
+                  polling.set(true)
+                  (core.call)("connect.hubAdmin", hub_params(here.workspace, "", [
+                    ("kind", settings::str(kind.untracked())), ("action", settings::str("register.status")),
+                    ("params", settings::obj([("id", settings::str(at))])),
+                  ]), fn(res) {
+                    polling.set(false)
+                    if reg_id() != at || poll_gen.untracked() != gen {
+                      return
+                    }
+                    match res {
+                      Ok(result) => {
+                        err_streak.v = 0
+                        registration.set(Some(result))
+                        if hub_scan_waits(settings::text(Some(result), "state")) && settings::text(Some(result), "error") == "" {
+                          poll_tick.set(poll_tick.untracked() + 1)
+                        }
+                      }
+                      Err(_) => {
+                        if err_streak.v < 4 {
+                          err_streak.v = err_streak.v + 1
+                        }
+                        poll_tick.set(poll_tick.untracked() + 1)
+                      }
+                    }
+                  })
                 }, loc="src/sfpages/hub_connect_create.pion@stillfail")
                 |> ignore
               }

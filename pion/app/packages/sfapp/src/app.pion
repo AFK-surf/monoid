@@ -167,8 +167,8 @@ fn pages_shell(src : sfbase::Source, wide : Bool, window_width : Double, now : (
       if wide {
         sfdesk::pick_job(job_id)
         sfdesk::side_tab_open(s, r, "jobs")
-      } else {
-        detail_where(s, false, r, "jobs")
+      } else if job_id != "" {
+        open_job(s, r, job_id)
       }
     },
     beside: fn(tab, full) { beside_where(src, wide, tab, full) },

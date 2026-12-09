@@ -360,9 +360,20 @@ test "P1-16: Hub Feishu QR scan polling re-arms past 3s on identical waiting res
   t.tap_text(sf::t("web-pages.connect.hub.showQr"))
   t.frame()
   t.run_for(hub_scan_poll_ms + 50.0)
+  if polls.v != 1 {
+    panic("expected 1st poll at 3s, got " + polls.v.to_string())
+  }
   t.run_for(hub_scan_poll_ms + 50.0)
+  if polls.v != 2 {
+    panic("expected 2nd poll at 6s after identical waiting response, got " + polls.v.to_string())
+  }
+  // Poll #2 returned Err -> exponential backoff (2x = 6s) must hold off at +3s and fire by +6s.
+  t.run_for(hub_scan_poll_ms + 50.0)
+  if polls.v != 2 {
+    panic("expected Err backoff to wait beyond 3s before 3rd poll, got " + polls.v.to_string())
+  }
   t.run_for(hub_scan_poll_ms + 50.0)
   if polls.v < 3 {
-    panic("expected >= 3 hub register.status polls across identical waiting and transient Err, got " + polls.v.to_string())
+    panic("expected >= 3 hub register.status polls after backoff window, got " + polls.v.to_string())
   }
 }

@@ -533,11 +533,9 @@ fn share_sheet_node(v : view::View, src : sfbase::Source) -> Unit {
           p.box(fn(b) {
             sf::style_node(b, fn() { open_app_box() }, loc="src/sfapp/share.pion@stillfail")
             sf::presses_node(b, fn() {
-              release_shared_files(src, share_in.files.untracked())
-              share_in.files.set([])
-              share_in.shared.set(Option::None)
+              share_files_handed.v = false
               share_in.raised.set(false)
-              share_sinking.v = false
+              share_sinking.v = true
               lower_sheet()
               ui::over_done(open_app=true)
             })
