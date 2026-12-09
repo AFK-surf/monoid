@@ -54,7 +54,7 @@ function standing(chain: readonly RevocationEntry[]) {
 
 /// True where `next` goes on from `kept` (nothing of it left), or, branching off it, brings back no device or web page
 /// `kept` took off and is not on again, and holds no entry after the fork signed by such a device.
-export function preservesRevocations(kept: readonly RevocationEntry[], next: readonly RevocationEntry[], hashOf: (e: RevocationEntry) => string): boolean {
+export function preservesRevocations<E extends RevocationEntry>(kept: readonly E[], next: readonly E[], hashOf: (e: E) => string): boolean {
   let fork = 0;
   while (fork < kept.length && fork < next.length && hashOf(kept[fork]!) === hashOf(next[fork]!)) fork++;
   if (fork >= kept.length) return true;
