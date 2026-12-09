@@ -860,3 +860,26 @@ test "transcript: a session's threads keep their last, read and unread through t
     _ => tr_must(false, "a value said")
   }
 }
+
+test "transcript: a session's detail a history batch brings keeps its threads, their marks said by the session topic" {
+  let rt = effect::Runtime::new()
+  let station = TrStation::new()
+  let (core, sim) = tr_core(rt, station)
+  sim.sessions.set(tr_st() + ":k1", "{\"key\":\"k1\",\"runtime\":\"claude\",\"process\":\"running\",\"pending\":0,\"turns\":0}")
+  let thread = "{\"id\":8,\"surface\":\"chat\",\"channel\":\"c\",\"threadTs\":\"2\",\"createdAt\":6,\"sessions\":[],\"last\":20,\"read\":20,\"unread\":0,\"people\":[]}"
+  let body = match base_codec::json_parse("{\"session\":{\"key\":\"k1\"},\"turns\":[],\"threads\":[" + thread + "]}") {
+    base_codec::JsonParseResult::Ok(v) => v
+    _ => panic("its body")
+  }
+  // (as `#history` puts in a session's detail: `#took`, its threads kept as `setDetail` keeps them)
+  let _ = core.history_apply(tr_st(), HistoryRead::Detail("k1", history_session_path("k1")), 200, body)
+  tr_must(sim.threads.get(tr_st() + ":8").is_some(), "its thread kept as the batch brought it")
+  let t = protocol::Topic::{ name: "session", params: [("station", base_codec::json_str(tr_st())), ("key", base_codec::json_str("k1"))] }
+  match core.evaluate_view_topic(0L, t) {
+    Some(protocol::CoreEvent::Value(_, v, _)) => {
+      let said = base_codec::json_stringify(v)
+      tr_must(said.contains("\"id\":8") && said.contains("\"last\":20") && said.contains("\"read\":20") && said.contains("\"unread\":0"), "the topic says its thread whole: " + said)
+    }
+    _ => tr_must(false, "a value said")
+  }
+}
