@@ -346,7 +346,7 @@ fn test_delete_session_worktrees_transcripts_and_usage_flush(w : World, base : S
   let ready2 : Channel[Bool] = Channel::new(1)
   let stop_actor2 = host_runtime::CancelToken::new()
   let plane2 = host_mesh::PlaneInbox::new()
-  let empty_done : Channel[String] = Channel::new(8)
+  let empty_done : host_runtime::BoundedChan[String] = host_runtime::BoundedChan::new(8)
   let outcome2 : Channel[Result[Unit, String]] = Channel::new(1)
   scope(w, fn(s : Scope) -> Unit {
     let data_c = data
@@ -397,6 +397,7 @@ fn test_delete_session_worktrees_transcripts_and_usage_flush(w : World, base : S
       }
       Ok(())
     })()
+    empty_done.close()
     host_runtime::cancel(stop_actor2)
     req_box2.stop()
     host_sessions::wake()
