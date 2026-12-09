@@ -27,6 +27,8 @@ test "用量 and 价目表 made once wide and on the tape: what each holds the t
     }
     let share = collections::arr_filter(t.semantics(), fn(s) { s.role == view::Role::Button && s.label == sf::t("web-main.stations.shareCard") && !s.hidden })
     if !(share.length() == 1) { panic("assert_eq failed at usage_wide_made_wbtest.mbt:16: its share at \{at}") }
+    let export_btn = collections::arr_filter(t.semantics(), fn(s) { s.role == view::Role::Button && s.label == sf::t("web-main.usage.exportCsv") && !s.hidden })
+    if !(export_btn.length() == 1) { panic("assert_eq failed: expected 1 export CSV button at \{at}, got \{export_btn.length()}") }
     match t.rect_of("7 天") {
       Some((_, dy, _, dh)) => {
 

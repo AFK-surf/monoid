@@ -145,11 +145,39 @@ fn sh_walk(v : base_codec::Json, ty : SchTy, tolerant : Bool) -> Walked {
     SchTy::Vec(inner) =>
     match v {
       base_codec::Json::Arr(xs) => {
-        if xs.length() == 0 {
+        let n = xs.length()
+        if n == 0 {
           return Walked::Fits(v)
         }
-        let out : Array[base_codec::Json] = Array::with_capacity(xs.length())
-        for i in 0..<xs.length() {
+        match inner {
+          SchTy::Prim("String") => {
+            let mut all_ok = true
+            for i in 0..<n {
+              if !(xs[i] is base_codec::Json::Str(_)) {
+                all_ok = false
+                break
+              }
+            }
+            if all_ok {
+              return Walked::Fits(v)
+            }
+          }
+          SchTy::Prim("f64") | SchTy::Prim("f32") => {
+            let mut all_ok = true
+            for i in 0..<n {
+              if !(xs[i] is base_codec::Json::Num(_, _)) {
+                all_ok = false
+                break
+              }
+            }
+            if all_ok {
+              return Walked::Fits(v)
+            }
+          }
+          _ => ()
+        }
+        let out : Array[base_codec::Json] = Array::with_capacity(n)
+        for i in 0..<n {
           match sh_walk(xs[i], inner, tolerant) {
             Walked::Fits(x) => out.push(x)
             Walked::Unknown => ()
@@ -332,26 +360,41 @@ fn sh_walk_struct(fs : Array[(String, base_codec::Json)], fields : Array[SchFiel
     Some((_, other)) => return other
     None => ()
   }
-  let out : Array[(String, base_codec::Json)] = Array::with_capacity(nf)
+  let mut out_cap = 0
   for j in 0..<nf {
-    let f = fields[j]
-    let value = match found[j] {
-      Some(y) => y
-      None =>
-      if f.dflt || all_default {
-        sch_default(f.ty)
-      } else {
-        match f.ty {
-          SchTy::Opt(_) => base_codec::Json::Null
-          _ => return Walked::Wrong
+    match found[j] {
+      Some(base_codec::Json::Null) => if !fields[j].skip_none { out_cap += 1 }
+      Some(_) => out_cap += 1
+      None => if !fields[j].skip_none { out_cap += 1 }
+    }
+  }
+  let out : Array[(String, base_codec::Json)] = Array::with_capacity(out_cap)
+  for j in 0..<nf {
+    match found[j] {
+      Some(base_codec::Json::Null) => if fields[j].skip_none { continue } else { out.push((fields[j].name, base_codec::Json::Null)) }
+      Some(y) => out.push((fields[j].name, y))
+      None => {
+        if fields[j].skip_none && !fields[j].dflt && !all_default {
+          match fields[j].ty {
+            SchTy::Opt(_) => continue
+            _ => return Walked::Wrong
+          }
         }
+        let value = if fields[j].dflt || all_default {
+          sch_default(fields[j].ty)
+        } else {
+          match fields[j].ty {
+            SchTy::Opt(_) => base_codec::Json::Null
+            _ => return Walked::Wrong
+          }
+        }
+        match value {
+          base_codec::Json::Null => if fields[j].skip_none { continue }
+          _ => ()
+        }
+        out.push((fields[j].name, value))
       }
     }
-    match value {
-      base_codec::Json::Null => if f.skip_none { continue }
-      _ => ()
-    }
-    out.push((f.name, value))
   }
   Walked::Fits(base_codec::json_obj(out))
 }

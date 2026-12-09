@@ -446,7 +446,11 @@ test "用量 of a workspace spread over stations, as the core makes it and shape
     // a multi-line subtitle in the breakdown stays whole across the row's width while share and cost sit on the title's line
     t.click(.Radio, label="账号")
     t.run_for(ui::move_most_ms)
-    match (usage_middle_of(t, "team@cue.surf"), usage_middle_of(t, "49%"), usage_middle_of(t, "$755")) {
+    let cost_y = match collections::arr_search_by(t.words(), fn(x) { x.0 == "$755" }) {
+      Some(i) => Some(t.words()[i].2 + t.words()[i].4 / 2.0)
+      None => Option::None
+    }
+    match (usage_middle_of(t, "team@cue.surf"), usage_middle_of(t, "49%"), cost_y) {
       (Some(ty), Some(py), Some(cy)) => { if !((ty - py).abs() < 1.0 && (ty - cy).abs() < 1.0) { panic("assertion failed at usage_wbtest.mbt:470: \{at}: title \{dmath::format_double_shortest(ty)}, share \{dmath::format_double_shortest(py)}, cost \{dmath::format_double_shortest(cy)}") } }
       _ => { panic("abort: fail at usage_wbtest.mbt:471: \{at}: no account title, share or cost") }
     }
@@ -1220,5 +1224,148 @@ test "用量: workload scrub over Today future unobserved bucket shows em-dash i
   let quiet_single = wl_station_scrub_display(observed_quiet, 0, sv, true)
   if !(quiet_single.0 == sf::t("core-views.usage.workload.avg") + " 0") {
     panic("observed quiet single-station bucket must keep avg 0, got " + quiet_single.0)
+  }
+}
+
+///|
+test "usage: costSplit pills, profiles billing tags, and top-bar Export CSV button with error toast" {
+  usage_reset()
+  let usage_json = codec::Json::Object(collections::ordered_map_from_array([
+    ("split", codec::Json::String("profiles")),
+    ("wait", codec::Json::Object(collections::ordered_map_from_array([("reading", codec::Json::False), ("failing", codec::Json::Array([])), ("empty", codec::Json::False)]))),
+    ("empty", codec::Json::False),
+    ("costSplit", codec::Json::Object(collections::ordered_map_from_array([
+      ("api", codec::Json::Object(collections::ordered_map_from_array([("cost", codec::Json::Number(34.0, Option::None)), ("costText", codec::Json::String("$34")), ("calls", codec::Json::Number(412.0, Option::None))]))),
+      ("subscription", codec::Json::Object(collections::ordered_map_from_array([("cost", codec::Json::Number(84.0, Option::None)), ("costText", codec::Json::String("$84")), ("calls", codec::Json::Number(1004.0, Option::None))]))),
+    ]))),
+    ("tiles", codec::Json::Array([
+      codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("折合费用")), ("value", codec::Json::String("$118")), ("change", codec::Json::Null), ("sub", codec::Json::String("含真实 API 费用与订阅折算估算，订阅账号不实际扣费"))])),
+    ])),
+    ("versus", codec::Json::String("比前 7 天")),
+    ("period", codec::Json::String("近 7 天")),
+    ("series", codec::Json::Array([])),
+    ("daily", codec::Json::Array([
+      codec::Json::Object(collections::ordered_map_from_array([
+        ("day", codec::Json::String("2026-10-02")),
+        ("label", codec::Json::String("今天")),
+        ("cost", codec::Json::Number(118.0, Option::None)),
+        ("costText", codec::Json::String("$118")),
+        ("name", codec::Json::String("今天")),
+        ("tick", codec::Json::String("今天")),
+        ("shares", codec::Json::Array([])),
+        ("partsText", codec::Json::Array([])),
+      ])),
+    ])),
+    ("many", codec::Json::False),
+    ("top", codec::Json::Number(120.0, Option::None)),
+    ("lists", codec::Json::Array([
+      codec::Json::Object(collections::ordered_map_from_array([
+        ("key", codec::Json::String("profiles")),
+        ("title", codec::Json::String("按账号")),
+        ("items", codec::Json::Array([
+          codec::Json::Object(collections::ordered_map_from_array([
+            ("key", codec::Json::String("Willow/cc")),
+            ("title", codec::Json::String("lin@example.com")),
+            ("sub", codec::Json::String("Max 20x")),
+            ("costText", codec::Json::String("$84")),
+            ("share", codec::Json::Number(0.71, Option::None)),
+            ("shareText", codec::Json::String("71%")),
+            ("tokensText", codec::Json::String("1,620 万")),
+            ("billing", codec::Json::String("subscription")),
+          ])),
+          codec::Json::Object(collections::ordered_map_from_array([
+            ("key", codec::Json::String("Willow/api")),
+            ("title", codec::Json::String("Anthropic Prod Key")),
+            ("sub", codec::Json::String("Willow")),
+            ("costText", codec::Json::String("$34")),
+            ("share", codec::Json::Number(0.29, Option::None)),
+            ("shareText", codec::Json::String("29%")),
+            ("tokensText", codec::Json::String("510 万")),
+            ("billing", codec::Json::String("api")),
+          ])),
+        ])),
+        ("parts", codec::Json::Array([])),
+      ])),
+    ])),
+    ("notes", codec::Json::Array([])),
+    ("basis", codec::Json::String("按量付费 API 计为真实费用；订阅账号不按 token 收费，按 API 标准单价估算")),
+  ]))
+  let csv_calls = signals::ref_new(0)
+  let fail_next = signals::ref_new(false)
+  let t = setting_tester(.Usage, 960.0, platform=0, h=1400.0, over=fn(base) {
+    sfbase::Source::{ ..base, topic_read: fn(name, params) {
+      if name == "usage" {
+        sfbase::Topic::{ value: Some(usage_json), error: Option::None, version: 1 }
+      } else {
+        base.topic(name, params).get().snapshot()
+      }
+    }, call: fn(name, params, done) {
+      if name == "usage.csv" {
+        csv_calls.v += 1
+        if fail_next.v {
+          done(Err(codec::Json::Object(collections::ordered_map_from_array([("message", codec::Json::String("disk full"))]))))
+        } else {
+          done(Ok(codec::Json::Object(collections::ordered_map_from_array([
+            ("filename", codec::Json::String("usage-ws1-7d-2026-10-02.csv")),
+            ("csv", codec::Json::String("\u{FEFF}section,key\r\nsummary,7d\r\n")),
+          ]))))
+        }
+      } else {
+        (base.call)(name, params, done)
+      }
+    } }
+  })
+  t.draw()
+  if t.find("按量 API $34") is Option::None { panic("expected 按量 API $34 pill in overview") }
+  if t.find("订阅估算 $84") is Option::None { panic("expected 订阅估算 $84 pill in overview") }
+  usage_pick.rank.set("profiles")
+  t.draw()
+  if t.find("Anthropic Prod Key") is Option::None { panic("expected API account row in profiles tab") }
+  if t.find("按量 API") is Option::None { panic("expected 按量 API billing tag in profiles tab") }
+  if t.find("订阅估算") is Option::None { panic("expected 订阅估算 billing tag in profiles tab") }
+  // Export CSV button in top bar
+  let export_lbl = sf::t("web-main.usage.exportCsv")
+  t.click(.Button, label=export_lbl)
+  t.draw()
+  if csv_calls.v != 1 { panic("expected 1 usage.csv call, got " + csv_calls.v.to_string()) }
+  // Error path shows toast
+  fail_next.v = true
+  t.click(.Button, label=export_lbl)
+  t.draw()
+  if csv_calls.v != 2 { panic("expected 2nd usage.csv call, got " + csv_calls.v.to_string()) }
+  if sfbase::toast_words() != "disk full" { panic("expected error toast 'disk full', got " + sfbase::toast_words()) }
+  // P1-4: Switching to 累计 (summary) hides Export CSV button; switching back to 7 天 restores it
+  t.click(.Radio, label=sf::t("web-main.usage.allTime"))
+  t.draw()
+  let has_export_on_summary = collections::arr_iter(t.semantics()).any(fn(n) { n.role == .Button && n.label == export_lbl })
+  if has_export_on_summary { panic("Export CSV button must hide on 累计 summary tab") }
+  t.click(.Radio, label=sf::t("web-main.usage.days", args=[("n", "7")]))
+  t.draw()
+  let has_export_back = collections::arr_iter(t.semantics()).any(fn(n) { n.role == .Button && n.label == export_lbl })
+  if !has_export_back { panic("Export CSV button must reappear when returning to 7 天") }
+  // P2-1: Export CSV and Share buttons stay strictly inside window bounds across phone, medium, and wide widths
+  for win_w in [390.0, 760.0, 1280.0] {
+    let tw = setting_tester(.Usage, win_w, platform=if win_w < 500.0 { 2 } else { 0 }, h=1400.0, over=fn(base) {
+      sfbase::Source::{ ..base, topic_read: fn(name, params) {
+        if name == "usage" {
+          sfbase::Topic::{ value: Some(usage_json), error: Option::None, version: 1 }
+        } else {
+          base.topic(name, params).get().snapshot()
+        }
+      } }
+    })
+    tw.draw()
+    let share_lbl = sf::t("web-main.stations.shareCard")
+    for lbl in [export_lbl, share_lbl] {
+      match collections::arr_search_by(tw.semantics(), fn(n) { n.role == .Button && n.label == lbl }) {
+        Some(i) => {
+          let (x, y, w, h) = tw.semantics()[i].rect
+          if !(x >= 0.0 && x + w <= win_w + 0.01 && y >= 0.0 && w > 0.0 && h > 0.0) {
+            panic("button " + lbl + " out of bounds at w=" + win_w.to_string())
+          }
+        }
+        None => panic("missing button " + lbl + " at w=" + win_w.to_string())
+      }
+    }
   }
 }

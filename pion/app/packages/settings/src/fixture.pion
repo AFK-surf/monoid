@@ -1607,7 +1607,7 @@ pub fn fixture_page(mode : String) -> String {
       fx_referral.v = if m == "settings-me-referral" { "free" } else { utf16::substr(m, start=21, end=utf16::len(m)) }
       "me"
     }
-    "settings-usage-details-pending" | "settings-usage-real" => "usage"
+    "settings-usage-details-pending" | "settings-usage-real" | "settings-usage-split" => "usage"
     // (its prices of the same workspace's: usage_real's)
     // (its prices of the same workspace's: usage_real's)
     "settings-usage-real-prices" => "prices"
@@ -2648,11 +2648,12 @@ fn fx_usage_summary() -> codec::Json {
 /// What the core's `usage` view says (views/usage.ts) of a made-up workspace: its days split by the list `split`
 /// asks for, of the one person, account or model `only` names (its key) alone; as it is sent (client/core-ts
 /// schema.ts UsageView: not its accounts' allowances, its scale's lines, a day's calls and parts, an item's calls).
-fn fx_usage(days : Int, split? : String, only? : String, day? : String, details_pending? : Bool) -> codec::Json {
+fn fx_usage(days : Int, split? : String, only? : String, day? : String, details_pending? : Bool, with_split? : Bool) -> codec::Json {
   let split = match split { Some(v) => v, None => "people" }
   let only = match only { Some(v) => v, None => "" }
   let day = match day { Some(v) => v, None => "" }
   let details_pending = match details_pending { Some(v) => v, None => false }
+  let with_split = match with_split { Some(v) => v, None => false }
 
   // (the one alone: a part of everything)
   let part = if only == "" { 1.0 } else { 0.42 }
@@ -2673,8 +2674,12 @@ fn fx_usage(days : Int, split? : String, only? : String, day? : String, details_
     daily.push(obj([("day", str("2026-10-" + (if i + 1 < 10 { "0" } else { "" }) + (i + 1).to_string())), ("label", str("10/" + (i + 1).to_string())), ("cost", codec::Json::Number(cost, Option::None)), ("costText", str("$" + cost_i.to_string())), // (what the core says of it: views/usage.ts)
       ("name", str(if i == days - 1 { "今天" } else { "10/" + (i + 1).to_string() })), ("tick", str(if i == days - 1 { "今天" } else if days <= 10 || (days - 1 - i) % 7 == 0 { "10/" + (i + 1).to_string() } else { "" })), ("shares", codec::Json::Array([codec::Json::Number(0.6, Option::None), codec::Json::Number(0.3, Option::None), codec::Json::Number(0.1, Option::None)])), ("partsText", codec::Json::Array(parts_text))]))
   }
-  let item = fn(key : String, title : String, sub : String, cost : String, share : Double, shareText : String) {
-    obj([("key", str(key)), ("title", str(title)), ("sub", str(sub)), ("costText", str(cost)), ("share", codec::Json::Number(share, Option::None)), ("shareText", str(shareText)), ("tokensText", str(""))])
+  let item = fn(key : String, title : String, sub : String, cost : String, share : Double, shareText : String, billing : String) {
+    let fields : Array[(String, codec::Json)] = [("key", str(key)), ("title", str(title)), ("sub", str(sub)), ("costText", str(cost)), ("share", codec::Json::Number(share, Option::None)), ("shareText", str(shareText)), ("tokensText", str(""))]
+    if billing != "" {
+      fields.push(("billing", str(billing)))
+    }
+    obj(fields)
   }
   let series = match split {
     "models" => [("claude-opus-5-5", "Opus 5.5", "$84"), ("gpt-6", "GPT-6", "$28"), ("", "其他", "$6.10")]
@@ -2722,7 +2727,7 @@ fn fx_usage(days : Int, split? : String, only? : String, day? : String, details_
       "按账号",
       [
         ("Willow/cc", "公司 Claude", "Willow · 订阅 (Max) · 最多 Opus 5.5", "$84", 0.71),
-        ("Willow/codex", "Codex 团队", "Willow · 订阅 (Pro) · 最多 GPT-6", "$34", 0.29),
+        ("Willow/codex", "Codex 团队", if with_split { "Willow · API Key · 最多 GPT-6" } else { "Willow · 订阅 (Pro) · 最多 GPT-6" }, "$34", 0.29),
       ],
     ),
     (
@@ -2763,15 +2768,56 @@ fn fx_usage(days : Int, split? : String, only? : String, day? : String, details_
       }
     }
   }
-  obj([("split", str(split)), ("only", only_shown), ("wait", obj([("reading", (if details_pending { codec::Json::True } else { codec::Json::False })), ("failing", codec::Json::Array([])), ("empty", codec::Json::False)])), ("empty", (if details_pending { codec::Json::True } else { codec::Json::False })), ("detailsPreparing", (if details_pending { codec::Json::True } else { codec::Json::False })), ("tiles", codec::Json::Array([obj([("label", str("折合费用")), ("value", str(if details_pending { "$0" } else if day_cost != "" { day_cost } else if only != "" { "$50" } else if days == 7 { "$118" } else { "$486" })), // (a day picked: against nothing)
-    ("change", if details_pending || day != "" { codec::Json::Null } else { str(if days == 7 { "↑18%" } else { "↓6.4%" }) })]), obj([("label", str("模型调用")), ("value", str(if only != "" { "595 次" } else if days == 7 { "1,416 次" } else { "5,830 次" })), ("change", str(if days == 7 { "↑9.2%" } else { "↓3.1%" }))]), obj([("label", str("输入 token")), ("value", str(if only != "" { "970 万" } else if days == 7 { "2,310 万" } else { "9,870 万" })), ("sub", str("缓存命中 84%")), ("change", str(if days == 7 { "↑21%" } else { "↑2.5%" }))]), obj([("label", str("输出 token")), ("value", str(if only != "" { "18 万" } else if days == 7 { "43 万" } else { "1.8 亿" })), ("change", str(if days == 7 { "↓4.0%" } else { "持平" }))])])), ("versus", str("比前 " + days.to_string() + " 天")), ("period", str(if day != "" { day_name } else { "近 " + days.to_string() + " 天" })), ("summary", fx_usage_summary()), ("series", codec::Json::Array(collections::arr_map(series, fn(x) { obj([("key", str(x.0)), ("name", str(x.1)), ("costText", str(x.2))]) }))), ("daily", codec::Json::Array(daily)), ("many", (if (days > 10) { codec::Json::True } else { codec::Json::False })), // (the scale the core works out for it: views/usage.ts scale)
-  ("top", codec::Json::Number(30.0, Option::None)), ("ticks", codec::Json::Array([obj([("value", codec::Json::Number(15.0, Option::None)), ("label", str("$15"))]), obj([("value", codec::Json::Number(30.0, Option::None)), ("label", str("$30"))])])), ("lists", codec::Json::Array(collections::arr_map(lists, fn(l) {
+  let cost_split = obj([
+    ("api", obj([("cost", codec::Json::Number(if days == 7 { 34.0 } else { 142.0 }, Option::None)), ("costText", str(if days == 7 { "$34" } else { "$142" })), ("calls", codec::Json::Number(if days == 7 { 412.0 } else { 1680.0 }, Option::None))])),
+    ("subscription", obj([("cost", codec::Json::Number(if days == 7 { 84.0 } else { 344.0 }, Option::None)), ("costText", str(if days == 7 { "$84" } else { "$344" })), ("calls", codec::Json::Number(if days == 7 { 1004.0 } else { 4150.0 }, Option::None))])),
+  ])
+  let cost_tile_fields : Array[(String, codec::Json)] = [
+    ("label", str("折合费用")),
+    ("value", str(if details_pending { "$0" } else if day_cost != "" { day_cost } else if only != "" { "$50" } else if days == 7 { "$118" } else { "$486" })),
+    // (a day picked: against nothing)
+    ("change", if details_pending || day != "" { codec::Json::Null } else { str(if days == 7 { "↑18%" } else { "↓6.4%" }) }),
+  ]
+  if with_split {
+    cost_tile_fields.push(("sub", str("含按量 API 与订阅账号，均按公开价目估算、非实际账单；订阅不按量扣费")))
+  }
+  let out_fields : Array[(String, codec::Json)] = [
+    ("split", str(split)),
+    ("only", only_shown),
+    ("wait", obj([("reading", (if details_pending { codec::Json::True } else { codec::Json::False })), ("failing", codec::Json::Array([])), ("empty", codec::Json::False)])),
+    ("empty", (if details_pending { codec::Json::True } else { codec::Json::False })),
+    ("detailsPreparing", (if details_pending { codec::Json::True } else { codec::Json::False })),
+  ]
+  if with_split {
+    out_fields.push(("costSplit", cost_split))
+  }
+  out_fields.push(("tiles", codec::Json::Array([obj(cost_tile_fields), obj([("label", str("模型调用")), ("value", str(if only != "" { "595 次" } else if days == 7 { "1,416 次" } else { "5,830 次" })), ("change", str(if days == 7 { "↑9.2%" } else { "↓3.1%" }))]), obj([("label", str("输入 token")), ("value", str(if only != "" { "970 万" } else if days == 7 { "2,310 万" } else { "9,870 万" })), ("sub", str("缓存命中 84%")), ("change", str(if days == 7 { "↑21%" } else { "↑2.5%" }))]), obj([("label", str("输出 token")), ("value", str(if only != "" { "18 万" } else if days == 7 { "43 万" } else { "1.8 亿" })), ("change", str(if days == 7 { "↓4.0%" } else { "持平" }))])])))
+  out_fields.push(("versus", str("比前 " + days.to_string() + " 天")))
+  out_fields.push(("period", str(if day != "" { day_name } else { "近 " + days.to_string() + " 天" })))
+  out_fields.push(("summary", fx_usage_summary()))
+  out_fields.push(("series", codec::Json::Array(collections::arr_map(series, fn(x) { obj([("key", str(x.0)), ("name", str(x.1)), ("costText", str(x.2))]) }))))
+  out_fields.push(("daily", codec::Json::Array(daily)))
+  out_fields.push(("many", (if (days > 10) { codec::Json::True } else { codec::Json::False })))
+  out_fields.push(("top", codec::Json::Number(30.0, Option::None)))
+  out_fields.push(("ticks", codec::Json::Array([obj([("value", codec::Json::Number(15.0, Option::None)), ("label", str("$15"))]), obj([("value", codec::Json::Number(30.0, Option::None)), ("label", str("$30"))])])))
+  out_fields.push(("lists", codec::Json::Array(collections::arr_map(lists, fn(l) {
     let (key, title, its) = l
     let shown = if only == "" { its } else { collections::arr_filter(its, fn(it) { it.0 == only || key != only_shown_list(lists, only) }) }
-    let listed = collections::arr_map(shown, fn(it) { item(it.0, it.1, it.2, it.3, it.4, (it.4 * 100.0).to_int().to_string() + "%") })
-    obj([("key", str(key)), ("title", str(title)), ("items", codec::Json::Array(listed)), // (its first three and the rest: as many here, each its key)
+    let listed = collections::arr_map(shown, fn(it) {
+      let billing = if with_split && key == "profiles" {
+        if it.0 == "Willow/codex" { "api" } else { "subscription" }
+      } else {
+        ""
+      }
+      item(it.0, it.1, it.2, it.3, it.4, (it.4 * 100.0).to_int().to_string() + "%", billing)
+    })
+    obj([("key", str(key)), ("title", str(title)), ("items", codec::Json::Array(listed)),
       ("parts", codec::Json::Array(collections::arr_map(shown, fn(it) { obj([("key", str(it.0))]) })))])
-  }))), ("notes", if details_pending { codec::Json::Array([str("正在读取历史记录，数据可能变化")]) } else { codec::Json::Array([]) }), ("basis", str("按各服务商公开的 API 价格折算，不是实际账单。")), ("prices", codec::Json::Array([obj([("station", str("Willow")), ("note", str("每百万 token 的美元价格，取自服务商公开价格")), ("rows", codec::Json::Array([obj([("model", str("Opus 5.5")), ("rates", codec::Json::Array([obj([("label", str("输入")), ("value", str("$5"))]), obj([("label", str("输出")), ("value", str("$25"))]), obj([("label", str("缓存读")), ("value", str("$0.5"))])]))]), obj([("model", str("GPT-6")), ("rates", codec::Json::Array([obj([("label", str("输入")), ("value", str("$2.5"))]), obj([("label", str("输出")), ("value", str("$10"))]), obj([("label", str("缓存读")), ("value", str("$0.25"))])]))]), obj([("model", str("Sonnet 5")), ("rates", codec::Json::Array([obj([("label", str("输入")), ("value", str("$3"))]), obj([("label", str("输出")), ("value", str("$15"))]), obj([("label", str("缓存读")), ("value", str("$0.3"))])]))]), obj([("model", str("Haiku 5")), ("rates", codec::Json::Array([obj([("label", str("输入")), ("value", str("$1"))]), obj([("label", str("输出")), ("value", str("$5"))]), obj([("label", str("缓存读")), ("value", str("$0.1"))])]))])]))]), obj([("station", str("Maple")), ("note", str("station 离线，读不到它的价格表")), ("rows", codec::Json::Array([]))])]))])
+  }))))
+  out_fields.push(("notes", if details_pending { codec::Json::Array([str("正在读取历史记录，数据可能变化")]) } else { codec::Json::Array([]) }))
+  out_fields.push(("basis", str(if with_split { "按账号当前计费方式拆分，均按公开价目估算、非实际账单；订阅账号不按量扣费" } else { "按各服务商公开的 API 价格折算，不是实际账单。" })))
+  out_fields.push(("prices", codec::Json::Array([obj([("station", str("Willow")), ("note", str("每百万 token 的美元价格，取自服务商公开价格")), ("rows", codec::Json::Array([obj([("model", str("Opus 5.5")), ("rates", codec::Json::Array([obj([("label", str("输入")), ("value", str("$5"))]), obj([("label", str("输出")), ("value", str("$25"))]), obj([("label", str("缓存读")), ("value", str("$0.5"))])]))]), obj([("model", str("GPT-6")), ("rates", codec::Json::Array([obj([("label", str("输入")), ("value", str("$2.5"))]), obj([("label", str("输出")), ("value", str("$10"))]), obj([("label", str("缓存读")), ("value", str("$0.25"))])]))]), obj([("model", str("Sonnet 5")), ("rates", codec::Json::Array([obj([("label", str("输入")), ("value", str("$3"))]), obj([("label", str("输出")), ("value", str("$15"))]), obj([("label", str("缓存读")), ("value", str("$0.3"))])]))]), obj([("model", str("Haiku 5")), ("rates", codec::Json::Array([obj([("label", str("输入")), ("value", str("$1"))]), obj([("label", str("输出")), ("value", str("$5"))]), obj([("label", str("缓存读")), ("value", str("$0.1"))])]))])]))]), obj([("station", str("Maple")), ("note", str("station 离线，读不到它的价格表")), ("rows", codec::Json::Array([]))])])))
+  obj(out_fields)
 }
 
 ///|
@@ -3501,7 +3547,7 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
     }, day=match params.get("day") {
       Some(codec::Json::String(d)) => d
       _ => ""
-    }, details_pending=mode == "settings-usage-details-pending"),)
+    }, details_pending=mode == "settings-usage-details-pending", with_split=mode == "settings-usage-split"),)
     "usageWorkload" =>
     Some(fx_usage_workload(match params.get("days") {
       Some(codec::Json::Number(n, _)) => n.to_int()
@@ -3560,6 +3606,12 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
 /// A made-up settings call (a station renamed, a chat restored, a station's memory read), None for one these do not
 /// take.
 pub fn fixture_call(name : String, params : codec::Json) -> Option[Result[codec::Json, codec::Json]] {
+  if name == "usage.csv" {
+    return Some(Ok(obj([
+      ("filename", str("usage-ws1-7d-2026-10-07.csv")),
+      ("csv", str("\u{FEFF}section,key,name,billing,calls,unpriced_calls,input_tokens,cache_read_tokens,cache_write_tokens,output_tokens,total_tokens,total_est_usd,payg_api_est_usd,subscription_est_usd,other_est_usd\r\nsummary,2026-10-01..2026-10-07,近 7 天,,1416,0,23100000,19404000,0,430000,42934000,118.000000,34.000000,84.000000,0.000000\r\n")),
+    ])))
+  }
   let p = Some(params)
   match fx_scheduling_call(name, params) {
     Some(r) => return Some(r)

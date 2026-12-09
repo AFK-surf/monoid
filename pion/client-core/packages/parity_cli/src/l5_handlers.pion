@@ -93,6 +93,26 @@ fn handle_l5_real_op(op : String, args : base_codec::Json, world : World) -> Opt
 
   // ── Gate #5: Real SQLite SSE batch ingestion & last_event_id commit guard ──
   if op == "l5real.fullStationBurst" { return Some(full_station_burst(world)) }
+  if op == "usage.csv.rpc" {
+    let rt = effect::Runtime::new()
+    let db = match store::open_account_db(make_real_sqlite_shell(rt, world), "real") {
+      sql::SqlResult::Ok(h) => h.db
+      sql::SqlResult::Err(e) => return Some(err_resp(e.to_string()))
+    }
+    let core = sync::ClientCore::new(j_s(args, "workspace"), j_s(args, "station"), rt, db, make_noop_transport(), fn() -> Unit {})
+    let msg = base_codec::json_obj([
+      ("id", base_codec::json_int(1)),
+      ("call", base_codec::json_str("usage.csv")),
+      ("params", get_json(args, "params")),
+    ])
+    match core.handle_wire(base_codec::json_stringify(msg)) {
+      Some((answer, _)) => match base_codec::json_parse(answer) {
+        base_codec::JsonParseResult::Ok(j) => return Some(ok_resp(j))
+        base_codec::JsonParseResult::Err(e) => return Some(err_resp(e))
+      }
+      None => return Some(err_resp("usage.csv returned no wire answer"))
+    }
+  }
   if op == "l5real.pendingCopiesSettings" { return Some(pending_copies_settings(world, args)) }
   if op == "l5real.chatReadChanges" { return Some(declared_chat_changes(world,args)) }
   if op == "l5real.sseApply" {

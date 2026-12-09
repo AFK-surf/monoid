@@ -578,7 +578,12 @@
   "core-views.usage.chat_people": "{name} + others ({n} people)",
   "core-views.usage.cmft_managed": "Comma for Teams managed",
   "core-views.usage.cmft_managed_sub": "Chats driven by Comma for Teams",
-  "core-views.usage.basis": "Subscriptions aren't billed per token; cost is estimated at standard API prices, without surcharges",
+  "core-views.usage.basis": "Historical rows are grouped by each account's current billing mode; subscriptions aren't billed per token, and costs are estimated at public list prices, not actual invoices",
+  "core-views.usage.basis_api": "Historical rows are grouped by each account's current billing mode; estimated at public list prices, not an invoice, excluding discounts and surcharges",
+  "core-views.usage.basis_api_other": "Historical rows are split by each account's current billing mode (pay-as-you-go API and unclassified); estimated at public list prices, not an invoice",
+  "core-views.usage.basis_mixed": "Historical rows are split by each account's current billing mode; all amounts are estimated at public list prices, not actual invoices, and subscriptions aren't billed per token",
+  "core-views.usage.basis_sub_other": "Historical rows are split by each account's current billing mode (subscription and unclassified); estimated at public list prices, not actual invoices, and subscriptions aren't billed per token",
+  "core-views.usage.basis_other": "Historical rows are grouped as unclassified or local by current account metadata; estimated at public list prices, not an invoice",
   "core-views.usage.by.chats": "By chat",
   "core-views.usage.by.models": "By model",
   "core-views.usage.by.people": "By person",
@@ -628,10 +633,35 @@
     "other": "{n} calls"
   },
   "core-views.usage.tile.cost": "Est. cost",
-  "core-views.usage.tile.cost_sub": "Estimated at API list prices; subscription accounts are not billed per call",
+  "core-views.usage.tile.cost_sub": "Estimated at public list prices, not an invoice; subscriptions aren't billed per token",
   "core-views.usage.tile.cost_sub_unpriced": {
-    "one": "Estimated at API list prices; 1 unpriced call left out",
-    "other": "Estimated at API list prices; {n} unpriced calls left out"
+    "one": "Estimated at public list prices, not an invoice; 1 unpriced call left out",
+    "other": "Estimated at public list prices, not an invoice; {n} unpriced calls left out"
+  },
+  "core-views.usage.tile.cost_sub_api": "Pay-as-you-go API accounts estimated at public list prices; not an invoice",
+  "core-views.usage.tile.cost_sub_api_unpriced": {
+    "one": "Pay-as-you-go API estimated at list prices; 1 unpriced call left out",
+    "other": "Pay-as-you-go API estimated at list prices; {n} unpriced calls left out"
+  },
+  "core-views.usage.tile.cost_sub_api_other": "Includes pay-as-you-go API and unclassified accounts; estimated at public list prices, not an invoice",
+  "core-views.usage.tile.cost_sub_api_other_unpriced": {
+    "one": "Includes pay-as-you-go API and unclassified accounts; 1 unpriced call left out",
+    "other": "Includes pay-as-you-go API and unclassified accounts; {n} unpriced calls left out"
+  },
+  "core-views.usage.tile.cost_sub_mixed": "Includes pay-as-you-go API and subscription accounts; estimated at list prices, not an invoice; subscriptions aren't billed per token",
+  "core-views.usage.tile.cost_sub_mixed_unpriced": {
+    "one": "Includes pay-as-you-go API and subscription accounts; 1 unpriced call left out",
+    "other": "Includes pay-as-you-go API and subscription accounts; {n} unpriced calls left out"
+  },
+  "core-views.usage.tile.cost_sub_sub_other": "Includes subscription and unclassified accounts; estimated at list prices, not an invoice; subscriptions aren't billed per token",
+  "core-views.usage.tile.cost_sub_sub_other_unpriced": {
+    "one": "Includes subscription and unclassified accounts; 1 unpriced call left out",
+    "other": "Includes subscription and unclassified accounts; {n} unpriced calls left out"
+  },
+  "core-views.usage.tile.cost_sub_other": "Unclassified or local accounts; estimated at public list prices, not an invoice",
+  "core-views.usage.tile.cost_sub_other_unpriced": {
+    "one": "Unclassified or local accounts; 1 unpriced call left out",
+    "other": "Unclassified or local accounts; {n} unpriced calls left out"
   },
   "core-views.usage.tile.input": "Input tokens",
   "core-views.usage.tile.input_sub": "{percent} from cache",

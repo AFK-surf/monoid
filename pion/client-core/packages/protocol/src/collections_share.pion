@@ -40,12 +40,15 @@ fn share_node(prev : base_codec::Json, source : base_codec::Json, next : base_co
       if start == end_old && start == end_new { return prev }
       let fields : Array[String] = match spec { Some(s) => s.key; None => [] }
       let item_spec = match spec { Some(s) => s.item; None => None }
-      let by_key : Map[String, Int] = Map::new()
-      if fields.length() > 0 {
+      let by_key : Option[Map[String, Int]] = if fields.length() > 0 {
+        let m : Map[String, Int] = Map::new()
         for i in start..<end_old {
-          by_key.set(key_text(key_of(old[i], fields)), i)
+          m.set(key_text(key_of(old[i], fields)), i)
           work.shared += 1
         }
+        Some(m)
+      } else {
+        None
       }
       // (made only once what is kept differs from `prev`: until then each item kept is `old`'s at its place, and the
       // ones before are copied from it then)
@@ -54,9 +57,10 @@ fn share_node(prev : base_codec::Json, source : base_codec::Json, next : base_co
       if !equal { out = Some(share_items_before(old, start)) }
       for i in start..<end_new {
         work.shared += 1
-        let was = if fields.length() > 0 {
-          by_key.get(key_text(key_of(items[i], fields)))
-        } else if i < old.length() { Some(i) } else { None }
+        let was = match by_key {
+          Some(m) => m.get(key_text(key_of(items[i], fields)))
+          None => if i < old.length() { Some(i) } else { None }
+        }
         let kept = match was {
           Some(j) => share_node(old[j], src[j], items[i], item_spec, work)
           None => items[i]
@@ -82,7 +86,7 @@ fn share_node(prev : base_codec::Json, source : base_codec::Json, next : base_co
       // is kept made only once it differs from `prev`, the fields before copied then)
       let mut out : Option[Array[(String, base_codec::Json)]] = None
       let mut equal = old.length() == fields.length()
-      if !equal { out = Some([]) }
+      if !equal { out = Some(Array::with_capacity(fields.length())) }
       let mut old_lined = true
       let mut src_lined = true
       // (a key seen before is told by a 64-bit mask; two keys of one bit are told apart by looking among the fields

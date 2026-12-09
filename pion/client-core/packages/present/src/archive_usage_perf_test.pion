@@ -90,7 +90,7 @@ test "archive usage: full, filtered and day views on 18,000 multi-station rows a
   let (sources, members) = archive_usage_fixture()
   let views = archive_usage_projections(sources, members)
   let checksum = crypto::sha256_hex(base_codec::json_stringify(base_codec::json_arr(views)).to_bytes())
-  if checksum != "e9017d9d40fa431b181eabee46dbb3142d4709cbc8d4e07af54cb75bcbe7ddb5" {
+  if checksum != "0487f6bd851924ccf0e9719d04d310f4e70d2dfcda1e4ab288c74f0056450913" {
     panic("usage projection changed: " + checksum)
   }
 }

@@ -6,8 +6,9 @@ import type { CoreError } from "../error.ts";
 import { current, t, tr, type Lang } from "../i18n.ts";
 import * as format from "../format.ts";
 import { waitNote } from "../looks.ts";
-import * as present from "../present.ts";
+import { person as presentPerson } from "../present-person.ts";
 import * as model from "../shapes/model.ts";
+import { find as provider } from "../shapes/providers.ts";
 import type { Value } from "../store.ts";
 import { arr as arrU, get as getU, isObject } from "../util.ts";
 import { scale } from "./scale.ts";
@@ -108,6 +109,84 @@ function percent(part: number, whole: number): string {
   if (whole <= 0) return "0%";
   const p = (part / whole) * 100;
   return p > 0 && p < 1 ? "<1%" : `${p.toFixed(0)}%`;
+}
+
+export type BillingKind = "api" | "subscription" | "other";
+
+/// Classify an account's billing category from `workspaceProfiles` or `stationProfiles` metadata,
+/// aligned with `station/src/agents/profiles.ts` `billedPerUse`:
+/// Subscription, OpenCode Go, Kimi Code membership, and login accounts are `subscription`;
+/// pay-as-you-go API keys and non-served API providers are `api`;
+/// local model servers (`served`), `service` accounts, and deleted/unknown accounts stay in `other`.
+export function profileBilling(account: J, stationProfile: J): BillingKind {
+  const accAccess = get(get(account, "profile"), "access");
+  const stAccess = get(stationProfile, "access");
+  const access = isObject(accAccess) ? accAccess : isObject(stAccess) ? stAccess : null;
+  if (access !== null && (typeof get(access, "kind") === "string" || get(access, "login") === true)) {
+    const kind = typeof get(access, "kind") === "string" ? (access.kind as string) : "";
+    const prov = typeof get(access, "provider") === "string" ? (access.provider as string) : "";
+    if (kind === "subscription" || kind === "opencode-go" || (kind === "api-provider" && prov === "kimi-code") || get(access, "login") === true) {
+      return "subscription";
+    }
+    if (kind === "service") return "other";
+    if (kind === "api-provider" && provider(prov)?.served === true) return "other";
+    if (kind === "anthropic-api" || kind === "env" || kind === "api-provider") return "api";
+    return "other";
+  }
+  const grp = get(account, "group");
+  if (typeof grp === "string" && grp !== "") {
+    if (grp === "key") return "api";
+    if (grp === "local" || grp === "service" || grp === "colab") return "other";
+    return "subscription";
+  }
+  return "other";
+}
+
+/// Prefer forward-compatible per-row `row.billing` when recorded by the station, falling back to `profileBilling`.
+export function rowBilling(row: J, fallback: BillingKind): BillingKind {
+  const rb = get(row, "billing");
+  if (rb === "api" || rb === "subscription" || rb === "other") return rb;
+  return fallback;
+}
+
+/// Compute honest `tile[0].sub` and `basis` copy across all 6 billing-bucket combinations.
+export function costSplitTexts(hasApi: boolean, hasSub: boolean, hasOther: boolean, unpriced: number): { costSub: string; basisText: string } {
+  const u = unpriced > 0;
+  const n = count(unpriced);
+  if (hasApi && !hasSub && !hasOther) {
+    return {
+      costSub: u ? t("core-views.usage.tile.cost_sub_api_unpriced", { n }) : t("core-views.usage.tile.cost_sub_api"),
+      basisText: t("core-views.usage.basis_api"),
+    };
+  }
+  if (hasApi && hasSub) {
+    return {
+      costSub: u ? t("core-views.usage.tile.cost_sub_mixed_unpriced", { n }) : t("core-views.usage.tile.cost_sub_mixed"),
+      basisText: t("core-views.usage.basis_mixed"),
+    };
+  }
+  if (hasApi && !hasSub && hasOther) {
+    return {
+      costSub: u ? t("core-views.usage.tile.cost_sub_api_other_unpriced", { n }) : t("core-views.usage.tile.cost_sub_api_other"),
+      basisText: t("core-views.usage.basis_api_other"),
+    };
+  }
+  if (!hasApi && hasSub && hasOther) {
+    return {
+      costSub: u ? t("core-views.usage.tile.cost_sub_sub_other_unpriced", { n }) : t("core-views.usage.tile.cost_sub_sub_other"),
+      basisText: t("core-views.usage.basis_sub_other"),
+    };
+  }
+  if (!hasApi && !hasSub && hasOther) {
+    return {
+      costSub: u ? t("core-views.usage.tile.cost_sub_other_unpriced", { n }) : t("core-views.usage.tile.cost_sub_other"),
+      basisText: t("core-views.usage.basis_other"),
+    };
+  }
+  return {
+    costSub: u ? t("core-views.usage.tile.cost_sub_unpriced", { n }) : t("core-views.usage.tile.cost_sub"),
+    basisText: t("core-views.usage.basis"),
+  };
 }
 
 class Sum {
@@ -329,6 +408,9 @@ export function usageView(sources: Source[], daysAsked: number, now: number, off
   const notes: string[] = [];
   let since: number | null = null;
   const total = new Sum();
+  const apiSum = new Sum();
+  const subSum = new Sum();
+  const otherSum = new Sum();
   const earlier = new Sum();
   // whether every station's rows reach back over the days before (an older one read only 30 days; one recording since)
   let compared = true;
@@ -403,6 +485,8 @@ export function usageView(sources: Source[], daysAsked: number, now: number, off
   const unknownPersonName = t("core-views.usage.unknown_person");
   // the stations each account spent on, by their names, in the order met
   const accountPlaces = new Map<string, string[]>();
+  // per-profile billing bitmask (1=api, 2=subscription, 4=other) so mixed accounts never depend on row order
+  const profileBillingMask = new Map<string, number>();
   // the chats no station names any more, counted in DELETED_CHATS
   const deletedChats = new Set<string>();
   for (const s of sources) {
@@ -445,7 +529,7 @@ export function usageView(sources: Source[], daysAsked: number, now: number, off
       let hit = resolvedPeople.get(reference);
       if (hit !== undefined) return hit;
       const knownPerson = personOf(stationPeople, reference);
-      const person = present.person(knownPerson !== undefined ? knownPerson : { id: reference ?? "", name: unknownPersonName, email: null }, me, members);
+      const person = presentPerson(knownPerson !== undefined ? knownPerson : { id: reference ?? "", name: unknownPersonName, email: null }, me, members);
       const personKey = (typeof person.email === "string" && person.email !== "" ? person.email : reference !== null ? personRef(reference) : typeof person.id === "string" ? person.id : "").toLowerCase();
       const name = typeof person.shown?.display === "string" ? person.shown.display : "";
       hit = { knownPerson, person, personKey, name };
@@ -533,6 +617,10 @@ export function usageView(sources: Source[], daysAsked: number, now: number, off
       // (a day picked: the days' bars all of them, the rest of it alone)
       if (dayOnly !== null && day !== dayOnly) continue;
       total.addValues(rowCost, rowCalls, rowInput, rowCacheRead, rowCacheWrite, rowOutput);
+      const billing = rowBilling(row, profileBilling(account, get(stationProfiles, profile)));
+      if (billing === "api") apiSum.addValues(rowCost, rowCalls, rowInput, rowCacheRead, rowCacheWrite, rowOutput);
+      else if (billing === "subscription") subSum.addValues(rowCost, rowCalls, rowInput, rowCacheRead, rowCacheWrite, rowOutput);
+      else otherSum.addValues(rowCost, rowCalls, rowInput, rowCacheRead, rowCacheWrite, rowOutput);
       // (by cost, else by calls where none was priced)
       const weight = cost > 0 ? cost : rowCalls * 1e-9;
       bump(chatWho, chatKey, name, weight);
@@ -575,6 +663,8 @@ export function usageView(sources: Source[], daysAsked: number, now: number, off
         profileItem = { key: profileKey, title, sub: place, plan: typeof plan === "string" ? plan : undefined, extra: {}, sum: new Sum() };
         profiles.set(profileKey, profileItem);
       }
+      const bBit = billing === "api" ? 1 : billing === "subscription" ? 2 : 4;
+      profileBillingMask.set(profileKey, (profileBillingMask.get(profileKey) ?? 0) | bBit);
       profileItem.sum.addValues(rowCost, rowCalls, rowInput, rowCacheRead, rowCacheWrite, rowOutput);
       if (!stationProfilePlacesSeen.has(profileKey)) {
         stationProfilePlacesSeen.add(profileKey);
@@ -636,6 +726,10 @@ export function usageView(sources: Source[], daysAsked: number, now: number, off
     const placesOf = accountPlaces.get(key) ?? [];
     const place = placesOf.length > 1 ? placesOf.join(t("core-views.list_separator")) : item.sub;
     item.sub = [item.plan, place].filter(Boolean).join(" · ") || null;
+    const mask = profileBillingMask.get(key) ?? 0;
+    if (mask === 1) item.extra.billing = "api";
+    else if (mask === 2) item.extra.billing = "subscription";
+    else if (mask === 4) item.extra.billing = "other";
   }
   const lists_: Record<string, Map<string, Item>> = { people, chats, profiles, models };
   const splitAsked = typeof pick.split === "string" && SPLITS.includes(pick.split) ? pick.split : null;
@@ -685,9 +779,21 @@ export function usageView(sources: Source[], daysAsked: number, now: number, off
   const max = [...byDay.values()].reduce((m, [s]) => Math.max(m, s.cost), 0);
   const input = total.input + total.cacheRead + total.cacheWrite;
   const vs = (now_: number, before_: number) => (compared ? change(now_, before_) : { change: null, trend: "" });
+  const hasApi = apiSum.calls > 0 || apiSum.cost > 0;
+  const hasSub = subSum.calls > 0 || subSum.cost > 0;
+  const hasOther = otherSum.calls > 0 || otherSum.cost > 0;
+  const { costSub, basisText } = costSplitTexts(hasApi, hasSub, hasOther, total.unpriced);
+  const costSplit =
+    total.calls > 0
+      ? {
+          api: { cost: apiSum.cost, costText: apiSum.costText(), calls: apiSum.calls },
+          subscription: { cost: subSum.cost, costText: subSum.costText(), calls: subSum.calls },
+          ...(hasOther ? { other: { cost: otherSum.cost, costText: otherSum.costText(), calls: otherSum.calls } } : {}),
+        }
+      : undefined;
   const tiles = [
     // (an estimate, said beside it; calls of a model with no price said there too, as what it leaves out)
-    { label: t("core-views.usage.tile.cost"), value: total.costText(), sub: total.unpriced > 0 ? t("core-views.usage.tile.cost_sub_unpriced", { n: count(total.unpriced) }) : t("core-views.usage.tile.cost_sub"), ...(total.unpriced > 0 || earlier.unpriced > 0 ? { change: null, trend: "" } : vs(total.cost, earlier.cost)) },
+    { label: t("core-views.usage.tile.cost"), value: total.costText(), sub: costSub, ...(total.unpriced > 0 || earlier.unpriced > 0 ? { change: null, trend: "" } : vs(total.cost, earlier.cost)) },
     { label: t("core-views.usage.tile.calls"), value: t("core-views.usage.tile.calls_value", { n: count(total.calls) }), sub: dayOnly !== null || days <= 1 ? null : t("core-views.usage.tile.calls_sub", { n: count(total.calls / days) }), ...vs(total.calls, earlier.calls) },
     { label: t("core-views.usage.tile.input"), value: count(input), sub: t("core-views.usage.tile.input_sub", { percent: percent(total.cacheRead, input) }), ...vs(input, earlier.input + earlier.cacheRead + earlier.cacheWrite) },
     { label: t("core-views.usage.tile.output"), value: count(total.output), sub: t("core-views.usage.tile.output_sub", { n: count(total.calls > 0 ? total.output / total.calls : 0) }), ...vs(total.output, earlier.output) },
@@ -750,7 +856,7 @@ export function usageView(sources: Source[], daysAsked: number, now: number, off
   const onlyShown = only !== null ? { list: only.list, key: only.key, title: onlyItem !== undefined ? itemLabel(onlyItem) : only.key } : null;
   const dayShown = dayOnly !== null ? (dayOnly === today ? t("core-views.usage.today") : dayLabel(dayOnly)) : null;
   const empty = detailsPreparing || total.calls === 0;
-  return { days, day: dayOnly, accounts: allowances, split, only: onlyShown, ...(wantPrices ? { prices: priceTables(sources, first, today) } : {}), wait: waitNote(waiting, failing, empty), empty, ...(detailsPreparing ? { detailsPreparing: true } : {}), ...(hasAutoOwner ? { hasAutoOwner: true } : {}), tiles, versus: t("core-views.usage.tile.versus", { n: days }), period: dayShown ?? t("core-views.usage.period", { n: days }), series, daily, many, max, top: scaleTop, ticks, lists, notes, basis: t("core-views.usage.basis") };
+  return { days, day: dayOnly, accounts: allowances, split, only: onlyShown, ...(wantPrices ? { prices: priceTables(sources, first, today) } : {}), wait: waitNote(waiting, failing, empty), empty, ...(detailsPreparing ? { detailsPreparing: true } : {}), ...(hasAutoOwner ? { hasAutoOwner: true } : {}), ...(costSplit !== undefined ? { costSplit } : {}), tiles, versus: t("core-views.usage.tile.versus", { n: days }), period: dayShown ?? t("core-views.usage.period", { n: days }), series, daily, many, max, top: scaleTop, ticks, lists, notes, basis: basisText };
 }
 
 /// Price tables alone for `{ topic: "usage", prices: true }` (`UsagePricesView`), skipping usage aggregation and summary.
