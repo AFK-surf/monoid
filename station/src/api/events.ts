@@ -833,6 +833,8 @@ export const RESUMED = "stillfail-resumed";
 /// With RESUMED: where the log was as the stream joined (`<run>.<n>`). What it tells up to it is told again, what came
 /// while the client was not here; after it, as it happens (the client's app moves only what happens as it is watched).
 export const HEAD = "stillfail-head";
+/// With RESUMED: the stream emits a zero-cursor `event: replay-end` once synchronous replay finishes.
+export const REPLAY_END = "stillfail-replay-end";
 /// A stream's answer when it was asked `running=1` and is told what every session at work its viewer sees does, as it
 /// does it, without asking for any (`live` events, from where each stood as it was opened; nothing of before): the
 /// client then follows no session by name, and reads what it lacks of a transcript as it reads anything it lacks.
@@ -1607,7 +1609,10 @@ export class Events {
     this.lingering?.();
     this.lingering = null;
     // In the same turn as it joins: what was told since is told again, and what is told from now comes as to the rest.
-    if (resumes) for (const told of this.log.after(since!)) if (this.reaches(client, told.to)) client.raw(told.text);
+    if (resumes) {
+      for (const told of this.log.after(since!)) if (this.reaches(client, told.to)) client.raw(told.text);
+      client.send("replay-end", {});
+    }
     const head = resumes ? this.log.at() : null;
     // Coming back: their overview as it is now, against what their device's streams were told of it last. Theirs alone:
     // every device's made again at each device that came back held the main thread for seconds on a station of many devices.
@@ -1673,7 +1678,7 @@ export class Events {
     };
     return {
       status: 200,
-      headers: { "content-type": "text/event-stream", "cache-control": "no-store", connection: "keep-alive", "x-accel-buffering": "no", ...(head !== null ? { [RESUMED]: "1", [HEAD]: head } : {}), ...(follows ? { [FOLLOWS]: "running", ...(this.deps.heldNow !== undefined ? { [LIVE_RATES]: "1" } : {}), ...(spared !== null ? { [SPARED]: "1" } : {}) } : {}) },
+      headers: { "content-type": "text/event-stream", "cache-control": "no-store", connection: "keep-alive", "x-accel-buffering": "no", ...(head !== null ? { [RESUMED]: "1", [HEAD]: head, [REPLAY_END]: "1" } : {}), ...(follows ? { [FOLLOWS]: "running", ...(this.deps.heldNow !== undefined ? { [LIVE_RATES]: "1" } : {}), ...(spared !== null ? { [SPARED]: "1" } : {}) } : {}) },
       body,
     };
   }

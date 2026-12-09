@@ -211,7 +211,7 @@ test "B6e-2a downloads: a head timeout retries on a live link" {
   let _ = dl_call(core, 1, "download.start", b6e2a_chat_download("slow.bin", 4L))
   let _ = rt.run_ready()
   dl_must(attempts.length() == 1, "the first part is in flight")
-  rq_step(rt, BODY_IDLE_MS - 1)
+  rq_step(rt, JSON_IDLE_MS - 1)
   dl_must(cut[0] == 0 && attempts.length() == 1, "no early retry")
   rq_step(rt, 2)
   dl_must(cut[0] == 1 && dl_list(core, 2).contains("\"state\":\"going\""), "the read was cut and the download is still going")

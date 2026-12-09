@@ -64,8 +64,8 @@ function reader(body: AsyncIterable<Buffer>) {
         if (next.done) return;
         const raw = next.value.toString();
         const m = /^(?:id: ([0-9a-f]+\.\d+)\n)?event: (.+)\ndata: (.*)\n\n$/.exec(raw);
-        // `made`, said first to every stream (it makes its rows itself), is kept as it came alone.
-        got.push(m && m[2] !== "made" ? { id: m[1], event: m[2], data: JSON.parse(m[3]!), raw } : { raw });
+        // Protocol frames (`made` preamble and `replay-end` zero-cursor marker) are kept as `{ raw }` alone.
+        got.push(m && m[2] !== "made" && m[2] !== "replay-end" ? { id: m[1], event: m[2], data: JSON.parse(m[3]!), raw } : { raw });
       }
     })());
   more();

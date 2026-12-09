@@ -694,6 +694,35 @@ test "drain_shared_for_handover drains completed SharedOfJob so hand_over writes
   db.close()
 }
 
+test "resumed filtered tail emits bare head cursor on first_told_ready and open_local" {
+  let dir = scratch("events-filtered-tail")
+  let db = events_db(dir)
+
+  let ev = open_member_events(dir, db, None)
+  ev.shared.told = Some(Map::new())
+  let home = viewer_of("w1", true, "member")
+  let since = ev.log.at()
+  // Visible event for home workspace followed by a filtered event only for another workspace.
+  ev.tell("chat-changed", to([("thread", base_codec::json_int(7))]), sees("thread", base_codec::json_int(7)), None)
+  ev.tell("chat-changed", to([("thread", base_codec::json_int(8))]), sees("workspace", base_codec::json_str("other-ws")), None)
+  let head = ev.log.at()
+  let (body, resumed) = ev.first_told_ready(home, "en", Some(since), true, fn(_) { None })
+  debug_assert(resumed, "first_told_ready resumed")
+  debug_assert(body.contains("event: replay-end\ndata: {}\n\n"), "first_told_ready must emit replay-end after filtered tail: " + body)
+  let mb_r : Result[host_runtime::Mailbox[String], String] = host_runtime::Mailbox::new(8)
+  let mb = match mb_r { Ok(x) => x; Err(e) => panic(e) }
+  let tok = ev.open_local("since=" + since, None, mb)
+  match mb.try_recv() {
+    Ok(Some(chunk)) => {
+      debug_assert(chunk.contains("stillfail-resumed: 1") && chunk.contains("stillfail-head: " + head) && chunk.contains("stillfail-replay-end: 1"), "open_local resumed headers: " + chunk)
+      debug_assert(chunk.contains("event: replay-end\ndata: {}\n\n"), "open_local must emit replay-end after filtered tail: " + chunk)
+    }
+    _ => panic("expected open_local initial chunk")
+  }
+  ev.gone_local(tok)
+  db.close()
+}
+
 test "parity(served-programs): MemberEvents automatically coalesces 4 interleaved live event streams into MoreMany/More preserving per-stream order" {
   let dir = scratch("events-auto-coalesce")
   let db = events_db(dir)

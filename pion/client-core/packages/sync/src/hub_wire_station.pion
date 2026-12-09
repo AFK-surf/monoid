@@ -14,6 +14,8 @@ struct HubRequest {
   trace : Option[(String) -> String]
   body : Bytes
   sse : Bool
+  body_idle_ms : Int
+  buffered : Bool
 }
 
 pub struct HubWrappedStation {
@@ -341,11 +343,14 @@ fn HubWrappedStation::request_of(
   headers : Array[(String, String)],
   body : Bytes,
   sse : Bool,
+  body_idle_ms : Int = 0,
+  buffered : Bool = false,
 ) -> HubRequest {
   HubRequest::{
     workspace: self.workspace, station: self.station, method_name: method_name,
     path: admin_api_path(if sse { hub_events_path(path) } else { path }),
     headers: wake_intent(method_name, path, headers), trace: (self.trace_fence)(headers), body: body, sse: sse,
+    body_idle_ms: body_idle_ms, buffered: buffered,
   }
 }
 
@@ -380,7 +385,7 @@ fn hub_fell_back(headers : Array[(String, String)], code : String) -> Array[(Str
 }
 
 fn hub_can_fallback(ex : effect::Exit[Unit], started : Bool, exposed : Bool, req : HubRequest) -> Bool {
-  if exposed {
+  if exposed && !(req.buffered && (req.method_name == "GET" || req.method_name == "HEAD")) {
     return false
   }
   let error = match ex {
@@ -399,6 +404,65 @@ fn hub_can_fallback(ex : effect::Exit[Unit], started : Bool, exposed : Bool, req
   header_said(req.headers, "idempotency-key").is_some()
 }
 
+fn[T] HubWrappedStation::wait_budget_k(
+  self : HubWrappedStation,
+  sh : shell::Shell,
+  deadline_at : Option[Int64],
+  op : ((effect::Exit[T]) -> Unit) -> Unit,
+  k : (effect::Exit[T]) -> Unit,
+) -> Unit {
+  match deadline_at {
+    None => op(k)
+    Some(dl) => {
+      let rem = dl - sh.rt.now()
+      if rem <= 0L {
+        k(effect::Exit::Failed(hub_error(HUB_TIMEOUT)))
+        return
+      }
+      let out : effect::Deferred[effect::Exit[T]] = effect::Deferred::new()
+      let settled : Array[Bool] = [false]
+      let timer_ref : Array[Option[effect::Fiber[Unit]]] = [None]
+      let op_fiber = sh.rt.fork_quiet_named("hub-budget-op", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+        op(fn(ex : effect::Exit[T]) -> Unit {
+          if !settled[0] {
+            settled[0] = true
+            match timer_ref[0] { Some(tf) => tf.interrupt(); None => () }
+            let _ = out.succeed(ex)
+          }
+          done(effect::Exit::Succeeded(()))
+        })
+      })
+      let timer_fiber = sh.rt.fork_quiet_named("hub-budget-timer", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+        // timer: shared pre-head Hub budget covering cold-start handshake + credential + response head.
+        effect::sleep_k(rem.to_int(), fn(tex : effect::Exit[Unit]) -> Unit {
+          match tex {
+            effect::Exit::Succeeded(_) => if !settled[0] {
+              settled[0] = true
+              op_fiber.interrupt()
+              let _ = out.succeed(effect::Exit::Failed(hub_error(HUB_TIMEOUT)))
+            }
+            _ => ()
+          }
+          done(effect::Exit::Succeeded(()))
+        })
+      })
+      timer_ref[0] = Some(timer_fiber)
+      out.wait_k(fn(waited : effect::Exit[effect::Exit[T]]) -> Unit {
+        match waited {
+          effect::Exit::Succeeded(ex) => k(ex)
+          effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
+          effect::Exit::Interrupted => {
+            settled[0] = true
+            op_fiber.interrupt()
+            timer_fiber.interrupt()
+            k(effect::Exit::Interrupted)
+          }
+        }
+      })
+    }
+  }
+}
+
 fn HubWrappedStation::attempt_k(
   self : HubWrappedStation,
   link : SharedHubLink,
@@ -408,17 +472,31 @@ fn HubWrappedStation::attempt_k(
   on_head : (Int, Array[(String, String)]) -> Bool,
   on_piece : (Bytes) -> Bool,
   k : (effect::Exit[Unit]) -> Unit,
+  deadline_at : Option[Int64] = None,
 ) -> Unit {
   if effect::is_interrupted() || !self.eligible() {
     k(effect::Exit::Interrupted)
     return
   }
-  self.get_credential_k(fresh, fn(ex : effect::Exit[String]) -> Unit {
+  self.wait_budget_k(link.sh, deadline_at, fn(done : (effect::Exit[String]) -> Unit) -> Unit {
+    self.get_credential_k(fresh, done)
+  }, fn(ex : effect::Exit[String]) -> Unit {
     match ex {
       effect::Exit::Succeeded(credential) => {
         if credential == "" {
           k(effect::Exit::Failed(hub_error(HUB_UNAVAILABLE)))
           return
+        }
+        let head_timeout_ms : Option[Int] = match deadline_at {
+          Some(dl) => {
+            let rem = dl - link.sh.rt.now()
+            if rem <= 0L {
+              k(effect::Exit::Failed(hub_error(HUB_TIMEOUT)))
+              return
+            }
+            Some(rem.to_int())
+          }
+          None => None
         }
         let mut retry = false
         link.exchange_k(req, credential, fn(status : Int, headers : Array[(String, String)]) -> Bool {
@@ -432,12 +510,13 @@ fn HubWrappedStation::attempt_k(
           match end {
             effect::Exit::Succeeded(_) if retry => {
               started[0] = false
-              self.attempt_k(link, req, true, started, on_head, on_piece, k)
+              self.attempt_k(link, req, true, started, on_head, on_piece, k, deadline_at=deadline_at)
             }
             _ => k(end)
           }
-        })
+        }, head_timeout_ms=head_timeout_ms)
       }
+      effect::Exit::Failed(effect::EffectError::Custom(code)) if code == HUB_TIMEOUT => k(effect::Exit::Failed(hub_error(HUB_TIMEOUT)))
       effect::Exit::Failed(_) if !fresh => k(effect::Exit::Failed(hub_error(HUB_UNAVAILABLE)))
       effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
       effect::Exit::Interrupted => k(effect::Exit::Interrupted)
@@ -476,6 +555,21 @@ fn HubWrappedStation::route_k(
     on_direct()
     return
   }
+  let mut bypass_hub = false
+  let mut bypass_reason = HUB_TIMEOUT
+  for h in req.headers {
+    if se_ascii_lower(h.0) == HUB_BYPASS_HEADER {
+      bypass_hub = true
+      if h.1.length() > 0 && h.1 != "1" {
+        bypass_reason = h.1
+      }
+      break
+    }
+  }
+  if (req.sse || req.method_name == "GET" || req.method_name == "HEAD") && bypass_hub && !known {
+    fallback(bypass_reason)
+    return
+  }
   let link = match self.pool.link(req.workspace) {
     Some(l) => l
     None => {
@@ -490,7 +584,13 @@ fn HubWrappedStation::route_k(
       return
     }
   }
-  ready.wait_k(fn(ex : effect::Exit[Unit]) -> Unit {
+  // Share ONE `req_timeout_ms` (30 s) pre-head budget across cold-start roster wait, credential fetch, and stream head
+  // (matching TS Core `hub-wire.ts:775-816`), so additive cold-start latency can never exceed the caller's 60 s head idle
+  // budget before falling back to P2P.
+  let budget_dl : Option[Int64] = if known || direct { None } else { Some(link.sh.rt.now() + link.req_timeout_ms.to_int64()) }
+  self.wait_budget_k(link.sh, budget_dl, fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+    ready.wait_k(done)
+  }, fn(ex : effect::Exit[Unit]) -> Unit {
     match ex {
       effect::Exit::Succeeded(_) => {
         if !self.eligible() { k(effect::Exit::Interrupted); return }
@@ -524,18 +624,46 @@ fn HubWrappedStation::route_k(
         let cold = req.sse && hub_route(req.path) == "/events" && !hub_query_has(req.path, "since")
         let gate = link.cold_events
         if cold {
-          gate.acquire_k(fn(acquired : effect::Exit[Unit]) -> Unit {
+          let acquired_after_timeout : Array[Bool] = [false]
+          self.wait_budget_k(link.sh, budget_dl, fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+            gate.acquire_k(fn(acquired : effect::Exit[Unit]) -> Unit {
+              if acquired_after_timeout[0] {
+                if acquired is effect::Exit::Succeeded(_) {
+                  gate.release()
+                }
+                return
+              }
+              done(acquired)
+            })
+          }, fn(acquired : effect::Exit[Unit]) -> Unit {
             match acquired {
-              effect::Exit::Succeeded(_) => self.routed_k(link, req, on_head, on_piece, fallback, k, Some(gate))
-              other => k(other)
+              effect::Exit::Succeeded(_) => {
+                if !self.eligible() {
+                  gate.release()
+                  k(effect::Exit::Interrupted)
+                } else if link.closed || !link.is_online(key) {
+                  gate.release()
+                  fallback(if link.closed { HUB_FALLBACK_DOWN } else { HUB_FALLBACK_OFFLINE })
+                } else {
+                  self.routed_k(link, req, on_head, on_piece, fallback, k, Some(gate), deadline_at=budget_dl)
+                }
+              }
+              effect::Exit::Failed(_) => {
+                acquired_after_timeout[0] = true
+                fallback(hub_fallback_code(acquired))
+              }
+              other => {
+                acquired_after_timeout[0] = true
+                k(other)
+              }
             }
           })
         } else {
-          self.routed_k(link, req, on_head, on_piece, fallback, k, None)
+          self.routed_k(link, req, on_head, on_piece, fallback, k, None, deadline_at=budget_dl)
         }
       }
       effect::Exit::Failed(_) if known || link.is_sleeping(key) => k(effect::Exit::Failed(hub_error("station_sleeping")))
-      effect::Exit::Failed(_) => fallback(HUB_FALLBACK_DOWN)
+      effect::Exit::Failed(_) => fallback(hub_fallback_code(ex))
       effect::Exit::Interrupted => k(effect::Exit::Interrupted)
     }
   })
@@ -569,6 +697,7 @@ fn HubWrappedStation::routed_k(
   k : (effect::Exit[Unit]) -> Unit,
   gate : Option[effect::Semaphore],
   may_fallback : Bool = true,
+  deadline_at : Option[Int64] = None,
 ) -> Unit {
   let mut held = gate
   let give_back = fn() -> Unit {
@@ -611,7 +740,7 @@ fn HubWrappedStation::routed_k(
     } else {
       k(end)
     }
-  })
+  }, deadline_at=if may_fallback { deadline_at } else { None })
 }
 
 pub fn HubWrappedStation::request_wrote_k(
@@ -674,7 +803,7 @@ pub fn HubWrappedStation::transport(self : HubWrappedStation) -> StationTranspor
       let mut received : Array[(String, String)] = []
       let chunks : Array[Bytes] = []
       let mut size = 0
-      self.route_k(self.request_of(method_name, path, headers, body, false),
+      self.route_k(self.request_of(method_name, path, headers, body, false, body_idle_ms=JSON_IDLE_MS, buffered=true),
         fn(code : Int, hs : Array[(String, String)]) -> Bool {
           status = code
           received = hs
@@ -730,8 +859,16 @@ pub fn HubWrappedStation::streams(self : HubWrappedStation) -> StationStreams {
     bulk_lanes: self.mesh_streams.bulk_lanes,
     read_k: fn(method_name : String, path : String, headers : Array[(String, String)], body : Bytes,
       on_head : (Int, Array[(String, String)]) -> Unit, on_piece : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      let probe_via = header_said(headers, HUB_PROBE_HEADER).is_some()
       self.route_k(self.request_of(method_name, path, headers, body, false), fn(s : Int, hs : Array[(String, String)]) -> Bool {
-        on_head(s, hs)
+        if probe_via {
+          let marked : Array[(String, String)] = []
+          for h in hs { marked.push(h) }
+          marked.push((HUB_VIA_HEADER, "hub"))
+          on_head(s, marked)
+        } else {
+          on_head(s, hs)
+        }
         true
       }, fn(piece : Bytes) -> Bool { on_piece(piece); true },
       fn(sent) {

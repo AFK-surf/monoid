@@ -446,6 +446,47 @@ test "net_ops fetch, stream, ws, and iroh/conn/istream op envelopes" {
   shell_test_expect(mesh_done && seen_ops[17] == "conn.close" && seen_ops[18] == "iroh.close", "iroh lifecycle")
 }
 
+test "ws_open_k sends duplex: false by default for binary sockets and duplex: true only when opted in" {
+  let rt = effect::Runtime::new()
+  let seen_args : Array[base_codec::Json] = []
+  let seen_ids : Array[Int64] = []
+  let sh = Shell::stood_in(
+    rt,
+    fn(id : Int64, _op : String, args : base_codec::Json, _bytes : Option[Bytes]) -> Unit {
+      seen_ids.push(id)
+      seen_args.push(args)
+    },
+    fn(_ : String, _ : base_codec::Json) -> AskResult { AskResult::Ok(base_codec::json_null()) },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let mut w1 = 0L
+  let mut w2 = 0L
+  let _ = rt.fork(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    sh.ws_open_k("wss://hub.example/ws", [], [], fn(ex : effect::Exit[Int64]) -> Unit {
+      match ex { effect::Exit::Succeeded(id) => w1 = id; _ => () }
+      k(effect::Exit::Succeeded(()))
+    }, binary=true)
+  })
+  let _ = rt.fork(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    sh.ws_open_k("wss://hub.example/ws", [], [], fn(ex : effect::Exit[Int64]) -> Unit {
+      match ex { effect::Exit::Succeeded(id) => w2 = id; _ => () }
+      k(effect::Exit::Succeeded(()))
+    }, binary=true, duplex=true)
+  })
+  let _ = rt.run_ready()
+  shell_test_expect(seen_args.length() == 2, "expected 2 ws.open calls")
+  sh.answer(seen_ids[0], base_codec::json_obj([("id", base_codec::json_int64(701L))]))
+  sh.answer(seen_ids[1], base_codec::json_obj([("id", base_codec::json_int64(702L))]))
+  let _ = rt.run_ready()
+  shell_test_expect(w1 == 701L && w2 == 702L, "both ws.open calls succeeded")
+  shell_test_expect(base_codec::json_get(seen_args[0], "binary") is Some(base_codec::Json::Bool(true)) &&
+    base_codec::json_get(seen_args[0], "duplex") is Some(base_codec::Json::Bool(false)),
+    "default binary ws.open must send duplex: false")
+  shell_test_expect(base_codec::json_get(seen_args[1], "binary") is Some(base_codec::Json::Bool(true)) &&
+    base_codec::json_get(seen_args[1], "duplex") is Some(base_codec::Json::Bool(true)),
+    "explicit duplex=true ws.open must send duplex: true")
+}
+
 test "an answer's text is its bytes as they came: multi-byte UTF-8, NUL and bytes no UTF-8 reads, copied at once" {
   let raw : Array[Int] = [0x61, 0xE4, 0xB8, 0xAD, 0x00, 0xF0, 0x9F, 0x98, 0x80, 0xFF, 0xC3, 0x28, 0x7A]
   let b = Bytes::new(raw.length())

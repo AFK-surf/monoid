@@ -10,7 +10,7 @@ pub let HUB_TOKEN_REFUSED : String = "hub_token_refused"
 let HUB_REMOTE_EOF : String = "hub_remote_eof"
 let HUB_HANDSHAKE_MS : Int = 10000
 pub let HUB_TOKEN_MS : Int = 20000
-let HUB_OPEN_MS : Int = 20000
+let HUB_OPEN_MS : Int = 10000
 let HUB_CONNECTOR_MS : Int = 30000
 /// How long one stream waits for its response head before it is given up (`hub-wire.ts` `HUB_REQ_TIMEOUT_MS`).
 let HUB_REQ_TIMEOUT_MS : Int = 30000
@@ -38,6 +38,9 @@ pub struct HubClientPool {
   mut connector_changed : (String, Bool) -> Unit
   // each station wrapped, by `ws/station`: told as the Hub's presence of a station may have moved (`watch`)
   watchers : Map[String, () -> Unit]
+  mut req_timeout_ms : Int
+  mut ping_ms : Int
+  mut probe_grace_ms : Int
 }
 
 struct HubConnectorCall {
@@ -92,10 +95,14 @@ struct SharedHubLink {
   mut hello_sent_at : Int64
   mut ping_id : String
   mut ping_sent_at : Int64
-  // the liveness probe sent at the last wake with nothing heard since (-1: none; anything heard lets it go), and
-  // whether the socket is under suspicion (`hub-wire.ts` `#probe`, `#suspect`)
+  // the liveness probe sent at the last wake (-1: none), the last proven outbound->inbound round-trip (`pong`
+  // or post-probe `HUB_RES`), and whether the socket is under suspicion (`hub-wire.ts` `#probe`, `#suspect`)
   mut probe_sent_at : Int64
+  mut pong_at : Int64
   mut suspect : Bool
+  req_timeout_ms : Int
+  ping_ms : Int
+  probe_grace_ms : Int
   mut rtt_ms : Option[Double]
   mut rx_bytes : Int64
   mut tx_bytes : Int64
@@ -121,7 +128,22 @@ pub fn HubClientPool::new(
     routes: Map::new(),
     connector_changed: fn(_, _) {},
     watchers: Map::new(),
+    req_timeout_ms: HUB_REQ_TIMEOUT_MS,
+    ping_ms: HUB_PING_MS,
+    probe_grace_ms: HUB_PROBE_GRACE_MS,
   }
+}
+
+/// Override stream head / keepalive timers for subsequent links (primarily for fast live-shell tests).
+pub fn HubClientPool::set_timeouts(
+  self : HubClientPool,
+  req_timeout_ms : Int = HUB_REQ_TIMEOUT_MS,
+  ping_ms : Int = HUB_PING_MS,
+  probe_grace_ms : Int = HUB_PROBE_GRACE_MS,
+) -> Unit {
+  if req_timeout_ms > 0 { self.req_timeout_ms = req_timeout_ms }
+  if ping_ms > 0 { self.ping_ms = ping_ms }
+  if probe_grace_ms > 0 { self.probe_grace_ms = probe_grace_ms }
 }
 
 /// `told` run whenever the Hub's presence of station `key` (`ws/station`) may have moved: a socket up or down, a
@@ -408,25 +430,41 @@ fn hub_hello(
   ]))
 }
 
+fn SharedHubLink::note_roundtrip(self : SharedHubLink, now : Int64) -> Unit {
+  if now > self.pong_at {
+    self.pong_at = now
+  }
+  self.probe_sent_at = -1L
+  self.suspect = false
+}
+
 fn SharedHubLink::send_text_k(
   self : SharedHubLink,
   frame : base_codec::Json,
   k : (effect::Exit[Unit]) -> Unit,
   may_send : () -> Bool = fn() -> Bool { true },
 ) -> Unit {
-  self.outgoing.with_permit_k(fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
-    if !may_send() {
-      done(effect::Exit::Interrupted)
-      return
+  // Control JSON frames (`ping`, `pong`, `client.wake`, `hello`, `client.stations`) never allocate
+  // binary stream IDs and must not be head-of-line blocked behind binary `OPEN`/`DATA` writes on `outgoing`.
+  if !may_send() {
+    k(effect::Exit::Interrupted)
+    return
+  }
+  if self.closed || self.handle == 0L {
+    k(effect::Exit::Failed(hub_error(HUB_UNAVAILABLE)))
+    return
+  }
+  let text = base_codec::json_stringify(frame)
+  self.tx_bytes += text.to_bytes().length().to_int64()
+  self.sh.ws_send_text_k(self.handle, text, fn(sent : effect::Exit[Unit]) -> Unit {
+    match sent {
+      effect::Exit::Failed(_) => {
+        self.write_lost()
+        k(effect::Exit::Failed(hub_error(HUB_UNAVAILABLE)))
+      }
+      other => k(other)
     }
-    if self.closed || self.handle == 0L {
-      done(effect::Exit::Failed(hub_error(HUB_UNAVAILABLE)))
-      return
-    }
-    let text = base_codec::json_stringify(frame)
-    self.tx_bytes += text.to_bytes().length().to_int64()
-    self.sh.ws_send_text_k(self.handle, text, done)
-  }, k)
+  })
 }
 
 fn SharedHubLink::net_fields(self : SharedHubLink, today : base_codec::Json, p2p : Option[base_codec::Json]) -> base_codec::Json {
@@ -566,10 +604,13 @@ fn SharedHubLink::control_k(
       ("id", base_codec::json_str(j_str(frame, "id"))),
     ]), k)
     "pong" => {
-      if self.ping_id != "" && j_str(frame, "id") == self.ping_id {
-        let dt = self.sh.rt.now() - self.ping_sent_at
+      let now = self.sh.rt.now()
+      let id = j_str(frame, "id")
+      if self.ping_id != "" && id != "" && id == self.ping_id {
+        let dt = now - self.ping_sent_at
         self.rtt_ms = Some(if dt < 1L { 1.0 } else { dt.to_double() })
         self.ping_id = ""
+        self.note_roundtrip(now)
       }
       k(effect::Exit::Succeeded(()))
     }
@@ -651,9 +692,8 @@ fn SharedHubLink::receive_k(
   }
   self.sh.ws_next_k(self.handle, fn(ex : effect::Exit[shell::WsMessage]) -> Unit {
     self.heard_at = self.sh.rt.now()
-    // (anything heard answers the probe: the socket is alive)
-    self.probe_sent_at = -1L
-    self.suspect = false
+    // Only a real round-trip (`pong` or post-probe `HUB_RES`) clears `probe_sent_at`/`suspect`, so
+    // inbound-only `/events` SSE drips cannot mask an outbound-dead half-open socket.
     match ex {
       effect::Exit::Succeeded(shell::WsMessage::Text(text)) => {
         self.rx_bytes += text.to_bytes().length().to_int64()
@@ -777,6 +817,7 @@ fn SharedHubLink::open_granted_k(
       return
     }
   }
+  let dial_started_at = self.sh.rt.now()
   // Keep the open completion until it delivers its handle, so a shutdown racing with open can close it.
   effect::uninterruptible_k(fn(done : (effect::Exit[Int64]) -> Unit) -> Unit {
     self.sh.ws_open_k(self.url, [], [], fn(ex : effect::Exit[Int64]) -> Unit {
@@ -796,10 +837,12 @@ fn SharedHubLink::open_granted_k(
         }
         self.handle = handle
         self.heard_at = self.sh.rt.now()
-        // Bound challenge -> welcome -> rosters alone once the WebSocket is open (`hub-wire.ts` HUB_HANDSHAKE_MS).
+        // Bound upgrade + challenge -> welcome -> rosters together within HUB_HANDSHAKE_MS (1:1 with `hub-wire.ts`).
+        let elapsed = self.sh.rt.now() - dial_started_at
+        let rem_handshake_ms = if elapsed >= HUB_HANDSHAKE_MS.to_int64() { 1 } else { (HUB_HANDSHAKE_MS.to_int64() - elapsed).to_int() }
         self.deadline = Some(self.sh.rt.fork_quiet_named("hub-handshake", fn(dk : (effect::Exit[Unit]) -> Unit) -> Unit {
-          // timer: bound one Hub WebSocket's post-open handshake (challenge/welcome/rosters).
-          effect::timeout_k(HUB_HANDSHAKE_MS, fn(waited : (effect::Exit[Unit]) -> Unit) -> Unit {
+          // timer: bound one Hub WebSocket's remaining handshake budget (upgrade + challenge/welcome/rosters).
+          effect::timeout_k(rem_handshake_ms, fn(waited : (effect::Exit[Unit]) -> Unit) -> Unit {
             self.ready.wait_k(waited)
           }, fn(dex : effect::Exit[Option[Unit]]) -> Unit {
             self.deadline = None
@@ -825,27 +868,46 @@ fn SharedHubLink::open_granted_k(
 /// sent instead; one still unanswered at the next wake puts the socket under suspicion and sends another, given
 /// `HUB_PROBE_GRACE_MS`; that one unanswered as well (two wakes in a row with nothing heard) the Hub is down. Before
 /// the welcome nothing is probed nor judged: `HUB_HANDSHAKE_MS` (`start`) bounds the handshake.
-fn SharedHubLink::heartbeat_k(self : SharedHubLink, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+fn SharedHubLink::heartbeat_k(self : SharedHubLink, k : (effect::Exit[Unit]) -> Unit, wait_ms_opt : Option[Int] = None) -> Unit {
   // timer: one liveness probe for the socket and all of its noping=1 event streams.
-  effect::sleep_k(if self.suspect { HUB_PROBE_GRACE_MS } else { HUB_PING_MS }, fn(ex : effect::Exit[Unit]) -> Unit {
+  let wait_ms = match wait_ms_opt {
+    Some(ms) => ms
+    None => if self.suspect { self.probe_grace_ms } else { self.ping_ms }
+  }
+  effect::sleep_k(wait_ms, fn(ex : effect::Exit[Unit]) -> Unit {
     match ex {
       effect::Exit::Succeeded(_) if !self.closed => {
+        let mut next_wait : Option[Int] = None
         if self.welcomed {
           let now = self.sh.rt.now()
-          if self.probe_sent_at >= 0L && self.heard_at < self.probe_sent_at {
-            if self.suspect {
-              self.close(HUB_UNAVAILABLE)
-              k(effect::Exit::Succeeded(()))
-              return
-            }
-            self.suspect = true
+          if self.probe_sent_at >= 0L && self.pong_at < self.probe_sent_at && now - self.probe_sent_at < self.probe_grace_ms.to_int64() {
+            // Early probe still inside its grace window: keep its id and wake when its grace expires.
+            let rem = self.probe_grace_ms.to_int64() - (now - self.probe_sent_at)
+            next_wait = Some(if rem > 1L { rem.to_int() } else { 1 })
           } else {
-            self.suspect = false
+            if self.probe_sent_at >= 0L && self.pong_at < self.probe_sent_at {
+              if self.suspect {
+                self.close(HUB_UNAVAILABLE)
+                k(effect::Exit::Succeeded(()))
+                return
+              }
+              self.suspect = true
+              // Interrupt any stuck previous ping fiber so the grace probe can actually be sent.
+              match self.ping {
+                Some(f) => {
+                  self.ping = None
+                  f.interrupt()
+                }
+                None => ()
+              }
+            } else {
+              self.suspect = false
+            }
+            self.probe_sent_at = now
+            self.send_probe(now)
           }
-          self.probe_sent_at = now
-          self.send_probe(now)
         }
-        self.heartbeat_k(k)
+        self.heartbeat_k(k, wait_ms_opt=next_wait)
       }
       other => k(other)
     }
@@ -1108,7 +1170,11 @@ fn HubClientPool::link(self : HubClientPool, workspace : String) -> Option[Share
     ping_id: "",
     ping_sent_at: 0L,
     probe_sent_at: -1L,
+    pong_at: -1L,
     suspect: false,
+    req_timeout_ms: self.req_timeout_ms,
+    ping_ms: self.ping_ms,
+    probe_grace_ms: self.probe_grace_ms,
     rtt_ms: None,
     rx_bytes: 0L,
     tx_bytes: 0L,

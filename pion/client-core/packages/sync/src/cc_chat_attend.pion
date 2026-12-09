@@ -7,6 +7,92 @@ import "protocol"
 
 let MAX_SLOT_LIVE_SEQS : Int = 512
 
+fn seq_ranges_has(ranges : Array[(Int, Int)], n : Int) -> Bool {
+  let mut lo = 0
+  let mut hi = ranges.length() - 1
+  while lo <= hi {
+    let mid = (lo + hi) / 2
+    let (a, b) = ranges[mid]
+    if n < a {
+      hi = mid - 1
+    } else if n > b {
+      lo = mid + 1
+    } else {
+      return true
+    }
+  }
+  false
+}
+
+fn seq_ranges_remove_at(ranges : Array[(Int, Int)], idx : Int) -> Unit {
+  let n = ranges.length()
+  if idx < 0 || idx >= n {
+    return
+  }
+  let mut j = idx
+  while j + 1 < n {
+    ranges[j] = ranges[j + 1]
+    j += 1
+  }
+  let _ = ranges.pop()
+}
+
+fn seq_ranges_insert_at(ranges : Array[(Int, Int)], idx : Int, item : (Int, Int)) -> Unit {
+  let n = ranges.length()
+  ranges.push(item)
+  let mut j = n
+  while j > idx {
+    ranges[j] = ranges[j - 1]
+    j -= 1
+  }
+  ranges[idx] = item
+}
+
+fn seq_ranges_add(ranges : Array[(Int, Int)], n : Int) -> Unit {
+  let len = ranges.length()
+  if len > 0 {
+    let last = ranges[len - 1]
+    if n > last.1 + 1 {
+      ranges.push((n, n))
+      return
+    }
+    if n == last.1 + 1 {
+      ranges[len - 1] = (last.0, n)
+      return
+    }
+    if n >= last.0 {
+      return
+    }
+  }
+  let mut lo = 0
+  let mut hi = len
+  while lo < hi {
+    let mid = (lo + hi) / 2
+    if ranges[mid].1 < n {
+      lo = mid + 1
+    } else {
+      hi = mid
+    }
+  }
+  let i = lo
+  if i < len && ranges[i].0 <= n && n <= ranges[i].1 {
+    return
+  }
+  let merge_prev = i > 0 && ranges[i - 1].1 + 1 == n
+  let merge_next = i < len && n + 1 == ranges[i].0
+  if merge_prev && merge_next {
+    let merged = (ranges[i - 1].0, ranges[i].1)
+    ranges[i - 1] = merged
+    seq_ranges_remove_at(ranges, i)
+  } else if merge_prev {
+    ranges[i - 1] = (ranges[i - 1].0, n)
+  } else if merge_next {
+    ranges[i] = (n, ranges[i].1)
+  } else {
+    seq_ranges_insert_at(ranges, i, (n, n))
+  }
+}
+
 /// Record live (non-resumed) SSE `event: thread` entry sequence numbers (`attend.ts` `told` without `again`),
 /// strictly bounded to currently open/active `ChatOpenSlot`s so unopened chats retain `0` entries and
 /// unsubscribing evicts all tracked entries immediately (`P2-2`).
@@ -21,7 +107,11 @@ pub fn ClientCore::note_live_thread_entries(self : ClientCore, station : String,
     None => return
   }
   for i in 0..<seqs.length() {
-    slot.live_seqs.set(seqs[i], true)
+    let s = seqs[i]
+    slot.live_seqs.set(s, true)
+    if slot.visit_started {
+      seq_ranges_add(slot.visit_live_ranges, s)
+    }
   }
   if slot.live_seqs.length() > MAX_SLOT_LIVE_SEQS {
     let ks = slot.live_seqs.keys()
@@ -46,13 +136,13 @@ pub fn ClientCore::live_tracked_entry_count(self : ClientCore) -> Int {
   total
 }
 
-/// Combined `live_seqs + said_seqs` sequence numbers currently retained across all open chat slots (`P2-2`).
+/// Combined `live_seqs + said_seqs + visit_live_ranges` entries currently retained across all open chat slots (`P2-2`).
 pub fn ClientCore::attend_tracked_entry_count(self : ClientCore) -> Int {
   let mut total = 0
   let ks = self.chat_open_sync.slots.keys()
   for i in 0..<ks.length() {
     match self.chat_open_sync.slots.get(ks[i]) {
-      Some(slot) => total += slot.live_seqs.length() + slot.said_seqs.length()
+      Some(slot) => total += slot.live_seqs.length() + slot.said_seqs.length() + slot.visit_live_ranges.length()
       None => ()
     }
   }
@@ -258,17 +348,29 @@ pub fn ClientCore::chat_open_note_focus(self : ClientCore, params : base_codec::
   match base_codec::json_get(params, "chat") {
     Some(base_codec::Json::Null) | None => ()
     Some(c) => match nc_chat_of(c) {
-      Some(ac) => match ac.thread {
-        Some(th_i64) => {
-          let th = th_i64.to_int()
-          let st_c = self.membership.canonicalize(ac.station, fallback_ws=self.workspace)
-          self.clear_attend_failed_thread(st_c, th)
-          let has_sub = self.has_open_chat_sub_for_thread(st_c, th) || self.chat_pages.get(chat_page_key(st_c, th)).is_some()
-          if has_sub {
-            let _ = self.chat_open_slot_for(st_c, th)
+      Some(ac) => {
+        let st_c = self.membership.canonicalize(ac.station, fallback_ws=self.workspace)
+        let resolved_th : Option[Int] = match ac.thread {
+          Some(th_i64) => Some(th_i64.to_int())
+          None => match ac.session {
+            Some(sk) if sk.starts_with("new:") => match self.local_outbox.pending_of(sk) {
+              Some(op) => match op.made { Some((_, mth)) => Some(mth); None => None }
+              None => match self.resolve_made_pending_session(st_c, sk) { Some((_, mth)) => Some(mth); None => None }
+            }
+            Some(sk) if sk.length() > 0 => self.lookup_thread_for_session(st_c, sk)
+            _ => None
           }
         }
-        None => ()
+        match resolved_th {
+          Some(th) => {
+            self.clear_attend_failed_thread(st_c, th)
+            let has_sub = self.has_open_chat_sub_for_thread(st_c, th) || self.chat_pages.get(chat_page_key(st_c, th)).is_some()
+            if has_sub {
+              let _ = self.chat_open_slot_for(st_c, th)
+            }
+          }
+          None => ()
+        }
       }
       None => ()
     }
@@ -285,6 +387,7 @@ pub fn ClientCore::chat_open_note_focus(self : ClientCore, params : base_codec::
               cleared_any_said = true
             }
             slot.said_seqs.clear()
+            slot.visit_live_ranges.clear()
             slot.agent_statuses.clear()
             slot.agent_turns.clear()
             slot.started_agents.clear()
@@ -292,14 +395,24 @@ pub fn ClientCore::chat_open_note_focus(self : ClientCore, params : base_codec::
             slot.visit_again = false
             slot.visit_made = false
             slot.visit_settled_epoch = None
-            slot.initial_unread_line = None
+            slot.visit_read = 0
+            slot.visit_at = 0L
           }
         } else if !slot.visit_started && slot.view_rendered {
           slot.visit_started = true
           slot.visit_visible = visible
           slot.visit_again = false
           slot.visit_top = slot.view_shown_newest
-          slot.initial_unread_line = slot.view_initial_unread_candidate
+          slot.visit_read = slot.view_thread_read
+          slot.visit_at = if slot.view_now_ms > 0L {
+            let elapsed = self.rt.now() - slot.view_rt_now
+            slot.view_now_ms + (if elapsed > 0L { elapsed } else { 0L })
+          } else {
+            self.rt.now()
+          }
+          slot.live_seqs.clear()
+          slot.visit_live_ranges.clear()
+          slot.said_seqs.clear()
           if visible {
             self.clear_attend_failed_thread(slot.station, slot.thread)
           }
@@ -484,25 +597,97 @@ fn ClientCore::apply_slot_agent_started(
   present::cj_with(view, "agents", base_codec::json_arr(next_agents))
 }
 
-/// Apply `Attend` live-message motion (`said: true`), `agents[].started`, stable `unreadLine` preservation across
-/// open-visit updates, and view-bounded auto-read check (`attend.ts:338-466`).
+/// Compute `unreadLine` strictly from a snapshotted `(read_cursor, opened_at)` pair (1:1 with `attend.ts:365-369`),
+/// additionally excluding messages known to have arrived live during the current visible visit (`said_seqs`) so
+/// phone-vs-station clock skew cannot flash a spurious unread divider on incoming live messages.
+fn compute_chat_unread_line(
+  msgs : Array[base_codec::Json],
+  has_more : Bool,
+  read_cursor : Int,
+  opened_at : Int64,
+  live_ranges : Option[Array[(Int, Int)]] = None,
+) -> Option[Int] {
+  let first_seq = if msgs.length() > 0 {
+    match base_codec::json_get(msgs[0], "seq") {
+      Some(base_codec::Json::Num(n, _)) => n.to_int()
+      _ => 0
+    }
+  } else {
+    0
+  }
+  if has_more && (msgs.length() == 0 || first_seq > read_cursor + 1) {
+    return None
+  }
+  let at_limit = opened_at.to_double()
+  for i in 0..<msgs.length() {
+    let m = msgs[i]
+    let seq = match base_codec::json_get(m, "seq") {
+      Some(base_codec::Json::Num(n, _)) => n.to_int()
+      _ => 0
+    }
+    let is_live_said = match live_ranges {
+      Some(rs) => seq_ranges_has(rs, seq)
+      None => false
+    }
+    if is_live_said {
+      continue
+    }
+    let end = match base_codec::json_get(m, "notice") {
+      Some(notice) => match base_codec::json_get(notice, "lastSeq") {
+        Some(base_codec::Json::Num(n, _)) => n.to_int()
+        _ => seq
+      }
+      None => seq
+    }
+    let mine = match base_codec::json_get(m, "mine") {
+      Some(base_codec::Json::Bool(b)) => b
+      _ => false
+    }
+    match base_codec::json_get(m, "createdAt") {
+      Some(base_codec::Json::Num(at, _)) => {
+        if end > read_cursor && at <= at_limit && !mine {
+          return Some(seq)
+        }
+      }
+      _ => ()
+    }
+  }
+  None
+}
+
+fn apply_chat_unread_line(view : base_codec::Json, ul : Option[Int]) -> base_codec::Json {
+  match ul {
+    Some(seq) => present::cj_with(view, "unreadLine", base_codec::json_int(seq))
+    None => present::cj_without(view, "unreadLine")
+  }
+}
+
+/// Apply `Attend` live-message motion (`said: true`), `agents[].started`, stable `unreadLine` snapshotted per
+/// open visit, and view-bounded auto-read check (`attend.ts:338-466`).
 pub fn ClientCore::attend_chat_view(
   self : ClientCore,
   st : String,
   th : Int,
   sess : Option[String],
   view : base_codec::Json,
+  known_read : Int = 0,
+  now_ms : Int64 = -1L,
 ) -> base_codec::Json {
   let (shown_newest, short, shown_tail) = chat_view_shown_newest_and_short(view)
   let slot = self.chat_open_slot_for(st, th)
+  let at_now = if now_ms >= 0L { now_ms } else { self.rt.now() }
+  let msgs = present::cj_arr(view, "messages")
+  let has_more = match base_codec::json_get(view, "more") {
+    Some(base_codec::Json::Bool(true)) => true
+    _ => false
+  }
   slot.view_rendered = true
   slot.view_shown_newest = shown_newest
   slot.view_short = short
   slot.view_tail = shown_tail
-  slot.view_initial_unread_candidate = match base_codec::json_get(view, "unreadLine") {
-    Some(base_codec::Json::Num(n, _)) => Some(n.to_int())
-    _ => None
-  }
+  slot.view_thread_read = known_read
+  slot.view_now_ms = at_now
+  slot.view_rt_now = self.rt.now()
   let (showing, visible) = self.focus_showing_chat(st, th, sess)
   if !showing {
     if slot.visit_started {
@@ -514,11 +699,11 @@ pub fn ClientCore::attend_chat_view(
       slot.agent_statuses.clear()
       slot.agent_turns.clear()
       slot.started_agents.clear()
-      slot.initial_unread_line = None
+      slot.visit_read = 0
+      slot.visit_at = 0L
     }
-    return view
+    return apply_chat_unread_line(view, compute_chat_unread_line(msgs, has_more, known_read, at_now))
   }
-  let msgs = present::cj_arr(view, "messages")
   if !slot.visit_started {
     let made = match sess {
       Some(s) if s.length() > 0 => {
@@ -537,11 +722,19 @@ pub fn ClientCore::attend_chat_view(
     slot.visit_again = false
     slot.visit_made = made
     slot.visit_top = shown_newest
-    slot.initial_unread_line = slot.view_initial_unread_candidate
-    let out0 = self.apply_slot_agent_started(slot, st, view, false)
+    slot.visit_read = known_read
+    slot.visit_at = at_now
+    slot.live_seqs.clear()
+    slot.visit_live_ranges.clear()
+    slot.said_seqs.clear()
+    let out0 = apply_chat_unread_line(
+      self.apply_slot_agent_started(slot, st, view, false),
+      compute_chat_unread_line(msgs, has_more, slot.visit_read, slot.visit_at),
+    )
     self.attend_check_due_read(st, th, sess, shown_newest, short, shown_tail)
     return out0
   }
+  let live_prev_top = slot.visit_top
   if slot.visit_again {
     if shown_newest > slot.visit_top {
       slot.visit_top = shown_newest
@@ -549,23 +742,39 @@ pub fn ClientCore::attend_chat_view(
     slot.visit_again = false
   }
   let prev_top = slot.visit_top
+  let visit_at_limit = slot.visit_at.to_double()
   let mut any_live_msg = false
-  if slot.visit_visible {
-    for i in 0..<msgs.length() {
-      match base_codec::json_get(msgs[i], "seq") {
-        Some(base_codec::Json::Num(n, _)) => {
-          let seq = n.to_int()
-          if seq > prev_top && slot.live_seqs.get(seq) == Some(true) {
+  for i in 0..<msgs.length() {
+    match base_codec::json_get(msgs[i], "seq") {
+      Some(base_codec::Json::Num(n, _)) => {
+        let seq = n.to_int()
+        if slot.live_seqs.get(seq) == Some(true) {
+          match base_codec::json_get(msgs[i], "createdAt") {
+            Some(base_codec::Json::Num(at, _)) if at <= visit_at_limit => {
+              seq_ranges_add(slot.visit_live_ranges, seq)
+            }
+            _ => ()
+          }
+          if seq > live_prev_top && seq > prev_top && slot.visit_visible {
             slot.said_seqs.set(seq, true)
             any_live_msg = true
           }
         }
-        _ => ()
       }
+      _ => ()
     }
   }
+  // `slot.visit_live_ranges` stores exact disjoint intervals for the open visit and clears on visit end.
   if shown_newest > slot.visit_top {
     slot.visit_top = shown_newest
+  }
+  if slot.live_seqs.length() > 0 {
+    let lks = slot.live_seqs.keys()
+    for i in 0..<lks.length() {
+      if lks[i] <= slot.visit_top {
+        slot.live_seqs.remove(lks[i])
+      }
+    }
   }
   prune_slot_said_seqs(slot, msgs)
   let mut out = view
@@ -590,30 +799,10 @@ pub fn ClientCore::attend_chat_view(
     }
   }
   out = self.apply_slot_agent_started(slot, st, out, shown_newest > prev_top && !any_live_msg)
-  match slot.initial_unread_line {
-    Some(ul) if ul > 0 && ul <= shown_newest => {
-      let mut has_ul_msg = false
-      for i in 0..<msgs.length() {
-        match base_codec::json_get(msgs[i], "seq") {
-          Some(base_codec::Json::Num(n, _)) if n.to_int() == ul => {
-            has_ul_msg = true
-            break
-          }
-          _ => ()
-        }
-      }
-      if has_ul_msg {
-        let cur_ul = match base_codec::json_get(out, "unreadLine") {
-          Some(base_codec::Json::Num(n, _)) => Some(n.to_int())
-          _ => None
-        }
-        if cur_ul.is_none() {
-          out = present::cj_with(out, "unreadLine", base_codec::json_int(ul))
-        }
-      }
-    }
-    _ => ()
-  }
+  out = apply_chat_unread_line(
+    out,
+    compute_chat_unread_line(msgs, has_more, slot.visit_read, slot.visit_at, live_ranges=Some(slot.visit_live_ranges)),
+  )
   self.attend_check_due_read(st, th, sess, shown_newest, short, shown_tail)
   out
 }

@@ -16,7 +16,7 @@ fn ClientCore::remember_focus_place(self : ClientCore, params : base_codec::Json
   let clear = proto_str(params, "newChat").unwrap_or("")
   let may_clear = clear.length() > 0 && self.can_read_workspace(clear)
   if opened.is_none() && !may_clear { return }
-  let prefs = match store::get_device_prefs(self.db) {
+  let prefs = match self.current_prefs_doc() {
     sql::SqlResult::Ok(p) => p
     sql::SqlResult::Err(_) => return
   }
@@ -38,13 +38,9 @@ fn ClientCore::remember_focus_place(self : ClientCore, params : base_codec::Json
   if base_codec::json_eq(kept, before) && base_codec::json_eq(legacy, paths) { return }
   let next = if base_codec::json_eq(kept, before) { prefs } else { j_set_field(prefs, "openChat", kept) }
   let next = if base_codec::json_eq(legacy, paths) { next } else { j_set_field(next, "lastChat", legacy) }
-  match store::put_account_doc(self.db, "prefs", base_codec::json_stringify(next)) {
-    sql::SqlResult::Err(_) => return
-    sql::SqlResult::Ok(_) => ()
-  }
-  match self.on_prefs_saved {
-    Some(save) => { let _ = save(next) }
-    None => ()
+  match self.commit_prefs_doc(next) {
+    Err(_) => return
+    Ok(_) => ()
   }
   self.device_touch("workspaceMarks")
   self.push_topic_changes("workspaceMarks")

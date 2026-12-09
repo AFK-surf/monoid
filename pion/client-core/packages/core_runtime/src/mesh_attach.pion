@@ -144,9 +144,9 @@ fn station_mesh_of(sess : RuntimeSession) -> sync::StationMesh {
     recorder=runtime_connection_recorder(),
     trace=dev.core.client_mesh_trace(),
     backup_timing=sync::channel_backup_timing(),
-    dht=Some(fn() -> Bool { store::prefs_dht_on(slot_dev(dev).db) }),
+    dht=Some(fn() -> Bool { slot_dev(dev).core.prefs_dht_on() }),
     dscp=if pion_core_dscp_supported() != 0 {
-      Some(fn() -> Option[Int] { store::prefs_mesh_dscp(slot_dev(dev).db) })
+      Some(fn() -> Option[Int] { slot_dev(dev).core.prefs_mesh_dscp() })
     } else {
       None
     },

@@ -95,7 +95,9 @@ pub fn StationTransport::request_cancelable_k(
 
 /// How long a request read as it comes may wait for its head and then between its pieces (`exchange`'s
 /// `headIdleMs` / `bodyIdleMs`; 0: as long as it takes): a JSON answer `JSON_IDLE_MS` each; else a read (`GET` or
-/// `HEAD`, not a preview's page) `BODY_IDLE_MS` for its head, any other none, and `BODY_IDLE_MS` between pieces.
+/// `HEAD`, not a preview's page) `JSON_IDLE_MS` for its head (longer than `HUB_REQ_TIMEOUT_MS` 30 s so a wedged
+/// Hub stream can time out and fall back to P2P before the caller gives up), any other none, and `BODY_IDLE_MS`
+/// between pieces once the head arrives.
 pub fn read_idle_bounds(method_name : String, path : String, json : Bool) -> (Int, Int) {
   if json {
     return (JSON_IDLE_MS, JSON_IDLE_MS)
@@ -103,7 +105,7 @@ pub fn read_idle_bounds(method_name : String, path : String, json : Bool) -> (In
   let m = se_ascii_lower(method_name)
   let preview = path.starts_with("/preview/") || path.starts_with("/admin/api/preview/")
   let read = (m == "get" || m == "head") && !preview
-  (if read { BODY_IDLE_MS } else { 0 }, BODY_IDLE_MS)
+  (if read { JSON_IDLE_MS } else { 0 }, BODY_IDLE_MS)
 }
 
 /// Waits until the read was silent past its bound (`last[0]`: when it last said something; `headed[0]`: its head
@@ -118,7 +120,10 @@ fn idle_watch_k(last : Array[Int64], headed : Array[Bool], head_ms : Int, body_m
       k(effect::Exit::Failed(effect::EffectError::Custom(IDLE_TIMEOUT)))
       return
     }
-    left.to_int()
+    let rem = left.to_int()
+    // When waiting for a head whose budget exceeds `body_ms` (e.g. 60 s head vs 20 s body), cap the
+    // sleep to `body_ms` so once the head arrives we still enforce `body_ms` without overshooting.
+    if !headed[0] && body_ms > 0 && rem > body_ms { body_ms } else { rem }
   }
   // timer: a deadline on a read silent too long (`requests.ts` `within`)
   effect::sleep_k(wait, fn(ex : effect::Exit[Unit]) -> Unit {

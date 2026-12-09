@@ -33,6 +33,7 @@ fn ClientCore::prefs_view(self : ClientCore) -> sql::SqlResult[base_codec::Json]
     now_ms=self.rt.now(),
     own_built_at=self.own_built_at,
     traced=self.client_reports.enabled,
+    stored_override=self.prefs_override,
   )
 }
 
@@ -57,8 +58,15 @@ pub fn ClientCore::prefs_device_name(self : ClientCore) -> Option[String] {
   self.prefs_device_word("name")
 }
 
+pub fn ClientCore::current_prefs_doc(self : ClientCore) -> sql::SqlResult[base_codec::Json] {
+  match self.prefs_override {
+    Some(j) => sql::SqlResult::Ok(j)
+    None => store::get_device_prefs(self.db)
+  }
+}
+
 fn ClientCore::prefs_device_word(self : ClientCore, key : String) -> Option[String] {
-  let prefs = match store::get_device_prefs(self.db) {
+  let prefs = match self.current_prefs_doc() {
     sql::SqlResult::Ok(j) => j
     sql::SqlResult::Err(_) => return None
   }
@@ -68,5 +76,24 @@ fn ClientCore::prefs_device_word(self : ClientCore, key : String) -> Option[Stri
       _ => None
     }
     None => None
+  }
+}
+
+/// Whether Mainline DHT lookup is enabled on this device (`prefs.dht != "off"`), reading `current_prefs_doc()`.
+pub fn ClientCore::prefs_dht_on(self : ClientCore) -> Bool {
+  match self.current_prefs_doc() {
+    sql::SqlResult::Ok(p) => match base_codec::json_get(p, "dht") {
+      Some(base_codec::Json::Str("off")) => false
+      _ => true
+    }
+    sql::SqlResult::Err(_) => true
+  }
+}
+
+/// Optional DSCP codepoint from device prefs (`prefs.meshDscp`), reading `current_prefs_doc()`.
+pub fn ClientCore::prefs_mesh_dscp(self : ClientCore) -> Option[Int] {
+  match self.current_prefs_doc() {
+    sql::SqlResult::Ok(p) => store::prefs_mesh_dscp_in(p)
+    sql::SqlResult::Err(_) => None
   }
 }

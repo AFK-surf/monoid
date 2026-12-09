@@ -10,32 +10,41 @@ struct BootReads {
   mut notice : Option[Result[Option[base_codec::Json], String]]
   mut personal : Option[base_codec::Json]
   mut notify_late : Option[(base_codec::Json) -> Unit]
+  mut prefs_late : Option[(sync::HostStorageRead) -> Unit]
   device_docs : Map[String, sync::HostStorageRead]
 }
 
 fn start_boot_reads(sh : shell::Shell, sub : String) -> BootReads {
-  let device_keys = ["device/conn_seq_floor", "device/auth", "conn_seq", "device/conn_seq", "device/choice", "device/drive_place", vault_verified_storage_key, vault_keys_shown_storage]
+  let device_keys = ["device/prefs", "device/conn_seq_floor", "device/auth", "conn_seq", "device/conn_seq", "device/choice", "device/drive_place", vault_verified_storage_key, vault_keys_shown_storage]
   if sub != "" {
     device_keys.push(sync::host_pending_purges_key_for_sub(sub))
     device_keys.push(sync::HOST_PENDING_PURGES_KEY)
   }
   let reads = BootReads::{
-    pending: device_keys.length() + (if sub == "" { 2 } else { 3 }),
-    prefs: None, notice: None, personal: None, notify_late: None, device_docs: Map::new(),
+    pending: device_keys.length() + (if sub == "" { 1 } else { 2 }),
+    prefs: None, notice: None, personal: None, notify_late: None, prefs_late: None, device_docs: Map::new(),
   }
   for key in device_keys {
     let _ = sh.rt.fork_quiet_named("boot:device-storage", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
       read_storage_json_state_k(sh, key, fn(got : sync::HostStorageRead) -> Unit {
         reads.device_docs.set(key, got)
+        if key == "device/prefs" {
+          match got {
+            sync::HostStorageRead::Found(doc) => reads.prefs = Some(doc)
+            _ => ()
+          }
+          let late = reads.prefs_late
+          reads.prefs_late = None
+          match late {
+            Some(install) => install(got)
+            None => ()
+          }
+        }
         reads.pending -= 1
         done(effect::Exit::Succeeded(()))
       })
     })
   }
-  storage_get_json_k(sh, "device/prefs", fn(got : Result[Option[base_codec::Json], String]) -> Unit {
-    match got { Ok(doc) => reads.prefs = doc; Err(_) => () }
-    reads.pending -= 1
-  })
   storage_get_json_k(sh, "notify", fn(got : Result[Option[base_codec::Json], String]) -> Unit {
     reads.notice = Some(got)
     reads.pending -= 1

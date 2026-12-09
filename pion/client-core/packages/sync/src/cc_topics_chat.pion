@@ -404,6 +404,7 @@ fn ClientCore::answer_chat_view(
   let profile = self.chat_profile_reader(final_st, part)
   let settlements : Array[(String, Int, views::SettledOutbox)] = []
   let shown_row : Array[base_codec::Json] = []
+  let thread_read_cell : Array[Option[Int]] = []
   match views::project_chat_by_params(
     self.db,
     final_st,
@@ -426,6 +427,7 @@ fn ClientCore::answer_chat_view(
     notices=Some(self.notice_context(final_st, part, profile)),
     reads=with_elsewhere(self.chat_reads(final_st, host, part, profile), self.elsewhere_reads(final_st, chat_ident(topic), host.lang, part)),
     out_chat_row=Some(shown_row),
+    out_thread_read=Some(thread_read_cell),
     md_store_for=Some(fn(target_st : String) -> store::MdStore { self.md_store_for(target_st) }),
   ) {
     // (its sharing with the viewer's other workspaces, as asked here meanwhile: `views.ts` `xshare.shown`)
@@ -477,8 +479,9 @@ fn ClientCore::answer_chat_view(
       } }
       let row_agents = self.chat_row_agents(final_st, eff_th, final_sess)
       let station_styled = self.with_chat_station(shared, final_st, asked_by, kept, row_agents, host, part)
+      let known_read = if thread_read_cell.length() > 0 { thread_read_cell[0].unwrap_or(0) } else { 0 }
       let final_view = match eff_th {
-        Some(th) if for_sub => self.attend_chat_view(final_st, th, attend_sess, station_styled)
+        Some(th) if for_sub => self.attend_chat_view(final_st, th, attend_sess, station_styled, known_read, host.now_ms)
         _ => station_styled
       }
       for pending in settlements {
@@ -917,7 +920,20 @@ fn ClientCore::evaluate_workspace_marks_topic(self : ClientCore, id : Int64, top
 
 /// This core's own account's workspaces' marks (`marks`, of one account).
 fn ClientCore::own_workspace_marks(self : ClientCore) -> Result[base_codec::Json, String] {
-  let prefs_opt = views::marks_prefs_cached(self.db, self.workspace_marks)
+  let prefs_opt : Option[base_codec::Json] = match self.prefs_override {
+    Some(_) => match views::project_prefs(
+      self.db,
+      default_workspace=self.workspace,
+      device_app=self.device_app,
+      device_locale=self.device_locale,
+      device_phone=self.device_phone,
+      stored_override=self.prefs_override,
+    ) {
+      sql::SqlResult::Ok(pj) => Some(pj)
+      sql::SqlResult::Err(_) => None
+    }
+    None => views::marks_prefs_cached(self.db, self.workspace_marks)
+  }
   match views::project_workspace_marks(
     self.db,
     self.viewer_marks.me,

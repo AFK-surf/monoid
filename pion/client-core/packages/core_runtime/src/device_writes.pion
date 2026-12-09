@@ -13,11 +13,12 @@ struct DeviceWrites {
   dirty : Map[String, base_codec::Json]
   pending_delete : Map[String, Bool]
   writing : Map[String, Bool]
+  prefs_siblings : Map[String, base_codec::Json]
   gens : Map[String, Int]
 }
 
 fn DeviceWrites::new(sh : shell::Shell) -> DeviceWrites {
-  let writes = DeviceWrites::{ deleting: Map::new(), deleted: [], closed: false, pending: Map::new(), failed: Map::new(), latest: Map::new(), dirty: Map::new(), pending_delete: Map::new(), writing: Map::new(), gens: Map::new() }
+  let writes = DeviceWrites::{ deleting: Map::new(), deleted: [], closed: false, prefs_siblings: Map::new(), pending: Map::new(), failed: Map::new(), latest: Map::new(), dirty: Map::new(), pending_delete: Map::new(), writing: Map::new(), gens: Map::new() }
   sh.observe_calls(fn(id : Int64, op : String, args : base_codec::Json) -> Option[(effect::Exit[shell::Answer]) -> Unit] {
     if op != "storage.set" && op != "storage.delete" { return None }
     let key = match base_codec::json_get(args, "key") {

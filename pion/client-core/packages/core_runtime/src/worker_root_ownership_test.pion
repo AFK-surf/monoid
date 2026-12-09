@@ -116,6 +116,7 @@ test "worker_root: process-level conn_seq high-water survives clear_worker_root 
     personal: None,
     notify_late: None,
     device_docs: Map::new(),
+    prefs_late: None,
   }
   let (sh1, db1) = wr_failing_storage_shell()
   let seq1 = match startup_device_conn_seq(sh1, db1, reads) {

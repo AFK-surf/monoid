@@ -4824,3 +4824,61 @@ test("a start whose own lock is never read from the device is told at the deadli
     core.close();
   }
 });
+
+test("review R11 a live entry received before opening the chat retains its unread line", async () => {
+  const said = (n: number) => ({ thread: 7, n, kind: "message", ts: String(n), authorKind: "agent", author: "k1", text: "hello", at: n });
+  const { host, core, push } = await started({
+    ...base(),
+    "GET /threads": [threadView(7, 1, 1, 0)],
+    "GET /threads/7/entries?limit=50": { first: 1, last: 1, entries: [said(1)] },
+  });
+  try {
+    const ui = core.connect();
+    const values = new Map();
+    subscribe(core, ui, 1, { topic: "chat", station: "ws/st", thread: 7 });
+    await host.settle();
+    apply(host, values);
+    assert.equal(v(values, 1).messages.length, 1);
+    push("thread", { id: 7, entries: [said(2)] });
+    await host.time.pass(500, 10);
+    apply(host, values);
+    assert.equal(v(values, 1).unreadLine, 2, "before opening");
+    call(core, ui, 2, "client.focus", { visible: true, focused: true, chat: { station: "ws/st", thread: 7, end: false } });
+    await host.settle();
+    apply(host, values);
+    assert.equal(v(values, 1).unreadLine, 2, "after opening");
+  } finally {
+    core.close();
+  }
+});
+
+test("review R11 TS OAuth writes a prefs table containing only its pending row", async () => {
+  const { host, core } = await started(base());
+  try {
+    const { begin } = await import("../src/vault/oauth.ts");
+    await run(begin(core.inner, "ws", "fixture", "slack", "fail.still.android"));
+    await run(core.inner.data.device.close());
+    const serialized = host.storage.get("device/prefs");
+    assert.ok(serialized);
+    assert.deepEqual(Object.keys(JSON.parse(new TextDecoder().decode(serialized))), ["vaultOauth"]);
+  } finally {
+    core.close();
+  }
+});
+
+test("review R13 saving an ordinary setting can create a device row without a workspace", async () => {
+  const { host, core } = await started(base());
+  try {
+    const ui = core.connect();
+    call(core, ui, 1301, "prefs.set", { appearance: "dark" });
+    await host.settle();
+    await run(core.inner.data.device.close());
+    const raw = host.storage.get("device/prefs");
+    assert.ok(raw);
+    const row = JSON.parse(new TextDecoder().decode(raw)).device;
+    assert.equal(row.appearance, "dark");
+    assert.equal(row.workspace, undefined);
+  } finally {
+    core.close();
+  }
+});

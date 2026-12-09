@@ -192,7 +192,7 @@ fn MemberEvents::open_ready(self : MemberEvents, ask : host_mesh::MemberAsk, had
   let since = query_param(ask.path,"since")
   let (first,resumes) = self.first_told_ready(ask.viewer,lang,since,had_shared,overview_of)
   let headers = [("content-type","text/event-stream"),("cache-control","no-store")]
-  if resumes { headers.push(("stillfail-resumed","1")); headers.push(("stillfail-head",self.log.at())) }
+  if resumes { headers.push(("stillfail-resumed","1")); headers.push(("stillfail-head",self.log.at())); headers.push(("stillfail-replay-end","1")) }
   let running = query_param(ask.path,"running") == Some("1")
   let spare = running && query_param(ask.path,"spare") == Some("1")
   let live = if spare { spare_open_keys(self, ask.viewer, ask.path) } else { query_params(ask.path,"live") }
@@ -247,12 +247,17 @@ fn MemberEvents::open_local(self : MemberEvents, query : String, last_id : Optio
   let resumes = since_n.is_some()
   first.write_string("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\nConnection: close\r\n")
   if resumes {
-    first.write_string("stillfail-resumed: 1\r\nstillfail-head: " + self.log.at() + "\r\n")
+    first.write_string("stillfail-resumed: 1\r\nstillfail-head: " + self.log.at() + "\r\nstillfail-replay-end: 1\r\n")
   }
   first.write_string("\r\nretry: 3000\n\n")
   match since { Some(_) if !resumes => first.write_string("event: missed\ndata: {}\n\n"); _ => () }
   if resumes {
-    for e in self.log.after(since.unwrap_or("")) { if self.replays(viewer,lang,e) { first.write_string(e.text) } }
+    for e in self.log.after(since.unwrap_or("")) {
+      if self.replays(viewer,lang,e) {
+        first.write_string(e.text)
+      }
+    }
+    first.write_string("event: replay-end\ndata: {}\n\n")
   }
   match (since_n, self.last_overview) {
     // Coming back from before the overview it was last told: told it as it is now, under an id past what was
@@ -383,7 +388,7 @@ fn MemberEvents::first_told_ready(self : MemberEvents, viewer : host_mesh::Viewe
   first.write_string("retry: 3000\n\nevent: made\ndata: {\"rows\":true," + "\"marks\":true,\"shared\":true}\n\n")
   let resumes = had_shared && match since { Some(s) => self.log.seq_of(s).is_some(); None => false }
   match since { Some(_) if !resumes => first.write_string("event: missed\ndata: {}\n\n"); _ => () }
-  if resumes { for e in self.log.after(since.unwrap_or("")) { if self.replays(viewer,lang,e) { first.write_string(e.text) } } }
+  if resumes { for e in self.log.after(since.unwrap_or("")) { if self.replays(viewer,lang,e) { first.write_string(e.text) } }; first.write_string("event: replay-end\ndata: {}\n\n") }
   first.write_string("id: " + self.log.at() + "\n\n")
   if resumes {
     match overview_of(viewer) {

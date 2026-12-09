@@ -62,6 +62,11 @@ pub let HUB_FALLBACK_HEADER : String = "stillfail-hub-fallback"
 /// otherwise fails `p2p_not_dialed`. Said to the wire alone, stripped before it is sent.
 pub let P2P_DIAL_HEADER : String = "stillfail-p2p-dial"
 
+/// Internal wire-only header requesting HubWrappedStation to bypass Hub once onto P2P (`hub-wire.ts`).
+pub let HUB_BYPASS_HEADER : String = "stillfail-hub-bypass"
+pub let HUB_PROBE_HEADER : String = "stillfail-hub-probe"
+pub let HUB_VIA_HEADER : String = "stillfail-hub-via"
+
 fn wake_intent(method_name : String, path : String, headers : Array[(String, String)]) -> Array[(String, String)] {
   if header_said(headers, WAKE_HEADER).is_some() { return headers }
   let m = ascii_lower(method_name)
@@ -90,7 +95,7 @@ pub fn wire_only_stripped(headers : Array[(String, String)]) -> Array[(String, S
   let out : Array[(String, String)] = []
   for h in headers {
     let k = ascii_lower(h.0)
-    if k != NO_HEDGE_HEADER && k != BULK_HEADER && k != BULK_LANE_HEADER && k != WAKE_HEADER && k != HUB_FALLBACK_HEADER && k != P2P_DIAL_HEADER {
+    if k != NO_HEDGE_HEADER && k != BULK_HEADER && k != BULK_LANE_HEADER && k != WAKE_HEADER && k != HUB_FALLBACK_HEADER && k != P2P_DIAL_HEADER && k != HUB_BYPASS_HEADER && k != HUB_PROBE_HEADER && k != HUB_VIA_HEADER {
       out.push(h)
     }
   }
@@ -237,4 +242,41 @@ pub fn ClientCore::station_topic_shown(self : ClientCore, topic : protocol::Topi
 /// and as the core stops, so the core never keeps the session that holds it.
 pub fn ClientCore::station_hooks_held(self : ClientCore) -> Bool {
   self.runtime_topics.is_some() || self.on_station_shown.is_some()
+}
+
+/// Whether an SSE `event: lock` payload carries either inline lock entries (`entries: [...]`)
+/// or a real station change notification (`{ workspace, head }` per `station/src/mesh/lock-events.ts:27`).
+/// Empty `{}` and `{"entries":[]}` payloads are silently ignored without triggering `LockRejected`.
+fn is_actionable_lock_payload(payload : base_codec::Json) -> Bool {
+  match base_codec::json_get(payload, "entries") {
+    Some(base_codec::Json::Arr(xs)) => {
+      if xs.length() > 0 {
+        return true
+      }
+    }
+    _ => ()
+  }
+  base_codec::json_get(payload, "head").is_some()
+}
+
+fn StationEvents::dispatch_lock_sse_event(self : StationEvents, ev : wire::Event) -> Unit {
+  if ev.data.length() == 0 {
+    return
+  }
+  let payload = match base_codec::json_parse(ev.data) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(_) => return
+  }
+  match j_opt_str(payload, "workspace") {
+    Some(ws) => {
+      if ws.length() > 0 && ws != self.workspace {
+        return
+      }
+    }
+    None => ()
+  }
+  if !is_actionable_lock_payload(payload) {
+    return
+  }
+  let _ = self.notify_lock_payload_result(payload)
 }

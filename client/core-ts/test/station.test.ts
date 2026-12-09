@@ -707,3 +707,94 @@ test("unlisted_archived_session_reconciles_stale_cached_turn_on_restart", async 
   assert.equal(gets(host, "/admin/api/sessions/k1?turns=0&jobs=now"), 1);
   second.close();
 });
+
+for (const oldPage of [false, true]) test(`review R19 a live message keeps its divider classification after chat.latest (older page: ${oldPage})`, async () => {
+  const answers = base();
+  answers["GET /threads"] = [threadView(7, 300)];
+  answers["GET /threads/7/entries?limit=50"] = { last: 300, entries: entries(251, 300) };
+  for (let from = 1; from <= 201; from += 50) {
+    answers[`GET /threads/7/entries?from=${from}&to=${from + 49}`] = { last: 300, entries: entries(from, from + 49) };
+  }
+  const { host, core, push } = await started(answers);
+  try {
+    await host.time.pass(10_000, 500);
+    const opened = host.nowMs();
+    const ui = core.connect();
+    const values = new Map();
+    const chat = { station: "ws/st", thread: 7 };
+    subscribe(core, ui, 1, { topic: "chat", ...chat });
+    call(core, ui, 2, "client.focus", { focused: true, visible: true, chat: { ...chat, end: false } });
+    await host.time.pass(500);
+    apply(host, values);
+    assert.equal(v(values, 1).messages.at(-1).seq, 300);
+    if (oldPage) {
+      call(core, ui, 3, "chat.find", { ...chat, query: "m27", bring: true });
+      await host.time.pass(500);
+      call(core, ui, 4, "chat.around", { ...chat, seq: 27 });
+      await host.settle();
+      apply(host, values);
+      assert.equal(v(values, 1).newer, true);
+    }
+    push("thread", { id: 7, entries: [{ ...entry(301, "live"), ts: "1.9", at: 1, authorKind: "agent", author: "k1" }] });
+    await host.time.pass(500);
+    apply(host, values);
+    if (oldPage) assert.ok(v(values, 1).messages.at(-1).seq < 301);
+    call(core, ui, 5, "chat.latest", chat);
+    await host.time.pass(500);
+    apply(host, values);
+    assert.equal(v(values, 1).messages.at(-1).seq, 301);
+    const arrived = v(values, 1).messages.at(-1);
+    assert.ok(arrived.createdAt <= opened && !arrived.mine, JSON.stringify({ arrived, opened }));
+    assert.equal(v(values, 1).unreadLine, undefined, "arrived during this visit");
+  } finally {
+    core.close();
+  }
+});
+
+for (const beforeFocus of [false, true]) test(`review R24 returning to the latest page preserves when the first unread entry arrived (before focus: ${beforeFocus})`, async () => {
+  const answers = base();
+  answers["GET /chats?marks=1"] = { ...MARKS, reads: { "7": 300 } };
+  answers["GET /threads"] = [threadView(7, 300)];
+  answers["GET /threads/7/entries?limit=50"] = { last: 300, entries: entries(251, 300) };
+  for (let from = 1; from <= 201; from += 50) {
+    answers[`GET /threads/7/entries?from=${from}&to=${from + 49}`] = { last: 300, entries: entries(from, from + 49) };
+  }
+  const { host, core, push } = await started(answers);
+  try {
+    await host.time.pass(10_000, 500);
+    const opened = host.nowMs();
+    const ui = core.connect();
+    const values = new Map();
+    const chat = { station: "ws/st", thread: 7 };
+    subscribe(core, ui, 1, { topic: "chat", ...chat });
+    const focus = () => call(core, ui, 2, "client.focus", { focused: true, visible: true, chat: { ...chat, end: false } });
+    await host.time.pass(500);
+    apply(host, values);
+    assert.equal(v(values, 1).messages.at(-1).seq, 300);
+    {
+      call(core, ui, 3, "chat.find", { ...chat, query: "m27", bring: true });
+      await host.time.pass(500);
+      call(core, ui, 4, "chat.around", { ...chat, seq: 27 });
+      await host.settle();
+      apply(host, values);
+      assert.equal(v(values, 1).newer, true);
+    }
+    if (!beforeFocus) { focus(); await host.settle(); }
+    push("thread", { id: 7, entries: [{ ...entry(301, "live"), ts: String((opened - 1000) / 1000), at: opened - 1000, authorKind: "agent", author: "k1" }] });
+    await host.time.pass(500);
+    apply(host, values);
+    if (beforeFocus) { focus(); await host.settle(); }
+    assert.ok(v(values, 1).messages.at(-1).seq < 301);
+    const visit = [...(core.inner.attention?.attend.visits.values() ?? [])][0];
+    assert.equal(visit?.read, 300, "visit starts with 300 read");
+    call(core, ui, 5, "chat.latest", chat);
+    await host.time.pass(500);
+    apply(host, values);
+    assert.equal(v(values, 1).messages.at(-1).seq, 301);
+    const arrived = v(values, 1).messages.at(-1);
+    assert.ok(arrived.createdAt <= opened && !arrived.mine, JSON.stringify({ arrived, opened }));
+    assert.equal(v(values, 1).unreadLine, beforeFocus ? 301 : undefined, JSON.stringify({beforeFocus, line: v(values, 1).unreadLine, first: v(values, 1).messages[0].seq, visit, arrived}));
+  } finally {
+    core.close();
+  }
+});

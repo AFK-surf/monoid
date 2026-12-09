@@ -14,6 +14,8 @@
 import "base_codec"
 import "i18n"
 import "protocol"
+import "sql"
+import "store"
 import "sync"
 
 /// Where a request goes.
@@ -480,9 +482,53 @@ fn tell_other_slots(dev : RuntimeSession, name : String, params : base_codec::Js
   }
   for s in others {
     match req {
-      protocol::CoreRequest::Call(_, n, p, b) => dispatch_to_core(s, protocol::CoreRequest::Call(TOLD_ID, n, p, b), quiet=true)
+      protocol::CoreRequest::Call(_, n, p, b) => {
+        if n == "prefs.set" {
+          match opt_str_param(p, "workspace") {
+            Some(ws) if ws.length() > 0 && !slot_owns_workspace(s.db, ws) => {
+              match strip_workspace_param(p) {
+                Some(stripped) => dispatch_to_core(s, protocol::CoreRequest::Call(TOLD_ID, n, stripped, b), quiet=true)
+                None => ()
+              }
+            }
+            _ => dispatch_to_core(s, protocol::CoreRequest::Call(TOLD_ID, n, p, b), quiet=true)
+          }
+        } else {
+          dispatch_to_core(s, protocol::CoreRequest::Call(TOLD_ID, n, p, b), quiet=true)
+        }
+      }
       _ => ()
     }
+  }
+}
+
+fn slot_owns_workspace(db : sql::Sql, ws : String) -> Bool {
+  if ws.length() == 0 { return false }
+  match store::list_workspaces(db) {
+    sql::SqlResult::Ok(rs) => {
+      for i in 0..<rs.length() {
+        if rs[i].id == ws { return true }
+      }
+      false
+    }
+    sql::SqlResult::Err(_) => false
+  }
+}
+
+fn strip_workspace_param(params : base_codec::Json) -> Option[base_codec::Json] {
+  match params {
+    base_codec::Json::Obj(fs) => {
+      let out : Array[(String, base_codec::Json)] = []
+      let mut has_non_fill = false
+      for i in 0..<fs.length() {
+        let (k, v) = fs[i]
+        if k == "workspace" { continue }
+        if k != "fill" { has_non_fill = true }
+        out.push((k, v))
+      }
+      if has_non_fill { Some(base_codec::json_obj(out)) } else { None }
+    }
+    _ => None
   }
 }
 

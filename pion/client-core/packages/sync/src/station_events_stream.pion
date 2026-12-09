@@ -782,43 +782,6 @@ fn StationEvents::schedule_reconnect_k(
   })
 }
 
-/// Whether an SSE `event: lock` payload carries either inline lock entries (`entries: [...]`)
-/// or a real station change notification (`{ workspace, head }` per `station/src/mesh/lock-events.ts:27`).
-/// Empty `{}` and `{"entries":[]}` payloads are silently ignored without triggering `LockRejected`.
-fn is_actionable_lock_payload(payload : base_codec::Json) -> Bool {
-  match base_codec::json_get(payload, "entries") {
-    Some(base_codec::Json::Arr(xs)) => {
-      if xs.length() > 0 {
-        return true
-      }
-    }
-    _ => ()
-  }
-  base_codec::json_get(payload, "head").is_some()
-}
-
-fn StationEvents::dispatch_lock_sse_event(self : StationEvents, ev : wire::Event) -> Unit {
-  if ev.data.length() == 0 {
-    return
-  }
-  let payload = match base_codec::json_parse(ev.data) {
-    base_codec::JsonParseResult::Ok(j) => j
-    base_codec::JsonParseResult::Err(_) => return
-  }
-  match j_opt_str(payload, "workspace") {
-    Some(ws) => {
-      if ws.length() > 0 && ws != self.workspace {
-        return
-      }
-    }
-    None => ()
-  }
-  if !is_actionable_lock_payload(payload) {
-    return
-  }
-  let _ = self.notify_lock_payload_result(payload)
-}
-
 /// Process a parsed SSE chunk segmented at `event: lock` boundaries under `stream_cap`:
 /// - `event: lock` control frames are ALWAYS dispatched immediately (never blocked by `authGen`),
 ///   including both inline `entries` and real station `{workspace, head}` notifications.
@@ -940,6 +903,10 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
     self.set_state(ConnectionState::Connecting)
   }
   let headers : Array[(String, String)] = [("accept", "text/event-stream")]
+  if self.next_hub_bypass {
+    self.next_hub_bypass = false
+    headers.push((HUB_BYPASS_HEADER, "1"))
+  }
   let opening = match self.woke.reports {
     Some(r) if r.enabled => {
       r.fresh.on_try(self.station)
@@ -949,7 +916,8 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
     }
     _ => None
   }
-  let sent_since = self.last_event_id.is_some()
+  let sent_since_cursor = self.last_event_id
+  let sent_since = sent_since_cursor.is_some()
   let path = events_path(self.wants_host, self.wants_open, self.last_event_id, logins=self.wants_logins, logs=self.wants_logs)
   let my_epoch = self.stream_epoch
   let stream_account_epoch = self.current_account_epoch()
@@ -977,6 +945,10 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
   let stream_fn = self.transport.stream_k
   let ev_stream = self.event_stream
   let hub_watched : Array[Bool] = [false]
+  let established : Array[Bool] = [false]
+  let has_build_header : Array[Bool] = [false]
+  let has_replay_end : Array[Bool] = [false]
+  let saw_made : Array[Bool] = [false]
   let local_health : Array[Option[effect::Fiber[Unit]]] = [None]
   let pending_evs : Array[wire::Event] = []
   let pending_head : Array[Int] = [0]
@@ -1059,10 +1031,14 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
       }
       emit_open_span(1, false)
       match header_said(resp_headers, BUILD_HEADER) {
-        Some(b) => self.note_station_build(b)
+        Some(b) => {
+          has_build_header[0] = true
+          self.note_station_build(b)
+        }
         None => ()
       }
       rates_supported[0] = header_said(resp_headers, "stillfail-live-rates") == Some("1")
+      has_replay_end[0] = header_said(resp_headers, "stillfail-replay-end") == Some("1")
       self.woke.told_head = if stream_resumed[0] { header_said(resp_headers, "stillfail-head") } else { None }
       // (by the Hub or not, as it opened: `link.ts` `link.viaHub`)
       self.hub_live = hub_watched[0]
@@ -1165,6 +1141,21 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
       }
       match parser.feed(chunk) {
         wire::FeedResult::Ok(raw_evs) => {
+          if !established[0] {
+            for ev in raw_evs {
+              if ev.name == "made" {
+                saw_made[0] = true
+              }
+              let done = sse_event_establishes_stream(ev, stream_resumed[0], has_build_header[0], has_replay_end[0], saw_made[0])
+              if done {
+                established[0] = true
+                if hub_watched[0] {
+                  self.stop_idle_watch()
+                }
+                break
+              }
+            }
+          }
           for ev in raw_evs {
             if ev.name.length() > 0 && ev.id.is_some() {
               self.back_event(rt.now())
@@ -1250,6 +1241,9 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
             }
             _ => if !opened_box[0] { emit_open_span(1, false) }
           }
+          if hub_watched[0] && !established[0] && opened_box[0] && !aborted[0] && !self.stopped && self.stream_epoch == my_epoch {
+            self.next_hub_bypass = true
+          }
           let reconnect = !self.paused_for_admission && self.is_admitted_for_current_auth()
           if burst_draining[0] && pending_head[0] < pending_evs.length() && !aborted[0] && !self.stopped && self.stream_epoch == my_epoch && self.current_account_epoch() == stream_account_epoch {
             // Transport ended (EOF or I/O read error) while complete received events are still draining:
@@ -1268,7 +1262,9 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
           if !aborted[0] && self.stream_epoch == my_epoch {
             hub_watched[0] = true
             self.woke.hub_watched_last = true
-            self.stop_idle_watch()
+            if established[0] {
+              self.stop_idle_watch()
+            }
             stop_local_health()
           }
         }, on_done)
@@ -1283,7 +1279,7 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
     self.active_stream_fiber = Some(child)
     // (silent `STREAM_IDLE_MS`, it is let go and opened again: `idle`)
     self.stop_idle_watch()
-    if !hub_watched[0] {
+    if !hub_watched[0] || !established[0] {
       self.woke.idle = Some(
         rt.fork_quiet_named("sse-idle:" + self.station, fn(ik : (effect::Exit[Unit]) -> Unit) -> Unit {
           self.idle_wait_k(rt, began, began_wall, fn(iex : effect::Exit[Bool]) -> Unit {
@@ -1292,6 +1288,9 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
               if !aborted[0] && !self.stopped && self.stream_epoch == my_epoch {
                 // (its own end: let go of before the stream it watched, never interrupted from inside)
                 self.woke.idle = None
+                if hub_watched[0] && !established[0] {
+                  self.next_hub_bypass = true
+                }
                 ended[0] = if frozen { ENDED_IDLE_FROZEN } else { ENDED_IDLE }
                 aborted[0] = true
                 self.cancel_active_stream()

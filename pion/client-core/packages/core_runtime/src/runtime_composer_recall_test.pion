@@ -38,9 +38,9 @@ test "runtime: #10051 chat.said.mine of what the device holds, composer.take wit
         if x.0 <= up_to {
           match base_codec::json_parse(x.1) {
             base_codec::JsonParseResult::Ok(v) =>
-              if present::cj_text(v, "kind") == Some("message") && present::cj_text(v, "authorKind") == Some("person") {
-                out.push(base_codec::json_arr([base_codec::json_int(x.0), present::cj_at(v, "at"), present::cj_at(v, "author"), present::cj_at(v, "fromBot")]))
-              }
+            if present::cj_text(v, "kind") == Some("message") && present::cj_text(v, "authorKind") == Some("person") {
+              out.push(base_codec::json_arr([base_codec::json_int(x.0), present::cj_at(v, "at"), present::cj_at(v, "author"), present::cj_at(v, "fromBot")]))
+            }
             _ => ()
           }
         }
@@ -82,12 +82,12 @@ test "runtime: #10051 chat.said.mine of what the device holds, composer.take wit
         if x.0 <= up_to {
           match base_codec::json_parse(x.1) {
             base_codec::JsonParseResult::Ok(v) =>
-              if present::cj_text(v, "kind") == Some("edit") {
-                match present::cj_num(v, "target") {
-                  Some(t) if wanted.get(t.to_int()).is_some() => out.push(row(x))
-                  _ => ()
-                }
+            if present::cj_text(v, "kind") == Some("edit") {
+              match present::cj_num(v, "target") {
+                Some(t) if wanted.get(t.to_int()).is_some() => out.push(row(x))
+                _ => ()
               }
+            }
             _ => ()
           }
         }

@@ -212,7 +212,7 @@ fn ClientCore::with_chat_station(
   }
   let role = self.ws_view_role(ws, false)
   let manager = role == "owner" || role == "admin"
-  let dismissed = match store::get_device_prefs(self.db) {
+  let dismissed = match self.current_prefs_doc() {
     sql::SqlResult::Ok(prefs) => cj_string(present::cj_get(prefs, "stationUpdatesDismissed").unwrap_or(base_codec::Json::Null), station)
     sql::SqlResult::Err(_) => None
   }
@@ -624,15 +624,14 @@ fn ClientCore::call_station_update_notice(self : ClientCore, id : Int64, params 
   }
   if action == "dismiss" {
     let v = match version { Some(x) => x; None => "" }
-    match store::dismiss_station_update(self.db, station, v) {
+    let cur_prefs = match self.current_prefs_doc() {
+      sql::SqlResult::Ok(j) => j
+      sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "storage_error", message: "sql_error:" + e.to_string() }))
+    }
+    let next_prefs = store::dismiss_station_update_in(cur_prefs, station, v)
+    match self.commit_prefs_doc(next_prefs) {
       Err(msg) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "storage_error", message: msg }))
-      Ok(saved) => match self.on_prefs_saved {
-        Some(hook) => match hook(saved) {
-          Err(msg) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "storage_error", message: msg }))
-          Ok(_) => ()
-        }
-        None => ()
-      }
+      Ok(_) => ()
     }
     self.device_touch("prefs")
   }

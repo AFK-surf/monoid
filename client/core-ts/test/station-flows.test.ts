@@ -5738,3 +5738,24 @@ test("the_page_before_a_history_is_read_once_at_a_time_and_a_failure_says_why_an
   assert.deepEqual([liveOf(core).older, liveOf(core).first, asked()], [undefined, 100, 2]);
   core.close();
 });
+
+test("a thumbnail can receive its fallback head after the Hub times out", async () => {
+  class SlowThumbnail extends HostWire {
+    override request(...args: Parameters<HostWire["request"]>) {
+      if (!args[1].path.includes("/sessions/k/files?name=thumb")) return super.request(...args);
+      return Effect.sleep(30_100).pipe(Effect.as({
+        status: 200, headers: [] as [string, string][], via: null,
+        body: { take: Effect.succeed(null) },
+      }));
+    }
+  }
+  const { core, host } = await started(base(), 0, (h) => new SlowThumbnail(h));
+  try {
+    const read = core.inner.runner.run(Effect.result(core.inner.stations.requests.file(remote(), "k", "thumb", true, () => {}, null)));
+    await host.time.pass(31_000, 1000);
+    const result = await read;
+    assert.equal(result._tag, "Success");
+  } finally {
+    core.close();
+  }
+});

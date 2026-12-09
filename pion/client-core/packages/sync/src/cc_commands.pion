@@ -608,7 +608,28 @@ pub fn ClientCore::current_doing_inputs(self : ClientCore) -> Array[views::Doing
 /// Configure optional host persistence hook invoked after `prefs.set` persists to SQLite.
 pub fn ClientCore::set_on_prefs_saved(
   self : ClientCore,
-  hook : (base_codec::Json) -> Result[Unit, String],
+  cb : (base_codec::Json) -> Result[Unit, String],
 ) -> Unit {
-  self.on_prefs_saved = Some(hook)
+  self.on_prefs_saved = Some(fn(doc : base_codec::Json, _ws_explicit : Bool) -> Result[Unit, String] {
+    cb(doc)
+  })
+}
+
+pub fn ClientCore::set_on_prefs_saved_with_explicit(
+  self : ClientCore,
+  cb : (base_codec::Json, Bool) -> Result[Unit, String],
+) -> Unit {
+  self.on_prefs_saved = Some(cb)
+}
+
+pub fn ClientCore::set_prefs_override(
+  self : ClientCore,
+  prefs : Option[base_codec::Json],
+) -> Unit {
+  self.prefs_override = prefs
+}
+
+pub fn ClientCore::refresh_prefs_topic(self : ClientCore) -> Unit {
+  self.device_touch("prefs")
+  self.push_topic_changes("prefs")
 }

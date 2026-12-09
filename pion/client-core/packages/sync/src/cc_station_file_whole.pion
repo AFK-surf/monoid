@@ -196,7 +196,7 @@ struct WholeAttempt {
 
 /// One read of a whole file (`again`: the one more asked), a call of its own each, never a closure kept where it reads
 /// itself back, which would keep the read and all it reached.
-fn ClientCore::whole_file_attempt(self : ClientCore, a : WholeAttempt, again : Bool) -> Unit {
+fn ClientCore::whole_file_attempt(self : ClientCore, a : WholeAttempt, again : Bool, bypass_hub : String = "") -> Unit {
   let st = a.st
   let path = a.path
   let bulk = a.bulk
@@ -209,6 +209,8 @@ fn ClientCore::whole_file_attempt(self : ClientCore, a : WholeAttempt, again : B
   let total : Array[Option[Int64]] = [None]
   let kind : Array[String] = [""]
   let step : Array[Int64] = [65536L]
+  let came_via_hub = [false]
+  let hub_drop : Array[String] = [""]
   whole.stop = self.station_file_stream(st, "GET", path, "file.whole", fn(status : Int, headers : Array[(String, String)]) -> Unit {
     if status != 200 {
       return
@@ -245,15 +247,22 @@ fn ClientCore::whole_file_attempt(self : ClientCore, a : WholeAttempt, again : B
       }
     }
     match answer {
-      Err(f) => if bulk && !again && f.error.code == "timeout" {
-        // (a bulk read cut by its idle time asked once more)
-        self.whole_file_attempt(a, true)
-        return
+      Err(f) => if !again {
+        if came_via_hub[0] && hub_drop[0].length() > 0 {
+          // (a read-only whole-file GET interrupted or stalled on Hub gets one P2P fallback, discarding any partial buffer)
+          self.whole_file_attempt(a, true, bypass_hub=hub_drop[0])
+          return
+        }
+        if bulk && f.error.code == "timeout" {
+          // (a bulk read cut by its idle time asked once more)
+          self.whole_file_attempt(a, true)
+          return
+        }
       }
       Ok(_) => ()
     }
     done(answer)
-  }, bulk=bulk)
+  }, bulk=bulk, bypass_hub=bypass_hub, via_hub=if !again && bypass_hub.length() == 0 { Some(came_via_hub) } else { None }, hub_drop=if !again && bypass_hub.length() == 0 { Some(hub_drop) } else { None })
 }
 
 /// What a part of the viewer's preview of a chat's image is (`requests.ts` `previewPart`): its type, the whole size, and

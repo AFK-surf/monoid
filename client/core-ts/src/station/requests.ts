@@ -19,6 +19,11 @@ import { Kind, type Span, type SpanContext } from "../trace.ts";
 import { fromBase64, get, hex, isObject, parseJson, toJsonBytes } from "../util.ts";
 import type { StationAddr } from "./addr.ts";
 import { concat, readAll, replyHeader, type RequestHead, type ScreenAsk, type StationWire, type TerminalAsk, type WireReply, type WireSocket } from "./wire.ts";
+import { HUB_FALLBACK } from "./hub-wire.ts";
+const hubFallbackReason = (code: string): string =>
+  code === "timeout" ? "hub_timeout" : code;
+
+const isHubBodyFallback = (code: string): boolean => code === "timeout" || HUB_FALLBACK.has(code);
 import { timed } from "../spent.ts";
 import { BUILD_HEADER, ownBuild, stationTooOld } from "./oldest.ts";
 
@@ -43,12 +48,13 @@ export const WAKE = "stillfail-wake";
 /// Why the Hub handed the request to the P2P link (hub-wire.ts `HUB_FALLBACK`'s code): said on the dial's span as
 /// `stillfail.hub_fallback_code` (mesh-wire.ts). Said to the wire alone, never sent.
 export const HUB_FALLBACK_CODE = "stillfail-hub-fallback";
+export const HUB_BYPASS = "stillfail-hub-bypass";
 /// What a person asks for or a decision waits on, which may dial a P2P link to a station the Hub carries (hub-wire.ts
 /// `HubStationWire.request`): a read that goes on P2P alone (`isClientHubIrohOnly`) without it goes only on a link
 /// already up and otherwise fails `p2p_not_dialed`. Said to the wire alone, never sent.
 export const P2P_DIAL = "stillfail-p2p-dial";
 /// Every mark said to the wire alone, stripped before a request goes to a station or the Hub.
-const WIRE_ONLY = [NO_HEDGE, BULK, BULK_LANE, WAKE, HUB_FALLBACK_CODE, P2P_DIAL];
+const WIRE_ONLY = [NO_HEDGE, BULK, BULK_LANE, WAKE, HUB_FALLBACK_CODE, HUB_BYPASS, P2P_DIAL];
 
 /// Whether the request carries a mark said to the wire alone (`wireHeaders` strips it).
 export function wireOnly(headers: RequestHead["headers"]): boolean {
@@ -71,6 +77,8 @@ export const RESUMED = "stillfail-resumed";
 /// With RESUMED, where the station's log was as the stream joined (api/events.ts HEAD): what it tells up to it is told
 /// again, what came while the device was not on it; after it, as it happens.
 export const HEAD = "stillfail-head";
+/// With RESUMED, the station emits a zero-cursor `event: replay-end` once synchronous replay finishes.
+export const REPLAY_END = "stillfail-replay-end";
 /// A stream's answer when it follows the sessions at work itself (api/events.ts FOLLOWS): `running`.
 export const FOLLOWS = "stillfail-follows";
 /// A running-session snapshot carries current output rates (station/src/api/events.ts LIVE_RATES).
@@ -280,7 +288,9 @@ export class Requests {
   /// there gives way (scheduler.ts `foregroundBegin`).
   exchange(station: StationAddr, method: string, path: string, headers: [string, string][], body: Uint8Array, quiet: boolean, ctx: SpanContext | null, heard?: (loaded: number) => void, wrote?: (sent: number) => void, sink?: (piece: Uint8Array) => void, onHead?: (status: number, headers: [string, string][]) => void, json = false, flushCut = false, guard?: () => boolean, most?: number): Effect.Effect<{ status: number; headers: [string, string][]; body: Uint8Array; json?: unknown }, CoreError> {
     const isRead = (method.toUpperCase() === "GET" || method.toUpperCase() === "HEAD") && !path.startsWith("/preview/");
-    const headIdleMs = json ? JSON_IDLE_MS : isRead ? BODY_IDLE_MS : 0;
+    // Non-JSON reads (files/images) must wait longer than HUB_REQ_TIMEOUT_MS (30 s) for their head so a
+    // wedged Hub stream can time out and fall back to P2P before the caller gives up.
+    const headIdleMs = json ? JSON_IDLE_MS : isRead ? JSON_IDLE_MS : 0;
     const bodyIdleMs = json ? JSON_IDLE_MS : BODY_IDLE_MS;
     return Effect.scoped(
       Effect.gen({ self: this }, function* () {
@@ -308,9 +318,13 @@ export class Requests {
             span.end();
           }
         };
-        const result = yield* Effect.result(
+        let firstViaHub = false;
+        const runOnce = (bypassReason: string | null) => Effect.scoped(
           Effect.gen({ self: this }, function* () {
-            const reply = yield* within(this.wire.request(station, head, body, gone, guard), headIdleMs);
+            came = 0;
+            const reqHead: RequestHead = bypassReason !== null ? { ...head, headers: [...head.headers, [HUB_BYPASS, bypassReason] as [string, string]] } : head;
+            const reply = yield* within(this.wire.request(station, reqHead, body, gone, guard), headIdleMs);
+            if (bypassReason === null) firstViaHub = reply.via === "hub";
             span.set("stillfail.head_ms", Math.round(host.monotonicMs() - began));
             answered(span, reply);
             const tooOld = stationTooOld(reply.headers, path);
@@ -364,6 +378,16 @@ export class Requests {
             // (unchanged, 304, is an answer too: the station is there)
             if ((reply.status >= 200 && reply.status < 300) || reply.status === 304) this.onAnswered(station, 1, came);
             return { status: reply.status, headers: reply.headers, body: bytes, ...(json ? { json: parsed } : {}) };
+          }),
+        );
+        const result = yield* Effect.result(
+          Effect.gen(function* () {
+            const first = yield* Effect.result(runOnce(null));
+            if (first._tag === "Success") return first.success;
+            if (isRead && !sink && !onHead && firstViaHub && isHubBodyFallback(first.failure.code)) {
+              return yield* runOnce(hubFallbackReason(first.failure.code));
+            }
+            return yield* Effect.fail(first.failure);
           }).pipe(
             Effect.onInterrupt(() =>
               Effect.sync(() => {
@@ -643,9 +667,12 @@ export class Requests {
       const waiting = status.begin({ station: station.toString() }, stationWhat("GET", path), false);
       const isBulk = thumb === false || thumb === "preview";
       const [span, head] = this.#head(station, "GET", path, isBulk ? [[BULK, "1"]] : [], 0, ctx);
-      const attempt = (): Effect.Effect<[string, Uint8Array], CoreError, Scope.Scope> =>
+      const firstAttempt = { viaHub: false, received: 0 };
+      const attempt = (bypassReason: string | null): Effect.Effect<[string, Uint8Array], CoreError, Scope.Scope> =>
         Effect.gen({ self: this }, function* () {
-          const reply = yield* within(this.wire.request(station, head, empty), BODY_IDLE_MS);
+          const reqHead: RequestHead = bypassReason !== null ? { ...head, headers: [...head.headers, [HUB_BYPASS, bypassReason]] } : head;
+          const reply = yield* within(this.wire.request(station, reqHead, empty), JSON_IDLE_MS);
+          if (bypassReason === null) firstAttempt.viaHub = reply.via === "hub";
           answered(span, reply);
           if (reply.status !== 200) return yield* Effect.fail(new CoreError(`http_${reply.status}`, t("station.core.fileUnreadable"), reply.status));
           const kind = replyHeader(reply, "content-type") ?? "";
@@ -657,7 +684,12 @@ export class Requests {
           progress(0, total);
           let loaded = 0;
           let told = 0;
-          const counted = { ...reply, body: { take: Effect.tap(within(reply.body.take, BODY_IDLE_MS), (chunk) => Effect.sync(() => chunk && waiting.received(chunk.length))) } };
+          const counted = { ...reply, body: { take: Effect.tap(within(reply.body.take, BODY_IDLE_MS), (chunk) => Effect.sync(() => {
+            if (chunk && chunk.length > 0) {
+              if (bypassReason === null) firstAttempt.received += chunk.length;
+              waiting.received(chunk.length);
+            }
+          })) } };
           const bytes = yield* readAll(yield* plain(this.#core.host, counted), (chunk) => {
             loaded += chunk.length;
             if (loaded - told >= step) {
@@ -670,9 +702,12 @@ export class Requests {
         });
       const result = yield* Effect.result(
         Effect.gen(function* () {
-          const first = yield* Effect.result(Effect.scoped(attempt()));
+          const first = yield* Effect.result(Effect.scoped(attempt(null)));
           if (first._tag === "Success") return first.success;
-          if (isBulk && (first.failure.cause === "bulk_crawl" || first.failure.code === "timeout")) return yield* Effect.scoped(attempt());
+          if (firstAttempt.viaHub && isHubBodyFallback(first.failure.code)) {
+            return yield* Effect.scoped(attempt(hubFallbackReason(first.failure.code)));
+          }
+          if (isBulk && (first.failure.cause === "bulk_crawl" || first.failure.code === "timeout")) return yield* Effect.scoped(attempt(null));
           return yield* Effect.fail(first.failure);
         }).pipe(Effect.ensuring(Effect.sync(() => waiting.end()))),
       );

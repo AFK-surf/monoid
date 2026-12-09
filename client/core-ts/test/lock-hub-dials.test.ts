@@ -7,21 +7,22 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { ed25519 } from "@noble/curves/ed25519.js";
-import { Effect } from "effect";
+import { Effect, Queue } from "effect";
+import { decodeHubStream, encodeHubStream, FLAG_FIN, FLAG_SSE_PRIO, HUB_RESET } from "../../../shared/hub-stream-frame.ts";
 import { Core } from "../src/core.ts";
 import { type Entry, Signer, entryHash, next as nextEntry } from "../src/lock.ts";
 import { checkChain } from "../src/personal-lock.ts";
-import type { HttpRequest } from "../src/host.ts";
+import type { HttpRequest, WsFrame } from "../src/host.ts";
 import { device as prefsDevice } from "../src/prefs.ts";
-import type { StationAddr } from "../src/station/addr.ts";
+import { StationAddr } from "../src/station/addr.ts";
 import { CoreError } from "../src/error.ts";
-import { isClientHubIrohOnly, mayDialP2p } from "../src/station/hub-wire.ts";
+import { HubStationWire, makeClientHubPqKey, isClientHubIrohOnly, mayDialP2p } from "../src/station/hub-wire.ts";
 import { HostWire, type RequestHead } from "../src/station/wire.ts";
 import { hashOf } from "../src/lock-keep.ts";
 import { PREREG_RENEW_SECS } from "../src/views/vault.ts";
 import { held, offSettled, personToldRead } from "../src/views/lock.ts";
 import { hex } from "../src/util.ts";
-import { base, stationHost, stationReplies, status } from "./station-fixture.ts";
+import { base, Raw, started, stationHost, stationReplies, status } from "./station-fixture.ts";
 import { subscribe } from "./helpers.ts";
 
 const SUB = "s1";
@@ -90,7 +91,7 @@ type Way = { configured: boolean; path: string | null };
 /// (`wire.hubAlive`); `p2p` has each request that only the mesh carries (`isClientHubIrohOnly`: a P2P link dialed for it).
 /// `notDialed`: with no P2P link up, such a request fails `p2p_not_dialed` as hub-wire.ts says it: `unmarked` one that
 /// may not dial (`mayDialP2p`), `all` every one (a caller left unmarked), each counted in `refused`.
-async function hubCore(station: ReturnType<typeof lockStation>, way: Way, opts: { app?: boolean; from?: ReturnType<typeof stationHost>["host"]; cloud?: Entry[]; mesh?: boolean; stations?: string[]; alive?: { value: boolean }; p2p?: string[]; notDialed?: "unmarked" | "all"; refused?: string[] } = {}) {
+async function hubCore(station: ReturnType<typeof lockStation>, way: Way, opts: { holdResume?: boolean; holdFirstEvents?: boolean; app?: boolean; from?: ReturnType<typeof stationHost>["host"]; cloud?: Entry[]; mesh?: boolean; stations?: string[]; alive?: { value: boolean }; p2p?: string[]; notDialed?: "unmarked" | "all"; refused?: string[] } = {}) {
   const s = stationHost(base());
   if (opts.stations !== undefined) s.cloud.also = { stations: opts.stations.map((id) => ({ id, name: id, online: true, last_seen: null })) };
   if (opts.app) s.host.appKeys = true;
@@ -126,6 +127,7 @@ async function hubCore(station: ReturnType<typeof lockStation>, way: Way, opts: 
       }
       const wire = new HostWire(s.host);
       const request = wire.request.bind(wire);
+      let firstCold = true;
       return Object.assign(wire, {
         hubConfigured: () => way.configured,
         hubRouted: () => way.path === "hub",
@@ -138,6 +140,14 @@ async function hubCore(station: ReturnType<typeof lockStation>, way: Way, opts: 
             return Effect.fail(new CoreError("p2p_not_dialed", "no P2P link up"));
           }
           if (way.path !== "hub" || isClientHubIrohOnly(head)) opts.p2p?.push(`${at.station} ${head.method} ${head.path.replace("/admin/api", "")}`);
+          if (opts.holdResume && firstCold && head.path.includes("/events?") && head.path.includes("since=")) {
+            firstCold = false;
+            return Effect.map(request(at, head, body, wrote, guard), (r) => ({ ...r, via: "hub", body: { take: Effect.never } }));
+          }
+          if (opts.holdFirstEvents && firstCold && head.path.split("?")[0]?.endsWith("/events")) {
+            firstCold = false;
+            return Effect.map(request(at, head, body, wrote, guard), (r) => ({ ...r, via: "hub", body: { take: Effect.never } }));
+          }
           return Effect.map(request(at, head, body, wrote, guard), (r) => (way.path === "hub" ? { ...r, via: "hub" } : r));
         },
       });
@@ -554,5 +564,704 @@ test("behind a Hub under suspicion (a probe unanswered a whole wake), a stream a
     assert.deepEqual(seen.afresh, ["ws/st"], "handed over, the Hub heard: nothing read afresh");
   } finally {
     c.core.close();
+  }
+});
+
+test("r5 P1-1: a cold stream which returns 200 but never delivers made recovers while the Hub is healthy", async () => {
+  const c = await hubCore(lockStation(), { configured: true, path: "hub" }, { holdFirstEvents: true });
+  try {
+    assert.equal(c.streams.length, 1, "a single cold events response has opened");
+    await c.host.time.pass(420_000, 5_000);
+    assert.ok(c.streams[0]?.closed && c.streams.length > 1,
+      JSON.stringify({ opens: c.streams.length, firstClosed: c.streams[0]?.closed }));
+  } finally {
+    c.core.close();
+  }
+});
+
+test("r6 P1-2: a resumed Hub stream owing a replay must make progress", async () => {
+  const c = await hubCore(lockStation(), { configured: true, path: "hub" }, { holdResume: true });
+  try {
+    c.gate.resumes = true;
+    c.gate.head = "abcdef.2";
+    c.push("made", { rows: true, marks: true, shared: true }, "abcdef.1");
+    await c.host.time.pass(100);
+    c.end();
+    await c.host.time.pass(5_000);
+    assert.ok(c.streams[1]?.path.includes("since=abcdef.1"), JSON.stringify(c.streams.map((s) => s.path)));
+    await c.host.time.pass(420_000, 5_000);
+    assert.ok(c.streams[1]?.closed && c.streams.length > 2, JSON.stringify({ opens: c.streams.length, secondClosed: c.streams[1]?.closed }));
+  } finally {
+    c.core.close();
+  }
+});
+
+for (const returnsHead of [false, true]) test(`r6 P1-1: repeated Hub attempts recover on the available mesh (200 head: ${returnsHead})`, async () => {
+  const s = stationHost(base());
+  let hubOpens = 0;
+  let pongs = 0;
+  Object.assign(s.host, { websocketDuplex: () => Effect.gen(function* () {
+    const q = yield* Queue.unbounded<WsFrame | null>();
+    const tell = (msg: object) => Queue.offerUnsafe(q, JSON.stringify(msg));
+    tell({ type: "challenge", nonce: "n" });
+    return {
+      take: Queue.take(q),
+      send: (frame: WsFrame) => Effect.sync(() => {
+        if (typeof frame === "string") {
+          const m = JSON.parse(frame);
+          if (m.type === "hello") tell({ type: "welcome", caps: ["streams-v1"] });
+          if (m.type === "client.stations") tell({ type: "client.stations.ok", id: m.id, workspace: "ws", stations: [{ station: "st", status: "online" }] });
+          if (m.type === "ping") { pongs++; tell({ type: "pong", id: m.id }); }
+          return;
+        }
+        const f = decodeHubStream(frame);
+        if (f?.kind !== "OPEN") return;
+        if (f.meta.path.split("?")[0]?.endsWith("/events")) {
+          hubOpens++;
+          if (!returnsHead) return;
+          Queue.offerUnsafe(q, encodeHubStream({ kind: "RES", id: f.id, flags: FLAG_SSE_PRIO, meta: { status: 200, headers: [] }, body: new Uint8Array() }));
+        } else {
+          Queue.offerUnsafe(q, encodeHubStream({ kind: "RST", id: f.id, flags: f.flags & FLAG_SSE_PRIO, code: HUB_RESET.UNSUPPORTED, reason: "" }));
+        }
+      }),
+    };
+  }) });
+  const core = await Core.create(s.host, {
+    clock: s.host.time.clock,
+    wire: (inner) => new HubStationWire(new HostWire(s.host), {
+      host: s.host, runner: inner.runner, hubFor: () => ({ url: "ws://127.0.0.1/v1/hub/ws", fallback: true }),
+      pqKey: makeClientHubPqKey(new Uint8Array(32)), credential: () => "credential",
+    }),
+  });
+  try {
+    await s.host.time.pass(420_000, 5_000);
+    assert.ok(hubOpens >= 1 && pongs > 0, JSON.stringify({ hubOpens, pongs }));
+    assert.ok(s.streams.length > 0, JSON.stringify({ hubOpens, pongs, meshEvents: s.streams.length }));
+  } finally {
+    core.close();
+  }
+});
+
+test("r7 P2-4: a different station changing presence cannot evict a recovered P2P stream", async () => {
+  const s = stationHost(base());
+  let sendLife = () => {};
+  let hubOpens = 0;
+  let pongs = 0;
+  Object.assign(s.host, { websocketDuplex: () => Effect.gen(function* () {
+    const q = yield* Queue.unbounded<WsFrame | null>();
+    const tell = (msg: object) => Queue.offerUnsafe(q, JSON.stringify(msg));
+    sendLife = () => tell({ type: "client.life", workspace: "ws", station: "other", status: "online", at: 100 });
+    tell({ type: "challenge", nonce: "n" });
+    return {
+      take: Queue.take(q),
+      send: (frame: WsFrame) => Effect.sync(() => {
+        if (typeof frame === "string") {
+          const m = JSON.parse(frame);
+          if (m.type === "hello") tell({ type: "welcome", caps: ["streams-v1"] });
+          if (m.type === "client.stations") tell({ type: "client.stations.ok", id: m.id, workspace: "ws", stations: [{ station: "st", status: "online" }] });
+          if (m.type === "ping") { pongs++; tell({ type: "pong", id: m.id }); }
+          return;
+        }
+        const f = decodeHubStream(frame);
+        if (f?.kind !== "OPEN") return;
+        if (f.meta.path.split("?")[0]?.endsWith("/events")) {
+          hubOpens++;
+          Queue.offerUnsafe(q, encodeHubStream({ kind: "RES", id: f.id, flags: FLAG_SSE_PRIO, meta: { status: 200, headers: [] }, body: new Uint8Array() }));
+        } else {
+          Queue.offerUnsafe(q, encodeHubStream({ kind: "RST", id: f.id, flags: f.flags & FLAG_SSE_PRIO, code: HUB_RESET.UNSUPPORTED, reason: "" }));
+        }
+      }),
+    };
+  }) });
+  const core = await Core.create(s.host, {
+    clock: s.host.time.clock,
+    wire: (inner) => new HubStationWire(new HostWire(s.host), {
+      host: s.host, runner: inner.runner, hubFor: () => ({ url: "ws://127.0.0.1/v1/hub/ws", fallback: true }),
+      pqKey: makeClientHubPqKey(new Uint8Array(32)), credential: () => "credential",
+    }),
+  });
+  try {
+    assert.ok(await s.host.time.passUntil(90_000, () => s.streams.length > 0), "the fallback opens");
+    await s.host.time.pass(500);
+    const before = hubOpens;
+    const fallback = s.streams.at(-1)!;
+    assert.equal(fallback.closed, false);
+    sendLife();
+    await s.host.time.pass(5_000);
+    assert.ok(!fallback.closed && before === hubOpens, JSON.stringify({ before, hubOpens, closed: fallback.closed }));
+  } finally {
+    core.close();
+  }
+});
+
+test("r7 P1-2: a current station cold stream with made but no initial log cursor recovers", async () => {
+  const s = stationHost(base());
+  let hubOpens = 0;
+  let pongs = 0;
+  Object.assign(s.host, { websocketDuplex: () => Effect.gen(function* () {
+    const q = yield* Queue.unbounded<WsFrame | null>();
+    const tell = (msg: object) => Queue.offerUnsafe(q, JSON.stringify(msg));
+    tell({ type: "challenge", nonce: "n" });
+    return {
+      take: Queue.take(q),
+      send: (frame: WsFrame) => Effect.sync(() => {
+        if (typeof frame === "string") {
+          const m = JSON.parse(frame);
+          if (m.type === "hello") tell({ type: "welcome", caps: ["streams-v1"] });
+          if (m.type === "client.stations") tell({ type: "client.stations.ok", id: m.id, workspace: "ws", stations: [{ station: "st", status: "online" }] });
+          if (m.type === "ping") { pongs++; tell({ type: "pong", id: m.id }); }
+          return;
+        }
+        const f = decodeHubStream(frame);
+        if (f?.kind !== "OPEN") return;
+        if (f.meta.path.split("?")[0]?.endsWith("/events")) {
+          hubOpens++;
+          Queue.offerUnsafe(q, encodeHubStream({ kind: "RES", id: f.id, flags: FLAG_SSE_PRIO, meta: { status: 200, headers: [["stillfail-build", "13895"]] }, body: new TextEncoder().encode("retry: 3000\n\nevent: made\ndata: {\"rows\":true,\"marks\":true,\"shared\":true}\n\n") }));
+        } else {
+          Queue.offerUnsafe(q, encodeHubStream({ kind: "RST", id: f.id, flags: f.flags & FLAG_SSE_PRIO, code: HUB_RESET.UNSUPPORTED, reason: "" }));
+        }
+      }),
+    };
+  }) });
+  const core = await Core.create(s.host, {
+    clock: s.host.time.clock,
+    wire: (inner) => new HubStationWire(new HostWire(s.host), {
+      host: s.host, runner: inner.runner, hubFor: () => ({ url: "ws://127.0.0.1/v1/hub/ws", fallback: true }),
+      pqKey: makeClientHubPqKey(new Uint8Array(32)), credential: () => "credential",
+    }),
+  });
+  try {
+    await s.host.time.pass(420_000, 5_000);
+    assert.ok(hubOpens > 0 && pongs > 0, "a healthy negotiated Hub");
+    assert.ok(s.streams.length > 0 || hubOpens > 1, JSON.stringify({ hubOpens, pongs, mesh: s.streams.length }));
+  } finally {
+    core.close();
+  }
+});
+
+test("review R7 returning target on the same Hub takes its fallback back", async () => {
+  const s = stationHost(base());
+  let sendLife = (_status: string) => {};
+  let hubOpens = 0;
+  let pongs = 0;
+  Object.assign(s.host, { websocketDuplex: () => Effect.gen(function* () {
+    const q = yield* Queue.unbounded<WsFrame | null>();
+    const tell = (msg: object) => Queue.offerUnsafe(q, JSON.stringify(msg));
+    sendLife = (status) => tell({ type: "client.life", workspace: "ws", station: "st", status, at: status === "online" ? 102 : 101 });
+    tell({ type: "challenge", nonce: "n" });
+    return {
+      take: Queue.take(q),
+      send: (frame: WsFrame) => Effect.sync(() => {
+        if (typeof frame === "string") {
+          const m = JSON.parse(frame);
+          if (m.type === "hello") tell({ type: "welcome", caps: ["streams-v1"] });
+          if (m.type === "client.stations") tell({ type: "client.stations.ok", id: m.id, workspace: "ws", stations: [{ station: "st", status: "online" }] });
+          if (m.type === "ping") { pongs++; tell({ type: "pong", id: m.id }); }
+          return;
+        }
+        const f = decodeHubStream(frame);
+        if (f?.kind !== "OPEN") return;
+        if (f.meta.path.split("?")[0]?.endsWith("/events")) {
+          hubOpens++;
+          Queue.offerUnsafe(q, encodeHubStream({ kind: "RES", id: f.id, flags: FLAG_SSE_PRIO, meta: { status: 200, headers: [] }, body: new Uint8Array() }));
+        } else {
+          Queue.offerUnsafe(q, encodeHubStream({ kind: "RST", id: f.id, flags: f.flags & FLAG_SSE_PRIO, code: HUB_RESET.UNSUPPORTED, reason: "" }));
+        }
+      }),
+    };
+  }) });
+  const core = await Core.create(s.host, {
+    clock: s.host.time.clock,
+    wire: (inner) => new HubStationWire(new HostWire(s.host), {
+      host: s.host, runner: inner.runner, hubFor: () => ({ url: "ws://127.0.0.1/v1/hub/ws", fallback: true }),
+      pqKey: makeClientHubPqKey(new Uint8Array(32)), credential: () => "credential",
+    }),
+  });
+  try {
+    assert.ok(await s.host.time.passUntil(90_000, () => s.streams.length > 0), "the fallback opens");
+    await s.host.time.pass(500);
+    const before = hubOpens;
+    const fallback = s.streams.at(-1)!;
+    assert.equal(fallback.closed, false);
+    sendLife("offline");
+    await s.host.time.pass(500);
+    sendLife("online");
+    await s.host.time.pass(5_000);
+    assert.ok(fallback.closed && before < hubOpens, JSON.stringify({ before, hubOpens, closed: fallback.closed }));
+  } finally {
+    core.close();
+  }
+});
+
+
+for (const filtered of [false, true]) test(`review R7 resumed healthy station has no more events for this viewer (filtered: ${filtered})`, async () => {
+  const c = await hubCore(lockStation(), { configured: true, path: "hub" });
+  try {
+    c.gate.resumes = true;
+    c.gate.head = filtered ? "abcdef.3" : "abcdef.2";
+    c.push("made", { rows: true }, "abcdef.1");
+    await c.host.time.pass(100);
+    c.end();
+    await c.host.time.pass(5_000);
+    assert.ok(c.streams[1]?.path.includes("since=abcdef.1"));
+    c.push("chat-changed", {}, "abcdef.2");
+    await c.host.time.pass(90_000, 5_000);
+    assert.ok(!c.streams[1]?.closed && c.streams.length === 2, JSON.stringify({opens:c.streams.length, closed:c.streams[1]?.closed}));
+  } finally { c.core.close(); }
+});
+
+test("review R7 missed on a rejected resume does not complete a cold open", async () => {
+  const c = await hubCore(lockStation(), { configured: true, path: "hub" });
+  try {
+    c.gate.build = "13895";
+    c.push("made", { rows: true }, "abcdef.1");
+    await c.host.time.pass(100);
+    c.end();
+    await c.host.time.pass(5_000);
+    assert.ok(c.streams[1]?.path.includes("since=abcdef.1"));
+    c.push("missed", {});
+    await c.host.time.pass(420_000, 5_000);
+    assert.ok(c.streams[1]?.closed && c.streams.length > 2, JSON.stringify({opens:c.streams.length, closed:c.streams[1]?.closed}));
+  } finally { c.core.close(); }
+});
+
+test("review R7 prematurely ended Hub streams recover over the available mesh", async () => {
+  const s = stationHost(base());
+  let end: (() => void) | undefined;
+  let hubOpens = 0;
+  let pongs = 0;
+  Object.assign(s.host, { websocketDuplex: () => Effect.gen(function* () {
+    const q = yield* Queue.unbounded<WsFrame | null>();
+    const tell = (msg: object) => Queue.offerUnsafe(q, JSON.stringify(msg));
+    tell({ type: "challenge", nonce: "n" });
+    return {
+      take: Queue.take(q),
+      send: (frame: WsFrame) => Effect.sync(() => {
+        if (typeof frame === "string") {
+          const m = JSON.parse(frame);
+          if (m.type === "hello") tell({ type: "welcome", caps: ["streams-v1"] });
+          if (m.type === "client.stations") tell({ type: "client.stations.ok", id: m.id, workspace: "ws", stations: [{ station: "st", status: "online" }] });
+          if (m.type === "ping") { pongs++; tell({ type: "pong", id: m.id }); }
+          return;
+        }
+        const f = decodeHubStream(frame);
+        if (f?.kind !== "OPEN") return;
+        if (f.meta.path.split("?")[0]?.endsWith("/events")) {
+          hubOpens++;
+          end = () => { Queue.offerUnsafe(q, encodeHubStream({kind: "DATA", id: f.id, flags: FLAG_SSE_PRIO | FLAG_FIN, body: new Uint8Array()})); };
+          Queue.offerUnsafe(q, encodeHubStream({ kind: "RES", id: f.id, flags: FLAG_SSE_PRIO, meta: { status: 200, headers: [["stillfail-build", "13895"]] }, body: new TextEncoder().encode("retry: 3000\n\nevent: made\ndata: {\"rows\":true,\"marks\":true,\"shared\":true}\n\n") }));
+        } else {
+          Queue.offerUnsafe(q, encodeHubStream({ kind: "RST", id: f.id, flags: f.flags & FLAG_SSE_PRIO, code: HUB_RESET.UNSUPPORTED, reason: "" }));
+        }
+      }),
+    };
+  }) });
+  const core = await Core.create(s.host, {
+    clock: s.host.time.clock,
+    wire: (inner) => new HubStationWire(new HostWire(s.host), {
+      host: s.host, runner: inner.runner, hubFor: () => ({ url: "ws://127.0.0.1/v1/hub/ws", fallback: true }),
+      pqKey: makeClientHubPqKey(new Uint8Array(32)), credential: () => "credential",
+    }),
+  });
+  try {
+    for (let i = 0; i < 84; i++) {
+      await s.host.time.pass(5_000);
+      const done = end;
+      end = undefined;
+      done?.();
+    }
+    assert.ok(hubOpens > 0 && pongs > 0, "a healthy negotiated Hub");
+    assert.ok(s.streams.length > 0, JSON.stringify({ hubOpens, pongs, mesh: s.streams.length }));
+  } finally {
+    core.close();
+  }
+});
+
+test("review R8 interrupted visible replay recovers the remaining station reads", async () => {
+  const c = await hubCore(lockStation(), { configured: true, path: "hub" });
+  try {
+    c.gate.resumes = true;
+    c.gate.build = "13895";
+    c.gate.head = "abcdef.3";
+    c.gate.replayEnd = true;
+    c.push("made", { rows: true }, "abcdef.1");
+    await c.host.time.pass(100);
+    c.end();
+    await c.host.time.pass(5_000);
+    assert.ok(c.streams[1]?.path.includes("since=abcdef.1"));
+    c.push("read", { thread: 7, n: 2 }, "abcdef.2");
+    // The server also emitted .3 for this viewer. The body stalls after .2.
+    await c.host.time.pass(420_000, 5_000);
+    assert.ok(c.streams[1]?.closed && c.streams.length > 2, JSON.stringify({ opens: c.streams.length, closed: c.streams[1]?.closed }));
+  } finally { c.core.close(); }
+});
+
+test("review R8 initial login screen without its cold cursor still takes the available mesh", async () => {
+  const c = await hubCore(lockStation(), { configured: true, path: "hub" });
+  try {
+    c.gate.build = "13895";
+    c.push("made", { rows: true }, "abcdef.1");
+    await c.host.time.pass(100);
+    c.end();
+    await c.host.time.pass(5_000);
+    assert.ok(c.streams[1]?.path.includes("since=abcdef.1"));
+    c.push("missed", {});
+    c.push("login-screen", { id: "l", rows: {}, full: true });
+    await c.host.time.pass(420_000, 5_000);
+    assert.ok(c.streams[1]?.closed && c.streams.length > 2, JSON.stringify({ opens: c.streams.length, closed: c.streams[1]?.closed }));
+  } finally { c.core.close(); }
+});
+
+test("review R8 up-to-date resumed Hub must receive the station preamble before giving up the watchdog", async () => {
+  const c = await hubCore(lockStation(), { configured: true, path: "hub" }, { holdResume: true });
+  try {
+    c.gate.resumes = true;
+    c.gate.build = "13895";
+    c.gate.head = "abcdef.1";
+    c.push("made", { rows: true }, "abcdef.1");
+    await c.host.time.pass(100);
+    c.end();
+    await c.host.time.pass(5_000);
+    assert.ok(c.streams[1]?.path.includes("since=abcdef.1"));
+    await c.host.time.pass(420_000, 5_000);
+    assert.ok(c.streams[1]?.closed && c.streams.length > 2, JSON.stringify({ opens: c.streams.length, closed: c.streams[1]?.closed }));
+  } finally { c.core.close(); }
+});
+
+test("review R9 healthy versioned pre-checkpoint Node station remains connected after reader filtering", async () => {
+  const c = await hubCore(lockStation(), { configured: true, path: "hub" });
+  try {
+    c.gate.resumes = true;
+    c.gate.build = "0.1.13895";
+    c.gate.head = "abcdef.3";
+    c.push("made", { rows: true }, "abcdef.1");
+    await c.host.time.pass(100);
+    c.end();
+    await c.host.time.pass(5_000);
+    assert.ok(c.streams[1]?.path.includes("since=abcdef.1"));
+    c.push("read", { thread: 7, n: 2 }, "abcdef.2");
+    // The last log entry is another reader's. Earlier release builds send no final cursor.
+    await c.host.time.pass(120_000, 5_000);
+    assert.ok(!c.streams[1]?.closed && c.streams.length === 2, JSON.stringify({ opens: c.streams.length, closed: c.streams[1]?.closed }));
+  } finally { c.core.close(); }
+});
+
+test("review R10 old Node sends only made when every replay entry belongs to another reader", async () => {
+  const c = await hubCore(lockStation(), { configured: true, path: "hub" });
+  try {
+    c.gate.resumes = true;
+    c.gate.build = "0.1.13895";
+    c.gate.head = "abcdef.3";
+    c.push("made", { rows: true }, "abcdef.1");
+    await c.host.time.pass(100);
+    c.end();
+    await c.host.time.pass(5_000);
+    assert.ok(c.streams[1]?.path.includes("since=abcdef.1"));
+
+    // The last log entry is another reader's. Earlier release builds send no final cursor.
+    await c.host.time.pass(120_000, 5_000);
+    assert.ok(!c.streams[1]?.closed && c.streams.length === 2, JSON.stringify({ opens: c.streams.length, closed: c.streams[1]?.closed }));
+  } finally { c.core.close(); }
+});
+test("review R10 a mesh fallback keeps Hub reconnect active across a socket restart", async () => {
+  const s = stationHost(base());
+  let disconnect = () => {};
+  let dials = 0;
+  let hubOpens = 0;
+  let pongs = 0;
+  Object.assign(s.host, { websocketDuplex: () => Effect.gen(function* () {
+    const q = yield* Queue.unbounded<WsFrame | null>();
+    const tell = (msg: object) => Queue.offerUnsafe(q, JSON.stringify(msg));
+    dials++;
+    disconnect = () => { Queue.offerUnsafe(q, null); };
+    tell({ type: "challenge", nonce: "n" });
+    return {
+      take: Queue.take(q),
+      send: (frame: WsFrame) => Effect.sync(() => {
+        if (typeof frame === "string") {
+          const m = JSON.parse(frame);
+          if (m.type === "hello") tell({ type: "welcome", caps: ["streams-v1"] });
+          if (m.type === "client.stations") tell({ type: "client.stations.ok", id: m.id, workspace: "ws", stations: [{ station: "st", status: "online" }] });
+          if (m.type === "ping") { pongs++; tell({ type: "pong", id: m.id }); }
+          return;
+        }
+        const f = decodeHubStream(frame);
+        if (f?.kind !== "OPEN") return;
+        if (f.meta.path.split("?")[0]?.endsWith("/events")) {
+          hubOpens++;
+          Queue.offerUnsafe(q, encodeHubStream({ kind: "RES", id: f.id, flags: FLAG_SSE_PRIO, meta: { status: 200, headers: [] }, body: new Uint8Array() }));
+        } else {
+          Queue.offerUnsafe(q, encodeHubStream({ kind: "RST", id: f.id, flags: f.flags & FLAG_SSE_PRIO, code: HUB_RESET.UNSUPPORTED, reason: "" }));
+        }
+      }),
+    };
+  }) });
+  const core = await Core.create(s.host, {
+    clock: s.host.time.clock,
+    wire: (inner) => new HubStationWire(new HostWire(s.host), {
+      host: s.host, runner: inner.runner, hubFor: () => ({ url: "ws://127.0.0.1/v1/hub/ws", fallback: true }),
+      pqKey: makeClientHubPqKey(new Uint8Array(32)), credential: () => "credential",
+    }),
+  });
+  try {
+    assert.ok(await s.host.time.passUntil(90_000, () => s.streams.length > 0), "the fallback opens");
+    await s.host.time.pass(500);
+    const before = hubOpens;
+    const fallback = s.streams.at(-1)!;
+    assert.equal(fallback.closed, false);
+    disconnect();
+    await s.host.time.pass(15_000, 1_000);
+    assert.ok(fallback.closed && before < hubOpens, JSON.stringify({ before, hubOpens, dials, closed: fallback.closed }));
+  } finally {
+    core.close();
+  }
+});
+
+for (const returnsHead of [false, true, "partial", "offline", "eof", "marks-no-head", "marks-head"] as const) test(returnsHead === "marks-head" || returnsHead === "marks-no-head" ? `review R14 viewer marks reach the available mesh (${returnsHead})` : returnsHead === "eof" ? "review R14 a thumbnail recovers on mesh when its Hub websocket closes after its first byte" : returnsHead === "offline" ? "review R14 a thumbnail uses the available mesh on a mid-body station disconnect" : returnsHead === "partial" ? "review R13 a thumbnail stalled after one byte can use the available mesh" : `review R12 a chat thumbnail can use the available mesh when Hub stops before its first byte (200 head: ${returnsHead})`, async () => {
+  const marks = returnsHead === "marks-head" || returnsHead === "marks-no-head";
+  const filePath = marks ? "/chats?marks=1&own=1&thread=7" : "/sessions/k/files?name=thumb.png&thumb=1";
+  const bytes = new Uint8Array([9, 8, 7]);
+  const s = stationHost({ ...base(), [`GET ${filePath}`]: true });
+  const fallbackCodes: (string | undefined)[] = [];
+  let meshImages = 0;
+  stationReplies(s.host, (req) => {
+    if (!req.url.endsWith(filePath)) return undefined;
+    meshImages++;
+    fallbackCodes.push(req.headers.find(([key]) => key === "stillfail-hub-fallback")?.[1]);
+    if (marks) return { reads: { "7": 42 } };
+    return new Raw({ status: 200, headers: [["content-type", "image/png"]], body: bytes });
+  });
+  let hubOpens = 0;
+  let pongs = 0;
+  Object.assign(s.host, { websocketDuplex: () => Effect.gen(function* () {
+    const q = yield* Queue.unbounded<WsFrame | null>();
+    const tell = (msg: object) => Queue.offerUnsafe(q, JSON.stringify(msg));
+    tell({ type: "challenge", nonce: "n" });
+    return {
+      take: Queue.take(q),
+      send: (frame: WsFrame) => Effect.sync(() => {
+        if (typeof frame === "string") {
+          const m = JSON.parse(frame);
+          if (m.type === "hello") tell({ type: "welcome", caps: ["streams-v1"] });
+          if (m.type === "client.stations") tell({ type: "client.stations.ok", id: m.id, workspace: "ws", stations: [{ station: "st", status: "online" }] });
+          if (m.type === "ping") { pongs++; tell({ type: "pong", id: m.id }); }
+          return;
+        }
+        const f = decodeHubStream(frame);
+        if (f?.kind !== "OPEN") return;
+        if (f.meta.path.endsWith(filePath)) {
+          hubOpens++;
+          if (!returnsHead || returnsHead === "marks-no-head") return;
+          Queue.offerUnsafe(q, encodeHubStream({ kind: "RES", id: f.id, flags: 0, meta: { status: 200, headers: marks ? [["content-type", "application/json"]] : [["content-type", "image/png"], ["content-length", "3"]] }, body: !marks && typeof returnsHead === "string" ? bytes.slice(0, 1) : new Uint8Array() }));
+          if (returnsHead === "eof") Queue.offerUnsafe(q, null);
+          if (returnsHead === "offline") Queue.offerUnsafe(q, encodeHubStream({ kind: "RST", id: f.id, flags: 0, code: HUB_RESET.STATION_OFFLINE, reason: "" }));
+        } else {
+          Queue.offerUnsafe(q, encodeHubStream({ kind: "RST", id: f.id, flags: f.flags & FLAG_SSE_PRIO, code: HUB_RESET.UNSUPPORTED, reason: "" }));
+        }
+      }),
+    };
+  }) });
+  const core = await Core.create(s.host, {
+    clock: s.host.time.clock,
+    wire: (inner) => new HubStationWire(new HostWire(s.host), {
+      host: s.host, runner: inner.runner, hubFor: () => ({ url: "ws://127.0.0.1/v1/hub/ws", fallback: true }),
+      pqKey: makeClientHubPqKey(new Uint8Array(32)), credential: () => "credential",
+    }),
+  });
+  try {
+    const results: string[] = [];
+    for (let i = 0; i < 2; i++) {
+      if (marks) {
+        const pending = core.inner.runner.run(Effect.result(core.inner.stations.requests.call(StationAddr.parse("ws/st"), "GET", filePath, null, { quiet: true })));
+        await s.host.time.pass(65_000, 500);
+        const res = await pending;
+        results.push(res._tag === "Success" ? JSON.stringify(res.success) : res.failure.code);
+        continue;
+      }
+      const pending = core.inner.runner.run(Effect.result(core.inner.stations.requests.file(StationAddr.parse("ws/st"), "k", "thumb.png", true, () => {}, null)));
+      await s.host.time.pass(65_000, 500);
+      const res = await pending;
+      results.push(res._tag === "Success" ? Array.from(res.success[1]).join(",") : res.failure.code);
+    }
+    assert.ok(hubOpens >= 2 && (returnsHead === "eof" || pongs > 0), JSON.stringify({hubOpens, pongs}));
+    assert.deepEqual(results, marks ? Array(2).fill(JSON.stringify({ reads: { "7": 42 } })) : ["9,8,7", "9,8,7"], JSON.stringify({results, meshImages, hubOpens, pongs}));
+    if (returnsHead === "offline" || returnsHead === "eof") {
+      const expected = returnsHead === "offline" ? "station_offline" : "hub_down";
+      assert.deepEqual(fallbackCodes, [expected, expected], "reason on the P2P dial");
+    }
+  } finally {
+    core.close();
+  }
+});
+
+test("review R12 a whole image body timing out takes the one bulk retry", async () => {
+  const path = "/sessions/k/files?name=shot.png";
+  let reads = 0;
+  const { host, core } = await started(base(), 0, (host) => {
+    const mesh = new HostWire(host);
+    return {
+      request(station, head, body, wrote, guard) {
+        if (head.path.endsWith(path) && ++reads === 1) {
+          return Effect.succeed({ status: 200, headers: [], via: null, body: { take: Effect.never } });
+        }
+        return mesh.request(station, head, body, wrote, guard);
+      },
+    };
+  });
+  try {
+    stationReplies(host, (req) => req.url.endsWith(path)
+      ? new Raw({ status: 200, headers: [], body: new Uint8Array([9, 8, 7]) })
+      : undefined);
+    const result = core.inner.runner.run(core.inner.stations.requests.file(StationAddr.parse("ws/st"), "k", "shot.png", false, () => {}, null));
+    await host.time.pass(21_000, 500);
+    assert.deepEqual(Array.from((await result)[1]), [9, 8, 7]);
+    assert.equal(reads, 2);
+  } finally {
+    core.close();
+  }
+});
+
+for (const ackMs of [0, 25_000]) test(`review R20 a complete Hub thumbnail is delivered with WIN acknowledged after ${ackMs}ms`, async () => {
+  const path = "/sessions/k/files?name=thumbnail.png&thumb=1";
+  const s = stationHost(base());
+  const chunk = new Uint8Array(32_768).fill(3);
+  const total = 4 * chunk.length + 1;
+  let meshReads = 0;
+  let grants = 0;
+  let receivedFin = false;
+  stationReplies(s.host, (req) => {
+    if (!req.url.endsWith(path)) return undefined;
+    meshReads++;
+    return new Raw({ status: 503, headers: [], body: new Uint8Array() });
+  });
+  Object.assign(s.host, { websocketDuplex: () => Effect.gen(function* () {
+    const q = yield* Queue.unbounded<WsFrame | null>();
+    const tell = (m: object) => Queue.offerUnsafe(q, JSON.stringify(m));
+    tell({ type: "challenge", nonce: "n" });
+    let imageId = -1;
+    return {
+      take: Effect.tap(Queue.take(q), (raw) => Effect.sync(() => {
+        if (!(raw instanceof Uint8Array)) return;
+        const frame = decodeHubStream(raw);
+        if (frame?.kind === "DATA" && frame.id === imageId && (frame.flags & FLAG_FIN) !== 0) receivedFin = true;
+      })),
+      send: (frame: WsFrame) => Effect.gen(function* () {
+        if (typeof frame === "string") {
+          const m = JSON.parse(frame);
+          if (m.type === "hello") tell({ type: "welcome", caps: ["streams-v1"] });
+          if (m.type === "client.stations") tell({ type: "client.stations.ok", id: m.id, workspace: "ws", stations: [{ station: "st", status: "online" }] });
+          if (m.type === "ping") tell({ type: "pong", id: m.id });
+          return;
+        }
+        const f = decodeHubStream(frame);
+        if (f?.kind === "OPEN" && f.meta.path.endsWith(path)) {
+          imageId = f.id;
+          Queue.offerUnsafe(q, encodeHubStream({ kind: "RES", id: imageId, flags: 0, meta: { status: 200, headers: [["content-type", "image/png"], ["content-length", String(total)]] }, body: new Uint8Array() }));
+          for (let i = 0; i < 4; i++) Queue.offerUnsafe(q, encodeHubStream({ kind: "DATA", id: imageId, flags: 0, body: chunk }));
+        } else if (f?.kind === "WIN" && f.id === imageId) {
+          grants++;
+          Queue.offerUnsafe(q, encodeHubStream({ kind: "DATA", id: imageId, flags: 0, body: new Uint8Array([7]) }));
+          Queue.offerUnsafe(q, encodeHubStream({ kind: "DATA", id: imageId, flags: FLAG_FIN, body: new Uint8Array() }));
+          yield* Effect.sleep(ackMs);
+        } else if (f?.kind === "OPEN") {
+          Queue.offerUnsafe(q, encodeHubStream({ kind: "RST", id: f.id, flags: f.flags & FLAG_SSE_PRIO, code: HUB_RESET.UNSUPPORTED, reason: "" }));
+        }
+      }),
+    };
+  }) });
+  const core = await Core.create(s.host, {
+    clock: s.host.time.clock,
+    wire: (inner) => new HubStationWire(new HostWire(s.host), {
+      host: s.host, runner: inner.runner, hubFor: () => ({ url: "ws://127.0.0.1/v1/hub/ws", fallback: true }),
+      pqKey: makeClientHubPqKey(new Uint8Array(32)), credential: () => "credential",
+    }),
+  });
+  try {
+    const result = core.inner.runner.run(Effect.result(core.inner.stations.requests.file(StationAddr.parse("ws/st"), "k", "thumbnail.png", true, () => {}, null)));
+    await s.host.time.pass(45_000, 500);
+    const reply = await result;
+    assert.equal(grants, 1);
+    assert.equal(receivedFin, true, "the client read the final frame from the socket");
+    assert.deepEqual({ received: reply._tag === "Success" ? reply.success[1].length : reply.failure.code, meshReads }, { received: total, meshReads: 0 });
+  } finally {
+    core.close();
+  }
+});
+
+for (const ackMs of [0, 61_000]) test(`review R21 a thumbnail spanning three receive windows completes with first WIN acknowledged after ${ackMs}ms`, async () => {
+  const path = "/sessions/k/files?name=thumbnail.png&thumb=1";
+  const s = stationHost(base());
+  const chunk = new Uint8Array(32_768).fill(3);
+  const total = 24 * chunk.length;
+  let meshReads = 0;
+  let grants = 0;
+  let credit = 262_144;
+  let sent = 0;
+  let feed = () => {};
+  let receivedFin = false;
+  stationReplies(s.host, (req) => {
+    if (!req.url.endsWith(path)) return undefined;
+    meshReads++;
+    return new Raw({ status: 503, headers: [], body: new Uint8Array() });
+  });
+  Object.assign(s.host, { websocketDuplex: () => Effect.gen(function* () {
+    const q = yield* Queue.unbounded<WsFrame | null>();
+    const tell = (m: object) => Queue.offerUnsafe(q, JSON.stringify(m));
+    tell({ type: "challenge", nonce: "n" });
+    let imageId = -1;
+    return {
+      take: Effect.tap(Queue.take(q), (raw) => Effect.sync(() => {
+        if (!(raw instanceof Uint8Array)) return;
+        const frame = decodeHubStream(raw);
+        if (frame?.kind === "DATA" && frame.id === imageId && (frame.flags & FLAG_FIN) !== 0) receivedFin = true;
+      })),
+      send: (frame: WsFrame) => Effect.gen(function* () {
+        if (typeof frame === "string") {
+          const m = JSON.parse(frame);
+          if (m.type === "hello") tell({ type: "welcome", caps: ["streams-v1"] });
+          if (m.type === "client.stations") tell({ type: "client.stations.ok", id: m.id, workspace: "ws", stations: [{ station: "st", status: "online" }] });
+          if (m.type === "ping") tell({ type: "pong", id: m.id });
+          return;
+        }
+        const f = decodeHubStream(frame);
+        if (f?.kind === "OPEN" && f.meta.path.endsWith(path)) {
+          imageId = f.id;
+          Queue.offerUnsafe(q, encodeHubStream({ kind: "RES", id: imageId, flags: 0, meta: { status: 200, headers: [["content-type", "image/png"], ["content-length", String(total)]] }, body: new Uint8Array() }));
+          feed = () => {
+            if (sent === total || credit < chunk.length) return;
+            credit -= chunk.length;
+            sent += chunk.length;
+            Queue.offerUnsafe(q, encodeHubStream({ kind: "DATA", id: imageId, flags: sent === total ? FLAG_FIN : 0, body: chunk }));
+          };
+          for (let i = 0; i < 4; i++) feed();
+        } else if (f?.kind === "WIN" && f.id === imageId) {
+          grants++;
+          credit += f.credit;
+          if (grants === 1) yield* Effect.sleep(ackMs);
+        } else if (f?.kind === "OPEN") {
+          Queue.offerUnsafe(q, encodeHubStream({ kind: "RST", id: f.id, flags: f.flags & FLAG_SSE_PRIO, code: HUB_RESET.UNSUPPORTED, reason: "" }));
+        }
+      }),
+    };
+  }) });
+  const core = await Core.create(s.host, {
+    clock: s.host.time.clock,
+    wire: (inner) => new HubStationWire(new HostWire(s.host), {
+      host: s.host, runner: inner.runner, hubFor: () => ({ url: "ws://127.0.0.1/v1/hub/ws", fallback: true }),
+      pqKey: makeClientHubPqKey(new Uint8Array(32)), credential: () => "credential",
+    }),
+  });
+  try {
+    const result = core.inner.runner.run(Effect.result(core.inner.stations.requests.file(StationAddr.parse("ws/st"), "k", "thumbnail.png", true, () => {}, null)));
+    for (let i = 0; i < 26; i++) {
+      await s.host.time.pass(6_000, 500);
+      feed();
+    }
+    const reply = await result;
+    assert.ok(grants > 1);
+    assert.equal(receivedFin, true, "the client read the final frame from the socket");
+    assert.deepEqual({ received: reply._tag === "Success" ? reply.success[1].length : reply.failure.code, meshReads }, { received: total, meshReads: 0 });
+  } finally {
+    core.close();
   }
 });

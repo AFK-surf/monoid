@@ -93,7 +93,7 @@ fn ClientCore::call_client_reports(self : ClientCore, id : Int64, params : base_
   Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([]), None))
 }
 
-fn ClientCore::stop_client_reporting(self : ClientCore) -> Unit {
+pub fn ClientCore::stop_client_reporting(self : ClientCore) -> Unit {
   self.client_reports.on = Some(false)
   self.clear_client_spans()
   self.client_reports.cancel_station_traces()
