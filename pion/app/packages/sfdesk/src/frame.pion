@@ -595,6 +595,8 @@ fn side_brand_h(bar : Bool, top : Double) -> Double {
   } else if ui::window_keys_left_now() {
     sf::dmax(side_top_inset, ui::window_points_to_content_now(side_top_inset))
   } else if sf::native_on() && side_full_height(bar) {
+    // (beside system tabs, the sidebar brand aligns to side_top_web under the status bar; non-native full-height
+    // sidebars keep the corner-aligned rail_top_corner() offset below)
     side_top_web + top
   } else if wide.tape.get() {
     side_top_web

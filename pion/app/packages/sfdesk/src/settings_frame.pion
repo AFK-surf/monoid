@@ -204,10 +204,10 @@ fn settings_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
           col.box(fn(back) {
             back.margin(.Is((-side_into_rail, 0.0, 0.0, 0.0)), loc="src/sfdesk/settings_frame.pion@stillfail") |> ignore
             back.box(fn(rows) {
-              sf::style_node(rows, fn() { sf::theme().chat_list.side_list.then(ui::style(h=.Hug)) }, loc="src/sfdesk/settings_frame.pion@stillfail")
+              sf::style_node(rows, fn() { sf::theme().chat_list.side_list.then(ui::style(h=.Hug, pb=sf::room_of(side_foot_inset(at().bar)))) }, loc="src/sfdesk/settings_frame.pion@stillfail")
               found.v = sfpages::settings_side_rows_node(rows, core, here, lit, open, list_at)
-              // (the room under its last, plus any bottom system-bar inset inside a full-height sidebar)
-              rows.box(fn(foot) { foot.height(.By(fn() { Some(sf::list_foot_in(sf::ListAt::Side) + side_foot_inset(at().bar)) }), loc="src/sfdesk/settings_frame.pion@stillfail") |> ignore }, loc="src/sfdesk/settings_frame.pion@stillfail") |> ignore
+              // (the room under its last)
+              rows.box(fn(foot) { foot.height(.Is(Some(sf::list_foot_in(sf::ListAt::Side))), loc="src/sfdesk/settings_frame.pion@stillfail") |> ignore }, loc="src/sfdesk/settings_frame.pion@stillfail") |> ignore
             }, loc="src/sfdesk/settings_frame.pion@stillfail")
             |> ignore
           }, loc="src/sfdesk/settings_frame.pion@stillfail")
