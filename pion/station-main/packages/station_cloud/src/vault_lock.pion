@@ -688,30 +688,19 @@ fn newest_person_log(candidates : Array[FoldedPerson]) -> FoldedPerson {
   best
 }
 
-fn resolve_anchored_person_log(
+fn resolve_incumbent_person_log(
   ws : String,
   sub : String,
   logs : Array[FoldedPerson],
   matched : Array[FoldedPerson],
 ) -> Option[FoldedPerson] {
-  let active_matched : Array[FoldedPerson] = []
-  let mut i = 0
-  while i < matched.length() {
-    if !matched[i].retired {
-      active_matched.push(matched[i])
-    }
-    i = i + 1
+  // Establish the incumbent trust anchor across ALL matching logs (including retired) BEFORE filtering retired,
+  // so an unrelated active chain copying a retired chain's public `sign_key` can NEVER displace the retired anchor.
+  let incumbent = pick_matched_person_log(matched)
+  match advance_by_succession(ws, sub, logs, incumbent) {
+    Some(w) => Some(w)
+    None => if incumbent.retired { None } else { Some(incumbent) }
   }
-  if active_matched.length() > 0 {
-    let base = pick_matched_person_log(active_matched)
-    return match advance_by_succession(ws, sub, logs, base) {
-      Some(w) => Some(w)
-      None => Some(base)
-    }
-  }
-  // Every log matching the vault/box trust anchor is retired: advance ONLY along verified 24-word
-  // recovery succession edges; never fall back to an unrelated independent chain.
-  advance_by_succession(ws, sub, logs, pick_matched_person_log(matched))
 }
 
 fn choose_person_log(
@@ -740,35 +729,64 @@ fn choose_person_log(
   let mut pass = 0
   while pass < 2 {
     let want_del = pass == 1
-    let matched : Array[FoldedPerson] = []
+    let mut any_matched = false
+    let resolved_active : Array[FoldedPerson] = []
     let mut vi = 0
     while vi < vaults.length() {
       let v = vaults[vi]
       if v.owner == sub && v.deleted == want_del && v.sig_key != "" {
+        let hits : Array[FoldedPerson] = []
         let mut li = 0
         while li < logs.length() {
           let l = logs[li]
           if log_has_key(l, v.sig_key) {
             let mut seen = false
             let mut mi = 0
-            while mi < matched.length() {
-              if matched[mi].genesis == l.genesis {
+            while mi < hits.length() {
+              if hits[mi].genesis == l.genesis {
                 seen = true
                 break
               }
               mi = mi + 1
             }
             if !seen {
-              matched.push(l)
+              hits.push(l)
             }
           }
           li = li + 1
         }
+        if hits.length() > 0 {
+          any_matched = true
+          match resolve_incumbent_person_log(ws, sub, logs, hits) {
+            Some(res) => {
+              let mut seen = false
+              let mut ri = 0
+              while ri < resolved_active.length() {
+                if resolved_active[ri].genesis == res.genesis {
+                  seen = true
+                  break
+                }
+                ri = ri + 1
+              }
+              if !seen {
+                resolved_active.push(res)
+              }
+            }
+            None => ()
+          }
+        }
       }
       vi = vi + 1
     }
-    if matched.length() > 0 {
-      return resolve_anchored_person_log(ws, sub, logs, matched)
+    if any_matched {
+      if resolved_active.length() == 0 {
+        return None
+      }
+      let picked = pick_matched_person_log(resolved_active)
+      return match advance_by_succession(ws, sub, logs, picked) {
+        Some(w) => Some(w)
+        None => Some(picked)
+      }
     }
     pass = pass + 1
   }
@@ -819,7 +837,7 @@ fn choose_person_log(
     bi = bi + 1
   }
   if matched.length() > 0 {
-    return resolve_anchored_person_log(ws, sub, logs, matched)
+    return resolve_incumbent_person_log(ws, sub, logs, matched)
   }
   // 3. No vault/box trust anchor: pick newest active log and advance by succession.
   let active_base = newest_person_log(active_logs)

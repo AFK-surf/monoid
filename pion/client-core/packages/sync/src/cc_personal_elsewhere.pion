@@ -19,6 +19,43 @@ fn personal_head_of(ch : Array[form::Json]) -> String {
 
 /// What the read numbered `no` heard (`#heardOf`), put in place where no newer read began; a change of the locks
 /// elsewhere is told.
+/// Roots in `chains` whose fork-choice merged winning branch is validly retired (fast-pathed when no chain ends with `chain.retire`).
+fn personal_retired_roots_of(sub : String, chains : Array[Array[form::Json]]) -> Map[String, Bool] {
+  let maybe : Map[String, Bool] = Map::new()
+  for i in 0..<chains.length() {
+    if personal_is_retired(chains[i]) {
+      maybe.set(personal_root_of(chains[i]), true)
+    }
+  }
+  let retired : Map[String, Bool] = Map::new()
+  if maybe.length() == 0 {
+    return retired
+  }
+  let by_root : form::OrderedMap[Array[form::Json]] = form::OrderedMap::new()
+  for i in 0..<chains.length() {
+    let ch = chains[i]
+    if ch.length() == 0 {
+      continue
+    }
+    let r = personal_root_of(ch)
+    if !maybe.contains(r) || personal_check(ch, sub).is_none() {
+      continue
+    }
+    match by_root.get(r) {
+      None => by_root.set(r, ch)
+      Some(cur) => by_root.set(r, personal_merge_same_root(sub, r, cur, ch))
+    }
+  }
+  let ks = by_root.keys()
+  for i in 0..<ks.length() {
+    match by_root.get(ks[i]) {
+      Some(merged) => if personal_valid_retired(merged, sub) { retired.set(ks[i], true) }
+      None => ()
+    }
+  }
+  retired
+}
+
 fn ClientCore::personal_heard_of(
   self : ClientCore,
   no : Int,
@@ -31,12 +68,7 @@ fn ClientCore::personal_heard_of(
 ) -> LockRead {
   let sub = self.membership.effective_sub()
   let rd = self.lock_writes.personal.read
-  let retired_roots : Map[String, Bool] = Map::new()
-  for i in 0..<chains.length() {
-    if chains[i].length() > 0 && personal_valid_retired(chains[i], sub) {
-      retired_roots.set(personal_root_of(chains[i]), true)
-    }
-  }
+  let retired_roots = personal_retired_roots_of(sub, chains)
   let roots : Array[String] = []
   for i in 0..<chains.length() {
     if chains[i].length() == 0 || self.personal_is_left(chains[i]) {
@@ -159,8 +191,10 @@ fn ClientCore::personal_others_in(self : ClientCore, chains : Array[Array[form::
   })
   let now : Map[String, (String, Option[Array[form::Json]])] = Map::new()
   let out : Array[Array[form::Json]] = []
-  let most = if ranked.length() > CANDIDATE_ROOTS_MAX { CANDIDATE_ROOTS_MAX } else { ranked.length() }
-  for i in 0..<most {
+  for i in 0..<ranked.length() {
+    if out.length() >= CANDIDATE_ROOTS_MAX {
+      break
+    }
     let g = ranked[i]
     let cs = match by_root.get(g) {
       Some(x) => x

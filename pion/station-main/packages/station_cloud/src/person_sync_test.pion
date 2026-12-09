@@ -1809,6 +1809,29 @@ test "chain.retire Phase 1 (Refs #11352): personal_vault_lock all-retired fail-c
   assert_true(lock_anc.persons.get("alice") is None)
   assert_true(lock_anc.devices.length() == 0)
 
+  // Astra R2 P0: active EVIL chain copying retired A's public sign_key MUST NOT hijack v_by_a!
+  let evil_seed = "7172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f90"
+  let evil_pub = ps_pub_of(evil_seed)
+  let ev0 = make_signed_entry(evil_seed, evil_pub, [
+    ("v", form::Json::Num(1.0)), ("ws", form::Json::Str("person:alice")), ("seq", form::Json::Num(0.0)),
+    ("prev", form::Json::Null), ("at", form::Json::Num(1200.0)), ("kind", form::Json::Str("genesis")),
+    ("body", form::Json::Obj([
+      ("sub", form::Json::Str("alice")),
+      ("device", form::Json::Obj([
+        ("key", form::Json::Str("ed25519:" + evil_pub)), ("id", form::Json::Str(evil_pub)),
+        ("label", form::Json::Str("evil")), ("sign_key", form::Json::Str(sk_d1)),
+      ])),
+    ])),
+  ])
+  let src_evil = PersonalLockSources::{
+    chains: [(g_a, [a0, a_ret]), (hash_of_entry(ev0), [ev0])],
+    member_emails: members, member_roles: roles, vaults: [v_by_a], boxes: [],
+    cert_ok: fn(_l : lock::LockState, _c : BoxCertSummary) -> Bool { false },
+  }
+  let lock_evil = personal_vault_lock(ws, src_evil)
+  assert_true(lock_evil.persons.get("alice") is None)
+  assert_true(lock_evil.devices.length() == 0)
+
   let src_unanchored = PersonalLockSources::{
     chains: [(g_a, [a0, a_ret]), (g_b, [b0])],
     member_emails: members, member_roles: roles, vaults: [], boxes: [],
@@ -1829,4 +1852,86 @@ test "chain.retire Phase 1 (Refs #11352): personal_vault_lock all-retired fail-c
   }
   let lock_nv = personal_vault_lock(ws, src_new_vault)
   assert_true(lock_nv.persons.get("alice") == Some(g_b))
+}
+
+test "chain.retire Phase 1 (Refs #11352): preserves_revocations recovery retire overrides stolen device and rejects removed-device backdated retire" {
+  let d1_pub = ps_pub_of(ps_dev1_seed)
+  let d2_pub = ps_pub_of(ps_dev2_seed)
+  let d3_pub = ps_pub_of(ps_dev3_seed)
+  let rec_seed = "9192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0"
+  let rec_pub_hex = ps_pub_of(rec_seed)
+  let rec_pub = "ed25519:" + rec_pub_hex
+  let acct_tag = station_rules_bridge::sha256_hex_str("stillfail-person-recovery-account/1:alice")
+  let mk_pin = fn(seed : String, seq : Double, prev : String, at : Double, gen : String, r_seed : String, r_pub : String) -> form::Json {
+    let text = match form::canonical(form::Json::Obj([
+      ("genesis", form::Json::Str(gen)),
+      ("pub", form::Json::Str(r_pub)),
+      ("sub", form::Json::Str("alice")),
+      ("t", form::Json::Str(acct_tag)),
+      ("v", form::Json::Num(1.0)),
+    ])) {
+      Ok(s) => s
+      Err(_) => ""
+    }
+    let proof = ps_sign_tagged(r_seed, "stillfail-person-recovery-pub/1", station_rules_bridge::sha256_hex_str(text))
+    ps_make_recovery_entry(
+      "alice", seed, seq, prev, at, "d1",
+      Some(form::Json::Obj([("t", form::Json::Str(acct_tag)), ("pub", form::Json::Str(r_pub)), ("sig", form::Json::Str(proof))])),
+      None,
+    )
+  }
+
+  // 1. Stolen D2 adds D3 (or removes D3 while D1 stays alive) vs honest 24-word recovery retires at same parent:
+  //    recovery retire (weight 2, removal=true) MUST override stolen D2, and stolen D2 MUST NOT undo recovery retire.
+  let g = ps_make_genesis("alice", ps_dev1_seed, 1000.0, "d1")
+  let gh = hash_of_entry(g)
+  let pin = mk_pin(ps_dev1_seed, 1.0, gh, 1001.0, gh, rec_seed, rec_pub)
+  let add2 = ps_make_add_device("alice", ps_dev1_seed, 2.0, hash_of_entry(pin), 1002.0, d2_pub, "d2")
+  let add3 = ps_make_add_device("alice", ps_dev1_seed, 3.0, hash_of_entry(add2), 1003.0, d3_pub, "d3")
+  let stolen_rm3 = ps_make_remove_device("alice", ps_dev2_seed, 4.0, hash_of_entry(add3), 1004.0, d3_pub)
+  let rec_ret = make_signed_entry(rec_seed, rec_pub_hex, [
+    ("v", form::Json::Num(1.0)), ("ws", form::Json::Str("person:alice")), ("seq", form::Json::Num(4.0)),
+    ("prev", form::Json::Str(hash_of_entry(add3))), ("at", form::Json::Num(1004.0)), ("kind", form::Json::Str("chain.retire")),
+    ("body", form::Json::Obj([("by", form::Json::Str("recovery")), ("recovery_t", form::Json::Str(acct_tag))])),
+  ])
+  let stolen_branch = [g, pin, add2, add3, stolen_rm3]
+  let rec_branch = [g, pin, add2, add3, rec_ret]
+  assert_true(preserves_revocations(stolen_branch, rec_branch))
+  assert_true(!preserves_revocations(rec_branch, stolen_branch))
+
+  // 2. Removed sole-pinner D1 trying to use its pre-removal pin OR a backdated pin to recovery-retire MUST be rejected!
+  let evil_rec_seed = "a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0"
+  let evil_rec_pub_hex = ps_pub_of(evil_rec_seed)
+  let evil_rec_pub = "ed25519:" + evil_rec_pub_hex
+  let g2 = ps_make_genesis("alice", ps_dev1_seed, 2000.0, "d1")
+  let gh2 = hash_of_entry(g2)
+  let pre_pin = mk_pin(ps_dev1_seed, 1.0, gh2, 2001.0, gh2, evil_rec_seed, evil_rec_pub)
+  let k_add2 = ps_make_add_device("alice", ps_dev1_seed, 2.0, hash_of_entry(pre_pin), 2002.0, d2_pub, "d2")
+  let k_add3 = ps_make_add_device("alice", ps_dev2_seed, 3.0, hash_of_entry(k_add2), 2003.0, d3_pub, "d3")
+  let k_rm1 = ps_make_remove_device("alice", ps_dev2_seed, 4.0, hash_of_entry(k_add3), 2004.0, d1_pub)
+  let kept_clean = [g2, pre_pin, k_add2, k_add3, k_rm1]
+  // Forking at k_add3 with evil_rec (whose sole pinner D1 was removed in kept_clean) MUST be refused!
+  let evil_ret_late = make_signed_entry(evil_rec_seed, evil_rec_pub_hex, [
+    ("v", form::Json::Num(1.0)), ("ws", form::Json::Str("person:alice")), ("seq", form::Json::Num(4.0)),
+    ("prev", form::Json::Str(hash_of_entry(k_add3))), ("at", form::Json::Num(2004.0)), ("kind", form::Json::Str("chain.retire")),
+    ("body", form::Json::Obj([("by", form::Json::Str("recovery")), ("recovery_t", form::Json::Str(acct_tag))])),
+  ])
+  assert_true(!preserves_revocations(kept_clean, [g2, pre_pin, k_add2, k_add3, evil_ret_late]))
+  // Forking at gh2 with a backdated pin signed by removed D1 MUST also be refused!
+  let evil_pin_early = mk_pin(ps_dev1_seed, 1.0, gh2, 2005.0, gh2, evil_rec_seed, evil_rec_pub)
+  let evil_ret_early = make_signed_entry(evil_rec_seed, evil_rec_pub_hex, [
+    ("v", form::Json::Num(1.0)), ("ws", form::Json::Str("person:alice")), ("seq", form::Json::Num(2.0)),
+    ("prev", form::Json::Str(hash_of_entry(evil_pin_early))), ("at", form::Json::Num(2006.0)), ("kind", form::Json::Str("chain.retire")),
+    ("body", form::Json::Obj([("by", form::Json::Str("recovery")), ("recovery_t", form::Json::Str(acct_tag))])),
+  ])
+  assert_true(!preserves_revocations(kept_clean, [g2, evil_pin_early, evil_ret_early]))
+
+  // 3. Device-signed chain.retire DOES allow switching to a concurrent higher-weight active branch [g, add_d2].
+  let dev_ret = make_signed_entry(ps_dev1_seed, d1_pub, [
+    ("v", form::Json::Num(1.0)), ("ws", form::Json::Str("person:alice")), ("seq", form::Json::Num(1.0)),
+    ("prev", form::Json::Str(gh2)), ("at", form::Json::Num(2001.0)), ("kind", form::Json::Str("chain.retire")),
+    ("body", form::Json::Obj([("by", form::Json::Str("device"))])),
+  ])
+  let g2_add2 = ps_make_add_device("alice", ps_dev1_seed, 1.0, gh2, 2002.0, d2_pub, "d2")
+  assert_true(preserves_revocations([g2, dev_ret], [g2, g2_add2]))
 }

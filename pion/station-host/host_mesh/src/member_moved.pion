@@ -11,6 +11,7 @@ import "station_rules_bridge"
 let LOCK_BODIES_MOST : Int = 1024
 let PERSON_CHAIN_MAX_LEN : Int = 1024
 let PERSON_CHAINS_A_PERSON : Int = 8
+let PERSON_RETIRED_CHAINS_A_PERSON : Int = 16
 let PERSON_FULL : String = "this station keeps as many locks of this person's as it keeps; its owner can grant room for one more with `stillfail lock reset --person`"
 let PERSON_AT_ODDS : String = "this device brought a lock at odds with the one its person has here"
 
@@ -103,6 +104,27 @@ fn person_countable(store : station_cloud::CloudStore, sub : String, now_d : Dou
   for kv in store.person_chains {
     let (g, es) = kv
     if !is_retired_person_chain(es) && person_sub_of(es) == Some(sub) && !person_needed_anywhere(store, g, now_d) && !person_bound_anywhere(store, g, sub, now_d) {
+      n = n + 1
+    }
+  }
+  n
+}
+
+fn person_retired_count(store : station_cloud::CloudStore, sub : String) -> Int {
+  let mut n = 0
+  for kv in store.person_chains {
+    if is_retired_person_chain(kv.1) && person_sub_of(kv.1) == Some(sub) {
+      n = n + 1
+    }
+  }
+  n
+}
+
+fn person_countable_retired(store : station_cloud::CloudStore, sub : String, now_d : Double) -> Int {
+  let mut n = 0
+  for kv in store.person_chains {
+    let (g, es) = kv
+    if is_retired_person_chain(es) && person_sub_of(es) == Some(sub) && !person_needed_anywhere(store, g, now_d) && !person_bound_anywhere(store, g, sub, now_d) {
       n = n + 1
     }
   }
@@ -205,7 +227,9 @@ fn store_save_person_chain(
         if is_retired_person_chain(kept.entries) && !person_needed_here(store, genesis, sub, ws, now_d) {
           return Ok(false)
         }
-        if !is_retired_person_chain(kept.entries) && person_kept_count(store, sub) >= PERSON_CHAINS_A_PERSON && !person_needed_here(store, genesis, sub, ws, now_d) && person_countable(store, sub, now_d) >= PERSON_CHAINS_A_PERSON {
+        let past_active = person_kept_count(store, sub) >= PERSON_CHAINS_A_PERSON && person_countable(store, sub, now_d) >= PERSON_CHAINS_A_PERSON
+        let past_retired = person_retired_count(store, sub) >= PERSON_RETIRED_CHAINS_A_PERSON && person_countable_retired(store, sub, now_d) >= PERSON_RETIRED_CHAINS_A_PERSON
+        if !is_retired_person_chain(kept.entries) && !person_needed_here(store, genesis, sub, ws, now_d) && (past_active || past_retired) {
           let room = store.person_room_of(sub)
           if room == 0 || !spend_room { return Err((409, PERSON_FULL)) }
           store.set_person_room(sub, room - 1)
@@ -214,41 +238,15 @@ fn store_save_person_chain(
       None => ()
     }
   }
-  let mut next_chains : Array[(String, Array[form::Json])] = []
+  let next_chains : Array[(String, Array[form::Json])] = []
   let mut replaced = false
   for kv in prev_chains {
     if kv.0 == genesis { next_chains.push((genesis, kept.entries)); replaced = true } else { next_chains.push(kv) }
   }
   if !replaced { next_chains.push((genesis, kept.entries)) }
-  let evicted : Map[String, Bool] = Map::new()
-  if is_retired_person_chain(kept.entries) {
-    match person_sub_of(kept.entries) {
-      Some(sub) => {
-        let non_exempt : Array[String] = []
-        for kv in next_chains {
-          if person_sub_of(kv.1) == Some(sub) && is_retired_person_chain(kv.1) && !person_needed_here(store, kv.0, sub, "", now_d) {
-            non_exempt.push(kv.0)
-          }
-        }
-        let mut excess = non_exempt.length() - 16
-        for g in non_exempt {
-          if excess <= 0 { break }
-          if g == genesis { continue }
-          evicted.set(g, true)
-          excess = excess - 1
-        }
-        if evicted.length() > 0 {
-          let filtered : Array[(String, Array[form::Json])] = []
-          for kv in next_chains { if !evicted.contains(kv.0) { filtered.push(kv) } }
-          next_chains = filtered
-        }
-      }
-      None => ()
-    }
-  }
   let next_aside_fields : Array[(String, form::Json)] = []
   match prev_aside {
-    Some(form::Json::Obj(fs)) => { for f in fs { if f.0 != genesis && !evicted.contains(f.0) { next_aside_fields.push(f) } } }
+    Some(form::Json::Obj(fs)) => { for f in fs { if f.0 != genesis { next_aside_fields.push(f) } } }
     _ => ()
   }
   if kept.aside.length() > 0 { next_aside_fields.push((genesis, form::Json::Arr(kept.aside))) }
@@ -257,9 +255,7 @@ fn store_save_person_chain(
   match prev_heard {
     Some(form::Json::Obj(fs)) => {
       for f in fs {
-        if evicted.contains(f.0) {
-          continue
-        } else if f.0 == genesis {
+        if f.0 == genesis {
           match f.1 {
             form::Json::Arr(xs) => {
               for x in xs {

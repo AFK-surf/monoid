@@ -1168,11 +1168,32 @@ export class PersonalLock {
   /// `reached`: every station asked that may keep it answered (those of workspaces not reached now aside).
   /// `elsewhere`: the locks of other geneses they keep beside the one pinned (`#othersIn`). A change in them is told
   /// (`changed`): nothing else would show it, as the standing here stays the same.
-  #heardOf(sub: string, no: number, chains: readonly Entry[][], fresh: boolean, reached: boolean, elsewhere: readonly (readonly Entry[])[], unansweredStations: readonly string[] = [], storeFresh = fresh): LockRead {
-    const retiredRoots = new Set<string>();
+  /// Roots in `chains` whose fork-choice merged winning branch is validly retired (fast-pathed to zero folds when no
+  /// chain ends with `chain.retire`). Ensures a losing `by: "device"` retire branch never hides a winning active fork
+  /// and an unverifiable/forged chain never hides a root.
+  #retiredRootsOf(sub: string, chains: readonly Entry[][]): Set<string> {
+    const maybe = new Set<string>();
     for (const c of chains) {
-      if (isValidRetired(c, sub)) retiredRoots.add(rootOf(c));
+      if (isRetiredChain(c)) maybe.add(rootOf(c));
     }
+    const retired = new Set<string>();
+    if (maybe.size === 0) return retired;
+    const byRoot = new Map<string, Entry[]>();
+    for (const c of chains) {
+      if (c.length === 0) continue;
+      const r = rootOf(c);
+      if (!maybe.has(r) || checkChain(c, sub) === null) continue;
+      const cur = byRoot.get(r);
+      byRoot.set(r, cur === undefined ? c : this.#mergeSameRoot(sub, r, cur, c));
+    }
+    for (const [r, merged] of byRoot) {
+      if (isValidRetired(merged, sub)) retired.add(r);
+    }
+    return retired;
+  }
+
+  #heardOf(sub: string, no: number, chains: readonly Entry[][], fresh: boolean, reached: boolean, elsewhere: readonly (readonly Entry[])[], unansweredStations: readonly string[] = [], storeFresh = fresh): LockRead {
+    const retiredRoots = this.#retiredRootsOf(sub, chains);
     const roots = [...new Set(chains.flatMap((c) => {
       if (c.length === 0 || this.#isLeft(sub, c)) return [];
       const r = rootOf(c);
@@ -1237,11 +1258,12 @@ export class PersonalLock {
         turn.set(g, Math.min(turn.get(g) ?? i, i));
       });
     }
-    const ranked = [...byRoot.keys()].sort((a, b) => count.get(b)! - count.get(a)! || turn.get(a)! - turn.get(b)! || (a < b ? -1 : a > b ? 1 : 0)).slice(0, CANDIDATE_ROOTS_MAX);
+    const ranked = [...byRoot.keys()].sort((a, b) => count.get(b)! - count.get(a)! || turn.get(a)! - turn.get(b)! || (a < b ? -1 : a > b ? 1 : 0));
     const had = this.#othersFolded.get(sub);
     const now = new Map<string, { key: string; chain: Entry[] | null }>();
     const out: Entry[][] = [];
     for (const g of ranked) {
+      if (out.length >= CANDIDATE_ROOTS_MAX) break;
       const cs = byRoot.get(g)!;
       const key = [...new Set(cs.map(headOf))].sort().join(",");
       const known = had?.get(g);
@@ -1387,10 +1409,7 @@ export class PersonalLock {
     if (words === undefined) return [];
     const listed = words.listed === undefined ? null : new Set(words.listed);
     const all = [...words.said].filter(([id]) => listed === null || listed.has(id)).flatMap(([, cs]) => cs);
-    const retiredRoots = new Set<string>();
-    for (const c of all) {
-      if (isValidRetired(c, sub)) retiredRoots.add(rootOf(c));
-    }
+    const retiredRoots = this.#retiredRootsOf(sub, all);
     return all.filter((c) => {
       if (c.length === 0 || this.#isLeft(sub, c) || retiredRoots.has(rootOf(c))) return false;
       const ch = checkChain(c, sub);

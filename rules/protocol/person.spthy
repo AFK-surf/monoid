@@ -4,10 +4,12 @@
  * cloud CAS coordinator for `/v1/me/personal-lock` and `person_lock.get` presence sync) and any device it takes.
  * What this theory proves under that adversary is signature origin, bound-root origin, abstract cross-root
  * `pdevice` non-replay (using the first device's public key as the symbolic `root`), and signed personal-lock
- * retirement (`chain.retire` by device or pinned recovery key). Chain `seq`/`prev`/revocation validation,
- * single-device retirement cardinality (`devices.length() == 1`), post-retirement terminal monotonicity, monotonic
- * head pinning, and kept-roots-only station presence admission are NOT modeled here (they are enforced by
- * `rules/src/lock/person.mbt`, `station/src/cloud/person-sync.ts`,
+ * retirement (`chain.retire` by device or pinned account recovery key, and single-branch admission denial once a
+ * station's active chain is retired). Chain `seq`/`prev`/revocation validation, single-device retirement cardinality
+ * (`devices.length() == 1`), active-device recovery attestation, fork-choice weights (`by: "device"` weight 0 vs
+ * `by: "recovery"` weight 2 + `preservesRevocations` irreversibility), monotonic head pinning, and kept-roots-only
+ * station presence admission are NOT modeled here (they are enforced by `rules/src/lock/{person,chain}.mbt`,
+ * `shared/revocations.ts`, `station/src/cloud/person-sync.ts`,
  * `pion/station-main/packages/station_cloud/src/person_sync.pion`, and their test suites).
  *
  * What is modelled:
@@ -133,13 +135,13 @@ restriction OnceTrack:
 rule Station_Binds:
     [ !Member(st, pk(d)), In(<'person', root, pk(d), sign(<'person', root>, d)>) ]
   --[ Bound(st, root, pk(d)), BoundTrack(st, root) ]->
-    [ !PersonOn(st, root, root), PersonLive(st, root) ]
+    [ !PersonOn(st, root, root), PersonCanAdmit(st, root) ]
 
 // A station admits a device on a bound personal lock only while that root is still live (not retired).
 rule Station_Admits:
-    [ PersonLive(st, root), !PersonOn(st, root, k) ]
+    [ PersonCanAdmit(st, root), !PersonOn(st, root, k) ]
   --[ Admitted(st, root, k) ]->
-    [ PersonLive(st, root) ]
+    [ PersonAdmitted(st, root) ]
 
 // A station goes along a bound lock's chain: a key it has on it signed the next in, and what that one signs
 // workspaces' locks with.
@@ -183,16 +185,22 @@ rule Person_Retire_Recovery:
   --[ RetiredByRecovery(root, 'acct_rec', pk(~rk), succ) ]->
     [ Out(<'pretire_rec', root, 'acct_rec', succ, pk(~rk), sign(<'pretire_rec', root, 'acct_rec', succ>, ~rk)>) ]
 
-// A station accepts a device-signed `chain.retire` entry for a live root, consuming `PersonLive` so no later admission occurs.
+// A station accepts a device-signed `chain.retire` entry for a live root, consuming the live token so no later admission occurs.
 rule Station_Retires_Device:
-    [ PersonLive(st, root), !PersonOn(st, root, pk(s)),
+    [ PersonCanAdmit(st, root), !PersonOn(st, root, pk(s)),
+      In(<'pretire_dev', root, succ, pk(s), sign(<'pretire_dev', root, succ>, s)>) ]
+  --[ StationRetired(st, root), StationRetiredDevice(st, root, pk(s), succ) ]->
+    [ !PersonRetired(st, root) ]
+
+rule Station_Retires_Device_After_Admit:
+    [ PersonAdmitted(st, root), !PersonOn(st, root, pk(s)),
       In(<'pretire_dev', root, succ, pk(s), sign(<'pretire_dev', root, succ>, s)>) ]
   --[ StationRetired(st, root), StationRetiredDevice(st, root, pk(s), succ) ]->
     [ !PersonRetired(st, root) ]
 
 // A station accepts a recovery-signed `chain.retire` entry only if that recovery key was pinned under `'acct_rec'` on that root.
 rule Station_Retires_Recovery:
-    [ PersonLive(st, root), !PersonRecovery(st, root, 'acct_rec', pk(rk)),
+    [ PersonCanAdmit(st, root), !PersonRecovery(st, root, 'acct_rec', pk(rk)),
       In(<'pretire_rec', root, 'acct_rec', succ, pk(rk), sign(<'pretire_rec', root, 'acct_rec', succ>, rk)>) ]
   --[ StationRetired(st, root), StationRetiredRecovery(st, root, 'acct_rec', pk(rk), succ) ]->
     [ !PersonRetired(st, root) ]
@@ -304,7 +312,7 @@ lemma retire_recovery_was_pinned:
       (Ex by #j. PinnedRecovery(root, t, rk, by) @ j & j < i) | (Ex #r. Reveal(rk) @ r & r < i)"
 
 // Once a station retires a personal lock root, it never admits any device on that root afterward.
-lemma no_admit_after_retire [use_induction]:
+lemma no_admit_after_retire:
   "All st root k #i #j. StationRetired(st, root) @ i & Admitted(st, root, k) @ j ==> j < i"
 
 end

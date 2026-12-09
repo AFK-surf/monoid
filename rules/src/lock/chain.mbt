@@ -268,12 +268,23 @@ pub fn person_chain(entries : Array[Json], root : String, c : &Crypto) -> Chain 
     next: fn(p, e) { person_step(Some(p), e, p.sub, c) },
     next_in: fn(p, e) { person_step(Some(p), e, p.sub, c) },
     weight: fn(_, e) {
-      if text_of(field(Some(e), "kind")) == Some("chain.retire") {
-        0
+      let v = Some(e)
+      if text_of(field(v, "kind")) == Some("chain.retire") {
+        if text_of(field(v, "body") |> field("by")) == Some("recovery") {
+          2
+        } else {
+          0
+        }
       } else {
         1
       }
     },
-    removal: fn(_, e) { text_of(field(Some(e), "kind")) == Some("device.remove") },
+    removal: fn(_, e) {
+      let v = Some(e)
+      let kind = text_of(field(v, "kind"))
+      kind == Some("device.remove") ||
+      (kind == Some("chain.retire") &&
+      text_of(field(v, "body") |> field("by")) == Some("recovery"))
+    },
   }, c)
 }

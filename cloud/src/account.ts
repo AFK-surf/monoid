@@ -253,17 +253,17 @@ export class Account extends DurableObject<Env> {
           };
         }
         const external = this.ctx.storage.kv.get<string[]>("personal-lock-external-retired") ?? [];
+        if (external.length >= MAX_EXTERNAL_RETIRED_ROOTS) {
+          return {
+            refused: "lock_refused",
+            status: 409,
+          };
+        }
         try {
           const validated = validateExternalRetired(sub, opts.root, entries);
           const head = personalHead(validated);
-          let nextExternal = [...external];
-          while (nextExternal.length >= MAX_EXTERNAL_RETIRED_ROOTS) {
-            const oldest = nextExternal.shift()!;
-            this.ctx.storage.kv.delete(`${REPLACED_ROOT_PREFIX}${oldest}`);
-          }
-          nextExternal.push(opts.root);
           this.#putReplacedPersonalLock(opts.root, validated);
-          this.ctx.storage.kv.put("personal-lock-external-retired", nextExternal);
+          this.ctx.storage.kv.put("personal-lock-external-retired", [...external, opts.root]);
           this.#broadcastEvent({ type: "personal_lock", head });
           return { head, entries: validated, changed: true, replacedRoot: true };
         } catch (error) {

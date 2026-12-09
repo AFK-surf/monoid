@@ -489,14 +489,21 @@ pub fn person_chain(entries : Array[form::Json], root : String, c : Crypto) -> R
       }
     },
     weight: fn(_p : Person, e : form::Json) -> Int {
-      if opt_str_eq(text_of(field(Some(e), "kind")), "chain.retire") {
-        0
+      let v = Some(e)
+      if opt_str_eq(text_of(field(v, "kind")), "chain.retire") {
+        if opt_str_eq(text_of(field(field(v, "body"), "by")), "recovery") {
+          2
+        } else {
+          0
+        }
       } else {
         1
       }
     },
     removal: fn(_p : Person, e : form::Json) -> Bool {
-      opt_str_eq(text_of(field(Some(e), "kind")), "device.remove")
+      let v = Some(e)
+      let kind = text_of(field(v, "kind"))
+      opt_str_eq(kind, "device.remove") || (opt_str_eq(kind, "chain.retire") && opt_str_eq(text_of(field(field(v, "body"), "by")), "recovery"))
     },
   }
   active(entries, root, ops, c)

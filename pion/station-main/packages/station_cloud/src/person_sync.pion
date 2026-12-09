@@ -384,7 +384,7 @@ pub fn persist_person_chain_update(
     return Ok(false)
   }
 
-  let mut next_chains : Array[(String, Array[form::Json])] = []
+  let next_chains : Array[(String, Array[form::Json])] = []
   let kept_geneses : Map[String, Bool] = Map::new()
   if changed {
     let mut replaced = false
@@ -402,59 +402,6 @@ pub fn persist_person_chain_update(
     if !replaced {
       next_chains.push((genesis, kept_entries))
       kept_geneses.set(genesis, true)
-    }
-    let is_ret = kept_entries.length() > 0 && entry_kind(kept_entries[kept_entries.length() - 1]) == "chain.retire"
-    if is_ret {
-      match sub_of_chain(kept_entries) {
-        Some(sub) => {
-          let retired_for_sub : Array[String] = []
-          for i in 0..<next_chains.length() {
-            let (g, es) = next_chains[i]
-            if sub_of_chain(es) == Some(sub) && es.length() > 0 && entry_kind(es[es.length() - 1]) == "chain.retire" {
-              retired_for_sub.push(g)
-            }
-          }
-          if retired_for_sub.length() > 16 {
-            let exempt_roots : Map[String, Bool] = Map::new()
-            let bn = store.bound_needed(now_secs)
-            for bi in 0..<bn.length() {
-              if bn[bi].0 == sub {
-                exempt_roots.set(bn[bi].1, true)
-              }
-            }
-            let non_exempt : Array[String] = []
-            for ri in 0..<retired_for_sub.length() {
-              if !exempt_roots.contains(retired_for_sub[ri]) {
-                non_exempt.push(retired_for_sub[ri])
-              }
-            }
-            let mut excess = non_exempt.length() - 16
-            if excess > 0 {
-              let evicted : Map[String, Bool] = Map::new()
-              for i in 0..<non_exempt.length() {
-                if excess <= 0 {
-                  break
-                }
-                if non_exempt[i] != genesis {
-                  evicted.set(non_exempt[i], true)
-                  let _ = kept_geneses.remove(non_exempt[i])
-                  excess = excess - 1
-                }
-              }
-              if evicted.length() > 0 {
-                let filtered : Array[(String, Array[form::Json])] = []
-                for i in 0..<next_chains.length() {
-                  if !evicted.contains(next_chains[i].0) {
-                    filtered.push(next_chains[i])
-                  }
-                }
-                next_chains = filtered
-              }
-            }
-          }
-        }
-        None => ()
-      }
     }
   } else {
     for i in 0..<prev_chains.length() {
@@ -1103,16 +1050,30 @@ pub fn apply_text_frame(store : CloudStore, text : String, now_secs : Int64) -> 
 /// The devices (by `key`, with every `sign_key` each said, as `rules/src/lock/person.mbt` keeps them: a device said
 /// again with the same `id` keeps those it said before) and web pages (by `id`) a chain leaves on, and every device key,
 /// `sign_key` and web id it took off, as its entries say in order (shared/revocations.ts `standing`).
+struct PersonRecoveryPin {
+  pub_key : String
+  attestors : Map[String, Bool]
+  sole_pinner : Option[String]
+}
+
+struct PersonRetiredRecovery {
+  attestors : Map[String, Bool]
+  sole_pinner : Option[String]
+  devices_count : Int
+}
+
 struct PersonStanding {
   devices : Map[String, (String, Map[String, Bool])]
   webs : Map[String, Bool]
   removed_keys : Map[String, Bool]
   removed_sign_keys : Map[String, Bool]
   removed_webs : Map[String, Bool]
+  recovery_pins : Map[String, PersonRecoveryPin]
+  mut retired_recovery : Option[PersonRetiredRecovery]
 }
 
 fn person_standing(chain : Array[form::Json]) -> PersonStanding {
-  let st = PersonStanding::{ devices: Map::new(), webs: Map::new(), removed_keys: Map::new(), removed_sign_keys: Map::new(), removed_webs: Map::new() }
+  let st = PersonStanding::{ devices: Map::new(), webs: Map::new(), removed_keys: Map::new(), removed_sign_keys: Map::new(), removed_webs: Map::new(), recovery_pins: Map::new(), retired_recovery: None }
   for e in chain {
     let kind = entry_kind(e)
     let body = form::json_field(Some(e), "body")
@@ -1131,6 +1092,23 @@ fn person_standing(chain : Array[form::Json]) -> PersonStanding {
             _ => ()
           }
           st.devices.set(key, (id, sks))
+          if kind == "device" {
+            let rp = form::json_field(body, "recovery_pub")
+            match (form::json_field(rp, "t"), form::json_field(rp, "pub"), form::json_field(form::json_field(Some(e), "sig"), "key")) {
+              (Some(form::Json::Str(rt)), Some(form::Json::Str(rpub)), Some(form::Json::Str(signer))) => {
+                match st.recovery_pins.get(rt) {
+                  Some(prev) if prev.pub_key == rpub => prev.attestors.set(signer, true)
+                  _ => {
+                    let att : Map[String, Bool] = Map::new()
+                    att.set(signer, true)
+                    let sp = if st.devices.length() == 1 { Some(signer) } else { None }
+                    st.recovery_pins.set(rt, PersonRecoveryPin::{ pub_key: rpub, attestors: att, sole_pinner: sp })
+                  }
+                }
+              }
+              _ => ()
+            }
+          }
         }
         _ => ()
       }
@@ -1163,6 +1141,27 @@ fn person_standing(chain : Array[form::Json]) -> PersonStanding {
         }
         _ => ()
       }
+    } else if kind == "chain.retire" {
+      match form::json_field(body, "by") {
+        Some(form::Json::Str("recovery")) => {
+          let att : Map[String, Bool] = Map::new()
+          let mut sp : Option[String] = None
+          match form::json_field(body, "recovery_t") {
+            Some(form::Json::Str(rt)) => {
+              match st.recovery_pins.get(rt) {
+                Some(pin) => {
+                  for k in pin.attestors.keys() { att.set(k, true) }
+                  sp = pin.sole_pinner
+                }
+                None => ()
+              }
+            }
+            _ => ()
+          }
+          st.retired_recovery = Some(PersonRetiredRecovery::{ attestors: att, sole_pinner: sp, devices_count: st.devices.length() })
+        }
+        _ => ()
+      }
     }
   }
   st
@@ -1181,6 +1180,34 @@ pub fn preserves_revocations(kept : Array[form::Json], next : Array[form::Json])
   }
   let was = person_standing(kept)
   let now = person_standing(next)
+  if was.retired_recovery is Some(_) && now.retired_recovery is None {
+    return false
+  }
+  let revoked = fn(key : String) -> Bool { was.removed_keys.contains(key) && !was.devices.contains(key) }
+  match now.retired_recovery {
+    Some(rr) => {
+      for i in fork..<next.length() {
+        if entry_kind(next[i]) != "chain.retire" {
+          match form::json_field(form::json_field(Some(next[i]), "sig"), "key") {
+            Some(form::Json::Str(by)) if revoked(by) => return false
+            _ => ()
+          }
+        }
+      }
+      let mut surviving = 0
+      for ak in rr.attestors.keys() {
+        if !revoked(ak) {
+          surviving = surviving + 1
+        }
+      }
+      let sole_alive = match rr.sole_pinner {
+        Some(sp) => !revoked(sp)
+        None => false
+      }
+      return if rr.devices_count == 1 { surviving >= 1 } else { sole_alive || surviving >= 2 }
+    }
+    None => ()
+  }
   let live_sign : Map[String, Bool] = Map::new()
   for key in was.devices.keys() {
     match was.devices.get(key) {
@@ -1188,7 +1215,6 @@ pub fn preserves_revocations(kept : Array[form::Json], next : Array[form::Json])
       None => ()
     }
   }
-  let revoked = fn(key : String) -> Bool { was.removed_keys.contains(key) && !was.devices.contains(key) }
   for key in now.devices.keys() {
     if revoked(key) {
       return false

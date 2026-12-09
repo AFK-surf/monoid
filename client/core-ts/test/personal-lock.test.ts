@@ -3282,6 +3282,38 @@ test("chain.retire Phase 1 client reader (Refs #11352): standing outside, approv
       mixed.runner.shutdown();
     }
   }
+  // Astra R2 P1-5: a same-root fork where [g, retire(device)] loses to [g, add(D2)] (weight 1 > 0) must NOT hide
+  // the root as retired in either arrival order — standing stays "outside", heardNone is false, and both devices show!
+  {
+    const d2Key = `ed25519:${"22".repeat(32)}`;
+    const addD2U: Omit<Entry, "sig"> = {
+      v: 1, ws: `person:${SUB}`, seq: 1, prev: ext.root, at: 1051, kind: "device",
+      body: { key: d2Key, id: "22".repeat(32), label: "d2", sign_key: d2Key },
+    };
+    const addD2: Entry = {
+      ...addD2U,
+      sig: { key: ext.key, alg: "Ed25519", sig: nodeSign(null, Buffer.from(signedBytes(entryHash(addD2U as Entry))), ext.privateKey).toString("hex") },
+    } as Entry;
+    for (const order of ["retire-first", "add-first"] as const) {
+      const c = cloud();
+      const list: Entry[][] = order === "retire-first" ? [[ext.g0, ext.r1], [ext.g0, addD2]] : [[ext.g0, addD2], [ext.g0, ext.r1]];
+      const forked = device(c, "f", undefined, {
+        stations: {
+          read: () => Effect.succeed(list),
+          bring: () => Effect.succeed(null),
+          answered: () => true,
+        },
+      });
+      try {
+        const res = await forked.runner.run(forked.lock.refresh(SUB));
+        assert.equal(res?.heardNone, false, `${order}: winning active branch beats losing device retire`);
+        assert.equal(forked.lock.standing(SUB), "outside", `${order}: winning active branch keeps standing outside`);
+        assert.equal(forked.lock.approvers(SUB).length, 2, `${order}: both devices on winning branch are approvers`);
+      } finally {
+        forked.runner.shutdown();
+      }
+    }
+  }
   {
     const c = cloud();
     const many: Entry[][] = [];

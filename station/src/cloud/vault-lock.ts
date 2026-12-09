@@ -344,25 +344,35 @@ function chosen(ws: string, sub: string, logs: Folded[], vaults: Vault[] | null,
   if (logs.length === 1) return logs[0]!;
   const hasKey = (l: Folded, key: string | undefined): boolean =>
     typeof key === "string" && l.devices.some((d) => d.sign_keys.includes(key) || d.sign_key === key);
-  const resolveAnchored = (matched: Folded[]): Folded | null => {
-    const activeMatched = matched.filter((l) => !l.retired);
-    if (activeMatched.length > 0) {
-      const base = pickMatched(activeMatched);
-      return advanceBySuccession(ws, sub, logs, base) ?? base;
-    }
-    // Every log matching the vault/box trust anchor is retired: advance ONLY along verified 24-word
-    // recovery succession edges; never fall back to an unrelated independent chain.
-    return advanceBySuccession(ws, sub, logs, pickMatched(matched));
+  const resolveIncumbent = (matched: Folded[]): Folded | null => {
+    // Establish the incumbent trust anchor across ALL matching logs (including retired) BEFORE filtering retired,
+    // so an unrelated active chain copying a retired chain's public `sign_key` can NEVER displace the retired anchor.
+    const incumbent = pickMatched(matched);
+    const advanced = advanceBySuccession(ws, sub, logs, incumbent);
+    if (advanced !== null) return advanced;
+    return incumbent.retired ? null : incumbent;
   };
   for (const deletedPass of [false, true]) {
-    const matched: Folded[] = [];
+    let anyMatched = false;
+    const resolvedActive: Folded[] = [];
     for (const v of vaults ?? []) {
       if (v.owner !== sub || Boolean(v.deleted) !== deletedPass) continue;
+      const hits: Folded[] = [];
       for (const l of logs) {
-        if (hasKey(l, v.sig?.key) && !matched.some((m) => m.genesis === l.genesis)) matched.push(l);
+        if (hasKey(l, v.sig?.key) && !hits.some((m) => m.genesis === l.genesis)) hits.push(l);
+      }
+      if (hits.length === 0) continue;
+      anyMatched = true;
+      const resolved = resolveIncumbent(hits);
+      if (resolved !== null && !resolvedActive.some((m) => m.genesis === resolved.genesis)) {
+        resolvedActive.push(resolved);
       }
     }
-    if (matched.length > 0) return resolveAnchored(matched);
+    if (anyMatched) {
+      if (resolvedActive.length === 0) return null;
+      const picked = pickMatched(resolvedActive);
+      return advanceBySuccession(ws, sub, logs, picked) ?? picked;
+    }
   }
   let bestAt = -Infinity;
   let matched: Folded[] = [];
@@ -379,7 +389,7 @@ function chosen(ws: string, sub: string, logs: Folded[], vaults: Vault[] | null,
       }
     }
   }
-  if (matched.length > 0) return resolveAnchored(matched);
+  if (matched.length > 0) return resolveIncumbent(matched);
   const activeBase = newestLog(activeLogs);
   return advanceBySuccession(ws, sub, logs, activeBase) ?? activeBase;
 }

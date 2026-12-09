@@ -84,9 +84,19 @@ plantp "B confirms compared root without verifying B's approval entry on that ro
 plantp "a station accepts a pdevice entry across roots (cross-root replay by malicious cloud)" each_key_as_its_signer_approved \
   "sign(<'pdevice', root, pkNew, wk>, s)" "sign(<'pdevice', otherRoot, pkNew, wk>, s)"
 plantp "a station accepts an unsigned device chain.retire" retire_by_device_is_authorized \
-  "In(<'pretire_dev', root, succ, pk(s), sign(<'pretire_dev', root, succ>, s)>)" "In(<'pretire_dev', root, succ, pk(s)>)"
+  "rule Station_Retires_Device:
+    [ PersonCanAdmit(st, root), !PersonOn(st, root, pk(s)),
+      In(<'pretire_dev', root, succ, pk(s), sign(<'pretire_dev', root, succ>, s)>) ]" \
+  "rule Station_Retires_Device:
+    [ PersonCanAdmit(st, root), !PersonOn(st, root, pk(s)),
+      In(<'pretire_dev', root, succ, pk(s)>) ]"
 plantp "a station accepts a device chain.retire replayed across roots" retire_by_device_is_authorized \
-  "sign(<'pretire_dev', root, succ>, s)" "sign(<'pretire_dev', otherRoot, succ>, s)"
+  "rule Station_Retires_Device:
+    [ PersonCanAdmit(st, root), !PersonOn(st, root, pk(s)),
+      In(<'pretire_dev', root, succ, pk(s), sign(<'pretire_dev', root, succ>, s)>) ]" \
+  "rule Station_Retires_Device:
+    [ PersonCanAdmit(st, root), !PersonOn(st, root, pk(s)),
+      In(<'pretire_dev', root, succ, pk(s), sign(<'pretire_dev', otherRoot, succ>, s)>) ]"
 plantp "a station accepts an unsigned recovery chain.retire" retire_by_recovery_is_authorized \
   "In(<'pretire_rec', root, 'acct_rec', succ, pk(rk), sign(<'pretire_rec', root, 'acct_rec', succ>, rk)>)" "In(<'pretire_rec', root, 'acct_rec', succ, pk(rk)>)"
 plantp "a station accepts a recovery chain.retire replayed across roots" retire_by_recovery_is_authorized \
@@ -97,9 +107,15 @@ plantp "a station pins a recovery key without checking its PoP signature" retire
 plantp "a station accepts recovery chain.retire under a non-account workspace tag" retire_recovery_was_pinned \
   "!PersonRecovery(st, root, 'acct_rec', pk(rk))," "!PersonRecovery(st, root, \$otherTag, pk(rk)),"
 plantp "a station keeps admitting devices after chain.retire" no_admit_after_retire \
-  "--[ StationRetired(st, root), StationRetiredDevice(st, root, pk(s), succ) ]->
+  "rule Station_Retires_Device:
+    [ PersonCanAdmit(st, root), !PersonOn(st, root, pk(s)),
+      In(<'pretire_dev', root, succ, pk(s), sign(<'pretire_dev', root, succ>, s)>) ]
+  --[ StationRetired(st, root), StationRetiredDevice(st, root, pk(s), succ) ]->
     [ !PersonRetired(st, root) ]" \
-  "--[ StationRetired(st, root), StationRetiredDevice(st, root, pk(s), succ) ]->
-    [ PersonLive(st, root), !PersonRetired(st, root) ]"
+  "rule Station_Retires_Device:
+    [ PersonCanAdmit(st, root), !PersonOn(st, root, pk(s)),
+      In(<'pretire_dev', root, succ, pk(s), sign(<'pretire_dev', root, succ>, s)>) ]
+  --[ StationRetired(st, root), StationRetiredDevice(st, root, pk(s), succ) ]->
+    [ PersonCanAdmit(st, root), !PersonRetired(st, root) ]"
 rm -rf "$work"
 exit $bad

@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { generateKeyPairSync, sign } from "node:crypto";
 import test from "node:test";
-import { entryHash, personFold, signedBytes, type Entry } from "../../shared/lock.ts";
+import { entryHash, PERSON_RECOVERY_PUB_TAG, personFold, personRecoveryPubDigest, recoveryAccountTag, signedBytes, type Entry } from "../../shared/lock.ts";
 import { coordinatePersonal, extendPersonal, extendReplacedRevoke, personalHead, PersonalLockRefused, validateExternalRetired, type PersonalEntry, type PersonalState } from "../src/personal-lock.ts";
 
 const SUB = "s1";
@@ -201,4 +201,63 @@ test("chain.retire Phase 1 (Refs #11352): retiring active lock allows fresh gene
   assert.equal(validateExternalRetired(SUB, hashOf(gC), [gC, rC]).length, 2);
   assert.throws(() => validateExternalRetired(SUB, hashOf(gC), [gC]), /lock_refused/);
   assert.throws(() => validateExternalRetired(SUB, "00".repeat(32), [gC, rC]), /lock_conflict/);
+});
+
+test("chain.retire Phase 1 reconcile (Opus R2 P1-A): recovery retire overrides stolen live device, stolen device cannot undo recovery retire, removed sole-pinner backdated retire refused", () => {
+  const signTagged = (k: ReturnType<typeof key>, tag: string, digest: string) =>
+    sign(null, Buffer.concat([Buffer.from(`${tag}\0`), Buffer.from(digest, "hex")]), k.privateKey).toString("hex");
+  const d1 = key(), d2 = key(), d3 = key(), rec = key(), evilRec = key();
+  const tAcct = recoveryAccountTag(SUB);
+
+  // 1. Stolen D2 removes D3 (while honest sole-pinner D1 stays alive) vs honest 24-word recovery retires at same parent:
+  //    reconcile: true MUST let honest recovery retire override stolen D2, and MUST refuse stolen D2 trying to undo recovery retire!
+  const g = entry(d1, 0, null, "genesis", { sub: SUB, device: device(d1) });
+  const gH = hashOf(g);
+  const pin = entry(d1, 1, gH, "device", {
+    ...device(d1),
+    recovery_pub: { t: tAcct, pub: rec.id, sig: signTagged(rec, PERSON_RECOVERY_PUB_TAG, personRecoveryPubDigest(SUB, tAcct, gH, rec.id)) },
+  });
+  const addD2 = entry(d1, 2, hashOf(pin), "device", { ...device(d2), id: "22".repeat(32) });
+  const addD3 = entry(d1, 3, hashOf(addD2), "device", { ...device(d3), id: "33".repeat(32) });
+  const stolenRmD3 = entry(d2, 4, hashOf(addD3), "device.remove", { key: d3.id });
+  const recRetire = entry(rec, 4, hashOf(addD3), "chain.retire", { by: "recovery", recovery_t: tAcct });
+
+  // Cloud holds stolen D2's branch -> honest recovery retire reconciles cleanly
+  const cloudStolen: PersonalState = { entries: [g, pin, addD2, addD3, stolenRmD3], strict: true };
+  const won = coordinatePersonal(SUB, cloudStolen, [recRetire], { cas: true, reconcile: true });
+  assert.equal(won.changed, true);
+  assert.equal(personFold(won.entries, SUB).retired, true);
+  assert.equal(personFold(won.entries, SUB).retired_by, "recovery");
+
+  // Cloud holds recovery retire -> stolen D2 trying to reconcile back is refused with 409 lock_conflict!
+  assert.throws(
+    () => coordinatePersonal(SUB, { entries: won.entries, strict: true }, [stolenRmD3], { cas: true, reconcile: true }),
+    (err: unknown) => err instanceof PersonalLockRefused && err.code === "lock_conflict",
+  );
+
+  // 2. Removed sole-pinner D1 trying to use its pre-removal pin OR a backdated pin to recovery-retire MUST be refused!
+  const g2 = entry(d1, 0, null, "genesis", { sub: SUB, device: device(d1) });
+  const g2H = hashOf(g2);
+  const prePin = entry(d1, 1, g2H, "device", {
+    ...device(d1),
+    recovery_pub: { t: tAcct, pub: evilRec.id, sig: signTagged(evilRec, PERSON_RECOVERY_PUB_TAG, personRecoveryPubDigest(SUB, tAcct, g2H, evilRec.id)) },
+  });
+  const kAdd2 = entry(d1, 2, hashOf(prePin), "device", { ...device(d2), id: "22".repeat(32) });
+  const kAdd3 = entry(d2, 3, hashOf(kAdd2), "device", { ...device(d3), id: "33".repeat(32) });
+  const kRm1 = entry(d2, 4, hashOf(kAdd3), "device.remove", { key: d1.id });
+  const evilRetLate = entry(evilRec, 4, hashOf(kAdd3), "chain.retire", { by: "recovery", recovery_t: tAcct });
+  assert.throws(
+    () => coordinatePersonal(SUB, { entries: [g2, prePin, kAdd2, kAdd3, kRm1], strict: true }, [evilRetLate], { cas: true, reconcile: true }),
+    (err: unknown) => err instanceof PersonalLockRefused && err.code === "lock_conflict",
+  );
+  const evilPinEarly = entry(d1, 1, g2H, "device", {
+    ...device(d1),
+    label: "backdated",
+    recovery_pub: { t: tAcct, pub: evilRec.id, sig: signTagged(evilRec, PERSON_RECOVERY_PUB_TAG, personRecoveryPubDigest(SUB, tAcct, g2H, evilRec.id)) },
+  });
+  const evilRetEarly = entry(evilRec, 2, hashOf(evilPinEarly), "chain.retire", { by: "recovery", recovery_t: tAcct });
+  assert.throws(
+    () => coordinatePersonal(SUB, { entries: [g2, prePin, kAdd2, kAdd3, kRm1], strict: true }, [evilPinEarly, evilRetEarly], { cas: true, reconcile: true }),
+    (err: unknown) => err instanceof PersonalLockRefused && err.code === "lock_conflict",
+  );
 });

@@ -22,6 +22,8 @@ function standing(chain: readonly RevocationEntry[]) {
   const removedKeys = new Set<string>();
   const removedSignKeys = new Set<string>();
   const removedWebs = new Set<string>();
+  const recoveryPins = new Map<string, { pub: string; attestors: Set<string>; solePinner: string | null }>();
+  let retiredRecovery: { attestors: Set<string>; solePinner: string | null; devicesCount: number } | null = null;
   for (const e of chain) {
     if (e.kind === "genesis" || e.kind === "device") {
       const d = e.kind === "genesis" ? field(e.body, "device") : e.body;
@@ -33,6 +35,20 @@ function standing(chain: readonly RevocationEntry[]) {
       const sk = str(field(d, "sign_key"));
       if (sk !== null) signKeys.add(sk);
       devices.set(key, { id, signKeys });
+      if (e.kind === "device") {
+        const rp = field(e.body, "recovery_pub");
+        const rt = str(field(rp, "t"));
+        const rpub = str(field(rp, "pub"));
+        const signer = str(field(e.sig, "key"));
+        if (rt !== null && rpub !== null && signer !== null) {
+          const prev = recoveryPins.get(rt);
+          if (prev === undefined || prev.pub !== rpub) {
+            recoveryPins.set(rt, { pub: rpub, attestors: new Set([signer]), solePinner: devices.size === 1 ? signer : null });
+          } else {
+            prev.attestors.add(signer);
+          }
+        }
+      }
     } else if (e.kind === "device.remove") {
       const key = str(field(e.body, "key"));
       if (key === null) continue;
@@ -50,9 +66,17 @@ function standing(chain: readonly RevocationEntry[]) {
       if (id === null) continue;
       removedWebs.add(id);
       webs.delete(id);
+    } else if (e.kind === "chain.retire" && str(field(e.body, "by")) === "recovery") {
+      const rt = str(field(e.body, "recovery_t"));
+      const pin = rt !== null ? recoveryPins.get(rt) : undefined;
+      retiredRecovery = {
+        attestors: pin !== undefined ? new Set(pin.attestors) : new Set<string>(),
+        solePinner: pin?.solePinner ?? null,
+        devicesCount: devices.size,
+      };
     }
   }
-  return { devices, webs, removedKeys, removedSignKeys, removedWebs };
+  return { devices, webs, removedKeys, removedSignKeys, removedWebs, retiredRecovery };
 }
 
 /// True where `next` goes on from `kept` (nothing of it left), or, branching off it, brings back no device key or
@@ -66,7 +90,21 @@ export function preservesRevocations<E extends RevocationEntry>(kept: readonly E
   if (fork >= kept.length) return true;
   const was = standing(kept);
   const now = standing(next);
+  // A recovery-signed retirement is terminal and irreversible: never switch away to a non-recovery branch.
+  if (was.retiredRecovery !== null && now.retiredRecovery === null) return false;
   const revokedKeys = new Set([...was.removedKeys].filter((k) => !was.devices.has(k)));
+  // Switching to a recovery-signed retirement revokes the entire chain (dominating any post-fork device/web removal),
+  // PROVIDED its attesting device(s) have not been revoked on `kept` and no post-fork entry was signed by a revoked device.
+  if (now.retiredRecovery !== null) {
+    for (const e of next.slice(fork)) {
+      const by = str(field(e.sig, "key"));
+      if (e.kind !== "chain.retire" && by !== null && revokedKeys.has(by)) return false;
+    }
+    let surviving = 0;
+    for (const ak of now.retiredRecovery.attestors) if (!revokedKeys.has(ak)) surviving++;
+    const soleAlive = now.retiredRecovery.solePinner !== null && !revokedKeys.has(now.retiredRecovery.solePinner);
+    return now.retiredRecovery.devicesCount === 1 ? surviving >= 1 : (soleAlive || surviving >= 2);
+  }
   const liveSignKeys = new Set([...was.devices.values()].flatMap((d) => [...d.signKeys]));
   const revokedSignKeys = new Set([...was.removedSignKeys].filter((k) => !liveSignKeys.has(k)));
   for (const [key, d] of now.devices) {

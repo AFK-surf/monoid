@@ -50,8 +50,8 @@ pub(all) struct Person {
   recovery_pubs : Map[String, String]
   /// Device keys that attested each `recovery_pub` tag (`t -> [device_key, ...]`).
   recovery_attestors : Map[String, Array[String]]
-  /// Whether `t` was first pinned when the lock had only a single active device (`devices.length() == 1`).
-  recovery_sole_pin : Map[String, Bool]
+  /// Exact device key that first pinned `t` while `devices.length() == 1` (absent if pinned on a multi-device lock).
+  recovery_sole_pinner : Map[String, String]
   /// Per-workspace-tag (`t`, 64-hex) prior personal-lock genesis hashes cryptographically superseded by this chain.
   recovery_succeeds : Map[String, Array[PersonSucceed]]
   /// The web pages this log took off (`web.remove`) and has not put on again since, by id: a copy of one a workspace's
@@ -181,9 +181,9 @@ fn person_step(was : Person?, e : Json, sub : String, c : &Crypto) -> Person rai
     None => Map([])
     Some(w) => w.recovery_attestors
   }
-  let mut recovery_sole_pin : Map[String, Bool] = match was {
+  let mut recovery_sole_pinner : Map[String, String] = match was {
     None => Map([])
-    Some(w) => w.recovery_sole_pin
+    Some(w) => w.recovery_sole_pinner
   }
   let mut recovery_succeeds : Map[String, Array[PersonSucceed]] = match was {
     None => Map([])
@@ -247,14 +247,37 @@ fn person_step(was : Person?, e : Json, sub : String, c : &Crypto) -> Person rai
             match recovery_pubs.get(t) {
               Some(existing) => {
                 if existing != rpub {
-                  raise Refused("recovery_pub cannot be changed once set")
-                }
-                let prev_att = recovery_attestors.get(t).unwrap_or([])
-                if !prev_att.contains(key) {
-                  let next_att = prev_att.copy()
-                  next_att.push(key)
-                  recovery_attestors = copy(recovery_attestors)
-                  recovery_attestors[t] = next_att
+                  let acct_tag = c.sha256_hex("stillfail-person-recovery-account/1:" + sub)
+                  let prev_att = recovery_attestors.get(t).unwrap_or([])
+                  let mut live_prev = 0
+                  for ak in prev_att {
+                    if devices.contains(ak) {
+                      live_prev += 1
+                    }
+                  }
+                  if t == acct_tag && live_prev == 0 {
+                    // All prior attestors of the account recovery key were removed: allow live devices to re-pin cleanly.
+                    recovery_pubs = copy(recovery_pubs)
+                    recovery_pubs[t] = rpub
+                    recovery_attestors = copy(recovery_attestors)
+                    recovery_attestors[t] = [key]
+                    recovery_sole_pinner = copy(recovery_sole_pinner)
+                    if devices.length() == 1 {
+                      recovery_sole_pinner[t] = key
+                    } else {
+                      recovery_sole_pinner.remove(t)
+                    }
+                  } else {
+                    raise Refused("recovery_pub cannot be changed once set")
+                  }
+                } else {
+                  let prev_att = recovery_attestors.get(t).unwrap_or([])
+                  if !prev_att.contains(key) {
+                    let next_att = prev_att.copy()
+                    next_att.push(key)
+                    recovery_attestors = copy(recovery_attestors)
+                    recovery_attestors[t] = next_att
+                  }
                 }
               }
               None => {
@@ -265,8 +288,10 @@ fn person_step(was : Person?, e : Json, sub : String, c : &Crypto) -> Person rai
                 recovery_pubs[t] = rpub
                 recovery_attestors = copy(recovery_attestors)
                 recovery_attestors[t] = [key]
-                recovery_sole_pin = copy(recovery_sole_pin)
-                recovery_sole_pin[t] = devices.length() == 1
+                if devices.length() == 1 {
+                  recovery_sole_pinner = copy(recovery_sole_pinner)
+                  recovery_sole_pinner[t] = key
+                }
               }
             }
           }
@@ -395,11 +420,14 @@ fn person_step(was : Person?, e : Json, sub : String, c : &Crypto) -> Person rai
                 live_att += 1
               }
             }
-            let sole_pin = recovery_sole_pin.get(rt) == Some(true)
+            let sole_live = match recovery_sole_pinner.get(rt) {
+              Some(sp) => devices.contains(sp)
+              None => false
+            }
             let authorized = if devices.length() == 1 {
               live_att >= 1
             } else {
-              (sole_pin && live_att >= 1) || live_att >= 2
+              sole_live || live_att >= 2
             }
             guard authorized else {
               raise Refused("recovery key lacks active device attestation")
@@ -427,8 +455,8 @@ fn person_step(was : Person?, e : Json, sub : String, c : &Crypto) -> Person rai
     raise Refused("signature invalid")
   }
   match was {
-    None => { sub, genesis: hash, head: hash, seq: 0.0, devices, webs, recovery_pubs, recovery_attestors, recovery_sole_pin, recovery_succeeds, removed_webs, retired: false, successor: None, retired_by: None }
-    Some(w) => { sub, genesis: w.genesis, head: hash, seq: w.seq + 1.0, devices, webs, recovery_pubs, recovery_attestors, recovery_sole_pin, recovery_succeeds, removed_webs, retired, successor, retired_by }
+    None => { sub, genesis: hash, head: hash, seq: 0.0, devices, webs, recovery_pubs, recovery_attestors, recovery_sole_pinner, recovery_succeeds, removed_webs, retired: false, successor: None, retired_by: None }
+    Some(w) => { sub, genesis: w.genesis, head: hash, seq: w.seq + 1.0, devices, webs, recovery_pubs, recovery_attestors, recovery_sole_pinner, recovery_succeeds, removed_webs, retired, successor, retired_by }
   }
 }
 

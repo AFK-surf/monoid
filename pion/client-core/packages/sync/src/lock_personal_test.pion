@@ -739,6 +739,23 @@ test "chain.retire Phase 1 client reader (Refs #11352): standing outside, approv
   lw_must(best_sf.length() == 0, "stale-first mixed with retired must not select stale prefix")
   let (best_rf, _) = core.personal_best([retired, [g]], native_person_crypto())
   lw_must(best_rf.length() == 0, "retired-first mixed with stale must not select stale prefix")
+  // Astra R2 P1-5: losing device-signed retire fork beside winning [g, add_d2] must NOT mark root retired!
+  let d2_seed = lw_seed(242)
+  let d2_key = ed25519_key_id(d2_seed)
+  let add_d2 = lw_entry(pseed, "person:u-alice", 1, Some(gh), 101.0, "device", form::Json::Obj([
+    ("key", lw_s(d2_key)),
+    ("id", lw_s("2222222222222222222222222222222222222222222222222222222222222222")),
+    ("label", lw_s("d2")),
+  ]))
+  let winning = [g, add_d2]
+  let rr1 = personal_retired_roots_of("u-alice", [retired, winning])
+  lw_must(!rr1.contains(gh), "retire-first beside winning add_d2 must not mark root retired")
+  let rr2 = personal_retired_roots_of("u-alice", [winning, retired])
+  lw_must(!rr2.contains(gh), "add-first beside losing device retire must not mark root retired")
+  let (best_w1, _) = core.personal_best([retired, winning], native_person_crypto())
+  lw_must(best_w1.length() == 2, "retire-first beside winning add_d2 selects winning branch")
+  let (best_w2, _) = core.personal_best([winning, retired], native_person_crypto())
+  lw_must(best_w2.length() == 2, "add-first beside losing device retire selects winning branch")
   // Pinned device sees active standing while unretired, then outside + empty approvers + adb None once retired
   pl_pin(core, [g])
   lw_must(core.personal_standing() == "member", "active standing is member")

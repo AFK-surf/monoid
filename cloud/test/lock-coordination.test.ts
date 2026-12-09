@@ -1122,34 +1122,35 @@ test("Account DO external retired tombstones: accepts up to 16 unseen retired ro
       assert.equal(idem.status, 200, `external retired #${i} idempotent`);
     }
 
-    // 17th external retired root succeeds (200) and FIFO-evicts extRoots[0] without touching active root A
+    // 17th external retired root fails closed (409 lock_refused) without evicting extRoots[0] or touching active root A
     const k17 = edKey();
     const g17 = pEntry(sub, k17, 0, null, "genesis", { sub, device: pDevice(k17, "17".repeat(32)) }, 1700000900);
     const r17 = pEntry(sub, k17, 1, pHash(g17), "chain.retire", { by: "device" }, 1700000901);
     const root17 = pHash(g17);
     const res17 = await alice("POST", "/v1/me/personal-lock", { entries: [g17, r17], cas: true, root: root17 });
-    assert.equal(res17.status, 200);
+    assert.equal(res17.status, 409);
+    assert.equal(((await res17.json()) as any).error, "lock_refused");
 
-    // Active root A is untouched, extRoots[0] was FIFO-evicted, extRoots[1] and root17 remain readable, and GET advertises serves
+    // Active root A is untouched, all 16 external retired roots remain retained (never evicted), and GET advertises serves
     const curActive = (await (await alice("GET", "/v1/me/personal-lock")).json()) as any;
     assert.equal(curActive.head.genesis, rootA);
     assert.deepEqual(curActive.serves, ["person-retire"]);
-    const evictedExt = (await (await alice("GET", `/v1/me/personal-lock?root=${extRoots[0]}`)).json()) as any;
-    assert.equal(evictedExt.head, null);
-    const secondExt = (await (await alice("GET", `/v1/me/personal-lock?root=${extRoots[1]}`)).json()) as any;
-    assert.equal(secondExt.head.genesis, extRoots[1]);
-    assert.equal(secondExt.entries[1].kind, "chain.retire");
-    const lastExt = (await (await alice("GET", `/v1/me/personal-lock?root=${root17}`)).json()) as any;
-    assert.equal(lastExt.head.genesis, root17);
+    const firstExt = (await (await alice("GET", `/v1/me/personal-lock?root=${extRoots[0]}`)).json()) as any;
+    assert.equal(firstExt.head.genesis, extRoots[0]);
+    assert.equal(firstExt.entries[1].kind, "chain.retire");
+    const lastExt = (await (await alice("GET", `/v1/me/personal-lock?root=${extRoots[15]}`)).json()) as any;
+    assert.equal(lastExt.head.genesis, extRoots[15]);
+    const unkept17 = (await (await alice("GET", `/v1/me/personal-lock?root=${root17}`)).json()) as any;
+    assert.equal(unkept17.head, null);
 
-    // moveExport / moveImport preserves both the FIFO-retained retired roots and the FIFO tracker
+    // moveExport / moveImport preserves all 16 non-evicted external retired roots and the counter
     const acct = await h.object("ACCOUNTS", sub);
     const exported = await acct.moveExport();
     await acct.moveImport(exported);
-    const afterMove = (await (await alice("GET", `/v1/me/personal-lock?root=${root17}`)).json()) as any;
-    assert.equal(afterMove.head.genesis, root17);
-    const afterMoveEvicted = (await (await alice("GET", `/v1/me/personal-lock?root=${extRoots[0]}`)).json()) as any;
-    assert.equal(afterMoveEvicted.head, null);
+    const afterMove0 = (await (await alice("GET", `/v1/me/personal-lock?root=${extRoots[0]}`)).json()) as any;
+    assert.equal(afterMove0.head.genesis, extRoots[0]);
+    const afterMove15 = (await (await alice("GET", `/v1/me/personal-lock?root=${extRoots[15]}`)).json()) as any;
+    assert.equal(afterMove15.head.genesis, extRoots[15]);
   } finally {
     await h.close();
   }
