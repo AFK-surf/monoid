@@ -26,7 +26,7 @@ pub fn branded_products() -> Array[BrandedProduct] {
   ]
 }
 
-pub let CATALOG_COUNT : Int = 3484
+pub let CATALOG_COUNT : Int = 3485
 
 pub fn catalog_entries(key : String) -> Option[LangEntries] {
   match key {
@@ -1430,7 +1430,6 @@ pub fn catalog_entries(key : String) -> Option[LangEntries] {
     "core-views.notice.codexNoNewVersion" => Some(LangEntries::{ zh: CatalogEntry::Plain("没有可用的更新版本"), zh_tw: CatalogEntry::Plain("沒有可用的新版 Codex"), en: CatalogEntry::Plain("No newer Codex version is available"), ja: CatalogEntry::Plain("利用可能な新しい Codex バージョンがありません"), ko: CatalogEntry::Plain("사용 가능한 새 Codex 버전이 없습니다") })
     "core-views.notice.codexStillOld" => Some(LangEntries::{ zh: CatalogEntry::Plain("Codex 更新后仍不支持此模型"), zh_tw: CatalogEntry::Plain("Codex 更新後仍不支援此模型"), en: CatalogEntry::Plain("Codex still doesn't support this model after the update"), ja: CatalogEntry::Plain("更新後も Codex がこのモデルに対応していません"), ko: CatalogEntry::Plain("업데이트 후에도 Codex가 이 모델을 지원하지 않습니다") })
     "core-views.notice.codexUpdateFailed" => Some(LangEntries::{ zh: CatalogEntry::Plain("Codex 更新失败：{why}"), zh_tw: CatalogEntry::Plain("Codex 更新失敗：{why}"), en: CatalogEntry::Plain("Couldn't update Codex: {why}"), ja: CatalogEntry::Plain("Codex の更新に失敗しました：{why}"), ko: CatalogEntry::Plain("Codex 업데이트 실패: {why}") })
-    "core-views.notice.codexUpdateFailedBare" => Some(LangEntries::{ zh: CatalogEntry::Plain("Codex 更新失败"), zh_tw: CatalogEntry::Plain("Codex 更新失敗"), en: CatalogEntry::Plain("Couldn't update Codex"), ja: CatalogEntry::Plain("Codex の更新に失敗しました"), ko: CatalogEntry::Plain("Codex 업데이트 실패") })
     _ => catalog_entries_2(key)
   }
 }
