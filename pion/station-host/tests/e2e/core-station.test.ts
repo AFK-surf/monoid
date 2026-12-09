@@ -7,7 +7,7 @@ import { before, test } from "node:test";
 import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
 import { setupRetireHarness, skip } from "./fault-replica-retire-harness.ts";
-import { ask, buildCore, coreAndStation, coreSkip, WS } from "./core-station-harness.ts";
+import { ask, buildCore, coreAndStation, coreSkip, Hub, WS } from "./core-station-harness.ts";
 
 setupRetireHarness();
 const off = skip || coreSkip;
@@ -44,12 +44,46 @@ test("the core makes a new chat on a station whose one account failed its check,
   assert.ok(picked.ok?.key, JSON.stringify(picked));
   const sent = await w.core.call(21, "chat.send", { station: w.st, session: picked.ok.key, text: "the first words" });
   assert.ok(!sent.error, JSON.stringify(sent));
-  await w.core.until(11, (v) => JSON.stringify(v ?? "").includes("the first words") && JSON.stringify(v).includes("chat:c-"), "the new chat listed with its first words, made on the station");
-  const listed = await ask(w.door, "GET", "/chats");
-  assert.ok(listed.text.includes("the first words"), `the station has the chat: ${listed.text.slice(0, 500)}`);
+  // (listed as made on the station; its row's preview is whatever came last, the words or the refusal after them, so the
+  // words are read off the station once its turn ran)
+  await w.core.until(11, (v) => JSON.stringify(v ?? "").includes("chat:c-"), "the new chat listed, made on the station");
   const row = JSON.stringify(w.core.view(11)).match(/"session":"(chat:c-[0-9a-f]+)"/);
   assert.ok(row, JSON.stringify(w.core.view(11)));
   w.core.send({ id: 12, subscribe: { topic: "chat", station: w.st, session: row![1] } });
   // (on its agent, where the person reads the chat: its turn failed, its account the reason)
   await w.core.until(12, (v) => v?.agents?.[0]?.status === "failed" && (v.agents[0].attention ?? []).some((a: any) => a.kind === "account" && /key/i.test(a.text)), "the chat says why its turn did not run");
+  const listed = await ask(w.door, "GET", "/chats");
+  assert.ok(listed.text.includes("the first words"), `the station has the chat: ${listed.text.slice(0, 500)}`);
+});
+
+// A Hub socket whose upstream died while its downstream still drips (asymmetric half-dead): what the core asks meanwhile
+// goes up into nothing. The core, its Hub timers shortened as `HubClientPool::set_timeouts` takes them from the build,
+// must find the socket out by its unanswered probes (the drips never standing in for an answer) and carry the read on
+// the real P2P link to this host, answered as the station answers it, well inside a bound, never its 30 s deadline.
+test("a half-dead Hub socket is found out and the read asked meanwhile is answered by the station over P2P within a bounded wall clock", { skip: off, timeout: 120_000 }, async () => {
+  const hub = new Hub();
+  const w = await coreAndStation(coreBin, undefined, { hub, env: { STILLFAIL_E2E_HUB_REQ_MS: "600", STILLFAIL_E2E_HUB_PING_MS: "400", STILLFAIL_E2E_HUB_GRACE_MS: "400" } });
+  w.core.send({ id: 11, subscribe: { topic: "stations", scope: WS } });
+  await w.core.until(11, (v) => Array.isArray(v) && v[0]?.online === true, "the station up");
+  await hub.until(() => hub.conns.some((c) => c.pings >= 1 && !c.closed), "a Hub socket up, its probes answered");
+  // (what the station answers this read when the Hub carries none of it: the P2P link's answer)
+  const peek = { station: w.st, key: "s-none", path: "notes.md" };
+  const before = await w.core.call(20, "file.peek", peek);
+  await hub.until(() => hub.conns.some((c) => c.opens >= 1), "the read offered to the Hub first");
+
+  const bad = hub.conns.find((c) => !c.closed)!;
+  hub.halfDead(bad);
+  const asked = Date.now();
+  const read = w.core.call(21, "file.peek", peek);
+  await hub.until(() => bad.deadOpens >= 1, "the read's OPEN sent up the half-dead socket", 5000);
+  await hub.until(() => bad.closed, "the half-dead socket closed by the core", 5000);
+  const answered = await read;
+  const took = Date.now() - asked;
+  assert.ok(bad.drips >= 3 && bad.deadPings >= 1, `probes went up unanswered while the Hub kept dripping: ${JSON.stringify({ drips: bad.drips, deadPings: bad.deadPings })}`);
+  assert.ok(bad.closedAt - bad.deadAt < 5000, `the half-dead socket found out in ${bad.closedAt - bad.deadAt} ms`);
+  assert.ok(took < 5000, `the read asked while half-dead answered in ${took} ms: ${JSON.stringify(answered)}`);
+  // (the station's own answer, as over P2P before: never a Hub deadline, never the device's own failure)
+  const said = (m: any) => JSON.stringify(m.ok ?? m.error?.code);
+  assert.equal(said(answered), said(before), `the read answered as the station answers it: ${JSON.stringify(answered)} (before: ${JSON.stringify(before)})`);
+  assert.ok(!["hub_timeout", "host", "timeout"].includes(answered.error?.code), JSON.stringify(answered));
 });

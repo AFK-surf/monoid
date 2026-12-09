@@ -487,6 +487,42 @@ test "ws_open_k sends duplex: false by default for binary sockets and duplex: tr
     "explicit duplex=true ws.open must send duplex: true")
 }
 
+test "ws_open_k's arguments are exactly what the shell reads, byte for byte, in every combination the cores open" {
+  let rt = effect::Runtime::new()
+  let seen : Array[(String, base_codec::Json)] = []
+  let sh = Shell::stood_in(
+    rt,
+    fn(_id : Int64, op : String, args : base_codec::Json, _bytes : Option[Bytes]) -> Unit { seen.push((op, args)) },
+    fn(_ : String, _ : base_codec::Json) -> AskResult { AskResult::Ok(base_codec::json_null()) },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let open = fn(f : ((effect::Exit[Int64]) -> Unit) -> Unit) -> Unit {
+    let _ = rt.fork(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      f(fn(_ : effect::Exit[Int64]) -> Unit { k(effect::Exit::Succeeded(())) })
+    })
+  }
+  // a text socket (the cloud's events): every flag false, no deadline
+  open(fn(k) { sh.ws_open_k("wss://c.example/v1/events", [("x-a", "1")], ["stillfail-events"], k) })
+  // the Hub's socket as hub_wire opens it: binary, never duplex, its opening bounded
+  open(fn(k) { sh.ws_open_k("wss://h.example/ws", [], [], k, binary=true, timeout_ms=Some(10000L)) })
+  // a binary socket that asks for pings and pongs, and one that opts into duplex
+  open(fn(k) { sh.ws_open_k("wss://h.example/ws", [], [], k, binary=true, control=true) })
+  open(fn(k) { sh.ws_open_k("wss://h.example/ws", [], [], k, binary=true, duplex=true, timeout_ms=Some(1L)) })
+  let _ = rt.run_ready()
+  let want = [
+    "{\"url\":\"wss://c.example/v1/events\",\"headers\":[[\"x-a\",\"1\"]],\"protocols\":[\"stillfail-events\"],\"binary\":false,\"duplex\":false,\"control\":false}",
+    "{\"url\":\"wss://h.example/ws\",\"headers\":[],\"protocols\":[],\"binary\":true,\"duplex\":false,\"control\":false,\"timeoutMs\":10000}",
+    "{\"url\":\"wss://h.example/ws\",\"headers\":[],\"protocols\":[],\"binary\":true,\"duplex\":false,\"control\":true}",
+    "{\"url\":\"wss://h.example/ws\",\"headers\":[],\"protocols\":[],\"binary\":true,\"duplex\":true,\"control\":false,\"timeoutMs\":1}",
+  ]
+  shell_test_expect(seen.length() == want.length(), "one ws.open a socket")
+  for i in 0..<want.length() {
+    let (op, args) = seen[i]
+    let got = base_codec::json_stringify(args)
+    shell_test_expect(op == "ws.open" && got == want[i], "ws.open #" + i.to_string() + ": " + got)
+  }
+}
+
 test "an answer's text is its bytes as they came: multi-byte UTF-8, NUL and bytes no UTF-8 reads, copied at once" {
   let raw : Array[Int] = [0x61, 0xE4, 0xB8, 0xAD, 0x00, 0xF0, 0x9F, 0x98, 0x80, 0xFF, 0xC3, 0x28, 0x7A]
   let b = Bytes::new(raw.length())

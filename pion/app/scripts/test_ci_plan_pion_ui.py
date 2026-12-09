@@ -222,6 +222,15 @@ class PlanPionUiTest(unittest.TestCase):
             self.assertTrue(mixed["ui_suites"], msg=p)
             self.assertTrue(mixed["client_core_test"], msg=p)
 
+    def test_shell_contract_inputs_run_ui_check(self) -> None:
+        """net_ops.pion, bridge.ts and the Rust shell's sources run pion-ui-check's shell-contract-parity gate."""
+        patterns = load_workflow_push_paths()
+        for p in ("client/shell/src/net.rs", "client/shell/src/iroh_ops.rs", "client/core-ts/src/hosts/bridge.ts", "pion/base/packages/shell/src/net_ops.pion"):
+            self.assertTrue(workflow_triggers_for(p, patterns), msg=f"outer push.paths missed {p}")
+            self.assertTrue(plan_paths([p])["ui_check"], msg=p)
+        self.assertEqual(plan_paths(["client/shell/src/net.rs"]), {k: (k == "ui_check") for k in ALL_KEYS})
+        self.assertTrue(plan_paths(["client/core-ts/src/hosts/bridge.ts"])["client_core_test"])
+
     def test_hermes_host_runs_hosts_and_contract_not_ui_suites(self) -> None:
         res = plan_paths(["client/hermes-host/core_api.h"])
         self.assertEqual(
