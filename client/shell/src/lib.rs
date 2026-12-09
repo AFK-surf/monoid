@@ -541,7 +541,7 @@ impl Shell {
                 job();
             }
         })?;
-        pq_tls::install_default();
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         let tls = Arc::new(tls_config());
         let tls_h1 = Arc::new(tls::tls_config_with_ca(None, Some(&["http/1.1".to_string()])));
         let http = Mutex::new(http_client(&tls, false));

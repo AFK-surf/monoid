@@ -1673,8 +1673,15 @@ mod tests {
         client_conn.close(0u32.into(), b"done");
         server_conn.close(0u32.into(), b"done");
 
-        // Backwards compatibility: PQ client connecting to a legacy classical-only (ring Minimal) server.
-        let legacy_server = Endpoint::builder(Minimal)
+        // Backwards compatibility: PQ client connecting to a classical-only legacy server ([X25519, SECP256R1, SECP384R1]).
+        let mut legacy_provider = rustls::crypto::aws_lc_rs::default_provider();
+        legacy_provider.kx_groups = vec![
+            rustls::crypto::aws_lc_rs::kx_group::X25519,
+            rustls::crypto::aws_lc_rs::kx_group::SECP256R1,
+            rustls::crypto::aws_lc_rs::kx_group::SECP384R1,
+        ];
+        let legacy_server = Endpoint::builder(iroh::endpoint::presets::Empty)
+            .crypto_provider(Arc::new(legacy_provider))
             .alpns(vec![ALPN.to_vec()])
             .relay_mode(RelayMode::Disabled)
             .bind_addr(local)

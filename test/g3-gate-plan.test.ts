@@ -589,11 +589,10 @@ test("plan.sh scopes check_rust_matrix to affected Rust crates and pipeline.yml 
   assert.deepEqual(cratesOf(["client/shell/src/mesh.rs"]), ["mesh", "client"]);
   assert.deepEqual(cratesOf(["client/shell/src/screen_dgram.rs"]), ["mesh", "client"]);
   assert.deepEqual(cratesOf(["libs/mesh-transport/src/lib.rs"]), ["mesh", "mesh-transport", "client"]);
-  assert.deepEqual(cratesOf(["libs/pq-tls/src/lib.rs"]), ["mesh", "rescue", "pq-tls", "mesh-transport", "client"]);
   assert.deepEqual(cratesOf(["vendor/noq-udp/src/lib.rs"]), ["mesh", "client"]);
-  const allTen = ["launcher", "runner", "mesh", "rescue", "screen", "screen-linux", "pq-tls", "mesh-transport", "client", "pdf-wasm"];
-  assert.deepEqual(cratesOf([".github/actions/setup-native-linux/action.yml"]), allTen);
-  assert.deepEqual(cratesOf(["docs/development.md"], { range: "all" }), allTen);
+  const allNine = ["launcher", "runner", "mesh", "rescue", "screen", "screen-linux", "mesh-transport", "client", "pdf-wasm"];
+  assert.deepEqual(cratesOf([".github/actions/setup-native-linux/action.yml"]), allNine);
+  assert.deepEqual(cratesOf(["docs/development.md"], { range: "all" }), allNine);
 
   // pipeline.yml wires check_rust_matrix into check-rust and skips desktop-updater-win when plan cached & uploaded it.
   assert.match(pipeline, /check_rust_matrix: \$\{\{ steps\.plan\.outputs\.check_rust_matrix \}\}/);

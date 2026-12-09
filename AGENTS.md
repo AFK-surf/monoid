@@ -13,7 +13,6 @@ monoid (also built as still.fail, the same code under its other name: `client/i1
 - `pion/plugin_sdk/`, `pion/plugin_registry/`: pure-Pion plugins: the `monoid-plugin-v1` protocol, guest SDK and test host; a workspace's installed plugins (registry, owner approval, mesh sync), linked by clients and by `pion/station-host/host_plugins`. Their CI is `pion-plugin-sdk.yml` and `pion-plugin-registry.yml`.
 - `libs/base/`: program-agnostic MoonBit base (`effect` fibers, Rust shell binding, `sql`, `scheduler`, mesh wire/device side, `hash`, `net`).
 - `libs/client-core/`: first MoonBit client-core slice on `libs/base` (zero-write chat open, `MdStore`, `FrameOutbox`). Unused in production yet.
-- `libs/pq-tls/`: shared post-quantum hybrid TLS 1.3 `CryptoProvider` (`X25519MLKEM768` + `ring`) used by every Rust crate; `scripts/pq-tls-guard.ts` rejects bare classical-only constructors.
 - `web/`: web host for the app (`web/mbui.html`, `web/src/mbui`), Preact pages, and `web/ui`. `apps/extension` sends browser pages to a chat.
 - `website/`: official site. `rules/`: shared MoonBit lock/vault rules built to JS. `scripts/`: checks, releases, CI plan. `vendor/`: patched upstream code (see its README).
 - `docs/`: build, run, and operate guides (`docs/development.md`, `docs/operations.md`, station setup notes) and release notes. Design lives in code comments and `AGENTS.md`. A comment naming another `docs/` file refers to a design doc deleted in #4614 (`git show ec9da461f6^:docs/<name>.md`), which stays its format or protocol spec.

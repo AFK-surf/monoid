@@ -1,7 +1,7 @@
 //! Browser scopes are leaves. The outer iroh endpoint uses ordinary relay WSS;
 //! the shared runtime carries inner root-authenticated QUIC beyond its neighbor.
 use futures::lock::Mutex;
-use iroh::{Endpoint, EndpointAddr, EndpointId, RelayConfig, RelayMap, RelayMode, RelayUrl, SecretKey, TransportAddr};
+use iroh::{Endpoint, EndpointAddr, EndpointId, RelayConfig, RelayMap, RelayMode, RelayUrl, SecretKey, TransportAddr, endpoint::presets::Minimal};
 use mesh_transport::{hub::Hub, identity::{Binding, neighbor_secret}, routing::{Scope, MAX_NODES}, policy::{TransitPolicy, Global}, runtime::{Peer, Runtime, ALPN}};
 use serde::{Deserialize, Serialize};
 use std::{collections::{BTreeMap, BTreeSet}, sync::Arc};
@@ -125,7 +125,8 @@ impl Scopes {
         let binding = Binding::sign(root, scope, policy, 1, false);
         let own = neighbor_secret(root, scope, policy);
         let on_relays = RelayMap::from_iter(relays.iter().map(|relay| scope_relay(relay, root, own.public(), token.as_deref())));
-        let endpoint = mesh_transport::pq_endpoint_builder().secret_key(own)
+        // pq-exempt: wasm32-unknown-unknown cannot build aws-lc-rs; browser WebSocket outer TLS already negotiates X25519MLKEM768
+        let endpoint = Endpoint::builder(Minimal).secret_key(own)
             .alpns(vec![ALPN.to_vec()])
             .relay_allowlist(relays.clone())
             .relay_mode(if relays.is_empty() { RelayMode::Disabled } else { RelayMode::Custom(on_relays) })

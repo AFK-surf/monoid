@@ -16,15 +16,15 @@ use tokio_rustls::{TlsAcceptor, TlsConnector};
 use crate::net::tcp_connect_keepalive;
 use crate::{Handle, err};
 
-/// Default client TLS config using pq-tls (`X25519MLKEM768` + `ring`) + Mozilla webpki roots.
+/// Default client TLS config using official `aws-lc-rs` (`X25519MLKEM768` preferred) + Mozilla webpki roots.
 pub(crate) fn tls_config() -> rustls::ClientConfig {
     tls_config_with_ca(None, None)
 }
 
-/// Client TLS config using pq-tls (`X25519MLKEM768` + `ring`) + Mozilla webpki roots, plus optional extra CA PEM certificates and ALPN protocols.
+/// Client TLS config using official `aws-lc-rs` (`X25519MLKEM768` preferred) + Mozilla webpki roots, plus optional extra CA PEM certificates and ALPN protocols.
 /// Invalid PEM blocks are ignored (preserving existing `custom_http_client` compatibility).
 pub(crate) fn tls_config_with_ca(ca_pem: Option<&str>, alpn: Option<&[String]>) -> rustls::ClientConfig {
-    let provider = pq_tls::provider();
+    let provider = mesh_transport::pq_tls_provider();
     let mut roots = rustls::RootCertStore { roots: webpki_roots::TLS_SERVER_ROOTS.to_vec() };
     if let Some(pem) = ca_pem {
         for cert in CertificateDer::pem_slice_iter(pem.as_bytes()).flatten() {
@@ -33,7 +33,7 @@ pub(crate) fn tls_config_with_ca(ca_pem: Option<&str>, alpn: Option<&[String]>) 
     }
     let mut config = rustls::ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
-        .expect("pq-tls supports the default protocol versions")
+        .expect("aws-lc-rs supports the default protocol versions")
         .with_root_certificates(roots)
         .with_no_client_auth();
     if let Some(protos) = alpn.filter(|p| !p.is_empty()) {
@@ -45,7 +45,7 @@ pub(crate) fn tls_config_with_ca(ca_pem: Option<&str>, alpn: Option<&[String]>) 
 /// Strict client TLS config for explicit `caPem` inputs (`tls.connect`, `race: true`, `ws.open`):
 /// fails if `ca_pem` contains invalid PEM or zero valid certificates.
 pub(crate) fn tls_config_with_strict_ca(ca_pem: &str, alpn: Option<&[String]>) -> Result<rustls::ClientConfig, String> {
-    let provider = pq_tls::provider();
+    let provider = mesh_transport::pq_tls_provider();
     let mut roots = rustls::RootCertStore { roots: webpki_roots::TLS_SERVER_ROOTS.to_vec() };
     let mut added = 0usize;
     for item in CertificateDer::pem_slice_iter(ca_pem.as_bytes()) {
@@ -58,7 +58,7 @@ pub(crate) fn tls_config_with_strict_ca(ca_pem: &str, alpn: Option<&[String]>) -
     }
     let mut config = rustls::ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
-        .expect("pq-tls supports the default protocol versions")
+        .expect("aws-lc-rs supports the default protocol versions")
         .with_root_certificates(roots)
         .with_no_client_auth();
     if let Some(protos) = alpn.filter(|p| !p.is_empty()) {
@@ -67,7 +67,7 @@ pub(crate) fn tls_config_with_strict_ca(ca_pem: &str, alpn: Option<&[String]>) -
     Ok(config)
 }
 
-/// Server TLS config using pq-tls (`X25519MLKEM768` + `ring`), PEM certificate chain, PEM private key (PKCS#8, PKCS#1, or SEC1), and optional ALPN.
+/// Server TLS config using official `aws-lc-rs` (`X25519MLKEM768` preferred), PEM certificate chain, PEM private key (PKCS#8, PKCS#1, or SEC1), and optional ALPN.
 pub(crate) fn server_tls_config(cert_pem: &str, key_pem: &str, alpn: Option<&[String]>) -> Result<rustls::ServerConfig, String> {
     let certs: Vec<CertificateDer<'static>> = CertificateDer::pem_slice_iter(cert_pem.as_bytes())
         .collect::<Result<Vec<_>, _>>()
@@ -76,7 +76,7 @@ pub(crate) fn server_tls_config(cert_pem: &str, key_pem: &str, alpn: Option<&[St
         return Err("certPem contains no certificates".into());
     }
     let key = PrivateKeyDer::from_pem_slice(key_pem.as_bytes()).map_err(|e| format!("invalid keyPem: {e}"))?;
-    let provider = pq_tls::provider();
+    let provider = mesh_transport::pq_tls_provider();
     let mut config = rustls::ServerConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
         .map_err(err)?
@@ -740,5 +740,87 @@ mod tests {
         let server_group = accept.await.unwrap();
         assert_eq!(client_group, rustls::NamedGroup::X25519MLKEM768);
         assert_eq!(server_group, rustls::NamedGroup::X25519MLKEM768);
+    }
+
+    fn classical_legacy_provider() -> Arc<rustls::crypto::CryptoProvider> {
+        let mut p = rustls::crypto::aws_lc_rs::default_provider();
+        p.kx_groups = vec![
+            rustls::crypto::aws_lc_rs::kx_group::X25519,
+            rustls::crypto::aws_lc_rs::kx_group::SECP256R1,
+            rustls::crypto::aws_lc_rs::kx_group::SECP384R1,
+        ];
+        Arc::new(p)
+    }
+
+    fn drive_in_memory_handshake(
+        client_cfg: Arc<rustls::ClientConfig>,
+        server_cfg: Arc<rustls::ServerConfig>,
+    ) -> (rustls::NamedGroup, rustls::NamedGroup, usize) {
+        let mut client = rustls::ClientConnection::new(client_cfg, server_name_of("cloud.test").unwrap()).unwrap();
+        let mut server = rustls::ServerConnection::new(server_cfg).unwrap();
+        let mut client_flights = 0usize;
+        let mut buf = Vec::new();
+        while client.is_handshaking() || server.is_handshaking() {
+            buf.clear();
+            let n = client.write_tls(&mut buf).unwrap();
+            if n > 0 {
+                client_flights += 1;
+                let mut rd = buf.as_slice();
+                server.read_tls(&mut rd).unwrap();
+                server.process_new_packets().unwrap();
+            }
+            buf.clear();
+            let n = server.write_tls(&mut buf).unwrap();
+            if n > 0 {
+                let mut rd = buf.as_slice();
+                client.read_tls(&mut rd).unwrap();
+                client.process_new_packets().unwrap();
+            }
+        }
+        (
+            client.negotiated_key_exchange_group().unwrap().name(),
+            server.negotiated_key_exchange_group().unwrap().name(),
+            client_flights,
+        )
+    }
+
+    #[test]
+    fn tls_fallback_to_classical_legacy_peers_is_x25519_with_zero_hrr() {
+        let legacy = classical_legacy_provider();
+        let certs: Vec<CertificateDer<'static>> =
+            CertificateDer::pem_slice_iter(LEAF_PEM.as_bytes()).map(|c| c.unwrap()).collect();
+        let mut roots = rustls::RootCertStore::empty();
+        for cert in CertificateDer::pem_slice_iter(CA_PEM.as_bytes()) {
+            roots.add(cert.unwrap()).unwrap();
+        }
+
+        // PQ client -> legacy classical server ([X25519, SECP256R1, SECP384R1]): 0-HRR (2 client flights).
+        let legacy_server_cfg = Arc::new(
+            rustls::ServerConfig::builder_with_provider(legacy.clone())
+                .with_safe_default_protocol_versions()
+                .unwrap()
+                .with_no_client_auth()
+                .with_single_cert(certs, PrivateKeyDer::from_pem_slice(LEAF_PKCS8_KEY.as_bytes()).unwrap())
+                .unwrap(),
+        );
+        let pq_client_cfg = Arc::new(tls_config_with_strict_ca(CA_PEM, None).unwrap());
+        let (cg, sg, flights) = drive_in_memory_handshake(pq_client_cfg, legacy_server_cfg);
+        assert_eq!(cg, rustls::NamedGroup::X25519);
+        assert_eq!(sg, rustls::NamedGroup::X25519);
+        assert_eq!(flights, 2, "PQ client must fall back to legacy X25519 server without HelloRetryRequest");
+
+        // Legacy classical client -> PQ server: 0-HRR (2 client flights).
+        let legacy_client_cfg = Arc::new(
+            rustls::ClientConfig::builder_with_provider(legacy)
+                .with_safe_default_protocol_versions()
+                .unwrap()
+                .with_root_certificates(roots)
+                .with_no_client_auth(),
+        );
+        let pq_server_cfg = Arc::new(server_tls_config(LEAF_PEM, LEAF_PKCS8_KEY, None).unwrap());
+        let (cg, sg, flights) = drive_in_memory_handshake(legacy_client_cfg, pq_server_cfg);
+        assert_eq!(cg, rustls::NamedGroup::X25519);
+        assert_eq!(sg, rustls::NamedGroup::X25519);
+        assert_eq!(flights, 2, "Legacy X25519 client must connect to PQ server without HelloRetryRequest");
     }
 }
