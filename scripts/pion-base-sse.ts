@@ -189,7 +189,7 @@ for (const [kind, streams] of KINDS) {
 if (process.argv.includes("--check")) {
   let was = "";
   try { was = readFileSync(out, "utf8"); } catch {}
-  if (was !== made) { console.error(`not what ${FROM} gives for the streams of scripts/mb-base-sse.ts: ${out} — run node scripts/pion-base-sse.ts, and where the base's tests then fail, the reader in Pion (pion/base/packages/wire/src/sse.pion) is to read as the one in TypeScript`); process.exit(1); }
+  if (was !== made) { console.error(`not what ${FROM} gives for the streams of scripts/pion-base-sse.ts: ${out} — run node scripts/pion-base-sse.ts, and where the base's tests then fail, the reader in Pion (pion/base/packages/wire/src/sse.pion) is to read as the one in TypeScript`); process.exit(1); }
 } else {
   writeFileSync(out, made);
   console.log(`${n} cases`);

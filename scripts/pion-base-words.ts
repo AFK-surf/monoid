@@ -6,9 +6,9 @@
 //
 // And the other way, in either mode: every key the mesh says has words. `say` gives a key it has no words for back as
 // the key itself, so one renamed or taken out of the two files would be shown to people as `no_reply`, and nothing
-// would fail. The mesh says a key as the first argument of `say`, `failed` or `under` (words.pion, error.pion), written
-// out as a string: each must be a key of both files, and one that is not written out is refused (but the helpers of
-// error.pion handing their own `key` on to `say`), since it cannot be held.
+// would fail. The mesh says a key as the first argument of `say`, `failed`, `under` or `under_str` (words.pion,
+// error.pion), written out as a string: each must be a key of both files, and one that is not written out is refused
+// (but the helpers of error.pion handing their own `key` on to `say`), since it cannot be held.
 //
 //   node scripts/pion-base-words.ts [--check]
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -46,13 +46,15 @@ if (process.argv.includes("--check")) {
 
 // ── every key the mesh says has words ──
 
-/// The one file whose functions hand a key they were given on to `say`: `failed` and `under`, their parameter `key`.
+/// The one file whose functions hand a key they were given on to `say`: `failed`, `under` and `under_str`, their parameter
+/// `key`.
 const HANDS_ON = "error.pion";
 const lacking: string[] = [];
 for (const file of readdirSync(at(MESH)).filter((name) => name.endsWith(".pion") && name !== "words_made.pion").sort()) {
-  // (comments blanked, each character but a newline a space, so that a place in it is the same place in the file)
-  const code = readFileSync(at(`${MESH}/${file}`), "utf8").replace(/\/\/.*$/gm, (comment) => comment.replace(/./g, " "));
-  for (const call of code.matchAll(/(\bfn\s+)?(?<![\w.:])(say|failed|under)\(\s*("(?:[^"\\\n]|\\.)*"|[^\s,)]*)/g)) {
+  // (comments blanked, each character but a newline a space, so that a place in it is the same place in the file; a
+  // string is matched first, so a `//` in one, as in a URL, starts no comment)
+  const code = readFileSync(at(`${MESH}/${file}`), "utf8").replace(/"(?:[^"\\\n]|\\.)*"|\/\/.*$/gm, (m) => (m.startsWith('"') ? m : m.replace(/./g, " ")));
+  for (const call of code.matchAll(/(\bfn\s+)?(?<![\w.:])(say|failed|under|under_str)\(\s*("(?:[^"\\\n]|\\.)*"|[^\s,)]*)/g)) {
     // (its own declaration, `fn say(key : String, …`)
     if (call[1] !== undefined) continue;
     const where = `${MESH}/${file}:${code.slice(0, call.index).split("\n").length}`;
