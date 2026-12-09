@@ -51,6 +51,8 @@ struct FoldedPerson {
   genesis_at : Int64
   chain : Array[form::Json]
   devices : Array[lock::PersonDevice]
+  active_log_keys : Array[String]
+  signed_log_keys : Array[String]
   recovery_pubs : form::OrderedMap[String]
   recovery_succeeds : form::OrderedMap[Array[lock::PersonSucceed]]
 }
@@ -92,6 +94,7 @@ fn fold_one_person(
   // Track the newest non-`device.remove` entry timestamp so a late revocation pushed onto a retired root cannot
   // outrank a newer replacement root in the no-vault/no-box fallback.
   let mut non_removal_at : Int64 = genesis_at
+  let signed_log_keys : Array[String] = []
   let mut ei = 0
   while ei < chain.length() {
     let is_remove = match form::json_field(Some(chain[ei]), "kind") {
@@ -109,7 +112,25 @@ fn fold_one_person(
         _ => ()
       }
     }
+    match form::json_field(form::json_field(Some(chain[ei]), "sig"), "key") {
+      Some(form::Json::Str(sk)) => {
+        if sk != "" && !signed_log_keys.contains(sk) {
+          signed_log_keys.push(sk)
+        }
+      }
+      _ => ()
+    }
     ei = ei + 1
+  }
+  let devs = p.devices.values()
+  let active_log_keys : Array[String] = []
+  let mut di = 0
+  while di < devs.length() {
+    let dk = devs[di].key
+    if dk != "" && !active_log_keys.contains(dk) {
+      active_log_keys.push(dk)
+    }
+    di = di + 1
   }
   Some(FoldedPerson::{
     genesis: genesis,
@@ -117,7 +138,9 @@ fn fold_one_person(
     non_removal_at: non_removal_at,
     genesis_at: genesis_at,
     chain: chain,
-    devices: p.devices.values(),
+    devices: devs,
+    active_log_keys: active_log_keys,
+    signed_log_keys: signed_log_keys,
     recovery_pubs: p.recovery_pubs,
     recovery_succeeds: p.recovery_succeeds,
   })
@@ -499,7 +522,46 @@ fn advance_by_succession(ws : String, sub : String, logs : Array[FoldedPerson], 
   succession_result(ws, sub, logs, base).0
 }
 
-fn best_person_log(candidates : Array[FoldedPerson]) -> FoldedPerson {
+fn person_supersedes(x : FoldedPerson, y : FoldedPerson) -> Bool {
+  if x.genesis == y.genesis || y.active_log_keys.length() == 0 {
+    return false
+  }
+  let mut i = 0
+  while i < y.active_log_keys.length() {
+    if !x.signed_log_keys.contains(y.active_log_keys[i]) {
+      return false
+    }
+    i = i + 1
+  }
+  true
+}
+
+fn pick_matched_person_log(matched : Array[FoldedPerson]) -> FoldedPerson {
+  if matched.length() == 1 {
+    return matched[0]
+  }
+  let mut yi = 0
+  while yi < matched.length() {
+    let y = matched[yi]
+    let mut dominated = false
+    let mut xi = 0
+    while xi < matched.length() {
+      let x = matched[xi]
+      if person_supersedes(x, y) && !person_supersedes(y, x) {
+        dominated = true
+        break
+      }
+      xi = xi + 1
+    }
+    if !dominated {
+      return y
+    }
+    yi = yi + 1
+  }
+  matched[0]
+}
+
+fn newest_person_log(candidates : Array[FoldedPerson]) -> FoldedPerson {
   let mut best = candidates[0]
   let mut k = 1
   while k < candidates.length() {
@@ -528,7 +590,7 @@ fn choose_person_log(
   }
   let mut base_opt : Option[FoldedPerson] = None
   // 1. Prefer logs that signed an active own vault of `sub`, then tombstones;
-  //    break ties deterministically by `(non_removal_at, genesis_at, genesis)` descending.
+  //    break ties only by cryptographic supersede (else keep the incumbent fail-closed).
   let mut pass = 0
   while pass < 2 && base_opt is None {
     let want_del = pass == 1
@@ -548,12 +610,12 @@ fn choose_person_log(
       li = li + 1
     }
     if matched.length() > 0 {
-      base_opt = Some(best_person_log(matched))
+      base_opt = Some(pick_matched_person_log(matched))
     }
     pass = pass + 1
   }
   // 2. Else prefer logs verified by the newest box certificate (`at` descending),
-  //    breaking equal-`at` and multi-root ties deterministically.
+  //    breaking ties only by cryptographic supersede (else keep the incumbent fail-closed).
   if base_opt is None {
     let mut has_best_at = false
     let mut best_at = 0L
@@ -601,13 +663,13 @@ fn choose_person_log(
       bi = bi + 1
     }
     if matched.length() > 0 {
-      base_opt = Some(best_person_log(matched))
+      base_opt = Some(pick_matched_person_log(matched))
     }
   }
   // 3. Else pick the newest log by `(non_removal_at, genesis_at, genesis)` descending.
   let base = match base_opt {
     Some(b) => b
-    None => best_person_log(logs)
+    None => newest_person_log(logs)
   }
   advance_by_succession(ws, sub, logs, base)
 }

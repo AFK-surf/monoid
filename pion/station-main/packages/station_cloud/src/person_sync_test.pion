@@ -1057,75 +1057,99 @@ test "person recovery succession advances chosen() across A->B->C, chainPaths, a
   assert_true(personal_vault_lock(ws, src_from_b).persons.get("alice") == Some(ge))
 }
 
-test "choose_person_log tie-breaks matching roots deterministically independent of chain, vault, or box order" {
+test "choose_person_log breaks vault/box ties only by cryptographic supersede and stays fail-closed against forged roots" {
   let ws = "01HZZZZZZZZZZZZZZZZZZZZZZZ"
   let members : Map[String, String] = Map::new()
   members.set("alice", "alice@x.com")
   let roles : Map[String, String] = Map::new()
 
-  // 1. Two roots sharing the same vault signer: active root with later non-removal entry beats stale root
-  //    even if stale root has a later device.remove entry, regardless of chain order.
-  let stale0 = ps_make_genesis("alice", ps_dev1_seed, 1000.0, "stale")
+  let dev1_pub = ps_pub_of(ps_dev1_seed)
+  let dev2_pub = ps_pub_of(ps_dev2_seed)
+  let dev3_pub = ps_pub_of(ps_dev3_seed)
+  let sk_dev1 = "ed25519:" + dev1_pub
+
+  // 1. Adversarial P0: forged independent root (different log key `ps_dev2_seed`) copies `sk_dev1` as its
+  //    `sign_key` and sets a much larger self-reported timestamp `9000.0`, adding an attacker device `dev3_pub`.
+  //    Without cryptographic supersede, incumbent `real` MUST stay selected.
+  let real0 = ps_make_genesis("alice", ps_dev1_seed, 1000.0, "real")
+  let g_real = hash_of_entry(real0)
+  let forged0 = make_signed_entry(ps_dev2_seed, dev2_pub, [
+    ("v", form::Json::Num(1.0)),
+    ("ws", form::Json::Str("person:alice")),
+    ("seq", form::Json::Num(0.0)),
+    ("prev", form::Json::Null),
+    ("at", form::Json::Num(9000.0)),
+    ("kind", form::Json::Str("genesis")),
+    ("body", form::Json::Obj([
+      ("sub", form::Json::Str("alice")),
+      ("device", form::Json::Obj([
+        ("key", form::Json::Str("ed25519:" + dev2_pub)),
+        ("id", form::Json::Str(dev1_pub)),
+        ("label", form::Json::Str("forged")),
+        ("sign_key", form::Json::Str(sk_dev1)),
+      ])),
+    ])),
+  ])
+  let g_forged = hash_of_entry(forged0)
+  let forged1 = ps_make_add_device("alice", ps_dev2_seed, 1.0, g_forged, 9500.0, dev3_pub, "attacker")
+  let real_vault = VaultRecordSummary::{ owner: "alice", deleted: false, sig_key: sk_dev1, members: ["alice"] }
+  let src_forged = PersonalLockSources::{
+    chains: [(g_real, [real0]), (g_forged, [forged0, forged1])],
+    member_emails: members,
+    member_roles: roles,
+    vaults: [real_vault],
+    boxes: [],
+    cert_ok: fn(_l : lock::LockState, _c : BoxCertSummary) -> Bool { false },
+  }
+  let lock_forged = personal_vault_lock(ws, src_forged)
+  assert_true(lock_forged.persons.get("alice") == Some(g_real))
+  assert_true(!lock_forged.devices.contains(dev3_pub))
+
+  // 2. Cryptographic supersede: `stale` (only `dev1`, higher self-reported `at = 5000.0`) vs `active` (genesis by
+  //    `dev2` at `at = 2000.0`, adds `dev1` with `sign_key = sk_dev1`, and `dev1` cryptographically signs entry 2
+  //    on `active` using `ps_dev1_seed`). In BOTH chain orders, `active` MUST win.
+  let stale0 = ps_make_genesis("alice", ps_dev1_seed, 5000.0, "stale")
   let g_stale = hash_of_entry(stale0)
-  let stale1 = ps_make_add_device("alice", ps_dev1_seed, 1.0, g_stale, 1500.0, ps_pub_of(ps_dev2_seed), "old-phone")
-  let stale2 = ps_make_remove_device("alice", ps_dev1_seed, 2.0, hash_of_entry(stale1), 9000.0, ps_pub_of(ps_dev2_seed))
-  let active0 = ps_make_genesis("alice", ps_dev1_seed, 2000.0, "active")
+  let active0 = ps_make_genesis("alice", ps_dev2_seed, 2000.0, "iphone")
   let g_active = hash_of_entry(active0)
-  let active1 = ps_make_add_device("alice", ps_dev1_seed, 1.0, g_active, 3000.0, ps_pub_of(ps_dev3_seed), "tablet")
-  let shared_sk = "ed25519:" + ps_pub_of(ps_dev1_seed)
-  let shared_vault = VaultRecordSummary::{ owner: "alice", deleted: false, sig_key: shared_sk, members: ["alice"] }
-
-  let c_stale = (g_stale, [stale0, stale1, stale2])
-  let c_active = (g_active, [active0, active1])
-  let s_sa = PersonalLockSources::{
-    chains: [c_stale, c_active],
-    member_emails: members,
-    member_roles: roles,
-    vaults: [shared_vault],
-    boxes: [],
-    cert_ok: fn(_l : lock::LockState, _c : BoxCertSummary) -> Bool { false },
-  }
-  let s_as = PersonalLockSources::{
-    chains: [c_active, c_stale],
-    member_emails: members,
-    member_roles: roles,
-    vaults: [shared_vault],
-    boxes: [],
-    cert_ok: fn(_l : lock::LockState, _c : BoxCertSummary) -> Bool { false },
-  }
-  assert_true(personal_vault_lock(ws, s_sa).persons.get("alice") == Some(g_active))
-  assert_true(personal_vault_lock(ws, s_as).persons.get("alice") == Some(g_active))
-
-  // 2. Two active vaults matching two different roots: deterministic regardless of chain and vault order.
-  let old0 = ps_make_genesis("alice", ps_dev1_seed, 1000.0, "old")
-  let g_old = hash_of_entry(old0)
-  let new0 = ps_make_genesis("alice", ps_dev2_seed, 2000.0, "new")
-  let g_new = hash_of_entry(new0)
-  let sk_old = "ed25519:" + ps_pub_of(ps_dev1_seed)
-  let sk_new = "ed25519:" + ps_pub_of(ps_dev2_seed)
-  let v_old = VaultRecordSummary::{ owner: "alice", deleted: false, sig_key: sk_old, members: ["alice"] }
-  let v_new = VaultRecordSummary::{ owner: "alice", deleted: false, sig_key: sk_new, members: ["alice"] }
-  for chain_pair in [[(g_old, [old0]), (g_new, [new0])], [(g_new, [new0]), (g_old, [old0])]] {
-    for vault_pair in [[v_old, v_new], [v_new, v_old]] {
-      let src = PersonalLockSources::{
-        chains: chain_pair,
-        member_emails: members,
-        member_roles: roles,
-        vaults: vault_pair,
-        boxes: [],
-        cert_ok: fn(_l : lock::LockState, _c : BoxCertSummary) -> Bool { false },
-      }
-      assert_true(personal_vault_lock(ws, src).persons.get("alice") == Some(g_new))
+  let active1 = make_signed_entry(ps_dev2_seed, dev2_pub, [
+    ("v", form::Json::Num(1.0)),
+    ("ws", form::Json::Str("person:alice")),
+    ("seq", form::Json::Num(1.0)),
+    ("prev", form::Json::Str(g_active)),
+    ("at", form::Json::Num(2100.0)),
+    ("kind", form::Json::Str("device")),
+    ("body", form::Json::Obj([
+      ("key", form::Json::Str("ed25519:" + dev1_pub)),
+      ("id", form::Json::Str(dev1_pub)),
+      ("label", form::Json::Str("desktop")),
+      ("sign_key", form::Json::Str(sk_dev1)),
+    ])),
+  ])
+  let active2 = ps_make_add_device("alice", ps_dev1_seed, 2.0, hash_of_entry(active1), 2200.0, dev3_pub, "tablet")
+  let c_stale = (g_stale, [stale0])
+  let c_active = (g_active, [active0, active1, active2])
+  for chain_pair in [[c_stale, c_active], [c_active, c_stale]] {
+    let src = PersonalLockSources::{
+      chains: chain_pair,
+      member_emails: members,
+      member_roles: roles,
+      vaults: [real_vault],
+      boxes: [],
+      cert_ok: fn(_l : lock::LockState, _c : BoxCertSummary) -> Bool { false },
     }
+    let st = personal_vault_lock(ws, src)
+    assert_true(st.persons.get("alice") == Some(g_active))
+    assert_true(st.devices.contains(dev3_pub))
   }
 
-  // 3. Box-cert tie-break: equal `at` picks best_person_log regardless of order; strictly higher `at` wins.
-  let b_old_eq = BoxCertSummary::{ device: ps_pub_of(ps_dev1_seed), at: 4000L, raw: form::Json::Null }
-  let b_new_eq = BoxCertSummary::{ device: ps_pub_of(ps_dev2_seed), at: 4000L, raw: form::Json::Null }
-  let b_old_hi = BoxCertSummary::{ device: ps_pub_of(ps_dev1_seed), at: 5000L, raw: form::Json::Null }
+  // 3. Box-cert tie-break: equal `at` selects cryptographically superseding root regardless of order;
+  //    without supersede, incumbent `real` stays selected.
+  let b_stale_eq = BoxCertSummary::{ device: dev1_pub, at: 4000L, raw: form::Json::Null }
+  let b_active_eq = BoxCertSummary::{ device: dev2_pub, at: 4000L, raw: form::Json::Null }
   let cert_fn = fn(l : lock::LockState, c : BoxCertSummary) -> Bool { l.devices.contains(c.device) }
-  for chain_pair in [[(g_old, [old0]), (g_new, [new0])], [(g_new, [new0]), (g_old, [old0])]] {
-    for box_pair in [[b_old_eq, b_new_eq], [b_new_eq, b_old_eq]] {
+  for chain_pair in [[c_stale, c_active], [c_active, c_stale]] {
+    for box_pair in [[b_stale_eq, b_active_eq], [b_active_eq, b_stale_eq]] {
       let src = PersonalLockSources::{
         chains: chain_pair,
         member_emails: members,
@@ -1134,18 +1158,16 @@ test "choose_person_log tie-breaks matching roots deterministically independent 
         boxes: box_pair,
         cert_ok: cert_fn,
       }
-      assert_true(personal_vault_lock(ws, src).persons.get("alice") == Some(g_new))
-    }
-    for box_pair in [[b_old_hi, b_new_eq], [b_new_eq, b_old_hi]] {
-      let src = PersonalLockSources::{
-        chains: chain_pair,
-        member_emails: members,
-        member_roles: roles,
-        vaults: [],
-        boxes: box_pair,
-        cert_ok: cert_fn,
-      }
-      assert_true(personal_vault_lock(ws, src).persons.get("alice") == Some(g_old))
+      assert_true(personal_vault_lock(ws, src).persons.get("alice") == Some(g_active))
     }
   }
+  let src_box_forged = PersonalLockSources::{
+    chains: [(g_real, [real0]), (g_forged, [forged0, forged1])],
+    member_emails: members,
+    member_roles: roles,
+    vaults: [],
+    boxes: [b_stale_eq],
+    cert_ok: cert_fn,
+  }
+  assert_true(personal_vault_lock(ws, src_box_forged).persons.get("alice") == Some(g_real))
 }
