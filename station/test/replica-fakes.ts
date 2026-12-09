@@ -16,6 +16,8 @@ let emptyTplPath: string | null = null;
 
 /// Initialize an empty station DB at `destDb` by copying one per-process schema template created via `Store.open()`.
 /// Avoids repeating 60+ WAL DDL commits in ephemeral test temp directories while keeping the schema byte-identical.
+/// Note: rows initialized once by `Store.open()` on first creation (such as `usage_counter.since/through`,
+/// `usage_15m_meta`, `usage_cache`, and `session_work_from`) share the per-process template creation timestamp.
 export function emptyStoreDb(destDb: string): void {
   if (emptyTplPath === null) {
     const dir = mkdtempSync(join(process.env.STILLFAIL_TEST_TMP ?? tmpdir(), "sf-empty-db-"));

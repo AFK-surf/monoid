@@ -157,11 +157,18 @@ for tmp_root in "$tmp_primary" "$sys_tmp"; do
   [ -d "$tmp_root" ] || continue
   find -H "$tmp_root" -mindepth 1 -maxdepth 1 \( \
     -name 'sft-*' -o \
+    -name 'sf-*' -o \
     -name 'selfhost-side-*' -o \
     -name 'release-delta-old-*' -o \
-    -name 'stillfail-native-*' -o \
-    -name 'stillfail-prebuild-*' -o \
-    -name 'stillfail-store-sync-*' -o \
+    -name 'stillfail-*' -o \
+    -name 'station-host-*' -o \
+    -name 'host-upkeep-*' -o \
+    -name 'host_connects_int_*' -o \
+    -name 'host_sessions_*' -o \
+    -name 'host_mesh_*' -o \
+    -name 'launcher-test-*' -o \
+    -name 'pion-comma-e2e-*' -o \
+    -name 'test-setup-mac-upkeep.*' -o \
     -name 'download-artifact.*' \
   \) -mmin +240 -exec rm -rf {} + 2>/dev/null || true
   [ "${tmp_primary%/}" = "${sys_tmp%/}" ] && break
@@ -211,6 +218,7 @@ if [ "${UPKEEP_FORCE_DIAG:-0}" = 1 ] || { [ "${free_kb:-0}" -lt 26214400 ] && [ 
     "$HOME/.cache/pion-ui-toolchain" \
     "$HOME/.cache/pion-ui-toolchain-mac" \
     "$HOME/.cargo" \
+    "$HOME/.gradle" \
     "$HOME/Library/Developer/CoreSimulator" \
     "$HOME/Library/Developer/Xcode" \
     "$HOME/Library/pnpm" \
@@ -219,9 +227,17 @@ if [ "${UPKEEP_FORCE_DIAG:-0}" = 1 ] || { [ "${free_kb:-0}" -lt 26214400 ] && [ 
     mb=$(du -sm "$d" 2>/dev/null | awk '{print $1}')
     [ -n "$mb" ] && summary="${summary} ${d#"$HOME"/}=${mb}MB"
   done
+  if [ -d "$tmp_primary" ]; then
+    mb=$(du -sm "$tmp_primary" 2>/dev/null | awk '{print $1}')
+    [ -n "$mb" ] && summary="${summary} TMPDIR=${mb}MB"
+  fi
+  if [ "${tmp_primary%/}" != "${sys_tmp%/}" ] && [ -d "$sys_tmp" ]; then
+    mb=$(du -Hsm "$sys_tmp" 2>/dev/null | awk '{print $1}')
+    [ -n "$mb" ] && summary="${summary} sys_tmp=${mb}MB"
+  fi
   if [ -n "$summary" ]; then echo "upkeep low-disk breakdown:${summary}"; fi
   sub_summary=""
-  for d in "$HOME/stillfail-ci"/* "$HOME/.cache/pion"/*; do
+  for d in "$HOME/stillfail-ci"/* "$HOME/.cache/pion"/* "$HOME/Library/Caches"/*; do
     [ -d "$d" ] || continue
     mb=$(du -sm "$d" 2>/dev/null | awk '{print $1}')
     [ -n "$mb" ] && [ "$mb" -ge 100 ] && sub_summary="${sub_summary} ${d#"$HOME"/}=${mb}MB"
