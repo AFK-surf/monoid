@@ -169,11 +169,12 @@ test("runners run from a copy beside the data, which the desktop installer's swe
     keepRunnerIn(bin);
     const [program, args] = node("setInterval(() => {}, 1000)");
     const info = await startRunner(data, "c1", program, [...args], process.env, data);
-    // Query the runner's executable path and run electron-builder's NSIS installer sweep
-    // (allowOnlyOneInstallerInstance.nsh, KILL_PROCESS) in a single PowerShell/WMI invocation
-    // (each cold powershell.exe + Get-CimInstance takes ~25-35 s on windows-11-arm).
+    // Query the runner's executable path (as the installer reads it) and run electron-builder's NSIS
+    // installer sweep (allowOnlyOneInstallerInstance.nsh, KILL_PROCESS) in a single PowerShell/WMI
+    // invocation (each cold powershell.exe + Get-CimInstance takes ~25-35 s on windows-11-arm).
     const releasePs = release.replace(/'/g, "''");
     const runnerExe = powershell(
+      `$ErrorActionPreference = 'Stop'; ` +
       `$procs = @(Get-CimInstance -ClassName Win32_Process); ` +
       `$exe = ($procs | Where-Object { $_.ProcessId -eq ${info.runner} } | Select-Object -First 1).ExecutablePath; ` +
       `$procs | Where-Object { $_.Path -and $_.Path.StartsWith('${releasePs}', 'CurrentCultureIgnoreCase') } | ForEach-Object { Stop-Process -Id $_.ProcessId } | Out-Null; ` +
