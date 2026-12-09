@@ -48,7 +48,7 @@ libs/mesh-transport/target/release/mesh-relay --global /path/to/global-relay-dat
 
 ## 官方中继的使用门槛（relay token）
 
-官方中继只给已登录的设备和已注册的站点转发流量。云端用凭据签名密钥签发 relay token（`cloud/src/grants.ts` `signRelayToken`，`typ: stillfail-relay+jwt`，有效期 30 天），token 绑定节点 ID：设备领成员凭据时一并拿到，站点在 presence 连接上收到 `relay_token` 帧，过半有效期时会再收到一次（Node 站点、`pion/station-main` 与 `pion/station-host` 都接上了）。各端连中继时都带上 token。中继进程（still.fail 的 iroh fork，`access.signed_token`）在本地验签，并核对 token 的 `sub` 与握手证明的节点 ID 是否一致，整个过程不访问云端。
+官方中继在 `enforce` 模式下要求已登录的设备和已注册的站点出示 relay token。云端用凭据签名密钥签发 relay token（`cloud/src/grants.ts` 的 `signRelayToken`，`typ: stillfail-relay+jwt`，有效期 30 天）。设备领取成员凭据时一并拿到 token。站点通过 presence 连接收到 `relay_token` 帧，过半有效期时收到新 token。中继进程在本地验签，并核对 token 的 `sub` 是否等于握手证明的节点 ID。
 
 - 三档：`off`（不配置，谁都能连）、`observe`（谁都能连，`/metrics` 里按 `access_token_valid` / `access_token_missing` / `access_token_invalid` 计数）、`enforce`（无效或缺 token 的连接拒绝，计入 `access_token_denied`）。先开 `observe`，等 `missing` 占比降到可接受再切 `enforce`。
 - Cloudflare 中继：部署时用 `STILLFAIL_RELAY_ACCESS=observe|enforce`（Actions 的 **monoid** workflow 取输入 `relay_access`，留空时取仓库变量 `MONOID_RELAY_ACCESS`）（或写进部署目录的 `relay-access` 文件，免得之后某次部署漏设、退回 off）设 Worker 变量 `RELAY_ACCESS`，公钥由 `deploy.py` 从 `GRANT_SIGNING_JWK` 推出 `RELAY_TOKEN_KEYS`。`deploy.py` 先写密钥再部署，容器重启后就会生效。Worker 只把 relay 类型的 token 透传给容器（`relay-worker.ts` `relayTokenOf`），所以格式不对的 token 在 CF 上计为 `missing`，不计为 `invalid`。每分钟的计数（`token_valid` / `token_missing` / `token_invalid` / `token_denied`）写在中继的那行分钟日志里（Cloud Logging，`relay-load.ts`）；自有机器上的中继经 `relay-load.sh` 上报后，也会写进同一行日志。容器镜像里的 iroh-relay 必须支持 `access.signed_token`（`cloud/Dockerfile` 钉的二进制），否则只能保持 `off`。
@@ -68,6 +68,37 @@ libs/mesh-transport/target/release/mesh-relay --global /path/to/global-relay-dat
 - 切 `enforce` 之前：
   - 中继进程要换成能验转交 token 的构建（zzj3720/iroh `relay/signed-token-delegate`，`cloud/Dockerfile` 和 `relay-update.sh` 钉的版本），否则带 `~` 的 token 一律计为 `invalid`。
   - rescue 只在站点活着时拿得到新 token：站点停摆超过 token 有效期（30 天）后，最后写下的 token 过期，rescue 就连不上官方中继了，只剩直连地址可用。
+
+## 官方中继运维
+
+still.fail 和 monoid 各有自己的 Cloudflare Worker 中继和官方中继列表。云端自带的中继用 `RELAY_URL`，缺省为当前云的 `/relay`。外部中继由运营方登记到目标云的列表，部署机器本身不会登记。
+
+### 外部 iroh 中继
+
+1. 从主线 [relay workflow](../.github/workflows/relay.yml) 取已发布的 iroh 版本。自有 Linux 主机用 [relay-update.sh](../cloud/relay-update.sh) 更新。
+2. 从外部网络验证中继的 TLS 和 `/relay` WebSocket 升级。再用客户端完成一次中继连接。
+3. 在目标云的管理后台签发登记 token，也可用 `stillfail admin relays token`。token 只可用一次，有效期 24 小时。
+4. 在中继机器执行 [relay-enroll.sh](../cloud/relay-enroll.sh)。脚本把负载上报密钥写入权限为 `0600` 的 `/etc/iroh-relay/load.env`。
+5. 按 [relay-load.sh](../cloud/relay-load.sh) 的说明启用负载上报。用 `stillfail admin relays list` 确认登记，并在管理后台确认收到新样本。
+
+登记 token、负载上报密钥和客户端 relay token 各有用途。请勿把它们写进仓库或日志。
+
+### L4ES 托管的区域中继
+
+still.fail 云端管理中继列表，L4ES 管理区域中继的沙箱、镜像和端口。L4ES 控制面在 `cueboard-gamma-prod` 的 GKE `l4es` namespace。部署、镜像和控制面恢复步骤见 [L4ES GKE 指南](https://github.com/AFK-surf/l4h-sandbox/blob/main/deployments/gke-l4es/README.md)。
+
+1. 从 L4ES 服务记录确认镜像摘要、节点和公开端口。升级前确认镜像对象已发布且可下载。
+2. 逐台更新。保留服务数据盘上的 ACME 账号和 TLS 密钥。地址变化后，先核对证书覆盖新地址。
+3. 验证公网 WebSocket 和客户端中继连接。端点变化时再更新目标云的中继列表。
+
+故障时先按 L4ES 的状态和失败原因分流：
+
+| 现象 | 处理 |
+| --- | --- |
+| 恢复数据库后，沙箱停在 `stopping`，节点持续返回 `stale` | 按 L4ES 恢复指南核对生命周期版本。保留数据盘，等节点确认停机后再启动。 |
+| 系统镜像下载返回 `404` | 按服务绑定的摘要找原镜像，回填到该镜像配置的存储。保留数据盘。 |
+| 沙箱运行但公网无法升级 WebSocket | 检查公开端口、TLS 证书和中继进程。 |
+| 握手正常但管理后台没有新样本 | 检查负载上报的目标云和中继登记。 |
 
 ## 管理界面
 
