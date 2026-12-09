@@ -114,7 +114,7 @@ export const PARAMS: Record<string, string> = {
   "chat.mute": "muted:boolean thread:number",
   "chat.rename": "session?:string title?:string thread?:number",
   "chat.regenerateTitle": "thread:number",
-  "chat.selectionIntent": "thread:number selection:string messageTs?:string author?:string",
+  "chat.selectionIntent": "thread:number selection:string messageTs?:string author?:string model?:string runtime?:string",
   "chat.pin": "pinned?:boolean session:string",
   "chat.relayPlaces": "thread:number",
   "chat.relay": "thread:number connect?:string channel?:string link?:string note?:string join?:boolean",
@@ -648,7 +648,7 @@ function stationOp(name: string, params: unknown): Request | null {
     }
     case "chat.selectionIntent": {
       const thread = p.u64("thread");
-      return op("POST", () => `/threads/${thread}/selection-intent`, p.pick(["selection", "messageTs", "author"]), NONE);
+      return op("POST", () => `/threads/${thread}/selection-intent`, p.pick(["selection", "messageTs", "author", "model", "runtime"]), NONE);
     }
     case "chat.pin":
       return op(p.bool("pinned") ? "PUT" : "DELETE", () => `/sessions/${p.at("session")}/pin`, null, session("session"));

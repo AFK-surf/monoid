@@ -1157,7 +1157,7 @@ pub fn fixture_chat_call(f : Fixture, name : String, params : codec::Json) -> Op
     "chat.skills" => Some(Ok(fix_chat_skills(p)))
     "chat.selectionIntent" => {
       let picked = settings::text(Some(params), "selection")
-      Some(Ok(codec::Json::Object(collections::ordered_map_from_array([("intent", codec::Json::String("解释选中内容在当前对话里的含义")), ("reply", codec::Json::String("关于「" + picked + "」：这是由轻量模型结合当前对话上下文自动推断并生成的示例回复。")), ("model", codec::Json::String("claude-haiku-4-5"))]))),)
+      Some(Ok(codec::Json::Object(collections::ordered_map_from_array([("intent", codec::Json::String("解释选中内容在当前对话里的含义")), ("reply", codec::Json::String("关于「" + picked + "」：这是由轻量模型结合当前对话上下文自动推断并生成的示例回复。")), ("model", codec::Json::String("claude-sonnet-5")), ("effort", codec::Json::String("low")), ("tier", codec::Json::String("small"))]))),)
     }
     // (chat-cc: a thread its words are copied to ticked or not, as the core keeps it: with_cc reads it)
     // (chat-cc: a thread its words are copied to ticked or not, as the core keeps it: with_cc reads it)

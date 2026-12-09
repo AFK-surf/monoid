@@ -237,7 +237,7 @@ test "parity(selection-intent): rate_limit failover to next healthy profile skip
     stop,
     fn() -> Int64 { 1000L },
     50000000L,
-    fn(c : Candidate) -> Result[String, Attempt] {
+    fn(c : Candidate, _until : Int64) -> Result[String, Attempt] {
       tried.push(c.ip.p.id)
       if c.ip.p.id == "c1" {
         Err(attempt_failed("rate_limit", "hit limit"))
@@ -256,4 +256,195 @@ test "parity(selection-intent): rate_limit failover to next healthy profile skip
   }
   db.close()
   lrm_rm_dir(data)
+}
+
+test "parity(selection-intent): a chosen model is tried first, its automatic equal kept apart, and the reply says effort and tier" {
+  debug_assert(chosen_model("codex", "gpt-6.2") == Some(("codex", "gpt-6.2")), "valid choice")
+  debug_assert(chosen_model("devin", "gpt-6.2") is None, "a runtime not of the four is ignored")
+  debug_assert(chosen_model("", "gpt-6.2") is None && chosen_model("codex", "") is None, "one of the two alone is ignored")
+  let long = StringBuilder()
+  for _ in 0..<200 { long.write_string("x") }
+  for m in ["claude-opus-5-5[1m]", "openai/gpt-6-astra", "gpt-6:latest", long.to_string()] {
+    debug_assert(chosen_model("claude", m) == Some(("claude", m)), "accepted: " + m)
+  }
+  long.write_string("x")
+  for m in ["--foo", "-x", "a b", "\u{6a21}\u{578b}x", "a\u{3000}b", "a&b", "a\"b", "a%b", long.to_string(), ""] {
+    debug_assert(chosen_model("claude", m) is None, "refused: " + m)
+  }
+
+  let db = lrm_open_mem()
+  let data = lrm_tmp_dir("sel-intent-chosen")
+  let cfg_str =
+  "{\"profiles\":[" +
+  "{\"id\":\"p-claude\",\"name\":\"SubClaude\",\"home\":\"homes/p-claude\",\"runtimes\":[\"claude\"],\"models\":[\"claude-haiku-4-5\",\"claude-sonnet-4-6\"],\"access\":{\"kind\":\"subscription\"}}," +
+  "{\"id\":\"p-codex\",\"name\":\"SubCodex\",\"home\":\"homes/p-codex\",\"runtimes\":[\"codex\"],\"models\":[\"gpt-5.3-codex-mini\",\"gpt-6.2\"],\"disabledModels\":[\"gpt-6.2\"],\"access\":{\"kind\":\"subscription\"}}" +
+  "]}"
+  let cfg = match base_codec::json_parse(cfg_str) { Ok(j) => j; Err(_) => panic("cfg") }
+  let allow_all = fn(_ : String, _ : Option[String], _ : Option[String]) -> Bool { true }
+  let now = 1800000000000L
+  let rows = [ij_session_row("s1", "codex", "p-codex", "")]
+  let label = fn(c : Candidate) -> String { c.ip.p.id + ":" + c.runtime + ":" + c.model.unwrap_or("") + ":" + c.tier }
+
+  // 1. The chosen model first, an automatic candidate equal to it not tried again.
+  let chosen = pick_candidates_at(db, data, cfg, rows, Some("w1"), now, allow_all, chosen=chosen_model("codex", "gpt-5.3-codex-mini"))
+  debug_assert(label(chosen[0]) == "p-codex:codex:gpt-5.3-codex-mini:chosen", "chosen first: " + label(chosen[0]))
+  debug_assert(label(chosen[1]) == "p-claude:claude:claude-haiku-4-5:small", "then the automatic tiers")
+  // (its automatic equal stays, saying it is the chosen model, and is skipped once the chosen attempt was made)
+  let same : Array[Candidate] = []
+  for c in chosen { if c.ip.p.id == "p-codex" && c.model == Some("gpt-5.3-codex-mini") { same.push(c) } }
+  debug_assert(same.length() == 2 && same[0].chosen && !same[1].chosen && same[1].tier == "chosen", "automatic equal kept apart")
+
+  // 2. A chosen model no profile runs (turned off; no dsh profile) falls through to the automatic tiers.
+  for choice in [("codex", "gpt-6.2"), ("dsh", "deepseek-v4-flash")] {
+    let (rt, m) = choice
+    let auto = pick_candidates_at(db, data, cfg, rows, Some("w1"), now, allow_all, chosen=chosen_model(rt, m))
+    debug_assert(label(auto[0]) == "p-claude:claude:claude-haiku-4-5:small", "automatic first for " + rt)
+    for c in auto { debug_assert(c.tier != "chosen", "nothing chosen for " + rt) }
+  }
+
+  // 3. No small model: the fallback tier says so.
+  let plain_str = "{\"profiles\":[{\"id\":\"p-plain\",\"name\":\"Plain\",\"home\":\"homes/p-plain\",\"runtimes\":[\"claude\"],\"models\":[\"claude-sonnet-4-6\"],\"access\":{\"kind\":\"subscription\"}}]}"
+  let plain = match base_codec::json_parse(plain_str) { Ok(j) => j; Err(_) => panic("cfg") }
+  let fb = pick_candidates_at(db, data, plain, [ij_session_row("s2", "claude", "p-plain", "claude-sonnet-4-6")], Some("w1"), now, allow_all)
+  debug_assert(label(fb[0]) == "p-plain:claude:claude-sonnet-4-6:fallback", "fallback tier: " + label(fb[0]))
+
+  // 4. The reply says the effort the helper ran at and the tier.
+  let stop = host_runtime::CancelToken::new()
+  match run_intent_candidates(chosen, stop, fn() -> Int64 { 1000L }, 50000000L, fn(_c : Candidate, _u : Int64) -> Result[String, Attempt] { Ok("ok") }, fn(_c : Candidate, _a : Attempt) -> Unit { () }) {
+    Ok(ans) => debug_assert(field(ans, "model") == "gpt-5.3-codex-mini" && field(ans, "effort") == "low" && field(ans, "tier") == "chosen", "chosen reply")
+    Err(e) => panic("expected an answer, got: " + e)
+  }
+  match run_intent_candidates(fb, stop, fn() -> Int64 { 1000L }, 50000000L, fn(_c : Candidate, _u : Int64) -> Result[String, Attempt] { Ok("ok") }, fn(_c : Candidate, _a : Attempt) -> Unit { () }) {
+    Ok(ans) => debug_assert(field(ans, "effort") == "low" && field(ans, "tier") == "fallback", "fallback reply")
+    Err(e) => panic("expected an answer, got: " + e)
+  }
+  db.close()
+  lrm_rm_dir(data)
+}
+
+// Claude profiles running both Haiku and Opus, Poke asked for Opus; the chosen helper fails with `failure`, every
+// other answers. What was asked, in order, and the reply.
+fn ij_chosen_fails(ids : Array[String], failure : Attempt) -> (Array[String], base_codec::Json) {
+  let db = lrm_open_mem()
+  let data = lrm_tmp_dir("sel-intent-chosen-fails")
+  let entries : Array[String] = []
+  for id in ids {
+    entries.push("{\"id\":\"" + id + "\",\"runtime\":\"claude\",\"home\":\"homes/" + id + "\",\"access\":{\"kind\":\"subscription\"},\"models\":[\"claude-haiku-5-5\",\"claude-opus-5-5\"]}")
+  }
+  let cfg = match base_codec::json_parse("{\"profiles\":[" + entries.join(",") + "]}") { Ok(j) => j; Err(_) => panic("cfg") }
+  let allow_all = fn(_ : String, _ : Option[String], _ : Option[String]) -> Bool { true }
+  let cands = pick_candidates_at(db, data, cfg, [ij_session_row("s1", "claude", ids[0], "")], Some("w1"), 1800000000000L, allow_all, chosen=chosen_model("claude", "claude-opus-5-5"))
+  let asked : Array[String] = []
+  let stop = host_runtime::CancelToken::new()
+  let res = run_intent_candidates(
+    cands,
+    stop,
+    fn() -> Int64 { 1000L },
+    50000000L,
+    fn(c : Candidate, _until : Int64) -> Result[String, Attempt] {
+      asked.push(c.ip.p.id + ":" + c.model.unwrap_or("") + ":" + c.tier)
+      if c.chosen { Err(failure) } else { Ok("A network endpoint.") }
+    },
+    fn(_c : Candidate, _a : Attempt) -> Unit { () },
+  )
+  db.close()
+  lrm_rm_dir(data)
+  match res { Ok(ans) => (asked, ans); Err(e) => panic("expected an answer, got: " + e) }
+}
+
+test "parity(selection-intent): a chosen model that fails for its model leaves Poke to the small tier" {
+  let (asked, ans) = ij_chosen_fails(["c1"], attempt_failed("model", "no such model"))
+  debug_assert(asked.length() == 2 && asked[0] == "c1:claude-opus-5-5:chosen" && asked[1] == "c1:claude-haiku-5-5:small", "chosen, then haiku: " + asked.join(","))
+  debug_assert(field(ans, "model") == "claude-haiku-5-5" && field(ans, "tier") == "small" && field(ans, "effort") == "low", "small reply")
+}
+
+test "parity(selection-intent): a chosen model is tried once whatever profiles run it, and a failure not retried still leaves the small tier" {
+  let (asked, ans) = ij_chosen_fails(["c1", "c2", "c3"], attempt_failed("network", "down"))
+  debug_assert(asked.length() == 2 && asked[0] == "c1:claude-opus-5-5:chosen" && asked[1] == "c1:claude-haiku-5-5:small", "one chosen attempt: " + asked.join(","))
+  debug_assert(field(ans, "tier") == "small", "small reply")
+}
+
+test "parity(selection-intent): a chosen model's failure that passes a profile over still leaves that profile's small tier" {
+  let (asked, ans) = ij_chosen_fails(["c1"], attempt_failed("exited", "exited 1"))
+  debug_assert(asked.length() == 2 && asked[1] == "c1:claude-haiku-5-5:small", "same profile's haiku: " + asked.join(","))
+  debug_assert(field(ans, "tier") == "small", "small reply")
+}
+
+fn ij_claude_cfg(entries : Array[(String, String)]) -> base_codec::Json {
+  let out : Array[String] = []
+  for e in entries {
+    let (id, models) = e
+    out.push("{\"id\":\"" + id + "\",\"runtime\":\"claude\",\"home\":\"homes/" + id + "\",\"access\":{\"kind\":\"subscription\"},\"models\":[" + models + "]}")
+  }
+  match base_codec::json_parse("{\"profiles\":[" + out.join(",") + "]}") { Ok(j) => j; Err(_) => panic("cfg") }
+}
+
+test "parity(selection-intent): a model no profile lists gets no chosen attempt, and the one that lists it gets it" {
+  let db = lrm_open_mem()
+  let data = lrm_tmp_dir("sel-intent-listed")
+  let allow_all = fn(_ : String, _ : Option[String], _ : Option[String]) -> Bool { true }
+  let now = 1800000000000L
+  let opus = chosen_model("claude", "claude-opus-5-5")
+  // (a) Opus on a profile that lists Haiku alone: no chosen candidate, Haiku answers as the small tier.
+  let only_haiku = pick_candidates_at(db, data, ij_claude_cfg([("a", "\"claude-haiku-5-5\"")]), [ij_session_row("s1", "claude", "a", "")], Some("w1"), now, allow_all, chosen=opus)
+  for c in only_haiku { debug_assert(!c.chosen && c.tier != "chosen", "nothing chosen: " + c.ip.p.id + ":" + c.model.unwrap_or("")) }
+  let stop = host_runtime::CancelToken::new()
+  match run_intent_candidates(only_haiku, stop, fn() -> Int64 { 1000L }, 50000000L, fn(_c : Candidate, _u : Int64) -> Result[String, Attempt] { Ok("ok") }, fn(_c : Candidate, _a : Attempt) -> Unit { () }) {
+    Ok(ans) => debug_assert(field(ans, "model") == "claude-haiku-5-5" && field(ans, "tier") == "small", "small reply")
+    Err(e) => panic("expected an answer, got: " + e)
+  }
+  // (b) The chat's own profile A lists Haiku alone, B lists Opus: the chosen attempt goes to B.
+  let cfg = ij_claude_cfg([("a", "\"claude-haiku-5-5\""), ("b", "\"claude-haiku-5-5\",\"claude-opus-5-5\"")])
+  let both = pick_candidates_at(db, data, cfg, [ij_session_row("s1", "claude", "a", "")], Some("w1"), now, allow_all, chosen=opus)
+  debug_assert(both[0].chosen && both[0].ip.p.id == "b" && both[0].model == Some("claude-opus-5-5"), "chosen on b")
+  db.close()
+  lrm_rm_dir(data)
+}
+
+// A chosen helper that stalls until the deadline it is given, on a clock the test moves; then Haiku answers.
+fn ij_chosen_stalls(past_request : Bool) -> (Array[Int64], Result[base_codec::Json, String]) {
+  let db = lrm_open_mem()
+  let data = lrm_tmp_dir("sel-intent-chosen-stalls")
+  let cfg = ij_claude_cfg([("c1", "\"claude-haiku-5-5\",\"claude-opus-5-5\"")])
+  let allow_all = fn(_ : String, _ : Option[String], _ : Option[String]) -> Bool { true }
+  let cands = pick_candidates_at(db, data, cfg, [ij_session_row("s1", "claude", "c1", "")], Some("w1"), 1800000000000L, allow_all, chosen=chosen_model("claude", "claude-opus-5-5"))
+  db.close()
+  lrm_rm_dir(data)
+  let start = 1000L
+  let deadline = start + INTENT_TIMEOUT_US
+  let now : Array[Int64] = [start]
+  let untils : Array[Int64] = []
+  let stop = host_runtime::CancelToken::new()
+  let res = run_intent_candidates(
+    cands,
+    stop,
+    fn() -> Int64 { now[0] },
+    deadline,
+    fn(c : Candidate, until : Int64) -> Result[String, Attempt] {
+      untils.push(until)
+      if c.chosen {
+        now[0] = if past_request { deadline + 1L } else { until }
+        Err(attempt_timeout())
+      } else {
+        Ok("A network endpoint.")
+      }
+    },
+    fn(_c : Candidate, _a : Attempt) -> Unit { () },
+  )
+  (untils, res)
+}
+
+test "parity(selection-intent): a chosen model that does not answer in its own time leaves the small tier the rest of the request's" {
+  let (untils, res) = ij_chosen_stalls(false)
+  debug_assert(untils.length() == 2 && untils[0] == 1000L + CHOSEN_TIMEOUT_US && untils[1] == 1000L + INTENT_TIMEOUT_US, "chosen given 15 s, then the request's deadline")
+  match res {
+    Ok(ans) => debug_assert(field(ans, "model") == "claude-haiku-5-5" && field(ans, "tier") == "small", "small reply")
+    Err(e) => panic("expected an answer, got: " + e)
+  }
+}
+
+test "parity(selection-intent): the request's own deadline still ends Poke with a timeout" {
+  let (untils, res) = ij_chosen_stalls(true)
+  debug_assert(untils.length() == 1, "nothing tried after the deadline")
+  debug_assert(match res { Err(e) => e == "timeout"; Ok(_) => false }, "timeout")
 }

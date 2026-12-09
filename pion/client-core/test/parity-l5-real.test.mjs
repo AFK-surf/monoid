@@ -278,6 +278,8 @@ test("Gate #3: ops.ts request(name, params) 1:1 parity (target, method, path, bo
     ["station.switchToMonoid", {}],
     ["chat.selectionIntent", { station: "ws-1/st-1", thread: 3, selection: "abc", messageTs: "1.2", author: "lin" }],
     ["chat.selectionIntent", { station: "ws-1/st-1", thread: 3, selection: "abc" }],
+    ["chat.selectionIntent", { station: "ws-1/st-1", thread: 3, selection: "abc", messageTs: "1.2", model: "claude-haiku-4-5", runtime: "claude" }],
+    ["chat.selectionIntent", { station: "ws-1/st-1", thread: 3, selection: "abc", model: "gpt-5", runtime: null }],
     ["chat.selectionIntent", { station: "ws-1/st-1", selection: "abc" }],
     ["chat.skills", { station: "ws-1/st-1", session: "s/1 x" }],
     ["chat.skills", { station: "ws-1/st-1", runtime: "claude", preset: "p 1" }],

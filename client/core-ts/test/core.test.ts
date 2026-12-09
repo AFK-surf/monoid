@@ -1099,6 +1099,27 @@ test("a_screen_s_picture_size_is_kept_on_the_device", async () => {
   await host.settle();
   apply(host, values);
   assert.equal(v(values, 1).screenCodec, undefined);
+  // The model Poke asks: `<runtime> <model>`, a runtime of four, one space, a model of 1 to 200 ASCII characters that
+  // begins with a letter or digit; or none (the station chooses).
+  const goodPoke = ["claude claude-opus-5-5[1m]", "codex openai/gpt-6-astra", "dsh gpt-6:latest", `agy a${"m".repeat(199)}`];
+  for (const [i, pokeModel] of goodPoke.entries()) {
+    call(core, ui, 9101 + i, "prefs.set", { pokeModel });
+    await host.settle();
+    apply(host, values);
+    assert.equal(v(values, 1).pokeModel, pokeModel);
+  }
+  const badPoke = ["claude --foo", "claude -x", "claude a b", "claude \u6a21\u578bx", "claude a&b", 'claude a"b', `claude ${"m".repeat(201)}`, "claude ", "devin x", "claude  x", "claude", 7, true, {}];
+  for (const [i, pokeModel] of badPoke.entries()) {
+    call(core, ui, 9110 + i, "prefs.set", { pokeModel });
+    await host.settle();
+    assert.equal(host.takeEmitted().filter(([, m]) => "error" in m && m.id === 9110 + i).length, 1, JSON.stringify(pokeModel));
+  }
+  apply(host, values);
+  assert.equal(v(values, 1).pokeModel, goodPoke[3]);
+  call(core, ui, 9130, "prefs.set", { pokeModel: null });
+  await host.settle();
+  apply(host, values);
+  assert.equal(v(values, 1).pokeModel, undefined);
   // The mouse's buttons over it: off, or none (shown); nothing else.
   call(core, ui, 8, "prefs.set", { screenMouse: "off" });
   await host.settle();

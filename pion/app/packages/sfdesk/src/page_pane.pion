@@ -407,7 +407,7 @@ fn pane_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
     .Setting(.Appearance) =>
     made("appearance", fn(a, core, _here, _stint, frame, width) { sfpages::appearance_node(a, core, on_back=core.pop, frame=frame, width=width) })
     .Setting(.Experimental) =>
-    made("experimental", fn(a, core, _here, _stint, frame, width) { sfpages::experimental_node(a, core, on_back=core.pop, frame=frame, width=width) })
+    made("experimental", fn(a, core, here, _stint, frame, width) { sfpages::experimental_node(a, core, here, on_back=core.pop, frame=frame, width=width) })
     .Setting(.Projects) =>
     made("projects", fn(a, core, here, _stint, frame, width) { sfpages::projects_page_node(a, src, core, here(), on_back=core.pop, frame=frame, width=width) })
     .Setting(.Project(name)) =>

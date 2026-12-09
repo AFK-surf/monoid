@@ -119,7 +119,7 @@ fn setting_made(p : view::View, src : sfbase::Source, route : settings::Route, w
     .General => general_node(p, core, on_back=core.pop, frame=frame, width=width)
     .Network => network_node(p, core, on_back=core.pop, frame=frame, width=width)
     .Appearance => appearance_node(p, core, on_back=core.pop, frame=frame, width=width)
-    .Experimental => experimental_node(p, core, on_back=core.pop, frame=frame, width=width)
+    .Experimental => experimental_node(p, core, here, on_back=core.pop, frame=frame, width=width)
     .Projects => projects_page_node(p, src, core, here(), on_back=core.pop, frame=frame, width=width)
     .Project(name) => project_detail_page_node(p, src, core, here(), name, on_back=core.pop, frame=frame, width=width)
     .LocalStation => local_station_node(p, core, on_back=core.pop, frame=frame, width=width)
