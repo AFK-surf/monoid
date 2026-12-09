@@ -748,10 +748,20 @@ test "parity(state-question-reader): expired waiting timer does not clobber comm
   }
   retry_job.run_with_clock(fn() -> Int64 { clock_monotonic_us() / 1000L })
   debug_assert(busy_hits.load() == 1, "attempt 1 hit SQLITE_BUSY, attempt 2 succeeded")
-  let rep = match reply_ch.recv_timeout(1000L) { Ok(Some(r)) => r; _ => panic("missing retry reply") }
-  debug_assert(!rep.body.contains("isError") && rep.body.contains("Recorded state all_done."), "retry committed all_done: " + rep.body)
+  // Reply is withheld until the actor processes StateWriteDone (causal ordering before MID_TURN_WAITS / progress_post).
+  debug_assert(!(reply_ch.try_recv() is Ok(Some(_))), "retry reply must wait for actor StateWriteDone")
   // Timer expires in the window between worker commit and StateWriteDone: must not clobber all_done.
   debug_assert(poll_mid_turn_waits(db, owner, 806000L) == 0, "expired waiting timer must not steer after all_done committed")
+  // Drain the actor mailbox entry as actor.pion::run does: apply post-commit then deliver reply.
+  match owner.box.receive() {
+    Some(Request::StateWriteDone(k, tid, kd, ws, iw, sp, dseq, pseq, Some((done, rep_out)))) => {
+      apply_state_write_post_commit(owner, k, tid, kd, ws, iw, 806000L, sp, kd == "", decl_seq=dseq, progress_seq=pseq, db=Some(db))
+      let _ = done.send(rep_out)
+    }
+    _ => panic("expected StateWriteDone with pending reply on actor mailbox")
+  }
+  let rep = match reply_ch.recv_timeout(1000L) { Ok(Some(r)) => r; _ => panic("missing retry reply") }
+  debug_assert(!rep.body.contains("isError") && rep.body.contains("Recorded state all_done."), "retry committed all_done: " + rep.body)
   let decl_final = match db.first("SELECT declared FROM turns WHERE id='turn-race'", []) { Ok(Some(r)) => text_column(r, "declared"); _ => "" }
   debug_assert(decl_final == "all_done", "declared stays all_done: " + decl_final)
   // Late StateWriteDone(waiting) must not re-arm timer after all_done.
@@ -856,10 +866,51 @@ test "parity(v13-turn-seq): legacy v13 turns without state_seq/progress_seq auto
     on_busy: None,
   }
   retry_job.run_with_clock(fn() -> Int64 { clock_monotonic_us() / 1000L })
+  debug_assert(!(reply_ch.try_recv() is Ok(Some(_))), "legacy retry reply waits for actor StateWriteDone")
+  match owner.box.receive() {
+    Some(Request::StateWriteDone(k, tid, kd, ws, iw, sp, dseq, pseq, Some((done, rep_out)))) => {
+      apply_state_write_post_commit(owner, k, tid, kd, ws, iw, 20000L, sp, kd == "", decl_seq=dseq, progress_seq=pseq, db=Some(db))
+      let _ = done.send(rep_out)
+    }
+    _ => panic("expected StateWriteDone with pending reply on actor mailbox (legacy)")
+  }
   let rep = match reply_ch.recv_timeout(1000L) { Ok(Some(r)) => r; _ => panic("missing retry reply") }
   debug_assert(!rep.body.contains("isError") && rep.body.contains("recorded state all_done"), "StateWriteRetryJob migrated & committed: " + rep.body)
   let seq_row = match db.first("SELECT declared, state_seq, progress_seq FROM turns WHERE id='turn-legacy-retry'", []) { Ok(Some(r)) => r; _ => panic("turn-legacy-retry missing") }
   debug_assert(text_column(seq_row, "declared") == "all_done" && int_column(seq_row, "state_seq") == 1L && int_column(seq_row, "progress_seq") == 1L, "retry wrote declared + seq=1")
+
+  // 2b. Stopping-path boundaries for StateWriteRetryJob causal reply:
+  //     (i) queued StateWriteDone drained by refuse_stopping delivers the committed reply;
+  //     (ii) stopped mailbox (box.send == false) falls back to direct done.send immediately.
+  {
+    let stop_ch1 : Channel[host_http::Reply] = Channel::new(1)
+    let queued = Request::StateWriteDone(key, "turn-legacy-retry", "all_done", 0L, false, true, 1L, 1L, Some((host_http::Pending::waiting(stop_ch1), reply(200, "{\"ok\":1}"))))
+    refuse_stopping(queued)
+    let r1 = match stop_ch1.recv_timeout(1000L) { Ok(Some(r)) => r; _ => panic("refuse_stopping must deliver queued StateWriteDone reply") }
+    debug_assert(r1.status == 200 && r1.body == "{\"ok\":1}", "refuse_stopping preserved committed reply: " + r1.body)
+
+    let stopped_box_res : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(8)
+    let stopped_box = match stopped_box_res { Ok(b) => b; Err(e) => panic(e) }
+    stopped_box.stop()
+    let stop_ch2 : Channel[host_http::Reply] = Channel::new(1)
+    let stopped_job = StateWriteRetryJob::{
+      stop: host_runtime::CancelToken::new(),
+      data: dir,
+      session: key,
+      turn_id: "turn-legacy-retry",
+      post: false,
+      args_str: base_codec::json_stringify(base_codec::json_obj([("kind", base_codec::json_str("all_done")), ("done", base_codec::json_str("fallback"))])),
+      rid: "43",
+      box: stopped_box,
+      done: host_http::Pending::waiting(stop_ch2),
+      busy_wait_ms: 5000,
+      deadline_ms: 5000L,
+      on_busy: None,
+    }
+    stopped_job.run_with_clock(fn() -> Int64 { clock_monotonic_us() / 1000L })
+    let r2 = match stop_ch2.recv_timeout(1000L) { Ok(Some(r)) => r; _ => panic("stopped mailbox must fall back to direct reply") }
+    debug_assert(r2.status == 200 && !r2.body.contains("isError"), "stopped-mailbox fallback delivered committed reply: " + r2.body)
+  }
 
   // 3. Synchronous post_state_at (`allow_sync_prep=true`) auto-migrates and commits in a single call.
   reset_legacy_turns("turn-legacy-sync", "NULL")

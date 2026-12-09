@@ -73,7 +73,7 @@ pub enum Request {
   SubagentsCarried(SubagentsCarried)
   DeleteSessionDone(Int64, String, host_http::Reply)
   PostProgress(String, String, Bool)
-  StateWriteDone(String, String, String, Int64, Bool, Bool, Int64, Int64)
+  StateWriteDone(String, String, String, Int64, Bool, Bool, Int64, Int64, Option[(host_http::Pending, host_http::Reply)])
   PublishOverview
   CatalogRepriced(String)
   CatalogNewModels(String)

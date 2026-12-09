@@ -787,7 +787,13 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 None => match res { Ok(fh) => { let _ = fh.unlock() }; Err(_) => () }
               }
               Some(PostProgress(key, turn_id, is_prog)) => apply_post_progress(owner, key, turn_id, is_prog)
-              Some(StateWriteDone(key, turn_id, kind, wait_secs, is_watch, set_progress, decl_seq, progress_seq)) => apply_state_write_post_commit(owner, key, turn_id, kind, wait_secs, is_watch, owner.mono_ms(), set_progress, kind == "", decl_seq=decl_seq, progress_seq=progress_seq, db=Some(db))
+              Some(StateWriteDone(key, turn_id, kind, wait_secs, is_watch, set_progress, decl_seq, progress_seq, done_opt)) => {
+                apply_state_write_post_commit(owner, key, turn_id, kind, wait_secs, is_watch, owner.mono_ms(), set_progress, kind == "", decl_seq=decl_seq, progress_seq=progress_seq, db=Some(db))
+                match done_opt {
+                  Some((done, rep)) => { let _ = done.send(rep) }
+                  None => ()
+                }
+              }
               Some(PublishOverview) => {
                 // Only refresh agent-home skills off-actor when config.json actually changed.
                 let _ = skills_sync.maybe_sync(waits, data, owner.assets)

@@ -926,7 +926,7 @@ fn run_connect_post_job(w : World, job : ConnectPostJob) -> Unit {
                     } else {
                       if outcome.delivered_text || outcome.delivered_attachments_json.is_some() {
                         let pseq = persist_weixin_partial_outbound(w, job, outcome)
-                        if job.turn_id != "" && job.box.send(Request::StateWriteDone(job.session, job.turn_id, "", 0L, false, true, 0L, pseq)) { wake() }
+                        if job.turn_id != "" && job.box.send(Request::StateWriteDone(job.session, job.turn_id, "", 0L, false, true, 0L, pseq, None)) { wake() }
                       }
                       Err(outcome.error)
                     }

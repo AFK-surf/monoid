@@ -146,12 +146,24 @@ fn StateWriteRetryJob::run_with_clock(self : StateWriteRetryJob, now_fn : () -> 
     wdb.close()
     match res {
       Ok(body) => {
+        let rpc = RpcResult::{
+          jsonrpc: "2.0",
+          id: match base_codec::json_parse(self.rid) { Ok(v) => v; Err(_) => base_codec::json_null() },
+          result: body,
+        }
+        let rep = reply(200, rpc.to_json())
         if !(prop(body, "isError") is Bool(true)) {
           let decl_seq = if seq_out.length() > 0 { seq_out[0] } else { 0L }
           let prog_seq = if seq_out.length() > 1 { seq_out[1] } else { 0L }
-          if self.box.send(Request::StateWriteDone(self.session, self.turn_id, kind, raw_secs, is_watch, field(args, "withdraw") == "", decl_seq, prog_seq)) {
+          // Deliver the HTTP 200 strictly through the actor after `apply_state_write_post_commit`
+          // arms/cancels `MID_TURN_WAITS` and updates `progress_post`, falling back to direct send
+          // only if the actor mailbox has already stopped.
+          if self.box.send(Request::StateWriteDone(self.session, self.turn_id, kind, raw_secs, is_watch, field(args, "withdraw") == "", decl_seq, prog_seq, Some((self.done, rep)))) {
             wake()
+            return
           }
+          let _ = self.done.send(rep)
+          return
         }
         reply_body = Some(body)
         break

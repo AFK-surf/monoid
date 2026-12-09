@@ -251,7 +251,7 @@ fn notify_connect_post_committed(job : ConnectPostJob, out : ConnectPostCommitte
     Num(n, _) if n > 0.0 => clamp_wait_seconds(n)
     _ => if is_watch { WATCH_WAIT_SECONDS } else { 0L }
   }
-  if job.box.send(Request::StateWriteDone(job.session, job.turn_id, eff_kind, raw_secs, is_watch, true, out.decl_seq, out.progress_seq)) {
+  if job.box.send(Request::StateWriteDone(job.session, job.turn_id, eff_kind, raw_secs, is_watch, true, out.decl_seq, out.progress_seq, None)) {
     wake()
   }
 }
