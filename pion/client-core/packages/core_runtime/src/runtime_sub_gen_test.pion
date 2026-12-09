@@ -65,7 +65,7 @@ test "runtime: a have said under another authGen or conn is not taken, under the
 test "runtime: handshaked calls stamp conn and authGen on both core and runtime replies while client.syncAuth stays unadorned" {
   let h = Harness::new()
   let sess = signed_in_session(h)
-  g_session[0] = Some(sess)
+  set_current_session(Some(sess))
   read_me(h, sess)
   answer_me(h, [IT_WS1])
   answer_workspace(h, IT_WS1, [IT_ST1])
@@ -157,5 +157,5 @@ test "runtime: handshaked calls stamp conn and authGen on both core and runtime 
   rsg_must(frames71[0].contains("\"login_expired\"") && frames71[0].contains("\"conn\":" + conn.to_string()) && frames71[0].contains("\"authGen\":" + (ag + 3).to_string()), "on_stop reply stamped from slot A: " + frames71[0])
   rsg_must(sess.core.peek_call_wire_gen(71L).is_none(), "slot A released id=71 on target slot stop")
   rsg_must(slot_b.core.peek_call_wire_gen(71L).is_some(), "slot B kept its own id=71 untouched")
-  g_session[0] = None
+  set_current_session(None)
 }

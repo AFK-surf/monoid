@@ -227,7 +227,7 @@ fn start_runtime(dir : String, origin : String, beta : Bool = false, comma : Opt
   }
   let installed = rt.now()
   client_startup_step(sess, "ms.install", installed - db_ready)
-  g_session[0] = Some(sess)
+  set_current_session(Some(sess))
   // `secure.*` (src/secure.pion): values kept under `<dir>/secure` (or the system's store), answered on this thread.
   if !secure_open(dir) {
     log_runtime_warn("secure.* unavailable: data directory not named")

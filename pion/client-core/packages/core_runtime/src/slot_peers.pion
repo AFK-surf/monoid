@@ -52,23 +52,15 @@ fn shadow_frame(j : String) -> Option[String] {
   None
 }
 
-/// Whether a shadow's frame is being said again now (one the primary held a moment after it was promoted says nothing
-/// more of it).
-let g_shadow_saying : Array[Bool] = [false]
-
-/// While a device call is told to the other slots before the primary answers it (`route_request`): the topics their
-/// shadows said changed, said again by the primary once it answered (`shadow_release`), never a value made between.
-let g_shadow_holding : Array[Bool] = [false]
-let g_shadow_held : Map[String, Bool] = Map::new()
-
 fn shadow_hold() -> Unit {
-  g_shadow_holding[0] = true
+  ensure_worker_root().shadow_holding = true
 }
 
 fn shadow_release(dev : RuntimeSession) -> Unit {
-  g_shadow_holding[0] = false
-  let names = g_shadow_held.keys()
-  g_shadow_held.clear()
+  let root = ensure_worker_root()
+  root.shadow_holding = false
+  let names = root.shadow_held.keys()
+  root.shadow_held.clear()
   for name in names {
     if !dev.stopped {
       emit_topic_refresh(dev, name)
@@ -78,18 +70,19 @@ fn shadow_release(dev : RuntimeSession) -> Unit {
 
 /// A frame said to a shadow subscription: the primary's subscriptions to that topic said again (`emit_wire`).
 fn shadow_said(name : String) -> Unit {
-  if g_shadow_holding[0] {
-    g_shadow_held.set(name, true)
+  let root = ensure_worker_root()
+  if root.shadow_holding {
+    root.shadow_held.set(name, true)
     return
   }
-  if g_shadow_saying[0] {
+  if root.shadow_saying {
     return
   }
-  match g_session[0] {
+  match root.session {
     Some(dev) => if !dev.stopped {
-      g_shadow_saying[0] = true
+      root.shadow_saying = true
       emit_topic_refresh(dev, name)
-      g_shadow_saying[0] = false
+      root.shadow_saying = false
     }
     None => ()
   }

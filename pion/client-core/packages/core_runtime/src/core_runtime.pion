@@ -62,22 +62,24 @@ fn emit_wire(json_text : String, payload : Option[Bytes] = None, answers : Bool 
     }
     None => ()
   }
-  match g_session[0] {
-    Some(sess) if answers && sess.slots.calls.length() > 0 && (json_text.contains("\"ok\":") || json_text.contains("\"error\":")) =>
-    match base_codec::json_parse(json_text) {
-      base_codec::JsonParseResult::Ok(j) =>
-      if base_codec::json_get(j, "ok").is_some() || base_codec::json_get(j, "error").is_some() {
-        match base_codec::json_get(j, "id") {
-          Some(base_codec::Json::Num(n, repr)) => {
-            let cid = match base_codec::parse_int64_str(repr) { Some(v) => v; None => n.to_int64() }
-            forget_finished_call(slot_dev(sess), cid)
+  if answers && (json_text.contains("\"ok\":") || json_text.contains("\"error\":")) {
+    match current_session() {
+      Some(sess) if sess.slots.calls.length() > 0 =>
+      match base_codec::json_parse(json_text) {
+        base_codec::JsonParseResult::Ok(j) =>
+        if base_codec::json_get(j, "ok").is_some() || base_codec::json_get(j, "error").is_some() {
+          match base_codec::json_get(j, "id") {
+            Some(base_codec::Json::Num(n, repr)) => {
+              let cid = match base_codec::parse_int64_str(repr) { Some(v) => v; None => n.to_int64() }
+              forget_finished_call(slot_dev(sess), cid)
+            }
+            _ => ()
           }
-          _ => ()
         }
+        _ => ()
       }
       _ => ()
     }
-    _ => ()
   }
   let jb = json_text.to_bytes()
   let jptr = bytes_data_ptr(jb)
@@ -147,7 +149,7 @@ fn admit_call(sess : RuntimeSession, raw : base_codec::Json, id : Int64, call_na
 /// non-blockingly drains `shell_native` completions, advances `effect::Runtime` ready fibers/timers,
 /// emits live `FrameOutbox` deltas, and returns the relative delay in ms until the next timer (`-1` if none).
 pub extern "C" fn pion_core_runtime_on_wake() -> Int64 {
-  match g_session[0] {
+  match current_session() {
     None => (-1).to_int64()
     Some(sess) => {
       let mut next_due = drain_and_emit(sess)
@@ -228,7 +230,7 @@ pub extern "C" fn pion_core_runtime_send(
   bytes : Ptr,
   blen : Int64,
 ) -> Unit {
-  let sess = match g_session[0] {
+  let sess = match current_session() {
     Some(s) => s
     None => {
       emit_fatal("core runtime not started")
@@ -336,8 +338,8 @@ fn deliver_request(sess : RuntimeSession, raw : base_codec::Json, req : protocol
 /// Stop the Pion `ClientCore`, `CloudSync`, all `MeshStationTransport` instances,
 /// close SQLite, and stop the native Rust shell handle cleanly.
 pub extern "C" fn pion_core_runtime_stop() -> Unit {
-  match g_session[0] {
+  match current_session() {
     Some(sess) => stop_runtime_session(sess)
-    None => ()
+    None => clear_worker_root()
   }
 }

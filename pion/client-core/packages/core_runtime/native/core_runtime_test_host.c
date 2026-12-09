@@ -13,6 +13,7 @@
 //   read back by `pion_rt_test_listen_answered`.
 
 #include "core_former_file.h"
+#include "core_worker_slot.h"
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>

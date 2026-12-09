@@ -750,7 +750,7 @@ fn promote_slot(old : RuntimeSession, next : RuntimeSession) -> Unit {
   }
   set.others.push(old)
   set.primary = Some(next)
-  g_session[0] = Some(next)
+  set_current_session(Some(next))
   // (what the device reads once: what changed in still.fail, the approving face to face endpoint; every account's
   // workspaces said by it)
   wire_workspaces_merge(next)
