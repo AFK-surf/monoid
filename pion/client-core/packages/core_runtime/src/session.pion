@@ -307,8 +307,9 @@ fn take_account_routes(sess : RuntimeSession) -> AccountRoutes {
     transports.push(sess.mesh_transports[addr])
   }
   sess.mesh_transports.clear()
-  // (the stations' one mesh is the device's: let go of with the last account's routes alone)
-  let mesh = if all_slots(sess).length() > 1 { None } else { take_station_mesh(sess) }
+  // (the stations' one mesh is the device's: let go of with the last account's routes alone, the primary's, never by a
+  // slot let go of beside it, which no longer counts itself among the slots and would take the mesh the primary runs on)
+  let mesh = if !is_primary_slot(sess) || all_slots(sess).length() > 1 { None } else { take_station_mesh(sess) }
   AccountRoutes::{ transports, hub: take_hub_pool(sess), mesh }
 }
 
@@ -646,7 +647,14 @@ fn persist_accounts_doc(db : sql::Sql, core : sync::ClientCore) -> Unit {
   )
 }
 
-/// Refresh every runtime topic an account mount, switch or sign-out changes.
+/// Refresh every runtime topic an account mount, switch or sign-out changes: with them the device's prefs and the
+/// vaults, which are read of the database mounted, so a sign-out the cloud forced (a `401`, the session gone) that
+/// leaves the signed-out database in its place says them again as a mount does.
 fn emit_account_switch_refresh(sess : RuntimeSession) -> Unit {
   emit_refresh_for(sess, sync::RefreshCause::AccountSwitch)
+  emit_topic_refresh(sess, "prefs")
+  emit_topic_refresh(sess, "vaults")
+  // (the pages of a workspace no account reaches now refused, those one reaches again taken up: `workspaceError` read
+  // again as the accounts change, one running or several)
+  slots_accounts_moved(sess)
 }

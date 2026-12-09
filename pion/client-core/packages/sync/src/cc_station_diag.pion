@@ -123,6 +123,9 @@ pub fn ClientCore::recause_station_links(self : ClientCore) -> Unit {
           t.name == "stationDiag" && topic_text(t, "station") == st
         })
         self.refresh_link_surface_subs(st)
+        if !self.links_recaused.contains(st) {
+          self.links_recaused.push(st)
+        }
       }
       None => ()
     }
@@ -297,32 +300,44 @@ pub fn ClientCore::note_station_link(self : ClientCore, st : String, state : Con
 
 /// Incrementally refresh active router subscriptions whose output reflects `st`'s link state (`Delta` when keyed/diffable).
 fn ClientCore::refresh_link_surface_subs(self : ClientCore, st : String) -> Unit {
-  let st_ws = self.resolve_station_workspace(st)
-  for tname in ["chat", "chatRow", "station"] {
-    let pairs = self.router.refresh_topic_with_topics(tname, include=fn(t : protocol::Topic) -> Bool {
-      topic_text(t, "station") == st
-    })
+  for told in self.link_surface_refresh(st) {
+    let (tname, only) = told
+    let pairs = self.router.refresh_topic_with_topics(tname, include=only)
     for i in 0..<pairs.length() {
       let (topic, ev) = pairs[i]
       let (j, b) = self.encode_sub_event(topic, ev)
       self.emit_wire_out(j, bytes=b)
     }
   }
-  // (and every page of its workspace that says what its stations' links are, as each reads `link` in `views.ts`)
+}
+
+/// The pages that say how station `st` is reached, each with which of its subscriptions: the station's own (its chats,
+/// rows and page) and every page of its workspace that says what its stations' links are, as each reads `link` in
+/// `views.ts`.
+pub fn ClientCore::link_surface_refresh(self : ClientCore, st : String) -> Array[(String, (protocol::Topic) -> Bool)] {
+  let st_ws = self.resolve_station_workspace(st)
+  let out : Array[(String, (protocol::Topic) -> Bool)] = []
+  for tname in ["chat", "chatRow", "station", "stationDiag"] {
+    out.push((tname, fn(t : protocol::Topic) -> Bool { topic_text(t, "station") == st }))
+  }
   for tname in [
     "chats", "stations", "chatSearch", "newChat", "profiles", "profile", "profilesOverview", "modelCache", "connects", "usage",
     "usageWorkload", "agentRates", "fleet", "stationUpdates", "longJobs", "archive", "search",
   ] {
-    let pairs = self.router.refresh_topic_with_topics(tname, include=fn(t : protocol::Topic) -> Bool {
+    out.push((tname, fn(t : protocol::Topic) -> Bool {
       let sc = topic_text(t, "scope")
       sc == "" || sc == st_ws || sc == "all"
-    })
-    for i in 0..<pairs.length() {
-      let (topic, ev) = pairs[i]
-      let (j, b) = self.encode_sub_event(topic, ev)
-      self.emit_wire_out(j, bytes=b)
-    }
+    }))
   }
+  out
+}
+
+/// The stations whose down cause moved since last asked (`recause_station_links`: the cloud's socket went or came),
+/// taken: what a runtime holding subscriptions of its own tells them again (`link_surface_refresh`).
+pub fn ClientCore::take_links_recaused(self : ClientCore) -> Array[String] {
+  let out = self.links_recaused.copy()
+  self.links_recaused.clear()
+  out
 }
 
 /// `st`'s link as its stream said it (`told`), none where it said nothing yet.

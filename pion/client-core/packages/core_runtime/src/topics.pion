@@ -31,6 +31,18 @@ fn emit_refresh_for(
   }
 }
 
+/// The account's default `(station, workspace)` moved while it stays mounted (the device's workspace in view taken up
+/// late, `/v1/me` or `device/prefs` read after the mount): the pages of both workspaces read again, as what lists the
+/// default station's chats and links reads it (`refresh_chats_headers`), where a mount says everything again.
+fn rebind_default_told(sess : RuntimeSession, st : String, ws : String) -> Unit {
+  let prev = sess.core.workspace
+  sess.core.rebind_default_station(st, ws, preserve_prev=true)
+  emit_refresh_for(sess, sync::RefreshCause::CloudCommit, workspace=Some(ws))
+  if prev != ws {
+    emit_refresh_for(sess, sync::RefreshCause::CloudCommit, workspace=Some(prev))
+  }
+}
+
 /// Reconcile only pages that can read an effective /v1/me change. Aggregate topics read every owned workspace.
 fn emit_me_changes(sess : RuntimeSession) -> Unit {
   let changes = sess.core.take_cloud_me_changes()
@@ -39,7 +51,13 @@ fn emit_me_changes(sess : RuntimeSession) -> Unit {
   }
   // (another account's workspaces moved: their owners decided again, `recomputeOwners`)
   slots_changed(sess)
-  if changes.workspaces.length() == 0 { return }
+  if changes.workspaces.length() == 0 {
+    // (the list is said `loaded` once a `/v1/me` of the account committed, whatever it held: an account in no
+    // workspace, or one whose list came the same as kept, is said loaded now, never left loading; `workspaces.ts`
+    // reads `me` as it changes)
+    emit_topic_refresh(sess, "workspaces")
+    return
+  }
   for name in sync::topics_for_refresh(sync::RefreshCause::CloudCommit) {
     emit_topic_refresh(sess, name, only=fn(topic : protocol::Topic) -> Bool {
       if topic.name == "joinable" || topic.name == "workspaces" { return true }
@@ -50,6 +68,9 @@ fn emit_me_changes(sess : RuntimeSession) -> Unit {
       }
     })
   }
+  // (the workspace switcher's marks are made of the workspace list too: `views.ts` `#marksSourcesMap` watches
+  // `workspaces`, so a workspace joined, left or renamed by `/v1/me` is said there at once, not at its view's next read)
+  emit_topic_refresh(sess, "workspaceMarks")
 }
 
 /// One turn of the former records' import, for every account's database the pool holds (once a wake, by the primary):
@@ -122,6 +143,11 @@ fn emit_topic_refresh(
   only : (protocol::Topic) -> Bool = fn(_topic) { true },
   deferred_only : Bool = false,
 ) -> Unit {
+  // (a slot let go of says nothing more, whatever answer of before reaches it: what it held is another's, or
+  // waiting, now)
+  if sess.stopped {
+    return
+  }
   // (every account's entries are the primary's to say: `merge_workspaces`, `adb_value`)
   if (topic_name == "workspaces" || topic_name == "accounts" || topic_name == "adbShare") && !is_primary_slot(sess) {
     emit_topic_refresh(slot_dev(sess), topic_name)

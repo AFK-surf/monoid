@@ -3433,6 +3433,8 @@ jobs:
             node pion/client-core/scripts/gen-math-font.mjs --check
             # (the Hub OPEN contract the core's test holds its frames to, as the fixture the station's test sends)
             node pion/client-core/scripts/gen-hub-open-contract.mjs --check
+            # (what each page of a workspace no account reaches is told, as the TypeScript core's test says it is)
+            node pion/client-core/scripts/gen-unreached-topics.mjs --check
             # (the bench's own checks: a figure not measured fails it, never a green median of what was)
             node pion/client-core/scripts/core-perf-bench.mjs --self-test
             cc -O2 -Wall -Wextra -Werror pion/client-core/packages/core_runtime/native/core_secure_posix_test.c -lpthread -o "$RUNNER_TEMP/core_secure_posix_test"

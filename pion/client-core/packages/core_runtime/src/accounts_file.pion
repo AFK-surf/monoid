@@ -244,6 +244,19 @@ fn sync_mem_accounts_from_list(
   if added && dev.comma.is_none() {
     dev.core.push_accounts_changed()
   }
+  // (an account gone from the list is no longer waited for: the pages of a workspace no account left reaches are
+  // refused now that every one of them answered, `refuse_unreached_held`)
+  let mut removed = false
+  for sub in before {
+    let mut kept = false
+    for a in sess.accounts {
+      if a.sub == sub { kept = true }
+    }
+    if !kept { removed = true }
+  }
+  if removed && !dev.stopped && !dev.slots.reowning {
+    refuse_unreached_held(dev)
+  }
 }
 
 /// Each account signed in here and its picture, as `asks.ts` `follow` reads them.
