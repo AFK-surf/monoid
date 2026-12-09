@@ -84,7 +84,7 @@ fn person_words_node(v : view::View, m : () -> sfbase::Message, found? : () -> A
     .runs_marks(.By(marks), loc="src/sfpages/message_words_node.pion@stillfail")
     // (what a go-to brings before the eyes in them, where they have it: sought_part)
     .sought(fn() { collections::opt_map(sf::sought_part(runs(), found_now(), lit().0), fn(r) { ui::runs_piece(w, r.0, r.1) }) })
-    // (how they are set, all from the theme: one binding for the three)
+    // (how they are set, all from the theme: one binding for the four)
     .sets_together(fn() {
       let t = sf::theme()
       let base = ui::style_words(t.t.words)
@@ -102,8 +102,8 @@ fn person_words_node(v : view::View, m : () -> sfbase::Message, found? : () -> A
         pressed: if on_p { sf::alpha(t.p.on_primary, 0.22) } else { view::runs_plain.pressed },
         words: true,
       }
-      (look, rlook, if on_p { t.p.on_primary } else { ui::style_ink(t.t.words) })
-    }, fn(s) { w.words_look(.Is(s.0), loc="src/sfpages/message_words_node.pion@stillfail").runs_look(.Is(s.1), loc="src/sfpages/message_words_node.pion@stillfail").ink(.Is(s.2), loc="src/sfpages/message_words_node.pion@stillfail") |> ignore })
+      (look, rlook, if on_p { t.p.on_primary } else { ui::style_ink(t.t.words) }, if on_p { sf::alpha(t.p.on_primary, 0.30) } else { 0L })
+    }, fn(s) { w.words_look(.Is(s.0), loc="src/sfpages/message_words_node.pion@stillfail").runs_look(.Is(s.1), loc="src/sfpages/message_words_node.pion@stillfail").ink(.Is(s.2), loc="src/sfpages/message_words_node.pion@stillfail").runs_picked_ink(.Is(s.3), loc="src/sfpages/message_words_node.pion@stillfail") |> ignore })
     |> ignore
   }, loc="src/sfpages/message_words_node.pion@stillfail")
   // (its links pressed, each held for its menu, and their cards where `cards` says them: made once it has a link)
