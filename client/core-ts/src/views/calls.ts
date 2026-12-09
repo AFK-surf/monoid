@@ -694,10 +694,12 @@ export class ViewCalls {
         const pending = local.pendingThread(c.station, c.session);
         if (typeof pending === "number") return handlers.chatDiscard!(inner, { kind: "chatDiscard", station: c.station, thread: pending, id: c.id }, progress, at, ctx);
         else if (pending === null) {
-          local.pendingDiscard(c.session, c.id);
+          const uploads = local.pendingDiscard(c.session, c.id);
+          if (uploads.length > 0) inner.composers.release(uploads);
           this.#takeTrace(c.id)?.failed();
         } else if (local.firstWaits(c.station, c.session)) {
-          local.firstDiscard(c.station, c.session, c.id);
+          const uploads = local.firstDiscard(c.station, c.session, c.id);
+          if (uploads.length > 0) inner.composers.release(uploads);
           this.#takeTrace(c.id)?.failed();
         } else return Effect.fail(CoreError.invalid(t("core-misc.call.no_chat")));
         return Effect.succeed(null);

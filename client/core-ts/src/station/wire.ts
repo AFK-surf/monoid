@@ -107,6 +107,8 @@ export interface StationWire {
   hubOnline?(station: StationAddr): Effect.Effect<boolean>;
   /// Trims or updates open Hub WebSockets when the set of linked workspaces changes (e.g. `otherWorkspaces` off).
   reconcileWorkspaces?(): void;
+  /// Notifies the wire of a global `client.wake` (network change, retry, or resume after sleep/background).
+  noteWake?(suspect: boolean, checks: boolean): void;
   /// A preview page's WebSocket. Only the mesh carries one.
   socket?(station: StationAddr, head: RequestHead): Effect.Effect<WireSocket, CoreError, Scope.Scope>;
   /// A view of one of the station's screens: the head line carries `screen`, and the stream

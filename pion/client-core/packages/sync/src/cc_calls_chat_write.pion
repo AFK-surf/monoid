@@ -56,7 +56,7 @@ fn ClientCore::write_refused(self : ClientCore, station : String) -> Option[prot
   }
   let ws = self.membership.station_workspace(station, fallback_ws=self.workspace)
   if ws.length() > 0 && self.membership.has_pending_auth_confirm(ws) {
-    return Some(ClientCore::pending_confirm_err())
+    return Some(ClientCore::pending_confirm_err(lang=self.lang))
   }
   None
 }
@@ -533,15 +533,15 @@ fn ClientCore::call_decision_reply(self : ClientCore, id : Int64, params : base_
 }
 
 /// Archive a chat created locally before its station has given it a session.
-fn ClientCore::archive_local_chat(self : ClientCore, id : Int64, params : base_codec::Json) -> Option[protocol::CoreEvent] {
+fn ClientCore::archive_local_chat(self : ClientCore, id : Int64, params : base_codec::Json) -> Option[Option[protocol::CoreEvent]] {
   let key = proto_str(params, "session").unwrap_or("")
   if !key.starts_with(PENDING_PREFIX) { return None }
   let st = match self.call_station_param(params) {
     Ok(station) => station
-    Err(e) => return Some(protocol::CoreEvent::Err(id, e))
+    Err(e) => return Some(Some(protocol::CoreEvent::Err(id, e)))
   }
   match self.write_refused(st) {
-    Some(e) => return Some(protocol::CoreEvent::Err(id, e))
+    Some(e) => return Some(Some(protocol::CoreEvent::Err(id, e)))
     None => ()
   }
   let archived = j_bool(params, "archived")
@@ -551,28 +551,29 @@ fn ClientCore::archive_local_chat(self : ClientCore, id : Int64, params : base_c
       match op.made {
         Some((session, thread)) => {
           let target = j_set_field(j_set_field(params, "session", base_codec::json_str(session)), "thread", base_codec::json_int(thread))
-          return match self.perform_op("chat.archive", target, chat_id=session) {
-            Ok(op_id) => Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([("opId", base_codec::json_int(op_id))]), None))
-            Err(msg) => Some(protocol::CoreEvent::Err(id, invalid_params(msg)))
+          return match ops_request("chat.archive", target) {
+            OpResult::Ok(req) => Some(self.call_overlay_op(id, "chat.archive", "chat.archive", target, req, st, session))
+            OpResult::Invalid(msg) => Some(Some(protocol::CoreEvent::Err(id, invalid_params(msg))))
+            OpResult::Unknown => Some(Some(protocol::CoreEvent::Err(id, invalid_params("unknown op: chat.archive"))))
           }
         }
         None => ()
       }
       if op.making {
-        return Some(protocol::CoreEvent::Err(id, invalid_params(i18n::tr(self.lang, "core-misc.call.pending_making"))))
+        return Some(Some(protocol::CoreEvent::Err(id, invalid_params(i18n::tr(self.lang, "core-misc.call.pending_making")))))
       }
       if archived {
         match self.local_outbox.give_up_pending(op) {
-          sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
+          sql::SqlResult::Err(e) => return Some(Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() })))
           sql::SqlResult::Ok(_) => self.rows_memo.invalidate_station(st)
         }
       }
     }
     _ => {
       if !archived {
-        return Some(protocol::CoreEvent::Err(id, invalid_params(i18n::tr(self.lang, "core-misc.call.pending_gone"))))
+        return Some(Some(protocol::CoreEvent::Err(id, invalid_params(i18n::tr(self.lang, "core-misc.call.pending_gone")))))
       }
     }
   }
-  Some(protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
+  Some(Some(protocol::CoreEvent::Ok(id, base_codec::json_null(), None)))
 }

@@ -102,6 +102,7 @@ pub struct ChangingOverlay {
   /// goes now, its link up (`release_held`).
   pub mut held : Bool
   mut releasing : Bool
+  mut on_done : Option[(Result[base_codec::Json, protocol::CoreError]) -> Unit]
 }
 
 pub struct LocalOutbox {
@@ -266,6 +267,7 @@ pub fn LocalOutbox::switch_db(self : LocalOutbox, new_db : sql::Sql) -> Unit {
   }
   for i in 0..<self.queued_overlays.length() {
     self.station_epochs.set(self.queued_overlays[i].station, self.station_epoch(self.queued_overlays[i].station))
+    finish_overlay_done(self.queued_overlays[i], Err(signed_out_error(self.lang)))
   }
   self.first_sends.clear()
   self.first_stations_read.clear()
@@ -398,6 +400,8 @@ pub fn LocalOutbox::clear_station(self : LocalOutbox, station : String) -> Unit 
   for i in 0..<self.queued_overlays.length() {
     if self.queued_overlays[i].station != station {
       kept_ovs.push(self.queued_overlays[i])
+    } else {
+      finish_overlay_done(self.queued_overlays[i], Err(protocol::CoreError::{ code: "auth_stale", message: i18n::tr(self.lang, "core-misc.auth.stale") }))
     }
   }
   self.queued_overlays.clear()
@@ -663,6 +667,7 @@ fn LocalOutbox::load_pending_and_changing(self : LocalOutbox) -> Unit {
               done_rev: match done { Some(j) => Some(proto_int(j, "rev").unwrap_or(0)); None => None },
               held: j_bool(cj, "held"),
               releasing: false,
+              on_done: None,
             })
           }
         }

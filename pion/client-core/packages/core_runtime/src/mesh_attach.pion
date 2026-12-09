@@ -431,6 +431,9 @@ fn runtime_attach_mesh_station(
     serving_link_getter=Some(fn() -> (Int, Int64) { ctrl.live_link_identity() }),
     // (a part of a file read as it comes, a view's stream both ways: over the same link)
     streams=Some(wrapped.streams()),
+    upload_wrote_k=Some(fn(method_name : String, path : String, headers : Array[(String, String)], body : Bytes, wrote : (Int) -> Unit, k : (effect::Exit[sync::HttpReply]) -> Unit) -> Unit {
+      wrapped.request_wrote_k(method_name, path, headers, body, wrote, k)
+    }),
     event_stream=Some(record_station_events(wrapped.event_stream(), target_st, sm.inbound())),
     mesh_lock_retry_at=Some(fn() -> Option[Int64] { ctrl.ordinary_lock_retry_at() }),
     hub_alive=Some(fn() -> Bool { wrapped.hub_alive() }),

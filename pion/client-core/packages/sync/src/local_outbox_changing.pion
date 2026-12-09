@@ -10,10 +10,21 @@
 
 import "base_codec"
 import "effect"
+import "protocol"
 import "shell"
 import "sql"
 import "store"
 import "views"
+
+fn finish_overlay_done(ov : ChangingOverlay, res : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+  match ov.on_done {
+    Some(cb) => {
+      ov.on_done = None
+      cb(res)
+    }
+    None => ()
+  }
+}
 
 fn is_chat_row_changing_op(kind : String) -> Bool {
   kind == "chat.rename" || kind == "rename" ||
@@ -21,7 +32,8 @@ fn is_chat_row_changing_op(kind : String) -> Bool {
   kind == "chat.archive" || kind == "chat.unarchive" || kind == "archive" ||
   kind == "chat.keep" || kind == "keep" ||
   kind == "chat.hide" || kind == "hide" ||
-  kind == "chat.mute" || kind == "mute"
+  kind == "chat.mute" || kind == "mute" ||
+  kind == "decision.dismiss" || kind == "decision.close"
 }
 
 fn overlay_lane_key(st : String, op_kind : String, path : String, target_id : String) -> String {
@@ -625,6 +637,7 @@ pub fn LocalOutbox::apply_op(
   op_kind : String,
   station : Option[String] = None,
   send_after_restore : Option[String] = None,
+  on_done : Option[(Result[base_codec::Json, protocol::CoreError]) -> Unit] = None,
 ) -> sql::SqlResult[Int] {
   match self.keep_refused() {
     Some(e) => return sql::SqlResult::Err(e)
@@ -677,6 +690,7 @@ pub fn LocalOutbox::apply_op(
     done_rev: None,
     held: false,
     releasing: false,
+    on_done: on_done,
   }
   self.queued_overlays.push(ov)
   let burst = sql::Burst::new(self.db)
@@ -697,14 +711,23 @@ pub fn LocalOutbox::apply_op(
   // (archived while its station is not reached: held for it, asked as its link comes up: local_outbox_held.pion)
   if overlay_archives(ov) && (!self.online || (self.station_down)(st)) {
     self.hold_overlay(ov)
-  }
-  if self.online {
+  } else if self.online {
     self.pump_overlay_lane(rt, lane)
+  } else if ov.on_done.is_some() {
+    self.rollback_overlay(rt, ov, "offline", network_error_hint(st))
   }
   sql::SqlResult::Ok(op_id)
 }
 
-fn LocalOutbox::rollback_overlay(self : LocalOutbox, rt : effect::Runtime, ov : ChangingOverlay, code : String, recovery : String, refused : Bool = false) -> Unit {
+fn LocalOutbox::rollback_overlay(
+  self : LocalOutbox,
+  rt : effect::Runtime,
+  ov : ChangingOverlay,
+  code : String,
+  recovery : String,
+  refused : Bool = false,
+  err : Option[protocol::CoreError] = None,
+) -> Unit {
   let _ = self.remove_queued_overlay(ov.station, ov.op_id)
   // (one held for its station, refused as it was reached: why told as a failed call is, `#archiveAgain`'s doing)
   if ov.held {
@@ -726,13 +749,27 @@ fn LocalOutbox::rollback_overlay(self : LocalOutbox, rt : effect::Runtime, ov : 
     recovery,
   ))
   (self.on_overlay_changed)(ov.station)
+  let done_err = match err {
+    Some(e) => e
+    None => protocol::CoreError::{ code: code, message: if recovery.length() > 0 { recovery } else { code } }
+  }
+  finish_overlay_done(ov, Err(done_err))
   self.restore_for_send_done(rt, ov, Some((code, recovery)), refused=refused)
 }
 
 fn LocalOutbox::settle_overlay_reply(self : LocalOutbox, rt : effect::Runtime, ov : ChangingOverlay, reply : HttpReply) -> Unit {
   if reply.status >= 200 && reply.status < 300 {
+    let ok_json = if reply.body.length() == 0 {
+      base_codec::json_obj([])
+    } else {
+      match base_codec::json_parse(bytes_to_str(reply.body)) {
+        base_codec::JsonParseResult::Ok(j) => j
+        base_codec::JsonParseResult::Err(_) => base_codec::json_obj([])
+      }
+    }
     if ov.changes_archive { self.on_archive_changed(ov.station) }
     if self.acknowledge_rename(ov) {
+      finish_overlay_done(ov, Ok(ok_json))
       return
     }
     if is_chat_row_changing_op(ov.op_kind) {
@@ -784,9 +821,11 @@ fn LocalOutbox::settle_overlay_reply(self : LocalOutbox, rt : effect::Runtime, o
     if ov.op_kind.starts_with("connect.") || ov.op_kind.starts_with("slack.") {
       self.outbox.tell(CoreEvent::OverlayApplied(ov.station, ov.chat_id, "slackApp"))
     }
+    finish_overlay_done(ov, Ok(ok_json))
   } else {
     let (code, recovery) = parse_station_error(reply.body, reply.status, self.lang, self.origin)
-    self.rollback_overlay(rt, ov, code, recovery, refused=reply.status >= 400 && reply.status < 500)
+    let http_err = station_http_error(self.lang, reply.status, reply.body, origin=self.origin)
+    self.rollback_overlay(rt, ov, code, recovery, refused=reply.status >= 400 && reply.status < 500, err=Some(http_err))
   }
 }
 
@@ -849,6 +888,7 @@ fn LocalOutbox::pump_overlay_lane(self : LocalOutbox, rt : effect::Runtime, lane
     req_fn(ov.http_method, ov.http_path, headers, body, fn(ex : effect::Exit[HttpReply]) -> Unit {
       if self.station_epoch(ov.station) != send_epoch {
         let _ = self.release_overlay_lane(lane_key, send_epoch, ov.op_id)
+        finish_overlay_done(ov, Err(protocol::CoreError::{ code: "auth_stale", message: i18n::tr(self.lang, "core-misc.auth.stale") }))
         k(effect::Exit::Succeeded(()))
         return
       }

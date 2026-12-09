@@ -132,6 +132,18 @@ fn ch_call(core : ClientCore, id : Int, call : String, params : String) -> Optio
   ch_wire(core, "{\"id\":" + id.to_string() + ",\"call\":\"" + call + "\",\"params\":" + params + "}")
 }
 
+/// A call started (answered later, or answered ok at once if held/local): a refusal fails the test.
+fn ch_start(core : ClientCore, id : Int, call : String, params : String) -> Unit {
+  match ch_call(core, id, call, params) {
+    None => ()
+    Some(f) =>
+    match base_codec::json_get(f, "ok") {
+      Some(_) => ()
+      None => panic(call + " refused: " + base_codec::json_stringify(f))
+    }
+  }
+}
+
 /// A call answered at once: its `ok` value (a refusal fails the test).
 fn ch_ok(core : ClientCore, id : Int, call : String, params : String) -> base_codec::Json {
   match ch_call(core, id, call, params) {

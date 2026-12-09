@@ -330,7 +330,8 @@ fn reread_after_write_k(
 }
 
 /// `/v1/me` read again and committed as `cloud.sync` commits it; `done` once it ended.
-fn runtime_reread_me_k(sess : RuntimeSession, done : () -> Unit) -> Unit {
+/// On HTTP 401, refreshes the active account's token once and retries `/v1/me` before calling `done()`.
+fn runtime_reread_me_k(sess : RuntimeSession, done : () -> Unit, retried_auth : Bool = false) -> Unit {
   let cs = match sess.cloud {
     Some(c) => c
     None => {
@@ -361,10 +362,23 @@ fn runtime_reread_me_k(sess : RuntimeSession, done : () -> Unit) -> Unit {
         }
         effect::Exit::Succeeded(Err(herr)) => if herr.status == 403 && herr.code == "not_beta" && cs.bearer_matches(bearer_gen,token) {
           runtime_not_beta(sess, sess.core.membership.effective_sub(), me_seq)
-        } else if herr.status == 401 {
+        } else if herr.status == 401 && !retried_auth {
           let active_sub = sess.core.membership.effective_sub()
           if active_sub.length() > 0 {
-            runtime_refresh_account_token(sess, active_sub, fn(_ : Result[String, String]) -> Unit {})
+            runtime_refresh_account_token(sess, active_sub, fn(refreshed : Result[String, String]) -> Unit {
+              match refreshed {
+                Ok(_) if !sess.stopped && sess.session_gen == req_gen && !sess.core.membership.is_session_invalidated() => {
+                  let _ = sess.core.rt.fork_quiet_named("reread-me-retry", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+                    runtime_reread_me_k(sess, fn() -> Unit {
+                      done()
+                      fk(effect::Exit::Succeeded(()))
+                    }, retried_auth=true)
+                  })
+                }
+                _ => done()
+              }
+            })
+            return
           }
         }
         _ => ()

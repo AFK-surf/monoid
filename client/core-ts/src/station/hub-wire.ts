@@ -384,6 +384,7 @@ class SharedHubLink {
   #control = 0;
   #heardAt = 0;
   #pongAt = -1;
+  #heardSeq = 0;
   #rttMs: number | null = null;
   #rxBytes = 0;
   #txBytes = 0;
@@ -392,9 +393,11 @@ class SharedHubLink {
   /// or post-probe `RES`), and whether the socket is under suspicion (`HUB_PROBE_GRACE_MS` grace).
   #pingFiber: Fiber.Fiber<void, never> | null = null;
   #aborted: Deferred.Deferred<never, CoreError> | null = null;
-  #probe: { id: string; sentAt: number } | null = null;
+  #probe: { id: string; sentAt: number; heardSeq: number } | null = null;
   #suspect = false;
   readonly #streamOpenedAt = new Map<number, number>();
+  #wakeProbe = false;
+  #keepaliveWake = Deferred.makeUnsafe<void>();
   readonly #stationsReq = new Map<string, string>();
   readonly #connectorCalls = new Map<string, { method: HubConnectorMethod; reply: Deferred.Deferred<J, CoreError> }>();
   #clientWake = false;
@@ -751,6 +754,8 @@ class SharedHubLink {
     this.#pongAt = -1;
     this.#suspect = false;
     this.#streamOpenedAt.clear();
+    this.#wakeProbe = false;
+    this.#keepaliveWake = Deferred.makeUnsafe<void>();
     if (ready !== null) Deferred.doneUnsafe(ready, Effect.fail(failure));
     for (const stream of this.#streams.values()) {
       if (remoteEOF && !stream.finished()) {
@@ -788,6 +793,7 @@ class SharedHubLink {
         self.#aborted = aborted;
         self.#heardAt = self.#host.monotonicMs();
         self.#pongAt = -1;
+        self.#heardSeq += 1;
         self.#probe = null;
         self.#suspect = false;
         // The handshake (upgrade + challenge/welcome) bounded by HUB_HANDSHAKE_MS alone.
@@ -800,7 +806,13 @@ class SharedHubLink {
           Effect.andThen(Effect.never),
         );
         let wakeDelayMs = HUB_PING_MS;
-        const keepalive = Effect.forever(Effect.suspend(() => laterSleep(wakeDelayMs)).pipe( // timer: one keepalive per Hub WebSocket
+        const keepalive = Effect.forever(Effect.suspend(() => { // timer: one keepalive per Hub WebSocket
+          const sleep = laterSleep(wakeDelayMs);
+          const wake = Deferred.await(self.#keepaliveWake).pipe(
+            Effect.tap(() => Effect.sync(() => { self.#keepaliveWake = Deferred.makeUnsafe<void>(); })),
+          );
+          return Effect.raceFirst(sleep, wake);
+        }).pipe(
           Effect.andThen(Effect.suspend(() => self.#keepalive(sock))),
           Effect.tap((nextDelay) => Effect.sync(() => { wakeDelayMs = nextDelay; })),
         ));
@@ -829,7 +841,7 @@ class SharedHubLink {
     this.#pingFiber = null;
     if (prev !== null) this.#runner.fork(Fiber.interrupt(prev));
     const id = `p${++this.#control}`;
-    this.#probe = { id, sentAt: now };
+    this.#probe = { id, sentAt: now, heardSeq: this.#heardSeq };
     this.#ping = { id, at: now };
     const self = this;
     let fiber: Fiber.Fiber<void, never> | null = null;
@@ -852,17 +864,44 @@ class SharedHubLink {
     if (!this.#negotiated || sock !== this.#socket) return Effect.succeed(HUB_PING_MS);
     const now = this.#host.monotonicMs();
     const probe = this.#probe;
+    const wakeProbe = this.#wakeProbe;
+    this.#wakeProbe = false;
     if (probe !== null && this.#pongAt < probe.sentAt) {
       const age = now - probe.sentAt;
       if (age < HUB_PROBE_GRACE_MS) {
+        if (wakeProbe) this.#suspect = true;
         // An early probe is still inside its pong grace window: keep its id and wake when its grace expires.
         return Effect.succeed(Math.max(1, HUB_PROBE_GRACE_MS - age));
       }
       if (this.#suspect) return Effect.fail(new CoreError("hub_down", "hub ping timeout"));
       this.#suspect = true;
-    } else this.#suspect = false;
+    } else {
+      this.#suspect = wakeProbe;
+    }
     this.#sendProbe(sock, now);
     return Effect.succeed(this.#suspect ? HUB_PROBE_GRACE_MS : HUB_PING_MS);
+  }
+
+  /// Tells an active Hub socket about a device wake or network switch (`hub_wire.pion` `note_wake`).
+  /// Only explicit network changes or user-requested retries (`suspect`) tear down the socket immediately;
+  /// returning after being away (`checks`) sends an immediate liveness probe instead of closing on silence alone.
+  noteWake(suspect: boolean, checks: boolean): void {
+    if (this.#retired) return;
+    if (suspect) {
+      const wasActive = this.#socket !== null || this.#ready !== null || this.#fiber !== null || this.#retry !== null;
+      const fiber = this.#fiber;
+      if (this.#socket !== null || this.#ready !== null || fiber !== null) {
+        this.#closed(new CoreError("hub_down", "hub websocket reset on wake"));
+        if (fiber !== null) this.#runner.fork(Fiber.interrupt(fiber));
+      }
+      this.#stopRetry();
+      if (wasActive && this.#workspaces.length > 0) {
+        this.#runner.fork(Effect.ignore(this.#connect()));
+      }
+    } else if (checks && this.#negotiated && this.#socket !== null) {
+      this.#wakeProbe = true;
+      Deferred.doneUnsafe(this.#keepaliveWake, Effect.void);
+    }
   }
 
   #read(sock: DuplexSocket, ready: Deferred.Deferred<void, CoreError>): Effect.Effect<void, CoreError> {
@@ -878,6 +917,7 @@ class SharedHubLink {
         }
         self.counts.heard++;
         self.#heardAt = self.#host.monotonicMs();
+        self.#heardSeq += 1;
         // Only a real outbound->inbound round-trip (`pong` or post-probe `RES`) clears `#probe`/`#suspect`,
         // so inbound-only `/events` SSE drips or `client.life` cannot mask an outbound-dead socket.
         if (typeof message !== "string") {
@@ -991,7 +1031,9 @@ class SharedHubLink {
             const ws = self.#stationsReq.get(frame.id);
             if (ws !== undefined) {
               self.#stationsReq.delete(frame.id);
+              const buffered = self.#lifeDuringRoster.get(ws);
               self.#lifeDuringRoster.delete(ws);
+              if (!self.#life.has(ws)) self.#life.set(ws, buffered ?? new Map());
               self.#markReady(ready);
             } else {
               const call = self.#connectorCalls.get(frame.id);
@@ -2070,6 +2112,10 @@ export class HubStationWire implements StationWire {
 
   reset(station: StationAddr): void {
     this.#inner.reset?.(station);
+  }
+  noteWake(suspect: boolean, checks: boolean): void {
+    for (const link of this.#links.values()) link.noteWake(suspect, checks);
+    this.#inner.noteWake?.(suspect, checks);
   }
   races(): boolean {
     return this.#inner.races?.() ?? false;

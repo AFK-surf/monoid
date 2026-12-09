@@ -37,6 +37,7 @@ pub struct HubWrappedStation {
   mesh_on_demand : Option[(Bool) -> Unit]
   mesh_standby : Option[() -> Bool]
   mesh_hold_k : Option[(String, ((effect::Exit[Unit]) -> Unit) -> Unit, (effect::Exit[Unit]) -> Unit) -> Unit]
+  mesh_wrote_k : Option[(String, String, Array[(String, String)], Bytes, (Int) -> Unit, (effect::Exit[HttpReply]) -> Unit) -> Unit]
   on_path : Option[(Array[(String, String)], String) -> Unit]
   // whether the Hub served it as last judged, and the `/events` streams opened on the P2P link meanwhile: each ended
   // as the Hub serves it again, so its stream opens anew over the Hub and the P2P link may go idle
@@ -60,6 +61,7 @@ pub fn HubWrappedStation::new(
   mesh_on_demand : Option[(Bool) -> Unit] = None,
   mesh_standby : Option[() -> Bool] = None,
   mesh_hold_k : Option[(String, ((effect::Exit[Unit]) -> Unit) -> Unit, (effect::Exit[Unit]) -> Unit) -> Unit] = None,
+  mesh_wrote_k : Option[(String, String, Array[(String, String)], Bytes, (Int) -> Unit, (effect::Exit[HttpReply]) -> Unit) -> Unit] = None,
   trace_fence : (Array[(String, String)]) -> Option[(String) -> String] = fn(_) { None },
   on_path : Option[(Array[(String, String)], String) -> Unit] = None,
   lang : () -> String = fn() -> String { "en" },
@@ -71,6 +73,7 @@ pub fn HubWrappedStation::new(
     mesh_way: mesh_way, mesh_net: mesh_net, mesh_warm_k: mesh_warm_k,
     mesh_measure_k: mesh_measure_k,
     mesh_on_demand: mesh_on_demand, mesh_standby: mesh_standby, mesh_hold_k: mesh_hold_k,
+    mesh_wrote_k: mesh_wrote_k,
     on_path: on_path, trace_fence, hub_serves: false, fallen_back: [],
   }
   // (told as the Hub's presence of it moves: its socket up or down, its roster, its routes)
@@ -738,6 +741,59 @@ fn HubWrappedStation::routed_k(
       k(end)
     }
   }, deadline_at=if may_fallback { deadline_at } else { None })
+}
+
+pub fn HubWrappedStation::request_wrote_k(
+  self : HubWrappedStation,
+  method_name : String,
+  path : String,
+  headers : Array[(String, String)],
+  body : Bytes,
+  wrote : (Int) -> Unit,
+  k : (effect::Exit[HttpReply]) -> Unit,
+) -> Unit {
+  let mut status = 0
+  let mut received : Array[(String, String)] = []
+  let chunks : Array[Bytes] = []
+  let mut size = 0
+  self.route_k(self.request_of(method_name, path, headers, body, false),
+    fn(code : Int, hs : Array[(String, String)]) -> Bool {
+      status = code
+      received = hs
+      true
+    }, fn(chunk : Bytes) -> Bool {
+      if chunk.length() > mesh::max_body - size {
+        return false
+      }
+      chunks.push(chunk)
+      size += chunk.length()
+      true
+    }, fn(sent) {
+      self.note_mesh_path(sent)
+      let done_mesh = fn(ex : effect::Exit[HttpReply]) -> Unit {
+        self.note_mesh_path(sent)
+        k(ex)
+      }
+      match self.mesh_wrote_k {
+        Some(f) => f(method_name, path, without_wake(sent), body, wrote, done_mesh)
+        None => (self.mesh_transport.request_k)(method_name, path, without_wake(sent), body, done_mesh)
+      }
+    },
+    fn(ex : effect::Exit[Unit]) -> Unit {
+      match ex {
+        effect::Exit::Succeeded(_) => {
+          let bytes = Bytes::new(size)
+          let mut offset = 0
+          for chunk in chunks {
+            hub_copy(bytes, offset, chunk)
+            offset += chunk.length()
+          }
+          k(effect::Exit::Succeeded(HttpReply::{ status: status, headers: received, body: bytes }))
+        }
+        effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
+        effect::Exit::Interrupted => k(effect::Exit::Interrupted)
+      }
+  })
 }
 
 pub fn HubWrappedStation::transport(self : HubWrappedStation) -> StationTransport {

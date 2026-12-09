@@ -12,6 +12,7 @@ struct ChatChangeOverlay {
   archive_override : Option[Bool]
   hidden_override : Option[Bool]
   dismissed : Array[Int]
+  closed_cards : Array[Int]
   /// A classification asked from here (`chat.classify`): what its row says over the station's (`project`, `tags`,
   /// `projectLocked`), as `local.ts` `asChanging` puts a change's `row` over it.
   classify : Array[(String, base_codec::Json)]
@@ -25,6 +26,7 @@ fn empty_change_overlay() -> ChatChangeOverlay {
     archive_override: None,
     hidden_override: None,
     dismissed: [],
+    closed_cards: [],
     classify: [],
   }
 }
@@ -52,9 +54,12 @@ fn overlay_fingerprint(ov : ChatChangeOverlay, has_draft : Bool) -> String {
   let dismissed : Array[String] = []
   for n in ov.dismissed { dismissed.push(n.to_string()) }
   let dismiss = dismissed.join(",")
+  let closed : Array[String] = []
+  for n in ov.closed_cards { closed.push(n.to_string()) }
+  let close_s = closed.join(",")
   let d = if has_draft { "D:1" } else { "D:0" }
   let c = if ov.classify.length() > 0 { "C:" + base_codec::json_stringify(base_codec::json_obj(ov.classify)) } else { "" }
-  r + "|" + p + "|" + pa + "|" + a + "|" + hidden + "|" + dismiss + "|" + d + "|" + c
+  r + "|" + p + "|" + pa + "|" + a + "|" + hidden + "|" + dismiss + "|" + close_s + "|" + d + "|" + c
 }
 
 fn is_changing_row_kind(kind : String) -> Bool {
@@ -74,7 +79,7 @@ fn collect_changing_overlays(
     let name = j_str(j, "kind")
     let kind = if name.starts_with("chat.") { name.slice(5, name.length()) } else { name }
     let body = base_codec::json_get(j, "body").unwrap_or(j)
-    if kind != "rename" && kind != "pin" && kind != "archive" && kind != "unarchive" && kind != "classify" && kind != "hide" && kind != "decision.dismiss" {
+    if kind != "rename" && kind != "pin" && kind != "archive" && kind != "unarchive" && kind != "classify" && kind != "hide" && kind != "decision.dismiss" && kind != "decision.close" {
       continue
     }
     let apply_to = fn(prev : ChatChangeOverlay) -> ChatChangeOverlay {
@@ -84,6 +89,7 @@ fn collect_changing_overlays(
       let mut arch = prev.archive_override
       let mut hidden = prev.hidden_override
       let dismissed = prev.dismissed.copy()
+      let closed_cards = prev.closed_cards.copy()
       if kind == "rename" {
         match j_opt_str_any(j, "title") {
           Some(t) => title = Some(t)
@@ -119,6 +125,14 @@ fn collect_changing_overlays(
         hidden = j_opt_bool(body, "hidden")
       } else if kind == "decision.dismiss" {
         match j_opt_int(body, "n") { Some(n) => dismissed.push(n); None => () }
+      } else if kind == "decision.close" {
+        match j_opt_int(body, "n") {
+          Some(n) => closed_cards.push(n)
+          None => match j_opt_int(body, "seq") {
+            Some(n) => closed_cards.push(n)
+            None => match j_opt_int(j, "seq") { Some(n) => closed_cards.push(n); None => () }
+          }
+        }
       }
       ChatChangeOverlay::{
         rename_title: title,
@@ -127,6 +141,7 @@ fn collect_changing_overlays(
         archive_override: arch,
         hidden_override: hidden,
         dismissed,
+        closed_cards,
         classify: if kind == "classify" { classify_over(prev.classify, base_codec::json_get(j, "row")) } else { prev.classify },
       }
     }
@@ -177,6 +192,8 @@ fn collect_changing_overlays(
 fn merge_overlays(a : ChatChangeOverlay, b : ChatChangeOverlay) -> ChatChangeOverlay {
   let dismissed = a.dismissed.copy()
   for n in b.dismissed { dismissed.push(n) }
+  let closed_cards = a.closed_cards.copy()
+  for n in b.closed_cards { closed_cards.push(n) }
   ChatChangeOverlay::{
     rename_title: match b.rename_title {
       Some(v) => Some(v)
@@ -196,6 +213,7 @@ fn merge_overlays(a : ChatChangeOverlay, b : ChatChangeOverlay) -> ChatChangeOve
     },
     hidden_override: match b.hidden_override { Some(v) => Some(v); None => a.hidden_override },
     dismissed,
+    closed_cards,
     classify: classify_over(a.classify, Some(base_codec::json_obj(b.classify))),
   }
 }

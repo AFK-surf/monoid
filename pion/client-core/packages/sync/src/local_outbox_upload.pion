@@ -290,9 +290,31 @@ fn station_upload_k(
   went : (Int) -> Unit,
   k : (UploadOut) -> Unit,
   stands~ : () -> Bool = fn() -> Bool { true },
+  request_wrote_k~ : Option[(String, String, Array[(String, String)], Bytes, (Int) -> Unit, (effect::Exit[HttpReply]) -> Unit) -> Unit] = None,
 ) -> Unit {
   let size = src.size
   let headers = upload_headers(false)
+  let furthest = [0]
+  let report_went = fn(n : Int) -> Unit {
+    let clamped = if n < 0 { 0 } else if n > size { size } else { n }
+    if clamped > furthest[0] || clamped == 0 && furthest[0] == 0 {
+      furthest[0] = clamped
+      went(clamped)
+    }
+  }
+  let send_req_k = fn(
+    method_name : String,
+    path : String,
+    req_headers : Array[(String, String)],
+    body : Bytes,
+    on_wrote : (Int) -> Unit,
+    rk : (effect::Exit[HttpReply]) -> Unit,
+  ) -> Unit {
+    match request_wrote_k {
+      Some(f) => f(method_name, path, req_headers, body, on_wrote, rk)
+      None => (transport.request_k)(method_name, path, req_headers, body, rk)
+    }
+  }
   let answer = fn(ex : effect::Exit[HttpReply], ok : (HttpReply) -> Unit) -> Unit {
     match station_http_outcome(ex) {
       effect::Exit::Succeeded(r) =>
@@ -330,12 +352,16 @@ fn station_upload_k(
           k(UploadOut::Failed(0, "auth_stale".to_bytes()))
           return
         }
-        (transport.request_k)("POST", "/uploads?name=" + encode_uri_component(name), upload_headers(bytes.length() >= mesh::speed_min_bytes), bytes, fn(ex : effect::Exit[HttpReply]) -> Unit {
+        send_req_k("POST", "/uploads?name=" + encode_uri_component(name), upload_headers(bytes.length() >= mesh::speed_min_bytes), bytes, fn(n : Int) -> Unit {
+          if n > 0 {
+            report_went(n)
+          }
+        }, fn(ex : effect::Exit[HttpReply]) -> Unit {
           fk(effect::Exit::Succeeded(()))
           answer(ex, fn(r : HttpReply) -> Unit {
             match base_codec::json_parse(bytes_to_str(r.body)) {
               base_codec::JsonParseResult::Ok(file) => {
-                went(size)
+                report_went(size)
                 k(UploadOut::Up(file))
               }
               base_codec::JsonParseResult::Err(_) => k(UploadOut::Failed(0, Bytes::new(0)))
@@ -345,7 +371,7 @@ fn station_upload_k(
       })
     })
   }
-  let u = UploadParts::{ rt, transport, label, key, name, src, headers, went, k, answer, whole, stands }
+  let u = UploadParts::{ rt, transport, send_req_k, label, key, name, src, headers, went: report_went, k, answer, whole, stands }
   match src.hash_k {
     None => upload_part_from(u, 0)
     Some(hash) =>
@@ -396,6 +422,7 @@ fn upload_named(u : UploadParts, sha : String) -> Unit {
 struct UploadParts {
   rt : effect::Runtime
   transport : StationTransport
+  send_req_k : (String, String, Array[(String, String)], Bytes, (Int) -> Unit, (effect::Exit[HttpReply]) -> Unit) -> Unit
   label : String
   key : String
   name : String
@@ -441,7 +468,11 @@ fn upload_part_send(u : UploadParts, have : Int, part : Bytes) -> Unit {
       k(UploadOut::Failed(0, "auth_stale".to_bytes()))
       return
     }
-    (u.transport.request_k)("POST", path, upload_headers(part.length() > 0), part, fn(ex : effect::Exit[HttpReply]) -> Unit {
+    (u.send_req_k)("POST", path, upload_headers(part.length() > 0), part, fn(n : Int) -> Unit {
+      if n > 0 {
+        went(have + n)
+      }
+    }, fn(ex : effect::Exit[HttpReply]) -> Unit {
       fk(effect::Exit::Succeeded(()))
       match station_http_outcome(ex) {
         effect::Exit::Succeeded(r) => if r.status == 404 || r.status == 405 {

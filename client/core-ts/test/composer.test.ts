@@ -1740,3 +1740,36 @@ test("real_avif_image_measured_from_ispe_carries_dimensions_into_take_and_sent_a
   assert.deepEqual([taken.attachments[0]?.width, taken.attachments[0]?.height], [160, 240]);
   t.core.close();
 });
+
+test("chat_discard_in_releases_pending_and_first_send_upload_handles", async () => {
+  const t = await setup();
+  try {
+    let releasedPending = 0;
+    let releasedFirst = 0;
+    const pendingBlob = new FileSource(3, "", () => Promise.resolve(new Uint8Array([1, 2, 3]).buffer), () => { releasedPending++; });
+    const firstBlob = new FileSource(3, "", () => Promise.resolve(new Uint8Array([4, 5, 6]).buffer), () => { releasedFirst++; });
+
+    await t.ask("add", { key: "new:ws", station: "ws/st", files: [{ id: "u-pend", name: "p.bin", size: 3, blob: pendingBlob }] });
+    const takenPending = t.core.inner.composers.take("new:ws", "ws/st");
+    await t.ask("add", { key: "new:ws", station: "ws/st", files: [{ id: "u-first", name: "f.bin", size: 3, blob: firstBlob }] });
+    const takenFirst = t.core.inner.composers.take("new:ws", "ws/st");
+    assert.equal(releasedPending, 0);
+    assert.equal(releasedFirst, 0);
+
+    const local = t.core.inner.views.local;
+    const pendKey = local.pendingNew("ws/st", { runtime: "claude" });
+    const pendId = local.pendingQueue(pendKey, { text: "hi", attachments: [], uploads: takenPending.uploads })!;
+    const [firstId] = local.firstQueue("ws/st", "sess-1", { text: "yo", attachments: [], uploads: takenFirst.uploads });
+
+    call(t.core, t.ui, 950, "chat.discard", { station: "ws/st", session: pendKey, id: pendId });
+    call(t.core, t.ui, 951, "chat.discard", { station: "ws/st", session: "sess-1", id: firstId });
+    await t.host.settle();
+    const out = t.host.takeEmitted();
+    assert.ok("ok" in (answers(out, 950) as J), "pending discardIn ok");
+    assert.ok("ok" in (answers(out, 951) as J), "first-send discardIn ok");
+    assert.equal(releasedPending, 1, "chat.discardIn must release pendingNew upload handles");
+    assert.equal(releasedFirst, 1, "chat.discardIn must release first-send upload handles");
+  } finally {
+    t.core.close();
+  }
+});

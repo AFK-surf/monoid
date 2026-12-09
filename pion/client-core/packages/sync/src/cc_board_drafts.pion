@@ -613,7 +613,7 @@ fn ClientCore::board_put_file(self : ClientCore, ws : String, address : String, 
       }
       _ => failed()
     }
-  }, stands=stands)
+  }, stands=stands, request_wrote_k=self.station_upload_writer_of(address))
 }
 
 /// `carryAll`: everything of the person's carried to every station of `ws` reached now but `besides`; one not reached

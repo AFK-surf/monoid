@@ -6,7 +6,9 @@ import "sql"
 import "store"
 
 fn moved_operation(name : String) -> Bool {
-  name == "chat.archive" || name == "chat.rename" || name == "chat.pin" || name == "chat.hide" || name == "decision.dismiss"
+  name == "chat.archive" || name == "chat.unarchive" || name == "chat.rename" || name == "chat.pin" ||
+  name == "chat.hide" || name == "chat.keep" || name == "chat.mute" ||
+  name == "decision.dismiss" || name == "decision.close"
 }
 
 fn keep_changing_overlay(b : sql::Burst, ov : ChangingOverlay) -> sql::SqlResult[Unit] {
@@ -135,6 +137,7 @@ fn moved_overlay(ov : ChangingOverlay, session : String, source : Option[Int], d
     done_rev: if restore_message_key(ov).is_some() { None } else { ov.done_rev },
     held: ov.held,
     releasing: false,
+    on_done: ov.on_done,
   })
 }
 
@@ -236,6 +239,7 @@ fn LocalOutbox::move_chat_work(self : LocalOutbox, rt : effect::Runtime, station
   }
   self.retarget_send(send, dest)
   for item in overlays {
+    item.1.on_done = None
     self.queued_overlays[item.0] = item.2
   }
   match (source, restore_key) {
