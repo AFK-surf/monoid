@@ -75,7 +75,7 @@ fn sl_session(h : Harness, primary : AccountInfo, accounts : Array[AccountInfo])
   wire_live_cloud_sync(sess, cs, primary.sub, primary.session)
   // (the device's preferences kept as `start_runtime` keeps them: the workspace in view among them)
   wire_places_and_prefs(core, h.sh, sess.prefs, sess.device_writes, StorageRead::Absent)
-  g_session[0] = Some(sess)
+  set_current_session(Some(sess))
   sess
 }
 
@@ -284,7 +284,7 @@ test "multi-account shared workspace: the first signed in owns it and links it a
   let _ = h.rt.run_ready()
   let _ = drain_and_emit(bs)
   sl_must(emitted("\"id\":33,\"ok\"") == 1, "signed out: " + emitted_text())
-  sl_must(match g_session[0] { Some(g) => physical_equal(g, bs); None => false } && is_primary_slot(bs) && sess.stopped, "b the primary, a's slot let go of")
+  sl_must(match current_session() { Some(g) => physical_equal(g, bs); None => false } && is_primary_slot(bs) && sess.stopped, "b the primary, a's slot let go of")
   sl_must(slots_owner_of(bs, SL_WS) == Some(b.sub) && sl_held_by(bs, 31) == b.sub, "the shared workspace b's now, its page with it")
   let after = sl_auth_gens(31)
   sl_must(after.length() > before.length(), "its page told again by b: " + emitted_text())

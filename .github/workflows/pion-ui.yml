@@ -383,6 +383,9 @@ jobs:
             cc -std=gnu11 -Wall -Wextra -Werror $SAN -Iclient/hermes-host pion/client-core/packages/core_runtime/native/core_app_calls_open_test.c \
               -lpthread -o "$RUNNER_TEMP/core_app_calls_open_test"
             "$RUNNER_TEMP/core_app_calls_open_test"
+            cc -std=c11 -Wall -Wextra -Werror $SAN pion/client-core/packages/core_runtime/native/core_worker_slot_test.c \
+              -lpthread -o "$RUNNER_TEMP/core_worker_slot_test"
+            "$RUNNER_TEMP/core_worker_slot_test"
           done
 
       - name: Restore Pion CAS

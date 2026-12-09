@@ -877,7 +877,7 @@ test "runtime Hub: workspace authorization and lock changes refresh an online co
 
 /// One message as the host sends it (`mb_core_send` -> `pion_core_runtime_send`), through `g_session`.
 fn send(h : Harness, sess : RuntimeSession, json : String) -> Unit {
-  g_session[0] = Some(sess)
+  set_current_session(Some(sess))
   let b = json.to_bytes()
   let none = Bytes::new(0)
   pion_core_runtime_send(bytes_data_ptr(b), b.length().to_int64(), bytes_data_ptr(none), 0L)
@@ -1678,7 +1678,7 @@ test "runtime b3b1 r4: looked at by client.focus before its view came, a workspa
 /// One message with bytes beside it as the host sends it (`mb_core_send` -> `pion_core_runtime_send`): `blen` of
 /// `bytes`, its pointer given even where it gives none of them (an empty file's, core_pion.c's own as it hands one on).
 fn send_beside(h : Harness, sess : RuntimeSession, json : String, bytes : Bytes, blen : Int) -> Unit {
-  g_session[0] = Some(sess)
+  set_current_session(Some(sess))
   let b = json.to_bytes()
   pion_core_runtime_send(bytes_data_ptr(b), b.length().to_int64(), bytes_data_ptr(bytes), blen.to_int64())
   let _ = b.length() + bytes.length()
