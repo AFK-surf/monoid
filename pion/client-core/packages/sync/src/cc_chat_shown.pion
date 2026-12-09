@@ -16,7 +16,7 @@ fn ClientCore::chat_shown_out(self : ClientCore, v : base_codec::Json, station :
     _ => return v
   }
   let now = match topic {
-    Some(t) => self.made_now("chat", protocol::topic_key(t), base_codec::json_stringify(v), host.now_ms)
+    Some(t) => self.made_now_json("chat", protocol::topic_key(t), v, host.now_ms)
     None => host.now_ms
   }
   let c = present::PresentClock::{ now, offset_min: host.utc_offset_min, lang: host.lang, origin: self.cloud_origin }
@@ -29,14 +29,27 @@ fn ClientCore::chat_shown_out(self : ClientCore, v : base_codec::Json, station :
   let deciders = present::PagePeople::{ viewer: present::cj_at(v, "me"), slack_users: [], members: members, bots: [], creator: creator }
   match base_codec::json_get(v, "messages") {
     Some(base_codec::Json::Arr(messages)) => {
-      let labelled = messages.copy()
+      let mut labelled : Option[Array[base_codec::Json]] = None
       for i in 0..<messages.length() {
         match base_codec::json_get(messages[i], "card") {
-          Some(base_codec::Json::Obj(fs)) => labelled[i] = present::cj_with(messages[i], "card", present::label_assignee(base_codec::Json::Obj(fs), deciders, host.lang))
+          Some(base_codec::Json::Obj(fs)) => {
+            let arr = match labelled {
+              Some(a) => a
+              None => {
+                let a = messages.copy()
+                labelled = Some(a)
+                a
+              }
+            }
+            arr[i] = present::cj_with(messages[i], "card", present::label_assignee(base_codec::Json::Obj(fs), deciders, host.lang))
+          }
           _ => ()
         }
       }
-      out = present::cj_with(out, "messages", base_codec::json_arr(labelled))
+      match labelled {
+        Some(arr) => out = present::cj_with(out, "messages", base_codec::json_arr(arr))
+        None => ()
+      }
     }
     _ => ()
   }
@@ -88,8 +101,7 @@ fn ClientCore::chat_shown_out(self : ClientCore, v : base_codec::Json, station :
   // (an agent's message: which of its files its words place, `views.ts` `drawn`, `placed.ts` `placeFiles`)
   match base_codec::json_get(out, "messages") {
     Some(base_codec::Json::Arr(messages)) => {
-      let drawn = messages.copy()
-      let mut changed = false
+      let mut drawn : Option[Array[base_codec::Json]] = None
       for i in 0..<messages.length() {
         let m = messages[i]
         if present::hw_str(m, "authorKind") != Some("agent") || base_codec::json_get(m, "notice") is Some(base_codec::Json::Obj(_)) { continue }
@@ -99,10 +111,20 @@ fn ClientCore::chat_shown_out(self : ClientCore, v : base_codec::Json, station :
         if placed.length() == 0 { continue }
         let names : Array[base_codec::Json] = []
         for n in placed { names.push(base_codec::json_str(n)) }
-        drawn[i] = present::cj_with(m, "placed", base_codec::json_arr(names))
-        changed = true
+        let arr = match drawn {
+          Some(a) => a
+          None => {
+            let a = messages.copy()
+            drawn = Some(a)
+            a
+          }
+        }
+        arr[i] = present::cj_with(m, "placed", base_codec::json_arr(names))
       }
-      if changed { out = present::cj_with(out, "messages", base_codec::json_arr(drawn)) }
+      match drawn {
+        Some(arr) => out = present::cj_with(out, "messages", base_codec::json_arr(arr))
+        None => ()
+      }
     }
     _ => ()
   }

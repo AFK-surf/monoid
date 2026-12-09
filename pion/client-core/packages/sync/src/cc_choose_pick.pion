@@ -683,7 +683,7 @@ fn ClientCore::evaluate_pick_topic(self : ClientCore, id : Int64, topic : protoc
         // (its accounts' words of the moment they were made in this minute while it is the same: `output.ts` `kept`, the
         // very value going out again; what of its station's accounts it does not show, a session's count, a check's time,
         // leaves it as it was, as `choose.ts` projects it)
-        let c = self.made_clock("pick", key, base_codec::json_stringify(v))
+        let c = self.made_clock_json("pick", key, v)
         let out = present::as_shaped("PickView", present::present_times(v, c), tolerant=true)
         self.pick_keep(key, stable, out)
         Some(protocol::CoreEvent::Value(id, out, None))
@@ -737,9 +737,9 @@ fn pick_stable_quota(q : base_codec::Json) -> base_codec::Json {
 fn ClientCore::pick_kept(self : ClientCore, key : String, stable : String) -> Option[base_codec::Json] {
   if self.minute_clock.remaking { return None }
   match self.made.entries.get("pickv\u{1}" + key) {
-    Some(e) if e.holds == made_holds(0L, false, self.utc_offset_min, self.lang) && e.of.starts_with(stable + "\u{2}") =>
-    match base_codec::json_parse(e.of.slice(stable.length() + 1, e.of.length())) {
-      base_codec::JsonParseResult::Ok(v) => Some(v)
+    Some(e) if e.holds == made_holds(0L, false, self.utc_offset_min, self.lang) =>
+    match e.of {
+      MadeOf::Pick(s, v) if s == stable => Some(v)
       _ => None
     }
     _ => None
@@ -749,7 +749,7 @@ fn ClientCore::pick_kept(self : ClientCore, key : String, stable : String) -> Op
 fn ClientCore::pick_keep(self : ClientCore, key : String, stable : String, out : base_codec::Json) -> Unit {
   let at = "pickv\u{1}" + key
   self.made.entries.remove(at)
-  let _ = self.made.made(at, stable + "\u{2}" + base_codec::json_stringify(out), made_holds(0L, false, self.utc_offset_min, self.lang), false, 0L)
+  let _ = self.made.made(at, MadeOf::Pick(stable, out), made_holds(0L, false, self.utc_offset_min, self.lang), false, 0L)
 }
 
 /// The control `key` asked anew (`handle_wire`'s subscribe): what went out of it is not kept for it.

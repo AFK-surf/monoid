@@ -211,3 +211,29 @@ test "pbt present_times: beside a quota, plain times are said once and kept so" 
   if !cj_eq(ppt_mask_windows(twice), ppt_mask_windows(once)) { panic("said again: " + base_codec::json_stringify(twice)) }
   if cj_get(cj_at(once, "time"), "created_at").is_none() || cj_get(cj_at(once, "time"), "lastSeen").is_none() { panic("the plain times beside the quota not stamped: " + base_codec::json_stringify(once)) }
 }
+
+test "present_times: copy-on-write preserves unchanged subtrees by identity and strips scoped before windows" {
+  let clock = PresentClock::{ now: 1795442000000L, offset_min: 480, lang: "en", origin: "" }
+  let unchanged = base_codec::json_obj([
+    ("id", base_codec::json_str("m1")),
+    ("tags", base_codec::json_arr([base_codec::json_str("a"), base_codec::json_str("b")])),
+    ("nested", base_codec::json_obj([("ok", base_codec::json_bool(true))])),
+  ])
+  let same = present_times(unchanged, clock)
+  if !physical_equal(same, unchanged) { panic("unchanged object must return by reference") }
+  let mixed = base_codec::json_obj([
+    ("keep", unchanged),
+    ("createdAt", base_codec::json_int64(1795441880000L)),
+  ])
+  let decorated = present_times(mixed, clock)
+  if physical_equal(decorated, mixed) { panic("timestamped object must materialize") }
+  match cj_get(decorated, "keep") {
+    Some(k) => if !physical_equal(k, unchanged) { panic("unchanged child subtree must stay shared") }
+    None => panic("missing keep")
+  }
+  if cj_get(cj_at(decorated, "time"), "createdAt").is_none() { panic("missing time.createdAt") }
+  let scoped_first = pst_parse("{\"scoped\":[{\"label\":\"S\",\"usedPercent\":50}],\"windows\":[{\"label\":\"W\",\"usedPercent\":10}],\"state\":\"ok\"}")
+  let out_sf = present_times(scoped_first, clock)
+  if cj_get(out_sf, "scoped").is_some() { panic("scoped must be removed when merged into windows") }
+  if cj_arr(out_sf, "windows").length() != 2 { panic("expected 2 merged windows, got: " + base_codec::json_stringify(out_sf)) }
+}

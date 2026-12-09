@@ -10,6 +10,7 @@
 //   json    every value written out, read back and written out again
 //   shape   every value of a page with a shape put through it (`TOPIC_SHAPE`, `client/core-ts/src/shapes`)
 //   share   each page's values one after another, held as a subscription holds them, and what changed said
+//   present every page's values put through `present::present_times` and structural `protocol::json_equal`
 //
 // `ALLOC_BUDGET` holds each at most: a count over it fails, and so does one `SLACK` or more under it (take it down to
 // what is counted: the budget only falls). The counts are the same every run, on every machine of one target; a new
@@ -35,7 +36,8 @@ const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../
 const ALLOC_BUDGET = {
   json: { count: 1410340, bytes: 70630920, backing: 27463348, rc: 8105227 },
   shape: { count: 839248, bytes: 35584832, backing: 6525424, rc: 6801208 },
-  share: { count: 195300, bytes: 9246072, backing: 2585248, rc: 7105914 },
+  share: { count: 195300, bytes: 9246072, backing: 2585248, rc: 6611934 },
+  present: { count: 258294, bytes: 11518664, backing: 2133378, rc: 3446172 },
 };
 /// The shape a topic's value is sent through (`client/core-ts/src/shapes` `TOPIC_SHAPES`, its struct alone where it is
 /// an option of one); a topic not here is not shaped.

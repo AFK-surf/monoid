@@ -547,17 +547,23 @@ fn ClientCore::chat_profile_reader(self : ClientCore, station : String, part : b
   }
 }
 
+enum AttentionOf {
+  Pair(base_codec::Json, base_codec::Json)
+  Text(String)
+}
+
 /// When a chat's agent's attention was made (`views.ts` `agent`, called as the chat's view is made, reading
 /// `host.nowMs()`): as it was made while what it is made of is the same; of `now` as that changes. The page made again
 /// of something else makes it again of now too (`chat_attention_again`).
 fn ClientCore::attention_made_at(self : ClientCore, station : String, raw : base_codec::Json, overview : base_codec::Json, now : Int64) -> Int64 {
   let key = station + "\u{1}" + present::cj_text(raw, "key").unwrap_or("")
-  let of = base_codec::json_stringify(raw) + "\u{1}" + base_codec::json_stringify(overview)
   match self.attention_made.get(key) {
-    Some((was, at)) => if was == of { return at }
+    Some((AttentionOf::Pair(r0, o0), at)) =>
+    if protocol::json_equal(r0, raw) && protocol::json_equal(o0, overview) { return at }
+    Some(_) => ()
     None => if self.attention_made.length() >= 256 { self.attention_made.clear() }
   }
-  self.attention_made.set(key, (of, now))
+  self.attention_made.set(key, (AttentionOf::Pair(raw, overview), now))
   now
 }
 

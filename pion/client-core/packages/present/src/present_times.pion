@@ -361,66 +361,144 @@ fn pt_is_arr(v : Option[base_codec::Json]) -> Bool {
   }
 }
 
-/// `times`: every time in a value in words beside it.
+/// `times`: every time in a value in words beside it (copy-on-write: unchanged subtrees return by reference).
 pub fn present_times(value : base_codec::Json, c : PresentClock) -> base_codec::Json {
   match value {
     base_codec::Json::Arr(xs) => {
-      let out : Array[base_codec::Json] = []
+      let mut out : Option[Array[base_codec::Json]] = None
       for i in 0..<xs.length() {
-        out.push(present_times(xs[i], c))
+        let orig = xs[i]
+        let next = match orig {
+          base_codec::Json::Arr(_) | base_codec::Json::Obj(_) => present_times(orig, c)
+          _ => orig
+        }
+        if !physical_equal(next, orig) {
+          let arr = match out {
+            Some(a) => a
+            None => {
+              let a = xs.copy()
+              out = Some(a)
+              a
+            }
+          }
+          arr[i] = next
+        }
       }
-      base_codec::json_arr(out)
+      match out {
+        Some(arr) => base_codec::json_arr(arr)
+        None => value
+      }
     }
-    base_codec::Json::Obj(from) => pt_times_obj(from, c)
+    base_codec::Json::Obj(from) => pt_times_obj(value, from, c)
     _ => value
   }
 }
 
-fn pt_times_obj(from : Array[(String, base_codec::Json)], c : PresentClock) -> base_codec::Json {
-  let obj = base_codec::Json::Obj(from)
-  let mut map = obj
-  let stamps : Array[(String, base_codec::Json)] = []
-  let mut dropped_scoped = false
-  for i in 0..<from.length() {
-    let key = from[i].0
-    if dropped_scoped && key == "scoped" {
+fn pt_times_obj(obj : base_codec::Json, from : Array[(String, base_codec::Json)], c : PresentClock) -> base_codec::Json {
+  let n = from.length()
+  let mut has_windows = false
+  let mut has_state = false
+  for i in 0..<n {
+    let k = from[i].0
+    if k == "windows" {
+      has_windows = true
+    } else if k == "state" {
+      has_state = true
+    }
+  }
+  let mut out : Option[Array[(String, base_codec::Json)]] = None
+  let mut stamps : Option[Array[(String, base_codec::Json)]] = None
+  let mut drop_scoped = false
+  let mut windows_is_arr = false
+  if has_windows {
+    windows_is_arr = pt_is_arr(base_codec::json_obj_get(from, "windows"))
+  }
+  for i in 0..<n {
+    let (key, v) = from[i]
+    if drop_scoped && key == "scoped" {
       continue
     }
-    let v = match cj_get(map, key) {
-      Some(x) => x
-      None => continue
-    }
     match v {
-      base_codec::Json::Num(n, _) => {
-        if n > 0.0 {
+      base_codec::Json::Num(num, _) => {
+        if num > 0.0 {
           if pt_seconds_key(key) {
-            base_codec::json_obj_set(stamps, key, present_stamp(n * 1000.0, c))
+            let st = match stamps {
+              Some(s) => s
+              None => {
+                let s : Array[(String, base_codec::Json)] = []
+                stamps = Some(s)
+                s
+              }
+            }
+            base_codec::json_obj_set(st, key, present_stamp(num * 1000.0, c))
           } else if pt_millis_key(key) {
-            base_codec::json_obj_set(stamps, key, present_stamp(n, c))
+            let st = match stamps {
+              Some(s) => s
+              None => {
+                let s : Array[(String, base_codec::Json)] = []
+                stamps = Some(s)
+                s
+              }
+            }
+            base_codec::json_obj_set(st, key, present_stamp(num, c))
           }
         }
         continue
       }
-      _ => ()
+      base_codec::Json::Arr(_) | base_codec::Json::Obj(_) => ()
+      _ => continue
     }
-    if key == "windows" && pt_is_arr(Some(v)) && (pt_any_used(v) || pt_any_used(cj_at(map, "scoped"))) {
+    if key == "windows" && windows_is_arr && (pt_any_used(v) || pt_any_used(cj_at(obj, "scoped"))) {
       let all = cj_arr_of(v)
       let list : Array[base_codec::Json] = []
       for j in 0..<all.length() {
         list.push(all[j])
       }
-      let scoped = cj_arr(map, "scoped")
+      let scoped = cj_arr(obj, "scoped")
       for j in 0..<scoped.length() {
         list.push(scoped[j])
       }
-      map = cj_with(map, key, base_codec::json_arr(pt_windows(list, c)))
-      map = cj_without(map, "scoped")
-      dropped_scoped = true
-    } else if key != "time" && !(key == "scoped" && pt_is_arr(cj_get(map, "windows"))) {
-      map = cj_with(map, key, present_times(v, c))
+      let arr = match out {
+        Some(a) => a
+        None => {
+          let a = from.copy()
+          out = Some(a)
+          a
+        }
+      }
+      base_codec::json_obj_set(arr, key, base_codec::json_arr(pt_windows(list, c)))
+      drop_scoped = true
+    } else if key != "time" && !(key == "scoped" && windows_is_arr) {
+      let next = present_times(v, c)
+      if !physical_equal(next, v) {
+        let arr = match out {
+          Some(a) => a
+          None => {
+            let a = from.copy()
+            out = Some(a)
+            a
+          }
+        }
+        arr[i] = (key, next)
+      }
     }
   }
-  if cj_in(obj, "windows") && cj_in(obj, "state") {
+  let mut map = match out {
+    Some(arr) =>
+    if drop_scoped {
+      let kept : Array[(String, base_codec::Json)] = []
+      for i in 0..<arr.length() {
+        if arr[i].0 != "scoped" {
+          kept.push(arr[i])
+        }
+      }
+      base_codec::json_obj(kept)
+    } else {
+      base_codec::json_obj(arr)
+    }
+    None => obj
+  }
+  if has_windows && has_state {
     match cj_get(map, "credits") {
       Some(base_codec::Json::Obj(cf)) => map = cj_with(map, "creditsText", base_codec::json_str(views::credits_text(base_codec::Json::Obj(cf), c.lang)))
       _ => ()
@@ -458,21 +536,21 @@ fn pt_times_obj(from : Array[(String, base_codec::Json)], c : PresentClock) -> b
       None => ()
     }
   }
-  if stamps.length() > 0 {
-    let merged = match cj_get(map, "time") {
-      Some(base_codec::Json::Obj(had)) => {
-        let out : Array[(String, base_codec::Json)] = []
-        for j in 0..<had.length() {
-          out.push(had[j])
+  match stamps {
+    Some(st) => {
+      let merged = match cj_get(map, "time") {
+        Some(base_codec::Json::Obj(had)) => {
+          let merged_fields = had.copy()
+          for j in 0..<st.length() {
+            base_codec::json_obj_set(merged_fields, st[j].0, st[j].1)
+          }
+          base_codec::json_obj(merged_fields)
         }
-        for j in 0..<stamps.length() {
-          base_codec::json_obj_set(out, stamps[j].0, stamps[j].1)
-        }
-        base_codec::json_obj(out)
+        _ => base_codec::json_obj(st)
       }
-      _ => base_codec::json_obj(stamps)
+      map = cj_with(map, "time", merged)
     }
-    map = cj_with(map, "time", merged)
+    None => ()
   }
   map
 }

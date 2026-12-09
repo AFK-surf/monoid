@@ -623,7 +623,7 @@ fn ClientCore::evaluate_chat_letters_topic(self : ClientCore, id : Int64, topic 
 /// A page's value as it goes out: its times in words (`present.ts` `times`), then its shape; said of the moment it went
 /// out while `topic`'s page is made the same in its minute (`output.ts` `kept`, the store's `share`), else of now.
 fn ClientCore::page_shaped(self : ClientCore, topic : protocol::Topic, ty : String, v : base_codec::Json) -> base_codec::Json {
-  let now = self.made_now("page", protocol::topic_key(topic), base_codec::json_stringify(v), self.choose_now())
+  let now = self.made_now_json("page", protocol::topic_key(topic), v, self.choose_now())
   let c = present::PresentClock::{ now, offset_min: self.utc_offset_min, lang: self.lang, origin: self.cloud_origin }
   present::as_shaped(ty, present::present_times(v, c))
 }
