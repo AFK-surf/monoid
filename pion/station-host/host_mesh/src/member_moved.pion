@@ -57,11 +57,24 @@ fn is_retired_person_chain(entries : Array[form::Json]) -> Bool {
 fn person_bound_in(store : station_cloud::CloudStore, ws_opt : Option[String], genesis : String, sub : String, now_d : Double) -> Bool {
   match store.locked(now_d, ws=ws_opt) {
     Some(eff) => match eff.state {
-      Some(s) => s.persons.get(sub) == Some(genesis)
-      None => false
+      Some(s) => if s.persons.get(sub) == Some(genesis) { return true }
+      None => ()
     }
-    None => false
+    None => ()
   }
+  for m in store.rig_memberships(now_d) {
+    let matches_ws = match ws_opt {
+      None => m.home
+      Some(w) => m.workspace == w
+    }
+    if matches_ws {
+      match m.rig {
+        Some(r) => if r.owner == sub && r.person == genesis { return true }
+        None => ()
+      }
+    }
+  }
+  false
 }
 
 fn person_needed_anywhere(store : station_cloud::CloudStore, genesis : String, now_d : Double) -> Bool {

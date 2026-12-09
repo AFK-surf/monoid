@@ -162,6 +162,8 @@ export class RigGrants {
   #closed = false;
   /// Monotonic state revision for this process; stations ignore older snapshots that arrive out of order.
   #rev = 0;
+  /// Memoized active personal-lock keys by `(person, owner)` validated against `(chain.length, tipHash)`.
+  readonly #keysCache = new Map<string, { len: number; tip: string; keys: Set<string> }>();
 
   constructor(deps: GrantsDeps) {
     this.#d = deps;
@@ -181,6 +183,7 @@ export class RigGrants {
   /// The record as `text` says (none: nothing kept).
   #take(text: string | null): void {
     this.#kept = emptyKept();
+    this.#keysCache.clear();
     if (text === null) return;
     try {
       this.#kept = parseKept(JSON.parse(text));
@@ -281,6 +284,7 @@ export class RigGrants {
         throw new Refusal(`the lock brought does not hold: ${(error as Error).message}`);
       }
       this.#kept.chains[self.person] = [...brought];
+      this.#keysCache.clear();
       this.#purgeStalePersonState(workspace, self.person);
       return;
     }
@@ -302,6 +306,7 @@ export class RigGrants {
       throw new Refusal("the lock brought is at odds with the one this rig has of its person");
     }
     this.#kept.chains[self.person] = [...chosen];
+    this.#keysCache.clear();
     this.#purgeStalePersonState(workspace, self.person);
   }
 
@@ -381,7 +386,20 @@ export class RigGrants {
   }
 
   #keys(self: RigWs): Set<string> {
-    return activePersonKeys(this.#kept.chains[self.person], self.owner);
+    const chain = this.#kept.chains[self.person];
+    if (chain === undefined || chain.length === 0) return new Set();
+    let tip: string;
+    try {
+      tip = entryHash(chain[chain.length - 1]!);
+    } catch {
+      return new Set();
+    }
+    const ck = `${self.person}\0${self.owner}`;
+    const hit = this.#keysCache.get(ck);
+    if (hit !== undefined && hit.len === chain.length && hit.tip === tip) return hit.keys;
+    const keys = activePersonKeys(chain, self.owner);
+    this.#keysCache.set(ck, { len: chain.length, tip, keys });
+    return keys;
   }
 
   #checked<B extends { sub: string; ws: string; rig: string }>(workspace: string, kind: Kind, signed: unknown): Signed<B> {

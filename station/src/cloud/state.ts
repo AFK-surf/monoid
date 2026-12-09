@@ -236,7 +236,11 @@ export function personChainsOf(cloud: Cloud): PersonChains {
     personChains.set(cloud, (c = new PersonChains(cloud.data === undefined ? null : join(meshDir(cloud.data), "person-chains.json"))));
     // (a Cloud made without its constructor, as tests make one, binds nobody)
     // (`ws` null or the home workspace: the home's lock)
-    c.boundIn = (ws, genesis, sub) => typeof cloud.locked === "function" && cloud.locked(ws === null || ws === cloud.home() ? null : ws)?.state?.persons.get(sub) === genesis;
+    c.boundIn = (ws, genesis, sub) => {
+      if (typeof cloud.locked === "function" && cloud.locked(ws === null || ws === cloud.home() ? null : ws)?.state?.persons.get(sub) === genesis) return true;
+      const rig = typeof cloud.rigIn === "function" ? cloud.rigIn(ws ?? cloud.home() ?? "") : null;
+      return rig !== null && rig.owner === sub && rig.person === genesis;
+    };
     // (room asked at the machine while the station was not running: granted as it starts, by the station alone, which
     // watches the mesh directory: never a command's Cloud, whose writes the station's would undo)
     if (cloud.watching?.() === true) void c.applyResets();

@@ -276,20 +276,25 @@ export class PersonChains {
   #evalTake(genesis: string, sub: string, brought: unknown[], ws: string | null, fork: boolean, uncapped: boolean) {
     const had = this.#kept.get(genesis);
     // (a new chain past the cap: refused, unless room was granted, which it uses as it is kept; judged once the rules
-    // took it, so what does not hold is told so. Short-circuit on `#keptCountFor(sub) >= CHAINS_A_PERSON` first:
-    // `#countable(sub)` is a subset of `sub`'s kept chains, so checking the upper bound avoids calling `needs(ws)` /
-    // `linearOf` on every normal take below the cap.)
-    const exempt = uncapped || this.#needed(genesis) || (ws !== null && this.needs(ws).has(genesis)) || this.boundIn(ws, genesis, sub);
-    const pastActive = this.#keptCountFor(sub) >= CHAINS_A_PERSON && this.#countable(sub).length >= CHAINS_A_PERSON;
-    const pastRetired = this.#retiredCountFor(sub) >= RETIRED_CHAINS_A_PERSON && this.#countableRetired(sub).length >= RETIRED_CHAINS_A_PERSON;
-    const past = had === undefined && !exempt && (pastActive || pastRetired);
+    // took it, so what does not hold is told so. Short-circuit on `#keptCountFor(sub) >= CHAINS_A_PERSON` /
+    // `#retiredCountFor(sub) >= RETIRED_CHAINS_A_PERSON` first, and evaluate `isExempt()` lazily so `needs(ws)` /
+    // `boundIn` are never invoked on normal takes below the cap.)
+    let exemptMemo: boolean | undefined;
+    const isExempt = (): boolean => (exemptMemo ??= uncapped || this.#needed(genesis) || (ws !== null && this.needs(ws).has(genesis)) || this.boundIn(ws, genesis, sub));
+    const overActive = had === undefined && this.#keptCountFor(sub) >= CHAINS_A_PERSON;
+    const overRetired = had === undefined && this.#retiredCountFor(sub) >= RETIRED_CHAINS_A_PERSON;
+    const past =
+      (overActive || overRetired) &&
+      !isExempt() &&
+      ((overActive && this.#countable(sub).length >= CHAINS_A_PERSON) ||
+        (overRetired && this.#countableRetired(sub).length >= RETIRED_CHAINS_A_PERSON));
     const was: Kept = { entries: had ?? [], aside: this.#aside.get(genesis) ?? [] };
     const all = entriesOf(brought) ?? brought.map(asEntry).filter((e): e is Entry => e !== null);
     const { line, stop } = fork ? { line: all, stop: null } : this.#onHead(genesis, all);
     const t = keepRevoked(was, line, personRules(genesis, `person:${sub}`));
     if (stop !== null) t.off.push(stop);
-    // Ignore unseen already-retired chains unless a workspace lock explicitly requires/binds them (blocks tombstone disk-spam DoS).
-    const ignore = had === undefined && !exempt && t.kept.entries.length > 0 && isRetiredChain(t.kept.entries);
+    // Ignore unseen already-retired chains unless a workspace lock or rig explicitly requires/binds them (blocks tombstone disk-spam DoS).
+    const ignore = had === undefined && t.kept.entries.length > 0 && isRetiredChain(t.kept.entries) && !isExempt();
     return { had, past, ignore, t, on: onChain(t.kept.entries, all) && all.length === brought.length };
   }
 
