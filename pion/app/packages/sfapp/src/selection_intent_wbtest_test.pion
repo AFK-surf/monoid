@@ -622,3 +622,47 @@ test "大屏, a stack of 戳一下 cards too tall for a short window stays under
     if !(first >= 45.0 + ui::Space::S2.px() - 0.5) { panic("assertion failed at selection_intent_wbtest.mbt:572: the first card under the bar: \{dmath::format_double_shortest(first)}") }
   }) } else { Option::None } }) { Option::Some(v) => v, Option::None => { { panic("abort: fail at selection_intent_wbtest.mbt:571: no cards drawn") } } }
 }
+
+///|
+test "大屏, 戳一下 in a list so wide that its rows' own side holds a note: the note shown beside the column, no room taken of it" {
+  // (the window's widths either side of where a row's side is as wide as a note's margin: a list 1432 wide)
+  for w in [1720.0, 1740.0, 2560.0] {
+    new_run()
+    sf::presenters_reset()
+    let src = sffixture::fixture("chat")
+    sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+    let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=1000.0, platform=0, loc="src/sfapp/selection_intent_wbtest_test.pion:633:13@stillfail")
+    t.check_looks(false)
+    t.run_for(ui::move_most_ms)
+    exp_set(t, src, ["selectionIntent"], true)
+    let said = dmath::format_double_shortest(w)
+    let (px, py, pw, ph) = quote_nodes_words(t, "高度先按 90 估")
+    let line_right = fn() {
+      match collections::arr_last(collections::arr_filter(t.words(), fn(x) { x.0.starts_with("高度先按 90 估，") })) {
+        Some(x) => x.1 + x.3
+        Option::None => 0.0
+      }
+    }
+    let column_right = line_right()
+    t.drag(px + 1.0, py + ph / 2.0, px + pw - 1.0, py + ph / 2.0)
+    t.run_for(ui::move_most_ms)
+    t.click(.Button, label="戳一下")
+    t.run_for(ui::move_most_ms)
+    if !(sfbase::intent_notes_for("ws1/st1:s-c1").length() == 1) { panic("\{said} wide: one note") }
+    if sf::presented_drawn() { panic("\{said} wide: no panel opened") }
+    match collections::arr_last(collections::arr_filter(t.words(), fn(x) { x.0.contains("轻量模型结合当前对话上下文") })) {
+      Some(answer) => {
+        let nx = answer.1
+        // (the words it is of lit, as in a narrower list)
+        let ground = sf::alpha(sf::theme().p.accent, sfbase::picked_alpha)
+        if !(collections::arr_filter(t.drawn_rects(), fn(r) { r.4 == ground }).length() == 1) { panic("\{said} wide: its words lit") }
+        // (beside the column, as near it as a narrower list has it, and within the window)
+        if !(nx > line_right() && nx < line_right() + 80.0) { panic("\{said} wide: the note beside the column: \{dmath::format_double_shortest(nx)} by \{dmath::format_double_shortest(line_right())}") }
+        if !(nx + answer.3 < w) { panic("\{said} wide: the note within the window") }
+        // (a list whose rows' side holds the note keeps its column as wide as it was)
+        if w >= 1740.0 && !(line_right() == column_right) { panic("\{said} wide: the column as it was: \{dmath::format_double_shortest(column_right)} to \{dmath::format_double_shortest(line_right())}") }
+      }
+      Option::None => panic("\{said} wide: the note asked and answered, nothing drawn")
+    }
+  }
+}

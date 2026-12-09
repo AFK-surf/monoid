@@ -264,13 +264,30 @@ fn intent_notes_fit(w : Double) -> Bool {
 }
 
 ///|
+/// Whether chat `draft` has 戳一下's notes shown in a margin beside its column, in a list `w` wide: it keeps them there
+/// and has one. Not whether they take room of the column (intent_note_room): in a list wide enough that a row's own
+/// side holds a note they take none, and are shown all the same.
+fn intent_notes_shown(draft : String, w : Double) -> Bool {
+  intent_notes_fit(w) && !sfbase::intent_notes_for(draft).is_empty()
+}
+
+///|
 /// How much further in than its side a row of chat `draft` stands at its right, in a list `w` wide: the room of the
-/// margin its notes stand in, while it has any (none else, its column where it ever is).
+/// margin its notes stand in, while it has any (none else, its column where it ever is), less what the row's own side
+/// gives them (all of it in a list wide enough).
 fn intent_note_room(draft : String, w : Double) -> Double {
-  if !intent_notes_fit(w) || sfbase::intent_notes_for(draft).is_empty() {
+  if !intent_notes_shown(draft, w) {
     return 0.0
   }
   sf::dmax(0.0, intent_note_w + intent_note_gap + intent_note_edge - row_side(w))
+}
+
+///|
+/// How far in from the list's right edge a note stands, in a list `w` wide: clear of the outline's rail there
+/// (intent_note_edge), and in a list whose rows' side is wider than a note's margin as near the column as it is in a
+/// narrower one (intent_note_gap from it), not out at the list's edge.
+fn intent_note_right(w : Double) -> Double {
+  sf::dmax(intent_note_edge, row_side(w) - intent_note_w - intent_note_gap)
 }
 
 ///|
@@ -327,7 +344,7 @@ fn intent_note_piece(row : view::View, anchor : (Int, Array[Int], Int)) -> Optio
 fn intent_notes_node(p : view::View, src : sfbase::Source, here : MessageNodeHere, origin : () -> sfbase::Message, draft : String, row : () -> String, slice : () -> Int, top : () -> Double) -> Unit {
   let notes = fn() { collections::arr_filter(sfbase::intent_notes_on(draft, row()), fn(n) { n.anchor.0 == slice() }) }
   p.show(fn() { !notes().is_empty() }, at_once=true, fn(o) {
-    o.over_at(.By(fn() { (Option::None, Some(top()), Some(intent_note_edge), Option::None) }), loc="src/sfpages/selection_intent_node.pion@stillfail") |> ignore
+    o.over_at(.By(fn() { (Option::None, Some(top()), Some(intent_note_right((here.width)())), Option::None) }), loc="src/sfpages/selection_intent_node.pion@stillfail") |> ignore
     sf::style_node(o, fn() { intent_notes_column() }, loc="src/sfpages/selection_intent_node.pion@stillfail")
     guard p.lent(intent_note_margin) is Some((margin, clear)) else { return }
     o.each(notes, fn(n) { n.id }, fn(cell, n) {
