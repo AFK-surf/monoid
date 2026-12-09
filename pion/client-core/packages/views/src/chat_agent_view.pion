@@ -520,6 +520,16 @@ pub fn session_shown(raw : base_codec::Json, connect : Option[String], env : Cha
     _ => []
   }
   let between = ca_str(raw, "runtimeSessionId").is_some() && process != Some("running") && ca_bool(raw, "running") != Some(true)
+  // (a turn still open that said it waits, as an Antigravity CLI one often goes on after it said so: the station stops
+  // it and clears once it ends)
+  let last_turn = base_codec::json_get(raw, "lastTurn").unwrap_or(base_codec::Json::Null)
+  let waiting_open = ca_str(raw, "runtimeSessionId").is_some() &&
+  last_turn is base_codec::Json::Obj(_) &&
+  (match base_codec::json_get(last_turn, "endedAt") {
+    None | Some(base_codec::Json::Null) => true
+    _ => false
+  }) &&
+  ca_str(last_turn, "declared") == Some("waiting")
   let has_action = fn(a : String) -> Bool {
     for i in 0..<actions.length() {
       match actions[i] {
@@ -595,7 +605,7 @@ pub fn session_shown(raw : base_codec::Json, connect : Option[String], env : Cha
     ("processText", match process { Some(p) => base_codec::json_str(process_words(p, lang)); None => base_codec::json_null() }),
     ("efforts", base_codec::json_arr(efforts)),
     ("canCompact", base_codec::json_bool(between && has_action("compact"))),
-    ("canClear", base_codec::json_bool(between && has_action("clear"))),
+    ("canClear", base_codec::json_bool((between || waiting_open) && has_action("clear"))),
     ("time", ca_times(base_codec::json_get(raw, "time"))),
     ("chat", ca_opt(ca_i64(raw, "chat"))),
     ("description", ca_opt_str(ca_str(raw, "description"))),

@@ -97,6 +97,12 @@ struct TurnOwner {
   nudging : Map[String,Nudging]
   // The turns a person stopped (hub.ts `stop`), by session: each ends as stopped, not failed.
   stopping : Map[String,String]
+  // The clears a person asked while a turn waited (session_context.pion `clear_session`), by session: that turn and
+  // `readBack`, done only as that same turn ends stopped.
+  clearing : Map[String,(String,Bool)]
+  // The turn each session's last state write said it waits (post.pion `apply_state_write_post_commit`): one leaving
+  // its wait is told as its session's change too.
+  waited : Map[String,String]
   // The turns suspended by `WorkspaceLeft` (`hub.ts` `leftWorkspace`), by session: end as `aborted / cut_off` with `running=1` and no failure notice.
   suspending : Map[String,String]
   // When each session was last reminded to post how it goes (silent_progress.pion), wall ms.
