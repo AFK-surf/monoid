@@ -39,7 +39,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 
-import { applyKeyed } from "../../../client/core-ts/src/collections.ts";
+import { applyKeyed, keyOf } from "../../../client/core-ts/src/collections.ts";
 // (the loopback cloud and station, taken as a bench runs: `--self-test` reads only the TypeScript core's `collections`)
 let BIG, ST, WS, makeWorkspace, overviewOf, startLoopback;
 
@@ -212,16 +212,7 @@ class CoreProc {
 }
 
 /// Verify one delta op fits `value` before `applyKeyed` applies it (production `applyKeyed` skips ops that do not fit,
-/// so the bench checks applicability explicitly rather than silently accepting dropped updates).
-function keyText(v) {
-  return typeof v === "string" ? v : String(v);
-}
-
-function itemKey(item, key) {
-  if (!item || typeof item !== "object") return undefined;
-  return Array.isArray(key) ? key.map((k) => keyText(item[k])).join("\0") : item[key];
-}
-
+/// so the bench checks applicability explicitly using the same `keyOf` + `JSON.stringify` key encoding).
 function checkDeltaOp(value, op) {
   if (!op || typeof op !== "object" || !Array.isArray(op.path)) throw new Error("malformed delta op");
   let node = value;
@@ -248,18 +239,19 @@ function checkDeltaOp(value, op) {
   }
   if ("key" in op) {
     if (!Array.isArray(node)) throw new Error("keyed op target is not an array");
+    if (!Array.isArray(op.key) || op.key.length === 0) throw new Error("keyed op missing key fields");
     const find = (k) => {
-      const want = keyText(k);
-      return node.findIndex((item) => keyText(itemKey(item, op.key)) === want);
+      const want = JSON.stringify(k);
+      return node.findIndex((item) => JSON.stringify(keyOf(item, op.key)) === want);
     };
     if ("drop" in op) {
-      if (find(op.drop) < 0) throw new Error(`keyed drop missing ${keyText(op.drop)}`);
+      if (find(op.drop) < 0) throw new Error(`keyed drop missing ${JSON.stringify(op.drop)}`);
     } else if ("patch" in op) {
       const idx = find(op.patch);
-      if (idx < 0) throw new Error(`keyed patch missing ${keyText(op.patch)}`);
+      if (idx < 0) throw new Error(`keyed patch missing ${JSON.stringify(op.patch)}`);
       applyDeltaStrict(node[idx], op.ops);
     } else if ("move" in op) {
-      if (find(op.move) < 0) throw new Error(`keyed move missing ${keyText(op.move)}`);
+      if (find(op.move) < 0) throw new Error(`keyed move missing ${JSON.stringify(op.move)}`);
     } else if (!("put" in op)) {
       throw new Error("unknown keyed delta op");
     }
@@ -873,6 +865,13 @@ async function selfTest() {
   assert(failuresOf({ ...good, unreadable: core.unreadable.slice(unreadableBefore) }, "linux").length === 1, "a non-applicable delta did not fail the run");
   ingest(core, JSON.stringify({ id: 11, delta: [{ path: ["messages"], append: [{ seq: 1, text: `${said}x` }] }] }), 12);
   assert(replied !== null, "a reply the value holds has not come");
+  // (keyed ops use production `keyOf` + `JSON.stringify` matching: compound keys apply cleanly, scalar type mismatch fails)
+  const keyedBefore = core.unreadable.length;
+  ingest(core, JSON.stringify({ id: 12, value: { messages: [{ seq: 7, outgoing: false, text: "a" }, { seq: 8, outgoing: true, text: "b" }], items: [{ id: 7 }] } }), 13);
+  ingest(core, JSON.stringify({ id: 12, delta: [{ path: ["messages"], key: ["seq", "outgoing"], drop: [7, false] }] }), 14);
+  assert(core.unreadable.length === keyedBefore && core.state.get(12).messages.length === 1 && core.state.get(12).messages[0].seq === 8, "a valid compound-key drop was rejected");
+  ingest(core, JSON.stringify({ id: 12, delta: [{ path: ["items"], key: ["id"], drop: "7" }] }), 15);
+  assert(core.unreadable.length === keyedBefore + 1 && core.state.get(12).items.length === 1, "a scalar key type mismatch was accepted");
   // (a core that keeps saying something is never quiet: the wait runs out, is noted, and its time is no number)
   // (on a clock of the test's own: each wait moves it on, a busy core saying something at every step of it)
   const clockOf = (core, busy) => {
