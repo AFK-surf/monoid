@@ -1,7 +1,8 @@
 #!/bin/bash
 # still.fail preview on macOS as an app: out/mac/still.fail preview.app (fail.still.mbui; arm64, as still.fail's desktop app
-# ships), its zip beside it. The app is the pure-Pion UI (pion/app/packages/stillfail_host_ts) on still.fail's core,
-# linked by link-stillfail-ts.sh into out/pion-ui/macos/stillfail, with what it carries: the core's bytecode
+# ships), its zip beside it. The app is the pure-Pion UI carrying both cores (pion/app/packages/stillfail_host_dual,
+# STILLFAIL_CORE=dual, the default: Hermes unless the person turns 纯 Pion 核心 on, falling back to it by itself),
+# linked by link-stillfail.sh into out/pion-ui/macos/stillfail, with what it carries: the core's bytecode
 # (Resources/core.hbc, which the core host finds in the app: client/hermes-host/apple_core.mm) and Hermes
 # (Frameworks/hermes.framework, React Native 0.81.4's, as Android's; scripts/core.sh hermes-apple), its icon
 # (scripts/mac-icon.swift, its variant's), an Info.plist of its own. Signed with MAC_SIGN_IDENTITY (CI: still.fail's,
@@ -38,14 +39,15 @@ N=${MBUI_BUILD:-$(git -C "$SF_SRC" rev-list --count HEAD 2>/dev/null || echo 1)}
 # beta's core and still.fail preview's are a beta's (MBUI_BETA): builds of every commit, the test channel's.
 VARIANT=${MBUI_VARIANT:-preview}
 case ${STILLFAIL_UI:-pion} in pion) ;; *) echo "mac-app.sh: the UI is pion's alone, not $STILLFAIL_UI" >&2; exit 1 ;; esac
-# STILLFAIL_CORE=pion (opt-in; ts, the Hermes core above, is what ships): the app on pion/client-core's core instead
+# STILLFAIL_CORE=ts: the UI on the Hermes core alone (packages/stillfail_host_ts, link-stillfail-ts.sh), the same bundle.
+# STILLFAIL_CORE=pion (opt-in; dual, above, is what ships): the app on pion/client-core's core alone instead
 # (packages/stillfail_host's library, link-stillfail.sh macos, with the shell's .a alone: core.sh shell-apple), into
 # out/pion-ui/macos-pion/stillfail, its bundle (out/mac-pion, apart from the Hermes core's) carrying no Hermes framework
 # and no core.hbc, every program of it held to that by check-zero-hermes.sh, at its build, `sign` and MBUI_MAC_FROM. Its files where stillfail_host_apple.m says: the app's id's own (Application Support/<id>/core),
 # still.fail's desktop app's ids too, kept apart from that app's (still.fail, youdid.wtf) until the Pion core's taking
 # of its data and sealed keys is checked whole.
-STILLFAIL_CORE=${STILLFAIL_CORE:-ts}
-case $STILLFAIL_CORE in ts | pion) ;; *) echo "mac-app.sh: STILLFAIL_CORE is ts or pion, not $STILLFAIL_CORE" >&2; exit 1 ;; esac
+STILLFAIL_CORE=${STILLFAIL_CORE:-dual}
+case $STILLFAIL_CORE in ts | pion | dual) ;; *) echo "mac-app.sh: STILLFAIL_CORE is ts, pion or dual, not $STILLFAIL_CORE" >&2; exit 1 ;; esac
 load_variant() {
   local meta MBUI_APP_ID MBUI_APP_NAME MBUI_EXECUTABLE MBUI_VERSION MBUI_BUILD MBUI_VARIANT \
     MBUI_RUNTIME MBUI_MODULE_DIR MBUI_ENTRY MBUI_SCHEMES MBUI_UPDATE_FEED MBUI_UPDATE_CHANNEL \
@@ -107,7 +109,7 @@ if [ "${MBUI_IN_MAC_APP_SH:-}" = 1 ]; then return 0 2>/dev/null || exit 0; fi
 load_variant
 # (the Pion core's app beside it, never in its place: `sign` and MBUI_MAC_FROM take one core's app alone)
 OUT=$A/out/mac
-[ "$STILLFAIL_CORE" = ts ] || OUT=$A/out/mac-pion
+[ "$STILLFAIL_CORE" != pion ] || OUT=$A/out/mac-pion
 APPDIR="$OUT/$NAME.app"
 ZIP=$OUT/$ZIP_NAME-$N-arm64-mac.zip
 DMG=$OUT/$ZIP_NAME-$N-arm64-mac.dmg
@@ -122,13 +124,14 @@ if [ "$(cat out/.macos-min 2>/dev/null)" != "$MACOSX_DEPLOYMENT_TARGET" ]; then
 fi
 export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-$A/out/core-target}-macos$MACOSX_DEPLOYMENT_TARGET
 
-# the app's core, as its bundle has it: the Hermes core's carries Hermes's framework (a ts app without it, or a
-# Pion core's app with it, is not the app asked for), the Pion core's nothing of Hermes in any of its programs
+# the app's core, as its bundle has it: the Hermes core's (ts, and dual's, which carries both) carries Hermes's
+# framework and the core's bytecode (one without them, or a Pion core's app with them, is not the app asked for), the
+# Pion core's nothing of Hermes in any of its programs
 core_of_bundle() {
   local app=$1 f progs=()
-  if [ "$STILLFAIL_CORE" = ts ]; then
-    [ -d "$app/Contents/Frameworks/hermes.framework" ] ||
-      { echo "mac-app.sh: $app has no Frameworks/hermes.framework: no app on the Hermes core (STILLFAIL_CORE=ts)" >&2; return 1; }
+  if [ "$STILLFAIL_CORE" != pion ]; then
+    [ -d "$app/Contents/Frameworks/hermes.framework" ] && [ -f "$app/Contents/Resources/core.hbc" ] ||
+      { echo "mac-app.sh: $app has no Frameworks/hermes.framework or Resources/core.hbc: no app on the Hermes core (STILLFAIL_CORE=$STILLFAIL_CORE)" >&2; return 1; }
   else
     # (every program it carries, its name whole: the bundle's own has a space in it)
     while IFS= read -r f; do progs+=("$f"); done < <(find "$app/Contents/MacOS" "$app/Contents/Helpers" "$app/Contents/Frameworks" -type f -perm -u+x 2>/dev/null)
@@ -219,7 +222,7 @@ else
   # (Not `core.sh shell` first when the .a was missing: that built the shell with cargo, past its prebuilt part, on
   # every CI run whose Actions cache of out/core missed: 253 s of 427, 2026-10-24, 40069429045.)
   BIN=$A/out/pion-ui/macos/stillfail
-  [ "$STILLFAIL_CORE" = ts ] || BIN=$A/out/pion-ui/macos-pion/stillfail
+  [ "$STILLFAIL_CORE" != pion ] || BIN=$A/out/pion-ui/macos-pion/stillfail
   # (MBUI_BUILT: the app and core.hbc this job's build made just before, taken as they are)
   if [ "${MBUI_BUILT:-}" = 1 ] && [ -f "$BIN" ] && { [ "$STILLFAIL_CORE" = pion ] || [ -f "$A/out/core/core.hbc" ]; }; then
     echo "mac-app.sh: the app and core.hbc as this job's build made them (MBUI_BUILT), not built again"
@@ -235,6 +238,23 @@ else
       echo "mac-app.sh: something was built for a newer macOS than $MACOSX_DEPLOYMENT_TARGET" >&2; exit 1
     fi
     grep -E '^(shell|OK|Built|Linked)' "$OUT/build.log" | cut -c1-220 | head -20 || true
+  elif [ "$STILLFAIL_CORE" = dual ]; then
+    # the pure-Pion UI carrying both cores: the Hermes core's engine built -DSTILLFAIL_CORE_DUAL (its names
+    # hermes_mb_core_*), the shell both share, Hermes and its bytecode, linked beside the Pion core's library
+    { bash "$D/core.sh" apple-native-dual aarch64-apple-darwin && bash "$D/core.sh" hermes apple &&
+      shell_libs=$(bash "$D/core.sh" shell-libs aarch64-apple-darwin) &&
+      # shellcheck disable=SC2086 # the shell's link line, a word each
+      STILLFAIL_CORE=dual sh "$A/scripts/link-stillfail.sh" macos "$BIN" \
+        out/core/aarch64-apple-darwin/libmbui_core_dual.a out/core/aarch64-apple-darwin/libstillfail_shell.a $shell_libs \
+        -Fout/core/hermes/Library/Frameworks/macosx -framework hermes -lc++ -Wl,-rpath,@executable_path/../Frameworks
+    } > "$OUT/build.log" 2>&1 || { tail -40 "$OUT/build.log"; exit 1; }
+    if grep -Eq "built for newer '?macOS'? version" "$OUT/build.log"; then
+      grep -E "built for newer '?macOS'? version" "$OUT/build.log" | head -5 >&2
+      echo "mac-app.sh: something was built for a newer macOS than $MACOSX_DEPLOYMENT_TARGET" >&2; exit 1
+    fi
+    # (both cores in the program, and the switch that chooses: the Pion core's names, Hermes's own, core_mode_switch's)
+    sh "$D/check-dual-symbols.sh" "$BIN" nm || exit 1
+    grep -E '^(engine|shell|hermes|OK|Built|Linked)' "$OUT/build.log" | cut -c1-220 | head -20 || true
   else
     # the pure-Pion UI on this app's core: the core's parts (the engine, the shell, Hermes) and its bytecode, linked
     # with the core's archives and Hermes from the app's Frameworks, for this macOS
@@ -317,7 +337,7 @@ else
   }
   cp "$UPDATER_BIN" "$APPDIR/Contents/Helpers/stillfail-updater"
   chmod 0755 "$APPDIR/Contents/Helpers/stillfail-updater"
-  if [ "$STILLFAIL_CORE" = ts ]; then
+  if [ "$STILLFAIL_CORE" != pion ]; then
     # Hermes from the app's Frameworks (@executable_path/../Frameworks), not from the build's tree (the other rpath, gone)
     # (the pure-Pion UI's link names only the app's own)
     ditto out/core/hermes/Library/Frameworks/macosx/hermes.framework "$APPDIR/Contents/Frameworks/hermes.framework"

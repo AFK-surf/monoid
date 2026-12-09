@@ -1647,6 +1647,20 @@ jobs:
             if clang -fobjc-arc -Wall -Wextra -Werror -Wno-unused-parameter -Wno-unused-function -fsanitize=address,undefined -framework Foundation pion/app/packages/stillfail_host/native/stillfail_reports_apple_test.m -o "$RUNNER_TEMP/stillfail_reports_apple_test" > "$RUNNER_TEMP/apple-reports.log" 2>&1 && "$RUNNER_TEMP/stillfail_reports_apple_test" >> "$RUNNER_TEMP/apple-reports.log" 2>&1; then echo "· Apple memory runaway reports test … ok"
             else echo "· Apple memory runaway reports test … FAILED"; sed 's/^/    /' "$RUNNER_TEMP/apple-reports.log"; status=1; fi
           fi
+          # (an app carrying both cores, STILLFAIL_CORE=dual: the switch and its watchdog, the dual host's one choice of
+          # core and every call to it, and iOS's silent push over either core, plain and -DSTILLFAIL_CORE_DUAL: ASan/UBSan)
+          if touches '^(pion/app/native/core_mode_switch(_test)?\.[ch]$|pion/app/packages/stillfail_host/native/stillfail_host_(dual|pushed_apple)(_test)?\.[cm]$)'; then
+            d=pion/app/packages/stillfail_host/native
+            if { clang -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -Ipion/app/native pion/app/native/core_mode_switch_test.c -o "$RUNNER_TEMP/core_mode_switch_test" &&
+                 "$RUNNER_TEMP/core_mode_switch_test" &&
+                 clang -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -Iclient/hermes-host -Ipion/app/native $d/stillfail_host_dual_test.c -o "$RUNNER_TEMP/stillfail_host_dual_test" &&
+                 "$RUNNER_TEMP/stillfail_host_dual_test" &&
+                 clang -fobjc-arc -Wall -Wextra -Werror -fsanitize=address,undefined -DSTILLFAIL_HOST_PUSHED_TEST -DSTILLFAIL_PUSH_BRING_NS=NSEC_PER_SEC -framework Foundation $d/stillfail_host_pushed_apple_test.m -o "$RUNNER_TEMP/pushed_test" &&
+                 "$RUNNER_TEMP/pushed_test" &&
+                 clang -fobjc-arc -Wall -Wextra -Werror -fsanitize=address,undefined -DSTILLFAIL_HOST_PUSHED_TEST -DSTILLFAIL_PUSH_BRING_NS=NSEC_PER_SEC -DSTILLFAIL_CORE_DUAL -Ipion/app/native -framework Foundation $d/stillfail_host_pushed_apple_test.m -o "$RUNNER_TEMP/pushed_dual_test" &&
+                 "$RUNNER_TEMP/pushed_dual_test"; } > "$RUNNER_TEMP/apple-dual.log" 2>&1; then echo "· Dual-core switch, host and push tests … ok"
+            else echo "· Dual-core switch, host and push tests … FAILED"; sed 's/^/    /' "$RUNNER_TEMP/apple-dual.log"; status=1; fi
+          fi
           # (macOS Move to Applications decision, localization & atomic install: Foundation+AppKit + ASan/UBSan)
           if touches '^pion/app/packages/stillfail_host/native/stillfail_move_applications_mac(_test)?\.m$'; then
             if clang -fobjc-arc -Wall -Wextra -Werror -Wno-unused-parameter -Wno-unused-function -fsanitize=address,undefined -framework Foundation -framework AppKit pion/app/packages/stillfail_host/native/stillfail_move_applications_mac_test.m -o "$RUNNER_TEMP/stillfail_move_applications_mac_test" > "$RUNNER_TEMP/apple-move.log" 2>&1 && "$RUNNER_TEMP/stillfail_move_applications_mac_test" >> "$RUNNER_TEMP/apple-move.log" 2>&1; then echo "· macOS Move to Applications test … ok"
@@ -3257,7 +3271,7 @@ jobs:
           [ -n "$cc" ] && [ -n "$shell_key" ]
           key=$(printf '%s\n' 'macos 12.0' "$cc" '${{ steps.hermes.outputs.key }}' "$sources" | shasum -a 256 | cut -c1-16)
           echo "key=natives-shell-apple-darwin-arm64-$shell_key" >> "$GITHUB_OUTPUT"
-          echo "apple-native=mbui-mac-apple-native-$key" >> "$GITHUB_OUTPUT"
+          echo "apple-native=mbui-mac-apple-native-dual-$key" >> "$GITHUB_OUTPUT"
       # (saved by main alone, below: a branch that changed the mesh saved it in its Post Run, after its five minutes)
       - uses: actions/cache/restore@v4
         id: shell
@@ -3273,26 +3287,26 @@ jobs:
           restore-keys: |
             shell-apple-target-v2-darwin-arm64-${{ hashFiles('client/Cargo.lock') }}-
             shell-apple-target-v2-darwin-arm64-
-      # (the core's engine, core.sh's libmbui_core.a: compiled again on every fresh runner otherwise. Keyed by all the
+      # (the core's engine, core.sh's libmbui_core_dual.a (STILLFAIL_CORE=dual's): compiled again on every fresh runner otherwise. Keyed by all the
       # engine is made of, its sources and the headers they include, core.sh, the compiler, the macOS it is for and
       # Hermes; only that exact key is taken, never an older engine. Saved by main alone, below)
       - uses: actions/cache/restore@v4
         id: apple-native
         if: runner.environment != 'self-hosted'
         with:
-          path: pion/app/out/core/aarch64-apple-darwin/libmbui_core.a
+          path: pion/app/out/core/aarch64-apple-darwin/libmbui_core_dual.a
           key: ${{ steps.native-keys.outputs.apple-native }}
       # (newer than every source and than core.sh, as engine() asks)
       - if: runner.environment != 'self-hosted' && steps.apple-native.outputs.cache-hit == 'true'
-        run: touch pion/app/out/core/aarch64-apple-darwin/libmbui_core.a
+        run: touch pion/app/out/core/aarch64-apple-darwin/libmbui_core_dual.a
       - name: The core's Apple parts (the engine, the shell, Hermes) for macOS 12.0
         run: |
           mkdir -p pion/app/out && echo 12.0 > pion/app/out/.macos-min
           if [ "${{ runner.environment }}" = "self-hosted" ]; then
-            MACOSX_DEPLOYMENT_TARGET=12.0 bash pion/app/scripts/core.sh apple-native aarch64-apple-darwin
+            MACOSX_DEPLOYMENT_TARGET=12.0 bash pion/app/scripts/core.sh apple-native-dual aarch64-apple-darwin
           else
             MACOSX_DEPLOYMENT_TARGET=12.0 CARGO_TARGET_DIR="$GITHUB_WORKSPACE/pion/app/out/core-target-macos12.0" \
-              bash pion/app/scripts/core.sh apple-native aarch64-apple-darwin
+              bash pion/app/scripts/core.sh apple-native-dual aarch64-apple-darwin
           fi
       # pnpm and its store only where the core's bytecode is not kept (HBC_CACHE): only a core made here installs the
       # packages. Asked with the PostHog project the build makes it with, so that the key is the build's.
@@ -3509,12 +3523,12 @@ jobs:
           path: pion/app/out/core-target*/native/shell-apple-darwin-arm64
           key: shell-apple-target-v2-darwin-arm64-${{ hashFiles('client/Cargo.lock') }}-${{ github.sha }}
       # (main's, when it compiled the engine here: a build that went through, the app handed over above)
-      - if: runner.environment != 'self-hosted' && github.ref == 'refs/heads/main' && steps.apple-native.outputs.cache-hit != 'true' && hashFiles('pion/app/out/core/aarch64-apple-darwin/libmbui_core.a') != ''
+      - if: runner.environment != 'self-hosted' && github.ref == 'refs/heads/main' && steps.apple-native.outputs.cache-hit != 'true' && hashFiles('pion/app/out/core/aarch64-apple-darwin/libmbui_core_dual.a') != ''
         uses: actions/cache/save@v4
         continue-on-error: true
         timeout-minutes: 1
         with:
-          path: pion/app/out/core/aarch64-apple-darwin/libmbui_core.a
+          path: pion/app/out/core/aarch64-apple-darwin/libmbui_core_dual.a
           key: ${{ steps.native-keys.outputs.apple-native }}
       # Keep core-ts-nm-v1-* updated on main after client/core-ts/pnpm-lock.yaml changes, only after a complete build
       # (so core.sh's pnpm install finished cleanly) and when >=25 s remain before JOB_END.

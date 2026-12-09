@@ -13,6 +13,13 @@
 // (`client.wake`), then `notice.bring`; `finish` called exactly once, on the main thread, after the core it started
 // was stopped (off the main thread: its thread joined), `PUSH_BRING_NS` at most.
 //
+// In an app carrying both cores (`STILLFAIL_CORE_DUAL`, `stillfail_host_dual.c`), a push runs the core the process
+// runs, chosen as the app's is (`stillfail_host_dual_engine`): over Hermes, `client/hermes-host/apple_core.mm`'s own
+// (`hermes_mb_core_pushed`), Pion never entered; over Pion, this, which tells the switch (`core_mode_switch.h`) what
+// its core did, 1:1 with Android's `stillfail_host_android.c`: started for a push (no hang counted), a push's answer
+// (`pending` cleared while the app has not come in front), the app's start (`pending` again, its 8 s counted),
+// `fatal`, a clean stop.
+//
 // Built for iOS (and, with `STILLFAIL_HOST_PUSHED_TEST`, on a Mac for `stillfail_host_pushed_apple_test.m`).
 #import <Foundation/Foundation.h>
 #include <TargetConditionals.h>
@@ -27,6 +34,16 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+
+#ifdef STILLFAIL_CORE_DUAL
+#include "core_mode_switch.h"
+/* `stillfail_host_dual.c`: the engine this process runs (chosen once), and Pion's MT mode and driver over Pion. */
+extern core_engine stillfail_host_dual_engine(void);
+extern void stillfail_host_dual_pion_ready(void);
+/* `client/hermes-host/apple_core.mm` built `-DSTILLFAIL_CORE_DUAL`: the Hermes core's push. */
+extern void hermes_mb_core_pushed(NSString *workspace, NSString *station, NSString *session, NSString *seq, double away,
+                                  void (^finish)(BOOL));
+#endif
 
 typedef void (*stillfail_core_message_fn)(const char *json, size_t len, const uint8_t *bytes, size_t blen, void *ctx);
 /* `client/hermes-host/core_api.h`, as `core_pion.c` answers it. */
@@ -109,8 +126,22 @@ static void pushed_asks_failed(void) {
 // nobody (a core started alone says nothing until the app takes it, which asks for its sign-in again).
 static void pushed_core_said(const char *json, size_t len, const uint8_t *bytes, size_t blen, void *ctx) {
   (void)ctx;
-  if (json && len >= 8 && memcmp(json, "{\"fatal\"", 8) == 0) atomic_store_explicit(&g_dead, 1, memory_order_release);
-  if (json && pushed_from_core(json, len)) return;
+  if (json && len >= 8 && memcmp(json, "{\"fatal\"", 8) == 0) {
+    atomic_store_explicit(&g_dead, 1, memory_order_release);
+#ifdef STILLFAIL_CORE_DUAL
+    /* (before it was healthy: this build falls back to Hermes from the next start) */
+    core_mode_rt_fatal();
+#endif
+  }
+  if (json && pushed_from_core(json, len)) {
+#ifdef STILLFAIL_CORE_DUAL
+    /* (a push's core that answers, the app not in front: no crash of the next start's, its fatal still heard) */
+    if (!atomic_load_explicit(&g_dead, memory_order_acquire) && !atomic_load_explicit(&g_app, memory_order_acquire)) {
+      core_mode_rt_background_ready();
+    }
+#endif
+    return;
+  }
   stillfail_core_message_fn app = atomic_load_explicit(&g_app, memory_order_acquire);
   if (app) app(json, len, bytes, blen, atomic_load_explicit(&g_app_ctx, memory_order_acquire));
 }
@@ -124,6 +155,9 @@ static void pushed_set_app(stillfail_core_message_fn fn, void *ctx) {
 static void pushed_stop_now_locked(void) {
   if (!g_running) return;
   mb_core_stop();
+#ifdef STILLFAIL_CORE_DUAL
+  core_mode_rt_stopped();
+#endif
   pushed_set_app(NULL, NULL);
   atomic_store_explicit(&g_dead, 0, memory_order_release);
   g_running = 0;
@@ -145,6 +179,10 @@ static void pushed_start_now_locked(const char *dir, const char *origin, int bet
  * unless it failed (it said so to no one), when one starts anew. */
 void stillfail_host_ios_core_start(const char *data_dir, const char *cloud_origin, int beta,
                                    stillfail_core_message_fn on_message, void *ctx) {
+#ifdef STILLFAIL_CORE_DUAL
+  /* (the app's own from now on: `pending` kept again where a push's answer cleared it, before the UI runs on it) */
+  core_mode_rt_foreground_enter();
+#endif
   pthread_mutex_lock(&g_alone_lock);
   if (g_running && g_alone && on_message) {
     if (atomic_load_explicit(&g_dead, memory_order_acquire)) {
@@ -155,11 +193,18 @@ void stillfail_host_ios_core_start(const char *data_dir, const char *cloud_origi
       // (the push-started core may already have said its `{ id: 0, auth }` while nobody took it: said again now)
       static const char sync_auth[] = "{\"id\":0,\"call\":\"client.syncAuth\",\"params\":{}}";
       mb_core_send(sync_auth, sizeof sync_auth - 1, NULL, 0);
+#ifdef STILLFAIL_CORE_DUAL
+      core_mode_rt_pion_started(1);
+#endif
       pthread_mutex_unlock(&g_alone_lock);
       return;
     }
   }
   if (!g_running) pushed_start_now_locked(data_dir, cloud_origin ? cloud_origin : "", beta, on_message, ctx);
+#ifdef STILLFAIL_CORE_DUAL
+  /* (the app's own: it says boot_ready, or its 8 s in front are a hang) */
+  if (g_running && !atomic_load_explicit(&g_dead, memory_order_acquire)) core_mode_rt_pion_started(1);
+#endif
   pthread_mutex_unlock(&g_alone_lock);
 }
 
@@ -182,6 +227,10 @@ static int pushed_start_alone_locked(const char *data_dir, const char *cloud_ori
   if (!g_running) {
     pushed_start_now_locked(data_dir, cloud_origin, beta, NULL, NULL);
     g_alone = g_running;
+#ifdef STILLFAIL_CORE_DUAL
+    /* (started for a push: no `boot_ready` to wait for, no hang counted) */
+    if (g_running && !atomic_load_explicit(&g_dead, memory_order_acquire)) core_mode_rt_pion_started(0);
+#endif
   }
   return g_running && !atomic_load_explicit(&g_dead, memory_order_acquire);
 }
@@ -269,6 +318,14 @@ static NSString *pushed_json_of(NSDictionary *value) {
 // What a push is about, onto the device (`notice.bring`, as Android's Push.java): the core told how long the app was
 // away first, since its connections likely went while it was frozen. Replaces ios_app.m's weak one.
 void mb_core_pushed(NSString *workspace, NSString *station, NSString *session, NSString *seq, double away, void (^finish)(BOOL)) {
+#ifdef STILLFAIL_CORE_DUAL
+  /* (the process's one engine, as the app's: a push never runs the other) */
+  if (stillfail_host_dual_engine() != CORE_ENGINE_PION) {
+    hermes_mb_core_pushed(workspace, station, session, seq, away, finish);
+    return;
+  }
+  stillfail_host_dual_pion_ready();
+#endif
   const char *dir = stillfail_host_apple_data_dir();
   if (!pushed_files_open(dir)) {
     mb_perf_note("push: bring skipped, files closed");

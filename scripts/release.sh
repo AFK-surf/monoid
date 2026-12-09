@@ -37,29 +37,13 @@
 # long they may take, 90 s), which never hold a release back. The Windows installer goes with its raw form (`--raw`,
 # <exe>.raw.zst: what later releases' deltas are made from), its hash in the signed words.
 set -eu
-# The feeds installed apps update from carry the Hermes core's apps alone (pion/app's STILLFAIL_CORE=ts): an
-# environment that asks for the Pion core's (pion/app/scripts' STILLFAIL_CORE=pion, made apart and put on no feed) is
-# refused before anything is built, signed or put, whatever is asked of this script.
-# Android's APK carries both cores (pion/app/scripts/beta.sh build: android-pion.sh's STILLFAIL_CORE=dual, under ts as
-# here), so STILLFAIL_CORE=dual is taken where Android alone is asked.
-case "${STILLFAIL_CORE:-ts}" in
-  ts) ;;
-  dual)
-    # (the arguments read below: --product <name>, --beta, then the platforms; android alone among them)
-    dual_android=
-    dual_value=
-    for asked in "$@"; do
-      if [ -n "$dual_value" ]; then dual_value=; continue; fi
-      case $asked in
-        --product) dual_value=yes ;;
-        --beta) ;;
-        android) dual_android=yes ;;
-        *) echo "release.sh: STILLFAIL_CORE=dual is Android's alone, not $asked's" >&2; exit 1 ;;
-      esac
-    done
-    [ -n "$dual_android" ] || { echo "release.sh: STILLFAIL_CORE=dual is Android's alone: name android" >&2; exit 1; }
-    ;;
-  *) echo "release.sh: the release feeds ship STILLFAIL_CORE=ts (or Android's dual) alone, not ${STILLFAIL_CORE}" >&2; exit 1 ;;
+# The feeds installed apps update from carry apps with the Hermes core in them: pion/app's STILLFAIL_CORE=dual (the
+# default, what every platform's release ships: both cores, Hermes unless the person turns 纯 Pion 核心 on) or ts (the
+# Hermes core alone). An environment that asks for the Pion core's alone (pion/app/scripts' STILLFAIL_CORE=pion, made
+# apart and put on no feed) is refused before anything is built, signed or put, whatever is asked of this script.
+case "${STILLFAIL_CORE:-dual}" in
+  dual | ts) ;;
+  *) echo "release.sh: the release feeds ship STILLFAIL_CORE=dual or ts alone, not ${STILLFAIL_CORE}" >&2; exit 1 ;;
 esac
 root=$(cd "$(dirname "$0")/.." && pwd)
 out=$(mktemp -d)
