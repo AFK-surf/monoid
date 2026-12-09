@@ -122,13 +122,10 @@ test "prefs.set: groundTint, glass and the screen's bitrate, 4:4:4 and gamepad m
   ps_must(ps_field(ps_ok(empty, "{\"screenFps\":120}"), "screenFps") == "120", "120 fps")
   ps_must(ps_field(ps_ok(empty, "{\"screenFps\":90}"), "screenFps") == "90", "90 fps")
   ps_must(ps_field(ps_ok(empty, "{\"accent\":\"rainbow\"}"), "accent") == "\"rainbow\"", "rainbow")
-  // openLinks: app / system / null, rejects unknown strings or non-strings
-  let ol = ps_ok(empty, "{\"openLinks\":\"system\"}")
-  ps_must(ps_field(ol, "openLinks") == "\"system\"", "openLinks system")
-  ps_must(ps_field(ps_ok(ol, "{\"openLinks\":\"app\"}"), "openLinks") == "\"app\"", "openLinks app")
-  ps_must(ps_field(ps_ok(ol, "{\"openLinks\":null}"), "openLinks") == "absent", "openLinks null")
-  ps_must(ps_err(empty, "{\"openLinks\":\"browser\"}") == "invalid:openLinks", "openLinks invalid str")
-  ps_must(ps_err(empty, "{\"openLinks\":true}") == "invalid:openLinks", "openLinks invalid type")
+  // openLinks is retired: rejected as an unknown field and stripped from legacy stored prefs on set
+  ps_must(ps_err(empty, "{\"openLinks\":\"system\"}") == "unknown_field:openLinks", "openLinks retired")
+  let legacy_open_links = ps_parse("{\"openLinks\":\"system\"}")
+  ps_must(ps_field(ps_ok(legacy_open_links, "{\"haptics\":\"off\"}"), "openLinks") == "absent", "openLinks stripped")
   // meshDscp: canonical "1".."63" or null, rejects 0 / 64 / leading zero / non-strings
   let md = ps_ok(empty, "{\"meshDscp\":\"43\"}")
   ps_must(ps_field(md, "meshDscp") == "\"43\"", "meshDscp 43")

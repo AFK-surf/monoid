@@ -222,8 +222,8 @@ fn settings_parts_of(core : settings::Core, here : settings::Here, bars~ : Bool,
   }
   let refused = settings::text(notify, "permission") == "denied"
   let device : Array[SettingsRow] = []
-  // (通用 on every device: its language, whether a finger's swipe left archives a chat, and where it can, what a dropped file is sent as and where a link opens)
-  device.push(settings_row(.General, "general", "settings", sf::t("web-pages.settings.nav.general"), value=settings_language_said(prefs), words="通用 常规 语言 拖拽 左滑 滑动 归档 对话列表 手势 浏览器 内置浏览器 系统浏览器 打开链接 网页 外部浏览器 general language drag drop swipe archive gesture browser link web external"))
+  // (通用 on every device: its language, whether a finger's swipe left archives a chat, and where it can, what a dropped file is sent as and clearing built-in browser data)
+  device.push(settings_row(.General, "general", "settings", sf::t("web-pages.settings.nav.general"), value=settings_language_said(prefs), words="通用 常规 语言 拖拽 左滑 滑动 归档 对话列表 手势 浏览器 内置浏览器 清除数据 general language drag drop swipe archive gesture browser"))
   device.push(settings_row(.Appearance, "appearance", "sliders", sf::t("android-settings.appearance.title"), value=theme, words=settings_words_appearance))
   device.push(settings_row(.Notifications, "notifications", "bell", sf::t("web-pages.settings.nav.notifications"), value=if refused {
     sf::t("web-pages.permissions.state.denied")
@@ -585,9 +585,6 @@ fn settings_children_of(row : SettingsRow, core : settings::Core, here : setting
         a.push(("drop", sf::t("web-pages.appearance.drop.title"), .General, "拖拽 拖放 发送文件 引用路径 drag drop file path"))
       }
       a.push(("swipeArchive", sf::t("web-pages.general.swipeArchive.title"), .General, "左滑 滑动 归档 对话列表 手势 swipe archive gesture"))
-      if sfbase::web_browser_here() {
-        a.push(("openLinks", sf::t("web-pages.general.openLinks.title"), .General, "浏览器 内置浏览器 系统浏览器 打开链接 网页 外部浏览器 browser link web external"))
-      }
       a
     }
     "appearance" => {

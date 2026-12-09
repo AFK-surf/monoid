@@ -1100,7 +1100,7 @@ fn words_rect(t : ui::Tester, s : String) -> (Double, Double, Double, Double) {
 }
 
 ///|
-test "wide: a right click in a chat as the desktop app's: a link's 打开链接, 在系统浏览器中打开 and 复制链接, words picked 复制" {
+test "wide: a right click in a chat as the desktop app's: a link's 在系统浏览器中打开, 在内置浏览器中打开 and 复制链接, words picked 复制" {
   let calls : Array[Made] = []
   let t = wide_tester(calls, mode="chat")
   // Ana's message, its address a link
@@ -1112,7 +1112,8 @@ test "wide: a right click in a chat as the desktop app's: a link's 打开链接,
   let (x, y, w, h) = words_rect(t, "example.com/review/42")
   t.right_click(x + w / 2.0, y + h / 2.0)
   t.frame()
-  if !(t.find("打开链接") is Some(_) && t.find("在系统浏览器中打开") is Some(_)) { panic("assertion failed at wide_wbtest.mbt:1113: expected true") }
+  if !(t.find("在系统浏览器中打开") is Some(_) && t.find("在内置浏览器中打开") is Some(_)) { panic("assertion failed at wide_wbtest.mbt:1113: expected 在系统浏览器中打开 and 在内置浏览器中打开") }
+  if t.find("打开链接") is Some(_) { panic("unexpected 打开链接") }
   t.tap_text("复制链接")
   t.frame()
   if !(t.clipboard() == "https://example.com/review/42") { panic("assert_eq failed at wide_wbtest.mbt:1116") }
@@ -1138,38 +1139,6 @@ test "wide: a right click in a chat as the desktop app's: a link's 打开链接,
   t.tap_text("复制")
   t.frame()
   if !(t.clipboard() == "第二屏的插画") { panic("assert_eq failed at wide_wbtest.mbt:1138") }
-}
-
-///|
-test "wide: right clicking a web link when openLinks=system offers 在系统浏览器中打开 and 在内置浏览器中打开" {
-  let calls : Array[Made] = []
-  let t = wide_tester(calls, mode="chat")
-  sfbase::link_src.v |> ignore
-  match sfbase::link_src.v {
-    Some(src) => (src.call)(
-      "prefs.set",
-      codec::Json::Object(collections::ordered_map_from_array([("openLinks", codec::Json::String("system"))])),
-      fn(_) { },
-    )
-    Option::None => panic("missing link_src")
-  }
-  t.run_for(ui::move_most_ms)
-  for _ in 0..<12 {
-    match t.run_rects("example.com/review/42") {
-      rs if rs.length() >= 1 => {
-        let (_, y, _, _) = rs[0]
-        if y > 100.0 && y < 600.0 { break }
-        t.wheel(900.0, 400.0, -200.0)
-      }
-      _ => t.wheel(900.0, 400.0, -200.0)
-    }
-  }
-  let (x, y, w, h) = words_rect(t, "example.com/review/42")
-  t.right_click(x + w / 2.0, y + h / 2.0)
-  t.frame()
-  if t.find("在系统浏览器中打开") is Option::None { panic("expected 在系统浏览器中打开") }
-  if t.find("在内置浏览器中打开") is Option::None { panic("expected 在内置浏览器中打开") }
-  if t.find("打开链接") is Some(_) { panic("unexpected 打开链接 when openLinks=system") }
 }
 
 ///|
