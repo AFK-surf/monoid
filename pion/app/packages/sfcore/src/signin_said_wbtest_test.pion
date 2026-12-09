@@ -1,6 +1,9 @@
 import "codec"
 import "collections"
+import "core"
+import "hostapi"
 import "signals"
+import "ui"
 
 // How signing in stands told as it changes (sign_in_now, changed): what reads it is told each time a sign-in ends,
 // with what it ended as.
@@ -29,4 +32,47 @@ test "the browser opens sign-in once only when the initial account list is empty
   state.web_auto = true
   if web_sign_in_needed(codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("sub", codec::Json::String("one"))]))])) { panic("assertion failed at signin_said_wbtest.mbt:26: expected false") }
   if web_sign_in_needed(codec::Json::Array([])) { panic("assertion failed at signin_said_wbtest.mbt:27: expected false") }
+}
+
+///|
+test "R2-G2: cold-start buffered OAuth callback calls auth.complete without logging code and ignores vault callbacks" {
+  let _t = ui::Tester::new(fn(_c) { }, w=390.0, h=844.0, platform=2, loc="src/sfcore/signin_said_wbtest_test.pion:R2-G2@stillfail")
+  let sent : Array[String] = []
+  let logs : Array[String] = []
+  let h = hostapi::host()
+  h.log = fn(msg) { logs.push(msg) }
+  let _ = core::serve(fn(json) { sent.push(json) })
+  // 1. Vault OAuth callback (`://auth/vault?...`) must NOT be routed to `auth.complete`.
+  let mut vault_url = core::app_scheme() + "://auth/vault?state=v1&code=VAULT_CODE_1"
+  core::pending_web_auth_override.v = Some(fn() {
+    let u = vault_url
+    vault_url = ""
+    u
+  })
+  pending_web_auth_back()
+  if !sent.is_empty() { panic("vault callback must not invoke auth.complete") }
+
+  // 2. Account OAuth callback (`://auth/callback?...`) invokes `auth.complete`, suppresses auto sign-in, and never logs `code`.
+  state.auto = true
+  state.web_auto = true
+  let mut cb_url = core::app_scheme() + "://auth/callback?state=st-cold-1&code=SECRET_OAUTH_CODE_999"
+  core::pending_web_auth_override.v = Some(fn() {
+    let u = cb_url
+    cb_url = ""
+    u
+  })
+  pending_web_auth_back()
+  core::pending_web_auth_override.v = Option::None
+  if state.auto || state.web_auto { panic("pending_web_auth_back must suppress competing auto sign-in") }
+  if !state.busy || !state.verifying { panic("pending_web_auth_back must enter verifying state") }
+  if sent.length() != 1 || !sent[0].contains("\"call\":\"auth.complete\"") || !sent[0].contains("state=st-cold-1&code=SECRET_OAUTH_CODE_999") {
+    panic("expected auth.complete call with callback query, got: " + sent.join(" | "))
+  }
+  for line in logs {
+    if line.contains("SECRET_OAUTH_CODE_999") {
+      panic("OAuth code leaked to host log: " + line)
+    }
+  }
+  ended(Ok("lin@example.com"))
+  core::serve_end()
 }

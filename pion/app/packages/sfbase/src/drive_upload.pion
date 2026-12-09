@@ -80,15 +80,30 @@ pub fn dv_up_retries(u : DvUpload) -> Bool {
 }
 
 ///|
+/// Releases a host-held staged file handle (`hostFile`) through the core (`drive.upload.release`).
+/// Safe to call with `held <= 0` (no-op).
+pub fn release_held_file(src : Source, held : Int, name : String, size : Double) -> Unit {
+  if held <= 0 {
+    return
+  }
+  let blob : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([
+    ("hostFile", codec::Json::Number(held.to_double(), Option::None)),
+    ("size", codec::Json::Number(size, Option::None)),
+    ("type", codec::Json::String(file_type(name))),
+  ])
+  (src.call)("drive.upload.release", codec::Json::Object(collections::ordered_map_from_array([("blob", codec::Json::Object(blob))])), fn(_) { })
+}
+
+///|
 /// What the host holds of upload `u` let go of there (a file read whole holds nothing): once it is up, or its row is
 /// let go of.
 pub fn dv_up_let_go(src : Source, u : DvUpload) -> Unit {
-  if u.held == 0 {
+  let held = u.held
+  if held == 0 {
     return
   }
-  let blob : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("hostFile", codec::Json::Number(u.held.to_double(), Option::None)), ("size", codec::Json::Number(u.size, Option::None)), ("type", codec::Json::String(file_type(u.name.get())))])
   u.held = 0
-  (src.call)("drive.upload.release", codec::Json::Object(collections::ordered_map_from_array([("blob", codec::Json::Object(blob))])), fn(_) { })
+  release_held_file(src, held, u.name.get(), u.size)
 }
 
 ///|

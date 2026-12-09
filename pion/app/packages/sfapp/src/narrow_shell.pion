@@ -272,7 +272,7 @@ fn signed_in_frame(c : ui::Ctx, src : sfbase::Source, w : sfbase::Workspace) -> 
   // (asked once, with the app's version: nothing a build changes)
   sfbase::update_first(src)
   // what another app shared in (share.mbt)
-  share_in_frame(c)
+  share_in_frame(c, src)
   // files being kept on the device, said once kept (keep.mbt)
   sfbase::keeps_frame(c)
   // the first page built as it opens, asking for all it shows, and shown once it has it (first_page_ms at most), as a

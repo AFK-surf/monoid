@@ -413,9 +413,15 @@ pub fn share_entry(src : sfbase::Source, at : sfbase::DriveAt, e : sfbase::DvEnt
     true
   }, fn(err) {
     match err {
-      Option::None =>
-      if !ui::share("", e.name, e.mime, all.to_bytes()) {
-        sfbase::toast_later(sf::t("android-misc.drive.noApp"))
+      Option::None => {
+        let data = all.to_bytes()
+        if !ui::share("", e.name, e.mime, data) {
+          if ui::platform() == 4 {
+            sfbase::keep_now(e.name, e.mime, data)
+          } else {
+            sfbase::toast_later(sf::t("android-misc.drive.noApp"))
+          }
+        }
       }
       Some(err) => sfbase::toast_later(sf::t("android-misc.drive.fetchFailed", args=[("name", e.name), ("error", sfbase::dv_error(err))]))
     }

@@ -747,6 +747,17 @@ pub fn app_scheme() -> String {
 }
 
 ///|
+/// Consumes and returns any cold-start OAuth callback URL buffered by the host before `core::start`
+/// (Android `MainActivity.onCreate` -> `WebAuth.takePending()`). Returns `""` when none is pending.
+/// Callers MUST NOT log the returned URL because it carries the one-time OAuth `code`.
+pub fn take_pending_web_auth() -> String {
+  match pending_web_auth_override.v {
+    Some(f) => f()
+    Option::None => ffi_web_auth_take_pending()
+  }
+}
+
+///|
 /// Whether this build has the system's browser session `sign_in` needs (ASWebAuthenticationSession on iOS, a Custom Tab
 /// coming back on the app's scheme on Android); where it has not (macOS, Windows), an app signs in on
 /// `@hostapi.browser_login` (a loopback address) instead.

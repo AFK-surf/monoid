@@ -712,6 +712,9 @@ let share_closing : signals::Ref[Bool] = signals::ref_new(false)
 // origin: share.mbt:92:1:33:45
 let share_sinking : signals::Ref[Bool] = signals::ref_new(false)
 
+// Whether `share_in.files`'s held native handles were transferred to a draft composer (`share_opened`).
+let share_files_handed : signals::Ref[Bool] = signals::ref_new(false)
+
 // origin: share.mbt:97:1:38:38
 let open_app_words : ui::TextStyle = ui::text_style(size=.Ui, weight=.Semibold, color=.Link)
 

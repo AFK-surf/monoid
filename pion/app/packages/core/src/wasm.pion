@@ -104,6 +104,10 @@ fn auth_scheme() -> String {
   "stillfail"
 }
 
+fn ffi_web_auth_take_pending() -> String {
+  ""
+}
+
 /// Where the cloud sends a sign-in back to: the web's own page for it (`location.origin + "/auth/callback"`).
 fn auth_redirect() -> String {
   take_web_c_str(web_core_auth_redirect())

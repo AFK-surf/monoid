@@ -335,6 +335,16 @@ fn deliver_request(sess : RuntimeSession, raw : base_codec::Json, req : protocol
     _ => ()
   }
   dispatch_to_core(sess, req)
+  match req {
+    protocol::CoreRequest::Call(_, "auth.begin", _, _) => {
+      match sess.core.login_flow.pending_oauth() {
+        Some((st, ver, redir, ret)) => persist_pending_login(sess, st, ver, redir, ret)
+        None => ()
+      }
+    }
+    protocol::CoreRequest::Call(_, "auth.cancel", _, _) => clear_persisted_login(sess)
+    _ => ()
+  }
 }
 
 /// Stop the Pion `ClientCore`, `CloudSync`, all `MeshStationTransport` instances,

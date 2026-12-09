@@ -188,6 +188,12 @@ fn given_into(src : sfbase::Source, station : String, w : sfbase::Writing, no_fi
       for f in list {
         sfbase::writing_add_picked(src, w, station, f)
       }
+    } else {
+      for f in list {
+        if f.held > 0 {
+          sfbase::release_held_file(src, f.held, f.name, f.size)
+        }
+      }
     }
     .Quoted(author, ts, role, file) =>
     if !no_files {

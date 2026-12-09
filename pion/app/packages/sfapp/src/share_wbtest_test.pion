@@ -188,3 +188,97 @@ test "R2-E3: system share files-only to a migrating chat surfaces refusal toast 
     panic("expected migrating refusal toast for .Shared files, got: " + sfbase::toast_words())
   }
 }
+
+///|
+test "R2-G1: held staged file flows into composer without reading bytes and releases handle on sheet dismiss" {
+  // Case 1: Dismissing the share sheet releases the held staged handle via drive.upload.release (zero leak).
+  new_run()
+  let released_dismiss : Array[Int] = []
+  let base1 = sffixture::fixture("home")
+  let src1 = sfbase::Source::{
+    ..base1,
+    call: fn(name, params, done) {
+      if name == "drive.upload.release" {
+        released_dismiss.push(settings::number(settings::field(Some(params), "blob"), "hostFile").to_int())
+        done(Ok(codec::Json::Object(collections::ordered_map_new())))
+      } else {
+        (base1.call)(name, params, done)
+      }
+    },
+  }
+  let t1 = ui::Tester::new(fn(c) { view(c, src1) }, tree=app_tree(src1), w=390.0, h=844.0, platform=2, loc="src/sfapp/share_wbtest_test.pion:R2-G1-1@stillfail")
+  nav_rested(t1)
+  let h1 = hostapi::host()
+  let mut offered1 = true
+  h1.shared_in = fn() {
+    if offered1 {
+      offered1 = false
+      "{\"text\":\"\",\"files\":[{\"name\":\"clip.mp4\",\"size\":33554432,\"held\":9}]}"
+    } else {
+      ""
+    }
+  }
+  h1.shared_in_file = fn(_) { panic("must not call shared_in_file for held staged share") }
+  t1.draw()
+  sheet_rested(t1, "sf-present")
+  if !(t1.find("clip.mp4") is Some(_)) { panic("held file name not shown in share sheet") }
+  if !(t1.find("32.0 MB") is Some(_) || t1.find("32 MB") is Some(_)) { panic("held file size not shown in share sheet") }
+  lower_sheet()
+  t1.frame()
+  sheet_rested(t1, "sf-present")
+  t1.frame()
+  if released_dismiss != [9] {
+    panic("expected drive.upload.release([9]) on dismiss, got len=" + released_dismiss.length().to_string())
+  }
+
+  // Case 2: Tapping a chat transfers held ownership to composer (which sends `composer.add` with `blob.hostFile=12`)
+  // without releasing it when the share sheet finishes sinking.
+  new_run()
+  let released_send : Array[Int] = []
+  let added_held : Array[(Int, Double)] = []
+  let base2 = sffixture::fixture("home")
+  let src2 = sfbase::Source::{
+    ..base2,
+    call: fn(name, params, done) {
+      if name == "drive.upload.release" {
+        released_send.push(settings::number(settings::field(Some(params), "blob"), "hostFile").to_int())
+        done(Ok(codec::Json::Object(collections::ordered_map_new())))
+      } else {
+        if name == "composer.add" {
+          for f in settings::items(Some(params), "files") {
+            let blob = settings::field(Some(f), "blob")
+            let hf = settings::number(blob, "hostFile").to_int()
+            if hf > 0 {
+              added_held.push((hf, settings::number(blob, "size")))
+            }
+          }
+        }
+        (base2.call)(name, params, done)
+      }
+    },
+  }
+  let t2 = ui::Tester::new(fn(c) { view(c, src2) }, tree=app_tree(src2), w=390.0, h=844.0, platform=2, loc="src/sfapp/share_wbtest_test.pion:R2-G1-2@stillfail")
+  nav_rested(t2)
+  let h2 = hostapi::host()
+  let mut offered2 = true
+  h2.shared_in = fn() {
+    if offered2 {
+      offered2 = false
+      "{\"text\":\"\",\"files\":[{\"name\":\"clip.mp4\",\"size\":33554432,\"held\":12}]}"
+    } else {
+      ""
+    }
+  }
+  h2.shared_in_file = fn(_) { panic("must not call shared_in_file for held staged share") }
+  t2.draw()
+  sheet_rested(t2, "sf-present")
+  share_opened("ws1/st1", "s-c4", "收集视频", share_in.files.get(), fn() { })
+  sheet_rested(t2, "sf-present")
+  t2.frame()
+  if !released_send.is_empty() {
+    panic("share sheet must not release held handle after transferring to draft_give")
+  }
+  if added_held != [(12, 33554432.0)] {
+    panic("expected composer.add with hostFile=12 size=33554432, got len=" + added_held.length().to_string())
+  }
+}

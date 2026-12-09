@@ -287,12 +287,73 @@ fn finish_verified_auth_complete_k(
   })
 }
 
+/// Host storage key holding pending OAuth PKCE state across process death (1:1 parity with TS `accounts.ts` `LOGIN_KEY`).
+let LOGIN_STORAGE_KEY : String = "login"
+
+fn persist_pending_login(
+  sess : RuntimeSession,
+  state_tok : String,
+  verifier : String,
+  redirect_uri : String,
+  return_to : String,
+) -> Unit {
+  let doc = base_codec::json_obj([
+    ("verifier", base_codec::json_str(verifier)),
+    ("state", base_codec::json_str(state_tok)),
+    ("return_to", base_codec::json_str(return_to)),
+    ("redirect_uri", base_codec::json_str(redirect_uri)),
+  ])
+  sess.device_writes.queue(sess.sh, LOGIN_STORAGE_KEY, doc)
+}
+
+fn clear_persisted_login(sess : RuntimeSession) -> Unit {
+  sess.device_writes.drop(LOGIN_STORAGE_KEY)
+  kept_storage_delete_k(sess.sh, LOGIN_STORAGE_KEY, fn(_ : Result[Unit, String]) -> Unit {})
+}
+
+fn restore_pending_login_doc(sess : RuntimeSession, doc : base_codec::Json) -> Unit {
+  let ver = match base_codec::json_get(doc, "verifier") { Some(base_codec::Json::Str(s)) => s; _ => return }
+  let st = match base_codec::json_get(doc, "state") { Some(base_codec::Json::Str(s)) => s; _ => return }
+  let ret = match base_codec::json_get(doc, "return_to") { Some(base_codec::Json::Str(s)) => s; _ => return }
+  let redir = match base_codec::json_get(doc, "redirect_uri") { Some(base_codec::Json::Str(s)) => s; _ => return }
+  sess.core.login_flow.restore_oauth(st, ver, redir, ret)
+}
+
 /// Complete an OAuth PKCE callback in production native ABI (`apps/mbui/src/sfcore/signin.mbt:432`
 /// & `client/core-ts/src/accounts.ts:230-252`):
 /// ALWAYS verifies callback state and exchanges `(code, code_verifier, redirect_uri)` via real
 /// Cloud `POST <origin>/v1/auth/token`! NEVER trusts caller-supplied `params.sub` / `params.email`
 /// / `params.access` to bypass Cloud verification!
 fn handle_auth_complete_call(sess : RuntimeSession, id : Int64, params : base_codec::Json) -> Unit {
+  if sess.core.login_flow.pending_oauth().is_some() {
+    clear_persisted_login(sess)
+    complete_auth_with_flow(sess, id, params)
+    return
+  }
+  // Cold-start recovery (e.g. Android killed process while user signed in in Custom Tab):
+  // load persisted `LOGIN_STORAGE_KEY` once, delete it unconditionally (single-use), then validate.
+  let req_login_gen = sess.login_gen
+  let _ = sess.core.rt.fork_quiet_named("runtime:auth.complete.load", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    storage_get_json_k(sess.sh, LOGIN_STORAGE_KEY, fn(got : Result[Option[base_codec::Json], String]) -> Unit {
+      clear_persisted_login(sess)
+      if sess.login_gen != req_login_gen {
+        emit_call_err(sess, id, "login_expired", i18n::tr(sess_lang(sess), "core-logic.accounts.login.expired"))
+        let _ = drain_and_emit(sess)
+        fk(effect::Exit::Succeeded(()))
+        return
+      }
+      match got {
+        Ok(Some(doc)) => restore_pending_login_doc(sess, doc)
+        _ => ()
+      }
+      complete_auth_with_flow(sess, id, params)
+      let _ = drain_and_emit(sess)
+      fk(effect::Exit::Succeeded(()))
+    })
+  })
+}
+
+fn complete_auth_with_flow(sess : RuntimeSession, id : Int64, params : base_codec::Json) -> Unit {
   let outcome = match opt_str_param(params, "query") {
     Some(q) => sess.core.login_flow.complete_oauth_query(q, lang=sess_lang(sess))
     None => {

@@ -69,6 +69,7 @@ pub fn reset() -> Unit {
   place_switch.put(1.0, loc="src/sfapp/app.pion@stillfail")
   home_sheet_at_start.v = false
   sfbase::peeks_reset()
+  share_files_handed.v = false
   share_in.shared.set(Option::None)
   share_in.files.set([])
   share_in.raised.set(false)
@@ -528,7 +529,7 @@ fn view_in(c : ui::Ctx, src : sfbase::Source) -> Unit {
   let over = sfbase::share_over.get()
   let shell = if !over && app_is(src) is .SignedIn { Some(shell_is(src, c.window_size().0)) } else { None }
   if over {
-    share_in_frame(c)
+    share_in_frame(c, src)
   } else {
     match shell {
       Some(s) => shell_under(c, src, s)
