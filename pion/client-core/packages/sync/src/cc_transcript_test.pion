@@ -150,7 +150,7 @@ fn SimAccountDb::tr_answer(self : SimAccountDb, op : String, stmt : String, p : 
   } else if stmt == "UPDATE session SET listed = 0 WHERE station = ? AND key = ?" {
     self.tr_listed.remove(k)
     changed = 1
-  } else if stmt.starts_with("SELECT t.json FROM json_each(?) AS k CROSS JOIN thread AS t") {
+  } else if stmt.starts_with("SELECT t.json, t.last, t.read, t.unread FROM json_each(?) AS k CROSS JOIN thread AS t") {
     let st = p_str(p, 1)
     match base_codec::json_parse(p_str(p, 0)) {
       base_codec::JsonParseResult::Ok(base_codec::Json::Arr(xs)) => {
@@ -159,7 +159,10 @@ fn SimAccountDb::tr_answer(self : SimAccountDb, op : String, stmt : String, p : 
             base_codec::Json::Num(n, _) => {
               let tid = n.to_int()
               match self.threads.get(st + ":" + tid.to_string()) {
-                Some(tj) => rows.push(base_codec::json_arr([base_codec::json_str(tj)]))
+                Some(tj) => {
+                  let marks = self.thread_marks.get(st + ":" + tid.to_string()).unwrap_or([base_codec::Json::Null, base_codec::Json::Null, base_codec::Json::Null])
+                  rows.push(base_codec::json_arr([base_codec::json_str(tj), marks[0], marks[1], marks[2]]))
+                }
                 None => ()
               }
             }
@@ -822,4 +825,38 @@ test "live timeline cache skips SQLite and activity rescans on streaming updates
   tr_must(core.transcripts.timelines.get(tk(tr_st(), "k1")).is_none(), "hiding last topic drops cached timeline")
   let _ = sim
   core.stop()
+}
+
+test "transcript: a session's threads keep their last, read and unread through the session topic's shape" {
+  let rt = effect::Runtime::new()
+  let station = TrStation::new()
+  let (core, sim) = tr_core(rt, station)
+  sim.sessions.set(tr_st() + ":k1", "{\"key\":\"k1\",\"runtime\":\"claude\",\"process\":\"running\",\"pending\":0,\"turns\":0}")
+  let _ = tr_sub(core, 1, "session", "k1")
+  let _ = rt.run_ready()
+  let thread = "{\"id\":7,\"surface\":\"chat\",\"channel\":\"c\",\"threadTs\":\"1\",\"createdAt\":5,\"sessions\":[],\"last\":12,\"read\":9,\"unread\":3,\"people\":[]}"
+  station.answer("/sessions/k1?turns=0&jobs=now", 200, "{\"session\":{\"key\":\"k1\"},\"turns\":[],\"threads\":[" + thread + "]}")
+  let _ = rt.run_ready()
+  // kept as `#threadCols` keeps them: the marks in their columns alone, never in the row's JSON
+  match sim.threads.get(tr_st() + ":7") {
+    Some(j) => tr_must(!j.contains("\"last\"") && !j.contains("\"read\"") && !j.contains("\"unread\""), "its marks in their columns: " + j)
+    None => tr_must(false, "its thread kept")
+  }
+  let detail = tr_value(core, "session", "k1")
+  match base_codec::json_get(detail, "threads") {
+    Some(base_codec::Json::Arr(ts)) if ts.length() == 1 => {
+      let t = ts[0]
+      let num = fn(name : String) -> Double { match base_codec::json_get(t, name) { Some(base_codec::Json::Num(n, _)) => n; _ => -1.0 } }
+      tr_must(num("last") == 12.0 && num("read") == 9.0 && num("unread") == 3.0, "its marks as its columns hold them: " + base_codec::json_stringify(t))
+    }
+    _ => tr_must(false, "its one thread: " + base_codec::json_stringify(detail))
+  }
+  let t = protocol::Topic::{ name: "session", params: [("station", base_codec::json_str(tr_st())), ("key", base_codec::json_str("k1"))] }
+  match core.evaluate_view_topic(0L, t) {
+    Some(protocol::CoreEvent::Value(_, v, _)) => {
+      let said = base_codec::json_stringify(v)
+      tr_must(said != "null" && said.contains("\"last\":12") && said.contains("\"read\":9") && said.contains("\"unread\":3"), "the topic says its detail whole: " + said)
+    }
+    _ => tr_must(false, "a value said")
+  }
 }
