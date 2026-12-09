@@ -1296,7 +1296,7 @@ fn actor_handle_ended_with(
   } else if !is_compact && handle_undeclared_end(w_opt, s_opt, engine, db, owner, key, run, now_ms, now_mono_ms, on_start=on_start) {
     return true
   }
-  match finish_with(w_opt, engine, db, key, turn, error, now_ms, comma_bridge=Some(owner.comma_bridge.clone()), group_bridge=Some(owner.group_bridge.clone()), data=data, s_opt=s_opt, opener=owner.opener, remote_live=owner.remote_live, fail_kind=fail_kind, slack_live=slack_live, owner=Some(owner)) {
+  match finish_with(w_opt, engine, db, key, turn, error, now_ms, ran=true, comma_bridge=Some(owner.comma_bridge.clone()), group_bridge=Some(owner.group_bridge.clone()), data=data, s_opt=s_opt, opener=owner.opener, remote_live=owner.remote_live, fail_kind=fail_kind, slack_live=slack_live, owner=Some(owner)) {
     Err(e) => match w_opt { Some(w) => io_eprintln(w, e); None => () }
     _ => ()
   }

@@ -202,7 +202,7 @@ fn asked_model_with_config(cfg : base_codec::Json, db : sql_db::Db, data : Strin
   if own != "" || text_column(row,"runtime") != "agy" { return own }
   let pid = text_column(row,"profile")
   match parse_profile_config(cfg,data,pid,"agy") {
-    Ok(p) => apply_agy_live_catalog(p, "agy", candidate_health(db, pid).check).model.unwrap_or("")
+    Ok(p) => live_catalog(db, p).model.unwrap_or("")
     Err(_) => ""
   }
 }
@@ -529,11 +529,11 @@ fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, 
   let raw_profile = profile_config(w,data,profile_id,runtime)?
   let check = candidate_health(db, profile_id).check
   let row_pinned = match sql_db::row_val(row, "profile_pinned") { Num(n, _) => n != 0.0; _ => false }
-  match agy_live_catalog_launch_refusal(raw_profile, runtime, check, optional(text_column(row, "model")), row_pinned) {
+  let live_profile = live_catalog(db, raw_profile)
+  match agy_live_catalog_launch_refusal(live_profile, runtime, check, optional(text_column(row, "model")), row_pinned) {
     Some(why) => return Err(why)
     None => ()
   }
-  let live_profile = apply_agy_live_catalog(raw_profile, runtime, check)
   let profile = resolve_served_profile(live_profile, served_endpoint)
   let raw_profile = profile_entry_json(w,data,profile_id)
   let home = home_workspace(w,data)

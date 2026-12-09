@@ -473,3 +473,29 @@ test("a new chat goes to the subscription running its model while its allowance 
     await ep.close();
   }
 });
+
+// Each account as Node's `Accounts.settings()` reads it (sessions/config.ts `hubConfig` over its last check), and the
+// new chat's pick counting those running its model before their health (pool.ts `pickProfile`'s `serving`): asked for
+// Opus, it goes to the one account running Opus whose check failed, so its first turn says why, never to the well one
+// whose check finds Sonnet alone.
+test("a new chat goes to the account running its model though its check failed, never to a well one not running it", { skip, timeout: 60000 }, async () => {
+  const { a, conn, ep } = await oneStation(false, false, true, true);
+  const db = new DatabaseSync(join(a.data, "stillfail.db"), { timeout: 5000 });
+  const checkedAt = Date.now();
+  try {
+    const put = db.prepare("INSERT OR REPLACE INTO profile_status (profile, check_json, checked_at) VALUES (?, ?, ?)");
+    put.run("p", JSON.stringify({ state: "failed", detail: "sign-in failed", models: null, checkedAt }), checkedAt);
+    put.run("other", JSON.stringify({ state: "ok", models: ["claude-sonnet-4-6"], detail: "verified", checkedAt }), checkedAt);
+    const made = await ask(conn, "POST", "/sessions", {}, { runtime: "claude", model: "claude-opus-5-5", clientKey: "serving-1" });
+    assert.equal(made.status, 200, made.text);
+    assert.equal(db.prepare("SELECT profile FROM sessions WHERE key = ?").get(made.json.key)?.profile, "p");
+    // (its check finding Opus now, a sign-in mended, it is the well one: the tier's Sonnet alone is the other's)
+    put.run("p", JSON.stringify({ state: "ok", models: ["claude-opus-5-5"], detail: "verified", checkedAt }), checkedAt);
+    const again = await ask(conn, "POST", "/sessions", {}, { runtime: "claude", model: "claude-sonnet-4-6", clientKey: "serving-2" });
+    assert.equal(again.status, 200, again.text);
+    assert.equal(db.prepare("SELECT profile FROM sessions WHERE key = ?").get(again.json.key)?.profile, "other");
+  } finally {
+    db.close();
+    await ep.close();
+  }
+});

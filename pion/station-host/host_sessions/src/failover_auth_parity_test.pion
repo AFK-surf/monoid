@@ -446,7 +446,7 @@ test "parity(codex-model-failover): switch_unsupported_plan negative cache by ac
   let (stay_rt, stay_prof) = maybe_failover_before_turn_with_config(None, db, owner, dis_cfg_j, None, now, no_swap_row, "s-vx-dis-only", "agy", "p-vx-dis", false)
   debug_assert(stay_rt == "agy" && stay_prof == "p-vx-dis", "without replacement returns original profile")
   let dis_prof_raw = match parse_profile_config(dis_cfg_j, owner.data, "p-vx-dis", "agy") { Ok(p) => p; Err(e) => panic(e) }
-  match agy_live_catalog_launch_refusal(dis_prof_raw, "agy", candidate_health(db, "p-vx-dis").check, None, false) {
+  match agy_live_catalog_launch_refusal(live_catalog(db, dis_prof_raw), "agy", candidate_health(db, "p-vx-dis").check, None, false) {
     Some(why) => debug_assert(why.contains("has all models disabled") && why.contains("enable a model"), "actionable launch refusal: " + why)
     None => panic("expected agy_live_catalog_launch_refusal to block runner startup when all live models are disabled")
   }
@@ -455,16 +455,16 @@ test "parity(codex-model-failover): switch_unsupported_plan negative cache by ac
   //      is still allowed to launch and pinned sessions keep the explicit escape hatch.
   let vx_prof_raw = match parse_profile_config(vx_cfg_j, owner.data, "p-vx", "agy") { Ok(p) => p; Err(e) => panic(e) }
   let vx_chk = candidate_health(db, "p-vx").check
-  match agy_live_catalog_launch_refusal(vx_prof_raw, "agy", vx_chk, Some("claude-opus-5-5"), false) {
+  match agy_live_catalog_launch_refusal(live_catalog(db, vx_prof_raw), "agy", vx_chk, Some("claude-opus-5-5"), false) {
     Some(why) => debug_assert(why.contains("claude-opus-5-5"), "missing-model refusal names model: " + why)
     None => panic("expected unpinned missing-model launch on Vertex to be refused before runner spawn")
   }
   debug_assert(
-    agy_live_catalog_launch_refusal(vx_prof_raw, "agy", vx_chk, Some("gemini-4-neon"), false).is_none(),
+    agy_live_catalog_launch_refusal(live_catalog(db, vx_prof_raw), "agy", vx_chk, Some("gemini-4-neon"), false).is_none(),
     "available Gemini model on Vertex must still be allowed to launch",
   )
   debug_assert(
-    agy_live_catalog_launch_refusal(vx_prof_raw, "agy", vx_chk, Some("claude-opus-5-5"), true).is_none(),
+    agy_live_catalog_launch_refusal(live_catalog(db, vx_prof_raw), "agy", vx_chk, Some("claude-opus-5-5"), true).is_none(),
     "pinned Vertex session preserves explicit escape hatch (matches Node accounts.ts:661-670)",
   )
 

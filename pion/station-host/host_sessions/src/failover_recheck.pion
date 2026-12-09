@@ -431,7 +431,7 @@ fn finish_suspended_auth_turn_no_deliver(
   match wt.run.pending { Some(p) => owner.failed_input.set(wt.key, p.newest); None => () }
   let _ = owner.nudging.remove(wt.key)
   match finish_with(
-    Some(w), engine, db, wt.key, wt.run.turn, Some(wt.error_msg), owner.wall_ms(w),
+    Some(w), engine, db, wt.key, wt.run.turn, Some(wt.error_msg), owner.wall_ms(w), ran=true,
     comma_bridge=Some(owner.comma_bridge.clone()), group_bridge=Some(owner.group_bridge.clone()),
     data=owner.data, s_opt=Some(s), opener=owner.opener, remote_live=owner.remote_live, fail_kind=wt.fail_kind, owner=Some(owner),
   ) {

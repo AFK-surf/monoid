@@ -163,63 +163,60 @@ fn failover_borrowed_serves(w : Option[World], cfg : base_codec::Json, data : St
   }
 }
 
-// Effective profile catalog after intersecting a closed-catalog `agy` profile with its last successful live check's
-// `models` (mirroring Node `sessions/config.ts` `hubConfig`). Preserves configured `agy` spellings (including thinking
-// tier variants such as `gemini-4-neon-high`) whose base family is offered by `check.models`, appends newly offered
-// check models not yet listed in `config.json`, removes `disabledModels` entries while preserving `disabled_models`
-// (so disabling every offered model trips `profile_all_models_disabled`), and clears stale or disabled `prof.model`.
-fn apply_agy_live_catalog(prof : station_drivers::Profile, runtime : String, check : Option[station_drivers::ProfileCheck]) -> station_drivers::Profile {
-  if runtime != "agy" { return prof }
-  match check {
-    Some(c) if c.state == "ok" && c.models.length() > 0 => {
-      let check_probe = station_drivers::Profile::{ ..prof, runtime: Some(station_drivers::RuntimeKind::Agy), model: None, models: c.models, disabled_models: [] }
-      let merged : Array[String] = []
-      for m in prof.models {
-        if m != "" && !merged.contains(m) && !station_drivers::profile_model_disabled_for(prof, "agy", m) && station_drivers::profile_serves_model(check_probe, Some(m)) {
-          merged.push(m)
-        }
-      }
-      for m in c.models {
-        if m != "" && !merged.contains(m) && !station_drivers::profile_model_disabled_for(prof, "agy", m) {
-          let mut seen = false
-          for kept in merged {
-            if station_sessions::same_model(kept, m) { seen = true; break }
-          }
-          if !seen { merged.push(m) }
-        }
-      }
-      let eff_model = match prof.model {
-        Some(m) if m != "" && !station_drivers::profile_model_disabled_for(prof, "agy", m) && station_drivers::profile_serves_model(check_probe, Some(m)) => Some(m)
-        _ => None
-      }
-      station_drivers::Profile::{ ..prof, model: eff_model, models: merged }
-    }
-    _ => prof
+// What a profile's last check (`profile_status.check_json`) says, as stored; null where none is.
+fn stored_check_json(db : sql_db::Db, id : String) -> base_codec::Json {
+  match db.first("SELECT check_json FROM profile_status WHERE profile=?", [base_codec::json_str(id)]) {
+    Ok(Some(row)) => match base_codec::json_parse(text_column(row, "check_json")) { Ok(j) => j; Err(_) => base_codec::json_null() }
+    _ => base_codec::json_null()
   }
 }
 
-fn agy_all_live_models_disabled(prof_raw : station_drivers::Profile, runtime : String, check : Option[station_drivers::ProfileCheck]) -> Bool {
+// A profile as the pool reads it (Node `Accounts.settings()`: `sessions/config.ts` `hubConfig` over each profile's last
+// check): config.json's models, those a closed catalog (a subscription's, or Antigravity's alone) no longer runs left
+// out, then those its check found (`found`) added; `disabledModels` resolved against what it offers; its own default
+// dropped where it is not offered or is turned off. A profile never checked, or whose check listed none, runs what
+// config.json names, as ever (`station_sessions::resolve_profile_models`).
+fn live_catalog_of(prof : station_drivers::Profile, check : base_codec::Json) -> station_drivers::Profile {
+  let runtimes : Array[String] = []
+  for rk in station_drivers::profile_runtimes(prof) { runtimes.push(station_drivers::runtime_kind_to_str(rk)) }
+  let as_json = fn(xs : Array[String]) -> base_codec::Json { let out : Array[base_codec::Json] = []; for x in xs { out.push(base_codec::json_str(x)) }; base_codec::json_arr(out) }
+  let resolved = station_sessions::resolve_profile_models(
+    station_drivers::access_kind_eq(prof.access_kind, station_drivers::AccessKind::Subscription),
+    base_codec::json_obj([("models", as_json(prof.models)), ("disabledModels", as_json(prof.disabled_models))]),
+    prof.model,
+    station_sessions::check_listed_models(check),
+    station_sessions::check_allowed_models(check),
+    runtimes=Some(runtimes),
+  )
+  station_drivers::Profile::{ ..prof, models: resolved.models, disabled_models: resolved.disabled_models, model: resolved.model }
+}
+
+fn live_catalog(db : sql_db::Db, prof : station_drivers::Profile) -> station_drivers::Profile {
+  live_catalog_of(prof, stored_check_json(db, prof.id))
+}
+
+// An Antigravity profile whose check listed models, every one of them turned off (`live`: `live_catalog`'s).
+fn agy_all_live_models_disabled(live : station_drivers::Profile, runtime : String, check : Option[station_drivers::ProfileCheck]) -> Bool {
   if runtime != "agy" { return false }
   match check {
-    Some(c) if c.state == "ok" && c.models.length() > 0 =>
-    apply_agy_live_catalog(prof_raw, runtime, check).models.length() == 0
+    Some(c) if c.models.length() > 0 => live.models.length() == 0
     _ => false
   }
 }
 
 fn agy_live_catalog_launch_refusal(
-  prof_raw : station_drivers::Profile,
+  live : station_drivers::Profile,
   runtime : String,
   check : Option[station_drivers::ProfileCheck],
   model : Option[String],
   pinned : Bool,
 ) -> Option[String] {
-  if agy_all_live_models_disabled(prof_raw, runtime, check) {
-    return Some("profile \"" + prof_raw.id + "\" has all models disabled; enable a model first")
+  if agy_all_live_models_disabled(live, runtime, check) {
+    return Some("profile \"" + live.id + "\" has all models disabled; enable a model first")
   }
   if !pinned {
     match model {
-      Some(m) if m != "" && live_check_omits_model(prof_raw, runtime, check, Some(m)) =>
+      Some(m) if m != "" && live_check_omits_model(live, runtime, check, Some(m)) =>
       return Some("no profile runs \"" + m + "\" on Antigravity; choose another model or account")
       _ => ()
     }
@@ -271,6 +268,10 @@ fn select_profile_with_config(
   // runs its model, so the failure shows in the session": a new chat is made as Node makes it, its first turn saying
   // why it cannot run)
   failed_too~ : Bool = false,
+  // (a new chat's: those running the model asked are the pick's, whatever their health, as `pool.ts` `pickProfile`
+  // counts `serving` among every candidate before their health: one that does not run it is taken only where none of
+  // them does, never because the one that does is unwell)
+  serving_first~ : Bool = false,
 ) -> Result[station_drivers::Profile, String] {
   // (a runtime turned off on this station runs nothing: sessions/accounts.ts `runOn`)
   match w_opt {
@@ -289,13 +290,27 @@ fn select_profile_with_config(
   let eff_models : Map[String, String] = Map::new()
   let circuits : Map[String, AccountCircuit] = Map::new()
   for key in owner.active.keys() { let id = owner.active[key].profile; active.set(id, active.get(id).unwrap_or(0) + 1) }
+  let eligible = fn(entry : base_codec::Json) -> Option[station_drivers::Profile] {
+    let id = field(entry, "id")
+    if id == "" || has_name(tried, id) || (listed.length() > 0 && !has_name(listed, id)) { return None }
+    let prof_raw = match failover_profile_config(w_opt, cfg, owner.data, id, runtime) { Ok(p) => p; Err(_) => return None }
+    if !profile_allowed_in(entry, prof_raw, ws, home) || !failover_borrowed_serves(w_opt, cfg, owner.data, id, ws, home) { return None }
+    if only_paid && station_drivers::billed_per_use(prof_raw) { return None }
+    if require_ultrafast && !profile_supports_ultrafast(db, prof_raw, model) { return None }
+    Some(prof_raw)
+  }
+  let mut serving_strict = false
+  if serving_first && !strict && (match model { Some(m) => m != ""; None => false }) {
+    for entry in raw {
+      match eligible(entry) {
+        Some(prof_raw) if station_drivers::profile_serves_model(live_catalog(db, prof_raw), model) => { serving_strict = true; break }
+        _ => ()
+      }
+    }
+  }
   for entry in raw {
     let id = field(entry, "id")
-    if id == "" || has_name(tried, id) || (listed.length() > 0 && !has_name(listed, id)) { continue }
-    let prof_raw = match failover_profile_config(w_opt, cfg, owner.data, id, runtime) { Ok(p) => p; Err(_) => continue }
-    if !profile_allowed_in(entry, prof_raw, ws, home) || !failover_borrowed_serves(w_opt, cfg, owner.data, id, ws, home) { continue }
-    if only_paid && station_drivers::billed_per_use(prof_raw) { continue }
-    if require_ultrafast && !profile_supports_ultrafast(db, prof_raw, model) { continue }
+    let prof_raw = match eligible(entry) { Some(p) => p; None => continue }
     if !allow_unhealthy_fallback && owner.failover.tools.is_tools_out(id, runtime, now_ms) { continue }
     let remote = match w_opt { Some(world) => owner.borrow.remote_active(world, owner.data, id); None => 0 }
     let remote_cap = match w_opt { Some(world) => owner.borrow.remote_cap(world, owner.data, id); None => None }
@@ -311,8 +326,8 @@ fn select_profile_with_config(
     let acc_key = resolve_account_key(db, prof_raw)
     accounts.set(id, acc_key)
     let health = candidate_health_at(db, id, Some(owner), now_ms, host_unreachable=host_down, account_key=acc_key)
-    let prof = apply_agy_live_catalog(prof_raw, runtime, health.check)
-    if strict && !station_drivers::profile_serves_model(prof, model) { continue }
+    let prof = live_catalog(db, prof_raw)
+    if (strict || serving_strict) && !station_drivers::profile_serves_model(prof, model) { continue }
     let eff_model = match model { Some(m) if m != "" => Some(m); _ => prof.model }
     let eff_model_str = eff_model.unwrap_or("")
     eff_models.set(id, eff_model_str)
@@ -496,7 +511,9 @@ fn select_profile_across(
   select_profile_across_with_config(Some(w), db, owner, cfg, home, now_ms, runtime, model, ws, listed, tried, strict, only_paid=only_paid)
 }
 
-fn profile_needs_preturn_failover_with_config(db : sql_db::Db, owner : TurnOwner, cfg : base_codec::Json, now_ms : Int64, rt : String, prof_id : String, model : Option[String]) -> Bool {
+// `among`: the session's runtime's profiles of its workspace (`workspace_runtime_candidates`): its own no longer
+// running its model while one of them does (`pool.ts` `fitsModel`, accounts.ts `runOn`'s `keeps`), it goes.
+fn profile_needs_preturn_failover_with_config(db : sql_db::Db, owner : TurnOwner, cfg : base_codec::Json, now_ms : Int64, rt : String, prof_id : String, model : Option[String], among~ : Array[station_drivers::Profile] = []) -> Bool {
   let prof_raw = match parse_profile_config(cfg, owner.data, prof_id, rt) {
     Ok(p) => p
     Err(_) => return true
@@ -508,8 +525,9 @@ fn profile_needs_preturn_failover_with_config(db : sql_db::Db, owner : TurnOwner
     Some(check) if check.state == "login" || check.state == "failed" => return true
     _ => ()
   }
-  let prof = apply_agy_live_catalog(prof_raw, rt, health.check)
-  if agy_all_live_models_disabled(prof_raw, rt, health.check) || live_check_omits_model(prof, rt, health.check, model) { return true }
+  let prof = live_catalog(db, prof_raw)
+  if agy_all_live_models_disabled(prof, rt, health.check) || live_check_omits_model(prof, rt, health.check, model) { return true }
+  if among.length() > 0 && !fits_model(among, prof, rt, model) { return true }
   let eff_model = match model { Some(m) if m != "" => Some(m); _ => prof.model }
   let eff_quota = station_drivers::quota_for_model(health.quota, eff_model)
   match eff_quota { Some(q) if q.state == "blocked" => return true; _ => () }
@@ -537,10 +555,11 @@ fn maybe_failover_before_turn_with_config(
     Some(back_id) => return (rt, back_id)
     None => ()
   }
-  if !profile_needs_preturn_failover_with_config(db, owner, cfg, now_ms, rt, prof_id, model) {
+  let among = workspace_runtime_candidates(w_opt, db, cfg, owner.data, rt, ws, home)
+  if !profile_needs_preturn_failover_with_config(db, owner, cfg, now_ms, rt, prof_id, model, among~) {
     return (rt, prof_id)
   }
-  let (eff_listed, strict) = resolve_pool_scope(w_opt, cfg, owner.data, rt, model, listed, ws, home)
+  let (eff_listed, strict) = resolve_pool_scope(w_opt, db, cfg, owner.data, rt, model, listed, ws, home)
   let only_paid = owner.failover.tools.is_tools_out(prof_id, rt, now_ms) && is_profile_paid_in_cfg(w_opt, cfg, owner.data, prof_id, rt)
   let next_res = match w_opt {
     Some(w) => select_profile_across(w, db, owner, rt, model, ws, eff_listed, [prof_id], strict, only_paid=only_paid)
@@ -634,7 +653,7 @@ fn switch_unsupported_target(w : Option[World], db : sql_db::Db, owner : TurnOwn
     model
   } else {
     match failover_profile_config(w, cfg, owner.data, failed_profile, runtime) {
-      Ok(p) => apply_agy_live_catalog(p, runtime, candidate_health(db, failed_profile).check).model.unwrap_or("")
+      Ok(p) => live_catalog(db, p).model.unwrap_or("")
       Err(_) => ""
     }
   }
@@ -650,7 +669,7 @@ fn switch_unsupported_target(w : Option[World], db : sql_db::Db, owner : TurnOwn
   if all_tried.length() > station_sessions::MODEL_UNSUPPORTED_TRIED_MOST { return None }
   let listed = parse_session_profiles(row)
   let ws = optional(text_column(row, "ws"))
-  let (eff_listed, strict) = resolve_pool_scope(w, cfg, owner.data, runtime, optional(model), listed, ws, failover_home_ws(w, owner.data))
+  let (eff_listed, strict) = resolve_pool_scope(w, db, cfg, owner.data, runtime, optional(model), listed, ws, failover_home_ws(w, owner.data))
   let next = match select_profile_at(w, db, owner, runtime, optional(model), ws, eff_listed, all_tried, strict, now_ms, skip_known_missing=(runtime == "agy")) {
     Ok(p) => p.id
     Err(_) => return None
@@ -783,7 +802,7 @@ fn spend_profile_commit(
   }
   if !(sql_db::row_val(row, "profile_pinned") is Num(n, _) && n == 0.0) { return (Exhausted, None) }
   let listed = parse_session_profiles(row)
-  let (eff_listed, strict) = resolve_pool_scope(w, cfg, owner.data, runtime, model, listed, ws, failover_home_ws(w, owner.data))
+  let (eff_listed, strict) = resolve_pool_scope(w, db, cfg, owner.data, runtime, model, listed, ws, failover_home_ws(w, owner.data))
   let from_label = profile_label_in_cfg(cfg, failed_profile)
   match select_profile_at(w, db, owner, runtime, model, ws, eff_listed, [failed_profile], strict, now_ms) {
     Ok(next) => {
@@ -1083,17 +1102,18 @@ fn session_refills_at_with_config(
           rts = if resolved.length() > 0 { resolved } else { [own_runtime] }
         }
       }
-      let mut prof = prof_raw
+      let live = live_catalog(db, prof_raw)
+      let mut prof = live
       let has_agy = has_name(rts, "agy")
       let mut agy_ok = false
       if has_agy {
         let health = candidate_health_at(db, id, owner, now_ms, host_unreachable=host_down, account_key=account)
-        let agy_prof = apply_agy_live_catalog(station_drivers::Profile::{ ..prof_raw, runtime: Some(station_drivers::RuntimeKind::Agy) }, "agy", health.check)
+        let agy_prof = live_catalog(db, station_drivers::Profile::{ ..prof_raw, runtime: Some(station_drivers::RuntimeKind::Agy) })
         agy_ok = station_drivers::profile_serves_model(agy_prof, model) && !live_check_omits_model(agy_prof, "agy", health.check, model)
         if agy_ok { prof = agy_prof }
       }
       let has_non_agy = rts.length() > (if has_agy { 1 } else { 0 })
-      let non_agy_ok = if has_non_agy { station_drivers::profile_serves_model(prof_raw, model) } else { false }
+      let non_agy_ok = if has_non_agy { station_drivers::profile_serves_model(live, model) } else { false }
       if !agy_ok && !non_agy_ok { continue }
       let kept_rts : Array[String] = []
       for r in rts {
