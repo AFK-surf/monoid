@@ -611,27 +611,30 @@ fn Mesh::link_held_k(
           return
         }
         fresh = link.refused.is_some() && !link.control.named
-        if !fresh {
-          let live = self.live_ways(place)
-          let up : Array[Way] = []
-          for i in 0..<live.length() {
-            if live[i].link.uid != link.uid && live[i].link.missed == 0 {
-              up.push(live[i])
-            }
-          }
-          match self.best_way(place, self.takeable(place, up)) {
-            Some(w) => {
-              self.promote(place, w, "lost")
-              k(effect::Exit::Succeeded(w.link))
-              return
-            }
-            None => ()
-          }
-        }
       }
       Some(Opened::Failed(e, _)) => fresh = code_of(e) == "credential_refused"
     }
     None => ()
+  }
+  // Gone or failed, with another way still open and answering: requests go on that one at once (`mesh.ts` `#link`),
+  // whichever way the link it had was lost; dialled anew, a way of a kind open already is not dialled again
+  // (`dial_at`), so it would be passed over for as long as it stays open.
+  if !fresh && self.links.contains(place.map_key()) {
+    let live = self.live_ways(place)
+    let up : Array[Way] = []
+    for i in 0..<live.length() {
+      if live[i].link.missed == 0 {
+        up.push(live[i])
+      }
+    }
+    match self.best_way(place, self.takeable(place, up)) {
+      Some(w) => {
+        self.promote(place, w, "lost")
+        k(effect::Exit::Succeeded(w.link))
+        return
+      }
+      None => ()
+    }
   }
   if self.closed {
     k(effect::Exit::Failed(failed("closed")))

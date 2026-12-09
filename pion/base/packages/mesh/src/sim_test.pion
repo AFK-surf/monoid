@@ -113,6 +113,8 @@ struct SimNet {
   // when true, an endpoint dials only through the relays it was not told to take off (`iroh.removeRelay`) nor to keep
   // off for the station dialled (`iroh.disabledRelays`); by endpoint uid, the relay keys off and, by station, disabled
   mut honor_relay_ops : Bool
+  // when true, what a stream sends while its way is down is sent again as it comes back (`send_chunk`), not lost
+  mut retransmit : Bool
   relays_removed : Map[Int, Map[String, Bool]]
   relays_disabled : Map[Int, Map[String, Array[String]]]
 }
@@ -142,6 +144,7 @@ fn SimNet::new() -> SimNet {
     next_draw: 0,
     hold_finish: false,
     honor_relay_ops: false,
+    retransmit: false,
     relays_removed: Map::new(),
     relays_disabled: Map::new(),
   }
@@ -478,6 +481,25 @@ fn SimNet::deliver_at(self : SimNet, conn : SimConn, role : Int, n : Int) -> Int
   }
   conn.busy[role] = start + xfer
   (start + xfer - now) + conn.way.ms.to_int64()
+}
+
+/// A chunk (or the end, `None`) sent on its stream's way: lost while the way is down, or with `retransmit` sent again
+/// as the way comes back (QUIC's own retransmission), while the connection lasts.
+fn SimNet::send_chunk(self : SimNet, st : SimStream, role : Int, chunk : Option[Bytes]) -> Unit {
+  if !st.conn.way.down {
+    let n = match chunk {
+      Some(b) => b.length()
+      None => 0
+    }
+    let delay = self.deliver_at(st.conn, role, n)
+    self.later(delay, fn() -> Unit { self.deliver_stream_chunk(st, role, chunk) })
+  } else if self.retransmit {
+    self.rt.after(100, fn() -> Unit {
+      if st.conn.ended[0].is_none() && st.conn.ended[1].is_none() {
+        self.send_chunk(st, role, chunk)
+      }
+    })
+  }
 }
 
 fn SimNet::end_conn_side(self : SimNet, conn : SimConn, role : Int, why : base_codec::Json) -> Unit {
@@ -933,10 +955,7 @@ fn SimNet::call(self : SimNet, side : Int, id : Int64, op : String, args : base_
           None => Bytes::new(0)
         }
         st.conn.tx[role] = st.conn.tx[role] + data.length().to_double()
-        if !st.conn.way.down {
-          let delay = self.deliver_at(st.conn, role, data.length())
-          self.later(delay, fn() -> Unit { self.deliver_stream_chunk(st, role, Some(data)) })
-        }
+        self.send_chunk(st, role, Some(data))
         self.shells[side].answer(id, base_codec::json_obj([]))
       }
       _ => self.shells[side].refuse(id, "no stream")
@@ -951,10 +970,7 @@ fn SimNet::call(self : SimNet, side : Int, id : Int64, op : String, args : base_
           return
         }
         st.finished[role] = true
-        if !st.conn.way.down {
-          let delay = self.deliver_at(st.conn, role, 0)
-          self.later(delay, fn() -> Unit { self.deliver_stream_chunk(st, role, None) })
-        }
+        self.send_chunk(st, role, None)
         self.maybe_drop_stream(st, role)
         if !(self.hold_finish && side == 0) {
           self.shells[side].answer(id, base_codec::json_obj([]))
@@ -1109,6 +1125,8 @@ struct SimDoor {
   mut tailnet_addrs : Array[String]
   mut refuse_cred : Option[String]
   mut quiet : Bool
+  // quiet holds each control line until it is quiet no more, then answers it (else it is never answered)
+  mut quiet_holds : Bool
   mut handler : (String, String, Bytes) -> (Int, Bytes)
   seen_creds : Array[String]
   seen_paths : Array[String]
@@ -1125,6 +1143,7 @@ fn SimDoor::new(mesh : Mesh) -> SimDoor {
     tailnet_addrs: [],
     refuse_cred: None,
     quiet: false,
+    quiet_holds: false,
     handler: fn(_m : String, path : String, body : Bytes) -> (Int, Bytes) {
       (200, ("echo:" + path + ":" + wire::utf8_decode_lossy(body)).to_bytes())
     },
@@ -1160,6 +1179,19 @@ fn SimDoor::serve_control_k(self : SimDoor, ctrl : Inbound, carry : wire::Carry,
           None => ()
         }
         _ => ()
+      }
+      if self.quiet && self.quiet_holds {
+        // (a station stalled, not one that forgets: the line answered once it is back)
+        let again = wire::Carry::new()
+        again.push((line + "\n").to_bytes())
+        again.push(carry.take())
+        effect::sleep_k(100, fn(ex : effect::Exit[Unit]) -> Unit {
+          match ex {
+            effect::Exit::Succeeded(_) => self.serve_control_k(ctrl, again, k)
+            other => k(other)
+          }
+        })
+        return
       }
       if self.quiet {
         self.serve_control_k(ctrl, carry, k)

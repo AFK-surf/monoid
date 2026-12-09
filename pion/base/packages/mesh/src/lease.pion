@@ -15,6 +15,7 @@ pub let on_demand_idle_fg_ms : Int = 120000
 pub let on_demand_idle_bg_ms : Int = 30000
 
 struct Lease {
+  uid : Int
   place : Place
   mut on_demand : Bool
   mut holds : Int
@@ -34,6 +35,7 @@ fn Mesh::lease_of(self : Mesh, place : Place) -> Lease {
     Some(l) => l
     None => {
       let l = Lease::{
+        uid: next_uid(),
         place: place,
         on_demand: false,
         holds: 0,
@@ -235,6 +237,7 @@ pub fn Mesh::with_hold_k[X](
       given[0] = true
       lease.holds -= 1
       self.lease_check(place)
+      self.lease_forget_spent(lease)
     }
     k(ex)
   })
@@ -252,7 +255,21 @@ fn Mesh::lease_take(self : Mesh, place : Place) -> () -> Unit {
       given[0] = true
       lease.holds -= 1
       self.lease_check(place)
+      self.lease_forget_spent(lease)
     }
+  }
+}
+
+/// A lease that only counted holds given back (never on demand, never let go of, no timer) forgotten: a place dialled
+/// once in a scope of its own leaves nothing behind (`set_background` walks every lease).
+fn Mesh::lease_forget_spent(self : Mesh, lease : Lease) -> Unit {
+  if lease.holds != 0 || lease.on_demand || lease.standby || lease.releases != 0 || lease.timer.is_some() {
+    return
+  }
+  let pk = lease.place.map_key()
+  match self.leases.get(pk) {
+    Some(now) => if now.uid == lease.uid { self.leases.remove(pk) }
+    None => ()
   }
 }
 

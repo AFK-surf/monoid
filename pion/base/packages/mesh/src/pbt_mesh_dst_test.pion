@@ -51,6 +51,9 @@ enum DstCmd {
   Quiet(Bool)
   Refuse(Bool)
   DropLink
+  // how the end brings the station back: the ways left off as `dst_off` says, one way allowed by them back (r1, r2,
+  // r3, the direct one) and the rest left as they are, the endpoint told the network changed or not
+  Recover(Int, Int, Bool)
   Advance(Int)
 }
 
@@ -86,6 +89,7 @@ fn dst_show(c : DstCmd) -> String {
     DstCmd::Quiet(b) => "Quiet(" + b.to_string() + ")"
     DstCmd::Refuse(b) => "Refuse(" + b.to_string() + ")"
     DstCmd::DropLink => "DropLink"
+    DstCmd::Recover(v, w, wake) => "Recover(" + v.to_string() + ", " + w.to_string() + ", " + wake.to_string() + ")"
     DstCmd::Advance(ms) => "Advance(" + ms.to_string() + ")"
   }
 }
@@ -101,7 +105,8 @@ fn dst_off(v : Int) -> Option[Array[String]] {
     3 => Some([sim_r1])
     4 => Some(["direct", sim_r1])
     5 => Some([sim_r2, dst_r3])
-    _ => Some(["ours"])
+    6 => Some(["ours"])
+    _ => Some(["direct", "lan", "tailnet", sim_r1, sim_r2])
   }
 }
 
@@ -136,6 +141,12 @@ struct Dst {
   log : Array[String]
   // the step under way, as a callback's failure says it
   at : Array[Int]
+  // every credential answered at once from now on (the end)
+  creds_free : Array[Bool]
+  // what each of the end's dials says of the state as it begins (a failure looked into)
+  trace_finish : Array[Option[() -> String]]
+  // how the end brings the station back (`Recover`; none: every way back, nothing off)
+  recover : Array[Option[(Int, Int, Bool)]]
   // when the place was last let go of (-1: never), whether the test asked it (`Release`), and when it was last seen
   // not idle (no open link, held or streaming; -1: never)
   released_at_box : Array[Int64]
@@ -197,6 +208,7 @@ fn dst_relay_only(net : SimNet, ep : base_codec::Json) -> Bool {
 fn dst_new() -> Dst {
   let net = SimNet::new()
   net.honor_relay_ops = true
+  net.retransmit = true
   let fail : Array[Option[prop::PropFailure]] = [None]
   let step : Array[Int] = [0]
   let broke = fn(id : String, detail : String) -> Unit {
@@ -314,6 +326,7 @@ fn dst_new() -> Dst {
   client_box[0] = Some(client)
   let door = SimDoor::new(server)
   door.lan_addrs = [dst_lan]
+  door.quiet_holds = true
   let _ = door.start(net.rt)
   let _ = net.rt.run_ready()
   let d = Dst::{
@@ -337,6 +350,9 @@ fn dst_new() -> Dst {
     fail,
     log,
     at: step,
+    creds_free: [false],
+    trace_finish: [None],
+    recover: [None],
     released_at_box: released_at,
     asked,
     last_unidle,
@@ -348,7 +364,8 @@ fn dst_new() -> Dst {
 fn dst_creds(d : Dst, slow : Bool) -> (String, Bool, (effect::Exit[Presented]) -> Unit) -> Unit {
   fn(_dev : String, _fresh : Bool, k : (effect::Exit[Presented]) -> Unit) -> Unit {
     let tag = "e" + d.client.releases(d.peer).to_string()
-    if slow {
+    // (held only until the end: what the station is brought back to answers at once)
+    if slow && !d.creds_free[0] {
       let w : effect::Deferred[Unit] = effect::Deferred::new()
       d.creds_waits.push(w)
       w.wait_k(fn(ex : effect::Exit[Unit]) -> Unit {
@@ -529,7 +546,8 @@ fn dst_apply(d : Dst, c : DstCmd) -> Unit {
     DstCmd::OnDemand(b) => client.set_on_demand(peer, b)
     DstCmd::Background(b) => client.set_background(b)
     DstCmd::Release => {
-      let busy = client.holds(peer) > 0 || client.active_streams(peer) > 0
+      // (busy as the test itself knows it too, not only as the counts it checks say)
+      let busy = client.holds(peer) > 0 || client.active_streams(peer) > 0 || dst_holding(d) > 0 || dst_min_streams(d) > 0
       d.asked[0] = true
       let released = client.release(peer)
       d.asked[0] = false
@@ -589,6 +607,7 @@ fn dst_apply(d : Dst, c : DstCmd) -> Unit {
     DstCmd::Quiet(b) => d.door.quiet = b
     DstCmd::Refuse(b) => d.door.refuse_cred = if b { Some("refused") } else { None }
     DstCmd::DropLink => client.drop_link(peer)
+    DstCmd::Recover(v, w, wake) => d.recover[0] = Some((v, w, wake))
     DstCmd::Advance(ms) => net.rt.advance(ms)
   }
   let _ = net.rt.run_ready()
@@ -609,6 +628,53 @@ fn dst_quiet(d : Dst) -> Bool {
   true
 }
 
+/// The way `Recover(v, w, _)` brings back: `w` (r1, r2, r3, direct) where the ways off (`dst_off(v)`) allow it, else
+/// the next they allow; none where they allow none. The direct way only where the station's LAN address is known
+/// (`knows_lan`: what its hello said once): with no relay left there is nothing else to dial it at.
+fn dst_one_way_back(v : Int, w : Int, knows_lan : Bool) -> Option[Int] {
+  let off = dst_off(v).unwrap_or([])
+  let names = [sim_r1, sim_r2, dst_r3]
+  for i in 0..<4 {
+    let way = (w + i) % 4
+    let allowed = if way == 3 {
+      knows_lan && !off.contains("lan")
+    } else {
+      !off.contains("ours") && !off.contains(names[way])
+    }
+    if allowed {
+      return Some(way)
+    }
+  }
+  None
+}
+
+/// The streams the test itself keeps open on links still up (a body held unread, a duplex not ended): a lower bound
+/// on the place's count, made apart from it.
+fn dst_min_streams(d : Dst) -> Int {
+  let mut n = 0
+  for r in d.bodies {
+    if !r.gone && !r.done && r.link.ended_as_told().is_none() {
+      n += 1
+    }
+  }
+  for x in d.duplexes {
+    if !x.reply.gone && x.reply.link.ended_as_told().is_none() {
+      n += 1
+    }
+  }
+  n
+}
+
+fn dst_holding(d : Dst) -> Int {
+  let mut n = 0
+  for f in d.holds {
+    if !f.is_done() {
+      n += 1
+    }
+  }
+  n
+}
+
 /// Every property of the state between steps.
 fn dst_check(d : Dst) -> Option[prop::PropFailure] {
   match d.fail[0] {
@@ -624,14 +690,14 @@ fn dst_check(d : Dst) -> Option[prop::PropFailure] {
   if holds < 0 || streams < 0 {
     return Some(prop::failure("counts_never_negative", "holds " + holds.to_string() + ", streams " + streams.to_string(), step_index=at))
   }
-  let mut holding = 0
-  for f in d.holds {
-    if !f.is_done() {
-      holding += 1
-    }
-  }
+  let holding = dst_holding(d)
   if holds < holding {
     return Some(prop::failure("holds_kept", holding.to_string() + " hold(s) running, " + holds.to_string() + " counted", step_index=at))
+  }
+  let min_streams = dst_min_streams(d)
+  if streams < min_streams {
+    return Some(prop::failure("streams_kept", min_streams.to_string() + " stream(s) open on links up, " + streams.to_string() +
+      " counted", step_index=at))
   }
   for uid in d.known.keys() {
     match d.known.get(uid) {
@@ -662,6 +728,10 @@ fn dst_check(d : Dst) -> Option[prop::PropFailure] {
   }
   for l in on {
     dst_note(d, l)
+    if l.usable() && client.way_off(place, l) {
+      return Some(prop::failure("no_way_off", "link " + l.uid.to_string() + " on " + l.pin.unwrap_or("the main endpoint") +
+        " stands on a way turned off", step_index=at))
+    }
     if released_at >= 0L && l.opened_at < released_at && l.usable() {
       return Some(prop::failure("no_stale_dial", "link " + l.uid.to_string() + " dialled at " + l.opened_at.to_string() +
         " stands after the release at " + released_at.to_string(), step_index=at))
@@ -726,6 +796,7 @@ fn dst_finish(d : Dst) -> Option[prop::PropFailure] {
     r.cancel()
   }
   d.bodies.clear()
+  d.creds_free[0] = true
   let ws = d.creds_waits.copy()
   d.creds_waits.clear()
   for w in ws {
@@ -735,12 +806,34 @@ fn dst_finish(d : Dst) -> Option[prop::PropFailure] {
   net.hold_finish = false
   d.door.quiet = false
   d.door.refuse_cred = None
-  for r in d.relays {
-    r.down = false
-    r.ms = 10
+  // (the one way back, and whether the endpoint is told the network changed: none where every way comes back)
+  let back : Option[(Array[String], Int, Bool)] = match d.recover[0] {
+    Some((v, w, wake)) =>
+    match dst_one_way_back(v, w, client.lan(peer).length() > 0) {
+      Some(way) => Some((dst_off(v).unwrap_or([]), way, wake))
+      None => None
+    }
+    None => None
   }
-  d.direct.down = false
-  client.set_ways(peer, off=Some([]))
+  match back {
+    Some((off, way, _)) => {
+      if way < 3 {
+        d.relays[way].down = false
+        d.relays[way].ms = 10
+      } else {
+        d.direct.down = false
+      }
+      client.set_ways(peer, off=Some(off))
+    }
+    None => {
+      for r in d.relays {
+        r.down = false
+        r.ms = 10
+      }
+      d.direct.down = false
+      client.set_ways(peer, off=Some([]))
+    }
+  }
   let _ = net.rt.run_ready()
   match dst_check(d) {
     Some(f) => return Some(f)
@@ -749,16 +842,38 @@ fn dst_finish(d : Dst) -> Option[prop::PropFailure] {
   if client.holds(peer) != 0 {
     return Some(prop::failure("holds_given_back", client.holds(peer).to_string() + " hold(s) left with none running", step_index=at))
   }
-  net.rt.advance(60000)
+  if client.active_streams(peer) != 0 {
+    return Some(prop::failure("streams_given_back", client.active_streams(peer).to_string() +
+      " stream(s) counted with every body and duplex let go of", step_index=at))
+  }
+  // liveness: every way back, the station answers within three dials after a minute. One way back: a dial under way
+  // goes on the ways it was given until its own deadline (`onto_max_ms` and `connect_timeout_ms`; a later dial joins it,
+  // as `mesh.ts` `link` joins an opening), then told the network changed within three dials more; untold, within the
+  // time a relay that timed out is passed over (`dead_relay_ms`, `mesh.ts` `DEAD_RELAY_MS`) and three dials more
+  let under_way = (onto_max_ms + connect_timeout_ms + 14999) / 15000
+  let most = match back {
+    None => {
+      net.rt.advance(60000)
+      3
+    }
+    Some((_, _, true)) => {
+      client.wake(network=true)
+      under_way + 3
+    }
+    Some((_, _, false)) => under_way + dead_relay_ms / 15000 + 3
+  }
   match dst_check(d) {
     Some(f) => return Some(f)
     None => ()
   }
-  // liveness: a way back, the station answers
   let status = [0]
   let mut tries = 0
-  while status[0] != 200 && tries < 3 {
+  while status[0] != 200 && tries < most {
     tries += 1
+    match d.trace_finish[0] {
+      Some(f) => d.log.push("try " + tries.to_string() + ": " + f())
+      None => ()
+    }
     let _ = net.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
       client.link_k(peer, dst_creds(d, false), fn(ex : effect::Exit[Link]) -> Unit {
         match ex {
@@ -782,8 +897,9 @@ fn dst_finish(d : Dst) -> Option[prop::PropFailure] {
     })
     net.rt.advance(15000)
   }
+  d.log.push("answered " + status[0].to_string() + " after " + tries.to_string() + " dial(s), at " + net.rt.now().to_string())
   if status[0] != 200 {
-    return Some(prop::failure("liveness", "no answer from the station in 3 dials with every way back (current " +
+    return Some(prop::failure("liveness", "no answer from the station in " + most.to_string() + " dials (current " +
       client.current(peer).is_some().to_string() + ", standby " + client.stands_by(peer).to_string() + ")", step_index=at))
   }
   match dst_check(d) {
@@ -839,9 +955,9 @@ fn dst_run(steps : Array[DstCmd]) -> Option[prop::PropFailure] {
 fn dst_gen_one(rng : effect::Rng) -> DstCmd {
   let roll = rng.below(100)
   if roll < 8 {
-    DstCmd::Link(rng.below(7))
+    DstCmd::Link(rng.below(8))
   } else if roll < 11 {
-    DstCmd::SlowLink(rng.below(7))
+    DstCmd::SlowLink(rng.below(8))
   } else if roll < 13 {
     DstCmd::FreeCreds
   } else if roll < 14 {
@@ -871,7 +987,7 @@ fn dst_gen_one(rng : effect::Rng) -> DstCmd {
   } else if roll < 54 {
     DstCmd::Wake(rng.below(6))
   } else if roll < 58 {
-    DstCmd::Ways(rng.below(7))
+    DstCmd::Ways(rng.below(8))
   } else if roll < 62 {
     DstCmd::RelayDown(rng.below(3))
   } else if roll < 66 {
@@ -916,6 +1032,9 @@ fn dst_gen(rng : effect::Rng) -> Array[DstCmd] {
   for _ in 0..<n {
     out.push(dst_gen_one(rng))
   }
+  if rng.chance(0.5) {
+    out.push(DstCmd::Recover(rng.below(8), rng.below(4), rng.chance(0.5)))
+  }
   out
 }
 
@@ -925,6 +1044,7 @@ fn dst_simpler(c : DstCmd) -> Array[DstCmd] {
     DstCmd::Advance(ms) => if ms > 10 { [DstCmd::Advance(ms / 2)] } else { [] }
     DstCmd::SlowLink(v) => [DstCmd::Link(v)]
     DstCmd::Link(v) => if v != 0 { [DstCmd::Link(0)] } else { [] }
+    DstCmd::Recover(v, w, true) => [DstCmd::Recover(v, w, false)]
     _ => []
   }
 }
@@ -947,4 +1067,94 @@ test "pbt mesh dst: a link dialled again after its way was turned off counts its
     dst_run,
     dst_show,
   )
+}
+
+// A duplex's body read by a fiber that was interrupted (`dst_finish` interrupts it mid-read): its stream stayed counted
+// on the place and was never reset (shrunk from seed 19; `Reply::taken_k` now lets the reply go as `mesh.ts` `#body`
+// does on any failed read).
+test "pbt mesh dst: a reply whose reader is interrupted gives its stream back" {
+  prop::replay_commands("mesh_dst_reader_interrupted", [DstCmd::Duplex, DstCmd::Advance(46), DstCmd::EndDuplex], dst_run, dst_show)
+}
+
+// A station brought back on one way alone (r3's own endpoint, every other way off), after r3 timed out while it was
+// down: told the network changed it answers within three dials, untold within the time a relay that timed out is
+// passed over and three dials more (`dead_relay_ms`, `mesh.ts` `DEAD_RELAY_MS`); never by every way coming back.
+test "pbt mesh dst: one way back alone, the station answers at once told the network changed, and within the dead relay time untold" {
+  for wake in [true, false] {
+    for r2_down in [false, true] {
+      let steps = [DstCmd::RelayDown(2), DstCmd::Link(0), DstCmd::Ways(3), DstCmd::Advance(5000), DstCmd::Ways(2)]
+      if r2_down {
+        steps.push(DstCmd::RelayDown(1))
+      }
+      steps.push(DstCmd::Recover(7, 2, wake))
+      prop::replay_commands("mesh_dst_one_way_back", steps, dst_run, dst_show)
+      steps.pop() |> ignore
+      steps.push(DstCmd::Recover(4, 2, wake))
+      prop::replay_commands("mesh_dst_one_way_back", steps, dst_run, dst_show)
+    }
+  }
+}
+
+// A dial under way when the ways change twice (r3's own endpoint alone while r3 is down, then r1 alone) goes on with
+// r3 until its own deadline, a wake too leaving it (tried beside once already), and every later ask joins it; the next
+// dial after it takes r1 (`mesh.ts` `#hedges`' one `tx` alike).
+test "pbt mesh dst: a dial under way keeps the ways it was given until its deadline, then the next takes the way back" {
+  for wake in [true, false] {
+    prop::replay_commands(
+      "mesh_dst_dial_under_way",
+      [DstCmd::RelayDown(2), DstCmd::Link(0), DstCmd::Ways(7), DstCmd::Recover(5, 3, wake)],
+      dst_run,
+      dst_show,
+    )
+  }
+}
+
+// A slow main dial hedged onto r2 and r3 while the place goes idle in the background: the ways still dialled as it is
+// let go of never stand after (cancelled with it, and refused by `adopt_way` for a release since; seed 287 of the
+// check with both taken away).
+test "pbt mesh dst: no way dialled before a release stands after it" {
+  prop::replay_commands(
+    "mesh_dst_no_stale_way",
+    [
+      DstCmd::OnDemand(true),
+      DstCmd::Background(true),
+      DstCmd::Latency(0, 1700),
+      DstCmd::Link(2),
+      DstCmd::Advance(3000),
+      DstCmd::Request(true),
+      DstCmd::Advance(750),
+    ],
+    dst_run,
+    dst_show,
+  )
+}
+
+// The link lost and its dial failed while a way of the station stayed open and answering (here its LAN way, every relay
+// left down or off): requests went on dialling, and the way open of that kind kept the dial from trying it again
+// (`dial_at`), so the station was never reached while that way stayed open (seeds 2096911 and 2319766, 30 simulated
+// minutes without an answer). `link_k` now takes such a way after a failed opening too, as `mesh.ts` `#link` does.
+test "pbt mesh dst: a failed opening takes a way still open and answering" {
+  for steps in [
+    [
+      DstCmd::Link(7),
+      DstCmd::Advance(93),
+      DstCmd::Wake(1),
+      DstCmd::Link(3),
+      DstCmd::RelayDown(2),
+      DstCmd::Advance(12000),
+      DstCmd::Recover(6, 1, false),
+    ],
+    [
+      DstCmd::RelayDown(1),
+      DstCmd::Duplex,
+      DstCmd::Ways(4),
+      DstCmd::Advance(93),
+      DstCmd::Link(7),
+      DstCmd::Wake(4),
+      DstCmd::RelayDown(2),
+      DstCmd::Recover(4, 3, false),
+    ],
+  ] {
+    prop::replay_commands("mesh_dst_failed_opening_takes_a_way", steps, dst_run, dst_show)
+  }
 }
