@@ -70,38 +70,92 @@ fn SharedHubLink::send_binary_made_k(
   may_send : () -> Bool,
   k : (effect::Exit[Unit]) -> Unit,
 ) -> Unit {
-  self.outgoing.with_permit_k(fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
-    if self.closed || self.handle == 0L {
-      done(effect::Exit::Failed(hub_error(HUB_UNAVAILABLE)))
-      return
+  let permit_held : Array[Bool] = [false]
+  let release_permit = fn() -> Unit {
+    if permit_held[0] {
+      permit_held[0] = false
+      self.outgoing.release()
     }
-    if effect::is_interrupted() || !may_send() {
-      done(effect::Exit::Interrupted)
-      return
-    }
-    let frame = match make() {
-      Ok(frame) => frame
-      Err(e) => { done(effect::Exit::Failed(e)); return }
-    }
-    match hub_encode(frame) {
-      Some(data) => {
-        self.tx_bytes += data.length().to_int64()
-        // An interrupted sender cannot release the write turn before shell has enqueued its frame.
-        effect::uninterruptible_k(fn(taken : (effect::Exit[Unit]) -> Unit) -> Unit {
-          self.sh.ws_send_bytes_k(self.handle, data, taken)
-        }, fn(sent : effect::Exit[Unit]) -> Unit {
-          match sent {
-            effect::Exit::Failed(_) => {
-              self.write_lost()
-              done(effect::Exit::Failed(hub_error(HUB_UNAVAILABLE)))
-            }
-            other => done(other)
+  }
+  self.outgoing.acquire_k(fn(acq : effect::Exit[Unit]) -> Unit {
+    match acq {
+      effect::Exit::Succeeded(_) => {
+        permit_held[0] = true
+        if self.closed || self.handle == 0L {
+          release_permit()
+          k(effect::Exit::Failed(hub_error(HUB_UNAVAILABLE)))
+          return
+        }
+        if effect::is_interrupted() || !may_send() {
+          release_permit()
+          k(effect::Exit::Interrupted)
+          return
+        }
+        let frame = match make() {
+          Ok(frame) => frame
+          Err(e) => {
+            release_permit()
+            k(effect::Exit::Failed(e))
+            return
           }
-        })
+        }
+        match hub_encode(frame) {
+          Some(data) => {
+            self.tx_bytes += data.length().to_int64()
+            // Hand frame to the shell synchronously while holding `outgoing`, then bound a lost local write ack
+            // so a permanently stalled ack cannot wedge `outgoing` for subsequent traffic on this link.
+            let send_ack = self.sh.start_ws_send_bytes(self.handle, data)
+            let send_done : effect::Deferred[effect::Exit[Unit]] = effect::Deferred::new()
+            let ack_done : Array[Bool] = [false]
+            let wd = self.sh.rt.fork_quiet_named("hub-send-ack-wd", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+              // timer: release `outgoing` once if a local ws.send acknowledgement never returns.
+              effect::sleep_k(60000, fn(ex : effect::Exit[Unit]) -> Unit {
+                match ex {
+                  effect::Exit::Succeeded(_) if !ack_done[0] => {
+                    release_permit()
+                    let _ = send_done.succeed(effect::Exit::Failed(hub_error(HUB_TIMEOUT)))
+                  }
+                  _ => ()
+                }
+                done(effect::Exit::Succeeded(()))
+              })
+            })
+            let _ = self.sh.rt.fork_quiet_named("hub-send-ack", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+              effect::uninterruptible_k(fn(taken : (effect::Exit[shell::Answer]) -> Unit) -> Unit {
+                send_ack.wait_k(taken)
+              }, fn(ack_ex : effect::Exit[shell::Answer]) -> Unit {
+                ack_done[0] = true
+                wd.interrupt()
+                release_permit()
+                let res : effect::Exit[Unit] = match ack_ex {
+                  effect::Exit::Succeeded(_) => effect::Exit::Succeeded(())
+                  effect::Exit::Failed(_) => {
+                    self.write_lost()
+                    effect::Exit::Failed(hub_error(HUB_UNAVAILABLE))
+                  }
+                  effect::Exit::Interrupted => effect::Exit::Interrupted
+                }
+                let _ = send_done.succeed(res)
+                done(effect::Exit::Succeeded(()))
+              })
+            })
+            send_done.wait_k(fn(waited : effect::Exit[effect::Exit[Unit]]) -> Unit {
+              match waited {
+                effect::Exit::Succeeded(inner) => k(inner)
+                effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
+                effect::Exit::Interrupted => k(effect::Exit::Interrupted)
+              }
+            })
+          }
+          None => {
+            release_permit()
+            k(effect::Exit::Failed(hub_reset_error(HUB_PROTOCOL_ERROR)))
+          }
+        }
       }
-      None => done(effect::Exit::Failed(hub_reset_error(HUB_PROTOCOL_ERROR)))
+      other => k(other)
     }
-  }, k)
+  })
 }
 
 fn SharedHubLink::reset_stream(self : SharedHubLink, stream : HubStream, code : Int) -> Unit {
@@ -772,10 +826,17 @@ fn SharedHubLink::exchange_k(
             // Hand OPEN to the shell synchronously in the same indivisible turn as the cancellation
             // and handle checks above, while awaiting the ack and releasing `outgoing` independently.
             let send_ack = self.sh.start_ws_send_bytes(self.handle, data)
+            let open_ack_done : Array[Bool] = [false]
+            let open_ack_wd_ref : Array[Option[effect::Fiber[Unit]]] = [None]
             let _ = self.sh.rt.fork_quiet_named("hub-open-ack", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
               effect::uninterruptible_k(fn(taken : (effect::Exit[shell::Answer]) -> Unit) -> Unit {
                 send_ack.wait_k(taken)
               }, fn(ack_ex : effect::Exit[shell::Answer]) -> Unit {
+                open_ack_done[0] = true
+                match open_ack_wd_ref[0] {
+                  Some(f) => f.interrupt()
+                  None => ()
+                }
                 release_permit()
                 let send_ex : effect::Exit[Unit] = match ack_ex {
                   effect::Exit::Succeeded(_) => effect::Exit::Succeeded(())
@@ -813,6 +874,22 @@ fn SharedHubLink::exchange_k(
                   aborted[0] = true
                   effect::Exit::Interrupted
                 }
+              }
+              if !(open_ex is effect::Exit::Interrupted) && (st.received_head || (!timed_out[0] && st.error.is_some())) {
+                // The peer already answered or reset this stream (or open-stall timed it out), proving OPEN
+                // left in order; release `outgoing` once now so subsequent Hub traffic is never blocked.
+                release_permit()
+              } else if !open_ack_done[0] {
+                open_ack_wd_ref[0] = Some(self.sh.rt.fork_quiet_named("hub-open-ack-wd", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+                  // timer: bound a permanently lost local OPEN ack after head-deadline or caller cancellation.
+                  effect::sleep_k(60000, fn(ex : effect::Exit[Unit]) -> Unit {
+                    match ex {
+                      effect::Exit::Succeeded(_) if !open_ack_done[0] => release_permit()
+                      _ => ()
+                    }
+                    done(effect::Exit::Succeeded(()))
+                  })
+                }))
               }
               match open_ex {
                 effect::Exit::Succeeded(_) => {

@@ -39,6 +39,7 @@ struct ChatOpenSlot {
   mut view_tail : Int
   mut view_thread_read : Int
   mut view_now_ms : Int64
+  mut view_rt_now : Int64
   mut visit_started : Bool
   mut visit_visible : Bool
   mut visit_again : Bool
@@ -78,6 +79,7 @@ fn ChatOpenSlot::new(slot_id : Int64, station : String, thread : Int) -> ChatOpe
     view_tail: 0,
     view_thread_read: 0,
     view_now_ms: 0L,
+    view_rt_now: 0L,
     visit_started: false,
     visit_visible: true,
     visit_again: false,

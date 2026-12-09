@@ -458,7 +458,7 @@ test "r3_extra 9/9: multi-page listed_search_hits chatSearch finds oldest match 
   b6e1a_cc_must(res_opened.contains("\"id\":\"c-10500\""), "opened older match c-10500 ranks first on non-empty query: " + res_opened)
 }
 
-fn review_r13_read_receipt(finish : Bool, hold_win : Bool = false, hold_open : Bool = false, cut : String = "") -> Unit {
+fn review_r13_read_receipt(finish : Bool, hold_win : Bool = false, hold_open : Bool = false, cut : String = "", check_next_hub : Bool = false) -> Unit {
   let rt = effect::Runtime::new()
   rt.advance(10000)
   let (core, sim, st, station) = b6e1a_cc_rig(rt, "r3-stale-503-read")
@@ -531,6 +531,18 @@ fn review_r13_read_receipt(finish : Bool, hold_win : Bool = false, hold_open : B
     }
   }
   b6e1a_cc_must(reads[0] >= 2, "read PUTs=" + reads[0].to_string() + " pongs=" + pongs.to_string() + " inflight=" + core.read_recovery.in_flight.get(tkey).is_some().to_string() + " queued3=" + (core.read_recovery.queued_target.get(tkey) == Some(3)).to_string())
+  if check_next_hub {
+    let before = h.last_open_sid
+    let out : Array[effect::Exit[HttpReply]] = []
+    h.get("/overview", out)
+    for _ in 0..<30 {
+      if h.last_open_sid > before || out.length() > 0 { break }
+      rt.advance(1000)
+      h.drain()
+    }
+    hub_must(h.last_open_sid > before && j_str(h.meta(h.sent.length() - 1), "path").ends_with("/overview"),
+      "a new read must use a working Hub after 420s: last OPEN=" + before.to_string() + " next=" + h.last_open_sid.to_string() + " pongs=" + pongs.to_string() + " fallback=" + h.fallback.join(","))
+  }
 }
 
 test "review R13 a completed read receipt lets the next receipt reach the station" {
@@ -607,4 +619,12 @@ test "review R15 local OPEN acknowledgement and a station reset release queued r
 
 test "review R15 local WIN acknowledgement and websocket EOF release queued receipts" {
   review_r13_read_receipt(false, hold_win=true, cut="eof")
+}
+
+test "review R16 one lost local OPEN ack leaves subsequent independent Hub traffic serviceable" {
+  review_r13_read_receipt(false, hold_open=true, cut="rst", check_next_hub=true)
+}
+
+test "review R16 an acknowledged OPEN lets the next independent request reach the Hub" {
+  review_r13_read_receipt(true, check_next_hub=true)
 }

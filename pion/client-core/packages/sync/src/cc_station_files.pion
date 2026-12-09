@@ -482,22 +482,11 @@ fn ClientCore::station_file_stream(
           end(Ok(HttpReply::{ status: status[0], headers: head_said[0], body: join_pieces(other) }))
           effect::Exit::Failed(e) => {
             let err_text = effect_error_text(e)
-            let drop_reason = if err_text == IDLE_TIMEOUT || err_text == HUB_TIMEOUT {
-              HUB_TIMEOUT
-            } else if err_text == HUB_UNAVAILABLE {
-              HUB_FALLBACK_DOWN
-            } else if err_text == "hub_rst:1" {
-              "station_offline"
-            } else if err_text == "hub_rst:4" {
-              "unsupported"
-            } else if err_text == "hub_rst:6" {
-              "overloaded"
-            } else {
-              ""
-            }
-            if drop_reason.length() > 0 {
+            if err_text == IDLE_TIMEOUT || err_text == HUB_TIMEOUT || err_text == HUB_UNAVAILABLE || err_text == "hub_rst:1" || err_text == "hub_rst:4" || err_text == "hub_rst:6" {
               match hub_drop {
-                Some(reason) => { reason[0] = drop_reason }
+                Some(reason) => {
+                  reason[0] = if err_text == IDLE_TIMEOUT { HUB_TIMEOUT } else { hub_fallback_code(ex) }
+                }
                 None => ()
               }
             }

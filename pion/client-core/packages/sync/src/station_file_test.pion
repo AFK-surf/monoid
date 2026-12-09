@@ -548,7 +548,7 @@ test "call_wire_gens: duplicate in-flight id rejected before dispatch, verify_ca
   sx_must(core.call_wire_gen_count() == 0, "slot A cleaned")
 }
 
-fn review_thumbnail_via_hub(head : Bool, prefix : String = "", station_offline : Bool = false, socket_eof : Bool = false) -> Unit {
+fn review_thumbnail_via_hub(head : Bool, prefix : String = "", station_offline : Bool = false, socket_eof : Bool = false, reset : Int = 0, expected_reason : String = "") -> Unit {
   let rt = effect::Runtime::new()
   let h = FakeHub::new(rt=rt)
   let core = dl_core(rt, FileStation::new(), KeptSim::new(rt))
@@ -570,6 +570,9 @@ fn review_thumbnail_via_hub(head : Bool, prefix : String = "", station_offline :
     h.sh.answer(pending, base_codec::json_obj([("end", base_codec::json_bool(true))]))
     h.drain()
   }
+  if reset != 0 {
+    h.frame(hub_test_frame(HUB_RST, h.last_open_sid, 0, hub_number(reset.to_int64(), 2)))
+  }
   if station_offline {
     h.frame(hub_test_frame(HUB_RST, h.last_open_sid, 0, hub_number(HUB_STATION_OFFLINE.to_int64(), 2)))
   }
@@ -582,6 +585,9 @@ fn review_thumbnail_via_hub(head : Bool, prefix : String = "", station_offline :
   }
   let (reply, bytes) = sf_last(sf_said(core, 1203))
   hub_must(sf_has(bytes, "mesh".to_bytes()), "thumbnail reply=" + reply + " mesh=" + h.fallback.join(","))
+  if expected_reason.length() > 0 {
+    hub_must(h.fallback_codes == [expected_reason], "fallback reason for RST " + reset.to_string() + ": " + h.fallback_codes.join(","))
+  }
   h.stop()
 }
 
@@ -627,4 +633,12 @@ test "review R14 a thumbnail uses the available mesh when the Hub loses its upst
 
 test "review R14 a thumbnail uses the available mesh after its Hub websocket closes mid-response" {
   review_thumbnail_via_hub(true, prefix="m", socket_eof=true)
+}
+
+test "review R16 thumbnail preserves the negotiated workspace-locked reset reason" {
+  review_thumbnail_via_hub(true, prefix="m", reset=HUB_WORKSPACE_LOCKED, expected_reason="workspace_locked")
+}
+
+test "review R16 thumbnail preserves the negotiated unsupported reset reason" {
+  review_thumbnail_via_hub(true, prefix="m", reset=HUB_UNSUPPORTED, expected_reason="unsupported")
 }

@@ -404,7 +404,12 @@ pub fn ClientCore::chat_open_note_focus(self : ClientCore, params : base_codec::
           slot.visit_again = false
           slot.visit_top = slot.view_shown_newest
           slot.visit_read = slot.view_thread_read
-          slot.visit_at = if slot.view_now_ms > 0L { slot.view_now_ms } else { self.rt.now() }
+          slot.visit_at = if slot.view_now_ms > 0L {
+            let elapsed = self.rt.now() - slot.view_rt_now
+            slot.view_now_ms + (if elapsed > 0L { elapsed } else { 0L })
+          } else {
+            self.rt.now()
+          }
           if visible {
             self.clear_attend_failed_thread(slot.station, slot.thread)
           }
@@ -679,6 +684,7 @@ pub fn ClientCore::attend_chat_view(
   slot.view_tail = shown_tail
   slot.view_thread_read = known_read
   slot.view_now_ms = at_now
+  slot.view_rt_now = self.rt.now()
   let (showing, visible) = self.focus_showing_chat(st, th, sess)
   if !showing {
     if slot.visit_started {
