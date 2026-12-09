@@ -372,6 +372,13 @@ if part ts; then
   fi
   # The agents' rules name only what is there (AGENTS.md: These files are kept true): any change may move what one names.
   step "AGENTS.md paths and sizes" node scripts/agents-paths.ts
+  # Every production native Rust TLS/QUIC endpoint uses official rustls aws-lc-rs with prefer-post-quantum (X25519MLKEM768).
+  if touches '\.rs$|Cargo\.toml$|^scripts/pq-tls-guard\.ts$|^test/pq-tls-guard\.test\.ts$'; then
+    step "pq-tls: no classical-only TLS/QUIC constructors or features in native Rust" node scripts/pq-tls-guard.ts
+  fi
+  if [ $tests_ran = 0 ] && touches '^scripts/pq-tls-guard\.ts$|^test/pq-tls-guard\.test\.ts$'; then
+    step "pq-tls guard test" node --test test/pq-tls-guard.test.ts
+  fi
   # A front is kept across updates: a change to its source closure raises GENERATION in
   # station/native/launcher/src/front.rs, or says it need not, in scripts/front-generation.json (scripts/front-generation.ts).
   # Any change may reach the closure (a package the front comes to depend on), and it reads it in a fraction of a second.
@@ -1002,6 +1009,9 @@ if [ $full = 1 ]; then
     prep station deps station
     prep core deps client/core-ts
     step "tests: station and core usage stream" after station after core sh -c 'cd station && pnpm exec tsgo -p integration/tsconfig.json && node ../scripts/native.ts run pion-reader -- node --disable-warning=ExperimentalWarning --import ./test/setup-env.mjs --test --test-timeout=30000 integration/usage-client-stream.test.ts'
+  fi
+  if [ "${STILLFAIL_CHECK_PART:-}" = rust ] && touches '\.rs$|Cargo\.toml$|^scripts/pq-tls-guard\.ts$|^test/pq-tls-guard\.test\.ts$' && has node; then
+    step "pq-tls: no classical-only TLS/QUIC constructors or features in native Rust" node scripts/pq-tls-guard.ts
   fi
   # The native parts' own tests, where their Rust changed (the mesh addon's: the vendored crates it patches in, too;
   # STILLFAIL_SKIP_RUST_TESTS leaves these and the core's Rust below out).

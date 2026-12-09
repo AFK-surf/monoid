@@ -5,6 +5,18 @@
 //! ways and their streams. Which relays, when to add iroh's public ones, who may connect and what is said: the
 //! TypeScript's. And the image codecs of the thumbnails (thumbs.rs).
 
+// On Windows GNU/gnullvm (`zigbuild` for win32-x64 and win32-arm64), `aws-lc-sys`'s `jitterentropy`
+// marks 9 `jent_*` functions `__declspec(dllexport)`, which causes `lld` to disable auto-export and
+// drop `napi_register_module_v1` from `mesh.node`'s PE export table (`ERR_DLOPEN_FAILED`). Emitting
+// an explicit COFF `.drectve` export directive guarantees `napi_register_module_v1` is exported on
+// both x86_64 and aarch64 Windows GNU targets without exporting all internal symbols.
+#[cfg(all(target_os = "windows", target_env = "gnu", not(test)))]
+core::arch::global_asm!(
+    ".pushsection .drectve,\"yn\"",
+    ".ascii \" -export:napi_register_module_v1 \"",
+    ".popsection",
+);
+
 #[path = "../../../../client/shell/src/mesh.rs"]
 mod mesh;
 #[path = "../../../../client/shell/src/screen_dgram.rs"]
@@ -22,7 +34,9 @@ use std::sync::{Arc, Mutex as StdMutex, RwLock as StdRwLock};
 use std::time::{Duration, Instant};
 
 use iroh::address_lookup::{AddressLookup, AddressLookupBuilder, AddressLookupBuilderError, EndpointData, Error as AddressLookupError, Item as AddressLookupItem};
-use iroh::endpoint::{Connection as IrohConnection, QuicTransportConfig, RecvStream, SendStream, presets::Minimal};
+use iroh::endpoint::{Connection as IrohConnection, QuicTransportConfig, RecvStream, SendStream};
+#[cfg(test)]
+use iroh::endpoint::presets::Minimal;
 use iroh::{Endpoint as IrohEndpoint, EndpointAddr, EndpointId, RelayMode, RelayUrl, SecretKey, Watcher};
 use n0_future::boxed::BoxStream;
 use napi::bindgen_prelude::{Buffer, Promise};
@@ -326,7 +340,7 @@ async fn bind_with(options: Options, #[allow(unused_variables)] insecure: bool) 
     let mesh = mesh::Scopes::default();
     // (its mesh scopes' endpoints carry its relay token too, handed on to their own keys)
     mesh.set_relay_token(&key, relay_token.clone()).await;
-    let mut builder = IrohEndpoint::builder(Minimal)
+    let mut builder = mesh_transport::pq_endpoint_builder()
         .add_custom_transport(mesh.hub.clone())
         .path_selector(Arc::new(mesh_transport::selection::Selector::new(mesh.hub.clone())))
         .secret_key(key.clone())
