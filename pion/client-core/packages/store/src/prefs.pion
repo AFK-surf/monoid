@@ -19,7 +19,7 @@ fn is_allowed_pref_field(f : String) -> Bool {
   f == "glass" || f == "glassFrost" || f == "haptics" || f == "swipeArchive" || f == "dht" || f == "meshDscp" || f == "otherWorkspaces" || f == "appUpdate" ||
   f == "rowPicture" || f == "absoluteTime" || f == "language" || f == "keys" ||
   f == "workspace" || f == "lastChat" || f == "chatTabs" || f == "dropFiles" ||
-  f == "dropAs" || f == "openLinks" || f == "archiveHint" || f == "screenTouch" || f == "screenQuality" ||
+  f == "dropAs" || f == "archiveHint" || f == "screenTouch" || f == "screenQuality" ||
   f == "screenBitrate" || f == "screenChroma444" || f == "screenGamepadMouse" || f == "screenHoldMenu" || f == "screenAutoFit" || f == "screenBrowserDesktop" ||
   f == "screenFps" || f == "screenCodec" || f == "screenMouse" || f == "screenKeyMap" || f == "screenKeepCtrl" || f == "driveViews" ||
   f == "filesTabs" || f == "remoteTabs" || f == "driveFavorites" ||
@@ -463,6 +463,7 @@ pub fn apply_prefs_patch(
   prefs.remove("onlyDecisions")
   prefs.remove("decisionsDeferred")
   prefs.remove("railUsage")
+  prefs.remove("openLinks")
 
   let (patch_m, _) = obj_to_map(patch)
   let patch_keys = patch_m.keys()
@@ -955,12 +956,6 @@ pub fn apply_prefs_patch(
     Some(base_codec::Json::Str(s)) =>
     if s != "file" && s != "path" { return Err("invalid:dropAs") }
     Some(_) => return Err("invalid:dropAs")
-    None => ()
-  }
-  match prefs.get("openLinks") {
-    Some(base_codec::Json::Str(s)) =>
-    if s != "app" && s != "system" { return Err("invalid:openLinks") }
-    Some(_) => return Err("invalid:openLinks")
     None => ()
   }
   match prefs.get("profileProviderGroups") {
