@@ -322,6 +322,47 @@ test "Feishu: 64-bit length overflow vector 42 81 80 80 80 10 41, routing, textP
     }
     _ => debug_assert(false, "expected second group event")
   }
+
+  let ev_own = "{\"header\":{\"event_type\":\"im.message.receive_v1\",\"event_id\":\"e3\"},\"event\":{\"sender\":{\"sender_type\":\"app\",\"sender_id\":{\"app_id\":\"cli_abc\"}},\"message\":{\"message_id\":\"om_3\",\"chat_id\":\"oc_grp\",\"chat_type\":\"group\",\"message_type\":\"text\",\"content\":\"{\\\"text\\\":\\\"self echo\\\"}\"}}}"
+  let f3 = encode_feishu_frame(
+    FeishuFrame::{
+      seq_id: i64(3),
+      log_id: i64(3),
+      service: 9,
+      method: FEISHU_DATA,
+      headers: [("type", "event")],
+      payload_encoding: None,
+      payload_type: None,
+      payload: Some(ev_own.to_bytes()),
+      log_id_new: None,
+    },
+  )
+  match conn.handle_frame(tr, WsFrame::Binary(f3)) {
+    FeishuStep::IgnoredFrame(_) => ()
+    _ => debug_assert(false, "own app echo must be dropped")
+  }
+
+  let ev_peer = "{\"header\":{\"event_type\":\"im.message.receive_v1\",\"event_id\":\"e4\"},\"event\":{\"sender\":{\"sender_type\":\"app\",\"sender_id\":{\"open_id\":\"ou_peer\",\"app_id\":\"cli_peer\"}},\"message\":{\"message_id\":\"om_4\",\"chat_id\":\"oc_grp\",\"chat_type\":\"group\",\"message_type\":\"text\",\"content\":\"{\\\"text\\\":\\\"@_user_1 ping\\\"}\",\"mentions\":[{\"key\":\"@_user_1\",\"name\":\"Bot\",\"id\":{\"open_id\":\"ou_bot\"}}]}}}"
+  let f4 = encode_feishu_frame(
+    FeishuFrame::{
+      seq_id: i64(4),
+      log_id: i64(4),
+      service: 9,
+      method: FEISHU_DATA,
+      headers: [("type", "event")],
+      payload_encoding: None,
+      payload_type: None,
+      payload: Some(ev_peer.to_bytes()),
+      log_id_new: None,
+    },
+  )
+  match conn.handle_frame(tr, WsFrame::Binary(f4)) {
+    FeishuStep::Event(_, _, ChatEvent::Message(m)) => {
+      debug_assert(m.from_bot, "peer bot message sets from_bot=true")
+      debug_assert(m.user == "ou_peer", "peer bot user open_id preserved")
+    }
+    _ => debug_assert(false, "expected peer bot event")
+  }
 }
 
 // ---------------------------------------------------------------------------

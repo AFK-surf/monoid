@@ -282,7 +282,7 @@ fn run_feishu_worker(
                       if host_runtime::cancelled(stop) { break }
                       if oid != "" { bot_open_id = oid } else { bot_info_next_us = clock_monotonic_us() + 5000000L }
                     }
-                    match station_connects::feishu_parse_message(ev, bot_open_id) {
+                    match station_connects::feishu_parse_message_for_app(ev, bot_open_id, cfg.feishu_app_id) {
                       None => ()
                       Some(parsed) => {
                         let msg_thread_id = parsed.topic.unwrap_or("")
@@ -769,6 +769,6 @@ fn feishu_build_inbound_event(
     ack: None,
     files_json: feishu_inbound_files_json(msg, parsed.message_id),
     quoted: parsed.parent_id.unwrap_or(""),
-    from_bot: false,
+    from_bot: parsed.from_bot,
   }
 }
