@@ -121,7 +121,7 @@ fn SharedEventsState::new() -> SharedEventsState {
     inflight_done: None,
     inflight_cancel: None,
     names: Map::new(),
-    sessions: SessionEventsState::{ seq: 0L, reading: false, pending: [] },
+    sessions: SessionEventsState::new(),
   }
 }
 
@@ -328,6 +328,7 @@ fn MemberEvents::reset_shared(self : MemberEvents) -> Unit {
   self.shared.inflight_done = None
   self.shared.seq += 1L
   self.clear_shared_pending()
+  self.reset_sessions()
   self.drain_pending_opens_503()
 }
 
@@ -608,6 +609,8 @@ fn MemberEvents::changed(self : MemberEvents, rows : Array[base_codec::Json]) ->
   let str = fn(j : base_codec::Json, k : String) -> base_codec::Json { base_codec::json_get(j, k).unwrap_or(base_codec::json_null()) }
   let sees = fn(k : String, v : base_codec::Json) -> base_codec::Json { base_codec::json_obj([("sees", base_codec::json_obj([(k, v)]))]) }
   let sessions : Array[String] = []
+  // (the sessions whose summaries are told: changed, not removed)
+  let told : Array[String] = []
   let threads : Array[Int64] = []
   let mut whole = false
   for c in rows {
@@ -624,6 +627,9 @@ fn MemberEvents::changed(self : MemberEvents, rows : Array[base_codec::Json]) ->
           }
           if !sessions.contains(k) {
             sessions.push(k)
+          }
+          if !told.contains(k) {
+            told.push(k)
           }
         }
         match base_codec::json_get(c, "pending") {
@@ -645,6 +651,8 @@ fn MemberEvents::changed(self : MemberEvents, rows : Array[base_codec::Json]) ->
           if !sessions.contains(k) {
             sessions.push(k)
           }
+          sessions_drop(told, k)
+          self.session_removed(k)
         }
         self.tell("session-removed", base_codec::json_obj([("key", str(c, "key"))]), sees("ws", str(c, "ws")), Some("session\u{0}" + field(c, "key")))
       }
@@ -708,7 +716,7 @@ fn MemberEvents::changed(self : MemberEvents, rows : Array[base_codec::Json]) ->
       _ => ()
     }
   }
-  self.tell_sessions(sessions)
+  self.tell_sessions(told)
   if (whole || sessions.length() > 0 || threads.length() > 0) && (self.shared.told.is_some() || self.shared.reading) {
     self.queue_shared_dirty(sessions, threads, whole)
   }
