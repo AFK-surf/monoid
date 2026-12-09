@@ -651,3 +651,27 @@ test("scripts/check.sh does not duplicate root test/**/*.test.ts steps when pnpm
   assert.match(check, /node --test test\/pion-station-e2e-gate-cleanup\.test\.mjs/);
   assert.match(check, /node --test station\/test\/pion-station-hygiene\.test\.ts/);
 });
+
+test("macos-pion-cache.yml stays in sync with pipeline.yml hosted macOS station-host cache slots and plan.sh standalone list", () => {
+  const warmer = readFileSync(join(root, ".github/workflows/macos-pion-cache.yml"), "utf8");
+  for (const slot of [
+    "pipeline-station-host-macos",
+    "pipeline-station-host-macos-sessions",
+    "pipeline-station-host-macos-build",
+  ]) {
+    assert.ok(pipeline.includes(`slot: ${slot}`), `pipeline.yml must declare ${slot}`);
+    assert.ok(warmer.includes(`slot: ${slot}`), `macos-pion-cache.yml must warm ${slot}`);
+  }
+  const toolchainKey = "pion-station-host-toolchain-${{ runner.os }}-${{ hashFiles('pion/station-host/pion.lock') }}";
+  assert.ok(pipeline.includes(toolchainKey), "pipeline.yml must use expected macOS host toolchain key");
+  assert.ok(warmer.includes(toolchainKey), "macos-pion-cache.yml must warm exact macOS host toolchain key");
+  assert.match(warmer, /runs-on:\s*macos-26/);
+  assert.match(warmer, /timeout-minutes:\s*5/);
+
+  const out = plan(".github/workflows/macos-pion-cache.yml");
+  assert.equal(out.station_tests, "false");
+  assert.equal(out.core_tests, "false");
+  assert.equal(out.launcher_windows, "false");
+  assert.equal(out.station_host_macos, "false");
+  assert.equal(out.check_mac, "false");
+});

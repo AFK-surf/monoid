@@ -1,0 +1,150 @@
+# Pre-warms and keeps alive main's hosted macos-26 Pion toolchain (`pion-station-host-toolchain-macOS-*`),
+# git checkouts (`pion-station-git-host-v1-*`), and per-slot CAS caches
+# (`pion-cas-v2-pipeline-station-host-macos{,-sessions,-build}-*`) used by PR branches in `pipeline.yml`.
+# Since main's three `station-host-macos*` jobs run on self-hosted Mini1 (`macos-ci`, which skips Actions caches
+# and builds against a different macOS/Xcode SDK), without this background warmer hosted macos-26 caches freeze
+# at stale commits/lockfiles and add ~78-95 s of cold recompilation to every PR touching `pion/station-host`.
+# Runs on main via 4-hour schedule, lockfile/toolchain/action pushes, and manual dispatch (0 VMs on normal
+# commits/PRs; ~18 s no-op when all three caches are already exact hits).
+name: macos-pion-cache
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'pion/station-host/pion.lock'
+      - 'pion/station/TOOLCHAIN'
+      - 'pion/station/scripts/ensure-pionc.sh'
+      - '.github/actions/pion-cas/**'
+      - '.github/workflows/macos-pion-cache.yml'
+  schedule:
+    # Every 4 hours on main so hosted macos-26 CAS stays fresh for PRs and never faces 7-day LRU eviction
+    # (~18 s no-op when already warm at current sources/lockfile).
+    - cron: '23 */4 * * *'
+
+concurrency:
+  group: macos-pion-cache-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  warm:
+    name: warm (${{ matrix.name }})
+    if: github.repository_owner == 'AFK-surf' && (github.event_name == 'workflow_dispatch' || vars.MINI1 != 'off')
+    runs-on: macos-26
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: macos, slot: pipeline-station-host-macos, seed: '' }
+          - { name: macos-sessions, slot: pipeline-station-host-macos-sessions, seed: pipeline-station-host-macos }
+          - { name: macos-build, slot: pipeline-station-host-macos-build, seed: pipeline-station-host-macos }
+    steps:
+      - name: Record job start time
+        run: |
+          now=$(date +%s)
+          echo "JOB_START_EPOCH=$now" >> "$GITHUB_ENV"
+          echo "JOB_END=$(( now + 5 * 60 - 5 ))" >> "$GITHUB_ENV"
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/node
+      - id: pion-cas
+        uses: ./.github/actions/pion-cas
+        with:
+          slot: ${{ matrix.slot }}
+          seed: ${{ matrix.seed }}
+      - id: toolchain
+        name: Restore pinned host compiler
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pion-station-toolchain
+          key: pion-station-host-toolchain-${{ runner.os }}-${{ hashFiles('pion/station-host/pion.lock') }}
+          restore-keys: pion-station-host-toolchain-${{ runner.os }}-
+      - name: Install native Apple station shell and host tools
+        if: steps.pion-cas.outputs.hit != 'true' || steps.pion-cas.outputs.git-hit != 'true' || steps.toolchain.outputs.cache-hit != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          SHELL_DIR="$(node scripts/native.ts fetch shell-apple-station darwin-arm64)"
+          echo "LIBRARY_PATH=$SHELL_DIR:${LIBRARY_PATH:-}" >> "$GITHUB_ENV"
+          echo "SHELL_LIB=$SHELL_DIR/libstillfail_shell.a" >> "$GITHUB_ENV"
+          if [ "${{ matrix.name }}" = "macos" ]; then
+            command -v zstd >/dev/null 2>&1 || HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install --quiet zstd
+            node scripts/native.ts ensure runner:darwin-arm64
+            echo "STILLFAIL_RUNNER=$(node scripts/native.ts path runner darwin-arm64)/stillfail-runner" >> "$GITHUB_ENV"
+          fi
+      - name: Warm hosted macOS Pion CAS (${{ matrix.name }})
+        if: steps.pion-cas.outputs.hit != 'true' || steps.pion-cas.outputs.git-hit != 'true' || steps.toolchain.outputs.cache-hit != 'true'
+        env:
+          PION_TOKEN: ${{ secrets.PION_TOKEN }}
+        run: |
+          set -euo pipefail
+          export PION_TOOLCHAIN_FILE="$RUNNER_TEMP/host-toolchain"
+          node -e 'const s = require("fs").readFileSync("pion/station-host/pion.lock","utf8"); const m = s.match(/name = "net"\n[\s\S]*?rev = "([0-9a-f]{40})"/); if (!m) process.exit(1); console.log(m[1]);' > "$PION_TOOLCHAIN_FILE"
+          real_clang="$(xcrun --find clang)"
+          cc_wrap="$RUNNER_TEMP/pion-rt-cc"
+          printf '#!/bin/sh\nfor a in "$@"; do case "$a" in */pion_rt.c) exec %s "$@" -Os ;; esac; done\nexec %s "$@"\n' "$real_clang" "$real_clang" > "$cc_wrap"
+          chmod +x "$cc_wrap"
+          compiler=$(CC="$cc_wrap" sh pion/station/scripts/ensure-pionc.sh --print-path)
+          if [ -n "${PION_TOKEN:-}" ]; then
+            export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader
+            GIT_CONFIG_VALUE_0="Authorization: Basic $(printf 'x-access-token:%s' "$PION_TOKEN" | base64 | tr -d '\n\r')"
+            export GIT_CONFIG_VALUE_0
+          fi
+          export PATH="$(dirname "$compiler"):$PATH"
+          case "${{ matrix.name }}" in
+            macos)
+              pionc test --json --exclude host_sessions pion/station-host
+              ;;
+            macos-sessions)
+              # Compile and link the full host_sessions test binary into ~/.cache/pion/cas (obj/sig/testbin/testmeta)
+              # while executing only a single pure-string test (<1 ms) instead of the 2,100+ live test suite.
+              out=$(pionc test --json --package host_sessions --filter "Claude OAuth code checks ignore URL fragments" pion/station-host)
+              printf '%s\n' "$out"
+              node -e '
+                const line = process.argv[1].trim().split("\n").reverse().find((l) => l.startsWith("{"));
+                if (!line) { console.error("missing json summary"); process.exit(1); }
+                const r = JSON.parse(line);
+                if (!r.ok || r.passed < 1) { console.error("expected >= 1 passed warm test:", r); process.exit(1); }
+              ' "$out"
+              test -n "$(find "${HOME}/.cache/pion/cas/testbin" -type f 2>/dev/null | head -1)"
+              ;;
+            macos-build)
+              # Phase 1 build only (release host_main + 6 debug contract/integration binaries); skips Phase 2 test execution.
+              binary="$RUNNER_TEMP/stillfail-station-host-darwin-arm64"
+              rt_bin="$RUNNER_TEMP/station-host-runtime-darwin-arm64"
+              st_bin="$RUNNER_TEMP/station-host-streams-darwin-arm64"
+              hub_rig_bin="$RUNNER_TEMP/hub-rig-darwin-arm64"
+              hc_bin="$RUNNER_TEMP/host-connects-tests-darwin-arm64"
+              pt_bin="$RUNNER_TEMP/host-mesh-integration-darwin-arm64"
+              upkeep_bin="$RUNNER_TEMP/host-upkeep-contract-darwin-arm64"
+              trap 'rm -f "$binary" "$rt_bin" "$st_bin" "$hub_rig_bin" "$hc_bin" "$pt_bin" "$upkeep_bin"' EXIT
+              bash pion/station-host/scripts/build.sh darwin-arm64 "$binary" & p_bin=$!
+              (
+                set -euo pipefail
+                pionc build pion/station-host/host_connects/tests -o "$hc_bin"
+                pionc build pion/station-host/host_upkeep/tests/contract -o "$upkeep_bin"
+                pionc build pion/station-host/tests/hub_rig -o "$hub_rig_bin"
+                pionc build pion/station-host/host_mesh/integration -o "$pt_bin"
+                pionc build pion/station-host/tests/runtime -o "$rt_bin"
+                pionc build pion/station-host/tests/streams -o "$st_bin"
+              ) & p_dbg=$!
+              brc=0
+              wait "$p_bin" || { echo "FAILED: build host_main"; brc=1; }
+              wait "$p_dbg" || { echo "FAILED: build macOS test binaries"; brc=1; }
+              if [ "$brc" -ne 0 ]; then exit "$brc"; fi
+              file "$binary" | grep -E 'Mach-O 64-bit executable arm64'
+              ;;
+          esac
+      - if: always() && !cancelled()
+        uses: ./.github/actions/pion-cas
+        timeout-minutes: 1
+        with:
+          mode: save
+          slot: ${{ matrix.slot }}
+          key: ${{ steps.pion-cas.outputs.key }}
+          hit: ${{ steps.pion-cas.outputs.hit }}

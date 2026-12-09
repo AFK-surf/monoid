@@ -22,12 +22,10 @@
   share `pion.lock` checkouts (`~/.cache/pion/git`, bare `repos/` mirrors pruned before save because pionc never reads
   `repos/` on checkout hits; lockfile bumps re-clone once on main) once per scope across slots
   (`pion-station-git-v1-*` for station/station-main/harness, `pion-station-git-host-v1-*` for `pion/station-host` and
-  `station-pion`) through `actions/pion-cas`: restored before the build, saved after it on main alone (the
-  repository's Actions cache is full, and a branch's entries were evicted within minutes) with its `reserve` seconds left
-  before `JOB_END`, one CAS slot per job (two jobs saving one key keep only the first's), skipped on
-  self-hosted runners, whose disk keeps it. The full Pion station's real-process closed loop
-  (`station/side/pion-station-sessions-host-e2e.test.ts`) is a step of `check-base` (`scripts/check.sh` part station,
-  `g3_paths`; `test/g3-gate-plan.test.ts`), not a job of its own.
+  `station-pion`) via `actions/pion-cas`: restored before build, saved on main alone (branches get evicted in minutes)
+  with `reserve` s before `JOB_END`, one slot per job, skipped on self-hosted runners whose disk keeps it. Full Pion
+  station's real-process loop (`station/side/pion-station-sessions-host-e2e.test.ts`) runs in `check-base`
+  (`scripts/check.sh` part station, `g3_paths`; `test/g3-gate-plan.test.ts`), not as its own job.
 - Use GitHub's standard `ubuntu-24.04` runners for Linux CI; do not use paid runners. Exception: `workflows/pion-ui.yml`
   (Linux jobs except JDK/Android-SDK `pion-ui-check`, `pion-app-host-build`, `pion-client-core-test`) and
   `workflows/pion-station-main.yml` (Linux jobs; `actions/ensure-sqlite-dev` installs `libsqlite3-dev` when absent)
@@ -50,7 +48,8 @@
   from stage 1 when rebuilt, keeping pionc's CAS via `actions/pion-cas`. Each Rust check shard uses its own runner
   and Cargo target; `plan.sh` selects Rust checks when inputs change.
 - Keep Apple natives, Xcode, and simulators on Mac pools. `check-mac`, `station-host-macos*`, and `desktop-build`
-  use `macos-26` on branches (`macos-ci` on main unless `vars.MINI1 = 'off'`, `desktop-build` via R2 `--hand`). A
+  use `macos-26` on branches (`macos-ci` on main unless `vars.MINI1 = 'off'`, `desktop-build` via R2 `--hand`;
+  `workflows/macos-pion-cache.yml` warms `macos-26` `pion-cas` and toolchain caches on main for PRs). A
   branch plans `natives-mac` only when used, `natives-mac-reader` for `check-mac`/`mac-build`,
   `natives-mac-shell-station` for `station`/`mac_build_macos`/`release_smoke`/`station_host_macos`, and
   `natives-mac-station-pion` for `station`/`mac_build_macos`/`release_smoke`. On main, those four jobs — and
