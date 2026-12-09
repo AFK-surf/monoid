@@ -55,17 +55,24 @@ fn ask_within(plane : host_mesh::PlaneInbox, ws : String, peer : String, request
   match queue.recv_timeout(ms) { Ok(Some(r)) => match r.result { Ok(a) => Some(a.json()); Err(_) => None }; _ => None }
 }
 
-// `connect.directory` asked of `peer`, `ms` at most: one whose answer is not waited for to its end keeps one of that
-// station's ordinary exchanges until it ends, so none is asked again before (None) and those slots stay for a person's
-// requests (a move's `move.open`): retries and roster changes never pile them up.
-fn MoveHandle::ask_directory(self : MoveHandle, plane : host_mesh::PlaneInbox, ws : String, peer : String, request : base_codec::Json, ms : Int64) -> Option[base_codec::Json] {
-  let held = self.unanswered.lock()
-  let still = match held.get(peer) { Some(q) => match q.try_recv() { Err(_) => true; _ => false }; None => false }
-  if !still { let _ = held.remove(peer) }
-  self.unanswered.unlock()
-  if still { return None }
+// `connect.directory` asked of `peer`, `ms` at most: background syncs guard against piling up unanswered calls via
+// `unanswered` and use background peer slots (`ask_background_to`); startup ownership fences (`background=false`)
+// bypass stale background `unanswered` entries and use foreground slots (`ask_to`) so saturated startup background
+// syncs can never prevent an old holder from yielding before starting local connects.
+fn MoveHandle::ask_directory(self : MoveHandle, plane : host_mesh::PlaneInbox, ws : String, peer : String, request : base_codec::Json, ms : Int64, background : Bool = true) -> Option[base_codec::Json] {
+  if background {
+    let held = self.unanswered.lock()
+    let still = match held.get(peer) { Some(q) => match q.try_recv() { Err(_) => true; _ => false }; None => false }
+    if !still { let _ = held.remove(peer) }
+    self.unanswered.unlock()
+    if still { return None }
+  }
   let queue = host_mesh::ReplyQueue::new(1)
-  let _ = plane.ask_background_to(Some(ws),peer,request,None,host_mesh::Reply::{queue:queue,token:0L,wake:0L})
+  let _ = if background {
+    plane.ask_background_to(Some(ws),peer,request,None,host_mesh::Reply::{queue:queue,token:0L,wake:0L})
+  } else {
+    plane.ask_to(Some(ws),peer,request,None,host_mesh::Reply::{queue:queue,token:0L,wake:0L})
+  }
   match queue.recv_timeout(ms) {
     Ok(Some(r)) => match r.result { Ok(a) => Some(a.json()); Err(_) => None }
     Ok(None) => None
@@ -205,32 +212,60 @@ fn MoveHandle::merge_claims_with(self : MoveHandle, w : World, data : String, pl
 // This station's directory of each workspace it shares with `peer` exchanged with it, `ms` at most each: both merged.
 // True: every page went both ways with every workspace shared with `peer`.
 // One at a time with a station (workspace.ts `#exchange`): asked while one is under way (the fence's thread and the
-// turns' at once), it waits for that one and has its word, never dialing beside it.
-fn MoveHandle::exchange_directory(self : MoveHandle, w : World, data : String, plane : host_mesh::PlaneInbox, box : host_runtime::Mailbox[Request], peer : String, ms : Int64) -> Bool {
-  let m = self.exchanging.lock()
-  let waiting = match m.get(peer) {
-    Some(ws) => {
-      let ch : Channel[Bool] = Channel::new(1)
-      ws.push(ch)
-      m.set(peer,ws)
-      Some(ch)
+// turns' at once), it waits for that one and has its word, never dialing beside it. If a foreground ownership fence
+// (`background=false`) coalesces onto an in-flight background exchange that fails (e.g. local background peer
+// transport busy), it does not inherit the background failure and immediately retries in the foreground while its
+// deadline budget remains.
+pub fn MoveHandle::exchange_directory(self : MoveHandle, w : World, data : String, plane : host_mesh::PlaneInbox, box : host_runtime::Mailbox[Request], peer : String, ms : Int64, background : Bool = true) -> Bool {
+  let deadline = clock_now_ms(w) + ms
+  while true {
+    let m = self.exchanging.lock()
+    let waiting = match m.get(peer) {
+      Some(ws) => {
+        let ch : Channel[Int] = Channel::new(1)
+        ws.push(ch)
+        m.set(peer,ws)
+        Some(ch)
+      }
+      None => { m.set(peer,[]); None }
     }
-    None => { m.set(peer,[]); None }
+    self.exchanging.unlock()
+    // (one under way waited for no longer than one page of it: not had whole, and asked again)
+    match waiting {
+      Some(ch) => {
+        let wait_ms = if background {
+          ms + 500L
+        } else {
+          let rem = deadline - clock_now_ms(w)
+          if rem > 0L { rem } else { 1L }
+        }
+        // Result code: 2 = whole succeeded, 1 = foreground exchange failed, 0 = background exchange failed/timed out.
+        let code = match ch.recv_timeout(wait_ms) { Ok(Some(c)) => c; _ => 0 }
+        if code == 2 { return true }
+        if background || code == 1 { return false }
+        if deadline - clock_now_ms(w) <= 0L { return false }
+        continue
+      }
+      None => ()
+    }
+    let left = deadline - clock_now_ms(w)
+    let call_ms = if !background && left > 0L && left < ms { left } else { ms }
+    let whole = self.exchange_directory_now(w,data,plane,box,peer,call_ms,background=background)
+    let code = if whole { 2 } else if !background { 1 } else { 0 }
+    // Update retry state BEFORE releasing `self.exchanging` and waking coalesced waiters so an
+    // earlier failed background exchange cannot overwrite a subsequent foreground retry's `whole=true`.
+    self.exchanged(w,peer,whole)
+    let m = self.exchanging.lock()
+    let told = m.get(peer).unwrap_or([])
+    let _ = m.remove(peer)
+    self.exchanging.unlock()
+    for ch in told { let _ = ch.send(code) }
+    return whole
   }
-  self.exchanging.unlock()
-  // (one under way waited for no longer than one page of it: not had whole, and asked again)
-  match waiting { Some(ch) => return match ch.recv_timeout(ms + 500L) { Ok(Some(whole)) => whole; _ => false }; None => () }
-  let whole = self.exchange_directory_now(w,data,plane,box,peer,ms)
-  let m = self.exchanging.lock()
-  let told = m.get(peer).unwrap_or([])
-  let _ = m.remove(peer)
-  self.exchanging.unlock()
-  for ch in told { let _ = ch.send(whole) }
-  self.exchanged(w,peer,whole)
-  whole
+  false
 }
 
-fn MoveHandle::exchange_directory_now(self : MoveHandle, w : World, data : String, plane : host_mesh::PlaneInbox, box : host_runtime::Mailbox[Request], peer : String, ms : Int64) -> Bool {
+fn MoveHandle::exchange_directory_now(self : MoveHandle, w : World, data : String, plane : host_mesh::PlaneInbox, box : host_runtime::Mailbox[Request], peer : String, ms : Int64, background : Bool = true) -> Bool {
   let (_,home) = here_of(plane)
   let v = self.dir_version()
   let mut whole = true
@@ -247,7 +282,7 @@ fn MoveHandle::exchange_directory_now(self : MoveHandle, w : World, data : Strin
       let (claims,next) = host_upkeep::directory_page(w,data,ws,mine,host_upkeep::PAGE_SIZE)
       let request : Array[(String,base_codec::Json)] = [("method",base_codec::json_str("connect.directory")),("workspace",base_codec::json_str(ws)),("claims",base_codec::json_arr(claims))]
       if asked { request.push(("after",base_codec::json_str(theirs))) }
-      match self.ask_directory(plane,ws,peer,base_codec::json_obj(request),ms) {
+      match self.ask_directory(plane,ws,peer,base_codec::json_obj(request),ms,background=background) {
         Some(a) => {
           // (one not merged, or a let-go it called for that failed: not had whole, and asked again)
           match self.merge_claims(w,data,plane,box,ws,prop(a,"claims"),"") { Err(e) => { io_eprintln(w,"connects: a station's connect directory not merged: " + e); whole = false; break }; Ok(_) => () }
@@ -342,11 +377,15 @@ pub fn MoveHandle::fence(self : MoveHandle, w : World, s : Scope, data : String,
   self.refresh_directory(w,data,plane,box)
   let (here,home) = here_of(plane)
   if here == "" { return }
+  // Stations with local connects (config.json or locally held plugin claims) waiting to start keep foreground
+  // priority during startup fence so saturated background syncs cannot hide a takeover and cause dual-connect.
+  // Stations with no local connects run startup fence in background slots so foreground login/move RPCs stay clear.
+  let foreground = host_upkeep::has_connects(w, data) || host_upkeep::has_held_claims(data, here)
   let peers : Array[String] = []
   for ws in host_upkeep::directory_workspaces(w,data,home) { for p in full_stations_in(plane,ws) { if p != here && !peers.contains(p) { peers.push(p) } } }
   if peers.length() == 0 { return }
   let done : Channel[Bool] = Channel::new(peers.length())
-  for p in peers { spawn(s,fn() -> Unit { let _ = self.exchange_directory(w,data,plane,box,p,FENCE_MS); let _ = done.send(true) }) }
+  for p in peers { spawn(s,fn() -> Unit { let _ = self.exchange_directory(w,data,plane,box,p,FENCE_MS,background=!foreground); let _ = done.send(true) }) }
   for _ in peers { match done.recv_timeout(FENCE_MS + 500L) { Ok(Some(_)) => (); _ => break } }
 }
 

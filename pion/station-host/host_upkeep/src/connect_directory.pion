@@ -682,3 +682,14 @@ pub fn directory_workspaces(w : World, data : String, home : String) -> Array[St
 pub fn has_connects(w : World, data : String) -> Bool {
   match connect_entries(w,data) { Ok(es) => { for e in es { if jstr(e,"id") != "" { return true } }; false }; Err(_) => true }
 }
+
+// Whether this station currently holds any non-removed connect claim in its local directory
+// (e.g. a connect plugin held before restart that must be fenced in the foreground before starting).
+pub fn has_held_claims(data : String, here : String) -> Bool {
+  if here == "" { return false }
+  for c in claims_kept(data) {
+    let removed = match jget(c, "removed") { Bool(true) => true; _ => false }
+    if jstr(c, "holder") == here && !removed { return true }
+  }
+  false
+}

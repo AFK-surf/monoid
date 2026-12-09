@@ -258,14 +258,13 @@ fn supervise_with(w : World, data : String, dir : String, ver : String, mcp : In
       match (plane, probe_box) {
         (Some(p), Some(pbox)) => {
           let cur_on_mesh = p.on_mesh()
-          let (fire, is_attach, keep_pending, next_due) = should_trigger_peer_probe(
+          let (fire, is_attach, keep_pending, next_due) = advance_peer_probe_heartbeat(
             cur_on_mesh,
             last_on_mesh,
             pending_reprobe,
             clock_now_ms(w),
-            mon.last_probe_at_ms(),
+            mon,
             next_probe_ms,
-            mon.probe_in_flight.load() != 0,
           )
           last_on_mesh = cur_on_mesh
           pending_reprobe = keep_pending

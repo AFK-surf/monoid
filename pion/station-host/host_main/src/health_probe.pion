@@ -7,12 +7,18 @@ import "host_runtime"
 import "station_ops"
 import "station_sys"
 
+// Bounded retry interval when an outbound peer probe was refused solely by local background
+// transport saturation (`PEER_TRANSPORT_BUSY`): prevents waiting the full 5m heartbeat before
+// recovering `peerProbe` once background startup/reconnect sync slots drain.
+let PEER_PROBE_BUSY_RETRY_MS : Int64 = 2000L
+
 struct HealthMonitor {
   loop_lag : Mutex[station_ops::LoopLagHistogram]
   last_loop_lag : Mutex[Option[station_ops::LoopLag]]
   last_peer_probe : Mutex[Option[station_ops::PeerProbe]]
   probe_cursor : AtomicInt
   last_probe_at : Mutex[Int64]
+  busy_retry_at : Mutex[Int64]
   probe_in_flight : AtomicInt
   probe_seq : AtomicInt
 }
@@ -24,6 +30,7 @@ fn HealthMonitor::new() -> HealthMonitor {
     last_peer_probe: Mutex::new(None),
     probe_cursor: AtomicInt::new(0),
     last_probe_at: Mutex::new(0L),
+    busy_retry_at: Mutex::new(0L),
     probe_in_flight: AtomicInt::new(0),
     probe_seq: AtomicInt::new(1),
   }
@@ -223,6 +230,7 @@ fn run_live_peer_probe_once(
     monitor.probe_in_flight.store(0)
     return None
   }
+  monitor.set_busy_retry_at(0L)
   // All disk reads (`cloud.json`, `formerly.json`) and RTT sampling run strictly outside any monitor lock
   // so slow disk/mesh I/O can NEVER block the launcher heartbeat (`last_probe_at_ms()`).
   let raw = match station_sys::read_file_strict(data + "/mesh/cloud.json") {
@@ -284,7 +292,7 @@ fn run_live_peer_probe_once(
         return Some(res)
       }
       Err(err) => {
-        if err != "peer transport busy" {
+        if err != host_mesh::PEER_TRANSPORT_BUSY {
           all_busy = false
           last_peer = target.id
           last_err = err
@@ -296,11 +304,14 @@ fn run_live_peer_probe_once(
     }
   }
   if all_busy {
-    // Local background peer budget was saturated (e.g. startup sync burst); do not mark the mesh
-    // unreachable or consume the cooldown window for a pre-dial local busy refusal.
+    // Local background peer budget was saturated (e.g. startup/reconnect sync burst); do not mark
+    // the mesh unreachable or consume the cooldown window for a pre-dial local busy refusal, and
+    // arm a bounded retry so the heartbeat scheduler re-probes promptly once slots drain instead
+    // of waiting the full 5m cadence.
     let _ = monitor.last_probe_at.lock()
     monitor.last_probe_at.set(prev)
     monitor.last_probe_at.unlock()
+    monitor.set_busy_retry_at(now_ms() + PEER_PROBE_BUSY_RETRY_MS)
     queue.close()
     monitor.probe_in_flight.store(0)
     return None
@@ -362,10 +373,23 @@ fn HealthMonitor::last_probe_at_ms(self : HealthMonitor) -> Int64 {
   ts
 }
 
+fn HealthMonitor::busy_retry_at_ms(self : HealthMonitor) -> Int64 {
+  let ts = self.busy_retry_at.lock()
+  self.busy_retry_at.unlock()
+  ts
+}
+
+fn HealthMonitor::set_busy_retry_at(self : HealthMonitor, ts : Int64) -> Unit {
+  let _ = self.busy_retry_at.lock()
+  self.busy_retry_at.set(ts)
+  self.busy_retry_at.unlock()
+}
+
 /// Decides whether `supervise_with` should enqueue a non-blocking peer probe on this heartbeat.
 /// Matches Node `station/src/main.ts:511-516`: triggers immediately on initial attach or reconnect,
 /// preserves `pending_reprobe` across the 15s `PEER_PROBE_MIN_INTERVAL_MS` cooldown so a reconnect
-/// during cooldown fires as soon as cooldown expires (never delayed 5m), and otherwise probes every 5m.
+/// during cooldown fires as soon as cooldown expires (never delayed 5m), retries local busy refusals
+/// after `PEER_PROBE_BUSY_RETRY_MS`, and otherwise probes every 5m.
 fn should_trigger_peer_probe(
   on_mesh : Bool,
   last_on_mesh : Bool,
@@ -374,6 +398,7 @@ fn should_trigger_peer_probe(
   last_probe_ms : Int64,
   next_probe_ms : Int64,
   probe_in_flight : Bool,
+  busy_retry_ms : Int64 = 0L,
 ) -> (Bool, Bool, Bool, Int64) {
   if !on_mesh { return (false, false, false, next_probe_ms) }
   let want = pending_reprobe || !last_on_mesh
@@ -385,10 +410,41 @@ fn should_trigger_peer_probe(
     }
     return (true, initial_attach, false, now_ms + station_ops::PEER_PROBE_HEARTBEAT_MS)
   }
+  if busy_retry_ms > 0L && now_ms >= busy_retry_ms {
+    if last_probe_ms > 0L && now_ms - last_probe_ms < station_ops::PEER_PROBE_MIN_INTERVAL_MS {
+      return (false, false, true, next_probe_ms)
+    }
+    return (true, last_probe_ms == 0L, false, now_ms + station_ops::PEER_PROBE_HEARTBEAT_MS)
+  }
   if now_ms >= next_probe_ms {
     return (true, false, false, now_ms + station_ops::PEER_PROBE_HEARTBEAT_MS)
   }
   (false, false, false, next_probe_ms)
+}
+
+/// Production heartbeat scheduling step invoked directly by `supervise_with` in `lifecycle.pion`.
+fn advance_peer_probe_heartbeat(
+  on_mesh : Bool,
+  last_on_mesh : Bool,
+  pending_reprobe : Bool,
+  now_ms : Int64,
+  monitor : HealthMonitor,
+  next_probe_ms : Int64,
+) -> (Bool, Bool, Bool, Int64) {
+  if !on_mesh {
+    monitor.set_busy_retry_at(0L)
+    return (false, false, false, next_probe_ms)
+  }
+  should_trigger_peer_probe(
+    on_mesh,
+    last_on_mesh,
+    pending_reprobe,
+    now_ms,
+    monitor.last_probe_at_ms(),
+    next_probe_ms,
+    monitor.probe_in_flight.load() != 0,
+    busy_retry_ms=monitor.busy_retry_at_ms(),
+  )
 }
 
 /// Runs one periodic heartbeat tick of `supervise_with` while measuring BOTH schedule overdue lag

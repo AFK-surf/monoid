@@ -32,7 +32,9 @@ let MAX_EXCHANGES_PER_PEER : Int = 8
 // A request's packed pieces at most (dirsync.ts `PACKED`) and its head.
 let MAX_BODY : Int = 17825792
 let MAX_HEAD : Int = 1048576
-let PEER_TRANSPORT_BUSY : String = "peer transport busy"
+// Capacity refusal from a peer's local transport slot budget (direct or Hub): callers that
+// wait/retry on local saturation match this exact reason instead of treating it as unreachable.
+pub let PEER_TRANSPORT_BUSY : String = "peer transport busy"
 
 extern "C" fn sth_push_sys(id : Int64, bytes : Ptr, length : Int64) -> Unit
 

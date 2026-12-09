@@ -195,9 +195,14 @@ fn Plane::hub_ask(self : Plane, wanted : Option[String], peer : String, request 
   }
   let cfg = match h.settings { Some(s) => s; None => return false }
   if !h.workspaces.contains(ws) || self.hub_locked(ws, secs) || eligible(self.client.store, ws, peer, secs).is_none() { return false }
-  if !h.machine.welcomed || !h.announced.contains(ws) || !self.hub_below_capacity(peer,method,background=is_bg) {
+  if !h.machine.welcomed || !h.announced.contains(ws) {
     if cfg.fallback { return false }
-    answer.tell_unreached("the Hub is not connected or is busy")
+    answer.tell_unreached("the Hub is not connected")
+    return true
+  }
+  if !self.hub_below_capacity(peer,method,background=is_bg) {
+    if cfg.fallback { return false }
+    answer.tell_unreached(PEER_TRANSPORT_BUSY)
     return true
   }
   let deadline = if listed.is_some() { LIST_MS } else { 30000L }
@@ -229,7 +234,7 @@ fn Plane::hub_fallback(self : Plane, ask : HubAsk, now : Int64, secs : Int64, wh
 
 fn Plane::hub_peer_tell(self : Plane, ask : HubAsk, now : Int64) -> Unit {
   if !self.hub_below_capacity(ask.peer,hub_text(ask.request,"method"),background=ask.background) {
-    ask.answer.tell_unreached("the Hub is busy")
+    ask.answer.tell_unreached(PEER_TRANSPORT_BUSY)
     return
   }
   let msg_id = match station_sys::random_hex(16) {

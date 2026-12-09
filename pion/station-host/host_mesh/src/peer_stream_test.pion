@@ -678,6 +678,64 @@ test "what keeps the stations level by itself never takes a station's ordinary s
   debug_assert(!plane.hub_below_capacity(peer_id, "describe", background=true), "hub background budget full")
   debug_assert(plane.hub_below_capacity(peer_id, "login.call"), "hub foreground login.call still admitted")
   debug_assert(plane.hub_below_capacity(peer_id, "describe"), "hub foreground describe still admitted")
+
+  // Real Hub (fallback=false) try_ask_to -> dispatch_probe_ask -> hub_ask distinguishes local background
+  // capacity refusal (`PEER_TRANSPORT_BUSY`) from actual Hub disconnection (`"the Hub is not connected"`),
+  // while foreground requests remain admitted on the connected Hub.
+  plane.hub.handle = Some(1)
+  plane.hub.sending = 1L
+  plane.hub.settings = Some(station_mesh::HubSettings::{ url: "wss://hub.example/v1/hub/ws", mode: "resident", token: None, fallback: false })
+  plane.hub.workspaces.push("w1")
+  plane.hub.machine.welcomed = true
+  plane.hub.announced.push("w1")
+  let inbox_hub = PlaneInbox::new()
+  let describe_req = base_codec::json_obj([("method", base_codec::json_str("describe")), ("workspace", base_codec::json_str("w1"))])
+  let q_hub_probe_busy = ReplyQueue::new(2)
+  debug_assert(inbox_hub.try_ask_to(Some("w1"), peer_id, describe_req, None, Reply::{ queue: q_hub_probe_busy, token: 21L, wake: 0L }), "enqueue Hub probe ask")
+  plane.dispatch_probe_ask_at(inbox_hub, 1000L, 1000L)
+  match q_hub_probe_busy.try_recv() {
+    Ok(Some(r)) => match r.result {
+      Err(e) => debug_assert(e == PEER_TRANSPORT_BUSY && r.unreached, "closed-fallback Hub busy probe returns PEER_TRANSPORT_BUSY, got: " + e)
+      Ok(_) => panic("expected busy refusal on saturated Hub background slots")
+    }
+    _ => panic("expected immediate reply from dispatch_probe_ask on Hub busy")
+  }
+  let outbox_before_fg = plane.hub.outbox.length()
+  let q_hub_fg = ReplyQueue::new(2)
+  plane.ask(Some("w1"), peer_id, base_codec::json_obj([("method", base_codec::json_str("login.call")), ("workspace", base_codec::json_str("w1"))]), None, None, Reply::{ queue: q_hub_fg, token: 22L, wake: 0L }, 1000L, 1000L)
+  debug_assert(plane.hub.outbox.length() == outbox_before_fg + 1 && q_hub_fg.try_recv() is Err(_), "foreground login.call admitted through closed-fallback Hub despite saturated background budget")
+  let q_hub_tell_busy = ReplyQueue::new(2)
+  plane.hub_peer_tell(HubAsk::{
+    ws: "w1",
+    peer: peer_id,
+    request: base_codec::json_obj([("method", base_codec::json_str("describe"))]),
+    listed: None,
+    answer: Reply::{ queue: q_hub_tell_busy, token: 23L, wake: 0L },
+    fallback: false,
+    telling: false,
+    background: true,
+    deadline: 30000L,
+  }, 1000L)
+  match q_hub_tell_busy.try_recv() {
+    Ok(Some(r)) => match r.result {
+      Err(e) => debug_assert(e == PEER_TRANSPORT_BUSY && r.unreached, "hub_peer_tell busy returns PEER_TRANSPORT_BUSY, got: " + e)
+      Ok(_) => panic("expected busy refusal from hub_peer_tell")
+    }
+    _ => panic("expected immediate busy reply from hub_peer_tell")
+  }
+  // Disconnected Hub (welcomed=false, fallback=false) MUST still report disconnect failure, not busy.
+  plane.hub.machine.welcomed = false
+  let q_hub_probe_disc = ReplyQueue::new(2)
+  debug_assert(inbox_hub.try_ask_to(Some("w1"), peer_id, describe_req, None, Reply::{ queue: q_hub_probe_disc, token: 24L, wake: 0L }), "enqueue disconnected Hub probe ask")
+  plane.dispatch_probe_ask_at(inbox_hub, 1000L, 1000L)
+  match q_hub_probe_disc.try_recv() {
+    Ok(Some(r)) => match r.result {
+      Err(e) => debug_assert(e == "the Hub is not connected" && r.unreached, "disconnected Hub reports not connected, got: " + e)
+      Ok(_) => panic("expected disconnect error on unwelcomed Hub")
+    }
+    _ => panic("expected immediate disconnect reply from dispatch_probe_ask")
+  }
+  inbox_hub.stop(100L)
   let _ = station_sys::rmdir(root)
 }
 

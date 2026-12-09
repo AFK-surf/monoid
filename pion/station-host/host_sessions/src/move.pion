@@ -74,10 +74,11 @@ pub struct MoveHandle {
   logins : host_upkeep::MachineLogins
   // Woken as the rosters may have changed: a station come, or its addresses known (`rosters_changed`).
   rosters : host_mesh::RosterLatch
-  // The connect directory's exchanges under way, by station: one asked meanwhile waits for it and has its word
-  // (`exchange_directory`); and each station's `connect.directory` whose answer was not waited for to its end, still
-  // taking one of that station's ordinary exchanges (`ask_directory`), so none is asked beside it.
-  exchanging : Mutex[Map[String,Array[Channel[Bool]]]]
+  // The connect directory's exchanges under way, by station: waiters receive `2` (whole), `1` (foreground failed),
+  // or `0` (background failed) so a foreground ownership fence coalesced onto an in-flight background exchange never
+  // inherits background busy; and each station's `connect.directory` whose answer was not waited for to its end
+  // (`ask_directory`), so periodic retries never pile up beside it.
+  exchanging : Mutex[Map[String,Array[Channel[Int]]]]
   unanswered : Mutex[Map[String,host_mesh::ReplyQueue]]
   // Incremental per-chat size ledger (`move/sizes.log`, `move_sizes.pion`) and its coalesced non-blocking wakeup.
   sizes : host_upkeep::MoveSizes
@@ -202,6 +203,43 @@ pub fn MoveHandle::stop(self : MoveHandle) -> Unit {
   self.asks.close()
   self.peers.close()
   self.turns.close()
+}
+
+pub fn MoveHandle::new_inert(data : String) -> MoveHandle {
+  MoveHandle::{
+    asks: Channel::new(4),
+    peers: host_mesh::PeerQueue::new(),
+    turns: Channel::new(4),
+    state: Mutex::new(Map::new()),
+    share: None,
+    waiting: Mutex::new(Map::new()),
+    pending: Mutex::new(Map::new()),
+    logins: host_upkeep::MachineLogins::new(),
+    rosters: host_mesh::RosterLatch::new(),
+    exchanging: Mutex::new(Map::new()),
+    unanswered: Mutex::new(Map::new()),
+    sizes: host_upkeep::MoveSizes::open(data),
+    sizes_wake: host_mesh::RosterLatch::new(),
+    usage_wake: host_mesh::RosterLatch::new(),
+    usage_stop: AtomicInt::new(0),
+    usage_pending: Mutex::new([]),
+    held_plan: host_upkeep::HeldMovePlans::new(),
+    stop_token: host_runtime::CancelToken::new(),
+    once: host_mesh::OnceBook::new(),
+    move_off: AtomicInt::new(0),
+    turn_wait_ch: Mutex::new(Map::new()),
+  }
+}
+
+pub fn MoveHandle::exchanging_waiter_count(self : MoveHandle, peer : String) -> Int {
+  let m = self.exchanging.lock()
+  let n = match m.get(peer) { Some(ws) => ws.length(); None => 0 }
+  self.exchanging.unlock()
+  n
+}
+
+pub fn MoveHandle::retry_state(self : MoveHandle, peer : String) -> base_codec::Json {
+  self.get("retry:" + peer)
 }
 
 fn MoveHandle::wake_sizes(self : MoveHandle) -> Unit {
