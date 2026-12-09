@@ -375,6 +375,38 @@ pub fn feishu_edit_message(
   Ok(true)
 }
 
+fn feishu_card_ended_json(ctype : String, said : String, end_why : String) -> String {
+  let (title, template) = if ctype == "text" && end_why == "message" {
+    ("Replied", "green")
+  } else {
+    let label = match end_why {
+      "message" => "Closed: a new message came"
+      "replaced" => "Closed: a newer question replaced it"
+      "withdrawn" => "Withdrawn"
+      "closed" | "" => "Closed"
+      other => other
+    }
+    (label, "grey")
+  }
+  let els : Array[base_codec::Json] = []
+  if said.trim() != "" {
+    els.push(base_codec::json_obj([("tag", base_codec::json_str("markdown")), ("content", base_codec::json_str(said))]))
+  }
+  els.push(base_codec::json_obj([("tag", base_codec::json_str("markdown")), ("content", base_codec::json_str("<font color='grey'>" + title + "</font>"))]))
+  base_codec::json_stringify(base_codec::json_obj([
+    ("schema", base_codec::json_str("2.0")),
+    ("config", base_codec::json_obj([
+      ("update_multi", base_codec::json_bool(true)),
+      ("enable_forward", base_codec::json_bool(true)),
+    ])),
+    ("header", base_codec::json_obj([
+      ("title", base_codec::json_obj([("tag", base_codec::json_str("plain_text")), ("content", base_codec::json_str(title))])),
+      ("template", base_codec::json_str(template)),
+    ])),
+    ("body", base_codec::json_obj([("elements", base_codec::json_arr(els))])),
+  ]))
+}
+
 /// Updates a Feishu card when it stops waiting (`PATCH /open-apis/im/v1/messages/:id`, Node `feishu/surface.ts:610-619`).
 /// Skips PATCH when closed by a card button press (`end_why == "message" && end_by_ts.starts_with("card-")`).
 pub fn feishu_card_ended(
@@ -399,15 +431,7 @@ pub fn feishu_card_ended(
   let base = feishu_base_url(w, cfg.feishu_domain)
   let tok = feishu_tenant_token(base, cfg.feishu_app_id, cfg.feishu_app_secret)?
   let hdrs = [("Authorization", "Bearer " + tok), ("Content-Type", "application/json; charset=utf-8")]
-  let note = if end_why != "" { said + "\n\n" + end_why } else { said }
-  let card_json = base_codec::json_stringify(base_codec::json_obj([
-    ("schema", base_codec::json_str("2.0")),
-    ("body", base_codec::json_obj([
-      ("elements", base_codec::json_arr([
-        base_codec::json_obj([("tag", base_codec::json_str("markdown")), ("content", base_codec::json_str(if note != "" { note } else { "…" }))]),
-      ])),
-    ])),
-  ]))
+  let card_json = feishu_card_ended_json(ctype, said, end_why)
   let body = base_codec::json_stringify(base_codec::json_obj([("content", base_codec::json_str(card_json))]))
   let (st, resp, _) = match http_request("PATCH", base + "/open-apis/im/v1/messages/" + url_encode_form_part(ts), hdrs, body, 15000) {
     Ok(r) => r

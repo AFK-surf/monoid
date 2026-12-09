@@ -1687,9 +1687,15 @@ test "Wave B3b: Feishu CardKit status card lifecycle, fallback, close_card, and 
   debug_assert(fc.update_status_card(tr, tref, Some("om_user_1"), "", Some("https://app.still.fail/h"), i64(35000)) is Ok(()), "CardKit done card updated")
   debug_assert(fc.status_cards.get(tkey) is None, "status card cleared after finish")
 
-  // 4. close_card & edit_message
+  // 4. close_card & edit_message & settled card templates
   mock.push_http(HttpResponse::ok_text(200, "{\"code\":0}"))
   debug_assert(fc.close_card(tr, "om_card_9", "Choose", "Closed") is Ok(()), "feishu close_card succeeded")
+  let ended_json = feishu_ended_card_json("Choose", "Closed")
+  debug_assert(ended_json.contains("\"template\":\"grey\""), "feishu_ended_card_json sets grey header")
+  let replied_json = feishu_ended_card_json("Name?", "Replied", template="green")
+  debug_assert(replied_json.contains("\"template\":\"green\""), "feishu_ended_card_json sets green header for text reply")
+  let answered_json = feishu_answered_card_json("Choose", "Ada", "Approve")
+  debug_assert(answered_json.contains("\"template\":\"green\""), "feishu_answered_card_json sets green header")
   mock.push_http(HttpResponse::ok_text(200, "{\"code\":0}"))
   debug_assert(fc.edit_message(tr, "om_msg_9", "Edited content") == Ok(true), "feishu edit_message succeeded")
 }

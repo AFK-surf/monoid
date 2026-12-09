@@ -459,6 +459,17 @@ fn build_feishu_outbound(
       let said = req.text.unwrap_or("")
       let card_json = base_codec::json_stringify(base_codec::json_obj([
         ("schema", base_codec::json_str("2.0")),
+        ("config", base_codec::json_obj([
+          ("update_multi", base_codec::json_bool(true)),
+          ("enable_forward", base_codec::json_bool(true)),
+        ])),
+        ("header", base_codec::json_obj([
+          ("title", base_codec::json_obj([
+            ("tag", base_codec::json_str("plain_text")),
+            ("content", base_codec::json_str(reason)),
+          ])),
+          ("template", base_codec::json_str("grey")),
+        ])),
         ("body", base_codec::json_obj([
           ("elements", base_codec::json_arr([
             base_codec::json_obj([

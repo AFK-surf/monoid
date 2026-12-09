@@ -3026,7 +3026,11 @@ pub fn FeishuConnector::catch_up_async(
 // 1:1 with `station/src/feishu/status.ts` & `cards.ts`
 // ---------------------------------------------------------------------------
 
-fn feishu_card_v2_json(elements : Array[base_codec::Json], summary : Option[String] = None) -> String {
+fn feishu_card_v2_json(
+  elements : Array[base_codec::Json],
+  summary : Option[String] = None,
+  header : Option[(String, String)] = None,
+) -> String {
   let cfg_fields : Array[(String, base_codec::Json)] = [
     ("update_multi", base_codec::json_bool(true)),
     ("enable_forward", base_codec::json_bool(true)),
@@ -3039,13 +3043,32 @@ fn feishu_card_v2_json(elements : Array[base_codec::Json], summary : Option[Stri
     }
     None => ()
   }
-  base_codec::json_stringify(
-    base_codec::json_obj([
-      ("schema", base_codec::json_str("2.0")),
-      ("config", base_codec::json_obj(cfg_fields)),
-      ("body", base_codec::json_obj([("elements", base_codec::json_arr(elements))])),
-    ]),
-  )
+  let top_fields : Array[(String, base_codec::Json)] = [
+    ("schema", base_codec::json_str("2.0")),
+    ("config", base_codec::json_obj(cfg_fields)),
+  ]
+  match header {
+    Some((title, template)) => {
+      top_fields.push(
+        (
+          "header",
+          base_codec::json_obj([
+            (
+              "title",
+              base_codec::json_obj([
+                ("tag", base_codec::json_str("plain_text")),
+                ("content", base_codec::json_str(title)),
+              ]),
+            ),
+            ("template", base_codec::json_str(template)),
+          ]),
+        ),
+      )
+    }
+    None => ()
+  }
+  top_fields.push(("body", base_codec::json_obj([("elements", base_codec::json_arr(elements))])))
+  base_codec::json_stringify(base_codec::json_obj(top_fields))
 }
 
 fn feishu_note_el(content : String) -> base_codec::Json {
@@ -3086,7 +3109,27 @@ pub fn feishu_card_entity_content(card_id : String) -> String {
   )
 }
 
-pub fn feishu_ended_card_json(text : String, words : String) -> String {
+pub fn feishu_answered_card_json(
+  text : String,
+  who : String,
+  said : String,
+  title : String = "Sent",
+) -> String {
+  let els : Array[base_codec::Json] = []
+  if station_common::trim_ascii(text) != "" {
+    els.push(
+      base_codec::json_obj([
+        ("tag", base_codec::json_str("markdown")),
+        ("content", base_codec::json_str(text)),
+      ]),
+    )
+  }
+  let note_txt = if who != "" { who + ": " + said } else { said }
+  els.push(feishu_note_el(note_txt))
+  feishu_card_v2_json(els, header=Some((title, "green")))
+}
+
+pub fn feishu_ended_card_json(text : String, words : String, template : String = "grey") -> String {
   let els : Array[base_codec::Json] = []
   if station_common::trim_ascii(text) != "" {
     els.push(
@@ -3097,7 +3140,7 @@ pub fn feishu_ended_card_json(text : String, words : String) -> String {
     )
   }
   els.push(feishu_note_el(words))
-  feishu_card_v2_json(els)
+  feishu_card_v2_json(els, header=Some((words, template)))
 }
 
 pub fn feishu_is_idle_status(status : String, extra_idle : Array[String] = []) -> Bool {
