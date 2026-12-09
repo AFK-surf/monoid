@@ -470,6 +470,14 @@ function rescue(sql: Sql): Rescued {
   return out;
 }
 
+/// A document the database keeps that SQLite cannot read as JSON (`malformed JSON`), met by what opening it makes of its
+/// rows (a chat's columns, its tags, its agents): it is not as it was written, so it is made again as a damaged one is,
+/// what this device did itself kept (`account_recovery.pion` `unreadable_rows`). Said only of an open: none of its
+/// statements is given anything from outside, so the document is the database's own.
+function unreadableRows(error: SqlError): SqlError {
+  return error.kind === "other" && /malformed JSON/.test(error.message) ? new SqlError(error.message, "corrupt") : error;
+}
+
 /// An account's database as the core uses it: a damaged file (SQLITE_CORRUPT, SQLITE_NOTADB) found by any statement is
 /// told (`onDamaged`), and the statement fails as it would.
 class Watched implements Sql {
@@ -1123,7 +1131,7 @@ export class Data {
         return { db, sql };
       } catch (e) {
         if (timing) timing.ensureMs += this.#host.monotonicMs() - tEnsure;
-        return { db: null, sql, error: sqlError(e) };
+        return { db: null, sql, error: unreadableRows(sqlError(e)) };
       }
     });
   }

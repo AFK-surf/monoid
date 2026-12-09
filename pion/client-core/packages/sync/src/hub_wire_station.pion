@@ -43,6 +43,26 @@ pub struct HubWrappedStation {
   // as the Hub serves it again, so its stream opens anew over the Hub and the P2P link may go idle
   mut hub_serves : Bool
   fallen_back : Array[effect::Deferred[Unit]]
+  // the Hub serving it all along, how many times in a row a stream fallen back was handed to it again without one
+  // established there (`hub-wire.ts` `#hubReturnAttempt`), and the backoff's timer while one waits (`arm_hub_return`)
+  mut hub_return_attempt : Int
+  mut hub_return : Option[effect::Fiber[Unit]]
+}
+
+/// The first wait before a stream fallen back to the P2P link while the Hub still serves the station is handed to the
+/// Hub again, doubled at each handover that did not hold, at most `HUB_RETURN_MOST_MS` (`hub-wire.ts`).
+pub let HUB_RETURN_MS : Int = 30000
+pub let HUB_RETURN_MOST_MS : Int = 600000
+
+/// The wait before the `attempt`-th handover back to the Hub: `min(HUB_RETURN_MS * 2^attempt, HUB_RETURN_MOST_MS)`.
+pub fn hub_return_delay_ms(attempt : Int) -> Int {
+  let mut ms = HUB_RETURN_MS
+  let mut n = attempt
+  while n > 0 && ms < HUB_RETURN_MOST_MS {
+    ms = ms * 2
+    n -= 1
+  }
+  if ms > HUB_RETURN_MOST_MS { HUB_RETURN_MOST_MS } else { ms }
 }
 
 pub fn HubWrappedStation::new(
@@ -74,7 +94,7 @@ pub fn HubWrappedStation::new(
     mesh_measure_k: mesh_measure_k,
     mesh_on_demand: mesh_on_demand, mesh_standby: mesh_standby, mesh_hold_k: mesh_hold_k,
     mesh_wrote_k: mesh_wrote_k,
-    on_path: on_path, trace_fence, hub_serves: false, fallen_back: [],
+    on_path: on_path, trace_fence, hub_serves: false, fallen_back: [], hub_return_attempt: 0, hub_return: None,
   }
   // (told as the Hub's presence of it moves: its socket up or down, its roster, its routes)
   pool.watch(workspace + "/" + station, fn() -> Unit { wrapped.sync_on_demand() })
@@ -94,14 +114,81 @@ pub fn HubWrappedStation::sync_on_demand(self : HubWrappedStation) -> Unit {
     Some(f) => f(serves)
     None => ()
   }
+  if back {
+    // (the Hub back: its backoff begins anew, nothing waits on it but the edge)
+    self.cancel_hub_return()
+    self.hub_return_attempt = 0
+  } else if !serves {
+    // (the Hub gone: only its coming back hands a stream to it again)
+    self.cancel_hub_return()
+  }
   if back && self.fallen_back.length() > 0 {
     // (the Hub back: an `/events` stream that fell back to the P2P link ends, opened anew over the Hub)
-    let ended = self.fallen_back.copy()
-    self.fallen_back.clear()
-    for d in ended {
-      let _ = d.succeed(())
-    }
+    self.end_fallen_back()
   }
+}
+
+/// Every `/events` stream fallen back to the P2P link ends (as a station ends one), opened again from its cursor.
+fn HubWrappedStation::end_fallen_back(self : HubWrappedStation) -> Unit {
+  let ended = self.fallen_back.copy()
+  self.fallen_back.clear()
+  for d in ended {
+    let _ = d.succeed(())
+  }
+}
+
+/// A stream fell back to the P2P link while the Hub still serves the station (its head late, its first event stalled,
+/// its cold gate's budget out, `rst:4`): no edge of its presence will ever hand it back, so a backoff does
+/// (`hub-wire.ts` `#hubReturn`). Armed once for all of the station's fallen-back streams.
+fn HubWrappedStation::arm_hub_return(self : HubWrappedStation) -> Unit {
+  if self.hub_return.is_some() {
+    return
+  }
+  let delay = hub_return_delay_ms(self.hub_return_attempt)
+  self.hub_return = Some(self.pool.sh.rt.fork_quiet_named("hub-return", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+    // timer: a backoff before a stream fallen back to P2P is handed to the Hub that serves it again.
+    effect::sleep_k(delay, fn(ex : effect::Exit[Unit]) -> Unit {
+      match ex {
+        effect::Exit::Succeeded(_) => {
+          self.hub_return = None
+          self.hub_return_due()
+          done(effect::Exit::Succeeded(()))
+        }
+        other => done(other)
+      }
+    })
+  }))
+}
+
+/// The backoff ran out: handed to the Hub where it is heard now (`hub_alive`), the next wait doubled until a stream is
+/// established there; under suspicion, the same wait again; not serving it, its coming back (`sync_on_demand`) will.
+fn HubWrappedStation::hub_return_due(self : HubWrappedStation) -> Unit {
+  if self.fallen_back.length() == 0 {
+    return
+  }
+  if self.hub_alive() {
+    self.hub_return_attempt += 1
+    self.end_fallen_back()
+  } else if self.active_hub_link().is_some() {
+    self.arm_hub_return()
+  }
+}
+
+fn HubWrappedStation::cancel_hub_return(self : HubWrappedStation) -> Unit {
+  match self.hub_return {
+    Some(f) => {
+      self.hub_return = None
+      f.interrupt()
+    }
+    None => ()
+  }
+}
+
+/// A stream over the Hub was established (its first event, `station_events_stream.pion`'s `established`): handovers
+/// to it hold again, so the backoff begins anew. Never its head alone, or a station whose first event always stalls
+/// would be handed back every `HUB_RETURN_MS` (`hub-wire.ts` `established`).
+pub fn HubWrappedStation::note_events_established(self : HubWrappedStation) -> Unit {
+  self.hub_return_attempt = 0
 }
 
 /// An `/events` stream opened on the P2P link while the Hub does not serve the station: ended (as a station ends one)
@@ -116,6 +203,11 @@ fn HubWrappedStation::fallback_events_k(
 ) -> Unit {
   let back : effect::Deferred[Unit] = effect::Deferred::new()
   self.fallen_back.push(back)
+  // (fallen back while the Hub still serves it: handed back after a backoff, but never where it said it cannot carry
+  // the stream at all, `rst:6`)
+  if header_said(headers, HUB_FALLBACK_HEADER) != Some("unsupported") && self.active_hub_link().is_some() {
+    self.arm_hub_return()
+  }
   effect::race_first_k(
     fn(rk : (effect::Exit[Unit]) -> Unit) -> Unit { (self.mesh_events.open_k)(path, headers, on_headers, on_piece, rk) },
     fn(rk : (effect::Exit[Unit]) -> Unit) -> Unit { back.wait_k(rk) },
@@ -129,6 +221,9 @@ fn HubWrappedStation::fallback_events_k(
       self.fallen_back.clear()
       for d in kept {
         self.fallen_back.push(d)
+      }
+      if kept.length() == 0 {
+        self.cancel_hub_return()
       }
       k(ex)
     },

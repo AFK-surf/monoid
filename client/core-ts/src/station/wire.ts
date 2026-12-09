@@ -20,7 +20,7 @@ export type { LinkNet, PeerDiag, RequestHead, SocketOut };
 /// `drop`: the way it came on taken for gone (its stream went silent), what else is open to the station kept where it
 /// answers (`reset` takes the way requests go on now). None on a wire with no connection of its own.
 /// `preferred`: a preferred transport became available. An events reader can resume there from its cursor.
-export type WireReply = { status: number; headers: [string, string][]; body: Pull<Uint8Array>; via: string | null; relay?: string | null; ended?: () => string | null; drop?: (why?: string) => void; preferred?: Effect.Effect<void> };
+export type WireReply = { status: number; headers: [string, string][]; body: Pull<Uint8Array>; via: string | null; relay?: string | null; ended?: () => string | null; drop?: (why?: string) => void; preferred?: Effect.Effect<void>; established?: () => void };
 
 export function replyHeader(reply: { headers: [string, string][] }, name: string): string | undefined {
   return reply.headers.find(([k]) => k.toLowerCase() === name.toLowerCase())?.[1];

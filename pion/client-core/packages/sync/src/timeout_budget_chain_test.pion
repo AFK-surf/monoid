@@ -213,6 +213,153 @@ test "timeout budget chain: a half-dead Hub socket on the production timers is l
   effect::for_seeds_with(24, BUDGET_SEED, tb_half_dead_run)
 }
 
+// ── The first head a socket misses ──
+
+/// Most a half-dead socket stays in use once a request has gone up it: its head's deadline, then one probe's grace
+/// (`SharedHubLink::suspect_on_timeout`), never a whole keepalive wake more (`tb_half_dead_found_ms`).
+fn tb_first_timeout_found_ms() -> Int {
+  HUB_REQ_TIMEOUT_MS + HUB_PROBE_GRACE_MS
+}
+
+/// The scripted Hub as `tb_turn`, but leaving every stream whose path names `held` without a head on a healthy socket
+/// (a station that answers one stream slowly) while it answers its probes.
+fn tb_turn_holding(cx : Cx, dead : Map[Int64, Bool], held : String) -> Unit {
+  cx.pump()
+  while cx.pending_opens.length() > 0 { cx.answer_open(true); cx.pump() }
+  while cx.pending_sends.length() > 0 { cx.ack_send(true, false); cx.pump() }
+  for s in cx.live_socks() {
+    if dead.contains(s.handle) {
+      s.queue.clear()
+      s.opens.clear()
+      s.partial.clear()
+      s.queue.push((base_codec::json_obj([("text", base_codec::json_str("{\"type\":\"client.life\",\"workspace\":\"a\",\"station\":\"s\",\"status\":\"online\",\"mode\":\"resident\",\"at\":0}"))]), None))
+      let _ = cx.deliver(s)
+      cx.pump()
+      s.queue.clear()
+    } else {
+      let kept : Array[(Int64, Bool)] = []
+      for o in s.opens {
+        if s.metas.get(o.0).unwrap_or("").contains(held) {
+          kept.push(o)
+        } else {
+          s.queue.push((base_codec::json_obj([("binary", base_codec::json_bool(true))]), Some(cx_res(o.0, HUB_FIN, "{\"status\":200,\"headers\":[]}", "ok".to_bytes()))))
+        }
+      }
+      s.opens.clear()
+      for o in kept { s.opens.push(o) }
+      while cx.deliver(s) { cx.pump() }
+    }
+  }
+}
+
+fn tb_warm(cx : Cx) -> Option[String] {
+  let warm = TbReq::{ kind: "get", at: cx.rt.now(), took: -1L, result: "" }
+  tb_launch(cx, warm)
+  let healthy : Map[Int64, Bool] = Map::new()
+  for _ in 0..<40 {
+    tb_turn(cx, healthy)
+    cx.rt.advance(1000)
+  }
+  if warm.result != "status 200" { return Some("the healthy socket did not serve the first read: " + warm.result + " " + cx.dump()) }
+  if cx.live_socks().length() != 1 { return Some("one healthy socket, not " + cx.live_socks().length().to_string()) }
+  None
+}
+
+fn tb_first_timeout_run(seed : Int) -> Option[String] {
+  let cx = Cx::new(seed)
+  let rng = cx.rt.rng
+  match tb_warm(cx) { Some(e) => return Some(e); None => () }
+  // Upstream dies at a seeded point of the keepalive's cycle, one read asked a seeded while after (before the keepalive
+  // could find it out by itself).
+  let healthy : Map[Int64, Bool] = Map::new()
+  cx.rt.advance(rng.between(0, HUB_PING_MS))
+  tb_turn(cx, healthy)
+  let bad = cx.live_socks()[0]
+  let dead : Map[Int64, Bool] = Map::new()
+  dead.set(bad.handle, true)
+  cx.rt.advance(rng.between(0, 5000))
+  tb_turn(cx, dead)
+  if bad.told_close { return Some("let go of before any request went up it") }
+  let r = TbReq::{ kind: "get", at: cx.rt.now(), took: -1L, result: "" }
+  tb_launch(cx, r)
+  let step_most = 1500
+  let mut closed_at = -1L
+  let mut suspect_seen_at = -1L
+  while cx.rt.now() - r.at < 120000L {
+    tb_turn(cx, dead)
+    if closed_at < 0L && bad.told_close { closed_at = cx.rt.now() }
+    if suspect_seen_at < 0L && r.took >= 0L && !cx.station.hub_alive() { suspect_seen_at = cx.rt.now() }
+    if cx.violations.length() > 0 { return Some("violations: " + cx.violations.join(" | ")) }
+    if closed_at >= 0L && r.took >= 0L { break }
+    cx.rt.advance(rng.between(50, step_most))
+  }
+  // 1. The read gives up its head at the deadline and goes on the P2P link.
+  if r.result != "status 299" { return Some("the read ended " + r.result + " instead of on the P2P link") }
+  if r.took > HUB_REQ_TIMEOUT_MS.to_int64() + step_most.to_int64() { return Some("the read took " + r.took.to_string() + " ms") }
+  // 2. From that moment nothing more is handed to the socket: the Hub is no longer taken as heard.
+  if suspect_seen_at < 0L || suspect_seen_at - (r.at + r.took) > step_most.to_int64() {
+    return Some("the socket was still taken as heard " + (suspect_seen_at - r.at - r.took).to_string() + " ms after its first head was missed")
+  }
+  // 3. It is let go of within the head's deadline and one probe's grace of the read, never a keepalive wake later.
+  let bound = tb_first_timeout_found_ms().to_int64() + 2L * step_most.to_int64()
+  if closed_at < 0L { return Some("the half-dead socket was never let go of: " + cx.dump()) }
+  if closed_at - r.at > bound { return Some("let go of " + (closed_at - r.at).to_string() + " ms after the read was asked, past " + bound.to_string()) }
+  if cx.rt.defects.length() > 0 { return Some("defects: " + cx.rt.defects.join(" | ")) }
+  None
+}
+
+test "timeout budget chain: the first head a half-dead Hub socket misses puts it under suspicion at once and lets it go within that head's deadline and one probe's grace" {
+  effect::for_seeds_with(24, BUDGET_SEED, tb_first_timeout_run)
+}
+
+fn tb_slow_run(seed : Int) -> Option[String] {
+  let cx = Cx::new(seed)
+  let rng = cx.rt.rng
+  match tb_warm(cx) { Some(e) => return Some(e); None => () }
+  let healthy : Map[Int64, Bool] = Map::new()
+  cx.rt.advance(rng.between(0, HUB_PING_MS))
+  tb_turn(cx, healthy)
+  let sock = cx.live_socks()[0]
+  // A read whose station never answers its head on a socket that answers everything else, its probes too.
+  let slow = TbReq::{ kind: "read", at: cx.rt.now(), took: -1L, result: "" }
+  tb_launch(cx, slow)
+  let step_most = 1500
+  let mut suspect_at = -1L
+  let mut cleared_at = -1L
+  let mut next : Option[TbReq] = None
+  while cx.rt.now() - slow.at < 120000L {
+    // (looked at as the clock moves, before the scripted Hub's pong is read in the same turn)
+    let _ = cx.rt.run_ready()
+    if suspect_at < 0L && !cx.station.hub_alive() { suspect_at = cx.rt.now() }
+    tb_turn_holding(cx, healthy, "files/peek")
+    if cx.violations.length() > 0 { return Some("violations: " + cx.violations.join(" | ")) }
+    if suspect_at >= 0L && cleared_at < 0L && cx.station.hub_alive() {
+      cleared_at = cx.rt.now()
+      let r = TbReq::{ kind: "get", at: cx.rt.now(), took: -1L, result: "" }
+      tb_launch(cx, r)
+      next = Some(r)
+    }
+    if sock.told_close { return Some("a healthy socket that answered its probe was let go of " + (cx.rt.now() - slow.at).to_string() + " ms after a slow read") }
+    cx.rt.advance(rng.between(50, step_most))
+  }
+  if slow.took < 0L || slow.took > HUB_REQ_TIMEOUT_MS.to_int64() + step_most.to_int64() { return Some("the slow read did not give its head up at the deadline: " + slow.took.to_string()) }
+  if suspect_at < 0L { return Some("a missed head did not put the socket under suspicion") }
+  if suspect_at - slow.at < HUB_REQ_TIMEOUT_MS.to_int64() { return Some("under suspicion " + (suspect_at - slow.at).to_string() + " ms after the slow read, before its head's deadline") }
+  // (its probe answered: the suspicion cleared within the round trip, never left to a keepalive wake)
+  if cleared_at < 0L || cleared_at - suspect_at > 2L * step_most.to_int64() { return Some("the answered probe did not clear the suspicion: " + (cleared_at - suspect_at).to_string()) }
+  match next {
+    Some(r) => if r.result != "status 200" { return Some("the next read did not go on the same healthy socket: " + r.result) }
+    None => return Some("no read after the suspicion cleared")
+  }
+  if cx.live_socks().length() != 1 || cx.live_socks()[0].handle != sock.handle { return Some("the healthy socket was replaced") }
+  if cx.rt.defects.length() > 0 { return Some("defects: " + cx.rt.defects.join(" | ")) }
+  None
+}
+
+test "timeout budget chain: a healthy Hub socket that answers one stream slowly is put under suspicion by its missed head and cleared by its probe's pong, never let go of" {
+  effect::for_seeds_with(24, BUDGET_SEED, tb_slow_run)
+}
+
 // ── A chat's read whose `PUT /threads/:id/read` the Hub could not answer ──
 
 /// How a `PUT /threads/7/read` asked while the Hub carrying it went half-dead ends: its head deadline passed with no

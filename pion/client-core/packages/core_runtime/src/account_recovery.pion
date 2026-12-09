@@ -22,6 +22,14 @@ fn corrupt_database(message : String) -> Bool {
   e == "database disk image is malformed" || e == "file is not a database"
 }
 
+/// A document the database keeps that SQLite cannot read as JSON (`malformed JSON`), met by what opening it makes of its
+/// rows (a chat's columns, its tags, its agents): it is not as it was written, so it is made again as a damaged one is,
+/// what this device did itself kept (`data.ts` `#openFile`). Said only of an open: none of its statements is given
+/// anything from outside, so the document is the database's own.
+fn unreadable_rows(message : String) -> Bool {
+  sqlite_error_text(message).contains("malformed JSON")
+}
+
 fn unavailable_database(message : String) -> Bool {
   let e = sqlite_error_text(message)
   sqlite_code(e, "SQLITE_BUSY") || sqlite_code(e, "SQLITE_LOCKED") || sqlite_code(e, "SQLITE_IOERR") ||
@@ -150,7 +158,7 @@ fn open_account_db_slot(sh : shell::Shell, name : String, dir : String = "") -> 
     StorageRead::Found(_) => rebuild_account(sh, name, dir)
     StorageRead::ReadError(e) => return Err(e)
     StorageRead::Absent => match open_checked_account_db(sh, name) {
-      Err(e) if corrupt_database(e) => rebuild_account(sh, name, dir)
+      Err(e) if corrupt_database(e) || unreadable_rows(e) => rebuild_account(sh, name, dir)
       other => other
     }
   }

@@ -969,3 +969,26 @@ test "fallback temporary account database marks non_durable and refuses durable 
   }
   fallback.close()
 }
+
+test "an account whose open meets a document SQLite cannot read as JSON is made again with what this device did, never left unopened" {
+  // (`account_recovery.pion` `unreadable_rows`, as `data.ts` `#openFile`: `dirty_db_test.pion` holds the open's words)
+  let h = Harness::new()
+  let row = base_codec::json_arr([base_codec::json_str("st"), base_codec::json_int(101), base_codec::json_str("[{\"id\":\"out-1\"}]")])
+  h.extra_sql.push(fn(stmt : String, _p : Array[base_codec::Json]) -> Option[Array[base_codec::Json]] {
+    if stmt == "SELECT station, thread, json FROM outbox" && h.deleted.length() == 0 { return Some([row]) }
+    None
+  })
+  h.fail_until_deleted.push(("ALTER TABLE chat ADD COLUMN", "malformed JSON"))
+  h.canned.set("PRAGMA wal_checkpoint(TRUNCATE)", [base_codec::json_arr([base_codec::json_int(0), base_codec::json_int(0), base_codec::json_int(0)])])
+  let (db, ro) = match open_account_db_slot(h.sh, "account-u-a") { Ok(slot) => slot; Err(e) => panic("left unopened: " + e) }
+  rap_must(!ro && !db.temporary && h.deleted == ["account-u-a"], "made again on its file: deleted " + h.deleted.length().to_string())
+  rap_must(h.ran.contains("INSERT OR REPLACE INTO outbox (station, thread, json) VALUES (?, ?, ?)"), "what this device did kept")
+  db.close()
+  // (anything else an open fails with is not taken for damage: the file is never deleted for it)
+  let h2 = Harness::new()
+  h2.fail_until_deleted.push(("ALTER TABLE chat ADD COLUMN", "no such function: json_type"))
+  match open_account_db_slot(h2.sh, "account-u-a") {
+    Ok((db2, _)) => { rap_must(h2.deleted.length() == 0, "deleted for another error"); db2.close() }
+    Err(_) => rap_must(h2.deleted.length() == 0, "deleted for another error")
+  }
+}
