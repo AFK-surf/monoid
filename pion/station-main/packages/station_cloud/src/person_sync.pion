@@ -307,15 +307,22 @@ pub fn persist_person_chain_update(
   let next_chains : Array[(String, Array[form::Json])] = []
   let kept_geneses : Map[String, Bool] = Map::new()
   if changed {
+    let mut replaced = false
     for i in 0..<prev_chains.length() {
       let (g, es) = prev_chains[i]
-      if g != genesis {
+      if g == genesis {
+        next_chains.push((genesis, kept_entries))
+        kept_geneses.set(genesis, true)
+        replaced = true
+      } else {
         next_chains.push((g, es))
         kept_geneses.set(g, true)
       }
     }
-    next_chains.push((genesis, kept_entries))
-    kept_geneses.set(genesis, true)
+    if !replaced {
+      next_chains.push((genesis, kept_entries))
+      kept_geneses.set(genesis, true)
+    }
   } else {
     for i in 0..<prev_chains.length() {
       let (g, es) = prev_chains[i]

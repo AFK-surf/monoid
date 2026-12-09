@@ -85,6 +85,13 @@ const VAULT_TEXTS: [string[], string][] = [
   ],
   [
     [
+      "a grant is signed by a vault member's device in the lock",
+      "a cross-workspace grant is signed by its owner's device in the lock",
+    ],
+    "station.refused.vault.deviceNotAdmitted",
+  ],
+  [
+    [
       "secrets now go into the encrypted vault",
       "the item is in the encrypted vault, changed by the app",
       "plain-library secrets are moved into the encrypted vault, not given out",
@@ -100,6 +107,7 @@ const INVALID_TEXTS = new Map<string, string>([
   ["a vault is signed by one of its owner's devices in the lock", "station.refused.vault.signerGone"],
   ["the key ask's device is not an app device in the lock", "station.refused.vault.deviceNotAdmitted"],
   ["the join ask's device is not an app device of that member in the lock", "station.refused.vault.deviceNotAdmitted"],
+  ["an item is signed by a vault member's device in the lock", "station.refused.vault.deviceNotAdmitted"],
   ["only a managing member of the vault may dismiss join requests", "station.refused.vault.notAdmin"],
   ["only a workspace owner or admin may dismiss join requests", "station.refused.workspace.managersOnly"],
 ]);

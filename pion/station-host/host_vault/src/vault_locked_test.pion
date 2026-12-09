@@ -780,6 +780,22 @@ test "R6 P1-3: approve_locked attributes lease to authenticated viewer under sha
   actor.held.unlock()
 
   let lv = station_vault::lock_view_of(lock_st)
+  // Separate non-member, unadmitted device, and invalid signature refusal texts + errorCodes
+  match actor.approve_locked("w1", "w1", "sub_stranger", lv, grant_signed, now_sec) {
+    Err(Refused(403, msg)) => {
+      let body = vault_refusal_body("vault_refused", msg)
+      debug_assert(msg == "only the vault's members decide its requests" && body.contains("\"key\":\"station.refused.request.notYours\""), "non-member grant refusal: " + body)
+    }
+    _ => panic("expected non-member grant refusal")
+  }
+  let unadmitted_grant = test_sign_vault_record(grant_unsigned, station_vault::TAG_GRANT, test_seed32(98))
+  match actor.approve_locked("w1", "w1", "sub_bob", lv, unadmitted_grant, now_sec) {
+    Err(Refused(403, msg)) => {
+      let body = vault_refusal_body("vault_refused", msg)
+      debug_assert(msg == "a grant is signed by a vault member's device in the lock" && body.contains("\"key\":\"station.refused.vault.deviceNotAdmitted\""), "unadmitted regular grant refusal: " + body)
+    }
+    _ => panic("expected unadmitted device grant refusal")
+  }
   match actor.approve_locked("w1", "w1", "sub_bob", lv, grant_signed, now_sec) {
     Ok(_) => ()
     Err(e) => panic("approve_locked for sub_bob failed: " + grant_error(e))

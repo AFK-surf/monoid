@@ -1417,3 +1417,99 @@ test "choose_person_log breaks vault/box ties only by cryptographic supersede an
   }
   assert_true(personal_vault_lock(ws, src_mv_sup).persons.get("alice") == Some(g_active))
 }
+
+test "persist_person_chain preserves first-seen order on updates and stays fail-closed against forged roots" {
+  let ws = "01HZZZZZZZZZZZZZZZZZZZZZZZ"
+  let members : Map[String, String] = Map::new()
+  members.set("alice", "alice@x.com")
+  let roles : Map[String, String] = Map::new()
+
+  let desktop_pub = ps_pub_of(ps_dev1_seed)
+  let phone_pub = ps_pub_of(ps_dev2_seed)
+  let android_pub = ps_pub_of(ps_dev3_seed)
+  let sk_desktop = "ed25519:" + desktop_pub
+  let sk_phone = "ed25519:" + phone_pub
+
+  // 1. `persist_person_chain` updates existing chain B in place when B is at index 0 ahead of stale chain A,
+  //    preserving `[B, A]` both in memory and across CloudStore reload.
+  let mem = MemCloudFs::new()
+  let fs = mem.as_fs()
+  let _ = write_state("/ord", sample_cloud_state(ws), fs)
+  let st = CloudStore::open("/ord", fs)
+
+  let b0 = ps_make_genesis("alice", ps_dev2_seed, 1000.0, "phone")
+  let g_b = hash_of_entry(b0)
+  let b1 = make_signed_entry(ps_dev2_seed, phone_pub, [
+    ("v", form::Json::Num(1.0)), ("ws", form::Json::Str("person:alice")), ("seq", form::Json::Num(1.0)),
+    ("prev", form::Json::Str(g_b)), ("at", form::Json::Num(1100.0)), ("kind", form::Json::Str("device")),
+    ("body", form::Json::Obj([
+      ("key", form::Json::Str(sk_desktop)), ("id", form::Json::Str(desktop_pub)),
+      ("label", form::Json::Str("desktop")), ("sign_key", form::Json::Str(sk_desktop)),
+    ])),
+  ])
+  let a0 = ps_make_genesis("alice", ps_dev1_seed, 900.0, "desktop-old")
+  let g_a = hash_of_entry(a0)
+
+  st.set_person_chains([(g_b, [b0, b1]), (g_a, [a0])])
+  let _ = st.save_person_chains()
+
+  let b2 = ps_make_add_device("alice", ps_dev2_seed, 2.0, hash_of_entry(b1), 1200.0, android_pub, "android")
+  let frame = form::json_stringify(form::Json::Obj([
+    ("type", form::Json::Str("person_lock")),
+    ("sub", form::Json::Str("alice")),
+    ("head", form::Json::Obj([("seq", form::Json::Num(2.0)), ("hash", form::Json::Str(hash_of_entry(b2))), ("genesis", form::Json::Str(g_b))])),
+    ("entries", form::Json::Arr([b2])),
+  ]))
+  let r_upd = apply_text_frame(st, frame, 1700001200L)
+  assert_true(r_upd.person_changed.length() == 1)
+  assert_true(st.person_chains.length() == 2 && st.person_chains[0].0 == g_b && st.person_chains[1].0 == g_a)
+  let reloaded = CloudStore::open("/ord", fs)
+  assert_true(reloaded.person_chains.length() == 2 && reloaded.person_chains[0].0 == g_b && reloaded.person_chains[1].0 == g_a)
+
+  let personal_v = VaultRecordSummary::{
+    owner: "alice", deleted: false, sig_key: sk_desktop, members: ["alice"],
+  }
+  let src_kept = PersonalLockSources::{
+    chains: reloaded.person_chains,
+    member_emails: members, member_roles: roles, vaults: [personal_v], boxes: [],
+    cert_ok: fn(_l : lock::LockState, _c : BoxCertSummary) -> Bool { false },
+  }
+  let lock_kept = personal_vault_lock(ws, src_kept)
+  assert_true(lock_kept.persons.get("alice") == Some(g_b))
+  assert_true(lock_kept.devices.contains(android_pub))
+
+  // 2. Adversarial fail-closed: `[OLD, EVIL]` where EVIL copies both desktop + phone public keys and adds an attacker device.
+  //    Without cryptographic supersede, `choose_person_log` MUST stay on OLD and never admit attacker device.
+  let evil_seed = "6162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f80"
+  let evil_pub = ps_pub_of(evil_seed)
+  let attacker_pub = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  let ev0 = make_signed_entry(evil_seed, evil_pub, [
+    ("v", form::Json::Num(1.0)), ("ws", form::Json::Str("person:alice")), ("seq", form::Json::Num(0.0)),
+    ("prev", form::Json::Null), ("at", form::Json::Num(5000.0)), ("kind", form::Json::Str("genesis")),
+    ("body", form::Json::Obj([
+      ("sub", form::Json::Str("alice")),
+      ("device", form::Json::Obj([
+        ("key", form::Json::Str("ed25519:" + evil_pub)), ("id", form::Json::Str(desktop_pub)),
+        ("label", form::Json::Str("ev-d")), ("sign_key", form::Json::Str(sk_desktop)),
+      ])),
+    ])),
+  ])
+  let g_evil = hash_of_entry(ev0)
+  let ev1 = make_signed_entry(evil_seed, evil_pub, [
+    ("v", form::Json::Num(1.0)), ("ws", form::Json::Str("person:alice")), ("seq", form::Json::Num(1.0)),
+    ("prev", form::Json::Str(g_evil)), ("at", form::Json::Num(5100.0)), ("kind", form::Json::Str("device")),
+    ("body", form::Json::Obj([
+      ("key", form::Json::Str("ed25519:" + attacker_pub)), ("id", form::Json::Str(phone_pub)),
+      ("label", form::Json::Str("ev-p")), ("sign_key", form::Json::Str(sk_phone)),
+    ])),
+  ])
+  let ev2 = ps_make_add_device("alice", evil_seed, 2.0, hash_of_entry(ev1), 5200.0, android_pub, "attacker")
+  let src_evil = PersonalLockSources::{
+    chains: [(g_a, [a0]), (g_evil, [ev0, ev1, ev2])],
+    member_emails: members, member_roles: roles, vaults: [personal_v], boxes: [],
+    cert_ok: fn(_l : lock::LockState, _c : BoxCertSummary) -> Bool { false },
+  }
+  let lock_evil = personal_vault_lock(ws, src_evil)
+  assert_true(lock_evil.persons.get("alice") == Some(g_a))
+  assert_true(!lock_evil.devices.contains(android_pub))
+}

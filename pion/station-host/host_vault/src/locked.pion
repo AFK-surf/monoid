@@ -273,13 +273,16 @@ pub fn VaultActor::approve_locked(self : VaultActor, ws : String, home : String,
         if req_owner == "" || viewer_email_lc == "" || viewer_email_lc != req_owner {
           return Err(Refused(403, "only the owner decides cross-workspace secret requests"))
         }
-        let owner_members = [viewer]
-        if !lock.members.contains(viewer) || !signer_allowed(lock, owner_members, g, station_vault::TAG_GRANT, viewer=Some(viewer)) {
-          return Err(Refused(403, "only the owner decides cross-workspace secret requests"))
+        if lock.ws != field(g, "ws") {
+          return Err(Refused(409, "grant does not match the request"))
         }
+        let owner_members = [viewer]
         let (signer, device) = match member_signer_of(lock, owner_members, sign_key, viewer=Some(viewer)) {
-          Some(pair) => pair
-          None => return Err(Refused(403, "signer no longer available"))
+          Some(pair) if lock.members.contains(viewer) => pair
+          _ => return Err(Refused(403, "a cross-workspace grant is signed by its owner's device in the lock"))
+        }
+        if !station_vault::record_signed_ok(station_rules_bridge::base_to_form(g), station_vault::TAG_GRANT) {
+          return Err(Refused(403, "the grant's signature is invalid"))
         }
         let item = cross_item(tx, ws, field(r, "session"), v, field(r, "item"), cws, req_owner)?
         match mine_refused(g, r, item, "", "", signer) { Some(why) => return Err(Refused(409, why)); None => () }
@@ -293,12 +296,18 @@ pub fn VaultActor::approve_locked(self : VaultActor, ws : String, home : String,
       } else {
         if g_src != "" { return Err(Refused(409, "grant does not match the request")) }
         let (item, members) = locked_item(tx, ws, v, field(r, "item"))?
-        if !lock.members.contains(viewer) || !members.contains(viewer) || !signer_allowed(lock, members, g, station_vault::TAG_GRANT, viewer=Some(viewer)) {
-          return Err(Refused(403, "a vault member must sign this grant"))
+        if !members.contains(viewer) {
+          return Err(Refused(403, "only the vault's members decide its requests"))
+        }
+        if lock.ws != field(g, "ws") {
+          return Err(Refused(409, "grant does not match the request"))
         }
         let (signer, device) = match member_signer_of(lock, members, sign_key, viewer=Some(viewer)) {
-          Some(pair) => pair
-          None => return Err(Refused(403, "signer no longer available"))
+          Some(pair) if lock.members.contains(viewer) => pair
+          _ => return Err(Refused(403, "a grant is signed by a vault member's device in the lock"))
+        }
+        if !station_vault::record_signed_ok(station_rules_bridge::base_to_form(g), station_vault::TAG_GRANT) {
+          return Err(Refused(403, "the grant's signature is invalid"))
         }
         let (vault_scope, vault_owner) = vault_scope_owner(tx, ws, v)?
         match mine_refused(g, r, item, vault_scope, vault_owner, signer) { Some(why) => return Err(Refused(409, why)); None => () }
