@@ -1,0 +1,64 @@
+# Sourceable POSIX helper: on Windows runner images without unzip.exe (e.g. GitHub
+# windows-2025/2022 images from 20261207+), installs a minimal Python-backed `unzip`
+# shim into $RUNNER_TEMP/shim, prepends it to PATH for the current step, and appends
+# it to $GITHUB_PATH for subsequent steps. No-op when `unzip` is already available.
+if ! command -v unzip >/dev/null 2>&1; then
+  if command -v cygpath >/dev/null 2>&1; then
+    _ensure_unzip_shim="$(cygpath -u "${RUNNER_TEMP:-/tmp}")/shim"
+  else
+    _ensure_unzip_shim="${RUNNER_TEMP:-/tmp}/shim"
+  fi
+  mkdir -p "$_ensure_unzip_shim"
+  cat > "$_ensure_unzip_shim/unzip" <<'__ENSURE_WIN_UNZIP_EOF__'
+#!/bin/sh
+set -eu
+dest="."
+zipfile=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -q|-o|-n) shift ;;
+    -d)
+      [ $# -ge 2 ] || { echo "unzip shim: -d requires a directory" >&2; exit 2; }
+      dest="$2"
+      shift 2
+      ;;
+    --) shift; break ;;
+    -*)
+      echo "unzip shim: unsupported option $1" >&2
+      exit 2
+      ;;
+    *)
+      if [ -z "$zipfile" ]; then
+        zipfile="$1"
+        shift
+      else
+        echo "unzip shim: member filters are unsupported ($1)" >&2
+        exit 2
+      fi
+      ;;
+  esac
+done
+if [ -z "$zipfile" ] && [ $# -gt 0 ]; then
+  zipfile="$1"
+  shift
+fi
+if [ $# -gt 0 ]; then
+  echo "unzip shim: member filters are unsupported ($1)" >&2
+  exit 2
+fi
+[ -n "$zipfile" ] || { echo "unzip shim: missing archive path" >&2; exit 2; }
+PY="$(command -v python || command -v python3 || true)"
+[ -n "$PY" ] || { echo "unzip shim: python not found" >&2; exit 1; }
+exec "$PY" -m zipfile -e "$zipfile" "$dest"
+__ENSURE_WIN_UNZIP_EOF__
+  chmod +x "$_ensure_unzip_shim/unzip"
+  if [ -n "${GITHUB_PATH:-}" ]; then
+    if command -v cygpath >/dev/null 2>&1; then
+      cygpath -w "$_ensure_unzip_shim" >> "$GITHUB_PATH"
+    else
+      printf '%s\n' "$_ensure_unzip_shim" >> "$GITHUB_PATH"
+    fi
+  fi
+  export PATH="$_ensure_unzip_shim:$PATH"
+  unset _ensure_unzip_shim
+fi

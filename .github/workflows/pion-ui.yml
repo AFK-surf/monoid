@@ -2332,6 +2332,7 @@ jobs:
             echo "$RUNNER_TEMP/shim" >> "$GITHUB_PATH"
             export PATH="$RUNNER_TEMP/shim:$PATH"
           fi
+          . .github/ensure-win-unzip.sh
           if [ -n "${PION_TOKEN:-}" ]; then
             auth_b64="$(printf 'x-access-token:%s' "$PION_TOKEN" | base64 | tr -d '\n\r')"
             git config --global http.https://github.com/.extraheader "AUTHORIZATION: basic $auth_b64"
@@ -2734,6 +2735,7 @@ jobs:
             echo "$RUNNER_TEMP/shim" >> "$GITHUB_PATH"
             export PATH="$RUNNER_TEMP/shim:$PATH"
           fi
+          . .github/ensure-win-unzip.sh
           if [ -n "${PION_TOKEN:-}" ]; then
             auth_b64="$(printf 'x-access-token:%s' "$PION_TOKEN" | base64 | tr -d '\n\r')"
             git config --global http.https://github.com/.extraheader "AUTHORIZATION: basic $auth_b64"
@@ -3055,6 +3057,7 @@ jobs:
             echo "$RUNNER_TEMP/shim" >> "$GITHUB_PATH"
             export PATH="$RUNNER_TEMP/shim:$PATH"
           fi
+          . .github/ensure-win-unzip.sh
           if [ -n "${PION_TOKEN:-}" ]; then
             auth_b64="$(printf 'x-access-token:%s' "$PION_TOKEN" | base64 | tr -d '\n\r')"
             git config --global http.https://github.com/.extraheader "AUTHORIZATION: basic $auth_b64"

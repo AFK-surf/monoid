@@ -210,6 +210,9 @@ runs:
         "$PREFIX/bin/pionc$exe" --version
         echo "built=$built" >> "$GITHUB_OUTPUT"
         if [ "$RUNNER_OS" = Windows ]; then
+          # GitHub windows-2025/2022 images from 20261207+ dropped unzip.exe; pinned invar checkouts
+          # still run `unzip -q` in fetch-webview2.sh.
+          . .github/ensure-win-unzip.sh
           {
             echo "PIONC=$(cygpath -m "$PREFIX/bin/pionc.exe")"
             echo "PION_QBE=$(cygpath -m "$PREFIX/bin/qbe.exe")"
