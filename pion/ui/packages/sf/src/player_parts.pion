@@ -794,7 +794,8 @@ fn phone_top_bar_h(has_which : Bool, waiting : Bool) -> Double {
 
 ///|
 /// Where the controls' row on a wider page has not the room for its keys (a finger's far apart on a narrow one), what
-/// leaves it for its ⋯ first: 保存此帧, then the subtitle, then the speed (its speeds in the ⋯ under its name).
+/// leaves it first: 保存此帧, then the subtitle, then the speed (each into ⋯), then the volume slider (leaving mute);
+/// narrower still, paired prev/next and paired frame-step keys hide symmetrically (frame-step moves into ⋯).
 // moved to 00_init_order.pion: player_drop_grab
 
 ///|
@@ -802,6 +803,9 @@ fn phone_top_bar_h(has_which : Bool, waiting : Bool) -> Double {
 
 ///|
 // moved to 00_init_order.pion: player_drop_speed
+
+///|
+// moved to 00_init_order.pion: player_drop_volume
 
 ///|
 /// A song's mark (72) in the middle; the cue's words (16 on 1.6) on black at 60%; above the controls while they show

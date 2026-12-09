@@ -278,8 +278,9 @@ fn play_list_docked_node(parent : view::View, pn : PlayerNode, picture : () -> B
           .allow_ellipsis(.Is(true), loc="src/controls/player_list_node.pion@ui")
           |> ignore
           head.box(fn(n) {
-            style_node(n, fn() { desk_grow }, in_row=true, loc="src/controls/player_list_node.pion@ui")
-            words_node(n, fn() { pn.pl.which() }, fn() { desk_panel_note.then(ui::text_style(color=.Data(ink().muted))) }, loc="src/controls/player_list_node.pion@ui") |> ignore
+            // Keep the count on one line at its intrinsic width so a long title ellipsizes instead of wrapping `2 / 3`.
+            n.grow(.Is(1.0), loc="src/controls/player_list_node.pion@ui").shrink(.Is(0.0), loc="src/controls/player_list_node.pion@ui") |> ignore
+            words_node(n, fn() { pn.pl.which() }, fn() { desk_panel_note.then(ui::text_style(color=.Data(ink().muted), wrap=false)) }, loc="src/controls/player_list_node.pion@ui") |> ignore
           }, loc="src/controls/player_list_node.pion@ui")
           |> ignore
           // (its close a tool of the bar's, as the old view's viewer_tool: its ground only under the hand)

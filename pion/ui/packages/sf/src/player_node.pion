@@ -1916,8 +1916,10 @@ fn desk_player_node(parent : view::View, pn : PlayerNode, file : ViewerFile, sta
       l.box(fn(g) { g.grow(.Is(1.0), loc="src/controls/player_node.pion@ui") |> ignore }, loc="src/controls/player_node.pion@ui") |> ignore
       l.box(fn(bar) {
         let narrow = fn() { desk_narrow(bar_w()) }
+        let bar_outer_w = fn() { dmin(media_bar_most, dmax(0.0, bar_w() - 2.0 * media_bar_in)) }
+        let bar_inner_w = fn() { dmax(0.0, bar_outer_w() - 2.0 * media_bar_pad) }
         bar
-        .width(.By(fn() { Some(dmin(media_bar_most, dmax(0.0, stage().0 - panel() - 2.0 * media_bar_in))) }), loc="src/controls/player_node.pion@ui")
+        .width(.By(fn() { Some(bar_outer_w()) }), loc="src/controls/player_node.pion@ui")
         .padding(.By(fn() { (media_bar_pad, if narrow() { desk_time_over } else { media_bar_top }, media_bar_pad, media_bar_foot()) }), loc="src/controls/player_node.pion@ui")
         .radius(.By(fn() { ui::tree_theme().corner(.Xl3) }), loc="src/controls/player_node.pion@ui")
         .alpha(.By(fn() { if away() { 0.0 } else { pn.shown.shown(bar) } }), loc="src/controls/player_node.pion@ui")
@@ -1930,7 +1932,7 @@ fn desk_player_node(parent : view::View, pn : PlayerNode, file : ViewerFile, sta
           glass::liquid_capsule_decorate(bar, glass=fn(spot) { player_surface_glass(ink, spot) }, active=fn() { !away() && pn.shown.shown(bar) > 0.001 }, shadow=glass_control_shadow, solid_edge=fn() { player_solid_edge(ink) }, clips=false)
           |> ignore
         }
-        desk_controls_node(bar, pn, file, cink, narrow, tips, loc="src/controls/player_node.pion@ui")
+        desk_controls_node(bar, pn, file, cink, narrow, bar_inner_w, tips, loc="src/controls/player_node.pion@ui")
       }, loc="src/controls/player_node.pion@ui")
       |> ignore
     }, loc="src/controls/player_node.pion@ui")
@@ -1963,12 +1965,13 @@ fn desk_player_node(parent : view::View, pn : PlayerNode, file : ViewerFile, sta
 }
 
 ///|
-/// The controls in `bar` (the old player's desk_play_controls, its folder's others none): under 640 where it is said a line
-/// of its own over the timeline; the timeline; 15 s back, a frame back, play, a frame on, 15 s on; where it is; the
-/// sound, the speed, the frame saved, full screen (a film's, macOS's or beside the system's bars); what left the row
-/// short of room (保存此帧 first, then the speed) in its ⋯.
+/// The controls in `bar` (the old player's desk_play_controls, its folder's others none): when `bar_w <= 640` where it is
+/// said sits on a line of its own over the timeline; the timeline; [prev], 15 s back, [frame back], play, [frame on],
+/// 15 s on, [next]; where it is; mute + volume slider, speed, captions, save frame, full screen (a film's, macOS's or
+/// beside the system's bars); what left the row short of room drops in order (save frame → captions → speed into ⋯,
+/// then volume slider, then paired prev/next, then paired frame-step into ⋯).
 
-fn desk_controls_node(parent : view::View, pn : PlayerNode, file : ViewerFile, ink : () -> MediaInk, narrow : () -> Bool, tips : TipLayer, loc~ : String = "") -> Unit {
+fn desk_controls_node(parent : view::View, pn : PlayerNode, file : ViewerFile, ink : () -> MediaInk, narrow : () -> Bool, bar_inner_w : () -> Double, tips : TipLayer, loc~ : String = "") -> Unit {
   parent.box(made_for=loc, fn(bar) {
     let on = fn() { pn.on() }
     let picture = fn() { !pn.audio(pn.status()) }
@@ -1988,7 +1991,16 @@ fn desk_controls_node(parent : view::View, pn : PlayerNode, file : ViewerFile, i
       .lines_up(.Is(Some(.Middle)), loc="src/controls/player_node.pion@ui")
       .fits(.Is(true), loc="src/controls/player_node.pion@ui")
       |> ignore
-      // (the one before and the one after, where the folder has others; drop only after right-side extras & volume slider)
+      // Symmetric pairs around play: hide prev/next together before frame-step together when even the bare core
+      // ([-15, play, +15] + [mute, full?, ⋯] plus the empty spacer gap) plus the pair exceeds the bar's inner width,
+      // so play stays centered and never overflows. Once a pair hides, `extras_fit` keeps lower-priority items off
+      // the row (and in `⋯`) so they never pop back into the slack freed by the hidden pair.
+      let full_on = fn() { picture() && !pn.embedded && (ui::platform() == 0 || native_on()) }
+      let key_unit = fn() { media_key_d + keys_apart(size=media_key_d) }
+      let core_keys = fn() { 5.0 + (if full_on() { 1.0 } else { 0.0 }) }
+      let frames_fit = fn() { bar_inner_w() >= (core_keys() + 2.0) * key_unit() }
+      let steps_fit = fn() { bar_inner_w() >= (core_keys() + (if picture() { 4.0 } else { 2.0 })) * key_unit() }
+      let extras_fit = fn() { (!pn.pl.many() || steps_fit()) && (!picture() || frames_fit()) }
       let step_to = fn(other : () -> Option[String]) {
         fn() {
           match signals::untracked(other) {
@@ -1997,8 +2009,7 @@ fn desk_controls_node(parent : view::View, pn : PlayerNode, file : ViewerFile, i
           }
         }
       }
-      row.show(at_once=true, fn() { pn.pl.many() }, fn(k) {
-        k.drops(.Is(player_drop_steps), loc="src/controls/player_node.pion@ui") |> ignore
+      row.show(at_once=true, fn() { pn.pl.many() && steps_fit() }, fn(k) {
         media_key_node(k, fn() { "skip-back" }, fn() { t("web-pages.drive.player.prev") }, fn() { on() && pn.pl.prev() is Some(_) }, ink, step_to(fn() { pn.pl.prev() }), icon_size=viewer_tool_icon, tips=tips, focus_pn=pn, loc="src/controls/player_node.pion@ui")
         |> ignore
       }, loc="src/controls/player_node.pion@ui")
@@ -2006,8 +2017,7 @@ fn desk_controls_node(parent : view::View, pn : PlayerNode, file : ViewerFile, i
         pn.jump(-pn.p.nudge_ms())
       }, tips=tips, focus_pn=pn, loc="src/controls/player_node.pion@ui")
       |> ignore
-      row.show(at_once=true, picture, fn(k) {
-        k.drops(.Is(player_drop_frame), loc="src/controls/player_node.pion@ui") |> ignore
+      row.show(at_once=true, fn() { picture() && frames_fit() }, fn(k) {
         media_key_node(k, fn() { "chevron-left" }, fn() { t("android-chat.video.prev") }, fn() { on() && ready() }, ink, fn() {
           pn.step(-1)
         }, icon_size=viewer_tool_icon, tips=tips, focus_pn=pn, loc="src/controls/player_node.pion@ui")
@@ -2023,8 +2033,7 @@ fn desk_controls_node(parent : view::View, pn : PlayerNode, file : ViewerFile, i
           })
         }, on, ink, fn() { pn.play_pause() }, bright=true, tips=tips, focus_pn=pn, loc="src/controls/player_node.pion@ui")
       |> ignore
-      row.show(at_once=true, picture, fn(k) {
-        k.drops(.Is(player_drop_frame), loc="src/controls/player_node.pion@ui") |> ignore
+      row.show(at_once=true, fn() { picture() && frames_fit() }, fn(k) {
         media_key_node(k, fn() { "chevron-right" }, fn() { t("android-chat.video.next") }, fn() { on() && ready() }, ink, fn() {
           pn.step(1)
         }, icon_size=viewer_tool_icon, tips=tips, focus_pn=pn, loc="src/controls/player_node.pion@ui")
@@ -2034,17 +2043,18 @@ fn desk_controls_node(parent : view::View, pn : PlayerNode, file : ViewerFile, i
         pn.jump(pn.p.nudge_ms())
       }, tips=tips, focus_pn=pn, loc="src/controls/player_node.pion@ui")
       |> ignore
-      row.show(at_once=true, fn() { pn.pl.many() }, fn(k) {
-        k.drops(.Is(player_drop_steps), loc="src/controls/player_node.pion@ui") |> ignore
+      row.show(at_once=true, fn() { pn.pl.many() && steps_fit() }, fn(k) {
         media_key_node(k, fn() { "skip-forward" }, fn() { t("web-pages.drive.player.next") }, fn() { on() && pn.pl.next() is Some(_) }, ink, step_to(fn() { pn.pl.next() }), icon_size=viewer_tool_icon, tips=tips, focus_pn=pn, loc="src/controls/player_node.pion@ui")
         |> ignore
       }, loc="src/controls/player_node.pion@ui")
       row.box(fn(m) {
         let wide_gap = dmax(0.0, ui::Space::S3.px() - keys_apart(size=media_key_d))
+        // When `!narrow()`, keep the time readout at its full intrinsic width so `fits(true)` drops optional right-side
+        // actions into `⋯` instead of truncating `0:00.000 / 0:10` on 641–700pt stages.
         m
         .grow(.Is(1.0), loc="src/controls/player_node.pion@ui")
-        .shrink(.Is(1.0), loc="src/controls/player_node.pion@ui")
-        .min_width(.Is(Some(0.0)), loc="src/controls/player_node.pion@ui")
+        .shrink(.By(fn() { if narrow() { 1.0 } else { 0.0 } }), loc="src/controls/player_node.pion@ui")
+        .min_width(.By(fn() { if narrow() { Some(0.0) } else { Option::None } }), loc="src/controls/player_node.pion@ui")
         .padding(.By(fn() { if narrow() { (0.0, 0.0, 0.0, 0.0) } else { (wide_gap, 0.0, wide_gap, 0.0) } }), loc="src/controls/player_node.pion@ui")
         .clips(.Is(true), loc="src/controls/player_node.pion@ui")
         .row(.Is(true), loc="src/controls/player_node.pion@ui")
@@ -2056,15 +2066,15 @@ fn desk_controls_node(parent : view::View, pn : PlayerNode, file : ViewerFile, i
         }, loc="src/controls/player_node.pion@ui")
       }, loc="src/controls/player_node.pion@ui")
       |> ignore
-      volume_node(row, pn, ink, tips, loc="src/controls/player_node.pion@ui")
+      volume_node(row, pn, ink, tips, show_slider=extras_fit, loc="src/controls/player_node.pion@ui")
       // the speed, as a figure: its menu of speeds
       let speed_slot : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
-      row.box(fn(slot) {
+      row.show(at_once=true, extras_fit, fn(slot) {
         slot.drops(.Is(player_drop_speed), loc="src/controls/player_node.pion@ui") |> ignore
         speed_slot.v = Some(slot)
+        slot.owns(fn() { speed_slot.v = Option::None }) |> ignore
         speed_node(slot, pn, ink, fn() { t("web-pages.drive.player.rate") }, phone=false, tips=tips, loc="src/controls/player_node.pion@ui") |> ignore
       }, loc="src/controls/player_node.pion@ui")
-      |> ignore
       // the subtitle, where there is one beside it: its words shown or not
       let subs_on = fn() { pn.p.subtitle().1 }
       let subs_label = fn() { t(if subs_on() { "web-pages.drive.player.captionsOff" } else { "web-pages.drive.player.captionsOn" }) }
@@ -2073,7 +2083,7 @@ fn desk_controls_node(parent : view::View, pn : PlayerNode, file : ViewerFile, i
         pn.wake()
       }
       let subs_slot : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
-      row.show(at_once=true, fn() { picture() && pn.p.subtitle().0 }, fn(slot) {
+      row.show(at_once=true, fn() { pn.p.subtitle().0 && extras_fit() }, fn(slot) {
         slot.drops(.Is(player_drop_subtitle), loc="src/controls/player_node.pion@ui") |> ignore
         subs_slot.v = Some(slot)
         slot.owns(fn() { subs_slot.v = Option::None }) |> ignore
@@ -2083,7 +2093,7 @@ fn desk_controls_node(parent : view::View, pn : PlayerNode, file : ViewerFile, i
       // 保存此帧: paused, the frame shown at its own size
       let grabs = fn() { on() && !pn.plays() && ready() && !pn.grabbing.get() }
       let save_slot : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
-      row.show(at_once=true, picture, fn(slot) {
+      row.show(at_once=true, fn() { picture() && extras_fit() }, fn(slot) {
         slot.drops(.Is(player_drop_grab), loc="src/controls/player_node.pion@ui") |> ignore
         save_slot.v = Some(slot)
         media_key_node(slot, fn() { "camera" }, fn() { t("android-chat.video.saveFrame") }, grabs, ink, fn() {
@@ -2092,29 +2102,29 @@ fn desk_controls_node(parent : view::View, pn : PlayerNode, file : ViewerFile, i
         |> ignore
       }, loc="src/controls/player_node.pion@ui")
       // 全屏: the window filling the screen (macOS's), back as it was; beside the system's bars, the window filled
-      row.show(at_once=true, fn() { picture() && !pn.embedded && (ui::platform() == 0 || native_on()) }, fn(k) {
+      row.show(at_once=true, full_on, fn(k) {
         media_key_node(k, fn() { if pn.is_full() { "shrink" } else { "expand" } }, fn() { t(if pn.is_full() { "web-pages.drive.player.unfull" } else { "web-pages.drive.player.full" }) }, on, ink, fn() { pn.full() }, icon_size=viewer_tool_icon, tips=tips, focus_pn=pn, loc="src/controls/player_node.pion@ui")
         |> ignore
       }, loc="src/controls/player_node.pion@ui")
       // what left the row, in its ⋯ (there only while something did), opened over it as the speeds are
       row.box(fn(slot) {
-        slot.drops(.Is(-1), loc="src/controls/player_node.pion@ui") |> ignore
-        more_node(slot, pn, ink, on, grabs, fn() {
-          match save_slot.v {
+        slot.drops(.By(fn() { if extras_fit() { -1 } else { 0 } }), loc="src/controls/player_node.pion@ui") |> ignore
+        more_node(slot, pn, ink, on, ready, grabs, fn() {
+          picture() && (!extras_fit() || match save_slot.v {
+            Some(s) => s.left_out()
+            Option::None => false
+          })
+        }, fn() {
+          !extras_fit() || match speed_slot.v {
             Some(s) => s.left_out()
             Option::None => false
           }
         }, fn() {
-          match speed_slot.v {
+          pn.p.subtitle().0 && (!extras_fit() || match subs_slot.v {
             Some(s) => s.left_out()
             Option::None => false
-          }
-        }, fn() {
-          match subs_slot.v {
-            Some(s) => s.left_out()
-            Option::None => false
-          }
-        }, subs_label, subs_flip, tips)
+          })
+        }, fn() { picture() && !frames_fit() }, subs_label, subs_flip, tips)
       }, loc="src/controls/player_node.pion@ui")
       |> ignore
     }, loc="src/controls/player_node.pion@ui")
@@ -2126,9 +2136,9 @@ fn desk_controls_node(parent : view::View, pn : PlayerNode, file : ViewerFile, i
 
 ///|
 /// The ⋯ in `slot` (the old player's desk_play_controls' more): what left the row short of room, in its menu over it
-/// (保存此帧 where `grab_out` says it left, then the speeds under their name, the one it plays at chosen, where
-/// `speed_out` says the speed left).
-fn more_node(slot : view::View, pn : PlayerNode, ink : () -> MediaInk, on : () -> Bool, grabs : () -> Bool, grab_out : () -> Bool, speed_out : () -> Bool, subs_out : () -> Bool, subs_label : () -> String, subs_flip : () -> Unit, tips : TipLayer) -> Unit {
+/// (captions where `subs_out`, 保存此帧 where `grab_out`, frame-step where `frames_out`, then the speeds under their name,
+/// the one it plays at chosen, where `speed_out` says the speed left).
+fn more_node(slot : view::View, pn : PlayerNode, ink : () -> MediaInk, on : () -> Bool, ready : () -> Bool, grabs : () -> Bool, grab_out : () -> Bool, speed_out : () -> Bool, subs_out : () -> Bool, frames_out : () -> Bool, subs_label : () -> String, subs_flip : () -> Unit, tips : TipLayer) -> Unit {
   let k = media_key_node(slot, fn() { "more" }, fn() { t("web-main.menu.more") }, on, ink, fn() {
     pn.more.set(!pn.more.untracked())
     pn.wake()
@@ -2144,6 +2154,11 @@ fn more_node(slot : view::View, pn : PlayerNode, ink : () -> MediaInk, on : () -
       }
       if grab_out() {
         gone.push(Some(more_line(t("android-chat.video.saveFrame"), "camera", disabled=!grabs(), on_press=fn() { pn.grab(k) })))
+      }
+      if frames_out() {
+        let can_step = on() && ready()
+        gone.push(Some(more_line(t("android-chat.video.prev"), "chevron-left", disabled=!can_step, on_press=fn() { pn.step(-1) })))
+        gone.push(Some(more_line(t("android-chat.video.next"), "chevron-right", disabled=!can_step, on_press=fn() { pn.step(1) })))
       }
       if speed_out() {
         if !gone.is_empty() {
@@ -2170,7 +2185,7 @@ fn more_node(slot : view::View, pn : PlayerNode, ink : () -> MediaInk, on : () -
 /// The sound in `parent` (the old player's desk_volume): a key that mutes, and beside it a line 72 wide to press or drag
 /// along (in twentieths), how loud on it in the words, a 10 head.
 
-fn volume_node(parent : view::View, pn : PlayerNode, ink : () -> MediaInk, tips : TipLayer, loc~ : String = "") -> Unit {
+fn volume_node(parent : view::View, pn : PlayerNode, ink : () -> MediaInk, tips : TipLayer, show_slider~ : () -> Bool = fn() { true }, loc~ : String = "") -> Unit {
   let silent = fn() {
     pn.said()
     let (volume, muted) = pn.p.volume()
@@ -2193,7 +2208,7 @@ fn volume_node(parent : view::View, pn : PlayerNode, ink : () -> MediaInk, tips 
   }, icon_size=viewer_tool_icon, tips=tips, focus_pn=pn, loc=loc)
   |> ignore
   if slider {
-    parent.box(made_for=loc, fn(r) {
+    parent.show(at_once=true, show_slider, fn(r) {
       r
       .drops(.Is(player_drop_volume), loc="src/controls/player_node.pion@ui")
       .row(.Is(true), loc="src/controls/player_node.pion@ui")
@@ -2279,7 +2294,6 @@ fn volume_node(parent : view::View, pn : PlayerNode, ink : () -> MediaInk, tips 
       }, loc="src/controls/player_node.pion@ui")
       |> ignore
     }, loc="src/controls/player_node.pion@ui")
-    |> ignore
   }
 }
 
