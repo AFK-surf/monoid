@@ -354,6 +354,14 @@ test "made_now_json, chat_page_equal_ignoring_attention, and chat_shown_out lazy
   ])
   mm_must(chat_page_equal_ignoring_attention(p_att1, p_att2), "different attention alone is equal")
   mm_must(!chat_page_equal_ignoring_attention(p_att1, p_diff_agent), "different agent key is not equal")
+  let ign_a = base_codec::json_obj([("attention", base_codec::json_int(0)), ("a", base_codec::json_int(1)), ("b", base_codec::json_int(1)), ("b", base_codec::json_int(2))])
+  let ign_b = base_codec::json_obj([("b", base_codec::json_int(2)), ("b", base_codec::json_int(1)), ("a", base_codec::json_int(1))])
+  mm_must(!json_obj_equal_ignoring(ign_a, ign_b, "attention"), "ignoring comparator rejects reordered distinct duplicate keys (A->B)")
+  mm_must(!json_obj_equal_ignoring(ign_b, ign_a, "attention"), "ignoring comparator rejects reordered distinct duplicate keys (B->A)")
+  let ign_ma = base_codec::json_obj([("a", base_codec::json_int(1)), ("b", base_codec::json_int(1)), ("b", base_codec::json_int(1))])
+  let ign_mb = base_codec::json_obj([("b", base_codec::json_int(1)), ("a", base_codec::json_int(1)), ("a", base_codec::json_int(1))])
+  mm_must(!json_obj_equal_ignoring(ign_ma, ign_mb, "attention"), "ignoring comparator rejects duplicate multiplicity mismatch (A->B)")
+  mm_must(!json_obj_equal_ignoring(ign_mb, ign_ma, "attention"), "ignoring comparator rejects duplicate multiplicity mismatch (B->A)")
 
   // chat_shown_out lazy CoW: no-card/no-attachment messages keep exact array without mutating; card/placed still applied
   let msg_plain = base_codec::json_obj([("seq", base_codec::json_int(1)), ("authorKind", base_codec::json_str("user")), ("text", base_codec::json_str("hello"))])

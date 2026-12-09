@@ -541,30 +541,44 @@ pub fn json_equal(a : base_codec::Json, b : base_codec::Json) -> Bool {
       true
     }
     (base_codec::Json::Obj(xf), base_codec::Json::Obj(yf)) => {
-      if xf.length() != yf.length() {
+      let n = xf.length()
+      if n != yf.length() {
         return false
       }
       let mut same_order = true
-      for i in 0..<xf.length() {
-        let (k, xv) = xf[i]
-        let (yk, yv) = yf[i]
-        if k == yk {
-          if !json_equal(xv, yv) {
-            return false
-          }
-        } else {
+      for i in 0..<n {
+        if xf[i].0 != yf[i].0 {
           same_order = false
-          match base_codec::json_obj_get(yf, k) {
-            Some(yv2) => if !json_equal(xv, yv2) { return false }
-            None => return false
-          }
+          break
+        }
+        if !json_equal(xf[i].1, yf[i].1) {
+          return false
         }
       }
-      if !same_order {
-        for i in 0..<yf.length() {
-          if base_codec::json_obj_get(xf, yf[i].0).is_none() {
-            return false
-          }
+      if same_order {
+        return true
+      }
+      for i in 0..<n {
+        let (k, xv) = xf[i]
+        match base_codec::json_obj_get(yf, k) {
+          Some(yv) => if !json_equal(xv, yv) { return false }
+          None => return false
+        }
+      }
+      for i in 0..<n {
+        let (k, yv) = yf[i]
+        match base_codec::json_obj_get(xf, k) {
+          Some(xv) => if !json_equal(xv, yv) { return false }
+          None => return false
+        }
+        let mut cx = 0
+        let mut cy = 0
+        for j in 0..<n {
+          if xf[j].0 == k { cx += 1 }
+          if yf[j].0 == k { cy += 1 }
+        }
+        if cx != cy {
+          return false
         }
       }
       true
