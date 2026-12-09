@@ -70,6 +70,17 @@ pub fn ClientCore::call_workspace(self : ClientCore, name : String, params : bas
       _ => ()
     }
   }
+  // (a copy or move between two stations, always of one workspace (`call_drive_transfer_start` refuses others): by
+  // its stations', whose owner asks them)
+  if name == "drive.transfer" {
+    match base_codec::json_get(params, "from") {
+      Some(from) => match ca_str(from, "station") {
+        Some(st) if st.contains("/") => return Some(ca_of_address(st))
+        _ => ()
+      }
+      None => ()
+    }
+  }
   // (a chat shared with another workspace: its own station's, whose owner writes to it; the workspace it is shared with
   // is only what it says)
   if name == "chat.xshareAdd" {

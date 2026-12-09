@@ -510,6 +510,7 @@ test "multi-account R3: a composer, a draft, a chat list's window and a view's c
   sl_must(physical_equal(at("link.parse", "{\"url\":\"" + IT_ORIGIN + "/o/" + SL_WC + "/" + SL_STC + "/chat:c1\"}"), cs), "link.parse to secondary slot")
   sl_must(physical_equal(at("composer.text", "{\"key\":\"" + st + ":c1\",\"text\":\"x\"}"), cs), "a chat's composer")
   sl_must(physical_equal(at("draft.put", "{\"key\":\"" + st + ":c1\",\"text\":\"x\"}"), cs), "draft.put")
+  sl_must(physical_equal(at("drive.transfer", "{\"from\":{\"station\":\"" + st + "\",\"root\":\"/\",\"names\":[\"a\"]},\"to\":{\"station\":\"" + st + "\",\"root\":\"/\",\"path\":\"b\"}}"), cs), "drive.transfer by its stations")
   // (a chat's side-panel tabs by the slot whose `chat` topic shows them: kept by the primary, the panel never moved)
   sl_must(physical_equal(at("chat.tabs.open", "{\"chat\":\"" + st + ":c1\",\"tab\":\"c1\"}"), cs), "chat.tabs.open")
   sl_must(physical_equal(at("chat.tabs.close", "{\"chat\":\"" + st + ":c1\",\"tab\":\"c1\"}"), cs), "chat.tabs.close")
