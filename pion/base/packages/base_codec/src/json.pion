@@ -280,6 +280,20 @@ fn JsonParser::skip_ws(self : JsonParser) -> Unit {
   }
 }
 
+/// Whether `word` (ASCII) stands at the parser's place, read in place.
+fn JsonParser::word_at(self : JsonParser, word : String) -> Bool {
+  let n = word.length()
+  if self.pos + n > self.n {
+    return false
+  }
+  for i in 0..<n {
+    if self.s.code_unit_at(self.pos + i) != word.code_unit_at(i) {
+      return false
+    }
+  }
+  true
+}
+
 fn JsonParser::read_hex4(self : JsonParser) -> Option[Int] {
   if self.pos + 4 > self.n {
     return None
@@ -320,7 +334,29 @@ fn JsonParser::parse_string(self : JsonParser) -> Option[String] {
     return None
   }
   self.pos += 1
-  let sb = StringBuilder::new()
+  // (a string with no escape is its source's bytes: cut out whole, no builder; one with escapes copies each run
+  // between them at once)
+  let start = self.pos
+  while self.pos < self.n {
+    let c = self.s.code_unit_at(self.pos)
+    if c == 34 {
+      let out = self.s.slice(start, self.pos)
+      self.pos += 1
+      return Some(out)
+    }
+    if c < 0x20 {
+      return None
+    }
+    if c == 92 {
+      break
+    }
+    self.pos += 1
+  }
+  if self.pos >= self.n {
+    return None
+  }
+  let sb = StringBuilder::with_capacity(self.pos - start + 16)
+  sb.write_substring(self.s, start, self.pos)
   while self.pos < self.n {
     let c = self.s.code_unit_at(self.pos)
     self.pos += 1
@@ -329,6 +365,18 @@ fn JsonParser::parse_string(self : JsonParser) -> Option[String] {
     }
     if c < 0x20 {
       return None
+    }
+    if c != 92 {
+      let run = self.pos - 1
+      while self.pos < self.n {
+        let d = self.s.code_unit_at(self.pos)
+        if d == 34 || d == 92 || d < 0x20 {
+          break
+        }
+        self.pos += 1
+      }
+      sb.write_substring(self.s, run, self.pos)
+      continue
     }
     if c == 92 {
       if self.pos >= self.n {
@@ -383,8 +431,6 @@ fn JsonParser::parse_string(self : JsonParser) -> Option[String] {
       } else {
         return None
       }
-    } else {
-      sb.write_byte(c as Byte)
     }
   }
   None
@@ -510,21 +556,21 @@ fn JsonParser::parse_value(self : JsonParser) -> JsonParseResult {
     return JsonParseResult::Err("unexpected end of JSON")
   }
   if c == 110 {
-    if self.pos + 4 <= self.n && self.s.slice(self.pos, self.pos + 4) == "null" {
+    if self.word_at("null") {
       self.pos += 4
       return JsonParseResult::Ok(Json::Null)
     }
     return JsonParseResult::Err("expected null")
   }
   if c == 116 {
-    if self.pos + 4 <= self.n && self.s.slice(self.pos, self.pos + 4) == "true" {
+    if self.word_at("true") {
       self.pos += 4
       return JsonParseResult::Ok(Json::Bool(true))
     }
     return JsonParseResult::Err("expected true")
   }
   if c == 102 {
-    if self.pos + 5 <= self.n && self.s.slice(self.pos, self.pos + 5) == "false" {
+    if self.word_at("false") {
       self.pos += 5
       return JsonParseResult::Ok(Json::Bool(false))
     }

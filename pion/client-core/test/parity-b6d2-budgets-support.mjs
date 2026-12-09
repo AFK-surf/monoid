@@ -46,8 +46,9 @@ const writes = (sql) => /^\s*(INSERT|UPDATE|DELETE|REPLACE|CREATE|DROP|ALTER)\b/
 /// `parity_cli`, its `sql.*` asks answered by the database of the call, each counted: statements, rows returned, bytes
 /// of text in them, statements that write, transactions begun; every statement seen kept for its plan.
 export class Pion {
-  constructor(bin) {
-    this.proc = spawn(bin, [], { stdio: ["pipe", "pipe", "pipe"] });
+  /// (`env`: the process's environment, the bench's own when none is given)
+  constructor(bin, env = undefined) {
+    this.proc = spawn(bin, [], { stdio: ["pipe", "pipe", "pipe"], env });
     this.buf = "";
     this.waiting = [];
     this.sql = null;
@@ -137,6 +138,16 @@ export class Pion {
     this.closing = true;
     this.proc.stdin.end();
     this.proc.kill();
+  }
+
+  /// Its input ended and its own exit waited for (what it writes as it exits, a profile, written whole): its exit code.
+  async finished() {
+    this.closing = true;
+    if (this.proc.exitCode !== null) return this.proc.exitCode;
+    const exited = once(this.proc, "exit");
+    this.proc.stdin.end();
+    const [code] = await exited;
+    return code;
   }
 }
 
