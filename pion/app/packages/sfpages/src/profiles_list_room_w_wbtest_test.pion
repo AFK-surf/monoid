@@ -440,3 +440,178 @@ test "workspace profiles list: long station + long credits + detail at 320pt 1.3
     _ => ()
   }
 }
+
+///|
+test "station profiles list: single compact status line, core profileStates, borrowed-offline & scope gating, passes 320pt 1.3x audit" {
+  let st : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws-st-row/st1")), ("id", codec::Json::String("st1")), ("name", codec::Json::String("Willow")), ("online", codec::Json::True), ("joined", codec::Json::True)]))
+  let st_off : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws-st-row/st2")), ("id", codec::Json::String("st2")), ("name", codec::Json::String("Office")), ("online", codec::Json::False)]))
+  let p_login : codec::Json = codec::Json::Object(collections::ordered_map_from_array([
+    ("id", codec::Json::String("g-login")),
+    ("name", codec::Json::String("lin@example.com")),
+    ("runtime", codec::Json::String("agy")),
+    ("group", codec::Json::String("agy")),
+    ("groupTitle", codec::Json::String("Google")),
+    ("workspaces", codec::Json::Array([codec::Json::String("ws-st-row")])),
+    ("access", codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("subscription"))]))),
+    ("checkText", codec::Json::String("需要登录")),
+    ("checkTone", codec::Json::String("amber")),
+    ("kindText", codec::Json::String("订阅账号")),
+    ("modelsText", codec::Json::String("11 个模型")),
+    ("trouble", codec::Json::Object(collections::ordered_map_from_array([("title", codec::Json::String("需要登录")), ("detail", codec::Json::String("未登录")), ("action", codec::Json::String("login"))]))),
+  ]))
+  let p_quota_warn : codec::Json = codec::Json::Object(collections::ordered_map_from_array([
+    ("id", codec::Json::String("g-warn")),
+    ("name", codec::Json::String("mei@example.com")),
+    ("runtime", codec::Json::String("agy")),
+    ("group", codec::Json::String("agy")),
+    ("groupTitle", codec::Json::String("Google")),
+    ("workspaces", codec::Json::Array([codec::Json::String("ws-st-row")])),
+    ("access", codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("subscription"))]))),
+    ("checkText", codec::Json::String("可用")),
+    ("checkTone", codec::Json::String("green")),
+    ("kindText", codec::Json::String("订阅账号")),
+    ("trouble", codec::Json::Object(collections::ordered_map_from_array([("title", codec::Json::String("额度查询失败")), ("detail", codec::Json::String("timeout")), ("action", codec::Json::String("quota"))]))),
+  ]))
+  // Disabled profile with omitted checkText: label comes from core's profileStates and stale quota is hidden.
+  let p_disabled : codec::Json = codec::Json::Object(collections::ordered_map_from_array([
+    ("id", codec::Json::String("g-off")),
+    ("name", codec::Json::String("kai@example.com")),
+    ("runtime", codec::Json::String("agy")),
+    ("group", codec::Json::String("agy")),
+    ("groupTitle", codec::Json::String("Google")),
+    ("enabled", codec::Json::False),
+    ("workspaces", codec::Json::Array([codec::Json::String("ws-st-row")])),
+    ("access", codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("subscription"))]))),
+    ("quota", codec::Json::Object(collections::ordered_map_from_array([("state", codec::Json::String("ok")), ("windows", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("5 小时")), ("mark", codec::Json::String("5H")), ("left", codec::Json::Number(80.0, Option::None)), ("level", codec::Json::String("ok"))]))]))]))),
+  ]))
+  // Borrowed subscription whose host station is offline: shows core's red away text and hides stale quota.
+  let p_borrowed_off : codec::Json = codec::Json::Object(collections::ordered_map_from_array([
+    ("id", codec::Json::String("g-borrowed")),
+    ("name", codec::Json::String("bo@example.com")),
+    ("runtime", codec::Json::String("agy")),
+    ("group", codec::Json::String("agy")),
+    ("groupTitle", codec::Json::String("Google")),
+    ("workspaces", codec::Json::Array([codec::Json::String("ws-st-row")])),
+    ("share", codec::Json::Object(collections::ordered_map_from_array([("role", codec::Json::String("user")), ("host", codec::Json::String("st2")), ("reachable", codec::Json::True)]))),
+    ("access", codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("subscription"))]))),
+    ("checkText", codec::Json::String("可用")),
+    ("checkTone", codec::Json::String("green")),
+    ("quota", codec::Json::Object(collections::ordered_map_from_array([("state", codec::Json::String("ok")), ("windows", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("5 小时")), ("mark", codec::Json::String("5H")), ("left", codec::Json::Number(77.0, Option::None)), ("level", codec::Json::String("ok"))]))]))]))),
+  ]))
+  // Joined station profile with omitted `serves` whose `workspaces` excludes this workspace: hides stale quota.
+  let p_scoped_out : codec::Json = codec::Json::Object(collections::ordered_map_from_array([
+    ("id", codec::Json::String("g-scope")),
+    ("name", codec::Json::String("yun@example.com")),
+    ("runtime", codec::Json::String("agy")),
+    ("group", codec::Json::String("agy")),
+    ("groupTitle", codec::Json::String("Google")),
+    ("workspaces", codec::Json::Array([codec::Json::String("other-ws")])),
+    ("access", codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("subscription"))]))),
+    ("checkText", codec::Json::String("可用")),
+    ("checkTone", codec::Json::String("green")),
+    ("quota", codec::Json::Object(collections::ordered_map_from_array([("state", codec::Json::String("ok")), ("windows", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("5 小时")), ("mark", codec::Json::String("5H")), ("left", codec::Json::Number(66.0, Option::None)), ("level", codec::Json::String("ok"))]))]))]))),
+  ]))
+  let p_key_fail : codec::Json = codec::Json::Object(collections::ordered_map_from_array([
+    ("id", codec::Json::String("k-ds")),
+    ("name", codec::Json::String("DeepSeek")),
+    ("group", codec::Json::String("key")),
+    ("groupTitle", codec::Json::String("API Key")),
+    ("workspaces", codec::Json::Array([codec::Json::String("ws-st-row")])),
+    ("access", codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("api-provider")), ("provider", codec::Json::String("deepseek"))]))),
+    ("checkText", codec::Json::String("不可用")),
+    ("checkTone", codec::Json::String("red")),
+    ("usesText", codec::Json::String("DeepSeek Harness · Pi · 自动决策")),
+    ("modelsText", codec::Json::String("2 个模型")),
+    ("trouble", codec::Json::Object(collections::ordered_map_from_array([("title", codec::Json::String("账号检查失败")), ("detail", codec::Json::String("检查失败：fetch failed")), ("action", codec::Json::String("key"))]))),
+  ]))
+  let p_key_ok : codec::Json = codec::Json::Object(collections::ordered_map_from_array([
+    ("id", codec::Json::String("k-jev")),
+    ("name", codec::Json::String("Jev")),
+    ("group", codec::Json::String("key")),
+    ("groupTitle", codec::Json::String("API Key")),
+    ("workspaces", codec::Json::Array([codec::Json::String("ws-st-row")])),
+    ("access", codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("api-provider")), ("provider", codec::Json::String("jev"))]))),
+    ("checkText", codec::Json::String("可用")),
+    ("checkTone", codec::Json::String("green")),
+    ("usesText", codec::Json::String("自动决策")),
+    ("modelsText", codec::Json::String("尚未列出模型")),
+    ("quota", codec::Json::Object(collections::ordered_map_from_array([("state", codec::Json::String("unsupported")), ("detail", codec::Json::String("按量计费，无额度上限")), ("windows", codec::Json::Array([]))]))),
+  ]))
+  let p_colab : codec::Json = codec::Json::Object(collections::ordered_map_from_array([
+    ("id", codec::Json::String("c-colab")),
+    ("name", codec::Json::String("gpu@example.com")),
+    ("group", codec::Json::String("colab")),
+    ("groupTitle", codec::Json::String("Google Colab")),
+    ("kindText", codec::Json::String("Google Colab")),
+    ("workspaces", codec::Json::Array([codec::Json::String("ws-st-row")])),
+    ("access", codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("service")), ("service", codec::Json::String("colab"))]))),
+    ("checkText", codec::Json::String("可用")),
+    ("checkTone", codec::Json::String("green")),
+    ("quota", codec::Json::Object(collections::ordered_map_from_array([("state", codec::Json::String("ok")), ("creditsText", codec::Json::String("2,500 CU")), ("detail", codec::Json::String("1 台运行中 · 10.05 CU/h")), ("windows", codec::Json::Array([]))]))),
+  ]))
+  let station_view : codec::Json = codec::Json::Object(collections::ordered_map_from_array([
+    ("station", codec::Json::String("ws-st-row/st1")),
+    ("id", codec::Json::String("st1")),
+    ("name", codec::Json::String("Willow")),
+    ("online", codec::Json::True),
+    ("joined", codec::Json::True),
+    ("profileStates", codec::Json::Object(collections::ordered_map_from_array([
+      ("g-login", codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("需要登录")), ("tone", codec::Json::String("amber"))]))),
+      ("g-warn", codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("额度查询失败")), ("tone", codec::Json::String("amber"))]))),
+      ("g-off", codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("已停用")), ("tone", codec::Json::String("neutral"))]))),
+      ("g-borrowed", codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("Office 离线")), ("tone", codec::Json::String("red"))]))),
+      ("g-scope", codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("对此 workspace 停用")), ("tone", codec::Json::String("neutral"))]))),
+      ("k-ds", codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("不可用")), ("tone", codec::Json::String("red"))]))),
+    ]))),
+  ]))
+  let list : Array[codec::Json] = [p_login, p_quota_warn, p_disabled, p_borrowed_off, p_scoped_out, p_key_fail, p_key_ok, p_colab]
+  for cfg in [(390.0, 1.0), (320.0, 1.3)] {
+    let (w, scale) = cfg
+    sfbase::reset()
+    reset()
+    settings::reset()
+    sf::presenters_reset()
+    sf::set_language(Some("zh"))
+    sf::set_words(sfbase::fill)
+    let ws : sfbase::Workspace = sfbase::Workspace::{ id: "ws-st-row", name: "W", emoji: "", icon: "", email: "" }
+    let src = sfbase::made_source(topic=fn(name, params) {
+      match name {
+        "stations" => Some(codec::Json::Array([st, st_off]))
+        "station" => Some(station_view)
+        "stationPart" if settings::text(Some(codec::Json::Object(params)), "part") == "profiles" => Some(codec::Json::Array(list))
+        _ => Option::None
+      }
+    })
+    let core = sfbase::settings_core(src, ws)
+    let here = fn() { settings::here_of(core, ws.id, ws.name) }
+    let frame = fn() -> sf::PageFrame { sf::PageFrame::{ back: Option::None, top: 0.0, foot: 0.0, named: false } }
+    let t = ui::Tester::new(fn(ctx) { sf::begin(ctx) |> ignore }, w=w, h=1400.0, platform=2, loc="src/sfpages/profiles_list_room_w_wbtest_test.pion:520:11-520:94@stillfail")
+    if scale != 1.0 {
+      t.set_font_scale(scale)
+    }
+    ui::set_view_app(fn(root) {
+      ui::set_tree_theme(sf::ui_theme_now)
+      root.box(fn(p) {
+        p.width(.Is(Some(w)), loc="src/sfpages/profiles_list_room_w_wbtest_test.pion:525:7-525:31@stillfail").height(.Is(Some(1400.0)), loc="src/sfpages/profiles_list_room_w_wbtest_test.pion:525:7-525:55@stillfail") |> ignore
+        profiles_list_node(p, core, here, "ws-st-row/st1", on_back=fn() { }, frame=frame, width=fn() { w })
+      }, loc="src/sfpages/profiles_list_room_w_wbtest_test.pion:524:5-527:7@stillfail")
+      |> ignore
+    })
+    t.draw()
+    if !(t.audit() == []) { panic("station profiles list audit failed: " + t.audit().join("; ")) }
+    let words = collections::arr_map(t.words(), fn(x) { x.0 })
+    let count = fn(s : String) -> Int { collections::arr_filter(words, fn(x) { x == s }).length() }
+    if count("需要登录") != 1 { panic("expected 需要登录 exactly once, got " + count("需要登录").to_string()) }
+    if count("不可用") != 1 { panic("expected 不可用 exactly once, got " + count("不可用").to_string()) }
+    if count("额度查询失败") != 1 { panic("expected 额度查询失败 exactly once, got " + count("额度查询失败").to_string()) }
+    if count("已停用") != 1 { panic("expected 已停用 exactly once, got " + count("已停用").to_string()) }
+    if count("Office 离线") != 1 { panic("expected Office 离线 exactly once, got " + count("Office 离线").to_string()) }
+    if count("对此 workspace 停用") != 1 { panic("expected 对此 workspace 停用 exactly once, got " + count("对此 workspace 停用").to_string()) }
+    if count("自动决策") != 1 { panic("expected 自动决策 on healthy API key") }
+    if count("2,500 CU") != 1 { panic("expected Colab CU balance on station row") }
+    if scale == 1.0 && count("1 台运行中 · 10.05 CU/h") != 1 { panic("expected Colab detail on station row") }
+    for banned in ["未登录", "订阅账号", "11 个模型", "账号检查失败", "检查失败：fetch failed", "查看处理办法", "可用", "尚未列出模型", "按量计费，无额度上限", "80%", "77%", "66%"] {
+      if count(banned) != 0 { panic("station row must not render redundant text: " + banned) }
+    }
+  }
+}

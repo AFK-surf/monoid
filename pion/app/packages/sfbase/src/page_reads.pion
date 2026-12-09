@@ -206,7 +206,7 @@ pub fn route_reads(src : Source, ws : String, r : settings::Route) -> OpenReads 
     .ProfilesManage(address) =>
     reads_of([stations, station_ask(ws, address), ("workspace", ({ let pairs : Array[(String, codec::Json)] = [("workspace", codec::Json::String(account_scope(ws, address)))]; collections::ordered_map_from_array(pairs) }))])
     .Profiles(address) =>
-    reads_of([stations, ("workspace", ({ let pairs : Array[(String, codec::Json)] = [("workspace", codec::Json::String(account_scope(ws, address)))]; collections::ordered_map_from_array(pairs) })), part(address, "profiles"), part(address, "machineLogins")])
+    reads_of([stations, station_ask(ws, address), ("workspace", ({ let pairs : Array[(String, codec::Json)] = [("workspace", codec::Json::String(account_scope(ws, address)))]; collections::ordered_map_from_array(pairs) })), part(address, "profiles"), part(address, "machineLogins")])
     .Profile(station, id) => reads_of(profile_page_asks(ws, station, id))
     .Connects(_) => reads_of([("connects", ({ let pairs : Array[(String, codec::Json)] = [("scope", of), ("mine", codec::Json::False)]; collections::ordered_map_from_array(pairs) })), stations])
     .Connect(address, id) =>
