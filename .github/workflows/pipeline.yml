@@ -1386,7 +1386,7 @@ jobs:
   # start there, WMI as long): agents' runners and terminals on the runner as its copy runs it, ghostty-vt.dll beside it.
   station-win-arm64-tests:
     needs: [plan, natives-build, natives-linux-readers]
-    if: ${{ !cancelled() && !failure() && contains(fromJSON('["success","skipped"]'), needs.natives-build.result) && contains(fromJSON('["success","skipped"]'), needs.natives-linux-readers.result) && github.ref != 'refs/heads/main' && needs.plan.outputs.station == 'true' }}
+    if: ${{ !cancelled() && !failure() && contains(fromJSON('["success","skipped"]'), needs.natives-build.result) && contains(fromJSON('["success","skipped"]'), needs.natives-linux-readers.result) && github.ref != 'refs/heads/main' && (needs.plan.outputs.station == 'true' || needs.plan.outputs.station_windows_test == 'true') }}
     runs-on: windows-11-arm
     timeout-minutes: 5
     defaults:
