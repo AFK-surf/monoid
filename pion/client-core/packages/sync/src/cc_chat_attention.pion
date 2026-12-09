@@ -22,7 +22,7 @@ fn json_obj_equal_ignoring(a : base_codec::Json, b : base_codec::Json, skip : St
   if physical_equal(a, b) { return true }
   match (a, b) {
     (base_codec::Json::Obj(af), base_codec::Json::Obj(bf)) => {
-      let mut same_order = true
+      let mut mismatch_a = af.length()
       let mut bi = 0
       for i in 0..<af.length() {
         let (k, av) = af[i]
@@ -32,33 +32,34 @@ fn json_obj_equal_ignoring(a : base_codec::Json, b : base_codec::Json, skip : St
           if !protocol::json_equal(av, bf[bi].1) { return false }
           bi += 1
         } else {
-          same_order = false
+          mismatch_a = i
           break
         }
       }
-      if same_order {
+      if mismatch_a == af.length() {
         while bi < bf.length() && bf[bi].0 == skip { bi += 1 }
         return bi == bf.length()
       }
+      let mismatch_b = bi
       let mut a_count = 0
-      for i in 0..<af.length() {
+      for i in mismatch_a..<af.length() {
         if af[i].0 != skip { a_count += 1 }
       }
       let mut b_count = 0
-      for i in 0..<bf.length() {
-        if bf[i].0 != skip { b_count += 1 }
+      for j in mismatch_b..<bf.length() {
+        if bf[j].0 != skip { b_count += 1 }
       }
       if a_count != b_count { return false }
-      for i in 0..<af.length() {
+      for i in mismatch_a..<af.length() {
         let k = af[i].0
         if k == skip { continue }
         let mut occ = 0
-        for p in 0..<i {
+        for p in mismatch_a..<i {
           if af[p].0 == k { occ += 1 }
         }
         let mut seen = 0
         let mut matched = false
-        for j in 0..<bf.length() {
+        for j in mismatch_b..<bf.length() {
           if bf[j].0 == k {
             if seen == occ {
               if !protocol::json_equal(af[i].1, bf[j].1) { return false }

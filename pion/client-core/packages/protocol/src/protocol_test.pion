@@ -551,14 +551,15 @@ test "protocol: json_equal handles same-order fast path, reordered keys, duplica
   let dup_same_rel_b = base_codec::json_obj([("b", base_codec::json_int(1)), ("b", base_codec::json_int(2)), ("a", base_codec::json_int(1))])
   protocol_must(json_equal(dup_same_rel_a, dup_same_rel_b), "same per-key occurrence sequence is equal (A->B)")
   protocol_must(json_equal(dup_same_rel_b, dup_same_rel_a), "same per-key occurrence sequence is equal (B->A)")
-  // Deeply nested reordered objects: 2^26 double-recursion would hang; 1-to-1 single-pass finishes instantaneously.
+  // Deeply nested objects with a shared prefix BEFORE two swapped trailing keys: revisiting the common prefix
+  // would trigger 2^26 recursive calls; resuming from the first mismatch finishes instantaneously.
   let mut deep_a = base_codec::json_int(42)
   let mut deep_b = base_codec::json_int(42)
   for _ in 0..<26 {
-    deep_a = base_codec::json_obj([("k1", deep_a), ("k2", base_codec::json_int(1))])
-    deep_b = base_codec::json_obj([("k2", base_codec::json_int(1)), ("k1", deep_b)])
+    deep_a = base_codec::json_obj([("prefix", deep_a), ("k1", base_codec::json_int(1)), ("k2", base_codec::json_int(2))])
+    deep_b = base_codec::json_obj([("prefix", deep_b), ("k2", base_codec::json_int(2)), ("k1", base_codec::json_int(1))])
   }
-  protocol_must(json_equal(deep_a, deep_b), "deep nested reordered objects stay linear (A->B)")
-  protocol_must(json_equal(deep_b, deep_a), "deep nested reordered objects stay linear (B->A)")
+  protocol_must(json_equal(deep_a, deep_b), "deep nested shared-prefix reordered objects stay linear (A->B)")
+  protocol_must(json_equal(deep_b, deep_a), "deep nested shared-prefix reordered objects stay linear (B->A)")
   protocol_must(json_equal(neg_zero, pos_zero), "-0.0 equals 0.0")
 }
