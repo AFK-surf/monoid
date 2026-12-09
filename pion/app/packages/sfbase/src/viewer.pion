@@ -1877,7 +1877,9 @@ fn Viewer::wants_preview(self : Viewer) -> Bool {
 /// Whether the image itself is to be read in place of the preview it shows: zoomed into, or asked for (a big one's
 /// asked for alone: Viewer::big_previewed).
 pub fn Viewer::whole_due(self : Viewer) -> Bool {
-  self.previewed.get() && (self.asked || self.whole_wanted.get() || (self.zoomed_in.get() && !self.big_previewed()))
+  self.asked_told.get() |> ignore
+  self.previewed.get() &&
+  (self.asked || self.whole_wanted.get() || (self.zoomed_in.get() && !self.big_previewed() && !self.whole_failed.get()))
 }
 
 ///|
@@ -2140,6 +2142,7 @@ fn Viewer::read_failed(self : Viewer, e : codec::Json) -> Unit {
     m => m
   }
   signals::start_batch()
+  let waiting_marks = self.marks_after is Some(_)
   if settings::text(Some(e), "code") == "no_preview" && self.big_previewed() {
     self.no_preview.set(true)
   } else if self.previewed.untracked() && self.bytes.untracked() is Some(_) {
@@ -2154,9 +2157,18 @@ fn Viewer::read_failed(self : Viewer, e : codec::Json) -> Unit {
     self.copy_after = false
     self.install_after = false
     self.marks_after = Option::None
+    if waiting_marks && marking.busy && marking.job is Option::None {
+      marking.busy = false
+      marks_changed()
+    }
     self.asked_told.set(self.asked_told.untracked() + 1)
     toast_later(said)
   } else {
+    self.marks_after = Option::None
+    if waiting_marks && marking.busy && marking.job is Option::None {
+      marking.busy = false
+      marks_changed()
+    }
     self.error.set(Some(said))
   }
   signals::end_batch()
@@ -2605,6 +2617,7 @@ pub fn Viewer::finish_marks(self : Viewer, to_draft : Bool) -> Unit {
     Option::None => {
       if self.previewed.untracked() {
         self.error.set(Option::None)
+        self.whole_failed.set(false)
         self.asked = true
         self.marks_after = Some(to_draft)
         marking.busy = true

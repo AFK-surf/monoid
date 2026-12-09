@@ -589,3 +589,30 @@ test "drive_read_all keeps confirmed response total across subsequent chunks ins
   if img_seen.length() != 1 { panic("expected Viewer__read_whole_next chunk 2 mid-chunk progress, got " + img_seen.length().to_string()) }
   if !(img_seen[0] == (4194404.0, Some(5242880.0))) { panic("Viewer__read_whole_next chunk 2 regressed total from 5242880") }
 }
+
+///|
+test "annotation waiting for original releases busy on failure, preserves strokes, and retries on resubmit" {
+  let (t, _, asked, v, _, finish, _) = preview_opened_async(3_000_000.0, 1280.0, 800.0, 0)
+  (finish.v)(Ok((codec::Json::Object(collections::ordered_map_from_array([("preview", codec::Json::True)])), sffixture::fixture_png(300, 200))))
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label="标注图片")
+  t.draw()
+  if !sfbase::marking.on || asked != [true, false] { panic("setup: mark did not initiate original fetch") }
+  sfbase::marking.tool = .Pen
+  t.drag(620.0, 395.0, 669.0, 409.0)
+  t.draw()
+  if !sfbase::marks_any() { panic("setup: mark stroke missing") }
+  t.click(.Button, label="添加到对话")
+  t.draw()
+  if !sfbase::marking.busy || v.marks_after != Some(true) { panic("setup: submit did not wait for original") }
+  (finish.v)(Err(codec::Json::Object(collections::ordered_map_from_array([("message", codec::Json::String("连接已断开"))]))))
+  t.run_for(ui::move_most_ms)
+  if sfbase::marking.busy || v.marks_after is Some(_) { panic("original fetch failure must clear marking.busy and marks_after") }
+  if t.find("正在生成") is Some(_) { panic("must not remain stuck showing 正在生成 after original failure") }
+  if !sfbase::marks_any() { panic("drawn annotation strokes must be preserved for retry") }
+  // Clicking 添加到对话 again re-issues original fetch in place
+  t.click(.Button, label="添加到对话")
+  t.draw()
+  if asked != [true, false, false] { panic("resubmitting annotation must retry original fetch") }
+  if !sfbase::marking.busy || v.marks_after != Some(true) { panic("resubmit must enter pending state again") }
+}

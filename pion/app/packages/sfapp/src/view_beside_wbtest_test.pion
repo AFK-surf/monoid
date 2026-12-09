@@ -1789,3 +1789,39 @@ test "大屏: a file's tab beside the chat: a press in it keeps the composer's f
     panic("abort: fail at view_beside_wbtest.mbt:1775: the file's words not drawn in its tab")
   } }
 }
+
+///|
+test "side-tab <-> full-window toggle preserves failed original state without duplicate fetches and allows retry" {
+  let (t, _, asked, _, done, sample) = beside_preview_async("compare.png", 1280.0, 800.0)
+  let (x, y) = chat_picture(t)
+  press_held(t, x, y, ui::mod_cmd)
+  let v = tab_viewer_named(t, "compare.png")
+  (done.v)(Ok((codec::Json::Object(collections::ordered_map_from_array([("preview", codec::Json::True)])), sffixture::fixture_png(300, 200))))
+  t.run_for(ui::move_most_ms)
+  v.zoom.zoom_to(v.zoom.fit() * 2.0, v.zoom.bw / 2.0, v.zoom.bh / 2.0, false, at=t.time())
+  t.draw()
+  if asked != [true, false] { panic("setup: missing original read") }
+  (done.v)(Err(codec::Json::Object(collections::ordered_map_from_array([("message", codec::Json::String("连接已断开"))]))))
+  t.run_for(ui::move_most_ms)
+  if t.find("查看原图") is Option::None { panic("no sidebar retry pill after original failure") }
+  // Switch side-tab -> full-window: must NOT fire duplicate original fetch and must keep 查看原图
+  t.click(.Button, label=sf::t("web-main.preview.fullWindow"))
+  t.run_for(ui::move_most_ms)
+  if !full_now("compare.png") { panic("setup: full window toggle failed") }
+  if asked != [true, false] { panic("full-window toggle must not duplicate failed original fetch, got " + asked.length().to_string()) }
+  if t.find("查看原图") is Option::None { panic("full-window must keep 查看原图 pill") }
+  // Switch full-window -> side-tab: must STILL not fire duplicate original fetch and must keep 查看原图
+  t.click(.Button, label="移到侧边")
+  t.run_for(ui::move_most_ms)
+  if full_now("compare.png") { panic("setup: return to side-tab failed") }
+  if asked != [true, false] { panic("return to side-tab must not duplicate failed original fetch, got " + asked.length().to_string()) }
+  if t.find("查看原图") is Option::None { panic("side-tab must keep 查看原图 pill after toggle round-trip") }
+  // Explicit click on 查看原图 retries once and upgrades cleanly
+  let (xx, yy) = collections::opt_unwrap(t.find("查看原图"))
+  t.tap(xx, yy)
+  t.draw()
+  if asked != [true, false, false] { panic("clicking 查看原图 must retry original once") }
+  (done.v)(Ok((codec::Json::Object(collections::ordered_map_new()), sample.v)))
+  t.run_for(ui::move_most_ms)
+  if t.find("查看原图") is Some(_) { panic("retry success must clear 查看原图 pill") }
+}
