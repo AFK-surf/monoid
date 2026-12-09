@@ -249,7 +249,8 @@ fn net_page_line(parent : view::View, net : () -> Option[codec::Json], egress : 
           // its line beside it: after its words where none are lost, after the figure else)
           l.wraps(.Is(Some(ui::Space::S1.px())), loc="src/sfapp/settings/station_net_node.pion@stillfail") |> ignore
           l.box(fn(w) {
-            sf::style_node(w, fn() { if long_path() { net_page_cut_box() } else { net_page_line_box() } }, in_row=true, loc="src/sfapp/settings/station_net_node.pion@stillfail")
+            // (4 between its words and the `·` only while there is one: none to the figure after it)
+            sf::style_node(w, fn() { net_page_words_box(long_path(), after_path_now.get() && !lost_now.get()) }, in_row=true, loc="src/sfapp/settings/station_net_node.pion@stillfail")
             net_words_cut_by(w, fn() { net_text(net(), "path") }, fn() { net_page_words }, long_path, loc="src/sfapp/settings/station_net_node.pion@stillfail")
             sf::words_node(w, fn() { if after_path_now.get() && !lost_now.get() { "·" } else { "" } }, fn() { net_page_words }, loc="src/sfapp/settings/station_net_node.pion@stillfail") |> ignore
           }, loc="src/sfapp/settings/station_net_node.pion@stillfail")
@@ -292,7 +293,7 @@ fn net_page_line(parent : view::View, net : () -> Option[codec::Json], egress : 
           sf::style_node(l, fn() { if p2p_long() { net_page_cut_box() } else { net_page_line_box() } }, in_row=true)
           l.wraps(.Is(Some(ui::Space::S1.px())), loc="src/sfapp/settings/station_net_node.pion@stillfail") |> ignore
           l.box(fn(w) {
-            sf::style_node(w, fn() { if p2p_long() { net_page_cut_box() } else { net_page_line_box() } }, in_row=true)
+            sf::style_node(w, fn() { net_page_words_box(p2p_long(), after_p2p_now.get() && !p2p_lost_now.get()) }, in_row=true)
             net_words_cut_by(w, fn() { "P2P " + net_text(p2p(), "path") }, fn() { net_page_words }, p2p_long)
             sf::words_node(w, fn() { if after_p2p_now.get() && !p2p_lost_now.get() { "·" } else { "" } }, fn() { net_page_words }) |> ignore
           })
@@ -387,6 +388,18 @@ fn net_peek_words(p : view::View, words : () -> String, ink : () -> Int64, weigh
     |> ignore
   }, loc="src/sfapp/settings/station_net_node.pion@stillfail")
   |> ignore
+}
+
+///|
+/// A page's way of going and the `·` after it: cut short where the line is (`cut`), 4 between them while there is a
+/// `·` (`dot`), none else (its empty words take no room then).
+fn net_page_words_box(cut : Bool, dot : Bool) -> ui::Style {
+  match (cut, dot) {
+    (true, true) => net_page_cut_box()
+    (false, true) => net_page_line_box()
+    (true, false) => ui::css("row w=Cut align=ACenter")
+    (false, false) => ui::css("row align=ACenter")
+  }
 }
 
 ///|
