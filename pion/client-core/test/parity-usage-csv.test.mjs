@@ -230,6 +230,7 @@ test("TS and Pion real usage.csv RPC parameter validation matches 1:1", async ()
       { name: "missing scope", params: { days: 7 } },
       { name: "empty scope", params: { scope: "", days: 7 } },
       { name: "whitespace scope", params: { scope: "   ", days: 7 } },
+      { name: "unicode whitespace scope", params: { scope: "\u3000\u3000", days: 7 } },
       { name: "days=0", params: { scope: "ws1", days: 0 } },
       { name: "days=-3", params: { scope: "ws1", days: -3 } },
       { name: "days=1.5", params: { scope: "ws1", days: 1.5 } },
@@ -256,6 +257,11 @@ test("TS and Pion real usage.csv RPC parameter validation matches 1:1", async ()
     // Valid params against an unloaded/unauthorized workspace must also return an error (not an empty CSV)
     const { ok: unavail } = await pion.call(sql, "usage.csv.rpc", { workspace: "ws-missing", station: "ws-missing/st", params: { scope: "ws-missing", days: 7 } }, false);
     assert.ok(unavail?.error, `Pion must fail on missing/unreadable workspace: ${JSON.stringify(unavail)}`);
+    // Unicode whitespace around a valid scope trims identically to TS String.prototype.trim() (not invalid_params)
+    const parsedUni = parseUsageCsvParams({ scope: "\u3000ws1\u3000", days: 7 });
+    assert.equal(parsedUni.scope, "ws1");
+    const { ok: uniResp } = await pion.call(sql, "usage.csv.rpc", { workspace: "ws-missing", station: "ws-missing/st", params: { scope: "\u3000ws1\u3000", days: 7 } }, false);
+    assert.ok(uniResp?.error && uniResp.error.code !== "invalid_params", `Pion must trim unicode whitespace around scope: ${JSON.stringify(uniResp)}`);
   } finally {
     sql.close();
     pion.close();
@@ -276,6 +282,12 @@ test("TS and Pion parity on unread stations (P2-3) and mixed-billing profile row
     value: { ok: { since: 0, from: 0, reading: false, rows: rs, threads: {}, people: {}, profiles: {}, owners: {} } },
   });
   const srcUnread = { address: "ws/b", name: "Birch", online: true, value: undefined };
+  const srcPrep = {
+    address: "ws/p",
+    name: "Pine",
+    online: true,
+    value: { ok: { since: 0, from: 0, reading: false, detailsPreparing: true, rows: [], threads: {}, people: {}, profiles: {}, owners: {} } },
+  };
 
   const reqs = [
     { op: "usage.view", args: { sources: [srcA([rApi, rSub])], days: 7, now: NOW, offset: 480, me: {}, members: [], accounts, pick: {}, lang: "zh" } },
@@ -284,8 +296,10 @@ test("TS and Pion parity on unread stations (P2-3) and mixed-billing profile row
     { op: "usage.csv", args: { sources: [srcA([rSub, rApi])], scope: "ws1", days: 7, now: NOW, offset: 480, me: {}, members: [], accounts, pick: {}, lang: "zh" } },
     { op: "usage.csv", args: { sources: [srcA([rApi]), srcUnread], scope: "ws1", days: 7, now: NOW, offset: 480, me: {}, members: [], accounts, pick: {}, lang: "zh" } },
     { op: "usage.csv", args: { sources: [srcUnread], scope: "ws1", days: 7, now: NOW, offset: 480, me: {}, members: [], accounts, pick: {}, lang: "zh" } },
+    { op: "usage.csv", args: { sources: [srcA([rApi]), srcPrep], scope: "ws1", days: 7, now: NOW, offset: 480, me: {}, members: [], accounts, pick: {}, lang: "zh" } },
+    { op: "usage.csv", args: { sources: [srcPrep], scope: "ws1", days: 7, now: NOW, offset: 480, me: {}, members: [], accounts, pick: {}, lang: "zh" } },
   ];
-  const [v1, v2, c1, c2, cPartialUnread, cOnlyUnread] = runCli(reqs);
+  const [v1, v2, c1, c2, cPartialUnread, cOnlyUnread, cPartialPrep, cOnlyPrep] = runCli(reqs);
 
   const tsV1 = usageView([srcA([rApi, rSub])], 7, NOW, 480, {}, [], {}, accounts);
   const tsV2 = usageView([srcA([rSub, rApi])], 7, NOW, 480, {}, [], {}, accounts);
@@ -307,4 +321,10 @@ test("TS and Pion parity on unread stations (P2-3) and mixed-billing profile row
 
   assert.ok(cOnlyUnread.err && cOnlyUnread.err.length > 0, `Pion must fail on unread-only station: ${JSON.stringify(cOnlyUnread)}`);
   assert.throws(() => usageCsv([srcUnread], "ws1", 7, NOW, 480, {}, []), CoreError);
+
+  const tsPartialPrep = usageCsv([srcA([rApi]), srcPrep], "ws1", 7, NOW, 480, {}, [], {}, accounts);
+  assert.equal(cPartialPrep.ok.csv, tsPartialPrep.csv, "partial detailsPreparing station CSV matches byte-for-byte");
+  assert.ok(tsPartialPrep.csv.includes("note,note_1,"), "partial detailsPreparing station emits reading note");
+  assert.ok(cOnlyPrep.err && cOnlyPrep.err.length > 0, `Pion must fail on detailsPreparing-only station: ${JSON.stringify(cOnlyPrep)}`);
+  assert.throws(() => usageCsv([srcPrep], "ws1", 7, NOW, 480, {}, []), (e) => e instanceof CoreError && e.code === "unavailable");
 });

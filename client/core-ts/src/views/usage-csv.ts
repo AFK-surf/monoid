@@ -502,7 +502,7 @@ export function usageCsv(
   if (readableCount === 0 && firstErr !== null) {
     throw new CoreError("unavailable", firstErr);
   }
-  if (readableCount === 0 && unreadCount > 0) {
+  if (readableCount === 0 && (unreadCount > 0 || detailsPreparing)) {
     throw new CoreError("unavailable", t("core-views.usage.note.reading"));
   }
 

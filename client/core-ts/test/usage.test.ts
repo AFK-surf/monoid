@@ -827,11 +827,15 @@ test("usage_csv_exports_untruncated_rows_with_bom_rfc4180_and_formula_defense", 
   const summaryLine = lines.find((l) => l.startsWith("summary,"))!;
   assert.ok(summaryLine.endsWith(",325.000000,156.000000,169.000000,0.000000"));
 
-  // P2-3: Online unread station: only-unread throws CoreError; partial unread emits reading note
+  // P2-3 & P2-2: Online unread or detailsPreparing station: only-unread/preparing throws CoreError; partial emits reading note
   const unreadSrc: Source = { address: "ws/u", name: "Birch", online: true, value: undefined };
   assert.throws(() => usageCsv([unreadSrc], "ws1", 7, NOW, 480, {}, []), CoreError);
   const partialUnread = usageCsv([src, unreadSrc], "ws1", 7, NOW, 480, {}, [], {}, accounts);
   assert.ok(partialUnread.csv.includes("note,note_1,"), "partial unread emits reading note");
+  const prepSrc: Source = { address: "ws/p", name: "Pine", online: true, value: ok({ ...station([]), detailsPreparing: true }) };
+  assert.throws(() => usageCsv([prepSrc], "ws1", 7, NOW, 480, {}, []), (e: unknown) => e instanceof CoreError && e.code === "unavailable");
+  const partialPrep = usageCsv([src, prepSrc], "ws1", 7, NOW, 480, {}, [], {}, accounts);
+  assert.ok(partialPrep.csv.includes("note,note_1,"), "partial detailsPreparing emits reading note");
 
   // P2-4: Mixed billing within one account is row-order independent
   const mixAcc = [{ key: "acc-mix", title: "Mixed", group: "key", profile: { access: { kind: "anthropic-api", key: "sk-m" } }, members: [{ station: "ws/st", profileId: "m1" }] }];

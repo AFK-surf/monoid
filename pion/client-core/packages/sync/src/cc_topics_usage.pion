@@ -500,7 +500,7 @@ fn ClientCore::call_usage_csv(self : ClientCore, id : Int64, params : base_codec
   }
   let ws_scope = match base_codec::json_get(params, "scope") {
     Some(base_codec::Json::Str(s)) => {
-      let trimmed = s.trim()
+      let trimmed = present::js_trim(s)
       if trimmed == "" {
         return bad("missing field `scope`")
       }

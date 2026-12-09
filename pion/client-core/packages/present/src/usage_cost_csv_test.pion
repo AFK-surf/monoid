@@ -212,7 +212,7 @@ test "usage billing kimi-code/opencode-go keys, row.billing override, 6 copy com
   let sorted = ucsv_sort_items(big_map, big_order)
   uct_must(sorted.length() == 10000 && sorted[0].key == "k-10000" && sorted[9999].key == "k-1", "10k reverse sort order")
 
-  // P2-3: Online unread station: only-unread fails; partial unread emits reading note
+  // P2-3 & P2-2: Online unread or detailsPreparing station: only-unread/preparing fails; partial emits reading note
   let unread_src = UsageSource::{ address: "ws/u", name: "Birch", online: true, value: UsageRead::Unread }
   match usage_csv_result([unread_src], "ws1", 7, now, 480, empty_me, []) {
     Err(msg) => uct_must(msg.length() > 0, "unread-only returns reading error")
@@ -222,6 +222,15 @@ test "usage billing kimi-code/opencode-go keys, row.billing override, 6 copy com
   match usage_csv_result([ok_src, unread_src], "ws1", 7, now, 480, empty_me, [], accounts=accs) {
     Ok(doc) => uct_must(cj_string(doc, "csv").unwrap_or("").contains("note,note_1,"), "partial unread emits reading note")
     Err(e) => uct_must(false, "partial unread should succeed with note: " + e)
+  }
+  let prep_src = UsageSource::{ address: "ws/p", name: "Pine", online: true, value: UsageRead::Said(cj_with(uct_station([]), "detailsPreparing", base_codec::json_bool(true))) }
+  match usage_csv_result([prep_src], "ws1", 7, now, 480, empty_me, []) {
+    Err(msg) => uct_must(msg.length() > 0, "detailsPreparing-only returns reading error")
+    Ok(_) => uct_must(false, "expected Err on detailsPreparing-only station")
+  }
+  match usage_csv_result([ok_src, prep_src], "ws1", 7, now, 480, empty_me, [], accounts=accs) {
+    Ok(doc) => uct_must(cj_string(doc, "csv").unwrap_or("").contains("note,note_1,"), "partial detailsPreparing emits reading note")
+    Err(e) => uct_must(false, "partial detailsPreparing should succeed with note: " + e)
   }
 
   // P2-4: Mixed billing within one account is order-independent (omits UI billing, CSV emits "mixed")

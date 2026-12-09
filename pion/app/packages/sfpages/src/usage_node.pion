@@ -309,18 +309,19 @@ let ug_pill_lit : ui::TextStyle = ui::text_style(size=.Meta, color=.Fg, wrap=fal
 /// Full-capsule pill for billing category / cost split display.
 fn ug_cost_split_pill_node(parent : view::View, label : () -> String, accent : () -> Bool, compact? : Bool) -> Unit {
   let compact = match compact { Some(v) => v, None => false }
-  let narrow = sf::look_node(parent) == .Narrow
-  let (px, pt, pb) = if compact {
-    if narrow { (8.0, 2.1, 3.55) } else { (8.0, 3.5, 2.5) }
-  } else {
-    if narrow { (10.0, 3.1, 4.55) } else { (10.0, 4.5, 3.5) }
-  }
   parent.box(fn(p) {
     p
     .row(.Is(true), loc="src/sfpages/usage_node.pion@stillfail")
     .lines_up(.Is(Some(.Middle)), loc="src/sfpages/usage_node.pion@stillfail")
     .lies_along(.Is(.Middle), loc="src/sfpages/usage_node.pion@stillfail")
-    .padding(.Is((px, pt, px, pb)), loc="src/sfpages/usage_node.pion@stillfail")
+    .padding(.By(fn() {
+      let narrow = sf::look_node(p) == .Narrow
+      if compact {
+        if narrow { (8.0, 2.1, 8.0, 3.55) } else { (8.0, 3.5, 8.0, 2.5) }
+      } else {
+        if narrow { (10.0, 3.1, 10.0, 4.55) } else { (10.0, 4.5, 10.0, 3.5) }
+      }
+    }), loc="src/sfpages/usage_node.pion@stillfail")
     .radius(.Is(1.0e6), loc="src/sfpages/usage_node.pion@stillfail")
     .ground(.By(fn() {
       let t = sf::theme()

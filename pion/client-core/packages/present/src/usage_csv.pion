@@ -939,7 +939,7 @@ pub fn usage_csv_result(
       Some(err_msg) => return Err(err_msg)
       None => ()
     }
-    if unread_count > 0 {
+    if unread_count > 0 || details_preparing {
       return Err(i18n::tr(lang, "core-views.usage.note.reading"))
     }
   }
