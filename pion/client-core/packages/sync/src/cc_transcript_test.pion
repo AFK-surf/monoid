@@ -378,6 +378,42 @@ test "transcript: nothing read till shown; a card and a history bring their late
   tr_must(base_codec::json_stringify(hist).contains("\"more\":true"), "a history says there is more before")
 }
 
+test "transcript: a chat reading what its agent said in Slack brings a page as a live topic does, never down to its first item" {
+  let rt = effect::Runtime::new()
+  let station = TrStation::new()
+  let (core, sim) = tr_core(rt, station)
+  let _ = rt.run_ready()
+  // (a chat shown whose agent was in Slack: an agent at work for weeks, 277,000 items in its transcript)
+  core.chat_reads_now(tr_st() + "\u{1}42\u{1}", [(tr_st(), "k1")])
+  let _ = rt.run_ready()
+  tr_must(station.count(TR_LATEST) == 1, "its latest page asked: " + tr_asked(station))
+  station.answer(TR_LATEST, 200, tr_page(276800, 200, 277000))
+  let _ = rt.run_ready()
+  tr_must(tr_rows_of(sim, tr_st(), "k1").length() == 200, "its latest page held")
+  // Nothing before it asked by itself: the page before waits for what reads it next, as client/core-ts sync.ts brings a
+  // `live` topic "latest". Looped down to its first item, 1,385 pages took the core's one thread for minutes.
+  tr_must(tr_none_waiting(station, "timeline"), "no page before it asked by itself: " + tr_asked(station))
+  // the stream opened again: one page back, and no more by itself
+  core.transcript_stream_opened(tr_st())
+  let _ = rt.run_ready()
+  let before = "/sessions/k1/timeline?before=276800&limit=200&brief=1"
+  tr_must(station.count(before) == 1, "the page before asked as the stream opens again: " + tr_asked(station))
+  station.answer(before, 200, tr_page(276600, 200, 277000))
+  let _ = rt.run_ready()
+  tr_must(tr_rows_of(sim, tr_st(), "k1").length() == 400, "two pages held")
+  tr_must(tr_none_waiting(station, "timeline") && station.count("/sessions/k1/timeline?before=276600&limit=200&brief=1") == 0, "no page before that asked by itself: " + tr_asked(station))
+  // What is held, with no hole in it, is said behind or not from its span: its every number never read (each page read
+  // them all again, which grew with what was held).
+  tr_must(!core.transcript_behind(tr_st(), "k1"), "not behind")
+  let next_before = match core.transcript_next(tr_st(), "k1") {
+    Some(TRead::Before(b)) => b
+    _ => -1
+  }
+  tr_must(next_before == 276600, "next: the page before what is held")
+  let numbers = log_index_key(tr_st(), base_codec::json_stringify(base_codec::json_str("k1")), false)
+  tr_must(core.log_indices.logs.get(numbers).is_none(), "its every number never read")
+}
+
 test "transcript: history.older brings the page before into the live topic; a failed read says so and waits" {
   let rt = effect::Runtime::new()
   let station = TrStation::new()
