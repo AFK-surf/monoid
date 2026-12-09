@@ -332,6 +332,90 @@ test "R7 P2 whitebox: archive_page_put second batch of untagged rows keeps tags 
   xs_must(present::cj_arr(f3, "items").length() == 4, "tag t2 refreshed accurately")
 }
 
+test "R8 P2-1 whitebox: archive_page_put tail delete probes chat_tag_row only for rows actually deleted" {
+  let rt = effect::Runtime::new()
+  let addr = OPS_WS + "/st1"
+  let db_rows : Array[String] = ["a1", "a2"]
+  let tagged_ids : Map[String, Bool] = Map::new()
+  let mut tag_row_probes = 0
+  let sh = shell::Shell::stood_in(
+    rt,
+    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      if op == "sql.open" {
+        return shell::AskResult::Ok(base_codec::json_obj([("id", base_codec::json_int(1))]))
+      }
+      if op == "sql.run" {
+        let q = j_str(args, "sql")
+        if q.contains("DELETE FROM chat WHERE station = ? AND archived = 1 AND id = ?") {
+          return shell::AskResult::Ok(base_codec::json_int(1))
+        }
+        return shell::AskResult::Ok(base_codec::json_int(0))
+      }
+      if op == "sql.all" {
+        let q = j_str(args, "sql")
+        let ps = present::cj_arr(args, "params")
+        if q.contains("SELECT id, archived_mark FROM chat WHERE station = ? AND archived = 1") {
+          xs_must(!q.contains("json_extract"), "tail delete scan must not run json_extract")
+          let rows : Array[base_codec::Json] = []
+          for id in db_rows {
+            rows.push(base_codec::json_arr([base_codec::json_str(id), base_codec::json_int(1)]))
+          }
+          return shell::AskResult::Ok(base_codec::json_arr(rows))
+        }
+        if q.contains("FROM chat_tag INDEXED BY chat_tag_row") && ps.length() >= 2 {
+          tag_row_probes += 1
+          let id = match ps[1] { base_codec::Json::Str(s) => s; _ => "" }
+          if tagged_ids.get(id).unwrap_or(false) {
+            return shell::AskResult::Ok(base_codec::json_arr([base_codec::json_arr([base_codec::json_int(1)])]))
+          }
+          return shell::AskResult::Ok(base_codec::json_arr([]))
+        }
+        return shell::AskResult::Ok(base_codec::json_arr([]))
+      }
+      shell::AskResult::Ok(base_codec::json_obj([]))
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let fdb = match sql::Sql::open(sh, "r8-p2-1-tail") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(_) => panic("open failed")
+  }
+
+  // Case 1: Zero deletions (all rows in page.seen) -> 0 chat_tag_row probes, projects_changed=false, tags_changed=false.
+  let seen_all : Map[String, Bool] = Map::new()
+  seen_all.set("a1", true)
+  seen_all.set("a2", true)
+  let p_zero = ArchivedPage::{ rows: [], seen: seen_all, prev_ord: None, upper: None, lower: None, clear: false, done: true }
+  let r_zero = match sql::Burst::new(fdb).in_tx(fn(b : sql::Burst) { archive_page_put(b, addr, p_zero, 1000L) }) {
+    sql::SqlResult::Ok(r) => r
+    sql::SqlResult::Err(e) => panic(e.to_string())
+  }
+  xs_must(tag_row_probes == 0 && !r_zero.changed && !r_zero.projects_changed && !r_zero.tags_changed, "zero deletions must do 0 chat_tag_row probes")
+
+  // Case 2: Deleting an untagged archived row (a2 not in seen) -> 1 chat_tag_row probe, projects_changed=true, tags_changed=false.
+  let seen_one : Map[String, Bool] = Map::new()
+  seen_one.set("a1", true)
+  let p_untagged = ArchivedPage::{ rows: [], seen: seen_one, prev_ord: None, upper: None, lower: None, clear: false, done: true }
+  let r_untagged = match sql::Burst::new(fdb).in_tx(fn(b : sql::Burst) { archive_page_put(b, addr, p_untagged, 2000L) }) {
+    sql::SqlResult::Ok(r) => r
+    sql::SqlResult::Err(e) => panic(e.to_string())
+  }
+  xs_must(tag_row_probes == 1 && r_untagged.changed && r_untagged.projects_changed && !r_untagged.tags_changed, "deleting untagged archived row must keep tags_changed=false")
+
+  // Case 3: Deleting a tagged archived row (a2 tagged) -> 1 chat_tag_row probe, projects_changed=true, tags_changed=true.
+  tag_row_probes = 0
+  tagged_ids.set("a2", true)
+  let seen_one2 : Map[String, Bool] = Map::new()
+  seen_one2.set("a1", true)
+  let p_tagged = ArchivedPage::{ rows: [], seen: seen_one2, prev_ord: None, upper: None, lower: None, clear: false, done: true }
+  let r_tagged = match sql::Burst::new(fdb).in_tx(fn(b : sql::Burst) { archive_page_put(b, addr, p_tagged, 3000L) }) {
+    sql::SqlResult::Ok(r) => r
+    sql::SqlResult::Err(e) => panic(e.to_string())
+  }
+  xs_must(tag_row_probes == 1 && r_tagged.changed && r_tagged.projects_changed && r_tagged.tags_changed, "deleting tagged archived row must set tags_changed=true")
+}
+
 test "R3 P2-1 whitebox: archive.filters version resets pagination when second batch lifts P51 to #1" {
   let rt = effect::Runtime::new()
   let st = XsStation::new()

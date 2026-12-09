@@ -239,34 +239,28 @@ fn archive_page_put(b : sql::Burst, station : String, page : ArchivedPage, confi
       (None, _) => (" AND 0", [st])
     }
   }
-  match b.all("SELECT id, archived_mark, CASE json_type(json, '$.tags') WHEN 'array' THEN json_extract(json, '$.tags') END FROM chat WHERE station = ? AND archived = 1" + del_scope, params=del_params) {
+  match b.all("SELECT id, archived_mark FROM chat WHERE station = ? AND archived = 1" + del_scope, params=del_params) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(rs) => {
       for row in rs {
         let id = sql::col_text(row, 0)
         if ids.get(id).is_none() && page.seen.get(id).is_none() {
+          let mark = sql::col_int(row, 1)
+          let mut row_had_tags = false
+          if mark == 1 && !tags_changed {
+            match b.all("SELECT 1 FROM chat_tag INDEXED BY chat_tag_row WHERE station = ? AND archived = 1 AND id = ? LIMIT 1", params=[st, base_codec::json_str(id)]) {
+              sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+              sql::SqlResult::Ok(ts) => row_had_tags = ts.length() > 0
+            }
+          }
           match b.run("DELETE FROM chat WHERE station = ? AND archived = 1 AND id = ?", params=[st, base_codec::json_str(id)]) {
             sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
             sql::SqlResult::Ok(n) => if n > 0 {
               changed = true
-              let mark = sql::col_int(row, 1)
               count_by -= mark
               if mark == 1 {
                 projects_changed = true
-                match sql::col_opt_text(row, 2) {
-                  Some(raw_tags) => match base_codec::json_parse(raw_tags) {
-                    base_codec::JsonParseResult::Ok(base_codec::Json::Arr(xs)) => {
-                      for t in xs {
-                        match t {
-                          base_codec::Json::Str(s) if s.length() > 0 => { tags_changed = true; break }
-                          _ => ()
-                        }
-                      }
-                    }
-                    _ => ()
-                  }
-                  None => ()
-                }
+                if row_had_tags { tags_changed = true }
               }
             }
           }
