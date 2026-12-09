@@ -198,7 +198,7 @@ fn went_back(p : Page, _over : Bool, _risen : Bool, pages : Array[Page]) -> Unit
 /// person's act changes the entry, adds none); a person's act gone somewhere else, where it left from an entry before
 /// it (history_push). `passing`: the stack is Home alone where it is never shown so (the wide frame lands on a chat
 /// over it: frame.mbt land), no entry's.
-pub fn history_note(ws : String, passing : Bool) -> Unit {
+pub fn history_note(ws : String, passing : Bool, src? : Source) -> Unit {
   if ws == "" || passing {
     return
   }
@@ -227,7 +227,7 @@ pub fn history_note(ws : String, passing : Bool) -> Unit {
   history_now.v = Some(here)
   // (said to a browser's tab once an act under way is done: its steps on the way are no place of the entry it leaves)
   if history_from.v is Option::None {
-    web_place_note(pushed)
+    web_place_note(pushed, src?=src)
   }
 }
 

@@ -1333,15 +1333,19 @@ pub fn writing_committed(w : Writing) -> Unit {
 
 ///|
 /// What `take` took put back (a chat that could not be made, a message never sent), saying why; with `unless_written`,
-/// only while nothing new is written there (`composer.restore`).
+/// only while nothing new is written there (`composer.restore`), still dropping `taken` on the core and surfacing `error`.
 pub fn writing_restore(src : Source, w : Writing, error : String, unless_written? : Bool) -> Unit {
   let unless_written = match unless_written { Some(v) => v, None => false }
 
   // (taken with words of their own: its quotes and files back after what is there, whatever is written meanwhile)
   let words_kept = collections::ordered_set_contains_mapkey(writing_taken_kept, w.key)
-  if !words_kept &&
-  unless_written &&
-  (utf16::trim(w.state.text.get(), chars=" \n\t") != "" || w.state.files.get().length() > 0 || w.state.quotes.get().length() > 0) {
+  let has_new = utf16::trim(w.state.text.get(), chars=" \n\t") != "" || w.state.files.get().length() > 0 || w.state.quotes.get().length() > 0
+  if !words_kept && unless_written && has_new {
+    writing_committed(w)
+    writing_act(src, w, "restore", ({ let pairs : Array[(String, codec::Json)] = [("error", if error == "" { codec::Json::Null } else { codec::Json::String(error) }), ("unlessWritten", codec::Json::True)]; collections::ordered_map_from_array(pairs) }))
+    if error != "" {
+      toast_later(error)
+    }
     return
   }
   writing_taken_kept.remove(w.key)
@@ -1367,14 +1371,47 @@ pub fn writing_restore(src : Source, w : Writing, error : String, unless_written
     }
     w.state.error.set(error)
   }, done=fn(r) {
-    if r is Err(_) {
-      // Core rejected `composer.restore` (e.g. `auth_stale`): keep the optimistically restored
-      // local draft protected from `writing_adopt` and mark `core_sync` so retrying Send
-      // resyncs the core before taking.
-      mark_core_desynced(w, kept)
-      if error != "" {
+    match r {
+      Ok(v) =>
+      if unless_written && settings::field(Some(v), "back") is Some(codec::Json::False) && error != "" {
         toast_later(error)
       }
+      Err(_) => {
+        // Core rejected `composer.restore` (e.g. `auth_stale`): keep the optimistically restored
+        // local draft protected from `writing_adopt` and mark `core_sync` so retrying Send
+        // resyncs the core before taking.
+        mark_core_desynced(w, kept)
+        if error != "" {
+          toast_later(error)
+        }
+      }
+    }
+  })
+}
+
+///|
+/// Appends `words` into draft `w` (`composer.append`, preserving any text already typed there),
+/// optionally showing `error` in the draft banner; if the core refuses the call, protects the
+/// local draft so the text is never lost.
+pub fn writing_append(src : Source, w : Writing, words : String, error? : String) -> Unit {
+  let error = match error { Some(v) => v, None => "" }
+  guard utf16::trim(words, chars=" \n\t") != "" else { return }
+  writing_act(src, w, "append", ({ let pairs : Array[(String, codec::Json)] = [("words", codec::Json::String(words))]; collections::ordered_map_from_array(pairs) }), show=fn(w) {
+    let now = w.state.text.untracked()
+    let next = if utf16::trim(now, chars=" \n\t") == "" {
+      words
+    } else {
+      utf16::trim_end(now) + "\n" + words
+    }
+    w.state.text.set(next)
+    w.field.set(next)
+    w.state.ready.set(true)
+    if error != "" {
+      w.state.error.set(error)
+    }
+  }, done=fn(r) {
+    if r is Err(_) {
+      mark_core_desynced(w, Some((w.state.text.untracked(), w.state.quotes.untracked(), w.state.files.untracked())))
     }
   })
 }

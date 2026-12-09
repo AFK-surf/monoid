@@ -573,6 +573,15 @@ fn ClientCore::chat_reads(self : ClientCore, station : String, host : TopicHost,
     if held_bots.length() == 0 { held_bots.push(self.slack_names_of(station)) }
     held_bots[0]
   }
+  let viewer_sub = self.membership.effective_sub()
+  let slack_users : Array[String] = []
+  for u in present::cj_arr(part, "slackUsers") {
+    match u {
+      base_codec::Json::Str(s) => slack_users.push(s)
+      _ => ()
+    }
+  }
+  let held_mention_bots : Array[Array[(String, String)]] = []
   views::ChatReads::{
     model_short: fn(id : String) -> Option[String] { present::short_if_shorter(id, host.lang) },
     overview_parts: fn(raw : base_codec::Json, connect : Option[String]) -> Array[(String, base_codec::Json)] {
@@ -594,6 +603,30 @@ fn ClientCore::chat_reads(self : ClientCore, station : String, host : TopicHost,
       Some(present::person_message_by(raw, members(), host.lang))
     },
     elsewhere: views::no_elsewhere,
+    is_viewer: fn(author : String) -> Bool {
+      if viewer_sub.length() > 0 && author == viewer_sub {
+        return true
+      }
+      for u in slack_users {
+        if u == author {
+          return true
+        }
+      }
+      false
+    },
+    expand_mentions: fn(text : String, agents : Array[base_codec::Json]) -> String {
+      if text.index_of("<@") < 0 {
+        return text
+      }
+      if held_mention_bots.length() == 0 {
+        let all = chat_connect_bots(agents, part)
+        for b in bots() {
+          all.push(b)
+        }
+        held_mention_bots.push(all)
+      }
+      present::mentions(text, held_mention_bots[0], members())
+    },
   }
 }
 

@@ -867,7 +867,8 @@ pub fn project_chat(
     let author_kind = j_str(raw, "authorKind")
     let author = j_str(raw, "author")
     let system_flag = is_system_author(author_kind)
-    let mine = author_kind == "person" && viewer_email.length() > 0 && ascii_lower(author) == ascii_lower(viewer_email)
+    let mine = author_kind == "person" &&
+    ((viewer_email.length() > 0 && ascii_lower(author) == ascii_lower(viewer_email)) || (reads.is_viewer)(author))
     let raw = match entry_edits.get(n) {
       Some(steps) => {
         let old = match message_memo { Some(m) => m.edits.get(n); None => None }
@@ -947,7 +948,11 @@ pub fn project_chat(
         }
       }
     }
-    let cacheable = !system_flag && message_card(raw).is_none() && !(author_kind == "person" && j_arr(raw, "attachments").length() > 0)
+    if author_kind == "person" || author_kind == "agent" {
+      text = (reads.expand_mentions)(text, chat_agents_out)
+    }
+    let has_atts = j_arr(raw, "attachments").length() > 0
+    let cacheable = !system_flag && message_card(raw).is_none() && !(has_atts && (author_kind == "person" || agy_agents.length() > 0))
     if cacheable {
       match message_memo {
         Some(m) => match m.items.get(n) {
@@ -972,7 +977,7 @@ pub fn project_chat(
     // (a message's words sent as a file shown as its words: `#agyWords`)
     let atts = match agy_words_of(raw, agy_agents, reads) {
       Some((words, rest)) => {
-        text = words
+        text = if author_kind == "person" || author_kind == "agent" { (reads.expand_mentions)(words, chat_agents_out) } else { words }
         sanitize_attachments(base_codec::json_obj([("attachments", base_codec::json_arr(rest))]))
       }
       None => sanitize_attachments(raw)
