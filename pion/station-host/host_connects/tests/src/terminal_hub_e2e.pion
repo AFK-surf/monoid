@@ -378,33 +378,40 @@ fn test_terminal_hub_channel_gate_spectate_and_reconnect(w : World, base : Strin
           } else {
             let _ = tcp_write(w, fd_other, stable_req)
             let _ = tcp_set_nonblock(w, fd_other, true)
-            let rx_o = hub_read_until(w, fd_other, "\"types\":true", 20)
-            let term2 = hub_extract_term_id(rx_o)
-            let _ = tcp_write(w, fd_other, host_connects::encode_terminal_frame(host_connects::TERM_KIND_INPUT, "printf '%s%s\\n' OTHER_ OK\n"))
-            let out_o = hub_read_until(w, fd_other, "OTHER_OK", 20)
-            if term2 == "" || !out_o.contains("OTHER_OK") {
-              err_msg = Some("second terminal stalled by slow viewer on first terminal: " + out_o)
-            } else {
-              // (7) P1-B: Displaced view input after takeover & post-exit write must not leak or corrupt fd!
-              let fd_take = tcp_connect(w, "127.0.0.1", port)
-              if fd_take >= 0 {
-                let take_req = "POST /admin/api/terminals/" + term2 + "/view HTTP/1.1\r\nHost: 127.0.0.1:" + port.to_string() + "\r\nX-Test-Role: rw\r\n\r\n" + head_json + "\n"
-                let _ = tcp_write(w, fd_take, take_req)
-                let _ = tcp_set_nonblock(w, fd_take, true)
-                let s_take = HubStream::new(fd_take)
-                if s_take.wait_state(w, "\"types\":true", 2000).is_none() {
-                  err_msg = Some("takeover view did not acquire typing control (" + s_take.diag() + ")")
+            let s_other = HubStream::new(fd_other)
+            match s_other.wait_state(w, "\"types\":true", 2000) {
+              None => {
+                err_msg = Some("second terminal did not acquire typing control (" + s_other.diag() + ")")
+              }
+              Some(st) => {
+                let term2 = hub_extract_term_id(st)
+                let _ = tcp_write(w, fd_other, host_connects::encode_terminal_frame(host_connects::TERM_KIND_INPUT, "printf '%s%s\\n' OTHER_ OK\n"))
+                let other_ok = s_other.wait_out(w, "OTHER_OK", 2000)
+                if term2 == "" || !other_ok {
+                  err_msg = Some("second terminal stalled by slow viewer on first terminal (" + s_other.diag() + ")")
                 } else {
-                  let _ = tcp_write(w, fd_other, host_connects::encode_terminal_frame(host_connects::TERM_KIND_INPUT, "printf '%s%s\\n' DISPLACED_ LEAK\n"))
-                  if s_take.wait_out(w, "DISPLACED_LEAK", 400) {
-                    err_msg = Some("displaced view input leaked to PTY after takeover")
-                  } else {
-                    let _ = tcp_write(w, fd_take, host_connects::encode_terminal_frame(host_connects::TERM_KIND_INPUT, "exit 0\n"))
-                    let _ = s_take.wait_state(w, "\"ended\":", 3000)
-                    let _ = tcp_write(w, fd_take, host_connects::encode_terminal_frame(host_connects::TERM_KIND_INPUT, "post-exit-noop\n"))
+                  // (7) P1-B: Displaced view input after takeover & post-exit write must not leak or corrupt fd!
+                  let fd_take = tcp_connect(w, "127.0.0.1", port)
+                  if fd_take >= 0 {
+                    let take_req = "POST /admin/api/terminals/" + term2 + "/view HTTP/1.1\r\nHost: 127.0.0.1:" + port.to_string() + "\r\nX-Test-Role: rw\r\n\r\n" + head_json + "\n"
+                    let _ = tcp_write(w, fd_take, take_req)
+                    let _ = tcp_set_nonblock(w, fd_take, true)
+                    let s_take = HubStream::new(fd_take)
+                    if s_take.wait_state(w, "\"types\":true", 2000).is_none() {
+                      err_msg = Some("takeover view did not acquire typing control (" + s_take.diag() + ")")
+                    } else {
+                      let _ = tcp_write(w, fd_other, host_connects::encode_terminal_frame(host_connects::TERM_KIND_INPUT, "printf '%s%s\\n' DISPLACED_ LEAK\n"))
+                      if s_take.wait_out(w, "DISPLACED_LEAK", 400) {
+                        err_msg = Some("displaced view input leaked to PTY after takeover")
+                      } else {
+                        let _ = tcp_write(w, fd_take, host_connects::encode_terminal_frame(host_connects::TERM_KIND_INPUT, "exit 0\n"))
+                        let _ = s_take.wait_state(w, "\"ended\":", 3000)
+                        let _ = tcp_write(w, fd_take, host_connects::encode_terminal_frame(host_connects::TERM_KIND_INPUT, "post-exit-noop\n"))
+                      }
+                    }
+                    tcp_close(w, fd_take)
                   }
                 }
-                tcp_close(w, fd_take)
               }
             }
             tcp_close(w, fd_other)

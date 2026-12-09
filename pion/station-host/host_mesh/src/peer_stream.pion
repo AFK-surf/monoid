@@ -708,7 +708,7 @@ fn Plane::peer_exchanges_check(self : Plane, secs : Int64) -> Unit {
   self.pool_check_revocations(revoked, still_any)
 }
 
-fn Plane::active_tick(self : Plane, now : Int64) -> Unit {
+fn Plane::active_tick(self : Plane, now : Int64, secs : Int64 = 0L) -> Unit {
   self.pool_tick_dials(now)
   let net = self.net
   for id in net.active.keys() {
@@ -769,7 +769,7 @@ fn Plane::active_tick(self : Plane, now : Int64) -> Unit {
     }
     let pre_write = q.stage is Connect || q.stage is Open
     if q.pooled && q.stage is Open && q.connection >= 0L {
-      self.pool_evict_conn(q.connection, "no stream")
+      self.pool_evict_conn(q.connection, "no stream", now=now, secs=secs)
       q.connection = -1L
     }
     if q.pooled && q.stage is WriteBody && q.connection >= 0L {

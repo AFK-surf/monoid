@@ -195,19 +195,48 @@ test "device local tools: exec exit code, cwd, env, 1 MiB truncation, timeout ki
   debug_assert(station_common::json_str_field(bg_out_res, "stdout") == Some("from-bg\n"), "captured bg child stdout after parent exited")
   debug_assert(base_codec::json_get(bg_out_res, "timed_out").is_none(), "bg output did not time out")
 
+  // Background descendant closes stderr (`2>/dev/null`) while keeping stdout open: stderr EOF proves
+  // the parent shell wrote bg.pid atomically and exited while the descendant is still alive, before
+  // advancing the controllable exec clock to trigger the exact 200 ms timeout and PGID SIGKILL.
   let bg_pid_file = home + "/bg.pid"
+  let bg_pid_tmp = bg_pid_file + ".tmp"
+  let exec_clock = AtomicInt::new(1000)
+  // [0]=step, [1]=bg_pid
+  let bg_state : Array[Int64] = [0L, 0L]
+  let tools_clk = PresenceTools::new(
+    data,
+    home=home,
+    exec_clock_ms=Some(exec_clock),
+    exec_on_tick=Some(fn(out_eof : Bool, err_eof : Bool) -> Unit {
+      if !out_eof && err_eof {
+        if bg_state[0] == 0L {
+          let raw = match station_sys::read_file_strict(bg_pid_file) { Ok(b) => b.to_string().trim(); Err(_) => "" }
+          let pid = base_codec::parse_int64_str(raw).unwrap_or(0L).to_int()
+          debug_assert(pid > 0, "bg descendant pid recorded before timeout: " + raw)
+          debug_assert(!station_sys::proc_kill_is_esrch(station_sys::proc_kill(pid, 0, false)), "bg descendant must be alive after parent exit")
+          bg_state[1] = pid.to_int64()
+          // Advance 1 ms before 200 ms deadline: must stay alive and not time out early.
+          exec_clock.store(1199)
+          bg_state[0] = 1L
+        } else if bg_state[0] == 1L {
+          // Advance to exact 200 ms deadline: triggers PGID SIGKILL.
+          exec_clock.store(1200)
+          bg_state[0] = 2L
+        }
+      }
+    }),
+  )
   let bg_t0 = clock_monotonic_us() / 1000L
   let bg_timeout_res = dt_assert_ok(
-    tools.handle(cloud, dt_req("exec", base_codec::json_obj([("command", base_codec::json_str("sleep 60 & echo $! > " + bg_pid_file)), ("timeout_ms", base_codec::json_int(200))]))),
+    tools_clk.handle(cloud, dt_req("exec", base_codec::json_obj([("command", base_codec::json_str("sleep 60 2>/dev/null & p=$!; printf '%s\\n' \"$p\" > " + bg_pid_tmp + " && mv " + bg_pid_tmp + " " + bg_pid_file)), ("timeout_ms", base_codec::json_int(200))]))),
     "exec bg child timeout after parent exits",
   )
+  debug_assert(bg_state[0] == 2L, "bg child must survive +199 ms before +200 ms timeout fires")
+  let bg_pid = bg_state[1].to_int()
   let bg_elapsed = clock_monotonic_us() / 1000L - bg_t0
   debug_assert(station_common::json_bool_field(bg_timeout_res, "timed_out") == Some(true), "bg child holding pipe timed out")
   debug_assert(bg_elapsed < 3000L, "bg child process group killed promptly: " + bg_elapsed.to_string() + " ms")
   // Verify the same-PGID descendant is genuinely dead (ESRCH), not left orphaned after parent exit.
-  let bg_pid_raw = match station_sys::read_file_strict(bg_pid_file) { Ok(b) => b.to_string().trim(); Err(_) => "" }
-  let bg_pid = base_codec::parse_int64_str(bg_pid_raw).unwrap_or(0L).to_int()
-  debug_assert(bg_pid > 0, "bg descendant pid recorded: " + bg_pid_raw)
   let mut bg_dead = false
   for _ in 0..<25 {
     if station_sys::proc_kill_is_esrch(station_sys::proc_kill(bg_pid, 0, false)) {

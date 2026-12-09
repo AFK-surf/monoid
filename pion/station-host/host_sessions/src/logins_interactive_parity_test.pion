@@ -18,8 +18,10 @@ fn lip_assert(cond : Bool, msg : String) -> Unit {
 }
 
 fn lip_pump_until(lg : Logins, id : String, pred : () -> Bool, max_iters : Int = 60) -> Bool {
+  let idle_limit = if max_iters < 60 { max_iters } else { 60 }
+  let deadline_us = clock_monotonic_us() + max_iters.to_int64() * 200000L
   let mut idle = 0
-  for _i in 0..<max_iters {
+  while idle < idle_limit && clock_monotonic_us() < deadline_us {
     if pred() { return true }
     match host_shim::wait(200L) {
       Some(host_shim::HostEvent::Sys(eid, bytes)) => {
@@ -29,7 +31,6 @@ fn lip_pump_until(lg : Logins, id : String, pred : () -> Bool, max_iters : Int =
       }
       _ => {
         idle += 1
-        if idle >= 60 { return pred() }
       }
     }
   }
@@ -164,18 +165,42 @@ test "parity(logins): interactive device-code login via Logins::act, auto Enter-
   }
 
   let raw_js = dir + "/fakeraw.mjs"
-  let raw_code = "process.stdin.setRawMode(true);\nprocess.stdin.resume();\nprocess.stdout.write('Pick option:\\n> A\\n  B\\n');\nlet seen = '';\nprocess.stdin.on('data', (d) => {\n  seen += d.toString();\n  if (seen.includes('\\x1b[B') && !seen.includes('\\r')) { process.stdout.write('DOWN_SEEN\\n'); }\n  if (seen.includes('\\x1b[B') && seen.includes('\\r')) {\n    process.stdout.write('PICKED_B\\n');\n    process.exit(0);\n  }\n});\n"
+  let raw_code = "process.stdin.setRawMode(true);\nprocess.stdin.resume();\nprocess.stdout.write('Pick option:\\n> A\\n  B\\nChoose: ');\nlet seen = '';\nprocess.stdin.on('data', (d) => {\n  seen += d.toString();\n  if (seen.includes('\\x1b[B') && !seen.includes('\\r')) { process.stdout.write('\\nDOWN_SEEN\\n'); }\n  if (seen.includes('\\x1b[B') && seen.includes('\\r')) {\n    process.stdout.write('PICKED_B\\n');\n    process.exit(0);\n  }\n});\n"
   lip_assert(station_sys::write_file_atomic(raw_js, raw_code.to_bytes()), "write fakeraw.mjs")
   let raw_v = match lg.start(["node", raw_js], None, starter, None) { Ok(v) => v; Err(e) => panic(e) }
-  lip_assert(lip_pump_until(lg, raw_v.id, fn() -> Bool { lip_screen_text(lg, raw_v.id).contains("Pick option:") }), "raw PTY prompt shown")
+  lip_assert(lip_pump_until(lg, raw_v.id, fn() -> Bool { lip_screen_text(lg, raw_v.id).contains("Choose:") }), "raw PTY prompt shown")
   lg.tick(login_now() + LOGIN_QUIET_MS + 10L)
-  let _ = lg.manager.input(raw_v.id, None, Some(station_devices::LoginKey::Down))
+  let raw_run = match lg.manager.get_run(raw_v.id) { Some(r) => r; None => panic("missing raw_run") }
+  lip_assert(raw_run.waiting && raw_run.echo && !raw_run.secret(), "raw-mode (-icanon -echo) menu prompt must not be treated as a secret")
+  match lg.manager.input(raw_v.id, None, Some(station_devices::LoginKey::Down)) {
+    Ok(_) => ()
+    Err(e) => panic("raw PTY Down input refused: " + e.message)
+  }
   lip_assert(lg.flush(raw_v.id), "flush Down ok")
   lip_assert(lip_pump_until(lg, raw_v.id, fn() -> Bool { lip_screen_text(lg, raw_v.id).contains("DOWN_SEEN") }), "raw PTY received Down key")
-  let _ = lg.manager.input(raw_v.id, None, Some(station_devices::LoginKey::Enter))
+  match lg.manager.input(raw_v.id, None, Some(station_devices::LoginKey::Enter)) {
+    Ok(_) => ()
+    Err(e) => panic("raw PTY Enter input refused: " + e.message)
+  }
   lip_assert(lg.flush(raw_v.id), "flush Enter ok")
   lip_assert(lip_pump_until(lg, raw_v.id, fn() -> Bool { !lg.procs.contains(raw_v.id) }), "raw PTY node exited cleanly")
   lip_assert(lip_get(lg, raw_v.id).state == station_devices::LoginState::Done, "raw PTY node setRawMode(true) succeeded")
+
+  // Same raw-mode (-icanon -echo) PTY with a password prompt MUST still be treated as secret (409 refused).
+  let raw_pw_js = dir + "/fakerawpw.mjs"
+  let raw_pw_code = "process.stdin.setRawMode(true);\nprocess.stdin.resume();\nprocess.stdout.write('Enter Password: ');\nprocess.stdin.on('data', () => {});\n"
+  lip_assert(station_sys::write_file_atomic(raw_pw_js, raw_pw_code.to_bytes()), "write fakerawpw.mjs")
+  let raw_pw_v = match lg.start(["node", raw_pw_js], None, starter, None) { Ok(v) => v; Err(e) => panic(e) }
+  lip_assert(lip_pump_until(lg, raw_pw_v.id, fn() -> Bool { lip_screen_text(lg, raw_pw_v.id).contains("Enter Password:") }), "raw PTY password prompt shown")
+  lg.tick(login_now() + LOGIN_QUIET_MS + 10L)
+  let raw_pw_run = match lg.manager.get_run(raw_pw_v.id) { Some(r) => r; None => panic("missing raw_pw_run") }
+  lip_assert(raw_pw_run.waiting && !raw_pw_run.echo && raw_pw_run.secret(), "raw-mode (-icanon -echo) password prompt must be treated as a secret")
+  match lg.manager.input(raw_pw_v.id, Some("supersecret"), None) {
+    Err(e) => lip_assert(e.status == 409 && (e.message.contains("secret") || e.message.contains("echo")), "raw PTY password refused with 409: " + e.message)
+    Ok(_) => panic("raw-mode password prompt must refuse input with 409")
+  }
+  lg.cancel(raw_pw_v.id, None)
+  lip_assert(lip_pump_until(lg, raw_pw_v.id, fn() -> Bool { !lg.procs.contains(raw_pw_v.id) }), "raw PTY password child cancelled")
 
   // In-flight backpressure: >2.1 MiB continuous output NEVER drops trailing login prompt.
   let big_js = dir + "/fakebig.mjs"

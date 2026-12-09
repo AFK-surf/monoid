@@ -158,7 +158,7 @@ fn Plane::peer_completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs 
     self.accepted(handle,now,secs)
     return true
   }
-  if self.pool_completed(d,now) { return true }
+  if self.pool_completed(d,now,secs=secs) { return true }
   let q=match n.active.get(d.id) { Some(q) => q; None => return false }
   let _=n.active.remove(d.id)
   let is_duplex_read = q.read_call_id == d.id
@@ -267,7 +267,7 @@ fn Plane::peer_completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs 
       return true
     }
     if q.pooled && q.stage is Open && q.connection >= 0L {
-      self.pool_evict_conn(q.connection, "no stream")
+      self.pool_evict_conn(q.connection, "no stream", now=now, secs=secs)
       q.connection = -1L
     }
     let was_connected = !pre_write && q.connection >= 0L

@@ -85,6 +85,8 @@ pub struct PresenceTools {
   pending_seq : AtomicInt
   procs : Map[String, KeptPresenceProc]
   mut next_id : Int64
+  exec_clock_ms : Option[AtomicInt]
+  exec_on_tick : Option[(Bool, Bool) -> Unit]
 }
 
 pub fn PresenceTools::new(
@@ -93,6 +95,8 @@ pub fn PresenceTools::new(
   home : String = "",
   env : Option[Map[String, String]] = None,
   protect : Array[String] = [],
+  exec_clock_ms : Option[AtomicInt] = None,
+  exec_on_tick : Option[(Bool, Bool) -> Unit] = None,
 ) -> PresenceTools {
   PresenceTools::{
     data_dir: data_dir,
@@ -107,6 +111,8 @@ pub fn PresenceTools::new(
     pending_seq: AtomicInt::new(1),
     procs: Map::new(),
     next_id: 1L,
+    exec_clock_ms: exec_clock_ms,
+    exec_on_tick: exec_on_tick,
   }
 }
 
@@ -736,6 +742,8 @@ fn PresenceTools::handle(
     has_sessions,
     req_ws,
     station_id,
+    exec_clock_ms=self.exec_clock_ms,
+    exec_on_tick=self.exec_on_tick,
   ) {
     Some(resp) => resp
     None => station_devices::dt_err("unknown_op", "unknown op " + op)

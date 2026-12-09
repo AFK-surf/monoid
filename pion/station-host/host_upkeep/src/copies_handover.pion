@@ -528,6 +528,6 @@ fn Copies::run_hand_over(self : Copies, w : World) -> Unit {
     fn(ws : String, peer : String, r : base_codec::Json, b : Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] {
       ask_place(self.plane, self.stop, ws, peer, r, b)
     },
-    fn() -> Int64 { clock_now_ms(w) },
+    fn() -> Int64 { self.now_ms(w) },
   )
 }
