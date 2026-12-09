@@ -33,17 +33,28 @@ if [ -f "$checkout/scripts/native.ts" ]; then
   fi
 fi
 
-# Pion CAS (~/.cache/pion/cas): delegate exclusively to pionc's own lock- and pin-aware `cache prune`
-# (never delete files directly under cas/, which breaks index.tsv.lock flock coordination and live pins).
-pion_cas="$HOME/.cache/pion/cas"
-if [ -d "$pion_cas" ]; then
+# Pion cache (~/.cache/pion/{cas,git}): delegate exclusively to pionc's own lock- and pin-aware `cache prune`
+# with PION_CACHE_DIR unset so pionc prunes BOTH cas/ (incl. ssa_tmp) and the sibling git/ (incl. git/trash)
+# under their `.gc.lock` protocol; never directly unlink files under cas/ or git/.
+if [ -d "$HOME/.cache/pion" ]; then
   pionc_bin=""
   if [ -n "${UPKEEP_PIONC:-}" ] && [ -x "${UPKEEP_PIONC}" ]; then
     pionc_bin="$UPKEEP_PIONC"
   else
-    for pin_file in "$checkout/pion/station/TOOLCHAIN" "$checkout/pion/app/TOOLCHAIN"; do
-      [ -f "$pin_file" ] || continue
-      pin=$(tr -d ' \t\r\n' < "$pin_file" 2>/dev/null || true)
+    host_lock="$checkout/pion/station-host/pion.lock"
+    host_pin=""
+    if [ -f "$host_lock" ]; then
+      host_pin=$(awk '
+        /^\[\[package\]\]$/ { in_net = 0; next }
+        /^name = "net"$/ { in_net = 1; next }
+        in_net && /^rev = "[^"]*"$/ { r = substr($0, 8); sub(/"$/, "", r); print r; exit }
+      ' "$host_lock" 2>/dev/null || true)
+    fi
+    station_pin=""
+    [ -f "$checkout/pion/station/TOOLCHAIN" ] && station_pin=$(tr -d ' \t\r\n' < "$checkout/pion/station/TOOLCHAIN" 2>/dev/null || true)
+    app_pin=""
+    [ -f "$checkout/pion/app/TOOLCHAIN" ] && app_pin=$(tr -d ' \t\r\n' < "$checkout/pion/app/TOOLCHAIN" 2>/dev/null || true)
+    for pin in "$host_pin" "$station_pin" "$app_pin"; do
       [ -n "$pin" ] || continue
       for tc_root in "$HOME/.cache/pion-station-toolchain" "$HOME/.cache/pion-ui-toolchain-mac" "$HOME/.cache/pion-ui-toolchain"; do
         if [ -x "$tc_root/$pin/bin/pionc" ]; then
@@ -59,7 +70,7 @@ if [ -d "$pion_cas" ]; then
     fi
   fi
   if [ -n "$pionc_bin" ] && [ -x "$pionc_bin" ]; then
-    PION_CACHE_DIR="$pion_cas" PION_CACHE_MAX_MB="${UPKEEP_PION_CACHE_MAX_MB:-2048}" "$pionc_bin" cache prune >/dev/null 2>&1 || true
+    env -u PION_CACHE_DIR PION_CACHE_MAX_MB="${UPKEEP_PION_CACHE_MAX_MB:-2048}" "$pionc_bin" cache prune >/dev/null 2>&1 || true
   fi
 fi
 
@@ -162,5 +173,12 @@ if [ "${free_kb:-0}" -lt 26214400 ]; then
     mb=$(du -sm "$d" 2>/dev/null | awk '{print $1}')
     [ -n "$mb" ] && summary="${summary} ${d#"$HOME"/}=${mb}MB"
   done
-  [ -n "$summary" ] && echo "upkeep low-disk breakdown:${summary}"
+  if [ -n "$summary" ]; then echo "upkeep low-disk breakdown:${summary}"; fi
+  sub_summary=""
+  for d in "$HOME/stillfail-ci"/* "$HOME/.cache/pion"/*; do
+    [ -d "$d" ] || continue
+    mb=$(du -sm "$d" 2>/dev/null | awk '{print $1}')
+    [ -n "$mb" ] && [ "$mb" -ge 100 ] && sub_summary="${sub_summary} ${d#"$HOME"/}=${mb}MB"
+  done
+  if [ -n "$sub_summary" ]; then echo "upkeep low-disk subdirs:${sub_summary}"; fi
 fi

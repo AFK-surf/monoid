@@ -21,8 +21,9 @@ runs:
         echo "CARGO_TARGET_DIR=$RUNNER_TEMP/target" >> "$GITHUB_ENV"
         echo "RUSTC_WRAPPER=/opt/homebrew/bin/sccache" >> "$GITHUB_ENV"
         echo "SCCACHE_DIR=$HOME/stillfail-ci/sccache" >> "$GITHUB_ENV"
-        # 10G: what five days of jobs read was under 5G (2026-10-20), and at 25G it filled macos-ci's disk with the rest.
-        echo "SCCACHE_CACHE_SIZE=10G" >> "$GITHUB_ENV"
+        # 6G: what five days of jobs read was under 5G (2026-10-20), and keeping headroom above 20 GiB free on Mini1's
+        # 228 GiB volume prevents station low-disk relief from triggering during CI runs.
+        echo "SCCACHE_CACHE_SIZE=6G" >> "$GITHUB_ENV"
         # Keep native artifacts within 5 GiB when old enough to be unused by any running job (scripts/native.ts).
         echo "STILLFAIL_NATIVE_CACHE_MAX_BYTES=5368709120" >> "$GITHUB_ENV"
         echo "CARGO_INCREMENTAL=0" >> "$GITHUB_ENV"
