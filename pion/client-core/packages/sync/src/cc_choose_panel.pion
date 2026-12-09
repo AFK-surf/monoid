@@ -152,7 +152,7 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
   let value_rt = cj_string(value, "runtime")
   let scope_ws = choose_scope_of(station)
   let overview = self.choose_model_overview_or_null(station)
-  let stations = self.choose_stations_for_models(scope_ws)
+  let stations = self.choose_station_metas(scope_ws)
   let here_options = present::sourced_options(own, overview, stations, lang)
   let fixed_rt = if fixed { value_rt } else { None }
   let is_new = match o { present::ChooseOf::New => true; _ => false }
@@ -202,6 +202,7 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
   (check_m.is_some() && present::option_of(here_options, check_m, lang).is_none()) ||
   (check_lead_m.is_some() && check_lead_m != check_m && present::option_of(here_options, check_lead_m, lang).is_none()) ||
   (value_model_str.is_some() && present::option_of(here_options, value_model_str, lang).is_none())
+  let borrow_ov = fn(st : String) -> base_codec::Json { self.choose_borrow_overview_for(station, overview, st) }
   let mut any_borrowable = false
   let options : Array[base_codec::Json] = if need_borrowable {
     let borrowed = present::borrowable_options(
@@ -214,6 +215,7 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
       make_lent=Some(fn(st : String, ov : base_codec::Json, p : base_codec::Json, fr : Array[String]) -> Array[base_codec::Json] {
         self.choose_lent_models(st, ov, p, fr)
       }),
+      overview_of=Some(borrow_ov),
     )
     any_borrowable = borrowed.length() > 0
     if borrowed.length() > 0 {
@@ -229,7 +231,9 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
       here_options
     }
   } else {
-    any_borrowable = present::has_borrowable_options(stations, station, own, fixed_rt)
+    any_borrowable = present::has_borrowable_options_lazy(stations, station, borrow_ov(station), own, fixed_rt, fn(st : String) -> base_codec::Json {
+      self.choose_borrow_overview(st)
+    })
     here_options
   }
   let raw_m = match draft_model_raw {

@@ -1730,6 +1730,54 @@ function messagePeek(answer: J, c: Clock): J | null {
   return { author: str(authorNameOf(entry.authorKind, entry.author, entry.authorName)) ?? "", text: text === "" ? t("core-views.file") : text, ...(typeof at === "number" && at > 0 ? { time: { at: stamp(at, c) } } : {}) };
 }
 
+function rawProfileHasTrouble(p: J): boolean {
+  if (!isObject(p) || p.enabled === false) return false;
+  const qState = get(get(p, "quota"), "state");
+  if (qState === "blocked" || qState === "unavailable") return true;
+  if (get(get(p, "serving"), "state") === "failed") return true;
+  const cState = get(get(p, "check"), "state");
+  return cState === "login" || cState === "failed";
+}
+
+function rawProfileGroup(p: J): (typeof PROFILE_GROUPS)[number] {
+  const access = get(p, "access");
+  if (get(access, "kind") === "env" && typeof get(access, "provider") === "string") {
+    return profileGroup({ ...p, access: { ...access, kind: "api-provider" } });
+  }
+  return profileGroup(p);
+}
+
+/// Stable-sort raw overview profiles into the exact order `overviewProfiledBase` produces, without running full
+/// `profile()` decoration (makers/names/uses/i18n). Used by `Choose` for cross-station borrow & default-liked parity.
+export function sortOverviewProfiles(raw: readonly J[]): J[] {
+  if (raw.length <= 1) return [...raw];
+  const keyed = raw.map((p, idx) => {
+    if (!isObject(p)) return { p, idx, kind: -1, isKey: false, prio: Number.POSITIVE_INFINITY, noTrouble: 0, name: "" };
+    const g = rawProfileGroup(p);
+    const n = get(p, "priority");
+    const prio = typeof n === "number" && Number.isInteger(n) && n >= 0 ? n : Number.POSITIVE_INFINITY;
+    const noTrouble = rawProfileHasTrouble(p) ? 0 : 1;
+    const name = typeof get(p, "name") === "string" ? String(p.name) : profileName(p);
+    return { p, idx, kind: PROFILE_GROUPS.indexOf(g), isKey: g === "key", prio, noTrouble, name };
+  });
+  keyed.sort((a, b) => {
+    const byKind = a.kind - b.kind;
+    if (byKind !== 0) return byKind;
+    if (a.isKey) {
+      if (a.prio !== b.prio) return a.prio < b.prio ? -1 : 1;
+      if (a.prio === Number.POSITIVE_INFINITY) {
+        const byTrouble = a.noTrouble - b.noTrouble;
+        if (byTrouble !== 0) return byTrouble;
+      }
+      if (a.name !== b.name) return a.name < b.name ? -1 : 1;
+      return a.idx - b.idx;
+    }
+    const byTrouble = a.noTrouble - b.noTrouble;
+    return byTrouble !== 0 ? byTrouble : a.idx - b.idx;
+  });
+  return keyed.map((x) => x.p);
+}
+
 /// Decorate and sort `profiles` and compute `machineLogins` `offered`/`planText` without touching any clock or
 /// mutating `value`. Used by `overview` and cached per frozen `overviewProfiled` record across minute ticks.
 export function overviewProfiledBase(value: J): J {

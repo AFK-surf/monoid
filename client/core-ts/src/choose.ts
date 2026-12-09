@@ -233,16 +233,20 @@ function projectBorrowQuota(q: J): J {
   return { state: "ok", windows, ...(scoped.length > 0 ? { scoped } : {}) };
 }
 
+const NOT_SHARING_BORROW_OVERVIEW: J = Object.freeze({ sharing: false, profiles: Object.freeze([]) });
+
 function projectBorrowProfile(p: J): J {
   if (!isObject(p)) return p;
+  const id = typeof get(p, "id") === "string" ? p.id : "";
+  const name = typeof get(p, "name") === "string" ? p.name : present.profileName(p);
   const planText = typeof get(p, "planText") === "string" ? p.planText : present.profilePlanText(p);
   const access = get(p, "access");
   const share = get(p, "share");
   const checkEfforts = get(get(p, "check"), "modelEfforts");
   const quota = projectBorrowQuota(get(p, "quota"));
   const out: Record<string, unknown> = {
-    id: get(p, "id"),
-    name: get(p, "name"),
+    id,
+    name,
     enabled: get(p, "enabled") !== false,
     runtimes: [...arr(get(p, "runtimes"))],
     models: [...arr(get(p, "models"))],
@@ -261,7 +265,9 @@ function projectBorrowProfile(p: J): J {
   }
   if (isObject(access)) {
     const a: Record<string, unknown> = {};
-    if (access.kind !== undefined) a.kind = access.kind;
+    if (access.kind !== undefined) {
+      a.kind = access.kind === "env" && typeof access.provider === "string" ? "api-provider" : access.kind;
+    }
     if (access.login !== undefined) a.login = access.login;
     out.access = a;
   }
@@ -748,6 +754,8 @@ export type ChooseEnv = {
   now: () => number;
   /// An agent as a chat's view has it (views.ts `agent`).
   agent: (station: string, key: string) => J;
+  /// Whether `station`'s overview is read and unreadable by this core (views.ts `overviewUnreadable`).
+  overviewUnreadable?: (station: string) => boolean;
   /// Who the device is in a workspace (views/presets.ts `whoIn`); null while no account reaches it.
   who?: (scope: string) => Who | null;
   /// Someone else's preset of a workspace as last read (views/presets.ts `othersFound`).
@@ -794,6 +802,11 @@ export class Choose implements Owner {
   /// Per-station borrow-relevant overview projections (`computed` with `equal` reference preservation, LRU-capped):
   /// shields `pick` from normal quota/pace/checkedAt ticks on other stations in the workspace.
   readonly #borrowOverviews = new Map<string, Derived<J>>();
+  /// Per-station overview readability booleans (`computed`), used when `ChooseEnv.overviewUnreadable` is omitted.
+  readonly #unreadable = new Map<string, Derived<boolean>>();
+  /// Per-station default liked model keys (`computed` with `equal` reference preservation), used by `#likedFirst`
+  /// only when `ws:<scope>:liked` has never been saved so volatile remote quota ticks never wake `pick`.
+  readonly #likedKeys = new Map<string, Derived<readonly string[]>>();
 
   /// The preference on this device. A chat or preset with a model keeps its own choice.
   setDefaultTui(on: boolean): void {
@@ -1318,16 +1331,87 @@ export class Choose implements Owner {
     return isObject(fromRow) ? (fromRow as SafeModeBlock) : null;
   }
 
-  /// Projected borrow-relevant overview of `station` (memoized via `computed` + `equal` reference preservation so
-  /// volatile quota/checkedAt/pace updates on other stations keep the same frozen reference and never wake `pick`).
+  /// Whether `station`'s overview is read and unreadable by this core, using persisted `KEPT.overviewFit` without
+  /// starting a `stationPart` view or decorating profiles. Wrapped in a `computed` boolean so `overviewFit` rewrites
+  /// that keep the same verdict never wake `pick`.
+  #isOverviewUnreadable(station: string): boolean {
+    if (this.#env.overviewUnreadable !== undefined) return this.#env.overviewUnreadable(station);
+    let cell = this.#unreadable.get(station);
+    if (cell === undefined) {
+      cell = computed(() => {
+        if (typeof this.#env.data.overviewFit === "function") {
+          const verdict = this.#env.data.overviewFit(station);
+          if (verdict === undefined) return false;
+          if (verdict !== null) return !verdict;
+        }
+        return this.#profilesShown(station) === null && this.#profiledOverview(station) !== undefined;
+      });
+      this.#unreadable.set(station, cell);
+      while (this.#unreadable.size > 512) this.#unreadable.delete(this.#unreadable.keys().next().value!);
+    } else {
+      this.#unreadable.delete(station);
+      this.#unreadable.set(station, cell);
+    }
+    return cell.get();
+  }
+
+  /// Memoized default liked model keys for `station` (`#likedFirst`), isolating `pick` from volatile quota ticks on
+  /// other stations when `ws:<scope>:liked` has never been saved.
+  #stationLikedKeysOf(station: string): readonly string[] {
+    let cell = this.#likedKeys.get(station);
+    if (cell === undefined) {
+      let prev: readonly string[] | undefined;
+      cell = computed(() => {
+        const next: string[] = [];
+        if (!this.#isOverviewUnreadable(station)) {
+          const prof = this.#profiledOverview(station);
+          const seenRaw = new Set<string>();
+          const seenKey = new Set<string>();
+          for (const p of present.sortOverviewProfiles(arr(get(prof, "profiles")))) {
+            const named = Array.isArray(get(p, "named")) ? p.named : arr(get(p, "models"));
+            for (const m of named) {
+              if (typeof m !== "string" || seenRaw.has(m)) continue;
+              seenRaw.add(m);
+              const k = model.key(m);
+              if (!seenKey.has(k)) {
+                seenKey.add(k);
+                next.push(k);
+              }
+            }
+          }
+        }
+        if (prev !== undefined && equal(prev, next)) return prev;
+        prev = Object.freeze(next);
+        return prev;
+      });
+      this.#likedKeys.set(station, cell);
+      while (this.#likedKeys.size > 512) this.#likedKeys.delete(this.#likedKeys.keys().next().value!);
+    } else {
+      this.#likedKeys.delete(station);
+      this.#likedKeys.set(station, cell);
+    }
+    return cell.get();
+  }
+
+  /// Projected borrow-relevant overview of `station` read directly from `data.overviewProfiled` + readability check
+  /// (never starting a `stationPart(profiles)` view or decorating full profiles), memoized via `computed` + `equal`
+  /// reference preservation so volatile quota/checkedAt/pace updates on other stations keep the same frozen reference.
   #stationBorrowOverviewOf(station: string): J {
     let cell = this.#borrowOverviews.get(station);
     if (cell === undefined) {
       let prev: J = undefined;
       cell = computed(() => {
-        const sharing = get(this.#profiledOverview(station), "sharing") === true;
-        const profiles = this.#profilesShown(station);
-        const next = projectBorrowOverview(sharing, profiles);
+        if (this.#isOverviewUnreadable(station)) {
+          prev = null;
+          return null;
+        }
+        const prof = this.#profiledOverview(station);
+        const profiles = get(prof, "profiles");
+        const next = !Array.isArray(profiles)
+          ? null
+          : get(prof, "sharing") !== true
+            ? NOT_SHARING_BORROW_OVERVIEW
+            : projectBorrowOverview(true, present.sortOverviewProfiles(profiles));
         if (prev !== undefined && equal(prev, next)) return prev;
         prev = next === null ? null : Object.freeze(next);
         return prev;
@@ -1341,10 +1425,14 @@ export class Choose implements Owner {
     return cell.get();
   }
 
-  /// The scope's stations as a model's choice reads them (views/models.ts `StationOf`: its address, id, name and mark,
-  /// whether it is up and joined, its borrow-relevant overview projection), each as the `stations` topic has it, of the
-  /// workspace's list, its link's being up and its projected borrow overview alone.
-  #stationsForModels(scope: string): J[] {
+  /// Borrow-overview resolver for `station`: reuses `here`'s already-loaded overview (skipping `overviewProfiled` read)
+  /// and lazily projects other stations on demand via `#stationBorrowOverviewOf`.
+  #borrowOverviewFor(here: string, hereOverview: J): (st: string) => J {
+    return (st: string) => (st === here ? (this.#isOverviewUnreadable(here) ? null : hereOverview) : this.#stationBorrowOverviewOf(st));
+  }
+
+  /// The scope's stations metadata without reading any station overviews (`sourced`, lazy `hasBorrowable`/`borrowable`).
+  #stationMetas(scope: string): J[] {
     const ws = this.#env.store.value({ topic: "workspace", workspace: scope });
     if (ws === undefined || !("ok" in ws)) return [];
     const guard = this.#env.guard?.(scope) ?? null;
@@ -1365,11 +1453,16 @@ export class Choose implements Owner {
         online: this.#env.store.select({ topic: "link", station }, linkUp),
         joined: get(s, "joined") === true,
         ...(guard !== null && !guard.protects(id) ? { unprotected: true } : {}),
-        overview: this.#stationBorrowOverviewOf(station),
       }];
     });
     for (const st of this.#borrowOverviews.keys()) {
       if (st.startsWith(prefix) && !active.has(st)) this.#borrowOverviews.delete(st);
+    }
+    for (const st of this.#unreadable.keys()) {
+      if (st.startsWith(prefix) && !active.has(st)) this.#unreadable.delete(st);
+    }
+    for (const st of this.#likedKeys.keys()) {
+      if (st.startsWith(prefix) && !active.has(st)) this.#likedKeys.delete(st);
     }
     return rows;
   }
@@ -1939,10 +2032,10 @@ export class Choose implements Owner {
   /// What a station's own options are, said where their accounts are, and the models the workspace's other stations
   /// could lend it after them (of `runtime` alone where it cannot change).
   #withWorkspace(station: string, own: J[], runtime: string | null): J[] {
-    // (every station's names and overviews, none of their models made but those another could lend: `borrowable`)
-    const stations = this.#stationsForModels(ofAddress(station));
+    // (every station's names, lazily loading overviews only for online eligible lenders: `borrowable`)
+    const stations = this.#stationMetas(ofAddress(station));
     const overview = this.#modelOverview(station);
-    return [...sourced(own, overview, stations), ...borrowable(stations, station, own, runtime, this.#env.now())];
+    return [...sourced(own, overview, stations), ...borrowable(stations, station, own, runtime, this.#env.now(), this.#borrowOverviewFor(station, overview))];
   }
 
   /// Whether the viewer may have another station share a profile with this one (managers).
@@ -1984,7 +2077,7 @@ export class Choose implements Owner {
     const isPreset = o.kind === "connectNew" && o.form === "preset";
     const otherStations = this.#otherStations.has(key);
     const overview = this.#modelOverview(station);
-    const stations = this.#stationsForModels(scope);
+    const stations = this.#stationMetas(scope);
     const hereOptions = sourced(own, overview, stations);
     // (a model borrowed from it on its way here: picked in it still, `#lent`)
     const lent = this.#lent.has(key) ? this.#lentFor(station, oName) : undefined;
@@ -1998,22 +2091,23 @@ export class Choose implements Owner {
     const checkLeadM = checkFusion !== null && runtime !== null && runtime !== "devin" ? checkFusion.lead : checkM;
     const valueModelStr = typeof value.model === "string" && value.model !== "" ? value.model : null;
     // Build full borrowable options only when the user opened "other stations", a borrowable model is
-    // drafted/active/lent, or a preset has no local options to fall back on; otherwise a fast O(1)-exit check suffices.
+    // drafted/active/lent, or a preset has no local options to fall back on; otherwise a lazy O(1)-exit check suffices.
     const needBorrowable =
       otherStations ||
       (draftModelRaw === null && isPreset && presetFallbackModel === null && hereOptions.length === 0) ||
       (checkM !== null && optionOf(hereOptions, checkM) === undefined) ||
       (checkLeadM !== null && checkLeadM !== checkM && optionOf(hereOptions, checkLeadM) === undefined) ||
       (valueModelStr !== null && optionOf(hereOptions, valueModelStr) === undefined);
+    const borrowOvOf = this.#borrowOverviewFor(station, overview);
     let options: J[];
     let hasOtherStations: boolean;
     if (needBorrowable) {
-      const borrowed = borrowable(stations, station, own, fixedRt, this.#env.now());
+      const borrowed = borrowable(stations, station, own, fixedRt, this.#env.now(), borrowOvOf);
       options = borrowed.length > 0 ? [...hereOptions, ...borrowed] : hereOptions;
       hasOtherStations = borrowed.length > 0;
     } else {
       options = hereOptions;
-      hasOtherStations = hasBorrowable(stations, station, own, fixedRt);
+      hasOtherStations = hasBorrowable(stations, station, own, fixedRt, borrowOvOf);
     }
     const rawM = draftModelRaw ?? (isPreset ? (presetFallbackModel ?? text(get(options[0], "model"))) : null);
     const rawFusion = rawM !== null ? model.splitDevinFusion(rawM) : null;
@@ -2611,10 +2705,7 @@ export class Choose implements Owner {
     const out: string[] = [];
     const seenRaw = new Set<string>();
     const seenKey = new Set<string>();
-    // (the control's own station's overview first, then the workspace's others' profiles as their pages have them)
-    const stationList = stations ?? this.#stationsForModels(scope);
-    const overviews = [station !== null ? this.#modelOverview(station) : undefined, ...stationList.map((s) => get(s, "overview"))];
-    for (const ov of overviews) {
+    const pushOverview = (ov: J) => {
       for (const p of arr(get(ov, "profiles"))) {
         // (a station of before `named`: what it ran was what was ticked on)
         const named = Array.isArray(get(p, "named")) ? p.named : arr(get(p, "models"));
@@ -2622,6 +2713,23 @@ export class Choose implements Owner {
           if (typeof m !== "string" || seenRaw.has(m)) continue;
           seenRaw.add(m);
           const k = model.key(m);
+          if (!seenKey.has(k)) {
+            seenKey.add(k);
+            out.push(k);
+          }
+        }
+      }
+    };
+    // (the control's own station's overview first, then the workspace's others' memoized default liked keys)
+    if (station !== null) pushOverview(this.#modelOverview(station));
+    const stationList = stations ?? this.#stationMetas(scope);
+    for (const s of stationList) {
+      const st = typeof s.station === "string" ? s.station : "";
+      if (st === "" || st === station) continue;
+      if (s.overview !== undefined) {
+        pushOverview(s.overview);
+      } else {
+        for (const k of this.#stationLikedKeysOf(st)) {
           if (!seenKey.has(k)) {
             seenKey.add(k);
             out.push(k);
@@ -3040,7 +3148,7 @@ export class Choose implements Owner {
     // explicit allow list: `among` on an unshared profile could otherwise turn on sharing for every station.
     const sourceStation = text(b.station);
     if (sourceStation === null) throw CoreError.invalid(t("core-logic.choose.borrow.nothing"));
-    const source = arr(this.#profilesShown(sourceStation)).find((p) => get(p, "id") === b.profile);
+    const source = arr(get(this.#profiledOverview(sourceStation), "profiles")).find((p) => get(p, "id") === b.profile);
     const shared = typeof get(get(source, "share"), "id") === "string";
     const op = ops.request("profile.share", { station: b.station, id: b.profile, on: true, allow, ...(shared ? { among: [stationId(station)] } : {}) });
     if (op === null) throw CoreError.invalid("profile.share");

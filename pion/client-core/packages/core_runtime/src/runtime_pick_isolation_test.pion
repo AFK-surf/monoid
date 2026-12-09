@@ -706,3 +706,214 @@ test "runtime: other-station quota ticks isolate pick, cold open skips lent mode
   rpi_must(b_full.length() == 1 && present::cj_eq(base_codec::json_arr(b_proj), base_codec::json_arr(b_full)), "project_borrow_overview preserves full borrowable_options output (including borrow & spent)")
   let _ = (st3, st4)
 }
+
+test "runtime: pick lazy borrow scan, cross-call borrow/usual SQL cache, and invalidation" {
+  let (h, sess, stations) = rpi_setup_four_stations()
+  let st1 = stations[0]
+  let st2 = stations[1]
+  let st3 = stations[2]
+  let st4 = stations[3]
+  let models = ["claude-opus-5-5", "gpt-6.2-astra", "gemini-4-neon", "claude-sonnet-5-5"]
+  let runtimes = ["claude", "codex", "agy", "claude"]
+
+  // Seed saved stars so cold pick does not scan all stations for likedFirst.
+  let _ = store::put_workspace_pref(
+    sess.core.db,
+    IT_WS1,
+    "choice:liked",
+    "{\"claude-opus-5-5\":{\"on\":true,\"rev\":1,\"at\":1}}",
+  )
+  // Clear caches so cold open starts from persisted SQLite.
+  sess.core.invalidate_overview_cache("")
+
+  // 1) Cold pick open lazily stops at the first online sharing lender (st-2), never reading st-3 or st-4.
+  let prof_reads : Array[String] = []
+  let usual_reads : Array[String] = []
+  let tracing = [true]
+  h.extra_sql.push(fn(stmt : String, p : Array[base_codec::Json]) -> Option[Array[base_codec::Json]] {
+    if !tracing[0] { return None }
+    if stmt.contains("station_part_profiles") && p.length() > 0 {
+      prof_reads.push(param_text(p, 0))
+    } else if stmt == "SELECT json FROM workspace_pref WHERE workspace = ? AND key = ?" && p.length() > 1 && param_text(p, 1).starts_with("choice:usual:") {
+      usual_reads.push(param_text(p, 1))
+    }
+    None
+  })
+  sess.core.overview_cache.reset_counters()
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":301,\"subscribe\":{\"topic\":\"pick\",\"station\":\"" + st1 + "\",\"of\":\"new\"}}")
+  rpi_flush(h, sess)
+  let cold_view = emitted_view(301L)
+  rpi_must(present::cj_bool(cold_view, "otherStations") == Some(false), "lazy scan detects borrowable model on st-2")
+  rpi_must(sess.core.overview_cache.profiled_parts_decorated == 0, "cold pick decorates 0 profiledParts")
+  rpi_must(prof_reads.contains(st2) && !prof_reads.contains(st3) && !prof_reads.contains(st4), "cold pick stops on first lender st-2 without reading st-3/st-4 (reads=" + prof_reads.length().to_string() + ")")
+
+  // 2) Draft edit & unsubscribe -> 61s -> reopen hit cross-call borrow_overviews + usual_cache with 0 SQL reads.
+  prof_reads.clear()
+  usual_reads.clear()
+  send(h, sess, "{\"id\":302,\"call\":\"pick.set\",\"params\":{\"station\":\"" + st1 + "\",\"of\":\"new\",\"effort\":\"high\"}}")
+  rpi_flush(h, sess)
+  send(h, sess, "{\"id\":3020,\"call\":\"pick.set\",\"params\":{\"station\":\"" + st1 + "\",\"of\":\"new\",\"clear\":true}}")
+  rpi_flush(h, sess)
+  rpi_must(prof_reads.length() == 0 && usual_reads.length() == 0, "draft edit reads 0 station_part_profiles and 0 choice:usual SQL")
+
+  send(h, sess, "{\"id\":301,\"unsubscribe\":true}")
+  h.rt.advance(61000)
+  let _ = h.rt.run_ready()
+  let _ = drain_and_emit(sess)
+  prof_reads.clear()
+  usual_reads.clear()
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":303,\"subscribe\":{\"topic\":\"pick\",\"station\":\"" + st1 + "\",\"of\":\"new\"}}")
+  rpi_flush(h, sess)
+  let reopen_view = emitted_view(303L)
+  rpi_must(prof_reads.length() == 0, "reopen after 61s reads 0 station_part_profiles via borrow_overviews cache (got " + prof_reads.length().to_string() + ")")
+  rpi_must(usual_reads.length() == 0, "reopen after 61s reads 0 choice:usual via usual_cache (got " + usual_reads.length().to_string() + ")")
+  rpi_must(present::cj_eq(reopen_view, cold_view), "reopen pick matches cold pick")
+
+  // 3) Invalidation: turning sharing off on st-2 invalidates borrow_overviews and falls through to st-3;
+  // turning sharing off on st-3 & st-4 clears otherStations; re-enabling st-4 restores it.
+  rpi_push_overview(sess, st2, rpi_overview("st-2", models[1], runtimes[1], false, 0, 0, "", true, false, false, true))
+  rpi_flush(h, sess)
+  let after_st2_off = emitted_view(303L, previous=reopen_view)
+  rpi_must(present::cj_bool(after_st2_off, "otherStations") == Some(false), "falls through to st-3 when st-2 stops sharing")
+  rpi_must(prof_reads.contains(st3) && !prof_reads.contains(st4), "lazy fallthrough reads st-3 and still skips st-4")
+
+  rpi_push_overview(sess, st3, rpi_overview("st-3", models[2], runtimes[2], false, 0, 0, "", true, false, false, true))
+  rpi_push_overview(sess, st4, rpi_overview("st-4", models[3], runtimes[3], false, 0, 0, "", true, false, false, true))
+  rpi_flush(h, sess)
+  let after_all_off = emitted_view(303L, previous=after_st2_off)
+  rpi_must(present::cj_get(after_all_off, "otherStations").is_none(), "otherStations omitted when no station shares")
+
+  rpi_push_overview(sess, st4, rpi_overview("st-4", models[3], runtimes[3], true, 0, 0, "", true, false, false, true))
+  rpi_flush(h, sess)
+  let after_st4_on = emitted_view(303L, previous=after_all_off)
+  rpi_must(present::cj_bool(after_st4_on, "otherStations") == Some(false), "re-enabling sharing on st-4 invalidates cache and restores otherStations")
+
+  // 4) Writing choice:usual:* bumps workspace_pref table_generation and invalidates usual_cache immediately.
+  let _ = store::put_workspace_pref(
+    sess.core.db,
+    IT_WS1,
+    "choice:usual:claude-opus-5-5",
+    "{\"runtime\":\"claude\",\"effort\":\"low\",\"fast\":null,\"context\":null}",
+  )
+  send(h, sess, "{\"id\":303,\"unsubscribe\":true}")
+  h.rt.advance(100)
+  let _ = drain_and_emit(sess)
+  usual_reads.clear()
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":304,\"subscribe\":{\"topic\":\"pick\",\"station\":\"" + st1 + "\",\"of\":\"new\"}}")
+  rpi_flush(h, sess)
+  rpi_must(usual_reads.length() >= 1, "workspace_pref write invalidates usual_cache")
+  tracing[0] = false
+
+  // 5) Unreadable station_fit == 0 on sole lender st-4 suppresses borrowing.
+  let fresh = signed_in_session(h)
+  fresh.db.verified_tables.set("station_fit", true)
+  fresh.core.set_viewer("lin@example.com", sub="u-lin", role="owner")
+  for st in stations {
+    fresh.station_online.set(st, true)
+  }
+  h.station_fits.set(st4 + "\u{1}" + store::OVERVIEW_FIT_KEY, 0)
+  pion_rt_test_emitted_clear()
+  send(h, fresh, "{\"id\":305,\"subscribe\":{\"topic\":\"pick\",\"station\":\"" + st1 + "\",\"of\":\"new\"}}")
+  rpi_flush(h, fresh)
+  rpi_must(present::cj_get(emitted_view(305L), "otherStations").is_none(), "unreadable station_fit == 0 is skipped for borrowing")
+  h.station_fits.remove(st4 + "\u{1}" + store::OVERVIEW_FIT_KEY)
+
+  // 6) Never-starred workspace (choice:liked deleted) still gathers liked models from readable stations including non-sharing ones.
+  let _ = store::delete_workspace_pref(sess.core.db, IT_WS1, "choice:liked")
+  send(h, sess, "{\"id\":304,\"unsubscribe\":true}")
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":306,\"subscribe\":{\"topic\":\"pick\",\"station\":\"" + st1 + "\",\"of\":\"new\"}}")
+  rpi_flush(h, sess)
+  let never_starred = emitted_view(306L)
+  rpi_must(present::cj_arr(never_starred, "liked").length() >= 1, "never-starred workspace computes liked from readable stations")
+
+  // 7) Multi-profile decorated ordering, missing profile name fallback, and <100% quota lent_made cache isolation.
+  let base_st4 = rpi_overview("st-4", models[3], runtimes[3], true, 0, 0, "", true, false, false, true)
+  let mk_prof = fn(
+    id : String,
+    name_opt : Option[String],
+    label_opt : Option[String],
+    rt : String,
+    acc_kind : String,
+    ms : Array[String],
+    named : Array[String],
+    used_pct : Int,
+    checked_at : Int,
+  ) -> base_codec::Json {
+    let fs : Array[(String, base_codec::Json)] = [("id", base_codec::json_str(id))]
+    match name_opt {
+      Some(n) => fs.push(("name", base_codec::json_str(n)))
+      None => ()
+    }
+    match label_opt {
+      Some(l) => fs.push(("label", base_codec::json_str(l)))
+      None => ()
+    }
+    fs.push(("enabled", base_codec::json_bool(true)))
+    fs.push(("runtime", base_codec::json_str(rt)))
+    fs.push(("runtimes", base_codec::json_arr([base_codec::json_str("claude"), base_codec::json_str(rt)])))
+    fs.push(("access", base_codec::json_obj([("kind", base_codec::json_str(acc_kind)), ("key", base_codec::json_str(""))])))
+    fs.push(("home", base_codec::json_str("/h")))
+    fs.push(("homeExists", base_codec::json_bool(true)))
+    fs.push(("env", base_codec::json_arr([])))
+    fs.push(("usedBy", base_codec::json_arr([])))
+    fs.push(("loginCommand", base_codec::json_str("claude /login")))
+    let m_arr : Array[base_codec::Json] = []
+    for m in ms { m_arr.push(base_codec::json_str(m)) }
+    fs.push(("models", base_codec::json_arr(m_arr)))
+    let n_arr : Array[base_codec::Json] = []
+    for m in named { n_arr.push(base_codec::json_str(m)) }
+    fs.push(("named", base_codec::json_arr(n_arr)))
+    fs.push(("check", base_codec::json_obj([("state", base_codec::json_str("ok")), ("plan", base_codec::json_str("pro")), ("detail", base_codec::json_str("")), ("checkedAt", base_codec::json_int(1))])))
+    fs.push(("quota", base_codec::json_obj([
+      ("state", base_codec::json_str("ok")),
+      ("checkedAt", base_codec::json_int(checked_at)),
+      ("windows", base_codec::json_arr([
+        base_codec::json_obj([("label", base_codec::json_str("5h")), ("usedPercent", base_codec::json_int(used_pct))]),
+      ])),
+    ])))
+    base_codec::json_obj(fs)
+  }
+  let env_first = mk_prof("p-env-first", Some("Env Key First"), None, "cursor", "env", ["composer-dup-1", "key-only-dup"], ["key-only-dup"], 15, 1)
+  let sub_second = mk_prof("p-cursor-sub", None, Some("Cursor Sub Label"), "cursor", "subscription", ["composer-dup-1"], ["composer-dup-1"], 25, 100)
+  let multi_ov = present::cj_with(base_st4, "profiles", base_codec::json_arr([env_first, sub_second]))
+  pion_rt_test_emitted_clear()
+  rpi_push_overview(sess, st4, multi_ov)
+  rpi_flush(h, sess)
+  let after_multi = emitted_view(306L, previous=never_starred)
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":307,\"call\":\"pick.set\",\"params\":{\"station\":\"" + st1 + "\",\"of\":\"new\",\"otherStations\":true}}")
+  rpi_flush(h, sess)
+  let after_other = emitted_view(306L, previous=after_multi)
+  send(h, sess, "{\"id\":308,\"call\":\"pick.set\",\"params\":{\"station\":\"" + st1 + "\",\"of\":\"new\",\"model\":\"composer-dup-1\"}}")
+  rpi_flush(h, sess)
+  // Verify decorated order selected `p-cursor-sub` (with label fallback "Cursor Sub Label") over raw-first `p-env-first`.
+  let liked_after = present::cj_arr(after_other, "liked")
+  let mut idx_sub = -1
+  let mut idx_key = -1
+  for i in 0..<liked_after.length() {
+    match liked_after[i] {
+      base_codec::Json::Str(s) if s == "composer-dup-1" => idx_sub = i
+      base_codec::Json::Str(s) if s == "key-only-dup" => idx_key = i
+      _ => ()
+    }
+  }
+  rpi_must(idx_sub >= 0 && idx_key >= 0 && idx_sub < idx_key, "never-starred liked preserves decorated order (cursor sub before env key)")
+  let borrow_ov = sess.core.choose_borrow_overview(st4)
+  let b_profs = present::cj_arr(borrow_ov, "profiles")
+  rpi_must(b_profs.length() == 2 && present::cj_string(b_profs[0], "id") == Some("p-cursor-sub"), "choose_borrow_overview sorts cursor sub ahead of env key")
+  rpi_must(present::cj_string(b_profs[0], "name") == Some("Cursor Sub Label"), "choose_borrow_overview preserves profile_name_of fallback when name is omitted")
+  // Volatile <100% quota tick on st4 must NOT bust choose_lent_models (models_runs stays 0).
+  sess.core.choose.models_runs = 0
+  let sub_second_tick = mk_prof("p-cursor-sub", None, Some("Cursor Sub Label"), "cursor", "subscription", ["composer-dup-1"], ["composer-dup-1"], 62, 999)
+  let multi_ov_tick = present::cj_with(base_st4, "profiles", base_codec::json_arr([env_first, sub_second_tick]))
+  rpi_push_overview(sess, st4, multi_ov_tick)
+  rpi_flush(h, sess)
+  // Trigger a draft edit so pick re-evaluates while otherStations=true: lent_made key stays equal -> 0 models_runs!
+  send(h, sess, "{\"id\":309,\"call\":\"pick.set\",\"params\":{\"station\":\"" + st1 + "\",\"of\":\"new\",\"effort\":\"high\"}}")
+  rpi_flush(h, sess)
+  rpi_must(sess.core.choose.models_runs == 0, "projected borrow_overviews isolates choose_lent_models from <100% remote quota ticks (got " + sess.core.choose.models_runs.to_string() + ")")
+}

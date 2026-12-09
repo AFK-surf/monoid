@@ -9,6 +9,7 @@ import { test } from "node:test";
 import { Choose, projectBorrowOverview } from "../src/choose.ts";
 import { conformTy } from "../src/conform.ts";
 import { holdLanguage } from "../src/i18n.ts";
+import * as present from "../src/present.ts";
 import type { Topic } from "../src/protocol.ts";
 import { spent, spentClock } from "../src/spent.ts";
 import { borrowable, models, sourced } from "../src/views/models.ts";
@@ -451,4 +452,295 @@ test("other_station_quota_ticks_do_not_wake_pick_and_cold_open_skips_lent_models
   const projectedBorrowed = borrowable(projectedStations, CHAT.station, own, null, now);
   assert.ok(fullBorrowed.length > 0, "fixture has borrowable models for projection invariant");
   assert.deepEqual(JSON.parse(JSON.stringify(projectedBorrowed)), JSON.parse(JSON.stringify(fullBorrowed)), "projectBorrowOverview preserves full borrowable() output (including borrow and spent)");
+});
+
+test("cold_pick_skips_station_part_views_lazy_scans_lenders_and_preserves_raw_profile_parity", async () => {
+  let choose: Choose | undefined;
+  const t = setup({
+    all: true,
+    owners: ({ host, store, data, views }) => [
+      (choose = new Choose({
+        store,
+        data,
+        now: () => host.nowMs(),
+        agent: (s, k) => views.agent(s, k),
+        overviewUnreadable: (s) => views.overviewUnreadable(s),
+      })),
+    ],
+  });
+  const base = t.host.nowMs();
+  for (const [table, k, value] of records(base)) t.data.put(table, k, value);
+  // Seed saved stars (normal workspace) so cold open does not need #likedFirst across all stations.
+  t.data.put("choice", "ws:ws:liked", { "claude-opus-5-5": { on: true, rev: 1, at: base } });
+  for (const [topic, value] of [...fixture(base, OPENS), ...more(base)]) t.set(topic, value);
+  await t.host.time.pass(100);
+
+  // Spy on data.overviewProfiled calls to verify lazy lender scan stops on first match.
+  const profiledCalls: string[] = [];
+  const origProfiled = t.data.overviewProfiled.bind(t.data);
+  t.data.overviewProfiled = (station: string) => {
+    profiledCalls.push(station);
+    return origProfiled(station);
+  };
+
+  const coldFrom = { ...work };
+  t.store.subscribe(1, 1, PICK, true);
+  await t.host.time.pass(100);
+  const coldDelta = workSince(coldFrom);
+  const coldPick = t.store.get(PICK) as J;
+  assert.equal(coldPick.otherStations, false, "lazy hasBorrowable detects borrowable model");
+  assert.equal(coldDelta.profiledParts, 0, "cold pick must not decorate any profiled stationPart");
+  assert.ok(!t.store.liveTopics().some((tp) => tp.topic === "stationPart"), "cold pick must not subscribe to any stationPart topic");
+  const uniqueRead = new Set(profiledCalls);
+  const ownOv = t.data.shared({ topic: "overview", station: CHAT.station }) as J;
+  const ownModels = models(ownOv, t.host.nowMs());
+  const expectedScanned: string[] = [];
+  for (const s of STATIONS) {
+    const addr = `ws/${s.id}`;
+    if (addr === CHAT.station || !UP.includes(addr)) continue;
+    expectedScanned.push(addr);
+    const ov = t.data.shared({ topic: "overview", station: addr }) as J;
+    if (
+      ov?.sharing === true &&
+      borrowable(
+        [
+          { station: CHAT.station, id: CHAT.station.split("/")[1], name: "Maple", online: true, overview: ownOv },
+          { station: addr, id: s.id, name: s.name, online: true, overview: ov },
+        ],
+        CHAT.station,
+        ownModels,
+        null,
+        t.host.nowMs(),
+      ).length > 0
+    ) {
+      break;
+    }
+  }
+  assert.ok(expectedScanned.length > 0 && expectedScanned.length < UP.length - 1, "fixture has an early online lender");
+  assert.deepEqual([...uniqueRead], expectedScanned, `lazy hasBorrowable reads only stations up to first online borrowable lender (${expectedScanned.join(", ")})`);
+
+  // Unsubscribe, let keep-alive expire, reopen: still 0 stationPart views & 0 profiledParts.
+  t.store.unsubscribe(1, 1);
+  await t.host.time.pass(61_000);
+  const reopenFrom = { ...work };
+  t.store.subscribe(1, 2, PICK, true);
+  await t.host.time.pass(100);
+  assert.equal(workSince(reopenFrom).profiledParts, 0, "reopen pick decorates 0 profiledParts");
+  assert.ok(!t.store.liveTopics().some((tp) => tp.topic === "stationPart"), "reopen pick creates 0 stationPart topics");
+  assert.deepEqual(t.store.get(PICK), coldPick, "reopen pick matches cold pick");
+
+  // Lazy failover reactivity: turn off sharing on all other stations, then re-enable the last.
+  const otherAll = STATIONS.map((s) => `ws/${s.id}`).filter((st) => st !== CHAT.station);
+  for (const st of otherAll) {
+    const ov = t.data.shared({ topic: "overview", station: st }) as J;
+    if (ov) t.set({ topic: "overview", station: st }, { ...ov, sharing: false });
+  }
+  await t.host.time.pass(100);
+  assert.equal((t.store.get(PICK) as J).otherStations, undefined, "pick clears otherStations when all lenders stop sharing");
+
+  // Re-enable sharing on the LAST remote station (previously unscanned when early lender existed).
+  const lastOther = otherAll[otherAll.length - 1]!;
+  const lastOv = t.data.shared({ topic: "overview", station: lastOther }) as J;
+  t.set({ topic: "overview", station: lastOther }, { ...lastOv, sharing: true });
+  await t.host.time.pass(100);
+  assert.equal((t.store.get(PICK) as J).otherStations, false, "pick reactively detects lender re-enabling sharing");
+
+  // Marking the sole lender unreadable must suppress borrowing without crashing.
+  t.set({ topic: "overview", station: lastOther }, { ...lastOv, sharing: true, viewer: 12345 });
+  await t.host.time.pass(100);
+  assert.equal((t.store.get(PICK) as J).otherStations, undefined, "unreadable remote overview is skipped for borrowing");
+
+  // Raw profile normalization parity in projectBorrowOverview (missing name -> label, env+provider -> api-provider).
+  const rawProfile = {
+    id: "p-raw",
+    label: "Raw Label",
+    runtime: "claude",
+    runtimes: ["claude"],
+    models: ["claude-opus-5-5"],
+    access: { kind: "env", provider: "anthropic" },
+    check: { state: "ok", plan: "max_20x", checkedAt: 10 },
+  };
+  const projected = projectBorrowOverview(true, [rawProfile]);
+  assert.equal(projected.profiles[0].id, "p-raw");
+  assert.equal(projected.profiles[0].name, "Raw Label");
+  assert.equal(projected.profiles[0].access.kind, "api-provider");
+
+  // Restore lastOther and verify never-starred workspace (#likedFirst) works with 0 stationPart views & stays immune to remote quota ticks.
+  t.set({ topic: "overview", station: lastOther }, { ...lastOv, sharing: false });
+  t.data.forgetRecord("choice", "ws:ws:liked");
+  await t.host.time.pass(100);
+  const likedPick = t.store.get(PICK) as J;
+  assert.ok(Array.isArray(likedPick.liked), "never-starred workspace computes liked list");
+  assert.ok(!t.store.liveTopics().some((tp) => tp.topic === "stationPart"), "never-starred #likedFirst creates 0 stationPart topics");
+
+  const made = new Map<string, number>();
+  const origCompute = t.router.compute.bind(t.router);
+  t.router.compute = (topic) => {
+    made.set(topic.topic, (made.get(topic.topic) ?? 0) + 1);
+    return origCompute(topic);
+  };
+  const tickFrom = { ...work };
+  for (let i = 1; i <= 5; i++) {
+    const ov = t.data.shared({ topic: "overview", station: lastOther }) as J;
+    t.set({ topic: "overview", station: lastOther }, {
+      ...ov,
+      profiles: (ov.profiles ?? []).map((p: J) => ({
+        ...p,
+        quota: { state: "ok", checkedAt: base + i * 1000, windows: [{ label: "5 小时", usedPercent: 10 + i * 5 }] },
+      })),
+    });
+    await t.host.time.pass(100);
+  }
+  assert.equal(made.get("pick") ?? 0, 0, "never-starred workspace pick stays immune to remote <100% quota ticks");
+  assert.equal(workSince(tickFrom).profiledParts, 0, "0 profiledParts on remote quota ticks");
+  assert.ok(choose !== undefined);
+});
+
+test("borrow_and_liked_first_preserve_decorated_profile_order_across_multiple_profiles_per_model", async () => {
+  let choose: Choose | undefined;
+  const t = setup({
+    all: true,
+    owners: ({ host, store, data, views }) => [
+      (choose = new Choose({
+        store,
+        data,
+        now: () => host.nowMs(),
+        agent: (s, k) => views.agent(s, k),
+        overviewUnreadable: (s) => views.overviewUnreadable(s),
+      })),
+    ],
+  });
+  const base = t.host.nowMs();
+  for (const [table, k, value] of records(base)) t.data.put(table, k, value);
+  for (const [topic, value] of [...fixture(base, OPENS), ...more(base)]) t.set(topic, value);
+  await t.host.time.pass(100);
+
+  // Pick an online lender station (`ws/studio`) and put multiple profiles offering the same models in non-decorated order:
+  // 1) env key profile before cursor subscription profile (both offering `composer-dup-1`)
+  // 2) healthy claude subscription before trouble claude subscription (both offering `claude-dup-1`)
+  // 3) key priority=5 before key priority=1 (both offering `key-dup-1`)
+  const lender = "ws/studio";
+  const studioOv = t.data.shared({ topic: "overview", station: lender }) as J;
+  const ashOv = t.data.shared({ topic: "overview", station: "ws/ash" }) as J;
+  const cursorSub = ashOv.profiles.find((p: J) => p.id === "cursor-ash-0");
+  assert.ok(cursorSub, "fixture ws/ash has cursor-ash-0");
+  const envKeyFirst = {
+    ...cursorSub,
+    id: "cursor-ash-key",
+    name: "Cursor Key",
+    runtimes: ["claude", "cursor"],
+    access: { kind: "env", key: "" },
+    models: ["composer-dup-1"],
+    named: ["composer-dup-1"],
+  };
+  delete envKeyFirst.share;
+  const cursorSubSecond = {
+    ...cursorSub,
+    id: "cursor-ash-sub",
+    label: "Cursor Sub Label",
+    runtimes: ["claude", "cursor"],
+    models: ["composer-dup-1"],
+    named: ["composer-dup-1"],
+  };
+  delete cursorSubSecond.name;
+  delete cursorSubSecond.share;
+  const baseProf = studioOv.profiles[0];
+  assert.ok(baseProf, "fixture ws/studio has a template profile");
+  const claudeOk: J = {
+    ...baseProf,
+    id: "claude-ash-ok",
+    name: "Claude Ok",
+    enabled: true,
+    runtime: "claude",
+    runtimes: ["claude"],
+    access: { kind: "subscription", key: "" },
+    models: ["claude-dup-1"],
+    named: ["claude-dup-1"],
+    check: { ...baseProf.check, state: "ok", checkedAt: base },
+  };
+  delete claudeOk.share;
+  delete claudeOk.priority;
+  const claudeTrouble: J = {
+    ...claudeOk,
+    id: "claude-ash-trouble",
+    name: "Claude Trouble",
+    check: { ...baseProf.check, state: "failed", detail: "err", checkedAt: base },
+  };
+  const keyP5: J = {
+    ...claudeOk,
+    id: "key-p5",
+    name: "Key Five",
+    priority: 5,
+    access: { kind: "anthropic-api", key: "sk-ant-test5" },
+    models: ["key-dup-1"],
+    named: ["key-dup-1"],
+  };
+  const keyP1: J = {
+    ...keyP5,
+    id: "key-p1",
+    name: "Key One",
+    priority: 1,
+    access: { kind: "anthropic-api", key: "sk-ant-test1" },
+  };
+  const rawProfiles = [keyP5, envKeyFirst, claudeOk, keyP1, claudeTrouble, cursorSubSecond];
+
+  // Exact sort order parity with present.overviewProfiledBase.
+  const decorated = (present.overviewProfiledBase({ profiles: rawProfiles }) as J).profiles;
+  const fastSorted = present.sortOverviewProfiles(rawProfiles);
+  assert.deepEqual(
+    fastSorted.map((p: J) => p.id),
+    decorated.map((p: J) => p.id),
+    "sortOverviewProfiles matches overviewProfiledBase profile order 1:1",
+  );
+
+  // Isolate online `ws/studio` by disabling sharing on every other station.
+  for (const s of STATIONS) {
+    const addr = `ws/${s.id}`;
+    if (addr === CHAT.station || addr === lender) continue;
+    const ov = t.data.shared({ topic: "overview", station: addr }) as J;
+    if (ov) t.set({ topic: "overview", station: addr }, { ...ov, sharing: false });
+  }
+  t.set({ topic: "overview", station: lender }, { ...studioOv, sharing: true, profiles: rawProfiles });
+  t.data.forgetRecord("choice", "ws:ws:liked");
+  await t.host.time.pass(100);
+
+  t.store.subscribe(1, 1, PICK, true);
+  choose!.set(CHAT.station, "new", { otherStations: true });
+  await t.host.time.pass(100);
+
+  const pickVal = t.store.get(PICK) as J;
+  // Verify borrowable() parity against overviewProfiledBase: cursor sub beats env key, trouble claude beats healthy claude, priority 1 beats priority 5.
+  const expectedBorrowed = borrowable(
+    [
+      { station: CHAT.station, id: CHAT.station.split("/")[1], name: "Maple", online: true, overview: t.data.shared({ topic: "overview", station: CHAT.station }) },
+      { station: lender, id: "studio", name: "Studio", online: true, overview: { sharing: true, profiles: decorated } },
+    ],
+    CHAT.station,
+    models(t.data.shared({ topic: "overview", station: CHAT.station }), t.host.nowMs()),
+    null,
+    t.host.nowMs(),
+  );
+  const byModel = new Map(expectedBorrowed.map((o: J) => [o.model, o.borrow]));
+  assert.equal(byModel.get("composer-dup-1")?.profile, "cursor-ash-sub", "reference picks cursor subscription over env key");
+  assert.equal(byModel.get("claude-dup-1")?.profile, "claude-ash-trouble", "reference picks trouble claude first");
+  assert.equal(byModel.get("key-dup-1")?.profile, "key-p1", "reference picks priority=1 key over priority=5");
+
+  for (const [m, expected] of [
+    ["composer-dup-1", "cursor-ash-sub"],
+    ["claude-dup-1", "claude-ash-trouble"],
+    ["key-dup-1", "key-p1"],
+  ] as const) {
+    choose!.set(CHAT.station, "new", { model: m });
+    await t.host.time.pass(100);
+    const req = choose!.borrow(CHAT.station, "new");
+    assert.equal(req?.op?.path, `/profiles/${expected}/share`, `live choose.borrow(${m}) shares decorated-order winner ${expected}`);
+  }
+
+  // Verify #likedFirst preserves decorated order on remote station (claude before cursor before key).
+  const liked: string[] = pickVal.liked ?? [];
+  const idxClaude = liked.indexOf("claude-dup-1");
+  const idxCursor = liked.indexOf("composer-dup-1");
+  const idxKey = liked.indexOf("key-dup-1");
+  assert.ok(idxClaude >= 0 && idxCursor >= 0 && idxKey >= 0, "all remote models appear in never-starred liked");
+  assert.ok(idxClaude < idxCursor && idxCursor < idxKey, `#likedFirst preserves decorated group order (claude=${idxClaude} < cursor=${idxCursor} < key=${idxKey})`);
 });
