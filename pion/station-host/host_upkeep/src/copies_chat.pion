@@ -62,7 +62,7 @@ pub struct ChatReads {
   jobs : Channel[ChatJob]
   waiting : AtomicInt
   stop : host_runtime::CancelToken
-  timeout_ms : Int64
+  timeout_ms : Mutex[Int64]
   // Count of failed readings (`TimedOut` and `Failed`), excluding external cancellations (`Cancelled`),
   // aligned with Node `chat.ts` `CHAT_READ_TIMEOUT` vs plain abort accounting.
   failed_reads : AtomicInt
@@ -82,7 +82,7 @@ pub fn ChatReads::new(timeout_ms~ : Int64 = CHAT_READ_MS) -> ChatReads {
     jobs: Channel::new(CHAT_READS_WAITING + 1),
     waiting: AtomicInt::new(0),
     stop: host_runtime::CancelToken::new(),
-    timeout_ms: timeout_ms,
+    timeout_ms: Mutex::new(timeout_ms),
     failed_reads: AtomicInt::new(0),
     telemetry: Mutex::new(ChatReadTelemetryWindow::{
       window_start_ms: 0L,
@@ -112,6 +112,18 @@ pub fn parse_telemetry_window_ms(raw : Option[String]) -> Int64 {
     }
     None => CHAT_TELEMETRY_DEFAULT_MS
   }
+}
+
+pub fn ChatReads::set_timeout_ms(self : ChatReads, timeout_ms : Int64) -> Unit {
+  let _ = self.timeout_ms.lock()
+  self.timeout_ms.set(timeout_ms)
+  self.timeout_ms.unlock()
+}
+
+fn ChatReads::current_timeout_ms(self : ChatReads) -> Int64 {
+  let ms = self.timeout_ms.lock()
+  self.timeout_ms.unlock()
+  ms
 }
 
 pub fn ChatReads::failed_count(self : ChatReads) -> Int { self.failed_reads.load() }
@@ -397,7 +409,7 @@ pub fn ChatReads::serve(self : ChatReads, w : World, data : String) -> Unit {
     } else {
       match self.kept(job.key) {
         Some(text) => Ok(text)
-        None => match read_chat_copy(w, data, job.dir, job.thread, self.stop, self.timeout_ms, fn() -> Unit { self.record_spawn() }) {
+        None => match read_chat_copy(w, data, job.dir, job.thread, self.stop, self.current_timeout_ms(), fn() -> Unit { self.record_spawn() }) {
           Ok((text, elapsed_ms)) => {
             // Aligned with Node `readChatSoon`: the builder returned a valid chat JSON line (`ok: true`),
             // even if the caller later rejects an origin/gen mismatch.

@@ -10,61 +10,45 @@
 set -u
 checkout=${1:-.}
 
-# Single-flight non-blocking lock: concurrent Mini1 runners starting on the same push skip immediately
-# rather than running duplicate pionc/native prunes and `du -sm` metadata scans simultaneously.
+# Single-flight non-blocking kernel file lock (`lockf` on Darwin, `flock` on Linux):
+# concurrent Mini1 runners starting on the same push skip immediately rather than running
+# duplicate prunes and `du -sm` scans simultaneously. The kernel releases the lock automatically
+# if the holder exits or is SIGKILLed, and never steals a live holder's lock regardless of age.
 upkeep_dir="$HOME/stillfail-ci"
 mkdir -p "$upkeep_dir" 2>/dev/null || true
-upkeep_lock="${UPKEEP_LOCK_DIR:-$upkeep_dir/.upkeep.lock}"
-mkdir -p "$(dirname "$upkeep_lock")" 2>/dev/null || true
-if ! mkdir "$upkeep_lock" 2>/dev/null; then
-  lock_pid=""
-  [ -f "$upkeep_lock/pid" ] && lock_pid=$(tr -dc '0-9' < "$upkeep_lock/pid" 2>/dev/null || true)
-  reap_lock="${upkeep_lock}.reap"
-  # Re-check staleness under a short-lived reap lock so two contenders cannot delete each other's new lock.
-  if [ -n "$(find "$reap_lock" -maxdepth 0 -mmin +1 2>/dev/null)" ]; then
-    rm -rf "$reap_lock" 2>/dev/null || true
+if [ "${UPKEEP_LOCKED:-0}" != 1 ]; then
+  upkeep_lock="${UPKEEP_LOCK_FILE:-$upkeep_dir/.upkeep.lock}"
+  mkdir -p "$(dirname "$upkeep_lock")" 2>/dev/null || true
+  if command -v lockf >/dev/null 2>&1; then
+    UPKEEP_LOCKED=1 lockf -s -k -t 0 "$upkeep_lock" sh "$0" "$@"
+    rc=$?
+  elif command -v flock >/dev/null 2>&1; then
+    UPKEEP_LOCKED=1 flock -n -E 75 "$upkeep_lock" sh "$0" "$@"
+    rc=$?
+  else
+    UPKEEP_LOCKED=1 sh "$0" "$@"
+    rc=$?
   fi
-  acquired=0
-  if mkdir "$reap_lock" 2>/dev/null; then
-    lock_pid=""
-    [ -f "$upkeep_lock/pid" ] && lock_pid=$(tr -dc '0-9' < "$upkeep_lock/pid" 2>/dev/null || true)
-    lock_stale=0
-    if [ -n "$lock_pid" ]; then
-      if ! kill -0 "$lock_pid" 2>/dev/null; then
-        lock_stale=1
-      elif [ -n "$(find "$upkeep_lock" -maxdepth 0 -mmin +15 2>/dev/null)" ]; then
-        lock_stale=1
-      fi
-    elif [ -n "$(find "$upkeep_lock" -maxdepth 0 -mmin +1 2>/dev/null)" ]; then
-      lock_stale=1
-    fi
-    if [ "$lock_stale" = 1 ]; then
-      rm -rf "$upkeep_lock" 2>/dev/null || true
-      if mkdir "$upkeep_lock" 2>/dev/null; then
-        printf '%s\n' "$$" > "$upkeep_lock/pid" 2>/dev/null || true
-        acquired=1
-      fi
-    fi
-    rmdir "$reap_lock" 2>/dev/null || true
-  fi
-  if [ "$acquired" != 1 ]; then
-    echo "upkeep: skipped (already running${lock_pid:+ pid=$lock_pid})"
+  if [ "$rc" -eq 75 ]; then
+    echo "upkeep: skipped (already running)"
     exit 0
   fi
-else
-  printf '%s\n' "$$" > "$upkeep_lock/pid" 2>/dev/null || true
+  exit "$rc"
 fi
-release_upkeep_lock() {
-  cur_pid=""
-  [ -f "$upkeep_lock/pid" ] && cur_pid=$(tr -dc '0-9' < "$upkeep_lock/pid" 2>/dev/null || true)
-  if [ -z "$cur_pid" ] || [ "$cur_pid" = "$$" ]; then
-    rm -rf "$upkeep_lock" 2>/dev/null || true
+
+# Re-check the 10m (below 25 GiB) / 60m cadence inside the lock before touching the stamp so
+# two starters that both saw an expired stamp outside the lock never run duplicate prunes back-to-back.
+upkeep_stamp="${UPKEEP_STAMP:-$upkeep_dir/.upkeep}"
+if [ "${UPKEEP_FORCE:-0}" != 1 ]; then
+  pre_free_kb=${UPKEEP_FREE_KB:-$(df -Pk / | awk 'NR==2 {print $4}')}
+  cadence_min=60
+  [ "${pre_free_kb:-0}" -lt 26214400 ] && cadence_min=10
+  if [ -n "$(find "$upkeep_stamp" -mmin "-$cadence_min" 2>/dev/null)" ]; then
+    echo "upkeep: skipped (ran within ${cadence_min}m)"
+    exit 0
   fi
-}
-trap 'release_upkeep_lock' EXIT
-trap 'release_upkeep_lock; exit 130' INT
-trap 'release_upkeep_lock; exit 143' TERM
-touch "${UPKEEP_STAMP:-$upkeep_dir/.upkeep}" 2>/dev/null || true
+fi
+touch "$upkeep_stamp" 2>/dev/null || true
 
 echo "disk before upkeep: $(df -h / | awk 'NR==2 {print $4 " free of " $2}')"
 
@@ -86,7 +70,55 @@ find "$HOME/Library/Caches/stillfail-native" -mindepth 2 -maxdepth 2 -type d -na
 if [ -f "$checkout/scripts/native.ts" ]; then
   node="$(sh "$checkout/scripts/node-here.sh" 2>/dev/null)/node"
   if [ -x "$node" ]; then
-    STILLFAIL_NATIVE_CACHE_MAX_BYTES=${STILLFAIL_NATIVE_CACHE_MAX_BYTES:-3221225472} "$node" "$checkout/scripts/native.ts" trim || true
+    STILLFAIL_NATIVE_CACHE_MAX_BYTES=${STILLFAIL_NATIVE_CACHE_MAX_BYTES:-2147483648} "$node" "$checkout/scripts/native.ts" trim || true
+  fi
+fi
+
+# Sync a running sccache server's max cache size when no Rust compile is active: sccache caches
+# SCCACHE_CACHE_SIZE at server start and ignores updated client env vars until restarted.
+sccache_bin="${UPKEEP_SCCACHE:-/opt/homebrew/bin/sccache}"
+sccache_max="${SCCACHE_CACHE_SIZE:-4G}"
+if [ -x "$sccache_bin" ] && [ -d "$upkeep_dir/sccache" ]; then
+  rust_busy="${UPKEEP_RUST_BUSY:-}"
+  if [ -z "$rust_busy" ]; then
+    if pgrep -x cargo >/dev/null 2>&1 || pgrep -x rustc >/dev/null 2>&1; then
+      rust_busy=1
+    else
+      rust_busy=0
+    fi
+  fi
+  if [ "$rust_busy" != 1 ]; then
+    sccache_running="${UPKEEP_SCCACHE_RUNNING:-}"
+    if [ -z "$sccache_running" ]; then
+      if pgrep -x sccache >/dev/null 2>&1; then sccache_running=1; else sccache_running=0; fi
+    fi
+    if [ "$sccache_running" = 1 ]; then
+      want_bytes=$(awk -v s="$sccache_max" 'BEGIN {
+        v = s + 0; u = s; sub(/^[0-9.]+/, "", u)
+        if (u == "T" || u == "TB" || u == "TiB") print int(v * 1099511627776)
+        else if (u == "G" || u == "GB" || u == "GiB") print int(v * 1073741824)
+        else if (u == "M" || u == "MB" || u == "MiB") print int(v * 1048576)
+        else if (u == "K" || u == "KB" || u == "KiB") print int(v * 1024)
+        else print int(v)
+      }')
+      cur_bytes=$(SCCACHE_DIR="$upkeep_dir/sccache" "$sccache_bin" --show-stats 2>/dev/null | awk '
+        /Max cache size/ {
+          v = $4 + 0; u = $5
+          if (u == "TiB" || u == "TB" || u == "T") print int(v * 1099511627776)
+          else if (u == "GiB" || u == "GB" || u == "G") print int(v * 1073741824)
+          else if (u == "MiB" || u == "MB" || u == "M") print int(v * 1048576)
+          else if (u == "KiB" || u == "KB" || u == "K") print int(v * 1024)
+          else print int(v)
+          exit
+        }
+      ' || true)
+      if [ -n "$want_bytes" ] && [ "$want_bytes" -gt 0 ] && [ -n "$cur_bytes" ] && [ "$cur_bytes" != "$want_bytes" ]; then
+        SCCACHE_DIR="$upkeep_dir/sccache" "$sccache_bin" --stop-server >/dev/null 2>&1 || true
+        SCCACHE_DIR="$upkeep_dir/sccache" SCCACHE_CACHE_SIZE="$sccache_max" "$sccache_bin" --start-server >/dev/null 2>&1 || true
+        new_max=$(SCCACHE_DIR="$upkeep_dir/sccache" "$sccache_bin" --show-stats 2>/dev/null | awk '/Max cache size/ {print $4, $5; exit}' || true)
+        echo "upkeep: reloaded idle sccache server (target=${sccache_max}${new_max:+, active=${new_max}})"
+      fi
+    fi
   fi
 fi
 
@@ -128,8 +160,8 @@ if [ -d "$HOME/.cache/pion" ]; then
   fi
   if [ -n "$pionc_bin" ] && [ -x "$pionc_bin" ]; then
     env -u PION_CACHE_DIR \
-      PION_CACHE_MAX_MB="${UPKEEP_PION_CACHE_MAX_MB:-1536}" \
-      PION_GIT_CACHE_MAX_MB="${UPKEEP_PION_GIT_CACHE_MAX_MB:-1024}" \
+      PION_CACHE_MAX_MB="${UPKEEP_PION_CACHE_MAX_MB:-1280}" \
+      PION_GIT_CACHE_MAX_MB="${UPKEEP_PION_GIT_CACHE_MAX_MB:-512}" \
       "$pionc_bin" cache prune >/dev/null 2>&1 || true
   fi
 fi
@@ -243,4 +275,8 @@ if [ "${UPKEEP_FORCE_DIAG:-0}" = 1 ] || { [ "${free_kb:-0}" -lt 26214400 ] && [ 
     [ -n "$mb" ] && [ "$mb" -ge 100 ] && sub_summary="${sub_summary} ${d#"$HOME"/}=${mb}MB"
   done
   if [ -n "$sub_summary" ]; then echo "upkeep low-disk subdirs:${sub_summary}"; fi
+  if [ -x "$sccache_bin" ] && pgrep -x sccache >/dev/null 2>&1; then
+    sc_max=$(SCCACHE_DIR="$upkeep_dir/sccache" "$sccache_bin" --show-stats 2>/dev/null | awk '/Max cache size/ {print $4, $5; exit}' || true)
+    [ -n "$sc_max" ] && echo "upkeep low-disk sccache: max=${sc_max}"
+  fi
 fi
