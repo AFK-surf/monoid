@@ -406,23 +406,27 @@ test "parity(adb-displays): continuous socket drain handles streaming frames, de
   debug_assert(station_sys::mkdir_p(dir), "mkdir drain tmp")
   let adb = dir + "/adb"
   let done_flag = dir + "/stream_done"
+  let release_flag = dir + "/stream_release"
 
-  // Video socket server streams 256 KiB of frames (proving continuous drain) then closes peer socket (EOF).
-  // Bind port 0 and announce the bound port via a ready file instead of TCP-probing, so no spurious probe
-  // socket triggers the 80 ms frame timer or emits an unhandled EPIPE that kills the server mid-test.
+  // Video socket server writes the initial handshake byte and holds the connection open until `release_flag`
+  // appears, then streams 256 KiB of frames (proving continuous drain) and closes the peer socket (EOF).
+  // Driving the stream/EOF via `release_flag` instead of a fixed timer ensures `open()` + refused-revoke
+  // assertions and the later `async_displays.open()` never race against an early EOF under CI load.
   let port_file = dir + "/phone_port"
   let node_code =
   "const fs=require('node:fs'),net=require('node:net');" +
   "const srv=net.createServer((s)=>{" +
   "  s.on('error',()=>{});" +
   "  s.write(Buffer.from([0]));" +
-  "  const t=setTimeout(()=>{" +
-  "    if(s.destroyed)return;" +
+  "  const iv=setInterval(()=>{" +
+  "    if(s.destroyed){clearInterval(iv);return;}" +
+  "    if(!fs.existsSync(process.argv[3]))return;" +
+  "    clearInterval(iv);" +
   "    const chunk=Buffer.alloc(32768, 0x41);" +
   "    for(let i=0;i<8;i++) s.write(chunk);" +
   "    s.end(()=>fs.writeFileSync(process.argv[2],'ok'));" +
-  "  }, 80);" +
-  "  s.on('close',()=>clearTimeout(t));" +
+  "  }, 10);" +
+  "  s.on('close',()=>clearInterval(iv));" +
   "});" +
   "srv.on('error',()=>{});" +
   "srv.listen(0,'127.0.0.1',()=>fs.writeFileSync(process.argv[1],String(srv.address().port)));"
@@ -430,7 +434,7 @@ test "parity(adb-displays): continuous socket drain handles streaming frames, de
     921001L,
     station_sys::SpawnOptions::{
       program: "node",
-      args: ["-e", node_code, port_file, done_flag],
+      args: ["-e", node_code, port_file, done_flag, release_flag],
       env: None,
       cwd: "",
       new_pgid: false,
@@ -588,7 +592,8 @@ test "parity(adb-displays): continuous socket drain handles streaming frames, de
   debug_assert(r_wrong_owner.recv() is Some(Err(_)), "wrong-owner revoke refused")
   debug_assert(revoked_side_effects == 0 && displays.has("g-phone-use"), "refused revokes have zero side effects on active display")
 
-  // Wait for peer to finish streaming 256 KiB and close socket -> drain loop detects EOF and removes held display!
+  // Trigger peer to stream 256 KiB and close socket -> drain loop detects EOF and removes held display!
+  debug_assert(station_sys::write_file_atomic(release_flag, "go".to_bytes()), "release video stream")
   let mut wait_eof = 0
   while wait_eof < 100 && displays.has("g-phone-use") {
     hd_sleep_ms(30)
@@ -597,6 +602,7 @@ test "parity(adb-displays): continuous socket drain handles streaming frames, de
   debug_assert(!displays.has("g-phone-use"), "peer EOF promptly removes held display")
   debug_assert(station_sys::read_file_strict(done_flag).is_ok(), "all 256 KiB drained without stalling")
   debug_assert(changed_events.length() == 2 && changed_events[1].0 == "ws-other", "changed fired again on peer EOF removal for ws-other")
+  let _ = station_sys::unlink(release_flag)
 
   // P1-1 (R3): Off-actor async_close removes held display & fires changed immediately without blocking on ADB.
   let async_dispatched : Array[DisplayCleanupJob] = []
@@ -633,6 +639,7 @@ test "parity(adb-displays): continuous socket drain handles streaming frames, de
   let _ = phone_srv.close()
   let _ = station_sys::unlink(port_file)
   let _ = station_sys::unlink(done_flag)
+  let _ = station_sys::unlink(release_flag)
   let _ = station_sys::unlink(adb)
   let _ = station_sys::rmdir(dir)
 }

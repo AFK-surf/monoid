@@ -225,3 +225,62 @@ test "parity(v13-turn-seq): open_schema_db migrates legacy v13 turns and stays n
   db2.close()
   v13_cleanup_db(path2)
 }
+
+fn v13_table_cols(db : sql_db::Db, table : String) -> Array[String] {
+  let rows = match db.all("SELECT name FROM pragma_table_info('" + table + "') ORDER BY name", []) {
+    Ok(rs) => rs
+    Err(e) => panic("pragma_table_info(" + table + "): " + e.message)
+  }
+  let out : Array[String] = []
+  for r in rows {
+    match sql_db::row_val(r, "name") {
+      Str(name) => out.push(name)
+      _ => ()
+    }
+  }
+  out
+}
+
+test "parity(v13-fast-path): open_schema_db on legacy v13 jobs and turns matches fresh Store::open columns" {
+  let ts = host_shim::wall_ms().to_string() + "-" + clock_monotonic_us().to_string()
+  let legacy_path = "/tmp/sf-v13-parity-legacy-" + ts + ".sqlite"
+  let fresh_path = "/tmp/sf-v13-parity-fresh-" + ts + ".sqlite"
+  v13_cleanup_db(legacy_path)
+  v13_cleanup_db(fresh_path)
+
+  let seed = match sql_db::Db::create(legacy_path, wait_ms=0) {
+    Ok(d) => d
+    Err(e) => panic("create legacy parity db: " + e.message)
+  }
+  debug_assert(seed.exec("PRAGMA user_version = 13").is_ok(), "set v13")
+  debug_assert(
+    seed.exec(
+      "CREATE TABLE jobs (id TEXT PRIMARY KEY, session_key TEXT NOT NULL, name TEXT NOT NULL, command TEXT NOT NULL, cwd TEXT NOT NULL, port INTEGER, token TEXT NOT NULL, state TEXT NOT NULL, pgid INTEGER, exit_code INTEGER, started_at INTEGER NOT NULL, ended_at INTEGER, restarts INTEGER NOT NULL DEFAULT 0, log TEXT NOT NULL, watch INTEGER NOT NULL DEFAULT 0, queued INTEGER, screen INTEGER, size TEXT, small INTEGER);" +
+      "CREATE TABLE turns (id TEXT PRIMARY KEY, session_key TEXT NOT NULL, kind TEXT NOT NULL, started_at INTEGER NOT NULL, ended_at INTEGER, outcome TEXT, detail TEXT, declared TEXT, wait_seconds INTEGER, wait_for TEXT, need TEXT, about_thread INTEGER, about_n INTEGER, about_ts TEXT, wait_watch INTEGER, profile TEXT, person TEXT, thread INTEGER);",
+    ).is_ok(),
+    "seed Node-baseline v13 jobs and turns",
+  )
+  seed.close()
+
+  debug_assert(open_schema_db(legacy_path, 1000L).is_ok(), "open_schema_db on legacy v13 db")
+  let fresh_store = match station_store::Store::open(fresh_path) {
+    Ok(s) => s
+    Err(e) => panic("Store::open fresh db: " + e.message)
+  }
+  let legacy_db = match sql_db::Db::attach(legacy_path, wait_ms=0) {
+    Ok(d) => d
+    Err(e) => panic("attach legacy db: " + e.message)
+  }
+  for tbl in ["jobs", "turns"] {
+    let want = v13_table_cols(fresh_store.db, tbl)
+    let got = v13_table_cols(legacy_db, tbl)
+    debug_assert(
+      got.join(",") == want.join(","),
+      "v13 fast path missing columns on " + tbl + ": got=[" + got.join(",") + "] want=[" + want.join(",") + "]",
+    )
+  }
+  legacy_db.close()
+  fresh_store.close()
+  v13_cleanup_db(legacy_path)
+  v13_cleanup_db(fresh_path)
+}
