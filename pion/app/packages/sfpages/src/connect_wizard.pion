@@ -28,8 +28,7 @@ fn connect_add_press(src : sfbase::Source, core : settings::Core, here : setting
 /// The platforms each station online offers a new connect on (the connects' `stationPlatforms`), by its address: one a
 /// core from before says nothing of offers Slack and Feishu, as its wizard would say.
 fn cw_platforms_of(core : settings::Core, here : settings::Here) -> (String) -> Array[String] {
-  let ask = connects_ask(here, false)
-  let by = settings::field((core.topic)(ask.0, ask.1).get().value, "stationPlatforms")
+  let by = settings::field(connects_topic_value(core, here), "stationPlatforms")
   fn(station : String) {
     match settings::field(by, station) {
       Some(codec::Json::Array(_)) => settings::strings(by, station)
@@ -114,8 +113,16 @@ fn connect_wizard_dialog(src : sfbase::Source, core : settings::Core, here : set
         nc_drop(core, f)
         sf::panel_back() |> ignore
       }
-      let back = fn() { nc_go(core, f, "back", out) }
       let first : signals::Signal[String] = signals::signal("")
+      // (its first step not come yet, or the core refused to open it: nothing of the core's to go back on, so back
+      // goes straight to where it was chosen)
+      let back = fn() {
+        if first.untracked() == "" {
+          out()
+        } else {
+          nc_go(core, f, "back", out)
+        }
+      }
       nc_open(core, f, "", p)
       sf::panel_go_nodes(name_of(place), nc_first_body(src, core, f, view, first, close, back), foot=nc_first_foot(core, f, view, first, close), back=back, left=fn() { nc_drop(core, f) }, live=fn() { nc_words_at(f, view, 0) })
     }

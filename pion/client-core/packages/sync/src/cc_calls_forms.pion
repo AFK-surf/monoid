@@ -460,7 +460,7 @@ fn ClientCore::call_connect_flow(self : ClientCore, _id : Int64, station : Strin
         Some(d) => d
         None => return Err(present::fm_invalid(i18n::tr(lang, "core-misc.connect.closed")))
       }
-      present::fm_flow_edit(d, patch, lang)?
+      present::fm_flow_edit(d, patch, self.forms_overview(station), lang)?
       self.forms_changed()
       self.forms_flow_view(station, form)
     }

@@ -945,3 +945,27 @@ test("a_platform_chosen_before_that_the_station_does_not_offer_falls_back_to_the
   v = flows.value(only);
   assert.deepEqual([v.step, v.platform, v.back], ["team", null, "close"]);
 });
+
+test("a_platform_picked_on_the_platform_step_a_chosen_one_fell_back_to_stays_on_it_until_gone_on", () => {
+  const s = store();
+  const flows = new ConnectFlows(s, () => undefined, () => {});
+  s.set(overview, { ok: { feishuRegistrations: [], slackTeams: [], profiles: [{ id: "p1" }], connects: [] } });
+  const topic: Topic = { topic: "connectFlow", station: "ws/st", form: "unoffered-picked" };
+  flows.open(topic, 1, { platform: "comma" });
+  assert.deepEqual([flows.value(topic).step, flows.value(topic).platform], ["platform", null]);
+  // (the platform's radio card picked, as the app says it: still the platform's step, Feishu's picked)
+  flows.edit(topic, 1, { platform: "feishu" });
+  let v = flows.value(topic);
+  assert.ok("ok" in conform("ConnectFlowView", v), JSON.stringify(conform("ConnectFlowView", v)));
+  assert.deepEqual([v.step, v.platform, v.presetPlatform, v.back], ["platform", "feishu", false, "close"]);
+  flows.go(topic, 1, "feishuBind");
+  v = flows.value(topic);
+  assert.deepEqual([v.step, v.platform, v.presetPlatform, v.back, v.number, v.total], ["feishuBind", "feishu", false, "platform", 2, 4]);
+  // A chosen platform the station offers keeps its own first step as a platform is said again.
+  s.set(overview, { ok: { feishuRegistrations: [], comma: true, slackTeams: [], profiles: [{ id: "p1" }], connects: [] } });
+  const offered: Topic = { topic: "connectFlow", station: "ws/st", form: "offered-picked" };
+  flows.open(offered, 1, { platform: "comma" });
+  flows.edit(offered, 1, { platform: "comma" });
+  v = flows.value(offered);
+  assert.deepEqual([v.step, v.platform, v.presetPlatform, v.back], ["commaBind", "comma", true, "close"]);
+});

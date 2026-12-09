@@ -4,13 +4,32 @@
 ///|
 /// 连接 at `w` wide (`platform` the host's), with Willow (`ws1/st1`) and Maple (`ws1/st2`) online as `online` says, the
 /// Hub to be added to where `hub`, the platforms each station offers (`offers`, none said: what a core from before
-/// says), the calls made of the core kept in `calls`.
-fn cw_tester(w : Double, online : Array[String], hub : Bool, offers : Array[(String, Array[String])], calls : Array[(String, codec::Json)], platform? : Int, h? : Double) -> ui::Tester {
+/// says), the calls made of the core kept in `calls`. `mine_only`: 连接 on 我的 as it opens, all of them never come;
+/// `open_answer`: how a station's wizard opening is answered (`"ok"` as the core does, `"never"` not yet, `"err"`
+/// refused).
+fn cw_tester(w : Double, online : Array[String], hub : Bool, offers : Array[(String, Array[String])], calls : Array[(String, codec::Json)], platform? : Int, h? : Double, mine_only? : Bool, open_answer? : String) -> ui::Tester {
   let platform = match platform { Some(v) => v, None => if w < 500.0 { 2 } else { 0 } }
   let h = match h { Some(v) => v, None => 900.0 }
-  setting_tester(.Connects(""), w, platform=platform, h=h, over=fn(s) {
+  let mine_only = match mine_only { Some(v) => v, None => false }
+  let open_answer = match open_answer { Some(v) => v, None => "ok" }
+  setting_tester(.Connects(""), w, platform=platform, h=h, ready=fn() {
+    if mine_only {
+      settings::connects_mine.v = true
+    }
+  }, over=fn(s) {
     sfbase::Source::{ ..s, topic_read: fn(name, params) {
       let got = s.topic(name, params).get().snapshot()
+      let all_of_them = match collections::ordered_map_get_mapkey(params, "mine") {
+        Some(codec::Json::False) => true
+        _ => false
+      }
+      if mine_only && name == "connects" && all_of_them {
+        return sfbase::Topic::{ ..got, value: None }
+      }
+      // (a wizard the core has not opened, or refused to: no flow of it, as the core says none)
+      if open_answer != "ok" && name == "connectFlow" {
+        return sfbase::Topic::{ ..got, value: None }
+      }
       match got.value {
         Some(codec::Json::Array(all)) if name == "stations" =>
         sfbase::Topic::{ ..got, value: Some(codec::Json::Array(collections::arr_map(all, fn(e) {
@@ -46,6 +65,13 @@ fn cw_tester(w : Double, online : Array[String], hub : Bool, offers : Array[(Str
       }
     }, call: fn(name, params, done) {
       calls.push((name, params))
+      if name == "connect.flow.open" && open_answer == "never" {
+        return
+      }
+      if name == "connect.flow.open" && open_answer == "err" {
+        done(Err(settings::obj([("message", settings::str("station unreachable"))])))
+        return
+      }
       (s.call)(name, params, done)
     } }
   })
@@ -253,5 +279,41 @@ test "connect wizard: every step fits at 320, 390 and 1280 wide and in English a
       if t.corner_faults() != [] || t.gap_faults() != [] { panic("where it runs geometry: " + where1) }
       sf::set_language(None)
     }
+  }
+}
+
+test "connect wizard: on 我的 as 连接 opened, all of them never read, the stations' platforms and the Hub are still known" {
+  let calls : Array[(String, codec::Json)] = []
+  let t = cw_tester(1280.0, ["ws1/st1"], true, [("ws1/st1", ["slack", "feishu", "weixin", "comma", "group"])], calls, mine_only=true)
+  if !settings::connects_mine.v { panic("连接 on 我的 as it opened") }
+  cw_add(t)
+  // (one station online: the platform first only where the Hub is known to be one place too)
+  if t.find(sf::t("web-pages.connects.wizard.platformLead")).is_none() { panic("the Hub known on 我的, the platform first: " + cw_words(t)) }
+  if cw_calls(calls, "connect.flow.open").length() != 0 { panic("the one station's wizard opened as if the Hub were none") }
+  for name in ["Comma", sf::t("web-pages.connect.group.name"), sf::t("web-pages.connect.weixin.name")] {
+    if t.find(name).is_none() { panic("Willow's " + name + " known on 我的: " + cw_words(t)) }
+  }
+  t.tap_text(sf::t("common.cancel"))
+  t.run_for(ui::move_most_ms)
+  settings::connects_mine.v = false
+}
+
+test "connect wizard: back from a station's wizard not answered yet, or refused, goes back to the platform and lets its draft go" {
+  for answer in ["never", "err"] {
+    let calls : Array[(String, codec::Json)] = []
+    let t = cw_tester(1280.0, ["ws1/st1", "ws1/st2"], false, [("ws1/st2", ["slack", "feishu", "comma"])], calls, open_answer=answer)
+    cw_add(t)
+    t.tap_text("Comma")
+    t.run_for(ui::move_most_ms)
+    cw_next(t)
+    if cw_calls(calls, "connect.flow.open").length() != 1 { panic("Maple's wizard asked to open (" + answer + ")") }
+    t.back()
+    t.run_for(ui::move_most_ms)
+    if t.find(sf::t("web-pages.connect.feishu.slackNote")).is_none() { panic("back to the platform (" + answer + "): " + cw_words(t)) }
+    if cw_calls(calls, "connect.flow.go").length() != 0 { panic("back asked of a wizard the core never opened (" + answer + ")") }
+    if cw_calls(calls, "connect.flow.drop").length() != 1 { panic("its draft let go of (" + answer + ")") }
+    t.tap_text(sf::t("common.cancel"))
+    t.run_for(ui::move_most_ms)
+    if sf::presenting() { panic("cancel closes the dialog (" + answer + ")") }
   }
 }

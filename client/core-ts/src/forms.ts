@@ -601,6 +601,15 @@ export class ConnectFlows {
       d.value.weixin ??= weixinBlank();
       if (typeof weixin.code === "string") Object.assign(d.value.weixin, { code: weixin.code, error: null });
     }
+    // (a platform picked on the platform's step shown for one chosen before it opened that the station does not offer,
+    // as value says: the platform's step it is, so the platform picked never lands on the one asked for's first step)
+    if (platform !== undefined && d.value.presetPlatform === true) {
+      const offered = present.connectPlatforms(this.#store.get({ topic: "overview", station: topic.station as string }) as J);
+      if (!offered.includes(d.value.platform) && d.value.step === PLATFORM_FIRST[str(d.value.platform)]) {
+        d.value.presetPlatform = false;
+        d.value.step = "platform";
+      }
+    }
     for (const field of ["team", "adding", "settings", "icon", "iconError", "config", "mode", "requireMention", "threads", "platform"]) if (get(patch, field) !== undefined) d.value[field] = patch[field];
     if (typeof get(patch, "config") === "string") d.value.config = patch.config.trim();
     this.#store.invalidate(topic);

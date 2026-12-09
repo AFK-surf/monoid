@@ -8,8 +8,7 @@ import "ui"
 import "view"
 
 fn hub_can_add(core : settings::Core, here : settings::Here) -> Bool {
-  let ask = connects_ask(here, false)
-  settings::flag((core.topic)(ask.0, ask.1).get().value, "hubCanManage")
+  settings::flag(connects_topic_value(core, here), "hubCanManage")
 }
 
 fn hub_input(v : view::View, field : ui::Field, title : String, secret : Bool = false) -> Unit {

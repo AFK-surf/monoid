@@ -250,6 +250,21 @@ fn connects_ask(here : settings::Here, mine : Bool) -> (String, collections::Ord
 }
 
 ///|
+/// What 连接 holds of its list as a new connect is pressed (the stations' platforms, whether the Hub may be added to):
+/// read for the filter it is on, else for the other where that one has not come (opened on 我的, all of them never asked).
+fn connects_topic_value(core : settings::Core, here : settings::Here) -> Option[codec::Json] {
+  let mine = settings::connects_mine.v
+  let ask = connects_ask(here, mine)
+  match (core.topic)(ask.0, ask.1).get().value {
+    Some(x) => Some(x)
+    None => {
+      let other = connects_ask(here, !mine)
+      (core.topic)(other.0, other.1).get().value
+    }
+  }
+}
+
+///|
 /// What connects_node's list (of station `only`, "" every station's) says it has read anew by, what its filter pressed
 /// asked handed to it (sfbase's switch_answered, shown_read).
 fn connects_shown_at(only : String) -> String {

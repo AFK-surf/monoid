@@ -645,3 +645,39 @@ test "forms parity: flow_preset_rebind says what the TypeScript core says" {
     ],
   )
 }
+
+test "forms parity: flow_preset_unoffered_picked says what the TypeScript core says" {
+  fp_check(
+    "flow_preset_unoffered_picked",
+    "{\"name\":\"flow_preset_unoffered_picked\",\"kind\":\"flow\",\"overview\":{\"feishuRegistrations\":[],\"slackTeams\":[{\"teamId\":\"T1\",\"name\":\"Acme\"}],\"profiles\":[{\"id\":\"p1\"}],\"connects\":[]},\"pick\":{\"value\":{\"model\":\"claude-opus-5-5\",\"runtime\":\"claude\",\"effort\":null,\"profiles\":[\"p1\"]},\"valueOption\":{\"model\":\"claude-opus-5-5\"},\"options\":[]},\"input\":{\"platform\":\"comma\"},\"steps\":[{\"view\":1},{\"edit\":{\"platform\":\"feishu\"}},{\"go\":\"feishuBind\"},{\"go\":\"back\"},{\"edit\":{\"platform\":\"slack\"}},{\"go\":\"team\"}]}",
+    [
+      "78fa2886f5e9367182124d9465d8ad8827856f6bce3db3b362e0e90257cf6733",
+      "2d79b3d0cdc3b8115eaaabb975d37623914cdcf697ae050bfa1a33ab475245b5",
+      "2d79b3d0cdc3b8115eaaabb975d37623914cdcf697ae050bfa1a33ab475245b5",
+      "78fa2886f5e9367182124d9465d8ad8827856f6bce3db3b362e0e90257cf6733",
+      "5ba056fb1345551320b101e71fe283727950df586c1eda0993da75ecd665e928",
+      "f80d3cae860302eed3559358aa900336ad501b72c2f5175a32fd9538757ae1fd",
+      "1cecbbd846334f744566dd958942628edcfe6b03a89d45c28f90753824537e95",
+      "f80d3cae860302eed3559358aa900336ad501b72c2f5175a32fd9538757ae1fd",
+      "5ba056fb1345551320b101e71fe283727950df586c1eda0993da75ecd665e928",
+      "78fa2886f5e9367182124d9465d8ad8827856f6bce3db3b362e0e90257cf6733",
+      "f4de40542618626dc9e7e01080fb5cfb4bfb587b86ea4aa216b8f8ec6d0b2bc5",
+      "f80d3cae860302eed3559358aa900336ad501b72c2f5175a32fd9538757ae1fd",
+      "2143ace0299308ee97df6529be515712747b077a8a886a1c1fcb44887f63fa0d",
+    ],
+  )
+}
+
+test "forms parity: flow_preset_offered_picked says what the TypeScript core says" {
+  fp_check(
+    "flow_preset_offered_picked",
+    "{\"name\":\"flow_preset_offered_picked\",\"kind\":\"flow\",\"overview\":{\"feishuRegistrations\":[],\"comma\":true,\"slackTeams\":[{\"teamId\":\"T1\",\"name\":\"Acme\"}],\"profiles\":[{\"id\":\"p1\"}],\"connects\":[]},\"pick\":{\"value\":{\"model\":\"claude-opus-5-5\",\"runtime\":\"claude\",\"effort\":null,\"profiles\":[\"p1\"]},\"valueOption\":{\"model\":\"claude-opus-5-5\"},\"options\":[]},\"input\":{\"platform\":\"comma\"},\"steps\":[{\"edit\":{\"platform\":\"comma\"}},{\"go\":\"back\"}]}",
+    [
+      "78fa2886f5e9367182124d9465d8ad8827856f6bce3db3b362e0e90257cf6733",
+      "78fa2886f5e9367182124d9465d8ad8827856f6bce3db3b362e0e90257cf6733",
+      "9239fe93e420fb7955cca25fea6c2c99472b2b23aa9883a6b0ca158830930feb",
+      "9d7f3f3ac356d1bd1669508d50551d2522974a0e85808934fb393dd955fb4fad",
+      "9239fe93e420fb7955cca25fea6c2c99472b2b23aa9883a6b0ca158830930feb",
+    ],
+  )
+}

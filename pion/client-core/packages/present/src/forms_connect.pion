@@ -807,7 +807,7 @@ fn fm_sorted_keys(v : base_codec::Json) -> Array[String] {
 
 /// `ConnectFlows.edit`: what is typed or picked, each field checked first (a wrong one refused, nothing of it taken
 /// past it).
-pub fn fm_flow_edit(d : FormFlow, patch : base_codec::Json, lang : String) -> Result[Unit, protocol::CoreError] {
+pub fn fm_flow_edit(d : FormFlow, patch : base_codec::Json, overview : base_codec::Json, lang : String) -> Result[Unit, protocol::CoreError] {
   if d.pending {
     return Err(fm_invalid(i18n::tr(lang, "core-misc.connect.busy")))
   }
@@ -947,6 +947,14 @@ pub fn fm_flow_edit(d : FormFlow, patch : base_codec::Json, lang : String) -> Re
       }
     }
     None => ()
+  }
+  // (a platform picked on the platform's step shown for one chosen before it opened that the station does not offer,
+  // as the view says: the platform's step it is, so the platform picked never lands on the one asked for's first step)
+  if cj_get(patch, "platform") is Some(_) && cj_true(d.value, "presetPlatform") {
+    let asked = match cj_text_of(cj_at(d.value, "platform")) { Some(p) => p; None => "" }
+    if !ch_has(connect_platforms(overview), asked) && fm_str(d.value, "step") == fm_platform_first(asked) {
+      d.value = cj_with(cj_with(d.value, "presetPlatform", base_codec::json_bool(false)), "step", base_codec::json_str("platform"))
+    }
   }
   let fields = ["team", "adding", "settings", "icon", "iconError", "config", "mode", "requireMention", "threads", "platform"]
   for i in 0..<fields.length() {
