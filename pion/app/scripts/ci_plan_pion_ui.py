@@ -16,7 +16,9 @@ emits `key=true|false` lines for `GITHUB_OUTPUT`:
   ui_win               pion-app-ui-windows-arm64 (STILLFAIL_CORE=ts ARM64 UI link; no client-core/base/rules, the plugins'
                        protocol and registry as ui_suites)
   client_core_test     pion-client-core-test (pion/client-core, pion/rules, pion/sched + what sched_plugin links, schema/perf/math-font parity)
-  client_core_contract pion-client-core-contract (live contract against cloud/src and station/src)
+  client_core_contract pion-client-core-contract (live contract against cloud/src and station/src; both cores fed one station)
+  fullstack            pion-app-pages-test's full-stack step (`pion/fullstack`: the app over the real core
+                       over the station's own store and reads), run where any of them changes
 
 Fail-open: `--all` sets every output to `true`. On branch pushes, any change to
 the workflow file or shared Pion toolchain bootstrap scripts also sets all
@@ -35,6 +37,7 @@ ALL_KEYS = (
     "ui_win",
     "client_core_test",
     "client_core_contract",
+    "fullstack",
 )
 
 ALL_TRIGGER_EXACT = frozenset({
@@ -56,6 +59,18 @@ CLIENT_CORE_PREFIXES = (
     "pion/rules/",
     "pion/plugin_registry/packages/plugin_registry/",
     "pion/plugin_sdk/packages/plugin_proto/",
+    # (the station's SQLite bridge, which the tests' real-SQLite shell `sqlite_shell` links)
+    "pion/station/packages/sqlite_ffi/",
+)
+
+# (the full-stack test (`pion/fullstack`) and the station's store and reads it runs the app over)
+FULLSTACK_PREFIXES = (
+    "pion/fullstack/",
+    "pion/station/packages/",
+    "pion/station-main/packages/station_store/",
+    "pion/station-main/packages/station_ops/",
+    "pion/station-main/packages/station_common/",
+    "pion/station-main/packages/station_sys/",
 )
 
 # (what of them the app's settings links itself, whatever the core: a plugin ask's card works out what a plugin may do)
@@ -71,9 +86,19 @@ CONTRACT_PREFIXES = (
     # (the TypeScript core's own database layer, which writes and reads the account databases the cross-core test
     # opens: `pion/client-core/test/ts-account-db.mjs`)
     "client/core-ts/src/db/",
+    # (the TypeScript core whole, its tests' station and what it reads beside it: both cores fed one station in
+    # `pion/client-core/test/parity-stateful.test.mjs`)
+    "client/core-ts/src/",
+    "client/i18n/",
+    "shared/",
+    "rules/js/",
 )
 
 CONTRACT_EXACT = frozenset({
+    "client/core-ts/test/station-fixture.ts",
+    "client/core-ts/test/helpers.ts",
+    "client/core-ts/package.json",
+    "client/core-ts/pnpm-lock.yaml",
     "station/src/agents/runtime.ts",
     "station/src/read/runtime-view.ts",
     "pion/station-host/host_sessions/src/runtime_compat.pion",
@@ -176,6 +201,9 @@ def plan_paths(paths: list[str], force_all: bool = False) -> dict[str, bool]:
             out["client_core_contract"] = True
         elif p.startswith(("client/core-ts/src/", "client/i18n/")):
             out["client_core_test"] = True
+
+        if p.startswith(("pion/ui/packages/", "pion/app/packages/")) or p in ("pion/app/pion.toml", "pion/app/pion.lock") or p.startswith(CLIENT_CORE_PREFIXES) or p.startswith(FULLSTACK_PREFIXES):
+            out["fullstack"] = True
 
         if p == ".node-version":
             out["client_core_test"] = True

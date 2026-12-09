@@ -852,7 +852,7 @@ fn ClientCore::with_chats_station(self : ClientCore, v : base_codec::Json, ws : 
   }
   out = present::cj_with(out, "members", members)
   // (what `ChatsView` declares and this list does not say, said as none: `conform.ts` of the topic's shape)
-  for field in ["groups", "trouble", "syncing", "interrupted", "projects", "projectsWritable"] {
+  for field in ["groups", "more", "trouble", "syncing", "interrupted", "projects", "projectsWritable"] {
     if base_codec::json_get(out, field).is_none() {
       out = present::cj_with(out, field, base_codec::Json::Null)
     }

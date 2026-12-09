@@ -458,7 +458,7 @@ pub fn ClientCore::new(
 ) -> ClientCore {
   let frame_outbox : outbox::FrameOutbox[CoreEvent] = outbox::FrameOutbox::new(on_frame_wake)
   // (the first station's transport says this core's build & capabilities as every one attached after it does: `station_build.pion`)
-  let build_said = BuildSaid::new(lang="zh")
+  let build_said = BuildSaid::new(lang="zh", key=Some(fn() -> String { base_codec::hex_encode(db.shell.random(16)) }))
   let reports = ClientReports::new(rt, db.shell)
   let transport = transport.with_build(build_said).with_reported_replies(station, reports, db.shell)
   let events = StationEvents::new(workspace, station, db, frame_outbox, transport)

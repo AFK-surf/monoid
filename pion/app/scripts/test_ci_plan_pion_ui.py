@@ -98,6 +98,7 @@ class PlanPionUiTest(unittest.TestCase):
                     "ui_win": False,
                     "client_core_test": True,
                     "client_core_contract": True,
+                    "fullstack": True,
                 },
                 msg=p,
             )
@@ -126,9 +127,19 @@ class PlanPionUiTest(unittest.TestCase):
                     "ui_win": True,
                     "client_core_test": False,
                     "client_core_contract": False,
+                    "fullstack": True,
                 },
                 msg=p,
             )
+
+    def test_station_reads_run_the_fullstack_step_alone(self) -> None:
+        # (the station's store and reads the app's full-stack test runs over: that step, nothing of the app's else)
+        for p in (
+            "pion/station/packages/readops_views/src/entries.pion",
+            "pion/station-main/packages/station_store/src/store.pion",
+            "pion/fullstack/packages/sffullstack/src/journeys_test.pion",
+        ):
+            self.assertEqual(plan_paths([p]), {k: (k == "fullstack") for k in ALL_KEYS}, msg=p)
 
     def test_sf_assets_data_also_runs_client_core_test(self) -> None:
         res = plan_paths(["pion/ui/packages/sf_assets_data/src/math_glyphs.pion"])
@@ -169,7 +180,7 @@ class PlanPionUiTest(unittest.TestCase):
         self.assertTrue(oldest_res["client_core_test"])
         self.assertFalse(oldest_res["ui_suites"])
 
-    def test_direct_and_transitive_core_ts_and_i18n_inputs_run_client_core_test(self) -> None:
+    def test_direct_and_transitive_core_ts_and_i18n_inputs_run_client_core_test_and_contract(self) -> None:
         patterns = load_workflow_push_paths()
         core_ts_inputs = (
             "client/core-ts/src/math-font.ts",
@@ -184,8 +195,12 @@ class PlanPionUiTest(unittest.TestCase):
         for p in core_ts_inputs:
             self.assertTrue(workflow_triggers_for(p, patterns), msg=f"outer push.paths missed {p}")
             res = plan_paths([p])
-            expected = {k: (k == "client_core_test") for k in ALL_KEYS}
+            # (and the contract job: its stateful parity runs the TypeScript core whole beside the Pion core)
+            expected = {k: (k in ("client_core_test", "client_core_contract")) for k in ALL_KEYS}
             self.assertEqual(res, expected, msg=p)
+        for p in ("client/core-ts/test/station-fixture.ts", "client/core-ts/pnpm-lock.yaml", "shared/moved-from.ts", "rules/js/rules.js"):
+            self.assertTrue(workflow_triggers_for(p, patterns), msg=f"outer push.paths missed {p}")
+            self.assertTrue(plan_paths([p])["client_core_contract"], msg=p)
 
         # The TypeScript core's database layer the cross-core test writes and reads with (ts-account-db.mjs) runs both.
         for p in (
@@ -243,6 +258,7 @@ class PlanPionUiTest(unittest.TestCase):
                 "ui_win": True,
                 "client_core_test": False,
                 "client_core_contract": True,
+                "fullstack": False,
             },
         )
 
@@ -294,6 +310,7 @@ class PlanPionUiTest(unittest.TestCase):
                 "ui_win": True,
                 "client_core_test": False,
                 "client_core_contract": False,
+                "fullstack": False,
             },
         )
 
@@ -312,7 +329,7 @@ class PlanPionUiTest(unittest.TestCase):
         res = plan_paths(["pion/app/packages/sfapp/src/home.pion", "client/core-ts/src/features.ts"])
         self.assertTrue(res["ui_suites"])
         self.assertTrue(res["client_core_test"])
-        self.assertFalse(res["client_core_contract"])
+        self.assertTrue(res["client_core_contract"])
 
     def test_every_workflow_push_path_is_covered(self) -> None:
         """Every path in `.github/workflows/pion-ui.yml` `on.push.paths` must enable at least one job."""

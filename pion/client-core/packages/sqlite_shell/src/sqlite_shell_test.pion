@@ -1,0 +1,59 @@
+import "base_codec"
+import "effect"
+import "sql"
+import "store"
+
+fn must(cond : Bool, what : String) -> Unit {
+  if !cond {
+    panic("sqlite_shell: " + what)
+  }
+}
+
+test "sql.* on real SQLite: values keep their storage class, constraints refuse, a statement with rows is refused by run" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  let db = match sql::Sql::open(s.sh, "a") { sql::SqlResult::Ok(d) => d; sql::SqlResult::Err(e) => panic(e.message) }
+  match db.exec("CREATE TABLE t (k TEXT PRIMARY KEY, n INTEGER, r REAL, b BLOB)") { sql::SqlResult::Ok(_) => (); sql::SqlResult::Err(e) => panic(e.message) }
+  let big = base_codec::json_int64(9007199254740993L)
+  match db.run("INSERT INTO t VALUES (?, ?, ?, ?)", [base_codec::json_str("x"), big, base_codec::json_num(1.5), base_codec::json_arr([base_codec::json_int(1), base_codec::json_int(255)])]) {
+    sql::SqlResult::Ok(n) => must(n == 1, "one row changed")
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  match db.run("INSERT INTO t VALUES (?, 1, 1, NULL)", [base_codec::json_str("x")]) {
+    sql::SqlResult::Ok(_) => panic("a duplicate key went in")
+    sql::SqlResult::Err(e) => must(e.message.contains("UNIQUE constraint failed"), e.message)
+  }
+  match db.all("SELECT k, n, r, b, typeof(n) FROM t") {
+    sql::SqlResult::Ok(rows) => {
+      must(rows.length() == 1, "one row")
+      must(base_codec::json_stringify(base_codec::json_arr(rows[0])) == "[\"x\",9007199254740993,1.5,[1,255],\"integer\"]", base_codec::json_stringify(base_codec::json_arr(rows[0])))
+    }
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  match db.run("SELECT 1", []) {
+    sql::SqlResult::Ok(_) => panic("run took a statement giving rows")
+    sql::SqlResult::Err(_) => ()
+  }
+  s.dispose()
+}
+
+test "a named database closed and opened again keeps what was written, until it is deleted" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  let h = match store::open_account_db(s.sh, "acct") { sql::SqlResult::Ok(h) => h; sql::SqlResult::Err(e) => panic(e.message) }
+  match h.db.run("INSERT INTO draft (station, chat, json) VALUES (?, ?, ?)", [base_codec::json_str("st"), base_codec::json_str("k"), base_codec::json_str("{}")]) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  h.db.close()
+  let h2 = match store::open_account_db(s.sh, "acct") { sql::SqlResult::Ok(h) => h; sql::SqlResult::Err(e) => panic(e.message) }
+  must(h2.found_version == store::schema_version(), "reopened at the schema's version: " + h2.found_version.to_string())
+  match h2.db.all("SELECT json FROM draft WHERE chat = ?", [base_codec::json_str("k")]) {
+    sql::SqlResult::Ok(rows) => must(rows.length() == 1, "the draft was kept")
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  h2.db.close()
+  match sql::delete_db(s.sh, "acct") { sql::SqlResult::Ok(_) => (); sql::SqlResult::Err(e) => panic(e.message) }
+  let h3 = match store::open_account_db(s.sh, "acct") { sql::SqlResult::Ok(h) => h; sql::SqlResult::Err(e) => panic(e.message) }
+  must(h3.found_version == 0, "a deleted database opens empty")
+  h3.db.close()
+  s.dispose()
+}
