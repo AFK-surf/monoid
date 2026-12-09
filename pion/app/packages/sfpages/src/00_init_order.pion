@@ -6731,9 +6731,6 @@ fn pl_station_slot() -> ui::Style {
   css_kept(659, "row gap=S1 align=ACenter")
 }
 
-// origin: profiles_list.mbt:1664:1:37:37
-let pl_meta_muted : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, color=.Muted, wrap=false)
-
 // origin: profiles_list.mbt:1668:1:41:41
 let pl_meta_muted_cut : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, color=.Muted, wrap=false, w=.Cut)
 
@@ -6783,14 +6780,6 @@ let pl_offer_note : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, colo
 
 // origin: profiles_list.mbt:1724:1:41:41
 let pl_offer_bad_note : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, color=.Danger, w=ui::Len::Full)
-
-// origin: profiles_list.mbt:1729:1:30:30
-fn pl_trouble() -> ui::Style {
-  css_kept(664, "w=Full gap=S0_5")
-}
-
-// origin: profiles_list.mbt:1734:1:34:34
-let pl_see_fix : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, color=.AccentText, wrap=false)
 
 // origin: profiles_list.mbt:1739:1:32:32
 fn pl_wait_room() -> ui::Style {
@@ -17633,7 +17622,7 @@ let su_name : ui::TextStyle = sw_name.then(ui::text_style(w=.Cut))
 let su_version : ui::TextStyle = sw_note
 
 fn su_first_line() -> ui::Style {
-  css_kept(1625, "row gap=S2_5 align=ACenter")
+  css_kept(664, "row gap=S2_5 align=ACenter")
 }
 
 // origin: station_updates.mbt:369:1:38:38
