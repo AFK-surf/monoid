@@ -139,7 +139,7 @@ pub fn archive_node(v : view::View, core : settings::Core, here : () -> settings
   sf::page_node(v, fn() { sf::t("android-misc.bar.place.archive") }, on_back=on_back, frame=frame, said?=said, width?=width, tips?=tips, near_foot=(1.5, more, ask_more), blocks, fn(b, key) {
     match key {
       "search" => archive_search_node(b, q, fn() { limit.set(archive_page_size) })
-      "filter" => archive_filter_node(b, filters, view, project, tag, fn() { limit.set(archive_page_size) }, call_filters=fn(q, off, lim, done) { archive_filters_ask(core.call, signals::untracked(fn() { here().workspace }), q, off, lim, done) })
+      "filter" => archive_filter_node(b, filters, view, project, tag, fn() { limit.set(archive_page_size) }, call_filters=fn(q, off, lim, ver, done) { archive_filters_ask(core.call, signals::untracked(fn() { here().workspace }), q, off, lim, ver, done) })
       "wait" =>
       sf::waiting_node(b, fn(s) { archive_sample_node(s, core) }, error=fn() {
         match (view(), read().error) {
@@ -348,13 +348,15 @@ fn archive_filter_on(k : String, project : Option[String], tag : Option[String])
 
 ///|
 /// Ask the core's on-demand `archive.filters` call for a workspace's archived projects & tags (`q` search, `offset`/`limit`
-/// pagination), so the 更多… picker reaches item #201+ without inflating the `archive` topic payload.
+/// pagination, optional `version` snapshot tag), so the 更多… picker reaches item #201+ without inflating the `archive`
+/// topic payload and cleanly resets pagination when archive sync updates filter counts.
 pub fn archive_filters_ask(
   call : (String, codec::Json, (Result[codec::Json, codec::Json]) -> Unit) -> Unit,
   ws : String,
   q : String,
   offset : Int,
   limit : Int,
+  version : String,
   done : (Result[codec::Json, codec::Json]) -> Unit,
 ) -> Unit {
   let p : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([
@@ -364,6 +366,9 @@ pub fn archive_filters_ask(
   ])
   if q != "" {
     p.set("q", codec::Json::String(q))
+  }
+  if version != "" {
+    p.set("version", codec::Json::String(version))
   }
   call("archive.filters", codec::Json::Object(p), done)
 }
@@ -401,7 +406,7 @@ fn archive_filter_more_panel(
   project : signals::Signal[Option[String]],
   tag : signals::Signal[Option[String]],
   asked_again : () -> Unit,
-  call_filters : (String, Int, Int, (Result[codec::Json, codec::Json]) -> Unit) -> Unit,
+  call_filters : (String, Int, Int, String, (Result[codec::Json, codec::Json]) -> Unit) -> Unit,
 ) -> Unit {
   sf::panel_nodes(sf::t("web-pages.archive.filterTitle"), w=280.0, from=.Node(slot), fn(panel, close) {
     let line = ui::Field::new()
@@ -409,6 +414,7 @@ fn archive_filter_more_panel(
     let has_more : signals::Signal[Bool] = signals::signal(false)
     let loading : signals::Signal[Bool] = signals::signal(true)
     let req_seq : signals::Ref[Int] = signals::ref_new(0)
+    let snap_ver : signals::Ref[String] = signals::ref_new("")
     let fallback = fn(q : String) -> Array[(String, String, Int)] {
       let ql = utf16::to_lower(q)
       let out : Array[(String, String, Int)] = []
@@ -424,12 +430,18 @@ fn archive_filter_more_panel(
       req_seq.v += 1
       let seq = req_seq.v
       loading.set(true)
-      call_filters(q, off, 50, fn(res) {
+      let send_ver = if append { snap_ver.v } else { "" }
+      call_filters(q, off, 50, send_ver, fn(res) {
         if req_seq.v != seq { return }
         match res {
           Ok(j) => {
             let page = archive_filter_items_of(j)
-            if append {
+            let next_ver = settings::text(Some(j), "version")
+            if next_ver != "" {
+              snap_ver.v = next_ver
+            }
+            let did_reset = settings::flag(Some(j), "reset")
+            if append && !did_reset {
               let next = rows.untracked().copy()
               let seen : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
               for e in next { seen.set(e.0, true) }
@@ -516,7 +528,7 @@ fn archive_filter_more_panel(
 /// than the page, as the list's filter's quick picks are (@sf.filter_toggle_chip_node): its projects then 未分类, then
 /// its tags, the one picked of each lit; pressed again it is let go. 更多… where it has more than it shows: opens an
 /// on-demand searchable, paginated picker (`archive.filters`) when `call_filters` is given, else `sf::pick`.
-pub fn archive_filter_node(parent : view::View, keys : () -> Array[String], v : () -> Option[codec::Json], project : signals::Signal[Option[String]], tag : signals::Signal[Option[String]], asked_again : () -> Unit, style? : () -> ui::Style, call_filters? : (String, Int, Int, (Result[codec::Json, codec::Json]) -> Unit) -> Unit) -> Unit {
+pub fn archive_filter_node(parent : view::View, keys : () -> Array[String], v : () -> Option[codec::Json], project : signals::Signal[Option[String]], tag : signals::Signal[Option[String]], asked_again : () -> Unit, style? : () -> ui::Style, call_filters? : (String, Int, Int, String, (Result[codec::Json, codec::Json]) -> Unit) -> Unit) -> Unit {
   // (`style`: its box's, where it stands not on the page's: the sidebar's list's line)
   let style = match style { Some(f) => f, None => fn() { archive_search_page() } }
   parent.box(fn(page) {

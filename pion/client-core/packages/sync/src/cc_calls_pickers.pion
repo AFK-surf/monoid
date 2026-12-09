@@ -106,7 +106,7 @@ fn pk_num_of(v : Option[base_codec::Json]) -> Option[Double] {
   }
 }
 
-/// `archive.filters {scope, q?, limit?, offset?}`: on-demand bounded query over cached per-station archived
+/// `archive.filters {scope, q?, limit?, offset?, version?}`: on-demand bounded query over cached per-station archived
 /// project & tag counts (`archive.ts` `archiveFiltersQuery`).
 fn ClientCore::picker_archive_filters(self : ClientCore, params : base_codec::Json) -> Result[base_codec::Json, protocol::CoreError] {
   let p = read_params(self.lang, params, [
@@ -114,6 +114,7 @@ fn ClientCore::picker_archive_filters(self : ClientCore, params : base_codec::Js
     param("q", ParamKind::Str, ParamMode::Opt),
     param("limit", ParamKind::U64, ParamMode::Opt),
     param("offset", ParamKind::U64, ParamMode::Opt),
+    param("version", ParamKind::Str, ParamMode::Opt),
   ])?
   let ws_scope = match p.get("scope") {
     Some(base_codec::Json::Str(s)) => s
@@ -131,6 +132,10 @@ fn ClientCore::picker_archive_filters(self : ClientCore, params : base_codec::Js
     Some(base_codec::Json::Num(n, _)) => n.to_int()
     _ => 0
   }
+  let version = match p.get("version") {
+    Some(base_codec::Json::Str(s)) => s
+    _ => ""
+  }
   let briefs = self.confirmed_station_briefs(ws_scope, is_online=self.choose.online)
   let read : Array[views::StationBrief] = []
   for b in briefs {
@@ -142,7 +147,7 @@ fn ClientCore::picker_archive_filters(self : ClientCore, params : base_codec::Js
       read.push(b)
     }
   }
-  match views::project_archive_filters(self.db, read, filters_cache=Some(self.rows_memo.archive_filters), query=q, limit=limit, offset=offset) {
+  match views::project_archive_filters(self.db, read, filters_cache=Some(self.rows_memo.archive_filters), query=q, limit=limit, offset=offset, lang=self.lang, version=version) {
     sql::SqlResult::Ok(j) => Ok(j)
     sql::SqlResult::Err(e) => Err(protocol::CoreError::{ code: "sql_error", message: e.to_string() })
   }

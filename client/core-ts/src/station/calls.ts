@@ -300,7 +300,7 @@ export function install(): void {
   };
   handlers.archiveFilters = (inner, call) => {
     const c = call as Extract<Call, { kind: "archiveFilters" }>;
-    return Effect.sync(() => inner.views.archiveFilters(c.scope, c.q, c.limit, c.offset));
+    return Effect.sync(() => inner.views.archiveFilters(c.scope, c.q, c.limit, c.offset, c.version));
   };
   handlers.chatSaidMine = (inner, call) => {
     const c = call as Extract<Call, { kind: "chatSaidMine" }>;

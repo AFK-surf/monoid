@@ -209,15 +209,15 @@ export function archive(views: Views, local: Local, scope: string, host: Host, q
         for (const r of counted) total += Number(r[0]);
       }
     } else if (needle) {
-      const [p1, p2, p3] = needle && !filtered ? archiveLikePatterns(words) : ["", "", ""];
+      const [p1, p2, p3] = archiveLikePatterns(words);
       for (const station of read) {
         const seenIds = new Set<string>();
         const seenThreads = new Set<number>();
         const rows = !filtered
           ? data.chatCounted(CHAT_READS.stationArchivedSearch, { station, threads, sessions, p1, p2, p3, limit: -1 })
           : filter.tag !== undefined
-            ? data.chatCounted(CHAT_READS.stationArchivedTag, { station, threads, sessions, project: filter.project, tag: filter.tag, limit: -1 })
-            : data.chatCounted(CHAT_READS.stationArchivedProject, { station, threads, sessions, project: filter.project, limit: -1 });
+            ? data.chatCounted(CHAT_READS.stationArchivedTag, { station, threads, sessions, project: filter.project, tag: filter.tag, p1, p2, p3, limit: -1 })
+            : data.chatCounted(CHAT_READS.stationArchivedProject, { station, threads, sessions, project: filter.project, p1, p2, p3, limit: -1 });
         for (const f of rows) {
           const [st, , id, at, session, thread, title, lastLine, by, alone, ord] = f;
           const sid = String(id);
@@ -226,7 +226,8 @@ export function archive(views: Views, local: Local, scope: string, host: Host, q
           put(String(st), sid, Number(at), text(session), thread, text(title), text(lastLine), by, alone === 1, Number(ord));
         }
         // Remote `stationSearch` message hits may match an older message absent from `title`/`last.text`: fetch any
-        // not already returned above by primary key `(station, archived, id)` or `chat_thread`.
+        // not already returned above by primary key `(station, archived, id)` or `chat_thread`, constrained by the
+        // active `project`/`tag` filter so hits never leak outside the selected scope.
         const hits = hitsOf.get(station);
         if (hits !== undefined && hits.size > 0 && p1 !== "") {
           const missIds: string[] = [];
@@ -238,10 +239,24 @@ export function archive(views: Views, local: Local, scope: string, host: Host, q
               if (!seenThreads.has(k)) missThreads.push(k);
             }
           }
+          const matchesMissFilter = (projCol: J, tagsCol: J): boolean => {
+            if (filter.project !== undefined && (typeof projCol === "string" ? projCol : "") !== filter.project) return false;
+            if (filter.tag !== undefined) {
+              if (typeof tagsCol !== "string") return false;
+              try {
+                const parsed = JSON.parse(tagsCol);
+                if (!Array.isArray(parsed) || !parsed.includes(filter.tag)) return false;
+              } catch {
+                return false;
+              }
+            }
+            return true;
+          };
           if (missIds.length > 0) {
             missIds.sort();
             for (const f of data.chatCounted(CHAT_READS.stationArchivedByIds, { station, ids: missIds, threads, sessions })) {
-              const [st, , id, at, session, thread, title, lastLine, by, alone, ord] = f;
+              const [st, , id, at, session, thread, title, lastLine, by, alone, ord, projCol, tagsCol] = f;
+              if (!matchesMissFilter(projCol, tagsCol)) continue;
               const sid = String(id);
               if (seenIds.has(sid)) continue;
               seenIds.add(sid);
@@ -254,7 +269,8 @@ export function archive(views: Views, local: Local, scope: string, host: Host, q
             if (remThreads.length > 0) {
               remThreads.sort((a, b) => a - b);
               for (const f of data.chatCounted(CHAT_READS.stationArchivedByThreads, { station, threadIds: remThreads, threads, sessions })) {
-                const [st, , id, at, session, thread, title, lastLine, by, alone, ord] = f;
+                const [st, , id, at, session, thread, title, lastLine, by, alone, ord, projCol, tagsCol] = f;
+                if (!matchesMissFilter(projCol, tagsCol)) continue;
                 const sid = String(id);
                 if (seenIds.has(sid)) continue;
                 seenIds.add(sid);
@@ -337,25 +353,40 @@ export const ARCHIVE_FILTERS_PAGE_MAX = 100;
 
 export type ArchiveFilterItem = { kind: "project" | "unclassified" | "tag"; name: string; count: number };
 
-/// Collect ranked archived projects, unclassified count, and tags across `read` stations using per-station cached counts.
-function collectArchiveFilters(views: Views, read: readonly string[]): { projects: [string, number][]; unclassified: number; tags: [string, number][] } {
+/// Compare strings by Unicode code point order, matching Pion's native UTF-8 byte order (avoiding UTF-16 surrogate
+/// vs BMP ordering differences such as `"📦"` U+1F4E6 vs `"Ａ"` U+FF21).
+function compareCodePoints(a: string, b: string): number {
+  let i = 0;
+  while (i < a.length && i < b.length) {
+    const ca = a.codePointAt(i)!;
+    const cb = b.codePointAt(i)!;
+    if (ca !== cb) return ca - cb;
+    i += ca > 0xffff ? 2 : 1;
+  }
+  return a.length - b.length;
+}
+
+/// Collect ranked archived projects, unclassified count, tags, and snapshot version across `read` stations using
+/// per-station cached counts (`Data.archiveFiltersOf`, shared with `archive.filters`).
+function collectArchiveFilters(views: Views, read: readonly string[]): { projects: [string, number][]; unclassified: number; tags: [string, number][]; version: string } {
   const projects = new Map<string, number>();
   const tags = new Map<string, number>();
+  const revs: string[] = [];
   for (const station of read) {
-    for (const r of views.data.chatCounted(CHAT_READS.stationArchivedProjects, { station })) {
-      const name = String(r[0] ?? "");
-      projects.set(name, (projects.get(name) ?? 0) + Number(r[1]));
+    const st = views.data.archiveFiltersOf(station);
+    revs.push(`${station}@${st.rev}`);
+    for (const [name, n] of st.projects) {
+      projects.set(name, (projects.get(name) ?? 0) + n);
     }
-    for (const r of views.data.chatCounted(CHAT_READS.stationArchivedTags, { station })) {
-      const name = String(r[0] ?? "");
-      if (name !== "") tags.set(name, (tags.get(name) ?? 0) + Number(r[1]));
+    for (const [name, n] of st.tags) {
+      if (name !== "") tags.set(name, (tags.get(name) ?? 0) + n);
     }
   }
-  const byRank = (a: [string, number], b: [string, number]) => b[1] - a[1] || (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0);
+  const byRank = (a: [string, number], b: [string, number]) => b[1] - a[1] || compareCodePoints(a[0], b[0]);
   const unclassified = projects.get("") ?? 0;
   const named = [...projects.entries()].filter(([name]) => name !== "").sort(byRank);
   const tagged = [...tags.entries()].sort(byRank);
-  return { projects: named, unclassified, tags: tagged };
+  return { projects: named, unclassified, tags: tagged, version: revs.join(",") };
 }
 
 /// What the archive's filter offers on the `archive` topic (`projects`, `unclassified`, `tags`, `moreFilters`): only
@@ -375,16 +406,17 @@ export function archiveFilters(views: Views, read: readonly string[]): { project
   };
 }
 
-/// On-demand bounded query (`archive.filters { scope, q?, limit?, offset? }`) over the workspace's cached per-station
-/// archived project/tag counts: supports live search and pagination so pickers can reach item #201+ without inflating
-/// the `archive` topic payload.
+/// On-demand bounded query (`archive.filters { scope, q?, limit?, offset?, version? }`) over the workspace's cached
+/// per-station archived project/tag counts: supports live search, localized unclassified matching, and snapshot-versioned
+/// pagination (returning `reset: true` from offset 0 when archive sync changed counts between pages).
 export function archiveFiltersQuery(
   views: Views,
   scope: string,
   q = "",
   limit = ARCHIVE_FILTERS_PAGE_DEFAULT,
   offset = 0,
-): { items: ArchiveFilterItem[]; total: number; more: boolean } {
+  version = "",
+): { items: ArchiveFilterItem[]; total: number; more: boolean; version: string; reset?: boolean } {
   const stations = views.stations(scope) ?? [];
   const read: string[] = [];
   for (const s of stations) {
@@ -395,12 +427,13 @@ export function archiveFiltersQuery(
       read.push(s.address);
     }
   }
-  const { projects: named, unclassified, tags: tagged } = collectArchiveFilters(views, read);
+  const { projects: named, unclassified, tags: tagged, version: curVersion } = collectArchiveFilters(views, read);
   const all: ArchiveFilterItem[] = [];
   for (const [name, count] of named) all.push({ kind: "project", name, count });
   if (named.length > 0 && unclassified > 0) all.push({ kind: "unclassified", name: "", count: unclassified });
   for (const [name, count] of tagged) all.push({ kind: "tag", name, count });
   const words = q.trim().toLowerCase().split(/\s+/).filter((w) => w !== "");
+  const unclassifiedLabel = t("core-views.projects.unclassified").toLowerCase();
   const matched =
     words.length === 0
       ? all
@@ -417,12 +450,16 @@ export function archiveFiltersQuery(
               return stripped === "" || lower.includes(stripped) || hash.includes(w);
             });
           }
-          return words.every((w) => "unclassified".includes(w));
+          return words.every((w) => "unclassified".includes(w) || unclassifiedLabel.includes(w));
         });
   const lim = Math.max(1, Math.min(ARCHIVE_FILTERS_PAGE_MAX, Math.floor(limit)));
   const off = Math.max(0, Math.floor(offset));
+  if (off > 0 && version !== "" && version !== curVersion) {
+    const items = matched.slice(0, lim);
+    return { items, total: matched.length, more: items.length < matched.length, version: curVersion, reset: true };
+  }
   const items = matched.slice(off, off + lim);
-  return { items, total: matched.length, more: off + items.length < matched.length };
+  return { items, total: matched.length, more: off + items.length < matched.length, version: curVersion };
 }
 
 /// What the archive page says over its list: of an empty or still coming list first (no station reached and none

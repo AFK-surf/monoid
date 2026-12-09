@@ -171,3 +171,141 @@ test "P2-3 whitebox: archive_filters cache skips repeated GROUP BY and invalidat
   let items4 = present::cj_arr(f4, "items")
   xs_must(items4.length() == 2 && j_int(items4[0], "count") == 1, "restored count updated back to 1")
 }
+
+test "R3 P2-1 whitebox: archive.filters version resets pagination when second batch lifts P51 to #1" {
+  let rt = effect::Runtime::new()
+  let st = XsStation::new()
+  let core = xs_core(rt, st)
+  let addr = OPS_WS + "/st1"
+  let briefs = core.confirmed_station_briefs(OPS_WS, is_online=Some(fn(_ : String) -> Bool { true }))
+  xs_must(briefs.length() == 1, "expected 1 station brief")
+
+  // Batch 1: 51 projects P01..P51 each with count 1.
+  let state_projects : Array[(String, Int)] = []
+  for i in 1..<52 {
+    let p = if i < 10 { "P0" + i.to_string() } else { "P" + i.to_string() }
+    state_projects.push((p, 1))
+  }
+  let sh = shell::Shell::stood_in(
+    rt,
+    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      if op == "sql.open" {
+        return shell::AskResult::Ok(base_codec::json_obj([("id", base_codec::json_int(1))]))
+      }
+      if op == "sql.all" {
+        let q = j_str(args, "sql")
+        if q.contains("GROUP BY coalesce(c.project, '')") {
+          let rows : Array[base_codec::Json] = []
+          for p in state_projects {
+            rows.push(base_codec::json_arr([base_codec::json_str(p.0), base_codec::json_int(p.1)]))
+          }
+          return shell::AskResult::Ok(base_codec::json_arr(rows))
+        }
+        return shell::AskResult::Ok(base_codec::json_arr([]))
+      }
+      shell::AskResult::Ok(base_codec::json_obj([]))
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let fdb = match sql::Sql::open(sh, "r3-p2-1-ver") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(_) => panic("open failed")
+  }
+
+  // Page 1 returns P01..P50 with snapshot version v1.
+  let p1 = match views::project_archive_filters(fdb, briefs, filters_cache=Some(core.rows_memo.archive_filters), limit=50, offset=0) {
+    sql::SqlResult::Ok(j) => j
+    sql::SqlResult::Err(e) => panic(e.to_string())
+  }
+  let v1 = j_str(p1, "version")
+  xs_must(present::cj_arr(p1, "items").length() == 50 && v1.length() > 0, "page 1 has 50 items and version")
+
+  // Second archive batch lifts P51 to count=2 (rank 0) and invalidates the station filter cache.
+  state_projects[50] = ("P51", 2)
+  core.rows_memo.invalidate_station(addr)
+
+  // Page 2 with stale v1 must reset from offset 0 with P51 first and new version v2.
+  let p2 = match views::project_archive_filters(fdb, briefs, filters_cache=Some(core.rows_memo.archive_filters), limit=50, offset=50, version=v1) {
+    sql::SqlResult::Ok(j) => j
+    sql::SqlResult::Err(e) => panic(e.to_string())
+  }
+  let v2 = j_str(p2, "version")
+  let items2 = present::cj_arr(p2, "items")
+  xs_must(present::cj_bool(p2, "reset").unwrap_or(false) && v2 != v1, "stale version must trigger reset with new version")
+  xs_must(items2.length() == 50 && j_str(items2[0], "name") == "P51" && j_int(items2[0], "count") == 2, "P51 lifted to rank 0")
+  xs_must(present::cj_bool(p2, "more").unwrap_or(false), "more remains true after reset page")
+
+  // Page 3 with fresh v2 fetches the remaining 1 item so all 51 unique projects are collected.
+  let p3 = match views::project_archive_filters(fdb, briefs, filters_cache=Some(core.rows_memo.archive_filters), limit=50, offset=50, version=v2) {
+    sql::SqlResult::Ok(j) => j
+    sql::SqlResult::Err(e) => panic(e.to_string())
+  }
+  let items3 = present::cj_arr(p3, "items")
+  xs_must(!present::cj_bool(p3, "reset").unwrap_or(false) && !present::cj_bool(p3, "more").unwrap_or(false) && items3.length() == 1, "final page has remaining 1 item")
+  let seen : Map[String, Bool] = Map::new()
+  for it in items2 { seen.set(j_str(it, "name"), true) }
+  for it in items3 { seen.set(j_str(it, "name"), true) }
+  xs_must(seen.length() == 51 && seen.get("P51").unwrap_or(false) && seen.get("P50").unwrap_or(false), "all 51 unique projects collected")
+}
+
+test "R3 P2-2 whitebox: archive_found_rows constrains remote message hits to active project and tag" {
+  let rt = effect::Runtime::new()
+  let seen_sql : Array[String] = []
+  let sh = shell::Shell::stood_in(
+    rt,
+    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      if op == "sql.open" {
+        return shell::AskResult::Ok(base_codec::json_obj([("id", base_codec::json_int(1))]))
+      }
+      if op == "sql.all" {
+        let q = j_str(args, "sql")
+        seen_sql.push(q)
+        if q.contains("chat_station_archive_project") {
+          return shell::AskResult::Ok(base_codec::json_arr([
+            base_codec::json_arr([
+              base_codec::json_str("m2500"), base_codec::json_int(12500), base_codec::json_int64(1000L),
+              base_codec::json_str("m2500"), base_codec::json_str("Target needle-r3"),
+              base_codec::json_null(), base_codec::json_str("manual"), base_codec::json_int(0), base_codec::json_num(2500.0),
+            ]),
+          ]))
+        }
+        if q.contains("json_each(?2)") {
+          // Verify SQL carries project and tag constraints for remote hit recovery.
+          xs_must(q.contains("coalesce(c.project, '') = ?4") && q.contains("FROM chat_tag AS g"), "remote miss lookup must filter by project and tag")
+          return shell::AskResult::Ok(base_codec::json_arr([
+            base_codec::json_arr([
+              base_codec::json_str("m10"), base_codec::json_int(10010), base_codec::json_int64(2000L),
+              base_codec::json_str("m10"), base_codec::json_str("Older chat"),
+              base_codec::json_null(), base_codec::json_str("manual"), base_codec::json_int(0), base_codec::json_num(10.0),
+            ]),
+          ]))
+        }
+        return shell::AskResult::Ok(base_codec::json_arr([]))
+      }
+      shell::AskResult::Ok(base_codec::json_obj([]))
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let fdb = match sql::Sql::open(sh, "r3-p2-2-remote") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(_) => panic("open failed")
+  }
+  let st = XsStation::new()
+  let core = xs_core(rt, st)
+  let briefs = core.confirmed_station_briefs(OPS_WS, is_online=Some(fn(_ : String) -> Bool { true }))
+  let hits : Map[String, String] = Map::new()
+  hits.set("c:m10", "deep message contains needle-r3")
+  hits.set("c:other-proj", "other project needle-r3")
+  let res = match views::project_archive(
+    fdb, OPS_WS, briefs, 5000L,
+    query="needle-r3", limit=10,
+    hits_of=fn(_) { Some(hits) },
+    project=Some("monoid"),
+  ) {
+    sql::SqlResult::Ok(j) => j
+    sql::SqlResult::Err(e) => panic(e.to_string())
+  }
+  xs_must(j_int(res, "total") == 2, "expected both title hit m2500 and remote hit m10")
+}

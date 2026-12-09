@@ -7015,8 +7015,8 @@ export class Views implements Owner {
   /// The rows of a chat's outline for `seqs` and external `keys` (`chat.outline.rows`): each a person's message as the
   /// outline shows it (who, when, its first words on a line cut to `OUTLINE_WORDS`, plus `place` for external items),
   /// read from what the device holds (it asks nothing).
-  archiveFilters(scope: string, q = "", limit = 50, offset = 0): J {
-    return archiveFiltersQuery(this, scope, q, limit, offset);
+  archiveFilters(scope: string, q = "", limit = 50, offset = 0, version = ""): J {
+    return archiveFiltersQuery(this, scope, q, limit, offset, version);
   }
 
   outlineRows(station: string, id: number, seqs: readonly number[], keys: readonly string[] = []): J {

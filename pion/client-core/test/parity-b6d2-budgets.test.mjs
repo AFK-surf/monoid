@@ -2099,6 +2099,74 @@ test("P2-4: Pion outside search filters non-title station-name hits (>256 chats)
   } finally { sql.close(); }
 });
 
+test("R3 P2-2: Pion filtered archive search pushes SQL LIKE (returns 1 of 3000 rows) and scopes remote message hits", async () => {
+  const { sql } = await listFixture("archive-r3-p2-2", ["maple"], 0, 10);
+  try {
+    const put = sql.raw.prepare("INSERT INTO chat(station,archived,id,ord,thread,session,title,archived_mark,archived_at,project,json) VALUES (?,1,?,?,?,?,?,1,?,?,?)");
+    sql.exec("BEGIN");
+    for (let i = 0; i < 3000; i++) {
+      const id = "m" + i;
+      const title = i === 2500 ? "Target needle-r3 title" : "Ordinary archived chat " + i;
+      put.run(station, id, i, 50_000 + i, id, title, now - i * 1000, "monoid",
+        JSON.stringify({ title, project: "monoid", tags: i === 2500 || i === 10 ? ["ops"] : ["common"], archived: { at: now - i * 1000, by: "manual" } }));
+    }
+    put.run(station, "other-proj", 3001, 99001, "other-proj", "Unrelated title", now + 5000, "other",
+      JSON.stringify({ title: "Unrelated title", project: "other", tags: ["ops"], archived: { at: now + 5000, by: "manual" } }));
+    sql.exec("COMMIT");
+
+    const projectSqlRows = [];
+    const host = { ...sql, all(q, args) {
+      const out = sql.all(q, args);
+      if (q.includes("chat_station_archive_project") && q.includes("LIKE")) projectSqlRows.push(out.length);
+      return out;
+    } };
+    const res = (await pion.call(host, "core.wire", { msg: { id: 161, subscribe: { topic: "archive", scope: workspace, project: "monoid", q: "needle-r3", limit: 1 } } })).ok.value;
+    assert.ok(projectSqlRows.length >= 1, "expected LIKE-prefiltered SQL on chat_station_archive_project");
+    assert.ok(projectSqlRows.every((n) => n === 1), `SQLite must return 1 row (not 3000), got ${JSON.stringify(projectSqlRows)}`);
+    assert.deepEqual(listItems(res).map((r) => r.id), ["m2500"]);
+    assert.equal(res.total, 1);
+
+    // Also verify tag + search pushes SQL LIKE (returns 1 row, not all tagged rows).
+    const tagSqlRows = [];
+    const hostTag = { ...sql, all(q, args) {
+      const out = sql.all(q, args);
+      if (q.includes("chat_tag_archive") && q.includes("LIKE")) tagSqlRows.push(out.length);
+      return out;
+    } };
+    const resTag = (await pion.call(hostTag, "core.wire", { msg: { id: 162, subscribe: { topic: "archive", scope: workspace, tag: "ops", q: "needle-r3", limit: 1 } } })).ok.value;
+    assert.ok(tagSqlRows.length >= 1 && tagSqlRows.every((n) => n === 1), `tag SQL LIKE must return 1 row, got ${JSON.stringify(tagSqlRows)}`);
+    assert.deepEqual(listItems(resTag).map((r) => r.id), ["m2500"]);
+  } finally { sql.close(); }
+});
+
+test("R3 P3-5 & P3-6: Pion matches localized unclassified in zh and agrees with TS on Unicode code-point tie order", async () => {
+  const { sql } = await listFixture("archive-r3-p3-5-6", ["maple"], 0, 10);
+  try {
+    const names = ["A", "B", "C", "📦", "Ａ"];
+    const put = sql.raw.prepare("INSERT INTO chat(station,archived,id,ord,thread,session,title,archived_mark,archived_at,project,json) VALUES (?,1,?,?,?,?,?,1,?,?,?)");
+    sql.exec("BEGIN");
+    names.forEach((proj, idx) => {
+      const id = "u" + idx;
+      put.run(station, id, idx, 60_000 + idx, id, "Chat " + idx, now - idx * 1000, proj,
+        JSON.stringify({ title: "Chat " + idx, project: proj, tags: [], archived: { at: now - idx * 1000, by: "manual" } }));
+    });
+    put.run(station, "uncl", 99, 60_099, "uncl", "No project", now - 99_000, null,
+      JSON.stringify({ title: "No project", tags: [], archived: { at: now - 99_000, by: "manual" } }));
+    sql.exec("COMMIT");
+
+    const top = (await pion.call(sql, "core.wire", { msg: { id: 171, subscribe: { topic: "archive", scope: workspace, limit: 10 } } })).ok.value;
+    assert.deepEqual(top.projects, ["A", "B", "C", "Ａ"]);
+
+    const zhHit = (await pion.call(sql, "core.wire", { msg: { id: 172, call: "archive.filters", params: { scope: workspace, q: "未归类", limit: 50 } } })).ok.ok;
+    const enHit = (await pion.call(sql, "core.wire", { msg: { id: 173, call: "archive.filters", params: { scope: workspace, q: "unclassified", limit: 50 } } })).ok.ok;
+    const all = (await pion.call(sql, "core.wire", { msg: { id: 174, call: "archive.filters", params: { scope: workspace, limit: 50 } } })).ok.ok;
+    assert.deepEqual(zhHit.items, [{ kind: "unclassified", name: "", count: 1 }]);
+    assert.deepEqual(enHit.items, [{ kind: "unclassified", name: "", count: 1 }]);
+    assert.deepEqual(all.items.filter((it) => it.kind === "project").map((it) => it.name), ["A", "B", "C", "Ａ", "📦"]);
+    assert.ok(typeof all.version === "string" && all.version.length > 0);
+  } finally { sql.close(); }
+});
+
 test("ten archived chats take the same SQLite work with 1000 or 2000 newer chats on another station", async () => {
   const steps = [];
   const expected = Array.from({ length: 10 }, (_, i) => "k" + (i + 1));

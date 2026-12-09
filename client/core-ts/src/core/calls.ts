@@ -94,7 +94,7 @@ export type Call =
   | { kind: "chatBring"; station: string; thread: number }
   | { kind: "chatOutlineFind"; station: string; thread: number; query: string; bring: boolean }
   | { kind: "chatOutlineRows"; station: string; thread: number; seqs: number[]; keys?: string[] }
-  | { kind: "archiveFilters"; scope: string; q: string; limit: number; offset: number }
+  | { kind: "archiveFilters"; scope: string; q: string; limit: number; offset: number; version: string }
   /// What the viewer said in a chat, for its composer's history (views.ts `saidMine`): before `before`, up to `ceiling`.
   | { kind: "chatSaidMine"; station: string; thread: number; before: number | null; ceiling: number | null }
   | { kind: "historyOlder"; station: string; key: string }
@@ -960,6 +960,7 @@ export function parseCall(name: string, params: unknown, bytes?: Uint8Array): Ca
         ["q", S, "opt"],
         ["limit", "u64", "opt"],
         ["offset", "u64", "opt"],
+        ["version", S, "opt"],
       ]);
       return {
         kind: "archiveFilters",
@@ -967,6 +968,7 @@ export function parseCall(name: string, params: unknown, bytes?: Uint8Array): Ca
         q: (p.q as string | null) ?? "",
         limit: (p.limit as number | null) ?? 50,
         offset: (p.offset as number | null) ?? 0,
+        version: (p.version as string | null) ?? "",
       };
     }
     case "chat.said.mine": {

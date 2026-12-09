@@ -2548,7 +2548,7 @@ fn fx_archive_filters(q : String, offset : Int, limit : Int, many : Bool) -> cod
     } else if it.0 == "project" {
       utf16::to_lower(it.1).contains(ql)
     } else {
-      "unclassified".contains(ql)
+      "unclassified".contains(ql) || utf16::to_lower(sf::t("web-main.projects.unclassified")).contains(ql)
     }
     if ok { matched.push(it) }
   }
@@ -2561,7 +2561,7 @@ fn fx_archive_filters(q : String, offset : Int, limit : Int, many : Bool) -> cod
     items.push(obj([("kind", str(it.0)), ("name", str(it.1)), ("count", codec::Json::Number(it.2.to_double(), Option::None))]))
     i += 1
   }
-  obj([("items", codec::Json::Array(items)), ("total", codec::Json::Number(matched.length().to_double(), Option::None)), ("more", if off + items.length() < matched.length() { codec::Json::True } else { codec::Json::False })])
+  obj([("items", codec::Json::Array(items)), ("total", codec::Json::Number(matched.length().to_double(), Option::None)), ("more", if off + items.length() < matched.length() { codec::Json::True } else { codec::Json::False }), ("version", str("fx@1"))])
 }
 
 ///|

@@ -213,7 +213,7 @@ fn archive_pane_node(l : view::View, src : sfbase::Source, ws : () -> String, to
           }
         })
         Some(ArchiveLine::Filter) =>
-        sfpages::archive_filter_node(line, filter_keys, view, archive_side.project, archive_side.tag, fn() { archive_side.limit.set(archive_side_page) }, style=fn() { arch_field_box() }, call_filters=fn(q, off, lim, done) { sfpages::archive_filters_ask(src.call, signals::untracked(ws), q, off, lim, done) })
+        sfpages::archive_filter_node(line, filter_keys, view, archive_side.project, archive_side.tag, fn() { archive_side.limit.set(archive_side_page) }, style=fn() { arch_field_box() }, call_filters=fn(q, off, lim, ver, done) { sfpages::archive_filters_ask(src.call, signals::untracked(ws), q, off, lim, ver, done) })
         Some(.Failing(_)) =>
         side_said_node(line, true, fn() {
           match now() {

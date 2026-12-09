@@ -143,8 +143,43 @@ struct MemoEntry {
 /// Per-station cached archived project & tag counts (`archive_view.pion` `station_archive_filters_ssv`), invalidated
 /// only when a station's archived rows change so pagination and search query edits run 0 repeated `GROUP BY` queries.
 pub struct ArchiveStationFilters {
+  pub rev : Int
   pub projects : Array[(String, Int)]
   pub tags : Array[(String, Int)]
+}
+
+/// Per-station archive filter stats cache with monotonic snapshot revision (`archive.filters` `version`).
+pub struct ArchiveFiltersCache {
+  pub entries : Map[String, ArchiveStationFilters]
+  pub mut rev : Int
+}
+
+pub fn ArchiveFiltersCache::new() -> ArchiveFiltersCache {
+  ArchiveFiltersCache::{ entries: Map::new(), rev: 0 }
+}
+
+pub fn ArchiveFiltersCache::get(self : ArchiveFiltersCache, station : String) -> Option[ArchiveStationFilters] {
+  self.entries.get(station)
+}
+
+pub fn ArchiveFiltersCache::remove(self : ArchiveFiltersCache, station : String) -> Unit {
+  self.entries.remove(station)
+}
+
+pub fn ArchiveFiltersCache::clear(self : ArchiveFiltersCache) -> Unit {
+  self.entries.clear()
+}
+
+pub fn ArchiveFiltersCache::put(
+  self : ArchiveFiltersCache,
+  station : String,
+  projects : Array[(String, Int)],
+  tags : Array[(String, Int)],
+) -> ArchiveStationFilters {
+  self.rev += 1
+  let entry = ArchiveStationFilters::{ rev: self.rev, projects, tags }
+  self.entries.set(station, entry)
+  entry
 }
 
 /// Incremental row memoization keyed by `(scope, station, id)` with bounded LRU eviction (`rows-made.ts RowsMemo`).
@@ -154,7 +189,7 @@ pub struct ArchiveStationFilters {
 pub struct RowsMemo {
   pub archive_counts : Map[String, Int]
   pub archive_search : Map[String, (String, Array[Array[base_codec::Json]])]
-  pub archive_filters : Map[String, ArchiveStationFilters]
+  pub archive_filters : ArchiveFiltersCache
   lists : Map[String, ListReads]
   list_keys : Array[String]
   mut next_list : Int
@@ -173,7 +208,7 @@ let memo_max_entries : Int = 512
 
 pub fn RowsMemo::new() -> RowsMemo {
   RowsMemo::{
-    lists: Map::new(), list_keys: [], next_list: 0, archive_counts: Map::new(), archive_search: Map::new(), archive_filters: Map::new(),
+    lists: Map::new(), list_keys: [], next_list: 0, archive_counts: Map::new(), archive_search: Map::new(), archive_filters: ArchiveFiltersCache::new(),
     whole: "",
     scope_wholes: Map::new(),
     rows: Map::new(),

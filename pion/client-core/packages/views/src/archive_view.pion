@@ -33,7 +33,7 @@ fn sql_archived_search_ssv() -> String {
 }
 
 /// `db/chat-reads.ts` `stationArchivedProject`: one station's archive of one project (`?2`: "" the unclassified, null
-/// or "" alike), walking `chat_station_archive_project` in archive order.
+/// or "" alike), walking `chat_station_archive_project` in archive order, with optional SQL LIKE prefiltering (`?3..5`).
 fn sql_archived_project_ssv() -> String {
   "SELECT c.id, c.thread, c.archived_at, c.session, c.title, " +
   "CASE json_type(c.json, '$.last.text') WHEN 'text' THEN json_extract(c.json, '$.last.text') END, " +
@@ -41,12 +41,15 @@ fn sql_archived_project_ssv() -> String {
   "json_type(c.json, '$.archived.alone') IS 'true', c.ord " +
   "FROM chat AS c INDEXED BY chat_station_archive_project " +
   "WHERE c.station = ?1 AND c.archived = 1 AND c.archived_mark = 1 AND coalesce(c.project, '') = ?2 " +
-  "ORDER BY coalesce(c.archived_at, 0) DESC, c.ord, c.id LIMIT ?3"
+  "AND (?3 = '' OR c.title LIKE ?3 ESCAPE '\\' OR c.json LIKE ?3 ESCAPE '\\') " +
+  "AND (?4 = '' OR c.title LIKE ?4 ESCAPE '\\' OR c.json LIKE ?4 ESCAPE '\\') " +
+  "AND (?5 = '' OR c.title LIKE ?5 ESCAPE '\\' OR c.json LIKE ?5 ESCAPE '\\') " +
+  "ORDER BY coalesce(c.archived_at, 0) DESC, c.ord, c.id LIMIT ?6"
 }
 
 /// `db/chat-reads.ts` `stationArchivedTag`: one station's archive of one tag (`?2`) and optionally one project (`?3` 1,
-/// `?4` project), walking `chat_tag_archive` in archive order and fetching only the matching `LIMIT ?5` rows via
-/// `chat_named_id` (constant SQLite work even for rare tags on large stations).
+/// `?4` project), walking `chat_tag_archive` in archive order and fetching only the matching `LIMIT ?8` rows via
+/// `chat_named_id`, with optional SQL LIKE prefiltering (`?5..7`).
 fn sql_archived_tag_ssv() -> String {
   "SELECT c.id, c.thread, c.archived_at, c.session, c.title, " +
   "CASE json_type(c.json, '$.last.text') WHEN 'text' THEN json_extract(c.json, '$.last.text') END, " +
@@ -56,7 +59,10 @@ fn sql_archived_tag_ssv() -> String {
   "CROSS JOIN chat AS c INDEXED BY chat_named_id ON c.station = g.station AND c.archived = 1 AND c.id = g.id " +
   "WHERE g.station = ?1 AND g.archived = 1 AND g.archived_mark = 1 AND g.tag = ?2 " +
   "AND (?3 = 0 OR coalesce(g.project, '') = ?4) " +
-  "ORDER BY coalesce(g.archived_at, 0) DESC, g.ord, g.id LIMIT ?5"
+  "AND (?5 = '' OR c.title LIKE ?5 ESCAPE '\\' OR c.json LIKE ?5 ESCAPE '\\') " +
+  "AND (?6 = '' OR c.title LIKE ?6 ESCAPE '\\' OR c.json LIKE ?6 ESCAPE '\\') " +
+  "AND (?7 = '' OR c.title LIKE ?7 ESCAPE '\\' OR c.json LIKE ?7 ESCAPE '\\') " +
+  "ORDER BY coalesce(g.archived_at, 0) DESC, g.ord, g.id LIMIT ?8"
 }
 
 /// `db/chat-reads.ts` `stationArchivedProjectCount` (`?1` station, `?2` project; none read apart: `?3`, `?4` "").
@@ -109,7 +115,7 @@ pub let ARCHIVE_FILTERS_PAGE_MAX : Int = 100
 fn station_archive_filters_ssv(
   db : sql::Sql,
   station : String,
-  cache : Option[Map[String, ArchiveStationFilters]],
+  cache : Option[ArchiveFiltersCache],
 ) -> sql::SqlResult[ArchiveStationFilters] {
   match cache {
     Some(c) => match c.get(station) {
@@ -139,29 +145,30 @@ fn station_archive_filters_ssv(
       }
     }
   }
-  let entry = ArchiveStationFilters::{ projects, tags }
-  match cache {
-    Some(c) => c.set(station, entry)
-    None => ()
+  let entry = match cache {
+    Some(c) => c.put(station, projects, tags)
+    None => ArchiveStationFilters::{ rev: 0, projects, tags }
   }
   sql::SqlResult::Ok(entry)
 }
 
-/// Aggregate ranked archived projects, unclassified count, and tags across `read` stations using `cache`.
+/// Aggregate ranked archived projects, unclassified count, tags, and snapshot version across `read` stations using `cache`.
 fn collect_archive_filters_ssv(
   db : sql::Sql,
   read : Array[StationBrief],
-  cache : Option[Map[String, ArchiveStationFilters]],
-) -> sql::SqlResult[(Array[(String, Int)], Int, Array[(String, Int)])] {
+  cache : Option[ArchiveFiltersCache],
+) -> sql::SqlResult[(Array[(String, Int)], Int, Array[(String, Int)], String)] {
   let projects : Map[String, Int] = Map::new()
   let project_order : Array[String] = []
   let tags : Map[String, Int] = Map::new()
   let tag_order : Array[String] = []
+  let revs : Array[String] = []
   for b in read {
     let st = match station_archive_filters_ssv(db, b.address, cache) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(s) => s
     }
+    revs.push(b.address + "@" + st.rev.to_string())
     for pair in st.projects {
       let (name, n) = pair
       if projects.get(name).is_none() { project_order.push(name) }
@@ -193,7 +200,7 @@ fn collect_archive_filters_ssv(
   let named = rank_pairs(project_order, projects)
   let tagged = rank_pairs(tag_order, tags)
   let unclassified = projects.get("").unwrap_or(0)
-  sql::SqlResult::Ok((named, unclassified, tagged))
+  sql::SqlResult::Ok((named, unclassified, tagged, revs.join(",")))
 }
 
 /// `archive.ts` `archiveFilters`: what the archive's filter offers on the `archive` topic (`projects`, `unclassified`,
@@ -201,9 +208,9 @@ fn collect_archive_filters_ssv(
 fn archive_filters_ssv(
   db : sql::Sql,
   read : Array[StationBrief],
-  cache : Option[Map[String, ArchiveStationFilters]],
+  cache : Option[ArchiveFiltersCache],
 ) -> sql::SqlResult[Array[(String, base_codec::Json)]] {
-  let (named, unclassified, tagged) = match collect_archive_filters_ssv(db, read, cache) {
+  let (named, unclassified, tagged, _) = match collect_archive_filters_ssv(db, read, cache) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(v) => v
   }
@@ -236,17 +243,20 @@ fn archive_filters_ssv(
   sql::SqlResult::Ok(out)
 }
 
-/// `archive.ts` `archiveFiltersQuery`: on-demand bounded query (`archive.filters { scope, q?, limit?, offset? }`) over
-/// per-station cached archived project/tag counts. Supports live search and pagination so pickers reach item #201+.
+/// `archive.ts` `archiveFiltersQuery`: on-demand bounded query (`archive.filters { scope, q?, limit?, offset?, version? }`)
+/// over per-station cached archived project/tag counts. Supports live search, localized unclassified matching, and
+/// snapshot-versioned pagination (`reset: true` when archive sync changes counts between pages).
 pub fn project_archive_filters(
   db : sql::Sql,
   read : Array[StationBrief],
-  filters_cache : Option[Map[String, ArchiveStationFilters]] = None,
+  filters_cache : Option[ArchiveFiltersCache] = None,
   query : String = "",
   limit : Int = ARCHIVE_FILTERS_PAGE_DEFAULT,
   offset : Int = 0,
+  lang : String = "zh",
+  version : String = "",
 ) -> sql::SqlResult[base_codec::Json] {
-  let (named, unclassified, tagged) = match collect_archive_filters_ssv(db, read, filters_cache) {
+  let (named, unclassified, tagged, cur_version) = match collect_archive_filters_ssv(db, read, filters_cache) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(v) => v
   }
@@ -261,6 +271,7 @@ pub fn project_archive_filters(
     all.push(("tag", t.0, t.1))
   }
   let words = split_words_ssv(query)
+  let unclassified_lower = js_lower(i18n::tr(lang, "core-views.projects.unclassified"))
   let matched : Array[(String, String, Int)] = []
   if words.length() == 0 {
     for it in all { matched.push(it) }
@@ -289,7 +300,7 @@ pub fn project_archive_filters(
       } else {
         let mut good = true
         for w in words {
-          if !"unclassified".contains(w) { good = false; break }
+          if !"unclassified".contains(w) && !unclassified_lower.contains(w) { good = false; break }
         }
         good
       }
@@ -298,8 +309,10 @@ pub fn project_archive_filters(
   }
   let lim = if limit < 1 { 1 } else if limit > ARCHIVE_FILTERS_PAGE_MAX { ARCHIVE_FILTERS_PAGE_MAX } else { limit }
   let off = if offset < 0 { 0 } else { offset }
+  let reset = off > 0 && version.length() > 0 && version != cur_version
+  let start = if reset { 0 } else { off }
   let items : Array[base_codec::Json] = []
-  let mut i = off
+  let mut i = start
   while i < matched.length() && items.length() < lim {
     let (kind, name, count) = matched[i]
     items.push(base_codec::json_obj([
@@ -309,11 +322,16 @@ pub fn project_archive_filters(
     ]))
     i += 1
   }
-  sql::SqlResult::Ok(base_codec::json_obj([
+  let fields : Array[(String, base_codec::Json)] = [
     ("items", base_codec::json_arr(items)),
     ("total", base_codec::json_int(matched.length())),
-    ("more", base_codec::json_bool(off + items.length() < matched.length())),
-  ]))
+    ("more", base_codec::json_bool(start + items.length() < matched.length())),
+    ("version", base_codec::json_str(cur_version)),
+  ]
+  if reset {
+    fields.push(("reset", base_codec::json_bool(true)))
+  }
+  sql::SqlResult::Ok(base_codec::json_obj(fields))
 }
 
 fn utf16_len_ssv(w : String) -> Int {
@@ -468,7 +486,7 @@ pub fn project_archive(
   now_ms : Int64,
   counts : Map[String, Int] = Map::new(),
   search_cache : Option[Map[String, (String, Array[Array[base_codec::Json]])]] = None,
-  filters_cache : Option[Map[String, ArchiveStationFilters]] = None,
+  filters_cache : Option[ArchiveFiltersCache] = None,
   query : String = "",
   limit : Int = 50,
   offset_at : (Int64) -> Int = fn(_) { 0 },
@@ -557,9 +575,9 @@ pub fn project_archive(
     // (each station's window, then merged: newest first, then the stations' order, place and id)
     let windows : Array[Array[Array[base_codec::Json]]] = []
     if searching {
-      // (filtered too: each station's of the filter read whole, the words found among it, what its station found of
-      // them by id or thread too, none read apart)
-      let (p1, p2, p3) = if searching && !filtered { archive_like_patterns_ssv(words) } else { ("", "", "") }
+      // (push SQL LIKE prefiltering for both unfiltered and project/tag-filtered archive searches so unmatched rows
+      // stay inside SQLite; remote message hits are fetched back by id/thread constrained to the active filter)
+      let (p1, p2, p3) = archive_like_patterns_ssv(words)
       let (fp, ft) = (project.unwrap_or(""), tag.unwrap_or(""))
       let ckey = p1 + "\u{1}" + p2 + "\u{1}" + p3 + "\u{1}" + (if project.is_some() { "p:" + fp } else { "" }) + "\u{1}" + ft
       let use_sql_filter = p1.length() > 0
@@ -578,11 +596,20 @@ pub fn project_archive(
               match tag {
                 Some(t) => db.all(
                   sql_archived_tag_ssv(),
-                  params=[base_codec::json_str(b.address), base_codec::json_str(t), base_codec::json_int(if project.is_some() { 1 } else { 0 }), base_codec::json_str(fp), base_codec::json_int(cap)],
+                  params=[
+                    base_codec::json_str(b.address), base_codec::json_str(t),
+                    base_codec::json_int(if project.is_some() { 1 } else { 0 }), base_codec::json_str(fp),
+                    base_codec::json_str(p1), base_codec::json_str(p2), base_codec::json_str(p3),
+                    base_codec::json_int(cap),
+                  ],
                 )
                 None => db.all(
                   sql_archived_project_ssv(),
-                  params=[base_codec::json_str(b.address), base_codec::json_str(fp), base_codec::json_int(cap)],
+                  params=[
+                    base_codec::json_str(b.address), base_codec::json_str(fp),
+                    base_codec::json_str(p1), base_codec::json_str(p2), base_codec::json_str(p3),
+                    base_codec::json_int(cap),
+                  ],
                 )
               }
             } else if use_sql_filter {
@@ -606,10 +633,10 @@ pub fn project_archive(
           }
         }
         // (what its station found in a message the rows here do not say: read by its id or thread, `stationArchivedByIds`
-        // / `ByThreads`; a window read whole has them already)
+        // / `ByThreads`, constrained by the active project/tag filter)
         if use_sql_filter {
           let last = windows.length() - 1
-          match archive_found_rows(db, b.address, windows[last], hits_of(b.address).unwrap_or(Map::new())) {
+          match archive_found_rows(db, b.address, windows[last], hits_of(b.address).unwrap_or(Map::new()), project=project, tag=tag) {
             sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
             sql::SqlResult::Ok(rs) => windows[last] = rs
           }
@@ -628,11 +655,20 @@ pub fn project_archive(
           match tag {
             Some(t) => db.all(
               sql_archived_tag_ssv(),
-              params=[base_codec::json_str(b.address), base_codec::json_str(t), base_codec::json_int(if project.is_some() { 1 } else { 0 }), base_codec::json_str(project.unwrap_or("")), base_codec::json_int(wide)],
+              params=[
+                base_codec::json_str(b.address), base_codec::json_str(t),
+                base_codec::json_int(if project.is_some() { 1 } else { 0 }), base_codec::json_str(project.unwrap_or("")),
+                base_codec::json_str(""), base_codec::json_str(""), base_codec::json_str(""),
+                base_codec::json_int(wide),
+              ],
             )
             None => db.all(
               sql_archived_project_ssv(),
-              params=[base_codec::json_str(b.address), base_codec::json_str(project.unwrap_or("")), base_codec::json_int(wide)],
+              params=[
+                base_codec::json_str(b.address), base_codec::json_str(project.unwrap_or("")),
+                base_codec::json_str(""), base_codec::json_str(""), base_codec::json_str(""),
+                base_codec::json_int(wide),
+              ],
             )
           }
         } else {
@@ -874,8 +910,15 @@ fn archive_restoring_count(db : sql::Sql, station : String, keys : (Array[Int], 
 }
 
 /// The archived rows of a station its search found that its window does not have (`stationArchivedByIds`,
-/// `stationArchivedByThreads`), put in the window in its order: newest first by when archived, then place and id.
-fn archive_found_rows(db : sql::Sql, station : String, window : Array[Array[base_codec::Json]], hits : Map[String, String]) -> sql::SqlResult[Array[Array[base_codec::Json]]] {
+/// `stationArchivedByThreads`), constrained to the active `project`/`tag` filter and put in archive order.
+fn archive_found_rows(
+  db : sql::Sql,
+  station : String,
+  window : Array[Array[base_codec::Json]],
+  hits : Map[String, String],
+  project : Option[String] = None,
+  tag : Option[String] = None,
+) -> sql::SqlResult[Array[Array[base_codec::Json]]] {
   if hits.length() == 0 {
     return sql::SqlResult::Ok(window)
   }
@@ -903,15 +946,26 @@ fn archive_found_rows(db : sql::Sql, station : String, window : Array[Array[base
   "CASE json_type(c.json, '$.last.text') WHEN 'text' THEN json_extract(c.json, '$.last.text') END, " +
   "CASE json_type(c.json, '$.archived.by') WHEN 'text' THEN json_extract(c.json, '$.archived.by') END, " +
   "json_type(c.json, '$.archived.alone') IS 'true', c.ord FROM json_each(?2) AS k CROSS JOIN chat AS c "
+  let filter_clause = " AND (?3 = 0 OR coalesce(c.project, '') = ?4)" +
+  " AND (?5 = '' OR EXISTS (SELECT 1 FROM chat_tag AS g WHERE g.tag = ?5 AND g.archived = 1 AND g.station = c.station AND g.id = c.id))"
   let reads : Array[(String, Array[base_codec::Json])] = [
-    (cols + "WHERE c.station = ?1 AND c.archived = 1 AND c.id = k.value AND c.archived_mark = 1", miss_ids),
-    (cols + "INDEXED BY chat_thread WHERE c.station = ?1 AND c.thread = k.value AND c.archived = 1 AND c.archived_mark = 1", miss_threads),
+    (cols + "WHERE c.station = ?1 AND c.archived = 1 AND c.id = k.value AND c.archived_mark = 1" + filter_clause, miss_ids),
+    (cols + "INDEXED BY chat_thread WHERE c.station = ?1 AND c.thread = k.value AND c.archived = 1 AND c.archived_mark = 1" + filter_clause, miss_threads),
   ]
   for read in reads {
     if read.1.length() == 0 {
       continue
     }
-    match db.all(read.0, params=[base_codec::json_str(station), base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(read.1)))]) {
+    match db.all(
+      read.0,
+      params=[
+        base_codec::json_str(station),
+        base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(read.1))),
+        base_codec::json_int(if project.is_some() { 1 } else { 0 }),
+        base_codec::json_str(project.unwrap_or("")),
+        base_codec::json_str(tag.unwrap_or("")),
+      ],
+    ) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(rs) => {
         for r in rs {

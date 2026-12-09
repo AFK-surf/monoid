@@ -779,12 +779,14 @@ export const CHAT_READS = {
     by: (c) => (c.archivedMark ? [c.ord, c.record] : null),
   } satisfies ChatRead<StationArchivedSearch>,
   /// Per-station archived rows matched remotely by `stationSearch` message hits, fetched by primary key `(station, archived, id)`.
+  /// Includes `c.project` and raw `$.tags` so filtered archive searches can enforce active project/tag constraints.
   stationArchivedByIds: {
     name: "$chat-station-archived-by-ids", bound: "one", records: false,
     sql: `SELECT c.station, c.archived, c.id, coalesce(c.archived_at, 0) AS at, c.session, c.thread, c.title,
         CASE json_type(c.json, '$.last.text') WHEN 'text' THEN json_extract(c.json, '$.last.text') END,
         CASE json_type(c.json, '$.archived.by') WHEN 'text' THEN json_extract(c.json, '$.archived.by') END,
-        json_type(c.json, '$.archived.alone') IS 'true', c.ord
+        json_type(c.json, '$.archived.alone') IS 'true', c.ord,
+        c.project, CASE json_type(c.json, '$.tags') WHEN 'array' THEN json_extract(c.json, '$.tags') END
       FROM json_each(?2) AS k
       CROSS JOIN chat AS c
       WHERE c.station = ?1 AND c.archived = 1 AND c.id = k.value AND c.archived_mark = 1
@@ -793,15 +795,17 @@ export const CHAT_READS = {
     params: (p: StationArchivedByIds) => [p.station, JSON.stringify(p.ids), keyed(ofStation(p.threads, p.station)), keyed(ofStation(p.sessions, p.station))],
     keys: (p: StationArchivedByIds): ReadKey[] => p.ids.map((id) => [p.station, id] as ReadKey),
     of: (c: ChatKeys): ReadKey[] => (c.archived ? [[c.station, c.id]] : []),
-    by: (c) => (c.archivedMark ? [c.ord, c.archivedAt, c.session, c.thread, c.title, typeof c.record?.last?.text === "string" ? c.record.last.text : null, typeof c.record?.archived?.by === "string" ? c.record.archived.by : null, c.record?.archived?.alone === true] : null),
+    by: (c) => (c.archivedMark ? [c.ord, c.archivedAt, c.session, c.thread, c.title, typeof c.record?.last?.text === "string" ? c.record.last.text : null, typeof c.record?.archived?.by === "string" ? c.record.archived.by : null, c.record?.archived?.alone === true, c.project, Array.isArray(c.record?.tags) ? c.record.tags : null] : null),
   } satisfies ChatRead<StationArchivedByIds>,
   /// Per-station archived rows matched remotely by `stationSearch` thread hits, fetched via `chat_thread`.
+  /// Includes `c.project` and raw `$.tags` so filtered archive searches can enforce active project/tag constraints.
   stationArchivedByThreads: {
     name: "$chat-station-archived-by-threads", bound: "one", records: false,
     sql: `SELECT c.station, c.archived, c.id, coalesce(c.archived_at, 0) AS at, c.session, c.thread, c.title,
         CASE json_type(c.json, '$.last.text') WHEN 'text' THEN json_extract(c.json, '$.last.text') END,
         CASE json_type(c.json, '$.archived.by') WHEN 'text' THEN json_extract(c.json, '$.archived.by') END,
-        json_type(c.json, '$.archived.alone') IS 'true', c.ord
+        json_type(c.json, '$.archived.alone') IS 'true', c.ord,
+        c.project, CASE json_type(c.json, '$.tags') WHEN 'array' THEN json_extract(c.json, '$.tags') END
       FROM json_each(?2) AS k
       CROSS JOIN chat AS c
       WHERE c.station = ?1 AND c.thread = k.value AND +c.archived = 1 AND c.archived_mark = 1
@@ -810,11 +814,12 @@ export const CHAT_READS = {
     params: (p: StationArchivedByThreads) => [p.station, JSON.stringify(p.threadIds), keyed(ofStation(p.threads, p.station)), keyed(ofStation(p.sessions, p.station))],
     keys: (p: StationArchivedByThreads): ReadKey[] => p.threadIds.map((th) => [p.station, th] as ReadKey),
     of: (c: ChatKeys): ReadKey[] => (c.archived && c.thread !== null ? [[c.station, c.thread]] : []),
-    by: (c) => (c.archivedMark ? [c.ord, c.archivedAt, c.session, c.thread, c.title, typeof c.record?.last?.text === "string" ? c.record.last.text : null, typeof c.record?.archived?.by === "string" ? c.record.archived.by : null, c.record?.archived?.alone === true] : null),
+    by: (c) => (c.archivedMark ? [c.ord, c.archivedAt, c.session, c.thread, c.title, typeof c.record?.last?.text === "string" ? c.record.last.text : null, typeof c.record?.archived?.by === "string" ? c.record.archived.by : null, c.record?.archived?.alone === true, c.project, Array.isArray(c.record?.tags) ? c.record.tags : null] : null),
   } satisfies ChatRead<StationArchivedByThreads>,
   /// Per-station archive of one project (`project`: "" the unclassified, as the list's filter: null or "" alike),
   /// walking `chat_station_archive_project` in archive order (no temp B-tree): its newest `limit` alone where no words
-  /// are looked for (counted by `stationArchivedProjectCount`), whole (`limit` -1) where some are (archive.ts).
+  /// are looked for (counted by `stationArchivedProjectCount`), and prefiltered in SQL by up to 3 longest LIKE-safe
+  /// words (`p1..p3`) when searching within the project so unmatched rows never cross SQLite into JS.
   stationArchivedProject: {
     name: "$chat-station-archived-project", bound: "first", records: false,
     sql: `SELECT ${COLS}
@@ -822,17 +827,20 @@ export const CHAT_READS = {
       WHERE c.station = ?1 AND c.archived = 1 AND c.archived_mark = 1 AND coalesce(c.project, '') = ?2
         AND (?3 = '' OR c.thread IS NULL OR instr(?3, char(1) || c.station || char(2) || c.thread || char(1)) = 0)
         AND (?4 = '' OR c.session IS NULL OR instr(?4, char(1) || c.station || char(2) || c.session || char(1)) = 0)
-      ORDER BY coalesce(c.archived_at, 0) DESC, c.ord, c.id LIMIT ?5`,
-    params: (p: StationArchivedFiltered) => [p.station, p.project ?? "", keyed(ofStation(p.threads, p.station)), keyed(ofStation(p.sessions, p.station)), p.limit],
+        AND (?5 = '' OR c.title LIKE ?5 ESCAPE '\\' OR c.json LIKE ?5 ESCAPE '\\')
+        AND (?6 = '' OR c.title LIKE ?6 ESCAPE '\\' OR c.json LIKE ?6 ESCAPE '\\')
+        AND (?7 = '' OR c.title LIKE ?7 ESCAPE '\\' OR c.json LIKE ?7 ESCAPE '\\')
+      ORDER BY coalesce(c.archived_at, 0) DESC, c.ord, c.id LIMIT ?8`,
+    params: (p: StationArchivedFiltered) => [p.station, p.project ?? "", keyed(ofStation(p.threads, p.station)), keyed(ofStation(p.sessions, p.station)), p.p1 ?? "", p.p2 ?? "", p.p3 ?? "", p.limit],
     // (told by a row of its project, as it was and as it is: `of` of both)
     keys: (p: StationArchivedFiltered): ReadKey[] => [[p.station, p.project ?? ""]],
     of: (c: ChatKeys): ReadKey[] => (c.archived ? [[c.station, c.project ?? ""]] : []),
-    // (whether it is in it, what it shows of it, and what it is filtered by)
-    by: (c) => (c.archivedMark ? [c.ord, c.archivedAt, c.session, c.thread, c.title, typeof c.record?.last?.text === "string" ? c.record.last.text : null, typeof c.record?.archived?.by === "string" ? c.record.archived.by : null, c.record?.archived?.alone === true, c.project] : null),
+    // (whether it is in it, what it shows of it, and what LIKE/filter may read of its record)
+    by: (c) => (c.archivedMark ? [c.ord, c.record] : null),
   } satisfies ChatRead<StationArchivedFiltered>,
   /// Per-station archive of one tag (and of one project too where `project` is given), walking `chat_tag_archive` in
   /// archive order (no temp B-tree, no scan of untagged archived rows) and fetching only the matching `limit` rows from
-  /// `chat` via `chat_named_id`.
+  /// `chat` via `chat_named_id`, with optional SQL LIKE prefiltering (`p1..p3`) when searching within the tag.
   stationArchivedTag: {
     name: "$chat-station-archived-tag", bound: "first", records: false,
     sql: `SELECT ${COLS}
@@ -842,13 +850,16 @@ export const CHAT_READS = {
         AND (?3 = 0 OR coalesce(g.project, '') = ?4)
         AND (?5 = '' OR g.thread IS NULL OR instr(?5, char(1) || g.station || char(2) || g.thread || char(1)) = 0)
         AND (?6 = '' OR g.session IS NULL OR instr(?6, char(1) || g.station || char(2) || g.session || char(1)) = 0)
-      ORDER BY coalesce(g.archived_at, 0) DESC, g.ord, g.id LIMIT ?7`,
-    params: (p: StationArchivedFiltered) => [p.station, p.tag ?? "", p.project === undefined ? 0 : 1, p.project ?? "", keyed(ofStation(p.threads, p.station)), keyed(ofStation(p.sessions, p.station)), p.limit],
+        AND (?7 = '' OR c.title LIKE ?7 ESCAPE '\\' OR c.json LIKE ?7 ESCAPE '\\')
+        AND (?8 = '' OR c.title LIKE ?8 ESCAPE '\\' OR c.json LIKE ?8 ESCAPE '\\')
+        AND (?9 = '' OR c.title LIKE ?9 ESCAPE '\\' OR c.json LIKE ?9 ESCAPE '\\')
+      ORDER BY coalesce(g.archived_at, 0) DESC, g.ord, g.id LIMIT ?10`,
+    params: (p: StationArchivedFiltered) => [p.station, p.tag ?? "", p.project === undefined ? 0 : 1, p.project ?? "", keyed(ofStation(p.threads, p.station)), keyed(ofStation(p.sessions, p.station)), p.p1 ?? "", p.p2 ?? "", p.p3 ?? "", p.limit],
     // (told by a row of its tag, as it was and as it is)
     keys: (p: StationArchivedFiltered): ReadKey[] => [[p.station, p.tag ?? ""]],
     of: (c: ChatKeys): ReadKey[] => (c.archived ? c.tags.map((tag) => [c.station, tag] as ReadKey) : []),
-    // (whether it is in it, what it shows of it, and what it is filtered by)
-    by: (c) => (c.archivedMark ? [c.ord, c.archivedAt, c.session, c.thread, c.title, typeof c.record?.last?.text === "string" ? c.record.last.text : null, typeof c.record?.archived?.by === "string" ? c.record.archived.by : null, c.record?.archived?.alone === true, c.project, c.tags] : null),
+    // (whether it is in it, what it shows of it, and what LIKE/filter may read of its record)
+    by: (c) => (c.archivedMark ? [c.ord, c.record] : null),
   } satisfies ChatRead<StationArchivedFiltered>,
   /// How many of a station's archived chats are of one project (`project`: "" the unclassified), those read apart left
   /// out as `stationArchivedProject` leaves them: of `chat_station_archive_project` alone.
@@ -943,7 +954,7 @@ export type StationArchivedSearch = { station: string; p1: string; p2: string; p
 export type StationArchivedByIds = { station: string; ids: readonly string[] } & Apart;
 export type StationArchivedByThreads = { station: string; threadIds: readonly number[] } & Apart;
 /// The archive's filter on one station (the page's project and tag): `project` "" the unclassified.
-export type StationArchivedFiltered = { station: string; project?: string; tag?: string; limit: number } & Apart;
+export type StationArchivedFiltered = { station: string; project?: string; tag?: string; p1?: string; p2?: string; p3?: string; limit: number } & Apart;
 
 /// Filter predicate matching a declared `CHAT_READS.window*` SQL query (`projectMode`: 0 = any, 1 = null or `""`,
 /// 2 = exact `project` including `""`, 3 = `project IS NULL` only for `windowUnclassified`).

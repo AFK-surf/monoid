@@ -32,7 +32,7 @@ import { Priority } from "../src/sync/scheduler.ts";
 import { LIMITED_MS } from "../src/sync/cloud.ts";
 import { card } from "../src/views/brief.ts";
 import * as present from "../src/present.ts";
-import { t } from "../src/i18n.ts";
+import { holdLanguage, t } from "../src/i18n.ts";
 import { JSON_IDLE_MS, SOCKET_OPEN_MS } from "../src/station/requests.ts";
 import { HostWire, concat, encodeFrame, readAll, takeFrames, type HubStatus, type LinkNet } from "../src/station/wire.ts";
 import { NET_EVERY_MS } from "../src/station/topics.ts";
@@ -3622,6 +3622,261 @@ print(json.dumps({"steps": steps, "rows": len(rows)}))`,
     assert.ok(stepsBySize[10000].projTag <= stepsBySize[1000].projTag * 2, `project+tag steps must not grow linearly 1k->10k: ${JSON.stringify(stepsBySize)}`);
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("r3_p2_1_archive_filters_pagination_resets_when_second_batch_lifts_p51", async () => {
+  const proj = (i: number) => `P${String(i).padStart(2, "0")}`;
+  const batch1 = Array.from({ length: 51 }, (_, idx) => {
+    const i = idx + 1;
+    return {
+      id: `a${i}`, session: `a${i}`, thread: null, title: `A ${i}`, last: null,
+      lastActiveAt: 100_000 - i, archived: { at: 100_000 - i, by: "manual", alone: false },
+      project: proj(i), tags: [],
+    };
+  });
+  const batch2 = [
+    {
+      id: "a51-extra", session: "a51-extra", thread: null, title: "A 51 extra", last: null,
+      lastActiveAt: 200_000, archived: { at: 200_000, by: "manual", alone: false },
+      project: "P51", tags: [],
+    },
+  ];
+  let releaseBatch2: (res: ReturnType<typeof jsonResponse>) => void = () => {};
+  const s = await ui(
+    {
+      ...base(),
+      "GET /chats?archived=1&page=": { rows: batch1, next: "page2" },
+    },
+    (st) => {
+      stationLater(st.host, (req) =>
+        req.url.includes("/chats?archived=1&page=page2") ? new Promise((r) => (releaseBatch2 = r)) : undefined,
+      );
+    },
+  );
+  try {
+    subscribe(s.core, s.ui, 1, { topic: "archive", scope: "ws", limit: 10 });
+    await s.read();
+
+    // Page 1 returns P01..P50 with snapshot version v1.
+    call(s.core, s.ui, 10, "archive.filters", { scope: "ws", limit: 50, offset: 0 });
+    await s.host.settle();
+    const p1 = callAnswer(s.host.takeEmitted(), 10)?.ok as J;
+    assert.equal(p1.items.length, 50);
+    assert.equal(p1.total, 51);
+    assert.equal(p1.more, true);
+    assert.equal(p1.items[0].name, "P01");
+    assert.ok(typeof p1.version === "string" && p1.version.length > 0);
+
+    // Second archive batch arrives, giving P51 count=2 and lifting it to rank 0.
+    releaseBatch2(jsonResponse(200, { rows: batch2, next: null }));
+    await s.read();
+
+    // Page 2 carrying stale version v1 must trigger reset: true from offset 0 with P51 first.
+    call(s.core, s.ui, 11, "archive.filters", { scope: "ws", limit: 50, offset: 50, version: p1.version });
+    await s.host.settle();
+    const p2 = callAnswer(s.host.takeEmitted(), 11)?.ok as J;
+    assert.equal(p2.reset, true);
+    assert.notEqual(p2.version, p1.version);
+    assert.equal(p2.items[0].name, "P51");
+    assert.equal(p2.items[0].count, 2);
+    assert.equal(p2.items.length, 50);
+    assert.equal(p2.more, true);
+
+    // Next page carrying updated version v2 returns the remaining 1 item (P50) with no loss or duplicate.
+    call(s.core, s.ui, 12, "archive.filters", { scope: "ws", limit: 50, offset: 50, version: p2.version });
+    await s.host.settle();
+    const p3 = callAnswer(s.host.takeEmitted(), 12)?.ok as J;
+    assert.equal(p3.reset, undefined);
+    assert.equal(p3.more, false);
+    assert.equal(p3.items.length, 1);
+
+    const collected = [...p2.items, ...p3.items].map((it: J) => it.name);
+    assert.equal(collected.length, 51);
+    assert.equal(new Set(collected).size, 51);
+    assert.ok(collected.includes("P51"));
+    assert.ok(collected.includes("P50"));
+  } finally {
+    s.core.close();
+  }
+});
+
+test("r3_p2_2_archive_filtered_search_pushes_sql_like_and_scopes_remote_hits", async () => {
+  const db = new DatabaseSync(":memory:");
+  const nodeSql = new NodeSql(db, true);
+  const rows: J[] = [];
+  for (let i = 0; i < 3000; i++) {
+    rows.push({
+      id: `m${i}`, session: `m${i}`, thread: 10000 + i,
+      title: i === 2500 ? "Target needle-r3 title" : `Ordinary archived chat ${i}`,
+      last: null, lastActiveAt: 500_000 - i,
+      archived: { at: 500_000 - i, by: "manual", alone: false },
+      project: "monoid", tags: i === 2500 || i === 10 ? ["ops"] : ["common"],
+    });
+  }
+  rows.push({
+    id: "other-proj", session: "other-proj", thread: 99001, title: "Unrelated title",
+    last: null, lastActiveAt: 600_000, archived: { at: 600_000, by: "manual", alone: false },
+    project: "other", tags: ["ops"],
+  });
+  const s = await ui(
+    {
+      ...base(),
+      "GET /chats?archived=1&page=": { rows, next: null },
+    },
+    (st) => {
+      st.host.openDbHook = (name: string) => (name === dbName("s1") ? nodeSql : null);
+      stationReplies(st.host, (req) =>
+        req.url.includes("/search?")
+          ? {
+              groups: [
+                {
+                  kind: "message",
+                  hits: [
+                    { chat: "m10", thread: 10010, archived: true, text: "deep message contains needle-r3" },
+                    { chat: "other-proj", thread: 99001, archived: true, text: "other project needle-r3" },
+                  ],
+                },
+              ],
+            }
+          : undefined,
+      );
+    },
+  );
+  try {
+    subscribe(s.core, s.ui, 1, { topic: "archive", scope: "ws", limit: 1 });
+    await s.read();
+
+    const projectSqlRows: number[] = [];
+    const origAll = nodeSql.all.bind(nodeSql);
+    nodeSql.all = (q: string, p?: readonly unknown[]) => {
+      const out = origAll(q, p as J);
+      if (q.includes("chat_station_archive_project") && q.includes("LIKE")) projectSqlRows.push(out.length);
+      return out;
+    };
+
+    subscribe(s.core, s.ui, 2, { topic: "archive", scope: "ws", project: "monoid", q: "needle-r3", limit: 1 });
+    await s.host.time.pass(500, 100);
+    await s.read();
+    nodeSql.all = origAll;
+
+    // SQLite returned ONLY the 1 LIKE-matching row out of 3,000 in project "monoid"!
+    assert.ok(projectSqlRows.length >= 1, "expected LIKE-prefiltered stationArchivedProject query");
+    assert.ok(projectSqlRows.every((n) => n === 1), `SQLite must return 1 row (not 3000), got ${JSON.stringify(projectSqlRows)}`);
+
+    // Remote message hit m10 (in "monoid") is recovered (total=2, m10 newer than m2500); other-proj is excluded.
+    const view2 = v(s.values, 2);
+    assert.equal(view2.total, 2);
+    const ids2 = (view2.days as J[]).flatMap((d) => d.items).map((i: J) => i.id);
+    assert.deepEqual(ids2, ["m10"]);
+
+    subscribe(s.core, s.ui, 3, { topic: "archive", scope: "ws", project: "monoid", q: "needle-r3", limit: 10 });
+    await s.host.time.pass(500, 100);
+    await s.read();
+    const ids3 = (v(s.values, 3).days as J[]).flatMap((d) => d.items).map((i: J) => i.id);
+    assert.deepEqual(ids3, ["m10", "m2500"]);
+  } finally {
+    s.core.close();
+  }
+});
+
+test("r3_p2_3_ts_archive_filters_shares_station_cache_with_0_group_by_on_typing", async () => {
+  const db = new DatabaseSync(":memory:");
+  const nodeSql = new NodeSql(db, true);
+  let extra = false;
+  const baseRows = [
+    { id: "c1", session: "c1", thread: 1, title: "Chat 1", last: null, lastActiveAt: 1000, archived: { at: 1000, by: "manual", alone: false }, project: "P50", tags: ["ops"] },
+    { id: "c2", session: "c2", thread: 2, title: "Chat 2", last: null, lastActiveAt: 900, archived: { at: 900, by: "manual", alone: false }, project: "P51", tags: ["bug"] },
+  ];
+  const s = await ui(
+    {
+      ...base(),
+      "POST /threads/3/archive": { ok: true },
+    },
+    (st) => {
+      st.host.openDbHook = (name: string) => (name === dbName("s1") ? nodeSql : null);
+      stationReplies(st.host, (req) =>
+        req.url.includes("/chats?archived=1&page=")
+          ? {
+              rows: extra
+                ? [...baseRows, { id: "c3", session: "c3", thread: 3, title: "Chat 3", last: null, lastActiveAt: 1100, archived: { at: 1100, by: "manual", alone: false }, project: "P51", tags: ["bug"] }]
+                : baseRows,
+              next: null,
+            }
+          : undefined,
+      );
+    },
+  );
+  try {
+    let groupBys = 0;
+    const origAll = nodeSql.all.bind(nodeSql);
+    nodeSql.all = (q: string, p?: readonly unknown[]) => {
+      if (/GROUP BY\s+(?:coalesce\(c\.project, ''\)|g\.tag)/i.test(q)) groupBys++;
+      return origAll(q, p as J);
+    };
+
+    // Opening archive populates the shared per-station archive filter cache.
+    subscribe(s.core, s.ui, 1, { topic: "archive", scope: "ws", limit: 10 });
+    await s.read();
+    assert.ok(groupBys >= 2);
+
+    // Consecutive non-reactive archive.filters calls ("", "P", "P5") execute 0 GROUP BY queries!
+    groupBys = 0;
+    for (const [id, q] of [[10, ""], [11, "P"], [12, "P5"]] as const) {
+      call(s.core, s.ui, id, "archive.filters", { scope: "ws", q, limit: 50 });
+    }
+    await s.host.settle();
+    const emitted = s.host.takeEmitted();
+    assert.equal(groupBys, 0, `expected 0 GROUP BY queries while typing, got ${groupBys}`);
+    assert.equal((callAnswer(emitted, 12)?.ok as J)?.items.length, 2);
+
+    // After archiving a new chat on the station, the cache invalidates and refreshes counts.
+    extra = true;
+    call(s.core, s.ui, 20, "chat.archive", { station: ST, session: "c3", thread: 3, archived: true });
+    await s.read();
+    call(s.core, s.ui, 21, "archive.filters", { scope: "ws", q: "P51", limit: 50 });
+    await s.host.settle();
+    const refreshed = callAnswer(s.host.takeEmitted(), 21)?.ok as J;
+    assert.deepEqual(refreshed?.items, [{ kind: "project", name: "P51", count: 2 }]);
+  } finally {
+    s.core.close();
+  }
+});
+
+test("r3_p3_5_and_p3_6_archive_filters_localized_unclassified_and_codepoint_tie_order", async () => {
+  const names = ["A", "B", "C", "📦", "Ａ"];
+  const rows = [
+    ...names.map((project, idx) => ({
+      id: `p${idx}`, session: `p${idx}`, thread: null, title: `P ${idx}`, last: null,
+      lastActiveAt: 10_000 - idx, archived: { at: 10_000 - idx, by: "manual", alone: false },
+      project, tags: [],
+    })),
+    {
+      id: "uncl", session: "uncl", thread: null, title: "No project", last: null,
+      lastActiveAt: 5_000, archived: { at: 5_000, by: "manual", alone: false },
+      tags: [],
+    },
+  ];
+  const s = await ui({ ...base(), "GET /chats?archived=1&page=": { rows, next: null } });
+  holdLanguage();
+  try {
+    subscribe(s.core, s.ui, 1, { topic: "archive", scope: "ws", limit: 10 });
+    await s.read();
+    // P3-6: Unicode code point order puts "Ａ" (U+FF21) before "📦" (U+1F4E6), matching Pion UTF-8 order.
+    assert.deepEqual(v(s.values, 1).projects, ["A", "B", "C", "Ａ"]);
+
+    // P3-5: Under lang="zh", searching localized "未归类" and English "unclassified" both match unclassified.
+    call(s.core, s.ui, 10, "archive.filters", { scope: "ws", q: "未归类", limit: 50 });
+    call(s.core, s.ui, 11, "archive.filters", { scope: "ws", q: "unclassified", limit: 50 });
+    call(s.core, s.ui, 12, "archive.filters", { scope: "ws", limit: 50 });
+    await s.host.settle();
+    const emitted = s.host.takeEmitted();
+    assert.deepEqual((callAnswer(emitted, 10)?.ok as J)?.items, [{ kind: "unclassified", name: "", count: 1 }]);
+    assert.deepEqual((callAnswer(emitted, 11)?.ok as J)?.items, [{ kind: "unclassified", name: "", count: 1 }]);
+    const projNames = ((callAnswer(emitted, 12)?.ok as J)?.items as J[]).filter((it) => it.kind === "project").map((it) => it.name);
+    assert.deepEqual(projNames, ["A", "B", "C", "Ａ", "📦"]);
+  } finally {
+    s.core.close();
   }
 });
 
