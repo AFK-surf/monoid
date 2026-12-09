@@ -411,7 +411,12 @@ fn HubRead::flush_win(self : HubRead) -> Unit {
       !st.remote_ended && !st.received_fin && st.error.is_none() && self.may_send() && st.pending_win_decoded > 0L
     }, fn(sent : effect::Exit[Unit]) -> Unit {
       st.win_flushing = false
-      if sent is effect::Exit::Succeeded(_) && st.pending_win_decoded > 0L && !st.received_fin && !st.remote_ended && st.error.is_none() {
+      let can_continue = match sent {
+        effect::Exit::Succeeded(_) => true
+        effect::Exit::Failed(effect::EffectError::Custom(why)) => why == HUB_TIMEOUT && !self.link.closed
+        _ => false
+      }
+      if can_continue && st.pending_win_decoded > 0L && !st.received_fin && !st.remote_ended && st.error.is_none() && self.may_send() {
         self.flush_win()
       }
       done(effect::Exit::Succeeded(()))

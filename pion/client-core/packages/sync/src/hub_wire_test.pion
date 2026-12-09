@@ -2602,3 +2602,68 @@ test "review R18 a completed fragmented job reaches the caller with normal credi
 test "review R18 a completed fragmented job reaches the caller without a local credit acknowledgement" {
   review_r18_fragmented_job(true)
 }
+
+fn review_r19_windowed_response(ack_second : Int) -> Unit {
+  let h = FakeHub::new()
+  let replies : Array[effect::Exit[HttpReply]] = []
+  h.request("POST", "/batch", replies)
+  h.welcome()
+  let sid = h.last_open_sid
+  h.frame(hub_test_res(sid, 0, "{\"status\":200,\"headers\":[]}", Bytes::new(0)))
+  let piece = Bytes::new(HUB_CHUNK)
+  let frame = hub_test_frame(HUB_DATA, sid, 0, piece)
+  h.hold_sends = true
+  h.frame(frame)
+  hub_must(h.held_sends.length() == 1, "first credit grant reached peer")
+  let ack = h.held_sends[0]
+  h.hold_sends = false
+  let mut sent = 1
+  let mut ping = ""
+  let mut pongs = 0
+  let mut grants = 0L
+  for second in 0..<120 {
+    if second == ack_second {
+      h.sh.answer(ack, base_codec::json_obj([]))
+      h.drain()
+    }
+    // All remaining frames become available after 40s, inside the body idle limit.
+    // Only send DATA covered by credit the peer actually saw on the wire.
+    if second >= 40 {
+      while sent < 12 {
+        grants = 0L
+        for f in h.sent {
+          if f.kind == HUB_WIN && f.sid == sid { grants += hub_be(f.payload, 0, 4) }
+        }
+        if ((sent + 1) * HUB_CHUNK).to_int64() > HUB_WINDOW.to_int64() + grants { break }
+        h.frame(frame)
+        sent += 1
+        if sent == 12 { h.frame(hub_test_frame(HUB_DATA, sid, HUB_FIN, Bytes::new(0))) }
+      }
+    }
+    h.rt.advance(1000)
+    h.drain()
+    if h.text.length() > 0 {
+      let last = h.text[h.text.length() - 1]
+      if j_str(last, "type") == "ping" && j_str(last, "id") != ping {
+        ping = j_str(last, "id")
+        h.control("{\"type\":\"pong\",\"id\":\"" + ping + "\"}")
+        pongs += 1
+      }
+    }
+  }
+  hub_must(hub_test_status(replies, 0) == 200 && sent == 12,
+    "DATA frames=" + sent.to_string() + " granted=" + grants.to_string() + " status=" + hub_test_status(replies, 0).to_string() + " pongs=" + pongs.to_string())
+  match replies[0] {
+    effect::Exit::Succeeded(reply) => hub_must(reply.body.length() == 12 * HUB_CHUNK, "complete response")
+    _ => panic("batch was not delivered")
+  }
+  h.stop()
+}
+
+test "review R19 response beyond the initial window with the first WIN acknowledged after 59s" {
+  review_r19_windowed_response(59)
+}
+
+test "review R19 response beyond the initial window with the first WIN acknowledged after 61s" {
+  review_r19_windowed_response(61)
+}

@@ -1075,10 +1075,13 @@ class SharedHubLink {
             }
           });
           yield* Effect.addFinalizer(() => drop());
-          yield* stream.open(workspace, station, {
-            method: head.method, path: events?.path ?? head.path, headers: wireHeaders(head.headers), sse: events !== null,
-            ...(credential !== undefined ? { credential } : {}),
-          }, body.length === 0, guard).pipe(Effect.onExit((exit) => exit._tag === "Failure" ? drop() : Effect.void));
+          yield* Effect.raceFirst(
+            stream.open(workspace, station, {
+              method: head.method, path: events?.path ?? head.path, headers: wireHeaders(head.headers), sse: events !== null,
+              ...(credential !== undefined ? { credential } : {}),
+            }, body.length === 0, guard),
+            Effect.asVoid(Deferred.await(stream.head)),
+          ).pipe(Effect.onExit((exit) => exit._tag === "Failure" ? drop() : Effect.void));
           return { stream, drop };
         }));
         if (events?.cold) yield* Effect.forkScoped(Deferred.await(stream.ready).pipe(Effect.ensuring(release)));

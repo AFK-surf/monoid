@@ -21,7 +21,7 @@ const ST = new StationAddr(WS, "station");
 const KEY = makeClientHubPqKey(new Uint8Array(32));
 
 /// A Hub that answers the handshake (unless `welcome` is false) and, while `pongs`, every ping; what the client sent.
-function hub(t: import("node:test").TestContext, opts: { firstOpenStalls?: boolean; resetMs?: number; welcome?: boolean; holdPingWrite?: boolean; failPing?: boolean; openMs?: number; credentialMs?: number; refreshMs?: number; holdMade?: boolean; fallback?: boolean } = {}) {
+function hub(t: import("node:test").TestContext, opts: { overviewOpenAckMs?: number; firstOpenStalls?: boolean; resetMs?: number; welcome?: boolean; holdPingWrite?: boolean; failPing?: boolean; openMs?: number; credentialMs?: number; refreshMs?: number; holdMade?: boolean; fallback?: boolean } = {}) {
   const host = new FakeHost();
   const runner = new Runner(host.time.clock);
   t.after(() => runner.shutdown());
@@ -37,7 +37,16 @@ function hub(t: import("node:test").TestContext, opts: { firstOpenStalls?: boole
     Queue.offerUnsafe(inbox, JSON.stringify({ type: "challenge", nonce: "n" }));
     return {
       take: Queue.take(inbox),
-      send: (frame: WsFrame) => opts.resetMs && typeof frame !== "string" && decodeHubStream(frame)?.kind === "RST"
+      send: (frame: WsFrame) => opts.overviewOpenAckMs !== undefined && typeof frame !== "string" && decodeHubStream(frame)?.kind === "OPEN"
+        ? Effect.gen(function* () {
+          const req = decodeHubStream(frame);
+          if (req?.kind !== "OPEN") return;
+          state.opens++;
+          Queue.offerUnsafe(inbox, encodeHubStream({ kind: "RES", id: req.id, flags: FLAG_FIN,
+            meta: { status: 200, headers: [] }, body: new TextEncoder().encode("from-station") }));
+          yield* Effect.sleep(opts.overviewOpenAckMs!);
+        })
+        : opts.resetMs && typeof frame !== "string" && decodeHubStream(frame)?.kind === "RST"
         ? Effect.sleep(opts.resetMs)
         : opts.failPing && typeof frame === "string" && JSON.parse(frame).type === "ping"
         ? Effect.fail(new HostError("websocket outgoing queue full"))
@@ -328,4 +337,18 @@ test("r6 P2-6: native BridgeHost releases generation at upgrade deadline and clo
   await h.host.time.pass(200);
   assert.ok(beforeShellTimeout >= 2, JSON.stringify({ opensAt12Seconds: beforeShellTimeout }));
   assert.deepEqual(closedHandles, [99], "late orphaned ws.open handle must be closed immediately");
+});
+
+for (const delay of [0, 45_000]) test(`review R19 an overview already returned by the station is delivered with OPEN acknowledged at ${delay}ms`, async (t) => {
+  const h = hub(t, { overviewOpenAckMs: delay, fallback: true });
+  await connected(h);
+  const req = { method: "GET", path: "/admin/api/overview", headers: [] };
+  const result = h.runner.run(Effect.scoped(Effect.gen(function* () {
+    const response = yield* h.wire.request(ST, req, new Uint8Array());
+    const bytes = yield* response.body.take;
+    return { via: response.via, text: bytes ? new TextDecoder().decode(bytes) : "" };
+  })));
+  await h.host.time.pass(50_000, 500);
+  const actual = await result;
+  assert.deepEqual({ ...actual, fallbacks: h.state.fallbacks }, { via: "hub", text: "from-station", fallbacks: 0 });
 });
