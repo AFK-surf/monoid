@@ -177,6 +177,7 @@ CLOUDS = {
         "api_vars": {
             "ACCESS_TEAM_DOMAIN": "https://afksurf.cloudflareaccess.com",
             "ACCESS_AUD": "53ffdc9eaf8c6827ad4081e898f4019d440e0de828643b995759a222c35f86e5",
+            "OAUTH_EXTRA_ORIGINS": "https://pool.monoid.build",
             "RELEASES_UPSTREAM": "https://app.still.fail/releases",
         },
         # Answered as still.fail too once still.fail's accounts moved in (src/guests.ts, src/move.ts; the user,

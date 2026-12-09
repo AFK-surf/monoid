@@ -62,6 +62,8 @@ export interface Env {
    * in (`beta` in the console); unset, there is none (index.ts).
    */
   BETA_ORIGIN?: string;
+  /** Additional HTTPS origins allowed to receive OAuth callbacks at `${origin}/oauth/callback` (comma-separated). Unset: none. */
+  OAUTH_EXTRA_ORIGINS?: string;
   /** This cloud's own relay; defaults to PUBLIC_ORIGIN (whose /relay is the relay: relay-worker.ts). The others are the
    * cloud's list (relay-registry.ts), its operator's, never a var. */
   RELAY_URL?: string;
