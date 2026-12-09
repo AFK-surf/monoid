@@ -157,8 +157,14 @@ test "each status lead and its words align with the title's mark and words" {
             match t.rect_of("Status starts here") {
               Some(status) => {
 
-                let mark = alignment_center(t.get(.Image, label=sf::t("web-main.chatMark.busy")).rect)
-                let icon = alignment_center(t.get(.Image, label=label).rect)
+                let (mark, icon) = if lead == "wait" {
+                  let imgs = t.all(.Image, label=label)
+                  if !(imgs.length() == 2) { panic("assert_eq failed at chat_row_alignment_wbtest.mbt:132: platform \{platform}, wait: expected 2 waiting images (title mark + status lead), got \{imgs.length()}") }
+                  let (top, bot) = if imgs[0].rect.1 <= imgs[1].rect.1 { (imgs[0], imgs[1]) } else { (imgs[1], imgs[0]) }
+                  (alignment_center(top.rect), alignment_center(bot.rect))
+                } else {
+                  (alignment_center(t.get(.Image, label=sf::t("web-main.chatMark.busy")).rect), alignment_center(t.get(.Image, label=label).rect))
+                }
                 if !((title.0 - status.0).abs() < 0.5) { panic("assertion failed at chat_row_alignment_wbtest.mbt:133: platform \{platform}, \{lead}: title \{dmath::format_double_shortest(title.0)}, status \{dmath::format_double_shortest(status.0)}") }
                 if !((mark - icon).abs() < 0.5) { panic("assertion failed at chat_row_alignment_wbtest.mbt:134: platform \{platform}, \{lead}: title mark \{dmath::format_double_shortest(mark)}, status icon \{dmath::format_double_shortest(icon)}") }
                 if !(t.audit() == []) { panic("assert_eq failed at chat_row_alignment_wbtest.mbt:135") }

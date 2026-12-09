@@ -1138,7 +1138,7 @@ fn wide_composer_bar_node(o : view::View, src : sfbase::Source, r : sfbase::Chat
         let badge_of = fn(idx : Int, key : String) {
           fn() {
             match it.get().0 {
-              Some(g) if idx < g.agents.length() && g.agents[idx].key == key => g.agents[idx].badge
+              Some(g) if idx < g.agents.length() && g.agents[idx].key == key => sfbase::agent_badge(g.agents[idx])
               _ => ""
             }
           }

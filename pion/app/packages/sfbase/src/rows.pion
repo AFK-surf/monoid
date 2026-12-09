@@ -727,33 +727,37 @@ pub fn row_lead(item : ChatItem) -> String {
 }
 
 ///|
-/// What a chat's row says of it: the core's `tone` alone (`decisions.ts attention`).
+/// What a chat's row says of it: the core's `tone` alone (`decisions.ts attention`), splitting `busy` into `waiting`
+/// when `state_lead == "wait"` so waiting chats show a distinct mark from actively running ones.
 /// Never re-derive a mark from `state` or `unread`: the core intentionally omits `tone` for
 /// another member's unread or failure and for an orphan `block` (e.g. an external-connect thread).
 pub fn row_tone(item : ChatItem) -> String {
   match item.tone {
-    "alert" | "busy" | "done" | "wait" => item.tone
+    "busy" => if item.state_lead == "wait" { "waiting" } else { "busy" }
+    "alert" | "done" | "wait" => item.tone
     _ => ""
   }
 }
 
 ///|
 /// What a sub-chat's row says of it (row_tone's, as a chat list's row): the core's `tone` when it says one; else, from
-/// a core before it, of its mark and what leads its line (failed: alert; asking, a card or blocked: wait; at work: busy).
-/// Archived, none: what it said is past. Never `done`: a sub-chat is not unread to its leader.
+/// a core before it, of its mark and what leads its line (failed: alert; asking, a card or blocked: wait; at work: busy,
+/// or waiting when `state_lead == "wait"`). Archived, none: what it said is past. Never `done`: a sub-chat is not unread
+/// to its leader.
 pub fn opened_tone(o : OpenedChat) -> String {
   if o.archived {
     return ""
   }
   match o.tone {
-    "alert" | "busy" | "wait" => o.tone
+    "busy" => if o.state_lead == "wait" { "waiting" } else { "busy" }
+    "alert" | "wait" => o.tone
     _ =>
     if o.mark == "failed" {
       "alert"
     } else if (match o.state_lead { "need" | "decision" => true, _ => false }) || o.mark == "block" {
       "wait"
     } else if o.mark == "run" {
-      "busy"
+      if o.state_lead == "wait" { "waiting" } else { "busy" }
     } else {
       ""
     }

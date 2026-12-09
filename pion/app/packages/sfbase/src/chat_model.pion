@@ -933,6 +933,38 @@ pub fn agent_of(a : codec::Json) -> Agent {
 }
 
 ///|
+/// Corner badge for an `Agent`: splits `"run"` into `"waiting"` when the agent is waiting on background work or
+/// queued at its account's concurrency cap, matching `message_working_node`'s ring distinction.
+pub fn agent_badge(a : Agent) -> String {
+  if a.badge == "run" && (a.wait is Some(_) || a.cap_queued) {
+    "waiting"
+  } else {
+    a.badge
+  }
+}
+
+///|
+/// Corner badge for a raw `ChatAgent` JSON object (agent card, chat info panel), matching `agent_badge`.
+pub fn agent_json_badge(a : Option[codec::Json]) -> String {
+  let badge = settings::text(a, "badge")
+  if badge != "run" {
+    return badge
+  }
+  let waiting = match settings::field(a, "wait") {
+    Some(codec::Json::Object(_)) => true
+    _ => false
+  }
+  let session = settings::field(a, "session")
+  let cap_queued = settings::text(a, "status") == "queued" &&
+  settings::text(settings::field(session, "lastTurn"), "detail") == "other: session_cap"
+  if waiting || cap_queued {
+    "waiting"
+  } else {
+    badge
+  }
+}
+
+///|
 /// A chat's page (ChatView): its chat with the viewer's read position, its agents and people.
 
 #derive(Eq)

@@ -989,7 +989,7 @@ fn chat_composer_bar_node(o : view::View, src : sfbase::Source, r : sfbase::Chat
       match view() {
         Some(v) =>
         match collections::arr_iter(v.agents).find_first(fn(x) { x.key == key }) {
-          Some(x) => x.badge
+          Some(x) => sfbase::agent_badge(x)
           None => ""
         }
         Option::None => ""

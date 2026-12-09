@@ -277,3 +277,75 @@ test "an unread chat's mark is a ring of the waiting one's blue, a waiting one's
     panic("unread: one blue ring \{chat_mark_ring} wide, its ground none; got \{rings.length()} of \{insts.length()}")
   }
 }
+
+///|
+test "waiting chat mark and agent badge draw a breathing yellow ring distinct from active spinning spokes" {
+  let tone = signals::signal("busy", same=fn(a, b) { a == b })
+  let badge = signals::signal("run", same=fn(a, b) { a == b })
+  let t = ui::Tester::new(fn(_c) { }, w=200.0, h=100.0, loc="src/sfpages/bluedot_wbtest.pion:285@stillfail")
+  t.check_looks(false)
+  ui::set_view_app(fn(root) {
+    root.row(.Is(true), loc="src/sfpages/bluedot_wbtest.pion@stillfail").gap(.Is(16.0), loc="src/sfpages/bluedot_wbtest.pion@stillfail") |> ignore
+    root.box(fn(h) {
+      h.width(.Is(Some(20.0)), loc="src/sfpages/bluedot_wbtest.pion@stillfail").height(.Is(Some(20.0)), loc="src/sfpages/bluedot_wbtest.pion@stillfail") |> ignore
+      chat_mark_node(h, fn() { tone.get() })
+    }, loc="src/sfpages/bluedot_wbtest.pion@stillfail")
+    |> ignore
+    root.box(fn(m) {
+      m.width(.Is(Some(20.0)), loc="src/sfpages/bluedot_wbtest.pion@stillfail").height(.Is(Some(20.0)), loc="src/sfpages/bluedot_wbtest.pion@stillfail") |> ignore
+      agent_badge_slot(m, fn() { badge.get() }, 20.0)
+    }, loc="src/sfpages/bluedot_wbtest.pion@stillfail")
+    |> ignore
+  })
+  t.draw()
+  // Active busy + run: both draw 8 spokes lines (16 total) and no yellow ring border.
+  let yellow_rgb = sf::mark_yellow() >> 8
+  let ch = fn(v : Double) { (v * 255.0).round().to_int64() }
+  let edge_rgb = fn(a : Array[Double]) { (ch(a[12]) << 16) | (ch(a[13]) << 8) | ch(a[14]) }
+  let yellow_rings = fn() {
+    collections::arr_filter(t.drawn_instances(), fn(a) { (a[6] - chat_mark_ring).abs() < 0.05 && a[11] == 0.0 && edge_rgb(a) == yellow_rgb })
+  }
+  if !(t.drawn_lines().length() == 16) {
+    panic("active busy + run: expected 16 spokes lines, got \{t.drawn_lines().length()}")
+  }
+  if !(yellow_rings().length() == 0) {
+    panic("active busy + run: expected 0 yellow rings, got \{yellow_rings().length()}")
+  }
+  // Switch both to waiting: 0 spokes lines, 2 hollow yellow rings, and alpha breathes over sf::breath_ms.
+  tone.set("waiting")
+  badge.set("waiting")
+  t.draw()
+  t.frame_at(t.display_frame(t.time() + sf::dur_ms + 50.0))
+  if !(t.drawn_lines().length() == 0) {
+    panic("waiting mark + badge: expected 0 spokes lines, got \{t.drawn_lines().length()}")
+  }
+  if !(yellow_rings().length() == 2) {
+    panic("waiting mark + badge: expected 2 yellow rings, got \{yellow_rings().length()}")
+  }
+  // Sample breathing alpha across a full cycle to verify it modulates smoothly (not static).
+  let mut min_a = 1.0
+  let mut max_a = 0.0
+  for step in 0..<8 {
+    t.frame_at(t.display_frame(t.time() + sf::breath_ms / 8.0))
+    let rings = yellow_rings()
+    if rings.length() == 2 {
+      let a = rings[0][15]
+      if a < min_a { min_a = a }
+      if a > max_a { max_a = a }
+    }
+  }
+  if !(max_a - min_a > 0.3) {
+    panic("waiting ring should breathe across breath_ms, got alpha range \{dmath::format_double_shortest(min_a)}..\{dmath::format_double_shortest(max_a)}")
+  }
+  // Switching back to active run restores spokes and clears the badge ring border.
+  tone.set("busy")
+  badge.set("run")
+  t.draw()
+  t.frame_at(t.display_frame(t.time() + sf::dur_ms + 50.0))
+  if !(t.drawn_lines().length() == 16) {
+    panic("back to active busy + run: expected 16 spokes lines, got \{t.drawn_lines().length()}")
+  }
+  if !(yellow_rings().length() == 0) {
+    panic("back to active busy + run: expected 0 yellow rings, got \{yellow_rings().length()}")
+  }
+}

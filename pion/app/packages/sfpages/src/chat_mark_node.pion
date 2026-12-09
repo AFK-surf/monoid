@@ -11,11 +11,12 @@ import "view"
 // nodes of the window's tree: the same marks, made once, each following what the core says of its chat as it changes.
 
 ///|
-/// A chat's mark (chat_mark's) in `parent` as `tone` says it now (busy, done, alert, wait; anything else none): a dot 8
-/// across, blue filled while it waits on the viewer (wait), a blue ring (chat_mark_ring wide) while only unread (done),
-/// red gone wrong; or at work yellow spokes stepping round in 10. `filled_done`: done filled as wait is (what is not one
-/// chat's mark: the bell's, lit by anything in 待处理). One that comes while it shows fades in over @sf.dur_ms (140 ms
-/// Out, no scale); one there as it is made does not.
+/// A chat's mark (chat_mark's) in `parent` as `tone` says it now (busy, waiting, done, alert, wait; anything else none):
+/// a dot 8 across, blue filled while it waits on the viewer (wait), a blue ring (chat_mark_ring wide) while only unread
+/// (done), red gone wrong; at work yellow spokes stepping round in 10 (busy); waiting on work it started or a colleague
+/// a gently breathing yellow ring 8 across (waiting). `filled_done`: done filled as wait is (what is not one chat's mark:
+/// the bell's, lit by anything in 待处理). One that comes while it shows fades in over @sf.dur_ms (140 ms Out, no scale);
+/// one there as it is made does not.
 pub fn chat_mark_node(parent : view::View, tone : () -> String, filled_done? : Bool) -> Unit {
   let filled_done = match filled_done { Some(v) => v, None => false }
   let pop = motion::NodeWay::new(1.0)
@@ -35,6 +36,7 @@ pub fn chat_mark_node(parent : view::View, tone : () -> String, filled_done? : B
     m.says(.By(fn() {
       match tone() {
         "busy" | "done" | "alert" | "wait" => Some(view::said(.Image, label=sf::t("web-main.chatMark." + tone())))
+        "waiting" => Some(view::said(.Image, label=sf::t("web-main.status.waiting")))
         _ => Option::None
       }
     }), loc="src/sfpages/chat_mark_node.pion@stillfail")
@@ -45,6 +47,7 @@ pub fn chat_mark_node(parent : view::View, tone : () -> String, filled_done? : B
         "done" => if filled_done { 1 } else { 4 }
         "alert" => 2
         "busy" => 3
+        "waiting" => 5
         _ => 0
       }
     }, fn(k, which) {
@@ -66,6 +69,17 @@ pub fn chat_mark_node(parent : view::View, tone : () -> String, filled_done? : B
         .edge(.By(fn() { (chat_mark_ring, ui::tree_theme().color(sf::mark_blue)) }), loc="src/sfpages/chat_mark_node.pion@stillfail")
         |> ignore
         3 => sf::spokes_node(k, mark_busy_side, sf::mark_yellow, loc="src/sfpages/chat_mark_node.pion@stillfail") |> ignore
+        // (waiting on work it started or a colleague: a gently breathing yellow ring, distinct from active spokes)
+        5 => {
+          k
+          .width(.Is(Some(chat_mark_dot)), loc="src/sfpages/chat_mark_node.pion@stillfail")
+          .height(.Is(Some(chat_mark_dot)), loc="src/sfpages/chat_mark_node.pion@stillfail")
+          .radius(.Is(1.0e6), loc="src/sfpages/chat_mark_node.pion@stillfail")
+          .edge(.By(fn() { (chat_mark_ring, sf::mark_yellow()) }), loc="src/sfpages/chat_mark_node.pion@stillfail")
+          |> ignore
+          let breathe = motion::breathe_alpha(k, period_ms=sf::breath_ms, low=0.35, resident=true)
+          k.alpha(.By(breathe), loc="src/sfpages/chat_mark_node.pion@stillfail") |> ignore
+        }
         _ => ()
       }
     }, loc="src/sfpages/chat_mark_node.pion@stillfail")

@@ -1,4 +1,5 @@
 import "collections"
+import "motion"
 import "sf"
 import "sfbase"
 import "signals"
@@ -16,11 +17,12 @@ pub fn led_subchats(opened : Array[sfbase::OpenedChat]) -> Array[sfbase::OpenedC
 }
 
 ///|
-/// Highest-priority status tone across led sub-chats for the bar entry mark: `"fail"` > `"need"` > `"run"` > `""`,
-/// following each row's own `opened_tone` so bar marks and row marks always agree.
+/// Highest-priority status tone across led sub-chats for the bar entry mark: `"fail"` > `"need"` > `"run"` >
+/// `"waiting"` > `""`, following each row's own `opened_tone` so bar marks and row marks always agree.
 pub fn opened_summary_tone(opened : Array[sfbase::OpenedChat]) -> String {
   let mut has_need = false
   let mut has_run = false
+  let mut has_waiting = false
   for o in opened {
     if !o.led || o.archived {
       continue
@@ -29,6 +31,7 @@ pub fn opened_summary_tone(opened : Array[sfbase::OpenedChat]) -> String {
       "alert" => return "fail"
       "wait" => has_need = true
       "busy" => has_run = true
+      "waiting" => has_waiting = true
       _ => ()
     }
   }
@@ -36,17 +39,19 @@ pub fn opened_summary_tone(opened : Array[sfbase::OpenedChat]) -> String {
     "need"
   } else if has_run {
     "run"
+  } else if has_waiting {
+    "waiting"
   } else {
     ""
   }
 }
 
 ///|
-/// Count of active led sub-chats currently running (`opened_tone == "busy"`).
+/// Count of active led sub-chats currently running or waiting on background work (`opened_tone == "busy" | "waiting"`).
 pub fn subchats_running_count(subchats : Array[sfbase::OpenedChat]) -> Int {
   let mut n = 0
   for o in subchats {
-    if !o.archived && sfbase::opened_tone(o) == "busy" {
+    if !o.archived && (match sfbase::opened_tone(o) { "busy" | "waiting" => true, _ => false }) {
       n += 1
     }
   }
@@ -218,7 +223,7 @@ pub fn subchats_search_results(src : Option[sfbase::Source], chat : Option[sfbas
 ///|
 /// Summary status mark on a chat's sub-chats composer pill (`chat_bar_wide_node`, Small `chat_bar_node`), matching
 /// `chat_mark_node`, collapsed sidebar headers, and project rows: `"fail"` -> red dot, `"need"` -> blue dot,
-/// `"run"` -> yellow spokes, `""` -> nothing.
+/// `"run"` -> yellow spokes, `"waiting"` -> breathing yellow ring, `""` -> nothing.
 pub fn subchats_summary_mark_node(parent : view::View, tone : () -> String) -> Unit {
   parent.show(at_once=true, fn() { tone() != "" }, fn(m) {
     m.shrink(.Is(0.0), loc="src/sfpages/subchats_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/subchats_node.pion@stillfail").lies_along(.Is(.Middle), loc="src/sfpages/subchats_node.pion@stillfail") |> ignore
@@ -227,6 +232,7 @@ pub fn subchats_summary_mark_node(parent : view::View, tone : () -> String) -> U
         "fail" => 1
         "need" => 2
         "run" => 3
+        "waiting" => 4
         _ => 0
       }
     }, fn(d, which) {
@@ -242,6 +248,17 @@ pub fn subchats_summary_mark_node(parent : view::View, tone : () -> String) -> U
         3 => {
           d.shrink(.Is(0.0), loc="src/sfpages/subchats_node.pion@stillfail") |> ignore
           sf::spokes_node(d, 10.0, sf::mark_yellow, loc="src/sfpages/subchats_node.pion@stillfail") |> ignore
+        }
+        4 => {
+          d
+          .width(.Is(Some(6.0)), loc="src/sfpages/subchats_node.pion@stillfail")
+          .height(.Is(Some(6.0)), loc="src/sfpages/subchats_node.pion@stillfail")
+          .radius(.Is(1.0e6), loc="src/sfpages/subchats_node.pion@stillfail")
+          .edge(.By(fn() { (proj_mark_ring, sf::mark_yellow()) }), loc="src/sfpages/subchats_node.pion@stillfail")
+          .shrink(.Is(0.0), loc="src/sfpages/subchats_node.pion@stillfail")
+          |> ignore
+          let breathe = motion::breathe_alpha(d, period_ms=sf::breath_ms, low=0.35, resident=true)
+          d.alpha(.By(breathe), loc="src/sfpages/subchats_node.pion@stillfail") |> ignore
         }
         _ => ()
       }
