@@ -261,8 +261,10 @@ pub fn ClientCore::chat_reads_hidden(self : ClientCore, topic : protocol::Topic)
   }
 }
 
-/// What a chat shown reads now: the transcripts newly read brought whole, its latest page first, each an opening of it
-/// (`log_use`), those no longer read let go of as shown; the streams carry their live events.
+/// What a chat shown reads now: the transcripts newly read brought as `sync.ts` brings a `live` topic as it starts (its
+/// latest page, or the page before what is held: `"latest"`, never the loop down to its first item, which for an agent
+/// with a long history took the core's one thread for minutes), each an opening of it (`log_use`), those no longer
+/// read let go of as shown; the streams carry their live events.
 fn ClientCore::chat_reads_now(self : ClientCore, ident : String, pairs : Array[(String, String)]) -> Unit {
   let was = match self.transcripts.chat_reads.get(ident) { Some(p) => p; None => [] }
   if was.length() == pairs.length() {
@@ -282,7 +284,7 @@ fn ClientCore::chat_reads_now(self : ClientCore, ident : String, pairs : Array[(
   for p in pairs {
     if !was.contains(p) {
       self.transcript_room_opened(p.0, p.1, true)
-      self.transcript_bring(p.0, p.1, true)
+      self.transcript_bring(p.0, p.1, false)
       if !stations.contains(p.0) {
         stations.push(p.0)
       }

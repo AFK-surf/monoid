@@ -1081,7 +1081,7 @@ pub fn ClientCore::transcript_stream_opened(self : ClientCore, st : String) -> U
     let key = topic_text(t, "key")
     if (t.name == "live" || t.name == "history" || t.name == "agentCard") && !seen.contains(key) {
       seen.push(key)
-      self.transcript_bring(st, key, self.transcript_whole(st, key))
+      self.transcript_bring(st, key, false)
     }
     // (a detail or a list whose first read may have failed while it was away)
     if (t.name == "session" || t.name == "history" || t.name == "agentCard") && store::session_detail(self.db, st, key).is_none() {
@@ -1092,11 +1092,11 @@ pub fn ClientCore::transcript_stream_opened(self : ClientCore, st : String) -> U
       self.sessions_read(st)
     }
   }
-  // (what the chats shown read of it: what was said in Slack, read whole)
+  // (what the chats shown read of it: what was said in Slack, as a `live` topic shown is read: sync.ts `#catchUpShown`)
   for p in self.chat_watched_pairs() {
     if p.0 == st && !seen.contains(p.1) {
       seen.push(p.1)
-      self.transcript_bring(st, p.1, true)
+      self.transcript_bring(st, p.1, false)
     }
   }
   for key in self.chat_watch_open_keys(st) {
