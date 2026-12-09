@@ -1366,17 +1366,14 @@ export class Data {
         const between = (row.between ?? []).map((v) => keysOf(v, row.ordAfter));
         for (const read of CHAT_READ_LIST) {
           if (read.by !== undefined && before !== undefined && after !== undefined && equal(read.by(before), read.by(after))) continue;
-          let invalidated = false;
+          const clearArchiveFilters = read === CHAT_READS.stationArchivedProjects || read === CHAT_READS.stationArchivedTags;
           for (const c of read.by !== undefined ? [before, after] : [before, after, ...between]) {
             if (c !== undefined) {
               for (const k of read.of(c)) {
-                invalidated = true;
+                if (clearArchiveFilters) this.#archiveFilters.delete(station);
                 tellKey(readKeyStr(read.name, k));
               }
             }
-          }
-          if (invalidated && (read === CHAT_READS.stationArchivedProjects || read === CHAT_READS.stationArchivedTags)) {
-            this.#archiveFilters.delete(station);
           }
         }
       }

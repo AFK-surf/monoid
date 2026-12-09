@@ -24,21 +24,16 @@ const FOUND = 200;
 /// What a station is asked for words looked for in its archive.
 export const archiveSearch = (station: string, q: string): Topic => ({ topic: "stationSearch", station, q: q.trim(), kind: "chat,message", limit: FOUND, archived: true });
 
-/// Whether `word` (already lowercased) can be safely pushed as a SQLite ASCII-case-insensitive `LIKE` prefilter
-/// against `title` and `last.text` without ever missing a match due to JSON escaping, Unicode case-folding,
-/// or SQLite's 50,000-byte LIKE pattern complexity limit. Requires at least one literal character remaining after
-/// wildcarding ASCII chars that non-ASCII code points can fold to (`i` from U+0130 `İ`, `k` from U+212A `K`).
+/// Whether `word` (already lowercased) can be safely pushed as a SQLite `instr(lower(replace(...)))` prefilter
+/// against `title` and `last.text` (with U+0130 `İ` → `i` and U+212A `K` → `k` folded in SQL) without ever missing a
+/// match due to Unicode case-folding.
 function isLikeSafeWord(word: string): boolean {
   if (word.length === 0 || word.length > 256) return false;
-  let hasLiteral = false;
   for (let i = 0; i < word.length; i++) {
     const code = word.charCodeAt(i);
     if (code < 0x20 || code === 0x22 || code === 0x5c) return false;
-    if (code < 0x80) {
-      if (code !== 0x69 && code !== 0x6b) hasLiteral = true; // 'i' / 'k' become '_' wildcard
-      continue;
-    }
-    // Caseless CJK/Kana/Hangul BMP ranges: never JSON-escaped and invariant under case-folding.
+    if (code < 0x80) continue;
+    // Caseless CJK/Kana/Hangul BMP ranges: invariant under case-folding.
     const caselessCjk =
       (code >= 0x3000 && code <= 0x9fff) ||
       (code >= 0xac00 && code <= 0xd7af) ||
@@ -46,33 +41,18 @@ function isLikeSafeWord(word: string): boolean {
       (code >= 0xff00 && code <= 0xff20) ||
       (code >= 0xff5b && code <= 0xffef);
     if (!caselessCjk) return false;
-    hasLiteral = true;
   }
-  return hasLiteral;
+  return true;
 }
 
-/// Encode a LIKE-safe lowercased word as `%...%` for SQLite `LIKE ... ESCAPE '\'`, turning `i` and `k` into `_` so
-/// Unicode case-foldings (`İ` U+0130 → `i\u0307`, `K` U+212A → `k`) never produce false negatives in SQLite.
-function encodeLikePattern(word: string): string {
-  let out = "%";
-  for (let i = 0; i < word.length; i++) {
-    const ch = word[i]!;
-    if (ch === "%" || ch === "_") out += "\\" + ch;
-    else if (ch === "i" || ch === "k") out += "_";
-    else out += ch;
-  }
-  return out + "%";
-}
-
-/// Up to 3 longest LIKE-safe words encoded as `%escaped%` patterns for SQLite `LIKE ... ESCAPE '\'`.
+/// Up to 3 longest safe lowercased words for SQLite `instr(lower(replace(...)))` prefiltering.
 function archiveLikePatterns(words: readonly string[]): [string, string, string] {
   const safe: string[] = [];
   for (const w of words) {
     if (isLikeSafeWord(w) && !safe.includes(w)) safe.push(w);
   }
   safe.sort((a, b) => b.length - a.length || (a < b ? -1 : a > b ? 1 : 0));
-  const pat = (w: string | undefined) => (w === undefined ? "" : encodeLikePattern(w));
-  return [pat(safe[0]), pat(safe[1]), pat(safe[2])];
+  return [safe[0] ?? "", safe[1] ?? "", safe[2] ?? ""];
 }
 
 type Candidate = {
@@ -385,15 +365,51 @@ function compareCodePoints(a: string, b: string): number {
   return a.length - b.length;
 }
 
-/// Collect ranked archived projects, unclassified count, tags, and snapshot version across `read` stations using
-/// per-station cached counts (`Data.archiveFiltersOf`, shared with `archive.filters`).
+/// Deterministic 64-bit (dual 32-bit FNV-1a) content digest over ranked `(named, unclassified, tagged)` so both
+/// `ArchiveView.filtersVersion` and `archive.filters` `version` are byte-identical across TS and Pion cores and
+/// change if and only if the workspace's archived project/tag counts change.
+function archiveFiltersVersion(
+  named: readonly [string, number][],
+  unclassified: number,
+  tagged: readonly [string, number][],
+): string {
+  let h1 = 2166136261 >>> 0;
+  let h2 = 335903614 >>> 0;
+  const mix = (v: number) => {
+    const u = v >>> 0;
+    h1 = Math.imul(h1 ^ u, 16777619) >>> 0;
+    h2 = Math.imul(h2 ^ u, 1597334677) >>> 0;
+  };
+  const mixStr = (s: string) => {
+    for (let i = 0; i < s.length; ) {
+      const cp = s.codePointAt(i)!;
+      mix(cp);
+      i += cp > 0xffff ? 2 : 1;
+    }
+    mix(0xfffe);
+  };
+  mix(named.length);
+  mix(unclassified);
+  mix(tagged.length);
+  for (const [name, count] of named) {
+    mixStr(name);
+    mix(count);
+  }
+  mix(0xffff);
+  for (const [name, count] of tagged) {
+    mixStr(name);
+    mix(count);
+  }
+  return `${h1.toString(16).padStart(8, "0")}${h2.toString(16).padStart(8, "0")}`;
+}
+
+/// Collect ranked archived projects, unclassified count, tags, and content snapshot version across `read` stations
+/// using per-station cached counts (`Data.archiveFiltersOf`, shared with `archive.filters`).
 function collectArchiveFilters(views: Views, read: readonly string[]): { projects: [string, number][]; unclassified: number; tags: [string, number][]; version: string } {
   const projects = new Map<string, number>();
   const tags = new Map<string, number>();
-  const revs: string[] = [];
   for (const station of read) {
     const st = views.data.archiveFiltersOf(station);
-    revs.push(`${station}@${st.rev}`);
     for (const [name, n] of st.projects) {
       projects.set(name, (projects.get(name) ?? 0) + n);
     }
@@ -405,14 +421,14 @@ function collectArchiveFilters(views: Views, read: readonly string[]): { project
   const unclassified = projects.get("") ?? 0;
   const named = [...projects.entries()].filter(([name]) => name !== "").sort(byRank);
   const tagged = [...tags.entries()].sort(byRank);
-  return { projects: named, unclassified, tags: tagged, version: revs.join(",") };
+  return { projects: named, unclassified, tags: tagged, version: archiveFiltersVersion(named, unclassified, tagged) };
 }
 
-/// What the archive's filter offers on the `archive` topic (`projects`, `unclassified`, `tags`, `moreFilters`): only
-/// the top ARCHIVE_FILTERS_SHOWN projects and tags (whatever the page is filtered by now), the most chats first, then
-/// by name; `moreFilters: true` when more exist for the on-demand `archive.filters` picker.
-export function archiveFilters(views: Views, read: readonly string[]): { projects?: string[]; unclassified?: boolean; tags?: string[]; moreFilters?: boolean } {
-  const { projects: named, unclassified, tags: tagged } = collectArchiveFilters(views, read);
+/// What the archive's filter offers on the `archive` topic (`projects`, `unclassified`, `tags`, `moreFilters`,
+/// `filtersVersion`): only the top ARCHIVE_FILTERS_SHOWN projects and tags (whatever the page is filtered by now),
+/// the most chats first, then by name; `moreFilters: true` when more exist for the on-demand `archive.filters` picker.
+export function archiveFilters(views: Views, read: readonly string[]): { projects?: string[]; unclassified?: boolean; tags?: string[]; moreFilters?: boolean; filtersVersion?: string } {
+  const { projects: named, unclassified, tags: tagged, version } = collectArchiveFilters(views, read);
   if (named.length === 0 && tagged.length === 0) return {};
   const topProjects = named.slice(0, ARCHIVE_FILTERS_SHOWN).map(([name]) => name);
   const topTags = tagged.slice(0, ARCHIVE_FILTERS_SHOWN).map(([name]) => name);
@@ -422,6 +438,7 @@ export function archiveFilters(views: Views, read: readonly string[]): { project
     ...(topProjects.length > 0 && unclassified > 0 ? { unclassified: true } : {}),
     ...(topTags.length > 0 ? { tags: topTags } : {}),
     ...(moreFilters ? { moreFilters: true } : {}),
+    filtersVersion: version,
   };
 }
 

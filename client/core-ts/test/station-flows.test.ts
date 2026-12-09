@@ -3751,7 +3751,7 @@ test("r3_p2_2_archive_filtered_search_pushes_sql_like_and_scopes_remote_hits", a
     const origAll = nodeSql.all.bind(nodeSql);
     nodeSql.all = (q: string, p?: readonly unknown[]) => {
       const out = origAll(q, p as J);
-      if (q.includes("chat_station_archive_project") && q.includes("LIKE")) projectSqlRows.push(out.length);
+      if (q.includes("chat_station_archive_project") && q.includes("instr(lower(replace")) projectSqlRows.push(out.length);
       return out;
     };
 
@@ -3943,8 +3943,8 @@ test("r4_p2_2_archive_filtered_search_ignores_project_and_tag_json_metadata", as
     const origAll = nodeSql.all.bind(nodeSql);
     nodeSql.all = (q: string, p?: readonly unknown[]) => {
       const out = origAll(q, p as J);
-      if (q.includes("chat_station_archive_project") && q.includes("LIKE")) projSqlRows.push(out.length);
-      if (q.includes("chat_tag_archive") && q.includes("LIKE")) tagSqlRows.push(out.length);
+      if (q.includes("chat_station_archive_project") && q.includes("instr(lower(replace")) projSqlRows.push(out.length);
+      if (q.includes("chat_tag_archive") && q.includes("instr(lower(replace")) tagSqlRows.push(out.length);
       return out;
     };
 
@@ -3959,6 +3959,141 @@ test("r4_p2_2_archive_filtered_search_ignores_project_and_tag_json_metadata", as
     const ids = (id: number) => (v(s.values, id).days as J[]).flatMap((d) => d.items).map((i: J) => i.id);
     assert.deepEqual(ids(2), ["b2500"]);
     assert.deepEqual(ids(3), ["b2500"]);
+  } finally {
+    s.core.close();
+  }
+});
+
+test("r5_p2_1_and_p3_3_archive_instr_prefilter_kit_selectivity_and_embedded_nul", async () => {
+  const db = new DatabaseSync(":memory:");
+  const nodeSql = new NodeSql(db, true);
+  const rows: J[] = [];
+  for (let i = 0; i < 2999; i++) {
+    rows.push({
+      id: `inc${i}`, session: `inc${i}`, thread: 30000 + i,
+      title: `Incident report ${i}`,
+      last: null, lastActiveAt: 600_000 - i,
+      archived: { at: 600_000 - i, by: "manual", alone: false },
+      project: "ops", tags: ["incident"],
+    });
+  }
+  rows.push({
+    id: "kit1", session: "kit1", thread: 39000,
+    title: "Kit update",
+    last: null, lastActiveAt: 500_000,
+    archived: { at: 500_000, by: "manual", alone: false },
+    project: "ops", tags: ["release"],
+  });
+  rows.push({
+    id: "nul1", session: "nul1", thread: 39001,
+    title: "Ordinary title",
+    last: { text: "prefix\u0000error", at: 499_000 }, lastActiveAt: 499_000,
+    archived: { at: 499_000, by: "manual", alone: false },
+    project: "ops", tags: ["nul"],
+  });
+  const s = await ui({ ...base(), "GET /chats?archived=1&page=": { rows, next: null } }, (st) => {
+    st.host.openDbHook = (name: string) => (name === dbName("s1") ? nodeSql : null);
+    stationReplies(st.host, (req) => (req.url.includes("/search?") ? { groups: [] } : undefined));
+  });
+  try {
+    subscribe(s.core, s.ui, 1, { topic: "archive", scope: "ws", limit: 1 });
+    await s.read();
+
+    const searchSqlRows: number[] = [];
+    const projSqlRows: number[] = [];
+    const origAll = nodeSql.all.bind(nodeSql);
+    nodeSql.all = (q: string, p?: readonly unknown[]) => {
+      const out = origAll(q, p as J);
+      if (!q.includes("chat_station_archive_project") && q.includes("chat_station_archive") && q.includes("instr(lower(replace")) searchSqlRows.push(out.length);
+      if (q.includes("chat_station_archive_project") && q.includes("instr(lower(replace")) projSqlRows.push(out.length);
+      return out;
+    };
+
+    subscribe(s.core, s.ui, 2, { topic: "archive", scope: "ws", q: "kit", limit: 1 });
+    subscribe(s.core, s.ui, 3, { topic: "archive", scope: "ws", project: "ops", q: "kit", limit: 1 });
+    await s.host.time.pass(500, 100);
+    await s.read();
+    nodeSql.all = origAll;
+
+    assert.ok(searchSqlRows.length >= 1 && searchSqlRows.every((n) => n === 1), `unfiltered q="kit" must return 1 row from SQLite, got ${JSON.stringify(searchSqlRows)}`);
+    assert.ok(projSqlRows.length >= 1 && projSqlRows.every((n) => n === 1), `project="ops" q="kit" must return 1 row from SQLite, got ${JSON.stringify(projSqlRows)}`);
+    const ids = (id: number) => (v(s.values, id).days as J[]).flatMap((d) => d.items).map((i: J) => i.id);
+    assert.deepEqual(ids(2), ["kit1"]);
+    assert.deepEqual(ids(3), ["kit1"]);
+
+    // Embedded NUL in last.text ("prefix\u0000error") searched by "error" under unfiltered, project, and tag.
+    subscribe(s.core, s.ui, 4, { topic: "archive", scope: "ws", q: "error", limit: 10 });
+    subscribe(s.core, s.ui, 5, { topic: "archive", scope: "ws", project: "ops", q: "error", limit: 10 });
+    subscribe(s.core, s.ui, 6, { topic: "archive", scope: "ws", tag: "nul", q: "error", limit: 10 });
+    await s.host.time.pass(500, 100);
+    await s.read();
+    assert.deepEqual(ids(4), ["nul1"]);
+    assert.deepEqual(ids(5), ["nul1"]);
+    assert.deepEqual(ids(6), ["nul1"]);
+  } finally {
+    s.core.close();
+  }
+});
+
+test("r5_p3_2_archive_filters_version_changes_when_other_project_added_while_filtered", async () => {
+  const batch1: J[] = [];
+  for (let i = 1; i <= 6; i++) {
+    batch1.push({
+      id: `p${i}`, session: `p${i}`, thread: 40000 + i,
+      title: `Chat P0${i}`, last: null, lastActiveAt: 100_000 - i * 1000,
+      archived: { at: 100_000 - i * 1000, by: "manual", alone: false },
+      project: `P0${i}`, tags: [],
+    });
+  }
+  const batch2: J[] = [
+    {
+      id: "p7", session: "p7", thread: 40007,
+      title: "Chat P07", last: null, lastActiveAt: 90_000,
+      archived: { at: 90_000, by: "manual", alone: false },
+      project: "P07", tags: [],
+    },
+  ];
+  let releaseBatch2: (r: ReturnType<typeof jsonResponse>) => void = () => {};
+  const s = await ui(
+    { ...base(), "GET /chats?archived=1&page=": { rows: batch1, next: "p2" } },
+    (st) => {
+      stationLater(st.host, (req) =>
+        req.url.includes("/chats?archived=1&page=p2") ? new Promise((res) => (releaseBatch2 = res)) : undefined,
+      );
+    },
+  );
+  try {
+    subscribe(s.core, s.ui, 1, { topic: "archive", scope: "ws", project: "P01", limit: 10 });
+    await s.read();
+    const v1 = v(s.values, 1);
+    const fv1 = String(v1.filtersVersion ?? "");
+    assert.equal(v1.total, 1);
+    assert.deepEqual(v1.projects, ["P01", "P02", "P03", "P04"]);
+    assert.equal(v1.moreFilters, true);
+    assert.ok(fv1.length > 0);
+
+    call(s.core, s.ui, 2, "archive.filters", { scope: "ws", limit: 50 });
+    await s.host.settle();
+    const f1 = callAnswer(s.host.takeEmitted(), 2)?.ok as J;
+    assert.equal(f1.version, fv1);
+
+    // Second archive sync batch adds P07: total(1), top-4 projects, and moreFilters(true) stay unchanged,
+    // while filtersVersion MUST change so an open 更多… picker auto-refreshes.
+    releaseBatch2(jsonResponse(200, { rows: batch2, next: null }));
+    await s.read();
+
+    const v2 = v(s.values, 1);
+    const fv2 = String(v2.filtersVersion ?? "");
+    assert.equal(v2.total, 1);
+    assert.deepEqual(v2.projects, ["P01", "P02", "P03", "P04"]);
+    assert.equal(v2.moreFilters, true);
+    assert.notEqual(fv2, fv1, "filtersVersion must change when P07 is archived while filtered on P01");
+
+    call(s.core, s.ui, 3, "archive.filters", { scope: "ws", limit: 50 });
+    await s.host.settle();
+    const f2 = callAnswer(s.host.takeEmitted(), 3)?.ok as J;
+    assert.equal(f2.version, fv2);
+    assert.equal(f2.items.length, 7);
   } finally {
     s.core.close();
   }

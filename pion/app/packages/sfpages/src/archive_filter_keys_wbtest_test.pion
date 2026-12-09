@@ -415,3 +415,80 @@ test "archive_node 更多… picker auto-refreshes when archive sync updates v w
   if filter_reqs != 2 { panic("expected reactive auto-refresh call, got \{filter_reqs}") }
   if t.find("sync-p7") is Option::None || t.find("sync-p8") is Option::None { panic("auto-refreshed items 7/8 missing") }
 }
+
+///|
+test "archive_node 更多… picker auto-refreshes when only filtersVersion changes while filtered" {
+  reset()
+  settings::reset()
+  sf::presenters_reset()
+  sf::set_words(sfbase::fill)
+  let obj = fn(pairs : Array[(String, codec::Json)]) -> codec::Json {
+    codec::Json::Object(collections::ordered_map_from_array(pairs))
+  }
+  let synced : signals::Signal[Bool] = signals::signal(false)
+  let make_items = fn(n : Int) -> Array[codec::Json] {
+    let out : Array[codec::Json] = []
+    for i in 1..<(n + 1) {
+      out.push(obj([("kind", codec::Json::String("project")), ("name", codec::Json::String("P0" + i.to_string())), ("count", codec::Json::Number(1.0, Option::None))]))
+    }
+    out
+  }
+  let mut filter_reqs = 0
+  let src = sfbase::made_source(topic=fn(name, _params) {
+    if name == "archive" {
+      // Keep total=1, top-4 projects P01..P04, and moreFilters=true identical; ONLY filtersVersion changes!
+      let fv = if synced.get() { "fv-after-p07" } else { "fv-initial-6" }
+      Some(obj([
+        ("days", codec::Json::Array([])),
+        ("errors", codec::Json::Array([])),
+        ("wait", obj([("reading", codec::Json::False), ("failing", codec::Json::Array([])), ("empty", codec::Json::False)])),
+        ("total", codec::Json::Number(1.0, Option::None)),
+        ("more", codec::Json::False),
+        ("projects", codec::Json::Array([codec::Json::String("P01"), codec::Json::String("P02"), codec::Json::String("P03"), codec::Json::String("P04")])),
+        ("unclassified", codec::Json::False),
+        ("tags", codec::Json::Array([])),
+        ("moreFilters", codec::Json::True),
+        ("filtersVersion", codec::Json::String(fv)),
+      ]))
+    } else {
+      Option::None
+    }
+  }, call=fn(name, _params, done) {
+    if name == "archive.filters" {
+      filter_reqs += 1
+      let count = if synced.untracked() { 7 } else { 6 }
+      let ver = if synced.untracked() { "fv-after-p07" } else { "fv-initial-6" }
+      done(Ok(obj([
+        ("items", codec::Json::Array(make_items(count))),
+        ("total", codec::Json::Number(count.to_double(), Option::None)),
+        ("more", codec::Json::False),
+        ("version", codec::Json::String(ver)),
+      ])))
+    } else {
+      done(Ok(obj([])))
+    }
+  })
+  let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=900.0, h=800.0, platform=0, pointing=.Mouse, finish=false, loc="src/sfpages/archive_filter_keys_wbtest.pion:430@stillfail")
+  ui::set_view_app(fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.box(fn(p) {
+      let core = sfbase::settings_core(src, sfbase::Workspace::{ id: "ws-a", name: "A", emoji: "", icon: "", email: "" })
+      let here = fn() { settings::here_of(core, "ws-a", "A") }
+      p.grow(.Is(1.0), loc="src/sfpages/archive_filter_keys_wbtest.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/archive_filter_keys_wbtest.pion@stillfail") |> ignore
+      let frame = fn() -> sf::PageFrame { sf::PageFrame::{ back: Option::None, top: 0.0, foot: 0.0, named: false } }
+      archive_node(p, core, here, on_back=core.pop, frame=frame, width=fn() { 900.0 })
+    }, loc="src/sfpages/archive_filter_keys_wbtest.pion@stillfail")
+    |> ignore
+    sf::presented_nodes(root, loc="src/sfpages/archive_filter_keys_wbtest.pion@stillfail")
+  })
+  t.draw()
+  // Open 更多… picker: initially 6 items, more: false.
+  t.tap_text(sf::t("web-pages.archive.filterMore"))
+  t.run_for(ui::move_most_ms)
+  if t.find("P06") is Option::None || t.find("P07") is Some(_) { panic("initial 6-item state wrong") }
+  // Only filtersVersion changes (total=1, top-4 P01..P04, moreFilters=true all unchanged): panel auto-refreshes to show P07!
+  synced.set(true)
+  t.run_for(ui::move_most_ms)
+  if filter_reqs != 2 { panic("expected auto-refresh on filtersVersion change alone, got \{filter_reqs}") }
+  if t.find("P07") is Option::None { panic("auto-refreshed P07 missing") }
+}

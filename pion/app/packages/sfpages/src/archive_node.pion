@@ -470,9 +470,10 @@ fn archive_filter_more_panel(
     // (react to incremental archive sync updating `v` while the panel stays open, including after reaching `more: false`)
     let sync_sig = fn() -> String {
       let cur = v()
+      let fv = settings::text(cur, "filtersVersion")
       let total = settings::number(cur, "total").to_int().to_string()
       let more = if settings::flag(cur, "moreFilters") { "1" } else { "0" }
-      total + "\u{2}" + more + "\u{2}" + archive_filter_all(cur, Option::None, Option::None).join("\u{1}")
+      fv + "\u{2}" + total + "\u{2}" + more + "\u{2}" + archive_filter_all(cur, Option::None, Option::None).join("\u{1}")
     }
     panel.reacts(sync_sig, fn(_) {
       let loaded = rows.untracked().length()

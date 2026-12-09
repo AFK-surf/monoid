@@ -67,7 +67,7 @@ const TOLD_SAME: Record<string, number> = {
   marked: 2,
   archived: 82,
   archivedCount: 10,
-  stationArchivedSearch: 82,
+  stationArchivedSearch: 26,
   stationArchivedByIds: 10,
   stationArchivedByThreads: 12,
 };

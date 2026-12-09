@@ -1807,7 +1807,7 @@ test("archive search matches json last.text-only ASCII/CJK rows via chat_station
     sql.exec("COMMIT");
     const searchPlans = [];
     const host = { ...sql, all(q, args) {
-      if (/^SELECT id, thread, archived_at/.test(q) && q.includes("LIKE")) {
+      if (/^SELECT id, thread, archived_at/.test(q) && q.includes("instr(lower(replace")) {
         assertArchiveSeek(sql, q, args);
         sql.exec("ANALYZE");
         assertArchiveSeek(sql, q, args);
@@ -2117,7 +2117,7 @@ test("R3 P2-2: Pion filtered archive search pushes SQL LIKE (returns 1 of 3000 r
     const projectSqlRows = [];
     const host = { ...sql, all(q, args) {
       const out = sql.all(q, args);
-      if (q.includes("chat_station_archive_project") && q.includes("LIKE")) projectSqlRows.push(out.length);
+      if (q.includes("chat_station_archive_project") && q.includes("instr(lower(replace")) projectSqlRows.push(out.length);
       return out;
     } };
     const res = (await pion.call(host, "core.wire", { msg: { id: 161, subscribe: { topic: "archive", scope: workspace, project: "monoid", q: "needle-r3", limit: 1 } } })).ok.value;
@@ -2130,7 +2130,7 @@ test("R3 P2-2: Pion filtered archive search pushes SQL LIKE (returns 1 of 3000 r
     const tagSqlRows = [];
     const hostTag = { ...sql, all(q, args) {
       const out = sql.all(q, args);
-      if (q.includes("chat_tag_archive") && q.includes("LIKE")) tagSqlRows.push(out.length);
+      if (q.includes("chat_tag_archive") && q.includes("instr(lower(replace")) tagSqlRows.push(out.length);
       return out;
     } };
     const resTag = (await pion.call(hostTag, "core.wire", { msg: { id: 162, subscribe: { topic: "archive", scope: workspace, tag: "ops", q: "needle-r3", limit: 1 } } })).ok.value;
@@ -2206,8 +2206,8 @@ test("R4 P2-2: Pion filtered archive search (project='big' / tag='big', q='big')
     const tagRows = [];
     const host = { ...sql, all(q, args) {
       const out = sql.all(q, args);
-      if (q.includes("chat_station_archive_project") && q.includes("LIKE")) projRows.push(out.length);
-      if (q.includes("chat_tag_archive") && q.includes("LIKE")) tagRows.push(out.length);
+      if (q.includes("chat_station_archive_project") && q.includes("instr(lower(replace")) projRows.push(out.length);
+      if (q.includes("chat_tag_archive") && q.includes("instr(lower(replace")) tagRows.push(out.length);
       return out;
     } };
     const rProj = (await pion.call(host, "core.wire", { msg: { id: 191, subscribe: { topic: "archive", scope: workspace, project: "big", q: "big", limit: 1 } } })).ok.value;
@@ -2216,6 +2216,84 @@ test("R4 P2-2: Pion filtered archive search (project='big' / tag='big', q='big')
     assert.ok(tagRows.length >= 1 && tagRows.every((n) => n === 1), `tag='big' q='big' must return 1 row, got ${JSON.stringify(tagRows)}`);
     assert.deepEqual(listItems(rProj).map((r) => r.id), ["b2500"]);
     assert.deepEqual(listItems(rTag).map((r) => r.id), ["b2500"]);
+  } finally { sql.close(); }
+});
+
+test("R5 P2-1 & P3-3: Pion instr(lower(replace)) keeps kit selective (1 of 3000) and matches embedded NUL last.text", async () => {
+  const { sql } = await listFixture("archive-r5-p2-1", ["maple"], 0, 10);
+  try {
+    const put = sql.raw.prepare("INSERT INTO chat(station,archived,id,ord,thread,session,title,archived_mark,archived_at,project,json) VALUES (?,1,?,?,?,?,?,1,?,?,?)");
+    sql.exec("BEGIN");
+    for (let i = 0; i < 2999; i++) {
+      const id = "inc" + i;
+      const title = "Incident report " + i;
+      put.run(station, id, i, 90_000 + i, id, title, now - i * 1000, "ops",
+        JSON.stringify({ title, project: "ops", tags: ["incident"], archived: { at: now - i * 1000, by: "manual" } }));
+    }
+    put.run(station, "kit1", 2999, 95_000, "kit1", "Kit update", now - 3_000_000, "ops",
+      JSON.stringify({ title: "Kit update", project: "ops", tags: ["release"], archived: { at: now - 3_000_000, by: "manual" } }));
+    put.run(station, "nul1", 3000, 95_001, "nul1", "Ordinary title", now - 3_001_000, "ops",
+      JSON.stringify({ title: "Ordinary title", last: { text: "prefix\u0000error" }, project: "ops", tags: ["nul"], archived: { at: now - 3_001_000, by: "manual" } }));
+    sql.exec("COMMIT");
+
+    const searchRows = [];
+    const projRows = [];
+    const host = { ...sql, all(q, args) {
+      const out = sql.all(q, args);
+      if (/^SELECT id, thread, archived_at/.test(q) && q.includes("instr(lower(replace")) searchRows.push(out.length);
+      if (q.includes("chat_station_archive_project") && q.includes("instr(lower(replace")) projRows.push(out.length);
+      return out;
+    } };
+    const rUnf = (await pion.call(host, "core.wire", { msg: { id: 201, subscribe: { topic: "archive", scope: workspace, q: "kit", limit: 1 } } })).ok.value;
+    const rProj = (await pion.call(host, "core.wire", { msg: { id: 202, subscribe: { topic: "archive", scope: workspace, project: "ops", q: "kit", limit: 1 } } })).ok.value;
+    assert.ok(searchRows.length >= 1 && searchRows.every((n) => n === 1), `unfiltered q='kit' must return 1 row, got ${JSON.stringify(searchRows)}`);
+    assert.ok(projRows.length >= 1 && projRows.every((n) => n === 1), `project='ops' q='kit' must return 1 row, got ${JSON.stringify(projRows)}`);
+    assert.deepEqual(listItems(rUnf).map((r) => r.id), ["kit1"]);
+    assert.deepEqual(listItems(rProj).map((r) => r.id), ["kit1"]);
+
+    const rNulUnf = (await pion.call(sql, "core.wire", { msg: { id: 203, subscribe: { topic: "archive", scope: workspace, q: "error", limit: 10 } } })).ok.value;
+    const rNulProj = (await pion.call(sql, "core.wire", { msg: { id: 204, subscribe: { topic: "archive", scope: workspace, project: "ops", q: "error", limit: 10 } } })).ok.value;
+    const rNulTag = (await pion.call(sql, "core.wire", { msg: { id: 205, subscribe: { topic: "archive", scope: workspace, tag: "nul", q: "error", limit: 10 } } })).ok.value;
+    assert.deepEqual(listItems(rNulUnf).map((r) => r.id), ["nul1"]);
+    assert.deepEqual(listItems(rNulProj).map((r) => r.id), ["nul1"]);
+    assert.deepEqual(listItems(rNulTag).map((r) => r.id), ["nul1"]);
+  } finally { sql.close(); }
+});
+
+test("R5 P3-2: Pion ArchiveView.filtersVersion changes when P07 is added while filtered on P01", async () => {
+  const { sql } = await listFixture("archive-r5-p3-2", ["maple"], 0, 10);
+  try {
+    const put = sql.raw.prepare("INSERT INTO chat(station,archived,id,ord,thread,session,title,archived_mark,archived_at,project,json) VALUES (?,1,?,?,?,?,?,1,?,?,?)");
+    sql.exec("BEGIN");
+    for (let i = 1; i <= 6; i++) {
+      const id = "p" + i;
+      const proj = "P0" + i;
+      put.run(station, id, i, 96_000 + i, id, "Chat " + proj, now - i * 1000, proj,
+        JSON.stringify({ title: "Chat " + proj, project: proj, tags: [], archived: { at: now - i * 1000, by: "manual" } }));
+    }
+    sql.exec("COMMIT");
+
+    const v1 = (await pion.call(sql, "core.wire", { msg: { id: 211, subscribe: { topic: "archive", scope: workspace, project: "P01", limit: 10 } } })).ok.value;
+    const f1 = (await pion.call(sql, "core.wire", { msg: { id: 212, call: "archive.filters", params: { scope: workspace, limit: 50 } } })).ok.ok;
+    assert.equal(v1.total, 1);
+    assert.deepEqual(v1.projects, ["P01", "P02", "P03", "P04"]);
+    assert.equal(v1.moreFilters, true);
+    assert.ok(typeof v1.filtersVersion === "string" && v1.filtersVersion.length > 0);
+    assert.equal(v1.filtersVersion, f1.version);
+
+    put.run(station, "p7", 7, 96_007, "p7", "Chat P07", now - 7000, "P07",
+      JSON.stringify({ title: "Chat P07", project: "P07", tags: [], archived: { at: now - 7000, by: "manual" } }));
+    // Reopen core against the updated SQLite DB so archive_filters cache reflects the newly synced P07 row.
+    await pion.call(sql, "core.reopen", {});
+
+    const v2 = (await pion.call(sql, "core.wire", { msg: { id: 213, subscribe: { topic: "archive", scope: workspace, project: "P01", limit: 10 } } })).ok.value;
+    const f2 = (await pion.call(sql, "core.wire", { msg: { id: 214, call: "archive.filters", params: { scope: workspace, limit: 50 } } })).ok.ok;
+    assert.equal(v2.total, 1);
+    assert.deepEqual(v2.projects, ["P01", "P02", "P03", "P04"]);
+    assert.equal(v2.moreFilters, true);
+    assert.notEqual(v2.filtersVersion, v1.filtersVersion, "filtersVersion must change when P07 arrives");
+    assert.equal(v2.filtersVersion, f2.version);
+    assert.equal(f2.items.length, 7);
   } finally { sql.close(); }
 });
 

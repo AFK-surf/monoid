@@ -18,23 +18,24 @@ fn sql_archived_ssv() -> String {
   "FROM chat WHERE station = ? AND archived = 1 AND archived_mark = 1 ORDER BY coalesce(archived_at, 0) DESC, ord, id LIMIT ?"
 }
 
-/// Per-station archived search prefiltered in SQL by up to 3 longest LIKE-safe words (walking `chat_station_archive`
-/// in archive order with zero temp B-tree): `json_extract` runs only on candidate rows rather than every archived chat.
+/// Per-station archived search prefiltered in SQL by up to 3 longest safe lowercased words (walking
+/// `chat_station_archive` in archive order with zero temp B-tree): uses NUL-safe `instr(lower(replace(...)))`
+/// against `title` and `last.text` (folding U+0130 `İ` → `i` and U+212A `K` → `k`).
 fn sql_archived_search_ssv() -> String {
   "SELECT id, thread, archived_at, session, title, " +
   "CASE json_type(json, '$.last.text') WHEN 'text' THEN json_extract(json, '$.last.text') END, " +
   "CASE json_type(json, '$.archived.by') WHEN 'text' THEN json_extract(json, '$.archived.by') END, " +
   "json_type(json, '$.archived.alone') IS 'true', ord " +
   "FROM chat WHERE station = ?1 AND archived = 1 AND archived_mark = 1 " +
-  "AND (?2 = '' OR title LIKE ?2 ESCAPE '\\' OR json LIKE ?2 ESCAPE '\\') " +
-  "AND (?3 = '' OR title LIKE ?3 ESCAPE '\\' OR json LIKE ?3 ESCAPE '\\') " +
-  "AND (?4 = '' OR title LIKE ?4 ESCAPE '\\' OR json LIKE ?4 ESCAPE '\\') " +
+  "AND (?2 = '' OR instr(lower(replace(replace(coalesce(title, ''), char(304), 'i'), char(8490), 'k')), ?2) > 0 OR instr(lower(replace(replace(CASE json_type(json, '$.last.text') WHEN 'text' THEN json_extract(json, '$.last.text') ELSE '' END, char(304), 'i'), char(8490), 'k')), ?2) > 0) " +
+  "AND (?3 = '' OR instr(lower(replace(replace(coalesce(title, ''), char(304), 'i'), char(8490), 'k')), ?3) > 0 OR instr(lower(replace(replace(CASE json_type(json, '$.last.text') WHEN 'text' THEN json_extract(json, '$.last.text') ELSE '' END, char(304), 'i'), char(8490), 'k')), ?3) > 0) " +
+  "AND (?4 = '' OR instr(lower(replace(replace(coalesce(title, ''), char(304), 'i'), char(8490), 'k')), ?4) > 0 OR instr(lower(replace(replace(CASE json_type(json, '$.last.text') WHEN 'text' THEN json_extract(json, '$.last.text') ELSE '' END, char(304), 'i'), char(8490), 'k')), ?4) > 0) " +
   "ORDER BY coalesce(archived_at, 0) DESC, ord, id LIMIT ?5"
 }
 
 /// `db/chat-reads.ts` `stationArchivedProject`: one station's archive of one project (`?2`: "" the unclassified, null
-/// or "" alike), walking `chat_station_archive_project` in archive order, with optional SQL LIKE prefiltering (`?3..5`)
-/// against `title` and `last.text` only (never scanning `c.json` metadata like project/tag names).
+/// or "" alike), walking `chat_station_archive_project` in archive order, with optional NUL-safe SQL prefiltering
+/// (`?3..5`) against `title` and `last.text` only.
 fn sql_archived_project_ssv() -> String {
   "SELECT c.id, c.thread, c.archived_at, c.session, c.title, " +
   "CASE json_type(c.json, '$.last.text') WHEN 'text' THEN json_extract(c.json, '$.last.text') END, " +
@@ -42,15 +43,15 @@ fn sql_archived_project_ssv() -> String {
   "json_type(c.json, '$.archived.alone') IS 'true', c.ord " +
   "FROM chat AS c INDEXED BY chat_station_archive_project " +
   "WHERE c.station = ?1 AND c.archived = 1 AND c.archived_mark = 1 AND coalesce(c.project, '') = ?2 " +
-  "AND (?3 = '' OR c.title LIKE ?3 ESCAPE '\\' OR json_extract(c.json, '$.last.text') LIKE ?3 ESCAPE '\\') " +
-  "AND (?4 = '' OR c.title LIKE ?4 ESCAPE '\\' OR json_extract(c.json, '$.last.text') LIKE ?4 ESCAPE '\\') " +
-  "AND (?5 = '' OR c.title LIKE ?5 ESCAPE '\\' OR json_extract(c.json, '$.last.text') LIKE ?5 ESCAPE '\\') " +
+  "AND (?3 = '' OR instr(lower(replace(replace(coalesce(c.title, ''), char(304), 'i'), char(8490), 'k')), ?3) > 0 OR instr(lower(replace(replace(CASE json_type(c.json, '$.last.text') WHEN 'text' THEN json_extract(c.json, '$.last.text') ELSE '' END, char(304), 'i'), char(8490), 'k')), ?3) > 0) " +
+  "AND (?4 = '' OR instr(lower(replace(replace(coalesce(c.title, ''), char(304), 'i'), char(8490), 'k')), ?4) > 0 OR instr(lower(replace(replace(CASE json_type(c.json, '$.last.text') WHEN 'text' THEN json_extract(c.json, '$.last.text') ELSE '' END, char(304), 'i'), char(8490), 'k')), ?4) > 0) " +
+  "AND (?5 = '' OR instr(lower(replace(replace(coalesce(c.title, ''), char(304), 'i'), char(8490), 'k')), ?5) > 0 OR instr(lower(replace(replace(CASE json_type(c.json, '$.last.text') WHEN 'text' THEN json_extract(c.json, '$.last.text') ELSE '' END, char(304), 'i'), char(8490), 'k')), ?5) > 0) " +
   "ORDER BY coalesce(c.archived_at, 0) DESC, c.ord, c.id LIMIT ?6"
 }
 
 /// `db/chat-reads.ts` `stationArchivedTag`: one station's archive of one tag (`?2`) and optionally one project (`?3` 1,
 /// `?4` project), walking `chat_tag_archive` in archive order and fetching only the matching `LIMIT ?8` rows via
-/// `chat_named_id`, with optional SQL LIKE prefiltering (`?5..7`) against `title` and `last.text` only.
+/// `chat_named_id`, with optional NUL-safe SQL prefiltering (`?5..7`) against `title` and `last.text` only.
 fn sql_archived_tag_ssv() -> String {
   "SELECT c.id, c.thread, c.archived_at, c.session, c.title, " +
   "CASE json_type(c.json, '$.last.text') WHEN 'text' THEN json_extract(c.json, '$.last.text') END, " +
@@ -60,9 +61,9 @@ fn sql_archived_tag_ssv() -> String {
   "CROSS JOIN chat AS c INDEXED BY chat_named_id ON c.station = g.station AND c.archived = 1 AND c.id = g.id " +
   "WHERE g.station = ?1 AND g.archived = 1 AND g.archived_mark = 1 AND g.tag = ?2 " +
   "AND (?3 = 0 OR coalesce(g.project, '') = ?4) " +
-  "AND (?5 = '' OR c.title LIKE ?5 ESCAPE '\\' OR json_extract(c.json, '$.last.text') LIKE ?5 ESCAPE '\\') " +
-  "AND (?6 = '' OR c.title LIKE ?6 ESCAPE '\\' OR json_extract(c.json, '$.last.text') LIKE ?6 ESCAPE '\\') " +
-  "AND (?7 = '' OR c.title LIKE ?7 ESCAPE '\\' OR json_extract(c.json, '$.last.text') LIKE ?7 ESCAPE '\\') " +
+  "AND (?5 = '' OR instr(lower(replace(replace(coalesce(c.title, ''), char(304), 'i'), char(8490), 'k')), ?5) > 0 OR instr(lower(replace(replace(CASE json_type(c.json, '$.last.text') WHEN 'text' THEN json_extract(c.json, '$.last.text') ELSE '' END, char(304), 'i'), char(8490), 'k')), ?5) > 0) " +
+  "AND (?6 = '' OR instr(lower(replace(replace(coalesce(c.title, ''), char(304), 'i'), char(8490), 'k')), ?6) > 0 OR instr(lower(replace(replace(CASE json_type(c.json, '$.last.text') WHEN 'text' THEN json_extract(c.json, '$.last.text') ELSE '' END, char(304), 'i'), char(8490), 'k')), ?6) > 0) " +
+  "AND (?7 = '' OR instr(lower(replace(replace(coalesce(c.title, ''), char(304), 'i'), char(8490), 'k')), ?7) > 0 OR instr(lower(replace(replace(CASE json_type(c.json, '$.last.text') WHEN 'text' THEN json_extract(c.json, '$.last.text') ELSE '' END, char(304), 'i'), char(8490), 'k')), ?7) > 0) " +
   "ORDER BY coalesce(g.archived_at, 0) DESC, g.ord, g.id LIMIT ?8"
 }
 
@@ -153,7 +154,75 @@ fn station_archive_filters_ssv(
   sql::SqlResult::Ok(entry)
 }
 
-/// Aggregate ranked archived projects, unclassified count, tags, and snapshot version across `read` stations using `cache`.
+fn hex8_ssv(v : Int64) -> String {
+  let digits = "0123456789abcdef"
+  let sb = StringBuilder::new()
+  let mut shift = 28
+  while shift >= 0 {
+    let nib = ((v >> shift) & 15L).to_int()
+    sb.write_byte(digits.code_unit_at(nib) as Byte)
+    shift -= 4
+  }
+  sb.to_string()
+}
+
+/// Deterministic 64-bit (dual 32-bit FNV-1a) content digest over ranked `(named, unclassified, tagged)`,
+/// byte-identical to `archive.ts` `archiveFiltersVersion`.
+fn archive_filters_version_ssv(
+  named : Array[(String, Int)],
+  unclassified : Int,
+  tagged : Array[(String, Int)],
+) -> String {
+  let mut h1 : Int64 = 2166136261L
+  let mut h2 : Int64 = 335903614L
+  let mix = fn(v : Int64) {
+    let u = v & 4294967295L
+    h1 = ((h1 ^ u) * 16777619L) & 4294967295L
+    h2 = ((h2 ^ u) * 1597334677L) & 4294967295L
+  }
+  let mix_str = fn(s : String) {
+    let n = s.length()
+    let mut i = 0
+    while i < n {
+      let b0 = s.code_unit_at(i)
+      if b0 < 0x80 {
+        mix(b0.to_int64())
+        i += 1
+      } else if b0 < 0xE0 && i + 1 < n {
+        let cp = ((b0 & 0x1F) << 6) | (s.code_unit_at(i + 1) & 0x3F)
+        mix(cp.to_int64())
+        i += 2
+      } else if b0 < 0xF0 && i + 2 < n {
+        let cp = ((b0 & 0x0F) << 12) | ((s.code_unit_at(i + 1) & 0x3F) << 6) | (s.code_unit_at(i + 2) & 0x3F)
+        mix(cp.to_int64())
+        i += 3
+      } else if i + 3 < n {
+        let cp = ((b0 & 0x07) << 18) | ((s.code_unit_at(i + 1) & 0x3F) << 12) | ((s.code_unit_at(i + 2) & 0x3F) << 6) | (s.code_unit_at(i + 3) & 0x3F)
+        mix(cp.to_int64())
+        i += 4
+      } else {
+        mix(b0.to_int64())
+        i += 1
+      }
+    }
+    mix(0xFFFEL)
+  }
+  mix(named.length().to_int64())
+  mix(unclassified.to_int64())
+  mix(tagged.length().to_int64())
+  for pair in named {
+    mix_str(pair.0)
+    mix(pair.1.to_int64())
+  }
+  mix(0xFFFFL)
+  for pair in tagged {
+    mix_str(pair.0)
+    mix(pair.1.to_int64())
+  }
+  hex8_ssv(h1) + hex8_ssv(h2)
+}
+
+/// Aggregate ranked archived projects, unclassified count, tags, and content snapshot version across `read` stations using `cache`.
 fn collect_archive_filters_ssv(
   db : sql::Sql,
   read : Array[StationBrief],
@@ -163,13 +232,11 @@ fn collect_archive_filters_ssv(
   let project_order : Array[String] = []
   let tags : Map[String, Int] = Map::new()
   let tag_order : Array[String] = []
-  let revs : Array[String] = []
   for b in read {
     let st = match station_archive_filters_ssv(db, b.address, cache) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(s) => s
     }
-    revs.push(b.address + "@" + st.rev.to_string())
     for pair in st.projects {
       let (name, n) = pair
       if projects.get(name).is_none() { project_order.push(name) }
@@ -201,17 +268,17 @@ fn collect_archive_filters_ssv(
   let named = rank_pairs(project_order, projects)
   let tagged = rank_pairs(tag_order, tags)
   let unclassified = projects.get("").unwrap_or(0)
-  sql::SqlResult::Ok((named, unclassified, tagged, revs.join(",")))
+  sql::SqlResult::Ok((named, unclassified, tagged, archive_filters_version_ssv(named, unclassified, tagged)))
 }
 
 /// `archive.ts` `archiveFilters`: what the archive's filter offers on the `archive` topic (`projects`, `unclassified`,
-/// `tags`, `moreFilters`), at most `ARCHIVE_FILTERS_SHOWN` of each so the topic stays well under 32 KB.
+/// `tags`, `moreFilters`, `filtersVersion`), at most `ARCHIVE_FILTERS_SHOWN` of each so the topic stays well under 32 KB.
 fn archive_filters_ssv(
   db : sql::Sql,
   read : Array[StationBrief],
   cache : Option[ArchiveFiltersCache],
 ) -> sql::SqlResult[Array[(String, base_codec::Json)]] {
-  let (named, unclassified, tagged, _) = match collect_archive_filters_ssv(db, read, cache) {
+  let (named, unclassified, tagged, version) = match collect_archive_filters_ssv(db, read, cache) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(v) => v
   }
@@ -241,6 +308,7 @@ fn archive_filters_ssv(
   if named.length() > ARCHIVE_FILTERS_SHOWN || tagged.length() > ARCHIVE_FILTERS_SHOWN {
     out.push(("moreFilters", base_codec::json_bool(true)))
   }
+  out.push(("filtersVersion", base_codec::json_str(version)))
   sql::SqlResult::Ok(out)
 }
 
@@ -365,7 +433,6 @@ fn is_like_safe_word_ssv(w : String) -> Bool {
   }
   let mut i = 0
   let mut units = 0
-  let mut has_literal = false
   while i < n {
     if units >= 256 {
       return false
@@ -374,9 +441,6 @@ fn is_like_safe_word_ssv(w : String) -> Bool {
     if b0 < 0x80 {
       if b0 < 0x20 || b0 == 0x22 || b0 == 0x5C {
         return false
-      }
-      if b0 != 0x69 && b0 != 0x6B { // 'i' / 'k' become '_' wildcard
-        has_literal = true
       }
       units += 1
       i += 1
@@ -395,32 +459,13 @@ fn is_like_safe_word_ssv(w : String) -> Bool {
       if !caseless_cjk {
         return false
       }
-      has_literal = true
       units += 1
       i += 3
     } else {
       return false
     }
   }
-  has_literal
-}
-
-fn like_escape_ssv(w : String) -> String {
-  let sb = StringBuilder::new()
-  sb.write_byte(37 as Byte) // '%'
-  for i in 0..<w.length() {
-    let c = w.code_unit_at(i)
-    if c == 37 || c == 95 { // '%' or '_'
-      sb.write_byte(92 as Byte) // '\'
-      sb.write_byte(c as Byte)
-    } else if c == 0x69 || c == 0x6B { // 'i' / 'k' wildcarded for U+0130 / U+212A folding
-      sb.write_byte(95 as Byte) // '_'
-    } else {
-      sb.write_byte(c as Byte)
-    }
-  }
-  sb.write_byte(37 as Byte) // '%'
-  sb.to_string()
+  true
 }
 
 fn archive_like_patterns_ssv(words : Array[String]) -> (String, String, String) {
@@ -441,9 +486,9 @@ fn archive_like_patterns_ssv(words : Array[String]) -> (String, String, String) 
     }
     safe[j + 1] = cur
   }
-  let p1 = if safe.length() > 0 { like_escape_ssv(safe[0]) } else { "" }
-  let p2 = if safe.length() > 1 { like_escape_ssv(safe[1]) } else { "" }
-  let p3 = if safe.length() > 2 { like_escape_ssv(safe[2]) } else { "" }
+  let p1 = if safe.length() > 0 { safe[0] } else { "" }
+  let p2 = if safe.length() > 1 { safe[1] } else { "" }
+  let p3 = if safe.length() > 2 { safe[2] } else { "" }
   (p1, p2, p3)
 }
 
