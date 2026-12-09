@@ -1556,6 +1556,9 @@ pub struct CloudStore {
   pub mut plane_lock_seqs : Map[String, Option[Int64]]
   pub mut plane_lock_hashes : Map[String, String]
   pub mut plane_parted : Map[String, String]
+  // presence.ts `planeTeller`'s `told`: how far each workspace's chain went as the plane was last told of it on this
+  // socket (`plane_tell`).
+  pub mut plane_told : Map[String, Int64]
   mut home_plane : Option[HomePlaneRoster]
   pub mut moved_offered : Map[String, Array[form::Json]]
   pub mut person_chains : Array[(String, Array[form::Json])]
@@ -1648,6 +1651,7 @@ pub fn CloudStore::open(
     plane_lock_seqs: Map::new(),
     plane_lock_hashes: Map::new(),
     plane_parted: Map::new(),
+    plane_told: Map::new(),
     home_plane: None,
     moved_offered: Map::new(),
     person_chains: pdoc.chains,
@@ -3560,6 +3564,7 @@ pub fn CloudStore::switch_to_monoid_origin(
 pub fn CloudStore::save_state(self : CloudStore) -> Result[Unit, String] {
   match self.state {
     Some(s) => {
+      if self.last_cloud_raw == Some(serialize_cloud_state(s)) { return Ok(()) }
       with_cloud_write_lock(self.fs, self.data, self.sep, fn() -> Result[Unit, String] {
         let prev_opt = read_state(self.data, self.fs, sep=self.sep)?
         let prev_gen = match prev_opt {
@@ -3589,8 +3594,6 @@ pub fn CloudStore::save_state(self : CloudStore) -> Result[Unit, String] {
   }
 }
 
-/// The lock's state after entry `h`, built from the nearest cached state in `states` along its parents.
-/// 1:1 with `stateAt` in `station/src/cloud/state.ts`.
 /// The lock's state after entry `h`, built from the nearest cached state in `states` along its parents.
 /// Fails closed with `Err(reason)` on missing parent, cycle, or invalid ancestor (never returns `None`
 /// to silently bypass clock/signature checks on long chains).

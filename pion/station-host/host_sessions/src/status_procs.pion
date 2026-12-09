@@ -45,7 +45,7 @@ fn StatusProcesses::sync_runners(
     next.set(id, true)
   }
   for k in active.keys() {
-    for rt in ["claude", "agy", "dsh"] {
+    for rt in ["claude", "agy", "dsh", "devin", "grok"] {
       match warm_runner_id(rt, k) {
         Some(id) => next.set(id, true)
         None => ()

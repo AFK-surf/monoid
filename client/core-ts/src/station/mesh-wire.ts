@@ -19,6 +19,7 @@ import { PAIR_ALPN } from "../pair.ts";
 import * as prefs from "../prefs.ts";
 import { RELAY, type Place, type Status } from "../status.ts";
 import { route } from "../route.ts";
+import { service } from "../trace.ts";
 import { utf8 } from "../util.ts";
 import { ofAddress } from "../workspace.ts";
 import type { StationAddr } from "./addr.ts";
@@ -30,6 +31,9 @@ import { RECHECKING } from "./words.ts";
 /// The header a station's reply to a screen's view says the token its frames go as datagrams under with
 /// (station/src/mesh/screens.ts `answerScreen`).
 const DGRAM_HEADER = "x-screen-dgram";
+
+/// Host OSes where `client/shell` can mark iroh sockets with DSCP (`IP_TOS` / `IPV6_TCLASS`).
+const DSCP_OSES = new Set(["linux", "android", "macos"]);
 
 // deno-lint-ignore no-explicit-any
 type J = any;
@@ -723,6 +727,7 @@ export function meshEnv(inner: Inner, iroh: Iroh, wireActive?: (addr: string) =>
     ...STATION_MESH,
     ...(backupSlow ? {} : { backupTiming: null }),
     dht: () => prefs.dhtOn(inner.data),
+    ...(DSCP_OSES.has(service.os) ? { dscp: () => prefs.meshDscpOf(inner.data) } : {}),
     ...takes(inner),
     hotRelays: HOT_RELAYS,
     idleHotRelays: IDLE_HOT_RELAYS,
@@ -780,6 +785,11 @@ export function meshWire(inner: Inner): StationWire {
     lockRefused: (workspace, station, theirs, told) => hooks.lockRefused?.(inner, workspace, station, theirs, told) ?? null,
     lockWaiting: (workspace, station) => hooks.lockWaiting?.(inner, workspace, station) ?? null,
   });
+  const lockActive = (workspace: string): boolean => {
+    const h = inner.data.record("lock", workspace) as { entries?: { kind?: string }[] } | undefined;
+    const workspaceView = inner.data.shared({ topic: "workspace", workspace }) as { locked?: boolean } | undefined;
+    return workspaceView?.locked === true || (Array.isArray(h?.entries) && h.entries.length > 0 && h.entries[h.entries.length - 1]?.kind !== "disable");
+  };
   const hub = new HubStationWire(wire, {
     mesh: get,
     meshNow: () => up,
@@ -788,13 +798,29 @@ export function meshWire(inner: Inner): StationWire {
     connectorsChanged: (workspace, available) => inner.hubConnectors?.changed(workspace, available),
     hubChanged: () => inner.hubShown?.changed(),
     hubFor: (workspace) => inner.cloudSync.workspaceHub(workspace),
-    workspacesForUrl: (url) => inner.cloudSync.workspacesForHubUrl(url),
-    fetchHubToken: (workspace, pkSha256) =>
+    workspacesForUrl: (url, account) => inner.cloudSync.workspacesForHubUrl(url, account).filter((ws) => inner.stations.linksWorkspace(ws) && !lockActive(ws)),
+    fetchHubToken: (workspace, pkSha256, account, session) =>
       Effect.gen(function* () {
-        const sub = yield* inner.cloudSync.owner(workspace);
+        const sub = account ?? (yield* inner.cloudSync.owner(workspace));
+        if (session !== undefined && inner.accounts.sessionId(sub) !== session) {
+          return yield* Effect.fail(new CoreError("auth_stale", t("core-misc.auth.stale")));
+        }
         const ans = yield* inner.provider.request(sub, "POST", "/v1/hub/token", { pk_sha256: pkSha256 });
+        if (session !== undefined && inner.accounts.sessionId(sub) !== session) {
+          return yield* Effect.fail(new CoreError("auth_stale", t("core-misc.auth.stale")));
+        }
         if (ans !== null && typeof ans === "object" && typeof (ans as J).token === "string" && typeof (ans as J).expires_at === "number") {
-          return { token: (ans as J).token as string, expiresAt: (ans as J).expires_at as number };
+          const rec = ans as J;
+          const workspaces = Array.isArray(rec.workspaces) && rec.workspaces.every((w: unknown) => typeof w === "string")
+            ? rec.workspaces as string[]
+            : undefined;
+          const hubUrl = typeof rec.hub_url === "string" ? rec.hub_url : undefined;
+          return {
+            token: rec.token as string,
+            expiresAt: rec.expires_at as number,
+            ...(workspaces !== undefined ? { workspaces } : {}),
+            ...(hubUrl !== undefined ? { hubUrl } : {}),
+          };
         }
         return null;
       }),
@@ -803,15 +829,16 @@ export function meshWire(inner: Inner): StationWire {
         inner.cloudSync.credential(workspace, device, fresh, up?.deviceId() ?? "iroh", null),
         (c) => c.credential,
       ),
-    lockActive: (workspace) => {
-      const h = inner.data.record("lock", workspace) as { entries?: { kind?: string }[] } | undefined;
-      const workspaceView = inner.data.shared({ topic: "workspace", workspace }) as { locked?: boolean } | undefined;
-      return workspaceView?.locked === true || (Array.isArray(h?.entries) && h.entries.length > 0 && h.entries[h.entries.length - 1]?.kind !== "disable");
-    },
+    lockActive,
   });
   inner.data.onChange((topic) => {
     if (topic.topic === "workspace" || topic.topic === "lock" || topic.topic === "*") hub.syncOnDemand();
   });
-  inner.store.authGen.onBoundary(() => hub.syncOnDemand());
+  inner.store.authGen.onBoundary((ev) => {
+    if (ev.kind === "workspace") hub.authBoundary(ev.workspace);
+    else if (ev.kind === "global") hub.authBoundary();
+  });
+  inner.cloudSync.onAccountHubAuthChange((account, session) => hub.accountAuthBoundary(account, session));
+  inner.accounts.onChange(() => hub.syncOnDemand());
   return hub;
 }

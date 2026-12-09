@@ -1939,15 +1939,17 @@ let transfer_icon : Double = 14.0
 // origin: transfers.mbt:584:1:35:35
 let transfer_tool_side : Double = 24.0
 
-// (chat_page.pion's own_here / pops_here: each chat's window of its own its own popovers, by the window's id)
+// (chat_page.pion's own_here / pops_here / jobs.pion's jobs_own_here: each chat's window of its own its own popovers & jobs selection, by the window's id)
 let windows_chat_own : collections::OrderedMap[Int, ChatOwn] = collections::ordered_map_new()
 let windows_chat_pops : collections::OrderedMap[Int, ChatPops] = collections::ordered_map_new()
+let windows_jobs_own : collections::OrderedMap[Int, JobsOwn] = collections::ordered_map_new()
 
-// (a window beside the first closed: its own popovers let go of, none of them a later window's of the same id)
+// (a window beside the first closed: its own popovers & jobs state let go of, none of them a later window's of the same id)
 let init_windows_chat_own_closed : Unit = {
   ui::when_window_closed(fn(wid) {
     windows_chat_own.remove(wid)
     windows_chat_pops.remove(wid)
+    windows_jobs_own.remove(wid)
   })
 }
 

@@ -363,6 +363,17 @@ fn chat_menu_items(src : sfbase::Source, item : sfbase::ChatItem, share_from~ : 
     }),))
     _ => ()
   }
+  // its project and tags, set from its row (the pickers its page's ⓘ has), where its workspace keeps them
+  if item.thread is Some(_) && !src.read_only && sfbase::workspace_projects_writable(src, settings::workspace_of(item.station)) {
+    let anchor = fn() -> sf::Anchor {
+      match share_from() {
+        .Node(v) => sf::Anchor::Node(v)
+        .At(x, y, w, h) => sf::Anchor::At(x, y, w, h)
+      }
+    }
+    items.push(Some(sf::menu_item_of(sf::t("web-main.chat.setProject"), icon="folder", further=true, fn() { open_row_project_picker(src, item, from=anchor()) })))
+    items.push(Some(sf::menu_item_of(sf::t("web-main.chat.setTags"), icon="filter", further=true, fn() { open_row_tag_picker(src, item, from=anchor()) })))
+  }
   match item.thread {
     Some(th) if item.pinned != Some(true) =>
     items.push(Some(sf::menu_item_of(sf::t(if item.kept { "web-main.chat.unkeep" } else { "web-main.chat.keep" }), icon="shield-check", fn() {
@@ -707,8 +718,9 @@ pub fn rename_escape(blur : () -> Unit) -> Bool {
 
 ///|
 /// The chat in view's "…" (a menu from `from`): its items (chat_menu_of) shown.
-pub fn open_chat_menu(src : sfbase::Source, scope_ : String, r : sfbase::ChatRef, extra : Array[Option[sf::MenuItem]], from~ : sf::Beside, along? : view::Along) -> Unit {
+pub fn open_chat_menu(src : sfbase::Source, scope_ : String, r : sfbase::ChatRef, extra : Array[Option[sf::MenuItem]], from~ : sf::Beside, along? : view::Along, lead? : Array[Option[sf::MenuItem]]) -> Unit {
   let along = match along { Some(x) => x, None => .Start }
+  let lead = match lead { Some(x) => x, None => [] }
 
   ignore(scope_)
   match chat_menu_waits.v {
@@ -724,7 +736,8 @@ pub fn open_chat_menu(src : sfbase::Source, scope_ : String, r : sfbase::ChatRef
   // with it). The system's bars' … too, told once the frame's builds are over (sfdesk rail_native.mbt))
   let w = sfbase::press_wait(fn() { chat_menu_whole(src, r, extra, share_from=fn() { from }, along=along) is Some(_) }, fn() {
     match chat_menu_whole(src, r, extra, share_from=fn() { from }, along=along) {
-      Some(items) => sf::menu(items, from=from, along=along)
+      // (what the frame's own bar has no room for, first: a phone's 在对话中查找)
+      Some(items) => sf::menu(if lead.is_empty() { items } else { collections::arr_concat(collections::arr_concat(lead, [Option::None]), items) }, from=from, along=along)
       Option::None => ()
     }
   })
@@ -763,7 +776,7 @@ fn chat_menu_whole(src : sfbase::Source, r : sfbase::ChatRef, extra : Array[Opti
   let items : Array[Option[sf::MenuItem]] = match found {
     Some(item) => chat_menu_items(src, item, share_from=share_from, page=extra, along=along, goes_on?=goes_on)
     Option::None => {
-      let link = sfbase::chat_link(r.station, r.session)
+      let link = sfbase::chat_link(r.station, sfbase::chat_public_session(src, r))
       let shared : Array[Option[sf::MenuItem]] = []
       if link != "" {
         shared.push(Some(sf::menu_item_of(sf::t("web-main.chat.copyLink"), icon="copy", fn() {

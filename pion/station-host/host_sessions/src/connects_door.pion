@@ -428,6 +428,11 @@ fn apply_connect_edit(w : World, db : sql_db::Db, owner : TurnOwner, data : Stri
   Ok(())
 }
 
+fn local_connect_desc(cfg : base_codec::Json, id : String) -> base_codec::Json {
+  for c in connects_of(cfg) { if field(c, "id") == id { return c } }
+  base_codec::json_null()
+}
+
 fn restore_connect_entry(w : World, data : String, cid : String, prev : base_codec::Json) -> Unit {
   let _ = host_upkeep::update_config(w,data,fn(fs : Array[(String,base_codec::Json)]) -> Result[Bool,String] {
     let list : Array[base_codec::Json] = []

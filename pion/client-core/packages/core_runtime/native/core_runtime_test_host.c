@@ -13,6 +13,7 @@
 //   read back by `pion_rt_test_listen_answered`.
 
 #include "core_former_file.h"
+#include "core_worker_slot.h"
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -103,6 +104,16 @@ void pion_core_perf_note(const char *line, int64_t len) {
 
 int64_t pion_core_wall_now_ms(void) {
     return g_now_ms;
+}
+
+static int32_t g_dscp_supported = 1;
+
+int32_t pion_core_dscp_supported(void) {
+    return g_dscp_supported;
+}
+
+void pion_rt_test_set_dscp_supported(int32_t on) {
+    g_dscp_supported = on ? 1 : 0;
 }
 
 int32_t pion_core_utc_offset_min(int64_t ms) {
@@ -593,7 +604,8 @@ int32_t pion_rt_test_file_gone(const char *path, int64_t path_len) {
 }
 
 int32_t pion_core_e2e_device_mode(void) { return 0; }
-int32_t pion_core_e2e_handover_auto(void) { return 1; }
+int32_t pion_core_e2e_handover_auto(void) { return 0; }
+int32_t pion_core_e2e_handover_by_tests(void) { return 0; }
 int32_t pion_core_e2e_trace_requests(void) { return 0; }
 int32_t pion_core_e2e_use_mesh(void) { return 0; }
 void pion_core_e2e_emit_trace_line(const char *line, int64_t len) {

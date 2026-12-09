@@ -566,7 +566,6 @@ pub fn ClientCore::check_restores(
                     sql::SqlResult::Ok(_) => {
                       self.local_outbox.apply_restore_settled(st, cur_ov, kept_ovs)
                       self.forget_drawn_chats(st, [row_id])
-                      self.rows_memo.begin_rows_told()
                       self.rows_memo.row_told(st, row_id, None, None)
                       self.outbox.tell(CoreEvent::ChatsChanged(st, [row_id]))
                       self.refresh_chat_rows_and_fleet_for_station(st, false, [(st, row_id)])

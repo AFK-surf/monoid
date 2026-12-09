@@ -530,20 +530,44 @@ export class ViewCalls {
       const at = station.indexOf("/");
       return inner.cloudSync.ensureVerifiedOwner(at >= 0 ? station.slice(0, at) : station);
     };
-    const send = (station: string, thread: number, message: J, ctx: SpanContext | null, session?: string | null) => {
+    const postOutboxRefusedCodes = new Set([
+      "cancelled",
+      "auth_stale",
+      "closed",
+      "core_restarted",
+      "invalid_params",
+      "bad_params",
+      "unauthenticated",
+      "access_revoked",
+      "auth_confirm_pending",
+      "storage",
+      "storage_failed",
+      "sql_error",
+      "bad_message",
+    ]);
+    const send = (station: string, thread: number, message: J, ctx: SpanContext | null, at: readonly [number, number] | undefined, session?: string | null) => {
       // Copied to the chat's Slack and Feishu threads ticked (`chat.cc`).
       const ccTo = views.ccTo(station, thread);
       if (ccTo.length > 0) message.cc = ccTo;
       const prepared = this.#asFile(station, message, this.#agyTarget(station, thread, session ?? null));
       const restore = this.#restoreTarget(station, thread);
       if (restore !== null) prepared.restore = restore;
-      const id = views.outboxAdd(station, thread, prepared);
+      let id: string;
+      try {
+        id = views.outboxAdd(station, thread, prepared);
+      } catch (e) {
+        if (typeof prepared.inlineUpload === "string") inner.composers.release([{ id: prepared.inlineUpload }]);
+        return Effect.fail(asCoreError(e));
+      }
+      if (at !== undefined) inner.callOutboxKept.add(`${at[0]}/${at[1]}`);
       const trace = inner.sendTrace.start(station, { thread, session: session ?? this.#sessionFor(station, thread) });
-      return this.deliver(station, thread, id, ctx, false, trace);
+      return this.deliver(station, thread, id, ctx, false, trace).pipe(
+        Effect.mapError((err) => (postOutboxRefusedCodes.has(err.code) ? new CoreError("outbox_kept", err.message) : err)),
+      );
     };
-    handlers.chatSend = (_inner, call, _p, _at, ctx) => {
+    handlers.chatSend = (_inner, call, _p, at, ctx) => {
       const c = call as Of<"chatSend">;
-      return Effect.andThen(parse(c.station), Effect.andThen(ready(c.station), Effect.suspend(() => send(c.station, c.thread, outgoing(inner, c.station, c.text, c.attachments, c.quotes, c.client, c.uploads), ctx))));
+      return Effect.andThen(parse(c.station), Effect.andThen(ready(c.station), Effect.suspend(() => send(c.station, c.thread, outgoing(inner, c.station, c.text, c.attachments, c.quotes, c.client, c.uploads), ctx, at))));
     };
     handlers.chatCc = (_inner, call) => {
       const c = call as Of<"chatCc">;
@@ -574,18 +598,24 @@ export class ViewCalls {
         ),
       );
     };
-    handlers.chatSendTo = (_inner, call, _p, _at, ctx) => {
+    handlers.chatSendTo = (_inner, call, _p, at, ctx) => {
       const c = call as Of<"chatSendTo">;
       return Effect.andThen(ready(c.station), Effect.suspend((): Effect.Effect<unknown, CoreError> => {
         const message = outgoing(inner, c.station, c.text, c.attachments, c.quotes, c.client, c.uploads);
         const restore = this.#restoreTarget(c.station, null, c.session);
         if (restore !== null) message.restore = restore;
         const pending = local.pendingThread(c.station, c.session);
-        if (typeof pending === "number") return send(c.station, pending, message, ctx, c.session);
+        if (typeof pending === "number") return send(c.station, pending, message, ctx, at, c.session);
         if (pending === null) {
           const failed = local.pendingFailedNow(c.session);
           const queued = this.#asFile(c.station, message, this.#agyTarget(c.station, null, c.session));
-          const id = local.pendingQueue(c.session, queued);
+          let id: string | null;
+          try {
+            id = local.pendingQueue(c.session, queued);
+          } catch (e) {
+            if (typeof queued.inlineUpload === "string") inner.composers.release([{ id: queued.inlineUpload }]);
+            return Effect.fail(asCoreError(e));
+          }
           if (id === null) {
             if (typeof queued.inlineUpload === "string") inner.composers.release([{ id: queued.inlineUpload }]);
             return Effect.fail(CoreError.invalid(t("core-misc.call.no_chat")));
@@ -597,9 +627,16 @@ export class ViewCalls {
         }
         if (c.session.startsWith(PENDING_PREFIX)) return Effect.fail(CoreError.invalid(t("core-misc.call.no_chat")));
         const bound = local.firstWaits(c.station, c.session) ? null : views.boundThread(c.station, c.session);
-        if (bound !== null) return send(c.station, bound, message, ctx, c.session);
+        if (bound !== null) return send(c.station, bound, message, ctx, at, c.session);
         const queued = this.#asFile(c.station, message, this.#agyTarget(c.station, null, c.session));
-        const [id, ask] = local.firstQueue(c.station, c.session, queued);
+        let id: string;
+        let ask: boolean;
+        try {
+          [id, ask] = local.firstQueue(c.station, c.session, queued);
+        } catch (e) {
+          if (typeof queued.inlineUpload === "string") inner.composers.release([{ id: queued.inlineUpload }]);
+          return Effect.fail(asCoreError(e));
+        }
         const trace = inner.sendTrace.start(c.station, { session: c.session, onEnd: () => { this.#pendingTraces.delete(id); } });
         if (trace !== null) this.#pendingTraces.set(id, { trace, queueKey: `f:${c.station}\u0000${c.session}` });
         if (ask) this.makeFirst(c.station, c.session);
@@ -749,10 +786,10 @@ export class ViewCalls {
         const answer = decisions.answer(card, c.option);
         if (answer === null) return yield* Effect.fail(CoreError.invalid(t("core-misc.call.no_option")));
         const [text, quotes] = answer;
-        return yield* send(c.station, c.thread, outgoing(inner, c.station, text, [], quotes, null), ctx);
+        return yield* send(c.station, c.thread, outgoing(inner, c.station, text, [], quotes, null), ctx, at);
       });
     };
-    handlers.decisionReply = (_inner, call, _p, _at, ctx) => {
+    handlers.decisionReply = (_inner, call, _p, at, ctx) => {
       const c = call as Of<"decisionReply">;
       const self = this;
       return Effect.gen(function* () {
@@ -762,7 +799,7 @@ export class ViewCalls {
         const reply = decisions.reply(card, c.text, extras);
         if (reply === null) return yield* Effect.fail(CoreError.invalid(t("core-misc.call.reply_in_chat")));
         const [text, quotes] = reply;
-        return yield* send(c.station, c.thread, outgoing(inner, c.station, text, c.attachments, [...quotes, ...arr(c.quotes)], null, c.uploads), ctx);
+        return yield* send(c.station, c.thread, outgoing(inner, c.station, text, c.attachments, [...quotes, ...arr(c.quotes)], null, c.uploads), ctx, at);
       });
     };
     handlers.decisionDismiss = (_inner, call, progress, at, ctx) => {

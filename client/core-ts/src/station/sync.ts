@@ -43,7 +43,7 @@ import { Relays } from "./machine-logins.ts";
 import { Retold } from "./retold.ts";
 import { Seen } from "./seen.ts";
 import { FirstRound, isEvents } from "./first-round.ts";
-import { dayOf, holdsWhole, sameDetailCoverage, usageHistoryRange, withPart } from "./usage-part.ts";
+import { dayOf, holdsWhole, sameDetailCoverage, sameOwnersCoverage, usageHistoryRange, withPart } from "./usage-part.ts";
 import { threadAfter, threadAfterLetters } from "./thread-after.ts";
 import { reprojectChatRow, sidecarOf, type SharedSidecar } from "../chat-row.ts";
 import type { SharedMeta } from "../db/chats.ts";
@@ -257,6 +257,7 @@ const SHOWN_BY: Record<OwedRead, readonly string[]> = {
 const HELD_AT: Record<OwedRead, string> = { screens: "screens", terminals: "terminals", machineLogins: logins.HELD };
 
 function overviewPatchTouches(data: unknown, key: string): boolean {
+  if (key === "profiles" && isObject(get(data, "profilesPatch"))) return true;
   const set = get(data, "set");
   if (isObject(set) && Object.prototype.hasOwnProperty.call(set, key)) return true;
   const del = get(data, "del");
@@ -647,9 +648,13 @@ export class StationsSync {
     return { catching, epoch: link?.catchingEpoch ?? 0 };
   }
 
-  /// Every station of every workspace an account reaches is linked, those no longer listed let go (link.ts).
+  /// Reconciles station links, linked Cloud workspace/feedback sync, Hub links, and Hub connector discovery
+  /// against the currently linked workspaces (`linksWorkspace`).
   reconcile(): void {
     this.#links.reconcile();
+    this.#core.cloudSync?.syncLinkedWorkspaces();
+    this.requests.wire.reconcileWorkspaces?.();
+    this.#core.hubConnectors?.reconcile();
   }
 
   /// still.fail cloud says the station came online: one waiting to reconnect tries now.
@@ -882,6 +887,7 @@ export class StationsSync {
     if (link) {
       link.cursor.reading();
       link.marksPending = true;
+      link.unlistedRead.clear();
       this.#core.data.forgetRecord("heard", address);
     }
     this.#catchingFrom(address, false);
@@ -2585,7 +2591,7 @@ export class StationsSync {
         const part = dayOf(changed, offset);
         const put = (answer: unknown) => {
           const held = this.#core.data.shared(topic);
-          if (holdsWhole(held, from) && sameDetailCoverage(held, answer)) return withPart(held, answer, part.day, part.from);
+          if (holdsWhole(held, from) && sameDetailCoverage(held, answer) && sameOwnersCoverage(held, answer, part.day)) return withPart(held, answer, part.day, part.from);
           // What is held was let go meanwhile: read whole as it is shown next.
           if (link) {
             link.usageCurrent = false;
@@ -3476,8 +3482,11 @@ export class StationsSync {
         const set = isObject(get(data, "set")) ? (get(data, "set") as Record<string, unknown>) : null;
         const rawDel = get(data, "del");
         const del = Array.isArray(rawDel) ? rawDel.filter((k): k is string => typeof k === "string") : null;
+        const rawPP = get(data, "profilesPatch");
+        const malformedPP = rawPP !== undefined && rawPP !== null && (!isObject(rawPP) || !Array.isArray(rawPP.set));
+        const profilesPatch = isObject(rawPP) && Array.isArray(rawPP.set) ? { set: rawPP.set as unknown[] } : null;
         const prev = core.data.syncTag(address, "overview");
-        if (core.data.patchOverview(address, set, del)) {
+        if (!malformedPP && core.data.patchOverview(address, set, del, profilesPatch)) {
           // If patchOverview modified the doc it already cleared sync_tag; bump overviewDirtyGen whenever sync_tag went away.
           if (prev !== null && core.data.syncTag(address, "overview") === null) {
             const ovLink = this.#links.get(address);
@@ -4384,16 +4393,19 @@ export class StationsSync {
     return this.#links.get(address)?.jobsAsked.has(id) === true;
   }
 
-  /// An agent's session asked for (a chat opened by it) with no detail held of it: one the station's list read has not
-  /// (made since, or a reference the station has no chat for), or one the sweep has not brought yet (not among those it
-  /// brings first, PRIORITY_SESSIONS). Read at once, so the page has it or the station's no as its error: else the page would wait
-  /// for good (2026-11-12). Asked as the topic starts (topics.ts `start`) and as the list comes, of those shown then.
+  /// An agent's session asked for (a chat opened by it) with no detail held of it, or an unlisted session (archived
+  /// or absent from the active list) not yet reconciled on this link: read once on open so stale cached turns/status
+  /// refresh against the station without re-reading every list sweep (2026-11-12). Asked as the topic starts
+  /// (topics.ts `start`) and as the list comes, of those shown then.
   unlisted(address: string, key: string | null = null): void {
     const data = this.#core.data;
-    if (!this.#links.has(address) || !data.listed(address, "sessions")) return;
+    const link = this.#links.get(address);
+    if (!link || !data.listed(address, "sessions")) return;
     const keys = key !== null ? [key] : this.#core.store.liveTopics().filter((t) => t.topic === "session" && t.station === address && this.#core.store.inUse(t)).map((t) => t.key as string);
     for (const k of keys) {
-      if (data.shared({ topic: "session", station: address, key: k }) !== undefined) continue;
+      const held = data.shared({ topic: "session", station: address, key: k }) !== undefined;
+      if (held && (data.listedSummary(address, k) !== undefined || link.unlistedRead.has(k))) continue;
+      if (data.listedSummary(address, k) === undefined) link.unlistedRead.add(k);
       this.#enqueue(address, `session/${k}`, Priority.shown, this.#session(address, k));
     }
   }

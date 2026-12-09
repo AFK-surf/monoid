@@ -79,6 +79,9 @@ fn cp_message_of(n : Int, entry : base_codec::Json, lang : String) -> base_codec
       _ => ()
     }
   }
+  if cj_true(entry, "fromBot") {
+    out.push(("fromBot", base_codec::json_bool(true)))
+  }
   match cj_get(entry, "options") {
     Some(base_codec::Json::Arr(xs)) => if xs.length() > 0 {
       out.push(("options", base_codec::json_arr(xs)))
@@ -773,7 +776,8 @@ pub struct PersonMeta {
   pub author : String
 }
 
-/// A chat's outline (`#chatOutline`) built directly from lightweight `PersonMeta` tuples (zero JSON parsing / merging).
+/// A chat's outline (`#chatOutline`) built directly from lightweight `PersonMeta` tuples (zero JSON parsing / merging),
+/// optionally merging external non-bot messages (`elsewhere`: `(key, after, at, user)`).
 pub fn chat_outline_value_meta(
   people : Array[PersonMeta],
   viewer : base_codec::Json,
@@ -784,38 +788,77 @@ pub fn chat_outline_value_meta(
   now_ms : Int64,
   offset_min : Int,
   lang : String,
+  elsewhere : Array[(String, Int, Double, String)] = [],
 ) -> base_codec::Json {
   let dates : Array[String] = []
-  let days : Map[String, (String, Array[base_codec::Json])] = Map::new()
+  let days : Map[String, (String, Array[base_codec::Json], Array[base_codec::Json])] = Map::new()
   let mut others = false
-  let count = people.length()
-  for m in people {
-    let date = match m.at {
-      Some(t) => {
+  let count = people.length() + elsewhere.length()
+  let get_day = fn(at : Option[Double]) -> (Array[base_codec::Json], Array[base_codec::Json]) {
+    let date = match at {
+      Some(t) if t > 0.0 => {
         let (y, mo, d, _, _, _) = views::local_parts(t.floor().to_int64(), offset_min)
         y.to_string() + "-" + cp_two(mo) + "-" + cp_two(d)
       }
-      None => ""
+      _ => ""
     }
+    match days.get(date) {
+      Some((_, seqs, exts)) => (seqs, exts)
+      None => {
+        dates.push(date)
+        let label = match at {
+          Some(t) if t > 0.0 => views::format_day_label(t.floor().to_int64(), now_ms, offset_min, lang)
+          _ => ""
+        }
+        let seqs : Array[base_codec::Json] = []
+        let exts : Array[base_codec::Json] = []
+        days.set(date, (label, seqs, exts))
+        (seqs, exts)
+      }
+    }
+  }
+  for m in people {
     if !others && !page_is_viewer(viewer, m.author, slack_users) {
       others = true
     }
-    match days.get(date) {
-      Some((_, seqs)) => seqs.push(base_codec::json_int(m.seq))
-      None => {
-        dates.push(date)
-        let label = match m.at {
-          Some(t) => views::format_day_label(t.floor().to_int64(), now_ms, offset_min, lang)
-          None => ""
-        }
-        days.set(date, (label, [base_codec::json_int(m.seq)]))
+    let (seqs, _) = get_day(m.at)
+    seqs.push(base_codec::json_int(m.seq))
+  }
+  for e in elsewhere {
+    let (ekey, eafter, eat, euser) = e
+    if !others && !page_is_viewer(viewer, euser, slack_users) {
+      others = true
+    }
+    let (_, exts) = get_day(if eat > 0.0 { Some(eat) } else { None })
+    exts.push(base_codec::json_obj([
+      ("key", base_codec::json_str(ekey)),
+      ("after", base_codec::json_int(eafter)),
+      ("at", base_codec::json_int64(eat.floor().to_int64())),
+    ]))
+  }
+  if elsewhere.length() > 0 && dates.length() > 1 {
+    for i in 1..<dates.length() {
+      let cur = dates[i]
+      let mut j = i
+      while j > 0 && dates[j - 1] > cur {
+        dates[j] = dates[j - 1]
+        j = j - 1
       }
+      dates[j] = cur
     }
   }
   let out : Array[base_codec::Json] = []
   for d in dates {
-    let (label, seqs) = match days.get(d) { Some(x) => x; None => continue }
-    out.push(base_codec::json_obj([("date", base_codec::json_str(d)), ("day", base_codec::json_str(label)), ("seqs", base_codec::json_arr(seqs))]))
+    let (label, seqs, exts) = match days.get(d) { Some(x) => x; None => continue }
+    let fs : Array[(String, base_codec::Json)] = [
+      ("date", base_codec::json_str(d)),
+      ("day", base_codec::json_str(label)),
+      ("seqs", base_codec::json_arr(seqs)),
+    ]
+    if exts.length() > 0 {
+      fs.push(("elsewhere", base_codec::json_arr(exts)))
+    }
+    out.push(base_codec::json_obj(fs))
   }
   base_codec::json_obj([
     ("days", base_codec::json_arr(out)),

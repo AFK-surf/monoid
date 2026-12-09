@@ -69,7 +69,8 @@ fn MemberScreens::read(self : MemberScreens, w : World) -> host_http::Reply {
   db.close()
   let sources = match sources { Ok(shown) => shown; Err(e) => return said(503,e) }
   if self.path == "/screens" && ask.method == "GET" {
-    return reply(200,base_codec::json_stringify(self.connects.screen_listing(sources,simulators=self.connects.simulator_listing(w,stop))))
+    let drop_folder = host_connects::screen_drop_folder(host_connects::screen_home_dir(w))
+    return reply(200,base_codec::json_stringify(self.connects.screen_listing(sources,simulators=self.connects.simulator_listing(w,stop),drop_folder=drop_folder)))
   }
   let raw = parts[2]
   let id = host_connects::agent_browser_screen_id(raw).unwrap_or("")

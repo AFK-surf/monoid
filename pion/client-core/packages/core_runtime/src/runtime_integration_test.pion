@@ -877,7 +877,7 @@ test "runtime Hub: workspace authorization and lock changes refresh an online co
 
 /// One message as the host sends it (`mb_core_send` -> `pion_core_runtime_send`), through `g_session`.
 fn send(h : Harness, sess : RuntimeSession, json : String) -> Unit {
-  g_session[0] = Some(sess)
+  set_current_session(Some(sess))
   let b = json.to_bytes()
   let none = Bytes::new(0)
   pion_core_runtime_send(bytes_data_ptr(b), b.length().to_int64(), bytes_data_ptr(none), 0L)
@@ -1678,7 +1678,7 @@ test "runtime b3b1 r4: looked at by client.focus before its view came, a workspa
 /// One message with bytes beside it as the host sends it (`mb_core_send` -> `pion_core_runtime_send`): `blen` of
 /// `bytes`, its pointer given even where it gives none of them (an empty file's, core_pion.c's own as it hands one on).
 fn send_beside(h : Harness, sess : RuntimeSession, json : String, bytes : Bytes, blen : Int) -> Unit {
-  g_session[0] = Some(sess)
+  set_current_session(Some(sess))
   let b = json.to_bytes()
   pion_core_runtime_send(bytes_data_ptr(b), b.length().to_int64(), bytes_data_ptr(bytes), blen.to_int64())
   let _ = b.length() + bytes.length()
@@ -1702,4 +1702,76 @@ test "runtime: an empty file's composer.add (bytes beside it, none of them) is t
   // (no bytes at all beside it: refused, its bytes not given)
   send(h, sess, add(72, "e2"))
   runtime_integration_must(emitted("\"id\":72,\"ok\"") == 0 && emitted("\"id\":72") == 1, "a file with no bytes taken: " + emitted_text())
+}
+
+test "runtime: 12 stations concurrently requesting fresh=true member credential coalesce without cred_epoch_changed" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  read_me(h, sess)
+  answer_me(h, [IT_WS1])
+  answer_workspace(h, IT_WS1, [IT_ST1])
+  let epoch_before = sess.core.membership.cred_epoch_of(IT_WS1)
+  sess.core.membership.set_static_credential(IT_WS1, "stale-static-cred")
+  let claim = sync::EndpointClaim::{ device: "dev-12", proof: "proof-12" }
+  let succeeded = [0]
+  let failed : Array[String] = []
+  let acc_epoch = sess.core.account_epoch
+  for i in 0..<12 {
+    let _ = h.rt.fork_quiet_named("cred-12-" + i.to_string(), fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+      runtime_station_get_cred_k(sess, IT_WS1, acc_epoch, "dev-12", true, claim, fn(ex) {
+        match ex {
+          effect::Exit::Succeeded(c) => if c == "fresh-cred-ok" { succeeded[0] += 1 } else { failed.push("wrong:" + c) }
+          effect::Exit::Failed(effect::EffectError::Custom(m)) => failed.push(m)
+          effect::Exit::Failed(_) => failed.push("failed")
+          effect::Exit::Interrupted => failed.push("interrupted")
+        }
+        done(effect::Exit::Succeeded(()))
+      })
+    })
+  }
+  let _ = h.rt.run_ready()
+  runtime_integration_must(sess.core.membership.cred_epoch_of(IT_WS1) == epoch_before,
+    "fresh=true must not bump workspace cred_epoch")
+  runtime_integration_must(sess.core.membership.get_valid_static_credential(IT_WS1).is_none(),
+    "fresh=true still clears rejected static credential")
+  let cred_calls : Array[Int64] = []
+  for f in h.held {
+    if f.op == "fetch" && opt_str_param(f.args, "url").unwrap_or("").contains("/credential") {
+      cred_calls.push(f.id)
+    }
+  }
+  runtime_integration_must(cred_calls.length() == 1,
+    "12 concurrent fresh=true requests must coalesce into 1 Cloud POST, got " + cred_calls.length().to_string())
+  let now_sec = pion_core_wall_now_ms() / 1000L
+  let cred_body = "{\"credential\":\"fresh-cred-ok\",\"issued_at\":" + now_sec.to_string() + ",\"expires_at\":" + (now_sec + 3600L).to_string() + ",\"relay_url\":\"https://relay.example.com\"}"
+  h.sh.answer(cred_calls[0], base_codec::json_obj([("status", base_codec::json_int(200))]), bytes=Some(cred_body.to_bytes()))
+  let _ = h.rt.run_ready()
+  runtime_integration_must(succeeded[0] == 12 && failed.length() == 0,
+    "all 12 concurrent fresh=true callers must succeed (got ok=" + succeeded[0].to_string() + ", failed=" + failed.join(",") + ")")
+}
+
+test "runtime: otherWorkspaces off keeps every focused window workspace linked and unlinks when the second window closes" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  read_me(h, sess)
+  answer_me(h, [IT_WS1, IT_WS2])
+  answer_workspace(h, IT_WS1, [IT_ST1])
+  answer_workspace(h, IT_WS2, [IT_ST2])
+  runtime_integration_must(linked(sess, IT_WS1, IT_ST1) && linked(sess, IT_WS2, IT_ST2), "both initially linked")
+
+  // Turn off otherWorkspaces with default prefs.workspace = IT_WS1; window 0 shows IT_WS1, window 1 pins IT_WS2.
+  send(h, sess, "{\"id\":20,\"call\":\"prefs.set\",\"params\":{\"otherWorkspaces\":\"off\",\"workspace\":\"" + IT_WS1 + "\"}}")
+  runtime_integration_must(linked(sess, IT_WS1, IT_ST1) && !linked(sess, IT_WS2, IT_ST2), "only prefs.workspace linked before window 1 reports focus")
+
+  send(h, sess, "{\"id\":21,\"call\":\"client.focus\",\"params\":{\"window\":0,\"visible\":true,\"focused\":true,\"workspace\":\"" + IT_WS1 + "\"}}")
+  send(h, sess, "{\"id\":22,\"call\":\"client.focus\",\"params\":{\"window\":1,\"visible\":true,\"focused\":false,\"workspace\":\"" + IT_WS2 + "\"}}")
+  runtime_integration_must(linked(sess, IT_WS1, IT_ST1) && linked(sess, IT_WS2, IT_ST2), "second window workspace B stays linked under otherWorkspaces off")
+
+  // Reconciling again must not drop window 1's workspace B.
+  let _ = reconcile_station_autodial(sess)
+  runtime_integration_must(linked(sess, IT_WS1, IT_ST1) && linked(sess, IT_WS2, IT_ST2), "reconcile preserves both focused window workspaces")
+
+  // Closing window 1 drops IT_WS2 while keeping window 0's IT_WS1 linked.
+  send(h, sess, "{\"id\":23,\"call\":\"client.focus\",\"params\":{\"window\":1,\"closed\":true}}")
+  runtime_integration_must(linked(sess, IT_WS1, IT_ST1) && !linked(sess, IT_WS2, IT_ST2), "closing window 1 unlinks IT_WS2 while keeping IT_WS1")
 }

@@ -32,9 +32,17 @@ test("a model's spellings on stations are one row, its runtimes apart, each span
   assert.equal(field(week[0]!, "penaltyUsd"), 1);
   assert.equal(field(at("h24")[0]!, "totalIn"), 2000, "the day leaves out the hour 30 back");
   assert.deepEqual(at("h6").map((r) => r.key), ["claude/claude-opus-5-5"], "the quarters said alone");
-  assert.equal(week[0]!.trend.length, 28);
-  assert.equal(at("h24")[0]!.trend.length, 24);
+  assert.equal(week[0]!.trend.length, 56, "28 six-hour slots, 2 chars each");
+  assert.equal(at("h24")[0]!.trend.length, 48, "24 hourly slots, 2 chars each");
   assert.match(week[0]!.trend, /^[.0-9A-Za-z_-]+$/);
+  const weekDropSlots = week[0]!.drops.split(";");
+  assert.equal(weekDropSlots.length, 28, "28 drop slots matching trend");
+  assert.equal(weekDropSlots[27], "2,0,0", "H and H-2 fall in the same latest 6h slot");
+  const dayDropSlots = at("h24")[0]!.drops.split(";");
+  assert.equal(dayDropSlots.length, 24);
+  assert.equal(dayDropSlots[23], "1,0,0", "H slot alone");
+  assert.equal(dayDropSlots[21], "1,0,0", "H-2 slot alone");
+  assert.equal(dayDropSlots[22], "", "H-1 had no drops");
 });
 
 test("a bucket without a price leaves its row's cost unknown; a row with no continuation no drop rate", () => {
@@ -42,8 +50,9 @@ test("a bucket without a price leaves its row's cost unknown; a row with no cont
     { ...b(H - 2, "codex", "gpt-6.2-sol"), penaltyUsd: undefined }] } };
   const [row] = modelCaches(["a"], (s) => (pace as Record<string, unknown>)[s], NOW, "h24").rows;
   assert.equal(field(row!, "penaltyUsd"), -1);
-  const [only] = modelCaches(["a"], () => ({ cacheHours: [b(H, "codex", "x", { expTok: 0 })] }), NOW, "h24").rows;
+  const [only] = modelCaches(["a"], () => ({ cacheHours: [b(H, "codex", "x", { expTok: 0, dropHot: 0, dropTtl: 0, dropSwitch: 0 })] }), NOW, "h24").rows;
   assert.equal(field(only!, "drop"), -1);
+  assert.equal(only!.drops, "", "no drops across all slots emits empty string");
 });
 
 test("at most CACHE_ROWS_MOST rows, the first CACHE_TRENDS_MOST with their trend, most taken in first", () => {

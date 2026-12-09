@@ -190,8 +190,17 @@ test("blackbox HTTP: GET /search & PUT /search/settings enforce RBAC, validation
     const sB = await ask(ownerB, "POST", "/sessions", { runtime: "claude", profile: "cc", model: "claude-opus-5-5", title: "BetaRemoteNeedle77" });
     assert.equal(sA.status, 200, sA.text);
     assert.equal(sB.status, 200, sB.text);
+    const tidA = sA.json.thread.id as number;
     const tidB = sB.json.thread.id as number;
-    assert.equal((await ask(ownerB, "POST", `/threads/${tidB}/messages`, { text: "BetaRemoteNeedle77 message body" })).status, 200);
+    assert.equal((await ask(ownerA, "POST", `/threads/${tidA}/messages`, { text: "BetaRemoteNeedle77 alpha local hit" })).status, 200);
+    assert.equal((await ask(ownerB, "POST", `/threads/${tidB}/messages`, { text: "BetaRemoteNeedle77 message body one BetaExclusiveOnly99" })).status, 200);
+    assert.equal((await ask(ownerB, "POST", `/threads/${tidB}/messages`, { text: "BetaRemoteNeedle77 message body two" })).status, 200);
+
+    // Seed a remote-only skill with an extra file on station B (absent on station A) to verify MCP `skill_read` forwarding.
+    const skillDirB = join(b.data, "agent", "skills", "remote-demo");
+    mkdirSync(skillDirB, { recursive: true });
+    writeFileSync(join(skillDirB, "SKILL.md"), "---\nname: remote-demo\ndescription: remote skill\n---\nRemote root body\n");
+    writeFileSync(join(skillDirB, "extra.md"), "REMOTE_SKILL_EXTRA_PAYLOAD_42\n");
 
     const dbA = new DatabaseSync(join(a.data, "stillfail.db"), { readOnly: true, timeout: 5000 });
     let tokenA = "";
@@ -201,23 +210,60 @@ test("blackbox HTTP: GET /search & PUT /search/settings enforce RBAC, validation
       dbA.close();
     }
 
-    // Call MCP `search` on station A and wait until peer fanout returns station B's remote hit.
-    await given("cross-station search fanout finds BetaRemoteNeedle77", async () => {
+    const mcpCall = async (id: number, name: string, args: Record<string, unknown>) => {
       const res = await fetch(`http://127.0.0.1:${mcpA.port}/mcp`, {
         method: "POST",
         headers: { authorization: `Bearer ${tokenA}`, "content-type": "application/json" },
-        body: JSON.stringify({
-          jsonrpc: "2.0",
-          id: 1,
-          method: "tools/call",
-          params: { name: "search", arguments: { query: "BetaRemoteNeedle77", kinds: ["chat", "message"] } },
-        }),
+        body: JSON.stringify({ jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: args } }),
       });
-      if (res.status !== 200) return false;
       const json: any = await res.json();
-      const text = String(json.result?.content?.[0]?.text ?? "");
-      return text.includes("BetaRemoteNeedle77");
+      return { status: res.status, isError: Boolean(json.result?.isError), text: String(json.result?.content?.[0]?.text ?? "") };
+    };
+
+    // Call undirected MCP `search` on station A and verify peer fanout returns station B's remote-only unique body.
+    await given("cross-station undirected search fanout finds BetaExclusiveOnly99", async () => {
+      const r = await mcpCall(1, "search", { query: "BetaExclusiveOnly99", kinds: ["chat", "message"] });
+      return r.status === 200 && !r.isError && r.text.includes("BetaExclusiveOnly99");
     }, () => `A:\n${stA.err()}\nB:\n${stB.err()}`);
+
+    // Verify top-level MCP `tools/call` search delivers station, kinds, limit, and query end-to-end:
+    // targeting `station: "beta"`, `kinds: ["message"]`, `limit: 1` returns only beta's message (excludes alpha local hit, caps at 1, and excludes chat-only group).
+    const targetedMsg = await mcpCall(2, "search", {
+      query: "BetaRemoteNeedle77",
+      kinds: ["message"],
+      limit: 1,
+      station: "beta",
+    });
+    assert.equal(targetedMsg.status, 200);
+    assert.equal(targetedMsg.isError, false, targetedMsg.text);
+    assert.ok(targetedMsg.text.includes("BetaRemoteNeedle77 message body"), `expected beta message hit: ${targetedMsg.text}`);
+    assert.ok(!targetedMsg.text.includes("alpha local hit"), `station="beta" must exclude alpha local hit: ${targetedMsg.text}`);
+    assert.ok(
+      !(targetedMsg.text.includes("message body one") && targetedMsg.text.includes("message body two")),
+      `limit=1 must cap message hits to 1: ${targetedMsg.text}`,
+    );
+
+    // Verify `kinds: ["chat"]` on `station: "beta"` returns the chat title hit and excludes message bodies.
+    const targetedChat = await mcpCall(4, "search", {
+      query: "BetaRemoteNeedle77",
+      kinds: ["chat"],
+      limit: 5,
+      station: "beta",
+    });
+    assert.equal(targetedChat.status, 200);
+    assert.equal(targetedChat.isError, false, targetedChat.text);
+    assert.ok(targetedChat.text.includes("BetaRemoteNeedle77"), `expected beta chat hit: ${targetedChat.text}`);
+    assert.ok(!targetedChat.text.includes("message body one") && !targetedChat.text.includes("message body two"), `kinds=["chat"] must exclude message bodies: ${targetedChat.text}`);
+
+    // Verify top-level MCP `tools/call` skill_read delivers name, file, and station end-to-end to remote station B.
+    const remoteSkill = await mcpCall(3, "skill_read", {
+      name: "remote-demo",
+      file: "extra.md",
+      station: "beta",
+    });
+    assert.equal(remoteSkill.status, 200);
+    assert.equal(remoteSkill.isError, false, remoteSkill.text);
+    assert.ok(remoteSkill.text.includes("REMOTE_SKILL_EXTRA_PAYLOAD_42"), `expected remote skill file content: ${remoteSkill.text}`);
     } finally {
       await Promise.all([epA.close(), epB.close()]);
       await Promise.all([stA.stop(), stB.stop()]);

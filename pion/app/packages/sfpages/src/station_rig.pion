@@ -12,6 +12,7 @@ import "view"
 // A station that only runs tasks (2026-11-10: a rig, the core's `rigs`: client/core-ts/src/rigs.ts), its page in the
 // place of a whole station's (station_node picks it by its address), one page in every frame, laid out by its width.
 // The app is not linked to it: the workspace's stations say how it is. Whose it is and whether a station reached it;
+// its name, changed by its person and the workspace's managers (`workspace.renameStation`, the cloud's: a rig keeps none);
 // its mode, made a whole station again by its person where they manage the workspace (`rig.setMode`); for its person,
 // its code compared where the workspace is in security mode (`rig.vouch`), 免批准 (`rig.setOpen`), the chats asking
 // for it answered (`rig.decide`) and those using it taken back (`rig.revoke`), what it was last told to run
@@ -37,7 +38,7 @@ fn rig_station_node(v : view::View, core : settings::Core, here : () -> settings
     Some(i) => utf16::exact_view(address, start=i + 1)
     None => address
   }
-  sf::page_node(v, fn() { settings::text(rig(), "name") }, on_back=on_back, frame=frame, said?=said, width?=width, tips=tips, lead=fn() { settings::rig_whose(rig()) + " · " + settings::rig_state(rig()) }, // (its devices' own section once it has any; adding one is in its more's rows: rig_more_node)
+  sf::page_node(v, fn() { settings::text(rig(), "name") }, on_back=on_back, frame=frame, said?=said, width?=width, tips=tips, lead=fn() { settings::rig_whose(rig()) + " · " + settings::rig_state(rig()) }, actions=fn(a) { rig_rename_node(a, core, here, rig, id, tips) }, // (its devices' own section once it has any; adding one is in its more's rows: rig_more_node)
     // (who may use it only once it has a row: its person's own waiting for its code has none yet)
     fn() {
       let keys = ["mode"]
@@ -63,6 +64,27 @@ fn rig_station_node(v : view::View, core : settings::Core, here : () -> settings
         _ => rig_more_node(b, core, here, rig, id)
       }
   })
+}
+
+///|
+/// Its renaming at its title's end: the pencil a whole station's name has (own_head_node's), for its person and the
+/// workspace's managers (the cloud's rule, `updateStation`), not pressed again while it goes; nothing for anyone else.
+/// Wide, how it goes before it. Narrow, the pencil alone: the bar gives what stands there one button's room beside a long
+/// name, and more would push the pencil off the window's edge (why it failed is said as it fails, settings::act).
+fn rig_rename_node(a : view::View, core : settings::Core, here : () -> settings::Here, rig : () -> Option[codec::Json], id : String, tips : sf::TipLayer) -> Unit {
+  let on = fn() { [("station", id)] }
+  let going = fn() { settings::is_doing(core, ["workspace.renameStation"], on()) }
+  let may = fn() { settings::flag(rig(), "mine") || rig_manager(core, here()) }
+  if sf::look_node(a) is .Wide {
+    let failed = fn() { settings::failed_of(core, ["workspace.renameStation"], on()) }
+    a.show(fn() { may() && (going() || failed() is Some(_)) }, fn(m) { doing_mark_node(m, going, failed, tips=tips) }, loc="src/sfpages/station_rig.pion@stillfail")
+  }
+  a.show(may, fn(e) {
+    sf::icon_action_node(e, "edit", fn() { sf::t("web-pages.settings.stations.rename") }, fn() {
+      station_rename_ask(core, signals::untracked(here), id, settings::text(signals::untracked(rig), "name"))
+    }, disabled=going, tips=tips, loc="src/sfpages/station_rig.pion@stillfail")
+    |> ignore
+  }, loc="src/sfpages/station_rig.pion@stillfail")
 }
 
 ///|
@@ -201,7 +223,12 @@ fn rig_use_node(b : view::View, core : settings::Core, here : () -> settings::He
             |> ignore
             sf::row_end_button_node(c, fn() { sf::t("web-pages.rigs.allow") }, fn() {
               let now = signals::untracked(r)
-              settings::act(core, sf::t("web-pages.rigs.allow"), "rig.decide", settings::obj([("station", settings::str(settings::text(now, "station"))), ("request", settings::str(settings::text(now, "id"))), ("allow", codec::Json::True), ("timeoutKind", settings::str(settings::text(now, "timeoutKind"))), ("timeoutSeconds", codec::Json::Number(sfbase::count(now, "timeoutSeconds").to_double(), Option::None)), ("ask", settings::obj([("rig", settings::str(id)), ("name", settings::str(signals::untracked(name))), ("session", settings::str(settings::text(now, "session"))), ("chat", settings::str(settings::text(now, "chat"))), ("title", settings::str(settings::text(now, "title"))), ("by", settings::str(settings::text(now, "by")))]))]))
+              let ask_fields : Array[(String, codec::Json)] = [("rig", settings::str(id)), ("name", settings::str(signals::untracked(name))), ("session", settings::str(settings::text(now, "session"))), ("chat", settings::str(settings::text(now, "chat"))), ("title", settings::str(settings::text(now, "title"))), ("by", settings::str(settings::text(now, "by")))]
+              let target_station = settings::text(now, "targetStation")
+              if target_station != "" {
+                ask_fields.push(("station", settings::str(target_station)))
+              }
+              settings::act(core, sf::t("web-pages.rigs.allow"), "rig.decide", settings::obj([("station", settings::str(settings::text(now, "station"))), ("request", settings::str(settings::text(now, "id"))), ("allow", codec::Json::True), ("timeoutKind", settings::str(settings::text(now, "timeoutKind"))), ("timeoutSeconds", codec::Json::Number(sfbase::count(now, "timeoutSeconds").to_double(), Option::None)), ("ask", settings::obj(ask_fields))]))
             }, busy=fn() { settings::is_doing(core, ["rig.decide"], at()) }, loc="src/sfpages/station_rig.pion@stillfail")
             |> ignore
           }, loc="src/sfpages/station_rig.pion@stillfail")

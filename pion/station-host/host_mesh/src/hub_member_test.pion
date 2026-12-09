@@ -20,6 +20,7 @@ fn hub_test_member(p : Plane, id : Int64, expires : Int64, method : String, prio
     chunks: [], size: 0, unpack_call: 0L, fin_seen: false, arrived: false, inbound_size: 0, inbound: [],
     res: false, ending: false, sent_fin: false, want: false, parts: [], part_at: 0, pending_bytes: 0,
     cancel: host_runtime::CancelToken::new(),
+    gone: AtomicInt::new(0),
   }
   p.hub.streams.set(id, st)
   p.hub.members.set(st.token, id)
@@ -55,7 +56,7 @@ test "Hub mailbox sends the workspace and its own message ID" {
   p.hub_peer_tell(HubAsk::{
     ws: "w1", peer: "peer-test", request, listed: None,
     answer: Reply::{ queue: ReplyQueue::new(2), token: 0L, wake: 0L },
-    fallback: true, telling: false, deadline: 0L,
+    fallback: true, telling: false, background: true, deadline: 0L,
   }, 0L)
   let frame = match p.hub.outbox[0] { HubText(t) => decoded(t); _ => panic("expected mailbox frame") }
   debug_assert(hub_text(frame, "workspace") == "w1", "the workspace is the admitted workspace")
@@ -731,5 +732,60 @@ test "parity(hub-connector): positional connect.call/connect.route CAS, bidirect
       Err(e) => panic("Feishu reply err: " + e)
     }
     _ => panic("expected Feishu reply")
+  }
+}
+
+fn hub_meta_header(meta : station_mesh::HubResMeta, name : String) -> Option[String] {
+  let want = station_common::ascii_lower(name)
+  for i in 0..<meta.headers.length() {
+    if station_common::ascii_lower(meta.headers[i].0) == want {
+      return Some(meta.headers[i].1)
+    }
+  }
+  None
+}
+
+test "Plane::hub_result sets content-length on uncompressed whole responses, preserves explicit, and omits when content-encoding is set" {
+  // 1) Small whole response (<= HUB_CHUNK_MAX)
+  let p1 = hub_test_plane()
+  let st1 = hub_test_member(p1, 10L, 200L, "GET")
+  p1.hub_result(st1, 200, "image/jpeg", "12345678", true, true)
+  match hub_test_last(p1).payload {
+    Res(meta, _) => debug_assert(hub_meta_header(meta, "content-length") == Some("8"), "small whole hub_result must carry content-length=8")
+    _ => panic("expected small RES frame")
+  }
+  // 2) Multi-chunk whole response (> HUB_CHUNK_MAX): first emitted frame is RES carrying total content-length
+  let p2 = hub_test_plane()
+  let st2 = hub_test_member(p2, 11L, 200L, "GET")
+  let big_len = station_mesh::HUB_CHUNK_MAX + 500
+  let big = Bytes::new(big_len).to_string()
+  let idx_before = p2.hub.outbox.length()
+  p2.hub_result(st2, 200, "image/png", big, true, true)
+  let res2 = match p2.hub.outbox[idx_before] {
+    HubBinary(b) => match station_mesh::hub_frame_decode(b) { Ok(f) => f; Err(e) => panic(e) }
+    _ => panic("expected binary RES frame for chunked whole response")
+  }
+  match res2.payload {
+    Res(meta, _) => debug_assert(hub_meta_header(meta, "content-length") == Some(big.to_bytes().length().to_string()), "chunked whole hub_result must carry full content-length")
+    _ => panic("expected RES frame first for chunked whole response")
+  }
+  // 3) Explicit content-length is preserved
+  let p3 = hub_test_plane()
+  let st3 = hub_test_member(p3, 12L, 200L, "GET")
+  p3.hub_result(st3, 200, "{\"content-type\":\"image/png\",\"content-length\":\"99\"}", "abcd", true, true)
+  match hub_test_last(p3).payload {
+    Res(meta, _) => {
+      let got = hub_meta_header(meta, "content-length").unwrap_or("<none>")
+      debug_assert(got == "99", "explicit content-length must be preserved, got=" + got)
+    }
+    _ => panic("expected explicit RES frame")
+  }
+  // 4) Pre-compressed response with content-encoding omits auto content-length
+  let p4 = hub_test_plane()
+  let st4 = hub_test_member(p4, 13L, 200L, "GET")
+  p4.hub_result(st4, 200, "{\"content-type\":\"application/json\",\"content-encoding\":\"zstd\"}", "compressed", true, true)
+  match hub_test_last(p4).payload {
+    Res(meta, _) => debug_assert(hub_meta_header(meta, "content-length").is_none(), "content-encoding response must omit auto content-length")
+    _ => panic("expected encoded RES frame")
   }
 }

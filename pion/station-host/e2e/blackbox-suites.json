@@ -208,6 +208,14 @@
       ]
     },
     {
+      "ts_file": "station/test/door.test.ts",
+      "suite_file": "pion/station-host/tests/e2e/blackbox-http-door.test.ts",
+      "status": "ported_new",
+      "test_names": [
+        "blackbox QUIC door: backpressured control-stream write-queue drain, deaf-peer refusal fail-open close, and clean shutdown"
+      ]
+    },
+    {
       "ts_file": "station/test/drive-helper.test.ts",
       "suite_file": "pion/station-host/tests/e2e/blackbox-http-drive-helper.test.ts",
       "status": "partial",
@@ -238,6 +246,15 @@
       ],
       "missing_assertions": [
         "Last-Event-ID header replay, ring-buffer eviction overflow missed-event, and handover events.json replay"
+      ]
+    },
+    {
+      "ts_file": "station/test/events.test.ts",
+      "suite_file": "pion/station-host/tests/e2e/blackbox-http-events.test.ts",
+      "status": "ported_new",
+      "test_names": [
+        "blackbox HTTP: GET /events SSE streams live deltas, isolates viewers & workspaces, and replays via ?since=",
+        "blackbox HTTP: GET /events fans out chat-shared, viewer-scoped muted/read/pin/draft marks, delta ordering, and handover display names"
       ]
     },
     {
@@ -636,6 +653,14 @@
       ]
     },
     {
+      "ts_file": "station/test/signed.test.ts",
+      "suite_file": "pion/station-host/tests/e2e/blackbox-http-signed.test.ts",
+      "status": "ported_new",
+      "test_names": [
+        "blackbox CLI: signed release-sign.ts interop, CI unsigned refusal, update retry, delta apply, and bin/stillfail passthrough"
+      ]
+    },
+    {
       "ts_file": "station/test/slack-apps.test.ts",
       "suite_file": "pion/station-host/tests/e2e/blackbox-http-slack-apps.test.ts",
       "status": "partial",
@@ -652,6 +677,20 @@
       "status": "ported_new",
       "test_names": [
         "blackbox HTTP: /connects/:id CRUD, blank-token preservation, invalid-edit rollback, RBAC & workspace isolation"
+      ]
+    },
+    {
+      "ts_file": "station/test/station-bundle-builders.test.ts",
+      "suite_file": "pion/station-host/tests/e2e/blackbox-http-station-bundle-builders.test.ts",
+      "status": "partial",
+      "test_names": [
+        "blackbox HTTP: station-bundle-builders status command starts cleanly",
+        "blackbox HTTP: station-bundle-builders --pion-reader --version reports modes and target",
+        "blackbox HTTP: station-bundle-builders live-locator finds transcript",
+        "blackbox HTTP: station-bundle-builders all 26 --builder modes process batch and populate SQLite"
+      ],
+      "missing_assertions": [
+        "station/test/station-bundle-builders.test.ts:20-41: release STATION_BUNDLE directory main.js entry and build.sh-stamped target=<os>-<arch> (blackbox-http-station-bundle-builders.test.ts verifies status, --pion-reader --version modes, live-locator, and all 26 --builder modes on real stillfail-station-pion built via pionc build)"
       ]
     },
     {

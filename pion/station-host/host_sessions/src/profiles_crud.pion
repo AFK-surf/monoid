@@ -139,7 +139,20 @@ fn ProfileDoor::edit_profile(self : ProfileDoor, w : World, db : sql_db::Db, own
         Err(_) => ()
       }
     }),
+    on_updated=Some(fn(body_keys : Array[String], next_prof : base_codec::Json) -> Unit {
+      self.maybe_recheck_after_edit(db, id, body_keys, next_prof)
+    }),
   )
+}
+
+fn ProfileDoor::maybe_recheck_after_edit(self : ProfileDoor, db : sql_db::Db, id : String, body_keys : Array[String], next_prof : base_codec::Json) -> Unit {
+  let (prev_check, _) = status_of(db, id)
+  if put_profile_should_recheck(body_keys, self.data, next_prof, prev_check) {
+    let (ticket, before) = self.tokens.begin_check(id)
+    if !self.submit(CheckAny(id, base_codec::json_stringify(next_prof), false, ticket, "", prev_check_opt_json(prev_check)), None) {
+      self.tokens.undo_check(id, before)
+    }
+  }
 }
 
 fn ProfileDoor::edit_profile_with(
@@ -150,6 +163,7 @@ fn ProfileDoor::edit_profile_with(
   ask : host_mesh::MemberAsk,
   overview : () -> OverviewBuild,
   on_agy_fast_reset_changed~ : Option[() -> Unit] = None,
+  on_updated~ : Option[(Array[String], base_codec::Json) -> Unit] = None,
 ) -> Option[host_http::Reply] {
   let existing = match existing_opt { Some(p) => p; None => return Some(said_json(404, "unknown profile " + id)) }
   let body = match base_codec::json_parse(ask.body) { Ok(Obj(fs)) => fs; _ => return Some(said_json(400, "invalid JSON")) }
@@ -181,14 +195,30 @@ fn ProfileDoor::edit_profile_with(
       base_codec::json_obj_set(fs, "profiles", base_codec::json_arr(next_ps))
       Ok(true)
     }) {
-      Ok(_) => { self.logins.dirty = true; self.answer_overview(ask, Direct, overview()); None }
+      Ok(_) => { self.logins.dirty = true; if en { let _ = self.submit_ask_host(id, true, None) }; self.answer_overview(ask, Direct, overview()); None }
       Err(e) => Some(said_json(if e.starts_with("unknown profile") { 404 } else { 500 }, e))
     }
   }
-  let allowed = ["name", "enabled", "priority", "workspaces", "withheld", "disabledModels", "models", "maxConcurrentSessions", "newAccountProtection", "access", "contextDefault", "agyFastReset", "env"]
+  let allowed = ["name", "enabled", "priority", "workspaces", "withheld", "disabledModels", "models", "addModel", "maxConcurrentSessions", "newAccountProtection", "access", "contextDefault", "agyFastReset", "env"]
   let patch : Map[String, base_codec::Json] = Map::new()
+  let body_keys : Array[String] = []
   for kv in body {
+    body_keys.push(kv.0)
     if allowed.contains(kv.0) { patch.set(kv.0, kv.1) }
+  }
+  let disabled_patch : Option[Option[Array[String]]] = match patch.get("disabledModels") {
+    None => None
+    Some(v) => match parse_disabled_models_patch(v) {
+      Ok(norm) => Some(norm)
+      Err(e) => return Some(said_json(400, e))
+    }
+  }
+  let add_model_one : String = match patch.get("addModel") {
+    Some(Str(s)) => {
+      let t = s.trim()
+      if t.length() > 200 { t.slice(0, 200) } else { t }
+    }
+    _ => ""
   }
   match patch.get("agyFastReset") {
     None | Some(Bool(_)) => ()
@@ -246,6 +276,7 @@ fn ProfileDoor::edit_profile_with(
     Some(_) => return Some(said_json(400, "access must be an object"))
   }
   let mut access_changed = false
+  let mut updated_profile : Option[base_codec::Json] = None
   match updater(fn(fs : Array[(String, base_codec::Json)]) -> Result[Bool, String] {
     let mut found = false
     let next_ps : Array[base_codec::Json] = []
@@ -273,7 +304,7 @@ fn ProfileDoor::edit_profile_with(
               _ => ()
             }
             for pk in patch.keys() {
-              if pk == "env" || pk == "access" { continue }
+              if pk == "env" || pk == "access" || pk == "disabledModels" || pk == "addModel" { continue }
               let v = patch[pk]
               if (pk == "workspaces" || pk == "withheld" || pk == "contextDefault") && v is Null { continue }
               if pk == "maxConcurrentSessions" {
@@ -288,6 +319,31 @@ fn ProfileDoor::edit_profile_with(
               }
               if pk == "agyFastReset" && v is Bool(false) { continue }
               merged.push((pk, v))
+            }
+            if add_model_one != "" {
+              let ms = match base_codec::json_obj_get(merged, "models") { Some(Arr(xs)) => string_items(base_codec::json_arr(xs)); _ => [] }
+              if !model_in_list(ms, add_model_one) { ms.push(add_model_one) }
+              let arr : Array[base_codec::Json] = []
+              for m in ms { arr.push(base_codec::json_str(m)) }
+              base_codec::json_obj_set(merged, "models", base_codec::json_arr(arr))
+            }
+            let cur_disabled : Array[String] = match disabled_patch {
+              Some(Some(ds)) => ds.copy()
+              Some(None) => []
+              None => string_items(prop(p, "disabledModels"))
+            }
+            let final_disabled : Array[base_codec::Json] = []
+            for d in cur_disabled {
+              if add_model_one != "" && station_common::ascii_lower(d) == station_common::ascii_lower(add_model_one) { continue }
+              final_disabled.push(base_codec::json_str(d))
+            }
+            if final_disabled.length() > 0 {
+              base_codec::json_obj_set(merged, "disabledModels", base_codec::json_arr(final_disabled))
+            } else {
+              let kept_m : Array[(String, base_codec::Json)] = []
+              for kv in merged { if kv.0 != "disabledModels" { kept_m.push(kv) } }
+              merged.truncate(0)
+              for kv in kept_m { merged.push(kv) }
             }
             match env_patch {
               Some(evs) => {
@@ -369,7 +425,9 @@ fn ProfileDoor::edit_profile_with(
               }
               None => ()
             }
-            next_ps.push(base_codec::json_obj(merged))
+            let final_p = base_codec::json_obj(merged)
+            updated_profile = Some(final_p)
+            next_ps.push(final_p)
           } else {
             next_ps.push(p)
           }
@@ -395,6 +453,10 @@ fn ProfileDoor::edit_profile_with(
       }
       if access_changed {
         let _ = self.tokens.bump_login_generation(id)
+      }
+      match (on_updated, updated_profile) {
+        (Some(cb), Some(np)) => cb(body_keys, np)
+        _ => ()
       }
       self.logins.dirty = true
       self.answer_overview(ask, Direct, overview())

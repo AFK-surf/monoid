@@ -42,13 +42,13 @@ fn Ctx::task(self : Ctx, rule : Rule, fair : Fair) -> form::Json {
     let mut bi = 0
     while bi < pools.length() {
       self.reset_spill()
-      // With a plugin filter, the targets the hardware fits are asked of it as one batch first (every row of the
-      // world, two that say one id included: the filter may keep either); with none, each is taken as it is met, so a
-      // decision without plugins says its refusals in the order it always did. Of the rows kept, the first of an id
-      // fits, as it does with none.
-      let filtering = self.hooks.custom_filter is Some(_)
-      let hw : Array[(Target, Option[Account])] = []
-      let ready : Array[Candidate] = []
+      // With a plugin filter, every row the hardware fits is asked of it first, in one batch (two rows that say one
+      // id included: the filter may keep either), with nothing said yet. Then the rows are gone through in the
+      // world's order as with none: the filter's refusal of a row is said where it stands, a row it did not refuse is
+      // passed over once an earlier one of its id fits and was kept, else its hardware refusal or what it waits for is
+      // said there. A filter that keeps every row so says (and spills for) exactly what a decision without it does,
+      // in the same order.
+      let rows : Array[Int] = []
       let mut i = 0
       while i < self.targets.length() {
         let t = self.targets[i]
@@ -57,27 +57,48 @@ fn Ctx::task(self : Ctx, rule : Rule, fair : Fair) -> form::Json {
         } else {
           self.in_pool(pools[bi], t)
         }
-        if eligible && !has_target(fit, t.id) && self.task_hardware_ok(t, tier, pools[bi], tols, cs) {
-          if filtering {
-            hw.push((t, None))
-          } else {
-            self.task_fits(t, tier, scorers, tols, fair.penalty, fit, ready)
-          }
+        if eligible && !has_target(fit, t.id) {
+          rows.push(i)
         }
         i = i + 1
       }
-      if filtering {
-        let kept = self.hook_kept(tier, hw)
+      let verdicts : Map[Int, String] = Map::new()
+      if self.hooks.custom_filter is Some(_) {
+        let asked : Array[Int] = []
+        let hw : Array[(Target, Option[Account])] = []
+        for r in rows {
+          if self.task_hardware_fits(self.targets[r], tier, pools[bi], tols, cs) {
+            asked.push(r)
+            hw.push((self.targets[r], None))
+          }
+        }
+        let said = self.hook_verdicts(tier, hw)
         i = 0
-        while i < kept.length() {
-          if !has_target(fit, kept[i].0.id) {
-            self.task_fits(kept[i].0, tier, scorers, tols, fair.penalty, fit, ready)
+        while i < asked.length() {
+          match said[i] {
+            Some(why) => verdicts.set(asked[i], why)
+            None => ()
           }
           i = i + 1
         }
       }
+      let ready : Array[Candidate] = []
+      for r in rows {
+        let t = self.targets[r]
+        match verdicts.get(r) {
+          Some(why) => {
+            self.refuse_by_plugin(tier, (t, None), why)
+            continue
+          }
+          None => ()
+        }
+        if has_target(fit, t.id) || !self.task_hardware_ok(t, tier, pools[bi], tols, cs) {
+          continue
+        }
+        self.task_fits(t, tier, scorers, tols, fair.penalty, fit, ready)
+      }
       if ready.length() > 0 {
-        let best = keep_best(self.hook_scores(tier, ready), self.keep_most(), false)
+        let best = keep_best(self.hook_scores(tier, ready), self.keep_most(), false, ordered=rule.strict_scorer_order)
         self.trace_tier(tier, pools[bi], "matched", "")
         self.skip_rest(rule, ti)
         return self.result(rule.id, admit_action(best[0]), Some(best[0]), false, best, best, form::Json::Null, fair.trace)
@@ -114,7 +135,7 @@ fn Ctx::task(self : Ctx, rule : Rule, fair : Fair) -> form::Json {
           i = i + 1
         }
         if fill.length() > 0 {
-          let best = keep_best(self.hook_scores(f.tier, fill), self.keep_most(), false)
+          let best = keep_best(self.hook_scores(f.tier, fill), self.keep_most(), false, ordered=rule.strict_scorer_order)
           return self.result(rule.id, "backfill", Some(best[0]), false, best, best, form::Json::Str("queue_head"), fair.trace)
         }
       }
@@ -128,7 +149,7 @@ fn Ctx::task(self : Ctx, rule : Rule, fair : Fair) -> form::Json {
     all.push(self.score(first.targets[i], None, first.tier, scorers, tols, fair.penalty))
     i = i + 1
   }
-  let best = keep_best(self.hook_scores(first.tier, all), self.keep_most(), false)
+  let best = keep_best(self.hook_scores(first.tier, all), self.keep_most(), false, ordered=rule.strict_scorer_order)
   self.result(rule.id, "queue", Some(best[0]), false, best, best, form::Json::Str(self.task_blocker(best[0].target)), fair.trace)
 }
 

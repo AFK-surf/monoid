@@ -15,9 +15,11 @@ import { installWebReports } from "./reports.ts";
 import { CoreWorker } from "./core-worker.ts";
 import { PushSubscriber } from "./push.ts";
 import { pageLife } from "./page-life.ts";
-import { bootGoesWithFirstFrame, bootMarkOut, fetchedAhead } from "./boot.ts";
+import { DriveHeld, type DriveCall } from "./drive-held.ts";
+import { bootGoesWithFirstFrame, bootMarkOut, bootWaits, fetchedAhead } from "./boot.ts";
 import { ScreenPeripherals } from "./screen-peripherals.ts";
-import { type KeptIn, ReferralClaimer, taken } from "./referral.ts";
+import { type KeptIn, ReferralClaimer } from "./referral.ts";
+import { isPageRevisit, stayedRoute } from "./boot-gate.ts";
 import { handedOn } from "../login/handed.ts";
 // the app's words' face in a browser: the web's own Inter (its Latin, as the web's pages have it), not the whole face
 // the native hosts carry (apps/mbui src/sfbase/inter_face_js.mbt)
@@ -51,18 +53,8 @@ function kept(): KeptIn | null {
   }
 }
 
-// Someone's referral code the page was opened with, taken off its address and kept before anything reads it (the
-// sign-in it may go to, the link the app is told): claimed as the account that signs in (referral.ts).
-{
-  const ref = taken(location, kept(), Date.now());
-  if (ref.replaceUrl !== null) {
-    try {
-      history.replaceState(history.state, "", ref.replaceUrl);
-    } catch {
-      // Address replacement refused: the code is kept all the same.
-    }
-  }
-}
+// (someone's referral code the page was opened with was taken off its address and kept before this was fetched,
+// boot-gate.ts: claimed as the account that signs in, referral.ts)
 
 /// An error of the page's or of its core's worker, sent to the core as the app's are (its `client.error` span, mbui's
 /// reports.mbt), only while the worker runs.
@@ -178,7 +170,8 @@ interface MbHostFiles {
 /// host (`blob.hostFile`: the page's File for it, web/host.js H.heldFile), as the native engines' bridge takes them
 /// (client/core-ts/src/hosts/bridge.ts).
 function withFiles(message: unknown, bytes: Uint8Array | null): unknown {
-  const m = message as { call?: unknown; params?: { files?: unknown } } | null;
+  const m = message as { call?: unknown; params?: { files?: unknown; blob?: { hostFile?: unknown } } } | null;
+  if ((m?.call === "drive.upload.part" || m?.call === "drive.upload.release") && typeof m.params?.blob?.hostFile === "number") return withDriveFile(m);
   if (m?.call !== "composer.add" || !Array.isArray(m.params?.files)) return message;
   const out = structuredClone(m) as typeof m & { params: { files: unknown[] } };
   for (const f of out.params.files as { blob?: { hostBytes?: unknown; hostFile?: unknown; type?: unknown } }[]) {
@@ -197,7 +190,16 @@ function withFiles(message: unknown, bytes: Uint8Array | null): unknown {
   return out;
 }
 
+/// The files going up into a drive held by the host, by their ids there (drive-held.ts).
+const driveHeld = new DriveHeld();
+
+/// A drive's `drive.upload.part` or `drive.upload.release` of a file the host holds, as the web's core takes it.
+function withDriveFile(m: DriveCall): unknown {
+  return driveHeld.take(m, (id) => (host() as (MbHost & MbHostFiles) | undefined)?.heldFile?.(id) ?? null);
+}
+
 function stop(): void {
+  driveHeld.clear();
   peripherals.stop();
   cores.stop();
 }
@@ -269,7 +271,8 @@ const appFetched = fetchedAhead(appScript);
 // (named by this build: a page of a newer build never runs an older app's script from the browser's cache)
 await load(`/mbui/host.js?b=${BUILT_AT}`);
 // mbui.html's mark while the app comes, taken away with the app's first frame (boot.ts)
-bootGoesWithFirstFrame(host() as never);
+let firstFrameDrawn = false;
+bootGoesWithFirstFrame(host() as never, () => { firstFrameDrawn = true; });
 // where a web service's page is shown (cloud/src/preview.ts, the host's site view)
 (host() as { siteFrame?: string } | undefined)!.siteFrame = `${PREVIEW_ORIGIN}/_stillfail/frame`;
 // what /share was given, for the app to take (share.ts), said before the app runs
@@ -281,8 +284,33 @@ await starting;
 await cores.handOver;
 referral.want();
 await appFetched;
-await bootMarkOut();
-await load(appScript);
+// Keep the boot mark visible and `bootWaits()` armed while `app.js` downloads and instantiates the Pion Wasm module,
+// fade the mark right before Wasm `main()` runs, and await full async boot so failures reject into `start.ts`'s
+// `bootFailed()` instead of hanging or registering the Service Worker `stillfailShowing` handler on a dead page.
+let markOut: Promise<void> | null = null;
+const fadeMark = () => (markOut ??= bootMarkOut());
+let appBoot: Promise<unknown> | null = null;
+const bootGlobal = globalThis as {
+  __mbappBoot?: (p: Promise<unknown>) => void;
+  __mbBeforeRun?: () => Promise<void>;
+};
+bootGlobal.__mbappBoot = (p) => { appBoot = p; };
+bootGlobal.__mbBeforeRun = async () => {
+  await fadeMark();
+  bootWaits();
+};
+try {
+  await load(appScript);
+  if (appBoot !== null) {
+    await appBoot;
+  } else {
+    await fadeMark();
+    bootWaits();
+  }
+} finally {
+  delete bootGlobal.__mbappBoot;
+  delete bootGlobal.__mbBeforeRun;
+}
 for (const name of ["jetbrains_mono.ttf", "math_glyphs.gz", "share_400.gz", "share_600.gz"])
   void fetchCarried(name).then(() => (host() as { requestFrame?(): void } | undefined)?.requestFrame?.());
 
@@ -324,6 +352,13 @@ const pushes = new PushSubscriber({
     h.requestFrame?.();
   },
   onOnline: (listener) => addEventListener("online", listener),
+  onVisible: (listener) => document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") listener();
+  }),
+  schedule: (fn, ms) => {
+    const id = setTimeout(fn, ms);
+    return () => clearTimeout(id);
+  },
 });
 const subscribePush = () => pushes.subscribe();
 void subscribePush();
@@ -331,10 +366,11 @@ void subscribePush();
 void navigator.permissions?.query({ name: "notifications" }).then((status) => {
   status.addEventListener("change", () => void subscribePush());
 }, () => undefined);
-// The service worker's asks of a notice (public/sw.js), answered once the app runs (a page that has not answered is
-// not taken for the app's): whether this page shows them itself (any answer: its app runs), and a notice tapped opened
-// here.
+// The service worker's asks of a notice (public/sw.js), answered once the app has presented its first frame (a page
+// that has not answered is not taken for the app's): whether this page shows them itself (any answer: its app runs),
+// and a notice tapped opened here.
 navigator.serviceWorker?.addEventListener("message", (event: MessageEvent) => {
+  if (!firstFrameDrawn) return;
   const data = event.data as { stillfailNavigate?: unknown; stillfailShowing?: unknown } | null;
   if (data?.stillfailShowing) {
     event.ports[0]?.postMessage({ showing: document.visibilityState === "visible" });
@@ -372,7 +408,8 @@ function planHere(initial: boolean, revisit: boolean) {
     initial,
     webdriver: Boolean(navigator.webdriver),
     userAgent: navigator.userAgent,
-    storedStay: storedIn(() => sessionStorage, STAY_IN_WEB_KEY),
+    // (chosen on this load before the app came, start.ts, kept in memory too where this tab's storage refused it)
+    storedStay: stayedRoute() ?? storedIn(() => sessionStorage, STAY_IN_WEB_KEY),
     linkOpens: storedIn(() => localStorage, LINK_OPENS_KEY),
     revisit,
   });
@@ -436,7 +473,7 @@ const hostCalls = (host() as { appCalls?: { tell?(name: string, arg: string): vo
 /// was explicitly opened in the browser from the app (`web=1`).
 function tellLink(): void {
   const navigation = performance.getEntriesByType?.("navigation")[0] as PerformanceNavigationTiming | undefined;
-  const revisit = pageHistory.known || (navigation !== undefined && navigation.type !== "navigate");
+  const revisit = isPageRevisit(history.state, navigation?.type);
   const plan = planHere(true, revisit);
   if (plan.appLink === null) return;
   if (plan.saveStay !== null) {

@@ -114,6 +114,13 @@ class TestCiPlanPionStationMain(unittest.TestCase):
         for k in planner.HOST_RUNTIME_KEYS:
             self.assertFalse(res[k], k)
 
+    def test_hub_open_contract_runs_the_station_streams(self) -> None:
+        res = planner.plan_paths(["pion/client-core/test/fixtures/hub-open.json"])
+        self.assertTrue(res["host_e2e"], res)
+        self.assertEqual([k for k, v in res.items() if v], ["host_e2e"])
+        workflow = (REPO_ROOT / ".github/workflows/pion-station-main.yml").read_text(encoding="utf-8")
+        self.assertIn('      - "pion/client-core/test/fixtures/hub-open.json"\n', workflow)
+
     def test_host_e2e_shard_isolation(self) -> None:
         r_eng = planner.plan_paths(["pion/station-host/tests/e2e/cross-engine-front-stall.test.ts"])
         self.assertTrue(r_eng["host_engines"])
@@ -523,6 +530,21 @@ class TestCiPlanPionStationMain(unittest.TestCase):
         sqlite_action = (REPO_ROOT / ".github/actions/ensure-sqlite-dev/action.yml").read_text(encoding="utf-8")
         self.assertIn("/usr/include/sqlite3.h", sqlite_action)
         self.assertIn("libsqlite3-dev", sqlite_action)
+
+    def test_launcher_install_guards_e2e_single_path_plans_host_unit(self) -> None:
+        plan = planner.plan_paths(
+            ["pion/station-host/tests/e2e/launcher-install-guards-parity.test.ts"],
+        )
+        self.assertTrue(plan["host_unit"], "editing launcher-install-guards-parity.test.ts alone must schedule host_unit")
+        self.assertFalse(plan["host_e2e"], "launcher-install-guards-parity.test.ts runs in station-host, not station-host-e2e")
+
+    def test_shared_lock_and_refusal_fixture_single_file_plans(self) -> None:
+        lock_plan = planner.plan_paths(["shared/lock.ts"])
+        self.assertTrue(lock_plan["main_unit"])
+        self.assertFalse(lock_plan["host_e2e"])
+        fixture_plan = planner.plan_paths(["station/test/fixtures/refusal-routes.json"])
+        self.assertTrue(fixture_plan["host_e2e"])
+        self.assertFalse(fixture_plan["main_unit"])
 
 
 if __name__ == "__main__":

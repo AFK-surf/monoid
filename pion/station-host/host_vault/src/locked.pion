@@ -223,12 +223,13 @@ pub fn VaultActor::approve_locked(self : VaultActor, ws : String, home : String,
     let key = held_key(ws, id)
     let box = match entries.get(key) {
       Some(Pending(b, until)) if until > now => b.to_bytes()
-      _ => return Err(Refused(409, "ask for a new request"))
+      // (no box: a request no row of this workspace has is gone; one with a row only lost its box)
+      _ => return Err(absent_request(db, ws, id, "ask for a new request"))
     }
     let (grant, members, cross_ws, cross_owner, run_on_id, run_on_name) = db.tx_err(fn(tx : sql_db::Db) -> Result[(station_vault::GrantRecord, Array[String], String, String, String, String), GrantError] {
       let row = match tx.first("SELECT r.body FROM vault_requests r JOIN sessions s ON s.key=r.session WHERE r.ws=? AND r.id=? AND r.status='pending' AND s.archived_at IS NULL AND COALESCE(s.ws,?)=r.ws", [text(ws), text(id), text(home)]) {
         Ok(Some(r)) => r
-        Ok(None) => return Err(Refused(409, "request ended"))
+        Ok(None) => return Err(absent_request(tx, ws, id, "request ended"))
         Err(_) => return Err(Storage)
       }
       let r = from_row(row, "body")?

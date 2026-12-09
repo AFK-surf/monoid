@@ -70,8 +70,8 @@ export type ScreenCall =
   | { kind: "mic"; view: string; epoch: number; data: Uint8Array }
   | { kind: "input"; view: string; input: J }
   | { kind: "control"; view: string; control: boolean }
-  /// The size the view's pictures are asked to fit in from now on, and the stream resolution, bitrate ceiling, frame rate, and 4:4:4 chroma asked.
-  | { kind: "bounds"; view: string; maxWidth: number; maxHeight: number; quality: ScreenQuality | null; bitrate: number | null; fps: ScreenFps | null; chroma444: boolean }
+  /// The size the view's pictures are asked to fit in from now on, and the stream resolution, bitrate ceiling, frame rate, 4:4:4 chroma and optional browser viewport fit asked (`fit`: `null` clears to desktop, omitted keeps current).
+  | { kind: "bounds"; view: string; maxWidth: number; maxHeight: number; quality: ScreenQuality | null; bitrate: number | null; fps: ScreenFps | null; chroma444: boolean; fit?: { width: number; height: number; scale: number } | null }
   /// The part of the screen the page shows (null: the whole), in `width`×`height` of this device's pixels.
   | { kind: "look"; view: string; region: Region | null; width: number; height: number }
   /// The screen's clipboard set to text or a PNG (its bytes), then pasted where its focus is unless `paste` is false.
@@ -215,7 +215,13 @@ export function parseScreen(name: string, params: unknown, bytes?: Uint8Array): 
         if (!finite(v) || v < 1) throw CoreError.invalid(t("core-misc.params.missing", { field }));
         return Math.min(Math.round(v), LIMIT);
       };
-      return { kind: "bounds", view: text(params, "view"), maxWidth: size("maxWidth"), maxHeight: size("maxHeight"), quality: qualityOf(get(params, "quality")), bitrate: bitrateOf(get(params, "bitrate")), fps: fpsOf(get(params, "fps")), chroma444: get(params, "chroma444") === true };
+      let fit: { width: number; height: number; scale: number } | null | undefined = undefined;
+      if (isObject(params) && "fit" in params && params.fit !== undefined) {
+        const f = params.fit;
+        const [w, h, scale] = [get(f, "width"), get(f, "height"), get(f, "scale")];
+        fit = finite(w) && finite(h) && finite(scale) && w > 0 && h > 0 && scale > 0 ? { width: Math.round(w), height: Math.round(h), scale } : null;
+      }
+      return { kind: "bounds", view: text(params, "view"), maxWidth: size("maxWidth"), maxHeight: size("maxHeight"), quality: qualityOf(get(params, "quality")), bitrate: bitrateOf(get(params, "bitrate")), fps: fpsOf(get(params, "fps")), chroma444: get(params, "chroma444") === true, ...(fit !== undefined ? { fit } : {}) };
     }
     default:
       return null;
@@ -598,7 +604,7 @@ type Open = {
   mic(epoch: number, data: Uint8Array): void;
   input(input: J): void;
   control(on: boolean): void;
-  bounds(maxWidth: number, maxHeight: number, quality: ScreenQuality | null, bitrate: number | null, fps: ScreenFps | null, chroma444: boolean): void;
+  bounds(maxWidth: number, maxHeight: number, quality: ScreenQuality | null, bitrate: number | null, fps: ScreenFps | null, chroma444: boolean, fit?: { width: number; height: number; scale: number } | null): void;
   look(region: Region | null, width: number, height: number): void;
   /// Fails (why, in words) while the view does not drive the screen, or the screen carries no such clipboard.
   clipboard(type: ClipType, data: Uint8Array, paste: boolean, privacy: ClipPrivacy | null): CoreError | null;
@@ -630,9 +636,15 @@ export function screensChanged(inner: Inner, station: string): void {
   for (const view of openIn(inner).values()) if (view.station === station) view.listed();
 }
 
-/// Whether two asks are of the same size, 画质 and 帧率 (what `screen.bounds` changes).
+function sameFit(a: ScreenAsk["fit"], b: ScreenAsk["fit"]): boolean {
+  if (!a && !b) return true;
+  if (!a || !b) return false;
+  return a.width === b.width && a.height === b.height && a.scale === b.scale;
+}
+
+/// Whether two asks are of the same size, 画质, 帧率 and viewport fit (what `screen.bounds` changes).
 function sameAsk(a: ScreenAsk, b: ScreenAsk): boolean {
-  return a.maxWidth === b.maxWidth && a.maxHeight === b.maxHeight && a.quality === b.quality && a.bitrate === b.bitrate && a.fps === b.fps && a.chroma444 === b.chroma444 && a.gamepadMouse === b.gamepadMouse;
+  return a.maxWidth === b.maxWidth && a.maxHeight === b.maxHeight && a.quality === b.quality && a.bitrate === b.bitrate && a.fps === b.fps && a.chroma444 === b.chroma444 && a.gamepadMouse === b.gamepadMouse && sameFit(a.fit, b.fit);
 }
 
 /// A view's next stream, opened before the one it takes the place of closed: its socket, the scope it closes with, and
@@ -688,7 +700,7 @@ export function install(): void {
         target.control(c.control);
         break;
       case "bounds":
-        target.bounds(c.maxWidth, c.maxHeight, c.quality, c.bitrate, c.fps, c.chroma444);
+        target.bounds(c.maxWidth, c.maxHeight, c.quality, c.bitrate, c.fps, c.chroma444, c.fit);
         break;
       case "look":
         target.look(c.region, c.width, c.height);
@@ -917,7 +929,7 @@ function view(inner: Inner, c: Extract<ScreenCall, { kind: "view" }>, progress: 
         wanted = next;
         if (reopen !== null) Deferred.doneUnsafe(reopen, Effect.void);
       },
-      bounds: (maxWidth, maxHeight, quality, bitrate, fps, chroma444) => {
+      bounds: (maxWidth, maxHeight, quality, bitrate, fps, chroma444, fit) => {
         // (a preview's are none, as it opened)
         const next: ScreenAsk = { ...bounds, maxWidth, maxHeight };
         delete next.quality;
@@ -928,6 +940,10 @@ function view(inner: Inner, c: Extract<ScreenCall, { kind: "view" }>, progress: 
         if (bitrate !== null && !c.ask.peek) next.bitrate = bitrate;
         if (chroma444 && !c.ask.peek) next.chroma444 = true;
         if (fps && !c.ask.peek) next.fps = fps;
+        if (fit !== undefined && !c.ask.peek) {
+          if (fit === null) delete next.fit;
+          else next.fit = fit;
+        }
         if (sameAsk(next, bounds)) return;
         bounds = next;
         if (reopen !== null) Deferred.doneUnsafe(reopen, Effect.void);

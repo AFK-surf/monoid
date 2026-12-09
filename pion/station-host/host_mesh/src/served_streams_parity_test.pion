@@ -123,3 +123,93 @@ test "parity(served-programs): 4 concurrent direct MemberStreams isolate A/B fan
   debug_assert(s12.queue.length() == 1 && s12.queue[0].to_string() == "A" && !s12.ending, "stream 12 received only A and stays open")
   debug_assert(s13.queue.length() == 1 && s13.queue[0].to_string() == "B" && !s13.ending, "stream 13 received only B and stays open")
 }
+
+test "parity(served-programs): OnceBook isolates concurrent keyed claims, settles waiters per slot, and releases abandoned claims" {
+  let book = OnceBook::new()
+  let inbox = PlaneInbox::new()
+  let viewer = Viewer::{
+    sub: "u1",
+    email: "ada@example.com",
+    name: "Ada",
+    role: "member",
+    workspace: "w1",
+    home: true,
+    device: "dev-1",
+    lock_base: None,
+    lock_proof: None,
+  }
+  let mk = fn(path : String, key : String, token : Int64) -> MemberAsk {
+    MemberAsk::new(viewer, "POST", path, "{\"idempotency-key\":\"" + key + "\"}", "{}", token, inbox)
+  }
+
+  let drain_told = fn() -> Array[(Int64, Int, String, String)] {
+    let out : Array[(Int64, Int, String, String)] = []
+    while true {
+      match inbox.input.try_recv() {
+        Ok(Some(PlaneMessage::Told(tok, st, kind, body))) => out.push((tok, st, kind, body))
+        Ok(Some(_)) => ()
+        _ => break
+      }
+    }
+    out
+  }
+
+  // Two independent claims (/a key k-a, /b key k-b) plus one concurrent waiter for /a.
+  let claim_a = match book.take(mk("/a", "k-a", 10L), "/a") { Some(a) => a; None => panic("claim_a must be admitted") }
+  let claim_b = match book.take(mk("/b", "k-b", 20L), "/b") { Some(b) => b; None => panic("claim_b must be admitted") }
+  debug_assert(book.take(mk("/a", "k-a", 11L), "/a") is None, "waiter on /a waits while in-flight")
+  debug_assert(drain_told().length() == 0, "waiting request must not receive a premature reply")
+
+  // Settling /a answers both token 10 and waiter 11, leaving /b untouched.
+  claim_a.answer(200, "application/json", "{\"ok\":\"a\"}")
+  let settled_a = drain_told()
+  let mut got_a_10 = false
+  let mut got_a_11 = false
+  for msg in settled_a {
+    if msg.0 == 10L && msg.1 == 200 && msg.2 == "application/json" && msg.3 == "{\"ok\":\"a\"}" { got_a_10 = true }
+    if msg.0 == 11L && msg.1 == 200 && msg.2 == "application/json" && msg.3 == "{\"ok\":\"a\"}" { got_a_11 = true }
+  }
+  debug_assert(settled_a.length() == 2 && got_a_10 && got_a_11, "both original /a and its waiter settled with 200")
+
+  // /b fails mid-flight with 500 -> waiter 21 receives 500, slot is released uncached, and a fresh /b claim is admitted.
+  debug_assert(book.take(mk("/b", "k-b", 21L), "/b") is None, "waiter on /b waits while /b in-flight")
+  debug_assert(drain_told().length() == 0, "/b waiter stays queued until /b settles")
+  claim_b.answer(500, "application/json", "{\"error\":\"mid-flight\"}")
+  let settled_b = drain_told()
+  let mut got_b_20 = false
+  let mut got_b_21 = false
+  for msg in settled_b {
+    if msg.0 == 20L && msg.1 == 500 && msg.3 == "{\"error\":\"mid-flight\"}" { got_b_20 = true }
+    if msg.0 == 21L && msg.1 == 500 && msg.3 == "{\"error\":\"mid-flight\"}" { got_b_21 = true }
+  }
+  debug_assert(settled_b.length() == 2 && got_b_20 && got_b_21, "500 settles /b and waiter without caching")
+
+  // Public streaming entry (`MemberAsk::stream`) releases its OnceBook slot uncached.
+  let claim_c = match book.take(mk("/c", "k-c", 30L), "/c") { Some(c) => c; None => panic("claim_c must be admitted") }
+  debug_assert(claim_c.stream(200, [("content-type", "text/event-stream")], "data: ok\n\n"), "stream starts on /c")
+  let _ = drain_told()
+  let claim_c2 = match book.take(mk("/c", "k-c", 31L), "/c") { Some(c) => c; None => panic("streamed /c slot must be released") }
+  claim_c2.answer(200, "application/json", "{\"ok\":\"c2\"}")
+  let _ = drain_told()
+
+  // After /b's 500 release, a new /b claim is admitted fresh, while /a replays its exact kept 200 to token 12.
+  let claim_b2 = match book.take(mk("/b", "k-b", 22L), "/b") { Some(b) => b; None => panic("released /b must be re-admitted") }
+  debug_assert(book.take(mk("/a", "k-a", 12L), "/a") is None, "/a stays kept after /b release")
+  let replay_a = drain_told()
+  debug_assert(
+    replay_a.length() == 1 && replay_a[0].0 == 12L && replay_a[0].1 == 200 && replay_a[0].2 == "application/json" && replay_a[0].3 == "{\"ok\":\"a\"}",
+    "/a cached replay delivered exact token 12, status 200, and body",
+  )
+
+  // Settling detached_once after connection close caches and replays exact token 23, status 200, and body.
+  let det = match claim_b2.detached_once() { Some(d) => d; None => panic("detached_once for /b2") }
+  det.answer(200, "application/json", "{\"ok\":\"b2\"}")
+  let settled_b2 = drain_told()
+  debug_assert(settled_b2.length() == 1 && settled_b2[0].0 == 22L && settled_b2[0].1 == 200 && settled_b2[0].3 == "{\"ok\":\"b2\"}", "detached_once settled token 22")
+  debug_assert(book.take(mk("/b", "k-b", 23L), "/b") is None, "/b2 settled via detached_once replays")
+  let replay_b2 = drain_told()
+  debug_assert(
+    replay_b2.length() == 1 && replay_b2[0].0 == 23L && replay_b2[0].1 == 200 && replay_b2[0].2 == "application/json" && replay_b2[0].3 == "{\"ok\":\"b2\"}",
+    "/b2 cached replay delivered exact token 23, status 200, and body",
+  )
+}

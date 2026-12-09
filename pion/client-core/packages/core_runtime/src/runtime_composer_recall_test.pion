@@ -31,7 +31,7 @@ test "runtime: #10051 chat.said.mine of what the device holds, composer.take wit
       }
       return Some(out)
     }
-    if stmt.starts_with("SELECT n, json_extract(json, '$.at'), json_extract(json, '$.author') FROM entry INDEXED BY entry_person") {
+    if stmt.starts_with("SELECT n, json_extract(json, '$.at'), json_extract(json, '$.author'), json_extract(json, '$.fromBot') FROM entry INDEXED BY entry_person") {
       let up_to = sql::col_int(p, 2)
       let out : Array[base_codec::Json] = []
       for x in entries {
@@ -39,7 +39,7 @@ test "runtime: #10051 chat.said.mine of what the device holds, composer.take wit
           match base_codec::json_parse(x.1) {
             base_codec::JsonParseResult::Ok(v) =>
               if present::cj_text(v, "kind") == Some("message") && present::cj_text(v, "authorKind") == Some("person") {
-                out.push(base_codec::json_arr([base_codec::json_int(x.0), present::cj_at(v, "at"), present::cj_at(v, "author")]))
+                out.push(base_codec::json_arr([base_codec::json_int(x.0), present::cj_at(v, "at"), present::cj_at(v, "author"), present::cj_at(v, "fromBot")]))
               }
             _ => ()
           }

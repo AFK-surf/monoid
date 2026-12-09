@@ -74,6 +74,9 @@ fn button_by(parent : view::View, label : () -> String, press : (view::View) -> 
     Option::None => if tone == Tone::Primary { Some(fn() { true }) } else { Option::None }
   }
   let in_back_bar = parent.lent(back_bar_lent).unwrap_or(false)
+  // (in a dialog, a sheet, a panel or a popover over the page: a quiet one's ground the glass under it lit or shaded
+  // a little, white or black thinned, not the page's opaque chip, whose tint stands apart from the glass's)
+  let on_overlay = parent.lent(panel_field_lent) is Some(_) || parent.lent(floating_host_lent) is Some(_)
   let glass_pill = in_back_bar && !solid && !on_night && !glass::in_liquid_pill(parent)
   let height = if in_back_bar { pg_back_pill_h } else { button_height() }
   // (what it is to the hand, the keyboard and a screen reader is mbui's headless button's: read out a button called by
@@ -121,6 +124,15 @@ fn button_by(parent : view::View, label : () -> String, press : (view::View) -> 
     // whole and one more: a solid one a shade darker, a quiet one the hover's ink once more over it)
     // (made in Comma's look or not: its edge and shadow are bound only then, so its grounds are Comma's only then too)
     let comma_made = comma_look_set.untracked()
+    let quiet_ground = fn(t : Theme) {
+      if !on_overlay {
+        t.p.chip
+      } else if t.dark {
+        overlay_plain_dark
+      } else {
+        overlay_plain_light
+      }
+    }
     let looks_by = fn(h : Double) {
       let t = theme()
       let p = t.p
@@ -163,13 +175,13 @@ fn button_by(parent : view::View, label : () -> String, press : (view::View) -> 
           (g, g, if t.dark { p.bg } else { 0xFFFFFFFFL })
         }
         Tone::Danger => {
-          let g = over(p.chip, alpha(p.hover, h))
+          let g = over(quiet_ground(t), alpha(p.hover, h))
           (g, g, p.red)
         }
         .Ghost => (alpha(p.hover, h), 0L, p.text)
         .GhostDanger => (alpha(p.hover, h), 0L, p.red)
         Tone::Plain => {
-          let g = over(p.chip, alpha(p.hover, h))
+          let g = over(quiet_ground(t), alpha(p.hover, h))
           (g, g, p.text)
         }
       }

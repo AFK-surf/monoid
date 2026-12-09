@@ -155,6 +155,27 @@ test "workspace vault: legacy station retries with known members and refuses an 
   }
 }
 
+test "workspace vault: a legacy station's refusal is taken by its code, whatever its words" {
+  let rt = effect::Runtime::new()
+  let st = VtStation::new()
+  let core = vt_core_personal(rt, "wv-coded", st, VtHost::new(), PlHost::new(lw_seed(211)))
+  wvt_roster(core, [LW_ST])
+  let bob = wvt_chain("u-bob", vs_bob_device(), lw_seed(201), lw_keys().b_sign, "Bob Mac")
+  st.boxes_more.push(("chains", base_codec::json_obj([("u-bob", bob)])))
+  st.boxes_more.push(("roles", pwt_json("{\"u-bob\":\"admin\"}")))
+  core.note_station_link(vt_addr(), ConnectionState::Connected)
+  core.station_memory_told(vt_addr(), "vault-discover", pwt_json("{\"vault\":\"v_read\"}"))
+  let _ = rt.run_ready()
+  st.unknown_member = "u-carol"
+  st.unknown_coded = true
+  let create = "{" + vt_ws() + ",\"name\":\"Team\",\"scope\":\"workspace\""
+  let explicit = vt_call(core, 1, "vault.create", create + ",\"members\":[\"u-carol\"]}")
+  vt_must(vt_code(explicit) == "vault_invalid" && !base_codec::json_stringify(explicit).contains("words of the station"), "explicit error is the code's words: " + base_codec::json_stringify(explicit))
+  let id = vj_text(vt_ok(vt_call(core, 2, "vault.create", create + "}")), "id")
+  let members = vault_members(st.vaults.get(id).unwrap_or(base_codec::Json::Null))
+  vt_must(members.contains("u-alice") && members.contains("u-bob") && !members.contains("u-carol"), "falls back to the station's known members by the code alone")
+}
+
 test "workspace vault: joins event refreshes the first teammate chain and continues dismiss pages" {
   let rt = effect::Runtime::new()
   let st = VtStation::new()

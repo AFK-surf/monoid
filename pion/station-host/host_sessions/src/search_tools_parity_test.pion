@@ -281,7 +281,7 @@ test "parity(search-tools): unreachable peer 60s cooldown, connected/refused byp
         let q = host_mesh::ReplyQueue::new(ids.length())
         for i in 0..<ids.length() {
           asked2 += 1
-          let _ = q.send(host_mesh::PeerReply::{ token: i.to_int64(), result: reply.result, unreached: reply.unreached, stopped: reply.stopped })
+          let _ = q.send(host_mesh::PeerReply::{ token: i.to_int64(), result: reply.result, unreached: reply.unreached, stopped: reply.stopped, stopping: reply.stopping, no_bytes: reply.no_bytes })
         }
         collect_peer_search_replies(ids, q, clock_monotonic_us() / 1000L + 5000L, "did not answer")
       },
@@ -290,13 +290,54 @@ test "parity(search-tools): unreachable peer 60s cooldown, connected/refused byp
       Err(e) => panic("run_reply failed: " + e)
     }
   }
-  let transient_reply = host_mesh::PeerReply::{ token: 0L, result: Err("peer closed mid-request"), unreached: true, stopped: true }
+  let transient_reply = host_mesh::PeerReply::{ token: 0L, result: Err("peer closed mid-request"), unreached: true, stopped: true, stopping: false, no_bytes: false }
   let _ = run_reply(transient_reply)
   let _ = run_reply(transient_reply)
   debug_assert(asked2 == 2, "connected-peer transient failure (stopped=true) must NOT enter cooldown, asked2=" + asked2.to_string())
-  let dial_fail_reply = host_mesh::PeerReply::{ token: 0L, result: Err("dial failed"), unreached: true, stopped: false }
+  let dial_fail_reply = host_mesh::PeerReply::{ token: 0L, result: Err("dial failed"), unreached: true, stopped: false, stopping: false, no_bytes: false }
   let _ = run_reply(dial_fail_reply)
   let skipped = run_reply(dial_fail_reply)
   debug_assert(asked2 == 3, "disconnected dial failure (stopped=false) enters 60s cooldown, asked2=" + asked2.to_string())
   debug_assert(skipped.contains("unreachable recently; ask this station alone to retry"), "cooldown message: " + skipped)
+}
+
+test "parity(search-mcp): parse_search_mcp_params and parse_skill_read_mcp_params validate and forward all parameters" {
+  // 1) search: empty or >200-char query rejected
+  debug_assert(parse_search_mcp_params(base_codec::json_obj([("query", base_codec::json_str("   "))])).is_err(), "blank query rejected")
+  let mut long_q = ""
+  for _ in 0..<201 { long_q = long_q + "a" }
+  debug_assert(parse_search_mcp_params(base_codec::json_obj([("query", base_codec::json_str(long_q))])).is_err(), ">200 char query rejected")
+  // 2) search: explicit kinds, clamped limit, trimmed station preserved
+  let parsed = match parse_search_mcp_params(base_codec::json_obj([
+    ("query", base_codec::json_str("  needle  ")),
+    ("kinds", base_codec::json_arr([base_codec::json_str("chat"), base_codec::json_str("file")])),
+    ("limit", base_codec::json_int(999)),
+    ("station", base_codec::json_str("  cedar  ")),
+  ])) {
+    Ok(v) => v
+    Err(e) => panic("valid search params failed: " + e)
+  }
+  debug_assert(field(parsed, "query") == "needle", "query trimmed")
+  debug_assert(field(parsed, "station") == "cedar", "station trimmed and forwarded")
+  debug_assert(match prop(parsed, "limit") { Num(n, _) => n.to_int() == 50; _ => false }, "limit clamped to 50")
+  debug_assert(match prop(parsed, "kinds") { Arr(xs) => xs.length() == 2; _ => false }, "explicit kinds forwarded")
+  // 3) search: defaults when kinds/limit/station omitted
+  let def = match parse_search_mcp_params(base_codec::json_obj([("query", base_codec::json_str("ok"))])) {
+    Ok(v) => v
+    Err(e) => panic("default search params failed: " + e)
+  }
+  debug_assert(match prop(def, "limit") { Num(n, _) => n.to_int() == 5; _ => false }, "default limit 5")
+  debug_assert(match prop(def, "kinds") { Arr(xs) => xs.length() == 8; _ => false }, "default all 8 kinds")
+  debug_assert(base_codec::json_get(def, "station").is_none(), "omitted station stays absent")
+  // 4) skill_read: name required; file and station trimmed and forwarded
+  debug_assert(parse_skill_read_mcp_params(base_codec::json_obj([("name", base_codec::json_str(" "))])).is_err(), "blank skill name rejected")
+  let sr = match parse_skill_read_mcp_params(base_codec::json_obj([
+    ("name", base_codec::json_str(" machines ")),
+    ("file", base_codec::json_str(" pvg-office-2.md ")),
+    ("station", base_codec::json_str(" cedar ")),
+  ])) {
+    Ok(v) => v
+    Err(e) => panic("valid skill_read params failed: " + e)
+  }
+  debug_assert(field(sr, "name") == "machines" && field(sr, "file") == "pvg-office-2.md" && field(sr, "station") == "cedar", "skill_read params forwarded")
 }

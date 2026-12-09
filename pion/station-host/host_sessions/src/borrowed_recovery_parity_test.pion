@@ -97,7 +97,7 @@ test "parity(fb98-borrowed-recovery): per-host 4-cap, unique request tokens for 
     let rest : Array[ProfileJob] = []
     for i in 1..<batch.length() { rest.push(batch[i]) }
     batch = rest
-    let pid = match job.work { AskHost(id, _, _, _, _) => id; _ => panic("expected AskHost") }
+    let pid = match job.work { AskHost(id, _, _, _, _, _) => id; _ => panic("expected AskHost") }
     asked.push(pid)
     let res = door.apply_host_said_core(db, job.ask, pid, true, br_ok_status_json(pid, t0 + 1L), "", false, "", t0 + 1L)
     debug_assert(res.is_ok(), "apply_host_said_core ok for " + pid)
@@ -157,6 +157,34 @@ test "parity(fb68 & HostSaid): same-dedup, offline models preservation, older-ho
   }
   match door.apply_host_said_core(db, 0L, "sh-diana", true, status_10k, "", false, "", 10001L) {
     Ok((changed, _)) => debug_assert(!changed, "identical HostSaid deduplicated by keep_check_and_quota_at")
+    Err((_, e)) => panic(e)
+  }
+
+  // 1b. Background HostSaid with same-hour checkedAt + sub-minute resetsAt jitter persists fresh checkedAt/resetsAt while returning changed=false; real shift returns changed=true.
+  let status_jitter_a = "{\"check\":{\"state\":\"ok\",\"models\":[\"claude-sonnet-5\"],\"fusion\":true,\"checkedAt\":10000},\"quota\":{\"state\":\"ok\",\"windows\":[{\"usedPercent\":100,\"resetsAt\":1796853599590}],\"checkedAt\":10100}}"
+  let status_jitter_b = "{\"check\":{\"state\":\"ok\",\"models\":[\"claude-sonnet-5\"],\"fusion\":true,\"checkedAt\":10000},\"quota\":{\"state\":\"ok\",\"windows\":[{\"usedPercent\":100,\"resetsAt\":1796853600504}],\"checkedAt\":10500}}"
+  let status_jitter_shift = "{\"check\":{\"state\":\"ok\",\"models\":[\"claude-sonnet-5\"],\"fusion\":true,\"checkedAt\":10000},\"quota\":{\"state\":\"ok\",\"windows\":[{\"usedPercent\":100,\"resetsAt\":1796871600000}],\"checkedAt\":10800}}"
+  match door.apply_host_said_core(db, 0L, "sh-diana", false, status_jitter_a, "", false, "", 10100L) {
+    Ok((changed, _)) => debug_assert(changed, "new windows quota changes DB")
+    Err((_, e)) => panic(e)
+  }
+  match door.apply_host_said_core(db, 0L, "sh-diana", false, status_jitter_b, "", false, "", 10500L) {
+    Ok((changed, _)) => debug_assert(!changed, "background HostSaid with sub-minute resetsAt jitter returns changed=false")
+    Err((_, e)) => panic(e)
+  }
+  let (_, q_jitter_kept) = status_of(db, "sh-diana")
+  debug_assert(
+    match q_jitter_kept { Some(q) => match prop(q, "checkedAt") { Num(n, _) => n.to_int64() == 10500L; _ => false }; None => false },
+    "background HostSaid still persists fresh checkedAt=10500",
+  )
+  match door.apply_host_said_core(db, 0L, "sh-diana", false, status_jitter_shift, "", false, "", 10800L) {
+    Ok((changed, _)) => debug_assert(changed, "real +5h resetsAt shift on borrowed HostSaid returns changed=true")
+    Err((_, e)) => panic(e)
+  }
+  // Restore baseline status_10k so subsequent assertions test the original 10000L timestamp.
+  let _ = db.run("DELETE FROM profile_status WHERE profile = 'sh-diana'", [])
+  match door.apply_host_said_core(db, 0L, "sh-diana", true, status_10k, "", false, "", 10000L) {
+    Ok((changed, _)) => debug_assert(changed, "restore status_10k baseline")
     Err((_, e)) => panic(e)
   }
 

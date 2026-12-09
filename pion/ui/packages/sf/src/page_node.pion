@@ -1236,7 +1236,7 @@ pub fn link_row_opens_node(parent : view::View, title : () -> String, opens : (v
 ///|
 /// link_row_node's and link_row_opens_node's one making: `pressed_by`, what is done as the row (given it) is pressed.
 
-fn link_row_made(parent : view::View, title : () -> String, pressed_by : (view::View) -> () -> Unit, value? : () -> String, value_bad? : () -> Bool, value_warn? : () -> Bool, value_dot? : () -> Bool, value_lit? : Bool, note? : () -> String, wide_note? : () -> String, trouble? : () -> String, strong? : Bool, danger? : Bool, lacks? : Bool, lead? : RowLead, face? : Bool, goes? : Bool, chevron? : Bool, out? : Bool, acts? : Bool, below? : (view::View) -> Unit, below_open? : () -> Double, note_cut? : Bool, note_own_width? : Bool, title_after? : (view::View) -> Unit, title_after_shown? : () -> Bool, title_after_baseline? : Bool, folds? : () -> Bool, tail? : (view::View) -> Unit, tail_shown? : () -> Bool, control? : (view::View) -> Unit, adds? : Bool, wide_title? : () -> ui::TextStyle, title_cut? : Bool, value_cut? : Bool, value_wraps? : Bool, chevron_room? : Bool, lines_from_lead? : Bool, title_masked? : () -> Bool, busy? : () -> Bool, said_role? : view::Role, said_value? : Bool, loc~ : String = "") -> Unit {
+fn link_row_made(parent : view::View, title : () -> String, pressed_by : (view::View) -> () -> Unit, value? : () -> String, value_bad? : () -> Bool, value_warn? : () -> Bool, value_dot? : () -> Bool, value_lit? : Bool, note? : () -> String, wide_note? : () -> String, trouble? : () -> String, strong? : Bool, danger? : Bool, lacks? : Bool, lead? : RowLead, face? : Bool, goes? : Bool, chevron? : Bool, out? : Bool, acts? : Bool, below? : (view::View) -> Unit, below_open? : () -> Double, note_cut? : Bool, note_own_width? : Bool, title_after? : (view::View) -> Unit, title_after_shown? : () -> Bool, title_after_baseline? : Bool, folds? : () -> Bool, tail? : (view::View) -> Unit, tail_shown? : () -> Bool, control? : (view::View) -> Unit, adds? : Bool, wide_title? : () -> ui::TextStyle, title_cut? : Bool, value_cut? : Bool, value_wraps? : Bool, chevron_room? : Bool, lines_from_lead? : Bool, title_masked? : () -> Bool, busy? : () -> Bool, disabled? : () -> Bool, said_role? : view::Role, said_value? : Bool, loc~ : String = "") -> Unit {
   let said_role = said_role.unwrap_or(view::Role::Link)
   let said_value = said_value.unwrap_or(false)
   let value = match value { Some(v) => v, None => fn() { "" } }
@@ -1268,8 +1268,13 @@ fn link_row_made(parent : view::View, title : () -> String, pressed_by : (view::
   let chevron_room = match chevron_room { Some(v) => v, None => false }
   let lines_from_lead = match lines_from_lead { Some(v) => v, None => false }
 
-  // (`busy`: a spinner after what it says where nothing else is there, pressed none, lit none)
-  let off = busy.unwrap_or(fn() { false })
+  // (`busy` / `disabled`: a spinner for `busy` where nothing else is there, pressed none, lit none)
+  let off = match (busy, disabled) {
+    (Some(b), Some(d)) => fn() { b() || d() }
+    (Some(b), None) => b
+    (None, Some(d)) => d
+    (None, None) => fn() { false }
+  }
   let (tail, tail_shown) = match (busy, tail) {
     (Some(b), None) => (Some(fn(s : view::View) { spinner_node(s, size=link_row_spin, loc="src/controls/page_node.pion@ui") |> ignore }), b)
     _ => (tail, tail_shown)
@@ -1316,6 +1321,7 @@ fn link_row_made(parent : view::View, title : () -> String, pressed_by : (view::
     return
   }
   let note_cut_now = fn() { note_cut }
+  let in_overlay = parent.lent(floating_host_lent) is Some(_)
   // (where it stands across in a panel's body, row_line's: panel_row_at, not on a card; round there as the old one's
   // ground is where it stands in from the panel's sides (panel_row_corner), a small panel's inner corner in one;
   // elsewhere a card's row, as ever)
@@ -1347,15 +1353,18 @@ fn link_row_made(parent : view::View, title : () -> String, pressed_by : (view::
     .min_height(.By(fn() { Some(theme().items.least) }), loc="src/controls/page_node.pion@ui")
     .lines_up(.By(fn() { Some(if under() && !(lead is .LeadTile(_)) && !face { view::Along::Start } else { .Middle }) }), loc="src/controls/page_node.pion@ui")
     |> ignore
+    if disabled is Some(d) {
+      r.alpha(.By(fn() { if d() { select_disabled_alpha } else { 1.0 } }), loc="src/controls/page_node.pion@ui") |> ignore
+    }
     if goes {
       hover_ground_node(r, on=fn() { !off() })
-      // (busy: pressed none)
+      // (busy / disabled: pressed none)
       // Install the row's tap and ripple before an opener sets its drag handler.
       let mut pressed = fn() { }
       pressed_node(r, fn() { if !off() { pressed() } }, .Is(corner), said_role, fn() { said_with(title(), if said_value { value() } else { "" }) }, loc="src/controls/page_node.pion@ui")
       pressed = pressed_by(r)
-      // (bound only where it can be busy: every other row's press as pressed_node's, nothing more bound)
-      if busy is Some(_) {
+      // (bound only where it can be busy or disabled: every other row's press as pressed_node's, nothing more bound)
+      if busy is Some(_) || disabled is Some(_) {
         r.presses(.By(fn() { !off() })).focusable(.By(fn() { !off() })) |> ignore
       }
       row_folds_said(r, title, folds)
@@ -1478,7 +1487,14 @@ fn link_row_made(parent : view::View, title : () -> String, pressed_by : (view::
                   w.shrink(.Is(1.0), loc="src/controls/page_node.pion@ui").min_width(.Is(Some(0.0)), loc="src/controls/page_node.pion@ui") |> ignore
                 }
                 styled_words(w, value, fn() {
-                  let look = value_look(if value_bad() { pg_value.then(bad) } else { pg_value })
+                  let base = if value_bad() {
+                    pg_value.then(bad)
+                  } else if in_overlay && !value_lit && !value_warn() {
+                    panel_note_words.then(ui::text_style(wrap=false))
+                  } else {
+                    pg_value
+                  }
+                  let look = value_look(base)
                   if value_cut { look.then(cut_words) } else if value_wraps { look.then(value_wrapped) } else { look }
                 })
                 |> ignore
@@ -1500,7 +1516,13 @@ fn link_row_made(parent : view::View, title : () -> String, pressed_by : (view::
         }
         row_tail_node(first, tail, tail_shown, tall=fn() { if may_wrap() { Some(line()) } else { Option::None } })
         if ends {
-          icon_node(first, mark(), pg_chevron, .By(fn() { theme().p.subtle }), name_now=mark, loc="src/controls/page_node.pion@ui").margin(.By(fn() { on_line(pg_chevron) }), loc="src/controls/page_node.pion@ui")
+          icon_node(first, mark(), pg_chevron, .By(fn() {
+            if in_overlay && theme().dark {
+              ui::tree_theme().color(.Over(.Muted, .A(.Fg, .O95)))
+            } else {
+              theme().p.subtle
+            }
+          }), name_now=mark, loc="src/controls/page_node.pion@ui").margin(.By(fn() { on_line(pg_chevron) }), loc="src/controls/page_node.pion@ui")
           |> ignore
         } else if chevron_room {
           first.box(fn(e) { e.width(.Is(Some(pg_chevron)), loc="src/controls/page_node.pion@ui").height(.Is(Some(pg_chevron)), loc="src/controls/page_node.pion@ui").margin(.By(fn() { on_line(pg_chevron) }), loc="src/controls/page_node.pion@ui") |> ignore }, loc="src/controls/page_node.pion@ui")
@@ -1511,17 +1533,18 @@ fn link_row_made(parent : view::View, title : () -> String, pressed_by : (view::
       }, loc="src/controls/page_node.pion@ui")
       |> ignore
       words.show(fn() { note() != "" }, fn(n) {
+        let note_base = if in_overlay { panel_note_words.then(full_words) } else { pg_link_note }
         // (`note_own_width`, one line cut short: as wide as its words, the row's width at most, cut there (an old view's
         // line of words its own width), so nothing at the row's end over it is over its box)
         if note_own_width {
           n.row(.Is(true), loc="src/controls/page_node.pion@ui").min_width(.Is(Some(0.0)), loc="src/controls/page_node.pion@ui") |> ignore
           n.box(fn(w) {
             w.shrink(.Is(1.0), loc="src/controls/page_node.pion@ui").min_width(.Is(Some(0.0)), loc="src/controls/page_node.pion@ui") |> ignore
-            styled_words(w, note, fn() { note_look(pg_link_note.then(cut_words)) }) |> ignore
+            styled_words(w, note, fn() { note_look(note_base.then(cut_words)) }) |> ignore
           }, loc="src/controls/page_node.pion@ui")
           |> ignore
         } else {
-          styled_words(n, note, fn() { note_look(if note_cut_now() { pg_link_note.then(cut_words) } else { pg_link_note }) }) |> ignore
+          styled_words(n, note, fn() { note_look(if note_cut_now() { note_base.then(cut_words) } else { note_base }) }) |> ignore
         }
       }, loc="src/controls/page_node.pion@ui")
       // (what is wrong, in red under it: link_row's `trouble`)

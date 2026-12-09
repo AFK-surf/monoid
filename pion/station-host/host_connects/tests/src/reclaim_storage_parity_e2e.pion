@@ -572,6 +572,28 @@ fn run_q_parity_flag(w : World, base : String, flag : String) -> Option[Int] {
       Err(e) => fail(w, e)
     })
   }
+  if flag == "--browser-farview-computer" {
+    if let Err(e) = test_computer_browser_parity_e2e(w, base) { return Some(fail(w, e)) }
+    io_println(w, "PASS: computer_browser_parity_e2e")
+    if let Err(e) = test_chrome_computer_parity_e2e(w, base) { return Some(fail(w, e)) }
+    io_println(w, "PASS: chrome_computer_parity_e2e")
+    if let Err(e) = test_farview_screen_bridge_and_lifecycle_e2e(w, base) { return Some(fail(w, e)) }
+    io_println(w, "PASS: farview_screen_bridge_and_lifecycle_e2e")
+    return Some(0)
+  }
+  if flag == "--screens-parity" {
+    return Some(match test_screens_parity_live_e2e(w, base) {
+      Ok(_) => { io_println(w, "PASS: screens_parity_live_e2e"); 0 }
+      Err(e) => fail(w, e)
+    })
+  }
+  if flag == "--x11-desktop-e2e" {
+    return Some(match test_x11_desktop_parity_e2e(w, base, require_tools=true) {
+      Ok(true) => { io_println(w, "PASS: x11_desktop_parity_e2e"); 0 }
+      Ok(false) => { io_println(w, "SKIP: x11_desktop_parity_e2e (non-linux)"); 0 }
+      Err(e) => fail(w, e)
+    })
+  }
   None
 }
 
@@ -580,5 +602,18 @@ fn run_q_parity_all(w : World, base : String) -> Result[Unit, String] {
   io_println(w, "PASS: screen_sim_relay_parity_e2e")
   test_reclaim_storage_parity_e2e(w, base)?
   io_println(w, "PASS: reclaim_storage_parity_e2e")
+  test_computer_browser_parity_e2e(w, base)?
+  io_println(w, "PASS: computer_browser_parity_e2e")
+  test_chrome_computer_parity_e2e(w, base)?
+  io_println(w, "PASS: chrome_computer_parity_e2e")
+  test_farview_screen_bridge_and_lifecycle_e2e(w, base)?
+  io_println(w, "PASS: farview_screen_bridge_and_lifecycle_e2e")
+  test_screens_parity_live_e2e(w, base)?
+  io_println(w, "PASS: screens_parity_live_e2e")
+  if test_x11_desktop_parity_e2e(w, base)? {
+    io_println(w, "PASS: x11_desktop_parity_e2e")
+  } else {
+    io_println(w, "SKIP: x11_desktop_parity_e2e (Xvfb/ffmpeg/xdotool not all installed)")
+  }
   Ok(())
 }

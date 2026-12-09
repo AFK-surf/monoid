@@ -4,7 +4,6 @@
 import "base_codec"
 import "station_common"
 import "crypto"
-import "station_common"
 
 /// The runtimes a station runs, in the order they are offered.
 pub enum RuntimeKind {
@@ -1049,6 +1048,23 @@ pub fn keep_local(env : Array[(String, String)]) -> Array[(String, String)] {
   env_set(out, "no_proxy", kept)
 }
 
+pub fn env_is_case_insensitive(os_name : String) -> Bool {
+  os_name == "win32" || os_name == "windows"
+}
+
+fn env_key_eq(a : String, b : String, ci : Bool) -> Bool {
+  if ci { station_common::ascii_lower(a) == station_common::ascii_lower(b) } else { a == b }
+}
+
+fn env_list_has(keys : Array[String], key : String, ci : Bool) -> Bool {
+  if !ci { return station_common::str_array_contains(keys, key) }
+  let want = station_common::ascii_lower(key)
+  for k in keys {
+    if station_common::ascii_lower(k) == want { return true }
+  }
+  false
+}
+
 /// Build the clean base environment for a driver:
 /// station_env + agent_env, minus `scrubbed` and forbidden keys (`STILLFAIL_MESH_FRONT`,
 /// `MallocSpaceEfficient`, managed MCP secrets), then `keep_local`.
@@ -1056,18 +1072,17 @@ pub fn clean_env(
   station_env : Array[(String, String)],
   agent_env : Array[(String, String)],
   scrubbed : Array[String],
+  case_insensitive~ : Bool = false,
 ) -> Array[(String, String)] {
   let mut merged : Array[(String, String)] = []
-  for i in 0..<station_env.length() {
-    let (k, v) = station_env[i]
-    if !station_common::str_array_contains(scrubbed, k) && !is_forbidden_driver_env_key(k) {
-      merged = env_set(merged, k, v)
+  for pair in station_env {
+    if !env_list_has(scrubbed, pair.0, case_insensitive) && !is_forbidden_driver_env_key(pair.0) {
+      merged = env_set(merged, pair.0, pair.1, case_insensitive=case_insensitive)
     }
   }
-  for i in 0..<agent_env.length() {
-    let (k, v) = agent_env[i]
-    if !station_common::str_array_contains(scrubbed, k) && !is_forbidden_driver_env_key(k) {
-      merged = env_set(merged, k, v)
+  for pair in agent_env {
+    if !env_list_has(scrubbed, pair.0, case_insensitive) && !is_forbidden_driver_env_key(pair.0) {
+      merged = env_set(merged, pair.0, pair.1, case_insensitive=case_insensitive)
     }
   }
   keep_local(merged)
@@ -1078,71 +1093,47 @@ pub fn clean_env(
 // ---------------------------------------------------------------------------
 
 pub fn env_get(env : Array[(String, String)], key : String) -> Option[String] {
-  for i in 0..<env.length() {
-    let (k, v) = env[i]
-    if k == key {
-      return Some(v)
-    }
-  }
+  for pair in env { if pair.0 == key { return Some(pair.1) } }
   None
 }
 
 pub fn env_get_ci(env : Array[(String, String)], key : String) -> Option[String] {
   let target = station_common::ascii_lower(key)
-  for i in 0..<env.length() {
-    let (k, v) = env[i]
-    if station_common::ascii_lower(k) == target && v != "" {
-      return Some(v)
-    }
-  }
+  for pair in env { if station_common::ascii_lower(pair.0) == target && pair.1 != "" { return Some(pair.1) } }
   None
 }
 
-pub fn env_set(env : Array[(String, String)], key : String, value : String) -> Array[(String, String)] {
-  if is_forbidden_driver_env_key(key) {
-    return env
-  }
+pub fn env_set(env : Array[(String, String)], key : String, value : String, case_insensitive~ : Bool = false) -> Array[(String, String)] {
+  if is_forbidden_driver_env_key(key) { return env }
   let out : Array[(String, String)] = []
   let mut replaced = false
-  for i in 0..<env.length() {
-    let (k, v) = env[i]
-    if k == key {
-      out.push((key, value))
-      replaced = true
+  for pair in env {
+    if env_key_eq(pair.0, key, case_insensitive) {
+      if !replaced {
+        out.push((key, value))
+        replaced = true
+      }
     } else {
-      out.push((k, v))
+      out.push(pair)
     }
   }
-  if !replaced {
-    out.push((key, value))
-  }
+  if !replaced { out.push((key, value)) }
   out
 }
 
 pub fn env_set_default(env : Array[(String, String)], key : String, value : String) -> Array[(String, String)] {
-  match env_get(env, key) {
-    Some(_) => env
-    None => env_set(env, key, value)
-  }
+  match env_get(env, key) { Some(_) => env; None => env_set(env, key, value) }
 }
 
-pub fn env_delete(env : Array[(String, String)], key : String) -> Array[(String, String)] {
+pub fn env_delete(env : Array[(String, String)], key : String, case_insensitive~ : Bool = false) -> Array[(String, String)] {
   let out : Array[(String, String)] = []
-  for i in 0..<env.length() {
-    let (k, v) = env[i]
-    if k != key {
-      out.push((k, v))
-    }
-  }
+  for pair in env { if !env_key_eq(pair.0, key, case_insensitive) { out.push(pair) } }
   out
 }
 
-pub fn env_merge(base : Array[(String, String)], overlay : Array[(String, String)]) -> Array[(String, String)] {
+pub fn env_merge(base : Array[(String, String)], overlay : Array[(String, String)], case_insensitive~ : Bool = false) -> Array[(String, String)] {
   let mut out = base
-  for i in 0..<overlay.length() {
-    let (k, v) = overlay[i]
-    out = env_set(out, k, v)
-  }
+  for pair in overlay { out = env_set(out, pair.0, pair.1, case_insensitive=case_insensitive) }
   out
 }
 

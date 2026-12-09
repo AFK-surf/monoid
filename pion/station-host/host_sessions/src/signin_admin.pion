@@ -1,6 +1,7 @@
 import "base_codec"
 import "host_http"
 import "sql_db"
+import "station_ops"
 import "station_store"
 
 // Browser sign-in ask transitions owned by `host_sessions` so every state update
@@ -9,13 +10,44 @@ import "station_store"
 
 fn signin_refused(msg : String) -> host_http::Reply { signin_refused_as("signin_refused",msg) }
 
+/// The code of a sign-in refusal from its words (Node twin: `signinRefusalCode`, `station/src/vault/refusal-codes.ts`):
+/// only main's exact words, a template by its anchored shape; `signin_farview_unsupported` is the Farview words'
+/// legacy code. Any other words have none.
+fn signin_refusal_code(code : String, msg : String) -> Option[base_codec::Json] {
+  let key = if code == "signin_farview_unsupported" {
+    if msg != "Bitwarden autofill is not available in Farview yet: switch this chat's browser to Chrome, or sign in on the screen." { return None }
+    "station.refused.signin.farviewUnsupported"
+  } else if msg == "no such sign-in" {
+    "station.refused.signin.gone"
+  } else if msg == "only the person the chat's agent works for signs it in" {
+    "station.refused.signin.notYours"
+  } else if msg == "the sign-in was let go (a day undecided)" {
+    "station.refused.signin.letGo"
+  } else if msg == "the sign-in is being filled" {
+    "station.refused.signin.filling"
+  } else if msg == "nothing to fill: give username, password or code" {
+    "station.refused.signin.nothing"
+  } else if msg == "the password manager's login is no longer held: pick it again on the card" {
+    "station.refused.signin.loginGone"
+  } else if msg == "the sign-in is done already" || msg == "the sign-in is denied already" || msg == "the sign-in is withdrawn already" || msg == "the sign-in is expired already" || msg == "the sign-in is ended already" {
+    "station.refused.signin.ended"
+  } else {
+    return None
+  }
+  Some(station_ops::notice_code(key))
+}
+
 fn signin_refused_as(code : String, msg : String) -> host_http::Reply {
+  let body = base_codec::json_stringify(base_codec::json_obj([
+    ("code", base_codec::json_str(code)),
+    ("error", base_codec::json_str(msg)),
+  ]))
   host_http::Reply::{
     status: 409,
-    body: base_codec::json_stringify(base_codec::json_obj([
-      ("code", base_codec::json_str(code)),
-      ("error", base_codec::json_str(msg)),
-    ])),
+    body: match signin_refusal_code(code, msg) {
+      Some(c) => station_ops::with_error_code(body, c)
+      None => body
+    },
   }
 }
 

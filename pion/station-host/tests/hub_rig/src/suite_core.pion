@@ -356,16 +356,18 @@ fn suite_long_chat(w : World) -> Unit {
     let rej = cx1.feed_codex_frame("{\"id\":99,\"method\":\"item/completed\",\"params\":{\"threadId\":\"th-1\",\"turnId\":\"tu-1\",\"item\":{\"type\":\"contextCompaction\",\"id\":\"c1\"}}}", "th-1", "tu-1")
     let rej_str = match rej { Some(v) => v; None => panic("Codex item/completed with id must return -32601 rejection") }
     rig_assert(rej_str.contains("-32601"), "expected -32601 rejection: " + rej_str)
-    // True notification (no id) matching threadId & turnId triggers compaction!
+    // True notification (no id) matching threadId & turnId triggers compaction -> mid-turn steer (Codex supports turn/steer)!
     let notif = cx1.feed_codex_frame("{\"method\":\"item/completed\",\"params\":{\"threadId\":\"th-1\",\"turnId\":\"tu-1\",\"item\":{\"type\":\"contextCompaction\",\"id\":\"c1\"}}}", "th-1", "tu-1")
     rig_assert(notif.is_none(), "notification returns no RPC reply")
+    let cx_steer = match cx1.take_steer(w) { Some(s) => s; None => panic("expected mid-turn long-chat steer from Codex contextCompaction") }
+    rig_assert(cx_steer.contains("This chat is long") && cx_steer.contains("read back what people said in it"), "Codex mid-turn long-chat steer: " + cx_steer)
     let _ = rig.mcp_ok(cx1.credential, "chat_state", base_codec::json_obj([("kind", base_codec::json_str("all_done")), ("done", base_codec::json_str("ok"))]))
     cx1.complete()
     rig.wait_idle(cx_key)
 
     rig_assert(rig.send_message(cx_tid, "after compact").status == 200, "send after compact")
     let cx2 = rig.wait_turn()
-    rig_assert(cx2.prompt.contains("This chat is long") && cx2.prompt.contains("read back what people said in it"), "one-shot long-chat prompt from Codex notification: " + cx2.prompt)
+    rig_assert(!cx2.prompt.contains("read back what people said in it"), "must not inject twice after Codex mid-turn steer: " + cx2.prompt)
     cx2.mark_written()
     let _ = rig.mcp_ok(cx2.credential, "chat_state", base_codec::json_obj([("kind", base_codec::json_str("all_done")), ("done", base_codec::json_str("ok"))]))
     cx2.complete()

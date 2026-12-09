@@ -142,7 +142,7 @@ test "an ask with a file still queued as the plane stops is told so, its file cl
   let f = match station_sys::file_open_ro(path) { Ok(f) => f; Err(_) => { debug_assert(false,"opened"); return } }
   let inbox = PlaneInbox::new()
   let queue = ReplyQueue::new(1)
-  let message = PlaneMessage::AskFile(None,"st","{}",f.handle,f.size,Reply::{queue:queue,token:0L,wake:0L})
+  let message = PlaneMessage::AskFile(None,"st","{}",f.handle,f.size,false,false,Reply::{queue:queue,token:0L,wake:0L})
   debug_assert(inbox.input.send(move message), "queued")
   // (no plane reads it: the stop waits its bound, then answers what is left)
   inbox.stop(10L)
@@ -614,7 +614,7 @@ test "what keeps the stations level by itself never takes a station's ordinary s
     }
   }
   debug_assert(net.active.length() == MAX_BACKGROUND_PER_PEER,"the syncs take their own slots alone")
-  debug_assert(background_peer_method("lock.person.kept") && background_peer_method("memory.get") && background_peer_method("ways.get") && background_peer_method("meshScopes.exchange") && background_peer_method("meshRelays.exchange") && !background_peer_method("meshRelays.revoke") && !background_peer_method("move.open") && !background_peer_method("login.call"),"which are syncs")
+  debug_assert(background_peer_method("lock.person.kept") && background_peer_method("memory.get") && background_peer_method("ways.get") && background_peer_method("meshScopes.exchange") && background_peer_method("meshRelays.exchange") && background_peer_method("share.autoChats") && !background_peer_method("meshRelays.revoke") && !background_peer_method("move.open") && !background_peer_method("login.call") && !background_peer_method("connect.directory") && !background_peer_method("describe"),"which are syncs")
   for m in ["connect.bots", "connect.call", "connect.route", "session.create.preset", "session.create.preset.speed", "session.list", "skill.read"] {
     debug_assert(!background_peer_method(m), "foreground RPC must not use background peer slots: " + m)
   }
@@ -626,6 +626,117 @@ test "what keeps the stations level by itself never takes a station's ordinary s
   }
   debug_assert(!net.below_capacity("peer",Some(false)) && !net.below_capacity("peer",Some(false),background=true),"both budgets full")
   debug_assert(net.below_capacity("peer",Some(true)),"a notification still goes")
+
+  // Explicit caller-scoped background asks (health probe `describe`, periodic `connect.directory` sync)
+  // share `MAX_BACKGROUND_PER_PEER` without crowding foreground `login.call` / `connect.directory` fence / `describe`.
+  let root = spool_scratch("bg-startup-slots")
+  let peer_id = "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+  let plane = stream_test_plane(root, peer_id, true)
+  plane.net.endpoint = 1L
+  let q_bg = ReplyQueue::new(16)
+  // Startup burst: ways.get + share.autoChats fill MAX_BACKGROUND_PER_PEER (2), then background
+  // connect.directory + background health-probe describe are refused with peer transport busy while
+  // normal_peer remains 0 so foreground login.call and replica.hello both succeed!
+  plane.ask(Some("w1"), peer_id, base_codec::json_obj([("method", base_codec::json_str("ways.get"))]), None, None, Reply::{ queue: q_bg, token: 1L, wake: 0L }, 1000L, 1000L)
+  plane.ask(Some("w1"), peer_id, base_codec::json_obj([("method", base_codec::json_str("share.autoChats"))]), None, None, Reply::{ queue: q_bg, token: 2L, wake: 0L }, 1000L, 1000L)
+  plane.ask(Some("w1"), peer_id, base_codec::json_obj([("method", base_codec::json_str("connect.directory"))]), None, None, Reply::{ queue: q_bg, token: 3L, wake: 0L }, 1000L, 1000L, background=true)
+  plane.ask(Some("w1"), peer_id, base_codec::json_obj([("method", base_codec::json_str("describe"))]), None, None, Reply::{ queue: q_bg, token: 4L, wake: 0L }, 1000L, 1000L, background=true)
+  let load_after_bg = plane.net.load_for(peer_id, true)
+  debug_assert(load_after_bg.background_peer == MAX_BACKGROUND_PER_PEER, "background burst uses background slots only")
+  debug_assert(load_after_bg.normal_peer == 0, "startup background syncs leave all foreground slots free")
+  let mut busy_count = 0
+  while true {
+    match q_bg.try_recv() {
+      Ok(Some(r)) => match r.result {
+        Err(e) if e == PEER_TRANSPORT_BUSY => busy_count += 1
+        _ => ()
+      }
+      _ => break
+    }
+  }
+  debug_assert(busy_count == 2, "3rd and 4th background calls refused by background cap, got " + busy_count.to_string())
+  let q_fg = ReplyQueue::new(4)
+  plane.ask(Some("w1"), peer_id, base_codec::json_obj([("method", base_codec::json_str("login.call"))]), None, None, Reply::{ queue: q_fg, token: 10L, wake: 0L }, 1000L, 1000L)
+  debug_assert(q_fg.try_recv() is Err(_), "foreground login.call admitted despite saturated startup background budget")
+  debug_assert(plane.net.load_for(peer_id, true).normal_peer == 1, "login.call occupies 1 foreground slot")
+
+  // Hub capacity mirrors direct capacity for explicit background asks (e.g. background describe / connect.directory).
+  let q_hub = ReplyQueue::new(4)
+  for i in 0..<MAX_BACKGROUND_PER_PEER {
+    plane.hub.asks.set("h" + i.to_string(), HubAsk::{
+      ws: "w1",
+      peer: peer_id,
+      request: base_codec::json_obj([("method", base_codec::json_str("describe"))]),
+      listed: None,
+      answer: Reply::{ queue: q_hub, token: i.to_int64(), wake: 0L },
+      fallback: false,
+      telling: false,
+      background: true,
+      deadline: 30000L,
+    })
+  }
+  debug_assert(!plane.hub_below_capacity(peer_id, "describe", background=true), "hub background budget full")
+  debug_assert(plane.hub_below_capacity(peer_id, "login.call"), "hub foreground login.call still admitted")
+  debug_assert(plane.hub_below_capacity(peer_id, "describe"), "hub foreground describe still admitted")
+
+  // Real Hub (fallback=false) try_ask_to -> dispatch_probe_ask -> hub_ask distinguishes local background
+  // capacity refusal (`PEER_TRANSPORT_BUSY`) from actual Hub disconnection (`"the Hub is not connected"`),
+  // while foreground requests remain admitted on the connected Hub.
+  plane.hub.handle = Some(1)
+  plane.hub.sending = 1L
+  plane.hub.settings = Some(station_mesh::HubSettings::{ url: "wss://hub.example/v1/hub/ws", mode: "resident", token: None, fallback: false })
+  plane.hub.workspaces.push("w1")
+  plane.hub.machine.welcomed = true
+  plane.hub.announced.push("w1")
+  let inbox_hub = PlaneInbox::new()
+  let describe_req = base_codec::json_obj([("method", base_codec::json_str("describe")), ("workspace", base_codec::json_str("w1"))])
+  let q_hub_probe_busy = ReplyQueue::new(2)
+  debug_assert(inbox_hub.try_ask_to(Some("w1"), peer_id, describe_req, None, Reply::{ queue: q_hub_probe_busy, token: 21L, wake: 0L }), "enqueue Hub probe ask")
+  plane.dispatch_probe_ask_at(inbox_hub, 1000L, 1000L)
+  match q_hub_probe_busy.try_recv() {
+    Ok(Some(r)) => match r.result {
+      Err(e) => debug_assert(e == PEER_TRANSPORT_BUSY && r.unreached, "closed-fallback Hub busy probe returns PEER_TRANSPORT_BUSY, got: " + e)
+      Ok(_) => panic("expected busy refusal on saturated Hub background slots")
+    }
+    _ => panic("expected immediate reply from dispatch_probe_ask on Hub busy")
+  }
+  let outbox_before_fg = plane.hub.outbox.length()
+  let q_hub_fg = ReplyQueue::new(2)
+  plane.ask(Some("w1"), peer_id, base_codec::json_obj([("method", base_codec::json_str("login.call")), ("workspace", base_codec::json_str("w1"))]), None, None, Reply::{ queue: q_hub_fg, token: 22L, wake: 0L }, 1000L, 1000L)
+  debug_assert(plane.hub.outbox.length() == outbox_before_fg + 1 && q_hub_fg.try_recv() is Err(_), "foreground login.call admitted through closed-fallback Hub despite saturated background budget")
+  let q_hub_tell_busy = ReplyQueue::new(2)
+  plane.hub_peer_tell(HubAsk::{
+    ws: "w1",
+    peer: peer_id,
+    request: base_codec::json_obj([("method", base_codec::json_str("describe"))]),
+    listed: None,
+    answer: Reply::{ queue: q_hub_tell_busy, token: 23L, wake: 0L },
+    fallback: false,
+    telling: false,
+    background: true,
+    deadline: 30000L,
+  }, 1000L)
+  match q_hub_tell_busy.try_recv() {
+    Ok(Some(r)) => match r.result {
+      Err(e) => debug_assert(e == PEER_TRANSPORT_BUSY && r.unreached, "hub_peer_tell busy returns PEER_TRANSPORT_BUSY, got: " + e)
+      Ok(_) => panic("expected busy refusal from hub_peer_tell")
+    }
+    _ => panic("expected immediate busy reply from hub_peer_tell")
+  }
+  // Disconnected Hub (welcomed=false, fallback=false) MUST still report disconnect failure, not busy.
+  plane.hub.machine.welcomed = false
+  let q_hub_probe_disc = ReplyQueue::new(2)
+  debug_assert(inbox_hub.try_ask_to(Some("w1"), peer_id, describe_req, None, Reply::{ queue: q_hub_probe_disc, token: 24L, wake: 0L }), "enqueue disconnected Hub probe ask")
+  plane.dispatch_probe_ask_at(inbox_hub, 1000L, 1000L)
+  match q_hub_probe_disc.try_recv() {
+    Ok(Some(r)) => match r.result {
+      Err(e) => debug_assert(e == "the Hub is not connected" && r.unreached, "disconnected Hub reports not connected, got: " + e)
+      Ok(_) => panic("expected disconnect error on unwelcomed Hub")
+    }
+    _ => panic("expected immediate disconnect reply from dispatch_probe_ask")
+  }
+  inbox_hub.stop(100L)
+  let _ = station_sys::rmdir(root)
 }
 
 test "peer-bytes-source parity: truncated source file mid-stream fails with source error instead of no answer and cleans up" {
@@ -763,32 +874,25 @@ test "peer-gone & peer-streams parity: pre-write openBi timeout keeps stopped=fa
   debug_assert(plane.net.active.length() == 0, "post-write exchange removed from active")
 }
 
-test "peer_completed sets stopped=true only on pre-deadline post-connect transport error, never on local deadline expiry" {
+test "peer_completed sets stopped=true on post-write Read errors and deadline expiry, and stopped=false on pre-write Connect/Open" {
   let root = spool_scratch("peer-deadline-stopped")
   let peer_id = "peer-deadline-1"
   let plane = stream_test_plane(root, peer_id, true)
-  // 1. Pre-deadline (now=89999 < deadline=90000) post-connect transport error -> unreached=true, stopped=true.
   let q_err_rep = ReplyQueue::new(1)
   let q_err = exchange_for(peer_id, "w1", "{\"workspace\":\"w1\",\"request\":{\"method\":\"search.query\"}}\n".to_bytes(), None, None, Some(Reply::{ queue: q_err_rep, token: 1L, wake: 0L }), 20L, Read, 90000L)
-  q_err.stream = 201L
-  q_err.call_id = -701L
-  plane.net.active.set(-701L, q_err)
+  q_err.stream = 201L; q_err.call_id = -701L; plane.net.active.set(-701L, q_err)
   debug_assert(plane.peer_completed(host_shim::ShellDone::{ id: -701L, error: "stream reset", json: "{}", bytes: None }, 89999L, 1800000000L), "pre-deadline transport error handled")
-  match q_err_rep.recv_timeout(100L) {
-    Ok(Some(r)) => debug_assert(r.unreached && r.stopped, "pre-deadline post-connect error sets unreached=true, stopped=true")
-    _ => panic("expected PeerReply on pre-deadline transport error")
-  }
-  // 2. At deadline (now=90000 == deadline=90000) local expiry -> unreached=true, stopped=false (even with error).
+  match q_err_rep.recv_timeout(100L) { Ok(Some(r)) => debug_assert(r.unreached && r.stopped, "pre-deadline post-write error sets unreached=true, stopped=true"); _ => panic("expected PeerReply") }
   let q_exp_rep = ReplyQueue::new(1)
   let q_exp = exchange_for(peer_id, "w1", "{\"workspace\":\"w1\",\"request\":{\"method\":\"search.query\"}}\n".to_bytes(), None, None, Some(Reply::{ queue: q_exp_rep, token: 2L, wake: 0L }), 21L, Read, 90000L)
-  q_exp.stream = 202L
-  q_exp.call_id = -702L
-  plane.net.active.set(-702L, q_exp)
+  q_exp.stream = 202L; q_exp.call_id = -702L; plane.net.active.set(-702L, q_exp)
   debug_assert(plane.peer_completed(host_shim::ShellDone::{ id: -702L, error: "", json: "{}", bytes: None }, 90000L, 1800000000L), "deadline expiry handled")
-  match q_exp_rep.recv_timeout(100L) {
-    Ok(Some(r)) => debug_assert(r.unreached && !r.stopped, "local deadline expiry must set stopped=false")
-    _ => panic("expected PeerReply on deadline expiry")
-  }
+  match q_exp_rep.recv_timeout(100L) { Ok(Some(r)) => debug_assert(r.unreached && r.stopped, "post-write Read deadline expiry must set stopped=true"); _ => panic("expected PeerReply") }
+  let q_open_rep = ReplyQueue::new(1)
+  let q_open = exchange_for(peer_id, "w1", "{\"workspace\":\"w1\",\"request\":{\"method\":\"search.query\"}}\n".to_bytes(), None, None, Some(Reply::{ queue: q_open_rep, token: 4L, wake: 0L }), 22L, Open, 90000L)
+  q_open.call_id = -704L; plane.net.active.set(-704L, q_open)
+  debug_assert(plane.peer_completed(host_shim::ShellDone::{ id: -704L, error: "", json: "{}", bytes: None }, 90000L, 1800000000L), "pre-write Open deadline expiry handled")
+  match q_open_rep.recv_timeout(100L) { Ok(Some(r)) => debug_assert(r.unreached && !r.stopped, "pre-write Open deadline expiry must set stopped=false"); _ => panic("expected PeerReply") }
   // 3. Connect stage failure before deadline -> unreached=true, stopped=false.
   let q_conn_rep = ReplyQueue::new(1)
   let q_conn = exchange_for(peer_id, "w1", "{\"workspace\":\"w1\",\"request\":{\"method\":\"search.query\"}}\n".to_bytes(), None, None, Some(Reply::{ queue: q_conn_rep, token: 3L, wake: 0L }), -1L, Connect, 90000L)

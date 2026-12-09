@@ -292,8 +292,8 @@ fn nac_fake_running(prof : String, key : String, tid : Int64) -> Running {
   let steer_r : Result[host_runtime::Mailbox[String], String] = host_runtime::Mailbox::new(8)
   let steer = match steer_r { Ok(m) => m; Err(e) => panic(e) }
   Running::{
-    progress_post: false, pending: None, tried: [], profile: prof, prompt: "", steerable: false,
-    input: steer, unread: false, held: Map::new(), next_held: 0,
+    progress_post: false, progress_seq: 0L, pending: None, tried: [], profile: prof, prompt: "", steerable: false,
+    input: steer, unread: false, unread_threads: Map::new(), held: Map::new(), next_held: 0,
     stop: host_runtime::CancelToken::new(), turn: "t-" + key, thread_id: tid, trigger_ts: "",
     opening: false,
   }

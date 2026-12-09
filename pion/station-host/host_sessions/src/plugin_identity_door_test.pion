@@ -210,7 +210,7 @@ test "claimed identity: as it goes, the turn, the process, the wait and every jo
   // (a directory whose name is the mark a process with no tools carries in its signature: judged by the process, not by words)
   let warm = fn(no_local : Bool) -> WarmRunner {
     let opened : Result[host_runtime::Mailbox[WarmTurn], String] = host_runtime::Mailbox::new(1)
-    WarmRunner::{ id: "r", stamp: "t", signature: "[\"/w/no-local-tools\"]", box: match opened { Ok(b) => b; Err(e) => panic(e) }, stop: host_runtime::CancelToken::new(), leave: host_runtime::CancelToken::new(), joined: Channel::new(1), told: Channel::new(1), idle_at: 0L, no_local_tools: no_local }
+    WarmRunner::{ id: "r", stamp: "t", signature: "[\"/w/no-local-tools\"]", box: match opened { Ok(b) => b; Err(e) => panic(e) }, stop: host_runtime::CancelToken::new(), leave: host_runtime::CancelToken::new(), joined: Channel::new(1), told: Channel::new(1), idle_at: 0L, no_local_tools: no_local, lease: None }
   }
   let job = fn(id : String, key : String) {
     let j = stored_job(station_store::JobRecord::{ id, session_key: key, name: id, command: "true", cwd: "/", port: None, token: "t-" + id, state: "running", pgid: None, exit_code: None, started_at: 1L, ended_at: None, restarts: 0L, log: "/dev/null", watch: true, queued: None, screen: None, size: None, small: None, ran_at: None })

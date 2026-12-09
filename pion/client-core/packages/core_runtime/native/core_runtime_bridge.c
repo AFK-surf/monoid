@@ -4,6 +4,7 @@
 // and forwarding screen/media callbacks directly in pure C without touching the Pion heap.
 
 #include "core_former_file.h"
+#include "core_worker_slot.h"
 
 #ifdef _MSC_VER
 #include "win_pthread.h" // pion/base/packages/shell/native: no <pthread.h> or clock_gettime in the MSVC runtime
@@ -18,6 +19,9 @@
 #include <string.h>
 #include <time.h>
 
+#ifdef __APPLE__
+#include <TargetConditionals.h>
+#endif
 #ifdef _WIN32
 #include <windows.h>
 #else
@@ -659,6 +663,14 @@ int64_t pion_core_wall_now_ms(void) {
     return (int64_t)ts.tv_sec * 1000LL + (int64_t)(ts.tv_nsec / 1000000L);
 }
 
+int32_t pion_core_dscp_supported(void) {
+#if defined(__linux__) || defined(__ANDROID__) || (defined(__APPLE__) && defined(TARGET_OS_OSX) && TARGET_OS_OSX)
+    return 1;
+#else
+    return 0;
+#endif
+}
+
 int32_t pion_core_utc_offset_min(int64_t ms) {
     time_t sec = (time_t)(ms / 1000LL);
     struct tm lt;
@@ -874,7 +886,8 @@ void mb_core_attach_pion_runtime(void) {
 // E2E builds compile this unit with -DPION_CORE_E2E_HOOKS and link core_secure_e2e.c.
 #ifndef PION_CORE_E2E_HOOKS
 int32_t pion_core_e2e_device_mode(void) { return 0; }
-int32_t pion_core_e2e_handover_auto(void) { return 1; }
+int32_t pion_core_e2e_handover_auto(void) { return 0; }
+int32_t pion_core_e2e_handover_by_tests(void) { return 0; }
 int32_t pion_core_e2e_trace_requests(void) { return 0; }
 int32_t pion_core_e2e_use_mesh(void) { return 0; }
 void pion_core_e2e_emit_trace_line(const char *line, int64_t len) {

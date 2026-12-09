@@ -1599,6 +1599,8 @@ export interface CopyBackup {
 	acceptOthers: boolean;
 	/** The most its backup uploads take of the uplink, in megabits a second (0: no limit). Absent from stations before it. */
 	uploadMbps?: number;
+	/** Days an archived chat stays on disk once its cloud archive holds it, then let go (0: kept). Absent from stations before the cloud archive. */
+	evictArchivedAfterDays?: number;
 	/** Other stations in the workspace available as backup targets. */
 	peers: CopyPeerChoice[];
 	/** Configured external R2/S3 backup targets and their sync status. */
@@ -2051,6 +2053,11 @@ export interface PrefsView {
 	listFilter?: Record<string, ListFilter>;
 	/** How a workspace's chat list is grouped on this device, by workspace (`project`; none: default `time`). */
 	listGroups?: Record<string, ListGroup>;
+	/**
+	 * The chat list's project, tag and unread filters as last chosen on this device, by workspace (JSON
+	 * `{"p"?:project,"c"?:true,"t"?:tag,"r"?:true}`: `c` the unclassified, `r` unread alone; none: the whole list).
+	 */
+	listScope?: Record<string, string>;
 	/** Collapsed project group state on this device, by workspace (JSON `{"d":bool,"x":[groupKey,...]}`: default collapsed flag + exception keys). */
 	groupCollapsed?: Record<string, string>;
 	appearance?: Appearance;
@@ -2086,10 +2093,20 @@ export interface PrefsView {
 	 */
 	haptics?: string;
 	/**
+	 * A chat's row in the chats' list swiped left with a finger archives it on this device: `off` (the row stays
+	 * put and the list or the page takes the swipe; its menu and archive button still archive), or none for on.
+	 */
+	swipeArchive?: string;
+	/**
 	 * Stations looked up in the Mainline DHT from this device: `off` (on the LAN alone, where a company's filter
 	 * marks the DHT as risky), or none for on.
 	 */
 	dht?: string;
+	/**
+	 * DSCP value (1 to 63) this device marks its iroh packets with on supported platforms (macOS, Android, Linux),
+	 * or none for off.
+	 */
+	meshDscp?: string;
 	/** Workspace IDs hidden from navigation on this device. Set an entry to null to show it again. */
 	hiddenWorkspaces?: Record<string, boolean>;
 	/**
@@ -2234,6 +2251,11 @@ export interface PrefsView {
 	 * is driven and turned: `on`, or (none) left as it is.
 	 */
 	screenAutoFit?: string;
+	/**
+	 * Whether a remote browser tab on a touch device uses the desktop viewport ratio (1280×900) instead of fitting
+	 * this device's screen: `on`, or (none) fit this screen and follow rotation.
+	 */
+	screenBrowserDesktop?: string;
 	/**
 	 * What a finger held still does on a station's screen driven as a trackpad: `on`, let go there it right-clicks and
 	 * held on it opens the menu there (moved, it drags); or (none) the left button pressed at once, as a drag.
@@ -2615,6 +2637,8 @@ export interface RigAsk {
 	device?: string;
 	/** That device, as it was named when asked. */
 	deviceName?: string;
+	/** The target chat's station id when delegated for a child chat on another station; absent otherwise. */
+	station?: string;
 }
 
 /**

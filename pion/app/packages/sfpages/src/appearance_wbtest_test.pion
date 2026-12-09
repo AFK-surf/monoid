@@ -14,7 +14,7 @@ import "view"
 // mouse: 字体 a section, the faces chosen a row opening its page; laid out wide the rail changed in place; the files
 // dragged into a chat keyboard and mouse's alone.
 ///|
-test "外观, at each width on either screen: 主题, 字体, 动画, 语言; 拖入 chat 的文件 on a computer; the rail's laid out wide; 提示归档 is 归档's" {
+test "外观, at each width on either screen: 主题, 字体, 动画; 语言 and 拖入 chat 的文件 are 通用's; the rail's laid out wide; 提示归档 is 归档's" {
   for case in page_cases {
     let (w, platform) = case
     let t = setting_tester(.Appearance, w, platform=platform)
@@ -28,8 +28,8 @@ test "外观, at each width on either screen: 主题, 字体, 动画, 语言; �
     // (its last sections: the page scrolled to its end)
     t.wheel(w - 200.0, 450.0, 3000.0)
     t.run_for(ui::move_most_ms)
-    if !(t.find("语言") is Some(_)) { panic("assertion failed at appearance_wbtest.mbt:19: " + at) }
-    if !((t.find("拖入 chat 的文件") is Some(_)) == (platform == 0)) { panic("assert_eq failed at appearance_wbtest.mbt:20: " + at) }
+    if !(t.find("语言") is Option::None) { panic("语言 still on 外观: " + at) }
+    if !(t.find("拖入 chat 的文件") is Option::None) { panic("拖入 chat 的文件 still on 外观: " + at) }
     // the rail changed where it is: laid out wide alone, asked of the shell
     if !((t.find("自定义侧边条") is Some(_)) == laid_wide(w)) { panic("assert_eq failed at appearance_wbtest.mbt:22: " + at) }
     if laid_wide(w) {
@@ -165,11 +165,11 @@ test "外观: the frost an older app set stands for its glass (100 实色, above
 }
 
 ///|
-test "外观: files dragged into a chat can be sent as files or paths (prefs dropAs)" {
+test "通用: files dragged into a chat can be sent as files or paths (prefs dropAs)" {
   for pair in [(390.0, 0), (720.0, 0), (1280.0, 0), (1280.0, 3), (1280.0, 5)] { let (w, platform) = pair;
     let at = "\{dmath::format_double_shortest(w)} platform \{platform}"
     let sets : Array[codec::Json] = []
-    let t = setting_tester(.Appearance, w, platform=platform, h=2400.0, over=fn(s) {
+    let t = setting_tester(.General, w, platform=platform, h=2400.0, over=fn(s) {
       sfbase::Source::{ ..s, call: fn(name, params, done) { if name == "prefs.set" { sets.push(params) }; (s.call)(name, params, done) } }
     })
     if !(t.get(.Radio, label="发路径").check == Some(view::Check::On)) { panic("assert_eq failed at appearance_wbtest.mbt:152: " + at) }
@@ -351,7 +351,7 @@ fn appearance_card_of(t : ui::Tester, title : String) -> Option[(Double, Double,
 }
 
 ///|
-test "外观, at every width, light and dark, 1.3x words and in English: four cards, every rule held" {
+test "外观, at every width, light and dark, 1.3x words and in English: two cards, every rule held" {
   for case in [(320.0, 2), (390.0, 2), (390.0, 0), (720.0, 0), (1100.0, 2), (1280.0, 0)] {
     let (w, platform) = case
     for dark in [false, true] {
@@ -371,8 +371,8 @@ test "外观, at every width, light and dark, 1.3x words and in English: four ca
           panic("\{at}: \{faults.join("\n")}")
         }
         if lang == "zh" {
-          // (what is on one card: colour; what is shown; how it feels; its language alone)
-          let cards = [["主题", "主题色", "背景着色"], ["字体", "界面材质"], ["动画", "震动"], ["语言"]]
+          // (what is on one card: colour; what is shown and how it moves)
+          let cards = [["主题", "主题色", "背景着色"], ["字体", "界面材质", "动画", "震动"]]
           let seen : Array[(Double, Double, Double, Double)] = []
           for titles in cards {
             let first = match appearance_card_of(t, titles[0]) {
@@ -402,12 +402,12 @@ test "外观, at every width, light and dark, 1.3x words and in English: four ca
 }
 
 ///|
-test "外观's 语言 row is a button named with the language chosen; it opens its menu and sets the one chosen (prefs language)" {
+test "通用's 语言 row is a button named with the language chosen; it opens its menu and sets the one chosen (prefs language)" {
   for case in [(390.0, 2), (1280.0, 0)] {
     let (w, platform) = case
     let at = "\{dmath::format_double_shortest(w)} platform \{platform}"
     let sets : Array[String] = []
-    let t = setting_tester(.Appearance, w, platform=platform, h=2400.0, over=fn(s) {
+    let t = setting_tester(.General, w, platform=platform, h=2400.0, over=fn(s) {
       { ..s, call: fn(name, params, done) { if name == "prefs.set" { sets.push(params.stringify()) }; (s.call)(name, params, done) } }
     })
     // (a button: it opens a menu, it goes nowhere; read out with the one chosen)

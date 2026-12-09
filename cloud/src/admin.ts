@@ -144,8 +144,11 @@ export function adminRouteScope(method: string, path: string): AdminRouteScope |
 }
 
 /** Whether `granted` satisfies at least one scope in `allow` (`*` matches all; `workspaces:admin` implies `workspaces:provision`). */
-export function scopeSatisfies(granted: readonly AdminKeyScope[], allow: readonly AdminKeyScope[]): boolean {
-  if (granted.length === 0) return false;
+export function scopeSatisfies(
+  granted: readonly AdminKeyScope[] | null | undefined,
+  allow: readonly AdminKeyScope[] | null | undefined,
+): boolean {
+  if (!Array.isArray(granted) || granted.length === 0 || !Array.isArray(allow) || allow.length === 0) return false;
   if (granted.includes("*")) return true;
   for (const scope of granted) {
     if (allow.includes(scope)) return true;

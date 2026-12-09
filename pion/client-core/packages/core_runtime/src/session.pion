@@ -85,7 +85,10 @@ struct RuntimeSession {
   autodial_waiting : Map[String, Int]
   mut autodial_wait_turn : Int
   /// The workspaces whose `/v1/workspaces/<ws>` is being read after a `/v1/me`, as `<session_gen>|<ws>` (`station_autodial.pion`).
-  ws_detail_inflight : Map[String, Bool]
+  // the reads of each workspace's view out, by `<session gen>|<ws>`: each its sequence (`next_cloud_seq`)
+  ws_detail_inflight : Map[String, Array[Int64]]
+  /// The workspaces whose `/v1/workspaces/<ws>` committed fresh in this session, as `<session_gen>|<ws>` (`station_autodial.pion`).
+  ws_detail_fetched : Map[String, Bool]
   /// The workspaces read again of the cloud (`trigger_workspace_confirm_fetch`), each with who waits for its end.
   inflight_ws_confirm : Map[String, Array[() -> Unit]]
   pending_live_ws_replay_seq : Map[String, Int64]
@@ -126,7 +129,108 @@ struct RuntimeSession {
   cred_disk_delete_failed : Map[String, Bool]
 }
 
-let g_session : Array[Option[RuntimeSession]] = [None]
+struct WorkerRoot {
+  mut session : Option[RuntimeSession]
+  secure_waiting : Map[Int64, SecureCall]
+  mut secure_next : Int64
+  mut shadow_saying : Bool
+  mut shadow_holding : Bool
+  shadow_held : Map[String, Bool]
+}
+
+extern "C" fn pion_core_worker_root_has() -> Int
+extern "C" fn pion_core_worker_root_set_from(slot_ptr : Ptr) -> Unit
+extern "C" fn pion_core_worker_root_read_into(slot_ptr : Ptr) -> Int
+extern "C" fn pion_core_worker_root_clear() -> Unit
+extern "C" fn pion_core_slot_owner_tid(slot_ptr : Ptr) -> Int64
+extern "C" fn pion_core_slot_is_frozen(slot_ptr : Ptr) -> Int
+extern "C" fn pion_core_cur_tid() -> Int64
+
+fn new_worker_root() -> WorkerRoot {
+  WorkerRoot::{
+    session: None,
+    secure_waiting: Map::new(),
+    secure_next: 0L,
+    shadow_saying: false,
+    shadow_holding: false,
+    shadow_held: Map::new(),
+  }
+}
+
+// Read-only sentinel used only to seed the 1-slot local transfer array before C overwrites it.
+let s_empty_worker_root : WorkerRoot = new_worker_root()
+
+fn worker_root_opt() -> Option[WorkerRoot] {
+  if pion_core_worker_root_has() != 0 {
+    let slot : Array[WorkerRoot] = [s_empty_worker_root]
+    let ok = pion_core_worker_root_read_into(array_data_ptr(slot))
+    if ok != 0 { Some(slot[0]) } else { None }
+  } else {
+    None
+  }
+}
+
+fn ensure_worker_root() -> WorkerRoot {
+  match worker_root_opt() {
+    Some(r) => r
+    None => {
+      let r = new_worker_root()
+      let slot : Array[WorkerRoot] = [r]
+      pion_core_worker_root_set_from(array_data_ptr(slot))
+      let _ = slot.length()
+      r
+    }
+  }
+}
+
+fn session_owner_tid(sess : RuntimeSession) -> Int64 {
+  let slot : Array[RuntimeSession] = [sess]
+  let tid = pion_core_slot_owner_tid(array_data_ptr(slot))
+  let _ = slot.length()
+  tid
+}
+
+fn session_is_frozen(sess : RuntimeSession) -> Bool {
+  let slot : Array[RuntimeSession] = [sess]
+  let frozen = pion_core_slot_is_frozen(array_data_ptr(slot))
+  let _ = slot.length()
+  frozen != 0
+}
+
+fn current_session() -> Option[RuntimeSession] {
+  match worker_root_opt() {
+    Some(r) => r.session
+    None => None
+  }
+}
+
+fn set_current_session(sess : Option[RuntimeSession]) -> Unit {
+  match sess {
+    Some(_) => {
+      let r = ensure_worker_root()
+      r.session = sess
+    }
+    None => match worker_root_opt() {
+      Some(r) => r.session = None
+      None => ()
+    }
+  }
+}
+
+fn clear_worker_root() -> Unit {
+  match worker_root_opt() {
+    Some(r) => {
+      r.session = None
+      r.secure_waiting.clear()
+      r.shadow_saying = false
+      r.shadow_holding = false
+      r.shadow_held.clear()
+    }
+    None => ()
+  }
+  pion_core_worker_root_clear()
+}
+
 let g_last_device_conn_seq : Array[Int64] = [0L]
 let g_last_conn_seq_persist_err : Array[Option[String]] = [None]
 
@@ -282,6 +386,7 @@ fn clear_runtime_ephemeral_caches(sess : RuntimeSession) -> Unit {
   sess.autodialed.clear()
   autodial_waits_let_go(sess)
   sess.ws_detail_inflight.clear()
+  sess.ws_detail_fetched.clear()
   ws_confirm_let_go(sess)
   clear_all_ws_confirm_401_state(sess)
   let mdks = sess.md_stores.keys()
@@ -308,9 +413,10 @@ fn bump_runtime_session_gen(sess : RuntimeSession) -> Int64 {
   sess.session_gen += 1L
   sess.core.clear_client_spans()
   sess.telemetry.clear(sess.core.client_trace_generation())
-  // Retire every old socket. A same-account sign-in can reuse the pool and its attached station wrappers.
+  // Retire every old socket. A same-account sign-in can reuse the pool and its attached station wrappers, which stay
+  // told of the Hub's presence (`retire`, never `close`).
   match sess.hub_pool {
-    Some(pool) => pool.close()
+    Some(pool) => pool.retire()
     None => ()
   }
   clear_all_ws_confirm_401_state(sess)
@@ -373,6 +479,7 @@ fn stop_runtime_session(sess : RuntimeSession) -> Unit {
   // (the other accounts' slots first: the device's own is let go of last, by the primary)
   stop_other_slots(sess)
   sess.stopped = true
+  sess.core.clear_call_wire_gens()
   sess.startup_trace = None
   match sess.comma { Some(comma) => { sess.comma = None; comma.stop() }; None => () }
   // (approving face to face ends with the session: its connections let go, its endpoint the stations' one mesh)
@@ -391,6 +498,7 @@ fn stop_runtime_session(sess : RuntimeSession) -> Unit {
   }
   sess.autodialed.clear()
   sess.ws_detail_inflight.clear()
+  sess.ws_detail_fetched.clear()
   ws_confirm_let_go(sess)
   clear_all_ws_confirm_401_state(sess)
   match sess.cloud {
@@ -415,7 +523,7 @@ fn stop_runtime_session(sess : RuntimeSession) -> Unit {
   shell_native::stop()
   pion_core_dir_owner_lock_release(sess.owner_lock_handle)
   sess.slots.primary = None
-  g_session[0] = None
+  clear_worker_root()
 }
 
 /// Every database the session holds closed as it stops: each account's and the signed-out one, once each, by the
@@ -474,6 +582,7 @@ fn new_runtime_session(
     autodial_waiting: Map::new(),
     autodial_wait_turn: 0,
     ws_detail_inflight: Map::new(),
+    ws_detail_fetched: Map::new(),
     inflight_ws_confirm: Map::new(),
     pending_live_ws_replay_seq: Map::new(),
     ws_confirm_401_rotated_count: Map::new(),

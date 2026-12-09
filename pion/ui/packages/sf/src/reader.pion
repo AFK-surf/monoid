@@ -153,6 +153,7 @@ pub struct Reading {
   pub key : String
   pub mut file : Option[ViewerFile]
   pub mut asked : Bool
+  pub mut source_text : String
   pub got : signals::Signal[Option[Got]]
   pub failed : signals::Signal[Option[String]]
   pub book : signals::Signal[Option[Book]]
@@ -164,6 +165,7 @@ pub struct Reading {
   pub query : signals::Signal[String]
   pub search : ui::Field
   pub searched : signals::Signal[String]
+  pub search_error : signals::Signal[Option[String]]
   pub matches : signals::Signal[Array[TextMatch]]
   pub hit : signals::Signal[Int]
   pub jump : signals::Signal[Option[(Int, Int, Bool)]]
@@ -196,6 +198,7 @@ pub fn reading_for(key : String) -> Reading {
         key: key,
         file: Option::None,
         asked: false,
+        source_text: "",
         got: signals::signal(Option::None),
         failed: signals::signal(Option::None),
         book: signals::signal(Option::None),
@@ -207,6 +210,7 @@ pub fn reading_for(key : String) -> Reading {
         query: signals::signal(""),
         search: ui::Field::new(),
         searched: signals::signal(""),
+        search_error: signals::signal(Option::None),
         matches: signals::signal([]),
         hit: signals::signal(-1),
         jump: signals::signal(Option::None),
@@ -344,6 +348,7 @@ fn reader_load(r : Reading, file : ViewerFile, markdown : Bool) -> Unit {
 fn reader_build(r : Reading, file : ViewerFile, bytes : Bytes, markdown : Bool) -> Unit {
   let cut = file.size > reader_most.to_double()
   let (decoded, encoding) = hostapi::decode_text(bytes, truncated=cut)
+  r.source_text = decoded
   (viewer_host().read_book)(decoded, markdown, fn(res) {
     match res {
       Ok(read) => r.book.set(Some(book_of(file.name, read, encoding, cut, markdown)))
@@ -499,18 +504,54 @@ fn reader_held_place(r : Reading, first : Int, into : Double, within : Double) -
 // moved to 00_init_order.pion: reader_place_ms
 
 ///|
-/// `query` looked for in the text (searchBook): the places it is, kept as long as it is still what was asked.
+/// `query` looked for in the text (searchBook): the places it is, kept as long as it is still what was asked. If the
+/// core evicted the book from its cache (`invalid_params`), rebuild it once from `r.source_text` and retry while
+/// preserving the reading state; surface any other search error explicitly instead of reporting "not found".
+fn reader_search_once(r : Reading, book : Book, query : String, can_rebuild : Bool) -> Unit {
+  (viewer_host().search_book)(book.id, query, fn(res) {
+    if r.searched.untracked() != query {
+      return
+    }
+    match res {
+      Ok(found) => {
+        r.search_error.set(Option::None)
+        r.matches.set(collections::arr_map(found, fn(at) {
+          let (k, o) = book.at(at)
+          TextMatch::{ chunk: k, start: o, length: utf16::len(query) }
+        }))
+      }
+      Err((code, msg)) => {
+        if can_rebuild && code == "invalid_params" && r.source_text != "" {
+          (viewer_host().read_book)(r.source_text, book.markdown, fn(rb) {
+            if r.searched.untracked() != query {
+              return
+            }
+            match rb {
+              Ok(rebuilt) => {
+                book.id = rebuilt.id
+                reader_search_once(r, book, query, false)
+              }
+              Err(err) => {
+                r.matches.set([])
+                r.search_error.set(Some(if err != "" { err } else if msg != "" { msg } else { t("web-pages.drive.reader.failed", args=[("error", code)]) }))
+              }
+            }
+          })
+        } else {
+          r.matches.set([])
+          r.search_error.set(Some(if msg != "" { msg } else { t("web-pages.drive.reader.failed", args=[("error", code)]) }))
+        }
+      }
+    }
+  })
+}
+
+///|
 fn reader_search(r : Reading, book : Book, query : String) -> Unit {
   r.searched.set(query)
   r.hit.set(-1)
-  (viewer_host().search_book)(book.id, query, fn(found) {
-    if r.searched.untracked() == query {
-      r.matches.set(collections::arr_map(found, fn(at) {
-        let (k, o) = book.at(at)
-        TextMatch::{ chunk: k, start: o, length: utf16::len(query) }
-      }))
-    }
-  })
+  r.search_error.set(Option::None)
+  reader_search_once(r, book, query, true)
 }
 
 ///|
@@ -643,6 +684,40 @@ pub fn reader_snippet(chunk : String, m : TextMatch, accent : Int64) -> Array[te
   let to = if m.start + m.length + reader_snippet_after < n { m.start + m.length + reader_snippet_after } else { n }
   let clean = fn(s : String) { s.replace("\n", " ").replace("\u{3000}", " ") }
   [text::plain((if from > 0 { "…" } else { "" }) + clean(tx_sub(chunk, from, m.start))), text::span(clean(tx_sub(chunk, m.start, end)), weight=reader_heading_weight, color=accent), text::plain(clean(tx_sub(chunk, end, to)) + (if to < n { "…" } else { "" }))]
+}
+
+///|
+/// Find's snippet for `m` in `book`: for Markdown books, slices the visible rendered text of chunk `m.chunk` (mapped
+/// from the raw UTF-16 offset `book.starts[m.chunk] + m.start` via `md_chunk_shown`) so cross-format matches like
+/// `a**bc**d` highlight `abcd` cleanly instead of raw Markdown syntax.
+pub fn reader_snippet_for(book : Book, m : TextMatch, accent : Int64) -> Array[text::Run] {
+  if !book.markdown || m.chunk < 0 || m.chunk >= book.parts.length() || book.parts[m.chunk].length() == 0 {
+    return reader_snippet(book.chunks[m.chunk], m, accent)
+  }
+  let (words, at) = md_chunk_shown(book.parts[m.chunk], book.text)
+  if utf16::len(words) == 0 || at.length() == 0 {
+    return reader_snippet(book.chunks[m.chunk], m, accent)
+  }
+  let raw_target = book.starts[m.chunk] + m.start
+  let mut vis_start = -1
+  for i in 0..<at.length() {
+    if at[i] == raw_target {
+      vis_start = i
+      break
+    }
+  }
+  if vis_start < 0 {
+    for i in 0..<at.length() {
+      if at[i] > raw_target {
+        vis_start = if i > 0 { i - 1 } else { 0 }
+        break
+      }
+    }
+  }
+  if vis_start < 0 {
+    return reader_snippet(book.chunks[m.chunk], m, accent)
+  }
+  reader_snippet(words, TextMatch::{ chunk: m.chunk, start: vis_start, length: m.length }, accent)
 }
 
 ///|

@@ -215,6 +215,9 @@ export function search(chats: J, query: string, station: string | null | undefin
     add(get(i, "stationName"));
     add(get(i, "originText"));
     add(get(get(i, "last"), "preview"));
+    // (its project and tags: a project's or a tag's name finds the chats it has)
+    add(get(i, "project"));
+    for (const tag of arr(get(i, "tags"))) add(tag);
     if (parts.length === 0) return false;
     const combined = parts.join("\n").toLowerCase();
     return words.every((w) => combined.includes(w));

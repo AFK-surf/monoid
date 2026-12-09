@@ -3,15 +3,84 @@
 
 import "base_codec"
 import "host_mesh"
+import "host_native"
 import "host_runtime"
 import "host_shim"
 import "host_upkeep"
 import "sql_db"
 import "station_jobs"
+import "station_ops"
 import "station_sys"
 
 let HOST_CPU_SEEN : Mutex[Array[station_jobs::CpuSample]] = Mutex::new([])
 let MEMBER_GPU_CACHE : host_upkeep::GpuSampleCache = host_upkeep::GpuSampleCache::new()
+let HOST_ELASTIC_MEM : Mutex[station_ops::ElasticMemoryReader] = Mutex::new(station_ops::ElasticMemoryReader::new())
+
+pub fn fetch_dom0_mem_json_from(
+  w : World,
+  host : String,
+  port : Int,
+  stop : host_runtime::CancelToken,
+  budget_ms : Int64 = 500L,
+) -> Option[base_codec::Json] {
+  if host_runtime::cancelled(stop) { return None }
+  let wake = host_runtime::subscribe(stop)
+  if wake < 0 { return None }
+  let deadline_us = clock_monotonic_us() + budget_ms * 1000L
+  let rem_ms = fn() -> Int {
+    let left_ms = (deadline_us - clock_monotonic_us()) / 1000L
+    if left_ms <= 0L { 0 } else { left_ms.to_int() }
+  }
+  let mut out : Option[base_codec::Json] = None
+  let dial_ms = rem_ms()
+  if dial_ms > 0 {
+    if let Ok(conn) = host_native::sock_dial(host, port, wake, dial_ms) {
+      let req = "GET /v1/mem/self HTTP/1.1\r\nHost: " + host + ":" + port.to_string() + "\r\nConnection: close\r\n\r\n"
+      let write_ms = rem_ms()
+      if write_ms > 0 && host_native::sock_write(conn, req.to_bytes(), wake, write_ms).is_ok() {
+        let sb = StringBuilder::new()
+        let mut total = 0
+        let mut timed_out = false
+        while total < 16384 && !host_runtime::cancelled(stop) {
+          let left = rem_ms()
+          if left <= 0 { timed_out = true; break }
+          match host_native::sock_read(conn, wake, left) {
+            Ok(b) if b.length() > 0 => { sb.write_string(b.to_string()); total = total + b.length() }
+            Ok(_) => break
+            Err(_) => { timed_out = true; break }
+          }
+        }
+        if !timed_out && !host_runtime::cancelled(stop) {
+          if let Some(body) = station_ops::decode_http_200_body(sb.to_string()) {
+            if let Ok(j) = base_codec::json_parse(body) { out = Some(j) }
+          }
+        }
+      }
+      host_native::sock_close(conn)
+    }
+  }
+  host_runtime::unsubscribe(w, stop, wake)
+  out
+}
+
+fn sample_elastic_mem_total(w : World, raw_total : Int64, stop : host_runtime::CancelToken) -> Int64 {
+  if station_sys::os_name() != "linux" || raw_total <= 0L { return raw_total }
+  let is_vm = {
+    let reader = HOST_ELASTIC_MEM.lock()
+    let v = reader.check_vm(fn() -> String {
+      match station_sys::read_file_strict("/proc/cmdline") { Ok(b) => b.to_string(); Err(_) => "" }
+    })
+    HOST_ELASTIC_MEM.unlock()
+    v
+  }
+  if !is_vm { return raw_total }
+  // Network I/O runs completely outside HOST_ELASTIC_MEM lock with a single 500 ms total deadline.
+  let fetched = fetch_dom0_mem_json_from(w, "10.77.0.2", 7070, stop, budget_ms=500L)
+  let reader = HOST_ELASTIC_MEM.lock()
+  let ans = reader.finish_fetch(fetched, clock_now_ms(w))
+  HOST_ELASTIC_MEM.unlock()
+  station_ops::elastic_memory_total(raw_total, true, ans)
+}
 
 fn host_round2(x : Double) -> Double {
   if x <= 0.0 { 0.0 } else { (x * 100.0 + 0.5).to_int64().to_double() / 100.0 }
@@ -261,9 +330,10 @@ fn member_host_json(w : World, stop : host_runtime::CancelToken, data : String, 
       base_codec::json_num(host_round2(load_avg[2])),
     ])
   }
-  let mem_total = match base_codec::json_get(stats, "totalmem") { Some(Num(d, _)) => d.to_int64(); _ => 0L }
+  let mem_total_raw = match base_codec::json_get(stats, "totalmem") { Some(Num(d, _)) => d.to_int64(); _ => 0L }
   let mem_free = match base_codec::json_get(stats, "freemem") { Some(Num(d, _)) => d.to_int64(); _ => 0L }
-  let mem_used = if mem_total >= mem_free { mem_total - mem_free } else { 0L }
+  let mem_used = if mem_total_raw >= mem_free { mem_total_raw - mem_free } else { 0L }
+  let mem_total = sample_elastic_mem_total(w, mem_total_raw, stop)
   let swap_used = match base_codec::json_get(stats, "swapused") { Some(Num(d, _)) => d.to_int64(); _ => 0L }
   let uptime = match base_codec::json_get(stats, "uptime") { Some(Num(d, _)) => d.to_int64(); _ => 0L }
   let (disk_free, disk_total) = host_upkeep::disk_space(data).unwrap_or((0L, 0L))

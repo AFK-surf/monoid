@@ -22,7 +22,7 @@ import { Data, holds } from "./data.ts";
 import { chatDerive } from "./views/views.ts";
 import { Doing, FAILED_SHOWN_MS, heavy } from "./doing.ts";
 import { DriveKept } from "./drive-kept.ts";
-import { CoreError, HostError, asCoreError, failedIn } from "./error.ts";
+import { CoreError, HostError, asCoreError, failedIn, hostFailedLine } from "./error.ts";
 import { HEDGE, type Host } from "./host.ts";
 import { t } from "./i18n.ts";
 import { markdown } from "./markdown.ts";
@@ -240,6 +240,8 @@ export class Inner {
   calls = new Map<string, Fiber.Fiber<unknown, unknown>>();
   /// Synchronous cleanup hooks for cancellable calls (e.g. releasing a view name before async fiber finalizers finish).
   callCancels = new Map<string, () => void>();
+  /// Calls (`client/id`) whose `chat.send`/`chat.sendTo` message is already persisted in the outbox.
+  callOutboxKept = new Set<string>();
   doing = new Doing();
   /// What is being written in each chat (composer.ts).
   composers!: Composers;
@@ -369,8 +371,10 @@ export class Core {
       inner.runner.onIgnored = (what, error) => {
         const span = inner.tracer.root("ignored", Kind.Internal);
         span.set("stillfail.ignored", what);
-        failedIn(span, asCoreError(error));
+        const said = asCoreError(error);
+        failedIn(span, said);
         span.end();
+        logHostFailed(what, said);
       };
       inner.waited = new Waited(() => inner.host.nowMs());
       inner.status = new Status(inner.host, inner.runner, inner.waited);
@@ -1258,8 +1262,10 @@ export class Core {
       doing = inner.doing.start(name, asked, inner.host.nowMs());
     }
     // Each call is a trace: what it asks of stations and still.fail cloud are its spans. One that asks nothing and
-    // answers at once is not sent (trace.ts QUIET_MS).
-    const span = inner.tracer.root(name, Kind.Internal);
+    // answers at once is not sent (trace.ts QUIET_MS). `client.*` calls are local/telemetry lifecycle calls (mirroring
+    // pion client_trace.pion) that emit their own spans when needed and must not emit slow-RPC spans colliding with
+    // telemetry names such as `client.error` or `client.wake`.
+    const span = name.startsWith("client.") ? inner.tracer.unsampled(name, Kind.Internal) : inner.tracer.root(name, Kind.Internal);
     span.quiet();
     const station = callStation(call);
     if (station !== null) span.set("stillfail.station", stationId(station));
@@ -1326,8 +1332,9 @@ export class Core {
         Effect.sync(() => {
           inner.calls.delete(key);
           inner.callCancels.delete(key);
+          const keptInOutbox = inner.callOutboxKept.delete(key);
           span.cancel();
-          const cancelled = new CoreError("cancelled", t("core-misc.call.cancelled"));
+          const cancelled = new CoreError(keptInOutbox ? "outbox_kept" : "cancelled", t("core-misc.call.cancelled"));
           // Its resource ends with it: the page's progress counts it as failed.
           if (loads && resource) {
             loads.end(resource, inner.host.nowMs(), cancelled.message);
@@ -1341,13 +1348,17 @@ export class Core {
       Effect.exit,
       Effect.flatMap((exit) =>
         Effect.gen(function* () {
+          inner.callOutboxKept.delete(key);
           if (stoppable) {
             inner.calls.delete(key);
             inner.callCancels.delete(key);
           }
           const result: { ok: unknown } | { err: CoreError } =
             exit._tag === "Success" ? { ok: exit.value } : { err: failureOf(exit.cause) };
-          if ("err" in result) failedIn(span, result.err);
+          if ("err" in result) {
+            failedIn(span, result.err);
+            logHostFailed(name, result.err);
+          }
           if (loads && resource) {
             const said = "ok" in result ? (result.ok instanceof Beside ? result.ok.value : result.ok) : undefined;
             const status = isObject(said) ? said.status : undefined;
@@ -1414,6 +1425,13 @@ export class Core {
 function failureOf(cause: Cause.Cause<unknown>): CoreError {
   // The cause's failure: a CoreError (a defect said as one).
   return asCoreError(Cause.squash(cause));
+}
+
+/// `what` failed under the core: said in this device's log too (a trace goes only where the person lets it, and is not
+/// what their feedback carries), or 「此设备上的操作失败」 is all anyone has of it.
+function logHostFailed(what: string, error: CoreError): void {
+  const line = hostFailedLine(what, error);
+  if (line !== null) console.warn(line);
 }
 
 export function answer(id: RequestId, result: { ok: unknown } | { err: CoreError }, gen?: WireGen): CoreMessage {

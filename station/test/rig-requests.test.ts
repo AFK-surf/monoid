@@ -11,6 +11,7 @@ import { RigAdds, addRefusal } from "../src/rigs/adds.ts";
 import { personChainsOf } from "../src/cloud/state.ts";
 import { bring, handover, station as movedStation, world as movedWorld } from "./lock-moved-world.ts";
 import { Refused, type RigRequest, RigRequests, said } from "../src/rigs/requests.ts";
+import { resolveDirectChild, verifyDelegateParent } from "../src/rigs/module.ts";
 import { rigTools } from "../src/rigs/tool.ts";
 import { INTERNAL_CONNECT, InternalChat, nextTsAt } from "../src/sessions/internal.ts";
 import { MANUAL, STILLFAIL_SURFACE, Store } from "../src/store/store.ts";
@@ -385,4 +386,98 @@ test("rig requests from an external Comma thread post plain text there and an in
   } finally {
     store.close();
   }
+});
+
+test("delegated child chat request: same-station card on parent, cross-station targetStation & adopt", async () => {
+  const w = world();
+  w.rigAnswers({ until: w.secs() + 3600 });
+
+  // 1. Same-station child s2 requested by parent s1: card posted on s1, grant targets s2.
+  const same = await w.requests.ask("s2", RIG, WS, "build child", undefined, undefined, undefined, { cardSession: "s1" });
+  assert.equal(same.session, "s2");
+  assert.equal(same.cardSession, "s1");
+  assert.equal(same.targetStation, undefined);
+  assert.equal(w.cards.at(-1)!.card.rig.session, "s2");
+  assert.equal(w.cards.at(-1)!.card.rig.station, SELF);
+  assert.equal(w.cards.at(-1)!.card.rig.targetStation, undefined);
+  assert.equal(await w.requests.decide("pat", same.id, WS, w.grant(same), null), null);
+  assert.equal(w.requests.get(same.id)?.delivered, true);
+  assert.equal(w.requests.release("s2", RIG.id, undefined).length, 1);
+
+  // 2. Cross-station child on REMOTE requested by parent s1: card carries targetStation, decide checks b.station === REMOTE.
+  const REMOTE = "cc".repeat(32);
+  const cross = await w.requests.ask("s-remote", RIG, WS, "remote child build", undefined, undefined, undefined, {
+    cardSession: "s1",
+    targetStation: REMOTE,
+    targetInfo: { chat: "CHAT/remote", title: "Remote Child", by: "lee@example.com" },
+  });
+  assert.equal(cross.targetStation, REMOTE);
+  assert.equal(w.cards.at(-1)!.card.rig.station, REMOTE);
+  assert.equal(w.cards.at(-1)!.card.rig.targetStation, REMOTE);
+  // Old app signing with SELF instead of REMOTE gets an actionable update message (P2-4).
+  assert.match(await w.requests.decide("pat", cross.id, WS, w.grant(cross, cross.timeout, { station: SELF }), null) ?? "", /update the app/);
+  // P1-1 regression: when rig/child delivery is away, parent keeps delivered=false and endedThere ignores it until delivered.
+  w.rigAnswers("away");
+  const signedForRemote = w.grant(cross, cross.timeout, { station: REMOTE });
+  assert.equal(await w.requests.decide("pat", cross.id, WS, signedForRemote, null), null);
+  assert.equal(w.requests.get(cross.id)?.status, "granted");
+  assert.equal(w.requests.get(cross.id)?.delivered, false);
+  w.requests.endedThere(cross.id, "over");
+  assert.equal(w.requests.get(cross.id)?.status, "granted", "undelivered cross-station grant must not be ended by snapshot");
+  w.rigAnswers({ until: w.secs() + 3600 });
+  assert.equal(await w.requests.deliver(w.requests.get(cross.id)!), true);
+  assert.equal(w.requests.get(cross.id)?.delivered, true);
+
+  // 3. Adopt on child station brings the signed grant and rejects mismatched id reuse (P2-2).
+  const adoptedSigned = w.grant({ ...cross, id: "r-adopted", session: "s2", chat: "CHAT/2.0" }, cross.timeout, { station: SELF });
+  const adopted = await w.requests.adopt({
+    id: "r-adopted", ws: WS, session: "s2", chat: "CHAT/2.0", rig: RIG.id, rigName: RIG.name,
+    owner: RIG.owner, ownerEmail: RIG.owner_email, reason: "remote child build", timeout: cross.timeout,
+    at: w.secs(), title: "Remote Child", by: "lee@example.com",
+    signed: adoptedSigned,
+  });
+  assert.equal(adopted.status, "granted");
+  assert.equal(adopted.delivered, true);
+  await assert.rejects(
+    () => w.requests.adopt({
+      id: "r-adopted", ws: WS, session: "s1", chat: "CHAT/1.0", rig: RIG.id, rigName: RIG.name,
+      owner: RIG.owner, ownerEmail: RIG.owner_email, reason: "hijack", timeout: cross.timeout,
+      at: w.secs(), title: "Hijack", by: "lee@example.com",
+      signed: w.grant({ ...cross, id: "r-adopted", session: "s1", chat: "CHAT/1.0" }, cross.timeout, { station: SELF }),
+    }),
+    /grant id belongs to another request/,
+  );
+  await assert.rejects(
+    () => w.requests.adopt({
+      id: "r-adopted-2", ws: WS, session: "s2", chat: "CHAT/2.0", rig: RIG.id, rigName: RIG.name,
+      owner: RIG.owner, ownerEmail: RIG.owner_email, reason: "dup", timeout: cross.timeout,
+      at: w.secs(), title: "Remote Child", by: "lee@example.com",
+      signed: w.grant({ ...cross, id: "r-adopted-2", session: "s2", chat: "CHAT/2.0" }, cross.timeout, { station: SELF }),
+    }),
+    /already holds grant r-adopted/,
+  );
+
+  // 4. releaseById releases only the targeted request, leaving sibling grants intact (P2-3).
+  const selfReq = await w.requests.ask("s1", RIG, WS, "parent own", undefined);
+  assert.equal(await w.requests.decide("pat", selfReq.id, WS, w.grant(selfReq), null), null);
+  assert.equal(w.requests.releaseById("s2", "r-adopted")?.id, "r-adopted");
+  assert.equal(w.requests.get(selfReq.id)?.status, "granted", "sibling grant stays intact");
+});
+
+test("delegated child authorization helpers: resolveDirectChild and verifyDelegateParent", () => {
+  const c1 = { childStation: "", child: "c-1", parentStation: "", parent: "p-1", key: "k1", title: "One", link: "https://app.still.fail/c/1", openerTitle: null, led: true, state: null, createdAt: 1 };
+  const c2 = { childStation: "st-2", child: "c-2", parentStation: "", parent: "p-1", key: "k1", title: "Two", link: "https://app.still.fail/c/2", openerTitle: null, led: true, state: null, createdAt: 2 };
+  assert.equal(resolveDirectChild([c1, c2], "c-2").child, "c-2");
+  assert.equal(resolveDirectChild([c1, c2], "https://app.still.fail/c/1").child, "c-1");
+  assert.throws(() => resolveDirectChild([c1, c2], "k1"), /multiple direct child chats match/);
+  assert.throws(() => resolveDirectChild([c1, c2], "stranger"), /not a direct child chat/);
+
+  const opener = { childStation: "", child: "c-2", parentStation: "st-parent", parent: "p-1", key: "k1", title: "Two", link: null, openerTitle: null, led: true, state: null, createdAt: 2 };
+  assert.match(verifyDelegateParent(true, opener, "st-parent", { ws: WS, archivedAt: null }, WS, WS) ?? "", /tasks-only/);
+  assert.match(verifyDelegateParent(false, opener, "st-other", { ws: WS, archivedAt: null }, WS, WS) ?? "", /not the parent station/);
+  assert.match(verifyDelegateParent(false, null, "st-parent", { ws: WS, archivedAt: null }, WS, WS) ?? "", /not the parent station/);
+  assert.match(verifyDelegateParent(false, opener, "st-parent", { ws: WS, archivedAt: 123 }, WS, WS, false) ?? "", /archived/);
+  assert.equal(verifyDelegateParent(false, opener, "st-parent", { ws: WS, archivedAt: 123 }, WS, WS, true), null);
+  assert.match(verifyDelegateParent(false, opener, "st-parent", { ws: "other-ws", archivedAt: null }, WS, WS) ?? "", /another workspace/);
+  assert.equal(verifyDelegateParent(false, opener, "st-parent", { ws: WS, archivedAt: null }, WS, WS), null);
 });

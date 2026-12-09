@@ -114,8 +114,9 @@ enum DeviceCommand {
   ClearRigWorkspace(String, Channel[Result[Int, String]])
   GetRigs(String, Channel[Result[String, String]])
   AskStationUse(rig_use_proto::StationUseRequest, String, Channel[Result[String, String]])
-  AskStationUseForMcp(String, String, String, Option[String], String, String, Int64, Option[(String, String, String, String)], Channel[Result[String, String]])
-  ReleaseStationUseMcp(String, Option[String], Option[String], Channel[Result[String, String]])
+  AskStationUseForMcp(String, String, String, Option[String], String, String, Int64, Option[(String, String, String, String)], Option[DelegateTarget], Channel[Result[String, String]])
+  ReleaseStationUseMcp(String, Option[String], Option[String], Option[String], Option[String], Bool, Channel[Result[String, String]])
+  AdoptDelegatedRigGrant(String, String, Channel[Result[String, String]])
   DecideStationUse(String, String, Channel[Result[String, String]])
   RevokeStationUse(String, String, String, Channel[Result[Int, String]])
   RevokeStationUseRemote(String, String, String, Option[String], Option[String], Channel[Result[String, String]])
@@ -305,7 +306,7 @@ pub fn DevicesService::ask_station_use_for_mcp(
   timeout_secs : Int64,
 ) -> Result[String, String] {
   let reply : Channel[Result[String, String]] = Channel::new(1)
-  if !self.mailbox.send(DeviceCommand::AskStationUseForMcp(session, workspace, station, device, reason, timeout_kind, timeout_secs, None, reply)) {
+  if !self.mailbox.send(DeviceCommand::AskStationUseForMcp(session, workspace, station, device, reason, timeout_kind, timeout_secs, None, None, reply)) {
     return Err("devices actor stopped")
   }
   reply.recv().unwrap_or(Err("devices actor stopped"))
@@ -649,8 +650,9 @@ fn reject_command(w : World, cmd : DeviceCommand, reason : String) -> Unit {
     DeviceCommand::ClearRigWorkspace(_, reply) => { let _ = reply.send(Err(reason)) }
     DeviceCommand::GetRigs(_, reply) => { let _ = reply.send(Err(reason)) }
     DeviceCommand::AskStationUse(_, _, reply) => { let _ = reply.send(Err(reason)) }
-    DeviceCommand::AskStationUseForMcp(_, _, _, _, _, _, _, _, reply) => { let _ = reply.send(Err(reason)) }
-    DeviceCommand::ReleaseStationUseMcp(_, _, _, reply) => { let _ = reply.send(Err(reason)) }
+    DeviceCommand::AskStationUseForMcp(_, _, _, _, _, _, _, _, _, reply) => { let _ = reply.send(Err(reason)) }
+    DeviceCommand::ReleaseStationUseMcp(_, _, _, _, _, _, reply) => { let _ = reply.send(Err(reason)) }
+    DeviceCommand::AdoptDelegatedRigGrant(_, _, reply) => { let _ = reply.send(Err(reason)) }
     DeviceCommand::DecideStationUse(_, _, reply) => { let _ = reply.send(Err(reason)) }
     DeviceCommand::RevokeStationUse(_, _, _, reply) => { let _ = reply.send(Err(reason)) }
     DeviceCommand::RevokeStationUseRemote(_, _, _, _, _, reply) => { let _ = reply.send(Err(reason)) }

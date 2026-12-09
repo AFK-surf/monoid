@@ -402,17 +402,13 @@ fn test_w12d_farview_reconcile_and_video_view_e2e(w : World, base : String) -> R
   // Let's have fake_farview_w12d.py serve both Agent HTTP (cookies/passkeys/eval) and Frame TCP (recording quality).
   let py =
   "#!/usr/bin/env python3\n" +
-  "import json, os, socket, struct, subprocess, sys, threading\n" +
+  "import base64, json, os, socket, struct, sys, threading\n" +
   "url_arg = sys.argv[3] if len(sys.argv) > 3 else ''\n" +
   "state_dir = os.environ.get('FV_STATE_DIR', '')\n" +
   "url_log = " + base_codec::json_stringify(base_codec::json_str(url_log)) + "\n" +
   "frame_q_log = " + base_codec::json_stringify(base_codec::json_str(frame_q_log)) + "\n" +
   "with open(url_log, 'a') as f: f.write(json.dumps({'url': url_arg, 'dir': os.path.basename(state_dir)}) + '\\n')\n" +
-  "jpg = b''\n" +
-  "try:\n" +
-  "  jpg = subprocess.check_output(['ffmpeg','-hide_banner','-loglevel','error','-f','lavfi','-i','color=c=white:s=320x241:d=0.04','-frames:v','1','-f','mjpeg','pipe:1'], timeout=5)\n" +
-  "except Exception:\n" +
-  "  jpg = bytes([0xff,0xd8,0xff,0xc0,0,11,8,0,241,1,64,1,1,0x11,0,0xff,0xd9])\n" +
+  "jpg = base64.b64decode('/9j/4AAQSkZJRgABAgAAAQABAAD//gAQTGF2YzYxLjE5LjEwMQD/2wBDAAg+Pkk+SVVVVVVVVWRdZGhoaGRkZGRoaGhwcHCDg4NwcHBoaHBwfHyDg4+Tj4eHg4eTk5ubm7q6srLZ2eD/////xABLAAEBAAAAAAAAAAAAAAAAAAAABwEBAAAAAAAAAAAAAAAAAAAAABABAAAAAAAAAAAAAAAAAAAAABEBAAAAAAAAAAAAAAAAAAAAAP/AABEIAPEBQAMBIgACEQADEQD/2gAMAwEAAhEDEQA/AL+AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD/2Q==')\n" +
   "def enc_val(s):\n" +
   "  b = s.encode()\n" +
   "  def vi(n):\n" +

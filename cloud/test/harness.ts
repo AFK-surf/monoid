@@ -66,6 +66,8 @@ export async function harness(
     /** STATUS_REPO_ID: the id of the repository whose issues labelled `incident` it shows; answered by `push`. */
     statusRepoId?: string;
     ciNativeSigner?: { accessKeyId: string; secretAccessKey: string; sessionToken: string; expiresAt: number };
+    /** ALLOW_MOVED_FOR_TESTS=1: the cloud takes a workspace lock's new `moved` (refused `handover_disabled` otherwise). */
+    allowMoved?: boolean;
     /** The console's admin (alice unless said otherwise). */
     adminEmail?: string;
     /** The console's host. */
@@ -211,6 +213,7 @@ export async function harness(
         ...(options.apple ? { APPLE_CLIENT_ID: "test-apple-services", APPLE_TEAM_ID: "TEAMID1234", APPLE_KEY_ID: "KEYID12345", APPLE_PRIVATE_KEY: appleTeamPem! } : {}),
         ...(options.oidc ? { OIDC_ISSUER: OIDC_ISSUER, OIDC_NAME: "Example SSO", ...(options.oidcRoleClaim ? { OIDC_ROLE_CLAIM: options.oidcRoleClaim } : {}) } : {}),
         AUTH_SIGNING_KEY: signingKey,
+        ...(options.allowMoved ? { ALLOW_MOVED_FOR_TESTS: "1" } : {}),
         ADMIN_TOKEN: adminToken,
         FEEDBACK_TOKEN: feedbackToken,
         ADMIN_EMAIL: options.adminEmail ?? "alice@example.test",

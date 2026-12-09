@@ -148,3 +148,43 @@ test "an empty file shared alone: the sheet comes up with it, its name kept, not
   if files.length() != 1 || files[0].name != "empty.txt" || files[0].bytes.length() != 0 { panic("the empty file not kept as it is") }
   if share_in.error.get() != "" { panic("said missing: " + share_in.error.get()) }
 }
+
+///|
+test "R2-E3: system share files-only to a migrating chat surfaces refusal toast instead of silently dropping" {
+  new_run()
+  let base = sffixture::fixture("chat")
+  let src = sfbase::Source::{
+    ..base,
+    topic_read: fn(name, params) {
+      let res = (base.topic_read)(name, params)
+      if name == "chat" {
+        match res.value {
+          Some(codec::Json::Object(m)) => {
+            let next = m.copy()
+            next.set("moving", codec::Json::Object(collections::ordered_map_from_array([
+              ("to", codec::Json::String("Studio B")),
+              ("text", codec::Json::String("正在迁移至 Studio B，暂不能发送文件")),
+            ])))
+            sfbase::Topic::{ ..res, value: Some(codec::Json::Object(next)) }
+          }
+          _ => res
+        }
+      } else {
+        res
+      }
+    },
+  }
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/share_wbtest_test.pion:R2-E3@stillfail")
+  nav_rested(t)
+  sfbase::open_chat(sfbase::chat_ref("ws1/st1", "s-c1"))
+  nav_rested(t)
+  sfbase::app.toast.set(sfbase::ToastSaid::{ words: "", n: 0, action: "", run: fn() { } })
+  sfbase::draft_give("ws1/st1:s-c1", .Shared([hostapi::Picked::{ name: "shared.pdf", bytes: "pdf".to_bytes(), held: 0, size: 3.0, src: "" }]))
+  t.frame()
+  if sfbase::writing(src, "ws1/st1:s-c1").files.get().length() != 0 {
+    panic("migrating chat must not attach shared file")
+  }
+  if sfbase::toast_words() != "正在迁移至 Studio B，暂不能发送文件" {
+    panic("expected migrating refusal toast for .Shared files, got: " + sfbase::toast_words())
+  }
+}

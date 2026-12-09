@@ -255,8 +255,12 @@ SUBDIR_PION_MAP: dict[str, dict[str, Any]] = {
         "counterparts": [
             "pion/station-host/host_sessions/src/releases_catalog.pion",
             "pion/station-host/host_sessions/src/model_servers.pion",
+            "pion/station-host/host_sessions/src/model_server_runner.pion",
+            "pion/station-host/host_sessions/src/model_server_manager.pion",
+            "pion/station-host/host_sessions/src/model_server_hub.pion",
+            "pion/station-host/host_sessions/src/model_server_sessions.pion",
         ],
-        "reason": "ModelCatalog ETag persistence/revalidation (releases_catalog.pion) and local model server discovery (model_servers.pion: Ollama/llama.cpp/LM Studio/Portato) implemented in host_sessions.",
+        "reason": "ModelCatalog ETag persistence/revalidation (releases_catalog.pion) and full managed local model-server process manager & Portato/local routing (model_servers.pion, model_server_runner.pion, model_server_manager.pion, model_server_hub.pion, model_server_sessions.pion) implemented in host_sessions.",
     },
     "move": {
         "counterparts": [

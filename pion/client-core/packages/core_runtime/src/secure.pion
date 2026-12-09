@@ -43,17 +43,15 @@ struct SecureCall {
   settle_on_close : Bool
 }
 
-let g_secure_waiting : Array[Map[Int64, SecureCall]] = [Map::new()]
-let g_secure_next : Array[Int64] = [0L]
-
 fn secure_waiting() -> Map[Int64, SecureCall] {
-  g_secure_waiting[0]
+  ensure_worker_root().secure_waiting
 }
 
 fn secure_call(k : (SecureFrame) -> Unit, settle_on_close : Bool = false) -> Int64 {
-  g_secure_next[0] = g_secure_next[0] + 1L
-  let id = g_secure_next[0]
-  secure_waiting().set(id, SecureCall::{ answer: k, settle_on_close })
+  let root = ensure_worker_root()
+  root.secure_next = root.secure_next + 1L
+  let id = root.secure_next
+  root.secure_waiting.set(id, SecureCall::{ answer: k, settle_on_close })
   id
 }
 

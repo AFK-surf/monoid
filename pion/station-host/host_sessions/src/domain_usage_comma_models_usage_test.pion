@@ -210,14 +210,14 @@ test "domain2(profile-quota-hours): pace_spend_scopes, spend weight, and real ke
   let steer_r : Result[host_runtime::Mailbox[String], String] = host_runtime::Mailbox::new(2)
   let steer = match steer_r { Ok(m) => m; Err(e) => panic(e) }
   owner.active.set("chat:pqh", Running::{
-    progress_post: false,
+    progress_post: false, progress_seq: 0L,
     pending: None,
     tried: ["cc"],
     profile: "cc",
     prompt: "",
     steerable: true,
     input: steer,
-    unread: false,
+    unread: false, unread_threads: Map::new(),
     held: Map::new(),
     next_held: 0,
     stop: host_runtime::CancelToken::new(),

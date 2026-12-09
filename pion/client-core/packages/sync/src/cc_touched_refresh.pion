@@ -109,11 +109,20 @@ pub fn ClientCore::touched_refresh(self : ClientCore) -> Array[(String, (protoco
     for name in chat_page_topic_names() {
       out.push((name, fn(_topic : protocol::Topic) -> Bool { true }))
     }
-  } else if slack_names.length() > 0 || threads.length() > 0 {
+  } else if slack.length() > 0 || slack_names.length() > 0 || threads.length() > 0 {
+    let slack_stations : Map[String, Bool] = Map::new()
+    for pair in slack {
+      slack_stations.set(pair.0, true)
+    }
     for name in chat_page_topic_names() {
+      let outline_topic = name == "chatOutline"
+      if !outline_topic && slack_names.length() == 0 && threads.length() == 0 {
+        continue
+      }
       out.push((name, fn(topic : protocol::Topic) -> Bool {
         match self.page_topic_place(topic) {
           Some((resolved, rth)) =>
+          (outline_topic && slack_stations.contains(resolved)) ||
           slack_names.contains(resolved) ||
           (match rth {
             Some(t) => threads.contains(frame_thread_key(resolved, t))

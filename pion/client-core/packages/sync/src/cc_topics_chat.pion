@@ -573,6 +573,15 @@ fn ClientCore::chat_reads(self : ClientCore, station : String, host : TopicHost,
     if held_bots.length() == 0 { held_bots.push(self.slack_names_of(station)) }
     held_bots[0]
   }
+  let viewer_sub = self.membership.effective_sub()
+  let slack_users : Array[String] = []
+  for u in present::cj_arr(part, "slackUsers") {
+    match u {
+      base_codec::Json::Str(s) => slack_users.push(s)
+      _ => ()
+    }
+  }
+  let held_mention_bots : Array[Array[(String, String)]] = []
   views::ChatReads::{
     model_short: fn(id : String) -> Option[String] { present::short_if_shorter(id, host.lang) },
     overview_parts: fn(raw : base_codec::Json, connect : Option[String]) -> Array[(String, base_codec::Json)] {
@@ -594,6 +603,30 @@ fn ClientCore::chat_reads(self : ClientCore, station : String, host : TopicHost,
       Some(present::person_message_by(raw, members(), host.lang))
     },
     elsewhere: views::no_elsewhere,
+    is_viewer: fn(author : String) -> Bool {
+      if viewer_sub.length() > 0 && author == viewer_sub {
+        return true
+      }
+      for u in slack_users {
+        if u == author {
+          return true
+        }
+      }
+      false
+    },
+    expand_mentions: fn(text : String, agents : Array[base_codec::Json]) -> String {
+      if text.index_of("<@") < 0 {
+        return text
+      }
+      if held_mention_bots.length() == 0 {
+        let all = chat_connect_bots(agents, part)
+        for b in bots() {
+          all.push(b)
+        }
+        held_mention_bots.push(all)
+      }
+      present::mentions(text, held_mention_bots[0], members())
+    },
   }
 }
 
@@ -843,6 +876,7 @@ fn ClientCore::evaluate_archive_topic(self : ClientCore, id : Int64, topic : pro
     excerpt_of=archive_excerpt,
     search_failed=fn(st) { search_failed.get(st) },
     restoring_of=fn(st) { self.local_outbox.restoring_keys(st) },
+    archive_known=fn(st) { self.archive_listed(st) },
   ) {
     sql::SqlResult::Ok(j) => return Some(protocol::CoreEvent::Value(id, j, None))
     sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
@@ -853,24 +887,16 @@ fn ClientCore::evaluate_archive_topic(self : ClientCore, id : Int64, topic : pro
 fn ClientCore::evaluate_workspace_marks_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
   let _ = topic
   match self.own_workspace_marks() {
-    // (as its shape declares it: `output.ts`)
-    Ok(j) => Some(protocol::CoreEvent::Value(id, present::as_shaped("WorkspaceMarksView", self.marks_of_all(j)), None))
+    // (`project_workspace_marks` and `merge_workspace_marks` emit canonical `WorkspaceMarksView` directly,
+    // preserving unchanged `WorkspaceMark` / `MarkItem` pointers for `delta.pion` `physical_equal`.)
+    Ok(j) => Some(protocol::CoreEvent::Value(id, self.marks_of_all(j), None))
     Err(e) => Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e }))
   }
 }
 
 /// This core's own account's workspaces' marks (`marks`, of one account).
 fn ClientCore::own_workspace_marks(self : ClientCore) -> Result[base_codec::Json, String] {
-  let prefs_opt : Option[base_codec::Json] = match views::project_prefs(
-    self.db,
-    default_workspace=self.workspace,
-    device_app=self.device_app,
-    device_locale=self.device_locale,
-    device_phone=self.device_phone,
-  ) {
-    sql::SqlResult::Ok(pj) => Some(pj)
-    sql::SqlResult::Err(_) => None
-  }
+  let prefs_opt = views::marks_prefs_cached(self.db, self.workspace_marks)
   match views::project_workspace_marks(
     self.db,
     self.viewer_marks.me,
@@ -903,8 +929,10 @@ fn ClientCore::evaluate_composer_topic(self : ClientCore, id : Int64, topic : pr
   if !self.can_read_draft_target(Some(key), "", "") {
     return Some(protocol::CoreEvent::Waiting(id))
   }
-  return Some(protocol::CoreEvent::Value(id, self.composers.value(key), None))
-  None
+  match self.composers.try_value(key) {
+    Some(v) => Some(protocol::CoreEvent::Value(id, v, None))
+    None => Some(protocol::CoreEvent::Waiting(id))
+  }
 }
 
 /// The `draft` topic.

@@ -289,6 +289,19 @@ test "b6e3 usage-part [5]: refreshing new detail preserves a complete older dail
   b6e3_up_must(!usage_same_detail_coverage(held, present::cj_with(part, "detailSince", base_codec::json_int64(since_ms + 1L))), "different detailSince")
   b6e3_up_must(!usage_same_detail_coverage(held, base_codec::json_obj([("rows", base_codec::json_arr([]))])), "missing detailSince")
 
+  let auto_old = present::cj_with(b6e3_up_row("2026-11-01", "chat:c-old", Some("m"), 1), "person", base_codec::json_str("system:auto"))
+  let auto_managed = present::cj_with(b6e3_up_row("2026-11-01", "channel:cmft:t-1", Some("m"), 1), "person", base_codec::json_str("system:auto"))
+  let auto_today = present::cj_with(b6e3_up_row("2026-11-02", "chat:c-new", Some("m"), 1), "person", base_codec::json_str("system:auto"))
+  let held_pre = base_codec::json_obj([("rows", base_codec::json_arr([auto_old, auto_today]))])
+  let part_own = base_codec::json_obj([
+    ("rows", base_codec::json_arr([auto_today])),
+    ("owners", base_codec::json_obj([("chat:c-new", base_codec::json_str("a@x"))])),
+  ])
+  b6e3_up_must(!usage_same_owners_coverage(held_pre, part_own, "2026-11-02"), "pre-upgrade held auto rows require whole read")
+  b6e3_up_must(usage_same_owners_coverage(present::cj_with(held_pre, "owners", base_codec::json_obj([("chat:c-old", base_codec::json_str("a@x"))])), part_own, "2026-11-02"), "held with owners ok")
+  b6e3_up_must(usage_same_owners_coverage(held_pre, base_codec::json_obj([("rows", base_codec::json_arr([auto_today]))]), "2026-11-02"), "old station without owners ok")
+  b6e3_up_must(usage_same_owners_coverage(base_codec::json_obj([("rows", base_codec::json_arr([auto_managed, auto_today]))]), part_own, "2026-11-02"), "managed and same-day auto rows ok")
+
   let updated = usage_with_part(held, part, "2026-11-02", since_ms)
   // 2 calls = 212 tokens; + 5000 = 5212 tokens, 2 + 50 = 52 calls
   let got_days = base_codec::json_stringify(

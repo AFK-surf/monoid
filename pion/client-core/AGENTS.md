@@ -19,7 +19,7 @@ This file holds rules only. What each source does, and which `client/core-ts` fi
 - `core_runtime` (standalone, outside the default workspace tests): the real `core_api.h` engine, its natives and the device's storage.
 - `core_abi`: Pion-side bridge types and `packages/core_abi/native/core_pion.c`.
 - `vault` (package `vault_core`, `packages/vault/AGENTS.md`) and `passwords` (package `passwords_core`, `packages/passwords/AGENTS.md`): the vault's and a third-party password manager's cryptography as pure steps. No IO in either; every secret and derived key in hand is wiped.
-- `parity_cli`, `live_shell_smoke`: test drivers only.
+- `parity_cli`, `live_shell_smoke`, `alloc_gate`: test drivers only (`alloc_gate` is only ever built `--profile=alloc,rc`).
 
 ## Rules
 
@@ -28,7 +28,7 @@ This file holds rules only. What each source does, and which `client/core-ts` fi
 - Every behavior here is 1:1 with the `client/core-ts` source its head comment names: the same answers, refusals, words, SQL statements and limits. A change to one core's behavior changes the other's in the same PR, and its parity test (`test/parity*.test.mjs`, the generated `*_parity_test.pion`) shows both agree.
 - Keep `md_key`, `entry_min_rows` and the SQLite schema byte-compatible with `client/core-ts` and `libs/client-core`: tables, indexes and triggers are made by the same statements whichever core makes them, so neither core makes the other's again. `test/schema-chat-tag.test.mjs` holds them on real SQLite.
 - Lengths, slices and regular expressions are read in UTF-16 units as JavaScript reads them (a slice cutting a surrogate pair keeps U+FFFD for its half); each regular expression is written out by hand as JavaScript's engine reads it (`\s`, `.`, `\d`, `\b`, `/i`). Letters' case is folded in ASCII alone unless the TypeScript core folds otherwise. Doubles that the TypeScript core computes match it bit for bit.
-- Generated sources are never edited by hand; rerun their generator and its `--check`: `packages/i18n/src/catalog_gen*.pion` and `station_codes_gen.pion` (`node scripts/gen-pion-i18n.mjs --client-core`), `shapes_gen.pion` (`gen-pion-shapes.mjs`), `mermaid_widths_gen.pion` (`gen-mermaid-widths.mjs`), `math_font_gen.pion` (`gen-math-font.mjs`), and the parity data written by `gen-topic-policy-parity.mjs`, `gen-notice-parity.mjs`, `gen-notice-vectors.mjs`, `gen-passwords-parity.mjs`, `gen-plugins-parity.mjs` and `gen-tofu-vectors.mjs` (all in `pion/client-core/scripts/`).
+- Generated sources are never edited by hand; rerun their generator and its `--check`: `packages/i18n/src/catalog_gen*.pion` and `station_codes_gen.pion` (`node scripts/gen-pion-i18n.mjs --client-core`), `shapes_gen.pion` (`gen-pion-shapes.mjs`), `mermaid_widths_gen.pion` (`gen-mermaid-widths.mjs`), `math_font_gen.pion` (`gen-math-font.mjs`), `hub_open_contract_gen_test.pion` (`gen-hub-open-contract.mjs`, from `test/fixtures/hub-open.json`, the Hub OPEN contract the station's `hub-streams.test.ts` sends too), and the parity data written by `gen-topic-policy-parity.mjs`, `gen-notice-parity.mjs`, `gen-notice-vectors.mjs`, `gen-passwords-parity.mjs`, `gen-plugins-parity.mjs` and `gen-tofu-vectors.mjs` (all in `pion/client-core/scripts/`).
 
 ### What is kept
 
@@ -58,7 +58,9 @@ This file holds rules only. What each source does, and which `client/core-ts` fi
 - A production source (`packages/*/src/*.pion`, not `*_test.pion`) is at most 1,500 lines: a new topic or call is a function of its own in its domain's file (`cc_topics_*.pion`, `cc_calls_*.pion`), and a domain that outgrows its file is split into files of the same package. `scripts/check-structure.mjs` (run in `pion-ui.yml`'s `pion-ui-check`) fails a file over it unless listed in its `OVER` with the most lines it may have, which may only fall.
 - Pion counts references and collects no cycles: a loop of steps (retries, parts, pages, a stream opened again) is a call of its own each, over a small private struct of what it carries, or handed its next step (`loop_int`, `loop_unit` in `sync`), never a closure kept in a cell it reads itself back from (`step[0] = fn(…) { … (step[0])(…) }`, `let mut f = fn(…) { … f(…) }`), which keeps it and all it captured until the process ends (`scripts/check-structure.mjs` refuses both in every `.pion` file under `packages/`). What a call holds while it runs is let go of as it ends.
 - No package here or in `pion/rules` calls `debug_assert`, which `pionc test --release` leaves out (`scripts/check-structure.mjs` refuses it): tests check with a `panic` of their own, and `pion-ui.yml`'s `pion-client-core-test` runs this workspace's and `pion/rules`' tests as `--release` builds alone.
+- Property and command-sequence tests use `prop` (`pion/base/packages/prop`) from a package's `[dev-dependencies]` alone. A command test's steps carry every choice they make (which pending call, socket or stream, the fault, the clock's step), never drawing from the runtime's `rng` as they replay, so a shrunk case still means what it said; a failure's `PROP-FAIL` steps are pasted as a fixed replay (`prop::replay_commands`).
 - Use qualified `crypto::sha256_hex` / `crypto::sha256` (an unqualified `sha256_hex` is shadowed in `pionc 0.1.0`).
+- What the hot steps allocate and count over the real-size pages is held exactly by `test/core-alloc-gate.test.mjs` (`ALLOC_BUDGET`, which only falls): a change that raises a count is made cheaper instead, and one that lowers it takes the budget down in the same PR. A shared constant (`shapes_gen.pion`'s shapes) is never written: threads read it with no lock.
 
 ### Words
 
@@ -70,7 +72,7 @@ This file holds rules only. What each source does, and which `client/core-ts` fi
 - `pionc fmt --check pion/client-core`, `pionc check --json pion/client-core`, `pionc test --json pion/client-core`
 - `node scripts/gen-pion-i18n.mjs --check` and each `pion/client-core/scripts/gen-*.mjs --check` for what you touched (several need `client/core-ts`'s `node_modules`)
 - `node --test pion/client-core/test/parity.test.mjs pion/client-core/test/parity-l3.test.mjs pion/client-core/test/parity-l4.test.mjs pion/client-core/test/parity-l5.test.mjs`, and the `test/parity-*.test.mjs` of the domain you changed
-- `node --test pion/client-core/test/schema-chat-tag.test.mjs` and `pion/client-core/test/core-perf-gate.test.mjs` (no `pnpm install` needed)
+- `node --test pion/client-core/test/schema-chat-tag.test.mjs`, `pion/client-core/test/core-perf-gate.test.mjs` and `pion/client-core/test/core-alloc-gate.test.mjs` (no `pnpm install` needed), and `node pion/client-core/scripts/core-perf-bench.mjs --self-test`
 - `node --test pion/client-core/test/live-contract-cloud-station.test.mjs` (`pion-ui.yml`'s `pion-client-core-contract`): a new request the core sends the cloud or a station is added there
 - `pionc build --target wasm32` of `pion/client-core/packages/sync`, `views`, `present`, `vault` and `passwords`
 - After changing `core_runtime`'s cloud or account flows: `sh pion/client-core/packages/core_runtime/run_e2e.sh` (not in CI; needs `libstillfail_shell`). Its natives have C tests beside them in `packages/core_runtime/native/` and `packages/core_abi/native/core_abi_test.c`; `core_secure_win_test.c` runs in `pion-ui.yml`'s `pion-app-host-windows`.

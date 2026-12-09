@@ -1,7 +1,9 @@
 ///| Composable weighted scoring. Each scorer gives a value in [0, 1] for a (target, account?) candidate; the candidate's
 ///| score is the sum of weight × value over the rule's scorers, plus fixed penalties (untolerated
 ///| `PreferNoSchedule` taints, fair share) and, added batch by batch after (`hook_scores`), any plugin scores, every part
-///| rounded to 4 decimals so it prints the same everywhere. Candidates rank by score (descending), then target id, then account profile id (bytewise).
+///| rounded to 4 decimals so it prints the same everywhere. Candidates rank by score (descending), then target id, then
+///| account profile id (bytewise); a rule with `strictScorerOrder` ranks them by its scorers' own unrounded keys one
+///| after another instead (`candidate_cmp_ordered`), its score shown as ever.
 
 import "form"
 
@@ -16,6 +18,54 @@ pub struct Candidate {
   tier : String
   score : Double
   breakdown : Array[(String, Double)]
+  ///| Each of the rule's scorers' own key, unrounded and in its order (`scorer_rank_key`), signed by its weight: what
+  ///| a rule with `strictScorerOrder` ranks by, one after another.
+  rank_keys : Array[Double]
+  ///| The fixed penalties it carries (untolerated `PreferNoSchedule` taints, fair share), >= 0.
+  penalty : Double
+  ///| What the plugins' scorers gave it (`hook_scores`).
+  plugin_points : Double
+}
+
+// ── Today's load comparators (`shared/station-busy.ts`) ──────────────────────────────────────────────────────────
+
+///| A station whose CPUs are this busy (0–1), or whose 1-minute load per CPU is this high, is full
+///| (`shared/station-busy.ts` `CPU_FULL`, `LOAD_PER_CORE_FULL`).
+pub let legacy_cpu_full : Double = 0.9
+pub let legacy_load_per_core_full : Double = 1.5
+
+///| What the station shown last (`prefer.stickyStation`) is ahead by when it is not full and not the one just
+///| chosen (`client/core-ts/src/choose.ts` `#pickBest`'s step and a half).
+pub let legacy_shown_bonus : Double = 1.5
+
+///| Whether a station is full (`station-busy.ts` `full`): its CPUs at `legacy_cpu_full` or more, or its 1-minute
+///| load per CPU at `legacy_load_per_core_full` or more, each only where it says it.
+pub fn legacy_is_full(t : Target) -> Bool {
+  (t.has_cpu && t.cpu >= legacy_cpu_full) ||
+  (t.has_load1m && t.raw_cpus > 0.0 && t.load1m / t.raw_cpus >= legacy_load_per_core_full)
+}
+
+///| Its busy weight as `#pickBest` ranks it (`station-busy.ts` `weight`, a whole number: an agent running counts one,
+///| each quarter of its CPUs busy one more), less the shown station's step and a half.
+pub fn legacy_busy_effective(t : Target, req : Request) -> Double {
+  let agents = if t.has_turns && t.turns > 0.0 { t.turns.to_int() } else { 0 }
+  let cpu = if t.has_cpu { clamp01(t.cpu) } else { 0.0 }
+  let base = agents + (cpu * 4.0 + 0.5).to_int()
+  let shown = !legacy_is_full(t) && req.sticky_station != "" && t.id == req.sticky_station &&
+  t.id != req.avoid_station
+  base.to_double() - (if shown { legacy_shown_bonus } else { 0.0 })
+}
+
+///| Where `id` is in `order` (-1: not there).
+fn order_index(order : Array[String], id : String) -> Int {
+  let mut i = 0
+  while i < order.length() {
+    if order[i] == id {
+      return i
+    }
+    i = i + 1
+  }
+  -1
 }
 
 pub fn default_scorers(kind : String) -> Array[Scorer] {
@@ -149,13 +199,54 @@ fn Ctx::scorer_value(self : Ctx, name : String, t : Target, a : Option[Account])
   if name == "least_cpu_slot_ratio" {
     return if t.cpu_slots > 0.0 { clamp01(t.free_cpu_slots / t.cpu_slots) } else { 0.0 }
   }
+  if name == "legacy_not_full" {
+    return if legacy_is_full(t) { 0.0 } else { 1.0 }
+  }
+  if name == "legacy_busy_weight" {
+    let e = legacy_busy_effective(t, self.req) + legacy_shown_bonus
+    return 1.0 / (1.0 + (if e > 0.0 { e } else { 0.0 }))
+  }
+  if name == "free_mem_ratio" {
+    return if t.has_free_mem_ratio { clamp01(t.free_mem_ratio) } else { 0.0 }
+  }
+  if name == "avoid_recent_station" {
+    return if self.req.avoid_station != "" && t.id == self.req.avoid_station { 0.0 } else { 1.0 }
+  }
+  if name == "station_order" {
+    let n = self.req.station_order.length()
+    let i = order_index(self.req.station_order, t.id)
+    return if i >= 0 { (n - i).to_double() / n.to_double() } else { 0.0 }
+  }
   0.0
+}
+
+///| A scorer's own key for `strictScorerOrder`, larger first: today's comparators' values for the legacy scorers
+///| (never rounded nor squeezed into [0, 1], so 500 agents still rank apart from 501), every other scorer's value
+///| unrounded.
+fn Ctx::scorer_rank_key(self : Ctx, name : String, t : Target, a : Option[Account]) -> Double {
+  if name == "legacy_busy_weight" {
+    return 0.0 - legacy_busy_effective(t, self.req)
+  }
+  if name == "free_mem_ratio" {
+    // (an unknown share is -1, below a station with none free: `connect_peer_routing.pion` `mem_ratio`)
+    return if t.has_free_mem_ratio { t.free_mem_ratio } else { -1.0 }
+  }
+  if name == "station_order" {
+    let n = self.req.station_order.length()
+    if n == 0 {
+      return 0.0
+    }
+    let i = order_index(self.req.station_order, t.id)
+    return 0.0 - (if i >= 0 { i } else { n }).to_double()
+  }
+  self.scorer_value(name, t, a)
 }
 
 ///| Scores one candidate. `fair_penalty` (>= 0) is the fair-share cost every candidate of an over-share requester
 ///| carries.
 pub fn Ctx::score(self : Ctx, t : Target, a : Option[Account], tier : Tier, scorers : Array[Scorer], tols : Array[Toleration], fair_penalty : Double) -> Candidate {
   let parts : Array[(String, Double)] = []
+  let keys : Array[Double] = []
   let mut total = 0.0
   let mut i = 0
   while i < scorers.length() {
@@ -163,6 +254,9 @@ pub fn Ctx::score(self : Ctx, t : Target, a : Option[Account], tier : Tier, scor
     let v = round4(s.weight * self.scorer_value(s.name, t, a))
     parts.push((s.name, v))
     total = total + v
+    // (a weight's sign says which way its key ranks; a weight of 0 ranks nothing)
+    let key = self.scorer_rank_key(s.name, t, a)
+    keys.push(if s.weight > 0.0 { key } else if s.weight < 0.0 { 0.0 - key } else { 0.0 })
     i = i + 1
   }
   let soft_account = match a {
@@ -170,17 +264,29 @@ pub fn Ctx::score(self : Ctx, t : Target, a : Option[Account], tier : Tier, scor
     None => 0
   }
   let soft = soft_untolerated(t.taints, tols, self.now) + soft_account
+  let mut penalty = 0.0
   if soft > 0 {
     let v = round4(0.0 - prefer_no_schedule_penalty * soft.to_double())
     parts.push(("taint_prefer_no_schedule", v))
     total = total + v
+    penalty = penalty - v
   }
   if fair_penalty > 0.0 {
     let v = round4(0.0 - fair_penalty)
     parts.push(("fair_share", v))
     total = total + v
+    penalty = penalty - v
   }
-  Candidate::{ target: t, account: a, tier: tier.name, score: round4(total), breakdown: parts }
+  Candidate::{
+    target: t,
+    account: a,
+    tier: tier.name,
+    score: round4(total),
+    breakdown: parts,
+    rank_keys: keys,
+    penalty: penalty,
+    plugin_points: 0.0,
+  }
 }
 
 ///| Adds to a part already named (a plugin naming one twice), so `breakdown` never repeats a key.
@@ -212,7 +318,8 @@ fn strict_bucket(c : Candidate) -> Int {
   }
 }
 
-pub fn candidate_cmp_strict(x : Candidate, y : Candidate) -> Int {
+///| Paid-for accounts first, metered ones by `priority` (smaller first, unset last); 0 where that ties them.
+fn metered_cmp(x : Candidate, y : Candidate) -> Int {
   let bx = strict_bucket(x)
   let by = strict_bucket(y)
   if bx != by {
@@ -224,6 +331,14 @@ pub fn candidate_cmp_strict(x : Candidate, y : Candidate) -> Int {
       _ => ()
     }
   }
+  0
+}
+
+pub fn candidate_cmp_strict(x : Candidate, y : Candidate) -> Int {
+  let m = metered_cmp(x, y)
+  if m != 0 {
+    return m
+  }
   candidate_cmp(x, y)
 }
 
@@ -234,6 +349,37 @@ pub fn candidate_cmp(x : Candidate, y : Candidate) -> Int {
   if x.score < y.score {
     return 1
   }
+  ids_cmp(x, y)
+}
+
+///| `strictScorerOrder`: (`strictMeteredPriority` first where the rule says it,) the smaller penalty, then each
+///| scorer's key in the rule's order (larger first), then the plugins' points, then target id and profile id.
+pub fn candidate_cmp_ordered(x : Candidate, y : Candidate, metered : Bool) -> Int {
+  if metered {
+    let m = metered_cmp(x, y)
+    if m != 0 {
+      return m
+    }
+  }
+  if x.penalty != y.penalty {
+    return if x.penalty < y.penalty { -1 } else { 1 }
+  }
+  let n = if x.rank_keys.length() < y.rank_keys.length() { x.rank_keys.length() } else { y.rank_keys.length() }
+  let mut i = 0
+  while i < n {
+    if x.rank_keys[i] != y.rank_keys[i] {
+      return if x.rank_keys[i] > y.rank_keys[i] { -1 } else { 1 }
+    }
+    i = i + 1
+  }
+  if x.plugin_points != y.plugin_points {
+    return if x.plugin_points > y.plugin_points { -1 } else { 1 }
+  }
+  ids_cmp(x, y)
+}
+
+///| Target id, then account profile id, then account id (bytewise): the tie-break of every ranking.
+fn ids_cmp(x : Candidate, y : Candidate) -> Int {
   let c = str_cmp(x.target.id, y.target.id)
   if c != 0 {
     return c
@@ -251,13 +397,18 @@ pub fn candidate_cmp(x : Candidate, y : Candidate) -> Int {
   }
 }
 
-pub fn rank(cs : Array[Candidate], strict : Bool) -> Unit {
-  stable_sort(cs, if strict { candidate_cmp_strict } else { candidate_cmp })
+///| `ordered`: the rule ranks by its scorers' keys (`strictScorerOrder`, `candidate_cmp_ordered`).
+pub fn rank(cs : Array[Candidate], strict : Bool, ordered : Bool = false) -> Unit {
+  if ordered {
+    stable_sort(cs, fn(x : Candidate, y : Candidate) -> Int { candidate_cmp_ordered(x, y, strict) })
+  } else {
+    stable_sort(cs, if strict { candidate_cmp_strict } else { candidate_cmp })
+  }
 }
 
 ///| Ranks and keeps the best `most`: what a decision holds while it scores stays bounded however many pairs there are.
-pub fn keep_best(cs : Array[Candidate], most : Int, strict : Bool) -> Array[Candidate] {
-  rank(cs, strict)
+pub fn keep_best(cs : Array[Candidate], most : Int, strict : Bool, ordered : Bool = false) -> Array[Candidate] {
+  rank(cs, strict, ordered=ordered)
   if cs.length() <= most {
     return cs
   }

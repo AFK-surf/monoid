@@ -3,6 +3,7 @@ import "host_shim"
 import "station_drivers"
 import "station_jobs"
 import "station_ops"
+import "station_sessions"
 import "station_sys"
 
 // What each ACP runtime does its own way in a turn (acp.ts's driver hooks: agy.ts, devin.ts, hermes.ts, kiro.ts,
@@ -80,7 +81,8 @@ struct AcpRun {
   // The model its turns run on and the context its last call had and its window, as usage lines say them.
   mut model : String
   context : Array[Int]
-  // Devin: the running turn's calls counted and the last one's counts (each said twice, the second time as its agent's).
+  // Devin: the running turn's run id, calls counted, and the last one's counts (each said twice, the second time as its agent's).
+  mut devin_run : String
   mut calls : Int
   mut last_call : String
   // Grok Build: each model's window, as the opening said it.
@@ -128,7 +130,8 @@ fn AcpRun::of(spec : station_drivers::DriverLaunchSpec, input : RunnerInput) -> 
   let agy_consumer = match spec.runtime { Agy => agy_log.is_some() && agy_is_consumer_profile(input.profile_home); _ => false }
   let key = match spec.runtime { Devin => devin_key(input.profile_home); _ => None }
   match key { Some(k) => secrets.push(k); None => () }
-  AcpRun::{runtime:runtime,label:station_drivers::runtime_label(spec.runtime),home:input.profile_home,asked:input.model,effort:input.effort,instructions:input.instructions,meta:meta,opening:opening,header:header,keeps:!(spec.runtime is Grok),secrets:secrets,agy_log:agy_log,agy_consumer:agy_consumer,agy_retry_experiments:false,devin_key:key,options:base_codec::json_null(),model:input.model,context:[0,0],calls:0,last_call:"",windows:Map::new()}
+  let init_model = if spec.runtime is Devin && input.model != "" { station_sessions::devin_fusion_base(input.model) } else { input.model }
+  AcpRun::{runtime:runtime,label:station_drivers::runtime_label(spec.runtime),home:input.profile_home,asked:input.model,effort:input.effort,instructions:input.instructions,meta:meta,opening:opening,header:header,keeps:!(spec.runtime is Grok),secrets:secrets,agy_log:agy_log,agy_consumer:agy_consumer,agy_retry_experiments:false,devin_key:key,options:base_codec::json_null(),model:init_model,context:[0,0],devin_run:"",calls:0,last_call:"",windows:Map::new()}
 }
 
 // The key a Devin profile's sign-in left (devin.ts `devinKey`).
@@ -382,7 +385,13 @@ fn AcpRun::updated(self : AcpRun, kept : KeptTranscript, params : base_codec::Js
   if said == self.last_call { return }
   self.last_call = said
   self.calls = self.calls + 1
-  let run = prompt.slice(prompt.index_of(":")+1,prompt.length())
+  let run = if self.devin_run != "" {
+    self.devin_run
+  } else {
+    let r = prompt.slice(prompt.index_of(":") + 1, prompt.length())
+    self.devin_run = r
+    r
+  }
   let line = base_codec::json_obj([("type",base_codec::json_str("usage")),("run",base_codec::json_str(if self.calls == 1 { run } else { run + ":" + self.calls.to_string() })),("model",if self.model == "" { base_codec::json_null() } else { base_codec::json_str(self.model) }),("usage",counts),("calls",base_codec::json_int(1)),("context",base_codec::json_int(self.context[0])),("window",base_codec::json_int(self.context[1]))])
   kept.keep(base_codec::json_stringify(line))
 }

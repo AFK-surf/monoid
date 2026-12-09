@@ -24,7 +24,7 @@ fn wt_test_owner(d : String, told : Option[(Array[base_codec::Json]) -> Unit] = 
     told: told,
     connect_bots: Map::new(),
     projects_told: Map::new(),
-    failover: FailoverState::new(), chat_made: None,
+    failover: FailoverState::new(), chat_made: None, model_servers: ModelServersHub::new(),
     site_instructions: "",
     rooms: RoomUses::new(),
     inbox_changed: false,
@@ -205,14 +205,14 @@ test "keep_usage attributes quota to active turn profile even after sessions.pro
   let steer_r : Result[host_runtime::Mailbox[String], String] = host_runtime::Mailbox::new(2)
   let steer = match steer_r { Ok(m) => m; Err(e) => panic(e) }
   owner.active.set("chat:u1", Running::{
-    progress_post: false,
+    progress_post: false, progress_seq: 0L,
     pending: None,
     tried: ["cc"],
     profile: "cc",
     prompt: "",
     steerable: true,
     input: steer,
-    unread: false,
+    unread: false, unread_threads: Map::new(),
     held: Map::new(),
     next_held: 0,
     stop: host_runtime::CancelToken::new(),

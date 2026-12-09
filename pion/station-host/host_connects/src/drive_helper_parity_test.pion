@@ -111,5 +111,31 @@ test "parity(drive-helper): HTTP 403 permission reply wording, drive_root_view g
   let listed = helper_drive_list(backend, prot, project, false, p_after, hf, words)
   debug_assert(listed.is_ok(), "list succeeds immediately after grant")
 
+  // 5. DriveHttpState::attach_helper_with_home -> get_helper_files() shares live state and
+  // check_helper_watch_refusal (wired in resolve_drive_watch_dir) refuses protected roots with 403 permission
+  // while allowing non-protected roots.
+  let state = DriveHttpState::open(data, 1000000L)
+  debug_assert(state.get_helper_files().is_none(), "no helper before attach")
+  let dirty : Channel[Bool] = Channel::new(4)
+  let attached = state.attach_helper_with_home(home, helper, dirty)
+  let fetched = match state.get_helper_files() {
+    Some(f) => f
+    None => panic("get_helper_files must return Some after attach_helper_with_home")
+  }
+  match check_helper_watch_refusal(fetched, [], project, "") {
+    Err(rep) => {
+      debug_assert(rep.status == 403, "protected watch refusal status 403")
+      let j = match base_codec::json_parse(rep.body) { Ok(v) => v; Err(e) => panic(e) }
+      debug_assert(station_common::json_str_field(j, "code") == Some("permission"), "protected watch refusal code=permission")
+    }
+    Ok(()) => panic("protected folder watch must be refused")
+  }
+  debug_assert(check_helper_watch_refusal(fetched, [], base + "/unprotected", "").is_ok(), "unprotected folder watch allowed")
+  // Verify attached and fetched share live root state transitions.
+  let st_unknown = match base_codec::json_parse("{\"capture\":true,\"control\":true,\"files\":{\"documents\":\"unknown\"}}") { Ok(j) => j; Err(e) => panic(e) }
+  attached.sync_from_status(st_unknown, true)
+  let rv_shared = drive_root_view(project, helper_files=state.get_helper_files())
+  debug_assert(station_common::json_str_field(rv_shared, "state") == Some("unreadable"), "DriveHttpState::get_helper_files reflects shared grant state")
+
   helper_rm_tree(base)
 }

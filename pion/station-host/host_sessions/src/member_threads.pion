@@ -131,6 +131,7 @@ fn dev_inject(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, own
     text: said_of("text"), is_mention: !(base_codec::json_get(i,"addressed") is Some(Bool(false))),
     bind_runtime: field(prop(entry,"bind"),"runtime"), bind_profile: field(prop(entry,"bind"),"profile"), attachments: None, explicit_runtime: "", explicit_model: "", ack: None, files_json: "",
     quoted: "",
+    from_bot: false,
   }
   if handle_connect_inbound(Some(w),db,owner,ev) {
     match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () }

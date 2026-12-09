@@ -83,6 +83,18 @@ pub fn main(w : World) -> Int {
   if args.length() == 3 && args[1] == "copies-live" {
     match copies_live_all(w,args[2]) { Ok(_) => return 0; Err(e) => { io_eprintln(w,e); return 1 } }
   }
+  if args.length() == 3 && args[1] == "copies-heap-bounded" {
+    match copies_heap_bounded_only(w,args[2]) { Ok(_) => return 0; Err(e) => { io_eprintln(w,e); return 1 } }
+  }
+  if args.length() == 3 && args[1] == "cold-public-roundtrip" {
+    match cold_public_roundtrip(w,args[2]) { Ok(_) => return 0; Err(e) => { io_eprintln(w,e); return 1 } }
+  }
+  if args.length() == 4 && args[1] == "cold-public-pack" {
+    match cold_public_pack(w,args[2],args[3]) { Ok(_) => return 0; Err(e) => { io_eprintln(w,e); return 1 } }
+  }
+  if args.length() == 4 && args[1] == "cold-public-restore" {
+    match cold_public_restore(w,args[2],args[3]) { Ok(_) => return 0; Err(e) => { io_eprintln(w,e); return 1 } }
+  }
   if args.length() == 4 && args[1] == "retire" {
     match retirement(w,args[2],args[3]) { Ok(text) => { io_println(w,text); return 0 }; Err(e) => { io_eprintln(w,e); return 1 } }
   }

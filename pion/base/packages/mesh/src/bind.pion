@@ -68,6 +68,13 @@ fn entries_json(entries : Array[RelayEntry]) -> base_codec::Json {
   base_codec::json_arr(arr)
 }
 
+/// DSCP packet marking for `iroh.bind` (`client/shell/src/iroh_ops.rs` `mark_with_dscp`).
+pub enum DscpSetting {
+  Unchanged
+  Clear
+  Value(Int)
+}
+
 fn bind_k(
   sh : shell::Shell,
   relays : Array[String],
@@ -80,6 +87,7 @@ fn bind_k(
   relay_allowlist : Option[Array[String]] = None,
   allow_public_relays : Bool = false,
   dht : Bool = true,
+  dscp : DscpSetting = DscpSetting::Unchanged,
   backup_timing : Option[BackupTiming] = Some(BackupTiming::default()),
 ) -> Unit {
   let fields : Array[(String, base_codec::Json)] = [
@@ -89,6 +97,11 @@ fn bind_k(
   ]
   if !dht {
     fields.push(("dht", base_codec::json_bool(false)))
+  }
+  match dscp {
+    DscpSetting::Unchanged => ()
+    DscpSetting::Clear => fields.push(("dscp", base_codec::Json::Null))
+    DscpSetting::Value(v) => fields.push(("dscp", base_codec::json_int(v)))
   }
   match backup_timing {
     Some(bt) => {
@@ -198,6 +211,16 @@ pub fn Mesh::retune(
       fk,
     )
   })
+}
+
+/// Told its lookup or packet marking changed (`Options.dht` / `Options.dscp`): the main endpoint bound anew as they
+/// now say, the links on it closed (`mesh.ts` `relook`).
+pub fn Mesh::relook(self : Mesh) -> Unit {
+  if self.closed {
+    return
+  }
+  self.look_ver += 1
+  self.rehome("closed")
 }
 
 fn Mesh::rehome(self : Mesh, reason : String) -> Unit {

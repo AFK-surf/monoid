@@ -270,7 +270,7 @@ fn agy_oauth_token_path(home : String) -> String { home + "/agy/.gemini/antigrav
 
 // `agy -p /usage --output-format json` as profile `home`'s subscription login, ended once `agy_usage_stop_when` says
 // so or after `deadline_ms`.
-fn agy_usage_run(w : World, stop : host_runtime::CancelToken, home : String, deadline_ms : Int64) -> Option[(Int, String, String)] {
+fn agy_usage_run(w : World, stop : host_runtime::CancelToken, home : String, deadline_ms : Int64, cmd~ : String = "agy") -> Option[(Int, String, String)] {
   let env_set : Map[String, String] = Map::new()
   env_set.set("HOME", home + "/agy")
   env_set.set("ANTIGRAVITY_GEMINI_DIR", home + "/agy/.gemini")
@@ -278,17 +278,17 @@ fn agy_usage_run(w : World, stop : host_runtime::CancelToken, home : String, dea
   env_set.set("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "1")
   env_set.set("SSH_CLIENT", "127.0.0.1 0 0")
   let devnull = if station_sys::os_name() == "win32" { "NUL" } else { "/dev/null" }
-  run_status_cmd(w, stop, ["agy", "--log-file", devnull, "-p", "/usage", "--output-format", "json"], env_set, ["GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_GENAI_USE_VERTEXAI", "GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_CLOUD_PROJECT", "GOOGLE_CLOUD_LOCATION", "AGY_ADC_AUTH", "AGY_ACCOUNT", "SSH_CONNECTION"], home, stop_when=Some(agy_usage_stop_when), deadline_ms=deadline_ms)
+  run_status_cmd(w, stop, [cmd, "--log-file", devnull, "-p", "/usage", "--output-format", "json"], env_set, ["GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_GENAI_USE_VERTEXAI", "GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_CLOUD_PROJECT", "GOOGLE_CLOUD_LOCATION", "AGY_ADC_AUTH", "AGY_ACCOUNT", "SSH_CONNECTION"], home, stop_when=Some(agy_usage_stop_when), deadline_ms=deadline_ms)
 }
 
-fn agy_quota_probe(w : World, stop : host_runtime::CancelToken, home : String, direct : Bool, words : host_upkeep::Words, now : Int64) -> base_codec::Json {
+fn agy_quota_probe(w : World, stop : host_runtime::CancelToken, home : String, direct : Bool, words : host_upkeep::Words, now : Int64, cmd~ : String = "agy", deadline_ms~ : Int64 = 20000L) -> base_codec::Json {
   if !fs_exists(w, agy_oauth_token_path(home)) {
     let fs = make_quota("unavailable", [], Some(words.tr("station.quota.signInExpired", [])), now)
     fs.push(("signedOut", base_codec::json_bool(true)))
     return base_codec::json_obj(fs)
   }
   let _ = direct
-  match agy_usage_run(w, stop, home, 20000L) {
+  match agy_usage_run(w, stop, home, deadline_ms, cmd=cmd) {
     Some((_, stdout, stderr)) => agy_quota_of_output(stdout, stderr, words, now)
     None => {
       let fs = make_quota("unavailable", [], Some(words.tr("station.quota.unreachable", [])), now)
@@ -500,6 +500,31 @@ pub fn parse_kiro_quota(body : base_codec::Json, words : host_upkeep::Words, now
   let trial_limit = if trial_active { match num_of(prop(trial, "usageLimitWithPrecision")) { Some(n) => n; None => num_of(prop(trial, "usageLimit")).unwrap_or(0.0) } } else { 0.0 }
   let trial_used = if trial_active { match num_of(prop(trial, "currentUsageWithPrecision")) { Some(n) => n; None => num_of(prop(trial, "currentUsage")).unwrap_or(0.0) } } else { 0.0 }
   let trial_reset = if trial_active { quota_at(prop(trial, "freeTrialExpiry")) } else { None }
+  let mut bonus_limit = 0.0
+  let mut bonus_used = 0.0
+  let mut bonus_reset : Option[Int64] = None
+  match prop(item, "bonuses") {
+    Arr(bs) => {
+      for b in bs {
+        if station_common::ascii_lower(field(b, "status")) != "active" { continue }
+        let bl_one = num_of(prop(b, "usageLimit")).unwrap_or(0.0)
+        let bu_one = num_of(prop(b, "currentUsage")).unwrap_or(0.0)
+        if bl_one > 0.0 {
+          bonus_limit = bonus_limit + bl_one
+          bonus_used = bonus_used + (if bu_one > 0.0 { bu_one } else { 0.0 })
+          match quota_at(prop(b, "expiresAt")) {
+            Some(exp) => match bonus_reset {
+              None => bonus_reset = Some(exp)
+              Some(cur) if exp < cur => bonus_reset = Some(exp)
+              _ => ()
+            }
+            None => ()
+          }
+        }
+      }
+    }
+    _ => ()
+  }
   let windows : Array[base_codec::Json] = []
   let bl = match base_limit { Some(l) if l > 0.0 => l; _ => 0.0 }
   if bl > 0.0 {
@@ -508,9 +533,13 @@ pub fn parse_kiro_quota(body : base_codec::Json, words : host_upkeep::Words, now
   if trial_limit > 0.0 {
     windows.push(make_window("试用", "trial", "", quota_percent(base_codec::json_num(trial_used / trial_limit * 100.0)), trial_reset, None, "")) // non-ui: wire quota window label
   }
+  if windows.length() == 0 && bonus_limit > 0.0 {
+    let br = match bonus_reset { Some(t) => Some(t); None => resets_at }
+    windows.push(make_window("赠送", "bonus", "", quota_percent(base_codec::json_num(bonus_used / bonus_limit * 100.0)), br, None, "")) // non-ui: wire quota window label
+  }
   if windows.length() == 0 { return unavail() }
-  let total_limit = bl + trial_limit
-  let total_used = (if bl > 0.0 { base_used } else { 0.0 }) + trial_used
+  let total_limit = bl + trial_limit + bonus_limit
+  let total_used = (if bl > 0.0 { base_used } else { 0.0 }) + trial_used + bonus_used
   let remaining = if total_limit > total_used { total_limit - total_used } else { 0.0 }
   let overage = station_common::ascii_lower(field(prop(body, "overageConfiguration"), "overageStatus")) == "enabled"
   let fs = make_quota("ok", windows, None, now)
@@ -536,17 +565,19 @@ pub fn is_kiro_token_rejected(status : Int, text : String) -> Bool {
   false
 }
 
-fn kiro_quota_probe(w : World, stop : host_runtime::CancelToken, data : String, home : String, profile : base_codec::Json, words : host_upkeep::Words, now : Int64) -> base_codec::Json {
-  let _ = profile
-  let db_path = home + "/kiro/data/kiro-cli/data.sqlite3"
-  if !fs_exists(w, db_path) {
-    let fs = make_quota("unavailable", [], Some(words.tr("station.quota.signInExpired", [])), now)
-    fs.push(("signedOut", base_codec::json_bool(true)))
-    return base_codec::json_obj(fs)
-  }
+let KIRO_REFRESH_LEAD_MS : Int64 = 60000L
+
+enum KiroAuthRead {
+  KiroAuthOk(KiroAuth)
+  KiroAuthSignedOut
+  KiroAuthError
+}
+
+fn read_kiro_auth_from_db(w : World, db_path : String) -> KiroAuthRead {
+  if !fs_exists(w, db_path) { return KiroAuthSignedOut }
   let db = match sql_db::Db::attach(db_path, wait_ms=1000) {
     Ok(d) => d
-    Err(_) => return base_codec::json_obj(make_quota("unavailable", [], Some(words.tr("station.quota.unreachable", [])), now))
+    Err(_) => return KiroAuthError
   }
   let kv_rows : Array[(String, String)] = []
   match db.all("SELECT key, value FROM auth_kv WHERE key IN ('kirocli:social:token','kirocli:odic:token','codewhisperer:social:token','codewhisperer:odic:token','kirocli:odic:device-registration','codewhisperer:odic:device-registration')", []) {
@@ -564,28 +595,117 @@ fn kiro_quota_probe(w : World, stop : host_runtime::CancelToken, data : String, 
     _ => ""
   }
   db.close()
-  let auth = match kiro_auth_from_kv(kv_rows, state_prof) {
-    Some(a) => a
-    None => {
-      let fs = make_quota("unavailable", [], Some(words.tr("station.quota.signInExpired", [])), now)
-      fs.push(("signedOut", base_codec::json_bool(true)))
-      return base_codec::json_obj(fs)
+  match kiro_auth_from_kv(kv_rows, state_prof) {
+    Some(a) => KiroAuthOk(a)
+    None => KiroAuthSignedOut
+  }
+}
+
+// Runs `kiro-cli whoami --format json` once so `kiro-cli` refreshes an expired token under its own lock
+// (`station/src/accounts/kiro-quota.ts:290-309` `refreshViaKiroCli`). Only overrides `HOME` on macOS when
+// `<home>/kiro/mac-home` already exists (never creates `mac-home` during quota refresh). Returns `(ok, signed_out)`.
+fn refresh_via_kiro_cli(w : World, stop : host_runtime::CancelToken, home : String, deadline_ms~ : Int64 = 20000L, cmd~ : String = "kiro-cli", os_name~ : String = station_sys::os_name()) -> (Bool, Bool) {
+  let env_set : Map[String, String] = Map::new()
+  if station_drivers::is_macos_os(os_name) {
+    let mac_home = station_drivers::kiro_mac_auth_home(home, "/")
+    if station_sys::lstat_raw(mac_home).is_some() {
+      env_set.set("HOME", mac_home)
     }
   }
-  let url = kiro_quota_url(auth.region, auth.profile_arn, env_get(w, "STILLFAIL_KIRO_API").unwrap_or(""))
-  match profile_http_request(w, stop, data, "GET", url, [("authorization", "Bearer " + auth.access_token), ("accept", "application/json")], "", 15000) {
+  env_set.set("KIRO_HOME", home + "/kiro")
+  env_set.set("XDG_DATA_HOME", home + "/kiro/data")
+  env_set.set("KIRO_DATA_DIR", home + "/kiro/data/kiro-cli")
+  env_set.set("KIRO_NO_AUTO_UPDATE", "1")
+  env_set.set("KIRO_DISABLE_TELEMETRY", "1")
+  match run_status_cmd(w, stop, [cmd, "whoami", "--format", "json"], env_set, [], home, deadline_ms=deadline_ms) {
+    None => (false, false)
+    Some((code, stdout, stderr)) => {
+      let combined = station_common::ascii_lower(stdout + stderr)
+      let says_signed_out = combined.contains("not logged in") || combined.contains("not authenticated") || combined.contains("sign in")
+      if code == 0 {
+        let (logged, email) = kiro_whoami_in(stdout)
+        if !logged && (says_signed_out || stdout.contains("\"account\":null") || stdout.contains("\"account\": null")) {
+          return (false, true)
+        }
+        if logged && email != "" { kiro_note_account(home, email, "") }
+        return (true, false)
+      }
+      if says_signed_out { (false, true) } else { (false, false) }
+    }
+  }
+}
+
+fn kiro_quota_signed_out(words : host_upkeep::Words, now : Int64) -> base_codec::Json {
+  let fs = make_quota("unavailable", [], Some(words.tr("station.quota.signInExpired", [])), now)
+  fs.push(("signedOut", base_codec::json_bool(true)))
+  base_codec::json_obj(fs)
+}
+
+fn kiro_quota_probe(w : World, stop : host_runtime::CancelToken, data : String, home : String, profile : base_codec::Json, words : host_upkeep::Words, now : Int64, kiro_api_override~ : String = "", kiro_cmd~ : String = "kiro-cli") -> base_codec::Json {
+  let _ = profile
+  let _ = kiro_restore_if_idle(home)
+  let db_path = home + "/kiro/data/kiro-cli/data.sqlite3"
+  let mut auth = match read_kiro_auth_from_db(w, db_path) {
+    KiroAuthOk(a) => a
+    KiroAuthSignedOut => return kiro_quota_signed_out(words, now)
+    KiroAuthError => return quota_unanswered(words.tr("station.quota.unreachable", []), now)
+  }
+  let mut refreshed = false
+  let mut refresh_failed = false
+  match auth.expires_at {
+    Some(exp) if exp <= now + KIRO_REFRESH_LEAD_MS => {
+      let (ok, so) = refresh_via_kiro_cli(w, stop, home, cmd=kiro_cmd)
+      refreshed = true
+      match read_kiro_auth_from_db(w, db_path) {
+        KiroAuthOk(next) if next.access_token != auth.access_token => auth = next
+        KiroAuthError => return quota_unanswered(words.tr("station.quota.unreachable", []), now)
+        KiroAuthSignedOut => return kiro_quota_signed_out(words, now)
+        KiroAuthOk(_) => if !ok {
+          if so { return kiro_quota_signed_out(words, now) }
+          refresh_failed = true
+          if exp <= now { return quota_unanswered(words.tr("station.quota.unreachable", []), now) }
+        }
+      }
+    }
+    _ => ()
+  }
+  let api_base = if kiro_api_override != "" { kiro_api_override } else { env_get(w, "STILLFAIL_KIRO_API").unwrap_or("") }
+  let ask = fn(cur : KiroAuth) -> Result[(Int, String, String), String] {
+    let url = kiro_quota_url(cur.region, cur.profile_arn, api_base)
+    profile_http_request(w, stop, data, "GET", url, [("authorization", "Bearer " + cur.access_token), ("accept", "application/json")], "", 15000)
+  }
+  match ask(auth) {
     Ok((st, body, _)) if st >= 200 && st < 300 => match base_codec::json_parse(body) {
       Ok(j) => parse_kiro_quota(j, words, now)
       Err(_) => base_codec::json_obj(make_quota("unavailable", [], Some(words.tr("station.quota.planUnavailable", [])), now))
     }
     Ok((st, text, _)) => {
       if is_kiro_token_rejected(st, text) {
-        let fs = make_quota("unavailable", [], Some(words.tr("station.quota.signInExpired", [])), now)
-        fs.push(("signedOut", base_codec::json_bool(true)))
-        return base_codec::json_obj(fs)
+        if refreshed {
+          return if refresh_failed { quota_unanswered(words.tr("station.quota.unreachable", []), now) } else { kiro_quota_signed_out(words, now) }
+        }
+        let (ok, so) = refresh_via_kiro_cli(w, stop, home, cmd=kiro_cmd)
+        match read_kiro_auth_from_db(w, db_path) {
+          KiroAuthOk(next) if next.access_token != auth.access_token => match ask(next) {
+            Ok((st2, body2, _)) if st2 >= 200 && st2 < 300 => match base_codec::json_parse(body2) {
+              Ok(j) => return parse_kiro_quota(j, words, now)
+              Err(_) => return base_codec::json_obj(make_quota("unavailable", [], Some(words.tr("station.quota.planUnavailable", [])), now))
+            }
+            Ok((st2, text2, _)) => {
+              if is_kiro_token_rejected(st2, text2) { return kiro_quota_signed_out(words, now) }
+              return quota_refused_saying("Kiro ", st2, text2, words, now)
+            }
+            Err(_) => return quota_unanswered(words.tr("station.quota.unreachable", []), now)
+          }
+          KiroAuthError => return quota_unanswered(words.tr("station.quota.unreachable", []), now)
+          _ => {
+            if !ok && !so { return quota_unanswered(words.tr("station.quota.unreachable", []), now) }
+            return kiro_quota_signed_out(words, now)
+          }
+        }
       }
       quota_refused_saying("Kiro ", st, text, words, now)
     }
-    Err(_) => base_codec::json_obj(make_quota("unavailable", [], Some(words.tr("station.quota.unreachable", [])), now))
+    Err(_) => quota_unanswered(words.tr("station.quota.unreachable", []), now)
   }
 }

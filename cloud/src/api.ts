@@ -4,7 +4,7 @@
 // traces and notices). `api` returns null for paths it does not own. The
 // admin's console has its own, `adminApi`, which only the console's host
 // routes to (index.ts).
-import { ADMIN_KEY_FORMAT, accessConfigState, adminRouteScope, consoleAdmin, consoleAdminResult, isAdmin, isAllowedAdminAccount, logAdminDenied, redactAuditTarget, redactInviteCode, safeKeyPrefix, scopeSatisfies } from "./admin";
+import { ADMIN_KEY_FORMAT, accessConfigState, adminRouteScope, consoleAdmin, consoleAdminResult, isAdmin, isAllowedAdminAccount, logAdminDenied, parseAdminKeyScopes, redactAuditTarget, redactInviteCode, safeKeyPrefix, scopeSatisfies } from "./admin";
 import { revokeAppleToken, unsealAppleToken } from "./apple";
 import { bearerToken, clock, denied, digest, limited, readJson, readText, reply, verifyToken, type Claims } from "./auth";
 import { checkApiKeyRate, recordApiKeyFailure } from "./login";
@@ -18,7 +18,7 @@ import { cleanEmoji, cleanName, fail } from "./directory/types";
 import type { Env } from "./env";
 import { isLang, requestLang, tr, type Lang } from "./i18n.ts";
 import { mailConfigured, sendAdded } from "./mail";
-import type { AdminFeedback, AdminKeyScope, FeedbackStatus } from "./types";
+import type { AdminFeedback, AdminKeyScope, AdminKeyView, FeedbackStatus } from "./types";
 import { grantKeys, signCredential, signHubJwtWithSeed, signRelayToken, validKeyHex, verifyAnySignature, verifyKeySignature } from "./grants";
 import { changelog, changelogCacheSeconds, changelogFixesOf, serveChangelog, serveFixed } from "./changelog";
 import { serveModels } from "./models";
@@ -37,7 +37,7 @@ import { servePicture } from "./pictures";
 /** Directory errors travel over RPC as their code; this gives each its status. */
 const STATUS: Record<string, number> = {
   workspace_not_found: 404, member_not_found: 404, user_not_found: 404, station_not_found: 404, invitation_not_found: 404, enrollment_not_found: 404,
-  forbidden: 403, invitation_for_other_email: 403,
+  forbidden: 403, invitation_for_other_email: 403, handover_disabled: 403,
   already_member: 409, invalid_name: 400, invalid_emoji: 400, invalid_icon: 400, invalid_role: 400, invalid_email: 400, invalid_relay: 400, invalid_relays: 400, invalid_way: 400, last_relay: 409,
   last_owner: 409, sole_owner: 409, locked_workspace: 409, not_before_owner: 409, rig_enrollment: 409, station_enrollment: 409, station_in_others: 409, last_station: 409,
   too_many_workspaces: 429, too_many_invitations: 429, too_many_members: 429, too_many_stations: 429, too_many_rigs: 429,
@@ -868,6 +868,16 @@ type AdminActor = {
   key?: { id: string; name: string; prefix: string; scopes: AdminKeyScope[] };
 };
 
+/** Whether a Durable Object RPC error indicates the target DO revision does not implement `method` (version skew). */
+const isMissingRpcMethod = (error: unknown, method: string): boolean => {
+  if (!(error instanceof Error)) return false;
+  const msg = error.message;
+  return (
+    (error instanceof TypeError || error.name === "TypeError") &&
+    (msg.includes(`does not implement the method "${method}"`) || msg.includes(`${method} is not a function`))
+  );
+};
+
 export async function adminApi(request: Request, env: Env, path: string): Promise<Response> {
   const method = request.method;
   const claims = await account(bearerToken(request), env, request);
@@ -899,11 +909,46 @@ export async function adminApi(request: Request, env: Env, path: string): Promis
     if (path === "/v1/admin/keys/scoped" && input.scopes === undefined) {
       return reply({ error: "invalid_scopes" }, 400);
     }
+    const expectedScopes = parseAdminKeyScopes(input.scopes);
+    if (!expectedScopes) {
+      return reply({ error: "invalid_scopes" }, 400);
+    }
     let made: { name: string; prefix: string; scopes: AdminKeyScope[] } | undefined;
     const response = await directory(async () => {
-      const created = await dir.createAdminKey(claims.sub, claims.email, input.name, input.days, input.scopes);
-      made = { name: created.name, prefix: created.prefix, scopes: created.scopes };
-      return { ...created, origin: env.PUBLIC_ORIGIN, host: new URL(env.PUBLIC_ORIGIN).hostname };
+      let created: AdminKeyView & { key: string };
+      try {
+        // Call the scoped-only DO RPC so older Directory DOs fail closed with zero SQLite writes before inserting a row.
+        created = await dir.createScopedAdminKey(claims.sub, claims.email, input.name, input.days, expectedScopes);
+      } catch (error) {
+        if (isMissingRpcMethod(error, "createScopedAdminKey")) {
+          logAdminDenied({ path, method, status: 503, reason: "scopes_unavailable", actor: auditBy });
+          return reply({ error: "admin_scopes_unavailable" }, 503, { "retry-after": "5" });
+        }
+        throw error;
+      }
+      // Defense-in-depth: if a skewed/corrupted DO ever returned missing or mismatched scopes, revoke immediately
+      // and never silently swallow a revocation failure.
+      const granted = Array.isArray(created.scopes) ? parseAdminKeyScopes(created.scopes) : null;
+      if (!granted || granted.length !== expectedScopes.length || !granted.every((s, i) => s === expectedScopes[i])) {
+        let revokeFailed = false;
+        try {
+          await dir.revokeAdminKey(created.id, auditBy);
+        } catch (revokeError) {
+          revokeFailed = true;
+          console.error(`failed to revoke scope-mismatched admin key ${created.id}:`, revokeError);
+        }
+        logAdminDenied({
+          path,
+          method,
+          status: 503,
+          reason: revokeFailed ? "scopes_mismatch_revoke_failed" : "scopes_unavailable",
+          actor: auditBy,
+          key_prefix: created.prefix,
+        });
+        return reply({ error: "admin_scopes_unavailable" }, 503, { "retry-after": "5" });
+      }
+      made = { name: created.name, prefix: created.prefix, scopes: granted };
+      return { ...created, scopes: granted, origin: env.PUBLIC_ORIGIN, host: new URL(env.PUBLIC_ORIGIN).hostname };
     }, 201);
     const createdMeta = made as { name: string; prefix: string; scopes: AdminKeyScope[] } | undefined;
     if (response.ok && createdMeta) {
@@ -962,9 +1007,19 @@ export async function adminKeyApi(request: Request, env: Env, path: string, supp
     return reply({ error: "forbidden" }, 403);
   }
   const rule = adminRouteScope(method, path);
-  if (!rule || !scopeSatisfies(found.scopes, rule.allow)) {
+  if (!rule) {
     logAdminDenied({ path, method, status: 403, reason: "insufficient_scope", actor: auditBy, key_prefix: found.prefix });
-    return reply({ error: "insufficient_scope", required: rule?.required ?? "unknown" }, 403);
+    return reply({ error: "insufficient_scope", required: "unknown" }, 403);
+  }
+  // Fail closed under Worker/Directory version skew (e.g. a pre-scopes Directory DO returning `scopes: undefined`):
+  // never treat missing scopes as wildcard and never crash with TypeError; answer retryable 503 until DO rolls over.
+  if (!Array.isArray(found.scopes)) {
+    logAdminDenied({ path, method, status: 503, reason: "scopes_unavailable", actor: auditBy, key_prefix: found.prefix });
+    return reply({ error: "admin_scopes_unavailable" }, 503, { "retry-after": "5" });
+  }
+  if (!scopeSatisfies(found.scopes, rule.allow)) {
+    logAdminDenied({ path, method, status: 403, reason: "insufficient_scope", actor: auditBy, key_prefix: found.prefix });
+    return reply({ error: "insufficient_scope", required: rule.required }, 403);
   }
   return handleAdmin(request, env, path, {
     sub: found.created_by,
@@ -1003,7 +1058,7 @@ async function handleAdmin(request: Request, env: Env, path: string, actor: Admi
     let removed = false;
     const response = await directory(async () => {
       const done = await dir.removePending(input.email);
-      removed = done.removed;
+      removed = done.removed !== false;
       return { ok: true };
     });
     if (response.ok && removed) {

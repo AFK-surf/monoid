@@ -845,6 +845,8 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
   if first {
     // (the source the sheets show what they show of, said before one is put up: sheet.mbt)
     sheet_src.v = Some(src)
+    // (the source the list's filters are kept through: sfbase's projects.pion)
+    sfbase::list_scope_source(src)
     // (the library's words, the app's catalog's, and their language as the core's prefs say it, said before any page
     // of nodes is made: what one says on its first frame is its words in that language, not their keys or the device's
     // laid out and then said again; the old frame tells them each build, the same)
@@ -1195,10 +1197,12 @@ fn app_state_tree(root : view::View, src : sfbase::Source) -> Unit {
             Option::None => ""
           }
           let wide = !(sf::layout(v.window_w()) is sf::Layout::Small) || sf::native_able()
-          (ws, sfbase::app.nav.pages(), wide, sfbase::history_acts_ended())
+          let pages = sfbase::app.nav.pages()
+          let pub_sess = sfbase::spot_public_session(src, pages)
+          (ws, pages, wide, sfbase::history_acts_ended(), pub_sess)
         }, fn(said) {
-          let (ws, pages, wide, _) = said
-          sfbase::history_note(ws, wide && pages == [.Home])
+          let (ws, pages, wide, _, _) = said
+          sfbase::history_note(ws, wide && pages == [.Home], src=src)
         })
         // the first page's wait, at the moments its causes come (first_page_node)
         first_page_node(v, src)

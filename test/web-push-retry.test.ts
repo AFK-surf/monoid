@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { PushSubscriber } from "../web/src/mbui/push.ts";
+import { PUSH_RETRY_DELAYS_MS, PushSubscriber } from "../web/src/mbui/push.ts";
 
 const settled = () => new Promise<void>((done) => setImmediate(done));
 
@@ -82,4 +82,78 @@ test("not allowed to notify: nothing asked, nothing waiting", async () => {
   t.online();
   assert.equal(p.waiting, false);
   assert.equal(t.keys(), 0);
+});
+
+test("transient 503 while online retries with bounded backoff and recovers without reload", async () => {
+  const t = ways();
+  let nulls = 2;
+  const scheduled: { ms: number; fn: () => void; cancelled: boolean }[] = [];
+  const p = new PushSubscriber({
+    ...t.w,
+    key: async () => {
+      if (nulls > 0) {
+        nulls--;
+        return null;
+      }
+      return t.w.key();
+    },
+    schedule: (fn, ms) => {
+      const item = { ms, fn, cancelled: false };
+      scheduled.push(item);
+      return () => { item.cancelled = true; };
+    },
+  });
+  await p.subscribe();
+  assert.equal(p.waiting, true);
+  assert.equal(scheduled.length, 1);
+  assert.equal(scheduled[0]!.ms, PUSH_RETRY_DELAYS_MS[0]);
+
+  scheduled[0]!.fn();
+  await settled();
+  assert.equal(p.waiting, true);
+  assert.equal(scheduled.length, 2);
+  assert.equal(scheduled[1]!.ms, PUSH_RETRY_DELAYS_MS[1]);
+
+  scheduled[1]!.fn();
+  await settled();
+  assert.equal(p.waiting, false);
+  assert.equal(t.given.length, 1);
+  assert.equal(scheduled.length, 2, "no further retry scheduled after recovery");
+});
+
+test("bounded backoff stops after the configured delays and page visibility retries immediately", async () => {
+  const t = ways();
+  let visible: (() => void) | null = null;
+  let allowSuccess = false;
+  const scheduled: { ms: number; fn: () => void; cancelled: boolean }[] = [];
+  const p = new PushSubscriber({
+    ...t.w,
+    key: async () => allowSuccess ? t.w.key() : null,
+    onVisible: (fn) => { visible = fn; },
+    schedule: (fn, ms) => {
+      const item = { ms, fn, cancelled: false };
+      scheduled.push(item);
+      return () => { item.cancelled = true; };
+    },
+  });
+  await p.subscribe();
+  for (let i = 0; i < PUSH_RETRY_DELAYS_MS.length; i++) {
+    assert.equal(scheduled.length, i + 1);
+    assert.equal(scheduled[i]!.ms, PUSH_RETRY_DELAYS_MS[i]);
+    scheduled[i]!.fn();
+    await settled();
+  }
+  assert.equal(scheduled.length, PUSH_RETRY_DELAYS_MS.length, "automatic backoff is bounded");
+  assert.equal(p.waiting, true);
+
+  allowSuccess = true;
+  visible!();
+  await settled();
+  assert.equal(p.waiting, false);
+  assert.equal(t.given.length, 1);
+
+  const before = t.keys();
+  visible!();
+  await settled();
+  assert.equal(t.keys(), before, "visibility change with nothing waiting asks nothing");
 });

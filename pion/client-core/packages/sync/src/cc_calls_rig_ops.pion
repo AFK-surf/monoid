@@ -305,7 +305,7 @@ fn ClientCore::rig_person_k(self : ClientCore, f : RigFence, k : (Result[String,
         }
       }
     })
-  })
+  }, corroborate=true)
 }
 
 /// One cloud request of the account `f` was asked under through the host's executor (`env.cloud`): sent only while
@@ -449,7 +449,7 @@ fn ClientCore::rig_add_k(self : ClientCore, f : RigFence, name : String, k : (Re
       }
     }
     let path = "/v1/workspaces/" + present::encode_uri_component(f.ws) + "/rigs/enrollments"
-    self.rig_cloud_k(f, "POST", path, base_codec::json_obj([("name", base_codec::json_str(name))]), fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+    self.rig_cloud_k(f, "POST", path, base_codec::json_obj([("name", base_codec::json_str(name)), ("lang", base_codec::json_str(self.lang))]), fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
       let got = match r {
         Ok(m) => m
         Err(e) => {

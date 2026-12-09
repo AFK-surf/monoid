@@ -18,7 +18,7 @@ struct PendingOpening {
 
 let HUB_OPENINGS : Mutex[Map[Int64,PendingOpening]] = Mutex::new(Map::new())
 
-fn register_relay_opening(tid : Int64, session : String, ts : String, text : String, notice_json : String) -> Unit {
+pub fn register_relay_opening(tid : Int64, session : String, ts : String, text : String, notice_json : String) -> Unit {
   if tid <= 0L || ts == "" { return }
   HUB_OPENINGS.with_lock(fn(m : Map[Int64,PendingOpening]) -> Unit {
     m.set(tid, PendingOpening::{ session: session, ts: ts, text: text, notice_json: notice_json, claimed: false })
@@ -172,17 +172,18 @@ fn prepare_legacy_edits_for_fold(db_path : String, cancel : Option[host_runtime:
   res
 }
 
-fn turn_has_ended(db : sql_db::Db, turn_id : String) -> Bool {
-  if turn_id == "" { return false }
-  match db.first("SELECT ended_at FROM turns WHERE id=?1", [base_codec::json_str(turn_id)]) {
-    Ok(Some(r)) => !(sql_db::row_val(r, "ended_at") is Null)
-    _ => false
+fn turn_still_active(db : sql_db::Db, session : String, turn_id : String) -> Result[Bool, String] {
+  if turn_id == "" { return Ok(false) }
+  match db.first("SELECT 1 FROM turns WHERE id=?1 AND session_key=?2 AND ended_at IS NULL LIMIT 1", [base_codec::json_str(turn_id), base_codec::json_str(session)]) {
+    Ok(Some(_)) => Ok(true)
+    Ok(None) => Ok(false)
+    Err(e) => Err(e.message)
   }
 }
 
 /// Attempts to fold the relaying agent's first post into the station's opening message (`hub.openings`),
 /// preparing legacy edits off the sessions actor (cancellable before platform edit, non-cancellable after).
-fn fold_relay_opening(w : World, job : ConnectPostJob, pending : PendingOpening) -> Option[Result[String, String]] {
+fn fold_relay_opening(w : World, job : ConnectPostJob, pending : PendingOpening, require_pending_card : Bool = false) -> Option[Result[ConnectPostCommitted, String]] {
   let db_path = job.data + "/stillfail.db"
   let mut waited = false
   let mut found : Option[(Int64, String, String, String, base_codec::Json, base_codec::Json)] = None
@@ -191,7 +192,7 @@ fn fold_relay_opening(w : World, job : ConnectPostJob, pending : PendingOpening)
     attempts += 1
     let rdb = match sql_db::Db::attach(db_path, wait_ms=5000) {
       Ok(d) => d
-      Err(_) => { clear_relay_opening(job.existing_tid, pending.ts); return None }
+      Err(e) => { unclaim_relay_opening(job.existing_tid, pending.ts); return Some(Err(e.message)) }
     }
     let read_res = read_opening_message_if_ready(rdb, job.existing_tid, pending.ts)
     if read_res is OpeningRead::Ready(opt) {
@@ -206,10 +207,33 @@ fn fold_relay_opening(w : World, job : ConnectPostJob, pending : PendingOpening)
           return Some(Err("the conversation was archived while preparing its first message; restore it first"))
         }
       }
-      if job.kind != "" && turn_has_ended(rdb, job.turn_id) {
-        rdb.close()
-        clear_relay_opening(job.existing_tid, pending.ts)
-        return Some(Err("the turn ended before the message was posted; no message was posted"))
+      match connect_post_dest_still_open(rdb, job) {
+        Ok(true) => ()
+        Ok(false) => {
+          rdb.close()
+          unclaim_relay_opening(job.existing_tid, pending.ts)
+          return Some(Err("unknown chat"))
+        }
+        Err(e) => {
+          rdb.close()
+          unclaim_relay_opening(job.existing_tid, pending.ts)
+          return Some(Err(e))
+        }
+      }
+      if job.kind != "" {
+        match turn_still_active(rdb, job.session, job.turn_id) {
+          Ok(true) => ()
+          Ok(false) => {
+            rdb.close()
+            clear_relay_opening(job.existing_tid, pending.ts)
+            return Some(Err("the turn ended before the message was posted; no message was posted"))
+          }
+          Err(e) => {
+            rdb.close()
+            unclaim_relay_opening(job.existing_tid, pending.ts)
+            return Some(Err(e))
+          }
+        }
       }
       rdb.close()
       found = opt
@@ -267,13 +291,6 @@ fn fold_relay_opening(w : World, job : ConnectPostJob, pending : PendingOpening)
   }
   clear_relay_opening(job.existing_tid, pending.ts)
   if !edited_ok {
-    if job.kind != "" && job.turn_id != "" {
-      if let Ok(cdb) = sql_db::Db::attach(db_path, wait_ms=5000) {
-        let ended = turn_has_ended(cdb, job.turn_id)
-        cdb.close()
-        if ended { return Some(Err("the turn ended before the message was posted; no message was posted")) }
-      }
-    }
     return None
   }
   // Platform edit is already visible: finish preparing legacy edits and recording even through handover.
@@ -289,39 +306,19 @@ fn fold_relay_opening(w : World, job : ConnectPostJob, pending : PendingOpening)
   }
   let parsed_args = match base_codec::json_parse(job.args_str) { Ok(v) => v; Err(_) => base_codec::json_obj([]) }
   let now = clock_now_ms(w)
-  let db_res : Result[String, String] = match sql_db::Db::attach(db_path, wait_ms=5000) {
+  let db_res : Result[ConnectPostCommitted, String] = match sql_db::Db::attach(db_path, wait_ms=5000) {
     Err(e) => Err("The first message was updated on the platform, but could not be recorded here: " + e.message)
     Ok(wdb) => {
-      let tx_out = wdb.tx(fn(t : sql_db::Db) -> Result[String, sql_db::SqlError] {
+      let tx_out = with_turn_seq_tx(wdb, fn(t : sql_db::Db) -> Result[ConnectPostCommitted, sql_db::SqlError] {
         let orig_n = match edit_opening_in_tx(t, job.existing_tid, pending.ts, whole, notice_opt, now)? {
           Some(n) => n
           None => return Err(reject("opening message not found"))
         }
-        let mut suffix = if job.kind == "" { "." } else { ", and recorded state " + job.kind + "." }
-        if job.kind != "" && job.turn_id != "" {
-          let changed = t.run(
-            "UPDATE turns SET declared=?1,need=?2,wait_seconds=?3,wait_for=?4,wait_watch=?5,about_thread=?6,about_n=?7,about_ts=?8 WHERE id=?9 AND ended_at IS NULL",
-            [
-              base_codec::json_str(job.state),
-              base_codec::json_str(job.why),
-              prop(parsed_args, "seconds"),
-              prop(parsed_args, "for"),
-              prop(parsed_args, "watch"),
-              sql_db::int64_to_json(job.existing_tid),
-              sql_db::int64_to_json(orig_n),
-              base_codec::json_str(pending.ts),
-              base_codec::json_str(job.turn_id),
-            ],
-          )?
-          if changed == 0 {
-            suffix = " (the turn ended before its state was recorded)."
-          }
-        }
-        Ok("Posted to " + job.to + suffix)
+        connect_post_record_turn_state_in_tx(t, job, parsed_args, job.existing_tid, orig_n, pending.ts, job.to, false, require_pending_card=require_pending_card)
       })
       wdb.close()
       match tx_out {
-        Ok(s) => Ok(s)
+        Ok(c) => Ok(c)
         Err(e) => Err("The first message was updated on the platform, but could not be recorded here: " + e.message)
       }
     }

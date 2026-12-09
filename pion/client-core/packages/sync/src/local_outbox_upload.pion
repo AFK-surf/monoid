@@ -11,6 +11,7 @@ import "base_codec"
 import "crypto"
 import "effect"
 import "i18n"
+import "mesh"
 import "protocol"
 import "sql"
 import "views"
@@ -263,6 +264,14 @@ pub fn upload_source_of(bytes : Bytes) -> UploadSource {
   }
 }
 
+fn upload_headers(bulk : Bool) -> Array[(String, String)] {
+  if bulk {
+    [("content-type", "application/octet-stream"), (BULK_HEADER, "1")]
+  } else {
+    [("content-type", "application/octet-stream")]
+  }
+}
+
 /// File `src` sent up to a station as file `name`, a part at a time from what it has (`POST /uploads/parts?id=&name=
 /// &size=&offset=`, the same `key` each time it is tried: the station goes on from what it has of it), each part read
 /// of `src` only once the station said where it goes on from (`composer.ts` `#upload`'s loop: never a part ahead of
@@ -283,7 +292,7 @@ fn station_upload_k(
   stands~ : () -> Bool = fn() -> Bool { true },
 ) -> Unit {
   let size = src.size
-  let headers = [("content-type", "application/octet-stream")]
+  let headers = upload_headers(false)
   let answer = fn(ex : effect::Exit[HttpReply], ok : (HttpReply) -> Unit) -> Unit {
     match station_http_outcome(ex) {
       effect::Exit::Succeeded(r) =>
@@ -321,7 +330,7 @@ fn station_upload_k(
           k(UploadOut::Failed(0, "auth_stale".to_bytes()))
           return
         }
-        (transport.request_k)("POST", "/uploads?name=" + encode_uri_component(name), headers, bytes, fn(ex : effect::Exit[HttpReply]) -> Unit {
+        (transport.request_k)("POST", "/uploads?name=" + encode_uri_component(name), upload_headers(bytes.length() >= mesh::speed_min_bytes), bytes, fn(ex : effect::Exit[HttpReply]) -> Unit {
           fk(effect::Exit::Succeeded(()))
           answer(ex, fn(r : HttpReply) -> Unit {
             match base_codec::json_parse(bytes_to_str(r.body)) {
@@ -432,7 +441,7 @@ fn upload_part_send(u : UploadParts, have : Int, part : Bytes) -> Unit {
       k(UploadOut::Failed(0, "auth_stale".to_bytes()))
       return
     }
-    (u.transport.request_k)("POST", path, u.headers, part, fn(ex : effect::Exit[HttpReply]) -> Unit {
+    (u.transport.request_k)("POST", path, upload_headers(part.length() > 0), part, fn(ex : effect::Exit[HttpReply]) -> Unit {
       fk(effect::Exit::Succeeded(()))
       match station_http_outcome(ex) {
         effect::Exit::Succeeded(r) => if r.status == 404 || r.status == 405 {

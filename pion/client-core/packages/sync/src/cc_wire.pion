@@ -202,9 +202,31 @@ pub fn ClientCore::pending_wire_event_count(self : ClientCore) -> Int {
 
 /// Emit the authoritative `{"id": 0, "auth": {"conn": N, ...}}` handshake/boundary snapshot.
 pub fn ClientCore::emit_auth_handshake(self : ClientCore) -> String {
+  self.auth.mark_auth_handshake_sent()
   let json_text = base_codec::json_stringify(self.auth.handshake_json())
   self.emit_wire_out(json_text, is_handshake=true)
   json_text
+}
+
+/// Encode a call's outbound `Value` (progress) or final `Ok` / `Err` with the `WireOutGen` captured when
+/// the call began on a handshaked connection (`core.ts` `callGen`), popping the entry on completion.
+pub fn ClientCore::encode_call_event(
+  self : ClientCore,
+  ev : protocol::CoreEvent,
+) -> (String, Option[Bytes]) {
+  match ev {
+    protocol::CoreEvent::Value(id, _, _) =>
+    match self.peek_call_wire_gen(id) {
+      Some(g) => protocol::encode_sub_event_with_auth(ev, g)
+      None => protocol::encode_core_event(ev)
+    }
+    protocol::CoreEvent::Ok(id, _, _) | protocol::CoreEvent::Err(id, _) =>
+    match self.take_call_wire_gen(id) {
+      Some(g) => protocol::encode_sub_event_with_auth(ev, g)
+      None => protocol::encode_core_event(ev)
+    }
+    _ => protocol::encode_core_event(ev)
+  }
 }
 
 /// Encode any subscription `protocol::CoreEvent` with the single unified `WireOutGen` envelope
@@ -304,6 +326,7 @@ fn ClientCore::handle_auth_boundary(self : ClientCore, ev : AuthBoundaryEvent) -
       self.fence_station_observations(None)
       self.workspace_marks.clear()
       self.profiles_overview.clear()
+      self.clear_profile_rows_memos()
       self.drop_lock_drafts(None)
       self.station_presets_forget(None)
       self.station_memory_forget_kept(None)
@@ -319,6 +342,7 @@ fn ClientCore::handle_auth_boundary(self : ClientCore, ev : AuthBoundaryEvent) -
       if self.membership.has_pending_auth_confirm(ws) {
         self.workspace_marks.forget_workspace(ws, [])
         self.profiles_overview.forget_workspace(ws)
+        self.forget_profile_rows_workspace(ws)
         self.notices_drop_workspace(ws)
       }
       self.search_drop_workspace(ws)
@@ -469,6 +493,11 @@ pub fn ClientCore::handle_wire(self : ClientCore, json_text : String, bytes : Op
     }
     protocol::ParseRequestResult::Ok(req) => {
       self.note_call_auth(raw)
+      // (a model control asked anew is made anew: kept as it went out only while it is shown, `pick_kept`)
+      match req {
+        protocol::CoreRequest::Subscribe(_, t, _, _, _, _) if t.name == "pick" => self.pick_forget(protocol::topic_key(t))
+        _ => ()
+      }
       // (what a call says it was asked under, checked as it comes: `cc_call_auth.pion`)
       match req {
         protocol::CoreRequest::Call(id, call_name, params, _) => {
@@ -479,6 +508,10 @@ pub fn ClientCore::handle_wire(self : ClientCore, json_text : String, bytes : Op
             return if id > 0L { Some(protocol::encode_core_event(protocol::CoreEvent::Ok(id, base_codec::json_null(), None))) } else { None }
           }
           match self.verify_call_auth(call_name, params) {
+            Some(e) => return Some(protocol::encode_core_event(protocol::CoreEvent::Err(id, e)))
+            None => ()
+          }
+          match self.begin_call_wire_gen(id, call_name, params) {
             Some(e) => return Some(protocol::encode_core_event(protocol::CoreEvent::Err(id, e)))
             None => ()
           }
@@ -505,7 +538,7 @@ pub fn ClientCore::handle_wire(self : ClientCore, json_text : String, bytes : Op
               ev,
               protocol::WireOutGen::{ conn: self.auth.conn_seq(), auth_gen: None, vault_gen: None },
             ))
-            _ => Some(protocol::encode_core_event(ev))
+            _ => Some(self.encode_call_event(ev))
           }
         }
         None => None

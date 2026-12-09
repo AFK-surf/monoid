@@ -1,10 +1,14 @@
+import "codec"
+import "collections"
 import "dmath"
+import "settings"
 import "sf"
+import "sfbase"
 import "ui"
 
 // A station that only runs tasks (station_rig.mbt): its page in a whole station's place, at each width, with a finger
 // and with a mouse: whose it is and how it stands, its mode, its person's switch, the chats using it and asking for
-// it, its log; made a whole station again; another's, read only; a code compared in security mode; taken out.
+// it, its log; renamed by its person and the workspace's managers; made a whole station again; another's, read only; a code compared in security mode; taken out.
 
 ///|
 test "a station that only runs tasks, at each width and with either hand: its mode, whose it is, who uses it and who asks" {
@@ -133,4 +137,129 @@ test "its person takes it out of the workspace, asked first" {
   (match tap_words(t, "移出 workspace") { Ok(v) => v, Err(e) => panic((e).to_string()) })
   t.run_for(ui::move_most_ms)
   if !(t.find("谁可以使用") is Option::None) { panic("assertion failed at station_rig_wbtest.mbt:131: expected true") }
+}
+
+///|
+/// The made-up source with the viewer's role in the workspace `role`, what is asked of the core kept in `asked`, a
+/// rename refused where `refused` (the cloud's words); `stage`: a rename of build-box's as `doing` has it, "" none.
+fn rig_seen_as(role : String, asked : Array[(String, codec::Json)], refused? : Bool, stage? : String) -> (sfbase::Source) -> sfbase::Source {
+  let refused = match refused { Some(v) => v, None => false }
+  let stage = match stage { Some(v) => v, None => "" }
+  fn(base) {
+    sfbase::Source::{ ..base, topic_read: fn(name, params) {
+      let tp = base.topic(name, params).get().snapshot()
+      match tp.value {
+        Some(codec::Json::Object(m)) if name == "workspace" => {
+          let m2 = m.copy()
+          m2.set("role", codec::Json::String(role))
+          sfbase::Topic::{ ..tp, value: Some(codec::Json::Object(m2)) }
+        }
+        _ if name == "doing" && stage != "" => {
+          let item = settings::obj([("call", settings::str("workspace.renameStation")), ("stage", settings::str(stage)), ("error", settings::str("没有权限")), ("params", settings::obj([("workspace", settings::str("ws1")), ("station", settings::str("aa11"))]))])
+          sfbase::Topic::{ ..tp, value: Some(settings::obj([("doing", codec::Json::Array([item]))])) }
+        }
+        _ => tp
+      }
+    }, call: fn(name, params, done) {
+      asked.push((name, params))
+      if refused && name == "workspace.renameStation" {
+        done(Err(settings::obj([("code", settings::str("forbidden")), ("message", settings::str("你在此 workspace 中没有此权限"))])))
+      } else {
+        (base.call)(name, params, done)
+      }
+    } }
+  }
+}
+
+///|
+test "renamed by its person, a member alone or not, at each width and with either hand: its name asked with the one it has, the new one its page's (FB-124)" {
+  for case in page_cases {
+    let (w, platform) = case
+    for role in ["member", "owner"] {
+      let at = "\{dmath::format_double_shortest(w)} platform \{platform} \{role}"
+      let asked : Array[(String, codec::Json)] = []
+      let t = setting_tester(.Station("ws1/aa11"), w, platform=platform, mode="settings-station-tasks", over=rig_seen_as(role, asked))
+      t.click(.Button, label="重命名")
+      t.run_for(ui::move_most_ms)
+      if !(sf::presenting() && t.find("重命名") is Some(_)) { panic("not asked: " + at) }
+      let faults = t.audit()
+      if !(faults.is_empty()) { panic("its panel: " + at + ": " + faults.join(" | ")) }
+      t.clear()
+      t.type_text("Studio Rig")
+      t.enter()
+      t.run_for(ui::move_most_ms)
+      let made = collections::arr_filter(asked, fn(a) { a.0 == "workspace.renameStation" })
+      if !(made.length() == 1) { panic("asked once: " + at + " \{made.length()}") }
+      let p = Some(made[0].1)
+      if !(settings::text(p, "workspace") == "ws1" && settings::text(p, "station") == "aa11" && settings::text(p, "name") == "Studio Rig" && settings::text(p, "account") != "") { panic("what is asked: " + at) }
+      if !(t.find("Studio Rig") is Some(_) && t.find("build-box") is Option::None) { panic("its new name shown: " + at) }
+      let faults = t.audit()
+      if !(faults.is_empty()) { panic("its page: " + at + ": " + faults.join(" | ")) }
+    }
+  }
+}
+
+///|
+test "another's station that only runs tasks: renamed by the workspace's owners and admins, offline too; no such button for anyone else (FB-124)" {
+  for case in page_cases {
+    let (w, platform) = case
+    for role in ["owner", "admin", "member"] {
+      let at = "\{dmath::format_double_shortest(w)} platform \{platform} \{role}"
+      let asked : Array[(String, codec::Json)] = []
+      let t = setting_tester(.Station("ws1/bb22"), w, platform=platform, mode="settings-station-tasks-other", over=rig_seen_as(role, asked))
+      if !(t.find("所有者：陈 · 离线") is Some(_)) { panic("its page: " + at) }
+      if role == "member" {
+        if !(t.query(.Button, label="重命名") is Option::None) { panic("not theirs to rename: " + at) }
+        continue
+      }
+      t.click(.Button, label="重命名")
+      t.run_for(ui::move_most_ms)
+      if !(sf::presenting()) { panic("asked though it is offline: " + at) }
+      t.clear()
+      t.type_text("Studio Rig")
+      t.enter()
+      t.run_for(ui::move_most_ms)
+      if !(collections::arr_filter(asked, fn(a) { a.0 == "workspace.renameStation" && settings::text(Some(a.1), "station") == "bb22" }).length() == 1) { panic("asked once: " + at) }
+      if !(t.find("Studio Rig") is Some(_)) { panic("its new name shown: " + at) }
+    }
+  }
+}
+
+///|
+test "a rename the cloud refuses: its words said, its name as it was (FB-124)" {
+  let asked : Array[(String, codec::Json)] = []
+  let t = setting_tester(.Station("ws1/aa11"), 1280.0, mode="settings-station-tasks", over=rig_seen_as("member", asked, refused=true))
+  t.click(.Button, label="重命名")
+  t.run_for(ui::move_most_ms)
+  t.clear()
+  t.type_text("Studio Rig")
+  t.enter()
+  t.run_for(ui::move_most_ms)
+  if !(sfbase::toast_words().contains("你在此 workspace 中没有此权限")) { panic("why is not said: " + sfbase::toast_words()) }
+  if !(t.find("build-box") is Some(_) && t.find("Studio Rig") is Option::None) { panic("its name changed") }
+}
+
+///|
+test "a long name, its rename under way or failed: the pencil whole in the window at each width, pressed none while it goes (FB-124)" {
+  let long = "Studio Rig for nightly Linux release builds"
+  for case in [(320.0, 2), (390.0, 2), (390.0, 0), (720.0, 0), (1100.0, 2), (1280.0, 0)] {
+    let (w, platform) = case
+    for stage in ["", "running", "failed"] {
+      let at = "\{dmath::format_double_shortest(w)} platform \{platform} " + stage
+      let asked : Array[(String, codec::Json)] = []
+      let t = setting_tester(.Station("ws1/aa11"), w, platform=platform, mode="settings-station-tasks", over=rig_seen_as("member", asked, stage=stage), ready=fn() {
+        settings::fixture_call("workspace.renameStation", settings::obj([("station", settings::str("aa11")), ("name", settings::str(long))])) |> ignore
+      })
+      t.run_for(ui::move_most_ms)
+      let pencils = t.all(.Button, label="重命名")
+      if !(pencils.length() == 1) { panic("one pencil: " + at) }
+      let (x, y, bw, bh) = pencils[0].rect
+      if !(x + bw <= w - 8.0 && bw >= 32.0) { panic("off the edge or cut: " + at + " \{dmath::format_double_shortest(x)} \{dmath::format_double_shortest(bw)}") }
+      let faults = t.audit()
+      if !(faults.is_empty()) { panic(at + ": " + faults.join(" | ")) }
+      t.tap(x + bw / 2.0, y + bh / 2.0)
+      t.run_for(ui::move_most_ms)
+      if !(sf::presenting() == (stage != "running")) { panic("pressed: " + at) }
+    }
+  }
 }

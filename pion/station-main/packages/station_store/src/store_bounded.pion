@@ -108,6 +108,44 @@ pub fn ensure_job_ran_at_column(db : sql_db::Db) -> Result[Unit, sql_db::SqlErro
   Ok(())
 }
 
+/// O(1) column migration for `turns.state_seq` and `turns.progress_seq` on existing v13
+/// databases created by Node or earlier Pion releases (mirrors `ensure_job_ran_at_column`).
+pub fn ensure_turn_seq_columns(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+  let has_turns = match db.has_schema("table", "turns") {
+    Ok(v) => v
+    Err(e) => return Err(e)
+  }
+  if !has_turns {
+    return Ok(())
+  }
+  let rows = match db.all("SELECT name FROM pragma_table_info('turns') WHERE name IN ('state_seq', 'progress_seq')", []) {
+    Ok(rs) => rs
+    Err(e) => return Err(e)
+  }
+  let mut has_state_seq = false
+  let mut has_progress_seq = false
+  for i in 0..<rows.length() {
+    let name = row_str(rows[i], "name", "")
+    if name == "state_seq" { has_state_seq = true }
+    if name == "progress_seq" { has_progress_seq = true }
+  }
+  if !has_state_seq {
+    match db.exec("ALTER TABLE turns ADD COLUMN state_seq INTEGER") {
+      Ok(_) => ()
+      Err(e) if e.message.contains("duplicate column name") => ()
+      Err(e) => return Err(e)
+    }
+  }
+  if !has_progress_seq {
+    match db.exec("ALTER TABLE turns ADD COLUMN progress_seq INTEGER") {
+      Ok(_) => ()
+      Err(e) if e.message.contains("duplicate column name") => ()
+      Err(e) => return Err(e)
+    }
+  }
+  Ok(())
+}
+
 fn last_known_in_tx(t : sql_db::Db, thread_id : Int64) -> Result[Int64, sql_db::SqlError] {
   let tid_j = sql_db::int64_to_json(thread_id)
   let mut max_n : Option[Int64] = None

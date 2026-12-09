@@ -17,6 +17,7 @@ struct PendingHostAsk {
   ticket : Int64
   login_gen : Int64
   recheck : Bool
+  restricted : String
   ask : Option[host_mesh::MemberAsk]
 }
 
@@ -41,6 +42,8 @@ struct BorrowedRecovery {
   recheck_prior : Map[Int64, Int64]
   // FB-44: in-flight local subscription recheck `CheckAny` ticket (consumed by `ProfileDoor::done` `Checked`).
   local_recheck : Map[String, Int64]
+  // FB-68 / FB-98: host-side `share.status` async gate + borrower recheck dedup & restricted ask tracking.
+  lent_gate : LentHealthGate
 }
 
 fn BorrowedRecovery::new() -> BorrowedRecovery {
@@ -52,6 +55,7 @@ fn BorrowedRecovery::new() -> BorrowedRecovery {
     borrow_failed: Map::new(),
     recheck_prior: Map::new(),
     local_recheck: Map::new(),
+    lent_gate: LentHealthGate::new(),
   }
 }
 
@@ -72,7 +76,7 @@ fn ProfileDoor::submit_ask_job_with_id(self : ProfileDoor, req : PendingHostAsk)
     None => req.req_id
   }
   let ok = self.pool.submit(Job::Profile(ProfileJob::{
-    work: AskHost(req.id, req.as_check, req.ticket, req.login_gen, req.recheck),
+    work: AskHost(req.id, req.as_check, req.ticket, req.login_gen, req.recheck, req.restricted),
     data: self.data,
     stop: self.stop,
     box: self.box,
@@ -98,6 +102,8 @@ fn ProfileDoor::submit_ask_host_limited(
   ask : Option[host_mesh::MemberAsk],
   host_override~ : String = "",
   recheck_prior~ : Option[Int64] = None,
+  restricted~ : String = "",
+  allow_unrestrict~ : Bool = false,
 ) -> Bool {
   let (ticket, before) = if !as_check { self.tokens.begin_quota(id) } else { (0L, None) }
   let login_gen = self.tokens.login_generation_of(id)
@@ -115,10 +121,18 @@ fn ProfileDoor::submit_ask_host_limited(
     Some(p) if req_id != 0L => br.recheck_prior.set(req_id, p)
     _ => ()
   }
-  let req = PendingHostAsk::{ req_id: req_id, id: id, host: host, as_check: as_check, ticket: ticket, login_gen: login_gen, recheck: is_recheck, ask: ask }
+  if restricted != "" && req_id != 0L {
+    br.lent_gate.restricted_asks.set(req_id, restricted)
+  }
+  if allow_unrestrict && req_id != 0L {
+    br.lent_gate.allow_unrestrict.set(req_id, true)
+  }
+  let req = PendingHostAsk::{ req_id: req_id, id: id, host: host, as_check: as_check, ticket: ticket, login_gen: login_gen, recheck: is_recheck, restricted: restricted, ask: ask }
   if host == "" {
     if self.submit_ask_job_with_id(req) { return true }
     let _ = br.recheck_prior.remove(req_id)
+    let _ = br.lent_gate.restricted_asks.remove(req_id)
+    let _ = br.lent_gate.allow_unrestrict.remove(req_id)
     if !as_check { self.tokens.undo_quota(id, before) }
     return false
   }
@@ -134,6 +148,8 @@ fn ProfileDoor::submit_ask_host_limited(
     lane.running = lane.running + 1
     if self.submit_ask_job_with_id(req) { return true }
     let _ = br.recheck_prior.remove(req_id)
+    let _ = br.lent_gate.restricted_asks.remove(req_id)
+    let _ = br.lent_gate.allow_unrestrict.remove(req_id)
     lane.running = lane.running - 1
     if lane.running == 0 && lane.waiting.length() == 0 {
       let _ = br.lanes.remove(host)
@@ -175,6 +191,7 @@ fn ProfileDoor::release_borrowed_host_slot(self : ProfileDoor, token : Int64) ->
     lane.waiting.clear()
     for r in rest { lane.waiting.push(r) }
     if self.submit_ask_job_with_id(next) { return }
+    self.on_ask_host_dropped(next)
   }
   lane.running = if lane.running > 0 { lane.running - 1 } else { 0 }
   if lane.running == 0 {
@@ -251,6 +268,9 @@ fn ProfileDoor::apply_host_said_core(
   now_ms : Int64,
 ) -> Result[(Bool, base_codec::Json), (Int, String)] {
   self.release_borrowed_host_slot(token)
+  let _ = self.tokens.borrowed.lent_gate.rechecking_borrowed.remove(id)
+  let unrestrict = self.tokens.borrowed.lent_gate.allow_unrestrict.get(token).unwrap_or(false)
+  let _ = self.tokens.borrowed.lent_gate.allow_unrestrict.remove(token)
   if why != "" {
     let (prev_check, _) = status_of(db, id)
     let prev_ok = match prev_check { Some(c) => field(c, "state") == "ok"; None => false }
@@ -286,9 +306,19 @@ fn ProfileDoor::apply_host_said_core(
     }
     None => raw_check
   }
-  let quota = protect_borrowed_quota(db, id, raw_quota, !explicit)
+  let (prev_check, prev_quota) = status_of(db, id)
+  let quota = protect_borrowed_quota(db, id, raw_quota, !explicit && !unrestrict)
   match keep_check_and_quota_at(db, id, check, quota, now_ms) {
-    Ok(changed) => {
+    Ok(db_changed) => {
+      let check_changed = match check {
+        Some(c) => !same_check_ignoring_at(prev_check, c)
+        None => false
+      }
+      let quota_changed = match quota {
+        Some(q) => explicit || !same_profile_quota(prev_quota, q, prev_check, now_ms)
+        None => false
+      }
+      let changed = db_changed && (check_changed || quota_changed)
       let ans = if as_check {
         match check {
           Some(c) => c
@@ -317,6 +347,9 @@ fn ProfileDoor::handle_host_said(
   why : String,
 ) -> Bool {
   let ask = self.asker(token)
+  if self.apply_restricted_host_said(Some(w), db, token, id, text, why, clock_now_ms(w)) {
+    return true
+  }
   match self.tokens.borrowed.recheck_prior.get(token) {
     Some(prior_at) => {
       let _ = self.tokens.borrowed.recheck_prior.remove(token)
@@ -332,7 +365,7 @@ fn ProfileDoor::handle_host_said(
     None => ()
   }
   let offline_detail = if why != "" && ask.is_some() {
-    let host = borrowed_host_in_config(self.data, id)
+    let host = borrowed_host_name(Some(w), self.data, id)
     host_upkeep::config_lang(w, self.data).tr("station.share.hostOffline", [("host", host)])
   } else {
     ""

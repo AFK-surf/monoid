@@ -125,6 +125,10 @@ pub enum Route {
   Connect(String, String)
   Memories
   McpServers
+  /// The workspace's background jobs, watches and web services whatever their age (sfpages' jobs_page.pion).
+  Jobs
+  /// The person's own presets of the workspace, managed without a new chat (sfpages' presets_page.pion).
+  Presets
   Memory(String)
   MemoryDoc(String, String, Int)
   Usage
@@ -627,7 +631,7 @@ pub fn reset() -> Unit {
 /// Whether every frame makes `r`'s page once as nodes of the window's tree (narrow_made, pane_made, tape_made), as a page
 /// of the stack and as a place: its old view gone.
 pub fn made_once(r : Route) -> Bool {
-  (match r { .About | .Changelog | .Memories | .McpServers | .Memory(_) | .MemoryDoc(_, _, _) | .Archive | .Archiving | .StationArchiving(_) | .Backup | .StationBackup(_) | .StationMove(_) | .AutoDecisions | .Progress | .Usage | .UsagePrices(_) | .Shortcuts | .General | Route::Network | .Notifications | .AutoCompletion | .Permissions | .AutoPolicy(_) | .Appearance | .Experimental | .Projects | .Project(_) | .LocalStation | .Security | .SecurityOpen | .Workspace | .Vault | .VaultItems | .VaultItem(_, _) | .AdbShare(_) | .Plugins | .Plugin(_) | .WorkspacePluginView(_, _) | .KeptFiles | .KeptChat(_, _) | .Connects(_) | .Connect(_, _) | .Profile(_, _) | .NewProfile(_) | .Station(_) | .Me | .Fonts | .BarSettings | .Home | .Stations | .StationsOverview | .Hub | .Scheduling | .Profiles(_) | .ProfilesOverview | .ProfilesManage(_) | .ProfileAccount(_) => true, _ => false })
+  (match r { .About | .Changelog | .Memories | .McpServers | .Jobs | .Presets | .Memory(_) | .MemoryDoc(_, _, _) | .Archive | .Archiving | .StationArchiving(_) | .Backup | .StationBackup(_) | .StationMove(_) | .AutoDecisions | .Progress | .Usage | .UsagePrices(_) | .Shortcuts | .General | Route::Network | .Notifications | .AutoCompletion | .Permissions | .AutoPolicy(_) | .Appearance | .Experimental | .Projects | .Project(_) | .LocalStation | .Security | .SecurityOpen | .Workspace | .Vault | .VaultItems | .VaultItem(_, _) | .AdbShare(_) | .Plugins | .Plugin(_) | .WorkspacePluginView(_, _) | .KeptFiles | .KeptChat(_, _) | .Connects(_) | .Connect(_, _) | .Profile(_, _) | .NewProfile(_) | .Station(_) | .Me | .Fonts | .BarSettings | .Home | .Stations | .StationsOverview | .Hub | .Scheduling | .Profiles(_) | .ProfilesOverview | .ProfilesManage(_) | .ProfileAccount(_) => true, _ => false })
 }
 
 ///|
@@ -659,6 +663,8 @@ pub fn route_of(name : String) -> Option[Route] {
     "connects" => Some(.Connects(""))
     "memories" => Some(.Memories)
     "mcp" => Some(.McpServers)
+    "jobs" => Some(.Jobs)
+    "presets" => Some(.Presets)
     "usage" => Some(.Usage)
     "archive" => Some(.Archive)
     "decisions-settings" => Some(.AutoDecisions)

@@ -211,6 +211,45 @@ fn Batch3FakeDb::answer(self : Batch3FakeDb, op : String, args : base_codec::Jso
         ]))
       }
     }
+  } else if stmt.starts_with("SELECT s.station, s.thread, s.seq, s.at, s.text, s.id FROM said AS s WHERE s.station = ?1") {
+    let station = b3_p_str(p, 0)
+    let lim = b3_p_int(p, 5)
+    let want_null = stmt.contains("s.at IS NULL")
+    let has_tie = stmt.contains("s.id > ?")
+    let has_non_null_next = stmt.contains("(s.at, s.seq) < (?7, ?8)")
+    let has_null_next = want_null && stmt.contains("s.seq < ?7")
+    if !has_tie && !has_non_null_next && !has_null_next {
+      for i in 0..<self.said.length() {
+        if lim >= 0 && rows.length() >= lim {
+          break
+        }
+        let s = self.said[i]
+        if s.station != station { continue }
+        if want_null != s.at.is_none() { continue }
+        let at_j = match s.at { Some(t) => base_codec::json_int64(t); None => base_codec::json_null() }
+        rows.push(base_codec::json_arr([
+          base_codec::json_str(s.station),
+          base_codec::json_int(s.thread),
+          base_codec::json_int(s.seq),
+          at_j,
+          base_codec::json_str(s.text),
+          base_codec::json_int(i + 1),
+        ]))
+      }
+    }
+  } else if stmt == store::sql_hydrate_listed_messages() || stmt == store::sql_hydrate_picker_messages() {
+    let keys = match base_codec::json_parse(b3_p_str(p, 0)) { base_codec::JsonParseResult::Ok(base_codec::Json::Arr(ks)) => ks; _ => [] }
+    for idx in 0..<keys.length() {
+      rows.push(base_codec::json_arr([
+        base_codec::json_int(idx),
+        base_codec::json_str("chat1"),
+        base_codec::json_int(0),
+        base_codec::json_str("{}"),
+        base_codec::json_null(),
+        base_codec::json_null(),
+        base_codec::json_null(),
+      ]))
+    }
   } else if stmt == store::sql_chat_by_thread() {
     let st = b3_p_str(p, 0)
     let th = b3_p_int(p, 1)

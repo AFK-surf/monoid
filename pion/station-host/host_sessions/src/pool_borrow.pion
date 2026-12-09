@@ -87,6 +87,38 @@ fn resolve_pool_scope(
 }
 
 /// While borrowing outside `listed`, returns the session to `listed` once an enabled member fits `model`.
+fn session_cheap_to_leave(db : sql_db::Db, key : String, now_ms : Int64) -> Bool {
+  match station_store::compact_recently_compacted(db, key) {
+    Ok(true) => return true
+    _ => ()
+  }
+  let raw_calls = match station_store::last_contexts(db, key, 200) {
+    Ok(xs) => xs
+    Err(_) => return false
+  }
+  let calls : Array[station_drivers::ContextCall] = []
+  for item in raw_calls {
+    calls.push(station_drivers::ContextCall::{
+      turn: optional(field(item, "turn")),
+      profile: optional(field(item, "profile")),
+      model: optional(field(item, "model")),
+      context: station_store::json_i64(prop(item, "context")),
+    })
+  }
+  let points : Map[String, Int64] = Map::new()
+  // 7-day compaction points window (`station/src/sessions/accounts.ts:44` `COMPACTIONS_OVER_MS`).
+  let since = now_ms - 7L * 86400000L
+  match station_store::compaction_points(db, since) {
+    Ok(xs) => {
+      for pair in xs {
+        if pair.0 != "" && pair.1 > 0L { points.set(pair.0, pair.1) }
+      }
+    }
+    Err(_) => ()
+  }
+  station_drivers::cheap_to_leave(calls, points)
+}
+
 fn maybe_return_to_pool(
   w_opt : Option[World],
   db : sql_db::Db,
@@ -105,8 +137,17 @@ fn maybe_return_to_pool(
   if listed.length() == 0 || has_name(listed, prof_id) { return None }
   let (eff_listed, strict) = resolve_pool_scope(w_opt, cfg, owner.data, rt, model, listed, ws, home)
   if eff_listed.length() == 0 { return None }
+  let cur_billed = match failover_profile_config(w_opt, cfg, owner.data, prof_id, rt) {
+    Ok(p) => station_drivers::billed_per_use(p)
+    Err(_) => false
+  }
+  let has_existing_ctx = text_column(row, "runtime_session_id") != ""
   match select_profile_with_config(w_opt, db, owner, cfg, home, now_ms, rt, model, ws, eff_listed, [], strict) {
     Ok(back) if back.id != prof_id => {
+      let upgrading_to_paid = cur_billed && !station_drivers::billed_per_use(back)
+      if has_existing_ctx && !upgrading_to_paid && !session_cheap_to_leave(db, key, now_ms) {
+        return None
+      }
       let changed = db.run(
         "UPDATE sessions SET profile=?1, runtime_session_id=NULL WHERE key=?2 AND profile=?3 AND profile_pinned=0 AND archived_at IS NULL",
         [base_codec::json_str(back.id), base_codec::json_str(key), base_codec::json_str(prof_id)],

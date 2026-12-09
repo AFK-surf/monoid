@@ -20,8 +20,8 @@ test "parity(waiting-progress): mid-turn waiting timer steers open turn after ch
   let steer_r : Result[host_runtime::Mailbox[String], String] = host_runtime::Mailbox::new(8)
   let steer = match steer_r { Ok(m) => m; Err(e) => panic(e) }
   owner.active.set(key, Running::{
-    progress_post: false, pending: None, tried: [], profile: "cc", prompt: "", steerable: true,
-    input: steer, unread: false, held: Map::new(), next_held: 0,
+    progress_post: false, progress_seq: 0L, pending: None, tried: [], profile: "cc", prompt: "", steerable: true,
+    input: steer, unread: false, unread_threads: Map::new(), held: Map::new(), next_held: 0,
     stop: host_runtime::CancelToken::new(), turn: "turn-wp", thread_id: 1L, trigger_ts: "", opening: false,
   })
 
@@ -103,6 +103,62 @@ test "parity(waiting-progress): mid-turn waiting timer steers open turn after ch
   let decl_after_watch = match db.first("SELECT declared FROM turns WHERE id='turn-wp'", []) { Ok(Some(r)) => text_column(r, "declared"); _ => "err" }
   debug_assert(decl_after_watch == "", "declared must be cleared after watch-ended steer, got " + decl_after_watch)
   debug_assert(poll_mid_turn_waits(db, owner, 120000L) == 0, "no second steer after entry removed")
+
+  // 5. Mid-turn wait carries 10-minute silent progress reminder when silence >= 600s (`waiting-progress.test.ts:492-508`).
+  let wait_long = base_codec::json_obj([
+    ("kind", base_codec::json_str("waiting")),
+    ("seconds", base_codec::json_int(600)),
+    ("for", base_codec::json_str("long build")),
+  ])
+  let _ = post_state_at(db, owner, key, wait_long, false, 1000L, now_mono_ms=200000L)
+  debug_assert(poll_mid_turn_waits(db, owner, 801000L, home=fn() -> String { "ws1" }, now_wall_ms=602000L) == 1, "fires 600s mid-turn wait")
+  match steer.try_recv() {
+    Ok(Some(msg)) => {
+      debug_assert(msg.contains("waiting on work you started (600 seconds)"), "600s steer text: " + msg)
+      debug_assert(msg.contains("You have not posted in the chat for 10 minutes."), "carries 10m silent progress reminder: " + msg)
+    }
+    _ => panic("expected 600s mid-turn steer with silent progress reminder")
+  }
+
+  // 6. Mid-turn wait handover across restart (`waiting-progress.test.ts:139-182`):
+  // snapshot_mid_turn_waits -> left_running -> write_handover_file -> claim_handover_file -> restore_handed.
+  let data_dir = owner.data
+  debug_assert(station_sys::mkdir_p(data_dir + "/run"), "mkdir run")
+  let runners_dir = data_dir + "/run/runners"
+  debug_assert(station_sys::mkdir_p(runners_dir), "mkdir runners")
+  let rid = claude_runner(key)
+  let me = "{\"runner\":" + host_shim::pid().to_string() + "}"
+  debug_assert(station_sys::write_file_mode(runners_dir + "/" + rid + ".json", me.to_bytes(), 384, false), "seed runner file")
+  let _ = post_state_at(db, owner, key, wait_args, false, 1700000000000L, now_mono_ms=1000000L)
+  let snap_mid = snapshot_mid_turn_waits(data_dir, 1025000L)
+  match snap_mid.get(key) {
+    Some((left_ms, secs)) => debug_assert(left_ms == 35000L && secs == 60L, "midWaitingMs=35000, midWaitingSeconds=60")
+    None => panic("missing mid-turn snapshot")
+  }
+  let handed_turns_map : Map[String, String] = Map::new()
+  handed_turns_map.set(key, "turn-wp")
+  let exported = left_running(db, data_dir, 1700000025000L, [(key, rid, "")], handed_turns_map, now_mono=1025000L, waiting=Some(owner.waiting), mid_waiting=Some(snap_mid))
+  debug_assert(write_handover_file(data_dir + "/run", exported).is_ok(), "write handover.json")
+  cancel_mid_turn_wait(owner, key)
+  let (claimed, _said) = claim_handover_file(data_dir + "/run")
+  debug_assert(claimed.has_snapshot, "claimed handover snapshot")
+  match claimed.mid_waiting.get(key) {
+    Some((tid, left_ms, secs)) => debug_assert(tid == "turn-wp" && left_ms == 35000L && secs == 60L, "claimed midWaiting turn/ms/secs")
+    None => panic("claimed handover missing mid_waiting")
+  }
+  restore_handed(db, owner, claimed, 1700000025000L, 2000000L)
+  claimed.settle()
+  // Does not fire before remaining 35s elapses, fires right after.
+  debug_assert(poll_mid_turn_waits(db, owner, 2030000L) == 0, "does not fire before remaining 35s after handover")
+  debug_assert(poll_mid_turn_waits(db, owner, 2036000L) == 1, "fires remaining mid-turn wait after handover")
+  match steer.try_recv() {
+    Ok(Some(msg)) => debug_assert(msg.contains("waiting on work you started (60 seconds)"), "post-handover steer mentions 60s: " + msg)
+    _ => panic("expected post-handover mid-turn steer")
+  }
+  let _ = station_sys::unlink(runners_dir + "/" + rid + ".json")
+  let _ = station_sys::rmdir(runners_dir)
+  let _ = station_sys::rmdir(data_dir + "/run")
+  let _ = station_sys::rmdir(data_dir)
 
   db.close()
 }

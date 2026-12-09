@@ -127,10 +127,12 @@ struct ScreenSess {
   gamepad_mouse_set : signals::Signal[Option[Bool]]
   hold_menu_set : signals::Signal[Option[Bool]]
   auto_fit_set : signals::Signal[Option[Bool]]
+  browser_desktop_set : signals::Signal[Option[Bool]]
   mut fit_held : Bool
   mut fit_asked : Option[(Int, Int, Int)]
   mut fit_was : Option[(Int, Int)]
   mut fit : Option[(Double, Double, Double)]
+  mut asked_fit : Option[(Int, Int, Double)]
   mut call : Int
   mut acked : Double
   mut stream : Option[ui::Stream]
@@ -294,10 +296,12 @@ fn screen_sess(src : sfbase::Source, station : String, screen : String) -> Scree
         gamepad_mouse_set: signals::signal(Option::None),
         hold_menu_set: signals::signal(Option::None),
         auto_fit_set: signals::signal(Option::None),
+        browser_desktop_set: signals::signal(Option::None),
         fit_held: false,
         fit_asked: Option::None,
         fit_was: Option::None,
         fit: Option::None,
+        asked_fit: Option::None,
         call: 0,
         acked: -1.0,
         stream: Option::None,
@@ -411,9 +415,13 @@ fn ScreenSess::shown_told(self : ScreenSess) -> Unit {
   let now = self.part_shown()
   let size = self.frame_size()
   if now != self.part_was || size != self.size_was {
+    let size_changed = size != self.size_was
     self.part_was = now
     self.size_was = size
     self.part_told.set(self.part_told.untracked() + 1)
+    if size_changed && self.call != 0 {
+      self.route(self.route_seq)
+    }
   }
 }
 
@@ -794,6 +802,51 @@ fn ScreenSess::simulator(self : ScreenSess) -> Bool {
 }
 
 ///|
+/// Whether this session is a remote browser tab (trusts station `kind` once known, else `browser:` prefix).
+fn ScreenSess::is_browser(self : ScreenSess) -> Bool {
+  let kind = settings::text(self.state, "kind")
+  if kind != "" {
+    kind == "browser"
+  } else {
+    self.screen.starts_with("browser:")
+  }
+}
+
+///|
+/// Whether a remote browser tab on a touch device uses the desktop viewport ratio (1280×900) instead of fitting the
+/// stage (`prefs.screenBrowserDesktop == "on"`). Followed.
+fn ScreenSess::browser_desktop(self : ScreenSess) -> Bool {
+  if !sf::soft_keyboard() {
+    return false
+  }
+  match self.browser_desktop_set.get() {
+    Some(on) => on
+    Option::None => settings::text(self.src.topic("prefs", collections::ordered_map_new()).get().value, "screenBrowserDesktop") == "on"
+  }
+}
+
+///|
+/// 桌面比例 chosen for remote browser tabs on this device (`prefs.set screenBrowserDesktop`, "on" or null).
+fn browser_desktop_chosen(s : ScreenSess, on : Bool) -> Unit {
+  s.browser_desktop_set.set(Some(on))
+  if !s.is_active_principal() {
+    return
+  }
+  let p : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  p.set("screenBrowserDesktop", if on { codec::Json::String("on") } else { codec::Json::Null })
+  (s.src.call)("prefs.set", codec::Json::Object(p), sfbase::answer_unread)
+}
+
+///|
+/// Rounded viewport fit sent to the core (`screen.view` / `screen.bounds`), matching `round_half_up`.
+fn fit_rounded(fit : Option[(Double, Double, Double)]) -> Option[(Int, Int, Double)] {
+  match fit {
+    Some((w, h, scale)) if w > 0.0 && h > 0.0 && scale > 0.0 => Some((dmath::round_half_up(w).to_int(), dmath::round_half_up(h).to_int(), scale))
+    _ => Option::None
+  }
+}
+
+///|
 /// A finger drives it as a trackpad (it moves the pointer, a tap clicks where that points), or directly (a tap clicks
 /// where it is): as chosen here, else directly on a simulator (a touchscreen) or a page laid out for this device (`fit`:
 /// a tap is where it is, as in the device's own browser), else as this device keeps it (`prefs.screenTouch`).
@@ -801,7 +854,7 @@ fn ScreenSess::pad(self : ScreenSess, src : sfbase::Source) -> Bool {
   match self.pad_set.get() {
     Some(on) => on
     Option::None if self.simulator() => false
-    Option::None if self.fit is Some(_) && settings::text(self.state, "kind") == "browser" => false
+    Option::None if !self.browser_desktop() && self.fit is Some(_) && settings::text(self.state, "kind") == "browser" => false
     Option::None => settings::text(src.topic("prefs", collections::ordered_map_new()).get().value, "screenTouch") != "direct"
   }
 }
@@ -1001,9 +1054,11 @@ fn ScreenSess::open(self : ScreenSess, src : sfbase::Source) -> Unit {
   // Shown by the system's video layer (its frames tagged colours honoured, a wide-gamut screen's shown as wide): the
   // Mac's desktop sent in Display P3; the app's canvas (a faded or ended view's picture) has it converted to sRGB.
   if ui::stream_layers_here() { params.set("gamut", codec::Json::String("p3")) }
-  match self.fit {
+  let fit_now = fit_rounded(self.fit)
+  self.asked_fit = fit_now
+  match fit_now {
     Some((w, h, scale)) =>
-    params.set("fit", codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("width", codec::Json::Number(dmath::round_half_up(w), Option::None)), ("height", codec::Json::Number(dmath::round_half_up(h), Option::None)), ("scale", codec::Json::Number(scale, Option::None))]; collections::ordered_map_from_array(pairs) })))
+    params.set("fit", codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("width", codec::Json::Number(w.to_double(), Option::None)), ("height", codec::Json::Number(h.to_double(), Option::None)), ("scale", codec::Json::Number(scale, Option::None))]; collections::ordered_map_from_array(pairs) })))
     Option::None => ()
   }
   // not said until the person chooses: the core decides (only looking while another drives)
@@ -1066,12 +1121,15 @@ fn ScreenSess::asked_again(self : ScreenSess, src : sfbase::Source) -> Unit {
   let bitrate = screen_bitrate(src)
   let chroma444 = screen_decodes_444() && screen_chroma444(src)
   let (mw, mh) = self.bounds(quality)
+  let fit_now = fit_rounded(self.fit)
+  let fit_changed = self.is_browser() && fit_now != self.asked_fit
   if self.call == 0 ||
   (self.asked == quality &&
     self.asked_fps == fps &&
     self.asked_bitrate == bitrate &&
     self.asked_chroma444 == chroma444 &&
-    self.asked_bounds == (mw, mh)) {
+    self.asked_bounds == (mw, mh) &&
+    !fit_changed) {
     return
   }
   self.asked = quality
@@ -1081,6 +1139,14 @@ fn ScreenSess::asked_again(self : ScreenSess, src : sfbase::Source) -> Unit {
   self.asked_bounds = (mw, mh)
   let params : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("view", codec::Json::String(self.view)), ("maxWidth", codec::Json::Number(mw.to_double(), Option::None)), ("maxHeight", codec::Json::Number(mh.to_double(), Option::None))])
   asks_into(params, quality, fps, bitrate, chroma444)
+  if fit_changed {
+    self.asked_fit = fit_now
+    match fit_now {
+      Some((w, h, scale)) =>
+      params.set("fit", codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("width", codec::Json::Number(w.to_double(), Option::None)), ("height", codec::Json::Number(h.to_double(), Option::None)), ("scale", codec::Json::Number(scale, Option::None))]; collections::ordered_map_from_array(pairs) })))
+      Option::None => params.set("fit", codec::Json::Null)
+    }
+  }
   screen_tell(src, "screen.bounds", params)
 }
 
@@ -1122,8 +1188,8 @@ fn ScreenSess::control(self : ScreenSess, src : sfbase::Source, on : Bool) -> Un
 }
 
 ///|
-/// Input for the station (`screen.input`): only while this viewer drives it.
-fn ScreenSess::input(self : ScreenSess, src : sfbase::Source, input : codec::Json) -> Unit {
+/// Shared gate and dispatch for `screen.input`: drops silently when `on_err` is None, otherwise forwards refusal.
+fn ScreenSess::input_with(self : ScreenSess, src : sfbase::Source, input : codec::Json, on_err : Option[(codec::Json) -> Unit]) -> Unit {
   if !self.is_active_principal() {
     return
   }
@@ -1133,7 +1199,29 @@ fn ScreenSess::input(self : ScreenSess, src : sfbase::Source, input : codec::Jso
     return
   }
   // (its call: where the engine's shell drives the view itself, the input goes from there, as screen_ack's)
-  screen_tell(src, "screen.input", ({ let pairs : Array[(String, codec::Json)] = [("view", codec::Json::String(self.view)), ("input", input), ("call", codec::Json::Number(self.call.to_double(), Option::None))]; collections::ordered_map_from_array(pairs) }))
+  let params : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("view", codec::Json::String(self.view)), ("input", input), ("call", codec::Json::Number(self.call.to_double(), Option::None))])
+  match on_err {
+    Some(handle) =>
+    (src.call)("screen.input", codec::Json::Object(params), fn(res) {
+      match res {
+        Err(e) => handle(e)
+        Ok(_) => ()
+      }
+    })
+    Option::None => screen_tell(src, "screen.input", params)
+  }
+}
+
+///|
+/// Input for the station (`screen.input`): only while this viewer drives it.
+fn ScreenSess::input(self : ScreenSess, src : sfbase::Source, input : codec::Json) -> Unit {
+  self.input_with(src, input, Option::None)
+}
+
+///|
+/// Input for the station (`screen.input`) that reports refusal via `on_err` instead of discarding it silently.
+fn ScreenSess::input_or(self : ScreenSess, src : sfbase::Source, input : codec::Json, on_err : (codec::Json) -> Unit) -> Unit {
+  self.input_with(src, input, Some(on_err))
 }
 
 ///|

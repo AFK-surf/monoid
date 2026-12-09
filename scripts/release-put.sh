@@ -113,6 +113,7 @@ api_put() {
   return 0
 }
 md5_of() { if command -v md5sum > /dev/null; then md5sum "$1" | cut -d' ' -f1; else md5 -q "$1"; fi; }
+sha256_of() { if command -v sha256sum > /dev/null; then sha256sum "$1" | cut -d' ' -f1; else shasum -a 256 "$1" | cut -d' ' -f1; fi; }
 # put <name in the bucket> <file> <content type>, tried again twice when Cloudflare's API fails on the way.
 put() {
   for try in 1 2 3; do
@@ -235,12 +236,28 @@ case "${1:-}" in
     key="staged/$(date -u +%s)-${GITHUB_SHA:-$(git -C "$root" rev-parse HEAD)}/hand-$(od -An -N6 -tx1 /dev/urandom | tr -d ' \n').tar"
     # (COPYFILE_DISABLE: macOS's tar without its ._ files of each file's extended attributes)
     tar_=$(mktemp); (cd "$dir" && COPYFILE_DISABLE=1 tar -cf "$tar_" .)
+    if [ -n "${STILLFAIL_HAND_SHA256_OUT:-}" ]; then
+      sha256_of "$tar_" > "$STILLFAIL_HAND_SHA256_OUT"
+    fi
     put "$key" "$tar_" application/x-tar >&2; rm -f "$tar_"
     echo "$key"; exit 0 ;;
   --unhand)
     dir=$2; shift 2; mkdir -p "$dir"
+    if [ -n "${STILLFAIL_HAND_EXPECT_SHA256:-}" ]; then
+      [ "$#" -eq 1 ] || { echo "STILLFAIL_HAND_EXPECT_SHA256 requires exactly one handoff key" >&2; exit 1; }
+      case "$STILLFAIL_HAND_EXPECT_SHA256" in *[!0-9a-f]*|'') echo "invalid STILLFAIL_HAND_EXPECT_SHA256" >&2; exit 1 ;; esac
+      [ "${#STILLFAIL_HAND_EXPECT_SHA256}" -eq 64 ] || { echo "invalid STILLFAIL_HAND_EXPECT_SHA256 length" >&2; exit 1; }
+    fi
     for key in "$@"; do
-      tar_=$(mktemp); get "$key" "$tar_" || { echo "could not get $key back" >&2; exit 1; }
+      tar_=$(mktemp); get "$key" "$tar_" || { rm -f "$tar_"; echo "could not get $key back" >&2; exit 1; }
+      if [ -n "${STILLFAIL_HAND_EXPECT_SHA256:-}" ]; then
+        got_sha=$(sha256_of "$tar_")
+        if [ "$got_sha" != "$STILLFAIL_HAND_EXPECT_SHA256" ]; then
+          rm -f "$tar_"
+          echo "handoff digest mismatch for $key: got $got_sha, expected $STILLFAIL_HAND_EXPECT_SHA256" >&2
+          exit 1
+        fi
+      fi
       tar -xf "$tar_" -C "$dir"; rm -f "$tar_"; echo "got $key back"
     done
     exit 0 ;;

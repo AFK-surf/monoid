@@ -13,7 +13,12 @@ pub fn ConnectsHandle::capture_signin_state(self : ConnectsHandle, w : World, se
   let mut keys : Array[base_codec::Json] = []
   if tab.agent > 0 {
     if let Ok(Arr(cookies)) = farview_agent_json(w,tab.agent,tab.stop,FarviewAgentCommand::Cookies("get","")) { rows = cookies }
-    if let Ok(Arr(passkeys)) = farview_agent_json(w,tab.agent,tab.stop,FarviewAgentCommand::Passkeys("get","")) { keys = passkeys }
+    if farview_probe_passkeys(w,tab.agent,tab.stop)? {
+      match farview_agent_json(w,tab.agent,tab.stop,FarviewAgentCommand::Passkeys("get",""))? {
+        Arr(passkeys) => keys = passkeys
+        _ => return Err("Farview did not return its saved passkeys")
+      }
+    }
   } else {
     let read = chrome_cdp_call_on(w,tab.ws,tab.stop,"Storage.getCookies",base_codec::json_obj([input_word("browserContextId",tab.context)]))?
     rows = login_rows(read,"cookies")

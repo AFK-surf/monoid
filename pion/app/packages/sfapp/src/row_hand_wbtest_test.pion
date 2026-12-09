@@ -1,6 +1,8 @@
+import "codec"
 import "collections"
 import "dmath"
 import "sf"
+import "sfdesk"
 import "ui"
 
 // A finger's row in the chats' list as the hand has it: swiped across, what it uncovers (归档 on its ground); held for
@@ -71,6 +73,75 @@ test "a row swiped left past the line letting go archives at: what it uncovers i
   let ink = sf::theme().p.text
   if !(collections::arr_iter(row_band_rects(t, y)).any(fn(e) { (e.1).4 == ink && (e.1).0 + (e.1).2 >= 390.0 && (e.1).0 <= 390.0 - 199.0 })) { panic("assertion failed at row_hand_wbtest.mbt:73: the ink's ground past the row's end: \{repr_array(collections::arr_map(row_band_rects(t, y), fn(x) { repr_tuple([(x.0).to_string(), { let tup = x.1; repr_tuple([dmath::format_double_shortest(tup.0), dmath::format_double_shortest(tup.1), dmath::format_double_shortest(tup.2), dmath::format_double_shortest(tup.3), (tup.4).to_string()]) }]) }))}") }
   t.release(140.0, y)
+}
+
+///|
+test "a row swiped left past the line with 左滑归档对话 turned off: not taken, nothing archived; turned on again, archived (prefs swipeArchive, read as each swipe sets out)" {
+  let calls : Array[Made] = []
+  let said : Array[(String, codec::Json) -> Unit] = []
+  let t = wide_tester(calls, w=390.0, h=844.0, platform=2, before=fn(src) {
+    said.push(fn(name, params) { (src.call)(name, params, fn(_) { }) })
+  })
+  let set = fn(v : codec::Json) {
+    said[0]("prefs.set", codec::Json::Object(collections::ordered_map_from_array([("swipeArchive", v)])))
+    t.draw()
+  }
+  let title = "首页的列表改成按天分组"
+  let (x, y) = collections::opt_unwrap(t.find(title))
+  set(codec::Json::String("off"))
+  t.hold_drag(340.0, y, 140.0, y)
+  // (the row stays where it is: nothing uncovered at its end, the finger's move the list's)
+  let (x_off, _) = collections::opt_unwrap(t.find(title))
+  if !((x_off - x).abs() < 0.5) { panic("assertion failed: the row stays put while swipeArchive is off: \{dmath::format_double_shortest(x)} -> \{dmath::format_double_shortest(x_off)}") }
+  if t.find("归档") is Some(_) { panic("assertion failed: no 归档 uncovered while swipeArchive is off") }
+  t.release(140.0, y)
+  t.run_for(ui::move_most_ms)
+  if !(named(calls, "chat.archive").length() == 0) { panic("assertion failed: nothing archived while swipeArchive is off") }
+  // (turned on again: the same row, the same swipe, without the row made again)
+  set(codec::Json::Null)
+  let (_, y) = collections::opt_unwrap(t.find(title))
+  t.hold_drag(340.0, y, 140.0, y)
+  t.release(140.0, y)
+  t.run_for(ui::move_most_ms)
+  t.run_for(ui::move_most_ms)
+  if !(named(calls, "chat.archive").length() == 1) { panic("assertion failed: archived by its swipe once swipeArchive is on again: \{named(calls, "chat.archive").length()}") }
+}
+
+///|
+test "on a 720x840 touch tape, swiping left across a row with swipeArchive off moves to the chat page with 0 archives; with it on, archives once" {
+  let calls : Array[Made] = []
+  let said : Array[(String, codec::Json) -> Unit] = []
+  let t = wide_tester(calls, w=720.0, h=840.0, platform=2, before=fn(src) {
+    said.push(fn(name, params) { (src.call)(name, params, fn(_) { }) })
+  })
+  let set = fn(v : codec::Json) {
+    said[0]("prefs.set", codec::Json::Object(collections::ordered_map_from_array([("swipeArchive", v)])))
+    t.draw()
+  }
+  if !(sfdesk::wide.tape.get()) { panic("assertion failed: 720x840 uses the medium tape") }
+  if !(sfdesk::wide.tape_at.get() == sfdesk::TapePane::Side) { panic("assertion failed: starts on the sidebar pane") }
+  let title = "首页的列表改成按天分组"
+  let (x, y) = collections::opt_unwrap(t.find(title))
+  // (switch off: swiping left 200pt across the row lets the tape take the gesture and move to the chat page, 0 archives)
+  set(codec::Json::String("off"))
+  t.hold_drag(x + 80.0, y, x - 120.0, y)
+  t.release(x - 120.0, y)
+  t.run_for(ui::move_most_ms)
+  t.run_for(ui::move_most_ms)
+  if !(sfdesk::wide.tape_at.get() == sfdesk::TapePane::Page) { panic("assertion failed: tape moved to Page with swipeArchive off") }
+  if !(named(calls, "chat.archive").length() == 0) { panic("assertion failed: 0 archives when swipeArchive off: \{named(calls, "chat.archive").length()}") }
+  // (back on Side with switch on again: the same 200pt left drag on the row archives it once and keeps the tape on Side)
+  sfdesk::wide.tape_ask.set(Some(sfdesk::TapePane::Side))
+  t.run_for(ui::move_most_ms)
+  if !(sfdesk::wide.tape_at.get() == sfdesk::TapePane::Side) { panic("assertion failed: returned to Side pane") }
+  set(codec::Json::Null)
+  let (x2, y2) = collections::opt_unwrap(t.find(title))
+  t.hold_drag(x2 + 80.0, y2, x2 - 120.0, y2)
+  t.release(x2 - 120.0, y2)
+  t.run_for(ui::move_most_ms)
+  t.run_for(ui::move_most_ms)
+  if !(named(calls, "chat.archive").length() == 1) { panic("assertion failed: 1 archive when swipeArchive on: \{named(calls, "chat.archive").length()}") }
+  if !(sfdesk::wide.tape_at.get() == sfdesk::TapePane::Side) { panic("assertion failed: tape stayed on Side when row claimed the swipe") }
 }
 
 ///|

@@ -117,6 +117,7 @@ fn setting_made(p : view::View, src : sfbase::Source, route : settings::Route, w
     .Notifications => notify_node(p, core, here, on_back=core.pop, frame=frame, stint=fn() { 0 }, width=width)
     .AutoPolicy(st) => policy_node(p, core, here, st, on_back=core.pop, frame=frame, width=width)
     .General => general_node(p, core, on_back=core.pop, frame=frame, width=width)
+    .Network => network_node(p, core, on_back=core.pop, frame=frame, width=width)
     .Appearance => appearance_node(p, core, on_back=core.pop, frame=frame, width=width)
     .Experimental => experimental_node(p, core, on_back=core.pop, frame=frame, width=width)
     .Projects => projects_page_node(p, src, core, here(), on_back=core.pop, frame=frame, width=width)

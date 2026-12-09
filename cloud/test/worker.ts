@@ -190,6 +190,18 @@ export class Directory extends ProductionDirectory {
   seedConsole(admin: { sub: string; email: string }) {
     this.ctx.storage.transactionSync(() => seedConsole(this.ctx.storage.sql, nowSeconds(), admin));
   }
+  /** A workspace's lock chain as kept from before (a chain that moved while the cloud still took `moved`): its rows put as they were. */
+  plantLock(workspace: string, rows: { seq: number; hash: string; entry: string }[]) {
+    this.ctx.storage.transactionSync(() => {
+      this.ctx.storage.sql.exec("DELETE FROM lock_entries WHERE workspace = ?", workspace);
+      for (const r of rows) this.ctx.storage.sql.exec("INSERT INTO lock_entries (workspace, seq, hash, entry) VALUES (?, ?, ?, ?)", workspace, r.seq, r.hash, r.entry);
+    });
+  }
+  /** How many rows `workspace`'s lock keeps on its chain and aside. */
+  lockRowsFor(workspace: string) {
+    const count = (table: string) => Number(this.ctx.storage.sql.exec(`SELECT COUNT(*) AS n FROM ${table} WHERE workspace = ?`, workspace).one().n);
+    return { chain: count("lock_entries"), aside: count("lock_aside") };
+  }
   /** A member left while the Directory still kept their unused rig enrollment tokens. */
   leaveWithRigTokenFromBefore(workspace: string, sub: string) {
     this.ctx.storage.sql.exec("DELETE FROM members WHERE workspace = ? AND sub = ?", workspace, sub);
@@ -454,9 +466,57 @@ export class Directory extends ProductionDirectory {
   }
   #verifyAdminKeyCalls = 0;
   #verifyProvisionKeyCalls = 0;
+  #adminRpcSkew: "off" | "omit_scopes" | "missing_scoped_create" | "mismatch_scopes" | "mismatch_revoke_failed" | "omit_removed" = "off";
+  /** Simulates older Directory DO RPC shapes and missing methods to test Worker/DO version skew handling end-to-end. */
+  setAdminRpcSkew(mode: "off" | "omit_scopes" | "missing_scoped_create" | "mismatch_scopes" | "mismatch_revoke_failed" | "omit_removed") {
+    this.#adminRpcSkew = mode;
+  }
+  /** Direct SQLite row counts for `admin_keys` (total rows and active unrevoked/unexpired rows). */
+  adminKeyCounts() {
+    const now = nowSeconds();
+    const total = Number(this.ctx.storage.sql.exec("SELECT COUNT(*) AS n FROM admin_keys").one().n);
+    const active = Number(
+      this.ctx.storage.sql
+        .exec("SELECT COUNT(*) AS n FROM admin_keys WHERE revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?)", now)
+        .one().n,
+    );
+    return { total, active };
+  }
   override verifyAdminKey(keyHash: string) {
     this.#verifyAdminKeyCalls++;
-    return super.verifyAdminKey(keyHash);
+    const found = super.verifyAdminKey(keyHash);
+    if (found && this.#adminRpcSkew === "omit_scopes") {
+      const { scopes: _omitted, ...legacy } = found;
+      return legacy as typeof found;
+    }
+    return found;
+  }
+  override async createScopedAdminKey(sub: string, email: string, name: unknown, days: unknown, scopes: readonly import("../src/types").AdminKeyScope[]) {
+    if (this.#adminRpcSkew === "missing_scoped_create") {
+      throw new TypeError('The RPC receiver does not implement the method "createScopedAdminKey".');
+    }
+    const made = await super.createScopedAdminKey(sub, email, name, days, scopes);
+    if (this.#adminRpcSkew === "omit_scopes") {
+      const { scopes: _omitted, ...legacy } = made;
+      return legacy as typeof made;
+    }
+    if (this.#adminRpcSkew === "mismatch_scopes" || this.#adminRpcSkew === "mismatch_revoke_failed") {
+      return { ...made, scopes: ["*"] as typeof made.scopes };
+    }
+    return made;
+  }
+  override revokeAdminKey(id: unknown, auditBy?: string) {
+    if (this.#adminRpcSkew === "mismatch_revoke_failed") {
+      throw new Error("simulated revoke failure");
+    }
+    return super.revokeAdminKey(id, auditBy);
+  }
+  override removePending(email: unknown) {
+    const done = super.removePending(email);
+    if (this.#adminRpcSkew === "omit_removed") {
+      return { ok: true } as typeof done;
+    }
+    return done;
   }
   override verifyProvisionKey(keyHash: string) {
     this.#verifyProvisionKeyCalls++;

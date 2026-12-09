@@ -253,7 +253,7 @@ fn ClientCore::whole_file_attempt(self : ClientCore, a : WholeAttempt, again : B
       Ok(_) => ()
     }
     done(answer)
-  })
+  }, bulk=bulk)
 }
 
 /// What a part of the viewer's preview of a chat's image is (`requests.ts` `previewPart`): its type, the whole size, and
@@ -317,7 +317,7 @@ fn ClientCore::preview_part_k(
       None => offset + received[0]
     }
     k(Ok(PreviewHead::{ type_: reply_header(reply, "content-type").unwrap_or(""), total: total, version: header_int(reply, "stillfail-preview") }))
-  })
+  }, bulk=true)
 }
 
 /// A thumbnail kept here, answered `{type, held: true}` with its bytes (`calls.ts` `keptBeside`).

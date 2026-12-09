@@ -268,54 +268,94 @@ fn sh_walk_named(v : Option[base_codec::Json], name : String, tolerant : Bool) -
     }
     Some(Shape::Struct(fields, all_default)) =>
     match v {
-      Some(base_codec::Json::Obj(fs)) => {
-        let obj = base_codec::Json::Obj(fs)
-        // (serde reads the fields as the object has them, its keys sorted: a field there that does not fit, or holds a
-        // word not known, is said before one missing)
-        let keys : Array[String] = []
-        for i in 0..<fs.length() {
-          if !keys.contains(fs[i].0) {
-            keys.push(fs[i].0)
-          }
-        }
-        keys.sort()
-        let read : Array[(String, base_codec::Json)] = []
-        for i in 0..<keys.length() {
-          for j in 0..<fields.length() {
-            if fields[j].name == keys[i] {
-              match sh_walk(base_codec::json_get(obj, keys[i]), fields[j].ty, tolerant) {
-                Walked::Fits(y) => read.push((keys[i], y))
-                other => return other
-              }
-            }
-          }
-        }
-        let out : Array[(String, base_codec::Json)] = []
-        for i in 0..<fields.length() {
-          let f = fields[i]
-          let value = match base_codec::json_obj_get(read, f.name) {
-            Some(y) => y
-            None =>
-            if f.dflt || all_default {
-              sch_default(f.ty)
-            } else {
-              match f.ty {
-                SchTy::Opt(_) => base_codec::Json::Null
-                _ => return Walked::Wrong
-              }
-            }
-          }
-          match value {
-            base_codec::Json::Null => if f.skip_none { continue }
-            _ => ()
-          }
-          out.push((f.name, value))
-        }
-        Walked::Fits(base_codec::json_obj(out))
-      }
+      Some(base_codec::Json::Obj(fs)) => sh_walk_struct(fs, fields, all_default, tolerant)
       _ => Walked::Wrong
     }
   }
+}
+
+/// Where in `fields` the field named `key` is (`-1`: none), looked for first at `guess`, the place after the last one
+/// found: an object made in its shape's order (as every value the core shapes is) finds each field at once.
+fn sh_field_at(fields : Array[SchField], key : String, guess : Int) -> Int {
+  if guess < fields.length() && fields[guess].name == key {
+    return guess
+  }
+  for j in 0..<fields.length() {
+    if fields[j].name == key {
+      return j
+    }
+  }
+  -1
+}
+
+/// A struct's fields out of object `fs`. serde reads the fields as the object has them, its keys sorted: a field there
+/// that does not fit, or holds a word not known, is said before one missing, and of several the one whose key sorts
+/// first. A key again reads as its first (`json_get`); a key the struct does not have is left out. Each field's value
+/// is found in one pass over the object and walked once (a shape's field names are unique: `gen-pion-shapes.mjs`).
+fn sh_walk_struct(fs : Array[(String, base_codec::Json)], fields : Array[SchField], all_default : Bool, tolerant : Bool) -> Walked {
+  let nf = fields.length()
+  let found : Array[Option[base_codec::Json]] = Array::with_capacity(nf)
+  for _ in 0..<nf {
+    found.push(None)
+  }
+  let mut guess = 0
+  for i in 0..<fs.length() {
+    let (k, x) = fs[i]
+    let j = sh_field_at(fields, k, guess)
+    if j < 0 {
+      continue
+    }
+    guess = j + 1
+    if found[j].is_none() {
+      found[j] = Some(x)
+    }
+  }
+  // (every field there walked, in place; of those that do not fit, the one whose name sorts first is what the struct
+  // says)
+  let mut failed : Option[(String, Walked)] = None
+  for j in 0..<nf {
+    match found[j] {
+      None => ()
+      Some(x) =>
+      match sh_walk(Some(x), fields[j].ty, tolerant) {
+        Walked::Fits(y) => found[j] = Some(y)
+        other => {
+          found[j] = None
+          let name = fields[j].name
+          match failed {
+            Some((first, _)) if first < name => ()
+            _ => failed = Some((name, other))
+          }
+        }
+      }
+    }
+  }
+  match failed {
+    Some((_, other)) => return other
+    None => ()
+  }
+  let out : Array[(String, base_codec::Json)] = Array::with_capacity(nf)
+  for j in 0..<nf {
+    let f = fields[j]
+    let value = match found[j] {
+      Some(y) => y
+      None =>
+      if f.dflt || all_default {
+        sch_default(f.ty)
+      } else {
+        match f.ty {
+          SchTy::Opt(_) => base_codec::Json::Null
+          _ => return Walked::Wrong
+        }
+      }
+    }
+    match value {
+      base_codec::Json::Null => if f.skip_none { continue }
+      _ => ()
+    }
+    out.push((f.name, value))
+  }
+  Walked::Fits(base_codec::json_obj(out))
 }
 
 /// `conformTy`: `value` through shape `ty`, or none where it does not fit (an unknown word with nothing to leave out

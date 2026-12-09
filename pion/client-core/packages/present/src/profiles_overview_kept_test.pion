@@ -118,3 +118,74 @@ test "profiles overview: the workspace's stations said again make it again, of n
     panic("the stations said again: made of now")
   }
 }
+
+test "profiles overview exact hit returns physical_equal output and speed-only update reuses base pools" {
+  let now = 1800001200000L
+  let now_q = (now / 900000L).to_int()
+  let now_h = (now / 3600000L).to_int()
+  let memo = ProfilesOverviewMemo::new()
+  let claude = ov_test_item("c", "claude", "w/one", 40)
+  let codex = ov_test_item("x", "chatgpt", "w/two", 60)
+  let items = [claude, codex]
+  let make_pace = fn(id : String, model : String, output : Int) -> base_codec::Json {
+    let base = ov_test_pace(id, "0.5")
+    let sq = base_codec::json_arr([base_codec::json_obj([
+      ("at", base_codec::json_int(now_q)),
+      ("model", base_codec::json_str(model)),
+      ("output", base_codec::json_int(output)),
+      ("ms", base_codec::json_int(10000)),
+    ])])
+    let sh = base_codec::json_arr([base_codec::json_obj([
+      ("at", base_codec::json_int(now_h)),
+      ("model", base_codec::json_str(model)),
+      ("output", base_codec::json_int(output)),
+      ("ms", base_codec::json_int(10000)),
+    ])])
+    cj_with(cj_with(base, "speedQuarters", sq), "speedHours", sh)
+  }
+  let stations : Map[String, base_codec::Json] = Map::new()
+  stations.set("w/one", make_pace("c", "claude-opus-5-5", 1000))
+  stations.set("w/two", make_pace("x", "gpt-6-astra", 2000))
+  let pace = fn(st : String) -> base_codec::Json { stations.get(st).unwrap_or(base_codec::Json::Null) }
+  let first = memo.project("w", items, pace, now, 480, said="{\"rev\":1}")
+  let exact_hit = memo.project("w", items, pace, now + 10000L, 480, said="{\"rev\":1}")
+  if !physical_equal(exact_hit, first) {
+    panic("exact hit should return the exact cached output without rebuilding")
+  }
+  // Update only w/two speedQuarters while keeping its profiles node physically identical.
+  let p2 = stations.get("w/two").unwrap_or(base_codec::Json::Null)
+  let sq2 = base_codec::json_arr([base_codec::json_obj([
+    ("at", base_codec::json_int(now_q)),
+    ("model", base_codec::json_str("gpt-6-astra")),
+    ("output", base_codec::json_int(5000)),
+    ("ms", base_codec::json_int(10000)),
+  ])])
+  stations.set("w/two", cj_with(p2, "speedQuarters", sq2))
+  let speed_hit = memo.project("w", items, pace, now + 15000L, 480, said="{\"rev\":1}")
+  if !base_codec::json_eq(speed_hit, profiles_overview(items, pace, now + 15000L, 480)) {
+    panic("speed-only update differs from fresh calculation")
+  }
+  let pools0 = cj_arr(first, "pools")
+  let pools1 = cj_arr(speed_hit, "pools")
+  if !physical_equal(pools1[0], pools0[0]) || physical_equal(pools1[1], pools0[1]) {
+    panic("speed-only update should keep Claude pool physically identical and update Codex speed")
+  }
+}
+
+test "workspace_profiles overview_only matches full workspace_profiles for profiles_overview" {
+  let now = 1800001200000L
+  let ov1 = ov_test_json("{\"sharing\":true,\"profiles\":[{\"id\":\"c1\",\"name\":\"c1\",\"email\":\"a@example.com\",\"runtime\":\"claude\",\"enabled\":true,\"access\":{\"kind\":\"subscription\"},\"planText\":\"Max 20x\",\"checkTone\":\"red\",\"checkText\":\"Failed\",\"trouble\":{\"title\":\"Check failed\",\"action\":\"check\"},\"quota\":{\"state\":\"ok\",\"windows\":[{\"label\":\"每周\",\"kind\":\"weekly\",\"minutes\":10080,\"usedPercent\":50,\"resetsAt\":1800200000000}]}}]}")
+  let ov2 = ov_test_json("{\"sharing\":true,\"profiles\":[{\"id\":\"c2\",\"name\":\"c2\",\"email\":\"a@example.com\",\"runtime\":\"claude\",\"enabled\":true,\"access\":{\"kind\":\"subscription\"},\"planText\":\"Max 20x\",\"checkTone\":\"green\",\"checkText\":\"\",\"quota\":{\"state\":\"ok\",\"windows\":[{\"label\":\"每周\",\"kind\":\"weekly\",\"minutes\":10080,\"usedPercent\":35,\"resetsAt\":1800200000000},{\"label\":\"每周 · Fable\",\"scope\":\"Fable\",\"kind\":\"weekly\",\"minutes\":10080,\"usedPercent\":25,\"resetsAt\":1800200000000}]}},{\"id\":\"x1\",\"name\":\"x1\",\"email\":\"b@example.com\",\"runtime\":\"codex\",\"enabled\":true,\"access\":{\"kind\":\"subscription\"},\"planText\":\"Pro\",\"checkTone\":\"green\",\"checkText\":\"\",\"quota\":{\"state\":\"ok\",\"windows\":[{\"label\":\"每周\",\"kind\":\"weekly\",\"minutes\":10080,\"usedPercent\":70,\"resetsAt\":1800150000000}]}}]}")
+  let sts = [
+    ProfilesStation::{ station: "w/s1", id: "s1", name: "Alpha", online: true, joined: false, mode: "", unprotected: false, too_old: false, can_protect: false, overview: ov1 },
+    ProfilesStation::{ station: "w/s2", id: "s2", name: "Beta", online: true, joined: false, mode: "", unprotected: false, too_old: false, can_protect: false, overview: ov2 },
+  ]
+  let full_items = cj_arr(workspace_profiles(sts, "zh", ""), "items")
+  let light_items = cj_arr(workspace_profiles(sts, "zh", "", overview_only=true), "items")
+  let pace = fn(_st : String) -> base_codec::Json { base_codec::Json::Null }
+  let a = profiles_overview(full_items, pace, now, 480)
+  let b = profiles_overview(light_items, pace, now, 480)
+  if !base_codec::json_eq(a, b) {
+    panic("overview_only pools differ from full workspace_profiles")
+  }
+}

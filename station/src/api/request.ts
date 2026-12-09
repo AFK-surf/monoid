@@ -74,7 +74,15 @@ export const json = (status: number, text: string | Buffer): Answer => ({ status
 /// A refusal's answer, `{"error": message}`, with `errorCode` right after it when given one a client takes: a client from
 /// before reads `error` alone; a new one says the code in its own language, `error` its telemetry cause.
 export const error = (status: number, message: string, errorCode?: NoticeCode): Answer =>
-  json(status, JSON.stringify(errorCode !== undefined && takenCode(errorCode) ? { error: message, errorCode } : { error: message }));
+  json(status, JSON.stringify(refusalFields(message, errorCode)));
+
+/// A refusal's JSON members: `error`, then `errorCode` when given one a client takes (`takenCode`), then the rest in
+/// their order (a part's own `code`, `head`, …). What every refusal body with members beside `error` is made of.
+export const refusalFields = (message: string, errorCode: NoticeCode | undefined, rest: Record<string, unknown> = {}): Record<string, unknown> => ({
+  error: message,
+  ...(errorCode !== undefined && takenCode(errorCode) ? { errorCode } : {}),
+  ...rest,
+});
 
 /// Whether a code a site made is one a client takes (`validCode`); one it would not is dropped, its words still sent.
 /// Under `STILLFAIL_STRICT_CODES` (tests set it: test/setup-env.mjs) a dropped code is a bug stopped on: a key's

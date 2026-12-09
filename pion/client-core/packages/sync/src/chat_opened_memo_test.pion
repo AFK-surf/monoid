@@ -705,3 +705,68 @@ test "chat_opened_memo_cross_station_subchat_snapshot_refreshes_open_parent_page
     "open ws/a parent chat subscription must refresh on ws/b sub-chat update",
   )
 }
+
+test "chat_opened_memo_append_growth_queries_only_new_tail_and_matches_cold_rebuild" {
+  let (_, sim, core, _, _) = com_setup()
+  let st = "ws/a"
+  let now = 1_790_000_000_000L
+  let draw = DrawReads::new()
+  let opened : Array[base_codec::Json] = []
+  for i in 0..<60 {
+    opened.push(base_codec::json_obj([
+      ("station", base_codec::json_str("a")),
+      ("session", base_codec::json_str("sub-" + i.to_string())),
+      ("title", base_codec::json_str("子会话 " + i.to_string())),
+      ("led", base_codec::json_bool(true)),
+    ]))
+  }
+  let parent = com_parent_row(opened, 1, "m1", now)
+  let first = core.chat_opened(st, parent, "zh", draw=Some(draw))
+  com_must(first.length() == 60, "initial opened length == 60")
+  let kept_active = match com_opened_find(first, "sub-1") { Some(x) => x; None => panic("sub-1 missing") }
+  let kept_archived = match com_opened_find(first, "sub-20") { Some(x) => x; None => panic("sub-20 missing") }
+
+  // Append 1 new running active sub-chat (60 -> 61) and commit its row.
+  let new_sub = base_codec::json_obj([
+    ("id", base_codec::json_str("sub-60")),
+    ("session", base_codec::json_str("sub-60")),
+    ("thread", base_codec::json_int(160)),
+    ("title", base_codec::json_str("新增子会话 60")),
+    ("agents", base_codec::json_arr([com_agent("sub-60", true)])),
+    ("unread", base_codec::json_bool(false)),
+    ("mine", base_codec::json_bool(false)),
+    ("lastActiveAt", base_codec::json_int64(now + 5_000L)),
+  ])
+  let _ = core.events.apply_snapshot(base_codec::json_arr([new_sub]))
+  let grown_opened = opened.copy()
+  grown_opened.push(base_codec::json_obj([
+    ("station", base_codec::json_str("a")),
+    ("session", base_codec::json_str("sub-60")),
+    ("title", base_codec::json_str("子会话 60")),
+    ("led", base_codec::json_bool(true)),
+  ]))
+  let parent2 = com_parent_row(grown_opened, 2, "m2", now + 5_000L)
+
+  let ws_before = com_count_sql(sim, "FROM workspace")
+  let named_before = com_count_sql(sim, store::sql_chat_named_many())
+  let after = core.chat_opened(st, parent2, "zh", draw=Some(draw))
+  com_must(after.length() == 61, "grown opened length == 61")
+  com_must(com_count_sql(sim, "FROM workspace") == ws_before, "append growth on known station runs 0 workspace SQL")
+  com_must(com_count_sql(sim, store::sql_chat_named_many()) == named_before + 1, "append growth runs 1 targeted chat_named_many")
+  match com_opened_find(after, "sub-60") {
+    Some(x) => com_must(j_str(x, "title") == "新增子会话 60" && j_str(x, "mark") == "run", "new tail sub-60 hydrated")
+    None => panic("sub-60 missing after append")
+  }
+  match com_opened_find(after, "sub-1") {
+    Some(x) => com_must(physical_equal(x, kept_active), "untouched active sub-1 preserves exact Json ref across append")
+    None => panic("sub-1 missing after append")
+  }
+  match com_opened_find(after, "sub-20") {
+    Some(x) => com_must(physical_equal(x, kept_archived), "untouched archived sub-20 preserves exact Json ref across append")
+    None => panic("sub-20 missing after append")
+  }
+  // Verify exact parity against a cold rebuild.
+  core.opened_kept.clear()
+  let cold = core.chat_opened(st, parent2, "zh")
+  com_must(protocol::json_equal(base_codec::json_arr(after), base_codec::json_arr(cold)), "append fast-path matches cold rebuild byte-for-byte")
+}

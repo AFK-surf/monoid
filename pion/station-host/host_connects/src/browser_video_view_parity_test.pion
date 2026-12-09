@@ -76,6 +76,9 @@ fn bvv_frames_with_chunks(chunks : Array[Bytes]) -> DesktopFrames {
     asked: false,
     closed: false,
     released: false,
+    last_jpeg: Bytes::new(0),
+    last_ts: 0L,
+    lang: station_ops::Lang::En,
     audio: None,
     clipboard: None,
     cursor: DesktopCursor::new(false, false),
@@ -85,6 +88,7 @@ fn bvv_frames_with_chunks(chunks : Array[Bytes]) -> DesktopFrames {
     viewport: DesktopViewport::new(),
     pads: None,
     linux_keys: Map::new(),
+    x11_releaser: None,
     on_close: None,
   }
 }
@@ -322,4 +326,153 @@ test "parity(browser-view): screencast_base, BrowserJpegQuality 5s congestion / 
     Ok(())
   }).is_ok(), "original ok")
   debug_assert(peek_rate_none && orig_rate_none, "peek and original skip JPEG rate adaptation")
+}
+
+test "parity(browser-view): ScreenViews browser_fit tokens survive overlapping reopens and clear on desktop switch; chrome_screen_input sends hover move before down" {
+  // 1) Fit slot overlap & desktop switch semantics (mirrors TabView FitSlot test)
+  let views = ScreenViews::new()
+  let t1 = views.claim_browser_fit("T1")
+  let t2 = views.claim_browser_fit("T1")
+  debug_assert(t2 > t1, "monotonic fit tokens")
+  debug_assert(!views.release_browser_fit("T1", t1), "stale view close must not clear newer orientation fit")
+  debug_assert(views.clear_browser_fit("T1"), "desktop switch clears active fit")
+  debug_assert(!views.release_browser_fit("T1", t2), "old view close does not double-clear after desktop switch")
+  debug_assert(!views.clear_browser_fit("T1"), "no active fit left to clear")
+
+  // 2) chrome_screen_input dispatches synthetic hover mouseMoved(button=none, buttons=0) before mousePressed on direct-touch down,
+  //    and skips duplicate hover move when pointer is already at that coordinate.
+  let events : Array[(String, Double, Double, String, Int)] = []
+  let req = fn(method : String, params : Array[(String, base_codec::Json)]) -> Result[base_codec::Json, String] {
+    if method == "Input.dispatchMouseEvent" {
+      let obj = base_codec::json_obj(params)
+      events.push((
+        tab_string(obj, "type"),
+        member_num(obj, "x").unwrap_or(-1.0),
+        member_num(obj, "y").unwrap_or(-1.0),
+        tab_string(obj, "button"),
+        station_common::json_int_field(obj, "buttons").unwrap_or(-1),
+      ))
+    }
+    Ok(base_codec::json_obj([]))
+  }
+  let p0 = match chrome_screen_input(req, base_codec::json_obj([
+    ("t", base_codec::json_str("pointer")), ("kind", base_codec::json_str("down")),
+    ("x", base_codec::json_num(0.2)), ("y", base_codec::json_num(0.4)),
+    ("button", base_codec::json_int(0)), ("buttons", base_codec::json_int(1)),
+  ]), 1000, 500, None) { Ok(p) => p; Err(e) => panic(e) }
+  let p1 = match chrome_screen_input(req, base_codec::json_obj([
+    ("t", base_codec::json_str("pointer")), ("kind", base_codec::json_str("move")),
+    ("x", base_codec::json_num(0.6)), ("y", base_codec::json_num(0.4)),
+    ("button", base_codec::json_int(0)), ("buttons", base_codec::json_int(1)),
+  ]), 1000, 500, p0) { Ok(p) => p; Err(e) => panic(e) }
+  let p2 = match chrome_screen_input(req, base_codec::json_obj([
+    ("t", base_codec::json_str("pointer")), ("kind", base_codec::json_str("up")),
+    ("x", base_codec::json_num(0.6)), ("y", base_codec::json_num(0.4)),
+    ("button", base_codec::json_int(0)), ("buttons", base_codec::json_int(0)),
+  ]), 1000, 500, p1) { Ok(p) => p; Err(e) => panic(e) }
+  let p3 = match chrome_screen_input(req, base_codec::json_obj([
+    ("t", base_codec::json_str("pointer")), ("kind", base_codec::json_str("move")),
+    ("x", base_codec::json_num(0.3)), ("y", base_codec::json_num(0.5)),
+    ("button", base_codec::json_int(-1)), ("buttons", base_codec::json_int(0)),
+  ]), 1000, 500, p2) { Ok(p) => p; Err(e) => panic(e) }
+  let _ = match chrome_screen_input(req, base_codec::json_obj([
+    ("t", base_codec::json_str("pointer")), ("kind", base_codec::json_str("down")),
+    ("x", base_codec::json_num(0.3)), ("y", base_codec::json_num(0.5)),
+    ("button", base_codec::json_int(0)), ("buttons", base_codec::json_int(1)),
+  ]), 1000, 500, p3) { Ok(p) => p; Err(e) => panic(e) }
+  debug_assert(events.length() == 6, "expected 6 mouse events, got " + events.length().to_string())
+  debug_assert(events[0] == ("mouseMoved", 200.0, 200.0, "none", 0), "synthetic hover before down")
+  debug_assert(events[1] == ("mousePressed", 200.0, 200.0, "left", 1), "down")
+  debug_assert(events[2] == ("mouseMoved", 600.0, 200.0, "left", 1), "drag move")
+  debug_assert(events[3] == ("mouseReleased", 600.0, 200.0, "left", 0), "up with buttons=0")
+  debug_assert(events[4] == ("mouseMoved", 300.0, 250.0, "none", 0), "explicit hover move")
+  debug_assert(events[5] == ("mousePressed", 300.0, 250.0, "left", 1), "down at same coords skips duplicate hover")
+}
+
+test "parity(browser): screencast_base quality/fit matrix, TabView.rate JPEG fallback constraints, and Target.targetCrashed filtering" {
+  // 1) screencast_base matrix (station/test/browser.test.ts:1548-1565)
+  let def_j = browser_screencast_base(2560, 1800, false)
+  debug_assert(def_j.max_width == 1280 && def_j.max_height == 900 && def_j.quality == 82, "default JPEG cap")
+  let smooth_j = browser_screencast_base(2560, 1800, false, quality="smooth")
+  debug_assert(smooth_j.max_width == 960 && smooth_j.max_height == 675 && smooth_j.quality == 70, "smooth JPEG cap")
+  for q in ["hd", "qhd", "original"] {
+    let b = browser_screencast_base(2560, 1440, false, quality=q)
+    debug_assert(b.max_width == 2560 && b.max_height == 1440 && b.quality == 82, q + " opens up bounds")
+  }
+  let phone = Some(BrowserViewFit::{ width: 390, height: 844, scale: 3.0 })
+  let fit_def = browser_screencast_base(2560, 1800, false, fit=phone)
+  debug_assert(fit_def.max_width == 780 && fit_def.max_height == 1688 && fit_def.quality == 82, "phone fit caps scale at 2x")
+  let fit_smooth = browser_screencast_base(2560, 1800, false, quality="smooth", fit=phone)
+  debug_assert(fit_smooth.max_width == 780 && fit_smooth.max_height == 1688 && fit_smooth.quality == 70, "phone fit smooth quality=70")
+  let h264_smooth = browser_screencast_base(2560, 1800, true, quality="smooth")
+  debug_assert(h264_smooth.max_width == 1280 && h264_smooth.max_height == 900 && h264_smooth.quality == 88, "H.264 smooth cap")
+
+  // 2) TabView.rate constraints for original, peek, qhd, and closed view (browser.test.ts:1567-1631)
+  let jpg_b64 = base_codec::base64_encode(bvv_fake_jpeg(640, 480))
+  let captured_q : Array[Int] = []
+  let req = fn(method : String, params : Array[(String, base_codec::Json)]) -> Result[base_codec::Json, String] {
+    if method == "Page.getLayoutMetrics" {
+      return Ok(base_codec::json_obj([("cssVisualViewport", base_codec::json_obj([("clientWidth", base_codec::json_int(1280)), ("clientHeight", base_codec::json_int(900)), ("pageX", base_codec::json_int(0)), ("pageY", base_codec::json_int(0))]))]))
+    }
+    if method == "Runtime.evaluate" {
+      return Ok(base_codec::json_obj([("result", base_codec::json_obj([("value", base_codec::json_int(1))]))]))
+    }
+    if method == "Page.captureScreenshot" {
+      for kv in params {
+        if kv.0 == "quality" {
+          if let Num(n, _) = kv.1 { captured_q.push(n.to_int()) }
+        }
+      }
+      return Ok(base_codec::json_obj([("data", base_codec::json_str(jpg_b64))]))
+    }
+    Ok(base_codec::json_obj([]))
+  }
+  let src = BrowserViewOpen::{ ws: "", stop: host_runtime::CancelToken::new(), target: "T", title: "T", url: "https://example.com", owner: "", login_workspace: None, passkeys: None, frame_port: 0 }
+  let clip = chrome_clipboard(BrowserClipboard::new(), req)
+  let mic = chrome_mic_port(ChromeScreenMic::new("0000"), req, fn(_m, _p) { 1 })
+  let login = chrome_screen_login(ChromeScreenLogin::new(), req)
+  let pk = chrome_screen_passkeys(ChromeScreenPasskeys::new("0000"), false, fn(_r) { false }, req)
+
+  let smooth_doc = base_codec::json_obj([("maxWidth", base_codec::json_int(2560)), ("maxHeight", base_codec::json_int(1800)), ("quality", base_codec::json_str("smooth"))])
+  let qhd_doc = base_codec::json_obj([("maxWidth", base_codec::json_int(2560)), ("maxHeight", base_codec::json_int(1440)), ("quality", base_codec::json_str("qhd"))])
+  let mut qhd_has_rate = false
+  debug_assert(chrome_capture_frames(req, src, "browser:T", smooth_doc, None, false, clip, mic, login, pk, fn(cap : ScreenCapture) -> Result[Unit, String] {
+    let _ = (cap.next)(true, false)?
+    Ok(())
+  }).is_ok(), "smooth capture ok")
+  debug_assert(chrome_capture_frames(req, src, "browser:T", qhd_doc, None, false, clip, mic, login, pk, fn(cap : ScreenCapture) -> Result[Unit, String] {
+    qhd_has_rate = cap.rate.is_some()
+    let _ = (cap.next)(true, false)?
+    Ok(())
+  }).is_ok(), "qhd capture ok")
+  debug_assert(qhd_has_rate, "qhd enables gentle JPEG rate adaptation")
+  debug_assert(captured_q.length() == 2 && captured_q[0] == 70 && captured_q[1] == 82, "smooth starts at q=70, qhd starts at q=82")
+
+  let jq_closed = BrowserJpegQuality::new(JPEG_BASE_QUALITY)
+  debug_assert(!jq_closed.rate(300000, 5000L), "start severe congestion")
+  jq_closed.close()
+  debug_assert(!jq_closed.rate(300000, 15000L) && jq_closed.quality == 82, "closed view ignores rate updates")
+
+  // 3) Target.targetCrashed forwarded only for owned tab targets, dropped for non-tab targets (browser.test.ts:1633-1646)
+  let gate = Gate::new("ctx-1", GateHooks::{
+    context_of: fn(_ : String) -> Option[String] { None },
+    on_opened: fn(_ : String) -> Unit { () },
+    on_used: fn(_ : String, _ : Option[String]) -> Unit { () },
+    on_act: fn(_ : String, _ : String) -> Option[String] { None },
+  })
+  let created = "{\"method\":\"Target.targetCreated\",\"params\":{\"targetInfo\":{\"targetId\":\"A\",\"type\":\"page\",\"browserContextId\":\"ctx-1\",\"title\":\"x\",\"url\":\"https://example.com/\"}}}"
+  let p_created = gate.from_chrome(created)
+  debug_assert(p_created.down.length() == 1, "owned targetCreated forwarded")
+  let crashed_mine = "{\"method\":\"Target.targetCrashed\",\"params\":{\"targetId\":\"A\",\"status\":\"killed\",\"errorCode\":9}}"
+  let p_mine = gate.from_chrome(crashed_mine)
+  debug_assert(p_mine.down.length() == 1 && p_mine.down[0].contains("\"status\":\"killed\""), "owned tab targetCrashed forwarded with Chrome status")
+  let crashed_other = "{\"method\":\"Target.targetCrashed\",\"params\":{\"targetId\":\"W\",\"status\":\"crashed\",\"errorCode\":11}}"
+  let p_other = gate.from_chrome(crashed_other)
+  debug_assert(p_other.down.length() == 0, "non-tab/foreign targetCrashed dropped")
+  // 4) ChromeTargetNotice::of parses Target.targetCrashed (never silently None)
+  let crashed_doc = match base_codec::json_parse(crashed_mine) { Ok(v) => v; Err(_) => panic("parse crashed_mine") }
+  match ChromeTargetNotice::of(crashed_doc) {
+    Some(ChromeTargetCrashed(tid, st)) => debug_assert(tid == "A" && st == "killed", "ChromeTargetNotice::of parses targetCrashed")
+    _ => panic("ChromeTargetNotice::of must not drop Target.targetCrashed")
+  }
 }

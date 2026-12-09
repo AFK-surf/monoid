@@ -2528,94 +2528,6 @@ pub fn agy_lease_outlived(lease : CredentialLease, now_ms : Int64) -> Bool {
   credential_lease_needs_eviction(lease, now_ms, AGY_LENT_RENEW_MS)
 }
 
-/// Extract usable chat model IDs from Copilot SDK's `listModels()` array, GitHub Copilot's `/meta`
-/// catalog (`{ models: { data } }`), or `/models` (`{ data }`). Excludes policies other than `"enabled"`,
-/// `model_picker_enabled: false` (e.g. legacy `gpt-4` rejected as unavailable by the runtime),
-/// `supports.tool_calls: false`, and non-chat models; deduplicates preserving order.
-pub fn copilot_chat_models(body : base_codec::Json) -> Array[String] {
-  let (data, require_chat_type) = match body {
-    base_codec::Json::Arr(arr) => (arr, false)
-    _ => match base_codec::json_get(body, "models") {
-      Some(models_obj) => match json_get_arr(models_obj, "data") {
-        Some(arr) => (arr, true)
-        None => match json_get_arr(body, "data") {
-          Some(arr) => (arr, true)
-          None => return []
-        }
-      }
-      None => match json_get_arr(body, "data") {
-        Some(arr) => (arr, true)
-        None => return []
-      }
-    }
-  }
-  let out : Array[String] = []
-  for i in 0..<data.length() {
-    let m = data[i]
-    let id = match station_common::json_str_field(m, "id") {
-      Some(v) if v.length() > 0 => v
-      _ => continue
-    }
-    let policy_ok = match base_codec::json_get(m, "policy") {
-      None => true
-      Some(base_codec::Json::Null) => true
-      Some(pol) => opt_str_eq(station_common::json_str_field(pol, "state"), Some("enabled"))
-    }
-    if !policy_ok {
-      continue
-    }
-    let picker_ok = match base_codec::json_get(m, "model_picker_enabled") {
-      Some(base_codec::Json::Bool(false)) => false
-      _ => true
-    }
-    if !picker_ok {
-      continue
-    }
-    let cap_opt = base_codec::json_get(m, "capabilities")
-    let is_chat = match cap_opt {
-      Some(cap) => match station_common::json_str_field(cap, "type") {
-        Some(t) => t == "chat"
-        None => !require_chat_type
-      }
-      None => !require_chat_type
-    }
-    if !is_chat {
-      continue
-    }
-    let tools_ok = match cap_opt {
-      Some(cap) => match base_codec::json_get(cap, "supports") {
-        Some(sup) => {
-          let snake_ok = match base_codec::json_get(sup, "tool_calls") {
-            Some(base_codec::Json::Bool(false)) => false
-            _ => true
-          }
-          let camel_ok = match base_codec::json_get(sup, "toolCalls") {
-            Some(base_codec::Json::Bool(false)) => false
-            _ => true
-          }
-          snake_ok && camel_ok
-        }
-        None => true
-      }
-      None => true
-    }
-    if !tools_ok {
-      continue
-    }
-    let mut dup = false
-    for j in 0..<out.length() {
-      if out[j] == id {
-        dup = true
-        break
-      }
-    }
-    if !dup {
-      out.push(id)
-    }
-  }
-  out
-}
-
 fn acp_remove_call(calls : Array[String], id : String) -> Unit {
   let kept : Array[String] = []
   for i in 0..<calls.length() {
@@ -3495,39 +3407,6 @@ pub fn effective_profile_runtimes(p : Profile, disabled : Array[String]) -> Arra
     }
   }
   out
-}
-
-pub fn credential_lease_kind_to_str(k : CredentialLeaseKind) -> String {
-  match k {
-    CredentialLeaseKind::HotReloadable => "hot_reloadable"
-    CredentialLeaseKind::ProcessBound => "process_bound"
-    CredentialLeaseKind::External => "external"
-  }
-}
-
-pub fn hot_reloadable_credential_lease(
-  profile_id : String,
-  expires_at_ms : Option[Int64],
-  opened_at_ms : Option[Int64],
-) -> CredentialLease {
-  CredentialLease::{
-    profile_id: profile_id,
-    kind: CredentialLeaseKind::HotReloadable,
-    expires_at_ms: expires_at_ms,
-    opened_at_ms: opened_at_ms,
-  }
-}
-
-/// Between turns, whether a session's process must be evicted because its non-hot-reloadable credential lease
-/// is within `renew_margin_ms` of expiry (or has unknown expiry `0L` after crash adoption).
-pub fn credential_lease_needs_eviction(lease : CredentialLease, now_ms : Int64, renew_margin_ms : Int64) -> Bool {
-  if lease.is_hot_reloadable() {
-    return false
-  }
-  match lease.expires_at_ms {
-    None => false
-    Some(exp) => exp - now_ms < renew_margin_ms
-  }
 }
 
 test "instructions: session_instructions injects extra_instructions for CMFT Router/Worker" {

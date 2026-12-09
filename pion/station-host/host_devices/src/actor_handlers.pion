@@ -297,12 +297,13 @@ fn handle_command(
     DeviceCommand::AskStationUse(req, owner, reply) => {
       handle_ask_station_use(store, seq, now_secs, req, owner, "fixed", reply)
     }
-    DeviceCommand::AskStationUseForMcp(session, workspace, station, device, reason, timeout_kind, timeout_secs, resolved, reply) => {
-      handle_ask_station_use_for_mcp(store, rigs, rig_reqs, seq, now_secs, session, workspace, station, device, reason, timeout_kind, timeout_secs, resolved, reply)
+    DeviceCommand::AskStationUseForMcp(session, workspace, station, device, reason, timeout_kind, timeout_secs, resolved, delegate, reply) => {
+      handle_ask_station_use_for_mcp(store, rigs, rig_reqs, seq, now_secs, session, workspace, station, device, reason, timeout_kind, timeout_secs, resolved, delegate, reply)
     }
-    DeviceCommand::ReleaseStationUseMcp(session, rig_id_opt, device_opt, reply) => {
-      handle_release_station_use_mcp(store, rig_reqs, session, rig_id_opt, device_opt, reply)
+    DeviceCommand::ReleaseStationUseMcp(session, rig_id_opt, device_opt, target_station, req_id_opt, tell, reply) => {
+      handle_release_station_use_mcp(store, rig_reqs, session, rig_id_opt, device_opt, target_station, req_id_opt, tell, reply)
     }
+    DeviceCommand::AdoptDelegatedRigGrant(ws, raw_req, reply) => handle_adopt_delegated_rig_grant(store, rig_reqs, ws, raw_req, reply)
     DeviceCommand::DecideStationUse(dec_json, owner, reply) => {
       match rig_use_proto::StationUseDecision::from_json(dec_json) {
         Ok(dec) => handle_decide_station_use(cfg, store, rigs, rig_reqs, rig_mod, event_subs, now_ms, now_secs, dec, owner, reply)

@@ -312,10 +312,7 @@ test "the congestion controller as config.json's network says it" {
 }
 
 test "the protocols Node alone serves are told apart, as hex or as they are" {
-  for p in ["stillfail/station/1"] {
-    debug_assert(unserved_alpn(p) && unserved_alpn(base_codec::hex_encode(p.to_bytes())), p)
-  }
-  for p in ["stillfail/admin/1", "stillfail/http/1", "stillfail/station/2", "comma/tools/1", "stillfail/mesh-enrollment/1"] {
+  for p in ["stillfail/admin/1", "stillfail/http/1", "stillfail/station/2", "stillfail/station/1", "comma/tools/1", "stillfail/mesh-enrollment/1"] {
     debug_assert(!unserved_alpn(p) && !unserved_alpn(base_codec::hex_encode(p.to_bytes())), p)
   }
 }

@@ -250,10 +250,11 @@ test("notices.ts's own cases notice the same in Pion, in every language", async 
     { station: st, now: 7, rows: [failed] },
     { station: st, now: 8, rows: [theirs] },
   ], "changes");
-  // not mine, and a Slack thread: nothing
+  // not mine: nothing; a Slack thread: what waits on them, not what it finished
   n += await agree([
     { station: st, now: 1, rows: [] },
     { station: st, now: 2, rows: [{ ...row("block", 2, true, agent), mine: false }, { ...row("block", 2, true, agent), id: "other", connect: "ds" }] },
+    { station: st, now: 3, rows: [{ ...row(null, 3, true, agent), id: "other", connect: "ds" }] },
   ], "not mine");
   // each workspace of its own; a station out of sync forgotten
   n += await agree([

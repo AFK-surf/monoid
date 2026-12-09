@@ -939,13 +939,14 @@ fn append_remaining_tools(out : Array[ToolDecl]) -> Unit {
   out.push(
     make_tool_decl(
       "station_use",
-      "Ask to use a station of this workspace that only runs tasks (station_list says mode: \"tasks\" for it, whose it is and whether this chat may use it). A whole station needs no asking, nor one whose owner turned 免批准 on. A card in your chat says your reason; its owner (not necessarily your person) approves it for this chat, for a time, or refuses. It does not wait: you are told here when it is decided, and only a grant counts, not a yes in the chat. Once granted, use it as any station, by name, until the grant ends: what this chat runs there is stopped then. Skill stillfail-jobs (Another station) says more.", // non-ui: tool schema for agents
+      "Ask to use a tasks-only station (station_list says mode: \"tasks\"). Whole or 免批准 stations need no asking. A card goes to its owner to approve for a time or refuse; you are told when decided (only a grant counts, not a yes in the chat). Once granted, use it by name until the grant ends: what this chat runs there is stopped then. See skill stillfail-jobs.", // non-ui: tool schema for agents
       s_obj(
         [
-          ("station", s_str("The tasks-only station: its name from station_list (any case), or its id.")),
-          ("reason", s_str("What you will run there and why (shown on the card to its owner).")),
-          ("timeout", timeout_prop("How long the grant should last (the owner may choose another): idle (ends once this chat has not used that station that long) or fixed, in whole minutes from 1 minute to 30 days. Default: idle, 1 hour.", false)),
-          ("done", s_bool("Hand it back: end this chat's grant of it (or its request still pending). With no station named, every one this chat holds.")),
+          ("station", s_str("Tasks-only station name from station_list (any case) or id.")),
+          ("reason", s_str("What you will run there and why (shown on card).")),
+          ("timeout", timeout_prop("idle or fixed, whole minutes 1 min to 30 d. Default: idle, 1 h.", false)),
+          ("done", s_bool("Hand it back: end grant or pending request (omit station for all).")),
+          ("chat", s_str("Direct child chat you opened (link, key, or session id): ask or hand back for it.")),
         ],
         [],
       ),

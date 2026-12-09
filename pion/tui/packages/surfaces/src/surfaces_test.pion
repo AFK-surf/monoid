@@ -383,7 +383,7 @@ fn settings_samples(settings : Settings) -> Unit {
   }
 }
 
-test "all 57 settings routes and 18 page bindings match the manifest at both sizes" {
+test "all 59 settings routes and 18 page bindings match the manifest at both sizes" {
   let cases = page_cases()
   let manifest = parity_manifest::entries()
   let dimensions = [(140, 42), (80, 24)]
@@ -435,7 +435,7 @@ test "all 57 settings routes and 18 page bindings match the manifest at both siz
       }
     }
   }
-  require(pages == 18 && route_count == 57, "manifest size changed: update the surfaces binding and route list")
+  require(pages == 18 && route_count == 59, "manifest size changed: update the surfaces binding and route list")
 }
 
 test "file peek reissues a numbered line and renders Core ink for CJK text" {
@@ -589,6 +589,29 @@ test "exact integers survive without a decimal text round trip" {
   require(exact_int64(decode("1.5")) is None && exact_int64(decode("\"7\"")) is None, "a fraction or a string was read")
   require(num64(9007199254740993L).stringify() == "9007199254740993", "num64 keeps its digits")
   require(encode_component("a b/é") == "a%20b%2F%C3%A9", "component encoding")
+}
+
+test "background jobs read every job and watch, presets list the workspace's own" {
+  let ctx = test_context(140, 42).settings
+  let jobs = Settings::new(Route::Jobs, ctx)
+  let subs = jobs.subscriptions()
+  require(subs.length() == 1, "jobs read one topic")
+  match subs[0] {
+    SurfaceEffect::Subscribe("longJobs", params) => require(params.stringify() == "{\"scope\":\"example\",\"every\":true}", "jobs asked " + params.stringify())
+    _ => panic("jobs read the wrong topic")
+  }
+  jobs.receive("longJobs", decode(
+    "{\"groups\":[{\"key\":\"watches\",\"jobs\":[{\"id\":\"w1\",\"station\":\"example/station-a\",\"name\":\"nightly check\",\"state\":\"running\",\"watch\":true}]}],\"otherGroups\":[]}"
+  )) |> ignore
+  require(jobs.list.current() is Some(row) && row.label == "nightly check" && row.note == "watching", "the watch is listed")
+  let watches = Jobs::new(JobsPage::Watches("example"))
+  match watches.subscription() {
+    SurfaceEffect::Subscribe("longJobs", params) => require(params.stringify().contains("\"every\":true"), "the global jobs page leaves out watches")
+    _ => panic("global jobs read the wrong topic")
+  }
+  let presets = Settings::new(Route::Presets, ctx)
+  presets.receive("newChat", decode("{\"presets\":[{\"id\":\"review\",\"name\":\"Review\",\"station\":\"team/maple\",\"stationName\":\"Maple\"}]}")) |> ignore
+  require(presets.list.current() is Some(row) && row.label == "Review" && row.note == "Maple", "the preset is listed")
 }
 
 test "the scheduling page asks the policy of the stations up once listed, and says its mode, rules and pools" {

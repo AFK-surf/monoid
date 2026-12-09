@@ -161,6 +161,7 @@ fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : 
     "station.file.part" => return self.call_station_file_part(id, params)
     "drive.read" => return self.call_drive_read(id, params)
     "chat.classify" => return self.call_chat_classify(id, params)
+    "tag.rename" | "tag.delete" => return self.call_tag(id, call_name, params)
     "workspaceSettings.set" => return self.call_workspace_settings_set(id, params)
     "farview.view" => return self.call_farview_view(id, params)
     "farview.send" => return self.call_farview_send(id, params, bytes)
@@ -210,6 +211,7 @@ fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : 
     "push.unregister" => return self.call_push_unregister(id)
     "push.register" => return self.call_push_register(id, params)
     "drive.upload.part" => return self.call_drive_upload_part(id, params, bytes)
+    "drive.upload.release" => return self.call_drive_upload_release(id, params)
     "cache.usage" => return self.call_cache_usage(id)
     "cache.clear" => return self.call_cache_clear(id, params)
     "cache.file.clear" => return self.call_cache_file_clear(id, params)
@@ -334,8 +336,8 @@ fn ClientCore::call_station_op(self : ClientCore, id : Int64, call_name : String
     Some(base_codec::Json::Str(_)) => params
     _ => j_set_field(params, "station", base_codec::json_str(self.station))
   }
-  // (people added are mailed in the language of the one who added them: `ops.ts` `lang: current()`)
-  let with_lang = if call_name == "workspace.addMembers" { j_set_field(enriched, "lang", base_codec::json_str(self.lang)) } else { enriched }
+  // (people added are mailed in the language of the one who added them, and enrollments produce install commands in it: `ops.ts` `lang: current()`)
+  let with_lang = if call_name == "workspace.addMembers" || call_name == "workspace.enroll" { j_set_field(enriched, "lang", base_codec::json_str(self.lang)) } else { enriched }
   if call_name == "chat.archive" {
     match self.archive_local_chat(id, with_lang) {
       Some(answer) => return Some(Some(answer))

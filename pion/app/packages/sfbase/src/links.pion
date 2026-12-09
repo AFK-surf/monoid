@@ -115,9 +115,38 @@ pub fn chat_link(station : String, session : String) -> String {
 }
 
 ///|
+/// The shareable station session of `r`: `r.session` directly when not a local `new:` pending key;
+/// once a pending chat has been created on its station, the canonical session reported on the chat
+/// head's `key` (message-only updates do not re-trigger callers) or `chatRow`'s `session` (read via
+/// a normal topic subscription so non-chat pages such as `.History` leave no lingering lease), else
+/// `""` while still pending.
+pub fn chat_public_session(src : Source, r : ChatRef) -> String {
+  if !r.session.starts_with("new:") {
+    return r.session
+  }
+  let head_key = settings::text(chat_head_json(src, r), "key")
+  if head_key != "" && !head_key.starts_with("new:") {
+    return head_key
+  }
+  match src.topic("chatRow", whole_params(r.station, r.session)).get().value {
+    Some(v) => {
+      let s = settings::text(Some(v), "session")
+      if s != "" && !s.starts_with("new:") {
+        return s
+      }
+    }
+    Option::None => ()
+  }
+  ""
+}
+
+///|
 /// A chat's link's path on the cloud (/o/<workspace>/<station>/<session>: chat_link without its origin, a browser's
-/// address for the chat); "" where it has no link.
+/// address for the chat); "" where it has no link (or is still a local `new:` pending key).
 pub fn chat_path(station : String, session : String) -> String {
+  if session.starts_with("new:") {
+    return ""
+  }
   match utf16::find(station, "/") {
     Some(at) if at > 0 && at < utf16::len(station) - 1 && session != "" => {
       "/o/" +

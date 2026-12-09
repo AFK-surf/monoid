@@ -70,13 +70,19 @@ pub enum Request {
   GroupRpc(host_connects::GroupInboundRpc)
   TarLockAcquired(Int64, Result[station_sys::FlockHandle, String])
   CardPostsPrepared(Int64, Result[Unit, String])
-  PostProgress(String, Bool)
+  SubagentsCarried(SubagentsCarried)
+  DeleteSessionDone(Int64, String, host_http::Reply)
+  PostProgress(String, String, Bool)
+  StateWriteDone(String, String, String, Int64, Bool, Bool, Int64, Int64)
   PublishOverview
   CatalogRepriced(String)
   CatalogNewModels(String)
   DeleteConnectFinish(host_http::Pending)
   JobUpkeepDone
   RemoteJobsEndsDone(Int64, Result[String, String])
+  PlaceDrain
+  PostFiled(PostFiled)
+  RunnerReady(String, String, Option[String])
   // Real actor-side rig downgrade stop: (due_workspaces_csv, home_ws, rig_only, persons_by_ws_json, reply)
   RigDowngrade(String, String, Bool, String, Channel[Result[Unit, String]])
   RuntimeId(String,String,String)
@@ -86,6 +92,8 @@ pub enum Request {
   Notice(String,String,String)
   // Runtime compacted its context mid-turn or between turns (`long-chat.test.ts`): (key, turn).
   Compacted(String,String)
+  // An ACP runtime's station MCP tool failed as unreachable (`parse_acp` `toolsLost`): (key, turn, why).
+  ToolsLost(String,String,String)
   // A word of the station's for a session's agent from another thread (a workspace over its limit): an inbox notice.
   StationNotice(String,String)
   // Trigger off-actor fixed bug-report poll (`feedback.pion` `tell_fixed_for_station`) on `WaitPool`.
@@ -112,6 +120,10 @@ pub enum Request {
   ArchivedSessionUpJobsDone(String, Int64, String)
   // A session_send's files copied (letter_files.pion), its letter to keep.
   LetterFiled(LetterFiled)
+  // A local chat_create's files copied off-actor (letter_files.pion), its chat to commit.
+  ChatCreateFiled(ChatCreateFiled)
+  // Off-actor transcript chain length read completed (transcript_lengths.pion): (session, version, length).
+  TranscriptLengthRead(String, Int64, Int64)
   // A new session's tier asked of a decision model (model_tiers.pion): put on it, and let go.
   TierDecided(TierDecided)
   // Where the scheduler placed a station_task with no station named (scheduling_task.pion): sent there, or refused.
@@ -164,11 +176,13 @@ pub enum Request {
   PluginClaimsChanged
   // The station's Linux cgroup job fence probe finished off the actor thread (`job_fence_probe.pion`).
   JobFenceReady
+  ModelServerEvent(ModelServerEvent)
   // This one paused to run again as config.json says, the others staying paused (a connect's own move ended).
   ConnectsResumeOne(String)
   // Local-admin HTTP SSE stream opened/closed on `/admin-api/events`.
   LocalEventsOpen(String, Option[String], host_runtime::Mailbox[String], Channel[Int64])
   LocalEventsGone(Int64)
+  SharedOfRead(SharedOfDone)
   LiveEvent(String, String)
   // An event for members' streams told from another thread (name, its data's JSON, to whom as JSON, its key).
   Told(String, String, String, String)

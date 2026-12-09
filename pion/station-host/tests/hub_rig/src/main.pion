@@ -295,6 +295,18 @@ pub fn main(w : World) -> Int {
     ("hub-e2e-live", suite_hub_e2e_live),
     ("hub-tools-cards-live", suite_hub_tools_cards_live),
     ("hub-routes-gitpeek-live", suite_hub_routes_gitpeek_live),
+    ("hub-routes-infer-exdev-timeline-live", suite_hub_routes_infer_exdev_timeline_live),
+    ("hub-tools-cards-notice-auth-live", suite_hub_tools_cards_notice_auth_live),
+    ("hub-tools-unheard-live", suite_hub_tools_unheard_live),
+    ("hub-single-session-connects-live", suite_hub_single_session_connects_live),
+    ("hub-workspace-leave-rejoin-live", suite_hub_workspace_leave_rejoin_live),
+    ("hub-warm-evict-real-proc-live", suite_hub_warm_evict_real_proc_live),
+    ("hub-e2e-dsh-handover-crash-live", suite_hub_e2e_dsh_handover_crash_live),
+    ("model-server-live-e2e", suite_model_server_live_e2e),
+    ("open-stuck-actor-live", suite_open_stuck_actor_live),
+    ("updates-cancel-and-registry-live", suite_updates_cancel_and_registry_live),
+    ("worktree-cow-reclaim", suite_worktree_cow_reclaim),
+    ("steer-ack", suite_steer_ack),
   ]
   let shim_dir = setup_offline_shims(w)
   let mut matched = 0

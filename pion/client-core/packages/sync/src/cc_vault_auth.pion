@@ -117,6 +117,7 @@ fn ClientCore::vault_answer_gen(self : ClientCore, t : VaultCallTarget) -> Optio
 fn ClientCore::vault_answer(self : ClientCore, gen : Option[protocol::WireOutGen], ev : protocol::CoreEvent) -> Unit {
   match gen {
     Some(g) => {
+      self.finish_call_wire_gen(ev)
       self.client_reports.finish_call_span(ev)
       let (j, b) = protocol::encode_sub_event_with_auth(ev, g)
       self.emit_wire_out(j, bytes=b)

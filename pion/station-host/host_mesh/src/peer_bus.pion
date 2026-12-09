@@ -18,6 +18,8 @@ struct PendingAsk {
   answer : Reply
   source : Option[station_sys::ReadOnlyFile]
   allow_rig : Bool
+  keep_on_no_bytes : Bool
+  background : Bool
   deadline_ms : Int64
 }
 
@@ -98,7 +100,7 @@ fn Plane::attach_transport(self : Plane, handle : Int64, now : Int64, secs : Int
   self.inbox.listening.store(1)
   let queued = self.net.bus.drain_on_attach()
   for q in queued {
-    self.ask(q.wanted, q.peer, q.request, q.body, q.listed, q.answer, now, secs, source=q.source, allow_rig=q.allow_rig)
+    self.ask(q.wanted, q.peer, q.request, q.body, q.listed, q.answer, now, secs, source=q.source, allow_rig=q.allow_rig, keep_on_no_bytes=q.keep_on_no_bytes, background=q.background)
   }
 }
 
@@ -107,21 +109,26 @@ fn Plane::detach_transport(self : Plane, handle : Int64) -> Bool {
     return false
   }
   self.net.endpoint = -1L
+  self.net.lan.sockets = []
   self.inbox.listening.store(0)
+  self.pool_detach_all()
   true
 }
 
 // Timeout wording by RPC method (`station/src/mesh/peer.ts` `lateWords`):
 // names the task key only for task mutations, marks read-only methods safe to retry, and keeps the timeout prefix.
 pub fn peer_late_words(method : String) -> String {
+  if method == "task.list" || method == "task.mirrors" {
+    return "peer request timed out; it only reads: ask again"
+  }
   if method == "task.clean" {
     return "peer request timed out; execution may have happened — check action=\"mirrors\""
   }
-  match method {
-    "task.list" | "task.mirrors" | "session.read" | "session.list" | "skill.read" | "search.query" | "outflow.read" | "share.get" | "session.size" =>
-    "peer request timed out; it only reads: ask again"
-    "task.prepare" | "task.start" | "task.get" | "task.log" | "task.stop" | "task.release" | "file.put" | "file.get" | "sync.changes" | "sync.put" =>
-    "peer request timed out; execution may have happened — query the same task key"
-    _ => "peer request timed out; execution may have happened"
+  if method.starts_with("task.") || method.starts_with("file.") || method.starts_with("sync.") {
+    return "peer request timed out; execution may have happened — query the same task key"
   }
+  if method.ends_with(".read") || method.ends_with(".list") || method.ends_with(".get") || method.ends_with(".size") || method.ends_with(".query") {
+    return "peer request timed out; it only reads: ask again"
+  }
+  "peer request timed out; execution may have happened"
 }

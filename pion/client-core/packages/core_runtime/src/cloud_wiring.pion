@@ -58,7 +58,14 @@ fn apply_runtime_cloud_patch(sess : RuntimeSession, cs : sync::CloudSync, sub : 
         }
         true
       }
-      None => false
+      None => if !sess.core.links_workspace_now(ws) {
+        // Unlinked workspace could not be patched in place: mark dirty so switching to it fetches once,
+        // without firing an HTTP read while it is out of view.
+        sess.ws_detail_fetched.remove(sess.session_gen.to_string() + "|" + ws)
+        true
+      } else {
+        false
+      }
     }
     _ => false
   }
@@ -131,7 +138,9 @@ fn wire_live_cloud_sync(
           keep_account_profile(sess, me)
           emit_me_changes(sess)
           let _ = reconcile_station_autodial(sess)
+          sess.ws_detail_fetched.clear()
           read_linked_workspaces(sess)
+          sess.core.feedback_sync_linked()
           login_sessions_me_came(sess)
         }
         Err(msg) => if msg == "reentrant_membership_commit" {
@@ -147,6 +156,7 @@ fn wire_live_cloud_sync(
       }
       match sess.core.commit_cloud_workspace(ws, req_seq=req_seq, now_ms=pion_core_wall_now_ms(), captured_cred_epoch=cap_ep) {
         Ok(true) => {
+          sess.ws_detail_fetched.set(sess.session_gen.to_string() + "|" + ws.id, true)
           clear_ws_confirm_401_state(sess, ws.id, committed_req_seq=req_seq)
           sess.core.memberships_workspace_committed(ws.id, same_rev_hint=cs.take_memberships_hint(ws.id))
           emit_refresh_for(sess, sync::RefreshCause::CloudCommit, workspace=Some(ws.id))
@@ -432,7 +442,7 @@ fn runtime_refresh_account_outcome(
 
 fn handle_cloud_sync_call(sess : RuntimeSession, id : Int64, params : base_codec::Json) -> Unit {
   if sess.core.membership.is_unauthenticated() {
-    emit_call_err(id, "unauthenticated", "account not signed in")
+    emit_call_err(sess, id, "unauthenticated", "account not signed in")
     return
   }
   let trusted_origin = if sess.origin.length() > 0 {
@@ -451,7 +461,7 @@ fn handle_cloud_sync_call(sess : RuntimeSession, id : Int64, params : base_codec
   // or replace live `sess.origin` / `sess.cloud.origin`!
   if param_origin.length() > 0 && trusted_origin.length() > 0 &&
   strip_trailing_slash_rt(param_origin) != strip_trailing_slash_rt(trusted_origin) {
-    emit_call_err(id, "origin_mismatch", "origin_mismatch: cloud origin is pinned to " + trusted_origin)
+    emit_call_err(sess, id, "origin_mismatch", "origin_mismatch: cloud origin is pinned to " + trusted_origin)
     return
   }
   let req_origin = if trusted_origin.length() > 0 { trusted_origin } else { param_origin }
@@ -470,13 +480,13 @@ fn handle_cloud_sync_call(sess : RuntimeSession, id : Int64, params : base_codec
   let want_ws = opt_str_param(params, "workspace")
   match want_ws {
     Some(w) => if w.length() > 0 && !sync::is_valid_cloud_workspace_id(w) {
-      emit_call_err(id, "bad_params", "invalid workspace id: must be a 26-char Crockford Base32 ULID")
+      emit_call_err(sess, id, "bad_params", "invalid workspace id: must be a 26-char Crockford Base32 ULID")
       return
     }
     None => ()
   }
   if req_origin.length() == 0 {
-    emit_call_err(id, "bad_params", "missing cloud_origin")
+    emit_call_err(sess, id, "bad_params", "missing cloud_origin")
     return
   }
   // NEVER mutate live `sess.cloud` origin/token BEFORE verifying `me.sub == db_account_sub`!
@@ -497,13 +507,13 @@ fn handle_cloud_sync_call(sess : RuntimeSession, id : Int64, params : base_codec
       fn(ex : effect::Exit[Result[sync::CloudMe, sync::CloudHttpError]]) -> Unit {
         sess.core.status_cloud_end(waiting, 0L)
         if sess.session_gen != req_session_gen || sess.core.membership.is_session_invalidated() {
-          emit_call_err(id, "session_invalidated", "session invalidated during cloud.sync")
+          emit_call_err(sess, id, "session_invalidated", "session invalidated during cloud.sync")
           fk(effect::Exit::Succeeded(()))
           return
         }
         match ex {
           effect::Exit::Failed(e) => {
-            emit_call_err(id, "cloud_error", effect_err_msg(e))
+            emit_call_err(sess, id, "cloud_error", effect_err_msg(e))
             fk(effect::Exit::Succeeded(()))
           }
           effect::Exit::Interrupted => fk(effect::Exit::Interrupted)
@@ -519,7 +529,7 @@ fn handle_cloud_sync_call(sess : RuntimeSession, id : Int64, params : base_codec
                 runtime_refresh_account_token(sess, active_sub, fn(_ : Result[String, String]) -> Unit {})
               }
             }
-            emit_call_err(id, "cloud_error", herr.message)
+            emit_call_err(sess, id, "cloud_error", herr.message)
             fk(effect::Exit::Succeeded(()))
           }
           effect::Exit::Succeeded(Ok(me)) => {
@@ -527,14 +537,14 @@ fn handle_cloud_sync_call(sess : RuntimeSession, id : Int64, params : base_codec
               Err(msg) => {
                 // `account_sub_mismatch` or commit failure: live `sess.cloud` remains 100% untouched!
                 let err_code = if msg.starts_with("account_sub_mismatch") { "account_sub_mismatch" } else if msg.starts_with("account_sub_unbound") { "unauthenticated" } else { "cloud_error" }
-                emit_call_err(id, err_code, msg)
+                emit_call_err(sess, id, err_code, msg)
                 fk(effect::Exit::Succeeded(()))
                 return
               }
               Ok(false) => {
                 // Stale `/v1/me` discarded: suppress ALL side effects (live `sess.cloud`, viewer, topics untouched).
                 let ok_ev = protocol::CoreEvent::Ok(id, base_codec::json_obj([("stale", base_codec::json_bool(true))]), None)
-                emit_reply(ok_ev)
+                emit_reply(sess, ok_ev)
                 fk(effect::Exit::Succeeded(()))
                 return
               }
@@ -550,9 +560,9 @@ fn handle_cloud_sync_call(sess : RuntimeSession, id : Int64, params : base_codec
                   held_ok[0] = None
                   // (said only while the session it was asked in stands, as every answer of cloud.sync is)
                   if sess.stopped || sess.session_gen != req_session_gen || sess.core.membership.is_session_invalidated() {
-                    emit_call_err(id, "session_invalidated", "session invalidated during cloud.sync")
+                    emit_call_err(sess, id, "session_invalidated", "session invalidated during cloud.sync")
                   } else {
-                    emit_reply(ev)
+                    emit_reply(sess, ev)
                   }
                 }
                 None => ()
@@ -560,7 +570,7 @@ fn handle_cloud_sync_call(sess : RuntimeSession, id : Int64, params : base_codec
             })
             let reply_ok = fn(ev : protocol::CoreEvent) -> Unit {
               if sessions_read[0] {
-                emit_reply(ev)
+                emit_reply(sess, ev)
               } else {
                 held_ok[0] = Some(ev)
               }
@@ -645,20 +655,24 @@ fn handle_cloud_sync_call(sess : RuntimeSession, id : Int64, params : base_codec
                 let ws_cred_ep = sess.core.membership.cred_epoch_of(wid)
                 let ws_boundary_id = sess.core.membership.pending_auth_boundary_id(wid)
                 let ws_bearer_gen = sess.bearer_gen
+                // (out while it is: another read of the workspace asked meanwhile leaves its view to this one)
+                workspace_view_read_began(sess, wid, ws_seq)
                 sync::fetch_workspace_structured_k(
                   sess.sh,
                   cs.origin(),
                   cs.token(),
                   wid,
                   fn(wex : effect::Exit[Result[sync::CloudWorkspace, sync::CloudHttpError]]) -> Unit {
+                    workspace_view_read_ended(sess, req_session_gen, wid, ws_seq)
                     if sess.session_gen != req_session_gen || sess.core.membership.is_session_invalidated() {
-                      emit_call_err(id, "session_invalidated", "session invalidated during cloud.sync")
+                      emit_call_err(sess, id, "session_invalidated", "session invalidated during cloud.sync")
                       fk(effect::Exit::Succeeded(()))
                       return
                     }
                     match wex {
                       effect::Exit::Failed(e) => {
-                        emit_call_err(id, "cloud_error", effect_err_msg(e))
+                        workspace_view_read_lost(sess, req_session_gen, wid, ws_seq)
+                        emit_call_err(sess, id, "cloud_error", effect_err_msg(e))
                       }
                       effect::Exit::Interrupted => ()
                       effect::Exit::Succeeded(Err(herr)) => {
@@ -667,18 +681,22 @@ fn handle_cloud_sync_call(sess : RuntimeSession, id : Int64, params : base_codec
                           cs.trigger_me_reconcile()
                         } else if herr.status == 401 {
                           handle_workspace_confirm_401(sess, wid, ws_boundary_id, ws_bearer_gen, req_session_gen, ws_seq)
+                        } else {
+                          workspace_view_read_lost(sess, req_session_gen, wid, ws_seq)
                         }
-                        emit_call_err(id, "cloud_error", herr.message)
+                        emit_call_err(sess, id, "cloud_error", herr.message)
                       }
                       effect::Exit::Succeeded(Ok(ws)) => {
                         match sess.core.commit_cloud_workspace(ws, req_seq=ws_seq, now_ms=pion_core_wall_now_ms(), captured_cred_epoch=ws_cred_ep) {
                           Err(msg) => {
-                            emit_call_err(id, "cloud_error", msg)
+                            emit_call_err(sess, id, "cloud_error", msg)
                           }
                           Ok(false) => {
                             // Explicitly treat rejected/stale workspace commit as stale without returning rejected metadata!
                             if needs_workspace_cloud_confirm(sess, ws.id) || sess.pending_live_ws_replay_seq.get(ws.id).is_some() {
                               trigger_workspace_confirm_fetch(sess, ws.id)
+                            } else {
+                              workspace_view_read_lost(sess, req_session_gen, ws.id, ws_seq)
                             }
                             let ok_ev = protocol::CoreEvent::Ok(id, base_codec::json_obj([
                               ("sub", base_codec::json_str(me.sub)),
@@ -692,6 +710,7 @@ fn handle_cloud_sync_call(sess : RuntimeSession, id : Int64, params : base_codec
                             emit_topic_refresh(sess, "workspaces")
                           }
                           Ok(true) => {
+                            sess.ws_detail_fetched.set(req_session_gen.to_string() + "|" + ws.id, true)
                             clear_ws_confirm_401_state(sess, ws.id, committed_req_seq=ws_seq)
                             sess.core.memberships_workspace_committed(ws.id)
                             let ok_ev = protocol::CoreEvent::Ok(id, base_codec::json_obj([

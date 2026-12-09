@@ -282,6 +282,9 @@ export function extractClientMetrics(
           }
           case "client.error": {
             const source = text(get("source"));
+            // Pre-fix core-ts builds could emit a slow (>QUIET_MS) non-error RPC root span named "client.error"
+            // with no stillfail.source attribute whenever the call stalled; skip those phantoms.
+            if (!source && !isErrorStatus(span)) continue;
             count("client_errors");
             dimension("error_source", ERRORS.has(source) ? source : "other");
             break;

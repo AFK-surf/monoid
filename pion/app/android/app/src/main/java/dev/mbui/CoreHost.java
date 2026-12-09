@@ -73,6 +73,16 @@ final class CoreHost {
     /** The push handled: the core startAlone started stopped, unless the app has taken it. */
     static native void stopAlone();
 
+    /**
+     * Acquire a generation-bound background lease on the core: 0 on start failure, -1 if the foreground app already
+     * owns the live core (no background ref incremented), or a positive core generation token to pass to
+     * {@link #releaseAlone(long)}.
+     */
+    static native long acquireAlone(String cloud, boolean beta);
+
+    /** Release a lease acquired by {@link #acquireAlone(String, boolean)}; no-op for non-positive or stale tokens. */
+    static native void releaseAlone(long token);
+
     /** Whether a core runs in this process. */
     static native boolean running();
 
@@ -905,8 +915,18 @@ final class CoreHost {
         return make.make(false);
     }
 
+    private static final Object PERSON_KEY_LOCK = new Object();
+    private static final Object SEALING_KEY_LOCK = new Object();
+    private static final Object COLLATOR_LOCK = new Object();
+
     /** Ensures `PERSON` exists and is still valid; returns true when it had to be created anew. */
-    private static synchronized boolean personKeyEnsure() throws Exception {
+    private static boolean personKeyEnsure() throws Exception {
+        synchronized (PERSON_KEY_LOCK) {
+            return personKeyEnsureLocked();
+        }
+    }
+
+    private static boolean personKeyEnsureLocked() throws Exception {
         KeyStore ks = keystore();
         java.security.cert.Certificate cert = ks.getCertificate(PERSON);
         if (cert != null) {
@@ -929,7 +949,13 @@ final class CoreHost {
     }
 
     /** The person's key's public half: made the first time, and again when the one there can no longer be used. */
-    private static synchronized java.security.PublicKey personKey() throws Exception {
+    private static java.security.PublicKey personKey() throws Exception {
+        synchronized (PERSON_KEY_LOCK) {
+            return personKeyLocked();
+        }
+    }
+
+    private static java.security.PublicKey personKeyLocked() throws Exception {
         KeyStore ks = keystore();
         java.security.cert.Certificate cert = ks.getCertificate(PERSON);
         if (cert != null) {
@@ -1114,14 +1140,16 @@ final class CoreHost {
 
     private static volatile SecretKey cachedSealingKey;
 
-    private static synchronized void clearSealingKey() {
-        cachedSealingKey = null;
+    private static void clearSealingKey() {
+        synchronized (SEALING_KEY_LOCK) {
+            cachedSealingKey = null;
+        }
     }
 
     private static SecretKey sealingKey() throws Exception {
         SecretKey cached = cachedSealingKey;
         if (cached != null) return cached;
-        synchronized (CoreHost.class) {
+        synchronized (SEALING_KEY_LOCK) {
             if (cachedSealingKey != null) return cachedSealingKey;
             KeyStore ks = keystore();
             if (ks.getKey(ALIAS, null) instanceof SecretKey k) {
@@ -1160,7 +1188,7 @@ final class CoreHost {
         String tag = locale.toLanguageTag();
         CollatorEntry hit = cachedCollator;
         if (hit != null && tag.equals(hit.tag)) return hit.collator;
-        synchronized (CoreHost.class) {
+        synchronized (COLLATOR_LOCK) {
             hit = cachedCollator;
             if (hit != null && tag.equals(hit.tag)) return hit.collator;
             android.icu.text.Collator c = android.icu.text.Collator.getInstance(locale);
@@ -1226,8 +1254,17 @@ final class CoreHost {
         File files = StillfailApp.app.getFilesDir();
         File d = new File(files, "core");
         File before = new File(files, "stillfail-core");
-        if (!d.exists() && before.isDirectory()) {
-            Host.log("core: still.fail's Android app's files taken " + (before.renameTo(d) ? "as they are" : "FAILED"));
+        if (before.isDirectory()) {
+            String[] legacy = before.list();
+            if (legacy != null && legacy.length > 0) {
+                if (d.isDirectory()) {
+                    String[] cur = d.list();
+                    if (cur != null && cur.length == 0) d.delete();
+                }
+                if (!d.exists()) {
+                    Host.log("core: still.fail's Android app's files taken " + (before.renameTo(d) ? "as they are" : "FAILED"));
+                }
+            }
         }
         d.mkdirs();
         return d.getAbsolutePath();

@@ -955,3 +955,17 @@ test "an unread device choice still opens a healthy account on disk" {
   let slot = match open_runtime_account(sess,"u-b") { Ok(s) => s; Err(e) => panic(e) }
   rap_must(!slot.db.temporary && sess.pool.slot("u-b").is_some(), "opened healthy disk database")
 }
+
+test "fallback temporary account database marks non_durable and refuses durable outbox send" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  h.open_error.set("account-u-a", "SQLITE_IOERR_READ")
+  let (fallback, _) = match open_account_db_slot(h.sh, "account-u-a") { Ok(slot) => slot; Err(e) => panic(e) }
+  rap_must(fallback.temporary && fallback.is_non_durable(), "fallback in-memory DB marked non_durable")
+  let ob = sync::LocalOutbox::new("ws/st1", fallback, sess.core.local_outbox.outbox, sess.core.local_outbox.transport)
+  match ob.keep_refused() {
+    Some(e) => rap_must(e.message.contains("temporary"), "keep_refused rejects non_durable DB: " + e.message)
+    None => panic("expected keep_refused to reject non_durable fallback DB")
+  }
+  fallback.close()
+}

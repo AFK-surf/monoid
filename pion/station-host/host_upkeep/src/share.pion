@@ -38,12 +38,14 @@ pub enum ShareMsg {
   // told its id there and its share.
   MoveHost(String,String,String,Channel[Result[(String,String),String]],String)
   Changed
-  // A copy's check and allowance asked of its host (`share.status`, share_status.pion): its answer's JSON text.
-  Status(String,Bool,Channel[Result[String,String]])
+  // A copy's check and allowance asked of its host (`share.status`, share_status.pion): profile, recheck, restricted, reply.
+  Status(String,Bool,String,Channel[Result[String,String]])
   // A profile of this station's own whose copies are to ask again what its host knows of its account.
   StatusUpdated(String)
   // Where the sessions actor takes the copies placed anew (each copy's id), woken as `Sessions` says.
   Statuses(Channel[String])
+  // Where the sessions actor takes async share events (not_lent, host recovery, incoming host share.status).
+  Events(ShareEventQueue)
   // Borrowed Copilot API credential lease (`share.copilotLease`): profile id, rejected token, reply.
   CopilotLease(String,String,Channel[Result[CopilotLease,String]])
   // Cross-station concurrency slot claim (`share.slotClaim`): profile id, session key, force, reply (JSON text).
@@ -120,8 +122,8 @@ enum Asked {
   TakeAsked(HostMove)
   // A station told where a share that moved went (`share.changed` `host`): the share, the station.
   MovedTold(String,String)
-  // A copy's check and allowance asked of its host (`share.status`).
-  Status(Channel[Result[String,String]])
+  // A copy's check and allowance asked of its host (`share.status`): (host, reply).
+  Status(String,Channel[Result[String,String]])
   CopilotLeaseAsked(String,String,Channel[Result[CopilotLease,String]])
   CopilotInvalidated
   SlotPushed(String,String)
@@ -258,9 +260,10 @@ fn Sharing::run(self : Sharing, w : Option[World], h : ShareHandle) -> Unit {
       Ok(Some(Unlend(share,to,made,widened,done))) => { let _ = done.send(self.unlend(w,share,to,made,widened)) }
       Ok(Some(MoveHost(profile,to,ws,reply,restore_id))) => self.move_host(w,profile,to,ws,reply,restore_id)
       Ok(Some(Changed)) => { h.roster_pending.store(0); self.pass(w) }
-      Ok(Some(Status(profile,recheck,reply))) => self.status_asked(w,profile,reply,recheck=recheck)
+      Ok(Some(Status(profile,recheck,restricted,reply))) => self.status_asked(w,profile,reply,recheck=recheck,restricted=restricted)
       Ok(Some(StatusUpdated(profile))) => self.status_updated(w,profile)
       Ok(Some(Statuses(queue))) => self.statuses = Some(queue)
+      Ok(Some(Events(queue))) => self.lending.events = Some(queue)
       Ok(Some(CopilotLease(profile,rejected,reply))) => self.borrow_copilot_lease(w,profile,rejected,reply)
       Ok(Some(SlotClaim(profile,session,force,reply))) => self.claim_borrowed_slot(sh_now(w),profile,session,force,reply)
       Ok(Some(SlotRelease(session))) => self.release_borrowed_slot(session)
@@ -309,7 +312,7 @@ fn Sharing::run(self : Sharing, w : Option[World], h : ShareHandle) -> Unit {
       Fresh(Waited(pl)) => pl.req.answer(Err("station stopping"))
       Borrow(_,_,_,_,_,reply) => { let _ = reply.send(Err("station stopping")) }
       TakeAsked(m) => { let _ = m.reply.send(Err("station stopping")) }
-      Status(reply) => { let _ = reply.send(Err("station stopping")) }
+      Status(_,reply) => { let _ = reply.send(Err("station stopping")) }
       CopilotLeaseAsked(_,_,reply) => { let _ = reply.send(Err("station stopping")) }
       SlotClaimed(tok) => match self.slots.pending_claims.get(tok) { Some(p) if !p.replied => { let _ = p.reply.send(Err("station stopping")) }; _ => () }
       _ => ()
@@ -607,38 +610,6 @@ fn share_request(method : String, id : String) -> base_codec::Json {
   base_codec::json_obj([("method",base_codec::json_str(method)),("id",base_codec::json_str(id))])
 }
 
-pub fn ShareHandle::is_host_unreachable(self : ShareHandle, host : String) -> Bool {
-  if host == "" { return false }
-  let view = self.slots_view.lock()
-  let down = view.get("unreachable:" + host) == Some("1")
-  self.slots_view.unlock()
-  down
-}
-
-fn Sharing::is_host_unreachable_now(self : Sharing, host : String) -> Bool {
-  if host == "" { return false }
-  let view = self.slots_view.lock()
-  let down = view.get("unreachable:" + host) == Some("1")
-  self.slots_view.unlock()
-  down
-}
-
-fn Sharing::note_host_reachability(self : Sharing, host : String, down : Bool) -> Unit {
-  self.note_host_reachability_seq(host, down, self.slots.host_reach_seq)
-}
-
-fn Sharing::note_host_reachability_seq(self : Sharing, host : String, down : Bool, started_seq : Int64) -> Unit {
-  if host == "" { return }
-  if !down {
-    self.slots.host_reach_seq = self.slots.host_reach_seq + 1L
-    self.slots.host_last_reached.set(host, self.slots.host_reach_seq)
-    self.view_set("unreachable:" + host, None)
-    return
-  }
-  if started_seq < self.slots.host_last_reached.get(host).unwrap_or(0L) { return }
-  self.view_set("unreachable:" + host, Some("1"))
-}
-
 fn Sharing::auto_told_answered(self : Sharing, peer : String, result : Result[host_mesh::PeerAnswer, String]) -> Unit {
   match result {
     Ok(_) => { let _ = self.auto_untold.remove(peer); self.auto_told.set(peer,true) }
@@ -654,7 +625,7 @@ fn Sharing::answered(self : Sharing, w : Option[World], asked : Asked, result : 
     Fresh(what) => { self.fresh(w,what,result); return }
     Borrow(id,to,version,made,widened,reply) => { self.borrow_answered(w,id,to,version,made,widened,reply,result); return }
     TakeAsked(m) => { self.took(w,m,result,unreached); return }
-    Status(reply) => { status_told(reply,result); return }
+    Status(host,reply) => { if result.is_ok() { self.note_host_reachability(host, false) }; status_told(reply,result); return }
     CopilotLeaseAsked(share_id,_,reply) => { self.copilot_lease_answered(w,share_id,result,unreached,reply); return }
     CopilotInvalidated => return
     SlotReleased => return

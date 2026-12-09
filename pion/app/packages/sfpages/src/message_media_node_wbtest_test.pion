@@ -288,3 +288,43 @@ test "coming_pill holds steady width across 5% -> 35% -> 88% -> 100% at 1.0x..1.
     t.set_font_scale(1.0)
   }
 }
+
+///|
+test "coming_pill shows a compact circular spinner badge past 300ms before first response headers arrive, then expands to percentage pill and clears on resolve" {
+  let shade = match sf::video_shade {
+    .Data(v) => v
+    _ => { panic("abort: fail: video_shade is a colour") }
+  }
+  let images = sfbase::ChatImages::new()
+  let asks = []
+  let t = media_tester(images, asks)
+  let asked = t.time()
+  let pills_now = fn() {
+    collections::arr_filter(t.drawn_rect_corners(), fn(r) { r.4 == shade })
+  }
+  // Before 300ms: no badge yet (fast local/cached images never flash a spinner).
+  t.run_for(asked + coming_after_ms - media_test_hair - t.time())
+  if !(pills_now().length() == 0) { panic("before 300ms: expected no coming pill") }
+  // Past 300ms + fade-in with NO progress event yet (how_far == None): circular frosted spinner badge (no "0 B").
+  t.run_for(asked + coming_after_ms + coming_in_ms + media_test_hair - t.time())
+  let waiting = pills_now()
+  if !(waiting.length() == 1) { panic("past 300ms with slow headers: expected 1 circular coming badge, got \{waiting.length()}") }
+  let (_, _, ww, wh, _, _) = waiting[0]
+  if !((ww - wh).abs() < 0.01 && (wh - coming_pill_h).abs() < 0.01) {
+    panic("expected circular badge (\{dmath::format_double_shortest(coming_pill_h)}x\{dmath::format_double_shortest(coming_pill_h)}), got \{dmath::format_double_shortest(ww)}x\{dmath::format_double_shortest(wh)}")
+  }
+  if !(t.find("0 B") is Option::None) { panic("slow-header badge must not show 0 B") }
+  if !(t.audit() == []) { panic("audit failed during slow-header spinner badge") }
+  // Once headers/progress arrive, pill transitions cleanly to determinate percentage pill.
+  (asks[0].0)(codec::Json::Object(collections::ordered_map_from_array([("loaded", codec::Json::Number(35.0, Option::None)), ("total", codec::Json::Number(100.0, Option::None))])))
+  t.draw()
+  if !(t.find("35%") is Some(_)) { panic("expected 35% pill once progress arrives") }
+  let pct = pills_now()
+  if !(pct.length() == 1 && pct[0].2 > ww) { panic("expected pill to expand beyond circular badge once 35% arrives") }
+  if !(t.audit() == []) { panic("audit failed after transition to 35%") }
+  // Once resolved, pill disappears.
+  (asks[0].1)(Ok((codec::Json::Object(collections::ordered_map_new()), Some(media_bytes()))))
+  t.run_for(sf::reveal_ms + media_test_hair)
+  if !(pills_now().length() == 0 && t.find("35%") is Option::None) { panic("expected coming pill cleared on resolve") }
+  if !(t.audit() == []) { panic("audit failed after resolve") }
+}

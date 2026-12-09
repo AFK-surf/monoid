@@ -89,6 +89,11 @@ test("a_links_catching_up_makes_nothing_of_the_chat_list_again_but_what_it_says_
     found++;
     return chatFound(read, p, wants);
   }) as typeof t.data.chatFound;
+  const chatWindow = t.data.chatWindow.bind(t.data);
+  t.data.chatWindow = ((read: J, p: J, filter: J) => {
+    found++;
+    return chatWindow(read, p, filter);
+  }) as typeof t.data.chatWindow;
   const runs = statements(t, ids.map((id) => `ws/${id}`));
   const started = performance.now();
   // Twenty batches of a link catching up, 40 chats behind to none; then another station's link coming back.
@@ -253,6 +258,11 @@ test("volatile_overview_updates_do_not_rebuild_chat_list_rows_while_move_and_sla
     found++;
     return chatFound(read, p, wants);
   }) as typeof t.data.chatFound;
+  const chatWindow = t.data.chatWindow.bind(t.data);
+  t.data.chatWindow = ((read: J, p: J, filter: J) => {
+    found++;
+    return chatWindow(read, p, filter);
+  }) as typeof t.data.chatWindow;
   const runs = statements(t, ids.map((id) => `ws/${id}`));
 
   // Volatile overviewPart fields (`counts.running`, `interrupted`, `features`, `connects`) must only wake `#chatsOf`,
@@ -1035,4 +1045,168 @@ test("entry_person upgrades in place to covering index and saidMine/outlineRows 
     if (sm.first || sm.items.length === 0) break;
     before = sm.items[0].seq;
   }
+});
+
+test("chats_mine_isolation_group_latest_streaming_and_quiet_settle_skip_redundant_sql", async () => {
+  const ids = ["a", "b"];
+  const t = setup();
+  const u = ui();
+  const now = t.host.nowMs();
+  t.set(workspace(), workspaceOf(ids, t.nowS()));
+  const baseA = Array.from({ length: 20 }, (_, i) => ({
+    ...row("ws/a", i, now - (i * ids.length) * 60_000),
+    mine: i < 10,
+    project: i % 2 === 0 ? "alpha" : "beta",
+  }));
+  const baseB = Array.from({ length: 20 }, (_, i) => ({
+    ...row("ws/b", i, now - (i * ids.length + 1) * 60_000),
+    mine: i < 10,
+    project: i % 2 === 0 ? "alpha" : "beta",
+  }));
+  for (const id of ids) {
+    t.store.watch(link(`ws/${id}`), () => {});
+    t.set(link(`ws/${id}`), { state: "online" });
+  }
+  t.set(rows("ws/a"), baseA);
+  t.set(rows("ws/b"), baseB);
+  const MINE = { topic: "chats", scope: "ws", mine: true, groupBy: "project" as const };
+  t.window(MINE, 30);
+  t.subscribe(2, MINE);
+  await t.read(u, 1);
+
+  const runs = statements(t, ids.map((id) => `ws/${id}`));
+  runs.clear();
+
+  // 1) Updating a non-mine chat must run ZERO SQL for a mine=true grouped list.
+  const listedBefore = work.listed;
+  const nonMineEdit = [...baseA];
+  nonMineEdit[12] = { ...nonMineEdit[12], lastActiveAt: Math.trunc(now + 2000), title: "teammate update" };
+  t.data.putChat("ws/a", nonMineEdit[12]);
+  await t.read(u, 0);
+  const countOf = (prefix: string) => [...runs.entries()].filter(([k]) => k.startsWith(prefix)).reduce((s, [, n]) => s + n, 0);
+  assert.equal(work.listed, listedBefore, "non-mine edit must make 0 rows on mine=true list");
+  assert.equal(countOf("$chat-group-summary"), 0, "non-mine edit must not re-run groupSummary");
+  assert.equal(countOf("$chat-group-latest"), 0, "non-mine edit must not re-run groupLatest");
+  assert.equal(countOf("$chat-counts"), 0, "non-mine edit must not re-run counts");
+
+  // 2) Streaming lastActiveAt tick on a mine=true chat must run ZERO groupSummary SQL (only groupLatest) and update latestActiveAt.
+  let listRevReads = 0;
+  const db = t.data.of("ws/a") as J;
+  const origAll = db.sql.all.bind(db.sql);
+  db.sql.all = (sql: string, params?: unknown[]) => {
+    if (sql.includes("FROM list WHERE")) listRevReads++;
+    return origAll(sql, params);
+  };
+  try {
+    const nextAt = Math.trunc(now + 90_000);
+    t.data.putChat("ws/a", { ...baseA[0], lastActiveAt: nextAt });
+    await t.read(u, 1);
+    assert.equal(countOf("$chat-group-summary"), 0, "streaming lastActiveAt tick must run 0 groupSummary SQL");
+    assert.equal(countOf("$chat-group-latest"), 0, "streaming monotonic lastActiveAt tick updates groupLatest in RAM with 0 SQL");
+    assert.equal(countOf("$chat-window"), 0, "streaming monotonic lastActiveAt tick updates window in RAM with 0 SQL");
+    assert.equal(listRevReads, 0, "quiet local.settle must run 0 SELECT rev FROM list queries");
+    const v = value(t, MINE);
+    const alpha = v.groups.find((g: J) => g.key === "project:alpha");
+    assert.ok(alpha, "alpha group present");
+    assert.equal(alpha.latestActiveAt, nextAt, "alpha group latestActiveAt reflects streamed timestamp");
+  } finally {
+    db.sql.all = origAll;
+  }
+});
+
+test("opened_append_growth_queries_only_new_pair_reuses_items_and_skips_output_conform", async () => {
+  const t = setup();
+  const u = ui();
+  const st = "ws/a";
+  const now = t.host.nowMs();
+  t.set(workspace(), workspaceOf(["a"], t.nowS()));
+  t.set(link(st), { state: "online" });
+  t.set(overview(st), { station: "a", counts: { running: 1 } });
+
+  const openedList: J[] = [];
+  const subRows: J[] = [];
+  const archivedSubs: J[] = [];
+  for (let i = 0; i < 60; i++) {
+    const sid = `sub-${i}`;
+    openedList.push({ station: "a", session: sid, title: `子会话 ${i}`, led: true });
+    if (i < 15) {
+      subRows.push({
+        id: sid, session: sid, thread: 200 + i, title: `活跃 ${i}`,
+        agents: [agent(sid, i === 0)], last: { seq: 1, text: "hi" },
+        unread: false, mine: true, lastActiveAt: Math.trunc(now) - i * 1000, connect: null, origin: null,
+      });
+    } else if (i >= 20) {
+      archivedSubs.push({
+        id: sid, session: sid, thread: 200 + i, title: `归档 ${i}`,
+        agents: [agent(sid, false)], last: null, unread: false, mine: true,
+        lastActiveAt: Math.trunc(now) - i * 1000, archived: { at: Math.trunc(now) - i * 1000 },
+        connect: null, origin: null,
+      });
+    }
+  }
+  const parentRow = (list: J[]): J => ({
+    id: "parent-grow", session: "parent-grow", thread: 9, title: "增长父会话",
+    agents: [agent("parent-grow", true)], last: { seq: 1, text: "go" },
+    unread: false, mine: true, lastActiveAt: Math.trunc(now), connect: null, origin: null, opened: list,
+  });
+  const entry1: J = {
+    seq: 1, thread: 9, ts: "9.000001", kind: "message", authorKind: "agent",
+    author: "parent-grow", authorName: null, text: "开始",
+    attachments: [], quotes: [], declared: null, createdAt: Math.trunc(now), editedAt: null,
+  };
+  const parentThread: J = {
+    id: 9, surface: "ember", channel: "EMBER", channelName: null, threadTs: "9.0",
+    title: "增长父会话", home: "parent-grow", createdAt: Math.trunc(now) - 10, creator: null,
+    sessions: [{ key: "parent-grow", thread: 9, surface: "ember", role: "primary", addedAt: Math.trunc(now) - 10 }],
+    last: 1, lastMessage: entry1, read: 0, unread: 0, people: [], firstText: null,
+  };
+  const CHAT = { topic: "chat", station: st, thread: 9, session: null };
+  t.set(sessions(st), [agent("parent-grow", true)]);
+  t.set(rows(st), [parentRow(openedList), ...subRows]);
+  t.set({ topic: "archivedRows", station: st }, archivedSubs);
+  t.set(threads(st), [parentThread]);
+  t.subscribe(1, CHAT);
+  t.set({ topic: "thread", station: st, thread: 9 }, {
+    first: 1, last: 1, entries: [entry1], thread: parentThread,
+  });
+  await t.read(u, 1);
+  const firstView = value(t, CHAT);
+  assert.equal(firstView.opened.length, 60);
+  const prevBySession = new Map<string, J>(firstView.opened.map((x: J) => [x.session, x]));
+
+  // Instrument SQLite namedMany pair count and output conform count during 60 -> 61 growth.
+  const db = t.data.of(st) as J;
+  const origAll = db.sql.all.bind(db.sql);
+  const queriedPairCounts: number[] = [];
+  db.sql.all = (sql: string, params?: unknown[]) => {
+    if (sql.includes("AS req_id") && Array.isArray(params) && typeof params[0] === "string") {
+      queriedPairCounts.push((JSON.parse(params[0]) as unknown[]).length);
+    }
+    return origAll(sql, params);
+  };
+  const conformedBefore = work.conformed;
+  try {
+    const newSub: J = {
+      id: "sub-60", session: "sub-60", thread: 260, title: "新增 60",
+      agents: [agent("sub-60", true)], last: { seq: 1, text: "new" },
+      unread: false, mine: true, lastActiveAt: Math.trunc(now) + 5000, connect: null, origin: null,
+    };
+    const nextOpened = [...openedList, { station: "a", session: "sub-60", title: "子会话 60", led: true }];
+    t.data.putChat(st, newSub);
+    t.data.putChat(st, parentRow(nextOpened));
+    await t.read(u, 1);
+  } finally {
+    db.sql.all = origAll;
+  }
+  const grownView = value(t, CHAT);
+  assert.equal(grownView.opened.length, 61);
+  assert.equal(grownView.opened.find((x: J) => x.session === "sub-60")?.title, "新增 60");
+  // Every single one of the 60 unchanged items must preserve its exact object reference across growth.
+  for (const [sid, prevObj] of prevBySession) {
+    assert.equal(grownView.opened.find((x: J) => x.session === sid), prevObj, `unchanged ${sid} preserves object ref`);
+  }
+  assert.deepEqual(queriedPairCounts, [1], `60->61 growth must query SQLite namedMany for only 1 new pair, got ${JSON.stringify(queriedPairCounts)}`);
+  // Pre-shaped OpenedChat items bypass output.ts item-level conformTy.
+  const conformedDelta = work.conformed - conformedBefore;
+  assert.ok(conformedDelta <= 5, `60->61 growth must not conform 61 OpenedChat items, got work.conformed delta=${conformedDelta}`);
 });

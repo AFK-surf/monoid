@@ -239,51 +239,40 @@
       "ts_file": "station/test/codex.test.ts",
       "status": "partial",
       "pion_tests": [
-        {
-          "file": "pion/station/packages/parse_codex/src/codex_test.pion",
-          "test": "parse_codex: each notification's events and live steps, as the TypeScript station said them"
-        },
-        {
-          "file": "pion/station/packages/parse_codex/src/codex_test.pion",
-          "test": "parse_codex: each failure's reason, as the TypeScript station said it"
-        },
-        {
-          "file": "pion/station/packages/parse_codex/src/codex_test.pion",
-          "test": "parse_codex: lone surrogate round-trip preserves distinct \\\\ud800 and \\\\ud801"
-        },
-        {
-          "file": "pion/station-host/host_sessions/src/claude_codex_batch4_live_parity_test.pion",
-          "test": "parity(codex): build_codex_launch MCP/plugin/resume config and live app-server notification lifecycle"
-        }
+        {"file": "pion/station/packages/parse_codex/src/codex_test.pion", "test": "parse_codex: each notification's events and live steps, as the TypeScript station said them"},
+        {"file": "pion/station/packages/parse_codex/src/codex_test.pion", "test": "parse_codex: each failure's reason, as the TypeScript station said it"},
+        {"file": "pion/station/packages/parse_codex/src/codex_test.pion", "test": "parse_codex: lone surrogate round-trip preserves distinct \\\\ud800 and \\\\ud801"},
+        {"file": "pion/station-host/host_sessions/src/claude_codex_batch4_live_parity_test.pion", "test": "parity(codex): build_codex_launch MCP/plugin/resume config and live app-server notification lifecycle"},
+        {"file": "pion/station-host/host_sessions/src/codex_adapter_parity_test.pion", "test": "parity(codex): live codex_actor_io full lifecycle, rollout learning, steer, warm reuse, options change, compact, unsolicited -32601, and renew"},
+        {"file": "pion/station-host/host_sessions/src/codex_adapter_parity_test.pion", "test": "parity(codex): production steer capability, steer confirmation timings (accepted, rejected, completed race), spawn-failure cleanup, and text-only MCP refusal"},
+        {"file": "pion/station-host/host_sessions/src/codex_adapter_parity_test.pion", "test": "parity(codex): live codex_actor_io 2-strike bare Bad Request recovery, turn/interrupt cancel, init failure, and EOF teardown"},
+        {"file": "pion/station-host/host_sessions/src/codex_adapter_parity_test.pion", "test": "parity(codex): build_codex_launch text-only isolation, context window cap, env precedence, and runner adoption identity"}
       ],
-      "bugs_fixed": [],
+      "bugs_fixed": [
+        "host_sessions/src/{codex,turns}.pion: enabled Codex in is_steerable_runtime, extracted codex_actor_with_spawn with outer spawn-failure cleanup, and confirmed turn/steer Written only on RPC success.",
+        "host_sessions/src/{infer_run,runner_identity}.pion: added host-level + thread-level mcpServerStatus/list pagination (including empty-string nextCursor), plugin/codex_apps filtering, retry-disable, and Codex identity_vars."
+      ],
       "missing_assertions": [
-        "station/test/codex.test.ts: full 1464-line World-threaded codex_actor app-server subprocess lifecycle, transcript path learning, and runner adoption"
+        "station/test/codex.test.ts:891-1350: multi-station stillfail-runner handover and adoption for Codex app-server (warm_agents.pion does not host Codex under stillfail-runner yet)"
       ],
-      "notes": "Notification parsing, failure classification, UTF-16 lone surrogate parity, build_codex_launch CODEX_HOME/app-server args, and live subprocess turn/started -> item/agentMessage/delta -> turn/completed lifecycle covered; full World-threaded codex_actor driver suite remains partial."
+      "notes": "Notification parsing, failure classification, UTF-16 lone surrogates, build_codex_launch text-only/context/env/runner-identity checks, text-only mcpServerStatus/list refusal, production steer + RPC-confirmed Written timings, spawn-failure cleanup, and full live subprocess codex_actor_io lifecycle verified; multi-station stillfail-runner handover/adoption for Codex remains partial."
     },
     {
       "ts_file": "station/test/colab-mesh-dispatch.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
-        {
-          "file": "pion/station-main/packages/station_drivers/src/station_drivers_test.pion",
-          "test": "sandbox and colab: auto-expose, 3-VM lease pool, and reapColab on disabled accounts"
-        },
-        {
-          "file": "pion/station-host/host_sessions/src/colab_full_parity_test.pion",
-          "test": "parity(colab-mesh-dispatch): discovery, mixed-case canonicalization, remote l4es refusal, and withheld workspace refusal"
-        },
-        {
-          "file": "pion/station-main/packages/station_sessions_host/src/colab_mesh_parity_test.pion",
-          "test": "parity(colab-mesh-dispatch): RemoteHost canonicalizes mixed-case COLAB-G4, refuses remote l4es, enforces withheld workspace, and allows session.close cleanup"
-        }
+        {"file": "pion/station-main/packages/station_drivers/src/station_drivers_test.pion", "test": "sandbox and colab: auto-expose, 3-VM lease pool, and reapColab on disabled accounts"},
+        {"file": "pion/station-host/host_sessions/src/colab_full_parity_test.pion", "test": "parity(colab-mesh-dispatch): discovery, mixed-case canonicalization, remote l4es refusal, and withheld workspace refusal"},
+        {"file": "pion/station-main/packages/station_sessions_host/src/colab_mesh_parity_test.pion", "test": "parity(colab-mesh-dispatch): RemoteHost canonicalizes mixed-case COLAB-G4, refuses remote l4es, enforces withheld workspace, and allows session.close cleanup"},
+        {"file": "pion/station-host/host_sessions/src/credential_lease_parity_test.pion", "test": "parity(colab-mesh-dispatch): remote_revoke_rosters_json maps plane rosters_to into #remote revoke entries"},
+        {"file": "pion/station-host/tests/e2e/colab-mesh-and-credential-lease.test.ts", "test": "live two-station Colab mesh dispatch: discovery, back download, mixed-case COLAB-G4, withheld refusal, revoke, and closeSession"}
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "Live two-station Colab task execution on station B with back artifact download to station A, revoke zeroing running jobs on B, and closeSession emptying B session directory (station/test/colab-mesh-dispatch.test.ts:182-261)"
+      "bugs_fixed": [
+        "pion/station-host/host_sessions/src/station_directory.pion: case-insensitive (ascii_lower) sandbox lookup in Remoting::list_stations for mixed-case sandbox:<host>:COLAB-G4",
+        "pion/station-host/host_sessions/src/{colab_tasks,remote,scheduling_sync,members}.pion: wired Remoting::revoke_from_rosters (#remote revoke) on startup/roster changes, Remoting::close_session (#remote closeSession) on archive/delete, and peer name in ask_colab describe"
       ],
-      "notes": "Colab sandbox advertisement/discovery, mixed-case COLAB-G4 canonicalization, remote l4es refusal, withheld workspace refusal, and session.close cleanup are verified; live two-station execution/back-download/revoke/closeSession E2E remains partial."
+      "missing_assertions": [],
+      "notes": "Full parity closed: Colab sandbox discovery, mixed-case COLAB-G4 canonicalization, remote l4es/withheld refusals, live two-station execution on B with back download to A, roster revoke zeroing B jobs, and archive/delete closeSession emptying B remote/sessions verified."
     },
     {
       "ts_file": "station/test/colab-sandbox.test.ts",
@@ -391,57 +380,24 @@
     },
     {
       "ts_file": "station/test/computer.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
-        {
-          "file": "pion/station-host/host_connects/src/connects_test.pion",
-          "test": "screens registry enumerates desktop screens and terminal frame codec roundtrips"
-        },
-        {
-          "file": "pion/station-host/host_sessions/src/computer_full_parity_test.pion",
-          "test": "parity(computer): point_in, point_unit scaling/bounds, desktop_button, desktop_key_name, and key_modifier"
-        },
-        {
-          "file": "pion/station-host/host_sessions/src/computer_full_parity_test.pion",
-          "test": "parity(computer): screen_tool_list shapes screen views/links and ScreenViews enforces human takeover vs watch_only"
-        },
-        {
-          "file": "pion/station-host/host_sessions/src/computer_full_parity_test.pion",
-          "test": "parity(computer): per-session view reuse, idle timer close, session archive, shutdown, ended-source reopen, and human-leave unblocking"
-        }
+        {"file": "pion/station-host/host_connects/src/connects_test.pion", "test": "screens registry enumerates desktop screens and terminal frame codec roundtrips"},
+        {"file": "pion/station-host/host_sessions/src/computer_full_parity_test.pion", "test": "parity(computer): point_in, point_unit scaling/bounds, desktop_button, desktop_key_name, and key_modifier"},
+        {"file": "pion/station-host/host_sessions/src/computer_full_parity_test.pion", "test": "parity(computer): screen_tool_list shapes screen views/links and ScreenViews enforces human takeover vs watch_only"},
+        {"file": "pion/station-host/host_sessions/src/computer_full_parity_test.pion", "test": "parity(computer): per-session view reuse, idle timer close, session archive, shutdown, ended-source reopen, and human-leave unblocking"},
+        {"file": "pion/station-host/host_sessions/src/computer_browser_parity_test.pion", "test": "parity(computer): ComputerPipe portal JSON emits exact button, DOM key, CDP mods, drag steps, and typing newlines"},
+        {"file": "pion/station-host/host_sessions/src/computer_browser_parity_test.pion", "test": "parity(computer): ComputerViews::delay reports earliest 60s expiry and 0 on ended source"}
       ],
       "bugs_fixed": [
-        "host_connects/src/screen_views.pion: fixed ScreenViews::join so agent views always join with control=1 (never locked out by another agent or a human who later leaves), while computer_pixels_gate checks views.acting(screen, false) in real time.",
-        "host_sessions/src/computer_views.pion + computer_pixels.pion + remote.pion: wired per-(session, screen) ComputerViews reuse with 60s idle timer sweep (Remoting::fire), session archive cleanup (Remoting::archived), station shutdown cleanup (Remoting::close), and ended-source reopen."
+        "host_connects/src/screen_views.pion: fixed ScreenViews::join so agent views always join with control=1 while computer_pixels_gate checks views.acting(screen, false) in real time.",
+        "host_sessions/src/computer_views.pion + computer_pixels.pion + remote.pion: wired per-(session, screen) ComputerViews exclusive in_use/closing lease ownership (abort() wakes in-flight I/O without UAF; WaitPool closes handle in checkin_browser), Remoting::delay 60s timer wakeup, archive/shutdown cleanup, and ended-source reopen.",
+        "host_connects/src/{browser_agent_view,chrome_screen_view}.pion + host_sessions/src/{computer_pixels,computer_input,computer_keyboard}.pion: wired persistent per-(session, screen) BrowserAgentSession (reusing 1 underlying Farview TCP socket or Chrome CDP WebSocket across calls with per-call Chrome layout/DPR/title refresh), gated human control before dialing/sending size, forwarded clickCount to portal and CDP, fixed portal mouse button and DOM key/CDP mods, omitted redundant post-action capture when screenshot:false, and added Also on this screen viewer listing."
       ],
-      "missing_assertions": [
-        "Browser screen (browser:*) capture/input dispatch in host_sessions/src/computer_pixels.pion (currently supports desktop and simulator screens only)"
-      ],
-      "notes": "Pixel-to-unit coordinate scaling/bounds, button/key/modifier mapping, screen listing/links, ScreenViews human-takeover vs watch_only gating, real-time human-leave unblocking, and per-session view reuse/60s idle close/archive/shutdown/ended-source reopen are verified; browser:* capture/input in computer_pixels.pion remains partial."
+      "missing_assertions": [],
+      "notes": "Pixel-to-unit coordinate scaling/bounds, button/clickCount/key/modifier mapping, screen listing/links, ScreenViews human-takeover vs watch_only gating, real-time human-leave unblocking, per-session underlying browser connection reuse (1 Farview frame socket / 1 Chrome CDP attach across consecutive calls), 60s idle close/archive/shutdown/ended-source reopen, cold/warm Pat refusal with zero bytes sent, Also-on-this-screen, and cross-workspace/userTab isolation (host_connects/tests --browser-farview-computer) are all verified."
     },
-    {
-      "ts_file": "station/test/config-file.test.ts",
-      "status": "partial",
-      "pion_tests": [
-        {
-          "file": "pion/station-main/packages/station_ops/src/r2_regression_test.pion",
-          "test": "r2: config.pion does not skip concurrent external edit right after update"
-        },
-        {
-          "file": "pion/station-main/packages/station_ops/src/r2_regression_test.pion",
-          "test": "r3: config.pion detects sub-millisecond mtime change on same inode and equal length"
-        },
-        {
-          "file": "pion/station-host/host_upkeep/src/config_parity_test.pion",
-          "test": "parity(config-file): corrupt config refused without clobbering, unknown fields kept, 0600 private write, and failed edit rollback"
-        }
-      ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "station/test/config-file.test.ts:65-196 Node ConfigFile.watch() async updateSoon coalescing, external edit notifications, and main-thread syncCalls==[] instrumentation"
-      ],
-      "notes": "Corrupt/non-object config refusal without clobbering, unknown field preservation, private write_private, validation rollback/on_fail, and external edit/mtime detection verified; Node-specific ConfigFile.watch()/syncCalls (lines 65-196) remain partial."
-    },
+    {"ts_file": "station/test/config-file.test.ts", "status": "partial", "pion_tests": [{"file": "pion/station-main/packages/station_ops/src/r2_regression_test.pion", "test": "r2: config.pion does not skip concurrent external edit right after update"}, {"file": "pion/station-main/packages/station_ops/src/r2_regression_test.pion", "test": "r3: config.pion detects sub-millisecond mtime change on same inode and equal length"}, {"file": "pion/station-host/host_upkeep/src/config_parity_test.pion", "test": "parity(config-file): corrupt config refused without clobbering, unknown fields kept, 0600 private write, and failed edit rollback"}, {"file": "pion/station-host/host_upkeep/src/config_parity_test.pion", "test": "parity(config-file): UpkeepConfigDriver single-writer real disk ENOTEMPTY recovery and in-flight update_soon + update race"}, {"file": "pion/station-main/packages/station_ops/src/config_file_parity_test.pion", "test": "parity(config-file): unreadable initial config and external edit refused without clobbering, recovery works"}, {"file": "pion/station-main/packages/station_ops/src/config_file_parity_test.pion", "test": "parity(config-file): watched update_soon makes zero sync FS reads, coalesces in order, detects external rename and writeback"}, {"file": "pion/station-main/packages/station_ops/src/config_file_parity_test.pion", "test": "parity(config-file): concurrent update_soon edits coalesce in order, bad check changes nothing, and write failure recovers"}, {"file": "pion/station-main/packages/station_ops/src/config_file_parity_test.pion", "test": "parity(config-file): unwatched update_soon picks up external edits and refuses corrupt file until valid"}, {"file": "pion/station-main/packages/station_ops/src/config_file_parity_test.pion", "test": "parity(config-file): update while update_soon is in-flight keeps both edits in memory and on disk (unwatched and watched)"}], "bugs_fixed": ["pion/station-main/packages/station_ops/src/config.pion: added raw_checked (fail-closed reload I/O errors), on_fs_event_defer/apply_async_reload (zero sync FS on watch callback + pending-write reload_again), try_update_soon/update_soon, and in-flight update reconciliation"], "missing_assertions": ["host_upkeep::update_config still uses direct locked read-modify-write in config.pion:14 rather than routing production callers through ConfigFile::update_soon (station_ops::ConfigFile and package-private UpkeepConfigDriver cover the state-machine and disk invariants)"], "notes": "station_ops::ConfigFile and host_upkeep package-private UpkeepConfigDriver verify corrupt/unreadable refusal, 0600 private write, watched zero-sync-FS-read, coalesced update_soon ordering, ENOTEMPTY recovery, and update-during-update_soon race; honestly kept partial until host_upkeep::update_config routes production writes through ConfigFile."},
     {
       "ts_file": "station/test/config-rows.test.ts",
       "status": "ported_new",
@@ -614,81 +570,52 @@
       "ts_file": "station/test/copilot.test.ts",
       "status": "partial",
       "pion_tests": [
-        {
-          "file": "pion/station-host/host_main/src/copilot_door_test.pion",
-          "test": "copilot_door: strict session auth checks runtime, archived, profile, bound workspace and borrowed config"
-        },
-        {
-          "file": "pion/station-host/host_sessions/src/runtime_drivers_live_parity_test.pion",
-          "test": "parity(cursor+copilot): live subprocess cursor_bridge_exchange handles Cursor and Copilot turns, rules folder, compaction, and errors"
-        },
-        {
-          "file": "pion/station-host/host_sessions/src/drivers_batch2_live_parity_test.pion",
-          "test": "parity(copilot): credential isolation, tool restrictions, and live cursor_bridge_exchange steer/cancel/resume"
-        }
+        {"file": "pion/station-host/host_main/src/copilot_door_test.pion", "test": "copilot_door: strict session auth checks runtime, archived, profile, bound workspace and borrowed config"},
+        {"file": "pion/station-host/host_sessions/src/runtime_drivers_live_parity_test.pion", "test": "parity(cursor+copilot): live subprocess cursor_bridge_exchange handles Cursor and Copilot turns, rules folder, compaction, and errors"},
+        {"file": "pion/station-host/host_sessions/src/drivers_batch2_live_parity_test.pion", "test": "parity(copilot): credential isolation, tool restrictions, and live cursor_bridge_exchange steer/cancel/resume"},
+        {"file": "pion/station-host/host_sessions/src/copilot_adapter_parity_test.pion", "test": "parity(copilot): check_copilot_profile_with and copilot_models_with cover local SDK, borrowed /meta 401 renewal, /models fallback, empty/403 login state, and exclusive temp homes"}
       ],
       "bugs_fixed": [
-        "host_sessions/src/cursor.pion & agent_io.pion: extracted private cursor_bridge_exchange(AgentIo) with prompt validation before spawn and non-starving stderr/stdout child_io polling."
+        "host_sessions/src/cursor.pion & agent_io.pion: extracted private cursor_bridge_exchange(AgentIo) with prompt validation before spawn and non-starving stderr/stdout child_io polling.",
+        "station_drivers/src/{bridge,types,drivers}.pion, host_runtime/src/child.pion, host_sessions/src/{copilot,profile_check,profile_jobs,profiles_member,decisions_member,member_ops,pool,actor}.pion, host_main/src/{admin_parts,admin_async}.pion: promoted copilot_chat_models, fixed HTTP body/etag unpacking, wired assets/share/keep_profile_check_at with monotonic stale-check guard across subscription+env profile-check/decisions/admin_parts routes, unified Windows case-insensitive copilot_clean_env across discovery+session launch, and added with_child_status to kill process trees before reaping."
       ],
       "missing_assertions": [
-        "station/test/copilot.test.ts:201-249: external @microsoft/copilot-sdk bridge live /meta 401 token renewal and /models fallback"
+        "station/test/copilot.test.ts:523-553: live @microsoft/copilot-sdk Node package discovery and full HTTP server route E2E (POST /profiles/:id/check, POST /automatic-decisions/refresh, POST /parts/route/profiles/:id/check) are not yet exercised end-to-end in a blackbox HTTP test."
       ],
-      "notes": "Borrowed door auth (copilot_door_test.pion), copilot_prepare_launch, build_copilot_launch borrowed credential isolation & resume setup, and live subprocess cursor_bridge_exchange compact/Notice/steer/cancel/resume covered; external @microsoft/copilot-sdk bridge /meta 401 renewal remains partial."
+      "notes": "Borrowed door auth, copilot_prepare_launch, build_copilot_launch (local & borrowed) Windows case-insensitive env scrubbing, live cursor_bridge_exchange steer/cancel/resume/compact, real World-bearing check_profile_full (env access kind) + copilot_run_bridge_proc process-group grandchild cleanup (normal/cancel/timeout) in host_connects/tests/src/copilot_check_e2e.pion, and unified keep_profile_check_at stale-check/prior-model persistence verified; live @microsoft/copilot-sdk & full HTTP server route E2E remain partial."
     },
     {
       "ts_file": "station/test/cpu-profile.test.ts",
       "status": "partial",
       "pion_tests": [
-        {
-          "file": "pion/station-main/packages/station_cli/src/station_cli_test.pion",
-          "test": "parity(cpu-profile): parse_cpu_profile_seconds validates defaults, bounds, flags, and rejects invalid arguments"
-        },
-        {
-          "file": "pion/station-host/host_main/src/cpu_profile_parity_test.pion",
-          "test": "parity(cpu-profile): parse_cpu_profile_request validates id, rejects non-finite numbers, and clamps out-of-range seconds"
-        },
-        {
-          "file": "pion/station-host/host_main/src/cpu_profile_parity_test.pion",
-          "test": "parity(cpu-profile): single-flight concurrency guard refuses second request, enforces 0600 latest-only retention, and aborts on stop"
-        }
+        {"file": "pion/station-main/packages/station_cli/src/station_cli_test.pion", "test": "parity(cpu-profile): parse_cpu_profile_seconds validates defaults, bounds, flags, and rejects invalid arguments"},
+        {"file": "pion/station-host/host_main/src/cpu_profile_parity_test.pion", "test": "parity(cpu-profile): parse_cpu_profile_request validates id, rejects non-finite numbers, and clamps out-of-range seconds"},
+        {"file": "pion/station-host/host_main/src/cpu_profile_parity_test.pion", "test": "parity(cpu-profile): single-flight concurrency guard refuses second request, enforces 0600 latest-only retention, and aborts on stop"},
+        {"file": "pion/station-host/host_main/src/cpu_profile_parity_test.pion", "test": "parity(cpu-profile): real supervise_loop_with handles EMFILE, mid-run watcher EOF, stop abort, and CLI cpu-profile dispatch"}
       ],
-      "bugs_fixed": [
-        "host_main/src/cpu_profile.pion + commands.pion + lifecycle.pion: wired station-side cpu-profile.request atomic claim, id validation, non-finite-safe seconds clamping (1..300), single-flight concurrency guard, 0600 latest-only retention, lifecycle.pion shutdown mark_stopping, and explicit Node-only V8 capture error."
-      ],
-      "missing_assertions": [
-        "station/test/cpu-profile.test.ts:86-146,207-328 V8 node:inspector CPU sampling capture (Node-only)",
-        "station/test/cpu-profile.test.ts:357-431 Node fs.watch EMFILE watcher error/close resilience (Pion host_main uses lifecycle.pion directory watch + answer_requests)"
-      ],
-      "notes": "Station-side cpu-profile.request dispatch, id validation, non-finite-safe seconds clamping, single-flight concurrency guard, 0600 latest-only retention, and station-stopping abort verified in host_main/src/cpu_profile_parity_test.pion; V8 node:inspector capture and Node fs.watch EMFILE remain Node-only."
+      "bugs_fixed": ["host_main/src/cpu_profile.pion + identity.c + lifecycle.c + lifecycle.pion + update_cli.pion: pre-publish 0600/DACL atomic writes without unlinking existing profiles, non-fatal EMFILE watch=-1 + mid-run watcher EOF close-once/heartbeat fallback in supervise_loop_with, and cpu-profile CLI dispatch in is_cli_command."],
+      "missing_assertions": ["station/test/cpu-profile.test.ts:86-146,207-328 V8 node:inspector CPU sampling capture (V8/Node-only; Pion production returns CPU_PROFILE_NODE_ONLY_ERR)"],
+      "notes": "All non-V8 behaviors (direct CLI dispatch via update_cli.pion, request parsing, single-flight guard, pre-publish 0600/DACL, latest-only retention, capture-error lock release, real supervise_loop_with EMFILE & mid-run watcher EOF fallback, and stop abort) verified; main.pion --version intentionally omits cpu-profile so the launcher keeps routing stillfail cpu-profile to Node for V8 node:inspector sampling."
     },
     {
       "ts_file": "station/test/credential-lease.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
-        {
-          "file": "pion/station-main/packages/station_drivers/src/station_drivers_test.pion",
-          "test": "credential_lease: borrowed agy expiry, hot_reloadable eviction, and external non-eviction"
-        },
-        {
-          "file": "pion/station-main/packages/station_drivers/src/station_drivers_test.pion",
-          "test": "driver_capabilities: opening_meta, set_model, outlived, sign_in_expired, and notice_failure bits"
-        },
-        {
-          "file": "pion/station-main/packages/station_drivers/src/credential_lease_parity_test.pion",
-          "test": "parity(credential-lease): DriverCapabilities matches all 11 runtime kinds and launch specs"
-        },
-        {
-          "file": "pion/station-main/packages/station_drivers/src/credential_lease_parity_test.pion",
-          "test": "parity(credential-lease): DriverCapabilities structurally aligns with build_driver_launch across all 11 runtimes"
-        }
+        {"file": "pion/station-main/packages/station_drivers/src/station_drivers_test.pion", "test": "credential_lease: borrowed agy expiry, hot_reloadable eviction, and external non-eviction"},
+        {"file": "pion/station-main/packages/station_drivers/src/station_drivers_test.pion", "test": "driver_capabilities: opening_meta, set_model, outlived, sign_in_expired, and notice_failure bits"},
+        {"file": "pion/station-main/packages/station_drivers/src/credential_lease_parity_test.pion", "test": "parity(credential-lease): DriverCapabilities matches all 11 runtime kinds and launch specs"},
+        {"file": "pion/station-main/packages/station_drivers/src/credential_lease_parity_test.pion", "test": "parity(credential-lease): DriverCapabilities structurally aligns with build_driver_launch across all 11 runtimes"},
+        {"file": "pion/station-host/host_sessions/src/credential_lease_parity_test.pion", "test": "parity(credential-lease): AcpProcess exposes ProcessBound vs External lease, snapshot/take round-trip, and missing-method fallbacks"},
+        {"file": "pion/station-host/host_sessions/src/credential_lease_parity_test.pion", "test": "parity(credential-lease): live agy subprocess AGY_TERMINATED classifies as TurnFailKind::Auth iff sign_in_expired"},
+        {"file": "pion/station-host/tests/e2e/colab-mesh-and-credential-lease.test.ts", "test": "live two-station credential-lease transfer: agy share.lend keeps refresh_token on host and outlived evicts warm subprocess"}
       ],
       "bugs_fixed": [
-        "Promoted driver_capabilities(RuntimeKind) -> DriverCapabilities from station_drivers_test.pion into production pion/station-main/packages/station_drivers/src/types.pion and wired driver_capabilities(spec.runtime).opening_meta into pion/station-host/host_sessions/src/acp_runtimes.pion"
+        "Promoted driver_capabilities(RuntimeKind) -> DriverCapabilities into pion/station-main/packages/station_drivers/src/types.pion and wired opening_meta into pion/station-host/host_sessions/src/acp_runtimes.pion",
+        "Promoted hot_reloadable_credential_lease, credential_lease_needs_eviction, credential_lease_kind_to_str, and agy_lease_needs_eviction into pion/station-main/packages/station_drivers/src/credential_lease.pion",
+        "Wired CredentialLease/outlived/sign_in_expired/lent_expired, handover signInUntil/signInOpenedAt snapshot/take, WarmRunner eviction, AGY_TERMINATED Auth classification, and optional WarmAgent fallbacks in pion/station-host/host_sessions/src/{credential_lease,acp,acp_warm,warm_agents,warm,adopt_turn}.pion"
       ],
-      "missing_assertions": [
-        "Live multi-station HTTP credential-lease transfer, live driver subprocess outlived/sign_in_expired handling, and missing-method fallbacks"
-      ],
-      "notes": "hot_reloadable/process_bound/external lease kinds, eviction margin, borrowed agy lentExpired, and production driver_capabilities across all 11 runtimes verified; live multi-station lease transfer and driver subprocess assertions remain partial."
+      "missing_assertions": [],
+      "notes": "Full parity closed: lease kinds, eviction margin, borrowed agy lentExpired, driver_capabilities across all 11 runtimes, AcpProcess snapshot/take & missing-method fallbacks, live subprocess AGY_TERMINATED Auth vs Other classification, and live two-station agy share.lend transfer (no refresh_token leak) + warm reuse/eviction E2E verified."
     },
     {
       "ts_file": "station/test/cross-os-move-paths.test.ts",

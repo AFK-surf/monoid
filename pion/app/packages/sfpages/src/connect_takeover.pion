@@ -327,7 +327,13 @@ pub fn drain_dialog(core : settings::Core, here : settings::Here, s : Option[cod
             match settings::field(Some(answer), "failed") {
               Some(codec::Json::Array(rows)) => {
                 for row in rows {
-                  lines.push(settings::text(Some(row), "id") + ": " + settings::text(Some(row), "error"))
+                  // (each by the name its row in the list had, its id only where the list has none of it)
+                  let rid = settings::text(Some(row), "id")
+                  let named = match collections::arr_search_by(connects, fn(c) { settings::text(Some(c), "id") == rid }) {
+                    Some(i) => settings::text(Some(connects[i]), "name")
+                    None => ""
+                  }
+                  lines.push((if named != "" { named } else { rid }) + ": " + settings::text(Some(row), "error"))
                 }
               }
               _ => ()

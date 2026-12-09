@@ -85,6 +85,10 @@ pub struct Options {
   pub idle_bg_ms : Int
   // slower keep-alive and idle timeout on `Backup` paths while an `Available` path is open (`mesh.ts` `backupTiming`)
   pub backup_timing : Option[BackupTiming]
+  // whether lookup also queries the Mainline DHT (None: true; re-read on `relook`: `mesh.ts` `MeshEnv.dht`)
+  pub dht : Option[() -> Bool]
+  // DSCP mark (1..63) or None to clear on platforms that support socket DSCP; outer None omits the field (`MeshEnv.dscp`)
+  pub dscp : Option[() -> Option[Int]]
 }
 
 pub fn Options::new(
@@ -102,6 +106,8 @@ pub fn Options::new(
   idle_fg_ms : Int = on_demand_idle_fg_ms,
   idle_bg_ms : Int = on_demand_idle_bg_ms,
   backup_timing : Option[BackupTiming] = Some(BackupTiming::default()),
+  dht : Option[() -> Bool] = None,
+  dscp : Option[() -> Option[Int]] = None,
 ) -> Options {
   Options::{
     alpn: alpn,
@@ -118,6 +124,25 @@ pub fn Options::new(
     idle_fg_ms: idle_fg_ms,
     idle_bg_ms: idle_bg_ms,
     backup_timing: backup_timing,
+    dht: dht,
+    dscp: dscp,
+  }
+}
+
+fn options_dht(options : Options) -> Bool {
+  match options.dht {
+    Some(f) => f()
+    None => true
+  }
+}
+
+fn options_dscp(options : Options) -> DscpSetting {
+  match options.dscp {
+    Some(f) => match f() {
+      Some(v) => DscpSetting::Value(v)
+      None => DscpSetting::Clear
+    }
+    None => DscpSetting::Unchanged
   }
 }
 
@@ -199,6 +224,7 @@ pub struct Mesh {
   mut relays_ver : Int
   mut entries : Array[RelayEntry]
   mut entries_ver : Int
+  mut look_ver : Int
   binding : Binding
   mut retuned : Bool
   tuning : effect::Semaphore
@@ -358,7 +384,7 @@ pub fn Mesh::make_k(
               None => WallClock::of(sh.rt)
             }
             let bound_token = relay_token_now(kept_token, kept_expires, (now_clk.now_ms)())
-            bind_k(sh, relays, options.relay_only, binding, entries, secret, backup_timing=options.backup_timing, fn(bex : effect::Exit[base_codec::Json]) -> Unit {
+            bind_k(sh, relays, options.relay_only, binding, entries, secret, dht=options_dht(options), dscp=options_dscp(options), backup_timing=options.backup_timing, fn(bex : effect::Exit[base_codec::Json]) -> Unit {
               match bex {
                 effect::Exit::Interrupted => k(effect::Exit::Interrupted)
                 effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
@@ -392,6 +418,7 @@ pub fn Mesh::make_k(
                     relays_ver: 0,
                     entries: entries,
                     entries_ver: 0,
+                    look_ver: 0,
                     binding: binding,
                     retuned: false,
                     tuning: effect::Semaphore::new(1),
@@ -526,6 +553,27 @@ pub fn Mesh::link_k(
   traceparent : () -> Option[String] = fn() -> Option[String] { None },
   said : Array[(String, String)] = [],
 ) -> Unit {
+  // (held while it is dialled or joined, as `mesh.ts` `link` holds it `connect`: its idle limit counts from the link
+  // handed over, never from before it was lost, and a link lost meanwhile is dialled again for the one asking)
+  let given = self.lease_take(Place::{ link_scope: link_scope, peer: peer })
+  self.link_held_k(peer, credentials, fn(ex : effect::Exit[Link]) -> Unit {
+    given()
+    k(ex)
+  }, link_scope=link_scope, theirs=theirs, off=off, asker=asker, traceparent=traceparent, said=said)
+}
+
+fn Mesh::link_held_k(
+  self : Mesh,
+  peer : String,
+  credentials : (String, Bool, (effect::Exit[Presented]) -> Unit) -> Unit,
+  k : (effect::Exit[Link]) -> Unit,
+  link_scope : String = "",
+  theirs : Option[Array[String]] = None,
+  off : Option[Array[String]] = None,
+  asker : String = "",
+  traceparent : () -> Option[String] = fn() -> Option[String] { None },
+  said : Array[(String, String)] = [],
+) -> Unit {
   let place = Place::{ link_scope: link_scope, peer: peer }
   if theirs.is_some() || off.is_some() {
     if !self.closed {
@@ -550,7 +598,7 @@ pub fn Mesh::link_k(
               if !unanswered || self.sh.rt.now() - asked >= connect_timeout_ms.to_int64() {
                 k(effect::Exit::Failed(e))
               } else {
-                self.link_k(peer, credentials, k, link_scope=link_scope, asker=asker, traceparent=traceparent, said=said)
+                self.link_held_k(peer, credentials, k, link_scope=link_scope, asker=asker, traceparent=traceparent, said=said)
               }
             }
           }
@@ -563,27 +611,30 @@ pub fn Mesh::link_k(
           return
         }
         fresh = link.refused.is_some() && !link.control.named
-        if !fresh {
-          let live = self.live_ways(place)
-          let up : Array[Way] = []
-          for i in 0..<live.length() {
-            if live[i].link.uid != link.uid && live[i].link.missed == 0 {
-              up.push(live[i])
-            }
-          }
-          match self.best_way(place, self.takeable(place, up)) {
-            Some(w) => {
-              self.promote(place, w, "lost")
-              k(effect::Exit::Succeeded(w.link))
-              return
-            }
-            None => ()
-          }
-        }
       }
       Some(Opened::Failed(e, _)) => fresh = code_of(e) == "credential_refused"
     }
     None => ()
+  }
+  // Gone or failed, with another way still open and answering: requests go on that one at once (`mesh.ts` `#link`),
+  // whichever way the link it had was lost; dialled anew, a way of a kind open already is not dialled again
+  // (`dial_at`), so it would be passed over for as long as it stays open.
+  if !fresh && self.links.contains(place.map_key()) {
+    let live = self.live_ways(place)
+    let up : Array[Way] = []
+    for i in 0..<live.length() {
+      if live[i].link.missed == 0 {
+        up.push(live[i])
+      }
+    }
+    match self.best_way(place, self.takeable(place, up)) {
+      Some(w) => {
+        self.promote(place, w, "lost")
+        k(effect::Exit::Succeeded(w.link))
+        return
+      }
+      None => ()
+    }
   }
   if self.closed {
     k(effect::Exit::Failed(failed("closed")))
@@ -610,7 +661,7 @@ pub fn Mesh::link_k(
         effect::Exit::Interrupted => k(effect::Exit::Interrupted)
         effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
         effect::Exit::Succeeded(_) =>
-        self.link_k(peer, credentials, k, link_scope=link_scope, asker=asker, traceparent=traceparent, said=said)
+        self.link_held_k(peer, credentials, k, link_scope=link_scope, asker=asker, traceparent=traceparent, said=said)
       }
     })
     return

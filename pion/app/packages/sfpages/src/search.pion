@@ -160,6 +160,13 @@ pub fn search_summon(offered : () -> Array[Offered], over : Bool) -> Unit {
 }
 
 ///|
+/// The search pressed open from the top bar's own key (a phone's Home, where pulling the list down is not the only way
+/// to it): its field at the top with the keys in it, the latest chats under it; open already, closed.
+pub fn search_pressed() -> Unit {
+  search_summon(fn() { [] }, false)
+}
+
+///|
 /// The field's way up and back: from where it stood in the list (its top in the window) to the top, a Move as long as
 /// that (the list's rise at least).
 fn search_way() -> motion::Spec {
@@ -445,7 +452,7 @@ pub fn search_page_node(v : view::View, src : sfbase::Source, workspace : () -> 
           sf::ListAt::Whole => found_stacked(l.window_w() - 2.0 * sf::list_line_in(at))
           .Side | sf::ListAt::Tape => true
         }
-      }, idle_chats=search.summoned, at=at)
+      }, idle_chats=true, at=at)
   }, loc="src/sfpages/search.pion@stillfail")
   |> ignore
 }

@@ -501,6 +501,44 @@ fn cloud_is_stillfail_plane(cloud : base_codec::Json) -> Bool {
   station_cloud::provider_eq(station_cloud::provider_of(field(cloud, "provider")), station_cloud::Provider::Stillfail)
 }
 
+fn cloud_notify_spec_for(cloud : base_codec::Json) -> station_cloud::ProviderSpec {
+  station_cloud::spec_of(station_cloud::provider_of(field(cloud, "provider")))
+}
+
+fn cloud_notify_person_entry_json(n : Int64, author : String, text : String, at : Int64) -> base_codec::Json {
+  base_codec::json_obj([
+    ("kind", base_codec::json_str("message")),
+    ("n", sql_db::int64_to_json(n)),
+    ("authorKind", base_codec::json_str("person")),
+    ("author", base_codec::json_str(author)),
+    ("text", base_codec::json_str(text)),
+    ("at", sql_db::int64_to_json(at)),
+  ])
+}
+
+fn cloud_notify_station_warning(
+  w_opt : Option[World],
+  db : sql_db::Db,
+  data : String,
+  owner : TurnOwner,
+  thread_id : Int64,
+  n : Int64,
+  text : String,
+  at : Int64,
+) -> Unit {
+  if !text.starts_with("⚠️") { return }
+  let entry = base_codec::json_obj([
+    ("kind", base_codec::json_str("message")),
+    ("n", sql_db::int64_to_json(n)),
+    ("authorKind", base_codec::json_str("station")),
+    ("author", base_codec::json_str("station")),
+    ("text", base_codec::json_str(text)),
+    ("at", sql_db::int64_to_json(at)),
+  ])
+  let eff_data = if data != "" { data } else { owner.data }
+  cloud_notify_said_entries(w_opt, db, eff_data, owner, thread_id, [entry], at)
+}
+
 /// Production hook called from `maybe_failover_before_turn_with_config` (`failover.pion`) on billed-per-use fallback.
 /// Aligns with Node `notifyBilledFallback`: only fires on the `stillfail` control plane when failing over FROM a
 /// non-billed profile TO a billed-per-use profile on a session that has not been handed over.
@@ -557,8 +595,29 @@ fn cloud_notify_tick(
   let _ = pool.submit(Profile(ProfileJob::{ work: ProfileWork::PushCloudBatches(wire), data: data, stop: stop, box: box, share: share, ask: 0L }))
 }
 
-/// Production wire sender: signs and POSTs a workspace batch to `/v1/stations/notify` via `signed_cloud_post`
-/// on the `stillfail` control plane (no-op on non-stillfail planes such as Comma).
+/// Core wire sender shared by production `post_cloud_notify_batch` and tests: resolves the active control-plane
+/// spec from `mesh/cloud.json`, builds `{ notices, workspace? }`, and invokes `send_signed(path, tag, body)`.
+fn post_cloud_notify_batch_with(
+  data : String,
+  ws_opt : Option[String],
+  notices : Array[base_codec::Json],
+  read_cloud : (String) -> Result[base_codec::Json, String],
+  send_signed : (String, String, base_codec::Json) -> Result[Unit, String],
+) -> Result[Unit, String] {
+  let spec = match read_cloud(data + "/mesh/cloud.json") {
+    Ok(cloud) => cloud_notify_spec_for(cloud)
+    Err(_) => station_cloud::stillfail_spec()
+  }
+  let fields : Array[(String, base_codec::Json)] = [("notices", base_codec::json_arr(notices))]
+  match ws_opt {
+    Some(ws) => fields.push(("workspace", base_codec::json_str(ws)))
+    None => ()
+  }
+  send_signed(spec.notify_path, spec.notify_tag, base_codec::json_obj(fields))
+}
+
+/// Production wire sender: signs and POSTs a workspace batch to the active control plane's notify
+/// endpoint (`/v1/stations/notify` on stillfail, `/v1/comma/stations/notify` on Comma) via `signed_cloud_post`.
 fn post_cloud_notify_batch(
   w : World,
   stop : host_runtime::CancelToken,
@@ -566,18 +625,16 @@ fn post_cloud_notify_batch(
   ws_opt : Option[String],
   notices : Array[base_codec::Json],
 ) -> Result[Unit, String] {
-  match failover_disk_json(Some(w), data + "/mesh/cloud.json") {
-    Ok(cloud) if !cloud_is_stillfail_plane(cloud) => return Ok(())
-    _ => ()
-  }
-  let spec = station_cloud::stillfail_spec()
-  let fields : Array[(String, base_codec::Json)] = [("notices", base_codec::json_arr(notices))]
-  match ws_opt {
-    Some(ws) => fields.push(("workspace", base_codec::json_str(ws)))
-    None => ()
-  }
-  let _ = signed_cloud_post(w, stop, data, spec.notify_path, spec.notify_tag, base_codec::json_obj(fields))?
-  Ok(())
+  post_cloud_notify_batch_with(
+    data,
+    ws_opt,
+    notices,
+    fn(path : String) -> Result[base_codec::Json, String] { failover_disk_json(Some(w), path) },
+    fn(path : String, tag : String, body : base_codec::Json) -> Result[Unit, String] {
+      let _ = signed_cloud_post(w, stop, data, path, tag, body)?
+      Ok(())
+    },
+  )
 }
 
 fn post_cloud_notify_batches_json(

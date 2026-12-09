@@ -741,3 +741,61 @@ test "Workspace auth boundary keeps workspace listed with loaded=false and strip
   if !c2.receive("{\"auth\":{\"conn\":1,\"global\":1,\"workspace\":\"ws-sole\",\"authGen\":2}}") { panic("sole boundary") }
   if sub2.value is Option::None { panic("sole workspace boundary must not flash workspaces sub.value to None") }
 }
+
+///|
+test "stream_bytes station.file under handshake accepts conn+authGen progress/ok and rejects unstamped frames as auth_stale" {
+  let (c, _) = auth_client()
+  if !c.receive("{\"auth\":{\"conn\":1,\"global\":1,\"scopes\":{\"wsA\":3}}}") { panic("handshake") }
+  let params = codec::Json::Object(collections::ordered_map_from_array([
+    ("station", codec::Json::String("wsA/st1")),
+    ("key", codec::Json::String("k1")),
+    ("name", codec::Json::String("a.png")),
+    ("thumb", codec::Json::True),
+    ("progress", codec::Json::True),
+  ]))
+
+  // 1) Properly stamped progress Value + terminal Ok succeed end-to-end.
+  let seen : Array[String] = []
+  let done1 : signals::Ref[String] = signals::ref_new("")
+  let id1 = c.stream_bytes("station.file", params=params, on_value=fn(v, _) {
+    seen.push(v.stringify())
+  }, on_done=fn(r) {
+    match r {
+      Ok((v, Some(b))) => done1.v = "OK:" + v.stringify() + ":" + b.length().to_string()
+      Ok((v, None)) => done1.v = "OK_EMPTY:" + v.stringify()
+      Err(e) => done1.v = "ERR:" + e.stringify()
+    }
+  })
+  if !c.receive("{\"id\":" + id1.to_string() + ",\"value\":{\"loaded\":0,\"total\":100},\"conn\":1,\"authGen\":3}") { panic("deliver head progress") }
+  if !c.receive("{\"id\":" + id1.to_string() + ",\"value\":{\"loaded\":50,\"total\":100},\"conn\":1,\"authGen\":3}") { panic("deliver mid progress") }
+  if seen.length() != 2 || !seen[0].contains("\"loaded\":0") || !seen[1].contains("\"loaded\":50") {
+    panic("expected 2 stamped progress frames delivered, got " + seen.length().to_string())
+  }
+  let payload = collections::bytes_from_array([0x89.to_byte(), 0x50.to_byte(), 0x4E.to_byte(), 0x47.to_byte()])
+  let ok1 = match codec::parse_json("{\"id\":" + id1.to_string() + ",\"ok\":{\"type\":\"image/png\"},\"conn\":1,\"authGen\":3}") { Ok(j) => j, Err(_) => panic("parse ok1") }
+  c.receive_json(ok1, bytes=Some(payload))
+  if done1.v != "OK:{\"type\":\"image/png\"}:4" {
+    panic("expected stamped ok with 4 bytes, got " + done1.v)
+  }
+
+  // 2) Unstamped progress Value on a handshaked connection is rejected fail-closed (reproduces old pion-core bug).
+  let seen2 : Array[String] = []
+  let done2 : signals::Ref[String] = signals::ref_new("")
+  let id2 = c.stream_bytes("station.file", params=params, on_value=fn(v, _) {
+    seen2.push(v.stringify())
+  }, on_done=fn(r) {
+    match r {
+      Ok((v, _)) => done2.v = "OK:" + v.stringify()
+      Err(e) => done2.v = "ERR:" + e.stringify()
+    }
+  })
+  if !c.receive("{\"id\":" + id2.to_string() + ",\"value\":{\"loaded\":25,\"total\":100}}") { panic("receive unstamped") }
+  if seen2.length() != 0 {
+    panic("unstamped progress frame must be rejected under handshake, got " + seen2.length().to_string())
+  }
+  let ok2 = match codec::parse_json("{\"id\":" + id2.to_string() + ",\"ok\":{\"type\":\"image/png\"}}") { Ok(j) => j, Err(_) => panic("parse ok2") }
+  c.receive_json(ok2, bytes=Some(payload))
+  if !done2.v.contains("auth_stale") {
+    panic("unstamped terminal ok must fail auth_stale under handshake, got " + done2.v)
+  }
+}

@@ -113,11 +113,7 @@ fn BrowserManager::put_browser_state(self : BrowserManager, w : World, held : In
       live = true
       if state.cookies.length() > 0 { farview_state_change(w,tab.agent_port,tab.token,Cookies("set",cookies))? }
       if state.passkeys.length() > 0 {
-        match farview_agent(w,tab.agent_port,tab.token,Eval("typeof PublicKeyCredential === 'function' && typeof navigator.credentials.get === 'function'"))? {
-          Value("true") => farview_state_change(w,tab.agent_port,tab.token,Passkeys("set",passkeys))?
-          Value("false") => ()
-          _ => return Err("Farview could not check its authenticator")
-        }
+        if tab.supports_passkeys(w)? { farview_state_change(w,tab.agent_port,tab.token,Passkeys("set",passkeys))? }
       }
     }
     return if live { Ok(()) } else { Err("the chat's Farview has stopped") }

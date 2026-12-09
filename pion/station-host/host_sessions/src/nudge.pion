@@ -24,6 +24,16 @@ fn heard_answer(owner : TurnOwner, key : String, turn : String, text : String) -
   }
 }
 
+// An ACP runtime's station MCP tool failed as unreachable (`parse_acp` `toolsLost`): mark lost so an undeclared end
+// resumes with `TOOLS_LOST` instead of counting against `maxNudges`.
+fn heard_tools_lost(owner : TurnOwner, key : String, turn : String, _why : String) -> Unit {
+  match owner.active.get(key) { Some(r) if r.turn == turn => (); _ => return }
+  match owner.nudging.get(key) {
+    Some(n) => { n.lost = true }
+    None => owner.nudging.set(key,Nudging::{count:0,answer:"",since:base_codec::json_null(),lost:true})
+  }
+}
+
 fn max_nudges(w : World, data : String) -> Int {
   match disk_json(w,data+"/config.json") {
     Ok(cfg) => match prop(cfg,"maxNudges") { Num(n,_) if n>=0.0 && n<=100.0 => n.to_int(); _ => 2 }
@@ -97,7 +107,7 @@ fn nudge_undeclared(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
   }
   match start_runner(w,s,e,db,owner,srow,key,turn,user_line(words),false) {
     Err(err) => {
-      let _ = finish(w,e,db,key,turn,Some(err),comma_bridge=Some(owner.comma_bridge.clone()),group_bridge=Some(owner.group_bridge.clone()),data=owner.data,s_opt=Some(s),opener=owner.opener)
+      let _ = finish(w,e,db,key,turn,Some(err),comma_bridge=Some(owner.comma_bridge.clone()),group_bridge=Some(owner.group_bridge.clone()),data=owner.data,s_opt=Some(s),opener=owner.opener,owner=Some(owner))
       let _ = owner.nudging.remove(key)
       false
     }

@@ -375,25 +375,35 @@ fn runtime_reread_me_k(sess : RuntimeSession, done : () -> Unit) -> Unit {
 }
 
 /// `/v1/workspaces/<ws>` read again and committed as `cloud.sync` commits it; `done` once it ended.
-fn runtime_reread_workspace_k(sess : RuntimeSession, ws : String, done : () -> Unit) -> Unit {
+fn runtime_reread_workspace_k(sess : RuntimeSession, ws : String, done : () -> Unit, seq : Int64 = 0L) -> Unit {
+  let req_gen = sess.session_gen
+  // (`seq`: asked as already, `read_workspace_view`; else asked now, held out until it ends)
+  let ws_seq = if seq > 0L { seq } else {
+    let fresh = sess.core.membership.next_cloud_seq()
+    workspace_view_read_began(sess, ws, fresh)
+    fresh
+  }
   let cs = match sess.cloud {
     Some(c) => c
     None => {
+      workspace_view_read_ended(sess, req_gen, ws, ws_seq)
       done()
       return
     }
   }
-  let req_gen = sess.session_gen
-  let ws_seq = sess.core.membership.next_cloud_seq()
   let ws_cred_ep = sess.core.membership.cred_epoch_of(ws)
   let ws_boundary_id = sess.core.membership.pending_auth_boundary_id(ws)
   let ws_bearer_gen = sess.bearer_gen
+  // (its view not taken, nothing else said of it: read again where a newer `/v1/me` still owes it, `workspace_view_read_lost`)
+  let mut lost = false
   sync::fetch_workspace_structured_k(sess.sh, cs.origin(), cs.token(), ws, fn(wex : effect::Exit[Result[sync::CloudWorkspace, sync::CloudHttpError]]) -> Unit {
+    workspace_view_read_ended(sess, req_gen, ws, ws_seq)
     if sess.session_gen == req_gen && !sess.core.membership.is_session_invalidated() {
       match wex {
         effect::Exit::Succeeded(Ok(w)) =>
         match sess.core.commit_cloud_workspace(w, req_seq=ws_seq, now_ms=pion_core_wall_now_ms(), captured_cred_epoch=ws_cred_ep) {
           Ok(true) => {
+            sess.ws_detail_fetched.set(req_gen.to_string() + "|" + w.id, true)
             clear_ws_confirm_401_state(sess, w.id, committed_req_seq=ws_seq)
             sess.core.memberships_workspace_committed(w.id)
             emit_refresh_for(sess, sync::RefreshCause::CloudCommit, workspace=Some(w.id))
@@ -401,6 +411,8 @@ fn runtime_reread_workspace_k(sess : RuntimeSession, ws : String, done : () -> U
           }
           Ok(false) => if needs_workspace_cloud_confirm(sess, w.id) || sess.pending_live_ws_replay_seq.get(w.id).is_some() {
             trigger_workspace_confirm_fetch(sess, w.id)
+          } else {
+            lost = true
           }
           Err(msg) => if msg == "reentrant_membership_commit" {
             schedule_deferred_me_reconcile(sess, cs)
@@ -411,10 +423,16 @@ fn runtime_reread_workspace_k(sess : RuntimeSession, ws : String, done : () -> U
           cs.trigger_me_reconcile()
         } else if herr.status == 401 {
           handle_workspace_confirm_401(sess, ws, ws_boundary_id, ws_bearer_gen, req_gen, ws_seq)
+        } else {
+          lost = true
         }
+        effect::Exit::Failed(_) => lost = true
         _ => ()
       }
     }
     done()
+    if lost {
+      workspace_view_read_lost(sess, req_gen, ws, ws_seq)
+    }
   })
 }

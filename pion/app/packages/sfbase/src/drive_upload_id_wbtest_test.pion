@@ -11,11 +11,15 @@ fn up_of(station : String, root : String, dir : String, name : String, bytes : B
     dir: dir,
     name: signals::signal(name),
     bytes: bytes,
+    held: 0,
+    size: bytes.length().to_double(),
+    src: "",
     sent: signals::signal(0),
     state: signals::signal("waiting"),
     error: signals::signal(""),
     replace: false,
     id: "",
+    rewinds: 0,
   }
 }
 

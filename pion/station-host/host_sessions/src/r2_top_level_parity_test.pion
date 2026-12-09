@@ -48,14 +48,14 @@ fn r2_make_run(profile : String, turn : String, tried : Array[String]) -> Runnin
   let steer_res : Result[host_runtime::Mailbox[String], String] = host_runtime::Mailbox::new(2)
   let steer = match steer_res { Ok(m) => m; Err(e) => panic(e) }
   Running::{
-    progress_post: false,
+    progress_post: false, progress_seq: 0L,
     pending: None,
     tried: tried,
     profile: profile,
     prompt: "hello",
     steerable: false,
     input: steer,
-    unread: false,
+    unread: false, unread_threads: Map::new(),
     held: Map::new(),
     next_held: 0,
     stop: host_runtime::CancelToken::new(),
@@ -812,3 +812,98 @@ fn check_second_switch(has_second_id : Bool) -> Unit {
 test "review iteration two chained switches after new runtime ID" { check_second_switch(true) }
 
 test "review iteration two chained switches before new runtime ID" { check_second_switch(false) }
+
+test "Written and Read re-trigger deliver_pending for queued user steer messages" {
+  let dir = station_sys::tmpdir() + "/r2-steer-ack-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()
+  debug_assert(station_sys::mkdir_p(dir), "mkdir tmp")
+  let store = match station_store::Store::open(":memory:") { Ok(s) => s; Err(e) => panic(e.message) }
+  let db = store.db
+  let owner = wt_test_owner(dir)
+  let key = "s-steer-ack"
+  fo_seed_session(db, key, "claude", "cc1", 0, "NULL", "opus")
+  let tid = match db.first("SELECT id FROM threads WHERE home=?1 LIMIT 1", [base_codec::json_str(key)]) {
+    Ok(Some(r)) => match sql_db::row_val(r, "id") { Num(n, _) => n.to_int64(); _ => 1L }
+    _ => 1L
+  }
+  debug_assert(db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(?1,?2,'ember',1)", [sql_db::int64_to_json(tid), base_codec::json_str(key)]).is_ok(), "join thread")
+  let enqueue = fn(text : String, at : Int64) -> Int64 {
+    match db.tx(fn(t : sql_db::Db) -> Result[Int64, sql_db::SqlError] {
+      let (n, _) = station_store::insert_message_in_tx(t, station_store::NewMessage::{
+        thread: tid, ts: None, author_kind: "person", author: "u1", agent_identity: None,
+        text: Some(text), attachments: None, quotes: None, declared: None, client: None,
+        card: None, options: None, proposal: None, at: at,
+      })?
+      let _ = t.run("INSERT INTO deliveries(thread,n,session,delivered_at) VALUES(?1,?2,?3,NULL)", [sql_db::int64_to_json(tid), sql_db::int64_to_json(n), base_codec::json_str(key)])?
+      Ok(n)
+    }) { Ok(n) => n; Err(e) => panic("enqueue: " + e.message) }
+  }
+  let deliver_once = fn(at : Int64) -> Unit {
+    let res = deliver_pending_with(
+      db, owner, Some([key]),
+      fn(_p, _st, _bx) {}, fn(_k) { true }, fn(_r) { None },
+      fn(_r, _k, _rt, _p, _pin) { true }, fn(_tids) {},
+      fn(_b, _r, _k, _ka, _th, _pr, _pe, _nw) { panic("must steer active run, not start new turn") },
+      at,
+    )
+    debug_assert(res.is_ok(), "deliver_pending_with ok")
+  }
+
+  // 1) Initial turn is active with `pending` still unacknowledged (before `Request::Written`).
+  let n0 = enqueue("STEER_WAIT_TURN", 1000L)
+  let p0 = PendingInput::{
+    deliveries: [InputMark::{ thread: sql_db::int64_to_json(tid), n: sql_db::int64_to_json(n0), letter: false }],
+    notices_upto: 0L, choices: [], widgets: [], newest: "1000",
+  }
+  let base_run = r2_make_run("cc1", "t1", ["cc1"])
+  let run = Running::{ ..base_run, steerable: true, pending: Some(p0), unread: false }
+  owner.active.set(key, run)
+
+  // User sends steer #1 before `Request::Written` arrives: deliver_pending skips it while `pending` is set.
+  let _ = enqueue("steer-1", 1010L)
+  deliver_once(1010L)
+  debug_assert(!(run.input.try_recv() is Ok(Some(_))), "steer-1 skipped while pending is Some")
+  // Wrong turn ID is ignored and does not trigger redelivery.
+  debug_assert(handle_turn_written(db, owner, key, "wrong-turn", 1015L) is Ok(false), "wrong turn ignored on Written")
+  debug_assert(run.pending.is_some(), "wrong turn leaves pending intact")
+
+  // `Request::Written` runs `handle_turn_written`: clears `pending`, commits n0, and signals redelivery for steer-1.
+  owner.failed_input.set(key, "1000")
+  owner.long_chat_pending.set(key, "t1")
+  let wake_written = match handle_turn_written(db, owner, key, "t1", 1020L) { Ok(b) => b; Err(e) => panic(e.message) }
+  debug_assert(!owner.notices.pending.contains(key), "steer-1 is a regular message, not an in-memory notice")
+  debug_assert(!owner.failed_input.contains(key) && !owner.long_chat_pending.contains(key), "Written clears failure/long-chat markers")
+  debug_assert(wake_written, "handle_turn_written must signal redelivery for queued user steer")
+  if wake_written { deliver_once(1020L) }
+  match run.input.try_recv() {
+    Ok(Some(msg)) => debug_assert(msg.contains("steer-1"), "steer-1 delivered after Written: " + msg)
+    _ => debug_assert(false, "expected steer-1 in runner inbox after Written")
+  }
+  debug_assert(!(run.input.try_recv() is Ok(Some(_))), "steer-1 delivered exactly once")
+  debug_assert(run.pending.is_some() && run.unread, "steer-1 sets pending and unread")
+
+  // 2) User sends steer #2 while `unread` is true: `Written` clears `pending` but must NOT wake while `unread` holds.
+  let _ = enqueue("steer-2", 1030L)
+  debug_assert(handle_turn_written(db, owner, key, "t1", 1040L) is Ok(false), "handle_turn_written must wait while unread is true")
+  debug_assert(!handle_turn_read(db, owner, key, "wrong-turn"), "wrong turn ignored on Read")
+  debug_assert(run.unread, "wrong turn leaves unread intact")
+
+  // `Request::Read` runs `handle_turn_read`: clears `unread` and signals redelivery for queued steer-2.
+  let wake_read = handle_turn_read(db, owner, key, "t1")
+  debug_assert(wake_read, "handle_turn_read must signal redelivery for queued steer-2")
+  if wake_read { deliver_once(1050L) }
+  match run.input.try_recv() {
+    Ok(Some(msg)) => debug_assert(msg.contains("steer-2"), "steer-2 delivered after Read: " + msg)
+    _ => debug_assert(false, "expected steer-2 in runner inbox after Read")
+  }
+  debug_assert(!(run.input.try_recv() is Ok(Some(_))), "steer-2 delivered exactly once")
+
+  // 3) Once acknowledged and read with no remaining deliveries, both handlers return false; non-steerable also returns false.
+  debug_assert(handle_turn_written(db, owner, key, "t1", 1060L) is Ok(false), "no pending deliveries -> Written false")
+  debug_assert(!handle_turn_read(db, owner, key, "t1"), "no pending deliveries -> Read false")
+  let _ = enqueue("steer-3", 1070L)
+  owner.active.set(key, Running::{ ..run, steerable: false, pending: None, unread: true })
+  debug_assert(!handle_turn_read(db, owner, key, "t1"), "non-steerable run -> Read false")
+
+  store.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}

@@ -187,14 +187,13 @@ fn wire_failover_profile_hooks(
   owner.failover.on_refresh_models = Some(fn(id : String) -> Unit {
     let gen = "gen:" + profiles.tokens.login_generation_of(id).to_string()
     let (ticket, before) = profiles.tokens.begin_check(id)
-    if !profiles.submit(CheckAny(id, "", false, ticket, gen), None) {
+    if !profiles.submit(CheckAny(id, "", false, ticket, gen, prev_check_json_of(db, id)), None) {
       profiles.tokens.undo_check(id, before)
     }
   })
   owner.failover.on_mark_borrow_unavailable = Some(fn(id : String) -> Unit {
     let now_ms = now_fn()
-    let prof_opt = profile_from_config(w_opt, profiles.data, id)
-    let host_name = match prof_opt { Some(p) => field(prop(p, "share"), "hostName"); None => "" }
+    let host_name = borrowed_host_name(w_opt, profiles.data, id)
     let words = failover_words_for(w_opt, profiles.data)
     profiles.mark_borrow_unavailable(db, id, host_name, words, now_ms)
   })
@@ -207,10 +206,10 @@ fn wire_failover_profile_hooks(
       return "failed"
     }
     if station_drivers::account_restricted(reason) {
-      write_restricted_quota_status(db, id, reason, now_ms)
-      return "blocked"
+      return profiles.handle_restricted_report(w_opt, db, id, reason, now_ms)
     }
     let prof_opt = profile_from_config(w_opt, profiles.data, id)
+    if prof_opt.is_none() { return "failed" }
     let is_subscription = match prof_opt {
       Some(p) => dec_access_kind(p) == "subscription"
       None => false
@@ -218,7 +217,7 @@ fn wire_failover_profile_hooks(
     let borrowed = match prof_opt { Some(p) => is_borrowed(p); None => false }
     if !is_subscription {
       let (ticket, before) = profiles.tokens.begin_check(id)
-      if !profiles.submit(CheckAny(id, "", false, ticket, gen), None) {
+      if !profiles.submit(CheckAny(id, "", false, ticket, gen, prev_check_json_of(db, id)), None) {
         profiles.tokens.undo_check(id, before)
         return "failed"
       }
@@ -250,7 +249,7 @@ fn wire_failover_profile_hooks(
     }
     let (ticket, before) = profiles.tokens.begin_check(id)
     profiles.tokens.borrowed.local_recheck.set(id, ticket)
-    if !profiles.submit(CheckAny(id, "", true, ticket, gen), None) {
+    if !profiles.submit(CheckAny(id, "", true, ticket, gen, prev_check_json_of(db, id)), None) {
       let _ = profiles.tokens.borrowed.local_recheck.remove(id)
       profiles.tokens.undo_check(id, before)
       return "failed"
@@ -434,7 +433,7 @@ fn finish_suspended_auth_turn_no_deliver(
   match finish_with(
     Some(w), engine, db, wt.key, wt.run.turn, Some(wt.error_msg), owner.wall_ms(w),
     comma_bridge=Some(owner.comma_bridge.clone()), group_bridge=Some(owner.group_bridge.clone()),
-    data=owner.data, s_opt=Some(s), opener=owner.opener, remote_live=owner.remote_live, fail_kind=wt.fail_kind,
+    data=owner.data, s_opt=Some(s), opener=owner.opener, remote_live=owner.remote_live, fail_kind=wt.fail_kind, owner=Some(owner),
   ) {
     Err(e) => io_eprintln(w, e)
     _ => ()

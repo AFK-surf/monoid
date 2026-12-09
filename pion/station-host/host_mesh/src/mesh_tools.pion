@@ -89,6 +89,7 @@ fn Plane::tools_alpn_drop_conn(self : Plane, tc : ToolsAlpnConn, code : Int, rea
     tc.accept_call_id = 0L
   }
   let _ = st.conns.remove(tc.id)
+  self.release_accepted_conn(tc.conn)
   let _ = self.issue(mesh_door::direct_conn_close(tc.conn, code, reason))
 }
 
@@ -123,11 +124,13 @@ fn Plane::tools_alpn_send_reply(self : Plane, ts : ToolsAlpnStream, reply_json :
 
 fn Plane::tools_alpn_accepted(self : Plane, handle : Int64, remote : String, _now : Int64) -> Unit {
   if !tools_alpn_is_gateway(self, remote) {
+    self.release_accepted_conn(handle)
     let _ = self.issue(mesh_door::direct_conn_close(handle, 1, "not_a_gateway"))
     return
   }
   let st = self.mesh_ops.tools_alpn
   if st.conns.length() >= TOOLS_ALPN_MAX_CONNS {
+    self.release_accepted_conn(handle)
     let _ = self.issue(mesh_door::direct_conn_close(handle, 1, "too_many_connections"))
     return
   }

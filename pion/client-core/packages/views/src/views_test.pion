@@ -203,11 +203,12 @@ fn ViewsFakeDb::answer(self : ViewsFakeDb, op : String, args : base_codec::Json)
   let rows : Array[base_codec::Json] = []
   let mut changed = 0
 
-  if stmt == "SELECT id, last_active, json, unread FROM chat WHERE station = ? AND archived = 0 AND (tone IS NOT NULL OR asks = 1)" {
+  if stmt == "SELECT id, last_active, json, unread FROM chat WHERE station = ? AND archived = 0 AND coalesce(led, 0) = 0 AND (tone IS NOT NULL OR asks = 1)" ||
+  stmt == "SELECT id, last_active, json, unread FROM chat WHERE station = ? AND archived = 0 AND (tone IS NOT NULL OR asks = 1)" {
     let st = vt_param_str(p, 0)
     for i in 0..<self.chats.length() {
       let c = self.chats[i]
-      if c.station == st && c.archived == 0 {
+      if c.station == st && c.archived == 0 && c.led == 0 {
         let u_j = match c.unread { Some(u) => base_codec::json_int(u); None => base_codec::json_null() }
         rows.push(base_codec::json_arr([
           base_codec::json_str(c.id),
@@ -216,6 +217,26 @@ fn ViewsFakeDb::answer(self : ViewsFakeDb, op : String, args : base_codec::Json)
           u_j,
         ]))
       }
+    }
+    return shell::AskResult::Ok(base_codec::json_arr(rows))
+  }
+  if stmt == store::sql_outbox_all() {
+    let ks = self.outbox.keys()
+    ks.sort()
+    for i in 0..<ks.length() {
+      let k = ks[i]
+      let mut colon = k.length() - 1
+      while colon >= 0 && k.slice(colon, colon + 1) != ":" { colon -= 1 }
+      if colon < 0 { continue }
+      let st = k.slice(0, colon)
+      let th_str = k.slice(colon + 1, k.length())
+      let th_num = match base_codec::parse_int64_str(th_str) { Some(n) => n.to_int(); None => 0 }
+      let v = match self.outbox.get(k) { Some(s) => s; None => "" }
+      rows.push(base_codec::json_arr([
+        base_codec::json_str(st),
+        base_codec::json_int(th_num),
+        base_codec::json_str(v),
+      ]))
     }
     return shell::AskResult::Ok(base_codec::json_arr(rows))
   }
@@ -237,8 +258,8 @@ fn ViewsFakeDb::answer(self : ViewsFakeDb, op : String, args : base_codec::Json)
     }
     return shell::AskResult::Ok(base_codec::json_arr(rows))
   }
-  if stmt == store::sql_chat_window() || stmt == store::sql_chat_window_watched() || stmt == store::sql_chat_window_hidden() {
-    let with_proj = stmt != store::sql_chat_window()
+  if stmt == store::sql_chat_window() || stmt == store::sql_chat_window_mine() || stmt == store::sql_chat_window_watched() || stmt == store::sql_chat_window_hidden() {
+    let with_proj = stmt == store::sql_chat_window_watched() || stmt == store::sql_chat_window_hidden()
     let in_ord = vt_param_str(p, 0)
     let mine = vt_param_int(p, 1)
     let hidden = vt_param_int(p, 2)
@@ -1333,6 +1354,44 @@ test "RowsMemo::row_told skips invalidating lists for led sub-chats and non-watc
   assert(l_watch.body.is_none() && l_watch.window.is_none() && !l_watch.counts.contains("ws/st"))
 }
 
+test "RowsMemo::row_told isolates mine lists and updates group_sums latest in-place on streaming ticks" {
+  let memo = RowsMemo::new()
+  let q_mine = store::ChatWindowQuery::{ stations: ["ws/st"], mine: true, hidden: 0, watching: false, apart_threads: [], apart_sessions: [], limit: 30 }
+  let f = store::chat_list_filter_none()
+  let l_mine = memo.list_for("mine")
+  l_mine.query = Some(q_mine)
+  l_mine.filter = f
+  l_mine.body = Some(base_codec::json_obj([]))
+  l_mine.window = Some([])
+  l_mine.counts.set("ws/st", (3, 1))
+  l_mine.group_sums.set("ws/st", [
+    store::ChatGroupSum::{ unclassified: false, project: "alpha", chat_count: 2, running: 1, asking: 0, unread: 0, latest: 1000L, alert: 0 },
+  ])
+  // 1) Explicit mine=false write must not invalidate mine=true list or group_sums.
+  let other_a = parse_json_or_null("{\"id\":\"o-1\",\"mine\":false,\"project\":\"alpha\",\"lastActiveAt\":1100,\"agents\":[]}")
+  let other_b = parse_json_or_null("{\"id\":\"o-1\",\"mine\":false,\"project\":\"alpha\",\"lastActiveAt\":2000,\"agents\":[]}")
+  memo.row_told("ws/st", "o-1", Some(other_a), Some(other_b))
+  assert(l_mine.body.is_some() && l_mine.window.is_some() && l_mine.counts.contains("ws/st") && l_mine.group_sums.contains("ws/st"))
+  // 2) Streaming monotonic lastActiveAt tick updates group_sums.latest in-place without dropping cache.
+  let my_a = parse_json_or_null("{\"id\":\"m-1\",\"mine\":true,\"project\":\"alpha\",\"lastActiveAt\":1000,\"agents\":[]}")
+  let my_b = parse_json_or_null("{\"id\":\"m-1\",\"mine\":true,\"project\":\"alpha\",\"lastActiveAt\":5000,\"agents\":[]}")
+  memo.row_told("ws/st", "m-1", Some(my_a), Some(my_b))
+  assert(l_mine.counts.contains("ws/st") && l_mine.group_sums.contains("ws/st"))
+  assert(l_mine.group_sums.get("ws/st").unwrap_or([])[0].latest == 5000L)
+  // 3) Row omitting `mine` on a `mine=true` list must invalidate `group_sums` (never mutate `latest` in-place).
+  let amb_a = parse_json_or_null("{\"id\":\"u-1\",\"project\":\"alpha\",\"lastActiveAt\":1000,\"agents\":[]}")
+  let amb_b = parse_json_or_null("{\"id\":\"u-1\",\"project\":\"alpha\",\"lastActiveAt\":9000,\"agents\":[]}")
+  memo.row_told("ws/st", "u-1", Some(amb_a), Some(amb_b))
+  assert(!l_mine.group_sums.contains("ws/st"))
+  // 4) Changing project invalidates group_sums.
+  l_mine.group_sums.set("ws/st", [
+    store::ChatGroupSum::{ unclassified: false, project: "alpha", chat_count: 2, running: 1, asking: 0, unread: 0, latest: 5000L, alert: 0 },
+  ])
+  let my_c = parse_json_or_null("{\"id\":\"m-1\",\"mine\":true,\"project\":\"beta\",\"lastActiveAt\":5000,\"agents\":[]}")
+  memo.row_told("ws/st", "m-1", Some(my_b), Some(my_c))
+  assert(!l_mine.group_sums.contains("ws/st"))
+}
+
 test "external-connect listed chat exposes originThread and matches changing hide overlay by origin.thread" {
   let fake = ViewsFakeDb::new()
   let db = match sql::Sql::open(fake.shell, "acct") {
@@ -1391,6 +1450,387 @@ test "external-connect listed chat exposes originThread and matches changing hid
   assert(items.length() == 1)
   assert(j_opt_int(items[0], "originThread") == Some(77))
   assert(j_opt_bool(items[0], "hidden") == Some(true))
+}
+
+fn vt_make_chat_doc(
+  id : String,
+  title : String,
+  last_active : Int64,
+  mine : Bool,
+  led : Bool = false,
+  pinned : Option[Int64] = None,
+  opener : Option[base_codec::Json] = None,
+) -> base_codec::Json {
+  let fs : Array[(String, base_codec::Json)] = [
+    ("id", base_codec::json_str(id)),
+    ("session", base_codec::json_str(id)),
+    ("title", base_codec::json_str(title)),
+    ("lastActiveAt", base_codec::json_int64(last_active)),
+    ("mine", base_codec::json_bool(mine)),
+    ("hidden", base_codec::json_bool(false)),
+    ("agents", base_codec::json_arr([])),
+  ]
+  match pinned {
+    Some(p) => fs.push(("pinned", base_codec::json_int64(p)))
+    None => ()
+  }
+  match opener {
+    Some(op) => fs.push(("opener", op))
+    None => if led {
+      fs.push(("opener", base_codec::json_obj([("session", base_codec::json_str("parent")), ("led", base_codec::json_bool(true))])))
+    }
+  }
+  base_codec::json_obj(fs)
+}
+
+fn vt_upsert_chat(
+  fake : ViewsFakeDb,
+  station : String,
+  id : String,
+  doc : base_codec::Json,
+  last_active : Int64,
+  mine : Bool,
+  led : Bool = false,
+  pinned_at : Option[Int64] = None,
+  ord : Double = 0.0,
+) -> Unit {
+  let entry = FakeChatEntry::{
+    station,
+    archived: 0,
+    id,
+    ord,
+    thread: None,
+    session: Some(id),
+    pinned_at,
+    last_active,
+    unread: Some(0),
+    mine: if mine { 1 } else { 0 },
+    hidden: 0,
+    led: if led { 1 } else { 0 },
+    watched: 0,
+    json: base_codec::json_stringify(doc),
+  }
+  for i in 0..<fake.chats.length() {
+    if fake.chats[i].station == station && fake.chats[i].id == id && fake.chats[i].archived == 0 {
+      fake.chats[i] = entry
+      return
+    }
+  }
+  fake.chats.push(entry)
+}
+
+test "ListReads fast-return and window maintenance on ignored, coalesced, cold, and hot writes" {
+  let fake = ViewsFakeDb::new()
+  let db = match sql::Sql::open(fake.shell, "acct") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  let now = 1700000000000.to_int64()
+  let marks = ViewerMarks::new("lin@example.com")
+  let stations = [make_station("ws/st-1", "st-1", "Alpha"), make_station("ws/st-2", "st-2", "Beta")]
+  // Seed 8 mine chats across 2 stations with window_limit = 4, plus 1 led=1 subchat and 1 mine=false chat.
+  let docs : Map[String, base_codec::Json] = Map::new()
+  for i in 0..<8 {
+    let st = if i % 2 == 0 { "ws/st-1" } else { "ws/st-2" }
+    let id = "c-" + i.to_string()
+    let la = now - (i * 1000).to_int64()
+    let doc = vt_make_chat_doc(id, "Chat " + i.to_string(), la, true)
+    docs.set(st + ":" + id, doc)
+    vt_upsert_chat(fake, st, id, doc, la, true, ord=i.to_double())
+  }
+  let led_a = vt_make_chat_doc("sub-1", "Sub 1", now + 5000L, true, led=true)
+  vt_upsert_chat(fake, "ws/st-1", "sub-1", led_a, now + 5000L, true, led=true)
+  let other_a = vt_make_chat_doc("other-1", "Other 1", now + 4000L, false)
+  vt_upsert_chat(fake, "ws/st-2", "other-1", other_a, now + 4000L, false)
+
+  let memo = RowsMemo::new()
+  let first = match project_chats(db, "ws", stations, now, memo, marks, window_limit=4, mine_only=true) {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+
+  // 1) Ignored led=1 and mine=false updates across two coalesced bursts:
+  //    must keep `list.body`, `list.window`, `list.counts` intact and run 0 SQL queries!
+  let led_b = vt_make_chat_doc("sub-1", "Sub 1 updated", now + 6000L, true, led=true)
+  vt_upsert_chat(fake, "ws/st-1", "sub-1", led_b, now + 6000L, true, led=true)
+  memo.row_told("ws/st-1", "sub-1", Some(led_a), Some(led_b))
+
+  let other_b = vt_make_chat_doc("other-1", "Other 1 updated", now + 7000L, false)
+  vt_upsert_chat(fake, "ws/st-2", "other-1", other_b, now + 7000L, false)
+  memo.row_told("ws/st-2", "other-1", Some(other_a), Some(other_b))
+
+  fake.ran.clear()
+  let after_ignored = match project_chats(
+    db, "ws", stations, now, memo, marks, window_limit=4, mine_only=true,
+    changed_keys=Some([("ws/st-1", "sub-1"), ("ws/st-2", "other-1")]),
+  ) {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  assert_eq(fake.ran.length(), 0)
+  assert(protocol::json_equal(first, after_ignored))
+
+  // 2) Below-cutoff cold chat (`c-7` at now-7000 -> now-6500, strictly below tail `c-3` at now-3000):
+  //    must run 0 SQL queries and return exact same body!
+  let c7_a = match docs.get("ws/st-2:c-7") { Some(v) => v; None => panic("missing c-7") }
+  let c7_b = vt_make_chat_doc("c-7", "Chat 7 tick", now - 6500L, true)
+  docs.set("ws/st-2:c-7", c7_b)
+  vt_upsert_chat(fake, "ws/st-2", "c-7", c7_b, now - 6500L, true, ord=7.0)
+  memo.row_told("ws/st-2", "c-7", Some(c7_a), Some(c7_b))
+
+  fake.ran.clear()
+  let after_cold = match project_chats(
+    db, "ws", stations, now, memo, marks, window_limit=4, mine_only=true,
+    changed_keys=Some([("ws/st-2", "c-7")]),
+  ) {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  assert_eq(fake.ran.length(), 0)
+  assert(protocol::json_equal(first, after_cold))
+
+  // 3) In-window monotonic `lastActiveAt` bump (`c-2` moves from #3 to #1):
+  //    must NOT run any `window` or `counts` SQL query, and must match fresh `RowsMemo::new()` exactly!
+  let c2_a = match docs.get("ws/st-1:c-2") { Some(v) => v; None => panic("missing c-2") }
+  let c2_b = vt_make_chat_doc("c-2", "Chat 2 active", now + 2000L, true)
+  docs.set("ws/st-1:c-2", c2_b)
+  vt_upsert_chat(fake, "ws/st-1", "c-2", c2_b, now + 2000L, true, ord=2.0)
+  memo.row_told("ws/st-1", "c-2", Some(c2_a), Some(c2_b))
+
+  fake.ran.clear()
+  let after_hot = match project_chats(
+    db, "ws", stations, now, memo, marks, window_limit=4, mine_only=true,
+    changed_keys=Some([("ws/st-1", "c-2")]),
+  ) {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  for sql_stmt in fake.ran {
+    assert(sql_stmt != store::sql_chat_window() && sql_stmt != store::sql_chat_window_mine())
+    assert(!sql_stmt.contains("SELECT count(*)"))
+  }
+  let fresh_hot = match project_chats(db, "ws", stations, now, RowsMemo::new(), marks, window_limit=4, mine_only=true) {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  assert(protocol::json_equal(after_hot, fresh_hot))
+
+  // 4) Exact tie with window tail (`c-7` jumps to `now - 3000L`, equal to tail `c-3`):
+  //    must fall back to SQLite and match fresh `RowsMemo::new()`!
+  let c7_tie = vt_make_chat_doc("c-7", "Chat 7 tie", now - 3000L, true)
+  docs.set("ws/st-2:c-7", c7_tie)
+  vt_upsert_chat(fake, "ws/st-2", "c-7", c7_tie, now - 3000L, true, ord=0.0)
+  memo.row_told("ws/st-2", "c-7", Some(c7_b), Some(c7_tie))
+
+  let after_tie = match project_chats(
+    db, "ws", stations, now, memo, marks, window_limit=4, mine_only=true,
+    changed_keys=Some([("ws/st-2", "c-7")]),
+  ) {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  let fresh_tie = match project_chats(db, "ws", stations, now, RowsMemo::new(), marks, window_limit=4, mine_only=true) {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  assert(protocol::json_equal(after_tie, fresh_tie))
+
+  // 5) `lastActiveAt` decrease on top in-window row (`c-2` drops below cutoff):
+  //    must fall back to SQLite and match fresh `RowsMemo::new()`!
+  let c2_drop = vt_make_chat_doc("c-2", "Chat 2 dropped", now - 9000L, true)
+  docs.set("ws/st-1:c-2", c2_drop)
+  vt_upsert_chat(fake, "ws/st-1", "c-2", c2_drop, now - 9000L, true, ord=2.0)
+  memo.row_told("ws/st-1", "c-2", Some(c2_b), Some(c2_drop))
+
+  let after_drop = match project_chats(
+    db, "ws", stations, now, memo, marks, window_limit=4, mine_only=true,
+    changed_keys=Some([("ws/st-1", "c-2")]),
+  ) {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  let fresh_drop = match project_chats(db, "ws", stations, now, RowsMemo::new(), marks, window_limit=4, mine_only=true) {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  assert(protocol::json_equal(after_drop, fresh_drop))
+
+  // 6) Coalesced bursts where a row leaves the list in burst 1 (recording `told[dk] = after1`) and is
+  //    updated again while excluded in burst 2: early-return must evict stale `told[dk]` so `after1` never lingers.
+  let c0_a = match docs.get("ws/st-1:c-0") { Some(v) => v; None => panic("missing c-0") }
+  let c0_left = vt_make_chat_doc("c-0", "Stale burst 1", now + 3000L, false)
+  let c0_again = vt_make_chat_doc("c-0", "Fresh burst 2", now + 4000L, false)
+  vt_upsert_chat(fake, "ws/st-1", "c-0", c0_again, now + 4000L, false, ord=0.0)
+  memo.row_told("ws/st-1", "c-0", Some(c0_a), Some(c0_left))
+  memo.row_told("ws/st-1", "c-0", Some(c0_left), Some(c0_again))
+  for key in memo.list_keys {
+    match memo.lists.get(key) {
+      Some(list) => assert(!list.told.contains(memo_key("ws/st-1", "c-0")))
+      None => ()
+    }
+  }
+  let after_leave = match project_chats(
+    db, "ws", stations, now, memo, marks, window_limit=4, mine_only=true,
+    changed_keys=Some([("ws/st-1", "c-0")]),
+  ) {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  let fresh_leave = match project_chats(db, "ws", stations, now, RowsMemo::new(), marks, window_limit=4, mine_only=true) {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  assert(protocol::json_equal(after_leave, fresh_leave))
+}
+
+test "ListReads invalidates cached body when an opener chat title changes" {
+  let fake = ViewsFakeDb::new()
+  let db = match sql::Sql::open(fake.shell, "acct") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  let now = 1700000000000.to_int64()
+  let marks = ViewerMarks::new("lin@example.com")
+  let stations = [make_station("ws/st-1", "st-1", "Alpha")]
+  let parent_a = vt_make_chat_doc("p-1", "Old Parent", now - 50000L, false)
+  let child = vt_make_chat_doc(
+    "c-1", "Child", now, true,
+    opener=Some(base_codec::json_obj([("session", base_codec::json_str("p-1"))])),
+  )
+  vt_upsert_chat(fake, "ws/st-1", "p-1", parent_a, now - 50000L, false)
+  vt_upsert_chat(fake, "ws/st-1", "c-1", child, now, true)
+
+  let parent_titles : Map[String, String] = Map::new()
+  parent_titles.set("p-1", "Old Parent")
+  let resolve_openers = fn(rows : Array[base_codec::Json]) -> Array[base_codec::Json] {
+    let out : Array[base_codec::Json] = []
+    for r in rows {
+      match base_codec::json_get(r, "opener") {
+        Some(op) => {
+          let sess = j_str(op, "session")
+          let title = parent_titles.get(sess).unwrap_or("Unknown")
+          let resolved = base_codec::json_obj([
+            ("station", base_codec::json_str("ws/st-1")),
+            ("session", base_codec::json_str(sess)),
+            ("title", base_codec::json_str(title)),
+            ("text", base_codec::json_str("From " + title)),
+          ])
+          out.push(nv_set(r, "opener", resolved))
+        }
+        None => out.push(r)
+      }
+    }
+    out
+  }
+
+  let memo = RowsMemo::new()
+  let v1 = match project_chats(db, "ws", stations, now, memo, marks, window_limit=4, mine_only=true, row_openers=Some(resolve_openers)) {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  assert(base_codec::json_stringify(v1).contains("From Old Parent"))
+
+  // Parent is mine=false (ignored by mine_only=true list), yet renaming it must invalidate `list.body`!
+  let parent_b = vt_make_chat_doc("p-1", "New Parent", now - 50000L, false)
+  parent_titles.set("p-1", "New Parent")
+  vt_upsert_chat(fake, "ws/st-1", "p-1", parent_b, now - 50000L, false)
+  memo.row_told("ws/st-1", "p-1", Some(parent_a), Some(parent_b))
+
+  let v2 = match project_chats(
+    db, "ws", stations, now, memo, marks, window_limit=4, mine_only=true,
+    changed_keys=Some([("ws/st-1", "p-1")]), row_openers=Some(resolve_openers),
+  ) {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  assert(base_codec::json_stringify(v2).contains("From New Parent"))
+}
+
+test "ListReads randomized differential fuzz matches fresh RowsMemo on every step" {
+  let fake = ViewsFakeDb::new()
+  let db = match sql::Sql::open(fake.shell, "acct") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  let now = 1700000000000.to_int64()
+  let marks = ViewerMarks::new("lin@example.com")
+  let stations = [make_station("ws/st-1", "st-1", "Alpha"), make_station("ws/st-2", "st-2", "Beta")]
+  let memo = RowsMemo::new()
+  let docs : Map[String, (base_codec::Json, Int64, Bool, Bool, Option[Int64])] = Map::new()
+  let mut seed = 0x5EED1234L
+  let next_rand = fn(bound : Int) -> Int {
+    seed = (seed * 1103515245L + 12345L) & 0x7FFFFFFFL
+    (seed % bound.to_int64()).to_int()
+  }
+
+  for i in 0..<12 {
+    let st = if i % 2 == 0 { "ws/st-1" } else { "ws/st-2" }
+    let id = "f-" + i.to_string()
+    let la = now - (i * 1000).to_int64()
+    let mine = i < 9
+    let led = i == 11
+    let doc = vt_make_chat_doc(id, "Init " + i.to_string(), la, mine, led=led)
+    docs.set(st + ":" + id, (doc, la, mine, led, None))
+    vt_upsert_chat(fake, st, id, doc, la, mine, led=led, ord=i.to_double())
+  }
+  let _ = project_chats(db, "ws", stations, now, memo, marks, window_limit=5, mine_only=true)
+
+  for step in 0..<80 {
+    let batch_n = 1 + next_rand(3)
+    let dirty : Array[(String, String)] = []
+    for _ in 0..<batch_n {
+      let idx = next_rand(12)
+      let st = if idx % 2 == 0 { "ws/st-1" } else { "ws/st-2" }
+      let id = "f-" + idx.to_string()
+      let key = st + ":" + id
+      let (prev_doc, prev_la, prev_mine, prev_led, prev_pin) = match docs.get(key) {
+        Some(v) => v
+        None => panic("missing " + key)
+      }
+      let op = next_rand(7)
+      let mut next_la = prev_la
+      let mut next_mine = prev_mine
+      let mut next_led = prev_led
+      let mut next_pin = prev_pin
+      if op == 0 {
+        next_la = prev_la + (1 + next_rand(4000)).to_int64()
+      } else if op == 1 {
+        next_la = prev_la - (1 + next_rand(6000)).to_int64()
+      } else if op == 2 {
+        next_mine = !prev_mine
+      } else if op == 3 {
+        next_led = !prev_led
+      } else if op == 4 {
+        next_pin = match prev_pin { Some(_) => None; None => Some(now + step.to_int64()) }
+      } else if op == 5 {
+        next_la = now - (next_rand(8) * 1000).to_int64()
+      } else {
+        // Title-only mutation
+        ()
+      }
+      let next_doc = vt_make_chat_doc(id, "S" + step.to_string() + "-" + id, next_la, next_mine, led=next_led, pinned=next_pin)
+      docs.set(key, (next_doc, next_la, next_mine, next_led, next_pin))
+      vt_upsert_chat(fake, st, id, next_doc, next_la, next_mine, led=next_led, pinned_at=next_pin, ord=idx.to_double())
+      memo.row_told(st, id, Some(prev_doc), Some(next_doc))
+      dirty.push((st, id))
+    }
+    let got = match project_chats(
+      db, "ws", stations, now, memo, marks, window_limit=5, mine_only=true,
+      changed_keys=Some(dirty),
+    ) {
+      sql::SqlResult::Ok(v) => v
+      sql::SqlResult::Err(e) => panic(e.message)
+    }
+    let expected = match project_chats(
+      db, "ws", stations, now, RowsMemo::new(), marks, window_limit=5, mine_only=true,
+    ) {
+      sql::SqlResult::Ok(v) => v
+      sql::SqlResult::Err(e) => panic(e.message)
+    }
+    if !protocol::json_equal(got, expected) {
+      panic("fuzz step " + step.to_string() + " mismatch:\ngot=" + base_codec::json_stringify(got) + "\nexp=" + base_codec::json_stringify(expected))
+    }
+  }
 }
 
 fn vt_stations(p : Array[base_codec::Json]) -> Array[String] {

@@ -224,6 +224,31 @@ fn Shell::call_raw_k(
   })
 }
 
+/// Submit `ws.send` synchronously to the shell and return its completion Deferred, so callers can
+/// check cancellation/link state and hand the frame to the shell in one indivisible scheduling step.
+pub fn Shell::start_ws_send_bytes(self : Shell, id : Int64, data : Bytes) -> effect::Deferred[Answer] {
+  self.next += 1.to_int64()
+  let cid = self.next
+  let done : effect::Deferred[Answer] = effect::Deferred::new()
+  self.waiting.set(cid, done)
+  let args = base_codec::json_obj([("id", base_codec::json_int64(id))])
+  let f = self.calls_fn
+  let seen = match self.observer { Some(watch) => watch(cid, "ws.send", args); None => None }
+  f(cid, "ws.send", args, Some(data))
+  match seen {
+    Some(settled) => {
+      let _ = self.rt.fork_quiet_named("shell-ws-send-obs", fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+        done.wait_k(fn(ex : effect::Exit[Answer]) -> Unit {
+          settled(ex)
+          k(effect::Exit::Succeeded(()))
+        })
+      })
+    }
+    None => ()
+  }
+  done
+}
+
 pub fn Shell::tell(self : Shell, op : String, args : base_codec::Json, bytes : Option[Bytes] = None) -> Unit {
   if op == "stream.close" {
     match (self.request_wakes, field_opt_int64(args, "id")) {
@@ -292,12 +317,9 @@ fn read_le_i64(b : Bytes, at : Int, n : Int) -> Int64 {
   out
 }
 
+/// `b`'s bytes as they are (no UTF-8 check or replacement), copied at once.
 fn bytes_to_utf8_str(b : Bytes) -> String {
-  let sb = StringBuilder::new()
-  for i in 0..<b.length() {
-    sb.write_byte(b[i])
-  }
-  sb.to_string()
+  b.to_string()
 }
 
 /// Unpack one framed C-bridge answer `[id:u64_le][kind:u8][text_len:u32_le][text][bytes]`.

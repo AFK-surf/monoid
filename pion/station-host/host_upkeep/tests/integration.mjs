@@ -94,13 +94,30 @@ test("verified stale bundle and station-owned worktree cleanup", async (t) => {
 });
 
 function waitFile(directory, name) {
-  let stop;
+  const target = join(directory, name);
+  let stop = () => {};
   const result = new Promise((resolve, reject) => {
-    const watcher = watch(directory, async () => {
-      if (await exists(join(directory, name))) resolve();
-    });
-    const timer = setTimeout(() => reject(Error("installer did not exit")), 10000);
-    stop = () => { watcher.close(); clearTimeout(timer); };
+    let settled = false;
+    const finish = (err) => {
+      if (settled) return;
+      settled = true;
+      stop();
+      if (err) reject(err);
+      else resolve();
+    };
+    const check = async () => {
+      if (!settled && await exists(target)) finish();
+    };
+    const watcher = watch(directory, () => { void check(); });
+    const poll = setInterval(() => { void check(); }, 50);
+    const timer = setTimeout(() => finish(Error("installer did not exit")), 10000);
+    stop = () => {
+      settled = true;
+      watcher.close();
+      clearInterval(poll);
+      clearTimeout(timer);
+    };
+    void check();
   });
   return { result, stop };
 }
@@ -145,8 +162,9 @@ test("only the selected signed older archive reaches the installer", async (t) =
   assert.equal(await readFile(join(app,"BUILD"),"utf8"),"3\n");
   assert.equal(await exists(join(runDir,"install.sh")),false);
   data = archive;
-  const wait = waitFile(runDir,"update.exit");
-  try { await rollback("0.1.2"); await wait.result; } finally { wait.stop(); }
+  await rollback("0.1.2");
+  const wait = waitFile(runDir, "update.exit");
+  try { await wait.result; } finally { wait.stop(); }
   assert.equal((await readFile(join(runDir,"update.exit"),"utf8")).trim(),"0");
   assert.equal(await readFile(join(app,"BUILD"),"utf8"),"2\n");
   assert.equal(JSON.parse(await readFile(join(runDir,"update.started"))).from,"0.1.3");

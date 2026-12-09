@@ -115,7 +115,7 @@ fn drain_slot_frame(sess : RuntimeSession, captured_epoch : Int64) -> Bool {
           for one in sent {
             let (topic, ev) = one
             let (json, bytes) = sess.core.encode_sub_event(topic, ev)
-            emit_wire(json, payload=bytes)
+            emit_event_wire(ev, json, bytes)
           }
         }
       }

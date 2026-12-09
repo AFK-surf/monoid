@@ -209,14 +209,14 @@ fn slack_is_notice(text : String) -> Bool {
 
 fn slack_has_proposal_marker(text : String, proposal_id : String) -> Bool {
   if proposal_id == "" { return false }
-  text.contains("#proposal=" + url_encode_form_part(proposal_id)) || text.contains("[#" + proposal_id + "]")
+  text.contains("#proposal=" + js_encode_uri_component(proposal_id)) || text.contains("[#" + proposal_id + "]")
 }
 
 fn slack_matches_proposal_notice(body : String, proposal_id : String, marker : String) -> Bool {
   if proposal_id != "" && slack_has_proposal_marker(body, proposal_id) { return true }
   if marker != "" {
     if marker.starts_with("#proposal=") {
-      let extracted = marker.slice(10, marker.length())
+      let extracted = js_decode_uri_component(marker.slice(10, marker.length())).unwrap_or(marker.slice(10, marker.length()))
       if extracted != "" && slack_has_proposal_marker(body, extracted) { return true }
     }
     if marker.starts_with("[#") && marker.ends_with("]") && marker.length() > 3 {
@@ -254,119 +254,15 @@ pub fn slack_find_notice_in_history(
   thread_ts : String,
   opts : base_codec::Json,
 ) -> Result[base_codec::Json, String] {
-  let (resolved_bot_user, resolved_bot_id) = if bot_user_id != "" {
-    (bot_user_id, "")
-  } else {
-    slack_auth_ids(w, data, connect_id, want_ws, home_ws)
-  }
-  let proposal_id = j_str(opts, "proposalId")
-  let marker = j_str(opts, "marker")
-  let since_sec = match base_codec::json_get(opts, "sinceSec") {
-    Some(Num(n, _)) => n.to_int64().to_string()
-    _ => "0"
-  }
-  let max_pages = match base_codec::json_get(opts, "maxPages") {
-    Some(Num(n, _)) => { let v = n.to_int(); if v < 1 { 1 } else { v } }
-    _ => 1
-  }
-  let mut cursor = ""
-  let mut saved_since = ""
-  let raw_cursor = j_str(opts, "cursor")
-  if raw_cursor != "" {
-    match base_codec::json_parse(raw_cursor) {
-      Ok(cj) if cj is Obj(_) => {
-        let c = j_str(cj, "c")
-        if c != "" {
-          cursor = c
-          saved_since = j_str(cj, "s")
-        } else {
-          cursor = raw_cursor
-        }
-      }
-      _ => cursor = raw_cursor
-    }
-  }
-  let mut oldest = since_sec
-  for _ in 0..<max_pages {
-    let params : Array[(String, base_codec::Json)] = [
-      ("channel", base_codec::json_str(channel)),
-      ("ts", base_codec::json_str(thread_ts)),
-      ("limit", base_codec::json_str("200")),
-      ("oldest", base_codec::json_str(oldest)),
-    ]
-    if cursor != "" { params.push(("cursor", base_codec::json_str(cursor))) }
-    let page = match slack_post_form(w, data, connect_id, want_ws, home_ws, "conversations.replies", params) {
-      Ok(p) => p
-      Err(err) => {
-        if cursor != "" && http::ascii_lower(err).contains("invalid_cursor") {
-          cursor = ""
-          oldest = if saved_since != "" { saved_since } else { since_sec }
-          slack_post_form(w, data, connect_id, want_ws, home_ws, "conversations.replies", [
-            ("channel", base_codec::json_str(channel)),
-            ("ts", base_codec::json_str(thread_ts)),
-            ("limit", base_codec::json_str("200")),
-            ("oldest", base_codec::json_str(oldest)),
-          ])?
-        } else {
-          return Err(err)
-        }
-      }
-    }
-    let msgs = match base_codec::json_get(page, "messages") {
-      Some(Arr(ms)) => ms
-      _ => []
-    }
-    for m in msgs {
-      let ts = j_str(m, "ts")
-      if ts != "" {
-        let tv = parse_slack_ts_double(ts).unwrap_or(0.0)
-        let sv = parse_slack_ts_double(saved_since).unwrap_or(0.0)
-        if saved_since == "" || tv > sv { saved_since = ts }
-      }
-    }
-    let mut i = msgs.length() - 1
-    while i >= 0 {
-      let m = msgs[i]
-      let body = slack_message_text(m)
-      if slack_is_notice(body) && slack_matches_proposal_notice(body, proposal_id, marker) {
-        let m_user = j_str(m, "user")
-        let m_bot = j_str(m, "bot_id")
-        let is_own = (resolved_bot_id != "" && m_bot == resolved_bot_id) || (resolved_bot_user != "" && m_user == resolved_bot_user) || (resolved_bot_user == "" && resolved_bot_id == "" && m_bot != "")
-        if is_own {
-          let ts = j_str(m, "ts")
-          if ts != "" {
-            return Ok(base_codec::json_obj([
-              ("ts", base_codec::json_str(ts)),
-              ("cursor", base_codec::json_null()),
-              ("done", base_codec::json_bool(true)),
-            ]))
-          }
-        }
-      }
-      i = i - 1
-    }
-    let meta = base_codec::json_get(page, "response_metadata").unwrap_or(base_codec::json_null())
-    cursor = j_str(meta, "next_cursor")
-    if cursor == "" {
-      return Ok(base_codec::json_obj([
-        ("ts", base_codec::json_null()),
-        ("cursor", base_codec::json_null()),
-        ("done", base_codec::json_bool(true)),
-      ]))
-    }
-  }
-  let encoded = if cursor != "" {
-    let fs : Array[(String, base_codec::Json)] = [("c", base_codec::json_str(cursor))]
-    if saved_since != "" { fs.push(("s", base_codec::json_str(saved_since))) }
-    base_codec::json_str(base_codec::json_stringify(base_codec::json_obj(fs)))
-  } else {
-    base_codec::json_null()
-  }
-  Ok(base_codec::json_obj([
-    ("ts", base_codec::json_null()),
-    ("cursor", encoded),
-    ("done", base_codec::json_bool(false)),
-  ]))
+  slack_find_notice_in_history_with(
+    fn(method : String, params : Array[(String, base_codec::Json)]) -> Result[base_codec::Json, String] {
+      slack_post_form(w, data, connect_id, want_ws, home_ws, method, params)
+    },
+    bot_user_id,
+    channel,
+    thread_ts,
+    opts,
+  )
 }
 
 /// Extracts downloadable file refs from a Slack Web API answer (`station/src/slack/surface.ts:172-175`).
@@ -585,111 +481,17 @@ pub fn feishu_find_notice_in_history(
   opts : base_codec::Json,
 ) -> Result[base_codec::Json, String] {
   let cfg = find_connect_cfg(w, data, "feishu", connect_id, want_ws, home_ws)?
-  if cfg.feishu_app_id == "" || cfg.feishu_app_secret == "" {
-    return Ok(base_codec::json_obj([("ts", base_codec::json_null()), ("cursor", base_codec::json_null()), ("done", base_codec::json_bool(true))]))
-  }
-  let base = feishu_base_url(w, cfg.feishu_domain)
-  let tok = feishu_tenant_token(base, cfg.feishu_app_id, cfg.feishu_app_secret)?
-  let hdrs = [("Authorization", "Bearer " + tok)]
-  let mut ctype = "chat"
-  let mut cid = channel
-  if thread_ts.starts_with("omt_") {
-    ctype = "thread"
-    cid = thread_ts
-  } else if feishu_threads_topic_root(data, connect_id, thread_ts).is_some() {
-    match http_request("GET", base + "/open-apis/im/v1/messages/" + url_encode_form_part(thread_ts), hdrs, "", 15000) {
-      Ok((gst, gresp, _)) => match feishu_check_json_response(gst, gresp, "Feishu message lookup") {
-        Ok(gj) => match base_codec::json_get(base_codec::json_get(gj, "data").unwrap_or(base_codec::json_null()), "items") {
-          Some(Arr(xs)) if xs.length() > 0 => {
-            let tid = j_str(xs[0], "thread_id")
-            if tid != "" { ctype = "thread"; cid = tid }
-          }
-          _ => ()
-        }
-        Err(_) => ()
-      }
-      Err(_) => ()
-    }
-  }
-  let proposal_id = j_str(opts, "proposalId")
-  let marker = j_str(opts, "marker")
-  let since_sec = match base_codec::json_get(opts, "sinceSec") {
-    Some(Num(n, _)) => n.to_int64().to_string()
-    _ => "0"
-  }
-  let max_pages = match base_codec::json_get(opts, "maxPages") {
-    Some(Num(n, _)) => { let v = n.to_int(); if v < 1 { 1 } else { v } }
-    _ => 1
-  }
-  let mut page_tok = j_str(opts, "cursor")
-  for _ in 0..<max_pages {
-    let build_url = fn(pt : String) -> String {
-      let mut u = base + "/open-apis/im/v1/messages?container_id_type=" + ctype + "&container_id=" + url_encode_form_part(cid) + "&sort_type=ByCreateTimeAsc&page_size=50"
-      if ctype == "chat" { u = u + "&start_time=" + since_sec }
-      if pt != "" { u = u + "&page_token=" + url_encode_form_part(pt) }
-      u
-    }
-    let fetch_page = fn(pt : String) -> Result[base_codec::Json, String] {
-      let (st, resp, _) = match http_request("GET", build_url(pt), hdrs, "", 15000) {
-        Ok(r) => r
-        Err(_) => return Err("Feishu history request failed")
-      }
-      feishu_check_json_response(st, resp, "Feishu history")
-    }
-    let parsed = match fetch_page(page_tok) {
-      Ok(p) => p
-      Err(err) => {
-        let low = http::ascii_lower(err)
-        if page_tok != "" && (low.contains("page_token") || low.contains("invalid") || low.contains("230001")) {
-          page_tok = ""
-          fetch_page("")?
-        } else {
-          return Err(err)
-        }
-      }
-    }
-    let d = base_codec::json_get(parsed, "data").unwrap_or(base_codec::json_null())
-    match base_codec::json_get(d, "items") {
-      Some(Arr(items)) => {
-        for item in items {
-          let sender = base_codec::json_get(item, "sender").unwrap_or(base_codec::json_null())
-          if j_str(sender, "sender_type") != "app" { continue }
-          let sid = {
-            let s1 = j_str(sender, "id")
-            if s1 != "" { s1 } else { j_str(base_codec::json_get(sender, "sender_id").unwrap_or(base_codec::json_null()), "open_id") }
-          }
-          let trusted = (cfg.feishu_app_id != "" && sid == cfg.feishu_app_id) || (cfg.feishu_bot_open_id != "" && sid == cfg.feishu_bot_open_id)
-          if !trusted { continue }
-          let raw_body = j_str(base_codec::json_get(item, "body").unwrap_or(base_codec::json_null()), "content")
-          let body = feishu_extract_body_text(raw_body)
-          if slack_is_notice(body) && slack_matches_proposal_notice(body, proposal_id, marker) {
-            let mid = j_str(item, "message_id")
-            if mid != "" {
-              return Ok(base_codec::json_obj([
-                ("ts", base_codec::json_str(mid)),
-                ("cursor", base_codec::json_null()),
-                ("done", base_codec::json_bool(true)),
-              ]))
-            }
-          }
-        }
-      }
-      _ => ()
-    }
-    page_tok = j_str(d, "page_token")
-    if !j_bool(d, "has_more", false) || page_tok == "" {
-      return Ok(base_codec::json_obj([
-        ("ts", base_codec::json_null()),
-        ("cursor", base_codec::json_null()),
-        ("done", base_codec::json_bool(true)),
-      ]))
-    }
-  }
-  Ok(base_codec::json_obj([
-    ("ts", base_codec::json_null()),
-    ("cursor", if page_tok != "" { base_codec::json_str(page_tok) } else { base_codec::json_null() }),
-    ("done", base_codec::json_bool(false)),
-  ]))
+  feishu_find_notice_in_history_at(
+    feishu_base_url(w, cfg.feishu_domain),
+    data,
+    connect_id,
+    cfg.feishu_app_id,
+    cfg.feishu_app_secret,
+    cfg.feishu_bot_open_id,
+    channel,
+    thread_ts,
+    opts,
+  )
 }
 
 fn slack_no_status_error(err_s : String) -> Bool {

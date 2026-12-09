@@ -116,6 +116,7 @@ export const STATION_SHAPES: Record<string, Shape> = {
     ["stations", vec("String"), { doc: "Selected peer station ids when mode is manual." }],
     ["acceptOthers", "bool", { doc: "Whether this station accepts backups from other stations in the workspace." }],
     ["uploadMbps", opt("f64"), { doc: "The most its backup uploads take of the uplink, in megabits a second (0: no limit). Absent from stations before it." }],
+    ["evictArchivedAfterDays", opt("f64"), { doc: "Days an archived chat stays on disk once its cloud archive holds it, then let go (0: kept). Absent from stations before the cloud archive." }],
     ["peers", vec("CopyPeerChoice"), { doc: "Other stations in the workspace available as backup targets." }],
     ["s3", vec("CopyS3Target"), { doc: "Configured external R2/S3 backup targets and their sync status." }],
     ["settingsSummary", "String", { doc: "Concise one-line summary of this station's current backup configuration." }],
@@ -428,6 +429,7 @@ export const STATION_SHAPES: Record<string, Shape> = {
     ["stale", opt("bool"), { doc: "Whether this station build is older than 7 days (`STALE_BUILD_MS`). Absent otherwise." }],
     ["percent", opt("i64"), { client: opt("I54"), doc: "Under way, how much of it is in (0–100) where the station says." }],
     ["canUpdate", "bool", { doc: "Its press updates it now (it is up and not under way)." }],
+    ["canAuto", "bool", { default: true, doc: "Whether auto-update can be turned on from here (online, currently off, not locally overridden)." }],
   ], { doc: "A station of `stationUpdates`." }),
   SafeModeBlock: struct([
     ["reason", "String", { doc: "Why safe mode pauses cross-station sharing and remote tasks for this station: `unprotected` or `tooOld` (update required before protecting)." }],

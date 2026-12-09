@@ -15,11 +15,14 @@ import { stationDir, fresh, plane, launch, given, readJson, binOf, setupRetireHa
 
 setupRetireHarness();
 
-async function bootStation() {
+async function bootStation(profilesOverride?: unknown[]) {
   const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();
   const a = stationDir({
     language: "en",
-    profiles: [{ id: "cc", name: "Claude", runtime: "claude", home: "homes/cc", access: { kind: "anthropic-api", key: "sk-ant-fixture-key" }, models: ["claude-opus-5-5"] }],
+    profiles: profilesOverride ?? [
+      { id: "cc", name: "Claude", runtime: "claude", home: "homes/cc", access: { kind: "anthropic-api", key: "sk-ant-fixture-key" }, models: ["claude-opus-5-5"], withheld: ["w2"] },
+      { id: "spare", name: "Spare", runtime: "claude", home: "homes/spare", enabled: false, access: { kind: "anthropic-api", key: "sk-ant-fixture-key" }, models: ["claude-opus-5-5"] },
+    ],
   });
   const peers = [{ id: a.id, name: "a", ips: [] as string[] }];
   const membership = {
@@ -37,14 +40,15 @@ async function bootStation() {
   });
   const addon = loadAddon([process.env.STILLFAIL_MESH_NATIVE!]);
   const bound = () => addon.bind({ secretKey: randomBytes(32), relayUrls: [], alpns: [], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
-  const eps = [await bound(), await bound(), await bound()];
+  const eps = [await bound(), await bound(), await bound(), await bound()];
   const port = await given("mesh listening", () => station.meshPort(), station.err);
   await given("online at the plane", () => readJson(join(a.data, "run", "presence.json"))?.online === true, station.err);
   const at = `127.0.0.1:${port}`;
   const member = await openAdminConn(eps[0]!, a.id, at, signMemberJwt("w1", eps[0]!.id(), "member", { sub: "user-kai", email: "kai@example.com" }));
   const viewer = await openAdminConn(eps[1]!, a.id, at, signMemberJwt("w1", eps[1]!.id(), "viewer", { sub: "user-ivy", email: "ivy@example.com" }));
   const joined = await openAdminConn(eps[2]!, a.id, at, signMemberJwt("w2", eps[2]!.id(), "owner", { sub: "user-bob", email: "bob@example.com" }));
-  assert.ok(member.helloReply.ok && viewer.helloReply.ok && joined.helloReply.ok);
+  const owner = await openAdminConn(eps[3]!, a.id, at, signMemberJwt("w1", eps[3]!.id(), "owner", { sub: "user-lin", email: "lin@example.com" }));
+  assert.ok(member.helloReply.ok && viewer.helloReply.ok && joined.helloReply.ok && owner.helloReply.ok);
 
   const ask = async (c: typeof member, method: string, path: string, body?: unknown, extraHeaders: Record<string, string> = {}) => {
     const bytes = body === undefined ? undefined : Buffer.isBuffer(body) ? body : Buffer.from(typeof body === "string" ? body : JSON.stringify(body));
@@ -64,7 +68,7 @@ async function bootStation() {
     await Promise.all(eps.map((e) => e.close()));
     await station.stop();
   };
-  return { a, member, viewer, joined, ask, close };
+  return { a, member, viewer, joined, owner, ask, close };
 }
 
 
@@ -186,10 +190,84 @@ test("blackbox HTTP: refusals carry their codes (B1 to B8)", { skip, timeout: 12
     await badJson(s.joined, "PUT", "/mcp-servers");
     await badJson(s.joined, "POST", "/workspaces/join");
 
+    // B10: workspace trust and sharing (Refusals PR 2): the vault, password, sign-in, share, Git and settings routes.
+    // (vault.needsLock, vault.decideNeedsLock and xshare.noChat are Node's alone here: this host answers a member with no
+    // pinned lock from the personal lock, and a key no chat goes by as `station.refused.chat.gone` before the share code
+    // runs; host_vault and host_sessions unit tests cover their bytes.)
+    same(await s.ask(s.member, "POST", "/passwords/grants", {}), row("password.needsLock"));
+    same(await s.ask(s.member, "POST", "/browser/sign-ins/nope/deny", {}), row("signin.gone"));
+    same(await s.ask(s.member, "PUT", "/git-identities", {}), row("git.nothing"));
+    same(await s.ask(s.member, "PUT", "/git-identities", { gitEmail: "nope" }), row("git.badEmail"));
+    same(await s.ask(s.member, "PUT", "/git-identities", { email: "ivy@example.com", gitName: "x" }), row("git.managersOnly"));
+    same(await s.ask(s.member, "PUT", "/workspace-settings", {}), row("workspace.managersOnly"));
+    // P-9: a refusal of the profile routes (PR 3) still has no code.
+    const profile = await s.ask(s.member, "PUT", "/profiles/nope", {});
+    seen.push(profile.text);
+    assert.deepEqual([profile.status, profile.json], [404, { error: "unknown profile nope" }]);
+
+    // B11: the member door's lock, ways and memory refusals (the Node answers are station/test/lock-forks.test.ts,
+    // person-forks.test.ts, ways.test.ts and memory-edit.test.ts); a lock's own members keep their order after the code.
+    const genesis = { v: 1, ws: "w1", seq: 0, prev: null, at: 1, kind: "genesis", sig: { key: "00", sig: "00", alg: "Ed25519" }, body: {} };
+    coded(await s.ask(s.member, "POST", "/lock", { entries: [genesis] }), 403, "only the workspace's owner turns its lock on", "station.refused.lock.ownerTurnsOn");
+    coded(await s.ask(s.member, "POST", "/lock", { person: [{}] }), 409, "no lock of their own bound here", "station.refused.lock.noOwnLockHere");
+    coded(await s.ask(s.member, "POST", "/ways", { way: "nope", on: true }), 400, "no such way: a registered relay, or ours, lan, tailnet, direct", "station.refused.relay.noSuchWay");
+    coded(
+      await s.ask(s.member, "POST", "/ways", { relays: [1, 2, 3, 4, 5].map((n) => `https://relay${n}.example.invalid`) }),
+      400, "a workspace has at most 4 relays of its own", "station.refused.relay.tooMany", { limit: 4 },
+    );
+    coded(await s.ask(s.member, "PUT", "/memory", { path: "MEMORY.md", text: "x".repeat(524_289) }), 413, "a file of the memory is at most 524288 bytes", "station.refused.memory.tooLarge", { most: 524288 });
+    coded(await s.ask(s.member, "PUT", "/memory", { path: "MEMORY.md", text: "x", baseHash: "a".repeat(64) }), 409, "the file changed since it was read", "station.refused.memory.changed");
+    // a profile's refusals stay words alone: PR 3's.
+    const noProfile = await s.ask(s.member, "POST", "/profiles/nope/share", {});
+    seen.push(noProfile.text);
+    assert.equal(noProfile.json?.errorCode, undefined, noProfile.text);
+
+    // B12: POST /sessions refusal codes (S13 noProfile, S14 profileDisabled incl. anthropic-api->pi/dsh, S15 plain uncoded, S16 saidPassthrough, noProfileHere in en/ja).
+    const noCodex = await s.ask(s.member, "POST", "/sessions", { runtime: "codex" });
+    coded(noCodex, 400, "no codex profile configured", "station.refused.profile.noneForRuntime", { runtime: "Codex" });
+    same(await s.ask(s.member, "POST", "/sessions", { runtime: "claude", profile: "spare" }, { "stillfail-lang": "ja" }), row("profileDisabled"));
+    for (const rt of ["claude", "pi", "dsh"] as const) {
+      const disabledEn = await s.ask(s.member, "POST", "/sessions", { runtime: rt, profile: "spare" }, { "stillfail-lang": "en" });
+      seen.push(disabledEn.text);
+      assert.equal(disabledEn.status, 400, `${rt}: ${disabledEn.text}`);
+      assert.deepEqual(disabledEn.json.errorCode, { key: "station.profile.disabled", args: { profile: "Spare" } });
+    }
+    const piEnabled = await s.ask(s.member, "POST", "/sessions", { runtime: "pi", profile: "cc" });
+    assert.equal(piEnabled.status, 200, `enabled anthropic-api profile must serve pi: ${piEnabled.text}`);
+    const plainMissing = await s.ask(s.member, "POST", "/sessions", { runtime: "claude", profile: "missing-profile-id" });
+    seen.push(plainMissing.text);
+    assert.deepEqual([plainMissing.status, plainMissing.text], [400, '{"error":"no claude profile missing-profile-id"}']);
+    for (const lang of ["en", "ja"] as const) {
+      const noHere = await s.ask(s.joined, "POST", "/sessions", { runtime: "claude" }, { "stillfail-lang": lang });
+      seen.push(noHere.text);
+      assert.equal(noHere.status, 400, noHere.text);
+      assert.deepEqual(noHere.json.errorCode, { key: "station.session.noProfileHere", args: { runtime: "Claude Code" } });
+    }
+    const turnOff = await s.ask(s.owner, "PUT", "/runtimes", { runtime: "claude", enabled: false });
+    assert.equal(turnOff.status, 200, turnOff.text);
+    same(await s.ask(s.member, "POST", "/sessions", { runtime: "claude" }), row("saidPassthrough"));
+    const turnOn = await s.ask(s.owner, "PUT", "/runtimes", { runtime: "claude", enabled: true });
+    assert.equal(turnOn.status, 200, turnOn.text);
+
     // B8: no body of any answer says `"errorCode":null`.
-    assert.ok(seen.length >= 25, `${seen.length} bodies seen`);
+    assert.ok(seen.length >= 30, `${seen.length} bodies seen`);
     for (const text of seen) assert.ok(!text.includes('"errorCode":null') && !text.includes('"errorCode": null'), text);
   } finally {
     await s.close();
+  }
+  // S13 exact fixture check + noProfileLent across en/zh on a station with no claude profile (and a borrowed-only codex profile).
+  const sNoClaude = await bootStation([
+    { id: "cx", name: "lent@x", runtime: "codex", home: "homes/cx", access: { kind: "openai-api", key: "sk-openai-fixture-key" }, share: { borrowed: true, host: "st-other", workspaces: ["w1"] } },
+  ]);
+  try {
+    same(await sNoClaude.ask(sNoClaude.member, "POST", "/sessions", { runtime: "claude" }), row("noProfile"));
+    for (const lang of ["en", "zh"] as const) {
+      const noLent = await sNoClaude.ask(sNoClaude.joined, "POST", "/sessions", { runtime: "codex" }, { "stillfail-lang": lang });
+      assert.equal(noLent.status, 400, noLent.text);
+      assert.deepEqual(noLent.json.errorCode, { key: "station.session.noProfileLent", args: { runtime: "Codex", profiles: "lent@x" } });
+      assert.ok(noLent.json.error.includes("lent@x"), `${lang}: ${noLent.text}`);
+    }
+  } finally {
+    await sNoClaude.close();
   }
 });

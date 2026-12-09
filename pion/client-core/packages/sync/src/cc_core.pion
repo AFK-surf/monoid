@@ -126,6 +126,8 @@ pub struct ClientCore {
   frame_touched : FrameTouched
   // the chats' bug reports' replies kept or dismissed changed (cc_chat_subchats.pion)
   mut feedback_touched : Bool
+  mut feedback_cloud_ready : Bool
+  feedback_synced : Map[String, Bool]
   // links' cards of screens and terminals, jobs' logs, connections' figures, previews (cc_station_cards.pion)
   station_cards : StationCardsState
   // the faces' files, where a drive's files were left, and the topics they tell (cc_fonts.pion, cc_files_place.pion)
@@ -176,6 +178,8 @@ pub struct ClientCore {
   software_batches : Map[String, SoftwareBatch]
   profile_pace : Map[String, PaceHeld]
   profiles_overview : present::ProfilesOverviewMemo
+  profile_rows_memo : Map[String, ProfileRowsKept]
+  profiles_overview_rows_memo : Map[String, ProfileRowsKept]
   /// A chat's agents' attention as last made (`views.ts` `agent`'s computed): by the agent, what it was made of and
   /// when; the minute alone does not make it again (`cc_topics_chat.pion` `attention_made_at`).
   attention_made : Map[String, (String, Int64)]
@@ -383,6 +387,9 @@ pub struct ClientCore {
   mut slot_peers : Option[SlotPeers]
   // (its own listener on `auth`, let go of as it leaves a tracker it shares, `leave_shared_auth`)
   mut auth_listener : Int
+  // Per-call outbound `WireOutGen` captured when a call begins on a handshaked connection (`core.ts` `callGen`),
+  // owned privately by this `ClientCore` instance so slots never interfere with one another.
+  call_wire_gens : Map[Int64, protocol::WireOutGen]
   mut auth_seq : Int
   mut lock_state : Option[lock::LockState]
   mut lock_root : Option[String]
@@ -522,6 +529,8 @@ pub fn ClientCore::new(
     chat_page_reads: ChatPagesState::new(),
     frame_touched: FrameTouched::new(),
     feedback_touched: false,
+    feedback_cloud_ready: false,
+    feedback_synced: Map::new(),
     station_cards: StationCardsState::new(),
     device_pages: DevicePages::new(),
     browse_held: present::BrowseHeld::new(),
@@ -551,6 +560,8 @@ pub fn ClientCore::new(
     software_batches: Map::new(),
     profile_pace: Map::new(),
     profiles_overview: present::ProfilesOverviewMemo::new(),
+    profile_rows_memo: Map::new(),
+    profiles_overview_rows_memo: Map::new(),
     attention_made: Map::new(),
     made: MadeKept::new(),
     attention_asked: Map::new(),
@@ -691,6 +702,7 @@ pub fn ClientCore::new(
     workspaces_merge: None,
     slot_peers: None,
     auth_listener: -1,
+    call_wire_gens: Map::new(),
     auth_seq: 0,
     lock_state: None,
     lock_root: None,
@@ -799,6 +811,7 @@ fn ClientCore::arm_pending_made_hook(self : ClientCore) -> Unit {
     self.composer_retryable(fid)
   }
   self.local_outbox.on_pending_made = fn(st : String, ckey : String) -> Unit {
+    self.rows_memo.invalidate_station(st)
     let want_sess = if ckey.starts_with("new:") { ckey } else { "new:" + ckey }
     match self.local_outbox.pending_of(want_sess) {
       Some(op) => match op.made {
@@ -831,7 +844,8 @@ fn ClientCore::arm_pending_made_hook(self : ClientCore) -> Unit {
       }
     })
   }
-  self.local_outbox.on_overlay_changed = fn(_st : String) -> Unit {
+  self.local_outbox.on_overlay_changed = fn(st : String) -> Unit {
+    self.rows_memo.invalidate_station(st)
     self.push_subs_where(fn(t : protocol::Topic) -> Bool {
       t.name == "chats" || t.name == "chat" || t.name == "chatRow" || t.name == "archive" || t.name == "search" || t.name == "chatSearch"
     })

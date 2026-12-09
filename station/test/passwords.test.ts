@@ -1,6 +1,7 @@
 // End-to-end tests for third-party password-manager requests, cards, signed grants/denials,
 // lock-device verification, generic secret-run execution, and handover (with a fake device).
 import assert from "node:assert/strict";
+import { passwordRefusalCode } from "../src/vault/refusal-codes.ts";
 import { generateKeyPairSync, sign } from "node:crypto";
 import { mkdtempSync as mkdtempFs, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -194,6 +195,7 @@ test("password_use -> fake device approval -> password_run (env + scrubbing) -> 
     // Cross-workspace viewer cannot approve a request belonging to another workspace
     const goodGrant = owner.signObj(baseGrant, PASSWORD_TAG.grant) as PasswordGrant;
     assert.match(pw.grant(lock, "ws_other", owner.sub, owner.email, goodGrant) ?? "", /no such password request/);
+    assert.equal(passwordRefusalCode("password_refused", pw.grant(lock, "ws_other", owner.sub, owner.email, goodGrant) ?? "")?.key, "station.refused.request.gone");
 
     // Valid grant from owner's device on lock succeeds
     assert.equal(pw.grant(lock, ws, owner.sub, owner.email, goodGrant), null);

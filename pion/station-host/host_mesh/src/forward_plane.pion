@@ -348,7 +348,7 @@ fn Plane::pumped(self : Plane, call : ForwardCall, d : host_shim::ShellDone) -> 
     let _=self.issue(mesh_door::direct_istream_reset(p.stream,0))
     let _=self.issue(shell_op("tcp.close",id_arg(p.tcp),None))
     if !p.served {
-      let _=self.issue(mesh_door::direct_conn_close(p.conn,0,"forward failed"))
+      self.release_accepted_conn(p.conn); let _=self.issue(mesh_door::direct_conn_close(p.conn,0,"forward failed"))
     }
     if p.local!=0 { self.forward_ended(p.local,d.error) }
     return
@@ -381,7 +381,7 @@ fn Plane::pump_over(self : Plane, p : Pump) -> Unit {
   // For served multi-stream `stillfail/http/1` connections, single-stream dual-FIN
   // reclaims only this stream; the control connection stays open for other streams.
   if !p.served {
-    let _=self.issue(mesh_door::direct_conn_close(p.conn,0,"forward done"))
+    self.release_accepted_conn(p.conn); let _=self.issue(mesh_door::direct_conn_close(p.conn,0,"forward done"))
   }
   if p.local!=0 { self.forward_ended(p.local,"") }
 }
@@ -457,7 +457,7 @@ fn Plane::forward_completed(self : Plane, d : host_shim::ShellDone, now : Int64,
       if d.error!="" || handle<0L {
         let _=self.forwards.conns.remove(conn)
         self.peer_duplex_conn_closed(conn)
-        let _=self.issue(mesh_door::direct_conn_close(conn,0,"http served"))
+        self.release_accepted_conn(conn); let _=self.issue(mesh_door::direct_conn_close(conn,0,"http served"))
         return true
       }
       // Keep the control-connection accept loop running concurrently with this stream.
@@ -466,7 +466,7 @@ fn Plane::forward_completed(self : Plane, d : host_shim::ShellDone, now : Int64,
       self.fwd_issue(Serving(s),mesh_door::direct_istream_read(handle))
     }
     Tunneling(t) => self.tunnel_step(t,d,handle,now),
-    Drained(conn) => { let _=self.issue(mesh_door::direct_conn_close(conn,0,"forward done")) }
+    Drained(conn) => { self.release_accepted_conn(conn); let _=self.issue(mesh_door::direct_conn_close(conn,0,"forward done")) }
     Serving(s) => self.served_step(s,d,handle,secs),
     other => self.pumped(other,d),
   }

@@ -50,6 +50,7 @@ fn fqh_ev(thread_ts : String, msg_ts : String, text : String, is_mention : Bool,
     ack: None,
     files_json: "",
     quoted: parsed.parent_id.unwrap_or(""),
+    from_bot: false,
   }
 }
 

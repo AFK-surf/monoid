@@ -287,7 +287,7 @@ export function times(value: unknown, c: Clock): unknown {
 /// What `times` puts in a value, for the test that holds it to how it was written before (present.test.ts).
 export const timesParts = { windows, resetsText, presentReset };
 
-const NO_TICK = new Set(["chats", "live", "thread", "letters", "history", "host", "net", "way", "stationNet", "status", "notices", "notify", "connection", "draft", "composer", "prefs", "doing", "slackTokens", "joinable", "memberships", "screenCard", "terminalCard", "longJobs"]);
+const NO_TICK = new Set(["chats", "live", "thread", "letters", "history", "host", "net", "way", "stationNet", "status", "notices", "notify", "connection", "draft", "composer", "prefs", "doing", "slackTokens", "joinable", "memberships", "screenCard", "terminalCard", "longJobs", "workspaceMarks"]);
 
 /// Whether a topic shows times in words, sent again each minute while shown.
 export function ticks(topic: Topic): boolean {
@@ -667,30 +667,52 @@ export function memberName(members: J[], email: string): string | null {
   return name ? name : null;
 }
 
+const namedById = new WeakMap<[string, string][], { length: number; of: Map<string, string> }>();
+
+function namedMention(named: [string, string][], id: string): string | undefined {
+  if (named.length === 0) return undefined;
+  let kept = namedById.get(named);
+  if (kept === undefined || kept.length !== named.length) {
+    const of = new Map<string, string>();
+    for (let i = 0; i < named.length; i++) {
+      const pair = named[i]!;
+      if (pair[1] !== "" && !of.has(pair[0])) of.set(pair[0], pair[1]);
+    }
+    kept = { length: named.length, of };
+    namedById.set(named, kept);
+  }
+  return kept.of.get(id);
+}
+
 /// Slack's `<@U…>` mentions by name: the names known by Slack id (connects' bots, Slack people), else a member's.
 export function mentions(text: string, named: [string, string][], members: J[]): string {
+  let at = text.indexOf("<@");
+  if (at < 0) return text;
   let out = "";
-  let rest = text;
-  for (;;) {
-    const at = rest.indexOf("<@");
-    if (at < 0) break;
-    out += rest.slice(0, at);
-    const tail = rest.slice(at + 2);
-    let len = 0;
-    while (len < tail.length && /[A-Z0-9]/.test(tail[len])) len++;
-    if (len > 0 && tail[len] === ">") {
-      const id = tail.slice(0, len);
+  let pos = 0;
+  const n = text.length;
+  while (at >= 0) {
+    out += text.slice(pos, at);
+    let i = at + 2;
+    while (i < n) {
+      const c = text.charCodeAt(i);
+      if ((c >= 65 && c <= 90) || (c >= 48 && c <= 57)) i++;
+      else break;
+    }
+    if (i > at + 2 && i < n && text.charCodeAt(i) === 62) {
+      const id = text.slice(at + 2, i);
       // (a bot named nothing yet, as a connect not named, goes by a name heard of it, else as a member; one named with
       // its `@` is not given another)
-      const name = named.find(([b, n]) => b === id && n !== "")?.[1] ?? memberName(members, id) ?? id;
-      out += name.startsWith("@") ? name : `@${name}`;
-      rest = tail.slice(len + 1);
+      const name = namedMention(named, id) ?? memberName(members, id) ?? id;
+      out += name.charCodeAt(0) === 64 ? name : `@${name}`;
+      pos = i + 1;
     } else {
       out += "<@";
-      rest = tail;
+      pos = at + 2;
     }
+    at = text.indexOf("<@", pos);
   }
-  return out + rest;
+  return out + text.slice(pos);
 }
 
 /// A connect's bot, while it is signed in to Slack.
@@ -1708,8 +1730,43 @@ function messagePeek(answer: J, c: Clock): J | null {
   return { author: str(authorNameOf(entry.authorKind, entry.author, entry.authorName)) ?? "", text: text === "" ? t("core-views.file") : text, ...(typeof at === "number" && at > 0 ? { time: { at: stamp(at, c) } } : {}) };
 }
 
-function overview(value: J, c: Clock, station: string | null): J {
+/// Decorate and sort `profiles` and compute `machineLogins` `offered`/`planText` without touching any clock or
+/// mutating `value`. Used by `overview` and cached per frozen `overviewProfiled` record across minute ticks.
+export function overviewProfiledBase(value: J): J {
   const v: J = { ...value };
+  const listed = arr(v.profiles);
+  // A stable sort: by kind of account (a station's list is a section each). API keys follow explicit priority (unset last, then name);
+  // other account kinds put those in trouble first.
+  const kindOf = (p: J) => PROFILE_GROUPS.indexOf(get(p, "group"));
+  const keyPrio = (p: J) => {
+    const n = get(p, "priority");
+    return typeof n === "number" && Number.isInteger(n) && n >= 0 ? n : Number.POSITIVE_INFINITY;
+  };
+  const profiles = listed?.map(profile).sort((a, b) => {
+    const byKind = kindOf(a) - kindOf(b);
+    if (byKind !== 0) return byKind;
+    if (get(a, "group") === "key") {
+      const pa = keyPrio(a);
+      const pb = keyPrio(b);
+      if (pa !== pb) return pa < pb ? -1 : 1;
+      if (pa === Number.POSITIVE_INFINITY) {
+        const byTrouble = Number(get(a, "trouble") === null) - Number(get(b, "trouble") === null);
+        if (byTrouble !== 0) return byTrouble;
+      }
+      const na = String(get(a, "name") ?? "");
+      const nb = String(get(b, "name") ?? "");
+      return na < nb ? -1 : na > nb ? 1 : 0;
+    }
+    return Number(get(a, "trouble") === null) - Number(get(b, "trouble") === null);
+  });
+  if (profiles) v.profiles = profiles;
+  const logins = arr(v.machineLogins);
+  if (logins) v.machineLogins = loginsOffered(logins, profiles ?? []);
+  return v;
+}
+
+function overview(value: J, c: Clock, station: string | null): J {
+  const v: J = overviewProfiledBase(value);
   // A Mac station's grants to still.fail Helper, in words (permissions.ts); none said, none shown.
   const permissions = station === null ? undefined : permissionsShown(v.permissions, station);
   if (permissions === undefined) delete v.permissions;
@@ -1748,34 +1805,6 @@ function overview(value: J, c: Clock, station: string | null): J {
   if (connects) v.connects = connects.map(connect);
   const updates = arr(v.updates);
   if (updates) v.updates = updates.map((u) => software(get(u, "id") === "station" ? { ...u, name: "Station" } : u));
-  const listed = arr(v.profiles);
-  // A stable sort: by kind of account (a station's list is a section each). API keys follow explicit priority (unset last, then name);
-  // other account kinds put those in trouble first.
-  const kindOf = (p: J) => PROFILE_GROUPS.indexOf(get(p, "group"));
-  const keyPrio = (p: J) => {
-    const n = get(p, "priority");
-    return typeof n === "number" && Number.isInteger(n) && n >= 0 ? n : Number.POSITIVE_INFINITY;
-  };
-  const profiles = listed?.map(profile).sort((a, b) => {
-    const byKind = kindOf(a) - kindOf(b);
-    if (byKind !== 0) return byKind;
-    if (get(a, "group") === "key") {
-      const pa = keyPrio(a);
-      const pb = keyPrio(b);
-      if (pa !== pb) return pa < pb ? -1 : 1;
-      if (pa === Number.POSITIVE_INFINITY) {
-        const byTrouble = Number(get(a, "trouble") === null) - Number(get(b, "trouble") === null);
-        if (byTrouble !== 0) return byTrouble;
-      }
-      const na = String(get(a, "name") ?? "");
-      const nb = String(get(b, "name") ?? "");
-      return na < nb ? -1 : na > nb ? 1 : 0;
-    }
-    return Number(get(a, "trouble") === null) - Number(get(b, "trouble") === null);
-  });
-  if (profiles) v.profiles = profiles;
-  const logins = arr(v.machineLogins);
-  if (logins) v.machineLogins = loginsOffered(logins, profiles ?? []);
   return v;
 }
 

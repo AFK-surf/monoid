@@ -286,14 +286,11 @@ fn linker(m : proto::Manifest, cls : proto::OpClass, now_ms : Int64) -> wasm_vm:
     let name = h.name
     let results = h.results
     let ok = proto::import_allowed_in(m, cls, name).is_ok()
-    l.define_func(proto::HOST_MODULE, name, ty(h.params), ty(results), fn(_i, _a) {
-      if results == "" {
-        Ok([])
-      } else if name == "now_ms" && ok {
-        Ok([now_ms])
-      } else {
-        Ok([1L])
+    l.define_func_raw(proto::HOST_MODULE, name, ty(h.params), ty(results), fn(i) {
+      if results != "" {
+        i.host_set_result(0, if name == "now_ms" && ok { now_ms } else { 1L })
       }
+      0
     })
   }
   l

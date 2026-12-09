@@ -156,7 +156,8 @@ export class DirectoryLocks {
    * refused here, with the rest: kept, it would leave every entry after it refused at the stations. Once latched into
    * strict linear CAS (`cas: true` or `workspaces.lock_strict = 1`), `fork` is ignored so conflicting forks always
    * return 409 instead of storing aside branches. Otherwise (`fork: true` from legacy pre-CAS stations/clients),
-   * `keepLockAt` keeps forks by rules fork choice (`lock_aside`).
+   * `keepLockAt` keeps forks by rules fork choice (`lock_aside`). A `moved` not kept already is refused 403
+   * `handover_disabled` (below).
    */
   async appendLockInternal(workspace: string, raw: unknown, fork = false, cas = false, capStations = false): Promise<LockHead | null> {
     const entries = (Array.isArray(raw) ? raw : []).map(asEntry);
@@ -179,6 +180,16 @@ export class DirectoryLocks {
       throw e;
     }
     const { restart, changed, moved, kept: now, states } = plan!;
+    // No chain is handed over to its people's logs any more: a `moved` this cloud does not keep already (on the chain
+    // or aside) is refused before anything is written, whoever brings it (a device, a station's presence `lock.put`, a
+    // fork choice that would put one on the chain). A chain that moved before stays as it is, its entries given again
+    // taken as kept and its reset by receipts unchanged, for its compat window. `ALLOW_MOVED_FOR_TESTS=1` (the tests'
+    // cloud alone, never a deployed one) takes one, so the moved rounds still run against workspaces that did.
+    if (changed && this.#db.env.ALLOW_MOVED_FOR_TESTS !== "1") {
+      const isMoved = (e: LockEntry) => e.kind === "moved";
+      const had = new Set([...kept.entries, ...kept.aside].filter(isMoved).map(entryHash));
+      if ([...now.entries, ...now.aside].some((e) => isMoved(e) && !had.has(entryHash(e)))) fail(403, "handover_disabled");
+    }
     if (changed && capStations) {
       this.#withinStationCap(
         workspace,

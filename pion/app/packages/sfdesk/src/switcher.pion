@@ -368,14 +368,53 @@ fn switcher_offered(src : sfbase::Source, w : sfbase::Workspace, wide_frame : Bo
     station: "",
     run: fn() { sfbase::go_place("remote", kept=true) |> ignore },
   })
-  let routes : Array[(String, settings::Route, String)] = [("appearance", settings::Route::Appearance, sf::t("web-pages.settings.nav.appearance")), ("notifications", settings::Route::Notifications, sf::t("web-pages.settings.nav.notifications")), ("permissions", settings::Route::Permissions, sf::t("web-pages.settings.nav.permissions")), ("archive", settings::Route::Archiving, sf::t("web-pages.archiving.title")), ("memory", settings::Route::Memories, sf::t("web-pages.settings.nav.memory")), ("security", settings::Route::Security, sf::t("web-pages.security.title")), ("vault", settings::Route::Vault, sf::t("web-pages.vault.title")), ("changelog", settings::Route::Changelog, sf::t("web-pages.settings.nav.changelog")), ("about", settings::Route::About, sf::t("web-pages.settings.nav.about"))]
-  for p in routes {
-    let (key, route, label) = p
+  // every workspace of the person's but the one in view, by its name: switched to (the rail's and the list's switch)
+  let (_, spaces, _, _) = sfbase::workspace_in_view(src)
+  for x in spaces {
+    if x.id == w.id {
+      continue
+    }
+    let to = x.id
     all.push(sfpages::Offered::{
-      id: "settings." + key,
+      id: "workspace." + to,
+      group: "workspace",
+      label: x.name,
+      words: "workspace switch " + sf::t("web-main.switcher.group.workspace") + " " + x.email,
+      icon: "users",
+      keys: "",
+      typed: true,
+      version: "",
+      station: "",
+      run: fn() { sfpages::switch_workspace(src, to) },
+    })
+  }
+  // every page of the settings and every setting on one, as the settings' own search finds them (its list's rows and
+  // what is under each: sfpages' settings_everywhere), each by its name, under the row it is on
+  // (as they are when it is asked: what a page's rows read is not followed here, so a change does not make every
+  // offer again; and of the topics, only those every frame holds already (the person's prefs, notifications and
+  // workspaces, the workspace's lock): opening it subscribes nothing, a row that shows by a workspace's connects, vaults or profiles
+  // found on its page)
+  for row in signals::untracked(fn() {
+    let whole = sfbase::settings_core(src, w)
+    let core = settings::Core::{ ..whole, topic: fn(name, params) {
+      if name == "prefs" || name == "notify" || name == "lock" || name == "workspaces" {
+        (whole.topic)(name, params)
+      } else {
+        signals::computed(fn(_) { settings::Read::{ value: None, error: None, version: 0 } }, loc="src/sfdesk/switcher.pion@stillfail")
+      }
+    } }
+    // (项目与标签 where the workspace's chats say a station of it keeps projects: `chats`, held already)
+    sfpages::settings_everywhere(core, settings::here_of(core, w.id, w.name), projects_on=sfbase::workspace_projects_on(src, w.id))
+  }) {
+    let route = row.route
+    let child = row.key.starts_with("find/")
+    all.push(sfpages::Offered::{
+      id: "settings." + row.key,
       group: "settings",
-      label: label,
-      words: "",
+      label: if child { row.line + " › " + row.title } else { row.title },
+      // (found by its own words: a setting under a row by its name there (in its label) or its own, not by every
+      // other name its row goes by)
+      words: row.words,
       icon: "settings",
       keys: "",
       typed: true,

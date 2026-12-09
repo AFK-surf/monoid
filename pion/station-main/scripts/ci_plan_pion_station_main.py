@@ -134,6 +134,8 @@ HOST_UNIT_TESTS_EXACT = frozenset({
     "pion/station-host/tests/rig_tunnel.mjs",
     "pion/station-host/tests/r2-regressions.test.ts",
     "pion/station-host/tests/e2e/live-hooks-parity.test.ts",
+    "pion/station-host/tests/e2e/builders-carry-permit-parity.test.ts",
+    "pion/station-host/tests/e2e/launcher-install-guards-parity.test.ts",
     "pion/station-host/tests/e2e/live-accounts-handover.test.ts",
     "pion/station-host/tests/e2e/live-p5-3.test.ts",
     "station/test/mb-admin-cli.test.ts",
@@ -171,6 +173,8 @@ HOST_TOKEN_TESTS_EXACT = frozenset({
 HOST_E2E_ONLY_EXACT = frozenset({
     "station/test/mb-fault-lock-and-mesh.test.ts",
     "station/test/mb-fault-net-and-backpressure.test.ts",
+    # (the Hub OPEN contract the client core is held to as well, which hub-streams.test.ts sends the station)
+    "pion/client-core/test/fixtures/hub-open.json",
 })
 
 REAL_E2E_EXACT = frozenset({
@@ -232,6 +236,14 @@ def plan_paths(paths: list[str], force_all: bool = False, main_mode: bool = Fals
             continue
 
         if is_doc_only(p):
+            continue
+
+        if p == "shared/lock.ts":
+            out["main_unit"] = True
+            continue
+
+        if p == "station/test/fixtures/refusal-routes.json":
+            out["host_e2e"] = True
             continue
 
         if p.startswith("pion/station-main/scripts/test_ci_plan_pion_station_main.py"):

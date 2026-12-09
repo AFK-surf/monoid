@@ -196,7 +196,7 @@ test "parity(api-key-priority): overage subscription stays usable ahead of API k
   fo_set_status(db2, "cx-over", ok_chk, over_q_fresh)
   let box_res : Result[host_runtime::Mailbox[String], String] = host_runtime::Mailbox::new(2)
   let dummy_box = match box_res { Ok(b) => b; Err(e) => panic(e) }
-  owner2.active.set("s-over", Running::{ progress_post: false, pending: None, tried: [], profile: "cx-over", prompt: "", steerable: false, input: dummy_box, unread: false, held: Map::new(), next_held: 0, stop: host_runtime::CancelToken::new(), turn: "t5", thread_id: 1L, trigger_ts: "", opening: false})
+  owner2.active.set("s-over", Running::{ progress_post: false, progress_seq: 0L, pending: None, tried: [], profile: "cx-over", prompt: "", steerable: false, input: dummy_box, unread: false, unread_threads: Map::new(), held: Map::new(), next_held: 0, stop: host_runtime::CancelToken::new(), turn: "t5", thread_id: 1L, trigger_ts: "", opening: false})
   on_quota_updated_at(None, db2, owner2, "cx-over", now)
   let notices2 = fo_notices(db2, "s-over")
   debug_assert(notices2.length() == 4, "re-posted overage notice after reset + mid-turn cross, got " + notices2.length().to_string())
@@ -288,6 +288,222 @@ test "parity(codex-model-failover): switch_unsupported_plan negative cache by ac
     switch_unsupported_plan(None, db, owner, "s-known-missing", "p-agy1", [], now).is_none(),
     "switch_unsupported_plan fails fast when agy candidate live check.models omits model",
   )
+
+  // 7) D157: non-strict select_profile_with_config, pre-turn failover, session_refills_at_with_config, asked_model,
+  //    strict/across selection, and usable_profiles all share one live check.models catalog for agy profiles.
+  let vx_cfg = "{\"profiles\":[" +
+  "{\"id\":\"p-cc\",\"name\":\"Claude\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"},\"home\":\"homes/cc\",\"models\":[\"claude-opus-5-5\"]}," +
+  "{\"id\":\"p-agy-sub\",\"name\":\"Agy Sub\",\"runtime\":\"agy\",\"access\":{\"kind\":\"subscription\"},\"home\":\"homes/agy-sub\",\"models\":[\"claude-opus-5-5\",\"gemini-4-neon\"]}," +
+  "{\"id\":\"p-vx\",\"name\":\"Google Vertex AI\",\"runtime\":\"agy\",\"access\":{\"kind\":\"api-provider\",\"provider\":\"google-vertex\",\"key\":\"{}\"},\"home\":\"homes/vx\",\"model\":\"claude-opus-5-5\",\"models\":[\"claude-opus-5-5\",\"gemini-4-neon\"]}," +
+  "{\"id\":\"p-vx-tier\",\"name\":\"Google Vertex Tier\",\"runtime\":\"agy\",\"access\":{\"kind\":\"api-provider\",\"provider\":\"google-vertex\",\"key\":\"{}\"},\"home\":\"homes/vx-tier\",\"model\":\"gemini-4-neon-high\",\"models\":[\"claude-opus-5-5\",\"gemini-4-neon-high\"]}" +
+  "]}"
+  let vx_cfg_j = match base_codec::json_parse(vx_cfg) { Ok(v) => v; Err(e) => panic(e) }
+  let reset_at = now + 3600000L
+  let q_spent = "{\"state\":\"ok\",\"windows\":[{\"usedPercent\":100,\"resetsAt\":" + reset_at.to_string() + "}],\"checkedAt\":" + now.to_string() + "}"
+  fo_set_status(db, "p-cc", "{\"state\":\"ok\",\"account\":\"acct-cc\",\"models\":[\"claude-opus-5-5\"],\"checkedAt\":" + now.to_string() + "}", q_spent)
+  fo_set_status(db, "p-agy-sub", "{\"state\":\"ok\",\"account\":\"acct-agy-sub\",\"models\":[\"claude-opus-5-5\",\"gemini-4-neon\"],\"checkedAt\":" + now.to_string() + "}", q_spent)
+  fo_set_status(db, "p-vx", "{\"state\":\"ok\",\"account\":\"acct-vx\",\"models\":[\"gemini-4-neon\",\"gemini-4-hydrogen\"],\"checkedAt\":" + now.to_string() + "}", "")
+  fo_set_status(db, "p-vx-tier", "{\"state\":\"ok\",\"account\":\"acct-vx-tier\",\"models\":[\"gemini-4-neon\"],\"checkedAt\":" + now.to_string() + "}", "")
+  debug_assert(
+    select_profile_with_config(None, db, owner, vx_cfg_j, None, now, "agy", Some("claude-opus-5-5"), None, [], [], false).is_err(),
+    "non-strict select_profile_with_config must skip agy Vertex AI whose ok check.models omits claude-opus-5-5",
+  )
+  debug_assert(
+    profile_needs_preturn_failover_with_config(db, owner, vx_cfg_j, now, "agy", "p-vx", Some("claude-opus-5-5")),
+    "pre-turn failover must detect agy profile whose live check.models omits the session model",
+  )
+  let refills = session_refills_at_with_config(
+    db,
+    vx_cfg_j,
+    Map::new(),
+    "p-cc",
+    "claude",
+    Some("claude-opus-5-5"),
+    now,
+    now,
+    fn(_ : String, _ : String) -> Bool { false },
+    owner=Some(owner),
+  )
+  debug_assert(
+    refills == reset_at,
+    "session_refills_at_with_config must wait for Claude reset rather than treating model-omitting Vertex AI as runnable now, got " + refills.to_string(),
+  )
+
+  // 8) D157 R2 P1: empty session model on p-vx (stale default claude-opus-5-5) clears RunnerInput.model via
+  //    asked_model_with_config and select_profile_with_config, while preserving valid thinking-tier default gemini-4-neon-high.
+  match select_profile_with_config(None, db, owner, vx_cfg_j, None, now, "agy", None, None, ["p-vx"], [], false) {
+    Ok(p) => debug_assert(p.id == "p-vx" && p.model.is_none(), "selected p-vx with empty session model clears stale default")
+    Err(e) => panic("expected p-vx selectable with empty session model: " + e)
+  }
+  let empty_vx_row : Map[String, base_codec::Json] = Map::new()
+  empty_vx_row.set("runtime", base_codec::json_str("agy"))
+  empty_vx_row.set("profile", base_codec::json_str("p-vx"))
+  empty_vx_row.set("model", base_codec::json_str(""))
+  debug_assert(
+    asked_model_with_config(vx_cfg_j, db, owner.data, empty_vx_row) == "",
+    "asked_model_with_config must not feed stale claude-opus-5-5 default into RunnerInput.model",
+  )
+  let empty_tier_row : Map[String, base_codec::Json] = Map::new()
+  empty_tier_row.set("runtime", base_codec::json_str("agy"))
+  empty_tier_row.set("profile", base_codec::json_str("p-vx-tier"))
+  empty_tier_row.set("model", base_codec::json_str(""))
+  debug_assert(
+    asked_model_with_config(vx_cfg_j, db, owner.data, empty_tier_row) == "gemini-4-neon-high",
+    "asked_model_with_config must preserve valid thinking-tier default gemini-4-neon-high when check.models folds to gemini-4-neon",
+  )
+
+  // 9) D157 R2 P2: a model present ONLY in live check.models (gemini-4-hydrogen, absent from config.json) is
+  //    consistently advertised by usable_profiles and accepted by strict select, across-runtime select, and refillsAt.
+  let usable = usable_profiles(db, owner, vx_cfg_j, Map::new(), Map::new(), now)
+  let mut vx_summary_has_h = false
+  let mut vx_summary_has_claude = false
+  for u in usable {
+    if u.prof.id == "p-vx" {
+      match u.models {
+        Some(ms) => {
+          vx_summary_has_h = ms.contains("gemini-4-hydrogen")
+          vx_summary_has_claude = ms.contains("claude-opus-5-5")
+        }
+        None => ()
+      }
+    }
+  }
+  debug_assert(vx_summary_has_h && !vx_summary_has_claude, "usable_profiles must advertise check-only gemini-4-hydrogen and omit stale claude-opus-5-5")
+  match select_profile_with_config(None, db, owner, vx_cfg_j, None, now, "agy", Some("gemini-4-hydrogen"), None, [], [], true) {
+    Ok(p) => debug_assert(p.id == "p-vx", "strict select_profile_with_config must pick p-vx for check-only gemini-4-hydrogen, got " + p.id)
+    Err(e) => panic("expected strict select_profile_with_config to accept check-only gemini-4-hydrogen: " + e)
+  }
+  match select_profile_across_with_config(None, db, owner, vx_cfg_j, None, now, "claude", Some("gemini-4-hydrogen"), None, [], [], true) {
+    Ok((rt, p)) => debug_assert(rt == "agy" && p.id == "p-vx", "select_profile_across_with_config must pick agy/p-vx for check-only gemini-4-hydrogen")
+    Err(e) => panic("expected select_profile_across_with_config to accept check-only gemini-4-hydrogen: " + e)
+  }
+  let refills_h = session_refills_at_with_config(
+    db,
+    vx_cfg_j,
+    Map::new(),
+    "p-cc",
+    "claude",
+    Some("gemini-4-hydrogen"),
+    now,
+    now,
+    fn(_ : String, _ : String) -> Bool { false },
+    owner=Some(owner),
+  )
+  debug_assert(
+    refills_h == now,
+    "session_refills_at_with_config must treat check-only gemini-4-hydrogen on p-vx as runnable now, got " + refills_h.to_string(),
+  )
+
+  // 10) D157 R3/R4 P1: Vertex profile with no config model/models whose sole live-offered model is in disabledModels
+  //     must be refused for empty-model sessions by strict select, non-strict select, usable_profiles, pre-turn
+  //     failover (switches when healthy replacement exists), and launch refusal (blocks runner when no replacement).
+  let dis_cfg = "{\"profiles\":[" +
+  "{\"id\":\"p-vx-dis\",\"name\":\"Vertex All Disabled\",\"runtime\":\"agy\",\"access\":{\"kind\":\"api-provider\",\"provider\":\"google-vertex\",\"key\":\"{}\"},\"home\":\"homes/vx-dis\",\"disabledModels\":[\"gemini-4-neon\"]}" +
+  "]}"
+  let dis_cfg_j = match base_codec::json_parse(dis_cfg) { Ok(v) => v; Err(e) => panic(e) }
+  fo_set_status(db, "p-vx-dis", "{\"state\":\"ok\",\"account\":\"acct-vx-dis\",\"models\":[\"gemini-4-neon\"],\"checkedAt\":" + now.to_string() + "}", "")
+  debug_assert(
+    select_profile_with_config(None, db, owner, dis_cfg_j, None, now, "agy", None, None, [], [], true).is_err(),
+    "strict select_profile_with_config must refuse agy profile whose only live model is disabled",
+  )
+  debug_assert(
+    select_profile_with_config(None, db, owner, dis_cfg_j, None, now, "agy", None, None, [], [], false).is_err(),
+    "non-strict select_profile_with_config must refuse agy profile whose only live model is disabled",
+  )
+  debug_assert(
+    usable_profiles(db, owner, dis_cfg_j, Map::new(), Map::new(), now).length() == 0,
+    "usable_profiles must omit agy profile whose only live model is disabled",
+  )
+  debug_assert(
+    profile_needs_preturn_failover_with_config(db, owner, dis_cfg_j, now, "agy", "p-vx-dis", None),
+    "pre-turn failover must trigger when existing empty-model session sits on agy profile with all live models disabled",
+  )
+  // 10a) With a healthy replacement agy profile, maybe_failover_before_turn_with_config switches away from p-vx-dis.
+  let dis_swap_cfg = "{\"profiles\":[" +
+  "{\"id\":\"p-vx-dis\",\"name\":\"Vertex All Disabled\",\"runtime\":\"agy\",\"access\":{\"kind\":\"api-provider\",\"provider\":\"google-vertex\",\"key\":\"{}\"},\"home\":\"homes/vx-dis\",\"disabledModels\":[\"gemini-4-neon\"]}," +
+  "{\"id\":\"p-agy-ok\",\"name\":\"Agy Healthy\",\"runtime\":\"agy\",\"access\":{\"kind\":\"subscription\"},\"home\":\"homes/agy-ok\"}" +
+  "]}"
+  let dis_swap_cfg_j = match base_codec::json_parse(dis_swap_cfg) { Ok(v) => v; Err(e) => panic(e) }
+  fo_set_status(db, "p-agy-ok", "{\"state\":\"ok\",\"account\":\"acct-agy-ok\",\"models\":[\"gemini-4-neon\"],\"checkedAt\":" + now.to_string() + "}", q_ok)
+  fo_seed_session(db, "s-vx-dis-swap", "agy", "p-vx-dis", 0, "NULL", "")
+  let swap_row : Map[String, base_codec::Json] = Map::new()
+  swap_row.set("key", base_codec::json_str("s-vx-dis-swap"))
+  swap_row.set("runtime", base_codec::json_str("agy"))
+  swap_row.set("profile", base_codec::json_str("p-vx-dis"))
+  swap_row.set("model", base_codec::json_str(""))
+  let (swap_rt, swap_prof) = maybe_failover_before_turn_with_config(None, db, owner, dis_swap_cfg_j, None, now, swap_row, "s-vx-dis-swap", "agy", "p-vx-dis", false)
+  debug_assert(
+    swap_rt == "agy" && swap_prof == "p-agy-ok",
+    "maybe_failover_before_turn_with_config must switch empty-model session off all-disabled Vertex to p-agy-ok, got " + swap_rt + "/" + swap_prof,
+  )
+  // 10b) Without any replacement, maybe_failover_before_turn_with_config keeps p-vx-dis and plan() blocks runner startup
+  //      with an actionable refusal via agy_live_catalog_launch_refusal.
+  let no_swap_row : Map[String, base_codec::Json] = Map::new()
+  no_swap_row.set("key", base_codec::json_str("s-vx-dis-only"))
+  no_swap_row.set("runtime", base_codec::json_str("agy"))
+  no_swap_row.set("profile", base_codec::json_str("p-vx-dis"))
+  no_swap_row.set("model", base_codec::json_str(""))
+  let (stay_rt, stay_prof) = maybe_failover_before_turn_with_config(None, db, owner, dis_cfg_j, None, now, no_swap_row, "s-vx-dis-only", "agy", "p-vx-dis", false)
+  debug_assert(stay_rt == "agy" && stay_prof == "p-vx-dis", "without replacement returns original profile")
+  let dis_prof_raw = match parse_profile_config(dis_cfg_j, owner.data, "p-vx-dis", "agy") { Ok(p) => p; Err(e) => panic(e) }
+  match agy_live_catalog_launch_refusal(dis_prof_raw, "agy", candidate_health(db, "p-vx-dis").check, None, false) {
+    Some(why) => debug_assert(why.contains("has all models disabled") && why.contains("enable a model"), "actionable launch refusal: " + why)
+    None => panic("expected agy_live_catalog_launch_refusal to block runner startup when all live models are disabled")
+  }
+  // 10c) D157 R5 P2: unpinned existing session explicitly asking for claude-opus-5-5 on Vertex (check.models lists
+  //      only Gemini) with no healthy replacement is blocked before runner spawn with the model name, while Gemini
+  //      is still allowed to launch and pinned sessions keep the explicit escape hatch.
+  let vx_prof_raw = match parse_profile_config(vx_cfg_j, owner.data, "p-vx", "agy") { Ok(p) => p; Err(e) => panic(e) }
+  let vx_chk = candidate_health(db, "p-vx").check
+  match agy_live_catalog_launch_refusal(vx_prof_raw, "agy", vx_chk, Some("claude-opus-5-5"), false) {
+    Some(why) => debug_assert(why.contains("claude-opus-5-5"), "missing-model refusal names model: " + why)
+    None => panic("expected unpinned missing-model launch on Vertex to be refused before runner spawn")
+  }
+  debug_assert(
+    agy_live_catalog_launch_refusal(vx_prof_raw, "agy", vx_chk, Some("gemini-4-neon"), false).is_none(),
+    "available Gemini model on Vertex must still be allowed to launch",
+  )
+  debug_assert(
+    agy_live_catalog_launch_refusal(vx_prof_raw, "agy", vx_chk, Some("claude-opus-5-5"), true).is_none(),
+    "pinned Vertex session preserves explicit escape hatch (matches Node accounts.ts:661-670)",
+  )
+
+  // 11) D157 R3 P2: mixed runtime profile (pi + agy) where model only exists in live agy catalog and agy is disabled
+  //     must NOT count pi as runnable in session_refills_at_with_config.
+  let mix_cfg = "{\"disabledRuntimes\":[\"agy\"],\"profiles\":[" +
+  "{\"id\":\"p-cc\",\"name\":\"Claude\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"},\"home\":\"homes/cc\",\"models\":[\"claude-opus-5-5\"]}," +
+  "{\"id\":\"p-mix\",\"name\":\"Mixed\",\"runtimes\":[\"pi\",\"agy\"],\"access\":{\"kind\":\"subscription\"},\"home\":\"homes/mix\",\"models\":[\"gemini-4-neon\"]}" +
+  "]}"
+  let mix_cfg_j = match base_codec::json_parse(mix_cfg) { Ok(v) => v; Err(e) => panic(e) }
+  fo_set_status(db, "p-mix", "{\"state\":\"ok\",\"account\":\"acct-mix\",\"models\":[\"gemini-4-neon\",\"gemini-4-hydrogen\"],\"checkedAt\":" + now.to_string() + "}", "")
+  let refills_mix = session_refills_at_with_config(
+    db,
+    mix_cfg_j,
+    Map::new(),
+    "p-cc",
+    "claude",
+    Some("gemini-4-hydrogen"),
+    now,
+    now,
+    fn(_ : String, _ : String) -> Bool { false },
+    owner=Some(owner),
+  )
+  debug_assert(
+    refills_mix == reset_at,
+    "session_refills_at_with_config must not treat ineligible pi runtime on mixed profile as runnable now, got " + refills_mix.to_string(),
+  )
+
+  // 12) D157 R3 P2: open-catalog non-agy profile (Codex gateway) keeps baseline prof.model fallback under strict select
+  //     even when check.models lists other models.
+  let cx_cfg = "{\"profiles\":[" +
+  "{\"id\":\"p-cx-gw\",\"name\":\"Codex GW\",\"runtime\":\"codex\",\"access\":{\"kind\":\"openai-api\",\"key\":\"sk-test\"},\"home\":\"homes/cx-gw\",\"model\":\"my-custom-codex\",\"models\":[\"my-custom-codex\"]}" +
+  "]}"
+  let cx_cfg_j = match base_codec::json_parse(cx_cfg) { Ok(v) => v; Err(e) => panic(e) }
+  fo_set_status(db, "p-cx-gw", "{\"state\":\"ok\",\"account\":\"acct-cx-gw\",\"models\":[\"gpt-6.2-astra\"],\"checkedAt\":" + now.to_string() + "}", "")
+  match select_profile_with_config(None, db, owner, cx_cfg_j, None, now, "codex", Some("my-custom-codex"), None, [], [], true) {
+    Ok(p) => debug_assert(p.id == "p-cx-gw", "open-catalog Codex gateway keeps custom default model under strict select")
+    Err(e) => panic("expected open-catalog Codex gateway custom default model to pass strict select: " + e)
+  }
 
   store.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)

@@ -726,17 +726,77 @@ fn screen_life_node(root : view::View, pg : ScreenPage, src : sfbase::Source, at
     }
   }
   let pending : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
+  let fit_due : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
+  // (the stage's size as it was last with the keyboard down, so opening the keyboard never triggers a browser viewport refit)
+  let fit_down : signals::Ref[(Double, Double)] = signals::ref_new((0.0, 0.0))
+  // (the shape `(width, full, scale)` the current `s.fit` was set for: height-only changes from bars/keyboard never refit)
+  let fit_shape : signals::Ref[Option[(Double, Bool, Double)]] = signals::ref_new(Option::None)
+  let fit_target = fn(bw : Double, bh : Double, scale : Double) -> Option[(Double, Double, Double)] {
+    if !sf::soft_keyboard() || bw <= 0.0 || bh <= 0.0 || signals::untracked(fn() { s.browser_desktop() }) {
+      return Option::None
+    }
+    let h = if u.kb_was <= 0.0 {
+      fit_down.v = (bw, bh)
+      bh
+    } else if (fit_down.v.0 - bw).abs() <= 1.0 && fit_down.v.1 > 0.0 {
+      fit_down.v.1
+    } else {
+      bh + u.kb_was
+    }
+    Some((bw, h, scale))
+  }
   let apply = fn() {
     if pg.handed_to_window() {
       return
     }
-    let (shown, bw, bh, phase) = signals::untracked(fn() { (shown(), u.box_w.get(), u.box_h.get(), s.phase_now()) })
+    let (shown, bw, bh, phase, full) = signals::untracked(fn() { (shown(), u.box_w.get(), u.box_h.get(), s.phase_now(), u.full.get()) })
     s.own_stream()
     let scale = root.pixel_scale()
-    // on a phone or a tablet, a page of the station's browser is laid out for the stage it is shown on, as this
-    // device's own browser would lay it out (the station takes no notice of it for other screens)
-    if sf::soft_keyboard() && bw > 0.0 && bh > 0.0 && s.fit is Option::None {
-      s.fit = Some((bw, bh, scale))
+    // on a phone or a tablet, a page of the station's browser is laid out for the stage it is shown on unless
+    // 桌面比例 (`screenBrowserDesktop`) is on, and follows orientation/width/fullscreen changes after settling
+    if sf::soft_keyboard() && bw > 0.0 && bh > 0.0 {
+      let desktop = signals::untracked(fn() { s.browser_desktop() })
+      if desktop {
+        (fit_due.v)()
+        fit_due.v = fn() { }
+        fit_shape.v = Option::None
+        s.fit = Option::None
+      } else {
+        let want = fit_target(bw, bh, scale)
+        if s.fit is Option::None {
+          (fit_due.v)()
+          fit_due.v = fn() { }
+          s.fit = want
+          fit_shape.v = Some((bw, full, scale))
+        } else if s.is_browser() {
+          let shape_changed = match fit_shape.v {
+            Some((pw, pfull, pscale)) => (bw - pw).abs() > 1.0 || full != pfull || (scale - pscale).abs() > 0.01
+            Option::None => true
+          }
+          if shape_changed {
+            match (fit_rounded(s.fit), fit_rounded(want)) {
+              (Some((cw, ch, cs)), Some((nw, nh, ns))) if (nw - cw).abs() > 1 || (nh - ch).abs() > 1 || (ns - cs).abs() > 0.01 => {
+                (fit_due.v)()
+                fit_due.v = root.at_moment(root.cause_at() + screen_auto_fit_settle_ms, fn() {
+                  fit_due.v = fn() { }
+                  if pg.handed_to_window() || signals::untracked(fn() { s.browser_desktop() }) {
+                    return
+                  }
+                  let (bw2, bh2, full2) = signals::untracked(fn() { (u.box_w.get(), u.box_h.get(), u.full.get()) })
+                  let scale2 = root.pixel_scale()
+                  let next = fit_target(bw2, bh2, scale2)
+                  if next is Some(_) {
+                    s.fit = next
+                    fit_shape.v = Some((bw2, full2, scale2))
+                    s.asked_again(src)
+                  }
+                }, loc="src/sfpages/screen_view.pion@stillfail")
+              }
+              _ => fit_shape.v = Some((bw, full, scale))
+            }
+          }
+        }
+      }
     }
     // 自动 asks for a picture as large as the stage is in this device's pixels
     if bw > 0.0 && bh > 0.0 {
@@ -781,13 +841,15 @@ fn screen_life_node(root : view::View, pg : ScreenPage, src : sfbase::Source, at
       tree_active.v = false
       (pending.v)()
       pending.v = fn() { }
+      (fit_due.v)()
+      fit_due.v = fn() { }
       sync_lease()
     }
   })
   |> ignore
   root.reacts(visible_in_host, fn(_) { sync_lease() })
   root.owns(fn() { screen_lease_release(src, key, holder_id) }) |> ignore
-  root.reacts(fn() { (shown(), u.box_w.get(), u.box_h.get(), s.phase_now(), screen_quality(src), screen_fps(src), screen_bitrate(src), screen_chroma444(src)) }, fn(_) { schedule_apply() })
+  root.reacts(fn() { (shown(), u.box_w.get(), u.box_h.get(), s.phase_now(), screen_quality(src), screen_fps(src), screen_bitrate(src), screen_chroma444(src), s.browser_desktop(), u.full.get()) }, fn(_) { schedule_apply() })
   // 自动匹配本机屏幕 (受控端显示's switch): the display asked for this device's screen as the stage turns
   screen_auto_fit_node(root, pg)
   // its screen gone (the login's tab closed as it ended): back to where it was opened from
@@ -1608,18 +1670,20 @@ fn screen_copies(s : ScreenSess) -> Unit {
       // too, out of its clipboard's history and managers; a concealed one taken off as a secret copied here is
       // (@sf.secret_copied_life), a transient one left (only its history skips it). Its other marks (`auto`: words an app
       // made up) as any words.
-      .CopiedText(t, Some("concealed")) => {
-        ui::clipboard_secret(t, clear_ms=sf::secret_copied_life)
+      .CopiedText(t, Some("concealed")) =>
+      sfbase::copy_secret_then(t, clear_ms=sf::secret_copied_life, fn() {
+        ui::haptic(.KeyboardTap)
         if !ui::copy_shown() {
           sfbase::toast_later(sf::t("android-misc.screen.copied"))
         }
-      }
-      .CopiedText(t, Some("transient")) => {
-        ui::clipboard_secret(t, clear_ms=0.0)
+      })
+      .CopiedText(t, Some("transient")) =>
+      sfbase::copy_secret_then(t, clear_ms=0.0, fn() {
+        ui::haptic(.KeyboardTap)
         if !ui::copy_shown() {
           sfbase::toast_later(sf::t("android-misc.screen.copied"))
         }
-      }
+      })
       .CopiedText(t, _) =>
       // (said copied only where the system took it: clipboard_set_then puts it as clipboard_set does, without a label)
       sfbase::copy_then(t, fn() {
@@ -1726,8 +1790,14 @@ fn paste_key_sent(s : ScreenSess, key : String, mods : Int) -> Unit {
 fn type_into(s : ScreenSess, u : ScreenUi, words : String) -> Unit {
   let sent : Array[codec::Json] = []
   type_words(fn(j) { sent.push(j) }, u.held, words)
+  let toasted = signals::ref_new(false)
   for j in sent {
-    s.input(s.src, j)
+    s.input_or(s.src, j, fn(e) {
+      if !toasted.v {
+        toasted.v = true
+        sfbase::toast_later(sfbase::dv_error(e))
+      }
+    })
   }
   // (no paste on Xcode 27's yet, the keys; said when it is what was just typed)
   if s.simulator() && settings::text(s.state, "title").contains("iOS 27") && collections::str_iter(words).any(fn(ch) { ch.to_int() > 0x7e }) {

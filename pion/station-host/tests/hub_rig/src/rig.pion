@@ -1,4 +1,5 @@
 import "base_codec"
+import "host_connects"
 import "host_devices"
 import "host_http"
 import "host_mesh"
@@ -187,6 +188,7 @@ struct HubTestRig {
   member_q : Mutex[Option[(host_mesh::MemberQueue, Int64)]]
   member_waiters : Mutex[Map[Int64, Channel[(Int, String)]]]
   member_seq : AtomicInt
+  status_procs : host_sessions::StatusProcesses
   mut closed : Bool
 }
 
@@ -224,6 +226,7 @@ fn HubTestRig::start_in_dir(
   ops~ : host_sessions::MemberOps = host_sessions::MemberOps::none(),
   real_runners~ : Bool = false,
   with_devices~ : Bool = false,
+  connects~ : Option[host_connects::ConnectsHandle] = None,
 ) -> HubTestRig {
   let admin_res : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(256)
   let admin = match admin_res {
@@ -348,8 +351,9 @@ fn HubTestRig::start_in_dir(
     None
   }
   let ho_flag : Option[AtomicInt] = if launcher_handed_over { Some(AtomicInt::new(1)) } else { None }
+  let status_procs = host_sessions::StatusProcesses::new()
   spawn(s, fn() -> Unit {
-    let res = host_sessions::run(w, data, "", 1, admin, events, box, ready, stop, plane=Some(plane), devices=move devices_opt, ops=ops, hooks=Some(hooks), launcher_handed_over=ho_flag)
+    let res = host_sessions::run(w, data, "", 1, admin, events, box, ready, stop, plane=Some(plane), devices=move devices_opt, connects=move connects, ops=ops, status_procs=Some(status_procs), hooks=Some(hooks), launcher_handed_over=ho_flag)
     let _ = actor_done.send(res)
   })
   let is_ready = match ready.recv_timeout(10000L) {
@@ -375,6 +379,7 @@ fn HubTestRig::start_in_dir(
     member_q: member_q,
     member_waiters: member_waiters,
     member_seq: member_seq,
+    status_procs: status_procs,
     closed: false,
   }
   if auto_serving {
@@ -410,6 +415,7 @@ fn HubTestRig::start(
   ops~ : host_sessions::MemberOps = host_sessions::MemberOps::none(),
   real_runners~ : Bool = false,
   with_devices~ : Bool = false,
+  connects~ : Option[host_connects::ConnectsHandle] = None,
 ) -> HubTestRig {
   let seq = HUB_RIG_SEQ.fetch_add(1)
   let data = station_sys::tmpdir() + "/sf-hub-rig-" + station_sys::random_hex(6).unwrap_or("0") + "-" + seq.to_string()
@@ -437,6 +443,10 @@ fn HubTestRig::start(
     Ok(_) => ()
     Err(e) => panic("init rig schema: " + e.message)
   }
+  match host_sessions::read_indexes(init_db) {
+    Ok(_) => ()
+    Err(e) => panic("init rig read_indexes: " + e)
+  }
   init_db.close()
   HubTestRig::start_in_dir(
     w,
@@ -448,6 +458,7 @@ fn HubTestRig::start(
     ops=ops,
     real_runners=real_runners,
     with_devices=with_devices,
+    connects=move connects,
   )
 }
 
@@ -721,7 +732,7 @@ fn HubTestRig::write_config(self : HubTestRig, cfg_json : String) -> Unit {
   rig_assert(station_sys::write_file_atomic(self.data + "/config.json", cfg_json.to_bytes()), "write rig config.json")
 }
 
-fn HubTestRig::member_req(self : HubTestRig, method : String, path : String, body : String, ws~ : String = "ws", role~ : String = "admin") -> (Int, String) {
+fn HubTestRig::member_req(self : HubTestRig, method : String, path : String, body : String, ws~ : String = "ws", role~ : String = "admin", timeout_ms~ : Int64 = 5000L) -> (Int, String) {
   let mq_opt = self.member_q.lock()
   let (mq, wake_id) = match mq_opt {
     Some(pair) => pair
@@ -750,14 +761,14 @@ fn HubTestRig::member_req(self : HubTestRig, method : String, path : String, bod
   let ask = host_mesh::MemberAsk::new(viewer, method, path, "{}", body, tok, self.plane)
   rig_assert(mq.put(host_mesh::MemberNote::Asked(ask)), "member_req put: " + method + " " + path)
   if wake_id != 0L { sth_push_sys(wake_id, ptr_null(), 0L) } else { host_sessions::wake() }
-  match ch.recv_timeout(5000L) {
+  match ch.recv_timeout(timeout_ms) {
     Ok(Some(res)) => res
     _ => panic("timeout waiting for member_req reply: " + method + " " + path)
   }
 }
 
-fn HubTestRig::member_post(self : HubTestRig, path : String, body : String, ws~ : String = "ws", role~ : String = "admin") -> (Int, String) {
-  self.member_req("POST", path, body, ws=ws, role=role)
+fn HubTestRig::member_post(self : HubTestRig, path : String, body : String, ws~ : String = "ws", role~ : String = "admin", timeout_ms~ : Int64 = 5000L) -> (Int, String) {
+  self.member_req("POST", path, body, ws=ws, role=role, timeout_ms=timeout_ms)
 }
 
 fn HubTestRig::member_delete(self : HubTestRig, path : String) -> (Int, String) {

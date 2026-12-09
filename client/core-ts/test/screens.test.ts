@@ -1004,10 +1004,24 @@ each("another_size_asked_opens_the_view_again_with_it_the_stream_before_kept_unt
   await host.settle();
   assert.equal(views.length, 4);
   assert.equal("fps" in views[3]!.ask || "quality" in views[3]!.ask, false);
+  // Updating and clearing browser viewport fit via screen.bounds reopens with the new/cleared fit.
+  call(core, ui, 7, "screen.bounds", { view: "v", maxWidth: 1280, maxHeight: 720, fit: { width: 844, height: 390, scale: 3 } });
+  await host.settle();
+  assert.equal(views.length, 5);
+  assert.deepEqual(views[4]!.ask.fit, { width: 844, height: 390, scale: 3 });
+  // Same fit again: no reopen.
+  call(core, ui, 8, "screen.bounds", { view: "v", maxWidth: 1280, maxHeight: 720, fit: { width: 844, height: 390, scale: 3 } });
+  await host.settle();
+  assert.equal(views.length, 5);
+  // Clearing fit with null reopens without fit (desktop viewport).
+  call(core, ui, 9, "screen.bounds", { view: "v", maxWidth: 1280, maxHeight: 720, fit: null });
+  await host.settle();
+  assert.equal(views.length, 6);
+  assert.equal("fit" in views[5]!.ask, false);
   // Input goes to the new stream.
   call(core, ui, 4, "screen.input", { view: "v", input: { t: "text", text: "x" } });
   await host.settle();
-  assert.deepEqual(views[3]!.got, [{ input: { t: "text", text: "x" } }]);
+  assert.deepEqual(views[5]!.got, [{ input: { t: "text", text: "x" } }]);
   said(host, log);
   const all = states(log, 1);
   assert.equal(all.slice(all.findIndex((s: J) => s.phase === "live")).some((s: J) => s.phase !== "live"), false, "the last frame stays: no connecting in between");

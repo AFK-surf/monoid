@@ -603,6 +603,8 @@ fn ClientCore::with_local_search_messages(
     None => match store::search_listed_messages(
       self.db, stations, words, topic_text(topic, "exclude"), limit + 1,
       exclude_led=(topic.name == "chatSearch"),
+      post_filter=unicode_terms_filter(words),
+      char_groups=views::unicode_search_char_groups(words),
     ) {
       sql::SqlResult::Ok(rows) => {
         held.hits = Some(rows)

@@ -237,16 +237,16 @@ fn PeerConnectRouteJob::place_with(
       continue
     }
     inflight_add(self.connect_id, chosen, 1)
-    let asked = self.plane.ask_cancel(self.stop, Some(self.ws), chosen, self.request, None)
+    let asked = self.plane.ask_cancel_reply(self.stop, Some(self.ws), chosen, self.request, None)
     inflight_add(self.connect_id, chosen, -1)
-    match asked {
+    match asked.result {
       Ok(_) => {
         match self.on_done { Some(cb) => cb(w, true); None => () }
         self.settle(Some((self.connect_id, self.ev.channel, self.ev.thread_ts, chosen)), None, None)
         return
       }
       Err(e) => {
-        if may_have_taken_connect_error(e) {
+        if may_have_taken_peer_reply(asked) {
           io_eprintln(w, "connect.event hand-off by the scheduling policy ambiguous; pinning to " + chosen + ": " + e)
           match self.on_done { Some(cb) => cb(w, false); None => () }
           self.settle(Some((self.connect_id, self.ev.channel, self.ev.thread_ts, chosen)), None, None)

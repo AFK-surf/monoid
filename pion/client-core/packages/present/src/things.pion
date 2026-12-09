@@ -820,7 +820,7 @@ pub fn excerpt(text : String, words : Array[String], lead : Int = EXCERPT_LEAD, 
       lines.push(t)
     }
   }
-  let has = fn(line : String, w : String) -> Bool { mn_lower(line).contains(w) }
+  let has = fn(line : String, w : String) -> Bool { views::js_lower(line).contains(w) }
   let mut line = ""
   let mut found = false
   for l in lines {
@@ -854,7 +854,7 @@ pub fn excerpt(text : String, words : Array[String], lead : Int = EXCERPT_LEAD, 
   if !found && lines.length() > 0 {
     line = lines[0]
   }
-  let lower = mn_lower(line)
+  let lower = views::js_lower(line)
   let mut first = -1
   for w in words {
     let i = js_index_of16(lower, w, 0)
@@ -871,7 +871,7 @@ pub fn excerpt(text : String, words : Array[String], lead : Int = EXCERPT_LEAD, 
     }
   }
   let shown = (if start > 0 { "…" } else { "" }) + js_slice16(line, start, start + max)
-  let low = mn_lower(shown)
+  let low = views::js_lower(shown)
   let spans : Array[(Int, Int)] = []
   if utf16_len_of(low) == utf16_len_of(shown) {
     for w in words {

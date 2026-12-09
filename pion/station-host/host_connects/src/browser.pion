@@ -23,12 +23,19 @@ pub struct SignInCardSink {
   pub withdraw_card : (String, signin_proto::SignInCardState) -> Result[Unit, String]
 }
 
+struct FarviewPageState {
+  mut url : String
+  mut title : String
+}
+
 pub struct FarviewTabProc {
   pub id : String
   pub number : Int
   profile_id : String
   pub tab_dir : String
   pub url : String
+  latest_page : Mutex[FarviewPageState]
+  mut has_passkeys : Option[Bool]
   pub agent_port : Int
   pub frame_port : Int
   pub token : host_runtime::CancelToken

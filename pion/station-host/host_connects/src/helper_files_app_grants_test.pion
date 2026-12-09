@@ -843,9 +843,9 @@ test "helper/r3: 2s mount table TTL refresh for newly mounted disk and non-block
   debug_assert(pb_early.is_none() && rig.mount_fetches == 1, "within 2s TTL no mount refetch yet")
   // Before ShareB enters mounts_snapshot, overview (cached_only=true) must NOT touch disk (no stat_follow / read_dir).
   let rv_uncached_missing = drive_root_view(mount_b + "/not-on-disk", helper_files=Some(hf), cached_only=true)
-  debug_assert(station_common::json_str_field(rv_uncached_missing, "state") == Some("ok"), "cached_only overview must not stat_follow uncached ShareB path")
+  debug_assert(station_common::json_str_field(rv_uncached_missing, "state") == Some("unreadable"), "cached_only overview must not stat_follow uncached ShareB path")
   let rv_uncached_file = drive_root_view(mount_b + "/b.txt", helper_files=Some(hf), cached_only=true)
-  debug_assert(station_common::json_str_field(rv_uncached_file, "state") == Some("ok"), "cached_only overview must not stat_follow uncached file")
+  debug_assert(station_common::json_str_field(rv_uncached_file, "state") == Some("unreadable"), "cached_only overview must not stat_follow uncached file")
   let rv_off_actor_file = drive_root_view(mount_b + "/b.txt", helper_files=Some(hf), cached_only=false)
   debug_assert(station_common::json_str_field(rv_off_actor_file, "state") == Some("not_a_directory"), "off-actor root_view stats and caches state")
   let rv_cached_file = drive_root_view(mount_b + "/b.txt", helper_files=Some(hf), cached_only=true)

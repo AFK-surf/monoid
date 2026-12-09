@@ -592,6 +592,7 @@ pub fn slack_to_event(
           addressed: false,
           files: [],
           quoted: None,
+          from_bot: true,
         },
       ),
     )
@@ -604,6 +605,10 @@ pub fn slack_to_event(
   let addressed = kind == "app_mention"
   || json_str_or(event, "channel_type") == "im"
   || (mention_tag != "" && station_common::str_contains(body, mention_tag))
+  let from_bot = subtype == "bot_message"
+  || b_raw != ""
+  || base_codec::json_get(event, "bot_profile").is_some()
+  || by == "USLACKBOT"
   let files = slack_files_of(event)
   Some(
     ChatEvent::Message(
@@ -616,6 +621,7 @@ pub fn slack_to_event(
         addressed: addressed,
         files: files,
         quoted: None,
+        from_bot: from_bot,
       },
     ),
   )

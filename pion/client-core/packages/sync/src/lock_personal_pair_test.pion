@@ -364,7 +364,7 @@ test "personal pair: the stations alone naming whom it asks, the hello says noth
   let g2 = pp_genesis(lw_seed(323), k.a2_base, k.a2_sign)
   let rd = w.fresh.lock_writes.personal.read
   rd.read_no = 1
-  rd.last_read = Some(LockRead::{ no: 1, heard_none: false, kept_none: false, fresh: true, roots: [], unasked: [], unreached: [], elsewhere: [[g], [g2]] })
+  rd.last_read = Some(LockRead::{ no: 1, heard_none: false, kept_none: false, fresh: true, roots: [], unasked: [], unreached: [], unanswered: [], unanswered_all: [], elsewhere: [[g], [g2]] })
   pp_must(w.fresh.personal_approvers_unverified(), "several geneses: unverified")
   w.fresh.personal_loaded_k(w.fresh.personal_fence(), fn() -> Unit { () })
   pt_settle(w.rt)

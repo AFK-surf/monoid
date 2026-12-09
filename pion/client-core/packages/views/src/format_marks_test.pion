@@ -688,9 +688,124 @@ test "merge_workspace_marks: every account's marks put together, what the others
   if base_codec::json_get(w2, "others").is_some() || base_codec::json_get(w2, "othersLabel").is_some() {
     panic("w2's stale words of the others kept")
   }
-  // (the chat it was last on kept, after what the others have waiting, as one account's marks put it)
+  // (the chat it was last on kept, and others/othersLabel placed at the end in canonical WorkspaceMark order)
+  assert_eq(text(base_codec::json_get(w1, "chat")), "{\"station\":\"w1/s\",\"key\":\"k\"}")
   match w1 {
-    base_codec::Json::Obj(fs) => assert_eq(fs[fs.length() - 1].0, "chat")
+    base_codec::Json::Obj(fs) => {
+      assert_eq(fs[fs.length() - 2].0, "others")
+      assert_eq(fs[fs.length() - 1].0, "othersLabel")
+    }
     _ => panic("w1 not an object")
+  }
+}
+
+test "project_workspace_marks: per-station slice memo, outbox cache, led=1 exclusion, and stable sort" {
+  let fake = ViewsFakeDb::new()
+  let db = match sql::Sql::open(fake.shell, "acct") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  fake.workspaces.push(("ws-a", "{\"id\":\"ws-a\",\"name\":\"Alpha\"}"))
+  fake.workspaces.push(("ws-b", "{\"id\":\"ws-b\",\"name\":\"Beta\"}"))
+  fake.stations.push(("ws-a/st-0", "overview", "{\"id\":\"st-0\",\"name\":\"Zero\"}"))
+  fake.stations.push(("ws-a/st-1", "overview", "{\"id\":\"st-1\",\"name\":\"One\"}"))
+  fake.stations.push(("ws-a/st-3", "overview", "{\"id\":\"st-3\",\"name\":\"Three\"}"))
+  fake.stations.push(("ws-b/st-2", "overview", "{\"id\":\"st-2\",\"name\":\"Two\"}"))
+  let now = 1795460000000L
+  // Failed chat on st-0
+  let f0 = base_codec::json_obj([
+    ("id", base_codec::json_str("f0")),
+    ("session", base_codec::json_str("f0")),
+    ("thread", base_codec::json_int(1)),
+    ("title", base_codec::json_str("Fail 0")),
+    ("unread", base_codec::json_bool(true)),
+    ("mine", base_codec::json_bool(true)),
+    ("lastActiveAt", base_codec::json_int64(now - 1000L)),
+    ("agents", base_codec::json_arr([
+      base_codec::json_obj([
+        ("key", base_codec::json_str("f0")),
+        ("lastTurn", base_codec::json_obj([("outcome", base_codec::json_str("failed")), ("endedAt", base_codec::json_int64(100L))])),
+      ]),
+    ])),
+  ])
+  fake.chats.push(FakeChatEntry::{
+    station: "ws-a/st-0", archived: 0, id: "f0", ord: 1.0, thread: Some(1), session: Some("f0"),
+    pinned_at: None, last_active: now - 1000L, unread: Some(1), mine: 1, hidden: 0, led: 0, watched: 0,
+    json: base_codec::json_stringify(f0),
+  })
+  // Agent-led sub-chat on st-0 (must be excluded!)
+  let led_chat = base_codec::json_obj([
+    ("id", base_codec::json_str("led-0")),
+    ("session", base_codec::json_str("led-0")),
+    ("thread", base_codec::json_int(2)),
+    ("title", base_codec::json_str("Subchat")),
+    ("unread", base_codec::json_bool(true)),
+    ("mine", base_codec::json_bool(true)),
+    ("opener", base_codec::json_obj([("led", base_codec::json_bool(true))])),
+    ("lastActiveAt", base_codec::json_int64(now)),
+    ("agents", base_codec::json_arr([])),
+  ])
+  fake.chats.push(FakeChatEntry::{
+    station: "ws-a/st-0", archived: 0, id: "led-0", ord: 2.0, thread: Some(2), session: Some("led-0"),
+    pinned_at: None, last_active: now, unread: Some(1), mine: 1, hidden: 0, led: 1, watched: 0,
+    json: base_codec::json_stringify(led_chat),
+  })
+  // Unread chat on st-1 (with failed outbox), st-3 (NO failed outbox), and st-2
+  add_fake_chat(fake, "ws-a/st-1", "u1", 11, "Unread 1", now - 500L, None, true)
+  add_fake_chat(fake, "ws-a/st-3", "u3", 13, "Unread 3", now - 600L, None, true)
+  add_fake_chat(fake, "ws-b/st-2", "u2", 21, "Unread 2", now - 300L, None, true)
+  fake.outbox.set("ws-a/st-1:99", "[{\"state\":\"failed\",\"text\":\"oops\",\"at\":1795459999500}]")
+
+  let memo = MarksMemo::new()
+  let m1 = match project_workspace_marks(db, "lin@example.com", viewer_id="u-lin", lang="zh", memo=Some(memo)) {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  let wsa1 = base_codec::json_get(base_codec::json_get(m1, "workspaces").unwrap_or(base_codec::Json::Null), "ws-a").unwrap_or(base_codec::Json::Null)
+  let items1 = j_arr(wsa1, "items")
+  // f0 (alert), outbox thread:99 (alert), u1 (done), u3 (done); led-0 excluded!
+  assert_eq(items1.length(), 4)
+  assert_eq(j_str(items1[0], "session"), "thread:99")
+  assert_eq(j_str(items1[1], "session"), "f0")
+  assert_eq(j_str(items1[2], "session"), "u1")
+  assert_eq(j_str(items1[3], "session"), "u3")
+  let st1_item_before = items1[2]
+  let st1_unsent_before = items1[0]
+  let st3_no_outbox_item_before = items1[3]
+  let f0_key = j_str(items1[1], "failure")
+  assert_eq(f0_key, "ws-a/st-0/f0@100")
+
+  // Dismiss f0 via failsGone: both st-1 (has outbox) AND st-3 (no outbox) must reuse exact Json pointers (physical_equal)!
+  let prefs_dismiss = base_codec::json_obj([
+    ("failsGone", base_codec::json_obj([("ws-a", base_codec::json_arr([base_codec::json_str(f0_key)]))])),
+  ])
+  let m2 = match project_workspace_marks(db, "lin@example.com", viewer_id="u-lin", lang="zh", prefs=Some(prefs_dismiss), memo=Some(memo)) {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  let wsa2 = base_codec::json_get(base_codec::json_get(m2, "workspaces").unwrap_or(base_codec::Json::Null), "ws-a").unwrap_or(base_codec::Json::Null)
+  let items2 = j_arr(wsa2, "items")
+  assert_eq(items2.length(), 3)
+  assert(physical_equal(items2[0], st1_unsent_before))
+  assert(physical_equal(items2[1], st1_item_before))
+  assert(physical_equal(items2[2], st3_no_outbox_item_before))
+
+  // Verify stable O(N log N) merge sort preserves relative order on identical (urgency, at) ties
+  let tie_items : Array[(Int, Int64, base_codec::Json)] = []
+  for i in 0..<40 {
+    let urg = (i % 4) - 1
+    let at = 1000L + ((i / 8) * 10).to_int64()
+    tie_items.push((urg, at, base_codec::json_int(i)))
+  }
+  sort_marks_items(tie_items)
+  for i in 1..<tie_items.length() {
+    let prev = tie_items[i - 1]
+    let cur = tie_items[i]
+    assert(prev.0 < cur.0 || (prev.0 == cur.0 && prev.1 >= cur.1))
+    if prev.0 == cur.0 && prev.1 == cur.1 {
+      let pi = match prev.2 { base_codec::Json::Num(n, _) => n.to_int(); _ => -1 }
+      let ci = match cur.2 { base_codec::Json::Num(n, _) => n.to_int(); _ => -1 }
+      assert(pi < ci)
+    }
   }
 }

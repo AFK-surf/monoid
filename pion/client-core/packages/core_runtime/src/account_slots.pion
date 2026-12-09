@@ -223,6 +223,7 @@ fn new_slot_runtime_session(dev : RuntimeSession, db : sql::Sql, core : sync::Cl
     autodial_waiting: Map::new(),
     autodial_wait_turn: 0,
     ws_detail_inflight: Map::new(),
+    ws_detail_fetched: Map::new(),
     inflight_ws_confirm: Map::new(),
     pending_live_ws_replay_seq: Map::new(),
     ws_confirm_401_rotated_count: Map::new(),
@@ -679,6 +680,7 @@ fn retire_slot(slot : RuntimeSession) -> Unit {
   }
   slot.autodialed.clear()
   slot.ws_detail_inflight.clear()
+  slot.ws_detail_fetched.clear()
   ws_confirm_let_go(slot)
   clear_all_ws_confirm_401_state(slot)
   match slot.cloud {
@@ -748,7 +750,7 @@ fn promote_slot(old : RuntimeSession, next : RuntimeSession) -> Unit {
   }
   set.others.push(old)
   set.primary = Some(next)
-  g_session[0] = Some(next)
+  set_current_session(Some(next))
   // (what the device reads once: what changed in still.fail, the approving face to face endpoint; every account's
   // workspaces said by it)
   wire_workspaces_merge(next)
@@ -862,11 +864,13 @@ fn add_account_slot_k(
   done : () -> Unit,
   answer_null : Bool = false,
   answer_account : Bool = false,
+  reply_sess : Option[RuntimeSession] = None,
 ) -> Unit {
+  let reply_to = reply_sess.unwrap_or(dev)
   let slot = match new_slot_session(dev) {
     Ok(s) => s
     Err(e) => {
-      emit_call_err(id, "sql_error", e)
+      emit_call_err(reply_to, id, "sql_error", e)
       done()
       return
     }
@@ -877,7 +881,7 @@ fn add_account_slot_k(
   share_device_records(dev)
   wire_shared_resolvers(dev)
   wire_slot_peers(dev)
-  finish_verified_auth_complete_k(slot, id, slot.login_gen, req_origin, new_stored, session_id, return_to, answer_null=answer_null, answer_account=answer_account, mount_refresh=true, fn() -> Unit {
+  finish_verified_auth_complete_k(slot, id, slot.login_gen, req_origin, new_stored, session_id, return_to, answer_null=answer_null, answer_account=answer_account, mount_refresh=true, reply_sess=Some(reply_to), fn() -> Unit {
     let opened = if slot.stopped || slot.core.db_account_sub != Some(new_stored.sub) {
       retire_slot(slot)
       None

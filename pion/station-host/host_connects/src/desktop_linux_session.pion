@@ -6,6 +6,20 @@ import "station_sys"
 
 let DISPLAY_ENV : Array[String] = ["DISPLAY","XAUTHORITY","WAYLAND_DISPLAY","XDG_SESSION_TYPE","XDG_RUNTIME_DIR","DBUS_SESSION_BUS_ADDRESS"]
 
+/// Setup help topic for Linux desktop component failures (mirrors `station/src/screens/hub.ts` `accessShown`).
+/// Pending portal consent (`linuxPortalConsent`) has no setup help link.
+fn linux_access_help(reason : Option[String]) -> Option[String] {
+  match reason {
+    Some("linuxNoDisplay")
+    | Some("linuxTools")
+    | Some("linuxToolsFailed")
+    | Some("linuxUnavailable")
+    | Some("linuxPortalUnavailable")
+    | Some("linuxX11FallbackUnavailable") => Some("linux-desktop")
+    _ => None
+  }
+}
+
 fn login_properties(raw : String) -> Map[String,String] {
   let properties : Map[String,String] = Map::new()
   for line in raw.split("\n") {

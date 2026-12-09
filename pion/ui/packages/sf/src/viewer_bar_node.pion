@@ -527,3 +527,32 @@ pub fn viewer_coming_node(parent : view::View, got : () -> Option[(Double, Optio
     |> ignore
   }, loc="src/controls/viewer_bar_node.pion@ui")
 }
+
+///|
+/// Floating Liquid Glass progress capsule for viewer surfaces whose host provides the system bars (`native_on`, e.g.
+/// iPhone Duo) and therefore mounts neither `viewer_head_node` nor `viewer_bar_node`. Sits centered above `foot`
+/// (matching `whole_offer_node`), ignores pointer hits, and reuses `viewer_coming_node`.
+pub fn viewer_coming_pill_node(parent : view::View, got : () -> Option[(Double, Option[Double])], size : () -> Double, ink : () -> ViewerInk, glass : () -> paint::Glass, foot : () -> Double, shown : (view::View) -> Double, loc~ : String = "") -> view::View {
+  parent.box(made_for=loc, fn(room) {
+    room
+    .over(.Is(true), loc="src/controls/viewer_bar_node.pion@ui")
+    .lines_up(.Is(Some(.Middle)), loc="src/controls/viewer_bar_node.pion@ui")
+    .padding(.By(fn() { (0.0, 0.0, 0.0, foot() + ui::Space::px(.S6)) }), loc="src/controls/viewer_bar_node.pion@ui")
+    .alpha(.By(fn() { shown(room) }), loc="src/controls/viewer_bar_node.pion@ui")
+    .presses(.Is(false))
+    |> ignore
+    room.box(fn(g) { g.grow(.Is(1.0), loc="src/controls/viewer_bar_node.pion@ui") |> ignore }, loc="src/controls/viewer_bar_node.pion@ui") |> ignore
+    room.box(fn(pill) {
+      pill
+      .row(.Is(true), loc="src/controls/viewer_bar_node.pion@ui")
+      .lines_up(.Is(Some(.Middle)), loc="src/controls/viewer_bar_node.pion@ui")
+      .min_height(.Is(Some(ui::Space::px(.S9))), loc="src/controls/viewer_bar_node.pion@ui")
+      .padding(.Is((ui::Space::px(.S2_5), ui::Space::px(.S1), ui::Space::px(.S2_5), ui::Space::px(.S1))), loc="src/controls/viewer_bar_node.pion@ui")
+      .radius(.Is(1.0e6), loc="src/controls/viewer_bar_node.pion@ui")
+      |> ignore
+      glass::liquid_capsule_decorate(pill, glass=fn(_) { glass() }, shadow=glass_control_shadow, solid_edge=glass::liquid_solid_edge, clips=true) |> ignore
+      viewer_coming_node(pill, got, size, ink, lead=false, track=vfr_head_coming_track, loc="src/controls/viewer_bar_node.pion@ui") |> ignore
+    }, loc="src/controls/viewer_bar_node.pion@ui")
+    |> ignore
+  }, loc="src/controls/viewer_bar_node.pion@ui")
+}

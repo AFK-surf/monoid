@@ -404,8 +404,7 @@ const CHANGES: Record<string, Record<string, number>> = {
     "INSERT OR REPLACE INTO chat_row (station, id, key, state, wh": 1,
     "INSERT INTO list (station, list, confirmed, rev) VALUES (?, ": 1,
     "COMMIT": 1,
-    "counts": 1,
-    "SELECT rev FROM list WHERE station = ? AND list = 'chats'": 5
+    "counts": 1
   },
   "a new message on the first chat": {
     "BEGIN IMMEDIATE": 1,
@@ -413,9 +412,7 @@ const CHANGES: Record<string, Record<string, number>> = {
     "INSERT INTO chat (station, id, archived, ord, thread, sessio": 1,
     "INSERT OR REPLACE INTO chat_row (station, id, key, state, wh": 1,
     "INSERT INTO list (station, list, confirmed, rev) VALUES (?, ": 1,
-    "COMMIT": 1,
-    "window": 1,
-    "SELECT rev FROM list WHERE station = ? AND list = 'chats'": 5
+    "COMMIT": 1
   },
   "a new message on a chat outside the window": {
     "BEGIN IMMEDIATE": 1,
@@ -425,8 +422,7 @@ const CHANGES: Record<string, Record<string, number>> = {
     "INSERT OR REPLACE INTO chat_row (station, id, key, state, wh": 1,
     "INSERT INTO list (station, list, confirmed, rev) VALUES (?, ": 1,
     "COMMIT": 1,
-    "window": 1,
-    "SELECT rev FROM list WHERE station = ? AND list = 'chats'": 5
+    "window": 1
   }
 };
 

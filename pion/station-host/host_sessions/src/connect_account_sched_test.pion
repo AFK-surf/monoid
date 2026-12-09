@@ -34,6 +34,7 @@ fn cas_event(thread : String) -> host_connects::ConnectInboundEvent {
     kind: "slack", connect_id: "connect-team", workspace: "w1", surface: "slack:T1", channel: "chan-1", thread_ts: thread, message_ts: thread,
     author: "U1", text: "hello", attachments: None, is_mention: true, bind_runtime: "claude", bind_profile: "", explicit_runtime: "",
     explicit_model: "", ack: None, files_json: "", quoted: "",
+    from_bot: false,
   }
 }
 
@@ -252,8 +253,8 @@ test "the policy read for a judgment is the one last kept, and a store made by a
 fn cas_turn(owner : TurnOwner, key : String, profile : String) -> Unit {
   let input : Result[host_runtime::Mailbox[String], String] = host_runtime::Mailbox::new(1)
   owner.active.set(key, Running::{
-    progress_post: false, pending: None, tried: [], profile: profile, prompt: "", steerable: false, input: match input { Ok(m) => m; Err(e) => panic(e) },
-    unread: false, held: Map::new(), next_held: 0, stop: host_runtime::CancelToken::new(), turn: "t-" + key, thread_id: 0L, trigger_ts: "", opening: false,
+    progress_post: false, progress_seq: 0L, pending: None, tried: [], profile: profile, prompt: "", steerable: false, input: match input { Ok(m) => m; Err(e) => panic(e) },
+    unread: false, unread_threads: Map::new(), held: Map::new(), next_held: 0, stop: host_runtime::CancelToken::new(), turn: "t-" + key, thread_id: 0L, trigger_ts: "", opening: false,
   })
 }
 

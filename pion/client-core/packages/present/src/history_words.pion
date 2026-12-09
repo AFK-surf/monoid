@@ -592,7 +592,7 @@ pub fn parse_prompt(text : String) -> (Array[Sourced], String) {
       ts: hw_attr(attrs, "ts").unwrap_or(""),
       text: b.0,
       thread: hw_attr(attrs, "thread"),
-      slack: via == Some("slack") || via == Some("feishu") || via == Some("weixin"),
+      slack: via == Some("slack") || via == Some("feishu") || via == Some("weixin") || via == Some("group") || via == Some("comma"),
       station: is_station_author(via),
       agent: hw_bare(attrs, "bot"),
     })

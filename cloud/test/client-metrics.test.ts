@@ -144,6 +144,32 @@ test("extraction allowlists dimensions, takes only the Worker's carrier, and dro
   }
 });
 
+test("client.error ignores phantom non-error spans without stillfail.source while keeping real errors", () => {
+  const phantomOnly = extractClientMetrics(resources([
+    span("client.error", {}, 1, 250),
+    span("client.error", {}, 0, 160),
+    span("client.error", {}, undefined, 120),
+    span("client.error", { cancelled: true }, 1, 200),
+  ]), null);
+  assert.equal(phantomOnly, null, "phantom slow-RPC client.error spans must not count as errors or bump platform/version");
+
+  const mixed = extractClientMetrics(resources([
+    span("client.error", {}, 1, 250),
+    span("client.error", { cancelled: true }, 1, 200),
+    span("client.error", { source: "ui_hang", message: "page=Chat stall_ms=2400" }, 2, 1),
+    span("client.error", { source: "custom_src" }, 1, 1),
+    span("client.error", {}, 2, 1),
+  ]), null)!;
+  assert.equal(mixed.metrics.counts.client_errors, 3);
+  const rows = Object.fromEntries(mixed.dims.map(({ kind, dim, samples }) => [`${kind}:${dim}`, samples]));
+  assert.deepEqual(rows, {
+    "error_source:ui_hang": 1,
+    "error_source:other": 2,
+    "platform:web": 3,
+    "version:1.2.3": 3,
+  });
+});
+
 type Harness = Awaited<ReturnType<typeof harness>>;
 type LoadObject = {
   recordClientMetrics(delta: ClientMetricsDelta): Promise<void>;

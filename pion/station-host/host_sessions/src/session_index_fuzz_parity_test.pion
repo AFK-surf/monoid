@@ -11,6 +11,14 @@ import "sql_db"
 import "station_store"
 import "station_sys"
 
+// Checks with a panic kept in every build: `debug_assert` is left out whole under `--release`, and with it every
+// schema, function and row these checks make before the comparisons run.
+fn sif_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("check failed: " + msg)
+  }
+}
+
 struct FuzzRng {
   mut state : Int64
 }
@@ -27,11 +35,11 @@ fn FuzzRng::next(self : FuzzRng, n : Int) -> Int {
 fn sf_open_pair(install_fn : (sql_db::Db) -> Result[Unit, sql_db::SqlError], recursive : Bool) -> (sql_db::Db, sql_db::Db) {
   let idx = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
   let raw = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
-  debug_assert(station_store::init_schema(idx, 1).is_ok(), "init idx")
-  debug_assert(station_store::init_schema(raw, 1).is_ok(), "init raw")
-  debug_assert(install_fn(idx).is_ok(), "install idx")
+  sif_must(station_store::init_schema(idx, 1).is_ok(), "init idx")
+  sif_must(station_store::init_schema(raw, 1).is_ok(), "init raw")
+  sif_must(install_fn(idx).is_ok(), "install idx")
   let pragma = if recursive { "PRAGMA recursive_triggers = ON" } else { "PRAGMA recursive_triggers = OFF" }
-  debug_assert(idx.exec(pragma).is_ok() && raw.exec(pragma).is_ok(), "recursive_triggers")
+  sif_must(idx.exec(pragma).is_ok() && raw.exec(pragma).is_ok(), "recursive_triggers")
   (idx, raw)
 }
 
@@ -40,7 +48,7 @@ fn sf_run_both(idx : sql_db::Db, raw : sql_db::Db, sql : String, params : Array[
   let r_raw = raw.run(sql, params)
   match (r_idx, r_raw) {
     (Ok(_), Ok(_)) => ()
-    (Err(e1), Err(e2)) => debug_assert(e1.code == e2.code, ctx + ": err code mismatch " + e1.code.to_string() + " vs " + e2.code.to_string())
+    (Err(e1), Err(e2)) => sif_must(e1.code == e2.code, ctx + ": err code mismatch " + e1.code.to_string() + " vs " + e2.code.to_string())
     (Ok(_), Err(e2)) => panic(ctx + ": indexed succeeded while reference failed: " + e2.message)
     (Err(e1), Ok(_)) => panic(ctx + ": indexed failed while reference succeeded: " + e1.message)
   }
@@ -102,7 +110,7 @@ test "parity(session-bindings-index): 300-step PRNG mixed replacement fuzz match
       if step % 25 == 0 || step == 299 {
         let got_idx = sf_dump(idx, "SELECT session AS s, binding_rowid AS r, connect AS c FROM session_binding_rows ORDER BY session, binding_rowid", ["s", "r", "c"])
         let got_raw = sf_dump(raw, "SELECT session_key AS s, rowid AS r, connect AS c FROM bindings ORDER BY session_key, rowid", ["s", "r", "c"])
-        debug_assert(got_idx == got_raw, ctx + ": idx session_binding_rows != unindexed reference DB")
+        sif_must(got_idx == got_raw, ctx + ": idx session_binding_rows != unindexed reference DB")
       }
     }
     idx.close()
@@ -147,13 +155,13 @@ test "parity(session-counts): install_session_counts triggers, 180-step PRNG rep
         let raw_groups = sf_dump(raw, "SELECT CASE WHEN ws IS NULL THEN 0 ELSE 1 END AS kind, COALESCE(ws,'') AS ws, connect, COUNT(*) AS n FROM sessions GROUP BY kind, ws, connect ORDER BY kind, ws, connect", ["kind", "ws", "connect", "n"])
         let idx_totals = sf_dump(idx, "SELECT kind, ws, n FROM session_count_totals ORDER BY kind, ws", ["kind", "ws", "n"])
         let raw_totals = sf_dump(raw, "SELECT CASE WHEN ws IS NULL THEN 0 ELSE 1 END AS kind, COALESCE(ws,'') AS ws, COUNT(*) AS n FROM sessions GROUP BY kind, ws ORDER BY kind, ws", ["kind", "ws", "n"])
-        debug_assert(idx_groups == raw_groups && idx_totals == raw_totals, ctx + ": idx session counts != unindexed reference DB")
+        sif_must(idx_groups == raw_groups && idx_totals == raw_totals, ctx + ": idx session counts != unindexed reference DB")
       }
     }
     // Version-2 refusal on install_session_counts.
-    debug_assert(idx.exec("UPDATE session_count_meta SET version=2").is_ok(), "set version=2")
+    sif_must(idx.exec("UPDATE session_count_meta SET version=2").is_ok(), "set version=2")
     match station_store::install_session_counts(idx) {
-      Err(e) => debug_assert(e.message.contains("incompatible"), "version 2 refused by install_session_counts")
+      Err(e) => sif_must(e.message.contains("incompatible"), "version 2 refused by install_session_counts")
       Ok(_) => panic("expected install_session_counts to refuse version 2")
     }
     idx.close()
@@ -165,11 +173,11 @@ test "parity(session-counts): install_session_counts triggers, 180-step PRNG rep
   // `session_count_groups`, conn2 commits a new session; the first call must return a consistent
   // pre-write snapshot (1, {"x": 1}) and the second call must observe (2, {"x": 2}).
   let dir = station_sys::tmpdir() + "/sc-snap-" + clock_monotonic_us().to_string()
-  debug_assert(station_sys::mkdir_p(dir), "mkdir")
+  sif_must(station_sys::mkdir_p(dir), "mkdir")
   let path = dir + "/station.db"
   let st = match station_store::Store::open(path) { Ok(s) => s; Err(e) => panic(e.message) }
-  debug_assert(station_store::install_session_counts(st.db).is_ok(), "install counts")
-  debug_assert(st.db.exec("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('s1','x','thread','claude','cc','/w','t1',1,1,'mine')").is_ok(), "seed s1")
+  sif_must(station_store::install_session_counts(st.db).is_ok(), "install counts")
+  sif_must(st.db.exec("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('s1','x','thread','claude','cc','/w','t1',1,1,'mine')").is_ok(), "seed s1")
   let writer = match sql_db::Db::attach(path) { Ok(d) => d; Err(e) => panic(e.message) }
   let mut writer_ran = false
   let mut writer_ok = false
@@ -181,18 +189,18 @@ test "parity(session-counts): install_session_counts triggers, 180-step PRNG rep
   }))
   let first = scoped_session_counts(st.db, Some(OverviewScope::{ ws: "mine", home: false }), ["x"])
   st.db.set_query_observer(None)
-  debug_assert(writer_ran && writer_ok, "second connection committed between totals and groups queries")
+  sif_must(writer_ran && writer_ok, "second connection committed between totals and groups queries")
   match first {
     Ok((tot, by)) => {
       let cx = by.get("x").unwrap_or(0)
-      debug_assert(tot == 1 && cx == 1, "scoped_session_counts snapshot isolates totals and groups: tot=" + tot.to_string() + " x=" + cx.to_string())
+      sif_must(tot == 1 && cx == 1, "scoped_session_counts snapshot isolates totals and groups: tot=" + tot.to_string() + " x=" + cx.to_string())
     }
     Err(e) => panic("first scoped_session_counts failed: " + e)
   }
   match scoped_session_counts(st.db, Some(OverviewScope::{ ws: "mine", home: false }), ["x"]) {
     Ok((tot, by)) => {
       let cx = by.get("x").unwrap_or(0)
-      debug_assert(tot == 2 && cx == 2, "post-snapshot scoped_session_counts observes concurrent write: tot=" + tot.to_string() + " x=" + cx.to_string())
+      sif_must(tot == 2 && cx == 2, "post-snapshot scoped_session_counts observes concurrent write: tot=" + tot.to_string() + " x=" + cx.to_string())
     }
     Err(e) => panic("second scoped_session_counts failed: " + e)
   }
@@ -240,7 +248,7 @@ test "parity(session-list-index): 200-step PRNG mixed replacement fuzz and non-U
       if step % 20 == 0 || step == 199 {
         let got_idx = sf_dump(idx, "SELECT kind, ws, archived, connect, session FROM session_list_rows ORDER BY kind, ws, archived, connect, session", ["kind", "ws", "archived", "connect", "session"])
         let got_raw = sf_dump(raw, "SELECT CASE WHEN ws IS NULL THEN 0 ELSE 1 END AS kind, COALESCE(ws,'') AS ws, (archived_at IS NOT NULL) AS archived, connect, key AS session FROM sessions ORDER BY kind, ws, archived, connect, session", ["kind", "ws", "archived", "connect", "session"])
-        debug_assert(got_idx == got_raw, ctx + ": idx session_list_rows != unindexed reference DB")
+        sif_must(got_idx == got_raw, ctx + ": idx session_list_rows != unindexed reference DB")
       }
     }
     idx.close()
@@ -249,9 +257,9 @@ test "parity(session-list-index): 200-step PRNG mixed replacement fuzz and non-U
 
   // Non-UTF8 X'FF' and NUL session key preservation during backfill.
   let db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
-  debug_assert(station_store::init_schema(db, 1).is_ok(), "init")
-  debug_assert(db.exec("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES(CAST(X'6E756C00737566666978' AS TEXT),'x','thread','claude','cc','/w','tok-nul',1,1,'mine'),(CAST(X'FF' AS TEXT),'x','thread','claude','cc','/w','tok-ff',1,1,'mine')").is_ok(), "insert nul and X'FF' keys")
-  debug_assert(station_store::install_session_list_index(db).is_ok(), "install_session_list_index")
+  sif_must(station_store::init_schema(db, 1).is_ok(), "init")
+  sif_must(db.exec("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES(CAST(X'6E756C00737566666978' AS TEXT),'x','thread','claude','cc','/w','tok-nul',1,1,'mine'),(CAST(X'FF' AS TEXT),'x','thread','claude','cc','/w','tok-ff',1,1,'mine')").is_ok(), "insert nul and X'FF' keys")
+  sif_must(station_store::install_session_list_index(db).is_ok(), "install_session_list_index")
   let mut steps = 0
   while steps < 10 {
     steps += 1
@@ -260,8 +268,8 @@ test "parity(session-list-index): 200-step PRNG mixed replacement fuzz and non-U
       Err(_) => panic("session_list_step failed on X'FF'/NUL keys")
     }
   }
-  debug_assert(sf_count(db, "SELECT COUNT(*) AS n FROM session_list_rows WHERE session = CAST(X'6E756C00737566666978' AS TEXT)") == 1, "NUL key preserved in session_list_rows")
-  debug_assert(sf_count(db, "SELECT COUNT(*) AS n FROM session_list_rows WHERE session = CAST(X'FF' AS TEXT)") == 1, "X'FF' key preserved in session_list_rows")
+  sif_must(sf_count(db, "SELECT COUNT(*) AS n FROM session_list_rows WHERE session = CAST(X'6E756C00737566666978' AS TEXT)") == 1, "NUL key preserved in session_list_rows")
+  sif_must(sf_count(db, "SELECT COUNT(*) AS n FROM session_list_rows WHERE session = CAST(X'FF' AS TEXT)") == 1, "X'FF' key preserved in session_list_rows")
   db.close()
 }
 
@@ -302,7 +310,7 @@ test "parity(session-up-jobs-index): install_session_up_jobs triggers, 400-step 
       if step % 40 == 0 || step == 399 {
         let got_idx = sf_dump(idx, "SELECT session AS s, job_rowid AS r FROM session_up_job_rows ORDER BY session, job_rowid", ["s", "r"])
         let got_raw = sf_dump(raw, "SELECT session_key AS s, rowid AS r FROM jobs WHERE state='running' OR (state='exited' AND port IS NOT NULL) ORDER BY session_key, rowid", ["s", "r"])
-        debug_assert(got_idx == got_raw, ctx + ": idx session_up_job_rows != unindexed reference DB")
+        sif_must(got_idx == got_raw, ctx + ": idx session_up_job_rows != unindexed reference DB")
       }
     }
     idx.close()
@@ -312,16 +320,16 @@ test "parity(session-up-jobs-index): install_session_up_jobs triggers, 400-step 
   // No-op up-update trigger check: changing between up states (running <-> exited+port) does not rewrite session_up_job_rows.
   let st = match station_store::Store::open(":memory:") { Ok(s) => s; Err(e) => panic(e.message) }
   let db = st.db
-  debug_assert(db.exec("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at) VALUES('one','ember','thread','claude','cc','/w','tok-one',1,1)").is_ok(), "insert session one")
-  debug_assert(db.exec("INSERT INTO jobs(id,token,session_key,state,port,name,command,cwd,started_at,log) VALUES('a','a','one','running',NULL,'','','',1,'')").is_ok(), "insert running job a")
-  debug_assert(db.exec("CREATE TABLE up_job_writes(n INTEGER); CREATE TRIGGER track_up_ins AFTER INSERT ON session_up_job_rows BEGIN INSERT INTO up_job_writes VALUES(1); END; CREATE TRIGGER track_up_del AFTER DELETE ON session_up_job_rows BEGIN INSERT INTO up_job_writes VALUES(1); END").is_ok(), "install write trackers")
-  debug_assert(db.exec("UPDATE jobs SET state='exited', port=9000 WHERE id='a'; UPDATE jobs SET port=9001 WHERE id='a'; UPDATE jobs SET state='running', port=NULL WHERE id='a'").is_ok(), "no-op up transitions")
-  debug_assert(sf_count(db, "SELECT COUNT(*) AS n FROM up_job_writes") == 0, "up-to-up transitions perform zero writes to session_up_job_rows")
+  sif_must(db.exec("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at) VALUES('one','ember','thread','claude','cc','/w','tok-one',1,1)").is_ok(), "insert session one")
+  sif_must(db.exec("INSERT INTO jobs(id,token,session_key,state,port,name,command,cwd,started_at,log) VALUES('a','a','one','running',NULL,'','','',1,'')").is_ok(), "insert running job a")
+  sif_must(db.exec("CREATE TABLE up_job_writes(n INTEGER); CREATE TRIGGER track_up_ins AFTER INSERT ON session_up_job_rows BEGIN INSERT INTO up_job_writes VALUES(1); END; CREATE TRIGGER track_up_del AFTER DELETE ON session_up_job_rows BEGIN INSERT INTO up_job_writes VALUES(1); END").is_ok(), "install write trackers")
+  sif_must(db.exec("UPDATE jobs SET state='exited', port=9000 WHERE id='a'; UPDATE jobs SET port=9001 WHERE id='a'; UPDATE jobs SET state='running', port=NULL WHERE id='a'").is_ok(), "no-op up transitions")
+  sif_must(sf_count(db, "SELECT COUNT(*) AS n FROM up_job_writes") == 0, "up-to-up transitions perform zero writes to session_up_job_rows")
 
   // delete_session removes prepared session_up_job_scopes and session_up_job_rows.
-  debug_assert(db.exec("INSERT OR REPLACE INTO session_up_job_scopes(session,last_rowid,end_rowid,complete) VALUES('one',1,1,1)").is_ok(), "seed scope")
-  debug_assert(st.delete_session("one").is_ok(), "delete_session one")
-  debug_assert(sf_count(db, "SELECT COUNT(*) AS n FROM session_up_job_scopes WHERE session='one'") == 0, "delete_session clears session_up_job_scopes")
-  debug_assert(sf_count(db, "SELECT COUNT(*) AS n FROM session_up_job_rows WHERE session='one'") == 0, "delete_session clears session_up_job_rows")
+  sif_must(db.exec("INSERT OR REPLACE INTO session_up_job_scopes(session,last_rowid,end_rowid,complete) VALUES('one',1,1,1)").is_ok(), "seed scope")
+  sif_must(st.delete_session("one").is_ok(), "delete_session one")
+  sif_must(sf_count(db, "SELECT COUNT(*) AS n FROM session_up_job_scopes WHERE session='one'") == 0, "delete_session clears session_up_job_scopes")
+  sif_must(sf_count(db, "SELECT COUNT(*) AS n FROM session_up_job_rows WHERE session='one'") == 0, "delete_session clears session_up_job_rows")
   st.close()
 }

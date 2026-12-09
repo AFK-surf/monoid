@@ -75,7 +75,7 @@ fn settings_row(route : settings::Route, key : String, icon : String, title : St
 /// The settings' list as it stands, in its order, as the core says it: the topics its rows read are those the pages
 /// they open read. `bars`: whether the window has the bottom bar; `kept`: what 本机缓存's row says (@settings.kept_said,
 /// or kept_told: as last read, nothing asked of the core for it, what reads it asking: kept_ask).
-fn settings_parts_of(core : settings::Core, here : settings::Here, bars~ : Bool, kept~ : String) -> Array[SettingsPart] {
+fn settings_parts_of(core : settings::Core, here : settings::Here, bars~ : Bool, kept~ : String, projects_on? : Bool) -> Array[SettingsPart] {
   let w = settings::workspace_view(core, here).value
   let stations = match settings::stations_of(core, here).value {
     Some(codec::Json::Array(a)) => Some(a)
@@ -98,7 +98,7 @@ fn settings_parts_of(core : settings::Core, here : settings::Here, bars~ : Bool,
   }
   parts.push(SettingsPart::{
     key: "who",
-    heading: "",
+    heading: sf::t("web-pages.settings.group.who"),
     rows: [SettingsRow::{
       route: .Me,
       key: "me",
@@ -145,7 +145,7 @@ fn settings_parts_of(core : settings::Core, here : settings::Here, bars~ : Bool,
     access.push(settings_row(.Security, "security", "shield-check", sf::t("web-pages.security.title"), value=said, bad=attention > 0 || reverify, words=settings_words_security))
   }
   access.push(settings_row(settings::Route::Vault, "vault", "key", sf::t("android-settings.vault.title"), value=settings::text(vaults, "statusText"), bad=settings::flag(vaults, "statusBad"), words=settings_words_vault))
-  parts.push(SettingsPart::{ key: "access", heading: "", rows: access })
+  parts.push(SettingsPart::{ key: "access", heading: sf::t("web-pages.settings.group.access"), rows: access })
   // where its agents run: its stations, the chats' ways in, the agents' accounts (as many as their list has, those
   // that need a look as the core counts them)
   let online = match stations {
@@ -161,8 +161,8 @@ fn settings_parts_of(core : settings::Core, here : settings::Here, bars~ : Bool,
   }
   parts.push(SettingsPart::{
     key: "run",
-    heading: "",
-    rows: [settings_row(.Stations, "stations", "server", "Station", value=match stations {
+    heading: sf::t("web-pages.settings.group.run"),
+    rows: [settings_row(.Stations, "stations", "server", sf::t("android-misc.bar.place.stations"), value=match stations {
       Some(a) => sf::t("android-settings.home.online", args=[("online", online.to_string()), ("total", a.length().to_string())])
       Option::None => ""
     }, dot=match stations {
@@ -174,7 +174,7 @@ fn settings_parts_of(core : settings::Core, here : settings::Here, bars~ : Bool,
       sf::t("android-settings.home.failing", args=[("n", failing.to_string())])
     } else {
       sf::t("android-settings.count", args=[("n", settings::items(connects, "items").length().to_string())])
-    }, bad=failing > 0, words=settings_words_connects), settings_row(.Profiles(""), "profiles", "quota", "Profile", value=if profiles is None {
+    }, bad=failing > 0, words=settings_words_connects), settings_row(.Profiles(""), "profiles", "quota", sf::t("android-misc.bar.place.profiles"), value=if profiles is None {
       ""
     } else if short > 0 {
       sf::t("android-settings.home.short", args=[("n", short.to_string())])
@@ -184,24 +184,31 @@ fn settings_parts_of(core : settings::Core, here : settings::Here, bars~ : Bool,
   })
   // how its agents work
   let work_rows : Array[SettingsRow] = []
-  let has_projects = match stations {
-    Some(a) => collections::arr_iter(a).any(fn(x) { settings::station_capability(Some(x), "projects") })
-    Option::None => false
+  // (as the caller knows it where given: ⌘K's, of the chats every frame holds, not the stations' topic)
+  let has_projects = match projects_on {
+    Some(on) => on
+    Option::None => match stations {
+      Some(a) => collections::arr_iter(a).any(fn(x) { settings::station_capability(Some(x), "projects") })
+      Option::None => false
+    }
   }
   if has_projects {
     work_rows.push(settings_row(.Projects, "projects", "folder", sf::t("web-pages.projects.title"), words="项目 标签 分类 projects tags classify"))
   }
-  work_rows.push(settings_row(.AutoDecisions, "decisions", "check", sf::t("web-pages.automaticDecisions.title"), words=settings_words_decisions))
+  work_rows.push(settings_row(.Presets, "presets", "bot", sf::t("web-pages.presets.title"), words=sf::t("web-pages.presets.title") + " 预设 模板 新对话 目录 指令 preset template new chat folder instructions"))
   work_rows.push(settings_row(.Progress, "progress", "wait", sf::t("web-pages.progress.title"), words=settings_words_progress))
-  work_rows.push(settings_row(.Memories, "memory", "brain", sf::t("android-settings.memory"), words=settings_words_memory))
+  work_rows.push(settings_row(.Memories, "memory", "brain", sf::t("web-pages.memory.titleWithSkills"), words=settings_words_memory))
   work_rows.push(settings_row(.McpServers, "mcp", "plug", sf::t("web-pages.stations.mcp"), words="MCP mcp server tool 服务 工具"))
-  if ui::platform() != 4 {
+  work_rows.push(settings_row(.Jobs, "jobs", "watch", sf::t("web-pages.jobs.title"), words=sf::t("web-pages.jobs.title") + " 定时任务 定时监控 后台作业 网页服务 cron watch schedule background job service"))
+  // (a browser has no built-in plugin, Bitwarden's CLI being a machine's: there, the workspace's own alone, where on)
+  if ui::platform() != 4 || settings::experimental_on(core, "plugins") {
     work_rows.push(settings_row(.Plugins, "plugins", "boxes", sf::t("web-pages.plugins.title"), words="插件 外掛 plugins extensions bitwarden vaultwarden"))
   }
-  work_rows.push(settings_row(.Archiving, "archiving", "archive", sf::t("web-pages.archiving.title"), words=settings_words_archiving))
+  // (自动决策 is 归档's: its one decision, whether a chat is done, is what archiving and its hint go by)
+  work_rows.push(settings_row(.Archiving, "archiving", "archive", sf::t("web-pages.archiving.titleWithDecisions"), words=settings_words_archiving + " " + sf::t("web-pages.automaticDecisions.title") + " " + settings_words_decisions))
   work_rows.push(settings_row(.Backup, "backup", "disk", sf::t("web-pages.backup.title"), words=settings_words_backup))
   work_rows.push(settings_row(.Usage, "usage", "chart", sf::t("android-settings.home.usage"), words=settings_words_usage))
-  parts.push(SettingsPart::{ key: "work", heading: "", rows: work_rows })
+  parts.push(SettingsPart::{ key: "work", heading: sf::t("web-pages.settings.group.work"), rows: work_rows })
   // this device's: what there is of it here (the bottom bar where the window has one, 2026-10-26: 「为啥中型屏会有这个
   // 设置」; the keys, this computer's station a computer's)
   let prefs = (core.topic)("prefs", collections::ordered_map_new()).get().value
@@ -218,9 +225,8 @@ fn settings_parts_of(core : settings::Core, here : settings::Here, bars~ : Bool,
   }
   let refused = settings::text(notify, "permission") == "denied"
   let device : Array[SettingsRow] = []
-  if sfbase::web_browser_here() {
-    device.push(settings_row(.General, "general", "settings", sf::t("web-pages.settings.nav.general"), words="通用 常规 浏览器 内置浏览器 系统浏览器 打开链接 网页 外部浏览器 general browser link web external"))
-  }
+  // (通用 on every device: its language, whether a finger's swipe left archives a chat, and where it can, what a dropped file is sent as and where a link opens)
+  device.push(settings_row(.General, "general", "settings", sf::t("web-pages.settings.nav.general"), value=settings_language_said(prefs), words="通用 常规 语言 拖拽 左滑 滑动 归档 对话列表 手势 浏览器 内置浏览器 系统浏览器 打开链接 网页 外部浏览器 general language drag drop swipe archive gesture browser link web external"))
   device.push(settings_row(.Appearance, "appearance", "sliders", sf::t("android-settings.appearance.title"), value=theme, words=settings_words_appearance))
   device.push(settings_row(.Notifications, "notifications", "bell", sf::t("web-pages.settings.nav.notifications"), value=if refused {
     sf::t("web-pages.permissions.state.denied")
@@ -251,20 +257,19 @@ fn settings_parts_of(core : settings::Core, here : settings::Here, bars~ : Bool,
   device.push(settings_row(.Network, "network", "refresh", sf::t("web-pages.settings.nav.network"), words=settings_words_network))
   device.push(settings_row(.KeptFiles, "files", "disk", sf::t("android-settings.files.title"), value=kept, words=settings_words_files))
   let exp = settings::experimental_items_from(prefs)
-  // (纯 Pion 核心 is one of them where the app carries both cores: the page is there even with no other)
+  // (纯 Pion 核心 is one of them where the app carries both cores; the workspaces' Antigravity file input is always
+  // there: the page is there even with no experiment of this device's)
   let core_mode = sfbase::core_mode_status()
-  if !exp.is_empty() || core_mode is Some(_) {
-    let core_on = match core_mode {
-      Some(bits) if sfbase::core_mode_on(bits) => 1
-      _ => 0
-    }
-    let exp_on = collections::arr_filter(exp, fn(i) { i.1 }).length() + core_on
-    device.push(settings_row(.Experimental, "experimental", "sparks", sf::t("web-pages.experimental.title"), value=if exp_on > 0 {
-      sf::t("web-pages.experimental.enabledCount", args=[("n", exp_on.to_string())])
-    } else {
-      ""
-    }, words=settings_words_experimental))
+  let core_on = match core_mode {
+    Some(bits) if sfbase::core_mode_on(bits) => 1
+    _ => 0
   }
+  let exp_on = collections::arr_filter(exp, fn(i) { i.1 }).length() + core_on
+  device.push(settings_row(.Experimental, "experimental", "sparks", sf::t("web-pages.experimental.title"), value=if exp_on > 0 {
+    sf::t("web-pages.experimental.enabledCount", args=[("n", exp_on.to_string())])
+  } else {
+    ""
+  }, words=settings_words_experimental))
   parts.push(SettingsPart::{ key: "device", heading: sf::t("android-settings.home.device"), rows: device })
   // 关于: this build, or the newer one there is
   let v = (core.version_now)()
@@ -281,6 +286,36 @@ fn settings_parts_of(core : settings::Core, here : settings::Here, bars~ : Bool,
 }
 
 ///|
+/// 通用's row's value: the language chosen (跟随系统 where none is).
+fn settings_language_said(prefs : Option[codec::Json]) -> String {
+  sf::t(match settings::pref_from(prefs, "language") {
+    "zh" => "common.language.zh"
+    "zh-TW" => "common.language.zh-TW"
+    "en" => "common.language.en"
+    "ja" => "common.language.ja"
+    "ko" => "common.language.ko"
+    _ => "common.language.system"
+  })
+}
+
+///|
+/// Every row of the settings' list and every setting under one (what the settings' own search finds, settings_found),
+/// in the list's order: what ⌘K offers to open by name, so what the settings find, ⌘K finds too. A setting under a row
+/// says that row as its `line`.
+pub fn settings_everywhere(core : settings::Core, here : settings::Here, projects_on? : Bool) -> Array[SettingsRow] {
+  let out : Array[SettingsRow] = []
+  for part in settings_parts_of(core, here, bars=false, kept="", projects_on?=projects_on) {
+    for row in part.rows {
+      out.push(row)
+      for child in settings_search_children(row, core, here, true) {
+        out.push(child)
+      }
+    }
+  }
+  out
+}
+
+///|
 /// The row of the list a settings page is under (lit beside it): a page under one of them, that one's.
 pub fn settings_row_of(r : settings::Route) -> settings::Route {
   match r {
@@ -293,7 +328,7 @@ pub fn settings_row_of(r : settings::Route) -> settings::Route {
     .Profile(_, _) | .NewProfile(_) | .ProfileAccount(_) | .ProfilesOverview | .ProfilesManage(_) => .Profiles("")
     .Connects(_) | .Connect(_, _) => .Connects("")
     .Memory(_) | .MemoryDoc(_, _, _) => .Memories
-    .AutoCompletion | .AutoPolicy(_) => .AutoDecisions
+    .AutoDecisions | .AutoCompletion | .AutoPolicy(_) => .Archiving
     .StationArchiving(_) => .Archiving
     .StationBackup(_) => .Backup
     .UsagePrices(_) => .Usage
@@ -479,23 +514,36 @@ fn settings_children_of(row : SettingsRow, core : settings::Core, here : setting
     "stations" => {
       // (the workspace's stations by name, each straight to its page)
       let a : Array[(String, String, settings::Route, String)] = []
+      let addresses : Array[String] = []
       match settings::stations_of(core, here).value {
         Some(codec::Json::Array(list)) =>
         { for st in list {
           let address = settings::text(Some(st), "station")
           let name = settings::text(Some(st), "name")
+          if address != "" {
+            addresses.push(address)
+          }
           if address != "" && name != "" {
             a.push(("st/" + address, name, .Station(address), "station 服务器 机器 " + address))
           }
         } }
         _ => ()
       }
+      // (a setting each station has on its own page: that page where the workspace has one station; with several, the
+      // list, saying it is set on each one's page)
+      let per_station = fn(key : String, name : String, words : String) -> (String, String, settings::Route, String) {
+        if addresses.length() == 1 {
+          (key, name, settings::Route::Station(addresses[0]), words)
+        } else {
+          (key, sf::t("web-pages.settings.search.perStation", args=[("name", name)]), settings::Route::Stations, words)
+        }
+      }
       a.extend([
-        ("devices", sf::t("web-pages.devices.title"), settings::Route::Stations, "外设 硬件 串口 摄像头 开发板 手机 device usb serial tcp adb"),
-        ("agent-env", sf::t("web-pages.stations.agentEnv"), settings::Route::Stations, "环境变量 Agent env environment variable"),
-        ("station-search", sf::t("web-pages.stations.search.personal"), settings::Route::Stations, "搜索个人数据 Spotlight 邮件 备忘录 personal search"),
-        ("software", sf::t("web-pages.stations.software"), settings::Route::Stations, "软件与更新 版本 回退 更新 channel software version update"),
-        ("move", sf::t("web-pages.stations.move.title"), settings::Route::Stations, "迁移 搬迁 转移 废弃 station move migrate"),
+        per_station("devices", sf::t("web-pages.devices.title"), "外设 硬件 串口 摄像头 开发板 手机 device usb serial tcp adb"),
+        per_station("agent-env", sf::t("web-pages.stations.agentEnv"), "环境变量 Agent env environment variable"),
+        per_station("station-search", sf::t("web-pages.stations.search.personal"), "搜索个人数据 Spotlight 邮件 备忘录 personal search"),
+        per_station("software", sf::t("web-pages.stations.software"), "软件与更新 版本 回退 更新 channel software version update"),
+        per_station("move", sf::t("web-pages.stations.move.title"), "迁移 搬迁 转移 废弃 station move migrate"),
         ("add", sf::t("web-pages.settings.stations.add"), settings::Route::Stations, "添加 station 新机器 Docker add join"),
       ])
 
@@ -519,27 +567,26 @@ fn settings_children_of(row : SettingsRow, core : settings::Core, here : setting
     }
     "profiles" =>
     [("quota", sf::t("android-settings.quota.title"), .ProfilesOverview, "额度 配额 用量池 速率 概览 allowance quota pool overview"), ("manage", sf::t("web-pages.profiles.sharing.title"), .ProfilesManage(""), "批量管理 共享 迁移 刷新额度 删除 batch manage share move refresh delete"), ("add", sf::t("android-misc.bar.action.profiles"), .Profiles(""), "添加账号 添加 Profile 登录 Claude Codex Gemini OpenAI Anthropic API")]
-    "decisions" =>
-    [("completion", sf::t("web-pages.automaticDecisions.completion"), .AutoCompletion, "归档建议 归档策略 完成判断 模型判断 archive policy completion")]
     "archiving" =>
-    [("suggest", sf::t("web-pages.appearance.archive.title"), .Archiving, "提示归档 做完就提示 按模型判断 archive hint suggest"), ("automatic", sf::t("web-pages.archiving.auto.title"), .Archiving, "自动归档 空闲天数 Slack 归档 idle days auto archive")]
+    [("suggest", sf::t("web-pages.appearance.archive.title"), .Archiving, "提示归档 做完就提示 按模型判断 archive hint suggest"), ("automatic", sf::t("web-pages.archiving.auto.title"), .Archiving, "自动归档 空闲天数 Slack 归档 idle days auto archive"), ("completion", sf::t("web-pages.automaticDecisions.completion"), .AutoCompletion, "归档建议 归档策略 完成判断 模型判断 自动决策 archive policy completion automatic decisions")]
     "backup" =>
     [("batch", sf::t("web-pages.backup.batch.title"), .Backup, "统一备份设置 批量应用 自动互备 备份方式 unified backup mode"), ("s3", sf::t("web-pages.stations.copies.s3Heading"), .Backup, "R2 S3 Cloudflare 对象存储 加密密钥 恢复密钥 object storage")]
     "usage" => [("prices", sf::t("android-misc.usage.prices"), .UsagePrices(7), "价目表 模型单价 价格 计费 Token price rate model cost")]
     "general" => {
-      let a : Array[(String, String, settings::Route, String)] = []
+      let a : Array[(String, String, settings::Route, String)] = [("language", sf::t("common.language"), .General, "中文 简体 繁体 繁體中文 英文 日语 日本語 韩语 한국어 English 多语言 界面语言 language locale zh zh-tw en ja ko")]
+      if ui::takes_drops() {
+        a.push(("drop", sf::t("web-pages.appearance.drop.title"), .General, "拖拽 拖放 发送文件 引用路径 drag drop file path"))
+      }
+      a.push(("swipeArchive", sf::t("web-pages.general.swipeArchive.title"), .General, "左滑 滑动 归档 对话列表 手势 swipe archive gesture"))
       if sfbase::web_browser_here() {
         a.push(("openLinks", sf::t("web-pages.general.openLinks.title"), .General, "浏览器 内置浏览器 系统浏览器 打开链接 网页 外部浏览器 browser link web external"))
       }
       a
     }
     "appearance" => {
-      let a : Array[(String, String, settings::Route, String)] = [("theme", sf::t("web-pages.appearance.theme.title"), .Appearance, "深色 浅色 跟随系统 暗黑 亮色 夜间 theme dark light system"), ("accent", sf::t("web-pages.appearance.accent.title"), .Appearance, "强调色 主题色 颜色 配色 橙 蓝 绿 紫 粉 五彩 随机 accent color hue rainbow multicolor"), ("tint", sf::t("web-pages.appearance.tint.title"), .Appearance, "背景色 底色 纯白 白色 灰色 中性 无色相 不着色 background tint neutral white grey gray plain"), ("fonts", sf::t("web-pages.appearance.fonts.title"), .Fonts, "正文字体 代码字体 等宽 字号 字体大小 font typeface monospace size"), ("glass", sf::t("web-pages.appearance.glass.title"), .Appearance, "界面材质 液态玻璃 磨砂玻璃 实色 玻璃 磨砂 毛玻璃 透明 清晰度 surfaces material liquid glass frosted solid"), ("motion", sf::t("web-pages.appearance.motion.title"), .Appearance, "动效 动画 减弱动态效果 过渡 animation motion reduce"), ("haptics", sf::t("web-pages.appearance.haptics.title"), .Appearance, "触感 震动 振动 反馈 haptic vibration"), ("language", sf::t("common.language"), .Appearance, "中文 简体 繁体 繁體中文 英文 日语 日本語 韩语 한국어 English 多语言 界面语言 language locale zh zh-tw en ja ko")]
+      let a : Array[(String, String, settings::Route, String)] = [("theme", sf::t("web-pages.appearance.theme.title"), .Appearance, "深色 浅色 跟随系统 暗黑 亮色 夜间 theme dark light system"), ("accent", sf::t("web-pages.appearance.accent.title"), .Appearance, "强调色 主题色 颜色 配色 橙 蓝 绿 紫 粉 五彩 随机 accent color hue rainbow multicolor"), ("tint", sf::t("web-pages.appearance.tint.title"), .Appearance, "背景色 底色 纯白 白色 灰色 中性 无色相 不着色 background tint neutral white grey gray plain"), ("fonts", sf::t("web-pages.appearance.fonts.title"), .Fonts, "正文字体 代码字体 等宽 字号 字体大小 font typeface monospace size"), ("glass", sf::t("web-pages.appearance.glass.title"), .Appearance, "界面材质 液态玻璃 磨砂玻璃 实色 玻璃 磨砂 毛玻璃 透明 清晰度 surfaces material liquid glass frosted solid"), ("motion", sf::t("web-pages.appearance.motion.title"), .Appearance, "动效 动画 减弱动态效果 过渡 animation motion reduce"), ("haptics", sf::t("web-pages.appearance.haptics.title"), .Appearance, "触感 震动 振动 反馈 haptic vibration")]
       if ui::window_zoom_supported() {
         a.push(("zoom", sf::t("desktop.menu.zoom"), .Appearance, "界面缩放 窗口缩放 放大 缩小 比例 zoom scale"))
-      }
-      if ui::takes_drops() {
-        a.push(("drop", sf::t("web-pages.appearance.drop.title"), .Appearance, "拖拽 拖放 发送文件 引用路径 drag drop file path"))
       }
       // (the rail's own, beside the settings' sidebar alone, not an iPhone Duo's)
       if wide && !sf::native_on() {
@@ -562,6 +609,9 @@ fn settings_children_of(row : SettingsRow, core : settings::Core, here : setting
       let a : Array[(String, String, settings::Route, String)] = [("otherWorkspaces", sf::t("web-pages.network.otherWorkspaces.title"), .Network, "同步 workspace 工作区 省电 耗电 流量 sync battery data workspaces"), ("fill", sf::t("android-settings.files.fill.title"), .Network, "后台下载 自动下载 离线文件 background download fill")]
       if ui::platform() != 4 {
         a.push(("dht", sf::t("web-pages.about.dht.title"), .Network, "DHT 网络 查找 Station 中继 公司网络 防火墙 network relay lookup firewall"))
+      }
+      if ui::platform() != 1 && ui::platform() != 3 && ui::platform() != 4 {
+        a.push(("meshDscp", sf::t("web-pages.about.dscp.title"), .Network, "DSCP 流量标记 分流 直连 路由器 QoS iroh packet marking routing"))
       }
       a
     }
@@ -670,7 +720,10 @@ fn settings_found(parts : Array[SettingsPart], core : settings::Core, here : set
       }
       let named = parent_matched && all_words
       for child in settings_search_children(row, core, here, wide) {
-        if named && child.route == row.route {
+        // (unless the words, read together, name it and not its row: 自动 归档 finds 自动归档 under 归档与自动决策,
+        // where 归档 shows the row alone, as 通知 shows 通知, not 通知类别)
+        let joined = words.join("")
+        if named && child.route == row.route && !(utf16::to_lower(child.title).contains(joined) && !own_lower.contains(joined)) {
           continue
         }
         if settings_search_matches(child, words, true) {

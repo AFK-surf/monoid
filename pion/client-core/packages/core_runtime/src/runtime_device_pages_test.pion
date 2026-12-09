@@ -293,7 +293,7 @@ test "runtime: fonts.share clears a legacy cache and verifies incomplete and ove
 
 fn rdp_send_font(h : Harness, session : RuntimeSession, id : Int, operation : String, hash : String, bytes : Bytes = Bytes::new(0)) -> Unit {
   let json = ("{\"id\":" + id.to_string() + ",\"call\":\"fonts." + operation + "\",\"params\":{\"sha256\":\"" + hash + "\"}}").to_bytes()
-  g_session[0] = Some(session)
+  set_current_session(Some(session))
   pion_core_runtime_send(bytes_data_ptr(json), json.length().to_int64(), bytes_data_ptr(bytes), bytes.length().to_int64())
   let _ = json.length() + bytes.length()
   let _ = h.rt.run_ready()

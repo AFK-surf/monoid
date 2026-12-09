@@ -100,3 +100,38 @@ test "drive_pane_node: below=true empty and multi-select states stay compact at 
     panic("expected below=true previewMany compact at top (30..100), got y=\{y1} h=\{h1}")
   }
 }
+
+///|
+test "drive file context menu hides unsupported Share item on Windows and Linux while keeping it on macOS/Android/Web" {
+  let share_label = sf::t("android-misc.drive.share")
+  let sample = sfbase::dv_entry((sfbase::made().entry)("note.txt", false, 128, "10/01"))
+  let at = sfbase::DriveAt::{ station: "ws1/st1", root: Some(sfbase::made().docs), path: "" }
+  for pair in [(0, true), (2, true), (3, false), (4, true), (5, false)] {
+    let (plat, want_share) = pair
+    let src = sffixture::fixture("drive")
+    let _t = ui::Tester::new(fn(_) { }, w=800.0, h=600.0, platform=plat, loc="src/sfpages/drive_pane_node_wbtest_test.pion@stillfail")
+    let st = collections::opt_unwrap(sfbase::dv_stations(src, "ws1").0)[0]
+    let f = FolderOf::{
+      key: "test-folder",
+      ws: "ws1",
+      st: fn() { st },
+      at: at,
+      front: fn() { true },
+      room: fn() { 800.0 },
+      go: fn(_, _) { },
+      open_in: Option::None,
+      go_to: Option::None,
+    }
+    let b = f.browse(src, fn() { "list" })
+    let items = row_items(src, f, b, at, sample)
+    let has_share = collections::arr_iter(items).any(fn(it) {
+      match it {
+        Some(m) => m.label == share_label
+        Option::None => false
+      }
+    })
+    if has_share != want_share {
+      panic("platform=\{plat}: expected has_share=\{want_share}, got \{has_share}")
+    }
+  }
+}

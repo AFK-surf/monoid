@@ -4,7 +4,7 @@ import "wire"
 import "sql"
 
 pub extern "C" fn budget_station_event(data : Ptr, size : Int64) -> Int {
-  let sess = match g_session[0] { Some(s) => s; None => panic("runtime stopped") }
+  let sess = match current_session() { Some(s) => s; None => panic("runtime stopped") }
   let payload = ptr_to_string(data, size)
   let obj = match base_codec::json_parse(payload) { base_codec::JsonParseResult::Ok(v) => v; _ => panic("invalid event") }
   let st = opt_str_param(obj, "station").unwrap_or("")

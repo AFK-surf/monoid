@@ -459,7 +459,7 @@ fn b6b3c_vault_actual_handover(when : String) -> Unit {
   vt_must(w.a.moved_root().is_none() && vk_devices(original).contains(w.bob.app_id), "the vault and item exist on the pre-move lock with both devices")
   let prompts = host.asked.length()
   let personal_prompts = w.host.asked.length()
-  ho_advance(w.rt, HAND_OVER_FROM + 10000.0 - core.pair_now_secs())
+  ho_advance(w.rt, HO_LEGACY_FROM + 10000.0 - core.pair_now_secs())
   if w.a.moved_root().is_none() {
     let result = hf_call_done(w.rt, core, 81, "lock.handOver", args + "}")
     vt_must(lw_ok(Some(result)), "the owner hands over the live workspace: " + base_codec::json_stringify(result))

@@ -283,7 +283,7 @@ test "parity(colab-mesh-dispatch): discovery, mixed-case canonicalization, remot
     ("workspace", base_codec::json_str(ws_home)),
     ("joined", base_codec::json_arr([base_codec::json_obj([("workspace", base_codec::json_str(ws_joined))])])),
   ])
-  let adv = colab_advertisements(dir_b, cfg_b, cloud_b)
+  let adv = colab_advertisements(dir_b, cfg_b, cloud_b, fn(_ : String) -> base_codec::Json { base_codec::json_null() })
   let boxes_joined = values(prop(adv, ws_joined))
   debug_assert(boxes_joined.length() == 3, "advertises 3 colab GPUs (g4, l4, t4) for ws-joined")
   let station_rows = [
@@ -318,7 +318,7 @@ test "parity(colab-mesh-dispatch): discovery, mixed-case canonicalization, remot
       ]),
     ])),
   ])
-  let adv_w = colab_advertisements(dir_b, cfg_withheld, cloud_b)
+  let adv_w = colab_advertisements(dir_b, cfg_withheld, cloud_b, fn(_ : String) -> base_codec::Json { base_codec::json_null() })
   debug_assert(values(prop(adv_w, ws_joined)).length() == 0, "withheld ws-joined advertises 0 colab sandboxes")
   debug_assert(values(prop(adv_w, ws_home)).length() == 3, "ws-home still advertises 3 colab sandboxes")
 

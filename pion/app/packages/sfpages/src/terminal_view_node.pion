@@ -77,11 +77,63 @@ pub fn terminal_left(station : String, terminal : String) -> Unit {
 }
 
 ///|
-/// Clean URL token extracted from `raw` (`https?://...` or `localhost:PORT` / `127.0.0.1:PORT` / `0.0.0.0:PORT`).
+/// Terminal display cell width of a Unicode scalar (0 for combining/zero-width, 2 for wide/CJK/emoji, 1 otherwise).
+fn term_char_width(ch : Char) -> Int {
+  let cp = ch.to_int()
+  if cp == 0 || cp == 0x200B || cp == 0x200C || cp == 0x200D || cp == 0xFEFF ||
+  (cp >= 0x0300 && cp <= 0x036F) ||
+  (cp >= 0x1AB0 && cp <= 0x1AFF) ||
+  (cp >= 0x1DC0 && cp <= 0x1DFF) ||
+  (cp >= 0x20D0 && cp <= 0x20FF) ||
+  (cp >= 0xFE00 && cp <= 0xFE0F) ||
+  (cp >= 0xFE20 && cp <= 0xFE2F) ||
+  (cp >= 0xE0100 && cp <= 0xE01EF) {
+    return 0
+  }
+  if (cp >= 0x1100 && cp <= 0x115F) ||
+  cp == 0x2329 || cp == 0x232A ||
+  (cp >= 0x2E80 && cp <= 0x303E) ||
+  (cp >= 0x3040 && cp <= 0xA4CF) ||
+  (cp >= 0xAC00 && cp <= 0xD7A3) ||
+  (cp >= 0xF900 && cp <= 0xFAFF) ||
+  (cp >= 0xFE10 && cp <= 0xFE19) ||
+  (cp >= 0xFE30 && cp <= 0xFE6F) ||
+  (cp >= 0xFF00 && cp <= 0xFF60) ||
+  (cp >= 0xFFE0 && cp <= 0xFFE6) ||
+  (cp >= 0x1F300 && cp <= 0x1FAFF) ||
+  (cp >= 0x20000 && cp <= 0x3FFFD) {
+    return 2
+  }
+  1
+}
+
+///|
+/// Whether a trailing `]` in `s` closes an IPv6 literal (`http://[::1]` / `https://[::1]`) rather than wrapping punctuation.
+fn ends_with_ipv6_host(s : String) -> Bool {
+  let body = if s.starts_with("http://[") {
+    utf16::slice(s, 8, utf16::len(s))
+  } else if s.starts_with("https://[") {
+    utf16::slice(s, 9, utf16::len(s))
+  } else {
+    return false
+  }
+  let n = utf16::len(body)
+  if n < 3 || utf16::code_unit_at(body, n - 1).to_int() != 93 {
+    return false
+  }
+  let inner = utf16::slice(body, 0, n - 1)
+  inner.contains(":") && !inner.contains("]") && !inner.contains("/")
+}
+
+///|
+/// Clean URL token extracted from `raw` (`https?://...` or `localhost:PORT` / `127.0.0.1:PORT` / `0.0.0.0:PORT` / `[::1]:PORT`).
 fn normalize_term_url(token : String) -> Option[String] {
   let mut s = token.trim()
   while utf16::len(s) > 0 {
     let last = utf16::code_unit_at(s, utf16::len(s) - 1).to_int().unsafe_to_char()
+    if last == ']' && ends_with_ipv6_host(s) {
+      break
+    }
     if (match last { '.' | ',' | ';' | ')' | ']' | '}' | '\'' | '"' | '>' => true, _ => false }) {
       s = utf16::slice(s, 0, utf16::len(s) - 1)
     } else {
@@ -90,6 +142,9 @@ fn normalize_term_url(token : String) -> Option[String] {
   }
   while utf16::len(s) > 0 {
     let first = utf16::code_unit_at(s, 0).to_int().unsafe_to_char()
+    if first == '[' && s.starts_with("[::1]:") {
+      break
+    }
     if (match first { '(' | '[' | '{' | '\'' | '"' | '<' => true, _ => false }) {
       s = utf16::slice(s, 1, utf16::len(s))
     } else {
@@ -119,19 +174,26 @@ fn find_url_in_line(line : String, col : Int) -> Option[String] {
   let chars = utf16::scalars(line)
   let n = chars.length()
   let mut i = 0
+  let mut cur_col = 0
   let mut fallback : Option[String] = Option::None
   while i < n {
     while i < n && (chars[i] == ' ' || chars[i] == '\t' || chars[i] == '\r') {
+      if chars[i] != '\r' {
+        cur_col += 1
+      }
       i += 1
     }
     let start = i
+    let col_start = cur_col
     while i < n && chars[i] != ' ' && chars[i] != '\t' && chars[i] != '\r' {
+      cur_col += term_char_width(chars[i])
       i += 1
     }
+    let col_end = cur_col
     if i > start {
       let tok = utf16::from_chars(collections::array_slice_clamp(chars, start, i))
       if normalize_term_url(tok) is Some(u) {
-        if col >= start && col <= i {
+        if col >= col_start && col < col_end {
           return Some(u)
         }
         if fallback is Option::None {
@@ -687,7 +749,7 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
     }
   }
   let meta = fn() {
-    if ended() { sf::t("web-pages.terminal.ended") } else { cwd() }
+    if ended() { terminal_over_title(settings::text(s(), "phase")) } else { cwd() }
   }
   let station_ws = match utf16::find(at.station, "/") {
     Some(i) => utf16::slice(at.station, 0, i)
@@ -1613,7 +1675,17 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
             .lines_up(.Is(Some(.Middle)), loc="src/sfpages/terminal_view_node.pion@stillfail")
             .lies_along(.Is(.Middle), loc="src/sfpages/terminal_view_node.pion@stillfail")
             |> ignore
-            sf::icon_node(badge, "terminal", 18.0, .By(fn() { sf::alpha(sf::theme().p.text, 0.85) }), loc="src/sfpages/terminal_view_node.pion@stillfail") |> ignore
+            // (what ended it, by its mark: refused, the station too old, the link failed, the terminal gone, or ended)
+            sf::icon_node(badge, "terminal", 18.0, .By(fn() { sf::alpha(sf::theme().p.text, 0.85) }), name_now=fn() {
+              match settings::text(s(), "phase") {
+                "denied" => "eye-off"
+                "outdated" => "update"
+                "failed" => "unplug"
+                "gone" => "close"
+                _ => "terminal"
+              }
+            }, loc="src/sfpages/terminal_view_node.pion@stillfail")
+            |> ignore
           }, loc="src/sfpages/terminal_view_node.pion@stillfail")
           |> ignore
           head.box(fn(words) {
@@ -1621,7 +1693,9 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
             words.box(fn(ttl) {
               ttl
               .width_share(.Is(1.0), loc="src/sfpages/terminal_view_node.pion@stillfail")
-              .words(.By(fn() { sf::t("web-pages.terminal.ended") }), loc="src/sfpages/terminal_view_node.pion@stillfail")
+              .words(.By(fn() {
+                terminal_over_title(settings::text(s(), "phase"))
+              }), loc="src/sfpages/terminal_view_node.pion@stillfail")
               .words_look(.By(fn() {
                 let (px, line) = ui::tree_theme().text_size(.Title)
                 view::WordsLook::{
@@ -1649,14 +1723,16 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
               .words(.By(sub_text), loc="src/sfpages/terminal_view_node.pion@stillfail")
               .words_look(.By(fn() {
                 let (px, line) = ui::tree_theme().text_size(.Caption)
+                // (why it ended, in the station's words, on up to four lines; its folder alone, on one)
+                let said_why = settings::text(s(), "message") != ""
                 view::WordsLook::{
                   size: px,
                   weight: 400,
                   line: line,
-                  wrap: false,
+                  wrap: said_why,
                   tracking: view::letters_own,
                   balance: false,
-                  max_lines: 1, diagonal_fractions: false, tabular: Option::None
+                  max_lines: if said_why { 4 } else { 1 }, diagonal_fractions: false, tabular: Option::None
                 }
               }), loc="src/sfpages/terminal_view_node.pion@stillfail")
               .words_centered(.Is(true), loc="src/sfpages/terminal_view_node.pion@stillfail")
@@ -1832,4 +1908,16 @@ fn terminal_pane_node_glide(fling_cancel : signals::Ref[() -> Unit], pan_rem_y :
       terminal_pane_node_glide(fling_cancel, pan_rem_y, scroll_by_px, sync_modes, v_, at_t + 16.0, next_v)
     }
   }, later=true, loc="src/sfpages/terminal_view_node.pion@stillfail")
+}
+
+///|
+/// What an ended terminal is called, in its head and on the card over it alike: why it ended where that is known.
+fn terminal_over_title(phase : String) -> String {
+  sf::t(match phase {
+    "denied" => "web-pages.terminal.over.denied"
+    "outdated" => "web-pages.terminal.over.outdated"
+    "failed" => "web-pages.terminal.over.failed"
+    "gone" => "web-pages.terminal.over.gone"
+    _ => "web-pages.terminal.ended"
+  })
 }

@@ -831,7 +831,9 @@ fn import_thread_row(
   r : Map[String, base_codec::Json],
 ) -> Result[Int, sql_db::SqlError] {
   let remote_id = row_i64(r, "id", 0.to_int64())
-  if find_mapped_thread_idx(next, remote_id) >= 0 {
+  let existing_idx = find_mapped_thread_idx(next, remote_id)
+  if existing_idx >= 0 {
+    let _ = catchup_mapped_thread_classification(db, next, existing_idx, r)?
     return Ok(0)
   }
   let surf = surface_here(row_str(r, "surface", STILLFAIL_SURFACE), next.connects)
@@ -894,17 +896,7 @@ fn import_thread_row(
         Ok(None) => return Err(sql_db::sql_error(1, "inserted thread not found"))
         Err(e) => return Err(e)
       }
-      next.threads.push(
-        HandoverThreadMap::{
-          remote_id: remote_id,
-          local_id: inserted,
-          fresh: true,
-          linear: true,
-          letters_linear: true,
-          ns: [],
-          ls: [],
-        },
-      )
+      push_fresh_thread_map(next, remote_id, inserted, r)
     }
   }
   Ok(1)
@@ -1343,6 +1335,8 @@ fn import_other_row(
         next.added_rows.push((table, [("thread", tid_j), ("n", n_j)]))
       }
       return Ok(1)
+    } else if table == "proposal_outcomes" {
+      let _ = catchup_proposal_outcome_synced(db, next, cols, copy, tid_j, n_j)?
     }
     return Ok(0)
   }

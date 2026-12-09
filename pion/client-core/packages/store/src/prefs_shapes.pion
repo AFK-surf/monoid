@@ -1,5 +1,5 @@
 // `prefs.set`'s fields whose values have a shape of their own, 1:1 with `client/core-ts/src/prefs.ts`: a workspace's
-// collapsed project groups (`groupCollapsedOf`), how text is set (`typographyPut`, `typographyKept`, `typographyOf`),
+// collapsed project groups (`groupCollapsedOf`), its list's filters (`listScopeOf`), how text is set (`typographyPut`, `typographyKept`, `typographyOf`),
 // and the checks `set` makes of the maps it keeps whole (`previewSizes`, `sidebars`, `trouble`, `jobsSeen`,
 // `failsGone`, `remoteTabs`).
 
@@ -69,6 +69,68 @@ pub fn group_collapsed_of(v : base_codec::Json) -> Option[String] {
     return None
   }
   Some(out)
+}
+
+/// The longest `listScope` entry kept (`LIST_SCOPE_MOST`, UTF-16 units).
+let LIST_SCOPE_MOST : Int = 512
+
+/// A workspace's `listScope` entry as kept (`listScopeOf`): JSON `{"p"?:string,"c"?:true,"t"?:string,"r"?:true}` written
+/// again in that order, what is not said left out; `Some("")` where it says none; None where it is none of that (a
+/// project and `c` both, a project over 80 or a tag over 48 units long, anything else).
+pub fn list_scope_of(v : base_codec::Json) -> Option[String] {
+  let text = match v {
+    base_codec::Json::Str(s) => s
+    _ => return None
+  }
+  if utf16_len(text) > LIST_SCOPE_MOST {
+    return None
+  }
+  let parsed = match base_codec::json_parse(text) {
+    base_codec::JsonParseResult::Ok(base_codec::Json::Obj(fs)) => base_codec::Json::Obj(fs)
+    _ => return None
+  }
+  let out : Array[(String, base_codec::Json)] = []
+  match base_codec::json_get(parsed, "p") {
+    None => ()
+    Some(base_codec::Json::Str(p)) => {
+      let n = utf16_len(p)
+      if n == 0 || n > 80 {
+        return None
+      }
+      out.push(("p", base_codec::json_str(p)))
+    }
+    Some(_) => return None
+  }
+  match base_codec::json_get(parsed, "c") {
+    None => ()
+    Some(base_codec::Json::Bool(true)) => {
+      if out.length() > 0 {
+        return None
+      }
+      out.push(("c", base_codec::json_bool(true)))
+    }
+    Some(_) => return None
+  }
+  match base_codec::json_get(parsed, "t") {
+    None => ()
+    Some(base_codec::Json::Str(t)) => {
+      let n = utf16_len(t)
+      if n == 0 || n > 48 {
+        return None
+      }
+      out.push(("t", base_codec::json_str(t)))
+    }
+    Some(_) => return None
+  }
+  match base_codec::json_get(parsed, "r") {
+    None => ()
+    Some(base_codec::Json::Bool(true)) => out.push(("r", base_codec::json_bool(true)))
+    Some(_) => return None
+  }
+  if out.length() == 0 {
+    return Some("")
+  }
+  Some(base_codec::json_stringify(base_codec::json_obj(out)))
 }
 
 // ── how text is set (`typography`) ──

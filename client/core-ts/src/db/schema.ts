@@ -133,11 +133,38 @@ const UPSERT = `ON CONFLICT (station, thread, seq) DO UPDATE SET
   n = max(said.n, excluded.n),
   at = coalesce(excluded.at, said.at)`;
 
-/// Covering partial index over people's messages in `entry` so `chatOutline` reads `(n, at, author)` without table lookups.
+/// Covering partial index over people's messages in `entry` so `chatOutline` reads `(n, at, author, fromBot)` without table lookups.
 const ENTRY_PERSON_INDEX =
-  "CREATE INDEX IF NOT EXISTS entry_person ON entry (station, thread, n, json_extract(json, '$.at'), json_extract(json, '$.author'), json_extract(json, '$.kind'), json_extract(json, '$.authorKind')) WHERE json_extract(json, '$.kind') = 'message' AND json_extract(json, '$.authorKind') = 'person'";
+  "CREATE INDEX IF NOT EXISTS entry_person ON entry (station, thread, n, json_extract(json, '$.at'), json_extract(json, '$.author'), json_extract(json, '$.fromBot'), json_extract(json, '$.kind'), json_extract(json, '$.authorKind')) WHERE json_extract(json, '$.kind') = 'message' AND json_extract(json, '$.authorKind') = 'person'";
 const ENTRY_PERSON_SQL =
-  "CREATE INDEX entry_person ON entry (station, thread, n, json_extract(json, '$.at'), json_extract(json, '$.author'), json_extract(json, '$.kind'), json_extract(json, '$.authorKind')) WHERE json_extract(json, '$.kind') = 'message' AND json_extract(json, '$.authorKind') = 'person'";
+  "CREATE INDEX entry_person ON entry (station, thread, n, json_extract(json, '$.at'), json_extract(json, '$.author'), json_extract(json, '$.fromBot'), json_extract(json, '$.kind'), json_extract(json, '$.authorKind')) WHERE json_extract(json, '$.kind') = 'message' AND json_extract(json, '$.authorKind') = 'person'";
+const SAID_STATION_AT_INDEX = "CREATE INDEX IF NOT EXISTS said_station_at ON said (station, at DESC, seq DESC)";
+const SLACK_SAID_AT_INDEX = "CREATE INDEX IF NOT EXISTS slack_said_at ON slack_said (station, session, at, dest)";
+/// Durable resumable state in `meta` for the `slack_said` `bot` / `group` / `comma` backfill:
+/// missing or `""` starts from the first `(station, session)` in `transcript`, JSON `[station, session]` resumes after
+/// that session, and `"done"` marks completion (0 writes on steady-state cold open).
+export const SLACK_SAID_BOT_BACKFILL_KEY = "slack_said_bot_backfill";
+export const SLACK_SAID_BOT_BACKFILL_DONE = "done";
+
+/// Upgrades or creates `entry_person` in place inside a best-effort atomic transaction so a full disk leaves any
+/// existing index intact. Zero-write no-op when `entry_person` already matches `ENTRY_PERSON_SQL`.
+export function ensureEntryPersonIndex(sql: Sql): void {
+  const existing = sql.all("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'entry_person'")[0]?.[0];
+  const personWas = typeof existing === "string" ? existing : undefined;
+  if (personWas !== undefined && spaced(personWas) === spaced(ENTRY_PERSON_SQL)) return;
+  try {
+    sql.exec("BEGIN IMMEDIATE");
+    if (personWas !== undefined) sql.exec("DROP INDEX entry_person;");
+    sql.exec(`${ENTRY_PERSON_INDEX};`);
+    sql.exec("COMMIT");
+  } catch {
+    try {
+      sql.exec("ROLLBACK");
+    } catch {
+      // Rolled back already or never begun.
+    }
+  }
+}
 
 /// What was said in the threads, for finding messages by their words (`said`): each message's latest text (an edit's
 /// replaces it), kept by triggers on `entry`, so whatever writes entries keeps it, a core that knows nothing of it too.
@@ -145,6 +172,17 @@ const ENTRY_PERSON_SQL =
 /// version bump would leave an older core the database only to read): made where missing at every open, filled once
 /// from the entries held.
 export function ensureSaid(sql: Sql, snapshot?: SchemaSnapshot): void {
+  ensureSaidInner(sql, snapshot, false);
+}
+
+/// Cold-open variant of `ensureSaid`: when `said` is already usable, defers expensive large-table index upgrades
+/// (`entry_person` rebuild over `entry`, `said_station_at` over `said`) to the post-first-views background queue
+/// whenever the target table is non-empty, returning deferred index names. Empty tables still index synchronously (<1 ms).
+export function ensureSaidOnOpen(sql: Sql, snapshot?: SchemaSnapshot): string[] {
+  return ensureSaidInner(sql, snapshot, true);
+}
+
+function ensureSaidInner(sql: Sql, snapshot: SchemaSnapshot | undefined, deferNonEmpty: boolean): string[] {
   const snap = snapshot ?? readSchemaSnapshot(sql);
   const hasSaid = snap.tables.has("said");
   const hasLegacy =
@@ -154,30 +192,42 @@ export function ensureSaid(sql: Sql, snapshot?: SchemaSnapshot): void {
     snap.triggers.has("said_index_set");
   const personWas = snap.indexes.get("entry_person");
   const personOk = personWas !== undefined && spaced(personWas) === spaced(ENTRY_PERSON_SQL);
+  const hasStationAt = snap.indexes.has("said_station_at");
   const coreReady =
     hasSaid &&
     !hasLegacy &&
     snap.indexes.has("entry_edit") &&
     snap.triggers.has("said_put") &&
     snap.triggers.has("said_drop");
-  if (coreReady && personOk) {
-    return;
+  if (coreReady && personOk && hasStationAt) {
+    return [];
   }
-  // When `said` and the legacy 3-column `entry_person` are already present and usable, upgrade `entry_person` in its
-  // own best-effort transaction so a full disk keeps the legacy index and leaves full-text `said` search working.
-  if (coreReady && personWas !== undefined && !personOk) {
-    try {
-      sql.exec("BEGIN IMMEDIATE");
-      sql.exec(`DROP INDEX entry_person; ${ENTRY_PERSON_INDEX};`);
-      sql.exec("COMMIT");
-    } catch {
+  // When `said` is already present and usable, upgrade/create `entry_person` and `said_station_at`.
+  // On cold open, defer non-empty tables to the background queue so version upgrades never block startup.
+  if (coreReady && (!personOk || !hasStationAt)) {
+    const deferred: string[] = [];
+    const buildPersonNow = !personOk && (!deferNonEmpty || sql.all("SELECT 1 FROM entry WHERE station >= '' LIMIT 1").length === 0);
+    const buildStationAtNow = !hasStationAt && (!deferNonEmpty || sql.all("SELECT 1 FROM said WHERE station >= '' LIMIT 1").length === 0);
+    if (!personOk && !buildPersonNow) deferred.push("entry_person");
+    if (!hasStationAt && !buildStationAtNow) deferred.push("said_station_at");
+    if (buildPersonNow || buildStationAtNow) {
       try {
-        sql.exec("ROLLBACK");
+        sql.exec("BEGIN IMMEDIATE");
+        if (buildPersonNow) {
+          if (personWas !== undefined) sql.exec("DROP INDEX entry_person;");
+          sql.exec(`${ENTRY_PERSON_INDEX};`);
+        }
+        if (buildStationAtNow) sql.exec(`${SAID_STATION_AT_INDEX};`);
+        sql.exec("COMMIT");
       } catch {
-        // Rolled back already or never begun.
+        try {
+          sql.exec("ROLLBACK");
+        } catch {
+          // Rolled back already or never begun.
+        }
       }
     }
-    return;
+    return deferred;
   }
   const had = hasSaid;
   sql.exec("BEGIN IMMEDIATE");
@@ -189,6 +239,7 @@ export function ensureSaid(sql: Sql, snapshot?: SchemaSnapshot): void {
         n INTEGER NOT NULL, at INTEGER, text TEXT NOT NULL,
         UNIQUE (station, thread, seq)
       );
+      CREATE INDEX IF NOT EXISTS said_station_at ON said (station, at DESC, seq DESC);
       -- A message's edits, by the message (for when the entry its words came from goes).
       CREATE INDEX IF NOT EXISTS entry_edit ON entry (station, thread, json_extract(json, '$.target')) WHERE json_extract(json, '$.kind') = 'edit';
       -- What people said in a chat, by number, covering time & author so chatOutline never reads entry.json.
@@ -235,6 +286,7 @@ export function ensureSaid(sql: Sql, snapshot?: SchemaSnapshot): void {
     throw e;
   }
   dropSaidIndex(sql);
+  return [];
 }
 
 /// What the chat list reads of a station's overview, the JSON `j` (views.ts #chats), as SQL: who the viewer is in Slack
@@ -322,12 +374,12 @@ export const overviewProfiledOf = (j: string) => `CASE WHEN json_type(${j}) = 'o
 
 /// The station's own software of an overview, the JSON `j` (its `updates`' entry of id `station`), as SQL: what the
 /// workspace's offer of its stations' newer releases reads (views/station-updates.ts): what runs and what is out (of
-/// which channel), whether it updates itself, can be updated from here and how its update goes, each as the overview has it (null where
+/// which channel), whether it updates itself (and whether that is held by a local override), can be updated from here and how its update goes, each as the overview has it (null where
 /// it says none); NULL where it lists no such entry. Kept in a column of its own (`station_part.software`): read of
 /// the overview, every station's whole for a few fields, as the sidebar's offer stands on every screen.
 export const overviewSoftwareOf = (j: string) => `(SELECT json_object('version', u.value -> '$.version', 'latest', u.value -> '$.latest',
       'newer', u.value -> '$.newer', 'channel', u.value -> '$.channel', 'auto', u.value -> '$.auto', 'updatable', u.value -> '$.updatable', 'state', u.value -> '$.state',
-      'percent', u.value -> '$.percent', 'progress', u.value -> '$.progress', 'message', u.value -> '$.message', 'builtAt', ${j} -> '$.builtAt')
+      'percent', u.value -> '$.percent', 'progress', u.value -> '$.progress', 'message', u.value -> '$.message', 'overridden', u.value -> '$.overridden', 'builtAt', ${j} -> '$.builtAt')
     FROM json_each(CASE json_type(${j}, '$.updates') WHEN 'array' THEN ${j} ELSE '{"updates":[]}' END, '$.updates') AS u
     WHERE u.type = 'object' AND json_type(u.value, '$.id') = 'text' AND json_extract(u.value, '$.id') = 'station' LIMIT 1)`;
 
@@ -686,7 +738,8 @@ export function ensureChatColumns(sql: Sql, derive: (agents: unknown) => { state
   const archiveSql = snap.indexes.get("chat_archive");
   const unmadeSql = snap.indexes.get("chat_unmade");
   const sessionSql = snap.indexes.get("chat_session");
-  const requiredIndexes = ["chat_named_id", "chat_project", "chat_unread", "chat_watched", "chat_hidden", "chat_archived_at", "chat_station_archive", "chat_marks", "chat_client", "chat_origin_thread", "chat_agent_row", "chat_tag_window", "chat_tag_unread", "chat_tag_station", "chat_tag_row"];
+  const marksSql = snap.indexes.get("chat_marks");
+  const requiredIndexes = ["chat_named_id", "chat_project", "chat_mine", "chat_group", "chat_unread", "chat_watched", "chat_hidden", "chat_archived_at", "chat_station_archive", "chat_marks", "chat_client", "chat_origin_thread", "chat_agent_row", "chat_tag_window", "chat_tag_unread", "chat_tag_station", "chat_tag_row"];
   const legacyIndexes = ["chat_made", "chat_marked", "chat_running", "chat_desk"];
   const triggers = chatTriggers();
   if (
@@ -705,6 +758,8 @@ export function ensureChatColumns(sql: Sql, derive: (agents: unknown) => { state
     unmadeSql.includes(`(${CHAT_MADE}, ${CHAT_MADE_ALT})`) &&
     covers(sessionSql, SESSION_COVERS) &&
     covers(snap.indexes.get("chat_thread"), THREAD_COVERS) &&
+    marksSql !== undefined &&
+    /\bled\b/.test(marksSql) &&
     requiredIndexes.every((name) => snap.indexes.has(name)) &&
     legacyIndexes.every((name) => !snap.indexes.has(name)) &&
     triggers.every(([name, statement]) => {
@@ -770,9 +825,14 @@ export function ensureChatColumns(sql: Sql, derive: (agents: unknown) => { state
     if (sessionWas.length > 0 && !covers(String(sessionWas[0]![0]), SESSION_COVERS)) sql.exec("DROP INDEX chat_session");
     const threadWas = sql.all("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'chat_thread'");
     if (threadWas.length > 0 && !covers(String(threadWas[0]![0]), THREAD_COVERS)) sql.exec("DROP INDEX chat_thread");
+    // (`chat_marks` from before `coalesce(led, 0) = 0` excluded agent-led sub-chats: made again partial without them)
+    const marksWas = sql.all("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'chat_marks'");
+    if (marksWas.length > 0 && !/\bled\b/.test(String(marksWas[0]![0]))) sql.exec("DROP INDEX chat_marks");
     sql.exec(`
       CREATE INDEX IF NOT EXISTS chat_recent ON chat (archived, pinned_at DESC, last_active DESC, station, ord, id, mine, hidden, led, watched, thread, session) WHERE archived = 0;
       CREATE INDEX IF NOT EXISTS chat_project ON chat (archived, project, pinned_at DESC, last_active DESC, station, ord, id, mine, hidden, led, watched, thread, session) WHERE archived = 0;
+      CREATE INDEX IF NOT EXISTS chat_mine ON chat (archived, mine, pinned_at DESC, last_active DESC, station, ord, id, hidden, led, watched, thread, session, project, state) WHERE archived = 0 AND mine = 1 AND coalesce(led, 0) = 0;
+      CREATE INDEX IF NOT EXISTS chat_group ON chat (station, archived, project, last_active DESC, mine, hidden, watched, state, running, tone, asks, unread, thread, session, led) WHERE archived = 0 AND coalesce(led, 0) = 0;
       CREATE INDEX IF NOT EXISTS chat_unread ON chat (archived, unread, pinned_at DESC, last_active DESC, station, ord, id, mine, hidden, led, watched, thread, session, project) WHERE archived = 0 AND unread = 1;
       CREATE INDEX IF NOT EXISTS chat_watched ON chat (archived, watched, pinned_at DESC, last_active DESC, station, ord, id, mine, hidden, led, thread, session, project, state) WHERE archived = 0 AND watched = 1;
       CREATE INDEX IF NOT EXISTS chat_hidden ON chat (archived, hidden, pinned_at DESC, last_active DESC, station, ord, id, mine, led, watched, thread, session, project, state) WHERE archived = 0 AND hidden = 1;
@@ -781,7 +841,7 @@ export function ensureChatColumns(sql: Sql, derive: (agents: unknown) => { state
       CREATE INDEX IF NOT EXISTS chat_archive ON chat (archived, archived_mark, coalesce(archived_at, 0) DESC, station, ord, id, thread, session) WHERE archived = 1 AND archived_mark = 1;
       CREATE INDEX IF NOT EXISTS chat_station_archive ON chat (station, archived, archived_mark, coalesce(archived_at, 0) DESC, ord, id) WHERE archived = 1 AND archived_mark = 1;
       CREATE INDEX IF NOT EXISTS chat_listed ON chat (station, archived, state, mine, hidden, led, watched, last_active, thread, session, id, project, pinned_at, tone, asks, unread) WHERE archived = 0;
-      CREATE INDEX IF NOT EXISTS chat_marks ON chat (station, archived, id, tone, asks) WHERE archived = 0 AND (tone IS NOT NULL OR asks = 1);
+      CREATE INDEX IF NOT EXISTS chat_marks ON chat (station, archived, id, tone, asks) WHERE archived = 0 AND coalesce(led, 0) = 0 AND (tone IS NOT NULL OR asks = 1);
       CREATE INDEX IF NOT EXISTS chat_origin_thread ON chat (station, origin_thread, archived, ord, id, thread) WHERE thread IS NULL AND origin_thread IS NOT NULL;
       DROP INDEX IF EXISTS chat_marked;
       DROP INDEX IF EXISTS chat_running;
@@ -907,10 +967,20 @@ export function ensureLogNumbersOnOpen(sql: Sql, snapshot?: SchemaSnapshot): str
   return deferred;
 }
 
-/// Creates one `LOG_NUMBERS` index by name (background upgrade step after cold open).
+/// Creates or upgrades one deferred large-table index by name (background upgrade step after cold open).
 export function ensureLogNumberIndex(sql: Sql, name: string): void {
   const entry = LOG_NUMBERS.find(([n]) => n === name);
-  if (entry) sql.exec(entry[1]);
+  if (entry) {
+    sql.exec(entry[1]);
+    return;
+  }
+  if (name === "entry_person") {
+    ensureEntryPersonIndex(sql);
+  } else if (name === "said_station_at") {
+    sql.exec(SAID_STATION_AT_INDEX);
+  } else if (name === "slack_said_at") {
+    sql.exec(SLACK_SAID_AT_INDEX);
+  }
 }
 
 /// Where a station said a chat of its went (`moved`: station/src/replica/handover.ts, its `409 moved`, `GET /moved`,
@@ -1094,18 +1164,95 @@ export function ensureMdKept(sql: Sql): void {
 /// What agents said in Slack and heard from it, read from their transcripts as they are written (elsewhere.ts): kept
 /// beyond the transcript's items (let go for room, they are still shown in their chats). Made where missing at every
 /// open, as `said`; answers whether it was made now (to be filled from the transcripts held).
+export type SlackSaidOpenResult = {
+  /// True only for newly created or pre-`refused` tables that need initial synchronous fill.
+  fillNow: boolean;
+  /// True when `slack_said_at` was deferred because `slack_said` already holds rows.
+  deferAtIndex: boolean;
+  /// True when a resumable background `bot` / `group` / `comma` backfill is queued in `meta`.
+  backfillBot: boolean;
+};
+
 export function ensureSlackSaid(sql: Sql, snapshot?: SchemaSnapshot): boolean {
+  return ensureSlackSaidInner(sql, snapshot, false, undefined).fillNow;
+}
+
+/// Cold-open variant of `ensureSlackSaid`: never scans `transcript` synchronously when adding `bot`, and defers
+/// `slack_said_at` index creation when `slack_said` is non-empty.
+export function ensureSlackSaidOnOpen(sql: Sql, snapshot?: SchemaSnapshot, botBackfillDone?: boolean): SlackSaidOpenResult {
+  return ensureSlackSaidInner(sql, snapshot, true, botBackfillDone);
+}
+
+function ensureSlackSaidInner(
+  sql: Sql,
+  snapshot: SchemaSnapshot | undefined,
+  deferNonEmpty: boolean,
+  botBackfillDone: boolean | undefined,
+): SlackSaidOpenResult {
+  const handleAtIndex = (): boolean => {
+    if (snapshot !== undefined && snapshot.indexes.has("slack_said_at")) return false;
+    if (snapshot === undefined && sql.all("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'slack_said_at'").length > 0) return false;
+    if (deferNonEmpty && sql.all("SELECT 1 FROM slack_said WHERE station >= '' LIMIT 1").length > 0) return true;
+    try {
+      sql.exec(SLACK_SAID_AT_INDEX);
+    } catch {
+      // No room to make the index: range reads still fall back cleanly to the primary key.
+    }
+    return false;
+  };
+  const hasMeta = snapshot !== undefined ? snapshot.tables.has("meta") : sql.all("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'meta'").length > 0;
+  const isBackfillDone = (): boolean => {
+    if (!hasMeta) return true;
+    if (botBackfillDone !== undefined) return botBackfillDone;
+    try {
+      return sql.all("SELECT value FROM meta WHERE key = ? LIMIT 1", [SLACK_SAID_BOT_BACKFILL_KEY])[0]?.[0] === SLACK_SAID_BOT_BACKFILL_DONE;
+    } catch {
+      return true;
+    }
+  };
+  const clearBackfillDone = (): void => {
+    if (hasMeta) sql.run("DELETE FROM meta WHERE key = ?", [SLACK_SAID_BOT_BACKFILL_KEY]);
+  };
   const had = snapshot ? snapshot.tables.has("slack_said") : sql.all("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'slack_said'").length > 0;
   const cols = had ? new Set(sql.all("PRAGMA table_info(slack_said)").map((c) => String(c[1]))) : null;
-  if (cols !== null && cols.has("refused") && cols.has("agent_identity")) return false;
+  if (cols !== null && cols.has("refused") && cols.has("agent_identity") && cols.has("bot")) {
+    const deferAtIndex = handleAtIndex();
+    return { fillNow: false, deferAtIndex, backfillBot: !isBackfillDone() };
+  }
+  // Upgrading an existing table that lacks `bot`: add the column and clear any stale done sentinel atomically
+  // (returning `fillNow: false`), so cold open never scans/parses 256 MB–1 GB of `transcript` rows and an
+  // interrupted upgrade (including DBs that already added `bot` before this fix) resumes cleanly in the background.
+  if (cols !== null && cols.has("refused") && cols.has("agent_identity") && !cols.has("bot")) {
+    sql.exec("BEGIN IMMEDIATE");
+    try {
+      sql.exec("ALTER TABLE slack_said ADD COLUMN bot INTEGER NOT NULL DEFAULT 0");
+      clearBackfillDone();
+      sql.exec("COMMIT");
+    } catch (e) {
+      try {
+        sql.exec("ROLLBACK");
+      } catch {
+        // Rolled back already.
+      }
+      throw e;
+    }
+    const deferAtIndex = handleAtIndex();
+    return { fillNow: false, deferAtIndex, backfillBot: hasMeta };
+  }
   // Upgrading an existing table that only lacks `agent_identity`: backfill outgoing rows in one atomic SQL statement
   // via primary-key lookup on `transcript(station, session, i)` instead of scanning and JSON-parsing the entire
   // `transcript` table (which can hold 256 MB–1 GB of unrelated tool outputs and blocked cold start for 10+ s).
-  // Incoming rows (`out = 0`) never carry `agent_identity`, and `slack_who` is unaffected.
+  // Incoming rows (`out = 0`) never carry `agent_identity`, and `slack_who` is unaffected; if `bot` is also added,
+  // schedule the resumable background backfill marker in the same transaction.
   if (cols !== null && cols.has("refused") && !cols.has("agent_identity")) {
+    const addingBot = !cols.has("bot");
     sql.exec("BEGIN IMMEDIATE");
     try {
       sql.exec("ALTER TABLE slack_said ADD COLUMN agent_identity TEXT");
+      if (addingBot) {
+        sql.exec("ALTER TABLE slack_said ADD COLUMN bot INTEGER NOT NULL DEFAULT 0");
+        clearBackfillDone();
+      }
       sql.exec(`UPDATE slack_said
         SET agent_identity = (
           SELECT CASE WHEN json_valid(t.json)
@@ -1126,20 +1273,25 @@ export function ensureSlackSaid(sql: Sql, snapshot?: SchemaSnapshot): boolean {
       }
       throw e;
     }
-    return false;
+    const deferAtIndex = handleAtIndex();
+    return { fillNow: false, deferAtIndex, backfillBot: addingBot ? hasMeta : !isBackfillDone() };
   }
   sql.exec(`CREATE TABLE IF NOT EXISTS slack_said (
     station TEXT NOT NULL, session TEXT NOT NULL, i INTEGER NOT NULL, k INTEGER NOT NULL, out INTEGER NOT NULL, call TEXT,
     user TEXT, who TEXT, at INTEGER NOT NULL, dest TEXT NOT NULL, text TEXT NOT NULL, failed INTEGER NOT NULL DEFAULT 0,
-    refused INTEGER NOT NULL DEFAULT 0, agent_identity TEXT, PRIMARY KEY (station, session, i, k)
+    refused INTEGER NOT NULL DEFAULT 0, agent_identity TEXT, bot INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (station, session, i, k)
   )`);
   // `refused`: the tool itself refused the call (its result an error, not Slack's answer), so nothing left the station.
   // `agent_identity`: the model/effort/runtime of the running agent process when it sent an external post.
+  // `bot`: 1 when the inbound external message was tagged `bot` (another platform agent/bot, not a human user).
   const addedRefused = cols !== null && !cols.has("refused");
   if (addedRefused) sql.exec("ALTER TABLE slack_said ADD COLUMN refused INTEGER NOT NULL DEFAULT 0");
   const addedIdentity = cols !== null && !cols.has("agent_identity");
   if (addedIdentity) sql.exec("ALTER TABLE slack_said ADD COLUMN agent_identity TEXT");
-  return !had || addedRefused;
+  const addedBot = cols !== null && !cols.has("bot");
+  if (addedBot) sql.exec("ALTER TABLE slack_said ADD COLUMN bot INTEGER NOT NULL DEFAULT 0");
+  const deferAtIndex = handleAtIndex();
+  return { fillNow: !had || addedRefused, deferAtIndex, backfillBot: false };
 }
 
 /// The Slack people a station's agents heard from (`slack_said`'s rows heard with a name), one row a person by their

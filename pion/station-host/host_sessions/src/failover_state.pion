@@ -65,6 +65,20 @@ struct FailoverState {
   cloud_notifier : CloudNotifier
   // session_key -> consecutive rate-limit refill failure count (capped at 6 for 60s -> 1h exponential backoff).
   refill_failures : Map[String, Int]
+  // FB-66: live MCP heard count, 3-miss retry/backoff, and 1h `tools_out` pool pass-over state.
+  tools : ToolsReachState
+  // Shared WaitPool handle for non-blocking off-actor failover work (e.g. Claude subagent carry).
+  mut waits : Option[WaitPool]
+  // Background tasks stopped with a session's leaving process, keyed by session key.
+  stopped_tasks : Map[String, Array[BackgroundTask]]
+  // Suspended rate-limit switches awaiting WaitPool subagent transcript carrying.
+  pending_afresh_carry : Map[String, PendingAfreshCarry]
+  // Point-lookup toggle for `should_carry_subagents` (true in production; tests may exercise fallback scan).
+  mut afresh_use_point_lookup : Bool
+  // Optional deterministic override for the target runtime session ID during subagent carry tests.
+  mut afresh_next_id : Option[String]
+  // session_key -> turn launch waiting for Windows startup runner discovery (`RunnerPending`).
+  deferred_runner_launches : Map[String, DeferredRunnerLaunch]
 }
 
 fn FailoverState::new() -> FailoverState {
@@ -85,6 +99,13 @@ fn FailoverState::new() -> FailoverState {
     cap_queue: CapQueue::new(),
     cloud_notifier: CloudNotifier::new(host_shim::wall_ms()),
     refill_failures: Map::new(),
+    tools: ToolsReachState::new(),
+    waits: None,
+    stopped_tasks: Map::new(),
+    pending_afresh_carry: Map::new(),
+    afresh_use_point_lookup: true,
+    afresh_next_id: None,
+    deferred_runner_launches: Map::new(),
   }
 }
 

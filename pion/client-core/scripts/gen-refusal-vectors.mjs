@@ -44,7 +44,9 @@ for (const lang of LANGS) {
   for (const sc of SCENARIOS) {
     const data = bodyOf(sc.body);
     const e = httpError(sc.status, data);
-    if (e.code !== `http_${sc.status}`) throw new Error(`${sc.name}: code ${e.code}`);
+    // (a refusal's own legacy `code` word stays the error's code: the vault's `vault_refused`…)
+    const want_code = typeof data.code === "string" && /^[a-z][a-z0-9_]*$/.test(data.code) ? data.code : `http_${sc.status}`;
+    if (e.code !== want_code) throw new Error(`${sc.name}: code ${e.code}`);
     if (sc.key === null) {
       if (e.coded !== undefined || e.message !== data.error) throw new Error(`${sc.name}: no code, the station's text`);
     } else if (sc.key === "station.refused.noRoute") {
@@ -124,8 +126,8 @@ test "station_http_error says every shared refusal body as the TypeScript core d
     if e.message != v.3 {
       panic(v.0 + " " + v.2 + ": got " + e.message + ", want " + v.3)
     }
-    // (no \`code\` in the body: the status says it, as the TypeScript core's \`http_<status>\`)
-    if e.code != "http_" + v.1.to_string() {
+    // (no \`code\` word in the body: the status says it, as the TypeScript core's \`http_<status>\`; else the body's own)
+    if e.code != "http_" + v.1.to_string() && !v.2.contains("\\"code\\":\\"" + e.code + "\\"") {
       panic(v.2 + ": code " + e.code)
     }
   }

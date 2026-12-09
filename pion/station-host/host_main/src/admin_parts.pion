@@ -94,16 +94,14 @@ fn read_profile_status_map(data : String) -> Map[String, base_codec::Json] {
   map
 }
 
-fn save_profile_check(data : String, id : String, check : base_codec::Json, now : Int64) -> Unit {
+fn save_profile_check(data : String, id : String, check : base_codec::Json, now : Int64, ticket~ : Int64 = 0L, started_at~ : Int64 = 0L) -> base_codec::Json {
   match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {
     Ok(db) => {
-      let _ = db.run(
-        "INSERT INTO profile_status(profile, check_json, checked_at) VALUES(?1, ?2, ?3) ON CONFLICT(profile) DO UPDATE SET check_json=excluded.check_json, checked_at=excluded.checked_at",
-        [base_codec::json_str(id), base_codec::json_str(base_codec::json_stringify(check)), base_codec::json_int64(now)],
-      )
+      let saved = host_sessions::keep_profile_check_at(db, id, check, now, ticket=ticket, started_at=started_at)
       db.close()
+      saved
     }
-    Err(_) => ()
+    Err(_) => check
   }
 }
 
@@ -387,7 +385,7 @@ fn register_admin_parts(
   routes.pattern("POST", "/parts/route/profiles/:id/check", host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
     let id = http::url_decode(req.path.split("/")[4].replace("+", "%2B"))
     host_http::Handler::Later(fn(_ : json::JsonValue, done : host_http::Pending) -> Unit {
-      submit_or_503(pool, AdminTask::CheckProfile(id, done), done)
+      submit_or_503(pool, AdminTask::CheckProfile(id, assets, share, done), done)
     })
   }))
 

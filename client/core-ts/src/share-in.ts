@@ -190,7 +190,7 @@ export class ShareIn implements Owner {
   /// workspace's new chat, made to start on `station`: `new:<workspace>`, or `newKey`, the key the page that opens it
   /// keeps a new chat's words by), after what is written there already, once; the page opens that chat and the person
   /// sends it from its composer. The chat is kept as where that site's things go.
-  open(scope: string, source: string, title: string | null, target: Target, newKey: string | null = null): J {
+  open(scope: string, source: string, title: string | null, target: Target, newKey: string | null = null): { station: string; key: string; session?: string; thread?: number; title?: string } {
     if (source.trim() === "") throw CoreError.invalid(t("core-logic.shareIn.error.empty"));
     let row: J | undefined;
     let key: string;
@@ -217,9 +217,13 @@ export class ShareIn implements Owner {
 export function install(inner: Inner): ShareIn {
   const share = new ShareIn(inner);
   inner.router.owners.push(share);
-  handlers.shareIn = (_inner, call) => {
+  handlers.shareIn = (core, call) => {
     const c = call as Extract<Call, { kind: "shareIn" }>;
-    return Effect.try({ try: () => share.open(c.scope, c.source, c.title, c.target, c.key), catch: asCoreError });
+    return Effect.gen(function* () {
+      const opened = yield* Effect.try({ try: () => share.open(c.scope, c.source, c.title, c.target, c.key), catch: asCoreError });
+      yield* core.composers.persistDraft(opened.key);
+      return opened;
+    });
   };
   return share;
 }

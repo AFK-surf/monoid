@@ -1369,6 +1369,8 @@ let find_around : signals::Ref[Double] = signals::ref_new(-1.0)
 // origin-probes: mbt_val_probe=33:51,35:23;mbt_val_set_probe=15:28,18:23,20:29,22:24,24:26,33:24,38:19
 let init_app : Unit = {
   sfcore::on_accounts_told.v = sfbase::accounts_subs_sync
+  // the workspaces' switcher's 用邀请链接加入 (sfpages): the invite link's sheet
+  sfpages::invite_link_said.v = open_invite_link
   // ＋'s Station 文件 (a composer's, sfpages): the station files' picker (sfdesk's station_pick.mbt). Said once, as the
   // app starts (reset runs only as a Tester starts: a wire set there is never set in the app)
   sfbase::station_files_asked.v = sfpages::station_files_pick

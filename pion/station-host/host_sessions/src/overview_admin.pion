@@ -301,7 +301,7 @@ fn build_overview_fields(
     ("drive", host_connects::drive_overview_json(w, data, match viewer {
       Some(v) => host_connects::DriveViewer::member(v.workspace, v.home, !v.read_only(), v.manages(), v.email, "")
       None => host_connects::DriveViewer::local_home()
-    }, drive_state=match connects { Some(c) => Some(c.drive); None => None })),
+    }, drive_state=match connects { Some(c) => Some(c.drive); None => None }, cfg=Some(cfg))),
     ("search", base_codec::json_obj([("ready", base_codec::json_bool(true)), ("files", base_codec::json_str("walk")), ("personal", base_codec::json_bool(prop(prop(cfg, "search"), "personal") is Bool(true)))])),
     ("move", base_codec::json_obj([("offered", base_codec::json_bool(true))])),
   ]
@@ -359,7 +359,7 @@ fn publish_overview(
           Ready(mov) => Some(base_codec::json_stringify(mov))
           NotReady | Err(_) => None
         }
-      })
+      }, now=Some(owner.wall_ms(w)))
     }
     None => ()
   }

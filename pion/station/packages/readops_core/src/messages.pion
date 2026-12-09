@@ -219,6 +219,7 @@ pub fn to_message(r : Map[String, base_codec::Json]) -> base_codec::Json {
     field(r, "created_at"),
     field(r, "edited_at"),
     field(r, "letter"),
+    from_bot_v=field(r, "from_bot"),
   )
 }
 
@@ -262,6 +263,7 @@ fn to_message_cols(
   created_at_v : base_codec::Json,
   edited_at_v : base_codec::Json,
   letter_v : base_codec::Json,
+  from_bot_v~ : base_codec::Json = base_codec::json_null(),
 ) -> base_codec::Json {
   let agent_id = match parsed(agent_identity_v) {
     Some(v) => to_json(v)
@@ -291,6 +293,11 @@ fn to_message_cols(
     ("editedAt", edited_at_v),
   ]
   with_letter(out, letter_v)
+  match from_bot_v {
+    base_codec::Json::Bool(true) => out.push(("fromBot", base_codec::json_bool(true)))
+    base_codec::Json::Num(n, _) if n != 0.0 => out.push(("fromBot", base_codec::json_bool(true)))
+    _ => ()
+  }
   base_codec::json_obj(out)
 }
 

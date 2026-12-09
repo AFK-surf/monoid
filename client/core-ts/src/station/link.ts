@@ -235,6 +235,8 @@ export class Link {
   ratesSupported: boolean | null = null;
   /// Threads whose summaries are read again once a burst of events is over.
   readonly dirty = new Set<number>();
+  /// Unlisted sessions whose detail has been read on this link so stale cached turns reconcile once per connection.
+  readonly unlistedRead = new Set<string>();
   flushing = false;
   /// How far each thread's summary goes as it was made here from what was said in it (thread-after.ts): so far, it is
   /// not read again.
@@ -896,8 +898,8 @@ export class Links {
   #path(address: string, wants: EventsFor, since: string | null = null): string {
     // The sessions at work followed by the station itself (FOLLOWS); a thread's summary made here from what is said in
     // it (thread-after.ts), not told; the sidebar's rows (rows-made.ts); and incremental top-level overview patches
-    // (`overviewPatch=1`, falling back cleanly to full `overview` on older stations).
-    const query: string[] = ["running=1", "views=1", "rows=1", "shared=1", "overviewPatch=1"];
+    // (`overviewPatch=1`, plus per-profile `profilePatch=1`, falling back cleanly on older stations).
+    const query: string[] = ["running=1", "views=1", "rows=1", "shared=1", "overviewPatch=1", "profilePatch=1"];
     if (wants.host) query.push("host=1");
     for (const [job, lines] of wants.logs) query.push(`job=${encode(job)}&lines=${lines}`);
     // The logins' terminals shown.

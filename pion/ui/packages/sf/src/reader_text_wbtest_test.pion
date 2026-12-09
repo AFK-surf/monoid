@@ -191,3 +191,156 @@ fn novel_text() -> String {
 fn fixture_markdown() -> String {
   "# 发布清单\n\n这份清单在每次发布前过一遍，**每一项**都要有人确认。\n\n## 准备\n\n- 版本号已经改好\n- 更新说明写完，交给 *两个人* 读过\n- 截图换成新的\n\n## 检查\n\n1. 在手机上装一遍，从头点到尾\n2. 看一眼 `release.log` 里有没有报错\n3. 旧版本升级上来，草稿还在\n\n> 有一项不确定，就先不发。\n\n---\n\n最后更新：十月中旬。\n"
 }
+
+///|
+test "reader search auto-rebuilds evicted book once on invalid_params and surfaces non-eviction errors" {
+  viewer_reset()
+  let prev_host = viewer_host()
+  let read_calls = signals::ref_new(0)
+  let search_calls : Array[(Int, String)] = []
+  let fail_mode = signals::ref_new(0)
+  set_viewer_host(ViewerHost::{
+    ..viewer_host_default(),
+    read_book: fn(text, _, done) {
+      read_calls.v += 1
+      done(Ok(ReadBook::{ id: read_calls.v * 10, text: text, wrapped: 0, chapters: [], heads: [], md: [] }))
+    },
+    search_book: fn(id, query, done) {
+      search_calls.push((id, query))
+      if fail_mode.v == 1 && id == 10 {
+        // Simulate 4th-tab LRU eviction of book id 10 -> core returns invalid_params.
+        done(Err(("invalid_params", "book gone")))
+      } else if fail_mode.v == 2 {
+        done(Err(("offline", "station offline")))
+      } else {
+        done(Ok([0]))
+      }
+    },
+  })
+  let r = reading_for("evict-test")
+  let f = blob_file(utf8_of("hello world"), "a.txt", 11.0, save=fn() { })
+  reader_load(r, f, false)
+  let book = match r.book.untracked() {
+    Some(b) => b
+    Option::None => panic("book must load")
+  }
+  if book.id != 10 { panic("expected initial book id 10") }
+
+  // 1) Eviction triggers single rebuild (id 10 -> 20) and succeeds without losing reading state.
+  fail_mode.v = 1
+  reader_search(r, book, "hello")
+  if book.id != 20 || read_calls.v != 2 {
+    panic("expected auto-rebuild to id 20, got id=\{book.id} reads=\{read_calls.v}")
+  }
+  if r.matches.untracked().length() != 1 || r.search_error.untracked() is Some(_) {
+    panic("expected 1 match and no search_error after auto-rebuild")
+  }
+
+  // 2) Non-eviction error surfaces explicit error message instead of silent "not found".
+  fail_mode.v = 2
+  reader_search(r, book, "world")
+  if r.matches.untracked().length() != 0 || r.search_error.untracked() != Some("station offline") {
+    panic("expected explicit search_error on offline refusal")
+  }
+
+  set_viewer_host(prev_host)
+  viewer_reset()
+}
+
+///|
+test "reader Markdown cross-format snippet slices visible text without raw emphasis markers" {
+  // Raw Markdown: "hello a**bc**d world" -> AST node: ["p", [[0, 7], ["b", [[9, 11]]], [13, 20]]]
+  let raw = "hello a**bc**d world"
+  let p_node : codec::Json = codec::Json::Array([
+    codec::Json::String("p"),
+    codec::Json::Array([
+      codec::Json::Array([codec::Json::Number(0.0, Option::None), codec::Json::Number(7.0, Option::None)]),
+      codec::Json::Array([
+        codec::Json::String("b"),
+        codec::Json::Array([
+          codec::Json::Array([codec::Json::Number(9.0, Option::None), codec::Json::Number(11.0, Option::None)]),
+        ]),
+      ]),
+      codec::Json::Array([codec::Json::Number(13.0, Option::None), codec::Json::Number(20.0, Option::None)]),
+    ]),
+  ])
+  let rb = ReadBook::{ id: 1, text: raw, wrapped: 0, chapters: [], heads: [], md: [p_node] }
+  let book = book_of("doc.md", rb, "UTF-8", false, true)
+  // Core `searchBook` for "abcd" returns raw offset 6 ('a' in "a**bc**d").
+  let m = TextMatch::{ chunk: 0, start: 6, length: 4 }
+  let runs = reader_snippet_for(book, m, 0xFF0000FFL)
+  let joined = collections::arr_map(runs, fn(run) { run.text }).join("")
+  if joined != "hello abcd world" {
+    panic("expected visible snippet without raw ** syntax, got: " + joined)
+  }
+  if runs.length() != 3 || runs[1].text != "abcd" {
+    panic("expected highlighted run to be 'abcd', got: " + (if runs.length() > 1 { runs[1].text } else { "" }))
+  }
+}
+
+///|
+test "markdown search counts and highlights matches inside fenced code blocks and tables" {
+  let code_blk : MdBlock = .CodeBlock("ts", "const needle = 1\nconst needle2 = 2", Option::None)
+  let table_blk : MdBlock = MdBlock::Table(MdTable::{
+    align: [.Plain, .Plain],
+    head: [[.Text("Col needle")], [.Text("Other")]],
+    rows: [[[.Text("row1")], [.Text("cell needle here")]]],
+    md: "",
+    csv: "",
+  })
+  if md_found_in_count(["needle"], code_blk) != 2 {
+    panic("md_found_in_count must count matches in CodeBlock")
+  }
+  if md_found_in_count(["needle"], table_blk) != 2 {
+    panic("md_found_in_count must count matches in Table head and rows")
+  }
+  if md_words_in(code_blk, ["needle"], Option::None) != 2 {
+    panic("md_words_in must count matches in CodeBlock")
+  }
+  if md_words_in(table_blk, ["needle"], Option::None) != 2 {
+    panic("md_words_in must count matches in Table")
+  }
+  if md_words_in(table_blk, ["needle"], Some((1, 2))) != 1 {
+    panic("md_words_in must respect table row slice")
+  }
+  if md_table_found_before(match table_blk { MdBlock::Table(t) => t; _ => panic("unreachable") }, 1, 1, ["needle"]) != 1 {
+    panic("md_table_found_before must count prior header match before body cell (1,1)")
+  }
+  // Verify rendering markdown_node with a code block and table produces runs_marks for matches.
+  let doc = "Intro needle\n\n```txt\ncode needle\n```\n\n| H |\n|---|\n| table needle |\n"
+  let md_nodes : Array[codec::Json] = [
+    codec::Json::Array([codec::Json::String("p"), codec::Json::Array([codec::Json::String("Intro needle")])]),
+    codec::Json::Array([
+      codec::Json::String("pre"),
+      codec::Json::Object(collections::ordered_map_from_array([
+        ("lang", codec::Json::String("txt")),
+        ("code", codec::Json::String("code needle")),
+      ])),
+    ]),
+    codec::Json::Array([
+      codec::Json::String("table"),
+      codec::Json::Array([
+        codec::Json::Array([codec::Json::String("tr"), codec::Json::Array([codec::Json::Array([codec::Json::String("th"), codec::Json::Array([codec::Json::String("H")])])])]),
+        codec::Json::Array([codec::Json::String("tr"), codec::Json::Array([codec::Json::Array([codec::Json::String("td"), codec::Json::Array([codec::Json::String("table needle")])])])]),
+      ]),
+    ]),
+  ]
+  let t = ui::Tester::tree(fn(root) {
+    ui::set_tree_theme(ui_theme_now)
+    markdown_node(root, fn() { doc }, nodes=fn() { md_nodes }, found=fn() { ["needle"] }, found_at=fn() { Some(1) }) |> ignore
+  }, w=640.0, h=480.0, platform=0)
+  t.draw()
+  t.draw()
+  let all_words = collections::arr_map(t.words(), fn(w) { w.0 }).join(" ")
+  if !all_words.contains("code") || !all_words.contains("table") || !all_words.contains("needle") {
+    panic("expected code block and table text to render with search highlighting, got: " + all_words)
+  }
+  let find_bg = theme().find_bg()
+  let active_bg = theme().find_active_bg()
+  let passive_rects = collections::arr_filter(t.drawn_rects(), fn(r) { r.4 == find_bg })
+  let active_rects = collections::arr_filter(t.drawn_rects(), fn(r) { r.4 == active_bg })
+  // Match 0 (Intro) = passive, Match 1 (CodeBlock) = active, Match 2 (Table) = passive.
+  if active_rects.length() < 1 || passive_rects.length() < 2 {
+    panic("expected >=1 active highlight (code block) and >=2 passive highlights (intro + table), got active=\{active_rects.length()} passive=\{passive_rects.length()}")
+  }
+}
