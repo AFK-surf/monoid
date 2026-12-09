@@ -423,8 +423,8 @@ test "parity(adb-displays): continuous socket drain handles streaming frames, de
   "    if(!fs.existsSync(process.argv[3]))return;" +
   "    clearInterval(iv);" +
   "    const chunk=Buffer.alloc(32768, 0x41);" +
-  "    for(let i=0;i<8;i++) s.write(chunk);" +
-  "    s.end(()=>fs.writeFileSync(process.argv[2],'ok'));" +
+  "    for(let i=0;i<7;i++) s.write(chunk);" +
+  "    s.write(chunk,()=>{fs.writeFileSync(process.argv[2],'ok');s.end();});" +
   "  }, 10);" +
   "  s.on('close',()=>clearInterval(iv));" +
   "});" +
