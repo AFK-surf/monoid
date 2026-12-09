@@ -3314,6 +3314,40 @@ test("chain.retire Phase 1 client reader (Refs #11352): standing outside, approv
       }
     }
   }
+  // Opus R3 P1: genesis recovery retire at depth 3 globally beats stolen D2's higher-level removal at depth 2 in BOTH orders!
+  {
+    const { PERSON_RECOVERY_GENESIS_TAG, personRecoveryGenesisDigest } = await import("../../../shared/lock.ts");
+    const mkEd = () => {
+      const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+      const hex = (publicKey.export({ format: "der", type: "spki" }) as Buffer).subarray(-32).toString("hex");
+      return {
+        hex, key: `ed25519:${hex}`,
+        sign: (e: Omit<Entry, "sig">): Entry => ({ ...e, sig: { key: `ed25519:${hex}`, alg: "Ed25519", sig: nodeSign(null, Buffer.from(signedBytes(entryHash(e as Entry))), privateKey).toString("hex") } } as Entry),
+        signTagged: (tag: string, digest: string) => nodeSign(null, Buffer.concat([Buffer.from(`${tag}\0`), Buffer.from(digest, "hex")]), privateKey).toString("hex"),
+      };
+    };
+    const d1 = mkEd(), d2 = mkEd(), d3 = mkEd(), rec = mkEd();
+    const gRec = d1.sign({
+      v: 1, ws: `person:${SUB}`, seq: 0, prev: null, at: 3000, kind: "genesis",
+      body: { sub: SUB, device: { key: d1.key, id: d1.hex, label: "d1", sign_key: d1.key }, recovery_pub: { pub: rec.key, sig: rec.signTagged(PERSON_RECOVERY_GENESIS_TAG, personRecoveryGenesisDigest(SUB, d1.key, rec.key)) } },
+    });
+    const add2 = d1.sign({ v: 1, ws: `person:${SUB}`, seq: 1, prev: entryHash(gRec), at: 3001, kind: "device", body: { key: d2.key, id: d2.hex, label: "d2", sign_key: d2.key } });
+    const add3 = d1.sign({ v: 1, ws: `person:${SUB}`, seq: 2, prev: entryHash(add2), at: 3002, kind: "device", body: { key: d3.key, id: d3.hex, label: "d3", sign_key: d3.key } });
+    const stolenRm1 = d2.sign({ v: 1, ws: `person:${SUB}`, seq: 2, prev: entryHash(add2), at: 3003, kind: "device.remove", body: { key: d1.key } });
+    const recRet = rec.sign({ v: 1, ws: `person:${SUB}`, seq: 3, prev: entryHash(add3), at: 3004, kind: "chain.retire", body: { by: "recovery" } });
+    for (const order of ["stolen-first", "retire-first"] as const) {
+      const c = cloud();
+      const list: Entry[][] = order === "stolen-first" ? [[gRec, add2, stolenRm1], [gRec, add2, add3, recRet]] : [[gRec, add2, add3, recRet], [gRec, add2, stolenRm1]];
+      const cli = device(c, "r", undefined, { stations: { read: () => Effect.succeed(list), bring: () => Effect.succeed(null), answered: () => true } });
+      try {
+        const res = await cli.runner.run(cli.lock.refresh(SUB));
+        assert.equal(res?.heardNone, true, `${order}: higher-level stolen fork overridden by genesis recovery retire`);
+        assert.equal(cli.lock.standing(SUB), "none", `${order}: retired root ignored by unpinned client`);
+      } finally {
+        cli.runner.shutdown();
+      }
+    }
+  }
   {
     const c = cloud();
     const many: Entry[][] = [];

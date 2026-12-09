@@ -221,12 +221,15 @@ function successionResult(ws: string, sub: string, logs: Folded[], base: Folded)
     }
     if (!changed) break;
   }
-  const activeComp = [...comp].filter((g) => !byGen.get(g)!.retired);
+  // Compute terminal nodes (out-degree 0) over the FULL directed component BEFORE filtering retired roots:
+  // a superseded predecessor `A` (`A -> B`) has out-degree >= 1 in `comp`, so retiring `B` MUST NEVER fall back to
+  // re-authorizing `A` (Astra R3 P1-1). Only non-superseded active terminals can win; retired terminals fail closed.
+  const fullTerms = [...comp].filter((g) => !(outEdges.get(g) ?? []).some((e) => comp.has(e.to)));
+  const activeTerms = fullTerms.filter((g) => !byGen.get(g)!.retired);
+  const pickPool = activeTerms.length > 0 ? activeTerms : (fullTerms.length === 0 ? [...comp].filter((g) => !byGen.get(g)!.retired) : []);
   let winner: Folded | null = null;
-  if (activeComp.length > 0) {
-    const activeSet = new Set(activeComp);
-    const terms = activeComp.filter((g) => !(outEdges.get(g) ?? []).some((e) => activeSet.has(e.to)));
-    const candidates = (terms.length > 0 ? terms : activeComp).map((g) => byGen.get(g)!);
+  if (pickPool.length > 0) {
+    const candidates = pickPool.map((g) => byGen.get(g)!);
     candidates.sort((a, b) => {
       const dd = (depth.get(b.genesis) ?? 0) - (depth.get(a.genesis) ?? 0);
       if (dd !== 0) return dd;
@@ -346,11 +349,10 @@ function chosen(ws: string, sub: string, logs: Folded[], vaults: Vault[] | null,
     typeof key === "string" && l.devices.some((d) => d.sign_keys.includes(key) || d.sign_key === key);
   const resolveIncumbent = (matched: Folded[]): Folded | null => {
     // Establish the incumbent trust anchor across ALL matching logs (including retired) BEFORE filtering retired,
-    // so an unrelated active chain copying a retired chain's public `sign_key` can NEVER displace the retired anchor.
+    // so an unrelated active chain copying a retired chain's public `sign_key` can NEVER displace the retired anchor,
+    // and retiring a terminal successor `B` (`A -> B`) never falls back to re-authorizing superseded `A` (Astra R3 P1-1).
     const incumbent = pickMatched(matched);
-    const advanced = advanceBySuccession(ws, sub, logs, incumbent);
-    if (advanced !== null) return advanced;
-    return incumbent.retired ? null : incumbent;
+    return advanceBySuccession(ws, sub, logs, incumbent);
   };
   for (const deletedPass of [false, true]) {
     let anyMatched = false;
@@ -371,7 +373,7 @@ function chosen(ws: string, sub: string, logs: Folded[], vaults: Vault[] | null,
     if (anyMatched) {
       if (resolvedActive.length === 0) return null;
       const picked = pickMatched(resolvedActive);
-      return advanceBySuccession(ws, sub, logs, picked) ?? picked;
+      return advanceBySuccession(ws, sub, logs, picked);
     }
   }
   let bestAt = -Infinity;
@@ -390,8 +392,13 @@ function chosen(ws: string, sub: string, logs: Folded[], vaults: Vault[] | null,
     }
   }
   if (matched.length > 0) return resolveIncumbent(matched);
-  const activeBase = newestLog(activeLogs);
-  return advanceBySuccession(ws, sub, logs, activeBase) ?? activeBase;
+  const liveCandidates: Folded[] = [];
+  for (const l of activeLogs) {
+    const adv = advanceBySuccession(ws, sub, logs, l);
+    if (adv !== null && !liveCandidates.some((c) => c.genesis === adv.genesis)) liveCandidates.push(adv);
+  }
+  if (liveCandidates.length === 0) return null;
+  return newestLog(liveCandidates);
 }
 
 function selectLogs(

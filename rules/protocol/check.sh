@@ -83,39 +83,58 @@ plantp "B confirms compared root without verifying B's approval entry on that ro
   "In(<'pdevice', pk(sa), pk(~k), pk(~w), pk(sa), sign(<'pdevice', pk(sa), pk(~k), pk(~w)>, sa)>)," "In(<'pdevice', pk(sa), pk(~k), pk(~w), pk(sa)>),"
 plantp "a station accepts a pdevice entry across roots (cross-root replay by malicious cloud)" each_key_as_its_signer_approved \
   "sign(<'pdevice', root, pkNew, wk>, s)" "sign(<'pdevice', otherRoot, pkNew, wk>, s)"
-plantp "a station accepts an unsigned device chain.retire" retire_by_device_is_authorized \
+for l in $(grep -oE '^lemma [a-z_]+' retire.spthy | cut -d' ' -f2); do
+  r=$(said retire.spthy "$l")
+  if [ "$r" = verified ]; then echo "protocol: retire: $l: verified"; else echo "protocol: retire: $l: ${r:-not ended in a minute}" >&2; bad=1; fi
+done
+plantr() { # name lemma from to
+  python3 -c "import sys;p,a,b,o=sys.argv[1:];s=open(p).read();assert s.count(a)==1,a;open(o,'w').write(s.replace(a,b))" retire.spthy "$3" "$4" "$work/r.spthy" ||
+    { echo "protocol: \"$1\" is not in retire.spthy as it was; update rules/protocol/check.sh" >&2; bad=1; return; }
+  r=$(said "$work/r.spthy" "$2")
+  if [ "$r" = falsified ]; then echo "protocol: planted, $1: $2 falsified"; else echo "protocol: planted, $1: $2 ${r:-not ended in a minute}, not falsified" >&2; bad=1; fi
+}
+plantr "a station accepts an unsigned device chain.retire" retire_by_device_is_authorized \
   "rule Station_Retires_Device:
-    [ PersonCanAdmit(st, root), !PersonOn(st, root, pk(s)),
-      In(<'pretire_dev', root, succ, pk(s), sign(<'pretire_dev', root, succ>, s)>) ]" \
+    [ PersonCanAdmit(st, root), !PersonOn(st, root, pk(d)),
+      In(<'pretire_dev', root, succ, pk(d), sign(<'pretire_dev', root, succ>, d)>) ]" \
   "rule Station_Retires_Device:
-    [ PersonCanAdmit(st, root), !PersonOn(st, root, pk(s)),
-      In(<'pretire_dev', root, succ, pk(s)>) ]"
-plantp "a station accepts a device chain.retire replayed across roots" retire_by_device_is_authorized \
+    [ PersonCanAdmit(st, root), !PersonOn(st, root, pk(d)),
+      In(<'pretire_dev', root, succ, pk(d)>) ]"
+plantr "a station accepts a device chain.retire replayed across roots" retire_by_device_is_authorized \
   "rule Station_Retires_Device:
-    [ PersonCanAdmit(st, root), !PersonOn(st, root, pk(s)),
-      In(<'pretire_dev', root, succ, pk(s), sign(<'pretire_dev', root, succ>, s)>) ]" \
+    [ PersonCanAdmit(st, root), !PersonOn(st, root, pk(d)),
+      In(<'pretire_dev', root, succ, pk(d), sign(<'pretire_dev', root, succ>, d)>) ]" \
   "rule Station_Retires_Device:
-    [ PersonCanAdmit(st, root), !PersonOn(st, root, pk(s)),
-      In(<'pretire_dev', root, succ, pk(s), sign(<'pretire_dev', otherRoot, succ>, s)>) ]"
-plantp "a station accepts an unsigned recovery chain.retire" retire_by_recovery_is_authorized \
-  "In(<'pretire_rec', root, 'acct_rec', succ, pk(rk), sign(<'pretire_rec', root, 'acct_rec', succ>, rk)>)" "In(<'pretire_rec', root, 'acct_rec', succ, pk(rk)>)"
-plantp "a station accepts a recovery chain.retire replayed across roots" retire_by_recovery_is_authorized \
-  "sign(<'pretire_rec', root, 'acct_rec', succ>, rk)" "sign(<'pretire_rec', otherRoot, 'acct_rec', succ>, rk)"
-plantp "a station pins a recovery key without checking its PoP signature" retire_recovery_was_pinned \
-  "sign(<'rec_pub', \$t, root, pk(rk)>, rk),
-          sign(<'prec_pub', root, \$t, pk(rk)>, s)>) ]" "sign(<'prec_pub', root, \$t, pk(rk)>, s)>) ]"
-plantp "a station accepts recovery chain.retire under a non-account workspace tag" retire_recovery_was_pinned \
-  "!PersonRecovery(st, root, 'acct_rec', pk(rk))," "!PersonRecovery(st, root, \$otherTag, pk(rk)),"
-plantp "a station keeps admitting devices after chain.retire" no_admit_after_retire \
+    [ PersonCanAdmit(st, root), !PersonOn(st, root, pk(d)),
+      In(<'pretire_dev', root, succ, pk(d), sign(<'pretire_dev', otherRoot, succ>, d)>) ]"
+plantr "a station accepts an unsigned recovery chain.retire" retire_by_recovery_is_authorized \
+  "rule Station_Retires_Recovery:
+    [ PersonCanAdmit(st, root), !GenesisRecovery(st, root, pk(rk)),
+      In(<'pretire_rec', root, succ, pk(rk), sign(<'pretire_rec', root, succ>, rk)>) ]" \
+  "rule Station_Retires_Recovery:
+    [ PersonCanAdmit(st, root), !GenesisRecovery(st, root, pk(rk)),
+      In(<'pretire_rec', root, succ, pk(rk)>) ]"
+plantr "a station accepts a recovery chain.retire replayed across roots" retire_by_recovery_is_authorized \
+  "rule Station_Retires_Recovery:
+    [ PersonCanAdmit(st, root), !GenesisRecovery(st, root, pk(rk)),
+      In(<'pretire_rec', root, succ, pk(rk), sign(<'pretire_rec', root, succ>, rk)>) ]" \
+  "rule Station_Retires_Recovery:
+    [ PersonCanAdmit(st, root), !GenesisRecovery(st, root, pk(rk)),
+      In(<'pretire_rec', root, succ, pk(rk), sign(<'pretire_rec', otherRoot, succ>, rk)>) ]"
+plantr "a station binds genesis recovery_pub without checking its PoP signature" retire_recovery_was_in_genesis \
+  "sign(<'rec_pop', pk(d), pk(rk)>, rk),
+          sign(<'gen_rec', pk(d), pk(rk)>, d)>) ]" \
+  "sign(<'gen_rec', pk(d), pk(rk)>, d)>) ]"
+plantr "a station keeps admitting devices after chain.retire" no_admit_after_retire \
   "rule Station_Retires_Device:
-    [ PersonCanAdmit(st, root), !PersonOn(st, root, pk(s)),
-      In(<'pretire_dev', root, succ, pk(s), sign(<'pretire_dev', root, succ>, s)>) ]
-  --[ StationRetired(st, root), StationRetiredDevice(st, root, pk(s), succ) ]->
+    [ PersonCanAdmit(st, root), !PersonOn(st, root, pk(d)),
+      In(<'pretire_dev', root, succ, pk(d), sign(<'pretire_dev', root, succ>, d)>) ]
+  --[ StationRetired(st, root), StationRetiredDevice(st, root, pk(d), succ) ]->
     [ !PersonRetired(st, root) ]" \
   "rule Station_Retires_Device:
-    [ PersonCanAdmit(st, root), !PersonOn(st, root, pk(s)),
-      In(<'pretire_dev', root, succ, pk(s), sign(<'pretire_dev', root, succ>, s)>) ]
-  --[ StationRetired(st, root), StationRetiredDevice(st, root, pk(s), succ) ]->
+    [ PersonCanAdmit(st, root), !PersonOn(st, root, pk(d)),
+      In(<'pretire_dev', root, succ, pk(d), sign(<'pretire_dev', root, succ>, d)>) ]
+  --[ StationRetired(st, root), StationRetiredDevice(st, root, pk(d), succ) ]->
     [ PersonCanAdmit(st, root), !PersonRetired(st, root) ]"
 rm -rf "$work"
 exit $bad

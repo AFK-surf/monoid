@@ -451,46 +451,53 @@ fn succession_result(
     }
     round = round + 1
   }
+  // Compute terminal nodes (out-degree 0) over the FULL directed component BEFORE filtering retired roots:
+  // a superseded predecessor `A` (`A -> B`) has out-degree >= 1 in `comp`, so retiring `B` MUST NEVER fall back to
+  // re-authorizing `A` (Astra R3 P1-1). Only non-superseded active terminals can win; retired terminals fail closed.
+  let full_terms : Array[String] = []
+  let active_terms : Array[String] = []
   let active_comp : Array[String] = []
-  let active_set : Map[String, Bool] = Map::new()
   let mut aci = 0
   while aci < n {
     let g = comp_list[aci]
-    match by_gen.get(g) {
-      Some(f) if !f.retired => {
-        active_comp.push(g)
-        active_set.set(g, true)
+    let is_active = match by_gen.get(g) {
+      Some(f) => !f.retired
+      None => false
+    }
+    if is_active {
+      active_comp.push(g)
+    }
+    let mut has_out = false
+    match out_edges.get(g) {
+      Some(es) => {
+        let mut ej = 0
+        while ej < es.length() {
+          if comp.contains(es[ej].0) {
+            has_out = true
+            break
+          }
+          ej = ej + 1
+        }
       }
-      _ => ()
+      None => ()
+    }
+    if !has_out {
+      full_terms.push(g)
+      if is_active {
+        active_terms.push(g)
+      }
     }
     aci = aci + 1
   }
+  let pick_list = if active_terms.length() > 0 {
+    active_terms
+  } else if full_terms.length() == 0 {
+    active_comp
+  } else {
+    []
+  }
   let mut winner_opt : Option[FoldedPerson] = None
-  if active_comp.length() > 0 {
-    let terms : Array[String] = []
-    let mut ti = 0
-    while ti < active_comp.length() {
-      let g = active_comp[ti]
-      let mut has_out = false
-      match out_edges.get(g) {
-        Some(es) => {
-          let mut ej = 0
-          while ej < es.length() {
-            if active_set.contains(es[ej].0) {
-              has_out = true
-              break
-            }
-            ej = ej + 1
-          }
-        }
-        None => ()
-      }
-      if !has_out {
-        terms.push(g)
-      }
-      ti = ti + 1
-    }
-    let pick_list = if terms.length() > 0 { terms } else { active_comp }
+  if pick_list.length() > 0 {
     let mut best_opt : Option[FoldedPerson] = by_gen.get(pick_list[0])
     let mut pi = 1
     while pi < pick_list.length() {
@@ -695,12 +702,10 @@ fn resolve_incumbent_person_log(
   matched : Array[FoldedPerson],
 ) -> Option[FoldedPerson] {
   // Establish the incumbent trust anchor across ALL matching logs (including retired) BEFORE filtering retired,
-  // so an unrelated active chain copying a retired chain's public `sign_key` can NEVER displace the retired anchor.
+  // so an unrelated active chain copying a retired chain's public `sign_key` can NEVER displace the retired anchor,
+  // and retiring a terminal successor `B` (`A -> B`) never falls back to re-authorizing superseded `A` (Astra R3 P1-1).
   let incumbent = pick_matched_person_log(matched)
-  match advance_by_succession(ws, sub, logs, incumbent) {
-    Some(w) => Some(w)
-    None => if incumbent.retired { None } else { Some(incumbent) }
-  }
+  advance_by_succession(ws, sub, logs, incumbent)
 }
 
 fn choose_person_log(
@@ -783,10 +788,7 @@ fn choose_person_log(
         return None
       }
       let picked = pick_matched_person_log(resolved_active)
-      return match advance_by_succession(ws, sub, logs, picked) {
-        Some(w) => Some(w)
-        None => Some(picked)
-      }
+      return advance_by_succession(ws, sub, logs, picked)
     }
     pass = pass + 1
   }
@@ -839,12 +841,33 @@ fn choose_person_log(
   if matched.length() > 0 {
     return resolve_incumbent_person_log(ws, sub, logs, matched)
   }
-  // 3. No vault/box trust anchor: pick newest active log and advance by succession.
-  let active_base = newest_person_log(active_logs)
-  match advance_by_succession(ws, sub, logs, active_base) {
-    Some(w) => Some(w)
-    None => Some(active_base)
+  // 3. No vault/box trust anchor: resolve each active log through succession (excluding superseded predecessors of retired tips) and pick newest.
+  let live_cands : Array[FoldedPerson] = []
+  let mut li = 0
+  while li < active_logs.length() {
+    match advance_by_succession(ws, sub, logs, active_logs[li]) {
+      Some(adv) => {
+        let mut seen = false
+        let mut ci = 0
+        while ci < live_cands.length() {
+          if live_cands[ci].genesis == adv.genesis {
+            seen = true
+            break
+          }
+          ci = ci + 1
+        }
+        if !seen {
+          live_cands.push(adv)
+        }
+      }
+      None => ()
+    }
+    li = li + 1
   }
+  if live_cands.length() == 0 {
+    return None
+  }
+  Some(newest_person_log(live_cands))
 }
 
 fn select_person_logs_with_all(

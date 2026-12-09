@@ -48,10 +48,8 @@ pub(all) struct Person {
   webs : Map[String, PersonWeb]
   /// Per-workspace-tag (`t`, 64-hex) immutable 24-word recovery signing key (`ed25519:...`).
   recovery_pubs : Map[String, String]
-  /// Device keys that attested each `recovery_pub` tag (`t -> [device_key, ...]`).
-  recovery_attestors : Map[String, Array[String]]
-  /// Exact device key that first pinned `t` while `devices.length() == 1` (absent if pinned on a multi-device lock).
-  recovery_sole_pinner : Map[String, String]
+  /// Immutable 24-word recovery signing key bound directly in `genesis` (`seq == 0`), authorized to sign `chain.retire { by: "recovery" }`.
+  genesis_recovery_pub : String?
   /// Per-workspace-tag (`t`, 64-hex) prior personal-lock genesis hashes cryptographically superseded by this chain.
   recovery_succeeds : Map[String, Array[PersonSucceed]]
   /// The web pages this log took off (`web.remove`) and has not put on again since, by id: a copy of one a workspace's
@@ -66,9 +64,21 @@ pub(all) struct Person {
 }
 
 let person_recovery_pub_tag : String = "stillfail-person-recovery-pub/1"
+let person_recovery_genesis_tag : String = "stillfail-person-recovery-genesis/1"
 let person_recovery_succeed_tag : String = "stillfail-person-succeed/1"
 let max_recovery_tags : Int = 64
 let max_recovery_succeeds : Int = 16
+
+fn recovery_genesis_digest(sub : String, device_key : String, pub_key : String, c : &Crypto) -> String {
+  let obj = Json::object(Map([
+    ("device", Json::string(device_key)),
+    ("pub", Json::string(pub_key)),
+    ("sub", Json::string(sub)),
+    ("v", Json::number(1.0)),
+  ]))
+  let text = @form.canonical(obj) catch { _ => "" }
+  c.sha256_hex(text)
+}
 
 fn recovery_pub_digest(sub : String, t : String, genesis : String, pub_key : String, c : &Crypto) -> String {
   let obj = Json::object(Map([
@@ -177,13 +187,9 @@ fn person_step(was : Person?, e : Json, sub : String, c : &Crypto) -> Person rai
     None => Map([])
     Some(w) => w.recovery_pubs
   }
-  let mut recovery_attestors : Map[String, Array[String]] = match was {
-    None => Map([])
-    Some(w) => w.recovery_attestors
-  }
-  let mut recovery_sole_pinner : Map[String, String] = match was {
-    None => Map([])
-    Some(w) => w.recovery_sole_pinner
+  let mut genesis_recovery_pub : String? = match was {
+    None => None
+    Some(w) => w.genesis_recovery_pub
   }
   let mut recovery_succeeds : Map[String, Array[PersonSucceed]] = match was {
     None => Map([])
@@ -205,11 +211,27 @@ fn person_step(was : Person?, e : Json, sub : String, c : &Crypto) -> Person rai
   match was {
     None => {
       guard kind == "genesis" && text_of(field(b, "sub")) == Some(sub) else { raise Refused("a lock starts with its genesis") }
-      if field(b, "recovery_pub") is Some(_) || field(b, "recovery_succeeds") is Some(_) {
-        raise Refused("recovery fields belong on a device entry after genesis")
+      if field(b, "recovery_succeeds") is Some(_) {
+        raise Refused("recovery_succeeds belongs on a device entry after genesis")
       }
       let first = person_device(field(b, "device"), c)
       guard first.key == key else { raise Refused("the genesis is signed by the device it names") }
+      if field(b, "recovery_pub") is Some(rp_v) {
+        let rp = Some(rp_v)
+        guard obj_keys(rp) is Some(rks) && keys_exact(rks, ["pub", "sig"]) && text_of(field(rp, "pub")) is Some(rpub) else {
+          raise Refused("genesis recovery_pub is {pub, sig}")
+        }
+        guard rpub.has_prefix("ed25519:") && c.valid_key_id(rpub) else {
+          raise Refused("recovery_pub.pub is an ed25519 key")
+        }
+        guard text_of(field(rp, "sig")) is Some(rsig) && is_hex_of(rsig, 128) else {
+          raise Refused("recovery_pub.sig is a 64-byte hex signature")
+        }
+        if !c.tagged_sig_valid(rpub, rsig, person_recovery_genesis_tag, recovery_genesis_digest(sub, first.key, rpub, c)) {
+          raise Refused("recovery_pub signature invalid")
+        }
+        genesis_recovery_pub = Some(rpub)
+      }
       devices[first.key] = first
     }
     Some(w) => {
@@ -247,37 +269,7 @@ fn person_step(was : Person?, e : Json, sub : String, c : &Crypto) -> Person rai
             match recovery_pubs.get(t) {
               Some(existing) => {
                 if existing != rpub {
-                  let acct_tag = c.sha256_hex("stillfail-person-recovery-account/1:" + sub)
-                  let prev_att = recovery_attestors.get(t).unwrap_or([])
-                  let mut live_prev = 0
-                  for ak in prev_att {
-                    if devices.contains(ak) {
-                      live_prev += 1
-                    }
-                  }
-                  if t == acct_tag && live_prev == 0 {
-                    // All prior attestors of the account recovery key were removed: allow live devices to re-pin cleanly.
-                    recovery_pubs = copy(recovery_pubs)
-                    recovery_pubs[t] = rpub
-                    recovery_attestors = copy(recovery_attestors)
-                    recovery_attestors[t] = [key]
-                    recovery_sole_pinner = copy(recovery_sole_pinner)
-                    if devices.length() == 1 {
-                      recovery_sole_pinner[t] = key
-                    } else {
-                      recovery_sole_pinner.remove(t)
-                    }
-                  } else {
-                    raise Refused("recovery_pub cannot be changed once set")
-                  }
-                } else {
-                  let prev_att = recovery_attestors.get(t).unwrap_or([])
-                  if !prev_att.contains(key) {
-                    let next_att = prev_att.copy()
-                    next_att.push(key)
-                    recovery_attestors = copy(recovery_attestors)
-                    recovery_attestors[t] = next_att
-                  }
+                  raise Refused("recovery_pub cannot be changed once set")
                 }
               }
               None => {
@@ -286,12 +278,6 @@ fn person_step(was : Person?, e : Json, sub : String, c : &Crypto) -> Person rai
                 }
                 recovery_pubs = copy(recovery_pubs)
                 recovery_pubs[t] = rpub
-                recovery_attestors = copy(recovery_attestors)
-                recovery_attestors[t] = [key]
-                if devices.length() == 1 {
-                  recovery_sole_pinner = copy(recovery_sole_pinner)
-                  recovery_sole_pinner[t] = key
-                }
               }
             }
           }
@@ -385,7 +371,7 @@ fn person_step(was : Person?, e : Json, sub : String, c : &Crypto) -> Person rai
             raise Refused("chain.retire body must be an object")
           }
           for k in bks {
-            if k != "by" && k != "recovery_t" && k != "successor" && k != "reason" {
+            if k != "by" && k != "successor" && k != "reason" {
               raise Refused("chain.retire has an unknown field")
             }
           }
@@ -393,9 +379,6 @@ fn person_step(was : Person?, e : Json, sub : String, c : &Crypto) -> Person rai
             raise Refused("chain.retire by must be device or recovery")
           }
           if by == "device" {
-            if bks.contains("recovery_t") {
-              raise Refused("chain.retire by device does not take recovery_t")
-            }
             guard devices.contains(key) else {
               raise Refused("not signed by a device on the lock")
             }
@@ -403,34 +386,8 @@ fn person_step(was : Person?, e : Json, sub : String, c : &Crypto) -> Person rai
               raise Refused("retire by device requires a single active device on the lock")
             }
           } else {
-            guard text_of(field(b, "recovery_t")) is Some(rt) && is_hex32(rt) else {
-              raise Refused("chain.retire by recovery requires a 32-byte hex recovery_t")
-            }
-            let acct_tag = c.sha256_hex("stillfail-person-recovery-account/1:" + sub)
-            guard rt == acct_tag else {
-              raise Refused("chain.retire recovery_t must match the account recovery tag")
-            }
-            guard recovery_pubs.get(rt) is Some(rpub) && rpub.has_prefix("ed25519:") && rpub == key else {
-              raise Refused("not signed by the pinned recovery key for recovery_t")
-            }
-            let att = recovery_attestors.get(rt).unwrap_or([])
-            let mut live_att = 0
-            for ak in att {
-              if devices.contains(ak) {
-                live_att += 1
-              }
-            }
-            let sole_live = match recovery_sole_pinner.get(rt) {
-              Some(sp) => devices.contains(sp)
-              None => false
-            }
-            let authorized = if devices.length() == 1 {
-              live_att >= 1
-            } else {
-              sole_live || live_att >= 2
-            }
-            guard authorized else {
-              raise Refused("recovery key lacks active device attestation")
+            guard genesis_recovery_pub is Some(rpub) && rpub.has_prefix("ed25519:") && rpub == key else {
+              raise Refused("not signed by the genesis recovery key")
             }
           }
           if bks.contains("successor") {
@@ -455,8 +412,8 @@ fn person_step(was : Person?, e : Json, sub : String, c : &Crypto) -> Person rai
     raise Refused("signature invalid")
   }
   match was {
-    None => { sub, genesis: hash, head: hash, seq: 0.0, devices, webs, recovery_pubs, recovery_attestors, recovery_sole_pinner, recovery_succeeds, removed_webs, retired: false, successor: None, retired_by: None }
-    Some(w) => { sub, genesis: w.genesis, head: hash, seq: w.seq + 1.0, devices, webs, recovery_pubs, recovery_attestors, recovery_sole_pinner, recovery_succeeds, removed_webs, retired, successor, retired_by }
+    None => { sub, genesis: hash, head: hash, seq: 0.0, devices, webs, recovery_pubs, genesis_recovery_pub, recovery_succeeds, removed_webs, retired: false, successor: None, retired_by: None }
+    Some(w) => { sub, genesis: w.genesis, head: hash, seq: w.seq + 1.0, devices, webs, recovery_pubs, genesis_recovery_pub, recovery_succeeds, removed_webs, retired, successor, retired_by }
   }
 }
 

@@ -756,6 +756,40 @@ test "chain.retire Phase 1 client reader (Refs #11352): standing outside, approv
   lw_must(best_w1.length() == 2, "retire-first beside winning add_d2 selects winning branch")
   let (best_w2, _) = core.personal_best([winning, retired], native_person_crypto())
   lw_must(best_w2.length() == 2, "add-first beside losing device retire selects winning branch")
+  // Opus R3 P1: genesis recovery retire at depth 3 globally beats higher-level stolen removal at depth 2 in BOTH orders!
+  let rec_seed = lw_seed(243)
+  let rec_key = ed25519_key_id(rec_seed)
+  let p_key = ed25519_key_id(pseed)
+  let gen_rec_text = match form::canonical(form::Json::Obj([
+    ("device", lw_s(p_key)), ("pub", lw_s(rec_key)), ("sub", lw_s("u-alice")), ("v", form::Json::Num(1.0)),
+  ])) { Ok(s) => s; Err(_) => panic("canon") }
+  let gen_rec_digest = (native_lock_crypto().sha256_hex)(gen_rec_text)
+  let (_, gen_rec_sig_bytes) = mesh::ed25519_sign(
+    rec_seed,
+    tagged_bytes("stillfail-person-recovery-genesis/1", base_codec::hex_decode(gen_rec_digest).unwrap_or(Bytes::new(0))),
+  )
+  let gen_rec_sig = base_codec::hex_encode(gen_rec_sig_bytes)
+  let g_rec = lw_entry(pseed, "person:u-alice", 0, None, 100.0, "genesis", form::Json::Obj([
+    ("sub", lw_s("u-alice")),
+    ("device", form::Json::Obj([("key", lw_s(p_key)), ("id", lw_s("1111111111111111111111111111111111111111111111111111111111111111")), ("label", lw_s("d1")), ("sign_key", lw_s(p_key))])),
+    ("recovery_pub", form::Json::Obj([("pub", lw_s(rec_key)), ("sig", lw_s(gen_rec_sig))])),
+  ]))
+  let grh = match lock::entry_hash(g_rec, native_lock_crypto()) { Ok(x) => x; Err(_) => panic("grh") }
+  let a2 = lw_entry(pseed, "person:u-alice", 1, Some(grh), 101.0, "device", form::Json::Obj([("key", lw_s(d2_key)), ("id", lw_s("2222222222222222222222222222222222222222222222222222222222222222")), ("label", lw_s("d2"))]))
+  let a2h = match lock::entry_hash(a2, native_lock_crypto()) { Ok(x) => x; Err(_) => panic("a2h") }
+  let d3_key = ed25519_key_id(lw_seed(244))
+  let a3 = lw_entry(pseed, "person:u-alice", 2, Some(a2h), 102.0, "device", form::Json::Obj([("key", lw_s(d3_key)), ("id", lw_s("3333333333333333333333333333333333333333333333333333333333333333")), ("label", lw_s("d3"))]))
+  let a3h = match lock::entry_hash(a3, native_lock_crypto()) { Ok(x) => x; Err(_) => panic("a3h") }
+  let stolen_rm1 = lw_entry(d2_seed, "person:u-alice", 2, Some(a2h), 103.0, "device.remove", form::Json::Obj([("key", lw_s(p_key))]))
+  let rec_ret = lw_entry(rec_seed, "person:u-alice", 3, Some(a3h), 104.0, "chain.retire", form::Json::Obj([("by", lw_s("recovery"))]))
+  let br_stolen = [g_rec, a2, stolen_rm1]
+  let br_ret = [g_rec, a2, a3, rec_ret]
+  lw_must(personal_retired_roots_of("u-alice", [br_stolen, br_ret]).contains(grh), "stolen-first: genesis recovery retire marks root retired")
+  lw_must(personal_retired_roots_of("u-alice", [br_ret, br_stolen]).contains(grh), "retire-first: genesis recovery retire marks root retired")
+  let (b_dom1, _) = core.personal_best([br_stolen, br_ret], native_person_crypto())
+  lw_must(b_dom1.length() == 0, "stolen-first: unpinned ignores root retired by higher-depth recovery")
+  let (b_dom2, _) = core.personal_best([br_ret, br_stolen], native_person_crypto())
+  lw_must(b_dom2.length() == 0, "retire-first: unpinned ignores root retired by higher-depth recovery")
   // Pinned device sees active standing while unretired, then outside + empty approvers + adb None once retired
   pl_pin(core, [g])
   lw_must(core.personal_standing() == "member", "active standing is member")

@@ -2,14 +2,10 @@
  * A person's own lock and how a workspace's lock takes it, apart from lock.spthy: put in there, it
  * left that theory's lemmas searching past their minute. The adversary holds the network (including the untrusted
  * cloud CAS coordinator for `/v1/me/personal-lock` and `person_lock.get` presence sync) and any device it takes.
- * What this theory proves under that adversary is signature origin, bound-root origin, abstract cross-root
- * `pdevice` non-replay (using the first device's public key as the symbolic `root`), and signed personal-lock
- * retirement (`chain.retire` by device or pinned account recovery key, and single-branch admission denial once a
- * station's active chain is retired). Chain `seq`/`prev`/revocation validation, single-device retirement cardinality
- * (`devices.length() == 1`), active-device recovery attestation, fork-choice weights (`by: "device"` weight 0 vs
- * `by: "recovery"` weight 2 + `preservesRevocations` irreversibility), monotonic head pinning, and kept-roots-only
- * station presence admission are NOT modeled here (they are enforced by `rules/src/lock/{person,chain}.mbt`,
- * `shared/revocations.ts`, `station/src/cloud/person-sync.ts`,
+ * What this theory proves under that adversary is signature origin, bound-root origin, and abstract cross-root
+ * `pdevice` non-replay (using the first device's public key as the symbolic `root`). Chain `seq`/`prev`/revocation
+ * validation, monotonic head pinning, and kept-roots-only station presence admission are NOT modeled here (they are
+ * enforced by `rules/src/lock/person.mbt`, `station/src/cloud/person-sync.ts`,
  * `pion/station-main/packages/station_cloud/src/person_sync.pion`, and their test suites).
  *
  * What is modelled:
@@ -127,21 +123,11 @@ rule Bind:
   --[ Binds(pk(~d), root) ]->
     [ Out(<'person', root, pk(~d), sign(<'person', root>, ~d)>) ]
 
-// A station tracks each (station, root) binding with a single linear live state token.
-restriction OnceTrack:
-    "All st root #i #j. BoundTrack(st, root) @ i & BoundTrack(st, root) @ j ==> #i = #j"
-
 // A station takes that from a device its lock has: the lock's first key is on it, there.
 rule Station_Binds:
     [ !Member(st, pk(d)), In(<'person', root, pk(d), sign(<'person', root>, d)>) ]
-  --[ Bound(st, root, pk(d)), BoundTrack(st, root) ]->
-    [ !PersonOn(st, root, root), PersonCanAdmit(st, root) ]
-
-// A station admits a device on a bound personal lock only while that root is still live (not retired).
-rule Station_Admits:
-    [ PersonCanAdmit(st, root), !PersonOn(st, root, k) ]
-  --[ Admitted(st, root, k) ]->
-    [ PersonAdmitted(st, root) ]
+  --[ Bound(st, root, pk(d)) ]->
+    [ !PersonOn(st, root, root) ]
 
 // A station goes along a bound lock's chain: a key it has on it signed the next in, and what that one signs
 // workspaces' locks with.
@@ -150,62 +136,7 @@ rule Station_Takes:
   --[ Takes(st, root, pkNew, pk(s)), Signs(st, root, pkNew, wk, pk(s)) ]->
     [ !PersonOn(st, root, pkNew) ]
 
-// A 24-word recovery signing key.
-rule Recovery_Key:
-    [ Fr(~rk) ]
-  --[ RecoveryMade(pk(~rk)), Honest(pk(~rk)) ]->
-    [ !RecoveryKey(~rk), Out(pk(~rk)) ]
-
-// A device on a lock pins a 24-word recovery key under tag $t, carrying a PoP signature from ~rk bound to (root, $t, pk(~rk)).
-rule Person_Pin_Recovery:
-    [ !OnPerson(root, ~a), !RecoveryKey(~rk) ]
-  --[ PinnedRecovery(root, $t, pk(~rk), pk(~a)) ]->
-    [ Out(<'prec_pub', root, $t, pk(~rk), pk(~a),
-           sign(<'rec_pub', $t, root, pk(~rk)>, ~rk),
-           sign(<'prec_pub', root, $t, pk(~rk)>, ~a)>) ]
-
-// A station records a recovery key pinned onto a bound personal lock after checking both signatures.
-rule Station_Pins_Recovery:
-    [ !PersonOn(st, root, pk(s)),
-      In(<'prec_pub', root, $t, pk(rk), pk(s),
-          sign(<'rec_pub', $t, root, pk(rk)>, rk),
-          sign(<'prec_pub', root, $t, pk(rk)>, s)>) ]
-  --[ StationPinnedRecovery(st, root, $t, pk(rk)) ]->
-    [ !PersonRecovery(st, root, $t, pk(rk)) ]
-
-// A device on a personal lock signs a terminal `chain.retire` entry (single-device cardinality enforced in person.mbt).
-rule Person_Retire_Device:
-    [ !OnPerson(root, ~a), In(succ) ]
-  --[ RetiredByDevice(root, pk(~a), succ) ]->
-    [ Out(<'pretire_dev', root, succ, pk(~a), sign(<'pretire_dev', root, succ>, ~a)>) ]
-
-// A 24-word recovery key signs a terminal `chain.retire` entry for a root under the account recovery tag `'acct_rec'`.
-rule Person_Retire_Recovery:
-    [ !RecoveryKey(~rk), In(root), In(succ) ]
-  --[ RetiredByRecovery(root, 'acct_rec', pk(~rk), succ) ]->
-    [ Out(<'pretire_rec', root, 'acct_rec', succ, pk(~rk), sign(<'pretire_rec', root, 'acct_rec', succ>, ~rk)>) ]
-
-// A station accepts a device-signed `chain.retire` entry for a live root, consuming the live token so no later admission occurs.
-rule Station_Retires_Device:
-    [ PersonCanAdmit(st, root), !PersonOn(st, root, pk(s)),
-      In(<'pretire_dev', root, succ, pk(s), sign(<'pretire_dev', root, succ>, s)>) ]
-  --[ StationRetired(st, root), StationRetiredDevice(st, root, pk(s), succ) ]->
-    [ !PersonRetired(st, root) ]
-
-rule Station_Retires_Device_After_Admit:
-    [ PersonAdmitted(st, root), !PersonOn(st, root, pk(s)),
-      In(<'pretire_dev', root, succ, pk(s), sign(<'pretire_dev', root, succ>, s)>) ]
-  --[ StationRetired(st, root), StationRetiredDevice(st, root, pk(s), succ) ]->
-    [ !PersonRetired(st, root) ]
-
-// A station accepts a recovery-signed `chain.retire` entry only if that recovery key was pinned under `'acct_rec'` on that root.
-rule Station_Retires_Recovery:
-    [ PersonCanAdmit(st, root), !PersonRecovery(st, root, 'acct_rec', pk(rk)),
-      In(<'pretire_rec', root, 'acct_rec', succ, pk(rk), sign(<'pretire_rec', root, 'acct_rec', succ>, rk)>) ]
-  --[ StationRetired(st, root), StationRetiredRecovery(st, root, 'acct_rec', pk(rk), succ) ]->
-    [ !PersonRetired(st, root) ]
-
-// The adversary takes a device (its personal key, base key, workspace signer, box key, or recovery key).
+// The adversary takes a device (its personal key, base key, workspace signer, or box key).
 rule Reveal:
     [ !Signer(~k) ] --[ Reveal(pk(~k)) ]-> [ Out(~k) ]
 rule Reveal_Base:
@@ -214,8 +145,6 @@ rule Reveal_Work:
     [ !WorkKey(~w) ] --[ Reveal(pk(~w)) ]-> [ Out(~w) ]
 rule Reveal_Box:
     [ !BoxPriv(~bx) ] --[ Reveal(pk(~bx)) ]-> [ Out(~bx) ]
-rule Reveal_Recovery:
-    [ !RecoveryKey(~rk) ] --[ Reveal(pk(~rk)) ]-> [ Out(~rk) ]
 
 // ── what runs at all ──
 
@@ -230,17 +159,6 @@ lemma a_tofu_flow_can_complete: exists-trace
       PinnedCompared(base, k, wk, root, ab, aw) @ j
     & not (k = root)
     & not (Ex x #r. Reveal(x) @ r)"
-
-lemma a_device_can_be_admitted_before_retire: exists-trace
-  "Ex st root d succ #i #j.
-      Admitted(st, root, d) @ i & StationRetiredDevice(st, root, d, succ) @ j & i < j
-    & not (Ex k #r. Reveal(k) @ r)"
-
-lemma a_retire_by_device_can_complete: exists-trace
-  "Ex st root d succ #i. StationRetiredDevice(st, root, d, succ) @ i & not (Ex k #r. Reveal(k) @ r)"
-
-lemma a_retire_by_recovery_can_complete: exists-trace
-  "Ex st root rk succ #i. StationRetiredRecovery(st, root, 'acct_rec', rk, succ) @ i & not (Ex k #r. Reveal(k) @ r)"
 
 // ── what holds ──
 
@@ -292,27 +210,5 @@ lemma pinned_compared_was_approved:
     | (Ex #j. Approved(root, root, k, wk) @ j & j < i)
     | (Ex #j. Said(root, root, wk) @ j & j < i & k = root)
     | (Ex #r. Reveal(root) @ r & r < i)"
-
-// A device-signed chain.retire accepted by a station for root was genuinely signed by that honest device
-// for that exact (root, succ), or that device key was revealed.
-lemma retire_by_device_is_authorized:
-  "All st root by succ #i. StationRetiredDevice(st, root, by, succ) @ i & (Ex #h. Honest(by) @ h) ==>
-      (Ex #j. RetiredByDevice(root, by, succ) @ j & j < i) | (Ex #r. Reveal(by) @ r & r < i)"
-
-// A recovery-signed chain.retire accepted by a station for (root, t, succ) was genuinely signed by that
-// honest recovery key for that exact (root, t, succ), or that recovery key was revealed.
-lemma retire_by_recovery_is_authorized:
-  "All st root t rk succ #i. StationRetiredRecovery(st, root, t, rk, succ) @ i & (Ex #h. Honest(rk) @ h) ==>
-      (Ex #j. RetiredByRecovery(root, t, rk, succ) @ j & j < i) | (Ex #r. Reveal(rk) @ r & r < i)"
-
-// A recovery-signed chain.retire accepted by a station requires that the honest recovery key was pinned onto
-// that exact (root, 'acct_rec') via a dual-signed recovery_pub proof, or that recovery key was revealed.
-lemma retire_recovery_was_pinned:
-  "All st root t rk succ #i. StationRetiredRecovery(st, root, t, rk, succ) @ i & (Ex #h. Honest(rk) @ h) ==>
-      (Ex by #j. PinnedRecovery(root, t, rk, by) @ j & j < i) | (Ex #r. Reveal(rk) @ r & r < i)"
-
-// Once a station retires a personal lock root, it never admits any device on that root afterward.
-lemma no_admit_after_retire:
-  "All st root k #i #j. StationRetired(st, root) @ i & Admitted(st, root, k) @ j ==> j < i"
 
 end

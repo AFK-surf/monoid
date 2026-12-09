@@ -712,15 +712,16 @@ test("linear_js (a chain that did not move read with its members' own logs) and 
 test("chain.retire parity: person_fold_js, person_chain_js, admit_person_js, linear_js, roster_js, state4_js", async () => {
   const { generateKeyPairSync, sign } = await import("node:crypto");
   const {
+    PERSON_RECOVERY_GENESIS_TAG,
     PERSON_RECOVERY_PUB_TAG,
     PERSON_RECOVERY_SUCCEED_TAG,
     canonical,
     endpointBytes,
     endpointProof,
     entryHash,
+    personRecoveryGenesisDigest,
     personRecoveryPubDigest,
     personRecoverySucceedDigest,
-    recoveryAccountTag,
     recoveryWsTag,
     sigValid,
     signedBytes,
@@ -756,36 +757,64 @@ test("chain.retire parity: person_fold_js, person_chain_js, admit_person_js, lin
   const d2 = mkKey();
   const d3 = mkKey();
   const rec = mkKey();
+  const rec2 = mkKey();
   const rogue = mkKey();
   const succ = "a".repeat(64);
-  const tAcct = recoveryAccountTag(sub);
   const tWs = recoveryWsTag(sub, wsId);
 
-  const gA = d1.signEntry({ v: 1, ws, seq: 0, prev: null, at: 1000, kind: "genesis", body: { sub, device: { key: d1.id, id: d1.hex, label: "D1", sign_key: d1.id } }, sig: { key: d1.id, alg: "Ed25519", sig: "" } });
-  const rootA = entryHash(gA);
-
-  // Pin account-level recovery key on A
-  const ePin = d1.signEntry({
-    v: 1, ws, seq: 1, prev: rootA, at: 1010, kind: "device",
+  // Genesis WITH immutable genesis recovery_pub (authorized for chain.retire { by: "recovery" })
+  const gA = d1.signEntry({
+    v: 1, ws, seq: 0, prev: null, at: 1000, kind: "genesis",
     body: {
-      key: d1.id, id: d1.hex, label: "D1", sign_key: d1.id,
-      recovery_pub: { t: tAcct, pub: rec.id, sig: rec.signTagged(PERSON_RECOVERY_PUB_TAG, personRecoveryPubDigest(sub, tAcct, rootA, rec.id)) },
+      sub,
+      device: { key: d1.id, id: d1.hex, label: "D1", sign_key: d1.id },
+      recovery_pub: { pub: rec.id, sig: rec.signTagged(PERSON_RECOVERY_GENESIS_TAG, personRecoveryGenesisDigest(sub, d1.id, rec.id)) },
     },
     sig: { key: d1.id, alg: "Ed25519", sig: "" },
   });
-  const hPin = entryHash(ePin);
+  const rootA = entryHash(gA);
 
-  // Add second device d2
+  // Plain genesis WITHOUT recovery_pub (cannot use chain.retire { by: "recovery" } even after per-ws recovery_pub)
+  const gPlain = d1.signEntry({
+    v: 1, ws, seq: 0, prev: null, at: 1000, kind: "genesis",
+    body: { sub, device: { key: d1.id, id: d1.hex, label: "D1", sign_key: d1.id } },
+    sig: { key: d1.id, alg: "Ed25519", sig: "" },
+  });
+  const rootPlain = entryHash(gPlain);
+
+  // Invalid genesis recovery_pub (bad sig / wrong fields / recovery_succeeds on genesis)
+  const gBadRecSig = d1.signEntry({
+    v: 1, ws, seq: 0, prev: null, at: 1000, kind: "genesis",
+    body: {
+      sub,
+      device: { key: d1.id, id: d1.hex, label: "D1", sign_key: d1.id },
+      recovery_pub: { pub: rec.id, sig: rogue.signTagged(PERSON_RECOVERY_GENESIS_TAG, personRecoveryGenesisDigest(sub, d1.id, rec.id)) },
+    },
+    sig: { key: d1.id, alg: "Ed25519", sig: "" },
+  });
+  const gBadRecSucc = d1.signEntry({
+    v: 1, ws, seq: 0, prev: null, at: 1000, kind: "genesis",
+    body: { sub, device: { key: d1.id, id: d1.hex, label: "D1", sign_key: d1.id }, recovery_succeeds: { t: tWs, roots: [] } },
+    sig: { key: d1.id, alg: "Ed25519", sig: "" },
+  });
+
+  // Add second device d2, then third device d3
   const eAddD2 = d1.signEntry({
-    v: 1, ws, seq: 2, prev: hPin, at: 1020, kind: "device",
+    v: 1, ws, seq: 1, prev: rootA, at: 1010, kind: "device",
     body: { key: d2.id, id: d2.hex, label: "D2", sign_key: d2.id },
     sig: { key: d1.id, alg: "Ed25519", sig: "" },
   });
   const hAddD2 = entryHash(eAddD2);
+  const eAddD3 = d1.signEntry({
+    v: 1, ws, seq: 2, prev: hAddD2, at: 1020, kind: "device",
+    body: { key: d3.id, id: d3.hex, label: "D3", sign_key: d3.id },
+    sig: { key: d1.id, alg: "Ed25519", sig: "" },
+  });
+  const hAddD3 = entryHash(eAddD3);
 
-  // Valid single-device retire (seq 2 after ePin, only d1 on chain)
+  // Valid single-device retire at seq 1 (only d1 on chain)
   const eRetDevOk = d1.signEntry({
-    v: 1, ws, seq: 2, prev: hPin, at: 1025, kind: "chain.retire",
+    v: 1, ws, seq: 1, prev: rootA, at: 1015, kind: "chain.retire",
     body: { by: "device", successor: succ, reason: "migrated 迁移" },
     sig: { key: d1.id, alg: "Ed25519", sig: "" },
   });
@@ -793,123 +822,92 @@ test("chain.retire parity: person_fold_js, person_chain_js, admit_person_js, lin
 
   // Multi-device retire by device (MUST FAIL: devices.length == 2)
   const eRetDevMulti = d1.signEntry({
-    v: 1, ws, seq: 3, prev: hAddD2, at: 1030, kind: "chain.retire",
+    v: 1, ws, seq: 2, prev: hAddD2, at: 1025, kind: "chain.retire",
     body: { by: "device" },
     sig: { key: d1.id, alg: "Ed25519", sig: "" },
   });
 
-  // Valid retire by recovery on multi-device chain (MUST PASS)
-  const eRetRecOk = rec.signEntry({
-    v: 1, ws, seq: 3, prev: hAddD2, at: 1035, kind: "chain.retire",
-    body: { by: "recovery", recovery_t: tAcct, successor: succ, reason: "lost device" },
+  // Valid retire by genesis recovery key on multi-device chain (at seq 3 after eAddD3, AND directly at seq 1 after gA)
+  const eRetRecAt3 = rec.signEntry({
+    v: 1, ws, seq: 3, prev: hAddD3, at: 1035, kind: "chain.retire",
+    body: { by: "recovery", successor: succ, reason: "lost device" },
+    sig: { key: rec.id, alg: "Ed25519", sig: "" },
+  });
+  const eRetRecAt1 = rec.signEntry({
+    v: 1, ws, seq: 1, prev: rootA, at: 1012, kind: "chain.retire",
+    body: { by: "recovery", successor: succ },
+    sig: { key: rec.id, alg: "Ed25519", sig: "" },
+  });
+  // Even if D2 removes D1 first, immutable genesis recovery key STILL validly retires the chain!
+  const eRemD1 = d2.signEntry({
+    v: 1, ws, seq: 2, prev: hAddD2, at: 1022, kind: "device.remove",
+    body: { key: d1.id },
+    sig: { key: d2.id, alg: "Ed25519", sig: "" },
+  });
+  const eRetRecAfterRemD1 = rec.signEntry({
+    v: 1, ws, seq: 3, prev: entryHash(eRemD1), at: 1030, kind: "chain.retire",
+    body: { by: "recovery" },
     sig: { key: rec.id, alg: "Ed25519", sig: "" },
   });
 
   // Remove d2 so only d1 remains, then device retire succeeds
   const eRemD2 = d1.signEntry({
-    v: 1, ws, seq: 3, prev: hAddD2, at: 1032, kind: "device.remove",
+    v: 1, ws, seq: 2, prev: hAddD2, at: 1022, kind: "device.remove",
     body: { key: d2.id },
     sig: { key: d1.id, alg: "Ed25519", sig: "" },
   });
-  const hRemD2 = entryHash(eRemD2);
   const eRetAfterRem = d1.signEntry({
-    v: 1, ws, seq: 4, prev: hRemD2, at: 1040, kind: "chain.retire",
+    v: 1, ws, seq: 3, prev: entryHash(eRemD2), at: 1030, kind: "chain.retire",
     body: { by: "device" },
     sig: { key: d1.id, alg: "Ed25519", sig: "" },
   });
 
-  // Invalid cases
-  const ePostRetire = d1.signEntry({ v: 1, ws, seq: 3, prev: hRetDevOk, at: 1050, kind: "device", body: { key: d3.id, id: d3.hex, label: "D3", sign_key: d3.id }, sig: { key: d1.id, alg: "Ed25519", sig: "" } });
-  const eBadUnknown = d1.signEntry({ v: 1, ws, seq: 2, prev: hPin, at: 1025, kind: "chain.retire", body: { by: "device", extra: 1 }, sig: { key: d1.id, alg: "Ed25519", sig: "" } });
-  const eDevWithRt = d1.signEntry({ v: 1, ws, seq: 2, prev: hPin, at: 1025, kind: "chain.retire", body: { by: "device", recovery_t: tAcct }, sig: { key: d1.id, alg: "Ed25519", sig: "" } });
-  const eRecNoRt = rec.signEntry({ v: 1, ws, seq: 3, prev: hAddD2, at: 1035, kind: "chain.retire", body: { by: "recovery" }, sig: { key: rec.id, alg: "Ed25519", sig: "" } });
-  const eRecWrongKey = rogue.signEntry({ v: 1, ws, seq: 3, prev: hAddD2, at: 1035, kind: "chain.retire", body: { by: "recovery", recovery_t: tAcct }, sig: { key: rogue.id, alg: "Ed25519", sig: "" } });
-  const eSelfSucc = d1.signEntry({ v: 1, ws, seq: 2, prev: hPin, at: 1025, kind: "chain.retire", body: { by: "device", successor: rootA }, sig: { key: d1.id, alg: "Ed25519", sig: "" } });
-  const eLongReason = d1.signEntry({ v: 1, ws, seq: 2, prev: hPin, at: 1025, kind: "chain.retire", body: { by: "device", reason: "x".repeat(121) }, sig: { key: d1.id, alg: "Ed25519", sig: "" } });
-  const eEmojiReasonOk = d1.signEntry({ v: 1, ws, seq: 2, prev: hPin, at: 1025, kind: "chain.retire", body: { by: "device", reason: "😀".repeat(60) }, sig: { key: d1.id, alg: "Ed25519", sig: "" } });
-  const eEmojiReasonTooLong = d1.signEntry({ v: 1, ws, seq: 2, prev: hPin, at: 1025, kind: "chain.retire", body: { by: "device", reason: "😀".repeat(61) }, sig: { key: d1.id, alg: "Ed25519", sig: "" } });
-
-  // Workspace tag MUST be rejected for chain.retire (Astra P1-1)
-  const ePinWsBad = d1.signEntry({
-    v: 1, ws, seq: 1, prev: rootA, at: 1010, kind: "device",
-    body: { key: d1.id, id: d1.hex, label: "D1", sign_key: d1.id, recovery_pub: { t: tWs, pub: rec.id, sig: rec.signTagged(PERSON_RECOVERY_PUB_TAG, personRecoveryPubDigest(sub, tWs, rootA, rec.id)) } },
+  // Plain genesis + post-genesis per-workspace recovery_pub CANNOT authorize chain.retire { by: "recovery" } (Opus R1 P0 closed at root!)
+  const ePlainPinWs = d1.signEntry({
+    v: 1, ws, seq: 1, prev: rootPlain, at: 1010, kind: "device",
+    body: { key: d1.id, id: d1.hex, label: "D1", sign_key: d1.id, recovery_pub: { t: tWs, pub: rec.id, sig: rec.signTagged(PERSON_RECOVERY_PUB_TAG, personRecoveryPubDigest(sub, tWs, rootPlain, rec.id)) } },
     sig: { key: d1.id, alg: "Ed25519", sig: "" },
   });
-  const eRetWsTag = rec.signEntry({
-    v: 1, ws, seq: 2, prev: entryHash(ePinWsBad), at: 1020, kind: "chain.retire",
-    body: { by: "recovery", recovery_t: tWs },
+  const ePlainRetRec = rec.signEntry({
+    v: 1, ws, seq: 2, prev: entryHash(ePlainPinWs), at: 1020, kind: "chain.retire",
+    body: { by: "recovery" },
     sig: { key: rec.id, alg: "Ed25519", sig: "" },
   });
-
-  // Opus P0 adversarial tests:
-  // (a) Multi-device chain without sole-pin: compromised D2 alone pins rogue recovery key -> REJECTED!
-  //     Once D1 ALSO attests the same (tAcct, rec), 2 live attestors -> ACCEPTED!
-  const eAddD2NoPin = d1.signEntry({ v: 1, ws, seq: 1, prev: rootA, at: 1010, kind: "device", body: { key: d2.id, id: d2.hex, label: "D2", sign_key: d2.id }, sig: { key: d1.id, alg: "Ed25519", sig: "" } });
-  const eD2PinEvil = d2.signEntry({
-    v: 1, ws, seq: 2, prev: entryHash(eAddD2NoPin), at: 1015, kind: "device",
-    body: { key: d2.id, id: d2.hex, label: "D2", sign_key: d2.id, recovery_pub: { t: tAcct, pub: rogue.id, sig: rogue.signTagged(PERSON_RECOVERY_PUB_TAG, personRecoveryPubDigest(sub, tAcct, rootA, rogue.id)) } },
-    sig: { key: d2.id, alg: "Ed25519", sig: "" },
-  });
-  const eEvilRet1 = rogue.signEntry({ v: 1, ws, seq: 3, prev: entryHash(eD2PinEvil), at: 1020, kind: "chain.retire", body: { by: "recovery", recovery_t: tAcct }, sig: { key: rogue.id, alg: "Ed25519", sig: "" } });
-  const eD1CoAttest = d1.signEntry({
-    v: 1, ws, seq: 3, prev: entryHash(eD2PinEvil), at: 1018, kind: "device",
-    body: { key: d1.id, id: d1.hex, label: "D1", sign_key: d1.id, recovery_pub: { t: tAcct, pub: rogue.id, sig: rogue.signTagged(PERSON_RECOVERY_PUB_TAG, personRecoveryPubDigest(sub, tAcct, rootA, rogue.id)) } },
+  // Per-workspace recovery_pub remains strictly immutable once set (Opus R3 P2-1)
+  const ePlainChangeWs = d1.signEntry({
+    v: 1, ws, seq: 2, prev: entryHash(ePlainPinWs), at: 1015, kind: "device",
+    body: { key: d1.id, id: d1.hex, label: "D1", sign_key: d1.id, recovery_pub: { t: tWs, pub: rec2.id, sig: rec2.signTagged(PERSON_RECOVERY_PUB_TAG, personRecoveryPubDigest(sub, tWs, rootPlain, rec2.id)) } },
     sig: { key: d1.id, alg: "Ed25519", sig: "" },
   });
-  const eCoAttestedRet = rogue.signEntry({ v: 1, ws, seq: 4, prev: entryHash(eD1CoAttest), at: 1022, kind: "chain.retire", body: { by: "recovery", recovery_t: tAcct }, sig: { key: rogue.id, alg: "Ed25519", sig: "" } });
 
-  // (b) Sole-device pin by D1, then add D2, then D2 removes D1 -> D1's pin has 0 live attestors -> REJECTED!
-  const eRemD1 = d2.signEntry({ v: 1, ws, seq: 3, prev: hAddD2, at: 1032, kind: "device.remove", body: { key: d1.id }, sig: { key: d2.id, alg: "Ed25519", sig: "" } });
-  const eRetAfterD1Rem = rec.signEntry({ v: 1, ws, seq: 4, prev: entryHash(eRemD1), at: 1040, kind: "chain.retire", body: { by: "recovery", recovery_t: tAcct }, sig: { key: rec.id, alg: "Ed25519", sig: "" } });
-
-  // (c) Astra P1-4: D1 sole-pins tAcct -> adds D2 -> D2 co-attests -> adds D3 -> D2 removes D1 ->
-  //     devices={D2, D3} (2 devices), sole-pinner D1 is GONE, only 1 live attestor (D2) -> MUST REJECT!
-  //     Once D3 ALSO co-attests -> 2 live attestors -> ACCEPTED!
-  const eD2AttSame = d2.signEntry({
-    v: 1, ws, seq: 3, prev: hAddD2, at: 1025, kind: "device",
-    body: { key: d2.id, id: d2.hex, label: "D2", sign_key: d2.id, recovery_pub: { t: tAcct, pub: rec.id, sig: rec.signTagged(PERSON_RECOVERY_PUB_TAG, personRecoveryPubDigest(sub, tAcct, rootA, rec.id)) } },
-    sig: { key: d2.id, alg: "Ed25519", sig: "" },
-  });
-  const eAddD3 = d2.signEntry({ v: 1, ws, seq: 4, prev: entryHash(eD2AttSame), at: 1028, kind: "device", body: { key: d3.id, id: d3.hex, label: "D3", sign_key: d3.id }, sig: { key: d2.id, alg: "Ed25519", sig: "" } });
-  const eRemD1AfterD3 = d2.signEntry({ v: 1, ws, seq: 5, prev: entryHash(eAddD3), at: 1030, kind: "device.remove", body: { key: d1.id }, sig: { key: d2.id, alg: "Ed25519", sig: "" } });
-  const eRetSoleGone1Att = rec.signEntry({ v: 1, ws, seq: 6, prev: entryHash(eRemD1AfterD3), at: 1035, kind: "chain.retire", body: { by: "recovery", recovery_t: tAcct }, sig: { key: rec.id, alg: "Ed25519", sig: "" } });
-  const eD3AttSame = d3.signEntry({
-    v: 1, ws, seq: 6, prev: entryHash(eRemD1AfterD3), at: 1033, kind: "device",
-    body: { key: d3.id, id: d3.hex, label: "D3", sign_key: d3.id, recovery_pub: { t: tAcct, pub: rec.id, sig: rec.signTagged(PERSON_RECOVERY_PUB_TAG, personRecoveryPubDigest(sub, tAcct, rootA, rec.id)) } },
-    sig: { key: d3.id, alg: "Ed25519", sig: "" },
-  });
-  const eRetSoleGone2Att = rec.signEntry({ v: 1, ws, seq: 7, prev: entryHash(eD3AttSame), at: 1036, kind: "chain.retire", body: { by: "recovery", recovery_t: tAcct }, sig: { key: rec.id, alg: "Ed25519", sig: "" } });
-
-  // (d) Opus P2-2: once ALL attestors of tAcct are removed (D1 removed), surviving D2 can re-pin tAcct to a new recovery key!
-  const rec2 = mkKey();
-  const eRepinAcct = d2.signEntry({
-    v: 1, ws, seq: 4, prev: entryHash(eRemD1), at: 1042, kind: "device",
-    body: { key: d2.id, id: d2.hex, label: "D2", sign_key: d2.id, recovery_pub: { t: tAcct, pub: rec2.id, sig: rec2.signTagged(PERSON_RECOVERY_PUB_TAG, personRecoveryPubDigest(sub, tAcct, rootA, rec2.id)) } },
-    sig: { key: d2.id, alg: "Ed25519", sig: "" },
-  });
-  const eRetAfterRepin = rec2.signEntry({ v: 1, ws, seq: 5, prev: entryHash(eRepinAcct), at: 1045, kind: "chain.retire", body: { by: "recovery", recovery_t: tAcct }, sig: { key: rec2.id, alg: "Ed25519", sig: "" } });
+  // Invalid cases
+  const ePostRetire = d1.signEntry({ v: 1, ws, seq: 2, prev: hRetDevOk, at: 1050, kind: "device", body: { key: d3.id, id: d3.hex, label: "D3", sign_key: d3.id }, sig: { key: d1.id, alg: "Ed25519", sig: "" } });
+  const eBadUnknown = d1.signEntry({ v: 1, ws, seq: 1, prev: rootA, at: 1015, kind: "chain.retire", body: { by: "device", extra: 1 }, sig: { key: d1.id, alg: "Ed25519", sig: "" } });
+  const eBadRtField = rec.signEntry({ v: 1, ws, seq: 2, prev: hAddD2, at: 1025, kind: "chain.retire", body: { by: "recovery", recovery_t: tWs }, sig: { key: rec.id, alg: "Ed25519", sig: "" } });
+  const eRecWrongKey = rogue.signEntry({ v: 1, ws, seq: 2, prev: hAddD2, at: 1025, kind: "chain.retire", body: { by: "recovery" }, sig: { key: rogue.id, alg: "Ed25519", sig: "" } });
+  const eSelfSucc = d1.signEntry({ v: 1, ws, seq: 1, prev: rootA, at: 1015, kind: "chain.retire", body: { by: "device", successor: rootA }, sig: { key: d1.id, alg: "Ed25519", sig: "" } });
+  const eLongReason = d1.signEntry({ v: 1, ws, seq: 1, prev: rootA, at: 1015, kind: "chain.retire", body: { by: "device", reason: "x".repeat(121) }, sig: { key: d1.id, alg: "Ed25519", sig: "" } });
+  const eEmojiReasonOk = d1.signEntry({ v: 1, ws, seq: 1, prev: rootA, at: 1015, kind: "chain.retire", body: { by: "device", reason: "😀".repeat(60) }, sig: { key: d1.id, alg: "Ed25519", sig: "" } });
+  const eEmojiReasonTooLong = d1.signEntry({ v: 1, ws, seq: 1, prev: rootA, at: 1015, kind: "chain.retire", body: { by: "device", reason: "😀".repeat(61) }, sig: { key: d1.id, alg: "Ed25519", sig: "" } });
 
   for (const [label, chain, expectErr] of [
-    ["single-device retire", [gA, ePin, eRetDevOk], false],
-    ["multi-device retire by device rejected", [gA, ePin, eAddD2, eRetDevMulti], true],
-    ["multi-device retire by recovery (sole-pin with live pinner) accepted", [gA, ePin, eAddD2, eRetRecOk], false],
-    ["workspace recovery_t rejected for chain.retire", [gA, ePinWsBad, eRetWsTag], true],
-    ["multi-device single-attestor recovery retire rejected (Opus P0)", [gA, eAddD2NoPin, eD2PinEvil, eEvilRet1], true],
-    ["multi-device 2-attestor recovery retire accepted", [gA, eAddD2NoPin, eD2PinEvil, eD1CoAttest, eCoAttestedRet], false],
-    ["removed sole-pinner recovery retire rejected (Opus P0)", [gA, ePin, eAddD2, eRemD1, eRetAfterD1Rem], true],
-    ["removed sole-pinner with only 1 other attestor on 2-device lock rejected (Astra P1-4)", [gA, ePin, eAddD2, eD2AttSame, eAddD3, eRemD1AfterD3, eRetSoleGone1Att], true],
-    ["removed sole-pinner with 2 live attestors accepted (Astra P1-4)", [gA, ePin, eAddD2, eD2AttSame, eAddD3, eRemD1AfterD3, eD3AttSame, eRetSoleGone2Att], false],
-    ["re-pinning account recovery_pub after all prior attestors removed succeeds (Opus P2-2)", [gA, ePin, eAddD2, eRemD1, eRepinAcct, eRetAfterRepin], false],
-    ["device retire after removing second device accepted", [gA, ePin, eAddD2, eRemD2, eRetAfterRem], false],
-    ["post-retire entry rejected", [gA, ePin, eRetDevOk, ePostRetire], true],
-    ["unknown body field rejected", [gA, ePin, eBadUnknown], true],
-    ["device retire with recovery_t rejected", [gA, ePin, eDevWithRt], true],
-    ["recovery retire without recovery_t rejected", [gA, ePin, eAddD2, eRecNoRt], true],
-    ["recovery retire signed by wrong key rejected", [gA, ePin, eAddD2, eRecWrongKey], true],
-    ["self successor rejected", [gA, ePin, eSelfSucc], true],
-    ["reason > 120 UTF-16 units rejected", [gA, ePin, eLongReason], true],
-    ["60 emoji = 120 UTF-16 units accepted", [gA, ePin, eEmojiReasonOk], false],
-    ["61 emoji = 122 UTF-16 units rejected", [gA, ePin, eEmojiReasonTooLong], true],
+    ["single-device retire", [gA, eRetDevOk], false],
+    ["multi-device retire by device rejected", [gA, eAddD2, eRetDevMulti], true],
+    ["multi-device retire by genesis recovery key accepted", [gA, eAddD2, eAddD3, eRetRecAt3], false],
+    ["genesis recovery key still retires after stolen D2 removes D1", [gA, eAddD2, eRemD1, eRetRecAfterRemD1], false],
+    ["plain genesis without recovery_pub rejects recovery retire", [gPlain, ePlainPinWs, ePlainRetRec], true],
+    ["per-workspace recovery_pub remains strictly immutable", [gPlain, ePlainPinWs, ePlainChangeWs], true],
+    ["genesis recovery_pub bad PoP signature rejected", [gBadRecSig], true],
+    ["genesis with recovery_succeeds rejected", [gBadRecSucc], true],
+    ["device retire after removing second device accepted", [gA, eAddD2, eRemD2, eRetAfterRem], false],
+    ["post-retire entry rejected", [gA, eRetDevOk, ePostRetire], true],
+    ["unknown body field rejected", [gA, eBadUnknown], true],
+    ["unknown recovery_t field rejected", [gA, eAddD2, eBadRtField], true],
+    ["recovery retire signed by wrong key rejected", [gA, eAddD2, eRecWrongKey], true],
+    ["self successor rejected", [gA, eSelfSucc], true],
+    ["reason > 120 UTF-16 units rejected", [gA, eLongReason], true],
+    ["60 emoji = 120 UTF-16 units accepted", [gA, eEmojiReasonOk], false],
+    ["61 emoji = 122 UTF-16 units rejected", [gA, eEmojiReasonTooLong], true],
   ]) {
     const mbOut = mbRules.person_fold_js(chain, sub, realCrypto);
     const piOut = pionRules.person_fold_js(chain, sub, realCrypto);
@@ -918,31 +916,51 @@ test("chain.retire parity: person_fold_js, person_chain_js, admit_person_js, lin
     else assert.ok(!("error" in mbOut), `${label} must pass: ${JSON.stringify(mbOut)}`);
   }
 
-  // Non-retired omits retired/retired_by/successor
+  // Non-retired omits retired/retired_by/successor; genesis_recovery_pub exposed only when present
+  const plainFold = mbRules.person_fold_js([gPlain], sub, realCrypto);
+  assert.equal("genesis_recovery_pub" in plainFold, false);
   const activeFold = mbRules.person_fold_js([gA], sub, realCrypto);
+  assert.equal(activeFold.genesis_recovery_pub, rec.id);
   assert.equal("retired" in activeFold, false);
   assert.equal("retired_by" in activeFold, false);
   assert.equal("successor" in activeFold, false);
-  const retFold = mbRules.person_fold_js([gA, ePin, eRetDevOk], sub, realCrypto);
+  const retFold = mbRules.person_fold_js([gA, eRetDevOk], sub, realCrypto);
   assert.equal(retFold.retired, true);
   assert.equal(retFold.retired_by, "device");
   assert.equal(retFold.successor, succ);
   assert.equal(retFold.devices.length, 1);
 
-  // Fork choice weights:
-  // 1) At hPin: device add (weight 1) beats device retire (weight 0)
-  const mbFork1 = mbRules.person_chain_js([gA, ePin, eRetDevOk, eAddD2], rootA, realCrypto);
-  const piFork1 = pionRules.person_chain_js([gA, ePin, eRetDevOk, eAddD2], rootA, realCrypto);
+  // Fork choice & global recovery dominance:
+  // 1) At rootA: device add (weight 1) beats device retire (weight 0)
+  const mbFork1 = mbRules.person_chain_js([gA, eRetDevOk, eAddD2], rootA, realCrypto);
+  const piFork1 = pionRules.person_chain_js([gA, eRetDevOk, eAddD2], rootA, realCrypto);
   assert.deepEqual(piFork1, mbFork1, "fork1 parity");
-  assert.deepEqual(mbFork1.at, [0, 1, 3], "device add beats device retire");
+  assert.deepEqual(mbFork1.at, [0, 2], "device add beats device retire");
 
-  // 2) At hAddD2: recovery retire (weight 2, removal=true) beats concurrent device/removal entries (Opus P1-A)
-  const mbFork2 = mbRules.person_chain_js([gA, ePin, eAddD2, eRemD2, eRetRecOk], rootA, realCrypto);
-  const piFork2 = pionRules.person_chain_js([gA, ePin, eAddD2, eRemD2, eRetRecOk], rootA, realCrypto);
-  assert.deepEqual(piFork2, mbFork2, "fork2 parity");
-  assert.deepEqual(mbFork2.at, [0, 1, 2, 4], "recovery retire beats concurrent sibling entry at same parent");
+  // 2) Opus R3 P1: stolen D2 forks ONE LEVEL HIGHER at eAddD2 (remove D1) while recovery retires at eAddD3 ->
+  //    global recovery dominance selects [gA, eAddD2, eAddD3, eRetRecAt3] in BOTH arrival orders!
+  for (const [label, list, want] of [
+    ["retire-first", [gA, eAddD2, eAddD3, eRetRecAt3, eRemD1], [0, 1, 2, 3]],
+    ["stolen-first", [gA, eAddD2, eRemD1, eAddD3, eRetRecAt3], [0, 1, 3, 4]],
+  ]) {
+    const mbDom = mbRules.person_chain_js(list, rootA, realCrypto);
+    const piDom = pionRules.person_chain_js(list, rootA, realCrypto);
+    assert.deepEqual(piDom, mbDom, `higher-level dominance parity (${label})`);
+    assert.deepEqual(mbDom.at, want, `recovery retire globally beats higher-level stolen removal (${label})`);
+  }
 
-  // 3) admit_person_js refuses retired chain
+  // 3) Multiple valid recovery retires converge deterministically to smallest (seq, hash) in BOTH orders
+  for (const [label, list, want] of [
+    ["shorter-first", [gA, eRetRecAt1, eAddD2, eAddD3, eRetRecAt3], [0, 1]],
+    ["longer-first", [gA, eAddD2, eAddD3, eRetRecAt3, eRetRecAt1], [0, 4]],
+  ]) {
+    const mbTie = mbRules.person_chain_js(list, rootA, realCrypto);
+    const piTie = pionRules.person_chain_js(list, rootA, realCrypto);
+    assert.deepEqual(piTie, mbTie, `multi-recovery tie-break parity (${label})`);
+    assert.deepEqual(mbTie.at, want, `shorter recovery retire wins deterministically (${label})`);
+  }
+
+  // 4) admit_person_js refuses retired chain
   const wsGen = d1.signEntry({
     v: 1, ws: wsId, seq: 0, prev: null, at: 1000, kind: "genesis",
     body: {
@@ -964,12 +982,12 @@ test("chain.retire parity: person_fold_js, person_chain_js, admit_person_js, lin
   assert.ok(!("error" in wsFoldMb), `wsFoldMb error: ${JSON.stringify(wsFoldMb)}`);
   assert.ok(!("error" in wsFoldPi), `wsFoldPi error: ${JSON.stringify(wsFoldPi)}`);
   const proof = d1.signEndpoint(wsId, "ep1");
-  const admMb = mbRules.admit_person_js(wsFoldMb.rules, { sub, endpoint: "ep1", base: d1.hex, proof }, [gA, ePin, eRetDevOk], realCrypto);
-  const admPi = pionRules.admit_person_js(wsFoldPi.rules, { sub, endpoint: "ep1", base: d1.hex, proof }, [gA, ePin, eRetDevOk], realCrypto);
+  const admMb = mbRules.admit_person_js(wsFoldMb.rules, { sub, endpoint: "ep1", base: d1.hex, proof }, [gA, eRetDevOk], realCrypto);
+  const admPi = pionRules.admit_person_js(wsFoldPi.rules, { sub, endpoint: "ep1", base: d1.hex, proof }, [gA, eRetDevOk], realCrypto);
   assert.deepEqual(admPi, admMb, "admit_person_js parity on retired chain");
   assert.equal(admMb.refusal, "this personal lock has been retired");
 
-  // 4) linear_js: retired bound lock emits 0 devices & not in needs; device retire w/ successor preserves historical rebind while recovery retire blocks rebind without 24-word succeeds
+  // 5) linear_js: retired bound lock emits 0 devices & not in needs; device retire w/ successor preserves historical rebind while recovery retire blocks rebind without 24-word succeeds
   const gB = d3.signEntry({ v: 1, ws, seq: 0, prev: null, at: 2000, kind: "genesis", body: { sub, device: { key: d3.id, id: d3.hex, label: "D3", sign_key: d3.id } }, sig: { key: d3.id, alg: "Ed25519", sig: "" } });
   const rootB = entryHash(gB);
   const ePinWs = d1.signEntry({
@@ -977,13 +995,8 @@ test("chain.retire parity: person_fold_js, person_chain_js, admit_person_js, lin
     body: { key: d1.id, id: d1.hex, label: "D1", sign_key: d1.id, recovery_pub: { t: tWs, pub: rec.id, sig: rec.signTagged(PERSON_RECOVERY_PUB_TAG, personRecoveryPubDigest(sub, tWs, rootA, rec.id)) } },
     sig: { key: d1.id, alg: "Ed25519", sig: "" },
   });
-  const ePinAcct2 = d1.signEntry({
-    v: 1, ws, seq: 2, prev: entryHash(ePinWs), at: 1015, kind: "device",
-    body: { key: d1.id, id: d1.hex, label: "D1", sign_key: d1.id, recovery_pub: { t: tAcct, pub: rec.id, sig: rec.signTagged(PERSON_RECOVERY_PUB_TAG, personRecoveryPubDigest(sub, tAcct, rootA, rec.id)) } },
-    sig: { key: d1.id, alg: "Ed25519", sig: "" },
-  });
-  const eRetDevToB = d1.signEntry({ v: 1, ws, seq: 3, prev: entryHash(ePinAcct2), at: 1020, kind: "chain.retire", body: { by: "device", successor: rootB }, sig: { key: d1.id, alg: "Ed25519", sig: "" } });
-  const eRetRecToB = rec.signEntry({ v: 1, ws, seq: 3, prev: entryHash(ePinAcct2), at: 1020, kind: "chain.retire", body: { by: "recovery", recovery_t: tAcct, successor: rootB }, sig: { key: rec.id, alg: "Ed25519", sig: "" } });
+  const eRetDevToB = d1.signEntry({ v: 1, ws, seq: 2, prev: entryHash(ePinWs), at: 1020, kind: "chain.retire", body: { by: "device", successor: rootB }, sig: { key: d1.id, alg: "Ed25519", sig: "" } });
+  const eRetRecToB = rec.signEntry({ v: 1, ws, seq: 2, prev: entryHash(ePinWs), at: 1020, kind: "chain.retire", body: { by: "recovery", successor: rootB }, sig: { key: rec.id, alg: "Ed25519", sig: "" } });
   const eBRecSucceeds = d3.signEntry({
     v: 1, ws, seq: 1, prev: rootB, at: 2010, kind: "device",
     body: {
@@ -998,40 +1011,40 @@ test("chain.retire parity: person_fold_js, person_chain_js, admit_person_js, lin
   const wsRebindPi = pionRules.fold_held_js([wsGen, wsBind, wsRebind], null, realCrypto);
 
   // Retired bound lock without rebind -> 0 devices, empty needs
-  const linRetMb = mbRules.linear_js(wsFoldMb.rules, [wsGen, wsBind], [[gA, ePinWs, ePinAcct2, eRetDevToB]], 2050, realCrypto);
-  const linRetPi = pionRules.linear_js(wsFoldPi.rules, [wsGen, wsBind], [[gA, ePinWs, ePinAcct2, eRetDevToB]], 2050, realCrypto);
+  const linRetMb = mbRules.linear_js(wsFoldMb.rules, [wsGen, wsBind], [[gA, ePinWs, eRetDevToB]], 2050, realCrypto);
+  const linRetPi = pionRules.linear_js(wsFoldPi.rules, [wsGen, wsBind], [[gA, ePinWs, eRetDevToB]], 2050, realCrypto);
   assert.deepEqual(stripHandles(linRetPi), stripHandles(linRetMb));
   assert.equal(linRetMb.state.devices.length, 0);
   assert.deepEqual(linRetMb.needs, []);
 
   // Rebind A -> B after device retire with successor=B -> succeeds (emits D3)
-  const linDevSuccMb = mbRules.linear_js(wsRebindMb.rules, [wsGen, wsBind, wsRebind], [[gA, ePinWs, ePinAcct2, eRetDevToB], [gB]], 2050, realCrypto);
-  const linDevSuccPi = pionRules.linear_js(wsRebindPi.rules, [wsGen, wsBind, wsRebind], [[gA, ePinWs, ePinAcct2, eRetDevToB], [gB]], 2050, realCrypto);
+  const linDevSuccMb = mbRules.linear_js(wsRebindMb.rules, [wsGen, wsBind, wsRebind], [[gA, ePinWs, eRetDevToB], [gB]], 2050, realCrypto);
+  const linDevSuccPi = pionRules.linear_js(wsRebindPi.rules, [wsGen, wsBind, wsRebind], [[gA, ePinWs, eRetDevToB], [gB]], 2050, realCrypto);
   assert.deepEqual(stripHandles(linDevSuccPi), stripHandles(linDevSuccMb));
   assert.equal(linDevSuccMb.state.devices.length, 1);
   assert.equal(linDevSuccMb.state.devices[0][0], d3.hex);
 
   // Rebind A -> B after recovery retire WITHOUT 24-word recovery_succeeds on B -> stays on retired A (0 devices)
-  const linRecNoSuccMb = mbRules.linear_js(wsRebindMb.rules, [wsGen, wsBind, wsRebind], [[gA, ePinWs, ePinAcct2, eRetRecToB], [gB]], 2050, realCrypto);
-  const linRecNoSuccPi = pionRules.linear_js(wsRebindPi.rules, [wsGen, wsBind, wsRebind], [[gA, ePinWs, ePinAcct2, eRetRecToB], [gB]], 2050, realCrypto);
+  const linRecNoSuccMb = mbRules.linear_js(wsRebindMb.rules, [wsGen, wsBind, wsRebind], [[gA, ePinWs, eRetRecToB], [gB]], 2050, realCrypto);
+  const linRecNoSuccPi = pionRules.linear_js(wsRebindPi.rules, [wsGen, wsBind, wsRebind], [[gA, ePinWs, eRetRecToB], [gB]], 2050, realCrypto);
   assert.deepEqual(stripHandles(linRecNoSuccPi), stripHandles(linRecNoSuccMb));
   assert.equal(linRecNoSuccMb.state.devices.length, 0);
 
   // Rebind A -> B after recovery retire WITH 24-word recovery_succeeds on B -> succeeds (emits D3)
-  const linRecSuccMb = mbRules.linear_js(wsRebindMb.rules, [wsGen, wsBind, wsRebind], [[gA, ePinWs, ePinAcct2, eRetRecToB], [gB, eBRecSucceeds]], 2050, realCrypto);
-  const linRecSuccPi = pionRules.linear_js(wsRebindPi.rules, [wsGen, wsBind, wsRebind], [[gA, ePinWs, ePinAcct2, eRetRecToB], [gB, eBRecSucceeds]], 2050, realCrypto);
+  const linRecSuccMb = mbRules.linear_js(wsRebindMb.rules, [wsGen, wsBind, wsRebind], [[gA, ePinWs, eRetRecToB], [gB, eBRecSucceeds]], 2050, realCrypto);
+  const linRecSuccPi = pionRules.linear_js(wsRebindPi.rules, [wsGen, wsBind, wsRebind], [[gA, ePinWs, eRetRecToB], [gB, eBRecSucceeds]], 2050, realCrypto);
   assert.deepEqual(stripHandles(linRecSuccPi), stripHandles(linRecSuccMb));
   assert.equal(linRecSuccMb.state.devices.length, 1);
   assert.equal(linRecSuccMb.state.devices[0][0], d3.hex);
 
-  // 5) roster_js & state4_js on retired root: rooted stays true, member keys == [], 0 devices emitted
-  const rosMb = mbRules.roster_js(wsId, rootA, [[gA, ePinWs, ePinAcct2, eRetDevToB]], [], [], realCrypto);
-  const rosPi = pionRules.roster_js(wsId, rootA, [[gA, ePinWs, ePinAcct2, eRetDevToB]], [], [], realCrypto);
+  // 6) roster_js & state4_js on retired root: rooted stays true, member keys == [], 0 devices emitted
+  const rosMb = mbRules.roster_js(wsId, rootA, [[gA, ePinWs, eRetDevToB]], [], [], realCrypto);
+  const rosPi = pionRules.roster_js(wsId, rootA, [[gA, ePinWs, eRetDevToB]], [], [], realCrypto);
   assert.deepEqual(rosPi, rosMb, "roster_js parity on retired root");
   assert.equal(rosMb.rooted, true);
   assert.deepEqual(rosMb.members[0].keys, []);
-  const s4Mb = mbRules.state4_js(wsId, rootA, [[gA, ePinWs, ePinAcct2, eRetDevToB]], [], 2050, realCrypto);
-  const s4Pi = pionRules.state4_js(wsId, rootA, [[gA, ePinWs, ePinAcct2, eRetDevToB]], [], 2050, realCrypto);
+  const s4Mb = mbRules.state4_js(wsId, rootA, [[gA, ePinWs, eRetDevToB]], [], 2050, realCrypto);
+  const s4Pi = pionRules.state4_js(wsId, rootA, [[gA, ePinWs, eRetDevToB]], [], 2050, realCrypto);
   assert.deepEqual(stripHandles(s4Pi), stripHandles(s4Mb), "state4_js parity on retired root");
   assert.equal(s4Mb.state.devices.length, 0);
   assert.ok(canonical({ a: 1 }) === '{"a":1}');

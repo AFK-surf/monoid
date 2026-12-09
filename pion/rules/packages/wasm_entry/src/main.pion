@@ -609,6 +609,10 @@ fn person_json(p : lock::Person) -> form::Json {
     ("devices", form::Json::Arr(j_devs)),
     ("webs", form::Json::Arr(j_webs)),
   ]
+  match p.genesis_recovery_pub {
+    Some(rpub) => out.push(("genesis_recovery_pub", form::Json::Str(rpub)))
+    None => ()
+  }
   if p.recovery_pubs.length() > 0 {
     let rps : Array[(String, form::Json)] = []
     let entries = p.recovery_pubs.entries()
