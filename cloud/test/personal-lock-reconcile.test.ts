@@ -194,22 +194,40 @@ test("every web page the kept chain says taken off stays said so: a branch that 
   assert.equal(preservesRevocations([...kept, again], [g, addB, removeB], hashOf), true);
 });
 
-test("nothing taken off comes back by two changes of branch: a branch that drops a removal is refused, so the next one is held to it still; the person putting the device on again later goes on", () => {
-  const a = key(), b = key(), c = key();
+test("nothing taken off comes back by two changes of branch: a device on before the fork stays off as each branch must remove it, one put on after the fork never wins there again; the person putting it on again goes on", () => {
+  const a = key(), b = key(), d = key(), e = key();
   const g = entry(a, 0, null, "genesis", { sub: SUB, device: device(a, "aa".repeat(32)) });
   const addB = entry(a, 1, hashOf(g), "device", device(b, "bb".repeat(32)));
-  const removeB = entry(a, 2, hashOf(addB), "device.remove", { key: b.id });
-  const c0 = [g, addB, removeB];
-  const addC = entry(a, 1, hashOf(g), "device", device(c, "cc".repeat(32)));
-  const c1 = [g, addC];
-  assert.equal(preservesRevocations(c0, c1, hashOf), false, "the first step drops b's removal");
-  assert.throws(() => coordinatePersonal(SUB, { entries: c0, strict: true }, [addC], { cas: true, reconcile: true }), (e: unknown) => e instanceof PersonalLockRefused && e.status === 409);
-  // so the chain kept is still c0, and the second step is held to it
-  const evil = entry(b, 2, hashOf(addB), "device.remove", { key: c.id });
-  assert.equal(preservesRevocations(c0, [g, addB, evil], hashOf), false, "the second step from what is kept");
-  assert.throws(() => coordinatePersonal(SUB, { entries: c0, strict: true }, [evil], { cas: true, reconcile: true }), (e: unknown) => e instanceof PersonalLockRefused && e.status === 409);
+  // b on before the fork: [g, addB, addD, removeB]
+  const addD = entry(a, 2, hashOf(addB), "device", device(d, "dd".repeat(32)));
+  const removeB = entry(a, 3, hashOf(addD), "device.remove", { key: b.id });
+  const c0 = [g, addB, addD, removeB];
+  const dropped = [g, addB, addD, entry(a, 3, hashOf(addD), "device", device(e, "ee".repeat(32)))];
+  assert.equal(preservesRevocations(c0, dropped, hashOf), false, "a branch keeping b on is refused at the first step");
+  const removeB1 = entry(a, 2, hashOf(addB), "device.remove", { key: b.id });
+  const c1 = [g, addB, removeB1, entry(a, 3, hashOf(removeB1), "device", device(d, "dd".repeat(32)))];
+  assert.equal(preservesRevocations(c0, c1, hashOf), true, "a branch removing b too may be taken");
+  const evil = entry(b, 2, hashOf(addB), "device", device(e, "ee".repeat(32)));
+  assert.equal(preservesRevocations(c1, [g, addB, evil], hashOf), false, "the second step, from the chain taken, still holds b off");
+  assert.throws(() => coordinatePersonal(SUB, { entries: c1, strict: true }, [evil], { cas: true, reconcile: true }), (x: unknown) => x instanceof PersonalLockRefused && x.status === 409);
+  // b put on and taken off after the fork: the branch that beat it at g keeps beating it, whatever b signs after
+  let tries = 0;
+  for (;;) {
+    const c = key(), bb = key();
+    const addB2 = entry(a, 1, hashOf(g), "device", device(bb, "bb".repeat(32)));
+    const removeB2 = entry(a, 2, hashOf(addB2), "device.remove", { key: bb.id });
+    const addC = entry(a, 1, hashOf(g), "device", device(c, "cc".repeat(32)));
+    tries++;
+    if (personChain([g, addB2, removeB2, addC], hashOf(g)).hashes.at(-1) !== hashOf(addC)) continue;
+    assert.equal(preservesRevocations([g, addB2, removeB2], [g, addC], hashOf), true, "the first step: b is on neither");
+    const evil2 = entry(bb, 2, hashOf(addB2), "device", device(e, "ee".repeat(32)));
+    const more = entry(bb, 3, hashOf(evil2), "device", device(key(), "ff".repeat(32)));
+    assert.equal(personChain([g, addC, addB2, evil2, more], hashOf(g)).hashes.at(-1), hashOf(addC), "the second step loses at g");
+    break;
+  }
+  assert.ok(tries < 100);
   // the person puts b on again on the chain itself: linear, as ever
-  const back = entry(a, 3, hashOf(removeB), "device", device(b, "bb".repeat(32)));
+  const back = entry(a, 4, hashOf(removeB), "device", device(b, "bb".repeat(32)));
   assert.equal(preservesRevocations(c0, [...c0, back], hashOf), true);
-  assert.equal(coordinatePersonal(SUB, { entries: c0, strict: true }, [back], { cas: true }).entries.length, 4);
+  assert.equal(coordinatePersonal(SUB, { entries: c0, strict: true }, [back], { cas: true }).entries.length, 5);
 });

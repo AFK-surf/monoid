@@ -346,12 +346,14 @@ test("a cloud answer whose branch a device taken off signed from before its remo
 });
 
 
-test("the pinned chain never goes by two steps to a branch without a removal it made (shared/revocations.ts, as `#chosen` reads it)", () => {
+test("the pinned chain never goes to a branch keeping on a device it took off before the fork, nor by two steps (shared/revocations.ts, as `#chosen` reads it)", () => {
   const g = signed([], "a", "genesis", { sub: SUB, device: { key: `ed25519:${hex(ed25519.getPublicKey(new Uint8Array(32).fill(97)))}`, id: "61".repeat(32), label: "a" } });
   const addB = signed([g], "a", "device", other("22"));
-  const removeB = signed([g, addB], "a", "device.remove", { key: other("22").key });
-  const addC = signed([g], "a", "device", other("33"));
-  const c0 = [g, addB, removeB];
-  assert.equal(preservesRevocations(c0, [g, addC], entryHash), false);
+  const addD = signed([g, addB], "a", "device", other("44"));
+  const removeB = signed([g, addB, addD], "a", "device.remove", { key: other("22").key });
+  const c0 = [g, addB, addD, removeB];
+  assert.equal(preservesRevocations(c0, [g, addB, addD, signed([g, addB, addD], "a", "device", other("33"))], entryHash), false);
+  const c1 = [g, addB, signed([g, addB], "a", "device.remove", { key: other("22").key })];
+  assert.equal(preservesRevocations(c0, c1, entryHash), true);
   assert.equal(preservesRevocations(c0, [...c0, signed(c0, "a", "device", other("22"))], entryHash), true);
 });

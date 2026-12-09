@@ -290,24 +290,27 @@ test("a cloud branch dropping a web page's `web.remove` (the workspace's project
   assert.deepEqual(keptOf(s, h(g)), kept.map(h), "still the chain saying the page taken off");
 });
 
-test("nothing taken off comes back by two changes of branch: the first, dropping a removal, refused; the station still held to it at the second, also after a restart", async () => {
-  const a = ed(), b = ed(), c = ed();
+test("nothing taken off comes back by two changes of branch: a branch that also removes b is taken, and after a restart the next one, signed by b, is refused", async () => {
+  const a = ed(), b = ed(), d = ed();
   const g = entry(0, null, "genesis", { sub: SUB, device: dev(a) }, a);
   const addB = entry(1, h(g), "device", dev(b), a);
-  const removeB = entry(2, h(addB), "device.remove", { key: b.id }, a);
-  const c0 = [g, addB, removeB];
-  const addC = entry(1, h(g), "device", dev(c), a);
-  const evil = entry(2, h(addB), "device.remove", { key: c.id }, b);
+  const addD = entry(2, h(addB), "device", dev(d), a);
+  const removeB = entry(3, h(addD), "device.remove", { key: b.id }, a);
+  const c0 = [g, addB, addD, removeB];
+  const removeB1 = entry(2, h(addB), "device.remove", { key: b.id }, a);
+  const c1 = [g, addB, removeB1];
   const s = station();
   const chains = personChainsOf(s);
   chains.take(h(g), SUB, c0, WS, true);
   await chains.written();
-  await wire(s).reply(addC, [g, addC], h(g));
+  await wire(s).reply(removeB1, c1, h(g));
   await chains.durableWritten();
-  assert.deepEqual(keptOf(s, h(g)), c0.map(h), "the first step refused");
+  assert.deepEqual(keptOf(s, h(g)), c1.map(h), "the first step: a branch removing b too, taken");
   const again = new Cloud(s.data!, false);
+  assert.deepEqual(keptOf(again, h(g)), c1.map(h), "read back after a restart");
+  const evil = entry(2, h(addB), "device.remove", { key: a.id }, b);
   await wire(again).reply(evil, [g, addB, evil], h(g));
   await personChainsOf(again).durableWritten();
-  assert.deepEqual(keptOf(again, h(g)), c0.map(h), "the second, read back after a restart, refused too");
+  assert.deepEqual(keptOf(again, h(g)), c1.map(h), "the second, signed by b, refused");
   again.close();
 });
