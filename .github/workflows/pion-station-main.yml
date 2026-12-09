@@ -875,7 +875,7 @@ jobs:
           wait "$p_core" || { cat "$RUNNER_TEMP/core-station.tap"; exit 1; }
           at "core and station ended"
           # (each case ran: a core it could not build, a relay or a host not found skips them, never a green)
-          grep -Fx '# pass 3' "$RUNNER_TEMP/core-station.tap" || { cat "$RUNNER_TEMP/core-station.tap"; exit 1; }
+          grep -Fx '# pass 4' "$RUNNER_TEMP/core-station.tap" || { cat "$RUNNER_TEMP/core-station.tap"; exit 1; }
           grep -Fx '# fail 0' "$RUNNER_TEMP/core-station.tap"
           grep -Fx '# skipped 0' "$RUNNER_TEMP/core-station.tap"
       - if: always() && !cancelled()

@@ -1,0 +1,24 @@
+import "base_codec"
+
+// The `session` event members' streams are told of each session that changed, its summary as `GET /sessions/:key`
+// answers it (`station/src/api/events.ts` `flush`: `readers.read("summary", { key }, "zh", TOLD)`, then
+// `emit("session", summary, { sees: { session: key } }, "session\0" + key)`). Without it a chat a device opened while a
+// turn ran kept that turn running there after it ended: nothing told the device it had (tests/e2e/core-station.test.ts).
+// Read on the actor, in the order the store said the sessions changed, so a later summary is never told before an
+// earlier one; only while someone follows the stream.
+fn MemberEvents::tell_sessions(self : MemberEvents, keys : Array[String]) -> Unit {
+  if keys.length() == 0 || !self.followed() {
+    return
+  }
+  for key in keys {
+    let rep = answer_read_at(self.db, self.data, self.shared.names, "zh", "summary", [("key", base_codec::json_str(key))], events_now())
+    // (a session gone meanwhile is told by its `session-removed`, never by a refused read)
+    if rep.status != 200 {
+      continue
+    }
+    match base_codec::json_parse(rep.body) {
+      Ok(summary) => self.tell("session", summary, base_codec::json_obj([("sees", base_codec::json_obj([("session", base_codec::json_str(key))]))]), Some("session\u{0}" + key))
+      Err(_) => ()
+    }
+  }
+}

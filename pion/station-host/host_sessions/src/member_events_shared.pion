@@ -705,6 +705,7 @@ fn MemberEvents::changed(self : MemberEvents, rows : Array[base_codec::Json]) ->
       _ => ()
     }
   }
+  self.tell_sessions(sessions)
   if (whole || sessions.length() > 0 || threads.length() > 0) && (self.shared.told.is_some() || self.shared.reading) {
     self.queue_shared_dirty(sessions, threads, whole)
   }
