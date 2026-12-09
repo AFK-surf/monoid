@@ -229,7 +229,7 @@ export class Account extends DurableObject<Env> {
   appendPersonalLock(
     sub: string,
     entries: unknown,
-    opts?: { cas?: boolean; replace?: string; root?: string },
+    opts?: { cas?: boolean; replace?: string; root?: string; reconcile?: boolean },
   ):
     | { head: LockHead | null; entries: PersonalEntry[]; changed: boolean; replacedRoot?: true }
     | { refused: string; status: number; current?: { head: LockHead | null; entries: PersonalEntry[] } } {

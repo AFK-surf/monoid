@@ -216,6 +216,9 @@ async function jsonBody(request: Request, maximum?: number): Promise<Record<stri
 const MARK_BODY = ICON_URL_CHARS + 8192;
 /** Maximum JSON body size for lock chain writes (POST /v1/me/personal-lock and POST /v1/workspaces/:id/lock). */
 const LOCK_BODY = 256 * 1024;
+/** A person's own lock written whole in one write, its `MAX_ENTRIES` of entries at most (a `reconcile` of a long branch
+ * never in parts: personal-lock.ts `tryReconcile`), within what the Account DO keeps under one key. */
+const PERSONAL_LOCK_BODY = 2 * 1024 * 1024;
 const LOCK_WRITE_ROUTE = /^\/v1\/(me\/personal-lock|workspaces\/[^/]+\/lock)$/;
 
 export async function api(request: Request, env: Env, url: URL, ctx?: Pick<ExecutionContext, "waitUntil">): Promise<Response | null> {
@@ -465,7 +468,9 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
     const maxBody =
       (method === "PATCH" && path.startsWith("/v1/workspaces/")) || path === "/v1/me/picture"
         ? MARK_BODY
-        : method === "POST" && LOCK_WRITE_ROUTE.test(path)
+        : method === "POST" && path === "/v1/me/personal-lock"
+          ? PERSONAL_LOCK_BODY
+          : method === "POST" && LOCK_WRITE_ROUTE.test(path)
           ? LOCK_BODY
           : method === "PUT" && path.endsWith("/l4es") ? 8192 : undefined;
     input = await body(request, maxBody);
@@ -524,7 +529,7 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
       const lock = env.ACCOUNTS.getByName(sub);
       const replace = typeof input.replace === "string" ? input.replace : undefined;
       const root = typeof input.root === "string" ? input.root : undefined;
-      const said = await lock.appendPersonalLock(sub, input.entries, { cas: input.cas === true, replace, root });
+      const said = await lock.appendPersonalLock(sub, input.entries, { cas: input.cas === true, replace, root, reconcile: input.reconcile === true });
       if ("refused" in said) {
         return said.current
           ? reply({ error: said.refused, head: said.current.head, entries: said.current.entries }, said.status)

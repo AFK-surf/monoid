@@ -318,15 +318,17 @@ fn take_person_chain(
   let had_aside = person_aside_for(store.person_chains_aside, genesis)
   let expected_ws = "person:" + sub
   let (line, stop_opt) = if keep { (valid, None) } else { person_on_head(had_active, had_aside, valid) }
+  // (never over to a branch reviving what the chain gone by took off: `person_took_keeping`)
+  let was = station_cloud::Kept::{ entries: had_active, aside: had_aside }
   let took = match station_cloud::keep_entries(
-    station_cloud::Kept::{ entries: had_active, aside: had_aside },
+    was,
     line,
     fn(all : Array[form::Json]) -> Result[lock::Chain, lock::LockError] { lock::person_chain(all, genesis, c) },
     pre_fn=Some(fn(e : form::Json) -> Option[String] {
       if station_cloud::entry_ws(e) != expected_ws { Some("an entry of another lock") } else { None }
     }),
   ) {
-    Ok(t) => t
+    Ok(t) => station_cloud::person_took_keeping(was, t)
     Err(e) => return Err((409, e))
   }
   let off_all : Array[station_cloud::OffChain] = []
@@ -533,15 +535,17 @@ fn pin_moved_lock_in_store(
     for kv in cand_chains { if kv.0 == genesis { had_active = kv.1; break } }
     let had_aside = person_aside_for(cand_aside, genesis)
     let expected_ws = "person:" + psub
+    // (never over to a branch reviving what the chain gone by took off: `person_took_keeping`)
+    let was = station_cloud::Kept::{ entries: had_active, aside: had_aside }
     let took = match station_cloud::keep_entries(
-      station_cloud::Kept::{ entries: had_active, aside: had_aside },
+      was,
       log_entries,
       fn(all : Array[form::Json]) -> Result[lock::Chain, lock::LockError] { lock::person_chain(all, genesis, c) },
       pre_fn=Some(fn(e : form::Json) -> Option[String] {
         if station_cloud::entry_ws(e) != expected_ws { Some("an entry of another lock") } else { None }
       }),
     ) {
-      Ok(t) => t
+      Ok(t) => station_cloud::person_took_keeping(was, t)
       Err(e) => return Err((409, e))
     }
     let chosen = took.kept.entries
