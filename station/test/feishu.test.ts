@@ -48,9 +48,29 @@ test("messages: mentions as names and whether the bot was among them, rich text 
   const ev = (message: Json, sender: Json = { sender_type: "user", sender_id: { open_id: "ou_ada" } }) => ({ sender, message: { message_id: "om_1", chat_id: "oc_g", chat_type: "group", ...message } });
   const mention = [{ key: "@_user_1", id: { open_id: "ou_bot" }, name: "Bot" }];
   const m = messageOf(ev({ message_type: "text", content: JSON.stringify({ text: "@_user_1 看下这个" }), mentions: mention }), "ou_bot")!;
-  assert.deepEqual([m.text, m.addressed, m.fresh, m.topic], ["@Bot 看下这个", true, false, null]);
+  assert.deepEqual([m.text, m.addressed, m.fresh, m.topic, m.fromBot], ["@Bot 看下这个", true, false, null, false]);
+  const bothMentions = [
+    { key: "@_user_1", id: { open_id: "ou_bot" }, name: "Bot" },
+    { key: "@_user_2", id: { open_id: "ou_peer" }, name: "PeerBot" },
+  ];
+  const withPeer = messageOf(ev({ message_type: "text", content: JSON.stringify({ text: "@_user_1 找 @_user_2 看看" }), mentions: bothMentions }), "ou_bot")!;
+  assert.deepEqual([withPeer.text, withPeer.addressed], ["@Bot 找 @PeerBot (<at id=ou_peer></at>) 看看", true]);
   assert.equal(messageOf(ev({ message_type: "text", content: JSON.stringify({ text: "随便聊" }) }), "ou_bot")!.addressed, false);
-  assert.equal(messageOf(ev({ message_type: "text", content: "{}" }, { sender_type: "app", sender_id: { open_id: "ou_bot" } }), "ou_bot"), null, "an app's own");
+  assert.equal(messageOf(ev({ message_type: "text", content: "{}" }, { sender_type: "app", sender_id: { open_id: "ou_bot" } }), "ou_bot", "cli_mine"), null, "an app's own by open_id");
+  assert.equal(messageOf(ev({ message_type: "text", content: "{}" }, { sender_type: "app", sender_id: { app_id: "cli_mine" } }), "ou_bot", "cli_mine"), null, "an app's own by app_id");
+  assert.equal(messageOf(ev({ message_type: "text", content: "{}" }, { sender_type: "app", sender_id: { open_id: "ou_peer" } }), "", ""), null, "fail closed when own identity unknown");
+  const fromPeer = messageOf(
+    ev({ message_type: "text", content: JSON.stringify({ text: "@_user_1 /new" }), mentions: mention }, { sender_type: "app", sender_id: { open_id: "ou_peer", app_id: "cli_peer" } }),
+    "ou_bot",
+    "cli_mine",
+  )!;
+  assert.deepEqual([fromPeer.user, fromPeer.text, fromPeer.addressed, fromPeer.fresh, fromPeer.fromBot], ["ou_peer", "@Bot /new", true, false, true]);
+  const fromPeerAppOnly = messageOf(
+    ev({ message_type: "text", content: JSON.stringify({ text: "@_user_1 hi" }), mentions: mention }, { sender_type: "app", sender_id: { app_id: "cli_peer" } }),
+    "ou_bot",
+    "cli_mine",
+  )!;
+  assert.deepEqual([fromPeerAppOnly.user, fromPeerAppOnly.addressed, fromPeerAppOnly.fromBot], ["cli_peer", true, true]);
   const post = messageOf(
     ev({ message_type: "post", content: JSON.stringify({ title: "标题", content: [[{ tag: "text", text: "粗", style: ["bold"] }, { tag: "a", text: "链接", href: "https://x.test" }], [{ tag: "img", image_key: "img_k" }], [{ tag: "code_block", language: "TS", text: "let a = 1\n" }]] }) }),
     "ou_bot",
@@ -107,6 +127,8 @@ test("registration: the link carries what the app is to get; asked until its id 
     assert.equal(url.searchParams.get("user_code"), "AB");
     assert.equal(url.searchParams.get("name"), "Codex 机器人");
     assert.deepEqual(JSON.parse(gunzipSync(Buffer.from(url.searchParams.get("addons")!, "base64url")).toString()), ADDONS);
+    assert.ok(ADDONS.scopes.tenant.includes("im:message.group_at_msg.include_bot:readonly"));
+    assert.ok(ADDONS.scopes.tenant.includes("im:message.group_msg.include_bot:read"));
     assert.equal((await encodeAddons({ a: 1 })).includes("="), false);
     await t.adjust(5000);
     await settle();
@@ -214,6 +236,28 @@ test("surface: the first @ begins the chat's conversation, the rest of the chat 
     r.fake.message({ id: "om_x", chat: "oc_other", text: "闲聊" });
     await r.fake.until("heard", () => r.events.length === 5);
     assert.equal(r.threads.current("fs", "oc_other"), null);
+    // Peer bot @mention is accepted with fromBot: true; own app echo is still dropped.
+    r.fake.event("im.message.receive_v1", {
+      sender: { sender_id: { open_id: "ou_peer", app_id: "cli_peer" }, sender_type: "app", tenant_key: "tk1" },
+      message: {
+        message_id: "om_peer_bot",
+        chat_id: "oc_g",
+        chat_type: "group",
+        message_type: "text",
+        content: JSON.stringify({ text: "@_user_1 你好" }),
+        mentions: [{ key: "@_user_1", id: { open_id: "ou_bot" }, name: "Codex 机器人" }],
+      },
+    });
+    r.fake.event("im.message.receive_v1", {
+      sender: { sender_id: { app_id: "cli_test" }, sender_type: "app", tenant_key: "tk1" },
+      message: { message_id: "om_own_echo", chat_id: "oc_g", chat_type: "group", message_type: "text", content: JSON.stringify({ text: "own" }) },
+    });
+    await r.fake.until("peer bot heard", () => r.events.length === 6);
+    const peerEv = r.events[5]!;
+    assert.equal(peerEv.type, "message");
+    if (peerEv.type === "message") {
+      assert.deepEqual([peerEv.message.ts, peerEv.message.user, peerEv.message.addressed, peerEv.message.fromBot], ["om_peer_bot", "ou_peer", true, true]);
+    }
   } finally {
     await r.close();
   }
