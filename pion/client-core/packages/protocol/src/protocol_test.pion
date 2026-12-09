@@ -523,3 +523,21 @@ test "protocol: passwords is a workspace's topic, sensitive, as `protocol.ts` an
     base_codec::JsonParseResult::Err(_) => panic("json")
   }
 }
+
+test "protocol: json_equal handles same-order fast path, reordered keys, duplicate keys, and numeric zero" {
+  let a = base_codec::json_obj([("x", base_codec::json_int(1)), ("y", base_codec::json_str("ok")), ("z", base_codec::json_arr([base_codec::json_bool(true), base_codec::Json::Null]))])
+  let same = base_codec::json_obj([("x", base_codec::json_int(1)), ("y", base_codec::json_str("ok")), ("z", base_codec::json_arr([base_codec::json_bool(true), base_codec::Json::Null]))])
+  let reordered = base_codec::json_obj([("z", base_codec::json_arr([base_codec::json_bool(true), base_codec::Json::Null])), ("x", base_codec::json_int(1)), ("y", base_codec::json_str("ok"))])
+  let diff = base_codec::json_obj([("x", base_codec::json_int(2)), ("y", base_codec::json_str("ok")), ("z", base_codec::json_arr([base_codec::json_bool(true), base_codec::Json::Null]))])
+  let dup_a = base_codec::json_obj([("a", base_codec::json_int(1)), ("a", base_codec::json_int(1))])
+  let dup_b = base_codec::json_obj([("a", base_codec::json_int(1)), ("b", base_codec::json_int(2))])
+  let neg_zero = base_codec::Json::Num(-0.0, "-0")
+  let pos_zero = base_codec::Json::Num(0.0, "0")
+  protocol_must(json_equal(a, a), "physical identity")
+  protocol_must(json_equal(a, same), "same key order")
+  protocol_must(json_equal(a, reordered), "reordered keys")
+  protocol_must(!json_equal(a, diff), "different value")
+  protocol_must(!json_equal(dup_a, dup_b), "duplicate key cannot match missing key")
+  protocol_must(!json_equal(dup_b, dup_a), "missing key symmetric")
+  protocol_must(json_equal(neg_zero, pos_zero), "-0.0 equals 0.0")
+}

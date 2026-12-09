@@ -223,7 +223,7 @@ fn ClientCore::evaluate_station_topic(self : ClientCore, id : Int64, topic : pro
       // (its overview's words of the moment it was first decorated in this minute, while it is the same: `views.ts`
       // `#stationShownOf`'s `full`, through `present.ts` `made`)
       let overview_clock = match input.overview {
-        Some(o) => Some(self.made_clock("overview", address, base_codec::json_stringify(o)))
+        Some(o) => Some(self.made_clock_json("overview", address, o))
         None => None
       }
       Some(protocol::CoreEvent::Value(id, present::station_page_view(input, self.station_clock(), overview_clock~), None))
@@ -270,7 +270,7 @@ fn ClientCore::evaluate_station_part_topic(self : ClientCore, id : Int64, topic 
               // `#stationShownOf`'s `profile` through `present.ts` `made`)
               let (shown, c) = match self.overview_profiled(s.address) {
                 Some(p) => {
-                  let c = self.made_clock("overview.profiled", s.address, base_codec::json_stringify(p))
+                  let c = self.made_clock_json("overview.profiled", s.address, p)
                   (self.profiled_overview_shown(s.address, p, c), c)
                 }
                 None => (base_codec::Json::Null, self.station_clock())
@@ -300,7 +300,7 @@ fn ClientCore::evaluate_station_part_topic(self : ClientCore, id : Int64, topic 
           ("overview", [])
         }
         let c = match overview {
-          Some(o) => self.made_clock(kind, s.address, overview_made_of(o, fields))
+          Some(o) => self.made_clock_json(kind, s.address, overview_made_of_json(o, fields))
           None => self.station_clock()
         }
         Some(protocol::CoreEvent::Value(id, present::station_part(overview, s.address, part, c, settings_only=fit == Some(true)), None))

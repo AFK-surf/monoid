@@ -513,7 +513,7 @@ fn ClientCore::evaluate_profiles_topic(self : ClientCore, id : Int64, topic : pr
     if offered_raw.length() == 0 {
       continue
     }
-    let made = self.made_clock("offered", s.station, self.profiled_made_of(s.station))
+    let made = self.made_clock_json("offered", s.station, self.overview_profiled_or_null(s.station))
     let offered : Array[base_codec::Json] = []
     for login in offered_raw {
       let shaped = present::as_shaped("MachineLogin", present::present_times(login, made))

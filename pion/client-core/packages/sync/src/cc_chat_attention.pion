@@ -5,6 +5,7 @@
 
 import "base_codec"
 import "present"
+import "protocol"
 
 /// What a page asked of its agent's attention (by the agent's key): of its station's overview (`part`, `overview` with its profile), the
 /// agent its row lists (`raw`) and its connect.
@@ -16,13 +17,59 @@ pub struct AttentionAsked {
   part : base_codec::Json
 }
 
-/// What a chat's page `v` is made of beyond its agents' attention, as text.
-fn chat_page_made_of(v : base_codec::Json) -> String {
-  let agents : Array[base_codec::Json] = []
-  for a in present::cj_arr(v, "agents") {
-    agents.push(present::cj_without(a, "attention"))
+/// Whether two `Json` objects are structurally equal when ignoring key `skip` (zero allocation, exact semantics).
+fn json_obj_equal_ignoring(a : base_codec::Json, b : base_codec::Json, skip : String) -> Bool {
+  if physical_equal(a, b) { return true }
+  match (a, b) {
+    (base_codec::Json::Obj(af), base_codec::Json::Obj(bf)) => {
+      let mut a_count = 0
+      let mut same_order = true
+      let mut bi = 0
+      for i in 0..<af.length() {
+        let (k, av) = af[i]
+        if k == skip { continue }
+        a_count += 1
+        while bi < bf.length() && bf[bi].0 == skip { bi += 1 }
+        if same_order && bi < bf.length() && bf[bi].0 == k {
+          if !protocol::json_equal(av, bf[bi].1) { return false }
+          bi += 1
+        } else {
+          same_order = false
+          match base_codec::json_obj_get(bf, k) {
+            Some(bv) => if !protocol::json_equal(av, bv) { return false }
+            None => return false
+          }
+        }
+      }
+      if same_order {
+        while bi < bf.length() && bf[bi].0 == skip { bi += 1 }
+        return bi == bf.length()
+      }
+      let mut b_count = 0
+      for i in 0..<bf.length() {
+        let k = bf[i].0
+        if k == skip { continue }
+        b_count += 1
+        if base_codec::json_obj_get(af, k).is_none() { return false }
+      }
+      a_count == b_count
+    }
+    _ => protocol::json_equal(a, b)
   }
-  base_codec::json_stringify(present::cj_with(v, "agents", base_codec::json_arr(agents)))
+}
+
+/// Whether two chat pages are equal beyond each agent's `attention` (exact structural counterpart of stripping
+/// `attention` from `agents` and comparing full `json_stringify`, with zero cloning or serialization).
+fn chat_page_equal_ignoring_attention(a : base_codec::Json, b : base_codec::Json) -> Bool {
+  if physical_equal(a, b) { return true }
+  if !json_obj_equal_ignoring(a, b, "agents") { return false }
+  let aa = present::cj_arr(a, "agents")
+  let ba = present::cj_arr(b, "agents")
+  if aa.length() != ba.length() { return false }
+  for i in 0..<aa.length() {
+    if !json_obj_equal_ignoring(aa[i], ba[i], "attention") { return false }
+  }
+  true
 }
 
 /// `v` as `topic`'s page has it: where it is made of something else than when its subscription last made it (not for the
@@ -30,9 +77,9 @@ fn chat_page_made_of(v : base_codec::Json) -> String {
 fn ClientCore::chat_attention_again(self : ClientCore, topic : protocol::Topic, v : base_codec::Json, asked : Map[String, AttentionAsked], host : TopicHost) -> base_codec::Json {
   if asked.length() == 0 { return v }
   let key = "chat.page\u{1}" + protocol::topic_key(topic)
-  let of = chat_page_made_of(v)
+  let of = MadeOf::ChatPage(v)
   let again = match self.made.entries.get(key) {
-    Some(e) => e.of != of && !self.minute_clock.remaking
+    Some(e) => !made_of_equal(e.of, of) && !self.minute_clock.remaking
     None => false
   }
   self.made.keep(key, MadeEntry::{ of, holds: "", at: host.now_ms, ticks: false })
@@ -46,8 +93,8 @@ fn ClientCore::chat_attention_again(self : ClientCore, topic : protocol::Topic, 
         let parts = present::chat_agent_overview_parts(ask.overview, ask.raw, ask.connect, c, profile_by_id=Some(self.chat_profile_reader(ask.station, ask.part)), attention_now=Some(host.now_ms))
         let attention = base_codec::json_obj_get(parts, "attention").unwrap_or(base_codec::json_arr([]))
         let made_key = ask.station + "\u{1}" + present::cj_text(ask.raw, "key").unwrap_or("")
-        self.attention_made.set(made_key, (base_codec::json_stringify(ask.raw) + "\u{1}" + base_codec::json_stringify(ask.overview), host.now_ms))
-        if base_codec::json_stringify(attention) != base_codec::json_stringify(present::cj_at(a, "attention")) {
+        self.attention_made.set(made_key, (AttentionOf::Pair(ask.raw, ask.overview), host.now_ms))
+        if !protocol::json_equal(attention, present::cj_at(a, "attention")) {
           changed = true
           agents.push(present::cj_with(a, "attention", attention))
           continue

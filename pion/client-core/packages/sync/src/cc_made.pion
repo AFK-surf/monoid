@@ -6,10 +6,29 @@
 // first made in this minute, of what it is made of now; of now in another minute, offset or language, or as what it is
 // made of changes.
 
+/// What an entry in `MadeKept` is made of: plain text, a `Json` value compared structurally (avoiding full-page
+/// `json_stringify`), or a chat page compared structurally while ignoring each agent's `attention`.
+enum MadeOf {
+  Str(String)
+  Json(base_codec::Json)
+  ChatPage(base_codec::Json)
+  Pick(String, base_codec::Json)
+}
+
+fn made_of_equal(a : MadeOf, b : MadeOf) -> Bool {
+  match (a, b) {
+    (MadeOf::Str(x), MadeOf::Str(y)) => x == y
+    (MadeOf::Json(x), MadeOf::Json(y)) => protocol::json_equal(x, y)
+    (MadeOf::ChatPage(x), MadeOf::ChatPage(y)) => chat_page_equal_ignoring_attention(x, y)
+    (MadeOf::Pick(sx, vx), MadeOf::Pick(sy, vy)) => sx == sy && protocol::json_equal(vx, vy)
+    _ => false
+  }
+}
+
 /// What was made under one name: of what (`of`), for what its words hold for (`holds`), and when (`at`); `ticks` where
 /// they hold for the minute.
 struct MadeEntry {
-  of : String
+  of : MadeOf
   holds : String
   at : Int64
   ticks : Bool
@@ -81,10 +100,10 @@ fn made_holds(now : Int64, ticks : Bool, offset_min : Int, lang : String) -> Str
 }
 
 /// When the entry `at` was made, where it holds (`holds`) of the same (`of`); else none, `of` kept as made `now`.
-fn MadeKept::made(self : MadeKept, at : String, of : String, holds : String, ticks : Bool, now : Int64) -> Int64 {
+fn MadeKept::made(self : MadeKept, at : String, of : MadeOf, holds : String, ticks : Bool, now : Int64) -> Int64 {
   if ticks { self.minute_at(now / 60000L) }
   match self.entries.get(at) {
-    Some(e) => if e.holds == holds && e.of == of { return e.at }
+    Some(e) => if e.holds == holds && made_of_equal(e.of, of) { return e.at }
     None => ()
   }
   self.keep(at, MadeEntry::{ of, holds, at: now, ticks })
@@ -94,13 +113,25 @@ fn MadeKept::made(self : MadeKept, at : String, of : String, holds : String, tic
 /// `made`: when what `kind` makes for `key` of `of` (what it is made of, as text) is made for, as asked at `now`:
 /// the moment it was first made in this minute where it is made of the same, else `now` (kept as made then).
 pub fn ClientCore::made_now(self : ClientCore, kind : String, key : String, of : String, now : Int64) -> Int64 {
-  self.made.made(kind + "\u{1}" + key, of, made_holds(now, true, self.utc_offset_min, self.lang), true, now)
+  self.made.made(kind + "\u{1}" + key, MadeOf::Str(of), made_holds(now, true, self.utc_offset_min, self.lang), true, now)
+}
+
+/// Structural `Json` counterpart of `made_now` (exact `protocol::json_equal` with `physical_equal` short-circuit,
+/// avoiding full-page `json_stringify`).
+pub fn ClientCore::made_now_json(self : ClientCore, kind : String, key : String, of : base_codec::Json, now : Int64) -> Int64 {
+  self.made.made(kind + "\u{1}" + key, MadeOf::Json(of), made_holds(now, true, self.utc_offset_min, self.lang), true, now)
 }
 
 /// The clock what `kind` makes for `key` of `of` is made for (`made_now`).
 pub fn ClientCore::made_clock(self : ClientCore, kind : String, key : String, of : String) -> present::PresentClock {
   let c = self.station_clock()
   present::PresentClock::{ ..c, now: self.made_now(kind, key, of, c.now) }
+}
+
+/// Structural `Json` counterpart of `made_clock`.
+pub fn ClientCore::made_clock_json(self : ClientCore, kind : String, key : String, of : base_codec::Json) -> present::PresentClock {
+  let c = self.station_clock()
+  present::PresentClock::{ ..c, now: self.made_now_json(kind, key, of, c.now) }
 }
 
 /// A topic's value as it goes out (`output.ts` `kept`), `make` of a clock: made for the clock it was made for last,
@@ -122,22 +153,22 @@ pub fn ClientCore::made_value(
   if ticks { self.made.minute_at(c.now / 60000L) }
   match self.made.entries.get(at) {
     Some(e) if !again && e.holds == holds && e.at != c.now => {
-      let again = make(present::PresentClock::{ ..c, now: e.at })
-      if base_codec::json_stringify(again) == e.of { return again }
+      let again_v = make(present::PresentClock::{ ..c, now: e.at })
+      if made_of_equal(e.of, MadeOf::Json(again_v)) { return again_v }
     }
     _ => ()
   }
   let v = make(c)
   self.made.entries.remove(at)
-  let _ = self.made.made(at, base_codec::json_stringify(v), holds, ticks, c.now)
+  let _ = self.made.made(at, MadeOf::Json(v), holds, ticks, c.now)
   v
 }
 
-/// What a station's overview's part is made of, as text: the fields of it its decoration reads (`data.ts`
+/// What a station's overview's part is made of, as structural `Json`: the fields of it its decoration reads (`data.ts`
 /// `overviewProfiled`, `overviewSettings`: the parts `views.ts` `#stationShownOf` decorates apart), all where none are
 /// named.
-pub fn overview_made_of(overview : base_codec::Json, fields : Array[String]) -> String {
-  if fields.length() == 0 { return base_codec::json_stringify(overview) }
+pub fn overview_made_of_json(overview : base_codec::Json, fields : Array[String]) -> base_codec::Json {
+  if fields.length() == 0 { return overview }
   let out : Array[(String, base_codec::Json)] = []
   for f in fields {
     match present::cj_get(overview, f) {
@@ -145,7 +176,12 @@ pub fn overview_made_of(overview : base_codec::Json, fields : Array[String]) -> 
       None => ()
     }
   }
-  base_codec::json_stringify(base_codec::json_obj(out))
+  base_codec::json_obj(out)
+}
+
+/// Text form of `overview_made_of_json` (kept for callers assembling composite string keys).
+pub fn overview_made_of(overview : base_codec::Json, fields : Array[String]) -> String {
+  base_codec::json_stringify(overview_made_of_json(overview, fields))
 }
 
 /// What a station's accounts are made of, as text: its overview's profiled part as kept beside it (`data.ts`

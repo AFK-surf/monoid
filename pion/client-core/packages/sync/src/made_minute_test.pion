@@ -288,8 +288,8 @@ test "a workspace dropped lets go of what was made for its clocks, its agents' a
   let mine = ch_st("st1")
   let other = "01BX5ZZKBKACTAV9WEVGEMMVRZ/st9"
   let _ = core.made_now("card", mine + "\u{1}k", "of", MM_MINUTE)
-  core.attention_made.set(mine + "\u{1}s-1", ("raw", MM_MINUTE))
-  core.attention_made.set(other + "\u{1}s-2", ("raw", MM_MINUTE))
+  core.attention_made.set(mine + "\u{1}s-1", (AttentionOf::Text("raw"), MM_MINUTE))
+  core.attention_made.set(other + "\u{1}s-2", (AttentionOf::Text("raw"), MM_MINUTE))
   core.chat_rows_moved.set(mine, 3L)
   core.chat_rows_moved.set(other, 4L)
   core.frame_touched.threads.set(frame_thread_key(mine, 1), true)
@@ -315,11 +315,60 @@ test "the core stopped or the account gone lets go of its chats' tellings and th
 test "what is made is kept to `MADE_MOST`, a chat page's attention among it" {
   let core = ch_core(effect::Runtime::new(), ChStation::new())
   for i in 0..<MADE_MOST {
-    core.made.keep("k" + i.to_string(), MadeEntry::{ of: "", holds: "", at: 0L, ticks: false })
+    core.made.keep("k" + i.to_string(), MadeEntry::{ of: MadeOf::Str(""), holds: "", at: 0L, ticks: false })
   }
   mm_must(core.made.entries.length() == MADE_MOST, "full")
-  core.made.keep("k0", MadeEntry::{ of: "again", holds: "", at: 0L, ticks: false })
+  core.made.keep("k0", MadeEntry::{ of: MadeOf::Str("again"), holds: "", at: 0L, ticks: false })
   mm_must(core.made.entries.length() == MADE_MOST, "one kept again is no more")
-  core.made.keep("past", MadeEntry::{ of: "", holds: "", at: 0L, ticks: false })
+  core.made.keep("past", MadeEntry::{ of: MadeOf::Str(""), holds: "", at: 0L, ticks: false })
   mm_must(core.made.entries.length() == 1, "past it all let go of first")
+}
+
+test "made_now_json, chat_page_equal_ignoring_attention, and chat_shown_out lazy CoW preserve exact semantics" {
+  let core = ch_core(effect::Runtime::new(), ChStation::new())
+  let t0 = MM_MINUTE
+  let j1 = base_codec::json_obj([("a", base_codec::json_int(1)), ("b", base_codec::json_str("hi"))])
+  let j2 = base_codec::json_obj([("b", base_codec::json_str("hi")), ("a", base_codec::json_int(1))])
+  let j3 = base_codec::json_obj([("a", base_codec::json_int(2)), ("b", base_codec::json_str("hi"))])
+  mm_must(core.made_now_json("chat", "k1", j1, t0) == t0, "first made_now_json")
+  mm_must(core.made_now_json("chat", "k1", j2, t0 + 15000L) == t0, "reordered equal Json keeps timestamp in same minute")
+  mm_must(core.made_now_json("chat", "k1", j3, t0 + 20000L) == t0 + 20000L, "changed Json advances timestamp")
+  mm_must(core.made_now_json("chat", "k1", j3, t0 + 60000L) == t0 + 60000L, "next minute advances timestamp")
+
+  // chat_page_equal_ignoring_attention: ignores agents[].attention, treats missing agents same as [], detects real diffs
+  let p_no_agents = base_codec::json_obj([("title", base_codec::json_str("T")), ("messages", base_codec::json_arr([]))])
+  let p_empty_agents = base_codec::json_obj([("messages", base_codec::json_arr([])), ("agents", base_codec::json_arr([])), ("title", base_codec::json_str("T"))])
+  mm_must(chat_page_equal_ignoring_attention(p_no_agents, p_empty_agents), "missing agents equals empty agents with reordered keys")
+
+  let p_att1 = base_codec::json_obj([
+    ("title", base_codec::json_str("T")),
+    ("agents", base_codec::json_arr([base_codec::json_obj([("key", base_codec::json_str("a1")), ("attention", base_codec::json_arr([base_codec::json_str("old")]))])])),
+  ])
+  let p_att2 = base_codec::json_obj([
+    ("agents", base_codec::json_arr([base_codec::json_obj([("attention", base_codec::json_arr([base_codec::json_str("new")])), ("key", base_codec::json_str("a1"))])])),
+    ("title", base_codec::json_str("T")),
+  ])
+  let p_diff_agent = base_codec::json_obj([
+    ("title", base_codec::json_str("T")),
+    ("agents", base_codec::json_arr([base_codec::json_obj([("key", base_codec::json_str("a2")), ("attention", base_codec::json_arr([]))])])),
+  ])
+  mm_must(chat_page_equal_ignoring_attention(p_att1, p_att2), "different attention alone is equal")
+  mm_must(!chat_page_equal_ignoring_attention(p_att1, p_diff_agent), "different agent key is not equal")
+
+  // chat_shown_out lazy CoW: no-card/no-attachment messages keep exact array without mutating; card/placed still applied
+  let msg_plain = base_codec::json_obj([("seq", base_codec::json_int(1)), ("authorKind", base_codec::json_str("user")), ("text", base_codec::json_str("hello"))])
+  let raw_plain = base_codec::json_obj([("messages", base_codec::json_arr([msg_plain]))])
+  let host = TopicHost::{ now_ms: t0, utc_offset_min: 0, lang: "en", viewer_email: "", is_online: None }
+  let out_plain = core.chat_shown_out(raw_plain, ch_st("st1"), host)
+  mm_must(present::cj_arr(out_plain, "messages").length() == 1, "plain message preserved under lazy CoW")
+  let msg_placed = base_codec::json_obj([
+    ("seq", base_codec::json_int(2)),
+    ("authorKind", base_codec::json_str("agent")),
+    ("text", base_codec::json_str("See ![shot](a.png)")),
+    ("attachments", base_codec::json_arr([base_codec::json_obj([("name", base_codec::json_str("a.png"))])])),
+  ])
+  let raw_placed = base_codec::json_obj([("messages", base_codec::json_arr([msg_plain, msg_placed]))])
+  let out_placed = core.chat_shown_out(raw_placed, ch_st("st1"), host)
+  let out_msgs = present::cj_arr(out_placed, "messages")
+  mm_must(out_msgs.length() == 2 && present::cj_arr(out_msgs[1], "placed").length() == 1, "placed attachment applied on copy-on-write")
 }
