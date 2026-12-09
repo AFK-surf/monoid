@@ -1,3 +1,4 @@
+import "view"
 // The bar every file opened shows across the window's top on a desktop:
 // a picture's, a PDF's or code's preview (the app's FilePreview), a text read (reader.mbt), a film played (player.mbt). Always there, along the window's top, 45 high: the icon-only circular way back on the left (destination in its accessible label and tooltip), the
 // file's name and a line about it in the middle, its tools on the right as icons, download last. Its ground is the
@@ -65,10 +66,15 @@ pub fn viewer_bar_h_now() -> Double {
 }
 
 ///|
-/// Signal-tracked distance from the window's top to what starts under the viewer bar: the bar, and the status bar
-/// over it where the system's bars are over the window (a tablet's).
-pub fn viewer_bar_under() -> Double {
-  viewer_bar_h_now() + (viewer_host().room)().0
+/// Window-local distance from the window's top to what starts under the viewer bar at width `w`.
+pub fn viewer_bar_under_at(w : Double) -> Double {
+  viewer_bar_h_now() + viewer_room_at(w).0
+}
+
+///|
+/// Window-local distance from the window's top to what starts under the viewer bar for node `v`.
+pub fn viewer_bar_under_of(v : view::View) -> Double {
+  viewer_bar_under_at(v.window_w())
 }
 
 ///|

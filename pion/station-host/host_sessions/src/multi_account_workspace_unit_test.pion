@@ -186,7 +186,7 @@ test "peer_execution_history refuses shared chat history and peer_file_in reject
   // 3) peer_file_in on thread 3: public.txt succeeds, two's private.txt refused with "not a file of that chat".
   let t3 = ma_row(db, "SELECT * FROM threads WHERE id=3")
   match peer_file_in(db, dir, cloud, "W2", t3, base_codec::json_obj([("path", base_codec::json_str(ws_three + "/uploads/public.txt"))])) {
-    Ok(j) => match prop(j, "size") { Num(n, _) => debug_assert(n == 6.0, "public file size 6"); _ => panic("expected numeric size") }
+    Ok(j) => match prop(j.json(), "size") { Num(n, _) => debug_assert(n == 6.0, "public file size 6"); _ => panic("expected numeric size") }
     Err(e) => panic("public file should succeed: " + e.message)
   }
   match peer_file_in(db, dir, cloud, "W2", t3, base_codec::json_obj([("path", base_codec::json_str(ws_two + "/uploads/private.txt"))])) {

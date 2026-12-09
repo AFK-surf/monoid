@@ -1210,8 +1210,8 @@ fn reader_column_ems(doc : Bool, width : String) -> Option[Double] {
 
 ///|
 // kept across runs: a value (no field of it changes)
-fn desk_panel_top() -> ui::Style {
-  ui::style(w=.Full, h=.Fixed(viewer_bar_under()))
+fn desk_panel_top(w : Double) -> ui::Style {
+  ui::style(w=.Full, h=.Fixed(viewer_bar_under_at(w)))
 }
 
 ///|

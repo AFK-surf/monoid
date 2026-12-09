@@ -105,6 +105,13 @@ pub struct ChangingOverlay {
   mut on_done : Option[(Result[base_codec::Json, protocol::CoreError]) -> Unit]
 }
 
+/// A POST out at `source` (sent under its `epoch`) whose chat moved: the lane its copy waits in for its answer.
+struct MovedFlight {
+  source : String
+  epoch : Int64
+  lane : String
+}
+
 pub struct LocalOutbox {
   pub mut station : String
   pub mut db : sql::Sql
@@ -124,6 +131,9 @@ pub struct LocalOutbox {
   queued_overlays : Array[ChangingOverlay]
   in_flight_threads : Map[String, String]
   delivering_threads : Map[String, String]
+  /// A send out at its source as its chat moved, by its key: where that try went and under which epoch, and the lane its
+  /// copy holds for it now (`answer_moved_send`).
+  moved_flights : Map[String, MovedFlight]
   in_flight_pending : Map[String, Int]
   mut first_flight_seq : Int
   in_flight_overlays : Map[String, (Int64, Int)]
@@ -220,6 +230,7 @@ pub fn LocalOutbox::new(
     queued_overlays: [],
     in_flight_threads: Map::new(),
     delivering_threads: Map::new(),
+    moved_flights: Map::new(),
     in_flight_pending: Map::new(),
     first_flight_seq: 0,
     in_flight_overlays: Map::new(),
@@ -279,6 +290,7 @@ pub fn LocalOutbox::switch_db(self : LocalOutbox, new_db : sql::Sql) -> Unit {
   self.made_here.clear()
   self.in_flight_threads.clear()
   self.delivering_threads.clear()
+  self.moved_flights.clear()
   self.in_flight_pending.clear()
   self.in_flight_overlays.clear()
   self.station_rows_revs.clear()
@@ -419,6 +431,14 @@ pub fn LocalOutbox::clear_station(self : LocalOutbox, station : String) -> Unit 
   for i in 0..<dks.length() {
     if dks[i].starts_with(pref) {
       self.delivering_threads.remove(dks[i])
+    }
+  }
+  // (a lane of this station held for a try out elsewhere let go of with it; a try out at this station still answers
+  // for the lane it holds elsewhere, by the epoch it went under)
+  for mk in self.moved_flights.keys() {
+    match self.moved_flights.get(mk) {
+      Some(f) => if f.lane.starts_with(pref) { self.moved_flights.remove(mk) }
+      None => ()
     }
   }
   let pks = self.in_flight_pending.keys()
@@ -1205,12 +1225,14 @@ fn LocalOutbox::dispatch_message(self : LocalOutbox, rt : effect::Runtime, msg :
   self.delivering_threads.set(fk, msg.client_key)
   let _ = rt.fork_quiet_named("outbox-send:" + msg.station + ":" + msg.client_key, fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
     req_fn("POST", path, headers, body, fn(ex : effect::Exit[HttpReply]) -> Unit {
-      if self.delivering_threads.get(fk) == Some(msg.client_key) {
-        self.delivering_threads.remove(fk)
-      }
       if !self.release_thread_slot(fk, send_epoch, msg.station, msg.client_key) {
+        // (its chat went to another station meanwhile: the answer is the copy's there)
+        self.answer_moved_send(rt, msg.station, send_epoch, msg.client_key, send, ex)
         k(effect::Exit::Succeeded(()))
         return
+      }
+      if self.delivering_threads.get(fk) == Some(msg.client_key) {
+        self.delivering_threads.remove(fk)
       }
       match ex {
         effect::Exit::Interrupted => {

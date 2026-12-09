@@ -471,3 +471,259 @@ test "Windows 宽主窗打开 420x360 窄独立阅读窗：顶栏工具胶囊避
     }
   })
 }
+
+///|
+test "Windows 宽主窗打开 420x360 窄独立播放窗：顶栏避让窗口按钮且不重复返回键，按坐标点下载不关闭窗口、点选集开列表；切系统标题栏显出移回主窗口" {
+  for fps in [60.0, 120.0] {
+    let at = "\{fps} fps"
+    let t = wd_desk_drive("player-video", fps, w=1440.0, platform=3)
+    t.set_window_beside_size(1, 420.0, 360.0)
+    guard sfbase::app.nav.top() is .DrivePlay(_) else { panic("\{at}: not DrivePlay") }
+    t.click(.Button, label=sf::t("web-pages.screen.window"))
+    t.run_for(ui::move_most_ms)
+    if t.windows_beside().length() != 1 {
+      panic("\{at}: detached player window did not open")
+    }
+    let wid = t.windows_beside()[0].0
+    t.run_for(ui::move_most_ms)
+    let list_pos : signals::Ref[Option[(Double, Double)]] = signals::ref_new(Option::None)
+    let down_pos : signals::Ref[Option[(Double, Double)]] = signals::ref_new(Option::None)
+    t.in_window(wid, fn() {
+      if t.query(.Button, label=sf::t("common.back")) is Some(_) {
+        panic("\{at}: narrow detached Windows player showed redundant 返回 button")
+      }
+      let docks = t.all(.Button, label=sf::t("web-pages.window.backToMain"))
+      if docks.length() != 1 {
+        panic("\{at}: expected exactly 1 移回主窗口 (in window_keys_node), got \{docks.length()}")
+      }
+      match t.query(.Button, label=sf::t("web-pages.drive.player.list")) {
+        Some(b) => {
+          let (x, y, w, h) = b.rect
+          if y < sf::window_keys_band {
+            panic("\{at}: 选集 button overlapped window_keys_band: y=\{y} < \{sf::window_keys_band}")
+          }
+          list_pos.v = Some((x + w / 2.0, y + h / 2.0))
+        }
+        Option::None => panic("\{at}: missing 选集 button in narrow detached player window")
+      }
+      // Title capsule stays horizontally centered in the 420pt window despite omitted left button pill
+      match t.query(.Text, label="第02集.mp4") {
+        Some(title) => {
+          let cx = title.rect.0 + title.rect.2 / 2.0
+          if (cx - 210.0).abs() > 2.0 {
+            panic("\{at}: narrow detached Windows player title drifted off-center: cx=\{cx} (expected ~210)")
+          }
+        }
+        Option::None => panic("\{at}: missing title text in narrow detached player window")
+      }
+      match t.query(.Button, label=sf::t("web-main.preview.download")) {
+        Some(b) => {
+          let (x, y, w, h) = b.rect
+          if y < sf::window_keys_band {
+            panic("\{at}: 下载 button overlapped window_keys_band: y=\{y} < \{sf::window_keys_band}")
+          }
+          down_pos.v = Some((x + w / 2.0, y + h / 2.0))
+        }
+        Option::None => panic("\{at}: missing 下载 button in narrow detached player window")
+      }
+    })
+    // Click 下载 by actual coordinates: detached window must stay open (NOT hit Close)
+    match down_pos.v {
+      Some((dx, dy)) => t.in_window(wid, fn() { t.tap(dx, dy) })
+      Option::None => panic("unreachable")
+    }
+    t.run_for(ui::move_most_ms)
+    if t.windows_beside().length() != 1 {
+      panic("\{at}: clicking 下载 coordinates closed the detached player window!")
+    }
+    // Click 选集 by actual coordinates: must open playlist sheet (NOT hit Maximize)
+    match list_pos.v {
+      Some((lx, ly)) => t.in_window(wid, fn() { t.tap(lx, ly) })
+      Option::None => panic("unreachable")
+    }
+    t.run_for(ui::move_most_ms)
+    let words = wd_win_words(t, wid)
+    if !words.contains("第01集.mp4") {
+      panic("\{at}: clicking 选集 coordinates did not open playlist sheet; words=\{wd_listed(words)}")
+    }
+    if t.windows_beside().length() != 1 {
+      panic("\{at}: clicking 选集 coordinates closed the detached player window")
+    }
+    // Close playlist sheet by pressing Escape
+    t.in_window(wid, fn() { t.key(ui::key_escape) })
+    t.run_for(ui::move_most_ms)
+    t.in_window(wid, fn() {
+      if t.audit() != [] {
+        panic("\{at}: audit faults in narrow detached Windows player window")
+      }
+    })
+    // Toggle system title bar (window_inset=false): 移回主窗口 must appear in narrow player top bar and dock back
+    t.set_window_inset_of(wid, false)
+    t.run_for(ui::move_most_ms)
+    t.in_window(wid, fn() {
+      if t.all(.Button, label=sf::t("web-pages.window.backToMain")).length() != 1 {
+        panic("\{at}: expected 1 移回主窗口 button with system title bar")
+      }
+    })
+    if !wd_press_in(t, wid, sf::t("web-pages.window.backToMain")) {
+      panic("\{at}: could not press 移回主窗口 with system title bar")
+    }
+    t.run_for(ui::move_most_ms)
+    if t.windows_beside() != [] {
+      panic("\{at}: detached player window did not close after 移回主窗口")
+    }
+  }
+}
+
+///|
+test "macOS 宽主窗打开 420x360 窄独立播放窗：顶栏避让红绿灯并显示移回主窗口，点击回收" {
+  let t = wd_desk_drive("player-video", 60.0, w=1440.0, platform=0)
+  t.set_window_beside_size(1, 420.0, 360.0)
+  guard sfbase::app.nav.top() is .DrivePlay(_) else { panic("not DrivePlay") }
+  t.click(.Button, label=sf::t("web-pages.screen.window"))
+  t.run_for(ui::move_most_ms)
+  if t.windows_beside().length() != 1 {
+    panic("detached macOS player window did not open")
+  }
+  let wid = t.windows_beside()[0].0
+  t.set_window_inset_of(wid, true)
+  t.run_for(ui::move_most_ms)
+  t.in_window(wid, fn() {
+    if t.query(.Button, label=sf::t("common.back")) is Some(_) {
+      panic("macOS narrow detached player showed 返回 instead of 移回主窗口")
+    }
+    match t.query(.Button, label=sf::t("web-pages.window.backToMain")) {
+      Some(b) => {
+        if b.rect.1 < 28.0 {
+          panic("macOS narrow detached player 移回主窗口 overlapped traffic lights: y=\{b.rect.1} < 28.0")
+        }
+      }
+      Option::None => panic("missing 移回主窗口 button in macOS narrow detached player")
+    }
+    if t.audit() != [] {
+      panic("audit faults in macOS narrow detached player")
+    }
+  })
+  if !wd_press_in(t, wid, sf::t("web-pages.window.backToMain")) {
+    panic("failed to press 移回主窗口 in macOS narrow detached player")
+  }
+  t.run_for(ui::move_most_ms)
+  if t.windows_beside() != [] {
+    panic("macOS detached player window stayed open after 移回主窗口")
+  }
+}
+
+///|
+test "Windows 窄主窗打开 900x700 宽独立阅读窗与播放窗：桌面顶栏不继承主窗窄窗顶带" {
+  for kind in ["reader", "player-video"] {
+    let t = wd_desk_drive(kind, 60.0, w=1440.0, platform=3)
+    // Shrink main window to narrow (420pt -> status_top_now(420) == 54pt) before detaching a wide 900x700 window
+    t.set_window_beside_size(1, 900.0, 700.0)
+    let page = sfbase::app.nav.top()
+    t.click(.Button, label=sf::t("web-pages.screen.window"))
+    t.run_for(ui::move_most_ms)
+    if t.windows_beside().length() != 1 {
+      panic("\{kind}: detached wide window did not open")
+    }
+    let wid = t.windows_beside()[0].0
+    // Resize main window 0 to narrow 420x844 so window 0's viewer_host().room().0 becomes 54pt
+    t.resize(420.0, 844.0)
+    t.run_for(ui::move_most_ms)
+    if kind == "player-video" {
+      wd_reveal(t, wid)
+    }
+    t.in_window(wid, fn() {
+      match t.query(.Button, label=sf::t("web-main.preview.download")) {
+        Some(b) => {
+          // Wide desktop viewer_bar_node is 45pt tall at y=0..45 (buttons centered inside y < 45);
+          // if it wrongly inherited window 0's 54pt narrow band, b.rect.1 would be >= 54.0.
+          if b.rect.1 >= 45.0 {
+            panic("\{kind}: wide detached window top bar wrongly inherited narrow main window band: y=\{b.rect.1}")
+          }
+        }
+        Option::None => panic("\{kind}: missing 下载 button in wide detached window")
+      }
+      if t.audit() != [] {
+        panic("\{kind}: audit faults in wide detached window when main window is narrow")
+      }
+    })
+    ignore(page)
+  }
+}
+
+///|
+test "macOS 宽主窗打开 420x360 窄独立终端窗：顶栏保留移回主窗口按钮且点击回收" {
+  sfapp::new_run()
+  let src = sffixture::fixture("terminal")
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1440.0, h=900.0, platform=0, window_inset=true)
+  t.set_window_opens(true)
+  t.set_windows_in_process(true)
+  t.set_window_beside_size(1, 420.0, 360.0)
+  t.run_for(ui::move_most_ms)
+  let term = sfbase::Page::Terminal(sfbase::TerminalAt::{ station: "ws1/st1", terminal: "term-1", watch: false, cwd: "/Users/lin" })
+  if !sfbase::open_window(term) {
+    panic("failed to detach Terminal window")
+  }
+  t.frame()
+  t.run_for(ui::move_most_ms)
+  if t.windows_beside().length() != 1 {
+    panic("detached Terminal window did not open")
+  }
+  let wid = t.windows_beside()[0].0
+  t.set_window_inset_of(wid, true)
+  t.run_for(ui::move_most_ms)
+  t.in_window(wid, fn() {
+    match t.query(.Button, label=sf::t("web-pages.window.backToMain")) {
+      Some(_) => ()
+      Option::None => panic("missing 移回主窗口 button in macOS 420x360 narrow detached Terminal window")
+    }
+    if t.audit() != [] {
+      panic("audit faults in macOS 420x360 narrow detached Terminal window")
+    }
+  })
+  if !wd_press_in(t, wid, sf::t("web-pages.window.backToMain")) {
+    panic("failed to press 移回主窗口 in macOS narrow detached Terminal window")
+  }
+  t.run_for(ui::move_most_ms)
+  if t.windows_beside() != [] {
+    panic("macOS detached Terminal window stayed open after 移回主窗口")
+  }
+}
+
+///|
+test "Windows 窄主窗 + 宽独立播放窗：选集侧栏顶带不继承主窗窄窗顶带" {
+  let tops : Array[Double] = []
+  for narrow in [false, true] {
+    let t = wd_desk_drive("player-video", 60.0, w=1440.0, platform=3)
+    t.set_window_beside_size(1, 900.0, 700.0)
+    t.click(.Button, label=sf::t("web-pages.screen.window"))
+    t.run_for(ui::move_most_ms)
+    let wid = t.windows_beside()[0].0
+    if narrow {
+      t.resize(420.0, 844.0)
+      t.run_for(ui::move_most_ms)
+    }
+    wd_reveal(t, wid)
+    if !wd_press_in(t, wid, sf::t("web-pages.drive.player.list")) {
+      panic("narrow=\{narrow}: no 选集")
+    }
+    t.run_for(ui::move_most_ms)
+    wd_reveal(t, wid)
+    let y : signals::Ref[Double] = signals::ref_new(-1.0)
+    t.in_window(wid, fn() {
+      for b in t.all(.Button, label=sf::t("common.close")) {
+        y.v = b.rect.1
+      }
+    })
+    if y.v < 0.0 {
+      panic("narrow=\{narrow}: missing playlist sidebar close button")
+    }
+    if y.v >= 90.0 {
+      panic("narrow=\{narrow}: 选集 sidebar close button pushed down by narrow main-window band: y=\{y.v}")
+    }
+    tops.push(y.v)
+  }
+  if (tops[0] - tops[1]).abs() > 0.5 {
+    panic("选集 sidebar close button y drifted when main window narrowed: main wide=\{tops[0]} vs main narrow=\{tops[1]}")
+  }
+}

@@ -686,7 +686,7 @@ pub fn player_node(parent : view::View, p : player::Media, file : ViewerFile, st
     n.pick(at_once=true, fn() { layout(stage().0) is Layout::Small }, fn(k, small) {
       k.over(.Is(true), loc="src/controls/player_node.pion@ui") |> ignore
       if small {
-        phone_player_node(k, pn, file, stage, on_back, still, flying, going, loc="src/controls/player_node.pion@ui")
+        phone_player_node(k, pn, file, stage, on_back, still, flying, going, back_to_main, loc="src/controls/player_node.pion@ui")
         play_list_sheet_node(k, pn, loc="src/controls/player_node.pion@ui")
       } else {
         desk_player_node(k, pn, file, stage, back_label, on_back, still, flying, going, move_beside, window, back_to_main, loc="src/controls/player_node.pion@ui")
@@ -1856,7 +1856,7 @@ fn desk_player_node(parent : view::View, pn : PlayerNode, file : ViewerFile, sta
       }
       viewer_bar_watch_back(b, fn(v) { pn.watch_focus(v) })
       viewer_bar_backdrop_lend(b, fn() { if picture() { .DarkScrim } else { .NoBackdrop } })
-      viewer_bar_node(b, back_label, fn() { file.name }, facts, fn() { file.title }, fn() { away() || !pn.wanted() }, fn(_) { 1.0 }, fn() { (viewer_host().room)().0 }, fn() { stage().0 }, bar_ink, fn(row, corner) {
+      viewer_bar_node(b, back_label, fn() { file.name }, facts, fn() { file.title }, fn() { away() || !pn.wanted() }, fn(_) { 1.0 }, fn() { viewer_room_of(b).0 }, fn() { stage().0 }, bar_ink, fn(row, corner) {
         // what it waits on, once it has waited, beside its tools (player_wait_node)
         row.show(along_row=true, fn() { pn.waits() }, fn(r) {
           r.row(.Is(true), loc="src/controls/player_node.pion@ui").padding(.Is((ui::Space::S2.px(), 0.0, ui::Space::S2.px(), 0.0)), loc="src/controls/player_node.pion@ui") |> ignore
@@ -1910,7 +1910,7 @@ fn desk_player_node(parent : view::View, pn : PlayerNode, file : ViewerFile, sta
       l
       .over(.Is(true), loc="src/controls/player_node.pion@ui")
       .lines_up(.Is(Some(.Middle)), loc="src/controls/player_node.pion@ui")
-      .padding(.By(fn() { (0.0, 0.0, panel(), if embedded { pane_corner } else { media_bar_in + (viewer_host().room)().1 }) }), loc="src/controls/player_node.pion@ui")
+      .padding(.By(fn() { (0.0, 0.0, panel(), if embedded { pane_corner } else { media_bar_in + viewer_room_of(n).1 }) }), loc="src/controls/player_node.pion@ui")
       |> ignore
       l.box(fn(g) { g.grow(.Is(1.0), loc="src/controls/player_node.pion@ui") |> ignore }, loc="src/controls/player_node.pion@ui") |> ignore
       l.box(fn(bar) {
@@ -1935,13 +1935,13 @@ fn desk_player_node(parent : view::View, pn : PlayerNode, file : ViewerFile, sta
     }, loc="src/controls/player_node.pion@ui")
     |> ignore
     // (a mouse's pointer along the top or over the foot: the controls kept while it is there;
-    // explicit top bar height `viewer_bar_h + (viewer_host().room)().0` since full-bleed `room().0` is 0.0)
+    // explicit top bar height `viewer_bar_h + viewer_room_of(n).0` since full-bleed `room().0` is 0.0)
     n.box(fn(top) {
       // (taking nothing of the pointer: what is under it, the bar's buttons, still lit under it; whether it is within
       // it is where it is, whatever is over it, View::pointer_within)
       top
       .over(.Is(true), loc="src/controls/player_node.pion@ui")
-      .height(.By(fn() { Some(if !native_on() && !embedded { viewer_bar_h_now() + (viewer_host().room)().0 } else { 0.0 }) }), loc="src/controls/player_node.pion@ui")
+      .height(.By(fn() { Some(if !native_on() && !embedded { viewer_bar_h_now() + viewer_room_of(n).0 } else { 0.0 }) }), loc="src/controls/player_node.pion@ui")
       |> ignore
       top.reacts(fn() { top.pointer_within() && pointer_rests() }, fn(near) { pn.near_top.set(near) })
     }, loc="src/controls/player_node.pion@ui")
@@ -2280,7 +2280,7 @@ fn volume_node(parent : view::View, pn : PlayerNode, ink : () -> MediaInk, tips 
 /// at the top (back, its name, 下载: beside the system's bars, theirs); the controls at the foot. Its bar and controls
 /// away while a finger takes it down, once it was taken down, and as it goes.
 
-fn phone_player_node(parent : view::View, pn : PlayerNode, file : ViewerFile, stage : () -> (Double, Double), on_back : () -> Unit, still : () -> String, flying : () -> Bool, going : () -> Bool, loc~ : String = "") -> Unit {
+fn phone_player_node(parent : view::View, pn : PlayerNode, file : ViewerFile, stage : () -> (Double, Double), on_back : () -> Unit, still : () -> String, flying : () -> Bool, going : () -> Bool, back_to_main : Option[() -> Unit], loc~ : String = "") -> Unit {
   parent.box(made_for=loc, fn(n) {
     let picture = fn() { !pn.audio(pn.status()) }
     let ink = fn() { media_ink(picture()) }
@@ -2378,7 +2378,7 @@ fn phone_player_node(parent : view::View, pn : PlayerNode, file : ViewerFile, st
       .alpha(.By(fn() { shown(top) }), loc="src/controls/player_node.pion@ui")
       .hides(.By(fn() { away() || pn.faded.get() }), loc="src/controls/player_node.pion@ui")
       |> ignore
-      top.box(fn(r) { r.height(.By(fn() { Some((viewer_host().room)().0) }), loc="src/controls/player_node.pion@ui") |> ignore }, loc="src/controls/player_node.pion@ui") |> ignore
+      top.box(fn(r) { r.height(.By(fn() { Some(viewer_room_of(r).0) }), loc="src/controls/player_node.pion@ui") |> ignore }, loc="src/controls/player_node.pion@ui") |> ignore
       top.box(fn(place) {
         place
         .padding(.By(fn() {
@@ -2407,20 +2407,52 @@ fn phone_player_node(parent : view::View, pn : PlayerNode, file : ViewerFile, st
             glass::liquid_capsule_decorate(pill, glass=fn(spot) { player_surface_glass(ink, spot) }, active=fn() { !away() && shown(top) > 0.001 }, shadow=glass_control_shadow, solid_edge=fn() { player_solid_edge(ink) })
             |> ignore
           }
-          // left: standalone circular liquid glass back button (+ yielding balance spacer when right pill holds 2 keys)
+          // left: standalone circular liquid glass back button (or 移回主窗口 in a narrow detached window where the
+          // app does not draw its own window keys; when `[移回主窗口 | − | □ | ×]` is already in window_keys_node and
+          // playback is upright, a transparent yielding balance spacer keeps the centered title pill aligned with the
+          // window centerline), plus a yielding balance spacer when right pill holds 2 keys
+          let left_shown = fn() {
+            match back_to_main {
+              Some(_) => pn.p.is_sideways() || !ui::window_keys_own_now()
+              Option::None => true
+            }
+          }
           row.box(fn(left) {
             left
             .row(.Is(true), loc="src/controls/player_node.pion@ui")
             .lines_up(.Is(Some(.Middle)), loc="src/controls/player_node.pion@ui")
             .shrink(.Is(viewer_side_gives), loc="src/controls/player_node.pion@ui")
-            .min_width(.Is(Some(phone_top_pill_h)), loc="src/controls/player_node.pion@ui")
+            .min_width(.By(fn() { Some(if left_shown() { phone_top_pill_h } else { 0.0 }) }), loc="src/controls/player_node.pion@ui")
             |> ignore
-            left.box(fn(pill) {
-              glass_pill(pill)
-              media_key_node(pill, fn() { "chevron-left" }, fn() { t("common.back") }, live, ink, back, side=phone_key_side, faint=false, ripples=true, focus_pn=pn, loc="src/controls/player_node.pion@ui")
-              |> ignore
+            left.pick(at_once=true, left_shown, fn(slot, shown_key) {
+              slot.row(.Is(true), loc="src/controls/player_node.pion@ui").shrink(.Is(if shown_key { 0.0 } else { 1.0 }), loc="src/controls/player_node.pion@ui").min_width(.Is(Some(if shown_key { phone_top_pill_h } else { 0.0 })), loc="src/controls/player_node.pion@ui") |> ignore
+              if shown_key {
+                slot.box(fn(pill) {
+                  glass_pill(pill)
+                  let dock_mode = fn() { back_to_main is Some(_) && !pn.p.is_sideways() }
+                  let left_icon = fn() { if dock_mode() { "window-dock" } else { "chevron-left" } }
+                  let left_label = fn() { if dock_mode() { t("web-pages.window.backToMain") } else { t("common.back") } }
+                  let left_act = fn() {
+                    if pn.p.is_sideways() {
+                      pn.act(fn() { pn.p.upright() })
+                    } else {
+                      match back_to_main {
+                        Some(to_main) => to_main()
+                        Option::None => on_back()
+                      }
+                    }
+                  }
+                  media_key_node(pill, left_icon, left_label, live, ink, left_act, side=phone_key_side, faint=false, ripples=true, focus_pn=pn, loc="src/controls/player_node.pion@ui")
+                  |> ignore
+                }, loc="src/controls/player_node.pion@ui")
+                |> ignore
+              } else {
+                slot.box(fn(bal0) {
+                  bal0.width(.Is(Some(phone_top_pill_h)), loc="src/controls/player_node.pion@ui").shrink(.Is(1.0), loc="src/controls/player_node.pion@ui").min_width(.Is(Some(0.0)), loc="src/controls/player_node.pion@ui") |> ignore
+                }, loc="src/controls/player_node.pion@ui")
+                |> ignore
+              }
             }, loc="src/controls/player_node.pion@ui")
-            |> ignore
             left.show(at_once=true, fn() { pn.pl.many() }, fn(bal) {
               bal.width(.Is(Some(phone_top_pill_extra)), loc="src/controls/player_node.pion@ui").shrink(.Is(1.0), loc="src/controls/player_node.pion@ui").min_width(.Is(Some(0.0)), loc="src/controls/player_node.pion@ui") |> ignore
             }, loc="src/controls/player_node.pion@ui")
@@ -2562,14 +2594,14 @@ fn phone_player_node(parent : view::View, pn : PlayerNode, file : ViewerFile, st
         |> ignore
       }, loc="src/controls/player_node.pion@ui")
       |> ignore
-      l.box(fn(r) { r.height(.By(fn() { Some(if embedded { 0.0 } else { (viewer_host().room)().1 }) }), loc="src/controls/player_node.pion@ui") |> ignore }, loc="src/controls/player_node.pion@ui") |> ignore
+      l.box(fn(r) { r.height(.By(fn() { Some(if embedded { 0.0 } else { viewer_room_of(r).1 }) }), loc="src/controls/player_node.pion@ui") |> ignore }, loc="src/controls/player_node.pion@ui") |> ignore
     }, loc="src/controls/player_node.pion@ui")
     |> ignore
     // (a mouse's pointer along the top or over the foot on a narrow window: keep controls while there)
     n.box(fn(top) {
       top
       .over(.Is(true), loc="src/controls/player_node.pion@ui")
-      .height(.By(fn() { Some(if !native_on() && !embedded { top_bar_h() + (viewer_host().room)().0 } else { 0.0 }) }), loc="src/controls/player_node.pion@ui")
+      .height(.By(fn() { Some(if !native_on() && !embedded { top_bar_h() + viewer_room_of(n).0 } else { 0.0 }) }), loc="src/controls/player_node.pion@ui")
       |> ignore
       top.reacts(fn() { top.pointer_within() && pointer_rests() }, fn(near) { pn.near_top.set(near) })
     }, loc="src/controls/player_node.pion@ui")
@@ -2578,7 +2610,7 @@ fn phone_player_node(parent : view::View, pn : PlayerNode, file : ViewerFile, st
       foot_hot.over(.Is(true), loc="src/controls/player_node.pion@ui") |> ignore
       foot_hot.box(fn(g) { g.grow(.Is(1.0), loc="src/controls/player_node.pion@ui") |> ignore }, loc="src/controls/player_node.pion@ui") |> ignore
       foot_hot.box(fn(f) {
-        f.height(.By(fn() { Some(if embedded { phone_embedded_foot() } else { phone_cue_over() + (viewer_host().room)().1 }) }), loc="src/controls/player_node.pion@ui") |> ignore
+        f.height(.By(fn() { Some(if embedded { phone_embedded_foot() } else { phone_cue_over() + viewer_room_of(f).1 }) }), loc="src/controls/player_node.pion@ui") |> ignore
         f.reacts(fn() { f.pointer_within() && pointer_rests() }, fn(near) { pn.near_foot.set(near) })
       }, loc="src/controls/player_node.pion@ui")
       |> ignore
@@ -2707,7 +2739,7 @@ fn phone_controls_node(parent : view::View, pn : PlayerNode, ink : () -> MediaIn
 
 ///|
 /// Lightweight `AlongTime` scrub HUD over `parent` (both narrow and wide touch): top-centered pill avoiding
-/// `(viewer_host().room)().0` safe area, Duo top bar, and visible top chrome when controls are on (showing time,
+/// `viewer_room_of(top).0` safe area, Duo top bar, and visible top chrome when controls are on (showing time,
 /// frame count in gear 2 with real frame table, and gear sub-label), plus a 3 pt bottom progress line when the
 /// bottom bar is hidden.
 
@@ -2718,7 +2750,7 @@ fn along_time_hud_node(parent : view::View, pn : PlayerNode, ink : () -> MediaIn
     hud.box(made_for=loc, fn(top) {
       top
       .padding(.By(fn() {
-        let base_top = (viewer_host().room)().0
+        let base_top = viewer_room_of(top).0
         let clear_top = if pn.on() && !native_on() && !pn.embedded {
           base_top + top_bar_h() + ui::Space::S2.px()
         } else {
@@ -2775,7 +2807,7 @@ fn along_time_hud_node(parent : view::View, pn : PlayerNode, ink : () -> MediaIn
     hud.show(at_once=true, fn() { !pn.on() }, fn(foot) {
       foot
       .padding(.By(fn() {
-        (ui::Space::S4.px(), 0.0, ui::Space::S4.px(), if pn.embedded { ui::Space::S2.px() } else { (viewer_host().room)().1 + ui::Space::S2.px() })
+        (ui::Space::S4.px(), 0.0, ui::Space::S4.px(), if pn.embedded { ui::Space::S2.px() } else { viewer_room_of(foot).1 + ui::Space::S2.px() })
       }), loc="src/controls/player_node.pion@ui")
       .presses(.Is(false))
       |> ignore

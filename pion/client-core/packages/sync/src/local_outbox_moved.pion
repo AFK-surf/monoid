@@ -1,4 +1,5 @@
-// Apply a move to queued work. A send on the wire stays on its source until the reply identifies its outcome.
+// Apply a move to queued work. A send on the wire goes with the rest of its chat's outbox (`views/local.ts` `moved`), in
+// its place; its lane there waits for the answer of the try still out at its source (`answer_moved_send`).
 
 import "base_codec"
 import "effect"
@@ -160,7 +161,7 @@ fn LocalOutbox::move_chat_work(self : LocalOutbox, rt : effect::Runtime, station
       }
       for i in 0..<self.queued_messages.length() {
         let m = self.queued_messages[i]
-        if (sending.is_none() || restore_key.is_some()) && m.station == station && m.thread == from {
+        if m.station == station && m.thread == from {
           let copy = OutboxMessage::{
             station: dest.station, id: m.id, client_key: m.client_key, thread: there, author: m.author,
             text: m.text, created_at: m.created_at, state: m.state, seq: m.seq,
@@ -247,6 +248,39 @@ fn LocalOutbox::move_chat_work(self : LocalOutbox, rt : effect::Runtime, station
       let lane = thread_flight_key(station, from)
       if self.in_flight_threads.get(lane) == Some(key) { self.in_flight_threads.remove(lane) }
     }
+    (Some(from), None) => match dest.thread {
+      // (a send still out at its source: what follows it there waits for its answer, as it waited here)
+      Some(there) if messages.length() > 0 => {
+        let lane = thread_flight_key(station, from)
+        let dest_lane = thread_flight_key(dest.station, there)
+        match self.in_flight_threads.get(lane) {
+          Some(key) => {
+            self.in_flight_threads.remove(lane)
+            // (only a POST on the wire holds the lane there: one still going up or not sent yet is let go of here, its
+            // copy sent from there, what was under way of it here ending as it no longer owns its lane)
+            if self.delivering_threads.get(lane) == Some(key) {
+              self.delivering_threads.remove(lane)
+              let flight = match self.moved_flights.get(key) {
+                // (moved on again: still the try out where it first went answers for it)
+                Some(f) => Some(MovedFlight::{ ..f, lane: dest_lane })
+                None => Some(MovedFlight::{ source: station, epoch: self.station_epoch(station), lane: dest_lane })
+              }
+              if self.in_flight_threads.get(dest_lane).is_none() && self.delivering_threads.get(dest_lane).is_none() {
+                self.in_flight_threads.set(dest_lane, key)
+                self.delivering_threads.set(dest_lane, key)
+                match flight { Some(f) => self.moved_flights.set(key, f); None => () }
+              } else {
+                self.moved_flights.remove(key)
+              }
+            } else {
+              self.moved_flights.remove(key)
+            }
+          }
+          None => ()
+        }
+      }
+      _ => ()
+    }
     _ => ()
   }
   if let Some((from, next)) = first_move {
@@ -270,6 +304,58 @@ fn LocalOutbox::move_chat_work(self : LocalOutbox, rt : effect::Runtime, station
     }
   }
   true
+}
+
+/// The answer of a send that was out at its source as its chat went to another station (`views/calls.ts` `deliver`'s
+/// `there`): taken for the copy now in the outbox there, where that try is the one it is waiting for (out at `source`
+/// under `epoch`). Written there under its own key: acknowledged there; anything else: sent there. Cut short (the core
+/// stopping): its lane let go of, nothing more started.
+fn LocalOutbox::answer_moved_send(self : LocalOutbox, rt : effect::Runtime, source : String, epoch : Int64, client_key : String, send : Option[Int], ex : effect::Exit[HttpReply]) -> Unit {
+  let flight = match self.moved_flights.get(client_key) {
+    Some(f) if f.source == source && f.epoch == epoch => f
+    _ => return
+  }
+  self.moved_flights.remove(client_key)
+  let lane = flight.lane
+  if self.in_flight_threads.get(lane) != Some(client_key) {
+    return
+  }
+  self.in_flight_threads.remove(lane)
+  if self.delivering_threads.get(lane) == Some(client_key) {
+    self.delivering_threads.remove(lane)
+  }
+  let parts = lane.split("\u{01}")
+  let st = parts[0]
+  let th = base_codec::parse_int64_str(parts[parts.length() - 1]).unwrap_or(0L).to_int()
+  match ex {
+    effect::Exit::Interrupted => return
+    _ => ()
+  }
+  match station_http_outcome(ex) {
+    effect::Exit::Succeeded(reply) if reply.status >= 200 && reply.status < 300 => {
+      match self.send_reports { Some(r) => r.send_ack(send, rt.now()); None => () }
+      match base_codec::json_parse(bytes_to_str(reply.body)) {
+        base_codec::JsonParseResult::Ok(j) => {
+          // (the key it answers for, as `dispatch_message` reads it: none said is the one sent)
+          let said = match base_codec::json_get(j, "clientKey") {
+            Some(base_codec::Json::Str(ck)) => ck
+            _ => match base_codec::json_get(j, "idem") { Some(base_codec::Json::Str(ik)) => ik; _ => client_key }
+          }
+          match base_codec::json_get(j, "n") {
+            Some(base_codec::Json::Num(n, _)) if n.to_int() > 0 && said == client_key => {
+              let _ = self.keep_message_ack(st, th, client_key, n.to_int())
+            }
+            _ => ()
+          }
+        }
+        _ => ()
+      }
+    }
+    _ => ()
+  }
+  if self.online {
+    self.pump_thread(rt, st, th)
+  }
 }
 
 fn moved_reply_of(station : String, reply : HttpReply) -> Option[(String, store::MovedTo)] {

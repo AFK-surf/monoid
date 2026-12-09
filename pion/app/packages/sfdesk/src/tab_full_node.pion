@@ -238,7 +238,7 @@ fn tab_full_node(n : view::View, src : sfbase::Source, f : sfbase::TabFull) -> U
   }
   let tips_at : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
   let tips = sf::TipLayer::new(fn() { tips_at.v })
-  let room = fn() { (sf::viewer_host().room)() }
+  let room = fn() { sf::viewer_room_of(n) }
   let width = fn() { n.window_w() }
   let mini = match sfbase::view_tab_file(tab) {
     Some(f) => sfbase::is_mbui_viz(f.file.name)

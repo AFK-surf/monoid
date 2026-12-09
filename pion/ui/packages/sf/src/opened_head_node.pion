@@ -66,6 +66,13 @@ pub fn opened_head_node(parent : view::View, back : () -> String, name : () -> S
     } else {
       nav_bar_node(h, back, name, went, sub=meta, top=top, trailing_pad=4.0, trailing=fn(e) {
         icon_button_by(e, "sliders", fn() { t("web-pages.screen.panel") }, more, Option::None, icon_button_side, 16.0, Option::None, fn() { false }, loc="src/controls/opened_head_node.pion@ui") |> ignore
+        match back_to_main {
+          Some(f) =>
+          e.show(at_once=true, fn() { !ui::window_keys_own_now() }, fn(b) {
+            icon_button_by(b, "window-dock", fn() { t("web-pages.window.backToMain") }, fn(_) { f() }, Option::None, icon_button_side, 16.0, Option::None, fn() { false }, loc="src/controls/opened_head_node.pion@ui") |> ignore
+          }, loc="src/controls/opened_head_node.pion@ui")
+          Option::None => ()
+        }
       }, loc="src/controls/opened_head_node.pion@ui")
     }
     // what is to be done, while there is: its words, the button at the line's end

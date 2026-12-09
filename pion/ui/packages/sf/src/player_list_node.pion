@@ -257,7 +257,7 @@ fn play_list_docked_node(parent : view::View, pn : PlayerNode, picture : () -> B
   let close = fn() { pn.list_open(false) }
   parent.box(made_for=loc, fn(place) {
     place.over(.Is(true), loc="src/controls/player_list_node.pion@ui") |> ignore
-    place.box(fn(top) { style_node(top, fn() { desk_panel_top() }, loc="src/controls/player_list_node.pion@ui") }, loc="src/controls/player_list_node.pion@ui") |> ignore
+    place.box(fn(top) { style_node(top, fn() { desk_panel_top(top.window_w()) }, loc="src/controls/player_list_node.pion@ui") }, loc="src/controls/player_list_node.pion@ui") |> ignore
     place.box(fn(row) {
       style_node(row, fn() { desk_panel_row }, loc="src/controls/player_list_node.pion@ui")
       row.box(fn(room) { style_node(room, fn() { desk_panel_room }, in_row=true, loc="src/controls/player_list_node.pion@ui") }, loc="src/controls/player_list_node.pion@ui") |> ignore
