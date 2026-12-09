@@ -567,9 +567,9 @@ fn hub_sync_crypto(op : String, args : Array[(String, base_codec::Json)]) -> bas
   base_codec::json_get(decoded(result), "value").unwrap_or(base_codec::json_null())
 }
 
-/// Unified release signature verifier for `station_cli` (`verify_feed`, `verify_rescue_feed`, `earlier_in`,
-/// `plan_update`): RFC 8032 strict Ed25519 in-process and FIPS 204 ML-DSA-87 via the Rust shell's official
-/// `ml-dsa` (`crypto.mldsa87Verify`). Fails closed for unknown algorithms.
+/// Unified release signature verifier for `station_cli` (`verify_feed`, `verify_rescue_feed`, `earlier_in`):
+/// RFC 8032 strict Ed25519 in-process and FIPS 204 ML-DSA-87 via the Rust shell's official `ml-dsa`
+/// (`crypto.mldsa87Verify`). Fails closed for any other algorithm.
 pub fn verify_release_signature(alg : String, pk : Bytes, sig : Bytes, msg : Bytes) -> Bool {
   if alg == "Ed25519" {
     return crypto::ed25519_verify(pk, msg, sig)
@@ -584,6 +584,29 @@ pub fn verify_release_signature(alg : String, pk : Bytes, sig : Bytes, msg : Byt
     return match base_codec::json_get(res, "ok") {
       Some(base_codec::Json::Bool(ok)) => ok
       _ => false
+    }
+  }
+  false
+}
+
+/// General CLI signature verifier for `CliPorts.verify_fn`: supports both lock-chain algorithms
+/// (`Ed25519`, `ES256`, `ES256-der` matching `station_rules_bridge::signature_ok_with`) and
+/// `ML-DSA-87` (via `verify_release_signature` -> Rust shell `crypto.mldsa87Verify`). Fails closed
+/// for any unknown algorithm.
+pub fn verify_cli_signature(alg : String, pk : Bytes, sig : Bytes, msg : Bytes) -> Bool {
+  if alg == "Ed25519" || alg == "ML-DSA-87" {
+    return verify_release_signature(alg, pk, sig, msg)
+  }
+  if alg == "ES256" {
+    return match crypto::p256_verify_es256(pk, msg, sig) {
+      Ok(_) => true
+      Err(_) => false
+    }
+  }
+  if alg == "ES256-der" {
+    return match crypto::p256_verify_der(pk, msg, sig) {
+      Ok(_) => true
+      Err(_) => false
     }
   }
   false

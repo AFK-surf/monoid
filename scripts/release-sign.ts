@@ -36,7 +36,7 @@ import { basename, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createGunzip } from "node:zlib";
 import { MLDSA87_PUBLIC_KEY_BYTES, MLDSA87_SPKI_PREFIX_HEX } from "../shared/release-keys.ts";
-import { type Build, type ReleaseIncludedRef, type ReleaseSignatureEntry, type RescueBuild, type TuiBuild, RELEASE_KEYS, TUI_PLATFORMS, keyId, tuiReleaseWords, verifyRescueFeed, verifySigned, verifyTuiFeed } from "../shared/release-signed.ts";
+import { type Build, type ReleaseIncludedRef, type ReleaseSignatureEntry, type RescueBuild, type TuiBuild, RELEASE_KEYS, TUI_PLATFORMS, keyId, trustedKeys, tuiReleaseWords, verifyRescueFeed, verifySigned, verifyTuiFeed } from "../shared/release-signed.ts";
 import { storedZip } from "./delta.ts";
 import { writeReleaseIncluded } from "./release-included.ts";
 
@@ -183,6 +183,14 @@ function signed(words: object, k: SigningKeys) {
     : { release, ...legacy! };
   // Checked as a station checks it, before anyone is given it.
   verifySigned(out, trustedMapFor(k));
+  // When signing with a production key from RELEASE_KEYS, also verify against the compiled-in
+  // production trust set so CI fails immediately if RELEASE_KEYS requires ML-DSA-87 and
+  // RELEASE_SIGNING_KEY_PQ was omitted.
+  const prodTrusted = trustedKeys({});
+  const signsWithProdKey =
+    (k.ed25519 != null && prodTrusted.has(k.ed25519.id)) ||
+    (k.mldsa87 != null && prodTrusted.has(k.mldsa87.id));
+  if (signsWithProdKey) verifySigned(out, prodTrusted);
   return out;
 }
 
