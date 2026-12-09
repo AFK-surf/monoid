@@ -261,3 +261,204 @@ test "rateOverlay: a pill let go after a drag stays in the corner it snapped to 
   t.run_for(ui::move_most_ms)
   if !(ro_pref(src) == "expanded,br" && t.find("准备发布说明") is Some(_)) { panic("the menu's size: " + ro_pref(src)) }
 }
+
+///|
+/// The size switcher's options `S`, `M`, `L` as the card has them: where each is pressed.
+fn ro_seg_rects(t : ui::Tester) -> Array[(Double, Double, Double, Double)] {
+  collections::arr_map(["S", "M", "L"], fn(l) {
+    match t.query(.Button, label=l) {
+      Some(b) => b.rect
+      None => panic("abort: no \{l} in the card: " + collections::arr_map(t.words(), fn(x) { x.0 }).join("|"))
+    }
+  })
+}
+
+///|
+fn ro_r_str(r : (Double, Double, Double, Double)) -> String {
+  "(\{r.0}, \{r.1}, \{r.2}×\{r.3})"
+}
+
+///|
+fn ro_h_str(h : Option[Double]) -> String {
+  match h {
+    Some(x) => x.to_string()
+    None => "none"
+  }
+}
+
+///|
+/// Which size the switcher shows chosen ("" where none is).
+fn ro_seg_chosen(t : ui::Tester) -> String {
+  let mut out = ""
+  for l in ["S", "M", "L"] {
+    if t.query(.Button, label=l, selected=true) is Some(_) {
+      out = out + l
+    }
+  }
+  out
+}
+
+///|
+/// The height of the pill the overlay is drawn as (none: no pill, the card or nothing).
+fn ro_pill_h(t : ui::Tester) -> Option[Double] {
+  match t.query(.Button, label="3 · 154 tok/s") {
+    Some(b) => Some(b.rect.3)
+    None => Option::None
+  }
+}
+
+test "rateOverlay: S/M/L take effect at once while prefs.set is unanswered, with no flash of the old size" {
+  sffixture::rate_sessions.v = 3
+  let holding = signals::ref_new(false)
+  let held : Array[(String, codec::Json, (Result[codec::Json, codec::Json]) -> Unit)] = []
+  let (t, src) = ro_at("mini,br", holding=holding, held=held)
+  t.host_says_finger(Some(false))
+  let answer = fn() {
+    holding.v = false
+    let calls = held.copy()
+    held.clear()
+    for c in calls {
+      let (name, params, done) = c
+      (src.call)(name, params, done)
+    }
+    t.run_for(ui::move_most_ms)
+    holding.v = true
+  }
+  holding.v = true
+
+  // The card a Mini pill opened: L pins it, never collapsing to the pill before prefs answer.
+  t.tap_text("154 tok/s")
+  t.run_for(ui::move_most_ms)
+  if !(t.find("准备发布说明") is Some(_)) { panic("abort: the pill opens the card") }
+  let (lx, ly, lw, lh) = ro_seg_rects(t)[2]
+  t.tap_once(lx + lw / 2.0, ly + lh / 2.0)
+  if !(t.find("准备发布说明") is Some(_) && ro_pill_h(t) is Option::None) {
+    panic("L over the card a pill opened keeps the card the very frame it is pressed, prefs unanswered")
+  }
+  if !(ro_seg_chosen(t) == "L") { panic("L is shown chosen at once: " + ro_seg_chosen(t)) }
+  t.run_for(ui::move_most_ms)
+  if !(t.find("准备发布说明") is Some(_) && ro_seg_chosen(t) == "L") { panic("the card stays pinned while prefs are unanswered") }
+  if !(held.length() == 1 && ro_pref(src) == "mini,br") { panic("prefs.set held: \{held.length()}, " + ro_pref(src)) }
+  answer()
+  if !(ro_pref(src) == "expanded,br" && t.find("准备发布说明") is Some(_) && ro_seg_chosen(t) == "L") { panic("prefs answered L: " + ro_pref(src)) }
+
+  // The pinned card: M is the Compact pill at once.
+  let (mx, my, mw, mh) = ro_seg_rects(t)[1]
+  t.tap_once(mx + mw / 2.0, my + mh / 2.0)
+  if !(t.find("准备发布说明") is Option::None && ro_pill_h(t) == Some(34.0)) {
+    panic("M from the pinned card: the Compact pill the very frame it is pressed, got \{ro_h_str(ro_pill_h(t))}")
+  }
+  answer()
+  if !(ro_pref(src) == "compact,br" && ro_pill_h(t) == Some(34.0)) { panic("prefs answered M: " + ro_pref(src)) }
+
+  // The card a Compact pill opened: S is the Mini pill at once, never the Compact one between.
+  t.tap_text("154 tok/s")
+  t.run_for(ui::move_most_ms)
+  if !(ro_seg_chosen(t) == "M") { panic("abort: the Compact pill's card shows M chosen") }
+  let (sx, sy, sw, sh) = ro_seg_rects(t)[0]
+  t.tap_once(sx + sw / 2.0, sy + sh / 2.0)
+  if !(t.find("准备发布说明") is Option::None && ro_pill_h(t) == Some(28.0)) {
+    panic("S over the card a Compact pill opened: the Mini pill the very frame it is pressed, got \{ro_h_str(ro_pill_h(t))}")
+  }
+  t.run_for(ui::move_most_ms)
+  if !(ro_pill_h(t) == Some(28.0)) { panic("the Mini pill stays while prefs are unanswered, got \{ro_h_str(ro_pill_h(t))}") }
+  answer()
+  if !(ro_pref(src) == "mini,br" && ro_pill_h(t) == Some(28.0)) { panic("prefs answered S: " + ro_pref(src)) }
+}
+
+test "rateOverlay: a corner chosen while a size is unanswered keeps that size" {
+  sffixture::rate_sessions.v = 3
+  let holding = signals::ref_new(false)
+  let held : Array[(String, codec::Json, (Result[codec::Json, codec::Json]) -> Unit)] = []
+  let (t, src) = ro_at("mini,br", holding=holding, held=held)
+  t.host_says_finger(Some(false))
+  t.tap_text("154 tok/s")
+  t.run_for(ui::move_most_ms)
+  holding.v = true
+  t.click(.Button, label="L")
+  t.run_for(ui::move_most_ms)
+  // (on the card, or on the pill where L was not drawn at once)
+  let (x, y) = if t.find("准备发布说明") is Some(_) { ro_mid(t, "准备发布说明") } else { ro_mid(t, "154 tok/s") }
+  t.right_click(x, y)
+  t.run_for(motion::pop_ms)
+  t.click(.MenuItemCheckbox, label="左上角")
+  t.run_for(ui::move_most_ms)
+  if !(held.length() == 2) { panic("abort: both asks held: \{held.length()}") }
+  holding.v = false
+  for c in held {
+    let (name, params, done) = c
+    (src.call)(name, params, done)
+  }
+  t.run_for(ui::move_most_ms)
+  if !(ro_pref(src) == "expanded,tl" && t.find("准备发布说明") is Some(_)) {
+    panic("the size L asked for, then the corner: expected expanded,tl, got " + ro_pref(src))
+  }
+}
+
+test "rateOverlay: S/M/L are each at least 24 high and wide and share the whole track, its edges and between them" {
+  sffixture::rate_sessions.v = 3
+  for pref in ["expanded,br", "mini,tl"] {
+    let holding = signals::ref_new(false)
+    let held : Array[(String, codec::Json, (Result[codec::Json, codec::Json]) -> Unit)] = []
+    let (t, _) = ro_at(pref, holding=holding, held=held)
+    t.host_says_finger(Some(false))
+    if pref.starts_with("mini") {
+      t.tap_text("154 tok/s")
+      t.run_for(ui::move_most_ms)
+    }
+    let rs = ro_seg_rects(t)
+    for i, r in rs {
+      let (_, _, w, h) = r
+      if !(w >= 24.0 && h >= 24.0) { panic("\{pref}: option \{i} is pressed on \{w}×\{h}, under 24×24") }
+    }
+    for i in 0..<2 {
+      let (ax, ay, aw, ah) = rs[i]
+      let (bx, by, _, bh) = rs[i + 1]
+      if !((ax + aw - bx).abs() < 0.5 && (ay - by).abs() < 0.5 && (ah - bh).abs() < 0.5) {
+        panic("\{pref}: options \{i} and \{i + 1} leave room between them that takes no press: \{ro_r_str(rs[i])}, \{ro_r_str(rs[i + 1])}")
+      }
+    }
+    // (the track: the least drawn rectangle holding all three)
+    let (x0, y0, _, _) = rs[0]
+    let (x2, y2, w2, h2) = rs[2]
+    let mut track : Option[(Double, Double, Double, Double)] = Option::None
+    for d in t.drawn_rects() {
+      let (x, y, w, h, _) = d
+      if x <= x0 + 0.5 && y <= y0 + 0.5 && x + w >= x2 + w2 - 0.5 && y + h >= y2 + h2 - 0.5 {
+        match track {
+          Some((_, _, tw, th)) if tw * th <= w * h => ()
+          _ => track = Some((x, y, w, h))
+        }
+      }
+    }
+    let (tx, ty, tw, th) = match track { Some(r) => r, None => panic("abort: no track drawn round S/M/L") }
+    if !((tx - x0).abs() < 0.5 && (ty - y0).abs() < 0.5 && (tx + tw - x2 - w2).abs() < 0.5 && (ty + th - y2 - h2).abs() < 0.5) {
+      panic("\{pref}: the track \{ro_r_str((tx, ty, tw, th))} has edges no option takes a press on: S/M/L at \{collections::arr_map(rs, ro_r_str).join(" ")}")
+    }
+    // A press a point inside each corner of the track, and on either side of where two options meet, chooses one.
+    holding.v = true
+    let cases = [
+      (tx + 1.0, ty + 1.0, "S"), (tx + 1.0, ty + th - 1.0, "S"),
+      (tx + tw - 1.0, ty + 1.0, "L"), (tx + tw - 1.0, ty + th - 1.0, "L"),
+      (rs[1].0 - 0.5, ty + th / 2.0, "S"), (rs[1].0 + 0.5, ty + th / 2.0, "M"),
+      (rs[2].0 - 0.5, ty + 1.0, "M"), (rs[2].0 + 0.5, ty + th - 1.0, "L"),
+    ]
+    for c in cases {
+      let (px, py, want) = c
+      let before = held.length()
+      if !(t.press_lands_at(px, py) == "pressed") { panic("\{pref}: a press at \{px}, \{py} lands on nothing") }
+      t.tap_once(px, py)
+      if !(held.length() == before + 1) { panic("\{pref}: a press at \{px}, \{py} chose nothing") }
+      let (_, p, _) = held[held.length() - 1]
+      let said = settings::text(Some(p), "rateOverlay")
+      let size = if want == "S" { "mini" } else if want == "M" { "compact" } else { "expanded" }
+      if !said.starts_with(size + ",") { panic("\{pref}: a press at \{px}, \{py} asked \{said}, not \{want}") }
+      // (back to the card, where the next press is)
+      if t.find("准备发布说明") is Option::None {
+        t.tap_text("154 tok/s")
+        t.run_for(ui::move_most_ms)
+      }
+      t.run_for(ui::move_most_ms)
+    }
+  }
+}
