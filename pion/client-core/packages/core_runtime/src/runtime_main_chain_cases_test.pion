@@ -139,9 +139,11 @@ test "main chain case: a write the Hub resets is made on the station's mesh link
   let addr = ws + "/" + st
   // (the station's mesh link up, as a mesh peer that admitted this device answers: what it is asked, it does)
   let meshed : Array[String] = []
+  let bodies : Array[String] = []
   let mesh_tr = sync::StationTransport::{
-    request_k: fn(m : String, p : String, _h : Array[(String, String)], _b : Bytes, k : (effect::Exit[sync::HttpReply]) -> Unit) -> Unit {
+    request_k: fn(m : String, p : String, _h : Array[(String, String)], b : Bytes, k : (effect::Exit[sync::HttpReply]) -> Unit) -> Unit {
       meshed.push(m + " " + p)
+      bodies.push(m + " " + p + " " + sync::ask_text_of(b))
       if m == "POST" && p.contains("/sessions") {
         k(effect::Exit::Succeeded(sync::HttpReply::{ status: 200, headers: [], body: "{\"key\":\"made-on-mesh\",\"thread\":{\"id\":7}}".to_bytes() }))
       } else {
@@ -168,8 +170,16 @@ test "main chain case: a write the Hub resets is made on the station's mesh link
   dev.core.attach_station_transport(addr, wrapped.transport(), workspace=ws, streams=Some(wrapped.streams()), event_stream=Some(wrapped.event_stream()), hub_alive=Some(fn() -> Bool { wrapped.hub_alive() }))
   x.run_ready()
   x.settle_all(2)
+  // (the new chat's own page open before it is asked for, as the page that starts one shows it: its pending key the
+  // write's below)
+  let key = "new:k" + (x.next_id + 2).to_string()
+  let page = x.subscribe("{\"topic\":\"chat\",\"station\":\"" + addr + "\",\"session\":\"" + key + "\"}")
+  let _ = x.take_frames()
   // (a new chat's message: its POST goes through the Hub, which resets it as the station went offline there)
   x.step(Mc::Write(0))
+  if x.writes.get((x.next_id).to_int64()).is_none() || "new:k" + x.next_id.to_string() != key {
+    panic("the write is not the page's: " + key)
+  }
   for _ in 0..<6 {
     x.step(Mc::Send(0))
   }
@@ -196,6 +206,23 @@ test "main chain case: a write the Hub resets is made on the station's mesh link
       None => panic("the chat the mesh link made is not made here: " + op.failed.unwrap_or("not failed"))
     }
     None => panic("the new chat was let go of")
+  }
+  // (what the mesh link was asked to make: the new chat's own message, under the page's pending key)
+  let mut carried = false
+  for b in bodies {
+    if b.starts_with("POST /sessions ") && b.contains("\"clientKey\":\"" + key + "\"") && b.contains("\"prompt\":\"hi\"") {
+      carried = true
+    }
+  }
+  if !carried {
+    panic("the mesh link was not asked for the new chat itself: [" + bodies.join(" | ") + "]")
+  }
+  // (the page open since before the write, its frames applied as the app applies them, is the made chat's now)
+  x.settle_all(1)
+  let _ = x.take_frames()
+  match (base_codec::json_get(page.view, "key"), base_codec::json_get(page.view, "pending")) {
+    (Some(base_codec::Json::Str(made)), Some(base_codec::Json::Bool(false))) if made == "made-on-mesh" => ()
+    _ => panic("the open page is not the chat made on the mesh: " + mc_shown(page))
   }
   // (and what the station does next told on its `/events` through the Hub: its overview's connect on the page)
   x.step(Mc::World(6, 0))

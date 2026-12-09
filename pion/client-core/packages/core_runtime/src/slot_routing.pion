@@ -841,14 +841,21 @@ fn slots_changed_now(sess : RuntimeSession) -> Unit {
   emit_topic_refresh(dev, "adbShare")
 }
 
-/// The pages of a workspace that answer for themselves once no account reaches it, as `client/core-ts` makes them
-/// whatever `cloudSync.workspaceError` says: a place's folder browsed shows it
-/// empty (`drive-browse.ts`), the share sheet knows no chat of it (`share-in.ts`). Every other page of a workspace is
-/// refused then, one account running or several, as `route_workspace` refuses it (`refusal_event`).
-let OWN_ANSWER_TOPICS : Array[String] = ["driveBrowse", "shareIn"]
+/// The pages of a workspace refused `not_found` once every account answered and none reaches it, as `client/core-ts`
+/// refuses them: those it makes of the workspace's own view (`cloudSync.workspaceError` through `#stationsOr`), and a
+/// job's and a station's sign-ins. A watched chat says it is watched no more (`refusal_event`); every other page of
+/// it is the primary's to answer as one account running answers it (a value of its own, or nothing yet). Held to what
+/// the TypeScript core answers for each topic by `unreached_topics_test.pion` over
+/// `pion/client-core/test/fixtures/unreached-topics.json`.
+let UNREACHED_NOT_FOUND : Array[String] = [
+  "agentRates", "archive", "chatRow", "chatSearch", "chats", "connect", "connectCandidates", "connects", "fleet",
+  "job", "longJobs", "machineLogin", "machineLogins", "modelCache", "profile", "profiles", "profilesOverview",
+  "project", "projects", "resources", "search", "settings", "station", "stationPart", "stationUpdates", "stations",
+  "tags", "usage", "usageWorkload", "workspace",
+]
 
 fn refuses_unreached(name : String) -> Bool {
-  !OWN_ANSWER_TOPICS.contains(name)
+  name == "chatWatch" || UNREACHED_NOT_FOUND.contains(name)
 }
 
 /// What subscription `id` to `topic` is told as no account reaches its workspace: refused `not_found`, but a watched

@@ -126,6 +126,7 @@ fn wire_live_cloud_sync(
         }
         _ => ()
       }
+      hub_grant_asked_again(sess, me.sub)
       // (heard this run whether or not it changed: a page waiting on every account's answer goes on, `mes.has`)
       slots_changed(sess)
     }),
@@ -150,14 +151,7 @@ fn wire_live_cloud_sync(
         }
         _ => ()
       }
-      // (read from the network, changed or not: the cloud's word on the account's Hub now, so a grant it refused
-      // before is asked again, once for this read and never on a timer)
-      match sess.hub_pool {
-        Some(pool) if !sess.stopped && sess.core.db_account_sub == Some(me.sub) => if pool.forget_refusals() {
-          reconcile_hub_routes(sess)
-        }
-        _ => ()
-      }
+      hub_grant_asked_again(sess, me.sub)
       slots_changed(sess)
     }),
     on_workspace_fetched_with_epoch=Some(fn(ws : sync::CloudWorkspace, req_seq : Int64, cap_ep : Int64) -> Unit {
@@ -810,6 +804,18 @@ fn attach_loopback_transport(sess : RuntimeSession) -> Bool {
   sess.core.sync.set_transport(http_tr)
   sess.core.set_station_streams(sess.core.station, sync::shell_http_streams(sess.sh, sess.origin))
   true
+}
+
+/// `/v1/me` of `sub` read from the network, whether it changed or not (the whole read, or the one a `workspaces`
+/// event asked): the cloud's word on the account's Hub now, so a grant it refused before is asked again, once for this
+/// read and never on a timer (`hub-wire.ts` asks again for the next request).
+fn hub_grant_asked_again(sess : RuntimeSession, sub : String) -> Unit {
+  match sess.hub_pool {
+    Some(pool) if !sess.stopped && sess.core.db_account_sub == Some(sub) => if pool.forget_refusals() {
+      reconcile_hub_routes(sess)
+    }
+    _ => ()
+  }
 }
 
 fn runtime_not_beta(sess : RuntimeSession, sub : String, seq : Int64) -> Unit {
