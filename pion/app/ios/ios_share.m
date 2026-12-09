@@ -160,7 +160,11 @@ static BOOL heic_as_jpeg(NSURL *from, NSURL *to) {
   dispatch_group_t g = dispatch_group_create();
   NSObject *lock = [NSObject new];
   for (NSExtensionItem *item in self.extensionContext.inputItems) {
-    if (item.attributedContentText.string.length) [texts addObject:item.attributedContentText.string];
+    if (item.attributedContentText.string.length) {
+      @synchronized(lock) {
+        [texts addObject:item.attributedContentText.string];
+      }
+    }
     if (item.attributedTitle.string.length) title = item.attributedTitle.string;
     for (NSItemProvider *p in item.attachments) {
       int n = order++;

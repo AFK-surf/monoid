@@ -543,6 +543,8 @@ export class ViewCalls {
       "storage",
       "storage_failed",
       "sql_error",
+      "host",
+      "gone",
       "bad_message",
     ]);
     const send = (station: string, thread: number, message: J, ctx: SpanContext | null, at: readonly [number, number] | undefined, session?: string | null) => {

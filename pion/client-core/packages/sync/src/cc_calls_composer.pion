@@ -290,7 +290,9 @@ fn ClientCore::call_link_parse(self : ClientCore, req : protocol::CoreRequest, i
     None => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "bad_params", message: "missing url" }))
   }
   if self.membership.is_unauthenticated() || self.membership.is_session_invalidated() {
-    return Some(protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
+    // Signed out / invalidated: parse pure URL syntax without reading SQLite so invitations
+    // (`/invite#<token>`) and pending deep links still open after sign-in, matching TS `asks.ts:80`.
+    return Some(protocol::CoreEvent::Ok(id, views::parse_link_target_syntax(url, self.cloud_origin), None))
   }
   let parsed = views::parse_link_target(
     self.db,

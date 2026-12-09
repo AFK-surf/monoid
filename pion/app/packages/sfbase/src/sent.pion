@@ -680,6 +680,8 @@ pub fn send_refused_code(code : String) -> Bool {
     | "storage"
     | "storage_failed"
     | "sql_error"
+    | "host"
+    | "gone"
     | "bad_message"
     | "cancelled" => true
     _ => false

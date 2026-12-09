@@ -301,3 +301,42 @@ test "none on the allowlist, the policy in force: a member who never picked is i
   let v = ch_new_chat(core, 2)
   ch_must(ch_s(v, "autoStation") == "true" && ch_s(v, "autoPoolCount") == "2" && core.choose_auto_mode(CH_WS), "in force: " + base_codec::json_stringify(v))
 }
+
+test "cross-station placement carries Codex ultrafast without false ultrafast_unavailable and carries Claude tui without leaking target tui" {
+  let rt = effect::Runtime::new()
+  let (core, _, oak) = cp_core(rt, ChStation::new())
+  let ov_base = "\"modelSpeeds\":true,\"claudeTui\":true,\"counts\":{\"sessions\":0,\"running\":0,\"warm\":0},\"profiles\":[{\"id\":\"cl\",\"runtimes\":[\"claude\"],\"enabled\":true,\"models\":[\"claude-opus-5-5\"],\"access\":{\"kind\":\"subscription\"},\"check\":{\"state\":\"ok\"}},{\"id\":\"cx\",\"runtimes\":[\"codex\"],\"enabled\":true,\"models\":[\"gpt-5.4\"],\"fast\":true,\"access\":{\"kind\":\"subscription\"},\"check\":{\"state\":\"ok\",\"codexUltrafastModels\":[\"gpt-5.4\"]}}]"
+  ch_overview(core, "st1", "{" + ov_base + "}")
+  ch_overview(core, "st3", "{\"autoChats\":{\"enabled\":true}," + ov_base + "}")
+  // Target station st1 remembers Claude + tui:true; shown station st3 picks Codex + ultrafast.
+  let _ = ch_ok(core, 1, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"station\":\"st1\",\"runtime\":\"claude\",\"model\":\"claude-opus-5-5\",\"tui\":true}")
+  let _ = ch_ok(core, 2, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"autoStation\":true}")
+  let _ = ch_ok(core, 20, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"runtime\":\"codex\",\"model\":\"gpt-5.4\",\"speed\":\"ultrafast\"}")
+  let placed = cp_place(rt, core, oak, 3, "st3", "new:k-uf", 200, cp_enforce("{\"action\":\"admit_now\",\"selected\":{\"targetId\":\"st1\",\"accountId\":\"cx\"}}"))
+  ch_must(cp_at(placed) == ch_st("st1"), "placed on st1")
+  let ticket = match core.choose_placed_taken("new:k-uf", ch_st("st1"), cp_gen(core)) {
+    Some(p) => p
+    None => panic("expected placement ticket")
+  }
+  match core.choose_create(ch_st("st1"), "new", ticket.carry) {
+    Ok(ask) => {
+      ch_must(ch_s(ask, "runtime") == "codex" && ch_s(ask, "model") == "gpt-5.4" && ch_s(ask, "speed") == "ultrafast", "carried Codex ultrafast: " + base_codec::json_stringify(ask))
+      ch_must(ch_s(ask, "tui") == "absent", "non-claude must not leak target tui")
+    }
+    Err(e) => ch_must(false, "cross-station Codex ultrafast must not fail: " + e.message)
+  }
+  // Pick Claude + tui:true on st3 while st1 has tui:false -> tui carries.
+  let _ = ch_ok(core, 4, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"station\":\"st1\",\"runtime\":\"claude\",\"model\":\"claude-opus-5-5\",\"tui\":false}")
+  let _ = ch_ok(core, 5, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"autoStation\":true}")
+  let _ = ch_ok(core, 50, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"runtime\":\"claude\",\"model\":\"claude-opus-5-5\",\"tui\":true}")
+  let placed2 = cp_place(rt, core, oak, 6, "st3", "new:k-tui", 200, cp_enforce("{\"action\":\"admit_now\",\"selected\":{\"targetId\":\"st1\",\"accountId\":\"cl\"}}"))
+  ch_must(cp_at(placed2) == ch_st("st1"), "placed2 on st1")
+  let ticket2 = match core.choose_placed_taken("new:k-tui", ch_st("st1"), cp_gen(core)) {
+    Some(p) => p
+    None => panic("expected placement ticket2")
+  }
+  match core.choose_create(ch_st("st1"), "new", ticket2.carry) {
+    Ok(ask) => ch_must(ch_s(ask, "runtime") == "claude" && ch_s(ask, "tui") == "true", "carried Claude tui: " + base_codec::json_stringify(ask))
+    Err(e) => ch_must(false, "cross-station Claude tui must not fail: " + e.message)
+  }
+}

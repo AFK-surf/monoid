@@ -1471,13 +1471,31 @@ fn call_params_target(params : codec::Json) -> (String, String, String) {
           }
           _ =>
           match collections::ordered_map_get_mapkey(p, "key") {
-            Some(codec::Json::String(k)) if k.starts_with("new:") && utf16::len(k) > 4 => utf16::slice(k, 4, utf16::len(k))
+            Some(codec::Json::String(k)) if k.starts_with("new:") && utf16::len(k) > 4 => {
+              let rest = utf16::slice(k, 4, utf16::len(k))
+              match utf16::find(rest, ":board:") {
+                Some(b) if b > 0 && b + 7 < utf16::len(rest) => utf16::slice(rest, 0, b)
+                _ => rest
+              }
+            }
             Some(codec::Json::String(k)) if k.contains("/") =>
             match utf16::find(k, "/") {
               Some(i) => utf16::slice(k, 0, i)
               None => ""
             }
-            _ => ""
+            _ =>
+            match collections::ordered_map_get_mapkey(p, "stations") {
+              Some(codec::Json::Array(xs)) if xs.length() > 0 =>
+              match xs[0] {
+                codec::Json::String(st) if utf16::len(st) > 0 =>
+                match utf16::find(st, "/") {
+                  Some(i) => utf16::slice(st, 0, i)
+                  None => st
+                }
+                _ => ""
+              }
+              _ => ""
+            }
           }
         }
       }

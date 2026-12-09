@@ -1565,11 +1565,14 @@ export function callAuthTarget(
       return { protectedWrite: true, ...(ws ? { workspace: ws } : {}) };
     }
     case "composer": {
-      const ws = call.key.startsWith("new:")
-        ? call.key.slice(4)
-        : call.key.includes("/")
-          ? ofAddress(call.key)
-          : undefined;
+      let ws: string | undefined;
+      if (call.key.startsWith("new:")) {
+        const rest = call.key.slice(4);
+        const board = rest.indexOf(":board:");
+        ws = board > 0 && board + 7 < rest.length ? rest.slice(0, board) : rest;
+      } else if (call.key.includes("/")) {
+        ws = ofAddress(call.key);
+      }
       return { protectedWrite: true, ...(ws ? { workspace: ws } : {}) };
     }
     case "stationJoin":

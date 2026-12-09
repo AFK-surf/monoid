@@ -25,7 +25,7 @@ const text = (v: J): string | null => (typeof v === "string" && v !== "" ? v : n
 /// What a station from before `/scheduling/place` answers it.
 const BEFORE = [404, 405, 501];
 /// What was picked on the station shown that the chat takes where the scheduler puts it.
-const CARRIED = ["runtime", "model", "effort", "fast", "speed", "context"];
+const CARRIED = ["runtime", "model", "effort", "fast", "speed", "tui", "context"];
 
 /// Where a new chat of scope `scope` by key `key` goes, shown on `station` ("": no station up was shown): the station it
 /// is to be made on and its name. Not automatic assignment: `station` as it is, nothing asked.

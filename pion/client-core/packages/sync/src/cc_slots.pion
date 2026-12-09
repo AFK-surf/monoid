@@ -46,7 +46,12 @@ pub fn ClientCore::leave_shared_auth(self : ClientCore) -> Unit {
 /// station or cloud path, else its `workspace`, `scope` or `station`. What `core_runtime` sends a call to the slot of
 /// that workspace's owner by (`slot_routing.pion`); none where it names none.
 pub fn ClientCore::call_workspace(self : ClientCore, name : String, params : base_codec::Json) -> Option[String] {
-  let _ = self
+  if name == "link.parse" {
+    return match ca_str(params, "url") {
+      Some(url) => views::link_target_workspace(url, self.cloud_origin)
+      None => None
+    }
+  }
   if name.starts_with("composer.") {
     return ca_composer_ws(params)
   }

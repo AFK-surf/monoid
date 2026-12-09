@@ -77,7 +77,13 @@ fn ca_composer_ws(params : base_codec::Json) -> Option[String] {
     _ => ""
   }
   if key.starts_with("new:") {
-    Some(key.slice(4, key.length()))
+    let rest = key.slice(4, key.length())
+    let board = rest.index_of(":board:")
+    if board > 0 && board + 7 < rest.length() {
+      Some(rest.slice(0, board))
+    } else {
+      Some(rest)
+    }
   } else if key.contains("/") {
     Some(ca_of_address(key))
   } else {
