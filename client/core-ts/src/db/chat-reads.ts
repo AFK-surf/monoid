@@ -700,14 +700,14 @@ export const CHAT_READS = {
     // (whether it runs, and then its session; when it was last active)
     by: (c) => [c.state === "run", c.state === "run" ? c.session : null, c.lastActive],
   } satisfies ChatRead<{ station: string; from: number; to: number }>,
-  /// The rows that ask something of their person or are unread (views/marks.ts), every one: their columns say which,
-  /// and `chat_marks` holds those alone.
+  /// The rows that ask something of their person or are unread (views/marks.ts), excluding agent-led sub-chats:
+  /// their columns say which, and `chat_marks` holds those alone.
   marked: {
     name: "$marked", bound: "count", records: true,
-    sql: "SELECT station, archived, id FROM chat WHERE archived = 0 AND station IN (SELECT value FROM json_each(?)) AND (tone IS NOT NULL OR asks = 1)",
+    sql: "SELECT station, archived, id FROM chat WHERE archived = 0 AND coalesce(led, 0) = 0 AND station IN (SELECT value FROM json_each(?)) AND (tone IS NOT NULL OR asks = 1)",
     params: (p: Stations) => [JSON.stringify(p.stations)],
     keys: each,
-    of: (c: ChatKeys): ReadKey[] => (listed(c) && c.marked ? [[c.station]] : []),
+    of: (c: ChatKeys): ReadKey[] => (listed(c) && !c.led && c.marked ? [[c.station]] : []),
   } satisfies ChatRead<Stations>,
   /// The archived chats of `stations` marked so, the newest `limit` by when they were archived (archive.ts: in a tie, by
   /// station as given, then the station's order), with what the archive shows of each (SQLite reading it of their JSON:

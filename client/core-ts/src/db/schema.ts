@@ -738,6 +738,7 @@ export function ensureChatColumns(sql: Sql, derive: (agents: unknown) => { state
   const archiveSql = snap.indexes.get("chat_archive");
   const unmadeSql = snap.indexes.get("chat_unmade");
   const sessionSql = snap.indexes.get("chat_session");
+  const marksSql = snap.indexes.get("chat_marks");
   const requiredIndexes = ["chat_named_id", "chat_project", "chat_mine", "chat_group", "chat_unread", "chat_watched", "chat_hidden", "chat_archived_at", "chat_station_archive", "chat_marks", "chat_client", "chat_origin_thread", "chat_agent_row", "chat_tag_window", "chat_tag_unread", "chat_tag_station", "chat_tag_row"];
   const legacyIndexes = ["chat_made", "chat_marked", "chat_running", "chat_desk"];
   const triggers = chatTriggers();
@@ -757,6 +758,8 @@ export function ensureChatColumns(sql: Sql, derive: (agents: unknown) => { state
     unmadeSql.includes(`(${CHAT_MADE}, ${CHAT_MADE_ALT})`) &&
     covers(sessionSql, SESSION_COVERS) &&
     covers(snap.indexes.get("chat_thread"), THREAD_COVERS) &&
+    marksSql !== undefined &&
+    /\bled\b/.test(marksSql) &&
     requiredIndexes.every((name) => snap.indexes.has(name)) &&
     legacyIndexes.every((name) => !snap.indexes.has(name)) &&
     triggers.every(([name, statement]) => {
@@ -822,6 +825,9 @@ export function ensureChatColumns(sql: Sql, derive: (agents: unknown) => { state
     if (sessionWas.length > 0 && !covers(String(sessionWas[0]![0]), SESSION_COVERS)) sql.exec("DROP INDEX chat_session");
     const threadWas = sql.all("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'chat_thread'");
     if (threadWas.length > 0 && !covers(String(threadWas[0]![0]), THREAD_COVERS)) sql.exec("DROP INDEX chat_thread");
+    // (`chat_marks` from before `coalesce(led, 0) = 0` excluded agent-led sub-chats: made again partial without them)
+    const marksWas = sql.all("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'chat_marks'");
+    if (marksWas.length > 0 && !/\bled\b/.test(String(marksWas[0]![0]))) sql.exec("DROP INDEX chat_marks");
     sql.exec(`
       CREATE INDEX IF NOT EXISTS chat_recent ON chat (archived, pinned_at DESC, last_active DESC, station, ord, id, mine, hidden, led, watched, thread, session) WHERE archived = 0;
       CREATE INDEX IF NOT EXISTS chat_project ON chat (archived, project, pinned_at DESC, last_active DESC, station, ord, id, mine, hidden, led, watched, thread, session) WHERE archived = 0;
@@ -835,7 +841,7 @@ export function ensureChatColumns(sql: Sql, derive: (agents: unknown) => { state
       CREATE INDEX IF NOT EXISTS chat_archive ON chat (archived, archived_mark, coalesce(archived_at, 0) DESC, station, ord, id, thread, session) WHERE archived = 1 AND archived_mark = 1;
       CREATE INDEX IF NOT EXISTS chat_station_archive ON chat (station, archived, archived_mark, coalesce(archived_at, 0) DESC, ord, id) WHERE archived = 1 AND archived_mark = 1;
       CREATE INDEX IF NOT EXISTS chat_listed ON chat (station, archived, state, mine, hidden, led, watched, last_active, thread, session, id, project, pinned_at, tone, asks, unread) WHERE archived = 0;
-      CREATE INDEX IF NOT EXISTS chat_marks ON chat (station, archived, id, tone, asks) WHERE archived = 0 AND (tone IS NOT NULL OR asks = 1);
+      CREATE INDEX IF NOT EXISTS chat_marks ON chat (station, archived, id, tone, asks) WHERE archived = 0 AND coalesce(led, 0) = 0 AND (tone IS NOT NULL OR asks = 1);
       CREATE INDEX IF NOT EXISTS chat_origin_thread ON chat (station, origin_thread, archived, ord, id, thread) WHERE thread IS NULL AND origin_thread IS NOT NULL;
       DROP INDEX IF EXISTS chat_marked;
       DROP INDEX IF EXISTS chat_running;
