@@ -17,13 +17,13 @@ let RUNTIME_VERSION_MS : Int = 20000
 
 // A verified release feed supplies both the offer and earlier versions.
 fn station_version(w : World,data : String,app : String,source : ReleaseSource,installed_channel : String,feed : base_codec::Json) -> Result[upkeep_release_wire::StationVersion,String] {
-  let latest = station_cli::verify_feed(feed,source.trusted)?
+  let latest = station_cli::verify_feed(feed,source.trusted,verify_fn=Some(host_mesh::verify_release_signature))?
   let build = station_cli::version_build(Some("0.1." + fs_read(w,app + "/BUILD")?.trim()))
   let current = match build { Some(n) => Some("0.1." + n.to_string()); None => None }
   let override = fs_exists(w,app + "/OVERRIDE")
   let config = read_config(w,data)
   let auto = station_common::json_bool_field(config,"autoUpdate").unwrap_or(false)
-  let (past,_) = station_cli::earlier_in(feed,source.trusted)
+  let (past,_) = station_cli::earlier_in(feed,source.trusted,verify_fn=Some(host_mesh::verify_release_signature))
   let earlier : Array[String] = []
   for release in past { if release.build < build.unwrap_or(0L) { earlier.push(release.version) } }
   let dir = data + "/run"

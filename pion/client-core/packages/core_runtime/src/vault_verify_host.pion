@@ -9,6 +9,27 @@ import "vault_core"
 let vault_verified_storage_key : String = "device/verified"
 
 fn vault_host_verify(sh : shell::Shell, alg : String, key : Bytes, sig : Bytes, msg : Bytes) -> Option[Bool] {
+  if alg == "ML-DSA-87" {
+    return match sh.ask("crypto.mldsa87Verify", base_codec::json_obj([
+      ("publicKey", base_codec::json_str(base_codec::hex_encode(key))),
+      ("signature", base_codec::json_str(base_codec::hex_encode(sig))),
+      ("message", base_codec::json_str(base_codec::hex_encode(msg))),
+    ])) {
+      shell::AskResult::Ok(base_codec::Json::Obj(fields)) => {
+        let mut found : Option[Bool] = None
+        for f in fields {
+          if f.0 == "ok" {
+            match f.1 {
+              base_codec::Json::Bool(ok) => found = Some(ok)
+              _ => ()
+            }
+          }
+        }
+        found
+      }
+      _ => None
+    }
+  }
   match sh.ask("crypto.verify", base_codec::json_obj([
     ("alg", base_codec::json_str(alg)),
     ("key", base_codec::json_str(base_codec::hex_encode(key))),

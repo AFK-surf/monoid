@@ -567,6 +567,28 @@ fn hub_sync_crypto(op : String, args : Array[(String, base_codec::Json)]) -> bas
   base_codec::json_get(decoded(result), "value").unwrap_or(base_codec::json_null())
 }
 
+/// Unified release signature verifier for `station_cli` (`verify_feed`, `verify_rescue_feed`, `earlier_in`,
+/// `plan_update`): RFC 8032 strict Ed25519 in-process and FIPS 204 ML-DSA-87 via the Rust shell's official
+/// `ml-dsa` (`crypto.mldsa87Verify`). Fails closed for unknown algorithms.
+pub fn verify_release_signature(alg : String, pk : Bytes, sig : Bytes, msg : Bytes) -> Bool {
+  if alg == "Ed25519" {
+    return crypto::ed25519_verify(pk, msg, sig)
+  }
+  if alg == "ML-DSA-87" {
+    // sync: bounded in-memory FIPS 204 ML-DSA-87 signature verification on the Rust shell.
+    let res = hub_sync_crypto("crypto.mldsa87Verify", [
+      ("publicKey", base_codec::json_str(base_codec::hex_encode(pk))),
+      ("signature", base_codec::json_str(base_codec::hex_encode(sig))),
+      ("message", base_codec::json_str(base_codec::hex_encode(msg))),
+    ])
+    return match base_codec::json_get(res, "ok") {
+      Some(base_codec::Json::Bool(ok)) => ok
+      _ => false
+    }
+  }
+  false
+}
+
 fn sbx_wake_id(raw : String) -> Option[String] {
   let word = raw.trim()
   let value = if word.length() >= 2 && word.starts_with("'") && word.ends_with("'") {
