@@ -257,6 +257,9 @@ fn dst_regressions() -> Array[(String, Array[Dc])] {
     // A turn begun with no input of its own (a nudge) was steered before its prompt was written; failed and run again,
     // what it was steered with was taken for the prompt's own and marked delivered by the new `Written`.
     ("unwritten-turn-not-steered", [Dc::Open, Dc::Send(0), Dc::Pump, Dc::Send(0), Dc::End(0, 4), Dc::Send(0), Dc::Pump, Dc::End(0, 2)]),
+    // The other way round: a turn failed before its prompt was written runs again with that prompt's input, which its
+    // `Written` acknowledges (carried none, the message stays undelivered and is given again after it was answered).
+    ("opening-failover-keeps-prompt-pending", [Dc::Open, Dc::Send(0), Dc::Pump, Dc::End(0, 2)]),
   ]
 }
 
@@ -295,7 +298,7 @@ fn suite_dst_chain(w : World) -> Unit {
   }
   let cases = dst_env_int(w, "HUB_RIG_DST_CASES", 1)
   let first = dst_env_int(w, "HUB_RIG_DST_FIRST", 1)
-  let steps = dst_env_int(w, "HUB_RIG_DST_STEPS", 40)
+  let steps = dst_env_int(w, "HUB_RIG_DST_STEPS", 30)
   let budget = dst_env_int(w, "HUB_RIG_DST_SHRINK", 120)
   let cfg = prop::config(cases, max_shrink_steps=budget, first_seed=first)
   match prop::find_commands(

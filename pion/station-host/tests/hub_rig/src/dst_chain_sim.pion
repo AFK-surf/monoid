@@ -39,6 +39,14 @@ struct DChat {
   mut wait_refused : Int
 }
 
+/// What its current turn was given and has not acknowledged, let go (the turn ended, was replaced or stopped).
+fn DChat::clear_given(self : DChat) -> Unit {
+  self.given.clear()
+  self.given_d.clear()
+  self.given_c.clear()
+  self.given_l.clear()
+}
+
 struct DPost {
   chat : Int
   // 0 held, 1 posted, 2 refused or dropped (no expectation).
@@ -176,7 +184,7 @@ fn DSim::pump(self : DSim, first_wait_ms : Int64) -> Int {
           ch.turn = Some(t)
           ch.written_once = false
           ch.writes = 1
-          ch.given.clear()
+          ch.clear_given()
           ch.wait_due = -1L
           // A turn failed over to another account runs again under its id, its input given anew; the failure it ended
           // with was no ending its leader is told of.
@@ -353,7 +361,8 @@ fn DSim::end_turn(self : DSim, ci : Int, how : Int, secs : Int) -> Unit {
     Some(t) => t
     None => return
   }
-  if how != 2 && !ch.written_once { self.written(ci) }
+  // (a turn that declares a state wrote its prompt first; one that ends bare or fails may end before it did)
+  if (how == 0 || how == 3 || how == 4) && !ch.written_once { self.written(ci) }
   if how == 0 {
     let d = self.ending(ci)
     let rep = self.rig.mcp(t.credential, "chat_state", base_codec::json_obj([
@@ -401,10 +410,7 @@ fn DSim::end_turn(self : DSim, ci : Int, how : Int, secs : Int) -> Unit {
     t.complete()
   }
   ch.turn = None
-  ch.given.clear()
-  ch.given_d.clear()
-  ch.given_c.clear()
-  ch.given_l.clear()
+  ch.clear_given()
 }
 
 fn DSim::restart(self : DSim) -> Unit {
@@ -421,10 +427,7 @@ fn DSim::restart(self : DSim) -> Unit {
   }
   for ch in self.chats {
     ch.turn = None
-    ch.given.clear()
-    ch.given_d.clear()
-    ch.given_c.clear()
-    ch.given_l.clear()
+    ch.clear_given()
   }
   self.rig = HubTestRig::start_in_dir(self.w, self.s, data, initial_wall_ms=wall, initial_mono_ms=mono)
 }
@@ -686,7 +689,7 @@ fn DSim::apply(self : DSim, c : Dc) -> Unit {
           None => ()
         }
         ch.turn = None
-        ch.given.clear()
+        ch.clear_given()
       }
     }
   }
