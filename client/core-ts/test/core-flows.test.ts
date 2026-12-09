@@ -4865,3 +4865,20 @@ test("review R11 TS OAuth writes a prefs table containing only its pending row",
     core.close();
   }
 });
+
+test("review R13 saving an ordinary setting can create a device row without a workspace", async () => {
+  const { host, core } = await started(base());
+  try {
+    const ui = core.connect();
+    call(core, ui, 1301, "prefs.set", { appearance: "dark" });
+    await host.settle();
+    await run(core.inner.data.device.close());
+    const raw = host.storage.get("device/prefs");
+    assert.ok(raw);
+    const row = JSON.parse(new TextDecoder().decode(raw)).device;
+    assert.equal(row.appearance, "dark");
+    assert.equal(row.workspace, undefined);
+  } finally {
+    core.close();
+  }
+});

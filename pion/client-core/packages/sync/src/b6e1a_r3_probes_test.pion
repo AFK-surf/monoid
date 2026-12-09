@@ -457,3 +457,126 @@ test "r3_extra 9/9: multi-page listed_search_hits chatSearch finds oldest match 
   let res_opened = b6e1a_cc_wire(core, "{\"id\":94,\"subscribe\":{\"topic\":\"chatSearch\",\"scope\":\"" + CH_WS + "\",\"query\":\"commonbatch\",\"limit\":1}}")
   b6e1a_cc_must(res_opened.contains("\"id\":\"c-10500\""), "opened older match c-10500 ranks first on non-empty query: " + res_opened)
 }
+
+fn review_r13_read_receipt(finish : Bool) -> Unit {
+  let rt = effect::Runtime::new()
+  rt.advance(10000)
+  let (core, sim, st, station) = b6e1a_cc_rig(rt, "r3-stale-503-read")
+  let _ = core.set_db_account_sub("s1")
+  let _ = core.commit_cloud_me(mt_make_me("s1", "a@example.com", [(CH_WS, "W", "owner")]), req_seq=1L)
+  let h = FakeHub::new(rt=rt)
+  let warm : Array[effect::Exit[HttpReply]] = []
+  h.get("/warm", warm)
+  h.welcome()
+  h.frame(hub_test_res(h.sent[0].sid, HUB_FIN, "{\"status\":200,\"headers\":[]}", Bytes::new(0)))
+  let back = st.transport()
+  let via = h.station.transport()
+  let reads = [0]
+  core.attach_station_transport(station, StationTransport::{
+    request_k: fn(m, path, hdr, body, done) -> Unit {
+      if path == "/threads/7/read" {
+        reads[0] += 1
+        (via.request_k)(m, path, hdr, body, done)
+      } else {
+        (back.request_k)(m, path, hdr, body, done)
+      }
+    },
+    stream_k: back.stream_k,
+  }, workspace=CH_WS)
+  sim.threads.set(station + ":7", "{\"id\":7,\"session\":\"k1\",\"title\":\"Chat 7\",\"read\":1,\"last\":3}")
+  sim.thread_reads.set(station + ":7", (1, 2))
+  for n in 1..<4 {
+    let k = n.to_string()
+    sim.put_entry_row(station, 7, n, "{\"thread\":7,\"n\":" + k + ",\"kind\":\"message\",\"ts\":\"" + k + "\",\"authorKind\":\"agent\",\"author\":\"k1\",\"text\":\"m" + k + "\",\"at\":1000}")
+    core.chat_entry_changed(station, 7, n)
+  }
+  let _ = b6e1a_cc_wire(core, "{\"id\":1,\"call\":\"client.focus\",\"params\":{\"visible\":true,\"focused\":true,\"chat\":{\"station\":\"" + station + "\",\"thread\":7,\"end\":false,\"seen\":2}}}")
+  let _ = b6e1a_cc_wire(core, "{\"id\":2,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + station + "\",\"thread\":7}}")
+  rt.advance(5)
+  let _ = rt.run_ready()
+  b6e1a_cc_must(reads[0] == 1, "PUT /threads/7/read sent for seen=2")
+  h.drain()
+  b6e1a_cc_must(h.sent.length() >= 2 && j_str(h.meta(h.sent.length() - 1), "path").ends_with("/threads/7/read"), "first read reached the Hub")
+  h.frame(hub_test_res(h.last_open_sid, if finish { HUB_FIN } else { 0 }, "{\"status\":200,\"headers\":[]}", if finish { "{\"n\":2}".to_bytes() } else { Bytes::new(0) }))
+  let _ = b6e1a_cc_wire(core, "{\"id\":3,\"call\":\"client.focus\",\"params\":{\"visible\":true,\"focused\":true,\"chat\":{\"station\":\"" + station + "\",\"thread\":7,\"end\":true,\"endSeq\":3,\"seen\":3}}}")
+  rt.advance(5)
+  let _ = rt.run_ready()
+  let tkey = station + "\u{01}7"
+  let mut pong = ""
+  let mut pongs = 0
+  for _ in 0..<420 {
+    rt.advance(1000)
+    h.drain()
+    if h.text.length() > 0 {
+      let last = h.text[h.text.length() - 1]
+      let id = j_str(last, "id")
+      if j_str(last, "type") == "ping" && id != pong {
+        h.control("{\"type\":\"pong\",\"id\":\"" + id + "\"}")
+        pong = id
+        pongs += 1
+      }
+    }
+  }
+  b6e1a_cc_must(reads[0] >= 2, "read PUTs=" + reads[0].to_string() + " pongs=" + pongs.to_string() + " inflight=" + core.read_recovery.in_flight.get(tkey).is_some().to_string() + " queued3=" + (core.read_recovery.queued_target.get(tkey) == Some(3)).to_string())
+}
+
+test "review R13 a completed read receipt lets the next receipt reach the station" {
+  review_r13_read_receipt(true)
+}
+
+test "review R13 a read receipt with a stalled Hub body lets the next receipt reach the station" {
+  review_r13_read_receipt(false)
+}
+
+fn review_r13_send(finish : Bool) -> Unit {
+  let rt = effect::Runtime::new()
+  rt.advance(10000)
+  let (core, _, st, station) = b6e1a_cc_rig(rt, "r3-stale-503-read")
+  let _ = core.set_db_account_sub("s1")
+  let _ = core.commit_cloud_me(mt_make_me("s1", "a@example.com", [(CH_WS, "W", "owner")]), req_seq=1L)
+  let h = FakeHub::new(rt=rt)
+  let warm : Array[effect::Exit[HttpReply]] = []
+  h.get("/warm", warm)
+  h.welcome()
+  h.frame(hub_test_res(h.sent[0].sid, HUB_FIN, "{\"status\":200,\"headers\":[]}", Bytes::new(0)))
+  let back = st.transport()
+  let via = h.station.transport()
+  let reads = [0]
+  core.attach_station_transport(station, StationTransport::{
+    request_k: fn(m, path, hdr, body, done) -> Unit {
+      if path == "/threads/7/messages" {
+        reads[0] += 1
+        (via.request_k)(m, path, hdr, body, done)
+      } else {
+        (back.request_k)(m, path, hdr, body, done)
+      }
+    },
+    stream_k: back.stream_k,
+  }, workspace=CH_WS)
+  let first = ch_ok(core, 300, "chat.send", "{\"station\":\"" + station + "\",\"thread\":7,\"text\":\"first\",\"clientKey\":\"r13-first\"}")
+  let _ = ch_ok(core, 301, "chat.send", "{\"station\":\"" + station + "\",\"thread\":7,\"text\":\"second\",\"clientKey\":\"r13-second\"}")
+  h.drain()
+  b6e1a_cc_must(h.sent.length() >= 2 && j_str(h.meta(h.sent.length() - 1), "path").ends_with("/threads/7/messages"), "first message reached the Hub: " + base_codec::json_stringify(first))
+  h.frame(hub_test_res(h.last_open_sid, if finish { HUB_FIN } else { 0 }, "{\"status\":200,\"headers\":[]}", if finish { "{\"n\":4}".to_bytes() } else { Bytes::new(0) }))
+  let mut pong = ""
+  let mut pongs = 0
+  for _ in 0..<420 {
+    rt.advance(1000)
+    h.drain()
+    if h.text.length() > 0 {
+      let last = h.text[h.text.length() - 1]
+      let id = j_str(last, "id")
+      if j_str(last, "type") == "ping" && id != pong {
+        h.control("{\"type\":\"pong\",\"id\":\"" + id + "\"}")
+        pong = id
+        pongs += 1
+      }
+    }
+  }
+  let active : Array[String] = []
+  for key in core.local_outbox.delivering_threads.keys() { active.push(core.local_outbox.delivering_threads.get(key).unwrap_or("")) }
+  let first_still_delivering = active.join(",").contains("r13-first")
+  b6e1a_cc_must(!first_still_delivering, "first message still delivering after 420s: " + active.join(",") + " posts=" + reads[0].to_string() + " pongs=" + pongs.to_string())
+}
+test "review R13 a completed first send releases the outbox slot" { review_r13_send(true) }
+test "review R13 a stalled message acknowledgement releases the first send for reconciliation" { review_r13_send(false) }

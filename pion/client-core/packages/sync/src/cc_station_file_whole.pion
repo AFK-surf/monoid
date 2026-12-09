@@ -247,8 +247,8 @@ fn ClientCore::whole_file_attempt(self : ClientCore, a : WholeAttempt, again : B
     }
     match answer {
       Err(f) => if !again && f.error.code == "timeout" {
-        if came_via_hub[0] && loaded[0] == 0L {
-          // (a read-only file GET stalled on Hub before its first byte gets one P2P fallback)
+        if came_via_hub[0] {
+          // (a read-only whole-file GET stalled on Hub gets one P2P fallback, discarding any partial buffer)
           self.whole_file_attempt(a, true, bypass_hub=true)
           return
         }

@@ -786,9 +786,8 @@ fn seed_core_prefs(
     return existing
   }
   match prefs_read {
-    StorageRead::Found(doc) => {
-      let has_device_row = !is_device_prefs_table(doc) || base_codec::json_get(doc, "device") is Some(_)
-      sync_device_prefs_into_account_db(db, prefs_map, core_opt=Some(core), preserve_unmentioned_ws=!has_device_row, existing_opt=Some(existing), ws_rows_opt=ws_rows_opt, ws_unreadable=ws_unreadable, keep_foreign_ws=keep_foreign_ws, force_mirror_write=existing_err, prefer_dev_ws_on_err=true)
+    StorageRead::Found(_) => {
+      sync_device_prefs_into_account_db(db, prefs_map, core_opt=Some(core), preserve_unmentioned_ws=prefs_map.get("workspace").is_none(), existing_opt=Some(existing), ws_rows_opt=ws_rows_opt, ws_unreadable=ws_unreadable, keep_foreign_ws=keep_foreign_ws, force_mirror_write=existing_err, prefer_dev_ws_on_err=true)
     }
     StorageRead::ReadError(_) => {
       if !existing_err {
@@ -801,7 +800,7 @@ fn seed_core_prefs(
     }
     StorageRead::Absent => {
       if prefs_map.keys().length() > 0 {
-        sync_device_prefs_into_account_db(db, prefs_map, core_opt=Some(core), preserve_unmentioned_ws=false, existing_opt=Some(existing), ws_rows_opt=ws_rows_opt, ws_unreadable=ws_unreadable, keep_foreign_ws=keep_foreign_ws, force_mirror_write=existing_err, prefer_dev_ws_on_err=true)
+        sync_device_prefs_into_account_db(db, prefs_map, core_opt=Some(core), preserve_unmentioned_ws=prefs_map.get("workspace").is_none(), existing_opt=Some(existing), ws_rows_opt=ws_rows_opt, ws_unreadable=ws_unreadable, keep_foreign_ws=keep_foreign_ws, force_mirror_write=existing_err, prefer_dev_ws_on_err=true)
       } else if existing_err {
         base_codec::json_obj([])
       } else {

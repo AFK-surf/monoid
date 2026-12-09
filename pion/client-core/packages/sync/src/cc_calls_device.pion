@@ -55,10 +55,7 @@ fn ClientCore::prefs_workspace_ownership(self : ClientCore, ws : String) -> Pref
 fn ClientCore::commit_prefs_doc(self : ClientCore, next_prefs : base_codec::Json) -> Result[Unit, String] {
   let next_prefs = match self.pending_device_meta {
     Some((told_obj, eff_lang)) => {
-      let with_dev = match base_codec::json_get(next_prefs, "device") {
-        Some(_) => next_prefs
-        None => j_set_field(next_prefs, "device", told_obj)
-      }
+      let with_dev = j_set_field(next_prefs, "device", told_obj)
       match base_codec::json_get(with_dev, "lang") {
         Some(base_codec::Json::Str(s)) if s.length() > 0 => with_dev
         _ => j_set_field(with_dev, "lang", base_codec::json_str(eff_lang))
@@ -472,8 +469,9 @@ fn ClientCore::call_client_device(self : ClientCore, req : protocol::CoreRequest
         "lang",
         base_codec::json_str(eff_lang),
       )
+      self.pending_device_meta = None
       match self.commit_prefs_doc(next_prefs) {
-        Ok(_) => { self.pending_device_meta = None }
+        Ok(_) => ()
         Err(_) => { self.pending_device_meta = Some((told_obj, eff_lang)) }
       }
     }

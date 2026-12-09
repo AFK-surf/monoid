@@ -1017,7 +1017,7 @@ test("review R10 a mesh fallback keeps Hub reconnect active across a socket rest
   }
 });
 
-for (const returnsHead of [false, true]) test(`review R12 a chat thumbnail can use the available mesh when Hub stops before its first byte (200 head: ${returnsHead})`, async () => {
+for (const returnsHead of [false, true, "partial"] as const) test(returnsHead === "partial" ? "review R13 a thumbnail stalled after one byte can use the available mesh" : `review R12 a chat thumbnail can use the available mesh when Hub stops before its first byte (200 head: ${returnsHead})`, async () => {
   const filePath = "/sessions/k/files?name=thumb.png&thumb=1";
   const bytes = new Uint8Array([9, 8, 7]);
   const s = stationHost({ ...base(), [`GET ${filePath}`]: true });
@@ -1048,7 +1048,7 @@ for (const returnsHead of [false, true]) test(`review R12 a chat thumbnail can u
         if (f.meta.path.endsWith(filePath)) {
           hubOpens++;
           if (!returnsHead) return;
-          Queue.offerUnsafe(q, encodeHubStream({ kind: "RES", id: f.id, flags: 0, meta: { status: 200, headers: [["content-type", "image/png"], ["content-length", "3"]] }, body: new Uint8Array() }));
+          Queue.offerUnsafe(q, encodeHubStream({ kind: "RES", id: f.id, flags: 0, meta: { status: 200, headers: [["content-type", "image/png"], ["content-length", "3"]] }, body: returnsHead === "partial" ? bytes.slice(0, 1) : new Uint8Array() }));
         } else {
           Queue.offerUnsafe(q, encodeHubStream({ kind: "RST", id: f.id, flags: f.flags & FLAG_SSE_PRIO, code: HUB_RESET.UNSUPPORTED, reason: "" }));
         }

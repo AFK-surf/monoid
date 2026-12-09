@@ -685,7 +685,7 @@ export class Requests {
         Effect.gen(function* () {
           const first = yield* Effect.result(Effect.scoped(attempt(false)));
           if (first._tag === "Success") return first.success;
-          if (first.failure.code === "timeout" && firstAttempt.viaHub && firstAttempt.received === 0) {
+          if (first.failure.code === "timeout" && firstAttempt.viaHub) {
             return yield* Effect.scoped(attempt(true));
           }
           if (isBulk && (first.failure.cause === "bulk_crawl" || first.failure.code === "timeout")) return yield* Effect.scoped(attempt(false));

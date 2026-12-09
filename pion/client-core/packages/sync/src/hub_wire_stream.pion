@@ -512,14 +512,59 @@ fn SharedHubLink::exchange_k(
   let open_finished : Array[Bool] = [false]
   let acquire_fiber_ref : Array[Option[effect::Fiber[Unit]]] = [None]
   let deadline_ref : Array[Option[effect::Fiber[Unit]]] = [None]
+  let body_timer_ref : Array[Option[effect::Fiber[Unit]]] = [None]
+  let body_timer_gen : Array[Int] = [0]
+  let cancel_body_timer = fn() -> Unit {
+    body_timer_gen[0] += 1
+    match body_timer_ref[0] {
+      Some(f) => {
+        body_timer_ref[0] = None
+        f.interrupt()
+      }
+      None => ()
+    }
+  }
+  let arm_body_timer = fn() -> Unit {
+    if req.body_idle_ms <= 0 || st.received_fin || st.error.is_some() || st.remote_ended || aborted[0] {
+      return
+    }
+    cancel_body_timer()
+    let my_gen = body_timer_gen[0]
+    let f = self.sh.rt.fork_quiet_named("hub-body-idle", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+      // timer: bound silence after response head on a finite buffered Hub request.
+      effect::sleep_k(req.body_idle_ms, fn(ex : effect::Exit[Unit]) -> Unit {
+        match ex {
+          effect::Exit::Succeeded(_) => if body_timer_gen[0] == my_gen && !st.received_fin && st.error.is_none() && !st.remote_ended && !aborted[0] {
+            st.stop(hub_error(HUB_TIMEOUT))
+            if open_finished[0] {
+              self.reset_stream(st, HUB_CANCEL)
+            }
+          }
+          _ => ()
+        }
+        done(effect::Exit::Succeeded(()))
+      })
+    })
+    body_timer_ref[0] = Some(f)
+  }
   let on_head_cancel = fn(code : Int, headers : Array[(String, String)]) -> Bool {
     match deadline_ref[0] {
       Some(f) => f.interrupt()
       None => ()
     }
-    on_head(code, headers)
+    let keep = on_head(code, headers)
+    if keep {
+      arm_body_timer()
+    }
+    keep
   }
-  let read = HubRead::{ link: self, stream: st, may_send: may_send, on_head: on_head_cancel, on_piece: on_piece, headed: false }
+  let on_piece_reset = fn(piece : Bytes) -> Bool {
+    if piece.length() > 0 {
+      arm_body_timer()
+    }
+    on_piece(piece)
+  }
+  let read = HubRead::{ link: self, stream: st, may_send: may_send, on_head: on_head_cancel, on_piece: on_piece_reset, headed: false }
   // (a stream's own deadline for its response head, `hub-wire.ts` `HUB_REQ_TIMEOUT_MS`: started before waiting for the
   // outgoing write turn so write queueing counts toward the 30 s budget. The timer only signals timeout—the caller's
   // own fiber always checks cancellation before encoding OPEN and drives cleanup/fallback, while the ws.send fiber
@@ -560,6 +605,7 @@ fn SharedHubLink::exchange_k(
   let finish_open_err = fn(other : effect::Exit[Unit]) -> Unit {
     open_finished[0] = true
     deadline.interrupt()
+    cancel_body_timer()
     if st.sid != 0L {
       self.streams.remove(st.sid)
     }
@@ -717,6 +763,7 @@ fn SharedHubLink::exchange_k(
                   }
                   read.next_k(fn(end : effect::Exit[Unit]) -> Unit {
                     deadline.interrupt()
+                    cancel_body_timer()
                     self.streams.remove(st.sid)
                     self.stream_ended()
                     st.inbox.shutdown()

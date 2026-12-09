@@ -548,7 +548,7 @@ test "call_wire_gens: duplicate in-flight id rejected before dispatch, verify_ca
   sx_must(core.call_wire_gen_count() == 0, "slot A cleaned")
 }
 
-fn review_thumbnail_via_hub(head : Bool) -> Unit {
+fn review_thumbnail_via_hub(head : Bool, prefix : String = "") -> Unit {
   let rt = effect::Runtime::new()
   let h = FakeHub::new(rt=rt)
   let core = dl_core(rt, FileStation::new(), KeptSim::new(rt))
@@ -562,7 +562,7 @@ fn review_thumbnail_via_hub(head : Bool) -> Unit {
   let path = "/sessions/chat%3Ac-1/files?name=shot.png&thumb=1"
   hub_must(j_str(h.meta(h.sent.length() - 1), "path").ends_with(path), "thumbnail crossed Hub")
   if head {
-    h.frame(hub_test_res(h.last_open_sid, 0, "{\"status\":200,\"headers\":[[\"content-length\",\"4\"]]}", Bytes::new(0)))
+    h.frame(hub_test_res(h.last_open_sid, 0, "{\"status\":200,\"headers\":[[\"content-length\",\"4\"]]}", prefix.to_bytes()))
   }
   for _ in 0..<65 {
     rt.advance(1000)
@@ -606,4 +606,8 @@ test "review R12 a whole image body timing out takes the one bulk retry" {
   for _ in 0..<30 { rq_step(rt, 1000) }
   let (reply, bytes) = sf_last(sf_said(core, 1204))
   sx_must(reads[0] == 2 && sf_has(bytes, "x".to_bytes()), "bulk reads=" + reads[0].to_string() + " reply=" + reply)
+}
+
+test "review R13 a thumbnail stalled after its first byte uses the available mesh" {
+  review_thumbnail_via_hub(true, prefix="m")
 }

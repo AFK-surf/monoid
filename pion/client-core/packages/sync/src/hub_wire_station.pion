@@ -14,6 +14,7 @@ struct HubRequest {
   trace : Option[(String) -> String]
   body : Bytes
   sse : Bool
+  body_idle_ms : Int
 }
 
 pub struct HubWrappedStation {
@@ -338,11 +339,13 @@ fn HubWrappedStation::request_of(
   headers : Array[(String, String)],
   body : Bytes,
   sse : Bool,
+  body_idle_ms : Int = 0,
 ) -> HubRequest {
   HubRequest::{
     workspace: self.workspace, station: self.station, method_name: method_name,
     path: admin_api_path(if sse { hub_events_path(path) } else { path }),
     headers: wake_intent(method_name, path, headers), trace: (self.trace_fence)(headers), body: body, sse: sse,
+    body_idle_ms: body_idle_ms,
   }
 }
 
@@ -738,7 +741,7 @@ pub fn HubWrappedStation::transport(self : HubWrappedStation) -> StationTranspor
       let mut received : Array[(String, String)] = []
       let chunks : Array[Bytes] = []
       let mut size = 0
-      self.route_k(self.request_of(method_name, path, headers, body, false),
+      self.route_k(self.request_of(method_name, path, headers, body, false, body_idle_ms=JSON_IDLE_MS),
         fn(code : Int, hs : Array[(String, String)]) -> Bool {
           status = code
           received = hs
