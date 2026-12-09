@@ -109,6 +109,7 @@ test("a half-dead Hub socket is found out and the read asked meanwhile is answer
   assert.ok(took < 5000, `the read asked while half-dead answered in ${took} ms: ${JSON.stringify(answered)}`);
   // (the station's own answer, as over P2P before: never a Hub deadline, never the device's own failure)
   const said = (m: any) => JSON.stringify(m.ok ?? m.error?.code);
+  assert.ok(said(before) !== undefined, `the read over P2P before said something: ${JSON.stringify(before)}`);
   assert.equal(said(answered), said(before), `the read answered as the station answers it: ${JSON.stringify(answered)} (before: ${JSON.stringify(before)})`);
   assert.ok(!["hub_timeout", "host", "timeout"].includes(answered.error?.code), JSON.stringify(answered));
 });

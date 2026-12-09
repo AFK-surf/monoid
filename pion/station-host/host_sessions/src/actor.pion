@@ -699,6 +699,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 remoting.events.gone_local(token)
               }
               Some(SharedOfRead(done)) => remoting.shared_events_done(done,fn(v : host_mesh::Viewer) -> Option[String] { match overview_for(Some(v)) { Ready(ov) => Some(base_codec::json_stringify(ov)); NotReady | Err(_) => None } })
+              Some(SessionsOfRead(done)) => remoting.events.sessions_read_done(done)
               Some(LiveEvent(session, payload)) => {
                 let now_wall = owner.wall_ms(w)
                 let now_m = owner.mono_ms()

@@ -102,6 +102,8 @@ struct SharedEventsState {
   mut inflight_done : Option[Channel[SharedOfDone]]
   mut inflight_cancel : Option[host_runtime::CancelToken]
   names : Map[String, String]
+  // The changed sessions whose summaries are told as `session` (member_events_sessions.pion): one read at a time.
+  sessions : SessionEventsState
 }
 
 fn SharedEventsState::new() -> SharedEventsState {
@@ -119,6 +121,7 @@ fn SharedEventsState::new() -> SharedEventsState {
     inflight_done: None,
     inflight_cancel: None,
     names: Map::new(),
+    sessions: SessionEventsState::{ seq: 0L, reading: false, pending: [] },
   }
 }
 

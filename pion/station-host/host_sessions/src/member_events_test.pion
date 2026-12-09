@@ -797,3 +797,41 @@ test "parity(served-programs): MemberEvents automatically coalesces 4 interleave
   }
   db.close()
 }
+
+test "a changed session is told as its summary off the actor while a stream may come back for it, replayed to its workspace on ?since=" {
+  let dir = scratch("events-session-summary")
+  let st = match station_store::Store::open(dir + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
+  let db = st.db
+  debug_assert(host_native::acquire_shell(dir), "acquire_shell")
+  debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('home','chat','c1','claude','cc','/w/h','t1',1,1,NULL)", []).is_ok(), "seed session")
+  let ev = open_member_events(dir, db, None)
+  let (pool, box) = test_events_pool_box()
+  ev.attach_pool(pool, box)
+  let changed = [to([("type", base_codec::json_str("session")), ("key", base_codec::json_str("home"))])]
+  // (nobody listened yet: nothing asked, as events.ts tells nothing before `listening`)
+  ev.changed(changed)
+  debug_assert(!ev.shared.sessions.reading && !(pool.queue.try_recv() is Ok(Some(_))), "no stream ever: no summary asked")
+  // (the stream gone a moment ago, within EVENTS_KEPT_MS: what changes now is kept for it to come back to)
+  ev.listened = events_now()
+  debug_assert(ev.clients.length() == 0 && ev.local_clients.length() == 0, "no stream open now")
+  let gone_at = ev.log.at()
+  ev.changed(changed)
+  // (a change while the read is out waits for it: one read at a time, told in order)
+  ev.changed(changed)
+  debug_assert(ev.shared.sessions.reading && ev.shared.sessions.pending == ["home"], "one read out, the next change waiting for it")
+  let job = match pool.queue.try_recv() { Ok(Some(Job::SessionsOf(j))) => j; _ => panic("expected a SessionsOfJob") }
+  job.execute(events_now())
+  match box.try_recv() {
+    Ok(Some(Request::SessionsOfRead(done))) => ev.sessions_read_done(done)
+    _ => panic("expected SessionsOfRead")
+  }
+  let told = ev.log.after(gone_at)
+  debug_assert(told.length() == 1 && told[0].text.contains("event: session\n") && told[0].text.contains("\"key\":\"home\""), "the session's summary kept as `session`")
+  debug_assert(ev.shared.sessions.reading, "the change that waited is asked after")
+  // (`?since=` from before it: the home's member is told it again, a joined workspace's member is not)
+  let home = viewer_of("w1", true, "member")
+  let joined = viewer_of("w2", false, "member")
+  debug_assert(ev.replays(home, "zh", told[0]) && !ev.replays(joined, "zh", told[0]), "replayed to the session's workspace alone")
+  host_native::release_shell()
+  db.close()
+}
