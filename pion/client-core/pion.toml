@@ -12,6 +12,7 @@ members = [
   "packages/views",
   "packages/parity_cli",
   "packages/alloc_gate",
+  "packages/sqlite_shell",
 ]
 
 [workspace.dependencies]
@@ -36,6 +37,8 @@ shell = { path = "../base/packages/shell" }
 sql = { path = "../base/packages/sql" }
 mesh = { path = "../base/packages/mesh" }
 prop = { path = "../base/packages/prop" }
+sqlite_ffi = { path = "../station/packages/sqlite_ffi" }
+sqlite_shell = { path = "packages/sqlite_shell" }
 form = { path = "../rules/packages/form" }
 fork = { path = "../rules/packages/fork" }
 history = { path = "../rules/packages/history" }

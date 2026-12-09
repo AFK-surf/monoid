@@ -15,6 +15,8 @@ emits `key=true|false` lines for `GITHUB_OUTPUT`:
                        protocol and registry as ui_suites)
   client_core_test     pion-client-core-test (pion/client-core, pion/rules, pion/sched + what sched_plugin links, schema/perf/math-font parity)
   client_core_contract pion-client-core-contract (live contract against cloud/src and station/src)
+  fullstack            pion-app-pages-test's full-stack step (`pion/app/packages/sffullstack`: the app over the real core
+                       over the station's own store and reads), run where any of them changes
 
 Fail-open: `--all` sets every output to `true`. On branch pushes, any change to
 the workflow file or shared Pion toolchain bootstrap scripts also sets all
@@ -33,6 +35,7 @@ ALL_KEYS = (
     "ui_win",
     "client_core_test",
     "client_core_contract",
+    "fullstack",
 )
 
 ALL_TRIGGER_EXACT = frozenset({
@@ -54,6 +57,17 @@ CLIENT_CORE_PREFIXES = (
     "pion/rules/",
     "pion/plugin_registry/packages/plugin_registry/",
     "pion/plugin_sdk/packages/plugin_proto/",
+    # (the station's SQLite bridge, which the tests' real-SQLite shell `sqlite_shell` links)
+    "pion/station/packages/sqlite_ffi/",
+)
+
+# (the station's store and reads the full-stack test (`pion/app/packages/sffullstack`) runs the app over)
+FULLSTACK_PREFIXES = (
+    "pion/station/packages/",
+    "pion/station-main/packages/station_store/",
+    "pion/station-main/packages/station_ops/",
+    "pion/station-main/packages/station_common/",
+    "pion/station-main/packages/station_sys/",
 )
 
 # (what of them the app's settings links itself, whatever the core: a plugin ask's card works out what a plugin may do)
@@ -174,6 +188,9 @@ def plan_paths(paths: list[str], force_all: bool = False) -> dict[str, bool]:
             out["client_core_contract"] = True
         elif p.startswith(("client/core-ts/src/", "client/i18n/")):
             out["client_core_test"] = True
+
+        if p.startswith(("pion/ui/packages/", "pion/app/packages/")) or p in ("pion/app/pion.toml", "pion/app/pion.lock") or p.startswith(CLIENT_CORE_PREFIXES) or p.startswith(FULLSTACK_PREFIXES):
+            out["fullstack"] = True
 
         if p == ".node-version":
             out["client_core_test"] = True

@@ -29,6 +29,12 @@ on:
       - "pion/base/**"
       - "pion/rules/**"
       - "pion/sched/**"
+      # (the station's store and reads the app's full-stack test runs over, and its SQLite bridge)
+      - "pion/station/packages/**"
+      - "pion/station-main/packages/station_store/**"
+      - "pion/station-main/packages/station_ops/**"
+      - "pion/station-main/packages/station_common/**"
+      - "pion/station-main/packages/station_sys/**"
       # what pion/sched's sched_plugin links and loads beside the Wasm VM above: the plugin protocol and the example it runs
       - "pion/plugin_sdk/packages/plugin_proto/**"
       # what the client core's sync links: a workspace's plugins' registry
@@ -72,6 +78,7 @@ jobs:
       ui_win: ${{ steps.plan.outputs.ui_win }}
       client_core_test: ${{ steps.plan.outputs.client_core_test }}
       client_core_contract: ${{ steps.plan.outputs.client_core_contract }}
+      fullstack: ${{ steps.plan.outputs.fullstack }}
     steps:
       - name: Record job start time
         run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
@@ -89,7 +96,7 @@ jobs:
         run: |
           set -euo pipefail
           emit_all() {
-            for k in ui_check ui_suites host host_win ui_win client_core_test client_core_contract; do
+            for k in ui_check ui_suites host host_win ui_win client_core_test client_core_contract fullstack; do
               echo "$k=true"
             done
           }
@@ -873,7 +880,7 @@ jobs:
 
   pion-app-pages-test:
     needs: [plan]
-    if: ${{ !cancelled() && (needs.plan.result == 'skipped' || (needs.plan.result == 'success' && needs.plan.outputs.ui_suites == 'true')) }}
+    if: ${{ !cancelled() && (needs.plan.result == 'skipped' || (needs.plan.result == 'success' && (needs.plan.outputs.ui_suites == 'true' || needs.plan.outputs.fullstack == 'true'))) }}
     runs-on: ${{ github.repository == 'AFK-surf/monoid' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != '' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != 'off' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) || 'ubuntu-24.04' }}
     timeout-minutes: 3
     env:
@@ -898,6 +905,11 @@ jobs:
             pion/plugin_sdk/packages/plugin_proto
             pion/base
             pion/rules
+            pion/station/packages
+            pion/station-main/packages/station_store
+            pion/station-main/packages/station_ops
+            pion/station-main/packages/station_common
+            pion/station-main/packages/station_sys
 
       - name: Read the pinned Pion toolchain from pion/app/TOOLCHAIN
         id: pin
@@ -978,7 +990,11 @@ jobs:
             pion-ui-cas-sfpages-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
             pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-
 
+      - uses: ./.github/actions/ensure-sqlite-dev
+        if: needs.plan.result != 'success' || needs.plan.outputs.fullstack == 'true'
+
       - name: Run sfapp_pages_test (616 tests)
+        if: needs.plan.result != 'success' || needs.plan.outputs.ui_suites == 'true'
         run: |
           set -euo pipefail
           export MBUI_APP_MOD="$PWD/pion/app"
@@ -987,6 +1003,18 @@ jobs:
           "$PIONC" test --release --json pion/app/packages/sfapp_pages_test
           T1="$(date +%s)"
           echo "Phase sfapp_pages_test: $((T1 - T0))s"
+
+      # (the app over the real core over the station's own store and reads, one process on one seeded runtime: what a
+      # person does while the Hub's socket is half-dead, judged on what the app draws, 20 seeds each)
+      - name: Run sffullstack (the whole stack's journeys)
+        if: needs.plan.result != 'success' || needs.plan.outputs.fullstack == 'true'
+        run: |
+          set -euo pipefail
+          export MBUI_APP_MOD="$PWD/pion/app"
+          "$PIONC" fetch pion/app >/dev/null
+          T0="$(date +%s)"
+          "$PIONC" test --release pion/app/packages/sffullstack
+          echo "Phase sffullstack: $(( $(date +%s) - T0 ))s"
 
       - name: Check pages-test cache save budget (main / workflow_dispatch)
         id: save-budget
@@ -3386,7 +3414,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ~/.cache/pion/cas
-          key: pion-ui-cas-client-core-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/client-core/**', 'pion/base/**', 'pion/rules/**', 'pion/sched/**', 'pion/plugin_sdk/packages/plugin_proto/**', 'pion/plugin_registry/packages/plugin_registry/**') }}
+          key: pion-ui-cas-client-core-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/client-core/**', 'pion/base/**', 'pion/rules/**', 'pion/sched/**', 'pion/plugin_sdk/packages/plugin_proto/**', 'pion/plugin_registry/packages/plugin_registry/**', 'pion/station/packages/sqlite_ffi/**') }}
           restore-keys: |
             pion-ui-cas-client-core-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-
             pion-ui-cas-client-core-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
@@ -3429,6 +3457,9 @@ jobs:
           trap 'rm -rf "$test_root"' EXIT
           # (and what the client core's sync links, with the workspaces their pion.toml names deps of)
           cp -a pion/{base,client-core,rules,plugin_registry,plugin_sdk} "$test_root/pion/"
+          # (the station's SQLite bridge: what the tests' real-SQLite shell `sqlite_shell` links with the system's SQLite)
+          mkdir -p "$test_root/pion/station/packages"
+          cp -a pion/station/packages/sqlite_ffi "$test_root/pion/station/packages/"
           awk '
             { print }
             /^members = \[$/ { print "  \"packages/core_runtime\","; members++ }
@@ -3649,7 +3680,7 @@ jobs:
         continue-on-error: true
         with:
           path: ~/.cache/pion/cas
-          key: pion-ui-cas-client-core-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/client-core/**', 'pion/base/**', 'pion/rules/**', 'pion/sched/**', 'pion/plugin_sdk/packages/plugin_proto/**', 'pion/plugin_registry/packages/plugin_registry/**') }}
+          key: pion-ui-cas-client-core-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/client-core/**', 'pion/base/**', 'pion/rules/**', 'pion/sched/**', 'pion/plugin_sdk/packages/plugin_proto/**', 'pion/plugin_registry/packages/plugin_registry/**', 'pion/station/packages/sqlite_ffi/**') }}
 
       - name: Save client-core git checkouts (main / workflow_dispatch)
         if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.git-cache.outputs.cache-hit != 'true'
@@ -3804,7 +3835,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ~/.cache/pion/cas
-          key: pion-ui-cas-client-core-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/client-core/**', 'pion/base/**', 'pion/rules/**', 'pion/sched/**', 'pion/plugin_sdk/packages/plugin_proto/**', 'pion/plugin_registry/packages/plugin_registry/**') }}
+          key: pion-ui-cas-client-core-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/client-core/**', 'pion/base/**', 'pion/rules/**', 'pion/sched/**', 'pion/plugin_sdk/packages/plugin_proto/**', 'pion/plugin_registry/packages/plugin_registry/**', 'pion/station/packages/sqlite_ffi/**') }}
           restore-keys: |
             pion-ui-cas-client-core-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-
             pion-ui-cas-client-core-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-

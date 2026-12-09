@@ -98,6 +98,7 @@ class PlanPionUiTest(unittest.TestCase):
                     "ui_win": False,
                     "client_core_test": True,
                     "client_core_contract": True,
+                    "fullstack": True,
                 },
                 msg=p,
             )
@@ -126,9 +127,18 @@ class PlanPionUiTest(unittest.TestCase):
                     "ui_win": True,
                     "client_core_test": False,
                     "client_core_contract": False,
+                    "fullstack": True,
                 },
                 msg=p,
             )
+
+    def test_station_reads_run_the_fullstack_step_alone(self) -> None:
+        # (the station's store and reads the app's full-stack test runs over: that step, nothing of the app's else)
+        for p in (
+            "pion/station/packages/readops_views/src/entries.pion",
+            "pion/station-main/packages/station_store/src/store.pion",
+        ):
+            self.assertEqual(plan_paths([p]), {k: (k == "fullstack") for k in ALL_KEYS}, msg=p)
 
     def test_sf_assets_data_also_runs_client_core_test(self) -> None:
         res = plan_paths(["pion/ui/packages/sf_assets_data/src/math_glyphs.pion"])
@@ -243,6 +253,7 @@ class PlanPionUiTest(unittest.TestCase):
                 "ui_win": True,
                 "client_core_test": False,
                 "client_core_contract": True,
+                "fullstack": False,
             },
         )
 
@@ -294,6 +305,7 @@ class PlanPionUiTest(unittest.TestCase):
                 "ui_win": True,
                 "client_core_test": False,
                 "client_core_contract": False,
+                "fullstack": False,
             },
         )
 
