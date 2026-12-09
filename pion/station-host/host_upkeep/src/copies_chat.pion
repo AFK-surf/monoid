@@ -409,7 +409,7 @@ pub fn ChatReads::serve(self : ChatReads, w : World, data : String) -> Unit {
     } else {
       match self.kept(job.key) {
         Some(text) => Ok(text)
-        None => match read_chat_copy(w, data, job.dir, job.thread, self.stop, self.current_timeout_ms(), fn() -> Unit { self.record_spawn() }) {
+        None => match read_chat_copy(w, data, job.dir, job.thread, self.stop, fn() -> Int64 { self.current_timeout_ms() }, fn() -> Unit { self.record_spawn() }) {
           Ok((text, elapsed_ms)) => {
             // Aligned with Node `readChatSoon`: the builder returned a valid chat JSON line (`ok: true`),
             // even if the caller later rejects an origin/gen mismatch.
@@ -494,7 +494,7 @@ fn read_chat_copy(
   dir : String,
   thread : Int64,
   stop : host_runtime::CancelToken,
-  timeout_ms : Int64,
+  get_timeout_ms : () -> Int64,
   on_spawn : () -> Unit,
 ) -> Result[(String, Int64), ChatReadError] {
   if host_runtime::cancelled(stop) { return Err(ChatReadError::Cancelled) }
@@ -513,6 +513,7 @@ fn read_chat_copy(
         reason.store(1)
         return Err("called off")
       }
+      let timeout_ms = get_timeout_ms()
       let elapsed = clock_monotonic_us() / 1000L - started
       if elapsed >= timeout_ms {
         reason.store(2)

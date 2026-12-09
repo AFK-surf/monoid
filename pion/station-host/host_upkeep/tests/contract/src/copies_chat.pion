@@ -140,35 +140,48 @@ fn cc_cancel_and_timeout(w : World, root : String, data : String, kept : String,
     if n.starts_with("chat-") { return Err("replica chat cancel: scratch left: " + n) }
   }
 
-  // 2. Timeout (1000ms deadline, NOT cancelled): hanging child creates `--work` + `-wal` scratch files before being
-  //    killed as "the chat's reading took too long"; verify those scratch files are cleaned up immediately, then restore
-  //    the default timeout on the same `ChatReads` instance to verify slot release, refusal, and answered-then-hang
-  //    without any 1000ms load sensitivity or a second `serve()` masking leftover scratch files.
+  // 2. Timeout (NOT cancelled): start with default timeout so OS spawn delay can never race with scratch creation.
+  //    Wait until the child creates `--work` + `-wal` and publishes `started_to`, verify those files exist on disk,
+  //    then tighten `reads_t` timeout to 0ms to trigger an immediate deterministic timeout, verify cleanup right away,
+  //    and restore the default timeout on the SAME `ChatReads` instance for slot release, refusal, and answered-then-hang.
   let started_to = root + "/timeout.work"
   let _ = station_sys::unlink(started_to)
+  let _ = station_sys::unlink(started_to + ".tmp")
   fs_write(
     w,
     reader,
-    "#!/bin/sh\nwork=\"\"\nwhile [ $# -gt 0 ]; do\n  if [ \"$1\" = \"--work\" ]; then work=\"$2\"; break; fi\n  shift\ndone\nif [ -n \"$work\" ]; then\n  printf 'x' > \"$work\"\n  printf 'x' > \"${work}-wal\"\n  printf '%s' \"$work\" > '" + started_to + "'\nfi\nexec sleep 600\n",
+    "#!/bin/sh\nwork=\"\"\nwhile [ $# -gt 0 ]; do\n  if [ \"$1\" = \"--work\" ]; then work=\"$2\"; break; fi\n  shift\ndone\nif [ -n \"$work\" ]; then\n  printf 'x' > \"$work\"\n  printf 'x' > \"${work}-wal\"\n  printf '%s' \"$work\" > '" + started_to + ".tmp'\n  mv -f '" + started_to + ".tmp' '" + started_to + "'\nfi\nexec sleep 600\n",
   )?
   cc_want(station_sys::chmod(reader, 493), "make timeout script executable")?
   let plane_t = host_mesh::PlaneInbox::new()
-  let reads_t = host_upkeep::ChatReads::new(timeout_ms=1000L)
+  let reads_t = host_upkeep::ChatReads::new()
   let to_err : Channel[String] = Channel::new(1)
   scope(w, fn(s : Scope) -> Unit {
     spawn(s, fn() -> Unit { reads_t.serve(w, data) })
-    let t1 = clock_monotonic_us() / 1000L
     cc_ask(reads_t, kept, plane_t, 92)
+    if !cc_wait_file(w, started_to) {
+      reads_t.close()
+      let _ = to_err.send("replica chat timeout: fake reader did not record --work path")
+      return
+    }
+    let work_path = match station_sys::read_file_strict(started_to) { Ok(b) => b.to_string().trim(); Err(_) => "" }
+    if work_path == "" || !fs_exists(w, work_path) || !fs_exists(w, work_path + "-wal") {
+      reads_t.close()
+      let _ = to_err.send("replica chat timeout: expected scratch files to exist before timeout: " + work_path)
+      return
+    }
+    let t_trig = clock_monotonic_us() / 1000L
+    reads_t.set_timeout_ms(0L)
     let (tid, msg) = match cc_answer(plane_t) { Ok(v) => v; Err(e) => (-1L, e) }
-    let elapsed = clock_monotonic_us() / 1000L - t1
+    let elapsed_after_trig = clock_monotonic_us() / 1000L - t_trig
     if tid != -1L || msg != "the chat's reading took too long" {
       reads_t.close()
       let _ = to_err.send("replica chat timeout: expected timeout message, got " + msg)
       return
     }
-    if elapsed < 800L || elapsed >= 10000L {
+    if elapsed_after_trig >= 10000L {
       reads_t.close()
-      let _ = to_err.send("replica chat timeout: unexpected elapsed " + elapsed.to_string() + "ms")
+      let _ = to_err.send("replica chat timeout: kill after trigger took too long (" + elapsed_after_trig.to_string() + "ms)")
       return
     }
     if reads_t.failed_count() != 1 {
@@ -177,18 +190,12 @@ fn cc_cancel_and_timeout(w : World, root : String, data : String, kept : String,
       return
     }
     let tel_to = reads_t.flush_telemetry()
-    if tel_to.spawns != 1 || tel_to.ops != 1 || tel_to.errors != 1 || (match tel_to.max_ms { Some(m) => m < 800L; None => true }) {
+    if tel_to.spawns != 1 || tel_to.ops != 1 || tel_to.errors != 1 || tel_to.max_ms.is_none() {
       reads_t.close()
       let _ = to_err.send("replica chat timeout telemetry mismatch: spawns=" + tel_to.spawns.to_string() + " ops=" + tel_to.ops.to_string() + " errors=" + tel_to.errors.to_string())
       return
     }
-    // Verify the timed-out child actually created `--work` + `-wal` and `read_chat_copy` unlinked them right away.
-    let work_path = match station_sys::read_file_strict(started_to) { Ok(b) => b.to_string().trim(); Err(_) => "" }
-    if work_path == "" {
-      reads_t.close()
-      let _ = to_err.send("replica chat timeout: fake reader did not record --work path")
-      return
-    }
+    // Verify `read_chat_copy` unlinked `--work` + `-wal` right away (before any second serve or subsequent read).
     if fs_exists(w, work_path) || fs_exists(w, work_path + "-wal") {
       reads_t.close()
       let _ = to_err.send("replica chat timeout: scratch files not removed after timeout: " + work_path)
@@ -202,7 +209,7 @@ fn cc_cancel_and_timeout(w : World, root : String, data : String, kept : String,
       }
     }
     // Restore default timeout on the SAME `reads_t` instance so subsequent slot-release, refusal, and
-    // answered-then-hang checks cannot spuriously trip the 1000ms timeout probe under CI load.
+    // answered-then-hang checks cannot spuriously trip a short timeout under CI load.
     reads_t.set_timeout_ms(120000L)
     let _ = cc_reader(w, reader, root + "/reader-after-to.log", gate)
     cc_ask(reads_t, kept, plane_t, 93)

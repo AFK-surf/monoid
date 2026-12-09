@@ -137,6 +137,7 @@ grep -qxF "lock:<unset>|1280|512|cache prune" "$lock_log" || fail "upkeep must d
 [ -e "$fake_tmpdir/selfhost-side-fresh" ] || fail "fresh selfhost-side-* should be kept"
 
 # 5a. Kernel file lock (lockf/flock): a live holder is NEVER stolen even if the lockfile mtime is 20+ minutes old.
+#     Contender uses non-blocking fake_pionc and holder is always released before asserting, so a lock regression fails fast without hanging.
 lock_file="$fake_home/stillfail-ci/.upkeep.lock"
 entered_fifo="$tmp/holder.entered"
 release_fifo="$tmp/holder.release"
@@ -151,6 +152,7 @@ read _ < "$release_fifo"
 EOF
 chmod +x "$blocking_pionc"
 : > "$blocking_log"
+: > "$prune_log"
 HOME="$fake_home" TMPDIR="$fake_tmpdir" UPKEEP_TMP_ROOT="$fake_systmp_link" UPKEEP_SIM_VAR_TMP="$fake_simtmp" \
   UPKEEP_SKIP_SIMCTL=1 UPKEEP_FORCE=1 UPKEEP_PIONC="$blocking_pionc" \
   sh "$upkeep" "$fake_checkout" >/dev/null &
@@ -160,12 +162,13 @@ read entered_msg < "$entered_fifo"
 # Backdate the lockfile mtime to 2020 while the holder is still alive: contender must STILL skip.
 touch -t 202001010000 "$lock_file"
 out_contend=$(HOME="$fake_home" TMPDIR="$fake_tmpdir" UPKEEP_TMP_ROOT="$fake_systmp_link" UPKEEP_SIM_VAR_TMP="$fake_simtmp" \
-  UPKEEP_SKIP_SIMCTL=1 UPKEEP_FORCE=1 UPKEEP_PIONC="$blocking_pionc" \
+  UPKEEP_SKIP_SIMCTL=1 UPKEEP_FORCE=1 UPKEEP_PIONC="$fake_pionc" \
   sh "$upkeep" "$fake_checkout")
-echo "$out_contend" | grep -q "upkeep: skipped (already running)" || fail "contender must skip while live holder runs even with old lockfile mtime: $out_contend"
 printf 'go\n' > "$release_fifo"
 wait "$holder_pid"
-[ "$(wc -l < "$blocking_log" | tr -d ' ')" = "1" ] || fail "blocking pionc must run exactly once across live holder + contender"
+echo "$out_contend" | grep -q "upkeep: skipped (already running)" || fail "contender must skip while live holder runs even with old lockfile mtime: $out_contend"
+[ ! -s "$prune_log" ] || fail "contender must not invoke pionc cache prune while holder holds lock"
+[ "$(wc -l < "$blocking_log" | tr -d ' ')" = "1" ] || fail "blocking pionc must run exactly once"
 
 # 5b. In-lock cadence check: two starters that both saw an expired stamp outside the lock run upkeep at most once.
 rm -f "$fake_home/stillfail-ci/.upkeep"
@@ -194,54 +197,22 @@ if echo "$out_diag2" | grep -q "upkeep low-disk breakdown:"; then fail "fresh .u
 out_diag3=$(HOME="$fake_home" TMPDIR="$fake_tmpdir" UPKEEP_TMP_ROOT="$fake_systmp_link" UPKEEP_SIM_VAR_TMP="$fake_simtmp" UPKEEP_SKIP_SIMCTL=1 UPKEEP_FORCE=1 UPKEEP_PIONC="$fake_pionc" UPKEEP_FREE_KB=10000000 UPKEEP_FORCE_DIAG=1 sh "$upkeep" "$fake_checkout")
 echo "$out_diag3" | grep -q "upkeep low-disk breakdown:" || fail "UPKEEP_FORCE_DIAG=1 must override .upkeep-diag rate limit"
 
-# 7. Idle sccache server reload: reloads when live max size mismatches and no cargo/rustc runs; skips when busy or already matching.
-mkdir -p "$fake_home/stillfail-ci/sccache"
+# 7. Low-disk sccache diagnostic: read-only --show-stats reports live max size when running, and never stops/starts sccache.
 sc_log="$tmp/sccache.log"
-sc_state="$tmp/sccache.max"
 fake_sccache="$tmp/fake-sccache"
 cat > "$fake_sccache" <<EOF
 #!/bin/sh
-printf '%s|%s\n' "\${SCCACHE_CACHE_SIZE:-}" "\$*" >> "$sc_log"
-case "\$1" in
-  --show-stats)
-    printf 'Max cache size                  %s\n' "\$(cat "$sc_state")"
-    ;;
-  --start-server)
-    case "\${SCCACHE_CACHE_SIZE:-}" in
-      *G) printf '%s GiB\n' "\${SCCACHE_CACHE_SIZE%G}" > "$sc_state" ;;
-      *) printf '%s\n' "\${SCCACHE_CACHE_SIZE:-}" > "$sc_state" ;;
-    esac
-    ;;
-esac
+printf '%s\n' "\$*" >> "$sc_log"
+printf 'Max cache size                  4 GiB\n'
 EOF
 chmod +x "$fake_sccache"
-
-# 7a. Busy cargo/rustc must NEVER stop sccache.
-printf '6 GiB\n' > "$sc_state"
 : > "$sc_log"
-HOME="$fake_home" TMPDIR="$fake_tmpdir" UPKEEP_TMP_ROOT="$fake_systmp_link" UPKEEP_SIM_VAR_TMP="$fake_simtmp" \
-  UPKEEP_SKIP_SIMCTL=1 UPKEEP_FORCE=1 UPKEEP_PIONC="$fake_pionc" \
-  UPKEEP_SCCACHE="$fake_sccache" UPKEEP_SCCACHE_RUNNING=1 UPKEEP_RUST_BUSY=1 SCCACHE_CACHE_SIZE=4G \
-  sh "$upkeep" "$fake_checkout" >/dev/null
-[ ! -s "$sc_log" ] || fail "busy rust build must skip sccache reload: $(cat "$sc_log")"
-
-# 7b. Idle sccache at 6 GiB with target 4G must stop & start with SCCACHE_CACHE_SIZE=4G.
-printf '6 GiB\n' > "$sc_state"
-: > "$sc_log"
-out_sc=$(HOME="$fake_home" TMPDIR="$fake_tmpdir" UPKEEP_TMP_ROOT="$fake_systmp_link" UPKEEP_SIM_VAR_TMP="$fake_simtmp" \
-  UPKEEP_SKIP_SIMCTL=1 UPKEEP_FORCE=1 UPKEEP_PIONC="$fake_pionc" \
-  UPKEEP_SCCACHE="$fake_sccache" UPKEEP_SCCACHE_RUNNING=1 UPKEEP_RUST_BUSY=0 SCCACHE_CACHE_SIZE=4G \
+out_sc_diag=$(HOME="$fake_home" TMPDIR="$fake_tmpdir" UPKEEP_TMP_ROOT="$fake_systmp_link" UPKEEP_SIM_VAR_TMP="$fake_simtmp" \
+  UPKEEP_SKIP_SIMCTL=1 UPKEEP_FORCE=1 UPKEEP_FREE_KB=10000000 UPKEEP_FORCE_DIAG=1 UPKEEP_PIONC="$fake_pionc" \
+  UPKEEP_SCCACHE="$fake_sccache" UPKEEP_SCCACHE_RUNNING=1 \
   sh "$upkeep" "$fake_checkout")
-grep -q -- "|--stop-server$" "$sc_log" || fail "idle mismatched sccache must be stopped: $(cat "$sc_log")"
-grep -qxF "4G|--start-server" "$sc_log" || fail "idle mismatched sccache must restart with SCCACHE_CACHE_SIZE=4G: $(cat "$sc_log")"
-echo "$out_sc" | grep -q "upkeep: reloaded idle sccache server (target=4G, active=4 GiB)" || fail "missing reload log: $out_sc"
-
-# 7c. Idle sccache already at 4 GiB must NOT restart.
-: > "$sc_log"
-HOME="$fake_home" TMPDIR="$fake_tmpdir" UPKEEP_TMP_ROOT="$fake_systmp_link" UPKEEP_SIM_VAR_TMP="$fake_simtmp" \
-  UPKEEP_SKIP_SIMCTL=1 UPKEEP_FORCE=1 UPKEEP_PIONC="$fake_pionc" \
-  UPKEEP_SCCACHE="$fake_sccache" UPKEEP_SCCACHE_RUNNING=1 UPKEEP_RUST_BUSY=0 SCCACHE_CACHE_SIZE=4G \
-  sh "$upkeep" "$fake_checkout" >/dev/null
-if grep -q -- "--stop-server" "$sc_log"; then fail "already-matching sccache must not restart: $(cat "$sc_log")"; fi
+echo "$out_sc_diag" | grep -q "upkeep low-disk sccache: max=4 GiB" || fail "low-disk diag must report live sccache max size: $out_sc_diag"
+grep -qxF -- "--show-stats" "$sc_log" || fail "upkeep must only query sccache --show-stats: $(cat "$sc_log")"
+if grep -q -- "--stop-server\|--start-server" "$sc_log"; then fail "upkeep must never stop or start sccache during job-start upkeep: $(cat "$sc_log")"; fi
 
 echo "setup-mac upkeep test ok"

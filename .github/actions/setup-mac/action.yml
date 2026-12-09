@@ -22,7 +22,7 @@ runs:
         echo "RUSTC_WRAPPER=/opt/homebrew/bin/sccache" >> "$GITHUB_ENV"
         echo "SCCACHE_DIR=$HOME/stillfail-ci/sccache" >> "$GITHUB_ENV"
         # 4G: keep headroom above 20 GiB free on Mini1's 228 GiB volume so station low-disk relief does not
-        # trigger during CI runs (upkeep.sh reloads an idle sccache server when its live max size differs).
+        # trigger during CI runs (adopted cleanly whenever sccache starts a fresh daemon after idle timeout).
         echo "SCCACHE_CACHE_SIZE=4G" >> "$GITHUB_ENV"
         # Keep native artifacts within 2 GiB when old enough to be unused by any running job (scripts/native.ts).
         echo "STILLFAIL_NATIVE_CACHE_MAX_BYTES=2147483648" >> "$GITHUB_ENV"
@@ -47,7 +47,7 @@ runs:
         free_kb=$(df -Pk / | awk 'NR==2 {print $4}')
         if { [ "${free_kb:-0}" -lt 26214400 ] && [ -z "$(find "$upkeep" -mmin -10 2>/dev/null)" ]; } || [ -z "$(find "$upkeep" -mmin -60 2>/dev/null)" ]; then
           mkdir -p "$HOME/stillfail-ci"
-          SCCACHE_CACHE_SIZE=4G STILLFAIL_NATIVE_CACHE_MAX_BYTES=2147483648 sh "$GITHUB_WORKSPACE/.github/actions/setup-mac/upkeep.sh" "$GITHUB_WORKSPACE" || echo "::warning::macos-ci disk upkeep failed"
+          STILLFAIL_NATIVE_CACHE_MAX_BYTES=2147483648 sh "$GITHUB_WORKSPACE/.github/actions/setup-mac/upkeep.sh" "$GITHUB_WORKSPACE" || echo "::warning::macos-ci disk upkeep failed"
         fi
         # The actions' archives the runners take instead of downloading them (.github/action-archives.sh): those of
         # refs that moved since, once an hour at most; one that cannot be had is downloaded by the runner as before.

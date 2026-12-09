@@ -74,54 +74,6 @@ if [ -f "$checkout/scripts/native.ts" ]; then
   fi
 fi
 
-# Sync a running sccache server's max cache size when no Rust compile is active: sccache caches
-# SCCACHE_CACHE_SIZE at server start and ignores updated client env vars until restarted.
-sccache_bin="${UPKEEP_SCCACHE:-/opt/homebrew/bin/sccache}"
-sccache_max="${SCCACHE_CACHE_SIZE:-4G}"
-if [ -x "$sccache_bin" ] && [ -d "$upkeep_dir/sccache" ]; then
-  rust_busy="${UPKEEP_RUST_BUSY:-}"
-  if [ -z "$rust_busy" ]; then
-    if pgrep -x cargo >/dev/null 2>&1 || pgrep -x rustc >/dev/null 2>&1; then
-      rust_busy=1
-    else
-      rust_busy=0
-    fi
-  fi
-  if [ "$rust_busy" != 1 ]; then
-    sccache_running="${UPKEEP_SCCACHE_RUNNING:-}"
-    if [ -z "$sccache_running" ]; then
-      if pgrep -x sccache >/dev/null 2>&1; then sccache_running=1; else sccache_running=0; fi
-    fi
-    if [ "$sccache_running" = 1 ]; then
-      want_bytes=$(awk -v s="$sccache_max" 'BEGIN {
-        v = s + 0; u = s; sub(/^[0-9.]+/, "", u)
-        if (u == "T" || u == "TB" || u == "TiB") print int(v * 1099511627776)
-        else if (u == "G" || u == "GB" || u == "GiB") print int(v * 1073741824)
-        else if (u == "M" || u == "MB" || u == "MiB") print int(v * 1048576)
-        else if (u == "K" || u == "KB" || u == "KiB") print int(v * 1024)
-        else print int(v)
-      }')
-      cur_bytes=$(SCCACHE_DIR="$upkeep_dir/sccache" "$sccache_bin" --show-stats 2>/dev/null | awk '
-        /Max cache size/ {
-          v = $4 + 0; u = $5
-          if (u == "TiB" || u == "TB" || u == "T") print int(v * 1099511627776)
-          else if (u == "GiB" || u == "GB" || u == "G") print int(v * 1073741824)
-          else if (u == "MiB" || u == "MB" || u == "M") print int(v * 1048576)
-          else if (u == "KiB" || u == "KB" || u == "K") print int(v * 1024)
-          else print int(v)
-          exit
-        }
-      ' || true)
-      if [ -n "$want_bytes" ] && [ "$want_bytes" -gt 0 ] && [ -n "$cur_bytes" ] && [ "$cur_bytes" != "$want_bytes" ]; then
-        SCCACHE_DIR="$upkeep_dir/sccache" "$sccache_bin" --stop-server >/dev/null 2>&1 || true
-        SCCACHE_DIR="$upkeep_dir/sccache" SCCACHE_CACHE_SIZE="$sccache_max" "$sccache_bin" --start-server >/dev/null 2>&1 || true
-        new_max=$(SCCACHE_DIR="$upkeep_dir/sccache" "$sccache_bin" --show-stats 2>/dev/null | awk '/Max cache size/ {print $4, $5; exit}' || true)
-        echo "upkeep: reloaded idle sccache server (target=${sccache_max}${new_max:+, active=${new_max}})"
-      fi
-    fi
-  fi
-fi
-
 # Pion cache (~/.cache/pion/{cas,git}): delegate exclusively to pionc's own lock- and pin-aware `cache prune`
 # with PION_CACHE_DIR unset so pionc prunes BOTH cas/ (incl. ssa_tmp) and the sibling git/ (incl. git/trash)
 # under their `.gc.lock` protocol; never directly unlink files under cas/ or git/.
@@ -275,7 +227,12 @@ if [ "${UPKEEP_FORCE_DIAG:-0}" = 1 ] || { [ "${free_kb:-0}" -lt 26214400 ] && [ 
     [ -n "$mb" ] && [ "$mb" -ge 100 ] && sub_summary="${sub_summary} ${d#"$HOME"/}=${mb}MB"
   done
   if [ -n "$sub_summary" ]; then echo "upkeep low-disk subdirs:${sub_summary}"; fi
-  if [ -x "$sccache_bin" ] && pgrep -x sccache >/dev/null 2>&1; then
+  sccache_bin="${UPKEEP_SCCACHE:-/opt/homebrew/bin/sccache}"
+  sccache_running="${UPKEEP_SCCACHE_RUNNING:-}"
+  if [ -z "$sccache_running" ]; then
+    if pgrep -x sccache >/dev/null 2>&1; then sccache_running=1; else sccache_running=0; fi
+  fi
+  if [ -x "$sccache_bin" ] && [ "$sccache_running" = 1 ]; then
     sc_max=$(SCCACHE_DIR="$upkeep_dir/sccache" "$sccache_bin" --show-stats 2>/dev/null | awk '/Max cache size/ {print $4, $5; exit}' || true)
     [ -n "$sc_max" ] && echo "upkeep low-disk sccache: max=${sc_max}"
   fi
