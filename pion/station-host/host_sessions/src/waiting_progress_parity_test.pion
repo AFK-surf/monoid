@@ -134,7 +134,7 @@ test "parity(waiting-progress): mid-turn waiting timer steers open turn after ch
   let _ = post_state_at(db, owner, key, wait_args, false, 1700000000000L, now_mono_ms=1000000L)
   let snap_mid = snapshot_mid_turn_waits(data_dir, 1025000L)
   match snap_mid.get(key) {
-    Some((left_ms, secs)) => debug_assert(left_ms == 35000L && secs == 60L, "midWaitingMs=35000, midWaitingSeconds=60")
+    Some((left_ms, secs, dseq)) => debug_assert(left_ms == 35000L && secs == 60L && dseq > 0L, "midWaitingMs=35000, midWaitingSeconds=60, decl_seq>0")
     None => panic("missing mid-turn snapshot")
   }
   let handed_turns_map : Map[String, String] = Map::new()
@@ -145,7 +145,7 @@ test "parity(waiting-progress): mid-turn waiting timer steers open turn after ch
   let (claimed, _said) = claim_handover_file(data_dir + "/run")
   debug_assert(claimed.has_snapshot, "claimed handover snapshot")
   match claimed.mid_waiting.get(key) {
-    Some((tid, left_ms, secs)) => debug_assert(tid == "turn-wp" && left_ms == 35000L && secs == 60L, "claimed midWaiting turn/ms/secs")
+    Some((tid, left_ms, secs, dseq)) => debug_assert(tid == "turn-wp" && left_ms == 35000L && secs == 60L && dseq > 0L, "claimed midWaiting turn/ms/secs/decl_seq")
     None => panic("claimed handover missing mid_waiting")
   }
   restore_handed(db, owner, claimed, 1700000025000L, 2000000L)
@@ -216,7 +216,7 @@ test "parity(waiting-progress): active runner first waiting crossing handover pr
   // Snapshot into handover.json at mono=510000ms (10s elapsed -> 50s left) and restore on successor actor.
   let snap_mid = snapshot_mid_turn_waits(dir, 510000L)
   match snap_mid.get(key) {
-    Some((left_ms, secs)) => debug_assert(left_ms == 50000L && secs == 60L, "queued StateWriteDone armed MID_TURN_WAITS before snapshot")
+    Some((left_ms, secs, dseq)) => debug_assert(left_ms == 50000L && secs == 60L && dseq == 1L, "queued StateWriteDone armed MID_TURN_WAITS with decl_seq=1 before snapshot")
     None => panic("missing mid-turn snapshot after settle_for_handover_at")
   }
   let exported = left_running(db, dir, 1700000010000L, runner_keys(owner, told), handed, now_mono=510000L, waiting=Some(owner.waiting), mid_waiting=Some(snap_mid))
@@ -242,16 +242,40 @@ test "parity(waiting-progress): active runner first waiting crossing handover pr
   }
   debug_assert(poll_mid_turn_waits(db, next_owner, 2120000L) == 0, "Part A: no duplicate steer")
 
-  // Part B: Worker commits `waiting` to SQLite AFTER `handover.json` snapshotted an empty `MID_TURN_WAITS`
-  // (e.g. mailbox already stopped -> direct reply fallback). Successor `restore_mid_turn_waits` recovers
-  // the persisted waiting declaration on the adopted active turn and steers exactly once after expiry.
-  let empty_mid : Map[String, (Int64, Int64)] = Map::new()
+  // Part B: Off-actor StateWriteRetryJob commits `waiting(45s)` AFTER `handover.json` snapshotted an
+  // empty `MID_TURN_WAITS` and actor mailbox is already stopped -> worker delivers HTTP 200 via
+  // direct fallback AND successor `restore_mid_turn_waits` recovers persisted `waiting(45s)` from SQLite.
+  let empty_mid : Map[String, (Int64, Int64, Int64)] = Map::new()
   let exported_b = left_running(db, dir, 1700000100000L, [(key, rid, "")], handed, now_mono=600000L, waiting=Some(owner.waiting), mid_waiting=Some(empty_mid))
   debug_assert(write_handover_file(run_dir, exported_b).is_ok(), "write handover.json (Part B without midWaitingMs)")
-  debug_assert(db.run("UPDATE turns SET declared='waiting', wait_seconds=45, state_seq=2 WHERE id='turn-ho-1'", []).is_ok(), "post-snapshot commit of waiting in SQLite")
+  let stopped_box_r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(4)
+  let stopped_box = match stopped_box_r { Ok(b) => b; Err(e) => panic(e) }
+  stopped_box.stop()
+  let late_ch : Channel[host_http::Reply] = Channel::new(1)
+  let late_job = StateWriteRetryJob::{
+    stop: host_runtime::CancelToken::new(),
+    data: dir,
+    session: key,
+    turn_id: "turn-ho-1",
+    post: false,
+    args_str: base_codec::json_stringify(base_codec::json_obj([
+      ("kind", base_codec::json_str("waiting")),
+      ("for", base_codec::json_str("post-snapshot wait")),
+      ("seconds", base_codec::json_int(45)),
+    ])),
+    rid: "77",
+    box: stopped_box,
+    done: host_http::Pending::waiting(late_ch),
+    busy_wait_ms: 5000,
+    deadline_ms: 5000L,
+    on_busy: None,
+  }
+  late_job.run_with_clock(fn() -> Int64 { 1700000100500L })
+  let late_rep = match late_ch.recv_timeout(1000L) { Ok(Some(r)) => r; _ => panic("Part B: late StateWriteRetryJob must deliver HTTP 200 fallback") }
+  debug_assert(late_rep.status == 200 && !late_rep.body.contains("isError"), "Part B: late waiting reply 200 ok: " + late_rep.body)
   let (claimed_b, _) = claim_handover_file(run_dir)
   debug_assert(claimed_b.mid_waiting.get(key).is_none(), "Part B snapshot intentionally omits midWaitingMs")
-  restore_handed(db, next_owner, claimed_b, 1700000100000L, 3000000L)
+  restore_handed(db, next_owner, claimed_b, 1700000100500L, 3000000L)
   claimed_b.settle()
   debug_assert(poll_mid_turn_waits(db, next_owner, 3044000L) == 0, "Part B: no steer before 45s")
   debug_assert(poll_mid_turn_waits(db, next_owner, 3046000L) == 1, "Part B: DB fallback steers once after 45s")
@@ -260,6 +284,81 @@ test "parity(waiting-progress): active runner first waiting crossing handover pr
     _ => panic("Part B: expected waitOver steer from DB fallback")
   }
   debug_assert(poll_mid_turn_waits(db, next_owner, 3120000L) == 0, "Part B: no duplicate steer")
+
+  // Part C: Stale snapshot (60s, decl_seq=10, 5s left) superseded by post-snapshot re-declaration
+  // with DIFFERENT seconds (600s, decl_seq=11): successor must ignore stale 5s snapshot and arm 600s.
+  let stale_mid_c : Map[String, (Int64, Int64, Int64)] = Map::new()
+  stale_mid_c.set(key, (5000L, 60L, 10L))
+  let exported_c = left_running(db, dir, 1700000200000L, [(key, rid, "")], handed, now_mono=700000L, waiting=Some(owner.waiting), mid_waiting=Some(stale_mid_c))
+  debug_assert(write_handover_file(run_dir, exported_c).is_ok(), "write handover.json (Part C stale 60s seq=10)")
+  debug_assert(db.run("UPDATE turns SET declared='waiting', wait_seconds=600, state_seq=11 WHERE id='turn-ho-1'", []).is_ok(), "post-snapshot 600s seq=11")
+  let (claimed_c, _) = claim_handover_file(run_dir)
+  restore_handed(db, next_owner, claimed_c, 1700000200000L, 4000000L)
+  claimed_c.settle()
+  debug_assert(poll_mid_turn_waits(db, next_owner, 4006000L) == 0, "Part C: stale 5s snapshot must NOT clobber newer 600s seq=11")
+  debug_assert(poll_mid_turn_waits(db, next_owner, 4599000L) == 0, "Part C: newer 600s wait does not fire at 599s")
+  debug_assert(poll_mid_turn_waits(db, next_owner, 4601000L) == 1, "Part C: newer 600s wait fires once at 601s")
+  match next_steer.try_recv() {
+    Ok(Some(msg)) => debug_assert(msg.contains("waiting on work you started (600 seconds)"), "Part C steer text: " + msg)
+    _ => panic("Part C: expected 600s steer")
+  }
+  debug_assert(poll_mid_turn_waits(db, next_owner, 4700000L) == 0, "Part C: no duplicate steer")
+
+  // Part D: Stale snapshot (60s, decl_seq=20, 5s left) superseded by post-snapshot re-declaration
+  // with SAME seconds (60s, decl_seq=21): decl_seq mismatch still prevents stale 5s timer from firing early.
+  let stale_mid_d : Map[String, (Int64, Int64, Int64)] = Map::new()
+  stale_mid_d.set(key, (5000L, 60L, 20L))
+  let exported_d = left_running(db, dir, 1700000300000L, [(key, rid, "")], handed, now_mono=800000L, waiting=Some(owner.waiting), mid_waiting=Some(stale_mid_d))
+  debug_assert(write_handover_file(run_dir, exported_d).is_ok(), "write handover.json (Part D stale 60s seq=20)")
+  debug_assert(db.run("UPDATE turns SET declared='waiting', wait_seconds=60, state_seq=21 WHERE id='turn-ho-1'", []).is_ok(), "post-snapshot 60s seq=21")
+  let (claimed_d, _) = claim_handover_file(run_dir)
+  restore_handed(db, next_owner, claimed_d, 1700000300000L, 5000000L)
+  claimed_d.settle()
+  debug_assert(poll_mid_turn_waits(db, next_owner, 5006000L) == 0, "Part D: stale 5s snapshot must NOT fire early on same-seconds re-declare seq=21")
+  debug_assert(poll_mid_turn_waits(db, next_owner, 5059000L) == 0, "Part D: fresh 60s wait does not fire at 59s")
+  debug_assert(poll_mid_turn_waits(db, next_owner, 5061000L) == 1, "Part D: fresh 60s wait fires once at 61s")
+  match next_steer.try_recv() {
+    Ok(Some(msg)) => debug_assert(msg.contains("waiting on work you started (60 seconds)"), "Part D steer text: " + msg)
+    _ => panic("Part D: expected 60s steer")
+  }
+  debug_assert(poll_mid_turn_waits(db, next_owner, 5120000L) == 0, "Part D: no duplicate steer")
+
+  // Part E: Legacy snapshot format without `midWaitingDeclSeq` (decl_seq=0) preserves remaining 35s
+  // when DB wait_seconds matches (60s), and falls back to DB when wait_seconds changed (300s).
+  let legacy_mid : Map[String, (Int64, Int64, Int64)] = Map::new()
+  legacy_mid.set(key, (35000L, 60L, 0L))
+  let exported_e = left_running(db, dir, 1700000400000L, [(key, rid, "")], handed, now_mono=900000L, waiting=Some(owner.waiting), mid_waiting=Some(legacy_mid))
+  debug_assert(write_handover_file(run_dir, exported_e).is_ok(), "write handover.json (Part E legacy without midWaitingDeclSeq)")
+  debug_assert(db.run("UPDATE turns SET declared='waiting', wait_seconds=60, state_seq=30 WHERE id='turn-ho-1'", []).is_ok(), "legacy compat 60s seq=30")
+  let (claimed_e, _) = claim_handover_file(run_dir)
+  match claimed_e.mid_waiting.get(key) {
+    Some((tid, left_ms, secs, dseq)) => debug_assert(tid == "turn-ho-1" && left_ms == 35000L && secs == 60L && dseq == 0L, "Part E legacy snapshot parsed with decl_seq=0")
+    None => panic("Part E: expected legacy mid_waiting")
+  }
+  restore_handed(db, next_owner, claimed_e, 1700000400000L, 6000000L)
+  claimed_e.settle()
+  debug_assert(poll_mid_turn_waits(db, next_owner, 6034000L) == 0, "Part E: legacy snapshot does not fire before 35s")
+  debug_assert(poll_mid_turn_waits(db, next_owner, 6036000L) == 1, "Part E: legacy snapshot steers once after 35s")
+  match next_steer.try_recv() {
+    Ok(Some(msg)) => debug_assert(msg.contains("waiting on work you started (60 seconds)"), "Part E steer text: " + msg)
+    _ => panic("Part E: expected legacy 60s steer")
+  }
+  // Legacy snapshot with mismatched wait_seconds (snapshot 60s/5s left vs DB 300s) falls back to DB 300s.
+  let legacy_mid2 : Map[String, (Int64, Int64, Int64)] = Map::new()
+  legacy_mid2.set(key, (5000L, 60L, 0L))
+  let exported_e2 = left_running(db, dir, 1700000450000L, [(key, rid, "")], handed, now_mono=950000L, waiting=Some(owner.waiting), mid_waiting=Some(legacy_mid2))
+  debug_assert(write_handover_file(run_dir, exported_e2).is_ok(), "write handover.json (Part E2 legacy mismatch)")
+  debug_assert(db.run("UPDATE turns SET declared='waiting', wait_seconds=300, state_seq=31 WHERE id='turn-ho-1'", []).is_ok(), "legacy mismatch 300s seq=31")
+  let (claimed_e2, _) = claim_handover_file(run_dir)
+  restore_handed(db, next_owner, claimed_e2, 1700000450000L, 7000000L)
+  claimed_e2.settle()
+  debug_assert(poll_mid_turn_waits(db, next_owner, 7006000L) == 0, "Part E2: legacy mismatched 5s snapshot must NOT clobber DB 300s")
+  debug_assert(poll_mid_turn_waits(db, next_owner, 7299000L) == 0, "Part E2: DB 300s does not fire at 299s")
+  debug_assert(poll_mid_turn_waits(db, next_owner, 7301000L) == 1, "Part E2: DB 300s fires once at 301s")
+  match next_steer.try_recv() {
+    Ok(Some(msg)) => debug_assert(msg.contains("waiting on work you started (300 seconds)"), "Part E2 steer text: " + msg)
+    _ => panic("Part E2: expected DB fallback 300s steer")
+  }
 
   engine.close()
   db.close()

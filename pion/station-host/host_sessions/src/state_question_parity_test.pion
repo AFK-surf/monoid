@@ -715,10 +715,11 @@ test "parity(state-question-reader): expired waiting timer does not clobber comm
   let t0_us = clock_monotonic_us()
   debug_assert(poll_mid_turn_waits(db, owner, 706000L) == 0, "SQLITE_BUSY defers expiry without dropping timer")
   debug_assert((clock_monotonic_us() - t0_us) < 1000000L, "poll_mid_turn_waits must NOT block for 5000ms busy_timeout")
-  debug_assert(poll_mid_turn_waits(db, owner, 706010L) == 0, "50ms backoff avoids zero-delay busy spin")
   debug_assert(!(steer.try_recv() is Ok(Some(_))), "no steer while busy")
   debug_assert(db2.exec("COMMIT").is_ok(), "writer releases lock")
-  debug_assert(poll_mid_turn_waits(db, owner, 706060L) == 1, "preserved timer fires once after lock release + backoff")
+  debug_assert(poll_mid_turn_waits(db, owner, 706049L) == 0, "50ms backoff lower bound holds after lock release (49ms must not fire)")
+  debug_assert(!(steer.try_recv() is Ok(Some(_))), "no steer at +49ms")
+  debug_assert(poll_mid_turn_waits(db, owner, 706050L) == 1, "preserved timer fires once at exact +50ms after lock release")
   debug_assert(steer.try_recv() is Ok(Some(_)), "steer delivered after lock release")
   let decl_cleared = match db.first("SELECT COALESCE(declared,'') AS d FROM turns WHERE id='turn-race'", []) { Ok(Some(r)) => text_column(r, "d"); _ => "err" }
   debug_assert(decl_cleared == "", "declared cleared after retry expiry: " + decl_cleared)
@@ -831,8 +832,8 @@ test "parity(v13-turn-seq): legacy v13 turns without state_seq/progress_seq auto
 
   // 1. restore_mid_turn_waits on legacy turns (missing state_seq) must NOT silently drop the timer.
   reset_legacy_turns("turn-legacy-wait", "'waiting'")
-  let handed : Map[String, (String, Int64, Int64)] = Map::new()
-  handed.set(key, ("turn-legacy-wait", 5000L, 5L))
+  let handed : Map[String, (String, Int64, Int64, Int64)] = Map::new()
+  handed.set(key, ("turn-legacy-wait", 5000L, 5L, 0L))
   restore_mid_turn_waits(db, owner, handed, 10000L)
   debug_assert(poll_mid_turn_waits(db, owner, 16000L) == 1, "restored waiting timer fires on legacy v13 turns")
   debug_assert(steer.try_recv() is Ok(Some(_)), "steer delivered from restored legacy waiting timer")

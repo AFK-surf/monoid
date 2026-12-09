@@ -219,8 +219,9 @@ fn suite_wave7_waiting_progress_midturn(w : World) -> Unit {
     }
 
     // 2e. Explicit SQLITE_BUSY during poll_mid_turn_waits expiry: holding BEGIN IMMEDIATE defers the
-    //     timer by exactly 50ms (waiting_timers.pion:218) without dropping it; after COMMIT and
-    //     advancing exactly 50ms, the waitOver steer fires on the original timeout budget.
+    //     timer via 50ms real-time backoff without shifting the logical virtual deadline or dropping
+    //     the timer; once COMMIT releases the lock, the frozen virtual clock at exact 61s steers
+    //     automatically without needing any extra virtual-clock advance.
     {
       rig_assert(rig.mcp(t1.credential, "chat_state", base_codec::json_obj([
         ("kind", base_codec::json_str("waiting")),
@@ -231,17 +232,17 @@ fn suite_wave7_waiting_progress_midturn(w : World) -> Unit {
       rig_assert(lock_db.exec("BEGIN IMMEDIATE").is_ok(), "hold write lock across poll_mid_turn_waits expiry")
       rig.advance_ms(61000L)
       // Synchronous ListJobs guarantees the actor ran fire_due_waiting -> poll_mid_turn_waits while
-      // BEGIN IMMEDIATE was held and re-armed due_mono_ms to now + 50ms.
+      // BEGIN IMMEDIATE was held and deferred via 50ms real-time backoff without stalling.
       rig_assert(rig.http(host_sessions::Command::ListJobs).status == 200, "ListJobs barrier after busy poll must return 200")
       rig_assert(t1.take_steer(w, timeout_ms=50L).is_none(), "must not steer while DB write lock blocks poll_mid_turn_waits")
       rig_assert(lock_db.exec("COMMIT").is_ok(), "release write lock after busy poll")
       lock_db.close()
-      rig.advance_ms(50L)
       let s_backoff = match t1.take_steer(w, timeout_ms=2000L) {
         Some(txt) => txt
-        None => panic("expected mid-turn waitOver steer after releasing lock and advancing exact 50ms backoff")
+        None => panic("expected mid-turn waitOver steer at frozen 61s after releasing lock")
       }
       rig_assert(s_backoff.contains("waiting on work you started (60 seconds)"), "poll busy backoff steer text: " + s_backoff)
+      rig_assert(t1.take_steer(w, timeout_ms=100L).is_none(), "poll busy backoff must fire exactly once")
     }
 
     // 3. Declaring all_done and completing cancels any pending mid-turn wait.
