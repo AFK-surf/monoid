@@ -205,8 +205,9 @@ fn play_list_rows_node(col : view::View, pn : PlayerNode, ink : () -> ViewerInk,
   col.box(made_for=loc, fn(l) {
     style_node(l, fn() { desk_panel_list }, loc="src/controls/player_list_node.pion@ui")
     let index = signals::computed(fn(_) { pn.pl.index() }, loc="src/controls/player_list_node.pion@ui")
+    let row_step = desk_row_h + lit_apart
     l.scrolls_window(view::Scroll::list(), fn() { collections::arr_makei((pn.pl.names)().length(), fn(i) { i }) }, fn(row, i) {
-      row.height(.Is(Some(desk_row_h)), loc="src/controls/player_list_node.pion@ui") |> ignore
+      row.height(.Is(Some(row_step)), loc="src/controls/player_list_node.pion@ui").padding(.Is((0.0, 0.0, 0.0, lit_apart)), loc="src/controls/player_list_node.pion@ui") |> ignore
       let name = fn() { collections::arr_get((pn.pl.names)(), i).unwrap_or("") }
       let now = fn() { index.get() == i }
       headless::button(row, name, fn(_) {
@@ -242,7 +243,7 @@ fn play_list_rows_node(col : view::View, pn : PlayerNode, ink : () -> ViewerInk,
         }, loc="src/controls/player_list_node.pion@ui")
       }, loc="src/controls/player_list_node.pion@ui")
       |> ignore
-    }, est=desk_row_h, slop=ui::touch_slop(), bar=ui::tree_scroll_bar())
+    }, est=row_step, slop=ui::touch_slop(), bar=ui::tree_scroll_bar())
     |> ignore
   }, loc="src/controls/player_list_node.pion@ui")
   |> ignore

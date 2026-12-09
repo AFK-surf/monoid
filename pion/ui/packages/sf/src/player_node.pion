@@ -1744,6 +1744,7 @@ fn desk_player_node(parent : view::View, pn : PlayerNode, file : ViewerFile, sta
     let ink = fn() { media_ink(picture()) }
     let room = fn() { pn.room(stage().0) }
     let panel = fn() { pn.panel(stage().0) }
+    let bar_w = fn() { dmax(0.0, stage().0 - panel()) }
     let embedded = pn.embedded
     // (embedded, the controls in the page's colours on its own ground)
     let cink = fn() { if embedded { media_pane_ink() } else { ink() } }
@@ -1824,7 +1825,7 @@ fn desk_player_node(parent : view::View, pn : PlayerNode, file : ViewerFile, sta
         if embedded {
           desk_cue_apart
         } else {
-          desk_cue_over(stage().0, false)
+          desk_cue_over(bar_w(), false)
         }
       }, fn() { 0.0 }, loc="src/controls/player_node.pion@ui")
       ended_card_node(mid, pn, ink, loc="src/controls/player_node.pion@ui")
@@ -1914,7 +1915,7 @@ fn desk_player_node(parent : view::View, pn : PlayerNode, file : ViewerFile, sta
       |> ignore
       l.box(fn(g) { g.grow(.Is(1.0), loc="src/controls/player_node.pion@ui") |> ignore }, loc="src/controls/player_node.pion@ui") |> ignore
       l.box(fn(bar) {
-        let narrow = fn() { desk_narrow(stage().0) }
+        let narrow = fn() { desk_narrow(bar_w()) }
         bar
         .width(.By(fn() { Some(dmin(media_bar_most, dmax(0.0, stage().0 - panel() - 2.0 * media_bar_in))) }), loc="src/controls/player_node.pion@ui")
         .padding(.By(fn() { (media_bar_pad, if narrow() { desk_time_over } else { media_bar_top }, media_bar_pad, media_bar_foot()) }), loc="src/controls/player_node.pion@ui")
@@ -1950,7 +1951,7 @@ fn desk_player_node(parent : view::View, pn : PlayerNode, file : ViewerFile, sta
       foot.over(.Is(true), loc="src/controls/player_node.pion@ui") |> ignore
       foot.box(fn(g) { g.grow(.Is(1.0), loc="src/controls/player_node.pion@ui") |> ignore }, loc="src/controls/player_node.pion@ui") |> ignore
       foot.box(fn(f) {
-        f.height(.By(fn() { Some(desk_controls_foot(stage().0, embedded)) }), loc="src/controls/player_node.pion@ui") |> ignore
+        f.height(.By(fn() { Some(desk_controls_foot(bar_w(), embedded)) }), loc="src/controls/player_node.pion@ui") |> ignore
         f.reacts(fn() { f.pointer_within() && pointer_rests() }, fn(near) { pn.near_foot.set(near) })
       }, loc="src/controls/player_node.pion@ui")
       |> ignore
@@ -1980,129 +1981,140 @@ fn desk_controls_node(parent : view::View, pn : PlayerNode, file : ViewerFile, i
     }, loc="src/controls/player_node.pion@ui")
     timeline_node(bar, pn, media_timeline_h(), ink, pointed=true, loc="src/controls/player_node.pion@ui")
     bar.box(fn(row) {
-      row.row(.Is(true), loc="src/controls/player_node.pion@ui").min_height(.Is(Some(media_row_h())), loc="src/controls/player_node.pion@ui").gap(.Is(ui::Space::S3.px()), loc="src/controls/player_node.pion@ui").lines_up(.Is(Some(.Middle)), loc="src/controls/player_node.pion@ui") |> ignore
-      row.box(fn(g) {
-        g.row(.Is(true), loc="src/controls/player_node.pion@ui").lines_up(.Is(Some(.Middle)), loc="src/controls/player_node.pion@ui").gap(.Is(keys_apart(size=media_key_d)), loc="src/controls/player_node.pion@ui") |> ignore
-        // (the one before and the one after, where the folder has others)
-        let step_to = fn(other : () -> Option[String]) {
-          fn() {
-            match signals::untracked(other) {
-              Some(o) => pn.go(o)
-              Option::None => ()
-            }
+      row
+      .row(.Is(true), loc="src/controls/player_node.pion@ui")
+      .min_height(.Is(Some(media_row_h())), loc="src/controls/player_node.pion@ui")
+      .gap(.Is(keys_apart(size=media_key_d)), loc="src/controls/player_node.pion@ui")
+      .lines_up(.Is(Some(.Middle)), loc="src/controls/player_node.pion@ui")
+      .fits(.Is(true), loc="src/controls/player_node.pion@ui")
+      |> ignore
+      // (the one before and the one after, where the folder has others; drop only after right-side extras & volume slider)
+      let step_to = fn(other : () -> Option[String]) {
+        fn() {
+          match signals::untracked(other) {
+            Some(o) => pn.go(o)
+            Option::None => ()
           }
         }
-        g.show(at_once=true, fn() { pn.pl.many() }, fn(k) {
-          media_key_node(k, fn() { "skip-back" }, fn() { t("web-pages.drive.player.prev") }, fn() { on() && pn.pl.prev() is Some(_) }, ink, step_to(fn() { pn.pl.prev() }), icon_size=viewer_tool_icon, tips=tips, focus_pn=pn, loc="src/controls/player_node.pion@ui")
-          |> ignore
-        }, loc="src/controls/player_node.pion@ui")
-        media_key_node(g, fn() { "back-15" }, fn() { t("web-pages.drive.player.back15") }, on, ink, fn() {
-          pn.jump(-pn.p.nudge_ms())
-        }, tips=tips, focus_pn=pn, loc="src/controls/player_node.pion@ui")
+      }
+      row.show(at_once=true, fn() { pn.pl.many() }, fn(k) {
+        k.drops(.Is(player_drop_steps), loc="src/controls/player_node.pion@ui") |> ignore
+        media_key_node(k, fn() { "skip-back" }, fn() { t("web-pages.drive.player.prev") }, fn() { on() && pn.pl.prev() is Some(_) }, ink, step_to(fn() { pn.pl.prev() }), icon_size=viewer_tool_icon, tips=tips, focus_pn=pn, loc="src/controls/player_node.pion@ui")
         |> ignore
-        g.show(at_once=true, picture, fn(k) {
-          media_key_node(k, fn() { "chevron-left" }, fn() { t("android-chat.video.prev") }, fn() { on() && ready() }, ink, fn() {
-            pn.step(-1)
-          }, icon_size=viewer_tool_icon, tips=tips, focus_pn=pn, loc="src/controls/player_node.pion@ui")
-          |> ignore
-        }, loc="src/controls/player_node.pion@ui")
-        media_key_node(g, fn() { if pn.plays() { "pause" } else { "play" } }, // (its key said where Space plays it: not embedded, where what is typed is the page's)
-          fn() {
-            t(match (pn.plays(), pn.embedded) {
-              (true, false) => "web-main.video.pauseKey"
-              (false, false) => "web-main.video.playKey"
-              (true, true) => "android-chat.video.pause"
-              (false, true) => "android-chat.video.play"
-            })
-          }, on, ink, fn() { pn.play_pause() }, bright=true, tips=tips, focus_pn=pn, loc="src/controls/player_node.pion@ui")
-        |> ignore
-        g.show(at_once=true, picture, fn(k) {
-          media_key_node(k, fn() { "chevron-right" }, fn() { t("android-chat.video.next") }, fn() { on() && ready() }, ink, fn() {
-            pn.step(1)
-          }, icon_size=viewer_tool_icon, tips=tips, focus_pn=pn, loc="src/controls/player_node.pion@ui")
-          |> ignore
-        }, loc="src/controls/player_node.pion@ui")
-        media_key_node(g, fn() { "forward-15" }, fn() { t("web-pages.drive.player.forward15") }, on, ink, fn() {
-          pn.jump(pn.p.nudge_ms())
-        }, tips=tips, focus_pn=pn, loc="src/controls/player_node.pion@ui")
-        |> ignore
-        g.show(at_once=true, fn() { pn.pl.many() }, fn(k) {
-          media_key_node(k, fn() { "skip-forward" }, fn() { t("web-pages.drive.player.next") }, fn() { on() && pn.pl.next() is Some(_) }, ink, step_to(fn() { pn.pl.next() }), icon_size=viewer_tool_icon, tips=tips, focus_pn=pn, loc="src/controls/player_node.pion@ui")
-          |> ignore
-        }, loc="src/controls/player_node.pion@ui")
       }, loc="src/controls/player_node.pion@ui")
+      media_key_node(row, fn() { "back-15" }, fn() { t("web-pages.drive.player.back15") }, on, ink, fn() {
+        pn.jump(-pn.p.nudge_ms())
+      }, tips=tips, focus_pn=pn, loc="src/controls/player_node.pion@ui")
       |> ignore
+      row.show(at_once=true, picture, fn(k) {
+        k.drops(.Is(player_drop_frame), loc="src/controls/player_node.pion@ui") |> ignore
+        media_key_node(k, fn() { "chevron-left" }, fn() { t("android-chat.video.prev") }, fn() { on() && ready() }, ink, fn() {
+          pn.step(-1)
+        }, icon_size=viewer_tool_icon, tips=tips, focus_pn=pn, loc="src/controls/player_node.pion@ui")
+        |> ignore
+      }, loc="src/controls/player_node.pion@ui")
+      media_key_node(row, fn() { if pn.plays() { "pause" } else { "play" } }, // (its key said where Space plays it: not embedded, where what is typed is the page's)
+        fn() {
+          t(match (pn.plays(), pn.embedded) {
+            (true, false) => "web-main.video.pauseKey"
+            (false, false) => "web-main.video.playKey"
+            (true, true) => "android-chat.video.pause"
+            (false, true) => "android-chat.video.play"
+          })
+        }, on, ink, fn() { pn.play_pause() }, bright=true, tips=tips, focus_pn=pn, loc="src/controls/player_node.pion@ui")
+      |> ignore
+      row.show(at_once=true, picture, fn(k) {
+        k.drops(.Is(player_drop_frame), loc="src/controls/player_node.pion@ui") |> ignore
+        media_key_node(k, fn() { "chevron-right" }, fn() { t("android-chat.video.next") }, fn() { on() && ready() }, ink, fn() {
+          pn.step(1)
+        }, icon_size=viewer_tool_icon, tips=tips, focus_pn=pn, loc="src/controls/player_node.pion@ui")
+        |> ignore
+      }, loc="src/controls/player_node.pion@ui")
+      media_key_node(row, fn() { "forward-15" }, fn() { t("web-pages.drive.player.forward15") }, on, ink, fn() {
+        pn.jump(pn.p.nudge_ms())
+      }, tips=tips, focus_pn=pn, loc="src/controls/player_node.pion@ui")
+      |> ignore
+      row.show(at_once=true, fn() { pn.pl.many() }, fn(k) {
+        k.drops(.Is(player_drop_steps), loc="src/controls/player_node.pion@ui") |> ignore
+        media_key_node(k, fn() { "skip-forward" }, fn() { t("web-pages.drive.player.next") }, fn() { on() && pn.pl.next() is Some(_) }, ink, step_to(fn() { pn.pl.next() }), icon_size=viewer_tool_icon, tips=tips, focus_pn=pn, loc="src/controls/player_node.pion@ui")
+        |> ignore
+      }, loc="src/controls/player_node.pion@ui")
       row.box(fn(m) {
-        m.grow(.Is(1.0), loc="src/controls/player_node.pion@ui").shrink(.Is(1.0), loc="src/controls/player_node.pion@ui").min_width(.Is(Some(0.0)), loc="src/controls/player_node.pion@ui").clips(.Is(true), loc="src/controls/player_node.pion@ui").row(.Is(true), loc="src/controls/player_node.pion@ui").lines_up(.Is(Some(.Middle)), loc="src/controls/player_node.pion@ui") |> ignore
+        let wide_gap = dmax(0.0, ui::Space::S3.px() - keys_apart(size=media_key_d))
+        m
+        .grow(.Is(1.0), loc="src/controls/player_node.pion@ui")
+        .shrink(.Is(1.0), loc="src/controls/player_node.pion@ui")
+        .min_width(.Is(Some(0.0)), loc="src/controls/player_node.pion@ui")
+        .padding(.By(fn() { if narrow() { (0.0, 0.0, 0.0, 0.0) } else { (wide_gap, 0.0, wide_gap, 0.0) } }), loc="src/controls/player_node.pion@ui")
+        .clips(.Is(true), loc="src/controls/player_node.pion@ui")
+        .row(.Is(true), loc="src/controls/player_node.pion@ui")
+        .lines_up(.Is(Some(.Middle)), loc="src/controls/player_node.pion@ui")
+        |> ignore
         m.show(at_once=true, fn() { !narrow() }, fn(w) {
           w.row(.Is(true), loc="src/controls/player_node.pion@ui") |> ignore
           where_node(w, pn, ink, .Meta, loc="src/controls/player_node.pion@ui") |> ignore
         }, loc="src/controls/player_node.pion@ui")
       }, loc="src/controls/player_node.pion@ui")
       |> ignore
-      row.box(fn(g) {
-        g.row(.Is(true), loc="src/controls/player_node.pion@ui").lines_up(.Is(Some(.Middle)), loc="src/controls/player_node.pion@ui").gap(.Is(keys_apart(size=media_key_d)), loc="src/controls/player_node.pion@ui").fits(.Is(true), loc="src/controls/player_node.pion@ui") |> ignore
-        volume_node(g, pn, ink, tips, loc="src/controls/player_node.pion@ui")
-        // the speed, as a figure: its menu of speeds
-        let speed_slot : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
-        g.box(fn(slot) {
-          slot.drops(.Is(player_drop_speed), loc="src/controls/player_node.pion@ui") |> ignore
-          speed_slot.v = Some(slot)
-          speed_node(slot, pn, ink, fn() { t("web-pages.drive.player.rate") }, phone=false, tips=tips, loc="src/controls/player_node.pion@ui") |> ignore
-        }, loc="src/controls/player_node.pion@ui")
+      volume_node(row, pn, ink, tips, loc="src/controls/player_node.pion@ui")
+      // the speed, as a figure: its menu of speeds
+      let speed_slot : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+      row.box(fn(slot) {
+        slot.drops(.Is(player_drop_speed), loc="src/controls/player_node.pion@ui") |> ignore
+        speed_slot.v = Some(slot)
+        speed_node(slot, pn, ink, fn() { t("web-pages.drive.player.rate") }, phone=false, tips=tips, loc="src/controls/player_node.pion@ui") |> ignore
+      }, loc="src/controls/player_node.pion@ui")
+      |> ignore
+      // the subtitle, where there is one beside it: its words shown or not
+      let subs_on = fn() { pn.p.subtitle().1 }
+      let subs_label = fn() { t(if subs_on() { "web-pages.drive.player.captionsOff" } else { "web-pages.drive.player.captionsOn" }) }
+      let subs_flip = fn() {
+        pn.act(fn() { pn.p.toggle_subtitle() })
+        pn.wake()
+      }
+      let subs_slot : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+      row.show(at_once=true, fn() { picture() && pn.p.subtitle().0 }, fn(slot) {
+        slot.drops(.Is(player_drop_subtitle), loc="src/controls/player_node.pion@ui") |> ignore
+        subs_slot.v = Some(slot)
+        slot.owns(fn() { subs_slot.v = Option::None }) |> ignore
+        media_key_node(slot, fn() { "captions" }, subs_label, on, ink, subs_flip, icon_size=viewer_tool_icon, lit=subs_on, tips=tips, focus_pn=pn, loc="src/controls/player_node.pion@ui")
         |> ignore
-        // the subtitle, where there is one beside it: its words shown or not
-        let subs_on = fn() { pn.p.subtitle().1 }
-        let subs_label = fn() { t(if subs_on() { "web-pages.drive.player.captionsOff" } else { "web-pages.drive.player.captionsOn" }) }
-        let subs_flip = fn() {
-          pn.act(fn() { pn.p.toggle_subtitle() })
-          pn.wake()
-        }
-        let subs_slot : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
-        g.show(at_once=true, fn() { pn.p.subtitle().0 }, fn(slot) {
-          slot.drops(.Is(player_drop_subtitle), loc="src/controls/player_node.pion@ui") |> ignore
-          subs_slot.v = Some(slot)
-          slot.owns(fn() { subs_slot.v = Option::None }) |> ignore
-          media_key_node(slot, fn() { "captions" }, subs_label, on, ink, subs_flip, icon_size=viewer_tool_icon, lit=subs_on, tips=tips, focus_pn=pn, loc="src/controls/player_node.pion@ui")
-          |> ignore
-        }, loc="src/controls/player_node.pion@ui")
-        // 保存此帧: paused, the frame shown at its own size
-        let grabs = fn() { on() && !pn.plays() && ready() && !pn.grabbing.get() }
-        let save_slot : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
-        g.show(at_once=true, picture, fn(slot) {
-          slot.drops(.Is(player_drop_grab), loc="src/controls/player_node.pion@ui") |> ignore
-          save_slot.v = Some(slot)
-          media_key_node(slot, fn() { "camera" }, fn() { t("android-chat.video.saveFrame") }, grabs, ink, fn() {
-            pn.grab(slot)
-          }, icon_size=viewer_tool_icon, tips=tips, focus_pn=pn, loc="src/controls/player_node.pion@ui")
-          |> ignore
-        }, loc="src/controls/player_node.pion@ui")
-        // 全屏: the window filling the screen (macOS's), back as it was; beside the system's bars, the window filled
-        g.show(at_once=true, fn() { picture() && !pn.embedded && (ui::platform() == 0 || native_on()) }, fn(k) {
-          media_key_node(k, fn() { if pn.is_full() { "shrink" } else { "expand" } }, fn() { t(if pn.is_full() { "web-pages.drive.player.unfull" } else { "web-pages.drive.player.full" }) }, on, ink, fn() { pn.full() }, icon_size=viewer_tool_icon, tips=tips, focus_pn=pn, loc="src/controls/player_node.pion@ui")
-          |> ignore
-        }, loc="src/controls/player_node.pion@ui")
-        // what left the row, in its ⋯ (there only while something did), opened over it as the speeds are
-        g.box(fn(slot) {
-          slot.drops(.Is(-1), loc="src/controls/player_node.pion@ui") |> ignore
-          more_node(slot, pn, ink, on, grabs, fn() {
-            match save_slot.v {
-              Some(s) => s.left_out()
-              Option::None => false
-            }
-          }, fn() {
-            match speed_slot.v {
-              Some(s) => s.left_out()
-              Option::None => false
-            }
-          }, fn() {
-            match subs_slot.v {
-              Some(s) => s.left_out()
-              Option::None => false
-            }
-          }, subs_label, subs_flip, tips)
-        }, loc="src/controls/player_node.pion@ui")
+      }, loc="src/controls/player_node.pion@ui")
+      // 保存此帧: paused, the frame shown at its own size
+      let grabs = fn() { on() && !pn.plays() && ready() && !pn.grabbing.get() }
+      let save_slot : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+      row.show(at_once=true, picture, fn(slot) {
+        slot.drops(.Is(player_drop_grab), loc="src/controls/player_node.pion@ui") |> ignore
+        save_slot.v = Some(slot)
+        media_key_node(slot, fn() { "camera" }, fn() { t("android-chat.video.saveFrame") }, grabs, ink, fn() {
+          pn.grab(slot)
+        }, icon_size=viewer_tool_icon, tips=tips, focus_pn=pn, loc="src/controls/player_node.pion@ui")
         |> ignore
+      }, loc="src/controls/player_node.pion@ui")
+      // 全屏: the window filling the screen (macOS's), back as it was; beside the system's bars, the window filled
+      row.show(at_once=true, fn() { picture() && !pn.embedded && (ui::platform() == 0 || native_on()) }, fn(k) {
+        media_key_node(k, fn() { if pn.is_full() { "shrink" } else { "expand" } }, fn() { t(if pn.is_full() { "web-pages.drive.player.unfull" } else { "web-pages.drive.player.full" }) }, on, ink, fn() { pn.full() }, icon_size=viewer_tool_icon, tips=tips, focus_pn=pn, loc="src/controls/player_node.pion@ui")
+        |> ignore
+      }, loc="src/controls/player_node.pion@ui")
+      // what left the row, in its ⋯ (there only while something did), opened over it as the speeds are
+      row.box(fn(slot) {
+        slot.drops(.Is(-1), loc="src/controls/player_node.pion@ui") |> ignore
+        more_node(slot, pn, ink, on, grabs, fn() {
+          match save_slot.v {
+            Some(s) => s.left_out()
+            Option::None => false
+          }
+        }, fn() {
+          match speed_slot.v {
+            Some(s) => s.left_out()
+            Option::None => false
+          }
+        }, fn() {
+          match subs_slot.v {
+            Some(s) => s.left_out()
+            Option::None => false
+          }
+        }, subs_label, subs_flip, tips)
       }, loc="src/controls/player_node.pion@ui")
       |> ignore
     }, loc="src/controls/player_node.pion@ui")
@@ -2175,19 +2187,19 @@ fn volume_node(parent : view::View, pn : PlayerNode, ink : () -> MediaInk, tips 
   }
   // (a finger's: only the key, the sound's own buttons beside it)
   let slider = !(native_input() is .Finger)
-  parent.box(made_for=loc, fn(r) {
-    r
-    .row(.Is(true), loc="src/controls/player_node.pion@ui")
-    .lines_up(.Is(Some(.Middle)), loc="src/controls/player_node.pion@ui")
-    .gap(.Is(keys_apart(size=media_key_d)), loc="src/controls/player_node.pion@ui")
-    .padding(.Is((0.0, 0.0, if slider { ui::Space::S1_5.px() } else { 0.0 }, 0.0)), loc="src/controls/player_node.pion@ui")
-    |> ignore
-    media_key_node(r, fn() { if silent() { "volume-x" } else { "volume" } }, fn() { t(if silent() { "web-pages.drive.player.unmute" } else { "web-pages.drive.player.mute" }) }, fn() { pn.on() }, ink, fn() {
-      pn.act(fn() { pn.p.toggle_mute() })
-      pn.wake()
-    }, icon_size=viewer_tool_icon, tips=tips, focus_pn=pn, loc="src/controls/player_node.pion@ui")
-    |> ignore
-    if slider {
+  media_key_node(parent, fn() { if silent() { "volume-x" } else { "volume" } }, fn() { t(if silent() { "web-pages.drive.player.unmute" } else { "web-pages.drive.player.mute" }) }, fn() { pn.on() }, ink, fn() {
+    pn.act(fn() { pn.p.toggle_mute() })
+    pn.wake()
+  }, icon_size=viewer_tool_icon, tips=tips, focus_pn=pn, loc=loc)
+  |> ignore
+  if slider {
+    parent.box(made_for=loc, fn(r) {
+      r
+      .drops(.Is(player_drop_volume), loc="src/controls/player_node.pion@ui")
+      .row(.Is(true), loc="src/controls/player_node.pion@ui")
+      .lines_up(.Is(Some(.Middle)), loc="src/controls/player_node.pion@ui")
+      .padding(.Is((0.0, 0.0, ui::Space::S1_5.px(), 0.0)), loc="src/controls/player_node.pion@ui")
+      |> ignore
       let step = 1.0 / desk_volume_steps
       let swell = motion::NodeWay::new(0.0)
       let active = signals::signal(false)
@@ -2266,9 +2278,9 @@ fn volume_node(parent : view::View, pn : PlayerNode, ink : () -> MediaInk, tips 
         glass::fluid_scrubber_look(v, fn(_) { shown() }, fn(n) { swell.shown(n) }, look, loc=loc)
       }, loc="src/controls/player_node.pion@ui")
       |> ignore
-    }
-  }, loc="src/controls/player_node.pion@ui")
-  |> ignore
+    }, loc="src/controls/player_node.pion@ui")
+    |> ignore
+  }
 }
 
 // ── a phone's ───────────────────────────────────────────────────────────

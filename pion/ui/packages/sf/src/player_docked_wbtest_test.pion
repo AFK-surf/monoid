@@ -1,0 +1,115 @@
+import "collections"
+import "player"
+import "ui"
+
+///|
+test "player docked playlist: narrow controls & zero overflow/truncation across 640..1280 on macOS and Windows" {
+  let widths = [640.0, 680.0, 720.0, 760.0, 820.0, 900.0, 960.0, 1000.0, 1280.0]
+  for plat in [0, 3] {
+    for w in widths {
+      for open_list in [false, true] {
+        let t = player_tester(false, "E2.mp4", ["E1.mp4", "E2.mp4", "E3.mp4"], [], [], window=(w, 700.0, plat), subtitled=true)
+        t.draw()
+        if open_list {
+          t.click(.Button, label="web-pages.drive.player.list")
+          t.run_for(ui::move_most_ms)
+        }
+        let stage_w = w - (if open_list { desk_panel_w } else { 0.0 })
+        let bar_w_avail = dmin(media_bar_most, dmax(0.0, stage_w - 2.0 * media_bar_in))
+        let bar_right = (stage_w + bar_w_avail) / 2.0
+        for b in t.all(.Button) {
+          if b.rect.1 > 580.0 {
+            let r = b.rect.0 + b.rect.2
+            if r > bar_right + 0.5 {
+              panic("plat=\{plat} w=\{w} list=\{open_list}: button \{b.label} overflows bar right \{bar_right} (r=\{r})")
+            }
+          }
+        }
+        // Check no truncation / overflow / Rule-1 faults (exclude corner 24 vs 26 which is default test theme vs sf::theme())
+        let fs = collections::arr_filter(t.audit(), fn(f) { !f.contains("wants corner 26") })
+        if !fs.is_empty() {
+          panic("plat=\{plat} w=\{w} list=\{open_list}: audit faults: " + fs.join(" ; "))
+        }
+      }
+    }
+  }
+}
+
+///|
+test "player docked playlist: opening 选集 at 900pt moves time readout above timeline and keeps playlist rows 2pt apart" {
+  let t = player_tester(false, "E2.mp4", ["E1.mp4", "E2.mp4", "E3.mp4"], [], [], window=(900.0, 700.0, 3), subtitled=true)
+  t.draw()
+  // Closed: stage_w = 900 > 640 -> single-row controls, time readout beside play button (same y band)
+  let play_closed = match t.query(.Button, label="web-main.video.playKey") {
+    Some(b) => b.rect
+    Option::None => panic("missing play button when closed")
+  }
+  let time_closed = match t.find("0:00.000 / 0:10") {
+    Some(r) => r
+    Option::None => panic("missing time readout when closed")
+  }
+  if (time_closed.1 - (play_closed.1 + play_closed.3 / 2.0)).abs() > 8.0 {
+    panic("expected single-row time readout when 选集 closed: time_cy=\{time_closed.1} play_y=\{play_closed.1}")
+  }
+  // Open 选集: stage_w = 580 <= 640 -> narrow 2-row controls, time readout sits cleanly above timeline & play row
+  t.click(.Button, label="web-pages.drive.player.list")
+  t.run_for(ui::move_most_ms)
+  let play_open = match t.query(.Button, label="web-main.video.playKey") {
+    Some(b) => b.rect
+    Option::None => panic("missing play button when open")
+  }
+  let time_open = match t.find("0:00.000 / 0:10") {
+    Some(r) => r
+    Option::None => panic("missing time readout when 选集 open")
+  }
+  if !(time_open.1 < play_open.1 - 12.0) {
+    panic("expected time readout above play row when 选集 open at 900pt: time_cy=\{time_open.1} play_y=\{play_open.1}")
+  }
+  // Playlist rows must be separated by exactly lit_apart (2pt)
+  let e1 = match t.query(.Button, label="E1.mp4") {
+    Some(b) => b.rect
+    Option::None => panic("missing E1.mp4 row")
+  }
+  let e2 = match t.query(.Button, label="E2.mp4") {
+    Some(b) => b.rect
+    Option::None => panic("missing E2.mp4 row")
+  }
+  let gap = e2.1 - (e1.1 + e1.3)
+  if (gap - lit_apart).abs() > 0.5 {
+    panic("expected playlist row gap == \{lit_apart}, got \{gap} (e1_y=\{e1.1} e1_h=\{e1.3} e2_y=\{e2.1})")
+  }
+  // Closing 选集 restores single-row controls cleanly
+  t.click(.Button, label="web-pages.drive.player.list")
+  t.run_for(ui::move_most_ms)
+  let play_back = match t.query(.Button, label="web-main.video.playKey") {
+    Some(b) => b.rect
+    Option::None => panic("missing play button after close")
+  }
+  let time_back = match t.find("0:00.000 / 0:10") {
+    Some(r) => r
+    Option::None => panic("missing time readout after close")
+  }
+  if (time_back.1 - (play_back.1 + play_back.3 / 2.0)).abs() > 8.0 {
+    panic("expected single-row time readout restored after closing 选集: time_cy=\{time_back.1} play_y=\{play_back.1}")
+  }
+}
+
+///|
+test "player mobile playlist sheet: rows separated by lit_apart (2pt)" {
+  let t = player_tester(true, "E2.mp4", ["E1.mp4", "E2.mp4", "E3.mp4"], [], [], window=(390.0, 844.0, 1))
+  t.draw()
+  t.click(.Button, label="web-pages.drive.player.list")
+  t.run_for(ui::move_most_ms)
+  let e1 = match t.query(.Button, label="E1.mp4") {
+    Some(b) => b.rect
+    Option::None => panic("missing E1.mp4 in phone sheet")
+  }
+  let e2 = match t.query(.Button, label="E2.mp4") {
+    Some(b) => b.rect
+    Option::None => panic("missing E2.mp4 in phone sheet")
+  }
+  let gap = e2.1 - (e1.1 + e1.3)
+  if (gap - lit_apart).abs() > 0.5 {
+    panic("expected phone playlist sheet row gap == \{lit_apart}, got \{gap}")
+  }
+}
