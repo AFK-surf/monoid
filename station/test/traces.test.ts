@@ -238,6 +238,23 @@ test("in-flight flush prevents overlapping flush fibers when new spans arrive", 
   });
 });
 
+test("buffer overflow during backoff is reported in traces dropped count", async () => {
+  await clocked(async ({ hr, clock, flush, said }) => {
+    const traces = new Traces(true, { clock });
+    let fail = true;
+    traces.exportTo(async () => {
+      if (fail) throw new Error("still.fail cloud answered 503");
+    });
+    for (let i = 0; i < 2_005; i++) spanOf(traces, hr, 5, false);
+    assert.equal(traces.spans.length, 2_000);
+    await flush(3_000);
+    fail = false;
+    await flush(3_000);
+    assert.deepEqual(said(), [["warn", "traces dropped", { error: "trace buffer full", count: 5 }]]);
+    await traces.close();
+  });
+});
+
 test("an OTLP batch says what describes the station, an empty one left out", () => {
   assert.equal(otlpBody("s1", []), otlpBody("s1", [], []));
   const body = JSON.parse(otlpBody("s1", [{ a: 1 }], [["service.version", "0.1.1"], ["os.type", "darwin"], ["host.arch", ""], ["", "x"]]));

@@ -98,6 +98,8 @@ export class Traces {
   readonly slowMs: number;
   /// Consecutive transient failures on the batch at the head (`0` = fresh batch).
   private retries = 0;
+  /// Spans dropped because the buffer reached `MAX_BUFFER` before the next flush succeeded or dropped.
+  private overflowed = 0;
   /// When `traces dropped` was said last (monotonic ns).
   private droppedAt: bigint | null = null;
   private closed = false;
@@ -205,6 +207,7 @@ export class Traces {
   private record(span: unknown) {
     if (!this.enabled) return;
     if (this.spans.length < MAX_BUFFER) this.spans.push(span);
+    else this.overflowed++;
     this.arm();
   }
 
@@ -215,9 +218,17 @@ export class Traces {
     void this.run(Effect.sleep(delayMs).pipe(Effect.andThen(Effect.promise(() => this.flush())))).catch(() => {});
   }
 
+  private warnDropped(error: string, count: number) {
+    const now = process.hrtime.bigint();
+    if (this.droppedAt === null || now - this.droppedAt >= DROP_WARN_NS) {
+      this.droppedAt = now;
+      log.warn("telemetry", "traces dropped", { error, count });
+    }
+  }
+
   private async flush() {
-    if (this.flushing || this.closed) return;
     this.armed = false;
+    if (this.flushing || this.closed) return;
     this.flushing = true;
     let nextDelayMs = EXPORT_MS;
     try {
@@ -227,13 +238,20 @@ export class Traces {
         try {
           await this.sink(batch);
           this.retries = 0;
+          if (this.overflowed > 0) {
+            const overflowed = this.overflowed;
+            this.overflowed = 0;
+            this.warnDropped("trace buffer full", overflowed);
+          }
         } catch (error) {
           if (this.closed) break;
           const message = describeError(error);
           const status = httpStatus(error, message);
           // (a 4xx other than 429 is the plane's refusal: sending it again is refused again)
           if (!isPermanentRefusal(status) && this.retries < RETRY_DELAYS_MS.length) {
-            const kept = batch.concat(this.spans).slice(0, MAX_BUFFER);
+            const combined = batch.concat(this.spans);
+            if (combined.length > MAX_BUFFER) this.overflowed += combined.length - MAX_BUFFER;
+            const kept = combined.slice(0, MAX_BUFFER);
             this.spans.length = 0;
             this.spans.push(...kept);
             nextDelayMs = retryDelayMs(error, status, this.retries);
@@ -241,11 +259,9 @@ export class Traces {
             break;
           }
           this.retries = 0;
-          const now = process.hrtime.bigint();
-          if (this.droppedAt === null || now - this.droppedAt >= DROP_WARN_NS) {
-            this.droppedAt = now;
-            log.warn("telemetry", "traces dropped", { error: message, count: batch.length });
-          }
+          const dropped = batch.length + this.overflowed;
+          this.overflowed = 0;
+          this.warnDropped(message, dropped);
           break;
         }
       }

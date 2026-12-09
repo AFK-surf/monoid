@@ -405,3 +405,24 @@ test "parity(traces): Traces close drops pending spans without flushing when sto
   clk.ns = clk.ns + TRACE_EXPORT_NS
   debug_assert(!tr.flush_if_due() && calls == 0, "closed traces does not flush waiting batch")
 }
+
+test "parity(traces): buffer overflow during backoff is reported in drop log" {
+  let parent = parse_parent("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01")
+  let clk = TestClockNs::{ ns: 1000L }
+  let drops : Array[TraceDropLog] = []
+  let tr = Traces::new(true, mono_ns=fn() -> Int64 { clk.ns }, on_drop=fn(d : TraceDropLog) -> Unit { drops.push(d) })
+  let mut fail = true
+  tr.export_to(fn(_b : Array[base_codec::Json]) -> Result[Unit, String] {
+    if fail { Err("still.fail cloud answered 503") } else { Ok(()) }
+  })
+  for _ in 0..<2005 {
+    span_of(tr, parent, clk, 5L, false)
+  }
+  debug_assert(tr.spans.length() == 2000, "buffer capped at 2000")
+  flush_step(tr, clk)
+  debug_assert(drops.length() == 0, "no drop warning while still retrying")
+  fail = false
+  flush_step(tr, clk)
+  debug_assert(drops.length() == 1 && drops[0].error == "trace buffer full" && drops[0].count == 5, "reports 5 overflowed spans on recovery")
+  tr.close()
+}

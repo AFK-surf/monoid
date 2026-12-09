@@ -1,6 +1,9 @@
 // Station OTLP traces (station/src/mesh/traces.ts): W3C traceparent parsing, route ID redaction,
 // tail-sampling (failed / slowMs / alwaysKeep), batched OTLP JSON export with bounded exponential backoff retries
 // (transient/5xx/429), immediate drop on permanent 4xx, and 10-min warn rate limit.
+// Note: Pion's `post_cloud_traces_with` reports HTTP status codes without response headers, so HTTP 429 uses the fixed
+// 60 s `TRACE_RATE_LIMIT_NS` backoff (matching cloud's `Retry-After: 60`), and non-HTTP local/network errors (`status == 0`)
+// are treated as transient and bounded to `TRACE_MAX_RETRIES` attempts.
 import "base_codec"
 import "station_cloud"
 import "station_common"
@@ -238,6 +241,7 @@ pub struct Traces {
   pub spans : Array[base_codec::Json]
   mut armed_at_ns : Option[Int64]
   mut retries : Int
+  mut overflowed : Int
   mut dropped_at_ns : Option[Int64]
   mut closed : Bool
   mut sink : Option[(Array[base_codec::Json]) -> Result[Unit, String]]
@@ -261,6 +265,7 @@ pub fn Traces::new(
     spans: [],
     armed_at_ns: None,
     retries: 0,
+    overflowed: 0,
     dropped_at_ns: None,
     closed: false,
     sink: None,
@@ -325,6 +330,8 @@ pub fn Traces::push_span(self : Traces, span : base_codec::Json) -> Unit {
   if !self.enabled { return }
   if self.spans.length() < TRACE_MAX_BUFFER {
     self.spans.push(span)
+  } else {
+    self.overflowed = self.overflowed + 1
   }
   self.arm()
 }
@@ -439,6 +446,18 @@ pub fn Traces::flush_if_due(self : Traces) -> Bool {
   }
 }
 
+fn Traces::warn_dropped(self : Traces, error : String, count : Int) -> Unit {
+  let now = (self.mono_ns)()
+  let should_warn = match self.dropped_at_ns {
+    None => true
+    Some(prev) => now - prev >= TRACE_DROP_WARN_NS
+  }
+  if should_warn {
+    self.dropped_at_ns = Some(now)
+    (self.on_drop)(TraceDropLog::{ error, count })
+  }
+}
+
 /// Flushes queued spans to the configured sink with bounded exponential backoff on transient/5xx/429 errors,
 /// immediate drop on permanent 4xx, and a 10-min drop-warn rate limit.
 pub fn Traces::flush(self : Traces) -> Unit {
@@ -458,17 +477,26 @@ pub fn Traces::flush(self : Traces) -> Unit {
       None => continue
     }
     match sink(batch) {
-      Ok(_) => self.retries = 0
+      Ok(_) => {
+        self.retries = 0
+        if self.overflowed > 0 {
+          let ov = self.overflowed
+          self.overflowed = 0
+          self.warn_dropped("trace buffer full", ov)
+        }
+      }
       Err(message) => {
         let status = trace_http_status(message)
         if !trace_is_permanent_refusal(status) && self.retries < TRACE_MAX_RETRIES {
           let kept : Array[base_codec::Json] = []
+          let mut extra_dropped = 0
           for b in batch {
-            if kept.length() < TRACE_MAX_BUFFER { kept.push(b) }
+            if kept.length() < TRACE_MAX_BUFFER { kept.push(b) } else { extra_dropped += 1 }
           }
           for r in self.spans {
-            if kept.length() < TRACE_MAX_BUFFER { kept.push(r) }
+            if kept.length() < TRACE_MAX_BUFFER { kept.push(r) } else { extra_dropped += 1 }
           }
+          if extra_dropped > 0 { self.overflowed = self.overflowed + extra_dropped }
           self.spans.clear()
           for k in kept { self.spans.push(k) }
           next_delay_ns = trace_retry_delay_ns(self.retries, status)
@@ -476,15 +504,9 @@ pub fn Traces::flush(self : Traces) -> Unit {
           break
         }
         self.retries = 0
-        let now = (self.mono_ns)()
-        let should_warn = match self.dropped_at_ns {
-          None => true
-          Some(prev) => now - prev >= TRACE_DROP_WARN_NS
-        }
-        if should_warn {
-          self.dropped_at_ns = Some(now)
-          (self.on_drop)(TraceDropLog::{ error: message, count: batch.length() })
-        }
+        let total_dropped = batch.length() + self.overflowed
+        self.overflowed = 0
+        self.warn_dropped(message, total_dropped)
         break
       }
     }

@@ -218,9 +218,7 @@ test("a presence socket no address of the cloud took says each address's error, 
 
 test("telemetry preserves Retry-After on HTTP 429 responses", async (t) => {
   const { createServer } = await import("node:http");
-  const { fake, origin, data, key } = await enrolled(t, "stillfail");
-  void fake;
-  void origin;
+  const { data, key } = await enrolled(t, "stillfail");
   const server = createServer((_req, res) => {
     res.writeHead(429, { "content-type": "application/json", "retry-after": "45" });
     res.end(JSON.stringify({ error: "rate_limited" }));
@@ -272,6 +270,9 @@ test("ControlPlane layer flushes and detaches stationLog before closing CloudTra
     Layer.provide(Layer.mergeAll(base, Key.layer.pipe(Layer.provide(base)), StationConfig.layer.pipe(Layer.provide(base)))),
   );
   let plane!: ReturnType<typeof makeControlPlane>;
+  t.after(() => {
+    stationLog.configure({ enabled: () => false, station: () => null, version: () => "", home: "" });
+  });
   await Effect.runPromise(
     Effect.gen(function* () {
       plane = yield* ControlPlane;
@@ -284,5 +285,7 @@ test("ControlPlane layer flushes and detaches stationLog before closing CloudTra
   assert.deepEqual(received, ["stopping before close"]);
   // Confirm CloudTransport really closed (direct plane.logs now fails), while stationLog was cleanly detached.
   await assert.rejects(Effect.runPromise(plane.logs("{}")), /cloud transport closed/);
-  await stationLog.shutdown();
+  stationLog.add({ ms: 2_000, level: "INFO", at: "station", message: "after detach", fields: {} });
+  await stationLog.flush();
+  assert.deepEqual(received, ["stopping before close"]);
 });

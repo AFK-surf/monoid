@@ -22,6 +22,7 @@ test("what leaves has no home, email, key or quoted text", () => {
   assert.equal(scrubText("profile alice-example-com crashed", HOME), "profile <email> crashed");
   assert.equal(scrubText("token sk-ant-api03-abcdefghijklmnopqrstuv refused", HOME), "token <secret> refused");
   assert.equal(scrubText("bearer eyJhbGciOiJFZERTQSJ9.eyJzdWIiOiJhbGljZSJ9.c2ln", HOME), "bearer <secret>");
+  assert.equal(scrubText("proxy http://alice:s3cret@proxy.example:8080 failed", HOME), "proxy http://<secret>@proxy.example:8080 failed");
   assert.equal(scrubText(`Unexpected token, "my secret plan" is not valid JSON`, HOME), `Unexpected token, "…" is not valid JSON`);
   // What a station is said by stays: its id, the error's own words, numbers.
   assert.equal(scrubText("workspace peer roster is not current; waiting for the control plane", HOME), "workspace peer roster is not current; waiting for the control plane");

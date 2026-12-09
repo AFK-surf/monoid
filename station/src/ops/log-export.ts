@@ -33,11 +33,13 @@ const EMAIL = /[^\s@"'`<>()=,;:]+@[^\s@"'`<>()=,;:]+\.[A-Za-z]{2,}/g;
 const EMAIL_SLUG = /\b[\w.+]+-(?:[a-z0-9]+-)*(?:com|net|org|me|io|cn|dev|ai|co|app)\b/gi;
 /// JWTs, API keys and tokens by their usual prefixes, AWS access keys.
 const SECRET = /\beyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]*|\b(?:sk|pk|rk|ghp|gho|ghs|ghu|github_pat|xox[abpr]|glpat)[-_][\w-]{16,}|\bAKIA[0-9A-Z]{16}\b/g;
+/// Embedded credentials in URLs (e.g. proxy URLs in fetch error causes: `http://user:pass@host`).
+const URL_CREDS = /([a-z][a-z0-9+.-]*:\/\/)([^/\s@]+@)/gi;
 
 /// A piece of the log as it may leave the machine.
 export function scrubText(text: string, home: string): string {
   const cut = text.length > MAX_VALUE ? `${text.slice(0, MAX_VALUE)}…` : text;
-  return scrubMessage(cut.replace(SECRET, "<secret>").replace(EMAIL, "<email>").replace(EMAIL_SLUG, "<email>"), home);
+  return scrubMessage(cut.replace(URL_CREDS, "$1<secret>@").replace(SECRET, "<secret>").replace(EMAIL, "<email>").replace(EMAIL_SLUG, "<email>"), home);
 }
 
 function scrubValue(key: string, value: unknown, home: string): unknown {
@@ -169,7 +171,8 @@ export class LogExport {
 
   /// Flushes waiting lines while `owner`'s transport is still open, then detaches that sender without closing the
   /// exporter globally (so a later `shutdown()` is a clean no-op and tests reusing the singleton stay unaffected).
-  async flushAndDetach(owner: object, timeoutMs = 5_000) {
+  /// Bounded to 2 s so handover teardown stays well within launcher budgets when the cloud is unreachable.
+  async flushAndDetach(owner: object, timeoutMs = 2_000) {
     if (this.owner !== owner) return;
     const sent = this.flush();
     await Effect.runPromise(Effect.timeoutOption(Effect.promise(() => sent), `${timeoutMs} millis`));

@@ -222,7 +222,11 @@ fn run_trace_export_loop(w : World, data : String, trace_tx : TraceExportQueue, 
         match base_codec::json_parse(spans_json) {
           Ok(Arr(items)) => {
             for item in items { bg.push_span(item) }
-            if !bg.is_backing_off() && bg.spans.length() > 0 && !host_runtime::cancelled(stop) { bg.flush() }
+            if !bg.is_backing_off() && bg.spans.length() > 0 && !host_runtime::cancelled(stop) {
+              bg.flush()
+            } else if !host_runtime::cancelled(stop) {
+              let _ = bg.flush_if_due()
+            }
           }
           _ => ()
         }
