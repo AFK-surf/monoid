@@ -54,7 +54,7 @@ decide() {
   # (and what cloud/src takes from outside cloud/: the lock's rules through shared/lock.ts, how the station keeps
   # a lock's forks, the client's words and limits; none of them deployed it, so a change to the rules alone reached no
   # cloud, 2026-11-05)
-  if has '^(rules/js/|shared/(lock|log-keep|release-keys|revocations|rules-runtime)\.ts$|client/(i18n/|limits\.ts$|core-ts/src/(picture-relay|lock-form|plain)\.ts$))'; then api=true; fi
+  if has '^(rules/js/|shared/(lock|log-keep|release-keys|revocations|pq-sig|rules-runtime)\.ts$|client/(i18n/|limits\.ts$|core-ts/src/(picture-relay|lock-form|plain)\.ts$))'; then api=true; fi
   relay=false
   if has '^(cloud/(src/(relay|relay-worker|limits|auth)\.ts|Dockerfile|relay-entrypoint\.sh|wrangler\.relay\.jsonc)|shared/(release-keys|pq-sig)\.ts)$'; then relay=true; fi
   station=false
