@@ -74,12 +74,15 @@ test "reader retry: desktop load failure offers 重试, ignores stale callbacks,
   if t.query(.Button, label="重试") is Some(_) {
     panic("重试 button must unmount while retrying")
   }
-  // Stale callback from attempt #1 must be ignored
+  // Stale callback from attempt #1 must be ignored (neither r.got nor r.failed may mutate)
   collections::opt_unwrap(ui::view_tree()).event(t.time(), fn() {
     (pending_prog[0])(Got::{ loaded: 999.0, total: 4096.0 })
     (pending_done[0])(Err("旧请求失败"))
   })
   t.draw()
+  if !(r.got.untracked() is Option::None) {
+    panic("stale attempt #1 progress leaked into r.got after retry")
+  }
   if t.find("旧请求失败") is Some(_) {
     panic("stale attempt #1 error leaked after retry")
   }
@@ -319,4 +322,108 @@ test "reader retry: reader_let_go invalidates in-flight read callbacks" {
   if r.failed.untracked() is Some(_) {
     panic("late error after reader_let_go must be ignored")
   }
+}
+
+///|
+test "reader retry: delayed async read_book callbacks are ignored after reader_let_go" {
+  let t = ui::Tester::new(fn(c) { begin(c) |> ignore }, w=960.0, h=720.0, platform=0)
+  let prev_host = viewer_host()
+  let pending_parse : Array[(Result[ReadBook, String]) -> Unit] = []
+  set_viewer_host(ViewerHost::{
+    ..prev_host,
+    read_book: fn(_, _, done) { pending_parse.push(done) },
+  })
+  let file = blob_file(utf16::encode_utf8("异步解析正文。"), "async.txt", 30.0, save=fn() { })
+  ui::set_view_app(fn(root) {
+    reader_node(root, "retry-async-parse", file, markdown=false, back_label=fn() { "返回" }, on_back=fn() { }) |> ignore
+  })
+  t.draw()
+  let r = reading_for("retry-async-parse")
+  reader_let_go("retry-async-parse")
+  if pending_parse.length() != 1 {
+    panic("expected 1 pending read_book callback")
+  }
+  (pending_parse[0])(Ok(ReadBook::{ id: 77, text: "迟到正文", wrapped: 0, chapters: [], heads: [], md: [] }))
+  (pending_parse[0])(Err("迟到解析错误"))
+  if !(r.book.untracked() is Option::None) {
+    panic("stale async read_book Ok mutated r.book after reader_let_go")
+  }
+  if !(r.failed.untracked() is Option::None) {
+    panic("stale async read_book Err mutated r.failed after reader_let_go")
+  }
+  set_viewer_host(prev_host)
+}
+
+///|
+test "reader retry: mobile search query entered on failure runs automatically after recovery" {
+  let t = ui::Tester::new(fn(c) { begin(c) |> ignore }, w=390.0, h=844.0, platform=2)
+  let prev_host = viewer_host()
+  set_viewer_host(ViewerHost::{
+    ..prev_host,
+    read_book: fn(text, _, done) {
+      done(Ok(ReadBook::{ id: 88, text: text, wrapped: 0, chapters: [], heads: [], md: [] }))
+    },
+    search_book: fn(_, query, done) {
+      if query == "needle" {
+        done(Ok([0]))
+      } else {
+        done(Ok([]))
+      }
+    },
+  })
+  let calls : signals::Ref[Int] = signals::ref_new(0)
+  let file = retry_test_file("retry-mobile-search", "search.txt", fn(_, _, done) {
+    calls.v += 1
+    if calls.v == 1 {
+      done(Err("连接已断开"))
+    } else {
+      done(Ok(utf16::encode_utf8("needle here in recovered text")))
+    }
+  })
+  ui::set_view_app(fn(root) {
+    reader_node(root, "retry-mobile-search", file, markdown=false, back_label=fn() { "云盘" }, on_back=fn() { }) |> ignore
+  })
+  t.run_for(narrow_bars_in_ms + 40.0)
+  let r = reading_for("retry-mobile-search")
+  t.click(.Button, label="搜索")
+  t.run_for(ui::move_most_ms)
+  t.type_text("needle")
+  t.run_for(reader_search_ms + 40.0)
+  if r.query.untracked() != "needle" {
+    panic("expected r.query to hold typed search query")
+  }
+  collections::opt_unwrap(ui::view_tree()).event(t.time(), fn() { reader_close_panel(r) })
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label="重试")
+  t.run_for(reader_place_ms + 40.0)
+  if r.matches.untracked().length() != 1 {
+    panic("expected pending search query to execute automatically on recovery; got \{r.matches.untracked().length()} matches")
+  }
+  reader_let_go("retry-mobile-search")
+  set_viewer_host(prev_host)
+}
+
+///|
+test "reader retry: narrow detached window exposes named 移回主窗口 button without sem_unnamed" {
+  let docked : signals::Ref[Int] = signals::ref_new(0)
+  let file = retry_test_file("retry-narrow-detached", "detached.txt", fn(_, _, done) {
+    done(Err("连接已断开"))
+  })
+  let t = ui::Tester::new(fn(c) { begin(c) |> ignore }, w=420.0, h=360.0, platform=0)
+  ui::set_view_app(fn(root) {
+    reader_node(root, "retry-narrow-detached", file, markdown=false, back_label=fn() { "返回" }, on_back=fn() { }, back_to_main=Some(fn() { docked.v += 1 })) |> ignore
+  })
+  t.run_for(narrow_bars_in_ms + 40.0)
+  if t.audit() != [] {
+    panic("audit faults on narrow detached ReaderFailed")
+  }
+  if t.query(.Button, label="移回主窗口") is Option::None {
+    panic("expected named 移回主窗口 button in narrow detached window")
+  }
+  t.click(.Button, label="移回主窗口")
+  t.draw()
+  if docked.v != 1 {
+    panic("expected 移回主窗口 callback to run once, got \{docked.v}")
+  }
+  reader_let_go("retry-narrow-detached")
 }

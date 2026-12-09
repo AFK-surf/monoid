@@ -151,7 +151,7 @@ pub fn reader_node(parent : view::View, key : String, file : ViewerFile, markdow
       root.each(fn() { [small()] }, fn(k) { k }, keeps=fn() { [true, false] }, at_once=true, fn(c, phone) {
         c.over(.Is(true), loc="src/controls/reader_node.pion@ui") |> ignore
         if phone.untracked() {
-          reader_narrow_chrome(c, r, file, back_label, back, source, paper, tab_w, stage_now, loc="src/controls/reader_node.pion@ui")
+          reader_narrow_chrome(c, r, file, back_label, back, back_to_main, source, paper, tab_w, stage_now, loc="src/controls/reader_node.pion@ui")
         } else {
           reader_desk_chrome(c, r, file, back_label, back, move_beside, source, window, back_to_main, paper, tab_w, stage_now, loc="src/controls/reader_node.pion@ui")
         }
@@ -1165,7 +1165,7 @@ fn reader_beside_chrome(parent : view::View, r : Reading, paper : () -> ReaderPa
 /// search: sheets from the window's foot, on the page's own ground (the layout's: reader_layout_nodes). The bars as wide
 /// as the reader is laid out (`width`, reader_node's: clear of the column of the system's bars) leaves them.
 
-fn reader_narrow_chrome(parent : view::View, r : Reading, file : ViewerFile, back_label : () -> String, back : () -> Unit, source : Option[() -> Unit], paper : () -> ReaderPaper, width : () -> Double, stage : () -> ReaderShows, loc~ : String = "") -> Unit {
+fn reader_narrow_chrome(parent : view::View, r : Reading, file : ViewerFile, back_label : () -> String, back : () -> Unit, back_to_main : Option[() -> Unit], source : Option[() -> Unit], paper : () -> ReaderPaper, width : () -> Double, stage : () -> ReaderShows, loc~ : String = "") -> Unit {
   let room = fn() { (viewer_host().room)() }
   let needs_top = fn() {
     match stage() {
@@ -1234,44 +1234,117 @@ fn reader_narrow_chrome(parent : view::View, r : Reading, file : ViewerFile, bac
     }, loc="src/controls/reader_node.pion@ui")
     |> ignore
   }, loc="src/controls/reader_node.pion@ui")
-  // the top bar (made as they come, let go once they are gone)
+  // the top bar (made as they come, let go once they are gone): two end liquid glass pills matching mobile chat
+  // (40pt circular back pill at start, 40pt action pill at end) with a frameless centred title over the top scroll-edge blur
   parent.show(top_on, leave=reader_bars_ms, fn(o) {
     o.over(.Is(true), loc="src/controls/reader_node.pion@ui") |> ignore
-    let top_edge_h = fn(_ : view::View) { room().0 + narrow_bar_off + ui::Space::px(.S12) + 12.0 }
-    glass::liquid_scroll_edge_node(o, top_edge_h, top_edge_h, side=glass::ScrollEdgeSide::Top, bg=fn() { paper().ground }, shield=false, loc="src/controls/reader_node.pion@ui")
+    let top_base_h = fn(_ : view::View) { room().0 + narrow_bar_off + pg_back_pill_h + 24.0 }
+    let top_fade_h = fn(_ : view::View) { pg_back_pill_h + 24.0 }
+    glass::liquid_scroll_edge_node(o, top_base_h, top_fade_h, side=glass::ScrollEdgeSide::Top, bg=fn() { paper().ground }, shield=false, loc="src/controls/reader_node.pion@ui")
     .alpha(.By(fn() { top_shown(o) }), loc="src/controls/reader_node.pion@ui")
     |> ignore
     o.box(fn(top) { top.height(.By(fn() { Some(room().0 + narrow_bar_off) }), loc="src/controls/reader_node.pion@ui") |> ignore }, loc="src/controls/reader_node.pion@ui") |> ignore
     o.box(fn(row) {
       style_node(row, fn() { narrow_bar_row() }, loc="src/controls/reader_node.pion@ui")
       row.box(fn(bar) {
-        style_node(bar, fn() { narrow_top_box() }, loc="src/controls/reader_node.pion@ui")
-        bar.width(.By(fn() { Some(dmin(width() - narrow_bar_side, narrow_top_most)) }), loc="src/controls/reader_node.pion@ui") |> ignore
-        glass::liquid_capsule_decorate(bar, tone=.BarPill, sharing=true, glass=fn(_) { narrow_pill_glass(paper()) }, shadow=glass_control_shadow, solid_edge=glass::liquid_solid_edge, clips=true)
+        bar
+        .row(.Is(true), loc="src/controls/reader_node.pion@ui")
+        .width(.By(fn() { Some(dmin(width() - narrow_bar_side, narrow_top_most)) }), loc="src/controls/reader_node.pion@ui")
+        .min_height(.Is(Some(pg_back_pill_h)), loc="src/controls/reader_node.pion@ui")
+        .gap(.Is(8.0), loc="src/controls/reader_node.pion@ui")
+        .lines_up(.Is(Some(.Middle)), loc="src/controls/reader_node.pion@ui")
         .alpha(.By(fn() { top_shown(bar) }), loc="src/controls/reader_node.pion@ui")
         .offset(.By(fn() { (0.0, -narrow_bars_step * (desk_whole - top_shown(bar))) }), loc="src/controls/reader_node.pion@ui")
         // (gone or going, it takes no press: what is under it does)
         .presses(.By(top_on))
         |> ignore
-        // the way back (its words only on a wide screen)
+        let trailing_n = if source is Some(_) { 3.0 } else { 2.0 }
+        let trailing_w = pg_bar_pill_pad * 2.0 + pg_bar_pill_key * trailing_n + pg_bar_pill_gap * (trailing_n - 1.0)
+        let show_start = fn() {
+          match back_to_main {
+            Some(_) => !ui::window_keys_own_now()
+            Option::None => back_label() != ""
+          }
+        }
+        // the way back (or 移回主窗口 in a narrow detached window): standalone 40pt circular liquid glass pill + yielding balance room
         bar.box(fn(start) {
-          style_node(start, fn() { narrow_top_end() }, loc="src/controls/reader_node.pion@ui")
-          headless::button(start, back_label, fn(_) { back() }, fn(b, s) {
-            style_node(b, fn() { narrow_back_box() }, loc="src/controls/reader_node.pion@ui")
-            reader_lit_over(b, s)
-            icon_node(b, "chevron-left", viewer_back_icon, .By(fn() { paper().ink }), loc="src/controls/reader_node.pion@ui") |> ignore
+          start
+          .row(.Is(true), loc="src/controls/reader_node.pion@ui")
+          .lies_along(.Is(view::Lies::Start), loc="src/controls/reader_node.pion@ui")
+          .lines_up(.Is(Some(.Middle)), loc="src/controls/reader_node.pion@ui")
+          .shrink(.Is(pg_balance_yields), loc="src/controls/reader_node.pion@ui")
+          .min_width(.By(fn() { Some(if show_start() { pg_back_pill_h } else { 0.0 }) }), loc="src/controls/reader_node.pion@ui")
+          |> ignore
+          start.show(at_once=true, show_start, fn(slot) {
+            slot.box(fn(back_pill) {
+              back_pill
+              .width(.Is(Some(pg_back_pill_h)), loc="src/controls/reader_node.pion@ui")
+              .height(.Is(Some(pg_back_pill_h)), loc="src/controls/reader_node.pion@ui")
+              .radius(.Is(pg_back_pill_h / 2.0), loc="src/controls/reader_node.pion@ui")
+              .shrink(.Is(0.0), loc="src/controls/reader_node.pion@ui")
+              .lines_up(.Is(Some(.Middle)), loc="src/controls/reader_node.pion@ui")
+              .lies_along(.Is(.Middle), loc="src/controls/reader_node.pion@ui")
+              |> ignore
+              glass::liquid_capsule_decorate(back_pill, tone=.BarPill, sharing=true, glass=fn(_) { narrow_pill_glass(paper()) }, shadow=glass_control_shadow, solid_edge=glass::liquid_solid_edge, clips=true)
+              |> ignore
+              match back_to_main {
+                Some(dock) =>
+                headless::button(back_pill, fn() { t("web-pages.window.backToMain") }, fn(_) { dock() }, fn(b, s) {
+                  b
+                  .width(.Is(Some(pg_back_pill_h)), loc="src/controls/reader_node.pion@ui")
+                  .height(.Is(Some(pg_back_pill_h)), loc="src/controls/reader_node.pion@ui")
+                  .radius(.Is(pg_back_pill_h / 2.0), loc="src/controls/reader_node.pion@ui")
+                  .lines_up(.Is(Some(.Middle)), loc="src/controls/reader_node.pion@ui")
+                  .lies_along(.Is(.Middle), loc="src/controls/reader_node.pion@ui")
+                  |> ignore
+                  reader_lit_over(b, s)
+                  icon_node(b, "window-dock", viewer_back_icon, .By(fn() { paper().ink }), loc="src/controls/reader_node.pion@ui") |> ignore
+                }, loc="src/controls/reader_node.pion@ui")
+                |> ignore
+                Option::None =>
+                headless::button(back_pill, back_label, fn(_) { back() }, fn(b, s) {
+                  b
+                  .width(.Is(Some(pg_back_pill_h)), loc="src/controls/reader_node.pion@ui")
+                  .height(.Is(Some(pg_back_pill_h)), loc="src/controls/reader_node.pion@ui")
+                  .radius(.Is(pg_back_pill_h / 2.0), loc="src/controls/reader_node.pion@ui")
+                  .lines_up(.Is(Some(.Middle)), loc="src/controls/reader_node.pion@ui")
+                  .lies_along(.Is(.Middle), loc="src/controls/reader_node.pion@ui")
+                  |> ignore
+                  reader_lit_over(b, s)
+                  icon_node(b, "chevron-left", nav_back_icon, .By(fn() { paper().ink }), weighed=true, loc="src/controls/reader_node.pion@ui") |> ignore
+                }, loc="src/controls/reader_node.pion@ui")
+                |> ignore
+              }
+            }, loc="src/controls/reader_node.pion@ui")
+            |> ignore
+          }, loc="src/controls/reader_node.pion@ui")
+          start.box(fn(bal) {
+            bal
+            .width(.By(fn() { Some(dmax(0.0, trailing_w - (if show_start() { pg_back_pill_h } else { 0.0 }))) }), loc="src/controls/reader_node.pion@ui")
+            .shrink(.Is(1.0), loc="src/controls/reader_node.pion@ui")
+            .min_width(.Is(Some(0.0)), loc="src/controls/reader_node.pion@ui")
+            |> ignore
           }, loc="src/controls/reader_node.pion@ui")
           |> ignore
         }, loc="src/controls/reader_node.pion@ui")
         |> ignore
+        // frameless centred title over the top progressive blur (no glass behind the title, matching mobile chat)
         bar.box(fn(title) {
           style_node(title, fn() { narrow_title_box() }, in_row=true, loc="src/controls/reader_node.pion@ui")
+          title
+          .shrink(.Is(1.0), loc="src/controls/reader_node.pion@ui")
+          .min_width(.Is(Some(0.0)), loc="src/controls/reader_node.pion@ui")
+          .lies_along(.Is(.Middle), loc="src/controls/reader_node.pion@ui")
+          |> ignore
           words_node(title, fn() {
             match r.book.get() {
               Some(b) => b.title
               Option::None => file.name
             }
           }, fn() { narrow_title_words.then(ui::text_style(color=.Data(paper().ink))) }, loc="src/controls/reader_node.pion@ui")
+          .cuts(.Is(true), loc="src/controls/reader_node.pion@ui")
+          .allow_ellipsis(.Is(true), loc="src/controls/reader_node.pion@ui")
+          .min_width(.Is(Some(0.0)), loc="src/controls/reader_node.pion@ui")
           |> ignore
           let small = fn() {
             match r.book.get() {
@@ -1284,34 +1357,59 @@ fn reader_narrow_chrome(parent : view::View, r : Reading, file : ViewerFile, bac
             }
           }
           title.show(fn() { small() != "" }, fn(s) {
-            words_node(s, small, fn() { narrow_title_small.then(ui::text_style(color=.Data(paper().muted))) }, loc="src/controls/reader_node.pion@ui") |> ignore
+            s.clips(.Is(true), loc="src/controls/reader_node.pion@ui").min_width(.Is(Some(0.0)), loc="src/controls/reader_node.pion@ui") |> ignore
+            words_node(s, small, fn() { narrow_title_small.then(ui::text_style(color=.Data(paper().muted))) }, loc="src/controls/reader_node.pion@ui")
+            .cuts(.Is(true), loc="src/controls/reader_node.pion@ui")
+            .allow_ellipsis(.Is(true), loc="src/controls/reader_node.pion@ui")
+            .min_width(.Is(Some(0.0)), loc="src/controls/reader_node.pion@ui")
+            |> ignore
           }, loc="src/controls/reader_node.pion@ui")
         }, loc="src/controls/reader_node.pion@ui")
         |> ignore
-        // 源码 (where it is offered), 搜索, then 下载, as every file opened has it (the desktop's bar's last)
-        bar.box(fn(end) {
-          style_node(end, fn() { narrow_top_end().then(ui::style(justify=.JEnd, gap=keys_gap(size=narrow_key_side))) }, loc="src/controls/reader_node.pion@ui")
+        // 源码 (where it is offered), 搜索, then 下载 in a compact 40pt liquid glass pill at the end
+        bar.box(fn(end_pill) {
+          end_pill
+          .row(.Is(true), loc="src/controls/reader_node.pion@ui")
+          .height(.Is(Some(pg_back_pill_h)), loc="src/controls/reader_node.pion@ui")
+          .padding(.Is((pg_bar_pill_pad, pg_bar_pill_pad, pg_bar_pill_pad, pg_bar_pill_pad)), loc="src/controls/reader_node.pion@ui")
+          .gap(.Is(pg_bar_pill_gap), loc="src/controls/reader_node.pion@ui")
+          .radius(.Is(pg_back_pill_h / 2.0), loc="src/controls/reader_node.pion@ui")
+          .shrink(.Is(0.0), loc="src/controls/reader_node.pion@ui")
+          .lines_up(.Is(Some(.Middle)), loc="src/controls/reader_node.pion@ui")
+          .lies_along(.Is(.Middle), loc="src/controls/reader_node.pion@ui")
+          |> ignore
+          glass::liquid_capsule_decorate(end_pill, tone=.BarPill, sharing=true, glass=fn(_) { narrow_pill_glass(paper()) }, shadow=glass_control_shadow, solid_edge=glass::liquid_solid_edge, clips=true)
+          |> ignore
+          let style_end_btn = fn(b : view::View) {
+            b
+            .width(.Is(Some(pg_bar_pill_key)), loc="src/controls/reader_node.pion@ui")
+            .height(.Is(Some(pg_bar_pill_key)), loc="src/controls/reader_node.pion@ui")
+            .radius(.Is(pg_bar_pill_key / 2.0), loc="src/controls/reader_node.pion@ui")
+            .lines_up(.Is(Some(.Middle)), loc="src/controls/reader_node.pion@ui")
+            .lies_along(.Is(.Middle), loc="src/controls/reader_node.pion@ui")
+            |> ignore
+          }
           match source {
             Some(f) =>
-            headless::button(end, fn() { t("web-main.preview.source") }, fn(_) { f() }, fn(b, s) {
-              style_node(b, fn() { narrow_top_button() }, loc="src/controls/reader_node.pion@ui")
+            headless::button(end_pill, fn() { t("web-main.preview.source") }, fn(_) { f() }, fn(b, s) {
+              style_end_btn(b)
               reader_lit_over(b, s)
               icon_node(b, "file-code", viewer_back_icon, .By(fn() { paper().ink }), loc="src/controls/reader_node.pion@ui") |> ignore
             }, loc="src/controls/reader_node.pion@ui")
             |> ignore
             Option::None => ()
           }
-          headless::toggle(end, .Button, fn() { t("web-pages.drive.reader.find") }, fn() { r.panel.get() == Find }, fn(_) {
+          headless::toggle(end_pill, .Button, fn() { t("web-pages.drive.reader.find") }, fn() { r.panel.get() == Find }, fn(_) {
             reader_toggle_panel(r, .Find)
           }, fn(b, s) {
-            style_node(b, fn() { narrow_top_button() }, loc="src/controls/reader_node.pion@ui")
+            style_end_btn(b)
             b.ground(.By(fn() { if r.panel.get() == Find { ui::tree_theme().color(.Tint) } else { no_ground } }), loc="src/controls/reader_node.pion@ui") |> ignore
             reader_lit_over(b, s, on=fn() { r.panel.get() != Find })
             icon_node(b, "search", viewer_back_icon, .By(fn() { paper().ink }), loc="src/controls/reader_node.pion@ui") |> ignore
           }, loc="src/controls/reader_node.pion@ui")
           |> ignore
-          headless::button(end, fn() { t("web-main.preview.download") }, fn(_) { (file.save)() }, fn(b, s) {
-            style_node(b, fn() { narrow_top_button() }, loc="src/controls/reader_node.pion@ui")
+          headless::button(end_pill, fn() { t("web-main.preview.download") }, fn(_) { (file.save)() }, fn(b, s) {
+            style_end_btn(b)
             reader_lit_over(b, s)
             icon_node(b, "download", viewer_back_icon, .By(fn() { paper().ink }), loc="src/controls/reader_node.pion@ui") |> ignore
           }, loc="src/controls/reader_node.pion@ui")

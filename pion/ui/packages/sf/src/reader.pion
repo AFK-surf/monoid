@@ -380,7 +380,14 @@ fn reader_build(r : Reading, file : ViewerFile, bytes : Bytes, markdown : Bool, 
       return
     }
     match res {
-      Ok(read) => r.book.set(Some(book_of(file.name, read, encoding, cut, markdown)))
+      Ok(read) => {
+        let book = book_of(file.name, read, encoding, cut, markdown)
+        r.book.set(Some(book))
+        let pending = r.query.untracked()
+        if utf16::trim(pending, chars=" ") != "" {
+          reader_search(r, book, pending)
+        }
+      }
       Err(e) => r.failed.set(Some(e))
     }
   })
@@ -537,8 +544,9 @@ fn reader_held_place(r : Reading, first : Int, into : Double, within : Double) -
 /// core evicted the book from its cache (`invalid_params`), rebuild it once from `r.source_text` and retry while
 /// preserving the reading state; surface any other search error explicitly instead of reporting "not found".
 fn reader_search_once(r : Reading, book : Book, query : String, can_rebuild : Bool) -> Unit {
+  let gen = r.load_gen
   (viewer_host().search_book)(book.id, query, fn(res) {
-    if r.searched.untracked() != query {
+    if r.load_gen != gen || r.searched.untracked() != query {
       return
     }
     match res {
@@ -552,7 +560,7 @@ fn reader_search_once(r : Reading, book : Book, query : String, can_rebuild : Bo
       Err((code, msg)) => {
         if can_rebuild && code == "invalid_params" && r.source_text != "" {
           (viewer_host().read_book)(r.source_text, book.markdown, fn(rb) {
-            if r.searched.untracked() != query {
+            if r.load_gen != gen || r.searched.untracked() != query {
               return
             }
             match rb {
