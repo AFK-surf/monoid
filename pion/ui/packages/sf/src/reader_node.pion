@@ -370,9 +370,33 @@ fn reader_coming_node(parent : view::View, r : Reading, paper : () -> ReaderPape
 /// the top of what shows is followed (ListPlace::on_sight) and kept as it holds still; a desktop's bar told which way
 /// it is read; a tap on the text takes or brings a phone's bars.
 
+///|
+/// Top and bottom window insets for this reader's own window: uses `viewer_host().room()` when the
+/// host reported a system status-bar inset (`system_bars().top > 0`) or outside inset desktop chrome,
+/// and computes the window-controls band from THIS window's own width (`v.window_w()`) when
+/// `ui::window_inset_now()` is active (so a narrow detached window opened from a wide main window —
+/// or vice versa — never inherits the wrong window's title-bar band).
+fn reader_room(v : view::View) -> (Double, Double) {
+  let (host_top, foot) = (viewer_host().room)()
+  let top = if ui::system_bars().top == 0.0 && ui::window_inset_now() {
+    if layout(v.window_w()) is Small {
+      if ui::window_keys_own_now() {
+        window_keys_band
+      } else {
+        dmax(28.0, ui::window_points_to_content_now(28.0))
+      }
+    } else {
+      0.0
+    }
+  } else {
+    host_top
+  }
+  (top, foot)
+}
+
 fn reader_column_node(parent : view::View, r : Reading, book : Book, beside : Bool, ems : () -> Option[Double], wide : () -> Bool, small : () -> Bool, paper : () -> ReaderPaper, row_w : () -> Double, loc~ : String = "") -> Unit {
   let style = fn() { (viewer_host().reader_style)() }
-  let room = fn() { (viewer_host().room)() }
+  let room = fn() { reader_room(parent) }
   let bleed = fn() { reader_bleed(r, ems, wide, style, row_w) }
   let n = book.chunks.length()
   let keys = collections::arr_makei(n, fn(i) { i })
@@ -704,7 +728,7 @@ fn reader_desk_chrome(parent : view::View, r : Reading, file : ViewerFile, back_
   let tips_at : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
   let tips = TipLayer::new(fn() { tips_at.v })
   viewer_bar_backdrop_lend(parent, fn() { .ScrollEdge })
-  viewer_bar_node(parent, back_label, fn() { file.name }, meta, fn() { file.title }, fn() { r.bar_hidden.get() && r.panel.get() == NoPanel && stage() == ReaderReads }, fn(_) { 1.0 }, fn() { (viewer_host().room)().0 }, width, ink, fn(row, corner) {
+  viewer_bar_node(parent, back_label, fn() { file.name }, meta, fn() { file.title }, fn() { r.bar_hidden.get() && r.panel.get() == NoPanel && stage() == ReaderReads }, fn(_) { 1.0 }, fn() { reader_room(parent).0 }, width, ink, fn(row, corner) {
     let tool = fn(icon : String, label : String, panel : ReaderPanel) {
       tool_node(row, fn() { ToolSaid::{ icon: icon, label: t(label), on: r.panel.get() == panel, disabled: false } }, ink, corner, fn() { reader_toggle_panel(r, panel) }, tip=tips, loc="src/controls/reader_node.pion@ui")
       |> ignore
@@ -1166,7 +1190,7 @@ fn reader_beside_chrome(parent : view::View, r : Reading, paper : () -> ReaderPa
 /// as the reader is laid out (`width`, reader_node's: clear of the column of the system's bars) leaves them.
 
 fn reader_narrow_chrome(parent : view::View, r : Reading, file : ViewerFile, back_label : () -> String, back : () -> Unit, back_to_main : Option[() -> Unit], source : Option[() -> Unit], paper : () -> ReaderPaper, width : () -> Double, stage : () -> ReaderShows, loc~ : String = "") -> Unit {
-  let room = fn() { (viewer_host().room)() }
+  let room = fn() { reader_room(parent) }
   let needs_top = fn() {
     match stage() {
       ReaderFailed | ReaderEmpty => true
