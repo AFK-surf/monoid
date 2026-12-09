@@ -23,16 +23,17 @@ fn allowance_dials(own : Int) -> Array[Dial] {
 
 ///|
 /// The dials in a card of a phone's page `w` wide, the system's words at `scale`.
-fn dials_tester(dials : Array[Dial], w : Double, scale? : Double, lines? : Int) -> ui::Tester {
+fn dials_tester(dials : Array[Dial], w : Double, scale? : Double, lines? : Int, columns? : Int) -> ui::Tester {
   let scale = match scale { Some(v) => v, None => 1.0 }
   let lines = match lines { Some(v) => v, None => 2 }
+  let columns = match columns { Some(v) => v, None => 0 }
 
   let t = ui::Tester::new(fn(_c) { }, w=w, h=900.0, platform=2, loc="src/controls/dials_node_wbtest.mbt:21:11-21:64@ui")
   t.set_font_scale(scale)
   ui::set_view_app(fn(root) {
     root.box(fn(b) {
       page_block(b, fn(room) {
-        group_node(room, fn(g) { block_node(g, fn(bl) { dials_node(bl, fn() { dials }, lines=lines, loc="src/controls/dials_node_wbtest.mbt:26:57-26:96@ui") }, loc="src/controls/dials_node_wbtest.mbt:26:34-26:99@ui") }, loc="src/controls/dials_node_wbtest.mbt:26:9-26:102@ui")
+        group_node(room, fn(g) { block_node(g, fn(bl) { dials_node(bl, fn() { dials }, lines=lines, columns=columns, loc="src/controls/dials_node_wbtest.mbt:26:57-26:96@ui") }, loc="src/controls/dials_node_wbtest.mbt:26:34-26:99@ui") }, loc="src/controls/dials_node_wbtest.mbt:26:9-26:102@ui")
       }, loc="src/controls/dials_node_wbtest.mbt:25:7-27:9@ui")
     }, loc="src/controls/dials_node_wbtest.mbt:24:5-28:7@ui")
     |> ignore
@@ -106,15 +107,20 @@ fn machine_dials() -> Array[Dial] {
 }
 
 ///|
-test "a machine's dials on a phone's page: full words where each has the room, else short ones, else two a line, none cut" {
+test "a machine's dials on a phone's page: full words where each has the room in its share of the line, else short ones" {
   // (总磁盘 607 GB was cut to 总磁盘 607… on a phone's page: the line had the room for all three's words together, not
   // for the longest in its third of it)
   let dials = machine_dials()
   let wrong : Array[String] = []
   for scale in [1.0, 1.3] {
     let whole = collections::arr_filter(dials_tester(dials, 900.0, scale=scale, lines=0).words(), fn(x) { x.5 > 0.5 })
-    for i in 0..<66 {
-      let w = 300.0 + 2.0 * i.to_double()
+    // (from a narrow phone's width at which the short words have the room at that size of words)
+    let from = if scale == 1.0 { 320.0 } else { 330.0 }
+    for i in 0..<56 {
+      let w = from + 2.0 * i.to_double()
+      if w > 430.0 {
+        break
+      }
       let at = "\{dmath::format_double_shortest(w)} at \{dmath::format_double_shortest(scale)}"
       let t = dials_tester(dials, w, scale=scale, lines=0)
       let drawn = collections::arr_map(t.text_runs(), fn(r) { r.text })
@@ -132,7 +138,7 @@ test "a machine's dials on a phone's page: full words where each has the room, e
           _ => ()
         }
       }
-      // (one way for all: all full, or all short; two a line, in full, where neither has the room)
+      // (one way for all: all full, or all short, on a line)
       let full = collections::arr_iter(shown).any(fn(x) { x.0 == "CPU 空闲率" })
       if !collections::arr_iter(shown).any(fn(x) { x.0.contains("607") }) {
         wrong.push("\{at}: no total: \{repr_array(collections::arr_map(shown, fn(e) { utf16::debug_quote(e.0) }))}")
@@ -143,8 +149,8 @@ test "a machine's dials on a phone's page: full words where each has the room, e
       if scale == 1.0 && w >= 360.0 && !(full && one_line) {
         wrong.push("\{at}: not in full on a line: \{repr_array(collections::arr_map(shown, fn(e) { utf16::debug_quote(e.0) }))}")
       }
-      if collections::arr_iter(shown).any(fn(x) { x.0 == "总 607 GB" }) && !one_line {
-        wrong.push("\{at}: short words not on a line")
+      if !one_line {
+        wrong.push("\{at}: not on a line")
       }
       if full == collections::arr_iter(shown).any(fn(x) { x.0 == "总 607 GB" }) {
         wrong.push("\{at}: mixed")
@@ -153,5 +159,32 @@ test "a machine's dials on a phone's page: full words where each has the room, e
   }
   if wrong != [] {
     halt::saying(wrong.join("\n"), loc="src/controls/dials_node_wbtest.pion:machine@ui")
+  }
+}
+
+///|
+test "a machine's dials with its GPUs on a phone's page: three a line, a name or a note never cut" {
+  // (columns: a GPU's dial named 「GPU 1 空闲率」 was held to one line in its third of a phone's card)
+  let gpu = fn(n : Int) -> Dial {
+    Dial::{ number: "63", unit: "%", fill: 37, level: "ok", label: "GPU \{n} 空闲率", note: "显存剩 20/24G", label_short: "", note_short: "", turns: false }
+  }
+  let dials = machine_dials()
+  dials.push(gpu(1))
+  dials.push(gpu(2))
+  let wrong : Array[String] = []
+  for scale in [1.0, 1.3] {
+    for w in [320.0, 360.0, 390.0, 430.0] {
+      let t = dials_tester(dials, w, scale=scale, lines=0, columns=3)
+      let drawn = collections::arr_map(t.text_runs(), fn(r) { r.text })
+      if collections::arr_iter(drawn).any(fn(s) { s.ends_with("…") }) {
+        wrong.push("\{dmath::format_double_shortest(w)} at \{dmath::format_double_shortest(scale)}: cut: \{repr_array(collections::arr_map(drawn, fn(e) { utf16::debug_quote(e) }))}")
+      }
+      if !collections::arr_iter(t.words()).all(fn(x) { x.5 <= 0.5 || (x.1 >= 0.0 && x.1 + x.3 <= w + 0.01) }) {
+        wrong.push("\{dmath::format_double_shortest(w)} at \{dmath::format_double_shortest(scale)}: past the window")
+      }
+    }
+  }
+  if wrong != [] {
+    halt::saying(wrong.join("\n"), loc="src/controls/dials_node_wbtest.pion:gpus@ui")
   }
 }

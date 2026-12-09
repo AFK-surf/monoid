@@ -186,8 +186,8 @@ test "a relay named by its whole address on a phone's card: only its name cut sh
             halt::saying("\{at}: 「\{kept}」 not whole: \{repr_array(collections::arr_map(laid, fn(x) { repr_tuple([utf16::debug_quote(x.0), dmath::format_double_shortest(x.1)]) }))} (whole: \{repr_array(collections::arr_map(whole, fn(x) { repr_tuple([utf16::debug_quote(x.0), dmath::format_double_shortest(x.1)]) }))})", loc="src/sfapp/settings/station_net_node_wbtest.mbt:186:13-186:94@stillfail")
           }
         }
-        // (a page's: going on under itself, cut short only where it has not the room on a line of its own)
-        if net_wide(laid, path) is Some(p) && net_wide(whole, path) is Some(p0) && (p < p0 || look is Page) {
+        // (a page's: on a line of its own, cut short only where it has not the room there)
+        if net_wide(laid, path) is Some(p) && net_wide(whole, path) is Some(p0) && (if look is Page && p0 <= w { (p - p0).abs() < 0.01 } else { p < p0 }) {
 
           let faults = t.audit()
           match ({ let xs = faults; if xs.length() == 0 { Option::Some({
@@ -432,6 +432,37 @@ test "a station's own page keeps how it goes, its round trip and where it leaves
       if faults != [] {
         wrong.push(at + ": " + faults.join("; "))
       }
+    }
+  }
+  // (a relay of the workspace's own on the P2P line, packets lost, where it leaves not said)
+  let long_p2p = codec::Json::Object(collections::ordered_map_from_array([
+    ("path", codec::Json::String("Hub hub.monoid.build")),
+    ("via", codec::Json::String("hub")),
+    ("rtt", codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("225 ms")), ("level", codec::Json::String("ok"))]))),
+    ("up", codec::Json::String("24 B/s")),
+    ("down", codec::Json::String("16 KB/s")),
+    ("p2p", codec::Json::Object(collections::ordered_map_from_array([
+      ("path", codec::Json::String("中继 relay.pvg-office-4.monoid-afk.dev")),
+      ("via", codec::Json::String("relay")),
+      ("rtt", codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("145 ms")), ("level", codec::Json::String("ok"))]))),
+      ("loss", codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("丢包 2.5%")), ("level", codec::Json::String("amber"))]))),
+    ]))),
+  ]))
+  let room = net_case(fn(b) { station_net_line_node(b, fn() { Some(long_p2p) }, look=NetLook::Page, loc="station_net_node_wbtest.page:p2p-whole") }, w=900.0)
+  let whole = net_words_inside(room, 900.0, "p2p 900")
+  for w in [326.0, 360.0, 400.0] {
+    let at = "p2p \{dmath::format_double_shortest(w)}"
+    let t = net_case(fn(b) { station_net_line_node(b, fn() { Some(long_p2p) }, look=NetLook::Page, loc="station_net_node_wbtest.page:p2p") }, w=w)
+    let laid = net_words_inside(t, w, at)
+    for kept in ["Hub hub.monoid.build", "当前延迟 ", "225 ms", "P2P 中继 relay.pvg-office-4.monoid-afk.dev", "丢包 2.5%", "145 ms"] {
+      if net_wide(laid, kept) is Some(k) && net_wide(whole, kept) is Some(k0) && (k - k0).abs() < 0.01 {
+
+      } else {
+        wrong.push("\{at}: 「\{kept}」 not whole: \{repr_array(collections::arr_map(laid, fn(x) { repr_tuple([utf16::debug_quote(x.0), dmath::format_double_shortest(x.1)]) }))}")
+      }
+    }
+    if collections::arr_iter(t.words()).any(fn(x) { x.5 > 0.0 && x.0 == "·" && x.1 < 0.5 }) {
+      wrong.push(at + ": a line begins with its ·")
     }
   }
   if wrong != [] {

@@ -205,9 +205,9 @@ pub fn station_net_line_node(parent : view::View, net : () -> Option[codec::Json
 ///|
 /// The network line as a station's own page draws it (station_net_line_node's `Page`), as `net` says it now: how it
 /// goes and packets lost, then `·` and its round trip said in the words around it (`当前延迟 {latency}`), then `·` and
-/// where its traffic leaves (`egress`), the speeds beside them, under them where the line has not the room. Never cut
-/// short for each other: where they have not the room on a line, where it leaves goes under the rest, else each under
-/// the one before. Shown only once `net` says one (no made-up one).
+/// where its traffic leaves (`egress`), each under the one before where the line has not the room (the `·` at the end of
+/// the line); the speeds beside them, under them where the line has not the room. Never cut short for each other, each
+/// only where it has not the room on a line of its own. Shown only once `net` says one (no made-up one).
 fn net_page_line(parent : view::View, net : () -> Option[codec::Json], egress : () -> String, loc~ : String = "") -> Unit {
   let has = fn(key : String) { net_field(net(), key) is Some(codec::Json::Object(_)) }
   let p2p = fn() { net_field(net(), "p2p") }
@@ -217,6 +217,13 @@ fn net_page_line(parent : view::View, net : () -> Option[codec::Json], egress : 
   let long_path = fn() { long_now.get() }
   let p2p_long_now = signals::computed(fn(_) { net_path_long(net_text(p2p(), "path")) })
   let p2p_long = fn() { p2p_long_now.get() }
+  // (whether a `·` follows how it goes, its round trip and P2P's way: worked out once each, told only as it comes out
+  // otherwise, so a reading of the figures runs none of them)
+  let after_path_now = signals::computed(fn(_) { has("rtt") || egress() != "" }, loc="src/sfapp/settings/station_net_node.pion@stillfail")
+  let after_rtt_now = signals::computed(fn(_) { egress() != "" }, loc="src/sfapp/settings/station_net_node.pion@stillfail")
+  let after_p2p_now = signals::computed(fn(_) { p2p_has("rtt") }, loc="src/sfapp/settings/station_net_node.pion@stillfail")
+  let lost_now = signals::computed(fn(_) { has("loss") }, loc="src/sfapp/settings/station_net_node.pion@stillfail")
+  let p2p_lost_now = signals::computed(fn(_) { p2p_has("loss") }, loc="src/sfapp/settings/station_net_node.pion@stillfail")
   parent.box(made_for=loc, fn(r) {
     sf::style_node(r, fn() {
       if has("p2p") {
@@ -228,95 +235,77 @@ fn net_page_line(parent : view::View, net : () -> Option[codec::Json], egress : 
     r.wraps(.Is(Some(net_page_lines)), loc="src/sfapp/settings/station_net_node.pion@stillfail") |> ignore
     r.box(fn(part_col) {
       sf::style_node(part_col, fn() { ui::css("w=Cut gap=S1") }, in_row=true)
-      // (how it goes, its round trip and where it leaves: on a line where it has the room for all of them whole, else
-      // where it leaves under the rest, else each under the one before, cut short only where one has not the room on a
-      // line of its own; a line never begins with a `·`. The page is where they are read whole: nowhere else says them)
-      part_col.box(fn(ways) {
-        sf::style_node(ways, fn() { net_left() }, loc="src/sfapp/settings/station_net_node.pion@stillfail")
-        ways.one_of(.Is(true), loc="src/sfapp/settings/station_net_node.pion@stillfail") |> ignore
-        let never = fn() { false }
+      // (how it goes, its round trip and where it leaves, each going on under the one before where the line has not
+      // the room, cut short only where it has not the room on a line of its own: the page is where they are read
+      // whole, nowhere else says them. The `·` between two ends the first, as a comma would: at the end of a line, never
+      // at the start of the next)
+      part_col.box(fn(part) {
+        sf::style_node(part, fn() { net_left() }, loc="src/sfapp/settings/station_net_node.pion@stillfail")
+        part.wraps(.Is(Some(ui::Space::S1.px())), loc="src/sfapp/settings/station_net_node.pion@stillfail") |> ignore
         // (how it goes and packets lost)
-        let path_piece = fn(p : view::View, cut : () -> Bool) {
-          p.box(fn(l) {
-            sf::style_node(l, fn() { if cut() { net_page_cut_box() } else { net_page_line_box() } }, in_row=true, loc="src/sfapp/settings/station_net_node.pion@stillfail")
-            net_words_cut_by(l, fn() { net_text(net(), "path") }, fn() { net_page_words }, cut, loc="src/sfapp/settings/station_net_node.pion@stillfail")
-            l.show(fn() { has("loss") }, fn(f) {
-              level_figure_node(f, fn() { net_field(net(), "loss") }, style=fn() { net_page_figure }, loc="src/sfapp/settings/station_net_node.pion@stillfail") |> ignore
-            }, loc="src/sfapp/settings/station_net_node.pion@stillfail")
+        part.box(fn(l) {
+          sf::style_node(l, fn() { if long_path() { net_page_cut_box() } else { net_page_line_box() } }, in_row=true, loc="src/sfapp/settings/station_net_node.pion@stillfail")
+          // (packets lost under it where the line has not the room for both; the `·` after the last of them, kept on
+          // its line beside it: after its words where none are lost, after the figure else)
+          l.wraps(.Is(Some(ui::Space::S1.px())), loc="src/sfapp/settings/station_net_node.pion@stillfail") |> ignore
+          l.box(fn(w) {
+            sf::style_node(w, fn() { if long_path() { net_page_cut_box() } else { net_page_line_box() } }, in_row=true, loc="src/sfapp/settings/station_net_node.pion@stillfail")
+            net_words_cut_by(w, fn() { net_text(net(), "path") }, fn() { net_page_words }, long_path, loc="src/sfapp/settings/station_net_node.pion@stillfail")
+            sf::words_node(w, fn() { if after_path_now.get() && !lost_now.get() { "·" } else { "" } }, fn() { net_page_words }, loc="src/sfapp/settings/station_net_node.pion@stillfail") |> ignore
           }, loc="src/sfapp/settings/station_net_node.pion@stillfail")
           |> ignore
-        }
-        // (its round trip said in the words around it, after a `·` where it follows on a line)
-        let rtt_piece = fn(p : view::View, dot : Bool, cut : () -> Bool) {
-          p.show(fn() { has("rtt") }, fn(x) {
-            sf::style_node(x, fn() { if cut() { net_page_cut_box() } else { net_page_line_box() } }, in_row=true, loc="src/sfapp/settings/station_net_node.pion@stillfail")
-            if dot {
-              sf::words_node(x, fn() { "·" }, fn() { net_page_words }, loc="src/sfapp/settings/station_net_node.pion@stillfail") |> ignore
-            }
-            let parts = fn() {
-              let words = sf::t("web-pages.stations.latency", args=[("latency", "\u{0}")])
-              (collections::arr_map(words.split("\u{0}"), fn(p) { p }))
-            }
-            net_words_cut_by(x, fn() { collections::arr_get(parts(), 0).unwrap_or("") }, fn() { net_page_words }, cut, loc="src/sfapp/settings/station_net_node.pion@stillfail")
-            level_figure_node(x, fn() { net_field(net(), "rtt") }, style=fn() { net_page_figure }, loc="src/sfapp/settings/station_net_node.pion@stillfail") |> ignore
-            // (the words after it, where the language says some: an empty one would leave a gap before where it leaves)
-            x.show(fn() { collections::arr_get(parts(), 1).unwrap_or("") != "" }, fn(y) {
-              net_words_cut_by(y, fn() { collections::arr_get(parts(), 1).unwrap_or("") }, fn() { net_page_words }, cut, loc="src/sfapp/settings/station_net_node.pion@stillfail")
-            }, loc="src/sfapp/settings/station_net_node.pion@stillfail")
+          l.show(fn() { lost_now.get() }, fn(f) {
+            sf::style_node(f, fn() { net_page_line_box() }, in_row=true, loc="src/sfapp/settings/station_net_node.pion@stillfail")
+            level_figure_node(f, fn() { net_field(net(), "loss") }, style=fn() { net_page_figure }, loc="src/sfapp/settings/station_net_node.pion@stillfail") |> ignore
+            sf::words_node(f, fn() { if after_path_now.get() { "·" } else { "" } }, fn() { net_page_words }, loc="src/sfapp/settings/station_net_node.pion@stillfail") |> ignore
           }, loc="src/sfapp/settings/station_net_node.pion@stillfail")
-        }
-        // (where its traffic leaves, after a `·` where it follows on a line)
-        let egress_piece = fn(p : view::View, dot : Bool, cut : () -> Bool) {
-          p.show(fn() { egress() != "" }, fn(x) {
-            sf::style_node(x, fn() { if cut() { net_page_cut_box() } else { net_page_line_box() } }, in_row=true, loc="src/sfapp/settings/station_net_node.pion@stillfail")
-            if dot {
-              sf::words_node(x, fn() { "·" }, fn() { net_page_words }, loc="src/sfapp/settings/station_net_node.pion@stillfail") |> ignore
-            }
-            net_words_cut_by(x, egress, fn() { net_page_words }, cut, loc="src/sfapp/settings/station_net_node.pion@stillfail")
-          }, loc="src/sfapp/settings/station_net_node.pion@stillfail")
-        }
-        // (all on a line)
-        ways.box(fn(one) {
-          sf::style_node(one, fn() { net_page_parts() }, in_row=true, loc="src/sfapp/settings/station_net_node.pion@stillfail")
-          path_piece(one, never)
-          rtt_piece(one, true, never)
-          egress_piece(one, true, never)
         }, loc="src/sfapp/settings/station_net_node.pion@stillfail")
         |> ignore
-        // (where it leaves under the rest)
-        ways.show(fn() { egress() != "" }, fn(two) {
-          sf::style_node(two, fn() { net_page_part_lines() }, in_row=true, loc="src/sfapp/settings/station_net_node.pion@stillfail")
-          two.box(fn(first) {
-            sf::style_node(first, fn() { net_page_parts() }, loc="src/sfapp/settings/station_net_node.pion@stillfail")
-            path_piece(first, never)
-            rtt_piece(first, true, never)
+        // (its round trip said in the words around it, what it is called cut short where it has not the room)
+        part.show(fn() { has("rtt") }, fn(x) {
+          sf::style_node(x, fn() { net_page_cut_box() }, in_row=true, loc="src/sfapp/settings/station_net_node.pion@stillfail")
+          let parts = fn() {
+            let words = sf::t("web-pages.stations.latency", args=[("latency", "\u{0}")])
+            (collections::arr_map(words.split("\u{0}"), fn(p) { p }))
+          }
+          let cut = fn() { true }
+          net_words_cut_by(x, fn() { collections::arr_get(parts(), 0).unwrap_or("") }, fn() { net_page_words }, cut, loc="src/sfapp/settings/station_net_node.pion@stillfail")
+          level_figure_node(x, fn() { net_field(net(), "rtt") }, style=fn() { net_page_figure }, loc="src/sfapp/settings/station_net_node.pion@stillfail") |> ignore
+          // (the words after it, where the language says some: an empty one would leave a gap after it)
+          x.show(fn() { collections::arr_get(parts(), 1).unwrap_or("") != "" }, fn(y) {
+            net_words_cut_by(y, fn() { collections::arr_get(parts(), 1).unwrap_or("") }, fn() { net_page_words }, cut, loc="src/sfapp/settings/station_net_node.pion@stillfail")
           }, loc="src/sfapp/settings/station_net_node.pion@stillfail")
-          |> ignore
-          egress_piece(two, false, never)
+          sf::words_node(x, fn() { if after_rtt_now.get() { "·" } else { "" } }, fn() { net_page_words }, loc="src/sfapp/settings/station_net_node.pion@stillfail") |> ignore
         }, loc="src/sfapp/settings/station_net_node.pion@stillfail")
-        // (each under the one before, cut short where it has not the room on its own line)
-        ways.box(fn(each) {
-          sf::style_node(each, fn() { net_page_part_lines() }, in_row=true, loc="src/sfapp/settings/station_net_node.pion@stillfail")
-          path_piece(each, long_path)
-          rtt_piece(each, false, fn() { true })
-          egress_piece(each, false, fn() { true })
+        // (where its traffic leaves)
+        part.show(fn() { egress() != "" }, fn(x) {
+          sf::style_node(x, fn() { net_page_cut_box() }, in_row=true, loc="src/sfapp/settings/station_net_node.pion@stillfail")
+          net_words_cut_by(x, egress, fn() { net_page_words }, fn() { true }, loc="src/sfapp/settings/station_net_node.pion@stillfail")
         }, loc="src/sfapp/settings/station_net_node.pion@stillfail")
-        |> ignore
       }, loc="src/sfapp/settings/station_net_node.pion@stillfail")
       |> ignore
       part_col.show(fn() { has("p2p") }, fn(p2p_row) {
         sf::style_node(p2p_row, fn() { net_left() })
+        // (its round trip under how it goes where the line has not the room for both, as the line above's)
+        p2p_row.wraps(.Is(Some(ui::Space::S1.px())), loc="src/sfapp/settings/station_net_node.pion@stillfail") |> ignore
         p2p_row.box(fn(l) {
           sf::style_node(l, fn() { if p2p_long() { net_page_cut_box() } else { net_page_line_box() } }, in_row=true)
-          net_words_cut_by(l, fn() { "P2P " + net_text(p2p(), "path") }, fn() { net_page_words }, p2p_long)
-          l.show(fn() { p2p_has("loss") }, fn(f) {
+          l.wraps(.Is(Some(ui::Space::S1.px())), loc="src/sfapp/settings/station_net_node.pion@stillfail") |> ignore
+          l.box(fn(w) {
+            sf::style_node(w, fn() { if p2p_long() { net_page_cut_box() } else { net_page_line_box() } }, in_row=true)
+            net_words_cut_by(w, fn() { "P2P " + net_text(p2p(), "path") }, fn() { net_page_words }, p2p_long)
+            sf::words_node(w, fn() { if after_p2p_now.get() && !p2p_lost_now.get() { "·" } else { "" } }, fn() { net_page_words }) |> ignore
+          })
+          |> ignore
+          l.show(fn() { p2p_lost_now.get() }, fn(f) {
+            sf::style_node(f, fn() { net_page_line_box() }, in_row=true)
             level_figure_node(f, fn() { net_field(p2p(), "loss") }, style=fn() { net_page_figure }) |> ignore
+            sf::words_node(f, fn() { if after_p2p_now.get() { "·" } else { "" } }, fn() { net_page_words }) |> ignore
           })
         })
         |> ignore
         p2p_row.show(fn() { p2p_has("rtt") }, fn(x) {
           sf::style_node(x, fn() { net_page_line_box() }, in_row=true)
-          sf::words_node(x, fn() { "·" }, fn() { net_page_words }) |> ignore
           level_figure_node(x, fn() { net_field(p2p(), "rtt") }, style=fn() { net_page_figure }) |> ignore
         })
       })
