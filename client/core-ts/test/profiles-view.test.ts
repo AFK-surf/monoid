@@ -2,8 +2,9 @@
 // one on a station only with that station; a shared subscription whose host is away, unusable and first.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { holdLanguage } from "../src/i18n.ts";
-import { profile as shownProfile } from "../src/present.ts";
+import { conform } from "../src/conform.ts";
+import { holdLanguage, setCurrent } from "../src/i18n.ts";
+import { profile as shownProfile, times } from "../src/present.ts";
 import { choices, models, runtimes, runnableOn, servingIn } from "../src/views/models.ts";
 import { stationProfileSummary, workspaceProfiles } from "../src/views/profiles.ts";
 import { profilesOverview } from "../src/views/profiles-overview.ts";
@@ -712,6 +713,56 @@ test("colab service profile is its own group apart from Google, without merging 
   // Neither ok nor expired (needsFix) Colab profiles enter the Gemini overview pool.
   const ov = profilesOverview(view.items, () => null, 1_900_000_000_000, 480);
   assert.equal(ov.pools.find((p) => p.title === "Gemini"), undefined);
+});
+
+test("a Colab account's machines: a row each in words on its page, none where its station tells none", () => {
+  const now = 1_900_000_000_000;
+  const c = { now, offsetMin: 0 };
+  const quota = (machines?: unknown[]) => ({
+    state: "ok",
+    windows: [],
+    credits: { hasCredits: true, unlimited: false, balance: "2500.00 CU" },
+    detail: "2 台运行中 · 20.10 CU/h",
+    checkedAt: now,
+    ...(machines !== undefined ? { machines } : {}),
+  });
+  const told = [
+    { id: "gpu-g4-s-a1", gpu: "G4", highRam: false, pool: { busy: true } },
+    { id: "gpu-t4-s-b2", gpu: "T4", highRam: true, pool: { busy: true } },
+    { id: "gpu-a100-s-d4", gpu: "A100", highRam: false, pool: { busy: false } },
+    { id: "cpu-s-e5", gpu: null, highRam: true },
+    { id: "tpu-s-f6", gpu: "V6E1", highRam: false },
+  ];
+  // (what the page reads: the account's quota through ProfileQuota, a row's words alone)
+  const page = (q: unknown) => (conform("ProfileQuota", times(q, c)) as { ok: any }).ok;
+  const rows = (lang: "zh" | "en") => {
+    setCurrent(lang);
+    try {
+      return page(quota(told)).machines;
+    } finally {
+      setCurrent("zh");
+    }
+  };
+  assert.deepEqual(rows("zh"), [
+    { id: "gpu-g4-s-a1", title: "G4 GPU", note: "任务正在使用" },
+    { id: "gpu-t4-s-b2", title: "T4 GPU · 高内存", note: "任务正在使用" },
+    { id: "gpu-a100-s-d4", title: "A100 GPU", note: "空闲" },
+    { id: "cpu-s-e5", title: "CPU · 高内存", note: "不是这台 station 启动的" },
+    { id: "tpu-s-f6", title: "v6e-1 TPU", note: "不是这台 station 启动的" },
+  ]);
+  assert.deepEqual(rows("en").map((m: any) => [m.title, m.note]), [
+    ["G4 GPU", "In use by a task"],
+    ["T4 GPU · High-RAM", "In use by a task"],
+    ["A100 GPU", "Idle"],
+    ["CPU · High-RAM", "Not started by this station"],
+    ["v6e-1 TPU", "Not started by this station"],
+  ]);
+  // Worded again (a quota put again as it goes out again), it says the same.
+  const once = times(quota(told), c);
+  assert.deepEqual(page(once).machines, page(times(once, c)).machines);
+  // A station of before, another provider, a list that could not be read: no machines, the page as it was.
+  assert.equal("machines" in page(quota()), false);
+  assert.deepEqual(page(quota([])).machines, []);
 });
 
 test("workspaceProfiles emits machine: true only for machine login profiles", () => {

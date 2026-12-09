@@ -569,7 +569,7 @@ export class Accounts {
         ? deps.quota
         : (profile) => {
             const codex = deps.codex?.();
-            return checkQuota(profile, this.env, codex ? (p) => codex.rateLimits(p) : undefined, this.urls, stationLang(), deps.claudeVersion?.() ?? null, this.services);
+            return checkQuota(profile, this.env, codex ? (p) => codex.rateLimits(p) : undefined, this.urls, stationLang(), deps.claudeVersion?.() ?? null, this.services, deps.data);
           };
     this.probeFn =
       deps.claudeProbe ??

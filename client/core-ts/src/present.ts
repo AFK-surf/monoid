@@ -213,6 +213,39 @@ function presentReset(r: Record<string, unknown>, c: Clock): Record<string, unkn
   };
 }
 
+/// A Colab machine's accelerator as Colab's own menu names it: "G4 GPU", a TPU "v5e-1 TPU" (Colab's key V5E1), none
+/// "CPU"; with more memory, said after it.
+function machineTitle(gpu: string | null, highRam: boolean): string {
+  const tpu = gpu === null ? null : /^V(\d+)E(\d+)$/.exec(gpu);
+  const name = gpu === null || gpu === ""
+    ? t("core-views.present.machine.cpu")
+    : tpu !== null
+      ? t("core-views.present.machine.tpu", { tpu: `v${tpu[1]}e-${tpu[2]}` })
+      : t("core-views.present.machine.gpu", { gpu });
+  return highRam ? t("core-views.present.machine.highRam", { name }) : name;
+}
+
+/// A machine of a Colab account as its page's row says it: what it runs on (`title`), and whether a task holds it
+/// (`note`) where this station's pool started it, else that it did not. What its words are made from stays in it, as a
+/// reset's does (`presentReset`): a quota is put again where it goes out again.
+function presentMachine(m: Record<string, unknown>): Record<string, unknown> {
+  const gpu = str(m.gpu) ?? null;
+  const highRam = m.highRam === true;
+  const pool = isObject(m.pool) ? m.pool : null;
+  const busy = pool !== null && pool.busy === true;
+  const note = pool === null
+    ? t("core-views.present.machine.notOurs")
+    : busy ? t("core-views.present.machine.busy") : t("core-views.present.machine.idle");
+  return {
+    id: str(m.id) ?? "",
+    gpu,
+    highRam,
+    ...(pool !== null ? { pool: { busy } } : {}),
+    title: machineTitle(gpu, highRam),
+    note,
+  };
+}
+
 /// Every time in a value, in words beside it: an object with some gets `time: { <field>: stamp }`; a quota's windows
 /// are put as they are drawn. A new value where anything is put; a part with nothing put is the part as it was.
 /// An object is copied only as something is first put in it, its keys looked up in sets: walking a station's 150 KB
@@ -277,6 +310,9 @@ export function times(value: unknown, c: Clock): unknown {
       const kinds = Array.isArray(map.resets) ? map.resets.filter(isObject) : count > 0 ? [{ kind: "credit", left: count, expiries: map.resetExpiries, usable: true }] : [];
       map.resets = kinds.map((r) => presentReset(r, c));
     }
+    // (a Colab account's machines running now; none told by a station from before, or of another provider)
+    const machines = (map ?? from).machines;
+    if (Array.isArray(machines)) (map ??= { ...from }).machines = machines.filter(isObject).map(presentMachine);
   }
   if (stamps !== null) {
     map ??= { ...from };
@@ -287,7 +323,7 @@ export function times(value: unknown, c: Clock): unknown {
 }
 
 /// What `times` puts in a value, for the test that holds it to how it was written before (present.test.ts).
-export const timesParts = { windows, resetsText, presentReset };
+export const timesParts = { windows, resetsText, presentReset, presentMachine };
 
 const NO_TICK = new Set(["chats", "live", "thread", "letters", "history", "host", "net", "way", "stationNet", "status", "notices", "notify", "connection", "draft", "composer", "prefs", "doing", "slackTokens", "joinable", "memberships", "screenCard", "terminalCard", "longJobs", "workspaceMarks"]);
 

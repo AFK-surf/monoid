@@ -806,6 +806,26 @@ export interface QuotaReset {
 	refills?: string;
 }
 
+export interface QuotaMachinePool {
+	/** A task holds it now (else it is kept warm a few minutes, then stopped). */
+	busy: boolean;
+}
+
+/** A machine a Google Colab account runs now, as its station tells it, with its words. */
+export interface QuotaMachine {
+	/** Colab's endpoint name for the VM: its key. */
+	id: string;
+	/** Its accelerator as Colab names it (T4, L4, G4, A100, H100, V5E1, V6E1); none: CPU only. */
+	gpu?: string;
+	highRam?: boolean;
+	/** Present only where the station's own Colab pool holds it (that station started it). */
+	pool?: QuotaMachinePool;
+	/** Its accelerator in words, as Colab's own menu names it (G4 GPU, CPU), and whether it has more memory. */
+	title?: string;
+	/** Whether a task holds it, in words, or that another started it. */
+	note?: string;
+}
+
 /** How full something is. */
 export type Level = "ok" | "amber" | "red";
 
@@ -837,6 +857,8 @@ export interface Quota {
 	resetText?: string;
 	/** Each kind of reset it holds, as offered (all of them together, as one, where the provider has one kind or its station tells no kinds); present with `resetCount`. */
 	resets?: QuotaReset[];
+	/** A Google Colab account's machines running now; absent from a station of before, on other providers and where the list could not be read. */
+	machines?: QuotaMachine[];
 	/** ok | unsupported | unavailable | blocked (the provider refuses the account) */
 	state: string;
 	windows: QuotaWindow[];
@@ -1181,6 +1203,15 @@ export interface PickQuotaWindow {
 	refillShort?: string;
 }
 
+/** A machine of an allowance as its page's row says it. */
+export interface ProfileMachine {
+	id: string;
+	/** As QuotaMachine's. */
+	title: string;
+	/** As QuotaMachine's. */
+	note: string;
+}
+
 /** A moment as a page says it: 3 分钟前. (A Stamp's other parts no page of a profile reads.) */
 export interface Ago {
 	ago: string;
@@ -1188,8 +1219,9 @@ export interface Ago {
 
 /**
  * An allowance as a profile's row, chips and page read it (quota_chip.mbt, profiles.mbt quota_section, accounts.mbt):
- * each window's chip, why it cannot be read, its credits, its resets, when it was read. The rest of a Quota (its plan,
- * its credits' figures, its windows' percentages and times) is the core's.
+ * each window's chip, why it cannot be read, its credits, its resets, its machines, when it was read. The rest of a
+ * Quota (its plan, its credits' figures, its windows' percentages and times, what its machines' words are made of) is the
+ * core's.
  */
 export interface ProfileQuota {
 	/** As Quota's: chips only where ok. */
@@ -1200,6 +1232,8 @@ export interface ProfileQuota {
 	resetCount?: number;
 	/** As Quota's. */
 	resets?: QuotaReset[];
+	/** As Quota's: a row each under its credits on its page. */
+	machines?: ProfileMachine[];
 	/** When it was read (`checkedAt`), in words. */
 	time?: Record<string, Ago>;
 }

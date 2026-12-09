@@ -1264,6 +1264,11 @@ function overviewCases(now, rng, n) {
       ...(rng.next() < 0.5 ? { credits: rng.pick([{ balance: "62500.0000000000" }, { balance: "12 CU" }, { unlimited: true }, { overage: true }, { hasCredits: false }, {}]) } : {}),
       ...(rng.next() < 0.5 ? { resetCount: rng.int(0, 3), resetExpiries: [now + 86_400_000 * 3, now - 5, now + 3_600_000 * 7 + 60_000 * 5, 1.5] } : {}),
       ...(rng.next() < 0.3 ? { resets: [{ kind: rng.pick(["session", "weekly", "full", "model", "credit", "odd"]), model: rng.pick([undefined, "Opus"]), left: rng.int(0, 3), usable: rng.next() < 0.5, id: "r1", expiries: [now + 90_000_000] }, "x"] } : {}),
+      // (a Colab account's machines: each GPU and TPU spelling, none, more memory, its pool busy or not, and junk)
+      ...(rng.next() < 0.3 ? { machines: [
+        { id: "gpu-a", gpu: rng.pick(["G4", "T4", "V5E1", "V6E12", "VE1", "V5E", "", null, 7]), highRam: rng.pick([true, false, "yes"]), ...(rng.next() < 0.6 ? { pool: rng.pick([{ busy: true }, { busy: false }, { busy: "yes" }, {}, null, []]) } : {}) },
+        { gpu: "L4" }, "x", null,
+      ] } : {}),
     },
   ]);
   const mutateProfile = (p) => {

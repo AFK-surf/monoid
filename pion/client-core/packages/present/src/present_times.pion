@@ -1,5 +1,5 @@
 // Every time in a value, in words beside it, 1:1 with `client/core-ts/src/present.ts` `times` (`stamp`, `windows`,
-// `refillsOf`, `resetsText`, `presentReset`) and the parts of `client/core-ts/src/format.ts` they say it with
+// `refillsOf`, `resetsText`, `presentReset`, `presentMachine`) and the parts of `client/core-ts/src/format.ts` they say it with
 // (`preciseTimeUntil`, `refillsIn`, `refillShort`): an object with some gets `time: { <field>: stamp }`, a quota's
 // windows are put as they are drawn, its credits and resets in words.
 
@@ -329,6 +329,75 @@ fn pt_present_reset(r : base_codec::Json, c : PresentClock) -> base_codec::Json 
   base_codec::json_obj(out)
 }
 
+/// `machineTitle`'s TPU: Colab's key `V<n>E<m>` (`/^V(\d+)E(\d+)$/`) as its menu says it, `v<n>e-<m>`; else none.
+fn pt_tpu_name(gpu : String) -> Option[String] {
+  let n = gpu.length()
+  if n < 4 || gpu.code_unit_at(0) != 86 {
+    return None
+  }
+  let mut e = -1
+  for i in 1..<n {
+    let ch = gpu.code_unit_at(i)
+    if ch == 69 && e < 0 && i > 1 {
+      e = i
+    } else if ch < 48 || ch > 57 {
+      return None
+    }
+  }
+  if e < 0 || e == n - 1 {
+    return None
+  }
+  Some("v" + gpu.slice(1, e) + "e-" + gpu.slice(e + 1, n))
+}
+
+/// `machineTitle`: a Colab machine's accelerator as Colab's own menu names it ("G4 GPU", "v5e-1 TPU", "CPU"), and
+/// more memory after it.
+fn pt_machine_title(gpu : Option[String], high_ram : Bool, lang : String) -> String {
+  let name = match gpu {
+    Some(g) =>
+    if g == "" {
+      i18n::tr(lang, "core-views.present.machine.cpu")
+    } else {
+      match pt_tpu_name(g) {
+        Some(tpu) => i18n::tr(lang, "core-views.present.machine.tpu", args=[("tpu", tpu)])
+        None => i18n::tr(lang, "core-views.present.machine.gpu", args=[("gpu", g)])
+      }
+    }
+    None => i18n::tr(lang, "core-views.present.machine.cpu")
+  }
+  if high_ram {
+    i18n::tr(lang, "core-views.present.machine.highRam", args=[("name", name)])
+  } else {
+    name
+  }
+}
+
+/// `presentMachine`: a machine of a Colab account as its page's row says it, what its words are made from kept in it.
+fn pt_present_machine(m : base_codec::Json, lang : String) -> base_codec::Json {
+  let gpu = cj_string(m, "gpu")
+  let high_ram = cj_true(m, "highRam")
+  let pool = cj_at(m, "pool")
+  let pooled = cj_is_obj(pool)
+  let busy = pooled && cj_true(pool, "busy")
+  let note = if !pooled {
+    i18n::tr(lang, "core-views.present.machine.notOurs")
+  } else if busy {
+    i18n::tr(lang, "core-views.present.machine.busy")
+  } else {
+    i18n::tr(lang, "core-views.present.machine.idle")
+  }
+  let out : Array[(String, base_codec::Json)] = []
+  out.push(("id", base_codec::json_str(match cj_string(m, "id") { Some(s) => s; None => "" })))
+  out.push(("gpu", match gpu { Some(g) => base_codec::json_str(g); None => base_codec::json_null() }))
+  out.push(("highRam", base_codec::json_bool(high_ram)))
+  if pooled {
+    out.push(("pool", base_codec::json_obj([("busy", base_codec::json_bool(busy))])))
+  }
+  out.push(("title", base_codec::json_str(pt_machine_title(gpu, high_ram, lang))))
+  out.push(("note", base_codec::json_str(note)))
+  base_codec::json_obj(out)
+}
+
 /// The fields `times` says in words: kept in seconds (still.fail cloud's) and in milliseconds (the station's).
 fn pt_time_kind(k : String) -> Int {
   if k == "created_at" || k == "expires_at" || k == "used_at" || k == "last_used_at" || k == "revoked_at" || k == "last_seen" ||
@@ -561,6 +630,19 @@ fn pt_times_obj(obj : base_codec::Json, from : Array[(String, base_codec::Json)]
         map = cj_with(map, "resets", base_codec::json_arr(shown))
       }
       None => ()
+    }
+    // (a Colab account's machines running now; none told by a station from before, or of another provider)
+    match cj_get(map, "machines") {
+      Some(base_codec::Json::Arr(ms)) => {
+        let shown : Array[base_codec::Json] = []
+        for j in 0..<ms.length() {
+          if cj_is_obj(ms[j]) {
+            shown.push(pt_present_machine(ms[j], c.lang))
+          }
+        }
+        map = cj_with(map, "machines", base_codec::json_arr(shown))
+      }
+      _ => ()
     }
   }
   match stamps {

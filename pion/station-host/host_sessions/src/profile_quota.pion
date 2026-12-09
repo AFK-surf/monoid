@@ -634,7 +634,7 @@ pub fn check_quota_full(w : World, stop : host_runtime::CancelToken, data : Stri
   }
   if kind == "service" {
     let urls = colab_urls_for(w)
-    return colab_quota_with(w, stop, home, urls, words, now)
+    return colab_quota_with(w, stop, home, urls, words, now, data, field(profile, "id"))
   }
 
   if kind == "subscription" {

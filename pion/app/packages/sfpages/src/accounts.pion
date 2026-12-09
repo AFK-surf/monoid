@@ -1945,6 +1945,14 @@ fn profile_quota_node(b : view::View, core : settings::Core, address : String, i
       g.show(at_once=true, fn() { credits() != "" }, fn(x) {
         sf::link_row_node(x, fn() { sf::t("android-settings.quota.credits") }, fn() { }, note=credits_note, value=credits, goes=false, loc="src/sfpages/accounts.pion@stillfail")
       }, loc="src/sfpages/accounts.pion@stillfail")
+      // Each machine a Colab account runs now, a row under its credits: what it runs on, and whether a task holds it
+      // (only to be seen: nothing on it is pressed).
+      g.each(fn() { settings::items(quota(), "machines") }, fn(m) { settings::text(Some(m), "id") }, fn(x, ms) {
+        // (this machine alone: another's change wakes nothing of it)
+        let mv_now = signals::computed(fn(_) { Some(ms.get()) }, same=json_opt_same, loc="src/sfpages/accounts.pion@stillfail")
+        let mv = fn() { mv_now.get() }
+        sf::link_row_node(x, fn() { settings::text(mv(), "title") }, fn() { }, note=fn() { settings::text(mv(), "note") }, goes=false, loc="src/sfpages/accounts.pion@stillfail")
+      }, loc="src/sfpages/accounts.pion@stillfail")
       // Each kind of reset it holds, a row each: how many are left at its end, where they are seen at once (the user,
       // 2026-11-10), what one gives back and till when under its name; the row pressed asks first, then uses one.
       g.each(fn() { settings::items(quota(), "resets") }, fn(r) { settings::text(Some(r), "kind") }, fn(x, rs) {

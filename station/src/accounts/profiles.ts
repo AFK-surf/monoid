@@ -75,6 +75,10 @@ export type QuotaWindow = {
 /// `overage`: past its included allowance the provider bills further use to a budget the account turned on (Copilot's
 /// additional budget), so a used-up window does not stop it; the provider's own refusal does, as for credits.
 export type QuotaCredits = { hasCredits: boolean; unlimited: boolean; balance: string | null; overage?: boolean };
+/// One machine an account runs (a Google Colab VM, accounts/colab.ts): `id` the provider's name for it, `gpu` its
+/// accelerator as the provider names it (null: none), `pool` where this station's own pool started it: whether a live
+/// task holds it now (else it is kept warm, to be stopped).
+export type QuotaMachine = { id: string; gpu: string | null; highRam: boolean; pool?: { busy: boolean } };
 
 /// How much of a profile's allowance is used, where the provider says.
 export type ProfileQuota = {
@@ -86,6 +90,8 @@ export type ProfileQuota = {
   /// stops that model alone, so nothing that weighs the account (sessions/pool.ts, a core from before it) counts it.
   scoped?: QuotaWindow[];
   credits?: QuotaCredits;
+  /// The machines the account runs now, where the provider lists them (only as read: none when it could not be).
+  machines?: QuotaMachine[];
   resetCount?: number;
   /// Expiries of available reset credits for which the provider returned details, in epoch milliseconds.
   resetExpiries?: number[];

@@ -980,6 +980,45 @@ test "colab service profile shows CU credits, active VM note, and relogin on exp
 }
 
 ///|
+/// The Colab account of `colab_machines_page`'s tests, its allowance `quota`.
+fn colab_with_quota(id : String, quota : codec::Json) -> codec::Json {
+  codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String(id)), ("name", codec::Json::String("gpu@example.com")), ("email", codec::Json::String("gpu@example.com")), ("runtime", codec::Json::Null), ("service", codec::Json::String("colab")), ("runtimes", codec::Json::Array([])), ("access", codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("service")), ("key", codec::Json::String("")), ("service", codec::Json::String("colab")), ("login", codec::Json::False)]))), ("usedBy", codec::Json::Array([])), ("loginCommand", codec::Json::String("")), ("machine", codec::Json::False), ("enabled", codec::Json::True), ("fast", codec::Json::Null), ("check", codec::Json::Object(collections::ordered_map_from_array([("state", codec::Json::String("ok")), ("time", codec::Json::Object(collections::ordered_map_from_array([("checkedAt", codec::Json::Object(collections::ordered_map_from_array([("ago", codec::Json::String("2 分钟前"))])))])))]))), ("login", codec::Json::Null), ("quota", quota), ("checkText", codec::Json::String("可用")), ("checkTone", codec::Json::String("green")), ("trouble", codec::Json::Null), ("makers", codec::Json::Object(collections::ordered_map_new())), ("names", codec::Json::Object(collections::ordered_map_new())), ("series", codec::Json::Array([])), ("modelsText", codec::Json::String("尚未列出模型")), ("available", codec::Json::Array([])), ("added", codec::Json::Array([])), ("modelsReading", codec::Json::False), ("uses", codec::Json::Array([])), ("providerName", codec::Json::String("Google Colab")), ("providerMark", codec::Json::String("colab")), ("canAddModel", codec::Json::False), ("decisionOnly", codec::Json::False), ("decisionModels", codec::Json::Array([])), ("share", codec::Json::Null), ("shareable", codec::Json::False), ("workspaces", codec::Json::Array([])), ("kindText", codec::Json::String("Google Colab")), ("planText", codec::Json::String("")), ("signInProvider", codec::Json::String("Google Colab")), ("signInKind", codec::Json::String("colab")), ("checkLine", codec::Json::String("已登录"))]))
+}
+
+test "a Colab account's page: a row for each machine under its credits, its words as the core says them; none where its station tells none" {
+  let page = fn(id : String, quota : codec::Json) {
+    let colab = colab_with_quota(id, quota)
+    setting_tester(.Profile("ws1/st1", id), 1280.0, over=fn(s) {
+      let inject = fn(x : codec::Json) -> codec::Json { accounts_inject(colab, x) }
+      sfbase::Source::{ ..s, topic_read: fn(name, params) {
+        let r = s.topic(name, params).get().snapshot()
+        sfbase::Topic::{ ..r, value: collections::opt_map(r.value, inject) }
+      } }
+    })
+  }
+  let t = page("colab-m", codec::Json::Object(collections::ordered_map_from_array([("state", codec::Json::String("ok")), ("windows", codec::Json::Array([])), ("creditsText", codec::Json::String("2,541.24 CU")), ("detail", codec::Json::String("2 台运行中 · 20.10 CU/h")), ("machines", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("gpu-g4-s-a1b2")), ("title", codec::Json::String("G4 GPU")), ("note", codec::Json::String("任务正在使用"))])), codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("gpu-t4-s-c3d4")), ("title", codec::Json::String("T4 GPU · 高内存")), ("note", codec::Json::String("不是这台 station 启动的"))]))]))])))
+  // (the credits row as it was, the machines under it)
+  if !(t.find("2,541.24 CU") is Some(_)) { panic("colab page must still show its credits") }
+  if !(t.find("2 台运行中 · 20.10 CU/h") is Some(_)) { panic("colab page must still show its running note") }
+  for w in ["G4 GPU", "任务正在使用", "T4 GPU · 高内存", "不是这台 station 启动的"] {
+    if !(t.find(w) is Some(_)) { panic("colab page must show its machine's words: " + w) }
+  }
+  let credits_y = match t.find("2,541.24 CU") { Some(at) => at.1; None => 0.0 }
+  let g4_y = match t.find("G4 GPU") { Some(at) => at.1; None => 0.0 }
+  let t4_y = match t.find("T4 GPU · 高内存") { Some(at) => at.1; None => 0.0 }
+  if !(credits_y < g4_y && g4_y < t4_y) { panic("machines come under the credits row, in the order told") }
+  if !(t.audit() == []) { panic("assert_eq failed: colab machines page audit") }
+
+  // A station of before (or a list it could not read): no machines, the page as it was.
+  let t0 = page("colab-0", codec::Json::Object(collections::ordered_map_from_array([("state", codec::Json::String("ok")), ("windows", codec::Json::Array([])), ("creditsText", codec::Json::String("2,541.24 CU")), ("detail", codec::Json::String("2 台运行中 · 20.10 CU/h"))])))
+  if !(t0.find("2,541.24 CU") is Some(_)) { panic("colab page without machines still shows its credits") }
+  for w in ["G4 GPU", "T4 GPU · 高内存", "任务正在使用", "不是这台 station 启动的"] {
+    if !(t0.find(w) is Option::None) { panic("no machine row where none is told: " + w) }
+  }
+  if !(t0.audit() == []) { panic("assert_eq failed: colab page without machines audit") }
+}
+
+///|
 test "profiles list shows Google Colab as its own group apart from Google and add profile flow picks colab method under Google" {
   let agy_item : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("agy-lin@example.com")), ("group", codec::Json::String("agy")), ("groupTitle", codec::Json::String("Google")), ("title", codec::Json::String("lin@example.com")), ("usable", codec::Json::True), ("station", codec::Json::String("ws1/st1")), ("stationName", codec::Json::String("Willow")), ("state", codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("")), ("tone", codec::Json::String("neutral"))]))), ("profile", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("agy-1")), ("name", codec::Json::String("lin@example.com")), ("runtime", codec::Json::String("agy")), ("access", codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("subscription"))]))), ("providerMark", codec::Json::String("gemini")), ("kindText", codec::Json::String("Google 订阅")), ("planText", codec::Json::String("Ultra 5x")), ("quota", codec::Json::Object(collections::ordered_map_from_array([("state", codec::Json::String("ok")), ("windows", codec::Json::Array([]))])))])))]))
   let colab_item : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("colab-lin@example.com")), ("group", codec::Json::String("colab")), ("groupTitle", codec::Json::String("Google Colab")), ("title", codec::Json::String("lin@example.com")), ("usable", codec::Json::True), ("station", codec::Json::String("ws1/st1")), ("stationName", codec::Json::String("Willow")), ("state", codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("")), ("tone", codec::Json::String("neutral"))]))), ("profile", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("colab-1")), ("name", codec::Json::String("lin@example.com")), ("runtime", codec::Json::Null), ("service", codec::Json::String("colab")), ("access", codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("service")), ("service", codec::Json::String("colab"))]))), ("providerMark", codec::Json::String("colab")), ("kindText", codec::Json::String("Google Colab")), ("planText", codec::Json::String("")), ("quota", codec::Json::Object(collections::ordered_map_from_array([("state", codec::Json::String("ok")), ("windows", codec::Json::Array([])), ("creditsText", codec::Json::String("2,500 CU")), ("detail", codec::Json::String("1 台运行中 · 10.05 CU/h"))])))])))]))

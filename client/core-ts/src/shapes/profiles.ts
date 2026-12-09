@@ -63,6 +63,17 @@ export const PROFILE_SHAPES: Record<string, Shape> = {
     ["text", "String", { doc: "When they end, and why none can be used now (empty: nothing to say)." }],
     ["refills", opt("String"), { doc: "What one gives back, in words." }],
   ], { doc: "A kind of reset of a subscription's limits, as offered." }),
+  QuotaMachine: struct([
+    ["id", "String", { doc: "Colab's endpoint name for the VM: its key." }],
+    ["gpu", opt("String"), { doc: "Its accelerator as Colab names it (T4, L4, G4, A100, H100, V5E1, V6E1); none: CPU only." }],
+    ["highRam", "bool", { default: true }],
+    ["pool", opt("QuotaMachinePool"), { doc: "Present only where the station's own Colab pool holds it (that station started it)." }],
+    ["title", "String", { default: true, doc: "Its accelerator in words, as Colab's own menu names it (G4 GPU, CPU), and whether it has more memory." }],
+    ["note", "String", { default: true, doc: "Whether a task holds it, in words, or that another started it." }],
+  ], { doc: "A machine a Google Colab account runs now, as its station tells it, with its words." }),
+  QuotaMachinePool: struct([
+    ["busy", "bool", { doc: "A task holds it now (else it is kept warm a few minutes, then stopped)." }],
+  ]),
   Quota: struct([
     ["credits", opt("QuotaCredits")],
     ["plan", opt("String"), { doc: "The subscription tier, when reported with the allowance." }],
@@ -71,6 +82,7 @@ export const PROFILE_SHAPES: Record<string, Shape> = {
     ["creditsText", opt("String")],
     ["resetText", opt("String")],
     ["resets", opt(vec("QuotaReset")), { doc: "Each kind of reset it holds, as offered (all of them together, as one, where the provider has one kind or its station tells no kinds); present with `resetCount`." }],
+    ["machines", opt(vec("QuotaMachine")), { doc: "A Google Colab account's machines running now; absent from a station of before, on other providers and where the list could not be read." }],
     ["state", "String", { doc: "ok | unsupported | unavailable | blocked (the provider refuses the account)" }],
     ["windows", vec("QuotaWindow")],
     ["detail", opt("String"), { said: true }],
@@ -250,8 +262,14 @@ export const PROFILE_SHAPES: Record<string, Shape> = {
     ["creditsText", opt("String")],
     ["resetCount", opt("u64"), { client: opt("I54") }],
     ["resets", opt(vec("QuotaReset")), { doc: "As Quota's." }],
+    ["machines", opt(vec("ProfileMachine")), { doc: "As Quota's: a row each under its credits on its page." }],
     ["time", opt(map("Ago")), { doc: "When it was read (`checkedAt`), in words." }],
-  ], { doc: "An allowance as a profile's row, chips and page read it (quota_chip.mbt, profiles.mbt quota_section, accounts.mbt):\neach window's chip, why it cannot be read, its credits, its resets, when it was read. The rest of a Quota (its plan,\nits credits' figures, its windows' percentages and times) is the core's." }),
+  ], { doc: "An allowance as a profile's row, chips and page read it (quota_chip.mbt, profiles.mbt quota_section, accounts.mbt):\neach window's chip, why it cannot be read, its credits, its resets, its machines, when it was read. The rest of a\nQuota (its plan, its credits' figures, its windows' percentages and times, what its machines' words are made of) is the\ncore's." }),
+  ProfileMachine: struct([
+    ["id", "String"],
+    ["title", "String", { doc: "As QuotaMachine's." }],
+    ["note", "String", { doc: "As QuotaMachine's." }],
+  ], { doc: "A machine of an allowance as its page's row says it." }),
   Ago: struct([
     ["ago", "String"],
   ], { doc: "A moment as a page says it: 3 分钟前. (A Stamp's other parts no page of a profile reads.)", keepNone: true }),
