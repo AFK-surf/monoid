@@ -1178,3 +1178,47 @@ test "用量: auto-to-owner toggle hides when no automated owners exist, switche
     if t.find("$70") is Option::None || t.find("70 万") is Option::None { panic("自动任务 ($70) row must return once toggle is off") }
   }
 }
+
+///|
+test "用量: workload scrub over Today future unobserved bucket shows em-dash instead of whole-day totals" {
+  let sv : Option[codec::Json] = Some(codec::Json::Object(collections::ordered_map_from_array([
+    ("id", codec::Json::String("ws/willow")),
+    ("name", codec::Json::String("Willow")),
+    ("reported", codec::Json::True),
+    ("peakText", codec::Json::String("平均 4.2")),
+    ("cpuText", codec::Json::String("8.5 / 16 核")),
+    ("cpuWarn", codec::Json::True),
+    ("memText", codec::Json::String("32 GB / 64 GB")),
+    ("memWarn", codec::Json::True),
+    ("cpus", codec::Json::Number(16.0, Option::None)),
+    ("memTotalKib", codec::Json::Number(67108864.0, Option::None)),
+  ])))
+  // Future bucket emitted by core when `started == false`: no `st`, no `peak`, no `cpu`, no `mem`, zero activity.
+  let future_bucket : codec::Json = codec::Json::Object(collections::ordered_map_from_array([
+    ("at", codec::Json::Number(1796800000000.0, Option::None)),
+    ("label", codec::Json::String("今天 22:00–24:00")),
+    ("agent", codec::Json::Number(0.0, Option::None)),
+    ("job", codec::Json::Number(0.0, Option::None)),
+    ("task", codec::Json::Number(0.0, Option::None)),
+  ]))
+  let multi = wl_station_scrub_display(future_bucket, 0, sv, false)
+  if !(multi == ("—", "—", false, "—", false)) {
+    panic("multi-station future bucket must display em-dash, got " + multi.0 + " / " + multi.1)
+  }
+  let single = wl_station_scrub_display(future_bucket, 0, sv, true)
+  if !(single == ("—", "—", false, "—", false)) {
+    panic("single-station future bucket must display em-dash, got " + single.0 + " / " + single.1)
+  }
+  // An observed quiet bucket (started == true -> has `peak: 0`) still renders average 0 rather than em-dash.
+  let observed_quiet : codec::Json = codec::Json::Object(collections::ordered_map_from_array([
+    ("at", codec::Json::Number(1796700000000.0, Option::None)),
+    ("agent", codec::Json::Number(0.0, Option::None)),
+    ("job", codec::Json::Number(0.0, Option::None)),
+    ("task", codec::Json::Number(0.0, Option::None)),
+    ("peak", codec::Json::Number(0.0, Option::None)),
+  ]))
+  let quiet_single = wl_station_scrub_display(observed_quiet, 0, sv, true)
+  if !(quiet_single.0 == sf::t("core-views.usage.workload.avg") + " 0") {
+    panic("observed quiet single-station bucket must keep avg 0, got " + quiet_single.0)
+  }
+}

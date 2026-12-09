@@ -476,3 +476,29 @@ test "xshare: unresponsive peer in flight never head-of-line blocks other peers 
   debug_assert(x.round && x.outstanding == out_before, "XNotice XTrusts reply must leave active round and outstanding untouched")
   x.db.close()
 }
+
+test "xshare: updating recipients with empty stations preserves existing workspace roster and still rejects new empty workspace" {
+  let (_, x, _, _) = xs_harness("preserve-roster")
+  xs_session(x.db, "c-keep", None, "lin@example.com")
+  let th = xs_thread(x.db, "90.0", Some("c-keep"), ["c-keep"])
+  let st_w2 = base_codec::json_arr([
+    base_codec::json_obj([("id", base_codec::json_str("st-b1")), ("name", base_codec::json_str("B1"))]),
+  ])
+  let st_w3 = base_codec::json_arr([
+    base_codec::json_obj([("id", base_codec::json_str("st-g1")), ("name", base_codec::json_str("G1"))]),
+  ])
+  debug_assert(x.share("c-keep", [("w2", "Beta", st_w2)], false, "lin@example.com", Some(th)).is_ok(), "initial share")
+  // Add w3 while leaving existing recipient w2 with empty stations: w2 must preserve st-b1.
+  match x.share("c-keep", [("w2", "", base_codec::json_arr([])), ("w3", "Gamma", st_w3)], true, "lin@example.com", Some(th)) {
+    Ok(_) => ()
+    Err(e) => panic("update share preserving existing w2 failed: " + e)
+  }
+  debug_assert(x.state.chat_guest_has("c-keep", "w2", "st-b1"), "w2 preserved st-b1 roster")
+  debug_assert(x.state.chat_guest_has("c-keep", "w3", "st-g1"), "w3 got st-g1 roster")
+  // A brand-new recipient workspace with empty stations must still be rejected.
+  match x.share("c-keep", [("w4", "Delta", base_codec::json_arr([]))], false, "lin@example.com", Some(th)) {
+    Ok(_) => panic("new workspace with empty stations must fail")
+    Err(e) => debug_assert(e.contains("stations"), "rejected empty stations for new workspace: " + e)
+  }
+  x.db.close()
+}

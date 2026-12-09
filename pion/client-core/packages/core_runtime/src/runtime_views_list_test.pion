@@ -209,7 +209,7 @@ test "runtime: a committed chat failure updates the held workspace attention lis
   let held : Array[base_codec::Json] = []
   let saw : Array[String] = []
   h.extra_sql.push(fn(stmt, args) {
-    if stmt == "SELECT id, last_active, json, unread FROM chat WHERE station = ? AND archived = 0 AND (tone IS NOT NULL OR asks = 1)" {
+    if stmt == "SELECT id, last_active, json, unread FROM chat WHERE station = ? AND archived = 0 AND coalesce(led, 0) = 0 AND (tone IS NOT NULL OR asks = 1)" {
       saw.push("station")
       return Some(held)
     }
@@ -243,7 +243,7 @@ test "runtime: subscribing to a held workspace leaves the chat list and attentio
   r7w_chats(h, station, 2)
   let alert = "{\"id\":\"c-1\",\"thread\":101,\"mine\":true,\"unread\":true,\"decision\":{\"seq\":5,\"card\":{\"type\":\"options\",\"assignee\":\"alice@example.com\",\"options\":[{\"label\":\"Build\"}]},\"message\":{\"seq\":5,\"text\":\"Build?\",\"createdAt\":1790000000000}}}"
   h.extra_sql.push(fn(stmt, _) {
-    if stmt.contains("FROM chat WHERE station = ? AND archived = 0 AND (tone IS NOT NULL OR asks = 1)") {
+    if stmt.contains("FROM chat WHERE station = ? AND archived = 0 AND coalesce(led, 0) = 0 AND (tone IS NOT NULL OR asks = 1)") {
       return Some([base_codec::json_arr([
         base_codec::json_str("c-1"), base_codec::json_int64(1790000001000L), base_codec::json_str(alert), base_codec::json_int(1),
       ])])

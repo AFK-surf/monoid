@@ -26,13 +26,13 @@ fn viewer_host_of(src : sfbase::Source, window_w : () -> Double) -> sf::ViewerHo
       (src.call)("reader.search", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(id.to_double(), Option::None)), ("query", codec::Json::String(query))])), fn(res) {
         done(match res {
           Ok(found) =>
-          collections::arr_map(settings::items(Some(found), "at"), fn(j) {
+          Ok(collections::arr_map(settings::items(Some(found), "at"), fn(j) {
             match j {
               codec::Json::Number(n, _) => n.to_int()
               _ => 0
             }
-          })
-          Err(_) => []
+          }))
+          Err(e) => Err((settings::text(Some(e), "code"), sfbase::dv_error(e)))
         })
       })
     },

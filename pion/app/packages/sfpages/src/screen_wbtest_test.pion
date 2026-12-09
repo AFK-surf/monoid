@@ -4300,3 +4300,44 @@ test "ui::on_reset clears screen_lease_settle_queued stranded by previous Tester
     panic("screen_leases must be empty after fresh Tester reset")
   }
 }
+
+///|
+test "remote screen keyboard paste splits single lines over 16384 UTF-16 code units without cutting surrogate pairs and toasts on refusal" {
+  // Surrogate pair boundary check: 16383 ASCII chars + 1 emoji (2 UTF-16 code units) + "z"
+  let big = utf16::str_repeat("a", 16383) + "😀z"
+  let parts = split_screen_text(big, screen_text_max)
+  if parts.length() != 2 {
+    panic("expected 2 chunks, got \{parts.length()}")
+  }
+  if utf16::len(parts[0]) != 16383 || parts[1] != "😀z" {
+    panic("must not split surrogate pair across 16384 boundary: len0=\{utf16::len(parts[0])} p1=" + parts[1])
+  }
+  // Verify type_words emits multiple text inputs all within SCREEN_TEXT_MAX.
+  let emitted : Array[codec::Json] = []
+  let held = sf::KeyPadMods::new()
+  type_words(fn(j) { emitted.push(j) }, held, utf16::str_repeat("x", 33000))
+  if emitted.length() != 3 {
+    panic("expected 3 text chunks for 33000 chars, got \{emitted.length()}")
+  }
+  for j in emitted {
+    let txt = settings::text(Some(j), "text")
+    if utf16::len(txt) == 0 || utf16::len(txt) > screen_text_max {
+      panic("chunk out of bounds: \{utf16::len(txt)}")
+    }
+  }
+  // Verify refusal from screen.input surfaces a toast once via type_into.
+  let r = screen_rig(w=1280.0, h=800.0, platform=0)
+  r.live(others=[])
+  r.answer.v = fn(name, _) {
+    if name == "screen.input" {
+      Some(Err(codec::Json::Object(collections::ordered_map_from_array([("message", codec::Json::String("input rejected by station"))]))))
+    } else {
+      Option::None
+    }
+  }
+  type_into(r.sess(), r.ui(), "hello")
+  r.t.draw()
+  if sfbase::toast_words() != "input rejected by station" {
+    panic("expected refusal toast after screen.input error, got: " + sfbase::toast_words())
+  }
+}

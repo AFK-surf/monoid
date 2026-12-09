@@ -19,7 +19,7 @@ This file holds rules only. What each source does, and which `client/core-ts` fi
 - `core_runtime` (standalone, outside the default workspace tests): the real `core_api.h` engine, its natives and the device's storage.
 - `core_abi`: Pion-side bridge types and `packages/core_abi/native/core_pion.c`.
 - `vault` (package `vault_core`, `packages/vault/AGENTS.md`) and `passwords` (package `passwords_core`, `packages/passwords/AGENTS.md`): the vault's and a third-party password manager's cryptography as pure steps. No IO in either; every secret and derived key in hand is wiped.
-- `parity_cli`, `live_shell_smoke`: test drivers only.
+- `parity_cli`, `live_shell_smoke`, `alloc_gate`: test drivers only (`alloc_gate` is only ever built `--profile=alloc,rc`).
 
 ## Rules
 
@@ -60,6 +60,7 @@ This file holds rules only. What each source does, and which `client/core-ts` fi
 - No package here or in `pion/rules` calls `debug_assert`, which `pionc test --release` leaves out (`scripts/check-structure.mjs` refuses it): tests check with a `panic` of their own, and `pion-ui.yml`'s `pion-client-core-test` runs this workspace's and `pion/rules`' tests as `--release` builds alone.
 - Property and command-sequence tests use `prop` (`pion/base/packages/prop`) from a package's `[dev-dependencies]` alone. A command test's steps carry every choice they make (which pending call, socket or stream, the fault, the clock's step), never drawing from the runtime's `rng` as they replay, so a shrunk case still means what it said; a failure's `PROP-FAIL` steps are pasted as a fixed replay (`prop::replay_commands`).
 - Use qualified `crypto::sha256_hex` / `crypto::sha256` (an unqualified `sha256_hex` is shadowed in `pionc 0.1.0`).
+- What the hot steps allocate and count over the real-size pages is held exactly by `test/core-alloc-gate.test.mjs` (`ALLOC_BUDGET`, which only falls): a change that raises a count is made cheaper instead, and one that lowers it takes the budget down in the same PR. A shared constant (`shapes_gen.pion`'s shapes) is never written: threads read it with no lock.
 
 ### Words
 
@@ -71,7 +72,7 @@ This file holds rules only. What each source does, and which `client/core-ts` fi
 - `pionc fmt --check pion/client-core`, `pionc check --json pion/client-core`, `pionc test --json pion/client-core`
 - `node scripts/gen-pion-i18n.mjs --check` and each `pion/client-core/scripts/gen-*.mjs --check` for what you touched (several need `client/core-ts`'s `node_modules`)
 - `node --test pion/client-core/test/parity.test.mjs pion/client-core/test/parity-l3.test.mjs pion/client-core/test/parity-l4.test.mjs pion/client-core/test/parity-l5.test.mjs`, and the `test/parity-*.test.mjs` of the domain you changed
-- `node --test pion/client-core/test/schema-chat-tag.test.mjs` and `pion/client-core/test/core-perf-gate.test.mjs` (no `pnpm install` needed)
+- `node --test pion/client-core/test/schema-chat-tag.test.mjs`, `pion/client-core/test/core-perf-gate.test.mjs` and `pion/client-core/test/core-alloc-gate.test.mjs` (no `pnpm install` needed), and `node pion/client-core/scripts/core-perf-bench.mjs --self-test`
 - `node --test pion/client-core/test/live-contract-cloud-station.test.mjs` (`pion-ui.yml`'s `pion-client-core-contract`): a new request the core sends the cloud or a station is added there
 - `pionc build --target wasm32` of `pion/client-core/packages/sync`, `views`, `present`, `vault` and `passwords`
 - After changing `core_runtime`'s cloud or account flows: `sh pion/client-core/packages/core_runtime/run_e2e.sh` (not in CI; needs `libstillfail_shell`). Its natives have C tests beside them in `packages/core_runtime/native/` and `packages/core_abi/native/core_abi_test.c`; `core_secure_win_test.c` runs in `pion-ui.yml`'s `pion-app-host-windows`.

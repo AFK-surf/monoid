@@ -1540,6 +1540,26 @@ function sameRefs(a: J[], b: J[]): boolean {
   return true;
 }
 
+function sameMark(a: J, b: J): boolean {
+  if (a === b) return true;
+  if (
+    a.alert !== b.alert ||
+    a.unread !== b.unread ||
+    a.badge !== b.badge ||
+    a.wait !== b.wait ||
+    a.elsewhere !== b.elsewhere ||
+    a.tone !== b.tone ||
+    a.label !== b.label ||
+    a.mineTone !== b.mineTone ||
+    a.watchingTone !== b.watchingTone ||
+    a.workspaceName !== b.workspaceName ||
+    a.workspaceEmoji !== b.workspaceEmoji ||
+    a.workspaceIcon !== b.workspaceIcon ||
+    (a.chat !== b.chat && !equal(a.chat, b.chat))
+  ) return false;
+  return sameRefs(a.items, b.items) || equal(a.items, b.items);
+}
+
 /// A chat's outline as last made (`#chatOutline`): of what, and its days.
 type OutlineIndex = { kept: PeopleMetaKept; changed: number; extSig: string; mine: unknown; offset: number; today: number; days: J[]; count: number; others: boolean };
 
@@ -1647,7 +1667,12 @@ export class Views implements Owner {
     return this.#core.data;
   }
   /// Per live view, the topics it watches.
-  readonly #views = new Map<string, { topic: Topic; watches: Map<string, Watch>; opening: boolean }>();
+  readonly #views = new Map<string, { topic: Topic; watches: Map<string, Watch>; opening: boolean; lastWanted?: Map<string, Topic> }>();
+  /// Cached per-workspace metadata selector functions for `workspaceMeta`.
+  readonly #workspaceMetaPicks = new Map<string, (v: Value | undefined) => { name: string; emoji: string | null; icon: string | null }>();
+  /// Cached `workspaceMarks` source map: avoids rebuilding `Topic[]` and `Map` on every flush when
+  /// workspace IDs, station addresses, and link online booleans are unchanged.
+  #marksSourcesSnap: { sig: string; map: Map<string, Topic> } | null = null;
   /// Source currently being registered by `#sync` so synchronous `start` hooks (e.g. `archiveFloor`) see the viewer.
   #watching: { viewKey: string; depKey: string } | null = null;
   /// Each chat's first window as its page told it (`chat.window`), by station, thread and session.
@@ -2033,11 +2058,18 @@ export class Views implements Owner {
     if (!live) return;
     // (a page not shown keeps no agent's history or archived-list sweep running: `idle`)
     const idle = this.#idle.has(topicKey(view));
-    const wanted = new Map(
-      this.#sources(view, live.opening)
-        .filter((t) => !idle || (t.topic !== "live" && t.topic !== "archivedRows"))
-        .map((t) => [topicKey(t), t] as [string, Topic]),
-    );
+    let wanted: Map<string, Topic>;
+    if (view.topic === "workspaceMarks" && !idle) {
+      wanted = this.#marksSourcesMap();
+      if (live.lastWanted === wanted) return;
+    } else {
+      live.lastWanted = undefined;
+      wanted = new Map(
+        this.#sources(view, live.opening)
+          .filter((t) => !idle || (t.topic !== "live" && t.topic !== "archivedRows"))
+          .map((t) => [topicKey(t), t] as [string, Topic]),
+      );
+    }
     for (const [key, w] of [...live.watches]) {
       if (!wanted.has(key)) {
         live.watches.delete(key);
@@ -2063,6 +2095,7 @@ export class Views implements Owner {
       }
       live.watches.set(key, watch);
     }
+    if (view.topic === "workspaceMarks" && !idle) live.lastWanted = wanted;
   }
 
   /// The topics a view is built from, given what is known now; `opening`, what its first value reads alone (`start`).
@@ -2624,16 +2657,32 @@ export class Views implements Owner {
     return this.#core.store.select({ topic: "prefs" }, pick);
   }
 
+  /// Every workspace id listed by `/v1/me` (selected alone so renaming a workspace does not wake list-level readers).
+  workspaceIds(): string[] {
+    return this.#core.store.select({ topic: "workspaces" }, marks.workspaceIdsPick);
+  }
+
+  /// One workspace's name/emoji/icon (selected alone so editing another workspace does not wake its mark).
+  workspaceMeta(workspace: string): { name: string; emoji: string | null; icon: string | null } {
+    let pick = this.#workspaceMetaPicks.get(workspace);
+    if (pick === undefined) {
+      pick = marks.workspaceMetaOf(workspace);
+      this.#workspaceMetaPicks.set(workspace, pick);
+    }
+    return this.#core.store.select({ topic: "workspaces" }, pick);
+  }
+
   /// A workspace's mark (views/marks.ts `workspaceMark`), kept for the workspace (`#marks`): the same object while
   /// what it is made of says the same.
   markOf(workspace: string): J {
     let kept = this.#marks.get(workspace);
     if (kept === undefined) {
       const pick = marks.prefsOf(workspace);
+      const byStation = new Map<string, marks.StationMarkEntry>();
       let last: J;
       kept = computed(() => {
-        const next = marks.workspaceMark(this, this.local, workspace, this.prefsPart(pick));
-        return last !== undefined && equal(last, next) ? last : (last = next);
+        const next = marks.workspaceMark(this, this.local, workspace, this.prefsPart(pick), byStation);
+        return last !== undefined && sameMark(last, next) ? last : (last = next);
       });
       this.#marks.set(workspace, kept);
     }
@@ -2643,6 +2692,11 @@ export class Views implements Owner {
   /// The rows of these stations that ask something of their person or are unread (views/marks.ts).
   marked(stations: string[]): [string, J][] {
     return this.#core.data.marked(stations);
+  }
+
+  /// Live-maintained marked rows of a single station (views/marks.ts per-station slice).
+  markedOf(station: string): readonly J[] {
+    return this.#core.data.markedOf(station);
   }
 
   /// A chat's record by its thread on a station (none: not listed there), for what is kept here of it alone (a message
@@ -7720,16 +7774,49 @@ export class Views implements Owner {
 
   // ── workspace marks ──
 
-  #marksSources(): Topic[] {
-    const topics: Topic[] = [{ topic: "workspaces" }, { topic: "prefs" }];
-    for (const id of marks.workspaceIds(this.ok({ topic: "workspaces" }))) {
-      topics.push({ topic: "workspace", workspace: id });
-      for (const s of this.stations(id) ?? []) {
-        topics.push({ topic: "link", station: s.address });
-        if (s.online) topics.push({ topic: "chatRows", station: s.address });
+  #marksSourcesMap(): Map<string, Topic> {
+    const ids = this.workspaceIds();
+    let sig = ids.join("\u0001");
+    const stationsByWs: { id: string; addrs: string[]; online: boolean[] }[] = [];
+    for (let i = 0; i < ids.length; i++) {
+      const id = ids[i]!;
+      const named = this.stationsNamed(id);
+      const addrs: string[] = [];
+      const online: boolean[] = [];
+      sig += `\u0002${id}`;
+      for (let j = 0; j < named.length; j++) {
+        const addr = named[j]!.address;
+        const on = this.#core.store.select({ topic: "link", station: addr }, stationOnline);
+        addrs.push(addr);
+        online.push(on);
+        sig += `\u0003${addr}${on ? "1" : "0"}`;
+      }
+      stationsByWs.push({ id, addrs, online });
+    }
+    if (this.#marksSourcesSnap !== null && this.#marksSourcesSnap.sig === sig) {
+      return this.#marksSourcesSnap.map;
+    }
+    const map = new Map<string, Topic>();
+    const add = (t: Topic) => {
+      map.set(topicKey(t), t);
+    };
+    add({ topic: "workspaces" });
+    add({ topic: "prefs" });
+    for (let i = 0; i < stationsByWs.length; i++) {
+      const w = stationsByWs[i]!;
+      add({ topic: "workspace", workspace: w.id });
+      for (let j = 0; j < w.addrs.length; j++) {
+        const addr = w.addrs[j]!;
+        add({ topic: "link", station: addr });
+        if (w.online[j]) add({ topic: "chatRows", station: addr });
       }
     }
-    return topics;
+    this.#marksSourcesSnap = { sig, map };
+    return map;
+  }
+
+  #marksSources(): Topic[] {
+    return [...this.#marksSourcesMap().values()];
   }
 }
 

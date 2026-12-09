@@ -469,7 +469,12 @@ fn Reply::taken_k(self : Reply, k : (effect::Exit[Option[Bytes]]) -> Unit) -> Un
   }
   self.stream.read_k(fn(ex : effect::Exit[Option[Bytes]]) -> Unit {
     match ex {
-      effect::Exit::Interrupted => k(effect::Exit::Interrupted)
+      // (its reader gone: let go of as a cancel is, its stream reset and given back, as `mesh.ts` `#body`'s read ends
+      // its lifetime on any failure, an interruption too)
+      effect::Exit::Interrupted => {
+        self.let_go(false)
+        k(effect::Exit::Interrupted)
+      }
       effect::Exit::Failed(e) => {
         self.let_go(true)
         k(effect::Exit::Failed(cut(e)))

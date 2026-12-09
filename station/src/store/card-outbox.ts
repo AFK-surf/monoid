@@ -1,4 +1,4 @@
-import type { DatabaseSync } from "node:sqlite";
+import type { DatabaseSync, StatementSync } from "node:sqlite";
 
 export type CardOutcomeField = "adb" | "password" | "plugin" | "rig" | "signin" | "vault";
 export type CardOutcome = {
@@ -16,7 +16,26 @@ export type CardEditPage = { kind: "found"; card: string } | { kind: "next"; bef
 export type CardMessagePage = { kind: "found"; n: string } | { kind: "next"; before: string } | { kind: "end" };
 /// A live guard acquired before paging. It is only an in-process capability, never stored in the queue.
 export type CardEditScan = { thread: number; ts: string; agent: string; target: string; token: string; schema: number };
-const installed = new WeakMap<DatabaseSync, number>();
+const outboxState = new WeakMap<DatabaseSync, { schema: number; present: boolean }>();
+const schemaStatements = new WeakMap<DatabaseSync, StatementSync>();
+const versionStatements = new WeakMap<DatabaseSync, { schema: number; stmt: StatementSync }>();
+
+function schemaVersion(db: DatabaseSync): number {
+  let stmt = schemaStatements.get(db);
+  if (!stmt) {
+    stmt = db.prepare("PRAGMA schema_version");
+    schemaStatements.set(db, stmt);
+  }
+  return Number(stmt.get()!.schema_version);
+}
+
+function outboxVersion(db: DatabaseSync, schema: number): unknown {
+  const entry = versionStatements.get(db);
+  if (entry && entry.schema === schema) return entry.stmt.get()?.version;
+  const stmt = db.prepare("SELECT version FROM card_outbox_meta WHERE id=1");
+  if (!db.isTransaction) versionStatements.set(db, { schema, stmt });
+  return stmt.get()?.version;
+}
 
 /// Find an old message's last target entry in small pages without preparing the entire database. A guard spanning the
 /// pages is checked before the result is used; the cursor and result stay SQLite integers encoded as strings.
@@ -90,21 +109,31 @@ export function installCardOutbox(db: DatabaseSync): void {
 
 /// A store from before the queue has no work; an unknown queue version must not be consumed.
 export function hasCardOutbox(db: DatabaseSync): boolean {
-  const schema = Number(db.prepare("PRAGMA schema_version").get()!.schema_version);
-  if (installed.get(db) === schema) {
+  const schema = schemaVersion(db);
+  const cached = outboxState.get(db);
+  if (cached !== undefined && cached.schema === schema) {
+    if (!cached.present) return false;
     // A version change is a row update and does not change SQLite's schema cookie.
-    if (db.prepare("SELECT version FROM card_outbox_meta WHERE id=1").get()?.version !== 1)
+    if (outboxVersion(db, schema) !== 1)
       throw new Error("card outcome outbox has an unsupported version");
     return true;
   }
-  if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='card_outbox_meta'").get()) return false;
-  if (db.prepare("SELECT version FROM card_outbox_meta WHERE id=1").get()?.version !== 1)
+  if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='card_outbox_meta'").get()) {
+    // A savepoint may still be rolled back by its caller (e.g. a rolled-back DROP TABLE).
+    // Its schema cookie can later be reused by unrelated DDL, so cache only committed schema.
+    if (!db.isTransaction) {
+      versionStatements.delete(db);
+      outboxState.set(db, { schema, present: false });
+    }
+    return false;
+  }
+  if (outboxVersion(db, schema) !== 1)
     throw new Error("card outcome outbox has an unsupported version");
   if (db.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE type='table' AND name IN ('card_outbox','card_outbox_head')").get()?.n !== 2)
     throw new Error("card outcome outbox tables are missing");
   // A savepoint may still be rolled back by its caller. Its schema cookie can later be reused by unrelated DDL,
   // so cache only schema that has actually committed.
-  if (!db.isTransaction) installed.set(db, schema);
+  if (!db.isTransaction) outboxState.set(db, { schema, present: true });
   return true;
 }
 

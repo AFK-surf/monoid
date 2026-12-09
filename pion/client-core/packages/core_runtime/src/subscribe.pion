@@ -113,7 +113,7 @@ fn handle_runtime_auth_boundary(sess : RuntimeSession, ev : sync::AuthBoundaryEv
             _ => None
           }
           let (j, b) = sess.core.encode_sub_event(sub.topic, sev)
-          emit_wire(j, payload=b)
+          emit_event_wire(sev, j, b)
           finish_runtime_chat_opening(opening, sess.sh.rt.now(), began, sev is protocol::CoreEvent::Err(_, _))
           if sub.last_val.is_some() { pool_chats_sent(sess, sub.topic) }
         }
@@ -294,7 +294,7 @@ fn runtime_subscribe(
       }
       let first_opening = if waiting { None } else { take_runtime_chat_opening(sess, sub) }
       let (out_j, out_b) = sess.core.encode_sub_event(topic, out_ev)
-      emit_wire(out_j, payload=out_b)
+      emit_event_wire(out_ev, out_j, out_b)
       if waiting {
         match opening {
           Some(t) => {

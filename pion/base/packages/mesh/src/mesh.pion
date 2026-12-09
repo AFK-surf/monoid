@@ -553,6 +553,27 @@ pub fn Mesh::link_k(
   traceparent : () -> Option[String] = fn() -> Option[String] { None },
   said : Array[(String, String)] = [],
 ) -> Unit {
+  // (held while it is dialled or joined, as `mesh.ts` `link` holds it `connect`: its idle limit counts from the link
+  // handed over, never from before it was lost, and a link lost meanwhile is dialled again for the one asking)
+  let given = self.lease_take(Place::{ link_scope: link_scope, peer: peer })
+  self.link_held_k(peer, credentials, fn(ex : effect::Exit[Link]) -> Unit {
+    given()
+    k(ex)
+  }, link_scope=link_scope, theirs=theirs, off=off, asker=asker, traceparent=traceparent, said=said)
+}
+
+fn Mesh::link_held_k(
+  self : Mesh,
+  peer : String,
+  credentials : (String, Bool, (effect::Exit[Presented]) -> Unit) -> Unit,
+  k : (effect::Exit[Link]) -> Unit,
+  link_scope : String = "",
+  theirs : Option[Array[String]] = None,
+  off : Option[Array[String]] = None,
+  asker : String = "",
+  traceparent : () -> Option[String] = fn() -> Option[String] { None },
+  said : Array[(String, String)] = [],
+) -> Unit {
   let place = Place::{ link_scope: link_scope, peer: peer }
   if theirs.is_some() || off.is_some() {
     if !self.closed {
@@ -577,7 +598,7 @@ pub fn Mesh::link_k(
               if !unanswered || self.sh.rt.now() - asked >= connect_timeout_ms.to_int64() {
                 k(effect::Exit::Failed(e))
               } else {
-                self.link_k(peer, credentials, k, link_scope=link_scope, asker=asker, traceparent=traceparent, said=said)
+                self.link_held_k(peer, credentials, k, link_scope=link_scope, asker=asker, traceparent=traceparent, said=said)
               }
             }
           }
@@ -590,27 +611,30 @@ pub fn Mesh::link_k(
           return
         }
         fresh = link.refused.is_some() && !link.control.named
-        if !fresh {
-          let live = self.live_ways(place)
-          let up : Array[Way] = []
-          for i in 0..<live.length() {
-            if live[i].link.uid != link.uid && live[i].link.missed == 0 {
-              up.push(live[i])
-            }
-          }
-          match self.best_way(place, self.takeable(place, up)) {
-            Some(w) => {
-              self.promote(place, w, "lost")
-              k(effect::Exit::Succeeded(w.link))
-              return
-            }
-            None => ()
-          }
-        }
       }
       Some(Opened::Failed(e, _)) => fresh = code_of(e) == "credential_refused"
     }
     None => ()
+  }
+  // Gone or failed, with another way still open and answering: requests go on that one at once (`mesh.ts` `#link`),
+  // whichever way the link it had was lost; dialled anew, a way of a kind open already is not dialled again
+  // (`dial_at`), so it would be passed over for as long as it stays open.
+  if !fresh && self.links.contains(place.map_key()) {
+    let live = self.live_ways(place)
+    let up : Array[Way] = []
+    for i in 0..<live.length() {
+      if live[i].link.missed == 0 {
+        up.push(live[i])
+      }
+    }
+    match self.best_way(place, self.takeable(place, up)) {
+      Some(w) => {
+        self.promote(place, w, "lost")
+        k(effect::Exit::Succeeded(w.link))
+        return
+      }
+      None => ()
+    }
   }
   if self.closed {
     k(effect::Exit::Failed(failed("closed")))
@@ -637,7 +661,7 @@ pub fn Mesh::link_k(
         effect::Exit::Interrupted => k(effect::Exit::Interrupted)
         effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
         effect::Exit::Succeeded(_) =>
-        self.link_k(peer, credentials, k, link_scope=link_scope, asker=asker, traceparent=traceparent, said=said)
+        self.link_held_k(peer, credentials, k, link_scope=link_scope, asker=asker, traceparent=traceparent, said=said)
       }
     })
     return

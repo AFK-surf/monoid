@@ -217,7 +217,7 @@ pub fn table_node(parent : view::View, text : () -> String, bleed? : Double, ble
 /// with its head's row and its bar under its last row (as it is now: its last as its table grows past it no longer),
 /// its columns measured and shared out once for all its pieces (`tracks_kept`: what they keep together, View::tracks).
 
-fn md_table_body_node(outer : view::View, table : () -> Option[MdTable], bleed : view::Live[Double], copy : Bool, on_link : (String) -> Unit, on_link_hold : Option[(String, (Double, Double, Double, Double)) -> Unit], bleed_end? : view::Live[Double], fit? : Bool, cell_images? : (Array[MdInline]) -> Option[Array[(Double, (view::View, () -> Double) -> Unit)]], rows? : Option[(Int, Int)], rows_by? : () -> Option[(Int, Int)], across? : view::Scroll, tracks_kept? : view::TracksKept, cell_runs? : (Array[MdInline], Bool) -> Array[text::Run], line_share? : () -> Double, typography? : Option[() -> MdTypography], link_cards? : Option[(TipLayer, (LinkOf) -> Option[LinkCard])], on_link_shown? : Option[(view::View, Array[(String, String, Int)]) -> Unit], loc~ : String = "") -> Unit {
+fn md_table_body_node(outer : view::View, table : () -> Option[MdTable], bleed : view::Live[Double], copy : Bool, on_link : (String) -> Unit, on_link_hold : Option[(String, (Double, Double, Double, Double)) -> Unit], bleed_end? : view::Live[Double], fit? : Bool, cell_images? : (Array[MdInline]) -> Option[Array[(Double, (view::View, () -> Double) -> Unit)]], rows? : Option[(Int, Int)], rows_by? : () -> Option[(Int, Int)], across? : view::Scroll, tracks_kept? : view::TracksKept, cell_runs? : (Array[MdInline], Bool) -> Array[text::Run], cell_marks? : (Int, Int, Array[text::Run]) -> Array[view::RunsMark], line_share? : () -> Double, typography? : Option[() -> MdTypography], link_cards? : Option[(TipLayer, (LinkOf) -> Option[LinkCard])], on_link_shown? : Option[(view::View, Array[(String, String, Int)]) -> Unit], loc~ : String = "") -> Unit {
   let fit = match fit { Some(v2) => v2, None => false }
   let rows = match rows { Some(v2) => v2, None => Option::None }
   let across = match across { Some(v2) => v2, None => view::Scroll::across() }
@@ -361,7 +361,7 @@ fn md_table_body_node(outer : view::View, table : () -> Option[MdTable], bleed :
             (0.0, 0.0, end, 0.0)
           }), loc="src/controls/table_node.pion@ui")
           |> ignore
-          table_frame_node(beside, table, widths, table_id=table_id, head_h=head_h, on_link=on_link, on_link_hold=on_link_hold, cell_images?=cell_images, rows=rows, rows_by?=rows_by, cell_runs=cell_runs, line_share?=line_share, typography=typography, link_cards=link_cards, on_link_shown=on_link_shown, loc="src/controls/table_node.pion@ui")
+          table_frame_node(beside, table, widths, table_id=table_id, head_h=head_h, on_link=on_link, on_link_hold=on_link_hold, cell_images?=cell_images, rows=rows, rows_by?=rows_by, cell_runs=cell_runs, cell_marks?=cell_marks, line_share?=line_share, typography=typography, link_cards=link_cards, on_link_shown=on_link_shown, loc="src/controls/table_node.pion@ui")
           if copy && has_head {
             table_key_node(beside, key, fn() { table() }, fn() {
               match head_h.v {
@@ -415,7 +415,7 @@ fn md_table_body_node(outer : view::View, table : () -> Option[MdTable], bleed :
         let (ws, total) = widths()
         let k = scale()
         (collections::arr_map(ws, fn(w) { w * k }), total * k)
-      }, table_id=table_id, scale=Some(scale), on_link=on_link, on_link_hold=on_link_hold, cell_images?=cell_images, rows=rows, rows_by?=rows_by, cell_runs=cell_runs, line_share?=line_share, typography=typography, link_cards=link_cards, on_link_shown=on_link_shown, loc="src/controls/table_node.pion@ui")
+      }, table_id=table_id, scale=Some(scale), on_link=on_link, on_link_hold=on_link_hold, cell_images?=cell_images, rows=rows, rows_by?=rows_by, cell_runs=cell_runs, cell_marks?=cell_marks, line_share?=line_share, typography=typography, link_cards=link_cards, on_link_shown=on_link_shown, loc="src/controls/table_node.pion@ui")
     }, loc="src/controls/table_node.pion@ui")
     |> ignore
   }, loc="src/controls/table_node.pion@ui")
@@ -466,7 +466,7 @@ fn table_words_look_line(head : Bool, scale : Double, line_share : Double, line_
 /// told `head_h` as it is made, its links taken by `on_link` (`on_link_hold`); a cell of only the message's images
 /// those images in a row (`cell_images`, md_table_body_node's).
 
-fn table_frame_node(beside : view::View, table : () -> Option[MdTable], widths : () -> (Array[Double], Double), table_id? : Int, head_h? : signals::Ref[Option[view::View]], on_link? : (String) -> Unit, on_link_hold? : Option[(String, (Double, Double, Double, Double)) -> Unit], scale? : Option[() -> Double], cell_images? : (Array[MdInline]) -> Option[Array[(Double, (view::View, () -> Double) -> Unit)]], rows? : Option[(Int, Int)], rows_by? : () -> Option[(Int, Int)], cell_runs? : (Array[MdInline], Bool) -> Array[text::Run], line_share? : () -> Double, typography? : Option[() -> MdTypography], link_cards? : Option[(TipLayer, (LinkOf) -> Option[LinkCard])], on_link_shown? : Option[(view::View, Array[(String, String, Int)]) -> Unit], loc~ : String = "") -> Unit {
+fn table_frame_node(beside : view::View, table : () -> Option[MdTable], widths : () -> (Array[Double], Double), table_id? : Int, head_h? : signals::Ref[Option[view::View]], on_link? : (String) -> Unit, on_link_hold? : Option[(String, (Double, Double, Double, Double)) -> Unit], scale? : Option[() -> Double], cell_images? : (Array[MdInline]) -> Option[Array[(Double, (view::View, () -> Double) -> Unit)]], rows? : Option[(Int, Int)], rows_by? : () -> Option[(Int, Int)], cell_runs? : (Array[MdInline], Bool) -> Array[text::Run], cell_marks? : (Int, Int, Array[text::Run]) -> Array[view::RunsMark], line_share? : () -> Double, typography? : Option[() -> MdTypography], link_cards? : Option[(TipLayer, (LinkOf) -> Option[LinkCard])], on_link_shown? : Option[(view::View, Array[(String, String, Int)]) -> Unit], loc~ : String = "") -> Unit {
   let table_id = match table_id { Some(v2) => v2, None => 0 }
   let head_h = match head_h { Some(v2) => v2, None => signals::ref_new(Option::None) }
   let on_link = match on_link { Some(v2) => v2, None => fn(_) { } }
@@ -593,6 +593,14 @@ fn table_frame_node(beside : view::View, table : () -> Option[MdTable], widths :
                     w.runs_look(.Is(s.0), loc="src/controls/table_node.pion@ui").ink(.Is(s.1), loc="src/controls/table_node.pion@ui") |> ignore
                   })
                   |> ignore
+                }
+                match cell_marks {
+                  Some(mk) => {
+                    let marks_now = fn() { mk(r, k, runs()) }
+                    w.runs_marks(.By(marks_now), loc="src/controls/table_node.pion@ui") |> ignore
+                    w.sought(fn() { collections::opt_map(sought_part(runs(), marks_now(), ""), fn(rg) { ui::runs_piece(w, rg.0, rg.1) }) }) |> ignore
+                  }
+                  Option::None => ()
                 }
               }, loc="src/controls/table_node.pion@ui")
               // (its links pressed and their cards, told as they are shown, as a message's words: md_words_node)

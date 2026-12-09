@@ -445,3 +445,23 @@ test "net_ops fetch, stream, ws, and iroh/conn/istream op envelopes" {
   let _ = rt.run_ready()
   shell_test_expect(mesh_done && seen_ops[17] == "conn.close" && seen_ops[18] == "iroh.close", "iroh lifecycle")
 }
+
+test "an answer's text is its bytes as they came: multi-byte UTF-8, NUL and bytes no UTF-8 reads, copied at once" {
+  let raw : Array[Int] = [0x61, 0xE4, 0xB8, 0xAD, 0x00, 0xF0, 0x9F, 0x98, 0x80, 0xFF, 0xC3, 0x28, 0x7A]
+  let b = Bytes::new(raw.length())
+  for i in 0..<raw.length() {
+    b[i] = raw[i] as Byte
+  }
+  let s = bytes_to_utf8_str(b)
+  if s.length() != raw.length() {
+    panic("length " + s.length().to_string())
+  }
+  for i in 0..<raw.length() {
+    if s.code_unit_at(i) != raw[i] {
+      panic("byte " + i.to_string())
+    }
+  }
+  if bytes_to_utf8_str(Bytes::new(0)) != "" {
+    panic("empty")
+  }
+}

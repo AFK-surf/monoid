@@ -47,17 +47,29 @@ const ty = (t) => {
   if ("map" in t) return `sh_map(${ty(t.map)})`;
   return `sh_tuple([${t.tuple.map(ty).join(", ")}])`;
 };
-const arm = (name, s) => {
+// (each shape built once, as the package's constants are made, and only read after: `shape_of` hands the same value
+// out every time, never one made again; a constant is read-only, so threads share it with no lock)
+const value = (s) => {
   if (s.kind === "struct") {
+    const seen = new Set();
+    for (const f of s.fields) {
+      // (`shape_conform.pion` finds a struct's field by its name alone)
+      if (seen.has(f.name)) throw new Error(`a struct with two fields of one name: ${f.name}`);
+      seen.add(f.name);
+    }
     const fields = s.fields.map((f) => `sh_field(${lit(f.name)}, ${ty(f.ty)}, ${f.default}, ${f.skipNone})`).join(", ");
-    return `    ${lit(name)} => Some(Shape::Struct([${fields}], ${s.default}))`;
+    return `Shape::Struct([${fields}], ${s.default})`;
   }
   if (s.kind === "enum") {
     const dflt = s.default === null ? "None" : `Some(${lit(s.default)})`;
-    return `    ${lit(name)} => Some(Shape::Words([${s.values.map(lit).join(", ")}], ${dflt}, ${s.open === true}))`;
+    return `Shape::Words([${s.values.map(lit).join(", ")}], ${dflt}, ${s.open === true})`;
   }
   const variants = Object.entries(s.variants).map(([w, t]) => `(${lit(w)}, ${ty(t)})`).join(", ");
-  return `    ${lit(name)} => Some(Shape::Tagged(${lit(s.tag)}, ${lit(s.content)}, [${variants}]))`;
+  return `Shape::Tagged(${lit(s.tag)}, ${lit(s.content)}, [${variants}])`;
+};
+const constName = (name) => {
+  if (!/^[A-Za-z][A-Za-z0-9]*$/.test(name)) throw new Error(`a shape name the generator does not name a constant after: ${name}`);
+  return `SH_${name}`;
 };
 
 const names = [...reached.keys()].sort();
@@ -67,10 +79,12 @@ const text = [
   "",
   `pub let SHAPES_COUNT : Int = ${names.length}`,
   "",
+  ...names.map((n) => `let ${constName(n)} : Shape = ${value(reached.get(n))}`),
+  "",
   "/// A shape by its name, as schema.ts declares it; none for one not reached from the roots.",
   "pub fn shape_of(name : String) -> Option[Shape] {",
   "  match name {",
-  ...names.map((n) => arm(n, reached.get(n))),
+  ...names.map((n) => `    ${lit(n)} => Some(${constName(n)})`),
   "    _ => None",
   "  }",
   "}",

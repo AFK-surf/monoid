@@ -843,7 +843,7 @@ export const unix: Platform = {
     } catch {
       return false;
     }
-    const shell = `( sh "$1"; echo $? > "$2/update.exit" ) > "$2/update.log" 2>&1 < /dev/null &`;
+    const shell = `( sh "$1"; s=$?; printf '%s\\n' "$s" > "$2/update.exit.writing.$$" && mv -f -- "$2/update.exit.writing.$$" "$2/update.exit" ) > "$2/update.log" 2>&1 < /dev/null &`;
     return new Promise<boolean>((resolve) => {
       const child = spawn("/bin/sh", ["-c", shell, "sh", copy, runDir], { env, stdio: "ignore", detached: true });
       child.on("error", () => resolve(false));

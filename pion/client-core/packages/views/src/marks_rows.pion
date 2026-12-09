@@ -1,5 +1,6 @@
 import "base_codec"
 import "sql"
+import "store"
 
 struct MarkedRow {
   id : String
@@ -75,36 +76,102 @@ struct MarksStation {
   mut ordered : Array[MarkedRow]
 }
 
+struct MarksStationSlice {
+  rows : Array[MarkedRow]
+  station_name : String
+  bk : MarksBadgeKinds
+  fails_gone : Array[String]
+  unsent : Array[(Int, base_codec::Json)]
+  logins : Array[(String, String, Option[Int64])]
+  alert : Int
+  wait : Int
+  unread : Int
+  said : Int
+  elsewhere : Int
+  mine_alert : Int
+  mine_wait : Int
+  mine_unread : Int
+  watch_alert : Int
+  watch_wait : Int
+  watch_unread : Int
+  marked_items : Array[(Int, Int64, base_codec::Json)]
+  unsent_items : Array[(Int, Int64, base_codec::Json)]
+}
+
 struct MarksWorkspace {
   inputs : base_codec::Json
   rows : Array[Array[MarkedRow]]
-  fields : Array[(String, base_codec::Json)]
   alert : Int
   wait : Int
   unread : Int
   badge : Int
+  ws_name : String
+  ws_emoji : Option[String]
+  ws_icon : Option[String]
+  elsewhere : Int
+  tone : Option[String]
+  label : Option[String]
+  mine_tone : Option[String]
+  watching_tone : Option[String]
+  items : base_codec::Json
+  mut cached_out : Option[(Int, Int, Int, Option[(String, String)], base_codec::Json)]
 }
 
 /// Marks for the mounted database, updated by committed chat changes.
 pub struct MarksMemo {
   stations : Map[String, MarksStation]
+  slices : Map[String, MarksStationSlice]
   workspaces : Map[String, MarksWorkspace]
+  outbox_by_station : Map[String, Array[(Int, base_codec::Json)]]
+  empty_unsent : Array[(Int, base_codec::Json)]
+  mut db_id : Int
+  mut outbox_gen : Int64
+  mut outbox_loaded : Bool
+  mut prefs_gen : Int64
+  mut prefs_loaded : Bool
+  mut prefs_doc : base_codec::Json
   mut viewer : String
   mut email : String
   mut lang : String
 }
 
 pub fn MarksMemo::new() -> MarksMemo {
-  MarksMemo::{ stations: Map::new(), workspaces: Map::new(), viewer: "", email: "", lang: "" }
+  MarksMemo::{
+    stations: Map::new(),
+    slices: Map::new(),
+    workspaces: Map::new(),
+    outbox_by_station: Map::new(),
+    empty_unsent: [],
+    db_id: -1,
+    outbox_gen: -1L,
+    outbox_loaded: false,
+    prefs_gen: -1L,
+    prefs_loaded: false,
+    prefs_doc: base_codec::Json::Null,
+    viewer: "",
+    email: "",
+    lang: "",
+  }
 }
 
 pub fn MarksMemo::clear(self : MarksMemo) -> Unit {
   self.stations.clear()
+  self.slices.clear()
   self.workspaces.clear()
+  self.outbox_by_station.clear()
+  self.outbox_gen = -1L
+  self.outbox_loaded = false
+  self.prefs_gen = -1L
+  self.prefs_loaded = false
+  self.prefs_doc = base_codec::Json::Null
 }
 
 pub fn MarksMemo::forget_workspace(self : MarksMemo, ws : String, stations : Array[String]) -> Unit {
   self.workspaces.remove(ws)
+  let slice_prefix = ws + "\u{0}"
+  for k in self.slices.keys() {
+    if k.starts_with(slice_prefix) { self.slices.remove(k) }
+  }
   for st in self.stations.keys() {
     if st.starts_with(ws + "/") || stations.contains(st) { self.stations.remove(st) }
   }
@@ -122,13 +189,99 @@ pub fn MarksMemo::changed(self : MarksMemo, station : String, keys : Array[Strin
   }
 }
 
-fn MarksMemo::set_viewer(self : MarksMemo, viewer : String, email : String, lang : String) -> Unit {
-  if self.viewer != viewer || self.email != email || self.lang != lang {
+fn MarksMemo::set_db_and_viewer(self : MarksMemo, db_id : Int, viewer : String, email : String, lang : String) -> Unit {
+  if self.db_id != db_id || self.viewer != viewer || self.email != email || self.lang != lang {
     self.clear()
+    self.db_id = db_id
     self.viewer = viewer
     self.email = email
     self.lang = lang
   }
+}
+
+fn MarksMemo::failed_outbox_map(self : MarksMemo, db : sql::Sql) -> sql::SqlResult[Map[String, Array[(Int, base_codec::Json)]]] {
+  let gen = db.table_generation("outbox")
+  if self.outbox_loaded && self.outbox_gen == gen && self.db_id == db.id {
+    return sql::SqlResult::Ok(self.outbox_by_station)
+  }
+  let rows = match db.all(store::sql_outbox_all()) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rs) => rs
+  }
+  self.outbox_by_station.clear()
+  let seen : Map[String, Bool] = Map::new()
+  for i in 0..<rows.length() {
+    let st = sql::col_text(rows[i], 0)
+    let th = sql::col_int(rows[i], 1)
+    let ob_key = st + ":" + th.to_string()
+    if seen.get(ob_key).is_some() { continue }
+    let ob_json = parse_json_or_null(sql::col_text(rows[i], 2))
+    let ob_items : Array[base_codec::Json] = match ob_json {
+      base_codec::Json::Arr(xs) => xs
+      base_codec::Json::Obj(_) => [ob_json]
+      _ => []
+    }
+    for mi in 0..<ob_items.length() {
+      let m = ob_items[mi]
+      let failed_msg = j_str(m, "state") == "failed" || j_str(m, "status") == "failed" || j_str(m, "error").length() > 0
+      if failed_msg {
+        seen.set(ob_key, true)
+        match self.outbox_by_station.get(st) {
+          Some(list) => list.push((th, m))
+          None => self.outbox_by_station.set(st, [(th, m)])
+        }
+        break
+      }
+    }
+  }
+  self.db_id = db.id
+  self.outbox_gen = gen
+  self.outbox_loaded = true
+  sql::SqlResult::Ok(self.outbox_by_station)
+}
+
+/// Minimal normalized prefs needed by `project_workspace_marks` (`badgeKinds`, `failsGone`, `openChat`, `lastChat`),
+/// cached by `account_doc` table generation so `workspaceMarks` never rebuilds full `PrefsView` (fonts/keymap/rail).
+pub fn marks_prefs_cached(db : sql::Sql, memo : MarksMemo) -> Option[base_codec::Json] {
+  if !db.is_read_only() {
+    if memo.db_id != db.id {
+      memo.clear()
+      memo.db_id = db.id
+    }
+    let gen = db.table_generation("account_doc")
+    if memo.prefs_loaded && memo.prefs_gen == gen {
+      return Some(memo.prefs_doc)
+    }
+  }
+  let stored = match store::get_device_prefs(db) {
+    sql::SqlResult::Ok(j) => j
+    sql::SqlResult::Err(_) => return None
+  }
+  let prefs_m : Map[String, base_codec::Json] = Map::new()
+  match stored {
+    base_codec::Json::Obj(fs) => {
+      for i in 0..<fs.length() {
+        prefs_m.set(fs[i].0, fs[i].1)
+      }
+    }
+    _ => ()
+  }
+  let bk = match prefs_m.get("badgeKinds") {
+    Some(v) => store::badge_kinds_of(prefs_m, v)
+    None => store::badge_kinds_of(prefs_m, base_codec::json_obj([]))
+  }
+  let fields : Array[(String, base_codec::Json)] = [("badgeKinds", bk)]
+  match prefs_m.get("failsGone") { Some(v) => fields.push(("failsGone", v)); None => () }
+  match prefs_m.get("openChat") { Some(v) => fields.push(("openChat", v)); None => () }
+  match prefs_m.get("lastChat") { Some(v) => fields.push(("lastChat", v)); None => () }
+  let doc = base_codec::json_obj(fields)
+  if !db.is_read_only() {
+    memo.db_id = db.id
+    memo.prefs_gen = db.table_generation("account_doc")
+    memo.prefs_doc = doc
+    memo.prefs_loaded = true
+  }
+  Some(doc)
 }
 
 fn MarksMemo::of_station(self : MarksMemo, db : sql::Sql, station : String,
@@ -137,10 +290,10 @@ fn MarksMemo::of_station(self : MarksMemo, db : sql::Sql, station : String,
   let st = prior.unwrap_or(MarksStation::{ rows: Map::new(), dirty: Map::new(), ordered: [] })
   let dirty = st.dirty.keys()
   if prior.is_some() && dirty.length() == 0 { return sql::SqlResult::Ok(st.ordered) }
-  let where = " WHERE c.station = ? AND c.archived = 0 AND (c.tone IS NOT NULL OR c.asks = 1)"
+  let where = " WHERE c.station = ? AND c.archived = 0 AND coalesce(c.led, 0) = 0 AND (c.tone IS NOT NULL OR c.asks = 1)"
   let fields = "SELECT c.id, c.last_active, c.json, c.unread FROM "
   let select = if prior.is_none() {
-    db.all("SELECT id, last_active, json, unread FROM chat WHERE station = ? AND archived = 0 AND (tone IS NOT NULL OR asks = 1)",
+    db.all("SELECT id, last_active, json, unread FROM chat WHERE station = ? AND archived = 0 AND coalesce(led, 0) = 0 AND (tone IS NOT NULL OR asks = 1)",
       params=[base_codec::json_str(station)])
   } else {
     let ids : Array[base_codec::Json] = []
