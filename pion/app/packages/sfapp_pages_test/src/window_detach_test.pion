@@ -403,3 +403,71 @@ test "大屏 on a Mac and on Windows: a drive's text read and its film played in
     }
   }
 }
+
+///|
+test "Windows 宽主窗打开 420x360 窄独立阅读窗：顶栏工具胶囊避让窗口按钮，按坐标点搜索打开面板、点下载不关闭窗口" {
+  let t = wd_desk_drive("reader", 60.0, w=1440.0, platform=3)
+  t.set_window_beside_size(1, 420.0, 360.0)
+  let page = sfbase::app.nav.top()
+  guard page is .DriveRead(at) else { panic("not DriveRead") }
+  t.click(.Button, label=sf::t("web-pages.screen.window"))
+  t.run_for(ui::move_most_ms)
+  if t.windows_beside().length() != 1 {
+    panic("expected 1 detached reader window, got \{t.windows_beside().length()}")
+  }
+  let (wid, _) = t.windows_beside()[0]
+  let r = sf::reading_for(sfbase::reader_key(at))
+  // Simulate failed read in the detached narrow window so the top bar auto-shows with 重试
+  r.book.set(Option::None)
+  r.failed.set(Some("连接已断开"))
+  t.run_for(ui::move_most_ms)
+  let search_pos : signals::Ref[Option[(Double, Double)]] = signals::ref_new(Option::None)
+  let down_pos : signals::Ref[Option[(Double, Double)]] = signals::ref_new(Option::None)
+  t.in_window(wid, fn() {
+    match t.query(.Button, label=sf::t("web-pages.drive.reader.find")) {
+      Some(b) => {
+        let (x, y, w, h) = b.rect
+        if y < sf::window_keys_band {
+          panic("搜索 button overlapped window_keys_band: y=\{y} < \{sf::window_keys_band}")
+        }
+        search_pos.v = Some((x + w / 2.0, y + h / 2.0))
+      }
+      Option::None => panic("missing 搜索 button in narrow detached window")
+    }
+    match t.query(.Button, label=sf::t("web-main.preview.download")) {
+      Some(b) => {
+        let (x, y, w, h) = b.rect
+        if y < sf::window_keys_band {
+          panic("下载 button overlapped window_keys_band: y=\{y} < \{sf::window_keys_band}")
+        }
+        down_pos.v = Some((x + w / 2.0, y + h / 2.0))
+      }
+      Option::None => panic("missing 下载 button in narrow detached window")
+    }
+  })
+  // Click 搜索 by actual pixel coordinates: must open Find panel, NOT hit Maximize
+  match search_pos.v {
+    Some((sx, sy)) => t.in_window(wid, fn() { t.tap(sx, sy) })
+    Option::None => panic("unreachable")
+  }
+  t.run_for(ui::move_most_ms)
+  if r.panel.untracked() != sf::ReaderPanel::Find {
+    panic("clicking 搜索 coordinates did not open Find panel")
+  }
+  // Close Find panel, then click 下载 by actual pixel coordinates: detached window must stay open (NOT hit Close)
+  sf::reader_panel_set(r, .NoPanel)
+  t.run_for(ui::move_most_ms)
+  match down_pos.v {
+    Some((dx, dy)) => t.in_window(wid, fn() { t.tap(dx, dy) })
+    Option::None => panic("unreachable")
+  }
+  t.run_for(ui::move_most_ms)
+  if t.windows_beside().length() != 1 {
+    panic("clicking 下载 coordinates closed the detached reader window!")
+  }
+  t.in_window(wid, fn() {
+    if t.audit() != [] {
+      panic("audit faults in narrow detached Windows reader window")
+    }
+  })
+}

@@ -153,6 +153,7 @@ pub struct Reading {
   pub key : String
   pub mut file : Option[ViewerFile]
   pub mut asked : Bool
+  pub mut load_gen : Int
   pub mut source_text : String
   pub got : signals::Signal[Option[Got]]
   pub failed : signals::Signal[Option[String]]
@@ -198,6 +199,7 @@ pub fn reading_for(key : String) -> Reading {
         key: key,
         file: Option::None,
         asked: false,
+        load_gen: 0,
         source_text: "",
         got: signals::signal(Option::None),
         failed: signals::signal(Option::None),
@@ -243,7 +245,8 @@ pub fn reader_let_go(key : String) -> Unit {
         Some(book) => reader_keep(r, book)
         Option::None => ()
       }
-      // (its layout's panel let go with it)
+      // (invalidate any in-flight read/parse callbacks and close its layout panel)
+      r.load_gen += 1
       reader_panel_set(r, .NoPanel)
       readings.remove(key)
       panels_told.set(panels_told.untracked() + 1)
@@ -330,12 +333,21 @@ fn reader_load(r : Reading, file : ViewerFile, markdown : Bool) -> Unit {
     return
   }
   r.asked = true
+  r.load_gen += 1
+  let gen = r.load_gen
   match file.bytes {
-    Some(b) => reader_build(r, file, b, markdown)
+    Some(b) => reader_build(r, file, b, markdown, gen)
     Option::None =>
-    (file.read)(reader_most, fn(got) { r.got.set(Some(got)) }, fn(res) {
+    (file.read)(reader_most, fn(got) {
+      if r.load_gen == gen {
+        r.got.set(Some(got))
+      }
+    }, fn(res) {
+      if r.load_gen != gen {
+        return
+      }
       match res {
-        Ok(b) => reader_build(r, file, b, markdown)
+        Ok(b) => reader_build(r, file, b, markdown, gen)
         Err(e) => r.failed.set(Some(e))
       }
     })
@@ -343,15 +355,39 @@ fn reader_load(r : Reading, file : ViewerFile, markdown : Bool) -> Unit {
 }
 
 ///|
+/// Retry reading `file` after a failed load or book parse: invalidates any stale in-flight callbacks, clears the
+/// prior failure and progress, and starts a fresh load.
+pub fn reader_retry(r : Reading, file : ViewerFile, markdown : Bool) -> Unit {
+  r.load_gen += 1
+  r.source_text = ""
+  r.failed.set(Option::None)
+  r.got.set(Option::None)
+  r.book.set(Option::None)
+  r.started.set(false)
+  r.asked = false
+  reader_load(r, file, markdown)
+}
+
+///|
 /// The bytes come: decoded here (a file bigger than reader_most: its front, a character cut at its end no sign it is
 /// not UTF-8), then read by the core.
-fn reader_build(r : Reading, file : ViewerFile, bytes : Bytes, markdown : Bool) -> Unit {
+fn reader_build(r : Reading, file : ViewerFile, bytes : Bytes, markdown : Bool, gen : Int) -> Unit {
   let cut = file.size > reader_most.to_double()
   let (decoded, encoding) = hostapi::decode_text(bytes, truncated=cut)
   r.source_text = decoded
   (viewer_host().read_book)(decoded, markdown, fn(res) {
+    if r.load_gen != gen {
+      return
+    }
     match res {
-      Ok(read) => r.book.set(Some(book_of(file.name, read, encoding, cut, markdown)))
+      Ok(read) => {
+        let book = book_of(file.name, read, encoding, cut, markdown)
+        r.book.set(Some(book))
+        let pending = r.query.untracked()
+        if utf16::trim(pending, chars=" ") != "" {
+          reader_search(r, book, pending)
+        }
+      }
       Err(e) => r.failed.set(Some(e))
     }
   })
@@ -508,8 +544,9 @@ fn reader_held_place(r : Reading, first : Int, into : Double, within : Double) -
 /// core evicted the book from its cache (`invalid_params`), rebuild it once from `r.source_text` and retry while
 /// preserving the reading state; surface any other search error explicitly instead of reporting "not found".
 fn reader_search_once(r : Reading, book : Book, query : String, can_rebuild : Bool) -> Unit {
+  let gen = r.load_gen
   (viewer_host().search_book)(book.id, query, fn(res) {
-    if r.searched.untracked() != query {
+    if r.load_gen != gen || r.searched.untracked() != query {
       return
     }
     match res {
@@ -523,7 +560,7 @@ fn reader_search_once(r : Reading, book : Book, query : String, can_rebuild : Bo
       Err((code, msg)) => {
         if can_rebuild && code == "invalid_params" && r.source_text != "" {
           (viewer_host().read_book)(r.source_text, book.markdown, fn(rb) {
-            if r.searched.untracked() != query {
+            if r.load_gen != gen || r.searched.untracked() != query {
               return
             }
             match rb {
