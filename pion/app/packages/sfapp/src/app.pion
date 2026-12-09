@@ -871,7 +871,7 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
   // is made and in the frame a switch is pressed: what is chosen here before the core answers is read with the prefs)
   host_reacts(root, wid, fn() {
     let p = src.topic("prefs", collections::ordered_map_new()).get().value
-    (p, settings::feature_from(p, "board"), settings::feature_from(p, "plugins"))
+    (p, settings::feature_from(p, "board"), settings::feature_from(p, "plugins"), settings::feature_from(p, "commaLook"))
   }, fn(t) { sfbase::features_from_prefs(t.0) })
   // (the plugins' switch turned off: their pages left in each window's own stack)
   root.reacts(fn() { sfbase::plugins_feature.get() }, fn(on) { if !on { sfbase::plugin_pages_left() } })

@@ -1019,7 +1019,7 @@ fn found_line_node(b : view::View, combo : sf::SearchCombo, first : FindLine, li
       })
     }, loc="src/sfpages/switcher.pion@stillfail")
     if !(at is sf::ListAt::Whole) {
-      row.radius(.Is(sf::row_corner), loc="src/sfpages/switcher.pion@stillfail") |> ignore
+      row.radius(.Is(sf::look_corner(sf::row_corner)), loc="src/sfpages/switcher.pion@stillfail") |> ignore
     }
     // (chosen by the keys: on the words' tint)
     row.ground(.By(fn() { if keys() && lit(k()) { ui::tree_theme().color(.Tint) } else { 0L } }), loc="src/sfpages/switcher.pion@stillfail") |> ignore

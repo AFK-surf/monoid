@@ -122,6 +122,8 @@ fn button_by(parent : view::View, label : () -> String, press : (view::View) -> 
     refused_shake(v, fn() { disabled() && !busy() }, loc="src/controls/button_node.pion@ui")
     // (its ground, edge and words' ink as the tone has them, the hand's step as far as it has gone; pressed, that step
     // whole and one more: a solid one a shade darker, a quiet one the hover's ink once more over it)
+    // (made in Comma's look or not: its edge and shadow are bound only then, so its grounds are Comma's only then too)
+    let comma_made = comma_look_set.untracked()
     let quiet_ground = fn(t : Theme) {
       if !on_overlay {
         t.p.chip
@@ -145,6 +147,22 @@ fn button_by(parent : view::View, label : () -> String, press : (view::View) -> 
             let g = mix(stage_plain_lit, h, stage_plain)
             (g, g, share_ink)
           }
+        }
+      }
+      if comma_made && comma_look() {
+        // (Comma's button surfaces: the primary its brand's with a darker edge, the plain ones the surface's own with
+        // a hairline, lit a step towards the page's grey)
+        let lit_ground = mix(if t.dark { p.raised } else { p.paper }, h, p.canvas)
+        return match tone {
+          Tone::Primary => (mix(p.primary_hover, h, p.primary), mix(0x092FC0FFL, h, 0x1040F2FFL), p.on_primary)
+          .DangerSolid => {
+            let g = mix(0xB42318FFL, h, 0xD92D20FFL)
+            (g, g, 0xFFFFFFFFL)
+          }
+          Tone::Danger => (lit_ground, p.line, p.red)
+          .Ghost => (alpha(p.hover, h), 0L, p.text)
+          .GhostDanger => (alpha(p.hover, h), 0L, p.red)
+          Tone::Plain => (lit_ground, p.line, p.text)
         }
       }
       match tone {
@@ -188,9 +206,17 @@ fn button_by(parent : view::View, label : () -> String, press : (view::View) -> 
     .row(.Is(true), loc="src/controls/button_node.pion@ui")
     .min_height(.Is(Some(height)), loc="src/controls/button_node.pion@ui")
     .lines_up(.Is(Some(.Middle)), loc="src/controls/button_node.pion@ui")
-    .radius(.Is(height / 2.0), loc="src/controls/button_node.pion@ui")
+    .radius(.Is(if comma_look_set.untracked() { comma_control_corner } else { height / 2.0 }), loc="src/controls/button_node.pion@ui")
     .alpha(.By(fn() { seen.shown(v) }), loc="src/controls/button_node.pion@ui")
     |> ignore
+    if !on_night && !glass_pill && comma_made {
+      // (Comma's look, as the button is made: a raised button's hairline and its xs shadow; none on a ghost. Nothing
+      // is bound in still.fail's own look)
+      v
+      .edge(.By(fn() { if comma_look() && looks().1 != 0L { (1.0, looks().1) } else { (0.0, 0L) } }), loc="src/controls/button_node.pion@ui")
+      .shadow(.By(fn() { if comma_look() && looks().1 != 0L && live() { comma_shadow_xs() } else { (0.0, 0.0, 0L) } }), loc="src/controls/button_node.pion@ui")
+      |> ignore
+    }
     if glass_pill {
       glass_capsule_node(v, min_height=Some(height), radius=Some(height / 2.0), sharing=true, interactive=true) |> ignore
       hover_ground_node(v, color=fn() {

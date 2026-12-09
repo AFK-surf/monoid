@@ -169,7 +169,7 @@ fn key_cap_look(v : view::View, cap : String, icon : String, look : KeyLook, wid
         v.height(.Is(Some(h)), loc="src/controls/key_cap_node.pion@ui") |> ignore
       }
       v
-      .radius(.Is(key_tile_r), loc="src/controls/key_cap_node.pion@ui")
+      .radius(.Is(look_corner(key_tile_r)), loc="src/controls/key_cap_node.pion@ui")
       .lines_up(.Is(Some(.Middle)), loc="src/controls/key_cap_node.pion@ui")
       .lies_along(.Is(.Middle), loc="src/controls/key_cap_node.pion@ui")
       .ground(.By(fn() {

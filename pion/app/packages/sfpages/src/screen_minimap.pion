@@ -206,7 +206,7 @@ fn minimap_node(parent : view::View, pg : ScreenPage) -> Unit {
     m.box(fn(pic) {
       sf::style_node(pic, fn() { minimap_pic() }, loc="src/sfpages/screen_minimap.pion:pic")
       pic
-      .radius(.Is(minimap_pic_radius), loc="src/sfpages/screen_minimap.pion:pic-radius")
+      .radius(.Is(sf::look_corner(minimap_pic_radius)), loc="src/sfpages/screen_minimap.pion:pic-radius")
       .width(.By(fn() { Some(map_w.shown_on(pic) + 2.0 * minimap_inset) }), loc="src/sfpages/screen_minimap.pion:pic-w")
       .height(.By(fn() { Some(map_h.shown_on(pic) + 2.0 * minimap_inset) }), loc="src/sfpages/screen_minimap.pion:pic-h")
       .ground(.By(fn() { sf::alpha(ui::tree_theme().color(.Fg), 0.1) }), loc="src/sfpages/screen_minimap.pion:pic-ground")

@@ -115,10 +115,10 @@ fn icon_button_by(parent : view::View, icon : String, label : () -> String, pres
       .By(fn() {
         match f() {
           Some(link) => link.radius(ui::tree_corner_roots_now())
-          Option::None => size / 2.0
+          Option::None => icon_button_corner(size)
         }
       })
-      Option::None => .Is(size / 2.0)
+      Option::None => .Is(icon_button_corner(size))
     }, loc="src/controls/icon_button_node.pion@ui")
     .alpha(.By(fn() { if disabled() { icon_button_disabled_alpha } else { 1.0 } }), loc="src/controls/icon_button_node.pion@ui")
     // (the page's hover, as a tint of the ink it sits with: icon_button's; none where it is `grounded=false`, the
@@ -199,3 +199,9 @@ fn icon_button_by(parent : view::View, icon : String, label : () -> String, pres
 ///|
 /// How much deeper an icon button's tint is pressed than under the hand alone, a share of that tint.
 // moved to 00_init_order.pion: icon_button_press_more
+
+///|
+/// An icon button's corner: a circle's; in Comma's look its small controls' (radius-sm), read as it is made.
+fn icon_button_corner(size : Double) -> Double {
+  if comma_look_set.untracked() { 6.0 } else { size / 2.0 }
+}

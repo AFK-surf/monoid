@@ -351,7 +351,7 @@ fn stories_overlays(tips : sf::TipLayer) -> Array[Story] {
                 }
               }, loc="src/sfstorybook/stories_overlays.mbt:515:23-521:25@stillfail")
               if !small {
-                k.radius(.Is(sf::quiet_card_corner), loc="src/sfstorybook/stories_overlays.mbt:523:25-523:60@stillfail").min_height(.Is(Some(sf::quiet_card_corner * 2.0)), loc="src/sfstorybook/stories_overlays.mbt:523:25-523:110@stillfail") |> ignore
+                k.radius(.Is(sf::look_corner(sf::quiet_card_corner)), loc="src/sfstorybook/stories_overlays.mbt:523:25-523:60@stillfail").min_height(.Is(Some(sf::quiet_card_corner * 2.0)), loc="src/sfstorybook/stories_overlays.mbt:523:25-523:110@stillfail") |> ignore
               }
               sf::words_node(k, fn() { "在线 · 18 核 · 已用 83%" }, fn() { sf::paragraph }, loc="src/sfstorybook/stories_overlays.mbt:525:23-525:95@stillfail") |> ignore
               sf::words_node(k, fn() { "内存剩 34 GB，磁盘剩 137 GB" }, fn() { sf::caption }, loc="src/sfstorybook/stories_overlays.mbt:526:23-526:95@stillfail") |> ignore
@@ -463,7 +463,7 @@ fn story_prompt_info_card(parent : view::View, last? : Bool) -> Unit {
       let s = story_prompt_info.then(sf::panel_card_out_node(info))
       if last { s.then(sf::panel_card_last_node(info)) } else { s }
     }, loc="src/sfstorybook/stories_overlays.mbt:673:5-676:7@stillfail")
-    info.radius(.Is(sf::quiet_card_corner), loc="src/sfstorybook/stories_overlays.mbt:677:5-677:43@stillfail") |> ignore
+    info.radius(.Is(sf::look_corner(sf::quiet_card_corner)), loc="src/sfstorybook/stories_overlays.mbt:677:5-677:43@stillfail") |> ignore
     info.box(fn(f) {
       sf::style_node(f, fn() { story_prompt_field }, loc="src/sfstorybook/stories_overlays.mbt:679:7-679:53@stillfail")
       sf::words_node(f, fn() { "申请设备" }, fn() { story_prompt_label }, loc="src/sfstorybook/stories_overlays.mbt:680:7-680:70@stillfail") |> ignore

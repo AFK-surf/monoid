@@ -14,6 +14,16 @@ import "view"
 ///| Topologically ordered top-level initializers (`let` and `fn init`).
 ///| Emitted in deterministic dependency order to guarantee initialization safety.
 
+/// Whether the app is drawn in Comma's look (set_comma_look): a signal, as dark_set, so what is made once of the
+/// theme follows it.
+let comma_look_set : signals::Signal[Bool] = signals::signal(false, same=fn(a, b) { a == b })
+
+/// The Comma look's corner of a control (a button, a field: Comma's radius-md), of what floats (a menu, a dialog:
+/// radius-xl) and of a card (radius-2xl).
+pub let comma_control_corner : Double = 8.0
+pub let comma_float_corner : Double = 12.0
+pub let comma_card_corner : Double = 16.0
+
 // origin: accent_pick.mbt:295:1:31:31
 let hue_thumb_room : Double = glass::slider_thumb_w
 
@@ -6155,6 +6165,12 @@ let light_palette : Palette = Palette::{ ..web_light, bg: 0xF6F4F0FFL, canvas: 0
 // origin: tokens.mbt:949:1:30:30
 let dark_palette : Palette = Palette::{ ..web_dark, bg: 0x16181DFFL, canvas: 0x22252DFFL, raised: 0x282B34FFL, list: 0x1A1D24FFL, paper: 0x22252DFFL, card: 0x22252DFFL, card2: 0x282B34FFL, text: 0xF3F5F8FFL, muted: 0xBDC4D2FFL, subtle: 0xB1B8C6FFL, line: 0xF3F5F820L, accent: 0xE5744DFFL, accent_text: 0xFFA686FFL, accent_bg: alpha(0xFFA686FFL, tone_dark), green: 0x5CC08AFFL, green_ink: 0x66CA93FFL, warn_ink: 0xEEAA44FFL, red: 0xFE9D8CFFL, red_bg: alpha(0xFE9D8CFFL, tone_dark), green_bg: alpha(0x66CA93FFL, tone_dark), blue_bg: alpha(0x8EB8FEFFL, tone_dark), amber_bg: alpha(0xEEAA44FFL, tone_dark), neutral_bg: 0xF3F5F818L, secondary_bg: 0xE8EBF21EL, line_strong: 0x464A56FFL, chip: 0x2B2E38FFL, sidebar: 0x101216FFL, selected: 0x2E323CFFL, hover: 0xF3F5F814L }
 
+/// Comma's colours as this palette's roles (Comma's theme.css at its default sample: `bg-window` under the page,
+/// `bg-primary` for what stands on it, `text-*`, `border-*`, `bg-brand-solid` its accent), for the Comma look.
+let comma_light_palette : Palette = Palette::{ ..web_light, bg: 0xFFFFFFFFL, canvas: 0xFFFFFFFFL, raised: 0xFFFFFFFFL, sidebar: 0xF5F5F6FFL, list: 0xF5F5F6FFL, text: 0x1A1B1DFFL, muted: 0x494C50FFL, subtle: 0x5B5E62FFL, line: 0xDFE0E2FFL, line_strong: 0xB6B8BBFFL, hover: 0x1A1B1D0FL, selected: 0xE8E9EBFFL, paper: 0xFAFAFAFFL, accent: 0x205BFFFFL, accent_text: 0x092FC0FFL, accent_bg: alpha(0x092FC0FFL, tone_light), green: 0x079455FFL, green_ink: 0x067647FFL, warn_ink: 0xB54708FFL, red: 0xD92D20FFL, red_bg: alpha(0xD92D20FFL, tone_light), green_bg: alpha(0x067647FFL, tone_light), blue_bg: alpha(0x092FC0FFL, tone_light), amber_bg: alpha(0xB54708FFL, tone_light), neutral_bg: 0x1A1B1D13L, secondary_bg: 0x1A1B1D17L, overlay: 0x11121466L, shadow: 0x1018281AL, primary: 0x205BFFFFL, primary_hover: 0x1040F2FFL, on_primary: 0xFFFFFFFFL, card: 0xF5F5F6FFL, card2: 0xF1F1F2FFL, chip: 0xE8E9EBFFL, blue: 0x092FC0FFL, code_ground: 0xF5F5F6FFL }
+
+let comma_dark_palette : Palette = Palette::{ ..web_dark, bg: 0x0E0F11FFL, canvas: 0x18191BFFL, raised: 0x26282BFFL, sidebar: 0x18191BFFL, list: 0x18191BFFL, text: 0xF6F6F7FFL, muted: 0xD0D1D3FFL, subtle: 0xA3A5A9FFL, line: 0x333538FFL, line_strong: 0x53565AFFL, hover: 0xFFFFFF14L, selected: 0x26282BFFL, paper: 0x18191BFFL, accent: 0x3B7CFFFFL, accent_text: 0x8CBFFFFFL, accent_bg: alpha(0x8CBFFFFFL, tone_dark), green: 0x47CD89FFL, green_ink: 0x47CD89FFL, warn_ink: 0xFDB022FFL, red: 0xF97066FFL, red_bg: alpha(0xF97066FFL, tone_dark), green_bg: alpha(0x47CD89FFL, tone_dark), blue_bg: alpha(0x8CBFFFFFL, tone_dark), amber_bg: alpha(0xFDB022FFL, tone_dark), neutral_bg: 0xF6F6F718L, secondary_bg: 0xF6F6F71EL, overlay: 0x00000099L, shadow: 0x0000007AL, primary: 0x205BFFFFL, primary_hover: 0x1040F2FFL, on_primary: 0xFFFFFFFFL, card: 0x18191BFFL, card2: 0x26282BFFL, chip: 0x333538FFL, blue: 0x8CBFFFFFL, code_ground: 0x18191BFFL }
+
 // origin: tokens.mbt:1008:1:33:33
 let narrow_control_h : Double = 44.0
 
@@ -7475,6 +7491,10 @@ let wide_type : Type = Type::{
   words: ui::text_style(size=.Body, leading=.L7, color=.Fg),
 }
 
+/// The Comma look's sizes of words with a mouse (Comma's type scale: regular 15 on 24, large 18 on 28, title3 20 on
+/// 30, title2 24); the small roles are the same in both.
+let comma_wide_type : Type = Type::{ ..wide_type, body: 15.0, body_line: 24.0, title: 18.0, title_line: 28.0, heading: 20.0, heading_line: 30.0, display: 24.0 }
+
 // origin: tokens_data.mbt:43:1:40:40
 let token_wide_display_line : Double = 36.0
 
@@ -7658,6 +7678,9 @@ pub let radii : ui::RadiusScale = ui::RadiusScale::{
   xl4: 24.0,
 }
 
+/// The Comma look's corners (Comma's radius scale: xl 12, 2xl 16, 3xl 20, 4xl 24).
+let comma_radii : ui::RadiusScale = ui::RadiusScale::{ ..ui::RadiusScale::tailwind(), xl1_5: 12.0, xl2: 16.0, xl3: 20.0, xl4: 24.0 }
+
 // origin: files.mbt:288:1:29:29
 let quote_corner : Double = radii.xl2
 
@@ -7792,7 +7815,7 @@ pub let row_radius : ui::Radius = rounded(row_corner)
 
 // origin: accordion_node.mbt:105:1:34:34
 fn accordion_card() -> ui::Style {
-  style_kept(416, fn() { ui::css("w=Full bg=Surface border=B0_5 border_color=Line").then(ui::style(radius=row_radius)) })
+  style_kept(416, fn() { ui::css("w=Full bg=Surface border=B0_5 border_color=Line").then(ui::style(radius=look_radius(row_radius))) })
 }
 
 // origin: chat_list.mbt:416:1:34:34
@@ -7800,17 +7823,17 @@ let found_side_row : ui::Style = ui::style(px=.S3, radius=.InnerOr(row_radius))
 
 // origin: form_swatch_node.mbt:563:1:29:29
 fn place_row() -> ui::Style {
-  style_kept(417, fn() { ui::css("row w=Full px=S2_5 py=S1_5 gap=S2 align=ACenter hovered{bg=Hover}").then(ui::style(min_h=.Fixed(place_row_h), radius=row_radius)) })
+  style_kept(417, fn() { ui::css("row w=Full px=S2_5 py=S1_5 gap=S2 align=ACenter hovered{bg=Hover}").then(ui::style(min_h=.Fixed(place_row_h), radius=look_radius(row_radius))) })
 }
 
 // origin: parts.mbt:377:1:33:33
 fn check_row_box() -> ui::Style {
-  style_kept(418, fn() { ui::css("row w=Full px=S3 py=S2_5 gap=S3 align=ACenter hovered{bg=Hover} pressed{bg=Hover}").then(ui::style(radius=row_radius, pl=room(row_corner))) })
+  style_kept(418, fn() { ui::css("row w=Full px=S3 py=S2_5 gap=S3 align=ACenter hovered{bg=Hover} pressed{bg=Hover}").then(ui::style(radius=look_radius(row_radius), pl=room(row_corner))) })
 }
 
 // origin: parts.mbt:714:1:30:30
 fn one_of_row() -> ui::Style {
-  style_kept(419, fn() { ui::css("row w=Full px=S3 gap=S2 align=ACenter justify=JBetween disabled{opacity=O55}").then(ui::style(radius=row_radius)) })
+  style_kept(419, fn() { ui::css("row w=Full px=S3 gap=S2 align=ACenter justify=JBetween disabled{opacity=O55}").then(ui::style(radius=look_radius(row_radius))) })
 }
 
 // origin: parts.mbt:725:1:31:31
@@ -7818,12 +7841,12 @@ let choice_card : ui::Style = ui::css("w=Full bg=Surface border=B0_5 border_colo
 
 // origin: skeleton_node.mbt:113:1:33:33
 fn skeleton_card() -> ui::Style {
-  style_kept(420, fn() { ui::css("w=Full p=S5 gap=S3 bg=Surface border=B1 border_color=Border").then(ui::style(radius=row_radius)) })
+  style_kept(420, fn() { ui::css("w=Full p=S5 gap=S3 bg=Surface border=B1 border_color=Border").then(ui::style(radius=look_radius(row_radius))) })
 }
 
 // origin: tiles_node.mbt:167:1:29:29
 fn tile_look() -> ui::Style {
-  style_kept(421, fn() { ui::css("row w=Full p=S2 gap=S3 align=ACenter").then(ui::style(radius=row_radius)) })
+  style_kept(421, fn() { ui::css("row w=Full p=S2 gap=S3 align=ACenter").then(ui::style(radius=look_radius(row_radius))) })
 }
 
 // origin: tokens.mbt:720:5:37:37
@@ -7831,7 +7854,7 @@ pub let small_radius : ui::Radius = rounded(small_corner)
 
 // origin: tiles_node.mbt:172:1:29:29
 fn tile_mark() -> ui::Style {
-  style_kept(422, fn() { ui::css("w=S7 h=S7 bg=Neutral align=ACenter justify=JCenter").then(ui::style(radius=small_radius)) })
+  style_kept(422, fn() { ui::css("w=S7 h=S7 bg=Neutral align=ACenter justify=JCenter").then(ui::style(radius=look_radius(small_radius))) })
 }
 
 // origin: tokens.mbt:723:5:34:34
@@ -7985,7 +8008,7 @@ let side_row_slot : ui::Style = ui::style(w=.Full, clip=true, radius=side_row_ra
 
 // origin: filter_pill_node.mbt:415:1:34:34
 fn count_chip_row() -> ui::Style {
-  style_kept(431, fn() { ui::css("row w=Full min_h=S8 px=S2_5 gap=S2 align=ACenter").then(ui::style(radius=side_row_radius)) })
+  style_kept(431, fn() { ui::css("row w=Full min_h=S8 px=S2_5 gap=S2 align=ACenter").then(ui::style(radius=look_radius(side_row_radius))) })
 }
 
 // origin: tokens.mbt:2317:5:36:36
@@ -8031,7 +8054,7 @@ pub let ref_menu_corner : ui::Radius = rounded(r_menu)
 
 // origin: offers_node.mbt:43:1:30:30
 fn offers_box() -> ui::Style {
-  style_kept(434, fn() { ui::style(p=room_of(panel_pad), radius=ref_menu_corner) })
+  style_kept(434, fn() { ui::style(p=room_of(panel_pad), radius=look_radius(ref_menu_corner)) })
 }
 
 // origin: tokens.mbt:3005:5:40:40
@@ -8112,6 +8135,20 @@ pub let mouse_chat_list : ChatList = ChatList::{
   reorder: motion::move_damped,
 }
 
+/// The Comma look's chat list under a finger: its rows' ground round as Comma's controls.
+let comma_touch_chat_list : ChatList = ChatList::{
+  ..touch_chat_list,
+  side_row: ui::css("row w=Full py=S2_5 gap=S2 align=ACenter").then(ui::style(px=room(touch_band_pad), radius=.Exact(comma_control_corner))),
+  side_drop: ui::css("w=Full").then(ui::style(radius=.Exact(comma_control_corner))),
+}
+
+/// The Comma look's chat list with a mouse: its rows' ground round as Comma's controls, not a sidebar capsule's.
+let comma_mouse_chat_list : ChatList = ChatList::{
+  ..mouse_chat_list,
+  side_row: ui::css("row w=Full min_h=S8 py=S1_5 gap=S2 align=ACenter").then(ui::style(px=room(mouse_band_pad), radius=rounded(comma_control_corner))),
+  side_drop: ui::css("w=Full").then(ui::style(radius=rounded(comma_control_corner))),
+}
+
 // origin: tokens.mbt:1102:1:28:40
 let current : signals::Ref[Theme] = signals::ref_new(Theme::{
   dark: false,
@@ -8137,6 +8174,7 @@ let init_icons : Unit = {
     set_dark(Option::None)
     accent_set.set("")
     grounds_plain.set(false)
+    set_comma_look(false)
     rainbow_hue.set(default_rainbow_hue)
     custom_hue_kept.v = 210
     { let r = current; r.v = (Theme::{

@@ -288,7 +288,7 @@ fn run_row_node(v : view::View, a : () -> Option[codec::Json], press : (sf::Anch
       .row(.Is(true), loc="src/sfapp/history.pion@stillfail")
       .padding(.Is((12.0, 10.0, 12.0, 10.0)), loc="src/sfapp/history.pion@stillfail")
       .gap(.Is(6.0), loc="src/sfapp/history.pion@stillfail")
-      .radius(.Is(sf::row_corner), loc="src/sfapp/history.pion@stillfail")
+      .radius(.Is(sf::look_corner(sf::row_corner)), loc="src/sfapp/history.pion@stillfail")
       .edge(.By(fn() { (1.0, sf::theme().p.line) }), loc="src/sfapp/history.pion@stillfail")
       .lines_up(.Is(Some(.Start)), loc="src/sfapp/history.pion@stillfail")
       |> ignore

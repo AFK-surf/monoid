@@ -130,7 +130,7 @@ pub fn image_reveal_node(parent : view::View, key : () -> String, likeness : () 
     // (flying in as a whole, what it waits on as it is decoded and the picture once it is: the box itself from the
     // first frame, never a frame with nothing on the way while it decodes)
     match flies {
-      Some(fly) => fly(b.radius(.Is(corner), loc="src/controls/image_reveal_node.pion@ui"))
+      Some(fly) => fly(b.radius(.Is(look_corner(corner)), loc="src/controls/image_reveal_node.pion@ui"))
       Option::None => ()
     }
     // given a picture (as it is made, or another as its block shows another key): decoded already, or the device's,

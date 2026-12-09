@@ -997,7 +997,7 @@ fn chart_node_view(x : view::View, core : settings::Core, here : () -> settings:
     }
     _ => {
       sf::style_node(x, fn() { sc_chart_box() }, loc="src/sfpages/scheduling_chart.pion@stillfail")
-      x.radius(.Is(sf::row_corner), loc="src/sfpages/scheduling_chart.pion@stillfail") |> ignore
+      x.radius(.Is(sf::look_corner(sf::row_corner)), loc="src/sfpages/scheduling_chart.pion@stillfail") |> ignore
       // (a soft tint and edge as the check passed it; the paper's own card else, a faint edge in the dark)
       let sem = fn() {
         match n.get().ring {

@@ -437,7 +437,7 @@ fn font_slot_trigger_node(parent : view::View, ctx : FontPageCtx, role_idx : Int
       sf::style_node(btn, fn() {
         if is_open() { fp_v8_slot_on() } else if sf::lit_node(btn) { fp_v8_slot_hot() } else { fp_v8_slot() }
       }, loc="src/sfpages/font_setting_v4.pion@stillfail")
-      btn.min_height(.Is(Some(44.0)), loc="src/sfpages/font_setting_v4.pion@stillfail").radius(.Is(sf::small_corner), loc="src/sfpages/font_setting_v4.pion@stillfail").edge(.By(fn() {
+      btn.min_height(.Is(Some(44.0)), loc="src/sfpages/font_setting_v4.pion@stillfail").radius(.Is(sf::look_corner(sf::small_corner)), loc="src/sfpages/font_setting_v4.pion@stillfail").edge(.By(fn() {
         if is_open() { (1.0, sf::theme().p.accent_text) } else if (ctx.wide)() { (0.5, sf::theme().p.line) } else { (0.0, 0L) }
       }), loc="src/sfpages/font_setting_v4.pion@stillfail") |> ignore
       btn.box(fn(col) {

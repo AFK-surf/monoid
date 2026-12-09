@@ -62,7 +62,7 @@ fn share_frame_node(v : view::View, flat : Bool, count : () -> String, body : (v
   v.box(fn(p) {
     p.padding(.Is((sa_pad, sa_pad, sa_pad, sa_pad)), loc="src/sfpages/share_quota.pion@stillfail").ground(.By(fn() { sf::theme().p.bg }), loc="src/sfpages/share_quota.pion@stillfail") |> ignore
     if !flat {
-      p.radius(.Is(sf::pane_corner), loc="src/sfpages/share_quota.pion@stillfail").clips(.Is(true), loc="src/sfpages/share_quota.pion@stillfail") |> ignore
+      p.radius(.Is(sf::look_corner(sf::pane_corner)), loc="src/sfpages/share_quota.pion@stillfail").clips(.Is(true), loc="src/sfpages/share_quota.pion@stillfail") |> ignore
     }
     p.box(fn(h) {
       h.row(.Is(true), loc="src/sfpages/share_quota.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/share_quota.pion@stillfail").gap(.Is(8.0), loc="src/sfpages/share_quota.pion@stillfail").padding(.Is((sa_head_x, 0.0, sa_head_x, 4.0)), loc="src/sfpages/share_quota.pion@stillfail") |> ignore

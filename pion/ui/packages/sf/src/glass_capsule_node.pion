@@ -11,7 +11,9 @@ import "view"
 /// Never nest inside another `Glass::liquid` surface.
 pub fn glass_capsule_node(b : view::View, min_height? : Option[Double], radius? : Option[Double], sharing? : Bool, interactive? : Bool, dark? : Bool, panel? : Bool, solid? : () -> Int64, tint? : () -> Int64, active? : () -> Bool, trigger? : Bool) -> view::View {
   let min_height = match min_height { Some(v) => v, None => Option::None }
+  // (Comma's look: a control's corner, never a capsule's)
   let radius = match radius { Some(v) => v, None => Option::None }
+  let radius = if comma_look_set.untracked() { match radius { Some(r) if r < 1000.0 => Some(look_corner(r)), _ => Some(comma_control_corner) } } else { radius }
   let sharing = match sharing { Some(v) => v, None => true }
   let interactive = match interactive { Some(v) => v, None => false }
   let dark = match dark { Some(v) => v, None => false }

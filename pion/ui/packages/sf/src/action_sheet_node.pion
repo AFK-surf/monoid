@@ -168,7 +168,7 @@ pub fn action_sheet_node(parent : view::View, open : () -> Bool, anchor : (view:
               .padding(.Is((12.0, 6.0, 12.0, 6.0)), loc="src/controls/action_sheet_node.pion@ui")
               .gap(.Is(8.0), loc="src/controls/action_sheet_node.pion@ui")
               .lines_up(.Is(Some(.Middle)), loc="src/controls/action_sheet_node.pion@ui")
-              .radius(.Is(inner_r), loc="src/controls/action_sheet_node.pion@ui")
+              .radius(.Is(look_corner(inner_r)), loc="src/controls/action_sheet_node.pion@ui")
               |> ignore
               hover_ground_node(r, lit=Some(fn() { r.focused() && (r.focus_shown() || r.pointed()) }))
               r.on_pointer_moved(fn() { r.ask_focus() |> ignore }) |> ignore

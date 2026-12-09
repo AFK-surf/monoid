@@ -132,7 +132,7 @@ pub fn hub_row_node(b : view::View, hub : () -> Option[codec::Json], press : () 
     card.box(fn(row) {
       row.transitions_only() |> ignore
       sf::style_node(row, fn() { sl_row_multi() })
-      row.radius(.Is(sf::row_corner)) |> ignore
+      row.radius(.Is(sf::look_corner(sf::row_corner))) |> ignore
       sf::hover_ground_node(row)
       sf::rippled_node(row, press, sf::row_corner, hub_title)
       row.box(fn(head) {

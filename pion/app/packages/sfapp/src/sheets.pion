@@ -203,7 +203,7 @@ fn chat_info_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, clo
       guard opener is Some((to, said)) else { return }
       p.box(fn(b) {
         sf::style_node(b, fn() { info_opener() }, loc="src/sfapp/sheets.pion@stillfail")
-        b.radius(.Is(info_opener_corner), loc="src/sfapp/sheets.pion@stillfail") |> ignore
+        b.radius(.Is(sf::look_corner(info_opener_corner)), loc="src/sfapp/sheets.pion@stillfail") |> ignore
         sf::rippled_node(b, fn() {
           close()
           sfbase::open_page(.Chat(to))
@@ -603,7 +603,7 @@ fn info_pull_row_node(k : view::View, src : sfbase::Source, r : sfbase::ChatRef,
     let corner = if sf::in_small_panel_node(b) { sf::small_panel_inner(sf::r_menu) } else { sf::quiet_row_corner }
     sf::style_node(b, fn() { info_flat_row() }, loc="src/sfapp/sheets.pion@stillfail")
     b
-    .radius(.Is(corner), loc="src/sfapp/sheets.pion@stillfail")
+    .radius(.Is(sf::look_corner(corner)), loc="src/sfapp/sheets.pion@stillfail")
     .says(.By(fn() { Some(view::said(.Link, label=title())) }), loc="src/sfapp/sheets.pion@stillfail")
     |> ignore
     sf::hover_ground_node(b)
@@ -1913,7 +1913,7 @@ fn subchats_sheet_group_head_node(b : view::View, label : () -> String, icon : S
       sf::action_box_node(k, label, fn(_) { group.open.set(!group.open.untracked()) }, expanded=fn() { group.open.get() }, fn(h) {
         // (its icon and words where the rows' marks and titles stand: @sfpages.subchat_row_body_node's)
         sf::style_node(h, fn() { sf::quiet_row_middle.then(sf::list_row_in(.Side)) }, loc="src/sfapp/sheets.pion@stillfail")
-        h.radius(.Is(sf::quiet_row_corner), loc="src/sfapp/sheets.pion@stillfail") |> ignore
+        h.radius(.Is(sf::look_corner(sf::quiet_row_corner)), loc="src/sfapp/sheets.pion@stillfail") |> ignore
         sf::hover_ground_node(h)
         let lit = fn() { sf::lit_node(h) }
         let hot = fn() { lit() || group.open.get() }
@@ -1952,7 +1952,7 @@ fn subchats_sheet_more_node(b : view::View, sheet : SubchatsSheet) -> Unit {
     k.box(fn(l) { sf::style_node(l, fn() { subchats_more_line() }, loc="src/sfapp/sheets.pion@stillfail") }, loc="src/sfapp/sheets.pion@stillfail") |> ignore
     sf::action_box_node(k, words, fn(_) { (sheet.toggle_more)() }, expanded=sheet.more_now, fn(h) {
       sf::style_node(h, fn() { sf::quiet_row_middle.then(sf::list_row_in(.Side)) }, loc="src/sfapp/sheets.pion@stillfail")
-      h.radius(.Is(sf::quiet_row_corner), loc="src/sfapp/sheets.pion@stillfail") |> ignore
+      h.radius(.Is(sf::look_corner(sf::quiet_row_corner)), loc="src/sfapp/sheets.pion@stillfail") |> ignore
       sf::hover_ground_node(h)
       sfpages::subchats_fold_lead_node(h, fn() { if (sheet.more_now)() { "chevron-up" } else { "chevron-down" } }, fn() { if sf::lit_node(h) { sf::theme().p.text } else { sf::theme().p.subtle } }, words, fn() { if sf::lit_node(h) { subchats_fold_hot } else { subchats_fold_words } })
     }, loc="src/sfapp/sheets.pion@stillfail")

@@ -45,7 +45,7 @@ fn steps_centred_node(parent : view::View, open : () -> Bool, x : PanelOf, close
         .width(.By(fn() { Some(w()) }), loc="src/controls/panel_steps_node.pion@ui")
         .max_height(.By(fn() { Some(dmax(0.0, over_room(layer).1 - dialog_room)) }), loc="src/controls/panel_steps_node.pion@ui")
         .padding(.Is((0.0, 0.0, 0.0, 0.0)), loc="src/controls/panel_steps_node.pion@ui")
-        .radius(.Is(dialog_r), loc="src/controls/panel_steps_node.pion@ui")
+        .radius(.Is(look_corner(dialog_r)), loc="src/controls/panel_steps_node.pion@ui")
         |> ignore
         dialog_surface_decorate(d)
         .alpha(.By(fn() { look().alpha }), loc="src/controls/panel_steps_node.pion@ui")
@@ -482,7 +482,7 @@ fn steps_centred_node(parent : view::View, open : () -> Bool, x : PanelOf, close
         }, loc="src/controls/panel_steps_node.pion@ui")
         |> ignore
         // (another dialog over it: dimmed over all of itself, its corners its own)
-        d.box(fn(v) { v.over(.Is(true), loc="src/controls/panel_steps_node.pion@ui").radius(.Is(dialog_r), loc="src/controls/panel_steps_node.pion@ui").ground(.By(veil), loc="src/controls/panel_steps_node.pion@ui") |> ignore }, loc="src/controls/panel_steps_node.pion@ui") |> ignore
+        d.box(fn(v) { v.over(.Is(true), loc="src/controls/panel_steps_node.pion@ui").radius(.Is(look_corner(dialog_r)), loc="src/controls/panel_steps_node.pion@ui").ground(.By(veil), loc="src/controls/panel_steps_node.pion@ui") |> ignore }, loc="src/controls/panel_steps_node.pion@ui") |> ignore
       }, loc="src/controls/panel_steps_node.pion@ui")
       |> ignore
     }, loc="src/controls/panel_steps_node.pion@ui")

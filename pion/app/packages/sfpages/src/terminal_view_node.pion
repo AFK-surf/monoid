@@ -1663,7 +1663,7 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
         .padding(.Is((sf::card_pad, sf::card_pad, sf::card_pad, sf::card_pad)), loc="src/sfpages/terminal_view_node.pion@stillfail")
         .gap(.Is(18.0), loc="src/sfpages/terminal_view_node.pion@stillfail")
         |> ignore
-        sf::panel_surface_decorate(card, radius=sf::card_corner, clips=true) |> ignore
+        sf::panel_surface_decorate(card, radius=sf::look_corner(sf::card_corner), clips=true) |> ignore
         card.box(fn(head) {
           head.gap(.Is(12.0), loc="src/sfpages/terminal_view_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/terminal_view_node.pion@stillfail") |> ignore
           head.box(fn(badge) {

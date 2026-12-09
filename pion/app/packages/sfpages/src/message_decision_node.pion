@@ -701,7 +701,7 @@ fn chat_cache_cold_node(v : view::View, src : sfbase::Source, here : MessageNode
     let end_pad = fn() { sf::dmax(4.0, paint::capsule_in(sf::row_corner, head(card))) }
     let start_pad = fn() { paint::capsule_in(sf::row_corner, sf::theme().items.mark) }
     card
-    .radius(.Is(sf::row_corner), loc="src/sfpages/message_decision_node.pion@stillfail")
+    .radius(.Is(sf::look_corner(sf::row_corner)), loc="src/sfpages/message_decision_node.pion@stillfail")
     .padding(.By(fn() { (start_pad(), end_pad(), end_pad(), end_pad()) }), loc="src/sfpages/message_decision_node.pion@stillfail")
     |> ignore
     card.box(fn(line) {
@@ -835,7 +835,7 @@ fn chat_move_failed_node(v : view::View, src : sfbase::Source, here : MessageNod
     let end_pad = fn() { sf::dmax(4.0, paint::capsule_in(sf::row_corner, head(card))) }
     let start_pad = fn() { paint::capsule_in(sf::row_corner, sf::theme().items.mark) }
     card
-    .radius(.Is(sf::row_corner), loc="src/sfpages/message_decision_node.pion@stillfail")
+    .radius(.Is(sf::look_corner(sf::row_corner)), loc="src/sfpages/message_decision_node.pion@stillfail")
     .padding(.By(fn() { (start_pad(), end_pad(), end_pad(), end_pad()) }), loc="src/sfpages/message_decision_node.pion@stillfail")
     |> ignore
     card.box(fn(line) {
@@ -920,7 +920,7 @@ fn chat_archived_node(v : view::View, src : sfbase::Source, here : MessageNodeHe
     sf::style_node(card, fn() { cache_cold_card() }, loc="src/sfpages/message_decision_node.pion@stillfail")
     let pad_in = fn() { paint::capsule_in(sf::row_corner, sf::theme().items.mark) }
     card
-    .radius(.Is(sf::row_corner), loc="src/sfpages/message_decision_node.pion@stillfail")
+    .radius(.Is(sf::look_corner(sf::row_corner)), loc="src/sfpages/message_decision_node.pion@stillfail")
     .padding(.By(fn() { (pad_in(), pad_in(), pad_in(), pad_in()) }), loc="src/sfpages/message_decision_node.pion@stillfail")
     |> ignore
     card.box(fn(line) {
@@ -996,7 +996,7 @@ fn chat_feedback_node(v : view::View, src : sfbase::Source, here : MessageNodeHe
     let end_pad = fn() { sf::dmax(4.0, paint::capsule_in(sf::row_corner, head(card))) }
     let start_pad = fn() { paint::capsule_in(sf::row_corner, sf::theme().items.mark) }
     card
-    .radius(.Is(sf::row_corner), loc="src/sfpages/message_decision_node.pion@stillfail")
+    .radius(.Is(sf::look_corner(sf::row_corner)), loc="src/sfpages/message_decision_node.pion@stillfail")
     .padding(.By(fn() { (start_pad(), end_pad(), end_pad(), end_pad()) }), loc="src/sfpages/message_decision_node.pion@stillfail")
     |> ignore
     card.box(fn(line) {

@@ -185,7 +185,7 @@ fn chat_away_node(v : view::View, src : sfbase::Source, here : MessageNodeHere) 
     sf::style_node(card, fn() { cache_cold_card() }, loc="src/sfpages/chat_handoff.pion@stillfail")
     let pad_in = fn() { paint::capsule_in(sf::row_corner, sf::theme().items.mark) }
     card
-    .radius(.Is(sf::row_corner), loc="src/sfpages/chat_handoff.pion@stillfail")
+    .radius(.Is(sf::look_corner(sf::row_corner)), loc="src/sfpages/chat_handoff.pion@stillfail")
     .padding(.By(fn() { (pad_in(), pad_in(), pad_in(), pad_in()) }), loc="src/sfpages/chat_handoff.pion@stillfail")
     |> ignore
     card.box(fn(line) {

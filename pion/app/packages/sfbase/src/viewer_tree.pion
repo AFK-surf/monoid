@@ -2059,7 +2059,7 @@ pub fn file_progress_node(parent : view::View, got : () -> (Double, Option[Doubl
     .padding(.Is((ui::Space::px(.S3_5), ui::Space::px(.S3), ui::Space::px(.S3_5), ui::Space::px(.S3))), loc="src/sfbase/viewer_tree.pion@stillfail")
     .gap(.Is(ui::Space::px(.S2)), loc="src/sfbase/viewer_tree.pion@stillfail")
     .lines_up(.Is(Some(.Middle)), loc="src/sfbase/viewer_tree.pion@stillfail")
-    .radius(.Is(file_progress_corner), loc="src/sfbase/viewer_tree.pion@stillfail")
+    .radius(.Is(sf::look_corner(file_progress_corner)), loc="src/sfbase/viewer_tree.pion@stillfail")
     .ground(.By(fn() {
       let t = sf::theme()
       if t.dark {
@@ -2563,7 +2563,7 @@ fn viewer_facts_node(f : view::View, src : Source, vw : Viewer) -> Unit {
     .width(.Is(Some(card_w)), loc="src/sfbase/viewer_tree.pion@stillfail")
     .height(.Is(Some(card_h)), loc="src/sfbase/viewer_tree.pion@stillfail")
     .lines_up(.Is(Some(.Middle)), loc="src/sfbase/viewer_tree.pion@stillfail")
-    .radius(.Is(card_corner), loc="src/sfbase/viewer_tree.pion@stillfail")
+    .radius(.Is(sf::look_corner(card_corner)), loc="src/sfbase/viewer_tree.pion@stillfail")
     .ground(.By(fn() { p().raised }), loc="src/sfbase/viewer_tree.pion@stillfail")
     .edge(.By(fn() { (1.0, p().line_strong) }), loc="src/sfbase/viewer_tree.pion@stillfail")
     |> ignore

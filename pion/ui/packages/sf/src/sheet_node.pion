@@ -1066,7 +1066,7 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
           sheet.box(fn(g) {
             g
             .over(.Is(true), loc="src/controls/sheet_node.pion@ui")
-            .radius(.Is(dialog_r), loc="src/controls/sheet_node.pion@ui")
+            .radius(.Is(look_corner(dialog_r)), loc="src/controls/sheet_node.pion@ui")
             .shown_by(sheet, fn(h) { sheet_float_drawn(g, h, true) })
             |> ignore
             make(g)

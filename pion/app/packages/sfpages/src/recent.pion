@@ -524,7 +524,7 @@ fn recent_photo_node(parent : view::View, p : signals::Signal[(String, Bool)], s
       i
       .width(.Is(Some(tile_w)), loc="src/sfpages/recent.pion@stillfail")
       .height(.Is(Some(tile_h)), loc="src/sfpages/recent.pion@stillfail")
-      .radius(.Is(corner), loc="src/sfpages/recent.pion@stillfail")
+      .radius(.Is(sf::look_corner(corner)), loc="src/sfpages/recent.pion@stillfail")
       .clips(.Is(true), loc="src/sfpages/recent.pion@stillfail")
       .image(.By(fn() {
         let k = src()
@@ -543,7 +543,7 @@ fn recent_photo_node(parent : view::View, p : signals::Signal[(String, Bool)], s
       // (floating over the page as it is, no scrim under it: a soft shadow under it)
       t.shadow(.Is(recent_floating_shadow), loc="src/sfpages/recent.pion@stillfail").shadow_outside(.Is(true), loc="src/sfpages/recent.pion@stillfail") |> ignore
       t.box(fn(o) {
-        o.over(.Is(true), loc="src/sfpages/recent.pion@stillfail").radius(.Is(corner), loc="src/sfpages/recent.pion@stillfail") |> ignore
+        o.over(.Is(true), loc="src/sfpages/recent.pion@stillfail").radius(.Is(sf::look_corner(corner)), loc="src/sfpages/recent.pion@stillfail") |> ignore
         sf::style_node(o, fn() { recent_floating_edge() }, loc="src/sfpages/recent.pion@stillfail")
       }, loc="src/sfpages/recent.pion@stillfail")
       |> ignore
@@ -603,7 +603,7 @@ fn recent_floating_strip_node(v : view::View, tapped : (Int) -> Unit, off : () -
           let words = fn() { sf::t("android-chat.attach.recent.more") }
           sf::action_box_node(s, words, fn(_) { tapped(-1) }, fn(t) {
             sf::style_node(t, fn() { recent_more_box() }, in_row=true, loc="src/sfpages/recent.pion@stillfail")
-            t.radius(.Is(corner), loc="src/sfpages/recent.pion@stillfail") |> ignore
+            t.radius(.Is(sf::look_corner(corner)), loc="src/sfpages/recent.pion@stillfail") |> ignore
             sf::glass_capsule_node(t, radius=Some(corner), interactive=true) |> ignore
             sf::icon_node(t, "photo", attach_icon, .By(fn() { sf::theme().p.text }), loc="src/sfpages/recent.pion@stillfail") |> ignore
             sf::words_node(t, words, fn() { recent_more_words }, loc="src/sfpages/recent.pion@stillfail").words_centered(.Is(true), loc="src/sfpages/recent.pion@stillfail") |> ignore
