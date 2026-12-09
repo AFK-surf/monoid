@@ -446,10 +446,14 @@ export class McpEndpoint {
           given = args;
           reached = named;
         }
-        const tool =
+        let tool =
           reached ??
           scoped.tools.find((t) => t.name === name) ??
           (this.isShadowedGlobal(name, scoped.shadowedServers) || scoped.withheld?.has(name) === true ? undefined : this.tools().find((t) => t.name === name));
+        if (!tool && this.dynamicTools && name.includes("__") && !this.isShadowedGlobal(name, scoped.shadowedServers) && scoped.withheld?.has(name) !== true) {
+          const extra = await this.dynamicTools(session).catch(() => []);
+          tool = extra.find((t) => t.name === name);
+        }
         if (!tool) return reply({ error: { code: -32602, message: `unknown tool ${name}` } });
         if (OUTWARD.includes(name) || tool.outward === true) {
           const why = this.gate?.(session);

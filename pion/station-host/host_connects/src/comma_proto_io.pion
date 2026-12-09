@@ -45,6 +45,8 @@ pub enum CommaRpcKind {
   Capabilities(String, String, String)
   // (dial_server, dial_token, product, tenant_name, group_name) -> persisted via host_upkeep::update_config
   PersistPeerInfo(String, String, Option[String], Option[String], Option[String])
+  // (connect_ws, dial_server, dial_token, mcp_json_opt) -> registers/clears ephemeral workspace-scoped MCP server
+  SetConnectMcp(String, String, String, Option[String])
   // (connect_ws, task_ref, after, limit)
   RouterRead(String, String, Int64, Int)
   // (connect_ws, task_ref, seq, file, offset)
@@ -233,6 +235,14 @@ pub fn CommaBridge::call_rpc(self : CommaBridge, connect_id : String, kind : Com
     Some(r) => r
     None => Err("sessions actor closed")
   }
+}
+
+// Non-blocking fire-and-forget RPC: never blocks a connect worker during station shutdown
+// while the sessions actor is already stopping and joining workers.
+pub fn CommaBridge::notify_rpc(self : CommaBridge, connect_id : String, kind : CommaRpcKind) -> Bool {
+  let reply : Channel[Result[String, String]] = Channel::new(1)
+  let rpc = CommaInboundRpc::{ connect_id: connect_id, kind: move kind, reply: reply }
+  self.rpc_in.send(move rpc)
 }
 
 fn json_is_null(j : Option[base_codec::Json]) -> Bool {

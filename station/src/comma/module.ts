@@ -300,7 +300,13 @@ export const CommaLive = Layer.effectDiscard(
         },
         ask: (station, op, params) => bus.ask(station, { method: TASK, workspace: ws, connect, op, params }),
       }),
-      cmft }), { kind: "comma", shown: (c, raw) => c.shown(raw), entry: commaEntry });
+      cmft,
+      onMcp: (connectId, spec) => {
+        if (!agents.managedMcp) return;
+        const key = `comma:${connectId}`;
+        if (spec !== null) void agents.managedMcp.setDynamicServer(key, spec);
+        else void agents.managedMcp.clearDynamicServer(key);
+      } }), { kind: "comma", shown: (c, raw) => c.shown(raw), entry: commaEntry });
     // The Tasks other stations' connects hand this one (relayed.ts): their connects the hub's, their surfaces asking
     // Comma through those stations.
     const relayed = new RelayedTasks({
