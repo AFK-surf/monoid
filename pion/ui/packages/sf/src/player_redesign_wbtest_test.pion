@@ -899,7 +899,7 @@ test "wave27 R1: sparse Up slop, single diagonal haptic, wide DownClose hides ba
 
   // 4. AlongTime HUD & 3pt progress line respect safe area room = (59.0, 34.0)
   let ts = player_tester(true, "a.mp4", [], [], [], pin=player::MediaStatus::{ ..pinned(2000.0), playing: false })
-  set_viewer_host(ViewerHost::{ ..viewer_host(), room: fn() { (59.0, 34.0) } })
+  set_viewer_host(ViewerHost::{ ..viewer_host(), room: fn(_) { (59.0, 34.0) } })
   ts.draw()
   // Hide bars so HUD sits at top safe area + S4 and 3pt line sits at bottom safe area + S2
   ts.tap(195.0, 400.0)

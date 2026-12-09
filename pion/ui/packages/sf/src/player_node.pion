@@ -1935,7 +1935,7 @@ fn desk_player_node(parent : view::View, pn : PlayerNode, file : ViewerFile, sta
     }, loc="src/controls/player_node.pion@ui")
     |> ignore
     // (a mouse's pointer along the top or over the foot: the controls kept while it is there;
-    // explicit top bar height `viewer_bar_h + (viewer_host().room)().0` since full-bleed `room().0` is 0.0)
+    // explicit top bar height `viewer_bar_h + viewer_room_of(n).0` since full-bleed `room().0` is 0.0)
     n.box(fn(top) {
       // (taking nothing of the pointer: what is under it, the bar's buttons, still lit under it; whether it is within
       // it is where it is, whatever is over it, View::pointer_within)
@@ -2408,44 +2408,56 @@ fn phone_player_node(parent : view::View, pn : PlayerNode, file : ViewerFile, st
             |> ignore
           }
           // left: standalone circular liquid glass back button (or 移回主窗口 in a narrow detached window where the
-          // app does not draw its own window keys; omitted when `[移回主窗口 | − | □ | ×]` is already in window_keys_node
-          // unless sideways playback needs upright back), plus a yielding balance spacer when right pill holds 2 keys
+          // app does not draw its own window keys; when `[移回主窗口 | − | □ | ×]` is already in window_keys_node and
+          // playback is upright, a transparent yielding balance spacer keeps the centered title pill aligned with the
+          // window centerline), plus a yielding balance spacer when right pill holds 2 keys
           let left_shown = fn() {
             match back_to_main {
               Some(_) => pn.p.is_sideways() || !ui::window_keys_own_now()
               Option::None => true
             }
           }
-          row.show(at_once=true, left_shown, fn(left) {
+          row.box(fn(left) {
             left
             .row(.Is(true), loc="src/controls/player_node.pion@ui")
             .lines_up(.Is(Some(.Middle)), loc="src/controls/player_node.pion@ui")
             .shrink(.Is(viewer_side_gives), loc="src/controls/player_node.pion@ui")
-            .min_width(.Is(Some(phone_top_pill_h)), loc="src/controls/player_node.pion@ui")
+            .min_width(.By(fn() { Some(if left_shown() { phone_top_pill_h } else { 0.0 }) }), loc="src/controls/player_node.pion@ui")
             |> ignore
-            left.box(fn(pill) {
-              glass_pill(pill)
-              let dock_mode = fn() { back_to_main is Some(_) && !pn.p.is_sideways() }
-              let left_icon = fn() { if dock_mode() { "window-dock" } else { "chevron-left" } }
-              let left_label = fn() { if dock_mode() { t("web-pages.window.backToMain") } else { t("common.back") } }
-              let left_act = fn() {
-                if pn.p.is_sideways() {
-                  pn.act(fn() { pn.p.upright() })
-                } else {
-                  match back_to_main {
-                    Some(to_main) => to_main()
-                    Option::None => on_back()
+            left.pick(at_once=true, left_shown, fn(slot, shown_key) {
+              slot.row(.Is(true), loc="src/controls/player_node.pion@ui").shrink(.Is(if shown_key { 0.0 } else { 1.0 }), loc="src/controls/player_node.pion@ui").min_width(.Is(Some(if shown_key { phone_top_pill_h } else { 0.0 })), loc="src/controls/player_node.pion@ui") |> ignore
+              if shown_key {
+                slot.box(fn(pill) {
+                  glass_pill(pill)
+                  let dock_mode = fn() { back_to_main is Some(_) && !pn.p.is_sideways() }
+                  let left_icon = fn() { if dock_mode() { "window-dock" } else { "chevron-left" } }
+                  let left_label = fn() { if dock_mode() { t("web-pages.window.backToMain") } else { t("common.back") } }
+                  let left_act = fn() {
+                    if pn.p.is_sideways() {
+                      pn.act(fn() { pn.p.upright() })
+                    } else {
+                      match back_to_main {
+                        Some(to_main) => to_main()
+                        Option::None => on_back()
+                      }
+                    }
                   }
-                }
+                  media_key_node(pill, left_icon, left_label, live, ink, left_act, side=phone_key_side, faint=false, ripples=true, focus_pn=pn, loc="src/controls/player_node.pion@ui")
+                  |> ignore
+                }, loc="src/controls/player_node.pion@ui")
+                |> ignore
+              } else {
+                slot.box(fn(bal0) {
+                  bal0.width(.Is(Some(phone_top_pill_h)), loc="src/controls/player_node.pion@ui").shrink(.Is(1.0), loc="src/controls/player_node.pion@ui").min_width(.Is(Some(0.0)), loc="src/controls/player_node.pion@ui") |> ignore
+                }, loc="src/controls/player_node.pion@ui")
+                |> ignore
               }
-              media_key_node(pill, left_icon, left_label, live, ink, left_act, side=phone_key_side, faint=false, ripples=true, focus_pn=pn, loc="src/controls/player_node.pion@ui")
-              |> ignore
             }, loc="src/controls/player_node.pion@ui")
-            |> ignore
             left.show(at_once=true, fn() { pn.pl.many() }, fn(bal) {
               bal.width(.Is(Some(phone_top_pill_extra)), loc="src/controls/player_node.pion@ui").shrink(.Is(1.0), loc="src/controls/player_node.pion@ui").min_width(.Is(Some(0.0)), loc="src/controls/player_node.pion@ui") |> ignore
             }, loc="src/controls/player_node.pion@ui")
           }, loc="src/controls/player_node.pion@ui")
+          |> ignore
           // middle: floating liquid glass title capsule, with optional playlist position on a quiet second line
           row.box(fn(mid) {
             mid
@@ -2727,7 +2739,7 @@ fn phone_controls_node(parent : view::View, pn : PlayerNode, ink : () -> MediaIn
 
 ///|
 /// Lightweight `AlongTime` scrub HUD over `parent` (both narrow and wide touch): top-centered pill avoiding
-/// `(viewer_host().room)().0` safe area, Duo top bar, and visible top chrome when controls are on (showing time,
+/// `viewer_room_of(top).0` safe area, Duo top bar, and visible top chrome when controls are on (showing time,
 /// frame count in gear 2 with real frame table, and gear sub-label), plus a 3 pt bottom progress line when the
 /// bottom bar is hidden.
 

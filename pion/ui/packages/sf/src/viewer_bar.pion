@@ -66,13 +66,6 @@ pub fn viewer_bar_h_now() -> Double {
 }
 
 ///|
-/// Signal-tracked distance from the window's top to what starts under the viewer bar: the bar, and the status bar
-/// over it where the system's bars are over the window (a tablet's).
-pub fn viewer_bar_under() -> Double {
-  viewer_bar_h_now() + (viewer_host().room)().0
-}
-
-///|
 /// Window-local distance from the window's top to what starts under the viewer bar at width `w`.
 pub fn viewer_bar_under_at(w : Double) -> Double {
   viewer_bar_h_now() + viewer_room_at(w).0

@@ -45,7 +45,7 @@ fn head_tester(s : HeadState, w? : Double) -> ui::Tester {
   t.check_looks(false)
   ui::set_view_app(fn(root) {
     viewer_bars_at_once_lend(root, fn(_) { s.at_once.v })
-    viewer_head_node(root, fn() { s.name.get() }, fn() { "" }, fn() { s.awake.get() }, fn(_) { 1.0 }, fn() { (viewer_host().room)().0 }, fn() { w }, fn() { page_viewer_ink() }, fn() { viewer_page_glass() }, fn(row) {
+    viewer_head_node(root, fn() { s.name.get() }, fn() { "" }, fn() { s.awake.get() }, fn(_) { 1.0 }, fn() { viewer_room_at(w).0 }, fn() { w }, fn() { page_viewer_ink() }, fn() { viewer_page_glass() }, fn(row) {
       // (each it can have in its place, there while said)
       for icon in head_icons {
         row.show(fn() { s.tools.get().contains(icon) }, fn(r) {

@@ -506,6 +506,16 @@ test "Windows 宽主窗打开 420x360 窄独立播放窗：顶栏避让窗口按
         }
         Option::None => panic("\{at}: missing 选集 button in narrow detached player window")
       }
+      // Title capsule stays horizontally centered in the 420pt window despite omitted left button pill
+      match t.query(.Text, label="第02集.mp4") {
+        Some(title) => {
+          let cx = title.rect.0 + title.rect.2 / 2.0
+          if (cx - 210.0).abs() > 2.0 {
+            panic("\{at}: narrow detached Windows player title drifted off-center: cx=\{cx} (expected ~210)")
+          }
+        }
+        Option::None => panic("\{at}: missing title text in narrow detached player window")
+      }
       match t.query(.Button, label=sf::t("web-main.preview.download")) {
         Some(b) => {
           let (x, y, w, h) = b.rect
@@ -677,5 +687,43 @@ test "macOS 宽主窗打开 420x360 窄独立终端窗：顶栏保留移回主�
   t.run_for(ui::move_most_ms)
   if t.windows_beside() != [] {
     panic("macOS detached Terminal window stayed open after 移回主窗口")
+  }
+}
+
+///|
+test "Windows 窄主窗 + 宽独立播放窗：选集侧栏顶带不继承主窗窄窗顶带" {
+  let tops : Array[Double] = []
+  for narrow in [false, true] {
+    let t = wd_desk_drive("player-video", 60.0, w=1440.0, platform=3)
+    t.set_window_beside_size(1, 900.0, 700.0)
+    t.click(.Button, label=sf::t("web-pages.screen.window"))
+    t.run_for(ui::move_most_ms)
+    let wid = t.windows_beside()[0].0
+    if narrow {
+      t.resize(420.0, 844.0)
+      t.run_for(ui::move_most_ms)
+    }
+    wd_reveal(t, wid)
+    if !wd_press_in(t, wid, sf::t("web-pages.drive.player.list")) {
+      panic("narrow=\{narrow}: no 选集")
+    }
+    t.run_for(ui::move_most_ms)
+    wd_reveal(t, wid)
+    let y : signals::Ref[Double] = signals::ref_new(-1.0)
+    t.in_window(wid, fn() {
+      for b in t.all(.Button, label=sf::t("common.close")) {
+        y.v = b.rect.1
+      }
+    })
+    if y.v < 0.0 {
+      panic("narrow=\{narrow}: missing playlist sidebar close button")
+    }
+    if y.v >= 90.0 {
+      panic("narrow=\{narrow}: 选集 sidebar close button pushed down by narrow main-window band: y=\{y.v}")
+    }
+    tops.push(y.v)
+  }
+  if (tops[0] - tops[1]).abs() > 0.5 {
+    panic("选集 sidebar close button y drifted when main window narrowed: main wide=\{tops[0]} vs main narrow=\{tops[1]}")
   }
 }

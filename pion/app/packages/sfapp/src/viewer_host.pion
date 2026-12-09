@@ -11,10 +11,11 @@ import "utf16"
 
 ///|
 /// What the app gives its viewers over `src`.
-fn viewer_host_of(src : sfbase::Source, window_w : () -> Double) -> sf::ViewerHost {
+fn viewer_host_of(src : sfbase::Source) -> sf::ViewerHost {
   sf::ViewerHost::{
-    // (in every tier: a tablet's status bar and navigation bar are over the viewer as a phone's are)
-    room: fn() { (status_top_now(window_w()), nav_foot()) },
+    // (in every tier: a tablet's status bar and navigation bar are over the viewer as a phone's are;
+    // computed from each viewer's own window width `w` so detached narrow/wide windows never inherit window 0's band)
+    room: fn(w) { (status_top_now(w), nav_foot()) },
     // (at a press: kept then, what the host says of it told as it says)
     keep: fn(name, mime, bytes) { sfbase::keep_bytes_now(name, mime, bytes) },
     say: fn(words) { sfbase::toast_later(words) },
