@@ -524,7 +524,11 @@ pub fn session_shown(raw : base_codec::Json, connect : Option[String], env : Cha
   // it and clears once it ends)
   let last_turn = base_codec::json_get(raw, "lastTurn").unwrap_or(base_codec::Json::Null)
   let waiting_open = ca_str(raw, "runtimeSessionId").is_some() &&
-  base_codec::json_get(last_turn, "endedAt") is Some(base_codec::Json::Null) &&
+  last_turn is base_codec::Json::Obj(_) &&
+  (match base_codec::json_get(last_turn, "endedAt") {
+    None | Some(base_codec::Json::Null) => true
+    _ => false
+  }) &&
   ca_str(last_turn, "declared") == Some("waiting")
   let has_action = fn(a : String) -> Bool {
     for i in 0..<actions.length() {

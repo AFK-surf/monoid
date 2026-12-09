@@ -34,7 +34,7 @@ pub struct Turn {
 }
 
 /// A person's clear asked while `turn` said it waits but went on (`called_k` `clear`): done once that same turn ends
-/// (`clear_after_turn`), let go on any other end or a failed stop.
+/// stopped (`on_turn_ended_record_k`), let go on any other end or a failed stop.
 pub struct ClearAfter {
   pub turn : String
   pub say : Bool

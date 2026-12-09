@@ -232,8 +232,9 @@ fn clear_session_at(
     Ok(None) => return Err((404,"unknown session " + key))
     Err(e) => return Err((500,e.message))
   }
-  if owner.rooms.held(key) || has_auth_recheck_waiter(owner, key) { return Err((409,busy)) }
+  if owner.rooms.held(key) || has_auth_recheck_waiter(owner, key) || owner.suspending.contains(key) { return Err((409,busy)) }
   let left = text_column(row,"runtime_session_id")
+  if left == "" { return Err((409,empty)) }
   match owner.active.get(key) {
     Some(run) => {
       if !turn_waits(db,key,run.turn) { return Err((409,busy)) }
@@ -248,7 +249,6 @@ fn clear_session_at(
     }
     None => ()
   }
-  if left == "" { return Err((409,empty)) }
   clear_now_at(db,owner,key,left,read_back,said,empty,now_ms)
 }
 

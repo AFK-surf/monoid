@@ -1,9 +1,10 @@
-// A person's clear while a turn said it waits but went on (`called_k` `clear`, `clear_after_turn`): the turn is
+// A person's clear while a turn said it waits but went on (`called_k` `clear`, `on_turn_ended_record_k`): the turn is
 // stopped as by `stop` and the context cleared once that same turn ends; a turn at work is still refused as busy, and
 // a clear kept for another turn, or one whose stop failed, is let go.
 
 import "base_codec"
 import "sessions_core"
+import "sql_db"
 
 struct CwScript {
   s : NodeScript
@@ -180,4 +181,65 @@ test "clear while waiting: a clear kept for another turn or a failed stop is let
   assert_run(!is_some(a.turn), "the turn ended")
   assert_run(!is_some(a.clear_after), "the clear kept for another turn is let go")
   assert_run(!c.s.has_rpc("store.setRuntimeSessionId"), "and nothing cleared")
+}
+
+test "clear while waiting: a session with no context is refused as empty and its turn goes on" {
+  let (c, a) = cw_running("{\"kind\":\"waiting\",\"seconds\":600}")
+  c.known = false
+  let r = cw_clear(c)
+  assert_run(sessions_core::text_of(r, "value") == "station.context.empty", "empty: " + base_codec::json_stringify(r))
+  assert_run(!c.s.has_rpc("agent.abort") && !is_some(a.clear_after) && is_some(a.turn), "nothing stopped or kept")
+}
+
+fn cw_first(s : NodeScript, from : Int, f : String) -> Int {
+  for i in from..<s.rpcs.length() {
+    let (_, name, _) = s.rpcs[i]
+    if name == f {
+      return i
+    }
+  }
+  -1
+}
+
+test "clear while waiting: the context is cleared before a message waiting for it starts the next turn" {
+  let (c, a) = cw_running("{\"kind\":\"waiting\",\"seconds\":600}")
+  let _ = cw_clear(c)
+  // (a message came while the turn waited: as it ends, the next turn would start in the old context)
+  c.pending_left = true
+  a.stale = true
+  let from = c.s.rpcs.length()
+  cw_end(c)
+  let cleared = cw_first(c.s, from, "store.setRuntimeSessionId")
+  let opened = cw_first(c.s, from, "node.open")
+  assert_run(cleared >= 0, "the context cleared")
+  assert_run(opened > cleared, "the next turn opened after the clear, in a new context: " + cleared.to_string() + " " + opened.to_string())
+  assert_run(!is_some(a.clear_after), "nothing kept")
+}
+
+test "clear while waiting: a turn's state said is told as its session's change" {
+  let mem = sessions_core::MemHostTransport::new()
+  let host = sessions_core::SessionHost::for_test(mem)
+  let gen = sessions_core::HubGen::new(host, 0)
+  let actors = Actors::new_with_store_provider(host, gen, "/", ActorRunHandlers::real(), no_store_db)
+  let sdb = StoreDb::{
+    all: fn(_sql : String, _params : Array[base_codec::Json]) -> Result[Array[Map[String, base_codec::Json]], sql_db::SqlError] {
+      let row : Map[String, base_codec::Json] = Map::new()
+      row.set("session_key", sessions_core::jstr("s1"))
+      Ok([row])
+    },
+    run: fn(_sql : String, _params : Array[base_codec::Json]) -> Result[Int, sql_db::SqlError] { Ok(1) },
+    tx_err: fn(_b : (StoreDb) -> Result[base_codec::Json, sql_db::SqlError]) -> Result[base_codec::Json, sql_db::SqlError] {
+      Err(sql_db::sql_error(1, "no tx"))
+    },
+  }
+  let r = actors.current.local_store_with_db(sdb, "declareTurn", [sessions_core::jstr("turn-1"), sessions_core::jstr("waiting"), sessions_core::jint(600)])
+  assert_run(r is Ok(Some(_)), "declared")
+  let mut told = false
+  for i in 0..<mem.stdout_lines.length() {
+    let line = mem.stdout_lines[i]
+    if line.contains("\"changes\"") && line.contains("\"session\"") && line.contains("\"s1\"") {
+      told = true
+    }
+  }
+  assert_run(told, "the session is told changed")
 }

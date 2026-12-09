@@ -164,3 +164,44 @@ test "a turn's end keeps a clear only for that same turn ending stopped" {
   let _ = actor_handle_ended_with(None, None, engine, db, owner, "s-c", "t-2", None, dir, 260L, 260L, on_stopping=on_stopping)
   debug_assert(settled == 2 && owner.clearing.contains("s-c"), "the stopped turn's own clear stays for its settling")
 }
+
+test "a clear asked while a turn waits with no context, or while the turn is being suspended, stops nothing" {
+  let dir = scratch("context-clear-empty")
+  let (_engine, db) = clear_engine(dir)
+  let owner = wt_test_owner(dir)
+  let key = "chat:c1"
+  debug_assert(db.run("UPDATE sessions SET runtime_session_id=NULL WHERE key=?1", [base_codec::json_str(key)]).is_ok(), "no context")
+  debug_assert(db.run("INSERT INTO turns(id,session_key,kind,started_at,declared,wait_seconds) VALUES('t-wait',?1,'input',100,'waiting',600)", [base_codec::json_str(key)]).is_ok(), "waiting turn")
+  owner.active.set(key, waiting_run("t-wait", host_runtime::CancelToken::new()))
+  let mut stops = 0
+  let stop = fn() -> Result[Unit, (Int, String)] {
+    stops += 1
+    Ok(())
+  }
+  let empty = clear_session_at(db, owner, key, false, 200L, "busy", "empty", "cleared", stop)
+  debug_assert(match empty { Err((code, e)) => code == 409 && e == "empty"; Ok(_) => false }, "refused as empty")
+  debug_assert(stops == 0 && !owner.clearing.contains(key), "nothing stopped or kept")
+  debug_assert(db.run("UPDATE sessions SET runtime_session_id='rs-1' WHERE key=?1", [base_codec::json_str(key)]).is_ok(), "a context")
+  owner.suspending.set(key, "t-wait")
+  let busy = clear_session_at(db, owner, key, false, 200L, "busy", "empty", "cleared", stop)
+  debug_assert(match busy { Err((code, e)) => code == 409 && e == "busy"; Ok(_) => false }, "refused as busy while suspended")
+  debug_assert(stops == 0 && !owner.clearing.contains(key), "nothing stopped or kept")
+}
+
+test "a turn's state written is told as its session's change" {
+  let dir = scratch("context-state-told")
+  let (_engine, db) = clear_engine(dir)
+  let told : Array[String] = []
+  let owner = wt_test_owner(dir, told=Some(fn(rows : Array[base_codec::Json]) -> Unit {
+    for i in 0..<rows.length() { told.push(base_codec::json_stringify(rows[i])) }
+  }))
+  let key = "chat:c1"
+  debug_assert(db.run("INSERT INTO turns(id,session_key,kind,started_at,declared,wait_seconds) VALUES('t-wait',?1,'input',100,'waiting',600)", [base_codec::json_str(key)]).is_ok(), "waiting turn")
+  owner.active.set(key, waiting_run("t-wait", host_runtime::CancelToken::new()))
+  apply_state_write_post_commit(owner, key, "t-wait", "waiting", 600L, false, 100L, false, false, db=Some(db))
+  let mut seen = false
+  for i in 0..<told.length() {
+    if told[i] == "{\"type\":\"session\",\"key\":\"chat:c1\"}" { seen = true }
+  }
+  debug_assert(seen, "the session is told changed: " + told.length().to_string())
+}

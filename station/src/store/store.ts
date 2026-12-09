@@ -5676,8 +5676,13 @@ export class Store {
 
   /// What a running turn says it ends in (`declared`, `waitSeconds` as `endTurn` takes them), on record as it is said: a
   /// station that dies before the turn ends (killed while handing over) leaves it for the next one to end the turn in.
+  /// Its session is told changed: what clients offer (clearing the context of a turn that waits) goes by it.
   declareTurn(id: string, declared: string | null, waitSeconds: number | null): void {
-    this.#run("UPDATE turns SET declared = ?, wait_seconds = ? WHERE id = ? AND ended_at IS NULL", declared, waitSeconds, id);
+    this.#with((changes) => {
+      const turn = this.#one("SELECT session_key FROM turns WHERE id = ? AND ended_at IS NULL", id);
+      this.#run("UPDATE turns SET declared = ?, wait_seconds = ? WHERE id = ? AND ended_at IS NULL", declared, waitSeconds, id);
+      if (turn !== undefined) changes.push({ type: "session", key: turn.session_key });
+    });
   }
 
   /// Ends a turn; `waitSeconds` is how long a turn ending as waiting waits at most. One that ends needing a person about

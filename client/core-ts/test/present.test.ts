@@ -430,6 +430,8 @@ test("a_sessions_context_is_cleared_by_hand_while_a_turn_that_said_it_waits_has_
   // The station stops that turn first, then clears: compacting still waits for the turn to end.
   assert.deepEqual(can({ process: "running", running: true, runtimeSessionId: "r1", contextActions: both, lastTurn: waits }), [false, true]);
   assert.deepEqual(can({ process: "running", running: true, runtimeSessionId: "r1", contextActions: ["clear"], lastTurn: waits }), [false, true]);
+  // A turn whose end is not said yet is not ended either.
+  assert.deepEqual(can({ process: "running", running: true, runtimeSessionId: "r1", contextActions: ["clear"], lastTurn: { declared: "waiting" } }), [false, true]);
   // A turn at work saying nothing, or that said another state, is busy; so is one with no context, or a station that cannot.
   assert.deepEqual(can({ process: "running", running: true, runtimeSessionId: "r1", contextActions: both, lastTurn: { ...waits, declared: null } }), [false, false]);
   assert.deepEqual(can({ process: "running", running: true, runtimeSessionId: "r1", contextActions: both, lastTurn: { ...waits, declared: "final" } }), [false, false]);

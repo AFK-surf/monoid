@@ -35,6 +35,8 @@ fn apply_state_write_post_commit(
   if !active_matches {
     return
   }
+  // (its last turn says something else now: what clients offer goes by it, store.ts `declareTurn`)
+  told_session(owner, key)
   if kind == "waiting" {
     match owner.active.get(key) {
       Some(run) => {

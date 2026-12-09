@@ -475,12 +475,22 @@ pub fn ActorsGen::local_store_with_db(
   }
 
   if f == "declareTurn" {
-    match (sdb.run)(
+    let changed = match (sdb.run)(
       "UPDATE turns SET declared = ?, wait_seconds = ? WHERE id = ? AND ended_at IS NULL",
       [arg_at(args, 1), arg_at(args, 2), arg_at(args, 0)],
     ) {
-      Ok(_) => ()
+      Ok(n) => n
       Err(e) => return Err(e)
+    }
+    // (its session's last turn changed what it says, as store.ts `declareTurn` tells: what clients offer goes by it)
+    if changed > 0 {
+      let rows = match (sdb.all)("SELECT session_key FROM turns WHERE id = ?", [arg_at(args, 0)]) {
+        Ok(r) => r
+        Err(e) => return Err(e)
+      }
+      if rows.length() > 0 {
+        self.changed_store([session_changed(str_val(col(rows[0], "session_key")))])
+      }
     }
     return Ok(Some(base_codec::json_null()))
   }

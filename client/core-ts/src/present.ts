@@ -853,7 +853,7 @@ export function session(s: J): J {
   // and clears once it ends.
   const turn = get(s, "lastTurn");
   const waitingOpen =
-    strOf("runtimeSessionId") !== null && isObject(turn) && turn.endedAt === null && str(turn.declared) === "waiting";
+    strOf("runtimeSessionId") !== null && isObject(turn) && turn.endedAt == null && str(turn.declared) === "waiting";
   return {
     ...o,
     statusText: text,

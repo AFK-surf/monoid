@@ -1399,6 +1399,21 @@ test("an options card is kept as options too, and a choice that closes it ends t
   h.stop();
 });
 
+test("a running turn's state said is told as its session's change, what clients offer going by it", () => {
+  const store = memory();
+  session(store, "a");
+  const thread = store.openThread("chat", "CHAT", "1.1", null, null);
+  store.joinThread(thread.id, "a", "chat");
+  store.startTurnFor("t1", "a", "input", { profile: "cc", person: "local", thread: thread.id });
+  const told = heard(store);
+  store.declareTurn("t1", "waiting", 600);
+  store.declareTurn("t1", null, null);
+  store.declareTurn("gone", "waiting", 600);
+  told.stop();
+  assert.deepEqual(told.changes.filter((c) => c.type === "session").map((c) => c.key), ["a", "a"]);
+  assert.equal(store.lastTurn("a")!.declared, null);
+});
+
 test("a card closes while the agent that asked is still in its turn, and that turn ends final", () => {
   const store = memory();
   session(store, "a");
