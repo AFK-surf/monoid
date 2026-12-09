@@ -300,9 +300,9 @@ test("a message kept with no workspace is answered again to a joined workspace's
 });
 
 /// A station of workspace w1 with one Claude account, ready, and its member door opened by an owner.
-async function oneStation(recording = false, agy = false, subscription = false) {
+async function oneStation(recording = false, agy = false, subscription = false, extra = false) {
   const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();
-  const a = stationDir({ language: "en", profiles: [{ id: "p", name: "p", runtime: agy ? "agy" : "claude", home: "homes/p", access: agy || subscription ? { kind: "subscription" } : { kind: "anthropic-api", key: "sk-ant-fixture-key" }, models: [agy ? "gemini-4-neon" : "claude-opus-5-5"] }] });
+  const a = stationDir({ language: "en", profiles: [{ id: "p", name: "p", runtime: agy ? "agy" : "claude", home: "homes/p", access: agy || subscription ? { kind: "subscription" } : { kind: "anthropic-api", key: "sk-ant-fixture-key" }, models: [agy ? "gemini-4-neon" : "claude-opus-5-5"] }, ...(extra ? [{ id: "other", name: "other", runtime: "claude", home: "homes/other", access: { kind: "subscription" }, models: ["claude-sonnet-4-6"] }] : [])] });
   const membership = { workspace: "w1", workspace_name: "Home", name: "a", peers: [{ id: a.id, name: "a", ips: [] }], grant_keys: grantKeys };
   const p = await plane(() => ({ ...membership, workspaces: [] }));
   mkdirSync(join(a.data, "mesh"), { recursive: true });
@@ -442,6 +442,32 @@ test("a new chat on a model its account's check found is made while its allowanc
     const after = await create("quota-after");
     assert.equal(after.status, 200, after.text);
     assert.equal(db.prepare("SELECT model FROM sessions WHERE key = ?").get(after.json.key)?.model, discovered);
+  } finally {
+    db.close();
+    await ep.close();
+  }
+});
+
+test("a new chat goes to the subscription running its model while its allowance cannot be read, never to a failed account", { skip, timeout: 60000 }, async () => {
+  const { a, conn, ep } = await oneStation(false, false, true, true);
+  const db = new DatabaseSync(join(a.data, "stillfail.db"), { timeout: 5000 });
+  const checkedAt = Date.now();
+  const model = "claude-sonnet-4-6";
+  try {
+    const put = db.prepare("INSERT OR REPLACE INTO profile_status (profile, check_json, checked_at) VALUES (?, ?, ?)");
+    put.run("other", JSON.stringify({ state: "failed", detail: "sign-in failed", models: null, checkedAt }), checkedAt);
+    put.run("p", JSON.stringify({ state: "ok", models: ["claude-opus-5-5", model], detail: "verified", checkedAt }), checkedAt);
+    const create = async (clientKey: string) => {
+      const made = await ask(conn, "POST", "/sessions", {}, { runtime: "claude", model, clientKey });
+      assert.equal(made.status, 200, made.text);
+      return db.prepare("SELECT profile, model FROM sessions WHERE key = ?").get(made.json.key);
+    };
+    const before = await create("mixed-before");
+    const quota = { state: "unavailable", windows: [], detail: "quota lookup timed out", checkedAt };
+    db.prepare("UPDATE profile_status SET quota_json = ?, quota_at = ? WHERE profile = 'p'").run(JSON.stringify(quota), checkedAt);
+    const after = await create("mixed-after");
+    assert.equal(before?.profile, "p");
+    assert.equal(after?.profile, "p");
   } finally {
     db.close();
     await ep.close();

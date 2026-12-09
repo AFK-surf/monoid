@@ -423,17 +423,20 @@ fn open_local(w : World, db : sql_db::Db, owner : TurnOwner, body : String, crea
     Ok(p) => p
     // (an account out of quota is none a placement counts on, and its first turn would move to another)
     Err(e) if admit.is_some() => return if want_uf { said_coded(words_lazy(), 400, "station.speed.ultrafast_unavailable") } else { said(400,e) }
-    // (none healthy: as `pool.ts` `pickProfile` makes it, still one that runs its model (`failed_too`: asked strictly),
-    // a check of it failed or not, so the chat is made and its first turn says why: never no chat for an account that
-    // only failed a check)
-    Err(_) => match select_profile_with_config(Some(w),db,owner,cfg,home_ws,now_ms,mode,req.model,ws,wanted,[],false,allow_unhealthy_fallback=true,require_ultrafast=want_uf,failed_too=true) {
+    Err(_) => match select_profile_with_config(Some(w),db,owner,cfg,home_ws,now_ms,mode,req.model,ws,wanted,[],false,allow_unhealthy_fallback=true,require_ultrafast=want_uf) {
       Ok(p) => p
-      Err(e) => match workspace_profile_refusal_code(cfg, owner.data, mode, wanted, ws, home_ws) {
-        Some((key, args)) => return said_coded(words_lazy(), 400, key, args=args)
-        None => if want_uf {
-          return said_coded(words_lazy(), 400, "station.speed.ultrafast_unavailable")
-        } else {
-          return said(400,e)
+      // (none for either: as `pool.ts` `pickProfile` makes it, still one that runs its model (asked strictly), a check
+      // of it failed or its allowance blocked, so the chat is made and its first turn says why. A tier of its own,
+      // asked only where the two before gave none: what they would take is never taken from them)
+      Err(_) => match select_profile_with_config(Some(w),db,owner,cfg,home_ws,now_ms,mode,req.model,ws,wanted,[],false,allow_unhealthy_fallback=true,require_ultrafast=want_uf,failed_too=true) {
+        Ok(p) => p
+        Err(e) => match workspace_profile_refusal_code(cfg, owner.data, mode, wanted, ws, home_ws) {
+          Some((key, args)) => return said_coded(words_lazy(), 400, key, args=args)
+          None => if want_uf {
+            return said_coded(words_lazy(), 400, "station.speed.ultrafast_unavailable")
+          } else {
+            return said(400,e)
+          }
         }
       }
     }
