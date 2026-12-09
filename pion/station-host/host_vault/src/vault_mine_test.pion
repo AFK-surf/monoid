@@ -72,7 +72,9 @@ fn vm_world(tag : String) -> VmWorld {
   vm_ok(db.exec("CREATE TABLE thread_sessions (thread INTEGER, session TEXT)"), "thread_sessions")
   vm_ok(db.exec("CREATE TABLE entries (thread INTEGER, n INTEGER, kind TEXT, author_kind TEXT, author TEXT, text TEXT, card TEXT, at INTEGER)"), "entries")
   vm_ok(db.exec("CREATE TABLE letters (thread INTEGER, n INTEGER, author_kind TEXT, author TEXT)"), "letters")
-  vm_ok(db.exec("CREATE TABLE opened_chats (child_station TEXT NOT NULL, child TEXT NOT NULL, parent_station TEXT NOT NULL, parent TEXT NOT NULL, key TEXT, led INTEGER, PRIMARY KEY (child_station, child))"), "opened_chats")
+  vm_ok(db.exec("CREATE TABLE opened_chats (child_station TEXT NOT NULL, child TEXT NOT NULL, parent_station TEXT NOT NULL, parent TEXT NOT NULL, key TEXT, led INTEGER, state TEXT, PRIMARY KEY (child_station, child))"), "opened_chats")
+  vm_ok(db.exec("CREATE INDEX opened_chats_by_key ON opened_chats (parent_station, parent, key, child_station)"), "opened_chats_by_key")
+  vm_ok(db.exec("CREATE TABLE imported_sessions (session TEXT PRIMARY KEY) WITHOUT ROWID"), "imported_sessions")
   vm_ok(station_store::install_agent_writers(db), "agent_writers")
   vm_ok(ensure_vault_use_index_schema(db), "schema")
   match station_vault::VaultStore::new(db) { Ok(_) => (); Err(e) => panic("vault store: " + e) }
@@ -714,4 +716,74 @@ test "parity(vault-mine): the agents' writers of an older store, copied in steps
   let _ = vm_ok(db.run("UPDATE letters SET thread=2", []), "moved")
   debug_assert(station_store::agent_writers_of(db, "s", 9) == Some(["a1", "b2"]), "kept")
   db.close()
+}
+
+test "parity(vault-mine): a chat ever put in here by a hand-over, even one back where it began, is not its owner's own" {
+  let w = vm_world("vault_mine_imported")
+  let _ = vm_approved(w)
+  vm_open(w, "back-home", "alice@x.com", ["alice@x.com"])
+  // (its row says none of where it came from, as a hand-back to where it began writes it)
+  let _ = vm_ok(w.db.run("INSERT INTO imported_sessions(session) VALUES('back-home')", []), "imported")
+  debug_assert(vm_asked(w, "back-home", "GitHub").reply.starts_with("Asked for"), "put in here: a card")
+  vm_close(w)
+}
+
+test "parity(vault-mine): a chat told of once and handed to a person since still counts; one never told of does not" {
+  let w = vm_world("vault_mine_told")
+  let _ = vm_approved(w)
+  vm_open(w, "was-told", "alice@x.com", ["alice@x.com"])
+  vm_open(w, "kid-told", "alice@x.com", ["alice@x.com", "bob@x.com"])
+  let _ = vm_ok(w.db.run("INSERT INTO opened_chats(child_station,child,parent_station,parent,key,led,state) VALUES('','kid-told','','was-told','k1',0,'all_done')", []), "told then handed")
+  debug_assert(vm_asked(w, "was-told", "GitHub").reply.starts_with("Asked for"), "told of a chat bob wrote in")
+  vm_open(w, "opened-for", "alice@x.com", ["alice@x.com"])
+  vm_open(w, "kid-not", "alice@x.com", ["alice@x.com", "bob@x.com"])
+  let _ = vm_ok(w.db.run("INSERT INTO opened_chats(child_station,child,parent_station,parent,key,led,state) VALUES('','kid-not','','opened-for','k2',0,NULL)", []), "never told")
+  let r = vm_asked(w, "opened-for", "GitHub")
+  debug_assert(r.reply.starts_with("Granted at once"), "never told of it: " + r.reply)
+  // More chats opened than MINE_OPENED_MOST, whatever they are: not read for them, not hers.
+  vm_open(w, "opens-many", "alice@x.com", ["alice@x.com"])
+  for i in 0..<33 {
+    let _ = vm_ok(w.db.run("INSERT INTO opened_chats(child_station,child,parent_station,parent,key,led) VALUES('',?1,'','opens-many',?1,0)", [text("m" + i.to_string())]), "many")
+  }
+  debug_assert(vm_asked(w, "opens-many", "GitHub").reply.starts_with("Asked for"), "too many opened")
+  let plan = vm_ok(w.db.all("EXPLAIN QUERY PLAN " + LED_CHILDREN, [text("p"), base_codec::json_int(33)]), "plan")
+  let mut detail = ""
+  for p in plan { detail = detail + row_text(p, "detail") + "\n" }
+  debug_assert(detail.contains("opened_chats_by_key") && !detail.contains("TEMP B-TREE"), detail)
+  vm_close(w)
+}
+
+test "parity(vault-mine): a dense graph of chats writing to one another is looked at each once, at most MINE_VISITS_MOST" {
+  let w = vm_world("vault_mine_dense")
+  // The top chat and 3 layers of 5 below it, each written in by every agent of the next layer: 5^3 paths, 16 chats.
+  vm_open(w, "top", "alice@x.com", ["alice@x.com"])
+  for l in 1..<4 {
+    for i in 0..<5 { vm_open(w, "l" + l.to_string() + "c" + i.to_string(), "alice@x.com", ["alice@x.com"]) }
+  }
+  let writes = fn(chat : String, layer : Int) {
+    for i in 0..<5 { vm_wrote(w, chat, "agent", "l" + layer.to_string() + "c" + i.to_string()) }
+  }
+  writes("top", 1)
+  for l in 1..<3 {
+    for i in 0..<5 { writes("l" + l.to_string() + "c" + i.to_string(), l + 1) }
+  }
+  let walk = MineWalk::{ found: Map::new(), visits: 0 }
+  debug_assert(own_chat_walk(w.db, "top", "alice@x.com", [], walk), "all hers, within reach")
+  debug_assert(walk.visits <= 16, "each once: " + walk.visits.to_string())
+  // More chats in reach than MINE_VISITS_MOST: not hers.
+  vm_open(w, "root", "alice@x.com", ["alice@x.com"])
+  for i in 0..<8 {
+    let a = "a" + i.to_string()
+    vm_open(w, a, "alice@x.com", ["alice@x.com"])
+    vm_wrote(w, "root", "agent", a)
+    for j in 0..<8 {
+      let b = a + "b" + j.to_string()
+      vm_open(w, b, "alice@x.com", ["alice@x.com"])
+      vm_wrote(w, a, "agent", b)
+    }
+  }
+  let wide = MineWalk::{ found: Map::new(), visits: 0 }
+  debug_assert(!own_chat_walk(w.db, "root", "alice@x.com", [], wide), "too many to look at: not hers")
+  debug_assert(wide.visits <= MINE_VISITS_MOST + 1, "stopped at the cap: " + wide.visits.to_string())
+  vm_close(w)
 }

@@ -2495,15 +2495,18 @@ export class Store {
     return agentWriters(this.db, session, most);
   }
 
-  /// Whether session `key` came here from another station (`came_from`) or began on one (`began_on`): a chat moved.
+  /// Whether session `key` came here from another station (`came_from`), began on one (`began_on`) or was ever put in
+  /// here by a hand-over or move (`imported_sessions`, which nothing clears): a chat moved.
   movedHere(key: string): boolean {
-    return this.#one("SELECT 1 AS moved FROM sessions WHERE key = ? AND (COALESCE(came_from, '') <> '' OR COALESCE(began_on, '') <> '')", key) !== undefined;
+    return this.#one("SELECT 1 AS moved FROM sessions WHERE key = ? AND (COALESCE(came_from, '') <> '' OR COALESCE(began_on, '') <> '')", key) !== undefined
+      || this.#one("SELECT 1 AS moved FROM imported_sessions WHERE session = ?", key) !== undefined;
   }
 
-  /// The chats session `parent` of this station opened and is told of as they end their turns (led, or from before
-  /// `led`), each with its station ('' this one); `most` of them at most.
-  ledChildren(parent: string, most: number): { childStation: string; child: string }[] {
-    return (this.#all(LED_CHILDREN, parent, most) as { child_station: string; child: string }[]).map((r) => ({ childStation: r.child_station, child: r.child }));
+  /// The chats session `parent` of this station opened, each with its station ('' this one) and whether `parent` is told
+  /// of it as it ends its turns or ever was (`heard`, rows.ts LED_CHILDREN); `most` of them at most.
+  ledChildren(parent: string, most: number): { childStation: string; child: string; heard: boolean }[] {
+    return (this.#all(LED_CHILDREN, parent, most) as { child_station: string; child: string; heard: number }[])
+      .map((r) => ({ childStation: r.child_station, child: r.child, heard: Number(r.heard) === 1 }));
   }
 
   /// Says the station the opener of session `child` of this station is on ('' this one): it was handed there since.

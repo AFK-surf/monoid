@@ -414,6 +414,8 @@ export function importRows(db: DatabaseSync, ctx: ImportCtx, table: ChatTable, r
           const cols = Object.keys(r).filter((c) => have.has(c) && c !== "key");
           db.prepare(`UPDATE sessions SET ${cols.map((c) => `${c} = ?`).join(", ")} WHERE key = ?`).run(...cols.map((c) => r[c] as SQLInputValue), r.key as string);
         }
+        // (marked put in here, whatever the packet said of where it began: schema.ts imported_sessions)
+        db.prepare("INSERT OR IGNORE INTO imported_sessions (session) VALUES (?)").run(String(r.key));
         if (!ctx.made.sessions.some((s) => s.key === r.key)) ctx.made.sessions.push({ key: String(r.key), before: before ?? null });
         ctx.counts.sessions++;
         touched.sessions.add(String(r.key));

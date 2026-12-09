@@ -311,9 +311,14 @@ export class Keeper {
   prepareAcceptCross(lock: LockState, entry: CrossListing, request: Request, grant: Grant, expectedSub: string): string | (() => string | null) {
     const g = grant as any;
     if (g === null || typeof g !== "object" || g.v !== 1) return "a grant is {v: 1, …}";
-    // (approved for all its owner's chats: shared from the revocations there are before its item is read on, so one
-    // written meanwhile ends it; none where they cannot be read)
-    const rev = g.mine === true ? (this.#d.mineRev?.() ?? null) : null;
+    // (never for all its owner's chats across workspaces: refused here, as the Pion station does (host_vault locked.pion
+    // `mine_refused` with no vault owner), not taken and stripped later)
+    if (g.mine !== undefined && g.mine !== true) return "mine is true or absent";
+    if (g.mine === true) {
+      return request.mine !== true
+        ? "this request was not offered for all your chats; approve it for this chat"
+        : "only the vault's owner approves for all their chats";
+    }
     if (request.status !== "pending") return `the request is ${request.status}`;
     if (request.cross === undefined) return "not a cross-workspace request";
     if (g.ws !== request.ws || g.request !== request.id || g.vault !== request.vault || g.item !== request.item || g.mode !== request.mode) return "the grant is not for this request as asked";
@@ -352,7 +357,7 @@ export class Keeper {
       if (this.#boxes.get(request.id) !== box) return "this station no longer holds the request's box (it restarted): ask again";
       if (checked.exp <= this.#now()) return "the grant's expiry is out of range for its scope";
       this.#boxes.delete(request.id);
-      this.#hold({ request: { ...request, status: "granted" }, grant: checked, secret, uses: 0, signer, ...(rev !== null ? { mineRev: rev } : {}) });
+      this.#hold({ request: { ...request, status: "granted" }, grant: checked, secret, uses: 0, signer });
       return null;
     };
   }

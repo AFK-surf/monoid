@@ -655,6 +655,13 @@ CREATE TABLE IF NOT EXISTS handed_over (
   there INTEGER,
   at INTEGER NOT NULL
 );
+-- The chats put in here from another station by a hand-over or a move (store/handover.ts importRows), each once and
+-- never taken out: unlike came_from and began_on, which a chat handed back where it began clears, nothing a hand-over
+-- brings changes it. A chat here is its owner's own for a grant approved for all their chats only where it is not here
+-- (vault/mine.ts).
+CREATE TABLE IF NOT EXISTS imported_sessions (
+  session TEXT PRIMARY KEY
+) WITHOUT ROWID;
 -- What a chat being handed here has put in so far (the ctx of replica/handover.ts In), written in the same transaction as
 -- each page of its rows: a stop between a page and the hand-over's own file leaves nothing a drop does not take out.
 -- Gone once it is shown or dropped.

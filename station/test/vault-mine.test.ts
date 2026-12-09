@@ -66,7 +66,7 @@ type World = ReturnType<typeof world>;
 
 /// Who started each chat and who wrote in it; archived or not; the session that opened it (`station`: another station's,
 /// at whose asking it was made here); the other sessions whose agents wrote in it (letters, posts).
-type Chat = { starter: string; people: string[]; archived?: boolean; opener?: { station?: string; parent: string }; agents?: string[] | null; moved?: boolean; children?: { station?: string; child: string }[] };
+type Chat = { starter: string; people: string[]; archived?: boolean; opener?: { station?: string; parent: string }; agents?: string[] | null; moved?: boolean; children?: { station?: string; child: string; heard?: boolean }[] };
 
 /// A station's vault with chats of its own: each chat its own thread in the still.fail app, what is said in it kept.
 function station(w: World, o: { lock?: boolean } = {}) {
@@ -90,7 +90,7 @@ function station(w: World, o: { lock?: boolean } = {}) {
     },
     agentAuthors: (k: string, most: number) => { const a = chats.get(k)?.agents; return a === null ? null : (a ?? []).slice(0, most); },
     movedHere: (k: string) => chats.get(k)?.moved === true,
-    ledChildren: (k: string, most: number) => (chats.get(k)?.children ?? []).slice(0, most).map((c) => ({ childStation: c.station ?? "", child: c.child })),
+    ledChildren: (k: string, most: number) => (chats.get(k)?.children ?? []).slice(0, most).map((c) => ({ childStation: c.station ?? "", child: c.child, heard: c.heard ?? true })),
     latestThread: (k: string) => (chats.has(k) ? threadOf(k) : null),
     sessionThreadById: (k: string) => threadOf(k),
     withdrawCard: () => true,
@@ -588,6 +588,12 @@ test("a chat moved here from another station, or one leading a chat elsewhere or
     assert.match(await ask("leads-far", { children: [{ station: "st-other", child: "theirs" }] }), /^Asked for/, "leads a chat on another station");
     s.open("kid", { starter: "alice@x.com", people: ["alice@x.com", "bob@x.com"], opener: { parent: "leads-shared" } });
     assert.match(await ask("leads-shared", { children: [{ child: "kid" }] }), /^Asked for/, "leads a chat bob wrote in");
+    // One told of once and handed to a person since (led 0, `state` written): still heard from; one opened for a person
+    // and never told of: no matter who writes in it.
+    s.open("kid-told", { starter: "alice@x.com", people: ["alice@x.com", "bob@x.com"], opener: { parent: "was-told" } });
+    assert.match(await ask("was-told", { children: [{ child: "kid-told", heard: true }] }), /^Asked for/, "told of a chat bob wrote in");
+    s.open("kid-not", { starter: "alice@x.com", people: ["alice@x.com", "bob@x.com"] });
+    assert.match(await ask("opened-for", { children: [{ child: "kid-not", heard: false }] }), /^Granted at once/, "never told of it");
     s.open("kid2", { starter: "alice@x.com", people: [], opener: { parent: "leads-own" } });
     assert.match(await ask("leads-own", { children: [{ child: "kid2" }] }), /^Granted at once/, "leads her own sub-chat");
     // Moved or bob writing in the led chat after reuse: ended.

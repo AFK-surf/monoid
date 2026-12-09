@@ -940,6 +940,8 @@ fn import_session_row(
     Some(ps) => copy.set("profiles", base_codec::json_str(remap_profiles_json(ps, next.profiles)))
     None => ()
   }
+  // (marked put in here, whatever the packet said of where it began: schema.ts imported_sessions; never cleared)
+  let _ = db.run("INSERT OR IGNORE INTO imported_sessions (session) VALUES (?1)", [base_codec::json_str(key)])?
   let before = db.first("SELECT * FROM sessions WHERE key = ?1", [base_codec::json_str(key)])?
   record_session_before(next, key, before)
   match before {
