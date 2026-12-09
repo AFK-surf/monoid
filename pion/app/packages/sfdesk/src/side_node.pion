@@ -235,8 +235,8 @@ fn lists_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer, at
     under: fn() {
       band_at(true).brand
     },
-    // (over the foot's band where it shows: their last row clear of it, their bar too, lists_foot_h)
-    foot: fn() { lists_foot_h(src, workspace) },
+    // (over the foot's band where it shows, plus any bottom system-bar inset inside a full-height sidebar)
+    foot: fn() { lists_foot_h(src, workspace) + side_foot_inset(at().bar) },
     // (on the tape the block's, a step darker behind the panel in use: tape_side_ground; on the translucent peeking
     // glass drawer, the drawer's effective surface tone so grouped sticky headings, caps and avatar rings never paint
     // opaque warm-beige `p.bg` over glass)
@@ -280,7 +280,7 @@ fn lists_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer, at
       // (已归档, all of its lane, as a list is: under all of the band (band_h: its top row's room too, as the old lane
       // had it, its search field where it stood beside a folded sidebar's way), over the foot's band, of the workspace
       // in view as it changes)
-      archive_pane_node(p, src, fn() { collections::opt_map(workspace(), fn(w) { w.id }).unwrap_or("") }, fn() { full_top(false, true) }, fn() { lists_foot_h(src, workspace) }, list_at, tips, fn() { 0 })
+      archive_pane_node(p, src, fn() { collections::opt_map(workspace(), fn(w) { w.id }).unwrap_or("") }, fn() { full_top(false, true) }, fn() { lists_foot_h(src, workspace) + side_foot_inset(at().bar) }, list_at, tips, fn() { 0 })
     }],
     shown: mode,
     at: list_at,
@@ -749,7 +749,7 @@ fn remote_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer, a
       }
     }), loc="src/sfdesk/side_node.pion@stillfail")
     |> ignore
-    sfpages::remote_list_node(list, src, ws, list_at, tips, top=remote_top, foot=fn() { 0.0 }, on_pick=show_page)
+    sfpages::remote_list_node(list, src, ws, list_at, tips, top=remote_top, foot=fn() { side_foot_inset(at().bar) }, on_pick=show_page)
   }, loc="src/sfdesk/side_node.pion@stillfail")
   |> ignore
   s.box(fn(o) {
