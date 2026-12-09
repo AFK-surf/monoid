@@ -3440,7 +3440,7 @@ export class Data {
   }
 
   /// Whether a query reads what a session said in Slack now (a chat's page, views.ts `#sentElsewhere`): its transcript
-  /// is then brought whole, down to its first entry (channel-kinds.ts `whole`).
+  /// is then gone back in, a page each time it is brought, down to its first entry (channel-kinds.ts `whole`).
   slackSaidRead(station: string, id: string): boolean {
     return this.#queryReads.has(`$ss\u0000${station}\u0000${id}`);
   }

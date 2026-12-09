@@ -36,9 +36,6 @@ export type Kind = {
   /// Whether all of it is brought onto the device and kept so (how far it goes is known, and it is read when behind);
   /// else its latest page is, and what is before as asked.
   readonly whole: boolean;
-  /// Of one not brought whole: whether it is kept whole from the lowest item held up to how far it goes (read when
-  /// behind there: what came after what is held, a hole a stream left), what is before that still as asked.
-  readonly holes?: boolean;
   /// The task that reads a channel, as its station's lane names it (what a UI makes urgent goes by this name).
   task(id: string): string;
   /// A read as the station takes it, and what its answer holds: the items by number, and how far the channel goes
@@ -67,10 +64,8 @@ export type Held = {
   raise(channel: Channel, n: number): void;
   /// A changed revision invalidates replies to reads issued before a skipped rewrite.
   revision?(channel: Channel): number;
-  /// Of a kind kept whole from its lowest item held (`Kind.holes`): whether this one is, as its station can say how far
-  /// it goes and gives what a read asks in brief (one from before does neither: its latest page alone). None: it is.
-  holes?(channel: Channel): boolean;
-  /// Of those: whether this one is brought whole for now, down to its first item (its history shown).
+  /// Of one not brought whole: whether what is before its latest page is gone back to now, a page each time it is
+  /// brought (a chat shows what its agent said in Slack from it). None: only as asked.
   whole?(channel: Channel): boolean;
 };
 
@@ -174,11 +169,6 @@ export class Channels {
 
   // ── the rule ──
 
-  /// Whether a channel not brought whole is kept whole from its lowest item held (Kind.holes, Held.holes).
-  #holes(c: Channel): boolean {
-    return c.kind.holes === true && this.#held.holes?.(c) !== false;
-  }
-
   /// Whether the device is behind on a channel it holds some of: it goes further than what is held, or what is held has
   /// a hole. What is before all that is held is not that (brought in the background, or as asked), nor is a channel
   /// none of which is held (brought when a UI shows it, or in the background).
@@ -187,12 +177,14 @@ export class Channels {
     // (fill.behind of what is held, from its span alone: it goes further than the highest held, or fewer are held than
     // the lowest to the highest, a hole. Every number held is not read: a burst of letters for chats held whole was
     // their every number read again, `event.letters` 2.7 s of a phone's chat.open, 2026-12-04)
-    if (c.kind.whole || this.#holes(c)) {
+    if (c.kind.whole) {
       const span = this.#held.span(c);
       return span !== null && (this.#held.head(c) > span.max || span.count < span.max - span.min + 1);
     }
-    // Not kept whole from what is held (an agent's card): its latest page alone, a hole in it (a stream that came back
-    // past an item) and what came after it, never what is before it (`#window`).
+    // Not brought whole (a transcript): its latest page alone, a hole in it (a stream that came back past an item) and
+    // what came after it, never what is before it (`#window`). Whatever reads it, what is before its latest page is
+    // gone back to a page at a time (`next`): a hole there (a chat opened again after its agent went on for days) read
+    // whole in one go asked its station for thousands of pages.
     const held = this.#held.numbers(c);
     if (held.length === 0) return false;
     const head = Math.max(this.#held.head(c), held[held.length - 1]!);
@@ -230,23 +222,19 @@ export class Channels {
   next(c: Channel): fill.Read | null {
     if (this.#held.letGo(c)) return null;
     if (c.kind.whole) return this.#fillNext(c);
-    if (this.#holes(c)) {
-      // What came after what is held, a hole in it; what is before all that is held only while it is brought whole
-      // (else gone back to as asked): the page before it, down to its first.
-      const span = this.#held.span(c);
-      if (span === null) return { latest: true };
-      const read = this.#fillNext(c);
-      if (read !== null && !("to" in read && read.to < span.min)) return read;
-      return span.min > c.kind.first && this.#held.whole?.(c) === true ? { before: span.min } : null;
-    }
-    // Not kept whole from what is held (an agent's card): its latest page, then a hole in it, never before it.
+    // Not brought whole: its latest page, then a hole in it; what is before that, while something reads it whole
+    // (`Held.whole`), the page before the stretch held unbroken down from its latest page, one a bring.
     const held = this.#held.numbers(c);
     if (held.length === 0) return { latest: true };
     // (as far as it goes: what its station said, or what is held past that)
     const head = Math.max(this.#held.head(c), held[held.length - 1]!);
     const window = this.#window(c, held, head);
     if (window.length === 0) return { latest: true };
-    return fill.behind(window, head) ? fill.next(window, head, c.kind.page) : null;
+    if (fill.behind(window, head)) return fill.next(window, head, c.kind.page);
+    if (this.#held.whole?.(c) !== true) return null;
+    let low = held.length - 1;
+    while (low > 0 && held[low - 1] === held[low]! - 1) low--;
+    return held[low]! > c.kind.first ? { before: held[low]! } : null;
   }
 
   /// fill.next of what is held of a channel, from its span where what is held has no hole (what it mostly is): its every

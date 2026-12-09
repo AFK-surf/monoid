@@ -428,58 +428,71 @@ pub fn fill_behind(held : Array[Int], last : Int) -> Bool {
   }
 }
 
-/// `channels.ts` `#window`: what is held of its latest page, the item before standing in for what is before it.
-fn transcript_window(held : Array[Int], head : Int) -> Array[Int] {
-  let f = head - TRANSCRIPT_PAGE + 1
-  let from = if f > 0 { f } else { 0 }
-  let at = lower_bound(held, from)
-  let window : Array[Int] = []
-  if at > 0 && at < held.length() && held[at] != from {
-    window.push(from - 1)
-  }
-  for i in at..<held.length() {
-    window.push(held[i])
-  }
-  window
-}
-
-/// `channels.ts` `next` of a transcript: its latest page while none is held; else, its history shown, what came after
-/// what is held, a hole, then the page before, down to its first; else its latest page and a hole in it alone.
+/// `channels.ts` `next` of a transcript: its latest page while none is held, or none of its latest page is; else a hole
+/// in its latest page and what came after it; else, while a chat reads what its agent said in Slack from it, the page
+/// before the stretch held unbroken down from its latest page, one a bring. A hole below its latest page (a chat opened
+/// again after its agent went on for days) is never read in one go: a router's asked its station for thousands of
+/// pages, every one on the core's one thread.
 pub fn ClientCore::transcript_next(self : ClientCore, st : String, key : String) -> Option[TRead] {
   if !self.transcript_watched(st, key) {
     return None
   }
-  let head0 = self.transcript_head(st, key)
-  if !self.transcript_whole(st, key) {
-    let held = self.session_numbers(st, key)
-    if held.length() == 0 {
-      return Some(TRead::Latest)
-    }
-    let top = held[held.length() - 1]
-    let head = if head0 > top { head0 } else { top }
-    let window = transcript_window(held, head)
-    if window.length() == 0 {
-      return Some(TRead::Latest)
-    }
-    return if fill_behind(window, head) { fill_next(window, head, TRANSCRIPT_PAGE) } else { None }
-  }
-  // (from its span where what is held has no hole, `channels.ts` `#fillNext`: its every number read only where it has
-  // one. Read each page, every number of a transcript held of 277,000 items took the core's one thread for minutes)
-  let (lo, hi, held_n) = match store::transcript_span(self.db, st, key) {
-    Some(span) => span
+  let (window, head) = match self.transcript_latest_window(st, key) {
+    Some(w) => w
     None => return Some(TRead::Latest)
   }
-  if head0 > hi {
-    return Some(TRead::After(hi))
+  if window.length() == 0 {
+    return Some(TRead::Latest)
   }
-  if held_n != hi - lo + 1 {
-    match fill_next(self.session_numbers(st, key), head0, TRANSCRIPT_PAGE) {
-      Some(TRead::Range(f, t, w)) => if !(t < lo) { return Some(TRead::Range(f, t, w)) }
-      Some(r) => return Some(r)
-      None => ()
-    }
+  if fill_behind(window, head) {
+    return fill_next(window, head, TRANSCRIPT_PAGE)
   }
-  if lo > 0 { Some(TRead::Before(lo)) } else { None }
+  if !self.transcript_whole(st, key) {
+    return None
+  }
+  let low = self.transcript_unbroken_low(st, key)
+  if low > 0 { Some(TRead::Before(low)) } else { None }
+}
+
+/// `channels.ts` `#window` of what is held of a transcript's latest page, and how far it goes (`head`); none where
+/// nothing is held. Its numbers read from its latest page on alone (`log_numbers_between`), never all it holds.
+fn ClientCore::transcript_latest_window(self : ClientCore, st : String, key : String) -> Option[(Array[Int], Int)] {
+  let (lo, hi, _) = match store::transcript_span(self.db, st, key) {
+    Some(span) => span
+    None => return None
+  }
+  let h = self.transcript_head(st, key)
+  let head = if h > hi { h } else { hi }
+  let f = head - TRANSCRIPT_PAGE + 1
+  let from = if f > 0 { f } else { 0 }
+  let nums = self.log_numbers_between(st, base_codec::json_str(key), false, from, 2147483647, true)
+  let window : Array[Int] = []
+  // (the item before its latest page standing in for what is before it, as `channels.ts` `#window` puts it)
+  if lo < from && nums.length() > 0 && nums[0] != from {
+    window.push(from - 1)
+  }
+  for n in nums {
+    window.push(n)
+  }
+  Some((window, head))
+}
+
+/// The lowest of the stretch held unbroken down from a transcript's highest item held: from its span where it has no
+/// hole, else from its numbers.
+fn ClientCore::transcript_unbroken_low(self : ClientCore, st : String, key : String) -> Int {
+  let (lo, hi, held_n) = match store::transcript_span(self.db, st, key) {
+    Some(span) => span
+    None => return 0
+  }
+  if held_n == hi - lo + 1 {
+    return lo
+  }
+  let held = self.session_numbers(st, key)
+  let mut at = held.length() - 1
+  while at > 0 && held[at - 1] == held[at] - 1 {
+    at -= 1
+  }
+  held[at]
 }
 
 /// How many items of a transcript are held (`span.count`, `channels.ts` `#page`).
@@ -490,27 +503,16 @@ fn ClientCore::transcript_held_count(self : ClientCore, st : String, key : Strin
   }
 }
 
-/// `channels.ts` `behind` of a transcript.
+/// `channels.ts` `behind` of a transcript: on its latest page alone, a hole in it or what came after it, whatever reads
+/// it (what is before it is gone back to a page at a time, `transcript_next`).
 pub fn ClientCore::transcript_behind(self : ClientCore, st : String, key : String) -> Bool {
   if !self.transcript_watched(st, key) {
     return false
   }
-  if self.transcript_whole(st, key) {
-    // (from its span alone, `channels.ts` `behind`: it goes further than the highest held, or a hole in what is held)
-    return match store::transcript_span(self.db, st, key) {
-      Some((lo, hi, held_n)) => self.transcript_head(st, key) > hi || held_n < hi - lo + 1
-      None => false
-    }
+  match self.transcript_latest_window(st, key) {
+    Some((window, head)) => window.length() == 0 || fill_behind(window, head)
+    None => false
   }
-  let held = self.session_numbers(st, key)
-  if held.length() == 0 {
-    return false
-  }
-  let top = held[held.length() - 1]
-  let h = self.transcript_head(st, key)
-  let head = if h > top { h } else { top }
-  let window = transcript_window(held, head)
-  window.length() == 0 || fill_behind(window, head)
 }
 
 /// `TRANSCRIPT.path`: a read as the station takes it.
