@@ -48,6 +48,7 @@ fn with_held[T](actor : VaultActor, f : (sql_db::Db, Map[String, Held]) -> Resul
     Err(_) => return Err(Storage)
   }
   let entries = actor.held.lock()
+  actor.mine_ended(db, entries)
   let result = if host_runtime::cancelled(actor.stop) { Err(Refused(499, "vault stopped")) } else { f(db, entries) }
   actor.held.unlock()
   db.close()

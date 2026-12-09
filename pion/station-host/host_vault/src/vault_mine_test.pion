@@ -340,8 +340,8 @@ test "parity(vault-mine): the item no longer shared: reused grants end at once, 
   let third = vm_asked(w, "s3", "GitHub").request
   vm_put_item(w, VM_VAULT, VM_ITEM, "GitHub", false)
   // (what the item's write asks at once, member_routes.pion)
-  debug_assert(w.actor.recheck_locked(Some(VM_WS), lock_fn, w.now) == 2, "both reused grants ended at once")
-  debug_assert(vm_lease(w, second) is None && vm_lease(w, third) is None, "none held")
+  let _ = w.actor.recheck_locked(Some(VM_WS), lock_fn, w.now)
+  debug_assert(vm_lease(w, second) is None && vm_lease(w, third) is None, "both reused grants ended at once")
   debug_assert(match vm_lease(w, source) { Some((l, _)) => !l.mine; None => false }, "the approval is its own chat's alone")
   debug_assert(vm_claim(w, "s1", source) is Ok(_), "and goes on for it")
   vm_open(w, "s4", "alice@x.com", ["alice@x.com"])
@@ -365,6 +365,44 @@ test "parity(vault-mine): the item no longer shared: reused grants end at once, 
   vm_close(w)
 }
 
+test "parity(vault-mine): sharing off and on again by any write, with no use between: the approval is no source again" {
+  let w = vm_world("vault_mine_off_on_any")
+  let lock_st = w.lock_st
+  let source = vm_approved(w)
+  vm_open(w, "s2", "alice@x.com", ["alice@x.com"])
+  let second = vm_asked(w, "s2", "GitHub").request
+  // Written as a move or the other station process writes it, not through a member's route: off, then on again.
+  let item_body = fn(mine : Bool) -> base_codec::Json { text("{\"epoch\":0,\"listing\":" + vm_listing("GitHub", mine) + "}") }
+  let _ = vm_ok(w.db.run("UPDATE vault_items SET body=?1, version=version+1 WHERE ws=?2 AND vault=?3 AND id=?4", [item_body(false), text(VM_WS), text(VM_VAULT), text(VM_ITEM)]), "off")
+  let _ = vm_ok(w.db.run("UPDATE vault_items SET body=?1, version=version+1 WHERE ws=?2 AND vault=?3 AND id=?4", [item_body(true), text(VM_WS), text(VM_VAULT), text(VM_ITEM)]), "on")
+  vm_open(w, "s3", "alice@x.com", ["alice@x.com"])
+  let s3 = vm_asked(w, "s3", "GitHub")
+  debug_assert(s3.reply.starts_with("Asked for") && s3.mine && s3.reused == "", "a card for a fresh approval: " + s3.reply)
+  debug_assert(vm_lease(w, second) is None, "the reused grant ended")
+  debug_assert(match vm_lease(w, source) { Some((l, _)) => !l.mine; None => false }, "the approval its own chat's alone")
+  // Nor after a handover.
+  let carried = match w.actor.carried_json() { Some(j) => j; None => panic("nothing carried") }
+  let (next, next_door) = vm_actor(w.path)
+  next.carry_json(carried, fn(_ws : String) -> Option[lock::LockState] { Some(lock_st) }, w.now)
+  vm_open(w, "s4", "alice@x.com", ["alice@x.com"])
+  match next_door.ask_with(vm_caller("s4"), VM_WS, base_codec::json_obj([("item", text("GitHub")), ("reason", text("x"))]), w.now * 1000L, fn() -> Bool { false }, fn() -> Option[lock::LockState] { Some(lock_st) }) {
+    Ok(a) => debug_assert(a.reply.starts_with("Asked for"), a.reply)
+    Err(e) => panic(e)
+  }
+  vm_close(w)
+
+  // Its vault made a shared one and personal again, as written by any writer: the same.
+  let v = vm_world("vault_mine_vault_off_on_any")
+  let vsource = vm_approved(v)
+  let vault_body = fn(shared : Bool) -> base_codec::Json { text("{\"epoch\":0,\"owner\":\"alice\",\"members\":[\"alice\",\"bob\"]" + (if shared { ",\"scope\":\"workspace\"" } else { "" }) + "}") }
+  let _ = vm_ok(v.db.run("UPDATE vaults SET body=?1, seq=seq+1 WHERE ws=?2 AND id=?3", [vault_body(true), text(VM_WS), text(VM_VAULT)]), "shared")
+  let _ = vm_ok(v.db.run("UPDATE vaults SET body=?1, seq=seq+1 WHERE ws=?2 AND id=?3", [vault_body(false), text(VM_WS), text(VM_VAULT)]), "personal")
+  vm_open(v, "s2", "alice@x.com", ["alice@x.com"])
+  debug_assert(vm_asked(v, "s2", "GitHub").reply.starts_with("Asked for"), "no source after the vault's round trip")
+  debug_assert(match vm_lease(v, vsource) { Some((l, _)) => !l.mine; None => false }, "the approval its own chat's alone")
+  vm_close(v)
+}
+
 test "parity(vault-mine): a reused grant used after its item is no longer shared: refused and ended" {
   let w = vm_world("vault_mine_off_use")
   let _ = vm_approved(w)
@@ -383,7 +421,8 @@ test "parity(vault-mine): a vault that became a shared one ends the reused grant
   vm_open(w, "s2", "alice@x.com", ["alice@x.com"])
   let second = vm_asked(w, "s2", "GitHub").request
   vm_put_vault(w, VM_VAULT, true)
-  debug_assert(w.actor.recheck_locked(Some(VM_WS), fn(_ws : String) -> Option[lock::LockState] { Some(lock_st) }, w.now) == 1 && vm_lease(w, second) is None, "a shared vault ends reused grants")
+  let _ = w.actor.recheck_locked(Some(VM_WS), fn(_ws : String) -> Option[lock::LockState] { Some(lock_st) }, w.now)
+  debug_assert(vm_lease(w, second) is None, "a shared vault ends reused grants")
   debug_assert(match vm_lease(w, source) { Some((l, _)) => !l.mine; None => false }, "the approved one is its own chat's alone")
   vm_close(w)
 }

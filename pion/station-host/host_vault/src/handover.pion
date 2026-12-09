@@ -299,6 +299,14 @@ pub fn VaultActor::carried_json(self : VaultActor) -> Option[base_codec::Json] {
   }
 
   let entries = self.held.lock()
+  // (what stopped being shared meanwhile taken up first: the next process gets an approval its own chat's alone)
+  match sql_db::Db::attach(self.path, wait_ms=2000) {
+    Ok(mdb) => {
+      self.mine_ended(mdb, entries)
+      mdb.close()
+    }
+    Err(_) => ()
+  }
   // Atomically freeze in-memory locked grant consumption at snapshot time so the outgoing
   // station cannot double-spend a `once` lease after exporting `carried_json()`.
   self.handover.frozen.store(1)
@@ -570,6 +578,7 @@ fn VaultActor::recheck_locked(
   }
   let evicted : Array[(String, String)] = []
   let entries = self.held.lock()
+  self.mine_ended(db, entries)
   let keys : Array[String] = []
   for k in entries.keys() { keys.push(k) }
   for k in keys {
@@ -686,6 +695,7 @@ fn VaultActor::carry_json(
   match base_codec::json_get(keeper, "held") {
     Some(Arr(held_list)) => {
       let entries = self.held.lock()
+      self.mine_ended(db, entries)
       for h in held_list {
         let req = base_codec::json_get(h, "request").unwrap_or(base_codec::json_null())
         let grant = base_codec::json_get(h, "grant").unwrap_or(base_codec::json_null())
