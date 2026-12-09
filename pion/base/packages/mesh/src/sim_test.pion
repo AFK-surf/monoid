@@ -54,6 +54,8 @@ struct SimStream {
   // what each side sent while its way was down, waiting in order to be sent again (`retransmit`)
   queued : Array[Array[Option[Bytes]]]
   pumping : Array[Bool]
+  // when what each side sent last on it is delivered
+  deliver_tail : Array[Int64]
 }
 
 struct SimConn {
@@ -503,8 +505,14 @@ fn SimNet::put_chunk(self : SimNet, st : SimStream, role : Int, chunk : Option[B
     Some(b) => b.length()
     None => 0
   }
-  let delay = self.deliver_at(st.conn, role, n)
-  self.later(delay, fn() -> Unit { self.deliver_stream_chunk(st, role, chunk) })
+  // (never before what this side sent on it earlier, whatever the way's latency did since: a stream is in order)
+  let now = self.rt.now()
+  let mut at = now + self.deliver_at(st.conn, role, n)
+  if at < st.deliver_tail[role] {
+    at = st.deliver_tail[role]
+  }
+  st.deliver_tail[role] = at
+  self.later(at - now, fn() -> Unit { self.deliver_stream_chunk(st, role, chunk) })
 }
 
 /// What waits to be sent on `st` from `role` sent in order once its way is back; dropped as its connection ends or the
@@ -940,6 +948,7 @@ fn SimNet::call(self : SimNet, side : Int, id : Int64, op : String, args : base_
           announced: false,
           queued: [[], []],
           pumping: [false, false],
+          deliver_tail: [0L, 0L],
         }
         let shid = self.give(side, SimHandle::Stream(st, role))
         st.handles[role] = shid
