@@ -168,7 +168,7 @@ fn tape_room(ww : Double, wh : Double, ime : Double, open : Bool, shown : Bool) 
   // navigation bar over the app, edge to edge, the cards' ground under it to the window's foot, what is in them clear
   // of it; not a window's on a computer, whose foot is its own; nor an iPhone Duo's upright, the system's tabs across
   // its foot in that room: the user, 2026-10-28)
-  let edge = sf::native_side() || (ui::platform() == 1 && sf::native_input() is .Finger && !sf::native_on())
+  let edge = sf::native_side() || (sf::native_input() is .Finger && !sf::native_on())
   let foot = if sf::native_side() {
     cards_foot
   } else if edge {
