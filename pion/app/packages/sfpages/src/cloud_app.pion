@@ -28,6 +28,8 @@ struct LandingState {
   leaving : signals::Signal[Bool]
   leave_error : signals::Signal[String]
   code : ui::Field
+  // (signed in from this page's way in, this run: its first landing with nothing waiting makes a workspace at once)
+  signed_in_here : signals::Signal[Bool]
 }
 
 ///|
@@ -46,6 +48,7 @@ pub fn landing_reset() -> Unit {
   landing.leaving.set(false)
   landing.leave_error.set("")
   landing.code.set("")
+  landing.signed_in_here.set(false)
 }
 
 ///|
